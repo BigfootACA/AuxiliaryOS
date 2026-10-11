@@ -1,0 +1,146 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"boot-exit-private.h"
+#include"retained-binding-private.h"
+#include<kernel/mm/inventory.h>
+
+static kexec_target continuation(const cpu_context_aarch64*cpu){
+	kexec_target target={
+		.kind=KEXEC_ENTRY_ARM64_CONTINUATION,
+		.level=KEXEC_LEVEL_EL1,
+		.pc=cpu->elr,
+		.sp=cpu->sp,
+		.condition=cpu->spsr&UINT64_C(0xf0000000),
+		.fpsr=cpu->fpsr,
+		.fpcr=cpu->fpcr,
+	};
+	memcpy(target.registers,cpu->gregs,sizeof(target.registers));
+	memcpy(target.vectors,cpu->vregs,sizeof(target.vectors));
+	target.registers[0]=EFI_SUCCESS;
+	return target;
+}
+
+void efi_boot_exit_release(efi_execution*image){
+	efi_boot_exit*exit=image?image->boot_exit:NULL;
+	if(!exit)return;
+	image->boot_exit=NULL;
+	spinlock_lock(&image->domain->event_lock);
+	if(image->domain->boot_exit_owner==(uintn_t)image)image->domain->boot_exit_owner=0;
+	spinlock_unlock(&image->domain->event_lock);
+	if(exit->plan)(void)kexec_plan_destroy(exit->plan);
+	if(exit->runtime)efi_execution_retained_release(exit->runtime);
+	free(exit);
+}
+
+static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu){
+	mutex_lock_uninterruptible(&image->domain->lock);
+	bool runtime_driver=false;
+	for(list*l=list_first(image->domain->loaded_images);l;l=list_next(l)){
+		container_val(record,l,efi_image_record,node);
+		if(record->subsystem==SUBSYS_EFI_RT_DXE)runtime_driver=true;
+	}
+	mutex_unlock(&image->domain->lock);
+	/* Runtime PE relocation snapshots must be available before retiring the
+	 * loader which applied their physical relocations. */
+	if(runtime_driver)return EFI_UNSUPPORTED;
+	efi_status status=efi_execution_retained_prepare(image->domain);
+	if(status!=EFI_SUCCESS)return status;
+	efi_boot_exit*exit=zalloc(sizeof(*exit));
+	if(!exit)return EFI_OUT_OF_RESOURCES;
+	exit->image=image;
+	exit->target=continuation(cpu);
+	exit->plan=kexec_plan_create(&exit->target);
+	image->boot_exit=exit;
+	if(!exit->plan)status=EFI_OUT_OF_RESOURCES;
+	else status=efi_execution_retained_hold(image->domain,exit->plan,&exit->runtime);
+	if(status==EFI_SUCCESS&&exit->runtime->runtime->state->reset==EFI_RETAINED_RESET_UNAVAILABLE)status=EFI_UNSUPPORTED;
+	if(status==EFI_SUCCESS){
+		int error=kexec_plan_prepare(exit->plan,&efi_boot_exit_backend,exit);
+		if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_UNSUPPORTED;
+	}
+	if(status==EFI_SUCCESS){
+		spinlock_lock(&image->domain->event_lock);
+		bool callbacks=image->domain->callback_active!=0;
+		spinlock_unlock(&image->domain->event_lock);
+		int error=callbacks?EBUSY:sched_handoff_begin(exit->scheduler,1000);
+		if(!error)error=sched_handoff_freeze(exit->scheduler,1000);
+		if(error)status=EFI_NOT_READY;
+		else exit->tasks_frozen=true;
+	}
+	if(status!=EFI_SUCCESS)efi_boot_exit_release(image);
+	return status;
+}
+
+bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
+	cpu_context_aarch64*cpu=&context->arm64;
+	efi_status status=EFI_INVALID_PARAMETER;
+	if(!image||!owner||image->tpl!=TPL_APPLICATION){
+		cpu->x0=EFI_UNSUPPORTED;
+		return true;
+	}
+	efi_image_record*record=efi_image_find_get(image->domain,cpu->x0);
+	bool valid=record!=NULL;
+	efi_image_unref(record);
+	if(!valid||!cpu->x1)goto done;
+	if(!image->boot_exit){
+		mutex_lock_uninterruptible(&image->domain->lock);
+		bool issued=cpu->x1==image->domain->last_memory_map_key;
+		mutex_unlock(&image->domain->lock);
+		if(!issued)goto done;
+		status=prepare_exit(image,cpu);
+		/* Preparation changes the real physical map. The caller must obtain
+		 * a fresh map; all prepared resources are reused on the retry. */
+		if(status==EFI_SUCCESS)status=EFI_INVALID_PARAMETER;
+		goto done;
+	}
+	if(!mm_inventory_snapshot_valid(cpu->x1))goto done;
+	efi_boot_exit*exit=image->boot_exit;
+	if(kexec_plan_get_state(exit->plan)!=KEXEC_PLAN_READY){
+		efi_boot_exit_release(image);
+		goto done;
+	}
+	exit->target=continuation(cpu);
+	if(kexec_plan_update_target(exit->plan,&exit->target))goto done;
+	exit->key=cpu->x1;
+	if(!exit->notifications_sent){
+		exit->notifications_sent=true;
+		spinlock_lock(&image->domain->event_lock);
+		image->domain->boot_exit_owner=(uintn_t)image;
+		spinlock_unlock(&image->domain->event_lock);
+		efi_events_signal_group(image->domain,&gEfiEventExitBootServicesGuid);
+	}
+	image->continuation=(efi_event_continuation){.type=EFI_EVENT_CONTINUE_BOOT_EXIT};
+	status=EFI_SUCCESS;
+done:
+	cpu->x0=status;
+	return true;
+}
+
+bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
+	efi_boot_exit*exit=image->boot_exit;
+	if(!exit){
+		*status=EFI_INVALID_PARAMETER;
+		return true;
+	}
+	bool pending=false;
+	spinlock_lock(&image->domain->event_lock);
+	for(list*l=list_first(image->domain->events);l;l=list_next(l)){
+		container_val(event,l,efi_domain_event,node);
+		if(event->grouped&&!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group))&&(event->queued||event->running)){
+			pending=true;
+			break;
+		}
+	}
+	spinlock_unlock(&image->domain->event_lock);
+	if(pending)return false;
+	if(!mm_inventory_snapshot_valid(exit->key)){
+		*status=EFI_INVALID_PARAMETER;
+		return true;
+	}
+	int error=kexec_plan_quiesce(exit->plan);
+	if(error){
+		*status=error==ESTALE?EFI_INVALID_PARAMETER:EFI_DEVICE_ERROR;
+		return true;
+	}
+	kexec_plan_commit(exit->plan);
+}

@@ -49,6 +49,7 @@ typedef enum efi_event_continuation_type{
 	EFI_EVENT_CONTINUE_NONE,
 	EFI_EVENT_CONTINUE_CHECK,
 	EFI_EVENT_CONTINUE_WAIT,
+	EFI_EVENT_CONTINUE_BOOT_EXIT,
 }efi_event_continuation_type;
 
 typedef struct efi_event_continuation{
@@ -136,6 +137,7 @@ typedef struct efi_execution{
 	bool returned;
 	bool terminating;
 	bool registered;
+	struct efi_boot_exit*boot_exit;
 }efi_execution;
 
 extern const exec_binding_ops efi_execution_ops;

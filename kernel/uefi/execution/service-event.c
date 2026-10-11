@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#if defined(HAVE_cpu_context_aarch64)
+#include"boot-exit-private.h"
+#endif
 
 static bool output_pointer(mm_struct*mm,uintn_t address){
 	uintn_t value;
@@ -73,7 +76,14 @@ efi_status efi_service_event(efi_execution*image,efi_service_id service,const ui
 
 bool efi_service_event_continue(efi_execution*image,efi_status*status){
 	efi_event_continuation*call=&image->continuation;
-	if(call->type==EFI_EVENT_CONTINUE_CHECK){
+	if(call->type==EFI_EVENT_CONTINUE_BOOT_EXIT){
+#if defined(HAVE_cpu_context_aarch64)
+		if(!efi_service_boot_exit_continue(image,status))return false;
+#else
+		*status=EFI_UNSUPPORTED;
+#endif
+	}
+	else if(call->type==EFI_EVENT_CONTINUE_CHECK){
 		if(efi_event_check_pending(image->domain,&call->cursor))return false;
 		*status=efi_event_check_finish(image->domain,call->handle);
 	}else if(call->type==EFI_EVENT_CONTINUE_WAIT){

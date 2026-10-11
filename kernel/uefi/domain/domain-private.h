@@ -140,6 +140,7 @@ struct efi_domain{
 	size_t event_count;
 	size_t callback_active;
 	uintn_t callback_owner;
+	uintn_t boot_exit_owner;
 	uint64_t event_memory_generation;
 	size_t tpl_count[TPL_HIGH_LEVEL+1];
 	uint32_t monotonic_count;
@@ -157,6 +158,7 @@ struct efi_domain{
 	size_t pages;
 	size_t free_pages;
 	uint64_t memory_generation;
+	uintn_t last_memory_map_key;
 	list*images;
 	list*loaded_images;
 	size_t image_count;

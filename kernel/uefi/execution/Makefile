@@ -24,6 +24,8 @@ target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-memory-map.c.
 ifeq ($(ARCH),arm64)
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/retained-binding.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/retained-activation.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/boot-exit.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/boot-exit-backend.c.o
 endif
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-console.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/configuration.c.o

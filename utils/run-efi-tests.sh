@@ -115,6 +115,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-route-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-sample.fv")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/boot-exit-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -159,6 +160,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{config-routing-probe,config-routing-fault,co
 cp "$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/fv-sample.fv" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{cache-probe,cache-fault}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/boot-exit-probe.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/boot-exit-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{cache-probe,cache-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
@@ -307,6 +310,7 @@ run_case(){
 	grep -aq 'EFI firmware volume extracted application passed' "$log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$log"
+	grep -aq 'EFI boot exit validation and cancellation probe passed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
 	grep -aq 'EFI protocol image source probe passed' "$log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$log"
@@ -494,6 +498,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI firmware volume extracted application passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI boot exit validation and cancellation probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI protocol image source probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"

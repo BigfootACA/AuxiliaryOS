@@ -12,6 +12,10 @@ $(O)/utils/efi-fixtures/cache-probe.c.o: $(TOPDIR)/utils/efi-fixtures/cache-prob
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/boot-exit-probe.c.o: $(TOPDIR)/utils/efi-fixtures/boot-exit-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/cache-fault.c.o: $(TOPDIR)/utils/efi-fixtures/cache-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_CACHE_OPERAND_FAULT -c $< -o $@

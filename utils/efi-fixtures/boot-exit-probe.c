@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<efi/efi_spec.h>
+
+void*memcpy(void*destination,const void*source,size_t size){
+	volatile uint8_t*out=destination;
+	const uint8_t*in=source;
+	for(size_t i=0;i<size;i++)out[i]=in[i];
+	return destination;
+}
+
+void*memset(void*destination,int value,size_t size){
+	volatile uint8_t*out=destination;
+	for(size_t i=0;i<size;i++)out[i]=(uint8_t)value;
+	return destination;
+}
+
+efi_status efi_entry(efi_handle image,efi_system_table*system){
+	if(!image||!system||!system->boot_services||!system->con_stdout)return EFI_INVALID_PARAMETER;
+	efi_boot_services*boot=system->boot_services;
+	if(boot->exit_boot_services(image,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	if(boot->exit_boot_services(NULL,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	uintn_t size=0,key=0,stride=0;
+	uint32_t version=0;
+	if(boot->get_mem_map(&size,NULL,&key,&stride,&version)!=EFI_BUFFER_TOO_SMALL||!size||!stride)return EFI_DEVICE_ERROR;
+	uintn_t capacity=size+16*stride;
+	void*map=NULL;
+	if(boot->alloc_pool(efi_loader_data,capacity,&map)!=EFI_SUCCESS)return EFI_OUT_OF_RESOURCES;
+	size=capacity;
+	efi_status status=boot->get_mem_map(&size,map,&key,&stride,&version);
+	if(status!=EFI_SUCCESS)return status;
+	if(boot->exit_boot_services(NULL,key)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	/* The first valid call prepares the real resources and invalidates its
+	 * map. Returning from this app must release that prepared transaction. */
+	status=boot->exit_boot_services(image,key);
+	if(status!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	if(boot->exit_boot_services(image,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	status=boot->free_pool(map);
+	if(status!=EFI_SUCCESS)return status;
+	return system->con_stdout->output_string(system->con_stdout,L"EFI boot exit validation and cancellation probe passed\r\n");
+}

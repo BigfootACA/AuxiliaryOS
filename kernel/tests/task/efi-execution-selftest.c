@@ -12,6 +12,7 @@
 #include<kernel/core/log.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
+#include<kernel/task/handoff.h>
 
 static unsigned passed,failed;
 
@@ -35,7 +36,7 @@ static void execute(const char*path,int wanted_code,uint64_t wanted_status){
 		task_put(pin);
 		return;
 	}
-	check(!task_join(child,&code)&&code==wanted_code,"EFI execution produces the expected process exit code");
+	check(!task_join_handoff(child,&code)&&code==wanted_code,"EFI execution produces the expected process exit code");
 	check(pin->image_status==wanted_status,"preserve the complete 64-bit EFI return status");
 	task_put(pin);
 }
@@ -66,6 +67,7 @@ static int efi_execution_selftest(void){
 	domain=efi_domain_default_get();
 	if(!domain)return ENOMEM;
 	execute("/efi/probe.efi",0,EFI_SUCCESS);
+	execute("/efi/boot-exit-probe.efi",0,EFI_SUCCESS);
 	execute("/efi/runtime.efi",0,EFI_SUCCESS);
 	execute("/efi/HelloWorld.efi",0,EFI_SUCCESS);
 	execute_from_shell();

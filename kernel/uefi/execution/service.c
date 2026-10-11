@@ -3,6 +3,9 @@
 #define TAG "efi-exec"
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#if defined(HAVE_cpu_context_aarch64)
+#include"boot-exit-private.h"
+#endif
 
 bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
@@ -25,7 +28,7 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	mutex_unlock(&image->domain->lock);
 	if(!live)task_exit_signal(SIGKILL);
 	/* The internal dispatcher wait neither discovers nor invokes device protocols. */
-	if(service!=EFI_SVC_CALLBACK_RETURN&&service!=EFI_SVC_IMAGE_CALL_RETURN&&service!=EFI_SVC_DISPATCH_EVENTS)
+	if(!image->boot_exit&&service!=EFI_SVC_CALLBACK_RETURN&&service!=EFI_SVC_IMAGE_CALL_RETURN&&service!=EFI_SVC_DISPATCH_EVENTS)
 		(void)efi_providers_refresh(image->domain);
 	if(service==EFI_SVC_CALLBACK_RETURN){
 		if(!efi_execution_callback_return(image,owner,context))cpu->x0=EFI_INVALID_PARAMETER;
@@ -33,6 +36,8 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	}
 	if(service==EFI_SVC_DISPATCH_EVENTS)return efi_dispatcher_service(image,owner,context);
 	switch(service){
+		case EFI_SVC_EXIT_BOOT_SERVICES:
+			return efi_service_boot_exit(image,owner,context);
 		case EFI_SVC_REINSTALL_PROTOCOL_INTERFACE:case EFI_SVC_UNINSTALL_PROTOCOL_INTERFACE:
 		case EFI_SVC_UNINSTALL_MULTIPLE_PROTOCOL_INTERFACES:
 			return efi_service_protocol_mutation(image,owner,service,context);

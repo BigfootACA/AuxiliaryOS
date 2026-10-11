@@ -3,6 +3,9 @@
 #define TAG "efi-exec"
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#if defined(HAVE_cpu_context_aarch64)
+#include"boot-exit-private.h"
+#endif
 
 void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reason){
 	efi_domain*domain=image->domain;
@@ -92,6 +95,9 @@ static int attach(exec_binding*binding,task*owner){
 
 static void release(exec_binding*binding,task*owner){
 	efi_execution*image=container_of(binding,efi_execution,binding);
+#if defined(HAVE_cpu_context_aarch64)
+	efi_boot_exit_release(image);
+#endif
 	efi_domain*domain=image->domain;
 	task*pin=NULL;
 	task*worker_pin=NULL;

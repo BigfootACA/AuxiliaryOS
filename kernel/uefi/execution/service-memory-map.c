@@ -42,5 +42,8 @@ efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args){
 	if(size<required)return EFI_BUFFER_TOO_SMALL;
 	if(!args[1])return EFI_INVALID_PARAMETER;
 	if(mm_copy_to_user(mm,args[2],&key,sizeof(key)))return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&image->domain->lock);
+	image->domain->last_memory_map_key=key;
+	mutex_unlock(&image->domain->lock);
 	return EFI_SUCCESS;
 }

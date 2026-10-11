@@ -68,10 +68,12 @@ static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
 		container_val(event,l,efi_domain_event,notify_node);
 		if(event->closed||event->running)continue;
 		bool application=event->one_shot&&event->abi!=EFI_NOTIFICATION_EVENT_CONTEXT&&event->tpl==TPL_APPLICATION;
-		if(event->tpl<=threshold&&!(application&&threshold==TPL_APPLICATION&&!domain->callback_active))continue;
+		bool exiting=owner==domain->boot_exit_owner&&event->grouped&&
+			!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group));
+		if(!exiting&&event->tpl<=threshold&&!(application&&threshold==TPL_APPLICATION&&!domain->callback_active))continue;
 		if(owner==domain->dispatcher_actor&&(!event->image_record||event->creator))continue;
 		if(event->image_record&&!efi_image_notifications_ready(event->image_record))continue;
-		if(event->creator&&event->creator!=owner)continue;
+		if(event->creator&&event->creator!=owner&&!exiting)continue;
 		if(!best||event->tpl>best->tpl)best=event;
 	}
 	return best;

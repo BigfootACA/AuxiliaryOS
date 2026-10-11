@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"boot-exit-private.h"
+#include"retained-binding-private.h"
+#include<kernel/mm/inventory.h>
+#include<platform.h>
+
+static int prepare(kexec_plan*plan,void*context){
+	efi_boot_exit*exit=context;
+	exit->scheduler=sched_handoff_prepare();
+	if(!exit->scheduler)return errno?:ENOMEM;
+	exit->cpus=cpu_shutdown_prepare();
+	if(!exit->cpus)return errno?:ENOTSUP;
+	int error=cpu_shutdown_arm(exit->cpus,exit->scheduler);
+	if(error)return error;
+	exit->devices=device_handoff_prepare();
+	if(!exit->devices)return errno?:ENOTSUP;
+	if((error=irq_retirement_capture(&exit->interrupts)))return error;
+	return kexec_arm64_prepare(plan,&exit->architecture);
+}
+
+static int quiesce(kexec_plan*plan,void*context){
+	(void)plan;
+	efi_boot_exit*exit=context;
+	int error=0;
+	if(!exit->tasks_frozen){
+		if((error=sched_handoff_begin(exit->scheduler,1000)))return error;
+		if((error=sched_handoff_freeze(exit->scheduler,1000)))return error;
+		exit->tasks_frozen=true;
+	}
+	if((error=device_handoff_drain(exit->devices)))return error;
+	uint64_t version;
+	if(!mm_inventory_read_begin(&version)||version!=exit->key)return ESTALE;
+	uintn_t key;
+	if(efi_execution_retained_arm(exit->runtime,&key)!=EFI_SUCCESS)return EIO;
+	if(key!=exit->key||!mm_inventory_snapshot_valid(version))return ESTALE;
+	return 0;
+}
+
+static void rollback(kexec_plan*plan,void*context){
+	(void)plan;
+	efi_boot_exit*exit=context;
+	(void)device_handoff_cancel(exit->devices);
+	(void)sched_handoff_cancel(exit->scheduler);
+	efi_execution_retained_cancel(exit->runtime);
+}
+
+static void release(kexec_plan*plan,void*context){
+	(void)plan;
+	efi_boot_exit*exit=context;
+	if(exit->devices)(void)device_handoff_destroy(exit->devices);
+	if(exit->scheduler)(void)sched_handoff_cancel(exit->scheduler);
+	if(exit->cpus)(void)cpu_shutdown_destroy(exit->cpus);
+	if(exit->scheduler)(void)sched_handoff_destroy(exit->scheduler);
+	kexec_arm64_release(exit->architecture);
+	exit->devices=NULL;
+	exit->scheduler=NULL;
+	exit->cpus=NULL;
+	exit->architecture=NULL;
+}
+
+static void commit(kexec_plan*plan,void*context){
+	(void)plan;
+	efi_boot_exit*exit=context;
+	PANIC_IF(device_handoff_stop(exit->devices),"EFI handoff failed to stop DMA producers");
+	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");
+	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");
+	arm_disable_exceptions();
+	PANIC_IF(irq_retirement_stop(&exit->interrupts),"EFI handoff interrupt retirement failed");
+	PANIC_IF(!efi_execution_retained_activate(exit->runtime),"EFI handoff Runtime activation failed");
+	kexec_arm64_enter(exit->architecture);
+}
+
+const kexec_backend_ops efi_boot_exit_backend={
+	.name="efi-arm64-physical-continuation",
+	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
+		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
+	.prepare=prepare,
+	.quiesce=quiesce,
+	.rollback=rollback,
+	.release=release,
+	.commit=commit,
+};
