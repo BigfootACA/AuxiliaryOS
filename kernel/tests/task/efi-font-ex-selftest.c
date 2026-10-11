@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-font-ex-test"
+#include"../../uefi/providers/hii/font-ex-private.h"
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+static void release(void*data){
+	efi_domain_unref(data);
+}
+
+static void native(unsigned fault){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create native FontEx and resident generator Runtime"))return;
+	if(!check(!efi_execution_tables_create(domain),"publish all five typed FontEx methods"))goto done;
+	efi_domain_info before,after;
+	(void)efi_domain_query(domain,&before);
+	size_t regions=0;
+	for(list*l=list_first(domain->regions);l;l=list_next(l))regions++;
+	char*argv[]={fault==2?"/efi/font-ex-image-fault.efi":fault?"/efi/font-ex-fault.efi":"/efi/font-ex-probe.efi",NULL};
+	task*child=user_task_create_format_args("efi-font-ex",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release);
+	if(!check(child!=NULL,"load native FontEx fixture with embedded real generator DXE"))goto done;
+	task*pin=task_get(child);
+	int code=-1;
+	if(task_start(child)){
+		check(false,"start native FontEx fixture");
+		user_task_discard(child);
+	}else{
+		int error=task_join(child,&code);
+		if(fault)check(!error&&code!=0,"generator fault terminates its entire Runtime without harming the kernel");
+		else check(
+			!error&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
+			"native geometry, colored glyphs, alpha backdrop, stack ABI, notifications, cache/export, ordering and mutation guards pass"
+		);
+	}
+	task_put(pin);
+	if(fault){
+		uint64_t deadline=timer_read_milliseconds()+3000;
+		do{
+			(void)efi_domain_query(domain,&after);
+			if(after.state==EFI_DOMAIN_DEAD)break;
+			task_msleep(1);
+		}while(timer_read_milliseconds()<deadline);
+		check(
+			after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages&&!domain->regions&&!domain->provider_calls,
+			"fault unwind reclaims generator raw output, callback arguments, driver pins and every domain mapping"
+		);
+	}else{
+		(void)efi_domain_query(domain,&after);
+		size_t remaining=0;
+		for(list*l=list_first(domain->regions);l;l=list_next(l))remaining++;
+		check(
+			after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages&&regions==remaining&&!domain->provider_calls&&!domain->loaded_images,
+			"every success, unsupported, malformed, callback-error and driver-unload path returns temporary regions and Pools"
+		);
+		efi_hii_database*state=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);
+		check(state&&!state->bytes,"fixture removes every generated/imported Font list rather than hiding a private glyph cache");
+		check(!efi_domain_destroy(domain),"destroy Runtime after all generated glyph work finishes");
+		(void)efi_domain_query(domain,&after);
+		check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages&&!domain->regions,"normal FontEx teardown reclaims the complete Runtime");
+	}
+done:
+	(void)efi_domain_terminate(domain);
+	efi_domain_unref(domain);
+}
+
+static int font_ex_selftest(void){
+	file*f=NULL;
+	if(file_open(NULL,&f,"/efi/font-ex-probe.efi",FILE_ROX))return ENODEV;
+	file_unref(f);
+	passed=failed=0;
+	native(false);
+	native(true);
+	native(2);
+	log_info("EFI FontEx self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_font_ex,"efi-font-ex","Native FontEx and resident glyph generator lifecycle",font_ex_selftest,SELFTEST_ALLOW_ENODEV);

@@ -46,6 +46,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-image-ex-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-font-packages.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-font-render-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-font-ex-basis-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-font-ex-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-filesystem-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-fixture.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-block-selftest.c.o
