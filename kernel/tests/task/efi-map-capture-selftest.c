@@ -14,6 +14,8 @@
 #include<kernel/mm/page.h>
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/time/timer.h>
+#include"../../uefi/domain/memory-region.h"
 
 #define CAPTURE_MAP_CAPACITY 4096U
 
@@ -30,9 +32,10 @@ typedef struct capture_fixture{
 
 static unsigned passed,failed;
 
-static void check(bool success,const char*description){
+static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
+	return success;
 }
 
 static int mutate_while_emitting(const efi_memory_descriptor*descriptor,size_t index,void*data){
@@ -59,6 +62,48 @@ static const efi_memory_descriptor*covering(const efi_memory_descriptor*map,size
 		if(address>=first&&address-first<map[i].pages*PAGE_SIZE)return &map[i];
 	}
 	return NULL;
+}
+
+static void cross_chunk_test(capture_fixture*fixture){
+	efi_domain*other=efi_domain_create(10,EFI_EXECUTION_EL0);
+	efi_memory_region*region=NULL;
+	uintn_t allocation=0;
+	if(!check(other!=NULL,"create a large ownership span crossing multiple capture chunks"))return;
+	bool allocated=efi_domain_allocate_pages(other,allocate_any_pages,efi_rs_data,513,&allocation)==EFI_SUCCESS;
+	check(allocated,"allocate513 explicitly typed pages in another Runtime");
+	efi_status status=efi_domain_allocate_region(other,efi_loader_data,513*PAGE_SIZE,VM_READ|VM_WRITE,&region);
+	check(status==EFI_SUCCESS,"allocate an external pinned region crossing capture chunk boundaries");
+	size_t count=CAPTURE_MAP_CAPACITY;
+	uintn_t key=0;
+	status=efi_domain_get_memory_map(fixture->domain,fixture->map,&count,&key);
+	check(status==EFI_SUCCESS,"capture large domains and external regions from another viewer");
+	if(status==EFI_SUCCESS&&count<=CAPTURE_MAP_CAPACITY){
+		if(allocated){
+			const efi_memory_descriptor*first=covering(fixture->map,count,allocation);
+			const efi_memory_descriptor*last=covering(fixture->map,count,allocation+512*PAGE_SIZE);
+			check(
+				first&&last&&first->type==efi_rs_data&&last->type==efi_rs_data&&
+				(first->attribute&EFI_MEMORY_RUNTIME)&&(last->attribute&EFI_MEMORY_RUNTIME),
+				"typed Runtime allocation overlay retains first and final pages across chunks"
+			);
+			const efi_memory_descriptor*tail=covering(fixture->map,count,allocation+513*PAGE_SIZE);
+			check(tail&&tail->type==efi_reserved_memory_type,"foreign pool tail remains reserved rather than spilling the prior type");
+		}
+		if(region){
+			uintn_t start=mm_pinned_phys(region->memory);
+			const efi_memory_descriptor*first=covering(fixture->map,count,start);
+			const efi_memory_descriptor*last=covering(fixture->map,count,start+mm_pinned_size(region->memory)-PAGE_SIZE);
+			check(
+				first&&last&&first->type==efi_loader_data&&last->type==efi_loader_data&&
+				(first->attribute&EFI_MEMORY_XP)&&(last->attribute&EFI_MEMORY_XP),
+				"external region overlay includes complete backing and permissions across chunks"
+			);
+		}
+	}
+	if(region)(void)efi_domain_release_region(other,region);
+	if(allocated)(void)efi_domain_free_pages(other,allocation,513);
+	(void)efi_domain_destroy(other);
+	efi_domain_unref(other);
 }
 
 static int efi_map_capture_selftest(void){
@@ -108,6 +153,21 @@ static int efi_map_capture_selftest(void){
 			check(entry&&entry->type==efi_rs_data,"RAM metadata growth preserves existing EFI allocation ownership");
 		}
 	}
+	cross_chunk_test(&fixture);
+	uint64_t began=timer_read_milliseconds();
+	bool repeated=true;
+	for(unsigned i=0;i<16;i++){
+		count=CAPTURE_MAP_CAPACITY;
+		status=efi_domain_get_memory_map(fixture.domain,fixture.map,&count,&key);
+		if(status!=EFI_SUCCESS||count>CAPTURE_MAP_CAPACITY){
+			repeated=false;
+			break;
+		}
+		const efi_memory_descriptor*entry=covering(fixture.map,count,fixture.target);
+		if(!entry||entry->type!=efi_rs_data||!(entry->attribute&EFI_MEMORY_RUNTIME))repeated=false;
+	}
+	check(repeated,"repeated whole-map capture preserves actual allocation ownership and valid descriptors");
+	log_info("EFI capture timing:16 queries in %"FMT_U64" ms",timer_read_milliseconds()-began);
 done:
 	if(fixture.allocated)(void)efi_domain_free_pages(fixture.domain,fixture.target,1);
 	free(fixture.map);

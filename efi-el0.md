@@ -410,6 +410,7 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] EL0 下执行未修改的 EDK II HelloWorld，正确输出和退出（KVM 1/4 核，亦覆盖 shell 直接 execve）。
 - [x] 重复运行、表项 hook/原 stub 调用、多 Runtime 隔离、故障退出及默认域重建（原生 EFI/KVM 和管理命令回归）。
 - [x] 按指定 BootServices/Loader 类型生成真实物理内存图，验证 Allocate/Free 来源记录和非法释放拒绝（KVM 1/4 核及 AAVMF）。
+- [x] 全机内存图捕获复用受管理 RAM 的执行映射计数，按静态页表块和实际 EFI 归属范围批量复制；跨块/权限回归通过，后台活动下的 Linux 四次查询实测成功。
 - [x] 自动直接复制已有 FDT/SMBIOS 到配置表，无有效 SMBIOS 时生成基础表；副本恒等映射且不影响内核/其他域（KVM 直接启动及 AAVMF SMBIOS3 继承）。
 
 ### 第二阶段：整机启动所需 EFI 基础
@@ -649,7 +650,8 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
    原网络 Image 约 8 MiB；新测试 Image 约 5.3 MiB，PE 装载尺寸 5,832,704 字节，要求 64 KiB 对齐，默认 4 MiB EFI 池仍不足。
    需按 PE 内存布局、initrd、重定位和服务开销规划容量，不能只调大文件上限。
    `utils/run-linux-efi-handoff.sh` 已自动登录、创建 16 MiB Runtime 并执行真实 Linux EFI；当前能到达 EBS，但仍返回失败，未进入新 Linux shell。
-   已修正整镜像类型范围和 CTR/cache 指令；当前实测全机内存图查询在后台内存持续变化时耗尽重试，需要解决快照取得并实现 EBS 冻结/交接。
+   已修正整镜像类型范围和 CTR/cache 指令；批量捕获减少锁和页表重复遍历，保持一致版本检查。后台活动下 Linux 的四次内存图查询实测成功，BSS 警告消失。
+   当前真实加载链已发起 ExitBootServices，尚因该服务未实现而失败；下一步实现 MapKey 冻结、退出通知和通用 kexec 整机交接。
 3. 实现通用 kexec 准备/搬移/设备静止/CPU 停驻/物理跳板及 EFI EBS 的 MapKey/事件/冻结/整机续执行交接。
    保留原生 Linux Image 适配层与 EFI 无关的核心边界；Linux syscall 和用户工具完整兼容验收安排在第五阶段。
 4. 完成交接后必要的独立 RS 和有效内存类型，自动检查新 Linux 的 CurrentEL、MMU、启动盘、Console、SMP 和 initramfs shell。

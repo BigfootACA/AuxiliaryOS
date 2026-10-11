@@ -34,6 +34,31 @@ static mm_physical_use use_at(uintn_t address){
 	return use;
 }
 
+static void span_tests(void){
+	uintn_t physical=round_down(mm_virt_to_phys((uintn_t)span_tests),PAGE_SIZE);
+	bool execute=false;
+	size_t limit=512*PAGE_SIZE;
+	size_t span=mm_inventory_kernel_execute_span(physical,limit,&execute);
+	check(span&&span<=limit&&!(span%PAGE_SIZE)&&execute,"executable kernel image span reports a bounded aligned real MMU leaf");
+	bool matches=span!=0;
+	for(size_t at=0;at<span;at+=PAGE_SIZE)matches&=mm_inventory_kernel_executable(physical+at)==execute;
+	check(matches,"every page in executable span agrees with independent direct-map lookup");
+	page*p=alloc_page();
+	check(p!=NULL,"allocate a non-executable managed kernel span fixture");
+	if(p){
+		span=mm_inventory_kernel_execute_span(page_to_phys(p),PAGE_SIZE,&execute);
+		check(
+			span==PAGE_SIZE&&!execute&&use_at(page_to_phys(p))==MM_PHYSICAL_KERNEL,
+			"ordinary managed RAM remains kernel data without per-page direct-map rescanning"
+		);
+		free_page(p);
+	}
+	check(!mm_inventory_kernel_execute_span(physical+1,PAGE_SIZE,&execute),"executable span rejects unaligned physical input");
+	check(!mm_inventory_kernel_execute_span(physical,PAGE_SIZE+1,&execute),"executable span rejects a partial-page extent");
+	check(!mm_inventory_kernel_execute_span(physical,PAGE_SIZE,NULL),"executable span requires its output permission flag");
+	check(!mm_inventory_kernel_execute_span(UINTN_MAX-PAGE_SIZE+1,PAGE_SIZE,&execute),"executable span rejects address overflow");
+}
+
 static int mm_inventory_selftest(void){
 	mm_struct*mm=mm_new(),*child=NULL,*privileged=NULL;
 	uintn_t address=0x180000,physical=0;
@@ -41,6 +66,7 @@ static int mm_inventory_selftest(void){
 	page*pin=NULL;
 	uint64_t version;
 	passed=failed=0;
+	span_tests();
 	check(mm!=NULL,"create an address space for physical-use accounting");
 	if(!mm)goto done;
 	check(!mm_map_area(mm,address,PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC,VM_PRIVATE|VM_ANON,NULL,0),"declare an executable user region");
