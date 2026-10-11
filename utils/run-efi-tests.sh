@@ -71,6 +71,7 @@ summary_pattern+='|EFI FontEx self test done:'
 summary_pattern+='|EFI ConfigRouting self test done:'
 summary_pattern+='|EFI IFR storage self test done:'
 summary_pattern+='|EFI firmware volume self test done:'
+summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -110,6 +111,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-probe.efi" "$BUILD
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-route-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-sample.fv")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -153,6 +155,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{font-ex-probe,font-ex-fault,font-ex-image-fa
 cp "$BUILD_DIR/utils/efi-fixtures/"{config-routing-probe,config-routing-fault,config-routing-route-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/fv-sample.fv" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{cache-probe,cache-fault}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{cache-probe,cache-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
@@ -289,6 +293,8 @@ run_case(){
 	grep -aq 'EFI IFR variable storage probe passed' "$log"
 	grep -aEq 'EFI firmware volume self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI firmware volume extracted application passed' "$log"
+	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI cache maintenance and JIT probe passed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
 	grep -aq 'EFI protocol image source probe passed' "$log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$log"
@@ -342,6 +348,7 @@ selectors+=',efi-font-ex'
 selectors+=',efi-config-routing'
 selectors+=',efi-ifr-storage'
 selectors+=',efi-firmware'
+selectors+=',efi-cache'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -464,6 +471,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI IFR variable storage probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI firmware volume self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI firmware volume extracted application passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI cache maintenance and JIT probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI protocol image source probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"

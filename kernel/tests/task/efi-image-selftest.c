@@ -2,6 +2,7 @@
 
 #define TAG "efi-image-test"
 #include"../../uefi/execution/execution-private.h"
+#include"../../uefi/providers/provider-private.h"
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -23,6 +24,51 @@ static int load_fixture(efi_domain*domain,file*f,const pe_image*pe,efi_image_rec
 	return r;
 }
 
+typedef struct image_map_check{
+	uintn_t start;
+	uintn_t end;
+	efi_memory_type type;
+	bool covered;
+}image_map_check;
+
+static int image_map_emit(const efi_memory_descriptor*descriptor,size_t index,void*data){
+	(void)index;
+	image_map_check*check=data;
+	uintn_t start=descriptor->physical_start.uintn,end=start+descriptor->pages*PAGE_SIZE;
+	if(start>check->start||end<check->end)return 0;
+	uint64_t restrictive=EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RP;
+	check->covered=descriptor->type==check->type&&!(descriptor->attribute&restrictive);
+	return 0;
+}
+
+static void image_map_test(efi_domain*domain,efi_image_record*record,const pe_image*pe){
+	image_map_check result={record->base,record->base+pe->size,efi_loader_code,false};
+	size_t count=0;
+	uintn_t key=0;
+	check(
+		efi_domain_walk_memory_map(domain,image_map_emit,&result,&count,&key)==EFI_SUCCESS&&result.covered,
+		"one explicit Code memory-map descriptor spans the complete image including BSS"
+	);
+	check(efi_domain_free_pages(domain,record->allocation,record->pages)==EFI_NOT_FOUND,"AllocatePages free cannot release image ownership");
+	check(efi_domain_free_pool(domain,record->allocation)==EFI_INVALID_PARAMETER,"AllocatePool free cannot release image ownership");
+	check(
+		efi_domain_protect_owned(domain,record->base,1,efi_loader_data,VM_READ)==EFI_INVALID_PARAMETER,
+		"per-section protection cannot rewrite the explicit whole-image allocation type"
+	);
+	for(size_t i=0;i<pe->section_count;i++){
+		const pe_section_header*section=pe->sections+i;
+		uintn_t address=record->base+section->virtual_address;
+		if(section->flags&PE_SCN_MEM_EXECUTE&&!(section->flags&PE_SCN_MEM_WRITE))check(
+			efi_provider_user_range(domain->mm,address,1,VM_READ|VM_EXEC)&&!efi_provider_user_range(domain->mm,address,1,VM_WRITE),
+			"Code descriptor does not weaken actual read-only executable section PTEs"
+		);
+		if(section->flags&PE_SCN_MEM_WRITE&&!(section->flags&PE_SCN_MEM_EXECUTE))check(
+			efi_provider_user_range(domain->mm,address,1,VM_READ|VM_WRITE)&&!efi_provider_user_range(domain->mm,address,1,VM_EXEC),
+			"whole-image Code type does not make writable data sections executable"
+		);
+	}
+}
+
 static void lifecycle_tests(file*f,const pe_image*pe){
 	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL0);
 	efi_domain*other=efi_domain_create(4,EFI_EXECUTION_EL0);
@@ -35,6 +81,7 @@ static void lifecycle_tests(file*f,const pe_image*pe){
 	check(!efi_domain_query(domain,&before),"query the image allocation baseline");
 	check(!load_fixture(domain,f,pe,&record),"materialize and publish a loaded PE image");
 	if(!record||!record->registered)goto done;
+	image_map_test(domain,record,pe);
 	handle=record->metadata;
 	check(domain->image_count==1&&!domain->active,"loaded images have independent lifetime from execution threads");
 	check(!efi_domain_query(domain,&loaded)&&loaded.free_pages<before.free_pages,"the loaded image owns physical pages");

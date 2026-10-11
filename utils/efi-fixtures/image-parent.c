@@ -228,6 +228,11 @@ static bool exit_tests(const image_blob*app){
 }
 
 static bool memory_types(image_fixture_kind kind){
+	efi_loaded_image_protocol*loaded=NULL;
+	if(!get_loaded(&loaded))return false;
+	uintn_t image_start=(uintn_t)loaded->image_base;
+	if(!valid(loaded->image_size&&loaded->image_size<=UINTN_MAX-image_start,L"invalid complete image allocation extent"))return false;
+	uintn_t image_end=image_start+loaded->image_size;
 	uintn_t map_size=0,key=0,desc_size=0;
 	uint32_t version=0;
 	if(!status_is(boot->get_mem_map(&map_size,NULL,&key,&desc_size,&version),EFI_BUFFER_TOO_SMALL))return false;
@@ -237,21 +242,21 @@ static bool memory_types(image_fixture_kind kind){
 	if(!status_is(boot->alloc_pool(efi_bs_data,capacity,&buffer),EFI_SUCCESS))return false;
 	map_size=capacity;
 	efi_status status=boot->get_mem_map(&map_size,buffer,&key,&desc_size,&version);
-	bool code=false,data=false;
-	efi_memory_type code_type=efi_bs_code,data_type=efi_bs_data;
+	bool code=false,data=false,complete=false;
+	efi_memory_type code_type=efi_bs_code;
 	if(kind==IMAGE_FIXTURE_RUNTIME_DRIVER){
 		code_type=efi_rs_code;
-		data_type=efi_rs_data;
 	}
 	if(status==EFI_SUCCESS)for(uintn_t at=0;at<map_size;at+=desc_size){
 		efi_memory_descriptor*desc=(void*)((uint8_t*)buffer+at);
 		uintn_t start=desc->physical_start.uintn,end=start+desc->pages*4096;
 		bool runtime=kind!=IMAGE_FIXTURE_RUNTIME_DRIVER||(desc->attribute&EFI_MEMORY_RUNTIME);
 		if((uintn_t)contract.code_address>=start&&(uintn_t)contract.code_address<end)code=desc->type==code_type&&runtime;
-		if((uintn_t)contract.data_address>=start&&(uintn_t)contract.data_address<end)data=desc->type==data_type&&runtime;
+		if((uintn_t)contract.data_address>=start&&(uintn_t)contract.data_address<end)data=desc->type==code_type&&runtime;
+		if(image_start>=start&&image_end<=end)complete=desc->type==code_type&&runtime&&!(desc->attribute&(EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RP));
 	}
 	if(!status_is(boot->free_pool(buffer),EFI_SUCCESS)||!status_is(status,EFI_SUCCESS))return false;
-	return valid(code&&data,L"resident image code/data memory-map types or runtime attributes differ");
+	return valid(code&&data&&complete,L"resident image Code allocation does not cover all sections/BSS with correct runtime attributes");
 }
 
 static bool event_roundtrip(image_contract*state){
