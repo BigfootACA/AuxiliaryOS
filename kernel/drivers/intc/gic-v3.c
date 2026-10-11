@@ -326,11 +326,23 @@ static int gic_v3_lpi_init_cpu(gic_v3*gic){
 	if(!(rdist=gic_v3_rdist_for_cpu(gic,index,NULL))||
 	   !(mmio_read64((uint8_t*)rdist+GICR_TYPER)&GICR_TYPER_PLPIS))return ENOTSUP;
 	if(!gic->lpi_pending[index])return ENOMEM;
-	if(mmio_read32((uint8_t*)rdist+GICR_CTLR)&GICR_CTLR_ENABLE_LPIS)return 0;
 	prop=gic->lpi_props_dma|GICR_BASER_SHAREABLE|GICR_BASER_CACHEABLE|
 		((gic->lpi_id_bits-1)&0x1fU);
 	pend=gic->lpi_pending_dma[index]|GICR_BASER_SHAREABLE|
 		GICR_BASER_CACHEABLE;
+	uint32_t control=mmio_read32((uint8_t*)rdist+GICR_CTLR);
+	if(control&GICR_CTLR_ENABLE_LPIS){
+		uint64_t property=mmio_read64((uint8_t*)rdist+GICR_PROPBASER);
+		uint64_t pending=mmio_read64((uint8_t*)rdist+GICR_PENDBASER);
+		const uint64_t property_address=UINT64_C(0x000ffffffffff000);
+		const uint64_t pending_address=UINT64_C(0x000fffffffff0000);
+		if((property&property_address)==gic->lpi_props_dma&&(pending&pending_address)==gic->lpi_pending_dma[index])return 0;
+		mmio_write32((uint8_t*)rdist+GICR_CTLR,control&~GICR_CTLR_ENABLE_LPIS);
+		mem_barrier();
+		int error=gic_v3_wait_rdist(rdist,GICR_CTLR,GICR_CTLR_RWP,false);
+		if(error)return error;
+		if(mmio_read32((uint8_t*)rdist+GICR_CTLR)&GICR_CTLR_ENABLE_LPIS)return EBUSY;
+	}
 	mmio_write64((uint8_t*)rdist+GICR_PROPBASER,prop);
 	mmio_write64((uint8_t*)rdist+GICR_PENDBASER,pend);
 	mem_barrier();
