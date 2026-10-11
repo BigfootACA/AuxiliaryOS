@@ -59,6 +59,9 @@ static int shape(const acpi_object_description*object){
 		case ACPI_OBJECT_PCI_ROUTE:
 			return object->pci_route.parent&&object->pci_route.slot<32&&object->pci_route.pin<4&&object->pci_route.gsi>=32?0:EINVAL;
 		case ACPI_OBJECT_FIRMWARE:return (unsigned)object->firmware.psci<=ACPI_PSCI_HVC?0:EINVAL;
+		case ACPI_OBJECT_GIC_MSI:
+			if(!span(object->gic_msi.base,object->gic_msi.size)||object->gic_msi.first<32||!object->gic_msi.count)return EINVAL;
+			return object->gic_msi.first+object->gic_msi.count<=1020?0:EINVAL;
 		default:return EINVAL;
 	}
 }
@@ -98,6 +101,13 @@ int acpi_description_check_object(const acpi_description_builder*builder,acpi_ob
 					object->pci_route.pin==other->pci_route.pin
 				)return EEXIST;
 				continue;
+			case ACPI_OBJECT_GIC_MSI:
+				if(overlap(object->gic_msi.base,object->gic_msi.size,other->gic_msi.base,other->gic_msi.size))return EADDRINUSE;
+				if(
+					object->gic_msi.first<other->gic_msi.first+other->gic_msi.count&&
+					other->gic_msi.first<object->gic_msi.first+object->gic_msi.count
+				)return EEXIST;
+				break;
 			default:return EEXIST;
 		}
 		if(object->uid==other->uid)return EEXIST;

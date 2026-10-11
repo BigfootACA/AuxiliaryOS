@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"description-private.h"
+#include<kernel/mm/mmio.h>
+
+static bool primary_controller(const device*dev){
+	irq_domain*domain=irq_get_primary_domain();
+	return domain&&domain->fdt==of_node_get_fdt((of_node*)&dev->of)&&domain->node==dev->of.node;
+}
+
+static int describe_gic(device*dev,acpi_description_builder*builder,acpi_gic_version version){
+	if(!primary_controller(dev))return 0;
+	acpi_object_description object={.kind=ACPI_OBJECT_GIC};
+	object.gic.version=version;
+	spinlock_lock(&dev->lock);
+	device_mem*dist=dev->res,*second=dist?dist->next:NULL;
+	if(dist&&second){
+		object.gic.distributor=dist->real;
+		object.gic.distributor_size=dist->length;
+		if(version==ACPI_GIC_V2){
+			object.gic.cpu_interface=second->real;
+			object.gic.cpu_interface_size=second->length;
+		}else{
+			object.gic.redistributor=second->real;
+			object.gic.redistributor_size=second->length;
+		}
+	}
+	spinlock_unlock(&dev->lock);
+	if(!dist||!second)return ENODEV;
+	acpi_object_token token;
+	return acpi_description_add(builder,&object,&token);
+}
+
+static int describe_v2(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
+	(void)context;
+	return describe_gic(dev,builder,ACPI_GIC_V2);
+}
+
+static int describe_v3(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
+	(void)context;
+	return describe_gic(dev,builder,ACPI_GIC_V3);
+}
+
+static int describe_v2m(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
+	(void)context;
+	irq_domain*domain=irq_domain_find(of_node_get_fdt(&dev->of),dev->of.node);
+	if(!domain||domain->parent!=irq_get_primary_domain())return 0;
+	acpi_object_description object={.kind=ACPI_OBJECT_GIC_MSI};
+	uint64_t mapped=0;
+	spinlock_lock(&dev->lock);
+	if(dev->res){
+		object.gic_msi.base=dev->res->real;
+		object.gic_msi.size=dev->res->length;
+		mapped=dev->res->base;
+	}
+	spinlock_unlock(&dev->lock);
+	if(!mapped||object.gic_msi.size<12)return ENODEV;
+	uint32_t typer=mmio_read32((uint8_t*)(uintn_t)mapped+8);
+	object.gic_msi.first=(typer>>16)&0x3ff;
+	object.gic_msi.count=typer&0x3ff;
+	object.uid=object.gic_msi.first;
+	acpi_object_token token;
+	return acpi_description_add(builder,&object,&token);
+}
+
+static const driver_acpi_ops v2_ops={.describe=describe_v2};
+static const driver_acpi_ops v3_ops={.describe=describe_v3};
+static const driver_acpi_ops msi_ops={.describe=describe_v2m};
+REGISTER_DRIVER_ACPI(gic_v2_description,"arm-gic-v2",&v2_ops);
+REGISTER_DRIVER_ACPI(gic_v3_description,"arm-gic-v3",&v3_ops);
+REGISTER_DRIVER_ACPI(gic_v2m_description,"gic-v2m",&msi_ops);

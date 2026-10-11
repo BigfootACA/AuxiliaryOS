@@ -35,6 +35,7 @@ typedef enum acpi_object_kind{
 	ACPI_OBJECT_PCI_WINDOW,
 	ACPI_OBJECT_PCI_ROUTE,
 	ACPI_OBJECT_FIRMWARE,
+	ACPI_OBJECT_GIC_MSI,
 	ACPI_OBJECT_KIND_COUNT,
 }acpi_object_kind;
 
@@ -88,6 +89,7 @@ typedef struct acpi_object_description{
 		struct{acpi_object_token parent;acpi_pci_window_type type;uint64_t bus;uint64_t cpu;uint64_t size;}pci_window;
 		struct{acpi_object_token parent;uint8_t slot;uint8_t pin;uint32_t gsi;}pci_route;
 		struct{acpi_psci_method psci;}firmware;
+		struct{uint64_t base;uint64_t size;uint16_t first;uint16_t count;}gic_msi;
 	};
 }acpi_object_description;
 
@@ -96,6 +98,18 @@ typedef struct driver_acpi_ops{
 	 * initialization/side effects. Error discards the collection transaction. */
 	int(*describe)(struct device*device,const acpi_description_context*context,acpi_description_builder*builder);
 }driver_acpi_ops;
+
+typedef enum acpi_description_source{
+	ACPI_DESCRIPTION_DRIVER,
+	ACPI_DESCRIPTION_PLATFORM,
+}acpi_description_source;
+
+typedef struct acpi_driver_description{
+	acpi_description_source source;
+	const char*driver_id;
+	const driver_acpi_ops*ops;
+	int(*collect)(const acpi_description_context*context,acpi_description_builder*builder);
+}acpi_driver_description;
 
 extern acpi_description_builder*acpi_description_create(const acpi_description_context*context);
 extern void acpi_description_destroy(acpi_description_builder*builder);
@@ -108,5 +122,7 @@ extern size_t acpi_description_count(acpi_description_builder*builder);
 /* Resolves references and conflicts, then prevents further mutation. */
 extern int acpi_description_seal(acpi_description_builder*builder);
 extern int acpi_description_collect_drivers(acpi_description_builder*builder);
+extern int acpi_description_context_get(acpi_description_builder*builder,acpi_description_context*context);
+extern int acpi_description_collect_platform(acpi_description_builder*builder);
 
 #endif

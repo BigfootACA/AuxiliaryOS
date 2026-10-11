@@ -23,6 +23,14 @@ void acpi_description_destroy(acpi_description_builder*builder){
 	free(builder);
 }
 
+int acpi_description_context_get(acpi_description_builder*builder,acpi_description_context*context){
+	if(!builder||!context)return EINVAL;
+	mutex_lock_uninterruptible(&builder->lock);
+	*context=builder->context;
+	mutex_unlock(&builder->lock);
+	return 0;
+}
+
 static int append_locked(acpi_description_builder*builder,const acpi_object_description*object,acpi_object_token*token){
 	if(builder->sealed)return EBUSY;
 	if(builder->count==ACPI_OBJECT_LIMIT)return E2BIG;

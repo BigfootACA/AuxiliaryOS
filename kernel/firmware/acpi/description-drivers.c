@@ -3,6 +3,34 @@
 #include"description-private.h"
 #include<kernel/core/device-snapshot.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/initdata.h>
+
+static const driver_acpi_ops*description_ops(const driver*driver){
+	if(driver->acpi)return driver->acpi;
+	FOREACH_INITDATA(INITDATA_ACPI_DESCRIPTION,item){
+		const acpi_driver_description*description=item.data->value;
+		if(
+			description&&description->source==ACPI_DESCRIPTION_DRIVER&&description->driver_id&&
+			!strcmp(description->driver_id,driver->id)
+		)return description->ops;
+	}
+	return NULL;
+}
+
+int acpi_description_collect_platform(acpi_description_builder*builder){
+	if(!builder)return EINVAL;
+	mutex_lock_uninterruptible(&builder->lock);
+	bool sealed=builder->sealed;
+	mutex_unlock(&builder->lock);
+	if(sealed)return EBUSY;
+	FOREACH_INITDATA(INITDATA_ACPI_DESCRIPTION,item){
+		const acpi_driver_description*description=item.data->value;
+		if(!description||description->source!=ACPI_DESCRIPTION_PLATFORM||!description->collect)continue;
+		int error=description->collect(&builder->context,builder);
+		if(error)return error;
+	}
+	return 0;
+}
 
 int acpi_description_collect_drivers(acpi_description_builder*builder){
 	if(!builder)return EINVAL;
@@ -17,9 +45,11 @@ int acpi_description_collect_drivers(acpi_description_builder*builder){
 	int error=0;
 	for(size_t i=0;i<device_snapshot_count(snapshot);i++){
 		device*dev=device_snapshot_at(snapshot,i);
-		if(!dev||dev->status!=DEVICE_STARTED||!dev->driver||!dev->driver->acpi||!dev->driver->acpi->describe)continue;
+		if(!dev||dev->status!=DEVICE_STARTED||!dev->driver)continue;
+		const driver_acpi_ops*ops=description_ops(dev->driver);
+		if(!ops||!ops->describe)continue;
 		if(context->device_allowed&&!context->device_allowed(dev,context->policy))continue;
-		error=dev->driver->acpi->describe(dev,context,builder);
+		error=ops->describe(dev,context,builder);
 		if(error)break;
 	}
 	device_snapshot_release(snapshot);
