@@ -197,3 +197,27 @@ int sched_handoff_commit(sched_handoff*handoff){
 	sched_lock_release();
 	return ready?0:EBUSY;
 }
+
+int sched_handoff_set_cpu_stop(sched_handoff*handoff,sched_cpu_stop_callback stop,void*context){
+	if(!handoff||!stop)return EINVAL;
+	if(task_current()!=handoff->owner)return EPERM;
+	sched_lock_acquire();
+	int error=handoff->state!=SCHED_HANDOFF_PREPARED||handoff->cpu_stop?EBUSY:0;
+	if(!error){
+		handoff->cpu_stop=stop;
+		handoff->cpu_stop_context=context;
+	}
+	sched_lock_release();
+	return error;
+}
+
+int sched_handoff_stop_cpus(sched_handoff*handoff){
+	if(!handoff)return EINVAL;
+	if(task_current()!=handoff->owner)return EPERM;
+	sched_lock_acquire();
+	int error=sched_active_handoff!=handoff||handoff->state!=SCHED_HANDOFF_COMMITTED||!handoff->cpu_stop?EBUSY:0;
+	if(!error)handoff->stop_requested=true;
+	sched_lock_release();
+	if(!error)cpu_send();
+	return error;
+}

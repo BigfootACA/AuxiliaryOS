@@ -6,6 +6,7 @@
 #include<kernel/task/task.h>
 
 typedef struct sched_handoff sched_handoff;
+typedef int(*sched_cpu_stop_callback)(struct cpu*current,void*context);
 
 typedef enum sched_handoff_state{
 	SCHED_HANDOFF_PREPARED,
@@ -44,6 +45,8 @@ extern int sched_handoff_query(sched_handoff*handoff,sched_handoff_info*info);
 /* Irreversible scheduler stop; the caller must already have prepared device
  * drain, CPU_OFF and the architecture backend. Commit requires a frozen BSP. */
 extern int sched_handoff_commit(sched_handoff*handoff);
+extern int sched_handoff_set_cpu_stop(sched_handoff*handoff,sched_cpu_stop_callback stop,void*context);
+extern int sched_handoff_stop_cpus(sched_handoff*handoff);
 
 /* Explicit lock-free boundaries only. It may sleep and preserves the current
  * exception/continuation stack. Interrupt handlers must never call this. */

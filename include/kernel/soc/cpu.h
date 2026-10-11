@@ -1,5 +1,8 @@
 #ifndef _KERNEL_DRIVER_CPU_H
 #define _KERNEL_DRIVER_CPU_H
+#ifndef _ASM_FILE
+#include<kernel/task/task.h>
+#endif
 #define CPU_STATUS_INVALID  0x00
 #define CPU_STATUS_STOPPED  0x01
 #define CPU_STATUS_STARTING 0x02
@@ -9,6 +12,7 @@
 #if !defined(_ASM_FILE)
 typedef struct cpu cpu;
 typedef struct cpu_ops cpu_ops;
+struct cpu_powerdown;
 typedef enum cpu_status cpu_status;
 enum cpu_status{
 	CPU_INVALID  = CPU_STATUS_INVALID,
@@ -41,6 +45,8 @@ struct cpu_ops{
 	int(*cpu_init)(cpu*);
 	int(*cpu_on)(cpu*);
 	int(*cpu_off)(cpu*);
+	/* Snapshot everything needed for irreversible local shutdown. */
+	int(*prepare_powerdown)(cpu*,struct cpu_powerdown*);
 };
 #if defined(HAVE_size_t)&&defined(HAVE_uintn_t)
 struct cpu{

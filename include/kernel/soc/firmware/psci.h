@@ -1,5 +1,8 @@
 #ifndef _KERNEL_DRIVER_PSCI_H
 #define _KERNEL_DRIVER_PSCI_H
+#include<defines.h>
+#include<stdint.h>
+#include<stdbool.h>
 typedef struct psci_ctx psci_ctx;
 typedef enum psci_ret psci_ret;
 #define PSCI_0_2_FN_BASE                        0x84000000
@@ -86,9 +89,9 @@ extern uint32_t psci_get_version(psci_ctx*psci);
 extern psci_ret psci_features(psci_ctx*psci,uint32_t func_id);
 extern psci_ret psci_cpu_suspend(psci_ctx*psci,uint32_t state,void*entry);
 extern psci_ret psci_cpu_off(psci_ctx*psci,uint32_t state);
-extern psci_ret psci_cpu_on(psci_ctx*psci,uint32_t cpu,void*entry);
+extern psci_ret psci_cpu_on(psci_ctx*psci,uint64_t cpu,void*entry);
 extern psci_ret psci_migrate(psci_ctx*psci,uint32_t cpu);
-extern uint32_t psci_affinity_info(psci_ctx*psci,uint32_t target,uint32_t low_level);
+extern uint32_t psci_affinity_info(psci_ctx*psci,uint64_t target,uint32_t low_level);
 extern uint32_t psci_migrate_info_type(psci_ctx*psci);
 #endif
 #if defined(HAVE_uint64_t)

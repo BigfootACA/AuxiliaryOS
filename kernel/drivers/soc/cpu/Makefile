@@ -1,4 +1,5 @@
 target-kernel-drivers-soc-cpu += $(O)/kernel/drivers/soc/cpu/cpu.c.o
+target-kernel-drivers-soc-cpu += $(O)/kernel/drivers/soc/cpu/cpu-power.c.o
 include $(TOPDIR)/kernel/drivers/soc/cpu/cpufreq/Makefile
 target-kernel-drivers-soc-cpu += $(O)/kernel/drivers/soc/cpu/cpufreq/builtin.a
 include $(TOPDIR)/kernel/drivers/soc/cpu/cpufreq-dt/Makefile

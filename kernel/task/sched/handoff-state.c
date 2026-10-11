@@ -93,7 +93,15 @@ void sched_handoff_idle_checkpoint(void){
 		}
 		PANIC_IF(c->task!=sc->idle||sc->switching,"handoff CPU park outside its completed idle context");
 		sc->handoff_parked=true;
+		sched_cpu_stop_callback stop=handoff->stop_requested?handoff->cpu_stop:NULL;
+		void*stop_context=handoff->cpu_stop_context;
 		sched_lock_release();
+		if(stop){
+			arm_disable_exceptions();
+			(void)stop(c,stop_context);
+			/* A returned CPU_OFF call is irreversible failure; stay parked. */
+			cpu_freeze();
+		}
 		/* IRQ handlers may complete; no scheduler/reaper work starts here.
 		 * Rollback uses SEV, so a wake just before WFE cannot be lost. */
 		arm_enable_irq();

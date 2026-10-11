@@ -52,7 +52,7 @@ psci_ret psci_cpu_off(psci_ctx*psci,uint32_t state){
 	return psci_func_call(psci,tgt,state,0,0);
 }
 
-psci_ret psci_cpu_on(psci_ctx*psci,uint32_t cpu,void*entry){
+psci_ret psci_cpu_on(psci_ctx*psci,uint64_t cpu,void*entry){
 	if(unlikely(!psci||psci->real_version==0))
 		return psci_ret_invalid_params;
 	uint32_t tgt=psci->real_version>=PSCI_VERSION(0,2)?
@@ -70,7 +70,7 @@ psci_ret psci_migrate(psci_ctx*psci,uint32_t cpu){
 	return psci_func_call(psci,tgt,cpu,0,0);
 }
 
-uint32_t psci_affinity_info(psci_ctx*psci,uint32_t target,uint32_t low_level){
+uint32_t psci_affinity_info(psci_ctx*psci,uint64_t target,uint32_t low_level){
 	if(unlikely(!psci))RET(EINVAL);
 	if(unlikely(psci->real_version<PSCI_VERSION(0,2)))RET(ENOTSUP);
 	return psci_func_call(psci,PSCI_FN_NATIVE(0_2,AFFINITY_INFO),target,low_level,0);
