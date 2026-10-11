@@ -98,6 +98,9 @@ extern int kexec_plan_quiesce(kexec_plan*plan);
 extern int kexec_plan_cancel(kexec_plan*plan);
 extern noreturn void kexec_plan_commit(kexec_plan*plan);
 extern const kexec_target*kexec_plan_target(const kexec_plan*plan);
+/* Refresh a retained continuation without allocating or changing any resource
+ * or relocation. Entry kind/EL cannot change after initial plan creation. */
+extern int kexec_plan_update_target(kexec_plan*plan,const kexec_target*target);
 /* Backend callbacks may borrow these views after move preparation. Other callers
  * serialize access with cancel/destroy. No host pointer is a physical address;
  * a backend copies this list to retained physical memory before quiesce. */

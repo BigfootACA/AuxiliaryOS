@@ -53,6 +53,22 @@ const kexec_target*kexec_plan_target(const kexec_plan*plan){
 	return plan?&plan->target:NULL;
 }
 
+int kexec_plan_update_target(kexec_plan*plan,const kexec_target*target){
+	if(!plan||!target)return EINVAL;
+	mutex_lock_uninterruptible(&plan->lock);
+	int error=0;
+	if(plan->operating||plan->state!=KEXEC_PLAN_READY)error=EBUSY;
+	else if(target->kind!=plan->target.kind||target->level!=plan->target.level)error=EINVAL;
+	else{
+		kexec_target original=plan->target;
+		plan->target=*target;
+		error=kexec_target_validate(plan);
+		if(error)plan->target=original;
+	}
+	mutex_unlock(&plan->lock);
+	return error;
+}
+
 const kexec_move*kexec_plan_moves(const kexec_plan*plan,size_t*count){
 	if(!count)return NULL;
 	*count=0;

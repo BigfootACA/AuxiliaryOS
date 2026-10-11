@@ -93,6 +93,8 @@ noreturn void kexec_arm64_enter(kexec_arm64_handoff*handoff){
 	kexec_plan*plan=handoff->plan;
 	PANIC_IF(kexec_plan_get_state(plan)!=KEXEC_PLAN_COMMITTED,"physical handoff before machine commit");
 	PANIC_IF(!supported_environment(kexec_plan_target(plan)),"physical handoff environment changed after preparation");
+	kexec_arm64_control*control=mm_pinned_data(handoff->memory)+KEXEC_ARM64_DATA_OFFSET;
+	control->target=*kexec_plan_target(plan);
 	/* Other CPUs and DMA have stopped before commit. Clean retained and staged
 	 * data to PoC while virtual access and its normal cache attributes remain. */
 	for(size_t i=0;i<plan->resource_count;i++){

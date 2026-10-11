@@ -77,6 +77,20 @@ void kexec_test_transactions(void){
 	backend.prepare_error=0;
 	backend.quiesce_error=EIO;
 	kexec_check(!kexec_plan_prepare(fixture.plan,&kexec_test_ops,&backend),"retry preparation after resource failure");
+	kexec_target refreshed=*kexec_plan_target(fixture.plan);
+	refreshed.registers[0]=UINT64_C(0x123456789abcde00);
+	kexec_check(
+		!kexec_plan_update_target(fixture.plan,&refreshed)&&fixture.plan->target.registers[0]==refreshed.registers[0],
+		"a prepared continuation can accept freshly captured registers without new allocation"
+	);
+	refreshed.pc=UINT64_C(0xdead0000);
+	kexec_check(
+		kexec_plan_update_target(fixture.plan,&refreshed)==EFAULT&&fixture.plan->target.pc!=refreshed.pc,
+		"an invalid refreshed entry leaves the original prepared target intact"
+	);
+	refreshed=*kexec_plan_target(fixture.plan);
+	refreshed.level=KEXEC_LEVEL_EL2;
+	kexec_check(kexec_plan_update_target(fixture.plan,&refreshed)==EINVAL,"a prepared backend cannot silently change exception level");
 	kexec_check(kexec_plan_quiesce(fixture.plan)==EIO,"propagate partial hardware quiesce failure");
 	kexec_check(backend.rolled_back==1&&backend.released==2&&backend.quiesced==1,"rollback partial quiesce before releasing backend resources");
 	kexec_check(kexec_plan_get_state(fixture.plan)==KEXEC_PLAN_BUILDING&&!fixture.plan->active,"quiesce failure permits retry and another machine request");
