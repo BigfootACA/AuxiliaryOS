@@ -1,8 +1,10 @@
 #ifndef _KERNEL_EXEC_H
 #define _KERNEL_EXEC_H
+#include<defines.h>
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<kernel/core/initdata.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -10,6 +12,7 @@ typedef struct exec_loader exec_loader;
 typedef struct exec_loader_handler exec_loader_handler;
 typedef struct file file;
 typedef enum exec_type exec_type;
+typedef enum exec_file_access exec_file_access;
 typedef struct exec_image exec_image;
 typedef struct exec_request exec_request;
 struct mm_struct;
@@ -35,6 +38,11 @@ enum exec_type{
 	EXEC_EFI,
 };
 
+enum exec_file_access{
+	EXEC_FILE_EXECUTABLE,
+	EXEC_FILE_LOADABLE,
+};
+
 /* A prepared image owns one mm reference until the process adopts it. */
 struct exec_image{
 	struct mm_struct*mm;
@@ -56,6 +64,9 @@ struct exec_request{
 
 struct exec_loader_handler{
 	const char*name;
+	/* Explicit format loaders can read firmware on filesystems without Unix X bits.
+	 * Autodetected process execution always requires executable-file permission. */
+	exec_file_access file_access;
 	int(*probe)(file*fo);
 	int(*init)(exec_loader*ld);
 	int(*load_head)(exec_loader*ld);

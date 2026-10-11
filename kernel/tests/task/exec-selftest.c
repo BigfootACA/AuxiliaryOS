@@ -8,6 +8,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/fs/metadata.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/exec.h>
@@ -41,6 +42,54 @@ static int failing_head(exec_loader*loader){
 
 static const exec_loader_handler init_failure={.name="test-init",.init=failing_init,.fini=test_fini};
 static const exec_loader_handler head_failure={.name="test-head",.load_head=failing_head,.fini=test_fini};
+
+static int readable_probe(file*f){
+	return f->type==FILE_NORMAL&&!strcmp(f->name,"exec-file-access-test")?0:ENOEXEC;
+}
+
+static int readable_head(exec_loader*loader){
+	return file_has_flag(loader->file,FILE_READ)?0:EACCES;
+}
+
+static int readable_prepare(exec_loader*loader,const exec_request*request,exec_image*image){
+	(void)loader;
+	(void)request;
+	(void)image;
+	return EAGAIN;
+}
+
+REGISTER_EXEC_HANDLER(exec_readable_test){
+	.name="test-readable-image",
+	.file_access=EXEC_FILE_LOADABLE,
+	.probe=readable_probe,
+	.load_head=readable_head,
+	.prepare=readable_prepare,
+};
+
+static void file_access_tests(void){
+	const char*path="/exec-file-access-test";
+	file*f=NULL;
+	exec_image image={0};
+	exec_request request={.path=path};
+	int r=file_open_mode(NULL,&f,path,FILE_READ|FILE_CREATE|FILE_EXCL,0444);
+	check(!r,"create a readable non-executable image fixture");
+	if(r)return;
+	check(exec_image_prepare_request(&request,&image)==EACCES,"autodetected execve still requires execute permission");
+	request.format="elf";
+	check(exec_image_prepare_request(&request,&image)==EACCES,"explicit native ELF still requires execute permission");
+	request.format="test-readable-image";
+	check(exec_image_prepare_request(&request,&image)==EAGAIN,"explicit loadable images reach format preparation without X permission");
+	check(!image.mm&&!image.binding,"explicit loader failure leaves no prepared image");
+	exec_loader*loader=exec_loader_new(request.format);
+	check(loader&&exec_loader_load_path(loader,path)==0,"explicit loader path honors readable-file policy");
+	exec_loader_unref(loader);
+	file_metadata metadata={.fields=FILE_METADATA_MODE,.mode=0111};
+	r=file_set_metadata(f,&metadata);
+	check(!r,"remove read permission from the image fixture");
+	if(!r)check(exec_image_prepare_request(&request,&image)==EACCES,"loadable images still require file read permission");
+	check(file_remove(f)==0,"remove the permission fixture after loading");
+	file_unref(f);
+}
 
 static void lifecycle_tests(void){
 	exec_loader*loader;
@@ -105,6 +154,7 @@ static void elf_tests(void){
 static int exec_selftest(void){
 	passed=failed=0;
 	lifecycle_tests();
+	file_access_tests();
 	elf_tests();
 	log_info("exec self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

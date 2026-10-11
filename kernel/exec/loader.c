@@ -32,14 +32,29 @@ exec_loader*exec_loader_new_with(const exec_loader_handler*hand){
 	return loader;
 }
 
-exec_loader*exec_loader_new(const char*name){
+static const exec_loader_handler*exec_handler_find(const char*name){
 	if(unlikely(!name))EPRET(EINVAL);
 	FOREACH_INITDATA(INITDATA_EXEC_HANDLER,i){
 		const exec_loader_handler*hand=i.data->value;
 		if(!hand||strcasecmp(hand->name,name)!=0)continue;
-		return exec_loader_new_with(hand);
+		return hand;
 	}
 	EPRET(ENOEXEC);
+}
+
+exec_loader*exec_loader_new(const char*name){
+	const exec_loader_handler*hand=exec_handler_find(name);
+	if(!hand)return NULL;
+	return exec_loader_new_with(hand);
+}
+
+static int exec_handler_file_flags(const exec_loader_handler*hand,file_flag*flags){
+	if(!hand||!flags)return EINVAL;
+	switch(hand->file_access){
+		case EXEC_FILE_EXECUTABLE:*flags=FILE_ROX;return 0;
+		case EXEC_FILE_LOADABLE:*flags=FILE_READ;return 0;
+		default:return EINVAL;
+	}
 }
 
 void exec_loader_unref(exec_loader*ld){
@@ -64,8 +79,10 @@ int exec_loader_load_file(exec_loader*ld,file*f){
 int exec_loader_load_path(exec_loader*ld,const char*path){
 	int ret;
 	file*fin;
+	file_flag flags;
 	if(unlikely(!ld||!path))RET(EINVAL);
-	CHKRET(file_open(NULL,&fin,path,FILE_ROX));
+	CHKRET(exec_handler_file_flags(ld->hand,&flags));
+	CHKRET(file_open(NULL,&fin,path,flags));
 	ret=exec_loader_load_file(ld,fin);
 	file_unref(fin);
 	return ret;
@@ -153,11 +170,17 @@ int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_
 int exec_image_prepare_request(const exec_request*request,exec_image*image){
 	int r;
 	file*f;
+	file_flag flags=FILE_ROX;
 	if(unlikely(!request||!request->path||!*request->path||!image))RET(EINVAL);
 	memset(image,0,sizeof(*image));
+	if(request->format){
+		const exec_loader_handler*hand=exec_handler_find(request->format);
+		if(!hand)RET(errno?:ENOEXEC);
+		CHKRET(exec_handler_file_flags(hand,&flags));
+	}
 	task*current=task_current();
 	file*parent=request->path[0]!='/'&&current?current->cwd:NULL;
-	CHKRET(file_open(parent,&f,request->path,FILE_ROX));
+	CHKRET(file_open(parent,&f,request->path,flags));
 	r=exec_image_prepare_file(f,request,image);
 	file_unref(f);
 	if(r!=0)RET(r);
