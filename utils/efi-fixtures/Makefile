@@ -4,6 +4,27 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
 
+$(O)/utils/efi-fixtures/fv-child.c.o: $(TOPDIR)/utils/efi-fixtures/fv-child.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/fv-child.pe32.sec: $(O)/utils/efi-fixtures/fv-child.efi
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_PE32 -o $@ $<
+
+$(O)/utils/efi-fixtures/fv-child.compression.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_COMPRESSION -c PI_NONE -o $@ $<
+
+$(O)/utils/efi-fixtures/fv-child.ui.sec: $(O)/utils/efi-fixtures/fv-child.efi
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_USER_INTERFACE -n 'Firmware volume fixture' -o $@
+
+$(O)/utils/efi-fixtures/fv-child.ffs: $(O)/utils/efi-fixtures/fv-child.compression.sec $(O)/utils/efi-fixtures/fv-child.ui.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 103c17ea-9e53-42be-aba7-f15384a6a739 -s \
+		-i $(O)/utils/efi-fixtures/fv-child.compression.sec -i $(O)/utils/efi-fixtures/fv-child.ui.sec -o $@
+
+$(O)/utils/efi-fixtures/fv-sample.fv: $(O)/utils/efi-fixtures/fv-child.ffs
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFv -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
+		--FvNameGuid d29e730c-cf34-44fb-9c79-1090e6927576 -F FALSE -f $< -o $@
+
 $(O)/utils/efi-fixtures/hii-database-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-database-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
