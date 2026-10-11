@@ -74,6 +74,7 @@ static void physical_rollback(kexec_plan*plan,void*context){
 static void physical_release(kexec_plan*plan,void*context){
 	(void)plan;
 	physical_backend_context*backend=context;
+	irq_retirement_release(&backend->interrupts);
 	if(backend->devices)(void)device_handoff_destroy(backend->devices);
 	if(backend->scheduler)(void)sched_handoff_cancel(backend->scheduler);
 	if(backend->cpus)(void)cpu_shutdown_destroy(backend->cpus);

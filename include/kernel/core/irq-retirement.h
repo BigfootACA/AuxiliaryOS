@@ -15,6 +15,8 @@ typedef struct irq_retirement_state irq_retirement_state;
 struct irq_retirement_state{
 	struct irq_domain*primary;
 	int(*stop)(const irq_retirement_state*state);
+	void*context;
+	void(*release)(irq_retirement_state*state);
 	uint64_t data[8];
 };
 
@@ -28,5 +30,6 @@ extern int irq_retirement_register(irq_retirement_provider*provider);
 extern int irq_retirement_unregister(irq_retirement_provider*provider);
 extern int irq_retirement_capture(irq_retirement_state*state);
 extern int irq_retirement_stop(const irq_retirement_state*state);
+extern void irq_retirement_release(irq_retirement_state*state);
 
 #endif

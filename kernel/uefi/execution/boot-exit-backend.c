@@ -48,6 +48,7 @@ static void rollback(kexec_plan*plan,void*context){
 static void release(kexec_plan*plan,void*context){
 	(void)plan;
 	efi_boot_exit*exit=context;
+	irq_retirement_release(&exit->interrupts);
 	if(exit->devices)(void)device_handoff_destroy(exit->devices);
 	if(exit->scheduler)(void)sched_handoff_cancel(exit->scheduler);
 	if(exit->cpus)(void)cpu_shutdown_destroy(exit->cpus);

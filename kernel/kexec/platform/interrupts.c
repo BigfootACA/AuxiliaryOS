@@ -42,12 +42,17 @@ int irq_retirement_capture(irq_retirement_state*state){
 		container_val(provider,l,irq_retirement_provider,node);
 		irq_retirement_state captured={0};
 		int result=provider->capture(&captured);
-		if(result==ENODEV||result==ENOTSUP)continue;
+		if(result==ENODEV||result==ENOTSUP){
+			irq_retirement_release(&captured);
+			continue;
+		}
 		if(result){
+			irq_retirement_release(&captured);
 			error=result;
 			break;
 		}
 		if(!captured.stop||captured.primary!=irq_get_primary_domain()){
+			irq_retirement_release(&captured);
 			error=EINVAL;
 			break;
 		}
@@ -57,6 +62,12 @@ int irq_retirement_capture(irq_retirement_state*state){
 	}
 	mutex_unlock(&retirement_lock);
 	return error;
+}
+
+void irq_retirement_release(irq_retirement_state*state){
+	if(!state)return;
+	if(state->release)state->release(state);
+	memset(state,0,sizeof(*state));
 }
 
 int irq_retirement_stop(const irq_retirement_state*state){
