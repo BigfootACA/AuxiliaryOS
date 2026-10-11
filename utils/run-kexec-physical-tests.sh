@@ -30,6 +30,7 @@ fi
 for cpus in 1 4;do
 machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp "$cpus" -m 128M
 	-nic none -display none -monitor none -no-reboot)
+machine+=(-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-gpu-pci,xres=320,yres=240)
 for mode in forward overlap;do
 	case_dir="$LOGDIR/smp$cpus-$mode"
 	mkdir -p "$case_dir"
@@ -51,6 +52,8 @@ for mode in forward overlap;do
 	grep -aq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
 	grep -aq "confirmed $((cpus-1)) secondary CPUs OFF through firmware" "$case_dir/serial.log"
 	grep -aq 'CPU_OFF/CPU_ON verified' "$case_dir/serial.log"
+	grep -aq 'confirmed 2 device shutdown participants stopped' "$case_dir/serial.log"
+	test "$(grep -ac 'bound to virtio-pci' "$case_dir/serial.log")" = 3
 	printf 'PASS: KVM physical EL1 continuation, %s vCPUs and %s relocation\n' "$cpus" "$mode"
 	grep -aE 'kexec core self test done:|KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
 done

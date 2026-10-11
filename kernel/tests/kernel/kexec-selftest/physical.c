@@ -4,6 +4,7 @@
 #include"kexec-test-private.h"
 #include"physical-probe.h"
 #include<kernel/core/kexec-arm64.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/cpu-power.h>
 #include<kernel/core/boot.h>
@@ -16,6 +17,7 @@ typedef struct physical_backend_context{
 	kexec_arm64_handoff*architecture;
 	sched_handoff*scheduler;
 	cpu_shutdown_plan*cpus;
+	device_handoff_plan*devices;
 }physical_backend_context;
 
 static int physical_prepare(kexec_plan*plan,void*context){
@@ -26,27 +28,31 @@ static int physical_prepare(kexec_plan*plan,void*context){
 	if(!backend->cpus)return errno?:ENOTSUP;
 	int error=cpu_shutdown_arm(backend->cpus,backend->scheduler);
 	if(error)return error;
+	backend->devices=device_handoff_prepare();
+	if(!backend->devices)return errno?:ENOTSUP;
 	return kexec_arm64_prepare(plan,&backend->architecture);
 }
 
 static int physical_quiesce(kexec_plan*plan,void*context){
 	(void)plan;
 	physical_backend_context*backend=context;
-	/* The automated fixture attaches no DMA devices or userspace applications. */
 	int error=sched_handoff_begin(backend->scheduler,1000);
 	if(error)return error;
-	return sched_handoff_freeze(backend->scheduler,1000);
+	if((error=sched_handoff_freeze(backend->scheduler,1000)))return error;
+	return device_handoff_drain(backend->devices);
 }
 
 static void physical_rollback(kexec_plan*plan,void*context){
 	(void)plan;
 	physical_backend_context*backend=context;
+	(void)device_handoff_cancel(backend->devices);
 	(void)sched_handoff_cancel(backend->scheduler);
 }
 
 static void physical_release(kexec_plan*plan,void*context){
 	(void)plan;
 	physical_backend_context*backend=context;
+	if(backend->devices)(void)device_handoff_destroy(backend->devices);
 	if(backend->scheduler)(void)sched_handoff_cancel(backend->scheduler);
 	if(backend->cpus)(void)cpu_shutdown_destroy(backend->cpus);
 	if(backend->scheduler)(void)sched_handoff_destroy(backend->scheduler);
@@ -57,8 +63,11 @@ static void physical_release(kexec_plan*plan,void*context){
 static void physical_commit(kexec_plan*plan,void*context){
 	(void)plan;
 	physical_backend_context*backend=context;
+	int error=device_handoff_stop(backend->devices);
+	PANIC_IF(error,"physical probe device DMA stop failed: %d",error);
+	log_info("confirmed %zu device shutdown participants stopped",device_handoff_count(backend->devices));
 	PANIC_IF(sched_handoff_commit(backend->scheduler),"physical probe scheduler stop failed");
-	int error=cpu_shutdown_execute(backend->cpus,1000);
+	error=cpu_shutdown_execute(backend->cpus,1000);
 	PANIC_IF(error,"physical probe CPU_OFF confirmation failed: %d",error);
 	log_info("confirmed %zu secondary CPUs OFF through firmware",cpu_shutdown_count(backend->cpus));
 	kexec_arm64_enter(backend->architecture);

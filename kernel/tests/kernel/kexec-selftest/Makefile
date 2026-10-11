@@ -2,6 +2,7 @@ target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/self
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/resources.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/moves.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/transaction.c.o
+target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/device-transaction.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/image.c.o
 ifeq ($(ARCH),arm64)
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/architecture.c.o

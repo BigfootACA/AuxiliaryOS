@@ -38,6 +38,7 @@ static int kexec_selftest(void){
 	kexec_test_resources();
 	kexec_test_moves();
 	kexec_test_transactions();
+	kexec_test_device_transactions();
 	kexec_test_concurrent();
 	kexec_test_image();
 #if defined(__aarch64__)
