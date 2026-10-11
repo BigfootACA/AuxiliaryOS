@@ -66,6 +66,7 @@ summary_pattern+='|EFI HII image self test done:'
 summary_pattern+='|EFI ImageEx self test done:'
 summary_pattern+='|EFI HII font package self test done:'
 summary_pattern+='|EFI Font rendering self test done:'
+summary_pattern+='|EFI FontEx basis self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -262,6 +263,7 @@ run_case(){
 	grep -aq 'EFI font package native probe passed' "$log"
 	grep -aEq 'EFI Font rendering self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI Font rendering probe passed' "$log"
+	grep -aEq 'EFI FontEx basis self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
 	grep -aq 'EFI protocol image source probe passed' "$log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$log"
@@ -310,6 +312,7 @@ selectors+=',efi-hii-image'
 selectors+=',efi-image-ex'
 selectors+=',efi-hii-font-packages'
 selectors+=',efi-font-render'
+selectors+=',efi-font-ex-basis'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -423,6 +426,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI font package native probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI Font rendering self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI Font rendering probe passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI FontEx basis self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI protocol image source probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI GOP framebuffer service probe passed' "$LOGDIR/uefi.log"
