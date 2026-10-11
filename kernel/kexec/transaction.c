@@ -1,0 +1,117 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "kexec"
+#include"kexec-private.h"
+
+static uint32_t required_capabilities(const kexec_target*target){
+	uint32_t needed=KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF;
+	needed|=target->kind==KEXEC_ENTRY_ARM64_IMAGE?KEXEC_BACKEND_ARM64_IMAGE:KEXEC_BACKEND_ARM64_CONTINUATION;
+	needed|=target->level==KEXEC_LEVEL_EL1?KEXEC_BACKEND_EL1:KEXEC_BACKEND_EL2;
+	return needed;
+}
+
+static bool backend_valid(const kexec_backend_ops*ops,const kexec_target*target){
+	if(!ops||!ops->name||!ops->prepare||!ops->quiesce||!ops->rollback||!ops->release||!ops->commit)return false;
+	uint32_t required=required_capabilities(target);
+	return (ops->capabilities&required)==required;
+}
+
+static void release_backend(kexec_plan*plan,bool rollback){
+	const kexec_backend_ops*ops=plan->backend;
+	if(ops&&plan->backend_prepared){
+		if(rollback)ops->rollback(plan,plan->context);
+		ops->release(plan,plan->context);
+	}
+	plan->backend_prepared=false;
+	plan->backend=NULL;
+	plan->context=NULL;
+	__atomic_store_n(&plan->moves_available,false,__ATOMIC_RELEASE);
+	plan->move_count=0;
+	kexec_plan_unclaim(plan);
+}
+
+int kexec_plan_prepare(kexec_plan*plan,const kexec_backend_ops*backend,void*context){
+	if(!plan)return EINVAL;
+	mutex_lock_uninterruptible(&plan->lock);
+	int error=0;
+	if(plan->operating||plan->state!=KEXEC_PLAN_BUILDING)error=EBUSY;
+	else if(!backend_valid(backend,&plan->target))error=ENOTSUP;
+	else error=kexec_target_validate(plan);
+	if(!error)error=kexec_plan_claim(plan);
+	if(!error){
+		plan->operating=true;
+		__atomic_store_n(&plan->state,KEXEC_PLAN_PREPARING,__ATOMIC_RELEASE);
+	}
+	mutex_unlock(&plan->lock);
+	if(error)return error;
+	error=kexec_moves_build(plan);
+	if(!error){
+		__atomic_store_n(&plan->moves_available,true,__ATOMIC_RELEASE);
+		plan->backend=backend;
+		plan->context=context;
+		/* release must handle partially constructed backend resources too. */
+		plan->backend_prepared=true;
+		error=backend->prepare(plan,context);
+	}
+	if(error)release_backend(plan,false);
+	mutex_lock_uninterruptible(&plan->lock);
+	__atomic_store_n(&plan->state,error?KEXEC_PLAN_BUILDING:KEXEC_PLAN_READY,__ATOMIC_RELEASE);
+	plan->operating=false;
+	mutex_unlock(&plan->lock);
+	return error;
+}
+
+int kexec_plan_quiesce(kexec_plan*plan){
+	if(!plan)return EINVAL;
+	mutex_lock_uninterruptible(&plan->lock);
+	if(plan->operating||plan->state!=KEXEC_PLAN_READY){
+		mutex_unlock(&plan->lock);
+		return EBUSY;
+	}
+	plan->operating=true;
+	__atomic_store_n(&plan->state,KEXEC_PLAN_QUIESCING,__ATOMIC_RELEASE);
+	mutex_unlock(&plan->lock);
+	int error=plan->backend->quiesce(plan,plan->context);
+	if(error)release_backend(plan,true);
+	mutex_lock_uninterruptible(&plan->lock);
+	__atomic_store_n(&plan->state,error?KEXEC_PLAN_BUILDING:KEXEC_PLAN_QUIESCED,__ATOMIC_RELEASE);
+	plan->operating=false;
+	mutex_unlock(&plan->lock);
+	return error;
+}
+
+int kexec_plan_cancel(kexec_plan*plan){
+	if(!plan)return EINVAL;
+	mutex_lock_uninterruptible(&plan->lock);
+	if(plan->operating||plan->state==KEXEC_PLAN_COMMITTED){
+		mutex_unlock(&plan->lock);
+		return EBUSY;
+	}
+	if(plan->state==KEXEC_PLAN_CANCELLED){
+		mutex_unlock(&plan->lock);
+		return 0;
+	}
+	bool rollback=plan->state==KEXEC_PLAN_QUIESCED;
+	plan->operating=true;
+	mutex_unlock(&plan->lock);
+	release_backend(plan,rollback);
+	mutex_lock_uninterruptible(&plan->lock);
+	__atomic_store_n(&plan->state,KEXEC_PLAN_CANCELLED,__ATOMIC_RELEASE);
+	plan->operating=false;
+	mutex_unlock(&plan->lock);
+	return 0;
+}
+
+noreturn void kexec_plan_commit(kexec_plan*plan){
+	PANIC_IF(!plan,"kexec commit without a prepared plan");
+	mutex_lock_uninterruptible(&plan->lock);
+	bool ready=!plan->operating&&plan->active&&plan->state==KEXEC_PLAN_QUIESCED&&plan->backend;
+	if(ready){
+		plan->operating=true;
+		__atomic_store_n(&plan->state,KEXEC_PLAN_COMMITTED,__ATOMIC_RELEASE);
+	}
+	mutex_unlock(&plan->lock);
+	PANIC_IF(!ready,"kexec commit without quiesced resources");
+	plan->backend->commit(plan,plan->context);
+	panic("kexec backend %s returned from commit",plan->backend->name);
+}

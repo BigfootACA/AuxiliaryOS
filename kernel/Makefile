@@ -3,6 +3,7 @@ include $(TOPDIR)/kernel/drivers/Makefile
 include $(TOPDIR)/kernel/network/Makefile
 include $(TOPDIR)/kernel/video/Makefile
 include $(TOPDIR)/kernel/kernel/Makefile
+include $(TOPDIR)/kernel/kexec/Makefile
 include $(TOPDIR)/kernel/lib/Makefile
 include $(TOPDIR)/kernel/fs/Makefile
 include $(TOPDIR)/kernel/tty/Makefile
