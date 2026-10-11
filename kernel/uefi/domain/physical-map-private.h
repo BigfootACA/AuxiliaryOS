@@ -12,7 +12,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/firmware/efi-domain.h>
 
-#define EFI_MAP_CAPTURE_CHUNK_PAGES 128U
+#define EFI_MAP_CAPTURE_CHUNK_PAGES 512U
 
 typedef struct efi_map_page_snapshot{
 	efi_memory_type type;
@@ -40,6 +40,6 @@ extern int efi_map_capture_prepare(void);
 /* Caller holds snapshot_lock and validates the global version immediately after capture. */
 extern int efi_map_capture(efi_domain*viewer,size_t*ranges);
 extern efi_map_page_snapshot*efi_map_capture_next(efi_map_capture_cursor*cursor,size_t remaining,size_t*count);
-extern void efi_inventory_capture_pages(efi_domain*viewer,uintn_t physical,efi_map_page_snapshot*pages,size_t count);
+extern void efi_inventory_capture_range(efi_domain*viewer,const memory_map*range,efi_map_capture_cursor cursor);
 
 #endif

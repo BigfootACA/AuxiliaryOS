@@ -32,38 +32,56 @@ void efi_inventory_remove(efi_domain*domain){
 	efi_inventory_unlock();
 }
 
-void efi_inventory_capture_pages(efi_domain*viewer,uintn_t physical,efi_map_page_snapshot*pages,size_t count){
-	uintn_t end=physical+count*PAGE_SIZE;
-	spinlock_lock(&inventory_lock);
-	for(list*l=list_first(inventory_domains);l;l=list_next(l)){
-		container_val(domain,l,efi_domain,inventory);
-		for(list*n=list_first(domain->regions);n;n=list_next(n)){
-			container_val(region,n,efi_memory_region,node);
-			uintn_t start=mm_pinned_phys(region->memory),limit=start+mm_pinned_size(region->memory);
-			for(uintn_t address=MAX(start,physical);address<MIN(limit,end);address+=PAGE_SIZE){
-				efi_map_page_snapshot*page=&pages[(address-physical)/PAGE_SIZE];
-				page->overlaid=true;
-				page->type=region->type;
-				page->prot=region->prot;
-			}
-		}
-		uintn_t base=mm_pinned_phys(domain->memory),limit=base+domain->pages*PAGE_SIZE;
-		if(base>=end||limit<=physical)continue;
-		uintn_t first=MAX(base,physical),last=MIN(limit,end);
-		for(uintn_t address=first;address<last;address+=PAGE_SIZE){
-			const efi_page_record*record=&domain->records[(address-base)/PAGE_SIZE];
-			efi_map_page_snapshot*page=&pages[(address-physical)/PAGE_SIZE];
+static void overlay(
+	efi_domain*viewer,efi_domain*domain,const memory_map*range,efi_map_capture_cursor cursor,
+	uintn_t start,size_t size,efi_memory_type type,uint32_t prot,const efi_page_record*records
+){
+	uintn_t first=MAX(start,range->base),last=MIN(start+size,range->base+range->size);
+	if(first>=last)return;
+	size_t skip=(first-range->base)/PAGE_SIZE;
+	while(skip){
+		size_t count=0;
+		if(!efi_map_capture_next(&cursor,skip,&count))return;
+		skip-=count;
+	}
+	for(uintn_t address=first;address<last;){
+		size_t count=0;
+		efi_map_page_snapshot*pages=efi_map_capture_next(&cursor,(last-address)/PAGE_SIZE,&count);
+		if(!pages)return;
+		for(size_t i=0;i<count;i++){
+			efi_map_page_snapshot*page=pages+i;
 			page->overlaid=true;
+			if(!records){
+				page->type=type;
+				page->prot=prot;
+				continue;
+			}
+			const efi_page_record*record=records+(address-start)/PAGE_SIZE+i;
 			if(record->source==EFI_ALLOCATION_FREE){
 				page->type=viewer==domain?efi_conventional_memory:efi_reserved_memory_type;
 				page->prot=VM_READ|VM_WRITE|VM_EXEC;
 			}else{
 				page->type=record->type;
-				/* GetMemoryMap describes image allocation extents. Section PTE
-				 * protection cannot imply RO/XP for the complete image. */
+				/* Allocation attributes stay conservative for mixed PE sections. */
 				page->prot=record->source==EFI_ALLOCATION_IMAGE?efi_allocation_prot(record->type):record->prot;
 			}
 		}
+		address+=count*PAGE_SIZE;
+	}
+}
+
+void efi_inventory_capture_range(efi_domain*viewer,const memory_map*range,efi_map_capture_cursor cursor){
+	spinlock_lock(&inventory_lock);
+	for(list*l=list_first(inventory_domains);l;l=list_next(l)){
+		container_val(domain,l,efi_domain,inventory);
+		for(list*n=list_first(domain->regions);n;n=list_next(n)){
+			container_val(region,n,efi_memory_region,node);
+			overlay(viewer,domain,range,cursor,mm_pinned_phys(region->memory),mm_pinned_size(region->memory),region->type,region->prot,NULL);
+		}
+		overlay(
+			viewer,domain,range,cursor,mm_pinned_phys(domain->memory),domain->pages*PAGE_SIZE,
+			efi_reserved_memory_type,0,domain->records
+		);
 	}
 	spinlock_unlock(&inventory_lock);
 }

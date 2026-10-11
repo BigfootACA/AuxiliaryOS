@@ -109,6 +109,9 @@ int efi_map_capture(efi_domain*viewer,size_t*ranges){
 		const memory_map*range=&efi_map_snapshot_ranges[i];
 		if(range->type!=MEM_HEAP&&range->type!=MEM_KERNEL)continue;
 		if(range->base%PAGE_SIZE||range->size%PAGE_SIZE||range->base>UINTN_MAX-range->size)return EINVAL;
+		efi_map_capture_cursor first=cursor;
+		uintn_t execute_end=range->base;
+		bool executable=false;
 		for(uintn_t address=range->base;address<range->base+range->size;){
 			size_t count=0;
 			mm_physical_use uses[EFI_MAP_CAPTURE_CHUNK_PAGES];
@@ -118,12 +121,19 @@ int efi_map_capture(efi_domain*viewer,size_t*ranges){
 			for(size_t page=0;page<count;page++){
 				mm_physical_use use=range->type==MEM_HEAP?uses[page]:MM_PHYSICAL_KERNEL;
 				pages[page]=(efi_map_page_snapshot){.use=use};
-				if(use==MM_PHYSICAL_KERNEL)
-					pages[page].kernel_executable=mm_inventory_kernel_executable(address+page*PAGE_SIZE);
+				if(range->type==MEM_KERNEL){
+					uintn_t physical=address+page*PAGE_SIZE;
+					if(physical>=execute_end){
+						size_t span=mm_inventory_kernel_execute_span(physical,range->base+range->size-physical,&executable);
+						if(!span||span%PAGE_SIZE||span>range->base+range->size-physical)return EINVAL;
+						execute_end=physical+span;
+					}
+					pages[page].kernel_executable=executable;
+				}
 			}
-			efi_inventory_capture_pages(viewer,address,pages,count);
 			address+=count*PAGE_SIZE;
 		}
+		efi_inventory_capture_range(viewer,range,first);
 	}
 	return 0;
 }
