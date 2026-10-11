@@ -116,11 +116,38 @@ const efi_hii_font_choice*efi_hii_font_select(const efi_hii_font_catalog*catalog
 		container_val(choice,l,efi_hii_font_choice,node);
 		efi_hii_font_package*font=choice->package;
 		if(font->simple)continue;
+		if(!wcscmp(font->name,L"sysdefault")&&font->cell.height==EFI_GLYPH_HEIGHT&&!font->style)continue;
 		if(!(request->mask&EFI_FONT_INFO_ANY_FONT)&&wcscmp(font->name,request->name))continue;
 		bool size=font->cell.height==request->size||(request->mask&EFI_FONT_INFO_ANY_SIZE);
 		bool style=font->style==request->style||(request->mask&EFI_FONT_INFO_ANY_STYLE);
 		if(!pass&&size&&style)return choice;
 		if(pass&&(size||(request->mask&EFI_FONT_INFO_RESIZE))&&(style||(request->mask&EFI_FONT_INFO_RESTYLE)))return choice;
+	}
+	return NULL;
+}
+
+static bool same_font(const efi_hii_font_package*left,const efi_hii_font_package*right){
+	if(left->simple)return !right||right->simple||(!wcscmp(right->name,L"sysdefault")&&right->cell.height==EFI_GLYPH_HEIGHT&&!right->style);
+	if(!right||right->simple)return !wcscmp(left->name,L"sysdefault")&&left->cell.height==EFI_GLYPH_HEIGHT&&!left->style;
+	return left->cell.height==right->cell.height&&left->style==right->style&&!wcscmp(left->name,right->name);
+}
+
+bool efi_hii_font_choice_first(const efi_hii_font_catalog*catalog,const efi_hii_font_choice*choice){
+	if(same_font(choice->package,NULL))return false;
+	for(list*l=list_first(catalog->choices);l;l=list_next(l)){
+		container_val(other,l,efi_hii_font_choice,node);
+		if(other==choice)return true;
+		if(same_font(choice->package,other->package))return false;
+	}
+	return false;
+}
+
+const efi_hii_glyph*efi_hii_font_catalog_glyph(const efi_hii_font_catalog*catalog,const efi_hii_font_choice*choice,uint16_t code){
+	for(list*l=list_first(catalog->choices);l;l=list_next(l)){
+		container_val(other,l,efi_hii_font_choice,node);
+		if(!same_font(other->package,choice?choice->package:NULL))continue;
+		const efi_hii_glyph*glyph=efi_hii_font_glyph_find(other->package,code);
+		if(glyph)return glyph;
 	}
 	return NULL;
 }

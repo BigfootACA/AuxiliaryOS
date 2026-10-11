@@ -45,6 +45,9 @@ typedef struct efi_hii_font_cursor{
 typedef struct efi_hii_render_glyph{
 	efi_hii_glyph_info cell;
 	uint8_t*coverage;
+	unsigned ink_right;
+	unsigned ink_bottom;
+	bool nonspacing;
 	bool unknown;
 }efi_hii_render_glyph;
 
@@ -82,6 +85,8 @@ extern void efi_hii_font_catalog_free(efi_hii_font_catalog*catalog);
 extern efi_status efi_hii_font_request_read(efi_hii_database*state,uintn_t address,efi_hii_font_request*request);
 extern efi_status efi_hii_font_text_read(efi_hii_database*state,uintn_t address,char16**text,size_t*units);
 extern const efi_hii_font_choice*efi_hii_font_select(const efi_hii_font_catalog*catalog,const efi_hii_font_request*request);
+extern bool efi_hii_font_choice_first(const efi_hii_font_catalog*catalog,const efi_hii_font_choice*choice);
+extern const efi_hii_glyph*efi_hii_font_catalog_glyph(const efi_hii_font_catalog*catalog,const efi_hii_font_choice*choice,uint16_t code);
 extern efi_status efi_hii_font_render_glyph(
 	const efi_hii_font_catalog*catalog,const efi_hii_font_request*request,uint16_t character,bool replace,efi_hii_render_glyph*glyph
 );

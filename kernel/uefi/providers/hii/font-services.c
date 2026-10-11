@@ -32,9 +32,11 @@ static bool available(const efi_hii_font_catalog*catalog,const efi_hii_font_choi
 	if(!text)return true;
 	for(size_t i=0;text[i];i++){
 		uint16_t character=text[i];
-		if(character=='\n'||character=='\r'||(character>=0xf600&&character<=0xf8ff))continue;
+		if(character=='\n'||character=='\r'||character=='\f'||character==0x2028||character==0x2029||character==0x200b||
+			(character>=EFI_HII_CONTROL_STYLE_BASE+0x20&&character<=EFI_HII_CONTROL_STYLE_BASE+0x2b)||
+			(character>=EFI_HII_CONTROL_FONT_BASE&&character<=EFI_HII_CONTROL_SIZE_BASE+255))continue;
 		if(choice){
-			const efi_hii_glyph*glyph=efi_hii_font_glyph_find(choice->package,character);
+			const efi_hii_glyph*glyph=efi_hii_font_catalog_glyph(catalog,choice,character);
 			if(!glyph||glyph->encoding==EFI_HII_GLYPH_VARIABLE)return false;
 		}else{
 			efi_hii_font_request request={.size=EFI_GLYPH_HEIGHT};
@@ -85,7 +87,7 @@ efi_status efi_hii_font_info(efi_hii_database*state,const uint64_t*args){
 			if(choice->handle==previous->handle&&choice->offset==previous->offset&&fingerprint(choice)==previous->fingerprint)after=true;
 			continue;
 		}
-		if(matches(&request,choice)&&available(&catalog,choice,text)){
+		if(efi_hii_font_choice_first(&catalog,choice)&&matches(&request,choice)&&available(&catalog,choice,text)){
 			selected=choice;
 			break;
 		}

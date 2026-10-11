@@ -3,15 +3,13 @@
 #include"font-render-private.h"
 
 static efi_status system_glyph(const efi_hii_font_catalog*catalog,uint16_t character,efi_hii_render_glyph*out){
-	for(list*l=list_first(catalog->choices);l;l=list_next(l)){
-		container_val(choice,l,efi_hii_font_choice,node);
-		if(!choice->package->simple)continue;
-		const efi_hii_glyph*glyph=efi_hii_font_glyph_find(choice->package,character);
-		if(!glyph)continue;
+	const efi_hii_glyph*glyph=efi_hii_font_catalog_glyph(catalog,NULL,character);
+	if(glyph){
 		size_t size=0;
 		efi_status status=efi_hii_glyph_coverage(glyph,&out->coverage,&size);
 		if(status!=EFI_SUCCESS)return status;
 		out->cell=glyph->cell;
+		out->nonspacing=!!(glyph->attributes&EFI_GLYPH_NON_SPACING);
 		return EFI_SUCCESS;
 	}
 	if((character<32||character>126)&&character!=0xfffd)return EFI_NOT_FOUND;
@@ -27,6 +25,12 @@ static efi_status system_glyph(const efi_hii_font_catalog*catalog,uint16_t chara
 	out->coverage=coverage;
 	out->cell=(efi_hii_glyph_info){EFI_GLYPH_WIDTH,EFI_GLYPH_HEIGHT,0,0,EFI_GLYPH_WIDTH};
 	return EFI_SUCCESS;
+}
+
+static bool system_matches(const efi_hii_font_request*request){
+	return (!wcscmp(request->name,L"sysdefault")||(request->mask&EFI_FONT_INFO_ANY_FONT))&&
+		(request->size==EFI_GLYPH_HEIGHT||(request->mask&(EFI_FONT_INFO_ANY_SIZE|EFI_FONT_INFO_RESIZE)))&&
+		(!request->style||(request->mask&(EFI_FONT_INFO_ANY_STYLE|EFI_FONT_INFO_RESTYLE)));
 }
 
 static efi_status scale(efi_hii_render_glyph*glyph,unsigned target,unsigned original){
@@ -80,19 +84,20 @@ efi_status efi_hii_font_render_glyph(
 	unsigned native_size=EFI_GLYPH_HEIGHT;
 	uint32_t native_style=0;
 	if(choice){
-		const efi_hii_glyph*glyph=efi_hii_font_glyph_find(choice->package,character);
+		const efi_hii_glyph*glyph=efi_hii_font_catalog_glyph(catalog,choice,character);
 		if(!glyph&&replace){
-			glyph=efi_hii_font_glyph_find(choice->package,0xfffd);
+			glyph=efi_hii_font_catalog_glyph(catalog,choice,0xfffd);
 			out->unknown=true;
 		}
 		if(glyph){
 			size_t size=0;
 			status=efi_hii_glyph_coverage(glyph,&out->coverage,&size);
 			out->cell=glyph->cell;
+			out->nonspacing=!!(glyph->attributes&EFI_GLYPH_NON_SPACING);
 		}
 		native_size=choice->package->cell.height;
 		native_style=choice->package->style;
-	}else status=system_glyph(catalog,character,out);
+	}else if(system_matches(request))status=system_glyph(catalog,character,out);
 	if(status==EFI_NOT_FOUND&&replace){
 		status=system_glyph(catalog,0xfffd,out);
 		out->unknown=true;
@@ -105,6 +110,10 @@ efi_status efi_hii_font_render_glyph(
 	if(status!=EFI_SUCCESS){
 		free(out->coverage);
 		out->coverage=NULL;
+	}else for(unsigned y=0;y<out->cell.height;y++)for(unsigned x=0;x<out->cell.width;x++){
+		if(!out->coverage[y*out->cell.width+x])continue;
+		out->ink_right=MAX(out->ink_right,x+1);
+		out->ink_bottom=MAX(out->ink_bottom,y+1);
 	}
 	return status;
 }
