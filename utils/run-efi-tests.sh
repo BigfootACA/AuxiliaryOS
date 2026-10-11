@@ -44,6 +44,7 @@ summary_pattern+='|EFI notification self test done:'
 summary_pattern+='|EFI RTC self test done:'
 summary_pattern+='|EFI retained runtime self test done:'
 summary_pattern+='|ACPI snapshot self test done:'
+summary_pattern+='|ACPI generation self test done:'
 summary_pattern+='|EFI retained binding self test done:'
 summary_pattern+='|EFI callback self test done:'
 summary_pattern+='|EFI protocol open self test done:'
@@ -240,6 +241,10 @@ run_case(){
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ACPI snapshot self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'ACPI generation self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	if command -v iasl >/dev/null 2>&1;then
+		python3 utils/check-acpi-aml.py --log "$log" --output "$LOGDIR/$name-aml"
+	fi
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -334,7 +339,8 @@ run_case(){
 	grep -aE "$summary_pattern" "$log"
 }
 
-selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,efi-config,mm-inventory,efi-map,efi-path-protocol,efi-management,efi-variable,efi-event'
+selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,acpi-generation,efi-config,mm-inventory,efi-map,efi-path-protocol'
+selectors+=',efi-management,efi-variable,efi-event'
 selectors+=',efi-notify'
 selectors+=',efi-rtc'
 selectors+=',efi-retained'
@@ -428,6 +434,10 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'inherited ACPI source' "$LOGDIR/uefi.log"
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ACPI snapshot self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'ACPI generation self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	if command -v iasl >/dev/null 2>&1;then
+		python3 utils/check-acpi-aml.py --log "$LOGDIR/uefi.log" --output "$LOGDIR/uefi-aml"
+	fi
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
