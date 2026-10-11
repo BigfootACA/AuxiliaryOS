@@ -71,7 +71,7 @@ static bool map_pages(probe_translation*map,const efi_memory_descriptor*descript
 }
 
 mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe){
-	if(!probe)EPRET(EINVAL);
+	if(!probe||!probe->runtime_count||probe->runtime_count>ARRAY_SIZE(probe->runtime_map))EPRET(EINVAL);
 	probe_translation map={.memory=mm_pinned_alloc(PROBE_TABLE_ORDER)};
 	if(!map.memory)return NULL;
 	mmu_table*root=next_table(&map),*first=next_table(&map);
@@ -88,7 +88,7 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe){
 		entry->block.priv_noexec=!i;
 		entry->block.unpriv_noexec=true;
 	}
-	for(size_t i=0;i<ARRAY_SIZE(probe->runtime_map);i++){
+	for(size_t i=0;i<probe->runtime_count;i++){
 		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
 		uint64_t end=descriptor->physical_start.uintn+descriptor->pages*PAGE_SIZE;
 		if(end>PROBE_IDENTITY_END||!map_pages(&map,descriptor,true)||!map_pages(&map,descriptor,false)){

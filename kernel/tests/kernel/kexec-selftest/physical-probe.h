@@ -25,8 +25,10 @@
 #define KEXEC_PROBE_VARIABLE_VALUE 0x713a9825
 #define KEXEC_PROBE_EFI_RESET_SHUTDOWN 2
 #define KEXEC_PROBE_RUNTIME_MAP_STRIDE 40
-#define KEXEC_PROBE_RUNTIME_MAP_SIZE (3*KEXEC_PROBE_RUNTIME_MAP_STRIDE)
-#define KEXEC_PROBE_TRANSLATION_ROOT_OFFSET (KEXEC_PROBE_RUNTIME_MAP_OFFSET+KEXEC_PROBE_RUNTIME_MAP_SIZE)
+#define KEXEC_PROBE_RUNTIME_MAP_CAPACITY 16
+#define KEXEC_PROBE_RUNTIME_MAP_SIZE (KEXEC_PROBE_RUNTIME_MAP_CAPACITY*KEXEC_PROBE_RUNTIME_MAP_STRIDE)
+#define KEXEC_PROBE_RUNTIME_COUNT_OFFSET (KEXEC_PROBE_RUNTIME_MAP_OFFSET+KEXEC_PROBE_RUNTIME_MAP_SIZE)
+#define KEXEC_PROBE_TRANSLATION_ROOT_OFFSET (KEXEC_PROBE_RUNTIME_COUNT_OFFSET+8)
 #define KEXEC_PROBE_TRANSLATION_TCR_OFFSET (KEXEC_PROBE_TRANSLATION_ROOT_OFFSET+8)
 #define KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET (KEXEC_PROBE_TRANSLATION_TCR_OFFSET+8)
 #define KEXEC_PROBE_NOTIFICATION_OFFSET (KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET+8)
@@ -86,7 +88,8 @@ typedef struct kexec_physical_probe{
 	uint64_t variable_size;
 	char16 variable_name[4];
 	efi_guid variable_guid;
-	efi_memory_descriptor runtime_map[3];
+	efi_memory_descriptor runtime_map[KEXEC_PROBE_RUNTIME_MAP_CAPACITY];
+	uint64_t runtime_count;
 	uint64_t translation_root;
 	uint64_t translation_tcr;
 	uint64_t virtual_runtime;
@@ -112,6 +115,7 @@ static_assert(offsetof(kexec_physical_probe,time)==KEXEC_PROBE_TIME_OUTPUT_OFFSE
 static_assert(offsetof(kexec_physical_probe,variable_size)==KEXEC_PROBE_VARIABLE_SIZE_OFFSET,"physical variable size ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_map)==KEXEC_PROBE_RUNTIME_MAP_OFFSET,"physical virtual-map ABI");
 static_assert(sizeof(efi_memory_descriptor)==KEXEC_PROBE_RUNTIME_MAP_STRIDE,"physical map stride ABI");
+static_assert(offsetof(kexec_physical_probe,runtime_count)==KEXEC_PROBE_RUNTIME_COUNT_OFFSET,"runtime descriptor count ABI");
 static_assert(offsetof(kexec_physical_probe,translation_root)==KEXEC_PROBE_TRANSLATION_ROOT_OFFSET,"physical translation root ABI");
 static_assert(offsetof(kexec_physical_probe,translation_tcr)==KEXEC_PROBE_TRANSLATION_TCR_OFFSET,"physical translation control ABI");
 static_assert(offsetof(kexec_physical_probe,virtual_runtime)==KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET,"virtual Runtime table ABI");

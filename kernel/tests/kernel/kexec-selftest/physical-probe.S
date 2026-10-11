@@ -219,8 +219,9 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	orr x1, x1, x2
 	msr sctlr_el1, x1
 	isb
-	mov x0, #KEXEC_PROBE_RUNTIME_MAP_SIZE
+	ldr x0, [x19, #KEXEC_PROBE_RUNTIME_COUNT_OFFSET]
 	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
+	mul x0, x0, x1
 	mov x2, #1
 	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
@@ -332,7 +333,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 .Lprobe_success:
 	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
 	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
-	.asciz "notification/hook/cached stub verified\r\n"
+	.asciz "notification/hook/cached stub verified, production RS activation verified\r\n"
 .Lprobe_failure:
 	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
 .balign 16
