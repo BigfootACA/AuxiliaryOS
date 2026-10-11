@@ -3,7 +3,8 @@
 更新日期：2026-10-11。
 
 状态：原生 EL0 EFI、HelloWorld、FDT/SMBIOS、全机 GetMemoryMap、管理接口、易失变量和基础事件已通过 KVM。
-继续补齐控制台输入、设备协议、通知回调、DXE、virt、kexec/EBS 和 ACPI；下列阶段验收仍按实际能力分别记录。
+当前优先让未修改的 Linux EFI stub 和 Windows ARM64 加载链完成整机启动；先实现必要的 kexec/EBS、独立 RS 和 ACPI。
+EL1 执行、virt 和其他非启动必需的扩展补全安排在第五阶段；下列阶段验收仍按实际能力分别记录。
 本文记录已确认需求、实施路线和待讨论的架构问题；不得将建议或未验证方案写成已完成能力。
 
 ## 1. 已确认需求与决策
@@ -37,10 +38,14 @@
 - 尽可能实现 UEFI 标准协议，按协议族建立覆盖矩阵和验收，不将支持范围固定为四个启动器的最小需求。
 - 默认物理内存分类：内核可执行为 BootServicesCode、内核不可执行为 BootServicesData、用户可执行为 LoaderCode、用户不可执行为 LoaderData。
 - FreePool/FreePages 必须校验对应 AllocatePool/AllocatePages 的分配来源，不能释放仅因出现在内存图或地址空间中的内存。
-- HII 的剩余补全安排在第五阶段查缺补漏；保留已验证的基础协议，优先推进前四阶段的应用、DXE、virt、kexec/EBS、ACPI 和系统启动验收。
+- HII 的剩余补全安排在第五阶段查缺补漏；保留已验证的基础协议。
+- 最新优先级：前四阶段集中完成 Linux/Windows 整机启动。EFI 在交接前先使用现有 EL0 路径；EL1 执行和整个 virt 子系统移到第五阶段。
+- 完整 DXE/FV2、线程扩展/MP Services、扩展协议及完整启动器兼容性等非启动必需能力也移到第五阶段；只将实际加载链证明必需的缺口提前。
+- 第五阶段保留所有原需求，不缩减最终兼容范围。已验证功能继续保留，新增非必需草稿单独备份，不纳入当前构建。
 
 建议配置为两个独立维度：`execution=el0|el1` 与 `handoff=kexec|vm`。
 显式选择不支持的执行级别必须返回错误，不能悄悄切换。交接后端在创建 Runtime 时确定，EBS 后不可切换。
+第五阶段之前使用现有 EL0 执行与整机 `handoff=kexec`；这不改变 EBS 成功后交还 EL1/EL2 的要求，也不依赖新增 virt 引擎。
 未指定 execution 时按引擎实际可用性选择，不仅检查 CPU 特性位或编译选项；默认选择结果应可查询。
 虚拟化增加 `engine=nvhe|vhe|gunyah`。可用引擎决定未指定 execution 时默认选择 EL1，用户可显式选择 EL0；引擎不覆盖 Runtime 的交接方式。
 `handoff=vm` 的 EBS 仅退出客户 EFI Boot Services，不清理宿主；整机交接权限不被取消，但须显式选择整机路径。
@@ -404,9 +409,10 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] 按指定 BootServices/Loader 类型生成真实物理内存图，验证 Allocate/Free 来源记录和非法释放拒绝（KVM 1/4 核及 AAVMF）。
 - [x] 自动直接复制已有 FDT/SMBIOS 到配置表，无有效 SMBIOS 时生成基础表；副本恒等映射且不影响内核/其他域（KVM 直接启动及 AAVMF SMBIOS3 继承）。
 
-### 第二阶段：基础应用和 DXE
+### 第二阶段：整机启动所需 EFI 基础
 
-- [ ] 设备协议、DevicePath、事件、变量、镜像链式加载、完整 DXE、线程扩展和 MP Services。
+- [ ] 复核实际 Linux EFI stub/Windows 加载链所需的设备协议、DevicePath、事件、变量、镜像加载及内存分配；按真实错误补齐启动阻塞项。
+  以下已完成条目保留为能力和回归记录，不要求继续补齐同族扩展后才进入第三、第四阶段。
 - [x] 易失变量的查询、枚举、追加、删除、容量限制及 GetTime/高位单调计数，通过原生 EFI 调用桥和域隔离回归。
 - [x] 无通知回调事件、相对/周期/取消定时器、Signal/Check/Wait/Close、多事件等待及空 EventGroup 的 CreateEventEx，通过 KVM 1/4 核。
 - [x] RegisterProtocolNotify 注册、协议安装/重装事件信号、registration key 的三种 Locate 查询；独立游标和失败重试通过原生 EFI 回归。
@@ -426,7 +432,6 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] GOP QueryMode/SetMode、四种 Blt 及 SetMode 后的真实物理 framebuffer；Runtime 隔离、直接写入自动刷新及宿主像素验证通过完整 KVM 矩阵。
 - [x] GOP 发布前初始化模式及物理 framebuffer；真实 VirtIO-GPU EDID、Discovered/Active 和平台 Override 通过完整 KVM 矩阵。
 - [x] EFI DXE 安装的 EDID Override 消费：驻留 GetEdid 五参数、后台派发、嵌套服务、重装/取消/卸载及故障隔离通过完整 KVM 矩阵。
-- [ ] 完整显示总线路径、EDID 时序与模式过滤、真实硬件热插拔及 EBS 后 framebuffer 交接。
 - [x] HII Database 十一项方法、包副本/句柄、按类型及 GUID 更新、同步 NEW/REMOVE/ADD/EXPORT 回调、键盘布局与变更事件，通过四组 KVM。
 - [x] HII String 五项方法、语言/别名匹配与 RFC4647 回退、跨语言 ID 保留、字体信息 Pool 所有权、真实包修改/导出和新语言同步通知，通过四组 KVM。
 - [x] HII 图像包的调色板、逐行填充、透明像素、duplicate/skip、区间/尺寸检查和有边界的压缩数据视图，通过四组 KVM。
@@ -440,44 +445,51 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] HII ConfigRouting 六项方法、块转换/备用配置筛选、真实 ConfigAccess 驱动的提取/导出/应用及故障回收，通过四组 KVM。
 - [x] IFR 作用域/表单集/三种变量存储元数据、无 ConfigAccess 时的 EFI 变量路由后端及原子局部更新，通过四组 KVM。
 - [x] 有界 FV/FFS2/FFS3 头部和文件校验、独立快照及嵌套 section 提取；DEPEX 校验/布尔求值和 BEFORE/AFTER/SOR 元数据，通过四组 KVM。
-- [ ] FV2/DXE Services 标准入口、标准压缩/GUID 提取器和完整 DXE 依赖分派；HII 剩余补全见第五阶段。
 - [x] 按最长匹配 DevicePath Handle 调用已发布 SimpleFS/File、LoadFile2/LoadFile 镜像来源；BootPolicy、五参数 ABI、分段读取、错误回收和故障隔离通过四组 KVM。
 - [x] PE/COFF 中命名 HII 资源解析、包列表边界检查和 EFI_HII_PACKAGE_LIST_PROTOCOL 原子发布；App/DXE、通知、只读权限及卸载回收通过四组 KVM。
-- [ ] EBS/虚拟地址切换的阶段通知、独立交接后回调、PI MP Services/线程扩展及 NV 变量持久化。
-- [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；两种执行级别运行同一套服务和协议测试。
-- [ ] EFI Shell 列设备、访问文件、运行应用；systemd-boot、GRUB2、embloader 读取配置、显示菜单和加载镜像。
-- [ ] DXE 依赖分派、协议通知、绑定/解绑、并发分配、文件访问、回调重入与故障清理。
-- [ ] 独立 virt 核心与 Linux KVM UAPI，未加载 EFI 时完成最小 VMM 的 VM/vCPU/memslot/寄存器/MMIO/IRQ 往返测试。
-- [ ] 按协议覆盖矩阵扩展纯软件、设备、网络和 HII 能力，记录每组完整程度，不止验收固定启动器。
+- [ ] 使用未修改的 Linux EFI stub 和选定 Windows ARM64 加载器，确认能获得镜像、initrd/启动盘、命令行及真实配置表。
+- [ ] 按实际 Image/加载器需求补齐 EFI 物理池容量、对齐/地址选择和必要的 EL0 指令模拟，保持来源校验及真实内存图。
 
 ### 第三阶段：kexec、EBS 和 Linux
 
-- [ ] 不创建 EFI Runtime，通过 Linux kexec_load/kexec_file_load/reboot ABI 直接启动 Linux 到 initramfs shell。
-- [ ] EFI 整机交接及 VM 交接分别到达 Linux shell；覆盖 EL0 和 VHE EL1。
+- [ ] 建设独立、可复用的整机 kexec 核心和 ARM64 交接跳板，供原生 Linux Image 和 EFI EBS 共用；Linux 用户态 syscall/工具补全移到第五阶段。
+- [ ] 以现有 EL0 EFI 运行环境加载未修改的 Linux EFI stub，成功 EBS 后完成整机交接，进入 Linux initramfs shell。
+- [ ] 原生 Linux Image 的直接入口可用于验证通用交接核心，不能替代上面的 EFI stub/EBS 启动验收。
 - [ ] 验证 EBS 重试、MMU 切换、内存图、SMP、启动盘、控制台、CPU/DMA 静止及交接前失败恢复。
-- [ ] 验证新系统的 RS 调用、虚拟地址切换；客户机退出后宿主继续工作。
+- [ ] 实现启动后实际需要的独立 RS、EBS/虚拟地址切换通知和指针转换，验证不再依赖旧宿主的 syscall、调度器或驱动。
+- [ ] framebuffer、启动盘、串口和实际启动必需设备完成可再次初始化的交接，保证 Linux/Windows 继续使用所发布的资源。
 - [ ] EBS 返回点直接核对 CurrentEL、MMU、DAIF、CPU 数量、设备 DMA 静止状态及存活内存；覆盖 EL1 和 EL2 整机交接。
-- [ ] 分别验收 nVHE、VHE、Gunyah 的能力探测、客户启动、内存隔离、IRQ 和销毁；Gunyah 需要实际提供它的环境。
 - [ ] 验证任意 App/DXE 发起交接、多个 Runtime 同时竞争、AP 调用汇合 BSP，以及失败不破坏原环境。
 - [ ] 验证交接后变量/RTC 读取正常、修改请求被正确拒绝，不执行旧宿主 stub。
-- [ ] 分别验收下游私有和主线投稿 Gunyah ABI；DroidVM 伪非保护模式完成 shim、运行时 SHARE/accept、执行权限和失败回收测试。
-- [ ] KVM API 在无 EFI 的独立 VMM 中启动 ARM64 Linux；Gunyah 无法提供的能力不虚报。
 
 ### 第四阶段：ACPI 和 Windows ARM64
 
 - [ ] DT→ACPI 通用生成器、ACPI Table 协议，生成 RSDP/XSDT、FADT、MADT、GTDT、DSDT/SSDT。
-- [ ] 按平台生成 SPCR、DBG2、MCFG、IORT、PPTT 等表，校验资源、IRQ、CPU 拓扑及 AML。
-- [ ] 驱动 ACPI 回调、对象库、AML builder、生成器及 EFI 发布分层；首批接入 PL011、PCIe 根桥、SMMU/ITS。
-- [ ] 测试提供者顺序无关、跨表 token 解析、多串口 Console 选择、重复节点、设备移除并发、事务失败及宿主/客户机资源隔离。
+- [ ] 按 QEMU 实际启动需求生成 SPCR、MCFG 及必需的 IORT/PPTT/DBG2 等记录，校验资源、IRQ、CPU 拓扑及 AML；其他平台扩展移到第五阶段。
+- [ ] 保持驱动 ACPI 回调、对象库、AML builder、生成器及 EFI 发布分层；优先接入启动必需的 PL011、PCIe 根桥和 GIC/CPU/timer 描述。
+- [ ] 校验实际 QEMU 整机资源、跨表引用、唯一节点、生成失败回滚和 EFI 发布寿命，避免把宿主未交出的设备提供给新 OS。
 - [ ] 先验证 Linux ACPI 启动，再固定 Windows ARM64 WinPE 镜像、存储驱动及 QEMU 设备配置。
-- [ ] 整机/VM 后端分别进入 WinPE 命令行，识别启动盘和基本输入输出；实机另行验收。
+- [ ] 整机交接进入 Windows ARM64 WinPE 命令行，识别启动盘和基本输入输出；VM 后端及实机扩展移到第五阶段。
 
-### 第五阶段：查缺补漏与完整 HII
+### 第五阶段：EL1、virt、扩展兼容性与查缺补漏
 
-此阶段补齐前四阶段验收之外的协议和标准语义，不以完整 HII 作为推进 kexec/EBS、ACPI 或系统启动的前置条件。
+此阶段完成全部延后需求，不以 EL1/virt、完整 DXE/HII 或全部启动器兼容性作为整机 Linux/Windows 启动的前置条件。
+当实际加载链确实依赖某项延后功能时，只将对应必需部分提前，并记录触发条件和测试证据。
 已通过回归的 HII Database/String/Image/ImageEx/Font/FontEx/ConfigRouting 和 IFR 存储路由继续保留并纳入回归。
 FormBrowser/IFR 问题与表达式模型的未验证草稿已单独保留，不纳入已完成能力或生产构建；恢复时先核对代码和规范。
 
+- [ ] nVHE/VHE/Gunyah 的 EFI EL1 执行和服务桥；EL0/EL1 运行同一套服务和协议测试，恢复按引擎能力自动选择执行级别。
+- [ ] 独立 virt 核心与 Linux KVM UAPI；无 EFI 的 VMM 完成 VM/vCPU/memslot/寄存器/MMIO/IRQ 往返及 ARM64 Linux 启动。
+- [ ] 三种引擎的探测、隔离、IRQ、定时器和销毁；分别实现下游私有/主线投稿 Gunyah ABI 和 DroidVM 伪非保护模式。
+- [ ] EFI VM 交接分别进入 Linux shell 和 Windows ARM64 WinPE；客户退出后宿主继续工作，验证宿主/客户资源隔离。
+- [ ] Linux 兼容的 kexec_load/kexec_file_load/reboot ABI、原生用户工具、替换/卸载及独立 Linux 启动验收。
+- [ ] FV2/DXE Services 标准入口、标准压缩/GUID 提取器、完整 FV/DEPEX/依赖分派及 DXE 生命周期，恢复已备份的 FV2 草稿。
+- [ ] PI MP Services、自有线程扩展、AP 服务约束及非启动必需的并发/后台执行扩展。
+- [ ] NV 变量持久化及故障重建恢复，补齐未被初次系统启动覆盖的 Runtime Services 语义。
+- [ ] EFI Shell/systemd-boot/GRUB2/embloader 的完整菜单、文件和链式加载兼容性，使用真实未修改的程序验收。
+- [ ] 完整显示总线路径、EDID 时序/模式过滤及真实硬件热插拔；基础 framebuffer 交接保留在第三阶段。
+- [ ] 扩展存储/总线 pass-through、EFI 网络栈协议、管理协议及其他未被 Linux/Windows 加载链使用的标准协议。
+- [ ] 扩展 ACPI 提供者顺序、热移除/多串口/多 Runtime/客户资源测试，以及 Windows 实机适配。
 - [ ] FormBrowser2 的真实交互式 SendForm、BrowserCallback、表单导航及各类问题编辑，覆盖提交、取消和默认值操作。
 - [ ] 完整 IFR 问题/选项/表达式/条件/默认值及存储语义，验证未提交状态、非法输入、资源限额和错误恢复。
 - [ ] 浏览器 ConfigAccess 的 FORM_OPEN/RETRIEVE/CHANGING/CHANGED/SUBMITTED/FORM_CLOSE 回调流程，覆盖嵌套调用、并发及镜像生命周期。
@@ -617,6 +629,20 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
 - 配置表：公共 firmware table 提供者收集源，EFI 层直接复制 FDT/SMBIOS 并实例化配置条目，不使用 CoW。
 
 ### 9.2 实施顺序
+
+以下编号记录完整路线和已完成基础。当前优先级以本节的启动路线及第六节阶段安排为准，不继续按未完成协议族顺序补全。
+
+当前执行顺序（2026-10-11 更新）：
+
+1. 准备独立 `O=` 的最小 ARM64 Linux EFI/ACPI 测试构建和 initramfs，不使用 `/mnt/linux-mainline/build`。
+   现有 `build-agent2/linux-kvm-build` 为网络测试镜像，`CONFIG_EFI` 未启用，不能用它声称已验证 EFI/EBS。
+2. 用真实未修改的 Linux EFI stub 验证镜像加载、参数、initrd 和配置表；扩展必需的受控物理池及 EL0 指令处理。
+   当前参考 Image 文件约 8 MiB，默认 EFI 池只有 4 MiB；需按实际 PE 内存布局、initrd、重定位和服务开销规划容量，不能只调大文件上限。
+3. 实现通用 kexec 准备/搬移/设备静止/CPU 停驻/物理跳板及 EFI EBS 的 MapKey/事件/冻结/整机续执行交接。
+   保留原生 Linux Image 适配层与 EFI 无关的核心边界；Linux syscall 和用户工具完整兼容验收安排在第五阶段。
+4. 完成交接后必要的独立 RS 和有效内存类型，自动检查新 Linux 的 CurrentEL、MMU、启动盘、Console、SMP 和 initramfs shell。
+5. 接入框架化的启动必需 ACPI 表，先验证 Linux ACPI，再用指定的 Windows ARM64 WinPE 镜像验证真实加载链和命令行。
+6. 前四阶段启动验收后恢复第五阶段的 EL1/virt、DXE/FV2/HII、扩展协议和完整应用兼容性；不删除任何原需求。
 
 1. 核对 EFI/PE ABI 和原生 exec 路径，补齐共同格式分派及加载结果接口；旧 ELF 启动和 execve 行为作为回归基线。
    已接入进程启动/execve，增加入口参数与返回地址字段、加载器失败回收；PE32+ 解析、节装载和 DIR64 重定位已通过 KVM 测试。
