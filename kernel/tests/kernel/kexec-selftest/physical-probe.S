@@ -1,0 +1,150 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<defines.h>
+#include<kernel/core/asm.h>
+#include"physical-probe.h"
+#include"../../../kexec/arm64/handoff-private.h"
+
+.section .text,"ax",@progbits
+.balign 16
+DECL_ASM_FUNC(kexec_physical_probe_start)
+	sub sp, sp, #KEXEC_PROBE_FRAME_SIZE
+	stp x0, x1, [sp, #0]
+	stp x2, x3, [sp, #16]
+	stp x4, x5, [sp, #32]
+	stp x6, x7, [sp, #48]
+	stp x8, x9, [sp, #64]
+	stp x10, x11, [sp, #80]
+	stp x12, x13, [sp, #96]
+	stp x14, x15, [sp, #112]
+	stp x16, x17, [sp, #128]
+	stp x18, x19, [sp, #144]
+	stp x20, x21, [sp, #160]
+	stp x22, x23, [sp, #176]
+	stp x24, x25, [sp, #192]
+	stp x26, x27, [sp, #208]
+	stp x28, x29, [sp, #224]
+	str x30, [sp, #240]
+	add x1, sp, #KEXEC_PROBE_FRAME_SIZE
+	str x1, [sp, #KEXEC_PROBE_SP_OFFSET]
+	stp q0, q1, [sp, #KEXEC_PROBE_Q_OFFSET(0)]
+	stp q2, q3, [sp, #KEXEC_PROBE_Q_OFFSET(2)]
+	stp q4, q5, [sp, #KEXEC_PROBE_Q_OFFSET(4)]
+	stp q6, q7, [sp, #KEXEC_PROBE_Q_OFFSET(6)]
+	stp q8, q9, [sp, #KEXEC_PROBE_Q_OFFSET(8)]
+	stp q10, q11, [sp, #KEXEC_PROBE_Q_OFFSET(10)]
+	stp q12, q13, [sp, #KEXEC_PROBE_Q_OFFSET(12)]
+	stp q14, q15, [sp, #KEXEC_PROBE_Q_OFFSET(14)]
+	stp q16, q17, [sp, #KEXEC_PROBE_Q_OFFSET(16)]
+	stp q18, q19, [sp, #KEXEC_PROBE_Q_OFFSET(18)]
+	stp q20, q21, [sp, #KEXEC_PROBE_Q_OFFSET(20)]
+	stp q22, q23, [sp, #KEXEC_PROBE_Q_OFFSET(22)]
+	stp q24, q25, [sp, #KEXEC_PROBE_Q_OFFSET(24)]
+	stp q26, q27, [sp, #KEXEC_PROBE_Q_OFFSET(26)]
+	stp q28, q29, [sp, #KEXEC_PROBE_Q_OFFSET(28)]
+	stp q30, q31, [sp, #KEXEC_PROBE_Q_OFFSET(30)]
+	mrs x1, nzcv
+	str x1, [sp, #KEXEC_PROBE_NZCV_OFFSET]
+	mrs x1, sctlr_el1
+	str x1, [sp, #KEXEC_PROBE_SCTLR_OFFSET]
+	mrs x1, CurrentEL
+	str x1, [sp, #KEXEC_PROBE_EL_OFFSET]
+	mrs x1, daif
+	str x1, [sp, #KEXEC_PROBE_DAIF_OFFSET]
+	mrs x1, fpsr
+	str x1, [sp, #KEXEC_PROBE_FPSR_OFFSET]
+	mrs x1, fpcr
+	str x1, [sp, #KEXEC_PROBE_FPCR_OFFSET]
+	mov x19, x0
+	add x1, x19, #KEXEC_ARM64_X_OFFSET(0)
+	mov x2, sp
+	mov x3, #31
+.Lprobe_gpr:
+	ldr x4, [x1], #8
+	ldr x5, [x2], #8
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	subs x3, x3, #1
+	b.ne .Lprobe_gpr
+	add x1, x19, #KEXEC_ARM64_Q_OFFSET(0)
+	add x2, sp, #KEXEC_PROBE_Q_OFFSET(0)
+	mov x3, #64
+.Lprobe_simd:
+	ldr x4, [x1], #8
+	ldr x5, [x2], #8
+	cmp x4, x5
+	b.ne .Lprobe_fail
+	subs x3, x3, #1
+	b.ne .Lprobe_simd
+	ldr x1, [x19, #KEXEC_ARM64_SP_OFFSET]
+	ldr x2, [sp, #KEXEC_PROBE_SP_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	ldr x1, [x19, #KEXEC_ARM64_NZCV_OFFSET]
+	ldr x2, [sp, #KEXEC_PROBE_NZCV_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	ldr w1, [x19, #KEXEC_ARM64_FPSR_OFFSET]
+	ldr x2, [sp, #KEXEC_PROBE_FPSR_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	ldr w1, [x19, #KEXEC_ARM64_FPCR_OFFSET]
+	ldr x2, [sp, #KEXEC_PROBE_FPCR_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	ldr x1, [sp, #KEXEC_PROBE_EL_OFFSET]
+	cmp x1, #4
+	b.ne .Lprobe_fail
+	ldr x1, [sp, #KEXEC_PROBE_DAIF_OFFSET]
+	cmp x1, #0x3c0
+	b.ne .Lprobe_fail
+	ldr x1, [sp, #KEXEC_PROBE_SCTLR_OFFSET]
+	mov x2, #0x1005 /* M, C, I */
+	tst x1, x2
+	b.ne .Lprobe_fail
+	ldr x1, [x19, #KEXEC_PROBE_DATA_OFFSET]
+	mov x2, #0
+.Lprobe_payload:
+	ldrb w3, [x1, x2]
+	cmp x2, #64
+	b.hs .Lprobe_bss
+	cmp w3, #KEXEC_PROBE_MARKER
+	b.ne .Lprobe_fail
+	b .Lprobe_byte_done
+.Lprobe_bss:
+	cbnz w3, .Lprobe_fail
+.Lprobe_byte_done:
+	add x2, x2, #1
+	cmp x2, #0x3000
+	b.lo .Lprobe_payload
+	adr x20, .Lprobe_success
+	b .Lprobe_output
+.Lprobe_fail:
+	adr x20, .Lprobe_failure
+.Lprobe_output:
+	ldr x21, [x19, #KEXEC_PROBE_UART_OFFSET]
+.Lprobe_string:
+	ldrb w22, [x20], #1
+	cbz w22, .Lprobe_off
+.Lprobe_uart_wait:
+	ldr w23, [x21, #0x18]
+	tst w23, #KEXEC_PROBE_UART_TX_FULL
+	b.ne .Lprobe_uart_wait
+	str w22, [x21]
+	b .Lprobe_string
+.Lprobe_off:
+	dsb sy
+	movz x0, #8
+	movk x0, #0x8400, lsl #16 /* PSCI SYSTEM_OFF */
+	hvc #0
+.Lprobe_park:
+	wfe
+	b .Lprobe_park
+.Lprobe_success:
+	.asciz "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, DAIF masked, GPR/SIMD/SP/NZCV/FP restored, relocation/BSS correct\r\n"
+.Lprobe_failure:
+	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
+.balign 16
+END_ASM_FUNC(kexec_physical_probe_start)
+DECL_ASM_VAR(kexec_physical_probe_end)
+END_ASM_VAR(kexec_physical_probe_end)

@@ -3,3 +3,8 @@ target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/reso
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/moves.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/transaction.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/image.c.o
+ifeq ($(ARCH),arm64)
+target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/architecture.c.o
+target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/physical.c.o
+target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/physical-probe.S.o
+endif

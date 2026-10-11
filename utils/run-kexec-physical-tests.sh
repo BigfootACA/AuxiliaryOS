@@ -1,0 +1,53 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# Actual one-CPU ARM64 identity/MMU-off continuation and relocation regression.
+
+set -euo pipefail
+TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$TOPDIR"
+BUILD_DIR="${O:-$TOPDIR/build-agent2}"
+case "$BUILD_DIR" in
+	/*);;
+	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
+esac
+QEMU="${QEMU:-qemu-system-aarch64}"
+BUILD_JOBS="${BUILD_JOBS:-8}"
+case "$BUILD_JOBS" in
+	[1-8]);;
+	*)echo 'BUILD_JOBS must be between 1 and 8' >&2;exit 2;;
+esac
+mkdir -p "$BUILD_DIR/compiler-tmp"
+LOGDIR="$(mktemp -d "$BUILD_DIR/kexec-physical.XXXXXX")"
+printf 'Physical kexec logs: %s\n' "$LOGDIR"
+if [ "${SKIP_BUILD:-0}" != 1 ];then
+	if ! TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
+		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" >"$LOGDIR/build.log" 2>&1;then
+		tail -n 40 "$LOGDIR/build.log"
+		exit 1
+	fi
+fi
+machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp 1 -m 128M
+	-nic none -display none -monitor none -no-reboot)
+for mode in forward overlap;do
+	case_dir="$LOGDIR/$mode"
+	mkdir -p "$case_dir"
+	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
+	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
+	debugger=(-gdb "unix:$case_dir/gdb.sock,server=on,wait=off")
+	if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then debugger+=(-S);fi
+	commandline='loglevel=6 driver_selftest=kexec,kexec-physical kexec_physical_test kernel_only_test'
+	if [ "$mode" = overlap ];then commandline+=' kexec_physical_overlap';fi
+	result=0
+	timeout 90 "$QEMU" "${machine[@]}" "${debugger[@]}" \
+		-dtb "$case_dir/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
+		-append "$commandline" -serial "file:$case_dir/serial.log" >"$case_dir/qemu.log" 2>&1 || result=$?
+	if [ "$result" != 0 ]||grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
+		tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
+		exit 1
+	fi
+	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$case_dir/serial.log"
+	grep -aq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
+	printf 'PASS: KVM physical EL1 continuation, register state and %s relocation\n' "$mode"
+	grep -aE 'kexec core self test done:|KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
+done
