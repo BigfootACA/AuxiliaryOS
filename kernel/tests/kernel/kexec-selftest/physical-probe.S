@@ -172,6 +172,44 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x25, x25, #1
 	b .Lprobe_cpu
 .Lprobe_all_cpus:
+	add x0, x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET
+	add x1, x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_TIME_OFFSET]
+	blr x16
+	cbnz x0, .Lprobe_fail
+	ldrh w1, [x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET]
+	cmp w1, #1900
+	b.lo .Lprobe_fail
+	ldr w1, [x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET]
+	cmp w1, #1
+	b.ne .Lprobe_fail
+	add x0, x19, #KEXEC_PROBE_VARIABLE_NAME_OFFSET
+	add x1, x19, #KEXEC_PROBE_VARIABLE_GUID_OFFSET
+	mov x2, #0
+	add x3, x19, #KEXEC_PROBE_VARIABLE_SIZE_OFFSET
+	add x4, x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_VARIABLE_OFFSET]
+	blr x16
+	cbnz x0, .Lprobe_fail
+	ldr w1, [x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET]
+	movz w2, #(KEXEC_PROBE_VARIABLE_VALUE&0xffff)
+	movk w2, #(KEXEC_PROBE_VARIABLE_VALUE>>16), lsl #16
+	cmp w1, w2
+	b.ne .Lprobe_fail
+	add x0, x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_MONOTONIC_OFFSET]
+	blr x16
+	cbnz x0, .Lprobe_fail
+	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
+	cmp w1, #1
+	b.ne .Lprobe_fail
+	mov x0, #KEXEC_PROBE_RUNTIME_MAP_SIZE
+	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
+	mov x2, #1
+	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
+	blr x16
+	cbnz x0, .Lprobe_fail
 	adr x20, .Lprobe_success
 	b .Lprobe_output
 .Lprobe_fail:
@@ -189,6 +227,12 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	b .Lprobe_string
 .Lprobe_off:
 	dsb sy
+	mov x0, #KEXEC_PROBE_EFI_RESET_SHUTDOWN
+	mov x1, #0
+	mov x2, #0
+	mov x3, #0
+	ldr x16, [x19, #KEXEC_PROBE_RS_RESET_OFFSET]
+	blr x16
 	movz x0, #(KEXEC_PROBE_PSCI_SYSTEM_OFF&0xffff)
 	movk x0, #(KEXEC_PROBE_PSCI_SYSTEM_OFF>>16), lsl #16
 	hvc #0
@@ -216,7 +260,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	hvc #0
 	b .Lprobe_park
 .Lprobe_success:
-	.asciz "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified\r\n"
+	.asciz "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, retained RS verified\r\n"
 .Lprobe_failure:
 	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
 .balign 16

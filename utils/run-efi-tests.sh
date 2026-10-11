@@ -327,6 +327,7 @@ run_case(){
 selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,efi-config,mm-inventory,efi-map,efi-path-protocol,efi-management,efi-variable,efi-event'
 selectors+=',efi-notify'
 selectors+=',efi-rtc'
+selectors+=',efi-retained'
 selectors+=',efi-callback'
 selectors+=',efi-protocol-open'
 selectors+=',efi-image'

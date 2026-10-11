@@ -12,6 +12,8 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<libfdt.h>
+#include"../../../uefi/retained/retained-private.h"
+#include<kernel/firmware/efi-variable.h>
 
 typedef struct physical_backend_context{
 	kexec_arm64_handoff*architecture;
@@ -84,10 +86,74 @@ static const kexec_backend_ops physical_ops={
 	.commit=physical_commit,
 };
 
+static efi_retained_runtime*prepare_physical_runtime(kexec_physical_probe*probe){
+	efi_domain*domain=efi_domain_create(5,EFI_EXECUTION_EL0);
+	efi_retained_runtime*runtime=efi_retained_create();
+	if(!domain||!runtime)goto fail;
+	memcpy(probe->variable_name,L"rt",sizeof(L"rt"));
+	probe->variable_guid.data1=UINT32_C(0x7abe5310);
+	uint32_t value=KEXEC_PROBE_VARIABLE_VALUE;
+	efi_status status=efi_variable_set(
+		domain,probe->variable_name,&probe->variable_guid,EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS,sizeof(value),&value
+	);
+	if(status!=EFI_SUCCESS||efi_retained_refresh(runtime,domain)!=EFI_SUCCESS)goto fail;
+	efi_domain_destroy(domain);
+	efi_domain_unref(domain);
+	domain=NULL;
+	efi_retained_state*state=runtime->state;
+	state->phase=EFI_RETAINED_PHYSICAL;
+	state->reset=EFI_RETAINED_RESET_HVC;
+	state->power_off=KEXEC_PROBE_PSCI_SYSTEM_OFF;
+	size_t tables=round_up(sizeof(*state),16);
+	efi_system_table*system=mm_pinned_data(runtime->data)+tables;
+	efi_runtime_services*services=(void*)(system+1);
+	state->system=mm_pinned_phys(runtime->data)+tables;
+	state->runtime=state->system+sizeof(*system);
+	system->header.sign=EFI_SYSTEM_TABLE_SIGNATURE;
+	system->header.header_size=sizeof(*system);
+	system->runtime_services=(void*)(uintn_t)state->runtime;
+	services->header.sign=EFI_RUNTIME_SERVICES_SIGNATURE;
+	services->header.header_size=sizeof(*services);
+	uintn_t*functions=(void*)((uint8_t*)services+sizeof(efi_table_header));
+	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++)functions[i]=efi_retained_wrapper(runtime,(efi_retained_method)i);
+	probe->get_time=functions[EFI_RETAINED_GET_TIME];
+	probe->get_variable=functions[EFI_RETAINED_GET_VARIABLE];
+	probe->high_monotonic=functions[EFI_RETAINED_HIGH_MONOTONIC];
+	probe->reset=functions[EFI_RETAINED_RESET_SYSTEM];
+	probe->set_virtual_map=functions[EFI_RETAINED_SET_VIRTUAL_MAP];
+	probe->variable_size=sizeof(value);
+	probe->runtime_map[0]=(efi_memory_descriptor){
+		.type=efi_rs_code,
+		.physical_start.uintn=mm_pinned_phys(runtime->code),
+		.virtual_start.uintn=mm_pinned_phys(runtime->code),
+		.pages=mm_pinned_size(runtime->code)/PAGE_SIZE,
+		.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_WB,
+	};
+	probe->runtime_map[1]=(efi_memory_descriptor){
+		.type=efi_rs_data,
+		.physical_start.uintn=mm_pinned_phys(runtime->data),
+		.virtual_start.uintn=mm_pinned_phys(runtime->data),
+		.pages=mm_pinned_size(runtime->data)/PAGE_SIZE,
+		.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_WB|EFI_MEMORY_XP,
+	};
+	memcpy(state->memory,probe->runtime_map,sizeof(probe->runtime_map));
+	state->memory_count=ARRAY_SIZE(probe->runtime_map);
+	for(size_t i=0;i<state->memory_count;i++)state->memory[i].virtual_start.uintn=0;
+	return runtime;
+fail:
+	if(domain){
+		efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	efi_retained_destroy(runtime);
+	return NULL;
+}
+
 static int kexec_physical_selftest(void){
 	mm_pinned_region*payload=NULL,*destination=NULL;
 	kexec_plan*plan=NULL;
 	physical_backend_context backend={0};
+	efi_retained_runtime*runtime=NULL;
 	int error=ENOTSUP;
 	fdt tree=fdt_virt_address;
 	int uart=tree?fdt_node_offset_by_compatible(tree,-1,"arm,pl011"):-1;
@@ -123,6 +189,10 @@ static int kexec_physical_selftest(void){
 	probe->expected=target;
 	probe->uart=uart_base;
 	probe->destination=mm_pinned_phys(destination);
+	if(!(runtime=prepare_physical_runtime(probe))){
+		error=errno?:ENOMEM;
+		goto done;
+	}
 	for(size_t i=1;i<ARRAY_SIZE(cpus_virt_map);i++){
 		cpu*c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING)continue;
@@ -161,12 +231,17 @@ static int kexec_physical_selftest(void){
 		};
 		plan->segment_count=1;
 	}
+	error=kexec_plan_preserve(plan,runtime->code,0,mm_pinned_size(runtime->code),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
+	if(error)goto done;
+	error=kexec_plan_preserve(plan,runtime->data,0,mm_pinned_size(runtime->data),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE);
+	if(error)goto done;
 	if((error=kexec_plan_prepare(plan,&physical_ops,&backend)))goto done;
 	if((error=kexec_plan_quiesce(plan)))goto done;
 	log_info("entering physical continuation probe with retained registers, vectors and relocation data");
 	kexec_plan_commit(plan);
 done:
 	if(plan)kexec_plan_destroy(plan);
+	efi_retained_destroy(runtime);
 	mm_pinned_unref(payload);
 	mm_pinned_unref(destination);
 	return error;

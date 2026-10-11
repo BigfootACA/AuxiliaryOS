@@ -22,6 +22,9 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-variable-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-event-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-notification-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-rtc-selftest.c.o
+ifeq ($(ARCH),arm64)
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-retained-selftest.c.o
+endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-callback-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-protocol-open-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-protocol-capacity-selftest.c.o
