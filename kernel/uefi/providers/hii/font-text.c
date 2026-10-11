@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"font-render-private.h"
+#include<kernel/firmware/efi-variable.h>
 
 typedef struct font_text_result{
 	uintn_t row_address;
@@ -35,16 +36,27 @@ static efi_status string_resolve(
 	efi_hii_database*state,const uint64_t*args,efi_hii_strings*strings,efi_hii_string_package**package,char16**text,size_t*units
 ){
 	uint16_t id=args[3];
-	if(!args[2]||!id||!args[4])return EFI_INVALID_PARAMETER;
+	if(!args[2]||!id)return EFI_INVALID_PARAMETER;
 	efi_hii_list*record=efi_hii_list_find(state,args[2]);
 	if(!record)return EFI_NOT_FOUND;
 	char language[256];
-	size_t i=0;
-	for(;i<sizeof(language);i++){
-		if(mm_copy_from_user(state->domain->mm,language+i,args[4]+i,1))return EFI_INVALID_PARAMETER;
-		if(!language[i])break;
+	if(args[4]){
+		size_t i=0;
+		for(;i<sizeof(language);i++){
+			if(mm_copy_from_user(state->domain->mm,language+i,args[4]+i,1))return EFI_INVALID_PARAMETER;
+			if(!language[i])break;
+		}
+		if(i==sizeof(language))return EFI_INVALID_PARAMETER;
+	}else{
+		static const efi_guid global={0x8be4df61,0x93ca,0x11d2,{0xaa,0x0d,0x00,0xe0,0x98,0x03,0x2b,0x8c}};
+		uintn_t size=sizeof(language);
+		efi_status status=efi_variable_get(state->domain,L"PlatformLang",&global,NULL,&size,language);
+		if(status==EFI_NOT_FOUND)memcpy(language,"en-US",sizeof("en-US"));
+		else if(status==EFI_BUFFER_TOO_SMALL)return EFI_INVALID_LANGUAGE;
+		else if(status!=EFI_SUCCESS)return status;
+		else if(!size||language[size-1]||memchr(language,0,size-1))return EFI_INVALID_LANGUAGE;
 	}
-	if(i==sizeof(language)||!efi_hii_language_valid(language,false))return EFI_INVALID_PARAMETER;
+	if(!efi_hii_language_valid(language,false))return args[4]?EFI_INVALID_PARAMETER:EFI_INVALID_LANGUAGE;
 	efi_status status=efi_hii_strings_parse(record->bytes,record->size,strings);
 	if(status!=EFI_SUCCESS)return status;
 	*package=efi_hii_string_language(strings,language,true);
