@@ -1,0 +1,109 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "kexec-arm64"
+#include"handoff-private.h"
+
+static bool supported_environment(const kexec_target*target){
+	if(target->level!=KEXEC_LEVEL_EL1||arm_read_current_el().EL!=CURR_EL1)return false;
+	tcr_data tcr=arm_read_tcr_el1();
+	return tcr.r.l.TG0==TCR_TG0_4KB&&tcr.r.l.T0SZ==16;
+}
+
+static void identity_table(kexec_arm64_handoff*handoff){
+	uint64_t base=mm_pinned_phys(handoff->memory);
+	mmu_table*tables=mm_pinned_data(handoff->memory)+KEXEC_ARM64_TABLE_OFFSET;
+	virt_addr_desc address={.address=base};
+	for(unsigned level=0;level<3;level++){
+		table_desc*entry=&tables[level].entry[virt_level_index(address,level)];
+		entry->valid=true;
+		entry->type=TABLE_DESC_TABLE;
+		entry->page=ADDR_TO_PAGE(base+KEXEC_ARM64_TABLE_OFFSET+(level+1)*PAGE_SIZE);
+	}
+	for(unsigned offset=0;offset<KEXEC_ARM64_MEMORY_SIZE;offset+=PAGE_SIZE){
+		address.address=base+offset;
+		table_desc*entry=&tables[3].entry[virt_level_index(address,3)];
+		bool execute=offset==0||offset==KEXEC_ARM64_VECTOR_OFFSET;
+		entry->valid=true;
+		entry->type=TABLE_DESC_BLOCK_L3;
+		entry->block.page=ADDR_TO_PAGE(base+offset);
+		entry->block.mair_index=MAIR_INDEX_DEFAULT;
+		entry->block.accessible=true;
+		entry->block.shareable=true;
+		entry->block.shareable_inner=true;
+		entry->block.unwritable=execute;
+		entry->block.priv_noexec=!execute;
+		entry->block.unpriv_noexec=true;
+	}
+}
+
+static void physical_vectors(kexec_arm64_handoff*handoff){
+	uint32_t*vectors=mm_pinned_data(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET;
+	/* A temporary physical VBAR must not branch into the discarded host.
+	 * Each unexpected vector parks locally until the new OS replaces VBAR. */
+	for(unsigned slot=0;slot<16;slot++){
+		uint32_t*entry=vectors+slot*32;
+		entry[0]=UINT32_C(0xd503205f); /* wfe */
+		entry[1]=UINT32_C(0x17ffffff); /* b .-4 */
+	}
+}
+
+int kexec_arm64_prepare(kexec_plan*plan,kexec_arm64_handoff**out){
+	if(!plan||!out)return EINVAL;
+	*out=NULL;
+	const kexec_target*target=kexec_plan_target(plan);
+	if(!supported_environment(target))return ENOTSUP;
+	size_t count=0,size=kexec_arm64_trampoline_end-kexec_arm64_trampoline_start;
+	const kexec_move*moves=kexec_plan_moves(plan,&count);
+	if(!moves||count>KEXEC_SEGMENT_LIMIT||!size||size>PAGE_SIZE)return EINVAL;
+	kexec_arm64_handoff*handoff=zalloc(sizeof(*handoff));
+	if(!handoff)return ENOMEM;
+	handoff->plan=plan;
+	handoff->memory=kexec_plan_control_alloc(plan,KEXEC_ARM64_ORDER);
+	if(!handoff->memory){
+		int error=errno?:ENOMEM;
+		kexec_arm64_release(handoff);
+		return error;
+	}
+	if(mm_pinned_phys(handoff->memory)%KEXEC_ARM64_MEMORY_SIZE){
+		kexec_arm64_release(handoff);
+		return EFAULT;
+	}
+	kexec_arm64_control*control=mm_pinned_data(handoff->memory)+KEXEC_ARM64_DATA_OFFSET;
+	control->target=*target;
+	control->move_count=count;
+	memcpy(control->moves,moves,count*sizeof(*moves));
+	memcpy(mm_pinned_data(handoff->memory),kexec_arm64_trampoline_start,size);
+	identity_table(handoff);
+	physical_vectors(handoff);
+	cache_inv_ins(mm_pinned_data(handoff->memory),PAGE_SIZE);
+	cache_inv_ins(mm_pinned_data(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET,PAGE_SIZE);
+	cache_wb_data(mm_pinned_data(handoff->memory),KEXEC_ARM64_MEMORY_SIZE);
+	*out=handoff;
+	return 0;
+}
+
+void kexec_arm64_release(kexec_arm64_handoff*handoff){
+	if(!handoff)return;
+	mm_pinned_unref(handoff->memory);
+	free(handoff);
+}
+
+noreturn void kexec_arm64_enter(kexec_arm64_handoff*handoff){
+	PANIC_IF(!handoff||!handoff->memory,"physical handoff without retained control memory");
+	kexec_plan*plan=handoff->plan;
+	PANIC_IF(kexec_plan_get_state(plan)!=KEXEC_PLAN_COMMITTED,"physical handoff before machine commit");
+	PANIC_IF(!supported_environment(kexec_plan_target(plan)),"physical handoff environment changed after preparation");
+	/* Other CPUs and DMA have stopped before commit. Clean retained and staged
+	 * data to PoC while virtual access and its normal cache attributes remain. */
+	for(size_t i=0;i<plan->resource_count;i++){
+		kexec_resource*r=plan->resources+i;
+		cache_wb_data(mm_pinned_data(r->memory)+r->offset,r->size);
+	}
+	for(size_t i=0;i<plan->segment_count;i++){
+		kexec_segment*s=plan->segments+i;
+		cache_wb_data(mm_pinned_data(s->memory),s->size);
+	}
+	cache_wb_data(mm_pinned_data(handoff->memory),KEXEC_ARM64_MEMORY_SIZE);
+	uint64_t base=mm_pinned_phys(handoff->memory);
+	kexec_arm64_install(base+KEXEC_ARM64_TABLE_OFFSET,base,base+KEXEC_ARM64_DATA_OFFSET);
+}
