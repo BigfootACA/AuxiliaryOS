@@ -14,6 +14,8 @@ static bool control(efi_hii_font_request*request,uint16_t character,const efi_hi
 		unsigned id=character-EFI_HII_CONTROL_FONT_BASE;
 		if(package&&package->fonts[id]){
 			efi_font_info*font=package->fonts[id];
+			request->mask&=~(EFI_FONT_INFO_SYS_FONT|EFI_FONT_INFO_ANY_FONT|EFI_FONT_INFO_SYS_SIZE|EFI_FONT_INFO_ANY_SIZE|
+				EFI_FONT_INFO_SYS_STYLE|EFI_FONT_INFO_ANY_STYLE);
 			request->style=font->style;
 			request->size=font->size;
 			size_t units=MIN(wcslen(font->name),ARRAY_SIZE(request->name)-1);
@@ -24,6 +26,7 @@ static bool control(efi_hii_font_request*request,uint16_t character,const efi_hi
 	}
 	if(character>=EFI_HII_CONTROL_SIZE_BASE&&character<=EFI_HII_CONTROL_SIZE_BASE+255){
 		request->size=(character-EFI_HII_CONTROL_SIZE_BASE+1)/2;
+		request->mask&=~(EFI_FONT_INFO_SYS_SIZE|EFI_FONT_INFO_ANY_SIZE);
 		request->mask|=EFI_FONT_INFO_RESIZE;
 		return true;
 	}
@@ -33,10 +36,25 @@ static bool control(efi_hii_font_request*request,uint16_t character,const efi_hi
 		unsigned value=character-EFI_HII_CONTROL_STYLE_BASE-0x20;
 		if(!(value&1))request->style|=styles[value/2];
 		else request->style&=~styles[value/2];
+		request->mask&=~(EFI_FONT_INFO_SYS_STYLE|EFI_FONT_INFO_ANY_STYLE);
 		request->mask|=EFI_FONT_INFO_RESTYLE;
 		return true;
 	}
 	return false;
+}
+
+static bool break_after(uint16_t character){
+	switch(character){
+		case ' ':case '-':case 0x1680:
+		case 0x2000:case 0x2001:case 0x2002:case 0x2003:case 0x2004:case 0x2005:case 0x2006:
+		case 0x2008:case 0x2009:case 0x200a:case 0x205f:case 0x200b:
+		case 0x058a:case 0x2010:case 0x2012:case 0x2013:case 0x0f0b:case 0x1361:case 0x17d5:return true;
+		default:return false;
+	}
+}
+
+static int64_t glyph_origin(const efi_hii_text_item*item,int64_t pen,int64_t previous){
+	return item->glyph.nonspacing?previous:pen;
 }
 
 static void row_metrics(efi_hii_text_layout*layout,size_t start,size_t end,size_t default_height){
@@ -44,17 +62,20 @@ static void row_metrics(efi_hii_text_layout*layout,size_t start,size_t end,size_
 	row->start=start;
 	row->end=end;
 	row->ascent=default_height;
-	int64_t x=0;
+	int64_t x=0,previous=0;
 	for(size_t i=start;i<end;i++){
 		efi_hii_text_item*item=layout->items+i;
-		item->x=x;
+		item->x=glyph_origin(item,x,previous);
 		item->row=layout->row_count-1;
 		if(!item->visible)continue;
 		efi_hii_glyph_info*cell=&item->glyph.cell;
 		row->ascent=MAX(row->ascent,(int64_t)cell->height+cell->offset_y);
 		row->descent=MAX(row->descent,-(int64_t)cell->offset_y);
-		row->width=MAX(row->width,x+cell->offset_x+cell->width);
-		x+=cell->advance_x;
+		row->width=MAX(row->width,item->x+cell->offset_x+cell->width);
+		if(!item->glyph.nonspacing){
+			previous=x;
+			x+=cell->advance_x;
+		}
 		row->width=MAX(row->width,x);
 	}
 	row->y=layout->height;
@@ -77,12 +98,13 @@ efi_status efi_hii_text_prepare(
 	for(size_t i=0;i<units;i++){
 		efi_hii_text_item*item=layout->items+i;
 		uint16_t character=text[i];
+		item->break_after=break_after(character)||(character==0x2014&&(i+1==units||text[i+1]!=0x2014));
+		item->break_before=character==0x2014&&(!i||text[i-1]!=0x2014);
 		if(control(&request,character,package))continue;
 		if(character=='\r'||character=='\n'||character=='\f'||character==0x2028||character==0x2029){
 			item->line_break=!(flags&EFI_HII_IGNORE_LINE_BREAK)&&!(character=='\n'&&i&&text[i-1]=='\r');
 			continue;
 		}
-		item->opportunity=character==' '||character=='-'||character==0x200b||character==0x2010;
 		if(character==0x200b)continue;
 		efi_status status=efi_hii_font_render_glyph(catalog,&request,character,!(flags&EFI_HII_IGNORE_IF_NO_GLYPH),&item->glyph);
 		if(status==EFI_NOT_FOUND&&(flags&EFI_HII_IGNORE_IF_NO_GLYPH))continue;
@@ -96,19 +118,24 @@ efi_status efi_hii_text_prepare(
 	size_t start=0;
 	while(start<units){
 		size_t end=start,last_break=SIZE_MAX;
-		int64_t x=0;
+		int64_t x=0,previous=0;
 		for(;end<units;end++){
 			efi_hii_text_item*item=layout->items+end;
 			if(item->line_break)break;
+			if(item->break_before&&end>start)last_break=end;
 			if(item->visible){
-				int64_t right=x+item->glyph.cell.offset_x+item->glyph.cell.width;
+				int64_t origin=glyph_origin(item,x,previous);
+				int64_t right=origin+item->glyph.cell.offset_x+item->glyph.cell.width;
 				if((flags&EFI_HII_OUT_FLAG_WRAP)&&right>(int64_t)width&&last_break!=SIZE_MAX&&last_break>start){
 					end=last_break;
 					break;
 				}
-				x+=item->glyph.cell.advance_x;
+				if(!item->glyph.nonspacing){
+					previous=x;
+					x+=item->glyph.cell.advance_x;
+				}
 			}
-			if(item->opportunity)last_break=end+1;
+			if(item->break_after)last_break=end+1;
 		}
 		row_metrics(layout,start,end,MAX(initial->size,1));
 		if(end<units&&layout->items[end].line_break)start=end+1;

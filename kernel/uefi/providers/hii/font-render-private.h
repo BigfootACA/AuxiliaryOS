@@ -59,7 +59,8 @@ typedef struct efi_hii_text_item{
 	size_t row;
 	bool visible;
 	bool line_break;
-	bool opportunity;
+	bool break_before;
+	bool break_after;
 }efi_hii_text_item;
 
 typedef struct efi_hii_text_row{
