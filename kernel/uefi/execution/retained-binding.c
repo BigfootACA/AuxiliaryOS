@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"retained-binding-private.h"
+#include<kernel/core/reset-handoff.h>
 
 static const char retained_key;
 
@@ -37,6 +38,16 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 	if(!(binding->runtime=efi_retained_create())){
 		status=EFI_OUT_OF_RESOURCES;
 		goto fail;
+	}
+	reset_handoff_state reset;
+	if(!reset_handoff_capture(&reset)){
+		efi_retained_state*state=binding->runtime->state;
+		if(reset.conduit==RESET_HANDOFF_SMC)state->reset=EFI_RETAINED_RESET_SMC;
+		else if(reset.conduit==RESET_HANDOFF_HVC)state->reset=EFI_RETAINED_RESET_HVC;
+		state->cold_reset=reset.cold;
+		state->warm_reset=reset.warm;
+		state->power_off=reset.power_off;
+		state->warm_argument=reset.warm_argument;
 	}
 	mm_pinned_region*memory[]={binding->runtime->code,binding->runtime->thunks,binding->runtime->data};
 	const efi_memory_type types[]={efi_rs_code,efi_rs_code,efi_rs_data};

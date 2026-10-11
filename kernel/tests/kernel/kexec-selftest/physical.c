@@ -6,6 +6,7 @@
 #include"runtime-map.h"
 #include<kernel/core/kexec-arm64.h>
 #include<kernel/core/device-handoff.h>
+#include<kernel/core/irq-retirement.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/soc/cpu-power.h>
 #include<kernel/core/boot.h>
@@ -13,6 +14,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<libfdt.h>
+#include<platform.h>
 #include"../../../uefi/execution/retained-binding-private.h"
 #include<kernel/firmware/efi-variable.h>
 
@@ -23,6 +25,7 @@ typedef struct physical_backend_context{
 	device_handoff_plan*devices;
 	efi_retained_binding*runtime;
 	kexec_physical_probe*probe;
+	irq_retirement_state interrupts;
 }physical_backend_context;
 
 static int physical_prepare(kexec_plan*plan,void*context){
@@ -35,6 +38,7 @@ static int physical_prepare(kexec_plan*plan,void*context){
 	if(error)return error;
 	backend->devices=device_handoff_prepare();
 	if(!backend->devices)return errno?:ENOTSUP;
+	if((error=irq_retirement_capture(&backend->interrupts)))return error;
 	return kexec_arm64_prepare(plan,&backend->architecture);
 }
 
@@ -88,6 +92,8 @@ static void physical_commit(kexec_plan*plan,void*context){
 	error=cpu_shutdown_execute(backend->cpus,1000);
 	PANIC_IF(error,"physical probe CPU_OFF confirmation failed: %d",error);
 	log_info("confirmed %zu secondary CPUs OFF through firmware",cpu_shutdown_count(backend->cpus));
+	arm_disable_exceptions();
+	PANIC_IF(irq_retirement_stop(&backend->interrupts),"physical probe interrupt controller retirement failed");
 	PANIC_IF(!efi_execution_retained_activate(backend->runtime),"production Runtime activation failed after machine shutdown");
 	kexec_arm64_enter(backend->architecture);
 }
@@ -117,8 +123,7 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	);
 	if(status!=EFI_SUCCESS)goto fail;
 	efi_retained_state*state=runtime->state;
-	state->reset=EFI_RETAINED_RESET_HVC;
-	state->power_off=KEXEC_PROBE_PSCI_SYSTEM_OFF;
+	if(state->reset!=EFI_RETAINED_RESET_HVC||state->power_off!=KEXEC_PROBE_PSCI_SYSTEM_OFF||!state->cold_reset||!state->warm_reset)goto fail;
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
 	efi_runtime_services*services=&tables->runtime;
 	state->stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
@@ -141,12 +146,13 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	probe->notification=mm_pinned_phys(runtime->data)+notification_offset;
 	notification->converter=functions[EFI_RETAINED_CONVERT_POINTER];
 	notification->pointer=(uintn_t)tables->system.runtime_services;
-	state->event_count=1;
-	state->events[0]=(efi_retained_event){
-		.function=mm_pinned_phys(runtime->thunks)+KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET,
-		.handle=KEXEC_PROBE_NOTIFICATION_HANDLE,
-		.context=probe->notification,
-	};
+	uintn_t handle;
+	status=efi_event_create(
+		domain,EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE,TPL_NOTIFY,
+		mm_pinned_phys(runtime->thunks)+KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET,probe->notification,&handle
+	);
+	if(status!=EFI_SUCCESS)goto fail;
+	probe->expected_notify_handle=handle;
 	probe->get_time=functions[EFI_RETAINED_GET_TIME];
 	probe->get_variable=functions[EFI_RETAINED_GET_VARIABLE];
 	probe->high_monotonic=functions[EFI_RETAINED_HIGH_MONOTONIC];

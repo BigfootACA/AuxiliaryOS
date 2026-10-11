@@ -32,6 +32,7 @@
 #define KEXEC_PROBE_TRANSLATION_TCR_OFFSET (KEXEC_PROBE_TRANSLATION_ROOT_OFFSET+8)
 #define KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET (KEXEC_PROBE_TRANSLATION_TCR_OFFSET+8)
 #define KEXEC_PROBE_NOTIFICATION_OFFSET (KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET+8)
+#define KEXEC_PROBE_EXPECTED_NOTIFY_HANDLE_OFFSET (KEXEC_PROBE_NOTIFICATION_OFFSET+8)
 #define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
 #define KEXEC_PROBE_RUNTIME_HOOK_OFFSET 1536
 #define KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET 2048
@@ -94,6 +95,7 @@ typedef struct kexec_physical_probe{
 	uint64_t translation_tcr;
 	uint64_t virtual_runtime;
 	uint64_t notification;
+	uint64_t expected_notify_handle;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -120,6 +122,7 @@ static_assert(offsetof(kexec_physical_probe,translation_root)==KEXEC_PROBE_TRANS
 static_assert(offsetof(kexec_physical_probe,translation_tcr)==KEXEC_PROBE_TRANSLATION_TCR_OFFSET,"physical translation control ABI");
 static_assert(offsetof(kexec_physical_probe,virtual_runtime)==KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET,"virtual Runtime table ABI");
 static_assert(offsetof(kexec_physical_probe,notification)==KEXEC_PROBE_NOTIFICATION_OFFSET,"virtual notification ABI");
+static_assert(offsetof(kexec_physical_probe,expected_notify_handle)==KEXEC_PROBE_EXPECTED_NOTIFY_HANDLE_OFFSET,"actual event handle ABI");
 static_assert(offsetof(kexec_runtime_notification,converter)==KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET,"ConvertPointer entry ABI");
 static_assert(offsetof(kexec_runtime_notification,pointer)==KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET,"ConvertPointer argument ABI");
 static_assert(offsetof(kexec_runtime_notification,calls)==KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET,"virtual notification count ABI");

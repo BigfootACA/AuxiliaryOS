@@ -240,7 +240,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	ldr x1, [x25, #KEXEC_PROBE_NOTIFICATION_STATUS_OFFSET]
 	cbnz x1, .Lprobe_fail
 	ldr x1, [x25, #KEXEC_PROBE_NOTIFICATION_HANDLE_OFFSET]
-	mov x2, #KEXEC_PROBE_NOTIFICATION_HANDLE
+	ldr x2, [x19, #KEXEC_PROBE_EXPECTED_NOTIFY_HANDLE_OFFSET]
 	cmp x1, x2
 	b.ne .Lprobe_fail
 	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_RESET_OFFSET]
@@ -333,7 +333,8 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 .Lprobe_success:
 	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
 	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
-	.asciz "notification/hook/cached stub verified, production RS activation verified\r\n"
+	.ascii "notification/hook/cached stub verified, production RS activation verified, "
+	.asciz "platform reset and IRQ retirement verified\r\n"
 .Lprobe_failure:
 	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
 .balign 16

@@ -56,7 +56,7 @@ efi_status efi_retained_binding_tables(efi_retained_binding*binding){
 		!runtime_span(state,state->wrappers,EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE,true,true)
 	)return EFI_NO_MAPPING;
 	uintn_t*functions=(void*)((uint8_t*)&runtime+sizeof(efi_table_header));
-	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++)if(!runtime_span(state,functions[i],4,false,true))return EFI_NO_MAPPING;
+	for(size_t i=0;i<EFI_RETAINED_METHOD_COUNT;i++)if((functions[i]&3)||!runtime_span(state,functions[i],4,false,true))return EFI_NO_MAPPING;
 	if(system.firmware_vendor&&!runtime_span(state,(uintn_t)system.firmware_vendor,sizeof(char16),false,false))return EFI_NO_MAPPING;
 	if(system.entries>EFI_CONFIGURATION_CAPACITY)return EFI_INVALID_PARAMETER;
 	if(system.entries&&!runtime_span(state,(uintn_t)system.cfg_table,system.entries*sizeof(efi_configuration_table),false,false))return EFI_NO_MAPPING;
@@ -67,6 +67,33 @@ efi_status efi_retained_binding_tables(efi_retained_binding*binding){
 	binding->runtime_alias=(void*)mm_phys_to_virt(runtime_address);
 	binding->stubs_alias=(void*)mm_phys_to_virt(stubs);
 	return EFI_SUCCESS;
+}
+
+static efi_status capture_events(efi_retained_binding*binding){
+	efi_domain*domain=binding->domain;
+	efi_retained_state*state=binding->runtime->state;
+	state->event_count=0;
+	efi_status status=EFI_SUCCESS;
+	spinlock_lock(&domain->event_lock);
+	for(list*l=list_first(domain->events);l;l=list_next(l)){
+		container_val(event,l,efi_domain_event,node);
+		if(event->closed||event->type!=EVT_SIGNAL_VIRTUAL_ADDRESS_CHANGE||!event->notify)continue;
+		if(event->running){
+			status=EFI_NOT_READY;
+			break;
+		}
+		if(state->event_count==ARRAY_SIZE(state->events)){
+			status=EFI_OUT_OF_RESOURCES;
+			break;
+		}
+		if((event->notify&3)||!runtime_span(state,event->notify,4,false,true)){
+			status=EFI_NO_MAPPING;
+			break;
+		}
+		state->events[state->event_count++]=(efi_retained_event){.function=event->notify,.handle=event->handle,.context=event->context};
+	}
+	spinlock_unlock(&domain->event_lock);
+	return status;
 }
 
 efi_status efi_execution_retained_arm(efi_retained_binding*binding,uintn_t*key){
@@ -85,6 +112,8 @@ efi_status efi_execution_retained_arm(efi_retained_binding*binding,uintn_t*key){
 	if(binding->map_overflow)status=EFI_OUT_OF_RESOURCES;
 	if(status!=EFI_SUCCESS)goto done;
 	status=efi_retained_binding_tables(binding);
+	if(status!=EFI_SUCCESS)goto done;
+	status=capture_events(binding);
 	if(status!=EFI_SUCCESS)goto done;
 	mutex_lock_uninterruptible(&domain->lock);
 	state->high_monotonic=domain->monotonic_count;
