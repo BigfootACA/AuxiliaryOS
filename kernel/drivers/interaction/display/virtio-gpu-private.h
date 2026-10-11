@@ -1,0 +1,69 @@
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_VIRTIO_GPU_PRIVATE_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_VIRTIO_GPU_PRIVATE_H
+
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/video/area.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-endpoint.h>
+#include<kernel/virtio/virtio.h>
+#include"virtio-gpu.h"
+
+#define VGPU_CONTROL_QUEUE 0
+#define VGPU_CURSOR_QUEUE  1
+
+typedef struct virtio_gpu_device virtio_gpu_device;
+typedef struct virtio_gpu_output virtio_gpu_output;
+
+struct virtio_gpu_device{
+	virtio_device*vdev;
+	virtio_queue*controlq;
+	virtio_queue*cursorq;
+	mutex command_lock;
+	completion command_done;
+	device*outputs[VIRTIO_GPU_MAX_SCANOUTS];
+	size_t output_count;
+	uint32_t num_scanouts;
+};
+
+struct virtio_gpu_output{
+	/* display_device must remain first for display_from_device(). */
+	display_device display;
+	virtio_gpu_device*gpu;
+	display_mode mode;
+	void*buffer;
+	dma_addr_t buffer_dma;
+	size_t buffer_size;
+	/*
+	 * The compositor draws here and each flush copies the damaged rows into
+	 * the transfer buffer above. Compositing straight into the transferred
+	 * pages let the present worker capture a half-drawn frame.
+	 */
+	void*compose;
+	uint32_t scanout_id;
+	uint32_t resource_id;
+	bool resource_ready;
+	spinlock present_lock;
+	wait_queue present_wait;
+	area present_dirty;
+	bool present_pending;
+	bool present_running;
+	bool present_stop;
+	task*present_worker;
+};
+
+extern bool vgpu_control_irq(virtio_queue*vq);
+extern int vgpu_get_display_info(virtio_gpu_device*gpu,virtio_gpu_resp_display_info*response);
+extern int vgpu_unref_resource(virtio_gpu_output*output);
+extern int vgpu_set_scanout(virtio_gpu_output*output,bool enable);
+extern int vgpu_register_output(virtio_gpu_device*gpu,unsigned scanout,uint32_t width,uint32_t height);
+extern int vgpu_command(
+	virtio_gpu_device*gpu,void*command,size_t command_size,
+	void*data,size_t data_size,void*response,size_t response_size,uint32_t expected
+);
+
+#endif
