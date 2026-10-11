@@ -1,0 +1,144 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_RETAINED_STATE_H
+#define KERNEL_UEFI_RETAINED_STATE_H
+
+#define EFI_RETAINED_IMAGE_SIGNATURE 0x3153524946455855
+#define EFI_RETAINED_WRAPPER_SIZE 32
+#define EFI_RETAINED_CONTEXT_OFFSET 16
+#define EFI_RETAINED_ENTRY_OFFSET 24
+
+#ifndef _ASM_FILE
+#include<efi/efi_spec.h>
+#include<time.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<limits.h>
+#include"../../lib/time-snapshot.h"
+
+#define EFI_RETAINED_SLOT(field) ((offsetof(efi_runtime_services,field)-sizeof(efi_table_header))/sizeof(uintn_t))
+
+typedef enum efi_retained_method{
+	EFI_RETAINED_GET_TIME=EFI_RETAINED_SLOT(get_time),
+	EFI_RETAINED_SET_TIME=EFI_RETAINED_SLOT(set_time),
+	EFI_RETAINED_GET_WAKEUP_TIME=EFI_RETAINED_SLOT(get_wakeup_time),
+	EFI_RETAINED_SET_WAKEUP_TIME=EFI_RETAINED_SLOT(set_wakeup_time),
+	EFI_RETAINED_SET_VIRTUAL_MAP=EFI_RETAINED_SLOT(set_va_map),
+	EFI_RETAINED_CONVERT_POINTER=EFI_RETAINED_SLOT(convert_pointer),
+	EFI_RETAINED_GET_VARIABLE=EFI_RETAINED_SLOT(get_var),
+	EFI_RETAINED_NEXT_VARIABLE=EFI_RETAINED_SLOT(get_next_var_name),
+	EFI_RETAINED_SET_VARIABLE=EFI_RETAINED_SLOT(set_var),
+	EFI_RETAINED_HIGH_MONOTONIC=EFI_RETAINED_SLOT(get_next_high_mono_count),
+	EFI_RETAINED_RESET_SYSTEM=EFI_RETAINED_SLOT(reset_system),
+	EFI_RETAINED_UPDATE_CAPSULE=EFI_RETAINED_SLOT(update_capsule),
+	EFI_RETAINED_QUERY_CAPSULE=EFI_RETAINED_SLOT(query_capsule_caps),
+	EFI_RETAINED_QUERY_VARIABLE=EFI_RETAINED_SLOT(query_var_info),
+	EFI_RETAINED_METHOD_COUNT=(sizeof(efi_runtime_services)-sizeof(efi_table_header))/sizeof(uintn_t),
+}efi_retained_method;
+
+#undef EFI_RETAINED_SLOT
+
+typedef enum efi_retained_phase{
+	EFI_RETAINED_PREPARED,
+	EFI_RETAINED_PHYSICAL,
+	EFI_RETAINED_CONVERTING,
+	EFI_RETAINED_VIRTUAL,
+}efi_retained_phase;
+
+typedef enum efi_retained_reset_conduit{
+	EFI_RETAINED_RESET_UNAVAILABLE,
+	EFI_RETAINED_RESET_SMC,
+	EFI_RETAINED_RESET_HVC,
+}efi_retained_reset_conduit;
+
+#define EFI_RETAINED_MAP_LIMIT 1024U
+#define EFI_RETAINED_EVENT_LIMIT 128U
+#define EFI_RETAINED_FIXUP_LIMIT 4096U
+#define EFI_RETAINED_VARIABLE_BYTES (1024U*1024U)
+#define EFI_RETAINED_VARIABLE_MAX (64U*1024U)
+#define EFI_RETAINED_NAME_CHARACTERS 256U
+#define EFI_RETAINED_MEMORY_DESCRIPTOR_VERSION 1U
+#define EFI_RETAINED_PAGE_SIZE 4096U
+#define EFI_RETAINED_OPTIONAL_POINTER 1U
+
+typedef efi_clock_snapshot efi_retained_clock;
+
+typedef struct efi_retained_variable{
+	efi_guid guid;
+	uint32_t attributes;
+	uint32_t name_bytes;
+	uint32_t data_bytes;
+	uint32_t record_bytes;
+}efi_retained_variable;
+
+typedef struct efi_retained_event{
+	uintn_t function;
+	uintn_t handle;
+	uintn_t context;
+}efi_retained_event;
+
+typedef struct efi_retained_fixup{
+	uintn_t address;
+	uintn_t original;
+}efi_retained_fixup;
+
+typedef struct efi_retained_image_header{
+	uint64_t signature;
+	uint64_t bytes;
+	uint64_t wrappers;
+	uint64_t methods;
+}efi_retained_image_header;
+
+typedef struct efi_retained_state{
+	uint32_t lock;
+	efi_retained_phase phase;
+	efi_retained_clock clock;
+	uint32_t high_monotonic;
+	efi_retained_reset_conduit reset;
+	uint32_t cold_reset;
+	uint32_t warm_reset;
+	uint32_t power_off;
+	uint64_t warm_argument;
+	uint64_t code;
+	uint64_t code_bytes;
+	uint64_t wrappers;
+	uint64_t stubs;
+	uint32_t stub_stride;
+	uint32_t stub_runtime_offset;
+	uint64_t system;
+	uint64_t runtime;
+	size_t memory_count;
+	efi_memory_descriptor memory[EFI_RETAINED_MAP_LIMIT];
+	efi_memory_descriptor proposed[EFI_RETAINED_MAP_LIMIT];
+	size_t event_count;
+	efi_retained_event events[EFI_RETAINED_EVENT_LIMIT];
+	size_t fixup_count;
+	efi_retained_fixup fixups[EFI_RETAINED_FIXUP_LIMIT];
+	size_t variable_bytes;
+	size_t variable_storage_used;
+	uint8_t variables[EFI_RETAINED_VARIABLE_BYTES];
+}efi_retained_state;
+
+static_assert(sizeof(efi_retained_image_header)==EFI_RETAINED_WRAPPER_SIZE,"runtime image header ABI");
+static_assert(sizeof(efi_retained_variable)%sizeof(uint64_t)==0,"runtime variable record alignment");
+
+extern efi_status efi_retained_dispatch(
+	uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t unused,efi_retained_method method,efi_retained_state*state
+);
+extern void efi_retained_lock(efi_retained_state*state);
+extern void efi_retained_unlock(efi_retained_state*state);
+extern efi_status efi_retained_now(const efi_retained_clock*clock,uint64_t counter,efi_time*value);
+extern efi_status efi_retained_get_time(efi_retained_state*state,efi_time*value,efi_time_capabilities*caps);
+extern efi_status efi_retained_get_alarm(efi_retained_state*state,bool*enabled,bool*pending,efi_time*value);
+extern efi_status efi_retained_variable_get(
+	efi_retained_state*state,const char16*name,const efi_guid*guid,uint32_t*attributes,uintn_t*size,void*data
+);
+extern efi_status efi_retained_variable_next(efi_retained_state*state,uintn_t*size,char16*name,efi_guid*guid);
+extern efi_status efi_retained_variable_query(efi_retained_state*state,uint32_t attributes,uint64_t*max,uint64_t*remaining,uint64_t*size);
+extern efi_status efi_retained_set_virtual_map(efi_retained_state*state,uintn_t bytes,uintn_t stride,uint32_t version,const void*map);
+extern efi_status efi_retained_convert(efi_retained_state*state,uintn_t disposition,void**address);
+extern void efi_retained_reset(efi_retained_state*state,efi_reset_type type);
+
+#endif
+#endif
