@@ -1,4 +1,8 @@
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/database.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-string.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-block.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-alt.c.o
+target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/config-routing.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/packages.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/notifications.c.o
 target-kernel-uefi-providers-hii += $(O)/kernel/uefi/providers/hii/keyboard.c.o
