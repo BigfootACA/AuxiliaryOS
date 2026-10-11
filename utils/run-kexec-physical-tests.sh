@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Actual one-CPU ARM64 identity/MMU-off continuation and relocation regression.
+# Actual ARM64 CPU_OFF/CPU_ON, MMU-off continuation and relocation regression.
 
 set -euo pipefail
 TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,10 +27,11 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 		exit 1
 	fi
 fi
-machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp 1 -m 128M
+for cpus in 1 4;do
+machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp "$cpus" -m 128M
 	-nic none -display none -monitor none -no-reboot)
 for mode in forward overlap;do
-	case_dir="$LOGDIR/$mode"
+	case_dir="$LOGDIR/smp$cpus-$mode"
 	mkdir -p "$case_dir"
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
@@ -48,6 +49,9 @@ for mode in forward overlap;do
 	fi
 	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$case_dir/serial.log"
 	grep -aq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
-	printf 'PASS: KVM physical EL1 continuation, register state and %s relocation\n' "$mode"
+	grep -aq "confirmed $((cpus-1)) secondary CPUs OFF through firmware" "$case_dir/serial.log"
+	grep -aq 'CPU_OFF/CPU_ON verified' "$case_dir/serial.log"
+	printf 'PASS: KVM physical EL1 continuation, %s vCPUs and %s relocation\n' "$cpus" "$mode"
 	grep -aE 'kexec core self test done:|KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
+done
 done

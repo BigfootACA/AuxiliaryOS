@@ -2,6 +2,7 @@
 
 #include"kexec-test-private.h"
 #include"../../../kexec/arm64/handoff-private.h"
+#include<kernel/soc/cpu-power.h>
 
 typedef struct architecture_fixture{
 	kexec_arm64_handoff*handoff;
@@ -48,6 +49,8 @@ static bool valid_identity(kexec_arm64_handoff*handoff){
 	return !mmu_lookup_map_in(root,base-PAGE_SIZE,&level)&&!mmu_lookup_map_in(root,base+KEXEC_ARM64_MEMORY_SIZE,&level);
 }
 
+extern void kexec_test_cpu_preparation(void);
+
 static void unavailable_control_test(void){
 	kexec_plan*blocked=zalloc(sizeof(*blocked));
 	if(!kexec_check(blocked!=NULL,"prepare exclusion ranges for the control allocation failure case"))return;
@@ -67,6 +70,7 @@ static void unavailable_control_test(void){
 }
 
 void kexec_test_architecture(void){
+	kexec_test_cpu_preparation();
 	unavailable_control_test();
 	kexec_test_fixture fixture;
 	if(!kexec_check(kexec_fixture_create(&fixture),"create real ARM64 physical preparation resources"))return;
@@ -124,4 +128,23 @@ void kexec_test_architecture(void){
 done:
 	mm_pinned_unref(destination);
 	kexec_fixture_destroy(&fixture);
+}
+
+void kexec_test_cpu_preparation(void){
+	cpu_shutdown_plan*plan=cpu_shutdown_prepare();
+	sched_handoff*handoff=sched_handoff_prepare();
+	size_t count=0;
+	for(size_t i=1;i<ARRAY_SIZE(cpus_virt_map);i++)if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)count++;
+	if(!kexec_check(plan&&handoff,"prepare immutable CPU shutdown snapshots and an inactive scheduler token"))goto done;
+	kexec_check(cpu_shutdown_count(plan)==count,"capture every currently running secondary CPU");
+	kexec_check(!cpu_shutdown_arm(plan,handoff),"arm a prepared CPU_OFF callback without stopping any CPU");
+	kexec_check(cpu_shutdown_destroy(plan)==EBUSY,"retain callback data while its scheduler token can still be activated");
+	kexec_check(cpu_shutdown_execute(plan,1000)!=0,"a prepared token cannot issue irreversible CPU_OFF operations");
+	bool running=true;
+	for(size_t i=1;i<ARRAY_SIZE(cpus_virt_map);i++)if(cpus_virt_map[i])running&=cpus_virt_map[i]->status==CPU_RUNNING;
+	kexec_check(running,"preparation and premature-execute rejection leave APs running");
+done:
+	if(handoff)(void)sched_handoff_cancel(handoff);
+	if(plan)kexec_check(!cpu_shutdown_destroy(plan),"release CPU snapshots after cancellation");
+	if(handoff)kexec_check(!sched_handoff_destroy(handoff),"release the cancelled shutdown callback owner");
 }

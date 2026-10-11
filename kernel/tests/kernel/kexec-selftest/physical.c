@@ -5,45 +5,67 @@
 #include"physical-probe.h"
 #include<kernel/core/kexec-arm64.h>
 #include<kernel/soc/cpu.h>
+#include<kernel/soc/cpu-power.h>
 #include<kernel/core/boot.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<libfdt.h>
 
+typedef struct physical_backend_context{
+	kexec_arm64_handoff*architecture;
+	sched_handoff*scheduler;
+	cpu_shutdown_plan*cpus;
+}physical_backend_context;
+
 static int physical_prepare(kexec_plan*plan,void*context){
-	return kexec_arm64_prepare(plan,context);
+	physical_backend_context*backend=context;
+	backend->scheduler=sched_handoff_prepare();
+	if(!backend->scheduler)return errno?:ENOMEM;
+	backend->cpus=cpu_shutdown_prepare();
+	if(!backend->cpus)return errno?:ENOTSUP;
+	int error=cpu_shutdown_arm(backend->cpus,backend->scheduler);
+	if(error)return error;
+	return kexec_arm64_prepare(plan,&backend->architecture);
 }
 
 static int physical_quiesce(kexec_plan*plan,void*context){
 	(void)plan;
-	(void)context;
-	/* This fixture runs only in a one-CPU VM without DMA devices/userspace.
-	 * It does not publish a production SMP/device shutdown backend. */
-	for(size_t i=1;i<ARRAY_SIZE(cpus_virt_map);i++)if(cpus_virt_map[i]&&cpus_virt_map[i]->status==CPU_RUNNING)return EBUSY;
-	return 0;
+	physical_backend_context*backend=context;
+	/* The automated fixture attaches no DMA devices or userspace applications. */
+	int error=sched_handoff_begin(backend->scheduler,1000);
+	if(error)return error;
+	return sched_handoff_freeze(backend->scheduler,1000);
 }
 
 static void physical_rollback(kexec_plan*plan,void*context){
 	(void)plan;
-	(void)context;
+	physical_backend_context*backend=context;
+	(void)sched_handoff_cancel(backend->scheduler);
 }
 
 static void physical_release(kexec_plan*plan,void*context){
 	(void)plan;
-	kexec_arm64_handoff**handoff=context;
-	kexec_arm64_release(*handoff);
-	*handoff=NULL;
+	physical_backend_context*backend=context;
+	if(backend->scheduler)(void)sched_handoff_cancel(backend->scheduler);
+	if(backend->cpus)(void)cpu_shutdown_destroy(backend->cpus);
+	if(backend->scheduler)(void)sched_handoff_destroy(backend->scheduler);
+	kexec_arm64_release(backend->architecture);
+	*backend=(physical_backend_context){0};
 }
 
 static void physical_commit(kexec_plan*plan,void*context){
 	(void)plan;
-	kexec_arm64_handoff**handoff=context;
-	kexec_arm64_enter(*handoff);
+	physical_backend_context*backend=context;
+	PANIC_IF(sched_handoff_commit(backend->scheduler),"physical probe scheduler stop failed");
+	int error=cpu_shutdown_execute(backend->cpus,1000);
+	PANIC_IF(error,"physical probe CPU_OFF confirmation failed: %d",error);
+	log_info("confirmed %zu secondary CPUs OFF through firmware",cpu_shutdown_count(backend->cpus));
+	kexec_arm64_enter(backend->architecture);
 }
 
 static const kexec_backend_ops physical_ops={
-	.name="single-cpu-physical-test-only",
+	.name="physical-smp-test-only",
 	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
 		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
 	.prepare=physical_prepare,
@@ -56,7 +78,7 @@ static const kexec_backend_ops physical_ops={
 static int kexec_physical_selftest(void){
 	mm_pinned_region*payload=NULL,*destination=NULL;
 	kexec_plan*plan=NULL;
-	kexec_arm64_handoff*handoff=NULL;
+	physical_backend_context backend={0};
 	int error=ENOTSUP;
 	fdt tree=fdt_virt_address;
 	int uart=tree?fdt_node_offset_by_compatible(tree,-1,"arm,pl011"):-1;
@@ -92,6 +114,15 @@ static int kexec_physical_selftest(void){
 	probe->expected=target;
 	probe->uart=uart_base;
 	probe->destination=mm_pinned_phys(destination);
+	for(size_t i=1;i<ARRAY_SIZE(cpus_virt_map);i++){
+		cpu*c=cpus_virt_map[i];
+		if(!c||c->status!=CPU_RUNNING)continue;
+		if(probe->cpu_count==KEXEC_PROBE_CPU_LIMIT){
+			error=E2BIG;
+			goto done;
+		}
+		probe->cpu_ids[probe->cpu_count++]=c->cpu_id;
+	}
 	memcpy(mm_pinned_data(payload),kexec_physical_probe_start,code_size);
 	plan=kexec_plan_create(&target);
 	if(!plan){
@@ -121,7 +152,7 @@ static int kexec_physical_selftest(void){
 		};
 		plan->segment_count=1;
 	}
-	if((error=kexec_plan_prepare(plan,&physical_ops,&handoff)))goto done;
+	if((error=kexec_plan_prepare(plan,&physical_ops,&backend)))goto done;
 	if((error=kexec_plan_quiesce(plan)))goto done;
 	log_info("entering physical continuation probe with retained registers, vectors and relocation data");
 	kexec_plan_commit(plan);

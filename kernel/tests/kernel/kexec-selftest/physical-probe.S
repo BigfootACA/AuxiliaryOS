@@ -117,6 +117,61 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x2, x2, #1
 	cmp x2, #0x3000
 	b.lo .Lprobe_payload
+	ldr x24, [x19, #KEXEC_PROBE_CPU_COUNT_OFFSET]
+	mov x25, #0
+.Lprobe_cpu:
+	cmp x25, x24
+	b.hs .Lprobe_all_cpus
+	add x26, x19, #KEXEC_PROBE_CPU_IDS_OFFSET
+	ldr x1, [x26, x25, lsl #3]
+	movz x0, #(KEXEC_PROBE_PSCI_AFFINITY_INFO&0xffff)
+	movk x0, #(KEXEC_PROBE_PSCI_AFFINITY_INFO>>16), lsl #16
+	mov x2, #0
+	hvc #0
+	cmp x0, #KEXEC_PROBE_AFFINITY_OFF
+	b.ne .Lprobe_fail
+	/* A new OS must be able to start the CPUs again, not just observe OFF. */
+	ldr x1, [x26, x25, lsl #3]
+	adr x2, .Lprobe_secondary
+	add x3, x19, #KEXEC_PROBE_MAILBOX_OFFSET
+	add x3, x3, x25, lsl #3
+	movz x0, #(KEXEC_PROBE_PSCI_CPU_ON&0xffff)
+	movk x0, #(KEXEC_PROBE_PSCI_CPU_ON>>16), lsl #16
+	hvc #0
+	cbnz x0, .Lprobe_fail
+	mrs x27, cntvct_el0
+	mrs x28, cntfrq_el0
+	add x27, x27, x28
+.Lprobe_mailbox:
+	add x1, x19, #KEXEC_PROBE_MAILBOX_OFFSET
+	add x1, x1, x25, lsl #3
+	ldar x2, [x1]
+	mov x3, #KEXEC_PROBE_AP_MARKER
+	cmp x2, x3
+	b.eq .Lprobe_restarted
+	cbnz x2, .Lprobe_fail
+	mrs x2, cntvct_el0
+	cmp x2, x27
+	b.hs .Lprobe_fail
+	yield
+	b .Lprobe_mailbox
+.Lprobe_restarted:
+	ldr x1, [x26, x25, lsl #3]
+	movz x0, #(KEXEC_PROBE_PSCI_AFFINITY_INFO&0xffff)
+	movk x0, #(KEXEC_PROBE_PSCI_AFFINITY_INFO>>16), lsl #16
+	mov x2, #0
+	hvc #0
+	cmp x0, #KEXEC_PROBE_AFFINITY_OFF
+	b.eq .Lprobe_next_cpu
+	mrs x2, cntvct_el0
+	cmp x2, x27
+	b.hs .Lprobe_fail
+	yield
+	b .Lprobe_restarted
+.Lprobe_next_cpu:
+	add x25, x25, #1
+	b .Lprobe_cpu
+.Lprobe_all_cpus:
 	adr x20, .Lprobe_success
 	b .Lprobe_output
 .Lprobe_fail:
@@ -134,14 +189,34 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	b .Lprobe_string
 .Lprobe_off:
 	dsb sy
-	movz x0, #8
-	movk x0, #0x8400, lsl #16 /* PSCI SYSTEM_OFF */
+	movz x0, #(KEXEC_PROBE_PSCI_SYSTEM_OFF&0xffff)
+	movk x0, #(KEXEC_PROBE_PSCI_SYSTEM_OFF>>16), lsl #16
 	hvc #0
 .Lprobe_park:
 	wfe
 	b .Lprobe_park
+.Lprobe_secondary:
+	/* Firmware starts here with x0=context. No inherited stack or host access. */
+	mrs x1, CurrentEL
+	cmp x1, #4
+	b.ne .Lprobe_secondary_bad
+	mrs x1, sctlr_el1
+	tbnz x1, #0, .Lprobe_secondary_bad
+	mov x1, #KEXEC_PROBE_AP_MARKER
+	b .Lprobe_secondary_publish
+.Lprobe_secondary_bad:
+	mov x1, #1
+.Lprobe_secondary_publish:
+	stlr x1, [x0]
+	dsb sy
+	sev
+	movz x0, #(KEXEC_PROBE_PSCI_CPU_OFF&0xffff)
+	movk x0, #(KEXEC_PROBE_PSCI_CPU_OFF>>16), lsl #16
+	mov x1, #0x10000
+	hvc #0
+	b .Lprobe_park
 .Lprobe_success:
-	.asciz "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, DAIF masked, GPR/SIMD/SP/NZCV/FP restored, relocation/BSS correct\r\n"
+	.asciz "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified\r\n"
 .Lprobe_failure:
 	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
 .balign 16
