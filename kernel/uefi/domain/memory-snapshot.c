@@ -6,9 +6,10 @@ static void page_description(const efi_page_record*record,efi_memory_type*type,u
 	*attributes=EFI_MEMORY_WB;
 	*type=record->source==EFI_ALLOCATION_FREE?efi_conventional_memory:record->type;
 	if(record->source==EFI_ALLOCATION_FREE)return;
-	if(!(record->prot&VM_EXEC))*attributes|=EFI_MEMORY_XP;
-	if(!(record->prot&VM_WRITE))*attributes|=EFI_MEMORY_RO;
-	if(!(record->prot&VM_READ))*attributes|=EFI_MEMORY_RP;
+	uint32_t prot=record->source==EFI_ALLOCATION_IMAGE?efi_allocation_prot(record->type):record->prot;
+	if(!(prot&VM_EXEC))*attributes|=EFI_MEMORY_XP;
+	if(!(prot&VM_WRITE))*attributes|=EFI_MEMORY_RO;
+	if(!(prot&VM_READ))*attributes|=EFI_MEMORY_RP;
 	if(*type==efi_rs_code||*type==efi_rs_data)*attributes|=EFI_MEMORY_RUNTIME;
 }
 

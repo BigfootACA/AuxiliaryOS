@@ -28,6 +28,7 @@ typedef enum efi_allocation_source{
 	EFI_ALLOCATION_PAGES,
 	EFI_ALLOCATION_POOL,
 	EFI_ALLOCATION_OWNED,
+	EFI_ALLOCATION_IMAGE,
 }efi_allocation_source;
 
 typedef struct efi_page_record{

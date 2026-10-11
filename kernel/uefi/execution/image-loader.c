@@ -29,7 +29,7 @@ int efi_image_materialize(efi_domain*domain,const pe_reader*reader,const pe_imag
 	record->parent=parent;
 	record->subsystem=(pe_subsystem)pe->subsystem;
 	record->pages=round_up((uint64_t)pe->size+MAX(pe->alignment,PAGE_SIZE)-PAGE_SIZE,PAGE_SIZE)/PAGE_SIZE;
-	efi_status status=efi_domain_allocate_owned(domain,code,record->pages,VM_READ|VM_WRITE|VM_EXEC,&record->allocation);
+	efi_status status=efi_domain_allocate_image(domain,code,record->pages,&record->allocation);
 	if(status!=EFI_SUCCESS)return ENOMEM;
 	record->base=round_up(record->allocation,MAX(pe->alignment,PAGE_SIZE));
 	record->entry=record->base+pe->entry;
@@ -46,7 +46,7 @@ int efi_image_materialize(efi_domain*domain,const pe_reader*reader,const pe_imag
 			if(section->flags&PE_SCN_MEM_WRITE)prot|=VM_WRITE;
 			if(section->flags&PE_SCN_MEM_EXECUTE)prot|=VM_EXEC;
 		}
-		status=efi_domain_protect_owned(domain,address,1,(prot&VM_EXEC)?code:data,prot);
+		status=efi_domain_protect_owned(domain,address,1,code,prot);
 		if(status!=EFI_SUCCESS)return ENOMEM;
 	}
 	cache_inv_ins((void*)mm_phys_to_virt(record->base),pe->size);

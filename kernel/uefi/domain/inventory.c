@@ -59,7 +59,9 @@ void efi_inventory_capture_pages(efi_domain*viewer,uintn_t physical,efi_map_page
 				page->prot=VM_READ|VM_WRITE|VM_EXEC;
 			}else{
 				page->type=record->type;
-				page->prot=record->prot;
+				/* GetMemoryMap describes image allocation extents. Section PTE
+				 * protection cannot imply RO/XP for the complete image. */
+				page->prot=record->source==EFI_ALLOCATION_IMAGE?efi_allocation_prot(record->type):record->prot;
 			}
 		}
 	}

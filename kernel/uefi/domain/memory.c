@@ -88,6 +88,15 @@ efi_status efi_domain_allocate_owned(efi_domain*domain,efi_memory_type type,size
 	return status;
 }
 
+efi_status efi_domain_allocate_image(efi_domain*domain,efi_memory_type type,size_t pages,uintn_t*address){
+	if(!domain||!address)return EFI_INVALID_PARAMETER;
+	if(type!=efi_loader_code&&type!=efi_bs_code&&type!=efi_rs_code)return EFI_INVALID_PARAMETER;
+	mutex_lock_uninterruptible(&domain->lock);
+	efi_status status=efi_allocate_locked(domain,allocate_any_pages,type,pages,EFI_ALLOCATION_IMAGE,efi_allocation_prot(type),address);
+	mutex_unlock(&domain->lock);
+	return status;
+}
+
 efi_status efi_domain_allocate_pool(efi_domain*domain,efi_memory_type type,size_t size,uintn_t*address){
 	efi_status status;
 	size_t pages;
@@ -109,7 +118,9 @@ static efi_status release_locked(efi_domain*domain,uintn_t address,size_t pages,
 	if(address<base)return EFI_NOT_FOUND;
 	first=(address-base)/PAGE_SIZE;
 	if(first>=domain->pages||pages>domain->pages-first)return EFI_NOT_FOUND;
-	for(size_t i=0;i<pages;i++)if(domain->records[first+i].source!=source)return EFI_NOT_FOUND;
+	efi_allocation_source actual=domain->records[first].source;
+	if(actual!=source&&!(source==EFI_ALLOCATION_OWNED&&actual==EFI_ALLOCATION_IMAGE))return EFI_NOT_FOUND;
+	for(size_t i=0;i<pages;i++)if(domain->records[first+i].source!=actual)return EFI_NOT_FOUND;
 	if(source!=EFI_ALLOCATION_PAGES){
 		efi_page_record*record=&domain->records[first];
 		if(record->first!=first||record->length!=pages)return EFI_NOT_FOUND;
@@ -220,9 +231,16 @@ efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pag
 		status=EFI_NOT_FOUND;
 		goto done;
 	}
-	for(size_t i=0;i<pages;i++)if(domain->records[first+i].source!=EFI_ALLOCATION_OWNED){
-		status=EFI_NOT_FOUND;
-		goto done;
+	for(size_t i=0;i<pages;i++){
+		efi_page_record*record=&domain->records[first+i];
+		if(record->source!=EFI_ALLOCATION_OWNED&&record->source!=EFI_ALLOCATION_IMAGE){
+			status=EFI_NOT_FOUND;
+			goto done;
+		}
+		if(record->source==EFI_ALLOCATION_IMAGE&&record->type!=type){
+			status=EFI_INVALID_PARAMETER;
+			goto done;
+		}
 	}
 	for(size_t i=0;i<pages;i++){
 		if(mm_protect_area(domain->mm,address+i*PAGE_SIZE,PAGE_SIZE,prot)){

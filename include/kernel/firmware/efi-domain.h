@@ -51,6 +51,9 @@ extern efi_status efi_domain_free_pool(efi_domain*domain,uintn_t address);
 /* Validates the original AllocatePool base and returns its complete owned extent. */
 extern efi_status efi_domain_pool_extent(efi_domain*domain,uintn_t address,size_t*size);
 extern efi_status efi_domain_allocate_owned(efi_domain*domain,efi_memory_type type,size_t pages,uint32_t prot,uintn_t*address);
+/* PE images retain one explicit Code allocation in GetMemoryMap; per-section
+ * PTE permissions remain independent and do not split its allocation type. */
+extern efi_status efi_domain_allocate_image(efi_domain*domain,efi_memory_type type,size_t pages,uintn_t*address);
 extern efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t pages);
 extern efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot);
 /* Pool-only overlay for the future physical-map exporter, not GetMemoryMap. */
