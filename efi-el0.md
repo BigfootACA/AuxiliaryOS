@@ -423,6 +423,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 - [x] 配置表修改和物理内存图变更通知组；回调自关闭、整域故障清理及默认域重建通过原生 EFI 回归。
 - [x] Open/CloseProtocol 引用计数、七种标准属性、OpenProtocolInformation/ProtocolsPerHandle 池结果、原子多协议操作及 LocateDevicePath 前缀查询，通过 KVM 1/4 核及 AAVMF。
 - [x] LoadImage 内存快照、嵌套 StartImage/Exit、Pool ExitData、BS/RT 驱动成功/警告驻留及 guest Unload 回调，通过 KVM 1/4 核及 AAVMF。
+- [x] PE 镜像使用完整显式 Code 分配范围，覆盖所有节和 BSS；独立页表保持代码 RO+X、数据 RW+NX，非法 Pages/Pool 释放及类型改写拒绝，通过四组 KVM。
+- [x] ARM64 EL0 的 CTR_EL0 读取及受控缓存维护；真实生成/修改机器码执行和非法缓存地址故障回收，通过四组 KVM。
 - [x] 驻留驱动的事件/镜像引用独立于创建线程，回调与卸载互斥；跨任务通知、卸载拒绝和排队通知取消通过原生 EFI 回归。
 - [x] DriverBinding Supported/Start/Stop、按版本/调用者上下文排序、递归子控制器、逐子设备及整树 Stop、独占接管前的驱动释放，通过原生 EFI 回归。
 - [x] Context/Platform/Family/Bus/Binding 五级优先级、协议变更自动断开/重连、拒绝后的恢复和 StartImage 自动连接新句柄，通过原生 EFI 回归。
@@ -646,6 +648,8 @@ Runtime 对象使用与现有启动固件 `efi_runtime` 不冲突的独立名称
 2. 用真实未修改的 Linux EFI stub 验证镜像加载、参数、initrd 和配置表；扩展必需的受控物理池及 EL0 指令处理。
    原网络 Image 约 8 MiB；新测试 Image 约 5.3 MiB，PE 装载尺寸 5,832,704 字节，要求 64 KiB 对齐，默认 4 MiB EFI 池仍不足。
    需按 PE 内存布局、initrd、重定位和服务开销规划容量，不能只调大文件上限。
+   `utils/run-linux-efi-handoff.sh` 已自动登录、创建 16 MiB Runtime 并执行真实 Linux EFI；当前能到达 EBS，但仍返回失败，未进入新 Linux shell。
+   已修正整镜像类型范围和 CTR/cache 指令；当前实测全机内存图查询在后台内存持续变化时耗尽重试，需要解决快照取得并实现 EBS 冻结/交接。
 3. 实现通用 kexec 准备/搬移/设备静止/CPU 停驻/物理跳板及 EFI EBS 的 MapKey/事件/冻结/整机续执行交接。
    保留原生 Linux Image 适配层与 EFI 无关的核心边界；Linux syscall 和用户工具完整兼容验收安排在第五阶段。
 4. 完成交接后必要的独立 RS 和有效内存类型，自动检查新 Linux 的 CurrentEL、MMU、启动盘、Console、SMP 和 initramfs shell。

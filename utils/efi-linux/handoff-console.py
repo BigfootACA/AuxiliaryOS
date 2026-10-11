@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Boot AuxiliaryOS, run unmodified EFI Linux, and require a new Linux shell."""
+
+import argparse
+import os
+import re
+import selectors
+import subprocess
+import sys
+import time
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--log", required=True)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        parser.error("missing QEMU command")
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    output = bytearray()
+    state = "login"
+    deadline = time.monotonic() + 120
+    failure = None
+
+    def send(text):
+        process.stdin.write(text.encode())
+        process.stdin.flush()
+
+    try:
+        with open(args.log, "wb", buffering=0) as log:
+            while time.monotonic() < deadline:
+                for key, _ in selector.select(timeout=0.1):
+                    data = os.read(key.fd, 65536)
+                    if data:
+                        output.extend(data)
+                        log.write(data)
+                    else:
+                        selector.unregister(key.fileobj)
+                if b"PANIC:" in output or b"Kernel panic" in output:
+                    raise RuntimeError("the boot path panicked")
+                if state == "login" and b"kernel login:" in output:
+                    send("root\n")
+                    state = "shell"
+                if state == "shell" and re.search(rb"(?:^|\n)\$ ", output):
+                    send("efi create --pages 4096 --execution el0\n")
+                    state = "runtime"
+                if state == "runtime":
+                    match = re.search(rb"(?:^|\n)(\d+) generation=\d+ execution=el0 state=live pages=4096 ", output)
+                    if match:
+                        identifier = match[1].decode()
+                        send(
+                            f"efi run --runtime {identifier} /efi/Linux.efi "
+                            "earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init "
+                            "'initrd=\\efi\\linux-initramfs.cpio' nokaslr acpi=off\n"
+                        )
+                        state = "handoff"
+                if state == "handoff":
+                    returned = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x[0-9a-f]+ valid=\d+ exit=-?\d+(?=\r?\n)", output)
+                    if returned:
+                        failure = "Linux EFI returned before the required handoff: " + returned[0].decode()
+                        send("poweroff -f\n")
+                        state = "failed"
+                    elif b"EFI Linux shell ready" in output:
+                        send(
+                            "echo EFI-HANDOFF-COMMAND-BEGIN; uname -m; "
+                            "test -d /sys/firmware/efi && echo EFI-HANDOFF-EFI-PASS; "
+                            "grep -q '^processor' /proc/cpuinfo && echo EFI-HANDOFF-PROC-PASS; "
+                            "echo EFI-HANDOFF-COMMAND-END; poweroff -f\n"
+                        )
+                        state = "linux"
+                if process.poll() is not None and not selector.get_map():
+                    break
+            else:
+                raise RuntimeError(f"EFI handoff deadline expired during {state}")
+        if failure:
+            raise RuntimeError(failure)
+        lines = output.replace(b"\r", b"").splitlines()
+        for marker in (
+            b"EFI Linux shell ready", b"EFI-HANDOFF-COMMAND-BEGIN", b"aarch64",
+            b"EFI-HANDOFF-EFI-PASS", b"EFI-HANDOFF-PROC-PASS", b"EFI-HANDOFF-COMMAND-END",
+        ):
+            if marker not in lines:
+                raise RuntimeError(f"missing actual new-system shell output: {marker.decode()}")
+        if process.returncode != 0:
+            raise RuntimeError(f"QEMU returned {process.returncode}")
+        print("PASS: AuxiliaryOS EFI handoff entered and exercised an unmodified Linux shell")
+        return 0
+    finally:
+        selector.close()
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        process.stdin.close()
+        process.stdout.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(run())
+    except (OSError, RuntimeError) as error:
+        print(f"FAIL: {error}", file=sys.stderr)
+        sys.exit(1)
