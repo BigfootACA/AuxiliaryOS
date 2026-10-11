@@ -5,5 +5,6 @@ target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/materialize.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/boot.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/set.c.o
 target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/assemble.c.o
+target-kernel-firmware-acpi += $(O)/kernel/firmware/acpi/resources.c.o
 $(O)/kernel/firmware/acpi/builtin.a: $(target-kernel-firmware-acpi)
 target-kernel += $(O)/kernel/firmware/acpi/builtin.a
