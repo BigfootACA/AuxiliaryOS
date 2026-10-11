@@ -54,6 +54,40 @@ $(efi-font-ex-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
+$(O)/utils/efi-fixtures/config-access-driver.c.o: $(TOPDIR)/utils/efi-fixtures/config-access-driver.c \
+	$(TOPDIR)/utils/efi-fixtures/config-access-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/config-access-driver.efi: $(O)/utils/efi-fixtures/config-access-driver.elf
+	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/config-access-driver.bin.o: $(O)/utils/efi-fixtures/config-access-driver.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 config-access-driver.efi config-access-driver.bin.o
+
+$(O)/utils/efi-fixtures/config-routing-probe.c.o: $(TOPDIR)/utils/efi-fixtures/config-routing-probe.c \
+	$(TOPDIR)/utils/efi-fixtures/config-access-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/config-routing-fault.c.o: $(TOPDIR)/utils/efi-fixtures/config-routing-probe.c \
+	$(TOPDIR)/utils/efi-fixtures/config-access-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_CONFIG_ACCESS_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/config-routing-route-fault.c.o: $(TOPDIR)/utils/efi-fixtures/config-routing-probe.c \
+	$(TOPDIR)/utils/efi-fixtures/config-access-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_CONFIG_ROUTE_FAULT -c $< -o $@
+
+efi-config-routing-targets := $(O)/utils/efi-fixtures/config-routing-probe.elf $(O)/utils/efi-fixtures/config-routing-fault.elf \
+	$(O)/utils/efi-fixtures/config-routing-route-fault.elf
+$(efi-config-routing-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/config-access-driver.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/hii-image-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-image-probe.c \
 	$(TOPDIR)/utils/efi-fixtures/image-codec-data.h
 	@mkdir -p $(@D)
