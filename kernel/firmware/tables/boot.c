@@ -2,6 +2,7 @@
 
 #define TAG "firmware-tables"
 #include"table-private.h"
+#include<kernel/firmware/acpi-boot.h>
 #include<libfdt.h>
 #include<efi/efi_spec.h>
 #include<kernel/core/kernel.h>
@@ -17,6 +18,7 @@ static mutex boot_lock=mutex_initiator("firmware-tables");
 static bool initialized;
 static const efi_guid smbios2_guid={0xEB9D2D31,0x2D88,0x11D3,{0x9A,0x16,0x00,0x90,0x27,0x3F,0xC1,0x4D}};
 static const efi_guid smbios3_guid={0xF2FD1544,0x9794,0x4A2C,{0x99,0x2E,0xE5,0xBB,0xCF,0x20,0xE3,0x94}};
+static const efi_guid acpi_guid={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
 
 static int preserve_range(const char*name,uintn_t address,size_t size){
 	size_t offset=address%PAGE_SIZE;
@@ -33,6 +35,10 @@ void firmware_tables_preserve_boot(void){
 	efi_configuration_table*entries=(void*)mm_map_kernel_phy_mem(physical,size,MEM_FIRMWARE,(memory_map_flags){.num=MEM_FLAG_READABLE});
 	if(!entries)return;
 	for(size_t i=0;i<efi_rt.st->entries;i++){
+		if(!memcmp(&entries[i].guid,&acpi_guid,sizeof(efi_guid))){
+			acpi_preserve_boot_root((uintn_t)entries[i].table);
+			continue;
+		}
 		bool version3=!memcmp(&entries[i].guid,&smbios3_guid,sizeof(efi_guid));
 		if(!version3&&memcmp(&entries[i].guid,&smbios2_guid,sizeof(efi_guid)))continue;
 		uintn_t entry_physical=(uintn_t)entries[i].table;
@@ -118,6 +124,7 @@ int firmware_tables_init(void){
 			efi_configuration_table*entries=map_source(address,size,&mapping);
 			if(entries){
 				for(size_t i=0;i<efi_rt.st->entries;i++){
+					if(!memcmp(&entries[i].guid,&acpi_guid,sizeof(efi_guid)))(void)acpi_capture_boot_root((uintn_t)entries[i].table);
 					if(!memcmp(&entries[i].guid,&smbios2_guid,sizeof(efi_guid)))publish_release(capture_smbios((uintn_t)entries[i].table,false));
 					if(!memcmp(&entries[i].guid,&smbios3_guid,sizeof(efi_guid)))publish_release(capture_smbios((uintn_t)entries[i].table,true));
 				}

@@ -4,7 +4,7 @@
 #include<libfdt.h>
 
 static spinlock table_lock=spinlock_initiator;
-static firmware_table*sources[3];
+static firmware_table*sources[FIRMWARE_TABLE_FORMAT_COUNT];
 
 firmware_table*firmware_table_new(firmware_table_format format,size_t size){
 	firmware_table*table;

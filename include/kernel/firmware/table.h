@@ -11,6 +11,7 @@ typedef enum firmware_table_format{
 	FIRMWARE_TABLE_FDT,
 	FIRMWARE_TABLE_SMBIOS2,
 	FIRMWARE_TABLE_SMBIOS3,
+	FIRMWARE_TABLE_FORMAT_COUNT,
 }firmware_table_format;
 
 typedef struct firmware_table firmware_table;
