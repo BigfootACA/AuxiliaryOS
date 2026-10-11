@@ -12,9 +12,16 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/spinlock.h>
-#include<kernel/pci.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/dma.h>
+#include<kernel/pci/pci.h>
+#include<kernel/soc/iommu.h>
 #include"pci-internal.h"
 
 static pci_host_bridge*hosts;
@@ -34,10 +41,8 @@ const struct pci_device_id*pci_match_id(
 	for(;!id_end(ids);ids++){
 		if(ids->vendor!=PCI_ANY_ID&&ids->vendor!=dev->vendor)continue;
 		if(ids->device!=PCI_ANY_ID&&ids->device!=dev->device)continue;
-		if(ids->subvendor!=PCI_ANY_ID&&
-			ids->subvendor!=dev->subsystem_vendor)continue;
-		if(ids->subdevice!=PCI_ANY_ID&&
-			ids->subdevice!=dev->subsystem_device)continue;
+		if(ids->subvendor!=PCI_ANY_ID&&ids->subvendor!=dev->subsystem_vendor)continue;
+		if(ids->subdevice!=PCI_ANY_ID&&ids->subdevice!=dev->subsystem_device)continue;
 		if((dev->class&ids->class_mask)!=(ids->class&ids->class_mask))continue;
 		return ids;
 	}
@@ -76,24 +81,52 @@ pci_dev*pci_get_device(uint16_t vendor,uint16_t device,pci_dev*from){
 	return dev;
 }
 
+static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
+	const struct pci_device_id*id;
+	bool attached;
+	int detach,r;
+	if(!(id=pci_match_id(drv->id_table,dev)))return ENOENT;
+	attached=dev->dev&&iommu_device_is_attached(dev->dev);
+	if(dev->dev&&(r=iommu_attach_device(dev->dev))!=0){
+		if(report&&r!=EPROBE_DEFER)
+			log_warn("%s: endpoint IOMMU attach failed: %s",dev->name,strerror(r));
+		return r;
+	}
+	dev->driver=drv,dev->id=id;
+	if(drv->probe&&(r=drv->probe(dev,id))!=0){
+		if(report){
+			if(r==ENODEV)
+				log_debug("%s: probe declined by %s",dev->name,drv->name);
+			else log_warn("%s: probe by %s failed: %s",dev->name,drv->name,strerror(r));
+		}
+		if(dev->dev&&dma_device_has_mappings(dev->dev)){
+			if(report)log_warn(
+				"%s: failed probe by %s retained for persistent DMA ownership",
+				dev->name,drv->name);
+			return 0;
+		}
+		if(dev->dev&&!attached&&(detach=iommu_detach_device(dev->dev))!=0){
+			if(report)log_warn(
+				"%s: failed probe by %s retained after IOMMU detach failed: %s",
+				dev->name,drv->name,strerror(detach));
+			return 0;
+		}
+		dev->driver=NULL,dev->id=NULL;
+		return r;
+	}
+	if(report)log_info("%s: bound to %s",dev->name,drv->name);
+	return 0;
+}
+
 void pci_bind_device(pci_dev*dev){
 	pci_driver*drv;
-	const struct pci_device_id*id;
 	int r;
 	if(unlikely(!dev||dev->driver))return;
 	for(drv=drivers;drv;drv=drv->next){
-		if(!(id=pci_match_id(drv->id_table,dev)))continue;
-		dev->driver=drv,dev->id=id;
-		if(drv->probe&&(r=drv->probe(dev,id))!=0){
-			if(r==ENODEV)
-				log_debug("%s: probe declined by %s",dev->name,drv->name);
-			else log_warn("%s: probe by %s failed: %s",dev->name,
-				drv->name,strerror(r));
-			dev->driver=NULL,dev->id=NULL;
-			continue;
-		}
-		log_info("%s: bound to %s",dev->name,drv->name);
-		return;
+		r=pci_probe_driver(dev,drv,true);
+		if(r==0)return;
+		if(r==ENOENT||r==ENODEV)continue;
+		if(r==EPROBE_DEFER)return;
 	}
 }
 
@@ -102,14 +135,12 @@ void pci_bind_all(pci_driver*only){
 	for(dev=devices;dev;dev=dev->global_next){
 		if(dev->driver)continue;
 		if(!only)pci_bind_device(dev);
-		else{
-			const struct pci_device_id*id=pci_match_id(only->id_table,dev);
-			if(!id)continue;
-			dev->driver=only,dev->id=id;
-			if(only->probe&&only->probe(dev,id)!=0)
-				dev->driver=NULL,dev->id=NULL;
-		}
+		else (void)pci_probe_driver(dev,only,true);
 	}
+}
+
+void pci_retry_deferred_devices(void){
+	pci_bind_all(NULL);
 }
 
 int pci_register_driver(pci_driver*driver){
@@ -126,14 +157,47 @@ int pci_register_driver(pci_driver*driver){
 	return 0;
 }
 
-void pci_unregister_driver(pci_driver*driver){
+int pci_quiesce_bound_device(pci_dev*dev){
+	int r;
+	if(unlikely(!dev))return EINVAL;
+	if(dev->driver&&dev->driver->quiesce&&(r=dev->driver->quiesce(dev))!=0)return r;
+	/* No endpoint may reach its infallible remove callback while tracked DMA
+	* objects still refer to it, including drivers without quiesce support. */
+	if(dev->dev&&dma_device_has_mappings(dev->dev))return EBUSY;
+	return 0;
+}
+
+void pci_release_bound_device(pci_dev*dev){
+	pci_driver*driver;
+	if(unlikely(!dev||!(driver=dev->driver)))return;
+	if(driver->remove)driver->remove(dev);
+	dev->driver=NULL,dev->id=NULL;
+}
+
+int pci_try_unregister_driver(pci_driver*driver){
 	pci_driver**at;
 	pci_dev*dev;
-	if(unlikely(!driver))return;
-	for(dev=devices;dev;dev=dev->global_next)if(dev->driver==driver){
-		if(driver->remove)driver->remove(dev);
-		dev->driver=NULL,dev->id=NULL;
+	int r,rollback=0;
+	if(unlikely(!driver))return EINVAL;
+	spinlock_lock(&pci_lock);
+	for(at=&drivers;*at&&*at!=driver;at=&(*at)->next);
+	if(!*at){
+		spinlock_unlock(&pci_lock);
+		return ENOENT;
 	}
+	spinlock_unlock(&pci_lock);
+	for(dev=devices;dev;dev=dev->global_next)if(dev->driver==driver)
+		if((r=pci_quiesce_bound_device(dev))!=0)return r;
+	for(dev=devices;dev;dev=dev->global_next)if(dev->driver==driver)
+		dev->cleanup_iommu_attached=dev->dev&&
+			iommu_device_is_attached(dev->dev);
+	for(dev=devices;dev;dev=dev->global_next)if(
+	dev->driver==driver&&dev->cleanup_iommu_attached&&
+	(r=iommu_detach_device(dev->dev))!=0)goto reattach;
+	for(dev=devices;dev;dev=dev->global_next)if(dev->driver==driver)
+		dev->cleanup_iommu_attached=false;
+	for(dev=devices;dev;dev=dev->global_next)if(dev->driver==driver)
+		pci_release_bound_device(dev);
 	spinlock_lock(&pci_lock);
 	for(at=&drivers;*at;at=&(*at)->next)if(*at==driver){
 		*at=driver->next;
@@ -141,13 +205,34 @@ void pci_unregister_driver(pci_driver*driver){
 	}
 	driver->next=NULL;
 	spinlock_unlock(&pci_lock);
+	return 0;
+	reattach:
+	for(dev=devices;dev;dev=dev->global_next)if(dev->driver==driver){
+		int restore;
+		if(dev->cleanup_iommu_attached&&dev->dev&&!iommu_device_is_attached(dev->dev)&&(restore=iommu_attach_device(dev->dev))!=0){
+			if(!rollback)rollback=restore;
+			log_error("%s: failed to restore endpoint IOMMU attachment: %s",dev->name,strerror(restore));
+		}
+		dev->cleanup_iommu_attached=false;
+	}
+	return rollback?:r;
+}
+
+void pci_unregister_driver(pci_driver*driver){
+	int r;
+	if(unlikely(!driver))return;
+	if((r=pci_try_unregister_driver(driver))!=0)
+		log_error("driver %s could not be unregistered: %s",driver->name?:"<unnamed>",strerror(r));
 }
 
 static void unlink_host(pci_host_bridge*host){
 	pci_host_bridge*at,*prev=NULL;
 	spinlock_lock(&pci_lock);
 	for(at=hosts;at;at=at->domain.next?at->domain.next->host:NULL){
-		if(at!=host){prev=at;continue;}
+		if(at!=host){
+			prev=at;
+			continue;
+		}
 		if(prev)prev->domain.next=host->domain.next;
 		else hosts=host->domain.next?host->domain.next->host:NULL;
 		break;
@@ -156,11 +241,28 @@ static void unlink_host(pci_host_bridge*host){
 	spinlock_unlock(&pci_lock);
 }
 
+int pci_unregister_host_bridge(pci_host_bridge*host){
+	pci_host_bridge*at;
+	bool found=false;
+	int r;
+	if(unlikely(!host))return EINVAL;
+	spinlock_lock(&pci_lock);
+	for(at=hosts;at;at=at->domain.next?at->domain.next->host:NULL)
+		if(at==host){
+			found=true;
+			break;
+		}
+	spinlock_unlock(&pci_lock);
+	if(!found)return ENOENT;
+	if((r=pci_scan_cleanup(host))!=0)return r;
+	unlink_host(host);
+	return 0;
+}
+
 int pci_register_host_bridge(pci_host_bridge*host){
 	pci_host_bridge*h;
 	int r;
-	if(unlikely(!host||!host->ops.read||!host->ops.write||
-		host->bus_start>host->bus_end))RET(EINVAL);
+	if(unlikely(!host||!host->ops.read||!host->ops.write||host->bus_start>host->bus_end))RET(EINVAL);
 	host->domain.host=host;
 	spinlock_lock(&pci_lock);
 	for(h=hosts;h;h=h->domain.next?h->domain.next->host:NULL)
@@ -172,20 +274,25 @@ int pci_register_host_bridge(pci_host_bridge*host){
 	hosts=host;
 	spinlock_unlock(&pci_lock);
 	if(unlikely((r=pci_scan_host(host))!=0)){
-		pci_scan_cleanup(host);
+		int cleanup=pci_scan_cleanup(host);
+		if(cleanup)return cleanup;
 		unlink_host(host);
 		return r;
 	}
 	if((r=pci_assign_resources(host))!=0)
-		log_warn("domain %u has unassigned resources: %s",
-			host->domain.number,strerror(r));
+		log_warn("domain %u has unassigned resources: %s",host->domain.number,strerror(r));
 	pci_program_bridges(host);
 	pci_bind_all(NULL);
-	log_info("PCI domain %u: buses %u-%u, %u functions",
-		host->domain.number,host->bus_start,host->bus_end,
-		host->device_count);
+	log_info("PCI domain %u: buses %u-%u, %u functions",host->domain.number,host->bus_start,host->bus_end,host->device_count);
 	return 0;
 }
 
-void pci_set_drvdata(pci_dev*dev,void*data){if(dev)dev->driver_data=data;}
-void*pci_get_drvdata(const pci_dev*dev){return dev?dev->driver_data:NULL;}
+void pci_set_drvdata(pci_dev*dev,void*data){
+	if(dev)dev->driver_data=data;
+}
+void*pci_get_drvdata(const pci_dev*dev){
+	return dev?dev->driver_data:NULL;
+}
+struct device*pci_dma_device(const pci_dev*dev){
+	return dev?dev->dev:NULL;
+}
