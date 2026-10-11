@@ -14,7 +14,7 @@ import time
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--mode", choices=("dt", "acpi"), default="dt")
+    parser.add_argument("--mode", choices=("dt", "acpi", "generated"), default="dt")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -58,7 +58,7 @@ def run():
                             f"efi run --runtime {identifier} /efi/Linux.efi "
                             "earlycon=pl011,0x9000000 console=ttyAMA0 rdinit=/init "
                             "'initrd=\\efi\\linux-initramfs.cpio' nokaslr "
-                            f"acpi={'force' if args.mode == 'acpi' else 'off'}\n"
+                            f"acpi={'off' if args.mode == 'dt' else 'force'}\n"
                         )
                         state = "handoff"
                 if state == "handoff":
@@ -74,7 +74,7 @@ def run():
                             "grep -q '^processor' /proc/cpuinfo && echo EFI-HANDOFF-PROC-PASS; "
                             "test \"$(grep -c '^processor' /proc/cpuinfo)\" -eq 4 && echo EFI-HANDOFF-SMP-PASS; "
                         )
-                        if args.mode == "acpi":
+                        if args.mode != "dt":
                             checks += (
                                 "test -s /sys/firmware/acpi/tables/FACP && "
                                 "test -s /sys/firmware/acpi/tables/DSDT && "
@@ -101,14 +101,17 @@ def run():
         ):
             if marker not in lines:
                 raise RuntimeError(f"missing actual new-system shell output: {marker.decode()}")
-        if args.mode == "acpi":
+        if args.mode != "dt":
             for marker in (b"EFI-HANDOFF-ACPI-PASS", b"EFI-HANDOFF-ACPI-DEVICES-PASS"):
                 if marker not in lines:
                     raise RuntimeError(f"missing actual ACPI acceptance: {marker.decode()}")
             inherited = re.search(rb"inherited ACPI source at 0x([0-9a-fA-F]+)", output)
             new_root = re.search(rb"ACPI: RSDP 0x([0-9a-fA-F]+)", output)
-            if not inherited or not new_root or int(inherited[1], 16) == int(new_root[1], 16):
+            if args.mode == "acpi" and (not inherited or not new_root or int(inherited[1], 16) == int(new_root[1], 16)):
                 raise RuntimeError("Linux did not use the independently relocated AuxiliaryOS ACPI root")
+            if args.mode == "generated":
+                if inherited or not new_root or b"generated ARM ACPI source:" not in output:
+                    raise RuntimeError("Linux did not receive ACPI generated from AuxiliaryOS platform resources")
         if process.returncode != 0:
             raise RuntimeError(f"QEMU returned {process.returncode}")
         print(f"PASS: AuxiliaryOS EFI {args.mode} handoff entered and exercised an unmodified Linux shell")

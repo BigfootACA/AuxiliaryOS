@@ -12,8 +12,8 @@ esac
 QEMU="${QEMU:-qemu-system-aarch64}"
 HANDOFF_MODE="${HANDOFF_MODE:-dt}"
 case "$HANDOFF_MODE" in
-	dt|acpi);;
-	*)echo 'HANDOFF_MODE must be dt or acpi' >&2;exit 2;;
+	dt|acpi|generated);;
+	*)echo 'HANDOFF_MODE must be dt, acpi or generated' >&2;exit 2;;
 esac
 BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in
@@ -62,7 +62,7 @@ fi
 if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then machine+=(-S);fi
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/dtc.log"
-if [ "$HANDOFF_MODE" = dt ];then boot+=(-dtb "$dtb");fi
+if [ "$HANDOFF_MODE" != acpi ];then boot+=(-dtb "$dtb");fi
 python3 "$TOPDIR/utils/efi-linux/handoff-console.py" --log "$LOGDIR/serial.log" --mode "$HANDOFF_MODE" -- \
 	"$QEMU" "${machine[@]}" "${boot[@]}" -serial stdio -qmp "unix:$LOGDIR/qmp.sock,server=on,wait=off" \
 	-gdb "unix:$LOGDIR/gdb.sock,server=on,wait=off"

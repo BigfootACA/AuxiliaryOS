@@ -13,6 +13,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-cache-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-abi-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/firmware-tables-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/acpi-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/acpi-arm-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-configuration-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/mm-inventory-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/physical-map-reserve-selftest.c.o

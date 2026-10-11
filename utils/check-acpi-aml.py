@@ -17,12 +17,13 @@ def main():
     args = parser.parse_args()
     lines = args.log.read_bytes().replace(b"\r", b"").splitlines()
     payload = bytearray()
+    tables = []
     expected = None
     checksum = None
     for line in lines:
         if match := re.search(rb"AML export begin: (\d+)$", line):
             if expected is not None:
-                raise RuntimeError("duplicate AML export")
+                raise RuntimeError("nested AML export")
             expected = int(match[1])
         elif match := re.search(rb"AML export data: ([0-9a-f]+)$", line):
             if expected is None or checksum is not None:
@@ -30,23 +31,31 @@ def main():
             payload.extend(bytes.fromhex(match[1].decode()))
         elif match := re.search(rb"AML export end: ([0-9a-f]{8})$", line):
             checksum = int(match[1], 16)
-    if expected is None or checksum is None or len(payload) != expected:
+            if expected is None or len(payload) != expected or zlib.crc32(payload) != checksum:
+                raise RuntimeError("invalid AML export size/CRC")
+            tables.append(bytes(payload))
+            payload.clear()
+            expected = None
+            checksum = None
+    if expected is not None or not tables:
         raise RuntimeError("incomplete AML export")
-    if zlib.crc32(payload) != checksum or payload[:4] != b"DSDT" or sum(payload) & 255:
-        raise RuntimeError("invalid exported DSDT identity/checksum")
-    if int.from_bytes(payload[4:8], "little") != len(payload):
-        raise RuntimeError("invalid exported DSDT length")
-    args.output.mkdir(parents=True, exist_ok=True)
-    aml = args.output / "kernel-dsdt.aml"
-    aml.write_bytes(payload)
-    prefix = args.output / "kernel-dsdt"
-    with (args.output / "iasl.log").open("wb") as log:
-        subprocess.run([args.iasl, "-d", "-p", str(prefix), str(aml)], stdout=log, stderr=subprocess.STDOUT, check=True)
-        subprocess.run(
-            [args.iasl, "-tc", "-p", str(args.output / "roundtrip"), str(prefix.with_suffix(".dsl"))],
-            stdout=log, stderr=subprocess.STDOUT, check=True,
-        )
-    print("PASS: ACPICA disassembled and recompiled the kernel's structured DSDT")
+    for index, table in enumerate(tables):
+        if table[:4] != b"DSDT" or sum(table) & 255:
+            raise RuntimeError("invalid exported DSDT identity/checksum")
+        if int.from_bytes(table[4:8], "little") != len(table):
+            raise RuntimeError("invalid exported DSDT length")
+        directory = args.output if len(tables) == 1 else args.output / f"table-{index}"
+        directory.mkdir(parents=True, exist_ok=True)
+        aml = directory / "kernel-dsdt.aml"
+        aml.write_bytes(table)
+        prefix = directory / "kernel-dsdt"
+        with (directory / "iasl.log").open("wb") as log:
+            subprocess.run([args.iasl, "-d", "-p", str(prefix), str(aml)], stdout=log, stderr=subprocess.STDOUT, check=True)
+            subprocess.run(
+                [args.iasl, "-tc", "-p", str(directory / "roundtrip"), str(prefix.with_suffix(".dsl"))],
+                stdout=log, stderr=subprocess.STDOUT, check=True,
+            )
+    print(f"PASS: ACPICA disassembled and recompiled {len(tables)} kernel DSDTs")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "acpi-arm-test"
+#include<libfdt.h>
+#include"acpi-generation-selftest/test-private.h"
+#include"../../firmware/acpi/arm/table-layouts.h"
+#include<kernel/firmware/acpi-generate.h>
+#include<kernel/core/of-irq-spec.h>
+#include<kernel/core/sections.h>
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static void check(bool success,const char*description){
+	if(success)passed++;
+	else{
+		failed++;
+		log_error("FAIL: %s",description);
+	}
+}
+
+static int add(acpi_description_builder*builder,acpi_object_description object){
+	acpi_object_token token;
+	return acpi_description_add(builder,&object,&token);
+}
+
+static acpi_description_builder*fixture(bool version3){
+	const acpi_description_context context={.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=7,.major=6,.minor=6};
+	acpi_description_builder*builder=acpi_description_create(&context);
+	if(!builder)return NULL;
+	int error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_GIC,
+		.gic={.version=version3?ACPI_GIC_V3:ACPI_GIC_V2,.distributor=0x8000000,.distributor_size=0x10000,
+			.cpu_interface=0x8010000,.cpu_interface_size=0x10000,.redistributor=0x80a0000,.redistributor_size=0x100000},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_FIRMWARE,.firmware={.psci=ACPI_PSCI_HVC}});
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_TIMER,
+		.timer={.gsi={29,30,27,26},.flags={ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON,ACPI_TIMER_ALWAYS_ON}},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_CPU,.uid=0,.name="C000",.cpu={.mpidr=0,.enabled=true}});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_CPU,.uid=1,.name="C001",.cpu={.mpidr=1,.enabled=false}});
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_UART,.name="COM0",
+		.uart={.type=ACPI_SERIAL_PL011,.width=ACPI_SERIAL_32BIT,.base=0x9000000,.size=0x1000,.gsi=33,.baud=115200,.console=true},
+	});
+	acpi_object_token root;
+	if(!error)error=acpi_description_add(builder,&(acpi_object_description){
+		.kind=ACPI_OBJECT_PCI_ROOT,.name="PCI0",
+		.pci_root={.ecam=0x4010000000ULL,.size=0x10000000,.segment=0,.first_bus=0,.last_bus=255,.coherent=true},
+	},&root);
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_PCI_WINDOW,.pci_window={.parent=root,.type=ACPI_PCI_MEMORY,.bus=0x10000000,.cpu=0x10000000,.size=0x10000000},
+	});
+	if(!error)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_PCI_WINDOW,.pci_window={.parent=root,.type=ACPI_PCI_IO,.bus=0,.cpu=0x3eff0000,.size=0x10000},
+	});
+	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_PCI_ROUTE,.pci_route={.parent=root,.slot=1,.pin=0,.gsi=35}});
+	if(!error&&!version3)error=add(builder,(acpi_object_description){
+		.kind=ACPI_OBJECT_GIC_MSI,.gic_msi={.base=0x8020000,.size=0x1000,.first=80,.count=64},
+	});
+	if(!error)error=acpi_description_seal(builder);
+	if(error){
+		acpi_description_destroy(builder);
+		errno=error;
+		return NULL;
+	}
+	return builder;
+}
+
+static void*find_table(acpi_region*regions,const char signature[4]){
+	if(!memcmp(signature,"DSDT",4)){
+		acpi_arm_fadt*fadt=find_table(regions,"FACP");
+		if(!fadt)return NULL;
+		uint64_t base=regions[ACPI_REGION_RECLAIM].physical,address=fadt->x_dsdt;
+		acpi_header header;
+		if(acpi_test_read_regions(regions,address,&header,sizeof(header)))return NULL;
+		if(address<base||address-base>regions[ACPI_REGION_RECLAIM].size)return NULL;
+		if(header.length>regions[ACPI_REGION_RECLAIM].size-(address-base))return NULL;
+		return (uint8_t*)regions[ACPI_REGION_RECLAIM].data+(address-base);
+	}
+	acpi_rsdp*rsdp=regions[ACPI_REGION_RECLAIM].data;
+	acpi_header xsdt;
+	if(acpi_test_read_regions(regions,rsdp->xsdt,&xsdt,sizeof(xsdt)))return NULL;
+	if(xsdt.length<sizeof(xsdt)||(xsdt.length-sizeof(xsdt))%8)return NULL;
+	for(size_t i=0;i<(xsdt.length-sizeof(xsdt))/8;i++){
+		uint64_t address;
+		acpi_header header;
+		if(acpi_test_read_regions(regions,rsdp->xsdt+sizeof(xsdt)+i*8,&address,sizeof(address)))return NULL;
+		if(acpi_test_read_regions(regions,address,&header,sizeof(header)))return NULL;
+		if(memcmp(header.signature,signature,4))continue;
+		uint64_t base=regions[ACPI_REGION_RECLAIM].physical;
+		if(address<base||address-base>regions[ACPI_REGION_RECLAIM].size)return NULL;
+		if(header.length>regions[ACPI_REGION_RECLAIM].size-(address-base))return NULL;
+		return (uint8_t*)regions[ACPI_REGION_RECLAIM].data+(address-base);
+	}
+	return NULL;
+}
+
+static void generated_tests(bool version3){
+	acpi_description_builder*builder=fixture(version3);
+	check(builder!=NULL,"assemble a sealed typed ARM platform fixture");
+	if(!builder)return;
+	acpi_snapshot*snapshot=acpi_arm_generate(builder);
+	check(snapshot!=NULL,"generate a complete ARM ACPI set");
+	acpi_description_destroy(builder);
+	if(!snapshot)return;
+	acpi_region regions[ACPI_REGION_COUNT]={0};
+	regions[ACPI_REGION_RECLAIM]=(acpi_region){.size=acpi_snapshot_size(snapshot,ACPI_REGION_RECLAIM),.physical=0x60000000};
+	regions[ACPI_REGION_RECLAIM].data=malloc(regions[ACPI_REGION_RECLAIM].size);
+	check(regions[ACPI_REGION_RECLAIM].data!=NULL,"allocate independent generated ACPI table storage");
+	if(!regions[ACPI_REGION_RECLAIM].data)goto done;
+	check(!acpi_snapshot_size(snapshot,ACPI_REGION_NVS),"hardware-reduced ARM does not invent FACS storage");
+	check(!acpi_snapshot_materialize(snapshot,regions),"materialize the independently generated platform snapshot");
+	check(!acpi_source_walk(regions[ACPI_REGION_RECLAIM].physical,acpi_test_read_regions,NULL,regions),"all generated physical references and checksums validate");
+	acpi_arm_fadt*fadt=find_table(regions,"FACP");
+	check(fadt&&fadt->header.length==sizeof(*fadt)&&fadt->arm_boot_arch==3&&(fadt->flags&(1U<<20)),"FADT declares hardware-reduced ARM with actual HVC PSCI");
+	acpi_arm_gtdt*gtdt=find_table(regions,"GTDT");
+	check(gtdt&&gtdt->timers[ACPI_TIMER_VIRTUAL].gsi==27&&gtdt->read_base==UINT64_MAX,"GTDT retains actual virtual PPI and system-register counter semantics");
+	acpi_arm_spcr*spcr=find_table(regions,"SPCR");
+	check(spcr&&spcr->base.address==0x9000000&&spcr->gsi==33&&spcr->baud==7,"SPCR describes console MMIO, GSI and baud");
+	acpi_header*mcfg=find_table(regions,"MCFG");
+	acpi_mcfg_entry*entry=mcfg?(void*)((uint8_t*)mcfg+sizeof(*mcfg)+8):NULL;
+	check(entry&&entry->base==0x4010000000ULL&&entry->last_bus==255,"MCFG describes the real ECAM bus range");
+	acpi_header*madt=find_table(regions,"APIC");
+	check(madt!=NULL,"provide a MADT");
+	unsigned cpus=0,msi=0,redists=0;
+	if(madt)for(size_t at=sizeof(*madt)+8;at<madt->length;){
+		uint8_t*record=(uint8_t*)madt+at;
+		if(record[1]<2||record[1]>madt->length-at){
+			check(false,"bound every MADT subtable record");
+			break;
+		}
+		if(record[0]==ACPI_MADT_GICC){
+			acpi_arm_gicc*cpu=(void*)record;
+			check(cpu->uid==cpus&&cpu->mpidr==cpus&&cpu->flags==(cpus?8U:1U),"MADT preserves CPU UID, MPIDR and enabled/online-capable state");
+			cpus++;
+		}else if(record[0]==ACPI_MADT_MSI_FRAME)msi++;
+		else if(record[0]==ACPI_MADT_GICR)redists++;
+		at+=record[1];
+	}
+	check(cpus==2&&msi==(version3?0U:1U)&&redists==(version3?1U:0U),"emit the selected GIC's CPU, MSI or redistributor records");
+	acpi_header*dsdt=find_table(regions,"DSDT");
+	check(dsdt&&dsdt->length>sizeof(*dsdt),"build a structured CPU/UART/PCI namespace");
+	if(dsdt&&!version3)acpi_test_export_aml(dsdt,dsdt->length);
+done:
+	free(regions[ACPI_REGION_RECLAIM].data);
+	acpi_snapshot_unref(snapshot);
+}
+
+static void parser_tests(void){
+	irq_domain*domain=irq_get_primary_domain();
+	if(!domain)return;
+	unsigned mappings=domain->map_count;
+	int node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,pl011");
+	if(node<0)return;
+	of_node source={.fdt=&fdt_address,.node=node};
+	irq_fwspec spec={0};
+	check(!of_irq_parse_spec(&source,0,&spec)&&spec.node==domain->node,"parse actual UART firmware interrupt spec without a mapping");
+	check(of_irq_parse_spec(&source,INT_MAX,&spec)==ENOENT,"bound interrupt indexes before reading cells");
+	check(domain->map_count==mappings,"read-only parsing never allocates or changes IRQ mappings");
+}
+
+static int acpi_arm_selftest(void){
+	passed=failed=0;
+	generated_tests(false);
+	generated_tests(true);
+	parser_tests();
+	log_info("ARM ACPI self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(acpi_arm,"acpi-arm","ARM ACPI table generation self test",acpi_arm_selftest,SELFTEST_DEFAULT);
