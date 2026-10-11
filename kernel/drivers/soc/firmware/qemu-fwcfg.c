@@ -22,6 +22,8 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/device-handoff.h>
+#include<kernel/core/kernel.h>
 #include<kernel/soc/dma.h>
 #include"qemu-fwcfg.h"
 #include<platform.h>
@@ -59,6 +61,7 @@ struct fwcfg_state{
 	qemu_fwcfg_client*clients[FWCFG_MAX_CLIENTS];
 	size_t client_count;
 	spinlock lock;
+	bool handoff_closed;
 };
 
 static struct fwcfg_state fwcfg={.lock=spinlock_initiator};
@@ -187,6 +190,7 @@ int qemu_fwcfg_read(uint16_t selector,uint32_t offset,void*buffer,size_t length)
 	if(unlikely(!buffer&&length))RET(EINVAL);
 	spinlock_lock(&fwcfg.lock);
 	if(unlikely(!fwcfg.dev||!fwcfg.base))r=ENODEV;
+	else if(fwcfg.handoff_closed)r=EBUSY;
 	else fwcfg_read_locked(selector,offset,buffer,length);
 	spinlock_unlock(&fwcfg.lock);
 	return r;
@@ -204,6 +208,7 @@ int qemu_fwcfg_write(uint16_t selector,const void*buffer,size_t length){
 	if(unlikely(!buffer&&length))RET(EINVAL);
 	spinlock_lock(&fwcfg.lock);
 	if(unlikely(!fwcfg.dev||!fwcfg.base))r=ENODEV;
+	else if(fwcfg.handoff_closed)r=EBUSY;
 	else r=fwcfg_write_locked(selector,buffer,length);
 	spinlock_unlock(&fwcfg.lock);
 	return r;
@@ -216,7 +221,7 @@ int qemu_fwcfg_write_file(const char*name,const void*buffer,size_t length){
 	return qemu_fwcfg_write(file->selector,buffer,length);
 }
 
-int qemu_fwcfg_client_register(qemu_fwcfg_client*client){
+static int qemu_fwcfg_client_register_impl(qemu_fwcfg_client*client){
 	device*dev;
 	int r=0;
 	if(unlikely(!client||!client->ready))RET(EINVAL);
@@ -232,6 +237,93 @@ int qemu_fwcfg_client_register(qemu_fwcfg_client*client){
 	if(!r&&dev)r=client->ready(dev);
 	return r;
 }
+
+int qemu_fwcfg_client_register(qemu_fwcfg_client*client){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=qemu_fwcfg_client_register_impl(client);
+	device_handoff_mutation_end();
+	return error;
+}
+
+static bool fwcfg_dma_idle(void){
+	if(!fwcfg.dma_access)return true;
+	dma_sync_single_for_cpu(fwcfg.dev,fwcfg.dma_access_address,sizeof(*fwcfg.dma_access),DMA_BIDIRECTIONAL);
+	uint32_t status=__builtin_bswap32(((volatile fwcfg_dma_access*)fwcfg.dma_access)->control);
+	return !(status&~FWCFG_DMA_ERROR);
+}
+
+static int fwcfg_handoff_prepare(device_handoff_participant*participant,void**prepared){
+	(void)participant;
+	int error=0;
+	spinlock_lock(&fwcfg.lock);
+	if(fwcfg.dev){
+		/* RAMFB keeps scanning a separately published physical buffer. Its
+		 * own shutdown provider is required before that allocation is safe. */
+		for(size_t i=0;i<fwcfg.count;i++)if(!strcmp(fwcfg.files[i].name,"etc/ramfb"))error=ENOTSUP;
+		if(fwcfg.handoff_closed||!fwcfg_dma_idle())error=EBUSY;
+		if(!error)*prepared=fwcfg.dev;
+	}
+	spinlock_unlock(&fwcfg.lock);
+	return error;
+}
+
+static int fwcfg_handoff_drain(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	if(!prepared)return 0;
+	spinlock_lock(&fwcfg.lock);
+	fwcfg.handoff_closed=true;
+	int error=prepared==fwcfg.dev&&fwcfg_dma_idle()?0:EBUSY;
+	spinlock_unlock(&fwcfg.lock);
+	return error;
+}
+
+static void fwcfg_handoff_rollback(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	if(!prepared)return;
+	spinlock_lock(&fwcfg.lock);
+	fwcfg.handoff_closed=false;
+	spinlock_unlock(&fwcfg.lock);
+}
+
+static void fwcfg_handoff_release(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+static int fwcfg_handoff_stop(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	if(!prepared)return 0;
+	spinlock_lock(&fwcfg.lock);
+	bool stopped=prepared==fwcfg.dev&&fwcfg.handoff_closed&&fwcfg_dma_idle();
+	if(stopped)__atomic_store_n(&fwcfg.dev->dma_stopped,true,__ATOMIC_RELEASE);
+	spinlock_unlock(&fwcfg.lock);
+	if(!stopped)return EBUSY;
+	return dma_shutdown_unmap(prepared);
+}
+
+static bool fwcfg_handoff_owns_dma(device_handoff_participant*participant,void*prepared,device*owner){
+	(void)participant;
+	return prepared&&prepared==owner;
+}
+
+static const device_handoff_ops fwcfg_handoff_ops={
+	.prepare=fwcfg_handoff_prepare,
+	.drain=fwcfg_handoff_drain,
+	.rollback=fwcfg_handoff_rollback,
+	.release=fwcfg_handoff_release,
+	.stop=fwcfg_handoff_stop,
+	.owns_dma=fwcfg_handoff_owns_dma,
+};
+
+static device_handoff_participant fwcfg_handoff_participant={.name="qemu-fwcfg",.ops=&fwcfg_handoff_ops};
+
+static void fwcfg_handoff_register(void){
+	int error=device_handoff_register(&fwcfg_handoff_participant);
+	PANIC_IF(error,"fw_cfg handoff registration failed: %d",error);
+}
+
+KERNEL_CONSTRUCTOR(fwcfg_handoff_register);
 
 static void fwcfg_notify_clients(device*dev){
 	qemu_fwcfg_client*clients[FWCFG_MAX_CLIENTS];
