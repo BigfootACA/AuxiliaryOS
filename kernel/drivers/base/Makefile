@@ -1,6 +1,7 @@
 target-kernel-drivers-base += $(O)/kernel/drivers/base/serial.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/driver.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/device.c.o
+target-kernel-drivers-base += $(O)/kernel/drivers/base/observation.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/root.c.o
 target-kernel-drivers-base += $(O)/kernel/drivers/base/of.c.o
 include $(TOPDIR)/kernel/drivers/base/dma/Makefile

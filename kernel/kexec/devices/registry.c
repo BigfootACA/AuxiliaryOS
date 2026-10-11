@@ -2,17 +2,19 @@
 
 #include"device-handoff-private.h"
 #include<kernel/core/kernel.h>
+#include"../../drivers/base/observation-private.h"
 
 static mutex registry_lock=mutex_initiator("device-handoff-registry");
 static device_handoff_participant*participants;
 static device_handoff_plan*active_plan;
 static spinlock mutation_lock=spinlock_initiator;
 static unsigned mutations;
+static unsigned observers;
 static bool mutation_reserved;
 
 int device_handoff_mutation_begin(void){
 	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
-	int error=mutation_reserved?EBUSY:0;
+	int error=mutation_reserved||observers?EBUSY:0;
 	if(!error&&mutations==UINT_MAX)error=EOVERFLOW;
 	if(!error)mutations++;
 	spinlock_unlock_irqrestore(&mutation_lock,flags);
@@ -23,6 +25,22 @@ void device_handoff_mutation_end(void){
 	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
 	PANIC_IF(!mutations,"unbalanced device lifecycle mutation");
 	mutations--;
+	spinlock_unlock_irqrestore(&mutation_lock,flags);
+}
+
+int device_observation_begin(void){
+	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
+	int error=mutation_reserved||mutations?EBUSY:0;
+	if(!error&&observers==UINT_MAX)error=EOVERFLOW;
+	if(!error)observers++;
+	spinlock_unlock_irqrestore(&mutation_lock,flags);
+	return error;
+}
+
+void device_observation_end(void){
+	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
+	PANIC_IF(!observers,"unbalanced device observation");
+	observers--;
 	spinlock_unlock_irqrestore(&mutation_lock,flags);
 }
 
@@ -121,7 +139,7 @@ int device_handoff_capture(device_handoff_plan*plan){
 	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
 	bool reserved=false;
 	if(!error){
-		if(mutations||mutation_reserved)error=EBUSY;
+		if(mutations||observers||mutation_reserved)error=EBUSY;
 		else reserved=mutation_reserved=true;
 	}
 	spinlock_unlock_irqrestore(&mutation_lock,flags);

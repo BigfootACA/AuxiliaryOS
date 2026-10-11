@@ -28,6 +28,7 @@
 #include<kernel/driver.h>
 #include<kernel/core/device-handoff.h>
 #include<kernel/driver/serial.h>
+#include"observation-private.h"
 
 list_ext*drv_devices=NULL;
 static spinlock devs_lock=spinlock_initiator;
@@ -239,6 +240,33 @@ int device_unregister(device*dev){
 	error=device_unregister_impl(dev);
 	device_handoff_mutation_end();
 	return error;
+}
+
+device**device_observation_copy(size_t*count){
+	if(!count)EPRET(EINVAL);
+	*count=0;
+	size_t capacity=0,used=0;
+	list_ext*entry;
+	spinlock_lock(&devs_lock);
+	for(entry=list_first_ext(drv_devices);entry;entry=list_next_ext(entry))capacity++;
+	spinlock_unlock(&devs_lock);
+	if(!capacity){
+		errno=0;
+		return NULL;
+	}
+	if(capacity>SIZE_MAX/sizeof(device*))EPRET(EOVERFLOW);
+	device**snapshot=malloc(capacity*sizeof(*snapshot));
+	if(!snapshot)return NULL;
+	spinlock_lock(&devs_lock);
+	for(entry=list_first_ext(drv_devices);entry&&used<capacity;entry=list_next_ext(entry))snapshot[used++]=entry->data;
+	bool changed=entry||used!=capacity;
+	spinlock_unlock(&devs_lock);
+	if(changed){
+		free(snapshot);
+		EPRET(ESTALE);
+	}
+	*count=used;
+	return snapshot;
 }
 
 device*device_find_by_type_locked(driver_type type){
