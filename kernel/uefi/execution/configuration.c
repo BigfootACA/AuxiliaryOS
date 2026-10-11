@@ -21,9 +21,36 @@ static const efi_guid configuration_guids[]={
 	{0xF2FD1544,0x9794,0x4A2C,{0x99,0x2E,0xE5,0xBB,0xCF,0x20,0xE3,0x94}},
 };
 
+static const efi_guid acpi_guid={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
+
+static int populate_acpi(efi_domain*domain,uintn_t*copies,size_t*pages){
+	acpi_snapshot*source=acpi_snapshot_get();
+	if(!source)return 0;
+	acpi_region regions[ACPI_REGION_COUNT]={0};
+	int error=0;
+	for(unsigned kind=0;kind<ACPI_REGION_COUNT;kind++){
+		size_t size=acpi_snapshot_size(source,kind);
+		if(!size)continue;
+		unsigned index=EFI_CONFIG_COPY_ACPI_RECLAIM+kind;
+		pages[index]=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+		efi_memory_type type=kind==ACPI_REGION_NVS?efi_acpi_memory_nvs:efi_acpi_reclaim_memory;
+		efi_status status=efi_allocate_locked(domain,allocate_any_pages,type,pages[index],EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[index]);
+		if(status!=EFI_SUCCESS){
+			error=ENOMEM;
+			goto done;
+		}
+		regions[kind]=(acpi_region){.data=(void*)mm_phys_to_virt(copies[index]),.size=size,.physical=copies[index]};
+	}
+	error=acpi_snapshot_materialize(source,regions);
+done:
+	acpi_snapshot_unref(source);
+	return error;
+}
+
 int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages){
 	size_t count=0;
-	efi_configuration_table entries[ARRAY_SIZE(configuration_guids)]={0};
+	efi_configuration_table entries[FIRMWARE_TABLE_FORMAT_COUNT+1]={0};
+	_Static_assert(ARRAY_SIZE(configuration_guids)==FIRMWARE_TABLE_FORMAT_COUNT,"firmware configuration GUIDs");
 	for(unsigned format=0;format<ARRAY_SIZE(configuration_guids);format++){
 		firmware_table*source=firmware_table_get(format);
 		size_t size;
@@ -46,6 +73,12 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 		entries[count]=(efi_configuration_table){.guid=configuration_guids[format],.table=(void*)copies[format]};
 		count++;
 	}
+	int error=populate_acpi(domain,copies,pages);
+	if(error)return error;
+	if(copies[EFI_CONFIG_COPY_ACPI_RECLAIM])entries[count++]=(efi_configuration_table){
+		.guid=acpi_guid,
+		.table=(void*)copies[EFI_CONFIG_COPY_ACPI_RECLAIM],
+	};
 	_Static_assert(ARRAY_SIZE(domain->configuration_guids)==EFI_CONFIGURATION_CAPACITY,"configuration metadata capacity");
 	domain->configuration_count=count;
 	for(size_t i=0;i<count;i++){

@@ -15,8 +15,8 @@ int efi_execution_tables_create(efi_domain*domain){
 	efi_execution_tables*tables;
 	uint32_t*stubs;
 	uintn_t data=0,code=0;
-	uintn_t copies[3]={0};
-	size_t pages[3]={0};
+	uintn_t copies[EFI_CONFIG_COPY_COUNT]={0};
+	size_t pages[EFI_CONFIG_COPY_COUNT]={0};
 	efi_status status;
 	int r=0;
 	bool created=false;

@@ -26,6 +26,7 @@
 #include<kernel/time/timer.h>
 #include<crc.h>
 #include<kernel/firmware/table.h>
+#include<kernel/firmware/acpi.h>
 #include<kernel/firmware/efi-path.h>
 #include<kernel/firmware/efi-protocol.h>
 #include"service-id.h"
@@ -110,6 +111,12 @@ typedef struct efi_execution_tables{
 	char16 vendor[16];
 	efi_configuration_table configuration[EFI_CONFIGURATION_CAPACITY];
 }efi_execution_tables;
+
+typedef enum efi_configuration_copy{
+	EFI_CONFIG_COPY_ACPI_RECLAIM=FIRMWARE_TABLE_FORMAT_COUNT,
+	EFI_CONFIG_COPY_ACPI_NVS,
+	EFI_CONFIG_COPY_COUNT,
+}efi_configuration_copy;
 
 typedef enum efi_execution_kind{
 	EFI_EXECUTION_IMAGE,

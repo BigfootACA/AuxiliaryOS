@@ -24,6 +24,37 @@ static uintn_t config_address(efi_domain*domain,const efi_guid*guid){
 	return 0;
 }
 
+static int read_acpi(void*context,uint64_t address,void*buffer,size_t size){
+	efi_domain*domain=context;
+	if(address>UINTN_MAX-size)return EOVERFLOW;
+	return mm_copy_from_user(domain->mm,buffer,address,size);
+}
+
+static void acpi_tests(efi_domain*a,efi_domain*b){
+	const efi_guid guid={0x8868E871,0xE4F1,0x11D3,{0xBC,0x22,0x00,0x80,0xC7,0x3C,0x88,0x81}};
+	acpi_snapshot*source=acpi_snapshot_get();
+	uintn_t first=config_address(a,&guid),second=config_address(b,&guid);
+	if(!source){
+		check(!first&&!second,"do not advertise absent ACPI firmware");
+		return;
+	}
+	acpi_snapshot_unref(source);
+	check(first&&second&&first!=second,"each Runtime owns an independent ACPI root");
+	if(!first||!second)return;
+	check(
+		!acpi_source_walk(first,read_acpi,NULL,a)&&!acpi_source_walk(second,read_acpi,NULL,b),
+		"all nested ACPI references resolve inside the corresponding Runtime"
+	);
+	acpi_rsdp original,other;
+	check(!mm_copy_from_user(a->mm,&original,first,sizeof(original)),"read the physical EFI ACPI root");
+	uint8_t changed='X';
+	check(!mm_copy_to_user(a->mm,first+offsetof(acpi_rsdp,oem_id),&changed,sizeof(changed)),"allow an EFI consumer to patch its ACPI copy");
+	check(!mm_copy_from_user(b->mm,&other,second,sizeof(other))&&!memcmp(other.oem_id,original.oem_id,6),"ACPI patches cannot modify another Runtime's root");
+	check(mm_copy_from_user(b->mm,&other,first,sizeof(other))==EFAULT,"foreign ACPI physical pages are inaccessible");
+	check(!mm_copy_to_user(a->mm,first,&original,sizeof(original)),"restore the patched ACPI root");
+	check(efi_domain_free_pages(a,first,1)==EFI_NOT_FOUND,"FreePages cannot release provider-owned ACPI pages");
+}
+
 static int efi_configuration_selftest(void){
 	efi_domain*a=efi_domain_create(8,EFI_EXECUTION_EL0),*b=efi_domain_create(8,EFI_EXECUTION_EL0);
 	const efi_guid fdt_guid={0xB1B621D5,0xF19C,0x41A5,{0x83,0x0B,0xD9,0x15,0x2C,0x69,0xAA,0xE0}};
@@ -35,6 +66,7 @@ static int efi_configuration_selftest(void){
 	if(!a||!b)goto done;
 	check(!efi_execution_tables_create(a)&&!efi_execution_tables_create(b),"publish configuration tables before either Runtime executes");
 	if(!a->tables||!b->tables)goto done;
+	acpi_tests(a,b);
 	efi_execution_tables*first=(void*)mm_phys_to_virt(a->tables);
 	efi_execution_tables*second=(void*)mm_phys_to_virt(b->tables);
 	check(
