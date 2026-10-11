@@ -18,6 +18,7 @@ extern "C"{
 typedef struct driver driver;
 typedef struct device device;
 typedef struct device_mem device_mem;
+struct driver_acpi_ops;
 typedef union device_feature device_feature;
 typedef union driver_feature driver_feature;
 typedef enum driver_type driver_type;
@@ -132,6 +133,7 @@ struct driver{
 	driver_feature features;
 	driver_probe probe;
 	driver_remove remove;
+	const struct driver_acpi_ops*acpi;
 };
 #define HAVE_driver
 #endif
