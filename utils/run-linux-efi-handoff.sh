@@ -10,6 +10,11 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+GIC_VERSION="${GIC_VERSION:-2}"
+case "$GIC_VERSION" in
+	2|3);;
+	*)echo 'GIC_VERSION must be 2 or 3' >&2;exit 2;;
+esac
 HANDOFF_MODE="${HANDOFF_MODE:-dt}"
 case "$HANDOFF_MODE" in
 	dt|acpi|generated);;
@@ -38,7 +43,7 @@ chmod 755 "$LOGDIR/initramfs/efi/Linux.efi"
 # This private extracted archive needs directories and symlinks too, including
 # EFI binaries excluded by the repository's source-search ignore rules.
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
-machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp 4 -m 1024M
+machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel kvm -cpu host -smp 4 -m 1024M
 	-display none -monitor none -no-reboot -device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
 boot=(-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" -append 'loglevel=6')
 dtb="$LOGDIR/dtb.dtb"

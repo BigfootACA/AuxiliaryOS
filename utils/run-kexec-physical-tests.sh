@@ -11,6 +11,11 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+GIC_VERSION="${GIC_VERSION:-2}"
+case "$GIC_VERSION" in
+	2|3);;
+	*)echo 'GIC_VERSION must be 2 or 3' >&2;exit 2;;
+esac
 BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in
 	[1-8]);;
@@ -28,7 +33,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 	fi
 fi
 for cpus in 1 4;do
-machine=(-machine virt,virtualization=off -accel kvm -cpu host -smp "$cpus" -m 128M
+machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel kvm -cpu host -smp "$cpus" -m 128M
 	-nic none -display none -monitor none -no-reboot)
 machine+=(-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-gpu-pci,xres=320,yres=240)
 for mode in forward overlap;do
@@ -57,7 +62,12 @@ for mode in forward overlap;do
 	grep -aq 'notification/hook/cached stub verified' "$case_dir/serial.log"
 	grep -aq 'production RS activation verified' "$case_dir/serial.log"
 	grep -aq 'platform reset and IRQ retirement verified' "$case_dir/serial.log"
-	grep -aq 'confirmed 2 device shutdown participants stopped' "$case_dir/serial.log"
+	if [ "$GIC_VERSION" = 3 ];then
+		grep -aEq 'stopped [1-9][0-9]* ITS engines and [1-9][0-9]* LPI redistributors' "$case_dir/serial.log"
+		grep -aq 'confirmed 3 device shutdown participants stopped' "$case_dir/serial.log"
+	else
+		grep -aq 'confirmed 2 device shutdown participants stopped' "$case_dir/serial.log"
+	fi
 	test "$(grep -ac 'bound to virtio-pci' "$case_dir/serial.log")" = 3
 	printf 'PASS: KVM physical EL1 continuation, %s vCPUs and %s relocation\n' "$cpus" "$mode"
 	grep -aE 'kexec core self test done:|KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
