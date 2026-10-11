@@ -4,6 +4,7 @@
 #include"execution-private.h"
 #include<kernel/fs/devtmpfs.h>
 #include<linux/efi-exec.h>
+#include<kernel/task/handoff.h>
 
 static void domain_context_release(void*context){
 	efi_domain_unref(context);
@@ -176,7 +177,7 @@ static int run_request(mm_struct*mm,uintn_t address){
 		user_task_discard(child);
 		goto done;
 	}
-	if((r=task_join(child,NULL)))goto done;
+	if((r=task_join_handoff(child,NULL)))goto done;
 	request->status=pin->image_status;
 	request->status_valid=pin->image_status_valid;
 	request->exit_code=pin->exit_code;

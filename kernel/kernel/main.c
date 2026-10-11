@@ -11,6 +11,7 @@
 #include<asm.h>
 #include<errno.h>
 #include<defines.h>
+#include<kernel/task/handoff.h>
 #include<assert.h>
 #include<stdint.h>
 #include<stdbool.h>
@@ -202,7 +203,7 @@ static int kernel_init_task(void*arg){
 		panic("start the userspace init failed: %s",strerror(r));
 	log_info("init: starting /init%s",init_mode);
 	/* Keep the task object until the system-wide userspace init exits. */
-	if(unlikely((r=task_join(init,&code))!=0))
+	if(unlikely((r=task_join_handoff(init,&code))!=0))
 		panic("wait for userspace init failed: %s",strerror(r));
 	log_info("userspace init exited with %d",code);
 	if(!poweroff)

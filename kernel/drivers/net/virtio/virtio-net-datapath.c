@@ -21,6 +21,7 @@
 #include<kernel/net/netdevice.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/virtio/virtio.h>
 #include "virtio-net-private.h"
 
@@ -331,7 +332,7 @@ int vnet_rx_worker(void*arg){
 				flags=spinlock_lock_irqsave(&pair->lock);
 				continue;
 			}
-			r=wait_queue_wait_guarded_irqsave_timeout(
+			r=sched_handoff_wait(
 				&pair->rx_wait,&pair->lock,&flags,10
 			);
 			if(r==ETIMEDOUT){

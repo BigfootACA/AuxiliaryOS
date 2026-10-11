@@ -1,6 +1,7 @@
 #include"sched-private.h"
 #include<kernel/task/exec.h>
 #include<kernel/task/handoff.h>
+#include"handoff-private.h"
 
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
@@ -151,11 +152,12 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 		}
 		if(!child)return -ECHILD;
 		if(options&1)return 0;
+		sched_handoff_checkpoint();
 		if(task_msleep_interruptible(10)!=0)return -EINTR;
 	}
 }
 
-int task_join(task*t,int*code){
+static int join_task(task*t,int*code,bool handoff){
 	task*cur=task_current();
 	if(unlikely(!t))RET(EINVAL);
 	if(unlikely(t==cur))RET(EDEADLK);
@@ -197,9 +199,21 @@ int task_join(task*t,int*code){
 		* the same lock as the TASK_ZOMBIE transition, so the wake up
 		* can not be lost.
 		*/
+		if(handoff&&sched_handoff_requested_locked(cur)){
+			sched_lock_release();
+			sched_handoff_checkpoint();
+			continue;
+		}
+		if(handoff)cur->handoff_waitable=true;
 		wait_queue_add_locked(&t->exited,cur);
 		sched_lock_release();
 		schedule();
+		if(handoff){
+			sched_lock_acquire();
+			cur->handoff_waitable=false;
+			sched_lock_release();
+			sched_handoff_checkpoint();
+		}
 	}
 	// the loop above breaks while still holding sched_lock
 	if(unlikely(t->state==TASK_DEAD)){
@@ -213,6 +227,14 @@ int task_join(task*t,int*code){
 	sched_lock_release();
 	task_free(t);
 	return 0;
+}
+
+int task_join(task*t,int*code){
+	return join_task(t,code,false);
+}
+
+int task_join_handoff(task*t,int*code){
+	return join_task(t,code,true);
 }
 
 // move every task whose sleep deadline has expired back to the run queue

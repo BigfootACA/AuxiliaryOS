@@ -16,6 +16,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<net/if_arp.h>
+#include<kernel/task/handoff.h>
 #include<netinet/icmp6.h>
 #include<netinet/in.h>
 #include<linux/if_ether.h>
@@ -250,8 +251,8 @@ int vnet_config_worker(void*arg){
 	for(;;){
 		flags=spinlock_lock_irqsave(&net->lock);
 		while(!net->config_pending&&!net->stopping){
-			r=wait_queue_wait_guarded_irqsave(
-				&net->config_wait,&net->lock,&flags
+			r=sched_handoff_wait(
+				&net->config_wait,&net->lock,&flags,0
 			);
 			if(r){
 				spinlock_unlock_irqrestore(&net->lock,flags);

@@ -23,6 +23,7 @@
 
 #include"task.h"
 #include<platform.h>
+#include"sched/handoff-private.h"
 
 void wait_queue_remove_task_locked(task*t){
 	list*node;
@@ -207,10 +208,22 @@ int wait_queue_sleep_prepared(void){
 	task*t=task_current();
 	int ret;
 	if(unlikely(!t||t->is_idle))RET(EPERM);
+	/* The prepared-wait contract requires all source guards to be released
+	 * before sleeping. Poll/epoll/futex retain references, not source locks. */
+	sched_lock_acquire();
+	bool freeze=sched_handoff_requested_locked(t);
+	if(!freeze)t->handoff_waitable=true;
+	sched_lock_release();
+	if(freeze){
+		wait_queue_cancel_prepared();
+		sched_handoff_checkpoint();
+		return signal_pending(t)?EINTR:0;
+	}
 	schedule();
 	ret=signal_pending(t)?EINTR:0;
 	/* Every wake path must have detached all subscriptions and deadlines. */
 	sched_lock_acquire();
+	t->handoff_waitable=false;
 	PANIC_IF(
 		!list_queue_empty(&t->wait_entries)||t->timed_queued,
 		"task %"FMT_64" (%s) returned with stale wait subscriptions",
@@ -219,6 +232,7 @@ int wait_queue_sleep_prepared(void){
 	sched_lock_release();
 	return ret;
 }
+	sched_handoff_checkpoint();
 
 int wait_queue_wait(wait_queue*wq){
 	task*t;

@@ -29,6 +29,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
 #include<kernel/task/signal.h>
+#include<kernel/task/handoff.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/core/driver.h>
 #include<kernel/tty/serial.h>
@@ -87,7 +88,7 @@ static int tty_read(file*fo,void*buff,size_t len,size_t*reads){
 			spinlock_unlock(&port->lock);
 			RET(EAGAIN);
 		}
-		if((r=wait_queue_wait_guarded(&port->wait,&port->lock))!=0){
+		if((r=sched_handoff_wait(&port->wait,&port->lock,NULL,0))!=0){
 			spinlock_unlock(&port->lock);
 			return r;
 		}
