@@ -37,6 +37,7 @@
 #include<kernel/virtio/virtio.h>
 #include"virtio-gpu.h"
 #include"virtio-gpu-private.h"
+#include<kernel/task/handoff.h>
 #include"edid/virtio.h"
 #include<platform.h>
 #include<kernel/virtio/virtio-internal.h>
@@ -315,7 +316,9 @@ static int vgpu_present_worker(void*arg){
 		uintn_t flags;
 		flags=spinlock_lock_irqsave(&output->present_lock);
 		while(!output->present_pending&&!__atomic_load_n(&output->present_stop,__ATOMIC_ACQUIRE)){
-			r=wait_queue_wait_guarded_irqsave_timeout(&output->present_wait,&output->present_lock,&flags,1000);
+			r=sched_handoff_wait(
+				&output->present_wait,&output->present_lock,&flags,1000
+			);
 			if(r&&r!=ETIMEDOUT&&r!=EINTR){
 				spinlock_unlock_irqrestore(&output->present_lock,flags);
 				return r;

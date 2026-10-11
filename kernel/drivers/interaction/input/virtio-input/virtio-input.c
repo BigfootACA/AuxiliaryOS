@@ -18,6 +18,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/handoff.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/virtio/virtio.h>
 #include"virtio-input.h"
@@ -463,6 +464,7 @@ static int virtio_input_worker(void*argument){
 	log_info("virtio-input worker %s running",input->name);
 	for(;;){
 		int r;
+		sched_handoff_checkpoint();
 		do{
 			r=wait_for_completion_timeout(&input->work_ready,16);
 		}while(r==EINTR);
