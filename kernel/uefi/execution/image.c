@@ -92,6 +92,7 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 
 REGISTER_EXEC_HANDLER(efi_native){
 	.name="efi-arm64",
+	.file_access=EXEC_FILE_LOADABLE,
 	.probe=probe,
 	.load_head=load_header,
 	.prepare=prepare,
