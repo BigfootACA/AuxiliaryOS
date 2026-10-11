@@ -25,6 +25,7 @@
 #include<kernel/soc/iommu.h>
 #include<kernel/pci/pci.h>
 #include"pci-internal.h"
+#include<kernel/core/device-handoff.h>
 
 static pci_bus*pci_retired_hierarchies;
 static spinlock pci_retired_lock=spinlock_initiator;
@@ -187,7 +188,7 @@ static int scan_bus(pci_bus*bus,uint8_t*highest){
 	return ret;
 }
 
-int pci_scan_cleanup(pci_host_bridge*host){
+static int pci_scan_cleanup_impl(pci_host_bridge*host){
 	pci_bus*bus,*root;
 	int r,rollback=0;
 	if(unlikely(!host))return EINVAL;
@@ -263,7 +264,15 @@ int pci_scan_cleanup(pci_host_bridge*host){
 	return rollback?:r;
 }
 
-int pci_scan_host(pci_host_bridge*host){
+int pci_scan_cleanup(pci_host_bridge*host){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=pci_scan_cleanup_impl(host);
+	device_handoff_mutation_end();
+	return error;
+}
+
+static int pci_scan_host_impl(pci_host_bridge*host){
 	uint8_t highest;
 	int r;
 	if(unlikely(!host))RET(EINVAL);
@@ -273,4 +282,12 @@ int pci_scan_host(pci_host_bridge*host){
 	if(unlikely(!host->root_bus))return errno?:ENOMEM;
 	highest=host->bus_start;
 	return scan_bus(host->root_bus,&highest);
+}
+
+int pci_scan_host(pci_host_bridge*host){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=pci_scan_host_impl(host);
+	device_handoff_mutation_end();
+	return error;
 }

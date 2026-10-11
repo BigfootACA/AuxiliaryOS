@@ -23,11 +23,25 @@
 #include<kernel/pci/pci.h>
 #include<kernel/soc/iommu.h>
 #include"pci-internal.h"
+#include<kernel/core/device-handoff.h>
 
 static pci_host_bridge*hosts;
 static pci_driver*drivers;
 static pci_dev*devices;
 static spinlock pci_lock=spinlock_initiator;
+
+int pci_handoff_snapshot(pci_dev**out,size_t capacity,size_t*count){
+	if(!count||(capacity&&!out))return EINVAL;
+	spinlock_lock(&pci_lock);
+	size_t total=0;
+	for(pci_dev*p=devices;p;p=p->global_next)if(!p->removed){
+		if(total<capacity)out[total]=p;
+		total++;
+	}
+	spinlock_unlock(&pci_lock);
+	*count=total;
+	return total>capacity?ENOSPC:0;
+}
 
 static bool id_end(const struct pci_device_id*id){
 	return !id->vendor&&!id->device&&!id->subvendor&&!id->subdevice&&
@@ -118,7 +132,7 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 	return 0;
 }
 
-void pci_bind_device(pci_dev*dev){
+static void pci_bind_device_impl(pci_dev*dev){
 	pci_driver*drv;
 	int r;
 	if(unlikely(!dev||dev->driver))return;
@@ -130,7 +144,13 @@ void pci_bind_device(pci_dev*dev){
 	}
 }
 
-void pci_bind_all(pci_driver*only){
+void pci_bind_device(pci_dev*dev){
+	if(device_handoff_mutation_begin())return;
+	pci_bind_device_impl(dev);
+	device_handoff_mutation_end();
+}
+
+static void pci_bind_all_impl(pci_driver*only){
 	pci_dev*dev;
 	for(dev=devices;dev;dev=dev->global_next){
 		if(dev->driver)continue;
@@ -139,11 +159,17 @@ void pci_bind_all(pci_driver*only){
 	}
 }
 
+void pci_bind_all(pci_driver*only){
+	if(device_handoff_mutation_begin())return;
+	pci_bind_all_impl(only);
+	device_handoff_mutation_end();
+}
+
 void pci_retry_deferred_devices(void){
 	pci_bind_all(NULL);
 }
 
-int pci_register_driver(pci_driver*driver){
+static int pci_register_driver_impl(pci_driver*driver){
 	pci_driver*d;
 	if(unlikely(!driver||!driver->name||!driver->id_table))RET(EINVAL);
 	spinlock_lock(&pci_lock);
@@ -155,6 +181,14 @@ int pci_register_driver(pci_driver*driver){
 	spinlock_unlock(&pci_lock);
 	pci_bind_all(driver);
 	return 0;
+}
+
+int pci_register_driver(pci_driver*driver){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=pci_register_driver_impl(driver);
+	device_handoff_mutation_end();
+	return error;
 }
 
 int pci_quiesce_bound_device(pci_dev*dev){
@@ -174,7 +208,7 @@ void pci_release_bound_device(pci_dev*dev){
 	dev->driver=NULL,dev->id=NULL;
 }
 
-int pci_try_unregister_driver(pci_driver*driver){
+static int pci_try_unregister_driver_impl(pci_driver*driver){
 	pci_driver**at;
 	pci_dev*dev;
 	int r,rollback=0;
@@ -218,6 +252,14 @@ int pci_try_unregister_driver(pci_driver*driver){
 	return rollback?:r;
 }
 
+int pci_try_unregister_driver(pci_driver*driver){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=pci_try_unregister_driver_impl(driver);
+	device_handoff_mutation_end();
+	return error;
+}
+
 void pci_unregister_driver(pci_driver*driver){
 	int r;
 	if(unlikely(!driver))return;
@@ -241,7 +283,7 @@ static void unlink_host(pci_host_bridge*host){
 	spinlock_unlock(&pci_lock);
 }
 
-int pci_unregister_host_bridge(pci_host_bridge*host){
+static int pci_unregister_host_bridge_impl(pci_host_bridge*host){
 	pci_host_bridge*at;
 	bool found=false;
 	int r;
@@ -259,7 +301,15 @@ int pci_unregister_host_bridge(pci_host_bridge*host){
 	return 0;
 }
 
-int pci_register_host_bridge(pci_host_bridge*host){
+int pci_unregister_host_bridge(pci_host_bridge*host){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=pci_unregister_host_bridge_impl(host);
+	device_handoff_mutation_end();
+	return error;
+}
+
+static int pci_register_host_bridge_impl(pci_host_bridge*host){
 	pci_host_bridge*h;
 	int r;
 	if(unlikely(!host||!host->ops.read||!host->ops.write||host->bus_start>host->bus_end))RET(EINVAL);
@@ -285,6 +335,14 @@ int pci_register_host_bridge(pci_host_bridge*host){
 	pci_bind_all(NULL);
 	log_info("PCI domain %u: buses %u-%u, %u functions",host->domain.number,host->bus_start,host->bus_end,host->device_count);
 	return 0;
+}
+
+int pci_register_host_bridge(pci_host_bridge*host){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=pci_register_host_bridge_impl(host);
+	device_handoff_mutation_end();
+	return error;
 }
 
 void pci_set_drvdata(pci_dev*dev,void*data){

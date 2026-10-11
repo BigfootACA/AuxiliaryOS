@@ -54,6 +54,7 @@ struct device;
 #define PCI_COMMAND_IO             0x0001
 #define PCI_COMMAND_MEMORY         0x0002
 #define PCI_COMMAND_MASTER         0x0004
+#define PCI_COMMAND_INTX_DISABLE   0x0400
 #define PCI_STATUS_CAP_LIST        0x0010
 #define PCI_HEADER_TYPE_MASK       0x7f
 #define PCI_HEADER_TYPE_MULTI      0x80
@@ -64,6 +65,9 @@ struct device;
 #define PCI_CAP_ID_MSI             0x05
 #define PCI_CAP_ID_EXP             0x10
 #define PCI_CAP_ID_MSIX            0x11
+
+#define PCI_EXP_DEVSTA             0x0a
+#define PCI_EXP_DEVSTA_TRPND        0x0020
 
 #define PCI_RESOURCE_IO            (1U<<0)
 #define PCI_RESOURCE_MEM           (1U<<1)
@@ -124,8 +128,18 @@ struct pci_driver{
 	 * endpoint, driver binding and DMA/IOMMU ownership intact. */
 	int(*quiesce)(pci_dev*dev);
 	void(*remove)(pci_dev*dev);
+	/* Independent reversible/irreversible whole-machine handoff methods. */
+	const struct pci_handoff_ops*handoff;
 	pci_driver*next;
 };
+
+typedef struct pci_handoff_ops{
+	int(*prepare)(pci_dev*dev,void**prepared);
+	int(*drain)(pci_dev*dev,void*prepared);
+	void(*rollback)(pci_dev*dev,void*prepared);
+	void(*release)(pci_dev*dev,void*prepared);
+	int(*stop)(pci_dev*dev,void*prepared);
+}pci_handoff_ops;
 
 struct pci_dev{
 	pci_bus*bus;

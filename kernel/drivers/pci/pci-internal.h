@@ -16,4 +16,5 @@ extern void pci_bind_device(pci_dev*dev);
 extern void pci_bind_all(pci_driver*driver);
 extern int pci_quiesce_bound_device(pci_dev*dev);
 extern void pci_release_bound_device(pci_dev*dev);
+extern int pci_handoff_snapshot(pci_dev**out,size_t capacity,size_t*count);
 #endif
