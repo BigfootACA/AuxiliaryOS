@@ -1,21 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"font-render-private.h"
+#include"font-text-private.h"
 #include<kernel/firmware/efi-variable.h>
 
-typedef struct font_text_result{
-	uintn_t row_address;
-	uintn_t count_address;
-	uintn_t column_address;
-	uintn_t pool;
-	efi_hii_row_info*rows;
-	size_t count;
-	uintn_t*columns;
-	size_t units;
-}font_text_result;
-
-static efi_status result_complete(efi_domain*domain,void*data,efi_status status){
-	font_text_result*result=data;
+efi_status efi_hii_font_text_complete(efi_domain*domain,void*data,efi_status status){
+	efi_hii_font_text_result*result=data;
 	if(status==EFI_SUCCESS){
 		if(result->pool&&mm_copy_to_user(domain->mm,result->pool,result->rows,result->count*sizeof(*result->rows)))status=EFI_INVALID_PARAMETER;
 		if(status==EFI_SUCCESS&&result->column_address&&mm_copy_to_user(domain->mm,result->column_address,result->columns,result->units*sizeof(*result->columns)))
@@ -32,7 +21,7 @@ static efi_status result_complete(efi_domain*domain,void*data,efi_status status)
 	return status;
 }
 
-static efi_status string_resolve(
+efi_status efi_hii_font_string_resolve(
 	efi_hii_database*state,const uint64_t*args,efi_hii_strings*strings,efi_hii_string_package**package,char16**text,size_t*units
 ){
 	uint16_t id=args[3];
@@ -94,9 +83,36 @@ static bool bottom_on(const efi_hii_text_layout*layout,const efi_hii_text_row*ro
 	return false;
 }
 
-static efi_status paint(
+void efi_hii_font_paint_item(
+	const efi_hii_text_layout*layout,const efi_hii_text_item*item,uint32_t flags,size_t margin,efi_image_input*image,uint8_t*coverage,bool background_only
+){
+	const efi_hii_text_row*row=layout->rows+item->row;
+	const efi_hii_glyph_info*cell=&item->glyph.cell;
+	size_t width=image->width,height=image->height,row_height=row->ascent+row->descent;
+	int64_t pen=item->x+(int64_t)margin,left=pen+cell->offset_x,top=(int64_t)row->y+row->ascent-cell->height-cell->offset_y;
+	bool transparent=(flags&EFI_HII_OUT_FLAG_TRANSPARENT)||item->glyph.nonspacing;
+	if(!transparent){
+		int64_t right=MAX(pen+cell->advance_x,left+cell->width);
+		for(size_t py=row->y;py<MIN(height,row->y+row_height);py++)
+			for(int64_t px=MAX(0,MIN(pen,left));px<MIN((int64_t)width,right);px++){
+				image->bitmap[py*width+px]=item->background;
+				coverage[py*width+px]=1;
+			}
+	}
+	if(background_only)return;
+	for(size_t y=0;y<cell->height;y++)for(size_t x=0;x<cell->width;x++){
+		int64_t px=left+x,py=top+y;
+		if(px<0||py<0||px>=(int64_t)width||py>=(int64_t)height)continue;
+		bool on=item->glyph.coverage[y*cell->width+x]!=0;
+		if(!on&&transparent)continue;
+		image->bitmap[(size_t)py*width+px]=on?item->foreground:item->background;
+		coverage[(size_t)py*width+px]=1;
+	}
+}
+
+efi_status efi_hii_font_text_paint(
 	efi_hii_text_layout*layout,const efi_hii_font_request*request,uint32_t flags,size_t width,size_t height,
-	size_t margin,efi_image_input*image,uint8_t**coverage,font_text_result*result
+	size_t margin,efi_image_input*image,uint8_t**coverage,efi_hii_font_text_result*result
 ){
 	if(width*height>EFI_HII_IMAGE_PIXEL_LIMIT)return EFI_OUT_OF_RESOURCES;
 	image->width=width;
@@ -134,23 +150,7 @@ static efi_status paint(
 			result->columns[i]=MAX(left,0);
 			if(flags&(EFI_HII_OUT_FLAG_CLIP_CLEAN_X|EFI_HII_OUT_FLAG_WRAP))
 				info.line_width=MAX(info.line_width,MIN(width,(size_t)MAX(pen+cell->advance_x,left+cell->width)));
-			bool transparent=(flags&EFI_HII_OUT_FLAG_TRANSPARENT)||item->glyph.nonspacing;
-			if(!transparent){
-				int64_t right=MAX(pen+cell->advance_x,left+cell->width);
-				for(size_t py=row->y;py<MIN(height,row->y+row_height);py++)
-					for(int64_t px=MAX(0,MIN(pen,left));px<MIN((int64_t)width,right);px++){
-						image->bitmap[py*width+px]=item->background;
-						(*coverage)[py*width+px]=1;
-					}
-			}
-			for(size_t y=0;y<cell->height;y++)for(size_t x=0;x<cell->width;x++){
-				int64_t px=left+x,py=top+y;
-				if(px<0||py<0||px>=(int64_t)width||py>=(int64_t)height)continue;
-				bool on=item->glyph.coverage[y*cell->width+x]!=0;
-				if(!on&&transparent)continue;
-				image->bitmap[(size_t)py*width+px]=on?item->foreground:item->background;
-				(*coverage)[(size_t)py*width+px]=1;
-			}
+			efi_hii_font_paint_item(layout,item,flags,margin,image,*coverage,false);
 		}
 		if(shown)result->rows[result->count++]=info;
 	}
@@ -189,8 +189,8 @@ efi_status efi_hii_font_string(efi_provider_call*call,efi_hii_database*state,uns
 	efi_hii_text_layout layout={0};
 	efi_image_input image={0};
 	uint8_t*coverage=NULL;
-	font_text_result*result=NULL;
-	if(id)status=string_resolve(state,args,&strings,&package,&text,&units);
+	efi_hii_font_text_result*result=NULL;
+	if(id)status=efi_hii_font_string_resolve(state,args,&strings,&package,&text,&units);
 	else status=efi_hii_font_text_read(state,args[2],&text,&units);
 	if(status!=EFI_SUCCESS)goto done;
 	if(id&&!info){
@@ -227,7 +227,7 @@ efi_status efi_hii_font_string(efi_provider_call*call,efi_hii_database*state,uns
 	result->row_address=row_address;
 	result->count_address=count_address;
 	result->column_address=column_address;
-	status=paint(&layout,&request,flags,width,height,margin,&image,&coverage,result);
+	status=efi_hii_font_text_paint(&layout,&request,flags,width,height,margin,&image,&coverage,result);
 	if(status!=EFI_SUCCESS)goto done;
 	for(size_t i=0;i<result->units;i++)if(result->columns[i]!=UINTN_MAX)result->columns[i]+=x-margin;
 	if(row_address&&result->count){
@@ -238,10 +238,10 @@ efi_status efi_hii_font_string(efi_provider_call*call,efi_hii_database*state,uns
 	uint32_t image_flags=target?EFI_HII_DRAW_FLAG_FORCE_TRANS:EFI_HII_DRAW_FLAG_FORCE_OPAQUE;
 	if(flags&EFI_HII_DIRECT_TO_SCREEN)image_flags|=EFI_HII_DIRECT_TO_SCREEN;
 	bool transferred=false;
-	status=efi_hii_image_draw_masked(call,state,&image,coverage,image_flags,output,x-margin,y,result_complete,result,&transferred);
+	status=efi_hii_image_draw_masked(call,state,&image,coverage,image_flags,output,x-margin,y,efi_hii_font_text_complete,result,&transferred);
 	if(transferred)result=NULL;
 done:
-	if(result)status=result_complete(state->domain,result,status);
+	if(result)status=efi_hii_font_text_complete(state->domain,result,status);
 	free(image.bitmap);
 	free(coverage);
 	free(text);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"font-render-private.h"
+#include"font-ex-private.h"
 
 static uint64_t fingerprint(const efi_hii_font_choice*choice){
 	if(!choice)return 0;
@@ -148,6 +149,33 @@ done:
 	return status;
 }
 
+efi_status efi_hii_font_glyph_emit(
+	efi_hii_database*state,const efi_hii_font_request*request,const efi_hii_render_glyph*glyph,
+	const efi_graphics_output_blt_pixel*pixels,uintn_t output_address,uintn_t baseline_address
+){
+	size_t count=(size_t)glyph->cell.width*glyph->cell.height;
+	uintn_t bitmap=0,metadata=0;
+	efi_status status=efi_domain_allocate_pool(state->domain,efi_bs_data,MAX(count,1)*sizeof(efi_graphics_output_blt_pixel),&bitmap);
+	if(status!=EFI_SUCCESS)return status;
+	status=efi_domain_allocate_pool(state->domain,efi_bs_data,sizeof(efi_image_output),&metadata);
+	if(status!=EFI_SUCCESS){
+		(void)efi_domain_free_pool(state->domain,bitmap);
+		return status;
+	}
+	efi_graphics_output_blt_pixel*buffer=(void*)mm_phys_to_virt(bitmap);
+	for(size_t i=0;i<count;i++)buffer[i]=pixels?pixels[i]:glyph->coverage[i]?request->foreground:request->background;
+	efi_image_output output={.width=glyph->cell.width,.height=glyph->cell.height,.image={.bitmap=(void*)bitmap}};
+	uintn_t baseline=glyph->cell.offset_y>0?glyph->cell.offset_y:0;
+	if(mm_copy_to_user(state->domain->mm,metadata,&output,sizeof(output))||
+		(baseline_address&&mm_copy_to_user(state->domain->mm,baseline_address,&baseline,sizeof(baseline)))||
+		mm_copy_to_user(state->domain->mm,output_address,&metadata,sizeof(metadata))){
+		(void)efi_domain_free_pool(state->domain,bitmap);
+		(void)efi_domain_free_pool(state->domain,metadata);
+		status=EFI_INVALID_PARAMETER;
+	}else status=glyph->unknown?EFI_WARN_UNKNOWN_GLYPH:EFI_SUCCESS;
+	return status;
+}
+
 efi_status efi_hii_font_get_glyph(efi_hii_database*state,const uint64_t*args){
 	uintn_t existing=0;
 	if(!efi_hii_output(state,args[3],sizeof(existing))||mm_copy_from_user(state->domain->mm,&existing,args[3],sizeof(existing))||existing)
@@ -161,27 +189,7 @@ efi_status efi_hii_font_get_glyph(efi_hii_database*state,const uint64_t*args){
 	status=efi_hii_font_catalog_create(state,&catalog);
 	if(status!=EFI_SUCCESS)goto done;
 	status=efi_hii_font_render_glyph(&catalog,&request,(uint16_t)args[1],true,&glyph);
-	if(status!=EFI_SUCCESS)goto done;
-	size_t pixels=(size_t)glyph.cell.width*glyph.cell.height;
-	uintn_t bitmap=0,metadata=0;
-	status=efi_domain_allocate_pool(state->domain,efi_bs_data,MAX(pixels,1)*sizeof(efi_graphics_output_blt_pixel),&bitmap);
-	if(status!=EFI_SUCCESS)goto done;
-	status=efi_domain_allocate_pool(state->domain,efi_bs_data,sizeof(efi_image_output),&metadata);
-	if(status!=EFI_SUCCESS){
-		(void)efi_domain_free_pool(state->domain,bitmap);
-		goto done;
-	}
-	efi_graphics_output_blt_pixel*buffer=(void*)mm_phys_to_virt(bitmap);
-	for(size_t i=0;i<pixels;i++)buffer[i]=glyph.coverage[i]?request.foreground:request.background;
-	efi_image_output output={.width=glyph.cell.width,.height=glyph.cell.height,.image={.bitmap=(void*)bitmap}};
-	uintn_t baseline=glyph.cell.offset_y>0?glyph.cell.offset_y:0;
-	if(mm_copy_to_user(state->domain->mm,metadata,&output,sizeof(output))||
-		(args[4]&&mm_copy_to_user(state->domain->mm,args[4],&baseline,sizeof(baseline)))||
-		mm_copy_to_user(state->domain->mm,args[3],&metadata,sizeof(metadata))){
-		(void)efi_domain_free_pool(state->domain,bitmap);
-		(void)efi_domain_free_pool(state->domain,metadata);
-		status=EFI_INVALID_PARAMETER;
-	}else status=glyph.unknown?EFI_WARN_UNKNOWN_GLYPH:EFI_SUCCESS;
+	if(status==EFI_SUCCESS)status=efi_hii_font_glyph_emit(state,&request,&glyph,NULL,args[3],args[4]);
 done:
 	free(glyph.coverage);
 	efi_hii_font_catalog_free(&catalog);

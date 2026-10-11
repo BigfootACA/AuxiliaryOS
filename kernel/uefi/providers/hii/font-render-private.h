@@ -106,5 +106,10 @@ extern efi_status efi_hii_text_prepare(
 	const efi_hii_string_package*package,uint32_t flags,size_t width,efi_hii_text_layout*layout
 );
 extern void efi_hii_text_layout_free(efi_hii_text_layout*layout);
+extern efi_status efi_hii_text_initialize(size_t units,efi_hii_text_layout*layout);
+extern bool efi_hii_text_character(
+	efi_hii_font_request*request,const char16*text,size_t index,size_t units,const efi_hii_string_package*package,uint32_t flags,efi_hii_text_item*item
+);
+extern efi_status efi_hii_text_arrange(efi_hii_text_layout*layout,size_t default_height,uint32_t flags,size_t width);
 
 #endif

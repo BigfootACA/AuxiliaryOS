@@ -83,38 +83,55 @@ static void row_metrics(efi_hii_text_layout*layout,size_t start,size_t end,size_
 	layout->width=MAX(layout->width,MAX(row->width,0));
 }
 
-efi_status efi_hii_text_prepare(
-	const efi_hii_font_catalog*catalog,const efi_hii_font_request*initial,const char16*text,size_t units,
-	const efi_hii_string_package*package,uint32_t flags,size_t width,efi_hii_text_layout*layout
-){
+efi_status efi_hii_text_initialize(size_t units,efi_hii_text_layout*layout){
 	memzero(layout,sizeof(*layout));
 	if(units>EFI_HII_TEXT_UNIT_LIMIT)return EFI_OUT_OF_RESOURCES;
 	layout->items=calloc(MAX(units,1),sizeof(*layout->items));
 	layout->rows=calloc(units+1,sizeof(*layout->rows));
 	if(!layout->items||!layout->rows)return EFI_OUT_OF_RESOURCES;
 	layout->units=units;
+	return EFI_SUCCESS;
+}
+
+bool efi_hii_text_character(
+	efi_hii_font_request*request,const char16*text,size_t i,size_t units,const efi_hii_string_package*package,uint32_t flags,efi_hii_text_item*item
+){
+	uint16_t character=text[i];
+	item->break_after=break_after(character)||(character==0x2014&&(i+1==units||text[i+1]!=0x2014));
+	item->break_before=character==0x2014&&(!i||text[i-1]!=0x2014);
+	if(control(request,character,package))return false;
+	if(character=='\r'||character=='\n'||character=='\f'||character==0x2028||character==0x2029){
+		item->line_break=!(flags&EFI_HII_IGNORE_LINE_BREAK)&&!(character=='\n'&&i&&text[i-1]=='\r');
+		return false;
+	}
+	item->foreground=request->foreground;
+	item->background=request->background;
+	return character!=0x200b;
+}
+
+efi_status efi_hii_text_prepare(
+	const efi_hii_font_catalog*catalog,const efi_hii_font_request*initial,const char16*text,size_t units,
+	const efi_hii_string_package*package,uint32_t flags,size_t width,efi_hii_text_layout*layout
+){
+	efi_status status=efi_hii_text_initialize(units,layout);
+	if(status!=EFI_SUCCESS)return status;
 	efi_hii_font_request request=*initial;
 	size_t memory=0;
 	for(size_t i=0;i<units;i++){
 		efi_hii_text_item*item=layout->items+i;
-		uint16_t character=text[i];
-		item->break_after=break_after(character)||(character==0x2014&&(i+1==units||text[i+1]!=0x2014));
-		item->break_before=character==0x2014&&(!i||text[i-1]!=0x2014);
-		if(control(&request,character,package))continue;
-		if(character=='\r'||character=='\n'||character=='\f'||character==0x2028||character==0x2029){
-			item->line_break=!(flags&EFI_HII_IGNORE_LINE_BREAK)&&!(character=='\n'&&i&&text[i-1]=='\r');
-			continue;
-		}
-		if(character==0x200b)continue;
-		efi_status status=efi_hii_font_render_glyph(catalog,&request,character,!(flags&EFI_HII_IGNORE_IF_NO_GLYPH),&item->glyph);
+		if(!efi_hii_text_character(&request,text,i,units,package,flags,item))continue;
+		status=efi_hii_font_render_glyph(catalog,&request,text[i],!(flags&EFI_HII_IGNORE_IF_NO_GLYPH),&item->glyph);
 		if(status==EFI_NOT_FOUND&&(flags&EFI_HII_IGNORE_IF_NO_GLYPH))continue;
 		if(status!=EFI_SUCCESS)return status;
 		memory+=(size_t)item->glyph.cell.width*item->glyph.cell.height;
 		if(memory>EFI_HII_FONT_METADATA_LIMIT)return EFI_OUT_OF_RESOURCES;
-		item->foreground=request.foreground;
-		item->background=request.background;
 		item->visible=true;
 	}
+	return efi_hii_text_arrange(layout,MAX(initial->size,1),flags,width);
+}
+
+efi_status efi_hii_text_arrange(efi_hii_text_layout*layout,size_t default_height,uint32_t flags,size_t width){
+	size_t units=layout->units;
 	size_t start=0;
 	while(start<units){
 		size_t end=start,last_break=SIZE_MAX;
@@ -137,11 +154,11 @@ efi_status efi_hii_text_prepare(
 			}
 			if(item->break_after)last_break=end+1;
 		}
-		row_metrics(layout,start,end,MAX(initial->size,1));
+		row_metrics(layout,start,end,default_height);
 		if(end<units&&layout->items[end].line_break)start=end+1;
 		else start=end;
 	}
-	if(!layout->row_count)row_metrics(layout,0,0,MAX(initial->size,1));
+	if(!layout->row_count)row_metrics(layout,0,0,default_height);
 	if(layout->width>UINT16_MAX||layout->height>UINT16_MAX)return EFI_OUT_OF_RESOURCES;
 	return EFI_SUCCESS;
 }
