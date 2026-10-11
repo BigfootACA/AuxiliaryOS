@@ -12,6 +12,7 @@
 #define EFI_ARM64_CACHE_MASK UINT32_C(0xFFFFFFE0)
 
 typedef enum efi_arm64_system_register{
+	EFI_ARM64_CURRENT_EL=EFI_ARM64_SYSREG(3,0,4,2,2),
 	EFI_ARM64_CNTFRQ=EFI_ARM64_SYSREG(3,3,14,0,0),
 	EFI_ARM64_CNTPCT=EFI_ARM64_SYSREG(3,3,14,0,1),
 	EFI_ARM64_CNTVCT=EFI_ARM64_SYSREG(3,3,14,0,2),
@@ -88,6 +89,8 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	}
 	efi_arm64_system_register reg=(efi_arm64_system_register)((instruction>>5)&UINT16_MAX);
 	switch(reg){
+		/* Report the EFI execution domain, never the EL of the host handling SVC. */
+		case EFI_ARM64_CURRENT_EL:value=(uint64_t)CURR_EL0<<CURRENT_EL_BIT_OFF;break;
 		case EFI_ARM64_CNTFRQ:value=arm_read_cntfrq();break;
 		case EFI_ARM64_CNTPCT:value=arm_read_cntpct();break;
 		case EFI_ARM64_CNTVCT:value=arm_read_cntvct();break;
