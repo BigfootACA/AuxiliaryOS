@@ -93,6 +93,9 @@ extern const efi_hii_glyph*efi_hii_font_catalog_glyph(const efi_hii_font_catalog
 extern efi_status efi_hii_font_render_glyph(
 	const efi_hii_font_catalog*catalog,const efi_hii_font_request*request,uint16_t character,bool replace,efi_hii_render_glyph*glyph
 );
+extern efi_status efi_hii_font_glyph_metrics(
+	const efi_hii_font_catalog*catalog,const efi_hii_font_request*request,uint16_t character,efi_hii_glyph_info*cell
+);
 extern efi_status efi_hii_font_method(efi_provider_call*call,efi_hii_database*state,unsigned method,const uint64_t*args);
 extern efi_status efi_hii_font_info(efi_hii_database*state,const uint64_t*args);
 extern efi_status efi_hii_font_get_glyph(efi_hii_database*state,const uint64_t*args);

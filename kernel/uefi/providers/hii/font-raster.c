@@ -33,13 +33,47 @@ static bool system_matches(const efi_hii_font_request*request){
 		(!request->style||(request->mask&(EFI_FONT_INFO_ANY_STYLE|EFI_FONT_INFO_RESTYLE)));
 }
 
-static efi_status scale(efi_hii_render_glyph*glyph,unsigned target,unsigned original){
+static efi_status scale_cell(efi_hii_glyph_info*glyph,unsigned target,unsigned original){
 	if(!target||!original||target==original)return EFI_SUCCESS;
-	efi_hii_glyph_info cell=glyph->cell;
+	efi_hii_glyph_info cell=*glyph;
 	size_t width=((size_t)cell.width*target+original-1)/original,height=((size_t)cell.height*target+original-1)/original;
 	if(width>UINT16_MAX||height>UINT16_MAX||width*height>EFI_HII_GLYPH_PIXEL_LIMIT)return EFI_OUT_OF_RESOURCES;
 	int64_t x=(int64_t)cell.offset_x*target/original,y=(int64_t)cell.offset_y*target/original,a=(int64_t)cell.advance_x*target/original;
 	if(x<INT16_MIN||x>INT16_MAX||y<INT16_MIN||y>INT16_MAX||a<INT16_MIN||a>INT16_MAX)return EFI_OUT_OF_RESOURCES;
+	*glyph=(efi_hii_glyph_info){width,height,x,y,a};
+	return EFI_SUCCESS;
+}
+
+efi_status efi_hii_font_glyph_metrics(
+	const efi_hii_font_catalog*catalog,const efi_hii_font_request*request,uint16_t character,efi_hii_glyph_info*out
+){
+	if(!catalog||!request||!out)return EFI_INVALID_PARAMETER;
+	const efi_hii_font_choice*choice=efi_hii_font_select(catalog,request);
+	if(!choice&&!system_matches(request))return EFI_UNSUPPORTED;
+	const efi_hii_glyph*glyph=efi_hii_font_catalog_glyph(catalog,choice,character);
+	efi_hii_glyph_info cell;
+	if(glyph)cell=glyph->cell;
+	else{
+		if(choice||((character<32||character>126)&&character!=0xfffd))return EFI_NOT_FOUND;
+		const font_desc*descriptor=font_desc_lookup_by_id("thin-ascii");
+		if(!descriptor)return EFI_NOT_FOUND;
+		font source={.font=descriptor};
+		void*bitmap=NULL;
+		if(font_direct_get_bitmap(&source,character==0xfffd?0:character,&bitmap))return EFI_NOT_FOUND;
+		cell=(efi_hii_glyph_info){EFI_GLYPH_WIDTH,EFI_GLYPH_HEIGHT,0,0,EFI_GLYPH_WIDTH};
+	}
+	efi_status status=EFI_SUCCESS;
+	if(request->mask&EFI_FONT_INFO_RESIZE)status=scale_cell(&cell,request->size,choice?choice->package->cell.height:EFI_GLYPH_HEIGHT);
+	if(status==EFI_SUCCESS)*out=cell;
+	return status;
+}
+
+static efi_status scale(efi_hii_render_glyph*glyph,unsigned target,unsigned original){
+	if(!target||!original||target==original)return EFI_SUCCESS;
+	efi_hii_glyph_info cell=glyph->cell,scaled=cell;
+	efi_status status=scale_cell(&scaled,target,original);
+	if(status!=EFI_SUCCESS)return status;
+	size_t width=scaled.width,height=scaled.height;
 	uint8_t*pixels=NULL;
 	if(width&&height)pixels=malloc(width*height);
 	if(width&&height&&!pixels)return EFI_OUT_OF_RESOURCES;
@@ -47,7 +81,7 @@ static efi_status scale(efi_hii_render_glyph*glyph,unsigned target,unsigned orig
 		pixels[row*width+column]=glyph->coverage[MIN(cell.height-1,row*original/target)*cell.width+MIN(cell.width-1,column*original/target)];
 	free(glyph->coverage);
 	glyph->coverage=pixels;
-	glyph->cell=(efi_hii_glyph_info){width,height,x,y,a};
+	glyph->cell=scaled;
 	return EFI_SUCCESS;
 }
 
