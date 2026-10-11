@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"kexec-test-private.h"
+
+static int backend_prepare(kexec_plan*plan,void*context){
+	kexec_test_backend*backend=context;
+	backend->prepared++;
+	size_t count=SIZE_MAX;
+	backend->views_valid=kexec_plan_target(plan)&&kexec_plan_moves(plan,&count)&&count!=SIZE_MAX;
+	backend->reentrant=kexec_plan_cancel(plan)==EBUSY&&kexec_plan_destroy(plan)==EBUSY;
+	if(backend->entered)complete(backend->entered);
+	if(backend->resume)while(wait_for_completion(backend->resume)==EINTR){
+	}
+	return backend->prepare_error;
+}
+
+static int backend_quiesce(kexec_plan*plan,void*context){
+	kexec_test_backend*backend=context;
+	backend->quiesced++;
+	backend->reentrant&=kexec_plan_cancel(plan)==EBUSY&&kexec_plan_quiesce(plan)==EBUSY;
+	return backend->quiesce_error;
+}
+
+static void backend_rollback(kexec_plan*plan,void*context){
+	kexec_test_backend*backend=context;
+	backend->rolled_back++;
+	backend->reentrant&=kexec_plan_cancel(plan)==EBUSY;
+}
+
+static void backend_release(kexec_plan*plan,void*context){
+	kexec_test_backend*backend=context;
+	backend->released++;
+	backend->reentrant&=kexec_plan_cancel(plan)==EBUSY;
+}
+
+static void backend_commit(kexec_plan*plan,void*context){
+	(void)plan;
+	(void)context;
+	panic("test-only backend must never perform a machine handoff");
+}
+
+const kexec_backend_ops kexec_test_ops={
+	.name="kexec-test-only",
+	.capabilities=KEXEC_BACKEND_ARM64_IMAGE|KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_EL2|
+		KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
+	.prepare=backend_prepare,
+	.quiesce=backend_quiesce,
+	.rollback=backend_rollback,
+	.release=backend_release,
+	.commit=backend_commit,
+};
+
+void kexec_test_transactions(void){
+	kexec_test_fixture fixture;
+	if(!kexec_check(kexec_fixture_create(&fixture),"create a plan for rollback and arbitration tests"))return;
+	kexec_test_backend backend={.prepare_error=ENOMEM};
+	kexec_check(kexec_plan_prepare(fixture.plan,NULL,NULL)==ENOTSUP,"no backend fails before machine state changes");
+	kexec_backend_ops incomplete=kexec_test_ops;
+	incomplete.capabilities&=~KEXEC_BACKEND_STOP_DMA;
+	kexec_check(kexec_plan_prepare(fixture.plan,&incomplete,&backend)==ENOTSUP,"reject a backend lacking DMA shutdown capability");
+	incomplete=kexec_test_ops;
+	incomplete.rollback=NULL;
+	kexec_check(kexec_plan_prepare(fixture.plan,&incomplete,&backend)==ENOTSUP,"reversible quiesce requires a rollback implementation");
+	kexec_check(!backend.prepared&&!backend.quiesced&&!backend.released,"capability and callback checks have no backend side effects");
+	kexec_check(kexec_plan_quiesce(fixture.plan)==EBUSY,"quiescing requires a successfully prepared plan");
+	kexec_check(kexec_plan_prepare(fixture.plan,&kexec_test_ops,&backend)==ENOMEM,"propagate allocation-only preparation failure");
+	kexec_check(
+		backend.prepared==1&&backend.released==1&&!backend.rolled_back&&!backend.quiesced,
+		"partial preparation releases resources without hardware rollback"
+	);
+	kexec_check(
+		kexec_plan_get_state(fixture.plan)==KEXEC_PLAN_BUILDING&&!fixture.plan->active,
+		"failed preparation returns to building and releases global arbitration"
+	);
+	size_t count=SIZE_MAX;
+	kexec_check(!kexec_plan_moves(fixture.plan,&count)&&!count,"failed preparation invalidates borrowed move views");
+	backend.prepare_error=0;
+	backend.quiesce_error=EIO;
+	kexec_check(!kexec_plan_prepare(fixture.plan,&kexec_test_ops,&backend),"retry preparation after resource failure");
+	kexec_check(kexec_plan_quiesce(fixture.plan)==EIO,"propagate partial hardware quiesce failure");
+	kexec_check(backend.rolled_back==1&&backend.released==2&&backend.quiesced==1,"rollback partial quiesce before releasing backend resources");
+	kexec_check(kexec_plan_get_state(fixture.plan)==KEXEC_PLAN_BUILDING&&!fixture.plan->active,"quiesce failure permits retry and another machine request");
+	backend.quiesce_error=0;
+	kexec_check(
+		!kexec_plan_prepare(fixture.plan,&kexec_test_ops,&backend)&&!kexec_plan_quiesce(fixture.plan),
+		"prepare and reversibly quiesce a valid continuation"
+	);
+	kexec_check(kexec_plan_get_state(fixture.plan)==KEXEC_PLAN_QUIESCED&&fixture.plan->active,"quiesced request retains exclusive machine ownership");
+	kexec_check(!kexec_plan_cancel(fixture.plan),"cancel reversibly quiesced request");
+	kexec_check(backend.rolled_back==2&&backend.released==3,"successful quiesce cancellation rolls back once before release");
+	kexec_check(backend.reentrant&&backend.views_valid,"callbacks run without core locks and reject nested mutation safely");
+	kexec_check(!kexec_plan_cancel(fixture.plan)&&backend.released==3&&backend.rolled_back==2,"repeated cancellation is idempotent");
+	kexec_check(kexec_plan_prepare(fixture.plan,&kexec_test_ops,&backend)==EBUSY,"cancelled requests cannot be reused accidentally");
+	kexec_fixture_destroy(&fixture);
+}
+
+typedef struct concurrent_request{
+	kexec_plan*plan;
+	kexec_test_backend backend;
+	completion entered;
+	completion resume;
+	int result;
+}concurrent_request;
+
+static int prepare_worker(void*context){
+	concurrent_request*request=context;
+	request->result=kexec_plan_prepare(request->plan,&kexec_test_ops,&request->backend);
+	return 0;
+}
+
+void kexec_test_concurrent(void){
+	kexec_test_fixture first={0},second={0};
+	concurrent_request request={.result=EINPROGRESS};
+	task*worker=NULL;
+	if(!kexec_check(kexec_fixture_create(&first)&&kexec_fixture_create(&second),"create independent competing handoff requests"))goto done;
+	completion_init(&request.entered,"kexec-test-entered");
+	completion_init(&request.resume,"kexec-test-resume");
+	request.plan=first.plan;
+	request.backend.entered=&request.entered;
+	request.backend.resume=&request.resume;
+	worker=task_create_kernel_ex("kexec-prepare-test",prepare_worker,&request,TASK_PRIORITY_DEFAULT,false);
+	if(!kexec_check(worker!=NULL,"create real competing kernel preparation thread"))goto done;
+	if(!kexec_check(!task_start(worker),"start competing kernel preparation thread")){
+		task_free(worker);
+		worker=NULL;
+		goto done;
+	}
+	bool entered=!wait_for_completion_timeout(&request.entered,3000);
+	kexec_check(entered,"preparation suspends inside a backend callback with IRQs and scheduling available");
+	kexec_test_backend rival={0};
+	if(entered){
+		kexec_check(kexec_plan_cancel(first.plan)==EBUSY,"another thread cannot cancel an in-flight preparation");
+		kexec_check(kexec_plan_prepare(second.plan,&kexec_test_ops,&rival)==EBUSY&&!rival.prepared,"only one whole-machine request can prepare at a time");
+	}
+	complete(&request.resume);
+	kexec_check(!task_join(worker,NULL)&&!request.result,"suspended preparation resumes without lock dependency");
+	worker=NULL;
+	kexec_check(!kexec_plan_cancel(first.plan),"release first request's global reservation");
+	kexec_check(!kexec_plan_prepare(second.plan,&kexec_test_ops,&rival),"competing request can prepare after the first cancellation");
+done:
+	kexec_fixture_destroy(&first);
+	kexec_fixture_destroy(&second);
+}

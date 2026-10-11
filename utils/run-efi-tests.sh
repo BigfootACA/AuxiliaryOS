@@ -76,6 +76,7 @@ summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
 summary_pattern+='|EFI block self test done:|EFI protocol capacity self test done:'
+summary_pattern+='|kexec core self test done:|kexec actual Linux Image header accepted:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
 	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi"
@@ -159,6 +160,9 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{cache-probe,cache-fault}.efi "$LOGDIR/initra
 chmod 755 "$LOGDIR/initramfs/efi/"{cache-probe,cache-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/file-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/block-probe.efi" "$LOGDIR/initramfs/efi/"
+if [ -f "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" ];then
+	cp "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" "$LOGDIR/initramfs/efi/linux-image"
+fi
 cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi
 chmod 755 "$LOGDIR/initramfs/efi/"{image-parent,image-child,image-bs-driver,image-rt-driver}.efi
@@ -222,6 +226,10 @@ run_case(){
 	grep -aEq 'exec self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'PE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'pinned memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	if [ -f "$LOGDIR/initramfs/efi/linux-image" ];then
+		grep -aq 'kexec actual Linux Image header accepted:' "$log"
+	fi
 	grep -aEq 'EFI domain self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -353,6 +361,7 @@ selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
 selectors+=',efi-block,efi-protocol-capacity'
+selectors+=',kexec'
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
 run_case foundation-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
@@ -407,6 +416,10 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'firmware tables self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	if [ -f "$LOGDIR/initramfs/efi/linux-image" ];then
+		grep -aq 'kexec actual Linux Image header accepted:' "$LOGDIR/uefi.log"
+	fi
 	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI path protocol self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

@@ -461,6 +461,8 @@ EBS 前后的地址和协议数据保持连续，不能在交接时悄悄重编�
 ### 第三阶段：kexec、EBS 和 Linux
 
 - [ ] 建设独立、可复用的整机 kexec 核心和 ARM64 交接跳板，供原生 Linux Image 和 EFI EBS 共用；Linux 用户态 syscall/工具补全移到第五阶段。
+  物理资源保留、源数据快照/BSS 清零、依赖搬移及环处理、整机请求仲裁和可回滚准备流程已实现，核心不依赖 EFI。
+  ARM64 Image 入口适配层校验真实头部及内存范围；停核/DMA/任务协调、物理跳板和 EBS 接入仍待实现，此项尚未完成。
 - [ ] 以现有 EL0 EFI 运行环境加载未修改的 Linux EFI stub，成功 EBS 后完成整机交接，进入 Linux initramfs shell。
 - [ ] 原生 Linux Image 的直接入口可用于验证通用交接核心，不能替代上面的 EFI stub/EBS 启动验收。
 - [ ] 验证 EBS 重试、MMU 切换、内存图、SMP、启动盘、控制台、CPU/DMA 静止及交接前失败恢复。
