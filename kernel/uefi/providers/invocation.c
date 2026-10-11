@@ -52,6 +52,10 @@ efi_status efi_provider_call_bind(efi_provider_call*call,const efi_provider_cont
 	return EFI_SUCCESS;
 }
 
+bool efi_provider_call_pending(const efi_provider_call*call){
+	return call&&call->pending;
+}
+
 efi_image_record*efi_provider_call_image_get(efi_provider_call*call,uintn_t function){
 	if(!call)return NULL;
 	efi_image_record*record=efi_image_code_owner_get(call->domain,function);
