@@ -1,0 +1,331 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Task scheduler
+ *
+ * A priority aware round robin scheduler over a single global run queue.
+ * Switching is currently cooperative: a task gives the cpu up by calling
+ * schedule(), task_yield(), task_block() or task_msleep(), or by exiting.
+ * sched_tick() already maintains time slices and sets need_resched, so
+ * wiring it into a timer interrupt is all that is needed to become
+ * preemptive.
+ *
+ * Locking: sched_lock protects the run queue, the global task list, every
+ * task state field and every wait queue. It is never held across
+ * arch_task_switch().
+ *
+ */
+
+#include"sched-private.h"
+
+spinlock sched_lock=spinlock_initiator;
+list*sched_tasks=NULL;
+
+/*
+ * Runnable tasks, one FIFO queue per priority level, linked through
+ * task.node. The bitmap has one bit per queue, so finding the highest
+ * priority with anything in it is a count-trailing-zeros rather than a walk
+ * of every runnable task. Both enqueue and pick are O(1).
+ *
+ * Priority 0 is the highest, so the lowest set bit is the one to serve, and
+ * that is exactly what __builtin_ctzll gives.
+ */
+static_assert(
+	SCHED_PRIORITY_COUNT<=64,
+	"the run queue bitmap is one word, so priorities must fit in it"
+);
+list_queue sched_ready[SCHED_PRIORITY_COUNT];
+uint64_t sched_ready_map=0;
+size_t sched_ready_count=0;
+size_t sched_idle_count=0;
+uint64_t sched_idle_mask=0;
+bool sched_idle_dispatching=false;
+bool sched_ipi_ready=false;
+
+// a priority that cannot index the array would corrupt whatever is next to it
+static unsigned sched_priority_of(task*t){
+	int p=t->priority;
+	if(unlikely(p<0))p=0;
+	if(unlikely(p>=(int)SCHED_PRIORITY_COUNT))p=SCHED_PRIORITY_COUNT-1;
+	return (unsigned)p;
+}
+
+// deadline ordered sleepers, independently linked from run and wait queues
+list_queue sched_timed=list_queue_initiator;
+size_t sched_timed_count=0;
+uint64_t sched_next_wake=0;
+
+// number of tasks that have exited and not been released yet
+size_t sched_zombie_count=0;
+bool sched_reap_running=false;
+
+/*
+ * This is also the secondary-cpu startup gate.  Publish it with release
+ * semantics only after every boot-time service used by scheduled tasks is
+ * ready; secondary_main() observes it with acquire semantics before entering
+ * the idle loop.
+ */
+bool sched_enabled=false;
+
+/*
+ * Per cpu scheduler state. cpu->index is a small dense index into
+ * cpus_virt_map, which has exactly this many slots.
+ */
+sched_cpu sched_cpus[SCHED_MAX_CPUS];
+static uintn_t sched_boot_irq_flags;
+
+// wake every timed sleeper whose deadline has passed, cheap when there are none
+sched_cpu*sched_cpu_get(cpu*c){
+	if(unlikely(!c))return NULL;
+	if(unlikely(c->index>=SCHED_MAX_CPUS))return NULL;
+	return &sched_cpus[c->index];
+}
+
+static uintn_t sched_context_sp(const task*t){
+	return t?arch_task_context_sp(&t->ctx):0;
+}
+
+void sched_check_context(const task*t){
+	uintn_t lo,hi,sp;
+	if(unlikely(!t||!t->stack||t->stack_len==0))return;
+	lo=(uintn_t)t->stack;
+	hi=lo+t->stack_len;
+	sp=sched_context_sp(t);
+	PANIC_IF(
+		hi<lo||sp<lo||sp>hi||(sp&((sizeof(uintn_t)==8)?15:7)),
+		"task %"FMT_64" (%s) has context SP 0x%"FMT_HN
+		" outside stack [0x%"FMT_HN",0x%"FMT_HN"]",
+		(int64_t)t->pid,t->name?:"(unnamed)",sp,lo,hi
+	);
+}
+
+void sched_lock_acquire(void){
+	sched_cpu*sc=sched_cpu_get(cpu_get_current());
+	uintn_t flags=irq_save();
+	if(sc)sc->lock_irq_flags=flags;
+	else sched_boot_irq_flags=flags;
+	spinlock_lock(&sched_lock);
+}
+
+void sched_lock_release(void){
+	sched_cpu*sc=sched_cpu_get(cpu_get_current());
+	uintn_t flags=sc?sc->lock_irq_flags:sched_boot_irq_flags;
+	spinlock_unlock(&sched_lock);
+	irq_restore(flags);
+}
+
+task*task_current(void){
+	cpu*c=cpu_get_current();
+	return likely(c)?c->task:NULL;
+}
+
+bool sched_is_enabled(void){
+	return __atomic_load_n(&sched_enabled,__ATOMIC_ACQUIRE);
+}
+
+size_t sched_runnable_count(void){
+	return __atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE);
+}
+
+void sched_notify(void){
+	uint64_t bit,mask;
+	if(__atomic_load_n(&sched_idle_count,__ATOMIC_ACQUIRE)==0)return;
+	if(__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE))for(;;){
+		mask=__atomic_load_n(&sched_idle_mask,__ATOMIC_ACQUIRE);
+		/* Every addressable idle CPU already has a wakeup pending. */
+		if(!mask)return;
+		bit=ULL(1)<<__builtin_ctzll(mask);
+		if(!__atomic_compare_exchange_n(
+			&sched_idle_mask,&mask,mask&~bit,false,
+			__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+		))continue;
+		if(irq_send_ipi(SCHED_WAKE_SGI,bit)==0)return;
+		__atomic_fetch_or(&sched_idle_mask,bit,__ATOMIC_RELEASE);
+		break;
+	}
+	/* Controllers without scheduler IPIs retain the broadcast WFE path. */
+	cpu_send();
+}
+
+bool sched_wake_ipi(unsigned irq,void*arg){
+	(void)irq,(void)arg;
+	return true;
+}
+
+void sched_timed_publish_locked(void){
+	uint64_t next=0;
+	if(sched_timed.head){
+		task*t=container_of(sched_timed.head,task,timer_node);
+		next=t->wake_at;
+	}
+	__atomic_store_n(&sched_timed_count,sched_timed.count,__ATOMIC_RELEASE);
+	__atomic_store_n(&sched_next_wake,next,__ATOMIC_RELEASE);
+}
+
+void sched_timed_remove_locked(task*t){
+	if(unlikely(!t)||!t->timed_queued)return;
+	list_queue_remove(&sched_timed,&t->timer_node);
+	t->timed_queued=false;
+	sched_timed_publish_locked();
+}
+
+void sched_enqueue_locked(task*t){
+	if(unlikely(!t))return;
+	// the idle task is never queued, it is only used as a fallback
+	if(unlikely(t->is_idle))return;
+	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return;
+	sched_timed_remove_locked(t);
+	t->wake_at=0;
+	/* A reclaimer owns the address space; remember the wake for its release. */
+	if(unlikely(t->mm_reclaiming)){
+		t->reclaim_wake_pending=true;
+		return;
+	}
+	/*
+	 * A task may be woken just before the cpu that put it to sleep switches
+	 * away. Make the operation idempotent instead of linking the same node a
+	 * second time. A wait-queue link is removed before making the task ready.
+	 */
+	if(t->queue_kind==TASK_QUEUE_READY){
+		t->state=TASK_READY;
+		return;
+	}
+	if(t->queue_kind==TASK_QUEUE_WAIT)wait_queue_remove_task_locked(t);
+	PANIC_IF(
+		t->node.prev||t->node.next,
+		"task %"FMT_64" (%s) has a stale queue link",
+		(int64_t)t->pid,t->name?:"(unnamed)"
+	);
+	t->waiting=NULL;
+	/*
+	 * A wake can arrive before the sleeping task has switched off its cpu.
+	 * Record that it is runnable, but do not expose it through the global
+	 * queue until sched_post_switch() has retired the live cpu context.
+	 */
+	t->state=TASK_READY;
+	if(unlikely(t->oncpu))return;
+	/*
+	 * Remember which queue it went into. Priority can be changed while a
+	 * task is queued, and the only way to take it out again is to know
+	 * where it was put.
+	 */
+	t->queued_priority=sched_priority_of(t);
+	list_queue_push(&sched_ready[t->queued_priority],&t->node);
+	t->queue_kind=TASK_QUEUE_READY;
+	sched_ready_map|=BIT(t->queued_priority);
+	__atomic_add_fetch(&sched_ready_count,1,__ATOMIC_RELEASE);
+}
+
+void sched_unlink_ready_locked(task*t){
+	unsigned p;
+	if(unlikely(!t||t->queue_kind!=TASK_QUEUE_READY))return;
+	p=t->queued_priority;
+	PANIC_IF(
+		p>=SCHED_PRIORITY_COUNT||
+		(!t->node.prev&&!t->node.next&&sched_ready[p].head!=&t->node),
+		"task %"FMT_64" (%s) is marked ready but is not linked",
+		(int64_t)t->pid,t->name?:"(unnamed)"
+	);
+	list_queue_remove(&sched_ready[p],&t->node);
+	if(list_queue_empty(&sched_ready[p]))sched_ready_map&=~BIT(p);
+	if(likely(__atomic_load_n(&sched_ready_count,__ATOMIC_RELAXED)>0))
+		__atomic_sub_fetch(&sched_ready_count,1,__ATOMIC_RELEASE);
+	t->queue_kind=TASK_QUEUE_NONE;
+}
+
+void sched_dequeue_locked(task*t){
+	if(unlikely(!t||t->state!=TASK_READY))return;
+	sched_unlink_ready_locked(t);
+}
+
+void sched_timed_add_locked(task*t){
+	list*at;
+	if(unlikely(!t))return;
+	sched_timed_remove_locked(t);
+	if(unlikely(!t->wake_at))return;
+	for(at=sched_timed.head;at;at=at->next){
+		task*queued=container_of(at,task,timer_node);
+		if(t->wake_at<queued->wake_at)break;
+	}
+	if(!at)list_queue_push(&sched_timed,&t->timer_node);
+	else{
+		t->timer_node.prev=at->prev;
+		t->timer_node.next=at;
+		if(at->prev)at->prev->next=&t->timer_node;
+		else sched_timed.head=&t->timer_node;
+		at->prev=&t->timer_node;
+		sched_timed.count++;
+	}
+	t->timed_queued=true;
+	sched_timed_publish_locked();
+}
+
+/*
+ * Take the highest priority runnable task off the run queue and mark it
+ * running so that no other cpu can claim it. sched_lock must be held.
+ *
+ * The bitmap says which priorities have anything in them, so the highest one
+ * is a count-trailing-zeros away rather than a walk of the whole run queue.
+ */
+task*sched_pick_locked(void){
+	uint64_t map=sched_ready_map;
+	while(map){
+		unsigned p=(unsigned)__builtin_ctzll(map);
+		list*l=sched_ready[p].head;
+		while(l){
+			list*n=list_next(l);
+			container_val(t,l,task,node);
+			/*
+			 * A task that was woken between task_block() and the
+			 * switch away from it is back on the run queue while
+			 * its registers are still live on the cpu it is
+			 * leaving. Resuming it here would run two cpus on one
+			 * stack. Leave it queued until that cpu publishes that
+			 * it is done by clearing oncpu.
+			 */
+			if(likely(
+				t->state==TASK_READY&&
+				t->queue_kind==TASK_QUEUE_READY&&
+				!t->oncpu
+			)){
+				list_queue_remove(&sched_ready[p],&t->node);
+				if(list_queue_empty(&sched_ready[p]))
+					sched_ready_map&=~BIT(p);
+				if(likely(__atomic_load_n(
+					&sched_ready_count,__ATOMIC_RELAXED
+				)>0))__atomic_sub_fetch(
+					&sched_ready_count,1,__ATOMIC_RELEASE
+				);
+				t->queue_kind=TASK_QUEUE_NONE;
+				t->state=TASK_RUNNING;
+				return t;
+			}
+			l=n;
+		}
+		// nothing usable at this priority, try the next one down
+		map&=~BIT(p);
+	}
+	return NULL;
+}
+
+void sched_check_stack(task*t){
+	uint64_t got;
+	if(unlikely(!t||!t->stack))return;
+	if(likely(*(uint64_t*)t->stack==TASK_STACK_MAGIC))return;
+	got=*(uint64_t*)t->stack;
+	/*
+	 * The value matters as much as the fact. Zero means something memset
+	 * over the stack, which is what handing the same memory out twice
+	 * looks like; anything else is a stray write or a genuine overflow.
+	 */
+	panic(
+		"kernel stack of task %"FMT_64" (%s) at %p overflowed: "
+		"guard is 0x%"FMT_H64" not 0x%"FMT_H64", state %s, %"FMT_S" bytes",
+		(int64_t)t->pid,t->name?:"(unnamed)",t->stack,
+		got,(uint64_t)TASK_STACK_MAGIC,
+		task_state_to_str(t->state,"?"),t->stack_len
+	);
+}

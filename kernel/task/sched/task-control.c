@@ -1,0 +1,491 @@
+#include"sched-private.h"
+
+void schedule(void){
+	cpu*c;
+	sched_cpu*sc;
+	task*prev,*next;
+	bool idle_dispatch=false;
+	uintn_t switch_irq_flags;
+	if(unlikely(!sched_is_enabled()))return;
+	sched_wake_expired();
+	sched_reap();
+	prev=task_current();
+	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)==0&&prev&&prev->state==TASK_RUNNING){
+		prev->slice=TASK_SLICE_DEFAULT;
+		prev->need_resched=false;
+		if(!prev->is_idle&&timer_is_initialized()){
+			static pid_t hog_pid;
+			static uint64_t hog_since;
+			static uint64_t hog_runtime;
+			static unsigned hog_logs;
+			uint64_t now=timer_read_milliseconds();
+			uint64_t runtime=__atomic_load_n(&prev->runtime_ms,__ATOMIC_RELAXED);
+			uint64_t started=__atomic_load_n(&prev->run_started_ms,__ATOMIC_RELAXED);
+			if(prev->oncpu&&started&&now>=started)runtime+=now-started;
+			if(prev->pid!=hog_pid){
+				hog_pid=prev->pid;
+				hog_since=now;
+				hog_runtime=runtime;
+			}else if(now-hog_since>=800U){
+				/*
+				 * This window is wall clock, and a task that blocks and
+				 * wakes again lands back here without having run. Only
+				 * report one whose cpu time grew with the window.
+				 */
+				uint64_t elapsed=now-hog_since;
+				uint64_t used=runtime>hog_runtime?runtime-hog_runtime:0;
+				if(used>=elapsed-elapsed/4U&&hog_logs<24U){
+					hog_logs++;
+					log_warn(
+						"sched-hog: pid=%d tgid=%d %s",
+						(int)prev->pid,(int)prev->tgid,prev->name?prev->name:"?"
+					);
+				}
+				hog_since=now;
+				hog_runtime=runtime;
+			}
+		}
+		return;
+	}
+	/*
+	* Reaping releases address spaces and emits diagnostics. Under memory
+	* pressure either operation can sleep and resume this task on another CPU,
+	* so no per-CPU pointer may survive across the housekeeping calls above.
+	*/
+	switch_irq_flags=irq_save();
+	if(unlikely(!(sc=sched_cpu_get((c=cpu_get_current()))))){
+		irq_restore(switch_irq_flags);
+		return;
+	}
+	if(unlikely(!sc->idle)){
+		irq_restore(switch_irq_flags);
+		return;
+	}
+	PANIC_IF(sc->owner!=c,"CPU %"FMT_UN" has another scheduler owner",c->index);
+	PANIC_IF(sc->switching,"nested scheduler switch on CPU %"FMT_UN,c->index);
+	prev=c->task?:sc->idle;
+	PANIC_IF(prev->oncpu!=c,"CPU %"FMT_UN" task %"FMT_64" is owned by %p",c->index,(int64_t)prev->pid,prev->oncpu);
+	/* A broadcast event may wake dozens of idle CPUs. Let one of them wait
+	* for the run-queue lock while the rest return to WFE. */
+	if(prev->is_idle&&!__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE)){
+		if(__atomic_exchange_n(
+			&sched_idle_dispatching,true,__ATOMIC_ACQ_REL
+		)){
+			irq_restore(switch_irq_flags);
+			return;
+		}
+		idle_dispatch=true;
+	}
+	/* Keep this CPU identity stable until arch_task_switch changes stacks. */
+	sc->lock_irq_flags=switch_irq_flags;
+	spinlock_lock(&sched_lock);
+	next=sched_pick_locked();
+	if(!next){
+		// nothing else wants the cpu
+		if(prev->state==TASK_RUNNING){
+			if(idle_dispatch)__atomic_store_n(
+				&sched_idle_dispatching,false,__ATOMIC_RELEASE
+			);
+			sched_lock_release();
+			prev->slice=TASK_SLICE_DEFAULT;
+			prev->need_resched=false;
+			return;
+		}
+		// prev gave the cpu up for good, fall back to the idle task
+		next=sc->idle;
+		next->state=TASK_RUNNING;
+	}
+	/*
+	* sched_pick_locked can hand prev back when another cpu woke it
+	* between task_block() and here. Switching to ourselves is a no-op.
+	*/
+	if(unlikely(next==prev)){
+		if(idle_dispatch)__atomic_store_n(
+			&sched_idle_dispatching,false,__ATOMIC_RELEASE
+		);
+		sched_lock_release();
+		prev->state=TASK_RUNNING;
+		prev->slice=TASK_SLICE_DEFAULT;
+		prev->need_resched=false;
+		return;
+	}
+	PANIC_IF(next->oncpu&&next->oncpu!=c,"task %"FMT_64" is owned by another CPU",(int64_t)next->pid);
+	next->oncpu=c;
+	next->slice=TASK_SLICE_DEFAULT;
+	next->need_resched=false;
+	next->switches++;
+	sc->prev=prev;
+	sc->next=next;
+	sc->switching=true;
+	/* IRQs stay masked until arch_task_switch saves prev's real state. */
+	spinlock_unlock(&sched_lock);
+	if(idle_dispatch)__atomic_store_n(
+		&sched_idle_dispatching,false,__ATOMIC_RELEASE
+	);
+	sched_check_stack(prev);
+	perf_task_sched_out(prev);
+	/*
+	* Install the incoming task's address space before its first
+	* instruction runs. A kernel task has none, so TTBR0 is emptied rather
+	* than left pointing at whatever user process ran last.
+	*/
+	if(next->mm!=prev->mm){
+		if(next->mm)mm_activate(next->mm);
+		else mm_deactivate();
+	}
+	sched_check_context(next);
+	arch_task_switch(&prev->ctx,&next->ctx,switch_irq_flags,sc);
+}
+
+void sched_tick(void){
+	task*t;
+	sched_cpu*sc;
+	if(unlikely(!sched_is_enabled()))return;
+	if(unlikely(!(sc=sched_cpu_get(cpu_get_current()))))return;
+	sc->ticks++;
+	if(unlikely(!(t=task_current())))return;
+	if(t->slice>0)t->slice--;
+	if(t->slice==0)t->need_resched=true;
+}
+
+void sched_request_resched(void){
+	task*t=task_current();
+	if(t&&!t->is_idle)t->need_resched=true;
+}
+
+int task_start(task*t){
+	pid_t pid;
+	int priority;
+	char name[64];
+	if(unlikely(!t))RET(EINVAL);
+	if(unlikely(!t->stack||!t->entrypoint))RET(EINVAL);
+	sched_lock_acquire();
+	if(unlikely(
+		t->state!=TASK_NEW||t->queue_kind!=TASK_QUEUE_NONE||
+		t->node.prev||t->node.next||t->all.prev||t->all.next
+	)){
+		sched_lock_release();
+		RET(EBUSY);
+	}
+	/*
+	* Take a copy of everything worth logging while the task is still
+	* ours. The moment the lock is dropped another cpu can run a detached
+	* task to completion and reap it, and reading t->name after that
+	* dereferences a freed pointer.
+	*/
+	pid=t->pid;
+	priority=t->priority;
+	strlcpy(name,t->name?:"(unnamed)",sizeof(name));
+	list_obj_add(&sched_tasks,&t->all);
+	if(t->mm&&t->mm->reclaiming){
+		/* Join an in-flight address-space pin without becoming runnable. */
+		t->state=TASK_READY;
+		t->mm_reclaiming=true;
+		t->reclaim_was_ready=true;
+	}else sched_enqueue_locked(t);
+	sched_lock_release();
+	log_verbose("queued task %"FMT_64" (%s) at priority %d",(int64_t)pid,name,priority);
+	// kick a cpu parked in wfe
+	sched_notify();
+	return 0;
+}
+
+int task_set_priority(task*t,int priority){
+	bool queued;
+	if(unlikely(!t))RET(EINVAL);
+	if(unlikely(priority<TASK_PRIORITY_HIGHEST))RET(EINVAL);
+	if(unlikely(priority>TASK_PRIORITY_LOWEST))RET(EINVAL);
+	if(unlikely(t->is_idle))RET(EPERM);
+	sched_lock_acquire();
+	/*
+	* A task that is already queued lives in the queue for its old
+	* priority. Take it out before the change and put it back after, or
+	* the bitmap and the queues stop agreeing and the task is lost.
+	*/
+		queued=t->state==TASK_READY&&t->queue_kind==TASK_QUEUE_READY&&
+			!t->mm_reclaiming;
+	if(queued)sched_dequeue_locked(t);
+	t->priority=priority;
+	if(queued)sched_enqueue_locked(t);
+	sched_lock_release();
+	return 0;
+}
+
+int task_set_nice(task*t,int nice_value){
+	bool queued;
+	int priority;
+	if(unlikely(!t||nice_value<-20||nice_value>19))RET(EINVAL);
+	if(unlikely(t->is_idle))RET(EPERM);
+	priority=((nice_value+20)*32)/40;
+	if(priority>TASK_PRIORITY_LOWEST)priority=TASK_PRIORITY_LOWEST;
+	sched_lock_acquire();
+	queued=t->state==TASK_READY&&t->queue_kind==TASK_QUEUE_READY&&
+		!t->mm_reclaiming;
+	if(queued)sched_dequeue_locked(t);
+	t->nice_value=nice_value;
+	t->priority=priority;
+	if(queued)sched_enqueue_locked(t);
+	sched_lock_release();
+	return 0;
+}
+
+int task_get_nice(task*t,int*out){
+	if(unlikely(!t||!out))RET(EINVAL);
+	sched_lock_acquire();
+	if(unlikely(t->state==TASK_DEAD)){
+		sched_lock_release();
+		RET(ESRCH);
+	}
+	*out=t->nice_value;
+	sched_lock_release();
+	return 0;
+}
+
+static uint64_t task_runtime_locked(task*t,uint64_t now){
+	uint64_t runtime,started;
+	if(!t||t->state==TASK_DEAD)return 0;
+	runtime=__atomic_load_n(&t->runtime_ms,__ATOMIC_RELAXED);
+	started=__atomic_load_n(&t->run_started_ms,__ATOMIC_RELAXED);
+	if(t->oncpu&&started&&now>=started)runtime+=now-started;
+	return runtime;
+}
+
+uint64_t task_runtime_milliseconds(task*t){
+	uint64_t result,now=timer_is_initialized()?timer_read_milliseconds():0;
+	if(!t)return 0;
+	sched_lock_acquire();
+	result=task_runtime_locked(t,now);
+	sched_lock_release();
+	return result;
+}
+
+uint64_t task_group_runtime_milliseconds(pid_t tgid){
+	uint64_t total=0,now=timer_is_initialized()?timer_read_milliseconds():0;
+	list*l;
+	if(tgid<=0)return 0;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->tgid!=tgid||t->state==TASK_DEAD)continue;
+		total+=task_runtime_locked(t,now);
+	}while((l=list_next(l)));
+	sched_lock_release();
+	return total;
+}
+
+int task_detach(task*t){
+	if(unlikely(!t))RET(EINVAL);
+	sched_lock_acquire();
+	/*
+	* Detaching hands the task to the reaper. Doing that while somebody is
+	* blocked in task_join() on it would let the reaper free it out from
+	* under the joiner.
+	*/
+	if(unlikely(!list_queue_empty(&t->exited.waiters))){
+		sched_lock_release();
+		RET(EBUSY);
+	}
+	t->detached=true;
+	sched_lock_release();
+	return 0;
+}
+
+int task_set_pgid(task*t,pid_t pgid){
+	task*cur=task_current();
+	if(unlikely(!t||pgid<0))RET(EINVAL);
+	if(unlikely(!cur))RET(ESRCH);
+	if(unlikely(t!=cur&&t->ppid!=cur->pid))RET(EPERM);
+	if(pgid==0)pgid=t->pid;
+	sched_lock_acquire();
+	if(unlikely(t->sid!=cur->sid)){
+		sched_lock_release();
+		RET(EPERM);
+	}
+	t->pgid=pgid;
+	sched_lock_release();
+	return 0;
+}
+
+int task_set_sid(task*t){
+	if(unlikely(!t))RET(EINVAL);
+	sched_lock_acquire();
+	if(unlikely(t->pgid==t->pid)){
+		sched_lock_release();
+		RET(EPERM);
+	}
+	t->sid=t->pid;
+	t->pgid=t->pid;
+	sched_lock_release();
+	return 0;
+}
+
+int task_continue(task*t){
+	bool woken=false;
+	if(unlikely(!t))RET(EINVAL);
+	sched_lock_acquire();
+	if(t->state==TASK_STOPPED){
+		t->stop_reported=false;
+		sched_enqueue_locked(t);
+		woken=true;
+	}
+	sched_lock_release();
+	if(woken)sched_notify();
+	return 0;
+}
+
+void task_stop_current(int sig){
+	task*t=task_current(),*parent;
+	if(unlikely(!t||t->is_idle))return;
+	sched_lock_acquire();
+	t->stop_signal=sig;
+	t->stop_reported=false;
+	t->state=TASK_STOPPED;
+	sched_lock_release();
+	if((parent=task_find_get(t->ppid))){
+		signal_send(parent,SIGCHLD,SI_USER,0);
+		task_put(parent);
+	}
+	schedule();
+}
+
+int task_wake(task*t){
+	bool woken=false;
+	if(unlikely(!t))RET(EINVAL);
+	sched_lock_acquire();
+	switch(t->state){
+		case TASK_SLEEP:
+		case TASK_UNINTERRUPT:
+			wait_queue_remove_task_locked(t);
+			sched_enqueue_locked(t);
+			woken=true;
+			break;
+		default:
+			// already runnable, running or gone
+			break;
+	}
+	sched_lock_release();
+	if(woken)sched_notify();
+	return 0;
+}
+
+void task_yield(void){
+	task*t;
+	if(unlikely(!sched_enabled)){
+		cpu_relax();
+		return;
+	}
+	if(likely((t=task_current()))){
+		t->slice=TASK_SLICE_DEFAULT;
+		t->need_resched=false;
+	}
+	schedule();
+}
+
+void task_block(task_state state){
+	task*t;
+	if(unlikely(!(t=task_current())))return;
+	if(WARN_WITH(t->is_idle,"the idle task must not block"))return;
+	if(state!=TASK_UNINTERRUPT)state=TASK_SLEEP;
+	sched_lock_acquire();
+	t->state=state;
+	sched_lock_release();
+	/*
+	* A concurrent task_wake between the unlock and schedule() is safe:
+	* it puts us on the run queue as TASK_READY, and schedule() then
+	* either picks us straight back up or leaves us queued.
+	*/
+	schedule();
+}
+
+void task_msleep(uint64_t ms){
+	task*t;
+	if(unlikely(!sched_enabled||!timer_is_initialized())){
+		msleep(ms);
+		return;
+	}
+	if(unlikely(!(t=task_current())||t->is_idle)){
+		msleep(ms);
+		return;
+	}
+	if(unlikely(ms==0)){
+		task_yield();
+		return;
+	}
+	sched_lock_acquire();
+	// wake_at is also the "sleeping on time" flag, so never store zero
+	t->wake_at=timer_read_milliseconds()+ms;
+	if(unlikely(t->wake_at==0))t->wake_at=1;
+	t->state=TASK_SLEEP;
+	sched_timed_add_locked(t);
+	sched_lock_release();
+	schedule();
+}
+
+/*
+ * The same sleep, but a signal cuts it short. The deadline is re-checked in
+ * a loop because a wake up can always be spurious, and the signal test has
+ * to happen under the same sched_lock hold that marks the task asleep: a
+ * signal posted between the two would otherwise find nothing to wake and be
+ * lost until the deadline expired anyway.
+ */
+int task_msleep_interruptible(uint64_t ms){
+	task*t;
+	uint64_t deadline;
+	if(unlikely(!sched_enabled||!timer_is_initialized())){
+		msleep(ms);
+		return 0;
+	}
+	if(unlikely(!(t=task_current())||t->is_idle)){
+		msleep(ms);
+		return 0;
+	}
+	if(unlikely(ms==0)){
+		task_yield();
+		return 0;
+	}
+	deadline=timer_read_milliseconds()+ms;
+	for(;;){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline)return 0;
+		sched_lock_acquire();
+		if(signal_pending(t)){
+			sched_lock_release();
+			RET(EINTR);
+		}
+		t->wake_at=deadline?:1;
+		t->state=TASK_SLEEP;
+		sched_timed_add_locked(t);
+		sched_lock_release();
+		schedule();
+		if(signal_pending(t))RET(EINTR);
+	}
+}
+
+/*
+ * Block until a signal arrives, with no deadline at all. rt_sigsuspend is
+ * the only caller, and it loops on its own condition, so a spurious wake up
+ * costs nothing.
+ */
+void task_sleep_interruptible(void){
+	task*t;
+	if(unlikely(!sched_enabled)||unlikely(!(t=task_current())||t->is_idle)){
+		msleep(1);
+		return;
+	}
+	sched_lock_acquire();
+	if(signal_pending(t)){
+		sched_lock_release();
+		return;
+	}
+	/*
+	* A short deadline rather than an indefinite block. Nothing here can
+	* lose a wake up that way, and a task that somehow misses its signal
+	* still makes progress instead of hanging the machine.
+	*/
+	t->wake_at=timer_read_milliseconds()+10;
+	if(unlikely(t->wake_at==0))t->wake_at=1;
+	t->state=TASK_SLEEP;
+	sched_timed_add_locked(t);
+	sched_lock_release();
+	schedule();
+}

@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_TASK_SCHED_SCHED_PRIVATE_H
+#define KERNEL_TASK_SCHED_SCHED_PRIVATE_H
+
+#include"../task.h"
+#include<kernel/core/irq.h>
+#include<kernel/perf/perf.h>
+#include<kernel/tty/tty.h>
+#include<kernel/time/clockevent.h>
+#include<platform.h>
+
+#define SCHED_PRIORITY_COUNT (TASK_PRIORITY_IDLE+1)
+#define SCHED_WAKE_SGI 1U
+#define SCHED_MAX_CPUS (PAGE_SIZE/sizeof(void*))
+
+typedef struct sched_cpu{
+	cpu*owner;
+	task*idle;
+	task*prev;
+	task*next;
+	bool switching;
+	uint64_t ticks;
+	uintn_t lock_irq_flags;
+}sched_cpu;
+
+extern list_queue sched_ready[SCHED_PRIORITY_COUNT];
+extern uint64_t sched_ready_map;
+extern size_t sched_ready_count;
+extern size_t sched_idle_count;
+extern uint64_t sched_idle_mask;
+extern bool sched_idle_dispatching;
+extern bool sched_ipi_ready;
+extern list_queue sched_timed;
+extern size_t sched_timed_count;
+extern uint64_t sched_next_wake;
+extern size_t sched_zombie_count;
+extern bool sched_reap_running;
+extern bool sched_enabled;
+extern sched_cpu sched_cpus[SCHED_MAX_CPUS];
+
+extern sched_cpu*sched_cpu_get(cpu*c);
+extern void sched_check_context(const task*t);
+extern void sched_check_stack(task*t);
+extern void sched_timed_publish_locked(void);
+extern void sched_timed_remove_locked(task*t);
+extern void sched_unlink_ready_locked(task*t);
+extern task*sched_pick_locked(void);
+extern bool sched_wake_ipi(unsigned irq,void*arg);
+extern void sched_wake_expired(void);
+extern void sched_reap(void);
+
+#endif

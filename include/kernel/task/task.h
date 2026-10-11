@@ -76,6 +76,10 @@ struct task_info_snapshot{
 	pid_t sid;
 	task_state state;
 	int priority;
+	/* Accumulated cpu time, including the slice currently being run. */
+	uint64_t runtime_ms;
+	/* Resident pages of the user address space, zero for kernel tasks. */
+	uint64_t rss_pages;
 	char name[64];
 };
 #define HAVE_task_info_snapshot
