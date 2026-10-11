@@ -3,6 +3,7 @@
 #define TAG "kexec-physical-test"
 #include"kexec-test-private.h"
 #include"physical-probe.h"
+#include"runtime-map.h"
 #include<kernel/core/kexec-arm64.h>
 #include<kernel/core/device-handoff.h>
 #include<kernel/soc/cpu.h>
@@ -114,8 +115,38 @@ static efi_retained_runtime*prepare_physical_runtime(kexec_physical_probe*probe)
 	system->runtime_services=(void*)(uintn_t)state->runtime;
 	services->header.sign=EFI_RUNTIME_SERVICES_SIGNATURE;
 	services->header.header_size=sizeof(*services);
+	state->stubs=mm_pinned_phys(runtime->thunks)+KEXEC_PROBE_RUNTIME_STUB_OFFSET;
 	uintn_t*functions=(void*)((uint8_t*)services+sizeof(efi_table_header));
-	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++)functions[i]=efi_retained_wrapper(runtime,(efi_retained_method)i);
+	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
+		uint8_t*stub=mm_pinned_data(runtime->thunks)+KEXEC_PROBE_RUNTIME_STUB_OFFSET+i*state->stub_stride;
+		((uint32_t*)stub)[0]=UINT32_C(0x58000050); /* ldr x16, .+8 */
+		((uint32_t*)stub)[1]=UINT32_C(0xd61f0200); /* br x16 */
+		*(uint64_t*)(stub+state->stub_runtime_offset)=efi_retained_wrapper(runtime,(efi_retained_method)i);
+		functions[i]=state->stubs+i*state->stub_stride;
+	}
+	/* A caller-owned GetTime hook must survive table conversion; its literal
+	 * models a runtime image relocation rather than a default service slot. */
+	uint8_t*hook=mm_pinned_data(runtime->thunks)+KEXEC_PROBE_RUNTIME_HOOK_OFFSET;
+	((uint32_t*)hook)[0]=UINT32_C(0x58000050);
+	((uint32_t*)hook)[1]=UINT32_C(0xd61f0200);
+	*(uint64_t*)(hook+8)=functions[EFI_RETAINED_GET_TIME];
+	uintn_t hook_address=mm_pinned_phys(runtime->thunks)+KEXEC_PROBE_RUNTIME_HOOK_OFFSET;
+	state->fixup_count=1;
+	state->fixups[0]=(efi_retained_fixup){.address=hook_address+8,.original=functions[EFI_RETAINED_GET_TIME]};
+	functions[EFI_RETAINED_GET_TIME]=hook_address;
+	size_t notification_size=kexec_runtime_notify_end-kexec_runtime_notify_start;
+	if(notification_size>PAGE_SIZE-KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET)goto fail;
+	memcpy(mm_pinned_data(runtime->thunks)+KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET,kexec_runtime_notify_start,notification_size);
+	kexec_runtime_notification*notification=(void*)(services+1);
+	probe->notification=state->runtime+sizeof(*services);
+	notification->converter=functions[EFI_RETAINED_CONVERT_POINTER];
+	notification->pointer=state->runtime;
+	state->event_count=1;
+	state->events[0]=(efi_retained_event){
+		.function=mm_pinned_phys(runtime->thunks)+KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET,
+		.handle=KEXEC_PROBE_NOTIFICATION_HANDLE,
+		.context=probe->notification,
+	};
 	probe->get_time=functions[EFI_RETAINED_GET_TIME];
 	probe->get_variable=functions[EFI_RETAINED_GET_VARIABLE];
 	probe->high_monotonic=functions[EFI_RETAINED_HIGH_MONOTONIC];
@@ -125,20 +156,29 @@ static efi_retained_runtime*prepare_physical_runtime(kexec_physical_probe*probe)
 	probe->runtime_map[0]=(efi_memory_descriptor){
 		.type=efi_rs_code,
 		.physical_start.uintn=mm_pinned_phys(runtime->code),
-		.virtual_start.uintn=mm_pinned_phys(runtime->code),
+		.virtual_start.uintn=mm_pinned_phys(runtime->code)+UINT64_C(0x100000000),
 		.pages=mm_pinned_size(runtime->code)/PAGE_SIZE,
-		.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_WB,
+		.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_WB|EFI_MEMORY_RO,
 	};
 	probe->runtime_map[1]=(efi_memory_descriptor){
+		.type=efi_rs_code,
+		.physical_start.uintn=mm_pinned_phys(runtime->thunks),
+		.virtual_start.uintn=mm_pinned_phys(runtime->thunks)+UINT64_C(0x200000000),
+		.pages=mm_pinned_size(runtime->thunks)/PAGE_SIZE,
+		/* WP is a cacheability capability, not the RO protection attribute. */
+		.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_WB|EFI_MEMORY_WP,
+	};
+	probe->runtime_map[2]=(efi_memory_descriptor){
 		.type=efi_rs_data,
 		.physical_start.uintn=mm_pinned_phys(runtime->data),
-		.virtual_start.uintn=mm_pinned_phys(runtime->data),
+		.virtual_start.uintn=mm_pinned_phys(runtime->data)+UINT64_C(0x300000000),
 		.pages=mm_pinned_size(runtime->data)/PAGE_SIZE,
 		.attribute=EFI_MEMORY_RUNTIME|EFI_MEMORY_WB|EFI_MEMORY_XP,
 	};
 	memcpy(state->memory,probe->runtime_map,sizeof(probe->runtime_map));
 	state->memory_count=ARRAY_SIZE(probe->runtime_map);
 	for(size_t i=0;i<state->memory_count;i++)state->memory[i].virtual_start.uintn=0;
+	probe->virtual_runtime=state->runtime+UINT64_C(0x300000000);
 	return runtime;
 fail:
 	if(domain){
@@ -150,7 +190,7 @@ fail:
 }
 
 static int kexec_physical_selftest(void){
-	mm_pinned_region*payload=NULL,*destination=NULL;
+	mm_pinned_region*payload=NULL,*destination=NULL,*translations=NULL;
 	kexec_plan*plan=NULL;
 	physical_backend_context backend={0};
 	efi_retained_runtime*runtime=NULL;
@@ -193,6 +233,10 @@ static int kexec_physical_selftest(void){
 		error=errno?:ENOMEM;
 		goto done;
 	}
+	if(!(translations=kexec_probe_runtime_map(probe))){
+		error=errno?:ENOMEM;
+		goto done;
+	}
 	for(size_t i=1;i<ARRAY_SIZE(cpus_virt_map);i++){
 		cpu*c=cpus_virt_map[i];
 		if(!c||c->status!=CPU_RUNNING)continue;
@@ -231,9 +275,13 @@ static int kexec_physical_selftest(void){
 		};
 		plan->segment_count=1;
 	}
-	error=kexec_plan_preserve(plan,runtime->code,0,mm_pinned_size(runtime->code),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
+	error=kexec_plan_preserve(plan,runtime->code,0,mm_pinned_size(runtime->code),KEXEC_MEMORY_READ|KEXEC_MEMORY_EXECUTE);
+	if(error)goto done;
+	error=kexec_plan_preserve(plan,runtime->thunks,0,mm_pinned_size(runtime->thunks),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
 	if(error)goto done;
 	error=kexec_plan_preserve(plan,runtime->data,0,mm_pinned_size(runtime->data),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE);
+	if(error)goto done;
+	error=kexec_plan_preserve(plan,translations,0,mm_pinned_size(translations),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE);
 	if(error)goto done;
 	if((error=kexec_plan_prepare(plan,&physical_ops,&backend)))goto done;
 	if((error=kexec_plan_quiesce(plan)))goto done;
@@ -244,6 +292,7 @@ done:
 	efi_retained_destroy(runtime);
 	mm_pinned_unref(payload);
 	mm_pinned_unref(destination);
+	mm_pinned_unref(translations);
 	return error;
 }
 

@@ -53,6 +53,8 @@ for mode in forward overlap;do
 	grep -aq "confirmed $((cpus-1)) secondary CPUs OFF through firmware" "$case_dir/serial.log"
 	grep -aq 'CPU_OFF/CPU_ON verified' "$case_dir/serial.log"
 	grep -aq 'retained RS verified' "$case_dir/serial.log"
+	grep -aq 'RX code and independent virtual mappings verified' "$case_dir/serial.log"
+	grep -aq 'notification/hook/cached stub verified' "$case_dir/serial.log"
 	grep -aq 'confirmed 2 device shutdown participants stopped' "$case_dir/serial.log"
 	test "$(grep -ac 'bound to virtio-pci' "$case_dir/serial.log")" = 3
 	printf 'PASS: KVM physical EL1 continuation, %s vCPUs and %s relocation\n' "$cpus" "$mode"

@@ -203,6 +203,22 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
 	cmp w1, #1
 	b.ne .Lprobe_fail
+	/* Install new page tables after proving the physical MMU-off ABI. Both
+	 * aliases of the independent service body are now read-only executable. */
+	ldr x1, [x19, #KEXEC_PROBE_TRANSLATION_ROOT_OFFSET]
+	ldr x2, [x19, #KEXEC_PROBE_TRANSLATION_TCR_OFFSET]
+	msr ttbr0_el1, x1
+	msr ttbr1_el1, xzr
+	msr tcr_el1, x2
+	isb
+	tlbi vmalle1
+	dsb sy
+	isb
+	mrs x1, sctlr_el1
+	mov x2, #0x1005 /* M, C, I */
+	orr x1, x1, x2
+	msr sctlr_el1, x1
+	isb
 	mov x0, #KEXEC_PROBE_RUNTIME_MAP_SIZE
 	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
 	mov x2, #1
@@ -210,6 +226,60 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
 	blr x16
 	cbnz x0, .Lprobe_fail
+	/* Use the converted public table, not the former host's dispatcher.
+	 * Thunks, code and state have distinct virtual displacements. */
+	ldr x24, [x19, #KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET]
+	ldr x25, [x19, #KEXEC_PROBE_NOTIFICATION_OFFSET]
+	ldr x1, [x25, #KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET]
+	cmp x1, x24
+	b.ne .Lprobe_fail
+	ldr x1, [x25, #KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET]
+	cmp x1, #1
+	b.ne .Lprobe_fail
+	ldr x1, [x25, #KEXEC_PROBE_NOTIFICATION_STATUS_OFFSET]
+	cbnz x1, .Lprobe_fail
+	ldr x1, [x25, #KEXEC_PROBE_NOTIFICATION_HANDLE_OFFSET]
+	mov x2, #KEXEC_PROBE_NOTIFICATION_HANDLE
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_RESET_OFFSET]
+	str x16, [x19, #KEXEC_PROBE_RS_RESET_OFFSET]
+	/* A function cached before EBS still reaches the converted thunk. */
+	add x0, x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET
+	ldr x16, [x19, #KEXEC_PROBE_RS_MONOTONIC_OFFSET]
+	blr x16
+	cbnz x0, .Lprobe_fail
+	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
+	cmp w1, #2
+	b.ne .Lprobe_fail
+	add x0, x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET
+	add x1, x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET
+	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_TIME_OFFSET]
+	blr x16
+	cbnz x0, .Lprobe_fail
+	ldrh w1, [x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET]
+	cmp w1, #1900
+	b.lo .Lprobe_fail
+	add x0, x19, #KEXEC_PROBE_VARIABLE_NAME_OFFSET
+	add x1, x19, #KEXEC_PROBE_VARIABLE_GUID_OFFSET
+	mov x2, #0
+	add x3, x19, #KEXEC_PROBE_VARIABLE_SIZE_OFFSET
+	add x4, x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET
+	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_VARIABLE_OFFSET]
+	blr x16
+	cbnz x0, .Lprobe_fail
+	ldr w1, [x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET]
+	movz w2, #(KEXEC_PROBE_VARIABLE_VALUE&0xffff)
+	movk w2, #(KEXEC_PROBE_VARIABLE_VALUE>>16), lsl #16
+	cmp w1, w2
+	b.ne .Lprobe_fail
+	add x0, x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET
+	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_MONOTONIC_OFFSET]
+	blr x16
+	cbnz x0, .Lprobe_fail
+	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
+	cmp w1, #3
+	b.ne .Lprobe_fail
 	adr x20, .Lprobe_success
 	b .Lprobe_output
 .Lprobe_fail:
@@ -260,10 +330,31 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	hvc #0
 	b .Lprobe_park
 .Lprobe_success:
-	.asciz "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, retained RS verified\r\n"
+	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
+	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
+	.asciz "notification/hook/cached stub verified\r\n"
 .Lprobe_failure:
 	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
 .balign 16
 END_ASM_FUNC(kexec_physical_probe_start)
 DECL_ASM_VAR(kexec_physical_probe_end)
 END_ASM_VAR(kexec_physical_probe_end)
+
+.balign 16
+DECL_ASM_FUNC(kexec_runtime_notify_start)
+	stp x19, x30, [sp, #-16]!
+	mov x19, x1
+	str x0, [x19, #KEXEC_PROBE_NOTIFICATION_HANDLE_OFFSET]
+	add x1, x19, #KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET
+	mov x0, #0
+	ldr x16, [x19, #KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET]
+	blr x16
+	str x0, [x19, #KEXEC_PROBE_NOTIFICATION_STATUS_OFFSET]
+	ldr x1, [x19, #KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET]
+	add x1, x1, #1
+	str x1, [x19, #KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET]
+	ldp x19, x30, [sp], #16
+	ret
+END_ASM_FUNC(kexec_runtime_notify_start)
+DECL_ASM_VAR(kexec_runtime_notify_end)
+END_ASM_VAR(kexec_runtime_notify_end)

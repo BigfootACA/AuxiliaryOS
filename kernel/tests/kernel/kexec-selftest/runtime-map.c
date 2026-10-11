@@ -1,0 +1,106 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"runtime-map.h"
+#include<mmu.h>
+#include<platform.h>
+#include<reference/current_el.h>
+#include<reference/tcr.h>
+#include<kernel/mm/cache.h>
+#include<errno.h>
+
+#define PROBE_TABLE_ORDER 5U
+#define PROBE_IDENTITY_END UINT64_C(0x100000000)
+
+typedef struct probe_translation{
+	mm_pinned_region*memory;
+	size_t used;
+}probe_translation;
+
+static mmu_table*next_table(probe_translation*map){
+	if(map->used>=mm_pinned_size(map->memory)/PAGE_SIZE)return NULL;
+	return mm_pinned_data(map->memory)+map->used++*PAGE_SIZE;
+}
+
+static mmu_table*child_table(probe_translation*map,table_desc*entry,unsigned level){
+	uint64_t base=mm_pinned_phys(map->memory);
+	if(entry->valid&&entry->type==TABLE_DESC_TABLE){
+		uint64_t address=ADDR_FROM_PAGE(entry->page);
+		if(address<base||address-base>=mm_pinned_size(map->memory))return NULL;
+		return mm_pinned_data(map->memory)+(address-base);
+	}
+	mmu_table*child=next_table(map);
+	if(!child)return NULL;
+	if(entry->valid){
+		if(!level||level>=3)return NULL;
+		uint64_t physical=ADDR_FROM_PAGE(entry->block.page);
+		for(unsigned i=0;i<ARRAY_SIZE(child->entry);i++){
+			child->entry[i]=*entry;
+			child->entry[i].block.page=ADDR_TO_PAGE(physical+i*MMU_BLOCK_SIZE(level+1));
+			child->entry[i].type=level==2?TABLE_DESC_BLOCK_L3:TABLE_DESC_BLOCK;
+		}
+	}
+	uint64_t physical=base+((uint8_t*)child-(uint8_t*)mm_pinned_data(map->memory));
+	*entry=(table_desc){.valid=true,.type=TABLE_DESC_TABLE,.page=ADDR_TO_PAGE(physical)};
+	return child;
+}
+
+static bool map_pages(probe_translation*map,const efi_memory_descriptor*descriptor,bool identity){
+	uint64_t physical=descriptor->physical_start.uintn;
+	uint64_t virtual=identity?physical:descriptor->virtual_start.uintn;
+	for(size_t i=0;i<descriptor->pages;i++,physical+=PAGE_SIZE,virtual+=PAGE_SIZE){
+		virt_addr_desc address={.address=virtual};
+		mmu_table*table=mm_pinned_data(map->memory);
+		for(unsigned level=0;level<3;level++){
+			table=child_table(map,&table->entry[virt_level_index(address,level)],level);
+			if(!table)return false;
+		}
+		table_desc entry={0};
+		entry.valid=true;
+		entry.type=TABLE_DESC_BLOCK_L3;
+		entry.block.page=ADDR_TO_PAGE(physical);
+		entry.block.mair_index=MAIR_INDEX_DEFAULT;
+		entry.block.accessible=true;
+		entry.block.shareable=true;
+		entry.block.shareable_inner=true;
+		entry.block.unwritable=(descriptor->attribute&EFI_MEMORY_RO)!=0;
+		entry.block.priv_noexec=(descriptor->attribute&EFI_MEMORY_XP)!=0;
+		entry.block.unpriv_noexec=true;
+		table->entry[virt_level_index(address,3)]=entry;
+	}
+	return true;
+}
+
+mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe){
+	if(!probe)EPRET(EINVAL);
+	probe_translation map={.memory=mm_pinned_alloc(PROBE_TABLE_ORDER)};
+	if(!map.memory)return NULL;
+	mmu_table*root=next_table(&map),*first=next_table(&map);
+	root->entry[0]=(table_desc){.valid=true,.type=TABLE_DESC_TABLE,.page=ADDR_TO_PAGE(mm_pinned_phys(map.memory)+PAGE_SIZE)};
+	for(unsigned i=0;i<4;i++){
+		table_desc*entry=&first->entry[i];
+		entry->valid=true;
+		entry->type=TABLE_DESC_BLOCK;
+		entry->block.page=ADDR_TO_PAGE((uint64_t)i*MMU_BLOCK_SIZE(1));
+		entry->block.mair_index=i?MAIR_INDEX_DEFAULT:MAIR_INDEX_DEVICE;
+		entry->block.accessible=true;
+		entry->block.shareable=true;
+		entry->block.shareable_inner=true;
+		entry->block.priv_noexec=!i;
+		entry->block.unpriv_noexec=true;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(probe->runtime_map);i++){
+		const efi_memory_descriptor*descriptor=probe->runtime_map+i;
+		uint64_t end=descriptor->physical_start.uintn+descriptor->pages*PAGE_SIZE;
+		if(end>PROBE_IDENTITY_END||!map_pages(&map,descriptor,true)||!map_pages(&map,descriptor,false)){
+			mm_pinned_unref(map.memory);
+			EPRET(E2BIG);
+		}
+	}
+	tcr_data tcr=arm_read_tcr_el1();
+	tcr.r.l.EPD0=false;
+	tcr.r.l.EPD1=true;
+	probe->translation_tcr=tcr.value;
+	probe->translation_root=mm_pinned_phys(map.memory);
+	cache_wb_data(mm_pinned_data(map.memory),mm_pinned_size(map.memory));
+	return map.memory;
+}

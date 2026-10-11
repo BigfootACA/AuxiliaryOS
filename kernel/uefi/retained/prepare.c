@@ -31,19 +31,24 @@ efi_retained_runtime*efi_retained_create(void){
 	efi_retained_runtime*runtime=zalloc(sizeof(*runtime));
 	if(!runtime)return NULL;
 	runtime->code=mm_pinned_alloc(4);
+	runtime->thunks=mm_pinned_alloc(0);
 	unsigned order=0;
 	while(order<MAX_ORDER&&((size_t)PAGE_SIZE<<order)<sizeof(efi_retained_state)+PAGE_SIZE)order++;
 	if(order<MAX_ORDER)runtime->data=mm_pinned_alloc(order);
-	if(!runtime->code||!runtime->data)goto fail;
+	if(!runtime->code||!runtime->thunks||!runtime->data)goto fail;
 	runtime->state=mm_pinned_data(runtime->data);
 	runtime->state->code=mm_pinned_phys(runtime->code);
 	runtime->state->code_bytes=mm_pinned_size(runtime->code);
-	runtime->state->wrappers=runtime->state->code+header->wrappers;
+	runtime->state->wrappers=mm_pinned_phys(runtime->thunks);
 	runtime->state->stub_stride=16;
 	runtime->state->stub_runtime_offset=8;
 	memcpy(mm_pinned_data(runtime->code),efi_retained_blob_start,header->bytes);
+	memcpy(
+		mm_pinned_data(runtime->thunks),efi_retained_blob_start+header->wrappers,
+		EFI_RETAINED_METHOD_COUNT*EFI_RETAINED_WRAPPER_SIZE
+	);
 	for(unsigned i=0;i<EFI_RETAINED_METHOD_COUNT;i++){
-		uint8_t*wrapper=mm_pinned_data(runtime->code)+header->wrappers+i*EFI_RETAINED_WRAPPER_SIZE;
+		uint8_t*wrapper=mm_pinned_data(runtime->thunks)+i*EFI_RETAINED_WRAPPER_SIZE;
 		uint64_t*context=(void*)(wrapper+EFI_RETAINED_CONTEXT_OFFSET);
 		uint64_t*entry=(void*)(wrapper+EFI_RETAINED_ENTRY_OFFSET);
 		if(*entry>=header->bytes)goto fail;
@@ -53,7 +58,8 @@ efi_retained_runtime*efi_retained_create(void){
 		*entry+=mm_pinned_phys(runtime->code);
 	}
 	cache_wb_data(mm_pinned_data(runtime->code),mm_pinned_size(runtime->code));
-	memory_map_flags flags={.num=MEM_FLAG_RWX};
+	cache_wb_data(mm_pinned_data(runtime->thunks),mm_pinned_size(runtime->thunks));
+	memory_map_flags flags={.num=MEM_FLAG_ROX};
 	runtime->code_alias=vmap_phys(mm_pinned_phys(runtime->code),mm_pinned_size(runtime->code),MEM_KERNEL,flags);
 	if(!runtime->code_alias)goto fail;
 	cache_inv_ins(runtime->code_alias,mm_pinned_size(runtime->code));
@@ -67,6 +73,7 @@ void efi_retained_destroy(efi_retained_runtime*runtime){
 	if(!runtime)return;
 	if(runtime->code_alias)vfree(runtime->code_alias);
 	mm_pinned_unref(runtime->data);
+	mm_pinned_unref(runtime->thunks);
 	mm_pinned_unref(runtime->code);
 	free(runtime);
 }

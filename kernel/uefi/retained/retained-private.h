@@ -9,14 +9,16 @@
 
 typedef struct efi_retained_runtime{
 	mm_pinned_region*code;
+	mm_pinned_region*thunks;
 	mm_pinned_region*data;
 	void*code_alias;
 	efi_retained_state*state;
 	uint64_t dispatcher;
 }efi_retained_runtime;
 
-/* Code/data are distinct allocations; the final EBS adapter will publish their
- * runtime types and retain both resources in the machine handoff plan. */
+/* The service body is read-only executable. Only the separate jump literals
+ * need a writable executable mapping during SetVirtualAddressMap. The EBS
+ * adapter must publish and retain all three independently mapped resources. */
 extern efi_retained_runtime*efi_retained_create(void);
 extern void efi_retained_destroy(efi_retained_runtime*runtime);
 extern efi_status efi_retained_refresh(efi_retained_runtime*runtime,efi_domain*domain);

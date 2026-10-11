@@ -25,7 +25,24 @@
 #define KEXEC_PROBE_VARIABLE_VALUE 0x713a9825
 #define KEXEC_PROBE_EFI_RESET_SHUTDOWN 2
 #define KEXEC_PROBE_RUNTIME_MAP_STRIDE 40
-#define KEXEC_PROBE_RUNTIME_MAP_SIZE (2*KEXEC_PROBE_RUNTIME_MAP_STRIDE)
+#define KEXEC_PROBE_RUNTIME_MAP_SIZE (3*KEXEC_PROBE_RUNTIME_MAP_STRIDE)
+#define KEXEC_PROBE_TRANSLATION_ROOT_OFFSET (KEXEC_PROBE_RUNTIME_MAP_OFFSET+KEXEC_PROBE_RUNTIME_MAP_SIZE)
+#define KEXEC_PROBE_TRANSLATION_TCR_OFFSET (KEXEC_PROBE_TRANSLATION_ROOT_OFFSET+8)
+#define KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET (KEXEC_PROBE_TRANSLATION_TCR_OFFSET+8)
+#define KEXEC_PROBE_NOTIFICATION_OFFSET (KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET+8)
+#define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
+#define KEXEC_PROBE_RUNTIME_HOOK_OFFSET 1536
+#define KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET 2048
+#define KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET 0
+#define KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET 8
+#define KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET 16
+#define KEXEC_PROBE_NOTIFICATION_STATUS_OFFSET 24
+#define KEXEC_PROBE_NOTIFICATION_HANDLE_OFFSET 32
+#define KEXEC_PROBE_NOTIFICATION_HANDLE 0x7abe
+#define KEXEC_PROBE_RS_TABLE_TIME_OFFSET 24
+#define KEXEC_PROBE_RS_TABLE_VARIABLE_OFFSET 72
+#define KEXEC_PROBE_RS_TABLE_MONOTONIC_OFFSET 96
+#define KEXEC_PROBE_RS_TABLE_RESET_OFFSET 104
 #define KEXEC_PROBE_PSCI_AFFINITY_INFO 0xc4000004
 #define KEXEC_PROBE_PSCI_CPU_ON 0xc4000003
 #define KEXEC_PROBE_PSCI_CPU_OFF 0x84000002
@@ -69,8 +86,20 @@ typedef struct kexec_physical_probe{
 	uint64_t variable_size;
 	char16 variable_name[4];
 	efi_guid variable_guid;
-	efi_memory_descriptor runtime_map[2];
+	efi_memory_descriptor runtime_map[3];
+	uint64_t translation_root;
+	uint64_t translation_tcr;
+	uint64_t virtual_runtime;
+	uint64_t notification;
 }kexec_physical_probe;
+
+typedef struct kexec_runtime_notification{
+	uint64_t converter;
+	uint64_t pointer;
+	uint64_t calls;
+	efi_status status;
+	uint64_t handle;
+}kexec_runtime_notification;
 
 static_assert(offsetof(kexec_physical_probe,uart)==KEXEC_PROBE_UART_OFFSET,"physical UART probe ABI");
 static_assert(offsetof(kexec_physical_probe,destination)==KEXEC_PROBE_DATA_OFFSET,"physical data probe ABI");
@@ -83,8 +112,22 @@ static_assert(offsetof(kexec_physical_probe,time)==KEXEC_PROBE_TIME_OUTPUT_OFFSE
 static_assert(offsetof(kexec_physical_probe,variable_size)==KEXEC_PROBE_VARIABLE_SIZE_OFFSET,"physical variable size ABI");
 static_assert(offsetof(kexec_physical_probe,runtime_map)==KEXEC_PROBE_RUNTIME_MAP_OFFSET,"physical virtual-map ABI");
 static_assert(sizeof(efi_memory_descriptor)==KEXEC_PROBE_RUNTIME_MAP_STRIDE,"physical map stride ABI");
+static_assert(offsetof(kexec_physical_probe,translation_root)==KEXEC_PROBE_TRANSLATION_ROOT_OFFSET,"physical translation root ABI");
+static_assert(offsetof(kexec_physical_probe,translation_tcr)==KEXEC_PROBE_TRANSLATION_TCR_OFFSET,"physical translation control ABI");
+static_assert(offsetof(kexec_physical_probe,virtual_runtime)==KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET,"virtual Runtime table ABI");
+static_assert(offsetof(kexec_physical_probe,notification)==KEXEC_PROBE_NOTIFICATION_OFFSET,"virtual notification ABI");
+static_assert(offsetof(kexec_runtime_notification,converter)==KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET,"ConvertPointer entry ABI");
+static_assert(offsetof(kexec_runtime_notification,pointer)==KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET,"ConvertPointer argument ABI");
+static_assert(offsetof(kexec_runtime_notification,calls)==KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET,"virtual notification count ABI");
+static_assert(offsetof(kexec_runtime_notification,status)==KEXEC_PROBE_NOTIFICATION_STATUS_OFFSET,"virtual notification result ABI");
+static_assert(offsetof(kexec_runtime_notification,handle)==KEXEC_PROBE_NOTIFICATION_HANDLE_OFFSET,"virtual notification handle ABI");
+static_assert(offsetof(efi_runtime_services,get_time)==KEXEC_PROBE_RS_TABLE_TIME_OFFSET,"virtual GetTime ABI");
+static_assert(offsetof(efi_runtime_services,get_var)==KEXEC_PROBE_RS_TABLE_VARIABLE_OFFSET,"virtual GetVariable ABI");
+static_assert(offsetof(efi_runtime_services,get_next_high_mono_count)==KEXEC_PROBE_RS_TABLE_MONOTONIC_OFFSET,"virtual monotonic ABI");
+static_assert(offsetof(efi_runtime_services,reset_system)==KEXEC_PROBE_RS_TABLE_RESET_OFFSET,"virtual ResetSystem ABI");
 static_assert(RESET_SHUTDOWN==KEXEC_PROBE_EFI_RESET_SHUTDOWN,"physical ResetSystem ABI");
 
 extern const uint8_t kexec_physical_probe_start[],kexec_physical_probe_end[];
+extern const uint8_t kexec_runtime_notify_start[],kexec_runtime_notify_end[];
 #endif
 #endif

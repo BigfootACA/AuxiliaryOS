@@ -7,5 +7,6 @@ target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/imag
 ifeq ($(ARCH),arm64)
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/architecture.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/physical.c.o
+target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/runtime-map.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/physical-probe.S.o
 endif
