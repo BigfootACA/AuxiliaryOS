@@ -31,6 +31,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/tty/tty-stream.h>
 #include<platform.h>
+#include<kernel/core/device-handoff.h>
 
 typedef struct driver_match_index{
 	list node;
@@ -284,7 +285,11 @@ static int driver_call_probe_unlocked(device*dev){
 
 int driver_call_probe(device*dev){
 	if(unlikely(!dev||!dev->driver))RET(EINVAL);
-	return driver_call_probe_unlocked(dev);
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=driver_call_probe_unlocked(dev);
+	device_handoff_mutation_end();
+	return error;
 }
 
 int driver_call_probe_locked(device*dev){
@@ -307,7 +312,7 @@ static int driver_remove_complete(device*dev,device_status status,int result){
 	return result?SETERR(result):0;
 }
 
-int driver_call_remove(device*dev){
+static int driver_call_remove_impl(device*dev){
 	bool callback_pending;
 	device_status retry_status;
 	int r=0;
@@ -377,4 +382,12 @@ int driver_call_remove(device*dev){
 	power_domain_detach_all(dev);
 	mem_barrier();
 	return driver_remove_complete(dev,DEVICE_STOPPED,0);
+}
+
+int driver_call_remove(device*dev){
+	int error=device_handoff_mutation_begin();
+	if(error)return error;
+	error=driver_call_remove_impl(dev);
+	device_handoff_mutation_end();
+	return error;
 }

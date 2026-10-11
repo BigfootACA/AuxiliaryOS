@@ -26,6 +26,7 @@
 #include<kernel/of.h>
 #include<kernel/spinlock.h>
 #include<kernel/driver.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/driver/serial.h>
 
 list_ext*drv_devices=NULL;
@@ -134,7 +135,7 @@ device*device_create_by_driver(const driver*drv){
 	return NULL;
 }
 
-int device_register_locked(device*parent,device*dev){
+static int device_register_impl(device*parent,device*dev){
 	int err;
 	if(unlikely(!dev||!dev->driver||!dev->id[0]))RET(EINVAL);
 	if(unlikely(!parent&&dev!=drv_system))RET(EINVAL);
@@ -157,12 +158,21 @@ int device_register_locked(device*parent,device*dev){
 	spinlock_unlock(&dev->lock);
 	RET(err);
 }
+
+int device_register_locked(device*parent,device*dev){
+	int error=device_handoff_mutation_begin();
+	if(error)return SETERR(error);
+	error=device_register_impl(parent,dev);
+	device_handoff_mutation_end();
+	return error;
+}
+
 spinlock_lock_func(
 	device_register,int,(device*parent,device*dev),
 	(parent,dev),&devs_lock,dev&&dev->driver,SETERR(EINVAL)
 )
 
-int device_unregister(device*dev){
+static int device_unregister_impl(device*dev){
 	device*parent;
 	device_status previous_status;
 	list_ext*entry;
@@ -221,6 +231,14 @@ int device_unregister(device*dev){
 	spinlock_unlock(&dev->lock);
 	spinlock_unlock(&devs_lock);
 	return SETERR(r);
+}
+
+int device_unregister(device*dev){
+	int error=device_handoff_mutation_begin();
+	if(error)return SETERR(error);
+	error=device_unregister_impl(dev);
+	device_handoff_mutation_end();
+	return error;
 }
 
 device*device_find_by_type_locked(driver_type type){

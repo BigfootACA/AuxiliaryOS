@@ -92,6 +92,10 @@ extern void dma_unmap_single(device*dev,dma_addr_t dma,size_t size,dma_direction
 extern void dma_sync_single_for_cpu(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern void dma_sync_single_for_device(device*dev,dma_addr_t dma,size_t size,dma_direction dir);
 extern bool dma_device_has_mappings(device*dev);
+/* Hardware is already confirmed stopped; discard IOMMU translations while
+ * retaining allocated buffers until the old image is no longer executing. */
+extern int dma_shutdown_unmap(device*dev);
+extern int dma_handoff_check_coverage(bool(*covered)(device*dev,void*context),void*context);
 /* True when the DMA address belongs to a dma_alloc_coherent() allocation. */
 extern bool dma_is_coherent_allocation(device*dev,dma_addr_t dma,size_t size);
 

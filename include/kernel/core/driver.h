@@ -172,6 +172,7 @@ struct device{
 	bool unregistering;
 	bool remove_pending;
 	bool remove_running;
+	bool dma_stopped;
 };
 #define HAVE_device
 #endif
