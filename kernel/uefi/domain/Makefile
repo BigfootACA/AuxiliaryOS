@@ -10,6 +10,7 @@ target-kernel-uefi-domain += $(O)/kernel/uefi/domain/physical-map.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/physical-capture.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/variables.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/events.c.o
+target-kernel-uefi-domain += $(O)/kernel/uefi/domain/watchdog.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/event-notification.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/notification-call.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/key-notification.c.o

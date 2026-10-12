@@ -81,6 +81,9 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 		case EFI_SVC_GET_MEMORY_MAP:
 			status=efi_service_memory_map(image,cpu->gregs);
 			break;
+		case EFI_SVC_SET_WATCHDOG_TIMER:
+			status=efi_service_watchdog(image,cpu->gregs);
+			break;
 		case EFI_SVC_INSTALL_PROTOCOL_INTERFACE:
 		case EFI_SVC_REINSTALL_PROTOCOL_INTERFACE:
 		case EFI_SVC_UNINSTALL_PROTOCOL_INTERFACE:

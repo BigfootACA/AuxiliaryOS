@@ -156,6 +156,7 @@ typedef struct efi_execution{
 extern const exec_binding_ops efi_execution_ops;
 extern int efi_execution_tables_create(efi_domain*domain);
 extern void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reason);
+extern efi_status efi_service_watchdog(efi_execution*image,const uint64_t*arguments);
 extern efi_status efi_service_memory(efi_execution*image,efi_service_id service,const uint64_t*args);
 extern efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args);
 extern efi_status efi_service_runtime(efi_execution*image,efi_service_id service,const uint64_t*args);

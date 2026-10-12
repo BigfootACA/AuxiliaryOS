@@ -42,6 +42,7 @@ target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-protocol-path
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-runtime.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-time.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-event.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-watchdog.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/callback.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/system-register.c.o
 $(O)/kernel/uefi/execution/builtin.a: $(target-kernel-uefi-execution)
