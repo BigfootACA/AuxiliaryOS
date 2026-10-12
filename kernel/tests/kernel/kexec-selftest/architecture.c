@@ -3,6 +3,7 @@
 #include"kexec-test-private.h"
 #include"../../../kexec/arm64/handoff-private.h"
 #include<kernel/soc/cpu-power.h>
+#include<reference/sctlr.h>
 
 typedef struct architecture_fixture{
 	kexec_arm64_handoff*handoff;
@@ -101,6 +102,37 @@ void kexec_test_architecture(void){
 	bool prepared=!kexec_plan_prepare(fixture.plan,&ops,&architecture)&&architecture.handoff;
 	if(!kexec_check(prepared,"prepare the full retained ARM64 code/control/table/stack block"))goto done;
 	kexec_arm64_handoff*handoff=architecture.handoff;
+	kexec_check(kexec_arm64_memory(handoff)==handoff->memory,"borrow the retained transition island for final mapping validation");
+	kexec_arm64_mmu pending={.apply=true,.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF,.ttbr0=UINT64_C(0x1234000)};
+	uint64_t host=arm_read_sctlr_el1().value;
+	kexec_check(
+		!kexec_arm64_set_mmu(handoff,&pending)&&handoff->mmu.ttbr0==pending.ttbr0&&arm_read_sctlr_el1().value==host,
+		"saving deferred MMU state cannot modify hardware before machine commit"
+	);
+	kexec_check(
+		kexec_arm64_set_mmu(NULL,&pending)==EINVAL&&kexec_arm64_set_mmu(handoff,NULL)==EINVAL,
+		"reject incomplete architecture MMU snapshots"
+	);
+	kexec_target original=*kexec_plan_target(fixture.plan),translated=original;
+	translated.translated=true;
+	translated.physical_pc=translated.pc;
+	translated.physical_sp=translated.sp;
+	translated.pc+=UINT64_C(1)<<40;
+	translated.sp+=UINT64_C(1)<<40;
+	kexec_check(
+		kexec_plan_update_target(fixture.plan,&translated)==ENOTSUP,
+		"translated continuations require a backend that restores the MMU"
+	);
+	ops.capabilities|=KEXEC_BACKEND_ARM64_MMU;
+	translated.physical_pc=UINT64_C(0x1234000);
+	kexec_check(
+		kexec_plan_update_target(fixture.plan,&translated)==EFAULT,
+		"virtual entry addresses cannot bypass physical retained-resource validation"
+	);
+	translated.physical_pc=original.pc;
+	kexec_check(!kexec_plan_update_target(fixture.plan,&translated),"validate translated PC and stack against their preserved physical backing");
+	kexec_check(kexec_arm64_set_mmu(handoff,&pending)==EINVAL,"an MMU-off snapshot cannot return to a translated continuation");
+	kexec_check(!kexec_plan_update_target(fixture.plan,&original),"restore the untranslated test continuation");
 	kexec_arm64_control*control=mm_pinned_data(handoff->memory)+KEXEC_ARM64_DATA_OFFSET;
 	kexec_check(architecture.rejected_invalid,"invalid buddy order is rejected before allocating control memory");
 	kexec_check(mm_pinned_size(handoff->memory)==KEXEC_ARM64_MEMORY_SIZE,"physical entry block has a bounded complete allocation");

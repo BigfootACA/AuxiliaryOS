@@ -7,6 +7,7 @@ static uint32_t required_capabilities(const kexec_target*target){
 	uint32_t needed=KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF;
 	needed|=target->kind==KEXEC_ENTRY_ARM64_IMAGE?KEXEC_BACKEND_ARM64_IMAGE:KEXEC_BACKEND_ARM64_CONTINUATION;
 	needed|=target->level==KEXEC_LEVEL_EL1?KEXEC_BACKEND_EL1:KEXEC_BACKEND_EL2;
+	if(target->translated)needed|=KEXEC_BACKEND_ARM64_MMU;
 	return needed;
 }
 

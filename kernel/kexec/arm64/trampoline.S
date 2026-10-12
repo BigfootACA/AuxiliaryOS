@@ -94,6 +94,24 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	b .Lmove
 
 .Lrestore:
+	ldrb w1, [x19, #KEXEC_ARM64_MMU_APPLY_OFFSET]
+	cbz w1, .Ltranslation_ready
+	/* Pending guest registers replace the former host only after CPU/DMA/IRQ
+	 * retirement and physical moves. The MMU remains off while restoring. */
+	ldr x1, [x19, #KEXEC_ARM64_MMU_TTBR0_OFFSET]
+	msr ttbr0_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_TTBR1_OFFSET]
+	msr ttbr1_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_TCR_OFFSET]
+	msr tcr_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_MAIR_OFFSET]
+	msr mair_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_VBAR_OFFSET]
+	cbz x1, .Ltranslation_ready
+	msr vbar_el1, x1
+.Ltranslation_ready:
+	isb
+	tlbi vmalle1
 	dsb sy
 	ic iallu
 	dsb sy
@@ -138,7 +156,7 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	ldp x10, x11, [x18, #KEXEC_ARM64_X_OFFSET(10)]
 	ldp x12, x13, [x18, #KEXEC_ARM64_X_OFFSET(12)]
 	ldp x14, x15, [x18, #KEXEC_ARM64_X_OFFSET(14)]
-	ldp x16, x17, [x18, #KEXEC_ARM64_X_OFFSET(16)]
+	ldr x16, [x18, #KEXEC_ARM64_X_OFFSET(16)]
 	ldr x19, [x18, #KEXEC_ARM64_X_OFFSET(19)]
 	ldp x20, x21, [x18, #KEXEC_ARM64_X_OFFSET(20)]
 	ldp x22, x23, [x18, #KEXEC_ARM64_X_OFFSET(22)]
@@ -146,6 +164,12 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	ldp x26, x27, [x18, #KEXEC_ARM64_X_OFFSET(26)]
 	ldp x28, x29, [x18, #KEXEC_ARM64_X_OFFSET(28)]
 	ldr x30, [x18, #KEXEC_ARM64_X_OFFSET(30)]
+	/* Code and control have validated identity mappings in the final regime.
+	 * Restore the last two scratch registers after activating its SCTLR. */
+	ldr x17, [x18, #KEXEC_ARM64_MMU_SCTLR_OFFSET]
+	msr sctlr_el1, x17
+	isb
+	ldr x17, [x18, #KEXEC_ARM64_X_OFFSET(17)]
 	ldr x18, [x18, #KEXEC_ARM64_X_OFFSET(18)]
 	eret
 END_ASM_FUNC(kexec_arm64_trampoline_start)

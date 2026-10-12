@@ -59,6 +59,7 @@ int kexec_plan_update_target(kexec_plan*plan,const kexec_target*target){
 	int error=0;
 	if(plan->operating||plan->state!=KEXEC_PLAN_READY)error=EBUSY;
 	else if(target->kind!=plan->target.kind||target->level!=plan->target.level)error=EINVAL;
+	else if(target->translated&&!(plan->backend->capabilities&KEXEC_BACKEND_ARM64_MMU))error=ENOTSUP;
 	else{
 		kexec_target original=plan->target;
 		plan->target=*target;

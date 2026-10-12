@@ -43,10 +43,13 @@ bool kexec_plan_covered(const kexec_plan*plan,uint64_t start,size_t size,uint32_
 
 int kexec_target_validate(const kexec_plan*plan){
 	const kexec_target*target=&plan->target;
-	if(target->pc&3||!kexec_plan_covered(plan,target->pc,4,KEXEC_MEMORY_READ|KEXEC_MEMORY_EXECUTE))return EFAULT;
+	if(target->translated&&target->kind!=KEXEC_ENTRY_ARM64_CONTINUATION)return EINVAL;
+	uint64_t pc=target->translated?target->physical_pc:target->pc;
+	uint64_t sp=target->translated?target->physical_sp:target->sp;
+	if((target->pc|pc)&3||!kexec_plan_covered(plan,pc,4,KEXEC_MEMORY_READ|KEXEC_MEMORY_EXECUTE))return EFAULT;
 	if(target->kind==KEXEC_ENTRY_ARM64_CONTINUATION){
 		if(!target->sp||target->sp%16||target->condition&~UINT64_C(0xf0000000))return EINVAL;
-		if(!kexec_plan_covered(plan,target->sp-1,1,KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE))return EFAULT;
+		if(!sp||sp%16||!kexec_plan_covered(plan,sp-1,1,KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE))return EFAULT;
 	}else{
 		if(!target->registers[0]||target->registers[0]%8||target->registers[1]||target->registers[2]||target->registers[3])return EINVAL;
 		if(!kexec_plan_covered(plan,target->registers[0],40,KEXEC_MEMORY_READ))return EFAULT;

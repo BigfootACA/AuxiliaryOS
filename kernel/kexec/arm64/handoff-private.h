@@ -16,10 +16,18 @@
 #define KEXEC_ARM64_NZCV_OFFSET 784
 #define KEXEC_ARM64_FPSR_OFFSET 792
 #define KEXEC_ARM64_FPCR_OFFSET 796
-#define KEXEC_ARM64_MOVE_COUNT_OFFSET 800
-#define KEXEC_ARM64_MOVES_OFFSET 808
+#define KEXEC_ARM64_MMU_SCTLR_OFFSET 824
+#define KEXEC_ARM64_MMU_TTBR0_OFFSET 832
+#define KEXEC_ARM64_MMU_TTBR1_OFFSET 840
+#define KEXEC_ARM64_MMU_TCR_OFFSET 848
+#define KEXEC_ARM64_MMU_MAIR_OFFSET 856
+#define KEXEC_ARM64_MMU_VBAR_OFFSET 864
+#define KEXEC_ARM64_MMU_APPLY_OFFSET 872
+#define KEXEC_ARM64_MOVE_COUNT_OFFSET 880
+#define KEXEC_ARM64_MOVES_OFFSET 888
 #define KEXEC_ARM64_MOVE_SIZE 24
 #define KEXEC_ARM64_SCTLR_MMU_OFF 0x30500800
+#define KEXEC_ARM64_SCTLR_MMU_ENABLE (1<<0)
 #define KEXEC_ARM64_SPSR_EL1H 0x3c5
 
 #ifndef _ASM_FILE
@@ -33,6 +41,7 @@
 
 typedef struct kexec_arm64_control{
 	kexec_target target;
+	kexec_arm64_mmu mmu;
 	uint64_t move_count;
 	kexec_move moves[KEXEC_SEGMENT_LIMIT];
 }kexec_arm64_control;
@@ -40,6 +49,7 @@ typedef struct kexec_arm64_control{
 struct kexec_arm64_handoff{
 	mm_pinned_region*memory;
 	kexec_plan*plan;
+	kexec_arm64_mmu mmu;
 };
 
 static_assert(sizeof(kexec_arm64_control)<=PAGE_SIZE,"ARM64 physical control record fits in one page");
@@ -51,6 +61,13 @@ static_assert(offsetof(kexec_target,vectors[0])==KEXEC_ARM64_Q_OFFSET(0),"physic
 static_assert(offsetof(kexec_target,condition)==KEXEC_ARM64_NZCV_OFFSET,"physical NZCV ABI");
 static_assert(offsetof(kexec_target,fpsr)==KEXEC_ARM64_FPSR_OFFSET,"physical FPSR ABI");
 static_assert(offsetof(kexec_target,fpcr)==KEXEC_ARM64_FPCR_OFFSET,"physical FPCR ABI");
+static_assert(offsetof(kexec_arm64_control,mmu.sctlr)==KEXEC_ARM64_MMU_SCTLR_OFFSET,"physical SCTLR ABI");
+static_assert(offsetof(kexec_arm64_control,mmu.ttbr0)==KEXEC_ARM64_MMU_TTBR0_OFFSET,"physical TTBR0 ABI");
+static_assert(offsetof(kexec_arm64_control,mmu.ttbr1)==KEXEC_ARM64_MMU_TTBR1_OFFSET,"physical TTBR1 ABI");
+static_assert(offsetof(kexec_arm64_control,mmu.tcr)==KEXEC_ARM64_MMU_TCR_OFFSET,"physical TCR ABI");
+static_assert(offsetof(kexec_arm64_control,mmu.mair)==KEXEC_ARM64_MMU_MAIR_OFFSET,"physical MAIR ABI");
+static_assert(offsetof(kexec_arm64_control,mmu.vbar)==KEXEC_ARM64_MMU_VBAR_OFFSET,"physical VBAR ABI");
+static_assert(offsetof(kexec_arm64_control,mmu.apply)==KEXEC_ARM64_MMU_APPLY_OFFSET,"physical MMU activation ABI");
 static_assert(offsetof(kexec_arm64_control,move_count)==KEXEC_ARM64_MOVE_COUNT_OFFSET,"physical move count ABI");
 static_assert(offsetof(kexec_arm64_control,moves)==KEXEC_ARM64_MOVES_OFFSET,"physical move list ABI");
 static_assert(sizeof(kexec_move)==KEXEC_ARM64_MOVE_SIZE,"physical move entry ABI");

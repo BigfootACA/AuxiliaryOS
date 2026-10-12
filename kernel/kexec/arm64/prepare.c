@@ -88,6 +88,19 @@ void kexec_arm64_release(kexec_arm64_handoff*handoff){
 	free(handoff);
 }
 
+mm_pinned_region*kexec_arm64_memory(kexec_arm64_handoff*handoff){
+	return handoff?handoff->memory:NULL;
+}
+
+int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu){
+	if(!handoff||!mmu)return EINVAL;
+	if(kexec_plan_get_state(handoff->plan)!=KEXEC_PLAN_READY)return EBUSY;
+	if(mmu->apply&&kexec_plan_target(handoff->plan)->kind!=KEXEC_ENTRY_ARM64_CONTINUATION)return EINVAL;
+	if(kexec_plan_target(handoff->plan)->translated&&(!mmu->apply||!(mmu->sctlr&KEXEC_ARM64_SCTLR_MMU_ENABLE)))return EINVAL;
+	handoff->mmu=*mmu;
+	return 0;
+}
+
 noreturn void kexec_arm64_enter(kexec_arm64_handoff*handoff){
 	PANIC_IF(!handoff||!handoff->memory,"physical handoff without retained control memory");
 	kexec_plan*plan=handoff->plan;
@@ -95,6 +108,8 @@ noreturn void kexec_arm64_enter(kexec_arm64_handoff*handoff){
 	PANIC_IF(!supported_environment(kexec_plan_target(plan)),"physical handoff environment changed after preparation");
 	kexec_arm64_control*control=mm_pinned_data(handoff->memory)+KEXEC_ARM64_DATA_OFFSET;
 	control->target=*kexec_plan_target(plan);
+	control->mmu=handoff->mmu;
+	if(!control->mmu.apply)control->mmu.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF;
 	/* Other CPUs and DMA have stopped before commit. Clean retained and staged
 	 * data to PoC while virtual access and its normal cache attributes remain. */
 	for(size_t i=0;i<plan->resource_count;i++){

@@ -47,10 +47,11 @@ typedef enum kexec_backend_capability{
 	KEXEC_BACKEND_STOP_TASKS=0x40,
 	KEXEC_BACKEND_STOP_IRQS=0x80,
 	KEXEC_BACKEND_MMU_OFF=0x100,
+	KEXEC_BACKEND_ARM64_MMU=0x200,
 }kexec_backend_capability;
 
-/* Register values and every resource address are physical. A continuation
- * preserves condition flags, SIMD and SP; x0 is selected by its caller. */
+/* Resources are physical. A translated continuation supplies authorized
+ * physical PC/SP backing separately from its final virtual register values. */
 typedef struct kexec_target{
 	kexec_entry_kind kind;
 	kexec_execution_level level;
@@ -61,6 +62,9 @@ typedef struct kexec_target{
 	uint64_t condition;
 	uint32_t fpsr;
 	uint32_t fpcr;
+	uint64_t physical_pc;
+	uint64_t physical_sp;
+	bool translated;
 }kexec_target;
 
 typedef struct kexec_move{
