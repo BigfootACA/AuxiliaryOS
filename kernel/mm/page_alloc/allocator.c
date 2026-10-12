@@ -23,6 +23,8 @@
 #include<kernel/mm/page.h>
 #include<kernel/mm/oom.h>
 #include"page-allocator-private.h"
+#include"page-range-private.h"
+#include<kernel/mm/page-range.h>
 #include<kernel/mm/inventory.h>
 
 void mm_page_compact_abort(void){
@@ -57,7 +59,7 @@ void mark_free_block_locked(page*p,unsigned order){
 }
 
 // put a block on its free list, merging upwards. page_lock must be held
-static void free_block_locked(page*p,unsigned order){
+void mm_page_free_block_locked(page*p,unsigned order){
 	page*b;
 	uintn_t pfn,bpfn;
 	while(order<MAX_ORDER-1){
@@ -103,7 +105,7 @@ void mm_page_add_range(uintn_t phys,size_t len){
 			mm_pfn_to_page_any(pfn+(UL(1)<<(order+1))-1)&&
 			mm_pfn_to_page_any(pfn+(UL(1)<<(order+1))-1)->section_id==p->section_id
 		)order++;
-		free_block_locked(p,order);
+		mm_page_free_block_locked(p,order);
 		free_pages_count+=UL(1)<<order;
 		total_pages_count+=UL(1)<<order;
 		added+=UL(1)<<order;
@@ -335,11 +337,11 @@ void free_pages(page*p,unsigned order){
 		return;
 	}
 	spinlock_lock(&page_lock);
-	if(has_bit(p->flags,PAGE_FLAG_FREE)||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
+	if((p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_RANGE))||!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
 	else{
 		mm_inventory_write_begin();
 		p->flags&=~(PAGE_FLAG_HEAD|PAGE_FLAG_SLAB);
-		free_block_locked(p,order);
+		mm_page_free_block_locked(p,order);
 		free_pages_count+=UL(1)<<order;
 		mm_inventory_write_end();
 	}

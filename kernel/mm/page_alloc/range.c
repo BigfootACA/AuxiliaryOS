@@ -1,0 +1,198 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"page-allocator-private.h"
+#include"page-range-private.h"
+#include<kernel/mm/page-range.h>
+#include<kernel/mm/inventory.h>
+
+struct mm_page_range{
+	uintn_t start;
+	size_t pages;
+	unsigned refs;
+};
+
+static page*free_head(uintn_t pfn){
+	page*target=mm_pfn_to_page_any(pfn);
+	if(!target||!(target->properties&PAGE_PROP_MANAGED)||!(target->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL)))return NULL;
+	for(unsigned order=0;order<MAX_ORDER;order++){
+		uintn_t start=pfn&~((UL(1)<<order)-1);
+		page*head=mm_pfn_to_page_any(start);
+		if(head&&head->section_id==target->section_id&&(head->flags&PAGE_FLAG_FREE)&&head->order==order)return head;
+	}
+	return NULL;
+}
+
+static bool claimable(uintn_t first,size_t pages,struct page_fault_report*report){
+	uintn_t end=first+pages;
+	for(uintn_t cursor=first;cursor<end;){
+		page*head=free_head(cursor);
+		if(!head||block_overlaps_compaction(head,head->order))return false;
+		if(!page_poison_check(head,head->order,report))return false;
+		cursor=MIN(end,head->pfn+(UL(1)<<head->order));
+	}
+	return true;
+}
+
+static bool aligned_first(uintn_t value,size_t alignment,uintn_t*out){
+	uintn_t mask=alignment-1;
+	if(value>UINTN_MAX-mask)return false;
+	*out=(value+mask)&~mask;
+	return true;
+}
+
+static bool choose_range(
+	const mm_page_range_request*request,uintn_t first,uintn_t end,
+	uintn_t*chosen,struct page_fault_report*report
+){
+	if(request->policy==MM_PAGE_RANGE_EXACT){
+		if(!claimable(first,request->pages,report))return false;
+		*chosen=first;
+		return true;
+	}
+	bool found=false;
+	for(unsigned order=MAX_ORDER;order--;){
+		for(list*l=free_area[order].head;l;l=list_next(l)){
+			page*head=container_of(l,page,node);
+			uintn_t block_end=head->pfn+(UL(1)<<order),candidate;
+			if(block_end<=first||head->pfn>=end||block_overlaps_compaction(head,order))continue;
+			if(request->policy==MM_PAGE_RANGE_LAST){
+				uintn_t last=MIN(end,block_end);
+				if(request->pages>last-first)continue;
+				candidate=(last-request->pages)&~(request->alignment_pages-1);
+				if(candidate<first||(found&&candidate<=*chosen))continue;
+			}else if(!aligned_first(MAX(first,head->pfn),request->alignment_pages,&candidate))continue;
+			if(candidate>=end||request->pages>end-candidate)continue;
+			if(!claimable(candidate,request->pages,report)){
+				if(report->what)return false;
+				continue;
+			}
+			*chosen=candidate;
+			found=true;
+			if(request->policy==MM_PAGE_RANGE_FIRST)return true;
+		}
+	}
+	return found;
+}
+
+static unsigned chunk_order(uintn_t first,size_t pages){
+	unsigned order=0;
+	page*head=mm_pfn_to_page_any(first);
+	while(order+1<MAX_ORDER){
+		size_t count=UL(1)<<(order+1);
+		if(count>pages||(first&(count-1)))break;
+		page*last=mm_pfn_to_page_any(first+count-1);
+		if(!last||last->section_id!=head->section_id)break;
+		order++;
+	}
+	return order;
+}
+
+static void return_unused(uintn_t first,size_t pages){
+	while(pages){
+		unsigned order=chunk_order(first,pages);
+		page*head=mm_pfn_to_page_any(first);
+		/* Splitting must preserve the original block's boundaries here. */
+		mark_free_block_locked(head,order);
+		page_poison_fill(head,order);
+		list_queue_push(&free_area[order],&head->node);
+		first+=UL(1)<<order;
+		pages-=UL(1)<<order;
+	}
+}
+
+static void acquire_range(uintn_t first,size_t pages){
+	uintn_t end=first+pages,cursor=first;
+	mm_inventory_write_begin();
+	while(cursor<end){
+		page*head=free_head(cursor);
+		uintn_t block_end=head->pfn+(UL(1)<<head->order),next=MIN(end,block_end);
+		list_queue_remove(&free_area[head->order],&head->node);
+		if(head->pfn<cursor)return_unused(head->pfn,cursor-head->pfn);
+		if(block_end>next)return_unused(next,block_end-next);
+		cursor=next;
+	}
+	spinlock_lock(&refcount_lock);
+	for(size_t index=0;index<pages;index++){
+		page*p=mm_pfn_to_page_any(first+index);
+		p->flags=PAGE_FLAG_HEAD|PAGE_FLAG_RANGE;
+		p->refcount=1;
+		p->order=0;
+	}
+	spinlock_unlock(&refcount_lock);
+	free_pages_count-=pages;
+	mm_inventory_write_end();
+}
+
+mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
+	if(!request||!request->pages||request->pages>SIZE_MAX/PAGE_SIZE||request->minimum>request->maximum)EPRET(EINVAL);
+	if(!request->alignment_pages||(request->alignment_pages&(request->alignment_pages-1)))EPRET(EINVAL);
+	if((unsigned)request->policy>=MM_PAGE_RANGE_POLICY_COUNT)EPRET(EINVAL);
+	uintn_t first=request->minimum>>PAGE_SIZE_BITS,end=(request->maximum>>PAGE_SIZE_BITS)+1;
+	if(request->minimum%PAGE_SIZE)first++;
+	if(request->maximum%PAGE_SIZE!=PAGE_SIZE-1)end--;
+	if(request->policy==MM_PAGE_RANGE_EXACT&&(request->minimum%PAGE_SIZE||(first&(request->alignment_pages-1))))EPRET(EINVAL);
+	if(first>=end||request->pages>end-first)EPRET(EINVAL);
+	mm_page_range*range=mm_slab_alloc_flags(sizeof(*range),0);
+	if(!range)return NULL;
+	struct page_fault_report report={0};
+	uintn_t selected=0,irq_flags=spinlock_lock_irqsave(&page_lock);
+	bool found=free_pages_count>=request->pages&&free_pages_count-request->pages>=page_watermarks.min;
+	if(found)found=choose_range(request,first,end,&selected,&report);
+	if(found)acquire_range(selected,request->pages);
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	if(!found){
+		mm_slab_free(range);
+		if(report.what)page_report_panic(&report);
+		EPRET(ENOMEM);
+	}
+	*range=(mm_page_range){.start=selected,.pages=request->pages,.refs=1};
+	return range;
+}
+
+mm_page_range*mm_page_range_ref(mm_page_range*range){
+	if(!range)return NULL;
+	unsigned refs=__atomic_load_n(&range->refs,__ATOMIC_RELAXED);
+	for(;;){
+		if(!refs||refs==UINT_MAX)return NULL;
+		if(__atomic_compare_exchange_n(&range->refs,&refs,refs+1,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))return range;
+	}
+}
+
+void mm_page_range_unref(mm_page_range*range){
+	if(!range||__atomic_sub_fetch(&range->refs,1,__ATOMIC_ACQ_REL))return;
+	struct page_fault_report report={0};
+	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);
+	spinlock_lock(&refcount_lock);
+	for(size_t index=0;index<range->pages;index++){
+		page*p=mm_pfn_to_page_any(range->start+index);
+		if(p&&p->flags==(PAGE_FLAG_HEAD|PAGE_FLAG_RANGE)&&p->refcount==1&&!p->user_mappings&&!p->owner_mm)continue;
+		report.what="lost physical range ownership or retained a user mapping at release";
+		report.phys=(range->start+index)<<PAGE_SIZE_BITS;
+		break;
+	}
+	spinlock_unlock(&refcount_lock);
+	if(!report.what){
+		mm_inventory_write_begin();
+		uintn_t cursor=range->start;
+		size_t remaining=range->pages;
+		while(remaining){
+			unsigned order=chunk_order(cursor,remaining);
+			mm_page_free_block_locked(mm_pfn_to_page_any(cursor),order);
+			cursor+=UL(1)<<order;
+			remaining-=UL(1)<<order;
+		}
+		free_pages_count+=range->pages;
+		mm_inventory_write_end();
+	}
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	if(report.what)page_report_panic(&report);
+	mm_slab_free(range);
+}
+
+uintn_t mm_page_range_phys(const mm_page_range*range){
+	return range?range->start<<PAGE_SIZE_BITS:0;
+}
+
+size_t mm_page_range_pages(const mm_page_range*range){
+	return range?range->pages:0;
+}

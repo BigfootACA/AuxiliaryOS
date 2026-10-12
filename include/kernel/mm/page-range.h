@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_MM_PAGE_RANGE_H
+#define KERNEL_MM_PAGE_RANGE_H
+
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+
+/* An opaque range token owns these pages; ordinary free_pages must reject it. */
+#define PAGE_FLAG_RANGE BIT(5)
+
+typedef struct mm_page_range mm_page_range;
+
+typedef enum mm_page_range_policy{
+	MM_PAGE_RANGE_FIRST,
+	MM_PAGE_RANGE_LAST,
+	MM_PAGE_RANGE_EXACT,
+	MM_PAGE_RANGE_POLICY_COUNT,
+}mm_page_range_policy;
+
+typedef struct mm_page_range_request{
+	size_t pages;
+	uintn_t minimum;
+	uintn_t maximum;
+	size_t alignment_pages;
+	mm_page_range_policy policy;
+}mm_page_range_request;
+
+/* Bounds are physical bytes, maximum is inclusive. EXACT requires a page-
+ * aligned minimum. Only currently free managed RAM can be acquired; no page
+ * migration, reclaim, OOM victim or minimum-reserve consumption is implicit. */
+extern mm_page_range*mm_page_range_alloc(const mm_page_range_request*request);
+extern mm_page_range*mm_page_range_ref(mm_page_range*range);
+extern void mm_page_range_unref(mm_page_range*range);
+extern uintn_t mm_page_range_phys(const mm_page_range*range);
+extern size_t mm_page_range_pages(const mm_page_range*range);
+
+#endif
