@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_ARM64_CPU_STATE_PRIVATE_H
+#define KERNEL_UEFI_ARM64_CPU_STATE_PRIVATE_H
+
+#include"cpu-state.h"
+#include"../../domain/domain-private.h"
+#include"../../domain/attachment.h"
+#include"../../domain/memory-region.h"
+#include<kernel/mm/mmio.h>
+#include<platform.h>
+
+#define EFI_ARM64_TABLE_CHUNK_PAGES 16U
+#define EFI_ARM64_TABLE_ENTRIES 512U
+#define EFI_ARM64_TABLE_PAGE_SHIFT 12U
+#define EFI_ARM64_TABLE_ADDRESS UINT64_C(0x0000fffffffff000)
+#define EFI_ARM64_TABLE_VALID UINT64_C(1)
+#define EFI_ARM64_TABLE_NEXT UINT64_C(2)
+#define EFI_ARM64_TABLE_AF (UINT64_C(1)<<10)
+#define EFI_ARM64_TABLE_RO (UINT64_C(1)<<7)
+#define EFI_ARM64_TABLE_PXN (UINT64_C(1)<<53)
+#define EFI_ARM64_TABLE_UXN (UINT64_C(1)<<54)
+#define EFI_ARM64_TABLE_ATTR (UINT64_C(3)<<8)
+
+typedef struct efi_arm64_table_chunk{
+	list node;
+	efi_memory_region*region;
+	unsigned used;
+}efi_arm64_table_chunk;
+
+typedef struct efi_arm64_cpu_state{
+	efi_domain_attachment attachment;
+	efi_domain*domain;
+	mutex lock;
+	arm64_stage1_state translation;
+	uint64_t initial[ARM64_STAGE1_REGISTER_COUNT];
+	uint64_t mapping_generation;
+	uint64_t root;
+	list*chunks;
+	bool sealed;
+}efi_arm64_cpu_state;
+
+extern int efi_arm64_table_grow(efi_arm64_cpu_state*state);
+extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
+extern const arm64_stage1_physical_ops efi_arm64_physical_ops;
+
+#endif

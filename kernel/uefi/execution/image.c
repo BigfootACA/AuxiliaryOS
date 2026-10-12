@@ -2,6 +2,9 @@
 
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#if defined(__aarch64__)
+#include"arm64/cpu-state.h"
+#endif
 
 static int probe(file*f){
 	uint8_t magic[2];
@@ -50,6 +53,9 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	if(!image->domain)return errno?:ENOMEM;
 	if((r=efi_execution_tables_create(image->domain)))return r;
 	if((r=efi_providers_refresh(image->domain)))return r;
+#if defined(__aarch64__)
+	if((r=efi_arm64_cpu_prepare(image->domain)))return r;
+#endif
 	result->mm=efi_domain_mm_get(image->domain);
 	if(!result->mm)return ECANCELED;
 	CHKRET(file_get_size(loader->file,&file_size));

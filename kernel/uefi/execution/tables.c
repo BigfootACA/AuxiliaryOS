@@ -2,6 +2,9 @@
 
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#if defined(__aarch64__)
+#include"arm64/cpu-state.h"
+#endif
 
 static void table_header(efi_table_header*header,uint64_t signature,size_t size){
 	header->sign=signature;
@@ -96,5 +99,8 @@ done:
 		if(data)efi_domain_free_owned(domain,data,1);
 	}
 	if(!r&&created)r=efi_providers_refresh(domain);
+#if defined(__aarch64__)
+	if(!r&&created)r=efi_arm64_cpu_prepare(domain);
+#endif
 	return r;
 }
