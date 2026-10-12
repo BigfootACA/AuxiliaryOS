@@ -1,4 +1,5 @@
 include $(TOPDIR)/kernel/arch/arm64/cpu/Makefile
+include $(TOPDIR)/kernel/arch/arm64/emulation/Makefile
 include $(TOPDIR)/kernel/arch/arm64/lib/Makefile
 include $(TOPDIR)/kernel/arch/arm64/link/Makefile
 include $(TOPDIR)/kernel/arch/arm64/kernel/Makefile
