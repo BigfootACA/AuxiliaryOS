@@ -37,7 +37,8 @@ static int preflight(
 	memory->address=access->address;
 	memory->write=access->write;
 	uint64_t control=state->translation.registers[ARM64_STAGE1_SCTLR];
-	if(access->sp_base&&(control&ARM64_STAGE1_SCTLR_SA)&&(memory->frame->sp&15U)){
+	uint64_t stack=atomic?access->address:memory->frame->sp;
+	if(access->sp_base&&(control&ARM64_STAGE1_SCTLR_SA)&&(stack&15U)){
 		memory->sp_alignment=true;
 		return EFAULT;
 	}

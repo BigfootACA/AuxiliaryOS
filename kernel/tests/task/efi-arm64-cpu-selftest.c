@@ -14,6 +14,7 @@
 #include<errno.h>
 
 static unsigned passed,failed;
+extern const uint32_t arm64_atomic_sp_instructions[];
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -60,6 +61,18 @@ static void unsupported_instruction_test(efi_domain*domain){
 				efi_arm64_emulate_atomic_locked(state,&frame)==EFAULT&&frame.elr==code&&frame.x2==UINT64_MAX&&
 				frame.esr==UINT64_C(0x92000061)&&frame.far==code+129,
 				"Undefined atomics report an actual Data Abort with write/alignment syndrome for invalid operands"
+			);
+			value=7;
+			check(
+				!mm_copy_to_user(domain->mm,code,arm64_atomic_sp_instructions,3*sizeof(uint32_t))&&
+				!mm_copy_to_user(domain->mm,code+136,&value,sizeof(value)),"prepare an exclusive store through a different SP base"
+			);
+			frame=(cpu_context_aarch64){.elr=code,.x0=code+136,.x1=1,.sp=code+136,.esr=UINT64_C(0x92000004)};
+			check(
+				efi_arm64_emulate_atomic_locked(state,&frame)==EFAULT&&frame.elr==code+8&&frame.x2==7&&frame.x3==8&&
+				frame.esr==UINT64_C(0x9a000000)&&!frame.far&&
+				!mm_copy_from_user(domain->mm,&observed,code+136,sizeof(observed))&&observed==7,
+				"STXR checks its own SP base and reports SP alignment at the actual store PC without writing backing"
 			);
 		}
 		efi_arm64_cpu_end(state);

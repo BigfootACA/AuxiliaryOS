@@ -44,3 +44,8 @@ arm64_atomic_byte_instructions:
 	ldaxrb w2, [x0]
 	add w3, w2, w1
 	stlxrb w16, w3, [x0]
+.global arm64_atomic_sp_instructions
+arm64_atomic_sp_instructions:
+	ldxr x2, [x0]
+	add x3, x2, x1
+	stxr w16, x3, [sp]

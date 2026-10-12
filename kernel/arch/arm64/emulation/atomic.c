@@ -241,6 +241,7 @@ static int exclusive(cpu_context_aarch64*frame,uint32_t instruction,const arm64_
 	}
 	for(unsigned i=0;i<count;i++)if((error=register_instruction(&candidate,sequence[i])))return error;
 	if(address(&candidate,store.base)!=access.address)return ENOSYS;
+	access.sp_base=store.base==ATOMIC_REGISTER_MASK;
 	for(unsigned i=0;i<(store.pair?2U:1U);i++){
 		uint64_t next=value(&candidate,i?store.second:store.first);
 		memcpy((uint8_t*)desired+i*store.size,&next,store.size);
