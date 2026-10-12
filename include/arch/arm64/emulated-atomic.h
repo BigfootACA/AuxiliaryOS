@@ -14,6 +14,8 @@ typedef struct arm64_emulated_atomic_ops{
 }arm64_emulated_atomic_ops;
 
 #if defined(HAVE_cpu_context_aarch64)
+/* Family recognition only; the decoder still rejects reserved encodings. */
+extern bool arm64_atomic_instruction_candidate(uint32_t instruction);
 /* backing must be authorized, lifetime-pinned Normal memory, naturally
  * aligned to size. The caller retains its ownership/protection lock. */
 extern int arm64_atomic_compare_exchange(void*backing,size_t size,void*expected,const void*desired,bool*exchanged);

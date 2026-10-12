@@ -38,6 +38,11 @@ typedef struct exclusive_instruction{
 	bool load,pair,ordered;
 }exclusive_instruction;
 
+bool arm64_atomic_instruction_candidate(uint32_t instruction){
+	return (instruction&ATOMIC_LSE_MASK)==ATOMIC_LSE||(instruction&ATOMIC_CAS_MASK)==ATOMIC_CAS||
+		(instruction&ATOMIC_CASP_MASK)==ATOMIC_CASP||(instruction&ATOMIC_EXCLUSIVE_MASK)==ATOMIC_EXCLUSIVE;
+}
+
 static uint64_t value(const cpu_context_aarch64*frame,unsigned reg){
 	return reg==ATOMIC_REGISTER_MASK?0:frame->gregs[reg];
 }

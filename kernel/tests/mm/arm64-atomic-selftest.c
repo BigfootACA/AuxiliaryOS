@@ -28,6 +28,19 @@ static bool check(bool success,const char*description){
 	return success;
 }
 
+static void classification_tests(void){
+	const uint32_t privileged[]={UINT32_C(0xd5384240),UINT32_C(0xd5182000),UINT32_C(0xd508871f),UINT32_C(0xd503201f)};
+	const uint32_t*atomic[]={
+		arm64_atomic_lse_instructions,arm64_atomic_cas_instructions,
+		arm64_atomic_exclusive_instructions,arm64_atomic_pair_instructions,arm64_atomic_byte_instructions,
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(atomic);i++)
+		check(arm64_atomic_instruction_candidate(atomic[i][0]),"recognize each assembler-generated atomic family before Undefined dispatch");
+	check(arm64_atomic_instruction_candidate(arm64_atomic_cas_instructions[5]),"classify CASP independently of scalar CAS encodings");
+	for(unsigned i=0;i<ARRAY_SIZE(privileged);i++)
+		check(!arm64_atomic_instruction_candidate(privileged[i]),"system registers, TLBI and NOP never enter atomic emulation");
+}
+
 static int read(void*context,const arm64_emulated_memory_access*access,bool read_modify_write){
 	atomic_fixture*fixture=context;
 	(void)read_modify_write;
@@ -209,6 +222,7 @@ static void concurrency_test(void){
 
 static int selftest(void){
 	passed=failed=0;
+	classification_tests();
 	lse_tests();
 	cas_tests();
 	exclusive_tests();
