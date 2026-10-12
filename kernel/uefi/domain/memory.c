@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"domain-private.h"
+#include"memory-arena.h"
 
 bool efi_allocation_type_valid(efi_memory_type type){
 	uint32_t value=(uint32_t)type;
@@ -14,49 +15,31 @@ uint32_t efi_allocation_prot(efi_memory_type type){
 	return prot;
 }
 
-static bool free_range(const efi_domain*domain,size_t first,size_t pages){
-	if(first>domain->pages||pages>domain->pages-first)return false;
-	for(size_t i=0;i<pages;i++)if(domain->records[first+i].source!=EFI_ALLOCATION_FREE)return false;
-	return true;
-}
-
-efi_status efi_allocate_locked(
-	efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,
-	efi_allocation_source source,uint32_t prot,uintn_t*address
-){
-	size_t first=SIZE_MAX;
-	uintn_t base=mm_pinned_phys(domain->memory),physical;
-	int r;
-	if(domain->state!=EFI_DOMAIN_LIVE)return EFI_ABORTED;
-	if(!pages||!address||(uint32_t)allocation>=allocate_max||!efi_allocation_type_valid(type))return EFI_INVALID_PARAMETER;
-	if(prot&~(VM_READ|VM_WRITE|VM_EXEC))return EFI_INVALID_PARAMETER;
-	if(pages>domain->pages||pages>domain->free_pages)return EFI_OUT_OF_RESOURCES;
-	if(allocation==allocate_address){
-		if(*address<base||*address%PAGE_SIZE)return EFI_NOT_FOUND;
-		first=(*address-base)/PAGE_SIZE;
-		if(!free_range(domain,first,pages))return EFI_NOT_FOUND;
-	}else if(allocation==allocate_max_address){
-		for(size_t i=domain->pages-pages+1;i>0;i--){
-			size_t candidate=i-1;
-			uintn_t last=base+(candidate+pages)*PAGE_SIZE-1;
-			if(last<=*address&&free_range(domain,candidate,pages)){
-				first=candidate;
-				break;
-			}
+static size_t choose_free(const efi_arena_view*view,efi_allocate_type allocation,size_t pages,uintn_t limit){
+	if(pages>view->pages||pages>*view->free_pages)return SIZE_MAX;
+	uintn_t base=mm_pinned_phys(view->memory);
+	if(allocation==allocate_max_address){
+		for(size_t i=view->pages-pages+1;i;i--){
+			size_t first=i-1;
+			if(base+(first+pages)*PAGE_SIZE-1<=limit&&efi_arena_free_range(view,first,pages))return first;
 		}
 	}else{
-		for(size_t i=0;i<=domain->pages-pages;i++)if(free_range(domain,i,pages)){
-			first=i;
-			break;
+		/* Skip occupied runs rather than rescanning each prefix of them. */
+		size_t run=0;
+		for(size_t i=0;i<view->pages;i++){
+			if(efi_arena_record(view,i)->source!=EFI_ALLOCATION_FREE)run=0;
+			else if(++run==pages)return i+1-pages;
 		}
 	}
-	if(first==SIZE_MAX)return EFI_OUT_OF_RESOURCES;
-	physical=base+first*PAGE_SIZE;
-	r=mm_map_pinned(domain->mm,physical,domain->memory,first*PAGE_SIZE,pages*PAGE_SIZE,prot);
-	if(r)return EFI_OUT_OF_RESOURCES;
-	memset((uint8_t*)mm_pinned_data(domain->memory)+first*PAGE_SIZE,0,pages*PAGE_SIZE);
+	return SIZE_MAX;
+}
+
+void efi_allocation_publish_locked(
+	const efi_arena_view*view,size_t first,size_t pages,
+	efi_allocation_source source,efi_memory_type type,uint32_t prot
+){
 	efi_inventory_lock();
-	for(size_t i=0;i<pages;i++)domain->records[first+i]=(efi_page_record){
+	for(size_t i=0;i<pages;i++)*efi_arena_record(view,first+i)=(efi_page_record){
 		.source=source,
 		.type=type,
 		.prot=prot,
@@ -64,8 +47,49 @@ efi_status efi_allocate_locked(
 		.length=pages,
 	};
 	efi_inventory_unlock();
-	domain->free_pages-=pages;
-	domain->memory_generation++;
+	*view->free_pages-=pages;
+	view->domain->memory_generation++;
+}
+
+efi_status efi_allocate_locked(
+	efi_domain*domain,efi_allocate_type allocation,efi_memory_type type,size_t pages,
+	efi_allocation_source source,uint32_t prot,uintn_t*address
+){
+	size_t first=SIZE_MAX;
+	efi_arena_view view;
+	uintn_t physical;
+	int r;
+	if(domain->state!=EFI_DOMAIN_LIVE)return EFI_ABORTED;
+	if(!pages||!address||(uint32_t)allocation>=allocate_max||!efi_allocation_type_valid(type))return EFI_INVALID_PARAMETER;
+	if(prot&~(VM_READ|VM_WRITE|VM_EXEC))return EFI_INVALID_PARAMETER;
+	if(pages>SIZE_MAX/PAGE_SIZE)return EFI_OUT_OF_RESOURCES;
+	if(allocation==allocate_address){
+		if(source!=EFI_ALLOCATION_PAGES)return EFI_INVALID_PARAMETER;
+		return efi_allocate_address_locked(domain,type,pages,prot,*address);
+	}
+	efi_arena_primary(domain,&view);
+	first=choose_free(&view,allocation,pages,*address);
+	for(list*l=list_first(domain->arenas);first==SIZE_MAX&&l;l=list_next(l)){
+		efi_arena_extra(domain,container_of(l,efi_memory_arena,node),&view);
+		first=choose_free(&view,allocation,pages,*address);
+	}
+	if(first==SIZE_MAX){
+		efi_status status=efi_arena_grow_locked(domain,allocation,pages,*address,&view);
+		if(status!=EFI_SUCCESS)return status;
+		first=choose_free(&view,allocation,pages,*address);
+		if(first==SIZE_MAX){
+			efi_arenas_discard_empty_locked(domain);
+			return EFI_OUT_OF_RESOURCES;
+		}
+	}
+	physical=mm_pinned_phys(view.memory)+first*PAGE_SIZE;
+	r=mm_map_pinned(domain->mm,physical,view.memory,first*PAGE_SIZE,pages*PAGE_SIZE,prot);
+	if(r){
+		efi_arenas_discard_empty_locked(domain);
+		return EFI_OUT_OF_RESOURCES;
+	}
+	memzero((uint8_t*)mm_pinned_data(view.memory)+first*PAGE_SIZE,pages*PAGE_SIZE);
+	efi_allocation_publish_locked(&view,first,pages,source,type,prot);
 	*address=physical;
 	return EFI_SUCCESS;
 }
@@ -110,29 +134,43 @@ efi_status efi_domain_allocate_pool(efi_domain*domain,efi_memory_type type,size_
 }
 
 static efi_status release_locked(efi_domain*domain,uintn_t address,size_t pages,efi_allocation_source source){
-	uintn_t base=mm_pinned_phys(domain->memory);
-	size_t first;
+	efi_arena_view view;
 	int r;
 	if(domain->state!=EFI_DOMAIN_LIVE)return EFI_ABORTED;
 	if(!pages||address%PAGE_SIZE)return EFI_INVALID_PARAMETER;
-	if(address<base)return EFI_NOT_FOUND;
-	first=(address-base)/PAGE_SIZE;
-	if(first>=domain->pages||pages>domain->pages-first)return EFI_NOT_FOUND;
-	efi_allocation_source actual=domain->records[first].source;
-	if(actual!=source&&!(source==EFI_ALLOCATION_OWNED&&actual==EFI_ALLOCATION_IMAGE))return EFI_NOT_FOUND;
-	for(size_t i=0;i<pages;i++)if(domain->records[first+i].source!=actual)return EFI_NOT_FOUND;
+	if(pages>SIZE_MAX/PAGE_SIZE||address>UINTN_MAX-pages*PAGE_SIZE)return EFI_NOT_FOUND;
+	if(!efi_arena_find_locked(domain,address,&view))return EFI_NOT_FOUND;
+	size_t first=(address-mm_pinned_phys(view.memory))/PAGE_SIZE;
+	efi_page_record*record=efi_arena_record(&view,first);
 	if(source!=EFI_ALLOCATION_PAGES){
-		efi_page_record*record=&domain->records[first];
-		if(record->first!=first||record->length!=pages)return EFI_NOT_FOUND;
+		if(record->first!=first||record->length!=pages||pages>view.pages-first)return EFI_NOT_FOUND;
+	}
+	uintn_t end=address+pages*PAGE_SIZE;
+	for(uintn_t cursor=address;cursor<end;){
+		if(!efi_arena_find_locked(domain,cursor,&view))return EFI_NOT_FOUND;
+		uintn_t base=mm_pinned_phys(view.memory),next=MIN(end,base+view.pages*PAGE_SIZE);
+		size_t offset=(cursor-base)/PAGE_SIZE,count=(next-cursor)/PAGE_SIZE;
+		for(size_t i=0;i<count;i++){
+			efi_allocation_source actual=efi_arena_record(&view,offset+i)->source;
+			if(actual!=source&&!(source==EFI_ALLOCATION_OWNED&&actual==EFI_ALLOCATION_IMAGE))return EFI_NOT_FOUND;
+		}
+		cursor=next;
 	}
 	/* Prepare splitting and validate every VMA before removing any mapping. */
 	if((r=mm_unmap_pinned(domain->mm,address,pages*PAGE_SIZE)))return EFI_OUT_OF_RESOURCES;
-	efi_inventory_lock();
-	memset(domain->records+first,0,pages*sizeof(*domain->records));
-	efi_inventory_unlock();
-	memset((uint8_t*)mm_pinned_data(domain->memory)+first*PAGE_SIZE,0,pages*PAGE_SIZE);
-	domain->free_pages+=pages;
+	for(uintn_t cursor=address;cursor<end;){
+		(void)efi_arena_find_locked(domain,cursor,&view);
+		uintn_t base=mm_pinned_phys(view.memory),next=MIN(end,base+view.pages*PAGE_SIZE);
+		size_t offset=(cursor-base)/PAGE_SIZE,count=(next-cursor)/PAGE_SIZE;
+		memzero((uint8_t*)mm_pinned_data(view.memory)+offset*PAGE_SIZE,count*PAGE_SIZE);
+		efi_inventory_lock();
+		for(size_t i=0;i<count;i++)*efi_arena_record(&view,offset+i)=(efi_page_record){0};
+		efi_inventory_unlock();
+		*view.free_pages+=count;
+		cursor=next;
+	}
 	domain->memory_generation++;
+	efi_arenas_discard_empty_locked(domain);
 	return EFI_SUCCESS;
 }
 
@@ -156,19 +194,14 @@ efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t pages)
 
 efi_status efi_domain_free_pool(efi_domain*domain,uintn_t address){
 	efi_status status=EFI_INVALID_PARAMETER;
-	uintn_t base;
-	size_t first;
 	if(!domain)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
-	base=mm_pinned_phys(domain->memory);
 	if(domain->state!=EFI_DOMAIN_LIVE){
 		status=EFI_ABORTED;
 		goto done;
 	}
-	if(address<base||address%PAGE_SIZE)goto done;
-	first=(address-base)/PAGE_SIZE;
-	if(first>=domain->pages||domain->records[first].source!=EFI_ALLOCATION_POOL||domain->records[first].first!=first)goto done;
-	status=release_locked(domain,address,domain->records[first].length,EFI_ALLOCATION_POOL);
+	efi_page_record*record=efi_pool_record_locked(domain,address);
+	if(record)status=release_locked(domain,address,record->length,EFI_ALLOCATION_POOL);
 done:
 	mutex_unlock(&domain->lock);
 	return status;
@@ -178,16 +211,12 @@ efi_status efi_domain_pool_extent(efi_domain*domain,uintn_t address,size_t*size)
 	if(!domain||!size)return EFI_INVALID_PARAMETER;
 	efi_status status=EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
-	uintn_t base=mm_pinned_phys(domain->memory);
 	if(domain->state!=EFI_DOMAIN_LIVE)status=EFI_ABORTED;
-	else if(address>=base&&!(address%PAGE_SIZE)){
-		size_t first=(address-base)/PAGE_SIZE;
-		if(first<domain->pages){
-			efi_page_record*record=&domain->records[first];
-			if(record->source==EFI_ALLOCATION_POOL&&record->first==first&&record->length&&record->length<=domain->pages-first){
-				*size=record->length*PAGE_SIZE;
-				status=EFI_SUCCESS;
-			}
+	else{
+		efi_page_record*record=efi_pool_record_locked(domain,address);
+		if(record){
+			*size=record->length*PAGE_SIZE;
+			status=EFI_SUCCESS;
 		}
 	}
 	mutex_unlock(&domain->lock);
@@ -198,16 +227,12 @@ efi_status efi_domain_consume_pool(efi_domain*domain,uintn_t address,void*buffer
 	if(!domain||(!buffer&&size))return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
 	efi_status status=EFI_INVALID_PARAMETER;
-	uintn_t base=mm_pinned_phys(domain->memory);
 	if(domain->state!=EFI_DOMAIN_LIVE){
 		status=EFI_ABORTED;
 		goto done;
 	}
-	if(address<base||address%PAGE_SIZE)goto done;
-	size_t first=(address-base)/PAGE_SIZE;
-	if(first>=domain->pages)goto done;
-	efi_page_record*record=&domain->records[first];
-	if(record->source!=EFI_ALLOCATION_POOL||record->first!=first||!record->length||record->length>domain->pages-first)goto done;
+	efi_page_record*record=efi_pool_record_locked(domain,address);
+	if(!record)goto done;
 	if(size>record->length*PAGE_SIZE)goto done;
 	if(size&&mm_copy_from_user(domain->mm,buffer,address,size))goto done;
 	status=release_locked(domain,address,record->length,EFI_ALLOCATION_POOL);
@@ -218,21 +243,25 @@ done:
 
 efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot){
 	efi_status status=EFI_SUCCESS;
-	uintn_t base;
+	efi_arena_view view;
 	size_t first;
 	if(!domain||!pages||address%PAGE_SIZE||!efi_allocation_type_valid(type)||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
-	base=mm_pinned_phys(domain->memory);
 	if(domain->state!=EFI_DOMAIN_LIVE){
 		status=EFI_ABORTED;
 		goto done;
 	}
-	if(address<base||(first=(address-base)/PAGE_SIZE)>=domain->pages||pages>domain->pages-first){
+	if(!efi_arena_find_locked(domain,address,&view)){
+		status=EFI_NOT_FOUND;
+		goto done;
+	}
+	first=(address-mm_pinned_phys(view.memory))/PAGE_SIZE;
+	if(pages>view.pages-first){
 		status=EFI_NOT_FOUND;
 		goto done;
 	}
 	for(size_t i=0;i<pages;i++){
-		efi_page_record*record=&domain->records[first+i];
+		efi_page_record*record=efi_arena_record(&view,first+i);
 		if(record->source!=EFI_ALLOCATION_OWNED&&record->source!=EFI_ALLOCATION_IMAGE){
 			status=EFI_NOT_FOUND;
 			goto done;
@@ -248,8 +277,8 @@ efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pag
 			break;
 		}
 		efi_inventory_lock();
-		domain->records[first+i].type=type;
-		domain->records[first+i].prot=prot;
+		efi_arena_record(&view,first+i)->type=type;
+		efi_arena_record(&view,first+i)->prot=prot;
 		efi_inventory_unlock();
 		domain->memory_generation++;
 	}

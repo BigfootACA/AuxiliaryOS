@@ -151,6 +151,8 @@ struct efi_domain{
 	uint64_t protocol_sequence;
 	mm_struct*mm;
 	mm_pinned_region*memory;
+	list*arenas;
+	uint64_t arena_generation;
 	list*regions;
 	list*attachments;
 	size_t attachment_pins;

@@ -100,8 +100,9 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 				if(!(page->prot&VM_READ))descriptor.attribute|=EFI_MEMORY_RP;
 				if(page->type==efi_rs_code||page->type==efi_rs_data)descriptor.attribute|=EFI_MEMORY_RUNTIME;
 			}else{
-				if(range->type==MEM_HEAP&&(page->use==MM_PHYSICAL_FREE||page->use==MM_PHYSICAL_UNMANAGED)){
-					/* Only the viewer's reserved pool is available to AllocatePages. */
+				if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_FREE){
+					descriptor.type=efi_conventional_memory;
+				}else if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_UNMANAGED){
 					descriptor.type=efi_reserved_memory_type;
 				}else if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_USER_CODE){
 					descriptor.type=efi_loader_code;

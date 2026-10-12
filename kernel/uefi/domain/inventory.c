@@ -3,6 +3,7 @@
 #include"domain-private.h"
 #include"physical-map-private.h"
 #include"memory-region.h"
+#include"memory-arena.h"
 
 static spinlock inventory_lock=spinlock_initiator;
 static list*inventory_domains;
@@ -34,7 +35,7 @@ void efi_inventory_remove(efi_domain*domain){
 
 static void overlay(
 	efi_domain*viewer,efi_domain*domain,const memory_map*range,efi_map_capture_cursor cursor,
-	uintn_t start,size_t size,efi_memory_type type,uint32_t prot,const efi_page_record*records
+	uintn_t start,size_t size,efi_memory_type type,uint32_t prot,const efi_arena_view*view
 ){
 	uintn_t first=MAX(start,range->base),last=MIN(start+size,range->base+range->size);
 	if(first>=last)return;
@@ -51,12 +52,12 @@ static void overlay(
 		for(size_t i=0;i<count;i++){
 			efi_map_page_snapshot*page=pages+i;
 			page->overlaid=true;
-			if(!records){
+			if(!view){
 				page->type=type;
 				page->prot=prot;
 				continue;
 			}
-			const efi_page_record*record=records+(address-start)/PAGE_SIZE+i;
+			const efi_page_record*record=efi_arena_record(view,(address-start)/PAGE_SIZE+i);
 			if(record->source==EFI_ALLOCATION_FREE){
 				page->type=viewer==domain?efi_conventional_memory:efi_reserved_memory_type;
 				page->prot=VM_READ|VM_WRITE|VM_EXEC;
@@ -78,9 +79,19 @@ void efi_inventory_capture_range(efi_domain*viewer,const memory_map*range,efi_ma
 			container_val(region,n,efi_memory_region,node);
 			overlay(viewer,domain,range,cursor,mm_pinned_phys(region->memory),mm_pinned_size(region->memory),region->type,region->prot,NULL);
 		}
+		efi_arena_view view;
+		for(list*n=list_first(domain->arenas);n;n=list_next(n)){
+			container_val(arena,n,efi_memory_arena,node);
+			efi_arena_extra(domain,arena,&view);
+			overlay(
+				viewer,domain,range,cursor,mm_pinned_phys(view.memory),view.pages*PAGE_SIZE,
+				efi_reserved_memory_type,0,&view
+			);
+		}
+		efi_arena_primary(domain,&view);
 		overlay(
 			viewer,domain,range,cursor,mm_pinned_phys(domain->memory),domain->pages*PAGE_SIZE,
-			efi_reserved_memory_type,0,domain->records
+			efi_reserved_memory_type,0,&view
 		);
 	}
 	spinlock_unlock(&inventory_lock);

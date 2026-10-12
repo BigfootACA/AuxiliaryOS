@@ -12,6 +12,7 @@
 #include"../providers/discovery.h"
 #include"physical-map-private.h"
 #include"memory-region.h"
+#include"memory-arena.h"
 #include"attachment.h"
 
 static spinlock registry_lock=spinlock_initiator;
@@ -38,6 +39,7 @@ void efi_domain_unref(efi_domain*domain){
 	efi_variables_clear(domain);
 	efi_events_clear(domain);
 	mm_unref(domain->mm);
+	efi_arenas_clear(domain);
 	mm_pinned_unref(domain->memory);
 	free(domain->records);
 	free(domain);
@@ -57,6 +59,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->pages=(size_t)1<<reserve_order;
 	domain->free_pages=domain->pages;
 	domain->memory_generation=1;
+	domain->arena_generation=1;
 	mutex_init(&domain->lifecycle_lock,"efi-domain-lifecycle");
 	mutex_init(&domain->lock,"efi-domain");
 	mutex_init(&domain->protocol_lock,"efi-protocols");
@@ -185,7 +188,12 @@ int efi_domain_destroy(efi_domain*domain){
 	efi_regions_clear(domain);
 	stopped=true;
 	mutex_lock_uninterruptible(&domain->lock);
-	/* All present allocations are contained in this exclusive physical pool. */
+	r=efi_arenas_revoke_locked(domain);
+	if(r){
+		__atomic_store_n(&domain->state,previous,__ATOMIC_RELEASE);
+		goto done;
+	}
+	/* Revoke primary mappings even when an external mm reference survives. */
 	r=mm_unmap_area(domain->mm,mm_pinned_phys(domain->memory),mm_pinned_size(domain->memory));
 	if(r){
 		__atomic_store_n(&domain->state,previous,__ATOMIC_RELEASE);
@@ -256,6 +264,11 @@ int efi_domain_query(efi_domain*domain,efi_domain_info*info){
 		.free_pages=domain->free_pages,
 		.memory_generation=domain->memory_generation,
 	};
+	for(list*l=list_first(domain->arenas);l;l=list_next(l)){
+		container_val(arena,l,efi_memory_arena,node);
+		info->pages+=arena->pages;
+		info->free_pages+=arena->free_pages;
+	}
 	mutex_unlock(&domain->lock);
 	return 0;
 }

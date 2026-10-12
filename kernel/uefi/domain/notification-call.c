@@ -2,16 +2,18 @@
 
 #include"notification-call.h"
 #include"event-private.h"
+#include"memory-arena.h"
 #include"../execution/image-private.h"
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
 
 static bool function_valid_locked(efi_domain*domain,uintn_t function){
 	if(!function||(function&3))return false;
-	uintn_t base=mm_pinned_phys(domain->memory);
-	if(function<base)return false;
-	size_t page=(function-base)/PAGE_SIZE;
-	if(page>=domain->pages||domain->records[page].source==EFI_ALLOCATION_FREE||!(domain->records[page].prot&VM_EXEC))return false;
+	efi_arena_view view;
+	if(!efi_arena_find_locked(domain,function,&view))return false;
+	size_t page=(function-mm_pinned_phys(view.memory))/PAGE_SIZE;
+	efi_page_record*record=efi_arena_record(&view,page);
+	if(record->source==EFI_ALLOCATION_FREE||!(record->prot&VM_EXEC))return false;
 	bool valid=false;
 	spinlock_lock(&domain->mm->lock);
 	for(list*l=list_first(domain->mm->areas);l;l=list_next(l)){

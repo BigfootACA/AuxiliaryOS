@@ -2,6 +2,7 @@
 
 #define TAG "efi-image"
 #include"execution-private.h"
+#include"../domain/memory-arena.h"
 #include<platform.h>
 
 void efi_execution_images_release(efi_execution*image){
@@ -106,16 +107,8 @@ static efi_status exit_snapshot(efi_execution*image,uintn_t address,size_t size,
 	if(!bytes)return EFI_OUT_OF_RESOURCES;
 	efi_status status=EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
-	uintn_t base=mm_pinned_phys(domain->memory);
-	if(address>=base&&!(address%PAGE_SIZE)){
-		size_t first=(address-base)/PAGE_SIZE;
-		if(first<domain->pages){
-			efi_page_record*allocation=&domain->records[first];
-			if(allocation->source==EFI_ALLOCATION_POOL&&allocation->first==first&&size/PAGE_SIZE<=allocation->length){
-				if(size<=allocation->length*PAGE_SIZE&&!mm_copy_from_user(domain->mm,bytes,address,size))status=EFI_SUCCESS;
-			}
-		}
-	}
+	efi_page_record*allocation=efi_pool_record_locked(domain,address);
+	if(allocation&&size<=allocation->length*PAGE_SIZE&&!mm_copy_from_user(domain->mm,bytes,address,size))status=EFI_SUCCESS;
 	mutex_unlock(&domain->lock);
 	if(status==EFI_SUCCESS){
 		status=EFI_INVALID_PARAMETER;

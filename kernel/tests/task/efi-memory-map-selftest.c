@@ -63,7 +63,10 @@ static int efi_memory_map_selftest(void){
 	}
 	check(ordered,"physical descriptors are ordered, disjoint and page aligned");
 	const efi_memory_descriptor*entry=covering(map,count,info.physical_start);
-	check(entry&&entry->type==efi_conventional_memory,"only the current Runtime's actual free pool is conventional memory");
+	check(entry&&entry->type==efi_conventional_memory,"the current Runtime's free reservation is conventional memory");
+	uint64_t conventional=0;
+	for(size_t i=0;i<count;i++)if(map[i].type==efi_conventional_memory)conventional+=map[i].pages;
+	check(conventional>info.pages,"genuine free managed host RAM is available beyond the Runtime's initial pool");
 	entry=covering(map,count,other.physical_start);
 	check(entry&&entry->type==efi_reserved_memory_type,"another Runtime's free physical pool cannot be allocated by this Runtime");
 	entry=covering(map,count,page_to_phys(kernel));

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"domain-private.h"
+#include"memory-arena.h"
 
 static void page_description(const efi_page_record*record,efi_memory_type*type,uint64_t*attributes){
 	*attributes=EFI_MEMORY_WB;
@@ -13,6 +14,30 @@ static void page_description(const efi_page_record*record,efi_memory_type*type,u
 	if(*type==efi_rs_code||*type==efi_rs_data)*attributes|=EFI_MEMORY_RUNTIME;
 }
 
+static void snapshot_arena(const efi_arena_view*view,efi_memory_descriptor*map,size_t capacity,size_t*required){
+	for(size_t first=0;first<view->pages;){
+		size_t end=first+1;
+		efi_memory_type type,next_type;
+		uint64_t attributes,next_attributes;
+		page_description(efi_arena_record(view,first),&type,&attributes);
+		while(end<view->pages){
+			page_description(efi_arena_record(view,end),&next_type,&next_attributes);
+			if(type!=next_type||attributes!=next_attributes)break;
+			end++;
+		}
+		if(map&&*required<capacity){
+			map[*required]=(efi_memory_descriptor){
+				.type=type,
+				.physical_start.uintn=mm_pinned_phys(view->memory)+first*PAGE_SIZE,
+				.pages=end-first,
+				.attribute=attributes,
+			};
+		}
+		(*required)++;
+		first=end;
+	}
+}
+
 efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation){
 	size_t required=0,capacity;
 	efi_status status=EFI_SUCCESS;
@@ -23,26 +48,19 @@ efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*ma
 		status=EFI_ABORTED;
 		goto done;
 	}
-	for(size_t first=0;first<domain->pages;){
-		size_t end=first+1;
-		efi_memory_type type,next_type;
-		uint64_t attributes,next_attributes;
-		page_description(&domain->records[first],&type,&attributes);
-		while(end<domain->pages){
-			page_description(&domain->records[end],&next_type,&next_attributes);
-			if(type!=next_type||attributes!=next_attributes)break;
-			end++;
+	efi_arena_view primary,view;
+	efi_arena_primary(domain,&primary);
+	uintn_t base=mm_pinned_phys(primary.memory);
+	bool emitted=false;
+	for(list*l=list_first(domain->arenas);l;l=list_next(l)){
+		efi_arena_extra(domain,container_of(l,efi_memory_arena,node),&view);
+		if(!emitted&&mm_pinned_phys(view.memory)>base){
+			snapshot_arena(&primary,map,capacity,&required);
+			emitted=true;
 		}
-		if(map&&required<capacity){
-			memset(&map[required],0,sizeof(map[required]));
-			map[required].type=type;
-			map[required].physical_start.uintn=mm_pinned_phys(domain->memory)+first*PAGE_SIZE;
-			map[required].pages=end-first;
-			map[required].attribute=attributes;
-		}
-		required++;
-		first=end;
+		snapshot_arena(&view,map,capacity,&required);
 	}
+	if(!emitted)snapshot_arena(&primary,map,capacity,&required);
 	*count=required;
 	*generation=domain->memory_generation;
 	if(!map||capacity<required)status=EFI_BUFFER_TOO_SMALL;

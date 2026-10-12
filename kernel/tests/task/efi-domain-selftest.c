@@ -117,10 +117,9 @@ static void allocation_tests(efi_domain*domain,efi_domain*foreign){
 	);
 	check(efi_domain_allocate_pool(domain,efi_persistent_memory,1,&address)==EFI_INVALID_PARAMETER,"reject invalid AllocatePool memory types");
 	check(efi_domain_allocate_pool(domain,efi_bs_data,SIZE_MAX,&address)==EFI_OUT_OF_RESOURCES,"reject overflowing pool sizes");
-	check(
-		efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_data,info.pages+1,&address)==EFI_OUT_OF_RESOURCES,
-		"enforce the Runtime's physical reservation quota"
-	);
+	check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_data,info.pages+1,&address)==EFI_SUCCESS,
+		"grow beyond the initial reservation using actually free physical memory");
+	if(address)check(efi_domain_free_pages(domain,address,info.pages+1)==EFI_SUCCESS,"fully release an additional allocation arena");
 	count=0;
 	check(efi_domain_memory_snapshot(domain,NULL,&count,&again)==EFI_BUFFER_TOO_SMALL&&count==1,"a sizing snapshot reports the single free physical range");
 	mm_unref(other);

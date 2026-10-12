@@ -28,6 +28,7 @@ typedef struct efi_domain_info{
 	uint64_t generation;
 	efi_domain_state state;
 	efi_execution_level execution;
+	/* Primary arena base; pages/free_pages count all allocation arenas. */
 	uintn_t physical_start;
 	size_t pages;
 	size_t free_pages;
@@ -56,7 +57,7 @@ extern efi_status efi_domain_allocate_owned(efi_domain*domain,efi_memory_type ty
 extern efi_status efi_domain_allocate_image(efi_domain*domain,efi_memory_type type,size_t pages,uintn_t*address);
 extern efi_status efi_domain_free_owned(efi_domain*domain,uintn_t address,size_t pages);
 extern efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pages,efi_memory_type type,uint32_t prot);
-/* Pool-only overlay for the future physical-map exporter, not GetMemoryMap. */
+/* Ordered allocation-arena overlay; GetMemoryMap reports the whole machine. */
 extern efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
 typedef int(*efi_memory_map_emit)(const efi_memory_descriptor*descriptor,size_t index,void*data);
 extern efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key);
