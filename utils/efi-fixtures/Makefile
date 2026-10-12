@@ -12,6 +12,14 @@ $(O)/utils/efi-fixtures/cache-probe.c.o: $(TOPDIR)/utils/efi-fixtures/cache-prob
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/mmu-probe.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/mmu-fault.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_MMU_UNSAFE_ROOT -c $< -o $@
+
 $(O)/utils/efi-fixtures/boot-exit-probe.c.o: $(TOPDIR)/utils/efi-fixtures/boot-exit-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

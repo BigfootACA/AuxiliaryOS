@@ -1,0 +1,130 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-arm64-cpu-test"
+#include"../../uefi/execution/arm64/cpu-state.h"
+#include"../../uefi/execution/execution-private.h"
+#include<kernel/firmware/efi-domain.h>
+#include<kernel/mm/vma.h>
+#include<kernel/core/log.h>
+#include<kernel/tests/selftest.h>
+#include<platform.h>
+#include<reference/current_el.h>
+#include<reference/sctlr.h>
+#include<errno.h>
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+static void model_tests(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	efi_domain*other=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain&&other,"create independent firmware CPU domains"))goto done;
+	if(!check(!efi_arm64_cpu_prepare(domain)&&!efi_arm64_cpu_prepare(other),"create owned immutable identity tables"))goto done;
+	uint64_t root=0,foreign_root=0,control=0,par=0;
+	check(!efi_arm64_cpu_read(domain,ARM64_STAGE1_TTBR0,&root)&&!efi_arm64_cpu_read(other,ARM64_STAGE1_TTBR0,&foreign_root)&&
+		root&&foreign_root&&root!=foreign_root,"Runtimes expose different physical table roots");
+	mm_struct*mm=efi_domain_mm_get(domain);
+	uint64_t descriptor=0;
+	check(mm&&!mm_copy_from_user(mm,&descriptor,root,sizeof(descriptor))&&(descriptor&1),"firmware table root is readable in the owning Runtime");
+	check(mm&&mm_copy_to_user(mm,root,&descriptor,sizeof(descriptor))==EFAULT,"guest cannot overwrite the firmware identity table");
+	check(efi_domain_free_pages(domain,root,1)==EFI_NOT_FOUND&&efi_domain_free_pool(domain,root)==EFI_INVALID_PARAMETER,
+		"FreePages and FreePool reject object-owned table backing");
+	uintn_t address=0;
+	if(!check(efi_domain_allocate_owned(domain,efi_loader_data,1,VM_READ|VM_WRITE,&address)==EFI_SUCCESS,"allocate ordinary firmware data")){
+		mm_unref(mm);
+		goto done;
+	}
+	check(!efi_arm64_cpu_translate(domain,address+5,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&!(par&1)&&
+		(par&UINT64_C(0x0000fffffffff000))==address,"refresh identity tables after allocation and preserve actual PA");
+	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_WRITE,ARM64_STAGE1_EL1,&par)&&!(par&1),"writable firmware data translates for EL1");
+	check(efi_domain_protect_owned(domain,address,1,efi_loader_data,VM_READ)==EFI_SUCCESS,"protect allocated data against writes");
+	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_WRITE,ARM64_STAGE1_EL1,&par)&&(par&1),"AT observes changed page permissions");
+	check(!efi_arm64_cpu_translate(domain,foreign_root,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1),"another Runtime's tables are inaccessible");
+	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL0,&par)&&(par&1),"firmware pages use privileged EL1 descriptors");
+	check(efi_arm64_cpu_write(domain,ARM64_STAGE1_TTBR0,foreign_root)==ENOTSUP,"native backend rejects unapplied foreign translation regimes");
+	uint64_t preserved=0;
+	check(!efi_arm64_cpu_read(domain,ARM64_STAGE1_TTBR0,&preserved)&&preserved==root,"rejected register changes leave the firmware regime intact");
+	uint64_t host=arm_read_sctlr_el1().value;
+	check(!efi_arm64_cpu_read(domain,ARM64_STAGE1_SCTLR,&control)&&(control&ARM64_STAGE1_SCTLR_M),"firmware advertises its initial enabled MMU");
+	check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_SCTLR,control&~ARM64_STAGE1_SCTLR_M),"disable only the simulated firmware MMU");
+	check(!efi_arm64_cpu_translate(domain,address+7,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&!(par&1),"MMU-off firmware still uses physical identity");
+	check(!efi_arm64_cpu_translate(domain,foreign_root,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1),"MMU-off cannot bypass Runtime ownership");
+	check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_SCTLR,control)&&arm_read_sctlr_el1().value==host,"firmware control writes leave host SCTLR unchanged");
+	check(efi_domain_free_owned(domain,address,1)==EFI_SUCCESS,"release firmware data allocation");
+	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1)&&
+		((par>>1)&63U)==ARM64_STAGE1_TRANSLATION+3,"remove the identity leaf after freeing its allocation");
+	mm_unref(mm);
+done:
+	if(domain)check(!efi_domain_destroy(domain),"destroy primary firmware CPU domain");
+	if(other)check(!efi_domain_destroy(other),"destroy independent firmware CPU domain");
+	efi_domain_unref(domain);
+	efi_domain_unref(other);
+}
+
+static int selftest(void){
+	passed=failed=0;
+	model_tests();
+	log_info("EFI ARM64 CPU self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+static void release_domain(void*context){
+	efi_domain_unref(context);
+}
+
+static void native(const char*path,bool fault){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create a Runtime for native firmware MMU instructions"))return;
+	if(!check(!efi_execution_tables_create(domain),"prepare native EFI services"))goto done;
+	efi_domain_info before={0},after={0};
+	(void)efi_domain_query(domain,&before);
+	char*argv[]={(char*)path,NULL};
+	task*child=user_task_create_format_args("efi-mmu-probe",path,argv,NULL,"efi-arm64",efi_domain_ref(domain),release_domain);
+	if(!check(child!=NULL,"load actual MRS MSR AT and TLBI fixture"))goto done;
+	task*pin=task_get(child);
+	uint64_t host=arm_read_sctlr_el1().value;
+	if(task_start(child)){
+		check(false,"start native firmware MMU fixture");
+		user_task_discard(child);
+	}else{
+		int code=-1;
+		bool joined=!task_join(child,&code);
+		if(fault)check(joined&&code==128+SIGSEGV&&!pin->image_status_valid,"unsafe TTBR change faults the Runtime before touching host translation");
+		else check(joined&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,"real guest register and translation instructions complete");
+	}
+	check(arm_read_sctlr_el1().value==host,"native guest MSR leaves host MMU and caches configured");
+	task_put(pin);
+	(void)efi_domain_query(domain,&after);
+	if(fault)check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages,"unsafe MMU change releases the complete Runtime");
+	else check(after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages,"successful MMU probe releases its allocation and image");
+done:
+	(void)efi_domain_terminate(domain);
+	uint64_t deadline=timer_read_milliseconds()+3000;
+	efi_domain_info info={0};
+	do{
+		(void)efi_domain_query(domain,&info);
+		if(info.state==EFI_DOMAIN_DEAD)break;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	check(info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,"destroy native fixture and architecture attachment");
+	efi_domain_unref(domain);
+}
+
+static int native_selftest(void){
+	file*f=NULL;
+	if(file_open(NULL,&f,"/efi/mmu-probe.efi",FILE_READ))return ENODEV;
+	file_unref(f);
+	passed=failed=0;
+	native("/efi/mmu-probe.efi",false);
+	native("/efi/mmu-fault.efi",true);
+	log_info("EFI ARM64 native self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_arm64_cpu,"efi-arm64-cpu","firmware CPU state and physical isolation",selftest,SELFTEST_DEFAULT);
+REGISTER_DRIVER_SELFTEST(efi_arm64_native,"efi-arm64-native","native firmware MRS MSR AT and TLBI",native_selftest,SELFTEST_ALLOW_ENODEV);
