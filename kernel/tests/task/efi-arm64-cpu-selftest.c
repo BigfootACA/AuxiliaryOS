@@ -22,6 +22,74 @@ static bool check(bool success,const char*description){
 	return success;
 }
 
+static void table_reader_tests(efi_domain*domain,uintn_t data,uint64_t foreign){
+	uintn_t copy=0;
+	if(!check(
+		efi_domain_allocate_owned(domain,efi_loader_data,1,VM_READ|VM_WRITE,&copy)==EFI_SUCCESS,
+		"allocate a writable customer page-table root for firmware reader fallback"
+	))return;
+	efi_arm64_cpu_state*state;
+	if(check(!efi_arm64_cpu_begin(domain,&state),"retain firmware table backing through the complete walk")){
+		arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
+		operations.read_authorized=efi_arm64_table_read_locked;
+		const struct{
+			uint64_t address;
+			arm64_stage1_access access;
+			arm64_stage1_level level;
+		}queries[]={
+			{data+5,ARM64_STAGE1_READ,ARM64_STAGE1_EL1},
+			{data,ARM64_STAGE1_WRITE,ARM64_STAGE1_EL1},
+			{state->root,ARM64_STAGE1_READ,ARM64_STAGE1_EL1},
+			{state->root,ARM64_STAGE1_WRITE,ARM64_STAGE1_EL1},
+			{foreign,ARM64_STAGE1_READ,ARM64_STAGE1_EL1},
+			{data,ARM64_STAGE1_READ,ARM64_STAGE1_EL0},
+			{UINT64_C(0xfffff00000000000),ARM64_STAGE1_READ,ARM64_STAGE1_EL1},
+		};
+		for(unsigned i=0;i<ARRAY_SIZE(queries);i++){
+			arm64_stage1_translation original={0},direct={0};
+			arm64_stage1_context context={.level=queries[i].level,.address_translate=true};
+			int before=arm64_stage1_translate(
+				&state->translation,&efi_arm64_physical_ops,state,queries[i].address,1,queries[i].access,&context,&original
+			);
+			int after=arm64_stage1_translate(
+				&state->translation,&operations,state,queries[i].address,1,queries[i].access,&context,&direct
+			);
+			check(before==after&&!memcmp(&original,&direct,sizeof(original)),"retained table reads preserve every translation and fault field");
+		}
+		check(
+			!mm_copy_to_user(domain->mm,copy,(const void*)mm_phys_to_virt(state->root),PAGE_SIZE),
+			"copy the actual firmware root into writable customer backing"
+		);
+		arm64_stage1_state customer=state->translation;
+		customer.registers[ARM64_STAGE1_TTBR0]=copy;
+		const arm64_stage1_context context={.level=ARM64_STAGE1_EL1,.address_translate=true};
+		for(unsigned i=0;i<2;i++){
+			arm64_stage1_translation original={0},direct={0};
+			int before=arm64_stage1_translate(&customer,&efi_arm64_physical_ops,state,data,1,ARM64_STAGE1_READ,&context,&original);
+			int after=arm64_stage1_translate(&customer,&operations,state,data,1,ARM64_STAGE1_READ,&context,&direct);
+			check(
+				before==after&&!memcmp(&original,&direct,sizeof(original))&&((i==0&&!after)||(i==1&&after==EFAULT)),
+				"customer roots use current physical reads and observe actual descriptor mutations"
+			);
+			uint64_t descriptor=0;
+			check(!mm_copy_to_user(domain->mm,copy,&descriptor,sizeof(descriptor)),"revoke the customer root descriptor without a cached replacement");
+		}
+		uint64_t descriptor=0;
+		check(
+			efi_arm64_table_read_locked(state,foreign,&descriptor,sizeof(descriptor))==EFAULT&&
+			efi_arm64_table_read_locked(state,data,&descriptor,sizeof(descriptor))==0,
+			"non-table addresses retain physical ownership authorization"
+		);
+		check(
+			efi_arm64_table_read_locked(NULL,state->root,&descriptor,sizeof(descriptor))==EFAULT&&
+			efi_arm64_table_read_locked(state,state->root,NULL,sizeof(descriptor))==EFAULT,
+			"invalid locked reader inputs never dereference backing"
+		);
+		efi_arm64_cpu_end(state);
+	}
+	check(efi_domain_free_owned(domain,copy,1)==EFI_SUCCESS,"release the writable customer root");
+}
+
 static void unsupported_instruction_test(efi_domain*domain){
 	uintn_t code=0;
 	bool allocated=check(
@@ -182,6 +250,7 @@ static void model_tests(void){
 	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_WRITE,ARM64_STAGE1_EL1,&par)&&(par&1),"AT observes changed page permissions");
 	check(!efi_arm64_cpu_translate(domain,foreign_root,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1),"another Runtime's tables are inaccessible");
 	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL0,&par)&&(par&1),"firmware pages use privileged EL1 descriptors");
+	table_reader_tests(domain,address,foreign_root);
 	check(efi_arm64_cpu_write(domain,ARM64_STAGE1_TTBR0,foreign_root)==EFAULT,"native backend rejects foreign page-table backing");
 	uint64_t preserved=0;
 	check(!efi_arm64_cpu_read(domain,ARM64_STAGE1_TTBR0,&preserved)&&preserved==root,"rejected register changes leave the firmware regime intact");

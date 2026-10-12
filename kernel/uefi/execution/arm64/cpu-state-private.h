@@ -48,6 +48,10 @@ typedef struct efi_arm64_cpu_state{
 
 extern int efi_arm64_table_grow(efi_arm64_cpu_state*state);
 extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
+/* The caller retains lifecycle, CPU and domain locks as in cpu_begin/end.
+ * Only immutable object-owned table chunks use their retained backing;
+ * every other descriptor still needs current physical VMA authorization. */
+extern int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,size_t size);
 extern const arm64_stage1_physical_ops efi_arm64_physical_ops;
 extern int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state);
 extern void efi_arm64_cpu_end(efi_arm64_cpu_state*state);

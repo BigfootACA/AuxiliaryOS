@@ -28,6 +28,28 @@ static uint64_t*table_pointer(efi_arm64_cpu_state*state,uint64_t address){
 	return NULL;
 }
 
+int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,size_t size){
+	efi_arm64_cpu_state*state=context;
+	if(!state||!data||!size)return EFAULT;
+	if(size==sizeof(uint64_t)&&!(address&(sizeof(uint64_t)-1))){
+		for(list*l=list_first(state->chunks);l;l=list_next(l)){
+			container_val(chunk,l,efi_arm64_table_chunk,node);
+			if(chunk->region->prot!=VM_READ)continue;
+			uint64_t start=mm_pinned_phys(chunk->region->memory);
+			uint64_t used=(uint64_t)chunk->used*PAGE_SIZE;
+			if(address<start||address-start>=used||size>used-(address-start))continue;
+			/* This is retained private backing, published read-only and never
+			 * owned by AllocatePages/Pool. The attachment locks serialize its
+			 * refresh and release. Read the actual descriptor on every walk. */
+			uint64_t*source=(void*)((uint8_t*)mm_pinned_data(chunk->region->memory)+address-start);
+			uint64_t descriptor=__atomic_load_n(source,__ATOMIC_ACQUIRE);
+			memcpy(data,&descriptor,sizeof(descriptor));
+			return 0;
+		}
+	}
+	return efi_arm64_physical_ops.read_authorized(context,address,data,size);
+}
+
 static uint64_t allocate_table(efi_arm64_cpu_state*state){
 	for(list*l=list_first(state->chunks);l;l=list_next(l)){
 		container_val(chunk,l,efi_arm64_table_chunk,node);

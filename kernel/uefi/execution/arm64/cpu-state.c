@@ -196,7 +196,9 @@ int efi_arm64_cpu_translate(
 	int error=efi_arm64_cpu_begin(domain,&state);
 	if(error)return error;
 	arm64_stage1_state translated=state->translation;
-	error=arm64_stage1_address_translate(&translated,&efi_arm64_physical_ops,state,address,access,level);
+	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
+	operations.read_authorized=efi_arm64_table_read_locked;
+	error=arm64_stage1_address_translate(&translated,&operations,state,address,access,level);
 	if(!error){
 		*par=translated.registers[ARM64_STAGE1_PAR];
 		uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
