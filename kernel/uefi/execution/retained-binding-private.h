@@ -25,6 +25,7 @@ struct efi_retained_binding{
 	efi_runtime_services*runtime_alias;
 	void*stubs_alias;
 	uint32_t original_stub_prot;
+	uint64_t arena_generation;
 	bool stubs_prepared;
 	bool held;
 	bool map_overflow;

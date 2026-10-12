@@ -22,6 +22,7 @@ typedef struct efi_boot_exit{
 	efi_execution*image;
 	kexec_target target;
 	uintn_t key;
+	uint64_t arena_generation;
 	bool notifications_sent;
 	bool tasks_frozen;
 	bool architecture_held;

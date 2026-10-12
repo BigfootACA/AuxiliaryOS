@@ -104,6 +104,11 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	efi_address extra={0};
 	efi_status status=boot->alloc_pages(allocate_any_pages,efi_loader_data,4,&extra);
 	if(status!=EFI_SUCCESS)return status;
+	efi_address growth={0};
+	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,4099,&growth);
+	if(status!=EFI_SUCCESS)return status;
+	volatile uint64_t*last=(void*)(uintn_t)(growth.uintn+4099*HANDOFF_PAGE_SIZE-sizeof(uint64_t));
+	*last=UINT64_C(0xabcdef1234567890);
 	uintn_t size=0,key=0,stride=0;
 	uint32_t version=0;
 	status=boot->get_mem_map(&size,NULL,&key,&stride,&version);
@@ -151,6 +156,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0, sctlr_el1":"=r"(actual));
 	if(!(actual&1)){
 		uart("FAIL: EFI saved firmware MMU was not enabled\r\n");
+		return EFI_DEVICE_ERROR;
+	}
+	if(*last!=UINT64_C(0xabcdef1234567890)){
+		uart("FAIL: EFI additional allocation arena did not survive physical MMU handoff\r\n");
 		return EFI_DEVICE_ERROR;
 	}
 	efi_time time={0};

@@ -62,6 +62,9 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	}
 	if(status==EFI_SUCCESS&&exit->runtime->runtime->state->reset==EFI_RETAINED_RESET_UNAVAILABLE)status=EFI_UNSUPPORTED;
 	if(status==EFI_SUCCESS){
+		exit->arena_generation=exit->runtime->arena_generation;
+	}
+	if(status==EFI_SUCCESS){
 		int error=kexec_plan_prepare(exit->plan,&efi_boot_exit_backend,exit);
 		if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_UNSUPPORTED;
 	}
@@ -89,6 +92,15 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	bool valid=record!=NULL;
 	efi_image_unref(record);
 	if(!valid||!cpu->x1)goto done;
+	if(image->boot_exit){
+		mutex_lock_uninterruptible(&image->domain->lock);
+		bool changed=image->boot_exit->arena_generation!=image->domain->arena_generation;
+		mutex_unlock(&image->domain->lock);
+		if(changed){
+			efi_boot_exit_release(image);
+			goto done;
+		}
+	}
 	if(!image->boot_exit){
 		mutex_lock_uninterruptible(&image->domain->lock);
 		bool issued=cpu->x1==image->domain->last_memory_map_key;
@@ -140,6 +152,14 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 	}
 	spinlock_unlock(&image->domain->event_lock);
 	if(pending)return false;
+	mutex_lock_uninterruptible(&image->domain->lock);
+	bool changed=exit->arena_generation!=image->domain->arena_generation;
+	mutex_unlock(&image->domain->lock);
+	if(changed){
+		efi_boot_exit_release(image);
+		*status=EFI_INVALID_PARAMETER;
+		return true;
+	}
 	if(efi_arm64_cpu_invalidate(image->domain)){
 		efi_boot_exit_release(image);
 		*status=EFI_INVALID_PARAMETER;

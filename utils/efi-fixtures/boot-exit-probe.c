@@ -23,7 +23,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	uintn_t size=0,key=0,stride=0;
 	uint32_t version=0;
 	if(boot->get_mem_map(&size,NULL,&key,&stride,&version)!=EFI_BUFFER_TOO_SMALL||!size||!stride)return EFI_DEVICE_ERROR;
-	uintn_t capacity=size+16*stride;
+	uintn_t capacity=size+256*stride;
 	void*map=NULL;
 	if(boot->alloc_pool(efi_loader_data,capacity,&map)!=EFI_SUCCESS)return EFI_OUT_OF_RESOURCES;
 	size=capacity;
@@ -34,6 +34,15 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	 * map. Returning from this app must release that prepared transaction. */
 	status=boot->exit_boot_services(image,key);
 	if(status!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	/* A new physical arena after preparation needs a new preservation plan. */
+	efi_address growth={0};
+	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,4099,&growth);
+	if(status!=EFI_SUCCESS)return status;
+	size=capacity;
+	status=boot->get_mem_map(&size,map,&key,&stride,&version);
+	if(status!=EFI_SUCCESS)return status;
+	if(boot->exit_boot_services(image,key)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
+	if(boot->free_pages(growth,4099)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	if(boot->exit_boot_services(image,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
 	status=boot->free_pool(map);
 	if(status!=EFI_SUCCESS)return status;

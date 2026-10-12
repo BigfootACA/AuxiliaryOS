@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"retained-binding-private.h"
+#include"../domain/memory-arena.h"
 #include<kernel/core/reset-handoff.h>
 
 static const char retained_key;
@@ -57,10 +58,14 @@ efi_status efi_execution_retained_prepare(efi_domain*domain){
 		if(status!=EFI_SUCCESS)goto fail;
 	}
 	mutex_lock_uninterruptible(&domain->lock);
-	uintn_t base=mm_pinned_phys(domain->memory);
-	size_t page=(domain->stubs-base)/PAGE_SIZE;
-	bool owned=domain->stubs>=base&&page<domain->pages&&domain->records[page].source==EFI_ALLOCATION_OWNED;
-	if(owned)binding->original_stub_prot=domain->records[page].prot;
+	efi_arena_view view;
+	bool owned=efi_arena_find_locked(domain,domain->stubs,&view);
+	if(owned){
+		size_t page=(domain->stubs-mm_pinned_phys(view.memory))/PAGE_SIZE;
+		efi_page_record*record=efi_arena_record(&view,page);
+		owned=record->source==EFI_ALLOCATION_OWNED;
+		if(owned)binding->original_stub_prot=record->prot;
+	}
 	mutex_unlock(&domain->lock);
 	if(!owned){
 		status=EFI_INVALID_PARAMETER;
@@ -105,6 +110,12 @@ efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_ret
 		int error=kexec_plan_preserve(plan,domain->memory,0,mm_pinned_size(domain->memory),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
 		status=error?EFI_INVALID_PARAMETER:EFI_SUCCESS;
 	}
+	for(list*l=list_first(domain->arenas);status==EFI_SUCCESS&&l;l=list_next(l)){
+		container_val(arena,l,efi_memory_arena,node);
+		int error=kexec_plan_preserve(plan,arena->memory,0,mm_pinned_size(arena->memory),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
+		if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_INVALID_PARAMETER;
+	}
+	if(status==EFI_SUCCESS)binding->arena_generation=domain->arena_generation;
 	mutex_unlock(&domain->lock);
 	if(status!=EFI_SUCCESS)goto done;
 	status=efi_domain_attachment_pin(domain,attachment);
