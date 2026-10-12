@@ -19,6 +19,88 @@ static bool check(bool success,const char*description){
 	return false;
 }
 
+typedef struct metadata_count_disk{
+	fat_test_disk backing;
+	const block_device_operations*backend;
+	unsigned reads;
+	bool fail_read;
+}metadata_count_disk;
+
+static int metadata_count_submit(gendisk*disk,bio*request){
+	metadata_count_disk*fixture=container_of((fat_test_disk*)disk->private,metadata_count_disk,backing);
+	if(request->op==BIO_READ){
+		fixture->reads++;
+		if(fixture->fail_read)return EIO;
+	}
+	return fixture->backend->submit(disk,request);
+}
+
+static const block_device_operations metadata_count_ops={.submit=metadata_count_submit};
+
+static int enlarge_fat12_fixture(fat_test_disk*disk){
+	uint8_t boot[BLOCK_SECTOR_SIZE],reserved[BLOCK_SECTOR_SIZE];
+	int r=blk_read(&disk->disk,0,boot,sizeof(boot));
+	if(r)return r;
+	if((r=blk_read(&disk->disk,1,reserved,sizeof(reserved))))return r;
+	/* 4069 data clusters retain FAT12 while entry2730 straddles4KiB. */
+	disk->disk.capacity=4096;
+	fat_put_le16(boot+19,4096);
+	fat_put_le16(boot+22,12);
+	if((r=blk_write(&disk->disk,0,boot,sizeof(boot))))return r;
+	if((r=blk_write(&disk->disk,13,reserved,sizeof(reserved))))return r;
+	memzero(reserved,sizeof(reserved));
+	return blk_write(&disk->disk,4,reserved,sizeof(reserved));
+}
+
+static void allocation_read_suite(fat_kind kind){
+	metadata_count_disk fixture={0};
+	fat_test_mount mount={0};
+	file*fo=NULL;
+	file_metadata metadata;
+	if(!check(!fat_test_disk_init(&fixture.backing,kind),"initialize allocation read-count fixture"))goto out;
+	if(kind==FAT_KIND_12&&!check(!enlarge_fat12_fixture(&fixture.backing),"prepare FAT12 entry crossing the read-window boundary"))goto out;
+	if(!check(!fat_test_mount_open(&fixture.backing,&mount),"mount allocation read-count fixture"))goto out;
+	if(!check(!fat_test_create(mount.root,"chain.bin",&fo),"create allocation-chain metadata fixture"))goto out;
+	fat_node*node=fat_file_node(fo);
+	fat_super*sb=node->sb;
+	uint32_t first=kind==FAT_KIND_12?2730:kind==FAT_KIND_16?2047:3;
+	uint32_t count=kind==FAT_KIND_32?1024:128;
+	uint32_t eoc=kind==FAT_KIND_12?0x0fff:kind==FAT_KIND_16?0xffff:0x0fffffff;
+	int r=0;
+	mutex_lock(&sb->lock);
+	for(uint32_t i=0;i<count&&!r;i++)r=fat_entry_set(sb,first+i,i==count-1?eoc:first+i+1);
+	node->start=first,node->size=count*sb->bytes_per_sector;
+	if(!r)r=fat_dir_update(node);
+	mutex_unlock(&sb->lock);
+	if(!check(!r,"prepare chain spanning FAT sectors and read windows"))goto out;
+	fixture.backend=fixture.backing.disk.ops;
+	fixture.backing.disk.ops=&metadata_count_ops;
+	check(!fat_file_get_metadata(fo,&metadata)&&metadata.allocated_size==(uint64_t)count*sb->bytes_per_sector,
+		"batched metadata preserves exact physical allocation and packed FAT entries");
+	check(fixture.reads<=3,"long allocation query uses at most three block reads including the directory entry");
+	mutex_lock(&sb->lock);
+	r=fat_entry_set(sb,first+count/2-1,eoc);
+	node->size=count/2*sb->bytes_per_sector;
+	if(!r)r=fat_dir_update(node);
+	mutex_unlock(&sb->lock);
+	fixture.reads=0;
+	check(!r&&!fat_file_get_metadata(fo,&metadata)&&metadata.allocated_size==(uint64_t)(count/2)*sb->bytes_per_sector,
+		"a later metadata query observes chain changes instead of stale cached entries");
+	check(fixture.reads<=3,"updated chain keeps bounded block read count");
+	fixture.fail_read=true;
+	check(fat_file_get_metadata(fo,&metadata)==EIO&&metadata.allocated_size==0,"table read failures propagate without fabricated allocation");
+	fixture.fail_read=false;
+	mutex_lock(&sb->lock);
+	r=fat_entry_set(sb,first+count/2-1,first);
+	mutex_unlock(&sb->lock);
+	check(!r&&fat_file_get_metadata(fo,&metadata)==ELOOP,"batched traversal still rejects cyclic allocation chains");
+out:
+	if(fixture.backend)fixture.backing.disk.ops=fixture.backend;
+	if(fo)file_unref(fo);
+	if(mount.fs)fat_test_mount_close(&mount);
+	fat_test_disk_destroy(&fixture.backing);
+}
+
 static int mount_open(fs_driver*driver,gendisk*disk,fat_test_mount*mount){
 	int r;
 	memzero(mount,sizeof(*mount));
@@ -359,6 +441,9 @@ static int metadata_selftest(void){
 	fat_suite(FAT_KIND_12);
 	fat_suite(FAT_KIND_16);
 	fat_suite(FAT_KIND_32);
+	allocation_read_suite(FAT_KIND_12);
+	allocation_read_suite(FAT_KIND_16);
+	allocation_read_suite(FAT_KIND_32);
 	ext_suite(128);
 	ext_suite(256);
 	log_info("file metadata self test done: %u passed, %u failed",passed,failed);

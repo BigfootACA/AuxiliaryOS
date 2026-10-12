@@ -56,26 +56,79 @@ static mode_t node_mode(const fat_node*node){
 	return mode;
 }
 
+typedef struct fat_allocation_reader{
+	fat_super*super;
+	uint64_t offset;
+	size_t valid;
+	uint8_t bytes[4096];
+}fat_allocation_reader;
+
+static int allocation_next(fat_allocation_reader*reader,uint32_t cluster,uint32_t*next){
+	fat_super*sb=reader->super;
+	uint64_t table_size=(uint64_t)sb->sectors_per_fat*sb->bytes_per_sector;
+	uint64_t table_start=((uint64_t)sb->first_fat_sector+(uint64_t)sb->active_fat*sb->sectors_per_fat)*sb->bytes_per_sector;
+	uint64_t offset=sb->kind==FAT_KIND_12?cluster+cluster/2:(uint64_t)cluster*(sb->kind==FAT_KIND_16?2:4);
+	size_t length=sb->kind==FAT_KIND_32?4:2,done=0;
+	uint8_t entry[4];
+	int r=fat_check_media(sb);
+	if(r)return r;
+	if(offset>table_size||length>table_size-offset)return EIO;
+	while(done<length){
+		if(!reader->valid||offset<reader->offset||offset-reader->offset>=reader->valid){
+			reader->offset=offset/sizeof(reader->bytes)*sizeof(reader->bytes);
+			reader->valid=0;
+			size_t size=MIN(sizeof(reader->bytes),table_size-reader->offset);
+			if((r=fat_raw_read(sb,table_start+reader->offset,reader->bytes,size)))return r;
+			reader->valid=size;
+		}
+		size_t inside=offset-reader->offset,chunk=MIN(length-done,reader->valid-inside);
+		memcpy(entry+done,reader->bytes+inside,chunk);
+		done+=chunk,offset+=chunk;
+	}
+	if(sb->kind==FAT_KIND_12){
+		uint32_t value=fat_get_le16(entry);
+		*next=cluster&1?value>>4:value&0x0fff;
+	}else if(sb->kind==FAT_KIND_16)*next=fat_get_le16(entry);
+	else *next=fat_get_le32(entry)&0x0fffffff;
+	return 0;
+}
+
 static int node_allocation(fat_node*node,uint64_t*allocated){
 	fat_super*sb=node->sb;
 	uint32_t cluster=node->start,next,count=0;
-	int r;
+	/* One query owns its read window under the mount lock. Batch neighboring
+	 * FAT entries without retaining stale allocation state across writes. */
+	fat_allocation_reader*reader;
+	int r=0;
 	*allocated=0;
 	if(node->root&&sb->kind!=FAT_KIND_32){
 		*allocated=(uint64_t)sb->root_dir_sectors*sb->bytes_per_sector;
 		return 0;
 	}
 	if(!cluster)return node->directory||node->size?EIO:0;
+	if(!(reader=malloc(sizeof(*reader))))return ENOMEM;
+	reader->super=sb;
+	reader->valid=0;
 	for(;;){
-		if(++count>sb->data_clusters)RET(ELOOP);
-		if(!fat_cluster_valid(sb,cluster))RET(EIO);
-		if((r=fat_entry_get(sb,cluster,&next)))return r;
+		if(++count>sb->data_clusters){
+			r=ELOOP;
+			break;
+		}
+		if(!fat_cluster_valid(sb,cluster)){
+			r=EIO;
+			break;
+		}
+		if((r=allocation_next(reader,cluster,&next)))break;
 		if(fat_value_eoc(sb,next))break;
-		if(fat_value_bad(sb,next)||fat_value_reserved(sb,next))RET(EIO);
+		if(fat_value_bad(sb,next)||fat_value_reserved(sb,next)){
+			r=EIO;
+			break;
+		}
 		cluster=next;
 	}
-	*allocated=(uint64_t)count*sb->bytes_per_sector*sb->sectors_per_cluster;
-	return 0;
+	if(!r)*allocated=(uint64_t)count*sb->bytes_per_sector*sb->sectors_per_cluster;
+	free(reader);
+	return r;
 }
 
 static int entry_snapshot(fat_node*node,fat_node*parent,uint8_t raw[32]){
