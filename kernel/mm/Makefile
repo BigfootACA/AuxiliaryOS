@@ -1,3 +1,5 @@
+include $(TOPDIR)/kernel/mm/arm64-stage1/Makefile
+target-kernel-mm += $(target-kernel-mm-arm64-stage1)
 target-kernel-mm += $(O)/kernel/mm/fdt.c.o
 target-kernel-mm += $(O)/kernel/mm/physical.c.o
 target-kernel-mm += $(O)/kernel/mm/print.c.o
