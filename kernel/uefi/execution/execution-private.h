@@ -144,6 +144,7 @@ typedef struct efi_execution{
 	bool returned;
 	bool terminating;
 	bool registered;
+	uint64_t arm64_par;
 	struct efi_boot_exit*boot_exit;
 }efi_execution;
 

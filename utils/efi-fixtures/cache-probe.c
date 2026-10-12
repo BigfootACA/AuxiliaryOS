@@ -39,7 +39,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 #else
 	uint64_t ctr,current_el;
 	__asm__ volatile("mrs %0, CurrentEL":"=r"(current_el));
-	if(current_el)return EFI_DEVICE_ERROR;
+	if(current_el!=(UINT64_C(1)<<2))return EFI_DEVICE_ERROR;
 	__asm__ volatile("mrs xzr, CurrentEL":::"memory");
 	__asm__ volatile("mrs %0, ctr_el0":"=r"(ctr));
 	if(!ctr)return EFI_DEVICE_ERROR;
