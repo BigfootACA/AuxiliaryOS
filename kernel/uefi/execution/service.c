@@ -3,11 +3,12 @@
 #define TAG "efi-exec"
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#include"service-trace.h"
 #if defined(HAVE_cpu_context_aarch64)
 #include"boot-exit-private.h"
 #endif
 
-bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
+static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	cpu_context_aarch64*cpu=&context->arm64;
@@ -154,4 +155,12 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	(void)context;
 	return false;
 #endif
+}
+
+bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
+	efi_execution*image=container_of(binding,efi_execution,binding);
+	efi_service_trace_call call=efi_service_trace_enter(image,owner,context);
+	bool handled=dispatch_service(binding,owner,context);
+	efi_service_trace_return(call,image,owner,context);
+	return handled;
 }

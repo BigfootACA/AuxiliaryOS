@@ -21,6 +21,7 @@ target-kernel-uefi-execution += $(O)/kernel/uefi/execution/lifecycle.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/dispatcher.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/tables.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service.c.o
+target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-trace.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-memory.c.o
 target-kernel-uefi-execution += $(O)/kernel/uefi/execution/service-memory-map.c.o
 ifeq ($(ARCH),arm64)
