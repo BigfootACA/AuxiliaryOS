@@ -5,6 +5,7 @@
 #include"../../uefi/execution/execution-private.h"
 #include<kernel/tests/selftest.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/inventory.h>
 
 #define ARENA_TEST_PAGES 4099U
 
@@ -59,21 +60,49 @@ static void large_allocations(efi_domain*domain,efi_domain*foreign){
 	}
 }
 
+static bool adjacent_arenas(efi_domain*domain,uintn_t*base){
+	/* Releasing a buddy interval does not reserve it for the next EFI call:
+	 * arena/VMA metadata can legitimately consume its future neighbour.
+	 * Retry fixture selection only when the failed target is actually busy. */
+	for(unsigned attempt=0;attempt<16;attempt++){
+		page*block=alloc_pages(4);
+		if(!block)return false;
+		/* Leave the lower buddy available for metadata. Claiming the first
+		 * four pages instead would make their neighbour the smallest free
+		 * buddy, so ordinary record-page allocations preferentially take it. */
+		uintn_t first=page_to_phys(block)+4*PAGE_SIZE,second=first+4*PAGE_SIZE;
+		free_pages(block,4);
+		efi_status status=efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&first);
+		if(status!=EFI_SUCCESS){
+			if(status==EFI_NOT_FOUND)continue;
+			return false;
+		}
+		status=efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&second);
+		if(status==EFI_SUCCESS){
+			*base=first;
+			return true;
+		}
+		mm_physical_use uses[4];
+		mm_inventory_page_uses(second,uses,ARRAY_SIZE(uses));
+		bool busy=false;
+		for(size_t i=0;i<ARRAY_SIZE(uses);i++)if(uses[i]!=MM_PHYSICAL_FREE)busy=true;
+		(void)efi_domain_free_pages(domain,first,4);
+		if(status!=EFI_NOT_FOUND||!busy)return false;
+	}
+	return false;
+}
+
 static void boundary_allocations(efi_domain*domain){
-	page*block=alloc_pages(4);
-	if(!check(block!=NULL,"reserve a known physical interval for exact arena tests"))return;
-	uintn_t base=page_to_phys(block);
-	free_pages(block,4);
-	uintn_t first=base,second=base+4*PAGE_SIZE;
-	if(!check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&first)==EFI_SUCCESS,"claim the first exact physical arena"))return;
-	if(!check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&second)==EFI_SUCCESS,"claim an adjacent independent arena"))goto done;
+	uintn_t base=0;
+	if(!check(adjacent_arenas(domain,&base),"claim adjacent independent physical arenas without reserving future metadata pages"))return;
 	check(efi_domain_free_pages(domain,base+2*PAGE_SIZE,4)==EFI_SUCCESS,"FreePages validates and removes a span over both arena backings");
 	uintn_t middle=base+2*PAGE_SIZE;
 	check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&middle)==EFI_SUCCESS&&middle==base+2*PAGE_SIZE,
 		"AllocateAddress stitches adjacent owned free spans");
 	check(efi_domain_free_pages(domain,base,8)==EFI_SUCCESS,"a combined release drains every stitched VMA and both arenas");
-	first=base+4*PAGE_SIZE;
-	if(!check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&first)==EFI_SUCCESS,"claim a live suffix for rollback testing"))return;
+	if(!check(adjacent_arenas(domain,&base),"claim a second adjacent pair for exact-allocation rollback testing"))return;
+	check(efi_domain_free_pages(domain,base,4)==EFI_SUCCESS,"release only the prefix arena before rollback testing");
+	uintn_t first=base+4*PAGE_SIZE;
 	efi_domain_info before={0},after={0};
 	(void)efi_domain_query(domain,&before);
 	middle=base+2*PAGE_SIZE;
@@ -83,9 +112,6 @@ static void boundary_allocations(efi_domain*domain){
 	check(!efi_domain_query(domain,&after)&&before.pages==after.pages&&before.free_pages==after.free_pages&&
 		mm_copy_from_user(domain->mm,&value,middle,1)==EFAULT,"failed exact preparation removes its empty arena and exposes no mapping");
 	check(efi_domain_free_pages(domain,first,4)==EFI_SUCCESS,"rollback preserves the suffix allocation for its original owner");
-	return;
-done:
-	(void)efi_domain_free_pages(domain,first,4);
 }
 
 static void release_domain(void*context){
