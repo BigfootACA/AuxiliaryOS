@@ -19,6 +19,7 @@ extern int efi_arm64_cpu_read(efi_domain*domain,arm64_stage1_register reg,uint64
 extern int efi_arm64_cpu_write(efi_domain*domain,arm64_stage1_register reg,uint64_t value);
 #if defined(HAVE_cpu_context_aarch64)
 extern int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_stage1_register reg,uint64_t value);
+extern bool efi_arm64_cpu_atomic_fault(struct efi_execution*image,cpu_context_aarch64*frame);
 #endif
 extern int efi_arm64_cpu_resume(efi_domain*domain);
 extern int efi_arm64_cpu_cache_pin(efi_domain*domain,uint64_t address,uint32_t permissions,mm_pinned_region**pin,uintn_t*physical);

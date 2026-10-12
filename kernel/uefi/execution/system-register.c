@@ -197,6 +197,7 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	uint64_t value;
 	if(context->arch!=ARCH_ARM64)return false;
 	if(cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS&&cpu->esr_data.EC!=ESR_EC_UNKNOWN)return false;
+	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&efi_arm64_cpu_atomic_fault(image,cpu))return true;
 	if(mm_copy_from_user(image->domain->mm,&instruction,cpu->elr,sizeof(instruction)))return false;
 	uint32_t opcode=instruction&EFI_ARM64_MRS_MASK;
 	if(opcode!=EFI_ARM64_MRS_OPCODE&&opcode!=EFI_ARM64_MSR_OPCODE){

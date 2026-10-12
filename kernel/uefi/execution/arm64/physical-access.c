@@ -2,6 +2,7 @@
 
 #include"cpu-state-private.h"
 #include<kernel/mm/memory.h>
+#include<arch/arm64/emulated-atomic.h>
 
 static vm_area*physical_area_locked(efi_arm64_cpu_state*state,uintn_t address,uint32_t wanted){
 	for(list*l=list_first(state->domain->mm->areas);l;l=list_next(l)){
@@ -103,6 +104,21 @@ static int copy_physical(
 
 int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write){
 	return copy_physical(state,address,buffer,size,0,0,write);
+}
+
+int efi_arm64_physical_compare_exchange(
+	efi_arm64_cpu_state*state,uint64_t address,size_t size,void*expected,const void*desired,bool*exchanged
+){
+	if(!state||!expected||!desired||!exchanged||!size||(size&(size-1))||size>16)return EINVAL;
+	if(address>UINTN_MAX||size>UINTN_MAX-address||(address&(size-1)))return EFAULT;
+	int error=EFAULT;
+	spinlock_lock(&state->domain->mm->lock);
+	vm_area*area=physical_area_locked(state,(uintn_t)address,VM_READ|VM_WRITE);
+	if(area&&size<=area->end-address){
+		error=arm64_atomic_compare_exchange((void*)mm_phys_to_virt((uintn_t)address),size,expected,desired,exchanged);
+	}
+	spinlock_unlock(&state->domain->mm->lock);
+	return error;
 }
 
 int efi_arm64_physical_elements(

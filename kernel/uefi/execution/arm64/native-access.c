@@ -91,6 +91,25 @@ abort:
 	task_exit_signal(error==ENOMEM?SIGKILL:error==ENOSYS?SIGILL:SIGSEGV);
 }
 
+bool efi_arm64_cpu_atomic_fault(efi_execution*image,cpu_context_aarch64*frame){
+	if(!image||!frame||frame->esr_data.EC!=ESR_EC_UNKNOWN)return false;
+	efi_arm64_cpu_state*state;
+	int error=efi_arm64_cpu_begin(image->domain,&state);
+	if(!error){
+		/* v8.0 hosts decode LSE as Undefined before translating its operand.
+		 * Execute only recognized atomics here, with the same ownership and
+		 * fault checks used by upper-address Data Aborts on newer hosts. */
+		error=efi_arm64_emulate_atomic_locked(state,frame);
+		efi_arm64_cpu_end(state);
+	}
+	if(!error)return true;
+	if(error==ENOSYS)return false;
+	if(error==EFAULT&&efi_arm64_exception_route(image,frame))return true;
+	if(error==ECANCELED)task_exit_signal(SIGKILL);
+	efi_execution_abort(image,frame->elr,"invalid translated atomic access");
+	task_exit_signal(error==ENOMEM?SIGKILL:SIGSEGV);
+}
+
 int efi_arm64_cpu_resume(efi_domain*domain){
 	efi_arm64_cpu_state*state;
 	int error=efi_arm64_cpu_begin(domain,&state);

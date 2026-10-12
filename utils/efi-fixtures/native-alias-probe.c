@@ -96,6 +96,43 @@ static efi_status benchmark(efi_system_table*system,volatile uint64_t*upper,uint
 	return system->con_stdout->output_string(system->con_stdout,text);
 }
 
+static bool atomic_tests(volatile uint64_t*upper,uint64_t*physical){
+	uint64_t first=0,second=0,increment=1;
+	uint32_t retry=0;
+	*upper=0;
+	for(unsigned i=0;i<128;i++){
+		__asm__ volatile(
+			"1: ldxr %0, [%3]\n"
+			"add %1, %0, %4\n"
+			"stxr %w2, %1, [%3]\n"
+			"cbnz %w2, 1b\n"
+			:"=&r"(first),"=&r"(second),"=&r"(retry):"r"(upper),"r"(increment):"memory"
+		);
+		if(first!=i||second!=i+1||physical[0]!=i+1)return false;
+	}
+	for(unsigned i=0;i<128;i++){
+		__asm__ volatile(".arch_extension lse\n ldaddal %2, %0, [%1]":"=r"(first):"r"(upper),"r"(increment):"memory");
+		if(first!=128+i||physical[0]!=129+i)return false;
+	}
+	first=256,second=37;
+	__asm__ volatile("casal %0, %2, [%1]":"+r"(first):"r"(upper),"r"(second):"memory");
+	if(first!=256||physical[0]!=37)return false;
+	first=256;
+	__asm__ volatile("casal %0, %2, [%1]":"+r"(first):"r"(upper),"r"(second):"memory");
+	if(first!=37||physical[0]!=37)return false;
+	physical[2]=7,physical[3]=~UINT64_C(7);
+	uint64_t mask=UINT64_MAX;
+	__asm__ volatile(
+		"1: ldaxp %0, %1, [%3]\n"
+		"add %0, %0, #1\n"
+		"eor %1, %0, %4\n"
+		"stlxp %w2, %0, %1, [%3]\n"
+		"cbnz %w2, 1b\n"
+		:"=&r"(first),"=&r"(second),"=&r"(retry):"r"(upper+2),"r"(mask):"memory"
+	);
+	return physical[2]==8&&physical[3]==~UINT64_C(8)&&first==8&&second==~UINT64_C(8);
+}
+
 efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!image||!system||!system->boot_services)return EFI_INVALID_PARAMETER;
 	efi_boot_services*boot=system->boot_services;
@@ -197,6 +234,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	);
 	if(destination!=ALIAS_UPPER_BASE+96)return EFI_DEVICE_ERROR;
 	for(unsigned i=0;i<4;i++)if(physical[i]!=physical[i+8])return EFI_DEVICE_ERROR;
+	if(!atomic_tests(upper,physical))return EFI_DEVICE_ERROR;
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_BENCHMARK){
 		status=benchmark(system,upper,physical);
 		if(status!=EFI_SUCCESS)return status;

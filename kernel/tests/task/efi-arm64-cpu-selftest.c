@@ -28,8 +28,8 @@ static void unsupported_instruction_test(efi_domain*domain){
 		"allocate an actual pinned instruction page for exception syndrome validation"
 	);
 	if(!allocated)return;
-	uint32_t instruction=UINT32_C(0xc85ffc20); /* LDAXR X0,[X1] */
-	check(!mm_copy_to_user(domain->mm,code,&instruction,sizeof(instruction)),"populate a real unsupported exclusive instruction");
+	uint32_t instruction=UINT32_C(0x7dc00020); /* reserved SIMD width */
+	check(!mm_copy_to_user(domain->mm,code,&instruction,sizeof(instruction)),"populate a real reserved instruction");
 	efi_arm64_cpu_state*state;
 	if(check(!efi_arm64_cpu_begin(domain,&state),"lock the firmware CPU state for a translated instruction test")){
 		cpu_context_aarch64 frame={
@@ -42,6 +42,24 @@ static void unsupported_instruction_test(efi_domain*domain){
 			check(
 				efi_arm64_emulate_memory_locked(state,&frame)==ENOSYS&&frame.esr==UINT64_C(0x02000000)&&!frame.far&&frame.elr==code,
 				"undefined instruction syndrome retains IL32 and clears data-abort ISS/FAR without advancing PC"
+			);
+			instruction=UINT32_C(0xf8200022); /* LDADD X0,X2,[X1] */
+			uint64_t value=7,observed=0;
+			check(
+				!mm_copy_to_user(domain->mm,code,&instruction,sizeof(instruction))&&
+				!mm_copy_to_user(domain->mm,code+128,&value,sizeof(value)),"prepare an actual owned LSE instruction and operand"
+			);
+			frame=(cpu_context_aarch64){.elr=code,.x0=1,.x1=code+128,.x2=UINT64_MAX,.esr=UINT64_C(0x02000000)};
+			check(
+				!efi_arm64_emulate_atomic_locked(state,&frame)&&frame.x2==7&&frame.elr==code+4&&
+				!mm_copy_from_user(domain->mm,&observed,code+128,sizeof(observed))&&observed==8,
+				"Undefined LSE on a v8.0 host executes against owned identity backing"
+			);
+			frame=(cpu_context_aarch64){.elr=code,.x0=1,.x1=code+129,.x2=UINT64_MAX,.esr=UINT64_C(0x02000000)};
+			check(
+				efi_arm64_emulate_atomic_locked(state,&frame)==EFAULT&&frame.elr==code&&frame.x2==UINT64_MAX&&
+				frame.esr==UINT64_C(0x92000061)&&frame.far==code+129,
+				"Undefined atomics report an actual Data Abort with write/alignment syndrome for invalid operands"
 			);
 		}
 		efi_arm64_cpu_end(state);
@@ -82,16 +100,45 @@ static void physical_element_tests(efi_domain*domain,uint64_t foreign){
 			efi_arm64_physical_elements(state,address,copied,65,8,0,false)==EINVAL,
 			"reject invalid element widths, offsets and unbounded transfers before copying"
 		);
+		const unsigned atomic_sizes[]={1,2,4,8,16};
+		for(unsigned i=0;i<ARRAY_SIZE(atomic_sizes);i++){
+			uint64_t expected[2]={0},desired[2]={17,19},observed[2]={0};
+			bool exchanged=false;
+			unsigned size=atomic_sizes[i];
+			int error=efi_arm64_physical_copy(state,address,expected,size,false);
+			if(!error)error=efi_arm64_physical_compare_exchange(state,address,size,expected,desired,&exchanged);
+			if(!error)error=efi_arm64_physical_copy(state,address,observed,size,false);
+			check(!error&&exchanged&&!memcmp(desired,observed,size),"real owned physical atomics exchange each scalar/pair width");
+			expected[0]^=UINT64_C(0xff);
+			exchanged=true;
+			check(
+				!efi_arm64_physical_compare_exchange(state,address,size,expected,desired,&exchanged)&&!exchanged&&
+				!memcmp(expected,observed,size),"a mismatching owned CAS returns actual bytes without replacing them"
+			);
+		}
+		bool exchanged=false;
+		check(
+			efi_arm64_physical_compare_exchange(state,address+1,8,pattern,copied,&exchanged)==EFAULT&&
+			efi_arm64_physical_compare_exchange(state,foreign,8,pattern,copied,&exchanged)==EFAULT,
+			"physical atomics reject misalignment and foreign backing before accessing memory"
+		);
 		efi_arm64_cpu_end(state);
 	}
 	check(efi_domain_protect_owned(domain,address+PAGE_SIZE,1,efi_loader_data,VM_READ)==EFI_SUCCESS,"protect the second transfer page");
 	if(!efi_arm64_cpu_begin(domain,&state)){
 		check(efi_arm64_physical_elements(state,address+PAGE_SIZE,pattern,32,1,0,true)==EFAULT,"batched stores retain current readonly protection");
+		bool exchanged=false;
+		check(
+			efi_arm64_physical_compare_exchange(state,address+PAGE_SIZE,8,pattern,copied,&exchanged)==EFAULT,
+			"even mismatching atomic comparisons require writable backing"
+		);
 		efi_arm64_cpu_end(state);
 	}
 	check(efi_domain_free_owned(domain,address,2)==EFI_SUCCESS,"release physical transfer backing");
 	if(!efi_arm64_cpu_begin(domain,&state)){
 		check(efi_arm64_physical_elements(state,address,copied,8,8,0,false)==EFAULT,"batched transfer rejects revoked backing");
+		bool exchanged=false;
+		check(efi_arm64_physical_compare_exchange(state,address,8,pattern,copied,&exchanged)==EFAULT,"physical atomics reject revoked backing");
 		efi_arm64_cpu_end(state);
 	}
 }
