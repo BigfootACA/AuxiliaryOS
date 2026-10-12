@@ -58,6 +58,7 @@ static int selftest(void){
 	file_unref(f);
 	passed=failed=0;
 	native("/efi/native-alias-probe.efi",false);
+	native("/efi/cached-register-probe.efi",false);
 	native("/efi/native-alias-write-fault.efi",true);
 	native("/efi/native-alias-foreign-fault.efi",true);
 	native("/efi/native-alias-release-fault.efi",true);

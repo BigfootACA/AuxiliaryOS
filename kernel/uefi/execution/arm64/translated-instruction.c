@@ -116,8 +116,7 @@ static int fetch(void*context,uint64_t address,uint32_t*instruction){
 	instruction_memory*memory=context;
 	efi_arm64_cpu_state*state=memory->state;
 	mm_struct*view=state->native_active?state->native_mm:state->domain->mm;
-	if(!efi_guest_memory_range(view,address,sizeof(*instruction),VM_READ|VM_EXEC))return ENOSYS;
-	return mm_copy_from_user(view,instruction,address,sizeof(*instruction));
+	return mm_copy_from_executable(view,instruction,address,sizeof(*instruction));
 }
 
 static int compare_exchange(

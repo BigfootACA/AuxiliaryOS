@@ -32,6 +32,20 @@ $(O)/utils/efi-fixtures/native-alias-probe.c.o: $(TOPDIR)/utils/efi-fixtures/nat
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/cached-register-probe.c.o: $(TOPDIR)/utils/efi-fixtures/cached-register-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/cached-register.S.o: $(TOPDIR)/utils/efi-fixtures/cached-register.S
+	@mkdir -p $(@D)
+	$(CC) -D_ASM_FILE -ffreestanding -nostdlib -fno-pic -fno-pie -c $< -o $@
+
+$(O)/utils/efi-fixtures/cached-register-probe.elf: $(O)/utils/efi-fixtures/cached-register-probe.c.o \
+	$(O)/utils/efi-fixtures/cached-register.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/upper-memory-bench.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_BENCHMARK -c $< -o $@

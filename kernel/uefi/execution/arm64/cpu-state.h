@@ -18,6 +18,8 @@ extern int efi_arm64_cpu_bind(struct efi_execution*image);
 extern int efi_arm64_cpu_read(efi_domain*domain,arm64_stage1_register reg,uint64_t*value);
 extern int efi_arm64_cpu_write(efi_domain*domain,arm64_stage1_register reg,uint64_t value);
 #if defined(HAVE_cpu_context_aarch64)
+/* image is the live task binding, which retains its CPU attachment and MM views. */
+extern int efi_arm64_cpu_fetch_instruction(struct efi_execution*image,uint64_t address,uint32_t*instruction);
 extern int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_stage1_register reg,uint64_t value);
 extern bool efi_arm64_cpu_atomic_fault(struct efi_execution*image,cpu_context_aarch64*frame);
 #endif

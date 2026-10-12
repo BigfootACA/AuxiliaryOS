@@ -7,6 +7,7 @@
 #include<reference/sctlr.h>
 #include"arm64/cpu-state.h"
 #include"arm64/thread-state.h"
+#include<arch/arm64/emulated-atomic.h>
 
 #define EFI_ARM64_SYSREG(op0,op1,crn,crm,op2) (((op0)<<14)|((op1)<<11)|((crn)<<7)|((crm)<<3)|(op2))
 #define EFI_ARM64_MRS_MASK UINT32_C(0xFFF00000)
@@ -197,8 +198,8 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	uint64_t value;
 	if(context->arch!=ARCH_ARM64)return false;
 	if(cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS&&cpu->esr_data.EC!=ESR_EC_UNKNOWN)return false;
-	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&efi_arm64_cpu_atomic_fault(image,cpu))return true;
-	if(mm_copy_from_user(image->domain->mm,&instruction,cpu->elr,sizeof(instruction)))return false;
+	if(efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction))return false;
+	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&arm64_atomic_instruction_candidate(instruction)&&efi_arm64_cpu_atomic_fault(image,cpu))return true;
 	uint32_t opcode=instruction&EFI_ARM64_MRS_MASK;
 	if(opcode!=EFI_ARM64_MRS_OPCODE&&opcode!=EFI_ARM64_MSR_OPCODE){
 		if(efi_arm64_pstate_instruction(image,cpu,instruction))return true;

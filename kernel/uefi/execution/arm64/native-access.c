@@ -10,6 +10,23 @@
 #include<kernel/mm/memory.h>
 #include<kernel/task/signal.h>
 
+int efi_arm64_cpu_fetch_instruction(efi_execution*image,uint64_t address,uint32_t*instruction){
+	if(!image||!image->domain||!instruction||!image->arm64_translation_state)return EINVAL;
+	if(address>UINTN_MAX||(address&3U))return EFAULT;
+	efi_arm64_cpu_state*state=image->arm64_translation_state;
+	if(state->domain!=image->domain)return EINVAL;
+	/* The live binding retains this attachment. Pin the selected MM before
+	 * dropping the selector lock; revocation/protection and copying are
+	 * checked together under its VMA lock, without a logical translation. */
+	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+	mm_struct*view=mm_ref(state->native_active?state->native_mm:image->domain->mm);
+	spinlock_unlock_irqrestore(&state->translation_lock,flags);
+	if(!view)return ECANCELED;
+	int error=mm_copy_from_executable(view,instruction,(uintn_t)address,sizeof(*instruction));
+	mm_unref(view);
+	return error;
+}
+
 int efi_arm64_cpu_memory_access(efi_execution*image,mm_struct*mm,const exec_memory_access*access){
 	if(!image||!access||mm!=image->domain->mm)return ENOSYS;
 	efi_arm64_cpu_state*state=image->arm64_translation_state;

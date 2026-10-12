@@ -134,6 +134,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-sample.fv")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-probe.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-write-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-release-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-upper-write-fault.efi")
@@ -192,6 +193,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi" "$LOGDIR/initramfs/efi
 cp "$BUILD_DIR/utils/efi-fixtures/fv-sample.fv" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{cache-probe,cache-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{mmu-probe,mmu-fault}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/cached-register-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{mmu-probe,mmu-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-release-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-release-fault}.efi
@@ -380,6 +383,7 @@ run_case(){
 	grep -aEq 'EFI ARM64 CPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 native self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI cached privilege instructions retained before TLBI and replaced after TLBI' "$log"
 	grep -aq 'EFI logical EL1 MMU and ownership probe passed' "$log"
 	grep -aEq 'ARM64 thread CPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 exceptions self test done: [1-9][0-9]* passed, 0 failed' "$log"

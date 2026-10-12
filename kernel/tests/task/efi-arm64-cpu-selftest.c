@@ -90,17 +90,50 @@ static void table_reader_tests(efi_domain*domain,uintn_t data,uint64_t foreign){
 	check(efi_domain_free_owned(domain,copy,1)==EFI_SUCCESS,"release the writable customer root");
 }
 
-static void unsupported_instruction_test(efi_domain*domain){
+static void unsupported_instruction_test(efi_domain*domain,efi_domain*other){
 	uintn_t code=0;
 	bool allocated=check(
 		efi_domain_allocate_owned(domain,efi_loader_code,1,VM_READ|VM_WRITE|VM_EXEC,&code)==EFI_SUCCESS,
 		"allocate an actual pinned instruction page for exception syndrome validation"
 	);
 	if(!allocated)return;
+	efi_execution*image=zalloc(sizeof(*image));
+	if(!check(image!=NULL,"allocate a bound execution fixture for protected instruction reads")){
+		(void)efi_domain_free_owned(domain,code,1);
+		return;
+	}
+	image->domain=domain;
+	uintn_t foreign=0;
+	bool foreign_allocated=check(
+		efi_domain_allocate_owned(other,efi_loader_code,1,VM_READ|VM_EXEC,&foreign)==EFI_SUCCESS,
+		"allocate executable code in a different Runtime"
+	);
 	uint32_t instruction=UINT32_C(0x7dc00020); /* reserved SIMD width */
 	check(!mm_copy_to_user(domain->mm,code,&instruction,sizeof(instruction)),"populate a real reserved instruction");
 	efi_arm64_cpu_state*state;
 	if(check(!efi_arm64_cpu_begin(domain,&state),"lock the firmware CPU state for a translated instruction test")){
+		image->arm64_translation_state=state;
+		uint32_t fetched=0;
+		check(
+			!efi_arm64_cpu_fetch_instruction(image,code,&fetched)&&fetched==instruction,
+			"fetch the owned instruction from its actual mapped RX view"
+		);
+		check(
+			efi_arm64_cpu_fetch_instruction(image,code+1,&fetched)==EFAULT&&
+			efi_arm64_cpu_fetch_instruction(NULL,code,&fetched)==EINVAL&&
+			efi_arm64_cpu_fetch_instruction(image,code,NULL)==EINVAL,
+			"instruction fetch rejects bad alignment and invalid bound arguments"
+		);
+		if(foreign_allocated)check(
+			efi_arm64_cpu_fetch_instruction(image,foreign,&fetched)==EFAULT,
+			"another Runtime's executable allocation is not an instruction source"
+		);
+		image->domain=other;
+		check(
+			efi_arm64_cpu_fetch_instruction(image,code,&fetched)==EINVAL,
+			"a mismatched CPU attachment never selects another Runtime's view"
+		);
+		image->domain=domain;
 		cpu_context_aarch64 frame={
 			.elr=code,
 			.far=UINT64_C(0xfffff00000000000),
@@ -145,7 +178,13 @@ static void unsupported_instruction_test(efi_domain*domain){
 		}
 		efi_arm64_cpu_end(state);
 	}
+	check(efi_domain_protect_owned(domain,code,1,efi_loader_code,VM_READ|VM_WRITE)==EFI_SUCCESS,"remove instruction execute permission");
+	uint32_t fetched=0;
+	check(efi_arm64_cpu_fetch_instruction(image,code,&fetched)==EFAULT,"current NX protection rejects instruction fetch despite readable backing");
 	check(efi_domain_free_owned(domain,code,1)==EFI_SUCCESS,"release the pinned instruction and revoke its cached alias");
+	check(efi_arm64_cpu_fetch_instruction(image,code,&fetched)==EFAULT,"the execution view cannot read released instructions");
+	free(image);
+	if(foreign_allocated)check(efi_domain_free_owned(other,foreign,1)==EFI_SUCCESS,"release the independent instruction allocation");
 }
 
 static void physical_element_tests(efi_domain*domain,uint64_t foreign){
@@ -290,7 +329,7 @@ static void model_tests(void){
 	check(efi_domain_free_owned(domain,address,1)==EFI_SUCCESS,"release firmware data allocation");
 	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1)&&
 		((par>>1)&63U)==ARM64_STAGE1_TRANSLATION+3,"remove the identity leaf after freeing its allocation");
-	unsupported_instruction_test(domain);
+	unsupported_instruction_test(domain,other);
 	physical_element_tests(domain,foreign_root);
 	efi_domain_begin_abort(domain);
 	check(efi_arm64_cpu_resume(domain)==ECANCELED,"Runtime retirement cancels native activation before changing hardware");
