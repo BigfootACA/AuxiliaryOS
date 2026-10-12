@@ -86,7 +86,7 @@ static noreturn void fatal_exception(uint32_t vector,cpu_context*ctx){
 	}
 	__memset_fallback(&last_crash,0,sizeof(last_crash));
 	__memcpy_fallback(&last_crash,ctx,CPU_CONTEXT_FRAME_SIZE);
-	spinlock_set_enabled(false);
+	/* Fatal diagnostics precede panic_stop; other CPUs must retain locking. */
 	libc_implement_init_fallback();
 	cpu_send();
 	log_feature_disable(LOG_FEATURE_FAST_FLUSH);

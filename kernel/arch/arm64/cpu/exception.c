@@ -183,7 +183,8 @@ static void fatal_exception(exception_type type,cpu_context*ctx){
 	}
 	last_crash_cpu=cur_crash;
 	__memcpy_fallback(&last_crash,ctx,sizeof(cpu_context));
-	spinlock_set_enabled(false);
+	/* Other CPUs still run until panic_stop. Keep their scheduler, allocator
+	 * and device locks effective while this CPU records the fatal exception. */
 	libc_implement_init_fallback();
 	cpu_send();
 	log_feature_disable(LOG_FEATURE_FAST_FLUSH);
