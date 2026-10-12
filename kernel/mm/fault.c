@@ -39,6 +39,7 @@
 #include<kernel/filesystem.h>
 #include<kernel/task.h>
 #include<kernel/vma.h>
+#include<kernel/task/exec.h>
 
 static uint64_t fault_count=0;
 
@@ -163,6 +164,7 @@ bool mm_handle_fault(cpu_context*ctx){
 	if(!classify(ctx,&fi))return false;
 	// a fault we cannot even classify is never silently swallowed
 	if(fi.kind==FAULT_OTHER)return false;
+	if(fi.user&&exec_task_memory_fault(task_current(),ctx))return true;
 	// the kernel vmalloc window populates itself on first touch
 	if(mm_vmalloc_fault(&fi)){
 		fault_count++;

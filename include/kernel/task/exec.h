@@ -20,12 +20,28 @@ struct task;
 struct cpu_context;
 typedef struct exec_binding exec_binding;
 
+typedef enum exec_memory_operation{
+	EXEC_MEMORY_PROBE,
+	EXEC_MEMORY_READ,
+	EXEC_MEMORY_WRITE,
+}exec_memory_operation;
+
+typedef struct exec_memory_access{
+	exec_memory_operation operation;
+	uintn_t address;
+	void*buffer;
+	size_t size;
+	uint32_t permissions;
+}exec_memory_access;
+
 typedef struct exec_binding_ops{
 	int(*attach)(exec_binding*binding,struct task*owner);
 	void(*release)(exec_binding*binding,struct task*owner);
 	bool(*syscall)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	bool(*fault)(exec_binding*binding,struct task*owner,struct cpu_context*context);
 	void(*resume)(exec_binding*binding,struct task*owner,struct cpu_context*context);
+	bool(*memory_fault)(exec_binding*binding,struct task*owner,struct cpu_context*context);
+	int(*memory_access)(exec_binding*binding,struct task*owner,struct mm_struct*mm,const exec_memory_access*access);
 }exec_binding_ops;
 
 struct exec_binding{
@@ -107,6 +123,9 @@ extern int exec_task_adopt(struct task*owner,exec_image*image);
 extern void exec_task_release(struct task*owner);
 extern bool exec_task_syscall(struct task*owner,struct cpu_context*context);
 extern bool exec_task_fault(struct task*owner,struct cpu_context*context);
+extern bool exec_task_memory_fault(struct task*owner,struct cpu_context*context);
+/* ENOSYS leaves ordinary user addressing to MM. Any other result is final. */
+extern int exec_task_memory_access(struct task*owner,struct mm_struct*mm,const exec_memory_access*access);
 extern void exec_task_resume(struct task*owner,struct cpu_context*context);
 
 #if defined(INITDATA)&&defined(HAVE_exec_loader_handler)

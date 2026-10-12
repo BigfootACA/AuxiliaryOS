@@ -1,6 +1,7 @@
 #define TAG "vma"
 #include"vma-private.h"
 #include<kernel/mm/cache.h>
+#include<kernel/task/exec.h>
 
 static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
 
@@ -191,6 +192,9 @@ int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
 	vm_area*a;
 	void*k;
 	if(unlikely(!mm||!dst))RET(EINVAL);
+	exec_memory_access access={.operation=EXEC_MEMORY_READ,.address=src,.buffer=dst,.size=len,.permissions=VM_READ};
+	int delegated=exec_task_memory_access(task_current(),mm,&access);
+	if(delegated!=ENOSYS)return delegated;
 	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(src+len<src))RET(EFAULT);
 	while(done<len){
@@ -216,6 +220,9 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
 	vm_area*a;
 	void*k;
 	if(unlikely(!mm||!src))RET(EINVAL);
+	exec_memory_access access={.operation=EXEC_MEMORY_WRITE,.address=dst,.buffer=(void*)src,.size=len,.permissions=VM_WRITE};
+	int delegated=exec_task_memory_access(task_current(),mm,&access);
+	if(delegated!=ENOSYS)return delegated;
 	if(unlikely(dst<VIRT_USER_START||dst+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(dst+len<dst))RET(EFAULT);
 	while(done<len){

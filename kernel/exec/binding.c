@@ -42,6 +42,18 @@ bool exec_task_fault(task*owner,cpu_context*context){
 	return false;
 }
 
+bool exec_task_memory_fault(task*owner,cpu_context*context){
+	exec_binding*binding=owner?owner->exec_binding:NULL;
+	if(binding&&binding->ops->memory_fault)return binding->ops->memory_fault(binding,owner,context);
+	return false;
+}
+
+int exec_task_memory_access(task*owner,struct mm_struct*mm,const exec_memory_access*access){
+	exec_binding*binding=owner?owner->exec_binding:NULL;
+	if(binding&&binding->ops->memory_access)return binding->ops->memory_access(binding,owner,mm,access);
+	return ENOSYS;
+}
+
 void exec_task_resume(task*owner,cpu_context*context){
 	sched_handoff_checkpoint();
 	exec_binding*binding=owner?owner->exec_binding:NULL;
