@@ -4,6 +4,7 @@
 #include"retained-binding-private.h"
 #include<kernel/mm/inventory.h>
 #include<platform.h>
+#include"arm64/cpu-state.h"
 
 static int prepare(kexec_plan*plan,void*context){
 	efi_boot_exit*exit=context;
@@ -69,6 +70,9 @@ static void commit(kexec_plan*plan,void*context){
 	arm_disable_exceptions();
 	PANIC_IF(irq_retirement_stop(&exit->interrupts),"EFI handoff interrupt retirement failed");
 	PANIC_IF(!efi_execution_retained_activate(exit->runtime),"EFI handoff Runtime activation failed");
+	/* Activation finalizes stub permissions. Only existing, already preserved
+	 * table pages may change here; the firmware view must match the final RS. */
+	PANIC_IF(efi_arm64_cpu_invalidate(exit->image->domain),"EFI handoff firmware translation finalization failed");
 	kexec_arm64_enter(exit->architecture);
 }
 

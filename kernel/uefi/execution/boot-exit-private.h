@@ -24,6 +24,7 @@ typedef struct efi_boot_exit{
 	uintn_t key;
 	bool notifications_sent;
 	bool tasks_frozen;
+	bool architecture_held;
 }efi_boot_exit;
 
 extern const kexec_backend_ops efi_boot_exit_backend;

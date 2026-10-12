@@ -3,6 +3,7 @@
 #include"boot-exit-private.h"
 #include"retained-binding-private.h"
 #include<kernel/mm/inventory.h>
+#include"arm64/cpu-state.h"
 
 static kexec_target continuation(const cpu_context_aarch64*cpu){
 	kexec_target target={
@@ -28,6 +29,7 @@ void efi_boot_exit_release(efi_execution*image){
 	if(image->domain->boot_exit_owner==(uintn_t)image)image->domain->boot_exit_owner=0;
 	spinlock_unlock(&image->domain->event_lock);
 	if(exit->plan)(void)kexec_plan_destroy(exit->plan);
+	if(exit->architecture_held)efi_arm64_cpu_unseal(image->domain);
 	if(exit->runtime)efi_execution_retained_release(exit->runtime);
 	free(exit);
 }
@@ -53,6 +55,11 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	image->boot_exit=exit;
 	if(!exit->plan)status=EFI_OUT_OF_RESOURCES;
 	else status=efi_execution_retained_hold(image->domain,exit->plan,&exit->runtime);
+	if(status==EFI_SUCCESS){
+		int error=efi_arm64_cpu_hold(image->domain,exit->plan);
+		if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_UNSUPPORTED;
+		else exit->architecture_held=true;
+	}
 	if(status==EFI_SUCCESS&&exit->runtime->runtime->state->reset==EFI_RETAINED_RESET_UNAVAILABLE)status=EFI_UNSUPPORTED;
 	if(status==EFI_SUCCESS){
 		int error=kexec_plan_prepare(exit->plan,&efi_boot_exit_backend,exit);
@@ -133,6 +140,11 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 	}
 	spinlock_unlock(&image->domain->event_lock);
 	if(pending)return false;
+	if(efi_arm64_cpu_invalidate(image->domain)){
+		efi_boot_exit_release(image);
+		*status=EFI_INVALID_PARAMETER;
+		return true;
+	}
 	if(!mm_inventory_snapshot_valid(exit->key)){
 		*status=EFI_INVALID_PARAMETER;
 		return true;
