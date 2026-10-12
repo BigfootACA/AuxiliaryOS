@@ -4,6 +4,7 @@
 #include"retained-binding-private.h"
 #include<kernel/mm/inventory.h>
 #include"arm64/cpu-state.h"
+#include"service-trace.h"
 
 static kexec_target continuation(const cpu_context_aarch64*cpu){
 	kexec_target target={
@@ -46,12 +47,14 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	 * loader which applied their physical relocations. */
 	if(runtime_driver)return EFI_UNSUPPORTED;
 	efi_status status=efi_execution_retained_prepare(image->domain);
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_PREPARE_RUNTIME,status,0,cpu->x1);
 	if(status!=EFI_SUCCESS)return status;
 	efi_boot_exit*exit=zalloc(sizeof(*exit));
 	if(!exit)return EFI_OUT_OF_RESOURCES;
 	exit->image=image;
 	exit->target=continuation(cpu);
 	int capture=efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,NULL);
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_CAPTURE_CONTEXT,capture?EFI_UNSUPPORTED:EFI_SUCCESS,capture,cpu->x1);
 	if(capture){
 		free(exit);
 		return EFI_UNSUPPORTED;
@@ -60,8 +63,10 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	image->boot_exit=exit;
 	if(!exit->plan)status=EFI_OUT_OF_RESOURCES;
 	else status=efi_execution_retained_hold(image->domain,exit->plan,&exit->runtime);
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_HOLD_RUNTIME,status,0,cpu->x1);
 	if(status==EFI_SUCCESS){
 		int error=efi_arm64_cpu_hold(image->domain,exit->plan);
+		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_HOLD_TRANSLATION,error?EFI_UNSUPPORTED:EFI_SUCCESS,error,cpu->x1);
 		if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_UNSUPPORTED;
 		else exit->architecture_held=true;
 	}
@@ -71,6 +76,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	}
 	if(status==EFI_SUCCESS){
 		int error=kexec_plan_prepare(exit->plan,&efi_boot_exit_backend,exit);
+		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_PREPARE_MACHINE,error?EFI_UNSUPPORTED:EFI_SUCCESS,error,cpu->x1);
 		if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_UNSUPPORTED;
 	}
 	if(status==EFI_SUCCESS){
@@ -79,6 +85,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 		spinlock_unlock(&image->domain->event_lock);
 		int error=callbacks?EBUSY:sched_handoff_begin(exit->scheduler,1000);
 		if(!error)error=sched_handoff_freeze(exit->scheduler,1000);
+		efi_service_trace_handoff_scheduler(image,exit->scheduler,error?EFI_NOT_READY:EFI_SUCCESS,error,cpu->x1);
 		if(error)status=EFI_NOT_READY;
 		else exit->tasks_frozen=true;
 	}
@@ -137,6 +144,7 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	image->continuation=(efi_event_continuation){.type=EFI_EVENT_CONTINUE_BOOT_EXIT};
 	status=EFI_SUCCESS;
 done:
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_REQUEST_MAP,status,0,cpu->x1);
 	cpu->x0=status;
 	return true;
 }
@@ -166,7 +174,9 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		*status=EFI_INVALID_PARAMETER;
 		return true;
 	}
-	if(efi_arm64_cpu_finalize(image->domain)){
+	int finalized=efi_arm64_cpu_finalize(image->domain);
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_FINAL_TRANSLATION,finalized?EFI_INVALID_PARAMETER:EFI_SUCCESS,finalized,exit->key);
+	if(finalized){
 		efi_boot_exit_release(image);
 		*status=EFI_INVALID_PARAMETER;
 		return true;
@@ -177,19 +187,23 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		capture=kexec_plan_update_target(exit->plan,&exit->target);
 	}
 	if(!capture)capture=kexec_arm64_set_mmu(exit->architecture,&exit->mmu);
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_VALIDATE_CONTEXT,capture?EFI_UNSUPPORTED:EFI_SUCCESS,capture,exit->key);
 	if(capture){
 		efi_boot_exit_release(image);
 		*status=EFI_UNSUPPORTED;
 		return true;
 	}
 	if(!mm_inventory_snapshot_valid(exit->key)){
+		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_FINAL_MAP,EFI_INVALID_PARAMETER,ESTALE,exit->key);
 		*status=EFI_INVALID_PARAMETER;
 		return true;
 	}
 	int error=kexec_plan_quiesce(exit->plan);
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_QUIESCE,error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
 	if(error){
 		*status=error==ESTALE?EFI_INVALID_PARAMETER:EFI_DEVICE_ERROR;
 		return true;
 	}
+	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_COMMIT,EFI_SUCCESS,0,exit->key);
 	kexec_plan_commit(exit->plan);
 }

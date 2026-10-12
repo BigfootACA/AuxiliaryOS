@@ -4,6 +4,7 @@
 #include"execution-private.h"
 #include<value.h>
 #include<kernel/core/cmdline.h>
+#include<kernel/mm/inventory.h>
 
 static bool trace_enabled;
 
@@ -89,5 +90,63 @@ void efi_service_trace_return(efi_service_trace_call call,efi_execution*image,ta
 	(void)image;
 	(void)owner;
 	(void)context;
+#endif
+}
+
+void efi_service_trace_handoff(
+	efi_execution*image,efi_service_trace_handoff_stage stage,
+	efi_status status,int error,uint64_t key
+){
+#if defined(HAVE_cpu_context_aarch64)
+	if(!trace_enabled||!image)return;
+	task*owner=task_current();
+	efi_service_trace_record record={
+		.domain=image->domain->id,
+		.task=owner?owner->pid:0,
+		.image=image->current?image->current->base:0,
+		.service=EFI_SVC_EXIT_BOOT_SERVICES,
+		.phase=EFI_SERVICE_TRACE_HANDOFF,
+		.handoff_stage=stage,
+		.handoff_status=status,
+		.handoff_error=error,
+		.memory_map_key=key,
+		.inventory_version=mm_inventory_version(),
+	};
+	(void)append(&record);
+#else
+	(void)image;
+	(void)stage;
+	(void)status;
+	(void)error;
+	(void)key;
+#endif
+}
+
+void efi_service_trace_handoff_scheduler(efi_execution*image,sched_handoff*handoff,efi_status status,int error,uint64_t key){
+#if defined(HAVE_cpu_context_aarch64)
+	if(!trace_enabled||!image||!handoff)return;
+	sched_handoff_info info={0};
+	if(sched_handoff_query(handoff,&info))return;
+	task*owner=task_current();
+	efi_service_trace_record record={
+		.domain=image->domain->id,
+		.task=owner?owner->pid:0,
+		.service=EFI_SVC_EXIT_BOOT_SERVICES,
+		.phase=EFI_SERVICE_TRACE_HANDOFF,
+		.handoff_stage=EFI_HANDOFF_TRACE_FREEZE_TASKS,
+		.handoff_status=status,
+		.handoff_error=error,
+		.memory_map_key=key,
+		.inventory_version=mm_inventory_version(),
+		.blocking_task=info.blocking_task,
+		.blocking_reason=info.blocking_reason,
+	};
+	(void)append(&record);
+#else
+	(void)image;
+	(void)handoff;
+	(void)status;
+	(void)error;
+	(void)key;
 #endif
 }

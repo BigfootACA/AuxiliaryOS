@@ -16,6 +16,8 @@ struct sched_handoff{
 	sched_cpu_stop_callback cpu_stop;
 	void*cpu_stop_context;
 	bool stop_requested;
+	pid_t blocking_task;
+	sched_handoff_blocking_reason blocking_reason;
 };
 
 /* Every token/participant field is protected by sched_lock. */

@@ -8,13 +8,27 @@ bool sched_handoff_requested_locked(task*t){
 }
 
 bool sched_handoff_tasks_ready_locked(sched_handoff*handoff){
+	handoff->blocking_task=0;
+	handoff->blocking_reason=SCHED_HANDOFF_BLOCK_NONE;
 	list*l;
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
 		if(t==handoff->owner||t->is_idle)continue;
-		if(t->oncpu||t->mm_reclaiming||t->mm_releasing)return false;
+		sched_handoff_blocking_reason reason=SCHED_HANDOFF_BLOCK_NONE;
+		if(t->oncpu)reason=SCHED_HANDOFF_BLOCK_ON_CPU;
+		else if(t->mm_reclaiming)reason=SCHED_HANDOFF_BLOCK_RECLAIM;
+		else if(t->mm_releasing)reason=SCHED_HANDOFF_BLOCK_RELEASE;
+		if(reason!=SCHED_HANDOFF_BLOCK_NONE){
+			handoff->blocking_task=t->pid;
+			handoff->blocking_reason=reason;
+			return false;
+		}
 		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
-		if(!t->handoff_frozen)return false;
+		if(!t->handoff_frozen){
+			handoff->blocking_task=t->pid;
+			handoff->blocking_reason=SCHED_HANDOFF_BLOCK_UNFROZEN;
+			return false;
+		}
 	}while((l=list_next(l)));
 	return true;
 }
@@ -32,7 +46,13 @@ bool sched_handoff_cpus_ready_locked(sched_handoff*handoff){
 int sched_handoff_query(sched_handoff*handoff,sched_handoff_info*info){
 	if(!handoff||!info)return EINVAL;
 	sched_lock_acquire();
-	*info=(sched_handoff_info){.state=handoff->state,.owner=handoff->owner->pid,.error=handoff->error};
+	*info=(sched_handoff_info){
+		.state=handoff->state,
+		.owner=handoff->owner->pid,
+		.error=handoff->error,
+		.blocking_task=handoff->blocking_task,
+		.blocking_reason=handoff->blocking_reason,
+	};
 	bool active=sched_active_handoff==handoff;
 	list*l;
 	if((l=list_first(sched_tasks)))do{

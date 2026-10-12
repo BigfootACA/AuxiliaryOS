@@ -5,6 +5,7 @@
 #include<kernel/mm/inventory.h>
 #include<platform.h>
 #include"arm64/cpu-state.h"
+#include"service-trace.h"
 
 static int prepare(kexec_plan*plan,void*context){
 	efi_boot_exit*exit=context;
@@ -33,11 +34,15 @@ static int quiesce(kexec_plan*plan,void*context){
 		if((error=sched_handoff_freeze(exit->scheduler,1000)))return error;
 		exit->tasks_frozen=true;
 	}
-	if((error=device_handoff_drain(exit->devices)))return error;
+	error=device_handoff_drain(exit->devices);
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_DRAIN_DEVICES,error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
+	if(error)return error;
 	uint64_t version;
 	if(!mm_inventory_read_begin(&version)||version!=exit->key)return ESTALE;
 	uintn_t key;
-	if(efi_execution_retained_arm(exit->runtime,&key)!=EFI_SUCCESS)return EIO;
+	efi_status status=efi_execution_retained_arm(exit->runtime,&key);
+	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_ARM_RUNTIME,status,0,exit->key);
+	if(status!=EFI_SUCCESS)return EIO;
 	if(key!=exit->key||!mm_inventory_snapshot_valid(version))return ESTALE;
 	return 0;
 }

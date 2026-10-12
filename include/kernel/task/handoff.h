@@ -18,6 +18,14 @@ typedef enum sched_handoff_state{
 	SCHED_HANDOFF_CANCELLED,
 }sched_handoff_state;
 
+typedef enum sched_handoff_blocking_reason{
+	SCHED_HANDOFF_BLOCK_NONE,
+	SCHED_HANDOFF_BLOCK_ON_CPU,
+	SCHED_HANDOFF_BLOCK_RECLAIM,
+	SCHED_HANDOFF_BLOCK_RELEASE,
+	SCHED_HANDOFF_BLOCK_UNFROZEN,
+}sched_handoff_blocking_reason;
+
 typedef struct sched_handoff_info{
 	sched_handoff_state state;
 	pid_t owner;
@@ -26,6 +34,8 @@ typedef struct sched_handoff_info{
 	size_t secondary_cpus;
 	size_t parked_cpus;
 	int error;
+	pid_t blocking_task;
+	sched_handoff_blocking_reason blocking_reason;
 }sched_handoff_info;
 
 /* -1 releases a binding. CPU indices refer to the permanent CPU registry. */

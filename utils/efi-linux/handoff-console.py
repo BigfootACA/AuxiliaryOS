@@ -9,12 +9,14 @@ import selectors
 import subprocess
 import sys
 import time
+from handoff_diagnostics import capture_handoff
 
 
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True)
     parser.add_argument("--mode", choices=("dt", "acpi", "generated"), default="dt")
+    parser.add_argument("--diagnostics", help="Capture the matching kernel's handoff trace before shutting down a failed VM")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -65,6 +67,8 @@ def run():
                     returned = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x[0-9a-f]+ valid=\d+ exit=-?\d+(?=\r?\n)", output)
                     if returned:
                         failure = "Linux EFI returned before the required handoff: " + returned[0].decode()
+                        if args.diagnostics:
+                            capture_handoff(args.diagnostics)
                         send("poweroff -f\n")
                         state = "failed"
                     elif b"EFI Linux shell ready" in output:

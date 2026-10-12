@@ -8,6 +8,7 @@ import re
 import selectors
 import subprocess
 import time
+from handoff_diagnostics import capture_handoff
 
 
 def run():
@@ -15,6 +16,8 @@ def run():
     parser.add_argument("--log", required=True)
     parser.add_argument("--cpus", type=int, choices=(1, 4), required=True)
     parser.add_argument("--mmu", choices=("on", "off"), default="on")
+    parser.add_argument("--diagnostics", help="Capture handoff checkpoints if the EFI application returns")
+    parser.add_argument("--kernel-elf", help="Matching ELF for the optional checkpoint capture")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -54,6 +57,8 @@ def run():
                         send(f"efi run --runtime {match[1].decode()} /efi/{fixture} {args.cpus}\n")
                         phase = "handoff"
                 if phase == "handoff" and re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=", output):
+                    if args.diagnostics:
+                        capture_handoff(args.diagnostics, args.kernel_elf)
                     raise RuntimeError("EFI MMU application returned before physical continuation")
                 if process.poll() is not None and not selector.get_map():
                     break

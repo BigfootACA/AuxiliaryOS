@@ -20,6 +20,11 @@ case "$HANDOFF_MODE" in
 	dt|acpi|generated);;
 	*)echo 'HANDOFF_MODE must be dt, acpi or generated' >&2;exit 2;;
 esac
+EFI_HANDOFF_TRACE="${EFI_HANDOFF_TRACE:-0}"
+case "$EFI_HANDOFF_TRACE" in
+	0|1);;
+	*)echo 'EFI_HANDOFF_TRACE must be0 or1' >&2;exit 2;;
+esac
 BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in
 	[1-8]);;
@@ -35,6 +40,13 @@ for artifact in kernel.kern initramfs.cpio linux-efi-build/arch/arm64/boot/Image
 done
 LOGDIR="$(mktemp -d "$BUILD_DIR/linux-efi-handoff.XXXXXX")"
 printf 'EFI Linux handoff logs: %s\n' "$LOGDIR"
+diagnostics=()
+boot_commandline='loglevel=6'
+if [ "$EFI_HANDOFF_TRACE" = 1 ];then
+	cp "$BUILD_DIR/kernel.elf" "$LOGDIR/kernel.elf"
+	boot_commandline+=' efi_trace'
+	diagnostics=(--diagnostics "$LOGDIR")
+fi
 mkdir -p "$LOGDIR/initramfs/efi"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
 cp "$BUILD_DIR/linux-efi-build/arch/arm64/boot/Image" "$LOGDIR/initramfs/efi/Linux.efi"
@@ -45,7 +57,7 @@ chmod 755 "$LOGDIR/initramfs/efi/Linux.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
 machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel kvm -cpu host -smp 4 -m 1024M
 	-display none -monitor none -no-reboot -device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
-boot=(-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" -append 'loglevel=6')
+boot=(-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" -append "$boot_commandline")
 dtb="$LOGDIR/dtb.dtb"
 if [ "$HANDOFF_MODE" = acpi ];then
 	AAVMF_CODE="${AAVMF_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}"
@@ -56,7 +68,7 @@ if [ "$HANDOFF_MODE" = acpi ];then
 	mkdir -p "$esp/EFI/BOOT"
 	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
 	cp "$LOGDIR/initramfs.cpio" "$esp/initramfs.cpio"
-	printf 'loglevel=6\n' >"$esp/cmdline.txt"
+	printf '%s\n' "$boot_commandline" >"$esp/cmdline.txt"
 	cp "$AAVMF_VARS" "$LOGDIR/vars.fd"
 	machine+=(-machine acpi=on
 		-drive "if=pflash,format=raw,unit=0,file=$AAVMF_CODE,readonly=on"
@@ -68,6 +80,6 @@ if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then machine+=(-S);fi
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/dtc.log"
 if [ "$HANDOFF_MODE" != acpi ];then boot+=(-dtb "$dtb");fi
-python3 "$TOPDIR/utils/efi-linux/handoff-console.py" --log "$LOGDIR/serial.log" --mode "$HANDOFF_MODE" -- \
+python3 "$TOPDIR/utils/efi-linux/handoff-console.py" --log "$LOGDIR/serial.log" --mode "$HANDOFF_MODE" "${diagnostics[@]}" -- \
 	"$QEMU" "${machine[@]}" "${boot[@]}" -serial stdio -qmp "unix:$LOGDIR/qmp.sock,server=on,wait=off" \
 	-gdb "unix:$LOGDIR/gdb.sock,server=on,wait=off"

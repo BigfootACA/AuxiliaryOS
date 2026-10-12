@@ -8,6 +8,7 @@
 #include<stdbool.h>
 #include<context.h>
 #include<kernel/task/context.h>
+#include<kernel/task/handoff.h>
 #include"service-id.h"
 
 struct efi_execution;
@@ -16,7 +17,26 @@ struct task;
 typedef enum efi_service_trace_phase{
 	EFI_SERVICE_TRACE_ENTER,
 	EFI_SERVICE_TRACE_RETURN,
+	EFI_SERVICE_TRACE_HANDOFF,
 }efi_service_trace_phase;
+
+typedef enum efi_service_trace_handoff_stage{
+	EFI_HANDOFF_TRACE_NONE,
+	EFI_HANDOFF_TRACE_PREPARE_RUNTIME,
+	EFI_HANDOFF_TRACE_CAPTURE_CONTEXT,
+	EFI_HANDOFF_TRACE_HOLD_RUNTIME,
+	EFI_HANDOFF_TRACE_HOLD_TRANSLATION,
+	EFI_HANDOFF_TRACE_PREPARE_MACHINE,
+	EFI_HANDOFF_TRACE_FREEZE_TASKS,
+	EFI_HANDOFF_TRACE_REQUEST_MAP,
+	EFI_HANDOFF_TRACE_FINAL_TRANSLATION,
+	EFI_HANDOFF_TRACE_VALIDATE_CONTEXT,
+	EFI_HANDOFF_TRACE_FINAL_MAP,
+	EFI_HANDOFF_TRACE_DRAIN_DEVICES,
+	EFI_HANDOFF_TRACE_ARM_RUNTIME,
+	EFI_HANDOFF_TRACE_QUIESCE,
+	EFI_HANDOFF_TRACE_COMMIT,
+}efi_service_trace_handoff_stage;
 
 typedef struct efi_service_trace_record{
 	uint64_t sequence;
@@ -31,6 +51,13 @@ typedef struct efi_service_trace_record{
 	efi_service_trace_phase phase;
 	bool transitioned;
 	char variable_name[48];
+	efi_service_trace_handoff_stage handoff_stage;
+	efi_status handoff_status;
+	int handoff_error;
+	uint64_t memory_map_key;
+	uint64_t inventory_version;
+	pid_t blocking_task;
+	sched_handoff_blocking_reason blocking_reason;
 }efi_service_trace_record;
 
 typedef struct efi_service_trace_call{
@@ -45,5 +72,10 @@ typedef struct efi_service_trace_call{
  * Runtime state. ENTER sequence doubles as the immutable matching call id. */
 extern efi_service_trace_call efi_service_trace_enter(struct efi_execution*image,struct task*owner,const cpu_context*context);
 extern void efi_service_trace_return(efi_service_trace_call call,struct efi_execution*image,struct task*owner,const cpu_context*context);
+extern void efi_service_trace_handoff(
+	struct efi_execution*image,efi_service_trace_handoff_stage stage,
+	efi_status status,int error,uint64_t key
+);
+extern void efi_service_trace_handoff_scheduler(struct efi_execution*image,sched_handoff*handoff,efi_status status,int error,uint64_t key);
 
 #endif
