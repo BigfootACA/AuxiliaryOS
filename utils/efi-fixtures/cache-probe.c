@@ -6,6 +6,8 @@ typedef enum cache_probe_instruction{
 	CACHE_PROBE_RETURN_37=0xD28004A0,
 	CACHE_PROBE_RETURN_73=0xD2800920,
 	CACHE_PROBE_RET=0xD65F03C0,
+	CACHE_PROBE_IC_IALLU_X8=0xD5087508,
+	CACHE_PROBE_IC_IALLUIS_X8=0xD5087108,
 }cache_probe_instruction;
 
 void*memcpy(void*destination,const void*source,size_t size){
@@ -54,6 +56,12 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("dc cvac, %0; dc civac, %0"::"r"(allocation.uintn):"memory");
 	synchronize(allocation.uintn);
 	__asm__ volatile("ic iallu; ic ialluis; dsb ish; isb":::"memory");
+	/* SYS aliases may carry an ignored non-XZR operand. An inaccessible
+	 * value must neither be dereferenced nor overwritten by the emulator. */
+	register uint64_t ignored __asm__("x8")=UINT64_MAX;
+	__asm__ volatile(".inst %c1; .inst %c2; dsb ish; isb"
+		:"+r"(ignored):"i"(CACHE_PROBE_IC_IALLU_X8),"i"(CACHE_PROBE_IC_IALLUIS_X8):"memory");
+	if(ignored!=UINT64_MAX)return EFI_DEVICE_ERROR;
 	if(function()!=73)return EFI_DEVICE_ERROR;
 	status=boot->free_pages(allocation,1);
 	if(status!=EFI_SUCCESS)return status;

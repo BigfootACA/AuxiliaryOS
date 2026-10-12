@@ -59,8 +59,8 @@ typedef enum efi_arm64_cache_instruction{
 	EFI_ARM64_DC_CVAC=0xD50B7A20,
 	EFI_ARM64_DC_CIVAC=0xD50B7E20,
 	EFI_ARM64_IC_IVAU=0xD50B7520,
-	EFI_ARM64_IC_IALLU=0xD508751F,
-	EFI_ARM64_IC_IALLUIS=0xD508711F,
+	EFI_ARM64_IC_IALLU=0xD5087500,
+	EFI_ARM64_IC_IALLUIS=0xD5087100,
 }efi_arm64_cache_instruction;
 
 typedef enum efi_arm64_translation_instruction{
@@ -153,15 +153,17 @@ static bool translation_instruction(efi_execution*image,cpu_context_aarch64*cpu,
 }
 
 static bool cache_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32_t instruction){
-	if(instruction==EFI_ARM64_IC_IALLU||instruction==EFI_ARM64_IC_IALLUIS){
+	efi_arm64_cache_instruction operation=instruction&EFI_ARM64_CACHE_MASK;
+	/* Arm DDI0487M.c C5.3.39/40 permits treating a non-XZR Rt as XZR.
+	 * Windows emits SYS encodings with X8; the operand value is ignored. */
+	if(operation==EFI_ARM64_IC_IALLU||operation==EFI_ARM64_IC_IALLUIS){
 		arm_data_sync_barrier();
-		if(instruction==EFI_ARM64_IC_IALLUIS)__asm__ volatile("ic ialluis":::"memory");
+		if(operation==EFI_ARM64_IC_IALLUIS)__asm__ volatile("ic ialluis":::"memory");
 		else __asm__ volatile("ic iallu":::"memory");
 		arm_data_sync_barrier();
 		arm_ins_sync_barrier();
 		return true;
 	}
-	efi_arm64_cache_instruction operation=instruction&EFI_ARM64_CACHE_MASK;
 	if(operation!=EFI_ARM64_DC_CVAU&&operation!=EFI_ARM64_DC_CVAC&&operation!=EFI_ARM64_DC_CIVAC&&operation!=EFI_ARM64_IC_IVAU)return false;
 	unsigned target=instruction&31U;
 	uintn_t address=target<ARRAY_SIZE(cpu->gregs)?cpu->gregs[target]:0;
