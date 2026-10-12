@@ -85,6 +85,7 @@ summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
 summary_pattern+='|ARM64 thread CPU self test done:|EFI ARM64 exceptions self test done:'
 summary_pattern+='|ARM64 virtual PMU self test done:|EFI ARM64 PMU self test done:'
+summary_pattern+='|pinned range self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -346,6 +347,7 @@ run_case(){
 	grep -aEq 'ARM64 virtual PMU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 PMU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI isolated virtual PMU counter and controls passed' "$log"
+	grep -aEq 'pinned range self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$log"
 	grep -aq 'EFI boot exit validation and cancellation probe passed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
@@ -408,6 +410,7 @@ selectors+=',efi-cache'
 selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
 selectors+=',arm64-thread-cpu,efi-arm64-exceptions'
 selectors+=',arm64-virtual-pmu,efi-arm64-pmu'
+selectors+=',pinned-range'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -555,6 +558,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'ARM64 virtual PMU self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI ARM64 PMU self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI isolated virtual PMU counter and controls passed' "$LOGDIR/uefi.log"
+	grep -aEq 'pinned range self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI boot exit validation and cancellation probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"

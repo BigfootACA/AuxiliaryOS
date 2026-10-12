@@ -1,12 +1,28 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"vma-private.h"
+#include<kernel/mm/pinned-range.h>
 
 struct mm_pinned_region{
 	page*pages;
 	unsigned order;
 	unsigned refs;
+	mm_page_range*range;
 };
+
+mm_pinned_region*mm_pinned_alloc_range(const mm_page_range_request*request){
+	mm_pinned_region*region=mm_slab_alloc_flags(sizeof(*region),0);
+	if(!region)return NULL;
+	memzero(region,sizeof(*region));
+	region->range=mm_page_range_alloc(request);
+	if(!region->range){
+		mm_slab_free(region);
+		return NULL;
+	}
+	region->refs=1;
+	memzero(mm_pinned_data(region),mm_pinned_size(region));
+	return region;
+}
 
 mm_pinned_region*mm_pinned_alloc(unsigned order){
 	mm_pinned_region*region;
@@ -30,20 +46,25 @@ mm_pinned_region*mm_pinned_ref(mm_pinned_region*region){
 
 void mm_pinned_unref(mm_pinned_region*region){
 	if(!region||__atomic_sub_fetch(&region->refs,1,__ATOMIC_ACQ_REL))return;
-	free_pages(region->pages,region->order);
+	if(region->range)mm_page_range_unref(region->range);
+	else free_pages(region->pages,region->order);
 	free(region);
 }
 
 uintn_t mm_pinned_phys(const mm_pinned_region*region){
-	return region?page_to_phys(region->pages):0;
+	if(!region)return 0;
+	return region->range?mm_page_range_phys(region->range):page_to_phys(region->pages);
 }
 
 void*mm_pinned_data(const mm_pinned_region*region){
-	return region?page_to_virt(region->pages):NULL;
+	if(!region)return NULL;
+	return (void*)mm_phys_to_virt(mm_pinned_phys(region));
 }
 
 size_t mm_pinned_size(const mm_pinned_region*region){
-	return region?(size_t)PAGE_SIZE<<region->order:0;
+	if(!region)return 0;
+	if(region->range)return mm_page_range_pages(region->range)*PAGE_SIZE;
+	return (size_t)PAGE_SIZE<<region->order;
 }
 
 int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot){
