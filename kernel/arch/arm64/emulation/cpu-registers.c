@@ -8,6 +8,7 @@ void arm64_emulated_cpu_init(arm64_emulated_cpu*cpu){
 	if(!cpu)return;
 	memset(cpu,0,sizeof(*cpu));
 	cpu->registers[ARM64_EMULATED_SPSEL]=1;
+	cpu->registers[ARM64_EMULATED_CPACR]=ARM64_EMULATED_CPACR_FP_ENABLE;
 }
 
 static void select_stack(arm64_emulated_cpu*cpu,cpu_context_aarch64*frame,uint64_t selected){
@@ -38,6 +39,7 @@ int arm64_emulated_register_write(
 	arm64_emulated_register reg,uint64_t value
 ){
 	if(!cpu||!frame||(unsigned)reg>=ARM64_EMULATED_REGISTER_COUNT)return EINVAL;
+	if(reg==ARM64_EMULATED_CPACR&&value!=ARM64_EMULATED_CPACR_FP_ENABLE)return ENOTSUP;
 	switch(reg){
 		case ARM64_EMULATED_SPSEL:select_stack(cpu,frame,value);return 0;
 		case ARM64_EMULATED_SP_EL0:

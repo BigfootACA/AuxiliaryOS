@@ -20,6 +20,7 @@ typedef enum arm64_emulated_register{
 	ARM64_EMULATED_SP_EL0,
 	ARM64_EMULATED_SPSEL,
 	ARM64_EMULATED_PAR,
+	ARM64_EMULATED_CPACR,
 	ARM64_EMULATED_REGISTER_COUNT,
 }arm64_emulated_register;
 
@@ -36,6 +37,7 @@ typedef enum arm64_emulated_mode{
 #define ARM64_EMULATED_SPX_SYNC UINT64_C(0x200)
 #define ARM64_EMULATED_EXCEPTION_LIMIT 8U
 #define ARM64_EMULATED_REPEAT_LIMIT 8U
+#define ARM64_EMULATED_CPACR_FP_ENABLE (UINT64_C(3)<<20)
 
 typedef struct arm64_emulated_cpu{
 	uint64_t registers[ARM64_EMULATED_REGISTER_COUNT];

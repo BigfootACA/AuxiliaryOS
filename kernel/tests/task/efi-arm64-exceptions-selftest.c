@@ -20,6 +20,10 @@ static void state_tests(void){
 	arm64_emulated_cpu_init(&second);
 	cpu_context_aarch64 frame={.sp=0x20000,.elr=0x10000,.spsr=UINT64_C(0x40000000),.daif=ARM64_EMULATED_DAIF_MASK};
 	uint64_t value;
+	check(!arm64_emulated_register_read(&first,&frame,ARM64_EMULATED_CPACR,&value)&&value==ARM64_EMULATED_CPACR_FP_ENABLE,
+		"logical firmware enables standard FP and SIMD access");
+	check(arm64_emulated_register_write(&first,&frame,ARM64_EMULATED_CPACR,0)==ENOTSUP&&
+		first.registers[ARM64_EMULATED_CPACR]==ARM64_EMULATED_CPACR_FP_ENABLE,"reject unapplied FP traps without modifying logical CPU state");
 	check(!arm64_emulated_register_write(&first,&frame,ARM64_EMULATED_TPIDR,0xabcdef),"write thread-owned TPIDR");
 	check(!arm64_emulated_register_read(&first,&frame,ARM64_EMULATED_TPIDR,&value)&&value==0xabcdef,"read written TPIDR value");
 	check(!arm64_emulated_register_read(&second,&frame,ARM64_EMULATED_TPIDR,&value)&&!value,"a second logical CPU does not share TPIDR");
