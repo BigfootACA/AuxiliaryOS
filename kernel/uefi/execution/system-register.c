@@ -13,6 +13,7 @@
 #define EFI_ARM64_MRS_OPCODE UINT32_C(0xD5300000)
 #define EFI_ARM64_MSR_OPCODE UINT32_C(0xD5100000)
 #define EFI_ARM64_CACHE_MASK UINT32_C(0xFFFFFFE0)
+#define EFI_ARM64_ISAR0_NATIVE_MASK UINT64_C(0x000ffffff0fffff0)
 
 typedef enum efi_arm64_system_register{
 	EFI_ARM64_CURRENT_EL=EFI_ARM64_SYSREG(3,0,4,2,2),
@@ -31,10 +32,26 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_DAIF=EFI_ARM64_SYSREG(3,3,4,2,1),
 	EFI_ARM64_SP_EL0=EFI_ARM64_SYSREG(3,0,4,1,0),
 	EFI_ARM64_SPSEL=EFI_ARM64_SYSREG(3,0,4,2,0),
+	EFI_ARM64_CPACR=EFI_ARM64_SYSREG(3,0,1,0,2),
+	EFI_ARM64_ID_ISAR0=EFI_ARM64_SYSREG(3,0,0,6,0),
 	EFI_ARM64_CNTFRQ=EFI_ARM64_SYSREG(3,3,14,0,0),
 	EFI_ARM64_CNTPCT=EFI_ARM64_SYSREG(3,3,14,0,1),
 	EFI_ARM64_CNTVCT=EFI_ARM64_SYSREG(3,3,14,0,2),
 	EFI_ARM64_CTR=EFI_ARM64_SYSREG(3,3,0,0,1),
+	EFI_ARM64_PMCR=EFI_ARM64_SYSREG(3,3,9,12,0),
+	EFI_ARM64_PMCCNTR=EFI_ARM64_SYSREG(3,3,9,13,0),
+	EFI_ARM64_PMCNTENSET=EFI_ARM64_SYSREG(3,3,9,12,1),
+	EFI_ARM64_PMCNTENCLR=EFI_ARM64_SYSREG(3,3,9,12,2),
+	EFI_ARM64_PMCCFILTR=EFI_ARM64_SYSREG(3,3,14,15,7),
+	EFI_ARM64_PMOVSCLR=EFI_ARM64_SYSREG(3,3,9,12,3),
+	EFI_ARM64_PMOVSSET=EFI_ARM64_SYSREG(3,3,9,14,3),
+	EFI_ARM64_PMINTENSET=EFI_ARM64_SYSREG(3,0,9,14,1),
+	EFI_ARM64_PMINTENCLR=EFI_ARM64_SYSREG(3,0,9,14,2),
+	EFI_ARM64_PMUSERENR=EFI_ARM64_SYSREG(3,3,9,14,0),
+	EFI_ARM64_PMCEID0=EFI_ARM64_SYSREG(3,3,9,12,6),
+	EFI_ARM64_PMCEID1=EFI_ARM64_SYSREG(3,3,9,12,7),
+	EFI_ARM64_PMSELR=EFI_ARM64_SYSREG(3,3,9,12,5),
+	EFI_ARM64_PMXEVTYPER=EFI_ARM64_SYSREG(3,3,9,13,1),
 }efi_arm64_system_register;
 
 typedef enum efi_arm64_cache_instruction{
@@ -89,6 +106,27 @@ static bool thread_register(efi_arm64_system_register reg,arm64_emulated_registe
 		case EFI_ARM64_SP_EL0:*target=ARM64_EMULATED_SP_EL0;return true;
 		case EFI_ARM64_SPSEL:*target=ARM64_EMULATED_SPSEL;return true;
 		case EFI_ARM64_PAR:*target=ARM64_EMULATED_PAR;return true;
+		case EFI_ARM64_CPACR:*target=ARM64_EMULATED_CPACR;return true;
+		default:return false;
+	}
+}
+
+static bool pmu_register(efi_arm64_system_register reg,arm64_emulated_pmu_register*target){
+	switch(reg){
+		case EFI_ARM64_PMCR:*target=ARM64_EMULATED_PMCR;return true;
+		case EFI_ARM64_PMCCNTR:*target=ARM64_EMULATED_PMCCNTR;return true;
+		case EFI_ARM64_PMCNTENSET:*target=ARM64_EMULATED_PMCNTENSET;return true;
+		case EFI_ARM64_PMCNTENCLR:*target=ARM64_EMULATED_PMCNTENCLR;return true;
+		case EFI_ARM64_PMCCFILTR:*target=ARM64_EMULATED_PMCCFILTR;return true;
+		case EFI_ARM64_PMOVSCLR:*target=ARM64_EMULATED_PMOVSCLR;return true;
+		case EFI_ARM64_PMOVSSET:*target=ARM64_EMULATED_PMOVSSET;return true;
+		case EFI_ARM64_PMINTENSET:*target=ARM64_EMULATED_PMINTENSET;return true;
+		case EFI_ARM64_PMINTENCLR:*target=ARM64_EMULATED_PMINTENCLR;return true;
+		case EFI_ARM64_PMUSERENR:*target=ARM64_EMULATED_PMUSERENR;return true;
+		case EFI_ARM64_PMCEID0:*target=ARM64_EMULATED_PMCEID0;return true;
+		case EFI_ARM64_PMCEID1:*target=ARM64_EMULATED_PMCEID1;return true;
+		case EFI_ARM64_PMSELR:*target=ARM64_EMULATED_PMSELR;return true;
+		case EFI_ARM64_PMXEVTYPER:*target=ARM64_EMULATED_PMXEVTYPER;return true;
 		default:return false;
 	}
 }
@@ -178,14 +216,21 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	unsigned target=instruction&31U;
 	arm64_stage1_register translation;
 	arm64_emulated_register thread;
+	arm64_emulated_pmu_register pmu;
 	if(opcode==EFI_ARM64_MSR_OPCODE){
 		value=target<ARRAY_SIZE(cpu->gregs)?cpu->gregs[target]:0;
-		if(thread_register(reg,&thread)){
+		if(pmu_register(reg,&pmu)){
+			if(arm64_emulated_pmu_write(&image->arm64_pmu,pmu,arm_read_cntvct(),value))return false;
+		}else if(thread_register(reg,&thread)){
 			if(!efi_arm64_thread_write(image,cpu,thread,value))return false;
 		}
 		else if(!translation_register(reg,&translation)||efi_arm64_cpu_write(image->domain,translation,value))return false;
 		cpu->elr+=sizeof(instruction);
 		return true;
+	}
+	if(pmu_register(reg,&pmu)){
+		if(arm64_emulated_pmu_read(&image->arm64_pmu,pmu,arm_read_cntvct(),&value))return false;
+		goto read;
 	}
 	if(translation_register(reg,&translation)){
 		if(efi_arm64_cpu_read(image->domain,translation,&value))return false;
@@ -203,6 +248,12 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 		case EFI_ARM64_CNTPCT:value=arm_read_cntpct();break;
 		case EFI_ARM64_CNTVCT:value=arm_read_cntvct();break;
 		case EFI_ARM64_CTR:value=arm_read_cache_info();break;
+		case EFI_ARM64_ID_ISAR0:
+			/* Crypto, CRC, atomics, RDM, dot-product and half-precision execute
+			 * natively. Do not advertise TME/RNG or unimplemented extensions. */
+			__asm__ volatile("mrs %0, id_aa64isar0_el1":"=r"(value));
+			value&=EFI_ARM64_ISAR0_NATIVE_MASK;
+			break;
 		default:return false;
 	}
 read:

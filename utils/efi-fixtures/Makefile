@@ -28,6 +28,14 @@ $(O)/utils/efi-fixtures/exception-probe.c.o: $(TOPDIR)/utils/efi-fixtures/except
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/pmu-probe.c.o: $(TOPDIR)/utils/efi-fixtures/pmu-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/pmu-fault.c.o: $(TOPDIR)/utils/efi-fixtures/pmu-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_PMU_IRQ_FAULT -Wno-unused-function -c $< -o $@
+
 $(O)/utils/efi-fixtures/exception-vector-fault.c.o: $(TOPDIR)/utils/efi-fixtures/exception-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_EXCEPTION_PROBE_KIND=EXCEPTION_PROBE_FOREIGN_VECTOR -c $< -o $@

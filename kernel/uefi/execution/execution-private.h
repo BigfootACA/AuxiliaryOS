@@ -33,6 +33,7 @@
 #include"../domain/event-private.h"
 #include"image-private.h"
 #include<arch/arm64/emulated-cpu.h>
+#include<arch/arm64/emulated-pmu.h>
 
 #define EFI_CONFIGURATION_CAPACITY 16U
 
@@ -147,6 +148,7 @@ typedef struct efi_execution{
 	bool terminating;
 	bool registered;
 	arm64_emulated_cpu arm64_cpu;
+	arm64_emulated_pmu arm64_pmu;
 	struct efi_boot_exit*boot_exit;
 }efi_execution;
 

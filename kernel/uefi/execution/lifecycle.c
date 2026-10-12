@@ -3,6 +3,7 @@
 #define TAG "efi-exec"
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#include<platform.h>
 #if defined(HAVE_cpu_context_aarch64)
 #include"arm64/thread-state.h"
 #endif
@@ -77,6 +78,12 @@ static int attach(exec_binding*binding,task*owner){
 	else{
 #if defined(HAVE_cpu_context_aarch64)
 		arm64_emulated_cpu_init(&image->arm64_cpu);
+		uint64_t counter=arm_read_cntvct();
+		uint32_t frequency=(uint32_t)arm_read_cntfrq();
+		r=arm64_emulated_pmu_init(&image->arm64_pmu,counter,frequency,ARM64_EMULATED_PMU_CYCLE_HZ);
+		if(r)goto done;
+		(void)arm64_emulated_pmu_write(&image->arm64_pmu,ARM64_EMULATED_PMCR,counter,ARM64_EMULATED_PMCR_ENABLE);
+		(void)arm64_emulated_pmu_write(&image->arm64_pmu,ARM64_EMULATED_PMCNTENSET,counter,ARM64_EMULATED_PMU_CYCLE_MASK);
 #endif
 		image->owner=task_get(owner);
 		if(image->root)image->root->calls++;
@@ -90,6 +97,7 @@ static int attach(exec_binding*binding,task*owner){
 		efi_event_tpl_change(domain,0,image->tpl);
 		image->tpl_registered=true;
 	}
+done:
 	mutex_unlock(&domain->lock);
 	if(!r&&image->kind==EFI_EXECUTION_IMAGE){
 		int foreground=efi_providers_foreground(domain);
