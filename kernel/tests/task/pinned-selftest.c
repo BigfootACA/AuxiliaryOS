@@ -30,6 +30,37 @@ static uintn_t mapping_phys(mm_struct*mm,uintn_t address){
 	return descriptor&&descriptor->valid&&level==3?ADDR_FROM_PAGE(descriptor->page):UINTN_MAX;
 }
 
+static void instruction_copy_tests(mm_struct*mm,mm_pinned_region*region,uintn_t base,uint32_t value){
+	uintn_t alias=base+64*PAGE_SIZE;
+	uint32_t copied=UINT32_MAX;
+	check(
+		mm_copy_from_executable(mm,&copied,base,sizeof(copied))==EFAULT&&copied==UINT32_MAX,
+		"readable data cannot become an instruction fetch without execute permission"
+	);
+	check(
+		!mm_map_pinned(mm,alias,region,0,PAGE_SIZE,VM_READ|VM_EXEC)&&
+		!mm_copy_from_executable(mm,&copied,alias,sizeof(copied))&&copied==value,
+		"read the actual pinned RX alias rather than treating its virtual address as physical"
+	);
+	check(!mm_protect_area(mm,alias,PAGE_SIZE,VM_READ),"revoke execute permission on the actual instruction view");
+	copied=UINT32_MAX;
+	check(
+		mm_copy_from_executable(mm,&copied,alias,sizeof(copied))==EFAULT&&copied==UINT32_MAX&&
+		!mm_copy_from_user(mm,&copied,alias,sizeof(copied))&&copied==value,
+		"instruction reads reject NX while ordinary readable copies remain valid"
+	);
+	check(!mm_protect_area(mm,alias,PAGE_SIZE,VM_READ|VM_EXEC),"restore execute permission without granting write access");
+	check(!mm_copy_from_executable(mm,&copied,alias,sizeof(copied))&&copied==value,"readonly RX mappings remain valid instruction sources");
+	check(!mm_unmap_pinned(mm,alias,PAGE_SIZE),"revoke the mapped RX alias");
+	check(mm_copy_from_executable(mm,&copied,alias,sizeof(copied))==EFAULT,"instruction copies reject a revoked alias while backing stays pinned");
+	check(
+		mm_copy_from_executable(mm,&copied,UINTN_MAX,sizeof(copied))==EFAULT&&
+		mm_copy_from_executable(NULL,&copied,base,sizeof(copied))==EINVAL&&
+		mm_copy_from_executable(mm,NULL,base,sizeof(copied))==EINVAL,
+		"instruction reads retain user bounds and invalid-argument checks"
+	);
+}
+
 static int pinned_selftest(void){
 	mm_pinned_region*region=mm_pinned_alloc(2);
 	mm_struct*mm=mm_new(),*child=NULL;
@@ -47,6 +78,7 @@ static int pinned_selftest(void){
 	check(readback==value,"the user mapping aliases the owned backing directly");
 	check(mm_map_pinned(mm,base,region,0,PAGE_SIZE,VM_READ)==EEXIST,"reject overlaps without replacing the existing mapping");
 	check(mm_copy_to_user(mm,base,&value,sizeof(value))==0,"an overlap failure preserves existing write permissions");
+	instruction_copy_tests(mm,region,base,value);
 	check(mm_map_pinned(mm,base+8*PAGE_SIZE,region,4*PAGE_SIZE,PAGE_SIZE,VM_READ)==EINVAL,"reject ranges outside the physical object");
 	check(mm_remap_area(mm,base,4*PAGE_SIZE,8*PAGE_SIZE,true)==0,"mremap cannot move pinned physical backing");
 	check(mm_migrate_user_page(mm,base)!=0&&mapping_phys(mm,base)==base,"compaction cannot replace pinned backing");

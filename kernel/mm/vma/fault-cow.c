@@ -187,21 +187,18 @@ int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len){
  * correct whether or not PSTATE.PAN is set, and it means a bad user pointer
  * comes back as EFAULT instead of as a fault inside the kernel.
  */
-int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
+static int copy_from_area(mm_struct*mm,void*dst,uintn_t src,size_t len,uint32_t permissions){
 	size_t chunk,done=0;
 	vm_area*a;
 	void*k;
 	if(unlikely(!mm||!dst))RET(EINVAL);
-	exec_memory_access access={.operation=EXEC_MEMORY_READ,.address=src,.buffer=dst,.size=len,.permissions=VM_READ};
-	int delegated=exec_task_memory_access(task_current(),mm,&access);
-	if(delegated!=ENOSYS)return delegated;
 	if(unlikely(src<VIRT_USER_START||src+len>VIRT_USER_END))RET(EFAULT);
 	if(unlikely(src+len<src))RET(EFAULT);
 	while(done<len){
 		// the source has to be inside a readable region
 		spinlock_lock(&mm->lock);
 		a=find_area_locked(mm,src+done);
-		if(unlikely(!a||!has_bit(a->prot,VM_READ)))k=NULL;
+		if(unlikely(!a||(a->prot&permissions)!=permissions))k=NULL;
 		else k=user_page_kaddr_locked(mm,a,src+done,false);
 		if(unlikely(!k)){
 			spinlock_unlock(&mm->lock);
@@ -213,6 +210,18 @@ int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
 		done+=chunk;
 	}
 	return 0;
+}
+
+int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len){
+	if(unlikely(!mm||!dst))RET(EINVAL);
+	exec_memory_access access={.operation=EXEC_MEMORY_READ,.address=src,.buffer=dst,.size=len,.permissions=VM_READ};
+	int delegated=exec_task_memory_access(task_current(),mm,&access);
+	if(delegated!=ENOSYS)return delegated;
+	return copy_from_area(mm,dst,src,len,VM_READ);
+}
+
+int mm_copy_from_executable(mm_struct*mm,void*dst,uintn_t src,size_t len){
+	return copy_from_area(mm,dst,src,len,VM_READ|VM_EXEC);
 }
 
 int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){

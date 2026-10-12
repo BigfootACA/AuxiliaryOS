@@ -184,6 +184,8 @@ extern int mm_zero_user(mm_struct*mm,uintn_t addr,size_t len);
  * pointer, so a bad pointer is EFAULT rather than a fault inside the kernel.
  */
 extern int mm_copy_from_user(mm_struct*mm,void*dst,uintn_t src,size_t len);
+/* Copy the actual mapped RX view, bypassing logical exec-format access hooks. */
+extern int mm_copy_from_executable(mm_struct*mm,void*dst,uintn_t src,size_t len);
 extern int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len);
 extern int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len);
 
