@@ -20,6 +20,7 @@
 #include<efi/boot_services.h>
 #include<kernel/mm/inventory.h>
 #include"notification-call.h"
+#include"attachment.h"
 
 #define EFI_EVENT_LIMIT 128U
 
@@ -175,6 +176,7 @@ struct efi_domain{
 };
 
 extern bool efi_allocation_type_valid(efi_memory_type type);
+extern void efi_domain_memory_changed_locked(efi_domain*domain,efi_memory_change change);
 /* Snapshots and releases only the matching AllocatePool result; never object-owned or another Runtime's backing. */
 extern efi_status efi_domain_consume_pool(efi_domain*domain,uintn_t address,void*buffer,size_t size);
 extern void efi_variables_clear(efi_domain*domain);

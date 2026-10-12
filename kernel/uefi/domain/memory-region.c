@@ -22,7 +22,7 @@ efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi
 			efi_inventory_lock();
 			list_obj_add(&domain->regions,&region->node);
 			efi_inventory_unlock();
-			domain->memory_generation++;
+			efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_ADDED);
 			*out=region;
 		}
 	}
@@ -60,7 +60,7 @@ efi_status efi_domain_release_region(efi_domain*domain,efi_memory_region*region)
 			efi_inventory_lock();
 			list_obj_strip(&domain->regions,&region->node);
 			efi_inventory_unlock();
-			domain->memory_generation++;
+			efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
 		}
 	}
 	mutex_unlock(&domain->lock);

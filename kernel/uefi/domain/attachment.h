@@ -6,10 +6,17 @@
 #include<kernel/firmware/efi-domain.h>
 #include<list.h>
 
+typedef enum efi_memory_change{
+	EFI_MEMORY_MAPPING_ADDED,
+	EFI_MEMORY_MAPPING_REVOKED,
+}efi_memory_change;
+
 typedef struct efi_domain_attachment{
 	list node;
 	const void*key;
 	void(*release)(struct efi_domain_attachment*attachment);
+	/* domain->lock is held; do not acquire lifecycle_lock or mutate attachments. */
+	void(*memory_changed)(struct efi_domain_attachment*attachment,efi_memory_change change);
 	unsigned pins;
 }efi_domain_attachment;
 

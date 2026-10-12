@@ -203,7 +203,7 @@ int efi_domain_destroy(efi_domain*domain){
 	memset(domain->records,0,domain->pages*sizeof(*domain->records));
 	efi_inventory_unlock();
 	domain->free_pages=domain->pages;
-	domain->memory_generation++;
+	efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
 	spinlock_lock(&registry_lock);
 	if(domain->registered){
 		list_obj_strip(&domains,&domain->registry);

@@ -78,7 +78,7 @@ efi_status efi_allocate_address_locked(efi_domain*domain,efi_memory_type type,si
 		list_obj_strip(&fragments,&fragment->node);
 		if(status!=EFI_SUCCESS&&fragment->mapped){
 			(void)mm_unmap_pinned(domain->mm,fragment->address,fragment->pages*PAGE_SIZE);
-			domain->memory_generation++;
+			efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
 		}
 		mm_slab_free(fragment);
 	}

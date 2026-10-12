@@ -2,6 +2,7 @@
 
 #include"domain-private.h"
 #include"memory-arena.h"
+#include<kernel/mm/memory.h>
 
 bool efi_allocation_type_valid(efi_memory_type type){
 	uint32_t value=(uint32_t)type;
@@ -48,7 +49,7 @@ void efi_allocation_publish_locked(
 	};
 	efi_inventory_unlock();
 	*view->free_pages-=pages;
-	view->domain->memory_generation++;
+	efi_domain_memory_changed_locked(view->domain,EFI_MEMORY_MAPPING_ADDED);
 }
 
 efi_status efi_allocate_locked(
@@ -169,7 +170,7 @@ static efi_status release_locked(efi_domain*domain,uintn_t address,size_t pages,
 		*view.free_pages+=count;
 		cursor=next;
 	}
-	domain->memory_generation++;
+	efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
 	efi_arenas_discard_empty_locked(domain);
 	return EFI_SUCCESS;
 }
@@ -234,7 +235,9 @@ efi_status efi_domain_consume_pool(efi_domain*domain,uintn_t address,void*buffer
 	efi_page_record*record=efi_pool_record_locked(domain,address);
 	if(!record)goto done;
 	if(size>record->length*PAGE_SIZE)goto done;
-	if(size&&mm_copy_from_user(domain->mm,buffer,address,size))goto done;
+	/* This API consumes a proven physical AllocatePool object, not a
+	 * caller's virtual alias. Preserve that distinction under guest MMU. */
+	if(size)memcpy(buffer,(void*)mm_phys_to_virt(address),size);
 	status=release_locked(domain,address,record->length,EFI_ALLOCATION_POOL);
 done:
 	mutex_unlock(&domain->lock);
@@ -280,7 +283,7 @@ efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pag
 		efi_arena_record(&view,first+i)->type=type;
 		efi_arena_record(&view,first+i)->prot=prot;
 		efi_inventory_unlock();
-		domain->memory_generation++;
+		efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
 	}
 done:
 	mutex_unlock(&domain->lock);

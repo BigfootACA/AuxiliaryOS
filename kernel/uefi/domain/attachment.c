@@ -3,6 +3,14 @@
 #include"domain-private.h"
 #include"attachment.h"
 
+void efi_domain_memory_changed_locked(efi_domain*domain,efi_memory_change change){
+	domain->memory_generation++;
+	for(list*l=list_first(domain->attachments);l;l=list_next(l)){
+		container_val(attachment,l,efi_domain_attachment,node);
+		if(attachment->memory_changed)attachment->memory_changed(attachment,change);
+	}
+}
+
 efi_domain_attachment*efi_domain_attachment_find(efi_domain*domain,const void*key){
 	if(!domain||!key)return NULL;
 	efi_domain_attachment*found=NULL;

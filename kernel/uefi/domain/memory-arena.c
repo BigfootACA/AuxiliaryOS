@@ -114,7 +114,7 @@ efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,
 	domain->arenas=list_first(domain->arenas);
 	efi_inventory_unlock();
 	domain->arena_generation++;
-	domain->memory_generation++;
+	efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_ADDED);
 	efi_arena_extra(domain,arena,view);
 	return EFI_SUCCESS;
 fail:
@@ -132,7 +132,7 @@ void efi_arenas_discard_empty_locked(efi_domain*domain){
 		list_obj_strip(&domain->arenas,&arena->node);
 		efi_inventory_unlock();
 		domain->arena_generation++;
-		domain->memory_generation++;
+		efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
 		destroy_arena(arena);
 	}
 }
