@@ -49,12 +49,39 @@ static void model_tests(void){
 	check(efi_arm64_cpu_write(domain,ARM64_STAGE1_TTBR0,foreign_root)==EFAULT,"native backend rejects foreign page-table backing");
 	uint64_t preserved=0;
 	check(!efi_arm64_cpu_read(domain,ARM64_STAGE1_TTBR0,&preserved)&&preserved==root,"rejected register changes leave the firmware regime intact");
+	kexec_target target={0};
+	kexec_arm64_mmu pending={0};
+	check(
+		!efi_arm64_cpu_handoff(domain,&target,&pending,NULL)&&!pending.apply,
+		"rejected MMU writes do not create pending hardware activation"
+	);
 	uint64_t host=arm_read_sctlr_el1().value;
 	check(!efi_arm64_cpu_read(domain,ARM64_STAGE1_SCTLR,&control)&&(control&ARM64_STAGE1_SCTLR_M),"firmware advertises its initial enabled MMU");
 	check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_SCTLR,control&~ARM64_STAGE1_SCTLR_M),"disable only the simulated firmware MMU");
+	uintn_t code=0;
+	bool allocated=efi_domain_allocate_owned(domain,efi_loader_code,1,VM_READ|VM_EXEC,&code)==EFI_SUCCESS;
+	check(
+		allocated&&efi_domain_protect_owned(domain,address,1,efi_loader_data,VM_READ|VM_WRITE)==EFI_SUCCESS,
+		"prepare authorized code and stack for a pending handoff snapshot"
+	);
+	target=(kexec_target){.kind=KEXEC_ENTRY_ARM64_CONTINUATION,.level=KEXEC_LEVEL_EL1,.pc=code,.sp=address+PAGE_SIZE};
+	check(
+		allocated&&!efi_arm64_cpu_handoff(domain,&target,&pending,NULL)&&pending.apply&&!target.translated&&
+		pending.ttbr0==root&&pending.sctlr==(control&~ARM64_STAGE1_SCTLR_M),"capture pending MMU-off state without touching real registers"
+	);
 	check(!efi_arm64_cpu_translate(domain,address+7,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&!(par&1),"MMU-off firmware still uses physical identity");
 	check(!efi_arm64_cpu_translate(domain,foreign_root,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1),"MMU-off cannot bypass Runtime ownership");
 	check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_SCTLR,control)&&arm_read_sctlr_el1().value==host,"firmware control writes leave host SCTLR unchanged");
+	check(
+		allocated&&!efi_arm64_cpu_handoff(domain,&target,&pending,NULL)&&pending.apply&&target.translated&&
+		target.physical_pc==code&&target.physical_sp==address+PAGE_SIZE&&pending.sctlr==control,
+		"the latest successful register write replaces the pending EBS snapshot"
+	);
+	check(
+		allocated&&efi_arm64_cpu_handoff(domain,&target,&pending,domain->memory)==EFAULT,
+		"reject a transition island whose data pages cannot execute in the pending regime"
+	);
+	if(allocated)check(efi_domain_free_owned(domain,code,1)==EFI_SUCCESS,"release pending-handoff test code");
 	check(efi_domain_free_owned(domain,address,1)==EFI_SUCCESS,"release firmware data allocation");
 	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1)&&
 		((par>>1)&63U)==ARM64_STAGE1_TRANSLATION+3,"remove the identity leaf after freeing its allocation");

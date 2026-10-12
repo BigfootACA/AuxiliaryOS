@@ -6,6 +6,10 @@
 #define HANDOFF_UART_BASE UINT64_C(0x09000000)
 #define HANDOFF_PAGE_SIZE UINT64_C(4096)
 #define HANDOFF_TABLE_ADDRESS UINT64_C(0x0000fffffffff000)
+#define HANDOFF_SCTLR_M (UINT64_C(1)<<0)
+#define HANDOFF_SCTLR_C (UINT64_C(1)<<2)
+#define HANDOFF_SCTLR_I (UINT64_C(1)<<12)
+#define HANDOFF_TCR_TBI0 (UINT64_C(1)<<37)
 
 typedef enum handoff_uart_register{
 	HANDOFF_UART_DATA=0,
@@ -59,8 +63,8 @@ void*memset(void*destination,int value,size_t size){
 	return destination;
 }
 
-/* After EBS the application owns the machine. Add only the test UART to the
- * saved firmware tree, using application-owned pages for any new children. */
+/* Copy the UART path before EBS; the original firmware tables stay read-only.
+ * Other populated subtrees remain shared so late firmware regions are visible. */
 static bool map_uart(uint64_t root,uint64_t pages){
 	uint64_t*table=(void*)(uintn_t)root;
 	unsigned used=0;
@@ -72,21 +76,20 @@ static bool map_uart(uint64_t root,uint64_t pages){
 			return true;
 		}
 		uint64_t descriptor=table[index];
-		if(!(descriptor&1)){
-			if(used>=4)return false;
-			uint64_t child=pages+(uint64_t)used++*HANDOFF_PAGE_SIZE;
-			memset((void*)(uintn_t)child,0,HANDOFF_PAGE_SIZE);
-			descriptor=child|UINT64_C(3);
-			table[index]=descriptor;
-		}
-		if(!(descriptor&2))return false;
-		table=(void*)(uintn_t)(descriptor&HANDOFF_TABLE_ADDRESS);
+		if(used>=4)return false;
+		uint64_t child=pages+(uint64_t)used++*HANDOFF_PAGE_SIZE;
+		if(descriptor&1){
+			if(!(descriptor&2))return false;
+			memcpy((void*)(uintn_t)child,(void*)(uintn_t)(descriptor&HANDOFF_TABLE_ADDRESS),HANDOFF_PAGE_SIZE);
+		}else memset((void*)(uintn_t)child,0,HANDOFF_PAGE_SIZE);
+		table[index]=child|UINT64_C(3);
+		table=(void*)(uintn_t)child;
 	}
 	return false;
 }
 
 efi_status efi_entry(efi_handle image,efi_system_table*system){
-	if(!image||!system||!system->boot_services||!system->runtime_services)return EFI_INVALID_PARAMETER;
+	if(!image||!system||!system->boot_services||!system->runtime_services||!system->con_stdout)return EFI_INVALID_PARAMETER;
 	uint64_t root,control,tcr,mair,level;
 	__asm__ volatile("mrs %0, CurrentEL":"=r"(level));
 	__asm__ volatile("mrs %0, ttbr0_el1":"=r"(root));
@@ -102,13 +105,36 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!options||(options[0]!=L'1'&&options[0]!=L'4')||options[1])return EFI_INVALID_PARAMETER;
 	unsigned cpus=options[0]-L'0';
 	efi_address extra={0};
-	efi_status status=boot->alloc_pages(allocate_any_pages,efi_loader_data,4,&extra);
+	efi_status status=boot->alloc_pages(allocate_any_pages,efi_loader_data,5,&extra);
 	if(status!=EFI_SUCCESS)return status;
 	efi_address growth={0};
 	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,4099,&growth);
 	if(status!=EFI_SUCCESS)return status;
 	volatile uint64_t*last=(void*)(uintn_t)(growth.uintn+4099*HANDOFF_PAGE_SIZE-sizeof(uint64_t));
 	*last=UINT64_C(0xabcdef1234567890);
+	memcpy(extra.ptr,(void*)(uintn_t)root,HANDOFF_PAGE_SIZE);
+	root=extra.uintn;
+	if(!map_uart(root,root+HANDOFF_PAGE_SIZE))return EFI_DEVICE_ERROR;
+	tcr|=HANDOFF_TCR_TBI0;
+#if defined(EFI_HANDOFF_MMU_OFF)
+	control&=~(HANDOFF_SCTLR_M|HANDOFF_SCTLR_C|HANDOFF_SCTLR_I);
+#endif
+	/* Repeat writes deliberately: one warning belongs to the whole Runtime.
+	 * Readback and AT are simulated now; real CSR installation waits for EBS. */
+	__asm__ volatile(
+		"msr ttbr0_el1, %0; msr ttbr0_el1, %0; msr ttbr1_el1, xzr; msr tcr_el1, %1; msr mair_el1, %2;"
+		"tlbi vmalle1; dsb sy; isb; msr sctlr_el1, %3; isb"
+		::"r"(root),"r"(tcr),"r"(mair),"r"(control):"memory"
+	);
+	uint64_t actual_root,actual_upper,actual_control,actual_tcr,actual_mair;
+	__asm__ volatile("mrs %0, ttbr0_el1":"=r"(actual_root));
+	__asm__ volatile("mrs %0, ttbr1_el1":"=r"(actual_upper));
+	__asm__ volatile("mrs %0, sctlr_el1":"=r"(actual_control));
+	__asm__ volatile("mrs %0, tcr_el1":"=r"(actual_tcr));
+	__asm__ volatile("mrs %0, mair_el1":"=r"(actual_mair));
+	if(actual_root!=root||actual_upper||actual_control!=control||actual_tcr!=tcr||actual_mair!=mair)return EFI_DEVICE_ERROR;
+	status=system->con_stdout->output_string(system->con_stdout,L"EFI_ARM64_PENDING_MMU_PASS: simulated pre-EBS register readback\r\n");
+	if(status!=EFI_SUCCESS)return status;
 	uintn_t size=0,key=0,stride=0;
 	uint32_t version=0;
 	status=boot->get_mem_map(&size,NULL,&key,&stride,&version);
@@ -132,6 +158,20 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		uart("FAIL: EFI MMU handoff did not enter physical EL1\r\n");
 		return EFI_DEVICE_ERROR;
 	}
+	__asm__ volatile("mrs %0, ttbr0_el1":"=r"(actual_root));
+	__asm__ volatile("mrs %0, ttbr1_el1":"=r"(actual_upper));
+	__asm__ volatile("mrs %0, sctlr_el1":"=r"(actual_control));
+	__asm__ volatile("mrs %0, tcr_el1":"=r"(actual_tcr));
+	__asm__ volatile("mrs %0, mair_el1":"=r"(actual_mair));
+	if(actual_root!=root||actual_upper||actual_control!=control||actual_tcr!=tcr||actual_mair!=mair){
+		uart("FAIL: EBS did not apply the exact pending MMU configuration\r\n");
+		return EFI_DEVICE_ERROR;
+	}
+#if defined(EFI_HANDOFF_MMU_OFF)
+	uart("EFI_ARM64_PENDING_MMU_OFF_PASS: real EL1 registers match pending state\r\n");
+#else
+	uart("EFI_ARM64_PENDING_MMU_ON_PASS: real EL1 registers match pending state\r\n");
+#endif
 	uint64_t affinity;
 	__asm__ volatile("mrs %0, mpidr_el1":"=r"(affinity));
 	if(affinity&UINT64_C(0xff00ffffff)){
@@ -143,10 +183,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		return EFI_DEVICE_ERROR;
 	}
 	uart(cpus==1?"EFI_ARM64_CPUS_OFF_PASS: 0\r\n":"EFI_ARM64_CPUS_OFF_PASS: 3\r\n");
-	if(!map_uart(root,extra.uintn)){
-		uart("FAIL: EFI MMU handoff UART table expansion\r\n");
-		return EFI_DEVICE_ERROR;
-	}
+	control|=HANDOFF_SCTLR_M|HANDOFF_SCTLR_C|HANDOFF_SCTLR_I;
 	__asm__ volatile(
 		"dsb sy; msr ttbr0_el1, %0; msr ttbr1_el1, xzr; msr tcr_el1, %1; msr mair_el1, %2;"
 		"tlbi vmalle1; dsb sy; isb; msr sctlr_el1, %3; isb"

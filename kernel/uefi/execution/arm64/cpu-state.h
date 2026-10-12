@@ -9,6 +9,7 @@
 #include<kernel/task/context.h>
 #include<kernel/task/exec.h>
 #include<kernel/mm/pinned.h>
+#include<kernel/core/kexec-arm64.h>
 struct kexec_plan;
 struct efi_execution;
 
@@ -30,5 +31,9 @@ extern int efi_arm64_cpu_translate(
 extern int efi_arm64_cpu_invalidate(efi_domain*domain);
 extern int efi_arm64_cpu_hold(efi_domain*domain,struct kexec_plan*plan);
 extern void efi_arm64_cpu_unseal(efi_domain*domain);
+extern int efi_arm64_cpu_handoff(efi_domain*domain,kexec_target*target,kexec_arm64_mmu*mmu,struct mm_pinned_region*bridge);
+/* EBS finalization keeps derived mappings allocated, preserving the accepted
+ * physical Memory Map. They are discarded with the former kernel at commit. */
+extern int efi_arm64_cpu_finalize(efi_domain*domain);
 
 #endif

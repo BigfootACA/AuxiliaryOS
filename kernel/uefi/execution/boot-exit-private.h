@@ -5,6 +5,7 @@
 
 #include"execution-private.h"
 #include"retained-binding.h"
+#include"../domain/memory-region.h"
 #include<kernel/core/kexec-arm64.h>
 #include<kernel/core/device-handoff.h>
 #include<kernel/core/irq-retirement.h>
@@ -21,6 +22,8 @@ typedef struct efi_boot_exit{
 	efi_retained_binding*runtime;
 	efi_execution*image;
 	kexec_target target;
+	kexec_arm64_mmu mmu;
+	efi_memory_region*bridge;
 	uintn_t key;
 	uint64_t arena_generation;
 	bool notifications_sent;

@@ -3,6 +3,7 @@
 #include"cpu-state-private.h"
 #include"../execution-private.h"
 #include<kernel/core/kexec.h>
+#include<kernel/core/log.h>
 #include<reference/current_el.h>
 #include<reference/tcr.h>
 #include<reference/id_aa64mmfr0.h>
@@ -150,6 +151,9 @@ int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_
 	efi_arm64_cpu_state*state;
 	int error=efi_arm64_cpu_begin(domain,&state);
 	if(error)return error;
+	bool warn=(unsigned)reg<ARM64_STAGE1_PAR&&!state->mmu_warned;
+	if(warn)state->mmu_warned=true;
+	uint64_t id=domain->id;
 	arm64_stage1_state candidate=state->translation;
 	if(reg>=ARM64_STAGE1_PAR)error=EINVAL;
 	else error=arm64_stage1_register_write(&candidate,reg,value);
@@ -167,7 +171,15 @@ int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_
 			spinlock_unlock_irqrestore(&state->translation_lock,flags);
 		}
 	}
+	/* The shared model drives MRS/AT/TLBI and isolated shadow execution now;
+	 * only the successful EBS trampoline may install its raw hardware state. */
+	if(!error)state->mmu_pending=true;
 	efi_arm64_cpu_end(state);
+	if(warn){
+		log_warn(
+			"EFI Runtime %llu: MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff",id
+		);
+	}
 	return error;
 }
 

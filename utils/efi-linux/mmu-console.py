@@ -14,6 +14,7 @@ def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True)
     parser.add_argument("--cpus", type=int, choices=(1, 4), required=True)
+    parser.add_argument("--mmu", choices=("on", "off"), default="on")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -49,7 +50,8 @@ def run():
                 if phase == "runtime":
                     match = re.search(rb"(?:^|\n)(\d+) generation=\d+ execution=el0 state=live pages=4096 ", output)
                     if match:
-                        send(f"efi run --runtime {match[1].decode()} /efi/MmuHandoff.efi {args.cpus}\n")
+                        fixture = "MmuHandoff.efi" if args.mmu == "on" else "MmuHandoffOff.efi"
+                        send(f"efi run --runtime {match[1].decode()} /efi/{fixture} {args.cpus}\n")
                         phase = "handoff"
                 if phase == "handoff" and re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=", output):
                     raise RuntimeError("EFI MMU application returned before physical continuation")
@@ -59,6 +61,14 @@ def run():
                 raise RuntimeError(f"EFI MMU handoff deadline expired during {phase}")
         if b"EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL1 saved TTBR0 and retained RS" not in output:
             raise RuntimeError("missing actual MMU-on firmware continuation marker")
+        if b"EFI_ARM64_PENDING_MMU_PASS: simulated pre-EBS register readback" not in output:
+            raise RuntimeError("missing simulated pending register verification")
+        marker = f"EFI_ARM64_PENDING_MMU_{args.mmu.upper()}_PASS: real EL1 registers match pending state".encode()
+        if marker not in output:
+            raise RuntimeError("missing real EL1 pending-MMU restoration verification")
+        warning = b"MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff"
+        if output.count(warning) != 1:
+            raise RuntimeError("pre-EBS MMU warning must appear exactly once despite repeated register writes")
         if f"EFI_ARM64_CPUS_OFF_PASS: {args.cpus-1}".encode() not in output:
             raise RuntimeError("missing actual post-handoff PSCI CPU-off verification")
         if process.returncode != 0:

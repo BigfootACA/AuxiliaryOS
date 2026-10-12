@@ -51,6 +51,11 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	if(!exit)return EFI_OUT_OF_RESOURCES;
 	exit->image=image;
 	exit->target=continuation(cpu);
+	int capture=efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,NULL);
+	if(capture){
+		free(exit);
+		return EFI_UNSUPPORTED;
+	}
 	exit->plan=kexec_plan_create(&exit->target);
 	image->boot_exit=exit;
 	if(!exit->plan)status=EFI_OUT_OF_RESOURCES;
@@ -119,6 +124,7 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 		goto done;
 	}
 	exit->target=continuation(cpu);
+	if(efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,NULL))goto done;
 	if(kexec_plan_update_target(exit->plan,&exit->target))goto done;
 	exit->key=cpu->x1;
 	if(!exit->notifications_sent){
@@ -160,9 +166,20 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		*status=EFI_INVALID_PARAMETER;
 		return true;
 	}
-	if(efi_arm64_cpu_invalidate(image->domain)){
+	if(efi_arm64_cpu_finalize(image->domain)){
 		efi_boot_exit_release(image);
 		*status=EFI_INVALID_PARAMETER;
+		return true;
+	}
+	int capture=efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,kexec_arm64_memory(exit->architecture));
+	if(!capture){
+		exit->mmu.vbar=image->arm64_cpu.registers[ARM64_EMULATED_VBAR];
+		capture=kexec_plan_update_target(exit->plan,&exit->target);
+	}
+	if(!capture)capture=kexec_arm64_set_mmu(exit->architecture,&exit->mmu);
+	if(capture){
+		efi_boot_exit_release(image);
+		*status=EFI_UNSUPPORTED;
 		return true;
 	}
 	if(!mm_inventory_snapshot_valid(exit->key)){

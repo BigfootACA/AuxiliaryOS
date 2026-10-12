@@ -17,7 +17,11 @@ static int prepare(kexec_plan*plan,void*context){
 	exit->devices=device_handoff_prepare();
 	if(!exit->devices)return errno?:ENOTSUP;
 	if((error=irq_retirement_capture(&exit->interrupts)))return error;
-	return kexec_arm64_prepare(plan,&exit->architecture);
+	if((error=kexec_arm64_prepare(plan,&exit->architecture)))return error;
+	efi_status status=efi_domain_adopt_region(
+		exit->image->domain,kexec_arm64_memory(exit->architecture),efi_bs_code,VM_READ|VM_EXEC,&exit->bridge
+	);
+	return status==EFI_SUCCESS?0:ENOMEM;
 }
 
 static int quiesce(kexec_plan*plan,void*context){
@@ -54,6 +58,8 @@ static void release(kexec_plan*plan,void*context){
 	if(exit->scheduler)(void)sched_handoff_cancel(exit->scheduler);
 	if(exit->cpus)(void)cpu_shutdown_destroy(exit->cpus);
 	if(exit->scheduler)(void)sched_handoff_destroy(exit->scheduler);
+	if(exit->bridge)(void)efi_domain_release_region(exit->image->domain,exit->bridge);
+	exit->bridge=NULL;
 	kexec_arm64_release(exit->architecture);
 	exit->devices=NULL;
 	exit->scheduler=NULL;
@@ -72,14 +78,14 @@ static void commit(kexec_plan*plan,void*context){
 	PANIC_IF(!efi_execution_retained_activate(exit->runtime),"EFI handoff Runtime activation failed");
 	/* Activation finalizes stub permissions. Only existing, already preserved
 	 * table pages may change here; the firmware view must match the final RS. */
-	PANIC_IF(efi_arm64_cpu_invalidate(exit->image->domain),"EFI handoff firmware translation finalization failed");
+	PANIC_IF(efi_arm64_cpu_finalize(exit->image->domain),"EFI handoff firmware translation finalization failed");
 	kexec_arm64_enter(exit->architecture);
 }
 
 const kexec_backend_ops efi_boot_exit_backend={
 	.name="efi-arm64-physical-continuation",
 	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
-		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
+		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF|KEXEC_BACKEND_ARM64_MMU,
 	.prepare=prepare,
 	.quiesce=quiesce,
 	.rollback=rollback,

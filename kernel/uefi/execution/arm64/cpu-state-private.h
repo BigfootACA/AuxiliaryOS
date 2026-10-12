@@ -42,6 +42,8 @@ typedef struct efi_arm64_cpu_state{
 	bool native_active;
 	int native_error;
 	bool sealed;
+	bool mmu_warned;
+	bool mmu_pending;
 }efi_arm64_cpu_state;
 
 extern int efi_arm64_table_grow(efi_arm64_cpu_state*state);
