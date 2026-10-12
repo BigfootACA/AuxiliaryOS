@@ -169,6 +169,14 @@ int wait_queue_prepare_many_exclusive(
 		sched_lock_release();
 		RET(EBUSY);
 	}
+	/* Verification runs after this function with the task already marked
+	 * asleep. An IRQ can schedule it away before sleep_prepared, so register
+	 * its safe handoff wake at the same time as the source subscriptions. */
+	if(sched_handoff_requested_locked(t)){
+		sched_lock_release();
+		return 0;
+	}
+	t->handoff_waitable=true;
 	for(i=0;i<count;i++)wait_queue_add_entry_mode_locked(
 		queues[i],&entries[i],t,exclusive&&exclusive[i]
 	);
@@ -197,6 +205,7 @@ void wait_queue_cancel_prepared(void){
 	sched_lock_acquire();
 	if(t->queue_kind==TASK_QUEUE_READY)sched_dequeue_locked(t);
 	wait_queue_remove_task_locked(t);
+	t->handoff_waitable=false;
 	/* Passing a zero deadline removes an existing timed-queue entry. */
 	t->wake_at=0;
 	sched_timed_add_locked(t);

@@ -41,6 +41,7 @@ static int kexec_selftest(void){
 	kexec_test_device_transactions();
 	kexec_test_irq_lifetime();
 	kexec_test_concurrent();
+	kexec_test_wait_preparation();
 	kexec_test_image();
 #if defined(__aarch64__)
 	kexec_test_architecture();

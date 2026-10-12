@@ -36,5 +36,6 @@ extern void kexec_test_image(void);
 extern void kexec_test_architecture(void);
 extern void kexec_test_device_transactions(void);
 extern void kexec_test_irq_lifetime(void);
+extern void kexec_test_wait_preparation(void);
 
 #endif
