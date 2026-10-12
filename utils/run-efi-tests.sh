@@ -47,6 +47,7 @@ summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|EFI variable|EF
 summary_pattern+='|physical inventory|EFI memory map) self test done:'
 summary_pattern+='|EFI notification self test done:'
 summary_pattern+='|EFI RTC self test done:'
+summary_pattern+='|EFI watchdog self test done:'
 summary_pattern+='|EFI retained runtime self test done:'
 summary_pattern+='|ACPI snapshot self test done:'
 summary_pattern+='|ACPI generation self test done:'
@@ -144,6 +145,8 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-growth-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/boot-exit-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/watchdog-probe.efi" "$BUILD_DIR/utils/efi-fixtures/watchdog-cancel.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/watchdog-bad-data.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio")
 fi
@@ -162,6 +165,8 @@ mkdir -p "$LOGDIR/initramfs"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
 mkdir -p "$LOGDIR/initramfs/efi"
 cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{image-parent,image-child,image-bs-driver,image-rt-driver}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{image-persist,image-consume}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{binding-parent,binding-driver}.efi "$LOGDIR/initramfs/efi/"
@@ -271,6 +276,14 @@ run_case(){
 	grep -aq 'Powering off' "$log"
 	if [ "$checks" = atomic ];then
 		grep -aEq 'ARM64 atomic instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE "$summary_pattern" "$log"
+		return
+	fi
+	if [ "$checks" = watchdog ];then
+		grep -aEq 'EFI watchdog self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI watchdog cancellation probe passed' "$log"
+		[ "$(grep -ac "watchdog expired: code 0x10001.*'native-watchdog'" "$log")" = 2 ]
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE "$summary_pattern" "$log"
 		return
@@ -456,6 +469,8 @@ fi
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
 	run_case atomic-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-atomic kernel_only_test" atomic
 	run_case atomic-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-atomic kernel_only_test" atomic
+	run_case watchdog-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-watchdog kernel_only_test" watchdog
+	run_case watchdog-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-watchdog kernel_only_test" watchdog
 run_case foundation-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
 grep -aEq 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/foundation-smp4.log"

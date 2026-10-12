@@ -98,6 +98,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0, mair_el1":"=r"(mair));
 	if(level!=4||!root||!(control&1))return EFI_DEVICE_ERROR;
 	efi_boot_services*boot=system->boot_services;
+	if(boot->set_watchdog_timer(60,UINT64_C(0x10004),0,NULL)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	static const efi_guid loaded_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
 	efi_loaded_image_protocol*loaded=NULL;
 	if(boot->handle_proto(image,&loaded_guid,(void**)&loaded)!=EFI_SUCCESS||!loaded||loaded->load_options_size!=4)return EFI_INVALID_PARAMETER;

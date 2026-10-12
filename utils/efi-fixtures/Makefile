@@ -4,6 +4,18 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
 
+$(O)/utils/efi-fixtures/watchdog-probe.c.o: $(TOPDIR)/utils/efi-fixtures/watchdog-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/watchdog-cancel.c.o: $(TOPDIR)/utils/efi-fixtures/watchdog-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_WATCHDOG_PROBE_KIND=WATCHDOG_PROBE_CANCEL -c $< -o $@
+
+$(O)/utils/efi-fixtures/watchdog-bad-data.c.o: $(TOPDIR)/utils/efi-fixtures/watchdog-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_WATCHDOG_PROBE_KIND=WATCHDOG_PROBE_BAD_DATA -c $< -o $@
+
 $(O)/utils/efi-fixtures/fv-child.c.o: $(TOPDIR)/utils/efi-fixtures/fv-child.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
