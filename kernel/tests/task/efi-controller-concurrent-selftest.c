@@ -56,7 +56,17 @@ static bool read_contract(efi_domain*domain,uintn_t address,binding_concurrent_c
 	if(address<base||address-base>size||sizeof(*contract)>size-(address-base))return false;
 	const binding_concurrent_contract*shared=(void*)mm_phys_to_virt(address);
 	(void)__atomic_load_n(&shared->supported_entered,__ATOMIC_ACQUIRE);
+	(void)__atomic_load_n(&shared->holder_status,__ATOMIC_ACQUIRE);
 	return !mm_copy_from_user(domain->mm,contract,address,sizeof(*contract))&&contract->signature==EFI_BINDING_FIXTURE_SIGNATURE;
+}
+
+static bool wait_holder_return(efi_domain*domain,uintn_t address,binding_concurrent_contract*contract){
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	do{
+		if(read_contract(domain,address,contract)&&contract->holder_status!=EFI_NOT_READY)return true;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	return false;
 }
 
 static bool wait_holder(efi_domain*domain,uintn_t*address,binding_concurrent_contract*contract){
@@ -120,6 +130,9 @@ static void concurrent_native(void){
 	check(!task_join(peer,&code)&&!code&&peer_pin->image_status_valid&&peer_pin->image_status==EFI_SUCCESS,"the competing task resumes after commit");
 	peer_started=false;
 	peer=NULL;
+	/* Releasing the kernel reservation can wake the peer before the holder
+	 * publishes its userspace return value. Join only orders the peer's writes. */
+	check(wait_holder_return(domain,address,contract),"the holder publishes its completed ConnectController return");
 	check(
 		read_contract(domain,address,contract)&&contract->support_calls==2&&contract->peer_finished&&
 		contract->holder_status==EFI_SUCCESS&&contract->peer_status==EFI_NOT_FOUND,

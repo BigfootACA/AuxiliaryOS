@@ -87,7 +87,8 @@ static bool holder(efi_handle image){
 	if(!success(boot->start_image(contract->driver.image,NULL,NULL)))return false;
 	if(!success(boot->install_proto_interface(&contract->marker,&marker_guid,efi_native_interface,contract)))return false;
 	phase=L"holder keeps the controller transaction reserved during blocked Supported";
-	contract->holder_status=boot->connect_controller(contract->controller,NULL,NULL,false);
+	efi_status status=boot->connect_controller(contract->controller,NULL,NULL,false);
+	__atomic_store_n(&contract->holder_status,status,__ATOMIC_RELEASE);
 	if(!success(contract->holder_status))return false;
 	phase=L"holder waits for kernel completion after peer transaction";
 	efi_event event=contract->finish;
