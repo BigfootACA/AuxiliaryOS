@@ -32,6 +32,9 @@ typedef struct translation_fixture{
 }translation_fixture;
 
 static unsigned passed,failed;
+#if defined(__aarch64__)
+extern int arm64_memory_selftest(void);
+#endif
 
 static void check(bool success,const char*description){
 	if(success)passed++;
@@ -247,6 +250,9 @@ static int selftest(void){
 	permission_tests();
 	ownership_tests();
 	upper_and_block_tests();
+#if defined(__aarch64__)
+	check(!arm64_memory_selftest(),"generic ARM64 data instruction execution regression");
+#endif
 	log_info("ARM64 stage1 self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
