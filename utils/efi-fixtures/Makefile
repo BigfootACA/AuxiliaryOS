@@ -24,6 +24,30 @@ $(O)/utils/efi-fixtures/mmu-fault.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_MMU_UNSAFE_ROOT -c $< -o $@
 
+$(O)/utils/efi-fixtures/exception-probe.c.o: $(TOPDIR)/utils/efi-fixtures/exception-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/exception-vector-fault.c.o: $(TOPDIR)/utils/efi-fixtures/exception-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_EXCEPTION_PROBE_KIND=EXCEPTION_PROBE_FOREIGN_VECTOR -c $< -o $@
+
+$(O)/utils/efi-fixtures/exception-return-fault.c.o: $(TOPDIR)/utils/efi-fixtures/exception-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_EXCEPTION_PROBE_KIND=EXCEPTION_PROBE_BAD_RETURN -c $< -o $@
+
+$(O)/utils/efi-fixtures/exception-handler.S.o: $(TOPDIR)/utils/efi-fixtures/exception-handler.S
+	@mkdir -p $(@D)
+	$(CC) -D_ASM_FILE -ffreestanding -nostdlib -fno-pic -fno-pie -c $< -o $@
+
+efi-exception-fixtures := $(O)/utils/efi-fixtures/exception-probe.elf $(O)/utils/efi-fixtures/exception-vector-fault.elf \
+	$(O)/utils/efi-fixtures/exception-return-fault.elf
+$(efi-exception-fixtures): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/exception-handler.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/boot-exit-probe.c.o: $(TOPDIR)/utils/efi-fixtures/boot-exit-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
