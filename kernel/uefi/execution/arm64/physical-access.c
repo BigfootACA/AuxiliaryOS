@@ -6,7 +6,8 @@
 static vm_area*physical_area_locked(efi_arm64_cpu_state*state,uintn_t address,uint32_t wanted){
 	for(list*l=list_first(state->domain->mm->areas);l;l=list_next(l)){
 		container_val(area,l,vm_area,node);
-		if(address<area->start||address>=area->end)continue;
+		if(address<area->start)return NULL;
+		if(address>=area->end)continue;
 		if(!(area->flags&VM_PINNED)||!area->pinned||(area->prot&wanted)!=wanted)return NULL;
 		uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
 		return physical==address?area:NULL;
@@ -62,8 +63,17 @@ static bool copy_scalar(void*physical,void*buffer,uintn_t address,size_t size,bo
 
 #undef EFI_PHYSICAL_SCALAR
 
-int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write){
-	if(!buffer||!size||address>UINTN_MAX||size>UINTN_MAX-address)return EFAULT;
+static void copy_bytes(void*physical,void*buffer,uintn_t address,size_t size,bool write){
+	if(copy_scalar(physical,buffer,address,size,write))return;
+	if(write)memcpy(physical,buffer,size);
+	else memcpy(buffer,physical,size);
+}
+
+static int copy_physical(
+	efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,
+	unsigned element_size,unsigned element_offset,bool write
+){
+	if(!state||!buffer||!size||address>UINTN_MAX||size>UINTN_MAX-address)return EFAULT;
 	uint32_t wanted=write?VM_WRITE:VM_READ;
 	/* Recheck and copy under the physical VMA lock. A service may already
 	 * hold the domain mutex; readers neither acquire it nor recurse into
@@ -78,14 +88,29 @@ int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buff
 		}
 		size_t chunk=MIN(size-done,(size_t)(area->end-cursor));
 		void*physical=(void*)mm_phys_to_virt(cursor);
-		if(!copy_scalar(physical,(uint8_t*)buffer+done,cursor,chunk,write)){
-			if(write)memcpy(physical,(uint8_t*)buffer+done,chunk);
-			else memcpy((uint8_t*)buffer+done,physical,chunk);
-		}
+		/* Resolve and authorize the span once, retaining the lock while its
+		 * scalar lanes transfer. No VMA pointer survives a lock release. */
+		if(element_size)for(size_t at=0;at<chunk;){
+			size_t lane=MIN(chunk-at,element_size-(element_offset+done+at)%element_size);
+			copy_bytes((uint8_t*)physical+at,(uint8_t*)buffer+done+at,cursor+at,lane,write);
+			at+=lane;
+		}else copy_bytes(physical,(uint8_t*)buffer+done,cursor,chunk,write);
 		spinlock_unlock(&state->domain->mm->lock);
 		done+=chunk;
 	}
 	return 0;
+}
+
+int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write){
+	return copy_physical(state,address,buffer,size,0,0,write);
+}
+
+int efi_arm64_physical_elements(
+	efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,
+	unsigned element_size,unsigned element_offset,bool write
+){
+	if(!element_size||element_size>16||(element_size&(element_size-1))||element_offset>=element_size||size>64)return EINVAL;
+	return copy_physical(state,address,buffer,size,element_size,element_offset,write);
 }
 
 mm_pinned_region*efi_arm64_physical_pin(efi_arm64_cpu_state*state,uintn_t address,size_t*offset,uint32_t*prot){

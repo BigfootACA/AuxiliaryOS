@@ -20,6 +20,10 @@ $(O)/utils/efi-fixtures/native-alias-probe.c.o: $(TOPDIR)/utils/efi-fixtures/nat
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/upper-memory-bench.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_BENCHMARK -c $< -o $@
+
 $(O)/utils/efi-fixtures/native-alias-write-fault.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_WRITE_DENIED -c $< -o $@

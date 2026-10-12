@@ -49,6 +49,53 @@ static void unsupported_instruction_test(efi_domain*domain){
 	check(efi_domain_free_owned(domain,code,1)==EFI_SUCCESS,"release the pinned instruction and revoke its cached alias");
 }
 
+static void physical_element_tests(efi_domain*domain,uint64_t foreign){
+	uintn_t address=0;
+	bool allocated=check(
+		efi_domain_allocate_owned(domain,efi_loader_data,2,VM_READ|VM_WRITE,&address)==EFI_SUCCESS,
+		"allocate real backing for batched physical element transfers"
+	);
+	if(!allocated)return;
+	uint64_t pattern[8],copied[8];
+	for(unsigned i=0;i<ARRAY_SIZE(pattern);i++)pattern[i]=UINT64_C(0x123456789abcde00)+i;
+	efi_arm64_cpu_state*state;
+	if(check(!efi_arm64_cpu_begin(domain,&state),"lock the CPU state for physical transfer coverage")){
+		const unsigned sizes[]={1,2,4,8,16};
+		for(unsigned i=0;i<ARRAY_SIZE(sizes);i++){
+			memzero(copied,sizeof(copied));
+			uint64_t at=address+PAGE_SIZE-16;
+			check(
+				!efi_arm64_physical_elements(state,at,pattern,sizeof(pattern),sizes[i],0,true)&&
+				!efi_arm64_physical_elements(state,at,copied,sizeof(copied),sizes[i],0,false)&&
+				!memcmp(pattern,copied,sizeof(pattern)),"batch each scalar/vector width across an actual page boundary"
+			);
+		}
+		check(
+			!efi_arm64_physical_elements(state,address+PAGE_SIZE-3,pattern,32,8,3,true)&&
+			!efi_arm64_physical_elements(state,address+PAGE_SIZE-3,copied,32,8,3,false)&&!memcmp(pattern,copied,32),
+			"partial first/last elements retain their byte position across page fragments"
+		);
+		check(efi_arm64_physical_elements(state,foreign,copied,8,8,0,false)==EFAULT,"batched reads reject another Runtime's physical backing");
+		check(
+			efi_arm64_physical_elements(state,address,copied,8,3,0,false)==EINVAL&&
+			efi_arm64_physical_elements(state,address,copied,8,8,8,false)==EINVAL&&
+			efi_arm64_physical_elements(state,address,copied,65,8,0,false)==EINVAL,
+			"reject invalid element widths, offsets and unbounded transfers before copying"
+		);
+		efi_arm64_cpu_end(state);
+	}
+	check(efi_domain_protect_owned(domain,address+PAGE_SIZE,1,efi_loader_data,VM_READ)==EFI_SUCCESS,"protect the second transfer page");
+	if(!efi_arm64_cpu_begin(domain,&state)){
+		check(efi_arm64_physical_elements(state,address+PAGE_SIZE,pattern,32,1,0,true)==EFAULT,"batched stores retain current readonly protection");
+		efi_arm64_cpu_end(state);
+	}
+	check(efi_domain_free_owned(domain,address,2)==EFI_SUCCESS,"release physical transfer backing");
+	if(!efi_arm64_cpu_begin(domain,&state)){
+		check(efi_arm64_physical_elements(state,address,copied,8,8,0,false)==EFAULT,"batched transfer rejects revoked backing");
+		efi_arm64_cpu_end(state);
+	}
+}
+
 static void model_tests(void){
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
 	efi_domain*other=efi_domain_create(10,EFI_EXECUTION_EL0);
@@ -115,6 +162,7 @@ static void model_tests(void){
 	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1)&&
 		((par>>1)&63U)==ARM64_STAGE1_TRANSLATION+3,"remove the identity leaf after freeing its allocation");
 	unsupported_instruction_test(domain);
+	physical_element_tests(domain,foreign_root);
 	efi_domain_begin_abort(domain);
 	check(efi_arm64_cpu_resume(domain)==ECANCELED,"Runtime retirement cancels native activation before changing hardware");
 	mm_unref(mm);

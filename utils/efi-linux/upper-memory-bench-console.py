@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Measure real upper ST1 stores and require successful EFI image completion."""
+
+import argparse
+import os
+import re
+import selectors
+import subprocess
+import time
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--log", required=True)
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    selector = selectors.DefaultSelector()
+    selector.register(process.stdout, selectors.EVENT_READ)
+    output = bytearray()
+    phase = "login"
+    deadline = time.monotonic() + 120
+
+    def send(text):
+        process.stdin.write(text.encode())
+        process.stdin.flush()
+
+    try:
+        with open(args.log, "wb", buffering=0) as log:
+            while time.monotonic() < deadline:
+                for key, _ in selector.select(timeout=0.1):
+                    data = os.read(key.fd, 65536)
+                    if data:
+                        output.extend(data)
+                        log.write(data)
+                    else:
+                        selector.unregister(key.fileobj)
+                if b"PANIC:" in output or b"FAIL:" in output or b"Unexpected kernel behavior" in output:
+                    raise RuntimeError("upper-memory benchmark failed")
+                if phase == "login" and b"kernel login:" in output:
+                    send("root\n")
+                    phase = "shell"
+                elif phase == "shell" and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
+                    send("efi create --pages 4096 --execution el0\n")
+                    phase = "runtime"
+                elif phase == "runtime":
+                    match = re.search(rb"(?:^|\n)(\d+) generation=\d+ execution=el0 state=live pages=4096 ", output)
+                    if match:
+                        send(f"efi run --runtime {match[1].decode()} /efi/UpperMemoryBench.efi\n")
+                        phase = "benchmark"
+                elif phase == "benchmark":
+                    match = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x([0-9a-f]+) valid=(\d+) exit=(-?\d+)\r?\n", output)
+                    if match:
+                        if (int(match[1], 16), int(match[2]), int(match[3])) != (0, 1, 0):
+                            raise RuntimeError("EFI benchmark returned an error: " + match[0].decode())
+                        send("poweroff -f\n")
+                        phase = "shutdown"
+                if process.poll() is not None and not selector.get_map():
+                    break
+            else:
+                raise RuntimeError("benchmark deadline expired during " + phase)
+        match = re.search(rb"EFI_UPPER_BENCH ticks=0x([0-9a-f]+) frequency=0x([0-9a-f]+)", output)
+        workload = b"EFI_UPPER_BENCH stores=4096 vmas=512" in output
+        if not match or not workload or phase != "shutdown" or process.returncode != 0:
+            raise RuntimeError("missing completed real EFI upper-memory benchmark")
+        ticks, frequency = (int(value, 16) for value in match.groups())
+        if not ticks or not frequency:
+            raise RuntimeError("invalid architecture-counter sample")
+        print(f"PASS: 4096 upper ST1 stores, 512 extra VMAs: {ticks / frequency * 1000:.3f} ms; {ticks} ticks at {frequency} Hz")
+    finally:
+        selector.close()
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+        process.stdin.close()
+        process.stdout.close()
+
+
+if __name__ == "__main__":
+    run()

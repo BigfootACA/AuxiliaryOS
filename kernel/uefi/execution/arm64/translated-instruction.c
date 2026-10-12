@@ -72,13 +72,12 @@ static int transfer(void*context,const arm64_emulated_memory_access*access){
 	size_t done=0;
 	for(unsigned i=0;i<count;i++){
 		instruction_fragment*fragment=fragments+i;
-		for(size_t offset=0;offset<fragment->size;){
-			size_t size=MIN(fragment->size-offset,access->element_size-done%access->element_size);
-			int error=efi_arm64_physical_copy(state,fragment->physical+offset,(uint8_t*)fragment->data+offset,size,access->write);
-			if(error)return error;
-			offset+=size;
-			done+=size;
-		}
+		int error=efi_arm64_physical_elements(
+			state,fragment->physical,fragment->data,fragment->size,
+			access->element_size,(unsigned)(done%access->element_size),access->write
+		);
+		if(error)return error;
+		done+=fragment->size;
 	}
 	return 0;
 }

@@ -10,6 +10,7 @@ typedef enum alias_probe_kind{
 	ALIAS_PROBE_UPPER_WRITE_DENIED,
 	ALIAS_PROBE_UPPER_FOREIGN_BACKING,
 	ALIAS_PROBE_UPPER_RELEASED_BACKING,
+	ALIAS_PROBE_BENCHMARK,
 }alias_probe_kind;
 
 typedef enum alias_descriptor_bits{
@@ -30,6 +31,8 @@ typedef enum alias_descriptor_bits{
 #define ALIAS_PAGE_SIZE 4096U
 #define ALIAS_TABLE_PAGES 8U
 #define ALIAS_PHYSICAL_MASK UINT64_C(0x0000fffffffff000)
+#define ALIAS_BENCHMARK_VMAS 512U
+#define ALIAS_BENCHMARK_STORES 4096U
 #ifndef EFI_ALIAS_PROBE_KIND
 #define EFI_ALIAS_PROBE_KIND ALIAS_PROBE_SUCCESS
 #endif
@@ -60,9 +63,46 @@ static void invalidate(void){
 	__asm__ volatile("dsb ishst; tlbi vmalle1is; dsb ish; isb":::"memory");
 }
 
+static efi_address benchmark_pages[ALIAS_BENCHMARK_VMAS];
+
+static char16*append_text(char16*out,const char16*text){
+	while(*text)*out++=*text++;
+	return out;
+}
+
+static char16*append_hex(char16*out,uint64_t value){
+	static const char16 digits[]=L"0123456789abcdef";
+	for(unsigned i=0;i<16;i++)*out++=digits[(value>>((15-i)*4))&15U];
+	return out;
+}
+
+static efi_status benchmark(efi_system_table*system,volatile uint64_t*upper,uint64_t*physical){
+	uint64_t begin,end,frequency;
+	__asm__ volatile("isb; mrs %0, cntvct_el0":"=r"(begin)::"memory");
+	__asm__ volatile("movi v0.16b, #0x5a; movi v1.16b, #0xa5":::"v0","v1");
+	for(unsigned i=0;i<ALIAS_BENCHMARK_STORES;i++){
+		__asm__ volatile("st1 {v0.16b-v1.16b}, [%0]"::"r"((uint8_t*)upper+256):"memory");
+	}
+	__asm__ volatile("isb; mrs %0, cntvct_el0":"=r"(end)::"memory");
+	__asm__ volatile("mrs %0, cntfrq_el0":"=r"(frequency));
+	if(physical[32]!=UINT64_C(0x5a5a5a5a5a5a5a5a)||physical[34]!=UINT64_C(0xa5a5a5a5a5a5a5a5))return EFI_DEVICE_ERROR;
+	char16 text[128],*out=text;
+	out=append_text(out,L"EFI_UPPER_BENCH ticks=0x");
+	out=append_hex(out,end-begin);
+	out=append_text(out,L" frequency=0x");
+	out=append_hex(out,frequency);
+	out=append_text(out,L"\r\nEFI_UPPER_BENCH stores=4096 vmas=512\r\n");
+	*out=0;
+	return system->con_stdout->output_string(system->con_stdout,text);
+}
+
 efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!image||!system||!system->boot_services)return EFI_INVALID_PARAMETER;
 	efi_boot_services*boot=system->boot_services;
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_BENCHMARK)for(unsigned i=0;i<ALIAS_BENCHMARK_VMAS;i++){
+		efi_status allocated=boot->alloc_pages(allocate_any_pages,efi_loader_data,1,benchmark_pages+i);
+		if(allocated!=EFI_SUCCESS)return allocated;
+	}
 	efi_address tables={0},data={0},code={0};
 	efi_status status=boot->alloc_pages(allocate_any_pages,efi_loader_data,ALIAS_TABLE_PAGES,&tables);
 	if(status!=EFI_SUCCESS)return status;
@@ -157,6 +197,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	);
 	if(destination!=ALIAS_UPPER_BASE+96)return EFI_DEVICE_ERROR;
 	for(unsigned i=0;i<4;i++)if(physical[i]!=physical[i+8])return EFI_DEVICE_ERROR;
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_BENCHMARK){
+		status=benchmark(system,upper,physical);
+		if(status!=EFI_SUCCESS)return status;
+	}
 	*alias=UINT64_C(0x1122334455667788);
 	if(physical[0]!=*alias)return EFI_DEVICE_ERROR;
 	uint32_t crc=0;
@@ -176,6 +220,9 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	);
 	invalidate();
 	status=boot->free_pages(code,1);
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_BENCHMARK)for(unsigned i=0;status==EFI_SUCCESS&&i<ALIAS_BENCHMARK_VMAS;i++){
+		status=boot->free_pages(benchmark_pages[i],1);
+	}
 	if(status==EFI_SUCCESS)status=boot->free_pages(data,2);
 	if(status==EFI_SUCCESS)status=boot->free_pages(tables,ALIAS_TABLE_PAGES);
 	if(status!=EFI_SUCCESS)return status;
