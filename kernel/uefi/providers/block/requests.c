@@ -17,6 +17,12 @@ static void finish_request(efi_block_state*state,efi_block_request*request,efi_s
 	if(request->token){
 		uintn_t address=request->token+offsetof(efi_block_io2_token,status);
 		if(mm_copy_to_user(request->domain->mm,address,&status,sizeof(status)))status=EFI_INVALID_PARAMETER;
+		/* This is the last token write. Release its ownership before waking
+		 * the EFI consumer, which may immediately reuse the same token.
+		 * Keep the request tracked until notification and disk pins drain. */
+		spinlock_lock(&state->queue_lock);
+		request->token=0;
+		spinlock_unlock(&state->queue_lock);
 	}
 	if(request->event){
 		(void)efi_event_signal_pin(request->domain,request->event);

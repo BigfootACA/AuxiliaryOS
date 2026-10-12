@@ -9,6 +9,8 @@ typedef enum block_token_mode{
 	BLOCK_TOKEN_MODE_COUNT,
 }block_token_mode;
 
+enum{BLOCK_TOKEN_REUSE_ITERATIONS=64};
+
 static bool completion(efi_event event,efi_status*status){
 	if(event){
 		uintn_t index=1;
@@ -126,8 +128,14 @@ static bool initiation_errors(block_fixture_device*device){
 bool block_token_tests(block_fixture_device*device){
 	block_fixture.phase=L"BlockIo2/DiskIo2 NULL tokens, blocking tokens and signaled events";
 	if(!block_fixture.event&&!block_status(block_fixture.boot->create_event(0,0,NULL,NULL,&block_fixture.event),EFI_SUCCESS))return false;
-	for(block_token_mode mode=BLOCK_TOKEN_POINTER_NULL;mode<BLOCK_TOKEN_MODE_COUNT;mode++)
-		if(!block_mode(device,mode)||!disk_mode(device,mode))return false;
+	for(block_token_mode mode=BLOCK_TOKEN_POINTER_NULL;mode<BLOCK_TOKEN_MODE_COUNT;mode++){
+		unsigned iterations=mode==BLOCK_TOKEN_EVENT?BLOCK_TOKEN_REUSE_ITERATIONS:1;
+		for(unsigned attempt=0;attempt<iterations;attempt++){
+			/* Re-submit as soon as WaitForEvent consumes completion. No idle
+			 * wait may hide an old request retaining the completed token. */
+			if(!block_mode(device,mode)||!disk_mode(device,mode))return false;
+		}
+	}
 	if(!initiation_errors(device))return false;
 	if(device->marker.slot<BLOCK_READONLY){
 		uintn_t bytes=device->marker.block_size*EFI_BLOCK_FIXTURE_SCRATCH_BLOCKS;
