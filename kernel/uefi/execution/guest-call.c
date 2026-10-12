@@ -21,6 +21,7 @@ bool efi_guest_address_valid(mm_struct*mm,uintn_t address){
 void efi_guest_save(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame){
 #if defined(HAVE_cpu_context_aarch64)
 	frame->cpu=context->arm64;
+	frame->stack_selector=image->arm64_cpu.registers[ARM64_EMULATED_SPSEL];
 #else
 	(void)context;
 #endif
@@ -35,6 +36,7 @@ void efi_guest_restore(efi_execution*image,task*owner,cpu_context*context,efi_gu
 	free(image->continuation.handles);
 #if defined(HAVE_cpu_context_aarch64)
 	context->arm64=frame->cpu;
+	image->arm64_cpu.registers[ARM64_EMULATED_SPSEL]=frame->stack_selector;
 	arm_write_tpidr(frame->tls);
 #else
 	(void)context;

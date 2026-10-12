@@ -32,6 +32,7 @@
 #include"service-id.h"
 #include"../domain/event-private.h"
 #include"image-private.h"
+#include<arch/arm64/emulated-cpu.h>
 
 #define EFI_CONFIGURATION_CAPACITY 16U
 
@@ -70,6 +71,7 @@ typedef struct efi_guest_frame{
 	uintn_t tls;
 	efi_image_record*previous;
 	efi_event_continuation continuation;
+	uint64_t stack_selector;
 }efi_guest_frame;
 
 typedef struct efi_callback_frame{
@@ -144,7 +146,7 @@ typedef struct efi_execution{
 	bool returned;
 	bool terminating;
 	bool registered;
-	uint64_t arm64_par;
+	arm64_emulated_cpu arm64_cpu;
 	struct efi_boot_exit*boot_exit;
 }efi_execution;
 

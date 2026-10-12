@@ -37,6 +37,7 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 	cpu_context_aarch64*cpu=&context->arm64;
 	for(;;){
 		if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);
+		if(image->arm64_cpu.exception_depth||(image->arm64_cpu.registers[ARM64_EMULATED_DAIF]&ARM64_EMULATED_IRQ_MASK))return;
 		if(image->continuation.type!=EFI_EVENT_CONTINUE_NONE){
 			efi_status status;
 			if(efi_service_event_continue(image,&status))cpu->x0=status;

@@ -81,7 +81,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	cpu_context_aarch64*cpu=&context->arm64;
 	efi_status status=EFI_INVALID_PARAMETER;
-	if(!image||!owner||image->tpl!=TPL_APPLICATION){
+	if(!image||!owner||image->tpl!=TPL_APPLICATION||image->arm64_cpu.exception_depth||!image->arm64_cpu.registers[ARM64_EMULATED_SPSEL]){
 		cpu->x0=EFI_UNSUPPORTED;
 		return true;
 	}

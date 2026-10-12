@@ -6,6 +6,7 @@
 #include<reference/current_el.h>
 #include<reference/sctlr.h>
 #include"arm64/cpu-state.h"
+#include"arm64/thread-state.h"
 
 #define EFI_ARM64_SYSREG(op0,op1,crn,crm,op2) (((op0)<<14)|((op1)<<11)|((crn)<<7)|((crm)<<3)|(op2))
 #define EFI_ARM64_MRS_MASK UINT32_C(0xFFF00000)
@@ -21,6 +22,15 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_TCR=EFI_ARM64_SYSREG(3,0,2,0,2),
 	EFI_ARM64_MAIR=EFI_ARM64_SYSREG(3,0,10,2,0),
 	EFI_ARM64_PAR=EFI_ARM64_SYSREG(3,0,7,4,0),
+	EFI_ARM64_VBAR=EFI_ARM64_SYSREG(3,0,12,0,0),
+	EFI_ARM64_TPIDR=EFI_ARM64_SYSREG(3,0,13,0,4),
+	EFI_ARM64_SPSR=EFI_ARM64_SYSREG(3,0,4,0,0),
+	EFI_ARM64_ELR=EFI_ARM64_SYSREG(3,0,4,0,1),
+	EFI_ARM64_ESR=EFI_ARM64_SYSREG(3,0,5,2,0),
+	EFI_ARM64_FAR=EFI_ARM64_SYSREG(3,0,6,0,0),
+	EFI_ARM64_DAIF=EFI_ARM64_SYSREG(3,3,4,2,1),
+	EFI_ARM64_SP_EL0=EFI_ARM64_SYSREG(3,0,4,1,0),
+	EFI_ARM64_SPSEL=EFI_ARM64_SYSREG(3,0,4,2,0),
 	EFI_ARM64_CNTFRQ=EFI_ARM64_SYSREG(3,3,14,0,0),
 	EFI_ARM64_CNTPCT=EFI_ARM64_SYSREG(3,3,14,0,1),
 	EFI_ARM64_CNTVCT=EFI_ARM64_SYSREG(3,3,14,0,2),
@@ -67,6 +77,22 @@ static bool translation_register(efi_arm64_system_register reg,arm64_stage1_regi
 	}
 }
 
+static bool thread_register(efi_arm64_system_register reg,arm64_emulated_register*target){
+	switch(reg){
+		case EFI_ARM64_VBAR:*target=ARM64_EMULATED_VBAR;return true;
+		case EFI_ARM64_TPIDR:*target=ARM64_EMULATED_TPIDR;return true;
+		case EFI_ARM64_SPSR:*target=ARM64_EMULATED_SPSR;return true;
+		case EFI_ARM64_ELR:*target=ARM64_EMULATED_ELR;return true;
+		case EFI_ARM64_ESR:*target=ARM64_EMULATED_ESR;return true;
+		case EFI_ARM64_FAR:*target=ARM64_EMULATED_FAR;return true;
+		case EFI_ARM64_DAIF:*target=ARM64_EMULATED_DAIF;return true;
+		case EFI_ARM64_SP_EL0:*target=ARM64_EMULATED_SP_EL0;return true;
+		case EFI_ARM64_SPSEL:*target=ARM64_EMULATED_SPSEL;return true;
+		case EFI_ARM64_PAR:*target=ARM64_EMULATED_PAR;return true;
+		default:return false;
+	}
+}
+
 static bool translation_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32_t instruction){
 	efi_arm64_translation_instruction operation=instruction&EFI_ARM64_CACHE_MASK;
 	arm64_stage1_level level;
@@ -85,7 +111,7 @@ static bool translation_instruction(efi_execution*image,cpu_context_aarch64*cpu,
 	}
 	unsigned source=instruction&31U;
 	uint64_t address=source<ARRAY_SIZE(cpu->gregs)?cpu->gregs[source]:0;
-	return efi_arm64_cpu_translate(image->domain,address,access,level,&image->arm64_par)==0;
+	return efi_arm64_cpu_translate(image->domain,address,access,level,&image->arm64_cpu.registers[ARM64_EMULATED_PAR])==0;
 }
 
 static bool cache_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32_t instruction){
@@ -143,6 +169,7 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	if(mm_copy_from_user(image->domain->mm,&instruction,cpu->elr,sizeof(instruction)))return false;
 	uint32_t opcode=instruction&EFI_ARM64_MRS_MASK;
 	if(opcode!=EFI_ARM64_MRS_OPCODE&&opcode!=EFI_ARM64_MSR_OPCODE){
+		if(efi_arm64_pstate_instruction(image,cpu,instruction))return true;
 		if(!translation_instruction(image,cpu,instruction)&&!cache_instruction(image,cpu,instruction))return false;
 		cpu->elr+=sizeof(instruction);
 		return true;
@@ -150,9 +177,12 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	efi_arm64_system_register reg=(efi_arm64_system_register)((instruction>>5)&UINT16_MAX);
 	unsigned target=instruction&31U;
 	arm64_stage1_register translation;
+	arm64_emulated_register thread;
 	if(opcode==EFI_ARM64_MSR_OPCODE){
 		value=target<ARRAY_SIZE(cpu->gregs)?cpu->gregs[target]:0;
-		if(reg==EFI_ARM64_PAR)image->arm64_par=value;
+		if(thread_register(reg,&thread)){
+			if(!efi_arm64_thread_write(image,cpu,thread,value))return false;
+		}
 		else if(!translation_register(reg,&translation)||efi_arm64_cpu_write(image->domain,translation,value))return false;
 		cpu->elr+=sizeof(instruction);
 		return true;
@@ -161,11 +191,14 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 		if(efi_arm64_cpu_read(image->domain,translation,&value))return false;
 		goto read;
 	}
+	if(thread_register(reg,&thread)){
+		if(arm64_emulated_register_read(&image->arm64_cpu,cpu,thread,&value))return false;
+		goto read;
+	}
 	switch(reg){
 		/* Software firmware CPU state follows the UEFI EL1 binding. The
 		 * execution transport remains EL0 and cannot access the host CSR. */
 		case EFI_ARM64_CURRENT_EL:value=(uint64_t)CURR_EL1<<CURRENT_EL_BIT_OFF;break;
-		case EFI_ARM64_PAR:value=image->arm64_par;break;
 		case EFI_ARM64_CNTFRQ:value=arm_read_cntfrq();break;
 		case EFI_ARM64_CNTPCT:value=arm_read_cntpct();break;
 		case EFI_ARM64_CNTVCT:value=arm_read_cntvct();break;

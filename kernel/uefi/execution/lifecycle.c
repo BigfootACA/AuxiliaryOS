@@ -4,6 +4,9 @@
 #include"execution-private.h"
 #include"../providers/provider-private.h"
 #if defined(HAVE_cpu_context_aarch64)
+#include"arm64/thread-state.h"
+#endif
+#if defined(HAVE_cpu_context_aarch64)
 #include"boot-exit-private.h"
 #endif
 
@@ -72,6 +75,9 @@ static int attach(exec_binding*binding,task*owner){
 	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE||image->owner)r=ECANCELED;
 	else{
+#if defined(HAVE_cpu_context_aarch64)
+		arm64_emulated_cpu_init(&image->arm64_cpu);
+#endif
 		image->owner=task_get(owner);
 		if(image->root)image->root->calls++;
 		if(image->kind==EFI_EXECUTION_DISPATCHER)domain->dispatchers++;
@@ -158,6 +164,7 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	(void)owner;
 	if(efi_execution_emulate_register(image,context))return true;
+	if(efi_arm64_exception_route(image,&context->arm64))return true;
 	efi_execution_abort(image,context->arm64.elr,"unrecoverable EL0 exception");
 	task_exit_signal(SIGSEGV);
 #else
