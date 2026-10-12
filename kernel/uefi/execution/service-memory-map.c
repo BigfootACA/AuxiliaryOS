@@ -26,7 +26,7 @@ efi_status efi_service_memory_map(efi_execution*image,const uint64_t*args){
 	size_t count=0;
 	efi_status status;
 	if(mm_copy_from_user(mm,&size,args[0],sizeof(size)))return EFI_INVALID_PARAMETER;
-	if(size>UINTN_MAX-args[1]||size>mm_pinned_size(image->domain->memory))return EFI_INVALID_PARAMETER;
+	if(size>UINTN_MAX-args[1])return EFI_INVALID_PARAMETER;
 	if(mm_copy_to_user(mm,args[3],&stride,sizeof(stride))||mm_copy_to_user(mm,args[4],&version,sizeof(version)))return EFI_INVALID_PARAMETER;
 	if(mm_copy_to_user(mm,args[0],&size,sizeof(size))||mm_copy_to_user(mm,args[2],&key,sizeof(key)))return EFI_INVALID_PARAMETER;
 #if defined(HAVE_cpu_context_aarch64)

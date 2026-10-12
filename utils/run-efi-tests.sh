@@ -86,6 +86,7 @@ summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EF
 summary_pattern+='|ARM64 thread CPU self test done:|EFI ARM64 exceptions self test done:'
 summary_pattern+='|ARM64 virtual PMU self test done:|EFI ARM64 PMU self test done:'
 summary_pattern+='|pinned range self test done:'
+summary_pattern+='|EFI arena self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
@@ -131,6 +132,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/exception-probe.efi" "$BUILD_DIR/utils/efi-fixtures/exception-vector-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/exception-return-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/pmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/pmu-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-growth-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/boot-exit-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/file-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/block-probe.efi")
@@ -182,6 +184,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{exception-probe,exception-vector-fault,excep
 chmod 755 "$LOGDIR/initramfs/efi/"{exception-probe,exception-vector-fault,exception-return-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{pmu-probe,pmu-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{pmu-probe,pmu-fault}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/memory-growth-probe.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/memory-growth-probe.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/boot-exit-probe.efi" "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/boot-exit-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{cache-probe,cache-fault}.efi
@@ -348,6 +352,8 @@ run_case(){
 	grep -aEq 'EFI ARM64 PMU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI isolated virtual PMU counter and controls passed' "$log"
 	grep -aEq 'pinned range self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI arena self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI large allocation and memory services passed' "$log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$log"
 	grep -aq 'EFI boot exit validation and cancellation probe passed' "$log"
 	grep -aq 'EFI HII image resource probe passed' "$log"
@@ -411,6 +417,7 @@ selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
 selectors+=',arm64-thread-cpu,efi-arm64-exceptions'
 selectors+=',arm64-virtual-pmu,efi-arm64-pmu'
 selectors+=',pinned-range'
+selectors+=',efi-arena'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
@@ -559,6 +566,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'EFI ARM64 PMU self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI isolated virtual PMU counter and controls passed' "$LOGDIR/uefi.log"
 	grep -aEq 'pinned range self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI arena self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI large allocation and memory services passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI boot exit validation and cancellation probe passed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI HII image resource probe passed' "$LOGDIR/uefi.log"

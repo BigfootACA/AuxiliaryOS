@@ -8,6 +8,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-resource-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pinned-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-arena-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-cache-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-abi-selftest.c.o

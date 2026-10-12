@@ -166,6 +166,7 @@ typedef struct efi_protocol_handle_output{
 	uintn_t address;
 }efi_protocol_handle_output;
 extern bool efi_service_protocol_output(mm_struct*mm,uintn_t address,size_t size);
+extern bool efi_guest_memory_range(mm_struct*mm,uintn_t address,size_t size,uint32_t permissions);
 extern efi_status efi_service_protocol_open(efi_execution*image,efi_service_id service,const uint64_t*args);
 extern efi_status efi_service_protocol_install(efi_execution*image,const uint64_t*args,const efi_guid*guid);
 extern efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id service,cpu_context*context);

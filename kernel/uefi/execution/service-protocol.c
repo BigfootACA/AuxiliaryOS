@@ -14,19 +14,24 @@ static bool output_pointer(mm_struct*mm,uintn_t address){
 	return address&&!mm_copy_from_user(mm,&value,address,sizeof(value))&&!mm_copy_to_user(mm,address,&value,sizeof(value));
 }
 
-bool efi_service_protocol_output(mm_struct*mm,uintn_t address,size_t size){
+bool efi_guest_memory_range(mm_struct*mm,uintn_t address,size_t size,uint32_t permissions){
+	if(!size)return true;
 	if(!mm||!address||address<VIRT_USER_START||size>VIRT_USER_END||address>VIRT_USER_END-size)return false;
 	uintn_t end=address+size;
 	spinlock_lock(&mm->lock);
 	for(list*l=list_first(mm->areas);l;l=list_next(l)){
 		container_val(area,l,vm_area,node);
 		if(area->end<=address)continue;
-		if(area->start>address||!(area->prot&VM_WRITE))break;
+		if(area->start>address||(area->prot&permissions)!=permissions)break;
 		address=MIN(end,area->end);
 		if(address==end)break;
 	}
 	spinlock_unlock(&mm->lock);
 	return address==end;
+}
+
+bool efi_service_protocol_output(mm_struct*mm,uintn_t address,size_t size){
+	return address&&efi_guest_memory_range(mm,address,size,VM_WRITE);
 }
 
 static efi_status emit_notification(uintn_t handle,uintn_t interface,void*context){

@@ -31,9 +31,9 @@ efi_status efi_service_memory(efi_execution*image,efi_service_id service,const u
 	if(service==EFI_SVC_FREE_PAGES)return efi_domain_free_pages(image->domain,args[0],args[1]);
 	if(service==EFI_SVC_FREE_POOL)return efi_domain_free_pool(image->domain,args[0]);
 	if(service==EFI_SVC_CALCULATE_CRC32){
-		uint8_t buffer[256];
+		uint8_t buffer[1024];
 		uint32_t crc=0;
-		if(args[1]>mm_pinned_size(image->domain->memory))return EFI_INVALID_PARAMETER;
+		if(!efi_guest_memory_range(mm,args[0],args[1],VM_READ))return EFI_INVALID_PARAMETER;
 		for(size_t at=0;at<args[1];){
 			size_t size=MIN(sizeof(buffer),args[1]-at);
 			if(args[0]>UINTN_MAX-at||mm_copy_from_user(mm,buffer,args[0]+at,size))return EFI_INVALID_PARAMETER;
@@ -43,10 +43,11 @@ efi_status efi_service_memory(efi_execution*image,efi_service_id service,const u
 		return mm_copy_to_user(mm,args[2],&crc,sizeof(crc))?EFI_INVALID_PARAMETER:EFI_SUCCESS;
 	}
 	if(service==EFI_SVC_COPY_MEM||service==EFI_SVC_SET_MEM){
-		uint8_t buffer[256];
+		uint8_t buffer[1024];
 		size_t length=service==EFI_SVC_COPY_MEM?args[2]:args[1];
 		bool backward=service==EFI_SVC_COPY_MEM&&args[0]>args[1]&&args[0]-args[1]<length;
-		if(length>mm_pinned_size(image->domain->memory))goto bad_memory;
+		if(!efi_guest_memory_range(mm,args[0],length,VM_WRITE))goto bad_memory;
+		if(service==EFI_SVC_COPY_MEM&&!efi_guest_memory_range(mm,args[1],length,VM_READ))goto bad_memory;
 		for(size_t done=0;done<length;){
 			size_t size=MIN(sizeof(buffer),length-done);
 			size_t at=backward?length-done-size:done;

@@ -1,0 +1,147 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "efi-arena-test"
+#include"../../uefi/domain/memory-arena.h"
+#include"../../uefi/execution/execution-private.h"
+#include<kernel/tests/selftest.h>
+#include<kernel/mm/memory.h>
+
+#define ARENA_TEST_PAGES 4099U
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+static void large_allocations(efi_domain*domain,efi_domain*foreign){
+	efi_domain_info before={0},after={0};
+	uintn_t address=0,pool=0,owned=0;
+	uint64_t marker=UINT64_C(0x123456789abcdef0),value=0;
+	check(!efi_domain_query(domain,&before),"query the initial allocation arena");
+	if(!check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_loader_data,ARENA_TEST_PAGES,&address)==EFI_SUCCESS,
+		"allocate a physical identity run larger than the normal buddy ceiling"))return;
+	check(!efi_domain_query(domain,&after)&&after.pages>before.pages,"additional arenas are included in capacity accounting");
+	check(!mm_copy_to_user(domain->mm,address,&marker,sizeof(marker))&&
+		!mm_copy_to_user(domain->mm,address+ARENA_TEST_PAGES*PAGE_SIZE-sizeof(marker),&marker,sizeof(marker)),
+		"both ends of a large allocation are writable in the shared Runtime address space");
+	check(efi_domain_free_pages(foreign,address,1)==EFI_NOT_FOUND,"another Runtime cannot free a large allocation");
+	check(efi_domain_free_pool(domain,address)==EFI_INVALID_PARAMETER,"pool release rejects a large page allocation");
+	check(efi_domain_free_pages(domain,address+125*PAGE_SIZE,10)==EFI_SUCCESS,"partial page release crosses record-chunk boundaries");
+	check(efi_domain_free_pages(domain,address,ARENA_TEST_PAGES)==EFI_NOT_FOUND,"a free crossing an unallocated hole changes no live page");
+	check(!mm_copy_from_user(domain->mm,&value,address,sizeof(value))&&value==marker,"rejected release retains the original data");
+	uintn_t hole=address+125*PAGE_SIZE;
+	check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,10,&hole)==EFI_SUCCESS&&hole==address+125*PAGE_SIZE,
+		"exact allocation reuses a hole in the extra arena");
+	check(efi_domain_free_pages(domain,address,ARENA_TEST_PAGES)==EFI_SUCCESS,"release a page range made from several allocations");
+	check(!efi_domain_query(domain,&after)&&after.pages==before.pages&&after.free_pages==before.free_pages,
+		"last allocation release discards the extra arena and restores accounting");
+	if(check(efi_domain_allocate_pool(domain,efi_bs_data,ARENA_TEST_PAGES*PAGE_SIZE,&pool)==EFI_SUCCESS,"large pool uses chunked source records")){
+		size_t extent=0;
+		check(efi_domain_pool_extent(domain,pool,&extent)==EFI_SUCCESS&&extent==ARENA_TEST_PAGES*PAGE_SIZE,"large pool extent retains the exact allocation base");
+		check(efi_domain_free_pool(domain,pool+PAGE_SIZE)==EFI_INVALID_PARAMETER,"large pool interior pointers cannot release backing");
+		check(efi_domain_free_pool(foreign,pool)==EFI_INVALID_PARAMETER,"foreign pool release remains forbidden");
+		check(efi_domain_free_pages(domain,pool,1)==EFI_NOT_FOUND,"page release cannot release part of a large pool");
+		check(!mm_copy_to_user(domain->mm,pool,&marker,sizeof(marker))&&
+			efi_domain_consume_pool(domain,pool,&value,sizeof(value))==EFI_SUCCESS&&value==marker,
+			"pool consumption snapshots and releases the correct extra-arena allocation");
+	}
+	if(check(efi_domain_allocate_owned(domain,efi_loader_code,ARENA_TEST_PAGES,VM_READ|VM_WRITE|VM_EXEC,&owned)==EFI_SUCCESS,
+		"kernel-owned firmware objects can grow outside the primary arena")){
+		check(efi_domain_free_pages(domain,owned,1)==EFI_NOT_FOUND,"public page release rejects extra-arena object backing");
+		check(efi_domain_free_pool(domain,owned)==EFI_INVALID_PARAMETER,"public pool release rejects extra-arena object backing");
+		check(efi_domain_protect_owned(domain,owned+128*PAGE_SIZE,1,efi_loader_code,VM_READ|VM_EXEC)==EFI_SUCCESS,
+			"owned permission changes address a page in another metadata chunk");
+		check(mm_copy_to_user(domain->mm,owned+128*PAGE_SIZE,&marker,sizeof(marker))==EFAULT,"extra-arena protection is applied to the actual mapping");
+		check(efi_domain_free_owned(domain,owned,ARENA_TEST_PAGES)==EFI_SUCCESS,"the object owner releases its complete backing");
+	}
+}
+
+static void boundary_allocations(efi_domain*domain){
+	page*block=alloc_pages(4);
+	if(!check(block!=NULL,"reserve a known physical interval for exact arena tests"))return;
+	uintn_t base=page_to_phys(block);
+	free_pages(block,4);
+	uintn_t first=base,second=base+4*PAGE_SIZE;
+	if(!check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&first)==EFI_SUCCESS,"claim the first exact physical arena"))return;
+	if(!check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&second)==EFI_SUCCESS,"claim an adjacent independent arena"))goto done;
+	check(efi_domain_free_pages(domain,base+2*PAGE_SIZE,4)==EFI_SUCCESS,"FreePages validates and removes a span over both arena backings");
+	uintn_t middle=base+2*PAGE_SIZE;
+	check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&middle)==EFI_SUCCESS&&middle==base+2*PAGE_SIZE,
+		"AllocateAddress stitches adjacent owned free spans");
+	check(efi_domain_free_pages(domain,base,8)==EFI_SUCCESS,"a combined release drains every stitched VMA and both arenas");
+	first=base+4*PAGE_SIZE;
+	if(!check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&first)==EFI_SUCCESS,"claim a live suffix for rollback testing"))return;
+	efi_domain_info before={0},after={0};
+	(void)efi_domain_query(domain,&before);
+	middle=base+2*PAGE_SIZE;
+	check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&middle)==EFI_NOT_FOUND,
+		"a target crossing allocated pages fails after preparing its free prefix");
+	uint8_t value;
+	check(!efi_domain_query(domain,&after)&&before.pages==after.pages&&before.free_pages==after.free_pages&&
+		mm_copy_from_user(domain->mm,&value,middle,1)==EFAULT,"failed exact preparation removes its empty arena and exposes no mapping");
+	check(efi_domain_free_pages(domain,first,4)==EFI_SUCCESS,"rollback preserves the suffix allocation for its original owner");
+	return;
+done:
+	(void)efi_domain_free_pages(domain,first,4);
+}
+
+static void release_domain(void*context){
+	efi_domain_unref(context);
+}
+
+static void native_probe(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create native large-memory Runtime"))return;
+	char*argv[]={"/efi/memory-growth-probe.efi",NULL};
+	task*child=user_task_create_format_args("efi-memory-probe",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),release_domain);
+	if(!check(child!=NULL,"load native large-memory Boot Services fixture"))goto done;
+	task*pin=task_get(child);
+	if(task_start(child)){
+		check(false,"start native memory fixture");
+		user_task_discard(child);
+		task_put(pin);
+		goto done;
+	}
+	int result=-1;
+	check(!task_join(child,&result)&&result==0&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
+		"native large AllocatePages/Pool, SetMem/CopyMem/CRC and provenance checks pass");
+	task_put(pin);
+done:
+	(void)efi_domain_destroy(domain);
+	efi_domain_unref(domain);
+}
+
+static int arena_selftest(void){
+	passed=failed=0;
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0),*foreign=efi_domain_create(6,EFI_EXECUTION_EL0);
+	if(check(domain&&foreign,"create separate arena lifecycle fixtures")){
+		large_allocations(domain,foreign);
+		boundary_allocations(domain);
+		uintn_t address=0;
+		mm_struct*mm=efi_domain_mm_get(domain);
+		check(mm&&efi_domain_allocate_pages(domain,allocate_any_pages,efi_loader_data,ARENA_TEST_PAGES,&address)==EFI_SUCCESS,
+			"leave a large allocation live for Runtime destruction");
+		check(!efi_domain_destroy(domain),"Runtime destruction revokes every extra arena");
+		uint8_t value;
+		check(mm&&mm_copy_from_user(mm,&value,address,1)==EFAULT&&
+			mm_copy_from_user(mm,&value,address+(ARENA_TEST_PAGES-1)*PAGE_SIZE,1)==EFAULT,
+			"surviving mm references cannot read a destroyed Runtime's large backing");
+		mm_unref(mm);
+	}
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+	if(foreign){
+		(void)efi_domain_destroy(foreign);
+		efi_domain_unref(foreign);
+	}
+	native_probe();
+	log_info("EFI arena self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(efi_arena,"efi-arena","EFI physical allocation growth",arena_selftest,SELFTEST_DEFAULT);

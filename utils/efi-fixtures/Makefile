@@ -32,6 +32,10 @@ $(O)/utils/efi-fixtures/pmu-probe.c.o: $(TOPDIR)/utils/efi-fixtures/pmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/memory-growth-probe.c.o: $(TOPDIR)/utils/efi-fixtures/memory-growth-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/pmu-fault.c.o: $(TOPDIR)/utils/efi-fixtures/pmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_PMU_IRQ_FAULT -Wno-unused-function -c $< -o $@
