@@ -62,7 +62,7 @@ int kexec_plan_preserve(kexec_plan*plan,mm_pinned_region*memory,size_t offset,si
 	mutex_lock_uninterruptible(&plan->lock);
 	int error=0;
 	if(plan->operating||plan->state!=KEXEC_PLAN_BUILDING)error=EBUSY;
-	else if(plan->resource_count==KEXEC_RESOURCE_LIMIT||size>KEXEC_PRESERVED_BYTES_LIMIT-plan->preserved_bytes)error=E2BIG;
+	else if(plan->resource_count==KEXEC_RESOURCE_LIMIT||size>SIZE_MAX-plan->preserved_bytes)error=E2BIG;
 	if(!error)for(size_t i=0;i<plan->segment_count;i++){
 		kexec_segment*s=plan->segments+i;
 		if(kexec_ranges_overlap(start,size,s->target,s->size))error=EEXIST;
