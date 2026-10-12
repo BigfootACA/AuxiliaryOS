@@ -7,8 +7,6 @@
 #include<kernel/mm/memory.h>
 #include<kernel/firmware/efi-rt.h>
 
-#define EFI_MAP_CAPTURE_ATTEMPTS 16U
-
 typedef struct map_builder{
 	efi_memory_map_emit emit;
 	void*data;
@@ -126,8 +124,8 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 	efi_status status=EFI_OUT_OF_RESOURCES;
 	if(!domain||!count||!key)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&efi_map_snapshot_lock);
-	for(unsigned attempt=0;attempt<EFI_MAP_CAPTURE_ATTEMPTS;attempt++){
-		uint64_t version;
+	for(;;){
+		mm_inventory_capture_guard guard;
 		size_t ranges=0;
 		mutex_lock_uninterruptible(&domain->lock);
 		bool live=domain->state==EFI_DOMAIN_LIVE;
@@ -136,20 +134,18 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			status=EFI_ABORTED;
 			break;
 		}
-		if(!mm_inventory_read_begin(&version)){
+		if(!mm_inventory_capture_begin(&guard)){
 			task_yield();
 			continue;
 		}
 		int captured=efi_map_capture(domain,&ranges);
+		uint64_t version=guard.version;
+		mm_inventory_capture_end(&guard);
 		if(captured){
 			status=captured==EINVAL?EFI_INVALID_PARAMETER:EFI_OUT_OF_RESOURCES;
 			break;
 		}
-		if(!mm_inventory_snapshot_valid(version)){
-			task_yield();
-			continue;
-		}
-		/* Formatting and output may change memory. This map and key describe the validated capture. */
+		/* Formatting and output may change memory. This map and key describe the locked capture. */
 		map_builder builder={.emit=emit,.data=data};
 		efi_map_capture_cursor cursor={.chunk=efi_map_snapshot_chunks};
 		for(size_t i=0;i<ranges&&!builder.error;i++)scan_range(&builder,&efi_map_snapshot_ranges[i],&cursor);

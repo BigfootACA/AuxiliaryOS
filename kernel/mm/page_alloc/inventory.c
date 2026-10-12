@@ -2,6 +2,10 @@
 
 #include"page-allocator-private.h"
 #include<kernel/mm/inventory.h>
+#include<kernel/mm/inventory-capture.h>
+
+REGISTER_MM_INVENTORY_LOCK(page,&page_lock);
+REGISTER_MM_INVENTORY_LOCK(refcount,&refcount_lock);
 
 static uint64_t inventory_version=1;
 static unsigned inventory_writers;
@@ -59,10 +63,8 @@ void mm_inventory_user_mapping(uintn_t physical,size_t size,bool executable,bool
 	WARN_ON(bad);
 }
 
-void mm_inventory_page_uses(uintn_t physical,mm_physical_use*uses,size_t count){
+void mm_inventory_page_uses_locked(uintn_t physical,mm_physical_use*uses,size_t count){
 	if(!uses||physical%PAGE_SIZE)return;
-	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);
-	spinlock_lock(&refcount_lock);
 	for(size_t i=0;i<count;i++){
 		page*p=mm_pfn_to_page_any((physical>>PAGE_SIZE_BITS)+i);
 		if(!p||!(p->properties&PAGE_PROP_MANAGED))uses[i]=MM_PHYSICAL_UNMANAGED;
@@ -72,6 +74,12 @@ void mm_inventory_page_uses(uintn_t physical,mm_physical_use*uses,size_t count){
 		else if(p->kernel_executable_mappings)uses[i]=MM_PHYSICAL_KERNEL_CODE;
 		else uses[i]=MM_PHYSICAL_KERNEL;
 	}
+}
+
+void mm_inventory_page_uses(uintn_t physical,mm_physical_use*uses,size_t count){
+	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);
+	spinlock_lock(&refcount_lock);
+	mm_inventory_page_uses_locked(physical,uses,count);
 	spinlock_unlock(&refcount_lock);
 	spinlock_unlock_irqrestore(&page_lock,irq_flags);
 }
@@ -102,4 +110,8 @@ weak_func size_t mm_inventory_kernel_execute_span(uintn_t physical,size_t size,b
 	if(!executable||!size||physical%PAGE_SIZE||size%PAGE_SIZE||physical>UINTN_MAX-size)return 0;
 	*executable=mm_inventory_kernel_executable(physical);
 	return PAGE_SIZE;
+}
+
+weak_func size_t mm_inventory_kernel_execute_span_locked(uintn_t physical,size_t size,bool*executable){
+	return mm_inventory_kernel_execute_span(physical,size,executable);
 }

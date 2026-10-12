@@ -102,7 +102,7 @@ efi_map_page_snapshot*efi_map_capture_next(efi_map_capture_cursor*cursor,size_t 
 }
 
 int efi_map_capture(efi_domain*viewer,size_t*ranges){
-	int r=mm_inventory_copy_map(efi_map_snapshot_ranges,ARRAY_SIZE(efi_map_snapshot_ranges),ranges);
+	int r=mm_inventory_copy_map_locked(efi_map_snapshot_ranges,ARRAY_SIZE(efi_map_snapshot_ranges),ranges);
 	if(r)return r;
 	efi_map_capture_cursor cursor={.chunk=efi_map_snapshot_chunks};
 	for(size_t i=0;i<*ranges;i++){
@@ -117,14 +117,14 @@ int efi_map_capture(efi_domain*viewer,size_t*ranges){
 			mm_physical_use uses[EFI_MAP_CAPTURE_CHUNK_PAGES];
 			efi_map_page_snapshot*pages=efi_map_capture_next(&cursor,(range->base+range->size-address)/PAGE_SIZE,&count);
 			if(!pages)return ENOSPC;
-			if(range->type==MEM_HEAP)mm_inventory_page_uses(address,uses,count);
+			if(range->type==MEM_HEAP)mm_inventory_page_uses_locked(address,uses,count);
 			for(size_t page=0;page<count;page++){
 				mm_physical_use use=range->type==MEM_HEAP?uses[page]:MM_PHYSICAL_KERNEL;
 				pages[page]=(efi_map_page_snapshot){.use=use};
 				if(range->type==MEM_KERNEL){
 					uintn_t physical=address+page*PAGE_SIZE;
 					if(physical>=execute_end){
-						size_t span=mm_inventory_kernel_execute_span(physical,range->base+range->size-physical,&executable);
+						size_t span=mm_inventory_kernel_execute_span_locked(physical,range->base+range->size-physical,&executable);
 						if(!span||span%PAGE_SIZE||span>range->base+range->size-physical)return EINVAL;
 						execute_end=physical+span;
 					}

@@ -45,6 +45,7 @@
 #include<kernel/memory.h>
 #include<kernel/log.h>
 #include<kernel/mm/inventory.h>
+#include<kernel/mm/inventory-capture.h>
 #include<kernel/task/sync.h>
 
 /*
@@ -57,6 +58,7 @@ static memory_map phy_map[MEM_MAP_MAX];
 static size_t phy_map_count=0;
 bool mem_map_initialized=false;
 static spinlock map_lock=spinlock_initiator;
+REGISTER_MM_INVENTORY_LOCK(physical_map,&map_lock);
 static mutex ram_registration_lock=mutex_initiator("mm-ram-registration");
 
 /*
@@ -291,13 +293,18 @@ size_t mm_get_phy_map_count(void){
 	return n;
 }
 
-int mm_inventory_copy_map(memory_map*map,size_t capacity,size_t*count){
+int mm_inventory_copy_map_locked(memory_map*map,size_t capacity,size_t*count){
 	int r=0;
 	if(!count)return EINVAL;
-	spinlock_lock(&map_lock);
 	*count=phy_map_count;
 	if(!map||capacity<phy_map_count)r=ENOSPC;
 	else memcpy(map,phy_map,phy_map_count*sizeof(*map));
+	return r;
+}
+
+int mm_inventory_copy_map(memory_map*map,size_t capacity,size_t*count){
+	spinlock_lock(&map_lock);
+	int r=mm_inventory_copy_map_locked(map,capacity,count);
 	spinlock_unlock(&map_lock);
 	return r;
 }

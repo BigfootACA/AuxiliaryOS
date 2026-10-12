@@ -6,15 +6,19 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<platform.h>
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/irq.h>
 #include<kernel/mm/inventory.h>
+#include<kernel/mm/inventory-capture.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
+#include<kernel/task/task-api.h>
 #include"../../uefi/domain/memory-region.h"
 
 #define CAPTURE_MAP_CAPACITY 4096U
@@ -31,6 +35,12 @@ typedef struct capture_fixture{
 }capture_fixture;
 
 static unsigned passed,failed;
+
+typedef struct capture_worker{
+	bool ready;
+	bool stop;
+	uint64_t iterations;
+}capture_worker;
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -62,6 +72,83 @@ static const efi_memory_descriptor*covering(const efi_memory_descriptor*map,size
 		if(address>=first&&address-first<map[i].pages*PAGE_SIZE)return &map[i];
 	}
 	return NULL;
+}
+
+static int allocate_concurrently(void*data){
+	capture_worker*worker=data;
+	__atomic_store_n(&worker->ready,true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&worker->stop,__ATOMIC_ACQUIRE)){
+		page*p=alloc_pages_flags(0,0);
+		if(p)free_page(p);
+		__atomic_add_fetch(&worker->iterations,1,__ATOMIC_RELEASE);
+		task_yield();
+	}
+	return 0;
+}
+
+static void concurrent_capture(capture_fixture*fixture){
+	capture_worker worker={0};
+	task*child=task_create_kernel_ex("efi-map-writer",allocate_concurrently,&worker,TASK_PRIORITY_DEFAULT,false);
+	if(!check(child!=NULL,"create a producer of concurrent real host physical allocations"))return;
+	if(task_start(child)){
+		check(false,"start the concurrent memory map writer");
+		task_free(child);
+		return;
+	}
+	while(!__atomic_load_n(&worker.ready,__ATOMIC_ACQUIRE))task_yield();
+	bool captured=true,ordered=true;
+	uint64_t began=timer_read_milliseconds();
+	for(unsigned i=0;i<16;i++){
+		size_t count=CAPTURE_MAP_CAPACITY;
+		uintn_t key=0;
+		efi_status status=efi_domain_get_memory_map(fixture->domain,fixture->map,&count,&key);
+		if(status!=EFI_SUCCESS||count>CAPTURE_MAP_CAPACITY){
+			captured=false;
+			break;
+		}
+		for(size_t n=0;n<count;n++){
+			const efi_memory_descriptor*entry=fixture->map+n;
+			if(!entry->pages||entry->physical_start.uintn%PAGE_SIZE)ordered=false;
+			if(n&&fixture->map[n-1].physical_start.uintn+fixture->map[n-1].pages*PAGE_SIZE>entry->physical_start.uintn)ordered=false;
+		}
+		task_yield();
+	}
+	__atomic_store_n(&worker.stop,true,__ATOMIC_RELEASE);
+	int result=-1;
+	check(!task_join(child,&result)&&!result,"the concurrent allocation producer stops and joins cleanly");
+	check(worker.iterations>0,"the concurrent producer performed physical allocation and release");
+	check(captured&&ordered,"whole-machine captures remain coherent and available with concurrent allocation activity");
+	log_info("EFI concurrent capture timing:16 queries in %"FMT_U64" ms",timer_read_milliseconds()-began);
+}
+
+static void guard_test(capture_fixture*fixture){
+	mm_inventory_capture_guard first,second;
+	mm_physical_use expected=MM_PHYSICAL_UNMANAGED;
+	mm_inventory_page_uses(fixture->target,&expected,1);
+	uintn_t initial_irqs=irq_save();
+	irq_restore(initial_irqs);
+	while(!mm_inventory_capture_begin(&first))task_yield();
+	bool collision=!mm_inventory_capture_begin(&second);
+	mm_physical_use use=MM_PHYSICAL_UNMANAGED;
+	mm_inventory_page_uses_locked(fixture->target,&use,1);
+	uint64_t captured=first.version;
+	mm_inventory_capture_end(&first);
+	check(collision,"a nested capture fails without waiting on a lock held by the caller");
+	check(use==expected&&captured>0,"locked readers preserve real page ownership and capture a real inventory version");
+	spinlock*last=NULL;
+	FOREACH_INITDATA(INITDATA_MM_INVENTORY_LOCK,item)last=item.data->value;
+	bool partial=false;
+	if(last){
+		uintn_t flags=spinlock_lock_irqsave(last);
+		partial=!mm_inventory_capture_begin(&second);
+		spinlock_unlock_irqrestore(last,flags);
+	}
+	bool acquired=mm_inventory_capture_begin(&first);
+	if(acquired)mm_inventory_capture_end(&first);
+	uintn_t final_irqs=irq_save();
+	irq_restore(final_irqs);
+	check(partial&&acquired,"capture unwinds every earlier lock when the final source is unavailable");
+	check(initial_irqs==final_irqs,"successful and failed captures restore the caller's interrupt state");
 }
 
 static void cross_chunk_test(capture_fixture*fixture){
@@ -121,6 +208,7 @@ static int efi_map_capture_selftest(void){
 		goto done;
 	}
 	fixture.target=info.physical_start;
+	guard_test(&fixture);
 	efi_status status=efi_domain_walk_memory_map(fixture.domain,mutate_while_emitting,&fixture,&count,&key);
 	check(status==EFI_SUCCESS,"emitting after capture may allocate memory without invalidating the captured map");
 	check(fixture.attempts==1&&fixture.mutation_status==EFI_SUCCESS,"the emit callback executes once and performs a real typed EFI allocation");
@@ -154,6 +242,7 @@ static int efi_map_capture_selftest(void){
 		}
 	}
 	cross_chunk_test(&fixture);
+	concurrent_capture(&fixture);
 	uint64_t began=timer_read_milliseconds();
 	bool repeated=true;
 	for(unsigned i=0;i<16;i++){

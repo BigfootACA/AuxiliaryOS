@@ -6,6 +6,7 @@
 #include"memory-arena.h"
 
 static spinlock inventory_lock=spinlock_initiator;
+REGISTER_MM_INVENTORY_LOCK(efi_domains,&inventory_lock);
 static list*inventory_domains;
 
 void efi_inventory_lock(void){
@@ -72,7 +73,6 @@ static void overlay(
 }
 
 void efi_inventory_capture_range(efi_domain*viewer,const memory_map*range,efi_map_capture_cursor cursor){
-	spinlock_lock(&inventory_lock);
 	for(list*l=list_first(inventory_domains);l;l=list_next(l)){
 		container_val(domain,l,efi_domain,inventory);
 		for(list*n=list_first(domain->regions);n;n=list_next(n)){
@@ -94,5 +94,4 @@ void efi_inventory_capture_range(efi_domain*viewer,const memory_map*range,efi_ma
 			efi_reserved_memory_type,0,&view
 		);
 	}
-	spinlock_unlock(&inventory_lock);
 }
