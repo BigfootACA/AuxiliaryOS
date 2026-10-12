@@ -216,6 +216,10 @@ static bool proc_break(exception_type type,cpu_context*ctx){
 	switch(esr.EC){
 		case ESR_EC_BRK_AARCH32:
 		case ESR_EC_BRK_AARCH64:
+			if((type&EXC_EL_MASK)==EXC_EL_LOW){
+				task*owner=task_current();
+				if(owner&&exec_task_fault(owner,ctx))return true;
+			}
 			cpu->elr+=esr.IL?sizeof(uint32_t):sizeof(uint16_t);
 			return true;
 		default:return false;
