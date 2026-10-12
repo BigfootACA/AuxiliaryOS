@@ -22,3 +22,4 @@ print-folder: $(O)/utils/print-folder
 
 utils: dump-log gen-symtab print-folder
 include $(TOPDIR)/utils/efi-fixtures/Makefile
+include $(TOPDIR)/utils/libc-memory/Makefile
