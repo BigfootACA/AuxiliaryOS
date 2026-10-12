@@ -133,11 +133,12 @@ static efi_status transfer(efi_domain*domain,efi_file_object*object,bool write,u
 		return EFI_SUCCESS;
 	}
 	if(position<0||requested>(uint64_t)INT64_MAX-(uint64_t)position)return EFI_INVALID_PARAMETER;
-	void*chunk=malloc(MIN(requested,PAGE_SIZE));
+	const size_t batch=write?PAGE_SIZE:64U*1024U;
+	void*chunk=malloc(MIN(requested,batch));
 	if(!chunk)return EFI_OUT_OF_RESOURCES;
 	uintn_t completed=0;
 	while(completed<requested){
-		size_t length=MIN(requested-completed,PAGE_SIZE),done=0;
+		size_t length=MIN(requested-completed,batch),done=0;
 		if(write){
 			if(mm_copy_from_user(domain->mm,chunk,buffer+completed,length)){
 				r=EFAULT;
