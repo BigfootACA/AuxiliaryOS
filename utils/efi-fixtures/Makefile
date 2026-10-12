@@ -16,6 +16,10 @@ $(O)/utils/efi-fixtures/mmu-probe.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/mmu-handoff.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/mmu-fault.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_MMU_UNSAFE_ROOT -c $< -o $@
