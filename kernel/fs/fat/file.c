@@ -27,6 +27,7 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done){
 	if(unlikely(!fo||!buff||!done||!node||!sb||fo->pos<0))RET(EINVAL);
 	*done=0;
 	if(unlikely(node->directory))RET(EISDIR);
+	if(sb->read_only)return fat_file_read_cached(fo,buff,len,done);
 	mutex_lock(&sb->lock);
 	off=(size_t)fo->pos;
 	if(off>=node->size||!len)goto out;

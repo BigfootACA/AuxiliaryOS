@@ -65,6 +65,10 @@ struct fat_node{
 	uint32_t dir_index;
 	uint8_t lfn_count;
 	uint64_t ino;
+	/* Only read-only mounts retain a cluster cursor across file operations. */
+	uint32_t read_start;
+	uint32_t read_index;
+	uint32_t read_cluster;
 };
 
 struct fat_super{
@@ -97,6 +101,9 @@ struct fat_super{
 	uint64_t next_ino;
 	fat_node*nodes;
 	fat_node*root;
+	uint64_t read_table_offset;
+	size_t read_table_valid;
+	uint8_t read_table[BLOCK_SECTOR_SIZE];
 };
 
 struct fat_dirent{
@@ -172,6 +179,7 @@ extern int fat_dir_empty(fat_node*dir);
 extern int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name);
 
 extern int fat_file_read(file*fo,void*buff,size_t len,size_t*done);
+extern int fat_file_read_cached(file*fo,void*buff,size_t len,size_t*done);
 extern int fat_file_write(file*fo,const void*buff,size_t len,size_t*done);
 extern int fat_file_truncate(file*fo,size_t size);
 extern int fat_file_get_size(file*fo,size_t*size);
