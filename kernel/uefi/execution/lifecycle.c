@@ -6,6 +6,7 @@
 #include<platform.h>
 #if defined(HAVE_cpu_context_aarch64)
 #include"arm64/thread-state.h"
+#include"arm64/cpu-state.h"
 #endif
 #if defined(HAVE_cpu_context_aarch64)
 #include"boot-exit-private.h"
@@ -73,6 +74,9 @@ static int attach(exec_binding*binding,task*owner){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	efi_domain*domain=image->domain;
 	int r=0;
+#if defined(HAVE_cpu_context_aarch64)
+	if((r=efi_arm64_cpu_bind(image)))return r;
+#endif
 	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE||image->owner)r=ECANCELED;
 	else{
@@ -183,10 +187,37 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 #endif
 }
 
+static bool memory_fault(exec_binding*binding,task*owner,cpu_context*context){
+#if defined(HAVE_cpu_context_aarch64)
+	(void)owner;
+	return efi_arm64_cpu_memory_fault(container_of(binding,efi_execution,binding),context);
+#else
+	(void)binding;
+	(void)owner;
+	(void)context;
+	return false;
+#endif
+}
+
+static int memory_access(exec_binding*binding,task*owner,mm_struct*mm,const exec_memory_access*access){
+#if defined(HAVE_cpu_context_aarch64)
+	(void)owner;
+	return efi_arm64_cpu_memory_access(container_of(binding,efi_execution,binding),mm,access);
+#else
+	(void)binding;
+	(void)owner;
+	(void)mm;
+	(void)access;
+	return ENOSYS;
+#endif
+}
+
 const exec_binding_ops efi_execution_ops={
 	.attach=attach,
 	.release=release,
 	.syscall=efi_execution_syscall,
 	.fault=fault,
 	.resume=efi_execution_resume,
+	.memory_fault=memory_fault,
+	.memory_access=memory_access,
 };

@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<reference/esr.h>
+#include"cpu-state-private.h"
+#include"../execution-private.h"
+#include"thread-state.h"
+#include<reference/current_el.h>
+#include<reference/ttbr.h>
+#include<reference/tcr.h>
+#include<kernel/mm/memory.h>
+#include<kernel/task/signal.h>
+
+int efi_arm64_cpu_memory_access(efi_execution*image,mm_struct*mm,const exec_memory_access*access){
+	if(!image||!access||mm!=image->domain->mm)return ENOSYS;
+	efi_arm64_cpu_state*state=image->arm64_translation_state;
+	if(!state)return ENOSYS;
+	arm64_stage1_state regime;
+	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+	bool active=state->native_active;
+	regime=state->translation;
+	spinlock_unlock_irqrestore(&state->translation_lock,flags);
+	if(!active)return ENOSYS;
+	if(access->size&&access->address>UINTN_MAX-access->size)return EFAULT;
+	int error=0;
+	arm64_stage1_access permissions=(arm64_stage1_access)access->permissions;
+	const arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
+	for(size_t done=0;done<access->size;){
+		arm64_stage1_translation translated={0};
+		error=arm64_stage1_translate(
+			&regime,&efi_arm64_physical_ops,state,access->address+done,
+			access->size-done,permissions,&context,&translated
+		);
+		if(error)break;
+		if(access->operation!=EXEC_MEMORY_PROBE){
+			if(!access->buffer){
+				error=EINVAL;
+				break;
+			}
+			error=efi_arm64_physical_copy(
+				state,translated.physical,(uint8_t*)access->buffer+done,translated.span,
+				access->operation==EXEC_MEMORY_WRITE
+			);
+			if(error)break;
+		}
+		done+=translated.span;
+	}
+	return error;
+}
+
+bool efi_arm64_cpu_memory_fault(efi_execution*image,cpu_context*context){
+	if(!image||!context||context->arch!=ARCH_ARM64)return false;
+	cpu_context_aarch64*frame=&context->arm64;
+	arm64_stage1_access access;
+	uint64_t address;
+	if(frame->esr_data.EC==ESR_EC_LOW_EL_INS_ABRT){
+		access=ARM64_STAGE1_READ|ARM64_STAGE1_EXECUTE;
+		address=frame->elr;
+	}else if(frame->esr_data.EC==ESR_EC_LOW_EL_DATA_ABRT){
+		access=frame->esr_data.ISS.data_abrt.WnR?ARM64_STAGE1_WRITE:ARM64_STAGE1_READ;
+		address=frame->far;
+	}else return false;
+	efi_arm64_cpu_state*state;
+	int error=efi_arm64_cpu_begin(image->domain,&state);
+	if(error)goto abort;
+	if(!state->native_active){
+		efi_arm64_cpu_end(state);
+		return false;
+	}
+	arm64_stage1_translation translation={0};
+	error=efi_arm64_native_map_locked(state,address,access,&translation);
+	if(error==EEXIST){
+		error=EFAULT;
+		translation.fault_status=ARM64_STAGE1_PERMISSION+3;
+	}
+	efi_arm64_cpu_end(state);
+	if(!error)return true;
+	if(error==EFAULT){
+		frame->esr=(frame->esr&~UINT64_C(63))|translation.fault_status;
+		if(efi_arm64_exception_route(image,frame))return true;
+	}
+abort:
+	efi_execution_abort(image,frame->elr,"invalid translated execution mapping");
+	task_exit_signal(error==ENOMEM?SIGKILL:SIGSEGV);
+}
+
+int efi_arm64_cpu_resume(efi_domain*domain){
+	efi_arm64_cpu_state*state;
+	int error=efi_arm64_cpu_begin(domain,&state);
+	if(error)return error;
+	if(state->native_error)error=state->native_error;
+	else{
+		mm_struct*view=state->native_active?state->native_mm:domain->mm;
+		uintn_t root=mm_virt_to_phys((uintn_t)view->root);
+		if((arm_read_ttbr0_el1().BADDR<<1)!=root||arm_read_tcr_el1().r.l.EPD0)mm_activate(view);
+	}
+	efi_arm64_cpu_end(state);
+	return error;
+}
+
+int efi_arm64_cpu_cache_pin(efi_domain*domain,uint64_t address,uint32_t permissions,mm_pinned_region**pin,uintn_t*physical){
+	if(!pin||!physical)return EINVAL;
+	*pin=NULL;
+	efi_arm64_cpu_state*state;
+	int error=efi_arm64_cpu_begin(domain,&state);
+	if(error)return error;
+	const arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
+	arm64_stage1_translation translated={0};
+	error=arm64_stage1_translate(
+		&state->translation,&efi_arm64_physical_ops,state,address,1,
+		(arm64_stage1_access)permissions,&context,&translated
+	);
+	if(!error){
+		size_t offset=0;
+		uint32_t prot=0;
+		*pin=efi_arm64_physical_pin(state,round_down((uintn_t)translated.physical,PAGE_SIZE),&offset,&prot);
+		if(!*pin)error=EFAULT;
+		else *physical=(uintn_t)translated.physical;
+	}
+	efi_arm64_cpu_end(state);
+	return error;
+}

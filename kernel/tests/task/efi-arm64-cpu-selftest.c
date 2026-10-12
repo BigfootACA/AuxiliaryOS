@@ -46,7 +46,7 @@ static void model_tests(void){
 	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_WRITE,ARM64_STAGE1_EL1,&par)&&(par&1),"AT observes changed page permissions");
 	check(!efi_arm64_cpu_translate(domain,foreign_root,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1),"another Runtime's tables are inaccessible");
 	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL0,&par)&&(par&1),"firmware pages use privileged EL1 descriptors");
-	check(efi_arm64_cpu_write(domain,ARM64_STAGE1_TTBR0,foreign_root)==ENOTSUP,"native backend rejects unapplied foreign translation regimes");
+	check(efi_arm64_cpu_write(domain,ARM64_STAGE1_TTBR0,foreign_root)==EFAULT,"native backend rejects foreign page-table backing");
 	uint64_t preserved=0;
 	check(!efi_arm64_cpu_read(domain,ARM64_STAGE1_TTBR0,&preserved)&&preserved==root,"rejected register changes leave the firmware regime intact");
 	uint64_t host=arm_read_sctlr_el1().value;

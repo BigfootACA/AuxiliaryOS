@@ -168,22 +168,13 @@ static bool cache_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32
 	unsigned target=instruction&31U;
 	uintn_t address=target<ARRAY_SIZE(cpu->gregs)?cpu->gregs[target]:0;
 	uint32_t permissions=VM_READ;
-	if((operation==EFI_ARM64_DC_CIVAC||operation==EFI_ARM64_IC_IVAU)&&arm_read_sctlr_el1().CMOW)permissions|=VM_WRITE;
+	/* These are logical EL1 operations. Host CMOW controls real EL0 cache
+	 * access and must not impose its rules on a privileged guest alias. */
 	/* Pin authorized Normal RAM before dropping the VMA lock. Device mappings
 	 * and other Runtimes' physical addresses cannot become cache operands. */
 	mm_pinned_region*pin=NULL;
 	uintn_t physical=0;
-	spinlock_lock(&image->domain->mm->lock);
-	for(list*l=list_first(image->domain->mm->areas);l;l=list_next(l)){
-		container_val(area,l,vm_area,node);
-		if(address<area->start||address>=area->end)continue;
-		if((area->prot&permissions)!=permissions||!(area->flags&VM_PINNED)||!area->pinned)break;
-		physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
-		pin=mm_pinned_ref(area->pinned);
-		break;
-	}
-	spinlock_unlock(&image->domain->mm->lock);
-	if(!pin)return false;
+	if(efi_arm64_cpu_cache_pin(image->domain,address,permissions,&pin,&physical))return false;
 	uintn_t mapped=mm_phys_to_virt(physical);
 	switch(operation){
 		case EFI_ARM64_DC_CVAU:arm_clean_data_cache_to_pou_by_mva(mapped);break;
@@ -226,7 +217,7 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 		}else if(thread_register(reg,&thread)){
 			if(!efi_arm64_thread_write(image,cpu,thread,value))return false;
 		}
-		else if(!translation_register(reg,&translation)||efi_arm64_cpu_write(image->domain,translation,value))return false;
+		else if(!translation_register(reg,&translation)||efi_arm64_cpu_write_frame(image->domain,cpu,translation,value))return false;
 		cpu->elr+=sizeof(instruction);
 		return true;
 	}

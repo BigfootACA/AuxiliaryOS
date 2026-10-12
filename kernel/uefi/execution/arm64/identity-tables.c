@@ -131,7 +131,9 @@ int efi_arm64_table_refresh(efi_arm64_cpu_state*state){
 		spinlock_unlock(&state->domain->mm->lock);
 		if(!error){
 			state->mapping_generation=generation;
+			uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
 			arm64_stage1_invalidate(&state->translation);
+			spinlock_unlock_irqrestore(&state->translation_lock,flags);
 			mem_barrier();
 		}
 		mutex_unlock(&state->domain->lock);

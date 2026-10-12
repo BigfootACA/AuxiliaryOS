@@ -16,6 +16,9 @@ static bool output_pointer(mm_struct*mm,uintn_t address){
 
 bool efi_guest_memory_range(mm_struct*mm,uintn_t address,size_t size,uint32_t permissions){
 	if(!size)return true;
+	exec_memory_access access={.operation=EXEC_MEMORY_PROBE,.address=address,.size=size,.permissions=permissions};
+	int delegated=exec_task_memory_access(task_current(),mm,&access);
+	if(delegated!=ENOSYS)return delegated==0;
 	if(!mm||!address||address<VIRT_USER_START||size>VIRT_USER_END||address>VIRT_USER_END-size)return false;
 	uintn_t end=address+size;
 	spinlock_lock(&mm->lock);

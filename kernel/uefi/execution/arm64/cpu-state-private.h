@@ -32,16 +32,27 @@ typedef struct efi_arm64_cpu_state{
 	efi_domain_attachment attachment;
 	efi_domain*domain;
 	mutex lock;
+	spinlock translation_lock;
 	arm64_stage1_state translation;
 	uint64_t initial[ARM64_STAGE1_REGISTER_COUNT];
 	uint64_t mapping_generation;
 	uint64_t root;
 	list*chunks;
+	mm_struct*native_mm;
+	bool native_active;
+	int native_error;
 	bool sealed;
 }efi_arm64_cpu_state;
 
 extern int efi_arm64_table_grow(efi_arm64_cpu_state*state);
 extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
 extern const arm64_stage1_physical_ops efi_arm64_physical_ops;
+extern int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state);
+extern void efi_arm64_cpu_end(efi_arm64_cpu_state*state);
+extern int efi_arm64_native_clear_locked(efi_arm64_cpu_state*state);
+extern int efi_arm64_native_seed_locked(efi_arm64_cpu_state*state,const cpu_context_aarch64*frame);
+extern int efi_arm64_native_map_locked(efi_arm64_cpu_state*state,uint64_t address,arm64_stage1_access access,arm64_stage1_translation*fault);
+extern int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write);
+extern mm_pinned_region*efi_arm64_physical_pin(efi_arm64_cpu_state*state,uintn_t address,size_t*offset,uint32_t*prot);
 
 #endif

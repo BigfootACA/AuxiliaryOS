@@ -16,6 +16,22 @@ $(O)/utils/efi-fixtures/mmu-probe.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/native-alias-probe.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/native-alias-write-fault.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_WRITE_DENIED -c $< -o $@
+
+$(O)/utils/efi-fixtures/native-alias-foreign-fault.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_FOREIGN_BACKING -c $< -o $@
+
+$(O)/utils/efi-fixtures/native-alias-release-fault.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_RELEASED_BACKING -c $< -o $@
+
 $(O)/utils/efi-fixtures/mmu-handoff.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

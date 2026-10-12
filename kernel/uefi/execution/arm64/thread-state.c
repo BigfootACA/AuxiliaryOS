@@ -15,16 +15,7 @@ typedef enum efi_arm64_pstate_opcode{
 
 static bool guest_range(efi_execution*image,uint64_t address,size_t size,uint32_t permissions){
 	if(!size||address>UINTN_MAX||size>UINTN_MAX-address)return false;
-	uintn_t cursor=address,end=cursor+size;
-	spinlock_lock(&image->domain->mm->lock);
-	for(list*l=list_first(image->domain->mm->areas);l&&cursor<end;l=list_next(l)){
-		container_val(area,l,vm_area,node);
-		if(area->end<=cursor)continue;
-		if(area->start>cursor||!(area->flags&VM_PINNED)||!area->pinned||(area->prot&permissions)!=permissions)break;
-		cursor=MIN(end,area->end);
-	}
-	spinlock_unlock(&image->domain->mm->lock);
-	return cursor==end;
+	return efi_guest_memory_range(image->domain->mm,(uintn_t)address,size,permissions);
 }
 
 static bool valid_stack(efi_execution*image,uint64_t stack){

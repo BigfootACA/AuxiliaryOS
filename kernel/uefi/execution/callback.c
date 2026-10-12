@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#if defined(HAVE_cpu_context_aarch64)
+#include"arm64/cpu-state.h"
+#endif
 
 void efi_execution_tpl(efi_execution*image,efi_tpl tpl){
 	if(image->tpl_registered)efi_event_tpl_change(image->domain,image->tpl,tpl);
@@ -34,6 +37,8 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	if(!owner||!context||context->arch!=ARCH_ARM64)return;
+	if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);
+	if(efi_arm64_cpu_resume(image->domain))callback_fault(image,context->arm64.elr,"native translation activation failed");
 	cpu_context_aarch64*cpu=&context->arm64;
 	for(;;){
 		if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);

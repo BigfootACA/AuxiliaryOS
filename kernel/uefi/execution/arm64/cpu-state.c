@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"cpu-state-private.h"
+#include"../execution-private.h"
 #include<kernel/core/kexec.h>
 #include<reference/current_el.h>
 #include<reference/tcr.h>
@@ -8,8 +9,17 @@
 
 static const char architecture_key;
 
+static void memory_changed(efi_domain_attachment*attachment,efi_memory_change change){
+	if(change!=EFI_MEMORY_MAPPING_REVOKED)return;
+	efi_arm64_cpu_state*state=container_of(attachment,efi_arm64_cpu_state,attachment);
+	(void)efi_arm64_native_clear_locked(state);
+}
+
 static void release(efi_domain_attachment*attachment){
 	efi_arm64_cpu_state*state=container_of(attachment,efi_arm64_cpu_state,attachment);
+	(void)efi_arm64_native_clear_locked(state);
+	mm_unref(state->native_mm);
+	state->native_mm=NULL;
 	while(state->chunks){
 		container_val(chunk,list_first(state->chunks),efi_arm64_table_chunk,node);
 		list_obj_strip(&state->chunks,&chunk->node);
@@ -22,6 +32,14 @@ static void release(efi_domain_attachment*attachment){
 static efi_arm64_cpu_state*find(efi_domain*domain){
 	efi_domain_attachment*attachment=efi_domain_attachment_find(domain,&architecture_key);
 	return attachment?container_of(attachment,efi_arm64_cpu_state,attachment):NULL;
+}
+
+int efi_arm64_cpu_bind(efi_execution*image){
+	if(!image||!image->domain)return EINVAL;
+	mutex_lock_uninterruptible(&image->domain->lifecycle_lock);
+	image->arm64_translation_state=find(image->domain);
+	mutex_unlock(&image->domain->lifecycle_lock);
+	return image->arm64_translation_state?0:ENODEV;
 }
 
 int efi_arm64_cpu_prepare(efi_domain*domain){
@@ -37,8 +55,15 @@ int efi_arm64_cpu_prepare(efi_domain*domain){
 	state->domain=domain;
 	state->attachment.key=&architecture_key;
 	state->attachment.release=release;
+	state->attachment.memory_changed=memory_changed;
 	mutex_init(&state->lock,"efi-arm64-cpu");
 	arm64_stage1_init(&state->translation);
+	state->native_mm=mm_new();
+	if(!state->native_mm){
+		free(state);
+		error=ENOMEM;
+		goto done;
+	}
 	error=efi_arm64_table_refresh(state);
 	if(!error){
 		/* UEFI2.11§2.3.6: one4KiB TTBR0,48-bit identity addresses, caches and
@@ -65,7 +90,7 @@ done:
 	return error;
 }
 
-static int begin(efi_domain*domain,efi_arm64_cpu_state**state){
+int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state){
 	if(!domain||!state)return EINVAL;
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
 	*state=find(domain);
@@ -90,7 +115,7 @@ static int begin(efi_domain*domain,efi_arm64_cpu_state**state){
 	return 0;
 }
 
-static void end(efi_arm64_cpu_state*state){
+void efi_arm64_cpu_end(efi_arm64_cpu_state*state){
 	mutex_unlock(&state->domain->lock);
 	mutex_unlock(&state->lock);
 	mutex_unlock(&state->domain->lifecycle_lock);
@@ -98,31 +123,56 @@ static void end(efi_arm64_cpu_state*state){
 
 int efi_arm64_cpu_read(efi_domain*domain,arm64_stage1_register reg,uint64_t*value){
 	efi_arm64_cpu_state*state;
-	int error=begin(domain,&state);
+	int error=efi_arm64_cpu_begin(domain,&state);
 	if(error)return error;
 	error=arm64_stage1_register_read(&state->translation,reg,value);
-	end(state);
+	efi_arm64_cpu_end(state);
+	return error;
+}
+
+static bool native_regime(const efi_arm64_cpu_state*state){
+	if(!(state->translation.registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M))return false;
+	for(arm64_stage1_register reg=ARM64_STAGE1_SCTLR;reg<ARM64_STAGE1_PAR;reg++){
+		uint64_t wanted=state->translation.registers[reg],initial=state->initial[reg];
+		if(reg==ARM64_STAGE1_TTBR0||reg==ARM64_STAGE1_TTBR1){
+			wanted&=ARM64_STAGE1_PA_MASK&~UINT64_C(1);
+			initial&=ARM64_STAGE1_PA_MASK&~UINT64_C(1);
+		}else if(reg==ARM64_STAGE1_SCTLR){
+			wanted&=ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_WXN;
+			initial&=ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_WXN;
+		}
+		if(wanted!=initial)return true;
+	}
+	return false;
+}
+
+int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_stage1_register reg,uint64_t value){
+	efi_arm64_cpu_state*state;
+	int error=efi_arm64_cpu_begin(domain,&state);
+	if(error)return error;
+	arm64_stage1_state candidate=state->translation;
+	if(reg>=ARM64_STAGE1_PAR)error=EINVAL;
+	else error=arm64_stage1_register_write(&candidate,reg,value);
+	if(!error&&(reg==ARM64_STAGE1_TTBR0||reg==ARM64_STAGE1_TTBR1)){
+		uint64_t root=value&ARM64_STAGE1_PA_MASK&~UINT64_C(1);
+		if(!root&&reg==ARM64_STAGE1_TTBR0)error=EFAULT;
+		else if(root)error=efi_arm64_physical_ops.authorize(state,root,sizeof(uint64_t),ARM64_STAGE1_READ);
+	}
+	if(!error&&candidate.registers[reg]!=state->translation.registers[reg]){
+		error=efi_arm64_native_seed_locked(state,frame);
+		if(!error){
+			uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+			state->translation=candidate;
+			state->native_active=native_regime(state);
+			spinlock_unlock_irqrestore(&state->translation_lock,flags);
+		}
+	}
+	efi_arm64_cpu_end(state);
 	return error;
 }
 
 int efi_arm64_cpu_write(efi_domain*domain,arm64_stage1_register reg,uint64_t value){
-	efi_arm64_cpu_state*state;
-	int error=begin(domain,&state);
-	if(error)return error;
-	/* Native EL0 currently executes the identity view. Only changes with an
-	 * unchanged address/permission view can be applied by this backend; a new
-	 * TTBR/TCR regime needs the controlled native mapping/interpreter path. */
-	if(reg==ARM64_STAGE1_SCTLR){
-		uint64_t mutable=ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I;
-		if((value&~mutable)!=(state->initial[reg]&~mutable))error=ENOTSUP;
-	}else if(reg==ARM64_STAGE1_TTBR0||reg==ARM64_STAGE1_TTBR1){
-		if((value&ARM64_STAGE1_PA_MASK&~UINT64_C(1))!=state->initial[reg])error=ENOTSUP;
-	}else if(reg==ARM64_STAGE1_TCR||reg==ARM64_STAGE1_MAIR){
-		if(value!=state->initial[reg])error=ENOTSUP;
-	}else error=EINVAL;
-	if(!error)error=arm64_stage1_register_write(&state->translation,reg,value);
-	end(state);
-	return error;
+	return efi_arm64_cpu_write_frame(domain,NULL,reg,value);
 }
 
 int efi_arm64_cpu_translate(
@@ -131,21 +181,30 @@ int efi_arm64_cpu_translate(
 ){
 	if(!par)return EINVAL;
 	efi_arm64_cpu_state*state;
-	int error=begin(domain,&state);
+	int error=efi_arm64_cpu_begin(domain,&state);
 	if(error)return error;
-	error=arm64_stage1_address_translate(&state->translation,&efi_arm64_physical_ops,state,address,access,level);
-	if(!error)*par=state->translation.registers[ARM64_STAGE1_PAR];
-	end(state);
+	arm64_stage1_state translated=state->translation;
+	error=arm64_stage1_address_translate(&translated,&efi_arm64_physical_ops,state,address,access,level);
+	if(!error){
+		*par=translated.registers[ARM64_STAGE1_PAR];
+		uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+		state->translation.registers[ARM64_STAGE1_PAR]=*par;
+		spinlock_unlock_irqrestore(&state->translation_lock,flags);
+	}
+	efi_arm64_cpu_end(state);
 	return error;
 }
 
 int efi_arm64_cpu_invalidate(efi_domain*domain){
 	efi_arm64_cpu_state*state;
-	int error=begin(domain,&state);
+	int error=efi_arm64_cpu_begin(domain,&state);
 	if(error)return error;
+	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
 	arm64_stage1_invalidate(&state->translation);
-	end(state);
-	return 0;
+	spinlock_unlock_irqrestore(&state->translation_lock,flags);
+	error=efi_arm64_native_clear_locked(state);
+	efi_arm64_cpu_end(state);
+	return error;
 }
 
 int efi_arm64_cpu_hold(efi_domain*domain,kexec_plan*plan){

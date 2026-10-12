@@ -5,11 +5,24 @@
 
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/mm/arm64-stage1.h>
+#include<context.h>
+#include<kernel/task/context.h>
+#include<kernel/task/exec.h>
+#include<kernel/mm/pinned.h>
 struct kexec_plan;
+struct efi_execution;
 
 extern int efi_arm64_cpu_prepare(efi_domain*domain);
+extern int efi_arm64_cpu_bind(struct efi_execution*image);
 extern int efi_arm64_cpu_read(efi_domain*domain,arm64_stage1_register reg,uint64_t*value);
 extern int efi_arm64_cpu_write(efi_domain*domain,arm64_stage1_register reg,uint64_t value);
+#if defined(HAVE_cpu_context_aarch64)
+extern int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_stage1_register reg,uint64_t value);
+#endif
+extern int efi_arm64_cpu_resume(efi_domain*domain);
+extern int efi_arm64_cpu_cache_pin(efi_domain*domain,uint64_t address,uint32_t permissions,mm_pinned_region**pin,uintn_t*physical);
+extern bool efi_arm64_cpu_memory_fault(struct efi_execution*image,cpu_context*context);
+extern int efi_arm64_cpu_memory_access(struct efi_execution*image,struct mm_struct*mm,const exec_memory_access*access);
 extern int efi_arm64_cpu_translate(
 	efi_domain*domain,uint64_t address,arm64_stage1_access access,
 	arm64_stage1_level level,uint64_t*par

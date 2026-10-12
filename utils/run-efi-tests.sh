@@ -87,6 +87,7 @@ summary_pattern+='|ARM64 thread CPU self test done:|EFI ARM64 exceptions self te
 summary_pattern+='|ARM64 virtual PMU self test done:|EFI ARM64 PMU self test done:'
 summary_pattern+='|pinned range self test done:'
 summary_pattern+='|EFI arena self test done:'
+summary_pattern+='|EFI native alias self test done:'
 summary_pattern+='|FAT read cache self test done:'
 summary_pattern+='|driver removal self test done:'
 summary_pattern+='|EFI map capture self test done:|Physical map reserve self test done:'
@@ -130,6 +131,8 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-sample.fv")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-probe.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-write-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-release-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/exception-probe.efi" "$BUILD_DIR/utils/efi-fixtures/exception-vector-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/exception-return-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/pmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/pmu-fault.efi")
@@ -181,6 +184,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/fv-sample.fv" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{cache-probe,cache-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{mmu-probe,mmu-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{mmu-probe,mmu-fault}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-release-fault}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-release-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{exception-probe,exception-vector-fault,exception-return-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{exception-probe,exception-vector-fault,exception-return-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{pmu-probe,pmu-fault}.efi "$LOGDIR/initramfs/efi/"
@@ -345,6 +350,7 @@ run_case(){
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 CPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 native self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI logical EL1 MMU and ownership probe passed' "$log"
 	grep -aEq 'ARM64 thread CPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 exceptions self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -416,6 +422,7 @@ selectors+=',efi-ifr-storage'
 selectors+=',efi-firmware'
 selectors+=',efi-cache'
 selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
+selectors+=',efi-alias'
 selectors+=',arm64-thread-cpu,efi-arm64-exceptions'
 selectors+=',arm64-virtual-pmu,efi-arm64-pmu'
 selectors+=',pinned-range'
@@ -426,6 +433,10 @@ selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
 selectors+=',efi-block,efi-protocol-capacity'
 selectors+=',kexec'
+if [ "${#selectors}" -ge 1024 ];then
+	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
+	exit 2
+fi
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
 run_case foundation-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors kernel_only_test"
 run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
@@ -561,6 +572,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI ARM64 CPU self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI ARM64 native self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI logical EL1 MMU and ownership probe passed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 thread CPU self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI ARM64 exceptions self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
