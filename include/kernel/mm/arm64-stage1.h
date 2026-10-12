@@ -71,9 +71,14 @@ typedef struct arm64_stage1_state{
 
 typedef struct arm64_stage1_physical_ops{
 	int(*read)(void*context,uint64_t address,void*data,size_t size);
-	/* Authorization applies to every table read and final translated access.
-	 * It cannot be enlarged by a guest-controlled descriptor. */
+	/* Legacy table reads and all final translated accesses use this check.
+	 * Guest-controlled descriptors cannot enlarge physical access rights. */
 	int(*authorize)(void*context,uint64_t address,size_t size,arm64_stage1_access access);
+	/* Optional fused table-read operation. It must authorize READ for the
+	 * complete physical span and retain backing/protection validity through
+	 * the copy. A failure is a table-walk fault. Final operand authorization
+	 * always uses authorize, including when this callback is supplied. */
+	int(*read_authorized)(void*context,uint64_t address,void*data,size_t size);
 }arm64_stage1_physical_ops;
 
 typedef struct arm64_stage1_translation{

@@ -23,6 +23,8 @@ typedef struct translation_fixture{
 	size_t size;
 	unsigned page_shift;
 	unsigned reads;
+	unsigned authorizations;
+	int read_error;
 	uint64_t denied;
 	uint64_t virtual;
 	uint64_t data;
@@ -44,6 +46,7 @@ static void check(bool success,const char*description){
 static int authorize(void*context,uint64_t address,size_t size,arm64_stage1_access access){
 	translation_fixture*f=context;
 	(void)access;
+	f->authorizations++;
 	if(address<TEST_PHYSICAL_BASE||address-TEST_PHYSICAL_BASE>=f->size||size>f->size-(address-TEST_PHYSICAL_BASE))return EFAULT;
 	if(f->denied&&address>=f->denied&&address-f->denied<(UINT64_C(1)<<f->page_shift))return EACCES;
 	return 0;
@@ -53,6 +56,7 @@ static int read_physical(void*context,uint64_t address,void*data,size_t size){
 	translation_fixture*f=context;
 	f->reads++;
 	if(authorize(context,address,size,ARM64_STAGE1_READ))return EFAULT;
+	if(f->read_error)return f->read_error;
 	memcpy(data,f->memory+address-TEST_PHYSICAL_BASE,size);
 	return 0;
 }
@@ -204,6 +208,58 @@ static void ownership_tests(void){
 	free(f.memory);
 }
 
+static void authorized_read_tests(void){
+	const unsigned shifts[]={12,14,16};
+	for(unsigned i=0;i<ARRAY_SIZE(shifts);i++){
+		translation_fixture f;
+		if(!fixture(&f,shifts[i],UINT64_C(0x12345000))){
+			check(false,"allocate fused table-read fixture");
+			continue;
+		}
+		arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
+		arm64_stage1_translation normal={0},fused={0};
+		int error=translate(&f,f.virtual+7,ARM64_STAGE1_READ,context,&normal);
+		unsigned normal_reads=f.reads,normal_authorizations=f.authorizations;
+		arm64_stage1_physical_ops operations=physical_ops;
+		operations.read_authorized=read_physical;
+		operations.read=NULL;
+		f.reads=f.authorizations=0;
+		int combined=arm64_stage1_translate(&f.state,&operations,&f,f.virtual+7,16,ARM64_STAGE1_READ,&context,&fused);
+		check(
+			!error&&!combined&&!memcmp(&normal,&fused,sizeof(fused))&&f.reads==normal_reads&&
+			f.authorizations+f.reads==normal_authorizations,
+			"fused table reads keep every translation result and remove only duplicate descriptor authorization"
+		);
+		f.read_error=EIO;
+		check(
+			arm64_stage1_translate(&f.state,&operations,&f,f.virtual,16,ARM64_STAGE1_READ,&context,&fused)==EFAULT&&
+			fused.table_walk_fault&&fused.fault_status==ARM64_STAGE1_EXTERNAL_WALK+fused.level,
+			"a fused copy failure reports an external walk fault even when physical permission is granted"
+		);
+		f.read_error=0;
+		f.denied=TEST_PHYSICAL_BASE;
+		f.reads=f.authorizations=0;
+		check(
+			arm64_stage1_translate(&f.state,&operations,&f,f.virtual,16,ARM64_STAGE1_READ,&context,&fused)==EFAULT&&
+			fused.table_walk_fault&&fused.fault_status==ARM64_STAGE1_EXTERNAL_WALK+fused.level&&f.reads==1,
+			"the fused callback rejects a denied descriptor before consuming its bytes with the same walk-fault syndrome"
+		);
+		f.denied=f.data;
+		check(
+			arm64_stage1_translate(&f.state,&operations,&f,f.virtual,16,ARM64_STAGE1_WRITE,&context,&fused)==EFAULT&&
+			!fused.table_walk_fault&&fused.fault_status==ARM64_STAGE1_PERMISSION+3,
+			"fused descriptor reads do not authorize an inaccessible final writable operand"
+		);
+		f.state.registers[ARM64_STAGE1_SCTLR]=0;
+		f.reads=0;
+		check(
+			arm64_stage1_translate(&f.state,&operations,&f,f.data,16,ARM64_STAGE1_READ,&context,&fused)==EFAULT&&
+			!f.reads&&!fused.table_walk_fault,"MMU-off accesses still enforce final ownership without any table callback"
+		);
+		free(f.memory);
+	}
+}
+
 static void upper_and_block_tests(void){
 	translation_fixture f;
 	arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
@@ -249,6 +305,7 @@ static int selftest(void){
 	granule_tests();
 	permission_tests();
 	ownership_tests();
+	authorized_read_tests();
 	upper_and_block_tests();
 #if defined(__aarch64__)
 	check(!arm64_memory_selftest(),"generic ARM64 data instruction execution regression");

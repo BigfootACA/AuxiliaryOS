@@ -4,6 +4,14 @@
  * translation core in efi-wrapper/loader/mmu_aarch64.c. */
 #include"stage1-private.h"
 
+static int read_table(
+	const arm64_stage1_physical_ops*ops,void*physical,uint64_t address,void*data,size_t size
+){
+	if(ops->read_authorized)return ops->read_authorized(physical,address,data,size);
+	if(ops->authorize(physical,address,size,ARM64_STAGE1_READ))return EFAULT;
+	return ops->read(physical,address,data,size);
+}
+
 static int physical_access(
 	const arm64_stage1_physical_ops*ops,void*physical,uint64_t address,size_t size,
 	arm64_stage1_access access,arm64_stage1_translation*translation
@@ -42,7 +50,7 @@ int arm64_stage1_translate(
 	uint64_t address,size_t size,arm64_stage1_access access,const arm64_stage1_context*context,
 	arm64_stage1_translation*translation
 ){
-	if(!state||!ops||!ops->read||!ops->authorize||!translation||!context||!size||
+	if(!state||!ops||(!ops->read&&!ops->read_authorized)||!ops->authorize||!translation||!context||!size||
 		!access||(access&~ARM64_STAGE1_ACCESS_MASK)||(unsigned)context->level>ARM64_STAGE1_EL1)return EINVAL;
 	memset(translation,0,sizeof(*translation));
 	if(!(state->registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M)){
@@ -66,7 +74,7 @@ int arm64_stage1_translate(
 		if(table>geometry.pa_mask||index*sizeof(uint64_t)>geometry.pa_mask-table)
 			return stage1_fault(translation,ARM64_STAGE1_ADDRESS_SIZE,level,true);
 		uint64_t location=table+index*sizeof(uint64_t),descriptor;
-		if(ops->authorize(physical,location,sizeof(descriptor),ARM64_STAGE1_READ)||ops->read(physical,location,&descriptor,sizeof(descriptor)))
+		if(read_table(ops,physical,location,&descriptor,sizeof(descriptor)))
 			return stage1_fault(translation,ARM64_STAGE1_EXTERNAL_WALK,level,true);
 		if(!(descriptor&STAGE1_DESC_VALID))return stage1_fault(translation,ARM64_STAGE1_TRANSLATION,level,false);
 		uint64_t output=descriptor&STAGE1_DESC_PA_MASK;

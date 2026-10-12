@@ -150,4 +150,5 @@ mm_pinned_region*efi_arm64_physical_pin(efi_arm64_cpu_state*state,uintn_t addres
 const arm64_stage1_physical_ops efi_arm64_physical_ops={
 	.read=read_physical,
 	.authorize=authorize,
+	.read_authorized=read_physical,
 };
