@@ -6,4 +6,5 @@ target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/native-ma
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/native-access.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/thread-state.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/handoff-state.c.o
+target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/translated-instruction.c.o
 endif

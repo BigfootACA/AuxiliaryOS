@@ -61,6 +61,9 @@ static int selftest(void){
 	native("/efi/native-alias-write-fault.efi",true);
 	native("/efi/native-alias-foreign-fault.efi",true);
 	native("/efi/native-alias-release-fault.efi",true);
+	native("/efi/native-alias-upper-write-fault.efi",true);
+	native("/efi/native-alias-upper-foreign-fault.efi",true);
+	native("/efi/native-alias-upper-release-fault.efi",true);
 	log_info("EFI native alias self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

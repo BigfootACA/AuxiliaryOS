@@ -2,6 +2,7 @@
 
 #define TAG "efi-arm64-cpu-test"
 #include"../../uefi/execution/arm64/cpu-state.h"
+#include"../../uefi/execution/arm64/cpu-state-private.h"
 #include"../../uefi/execution/execution-private.h"
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/mm/vma.h>
@@ -18,6 +19,34 @@ static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
 	return success;
+}
+
+static void unsupported_instruction_test(efi_domain*domain){
+	uintn_t code=0;
+	bool allocated=check(
+		efi_domain_allocate_owned(domain,efi_loader_code,1,VM_READ|VM_WRITE|VM_EXEC,&code)==EFI_SUCCESS,
+		"allocate an actual pinned instruction page for exception syndrome validation"
+	);
+	if(!allocated)return;
+	uint32_t instruction=UINT32_C(0xc85ffc20); /* LDAXR X0,[X1] */
+	check(!mm_copy_to_user(domain->mm,code,&instruction,sizeof(instruction)),"populate a real unsupported exclusive instruction");
+	efi_arm64_cpu_state*state;
+	if(check(!efi_arm64_cpu_begin(domain,&state),"lock the firmware CPU state for a translated instruction test")){
+		cpu_context_aarch64 frame={
+			.elr=code,
+			.far=UINT64_C(0xfffff00000000000),
+			.esr=UINT64_C(0x92000044),
+		};
+		int error=efi_arm64_native_map_locked(state,code,ARM64_STAGE1_READ|ARM64_STAGE1_EXECUTE,NULL);
+		if(check(!error,"map the actual instruction in its cached execution view")){
+			check(
+				efi_arm64_emulate_memory_locked(state,&frame)==ENOSYS&&frame.esr==UINT64_C(0x02000000)&&!frame.far&&frame.elr==code,
+				"undefined instruction syndrome retains IL32 and clears data-abort ISS/FAR without advancing PC"
+			);
+		}
+		efi_arm64_cpu_end(state);
+	}
+	check(efi_domain_free_owned(domain,code,1)==EFI_SUCCESS,"release the pinned instruction and revoke its cached alias");
 }
 
 static void model_tests(void){
@@ -85,6 +114,9 @@ static void model_tests(void){
 	check(efi_domain_free_owned(domain,address,1)==EFI_SUCCESS,"release firmware data allocation");
 	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1)&&
 		((par>>1)&63U)==ARM64_STAGE1_TRANSLATION+3,"remove the identity leaf after freeing its allocation");
+	unsupported_instruction_test(domain);
+	efi_domain_begin_abort(domain);
+	check(efi_arm64_cpu_resume(domain)==ECANCELED,"Runtime retirement cancels native activation before changing hardware");
 	mm_unref(mm);
 done:
 	if(domain)check(!efi_domain_destroy(domain),"destroy primary firmware CPU domain");

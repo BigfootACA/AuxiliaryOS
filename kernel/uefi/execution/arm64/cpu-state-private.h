@@ -55,6 +55,7 @@ extern int efi_arm64_native_clear_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_native_seed_locked(efi_arm64_cpu_state*state,const cpu_context_aarch64*frame);
 extern int efi_arm64_native_map_locked(efi_arm64_cpu_state*state,uint64_t address,arm64_stage1_access access,arm64_stage1_translation*fault);
 extern int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write);
+extern int efi_arm64_emulate_memory_locked(efi_arm64_cpu_state*state,cpu_context_aarch64*frame);
 extern mm_pinned_region*efi_arm64_physical_pin(efi_arm64_cpu_state*state,uintn_t address,size_t*offset,uint32_t*prot);
 
 #endif

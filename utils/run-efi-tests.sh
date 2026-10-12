@@ -83,6 +83,7 @@ summary_pattern+='|EFI IFR storage self test done:'
 summary_pattern+='|EFI firmware volume self test done:'
 summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
+summary_pattern+='|ARM64 memory instruction self test done:'
 summary_pattern+='|ARM64 thread CPU self test done:|EFI ARM64 exceptions self test done:'
 summary_pattern+='|ARM64 virtual PMU self test done:|EFI ARM64 PMU self test done:'
 summary_pattern+='|pinned range self test done:'
@@ -133,6 +134,8 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/util
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-probe.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-write-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-release-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-upper-write-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-upper-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-upper-release-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/exception-probe.efi" "$BUILD_DIR/utils/efi-fixtures/exception-vector-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/exception-return-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/pmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/pmu-fault.efi")
@@ -186,6 +189,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{mmu-probe,mmu-fault}.efi "$LOGDIR/initramfs/
 chmod 755 "$LOGDIR/initramfs/efi/"{mmu-probe,mmu-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-release-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-release-fault}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-upper-write-fault,native-alias-upper-foreign-fault,native-alias-upper-release-fault}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-upper-write-fault,native-alias-upper-foreign-fault,native-alias-upper-release-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{exception-probe,exception-vector-fault,exception-return-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{exception-probe,exception-vector-fault,exception-return-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{pmu-probe,pmu-fault}.efi "$LOGDIR/initramfs/efi/"
@@ -348,6 +353,7 @@ run_case(){
 	grep -aq 'EFI firmware volume extracted application passed' "$log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 CPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 native self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -570,6 +576,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI firmware volume extracted application passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI ARM64 CPU self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI ARM64 native self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

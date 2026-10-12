@@ -32,6 +32,18 @@ $(O)/utils/efi-fixtures/native-alias-release-fault.c.o: $(TOPDIR)/utils/efi-fixt
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_RELEASED_BACKING -c $< -o $@
 
+$(O)/utils/efi-fixtures/native-alias-upper-write-fault.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_UPPER_WRITE_DENIED -c $< -o $@
+
+$(O)/utils/efi-fixtures/native-alias-upper-foreign-fault.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_UPPER_FOREIGN_BACKING -c $< -o $@
+
+$(O)/utils/efi-fixtures/native-alias-upper-release-fault.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_UPPER_RELEASED_BACKING -c $< -o $@
+
 $(O)/utils/efi-fixtures/mmu-handoff.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

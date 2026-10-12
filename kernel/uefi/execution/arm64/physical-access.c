@@ -39,6 +39,29 @@ static int read_physical(void*context,uint64_t address,void*data,size_t size){
 	return efi_arm64_physical_copy(state,address,data,size,false);
 }
 
+#define EFI_PHYSICAL_SCALAR(_type) \
+	if(size==sizeof(_type)&&!(address&(sizeof(_type)-1))){ \
+		_type value; \
+		if(write){ \
+			memcpy(&value,buffer,sizeof(value)); \
+			__atomic_store_n((_type*)physical,value,__ATOMIC_RELEASE); \
+		}else{ \
+			value=__atomic_load_n((_type*)physical,__ATOMIC_ACQUIRE); \
+			memcpy(buffer,&value,sizeof(value)); \
+		} \
+		return true; \
+	}
+
+static bool copy_scalar(void*physical,void*buffer,uintn_t address,size_t size,bool write){
+	EFI_PHYSICAL_SCALAR(uint8_t)
+	EFI_PHYSICAL_SCALAR(uint16_t)
+	EFI_PHYSICAL_SCALAR(uint32_t)
+	EFI_PHYSICAL_SCALAR(uint64_t)
+	return false;
+}
+
+#undef EFI_PHYSICAL_SCALAR
+
 int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write){
 	if(!buffer||!size||address>UINTN_MAX||size>UINTN_MAX-address)return EFAULT;
 	uint32_t wanted=write?VM_WRITE:VM_READ;
@@ -55,12 +78,10 @@ int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buff
 		}
 		size_t chunk=MIN(size-done,(size_t)(area->end-cursor));
 		void*physical=(void*)mm_phys_to_virt(cursor);
-		if(write)memcpy(physical,(uint8_t*)buffer+done,chunk);
-		else if(chunk==sizeof(uint64_t)&&!(cursor&(sizeof(uint64_t)-1))){
-			/* Guest/kernel table stores are atomic64-bit descriptors. */
-			uint64_t value=__atomic_load_n((uint64_t*)physical,__ATOMIC_ACQUIRE);
-			memcpy((uint8_t*)buffer+done,&value,sizeof(value));
-		}else memcpy((uint8_t*)buffer+done,physical,chunk);
+		if(!copy_scalar(physical,(uint8_t*)buffer+done,cursor,chunk,write)){
+			if(write)memcpy(physical,(uint8_t*)buffer+done,chunk);
+			else memcpy((uint8_t*)buffer+done,physical,chunk);
+		}
 		spinlock_unlock(&state->domain->mm->lock);
 		done+=chunk;
 	}

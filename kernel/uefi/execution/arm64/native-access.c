@@ -67,6 +67,13 @@ bool efi_arm64_cpu_memory_fault(efi_execution*image,cpu_context*context){
 		return false;
 	}
 	arm64_stage1_translation translation={0};
+	if(frame->esr_data.EC==ESR_EC_LOW_EL_DATA_ABRT&&(address<VIRT_USER_START||address>=VIRT_USER_END)){
+		error=efi_arm64_emulate_memory_locked(state,frame);
+		efi_arm64_cpu_end(state);
+		if(!error)return true;
+		if((error==EFAULT||error==ENOSYS)&&efi_arm64_exception_route(image,frame))return true;
+		goto abort;
+	}
 	error=efi_arm64_native_map_locked(state,address,access,&translation);
 	if(error==EEXIST){
 		error=EFAULT;
@@ -79,8 +86,9 @@ bool efi_arm64_cpu_memory_fault(efi_execution*image,cpu_context*context){
 		if(efi_arm64_exception_route(image,frame))return true;
 	}
 abort:
+	if(error==ECANCELED)task_exit_signal(SIGKILL);
 	efi_execution_abort(image,frame->elr,"invalid translated execution mapping");
-	task_exit_signal(error==ENOMEM?SIGKILL:SIGSEGV);
+	task_exit_signal(error==ENOMEM?SIGKILL:error==ENOSYS?SIGILL:SIGSEGV);
 }
 
 int efi_arm64_cpu_resume(efi_domain*domain){

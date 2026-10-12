@@ -7,6 +7,9 @@ typedef enum alias_probe_kind{
 	ALIAS_PROBE_WRITE_DENIED,
 	ALIAS_PROBE_FOREIGN_BACKING,
 	ALIAS_PROBE_RELEASED_BACKING,
+	ALIAS_PROBE_UPPER_WRITE_DENIED,
+	ALIAS_PROBE_UPPER_FOREIGN_BACKING,
+	ALIAS_PROBE_UPPER_RELEASED_BACKING,
 }alias_probe_kind;
 
 typedef enum alias_descriptor_bits{
@@ -22,8 +25,10 @@ typedef enum alias_descriptor_bits{
 }alias_descriptor_bits;
 
 #define ALIAS_VIRTUAL_BASE UINT64_C(0x100000000)
+#define ALIAS_UPPER_BASE UINT64_C(0xfffff00000000000)
+#define ALIAS_TCR_EPD1 (UINT64_C(1)<<23)
 #define ALIAS_PAGE_SIZE 4096U
-#define ALIAS_TABLE_PAGES 4U
+#define ALIAS_TABLE_PAGES 8U
 #define ALIAS_PHYSICAL_MASK UINT64_C(0x0000fffffffff000)
 #ifndef EFI_ALIAS_PROBE_KIND
 #define EFI_ALIAS_PROBE_KIND ALIAS_PROBE_SUCCESS
@@ -65,8 +70,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(status!=EFI_SUCCESS)return status;
 	status=boot->alloc_pages(allocate_any_pages,efi_loader_code,1,&code);
 	if(status!=EFI_SUCCESS)return status;
-	uint64_t original;
+	uint64_t original,original_upper,original_tcr;
 	__asm__ volatile("mrs %0, ttbr0_el1":"=r"(original));
+	__asm__ volatile("mrs %0, ttbr1_el1":"=r"(original_upper));
+	__asm__ volatile("mrs %0, tcr_el1":"=r"(original_tcr));
 	volatile uint64_t*root=(void*)tables.uintn;
 	volatile uint64_t*level1=(void*)(tables.uintn+ALIAS_PAGE_SIZE);
 	volatile uint64_t*level2=(void*)(tables.uintn+2*ALIAS_PAGE_SIZE);
@@ -82,6 +89,15 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	level3[0]=data.uintn|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	level3[1]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	level3[2]=code.uintn|leaf|ALIAS_DESCRIPTOR_READ_ONLY;
+	volatile uint64_t*upper_root=(void*)(tables.uintn+4*ALIAS_PAGE_SIZE);
+	volatile uint64_t*upper_level1=(void*)(tables.uintn+5*ALIAS_PAGE_SIZE);
+	volatile uint64_t*upper_level2=(void*)(tables.uintn+6*ALIAS_PAGE_SIZE);
+	volatile uint64_t*upper_level3=(void*)(tables.uintn+7*ALIAS_PAGE_SIZE);
+	upper_root[(ALIAS_UPPER_BASE>>39)&511U]=(tables.uintn+5*ALIAS_PAGE_SIZE)|ALIAS_DESCRIPTOR_VALID|ALIAS_DESCRIPTOR_TABLE;
+	upper_level1[0]=(tables.uintn+6*ALIAS_PAGE_SIZE)|ALIAS_DESCRIPTOR_VALID|ALIAS_DESCRIPTOR_TABLE;
+	upper_level2[0]=(tables.uintn+7*ALIAS_PAGE_SIZE)|ALIAS_DESCRIPTOR_VALID|ALIAS_DESCRIPTOR_TABLE;
+	upper_level3[0]=data.uintn|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
+	upper_level3[1]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	uint64_t*physical=(void*)data.uintn;
 	physical[0]=UINT64_C(0x123456789abcdef0);
 	physical[ALIAS_PAGE_SIZE/sizeof(*physical)]=UINT64_C(0xfedcba9876543210);
@@ -91,7 +107,12 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("dc cvau, %0; dsb ish; ic ivau, %0; dsb ish; isb"::"r"(code.uintn):"memory");
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_WRITE_DENIED)level3[0]|=ALIAS_DESCRIPTOR_READ_ONLY;
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_FOREIGN_BACKING)level3[0]=UINT64_C(0x40000000)|leaf;
-	__asm__ volatile("msr ttbr0_el1, %0; isb"::"r"(tables.uintn):"memory");
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_UPPER_WRITE_DENIED)upper_level3[0]|=ALIAS_DESCRIPTOR_READ_ONLY;
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_UPPER_FOREIGN_BACKING)upper_level3[0]=UINT64_C(0x40000000)|leaf;
+	__asm__ volatile(
+		"msr ttbr0_el1, %0; msr ttbr1_el1, %1; msr tcr_el1, %2; isb"
+		::"r"(tables.uintn),"r"(tables.uintn+4*ALIAS_PAGE_SIZE),"r"(original_tcr&~ALIAS_TCR_EPD1):"memory"
+	);
 	invalidate();
 	volatile uint64_t*alias=(void*)(uintn_t)ALIAS_VIRTUAL_BASE;
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_WRITE_DENIED){
@@ -105,22 +126,58 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		(void)*alias;
 		return EFI_ABORTED;
 	}
+	volatile uint64_t*upper=(void*)(uintn_t)ALIAS_UPPER_BASE;
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_UPPER_RELEASED_BACKING){
+		status=boot->free_pages(data,2);
+		if(status!=EFI_SUCCESS)return status;
+		(void)*upper;
+		return EFI_ABORTED;
+	}
+	if(*upper!=UINT64_C(0x123456789abcdef0))return EFI_DEVICE_ERROR;
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_UPPER_WRITE_DENIED){
+		*upper=0;
+		return EFI_ABORTED;
+	}
+	*upper=UINT64_C(0x8877665544332211);
+	if(physical[0]!=*upper||*alias!=*upper)return EFI_DEVICE_ERROR;
+	uint64_t first=0,second=0;
+	__asm__ volatile("ldp %0, %1, [%2]":"=r"(first),"=r"(second):"r"(upper):"memory");
+	if(first!=*upper||second!=physical[1])return EFI_DEVICE_ERROR;
+	__asm__ volatile("ldar %0, [%1]":"=r"(first):"r"(upper):"memory");
+	if(first!=*upper)return EFI_DEVICE_ERROR;
+	first=UINT64_C(0x1122334455667788);
+	__asm__ volatile("stlr %0, [%1]"::"r"(first),"r"(upper):"memory");
+	if(physical[0]!=first)return EFI_DEVICE_ERROR;
+	__asm__ volatile("ldr q0, [%0]; str q0, [%1]"::"r"(upper),"r"((uint8_t*)physical+32):"v0","memory");
+	if(physical[4]!=physical[0]||physical[5]!=physical[1])return EFI_DEVICE_ERROR;
+	uint64_t destination=ALIAS_UPPER_BASE+64;
+	__asm__ volatile(
+		"ld1 {v0.16b-v1.16b}, [%1]; st1 {v0.16b-v1.16b}, [%0], #32"
+		:"+r"(destination):"r"(upper):"v0","v1","memory"
+	);
+	if(destination!=ALIAS_UPPER_BASE+96)return EFI_DEVICE_ERROR;
+	for(unsigned i=0;i<4;i++)if(physical[i]!=physical[i+8])return EFI_DEVICE_ERROR;
 	*alias=UINT64_C(0x1122334455667788);
 	if(physical[0]!=*alias)return EFI_DEVICE_ERROR;
 	uint32_t crc=0;
 	status=boot->calculate_crc32((void*)(uintn_t)ALIAS_VIRTUAL_BASE,sizeof(*alias),&crc);
 	if(status!=EFI_SUCCESS||crc!=checksum((void*)physical,sizeof(*alias)))return EFI_DEVICE_ERROR;
+	status=boot->calculate_crc32((void*)(uintn_t)ALIAS_UPPER_BASE,sizeof(*upper),&crc);
+	if(status!=EFI_SUCCESS||crc!=checksum((void*)physical,sizeof(*upper)))return EFI_DEVICE_ERROR;
 	uintn_t(*function)(void)=(void*)(uintn_t)(ALIAS_VIRTUAL_BASE+2*ALIAS_PAGE_SIZE);
 	if(function()!=37)return EFI_DEVICE_ERROR;
 	__asm__ volatile("dc cvau, %0; dsb ish; ic ivau, %0; dsb ish; isb"::"r"(ALIAS_VIRTUAL_BASE+2*ALIAS_PAGE_SIZE):"memory");
 	level3[0]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	invalidate();
 	if(*alias!=UINT64_C(0xfedcba9876543210))return EFI_DEVICE_ERROR;
-	__asm__ volatile("msr ttbr0_el1, %0; isb"::"r"(original):"memory");
+	__asm__ volatile(
+		"msr ttbr0_el1, %0; msr ttbr1_el1, %1; msr tcr_el1, %2; isb"
+		::"r"(original),"r"(original_upper),"r"(original_tcr):"memory"
+	);
 	invalidate();
 	status=boot->free_pages(code,1);
 	if(status==EFI_SUCCESS)status=boot->free_pages(data,2);
 	if(status==EFI_SUCCESS)status=boot->free_pages(tables,ALIAS_TABLE_PAGES);
 	if(status!=EFI_SUCCESS)return status;
-	return system->con_stdout->output_string(system->con_stdout,L"EFI native code/data alias, service copy and TLBI remap passed\r\n");
+	return system->con_stdout->output_string(system->con_stdout,L"EFI native lower/upper aliases, ordered/SIMD access and service copy passed\r\n");
 }
