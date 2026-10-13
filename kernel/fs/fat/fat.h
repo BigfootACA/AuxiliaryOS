@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  */
 
-#ifndef _KERNEL_FS_FAT_INTERNAL_H
-#define _KERNEL_FS_FAT_INTERNAL_H
+#ifndef KERNEL_FS_FAT_FAT_H
+#define KERNEL_FS_FAT_FAT_H
 #define TAG "fat"
 #include<assert.h>
 #include<ctype.h>
@@ -19,15 +19,17 @@
 #include<string.h>
 #include<sys/stat.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/filesystem.h>
-#include<kernel/block.h>
-#include<kernel/fat.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/metadata.h>
+#include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
+#include<kernel/fs/fat.h>
 
 #define FAT_ATTR_READ_ONLY 0x01
 #define FAT_ATTR_HIDDEN    0x02
@@ -73,12 +75,14 @@ struct fat_node{
 
 struct fat_super{
 	gendisk*disk;
+	uint64_t media_generation;
 	mutex lock;
 	fat_kind kind;
 	bool read_only;
 	bool mirror_fats;
 	bool was_dirty;
 	bool dirty;
+	bool shared_claim;
 	uint8_t active_fat;
 	bool claimed;
 	uint16_t bytes_per_sector;
@@ -154,6 +158,8 @@ extern bool fat_value_bad(fat_super*sb,uint32_t value);
 extern bool fat_value_reserved(fat_super*sb,uint32_t value);
 extern int fat_raw_read(fat_super*sb,uint64_t off,void*data,size_t len);
 extern int fat_raw_write(fat_super*sb,uint64_t off,const void*data,size_t len);
+extern int fat_check_media(fat_super*sb);
+extern int fat_flush_media(fat_super*sb);
 extern int fat_entry_get(fat_super*sb,uint32_t cluster,uint32_t*value);
 extern int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value);
 extern int fat_chain_nth(fat_super*sb,uint32_t start,uint32_t index,uint32_t*out);
@@ -177,16 +183,24 @@ extern int fat_dir_delete(fat_node*dir,const fat_dirent*de);
 extern int fat_dir_update(fat_node*node);
 extern int fat_dir_empty(fat_node*dir);
 extern int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name);
+extern int fat_write_new_entry(fat_node*dir,const char*name,uint8_t attr,uint32_t start,uint32_t size,const uint8_t*metadata,fat_dirent*out);
 
 extern int fat_file_read(file*fo,void*buff,size_t len,size_t*done);
 extern int fat_file_read_cached(file*fo,void*buff,size_t len,size_t*done);
 extern int fat_file_write(file*fo,const void*buff,size_t len,size_t*done);
 extern int fat_file_truncate(file*fo,size_t size);
 extern int fat_file_get_size(file*fo,size_t*size);
+extern int fat_file_get_metadata(file*fo,file_metadata*metadata);
+extern int fat_file_check_metadata(file*fo,const file_metadata*metadata);
+extern int fat_file_set_metadata(file*fo,const file_metadata*metadata);
+extern void fat_metadata_stamp_now(uint8_t raw[32]);
+extern int fat_get_label(filesystem*fs,char*label,size_t capacity);
+extern int fat_set_label(filesystem*fs,const char*label);
 
 extern fs_driver fat_driver;
 extern int fat_probe(void*source,bool*match);
 extern int fat_super_mount(filesystem*fs,file*root);
 extern int fat_super_umount(filesystem*fs);
+extern int fat_mount_cb(filesystem*fs,file*root);
 
 #endif

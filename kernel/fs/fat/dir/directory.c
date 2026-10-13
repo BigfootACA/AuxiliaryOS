@@ -6,9 +6,11 @@
  * FAT short-name and VFAT long-name directory handling
  */
 
-#include"fat.h"
+#include"../fat.h"
 
-static uint32_t dir_id(fat_node*dir){return dir->start;}
+static uint32_t dir_id(fat_node*dir){
+	return dir->start;
+}
 
 static int dir_cluster_at(fat_node*dir,uint32_t ordinal,uint32_t*out){
 	fat_super*sb=dir->sb;
@@ -111,7 +113,10 @@ static bool lfn_terminated(const uint16_t*name,size_t count){
 	size_t i;
 	bool ended=false;
 	for(i=0;i<count;i++){
-		if(ended){if(name[i]!=0xffff)return false;continue;}
+		if(ended){
+			if(name[i]!=0xffff)return false;
+			continue;
+		}
 		if(name[i]==0)ended=true;
 		else if(name[i]==0xffff)return false;
 	}
@@ -198,32 +203,43 @@ static int scan_dir(fat_node*dir,const char*want,size_t visible,fat_dirent*out){
 	for(index=0;;index++){
 		if(unlikely((r=fat_dir_slot_read(dir->sb,dir,index,raw))!=0))RET(r);
 		if(raw[0]==0)RET(ENOENT);
-		if(raw[0]==0xe5){have_lfn=false;expected=count=0;continue;}
+		if(raw[0]==0xe5){
+			have_lfn=false,expected=count=0;
+			continue;
+		}
 		if(raw[11]==FAT_ATTR_LFN){
 			uint8_t ordinal=raw[0]&0x1f;
 			if((raw[0]&FAT_LFN_LAST)&&ordinal&&ordinal<=20){
 				memset(lfn,0xff,sizeof(lfn));
 				have_lfn=true,expected=ordinal,checksum=raw[13],count=0;
 			}
-			if(!have_lfn||!ordinal||ordinal!=expected||raw[12]||
-			   fat_get_le16(raw+26)||raw[13]!=checksum){
+			if(
+				!have_lfn||!ordinal||ordinal!=expected||raw[12]||fat_get_le16(raw+26)||raw[13]!=checksum
+			){
 				have_lfn=false,expected=count=0;
 				continue;
 			}
 			lfn_piece(raw,piece);
 			pos=(size_t)(ordinal-1)*13;
-			if(pos+13>ARRAYLEN(lfn)){have_lfn=false;continue;}
+			if(pos+13>ARRAYLEN(lfn)){
+				have_lfn=false;
+				continue;
+			}
 			memcpy(lfn+pos,piece,sizeof(piece));
 			expected--,count++;
 			continue;
 		}
-		if(raw[11]&FAT_ATTR_VOLUME){have_lfn=false;expected=count=0;continue;}
+		if(raw[11]&FAT_ATTR_VOLUME){
+			have_lfn=false,expected=count=0;
+			continue;
+		}
 		memzero(out,sizeof(*out));
 		memcpy(out->short_name,raw,11);
 		short_format(raw,out->name,sizeof(out->name));
-		if(have_lfn&&!expected&&checksum==short_checksum(raw)&&
-		   lfn_terminated(lfn,(size_t)count*13)&&
-		   utf16_to_utf8(lfn,ARRAYLEN(lfn),out->name,sizeof(out->name))==0)
+		if(
+			have_lfn&&!expected&&checksum==short_checksum(raw)&&
+			lfn_terminated(lfn,(size_t)count*13)&&utf16_to_utf8(lfn,ARRAYLEN(lfn),out->name,sizeof(out->name))==0
+		)
 			out->lfn_count=count;
 		out->attr=raw[11];
 		out->start=((uint32_t)fat_get_le16(raw+20)<<16)|fat_get_le16(raw+26);
@@ -310,7 +326,10 @@ static int make_short(fat_node*dir,const char*name,uint8_t raw[11],bool*needs_lf
 	int r;
 	if(direct_short(name,raw)){
 		if(unlikely((r=short_exists(dir,raw,&exists))!=0))RET(r);
-		if(!exists){*needs_lfn=false;return 0;}
+		if(!exists){
+			*needs_lfn=false;
+			return 0;
+		}
 	}
 	*needs_lfn=true;
 	if(dot==name)dot=NULL;
@@ -369,7 +388,10 @@ static int find_slots(fat_node*dir,uint32_t needed,uint32_t*first){
 	for(i=0;i<slots;i++){
 		if(unlikely((r=fat_dir_slot_read(dir->sb,dir,i,raw))!=0))RET(r);
 		if(raw[0]==0||raw[0]==0xe5){
-			if(++run==needed){*first=i+1-needed;return 0;}
+			if(++run==needed){
+				*first=i+1-needed;
+				return 0;
+			}
 		}else run=0;
 	}
 	if(dir->root&&dir->sb->kind!=FAT_KIND_32)RET(ENOSPC);
@@ -380,8 +402,10 @@ static int find_slots(fat_node*dir,uint32_t needed,uint32_t*first){
 	return 0;
 }
 
-static void lfn_raw(uint8_t raw[32],const uint16_t*name,size_t units,
-	uint8_t ordinal,uint8_t total,uint8_t checksum){
+static void lfn_raw(
+	uint8_t raw[32],const uint16_t*name,size_t units,
+	uint8_t ordinal,uint8_t total,uint8_t checksum
+){
 	uint16_t piece[13];
 	size_t start=(size_t)(ordinal-1)*13,i;
 	memset(raw,0xff,32),memset(piece,0xff,sizeof(piece));
@@ -395,8 +419,7 @@ static void lfn_raw(uint8_t raw[32],const uint16_t*name,size_t units,
 	for(i=0;i<2;i++)fat_put_le16(raw+28+i*2,piece[11+i]);
 }
 
-static int write_new_entry(fat_node*dir,const char*name,uint8_t attr,
-	uint32_t start,uint32_t size,const uint8_t*metadata,fat_dirent*out){
+int fat_write_new_entry(fat_node*dir,const char*name,uint8_t attr,uint32_t start,uint32_t size,const uint8_t*metadata,fat_dirent*out){
 	uint16_t unicode[255];
 	uint8_t short_name[11],raw[32],lfn_count=0,checksum;
 	uint32_t first=0,i;
@@ -405,8 +428,9 @@ static int write_new_entry(fat_node*dir,const char*name,uint8_t attr,
 	int r;
 	size_t name_len=strlen(name);
 	if(unlikely(!name_len||name[name_len-1]==' '||name[name_len-1]=='.'))RET(EINVAL);
-	for(i=0;i<name_len;i++)if((uint8_t)name[i]<0x20||
-	   (name[i]>0&&strchr("\"*/:<>?\\|",name[i])))RET(EINVAL);
+	for(i=0;i<name_len;i++)if(
+		(uint8_t)name[i]<0x20||(name[i]>0&&strchr("\"*/:<>?\\|",name[i]))
+	)RET(EINVAL);
 	if(unlikely((r=make_short(dir,name,short_name,&needs_lfn))!=0))RET(r);
 	if(needs_lfn){
 		if(unlikely((r=utf8_to_utf16(name,unicode,ARRAYLEN(unicode),&units))!=0))RET(r);
@@ -424,7 +448,7 @@ static int write_new_entry(fat_node*dir,const char*name,uint8_t attr,
 	if(metadata){
 		memcpy(raw+13,metadata+13,7);
 		memcpy(raw+22,metadata+22,4);
-	}
+	}else fat_metadata_stamp_now(raw);
 	fat_put_le16(raw+20,(uint16_t)(start>>16));
 	fat_put_le16(raw+26,(uint16_t)start);
 	fat_put_le32(raw+28,size);
@@ -438,137 +462,5 @@ static int write_new_entry(fat_node*dir,const char*name,uint8_t attr,
 rollback:
 	memset(raw,0,sizeof(raw));
 	for(i=0;i<lfn_count+1;i++)fat_dir_slot_write(dir->sb,dir,first+i,raw);
-	return r;
-}
-
-static int init_dot_entries(fat_node*parent,uint32_t cluster){
-	uint8_t raw[32];
-	uint32_t up=parent->root?0:parent->start;
-	uint64_t off=fat_cluster_offset(parent->sb,cluster);
-	int r;
-	memzero(raw,sizeof(raw));
-	memset(raw,' ',11),raw[0]='.',raw[11]=FAT_ATTR_DIRECTORY;
-	fat_put_le16(raw+20,(uint16_t)(cluster>>16));
-	fat_put_le16(raw+26,(uint16_t)cluster);
-	if(unlikely((r=fat_raw_write(parent->sb,off,raw,sizeof(raw)))!=0))RET(r);
-	memzero(raw,sizeof(raw));
-	memset(raw,' ',11),raw[0]='.',raw[1]='.',raw[11]=FAT_ATTR_DIRECTORY;
-	fat_put_le16(raw+20,(uint16_t)(up>>16));
-	fat_put_le16(raw+26,(uint16_t)up);
-	return fat_raw_write(parent->sb,off+32,raw,sizeof(raw));
-}
-
-int fat_dir_create(fat_node*dir,const char*name,bool directory,fat_dirent*out){
-	uint32_t cluster=0;
-	int r;
-	if(unlikely(!dir||!name||!name[0]||!out))RET(EINVAL);
-	if(unlikely(dir->sb->read_only))RET(EROFS);
-	if(fat_dir_find(dir,name,out)==0)RET(EEXIST);
-	if(directory){
-		if(unlikely((r=fat_cluster_alloc(dir->sb,&cluster))!=0))RET(r);
-		if(unlikely((r=init_dot_entries(dir,cluster))!=0)){
-			fat_chain_free(dir->sb,cluster);
-			RET(r);
-		}
-	}
-	r=write_new_entry(dir,name,directory?FAT_ATTR_DIRECTORY:FAT_ATTR_ARCHIVE,
-		cluster,0,NULL,out);
-	if(r&&cluster)fat_chain_free(dir->sb,cluster);
-	return r;
-}
-
-int fat_dir_delete(fat_node*dir,const fat_dirent*de){
-	uint8_t raw[32];
-	uint32_t first,i;
-	int r,first_error=0;
-	if(unlikely(!dir||!de||de->index<de->lfn_count))RET(EINVAL);
-	first=de->index-de->lfn_count;
-	/* Delete the short entry first so a partial failure cannot expose debris. */
-	if(unlikely((r=fat_dir_slot_read(dir->sb,dir,de->index,raw))!=0))RET(r);
-	raw[0]=0xe5;
-	if(unlikely((r=fat_dir_slot_write(dir->sb,dir,de->index,raw))!=0))RET(r);
-	for(i=first;i<de->index;i++){
-		if((r=fat_dir_slot_read(dir->sb,dir,i,raw))!=0){if(!first_error)first_error=r;continue;}
-		raw[0]=0xe5;
-		if((r=fat_dir_slot_write(dir->sb,dir,i,raw))!=0&&!first_error)first_error=r;
-	}
-	return first_error;
-}
-
-static int node_parent(fat_node*node,fat_node*fake){
-	memzero(fake,sizeof(*fake));
-	fake->sb=node->sb,fake->directory=true,fake->start=node->parent_cluster;
-	if(!node->parent_cluster&&node->sb->kind!=FAT_KIND_32)fake->root=true;
-	return 0;
-}
-
-int fat_dir_update(fat_node*node){
-	fat_node parent;
-	uint8_t raw[32];
-	int r;
-	if(unlikely(!node||node->root))RET(EINVAL);
-	if(node->unlinked)return 0;
-	node_parent(node,&parent);
-	if(unlikely((r=fat_dir_slot_read(node->sb,&parent,node->dir_index,raw))!=0))RET(r);
-	if(unlikely(raw[0]==0||raw[0]==0xe5||raw[11]==FAT_ATTR_LFN))RET(ESTALE);
-	fat_put_le16(raw+20,(uint16_t)(node->start>>16));
-	fat_put_le16(raw+26,(uint16_t)node->start);
-	fat_put_le32(raw+28,node->directory?0:node->size);
-	return fat_dir_slot_write(node->sb,&parent,node->dir_index,raw);
-}
-
-int fat_dir_empty(fat_node*dir){
-	fat_dirent de;
-	size_t i;
-	int r;
-	for(i=0;;i++){
-		r=fat_dir_nth(dir,i,&de);
-		if(r==ENOENT)return 0;
-		if(r)RET(r);
-		if(strcmp(de.name,".")&&strcmp(de.name,".."))RET(ENOTEMPTY);
-	}
-}
-
-int fat_dir_relocate(fat_node*node,fat_node*dir,const char*name){
-	fat_node old_parent;
-	fat_dirent old,newde,existing;
-	uint8_t dotdot[32],metadata[32];
-	uint32_t old_up,new_up;
-	bool moved_dir;
-	int r;
-	if(unlikely(!node||!dir||!name||!name[0]||node->root))RET(EINVAL);
-	if(!fat_dir_find(dir,name,&existing)&&
-	   (existing.parent_cluster!=node->parent_cluster||existing.index!=node->dir_index))
-		RET(EEXIST);
-	node_parent(node,&old_parent);
-	if(unlikely((r=fat_dir_slot_read(node->sb,&old_parent,node->dir_index,metadata))!=0))RET(r);
-	old_up=old_parent.root?0:old_parent.start;
-	new_up=dir->root?0:dir->start;
-	moved_dir=node->directory&&old_up!=new_up;
-	memzero(&old,sizeof(old));
-	old.parent_cluster=node->parent_cluster,old.index=node->dir_index;
-	old.lfn_count=node->lfn_count;
-	if(unlikely((r=write_new_entry(dir,name,node->attr,node->start,node->size,
-		metadata,&newde))!=0))RET(r);
-	if(moved_dir){
-		if(unlikely((r=fat_dir_slot_read(node->sb,node,1,dotdot))!=0))goto new_rollback;
-		fat_put_le16(dotdot+20,(uint16_t)(new_up>>16));
-		fat_put_le16(dotdot+26,(uint16_t)new_up);
-		if(unlikely((r=fat_dir_slot_write(node->sb,node,1,dotdot))!=0))goto new_rollback;
-	}
-	if(unlikely((r=fat_dir_delete(&old_parent,&old))!=0)){
-		if(moved_dir){
-			fat_put_le16(dotdot+20,(uint16_t)(old_up>>16));
-			fat_put_le16(dotdot+26,(uint16_t)old_up);
-			fat_dir_slot_write(node->sb,node,1,dotdot);
-		}
-		fat_dir_delete(dir,&newde);
-		RET(r);
-	}
-	node->parent_cluster=newde.parent_cluster,node->dir_index=newde.index;
-	node->lfn_count=newde.lfn_count;
-	return 0;
-new_rollback:
-	fat_dir_delete(dir,&newde);
 	return r;
 }

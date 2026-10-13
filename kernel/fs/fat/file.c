@@ -22,7 +22,7 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done){
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=fat_file_super(fo);
 	size_t bytes,off,left,chunk,total=0;
-	uint32_t cluster;
+	uint32_t cluster,next,walked=1;
 	int r=0;
 	if(unlikely(!fo||!buff||!done||!node||!sb||fo->pos<0))RET(EINVAL);
 	*done=0;
@@ -33,13 +33,29 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done){
 	if(off>=node->size||!len)goto out;
 	left=MIN(len,(size_t)node->size-off);
 	bytes=cluster_bytes(sb);
-	if(unlikely(!node->start)){r=EIO;sb->read_only=true;goto out;}
+	if(unlikely(!node->start)){
+		r=EIO;
+		sb->read_only=true;
+		goto out;
+	}
+	if(unlikely((r=file_cluster(node,(uint32_t)(off/bytes),&cluster))!=0))goto out;
 	while(left){
-		if(unlikely((r=file_cluster(node,(uint32_t)(off/bytes),&cluster))!=0))break;
 		chunk=MIN(left,bytes-(off%bytes));
-		if(unlikely((r=fat_raw_read(sb,fat_cluster_offset(sb,cluster)+off%bytes,
-			(uint8_t*)buff+total,chunk))!=0))break;
+		if(unlikely((r=fat_raw_read(sb,fat_cluster_offset(sb,cluster)+off%bytes,(uint8_t*)buff+total,chunk))!=0))break;
 		off+=chunk,total+=chunk,left-=chunk;
+		if(!left)break;
+		if(unlikely(++walked>sb->data_clusters)){
+			r=ELOOP;
+			sb->read_only=true;
+			break;
+		}
+		if(unlikely((r=fat_entry_get(sb,cluster,&next))!=0))break;
+		if(unlikely(fat_value_eoc(sb,next)||fat_value_bad(sb,next)||fat_value_reserved(sb,next)||!fat_cluster_valid(sb,next))){
+			r=EIO;
+			sb->read_only=true;
+			break;
+		}
+		cluster=next;
 	}
 	fo->pos+=(off_t)total;
 	*done=total;
@@ -48,8 +64,7 @@ out:
 	return r;
 }
 
-static int write_allocated(fat_node*node,uint32_t off,const void*data,
-	uint32_t len,uint32_t*written){
+static int write_allocated(fat_node*node,uint32_t off,const void*data,uint32_t len,uint32_t*written){
 	fat_super*sb=node->sb;
 	size_t bytes=cluster_bytes(sb),chunk;
 	uint32_t cluster,total=0;
@@ -57,8 +72,7 @@ static int write_allocated(fat_node*node,uint32_t off,const void*data,
 	while(total<len){
 		if(unlikely((r=file_cluster(node,off/(uint32_t)bytes,&cluster))!=0))break;
 		chunk=MIN((size_t)(len-total),bytes-(off%bytes));
-		if(data)r=fat_raw_write(sb,fat_cluster_offset(sb,cluster)+off%bytes,
-			(const uint8_t*)data+total,chunk);
+		if(data)r=fat_raw_write(sb,fat_cluster_offset(sb,cluster)+off%bytes,(const uint8_t*)data+total,chunk);
 		else{
 			uint8_t zero[256]={0};
 			size_t left=chunk,part;
@@ -93,11 +107,17 @@ int fat_file_write(file*fo,const void*buff,size_t len,size_t*done){
 	if(unlikely(node->directory))RET(EISDIR);
 	if(!len)return 0;
 	mutex_lock(&sb->lock);
-	if(unlikely(sb->read_only)){r=EROFS;goto out;}
+	if(unlikely(sb->read_only)){
+		r=EROFS;
+		goto out;
+	}
 	/* Serialize EOF selection across independent O_APPEND handles. */
 	if(has_bit(fo->flags,FILE_APPEND))fo->pos=node->size;
 	end64=(uint64_t)fo->pos+len;
-	if(unlikely(end64>UINT32_MAX)){r=EFBIG;goto out;}
+	if(unlikely(end64>UINT32_MAX)){
+		r=EFBIG;
+		goto out;
+	}
 	off=(uint32_t)fo->pos,end=(uint32_t)end64;
 	old_size=node->size;
 	if(unlikely((r=ensure_bytes(node,MAX(old_size,end)))!=0))goto out;
@@ -139,7 +159,10 @@ int fat_file_truncate(file*fo,size_t requested){
 	if(unlikely(requested>UINT32_MAX))RET(EFBIG);
 	size=(uint32_t)requested;
 	mutex_lock(&sb->lock);
-	if(unlikely(sb->read_only)){r=EROFS;goto out;}
+	if(unlikely(sb->read_only)){
+		r=EROFS;
+		goto out;
+	}
 	old_size=node->size,old_start=node->start;
 	if(size==old_size)goto out;
 	bytes=cluster_bytes(sb);
@@ -149,8 +172,7 @@ int fat_file_truncate(file*fo,size_t requested){
 			sb->read_only=true;
 			goto out;
 		}
-		if(unlikely((r=write_allocated(node,old_size,NULL,size-old_size,&written))!=0)||
-		   written!=size-old_size)goto out;
+		if(unlikely((r=write_allocated(node,old_size,NULL,size-old_size,&written))!=0)||written!=size-old_size)goto out;
 		node->size=size;
 		if(unlikely((r=fat_dir_update(node))!=0)){
 			node->size=old_size,sb->read_only=true;

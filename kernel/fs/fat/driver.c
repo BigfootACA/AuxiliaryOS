@@ -7,8 +7,8 @@
  */
 
 #include"fat.h"
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 
 static fat_node*open_node_locked(fat_node*dir,const fat_dirent*de){
 	fat_node*node=fat_node_get_locked(dir->sb,de);
@@ -27,10 +27,19 @@ static int fat_open_cb(file*parent,file**out,const char*name,file_flag flag){
 	if(unlikely(!parent||!out||!name||!sb||!dir))RET(EINVAL);
 	mutex_lock(&sb->lock);
 	if(unlikely((r=fat_dir_find(dir,name,&de))!=0))goto done;
-	if((has_bit(de.attr,FAT_ATTR_DIRECTORY)||de.size)&&
-	   unlikely(!fat_cluster_valid(sb,de.start))){r=EIO;sb->read_only=true;goto done;}
-	if(unlikely(!(node=open_node_locked(dir,&de)))){r=ENOMEM;goto done;}
-	if(unlikely(!(fo=file_new_child(parent,de.name,node->directory)))){r=ENOMEM;goto done;}
+	if((has_bit(de.attr,FAT_ATTR_DIRECTORY)||de.size)&&unlikely(!fat_cluster_valid(sb,de.start))){
+		r=EIO;
+		sb->read_only=true;
+		goto done;
+	}
+	if(unlikely(!(node=open_node_locked(dir,&de)))){
+		r=ENOMEM;
+		goto done;
+	}
+	if(unlikely(!(fo=file_new_child(parent,de.name,node->directory)))){
+		r=ENOMEM;
+		goto done;
+	}
 	fat_attach(fo,node);
 	*out=fo;
 	r=0;
@@ -50,9 +59,15 @@ static int fat_create_cb(file*parent,file**out,const char*name,file_flag flag,mo
 	(void)mode;
 	if(unlikely(!parent||!out||!name||!name[0]||!sb||!dir))RET(EINVAL);
 	mutex_lock(&sb->lock);
-	if(unlikely(dir->unlinked)){r=ENOENT;goto done;}
+	if(unlikely(dir->unlinked)){
+		r=ENOENT;
+		goto done;
+	}
 	/* Repeat the existence check while serialized with the actual creation. */
-	if(fat_dir_find(dir,name,&found)==0){r=EEXIST;goto done;}
+	if(fat_dir_find(dir,name,&found)==0){
+		r=EEXIST;
+		goto done;
+	}
 	if(unlikely((r=fat_dir_create(dir,name,directory,&de))!=0))goto done;
 	if(unlikely(!(node=open_node_locked(dir,&de)))){
 		fat_dir_delete(dir,&de);
@@ -120,8 +135,14 @@ static int fat_remove_cb(file*fo){
 	int r;
 	if(unlikely(!fo||!sb||!node||node->root))RET(EINVAL);
 	mutex_lock(&sb->lock);
-	if(unlikely(node->unlinked)){r=ENOENT;goto out;}
-	if(unlikely(sb->read_only)){r=EROFS;goto out;}
+	if(unlikely(node->unlinked)){
+		r=ENOENT;
+		goto out;
+	}
+	if(unlikely(sb->read_only)){
+		r=EROFS;
+		goto out;
+	}
 	if(node->directory&&unlikely((r=fat_dir_empty(node))!=0))goto out;
 	fake_parent(node,&parent),node_dirent(node,&de);
 	if(unlikely((r=fat_dir_delete(&parent,&de))!=0)){
@@ -183,16 +204,31 @@ static int fat_rename_cb(file*fo,file*folder,const char*name){
 	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]||!sb||!node||!dir||node->root))RET(EINVAL);
 	mutex_lock(&sb->lock);
-	if(unlikely(sb->read_only)){r=EROFS;goto out;}
-	if(unlikely(node->unlinked||dir->unlinked)){r=ENOENT;goto out;}
+	if(unlikely(sb->read_only)){
+		r=EROFS;
+		goto out;
+	}
+	if(unlikely(node->unlinked||dir->unlinked)){
+		r=ENOENT;
+		goto out;
+	}
 	if(unlikely((r=directory_cycle(node,dir))!=0))goto out;
 	r=fat_dir_find(dir,name,&existing);
 	if(!r&&existing.parent_cluster==node->parent_cluster&&existing.index==node->dir_index){
-		if(!strcmp(existing.name,name)){r=0;goto success;}
+		if(!strcmp(existing.name,name)){
+			r=0;
+			goto success;
+		}
 		/* Case-only rename is handled by publishing a new LFN before deletion. */
 	}else if(!r){
-		if(unlikely(!(victim=open_node_locked(dir,&existing)))){r=ENOMEM;goto out;}
-		if(victim->directory!=node->directory){r=victim->directory?EISDIR:ENOTDIR;goto out;}
+		if(unlikely(!(victim=open_node_locked(dir,&existing)))){
+			r=ENOMEM;
+			goto out;
+		}
+		if(victim->directory!=node->directory){
+			r=victim->directory?EISDIR:ENOTDIR;
+			goto out;
+		}
 		if(victim->directory&&unlikely((r=fat_dir_empty(victim))!=0))goto out;
 		if(unlikely((r=snapshot_entry(dir,&existing,saved,&saved_count))!=0))goto out;
 		if(unlikely((r=fat_dir_delete(dir,&existing))!=0))goto out;
@@ -225,7 +261,7 @@ static int fat_sync_cb(filesystem*fs){
 	if(unlikely(!sb))RET(EINVAL);
 	if(unlikely((r=mutex_lock(&sb->lock))!=0))RET(r);
 	r=fat_fsinfo_sync(sb);
-	if(!r)r=blk_flush(sb->disk);
+	if(!r)r=fat_flush_media(sb);
 	mutex_unlock(&sb->lock);
 	return r;
 }
@@ -255,7 +291,9 @@ static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 }
 
 #define FAT_DRIVER(_name) { \
-	.name=_name,.sign=0x4d44,.requires_device=true, \
+	.name=_name, \
+	.sign=0x4d44, \
+	.requires_device=true, \
 	.fs_probe=fat_probe, \
 	.fs_mount=fat_super_mount, \
 	.fs_umount=fat_super_umount, \
@@ -272,6 +310,11 @@ static int fat_statfs_cb(filesystem*fs,struct statfs*st){
 	.fs_readdir=fat_readdir_cb, \
 	.fs_truncate=fat_file_truncate, \
 	.fs_get_size=fat_file_get_size, \
+	.fs_get_metadata=fat_file_get_metadata, \
+	.fs_check_metadata=fat_file_check_metadata, \
+	.fs_set_metadata=fat_file_set_metadata, \
+	.fs_get_label=fat_get_label, \
+	.fs_set_label=fat_set_label, \
 }
 
 fs_driver fat_driver=FAT_DRIVER("fat");

@@ -8,8 +8,8 @@
 
 #ifndef _KERNEL_FAT_H
 #define _KERNEL_FAT_H
-#include<kernel/filesystem.h>
-#include<kernel/block.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/storage/block.h>
 #ifdef __cplusplus
 extern "C"{
 #endif

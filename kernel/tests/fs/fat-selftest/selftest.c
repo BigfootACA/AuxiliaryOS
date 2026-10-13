@@ -1,0 +1,285 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"fat-selftest-private.h"
+#include<kernel/firmware/firmware.h>
+
+static int fat_test_rename(file*root){
+	static const char old_name[]="before rename.txt";
+	static const char new_name[]="renamed result.txt";
+	static const char payload[]="rename-data";
+	file*fo=NULL,*check_file=NULL;
+	char data[sizeof(payload)];
+	size_t done=0;
+	int r=0;
+	if(unlikely((r=fat_test_create(root,old_name,&fo))!=0))goto out;
+	if(unlikely((r=file_write(fo,payload,sizeof(payload),&done))!=0)||done!=sizeof(payload))goto out;
+	fat_test_check(file_rename(fo,root,new_name)==0,"rename publishes the destination before deleting the source");
+	fat_test_check(file_lookup(root,&check_file,old_name,FILE_READ)==ENOENT,"rename removes the old long name");
+	if(check_file)file_unref(check_file),check_file=NULL;
+	fat_test_check(file_lookup(root,&check_file,new_name,FILE_READ)==0,"rename creates the new long name");
+	if(check_file){
+		memzero(data,sizeof(data));
+		fat_test_check(check_file->ino==fo->ino,"FAT rename preserves the inode identity");
+		fat_test_check(
+			file_read(check_file,data,sizeof(data),&done)==0&&done==sizeof(data)&&!memcmp(data,payload,sizeof(data)),
+			"rename preserves file contents"
+		);
+	}
+out:
+	if(check_file)file_unref(check_file);
+	if(fo)file_unref(fo);
+	return r;
+}
+
+static int fat_test_verify_persistence(file*root){
+	static const char lfn[]="A long VFAT filename spanning several slots.txt";
+	static const char renamed[]="renamed result.txt";
+	static const char lfn_data[]="long-name-data";
+	static const char renamed_data[]="rename-data";
+	static const uint8_t sparse_tail[]={0xde,0xad,0xbe,0xef,0x5a};
+	const size_t sparse_offset=2*BLOCK_SECTOR_SIZE+17;
+	file*fo=NULL;
+	uint8_t*data=NULL;
+	size_t i,size,done;
+	int r=0;
+	if(unlikely(!(data=malloc(1400))))RET(ENOMEM);
+	if(unlikely((r=file_lookup(root,&fo,"cross.bin",FILE_READ))!=0))goto out;
+	fat_test_check(file_get_size(fo,&size)==0&&size==900,"remount keeps the truncated file size");
+	memset(data,0xa5,900),done=0;
+	fat_test_check(file_read(fo,data,900,&done)==0&&done==900,"remount reads the cross-cluster file");
+	for(i=0;i<600&&data[i]==fat_test_pattern(i);i++);
+	fat_test_check(i==600,"remount keeps cross-cluster payload bytes");
+	fat_test_check(fat_test_is_zero(data+600,300),"remount keeps the zero-filled truncate tail");
+	file_unref(fo),fo=NULL;
+	if(unlikely((r=file_lookup(root,&fo,"sparse.bin",FILE_READ))!=0))goto out;
+	memset(data,0xa5,sparse_offset+sizeof(sparse_tail)),done=0;
+	fat_test_check(
+		file_read(fo,data,sparse_offset+sizeof(sparse_tail),&done)==0&&done==sparse_offset+sizeof(sparse_tail)&&
+		fat_test_is_zero(data,sparse_offset)&&!memcmp(data+sparse_offset,sparse_tail,sizeof(sparse_tail)),
+		"remount keeps sparse zero filling and tail data"
+	);
+	file_unref(fo),fo=NULL;
+	if(unlikely((r=file_lookup(root,&fo,lfn,FILE_READ))!=0))goto out;
+	memzero(data,sizeof(lfn_data)),done=0;
+	fat_test_check(
+		file_read(fo,data,sizeof(lfn_data),&done)==0&&done==sizeof(lfn_data)&&!memcmp(data,lfn_data,sizeof(lfn_data)),
+		"remount reconstructs and reads the VFAT long name"
+	);
+	file_unref(fo),fo=NULL;
+	if(unlikely((r=file_lookup(root,&fo,renamed,FILE_READ))!=0))goto out;
+	memzero(data,sizeof(renamed_data)),done=0;
+	fat_test_check(
+		file_read(fo,data,sizeof(renamed_data),&done)==0&&done==sizeof(renamed_data)&&!memcmp(data,renamed_data,sizeof(renamed_data)),
+		"remount keeps renamed file metadata and contents"
+	);
+	file_unref(fo),fo=NULL;
+	fat_test_check(file_lookup(root,&fo,"before rename.txt",FILE_READ)==ENOENT,"remount does not resurrect the rename source");
+	if(fo)file_unref(fo),fo=NULL;
+	fat_test_check(file_lookup(root,&fo,"held-open.bin",FILE_READ)==ENOENT,"remount does not resurrect an unlinked file");
+out:
+	if(fo)file_unref(fo);
+	free(data);
+	return r;
+}
+
+static int fat_test_repeated_claim(fat_test_disk*td,fat_test_mount*mount){
+	fat_test_mount other;
+	file*alias=NULL;
+	int r;
+	r=fat_test_mount_open(td,&other);
+	fat_test_check(r==EBUSY,"a second FAT mount cannot claim the same disk");
+	if(!r)fat_test_mount_close(&other);
+	fat_test_check(blk_claimed(&td->disk)&&td->disk.claim_count==1,"a rejected duplicate claim leaves the original claim intact");
+	if(unlikely(!(alias=file_new())))RET(ENOMEM);
+	alias->fs=filesystem_ref(mount->fs),alias->type=FILE_FOLDER;
+	r=fat_super_mount(mount->fs,alias);
+	fat_test_check(r==0&&td->disk.claim_count==1,"mounting another root handle reuses the existing superblock claim");
+	file_unref(alias);
+	return r;
+}
+
+static int fat_test_fat12_suite(void){
+	fat_test_disk td;
+	fat_test_mount mount,remount;
+	struct statfs st;
+	unsigned flushes;
+	int r=0,close_r;
+	memzero(&mount,sizeof(mount)),memzero(&remount,sizeof(remount));
+	if(unlikely((r=fat_test_disk_init(&td,FAT_KIND_12))!=0))goto out;
+	if(unlikely((r=fat_test_mount_open(&td,&mount))!=0))goto out;
+	fat_test_check(((fat_super*)mount.fs->userdata)->kind==FAT_KIND_12,"mount a synthetic FAT12 BPB");
+	fat_test_check(
+		file_statfs(mount.root,&st)==0&&st.f_type==0x4d44&&
+		st.f_bsize==BLOCK_SECTOR_SIZE&&st.f_blocks>0&&
+		st.f_bfree<=st.f_blocks&&mount.root->ino==1,
+		"FAT statfs and root inode expose Linux-compatible identities"
+	);
+	if(unlikely((r=fat_test_repeated_claim(&td,&mount))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_fat12_entries(&mount))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_cross_cluster(mount.root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_sparse(mount.root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_lfn(mount.root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_unlink_open(mount.root))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_rename(mount.root))!=0))goto mounted_out;
+	flushes=td.flushes;
+	fat_test_check(file_sync(mount.root)==0,"sync the synthetic FAT volume");
+	fat_test_check(blk_flush(&td.disk)==0&&td.flushes>flushes,"sync reaches the synthetic block backend");
+mounted_out:
+	close_r=fat_test_mount_close(&mount);
+	if(!r)r=close_r;
+	fat_test_check(!blk_claimed(&td.disk),"unmount releases the FAT disk claim");
+	if(r)goto out;
+	if(unlikely((r=fat_test_mount_open(&td,&remount))!=0))goto out;
+	fat_test_check(((fat_super*)remount.fs->userdata)->kind==FAT_KIND_12,"remount the persisted synthetic FAT12 image");
+	if(unlikely((r=fat_test_verify_persistence(remount.root))!=0))goto remount_out;
+remount_out:
+	close_r=fat_test_mount_close(&remount);
+	if(!r)r=close_r;
+out:
+	if(remount.fs)fat_test_mount_close(&remount);
+	if(mount.fs)fat_test_mount_close(&mount);
+	fat_test_disk_destroy(&td);
+	return r;
+}
+
+static int fat_test_mount_smoke(
+	fat_kind kind,const char*mount_what,const char*remount_what
+){
+	static const char payload[]="persistent";
+	fat_test_disk td;
+	fat_test_mount mount,remount;
+	file*fo=NULL;
+	char data[sizeof(payload)];
+	size_t done=0;
+	int r=0,close_r;
+	memzero(&mount,sizeof(mount)),memzero(&remount,sizeof(remount));
+	if(unlikely((r=fat_test_disk_init(&td,kind))!=0))goto out;
+	if(unlikely((r=fat_test_mount_open(&td,&mount))!=0))goto out;
+	fat_test_check(((fat_super*)mount.fs->userdata)->kind==kind,mount_what);
+	if(unlikely((r=fat_test_create(mount.root,"SMOKE.TXT",&fo))!=0))goto mounted_out;
+	if(unlikely((r=file_write(fo,payload,sizeof(payload),&done))!=0)||done!=sizeof(payload))goto mounted_out;
+	file_unref(fo),fo=NULL;
+mounted_out:
+	if(fo)file_unref(fo),fo=NULL;
+	close_r=fat_test_mount_close(&mount);
+	if(!r)r=close_r;
+	if(r)goto out;
+	if(unlikely((r=fat_test_mount_open(&td,&remount))!=0))goto out;
+	fat_test_check(((fat_super*)remount.fs->userdata)->kind==kind,remount_what);
+	if(unlikely((r=file_lookup(remount.root,&fo,"SMOKE.TXT",FILE_READ))!=0))
+		goto remounted_out;
+	memzero(data,sizeof(data)),done=0;
+	fat_test_check(
+		file_read(fo,data,sizeof(data),&done)==0&&done==sizeof(data)&&!memcmp(data,payload,sizeof(data)),
+		kind==FAT_KIND_16?"FAT16 fixed-root data survives remount":"FAT32 cluster-root data survives remount"
+	);
+remounted_out:
+	if(fo)file_unref(fo),fo=NULL;
+	close_r=fat_test_mount_close(&remount);
+	if(!r)r=close_r;
+out:
+	if(fo)file_unref(fo);
+	if(remount.fs)fat_test_mount_close(&remount);
+	if(mount.fs)fat_test_mount_close(&mount);
+	fat_test_disk_destroy(&td);
+	return r;
+}
+
+static void fat_test_init_partition(
+	gendisk*partition,fat_test_disk*td,const char*name,const char*label
+){
+	memzero(partition,sizeof(*partition));
+	strlcpy(partition->name,name,sizeof(partition->name));
+	strlcpy(partition->part_label,label,sizeof(partition->part_label));
+	partition->capacity=td->disk.capacity;
+	partition->logical_block_size=td->disk.logical_block_size;
+	partition->queue=&td->queue;
+	partition->ops=td->disk.ops;
+	partition->private=td;
+	partition->parent=&td->disk;
+}
+
+static int fat_test_firmware_url(void){
+	static const char payload[]="firmware-through-unmounted-fat";
+	fat_test_disk*td=zalloc(sizeof(*td));
+	fat_test_mount mount={0};
+	gendisk*partition=zalloc(sizeof(*partition));
+	const firmware*fw=NULL;
+	file*folder=NULL,*fo=NULL;
+	size_t done=0;
+	bool disk_added=false;
+	bool partition_added=false;
+	int close_r,r=0;
+	if(!td||!partition){
+		r=ENOMEM;
+		goto out;
+	}
+	if(unlikely((r=fat_test_disk_init(td,FAT_KIND_12))!=0))goto out;
+	if(unlikely((r=fat_test_mount_open(td,&mount))!=0))goto out;
+	if(unlikely((r=file_mkdir(mount.root,&folder,"image",S_IRWXU))!=0))goto mounted_out;
+	if(unlikely((r=fat_test_create(folder,"adsp.mdt",&fo))!=0))goto mounted_out;
+	if(unlikely((r=file_write(fo,payload,sizeof(payload),&done))!=0))goto mounted_out;
+	if(unlikely(done!=sizeof(payload))){
+		r=EIO;
+		goto mounted_out;
+	}
+mounted_out:
+	if(fo)file_unref(fo),fo=NULL;
+	if(folder)file_unref(folder),folder=NULL;
+	close_r=fat_test_mount_close(&mount);
+	if(!r)r=close_r;
+	if(r)goto out;
+	/* Publish registry entries only; no global VFS mount point is created. */
+	td->disk.registered=false;
+	if(unlikely((r=add_disk(&td->disk))!=0))goto out;
+	disk_added=true;
+	fat_test_init_partition(partition,td,"fat-url-modem","modem");
+	if(unlikely((r=add_disk(partition))!=0))goto out;
+	partition_added=true;
+	r=request_firmware(
+		&fw,
+		"vfat://[block:partlabel:modem]/image/adsp.mdt",
+		NULL
+	);
+	if(!fat_test_check(
+		r==0&&fw&&fw->size==sizeof(payload)&&!memcmp(fw->data,payload,sizeof(payload)),
+		"load firmware through an unmounted FAT partition URL"
+	))r=EIO;
+out:
+	if(fw)release_firmware(fw);
+	if(partition_added){
+		close_r=del_disk(partition);
+		if(!r)r=close_r;
+	}
+	if(disk_added){
+		close_r=del_disk(&td->disk);
+		if(!r)r=close_r;
+	}
+	if(mount.fs)fat_test_mount_close(&mount);
+	if(fo)file_unref(fo);
+	if(folder)file_unref(folder);
+	fat_test_disk_destroy(td);
+	free(partition);
+	free(td);
+	return r;
+}
+
+int fat_selftest(void){
+	int r12,r16,r32,url;
+	fat_test_passed=fat_test_failed=0;
+	log_info("=== FAT self test start ===");
+	r12=fat_test_fat12_suite();
+	if(r12)log_error("FAT12 regression suite returned %s",strerror(r12));
+	fat_test_check(r12==0,"complete FAT12 file and directory regressions");
+	r16=fat_test_mount_smoke(FAT_KIND_16,"mount a synthetic FAT16 BPB","remount the persisted FAT16 image");
+	if(r16)log_error("FAT16 regression suite returned %s",strerror(r16));
+	fat_test_check(r16==0,"complete FAT16 fixed-root regression");
+	r32=fat_test_mount_smoke(FAT_KIND_32,"mount a synthetic FAT32 BPB","remount the persisted FAT32 image");
+	if(r32)log_error("FAT32 regression suite returned %s",strerror(r32));
+	fat_test_check(r32==0,"complete FAT32 cluster-root regression");
+	url=fat_test_firmware_url();
+	if(url)log_error("FAT firmware URL regression returned %s",strerror(url));
+	fat_test_check(url==0,"complete unmounted FAT firmware URL regression");
+	log_info("=== FAT self test: %"FMT_S" passed, %"FMT_S" failed ===",fat_test_passed,fat_test_failed);
+	return fat_test_failed?EIO:0;
+}

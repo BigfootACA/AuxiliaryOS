@@ -1,0 +1,4 @@
+target-kernel-tests-fs-fat-selftest += $(O)/kernel/tests/fs/fat-selftest/storage.c.o
+target-kernel-tests-fs-fat-selftest += $(O)/kernel/tests/fs/fat-selftest/selftest.c.o
+$(O)/kernel/tests/fs/fat-selftest/builtin.a: $(target-kernel-tests-fs-fat-selftest)
+target-kernel-tests-fs += $(O)/kernel/tests/fs/fat-selftest/builtin.a
