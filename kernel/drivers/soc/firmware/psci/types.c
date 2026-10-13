@@ -1,4 +1,4 @@
-#include"internal.h"
+#include"psci-firmware.h"
 
 const char*psci_ret_to_string(psci_ret ret,const char*def){
 	switch(ret){

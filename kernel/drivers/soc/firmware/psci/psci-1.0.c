@@ -1,4 +1,4 @@
-#include"internal.h"
+#include"psci-firmware.h"
 
 static void psci_init_smccc(psci_ctx*psci){
 	uint32_t ver=ARM_SMCCC_VERSION_1_0;

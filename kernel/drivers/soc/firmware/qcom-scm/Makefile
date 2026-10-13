@@ -1,0 +1,11 @@
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/state.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/smc-call.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/call.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/waitq.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/boot.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/pas.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/memory.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/lmh.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/ice.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/shared-memory.c.o
+target-kernel-drivers-soc-firmware-qcom-scm += $(O)/kernel/drivers/soc/firmware/qcom-scm/registration.c.o

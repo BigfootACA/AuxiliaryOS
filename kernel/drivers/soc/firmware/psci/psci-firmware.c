@@ -1,17 +1,17 @@
-#include"internal.h"
+#include"psci-firmware.h"
 
 static void psci_reboot(kern_reboot_notify_data*d){
 	psci_ctx*ctx=d->data;
 	const char*type=NULL;
 	psci_ret(*method)(psci_ctx *psci)=NULL;
-	if(ctx->real_version>=PSCI_VERSION(0,2))switch(d->mode){
-		case REBOOT_REBOOT_WARM:method=psci_sys_cold_reset;type="reboot";break;
-		case REBOOT_REBOOT_COLD:method=psci_sys_cold_reset;type="reboot";break;
-		case REBOOT_POWER_OFF:method=psci_sys_power_off;type="power off";break;
-		default:break;
-	}else if(ctx->real_version>=PSCI_VERSION(1,1))switch(d->mode){
+	if(ctx->real_version>=PSCI_VERSION(1,1))switch(d->mode){
 		case REBOOT_REBOOT_WARM:method=psci_sys_warm_reset;type="warm reboot";break;
 		case REBOOT_REBOOT_COLD:method=psci_sys_cold_reset;type="cold reboot";break;
+		case REBOOT_POWER_OFF:method=psci_sys_power_off;type="power off";break;
+		default:break;
+	}else if(ctx->real_version>=PSCI_VERSION(0,2))switch(d->mode){
+		case REBOOT_REBOOT_WARM:method=psci_sys_cold_reset;type="reboot";break;
+		case REBOOT_REBOOT_COLD:method=psci_sys_cold_reset;type="reboot";break;
 		case REBOOT_POWER_OFF:method=psci_sys_power_off;type="power off";break;
 		default:break;
 	}
@@ -27,7 +27,7 @@ static void psci_reboot(kern_reboot_notify_data*d){
 
 static int psci_probe_device_tree(psci_ctx*ctx){
 	char*str;
-	if(unlikely(!device_get_fdt_locked(ctx->dev)||!ctx))RET(EINVAL);
+	if(unlikely(!ctx||!ctx->dev||!device_get_fdt_locked(ctx->dev)))RET(EINVAL);
 	of_node*node=&ctx->dev->of;
 	of_read_u32(node,"cpu_suspend",&ctx->func_ids.cpu_suspend);
 	of_read_u32(node,"cpu_off",&ctx->func_ids.cpu_off);
@@ -56,7 +56,7 @@ static int psci_probe(device*dev){
 	if(unlikely(!ctx->version))RET(ENOTSUP);
 	switch(ctx->method){
 		case arm_call_method_smc:case arm_call_method_hvc:break;
-		default:e_dev_err(EINVAL,dev,"invalid method");
+		default:e_dev_err(EINVAL,dev,"invalid method");return EINVAL;
 	}
 	if(likely(ctx->version->ver_str))
 		dev_info(dev,"call with psci %s interface",ctx->version->ver_str);
@@ -64,14 +64,14 @@ static int psci_probe(device*dev){
 	dev_info(
 		dev,"found psci v%d.%d firmware",
 		PSCI_VERSION_MAJOR(ctx->real_version),
-		PSCI_VERSION_MAJOR(ctx->real_version)
+		PSCI_VERSION_MINOR(ctx->real_version)
 	);
 	if(likely(ctx->version->init))
 		if((r=ctx->version->init(ctx))!=0)return r;
-	kern_reboot_notify_register(
+	if((r=kern_reboot_notify_register(
 		REBOOT_PRIO_ACTION+UINT32_MAX,
 		psci_reboot,ctx
-	);
+	))!=0)return r;
 	RET(0);
 }
 

@@ -1,4 +1,4 @@
-#include"internal.h"
+#include"psci-firmware.h"
 
 static int psci_probe_0_1(psci_ctx*ctx){
 	if(unlikely(!ctx))RET(EINVAL);

@@ -11,12 +11,12 @@ typedef struct efi_boot_mem_map efi_boot_mem_map;
 	defined(HAVE_uintn_t)&&\
 	defined(HAVE_uint32_t)
 struct efi_boot_mem_map{
-        efi_memory_descriptor*map;
-        uintn_t map_size;
-        uintn_t desc_size;
-        uint32_t desc_ver;
-        uintn_t map_key;
-        uintn_t buff_size;
+	efi_memory_descriptor*map;
+	uintn_t map_size;
+	uintn_t desc_size;
+	uint32_t desc_ver;
+	uintn_t map_key;
+	uintn_t buff_size;
 };
 #define HAVE_efi_boot_mem_map
 #endif

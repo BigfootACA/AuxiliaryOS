@@ -1,0 +1,101 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: GPL-2.0-only
+ */
+
+#ifndef _KERNEL_DRIVERS_SOC_FIRMWARE_QCOM_SCM_STATE_H
+#define _KERNEL_DRIVERS_SOC_FIRMWARE_QCOM_SCM_STATE_H
+
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/reboot.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/dma.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/interconnect.h>
+#include<kernel/soc/reset.h>
+#include"qcom-scm-call.h"
+
+#define QCOM_SCM_EXT_SLOT_SIZE             64U
+#define QCOM_SCM_EXT_SLOT_COUNT            MIN(PAGE_SIZE/QCOM_SCM_EXT_SLOT_SIZE,64U)
+#define QCOM_SCM_SHM_SELF_OWNER            BIT(1)
+#define QCOM_SCM_SHM_SELF_OWNER_PERM_SHIFT 2U
+#define QCOM_SCM_SHM_NUM_VM_SHIFT          9U
+
+typedef struct qcom_scm_state{
+	device*dev;
+	clk*clocks[3];
+	icc_path*path;
+	qcom_scm_convention convention;
+	completion*waitq;
+	completion idle;
+	spinlock ext_lock;
+	mutex bw_lock;
+	void*ext_pool;
+	dma_addr_t ext_pool_dma;
+	uint64_t ext_slots;
+	uint64_t shm_handle;
+	unsigned waitq_count;
+	unsigned waitq_irq;
+	unsigned active_calls;
+	unsigned bw_users;
+	uint32_t shm_bridge_vmid;
+	uint64_t dload_address;
+	reset_controller reset;
+	bool ready;
+	bool removing;
+	bool irq_registered;
+	bool irq_mapping_owned;
+	bool shm_bridge_enabled;
+	bool ext_pool_shared;
+	bool reset_registered;
+	bool reboot_registered;
+	bool dload_service_available;
+}qcom_scm_state;
+
+extern qcom_scm_state*qcom_scm_state_get(bool require_ready);
+extern qcom_scm_state*qcom_scm_state_acquire(bool require_ready);
+extern void qcom_scm_state_release(qcom_scm_state*scm);
+extern int qcom_scm_state_publish(qcom_scm_state*scm);
+extern void qcom_scm_state_unpublish(qcom_scm_state*scm);
+extern void qcom_scm_state_set_ready(qcom_scm_state*scm,bool ready);
+extern void qcom_scm_state_quiesce(qcom_scm_state*scm);
+extern void qcom_scm_state_resume(qcom_scm_state*scm);
+
+extern int qcom_scm_call_state(qcom_scm_state*scm,const qcom_scm_desc*desc,qcom_scm_res*res,bool atomic,bool clocks);
+extern int qcom_scm_call_atomic_early(const qcom_scm_desc*desc,qcom_scm_res*res);
+extern int qcom_scm_result_status(uint64_t result);
+extern int qcom_scm_probe_convention(qcom_scm_state*scm);
+extern bool qcom_scm_is_call_available_state(qcom_scm_state*scm,uint32_t service,uint32_t command);
+
+extern int qcom_scm_setup_waitq(qcom_scm_state*scm);
+extern int qcom_scm_release_waitq(qcom_scm_state*scm);
+extern int qcom_scm_get_clocks(qcom_scm_state*scm);
+extern void qcom_scm_put_clocks(qcom_scm_state*scm);
+extern int qcom_scm_find_dload_address(qcom_scm_state*scm);
+extern int qcom_scm_disable_sdi(void);
+extern int qcom_scm_disable_pmic_arbiter(void);
+extern int qcom_scm_deassert_ps_hold(void);
+extern void qcom_scm_reboot(kern_reboot_notify_data*data);
+
+extern int qcom_scm_pas_auth_and_reset_state(qcom_scm_state*scm,uint32_t pas_id);
+extern int qcom_scm_shm_bridge_create_state(
+	qcom_scm_state*scm,uint64_t pfn_and_ns_perm,uint64_t ipfn_and_s_perm,
+	uint64_t size_and_flags,uint64_t ns_vmids,uint64_t*handle
+);
+extern int qcom_scm_shm_bridge_delete_state(qcom_scm_state*scm,uint64_t handle);
+extern int qcom_scm_setup_ext_pool(qcom_scm_state*scm);
+extern int qcom_scm_release_ext_pool(qcom_scm_state*scm);
+
+#endif
