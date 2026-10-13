@@ -40,40 +40,38 @@ static bool vrng_irq(virtio_queue*vq){
 	return true;
 }
 
-static int vrng_wait(virtio_rng*rng,size_t*actual){
+static int vrng_complete(
+	virtio_rng*rng,void*buffer,size_t maximum,size_t*actual,bool wait
+){
 	void*cookie;
 	uint32_t used=0;
 	int r;
-	if(!sched_is_enabled()){
-		while(!(cookie=virtio_queue_get_buf(rng->vq,&used))){
-			if(__atomic_load_n(&rng->removed,__ATOMIC_ACQUIRE))RET(ENODEV);
-			cpu_relax();
-		}
-	}else{
-		/* The DMA target belongs to the driver, so finish an issued request even
-		 * when a signal arrives. Returning early would leave a live descriptor. */
-		while((r=wait_for_completion(&rng->complete))!=0){
-			if(r!=EINTR)return r;
-			task_yield();
-		}
+	for(;;){
 		cookie=virtio_queue_get_buf(rng->vq,&used);
+		if(cookie)break;
+		if(__atomic_load_n(&rng->removed,__ATOMIC_ACQUIRE))RET(ENODEV);
+		if(!wait)RET(EAGAIN);
+		if(!sched_is_enabled()){
+			cpu_relax();
+			continue;
+		}
+		/* Poll the used ring before sleeping. This is also a recovery path for
+		 * a completed request whose MSI-X notification was lost. */
+		r=wait_for_completion_timeout(&rng->complete,1000);
+		if(r&&r!=ETIMEDOUT&&r!=EINTR)return r;
 	}
 	if(unlikely(__atomic_load_n(&rng->removed,__ATOMIC_ACQUIRE)))RET(ENODEV);
 	if(unlikely(cookie!=rng||used==0||used>sizeof(rng->data)))RET(EIO);
+	used=MIN(used,(uint32_t)maximum);
+	memcpy(buffer,rng->data,used);
 	*actual=(size_t)used;
+	__atomic_store_n(&rng->pending,false,__ATOMIC_RELEASE);
 	return 0;
 }
 
-static int vrng_read(hwrng_device*core,void*buffer,size_t maximum,size_t*actual){
-	virtio_rng*rng=core?core->private:NULL;
+static int vrng_issue(virtio_rng*rng,size_t requested){
 	virtio_sg sg;
-	size_t requested;
-	size_t received=0;
 	int r;
-	if(unlikely(!rng||!buffer||!actual||!maximum))RET(EINVAL);
-	*actual=0;
-	if(unlikely(__atomic_load_n(&rng->removed,__ATOMIC_ACQUIRE)))RET(ENODEV);
-	requested=MIN(maximum,sizeof(rng->data));
 	memzero(rng->data,requested);
 	completion_reinit(&rng->complete);
 	__atomic_store_n(&rng->pending,true,__ATOMIC_RELEASE);
@@ -88,15 +86,40 @@ static int vrng_read(hwrng_device*core,void*buffer,size_t maximum,size_t*actual)
 		return r;
 	}
 	virtio_queue_kick(rng->vq);
-	r=vrng_wait(rng,&received);
-	__atomic_store_n(&rng->pending,false,__ATOMIC_RELEASE);
-	if(r)return r;
-	memcpy(buffer,rng->data,received);
-	*actual=received;
 	return 0;
 }
 
-static const hwrng_ops vrng_ops={.read=vrng_read};
+static int vrng_read_common(
+	hwrng_device*core,void*buffer,size_t maximum,size_t*actual,bool wait
+){
+	virtio_rng*rng=core?core->private:NULL;
+	size_t requested;
+	int r;
+	if(unlikely(!rng||!buffer||!actual||!maximum))RET(EINVAL);
+	*actual=0;
+	if(unlikely(__atomic_load_n(&rng->removed,__ATOMIC_ACQUIRE)))RET(ENODEV);
+	requested=MIN(maximum,sizeof(rng->data));
+	if(!__atomic_load_n(&rng->pending,__ATOMIC_ACQUIRE)){
+		r=vrng_issue(rng,requested);
+		if(r)return r;
+	}
+	return vrng_complete(rng,buffer,maximum,actual,wait);
+}
+
+static int vrng_read(hwrng_device*core,void*buffer,size_t maximum,size_t*actual){
+	return vrng_read_common(core,buffer,maximum,actual,true);
+}
+
+static int vrng_read_nonblock(
+	hwrng_device*core,void*buffer,size_t maximum,size_t*actual
+){
+	return vrng_read_common(core,buffer,maximum,actual,false);
+}
+
+static const hwrng_ops vrng_ops={
+	.read=vrng_read,
+	.read_nonblock=vrng_read_nonblock,
+};
 
 static int vrng_probe(virtio_device*vdev){
 	virtio_rng*rng;
