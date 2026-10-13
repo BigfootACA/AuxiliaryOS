@@ -32,12 +32,12 @@
 #include<limits.h>
 #include<readable.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/sections.h>
-#include<kernel/page.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/mm/page.h>
 
 static size_t heap_size=0;
 
@@ -137,6 +137,23 @@ void*mm_mem_alloc_align(size_t align,size_t size){
 	for(order=0;(UL(1)<<order)<pages;order++);
 	if(unlikely(order>=MAX_ORDER))EPRET(ENOMEM);
 	if(unlikely(!(p=alloc_pages(order))))EPRET(ENOMEM);
+	return page_to_virt(p);
+}
+
+void*mm_mem_alloc_align_below(size_t align,size_t size,uintn_t max_phys){
+	unsigned order;
+	size_t pages;
+	page*p;
+	if(unlikely(align==0||size==0))EPRET(EINVAL);
+	if(unlikely((align&(align-1))!=0))EPRET(EINVAL);
+	if(unlikely(size>=BITMASK(48)))EPRET(ENOMEM);
+	if(max_phys==UINTN_MAX)return mm_mem_alloc_align(align,size);
+	if(unlikely(!mm_slab_is_ready()))EPRET(ENOTSUP);
+	pages=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+	if(align>PAGE_SIZE)pages=MAX(pages,align/PAGE_SIZE);
+	for(order=0;(UL(1)<<order)<pages;order++);
+	if(unlikely(order>=MAX_ORDER))EPRET(ENOMEM);
+	if(unlikely(!(p=alloc_pages_below(order,max_phys))))return NULL;
 	return page_to_virt(p);
 }
 

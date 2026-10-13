@@ -30,11 +30,11 @@
 #include<stdio.h>
 #include<readable.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/page.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/page.h>
 
 /*
  * Objects larger than this come straight from the buddy allocator, so a slab
@@ -197,15 +197,13 @@ void kmem_cache_free(kmem_cache*c,void*obj){
 	if(unlikely(!c||!obj))return;
 	if(WARN_ON(!(p=virt_to_page(obj))))return;
 	spinlock_lock(&c->lock);
-	if(unlikely(p->cache!=c||!has_bit(p->flags,PAGE_FLAG_SLAB)||
-	   !slab_object_index(c,p,obj,&index))){
+	if(unlikely(p->cache!=c||!has_bit(p->flags,PAGE_FLAG_SLAB)||!slab_object_index(c,p,obj,&index))){
 		spinlock_unlock(&c->lock);
 		WARN_ON(true);
 		return;
 	}
 	bit=ULL(1)<<(index%64);
-	if(unlikely(!(p->slab_bitmap[index/64]&bit)||p->inuse==0||
-	   c->nr_active==0)){
+	if(unlikely(!(p->slab_bitmap[index/64]&bit)||p->inuse==0||c->nr_active==0)){
 		spinlock_unlock(&c->lock);
 		WARN_ON(true);
 		return;
@@ -221,10 +219,10 @@ void kmem_cache_free(kmem_cache*c,void*obj){
 		list_queue_push(&c->partial,&p->node);
 	}
 	/*
-	 * Give a completely free slab back to the buddy allocator so that a
-	 * burst of small allocations does not permanently hold pages that a
-	 * later large allocation needs.
-	 */
+	* Give a completely free slab back to the buddy allocator so that a
+	* burst of small allocations does not permanently hold pages that a
+	* later large allocation needs.
+	*/
 	if(p->inuse==0){
 		list_queue_remove(&c->partial,&p->node);
 		p->cache=NULL;
@@ -314,14 +312,16 @@ void mm_slab_dump(void){
 	size_t i,n=0;
 	struct{
 		const char*name;
-		size_t size,slabs,active;
+		size_t size;
+		size_t slabs;
+		size_t active;
 		unsigned objects;
 	}snap[32];
 	/*
-	 * Snapshot first: logging allocates, and an allocation takes a cache
-	 * lock, so logging while holding one can deadlock the cpu against
-	 * itself.
-	 */
+	* Snapshot first: logging allocates, and an allocation takes a cache
+	* lock, so logging while holding one can deadlock the cpu against
+	* itself.
+	*/
 	spinlock_lock(&cache_list_lock);
 	if((l=list_first(all_caches)))do{
 		container_val(c,l,kmem_cache,node);

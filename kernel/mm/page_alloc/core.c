@@ -29,15 +29,16 @@
 #include<readable.h>
 #include<value.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/cmdline.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/page.h>
-#include<kernel/oom.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/oom.h>
+#include"page-allocator-private.h"
 
 page*mem_map=NULL;
 uintn_t mem_map_start_pfn=0;
@@ -54,12 +55,12 @@ uintn_t mem_map_end_pfn=0;
  * to turn a latent use-after-free elsewhere into a crash, so that is a change
  * to make on its own once the tree is known clean.
  */
-static list_queue free_area[MAX_ORDER];
-static size_t free_pages_count=0;
-static size_t total_pages_count=0;
-static spinlock page_lock=spinlock_initiator;
-static bool compact_active=false;
-static uintn_t compact_start_pfn=0,compact_end_pfn=0;
+list_queue free_area[MAX_ORDER];
+size_t free_pages_count=0;
+size_t total_pages_count=0;
+spinlock page_lock=spinlock_initiator;
+bool compact_active=false;
+uintn_t compact_start_pfn=0,compact_end_pfn=0;
 
 /*
  * Keep a small minimum reserve for allocator and teardown progress.  The
@@ -67,7 +68,7 @@ static uintn_t compact_start_pfn=0,compact_end_pfn=0;
  * debugging and constrained systems.  Watermarks are updated whenever a new
  * physical range is added because firmware may describe several banks.
  */
-static struct mm_page_watermarks page_watermarks={0};
+struct mm_page_watermarks page_watermarks={0};
 static uint64_t min_free_pages=0;
 
 REGISTER_EARLY_CMDLINE(min_free_pages){
@@ -82,8 +83,6 @@ REGISTER_EARLY_CMDLINE(min_free_pages){
 /* Shrinkers are static subsystem objects and may not disappear while active. */
 #define MM_SHRINKER_SNAPSHOT_MAX 32
 #define MM_RECLAIM_PASSES 2
-#define MM_ALLOC_RECLAIM_RETRIES 1
-#define MM_ALLOC_OOM_RETRIES 1
 static list*shrinkers=NULL;
 static spinlock shrinker_lock=spinlock_initiator;
 static spinlock reclaim_lock=spinlock_initiator;
@@ -96,7 +95,7 @@ static spinlock reclaim_lock=spinlock_initiator;
  * gets its own lock rather than page_lock, because page_ref_dec() has to be
  * callable while deciding whether to free the page.
  */
-static spinlock refcount_lock=spinlock_initiator;
+spinlock refcount_lock=spinlock_initiator;
 
 int page_ref_inc(page*p){
 	int r;
@@ -171,7 +170,7 @@ size_t mm_page_total_count(void){
 	return n;
 }
 
-static void update_watermarks_locked(void){
+void update_watermarks_locked(void){
 	size_t min;
 	if(unlikely(total_pages_count==0)){
 		memzero(&page_watermarks,sizeof(page_watermarks));
@@ -263,7 +262,8 @@ size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags){
 			after=mm_page_free_count();
 			if(after>=before&&after-before>=target)goto done;
 			goal=target-(after>=before?after-before:0);
-			available=snap[i]->count?snap[i]->count(snap[i]->private):goal;
+			if(snap[i]->count)available=snap[i]->count(snap[i]->private);
+			else available=goal;
 			if(!available)continue;
 			snap[i]->scan(snap[i]->private,MIN(goal,available));
 		}
@@ -307,6 +307,8 @@ void mm_page_init(void){
 	PANIC_IF(virt==0,"Cannot map mem_map: %s",strerr);
 	mem_map=(page*)virt;
 	memzero(mem_map,bytes);
+	for(uintn_t pfn=mem_map_start_pfn;pfn<mem_map_end_pfn;pfn++)
+		mem_map[pfn-mem_map_start_pfn].pfn=pfn;
 	log_debug(
 		"mem_map covers pfn 0x%"FMT_HN" - 0x%"FMT_HN" (%"FMT_S" bytes)",
 		mem_map_start_pfn,mem_map_end_pfn,bytes
@@ -314,12 +316,12 @@ void mm_page_init(void){
 }
 
 // is this block's buddy free and of the same order? page_lock must be held
-static page*find_buddy(page*p,unsigned order){
+page*find_buddy(page*p,unsigned order){
 	page*b;
 	uintn_t pfn=page_to_pfn(p),bpfn=pfn^(UL(1)<<order);
-	if(unlikely(bpfn<mem_map_start_pfn))return NULL;
-	if(unlikely(bpfn+(UL(1)<<order)>mem_map_end_pfn))return NULL;
-	if(unlikely(!(b=pfn_to_page(bpfn))))return NULL;
+	if(unlikely(!(b=mm_pfn_to_page_any(bpfn))))return NULL;
+	/* Buddy blocks may only merge inside one contiguous descriptor extent. */
+	if(unlikely(p->section_id!=b->section_id))return NULL;
 	// a page that was never handed to us has no PAGE_FLAG_FREE, so it stays put
 	if(!has_bit(b->flags,PAGE_FLAG_FREE))return NULL;
 	if(b->order!=order)return NULL;
@@ -361,21 +363,13 @@ REGISTER_EARLY_CMDLINE(page_poison){
  * report it on the spot: it records what it found and the caller releases
  * the lock before saying anything.
  */
-struct page_fault_report{
-	const char*what;
-	uintn_t phys;
-	unsigned order;
-	size_t offset;
-	unsigned value;
-};
-
-static void page_poison_fill(page*p,unsigned order){
+void page_poison_fill(page*p,unsigned order){
 	size_t len=(size_t)PAGE_SIZE<<order;
 	if(likely(!page_poison_enabled))return;
 	memset(page_to_virt(p),PAGE_POISON,MIN(len,PAGE_POISON_LEN));
 }
 
-static bool page_poison_check(page*p,unsigned order,struct page_fault_report*r){
+bool page_poison_check(page*p,unsigned order,struct page_fault_report*r){
 	size_t i,len=(size_t)PAGE_SIZE<<order;
 	const unsigned char*v;
 	if(likely(!page_poison_enabled))return true;
@@ -394,7 +388,7 @@ static bool page_poison_check(page*p,unsigned order,struct page_fault_report*r){
 }
 
 // report a failed allocator invariant, called with no lock held
-static noreturn void page_report_panic(const struct page_fault_report*r){
+noreturn void page_report_panic(const struct page_fault_report*r){
 	panic(
 		"page at 0x%"FMT_HN" order %u %s "
 		"(offset %"FMT_S", value 0x%02x)",
@@ -402,14 +396,14 @@ static noreturn void page_report_panic(const struct page_fault_report*r){
 	);
 }
 
-static bool block_overlaps_compaction(page*p,unsigned order){
+bool block_overlaps_compaction(page*p,unsigned order){
 	uintn_t start,end;
 	if(!compact_active)return false;
 	start=page_to_pfn(p),end=start+(UL(1)<<order);
 	return start<compact_end_pfn&&end>compact_start_pfn;
 }
 
-static bool page_is_free_locked(page*p){
+bool page_is_free_locked(page*p){
 	return (p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL))!=0;
 }
 
@@ -420,8 +414,7 @@ bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
 	if(unlikely(order==0||order>=MAX_ORDER))return false;
 	count=UL(1)<<order;
 	if(unlikely(start_pfn&(count-1)))return false;
-	if(unlikely(start_pfn<mem_map_start_pfn||
-	   start_pfn+count>mem_map_end_pfn))return false;
+	if(unlikely(start_pfn<mem_map_start_pfn||start_pfn+count>mem_map_end_pfn))return false;
 	spinlock_lock(&page_lock);
 	if(compact_active){
 		spinlock_unlock(&page_lock);
@@ -433,8 +426,7 @@ bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
 	for(i=0;i<count;i++){
 		p=pfn_to_page(start_pfn+i);
 		if(page_is_free_locked(p))continue;
-		if(!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=0||
-		   has_bit(p->flags,PAGE_FLAG_SLAB)||!page_owner_read(p,NULL,NULL)){
+		if(!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=0||has_bit(p->flags,PAGE_FLAG_SLAB)||!page_owner_read(p,NULL,NULL)){
 			ok=false;
 			break;
 		}
@@ -445,326 +437,4 @@ bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
 	}
 	spinlock_unlock(&page_lock);
 	return ok;
-}
-
-void mm_page_compact_abort(void){
-	spinlock_lock(&page_lock);
-	compact_active=false;
-	compact_start_pfn=compact_end_pfn=0;
-	spinlock_unlock(&page_lock);
-}
-
-// Stamp every page in a free block so compaction can classify tails in O(1).
-static void mark_free_block_locked(page*p,unsigned order){
-	size_t i,count=UL(1)<<order;
-	spinlock_lock(&refcount_lock);
-	for(i=0;i<count;i++){
-		p[i].flags=i?PAGE_FLAG_FREE_TAIL:PAGE_FLAG_FREE;
-		p[i].refcount=0;
-		p[i].order=i?0:order;
-		p[i].cache=NULL;
-		p[i].freelist=NULL;
-		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
-		p[i].owner_mm=NULL;
-		p[i].owner_va=0;
-		p[i].inuse=0;
-		p[i].objects=0;
-	}
-	spinlock_unlock(&refcount_lock);
-}
-
-// put a block on its free list, merging upwards. page_lock must be held
-static void free_block_locked(page*p,unsigned order){
-	page*b;
-	uintn_t pfn,bpfn;
-	while(order<MAX_ORDER-1){
-		if(!(b=find_buddy(p,order)))break;
-		// take the buddy off its list and coalesce
-		list_queue_remove(&free_area[order],&b->node);
-		b->flags&=~PAGE_FLAG_FREE;
-		pfn=page_to_pfn(p),bpfn=page_to_pfn(b);
-		// the merged block starts at whichever half comes first
-		if(bpfn<pfn)p=b;
-		order++;
-	}
-	mark_free_block_locked(p,order);
-	page_poison_fill(p,order);
-	list_queue_push(&free_area[order],&p->node);
-}
-
-void mm_page_add_range(uintn_t phys,size_t len){
-	uintn_t base,end,pfn;
-	unsigned order;
-	size_t added=0;
-	page*p;
-	base=round_up(phys,PAGE_SIZE);
-	end=round_down(phys+len,PAGE_SIZE);
-	if(unlikely(base>=end))return;
-	if(unlikely(!mem_map))return;
-	spinlock_lock(&page_lock);
-	for(pfn=base>>PAGE_SIZE_BITS;pfn<(end>>PAGE_SIZE_BITS);){
-		if(unlikely(!(p=pfn_to_page(pfn)))){
-			pfn++;
-			continue;
-		}
-		/*
-		 * Give back the largest block that is both aligned at this pfn
-		 * and still inside the range, so the free lists start out with
-		 * big contiguous runs instead of a pile of order 0 pages.
-		 */
-		order=0;
-		while(
-			order+1<MAX_ORDER&&
-			(pfn&((UL(1)<<(order+1))-1))==0&&
-			pfn+(UL(1)<<(order+1))<=(end>>PAGE_SIZE_BITS)
-		)order++;
-		free_block_locked(p,order);
-		free_pages_count+=UL(1)<<order;
-		total_pages_count+=UL(1)<<order;
-		added+=UL(1)<<order;
-		pfn+=UL(1)<<order;
-	}
-	update_watermarks_locked();
-	spinlock_unlock(&page_lock);
-	log_verbose(
-		"added %"FMT_S" pages at 0x%"FMT_HN" - 0x%"FMT_HN,
-		added,base,end
-	);
-}
-
-static page*alloc_pages_locked(
-	unsigned order,enum mm_watermark_level level,uint32_t flags
-){
-	unsigned cur;
-	page*p,*half;
-	list*l;
-	struct page_fault_report report={0};
-	bool bad=false;
-	size_t need=UL(1)<<order,mark;
-	if(!has_bit(flags,MM_ALLOC_RESERVE)){
-		switch(level){
-			case MM_WMARK_MIN:mark=page_watermarks.min;break;
-			case MM_WMARK_LOW:mark=page_watermarks.low;break;
-			case MM_WMARK_HIGH:mark=page_watermarks.high;break;
-			default:return NULL;
-		}
-		if(free_pages_count<need||free_pages_count-need<mark)return NULL;
-	}else if(free_pages_count<need)return NULL;
-	// find the smallest free block that can satisfy the request
-	for(cur=order;cur<MAX_ORDER;cur++)
-		for(l=free_area[cur].head;l;l=list_next(l)){
-			p=container_of(l,page,node);
-			if(block_overlaps_compaction(p,cur))continue;
-			goto found;
-		}
-	return NULL;
-	found:
-	/*
-	 * The head of a free list must be free. If it is not, the list and the
-	 * page flags disagree, which means a block was handed out twice or put
-	 * back while still in use, and every allocation after this one is
-	 * suspect.
-	 */
-	if(unlikely(!has_bit(p->flags,PAGE_FLAG_FREE))){
-		report.what="was on a free list without being free";
-		report.phys=page_to_phys(p);
-		report.order=cur;
-		bad=true;
-	}else bad=!page_poison_check(p,cur,&report);
-	if(unlikely(bad)){
-		spinlock_unlock(&page_lock);
-		page_report_panic(&report);
-	}
-	list_queue_remove(&free_area[cur],&p->node);
-	p->flags&=~PAGE_FLAG_FREE;
-	// split the block down, returning each unused upper half to its list
-	while(cur>order){
-		cur--;
-		half=p+(UL(1)<<cur);
-		mark_free_block_locked(half,cur);
-		page_poison_fill(half,cur);
-		list_queue_push(&free_area[cur],&half->node);
-	}
-	spinlock_lock(&refcount_lock);
-	for(size_t i=0;i<(UL(1)<<order);i++){
-		p[i].flags=i?0:PAGE_FLAG_HEAD;
-		p[i].refcount=i?0:1;
-		p[i].order=i?0:order;
-		p[i].cache=NULL,p[i].freelist=NULL;
-		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
-		p[i].owner_mm=NULL,p[i].owner_va=0;
-		p[i].inuse=0,p[i].objects=0;
-	}
-	spinlock_unlock(&refcount_lock);
-	free_pages_count-=UL(1)<<order;
-	return p;
-}
-
-page*mm_page_compact_finish(uintn_t start_pfn,unsigned order){
-	unsigned cur;
-	uintn_t block_start,target=start_pfn;
-	page*p,*half;
-	list*l;
-	struct page_fault_report report={0};
-	bool bad=false;
-	if(unlikely(order==0||order>=MAX_ORDER))return NULL;
-	spinlock_lock(&page_lock);
-	if(!compact_active||compact_start_pfn!=start_pfn||
-	   compact_end_pfn!=start_pfn+(UL(1)<<order))goto fail;
-	for(cur=order;cur<MAX_ORDER;cur++)
-		for(l=free_area[cur].head;l;l=list_next(l)){
-			p=container_of(l,page,node);
-			block_start=page_to_pfn(p);
-			if(target<block_start||
-			   target+(UL(1)<<order)>block_start+(UL(1)<<cur))continue;
-			goto found;
-		}
-	goto fail;
-	found:
-	if(unlikely(!has_bit(p->flags,PAGE_FLAG_FREE))){
-		report.what="was on a free list without being free";
-		report.phys=page_to_phys(p);
-		report.order=cur;
-		bad=true;
-	}else bad=!page_poison_check(p,cur,&report);
-	if(unlikely(bad)){
-		compact_active=false;
-		compact_start_pfn=compact_end_pfn=0;
-		spinlock_unlock(&page_lock);
-		page_report_panic(&report);
-	}
-	list_queue_remove(&free_area[cur],&p->node);
-	p->flags&=~PAGE_FLAG_FREE;
-	while(cur>order){
-		cur--;
-		half=p+(UL(1)<<cur);
-		if(target>=page_to_pfn(half)){
-			mark_free_block_locked(p,cur);
-			page_poison_fill(p,cur);
-			list_queue_push(&free_area[cur],&p->node);
-			p=half;
-		}else{
-			mark_free_block_locked(half,cur);
-			page_poison_fill(half,cur);
-			list_queue_push(&free_area[cur],&half->node);
-		}
-	}
-	spinlock_lock(&refcount_lock);
-	for(size_t i=0;i<(UL(1)<<order);i++){
-		p[i].flags=i?0:PAGE_FLAG_HEAD;
-		p[i].refcount=i?0:1;
-		p[i].order=i?0:order;
-		p[i].cache=NULL,p[i].freelist=NULL;
-		memzero(p[i].slab_bitmap,sizeof(p[i].slab_bitmap));
-		p[i].owner_mm=NULL,p[i].owner_va=0;
-		p[i].inuse=0,p[i].objects=0;
-	}
-	spinlock_unlock(&refcount_lock);
-	free_pages_count-=UL(1)<<order;
-	compact_active=false;
-	compact_start_pfn=compact_end_pfn=0;
-	spinlock_unlock(&page_lock);
-	return p;
-	fail:
-	compact_active=false;
-	compact_start_pfn=compact_end_pfn=0;
-	spinlock_unlock(&page_lock);
-	return NULL;
-}
-
-page*alloc_pages_flags(unsigned order,uint32_t flags){
-	page*p;
-	size_t free,target,need;
-	struct mm_page_watermarks wm;
-	if(unlikely(order>=MAX_ORDER))EPRET(EINVAL);
-	need=UL(1)<<order;
-	/* Above low, allocation is the one-lock fast path. */
-	spinlock_lock(&page_lock);
-	p=alloc_pages_locked(order,MM_WMARK_LOW,flags);
-	spinlock_unlock(&page_lock);
-	if(likely(p))return p;
-	if(MM_ALLOC_RECLAIM_RETRIES&&has_bit(flags,MM_ALLOC_RECLAIM)){
-		mm_page_watermarks_get(&wm);
-		free=mm_page_free_count();
-		target=free<wm.high+need?wm.high+need-free:need;
-		mm_direct_reclaim(target,flags);
-	}
-	/* Reclaim was attempted once; preserve only the hard minimum now. */
-	spinlock_lock(&page_lock);
-	p=alloc_pages_locked(order,MM_WMARK_MIN,flags);
-	spinlock_unlock(&page_lock);
-	if(likely(p))return p;
-	if(order>0&&has_bit(flags,MM_ALLOC_RECLAIM)&&
-	   (p=mm_compact_alloc(order,flags)))return p;
-	/* One OOM victim, one bounded release wait, and one final retry. */
-	if(MM_ALLOC_OOM_RETRIES&&has_bit(flags,MM_ALLOC_OOM)&&
-	   oom_handle_allocation(order,flags)){
-		spinlock_lock(&page_lock);
-		p=alloc_pages_locked(order,MM_WMARK_MIN,flags);
-		spinlock_unlock(&page_lock);
-		if(likely(p))return p;
-	}
-	/* Non-blocking callers commonly use failure as flow control under a lock. */
-	if(unlikely(!(flags&(MM_ALLOC_RECLAIM|MM_ALLOC_OOM)))){
-		errno=ENOMEM;
-		return NULL;
-	}
-	EPRET(ENOMEM);
-}
-
-page*alloc_pages(unsigned order){
-	return alloc_pages_flags(order,MM_ALLOC_DEFAULT);
-}
-
-void free_pages(page*p,unsigned order){
-	uintn_t addr,start,end;
-	bool bad=false;
-	if(unlikely(!p))return;
-	if(WARN_ON(order>=MAX_ORDER))return;
-	if(unlikely(!mem_map))return;
-	addr=(uintn_t)p,start=(uintn_t)mem_map;
-	end=start+(mem_map_end_pfn-mem_map_start_pfn)*sizeof(page);
-	if(unlikely(addr<start||addr>=end)){
-		WARN_ON(true);
-		return;
-	}
-	spinlock_lock(&page_lock);
-	if(has_bit(p->flags,PAGE_FLAG_FREE)||
-	   !has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=order)bad=true;
-	else{
-		p->flags&=~(PAGE_FLAG_HEAD|PAGE_FLAG_SLAB);
-		free_block_locked(p,order);
-		free_pages_count+=UL(1)<<order;
-	}
-	spinlock_unlock(&page_lock);
-	if(bad)WARN_ON(true);
-}
-
-void mm_page_dump(void){
-	char buff[64];
-	unsigned order;
-	size_t total=0,n;
-	int cnt[MAX_ORDER];
-	/*
-	 * Snapshot under the lock and log afterwards. Logging allocates, and
-	 * an allocation takes page_lock, so logging while holding it
-	 * deadlocks the cpu against itself.
-	 */
-	spinlock_lock(&page_lock);
-	for(order=0;order<MAX_ORDER;order++)
-		cnt[order]=(int)free_area[order].count;
-	spinlock_unlock(&page_lock);
-	for(order=0;order<MAX_ORDER;order++){
-		if(cnt[order]<=0)continue;
-		n=(size_t)cnt[order]*(UL(1)<<order);
-		total+=n;
-		log_info(
-			"order %2u: %5d blocks, %"FMT_S" pages (%s)",
-			order,cnt[order],n,readable_float(buff,n*PAGE_SIZE)
-		);
-	}
-	log_info(
-		"%"FMT_S" of %"FMT_S" pages free (%s)",
-		total,total_pages_count,readable_float(buff,total*PAGE_SIZE)
-	);
 }

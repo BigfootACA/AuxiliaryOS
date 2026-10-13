@@ -1,0 +1,434 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "mm-selftest-private.h"
+
+static volatile bool reclaim_workers_started[3]={false,false,false};
+static volatile bool reclaim_workers_release=false;
+
+static int mm_reclaim_test_worker(void*arg){
+	unsigned bit=(unsigned)(uintptr_t)arg;
+	__atomic_store_n(&reclaim_workers_started[bit],true,__ATOMIC_RELEASE);
+	while(!__atomic_load_n(&reclaim_workers_release,__ATOMIC_ACQUIRE))
+		task_block(TASK_UNINTERRUPT);
+	return 0;
+}
+
+void test_shared_mm_reclaim_pin(void){
+	mm_struct*mm=NULL,*held=NULL;
+	task*a=NULL,*b=NULL,*c=NULL;
+	uintn_t base=0x38800000;
+	uint64_t deadline;
+	unsigned char in=0x6d,out=0;
+	bool pending=false,c_started=false;
+	int join_a,join_b,join_c;
+	for(size_t i=0;i<ARRAYLEN(reclaim_workers_started);i++)
+		__atomic_store_n(&reclaim_workers_started[i],false,__ATOMIC_RELEASE);
+	reclaim_workers_release=false;
+	if(!(mm=mm_new())||mm_map_area(
+		mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	)!=0||mm_write_user(mm,base,&in,sizeof(in))!=0||
+		!(a=task_create_kernel_ex(
+		"reclaim-a",mm_reclaim_test_worker,(void*)(uintptr_t)0,
+		TASK_PRIORITY_DEFAULT,false
+		))||!(b=task_create_kernel_ex(
+		"reclaim-b",mm_reclaim_test_worker,(void*)(uintptr_t)1,
+		TASK_PRIORITY_DEFAULT,false
+		))||!(c=task_create_kernel_ex(
+		"reclaim-c",mm_reclaim_test_worker,(void*)(uintptr_t)2,
+		TASK_PRIORITY_DEFAULT,false
+		))){
+		check(false,"create tasks sharing an address space for reclaim");
+		goto out;
+	}
+	a->mm=mm_ref(mm),b->mm=mm_ref(mm),c->mm=mm_ref(mm);
+	if(task_start(a)!=0||task_start(b)!=0){
+		check(false,"start tasks sharing an address space for reclaim");
+		goto out;
+	}
+	deadline=timer_read_milliseconds()+1000;
+	while((!__atomic_load_n(&reclaim_workers_started[0],__ATOMIC_ACQUIRE)||
+			!__atomic_load_n(&reclaim_workers_started[1],__ATOMIC_ACQUIRE))&&
+			timer_read_milliseconds()<deadline)task_yield();
+	while(!(held=task_mm_reclaim_begin(a))&&timer_read_milliseconds()<deadline)task_yield();
+	check(held==mm&&mm->reclaiming&&a->mm_reclaiming&&b->mm_reclaiming,"reclaim pins every task sharing one address space");
+	if(held){
+		c_started=task_start(c)==0;
+		check(c_started&&c->mm_reclaiming&&c->reclaim_was_ready,"a new shared-mm task joins the active reclaim pin");
+		task_wake(b);
+		sched_lock_acquire();
+		pending=b->reclaim_wake_pending&&b->state==TASK_UNINTERRUPT;
+		sched_lock_release();
+		check(pending,"a wake remains pending while shared reclaim is active");
+		check(mm_reclaim_address_space(held,1,MM_RECLAIM_SWAP)==1,"reclaim safely evicts from a live shared address space");
+		__atomic_store_n(&reclaim_workers_release,true,__ATOMIC_RELEASE);
+		task_mm_reclaim_end(held);
+		held=NULL;
+	}
+	task_wake(a);
+	task_wake(b);
+	join_a=task_join(a,NULL);
+	join_b=task_join(b,NULL);
+	if(c_started)join_c=task_join(c,NULL);
+	else{
+		join_c=EINVAL;
+		task_free(c);
+	}
+	check(join_a==0&&join_b==0&&join_c==0,"shared-mm tasks resume and exit after reclaim");
+	a=b=c=NULL;
+	check(mm_copy_from_user(mm,&out,base,sizeof(out))==0&&out==in,"the pinned shared address space swaps back intact");
+	out:
+	if(held)task_mm_reclaim_end(held);
+	__atomic_store_n(&reclaim_workers_release,true,__ATOMIC_RELEASE);
+	if(a){
+		task_wake(a);
+		if(a->state!=TASK_NEW)task_join(a,NULL);
+		else task_free(a);
+	}
+	if(b){
+		task_wake(b);
+		if(b->state!=TASK_NEW)task_join(b,NULL);
+		else task_free(b);
+	}
+	if(c){
+		task_wake(c);
+		if(c->state!=TASK_NEW)task_join(c,NULL);
+		else task_free(c);
+	}
+	if(mm)mm_unref(mm);
+}
+
+static page*find_owned_page(mm_struct*mm,uintn_t va){
+	uintn_t pfn;
+	for(pfn=mem_map_start_pfn;pfn<mem_map_end_pfn;pfn++){
+		page*p=pfn_to_page(pfn);
+		mm_struct*owner=NULL;
+		uintn_t owner_va=0;
+		if(page_owner_read(p,&owner,&owner_va)&&owner==mm&&owner_va==va)
+			return p;
+	}
+	return NULL;
+}
+
+void test_swap_reclaim(void){
+	mm_struct*parent=NULL,*child=NULL;
+	uintn_t base=0x39000000;
+	unsigned char in[32],out[32];
+	size_t i,swap_before=mm_swap_used(),free_before,free_after;
+	for(i=0;i<sizeof(in);i++)in[i]=(unsigned char)(0x80+i);
+	if(!(parent=mm_new())||mm_map_area(
+		parent,base,2*PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0
+	)!=0||mm_write_user(parent,base,in,sizeof(in))!=0||
+		mm_write_user(parent,base+PAGE_SIZE,in,sizeof(in))!=0){
+		check(false,"create anonymous pages for swap reclaim");
+		goto out;
+	}
+	free_before=mm_page_free_count();
+	check(mm_reclaim_address_space(parent,1,MM_RECLAIM_SWAP)==1,"anonymous reclaim swaps one resident page");
+	free_after=mm_page_free_count();
+	check(parent->mapped_pages==1&&parent->swapped_pages==1,"swap-out updates resident and swapped accounting");
+	check(free_after>=free_before+1,"swap-out returns a physical page");
+	check(mm_swap_used()==swap_before+1,"the bounded swap backend accounts its slot");
+	if(!(child=mm_clone(parent))){
+		check(false,"clone an address space containing a swapped page");
+		goto out;
+	}
+	memzero(out,sizeof(out));
+	check(mm_copy_from_user(child,out,base,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),"a cloned swapped page restores with exact contents");
+	memzero(out,sizeof(out));
+	check(mm_copy_from_user(parent,out,base,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),"the original swapped page restores independently");
+	check(parent->swapped_pages==0&&child->swapped_pages==0,"swap-in clears per-mm accounting");
+	out:
+	if(child)mm_unref(child);
+	if(parent)mm_unref(parent);
+	check(mm_swap_used()==swap_before,"address-space teardown releases swap slots");
+}
+
+void test_swap_remap_and_rollback(void){
+	mm_struct*mm=NULL,*filler=NULL;
+	page*resident;
+	uintn_t base=0x3c000000,moved=0;
+	unsigned char in[32],out[32];
+	size_t i,filled=0,used_before=mm_swap_used(),free_before;
+	for(i=0;i<sizeof(in);i++)in[i]=(unsigned char)(0xc0+i);
+	if(!(mm=mm_new())||mm_map_area(
+		mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	)!=0||mm_map_area(
+		mm,base+PAGE_SIZE,PAGE_SIZE,VM_READ|VM_WRITE,
+		VM_PRIVATE|VM_ANON,NULL,0
+	)!=0||mm_write_user(mm,base,in,sizeof(in))!=0){
+		check(false,"create an anonymous page for swap remap");
+		goto out;
+	}
+	check(mm_reclaim_address_space(mm,1,MM_RECLAIM_SWAP)==1,"swap remap starts with one evicted page");
+	moved=mm_remap_area(mm,base,PAGE_SIZE,2*PAGE_SIZE,true);
+	check(
+		moved&&moved!=base&&mm_swap_contains(mm,moved)&&!mm_swap_contains(mm,base)&&mm->swapped_pages==1,
+		"moving a VMA relocates its swap entry and accounting"
+	);
+	memzero(out,sizeof(out));
+	check(moved&&mm_copy_from_user(mm,out,moved,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),"a relocated swap entry restores exact contents");
+	check(
+		moved&&mm_reclaim_address_space(mm,1,MM_RECLAIM_SWAP)==1&&mm_unmap_area(mm,moved,2*PAGE_SIZE)==0&&
+		mm->swapped_pages==0&&!mm_swap_contains(mm,moved),
+		"unmapping an evicted VMA releases its swap entry"
+	);
+
+	/* Fill the bounded backend, then prove failed eviction changes nothing. */
+	filler=mm_new();
+	if(!filler||mm_write_user(mm,base+PAGE_SIZE,in,sizeof(in))!=0||!(resident=find_owned_page(mm,base+PAGE_SIZE))){
+		check(false,"prepare a resident page for full-swap rollback");
+		goto out;
+	}
+	for(i=mm_swap_used();i<mm_swap_capacity();i++){
+		if(mm_swap_store(
+			filler,VIRT_USER_START+filled*PAGE_SIZE,page_to_virt(resident)
+		)!=0)break;
+		filled++;
+	}
+	check(mm_swap_used()==mm_swap_capacity(),"fill the bounded swap backend");
+	free_before=mm_page_free_count();
+	check(
+		mm_reclaim_address_space(mm,1,MM_RECLAIM_SWAP)==0&&mm->mapped_pages==1&&mm->swapped_pages==0&&
+		mm_page_free_count()==free_before,
+		"full swap leaves the resident mapping and accounting intact"
+	);
+	out:
+	if(filler)mm_unref(filler);
+	if(mm)mm_unref(mm);
+	check(mm_swap_used()==used_before,"swap rollback test releases every slot");
+}
+
+void test_file_reclaim(void){
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	uintn_t base=0x3a000000;
+	unsigned char before[32],after[32];
+	if(
+		file_open(NULL,&fo,"/init",FILE_READ)!=0||!(mm=mm_new())||mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE,fo,0)!=0||
+		mm_copy_from_user(mm,before,base,sizeof(before))!=0){
+		check(false,"create a read-only file mapping for reclaim");
+		goto out;
+	}
+	check(mm_reclaim_address_space(mm,1,MM_RECLAIM_FILE)==1,"clean file mapping reclaim drops one resident page");
+	check(mm->mapped_pages==0,"file reclaim updates resident accounting");
+	memzero(after,sizeof(after));
+	check(mm_copy_from_user(mm,after,base,sizeof(after))==0&&!memcmp(before,after,sizeof(before)),"a reclaimed file page refaults with exact contents");
+	out:
+	if(fo)file_unref(fo);
+	if(mm)mm_unref(mm);
+}
+
+void test_shared_file_mapping(void){
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	uintn_t base=0x3a100000;
+	unsigned char initial=0x2a,updated=0x7c,tail=0x91,readback=0;
+	if(file_open(
+		NULL,&fo,"/dev/mm-shared-map-test",FILE_RW|FILE_CREATE|FILE_EXCL
+	)!=0||file_truncate(fo,PAGE_SIZE+1)!=0||
+		file_write(fo,&initial,sizeof(initial),NULL)!=0||!(mm=mm_new())||
+		mm_map_area(
+		mm,base,PAGE_SIZE+1,VM_READ|VM_WRITE,VM_SHARED,fo,0
+		)!=0){
+		check(false,"create a shared file mapping");
+		goto out;
+	}
+	check(mm_copy_to_user(mm,base,&updated,sizeof(updated))==0,"write through a shared file mapping");
+	check(file_pread(fo,0,&readback,sizeof(readback))==0&&readback==updated,"a shared mapped write reaches the backing file without a copy");
+	check(
+		mm_copy_to_user(mm,base+PAGE_SIZE,&tail,sizeof(tail))==0&&file_pread(fo,PAGE_SIZE,&readback,sizeof(readback))==0&&readback==tail,
+		"a shared mapping aliases its partial final file page"
+	);
+	out:
+	if(mm)mm_unref(mm);
+	if(fo){
+		(void)file_remove(fo);
+		file_unref(fo);
+	}
+}
+
+static bool match_exact_file_mapping(const file*fo,const void*data){
+	return fo==data;
+}
+
+void test_file_mapping_invalidation(void){
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	uintn_t base=0x3a200000;
+	unsigned char value=0x5a,readback=0;
+	if(file_open(
+		NULL,&fo,"/dev/mm-map-invalidate-test",FILE_RW|FILE_CREATE|FILE_EXCL
+	)!=0||file_truncate(fo,PAGE_SIZE)!=0||
+		file_write(fo,&value,sizeof(value),NULL)!=0||!(mm=mm_new())||
+		mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_SHARED,fo,0)!=0||
+		mm_copy_from_user(mm,&readback,base,sizeof(readback))!=0){
+		check(false,"create a shared mapping for invalidation");
+		goto out;
+	}
+	check(
+		mm->mapped_pages==1&&mm_invalidate_file_mappings(match_exact_file_mapping,fo)==1&&mm->mapped_pages==0,
+		"file mapping invalidation drops matching resident PTEs"
+	);
+	readback=0;
+	check(
+		mm_copy_from_user(mm,&readback,base,sizeof(readback))==0&&readback==value&&mm->mapped_pages==1,
+		"an invalidated shared mapping refaults from current storage"
+	);
+	out:
+	if(mm)mm_unref(mm);
+	if(fo){
+		(void)file_remove(fo);
+		file_unref(fo);
+	}
+}
+
+void test_memory_compaction(void){
+	mm_struct*mm=NULL;
+	page*old,*new,*block;
+	uintn_t base=0x3b000000;
+	unsigned char in[32],out[32];
+	size_t i,free_before,free_after;
+	for(i=0;i<sizeof(in);i++)in[i]=(unsigned char)(0x30+i);
+	if(!(mm=mm_new())||mm_map_area(
+		mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0
+	)!=0||mm_write_user(mm,base,in,sizeof(in))!=0||
+		!(old=find_owned_page(mm,base))){
+		check(false,"create a movable user page for compaction");
+		goto out;
+	}
+	check(mm_migrate_user_page(mm,base)==0,"compaction migrates an exclusive user page");
+	new=find_owned_page(mm,base);
+	memzero(out,sizeof(out));
+	check(new&&new!=old&&page_ref_read(old)==0,"migration replaces and releases the old physical page");
+	check(mm_copy_from_user(mm,out,base,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),"migrated user data remains exact");
+	free_before=mm_page_free_count();
+	check(mm_migrate_user_page(mm,base+PAGE_SIZE)==EAGAIN&&mm_page_free_count()==free_before,"failed migration rolls its replacement page back");
+	free_before=mm_page_free_count();
+	block=mm_compact_alloc(1,MM_ALLOC_RECLAIM);
+	free_after=mm_page_free_count();
+	check(block&&page_to_pfn(block)%2==0,"high-order compaction returns an aligned contiguous block");
+	if(block)free_pages(block,1);
+	check(!block||mm_page_free_count()>=free_after+2,"freeing the compacted block returns both pages");
+	check(free_before>=free_after,"compaction allocation consumes only its requested pages");
+	out:
+	if(mm)mm_unref(mm);
+}
+
+void test_buddy_merge(void){
+	page*a,*b,*big;
+	size_t after,before=mm_page_free_count();
+	/*
+	 * Split a block in two, free both halves, and check that a request for
+	 * the original size can be satisfied again. That only works if the two
+	 * buddies were actually coalesced.
+	 */
+	if(!(big=alloc_pages(4))){
+		check(false,"alloc a block to split");
+		return;
+	}
+	free_pages(big,4);
+	if(!(a=alloc_pages(3))||!(b=alloc_pages(3))){
+		check(false,"alloc two half blocks");
+		return;
+	}
+	free_pages(a,3);
+	free_pages(b,3);
+	if(!(big=alloc_pages(4))){
+		check(false,"the halves did not merge back into a whole block");
+		return;
+	}
+	free_pages(big,4);
+	/*
+	 * Sample before reporting anything. The logger allocates, so a
+	 * check() between the two samples can grow a slab by a page and make
+	 * a conserving allocator look like a leaking one.
+	 */
+	after=mm_page_free_count();
+	check(true,"freed buddies merge back into a larger block");
+	check(after==before,"merge test conserves pages");
+}
+
+void test_slab(void){
+	size_t i,size;
+	void*obj[64];
+	bool distinct=true,kept=true;
+	// objects from one cache must never overlap
+	for(i=0;i<ARRAYLEN(obj);i++){
+		obj[i]=mm_mem_alloc(48);
+		if(!obj[i]){
+			check(false,"slab allocation");
+			return;
+		}
+		memset(obj[i],(int)i,48);
+	}
+	for(i=0;i<ARRAYLEN(obj);i++)
+		for(size_t j=i+1;j<ARRAYLEN(obj);j++)
+			if(obj[i]==obj[j])distinct=false;
+	check(distinct,"slab objects are distinct");
+	// and writing one must not disturb another
+	for(i=0;i<ARRAYLEN(obj);i++)
+		if(*(unsigned char*)obj[i]!=(unsigned char)i)kept=false;
+	check(kept,"slab objects do not overlap");
+	for(i=0;i<ARRAYLEN(obj);i++)mm_mem_free(obj[i]);
+	// every size class has to round trip
+	for(size=1;size<=4096;size*=2){
+		void*p=mm_mem_alloc(size);
+		if(!p){
+			check(false,"allocate a size class");
+			continue;
+		}
+		memset(p,0xC3,size);
+		mm_mem_free(p);
+	}
+	check(true,"every size class allocates, writes and frees");
+}
+
+void test_small_slab_capacity(void){
+	void*obj[256];
+	page*p;
+	size_t i,n=0;
+	bool saw_full=false,counted=true,tracked=true;
+	/*
+	 * The 16-byte class holds exactly 256 objects. Its live count must be
+	 * able to represent the full state: an 8-bit counter wrapped to zero,
+	 * causing the first free to return a slab that still had 255 users.
+	 */
+	for(i=0;i<ARRAYLEN(obj);i++){
+		if(!(obj[i]=mm_mem_alloc(1)))break;
+	 *(unsigned char*)obj[i]=(unsigned char)i;
+		n++;
+	}
+	for(i=0;i<n;i++){
+		p=virt_to_page(obj[i]);
+		if(!p||p->objects!=256||p->freelist!=NULL)continue;
+		saw_full=true;
+		if(p->inuse!=256)counted=false;
+		for(size_t word=0;word<PAGE_SLAB_BITMAP_WORDS;word++)
+			if(p->slab_bitmap[word]!=UINT64_MAX)tracked=false;
+	}
+	for(i=0;i<n;i++)mm_mem_free(obj[i]);
+	check(
+		n==ARRAYLEN(obj)&&saw_full&&counted&&tracked,
+		"the smallest slab tracks all 256 live objects and allocation bits"
+	);
+}
+
+void test_page_align(void){
+	void*p;
+	size_t align;
+	// alignments a slab cannot promise have to come from whole pages
+	for(align=PAGE_SIZE;align<=SIZE_64KB;align<<=1){
+		if(!(p=mm_mem_alloc_align(align,align))){
+			check(false,"page aligned allocation");
+			continue;
+		}
+		check(((uintn_t)p%align)==0,"large alignment is honoured exactly");
+		memset(p,0x11,align);
+		mm_mem_free(p);
+	}
+	if((p=mm_mem_alloc_pages(3))){
+		check(((uintn_t)p%PAGE_SIZE)==0,"mm_mem_alloc_pages is page aligned");
+		memset(p,0x22,3*PAGE_SIZE);
+		mm_mem_free(p);
+	}else check(false,"mm_mem_alloc_pages");
+}

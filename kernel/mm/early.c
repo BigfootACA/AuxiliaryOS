@@ -28,12 +28,12 @@
 #include<stdbool.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/sections.h>
-#include<kernel/page.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/mm/page.h>
 
 /*
  * Blocks are kept in address order in one doubly linked run so that adjacent

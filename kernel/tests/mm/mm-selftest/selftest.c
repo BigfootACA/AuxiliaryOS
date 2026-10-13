@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "mm-selftest-private.h"
+
+static int mm_self_test(void){
+	char total[64],usage[64];
+	passed=0,failed=0;
+	log_info("=== memory management self test start ===");
+	// one buffer per conversion, readable_float() returns its argument
+	log_info(
+		"heap %s total, %s in use",
+		readable_float(total,mm_get_heap_size()),
+		readable_float(usage,mm_get_heap_usage())
+	);
+	test_alloc();
+	test_align();
+	test_free_null();
+	test_realloc();
+	test_phy_map();
+	test_phy_map_normalize();
+	test_hotplug_metadata();
+	test_list_queue();
+	test_hashmap();
+	test_log_ring();
+	test_usage();
+	test_pages();
+	test_reclaim_watermarks();
+	test_page_table_pages();
+	test_oom_selection();
+	test_exit_releases_mm();
+	test_shared_mm_reclaim_pin();
+	test_swap_reclaim();
+	test_swap_remap_and_rollback();
+	test_file_reclaim();
+	test_shared_file_mapping();
+	test_file_mapping_invalidation();
+	test_memory_compaction();
+	test_buddy_merge();
+	test_slab();
+	test_small_slab_capacity();
+	test_page_align();
+	test_vmalloc();
+	test_vzalloc();
+	test_vmalloc_many();
+	test_vmap_phys_zero();
+	test_vma();
+	test_mm_clone();
+	test_mm_protect_remap();
+	test_page_refcount();
+	test_kmem_cache();
+	test_large_alloc();
+	test_user_fault_paths();
+	test_memtest();
+	mm_page_dump();
+	mm_slab_dump();
+	vmalloc_dump();
+	log_info(
+		"=== memory management self test done: %"FMT_S" passed, %"FMT_S" failed ===",
+		passed,failed
+	);
+	return failed?EIO:0;
+}
+
+REGISTER_SELFTEST(mm,"mm","mm_selftest","memory management self test",mm_self_test,SELFTEST_DEFAULT);

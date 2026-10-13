@@ -17,12 +17,12 @@
 #include<efi/efi_spec.h>
 #include<efi/efi_string.h>
 #include<readable.h>
-#include<kernel/kernel.h>
-#include<kernel/fdt.h>
-#include<kernel/log.h>
-#include<kernel/efi-rt.h>
-#include<kernel/memory.h>
-#include<kernel/sections.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/log.h>
+#include<kernel/firmware/efi-rt.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/sections.h>
 
 static void dump_item(efi_memory_descriptor*d){
 	char buff[64];

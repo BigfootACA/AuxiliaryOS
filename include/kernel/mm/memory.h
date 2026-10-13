@@ -14,12 +14,13 @@ typedef union memory_map_flags memory_map_flags;
 
 /*
  * How many ranges the physical memory map can hold. A real machine produces
- * a couple of dozen: the memory banks, the kernel image, the device tree and
- * one per device MMIO window. The array is static, so the map does not
- * depend on the allocator that is built out of it; the cost of that is a few
- * kilobytes of .bss, which is why this is 64 rather than something roomier.
+ * a couple of dozen on small boards, while large firmware device trees can
+ * expose well over 64 reserved and MMIO windows before the allocator exists.
+ * The live map and normalization scratch remain static so map construction
+ * never depends on the allocator that is built from it. A 256-entry limit
+ * keeps their combined storage below 48 KiB on 64-bit targets.
  */
-#define MEM_MAP_MAX 64
+#define MEM_MAP_MAX 256
 
 #if defined(UINT32_MAX)&&!defined(_ASM_FILE)
 enum mem_type{
@@ -117,11 +118,16 @@ extern size_t mm_phy_map_normalize(memory_map*ents,size_t n,size_t cap);
 #if defined(HAVE_uintn_t)
 extern bool mm_lookup_phy_map_item(memory_map*item,uintn_t base);
 #if defined(HAVE_size_t)
+// true when any live physical-map entry overlaps [base,base+len)
+extern bool mm_phy_range_conflicts(uintn_t base,size_t len);
 extern int mm_unmap_virt(uintn_t virt,size_t len);
 #if defined(HAVE_mem_type)&&defined(HAVE_memory_map_flags)
 extern int mm_map_virt_to_phy(uintn_t virt,uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern uintn_t mm_map_kernel_phy_block(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 extern uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+/* Map an aligned externally owned physical range into the vmalloc window.
+ * vfree() removes only the alias and never releases the backing pages. */
+extern void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
 // physical-zero aliases are reference counted and released by vfree
 extern void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags);
 #endif
@@ -136,6 +142,7 @@ extern void mm_mem_free(void*buffer);
 #if defined(HAVE_size_t)
 extern void*mm_mem_alloc(size_t size);
 extern void*mm_mem_alloc_align(size_t align,size_t size);
+extern void*mm_mem_alloc_align_below(size_t align,size_t size,uintn_t max_phys);
 extern void*mm_mem_realloc(void*buffer,size_t size);
 extern void*mm_mem_alloc_pages(size_t pages);
 extern size_t mm_get_phy_map_count(void);
@@ -160,7 +167,6 @@ extern void mm_phy_map_sort(void);
 extern void mm_phy_map_reset(void);
 extern void mm_print_phy_map(void);
 extern void mm_mmu_init(void);
-extern void mm_self_test(void);
 #if defined(HAVE_device)
 extern int mm_add_device(device*dev);
 extern int mm_add_device_locked(device*dev);

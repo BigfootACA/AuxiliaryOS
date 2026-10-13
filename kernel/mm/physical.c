@@ -38,12 +38,12 @@
 #include<string.h>
 #include<libfdt.h>
 #include<list.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
-#include<kernel/memory.h>
-#include<kernel/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/log.h>
 #include<kernel/mm/inventory.h>
 #include<kernel/mm/inventory-capture.h>
 #include<kernel/task/sync.h>
@@ -173,7 +173,9 @@ static size_t sweep_locked(memory_map*ents,size_t n,size_t cap){
 		if(ents[i].size==0)continue;
 		events[e++]=(struct sweep_event){.addr=ents[i].base,.index=i,.open=true};
 		events[e++]=(struct sweep_event){
-			.addr=ents[i].base+ents[i].size,.index=i,.open=false
+			.addr=ents[i].base+ents[i].size,
+			.index=i,
+			.open=false,
 		};
 	}
 	if(e==0)return 0;
@@ -283,6 +285,22 @@ bool mm_lookup_phy_map_item(memory_map*item,uintn_t base){
 	}
 	spinlock_unlock(&map_lock);
 	return false;
+}
+
+bool mm_phy_range_conflicts(uintn_t base,size_t len){
+	uint64_t end;
+	bool conflict=false;
+	if(unlikely(!len||base>PHY_ADDR_MAX||len-1U>PHY_ADDR_MAX-base))return true;
+	end=(uint64_t)base+len;
+	spinlock_lock(&map_lock);
+	for(size_t i=0;i<phy_map_count;i++)if(
+		base<phy_map[i].base+phy_map[i].size&&end>phy_map[i].base
+	){
+		conflict=true;
+		break;
+	}
+	spinlock_unlock(&map_lock);
+	return conflict;
 }
 
 size_t mm_get_phy_map_count(void){

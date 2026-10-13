@@ -21,41 +21,17 @@
  *
  */
 
-#define TAG "memtest"
-#include<defines.h>
-#include<assert.h>
-#include<errno.h>
-#include<limits.h>
-#include<stdint.h>
-#include<stddef.h>
-#include<stdbool.h>
-#include<stdlib.h>
-#include<string.h>
-#include<list.h>
-#include<readable.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/cmdline.h>
-#include<kernel/page.h>
-#include<kernel/fault.h>
-#include<kernel/memtest.h>
+#include "memtest-private.h"
 
 // the word the patterns are written and compared in
 typedef volatile uintn_t word;
 
 #define WORD_BITS (sizeof(uintn_t)*CHAR_BIT)
 
-// smallest region worth testing, and what a bare memtest= asks for
-#define MEMTEST_MIN_SIZE  (2*sizeof(uintn_t))
-#define MEMTEST_DEF_SIZE  SIZE_256KB
-
-// how many mismatches one test reports before it stops talking
-#define MEMTEST_MAX_LOG 8
-
 // state for one run over one region
 struct memtest_run{
-	word*a,*b;
+	word*a;
+	word*b;
 	// words in each half
 	size_t count;
 	uint64_t seed;
@@ -365,8 +341,13 @@ static bool run_one(memtest_run*run,const char*name,void(*fn)(memtest_run*)){
 	return true;
 }
 
-static void test_walkbits0(memtest_run*run){ test_walkbits(run,false); }
-static void test_walkbits1(memtest_run*run){ test_walkbits(run,true); }
+static void test_walkbits0(memtest_run*run){
+	test_walkbits(run,false);
+}
+
+static void test_walkbits1(memtest_run*run){
+	test_walkbits(run,true);
+}
 
 bool memtest_region(void*base,size_t len,memtest_report*report){
 	memtest_run run;
@@ -416,146 +397,8 @@ bool memtest_region(void*base,size_t len,memtest_report*report){
 }
 
 /*
- * Physically contiguous memory, straight from the buddy allocator. A request
- * larger than the largest block is served in chunks, and a chunk that cannot
- * be allocated is retried one order smaller, so asking for more memory than
- * is free degrades instead of failing.
- */
-bool memtest_pages(size_t len,memtest_report*report){
-	bool ok=true;
-	size_t done=0;
-	unsigned order;
-	if(unlikely(len<PAGE_SIZE))len=PAGE_SIZE;
-	while(done<len){
-		page*p=NULL;
-		size_t want=len-done,chunk;
-		// the largest order that fits in what is left, capped by the buddy
-		for(order=0;order+1<MAX_ORDER;order++)
-			if(((size_t)PAGE_SIZE<<(order+1))>want)break;
-		for(;;){
-			if((p=alloc_pages(order)))break;
-			if(order==0)break;
-			order--;
-		}
-		if(unlikely(!p)){
-			log_warn(
-				"out of pages after %"FMT_S" of %"FMT_S" bytes",
-				done,len
-			);
-			break;
-		}
-		chunk=(size_t)PAGE_SIZE<<order;
-		if(!memtest_region(page_to_virt(p),chunk,report))ok=false;
-		free_pages(p,order);
-		done+=chunk;
-	}
-	/*
-	 * No free page accounting here on purpose: the logger allocates, and
-	 * these tests log, so a page that moved is not evidence of a leak.
-	 * mm_self_test() proves the buddy allocator conserves pages with no
-	 * logging in the way.
-	 */
-	if(unlikely(done<len)){
-		if(report){
-			report->tests_run++;
-			report->tests_failed++;
-		}
-		return false;
-	}
-	if(report)report->tests_run++;
-	return ok;
-}
-
-/*
- * The same patterns over a vmalloc region. Consecutive virtual pages here are
- * backed by pages the buddy allocator picked independently, so a pattern that
- * walks across a page boundary is crossing into unrelated physical memory:
- * that is what makes this worth running in addition to memtest_pages().
- */
-bool memtest_vmalloc(size_t len,memtest_report*report){
-	void*p;
-	bool ok;
-	size_t before,after;
-	if(unlikely(len<PAGE_SIZE))len=PAGE_SIZE;
-	/*
-	 * Compare populated bytes rather than free pages: mapping a fresh
-	 * range also allocates the page tables that describe it, and those
-	 * legitimately stay cached after the data pages have gone back.
-	 */
-	before=vmalloc_populated();
-	if(unlikely(!(p=vmalloc(len)))){
-		log_warn("cannot reserve %"FMT_S" bytes of vmalloc space",len);
-		if(report){
-			report->tests_run++;
-			report->tests_failed++;
-		}
-		return false;
-	}
-	ok=memtest_region(p,len,report);
-	vfree(p);
-	after=vmalloc_populated();
-	// every page the faults populated has to come back
-	if(unlikely(after!=before)){
-		log_error(
-			"the vmalloc test leaked %"FMT_S" bytes",
-			after-before
-		);
-		if(report){
-			report->tests_run++;
-			report->tests_failed++;
-		}
-		ok=false;
-	}else if(report)report->tests_run++;
-	return ok;
-}
-
-/*
- * Slab objects are small and share a page with their neighbours, so the
- * interesting question is not whether one object holds a pattern but whether
- * writing it disturbs the object next to it. Fill a whole batch, then read
- * the whole batch back.
- */
-bool memtest_slab(memtest_report*report){
-	static const size_t sizes[]={16,32,64,128,256,512,1024,2048};
-	void*obj[32];
-	size_t i,j,s,n=ARRAYLEN(obj);
-	size_t errors=0;
-	bool ok=true;
-	for(s=0;s<ARRAYLEN(sizes);s++){
-		size_t size=sizes[s];
-		memzero(obj,sizeof(obj));
-		for(i=0;i<n;i++){
-			if(!(obj[i]=mm_mem_alloc(size))){
-				// running out here is a result, not a crash
-				n=i;
-				break;
-			}
-			memset(obj[i],(int)(i+1),size);
-		}
-		for(i=0;i<n;i++)for(j=0;j<size;j++)
-			if(unlikely(((unsigned char*)obj[i])[j]!=(unsigned char)(i+1)))
-				errors++;
-		for(i=0;i<n;i++)if(obj[i])mm_mem_free(obj[i]);
-		n=ARRAYLEN(obj);
-	}
-	if(report){
-		report->tests_run++;
-		report->errors+=errors;
-		if(errors)report->tests_failed++;
-	}
-	if(unlikely(errors)){
-		log_error("slab objects overlap: %"FMT_S" bad bytes",errors);
-		ok=false;
-	}else log_debug("slab size classes: ok");
-	return ok;
-}
-
-/*
- * A tester that cannot see a fault is worse than no tester at all, because it
- * reports a pass. This drives the comparison machinery over a region with one
- * word deliberately corrupted and checks that exactly that word is reported,
- * so the mm self test can prove the detection path works on a machine whose
- * memory is (hopefully) fine.
+ * Prove that the comparison machinery notices one deliberately corrupted
+ * word and attributes it to the expected address.
  */
 bool memtest_verify_detection(void){
 	memtest_run run;
@@ -575,12 +418,10 @@ bool memtest_verify_detection(void){
 	run.b=run.a+run.count;
 	run.report=&report;
 	run.rand=1;
-	// identical halves must compare clean
 	for(i=0;i<run.count;i++)run.a[i]=run.b[i]=(uintn_t)i*0x0101010101010101ULL;
 	compare_halves(&run);
 	ok=(run.err==0);
 	if(unlikely(!ok))log_error("detection check: a clean region reported errors");
-	// and a single flipped bit must be found, exactly once
 	run.err=0;
 	run.logged=MEMTEST_MAX_LOG+1;
 	report.have_bad=false;
@@ -599,65 +440,4 @@ bool memtest_verify_detection(void){
 	}
 	free_page(pg);
 	return ok;
-}
-
-/*
- * memtest=<size>, with an optional K, M or G suffix. A bare memtest or an
- * unparseable value means the default, which is small enough that leaving
- * memtest on a production command line costs a fraction of a second.
- */
-static size_t memtest_parse_size(void){
-	char buff[32],*p=buff;
-	size_t val=0,mul=1;
-	memzero(buff,sizeof(buff));
-	if(!cmdline_get_value(buff,sizeof(buff),"memtest"))return MEMTEST_DEF_SIZE;
-	while(*p>='0'&&*p<='9'){
-		size_t d=(size_t)(*p-'0');
-		// refuse to wrap, a silently tiny region would look like a pass
-		if(val>(SIZE_MAX-d)/10)return MEMTEST_DEF_SIZE;
-		val=val*10+d;
-		p++;
-	}
-	if(val==0)return MEMTEST_DEF_SIZE;
-	switch(*p){
-		case 'g':case 'G':mul=SIZE_1GB;break;
-		case 'm':case 'M':mul=SIZE_1MB;break;
-		case 'k':case 'K':mul=SIZE_1KB;break;
-		case 0:mul=1;break;
-		default:return MEMTEST_DEF_SIZE;
-	}
-	// and refuse to wrap on the suffix either
-	if(val>SIZE_MAX/mul)return MEMTEST_DEF_SIZE;
-	return val*mul;
-}
-
-void memtest_main(void){
-	memtest_report report;
-	char size[64],avail[64];
-	size_t len=memtest_parse_size(),free_bytes;
-	memzero(&report,sizeof(report));
-	free_bytes=mm_page_free_count()*PAGE_SIZE;
-	/*
-	 * Leave the allocator something to work with. The tester needs the log
-	 * to keep running, and the log allocates.
-	 */
-	if(len>free_bytes/2)len=free_bytes/2;
-	if(len<PAGE_SIZE)len=PAGE_SIZE;
-	log_info(
-		"=== kernel memory test start: %s of %s free ===",
-		readable_float(size,len),
-		readable_float(avail,free_bytes)
-	);
-	memtest_pages(len,&report);
-	memtest_vmalloc(len<SIZE_1MB?len:SIZE_1MB,&report);
-	memtest_slab(&report);
-	if(report.have_bad)log_error(
-		"first bad word at 0x%"FMT_HN": expected 0x%"FMT_HN", got 0x%"FMT_HN,
-		report.bad_addr,report.bad_expect,report.bad_actual
-	);
-	log_info(
-		"=== kernel memory test done: %"FMT_S" passed, %"FMT_S" failed, %"FMT_S" bad words ===",
-		report.tests_run-report.tests_failed,
-		report.tests_failed,report.errors
-	);
 }

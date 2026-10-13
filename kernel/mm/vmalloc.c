@@ -31,13 +31,13 @@
 #include<readable.h>
 #include<list.h>
 #include<platform.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/page.h>
-#include<kernel/fault.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/fault.h>
 #include<mmu.h>
 
 typedef struct vm_struct vm_struct;
@@ -50,6 +50,8 @@ struct vm_struct{
 	size_t populated;
 	// mapping owns no buddy pages: it aliases a range starting at physical zero
 	bool physical_zero;
+	// mapping aliases externally owned pages and must only remove its PTEs
+	bool external_physical;
 	mem_type type;
 	memory_map_flags flags;
 	// exact duplicate physical-zero aliases share the reservation
@@ -147,6 +149,35 @@ void*vzalloc(size_t size){
 	return p;
 }
 
+void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
+	vm_struct*a;
+	uintn_t addr;
+	int r;
+	if(unlikely(!len||phys%PAGE_SIZE||len%PAGE_SIZE))EPRET(EINVAL);
+	if(unlikely(phys>PHY_ADDR_MAX||len-1>PHY_ADDR_MAX-phys))EPRET(ERANGE);
+	if(unlikely(len>=VIRT_VMALLOC_SIZE))EPRET(ENOMEM);
+	if(unlikely(!(a=zalloc(sizeof(*a)))))EPRET(ENOMEM);
+	spinlock_lock(&vmalloc_lock);
+	if(unlikely((addr=find_gap(len))==0)){
+		spinlock_unlock(&vmalloc_lock);
+		free(a);
+		EPRET(ENOMEM);
+	}
+	if(unlikely((r=mm_map_virt_to_phy(addr,phys,len,type,flags))!=0)){
+		/* A mapper may have installed a prefix before running out of tables. */
+		(void)mm_unmap_virt(addr,len);
+		spinlock_unlock(&vmalloc_lock);
+		free(a);
+		EPRET(r);
+	}
+	a->addr=addr,a->size=len,a->populated=len,a->external_physical=true;
+	a->type=type,a->flags=flags,a->refs=1;
+	insert_area(a);
+	vmalloc_bytes+=len;
+	spinlock_unlock(&vmalloc_lock);
+	return (void*)addr;
+}
+
 void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags){
 	vm_struct*a;
 	list*l;
@@ -189,7 +220,8 @@ void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags){
 		(void)mm_unmap_virt(addr,len);
 		goto fail_locked;
 	}
-	a->addr=addr,a->size=len,a->populated=len,a->physical_zero=true;
+	a->addr=addr,a->size=len,a->populated=len;
+	a->physical_zero=true,a->external_physical=true;
 	a->type=type,a->flags=flags,a->refs=1;
 	insert_area(a);
 	vmalloc_bytes+=len;
@@ -230,7 +262,7 @@ bool mm_vmalloc_fault(fault_info*fi){
 	spinlock_lock(&vmalloc_lock);
 	a=find_area(va);
 	// a guard page, or an address nobody reserved, stays fatal
-	if(!a||a->physical_zero){
+	if(!a||a->external_physical){
 		spinlock_unlock(&vmalloc_lock);
 		return false;
 	}
@@ -267,7 +299,7 @@ static int unmap_area(vm_struct*a){
 	uintn_t va;
 	page*p;
 	table_desc*d;
-	if(a->physical_zero)return mm_unmap_virt(a->addr,a->size);
+	if(a->external_physical)return mm_unmap_virt(a->addr,a->size);
 	for(va=a->addr;va<a->addr+a->size;va+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map(va,&lvl)))continue;
 		if(!d->valid||lvl!=3)continue;
@@ -328,7 +360,8 @@ void vmalloc_dump(void){
 	size_t n=0;
 	struct{
 		uintn_t addr;
-		size_t size,populated;
+		size_t size;
+		size_t populated;
 	}snap[16];
 	// snapshot first, logging allocates and would re-enter the allocator
 	spinlock_lock(&vmalloc_lock);

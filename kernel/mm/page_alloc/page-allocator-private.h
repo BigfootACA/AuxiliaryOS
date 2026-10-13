@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_MM_PAGE_ALLOC_PAGE_ALLOCATOR_PRIVATE_H
+#define KERNEL_MM_PAGE_ALLOC_PAGE_ALLOCATOR_PRIVATE_H
+
+#include<defines.h>
+#include<assert.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<list.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/page.h>
+
+#define MM_ALLOC_RECLAIM_RETRIES 1
+#define MM_ALLOC_OOM_RETRIES 1
+
+struct page_fault_report{
+	const char*what;
+	uintn_t phys;
+	unsigned order;
+	size_t offset;
+	unsigned value;
+};
+
+extern list_queue free_area[MAX_ORDER];
+extern size_t free_pages_count;
+extern size_t total_pages_count;
+extern spinlock page_lock;
+extern spinlock refcount_lock;
+extern bool compact_active;
+extern uintn_t compact_start_pfn;
+extern uintn_t compact_end_pfn;
+extern struct mm_page_watermarks page_watermarks;
+
+extern void update_watermarks_locked(void);
+extern page*mm_pfn_to_page_any(uintn_t pfn);
+extern page*find_buddy(page*p,unsigned order);
+extern bool page_is_free_locked(page*p);
+extern void mark_free_block_locked(page*p,unsigned order);
+extern void page_poison_fill(page*p,unsigned order);
+extern bool page_poison_check(page*p,unsigned order,struct page_fault_report*r);
+extern noreturn void page_report_panic(const struct page_fault_report*r);
+extern bool block_overlaps_compaction(page*p,unsigned order);
+
+#endif

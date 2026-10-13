@@ -18,17 +18,17 @@
 #include<stdbool.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/timer.h>
-#include<kernel/task.h>
-#include<kernel/filesystem.h>
-#include<kernel/vma.h>
-#include<kernel/page.h>
-#include<kernel/signal.h>
-#include<kernel/oom.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/task.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/page.h>
+#include<kernel/task/signal.h>
+#include<kernel/mm/oom.h>
 #include<platform.h>
 
 #define OOM_TASK_SNAPSHOT_MAX 128
@@ -57,8 +57,7 @@ bool oom_task_eligible(task*t,task*requester){
 	if(unlikely(t->pid<=1))return false;
 	if(unlikely(!t->mm||!t->signals))return false;
 	if(unlikely(t->mm->oom_victim))return false;
-	if(unlikely(t->state==TASK_NEW||t->state==TASK_ZOMBIE||
-	   t->state==TASK_DEAD))return false;
+	if(unlikely(t->state==TASK_NEW||t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return false;
 	/* A declared but untouched address space releases no resident memory. */
 	if(unlikely(t->mm->mapped_pages==0&&t->mm->swapped_pages==0))return false;
 	if(unlikely(task_get_oom_score_adj(t,&adj)!=0))return false;
@@ -74,10 +73,10 @@ uint64_t oom_task_score(task*t,size_t total_pages){
 	if(task_get_oom_score_adj(t,&adj)!=0)return 0;
 	resident=(uint64_t)t->mm->mapped_pages+(uint64_t)t->mm->swapped_pages;
 	/*
-	 * An mm reference can keep these pages alive after one task dies.  Charge
-	 * only the task's releasable share so a private address space wins an
-	 * otherwise equal comparison.  The normal process model has one ref.
-	 */
+	* An mm reference can keep these pages alive after one task dies.  Charge
+	* only the task's releasable share so a private address space wins an
+	* otherwise equal comparison.  The normal process model has one ref.
+	*/
 	shared=t->mm->refcnt>0?(uint64_t)t->mm->refcnt:1;
 	resident=(resident+shared-1)/shared;
 	/* Scale without multiplying an arbitrary page count by up to 1000. */
@@ -100,8 +99,7 @@ task*oom_select_from(task**tasks,size_t count,task*requester){
 		if(!oom_task_eligible(tasks[i],requester))continue;
 		score=oom_task_score(tasks[i],total);
 		if(!score)continue;
-		if(!best||score>best_score||
-		   (score==best_score&&tasks[i]->pid<best->pid)){
+		if(!best||score>best_score||(score==best_score&&tasks[i]->pid<best->pid)){
 			best=tasks[i];
 			best_score=score;
 		}
@@ -241,8 +239,7 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	self=victim==requester;
 	if(!self){
 		deadline=timer_read_milliseconds()+OOM_RELEASE_WAIT_MS;
-		while(oom_mm_release_pending(victim)&&
-		      timer_read_milliseconds()<deadline)
+		while(oom_mm_release_pending(victim)&&timer_read_milliseconds()<deadline)
 			task_msleep(1);
 		released=!oom_mm_release_pending(victim);
 	}
@@ -252,17 +249,17 @@ bool oom_handle_allocation(unsigned order,uint32_t alloc_flags){
 	report:
 	after=mm_page_free_count();
 	/*
-	 * One record per event. Logging is intentionally after allocator/mm/task
-	 * locks are gone. If its own allocation fails, owner detection above
-	 * refuses recursion instead of starting another OOM event.
-	 */
+	* One record per event. Logging is intentionally after allocator/mm/task
+	* locks are gone. If its own allocation fails, owner detection above
+	* refuses recursion instead of starting another OOM event.
+	*/
 	log_warn(
 		"event %"FMT_U64" order %u flags 0x%08"FMT_H32
 		" free %"FMT_S"/%"FMT_S" -> %"FMT_S
 		" victim %"FMT_64" (%s) rss %"FMT_S
 		" score %"FMT_U64" adj %d: %s",
 		event,order,alloc_flags,before,total,after,
-		pid,name,mapped,score,adj,outcome
+		(int64_t)pid,name,mapped,score,adj,outcome
 	);
 	oom_end_event();
 	/* Owner and contenders each get at most one post-event allocation retry. */

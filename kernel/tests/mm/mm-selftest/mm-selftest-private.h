@@ -1,0 +1,82 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_TESTS_MM_SELFTEST_PRIVATE_H
+#define KERNEL_TESTS_MM_SELFTEST_PRIVATE_H
+
+#define TAG "mm-test"
+#include <defines.h>
+#include <kernel/tests/selftest.h>
+#include <assert.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <list.h>
+#include <hashmap.h>
+#include <readable.h>
+#include <kernel/core/log.h>
+#include <kernel/core/kernel.h>
+#include <kernel/time/timer.h>
+#include <kernel/mm/memory.h>
+#include <kernel/mm/hotplug.h>
+#include <kernel/task/context.h>
+#include <kernel/mm/page.h>
+#include <kernel/mm/fault.h>
+#include <kernel/core/spinlock.h>
+#include <kernel/fs/filesystem.h>
+#include <kernel/mm/vma.h>
+#include <kernel/task/task.h>
+#include <kernel/mm/oom.h>
+#include <kernel/mm/swap.h>
+#include <kernel/mm/memtest.h>
+#include <mmu.h>
+
+extern size_t mm_passed;
+extern size_t mm_failed;
+extern void mm_check(bool ok,const char*what);
+#define passed mm_passed
+#define failed mm_failed
+#define check mm_check
+extern void test_align(void);
+extern void test_alloc(void);
+extern void test_buddy_merge(void);
+extern void test_exit_releases_mm(void);
+extern void test_file_mapping_invalidation(void);
+extern void test_file_reclaim(void);
+extern void test_free_null(void);
+extern void test_hashmap(void);
+extern void test_hotplug_metadata(void);
+extern void test_kmem_cache(void);
+extern void test_large_alloc(void);
+extern void test_list_queue(void);
+extern void test_log_ring(void);
+extern void test_memtest(void);
+extern void test_memory_compaction(void);
+extern void test_mm_clone(void);
+extern void test_mm_protect_remap(void);
+extern void test_oom_selection(void);
+extern void test_page_align(void);
+extern void test_page_refcount(void);
+extern void test_page_table_pages(void);
+extern void test_pages(void);
+extern void test_phy_map(void);
+extern void test_phy_map_normalize(void);
+extern void test_realloc(void);
+extern void test_reclaim_watermarks(void);
+extern void test_shared_file_mapping(void);
+extern void test_shared_mm_reclaim_pin(void);
+extern void test_slab(void);
+extern void test_small_slab_capacity(void);
+extern void test_swap_reclaim(void);
+extern void test_swap_remap_and_rollback(void);
+extern void test_usage(void);
+extern void test_user_fault_paths(void);
+extern void test_vma(void);
+extern void test_vmalloc(void);
+extern void test_vmalloc_many(void);
+extern void test_vmap_phys_zero(void);
+extern void test_vzalloc(void);
+
+#endif

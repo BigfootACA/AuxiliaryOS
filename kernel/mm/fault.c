@@ -29,16 +29,16 @@
 // decoded esr_data view
 #include<reference/esr.h>
 #include<context.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/context.h>
-#include<kernel/page.h>
-#include<kernel/fault.h>
-#include<kernel/spinlock.h>
-#include<kernel/filesystem.h>
-#include<kernel/task.h>
-#include<kernel/vma.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/task/context.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/fault.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/task.h>
+#include<kernel/mm/vma.h>
 #include<kernel/task/exec.h>
 
 static uint64_t fault_count=0;

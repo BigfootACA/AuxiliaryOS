@@ -39,7 +39,7 @@ struct memtest_report{
 #define HAVE_memtest_report
 
 /*
- * kernel/mm/memtest.c: run every pattern over one already mapped region.
+ * kernel/tests/mm/memtest.c: run every pattern over one mapped region.
  *
  * The region is split in half internally, so it must be at least two words
  * long and is rounded down to a multiple of the word size. Returns true when
@@ -47,25 +47,22 @@ struct memtest_report{
  */
 extern bool memtest_region(void*base,size_t len,memtest_report*report);
 
-// kernel/mm/memtest.c: test len bytes taken from the page allocator
+// kernel/tests/mm/memtest.c: test len bytes taken from the page allocator
 extern bool memtest_pages(size_t len,memtest_report*report);
 
-// kernel/mm/memtest.c: test len bytes of demand paged vmalloc memory
+// kernel/tests/mm/memtest.c: test len bytes of demand paged vmalloc memory
 extern bool memtest_vmalloc(size_t len,memtest_report*report);
 
-// kernel/mm/memtest.c: test the slab allocator by walking every size class
+// kernel/tests/mm/memtest.c: test the slab allocator by walking every size class
 extern bool memtest_slab(memtest_report*report);
 
 /*
- * kernel/mm/memtest.c: prove the checker notices a corrupted word. A tester
+ * kernel/tests/mm/memtest.c: prove the checker notices a corrupted word. A tester
  * that cannot see a fault would report a pass on broken memory, so the mm
  * self test drives this on every run.
  */
 extern bool memtest_verify_detection(void);
 #endif
-
-// kernel/mm/memtest.c: the memtest= command line entry point
-extern void memtest_main(void);
 
 #ifdef __cplusplus
 }

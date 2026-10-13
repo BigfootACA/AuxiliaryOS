@@ -1,0 +1,448 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "mm-selftest-private.h"
+
+void test_vmalloc(void){
+	unsigned char*p;
+	size_t i,pages=8,free_before,populated_before,cycle1,cycle2;
+	uint64_t faults_before,faults_after;
+	fault_info fi;
+	free_before=mm_page_free_count();
+	populated_before=vmalloc_populated();
+	faults_before=mm_fault_count();
+	if(!(p=vmalloc(pages*PAGE_SIZE))){
+		check(false,"vmalloc a multi page region");
+		return;
+	}
+	check(((uintn_t)p%PAGE_SIZE)==0,"vmalloc returns a page aligned address");
+	check(
+		(uintn_t)p>=VIRT_VMALLOC_START&&(uintn_t)p<VIRT_VMALLOC_END,
+		"vmalloc returns an address inside the vmalloc window"
+	);
+	/*
+	 * Nothing is mapped yet. Reserving may allocate one small bookkeeping
+	 * object from the slab, so the raw page count can move by a page; what
+	 * must be exactly zero is the number of *data* pages behind the range.
+	 * That is the whole point of a fault driven vmalloc.
+	 */
+	check(vmalloc_populated()==populated_before,"reserving populates no pages");
+	// touch one byte per page, each has to take exactly one fault
+	for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)(i+1);
+	faults_after=mm_fault_count();
+	check(
+		faults_after-faults_before==pages,
+		"one fault populated each page"
+	);
+	check(
+		vmalloc_populated()==populated_before+pages*PAGE_SIZE,
+		"exactly one page was populated per touched page"
+	);
+	/*
+	 * More pages than that left the allocator, because mapping a fresh
+	 * region also has to allocate the page tables that describe it. Only
+	 * the data pages are accounted as populated.
+	 */
+	check(
+		mm_page_free_count()<=free_before-pages,
+		"the data pages plus their page tables were allocated"
+	);
+	// write the whole range and read it back, the mapping must be real
+	memset(p,0x3C,pages*PAGE_SIZE);
+	for(i=0;i<pages*PAGE_SIZE;i++)if(p[i]!=0x3C)break;
+	check(i==pages*PAGE_SIZE,"the populated range holds its contents");
+	// touching an already populated page must not fault again
+	faults_before=mm_fault_count();
+	p[0]=0x11;
+	check(mm_fault_count()==faults_before,"a populated page does not fault again");
+	vfree(p);
+	check(vmalloc_populated()==populated_before,"vfree released every populated page");
+	/*
+	 * Run two identical cycles back to back and compare. Both samples are
+	 * taken with no logging in between, because the logger allocates and
+	 * would otherwise move the count itself. Page tables the first round
+	 * created may legitimately still be cached, so it is the *difference*
+	 * between two identical rounds that proves nothing leaks.
+	 */
+	cycle1=cycle2=0;
+	if((p=vmalloc(pages*PAGE_SIZE))){
+		for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)i;
+		vfree(p);
+		cycle1=mm_page_free_count();
+		if((p=vmalloc(pages*PAGE_SIZE))){
+			for(i=0;i<pages;i++)p[i*PAGE_SIZE]=(unsigned char)i;
+			vfree(p);
+			cycle2=mm_page_free_count();
+		}
+	}
+	check(cycle1!=0&&cycle1==cycle2,"repeating the cycle leaks nothing");
+	/*
+	 * An address in the window that nobody reserved must be refused, so it
+	 * still reaches the fatal path instead of being quietly populated.
+	 */
+	memzero(&fi,sizeof(fi));
+	fi.addr=VIRT_VMALLOC_END-PAGE_SIZE;
+	fi.kind=FAULT_TRANSLATION;
+	check(!mm_vmalloc_fault(&fi),"an unreserved vmalloc address is not populated");
+	// and a fault from user mode must never be served from this window
+	if((p=vmalloc(PAGE_SIZE))){
+		memzero(&fi,sizeof(fi));
+		fi.addr=(uintn_t)p;
+		fi.kind=FAULT_TRANSLATION;
+		fi.user=true;
+		check(!mm_vmalloc_fault(&fi),"a user fault is not served from vmalloc");
+		// a permission fault is not ours either, only a missing translation
+		fi.user=false;
+		fi.kind=FAULT_PERMISSION;
+		check(!mm_vmalloc_fault(&fi),"a permission fault is not served from vmalloc");
+		vfree(p);
+	}else check(false,"vmalloc a single page");
+}
+
+void test_vzalloc(void){
+	unsigned char*p;
+	size_t i,len=3*PAGE_SIZE;
+	bool zero=true;
+	if(!(p=vzalloc(len))){
+		check(false,"vzalloc");
+		return;
+	}
+	for(i=0;i<len;i++)if(p[i]!=0)zero=false;
+	check(zero,"vzalloc returns zeroed memory");
+	vfree(p);
+}
+
+void test_vmalloc_many(void){
+	void*p[8];
+	size_t i,after,free_before=mm_page_free_count();
+	bool ok=true,distinct=true;
+	// several live reservations must not overlap each other
+	for(i=0;i<ARRAYLEN(p);i++){
+		if(!(p[i]=vmalloc((i+1)*PAGE_SIZE))){
+			ok=false;
+			break;
+		}
+		memset(p[i],(int)i+1,(i+1)*PAGE_SIZE);
+	}
+	if(ok)for(i=0;i<ARRAYLEN(p);i++)
+		if(*(unsigned char*)p[i]!=(unsigned char)(i+1))
+			distinct=false;
+	for(i=0;i<ARRAYLEN(p);i++)if(p[i])vfree(p[i]);
+	/*
+	 * Sample before reporting, for the same reason as test_buddy_merge:
+	 * every check() logs, and the logger allocates.
+	 */
+	after=mm_page_free_count();
+	check(ok,"several reservations coexist");
+	check(distinct,"reservations do not overlap");
+	check(after==free_before,"freeing them all conserves pages");
+}
+
+void test_vmap_phys_zero(void){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	size_t before=vmalloc_reserved();
+	void*a,*b,*conflict;
+	check(
+		vmap_phys_zero(PAGE_SIZE-1,MEM_MMIO,flags)==NULL,
+		"physical-zero alias rejects an unaligned length"
+	);
+	check(
+		mm_map_kernel_phy_mem(PAGE_SIZE-1,SIZE_MAX,MEM_MMIO,flags)==0&&errno==ERANGE,
+		"physical mapping rejects a length alignment overflow"
+	);
+	a=vmap_phys_zero(PAGE_SIZE,MEM_MMIO,flags);
+	check(a!=NULL,"vmap aliases the physical zero page");
+	if(!a)return;
+	check(mm_virt_to_phys((uintn_t)a)==0,"the alias translates to physical zero");
+	check(mm_virt_to_phys(0)==UINTN_MAX,"the null-address guard remains unmapped");
+	b=vmap_phys_zero(PAGE_SIZE,MEM_MMIO,flags);
+	check(b==a,"an exact physical-zero alias is shared");
+	conflict=vmap_phys_zero(PAGE_SIZE,MEM_KERNEL,flags);
+	check(
+		!conflict&&errno==EADDRINUSE,
+		"a conflicting physical-zero alias is rejected"
+	);
+	if(conflict)vfree(conflict);
+	if(b)vfree(b);
+	check(
+		mm_virt_to_phys((uintn_t)a)==0,
+		"the shared physical-zero alias survives one release"
+	);
+	vfree(a);
+	check(
+		mm_virt_to_phys((uintn_t)a)==UINTN_MAX,
+		"the final release unmaps the physical-zero alias"
+	);
+	check(vmalloc_reserved()==before,"physical-zero alias accounting returns to its baseline");
+}
+
+void test_vma(void){
+	mm_struct*mm;
+	vm_area*a;
+	uintn_t base=0x10000000,addr;
+	unsigned char buff[64];
+	if(!(mm=mm_new())){
+		check(false,"create an address space");
+		return;
+	}
+	check(mm->root!=NULL,"the address space has its own page table");
+	// declaring a region must not map anything yet
+	check(mm_map_area(mm,base,4*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)==0,"declare a region");
+	check(mm->mapped_pages==0,"declaring a region maps no pages");
+	check((a=mm_find_area(mm,base))!=NULL,"the region is found by address");
+	check(a&&a->start==base,"the region starts where it was asked to");
+	check(mm_find_area(mm,base+4*PAGE_SIZE)==NULL,"nothing is found past the end");
+	check(mm_find_area(mm,base-PAGE_SIZE)==NULL,"nothing is found before the start");
+	// writing through the kernel populates it a page at a time
+	memset(buff,0x7E,sizeof(buff));
+	check(mm_write_user(mm,base+PAGE_SIZE+8,buff,sizeof(buff))==0,"write into the region");
+	check(mm->mapped_pages==1,"only the touched page was populated");
+	// and reading it back has to see the same bytes
+	memzero(buff,sizeof(buff));
+	check(mm_copy_from_user(mm,buff,base+PAGE_SIZE+8,sizeof(buff))==0,"read it back");
+	check(buff[0]==0x7E&&buff[63]==0x7E,"the contents survived");
+	// a region that was never declared has to be refused, not populated
+	check(mm_copy_from_user(mm,buff,base+64*PAGE_SIZE,8)!=0,"reading an undeclared address fails");
+	check(mm_copy_to_user(mm,base+64*PAGE_SIZE,buff,8)!=0,"writing an undeclared address fails");
+	// a kernel address must never be accepted as a user pointer
+	check(mm_copy_from_user(mm,buff,VIRT_KERNEL_START,8)!=0,"a kernel address is not a user pointer");
+	// splitting: punch a hole in the middle and check both halves survive
+	check(mm_unmap_area(mm,base+PAGE_SIZE,PAGE_SIZE)==0,"punch a hole");
+	check(mm_find_area(mm,base)!=NULL,"the head survives the hole");
+	check(mm_find_area(mm,base+PAGE_SIZE)==NULL,"the hole itself is gone");
+	check(mm_find_area(mm,base+2*PAGE_SIZE)!=NULL,"the tail survives the hole");
+	// a free address has to come back page aligned and outside every region
+	addr=mm_find_free_area(mm,0,PAGE_SIZE);
+	check(addr!=0&&(addr%PAGE_SIZE)==0,"find a free area");
+	check(mm_find_area(mm,addr)==NULL,"the free area really is free");
+	/*
+	 * Tearing the address space down has to give its data pages back. The
+	 * page tables that described them come back too, but they were not
+	 * counted as mapped, so compare against the pages that were. Both
+	 * samples are taken with no logging in between, because the logger
+	 * allocates.
+	 */
+	{
+		size_t mapped=mm->mapped_pages;
+		size_t before=mm_page_free_count(),after;
+		mm_unref(mm);
+		after=mm_page_free_count();
+		check(
+			after>=before+mapped,
+			"releasing an address space frees its data pages"
+		);
+	}
+}
+
+void test_user_fault_paths(void){
+	fault_info fi;
+	// with no current user task there is nothing for a user fault to hit
+	memzero(&fi,sizeof(fi));
+	fi.addr=0x10000000;
+	fi.kind=FAULT_TRANSLATION;
+	fi.user=true;
+	check(!mm_user_fault(&fi),"a user fault with no address space is refused");
+	// a kernel fault is never served by the user path
+	fi.user=false;
+	check(!mm_user_fault(&fi),"a kernel fault is not served by the user path");
+}
+
+void test_mm_clone(void){
+	mm_struct*parent,*child;
+	uintn_t base=0x20000000;
+	unsigned char buff[16];
+	size_t pages;
+	if(!(parent=mm_new())){
+		check(false,"clone: create the parent address space");
+		return;
+	}
+	check(mm_map_area(parent,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)==0,"clone: declare a region");
+	memset(buff,0xA1,sizeof(buff));
+	check(mm_write_user(parent,base,buff,sizeof(buff))==0,"clone: fill the parent");
+	pages=mm_mapped_pages(parent);
+	if(!(child=mm_clone(parent))){
+		check(false,"clone an address space");
+		mm_unref(parent);
+		return;
+	}
+	// the child starts with the same regions and the same pages, shared
+	check(mm_find_area(child,base)!=NULL,"the child inherits the region");
+	check(mm_mapped_pages(child)==pages,"the child inherits the mapped pages");
+	memzero(buff,sizeof(buff));
+	check(mm_copy_from_user(child,buff,base,sizeof(buff))==0,"read the child's copy");
+	check(buff[0]==0xA1,"the child sees the parent's data");
+	/*
+	 * Writing through the kernel has to break the sharing just as a user
+	 * store would, otherwise the parent would see the child's write. That
+	 * was a real bug: the kernel alias bypassed the read only mapping.
+	 */
+	memset(buff,0x5C,sizeof(buff));
+	check(mm_write_user(child,base,buff,sizeof(buff))==0,"write into the child");
+	memzero(buff,sizeof(buff));
+	check(mm_copy_from_user(parent,buff,base,sizeof(buff))==0,"read the parent back");
+	check(buff[0]==0xA1,"the parent is unchanged by the child's write");
+	memzero(buff,sizeof(buff));
+	check(mm_copy_from_user(child,buff,base,sizeof(buff))==0,"read the child back");
+	check(buff[0]==0x5C,"the child kept its own write");
+	// and unmapping in one must not disturb the other
+	check(mm_unmap_area(child,base,PAGE_SIZE)==0,"unmap in the child");
+	check(mm_find_area(parent,base)!=NULL,"the parent's region survives");
+	mm_unref(child);
+	check(mm_copy_from_user(parent,buff,base,sizeof(buff))==0,"the parent outlives the child");
+	mm_unref(parent);
+}
+
+void test_mm_protect_remap(void){
+	mm_struct*mm;
+	vm_area*a;
+	uintn_t base=0x30000000,moved;
+	unsigned char buff[16];
+	if(!(mm=mm_new())){
+		check(false,"protect: create an address space");
+		return;
+	}
+	check(mm_map_area(mm,base,4*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)==0,"protect: declare a region");
+	// changing part of a range has to split it, leaving the rest alone
+	check(mm_protect_area(mm,base+PAGE_SIZE,PAGE_SIZE,VM_READ)==0,"protect the middle page");
+	check((a=mm_find_area(mm,base+PAGE_SIZE))!=NULL,"the protected page still exists");
+	check(a&&a->prot==VM_READ,"the protected page is read only");
+	check((a=mm_find_area(mm,base))!=NULL,"the head survives");
+	check(a&&(a->prot&VM_WRITE),"the head is still writable");
+	check((a=mm_find_area(mm,base+2*PAGE_SIZE))!=NULL,"the tail survives");
+	check(a&&(a->prot&VM_WRITE),"the tail is still writable");
+	// a range nobody declared cannot be protected
+	check(mm_protect_area(mm,base+64*PAGE_SIZE,PAGE_SIZE,VM_READ)!=0,"protecting an undeclared range fails");
+	// growing in place, with data that has to survive the move
+	memset(buff,0x3B,sizeof(buff));
+	check(mm_write_user(mm,base+2*PAGE_SIZE,buff,sizeof(buff))==0,"fill the tail");
+	moved=mm_remap_area(mm,base+2*PAGE_SIZE,PAGE_SIZE,2*PAGE_SIZE,true);
+	check(moved!=0&&(moved%PAGE_SIZE)==0,"remap returns a page aligned address");
+	if(moved){
+		memzero(buff,sizeof(buff));
+		check(mm_copy_from_user(mm,buff,moved,sizeof(buff))==0,"read the remapped range");
+		check(buff[0]==0x3B,"remap carried the contents across");
+		check(mm_find_area(mm,moved+PAGE_SIZE)!=NULL,"the remapped range really grew");
+	}
+	// shrinking must release the tail
+	check(mm_remap_area(mm,base,2*PAGE_SIZE,PAGE_SIZE,false)==base,"shrink in place");
+	check(mm_find_area(mm,base)!=NULL,"the kept part survives the shrink");
+	check(mm_find_area(mm,base+PAGE_SIZE)==NULL,"the dropped part is gone");
+	mm_unref(mm);
+}
+
+void test_page_refcount(void){
+	page*p;
+	if(!(p=alloc_page())){
+		check(false,"refcount: allocate a page");
+		return;
+	}
+	// a freshly allocated page is owned exactly once
+	check(page_ref_read(p)==1,"a new page has one reference");
+	check(page_ref_inc(p)==2,"taking a reference counts up");
+	check(page_ref_read(p)==2,"the second reference is visible");
+	check(page_ref_dec(p)==1,"dropping a reference counts down");
+	/*
+	 * Direct owners return their allocation to the buddy allocator without a
+	 * reference drop. Once it is free, stale users may neither resurrect nor
+	 * decrement the frame.
+	 */
+	free_page(p);
+	check(page_ref_read(p)==0,"returning a page clears its reference count");
+	check(page_ref_inc(p)==0,"a freed page cannot be resurrected");
+	check(page_ref_dec(p)<0,"a freed page cannot be dropped twice");
+}
+
+void test_kmem_cache(void){
+	kmem_cache*c;
+	void*a,*b,*keep;
+	size_t i;
+	void*obj[16];
+	bool distinct=true;
+	if(!(c=kmem_cache_create("selftest",96,16))){
+		check(false,"create a dedicated cache");
+		return;
+	}
+	/*
+	 * Hold one object for the whole test. A slab whose last object is
+	 * freed goes straight back to the buddy allocator, so without this the
+	 * reuse check below would depend on getting the same page back, which
+	 * nothing promises.
+	 */
+	if(!(keep=kmem_cache_alloc(c))){
+		check(false,"allocate from a dedicated cache");
+		return;
+	}
+	if(!(a=kmem_cache_alloc(c))){
+		check(false,"allocate a second object");
+		return;
+	}
+	check(((uintn_t)a%16)==0,"a cache honours its alignment");
+	memset(a,0x77,96);
+	kmem_cache_free(c,a);
+	// a freed object comes straight back, the freelist is LIFO
+	b=kmem_cache_alloc(c);
+	check(b==a,"a freed object is reused");
+	if(b)kmem_cache_free(c,b);
+	// and a batch from one cache must never overlap
+	for(i=0;i<ARRAYLEN(obj);i++){
+		if(!(obj[i]=kmem_cache_alloc(c))){
+			check(false,"fill a dedicated cache");
+			return;
+		}
+		memset(obj[i],(int)i,96);
+	}
+	for(i=0;i<ARRAYLEN(obj);i++)
+		if(*(unsigned char*)obj[i]!=(unsigned char)i)distinct=false;
+	check(distinct,"objects from a dedicated cache do not overlap");
+	for(i=0;i<ARRAYLEN(obj);i++)kmem_cache_free(c,obj[i]);
+	kmem_cache_free(c,keep);
+	// a cache rejects a size it can never serve out of one page
+	check(kmem_cache_create("toobig",SIZE_64KB,8)==NULL,"an oversized cache is refused");
+	check(kmem_cache_create(NULL,32,8)==NULL,"a nameless cache is refused");
+	check(kmem_cache_create("zero",0,8)==NULL,"a zero sized cache is refused");
+}
+
+void test_large_alloc(void){
+	unsigned char*p;
+	size_t len=64*PAGE_SIZE,i;
+	size_t before=mm_page_free_count();
+	bool kept=true;
+	/*
+	 * Anything past the largest size class bypasses the slab entirely and
+	 * comes from the buddy allocator, which is a different free path.
+	 */
+	if(!(p=mm_mem_alloc(len))){
+		check(false,"allocate past the largest size class");
+		return;
+	}
+	check(((uintn_t)p%PAGE_SIZE)==0,"a large allocation is page aligned");
+	check(mm_slab_size(p)>=len,"a large allocation reports its real size");
+	memset(p,0x9E,len);
+	for(i=0;i<len;i+=PAGE_SIZE)if(p[i]!=0x9E)kept=false;
+	check(kept,"every page of a large allocation is writable");
+	mm_mem_free(p);
+	check(mm_page_free_count()==before,"a large allocation is fully returned");
+}
+
+void test_memtest(void){
+	memtest_report report;
+	void*p;
+	// the checker has to notice a corrupted word, or a pass means nothing
+	check(memtest_verify_detection(),"the memory tester detects a bad word");
+	memzero(&report,sizeof(report));
+	// too small to split in half: refused rather than read out of bounds
+	check(!memtest_region(NULL,PAGE_SIZE,&report),"a NULL region is refused");
+	check(!memtest_region(&report,4,&report),"a region below one word pair is refused");
+	// and the real thing over a page of each kind of memory
+	memzero(&report,sizeof(report));
+	if((p=mm_mem_alloc_pages(1))){
+		check(memtest_region(p,PAGE_SIZE,&report),"every pattern passes on a heap page");
+		mm_mem_free(p);
+	}else check(false,"allocate a page to test");
+	check(report.errors==0&&report.tests_failed==0,"the pattern run reported no errors");
+	check(report.tests_run>0,"the pattern run counted its tests");
+	memzero(&report,sizeof(report));
+	check(memtest_pages(PAGE_SIZE,&report),"the buddy allocator holds its patterns");
+	memzero(&report,sizeof(report));
+	check(memtest_vmalloc(4*PAGE_SIZE,&report),"demand paged memory holds its patterns");
+	memzero(&report,sizeof(report));
+	check(memtest_slab(&report),"slab objects hold their patterns");
+}

@@ -16,8 +16,8 @@
 #include<stdbool.h>
 #include<string.h>
 #include<readable.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 
 void mm_print_phy_map(void){
 	char buff[32],buf[1024];
@@ -44,8 +44,9 @@ void mm_print_phy_map(void){
 		for(x=hexlen(item.base+item.size);x<el;x++)strlcat(buf,"0",sizeof(buf)-1);
 		snlprintf(buf,sizeof(buf)-1,"%"FMT_H64" size 0x",item.base+item.size);
 		for(x=hexlen(item.size);x<sl;x++)strlcat(buf,"0",sizeof(buf)-1);
-		snlprintf(buf,sizeof(buf)-1,
-			  "%"FMT_H64" / %"FMT_U64" bytes / %s",
+		snlprintf(
+			buf,sizeof(buf)-1,
+			"%"FMT_H64" / %"FMT_U64" bytes / %s",
 			item.size,item.size,readable_float(buff,item.size)
 		);
 		log_print(LOG_DEBUG,buf);

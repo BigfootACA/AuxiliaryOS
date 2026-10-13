@@ -22,13 +22,13 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/filesystem.h>
-#include<kernel/vma.h>
-#include<kernel/swap.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/swap.h>
 
 #define MM_SWAP_SLOTS 256
 

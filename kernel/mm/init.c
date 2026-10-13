@@ -15,8 +15,8 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<limits.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
 
 void mm_init(void){
 	mm_phy_init();
