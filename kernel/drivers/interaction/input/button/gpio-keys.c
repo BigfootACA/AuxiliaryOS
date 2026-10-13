@@ -292,8 +292,7 @@ int gpio_keys_count_enabled(fdt tree,int parent,unsigned*out){
 	int child;
 	if(unlikely(!tree||parent<0||!out))return EINVAL;
 	for(child=fdt_first_subnode(tree,parent);child>=0;child=fdt_next_subnode(tree,child)){
-		of_node node={.fdt=tree,.node=child};
-		if(!of_is_enabled(&node))continue;
+		if(!fdt_is_enabled(tree,child))continue;
 		if(unlikely(count==UINT_MAX))return EOVERFLOW;
 		count++;
 	}

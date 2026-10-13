@@ -610,6 +610,7 @@ extern void input_keymap_release(input_dev*dev);
 extern void input_enable_softrepeat(input_dev*dev,unsigned delay,unsigned period);
 extern int input_set_repeat(input_dev*dev,unsigned delay,unsigned period);
 extern void input_event(input_dev*dev,unsigned type,unsigned code,int value);
+extern void virtio_input_poll_pending(void);
 extern void input_report_key(input_dev*dev,unsigned code,bool pressed);
 extern void input_report_rel(input_dev*dev,unsigned code,int value);
 extern void input_report_abs(input_dev*dev,unsigned code,int value);

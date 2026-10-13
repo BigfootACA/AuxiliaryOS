@@ -11,6 +11,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
 #include<kernel/core/log.h>
@@ -37,18 +38,22 @@ static int gpio_keys_build_tree(void*tree,int*parent){
 
 static int gpio_keys_selftest(void){
 	gpio_key_debounce_state state={0};
-	uint8_t tree[GPIO_KEYS_TEST_FDT_SIZE];
+	uint8_t*tree;
 	unsigned count,remaining;
 	bool changed;
 	int parent,r;
+	if(!(tree=malloc(GPIO_KEYS_TEST_FDT_SIZE)))return ENOMEM;
 	if((r=gpio_keys_build_tree(tree,&parent))<0){
 		log_error("gpio-keys fixture creation failed: %s",fdt_strerror(r));
+		free(tree);
 		return EIO;
 	}
 	if((r=gpio_keys_count_enabled(tree,parent,&count))!=0||count!=GPIO_KEYS_TEST_COUNT){
 		log_error("gpio-keys enabled child count mismatch: %u",r?0U:count);
+		free(tree);
 		return EIO;
 	}
+	free(tree);
 	remaining=gpio_key_debounce_update(&state,true,100U,20U,&changed);
 	if(changed||remaining!=20U||state.state){
 		log_error("gpio-keys debounce accepted the initial edge early");
