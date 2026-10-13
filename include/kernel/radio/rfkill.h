@@ -1,0 +1,58 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _KERNEL_RFKILL_H
+#define _KERNEL_RFKILL_H
+
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<list.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+
+typedef struct device device;
+typedef struct rfkill rfkill;
+typedef struct rfkill_ops rfkill_ops;
+typedef enum rfkill_type rfkill_type;
+
+enum rfkill_type{
+	RFKILL_TYPE_ALL=0,
+	RFKILL_TYPE_WLAN,
+	RFKILL_TYPE_BLUETOOTH,
+	RFKILL_TYPE_UWB,
+	RFKILL_TYPE_WIMAX,
+	RFKILL_TYPE_WWAN,
+	RFKILL_TYPE_GPS,
+	RFKILL_TYPE_FM,
+	RFKILL_TYPE_NFC,
+	RFKILL_TYPE_MAX,
+};
+
+struct rfkill_ops{
+	int(*set_block)(rfkill*rfk,bool blocked);
+};
+
+struct rfkill{
+	const char*name;
+	device*dev;
+	rfkill_type type;
+	const rfkill_ops*ops;
+	void*private;
+	mutex lock;
+	rfkill*next;
+	bool blocked;
+	bool registered;
+	bool registering;
+	bool unregistering;
+};
+
+extern const char*rfkill_type_name(rfkill_type type);
+extern rfkill_type rfkill_find_type(const char*name);
+extern int rfkill_register(rfkill*rfk);
+extern int rfkill_unregister(rfkill*rfk);
+extern int rfkill_set_block(rfkill*rfk,bool blocked);
+extern int rfkill_get_blocked(rfkill*rfk,bool*blocked);
+extern rfkill*rfkill_find_by_name(const char*name);
+
+#endif
