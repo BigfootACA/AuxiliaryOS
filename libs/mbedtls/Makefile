@@ -1,0 +1,85 @@
+# Keep this list aligned with mbedtls_config.h.  Compiling every upstream
+# module roughly doubles clean-build work despite most modules being disabled.
+mbedtls-library-source-names := \
+	aes.c \
+	asn1parse.c \
+	asn1write.c \
+	base64.c \
+	bignum.c \
+	bignum_core.c \
+	chacha20.c \
+	chachapoly.c \
+	cipher.c \
+	cipher_wrap.c \
+	constant_time.c \
+	ctr_drbg.c \
+	ecdh.c \
+	ecdsa.c \
+	ecp.c \
+	ecp_curves.c \
+	entropy.c \
+	error.c \
+	gcm.c \
+	hkdf.c \
+	md.c \
+	md5.c \
+	oid.c \
+	pem.c \
+	pk.c \
+	pk_ecc.c \
+	pkparse.c \
+	pk_wrap.c \
+	platform.c \
+	platform_util.c \
+	poly1305.c \
+	psa_crypto.c \
+	psa_crypto_aead.c \
+	psa_crypto_cipher.c \
+	psa_crypto_client.c \
+	psa_crypto_driver_wrappers_no_static.c \
+	psa_crypto_ecp.c \
+	psa_crypto_hash.c \
+	psa_crypto_mac.c \
+	psa_crypto_random.c \
+	psa_crypto_rsa.c \
+	psa_crypto_slot_management.c \
+	psa_util.c \
+	rsa.c \
+	rsa_alt_helpers.c \
+	sha1.c \
+	sha256.c \
+	sha512.c \
+	ssl_ciphersuites.c \
+	ssl_client.c \
+	ssl_msg.c \
+	ssl_tls.c \
+	ssl_tls12_client.c \
+	ssl_tls13_client.c \
+	ssl_tls13_generic.c \
+	ssl_tls13_keys.c \
+	threading.c \
+	version.c \
+	x509.c \
+	x509_crt.c
+
+mbedtls-library-sources := $(addprefix \
+	$(TOPDIR)/libs/mbedtls/library/,$(mbedtls-library-source-names) \
+)
+target-libs-mbedtls := \
+	$(patsubst $(TOPDIR)/%.c,$(O)/%.c.o,$(mbedtls-library-sources)) \
+	$(O)/libs/mbedtls/auxiliaryos.c.o
+
+target-flags-libs-mbedtls += \
+	-DUSER \
+	-fPIC \
+	-fno-lto \
+	-include $(TOPDIR)/include/defines.h \
+	-include $(TOPDIR)/include/stdc/assert.h \
+	-I$(TOPDIR)/libs/mbedtls/include \
+	-I$(TOPDIR)/libs/mbedtls/library \
+	-U__ARM_NEON \
+	-U__ARM_NEON__ \
+	-Wno-unused-function \
+	-Wno-unused-parameter
+
+$(O)/libs/mbedtls/builtin.a: $(target-libs-mbedtls)
