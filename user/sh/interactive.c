@@ -66,32 +66,139 @@ static void erase_before(char*buf,size_t*length,size_t*position){
 }
 
 static void erase_word(char*buf,size_t*length,size_t*position){
-	while(*position&&buf[*position-1]==' ')
+	while(*position&&(buf[*position-1]==' '||buf[*position-1]=='\t'))
 		erase_before(buf,length,position);
-	while(*position&&buf[*position-1]!=' ')
+	while(*position&&buf[*position-1]!=' '&&buf[*position-1]!='\t')
 		erase_before(buf,length,position);
+}
+
+static void move_word_left(const char*buf,size_t*position){
+	while(*position&&(buf[*position-1]==' '||buf[*position-1]=='\t'))
+		(*position)--;
+	while(*position&&buf[*position-1]!=' '&&buf[*position-1]!='\t')
+		(*position)--;
+}
+
+static void move_word_right(const char*buf,size_t length,size_t*position){
+	while(*position<length&&(buf[*position]==' '||buf[*position]=='\t'))
+		(*position)++;
+	while(*position<length&&buf[*position]!=' '&&buf[*position]!='\t')
+		(*position)++;
+}
+
+static void erase_word_forward(
+	char*buf,size_t*length,size_t position
+){
+	size_t end=position;
+	while(end<*length&&(buf[end]==' '||buf[end]=='\t'))end++;
+	while(end<*length&&buf[end]!=' '&&buf[end]!='\t')end++;
+	memmove(buf+position,buf+end,*length-end+1);
+	*length-=end-position;
+}
+
+static void transpose_chars(
+	char*buf,size_t length,size_t position,size_t*changed
+){
+	size_t at;
+	if(length<2||!position)return;
+	at=position==length?position-2:position-1;
+	if(at+1>=length)return;
+	{
+		char value=buf[at];
+		buf[at]=buf[at+1];
+		buf[at+1]=value;
+	}
+	*changed=at;
+}
+
+static int read_key_byte(unsigned char*value){
+	ssize_t got;
+	if(!value)return -1;
+	do got=read(0,value,1);while(got<0&&errno==EINTR);
+	return got==1?0:-1;
 }
 
 static void escape_key(
 	char*buf,size_t*length,size_t*position,size_t*history_position,
 	size_t*changed
 ){
-	unsigned char first,second;
-	if(read(0,&first,1)<=0||first!='['||read(0,&second,1)<=0)return;
-	if(second=='D'&&*position)(*position)--;
-	else if(second=='C'&&*position<*length)(*position)++;
-	else if(second=='A'&&*history_position){
+	unsigned char sequence[16],first;
+	unsigned parameters[3]={0};
+	size_t parameter_count=0;
+	size_t sequence_length=0;
+	if(read_key_byte(&first)!=0)return;
+	if(first=='b'||first=='B'){
+		move_word_left(buf,position);
+		return;
+	}
+	if(first=='f'||first=='F'){
+		move_word_right(buf,*length,position);
+		return;
+	}
+	if(first=='d'||first=='D'){
+		if(*position<*length){
+			*changed=*position;
+			erase_word_forward(buf,length,*position);
+		}
+		return;
+	}
+	if(first==127||first==8){
+		erase_word(buf,length,position);
+		*changed=*position;
+		return;
+	}
+	if(first=='O'){
+		if(read_key_byte(&first)!=0)return;
+		if(first=='D'&&*position)(*position)--;
+		else if(first=='C'&&*position<*length)(*position)++;
+		else if(first=='A'&&*history_position){
+			(*history_position)--;
+			use_history(buf,length,position,*history_position);
+			*changed=0;
+		}else if(first=='B'){
+			if(*history_position<history_count)(*history_position)++;
+			use_history(buf,length,position,*history_position);
+			*changed=0;
+		}else if(first=='H')*position=0;
+		else if(first=='F')*position=*length;
+		return;
+	}
+	if(first!='[')return;
+	while(sequence_length<sizeof(sequence)){
+		if(read_key_byte(&first)!=0)return;
+		sequence[sequence_length++]=first;
+		if(first>=0x40&&first<=0x7e)break;
+	}
+	if(!sequence_length)return;
+	for(size_t at=0;at<sequence_length-1;at++){
+		if(sequence[at]>='0'&&sequence[at]<='9'){
+			if(parameter_count>=ARRAY_SIZE(parameters))break;
+			parameters[parameter_count]=parameters[parameter_count]*10U+
+				(unsigned)(sequence[at]-'0');
+		}else if(sequence[at]==';'){
+			if(parameter_count+1>=ARRAY_SIZE(parameters))break;
+			parameter_count++;
+		}else break;
+	}
+	if(sequence[0]>='0'&&sequence[0]<='9')parameter_count++;
+	first=sequence[sequence_length-1];
+	if(first=='D'&&parameter_count>1&&parameters[1]>=3)
+		move_word_left(buf,position);
+	else if(first=='C'&&parameter_count>1&&parameters[1]>=3)
+		move_word_right(buf,*length,position);
+	else if(first=='D'&&*position)(*position)--;
+	else if(first=='C'&&*position<*length)(*position)++;
+	else if(first=='A'&&*history_position){
 		(*history_position)--;
 		use_history(buf,length,position,*history_position);
 		*changed=0;
-	}else if(second=='B'){
+	}else if(first=='B'){
 		if(*history_position<history_count)(*history_position)++;
 		use_history(buf,length,position,*history_position);
 		*changed=0;
-	}else if(second=='H')*position=0;
-	else if(second=='F')*position=*length;
-	else if(second=='3'){
-		read(0,&first,1);
+	}else if(first=='H'||(first=='~'&&parameter_count&&parameters[0]==1))*position=0;
+	else if(first=='F'||(first=='~'&&parameter_count&&parameters[0]==4))*position=*length;
+	else if(first=='~'&&parameter_count&&parameters[0]==3){
 		if(*position<*length){
 			*changed=*position;
 			memmove(
@@ -120,15 +227,16 @@ char*sh_interactive_line(void){
 	struct termios raw=sh_termios;
 	if(!buf)return NULL;
 	buf[0]=0;
-	raw.c_lflag&=~(ICANON|ECHO|ISIG);
-	raw.c_cc[VMIN]=1;
-	raw.c_cc[VTIME]=0;
-	tcsetattr(0,TCSANOW,&raw);
+	cfmakeraw(&raw);
+	if(tcsetattr(0,TCSANOW,&raw)<0){
+		free(buf);
+		return NULL;
+	}
 	write(1,prompt,strlen(prompt));
 	for(;;){
 		unsigned char key;
 		size_t old_length=length,old_position=position,changed=SH_NO_CHANGE;
-		if(read(0,&key,1)<=0){
+		if(read_key_byte(&key)!=0){
 			free(buf);
 			tcsetattr(0,TCSANOW,&sh_termios);
 			return NULL;
@@ -165,6 +273,8 @@ char*sh_interactive_line(void){
 		}else if(key==23){
 			erase_word(buf,&length,&position);
 			if(length!=old_length)changed=position;
+		}else if(key==20){
+			transpose_chars(buf,length,position,&changed);
 		}else if(key==12){
 			write(1,"\033[H\033[2J",7);
 			sh_redraw_line(prompt,buf,length,position);
@@ -191,7 +301,7 @@ char*sh_interactive_line(void){
 			length=position=0;
 			buf[0]=0;
 			sh_last_status=130;
-			write(1,"^C\r\n",4);
+			write(1,"\r\033[2K^C\r\n",9);
 			write(1,prompt,strlen(prompt));
 			continue;
 		}else if(key>=32&&length<SH_LINE_MAX-1){
