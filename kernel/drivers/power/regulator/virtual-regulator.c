@@ -16,13 +16,13 @@
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
-#include<kernel/regulator.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/power/regulator.h>
 
 struct virtual_regulator_data{
 	regulator_desc desc;
@@ -72,26 +72,53 @@ static const regulator_ops virtual_ops={
 	.set_voltage_sel=virtual_set_sel,
 };
 
+static void virtual_release(struct virtual_regulator_data*data){
+	if(!data)return;
+	free(data->supply_name);
+	data->supply_name=NULL;
+	free(data->name);
+	data->name=NULL;
+}
+
 static int virtual_probe(device*dev){
 	struct virtual_regulator_data*data;
 	regulator_config config;
 	uint32_t min,max,step,initial=0;
 	uint64_t count;
+	int r;
 	if(unlikely(!dev||!(data=dev->data)))return EINVAL;
 	data->name=of_read_string(&dev->of,"regulator-name",NULL);
 	if(!data->name)data->name=strdup(dev->id);
 	if(unlikely(!data->name))return ENOMEM;
-	if(of_read_u32(&dev->of,"regulator-min-microvolt",&min)<0||
-	   of_read_u32(&dev->of,"regulator-max-microvolt",&max)<0||
-	   of_read_u32(&dev->of,"regulator-microvolt-step",&step)<0)return EINVAL;
-	if(!step||max<min||(max-min)%step)return EINVAL;
+	if(
+		of_read_u32(&dev->of,"regulator-min-microvolt",&min)<0||
+		of_read_u32(&dev->of,"regulator-max-microvolt",&max)<0||of_read_u32(&dev->of,"regulator-microvolt-step",&step)<0
+	){
+		r=EINVAL;
+		goto fail;
+	}
+	if(!step||max<min||(max-min)%step){
+		r=EINVAL;
+		goto fail;
+	}
 	count=(uint64_t)(max-min)/step+1;
-	if(count>UINT_MAX)return ERANGE;
+	if(count>UINT_MAX){
+		r=ERANGE;
+		goto fail;
+	}
 	of_read_u32(&dev->of,"regulator-initial-selector",&initial);
-	if(initial>=count)return EINVAL;
+	if(initial>=count){
+		r=EINVAL;
+		goto fail;
+	}
 	data->supply_name=of_read_string(&dev->of,"regulator-supply-name",NULL);
-	if(!data->supply_name&&of_count_u32(&dev->of,"vin-supply")>=0)
+	if(!data->supply_name&&of_count_u32(&dev->of,"vin-supply")>=0){
 		data->supply_name=strdup("vin");
+		if(!data->supply_name){
+			r=ENOMEM;
+			goto fail;
+		}
+	}
 	data->selector=initial;
 	data->desc=(regulator_desc){
 		.name=data->name,
@@ -102,8 +129,25 @@ static int virtual_probe(device*dev){
 		.uV_step=step,
 	};
 	memzero(&config,sizeof(config));
-	config.dev=dev,config.driver_data=data;
-	if(unlikely(!(data->rdev=regulator_register(&data->desc,&config))))return errno?:EIO;
+	config.dev=dev;
+	config.driver_data=data;
+	if(unlikely(!(data->rdev=regulator_register(&data->desc,&config)))){
+		r=errno?:EIO;
+		goto fail;
+	}
+	return 0;
+	fail:
+	virtual_release(data);
+	return r;
+}
+
+static int virtual_remove(device*dev){
+	struct virtual_regulator_data*data=dev?dev->data:NULL;
+	int r;
+	if(!data)return 0;
+	if(data->rdev&&(r=regulator_unregister(data->rdev))!=0)return r;
+	data->rdev=NULL;
+	virtual_release(data);
 	return 0;
 }
 
@@ -119,6 +163,7 @@ static driver virtual_regulator_driver={
 	.type=DRIVER_REG,
 	.data_size=sizeof(struct virtual_regulator_data),
 	.probe=virtual_probe,
+	.remove=virtual_remove,
 	.of=virtual_regulator_of_match,
 };
 

@@ -1,0 +1,192 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "qcom-rpmh-regulator-downstream"
+#include"downstream-regulator.h"
+
+#define RPMH_DOWNSTREAM_SET_ACTIVE 1U
+#define RPMH_DOWNSTREAM_SET_SLEEP  2U
+
+static int rpmh_downstream_send(
+	rpmh_downstream_data*data,qcom_rpmh_state state,
+	const uint32_t values[RPMH_DOWNSTREAM_REG_COUNT],uint32_t valid,bool wait
+){
+	qcom_rpmh_command commands[RPMH_DOWNSTREAM_REG_COUNT];
+	unsigned count=0;
+	for(unsigned reg=0;reg<RPMH_DOWNSTREAM_REG_COUNT;reg++)if(valid&BIT(reg))commands[count++]=(qcom_rpmh_command){
+		.address=data->address+reg*sizeof(uint32_t),
+		.data=values[reg],
+		.wait=wait||data->always_wait_for_ack,
+	};
+	if(!count)return 0;
+	return qcom_rpmh_write(data->dev,state,commands,count);
+}
+
+static void rpmh_downstream_aggregate(
+	rpmh_downstream_data*data,unsigned set,uint32_t values[RPMH_DOWNSTREAM_REG_COUNT],uint32_t*valid
+){
+	memzero(values,RPMH_DOWNSTREAM_REG_COUNT*sizeof(*values));
+	*valid=0;
+	for(unsigned index=0;index<data->count;index++){
+		rpmh_downstream_rail*rail=&data->rails[index];
+		if(!(rail->set&set))continue;
+		if(data->type==RPMH_DOWNSTREAM_ARC){
+			if(rail->selector>=data->level_count)continue;
+			values[0]=MAX(values[0],rail->enabled?rail->selector:0U);
+			*valid|=BIT(0);
+			continue;
+		}
+		for(unsigned reg=0;reg<RPMH_DOWNSTREAM_REG_COUNT;reg++)if(rail->valid&BIT(reg)){
+			values[reg]=MAX(values[reg],rail->request[reg]);
+			*valid|=BIT(reg);
+		}
+	}
+}
+
+int rpmh_downstream_update(rpmh_downstream_rail*rail,bool wait){
+	rpmh_downstream_data*data;
+	uint32_t active[RPMH_DOWNSTREAM_REG_COUNT],sleep[RPMH_DOWNSTREAM_REG_COUNT];
+	uint32_t active_valid,sleep_valid;
+	int r;
+	if(unlikely(!rail||!(data=rail->data)))return EINVAL;
+	mutex_lock(&data->lock);
+	rpmh_downstream_aggregate(data,RPMH_DOWNSTREAM_SET_SLEEP,sleep,&sleep_valid);
+	rpmh_downstream_aggregate(data,RPMH_DOWNSTREAM_SET_ACTIVE,active,&active_valid);
+	r=rpmh_downstream_send(data,QCOM_RPMH_SLEEP_STATE,sleep,sleep_valid,false);
+	if(!r)r=rpmh_downstream_send(data,QCOM_RPMH_ACTIVE_ONLY_STATE,active,active_valid,wait);
+	mutex_unlock(&data->lock);
+	return r;
+}
+
+static int rpmh_downstream_list_arc(regulator_dev*rdev,unsigned selector){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	if(unlikely(!rail||!rail->data||selector>=rail->data->level_count))return EINVAL;
+	return rail->data->levels[selector]>INT_MAX?ERANGE:(int)rail->data->levels[selector];
+}
+
+static int rpmh_downstream_get_selector(regulator_dev*rdev){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	return rail?(int)rail->selector:EINVAL;
+}
+
+static int rpmh_downstream_set_selector(regulator_dev*rdev,unsigned selector){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	uint32_t previous_request,previous_valid;
+	unsigned previous;
+	int r;
+	if(unlikely(!rail||selector>=rail->desc.n_voltages))return EINVAL;
+	previous=rail->selector;
+	previous_request=rail->request[0];
+	previous_valid=rail->valid;
+	rail->selector=selector;
+	if(rail->data->type==RPMH_DOWNSTREAM_VRM){
+		rail->request[0]=selector;
+		rail->valid|=BIT(0);
+	}
+	r=rpmh_downstream_update(rail,selector>previous);
+	if(r){
+		rail->selector=previous;
+		rail->request[0]=previous_request;
+		rail->valid=previous_valid;
+	}
+	return r;
+}
+
+static int rpmh_downstream_set_enabled(regulator_dev*rdev,bool enabled){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	uint32_t previous_request,previous_valid;
+	bool previous;
+	int r;
+	if(unlikely(!rail||!rail->data))return EINVAL;
+	if(rail->data->type==RPMH_DOWNSTREAM_ARC&&rail->data->levels[0]!=1U)return enabled?0:ENOTSUP;
+	previous=rail->enabled;
+	previous_request=rail->request[1];
+	previous_valid=rail->valid;
+	rail->enabled=enabled;
+	if(rail->data->type!=RPMH_DOWNSTREAM_ARC){
+		rail->request[1]=enabled?1U:0U;
+		rail->valid|=BIT(1);
+	}
+	if((r=rpmh_downstream_update(rail,enabled))!=0){
+		rail->enabled=previous;
+		rail->request[1]=previous_request;
+		rail->valid=previous_valid;
+	}
+	return r;
+}
+
+static int rpmh_downstream_enable(regulator_dev*rdev){
+	return rpmh_downstream_set_enabled(rdev,true);
+}
+
+static int rpmh_downstream_disable(regulator_dev*rdev){
+	return rpmh_downstream_set_enabled(rdev,false);
+}
+
+static int rpmh_downstream_is_enabled(regulator_dev*rdev){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	return rail?(rail->enabled?1:0):EINVAL;
+}
+
+static int rpmh_downstream_set_mode(regulator_dev*rdev,unsigned mode){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	uint32_t previous_request,previous_valid;
+	unsigned previous;
+	int r;
+	if(unlikely(!rail||!rail->data))return EINVAL;
+	for(unsigned index=0;index<rail->data->mode_count;index++)if(rail->data->modes[index].framework==mode){
+		previous=rail->mode;
+		previous_request=rail->request[2];
+		previous_valid=rail->valid;
+		rail->mode=mode;
+		rail->request[2]=rail->data->modes[index].hardware;
+		rail->valid|=BIT(2);
+		if((r=rpmh_downstream_update(rail,true))!=0){
+			rail->mode=previous;
+			rail->request[2]=previous_request;
+			rail->valid=previous_valid;
+		}
+		return r;
+	}
+	return EINVAL;
+}
+
+static unsigned rpmh_downstream_get_mode(regulator_dev*rdev){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	return rail?rail->mode:REGULATOR_MODE_INVALID;
+}
+
+static unsigned rpmh_downstream_get_optimum_mode(regulator_dev*rdev,int input_uV,int output_uV,int load_uA){
+	rpmh_downstream_rail*rail=regulator_get_drvdata(rdev);
+	unsigned mode=REGULATOR_MODE_INVALID;
+	(void)input_uV,(void)output_uV;
+	if(!rail||!rail->data||load_uA<0)return mode;
+	for(unsigned index=0;index<rail->data->mode_count;index++)
+		if((uint32_t)load_uA>=rail->data->modes[index].min_load_uA)mode=rail->data->modes[index].framework;
+	return mode;
+}
+
+const regulator_ops rpmh_downstream_vrm_ops={
+	.enable=rpmh_downstream_enable,
+	.disable=rpmh_downstream_disable,
+	.is_enabled=rpmh_downstream_is_enabled,
+	.get_voltage_sel=rpmh_downstream_get_selector,
+	.set_voltage_sel=rpmh_downstream_set_selector,
+	.set_mode=rpmh_downstream_set_mode,
+	.get_mode=rpmh_downstream_get_mode,
+	.get_optimum_mode=rpmh_downstream_get_optimum_mode,
+};
+
+const regulator_ops rpmh_downstream_arc_ops={
+	.enable=rpmh_downstream_enable,
+	.disable=rpmh_downstream_disable,
+	.is_enabled=rpmh_downstream_is_enabled,
+	.list_voltage=rpmh_downstream_list_arc,
+	.get_voltage_sel=rpmh_downstream_get_selector,
+	.set_voltage_sel=rpmh_downstream_set_selector,
+};
+
+const regulator_ops rpmh_downstream_xob_ops={
+	.enable=rpmh_downstream_enable,
+	.disable=rpmh_downstream_disable,
+	.is_enabled=rpmh_downstream_is_enabled,
+};

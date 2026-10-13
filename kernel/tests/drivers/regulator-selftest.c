@@ -8,6 +8,7 @@
 #define TAG "regulator-test"
 #include<assert.h>
 #include<defines.h>
+#include<kernel/tests/selftest.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdint.h>
@@ -17,12 +18,12 @@
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
-#include<kernel/regulator.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/power/regulator.h>
 
 struct test_data{
 	unsigned selector;
@@ -73,7 +74,7 @@ static const regulator_ops test_ops={
 	.set_voltage_sel=test_set_sel,
 };
 
-void regulator_selftest(void){
+static void regulator_selftest(void){
 	regulator_desc desc={
 		.name="regulator-selftest",
 		.ops=&test_ops,
@@ -94,8 +95,7 @@ void regulator_selftest(void){
 	strlcpy(dev.id,"regulator-selftest",sizeof(dev.id));
 	config.dev=&dev,config.driver_data=&data,config.constraints=constraints;
 	log_info("=== regulator self test start ===");
-	check(regulator_get_optional(NULL,"regulator-selftest-missing")==NULL&&errno==ENODEV,
-		"optional missing regulator reports ENODEV");
+	check(regulator_get_optional(NULL,"regulator-selftest-missing")==NULL&&errno==ENODEV,"optional missing regulator reports ENODEV");
 	rdev=regulator_register(&desc,&config);
 	check(rdev!=NULL,"register an adjustable regulator");
 	if(!rdev)goto done;
@@ -120,14 +120,19 @@ void regulator_selftest(void){
 	check(switch_rdev!=NULL,"register an enable-only regulator");
 	if(switch_rdev){
 		reg=regulator_get(NULL,desc.name);
-		check(reg&&regulator_count_voltages(reg)==0,
-			"enable-only regulator has no voltage table");
+		check(reg&&regulator_count_voltages(reg)==0,"enable-only regulator has no voltage table");
 		if(reg)regulator_put(reg);
-		check(regulator_unregister(switch_rdev)==0,
-			"unregister an enable-only regulator");
+		check(regulator_unregister(switch_rdev)==0,"unregister an enable-only regulator");
 	}
 	done:log_info(
 		"=== regulator self test done: %zu passed, %zu failed ===",
 		passed,failed
 	);
 }
+
+static int regulator_selftest_entry(void){
+	regulator_selftest();
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(regulator,"regulator","regulator self test",regulator_selftest_entry,SELFTEST_DEFAULT);

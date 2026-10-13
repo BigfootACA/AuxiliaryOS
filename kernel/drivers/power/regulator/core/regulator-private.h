@@ -1,0 +1,51 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_POWER_REGULATOR_CORE_REGULATOR_PRIVATE_H
+#define KERNEL_DRIVERS_POWER_REGULATOR_CORE_REGULATOR_PRIVATE_H
+
+#include<assert.h>
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/power/regulator.h>
+
+#define REGULATOR_MAX_DEPTH 32
+
+struct regulator_dev{
+	const regulator_desc*desc;
+	const char*name;
+	device*dev;
+	of_node of_node;
+	of_node supply_of_node;
+	void*driver_data;
+	regulation_constraints constraints;
+	regulator_dev*supply;
+	regulator_notifier*notifiers;
+	mutex lock;
+	unsigned use_count;
+	unsigned open_count;
+	bool registered;
+};
+
+struct regulator{
+	regulator_dev*rdev;
+	device*consumer;
+};
+
+extern int regulator_voltage_at(regulator_dev*rdev,unsigned selector);
+extern bool regulator_voltage_allowed(regulator_dev*rdev,int uv);
+
+#endif
