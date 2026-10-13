@@ -11,6 +11,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<list.h>
+#include<netinet/ip.h>
 #include<kernel/core/atomic.h>
 #include<kernel/net/inet.h>
 #include<kernel/net/ipv4.h>
@@ -20,12 +21,18 @@
 #define IPV4_HEADER_LENGTH 20U
 #define IPV4_SOCKET_BUFFER (64U*1024U)
 #define IPV4_SOCKET_RECORD_MAX 256U
-#define IPV4_SOCKET_MAX 64U
+#define IPV4_SOCKET_MAX 1024U
+#define IPV4_FRAGMENT_TIMEOUT_MS 60000U
+#define IPV4_FRAGMENT_QUEUE_MAX 64U
+#define IPV4_FRAGMENT_PER_QUEUE_MAX 64U
+#define IPV4_FRAGMENT_TOTAL_MAX 1024U
+#define IPV4_FRAGMENT_MEMORY_MAX (1024U*1024U)
 
 typedef struct ipv4_address_entry{
 	struct ipv4_address_entry*next;
 	net_device*dev;
 	uint32_t address;
+	uint32_t destination;
 	uint32_t netmask;
 	uint32_t broadcast;
 	uint64_t owner;
@@ -53,6 +60,35 @@ typedef struct ipv4_route_result{
 }ipv4_route_result;
 
 typedef struct inet_endpoint inet_endpoint;
+typedef struct ipv4_fragment_piece ipv4_fragment_piece;
+typedef struct ipv4_fragment_queue ipv4_fragment_queue;
+
+struct ipv4_fragment_piece{
+	ipv4_fragment_piece*next;
+	size_t offset;
+	size_t length;
+	uint8_t data[];
+};
+
+struct ipv4_fragment_queue{
+	ipv4_fragment_queue*next;
+	ipv4_fragment_piece*pieces;
+	net_device*dev;
+	uint32_t source;
+	uint32_t destination;
+	uint16_t identification;
+	uint8_t protocol;
+	uint8_t*prefix;
+	uint64_t expires_at_ms;
+	size_t prefix_length;
+	size_t received;
+	size_t total_length;
+	size_t fragment_count;
+	size_t charge;
+	bool have_first;
+	bool have_last;
+	bool accounted;
+};
 
 typedef struct inet_packet{
 	list node;
@@ -96,6 +132,11 @@ extern ipv4_address_entry*ipv4_addresses;
 extern ipv4_route_entry*ipv4_routes;
 extern size_t ipv4_address_count;
 extern size_t ipv4_route_count;
+extern spinlock ipv4_fragment_lock;
+extern ipv4_fragment_queue*ipv4_fragments;
+extern size_t ipv4_fragment_queue_count;
+extern size_t ipv4_fragment_count;
+extern size_t ipv4_fragment_memory;
 
 extern bool ipv4_mask_valid(uint32_t netmask,uint8_t*prefix);
 extern uint8_t ipv4_prefix_length(uint32_t netmask);
@@ -105,6 +146,13 @@ extern net_device*ipv4_route_infer_device(uint32_t target,bool reject);
 extern bool ipv4_route_add_same(const ipv4_route_entry*entry,const ipv4_route_entry*candidate);
 extern bool ipv4_route_delete_matches(const ipv4_route_entry*entry,const ipv4_route_info*route);
 extern int ipv4_cleanup_register(void);
+extern void ipv4_fragment_expire(uint64_t now);
+extern void ipv4_fragment_device_cleanup(net_device*dev);
+extern int ipv4_fragment_reassemble(
+	net_device*dev,const void*packet,const struct iphdr*header,
+	size_t header_length,const void*data,size_t data_length,
+	size_t offset,bool more,uint8_t**out,size_t*out_length
+);
 
 extern int ipv4_route_lookup(uint32_t destination,uint32_t bound_ifindex,bool dont_route,ipv4_route_result*result);
 extern bool ipv4_destination_unicast_local(uint32_t destination);
@@ -120,6 +168,11 @@ extern int ipv4_output_ex_loop(
 	uint8_t protocol,uint32_t source,uint32_t destination,
 	const void*payload,size_t length,uint8_t ttl,uint32_t bound_ifindex,
 	bool nonblock,bool allow_broadcast,bool dont_route,bool multicast_loop
+);
+extern int ipv4_output_flow_loop(
+	const inet_flow*flow,uint8_t protocol,const void*payload,size_t length,
+	uint8_t ttl,bool nonblock,bool allow_broadcast,bool dont_route,
+	bool multicast_loop
 );
 
 extern int ipv4_backend_register(void);

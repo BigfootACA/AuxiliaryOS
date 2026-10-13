@@ -246,9 +246,8 @@ static int ipv4_inet_output(
 	bool invalid=!flow;
 	if(!invalid)invalid=flow->local.address.family!=AF_INET||flow->remote.address.family!=AF_INET;
 	if(unlikely(invalid))RET(EAFNOSUPPORT);
-	return ipv4_output_ex_loop(
-		protocol,flow->local.address.addr.v4,flow->remote.address.addr.v4,
-		data,length,hop_limit,flow->local.ifindex,nonblock,allow_broadcast,
+	return ipv4_output_flow_loop(
+		flow,protocol,data,length,hop_limit,nonblock,allow_broadcast,
 		dont_route,multicast_loop
 	);
 }
@@ -370,9 +369,13 @@ static void ipv4_deliver_raw(
 	net_device*dev,const struct iphdr*header,const void*packet,
 	size_t total,size_t header_length
 ){
-	inet_endpoint*selected[IPV4_SOCKET_MAX];
+	inet_endpoint**selected;
 	inet_endpoint*endpoint;
 	size_t count=0;
+	size_t i;
+
+	selected=malloc(sizeof(*selected)*IPV4_SOCKET_MAX);
+	if(unlikely(!selected))return;
 	spinlock_lock(&inet_socket_lock);
 	for(endpoint=inet_sockets;endpoint;endpoint=endpoint->next){
 		uint32_t bound_ifindex=0;
@@ -389,7 +392,7 @@ static void ipv4_deliver_raw(
 		spinlock_unlock(&endpoint->lock);
 	}
 	spinlock_unlock(&inet_socket_lock);
-	for(size_t i=0;i<count;i++){
+	for(i=0;i<count;i++){
 		endpoint=selected[i];
 		if(endpoint->type==SOCK_RAW)
 			(void)inet_enqueue(
@@ -404,6 +407,7 @@ static void ipv4_deliver_raw(
 		);
 		inet_endpoint_put(endpoint);
 	}
+	free(selected);
 }
 
 static int ipv4_input(
