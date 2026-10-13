@@ -10,16 +10,19 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<limits.h>
-#include<kernel/pci.h>
+#include<kernel/pci/pci.h>
 #include"pci-internal.h"
 
 struct bridge_limit{
-	uint64_t min,max;
+	uint64_t min;
+	uint64_t max;
 	bool valid;
 };
 
 struct bridge_ranges{
-	struct bridge_limit io,mem,pref;
+	struct bridge_limit io;
+	struct bridge_limit mem;
+	struct bridge_limit pref;
 };
 
 static pci_bus*bridge_child(pci_dev*bridge){

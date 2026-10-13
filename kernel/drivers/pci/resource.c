@@ -13,9 +13,9 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/pci.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/pci/pci.h>
 #include"pci-internal.h"
 
 static int probe_one_bar(pci_dev*dev,unsigned bar,unsigned*consumed){
@@ -56,13 +56,13 @@ static int probe_one_bar(pci_dev*dev,unsigned bar,unsigned*consumed){
 			if(!bits)return 0;
 			size=~bits+1;
 			base=((uint64_t)orig_hi<<32)|(orig&~0xfU);
-			}else{
-				uint32_t m=mask&~0xfU;
-				if(!m)return 0;
-				size=(uint32_t)(~m)+1U;
-				base=orig&~0xfU;
-				if(base>UINT32_MAX-size+1)base=0;
-			}
+		}else{
+			uint32_t m=mask&~0xfU;
+			if(!m)return 0;
+			size=(uint32_t)(~m)+1U;
+			base=orig&~0xfU;
+			if(base>UINT32_MAX-size+1)base=0;
+		}
 		res->flags=PCI_RESOURCE_MEM;
 		if(attr&BIT(3))res->flags|=PCI_RESOURCE_PREFETCH;
 		if(is64)res->flags|=PCI_RESOURCE_MEM64;
@@ -95,8 +95,7 @@ int pci_probe_bars(pci_dev*dev){
 	else if(dev->header_type==PCI_HEADER_TYPE_BRIDGE)count=2;
 	else return 0;
 	CHKRET(pci_read_config_word(dev,PCI_COMMAND,&command));
-	pci_write_config_word(dev,PCI_COMMAND,
-		command&~(PCI_COMMAND_IO|PCI_COMMAND_MEMORY));
+	pci_write_config_word(dev,PCI_COMMAND,command&~(PCI_COMMAND_IO|PCI_COMMAND_MEMORY));
 	for(i=0;i<count;i+=used){
 		int r;
 		used=1;
@@ -112,19 +111,27 @@ int pci_probe_bars(pci_dev*dev){
 
 static bool window_type(const struct pci_window*w,const struct pci_resource*r){
 	if(!!(w->flags&PCI_RESOURCE_IO)!=!!(r->flags&PCI_RESOURCE_IO))return false;
-	if((r->flags&PCI_RESOURCE_PREFETCH)&&
-		!(w->flags&PCI_RESOURCE_PREFETCH))return false;
+	if((r->flags&PCI_RESOURCE_PREFETCH)&&!(w->flags&PCI_RESOURCE_PREFETCH))return false;
 	return true;
 }
 
 static bool window_fits(
 	const struct pci_window*w,const struct pci_resource*res,bool assigned
 ){
-	if(assigned&&(res->bus_addr<w->bus_start||res->size>w->size||
-		res->bus_addr-w->bus_start>w->size-res->size))return false;
-	if(!(res->flags&(PCI_RESOURCE_IO|PCI_RESOURCE_MEM64))&&assigned&&
-		(res->bus_addr>UINT32_MAX||res->size>UINT32_MAX||
-		res->bus_addr>UINT32_MAX-res->size+1))return false;
+	uint64_t candidate;
+	bool outside=assigned&&(res->bus_addr<w->bus_start||res->size>w->size||res->bus_addr-w->bus_start>w->size-res->size);
+	bool exceeds_32=assigned&&(res->bus_addr>UINT32_MAX||res->size>UINT32_MAX||res->bus_addr>UINT32_MAX-res->size+1);
+	if(outside)return false;
+	if(!(res->flags&(PCI_RESOURCE_IO|PCI_RESOURCE_MEM64))&&exceeds_32)return false;
+	if(!assigned){
+		if(!res->size||res->size>w->size)return false;
+		candidate=round_up(w->next,res->size);
+		if(candidate<w->bus_start||candidate-w->bus_start>w->size-res->size)return false;
+		if(
+			!(res->flags&(PCI_RESOURCE_IO|PCI_RESOURCE_MEM64))&&
+			(candidate>UINT32_MAX||candidate>UINT32_MAX-res->size+1)
+		)return false;
+	}
 	return true;
 }
 
@@ -135,8 +142,7 @@ static struct pci_window*find_window(
 	for(unsigned i=0;i<host->window_count;i++){
 		struct pci_window*w=&host->windows[i];
 		if(!!(w->flags&PCI_RESOURCE_IO)!=!!(res->flags&PCI_RESOURCE_IO))continue;
-		if(!(res->flags&PCI_RESOURCE_PREFETCH)&&
-			(w->flags&PCI_RESOURCE_PREFETCH)){
+		if(!!(res->flags&PCI_RESOURCE_PREFETCH)!=!!(w->flags&PCI_RESOURCE_PREFETCH)){
 			if(window_fits(w,res,assigned))fallback=w;
 			continue;
 		}
@@ -156,8 +162,7 @@ static bool overlaps(
 			for(unsigned i=0;i<PCI_NUM_RESOURCES;i++){
 				struct pci_resource*r=&dev->resource[i];
 				if(r==self||!r->assigned||!r->size)continue;
-				if(!!(r->flags&PCI_RESOURCE_IO)!=
-					!!(self->flags&PCI_RESOURCE_IO))continue;
+				if(!!(r->flags&PCI_RESOURCE_IO)!=!!(self->flags&PCI_RESOURCE_IO))continue;
 				if(base<r->bus_addr+r->size&&r->bus_addr<base+size)return true;
 			}
 	return false;
@@ -166,7 +171,6 @@ static bool overlaps(
 static int map_resource(struct pci_resource*res,struct pci_window*w){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	res->cpu_addr=w->cpu_start+(res->bus_addr-w->bus_start);
-	if(res->flags&PCI_RESOURCE_IO)return 0;
 	if(res->cpu_addr>UINTN_MAX||res->size>SIZE_MAX)RET(EOVERFLOW);
 	res->virt=(void*)mm_map_kernel_phy_mem(
 		(uintn_t)res->cpu_addr,(size_t)res->size,MEM_MMIO,flags
@@ -205,12 +209,11 @@ static int assign_one(pci_host_bridge*host,pci_dev*dev,unsigned bar){
 	if(unlikely(!w))RET(ENOSPC);
 	if(r->assigned)return map_resource(r,w);
 	candidate=round_up(w->next,r->size);
-	while(candidate>=w->bus_start&&candidate-w->bus_start<=w->size-r->size&&
-		overlaps(host,r,candidate,r->size))candidate+=r->size;
-	if(candidate<w->bus_start||r->size>w->size||
-		candidate-w->bus_start>w->size-r->size||
-		(!(r->flags&(PCI_RESOURCE_IO|PCI_RESOURCE_MEM64))&&
-		(candidate>UINT32_MAX||candidate>UINT32_MAX-r->size+1)))RET(ENOSPC);
+	while(candidate>=w->bus_start&&candidate-w->bus_start<=w->size-r->size&&overlaps(host,r,candidate,r->size))candidate+=r->size;
+	if(
+		candidate<w->bus_start||r->size>w->size||candidate-w->bus_start>w->size-r->size||
+		(!(r->flags&(PCI_RESOURCE_IO|PCI_RESOURCE_MEM64))&&(candidate>UINT32_MAX||candidate>UINT32_MAX-r->size+1))
+	)RET(ENOSPC);
 	r->bus_addr=candidate,r->assigned=true,w->next=candidate+r->size;
 	if(write_bar(dev,bar)!=0){
 		r->bus_addr=0,r->assigned=false,w->next=candidate;
@@ -237,11 +240,12 @@ int pci_assign_resources(pci_host_bridge*host){
 		for(dev=bus->devices;dev;dev=dev->next)
 			for(unsigned i=0;i<PCI_NUM_RESOURCES;i++)if(
 				(r=assign_one(host,dev,i))!=0
-			){
-				if(!ret)ret=r;
-				log_warn("%s BAR%u (%llu bytes) unassigned: %s",
-					dev->name,i,(unsigned long long)dev->resource[i].size,
-					strerror(r));
+				){
+					if(!ret)ret=r;
+					log_warn(
+						"%s BAR%u (%llu bytes) unassigned: %s",
+						dev->name,i,(unsigned long long)dev->resource[i].size,strerror(r)
+					);
 			}
 	return ret;
 }
@@ -249,6 +253,7 @@ int pci_assign_resources(pci_host_bridge*host){
 int pci_enable_device(pci_dev*dev){
 	uint16_t command,enable=0;
 	if(unlikely(!dev))RET(EINVAL);
+	if(unlikely(dev->removed))RET(ENODEV);
 	for(unsigned i=0;i<PCI_NUM_RESOURCES;i++){
 		struct pci_resource*r=&dev->resource[i];
 		if(r->size&&!r->assigned)RET(ENOSPC);
@@ -262,8 +267,7 @@ int pci_enable_device(pci_dev*dev){
 void pci_disable_device(pci_dev*dev){
 	uint16_t command;
 	if(dev&&pci_read_config_word(dev,PCI_COMMAND,&command)==0)
-		pci_write_config_word(dev,PCI_COMMAND,
-			command&~(PCI_COMMAND_IO|PCI_COMMAND_MEMORY));
+		pci_write_config_word(dev,PCI_COMMAND,command&~(PCI_COMMAND_IO|PCI_COMMAND_MEMORY));
 }
 
 static void command_bit(pci_dev*dev,uint16_t bit,bool set){
@@ -272,15 +276,21 @@ static void command_bit(pci_dev*dev,uint16_t bit,bool set){
 		pci_write_config_word(dev,PCI_COMMAND,set?command|bit:command&~bit);
 }
 
-void pci_set_master(pci_dev*dev){command_bit(dev,PCI_COMMAND_MASTER,true);}
-void pci_clear_master(pci_dev*dev){command_bit(dev,PCI_COMMAND_MASTER,false);}
+void pci_set_master(pci_dev*dev){
+	command_bit(dev,PCI_COMMAND_MASTER,true);
+}
+void pci_clear_master(pci_dev*dev){
+	command_bit(dev,PCI_COMMAND_MASTER,false);
+}
 void*pci_iomap(pci_dev*dev,unsigned bar){
-	if(!dev||bar>=PCI_NUM_RESOURCES)return NULL;
+	if(!dev||dev->removed||bar>=PCI_NUM_RESOURCES)return NULL;
 	return dev->resource[bar].virt;
 }
 uint64_t pci_resource_start(const pci_dev*dev,unsigned bar){
-	return dev&&bar<PCI_NUM_RESOURCES?dev->resource[bar].cpu_addr:0;
+	return dev&&!dev->removed&&bar<PCI_NUM_RESOURCES?
+		dev->resource[bar].cpu_addr:0;
 }
 uint64_t pci_resource_len(const pci_dev*dev,unsigned bar){
-	return dev&&bar<PCI_NUM_RESOURCES?dev->resource[bar].size:0;
+	return dev&&!dev->removed&&bar<PCI_NUM_RESOURCES?
+		dev->resource[bar].size:0;
 }

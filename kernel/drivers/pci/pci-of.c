@@ -10,9 +10,10 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/irq.h>
-#include<kernel/pci.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/of.h>
+#include<kernel/pci/pci.h>
 
 static int node_cells(fdt fdt,int node,const char*name,int fallback){
 	int len;
@@ -73,15 +74,23 @@ int pci_of_map_irq(pci_dev*dev){
 		int parent,pac,pic,cells;
 		const fdt32_t*parent_spec;
 		phandle=fdt32_to_cpu(imap[child_cells]);
-		parent=fdt_node_offset_by_phandle(tree,phandle);
-		if(parent<0)break;
+		if(of_find_node_offset_by_phandle(tree,phandle,&parent)!=0)break;
 		pac=node_cells(tree,parent,"#address-cells",0);
 		pic=node_cells(tree,parent,"#interrupt-cells",0);
 		cells=child_cells+1+pac+pic;
 		if(cells<=child_cells+1||len<cells*4)break;
 		parent_spec=imap+child_cells+1+pac;
-		if(child_match(imap,child,mask,child_cells))
+		if(child_match(imap,child,mask,child_cells)){
+			irq_fwspec spec={.fdt=tree,.node=parent};
+			unsigned irq;
+			if(pic>0&&pic<=(int)IRQ_FWSPEC_CELLS){
+				spec.param_count=(unsigned)pic;
+				for(int i=0;i<pic;i++)
+					spec.param[i]=fdt32_to_cpu(parent_spec[i]);
+				if(irq_domain_resolve(&spec,&irq,NULL)==0)return (int)irq;
+			}
 			return gic_irq(parent_spec,pic);
+		}
 		imap+=cells,len-=cells*4;
 	}
 	fallback:

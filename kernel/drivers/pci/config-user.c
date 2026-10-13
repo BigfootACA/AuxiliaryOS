@@ -11,7 +11,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<string.h>
-#include<kernel/pci.h>
+#include<kernel/pci/pci.h>
 #include"pci-internal.h"
 
 static size_t config_size(const pci_dev*dev){

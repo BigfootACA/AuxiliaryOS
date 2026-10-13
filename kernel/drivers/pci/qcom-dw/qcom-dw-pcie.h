@@ -1,0 +1,345 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef KERNEL_DRIVERS_PCI_QCOM_DW_PCIE_H
+#define KERNEL_DRIVERS_PCI_QCOM_DW_PCIE_H
+
+#define TAG "qcom-dw-pcie"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/dma.h>
+#include<kernel/connections/gpio.h>
+#include<kernel/soc/interconnect.h>
+#include<kernel/pci/pci.h>
+#include<kernel/soc/phy.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/power/regulator.h>
+#include<kernel/soc/reset.h>
+#include<platform.h>
+
+#define QCOM_PCIE_MAX_CLOCKS 13U
+#define QCOM_PCIE_MAX_RESETS 12U
+#define QCOM_PCIE_MAX_SUPPLIES 4U
+#define QCOM_PCIE_MAX_PORTS 16U
+#define QCOM_PCIE_MAX_PERST 32U
+#define QCOM_PCIE_MAX_CONSUMERS 32U
+#define QCOM_PCIE_MAX_MSI_BANKS 8U
+#define QCOM_PCIE_MSI_PER_BANK 32U
+#define QCOM_PCIE_MAX_GICM_MSI 32U
+#define QCOM_PCIE_MAX_ATU_REGIONS 256U
+#define QCOM_PCIE_DOWNSTREAM_SID_ENTRIES 16U
+#define QCOM_PCIE_NO_PROBE_ENUMERATION BIT(0)
+#define QCOM_PCIE_NO_WAKE_ENUMERATION BIT(1)
+#define QCOM_PCIE_BOOT_OPTION_MASK (QCOM_PCIE_NO_PROBE_ENUMERATION|QCOM_PCIE_NO_WAKE_ENUMERATION)
+
+#define PARF_SYS_CTRL 0x000U
+#define PARF_PM_CTRL 0x020U
+#define PARF_PCS_DEEMPH 0x034U
+#define PARF_PCS_SWING 0x038U
+#define PARF_PHY_CTRL 0x040U
+#define PARF_PHY_REFCLK 0x04cU
+#define PARF_CONFIG_BITS 0x050U
+#define PARF_DBI_BASE_ADDR 0x168U
+#define PARF_SLV_ADDR_SPACE_SIZE 0x16cU
+#define PARF_MHI_CLOCK_RESET_CTRL 0x174U
+#define PARF_AXI_MSTR_WR_ADDR_HALT 0x178U
+#define PARF_AXI_MSTR_WR_ADDR_HALT_V2 0x1a8U
+#define PARF_Q2A_FLUSH 0x1acU
+#define PARF_LTSSM 0x1b0U
+#define PARF_SID_OFFSET 0x234U
+#define PARF_BDF_TRANSLATE_CFG 0x24cU
+#define PARF_BDF_TRANSLATE_N 0x250U
+#define PARF_BDF_TO_SID_TABLE_N 0x2000U
+#define PARF_BDF_TO_SID_CFG 0x2c00U
+#define PARF_DBI_BASE_ADDR_V2 0x350U
+#define PARF_DBI_BASE_ADDR_V2_HI 0x354U
+#define PARF_SLV_ADDR_SPACE_SIZE_V2 0x358U
+#define PARF_SLV_ADDR_SPACE_SIZE_V2_HI 0x35cU
+#define PARF_NO_SNOOP_OVERRIDE 0x3d4U
+#define PARF_ATU_BASE_ADDR 0x634U
+#define PARF_ATU_BASE_ADDR_HI 0x638U
+#define PARF_DEVICE_TYPE 0x1000U
+
+#define ELBI_SYS_CTRL 0x004U
+#define AXI_MSTR_RESP_COMP_CTRL0 0x818U
+#define AXI_MSTR_RESP_COMP_CTRL1 0x81cU
+
+#define MAC_PHY_POWERDOWN_IN_P2_D_MUX_EN BIT(29)
+#define MST_WAKEUP_EN BIT(13)
+#define SLV_WAKEUP_EN BIT(12)
+#define MSTR_ACLK_CGC_DIS BIT(10)
+#define SLV_ACLK_CGC_DIS BIT(9)
+#define CORE_CLK_CGC_DIS BIT(6)
+#define AUX_PWR_DET BIT(4)
+#define L23_CLK_RMV_DIS BIT(2)
+#define L1_CLK_RMV_DIS BIT(1)
+#define REQ_NOT_ENTR_L1 BIT(5)
+#define PHY_TEST_PWR_DOWN BIT(0)
+#define PHY_REFCLK_SSP_EN BIT(16)
+#define PHY_REFCLK_USE_PAD BIT(12)
+#define PHY_CTRL_TX0_TERM_MASK (0x1fU<<16)
+#define AHB_CLK_EN BIT(0)
+#define MSTR_AXI_CLK_EN BIT(1)
+#define MHI_BYPASS BIT(4)
+#define AXI_MSTR_HALT_EN BIT(31)
+#define PARF_LTSSM_EN BIT(8)
+#define WR_NO_SNOOP_OVERRIDE_EN BIT(1)
+#define RD_NO_SNOOP_OVERRIDE_EN BIT(3)
+#define DEVICE_TYPE_RC 0x4U
+#define BDF_TO_SID_BYPASS BIT(0)
+#define ELBI_SYS_CTRL_LT_ENABLE BIT(0)
+#define SLV_ADDR_SPACE_SZ 0x80000000U
+#define DOWNSTREAM_SLV_ADDR_SPACE_SZ 0x01000000U
+#define DOWNSTREAM_SYS_CTRL 0x365eU
+#define DOWNSTREAM_PHY_READY BIT(6)
+
+#define PCIE_PORT_AFR 0x70cU
+#define PCIE_PORT_LINK_CONTROL 0x710U
+#define PCIE_PORT_DLL_LINK_EN BIT(5)
+#define PCIE_PORT_FAST_LINK_MODE BIT(7)
+#define PCIE_PORT_LINK_MODE_MASK (0x3fU<<16)
+#define PCIE_LINK_WIDTH_SPEED_CONTROL 0x80cU
+#define PCIE_LINK_WIDTH_MASK (0x1fU<<8)
+#define PCIE_SPEED_CHANGE BIT(17)
+#define PCIE_MSI_ADDR_LO 0x820U
+#define PCIE_MSI_ADDR_HI 0x824U
+#define PCIE_MSI_INTR_ENABLE(bank) (0x828U+(bank)*12U)
+#define PCIE_MSI_INTR_MASK(bank) (0x82cU+(bank)*12U)
+#define PCIE_MSI_INTR_STATUS(bank) (0x830U+(bank)*12U)
+#define PCIE_MISC_CONTROL_1 0x8bcU
+#define PCIE_DBI_RO_WR_EN BIT(0)
+#define PCIE_VERSION_NUMBER 0x8f8U
+#define GEN3_RELATED_OFF 0x890U
+#define GEN3_RXEQ_RGRDLESS_RXTS BIT(13)
+#define GEN3_ZRXDC_NONCOMPL BIT(0)
+#define PCIE_GEN3_EQ_CONTROL 0x8a8U
+#define PCIE_GEN3_EQ_FB_MODE_DIR_CHANGE 0x8acU
+#define PCIE_GEN3_MISC_CONTROL 0x8bcU
+#define PCIE_GEN3_SPCIE_CAP 0x154U
+#define PCIE_AUX_CLK_FREQ_REG 0xb40U
+#define PCIE_DEVICE_CONTROL_STATUS 0x078U
+
+#define PCIE_ATU_VIEWPORT 0x900U
+#define PCIE_ATU_VIEWPORT_BASE 0x904U
+#define PCIE_ATU_UNROLL_OFFSET 0x300000U
+#define PCIE_ATU_UNROLL_STRIDE 0x200U
+#define PCIE_ATU_REGION_CTRL1 0x000U
+#define PCIE_ATU_REGION_CTRL2 0x004U
+#define PCIE_ATU_LOWER_BASE 0x008U
+#define PCIE_ATU_UPPER_BASE 0x00cU
+#define PCIE_ATU_LIMIT 0x010U
+#define PCIE_ATU_LOWER_TARGET 0x014U
+#define PCIE_ATU_UPPER_TARGET 0x018U
+#define PCIE_ATU_UPPER_LIMIT 0x020U
+#define PCIE_ATU_INCREASE_REGION_SIZE BIT(13)
+#define PCIE_ATU_ENABLE BIT(31)
+#define PCIE_ATU_TYPE_MEM 0U
+#define PCIE_ATU_TYPE_IO 2U
+#define PCIE_ATU_TYPE_CFG0 4U
+#define PCIE_ATU_TYPE_CFG1 5U
+#define DW_PCIE_VER_460A 0x3436302aU
+
+#define PCI_COMMAND_SERR BIT(8)
+#define PCI_EXP_LNKCAP 0x0cU
+#define PCI_EXP_LNKCAP_SLS 0x0000000fU
+#define PCI_EXP_LNKCAP_MLW 0x000003f0U
+#define PCI_EXP_LNKCAP_ASPMS 0x00000c00U
+#define PCI_EXP_LNKCAP_ASPM_L0S BIT(10)
+#define PCI_EXP_LNKSTA 0x12U
+#define PCI_EXP_LNKSTA_CLS 0x000fU
+#define PCI_EXP_LNKSTA_NLW 0x03f0U
+#define PCI_EXP_LNKSTA_NLW_SHIFT 4U
+#define PCI_EXP_LNKSTA_DLLLA 0x2000U
+#define PCI_EXP_SLTCAP 0x14U
+#define PCI_EXP_SLTCAP_NCCS 0x00040000U
+#define PCI_EXP_DEVCTL2 0x28U
+#define PCI_EXP_DEVCTL2_COMP_TMOUT_DIS 0x0010U
+#define PCI_EXP_LNKCTL2 0x30U
+
+#define QCOM_SYS_CTRL_COMMON (MST_WAKEUP_EN|SLV_WAKEUP_EN|MSTR_ACLK_CGC_DIS|SLV_ACLK_CGC_DIS|CORE_CLK_CGC_DIS|AUX_PWR_DET|L23_CLK_RMV_DIS|L1_CLK_RMV_DIS)
+
+typedef enum qcom_pcie_ip{
+	QCOM_PCIE_1_0_0,
+	QCOM_PCIE_1_9_0,
+	QCOM_PCIE_1_21_0,
+	QCOM_PCIE_1_34_0,
+	QCOM_PCIE_2_1_0,
+	QCOM_PCIE_2_3_2,
+	QCOM_PCIE_2_3_3,
+	QCOM_PCIE_2_4_0,
+	QCOM_PCIE_2_7_0,
+	QCOM_PCIE_2_9_0,
+	QCOM_PCIE_FIRMWARE,
+}qcom_pcie_ip;
+
+typedef struct qcom_pcie_cfg{
+	qcom_pcie_ip ip;
+	bool no_l0s;
+	bool override_no_snoop;
+	bool config_sid;
+	bool firmware_managed;
+	bool downstream_binding;
+}qcom_pcie_cfg;
+
+typedef struct qcom_pcie qcom_pcie;
+
+typedef struct qcom_pcie_port{
+	phy*lane;
+	bool initialized;
+	bool powered;
+}qcom_pcie_port;
+
+typedef struct qcom_pcie_msi_parent{
+	qcom_pcie*pcie;
+	unsigned bank;
+	unsigned irq;
+	irq_type type;
+	bool registered;
+}qcom_pcie_msi_parent;
+
+struct qcom_pcie{
+	device*dev;
+	const qcom_pcie_cfg*cfg;
+	pci_host_bridge host;
+	device_mem*parf_res;
+	device_mem*phy_res;
+	device_mem*dbi_res;
+	device_mem*elbi_res;
+	device_mem*atu_res;
+	device_mem*config_res;
+	device_mem*mhi_res;
+	uint8_t*parf;
+	uint8_t*phy;
+	uint8_t*dbi;
+	uint8_t*elbi;
+	uint8_t*atu;
+	uint8_t*config;
+	uint8_t*mhi;
+	size_t parf_size;
+	size_t phy_size;
+	size_t dbi_size;
+	size_t elbi_size;
+	size_t atu_size;
+	size_t config_size;
+	size_t mhi_size;
+	clk*clocks[QCOM_PCIE_MAX_CLOCKS];
+	uint64_t clock_rates[QCOM_PCIE_MAX_CLOCKS];
+	reset_control*resets[QCOM_PCIE_MAX_RESETS];
+	regulator*supplies[QCOM_PCIE_MAX_SUPPLIES];
+	icc_path*icc_mem;
+	icc_path*icc_cpu;
+	const char*supply_names[QCOM_PCIE_MAX_SUPPLIES];
+	bool clock_enabled[QCOM_PCIE_MAX_CLOCKS];
+	bool reset_asserted[QCOM_PCIE_MAX_RESETS];
+	bool reset_touched[QCOM_PCIE_MAX_RESETS];
+	bool supply_enabled[QCOM_PCIE_MAX_SUPPLIES];
+	unsigned clock_count;
+	unsigned pipe_clock_index;
+	unsigned reset_count;
+	unsigned supply_count;
+	qcom_pcie_port ports[QCOM_PCIE_MAX_PORTS];
+	unsigned port_count;
+	gpio_desc*perst[QCOM_PCIE_MAX_PERST];
+	bool perst_legacy_active_low[QCOM_PCIE_MAX_PERST];
+	unsigned perst_count;
+	device consumers[QCOM_PCIE_MAX_CONSUMERS];
+	unsigned consumer_count;
+	spinlock config_lock;
+	spinlock irq_lock;
+	spinlock msi_lock;
+	irq_chip msi_chip;
+	irq_domain*msi_domain;
+	qcom_pcie_msi_parent msi_parent[QCOM_PCIE_MAX_MSI_BANKS];
+	unsigned gicm_irqs[QCOM_PCIE_MAX_GICM_MSI];
+	irq_type gicm_types[QCOM_PCIE_MAX_GICM_MSI];
+	uint32_t msi_used[QCOM_PCIE_MAX_MSI_BANKS];
+	uint32_t msi_mask[QCOM_PCIE_MAX_MSI_BANKS];
+	unsigned msi_bank_count;
+	unsigned msi_vector_count;
+	uint64_t msi_gicm_address;
+	uint32_t msi_gicm_base;
+	void*msi_doorbell;
+	dma_addr_t msi_doorbell_dma;
+	bool msi_controller_registered;
+	bool msi_gicm;
+	const struct pci_window*shared_io;
+	uint64_t atu_region_limit;
+	uint64_t atu_region_align;
+	unsigned atu_region_count;
+	uint32_t version;
+	const fdt32_t*phy_sequence;
+	unsigned phy_sequence_count;
+	unsigned phy_status_offset;
+	unsigned downstream_slv_size;
+	unsigned endpoint_latency_ms;
+	unsigned num_lanes;
+	unsigned max_link_speed;
+	unsigned boot_option;
+	bool atu_unrolled;
+	bool atu_upper_limit;
+	bool native_ecam;
+	bool resources_enabled;
+	bool ltssm_enabled;
+	bool host_registered;
+};
+
+extern bool qcom_pcie_property_present(qcom_pcie*pcie,const char*name);
+extern device_mem*qcom_pcie_nth_resource(device*dev,unsigned index);
+extern device_mem*qcom_pcie_named_resource(device*dev,const char*name);
+extern int qcom_pcie_parse_host(qcom_pcie*pcie,fdt tree,int node);
+extern int qcom_pcie_parse_ranges(qcom_pcie*pcie,fdt tree,int node);
+extern int qcom_pcie_parse_downstream_clock(
+	qcom_pcie*pcie,const char*name,unsigned clock_index,
+	const fdt32_t*rate_property,unsigned rate_count
+);
+extern int qcom_pcie_parse_downstream_resources(qcom_pcie*pcie);
+extern uint32_t qcom_pcie_dbi_read32(qcom_pcie*pcie,unsigned reg);
+extern void qcom_pcie_dbi_write32(qcom_pcie*pcie,unsigned reg,uint32_t value);
+extern void qcom_pcie_dbi_ro_write(qcom_pcie*pcie,bool enable);
+extern int qcom_pcie_parf_write(qcom_pcie*pcie,unsigned reg,uint32_t value);
+extern int qcom_pcie_parf_update(qcom_pcie*pcie,unsigned reg,uint32_t clear,uint32_t set);
+extern int qcom_pcie_detect_iatu(qcom_pcie*pcie);
+extern int qcom_pcie_program_atu(qcom_pcie*pcie,unsigned region,uint32_t type,uint64_t cpu,uint64_t target,uint64_t size);
+extern int qcom_pcie_program_window(qcom_pcie*pcie,unsigned region,const struct pci_window*window);
+extern int qcom_pcie_program_windows(qcom_pcie*pcie);
+extern void qcom_pcie_disable_iatu(qcom_pcie*pcie);
+extern unsigned qcom_pcie_find_capability(qcom_pcie*pcie,uint8_t id);
+extern int qcom_pcie_setup_root(qcom_pcie*pcie);
+extern bool qcom_pcie_link_up(qcom_pcie*pcie);
+extern void qcom_pcie_interconnect_release(qcom_pcie*pcie);
+extern int qcom_pcie_interconnect_init(qcom_pcie*pcie);
+extern int qcom_pcie_interconnect_update(qcom_pcie*pcie);
+extern int qcom_pcie_config_read(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned where,unsigned size,uint32_t*value);
+extern int qcom_pcie_config_write(pci_host_bridge*host,uint8_t bus,uint8_t devfn,unsigned where,unsigned size,uint32_t value);
+extern int qcom_pcie_parse_ports(qcom_pcie*pcie);
+extern int qcom_pcie_map_resources(qcom_pcie*pcie);
+extern int qcom_pcie_get_resources(qcom_pcie*pcie);
+extern int qcom_pcie_enable_resources(qcom_pcie*pcie);
+extern int qcom_pcie_enable_downstream_resources(qcom_pcie*pcie);
+extern int qcom_pcie_power_phys(qcom_pcie*pcie);
+extern int qcom_pcie_post_init(qcom_pcie*pcie);
+extern int qcom_pcie_post_init_downstream(qcom_pcie*pcie);
+extern int qcom_pcie_config_downstream_sid(qcom_pcie*pcie);
+extern int qcom_pcie_config_sid(qcom_pcie*pcie);
+extern int qcom_pcie_cleanup_msi(qcom_pcie*pcie);
+extern int qcom_pcie_setup_msi(qcom_pcie*pcie);
+
+#endif
