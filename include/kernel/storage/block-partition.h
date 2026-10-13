@@ -9,6 +9,7 @@ typedef enum blk_partition_scheme{
 	BLK_PARTITION_NONE,
 	BLK_PARTITION_MBR,
 	BLK_PARTITION_GPT,
+	BLK_PARTITION_ELTORITO,
 }blk_partition_scheme;
 
 /* GUID byte arrays retain the on-disk GPT mixed-endian representation. */
@@ -27,6 +28,8 @@ typedef struct blk_partition_info{
 	uint64_t gpt_attributes;
 	/* Preserve the standard GPT entry, including its original UTF-16 name. */
 	uint8_t gpt_entry[128];
+	uint32_t boot_entry;
+	uint8_t boot_platform;
 }blk_partition_info;
 
 #endif

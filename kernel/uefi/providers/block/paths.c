@@ -37,7 +37,17 @@ int efi_block_device_path(efi_block_device*device,const efi_block_device*parent)
 		memcpy(backing->path,parent_backing->path,used);
 	}
 	const blk_partition_info*partition=&device->record.partition;
-	if(parent&&partition->scheme!=BLK_PARTITION_NONE){
+	if(parent&&partition->scheme==BLK_PARTITION_ELTORITO){
+		cdrom_device_path node={
+			.header={MEDIA_DEVICE_PATH,MEDIA_CDROM_DP,sizeof(cdrom_device_path)},
+			.boot_entry=partition->boot_entry,
+			.part_start=partition->start_lba,
+			.part_size=partition->size_lba,
+		};
+		if(sizeof(node)+used+sizeof(efi_device_path_protocol)>sizeof(backing->path))return E2BIG;
+		memcpy(backing->path+used,&node,sizeof(node));
+		used+=sizeof(node);
+	}else if(parent&&partition->scheme!=BLK_PARTITION_NONE){
 		harddrive_device_path node={
 			.header={MEDIA_DEVICE_PATH,MEDIA_HARDDRIVE_DP,sizeof(harddrive_device_path)},
 			.part_number=partition->number,
@@ -90,6 +100,6 @@ void efi_block_partition_info(efi_block_device*device){
 			info->system=!memcmp(partition->type_guid,&system_partition_guid,sizeof(system_partition_guid));
 			memcpy(&info->info.gpt,partition->gpt_entry,sizeof(info->info.gpt));
 			break;
-		case BLK_PARTITION_NONE:info->type=EFI_PARTITION_OTHER;break;
+		case BLK_PARTITION_NONE:case BLK_PARTITION_ELTORITO:info->type=EFI_PARTITION_OTHER;break;
 	}
 }
