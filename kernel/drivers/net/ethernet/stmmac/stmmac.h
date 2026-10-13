@@ -6,21 +6,23 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/irq.h>
-#include<kernel/log.h>
-#include<kernel/spinlock.h>
-#include<kernel/dma.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
-#include<kernel/mdio.h>
-#include<kernel/mmio.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/soc/dma.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/net/mdio.h>
+#include<kernel/mm/mmio.h>
 #include<kernel/net/phy.h>
-#include<kernel/netdevice.h>
-#include<kernel/reset.h>
-#include<kernel/task.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/soc/reset.h>
 
 #define STMMAC_RX_RING_SIZE 64U
 #define STMMAC_TX_RING_SIZE 64U
@@ -68,6 +70,8 @@ struct stmmac_hw_ops{
 struct stmmac_platform_data{
 	const stmmac_hw_ops*ops;
 	int(*setup)(stmmac_priv*priv);
+	int(*fix_mac_speed)(stmmac_priv*priv,int speed);
+	int(*teardown)(stmmac_priv*priv);
 	void(*cleanup)(stmmac_priv*priv);
 	void*private;
 };
@@ -99,12 +103,15 @@ struct stmmac_priv{
 	task*rx_worker;
 	void*glue;
 	bool irq_claimed;
+	bool clock_enabled;
 	bool opened;
 	bool rx_pending;
+	bool rx_active;
 	bool stopping;
 };
 
 extern int stmmac_probe(device*dev,const stmmac_platform_data*plat);
+extern int stmmac_remove(device*dev);
 extern const stmmac_hw_ops stmmac_dwmac1000_ops;
 extern const stmmac_hw_ops stmmac_dwmac4_ops;
 extern const stmmac_hw_ops stmmac_sun8i_ops;

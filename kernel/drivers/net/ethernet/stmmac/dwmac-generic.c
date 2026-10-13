@@ -8,13 +8,13 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/irq.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
 #include<platform.h>
 #include"stmmac.h"
 
@@ -143,8 +143,7 @@ static unsigned dwmac_mdio_divider(stmmac_priv*priv){
 	return 2;
 }
 
-static void dwmac_set_address(stmmac_priv*priv,unsigned high_reg,
-	unsigned low_reg,const uint8_t mac[6]){
+static void dwmac_set_address(stmmac_priv*priv,unsigned high_reg,unsigned low_reg,const uint8_t mac[6]){
 	uint32_t high=(uint32_t)mac[4]|((uint32_t)mac[5]<<8);
 	uint32_t low=(uint32_t)mac[0]|((uint32_t)mac[1]<<8)|
 		((uint32_t)mac[2]<<16)|((uint32_t)mac[3]<<24);
@@ -159,13 +158,14 @@ static int dwmac3_reset(stmmac_priv*priv){
 
 static int dwmac3_init(stmmac_priv*priv){
 	if(priv->rx_desc_dma>UINT32_MAX||priv->tx_desc_dma>UINT32_MAX)return EOVERFLOW;
-	stmmac_write(priv,DMA3_BUS_MODE,
-		DMA3_BUS_PBL|DMA3_BUS_RPBL|DMA3_BUS_USP|DMA3_BUS_AAL);
+	stmmac_write(priv,DMA3_BUS_MODE,DMA3_BUS_PBL|DMA3_BUS_RPBL|DMA3_BUS_USP|DMA3_BUS_AAL);
 	stmmac_write(priv,DMA3_RX_BASE,(uint32_t)priv->rx_desc_dma);
 	stmmac_write(priv,DMA3_TX_BASE,(uint32_t)priv->tx_desc_dma);
 	stmmac_write(priv,DMA3_STATUS,UINT32_MAX);
-	stmmac_write(priv,DMA3_CONTROL,DMA3_CONTROL_OSF|DMA3_CONTROL_TSF|
-		DMA3_CONTROL_RSF|DMA3_CONTROL_FTF);
+	stmmac_write(
+		priv,DMA3_CONTROL,
+		DMA3_CONTROL_OSF|DMA3_CONTROL_TSF|DMA3_CONTROL_RSF|DMA3_CONTROL_FTF
+	);
 	stmmac_write(priv,DMA3_INT_ENABLE,DMA3_INT_MASK);
 	return 0;
 }
@@ -252,11 +252,19 @@ static int dwmac3_mdio_write(stmmac_priv*priv,int addr,int reg,uint16_t value){
 }
 
 const stmmac_hw_ops stmmac_dwmac1000_ops={
-	.name="Synopsys DWMAC 3.x",.reset=dwmac3_reset,.init=dwmac3_init,
-	.start=dwmac3_start,.stop=dwmac3_stop,.kick_tx=dwmac3_kick_tx,
-	.kick_rx=dwmac3_kick_rx,.irq_status=dwmac3_irq,.set_mac=dwmac3_set_mac,
-	.set_filter=dwmac3_set_filter,.set_link=dwmac3_set_link,
-	.mdio_read=dwmac3_mdio_read,.mdio_write=dwmac3_mdio_write,
+	.name="Synopsys DWMAC 3.x",
+	.reset=dwmac3_reset,
+	.init=dwmac3_init,
+	.start=dwmac3_start,
+	.stop=dwmac3_stop,
+	.kick_tx=dwmac3_kick_tx,
+	.kick_rx=dwmac3_kick_rx,
+	.irq_status=dwmac3_irq,
+	.set_mac=dwmac3_set_mac,
+	.set_filter=dwmac3_set_filter,
+	.set_link=dwmac3_set_link,
+	.mdio_read=dwmac3_mdio_read,
+	.mdio_write=dwmac3_mdio_write,
 };
 
 static int dwmac4_reset(stmmac_priv*priv){
@@ -282,11 +290,11 @@ static int dwmac4_init(stmmac_priv*priv){
 	value=stmmac_read(priv,GMAC4_RXQ_CTRL0);
 	stmmac_write(priv,GMAC4_RXQ_CTRL0,(value&~3U)|2U);
 	stmmac_write(priv,DMA4_STATUS,UINT32_MAX);
-	stmmac_write(priv,DMA4_INT_ENABLE,
-		(stmmac_read(priv,0x110)&0xffU)>=0x41?
-		DMA4_INT_ENABLE_410:DMA4_INT_ENABLE_400);
-	stmmac_write(priv,DMA4_RX_TAIL,
-		(uint32_t)(priv->rx_desc_dma+STMMAC_RX_RING_SIZE*sizeof(stmmac_desc)));
+	stmmac_write(
+		priv,DMA4_INT_ENABLE,
+		(stmmac_read(priv,0x110)&0xffU)>=0x41?DMA4_INT_ENABLE_410:DMA4_INT_ENABLE_400
+	);
+	stmmac_write(priv,DMA4_RX_TAIL,(uint32_t)(priv->rx_desc_dma+STMMAC_RX_RING_SIZE*sizeof(stmmac_desc)));
 	return 0;
 }
 
@@ -373,12 +381,21 @@ static int dwmac4_mdio_write(stmmac_priv*priv,int addr,int reg,uint16_t value){
 }
 
 const stmmac_hw_ops stmmac_dwmac4_ops={
-	.name="Synopsys DWMAC4",.descriptor_v4=true,.dma_64bit=true,
-	.reset=dwmac4_reset,.init=dwmac4_init,.start=dwmac4_start,
-	.stop=dwmac4_stop,.kick_tx=dwmac4_kick_tx,.kick_rx=dwmac4_kick_rx,
-	.irq_status=dwmac4_irq,.set_mac=dwmac4_set_mac,
-	.set_filter=dwmac4_set_filter,.set_link=dwmac4_set_link,
-	.mdio_read=dwmac4_mdio_read,.mdio_write=dwmac4_mdio_write,
+	.name="Synopsys DWMAC4",
+	.descriptor_v4=true,
+	.dma_64bit=true,
+	.reset=dwmac4_reset,
+	.init=dwmac4_init,
+	.start=dwmac4_start,
+	.stop=dwmac4_stop,
+	.kick_tx=dwmac4_kick_tx,
+	.kick_rx=dwmac4_kick_rx,
+	.irq_status=dwmac4_irq,
+	.set_mac=dwmac4_set_mac,
+	.set_filter=dwmac4_set_filter,
+	.set_link=dwmac4_set_link,
+	.mdio_read=dwmac4_mdio_read,
+	.mdio_write=dwmac4_mdio_write,
 };
 
 static const stmmac_platform_data dwmac3_platform={.ops=&stmmac_dwmac1000_ops};
@@ -394,6 +411,12 @@ static of_match dwmac_generic_of_match[]={
 	{"snps,dwmac-3.72a",&dwmac3_platform},
 	{"snps,dwmac-4.00",&dwmac4_platform},
 	{"snps,dwmac-4.10a",&dwmac4_platform},
+	{"snps,dwmac-4.20a",&dwmac4_platform},
+	{"snps,dwmac-5.00a",&dwmac4_platform},
+	{"snps,dwmac-5.10a",&dwmac4_platform},
+	{"snps,dwmac-5.20",&dwmac4_platform},
+	{"snps,dwmac-5.30a",&dwmac4_platform},
+	{"snps,dwmac-5.40a",&dwmac4_platform},
 	{"snps,dwmac",&dwmac3_platform},
 	{NULL,NULL},
 };
@@ -405,10 +428,18 @@ static int dwmac_generic_probe(device*dev){
 }
 
 static driver dwmac_generic_driver={
-	.id="stmmac",.name="Synopsys DesignWare Ethernet MAC",.type=DRIVER_NET,
-	.data_size=sizeof(stmmac_priv),.probe=dwmac_generic_probe,
+	.id="stmmac",
+	.name="Synopsys DesignWare Ethernet MAC",
+	.type=DRIVER_NET,
+	.data_size=sizeof(stmmac_priv),
+	.probe=dwmac_generic_probe,
+	.remove=stmmac_remove,
 	.of=dwmac_generic_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 
 REGISTER_DRIVER(dwmac_generic_driver);

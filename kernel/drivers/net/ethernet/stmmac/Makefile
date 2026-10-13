@@ -1,5 +1,9 @@
-target-kernel-drivers-stmmac += $(O)/kernel/drivers/net/ethernet/stmmac/stmmac-core.c.o
-target-kernel-drivers-stmmac += $(O)/kernel/drivers/net/ethernet/stmmac/dwmac-generic.c.o
-target-kernel-drivers-stmmac += $(O)/kernel/drivers/net/ethernet/stmmac/dwmac-sun8i.c.o
-$(O)/kernel/drivers/net/ethernet/stmmac/builtin.a: $(target-kernel-drivers-stmmac)
-target-kernel-drivers += $(O)/kernel/drivers/net/ethernet/stmmac/builtin.a
+include $(TOPDIR)/kernel/drivers/net/ethernet/stmmac/stmmac-core/Makefile
+include $(TOPDIR)/kernel/drivers/net/ethernet/stmmac/dwmac-rk/Makefile
+include $(TOPDIR)/kernel/drivers/net/ethernet/stmmac/dwmac-sun8i/Makefile
+target-kernel-drivers-net-ethernet-stmmac += $(target-kernel-drivers-net-ethernet-stmmac-stmmac-core)
+target-kernel-drivers-net-ethernet-stmmac += $(O)/kernel/drivers/net/ethernet/stmmac/dwmac-generic.c.o
+target-kernel-drivers-net-ethernet-stmmac += $(target-kernel-drivers-net-ethernet-stmmac-dwmac-rk)
+target-kernel-drivers-net-ethernet-stmmac += $(target-kernel-drivers-net-ethernet-stmmac-dwmac-sun8i)
+$(O)/kernel/drivers/net/ethernet/stmmac/builtin.a: $(target-kernel-drivers-net-ethernet-stmmac)
+target-kernel-drivers-net-ethernet += $(O)/kernel/drivers/net/ethernet/stmmac/builtin.a
