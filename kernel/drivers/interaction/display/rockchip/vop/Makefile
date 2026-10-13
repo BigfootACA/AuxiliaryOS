@@ -1,0 +1,10 @@
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/pipeline.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/plane.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/crtc.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/resources.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/register-access.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/rk3036-rk3188-data.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/px30-rv1126-data.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/rk3288-rk3399-data.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/variants.c.o
+target-kernel-drivers-interaction-display-rockchip-vop += $(O)/kernel/drivers/interaction/display/rockchip/vop/registration.c.o
