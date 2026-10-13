@@ -12,16 +12,16 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/display.h>
-#include<kernel/irq.h>
-#include<kernel/driver/clock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/core/irq.h>
+#include<kernel/soc/clock.h>
 #include<platform.h>
 #include"vc4.h"
 
@@ -79,34 +79,37 @@ static inline void hvs_write(vc4_hvs*hvs,unsigned reg,uint32_t value){
 	mmio_write32(hvs->base+reg,value);
 }
 
-vc4_hvs*vc4_hvs_get(void){return active_hvs;}
+vc4_hvs*vc4_hvs_get(void){
+	return active_hvs;
+}
 
 display_plane*vc4_hvs_plane(vc4_hvs*hvs,unsigned channel){
 	return hvs&&channel<VC4_HVS_CHANNELS?&hvs->planes[channel]:NULL;
 }
 
 int vc4_hvs_bind_crtc(vc4_hvs*hvs,display_crtc*crtc,unsigned channel){
-	if(unlikely(!hvs||!crtc||channel>=VC4_HVS_CHANNELS||
-	   crtc->pipeline!=&hvs->master->pipeline))RET(EINVAL);
+	if(unlikely(!hvs||!crtc||channel>=VC4_HVS_CHANNELS||crtc->pipeline!=&hvs->master->pipeline))RET(EINVAL);
 	hvs->planes[channel].possible_crtcs|=BIT(crtc->index);
-	crtc->primary=&hvs->planes[channel],crtc->channel=channel;
+	crtc->primary=&hvs->planes[channel];
+	crtc->channel=channel;
 	return 0;
 }
 
-static int vc4_hvs_check(display_plane*plane,display_crtc*crtc,
-	const display_timing*mode,const display_layer_view*layers,size_t count
-){
-	(void)plane;(void)crtc;
+static int vc4_hvs_check(display_plane*plane,display_crtc*crtc,const display_timing*mode,const display_layer_view*layers,size_t count){
+	(void)plane;
+	(void)crtc;
 	if(unlikely(!mode||(!layers&&count)))RET(EINVAL);
 	if(count>DISPLAY_PIPELINE_MAX_PLANES)RET(ENOTSUP);
 	for(size_t i=0;i<count;i++){
 		const display_layer_info*info=&layers[i].info;
+		bool invalid;
 		if(!info->state.visible)continue;
-		if(!layers[i].buffer||info->format!=FORMAT_BGRA8888||
-		   !info->width||!info->height||info->stride<info->width*4||
-		   info->buffer_size<info->stride*info->height||info->state.x<0||
-		   info->state.y<0||(uint64_t)info->state.x+info->width>mode->hdisplay||
-		   (uint64_t)info->state.y+info->height>mode->vdisplay)RET(ENOTSUP);
+		invalid=!layers[i].buffer||info->format!=FORMAT_BGRA8888||
+			!info->width||!info->height||info->stride<info->width*4||
+			info->buffer_size<info->stride*info->height||info->state.x<0||
+			info->state.y<0||(uint64_t)info->state.x+info->width>mode->hdisplay||
+			(uint64_t)info->state.y+info->height>mode->vdisplay;
+		if(invalid)RET(ENOTSUP);
 	}
 	return 0;
 }
@@ -119,9 +122,7 @@ static void vc4_hvs_unmap_channel(vc4_hvs*hvs,unsigned channel){
 	state->count=0;
 }
 
-static int vc4_hvs_commit(display_plane*plane,display_crtc*crtc,
-	const display_timing*mode,const display_layer_view*layers,size_t count
-){
+static int vc4_hvs_commit(display_plane*plane,display_crtc*crtc,const display_timing*mode,const display_layer_view*layers,size_t count){
 	vc4_hvs*hvs=plane?plane->private:NULL;
 	dma_addr_t mapped[DISPLAY_PIPELINE_MAX_PLANES];
 	size_t mapped_size[DISPLAY_PIPELINE_MAX_PLANES]={0};
@@ -135,14 +136,17 @@ static int vc4_hvs_commit(display_plane*plane,display_crtc*crtc,
 		const display_layer_info*info=&layers[i].info;
 		uint32_t alpha;
 		if(!info->state.visible)continue;
-		mapped[used]=dma_map_single(hvs->dev,(void*)layers[i].buffer,
-			info->buffer_size,DMA_TO_DEVICE);
+		mapped[used]=dma_map_single(
+			hvs->dev,(void*)layers[i].buffer,info->buffer_size,DMA_TO_DEVICE
+		);
 		mapped_size[used]=info->buffer_size;
 		if(mapped[used]==UINT64_MAX||mapped[used]>UINT32_MAX){
-			r=EOVERFLOW;goto fail_map;
+			r=EOVERFLOW;
+			goto fail_map;
 		}
 		if(word_count+HVS_ENTRY_WORDS+1>ARRAYLEN(words)){
-			r=ENOSPC;goto fail_map;
+			r=ENOSPC;
+			goto fail_map;
 		}
 		alpha=(uint32_t)info->state.opacity*0xfffU/255U;
 		words[word_count++]=HVS_CTL_VALID|(HVS_ENTRY_WORDS<<24)|
@@ -159,7 +163,8 @@ static int vc4_hvs_commit(display_plane*plane,display_crtc*crtc,
 		used++;
 	}
 	words[word_count++]=HVS_CTL_END;
-	channel=crtc->channel,start=channel*HVS_CHANNEL_WORDS;
+	channel=crtc->channel;
+	start=channel*HVS_CHANNEL_WORDS;
 	spinlock_lock(&hvs->lock);
 	for(unsigned i=0;i<word_count;i++)
 		hvs_write(hvs,hvs->variant->dlist_start+(start+i)*4U,words[i]);
@@ -184,25 +189,26 @@ static void vc4_hvs_plane_disable(display_plane*plane,display_crtc*crtc){
 	if(!hvs||!crtc||crtc->channel>=VC4_HVS_CHANNELS)return;
 	channel=crtc->channel;
 	spinlock_lock(&hvs->lock);
-	hvs_write(hvs,hvs->variant->dlist_start+
-		channel*HVS_CHANNEL_WORDS*4U,HVS_CTL_END);
+	hvs_write(hvs,hvs->variant->dlist_start+channel*HVS_CHANNEL_WORDS*4U,HVS_CTL_END);
 	hvs_write(hvs,HVS_DISPLIST(channel),channel*HVS_CHANNEL_WORDS);
 	vc4_hvs_unmap_channel(hvs,channel);
 	spinlock_unlock(&hvs->lock);
 }
 
 static const display_plane_ops vc4_hvs_plane_ops={
-	.check=vc4_hvs_check,.commit=vc4_hvs_commit,.disable=vc4_hvs_plane_disable,
+	.check=vc4_hvs_check,
+	.commit=vc4_hvs_commit,
+	.disable=vc4_hvs_plane_disable,
 };
 
 int vc4_hvs_channel_enable(vc4_hvs*hvs,unsigned channel,const display_timing*mode){
 	uint32_t base,top;
 	if(unlikely(!hvs||channel>=VC4_HVS_CHANNELS||!mode))RET(EINVAL);
-	base=channel*1024U,top=base+1020U;
+	base=channel*1024U;
+	top=base+1020U;
 	hvs_write(hvs,HVS_DISPBASE(channel),(top<<16)|base);
 	hvs_write(hvs,HVS_DISPBKGND(channel),HVS_BACKGROUND_FILL);
-	hvs_write(hvs,HVS_DISPCTRLX(channel),HVS_CHANNEL_ENABLE|
-		((mode->hdisplay&0x1fffU)<<16)|(mode->vdisplay&0x1fffU));
+	hvs_write(hvs,HVS_DISPCTRLX(channel),HVS_CHANNEL_ENABLE|((mode->hdisplay&0x1fffU)<<16)|(mode->vdisplay&0x1fffU));
 	return 0;
 }
 
@@ -236,17 +242,18 @@ static int vc4_hvs_probe(device*dev){
 	irq_type type;
 	unsigned irq;
 	int r;
-	if(unlikely(!dev||!(hvs=dev->data)||!dev->of.match||
-	   !(variant=dev->of.match->data)||!dev->res||
-	   dev->res->length<variant->minimum_length))
-		RET(ENODEV);
+	if(unlikely(!dev||!(hvs=dev->data)||!dev->of.match))RET(ENODEV);
+	variant=dev->of.match->data;
+	if(unlikely(!variant||!dev->res||dev->res->length<variant->minimum_length))RET(ENODEV);
 	if(!(master=vc4_display_get()))RET(EPROBE_DEFER);
 	if(unlikely(master->generation!=variant->generation))RET(ENODEV);
 	/* VC6 uses a different per-channel register block and display-list ABI. */
 	if(variant->generation==VC4_GENERATION_6)RET(ENOTSUP);
 	if(active_hvs&&active_hvs!=hvs)RET(EBUSY);
-	hvs->dev=dev,hvs->base=(uint8_t*)(uintptr_t)dev->res->base;
-	hvs->master=master,hvs->variant=variant;
+	hvs->dev=dev;
+	hvs->base=(uint8_t*)(uintptr_t)dev->res->base;
+	hvs->master=master;
+	hvs->variant=variant;
 	spinlock_init(&hvs->lock);
 	if(variant->generation>=VC4_GENERATION_5){
 		hvs->clock=clk_get(dev,NULL);
@@ -257,8 +264,12 @@ static int vc4_hvs_probe(device*dev){
 	hvs_write(hvs,HVS_DISPCTRL,hvs_read(hvs,HVS_DISPCTRL)|HVS_GLOBAL_ENABLE);
 	for(unsigned i=0;i<VC4_HVS_CHANNELS;i++){
 		hvs->planes[i]=(display_plane){
-			.dev=dev,.name="vc5-hvs-channel",.ops=&vc4_hvs_plane_ops,
-			.type=DISPLAY_PLANE_PRIMARY,.max_layers=DISPLAY_PIPELINE_MAX_PLANES,.private=hvs,
+			.dev=dev,
+			.name="vc5-hvs-channel",
+			.ops=&vc4_hvs_plane_ops,
+			.type=DISPLAY_PLANE_PRIMARY,
+			.max_layers=DISPLAY_PIPELINE_MAX_PLANES,
+			.private=hvs,
 		};
 		CHKRET(display_plane_register(&master->pipeline,&hvs->planes[i]));
 		hvs_write(hvs,variant->dlist_start+i*HVS_CHANNEL_WORDS*4U,HVS_CTL_END);
@@ -266,24 +277,34 @@ static int vc4_hvs_probe(device*dev){
 	}
 	if((r=irq_register(irq,vc4_hvs_irq,hvs,"vc4-hvs"))!=0)return r;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
-	hvs->irq=irq,irq_enable(irq);
-	master->hvs=hvs,active_hvs=hvs;
-	dev_info(dev,"%s compositor with %u channels on IRQ %u",
-		variant->name,VC4_HVS_CHANNELS,irq);
+	hvs->irq=irq;
+	irq_enable(irq);
+	master->hvs=hvs;
+	active_hvs=hvs;
+	dev_info(
+		dev,"%s compositor with %u channels on IRQ %u",
+		variant->name,VC4_HVS_CHANNELS,irq
+	);
 	return 0;
 }
 
 static const vc4_hvs_variant bcm2835_hvs={
-	.generation=VC4_GENERATION_4,.dlist_start=0x2000,
-	.minimum_length=0x6000,.name="HVS4",
+	.generation=VC4_GENERATION_4,
+	.dlist_start=0x2000,
+	.minimum_length=0x6000,
+	.name="HVS4",
 };
 static const vc4_hvs_variant bcm2711_hvs={
-	.generation=VC4_GENERATION_5,.dlist_start=0x4000,
-	.minimum_length=0x8000,.name="HVS5",
+	.generation=VC4_GENERATION_5,
+	.dlist_start=0x4000,
+	.minimum_length=0x8000,
+	.name="HVS5",
 };
 static const vc4_hvs_variant bcm2712_hvs={
-	.generation=VC4_GENERATION_6,.dlist_start=0x0000,
-	.minimum_length=0x1a000,.name="HVS6",
+	.generation=VC4_GENERATION_6,
+	.dlist_start=0x0000,
+	.minimum_length=0x1a000,
+	.name="HVS6",
 };
 
 static const of_match vc4_hvs_of_match[]={
@@ -294,10 +315,17 @@ static const of_match vc4_hvs_of_match[]={
 };
 
 static driver vc4_hvs_driver={
-	.id="vc4-hvs",.name="Broadcom HVS compositor",
-	.type=DRIVER_GENERIC,.data_size=sizeof(vc4_hvs),.probe=vc4_hvs_probe,
+	.id="vc4-hvs",
+	.name="Broadcom HVS compositor",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(vc4_hvs),
+	.probe=vc4_hvs_probe,
 	.of=(of_match*)vc4_hvs_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 
 REGISTER_DRIVER(vc4_hvs_driver);

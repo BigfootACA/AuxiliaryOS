@@ -11,15 +11,15 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/display.h>
-#include<kernel/irq.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/core/irq.h>
 #include"vc4.h"
 
 #define PV_CONTROL      0x00
@@ -46,14 +46,20 @@
 
 typedef struct vc4_pv_variant{
 	vc4_generation generation;
-	unsigned index,channel,pixels_per_clock,fifo_depth;
+	unsigned index;
+	unsigned channel;
+	unsigned pixels_per_clock;
+	unsigned fifo_depth;
 	const char*name;
 }vc4_pv_variant;
 
 struct vc4_pixelvalve{
 	device*dev;
 	uint8_t*base;
-	unsigned irq,index,pixels_per_clock,fifo_depth;
+	unsigned irq;
+	unsigned index;
+	unsigned pixels_per_clock;
+	unsigned fifo_depth;
 	display_crtc crtc;
 	vc4_hvs*hvs;
 };
@@ -78,8 +84,7 @@ display_crtc*vc4_pixelvalve_crtc(vc4_pixelvalve*pv){
 
 static int vc4_pv_mode_valid(display_crtc*crtc,const display_timing*mode){
 	(void)crtc;
-	if(unlikely(!mode||mode->clock_khz<25000||mode->clock_khz>600000||
-	   mode->hdisplay>4096||mode->vdisplay>4096))RET(ERANGE);
+	if(unlikely(!mode||mode->clock_khz<25000||mode->clock_khz>600000||mode->hdisplay>4096||mode->vdisplay>4096))RET(ERANGE);
 	return 0;
 }
 
@@ -126,12 +131,16 @@ static void vc4_pv_disable(display_crtc*crtc){
 
 static int vc4_pv_flush(display_crtc*crtc){
 	vc4_pixelvalve*pv=crtc?crtc->private:NULL;
-	return pv?vc4_hvs_channel_flush(pv->hvs,crtc->channel):ENODEV;
+	if(pv)
+		return vc4_hvs_channel_flush(pv->hvs,crtc->channel);
+	return ENODEV;
 }
 
 static const display_crtc_ops vc4_pv_crtc_ops={
-	.mode_valid=vc4_pv_mode_valid,.atomic_enable=vc4_pv_enable,
-	.atomic_disable=vc4_pv_disable,.atomic_flush=vc4_pv_flush,
+	.mode_valid=vc4_pv_mode_valid,
+	.atomic_enable=vc4_pv_enable,
+	.atomic_disable=vc4_pv_disable,
+	.atomic_flush=vc4_pv_flush,
 };
 
 static bool vc4_pv_irq(unsigned irq,void*arg){
@@ -154,27 +163,39 @@ static int vc4_pixelvalve_probe(device*dev){
 	irq_type type;
 	unsigned irq;
 	int r;
-	if(unlikely(!dev||!(pv=dev->data)||!dev->of.match||
-	   !(variant=dev->of.match->data)||!dev->res||dev->res->length<0x30))
-		RET(ENODEV);
+	if(unlikely(!dev||!(pv=dev->data)||!dev->of.match))RET(ENODEV);
+	variant=dev->of.match->data;
+	if(unlikely(!variant||!dev->res||dev->res->length<0x30))RET(ENODEV);
 	if(!(master=vc4_display_get())||!(hvs=vc4_hvs_get()))RET(EPROBE_DEFER);
 	if(unlikely(master->generation!=variant->generation))RET(ENODEV);
 	if(unlikely(variant->index>=ARRAYLEN(active_pv)))RET(EOVERFLOW);
 	if(active_pv[variant->index]&&active_pv[variant->index]!=pv)RET(EBUSY);
-	pv->dev=dev,pv->base=(uint8_t*)(uintptr_t)dev->res->base;
-	pv->index=variant->index,pv->pixels_per_clock=variant->pixels_per_clock;
-	pv->fifo_depth=variant->fifo_depth,pv->hvs=hvs;
+	pv->dev=dev;
+	pv->base=(uint8_t*)(uintptr_t)dev->res->base;
+	pv->index=variant->index;
+	pv->pixels_per_clock=variant->pixels_per_clock;
+	pv->fifo_depth=variant->fifo_depth;
+	pv->hvs=hvs;
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
-	pv->crtc=(display_crtc){.dev=dev,.name=variant->name,
-		.ops=&vc4_pv_crtc_ops,.channel=variant->channel,.private=pv};
+	pv->crtc=(display_crtc){
+		.dev=dev,
+		.name=variant->name,
+		.ops=&vc4_pv_crtc_ops,
+		.channel=variant->channel,
+		.private=pv,
+	};
 	CHKRET(display_crtc_register(&master->pipeline,&pv->crtc));
 	CHKRET(vc4_hvs_bind_crtc(hvs,&pv->crtc,variant->channel));
 	if((r=irq_register(irq,vc4_pv_irq,pv,variant->name))!=0)return r;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
-	pv->irq=irq,irq_enable(irq);
-	active_pv[variant->index]=pv,master->pixelvalves[variant->index]=pv;
-	dev_info(dev,"%s CRTC, HVS channel %u, IRQ %u",
-		variant->name,variant->channel,irq);
+	pv->irq=irq;
+	irq_enable(irq);
+	active_pv[variant->index]=pv;
+	master->pixelvalves[variant->index]=pv;
+	dev_info(
+		dev,"%s CRTC, HVS channel %u, IRQ %u",
+		variant->name,variant->channel,irq
+	);
 	return 0;
 }
 
@@ -224,10 +245,17 @@ static const of_match vc4_pixelvalve_of_match[]={
 };
 
 static driver vc4_pixelvalve_driver={
-	.id="vc4-pixelvalve",.name="Broadcom PixelValve",
-	.type=DRIVER_GENERIC,.data_size=sizeof(vc4_pixelvalve),
-	.probe=vc4_pixelvalve_probe,.of=(of_match*)vc4_pixelvalve_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.id="vc4-pixelvalve",
+	.name="Broadcom PixelValve",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(vc4_pixelvalve),
+	.probe=vc4_pixelvalve_probe,
+	.of=(of_match*)vc4_pixelvalve_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 
 REGISTER_DRIVER(vc4_pixelvalve_driver);

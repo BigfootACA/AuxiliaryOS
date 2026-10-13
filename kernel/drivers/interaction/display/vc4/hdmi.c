@@ -11,17 +11,17 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/display.h>
-#include<kernel/irq.h>
-#include<kernel/reset.h>
-#include<kernel/driver/clock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/core/irq.h>
+#include<kernel/soc/reset.h>
+#include<kernel/soc/clock.h>
 #include"vc4.h"
 
 #define VC5_HDMI_HORZA   0x0e4
@@ -51,7 +51,8 @@
 
 typedef struct vc4_hdmi_variant{
 	vc4_generation generation;
-	unsigned index,pixelvalve;
+	unsigned index;
+	unsigned pixelvalve;
 	uint32_t max_pixel_clock_khz;
 	const char*output_name;
 	bool supported;
@@ -61,8 +62,14 @@ typedef struct vc4_hdmi{
 	/* Must remain first: device::data is a display_device at offset zero. */
 	display_output output;
 	device*dev;
-	uint8_t*hdmi,*dvp,*phy,*hd;
-	clk*hdmi_clock,*bvb_clock,*audio_clock,*cec_clock;
+	uint8_t*hdmi;
+	uint8_t*dvp;
+	uint8_t*phy;
+	uint8_t*hd;
+	clk*hdmi_clock;
+	clk*bvb_clock;
+	clk*audio_clock;
+	clk*cec_clock;
 	reset_control*reset;
 	unsigned index;
 	unsigned hpd_irq[2];
@@ -90,9 +97,8 @@ static inline void vc4_hdmi_write(vc4_hdmi*h,unsigned reg,uint32_t value){
 
 static int vc4_hdmi_mode_valid(display_encoder*encoder,const display_timing*mode){
 	vc4_hdmi*h=encoder?encoder->private:NULL;
-	if(unlikely(!h||!h->variant||!mode||mode->clock_khz<25000||
-	   mode->clock_khz>h->variant->max_pixel_clock_khz||
-	   mode->hdisplay>4096||mode->vdisplay>2160))RET(ERANGE);
+	if(unlikely(!h||!h->variant||!mode||mode->clock_khz<25000))RET(ERANGE);
+	if(unlikely(mode->clock_khz>h->variant->max_pixel_clock_khz||mode->hdisplay>4096||mode->vdisplay>2160))RET(ERANGE);
 	return 0;
 }
 
@@ -121,19 +127,24 @@ fail_hdmi:
 static void vc4_hdmi_clocks_disable(display_encoder*encoder){
 	vc4_hdmi*h=encoder?encoder->private:NULL;
 	if(!h||!h->clocks_on)return;
-	clk_disable_unprepare(h->cec_clock),clk_disable_unprepare(h->audio_clock);
-	clk_disable_unprepare(h->bvb_clock),clk_disable_unprepare(h->hdmi_clock);
+	clk_disable_unprepare(h->cec_clock);
+	clk_disable_unprepare(h->audio_clock);
+	clk_disable_unprepare(h->bvb_clock);
+	clk_disable_unprepare(h->hdmi_clock);
 	h->clocks_on=false;
 }
 
 static const display_encoder_ops vc4_hdmi_encoder_ops={
-	.mode_valid=vc4_hdmi_mode_valid,.atomic_enable=vc4_hdmi_clocks_enable,
+	.mode_valid=vc4_hdmi_mode_valid,
+	.atomic_enable=vc4_hdmi_clocks_enable,
 	.atomic_disable=vc4_hdmi_clocks_disable,
 };
 
 static int vc4_hdmi_bridge_valid(display_bridge*bridge,const display_timing*mode){
 	vc4_hdmi*h=bridge?bridge->private:NULL;
-	return h?vc4_hdmi_mode_valid(&h->encoder,mode):EINVAL;
+	if(h)
+		return vc4_hdmi_mode_valid(&h->encoder,mode);
+	return EINVAL;
 }
 
 static void vc4_hdmi_set_timings(vc4_hdmi*h,const display_timing*m){
@@ -157,8 +168,7 @@ static void vc4_hdmi_set_timings(vc4_hdmi*h,const display_timing*m){
 	vc4_hdmi_write(h,VC5_HDMI_VERTA0,verta);
 	vc4_hdmi_write(h,VC5_HDMI_VERTA1,verta);
 	vc4_hdmi_write(h,VC5_HDMI_VERTB0,vertb);
-	vc4_hdmi_write(h,VC5_HDMI_VERTB1,vertb+
-		((m->flags&DISPLAY_TIMING_INTERLACE)?1U:0U));
+	vc4_hdmi_write(h,VC5_HDMI_VERTB1,vertb+((m->flags&DISPLAY_TIMING_INTERLACE)?1U:0U));
 	mmio_write32(h->hd+(h->index?VC5_HD_VID_CTL1:VC5_HD_VID_CTL0),vid);
 }
 
@@ -190,7 +200,8 @@ static void vc4_hdmi_bridge_disable(display_bridge*bridge){
 }
 
 static const display_bridge_ops vc4_hdmi_bridge_ops={
-	.mode_valid=vc4_hdmi_bridge_valid,.atomic_enable=vc4_hdmi_bridge_enable,
+	.mode_valid=vc4_hdmi_bridge_valid,
+	.atomic_enable=vc4_hdmi_bridge_enable,
 	.atomic_disable=vc4_hdmi_bridge_disable,
 };
 
@@ -203,22 +214,23 @@ static display_connector_status vc4_hdmi_detect(display_connector*connector){
 	return DISPLAY_CONNECTOR_STATUS_UNKNOWN;
 }
 
-static int vc4_hdmi_get_modes(display_connector*connector,display_timing*modes,
-	size_t capacity
-){
-	(void)connector;(void)modes;(void)capacity;
+static int vc4_hdmi_get_modes(display_connector*connector,display_timing*modes,size_t capacity){
+	(void)connector;
+	(void)modes;
+	(void)capacity;
 	return 0;
 }
 
-static int vc4_hdmi_connector_valid(display_connector*connector,
-	const display_timing*mode
-){
+static int vc4_hdmi_connector_valid(display_connector*connector,const display_timing*mode){
 	vc4_hdmi*h=connector?connector->private:NULL;
-	return h?vc4_hdmi_mode_valid(&h->encoder,mode):EINVAL;
+	if(h)
+		return vc4_hdmi_mode_valid(&h->encoder,mode);
+	return EINVAL;
 }
 
 static const display_connector_ops vc4_hdmi_connector_ops={
-	.detect=vc4_hdmi_detect,.get_modes=vc4_hdmi_get_modes,
+	.detect=vc4_hdmi_detect,
+	.get_modes=vc4_hdmi_get_modes,
 	.mode_valid=vc4_hdmi_connector_valid,
 };
 
@@ -240,16 +252,17 @@ static int vc4_hdmi_probe(device*dev){
 	irq_type hpd_type[2];
 	unsigned hpd_irq[2];
 	int r;
-	if(unlikely(!dev||!(h=dev->data)||!dev->of.match||
-	   !(variant=dev->of.match->data)))RET(EINVAL);
+	if(unlikely(!dev||!(h=dev->data)||!dev->of.match))RET(EINVAL);
+	variant=dev->of.match->data;
+	if(unlikely(!variant))RET(EINVAL);
 	if(!(master=vc4_display_get()))RET(EPROBE_DEFER);
 	if(unlikely(master->generation!=variant->generation))RET(ENODEV);
 	/* VC4 and VC6 use different HDMI and PHY register programming. */
 	if(!variant->supported)RET(ENOTSUP);
-	if(!(hvs=vc4_hvs_get())||
-	   !(pv=vc4_pixelvalve_get(variant->pixelvalve))||
-	   !(crtc=vc4_pixelvalve_crtc(pv))||
-	   !(plane=vc4_hvs_plane(hvs,crtc->channel)))RET(EPROBE_DEFER);
+	if(!(hvs=vc4_hvs_get()))RET(EPROBE_DEFER);
+	if(!(pv=vc4_pixelvalve_get(variant->pixelvalve)))RET(EPROBE_DEFER);
+	if(!(crtc=vc4_pixelvalve_crtc(pv)))RET(EPROBE_DEFER);
+	if(!(plane=vc4_hvs_plane(hvs,crtc->channel)))RET(EPROBE_DEFER);
 	if(!(res=vc4_resource(dev,0))||res->length<0x200)RET(ENODEV);
 	h->hdmi=(uint8_t*)(uintptr_t)res->base;
 	if(!(res=vc4_resource(dev,1))||res->length<0x100)RET(ENODEV);
@@ -258,9 +271,14 @@ static int vc4_hdmi_probe(device*dev){
 	h->phy=(uint8_t*)(uintptr_t)res->base;
 	if(!(res=vc4_resource(dev,8))||res->length<0x80)RET(ENODEV);
 	h->hd=(uint8_t*)(uintptr_t)res->base;
-	h->dev=dev,h->master=master,h->index=variant->index,h->variant=variant;
-	h->hdmi_clock=clk_get(dev,"hdmi"),h->bvb_clock=clk_get(dev,"bvb");
-	h->audio_clock=clk_get(dev,"audio"),h->cec_clock=clk_get(dev,"cec");
+	h->dev=dev;
+	h->master=master;
+	h->index=variant->index;
+	h->variant=variant;
+	h->hdmi_clock=clk_get(dev,"hdmi");
+	h->bvb_clock=clk_get(dev,"bvb");
+	h->audio_clock=clk_get(dev,"audio");
+	h->cec_clock=clk_get(dev,"cec");
 	if(!h->hdmi_clock||!h->bvb_clock||!h->audio_clock||!h->cec_clock)
 		RET(errno?:EPROBE_DEFER);
 	h->reset=reset_control_get(dev,NULL);
@@ -268,33 +286,54 @@ static int vc4_hdmi_probe(device*dev){
 	for(unsigned i=0;i<ARRAYLEN(hpd_irq);i++)
 		if((r=of_irq_get(&dev->of,4+(int)i,&hpd_irq[i],&hpd_type[i]))!=0)
 			return r;
-	h->encoder=(display_encoder){.dev=dev,.name=variant->output_name,
-		.ops=&vc4_hdmi_encoder_ops,.type=DISPLAY_ENCODER_TMDS,.private=h};
+	h->encoder=(display_encoder){
+		.dev=dev,
+		.name=variant->output_name,
+		.ops=&vc4_hdmi_encoder_ops,
+		.type=DISPLAY_ENCODER_TMDS,
+		.private=h,
+	};
 	CHKRET(display_encoder_register(&master->pipeline,&h->encoder));
 	h->encoder.possible_crtcs=BIT(crtc->index);
 	crtc->possible_encoders|=BIT(h->encoder.index);
-	h->bridge=(display_bridge){.dev=dev,.name="vc5-hdmi-phy",
-		.ops=&vc4_hdmi_bridge_ops,.private=h};
+	h->bridge=(display_bridge){
+		.dev=dev,
+		.name="vc5-hdmi-phy",
+		.ops=&vc4_hdmi_bridge_ops,
+		.private=h,
+	};
 	CHKRET(display_bridge_register(&master->pipeline,&h->bridge));
-	h->connector=(display_connector){.dev=dev,.name=variant->output_name,
-		.ops=&vc4_hdmi_connector_ops,.type=DISPLAY_CONNECTOR_HDMIA,
-		.bridge=&h->bridge,.private=h};
+	h->connector=(display_connector){
+		.dev=dev,
+		.name=variant->output_name,
+		.ops=&vc4_hdmi_connector_ops,
+		.type=DISPLAY_CONNECTOR_HDMIA,
+		.bridge=&h->bridge,
+		.private=h,
+	};
 	CHKRET(display_connector_register(&master->pipeline,&h->connector));
 	for(unsigned i=0;i<2;i++){
-		if((r=irq_register(hpd_irq[i],vc4_hdmi_hpd_irq,h,
-		   variant->output_name))!=0){
-			for(unsigned j=0;j<i;j++)irq_unregister_handler(
-				hpd_irq[j],vc4_hdmi_hpd_irq,h
-			);
+		r=irq_register(
+			hpd_irq[i],vc4_hdmi_hpd_irq,h,variant->output_name
+		);
+		if(r){
+			for(unsigned j=0;j<i;j++)
+				irq_unregister_handler(hpd_irq[j],vc4_hdmi_hpd_irq,h);
 			return r;
 		}
 		if(hpd_type[i]!=IRQ_TYPE_NONE)(void)irq_set_type(hpd_irq[i],hpd_type[i]);
-		h->hpd_irq[i]=hpd_irq[i],irq_enable(hpd_irq[i]);
+		h->hpd_irq[i]=hpd_irq[i];
+		irq_enable(hpd_irq[i]);
 	}
-	CHKRET(display_output_init(&h->output,dev,&master->pipeline,plane,crtc,
-		&h->encoder,&h->connector,NULL,0));
-	dev_info(dev,"%s routed through pixelvalve-%u",
-		variant->output_name,variant->pixelvalve);
+	r=display_output_init(
+		&h->output,dev,&master->pipeline,plane,crtc,
+		&h->encoder,&h->connector,NULL,0
+	);
+	if(r)return r;
+	dev_info(
+		dev,"%s routed through pixelvalve-%u",
+		variant->output_name,variant->pixelvalve
+	);
 	return 0;
 }
 
@@ -325,10 +364,18 @@ static const of_match vc4_hdmi_of_match[]={
 
 static display_driver vc4_hdmi_driver={
 	.driver={
-		.id="vc4-hdmi",.name="Broadcom VC5 HDMI",
-		.type=DRIVER_DISPLAY,.data_size=sizeof(vc4_hdmi),
-		.probe=vc4_hdmi_probe,.of=(of_match*)vc4_hdmi_of_match,
-		.features={.mmio=true,.translatable=true,.irq=true,.console=true},
+		.id="vc4-hdmi",
+		.name="Broadcom VC5 HDMI",
+		.type=DRIVER_DISPLAY,
+		.data_size=sizeof(vc4_hdmi),
+		.probe=vc4_hdmi_probe,
+		.of=(of_match*)vc4_hdmi_of_match,
+		.features={
+			.mmio=true,
+			.translatable=true,
+			.irq=true,
+			.console=true,
+		},
 	},
 	.ops=&display_pipeline_ops,
 };

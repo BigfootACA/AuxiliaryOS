@@ -11,19 +11,19 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/display.h>
-#include<kernel/irq.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/timer.h>
-#include<kernel/driver/clock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/core/irq.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
+#include<kernel/soc/clock.h>
 #include<platform.h>
 #include"vc4.h"
 
@@ -49,17 +49,24 @@
 #define DSI_CMD_FIFO_BYTES 60U
 
 typedef struct vc4_dsi_variant{
-	unsigned port,max_lanes;
+	unsigned port;
+	unsigned max_lanes;
 }vc4_dsi_variant;
 
 typedef struct vc4_dsi{
 	device*dev;
 	uint8_t*base;
-	clk*phy_clock,*escape_clock,*pixel_clock;
+	clk*phy_clock;
+	clk*escape_clock;
+	clk*pixel_clock;
 	spinlock lock;
 	completion complete;
-	unsigned irq,port,max_lanes,lanes;
-	uint32_t format,mode_flags;
+	unsigned irq;
+	unsigned port;
+	unsigned max_lanes;
+	unsigned lanes;
+	uint32_t format;
+	uint32_t mode_flags;
 	int result;
 	bool active;
 	display_mipi_dsi_host host;
@@ -90,19 +97,20 @@ static bool vc4_dsi_irq(unsigned irq,void*arg){
 	status=dsi_read(d,vc4_dsi_int_stat(d));
 	if(!status)return false;
 	dsi_write(d,vc4_dsi_int_stat(d),status);
-	done=d->port?DSI1_DONE:DSI0_DONE,error=d->port?DSI1_ERROR:DSI0_ERROR;
+	done=d->port?DSI1_DONE:DSI0_DONE;
+	error=d->port?DSI1_ERROR:DSI0_ERROR;
 	spinlock_lock(&d->lock);
 	if(d->active&&(status&(done|error))){
-		d->result=(status&error)?EIO:0,d->active=false,wake=true;
+		d->result=(status&error)?EIO:0;
+		d->active=false;
+		wake=true;
 	}
 	spinlock_unlock(&d->lock);
 	if(wake)complete(&d->complete);
 	return true;
 }
 
-static int vc4_dsi_attach(display_mipi_dsi_host*host,unsigned lanes,
-	uint32_t format,uint32_t mode_flags
-){
+static int vc4_dsi_attach(display_mipi_dsi_host*host,unsigned lanes,uint32_t format,uint32_t mode_flags){
 	vc4_dsi*d=host?host->private:NULL;
 	int r;
 	if(unlikely(!d||!lanes||lanes>d->max_lanes))RET(EINVAL);
@@ -110,7 +118,9 @@ static int vc4_dsi_attach(display_mipi_dsi_host*host,unsigned lanes,
 	if((r=clk_prepare_enable(d->phy_clock))!=0)return r;
 	if((r=clk_prepare_enable(d->escape_clock))!=0)goto fail_phy;
 	if((r=clk_prepare_enable(d->pixel_clock))!=0)goto fail_escape;
-	d->lanes=lanes,d->format=format,d->mode_flags=mode_flags;
+	d->lanes=lanes;
+	d->format=format;
+	d->mode_flags=mode_flags;
 	dsi_write(d,DSI_CTRL,BIT(0));
 	return 0;
 fail_escape:
@@ -123,15 +133,14 @@ fail_phy:
 static void vc4_dsi_detach(display_mipi_dsi_host*host){
 	vc4_dsi*d=host?host->private:NULL;
 	if(!d||!d->lanes)return;
-	dsi_write(d,DSI_CTRL,0),d->lanes=0;
+	dsi_write(d,DSI_CTRL,0);
+	d->lanes=0;
 	clk_disable_unprepare(d->pixel_clock);
 	clk_disable_unprepare(d->escape_clock);
 	clk_disable_unprepare(d->phy_clock);
 }
 
-static int vc4_dsi_transfer(display_mipi_dsi_host*host,uint8_t channel,
-	uint8_t type,const void*tx,size_t tx_len,void*rx,size_t rx_len
-){
+static int vc4_dsi_transfer(display_mipi_dsi_host*host,uint8_t channel,uint8_t type,const void*tx,size_t tx_len,void*rx,size_t rx_len){
 	vc4_dsi*d=host?host->private:NULL;
 	const uint8_t*bytes=tx;
 	uint8_t*out=rx;
@@ -139,11 +148,15 @@ static int vc4_dsi_transfer(display_mipi_dsi_host*host,uint8_t channel,
 	uintn_t flags;
 	unsigned fifo;
 	int r;
-	if(unlikely(!d||!d->lanes||channel>3||tx_len>DSI_CMD_FIFO_BYTES||
-	   rx_len>2||(!tx&&tx_len)||(!rx&&rx_len)))RET(EINVAL);
+	if(unlikely(!d||!d->lanes||channel>3||tx_len>DSI_CMD_FIFO_BYTES||rx_len>2||(!tx&&tx_len)||(!rx&&rx_len)))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&d->lock);
-	if(d->active){spinlock_unlock_irqrestore(&d->lock,flags);RET(EBUSY);}
-	completion_reinit(&d->complete),d->active=true,d->result=0;
+	if(d->active){
+		spinlock_unlock_irqrestore(&d->lock,flags);
+		RET(EBUSY);
+	}
+	completion_reinit(&d->complete);
+	d->active=true;
+	d->result=0;
 	fifo=d->port?DSI1_CMD_FIFO:DSI0_CMD_FIFO;
 	for(size_t at=0;at<tx_len;at+=4){
 		word=0;
@@ -160,7 +173,8 @@ static int vc4_dsi_transfer(display_mipi_dsi_host*host,uint8_t channel,
 	if(sched_is_enabled()&&timer_is_initialized()&&irq_enabled())
 		r=wait_for_completion_timeout(&d->complete,100);
 	else{
-		done=d->port?DSI1_DONE:DSI0_DONE,error=d->port?DSI1_ERROR:DSI0_ERROR;
+		done=d->port?DSI1_DONE:DSI0_DONE;
+		error=d->port?DSI1_ERROR:DSI0_ERROR;
 		r=ETIMEDOUT;
 			for(unsigned timeout=1000000;timeout;timeout--){
 				status=dsi_read(d,vc4_dsi_int_stat(d));
@@ -184,7 +198,9 @@ static int vc4_dsi_transfer(display_mipi_dsi_host*host,uint8_t channel,
 }
 
 static const display_mipi_dsi_host_ops vc4_dsi_host_ops={
-	.attach=vc4_dsi_attach,.detach=vc4_dsi_detach,.transfer=vc4_dsi_transfer,
+	.attach=vc4_dsi_attach,
+	.detach=vc4_dsi_detach,
+	.transfer=vc4_dsi_transfer,
 };
 
 static int vc4_dsi_probe(device*dev){
@@ -193,28 +209,37 @@ static int vc4_dsi_probe(device*dev){
 	irq_type type;
 	unsigned irq;
 	int r;
-	if(unlikely(!dev||!(d=dev->data)||!dev->of.match||
-	   !(variant=dev->of.match->data)||!dev->res||dev->res->length<0x78))
-		RET(ENODEV);
-	d->dev=dev,d->base=(uint8_t*)(uintptr_t)dev->res->base;
-	d->port=variant->port,d->max_lanes=variant->max_lanes;
-	d->phy_clock=clk_get(dev,"phy"),d->escape_clock=clk_get(dev,"escape");
+	if(unlikely(!dev||!(d=dev->data)||!dev->of.match))RET(ENODEV);
+	variant=dev->of.match->data;
+	if(unlikely(!variant||!dev->res||dev->res->length<0x78))RET(ENODEV);
+	d->dev=dev;
+	d->base=(uint8_t*)(uintptr_t)dev->res->base;
+	d->port=variant->port;
+	d->max_lanes=variant->max_lanes;
+	d->phy_clock=clk_get(dev,"phy");
+	d->escape_clock=clk_get(dev,"escape");
 	d->pixel_clock=clk_get(dev,"pixel");
 	if(!d->phy_clock||!d->escape_clock||!d->pixel_clock)
 		RET(errno?:EPROBE_DEFER);
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
-	spinlock_init(&d->lock),completion_init(&d->complete,"vc4-dsi");
+	spinlock_init(&d->lock);
+	completion_init(&d->complete,"vc4-dsi");
 	if((r=irq_register(irq,vc4_dsi_irq,d,"vc4-dsi"))!=0)return r;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
 	d->irq=irq;
 	dsi_write(d,vc4_dsi_int_stat(d),UINT32_MAX);
-	dsi_write(d,vc4_dsi_int_en(d),(d->port?DSI1_DONE:DSI0_DONE)|
-		(d->port?DSI1_ERROR:DSI0_ERROR));
+	dsi_write(d,vc4_dsi_int_en(d),(d->port?DSI1_DONE:DSI0_DONE)|(d->port?DSI1_ERROR:DSI0_ERROR));
 	irq_enable(irq);
-	d->host=(display_mipi_dsi_host){.dev=dev,.ops=&vc4_dsi_host_ops,.private=d};
+	d->host=(display_mipi_dsi_host){
+		.dev=dev,
+		.ops=&vc4_dsi_host_ops,
+		.private=d,
+	};
 	CHKRET(display_mipi_dsi_host_register(&d->host));
-	dev_info(dev,"VC4 DSI%u host, %u lanes, IRQ %u",
-		d->port,d->max_lanes,irq);
+	dev_info(
+		dev,"VC4 DSI%u host, %u lanes, IRQ %u",
+		d->port,d->max_lanes,irq
+	);
 	return 0;
 }
 
@@ -229,10 +254,17 @@ static const of_match vc4_dsi_of_match[]={
 };
 
 static driver vc4_dsi_driver={
-	.id="vc4-dsi",.name="Broadcom VC4 MIPI-DSI",
-	.type=DRIVER_GENERIC,.data_size=sizeof(vc4_dsi),.probe=vc4_dsi_probe,
+	.id="vc4-dsi",
+	.name="Broadcom VC4 MIPI-DSI",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(vc4_dsi),
+	.probe=vc4_dsi_probe,
 	.of=(of_match*)vc4_dsi_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 
 REGISTER_DRIVER(vc4_dsi_driver);

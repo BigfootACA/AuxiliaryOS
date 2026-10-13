@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#ifndef _DRIVERS_DISPLAY_VC4_H
-#define _DRIVERS_DISPLAY_VC4_H
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_VC4_VC4_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_VC4_VC4_H
 
-#include<kernel/driver/display.h>
+#include<kernel/interaction/display/display.h>
 
 #define VC4_HVS_CHANNELS 3U
 #define VC4_PIXELVALVES 5U
@@ -29,8 +29,7 @@ extern vc4_display*vc4_display_get(void);
 extern vc4_hvs*vc4_hvs_get(void);
 extern display_plane*vc4_hvs_plane(vc4_hvs*hvs,unsigned channel);
 extern int vc4_hvs_bind_crtc(vc4_hvs*hvs,display_crtc*crtc,unsigned channel);
-extern int vc4_hvs_channel_enable(vc4_hvs*hvs,unsigned channel,
-	const display_timing*mode);
+extern int vc4_hvs_channel_enable(vc4_hvs*hvs,unsigned channel,const display_timing*mode);
 extern void vc4_hvs_channel_disable(vc4_hvs*hvs,unsigned channel);
 extern int vc4_hvs_channel_flush(vc4_hvs*hvs,unsigned channel);
 extern vc4_pixelvalve*vc4_pixelvalve_get(unsigned index);
