@@ -4,7 +4,7 @@
 
 #ifndef EFI_WRAPPER_RUNTIME_SERVICES_H
 #define EFI_WRAPPER_RUNTIME_SERVICES_H
-#include "efi_types.h"
+#include "efi_status.h"
 
 #define EFI_RUNTIME_SERVICES_SIGNATURE  SIGNATURE_64 ('R','U','N','T','S','E','R','V')
 #define EFI_RUNTIME_SERVICES_REVISION   EFI_SPECIFICATION_VERSION
@@ -112,21 +112,21 @@ typedef efiapi efi_status(*efi_query_variable_info)(
 	uint64_t *max_var_size
 );
 typedef struct efi_runtime_services{
-	  efi_table_header                header;
-	  efi_get_time                    get_time;
-	  efi_set_time                    set_time;
-	  efi_get_wakeup_time             get_wakeup_time;
-	  efi_set_wakeup_time             set_wakeup_time;
-	  efi_set_virtual_address_map     set_va_map;
-	  efi_convert_pointer             convert_pointer;
-	  efi_get_variable                get_var;
-	  efi_get_next_variable_name      get_next_var_name;
-	  efi_set_variable                set_var;
-	  efi_get_next_high_mono_count    get_next_high_mono_count;
-	  efi_reset_system                reset_system;
-	  efi_update_capsule              update_capsule;
-	  efi_query_capsule_capabilities  query_capsule_caps;
-	  efi_query_variable_info         query_var_info;
+	efi_table_header                header;
+	efi_get_time                    get_time;
+	efi_set_time                    set_time;
+	efi_get_wakeup_time             get_wakeup_time;
+	efi_set_wakeup_time             set_wakeup_time;
+	efi_set_virtual_address_map     set_va_map;
+	efi_convert_pointer             convert_pointer;
+	efi_get_variable                get_var;
+	efi_get_next_variable_name      get_next_var_name;
+	efi_set_variable                set_var;
+	efi_get_next_high_mono_count    get_next_high_mono_count;
+	efi_reset_system                reset_system;
+	efi_update_capsule              update_capsule;
+	efi_query_capsule_capabilities  query_capsule_caps;
+	efi_query_variable_info         query_var_info;
 }efi_runtime_services;
 #define HAVE_efi_runtime_services
 extern bool efi_check_rt(efi_runtime_services*tab);

@@ -7,7 +7,7 @@
 #include<path.h>
 #include<efi/protocols/loaded_image.h>
 #include<efi/guids/file_info.h>
-#include<kernel/cmdline.h>
+#include<kernel/core/cmdline.h>
 
 static efi_simple_file_system_protocol*fs=NULL;
 

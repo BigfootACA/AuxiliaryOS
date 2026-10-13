@@ -7,6 +7,7 @@
 #include<string.h>
 #include"efi/efi_spec.h"
 #include"efi/efi_status.h"
+#include"guid/guid-tables.h"
 
 int efi_status_to_errno(efi_status st){
 	switch(st){
@@ -319,7 +320,8 @@ const char*efi_memory_type_to_string(efi_memory_type type){
 const char*efi_guid_to_string(const efi_guid*guid,char*buff,size_t len){
 	if(unlikely(!guid||!buff||len<=0))return NULL;
 	memzero(buff,len);
-	snprintf(buff,len-1,
+	snprintf(
+		buff,len-1,
 		"%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
 		guid->data1,guid->data2,guid->data3,
 		guid->data4[0],guid->data4[1],guid->data4[2],guid->data4[3],
@@ -329,13 +331,19 @@ const char*efi_guid_to_string(const efi_guid*guid,char*buff,size_t len){
 }
 
 const char*efi_guid_to_readable_string(const efi_guid*guid,char*buff,size_t len){
+	static const efi_guid_name*const tables[]={
+		efi_guid_table,
+		efi_firmware_guid_table,
+		efi_platform_guid_table,
+	};
 	if(unlikely(!guid||!buff||len<=0))return NULL;
 	memzero(buff,len);
-	for(size_t i=0;efi_guid_table[i].guid;i++){
-		if(!efi_guid_equals(guid,efi_guid_table[i].guid))continue;
-		if(!efi_guid_table[i].name||!efi_guid_table[i].name[0])continue;
-		snprintf(buff,len-1,"%s",efi_guid_table[i].name);
-		return buff;
-	}
+	for(size_t table=0;table<ARRAY_SIZE(tables);table++)
+		for(size_t i=0;tables[table][i].guid;i++){
+			if(!efi_guid_equals(guid,tables[table][i].guid))continue;
+			if(!tables[table][i].name||!tables[table][i].name[0])continue;
+			snprintf(buff,len-1,"%s",tables[table][i].name);
+			return buff;
+		}
 	return efi_guid_to_string(guid,buff,len);
 }

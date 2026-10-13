@@ -8,11 +8,11 @@
 #include<limits.h>
 #include<libfdt.h>
 #include<efi/efi_spec.h>
-#include<kernel/fdt.h>
-#include<kernel/log.h>
-#include<kernel/efi-rt.h>
-#include<kernel/memory.h>
-#include<kernel/sections.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/log.h>
+#include<kernel/firmware/efi-rt.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/sections.h>
 #include<crc.h>
 
 void efi_runtime_fill_fdt(void){

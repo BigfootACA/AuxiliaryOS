@@ -8,7 +8,7 @@
 #include<stddef.h>
 #include<limits.h>
 #include<errno.h>
-#include<kernel/kernel.h>
+#include<kernel/core/kernel.h>
 #include<value.h>
 #include<efi/efi_spec.h>
 

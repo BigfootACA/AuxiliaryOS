@@ -1,0 +1,69 @@
+#ifndef KERNEL_UEFI_LIB_GUID_PLATFORM_GUID_LIST_H
+#define KERNEL_UEFI_LIB_GUID_PLATFORM_GUID_LIST_H
+
+#define EFI_PLATFORM_GUID_LIST(_) \
+	_(gTpm2StartupLocalityHobGuid) \
+	_(gTcg800155PlatformIdEventHobGuid) \
+	_(gMeasuredFvHobGuid) \
+	_(gEfiPhysicalPresenceGuid) \
+	_(gEfiTcg2PhysicalPresenceGuid) \
+	_(gUserIdentifyManagerGuid) \
+	_(gTcgConfigFormSetGuid) \
+	_(gTcg2ConfigFormSetGuid) \
+	_(gSecureBootConfigFormSetGuid) \
+	_(gEfiTpmDeviceInstanceNoneGuid) \
+	_(gEfiTpmDeviceInstanceTpm12Guid) \
+	_(gEfiTpmDeviceInstanceTpm20DtpmGuid) \
+	_(gEfiTpmDeviceSelectedGuid) \
+	_(gOpalExtraInfoVariableGuid) \
+	_(gTpmNvsMmGuid) \
+	_(gTcg2MmSwSmiRegisteredGuid) \
+	_(gPeiLockPhysicalPresencePpiGuid) \
+	_(gPeiTpmInitializedPpiGuid) \
+	_(gPeiTpmInitializationDonePpiGuid) \
+	_(gEfiPeiFirmwareVolumeInfoMeasurementExcludedPpiGuid) \
+	_(gEdkiiPeiFirmwareVolumeInfoPrehashedFvPpiGuid) \
+	_(gEdkiiPeiFirmwareVolumeInfoStoredHashFvPpiGuid) \
+	_(gEdkiiTcgPpiGuid) \
+	_(gShellMapGuid) \
+	_(gShellTftpHiiGuid) \
+	_(gShellHttpHiiGuid) \
+	_(gShellAcpiViewHiiGuid) \
+	_(gUefiShellFileGuid) \
+	_(gEfiSignedCapsulePkgTokenSpaceGuid) \
+	_(gEdkiiSystemFirmwareImageDescriptorFileGuid) \
+	_(gEdkiiSystemFmpCapsuleConfigFileGuid) \
+	_(gEdkiiSystemFmpCapsuleDriverFvFileGuid) \
+	_(gPcdEdkiiRsa2048Sha256TestPublicKeyFileGuid) \
+	_(gPcdEdkiiPkcs7TestPublicKeyFileGuid) \
+	_(gEfiDebugAgentGuid) \
+	_(gEfiSourceLevelDebugPkgTokenSpaceGuid) \
+	_(gStandaloneMmPkgTokenSpaceGuid) \
+	_(gMpInformationHobGuid) \
+	_(gMmFvDispatchGuid) \
+	_(gMmCoreDataHobGuid) \
+	_(gEfiMmPeiMmramMemoryReserveGuid) \
+	_(gEfiStandaloneMmNonSecureBufferGuid) \
+	_(gEfiArmTfCpuDriverEpDescriptorGuid) \
+	_(gUefiCpuPkgTokenSpaceGuid) \
+	_(gMsegSmramGuid) \
+	_(gEdkiiCpuFeaturesSetDoneGuid) \
+	_(gEdkiiCpuFeaturesInitDoneGuid) \
+	_(gEdkiiMicrocodePatchHobGuid) \
+	_(gEfiSmmCpuServiceProtocolGuid) \
+	_(gEfiSmMonitorInitProtocolGuid) \
+	_(gEdkiiPeiMpServices2PpiGuid) \
+	_(gEdkiiPeiShadowMicrocodePpiGuid) \
+	_(gRepublishSecPpiPpiGuid) \
+	_(gUefiPayloadPkgTokenSpaceGuid) \
+	_(gBmpImageGuid) \
+	_(gUefiSystemTableInfoGuid) \
+	_(gUefiAcpiBoardInfoGuid) \
+	_(gUefiSerialPortInfoGuid) \
+	_(gLoaderMemoryMapInfoGuid) \
+	_(gEfiPayLoadHobBasePpiGuid) \
+	_(gPlatformGOPPolicyGuid) \
+	_(gPcdShellFileGuid) \
+	_(gUnitTestFrameworkPkgTokenSpaceGuid)
+
+#endif

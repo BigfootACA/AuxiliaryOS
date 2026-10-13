@@ -1,4 +1,5 @@
-target-kernel-uefi-lib += $(O)/kernel/uefi/lib/guid.c.o
+include $(TOPDIR)/kernel/uefi/lib/guid/Makefile
+target-kernel-uefi-lib += $(target-kernel-uefi-lib-guid)
 target-kernel-uefi-lib += $(O)/kernel/uefi/lib/char16.c.o
 target-kernel-uefi-lib += $(O)/kernel/uefi/lib/time-conversion.c.o
 target-kernel-uefi-lib += $(O)/kernel/uefi/lib/string.c.o

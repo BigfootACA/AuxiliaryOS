@@ -10,13 +10,13 @@
 #include<limits.h>
 #include<efi/efi_spec.h>
 #include<efi/efi_string.h>
-#include<kernel/log.h>
-#include<kernel/efi-rt.h>
+#include<kernel/core/log.h>
+#include<kernel/firmware/efi-rt.h>
 #include<kernel/firmware/table.h>
-#include<kernel/memory.h>
-#include<kernel/driver.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/driver.h>
 #include<kernel/video/color.h>
-#include<kernel/driver/display.h>
+#include<kernel/interaction/display/display.h>
 
 efi_runtime efi_rt;
 

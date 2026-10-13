@@ -5,14 +5,15 @@
 #define TAG "uefi-display"
 #include"uefi_loader.h"
 #include<efi/protocols/graphics_output.h>
-#include<kernel/cmdline.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/video/color.h>
-#include<kernel/driver/display.h>
+#include<kernel/interaction/display/display.h>
 
 extern boot_screen efi_screen;
 struct args{
 	efi_boot_services*bs;
-	uint32_t w,h;
+	uint32_t w;
+	uint32_t h;
 };
 
 static bool gop_mode_format(
@@ -23,15 +24,11 @@ static bool gop_mode_format(
 		case PIXEL_RGBA8888:*format=FORMAT_RGBA8888;return true;
 		case PIXEL_BGRA8888:*format=FORMAT_BGRA8888;return true;
 		case PIXEL_BIT_MASK:
-			if(info->mask.red_mask==0x000000ff&&
-			   info->mask.green_mask==0x0000ff00&&
-			   info->mask.blue_mask==0x00ff0000){
-				*format=FORMAT_RGBA8888;return true;
+			if(info->mask.red_mask==0x000000ff&&info->mask.green_mask==0x0000ff00&&info->mask.blue_mask==0x00ff0000){
+			 *format=FORMAT_RGBA8888;return true;
 			}
-			if(info->mask.red_mask==0x00ff0000&&
-			   info->mask.green_mask==0x0000ff00&&
-			   info->mask.blue_mask==0x000000ff){
-				*format=FORMAT_BGRA8888;return true;
+			if(info->mask.red_mask==0x00ff0000&&info->mask.green_mask==0x0000ff00&&info->mask.blue_mask==0x000000ff){
+			 *format=FORMAT_BGRA8888;return true;
 			}
 			return false;
 		default:return false;
@@ -59,8 +56,7 @@ static bool try_gop_mode(
 			i,efi_status_to_string(s)
 			);
 	}
-	if(unlikely(!gop->mode||gop->mode->mode!=i||
-	   !(active=gop->mode->info)||!gop->mode->fb_base.ptr||!gop->mode->fb_size))
+	if(unlikely(!gop->mode||gop->mode->mode!=i||!(active=gop->mode->info)||!gop->mode->fb_base.ptr||!gop->mode->fb_size))
 		r_log_warn(false,"skip gop mode %"FMT_U32" because framebuffer is unavailable",i);
 	memzero(&scr,sizeof(scr));
 	if(unlikely(!gop_mode_format(active,&scr.format)))
@@ -80,7 +76,8 @@ static bool try_gop_mode(
 	scr.phys_len=gop->mode->fb_size;
 	scr.width=active->width,scr.height=active->height;
 	memcpy(&efi_screen,&scr,sizeof(boot_screen));
-	r_log_info(true,
+	r_log_info(
+		true,
 		"found Graphics Output mode %"FMT_U32
 		" display %"FMT_U32"x%"FMT_U32
 		" at 0x%"FMT_HN" as efi framebuffer",
@@ -132,7 +129,10 @@ static bool try_protocol(
 	);
 	for(i=0;i<cnt;i++){
 		if(unlikely(!hands[i]))continue;
-		if(func(a,hands[i])){found=true;break;}
+		if(func(a,hands[i])){
+			found=true;
+			break;
+		}
 	}
 	if(hands)a->bs->free_pool(hands);
 	return found;
@@ -146,8 +146,7 @@ static bool parse_mode(struct args*a,const char*mode){
 	if(unlikely(!(p=strchr(mode,'x'))))
 		r_log_warn(false,"bad mode: %s",mode);
 	width_len=p-mode,height_len=strlen(p+1);
-	if(unlikely(!width_len||width_len>=sizeof(buff)||
-	   !height_len||height_len>=sizeof(buff)))
+	if(unlikely(!width_len||width_len>=sizeof(buff)||!height_len||height_len>=sizeof(buff)))
 		r_log_warn(false,"bad mode: %s",mode);
 	memcpy(buff,mode,width_len),buff[width_len]=0;
 	errno=0,end=NULL,num=strtoul(buff,&end,0);

@@ -10,10 +10,10 @@
 #include<crc.h>
 #include<efi/efi_spec.h>
 #include<efi/efi_string.h>
-#include<kernel/fdt.h>
-#include<kernel/log.h>
-#include<kernel/efi-rt.h>
-#include<kernel/sections.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/log.h>
+#include<kernel/firmware/efi-rt.h>
+#include<kernel/core/sections.h>
 
 static bool efi_check_revision(uint64_t rev){
 	if(rev>EFI_LATEST_VERSION)return true;

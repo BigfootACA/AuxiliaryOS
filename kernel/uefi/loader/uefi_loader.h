@@ -15,19 +15,19 @@
 #include<string.h>
 #include<list.h>
 #include<readable.h>
-#include<kernel/log.h>
-#include<kernel/fdt.h>
-#include<kernel/boot.h>
-#include<kernel/cache.h>
+#include<kernel/core/log.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/boot.h>
+#include<kernel/mm/cache.h>
 #include<value.h>
-#include<kernel/memory.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/page.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/mm/page.h>
 #include<efi/efi_spec.h>
 #include<efi/protocols/simple_filesystem.h>
 #include<efi/efi_string.h>
-#include<kernel/efi-rt.h>
+#include<kernel/firmware/efi-rt.h>
 extern bool uefi_loader_proc_fdt(efi_system_table*st);
 extern bool uefi_loader_find_efifb(efi_system_table*st);
 extern bool uefi_loader_prepare_fdt(fdt fdt,efi_system_table*st,efi_boot_mem_map*map);
@@ -43,21 +43,10 @@ extern efi_file_protocol*uefi_loader_get_root(void);
  * hundred kilobytes, and because anything handed on to the kernel has to
  * outlive exit_boot_services. Returns NULL on any failure.
  */
-extern void*uefi_loader_read_file(
-	efi_system_table*st,
-	const char*path,
-	size_t*size
-);
+extern void*uefi_loader_read_file(efi_system_table*st,const char*path,size_t*size);
 // load the initramfs and point the device tree at it
 extern bool uefi_loader_load_initrd(efi_system_table*st,fdt fdt);
 extern void efi_jump_kernel(void);
-extern bool uefi_loader_parse_image(
-	efi_handle hand,
-	efi_system_table*st
-);
-extern int uefi_loader_output_register(
-	efi_simple_text_output_protocol*out,
-	const char*name,
-	log_level level
-);
+extern bool uefi_loader_parse_image(efi_handle hand,efi_system_table*st);
+extern int uefi_loader_output_register(efi_simple_text_output_protocol*out,const char*name,log_level level);
 #endif

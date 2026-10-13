@@ -13,7 +13,7 @@
 #include<path.h>
 #include<libfdt.h>
 #include<value.h>
-#include<kernel/cmdline.h>
+#include<kernel/core/cmdline.h>
 #include<efi/guids/file_info.h>
 #include<crc.h>
 
