@@ -4,6 +4,7 @@
  * AF_VSOCK local endpoint self-test.
  */
 
+#define TAG "network-selftest"
 #include<defines.h>
 #include<errno.h>
 #include<stdbool.h>

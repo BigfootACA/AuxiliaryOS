@@ -346,10 +346,16 @@ int network_selftest_ipv4(void){
 		"create a nonblocking IPv4 TCP socket"
 	);
 	if(failed_connection){
+		/*
+		 * The refusal has to come back over a device that actually loops
+		 * packets. This fixture's interface only re-injects the UDP
+		 * fragments it is built for and drops everything else, so a SYN
+		 * sent to its address would never be answered.
+		 */
 		struct sockaddr_in destination={
 			.sin_family=AF_INET,
 			.sin_port=htons(41499),
-			.sin_addr={.s_addr=local},
+			.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
 		};
 		socket_address address={.length=sizeof(destination)};
 		socket_buffer option={

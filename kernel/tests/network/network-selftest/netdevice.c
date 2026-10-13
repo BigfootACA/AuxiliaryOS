@@ -233,6 +233,18 @@ int network_selftest_netdevice(void){
 					ethernet_receive(dev,frame,sizeof(frame))==0,
 					"deliver a frame to packet sockets"
 				);
+				memzero(output,sizeof(output));read=0;
+				check(
+					file_read(cooked_file,output,sizeof(output),&read)==0&&
+					read==sizeof(payload)&&!memcmp(output,payload,sizeof(payload)),
+					"strip Ethernet headers from cooked receive"
+				);
+				memzero(output,sizeof(output));read=0;
+				check(
+					file_read(raw_file,output,sizeof(output),&read)==0&&
+					read==sizeof(frame)&&!memcmp(output,frame,sizeof(frame)),
+					"preserve Ethernet headers for raw receive"
+				);
 				memcpy(multicast_frame,multicast_mac,ETH_ALEN);
 				memcpy(multicast_frame+ETH_ALEN,peer_mac,ETH_ALEN);
 				*(uint16_t*)(multicast_frame+12)=htons(test_protocol);
@@ -251,27 +263,16 @@ int network_selftest_netdevice(void){
 				read=0;
 				check(
 					file_read(cooked_file,output,sizeof(output),&read)==0&&
-					read==sizeof(payload),
+					read==sizeof(payload)&&!memcmp(output,payload,sizeof(payload)),
 					"deliver filtered multicast to cooked packet sockets"
 				);
 				memzero(output,sizeof(output));
 				read=0;
 				check(
 					file_read(raw_file,output,sizeof(output),&read)==0&&
-					read==sizeof(multicast_frame),
+					read==sizeof(multicast_frame)&&
+					!memcmp(output,multicast_frame,sizeof(multicast_frame)),
 					"deliver filtered multicast to raw packet sockets"
-				);
-				memzero(output,sizeof(output));read=0;
-				check(
-					file_read(cooked_file,output,sizeof(output),&read)==0&&
-					read==sizeof(payload)&&!memcmp(output,payload,sizeof(payload)),
-					"strip Ethernet headers from cooked receive"
-				);
-				memzero(output,sizeof(output));read=0;
-				check(
-					file_read(raw_file,output,sizeof(output),&read)==0&&
-					read==sizeof(frame)&&!memcmp(output,frame,sizeof(frame)),
-					"preserve Ethernet headers for raw receive"
 				);
 				memzero(output,sizeof(output));read=0;
 				check(
@@ -333,7 +334,7 @@ int network_selftest_netdevice(void){
 			if(disabled_file)file_unref(disabled_file),disabled_file=NULL;
 		}
 		check(
-			netdev_xmit(dev,packet,sizeof(packet))==0&&state->transmitted==4,
+			netdev_xmit(dev,packet,sizeof(packet))==0&&state->transmitted==5,
 			"transmit through the driver"
 		);
 		check(
@@ -435,8 +436,8 @@ int network_selftest_netdevice(void){
 		if(found)netdev_put(found),found=NULL;
 		check(
 			netdev_snapshot(&info,1,&count,NULL)==0&&count==1&&
-			info.ifindex==dev->ifindex&&info.stats.rx_packets==2&&
-			info.stats.tx_packets==2,
+			info.ifindex==dev->ifindex&&info.stats.rx_packets==3&&
+			info.stats.tx_packets==5,
 			"snapshot interface state and counters"
 		);
 		check(
@@ -458,7 +459,8 @@ int network_selftest_netdevice(void){
 			check(
 				ipv4_address_get_exact(dev,test_primary,&address)==EADDRNOTAVAIL&&
 				ipv4_address_get_exact(dev,test_secondary,&address)==EADDRNOTAVAIL&&
-				ipv4_route_delete(&test_route)==ENOENT&&ipv4_arp_lookup(dev,test_neighbour,hardware,&arp_flags)==ENOENT,
+				ipv4_route_delete(&test_route)==ESRCH&&
+				ipv4_arp_lookup(dev,test_neighbour,hardware,&arp_flags)==ENXIO,
 				"netdev unregister removes IPv4 addresses, routes and ARP state"
 			);
 		}

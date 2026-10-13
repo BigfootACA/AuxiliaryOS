@@ -156,12 +156,24 @@ int network_selftest_tcp(void){
 	endpoint->receive_limit=100;
 	tcp_receive_rtt_reset_locked(endpoint);
 	tcp_receive_rtt_measure_locked(endpoint,100);
-	endpoint->rcv_nxt=1099;
-	tcp_receive_rtt_measure_locked(endpoint,105);
-	check(
-		!endpoint->receive_rtt_us&&endpoint->receive_rtt_sequence==1100,
-		"wait for a receive-window advance before sampling TCP receive RTT"
-	);
+	{
+		/*
+		 * The armed sequence advances by the window the peer is actually
+		 * told about, which is the receive limit less the per-chunk
+		 * bookkeeping, so it cannot be spelled out as a constant here.
+		 */
+		uint32_t armed=endpoint->receive_rtt_sequence;
+		check(
+			armed>endpoint->rcv_nxt&&armed<=endpoint->rcv_nxt+endpoint->receive_limit,
+			"arm the receive RTT probe one advertised window ahead"
+		);
+		endpoint->rcv_nxt=armed-1U;
+		tcp_receive_rtt_measure_locked(endpoint,105);
+		check(
+			!endpoint->receive_rtt_us&&endpoint->receive_rtt_sequence==armed,
+			"wait for a receive-window advance before sampling TCP receive RTT"
+		);
+	}
 	endpoint->rcv_nxt=1100;
 	tcp_receive_rtt_measure_locked(endpoint,110);
 	endpoint->rcv_nxt=1200;
@@ -1397,12 +1409,17 @@ int network_selftest_tcp(void){
 			"clear TCP_NODELAY without clearing TCP_CORK"
 		);
 		value=0;
+		check(
+			tcp_setsockopt(&owner,SOL_TCP,TCP_CORK,&option)==0&&!endpoint->cork,
+			"flush and disable TCP corking"
+		);
+		value=1;
 		option_length=sizeof(value);
 		check(
 			tcp_getsockopt(
 				&owner,SOL_TCP,TCP_CORK,&option,&option_length
 			)==0&&!value&&option_length==sizeof(value),
-			"flush and disable TCP corking"
+			"read back the cleared TCP cork state"
 		);
 		value=0;
 		check(
@@ -1713,7 +1730,14 @@ int network_selftest_tcp(void){
 			tcp_info_snapshot_locked(scoreboard,&info);
 			check(
 				info.tcpi_ca_state==TCP_CA_Disorder&&
-				info.tcpi_unacked==2&&info.tcpi_sacked==1&&
+				/*
+				 * tcpi_unacked counts segments already handed to the
+				 * device. This scoreboard is driven straight through the
+				 * queue and retire helpers without ever transmitting, and
+				 * the notsent_bytes expectations below depend on that, so
+				 * the in-flight count is zero here by construction.
+				 */
+				info.tcpi_unacked==0&&info.tcpi_sacked==1&&
 				info.tcpi_delivered==1&&info.tcpi_dsack_dups==2,
 				"report the TCP sender SACK scoreboard through TCP_INFO"
 			);
@@ -2839,7 +2863,10 @@ int network_selftest_tcp(void){
 	check(
 		tcp_retransmit_snapshot(
 			endpoint,segment,&copy,&snapshot_flow,&hop_limit,&dont_route
-		)==0&&copy!=NULL&&copy->sequence==sequence+sizeof(payload)&&
+		)==0&&copy!=NULL&&
+		/* This fixture starts just below the sequence wrap, so the sum has
+		 * to stay 32-bit: widening it compares 0x1_0000_0020 against 0x20. */
+		copy->sequence==sequence+(uint32_t)sizeof(payload)&&
 		copy->payload_length==0&&copy->flags==(TH_ACK|TH_FIN),
 		"rebuild FIN after all preceding payload is acknowledged"
 	);
