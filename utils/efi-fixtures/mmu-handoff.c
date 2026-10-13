@@ -10,6 +10,7 @@
 #define HANDOFF_SCTLR_M (UINT64_C(1)<<0)
 #define HANDOFF_SCTLR_C (UINT64_C(1)<<2)
 #define HANDOFF_SCTLR_I (UINT64_C(1)<<12)
+#define HANDOFF_SCTLR_NO_AA32_EL0_RES1 ((UINT64_C(1)<<7)|(UINT64_C(1)<<8))
 #define HANDOFF_TCR_TBI0 (UINT64_C(1)<<37)
 
 typedef enum handoff_uart_register{
@@ -99,6 +100,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0, tcr_el1":"=r"(tcr));
 	__asm__ volatile("mrs %0, mair_el1":"=r"(mair));
 	if(level!=4||!root||!(control&1))return EFI_DEVICE_ERROR;
+	if((control&HANDOFF_SCTLR_NO_AA32_EL0_RES1)!=HANDOFF_SCTLR_NO_AA32_EL0_RES1)return EFI_DEVICE_ERROR;
+	uint64_t cleared=control&~HANDOFF_SCTLR_NO_AA32_EL0_RES1,readback;
+	__asm__ volatile("msr sctlr_el1,%1; isb; mrs %0,sctlr_el1":"=r"(readback):"r"(cleared):"memory");
+	if(readback!=control)return EFI_DEVICE_ERROR;
 	efi_boot_services*boot=system->boot_services;
 #if defined(EFI_HANDOFF_FRAMEBUFFER)
 	static const efi_guid graphics_guid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;

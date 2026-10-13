@@ -87,7 +87,7 @@ int efi_arm64_cpu_prepare(efi_domain*domain){
 		control.r.h.IPS=bit_to_tcr_ps(MIN(arm_get_phy_addr_bits(),48));
 		state->initial[ARM64_STAGE1_TCR]=control.value;
 		state->initial[ARM64_STAGE1_MAIR]=UINT64_C(0xff);
-		state->initial[ARM64_STAGE1_SCTLR]=ARM64_STAGE1_SCTLR_RES1|ARM64_STAGE1_SCTLR_M|
+		state->initial[ARM64_STAGE1_SCTLR]=ARM64_STAGE1_SCTLR_RES1|ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1|ARM64_STAGE1_SCTLR_M|
 			ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I|ARM64_STAGE1_SCTLR_SA;
 		memcpy(state->translation.registers,state->initial,sizeof(state->initial));
 		efi_status status=efi_domain_attachment_install(domain,&state->attachment);
@@ -162,6 +162,9 @@ int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_
 	bool warn=(unsigned)reg<ARM64_STAGE1_PAR&&!state->mmu_warned;
 	if(warn)state->mmu_warned=true;
 	uint64_t id=domain->id;
+	/* The firmware PFR0 view advertises AArch64-only EL0. These reserved
+	 * fields read as one and ignore attempts to clear them before EBS too. */
+	if(reg==ARM64_STAGE1_SCTLR)value|=ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1;
 	arm64_stage1_state candidate=state->translation;
 	if(reg>=ARM64_STAGE1_PAR)error=EINVAL;
 	else error=arm64_stage1_register_write(&candidate,reg,value);

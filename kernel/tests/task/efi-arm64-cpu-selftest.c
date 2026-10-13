@@ -362,6 +362,12 @@ static void model_tests(void){
 	);
 	uint64_t host=arm_read_sctlr_el1().value;
 	check(!efi_arm64_cpu_read(domain,ARM64_STAGE1_SCTLR,&control)&&(control&ARM64_STAGE1_SCTLR_M),"firmware advertises its initial enabled MMU");
+	uint64_t reserved=ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1;
+	check((control&reserved)==reserved,"AArch64-only EL0 firmware advertises SCTLR ITD and SED as RES1");
+	check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_SCTLR,control&~reserved)&&
+		!efi_arm64_cpu_read(domain,ARM64_STAGE1_SCTLR,&preserved)&&preserved==control,
+		"attempts to clear architecturally RES1 control fields preserve their readback");
+	check(arm_read_sctlr_el1().value==host,"RES1 normalization never changes the host control register");
 	check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_SCTLR,control&~ARM64_STAGE1_SCTLR_M),"disable only the simulated firmware MMU");
 	uintn_t code=0;
 	bool allocated=efi_domain_allocate_owned(domain,efi_loader_code,1,VM_READ|VM_EXEC,&code)==EFI_SUCCESS;
