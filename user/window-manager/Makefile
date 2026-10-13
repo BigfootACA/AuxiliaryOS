@@ -10,6 +10,7 @@ target-user-window-manager += $(O)/user/window-manager/frame-state.c.o
 target-user-window-manager += $(O)/user/window-manager/border-input.c.o
 target-user-window-manager += $(O)/user/window-manager/resize-preview.c.o
 target-user-window-manager += $(O)/user/window-manager/snapshot.c.o
+target-user-window-manager += $(O)/user/window-manager/icon-pool.c.o
 target-user-window-manager += $(O)/user/libgui.so
 target-user-window-manager += $(O)/user/liblvgl.so
 
@@ -23,6 +24,7 @@ target-user-window-manager-selftest += $(O)/user/window-manager/frame-state.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/border-input.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/resize-preview.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/snapshot.c.o
+target-user-window-manager-selftest += $(O)/user/window-manager/icon-pool.c.o
 target-user-window-manager-selftest += $(O)/user/libgui.so
 target-user-window-manager-selftest += $(O)/user/liblvgl.so
 

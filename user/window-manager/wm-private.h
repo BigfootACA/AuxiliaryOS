@@ -3,6 +3,7 @@
 #ifndef AUXILIARYOS_USER_WINDOW_MANAGER_PRIVATE_H
 #define AUXILIARYOS_USER_WINDOW_MANAGER_PRIVATE_H
 
+#include<gui/image.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<gui/wm-protocol.h>
@@ -20,9 +21,16 @@
 #define WM_MIN_VISIBLE_TITLEBAR_WIDTH 64U
 #define WM_MIN_CLIENT_WIDTH 96U
 #define WM_MIN_CLIENT_HEIGHT 64U
+/* Desktops the manager will consider for a switching shortcut. */
+/* How close to the bottom edge counts as asking for the launcher. */
+#define WM_BOTTOM_EDGE_REVEAL 2
+#define WM_DESKTOP_LIST_MAX 16U
+#define WM_ICON_POOL_ENTRIES 24U
+#define WM_ICON_DEFAULT_SIZE 16U
+#define WM_ICON_MAX_SIZE 128U
 #define WM_TITLEBAR_RADIUS 7U
 #define WM_RESIZE_HIT_WIDTH 20U
-#define WM_TITLEBAR_RESIZE_HIT_HEIGHT 10U
+#define WM_TITLEBAR_RESIZE_HIT_HEIGHT 5U
 #define WM_RESIZE_PREVIEW_LINE_WIDTH 2U
 #define WM_APPS_LAUNCHER_TITLE "Apps Launcher"
 #define WM_RESIZE_PREVIEW_TITLE "Resize Preview"
@@ -34,6 +42,8 @@
 
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
+typedef struct wm_icon_entry wm_icon_entry;
+typedef struct wm_icon_pool wm_icon_pool;
 typedef struct wm_frame_geometry wm_frame_geometry;
 typedef struct wm_border_drag wm_border_drag;
 typedef struct wm_snapshot wm_snapshot;
@@ -64,6 +74,7 @@ struct wm_border_drag{
 };
 
 struct wm_frame{
+	int32_t owner_pid;
 	uint32_t client_id;
 	uint32_t frame_id;
 	aux_lv_window*window;
@@ -74,6 +85,8 @@ struct wm_frame{
 	lv_obj_t*minimize_btn;
 	lv_obj_t*maximize_btn;
 	lv_obj_t*maximize_label;
+	lv_obj_t*maximize_back;
+	lv_obj_t*app_icon;
 	lv_obj_t*close_btn;
 	char title[WINDOW_TITLE_MAX];
 	int64_t client_x;
@@ -114,6 +127,20 @@ struct wm_ipc_client{
 struct wm_snapshot{
 	struct wm_snapshot_info info;
 	uint8_t*pixels;
+};
+
+struct wm_icon_entry{
+	char name[WM_ICON_NAME_MAX];
+	uint32_t size;
+	struct wm_icon_info info;
+	int fd;
+	gui_image*image;
+	lv_image_dsc_t descriptor;
+};
+
+struct wm_icon_pool{
+	wm_icon_entry entries[WM_ICON_POOL_ENTRIES];
+	size_t count;
 };
 
 struct wm_state{
@@ -160,6 +187,12 @@ struct wm_state{
 	bool launcher_restack_pending;
 	uint64_t cursor_restack_ms;
 	uint32_t raised_focus_id;
+	/* Modifier state of the global key stream, for window shortcuts. */
+	bool alt_pressed;
+	bool meta_pressed;
+	uint32_t launcher_requests;
+	bool bottom_edge_armed;
+	bool ctrl_pressed;
 	bool running;
 	bool once;
 };
@@ -217,6 +250,9 @@ extern int wm_frame_move_geometry(
 	wm_frame_geometry*geometry
 );
 extern int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny);
+extern int wm_manager_move_deferred(
+	wm_state*state,uint32_t id,int64_t x,int64_t y,bool defer
+);
 extern int wm_frame_set_visible(wm_state*state,wm_frame*frame,bool visible);
 extern int wm_frame_minimize(wm_state*state,wm_frame*frame);
 extern int wm_frame_restore(wm_state*state,wm_frame*frame);
@@ -259,8 +295,17 @@ extern int wm_manager_resize(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t height
 );
 extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
+extern void wm_note_bottom_edge(wm_state*state,int64_t global_y);
+extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
 extern int wm_restack_frame(wm_state*state,wm_frame*frame);
+extern int wm_icon_pool_get(
+	const char*name,uint32_t size,struct wm_icon_info*info,int*fd
+);
+extern const lv_image_dsc_t*wm_icon_pool_descriptor(
+	const char*name,uint32_t size
+);
+extern void wm_icon_pool_destroy(void);
 extern int wm_snapshot_capture(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t height,
 	wm_snapshot*snapshot

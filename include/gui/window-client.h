@@ -55,6 +55,8 @@ struct gui_window_client{
 	bool manager_claimed;
 	bool accessibility_claimed;
 	bool mapping_stale;
+	/* Alt state of this window's own key stream, for reserved shortcuts. */
+	bool alt_held;
 	struct window_ioctl_caps caps;
 	struct window_ioctl_info info;
 	struct window_ioctl_info mapped_info;
@@ -87,6 +89,7 @@ extern int gui_window_client_get_info(
 extern int gui_window_client_map(gui_window_client*client);
 extern int gui_window_client_unmap(gui_window_client*client);
 extern int gui_window_client_remap(gui_window_client*client);
+extern int gui_window_client_sync_mapping(gui_window_client*client);
 extern void*gui_window_client_pixels(const gui_window_client*client);
 extern size_t gui_window_client_mapping_size(const gui_window_client*client);
 extern bool gui_window_client_event_replaces_buffer(
@@ -175,6 +178,11 @@ extern int gui_window_client_manager_activate(
 );
 extern int gui_window_client_manager_move(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie
+);
+/* Hold the damage back so a paired move composes both windows together. */
+extern int gui_window_client_manager_move_deferred(
+	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie,
+	bool defer
 );
 extern int gui_window_client_manager_resize(
 	gui_window_client*client,uint32_t id,uint32_t width,uint32_t height,

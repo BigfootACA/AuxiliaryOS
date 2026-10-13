@@ -3,8 +3,10 @@
 #include"wm-private.h"
 #include<gui/activity.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/theme.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<linux/input-event-codes.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -22,6 +24,25 @@
 static uint64_t wm_now_ms(void);
 static void wm_sleep_ms(int milliseconds);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
+
+/*
+ * Frame chrome has no wm_state at hand in every helper, so the active palette
+ * is kept here and refreshed whenever the shell preferences are reloaded.
+ */
+static gui_theme wm_chrome_theme;
+static bool wm_chrome_theme_ready;
+
+static const gui_theme*wm_chrome_palette(void){
+	if(!wm_chrome_theme_ready){
+		gui_theme_load(&wm_chrome_theme);
+		wm_chrome_theme_ready=true;
+	}
+	return &wm_chrome_theme;
+}
+
+static lv_color_t wm_chrome_color(gui_color color){
+	return lv_color_make(color.red,color.green,color.blue);
+}
 static int wm_present_frame_chrome(wm_frame*frame);
 
 void wm_state_note_activity(
@@ -130,6 +151,162 @@ int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 	);
 }
 
+static int wm_cycle_frame(wm_state*state,const wm_frame*current){
+	size_t start=state->frame_count;
+	for(size_t index=0;index<state->frame_count;index++)
+		if(state->frames[index]==current){start=index;break;}
+	if(start>=state->frame_count)return 0;
+	for(size_t step=1;step<=state->frame_count;step++){
+		wm_frame*next=state->frames[(start+step)%state->frame_count];
+		if(!next||next==current||!next->alive||!next->visible||next->minimized)
+			continue;
+		if(wm_manager_activate(state,next->client_id,true)<0)return -1;
+		if(wm_restack_frame(state,next)==0)
+			state->raised_focus_id=next->client_id;
+		return 0;
+	}
+	return 0;
+}
+
+/*
+ * The shell only receives key events while it holds keyboard focus, so its
+ * window shortcuts stop working the moment an application is focused. Run the
+ * window ones here, where every key arrives as a global copy, and act only
+ * when a managed client is focused so a shortcut is never handled twice.
+ */
+/*
+ * Desktop switching belongs to the manager, not the shell: the shortcut has to
+ * work while any window is focused, and the shell only ever saw its own keys.
+ *
+ * The compositor hands desktops back in its own order, which is not the order
+ * the shell labels its tabs in - the shell sorts them by id. Sorting here too
+ * is what makes Meta+2 land on the desktop labelled 2 rather than on whichever
+ * one the compositor happens to enumerate second.
+ */
+static int wm_desktop_list(
+	wm_state*state,uint32_t*ids,unsigned capacity,unsigned*count,unsigned*active
+){
+	struct window_ioctl_desktop desktop;
+	unsigned found=0,current=0;
+	for(unsigned probe=0;found<capacity;probe++){
+		if(gui_window_client_desktop_get_index(
+			&state->manager,probe,&desktop
+		)<0){
+			if(errno==ENOENT)break;
+			return -1;
+		}
+		if(desktop.active)current=desktop.id;
+		ids[found++]=desktop.id;
+	}
+	for(unsigned index=1;index<found;index++){
+		uint32_t key=ids[index];
+		unsigned position=index;
+		while(position&&ids[position-1U]>key)
+			ids[position]=ids[position-1U],position--;
+		ids[position]=key;
+	}
+	*count=found;
+	*active=0;
+	for(unsigned index=0;index<found;index++)
+		if(ids[index]==current)*active=index;
+	return 0;
+}
+
+static int wm_activate_desktop_index(wm_state*state,unsigned index){
+	uint32_t ids[WM_DESKTOP_LIST_MAX];
+	unsigned count=0,active=0;
+	if(wm_desktop_list(state,ids,WM_DESKTOP_LIST_MAX,&count,&active)<0)return -1;
+	if(index>=count||index==active)return 0;
+	return gui_window_client_desktop_activate(&state->manager,ids[index]);
+}
+
+static int wm_cycle_desktop(wm_state*state,bool forward){
+	uint32_t ids[WM_DESKTOP_LIST_MAX];
+	unsigned count=0,active=0;
+	if(wm_desktop_list(state,ids,WM_DESKTOP_LIST_MAX,&count,&active)<0)return -1;
+	if(count<2U)return 0;
+	active=forward?(active+1U)%count:(active+count-1U)%count;
+	return gui_window_client_desktop_activate(&state->manager,ids[active]);
+}
+
+/*
+ * A maximised window hides the dock, which leaves the applications out of
+ * reach. Pushing the pointer against the bottom edge asks the shell for its
+ * launcher - the same applications, on a surface that floats above the
+ * maximised window. The request is armed once per approach so holding the
+ * pointer there does not toggle it repeatedly.
+ */
+void wm_note_bottom_edge(wm_state*state,int64_t global_y){
+	bool inside;
+	if(!state||!state->output_height)return;
+	inside=global_y>=(int64_t)state->output_height-WM_BOTTOM_EDGE_REVEAL;
+	if(!inside){
+		state->bottom_edge_armed=true;
+		return;
+	}
+	if(!state->bottom_edge_armed)return;
+	state->bottom_edge_armed=false;
+	for(size_t index=0;index<state->frame_count;index++){
+		const wm_frame*frame=state->frames[index];
+		if(!frame||!frame->alive||!frame->visible||!frame->maximized)continue;
+		state->launcher_requests++;
+		return;
+	}
+}
+
+int wm_handle_global_key(wm_state*state,const struct window_event*event){
+	wm_frame*frame;
+	uint16_t code;
+	if(!state||!event){errno=EINVAL;return -1;}
+	code=(uint16_t)event->input.input_code;
+	switch(code){
+	case KEY_LEFTALT:
+	case KEY_RIGHTALT:
+		state->alt_pressed=event->input.input_value!=0;
+		return 0;
+	case KEY_LEFTMETA:
+	case KEY_RIGHTMETA:
+		state->meta_pressed=event->input.input_value!=0;
+		return 0;
+	case KEY_LEFTCTRL:
+	case KEY_RIGHTCTRL:
+		state->ctrl_pressed=event->input.input_value!=0;
+		return 0;
+	default:break;
+	}
+	if(event->input.input_value!=1)return 0;
+	/* Switching desktops does not depend on which window has focus. */
+	if(state->meta_pressed&&code>=KEY_1&&code<=KEY_8)
+		return wm_activate_desktop_index(state,(unsigned)(code-KEY_1));
+	if(state->ctrl_pressed&&state->alt_pressed&&
+		(code==KEY_LEFT||code==KEY_RIGHT))
+		return wm_cycle_desktop(state,code==KEY_RIGHT);
+	/*
+	 * The launcher belongs to the shell, which only sees keys while it holds
+	 * focus. Count the request here instead; the shell reads the count from
+	 * the activity status it already polls.
+	 */
+	if(code==KEY_MENU||(code==KEY_SPACE&&state->meta_pressed)){
+		state->launcher_requests++;
+		return 0;
+	}
+	if(!(event->flags&WINDOW_EVENT_HAS_TARGET))return 0;
+	if(!(frame=wm_find_client(state,event->window_id)))return 0;
+	if(code==KEY_TAB&&state->alt_pressed)return wm_cycle_frame(state,frame);
+	if(!state->meta_pressed)return 0;
+	switch(code){
+	case KEY_Q:
+		return gui_window_client_manager_close_window(
+			&state->manager,frame->client_id
+		);
+	case KEY_LEFT:return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_LEFT);
+	case KEY_RIGHT:return wm_frame_toggle_snap(state,frame,WM_FRAME_SNAP_RIGHT);
+	case KEY_UP:return wm_frame_toggle_maximize(state,frame);
+	case KEY_DOWN:return wm_frame_restore_or_minimize(state,frame);
+	default:return 0;
+	}
+}
+
 static bool wm_is_frame_window(const wm_state*state,uint32_t id){
 	for(size_t index=0;index<state->frame_count;index++)
 		if(state->frames[index]&&state->frames[index]->alive&&
@@ -145,6 +322,7 @@ static bool wm_is_shell_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Lock Screen")||
 		!strcmp(window->title,"System IME")||
 		!strcmp(window->title,"Apps Launcher")||
+		!strcmp(window->title,"Session")||
 		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
 		!strcmp(window->title,"Pointer Cursor");
 }
@@ -156,6 +334,7 @@ static bool wm_is_global_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Lock Screen")||
 		!strcmp(window->title,"System IME")||
 		!strcmp(window->title,"Apps Launcher")||
+		!strcmp(window->title,"Session")||
 		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
 		!strcmp(window->title,"Pointer Cursor");
 }
@@ -199,6 +378,8 @@ static void wm_recompute_layout(wm_state*state){
 int wm_state_reload_prefs(wm_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
+	gui_theme_select(&wm_chrome_theme,state->prefs.theme);
+	wm_chrome_theme_ready=true;
 	wm_recompute_layout(state);
 	return 0;
 }
@@ -233,18 +414,21 @@ static int wm_apply_mobile_inset(
 	bottom=state->nav_h+state->ime_h;
 	if(state->output_height<=state->status_h+bottom)return 0;
 	/*
-	 * Keep apps inside the shell workspace. Only shrink oversized clients —
-	 * expanding to full scanout previously desynced LVGL DIRECT maps and
-	 * clipped the right edge of app chrome.
+	 * A phone app owns the whole workspace, so it is sized to exactly the
+	 * rect left between the status bar and whatever the navigation bar and
+	 * on-screen keyboard reserve. Shrinking alone left the wallpaper showing
+	 * below any client that asked for less than the screen, and left that
+	 * gap behind for good once the keyboard closed again.
+	 *
+	 * Shell chrome is excluded above, so this only ever moves application
+	 * surfaces; the status bar, navigation bar and keyboard place
+	 * themselves.
 	 */
-	width=window->width;
-	height=window->height;
-	if(!width||width>state->output_width)width=state->output_width;
 	max_h=state->output_height-state->status_h-bottom;
-	if(height>max_h&&max_h>=160U){
-		height=max_h;
-		resized=true;
-	}
+	if(max_h<160U)return 0;
+	width=state->output_width;
+	height=max_h;
+	resized=window->width!=width||window->height!=height;
 	x=(int64_t)((state->output_width-width)/2U);
 	y=(int64_t)state->status_h;
 	if(resized){
@@ -340,7 +524,6 @@ static void wm_frame_drag_event(lv_event_t*event){
 	}
 	if(code==LV_EVENT_PRESS_LOST){
 		if(frame->resizing)wm_border_resize_cancel(state,UINT32_MAX);
-		else if(frame->dragging)wm_resize_preview_hide(state);
 		frame->pressing=false;
 		frame->dragging=false;
 		frame->resizing=false;
@@ -365,13 +548,9 @@ static void wm_frame_drag_event(lv_event_t*event){
 			wm_frame_geometry target;
 			int64_t nx=frame->drag_origin_x+(gx-frame->drag_pointer_x);
 			int64_t ny=frame->drag_origin_y+(gy-frame->drag_pointer_y);
-			if(wm_frame_move_geometry(
-				state,frame,nx,ny,&target
-			)==0){
-				wm_resize_preview_hide(state);
+			if(wm_frame_move_geometry(state,frame,nx,ny,&target)==0)
 				(void)wm_move_frame(state,frame,target.x,target.y);
-			}
-		}else wm_resize_preview_hide(state);
+		}
 		frame->pressing=false;
 		frame->dragging=false;
 		if(frame->drag_moved)(void)wm_frame_snap_at_edge(state,frame,gx,gy);
@@ -381,8 +560,13 @@ static void wm_frame_drag_event(lv_event_t*event){
 		struct window_ioctl_manager status;
 		if(frame->pressing)return;
 		frame_width=wm_frame_outer_width(frame);
-		if(!frame->maximized&&ly>=(int32_t)(WM_TITLEBAR_HEIGHT-WM_TITLEBAR_RESIZE_HIT_HEIGHT)&&
-			ly<(int32_t)WM_TITLEBAR_HEIGHT&&frame_width){
+		/*
+		 * The top-edge grip belongs at the top edge. It used to sit on the
+		 * bottom third of the titlebar, right where a window is grabbed to
+		 * move it, so most drags started a resize instead.
+		 */
+		if(!frame->maximized&&ly>=0&&
+			ly<(int32_t)WM_TITLEBAR_RESIZE_HIT_HEIGHT&&frame_width){
 			region=WINDOW_INPUT_REGION_BORDER_TOP;
 			if(lx<(int32_t)WM_RESIZE_HIT_WIDTH)
 				region|=WINDOW_INPUT_REGION_BORDER_LEFT;
@@ -428,11 +612,28 @@ static void wm_frame_drag_event(lv_event_t*event){
 		wm_frame_geometry target;
 		int64_t nx=frame->drag_origin_x+(gx-frame->drag_pointer_x);
 		int64_t ny=frame->drag_origin_y+(gy-frame->drag_pointer_y);
+		/*
+		 * Move the window itself rather than an outline. Compositing a
+		 * damage rectangle now costs a millisecond or two, and the outline
+		 * had to be erased and repainted over every window below it on each
+		 * motion, which read as the whole desktop flickering.
+		 */
 		if((nx!=frame->client_x||ny!=frame->client_y)&&
 			wm_frame_move_geometry(state,frame,nx,ny,&target)==0){
 			frame->drag_moved=true;
-			(void)wm_resize_preview_show(state,frame,&target);
+			(void)wm_move_frame(state,frame,target.x,target.y);
 		}
+	}
+}
+
+/* The drawn controls follow the titlebar text colour, focused or not. */
+static void wm_style_glyph_boxes(lv_obj_t*button,lv_color_t color){
+	uint32_t count=button?lv_obj_get_child_count(button):0;
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*box=lv_obj_get_child(button,index);
+		if(!box)continue;
+		lv_obj_set_style_bg_color(box,color,0);
+		lv_obj_set_style_border_color(box,color,0);
 	}
 }
 
@@ -445,29 +646,46 @@ static int wm_present_frame_chrome(wm_frame*frame){
 	display=screen?lv_obj_get_display(screen):NULL;
 	if(!screen||!display||!frame->title_bar||!frame->title_cap||
 		!frame->title_body){errno=EINVAL;return -1;}
-	surface=lv_color_hex(frame->focused?0x30343b:0x282c32);
-	border=lv_color_hex(
-		(frame->focused?WM_BORDER_FOCUSED_ARGB:WM_BORDER_INACTIVE_ARGB)&
-			UINT32_C(0x00ffffff)
-	);
-	text=lv_color_hex(frame->focused?0xf2f4f7:0xb7bdc5);
+	{
+		const gui_theme*palette=wm_chrome_palette();
+		surface=wm_chrome_color(frame->focused?palette->surface_alt:
+			gui_theme_blend(palette->surface_alt,palette->background,168));
+		border=frame->focused?
+			lv_color_hex(WM_BORDER_FOCUSED_ARGB&UINT32_C(0x00ffffff)):
+			wm_chrome_color(palette->border);
+		text=wm_chrome_color(frame->focused?palette->foreground:palette->muted);
+	}
 	lv_obj_set_style_bg_color(frame->title_cap,surface,0);
 	lv_obj_set_style_bg_color(frame->title_body,surface,0);
 	lv_obj_set_style_border_color(frame->title_cap,border,0);
 	lv_obj_set_style_border_color(frame->title_body,border,0);
 	lv_obj_set_style_text_color(frame->title_label,text,0);
+	wm_style_glyph_boxes(frame->minimize_btn,text);
+	wm_style_glyph_boxes(frame->maximize_btn,text);
 	lv_obj_invalidate(screen);
 	lv_refr_now(display);
 	return aux_lv_window_present(frame->window);
 }
 
+/* Repaint every frame after the shell palette changes. */
+static void wm_restyle_all_chrome(wm_state*state){
+	if(!state)return;
+	for(size_t index=0;index<state->frame_count;index++){
+		wm_frame*frame=state->frames[index];
+		if(!frame||!frame->alive||!frame->title_cap||!frame->title_body)continue;
+		wm_style_chrome_surfaces(frame->title_cap,frame->title_body);
+		(void)wm_present_frame_chrome(frame);
+	}
+}
+
 void wm_style_chrome_surfaces(lv_obj_t*cap,lv_obj_t*body){
+	lv_color_t surface,border;
 	if(!cap||!body)return;
-	lv_obj_set_style_bg_color(cap,lv_color_hex(0x30343b),0);
+	surface=wm_chrome_color(wm_chrome_palette()->surface_alt);
+	border=wm_chrome_color(wm_chrome_palette()->border);
+	lv_obj_set_style_bg_color(cap,surface,0);
 	lv_obj_set_style_bg_opa(cap,LV_OPA_COVER,0);
-	lv_obj_set_style_border_color(
-		cap,lv_color_hex(WM_BORDER_INACTIVE_ARGB&UINT32_C(0x00ffffff)),0
-	);
+	lv_obj_set_style_border_color(cap,border,0);
 	lv_obj_set_style_border_width(cap,WM_BORDER_WIDTH,0);
 	lv_obj_set_style_border_side(
 		cap,LV_BORDER_SIDE_TOP|LV_BORDER_SIDE_LEFT|LV_BORDER_SIDE_RIGHT,0
@@ -475,11 +693,9 @@ void wm_style_chrome_surfaces(lv_obj_t*cap,lv_obj_t*body){
 	lv_obj_set_style_radius(cap,WM_TITLEBAR_RADIUS,0);
 	lv_obj_set_style_shadow_width(cap,0,0);
 	lv_obj_set_style_pad_all(cap,0,0);
-	lv_obj_set_style_bg_color(body,lv_color_hex(0x30343b),0);
+	lv_obj_set_style_bg_color(body,surface,0);
 	lv_obj_set_style_bg_opa(body,LV_OPA_COVER,0);
-	lv_obj_set_style_border_color(
-		body,lv_color_hex(WM_BORDER_INACTIVE_ARGB&UINT32_C(0x00ffffff)),0
-	);
+	lv_obj_set_style_border_color(body,border,0);
 	lv_obj_set_style_border_width(body,WM_BORDER_WIDTH,0);
 	lv_obj_set_style_border_side(
 		body,LV_BORDER_SIDE_LEFT|LV_BORDER_SIDE_RIGHT,0
@@ -520,14 +736,14 @@ static void wm_chrome_button_event(lv_event_t*event){
 }
 
 void wm_update_chrome_layout(wm_frame*frame){
-	uint32_t frame_w,title_w;
+	uint32_t frame_w,title_w,reserve=WM_CHROME_TITLE_RESERVE;
 	if(!frame)return;
 	if(!(frame_w=wm_frame_outer_width(frame)))return;
+	if(frame->app_icon)reserve+=WM_ICON_DEFAULT_SIZE+6U;
 	if(frame->title_bar)lv_obj_set_width(frame->title_bar,(int32_t)frame_w);
 	if(frame->title_cap)lv_obj_set_width(frame->title_cap,(int32_t)frame_w);
 	if(frame->title_body)lv_obj_set_width(frame->title_body,(int32_t)frame_w);
-	title_w=frame_w>WM_CHROME_TITLE_RESERVE?
-		frame_w-WM_CHROME_TITLE_RESERVE:8U;
+	title_w=frame_w>reserve?frame_w-reserve:8U;
 	if(frame->title_label)aux_lv_label_setup_ttf(
 		frame->title_label,aux_lv_font_normal(),(int32_t)title_w,
 		frame->title[0]?frame->title:"Window"
@@ -537,10 +753,22 @@ void wm_update_chrome_layout(wm_frame*frame){
 	if(frame->maximize_btn)
 		lv_obj_align(frame->maximize_btn,LV_ALIGN_RIGHT_MID,-WM_CHROME_BUTTON_STEP,0);
 	if(frame->close_btn)lv_obj_align(frame->close_btn,LV_ALIGN_RIGHT_MID,0,0);
-	if(frame->maximize_label)aux_lv_label_setup_ttf(
-		frame->maximize_label,aux_lv_font_normal(),WM_CHROME_BUTTON_WIDTH,
-		frame->maximized?LV_SYMBOL_COPY:LV_SYMBOL_STOP
-	);
+	if(frame->maximize_back){
+		if(frame->maximized)lv_obj_remove_flag(
+			frame->maximize_back,LV_OBJ_FLAG_HIDDEN
+		);
+		else lv_obj_add_flag(frame->maximize_back,LV_OBJ_FLAG_HIDDEN);
+	}
+	if(frame->maximize_label){
+		lv_obj_set_size(
+			frame->maximize_label,frame->maximized?8:10,
+			frame->maximized?8:10
+		);
+		lv_obj_align(
+			frame->maximize_label,LV_ALIGN_CENTER,frame->maximized?-2:0,
+			frame->maximized?2:0
+		);
+	}
 	/* Chrome is refreshed explicitly after batched geometry changes. */
 	if(frame->title_bar)lv_obj_update_layout(frame->title_bar);
 }
@@ -554,14 +782,41 @@ static int wm_flush_frame_chrome(wm_frame*frame){
 	return 0;
 }
 
+/*
+ * The window controls are drawn from plain boxes rather than font symbols: the
+ * symbol font only had a filled square for maximise and a document glyph for
+ * restore, which read as unrelated pictures instead of window controls.
+ */
+static lv_obj_t*wm_create_glyph_box(
+	lv_obj_t*parent,int32_t width,int32_t height,int32_t x,int32_t y,
+	bool filled,lv_color_t color
+){
+	lv_obj_t*box=lv_obj_create(parent);
+	if(!box)return NULL;
+	lv_obj_remove_flag(box,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_size(box,width,height);
+	lv_obj_align(box,LV_ALIGN_CENTER,x,y);
+	lv_obj_set_style_pad_all(box,0,0);
+	lv_obj_set_style_radius(box,1,0);
+	lv_obj_set_style_shadow_width(box,0,0);
+	lv_obj_set_style_bg_opa(box,filled?LV_OPA_COVER:LV_OPA_TRANSP,0);
+	lv_obj_set_style_bg_color(box,color,0);
+	lv_obj_set_style_border_color(box,color,0);
+	lv_obj_set_style_border_width(box,filled?0:1,0);
+	return box;
+}
+
 static lv_obj_t*wm_create_chrome_button(
 	lv_obj_t*bar,wm_frame*frame,const char*symbol,int32_t offset,
 	lv_event_cb_t clicked,bool close_button,lv_obj_t**label_result
 ){
+	const gui_theme*palette=wm_chrome_palette();
 	lv_obj_t*button,*label;
-	lv_color_t hovered=lv_color_hex(close_button?0xc84f5a:0x454b54);
-	lv_color_t pressed=lv_color_hex(close_button?0xa63f49:0x59626e);
-	if(!bar||!frame||!symbol||!clicked)return NULL;
+	lv_color_t hovered=close_button?lv_color_hex(0xc84f5a):
+		wm_chrome_color(gui_theme_blend(palette->border,palette->surface_alt,128));
+	lv_color_t pressed=close_button?lv_color_hex(0xa63f49):
+		wm_chrome_color(gui_theme_blend(palette->border,palette->surface_alt,200));
+	if(!bar||!frame||!clicked)return NULL;
 	button=lv_button_create(bar);
 	if(!button)return NULL;
 	lv_obj_set_size(
@@ -574,8 +829,11 @@ static lv_obj_t*wm_create_chrome_button(
 	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_HOVERED);
 	lv_obj_set_style_bg_color(button,pressed,LV_STATE_PRESSED);
 	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_PRESSED);
-	lv_obj_set_style_text_color(button,lv_color_hex(0xdde2e8),0);
-	lv_obj_set_style_text_color(button,lv_color_white(),LV_STATE_HOVERED);
+	lv_obj_set_style_text_color(button,wm_chrome_color(palette->foreground),0);
+	lv_obj_set_style_text_color(
+		button,close_button?lv_color_white():wm_chrome_color(palette->foreground),
+		LV_STATE_HOVERED
+	);
 	lv_obj_set_style_border_width(button,0,0);
 	lv_obj_set_style_radius(button,5,0);
 	lv_obj_set_style_shadow_width(button,0,0);
@@ -589,6 +847,10 @@ static lv_obj_t*wm_create_chrome_button(
 	lv_obj_add_event_cb(button,wm_chrome_button_event,LV_EVENT_PRESS_LOST,frame);
 	lv_obj_add_event_cb(button,wm_chrome_button_event,LV_EVENT_HOVER_OVER,frame);
 	lv_obj_add_event_cb(button,wm_chrome_button_event,LV_EVENT_HOVER_LEAVE,frame);
+	if(!symbol){
+		if(label_result)*label_result=NULL;
+		return button;
+	}
 	label=lv_label_create(button);
 	if(!label){
 		lv_obj_delete(button);
@@ -643,26 +905,70 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_RELEASED,frame);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_PRESS_LOST,frame);
 	lv_obj_add_event_cb(bar,wm_frame_drag_event,LV_EVENT_CLICKED,frame);
+	{
+		/* The application's own icon marks the window it belongs to. */
+		char name[WM_ICON_NAME_MAX];
+		const lv_image_dsc_t*icon=wm_icon_pool_descriptor(
+			gui_icon_name_for_pid(frame->owner_pid,name,sizeof(name)),
+			WM_ICON_DEFAULT_SIZE
+		);
+		frame->app_icon=NULL;
+		if(icon){
+			lv_obj_t*image=lv_image_create(bar);
+			if(image){
+				lv_image_set_src(image,icon);
+				lv_obj_set_size(
+					image,(int32_t)WM_ICON_DEFAULT_SIZE,
+					(int32_t)WM_ICON_DEFAULT_SIZE
+				);
+				lv_obj_align(image,LV_ALIGN_LEFT_MID,0,0);
+				lv_obj_remove_flag(image,LV_OBJ_FLAG_CLICKABLE);
+				lv_obj_add_flag(image,LV_OBJ_FLAG_EVENT_BUBBLE);
+				frame->app_icon=image;
+			}
+		}
+	}
 	label=lv_label_create(bar);
-	lv_obj_align(label,LV_ALIGN_LEFT_MID,0,0);
-	lv_obj_set_style_text_color(label,lv_color_hex(0xf2f4f7),0);
+	lv_obj_align(
+		label,LV_ALIGN_LEFT_MID,
+		frame->app_icon?(int32_t)WM_ICON_DEFAULT_SIZE+6:0,0
+	);
+	lv_obj_set_style_text_color(
+		label,wm_chrome_color(wm_chrome_palette()->foreground),0
+	);
 	aux_lv_label_setup_ttf(
 		label,aux_lv_font_normal(),(int32_t)title_w,
 		frame->title[0]?frame->title:"Window"
 	);
 	minimize_btn=wm_create_chrome_button(
-		bar,frame,LV_SYMBOL_MINUS,-WM_CHROME_BUTTON_STEP*2,
+		bar,frame,NULL,-WM_CHROME_BUTTON_STEP*2,
 		wm_minimize_clicked,false,NULL
 	);
 	maximize_label=NULL;
 	maximize_btn=wm_create_chrome_button(
-		bar,frame,LV_SYMBOL_STOP,-WM_CHROME_BUTTON_STEP,
-		wm_maximize_clicked,false,&maximize_label
+		bar,frame,NULL,-WM_CHROME_BUTTON_STEP,
+		wm_maximize_clicked,false,NULL
 	);
 	close_btn=wm_create_chrome_button(
 		bar,frame,LV_SYMBOL_CLOSE,0,wm_close_clicked,true,NULL
 	);
 	if(!minimize_btn||!maximize_btn||!close_btn){errno=ENOMEM;return -1;}
+	{
+		lv_color_t glyph=wm_chrome_color(wm_chrome_palette()->foreground);
+		/* Minimise is a bar, restore is a square behind a square. */
+		if(!wm_create_glyph_box(minimize_btn,10,2,0,4,true,glyph)){
+			errno=ENOMEM;
+			return -1;
+		}
+		frame->maximize_back=wm_create_glyph_box(
+			maximize_btn,8,8,2,-2,false,glyph
+		);
+		maximize_label=wm_create_glyph_box(
+			maximize_btn,10,10,0,0,false,glyph
+		);
+		if(!frame->maximize_back||!maximize_label){errno=ENOMEM;return -1;}
+		lv_obj_add_flag(frame->maximize_back,LV_OBJ_FLAG_HIDDEN);
+	}
 	frame->title_bar=bar;
 	frame->title_cap=cap;
 	frame->title_body=body;
@@ -726,11 +1032,17 @@ static int wm_sync_client_into_frame(
 }
 
 int wm_manager_move(wm_state*state,uint32_t id,int64_t x,int64_t y){
+	return wm_manager_move_deferred(state,id,x,y,false);
+}
+
+int wm_manager_move_deferred(
+	wm_state*state,uint32_t id,int64_t x,int64_t y,bool defer
+){
 	unsigned spins=0;
 	int r;
 	for(;;){
-		r=gui_window_client_manager_move(
-			&state->manager,id,x,y,++state->cookie
+		r=gui_window_client_manager_move_deferred(
+			&state->manager,id,x,y,++state->cookie,defer
 		);
 		if(!r||(errno!=EBUSY&&errno!=EAGAIN)||spins>=40U)return r;
 		wm_sleep_ms(1);
@@ -968,6 +1280,7 @@ static int wm_create_frame(
 	state->frames[index]=frame;
 	frame->alive=true;
 	frame->client_id=client->id;
+	frame->owner_pid=client->owner_pid;
 	frame->client_width=client->width;
 	frame->client_height=client->height;
 	frame->client_border_width=client->border_width;
@@ -1340,6 +1653,71 @@ int wm_ipc_write_all(int fd,const void*buffer,size_t size){
 	return 0;
 }
 
+
+/* Read a fixed request payload that follows the header. */
+static int wm_ipc_read_all(int fd,void*buffer,size_t size){
+	unsigned char*bytes=buffer;
+	size_t done=0;
+	while(done<size){
+		ssize_t got=read(fd,bytes+done,size-done);
+		if(got>0){done+=(size_t)got;continue;}
+		if(got==0){errno=EIO;return -1;}
+		if(errno==EINTR)continue;
+		if(errno==EAGAIN||errno==EWOULDBLOCK){
+			struct pollfd wait_fd={.fd=fd,.events=POLLIN};
+			int ready;
+			do ready=poll(&wait_fd,1,WM_IPC_WRITE_TIMEOUT_MS);
+			while(ready<0&&errno==EINTR);
+			if(ready==0){errno=EAGAIN;return -1;}
+			if(ready<0)return -1;
+			if(wait_fd.revents&(POLLERR|POLLHUP|POLLNVAL)){errno=EPIPE;return -1;}
+			continue;
+		}
+		return -1;
+	}
+	return 0;
+}
+
+/* Send a reply body together with the descriptor the client should map. */
+static int wm_ipc_write_with_fd(int fd,const void*buffer,size_t size,int payload){
+	union{
+		struct cmsghdr align;
+		unsigned char data[CMSG_SPACE(sizeof(int))];
+	}control;
+	struct iovec vector={.iov_base=(void*)buffer,.iov_len=size};
+	struct msghdr message={
+		.msg_iov=&vector,
+		.msg_iovlen=1,
+		.msg_control=control.data,
+		.msg_controllen=CMSG_SPACE(sizeof(int)),
+	};
+	struct cmsghdr*header;
+	ssize_t written;
+	memset(&control,0,sizeof(control));
+	header=CMSG_FIRSTHDR(&message);
+	header->cmsg_level=SOL_SOCKET;
+	header->cmsg_type=SCM_RIGHTS;
+	header->cmsg_len=CMSG_LEN(sizeof(int));
+	memcpy(CMSG_DATA(header),&payload,sizeof(payload));
+	for(;;){
+		written=sendmsg(fd,&message,MSG_NOSIGNAL);
+		if(written>=0)break;
+		if(errno==EINTR)continue;
+		if(errno==EAGAIN||errno==EWOULDBLOCK){
+			struct pollfd wait_fd={.fd=fd,.events=POLLOUT};
+			int ready;
+			do ready=poll(&wait_fd,1,WM_IPC_WRITE_TIMEOUT_MS);
+			while(ready<0&&errno==EINTR);
+			if(ready==0){errno=EAGAIN;return -1;}
+			if(ready<0)return -1;
+			continue;
+		}
+		return -1;
+	}
+	if((size_t)written!=size){errno=EIO;return -1;}
+	return 0;
+}
+
 static int wm_ipc_send_err(int fd,int err){
 	struct wm_request reply={.type=WM_MSG_REPLY_ERR,.window_id=(uint32_t)err};
 	return wm_ipc_write_all(fd,&reply,sizeof(reply));
@@ -1388,6 +1766,13 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 			info.id=window.id;
 			info.desktop_id=window.desktop_id;
 			info.flags=window.flags;
+			{
+				const wm_frame*owner=wm_find_frame(state,window.id);
+				if(owner&&owner->maximized)
+					info.flags|=WM_WINDOW_FLAG_MAXIMIZED;
+				if(owner&&owner->snap!=WM_FRAME_SNAP_NONE)
+					info.flags|=WM_WINDOW_FLAG_SNAPPED;
+			}
 			info.owner_pid=window.owner_pid;
 			info.x=window.x;
 			info.y=window.y;
@@ -1462,11 +1847,17 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 	}
 	if(request.type==WM_MSG_RELOAD_PREFS){
 		if(wm_state_reload_prefs(state)<0)return wm_ipc_send_err(client->fd,errno);
-		(void)wm_sync_all(state);
+		/*
+		 * Answer before repainting: restyling every frame takes longer than
+		 * the caller's reply timeout once a few windows are open.
+		 */
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
 		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
 		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
+		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
+		wm_restyle_all_chrome(state);
+		(void)wm_sync_all(state);
+		return 0;
 	}
 	if(request.type==WM_MSG_SET_WORKAREA){
 		if(!state->shell_window_id&&wm_sync_all(state)<0)
@@ -1524,6 +1915,7 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 			.version=WM_ACTIVITY_VERSION,
 			.size=sizeof(info),
 			.timestamp_ms=state->last_activity_ms,
+			.launcher_requests=state->launcher_requests,
 		};
 		if(request.window_id!=WM_ACTIVITY_VERSION||
 			request.reserved[0]||request.reserved[1])
@@ -1553,6 +1945,21 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 		}
 		wm_snapshot_release(&snapshot);
 		return result;
+	}
+	if(request.type==WM_MSG_ICON){
+		struct wm_icon_request payload;
+		struct wm_icon_info info;
+		int icon_fd=-1,result;
+		if(wm_ipc_read_all(client->fd,&payload,sizeof(payload))<0)
+			return wm_ipc_send_err(client->fd,errno);
+		payload.name[sizeof(payload.name)-1]='\0';
+		if(wm_icon_pool_get(
+			payload.name,payload.size,&info,&icon_fd
+		)<0)return wm_ipc_send_err(client->fd,errno);
+		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
+		if((result=wm_ipc_write_all(client->fd,&reply,sizeof(reply)))<0)
+			return result;
+		return wm_ipc_write_with_fd(client->fd,&info,sizeof(info),icon_fd);
 	}
 	return wm_ipc_send_err(client->fd,EINVAL);
 }

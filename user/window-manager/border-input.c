@@ -172,6 +172,8 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 	if(!state||!event){errno=EINVAL;return -1;}
 	if(!(event->flags&WINDOW_EVENT_GLOBAL))return 0;
 	switch(event->type){
+	case WINDOW_EVENT_KEYBOARD_KEY:
+		return wm_handle_global_key(state,event);
 	case WINDOW_EVENT_POINTER_BUTTON:
 		if(event->input.input_code!=BTN_LEFT)return 0;
 		if(event->input.input_value==1)return wm_border_drag_start(state,event);
@@ -183,6 +185,7 @@ int wm_handle_global_input(wm_state*state,const struct window_event*event){
 		}
 		return 0;
 	case WINDOW_EVENT_POINTER_MOTION:
+		wm_note_bottom_edge(state,event->input.global_y);
 		return wm_border_drag_update(state,event);
 	case WINDOW_EVENT_POINTER_CANCEL:
 		wm_border_resize_cancel(state,event->input.slot);

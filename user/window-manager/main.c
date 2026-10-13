@@ -138,6 +138,12 @@ int main(int argc,char**argv){
 		wm_main_state.prefs.cutout_h=cutout_prefs.cutout_h;
 	}
 	wm_state_apply_layout(&wm_main_state);
+	/*
+	 * One line on the console when the manager comes up. The session is
+	 * otherwise silent, which leaves nothing to correlate against when a
+	 * desktop problem has to be diagnosed from the serial log.
+	 */
+	fprintf(stderr,"window-manager: ready on output %u\n",output);
 	if(once)result=0;
 	else while(wm_main_state.running&&!wm_stopping){
 		if(wm_state_step(&wm_main_state,-1)<0){

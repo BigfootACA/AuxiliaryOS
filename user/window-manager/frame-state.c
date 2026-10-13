@@ -356,7 +356,12 @@ int wm_move_frame(wm_state*state,wm_frame*frame,int64_t nx,int64_t ny){
 	old_cy=frame->client_y;
 	old_fx=old_cx;
 	old_fy=old_cy-(int64_t)WM_TITLEBAR_CLIENT_OFFSET;
-	if((r=wm_manager_move(state,frame->frame_id,fx,fy))<0)return r;
+	/*
+	 * Defer the titlebar's damage so the client move below composes both
+	 * rectangles at once; otherwise a drag shows a frame with the titlebar
+	 * already moved and the client still behind it.
+	 */
+	if((r=wm_manager_move_deferred(state,frame->frame_id,fx,fy,true))<0)return r;
 	if((r=wm_manager_move(
 		state,frame->client_id,target.x,target.y
 	))<0){

@@ -187,6 +187,21 @@ int wm_resize_preview_open(wm_state*state){
 	state->resize_preview_window=aux_lv_window_create(&options);
 	if(!state->resize_preview_window)return -1;
 	state->resize_preview_id=aux_lv_window_id(state->resize_preview_window);
+	{
+		/*
+		 * The outline is painted straight into the mapping. Leave the LVGL
+		 * screen transparent so a stray refresh cannot flood the whole
+		 * output with the toolkit's default background.
+		 */
+		lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(
+			state->resize_preview_window
+		);
+		if(screen){
+			lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+			lv_obj_set_style_border_width(screen,0,0);
+			lv_obj_set_style_pad_all(screen,0,0);
+		}
+	}
 	aux_lv_window_set_refresh(state->resize_preview_window,false);
 	return 0;
 }

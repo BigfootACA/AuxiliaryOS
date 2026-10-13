@@ -37,7 +37,15 @@ extern int gui_wm_client_ime_status(
 	const char*socket_path,uint32_t*window_id,bool*visible
 );
 extern int gui_wm_client_activity_status(
-	const char*socket_path,uint64_t*timestamp_ms
+	const char*socket_path,uint64_t*timestamp_ms,uint32_t*launcher_requests
+);
+/*
+ * Ask the manager for an icon. On success *fd is a read-only descriptor for
+ * the shared pixels, which the caller maps and closes when done with it.
+ */
+extern int gui_wm_client_icon(
+	const char*socket_path,const char*name,uint32_t size,
+	struct wm_icon_info*info,int*fd
 );
 extern int gui_wm_client_set_workarea(
 	const char*socket_path,uint32_t window_id,uint32_t top,uint32_t bottom
