@@ -1,0 +1,412 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * Generic device-tree power-domain framework.
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/power/power_domain.h>
+
+#define POWER_DOMAIN_MAX_DEPTH 16U
+
+static mutex power_domain_lock=mutex_initiator("power-domains");
+static power_domain_provider*power_domain_providers;
+static power_domain_handle*power_domain_handles;
+
+int power_domain_add_parent(power_domain*domain,power_domain*parent){
+	unsigned i;
+	int r=0;
+	if(unlikely(!domain||!parent||domain==parent))return EINVAL;
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	if(domain->use_count)r=EBUSY;
+	else if(domain->parent==parent)r=0;
+	else{
+		for(i=0;i<domain->num_additional_parents;i++)
+			if(domain->additional_parents[i]==parent)break;
+		if(i<domain->num_additional_parents)r=0;
+		else if(!domain->parent)domain->parent=parent;
+		else if(domain->num_additional_parents>=POWER_DOMAIN_MAX_PARENTS-1U)
+			r=E2BIG;
+		else domain->additional_parents[domain->num_additional_parents++]=parent;
+	}
+	mutex_unlock(&power_domain_lock);
+	return r;
+}
+
+power_domain*power_domain_simple_xlate(power_domain_provider*provider,const uint32_t*args,unsigned count){
+	unsigned id=0;
+	if(unlikely(!provider||count!=provider->power_domain_cells))return NULL;
+	if(count)id=args[0];
+	return id<provider->num_domains?provider->domains[id]:NULL;
+}
+
+int power_domain_provider_register(power_domain_provider*provider){
+	power_domain_provider*it;
+	unsigned i;
+	if(unlikely(!provider||!provider->dev||!provider->domains||!provider->num_domains||provider->power_domain_cells>OF_MAX_PHANDLE_ARGS))
+		RET(EINVAL);
+	if(unlikely(provider->of_node_valid&&(!provider->of_fdt||provider->of_node<0||!fdt_get_name((fdt)provider->of_fdt,provider->of_node,NULL))))
+		RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	for(it=power_domain_providers;it;it=it->next){
+		if(it==provider)break;
+		if(provider->of_node_valid||it->of_node_valid){
+				if(provider->of_node_valid&&it->of_node_valid&&provider->of_fdt==it->of_fdt&&provider->of_node==it->of_node)break;
+		}else if(it->dev==provider->dev)break;
+	}
+	if(it){
+		mutex_unlock(&power_domain_lock);
+		RET(EEXIST);
+	}
+	for(i=0;i<provider->num_domains;i++){
+		power_domain*domain=provider->domains[i];
+		if(!domain)continue;
+		if(domain->provider&&domain->provider!=provider){
+			mutex_unlock(&power_domain_lock);
+			RET(EBUSY);
+		}
+	}
+	for(i=0;i<provider->num_domains;i++)
+		if(provider->domains[i])provider->domains[i]->provider=provider;
+	provider->next=power_domain_providers;
+	power_domain_providers=provider;
+	provider->registered=true;
+	mutex_unlock(&power_domain_lock);
+	return 0;
+}
+
+int power_domain_provider_unregister(power_domain_provider*provider){
+	power_domain_provider**at;
+	power_domain_provider*other;
+	power_domain_handle*handle;
+	unsigned i,j;
+	if(unlikely(!provider))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	for(handle=power_domain_handles;handle;handle=handle->next)
+		if(handle->domain&&handle->domain->provider==provider)break;
+	if(handle){
+		mutex_unlock(&power_domain_lock);
+		RET(EBUSY);
+	}
+	for(at=&power_domain_providers;*at&&*at!=provider;at=&(*at)->next);
+	if(!*at){
+		mutex_unlock(&power_domain_lock);
+		RET(ENOENT);
+	}
+	for(i=0;i<provider->num_domains;i++)
+		if(provider->domains[i]&&provider->domains[i]->use_count){
+			mutex_unlock(&power_domain_lock);
+			RET(EBUSY);
+		}
+	for(other=power_domain_providers;other;other=other->next){
+		if(other==provider)continue;
+		for(i=0;i<other->num_domains;i++){
+			power_domain*domain=other->domains[i];
+			if(!domain)continue;
+			if(domain->parent&&domain->parent->provider==provider){
+				mutex_unlock(&power_domain_lock);
+				RET(EBUSY);
+			}
+			for(j=0;j<domain->num_additional_parents;j++)
+				if(domain->additional_parents[j]&&domain->additional_parents[j]->provider==provider)break;
+			if(j<domain->num_additional_parents){
+				mutex_unlock(&power_domain_lock);
+				RET(EBUSY);
+			}
+		}
+	}
+	*at=provider->next;
+	provider->next=NULL;
+	provider->registered=false;
+	for(i=0;i<provider->num_domains;i++)
+		if(provider->domains[i])provider->domains[i]->provider=NULL;
+	mutex_unlock(&power_domain_lock);
+	return 0;
+}
+
+static power_domain_provider*find_provider_node_locked(fdt tree,int node,device*dev){
+	power_domain_provider*provider;
+	for(provider=power_domain_providers;provider;provider=provider->next){
+		bool node_match=provider->of_node_valid&&provider->of_fdt==tree&&provider->of_node==node;
+		bool device_match=!provider->of_node_valid&&provider->dev==dev;
+		if(provider->registered&&(node_match||device_match))return provider;
+	}
+	return NULL;
+}
+
+static power_domain_handle*get_index_internal(device*consumer,unsigned index,bool optional){
+	power_domain_provider*provider;
+	power_domain_handle*handle;
+	power_domain*domain;
+	of_phandle_args args;
+	device*provider_dev;
+	int r;
+	if(unlikely(!consumer||index>INT_MAX))EPRET(EINVAL);
+	r=of_parse_phandle_with_args(
+		&consumer->of,"power-domains","#power-domain-cells",(int)index,&args
+	);
+	if(r){
+		if(optional&&(r==ENOENT||r==ENODEV)){
+			errno=0;
+			return NULL;
+		}
+		EPRET(r);
+	}
+	provider_dev=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
+	if(unlikely(!(handle=zalloc(sizeof(*handle)))))EPRET(ENOMEM);
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	provider=find_provider_node_locked(of_node_get_fdt(&args.node),args.node.node,provider_dev);
+	if(!provider||!provider->dev||(provider->dev->status!=DEVICE_STARTED&&provider->dev->status!=DEVICE_PROBING))r=EPROBE_DEFER;
+	else{
+		if(provider->xlate)
+			domain=provider->xlate(provider,args.args,(unsigned)args.args_count);
+		else domain=power_domain_simple_xlate(provider,args.args,(unsigned)args.args_count);
+		r=!domain||domain->provider!=provider?ERANGE:0;
+	}
+	if(!r){
+		handle->domain=domain;
+		handle->consumer=consumer;
+		handle->next=power_domain_handles;
+		power_domain_handles=handle;
+	}
+	mutex_unlock(&power_domain_lock);
+	if(r){
+		free(handle);
+		EPRET(r);
+	}
+	errno=0;
+	return handle;
+}
+
+power_domain_handle*power_domain_get_index(device*consumer,unsigned index){
+	return get_index_internal(consumer,index,false);
+}
+
+static int domain_name_index(device*consumer,const char*name,unsigned*out){
+	fdt tree;
+	int index;
+	if(unlikely(!consumer||!name||!*name||!out))return EINVAL;
+	if(unlikely(!(tree=of_node_get_fdt(&consumer->of))))return ENODEV;
+	index=fdt_stringlist_search(tree,consumer->of.node,"power-domain-names",name);
+	if(index<0)return ENOENT;
+	*out=(unsigned)index;
+	return 0;
+}
+
+power_domain_handle*power_domain_get(device*consumer,const char*name){
+	unsigned index;
+	int r=domain_name_index(consumer,name,&index);
+	if(r){
+		SETERR(r);
+		return NULL;
+	}
+	return get_index_internal(consumer,index,false);
+}
+
+power_domain_handle*power_domain_get_optional(device*consumer,const char*name){
+	unsigned index;
+	int r=domain_name_index(consumer,name,&index);
+	if(r==ENOENT){
+		errno=0;
+		return NULL;
+	}
+	if(r){
+		SETERR(r);
+		return NULL;
+	}
+	return get_index_internal(consumer,index,true);
+}
+
+static unsigned domain_parent_count(power_domain*domain){
+	return (domain->parent?1U:0U)+domain->num_additional_parents;
+}
+
+static power_domain*domain_parent_at(power_domain*domain,unsigned index){
+	if(domain->parent){
+		if(!index)return domain->parent;
+		index--;
+	}
+	return index<domain->num_additional_parents?domain->additional_parents[index]:NULL;
+}
+
+static int domain_off_locked(power_domain*domain,power_domain**stack,unsigned depth){
+	unsigned i,parents;
+	int r=0,rollback=0;
+	if(unlikely(!domain||!domain->provider||!domain->provider->registered))return ENODEV;
+	if(depth>=POWER_DOMAIN_MAX_DEPTH)return ELOOP;
+	for(i=0;i<depth;i++)if(stack[i]==domain)return ELOOP;
+	stack[depth]=domain;
+	if(!domain->use_count)return EALREADY;
+	if(--domain->use_count)return 0;
+	if(domain->ops&&domain->ops->power_off)r=domain->ops->power_off(domain);
+	if(r){
+		domain->use_count=1;
+		return r;
+	}
+	domain->powered=false;
+	parents=domain_parent_count(domain);
+	for(i=parents;i>0;i--){
+		r=domain_off_locked(domain_parent_at(domain,i-1U),stack,depth+1);
+		if(r&&!rollback)rollback=r;
+	}
+	return rollback?:r;
+}
+
+static int domain_on_locked(power_domain*domain,power_domain**stack,unsigned depth){
+	unsigned i,parents;
+	int r;
+	if(unlikely(!domain||!domain->provider||!domain->provider->registered))return ENODEV;
+	if(depth>=POWER_DOMAIN_MAX_DEPTH)return ELOOP;
+	for(i=0;i<depth;i++)if(stack[i]==domain)return ELOOP;
+	stack[depth]=domain;
+	if(domain->use_count){
+		domain->use_count++;
+		return 0;
+	}
+	parents=domain_parent_count(domain);
+	for(i=0;i<parents;i++){
+		power_domain*parent=domain_parent_at(domain,i);
+		if((r=domain_on_locked(parent,stack,depth+1))!=0){
+			int rollback=0,rr;
+			while(i--){
+				rr=domain_off_locked(domain_parent_at(domain,i),stack,depth+1);
+				if(rr&&!rollback)rollback=rr;
+			}
+			if(rollback)return rollback;
+			return r;
+		}
+	}
+	r=0;
+	if(!domain->powered&&domain->ops&&domain->ops->power_on)r=domain->ops->power_on(domain);
+	if(r){
+		int rollback=0,rr;
+		for(i=parents;i>0;i--){
+			rr=domain_off_locked(domain_parent_at(domain,i-1U),stack,depth+1);
+			if(rr&&!rollback)rollback=rr;
+		}
+		return rollback?:r;
+	}
+	domain->powered=true;
+	domain->use_count=1;
+	return 0;
+}
+
+int power_domain_power_on(power_domain_handle*handle){
+	power_domain*stack[POWER_DOMAIN_MAX_DEPTH]={0};
+	int r;
+	if(unlikely(!handle||!handle->domain))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	r=domain_on_locked(handle->domain,stack,0);
+	if(!r)handle->enable_count++;
+	mutex_unlock(&power_domain_lock);
+	return r;
+}
+
+int power_domain_power_off(power_domain_handle*handle){
+	power_domain*stack[POWER_DOMAIN_MAX_DEPTH]={0};
+	int r;
+	if(unlikely(!handle||!handle->domain))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	if(!handle->enable_count)r=EALREADY;
+	else{
+		r=domain_off_locked(handle->domain,stack,0);
+		if(!r)handle->enable_count--;
+	}
+	mutex_unlock(&power_domain_lock);
+	return r;
+}
+
+int power_domain_set_performance_state(power_domain_handle*handle,uint32_t state){
+	power_domain_handle*it;
+	power_domain*domain;
+	uint32_t target=state;
+	int r=0;
+	if(unlikely(!handle||(domain=handle->domain)==NULL))RET(EINVAL);
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	for(it=power_domain_handles;it;it=it->next)
+		if(it!=handle&&it->domain==domain&&it->performance_state>target)
+			target=it->performance_state;
+	if(domain->ops&&domain->ops->set_performance_state)
+		r=domain->ops->set_performance_state(domain,target);
+	else if(target)r=ENOTSUP;
+	if(!r){
+		handle->performance_state=state;
+		domain->performance_state=target;
+	}
+	mutex_unlock(&power_domain_lock);
+	return r;
+}
+
+void power_domain_put(power_domain_handle*handle){
+	power_domain_handle**at;
+	if(!handle)return;
+	while(handle->enable_count)if(power_domain_power_off(handle)){
+		if(handle->consumer)handle->consumer->remove_pending=true;
+		return;
+	}
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	for(at=&power_domain_handles;*at&&*at!=handle;at=&(*at)->next);
+	if(*at)*at=handle->next;
+	mutex_unlock(&power_domain_lock);
+	free(handle);
+}
+
+int power_domain_attach_all(device*consumer){
+	power_domain_handle*handle;
+	int count,i,r;
+	if(unlikely(!consumer))return EINVAL;
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	for(handle=power_domain_handles;handle;handle=handle->next)
+		if(handle->consumer==consumer&&handle->automatic)break;
+	mutex_unlock(&power_domain_lock);
+	if(handle)return 0;
+	if(of_count_u32(&consumer->of,"power-domains")<0)return 0;
+	count=of_count_phandle_with_args(
+		&consumer->of,"power-domains","#power-domain-cells"
+	);
+	if(count<0)return -count;
+	for(i=0;i<count;i++){
+		handle=get_index_internal(consumer,(unsigned)i,false);
+		if(!handle){
+			r=errno?:EIO;
+			goto fail;
+		}
+		handle->automatic=true;
+		if((r=power_domain_power_on(handle))!=0){
+			power_domain_put(handle);
+			goto fail;
+		}
+	}
+	return 0;
+fail:
+	power_domain_detach_all(consumer);
+	return r;
+}
+
+void power_domain_detach_all(device*consumer){
+	power_domain_handle*handle;
+	if(!consumer)return;
+	for(;;){
+		(void)mutex_lock_uninterruptible(&power_domain_lock);
+		for(handle=power_domain_handles;handle;handle=handle->next)
+			if(handle->consumer==consumer&&handle->automatic)break;
+		mutex_unlock(&power_domain_lock);
+		if(!handle)break;
+		power_domain_put(handle);
+	}
+}
