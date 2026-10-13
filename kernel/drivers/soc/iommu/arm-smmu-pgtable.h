@@ -1,0 +1,54 @@
+/*
+ * Shared ARM LPAE stage-1 page-table helpers for the SMMUv1/v2/v3 drivers.
+ * This header is private to kernel/drivers/soc/iommu.
+ */
+
+#ifndef _DRIVERS_IOMMU_ARM_SMMU_PGTABLE_H
+#define _DRIVERS_IOMMU_ARM_SMMU_PGTABLE_H
+
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/soc/dma.h>
+
+#define ARM_LPAE_PAGE_SHIFT 12U
+#define ARM_LPAE_PAGE_SIZE  BIT(ARM_LPAE_PAGE_SHIFT)
+#define ARM_LPAE_ENTRIES    512U
+#define ARM_LPAE_ADDR_MASK  0x0000fffffffff000ULL
+#define ARM_LPAE_VALID      BIT(0)
+#define ARM_LPAE_TABLE      BIT(1)
+#define ARM_LPAE_AF         BIT(10)
+#define ARM_LPAE_SH_ISH     (3ULL<<8)
+#define ARM_LPAE_AP_RO      BIT(7)
+#define ARM_LPAE_ATTR_DEVICE (0ULL<<2)
+#define ARM_LPAE_ATTR_NORMAL (1ULL<<2)
+#define ARM_LPAE_PXN        BIT(53)
+#define ARM_LPAE_UXN        BIT(54)
+
+typedef struct arm_lpae_page arm_lpae_page;
+typedef struct arm_lpae_pgtable arm_lpae_pgtable;
+
+struct arm_lpae_page{
+	uint64_t*entries;
+	dma_addr_t dma;
+	arm_lpae_page*next;
+};
+
+struct arm_lpae_pgtable{
+	device*dev;
+	arm_lpae_page*pages;
+	arm_lpae_page*root;
+	uint64_t pa_mask;
+	uint8_t iova_bits;
+	uint8_t start_level;
+	spinlock lock;
+};
+
+extern int arm_lpae_pgtable_init(arm_lpae_pgtable *table,device *dev,unsigned iova_bits,uint64_t pa_mask);
+extern void arm_lpae_pgtable_destroy(arm_lpae_pgtable *table);
+extern int arm_lpae_map(arm_lpae_pgtable *table,uint64_t iova,uint64_t paddr,size_t size,unsigned prot);
+extern size_t arm_lpae_unmap(arm_lpae_pgtable *table,uint64_t iova,size_t size);
+extern uint64_t arm_lpae_iova_to_phys(arm_lpae_pgtable *table,uint64_t iova);
+
+#endif

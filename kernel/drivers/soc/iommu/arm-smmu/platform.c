@@ -1,0 +1,524 @@
+#define TAG "arm-smmu-platform"
+#include"arm-smmu.h"
+#include"../qcom-tbu.h"
+
+static const arm_smmu_profile profile_v1={.version=ARM_SMMU_V1};
+static const arm_smmu_profile profile_v1_64k={.version=ARM_SMMU_V1_64K};
+static const arm_smmu_profile profile_v2={.version=ARM_SMMU_V2};
+static const arm_smmu_profile profile_mmu500={.version=ARM_SMMU_V2,.mmu500=true};
+static const arm_smmu_profile profile_qcom_v2={.version=ARM_SMMU_V2,.qcom=true};
+static const arm_smmu_profile profile_qcom_500={.version=ARM_SMMU_V2,.qcom=true,.mmu500=true};
+static const arm_smmu_profile profile_sdm845_500={.version=ARM_SMMU_V2,.qcom=true,.mmu500=true,.sdm845=true};
+
+static bool smmu_consumer_handoff_bypass(device*consumer){
+	fdt tree;
+	if(!consumer)return false;
+	if(of_is_compatible(&consumer->of,"qcom,sde-kms"))return true;
+	tree=of_node_get_fdt(&consumer->of);
+	return tree&&fdt_getprop(tree,consumer->of.node,"qcom,smmu-s1-bypass",NULL)!=NULL;
+}
+
+static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*specs,unsigned count){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	arm_smmu_attachment*attachment,*existing;
+	arm_smmu_hw*hw;
+	unsigned processed=0,old_context;
+	int handoff;
+	bool context_published=false,started=false;
+	int r=0;
+	if(unlikely(!domain||(hw=domain->hw)==NULL||!consumer||!specs||!count))return EINVAL;
+	if((size_t)count>SIZE_MAX/sizeof(*attachment->slots))return EOVERFLOW;
+	if(unlikely(!(attachment=zalloc(sizeof(*attachment)))))return ENOMEM;
+	attachment->slots=zalloc((size_t)count*sizeof(*attachment->slots));
+	if(unlikely(!attachment->slots)){
+		free(attachment);
+		return ENOMEM;
+	}
+	attachment->consumer=consumer;
+	attachment->count=count;
+	if(unlikely((r=smmu_lock(hw))!=0))goto fail;
+	if(!domain->core.dma_direct&&domain->shared&&hw->shared_domain!=domain){
+		r=EINVAL;
+		goto out;
+	}
+	for(existing=hw->attachments;existing;existing=existing->next)if(existing->consumer==consumer){
+		r=EEXIST;
+		goto out;
+	}
+	if(unlikely(domain->attach_refs==UINT_MAX)){
+		r=EOVERFLOW;
+		goto out;
+	}
+	if(!domain->attach_refs){
+		handoff=smmu_find_handoff_context(hw,specs,count);
+		if(handoff>=0){
+			old_context=domain->context_bank;
+			if((unsigned)handoff>=hw->num_context_banks){
+				r=ERANGE;
+				goto out;
+			}
+			if(domain->owns_context&&old_context!=(unsigned)handoff)
+				hw->context_owned[old_context]=false;
+			domain->context_bank=(uint8_t)handoff;
+			domain->asid=(uint16_t)(handoff+1U);
+			domain->handoff_context=true;
+			domain->owns_context=false;
+			if(smmu_consumer_handoff_bypass(consumer)){
+				domain->core.dma_direct=true;
+				domain->core.aperture_end=UINT64_MAX;
+				if(hw->shared_domain==domain)hw->shared_domain=NULL;
+			}
+			dev_info(
+				consumer,"reusing firmware SMMU context %u%s",domain->context_bank,
+				domain->core.dma_direct?" in stage-1 bypass mode":""
+			);
+		}
+		if((r=smmu_program_context(domain))!=0)goto out;
+		started=true;
+		hw->context_direct[domain->context_bank]=domain->core.dma_direct;
+		mem_barrier();
+		hw->context_active[domain->context_bank]=true;
+		context_published=true;
+	}
+	for(;processed<count;processed++)
+		if((r=smmu_get_stream(domain,&specs[processed],&attachment->slots[processed]))!=0)goto out;
+	if((r=smmu_global_flush(hw))!=0)goto out;
+	for(unsigned index=0;index<count;index++)dev_verbose(
+		consumer,"ARM SMMU stream %#x slot %u context %u mode %s",
+		specs[index].args[0],attachment->slots[index],domain->context_bank,domain->core.dma_direct?"stage-1-bypass":"translated"
+	);
+	attachment->next=hw->attachments;
+	hw->attachments=attachment;
+	domain->attach_refs++;
+out:
+	if(r){
+		while(processed)smmu_put_stream(hw,attachment->slots[--processed]);
+		if(started&&!domain->handoff_context){
+			uint32_t cb=smmu_context_base(hw,domain->context_bank);
+			smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+		}
+		if(smmu_global_flush(hw)!=0)dev_error(hw->dev,"failed to flush context rollback");
+		if(context_published){
+			hw->context_active[domain->context_bank]=false;
+			mem_barrier();
+		}
+	}
+	mutex_unlock(&hw->lock);
+	if(!r)return 0;
+fail:
+	free(attachment->slots);
+	free(attachment);
+	return r;
+}
+
+static int smmu_detach(iommu_domain*core,device*consumer){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	arm_smmu_attachment**at,*attachment;
+	arm_smmu_hw*hw;
+	uint32_t cb;
+	int r;
+	if(!domain||(hw=domain->hw)==NULL||!consumer)return EINVAL;
+	if(unlikely((r=smmu_lock(hw))!=0))return r;
+	for(at=&hw->attachments;(attachment=*at)&&attachment->consumer!=consumer;at=&attachment->next);
+	if(!attachment){
+		mutex_unlock(&hw->lock);
+		return ENOENT;
+	}
+	for(unsigned index=0;index<attachment->count;index++)smmu_put_stream(hw,attachment->slots[index]);
+	*at=attachment->next;
+	if(domain->attach_refs)domain->attach_refs--;
+	if(!domain->attach_refs&&!domain->handoff_context){
+		cb=smmu_context_base(hw,domain->context_bank);
+		smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+	}
+	if(smmu_global_flush(hw)!=0)dev_error(hw->dev,"failed to flush detached context");
+	if(!domain->attach_refs&&!domain->handoff_context){
+		hw->context_active[domain->context_bank]=false;
+		mem_barrier();
+	}
+	mutex_unlock(&hw->lock);
+	free(attachment->slots);
+	free(attachment);
+	return 0;
+}
+
+static int smmu_map(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	if(domain&&domain->core.dma_direct){
+		if(iova==paddr)return 0;
+		return EINVAL;
+	}
+	if(domain)return arm_lpae_map(&domain->table,iova,paddr,size,prot);
+	return EINVAL;
+}
+
+static size_t smmu_unmap(iommu_domain*core,uint64_t iova,size_t size){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	if(domain&&domain->core.dma_direct)return size;
+	if(domain)return arm_lpae_unmap(&domain->table,iova,size);
+	return 0;
+}
+
+static uint64_t smmu_iova_to_phys(iommu_domain*core,uint64_t iova){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	if(domain&&domain->core.dma_direct)return iova;
+	if(domain)return arm_lpae_iova_to_phys(&domain->table,iova);
+	return UINT64_MAX;
+}
+
+static const iommu_ops smmu_ops={
+	.domain_alloc=smmu_domain_alloc,
+	.domain_free=smmu_domain_free,
+	.attach_dev=smmu_attach,
+	.detach_dev=smmu_detach,
+	.map=smmu_map,
+	.unmap=smmu_unmap,
+	.iova_to_phys=smmu_iova_to_phys,
+	.flush_all=smmu_flush_all,
+};
+
+static bool smmu_fault_irq(unsigned irq,void*arg){
+	arm_smmu_hw*hw=arg;
+	arm_smmu_domain*domain;
+	uint32_t fsr,gfsr,cb,sid,synr;
+	uint64_t far,phys;
+	bool handled=false;
+	int atos;
+	(void)irq;
+	if(!hw)return false;
+	gfsr=smmu_read(hw,SMMU_GR0_GFSR);
+	if(gfsr){
+		dev_error(hw->dev,"global fault status %#x",gfsr);
+		smmu_write(hw,SMMU_GR0_GFSR,gfsr);
+		handled=true;
+	}
+	for(unsigned context=0;context<hw->num_context_banks;context++){
+		if(!hw->context_active[context])continue;
+		mem_barrier();
+		cb=smmu_context_base(hw,context);
+		fsr=smmu_fault_status(smmu_read(hw,cb+SMMU_CB_FSR));
+		if(!fsr)continue;
+		far=mmio_read64(hw->base+cb+SMMU_CB_FAR);
+		dev_error(hw->dev,"context %u fault status %#x address %#llx",context,fsr,(unsigned long long)far);
+		handled=true;
+			if(hw->profile->qcom){
+			synr=BIT(hw->pgshift)+SMMU_GR1_CBFRSYNRA(context);
+			if(smmu_check(hw,synr,sizeof(uint32_t))!=0)goto clear;
+			sid=smmu_read(hw,synr)&UINT16_MAX;
+			if(hw->context_direct[context])
+				dev_error(hw->dev,"stage-1 bypass context %u SID %#x faulted at physical address %#llx",context,sid,(unsigned long long)far);
+			else{
+				domain=hw->shared_domain;
+				if(!domain||!domain->attach_refs||domain->context_bank!=context)goto clear;
+				if(!hw->disable_atos){
+					atos=qcom_tbu_iova_to_phys(domain,sid,far,&phys);
+					if(!atos)dev_error(hw->dev,"context SID %#x ATOS physical address %#llx",sid,(unsigned long long)phys);
+					else if(atos!=ENODEV)dev_warn(hw->dev,"context SID %#x ATOS failed: %s",sid,strerror(atos));
+				}
+			}
+		}
+clear:
+		smmu_write(hw,cb+SMMU_CB_FSR,fsr);
+		mem_barrier();
+		if(fsr&SMMU_FSR_SS)smmu_write(hw,cb+SMMU_CB_RESUME,1);
+	}
+	return handled;
+}
+
+static void smmu_release_irqs(arm_smmu_hw*hw){
+	while(hw->irq_count){
+		unsigned irq=hw->irqs[--hw->irq_count];
+		irq_disable(irq);
+		(void)irq_unregister_handler(irq,smmu_fault_irq,hw);
+	}
+}
+
+static int smmu_setup_irqs(arm_smmu_hw*hw){
+	irq_type types[SMMU_MAX_IRQS];
+	unsigned count;
+	int r;
+	if((r=of_irq_get_array(&hw->dev->of,hw->irqs,types,SMMU_MAX_IRQS,&count))!=0)return r;
+	for(unsigned index=0;index<count;index++){
+		if((r=irq_register(hw->irqs[index],smmu_fault_irq,hw,"arm-smmu"))!=0)return r;
+		hw->irq_count++;
+		if((r=irq_set_type(hw->irqs[index],types[index]))!=0)return r;
+		irq_enable(hw->irqs[index]);
+	}
+	return 0;
+}
+
+static void smmu_release_clocks(arm_smmu_hw*hw){
+	while(hw->clock_count){
+		clk*clock=hw->clocks[--hw->clock_count];
+		clk_disable_unprepare(clock);
+		clk_put(clock);
+	}
+	free(hw->clocks);
+	hw->clocks=NULL;
+}
+
+static int smmu_prepare_clocks(arm_smmu_hw*hw){
+	int count,r;
+	count=of_count_phandle_with_args(&hw->dev->of,"clocks","#clock-cells");
+	if(count<0){
+		if(count==-ENOENT)return 0;
+		return -count;
+	}
+	if(!count)return 0;
+	if(unlikely(!(hw->clocks=zalloc((size_t)count*sizeof(*hw->clocks)))))return ENOMEM;
+	for(int index=0;index<count;index++){
+		clk*clock=clk_get_index(hw->dev,(unsigned)index);
+		if(!clock){
+			r=errno;
+			if(!r)r=EPROBE_DEFER;
+			goto fail;
+		}
+		hw->clocks[hw->clock_count++]=clock;
+		if((r=clk_prepare_enable(clock))!=0)goto fail;
+	}
+	return 0;
+fail:
+	smmu_release_clocks(hw);
+	return r;
+}
+
+static void smmu_probe_smr_masks(arm_smmu_hw*hw){
+	uint32_t value;
+	if(!hw->stream_match)return;
+	smmu_write(hw,SMMU_GR0_SMR(0),hw->streamid_mask);
+	value=smmu_read(hw,SMMU_GR0_SMR(0));
+	hw->streamid_mask&=value&UINT16_MAX;
+	smmu_write(hw,SMMU_GR0_SMR(0),hw->streamid_mask<<16);
+	value=smmu_read(hw,SMMU_GR0_SMR(0));
+	hw->smr_mask_mask=(value>>16)&hw->streamid_mask;
+	smmu_write(hw,SMMU_GR0_SMR(0),0);
+}
+
+static int smmu_probe_config(arm_smmu_hw*hw){
+	uint32_t id0,id1,id2,scr0,gfsr;
+	unsigned pa_bits,preserved;
+	int r;
+	if(smmu_check(hw,SMMU_GR0_TLBGSTATUS,sizeof(uint32_t))!=0)return ERANGE;
+	id0=smmu_read(hw,SMMU_GR0_ID0);
+	if(!(id0&SMMU_ID0_S1TS))return ENOTSUP;
+	hw->stream_match=!!(id0&SMMU_ID0_SMS);
+	hw->extended_ids=hw->profile->version==ARM_SMMU_V2&&!!(id0&SMMU_ID0_EXIDS);
+	hw->streamid_mask=hw->extended_ids?UINT16_MAX:(uint32_t)(BIT((id0&SMMU_ID0_NUMSIDB)>>9)-1U);
+	hw->num_mapping_groups=hw->stream_match?(id0&SMMU_ID0_NUMSMRG):hw->streamid_mask+1U;
+	if(!hw->num_mapping_groups||hw->num_mapping_groups>UINT16_MAX+1U)return ENODEV;
+	id1=smmu_read(hw,SMMU_GR0_ID1);
+	hw->pgshift=(id1&SMMU_ID1_PAGESIZE)?16U:12U;
+	if(hw->profile->version==ARM_SMMU_V1_64K)hw->pgshift=16U;
+	hw->numpage=BIT(((id1&SMMU_ID1_NUMPAGENDXB)>>28)+1U);
+	hw->num_context_banks=id1&SMMU_ID1_NUMCB;
+	hw->num_s2_context_banks=(id1&SMMU_ID1_NUMS2CB)>>16;
+	if(!hw->num_context_banks||hw->num_s2_context_banks>=hw->num_context_banks)return ENODEV;
+	id2=smmu_read(hw,SMMU_GR0_ID2);
+	if(hw->profile->version==ARM_SMMU_V2&&!(id2&SMMU_ID2_PTFS_4K))return ENOTSUP;
+	hw->oas_encoding=(uint8_t)MIN((id2&SMMU_ID2_OAS)>>4,5U);
+	pa_bits=smmu_size_bits(hw->oas_encoding);
+	hw->pa_mask=pa_bits>=64U?UINT64_MAX:BIT(pa_bits)-1U;
+	hw->iova_bits=hw->profile->version==ARM_SMMU_V2?
+		smmu_limit_iova_bits(smmu_size_bits((id2&SMMU_ID2_UBS)>>8),hw->three_level):32U;
+	hw->vmid16=!!(id2&SMMU_ID2_VMID16);
+	if(hw->skip_init)hw->smr_mask_mask=hw->streamid_mask;
+	else smmu_probe_smr_masks(hw);
+	if(smmu_check(hw,smmu_context_base(hw,hw->num_context_banks-1U)+SMMU_CB_TLBSTATUS,sizeof(uint32_t))!=0)return ERANGE;
+	if(!hw->skip_init){
+		gfsr=smmu_read(hw,SMMU_GR0_GFSR);
+		if(gfsr)smmu_write(hw,SMMU_GR0_GFSR,gfsr);
+		for(unsigned index=0;index<hw->num_context_banks;index++){
+			uint32_t cb=smmu_context_base(hw,index);
+			smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+			smmu_write(hw,cb+SMMU_CB_FSR,UINT32_MAX);
+		}
+		if((r=smmu_qcom_configure_bypass(hw))!=0)return r;
+	}
+	hw->streams=zalloc(sizeof(*hw->streams)*hw->num_mapping_groups);
+	if(unlikely(!hw->streams))return ENOMEM;
+	if(!hw->skip_init){
+		for(unsigned index=0;index<hw->num_mapping_groups;index++){
+			smmu_write_bypass(hw,index);
+			if(hw->stream_match)smmu_write(hw,SMMU_GR0_SMR(index),0);
+		}
+	}else{
+		preserved=smmu_preserve_firmware_streams(hw);
+		dev_info(hw->dev,"preserving %u firmware SMMU stream mappings and context configuration",preserved);
+	}
+	if((r=smmu_apply_impl_reset(hw))!=0)return r;
+	scr0=smmu_read(hw,SMMU_GR0_SCR0);
+	scr0|=SMMU_SCR0_GFRE|SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_GCFGFIE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE;
+	scr0&=~(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG);
+	if(hw->vmid16)scr0|=SMMU_SCR0_VMID16EN;
+	if(hw->extended_ids)scr0|=SMMU_SCR0_EXIDENABLE;
+	smmu_write(hw,SMMU_GR0_SCR0,scr0);
+	hw->configured=true;
+	if((r=smmu_apply_impl_defs(hw))!=0)return r;
+	return smmu_global_flush(hw);
+}
+
+static void smmu_disable(arm_smmu_hw*hw){
+	if(!hw||!hw->configured)return;
+	/* Match Linux shutdown: reject transactions before clocks and software-owned stream state disappear. */
+	smmu_write(hw,SMMU_GR0_SCR0,SMMU_SCR0_CLIENTPD);
+	hw->configured=false;
+}
+
+static int arm_smmu_probe(device*dev){
+	arm_smmu_hw*hw;
+	fdt tree;
+	uint32_t cells=1;
+	int r;
+	if(unlikely(
+		!dev||(hw=dev->data)==NULL||!dev->of.match||!(hw->profile=dev->of.match->data)||!dev->res||dev->res->length>SIZE_MAX
+	))return EINVAL;
+	memzero(hw,sizeof(*hw));
+	hw->profile=dev->of.match->data;
+	hw->dev=dev;
+	hw->base=(uint8_t*)(uintptr_t)dev->res->base;
+	hw->size=(size_t)dev->res->length;
+	tree=device_get_fdt(dev);
+	hw->skip_init=tree&&fdt_getprop(tree,dev->of.node,"qcom,skip-init",NULL)!=NULL;
+	hw->three_level=tree&&fdt_getprop(tree,dev->of.node,"qcom,use-3-lvl-tables",NULL)!=NULL;
+	hw->disable_atos=tree&&fdt_getprop(tree,dev->of.node,"qcom,disable-atos",NULL)!=NULL;
+	mutex_init(&hw->lock,"arm-smmu");
+	if((r=smmu_parse_impl_defs(hw))!=0)return r;
+	if((r=smmu_prepare_regulators(hw))!=0)goto fail_impl_defs;
+	if((r=smmu_prepare_clocks(hw))!=0)goto fail_regulators;
+	if((r=smmu_probe_config(hw))!=0)goto fail_config;
+	if((r=smmu_setup_irqs(hw))!=0)goto fail_irqs;
+	(void)of_read_u32(&dev->of,"#iommu-cells",&cells);
+	if(cells>2U){
+		r=EINVAL;
+		goto fail_irqs;
+	}
+	hw->provider=(iommu_provider){
+		.dev=dev,
+		.ops=&smmu_ops,
+		.iommu_cells=cells,
+		.private=hw,
+	};
+	if((r=iommu_provider_register(&hw->provider))!=0)goto fail_irqs;
+	dev_info(
+		dev,"ARM SMMUv%u: %u context banks, %u stream groups",
+		hw->profile->version==ARM_SMMU_V2?2U:1U,hw->num_context_banks,hw->num_mapping_groups
+	);
+	return 0;
+fail_irqs:
+	smmu_release_irqs(hw);
+fail_config:
+	smmu_disable(hw);
+	free(hw->streams);
+	hw->streams=NULL;
+fail_clocks:
+	smmu_release_clocks(hw);
+fail_regulators:
+	{
+		int cleanup=smmu_release_regulators(hw);
+		if(cleanup)r=cleanup;
+	}
+fail_impl_defs:
+	smmu_release_impl_defs(hw);
+	return r;
+}
+
+static int arm_smmu_remove(device*dev){
+	arm_smmu_hw*hw;
+	int r;
+	if(unlikely(!dev||!(hw=dev->data)))return EINVAL;
+	if(qcom_tbu_smmu_busy(hw))return EBUSY;
+	if(hw->provider.registered&&(r=iommu_provider_unregister(&hw->provider))!=0)return r;
+	/* A registered attachment owns the only domain; do not tear down an orphaned domain either. */
+	if(hw->shared_domain)return EBUSY;
+	smmu_disable(hw);
+	smmu_release_irqs(hw);
+	free(hw->streams);
+	hw->streams=NULL;
+	smmu_release_clocks(hw);
+	if((r=smmu_release_regulators(hw))!=0)return r;
+	smmu_release_impl_defs(hw);
+	hw->base=NULL;
+	hw->size=0;
+	return 0;
+}
+
+static const of_match arm_smmu_of_match[]={
+	{"arm,smmu-v1",&profile_v1},
+	{"arm,smmu-v2",&profile_v2},
+	{"arm,mmu-400",&profile_v1},
+	{"arm,mmu-401",&profile_v1_64k},
+	{"arm,mmu-500",&profile_mmu500},
+	{"cavium,smmu-v2",&profile_v2},
+	{"nvidia,smmu-500",&profile_mmu500},
+	{"qcom,smmu-v2",&profile_qcom_v2},
+	{"qcom,adreno-smmu",&profile_qcom_v2},
+	{"qcom,msm8996-smmu-v2",&profile_qcom_v2},
+	{"qcom,msm8998-smmu-v2",&profile_qcom_v2},
+	{"qcom,eliza-smmu-500",&profile_qcom_500},
+	{"qcom,glymur-smmu-500",&profile_qcom_500},
+	{"qcom,hawi-smmu-500",&profile_qcom_500},
+	{"qcom,kaanapali-smmu-500",&profile_qcom_500},
+	{"qcom,milos-smmu-500",&profile_qcom_500},
+	{"qcom,qcm2290-smmu-500",&profile_qcom_500},
+	{"qcom,qcs615-smmu-500",&profile_qcom_500},
+	{"qcom,qcs8300-smmu-500",&profile_qcom_500},
+	{"qcom,qdu1000-smmu-500",&profile_qcom_500},
+	{"qcom,sa8255p-smmu-500",&profile_qcom_500},
+	{"qcom,sa8775p-smmu-500",&profile_qcom_500},
+	{"qcom,sar2130p-smmu-500",&profile_qcom_500},
+	{"qcom,sc7180-smmu-500",&profile_qcom_500},
+	{"qcom,sc7180-smmu-v2",&profile_qcom_v2},
+	{"qcom,sc7280-smmu-500",&profile_qcom_500},
+	{"qcom,sc8180x-smmu-500",&profile_qcom_500},
+	{"qcom,sc8280xp-smmu-500",&profile_qcom_500},
+	{"qcom,sdm630-smmu-v2",&profile_qcom_v2},
+	{"qcom,sdm670-smmu-v2",&profile_qcom_v2},
+	{"qcom,sdm670-smmu-500",&profile_qcom_500},
+	{"qcom,sdm845-smmu-v2",&profile_qcom_v2},
+	{"qcom,sdm845-smmu-500",&profile_sdm845_500},
+	{"qcom,qsmmu-v500",&profile_sdm845_500},
+	{"qcom,sm6115-smmu-500",&profile_qcom_500},
+	{"qcom,sm6125-smmu-500",&profile_qcom_500},
+	{"qcom,sm6350-smmu-v2",&profile_qcom_v2},
+	{"qcom,sm6350-smmu-500",&profile_qcom_500},
+	{"qcom,sm6375-smmu-v2",&profile_qcom_v2},
+	{"qcom,sm6375-smmu-500",&profile_qcom_500},
+	{"qcom,sm7150-smmu-v2",&profile_qcom_v2},
+	{"qcom,sm8150-smmu-500",&profile_qcom_500},
+	{"qcom,sm8250-smmu-500",&profile_qcom_500},
+	{"qcom,sm8350-smmu-500",&profile_qcom_500},
+	{"qcom,sm8450-smmu-500",&profile_qcom_500},
+	{"qcom,sm8550-smmu-500",&profile_qcom_500},
+	{"qcom,sm8650-smmu-500",&profile_qcom_500},
+	{"qcom,sm8750-smmu-500",&profile_qcom_500},
+	{"qcom,sdx55-smmu-500",&profile_qcom_500},
+	{"qcom,sdx65-smmu-500",&profile_qcom_500},
+	{"qcom,sdx75-smmu-500",&profile_qcom_500},
+	{"qcom,x1e80100-smmu-500",&profile_qcom_500},
+	{"qcom,sm8550-smmu-500",&profile_qcom_500},
+	{"qcom,sm8650-smmu-500",&profile_qcom_500},
+	{"qcom,sm8750-smmu-500",&profile_qcom_500},
+	{"qcom,sdx55-smmu-500",&profile_qcom_500},
+	{"qcom,sdx65-smmu-500",&profile_qcom_500},
+	{"qcom,sdx75-smmu-500",&profile_qcom_500},
+	{"qcom,x1e80100-smmu-500",&profile_qcom_500},
+	{"qcom,smmu-500",&profile_qcom_500},
+	{NULL,NULL},
+};
+
+static driver arm_smmu_driver={
+	.id="arm-smmu",
+	.name="ARM SMMUv1/v2",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(arm_smmu_hw),
+	.of=(of_match*)arm_smmu_of_match,
+	.probe=arm_smmu_probe,
+	.remove=arm_smmu_remove,
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
+};
+
+REGISTER_DRIVER(arm_smmu_driver);

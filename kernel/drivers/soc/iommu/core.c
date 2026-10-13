@@ -1,0 +1,511 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * Device-tree IOMMU provider and domain core.
+ */
+
+#include"iommu-core.h"
+
+typedef struct parsed_iommu parsed_iommu;
+
+struct parsed_iommu{
+	iommu_provider*provider;
+	iommu_fwspec spec;
+	bool used;
+};
+
+static spinlock iommu_lock=spinlock_initiator;
+static mutex iommu_lifecycle_lock=mutex_initiator("iommu-lifecycle");
+static iommu_provider*iommu_providers;
+static iommu_attachment*iommu_attachments;
+
+static void publish_attachments(iommu_attachment*attachments){
+	iommu_attachment*tail;
+	uintn_t flags;
+	if(!attachments)return;
+	for(tail=attachments;tail->next;tail=tail->next);
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	tail->next=iommu_attachments;
+	iommu_attachments=attachments;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+}
+
+static iommu_provider*find_provider_locked(device*dev){
+	iommu_provider*provider;
+	for(provider=iommu_providers;provider;provider=provider->next)
+		if(provider->registered&&provider->dev==dev)return provider;
+	return NULL;
+}
+
+/* Translate a bus requester ID through the standard four-cell iommu-map
+ * binding used by PCI root complexes.  The current providers consume one
+ * stream ID cell, matching Linux's PCI OF translation contract. */
+static int parse_iommu_map(device*consumer,parsed_iommu**out,unsigned*out_count){
+	const fdt32_t*map,*mask_prop;
+	iommu_provider*provider;
+	device*provider_dev;
+	fdt tree;
+	uintn_t flags;
+	uint32_t id,mask=UINT32_MAX;
+	int node,len,mask_len;
+	if(unlikely(!consumer||!out||!out_count))return EINVAL;
+	*out=NULL;
+	*out_count=0;
+	if(!consumer->dma_requester_valid)return 0;
+	tree=of_node_get_fdt(&consumer->of);
+	node=consumer->of.node;
+	if(!tree||node<0)return 0;
+	map=fdt_getprop(tree,node,"iommu-map",&len);
+	if(!map)return 0;
+	if(len<=0||len%(4*(int)sizeof(*map)))return EINVAL;
+	mask_prop=fdt_getprop(tree,node,"iommu-map-mask",&mask_len);
+	if(mask_prop){
+		if(mask_len!=(int)sizeof(*mask_prop))return EINVAL;
+		mask=fdt32_to_cpu(*mask_prop);
+	}
+	id=consumer->dma_requester_id&mask;
+	for(int off=0;off<len/(int)sizeof(*map);off+=4){
+		uint32_t base=fdt32_to_cpu(map[off]);
+		uint32_t phandle=fdt32_to_cpu(map[off+1]);
+		uint32_t output=fdt32_to_cpu(map[off+2]);
+		uint32_t count=fdt32_to_cpu(map[off+3]);
+		int provider_node;
+		if(base&~mask)return EINVAL;
+		if(!count||id<base||id-base>=count)continue;
+		if(of_find_node_offset_by_phandle(tree,phandle,&provider_node)!=0)return ENODEV;
+		provider_dev=device_find_by_node(tree,provider_node);
+		if(!provider_dev||provider_dev->status!=DEVICE_STARTED)
+			return EPROBE_DEFER;
+		flags=spinlock_lock_irqsave(&iommu_lock);
+		provider=find_provider_locked(provider_dev);
+		spinlock_unlock_irqrestore(&iommu_lock,flags);
+		if(!provider)return EPROBE_DEFER;
+		if(provider->iommu_cells!=1)return ENOTSUP;
+		if(unlikely(output>UINT32_MAX-(id-base)))return EOVERFLOW;
+		*out=zalloc(sizeof(**out));
+		if(unlikely(!*out))return ENOMEM;
+		(*out)->provider=provider;
+		(*out)->spec.args_count=1;
+		(*out)->spec.args[0]=output+(id-base);
+		*out_count=1;
+		return 0;
+	}
+	return ENODEV;
+}
+
+int iommu_provider_register(iommu_provider*provider){
+	iommu_provider*it;
+	uintn_t flags;
+	bool invalid;
+	int r;
+	invalid=!provider||!provider->dev||!provider->ops;
+	if(!invalid)invalid=
+		!provider->ops->domain_alloc||!provider->ops->domain_free||
+		!provider->ops->attach_dev||!provider->ops->detach_dev||
+		!provider->ops->map||!provider->ops->unmap||
+		provider->iommu_cells>OF_MAX_PHANDLE_ARGS;
+	if(unlikely(invalid))RET(EINVAL);
+	if((r=mutex_lock(&iommu_lifecycle_lock))!=0)return r;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(it=iommu_providers;it;it=it->next)
+		if(it==provider||it->dev==provider->dev)break;
+	if(it){
+		spinlock_unlock_irqrestore(&iommu_lock,flags);
+		mutex_unlock(&iommu_lifecycle_lock);
+		RET(EEXIST);
+	}
+	provider->next=iommu_providers;
+	iommu_providers=provider;
+	provider->registered=true;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	mutex_unlock(&iommu_lifecycle_lock);
+	/* PCI host enumeration may have preceded this provider. Retry endpoints
+	 * whose requester-ID translation previously returned EPROBE_DEFER. */
+	pci_retry_deferred_devices();
+	return 0;
+}
+
+int iommu_provider_unregister(iommu_provider*provider){
+	iommu_provider**at;
+	iommu_attachment*attachment;
+	uintn_t flags;
+	int r;
+	if(unlikely(!provider))RET(EINVAL);
+	if((r=mutex_lock(&iommu_lifecycle_lock))!=0)return r;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(attachment=iommu_attachments;attachment;attachment=attachment->next)
+		if(attachment->provider==provider)break;
+	if(attachment){
+		spinlock_unlock_irqrestore(&iommu_lock,flags);
+		mutex_unlock(&iommu_lifecycle_lock);
+		RET(EBUSY);
+	}
+	for(at=&iommu_providers;*at&&*at!=provider;at=&(*at)->next);
+	if(!*at){
+		spinlock_unlock_irqrestore(&iommu_lock,flags);
+		mutex_unlock(&iommu_lifecycle_lock);
+		RET(ENOENT);
+	}
+	*at=provider->next;
+	provider->next=NULL;
+	provider->registered=false;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	mutex_unlock(&iommu_lifecycle_lock);
+	return 0;
+}
+
+bool iommu_device_is_attached(device*consumer){
+	iommu_attachment*attachment;
+	uintn_t flags;
+	bool found=false;
+	if(!consumer)return false;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(attachment=iommu_attachments;attachment;attachment=attachment->next)if(attachment->consumer==consumer){
+		found=true;
+		break;
+	}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return found;
+}
+
+bool iommu_device_dma_direct(device*consumer){
+	iommu_attachment*attachment;
+	uintn_t flags;
+	bool direct=false,found=false;
+	if(!consumer)return false;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(attachment=iommu_attachments;attachment;attachment=attachment->next)if(attachment->consumer==consumer){
+		found=true;
+		if(!attachment->domain->dma_direct){
+			direct=false;
+			break;
+		}
+		direct=true;
+	}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return found&&direct;
+}
+
+static bool iommu_device_has_rollback_failure(device*consumer){
+	iommu_attachment*attachment;
+	uintn_t flags;
+	bool found=false;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(attachment=iommu_attachments;attachment;attachment=attachment->next)
+		if(attachment->consumer==consumer&&attachment->rollback_failed){
+			found=true;
+			break;
+		}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	return found;
+}
+
+static int parse_iommus(device*consumer,parsed_iommu**out,unsigned*out_count){
+	parsed_iommu*parsed;
+	of_phandle_args args;
+	device*provider_dev;
+	iommu_provider*provider;
+	uintn_t flags;
+	int count,i,r;
+	*out=NULL;
+	*out_count=0;
+	if(consumer->dma_requester_valid){
+		r=parse_iommu_map(consumer,out,out_count);
+		if(r||*out_count)return r;
+	}
+	if(of_count_u32(&consumer->of,"iommus")<0)return 0;
+	count=of_count_phandle_with_args(&consumer->of,"iommus","#iommu-cells");
+	if(count<0)return -count;
+	if(!count)return EINVAL;
+	if((size_t)count>SIZE_MAX/sizeof(*parsed))return EOVERFLOW;
+	parsed=zalloc((size_t)count*sizeof(*parsed));
+	if(unlikely(!parsed))return ENOMEM;
+	for(i=0;i<count;i++){
+		r=of_parse_phandle_with_args(
+			&consumer->of,"iommus","#iommu-cells",i,&args
+		);
+		if(r)goto fail;
+		provider_dev=device_find_by_node(
+			of_node_get_fdt(&args.node),args.node.node
+		);
+		if(!provider_dev||provider_dev->status!=DEVICE_STARTED){
+			r=EPROBE_DEFER;
+			goto fail;
+		}
+		flags=spinlock_lock_irqsave(&iommu_lock);
+		provider=find_provider_locked(provider_dev);
+		spinlock_unlock_irqrestore(&iommu_lock,flags);
+		if(!provider){
+			r=EPROBE_DEFER;
+			goto fail;
+		}
+		if((unsigned)args.args_count!=provider->iommu_cells){
+			r=EINVAL;
+			goto fail;
+		}
+		parsed[i].provider=provider;
+		parsed[i].spec.args_count=(unsigned)args.args_count;
+		memcpy(
+			parsed[i].spec.args,
+			args.args,
+			(size_t)args.args_count*sizeof(args.args[0])
+		);
+	}
+	*out=parsed;
+	*out_count=(unsigned)count;
+	return 0;
+fail:
+	free(parsed);
+	return r;
+}
+
+static int attach_provider_group(
+	device*consumer,parsed_iommu*parsed,unsigned count,unsigned first,
+	iommu_attachment**attached
+){
+	iommu_attachment*attachment;
+	iommu_provider*provider=parsed[first].provider;
+	iommu_domain*domain;
+	unsigned i,n=0;
+	int attach_error,cleanup,r;
+	for(i=first;i<count;i++)if(parsed[i].provider==provider)n++;
+	attachment=zalloc(sizeof(*attachment));
+	if(unlikely(!attachment))return ENOMEM;
+	attachment->specs=zalloc((size_t)n*sizeof(*attachment->specs));
+	if(unlikely(!attachment->specs)){
+		free(attachment);
+		return ENOMEM;
+	}
+	n=0;
+	for(i=first;i<count;i++)if(parsed[i].provider==provider){
+		attachment->specs[n++]=parsed[i].spec;
+		parsed[i].used=true;
+	}
+	domain=provider->ops->domain_alloc(provider,consumer);
+	if(!domain){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
+	domain->provider=provider;
+	if(!domain->aperture_end)domain->aperture_end=UINT64_MAX;
+	r=provider->ops->attach_dev(domain,consumer,attachment->specs,n);
+	if(r){
+		attach_error=r;
+		cleanup=provider->ops->detach_dev(domain,consumer);
+		if(cleanup&&cleanup!=ENOENT){
+			attachment->consumer=consumer;
+			attachment->provider=provider;
+			attachment->domain=domain;
+			attachment->spec_count=n;
+			attachment->rollback_failed=true;
+			attachment->next=*attached;
+			*attached=attachment;
+			return cleanup;
+		}
+		provider->ops->domain_free(domain);
+		r=attach_error;
+		goto fail;
+	}
+	attachment->consumer=consumer;
+	attachment->provider=provider;
+	attachment->domain=domain;
+	attachment->spec_count=n;
+	attachment->next=*attached;
+	*attached=attachment;
+	return 0;
+fail:
+	free(attachment->specs);
+	free(attachment);
+	return r;
+}
+
+static int release_attachment(iommu_attachment*attachment){
+	int r;
+	if(unlikely(!attachment))return EINVAL;
+	r=attachment->provider->ops->detach_dev(
+		attachment->domain,attachment->consumer
+	);
+	if(r)return r;
+	attachment->provider->ops->domain_free(attachment->domain);
+	free(attachment->specs);
+	free(attachment);
+	return 0;
+}
+
+static int release_attachment_list(iommu_attachment*attachments,iommu_attachment**failed){
+	int first_error=0;
+	while(attachments){
+		iommu_attachment*next=attachments->next;
+		int r;
+		attachments->next=NULL;
+		if((r=release_attachment(attachments))!=0){
+			attachments->next=*failed;
+			*failed=attachments;
+			if(!first_error)first_error=r;
+		}
+		attachments=next;
+	}
+	return first_error;
+}
+
+int iommu_attach_device(device*consumer){
+	parsed_iommu*parsed;
+	iommu_attachment*attached=NULL,*failed=NULL,*it,*tail;
+	uintn_t flags;
+	unsigned count=0,i;
+	int cleanup,r;
+	if(unlikely(!consumer))return EINVAL;
+	if((r=mutex_lock(&iommu_lifecycle_lock))!=0)return r;
+	if(iommu_device_is_attached(consumer)){
+		r=iommu_device_has_rollback_failure(consumer)?EBUSY:0;
+		mutex_unlock(&iommu_lifecycle_lock);
+		return r;
+	}
+	if((r=parse_iommus(consumer,&parsed,&count))!=0){
+		mutex_unlock(&iommu_lifecycle_lock);
+		return r;
+	}
+	if(!count){
+		mutex_unlock(&iommu_lifecycle_lock);
+		return 0;
+	}
+	for(i=0;i<count;i++){
+		if(parsed[i].used)continue;
+		r=attach_provider_group(
+			consumer,
+			parsed,
+			count,
+			i,
+			&attached
+		);
+		if(r)goto fail;
+	}
+	/* Publish every provider domain in one list update.  A mapper cannot see a
+	 * partially attached multi-provider consumer. */
+	for(tail=attached;tail&&tail->next;tail=tail->next);
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	if(tail)tail->next=iommu_attachments;
+	if(attached)iommu_attachments=attached;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	free(parsed);
+	mutex_unlock(&iommu_lifecycle_lock);
+	return 0;
+fail:
+	free(parsed);
+	cleanup=release_attachment_list(attached,&failed);
+	for(it=failed;it;it=it->next)it->rollback_failed=true;
+	publish_attachments(failed);
+	mutex_unlock(&iommu_lifecycle_lock);
+	return cleanup?:r;
+}
+
+int iommu_detach_device(device*consumer){
+	iommu_attachment**at,*attachment,*detached=NULL,*failed=NULL,*tail=NULL;
+	uintn_t flags;
+	int r;
+	if(unlikely(!consumer))return EINVAL;
+	if((r=mutex_lock_uninterruptible(&iommu_lifecycle_lock))!=0)return r;
+	if(dma_device_has_mappings(consumer)){
+		mutex_unlock(&iommu_lifecycle_lock);
+		return EBUSY;
+	}
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(at=&iommu_attachments;*at;)if((*at)->consumer==consumer){
+		attachment=*at;
+		*at=attachment->next;
+		attachment->detaching=true;
+		attachment->next=detached;
+		detached=attachment;
+	}else at=&(*at)->next;
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	for(attachment=detached;attachment;attachment=attachment->next){
+		for(;;){
+			unsigned active;
+			flags=spinlock_lock_irqsave(&iommu_lock);
+			active=attachment->active;
+			spinlock_unlock_irqrestore(&iommu_lock,flags);
+			if(!active)break;
+			task_yield();
+		}
+	}
+	/* A mapper may have entered after the first ownership check but before the
+	 * attachment was unpublished.  Keep the domains intact if it committed a
+	 * tracked DMA object while detach was draining its callback references. */
+	if(dma_device_has_mappings(consumer)){
+		flags=spinlock_lock_irqsave(&iommu_lock);
+		for(attachment=detached;attachment;attachment=attachment->next){
+			attachment->detaching=false;
+			tail=attachment;
+		}
+		if(tail)tail->next=iommu_attachments;
+		if(detached)iommu_attachments=detached;
+		spinlock_unlock_irqrestore(&iommu_lock,flags);
+		mutex_unlock(&iommu_lifecycle_lock);
+		return EBUSY;
+	}
+	r=release_attachment_list(detached,&failed);
+	for(attachment=failed;attachment;attachment=attachment->next)attachment->detaching=false;
+	publish_attachments(failed);
+	mutex_unlock(&iommu_lifecycle_lock);
+	return r;
+}
+
+int iommu_attachment_snapshot_get(device*consumer,iommu_attachment***out,size_t*out_count){
+	iommu_attachment**items=NULL,*attachment;
+	size_t capacity=0,count,i;
+	uintn_t flags;
+	if(unlikely(!consumer||!out||!out_count))return EINVAL;
+	*out=NULL;
+	*out_count=0;
+	for(;;){
+		flags=spinlock_lock_irqsave(&iommu_lock);
+		count=0;
+		for(attachment=iommu_attachments;attachment;attachment=attachment->next)if(attachment->consumer==consumer){
+			if(attachment->rollback_failed){
+				spinlock_unlock_irqrestore(&iommu_lock,flags);
+				free(items);
+				return EBUSY;
+			}
+			count++;
+		}
+		if(count<=capacity){
+			i=0;
+			for(attachment=iommu_attachments;attachment;attachment=attachment->next){
+				if(attachment->consumer!=consumer)continue;
+				if(unlikely(attachment->active==UINT_MAX)){
+					while(i)items[--i]->active--;
+					spinlock_unlock_irqrestore(&iommu_lock,flags);
+					free(items);
+					return EOVERFLOW;
+				}
+				attachment->active++;
+				items[i++]=attachment;
+			}
+			spinlock_unlock_irqrestore(&iommu_lock,flags);
+			*out=items;
+			*out_count=i;
+			return 0;
+		}
+		spinlock_unlock_irqrestore(&iommu_lock,flags);
+		if(count>SIZE_MAX/sizeof(*items)){
+			free(items);
+			return EOVERFLOW;
+		}
+		free(items);
+		items=zalloc(count*sizeof(*items));
+		if(unlikely(!items))return ENOMEM;
+		capacity=count;
+	}
+}
+
+void iommu_attachment_snapshot_put(iommu_attachment**items,size_t count){
+	uintn_t flags;
+	if(!items)return;
+	flags=spinlock_lock_irqsave(&iommu_lock);
+	for(size_t i=0;i<count;i++){
+		WARN_ON(!items[i]->active);
+		if(items[i]->active)items[i]->active--;
+	}
+	spinlock_unlock_irqrestore(&iommu_lock,flags);
+	free(items);
+}
