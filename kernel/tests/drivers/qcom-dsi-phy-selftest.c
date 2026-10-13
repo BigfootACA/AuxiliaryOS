@@ -1,0 +1,105 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../../drivers/soc/phy/qcom/qcom-dsi-phy/qcom-dsi-phy.h"
+#include<kernel/tests/selftest.h>
+#include<libfdt.h>
+
+static int qcom_dsi_phy_build_clock_tree(fdt tree,size_t size,int*phy_node,int*consumer_node){
+	const fdt32_t clocks[]={cpu_to_fdt32(0x100),cpu_to_fdt32(16),cpu_to_fdt32(0x100),cpu_to_fdt32(19)};
+	int root;
+	int pll;
+	int r;
+	if(unlikely(!tree||!size||!phy_node||!consumer_node))return EINVAL;
+	if((r=fdt_create_empty_tree(tree,(int)size))<0)return r;
+	if((root=fdt_path_offset(tree,"/"))<0)return root;
+	if(fdt_add_subnode(tree,root,"consumer")<0)return EIO;
+	if(fdt_add_subnode(tree,root,"qcom,mdss_dsi_phy0@ae96400")<0)return EIO;
+	if(fdt_add_subnode(tree,root,"qcom,mdss_dsi_pll@ae96a00")<0)return EIO;
+	pll=fdt_path_offset(tree,"/qcom,mdss_dsi_pll@ae96a00");
+	if(
+		pll<0||fdt_setprop_string(tree,pll,"compatible","qcom,mdss_dsi_pll_10nm")<0||
+		fdt_setprop_u32(tree,pll,"cell-index",1)<0||fdt_setprop_u32(tree,pll,"#clock-cells",1)<0||
+		fdt_setprop_u32(tree,pll,"phandle",0x100)<0
+	)return EIO;
+	*consumer_node=fdt_path_offset(tree,"/consumer");
+	if(*consumer_node<0||fdt_setprop(tree,*consumer_node,"clocks",clocks,sizeof(clocks))<0)return EIO;
+	*phy_node=fdt_path_offset(tree,"/qcom,mdss_dsi_phy0@ae96400");
+	*consumer_node=fdt_path_offset(tree,"/consumer");
+	return *phy_node<0||*consumer_node<0?EIO:0;
+}
+
+static int qcom_dsi_phy_clock_selftest(void){
+	static const qcom_dsi_phy_variant variant={
+		.name="10nm downstream selftest",
+		.generation=QCOM_DSI_PHY_10NM,
+		.min_pll_rate=1000000000ULL,
+		.max_pll_rate=3500000000ULL,
+		.downstream_pll_provider=true,
+	};
+	void*storage=zalloc(4096);
+	fdt tree=storage;
+	fdt holder=tree;
+	device provider_dev={.id="qcom,mdss_dsi_phy0@ae96400",.status=DEVICE_STARTED};
+	device consumer={.id="consumer",.status=DEVICE_STARTED};
+	qcom_dsi_phy d={.dev=&provider_dev,.variant=&variant,.id=1};
+	clk*byte_clock=NULL;
+	clk*pixel_clock=NULL;
+	uint32_t missing_id=0;
+	int phy_node;
+	int consumer_node;
+	int r=0;
+	int passed=0;
+	int failed=0;
+	#define check(_condition,_message) do{ \
+		if(_condition){ \
+			passed++; \
+			log_debug("pass: %s",_message); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",_message); \
+		} \
+	}while(0)
+	if(unlikely(!storage))return ENOMEM;
+	if((r=qcom_dsi_phy_build_clock_tree(tree,4096,&phy_node,&consumer_node))!=0)goto out;
+	provider_dev.of=(of_node){.fdt=&holder,.node=phy_node};
+	consumer.of=(of_node){.fdt=&holder,.node=consumer_node};
+	if((r=dsi_phy_register_clocks(&d))!=0)goto out;
+	check(
+		d.clock_provider.of_node_valid&&d.clock_provider.num_clocks==DSI_PHY_DOWNSTREAM_CLOCK_COUNT,
+		"register downstream PLL node as the DSI clock provider"
+	);
+	check(
+		d.clock_provider.clocks[16]==d.clock_hws[DSI_PHY_BYTE_PLL_CLK]&&
+		d.clock_provider.clocks[19]==d.clock_hws[DSI_PHY_PIXEL_PLL_CLK]&&
+		!clk_provider_simple_xlate(&d.clock_provider,&missing_id,1),
+		"translate downstream DSI1 byte and pixel clock IDs"
+	);
+	byte_clock=clk_get_index(&consumer,0);
+	if(!byte_clock)log_error("failed to acquire downstream DSI byte clock: %s",strerror(errno));
+	pixel_clock=clk_get_index(&consumer,1);
+	if(!pixel_clock)log_error("failed to acquire downstream DSI pixel clock: %s",strerror(errno));
+	check(
+		byte_clock&&pixel_clock&&!strcmp(byte_clock->hw->name,"dsi1_phy_pll_out_byteclk")&&
+		!strcmp(pixel_clock->hw->name,"dsi1_phy_pll_out_dsiclk"),
+		"resolve canonical DSI1 PLL output clock names"
+	);
+	if(byte_clock&&pixel_clock){
+		r=clk_set_rate(byte_clock,100000000ULL);
+		if(!r)r=clk_set_rate(pixel_clock,250000000ULL);
+	}
+	check(!r&&d.byte_rate==100000000ULL&&d.bit_rate==800000000ULL&&d.pixel_rate==250000000ULL,"propagate downstream byte and pixel rates to the PHY");
+	r=failed?EIO:0;
+out:
+	clk_put(pixel_clock);
+	clk_put(byte_clock);
+	if(d.clock_provider_registered){
+		int cleanup=dsi_phy_unregister_clocks(&d);
+		if(!r&&cleanup)r=cleanup;
+	}
+	free(storage);
+	log_info("=== Qualcomm DSI PHY self test: %d passed, %d failed ===",passed,failed);
+	#undef check
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_dsi_phy,"qcom-dsi-phy","Qualcomm downstream DSI PLL clock self test",qcom_dsi_phy_clock_selftest,SELFTEST_DEFAULT);

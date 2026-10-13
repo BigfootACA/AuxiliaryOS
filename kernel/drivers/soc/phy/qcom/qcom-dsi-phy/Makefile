@@ -1,0 +1,10 @@
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/register-access.c.o
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/timing.c.o
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/pll.c.o
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/hardware.c.o
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/phy-operations.c.o
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/clocks.c.o
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/resources.c.o
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/variants.c.o
+target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy += $(O)/kernel/drivers/soc/phy/qcom/qcom-dsi-phy/registration.c.o
+target-kernel-drivers-soc-phy-qcom += $(target-kernel-drivers-soc-phy-qcom-qcom-dsi-phy)

@@ -1,0 +1,384 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "qcom-dsi-phy"
+#include"qcom-dsi-phy.h"
+
+static int dsi_phy_select_dividers(qcom_dsi_phy*d,unsigned*bit_div,unsigned*pixel_div,unsigned*pixel_mux){
+	uint64_t ratio,vco;
+	unsigned divider;
+	if(!d->bit_rate||!d->pixel_rate)return EINVAL;
+	for(divider=1;divider<=15;divider++){
+		if(d->bit_rate>UINT64_MAX/divider)break;
+		vco=d->bit_rate*divider;
+		if(vco>=d->variant->min_pll_rate&&vco<=d->variant->max_pll_rate)break;
+	}
+	if(divider>15)return ERANGE;
+	d->vco_rate=d->bit_rate*divider;
+	*bit_div=divider;
+	ratio=(d->bit_rate+d->pixel_rate/2U)/d->pixel_rate;
+	if(!ratio)ratio=1;
+	if(ratio<=15){
+		*pixel_mux=0;
+		*pixel_div=(unsigned)ratio;
+	}else if((ratio&1U)==0&&ratio/2U<=15){
+		*pixel_mux=1;
+		*pixel_div=(unsigned)(ratio/2U);
+	}
+	else return ERANGE;
+	return 0;
+}
+
+static void dsi_phy_program_pll_10nm_downstream_init(qcom_dsi_phy*d){
+	pll_write(d,0xa8,0x10);
+	pll_write(d,0x08,0x3f);
+	pll_write(d,0x0c,0);
+	pll_write(d,0x14,0);
+	pll_write(d,0x18,0x80);
+	pll_write(d,0x28,0);
+	pll_write(d,0x34,0);
+	pll_write(d,0x38,0x02);
+	pll_write(d,0x3c,0x82);
+	pll_write(d,0x40,0);
+	pll_write(d,0x44,0xff);
+	pll_write(d,0x48,0);
+	pll_write(d,0x4c,0);
+	pll_write(d,0x50,0x25);
+	pll_write(d,0x58,0x4f);
+	pll_write(d,0x5c,0x0a);
+	pll_write(d,0x60,0);
+	pll_write(d,0x84,0x42);
+	pll_write(d,0x88,0);
+	pll_write(d,0x8c,0);
+	pll_write(d,0x90,0x30);
+	pll_write(d,0x98,0x04);
+	pll_write(d,0x9c,0);
+	pll_write(d,0xa0,0);
+	pll_write(d,0xac,0x01);
+	pll_write(d,0xb0,0x08);
+	pll_write(d,0xc8,0);
+	pll_write(d,0xec,0x03);
+	pll_write(d,0x108,0);
+	pll_write(d,0x13c,0);
+	pll_write(d,0x16c,0x03);
+	pll_write(d,0x17c,0);
+	pll_write(d,0x188,0x19);
+	pll_write(d,0x190,0);
+	pll_write(d,0x194,0x40);
+	pll_write(d,0x198,0x20);
+	pll_write(d,0x19c,0);
+}
+
+static void dsi_phy_enable_pll_10nm_bias(qcom_dsi_phy*d){
+	phy_write(d,0x24,phy_read(d,0x24)|BIT(5));
+	pll_write(d,0x24,0xc0);
+	usleep(1);
+}
+
+static void dsi_phy_disable_pll_10nm_bias(qcom_dsi_phy*d){
+	pll_write(d,0x24,0);
+	phy_write(d,0x24,phy_read(d,0x24)&~BIT(5));
+	usleep(1);
+}
+
+static int dsi_phy_program_pll_modern(qcom_dsi_phy*d){
+	uint64_t scaled,divider=DSI_PHY_REF_RATE*2U;
+	uint32_t dec,frac,inverters;
+	unsigned bit_div,pixel_div,pixel_mux;
+	bool v7=d->variant->generation==QCOM_DSI_PHY_7NM;
+	int r;
+	CHKRET(dsi_phy_select_dividers(d,&bit_div,&pixel_div,&pixel_mux));
+	scaled=d->vco_rate*BIT(18)/divider;
+	dec=(uint32_t)(scaled>>18);
+	frac=(uint32_t)(scaled&BITMASK(18));
+	if(v7){
+		if(d->variant->quirks&DSI_PHY_QUIRK_V4_0)inverters=0x28;
+		else if(d->variant->quirks&(DSI_PHY_QUIRK_V5_2|DSI_PHY_QUIRK_V7_2))
+			inverters=d->vco_rate<=1300000000ULL?0xa0:d->vco_rate<=2500000000ULL?0x20:d->vco_rate<=4000000000ULL?0:0x40;
+		else inverters=d->vco_rate<=1000000000ULL?0xa0:d->vco_rate<=2500000000ULL?0x20:0;
+		pll_write(d,0xbc,0x12);
+		pll_write(d,0xe0,dec);
+		pll_write(d,0xe4,frac&0xff);
+		pll_write(d,0xe8,(frac>>8)&0xff);
+		pll_write(d,0xec,(frac>>16)&3);
+		pll_write(d,0x158,0x40);
+		pll_write(d,0x194,0x06);
+		pll_write(d,0x250,d->cphy?0:0x10);
+		pll_write(d,0x248,inverters);
+		pll_write(d,0x258,d->vco_rate>=3100000000ULL?3:1);
+		pll_write(d,0x240,d->vco_rate<1520000000ULL?8:(d->vco_rate<2990000000ULL?1:0));
+		pll_write(d,0x04,0x03);
+		pll_write(d,0x10,0);
+		pll_write(d,0x20,0);
+		pll_write(d,0x24,0x4e);
+		pll_write(d,0x44,0x40);
+		pll_write(d,0x68,0xba);
+		pll_write(d,0x78,0x0c);
+		pll_write(d,0xa8,0);
+		pll_write(d,0xb8,0);
+		pll_write(d,0xc8,0x08);
+		pll_write(d,0x160,0x0a);
+		pll_write(d,0x168,0xc0);
+		pll_write(d,0x170,0x82);
+		pll_write(d,0x178,0x4c);
+		pll_write(d,0x190,0x80);
+		pll_write(d,0x90,0x2f);
+		pll_write(d,0x94,(d->variant->quirks&DSI_PHY_QUIRK_V4_0)?0x22:0x3f);
+		if(!(d->variant->quirks&DSI_PHY_QUIRK_V4_0))pll_write(d,0x260,0x22);
+		pll_write(d,0x154,0);
+	}else{
+		if(d->variant->downstream_pll_provider)dsi_phy_program_pll_10nm_downstream_init(d);
+		inverters=d->vco_rate<1100000000ULL?8:0;
+		pll_write(d,0xa8,0x12);
+		pll_write(d,0xcc,dec);
+		pll_write(d,0xd0,frac&0xff);
+		pll_write(d,0xd4,(frac>>8)&0xff);
+		pll_write(d,0xd8,(frac>>16)&3);
+		pll_write(d,0x144,0x40);
+		pll_write(d,0x184,0x06);
+		pll_write(d,0x2c,0x10);
+		pll_write(d,0x18c,inverters);
+		pll_write(d,0x00,0x80);
+		pll_write(d,0x04,0x03);
+		pll_write(d,0x10,0);
+		pll_write(d,0x1c,0);
+		pll_write(d,0x20,0x4e);
+		pll_write(d,0x30,0x40);
+		pll_write(d,0x54,0xba);
+		pll_write(d,0x64,0x0c);
+		pll_write(d,0x94,0);
+		pll_write(d,0xa4,0);
+		pll_write(d,0xb4,0x08);
+		pll_write(d,0x14c,d->vco_rate<=1900000000ULL?8:d->vco_rate<=3000000000ULL?10:12);
+		pll_write(d,0x154,0xc0);
+		pll_write(d,0x15c,0xfa);
+		pll_write(d,0x164,0x4c);
+		pll_write(d,0x180,0x80);
+		pll_write(d,0x7c,0x29);
+		pll_write(d,0x80,0x3f);
+		pll_write(d,0x140,0);
+	}
+	phy_write(d,0x10,(uint32_t)bit_div|((uint32_t)pixel_div<<4));
+	phy_write(d,0x14,(phy_read(d,0x14)&~3U)|pixel_mux);
+	if(!v7)dsi_phy_enable_pll_10nm_bias(d);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	phy_write(d,v7?0x3c:0x38,1);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	r=dsi_phy_wait(d->pll_base,v7?0x1b0:0x1a0,BIT(0),true,DSI_PHY_PLL_TIMEOUT_US);
+	if(r){
+		phy_write(d,v7?0x3c:0x38,0);
+		if(!v7)dsi_phy_disable_pll_10nm_bias(d);
+		dev_err(
+			d->dev,"%s PLL failed to lock at %llu Hz, status %#x",d->variant->name,
+			(unsigned long long)d->vco_rate,pll_read(d,v7?0x1b0:0x1a0)
+		);
+		return r;
+	}
+	phy_write(d,0x14,phy_read(d,0x14)|BIT(5)|(v7?BIT(4):0));
+	phy_write(d,0x1c,1);
+	d->pll_on=true;
+	return 0;
+}
+
+void dsi_phy_stop_pll(qcom_dsi_phy*d){
+	if(!d->pll_on)return;
+	switch(d->variant->generation){
+	case QCOM_DSI_PHY_7NM:
+		phy_write(d,0x14,phy_read(d,0x14)&~BIT(5));
+		phy_write(d,0x3c,0);
+		pll_write(d,0x28,0);
+		break;
+	case QCOM_DSI_PHY_10NM:
+		phy_write(d,0x14,phy_read(d,0x14)&~BIT(5));
+		phy_write(d,0x38,0);
+		phy_write(d,0x1c,0);
+		dsi_phy_disable_pll_10nm_bias(d);
+		break;
+	case QCOM_DSI_PHY_14NM:phy_write(d,0x48,0);break;
+	case QCOM_DSI_PHY_28NM:pll_write(d,0x20,0);break;
+	case QCOM_DSI_PHY_28NM_8960:pll_write(d,0x00,0);break;
+	case QCOM_DSI_PHY_20NM:break;
+	}
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	d->pll_on=false;
+}
+
+static int dsi_phy_program_pll_14nm(qcom_dsi_phy*d){
+	uint64_t scaled;
+	uint32_t dec,frac,lock_cmp,vco_count;
+	unsigned bit_div,pixel_div,pixel_mux;
+	int r;
+	CHKRET(dsi_phy_select_dividers(d,&bit_div,&pixel_div,&pixel_mux));
+	scaled=d->vco_rate*BIT(20)/DSI_PHY_REF_RATE;
+	dec=(uint32_t)(scaled>>20);
+	frac=(uint32_t)(scaled&BITMASK(20));
+	lock_cmp=(uint32_t)MIN(div_round_up_u64(d->vco_rate,1000000U),(uint64_t)BITMASK(18));
+	vco_count=(uint32_t)MIN(div_round_up_u64(d->vco_rate,10000000U),(uint64_t)UINT16_MAX);
+	pll_write(d,0x00,0x04);
+	pll_write(d,0x04,0x04);
+	pll_write(d,0x10,0x07);
+	pll_write(d,0x1c,0x0f);
+	pll_write(d,0x28,0x00);
+	pll_write(d,0x2c,0x20);
+	pll_write(d,0x30,0x00);
+	pll_write(d,0x34,0x00);
+	pll_write(d,0x38,0x00);
+	pll_write(d,0x3c,0x00);
+	pll_write(d,0x48,vco_count&0xff);
+	pll_write(d,0x4c,vco_count>>8);
+	pll_write(d,0x74,vco_count&0xff);
+	pll_write(d,0x78,vco_count>>8);
+	pll_write(d,0x7c,lock_cmp&0xff);
+	pll_write(d,0x80,(lock_cmp>>8)&0xff);
+	pll_write(d,0x84,(lock_cmp>>16)&3);
+	pll_write(d,0x88,0x03);
+	pll_write(d,0x90,dec);
+	pll_write(d,0x94,0);
+	pll_write(d,0xb4,frac&0xff);
+	pll_write(d,0xb8,(frac>>8)&0xff);
+	pll_write(d,0xbc,(frac>>16)&0x0f);
+	pll_write(d,0xc0,0x01);
+	pll_write(d,0xf0,0x02);
+	phy_write(d,0x10,((uint32_t)bit_div<<4)|pixel_div);
+	phy_write(d,0x14,(phy_read(d,0x14)&~1U)|pixel_mux);
+	pll_write(d,0x100,0x10);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	phy_write(d,0x48,1);
+	r=dsi_phy_wait(d->pll_base,0xcc,BIT(5)|BIT(0),true,DSI_PHY_PLL_TIMEOUT_US);
+	if(r){
+		phy_write(d,0x48,0);
+		dev_err(d->dev,"%s PLL failed to lock at %llu Hz",d->variant->name,(unsigned long long)d->vco_rate);
+		return r;
+	}
+	d->pll_on=true;
+	return 0;
+}
+
+static void dsi_phy_program_28nm_rate(qcom_dsi_phy*d){
+	uint64_t integer=d->vco_rate/DSI_PHY_REF_RATE;
+	uint64_t remainder=d->vco_rate%DSI_PHY_REF_RATE;
+	uint32_t seed=(uint32_t)(remainder*BIT(16)/DSI_PHY_REF_RATE);
+	pll_write(d,0x00,0x01);
+	pll_write(d,0x04,0x00);
+	pll_write(d,0x08,0x02);
+	pll_write(d,0x0c,0x31);
+	pll_write(d,0x10,0x00);
+	pll_write(d,0x14,0x00);
+	pll_write(d,0x18,0x00);
+	pll_write(d,0x1c,0x00);
+	pll_write(d,0x2c,d->vco_rate>1000000000ULL?0x3f:0x0f);
+	pll_write(d,0x30,0x00);
+	pll_write(d,0x34,0x00);
+	if(remainder){
+		pll_write(d,0x38,0x00);
+		pll_write(d,0x3c,(uint32_t)(integer-1U));
+		pll_write(d,0x40,seed&0xff);
+		pll_write(d,0x44,seed>>8);
+	}else{
+		pll_write(d,0x38,0x20);
+		pll_write(d,0x3c,(uint32_t)(integer-1U));
+		pll_write(d,0x40,0);
+		pll_write(d,0x44,0);
+	}
+	pll_write(d,0x48,0);
+	pll_write(d,0x4c,0);
+	pll_write(d,0x50,0);
+	pll_write(d,0x54,0);
+	pll_write(d,0x58,0);
+	pll_write(d,0x5c,0x04);
+	pll_write(d,0x60,0xff);
+	pll_write(d,0x64,0x00);
+	pll_write(d,0x68,0);
+	pll_write(d,0x6c,0x12);
+	pll_write(d,0x70,0x30);
+	pll_write(d,0x74,0x00);
+	pll_write(d,0x78,0x00);
+	pll_write(d,0x7c,0x60);
+	pll_write(d,0x80,0x00);
+	pll_write(d,0x84,0x00);
+}
+
+static int dsi_phy_program_pll_28nm(qcom_dsi_phy*d){
+	unsigned bit_div,pixel_div,pixel_mux;
+	uint32_t value;
+	int r=ETIMEDOUT;
+	CHKRET(dsi_phy_select_dividers(d,&bit_div,&pixel_div,&pixel_mux));
+	dsi_phy_program_28nm_rate(d);
+	pll_write(d,0x04,bit_div-1U);
+	pll_write(d,0x24,pixel_div-1U);
+	pll_write(d,0x28,pixel_mux);
+	for(unsigned retry=0;retry<3;retry++){
+		pll_write(d,0x20,0);
+		usleep(1);
+		pll_write(d,0x20,BIT(0));
+		usleep(200);
+		pll_write(d,0x20,BIT(0)|BIT(1));
+		usleep(500);
+		pll_write(d,0x20,BIT(0)|BIT(1)|BIT(2)|BIT(3));
+		usleep(600);
+		pll_write(d,0x64,0x0c);
+		usleep(100);
+		pll_write(d,0x64,0x0d);
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
+		if(!(r=dsi_phy_wait(d->pll_base,0xc0,BIT(0),true,500)))break;
+	}
+	if(r){
+		pll_write(d,0x20,0);
+		dev_err(d->dev,"%s PLL failed to lock at %llu Hz",d->variant->name,(unsigned long long)d->vco_rate);
+		return r;
+	}
+	value=phy_read(d,0x1d4);
+	phy_write(d,0x1d4,value|BIT(0));
+	d->pll_on=true;
+	return 0;
+}
+
+static int dsi_phy_program_pll_28nm_8960(qcom_dsi_phy*d){
+	uint64_t fb;
+	unsigned bit_div,pixel_div,pixel_mux;
+	int r;
+	CHKRET(dsi_phy_select_dividers(d,&bit_div,&pixel_div,&pixel_mux));
+	fb=div_round_up_u64(d->vco_rate,DSI_PHY_REF_RATE*2U);
+	if(!fb||fb>2048)return ERANGE;
+	pll_write(d,0x00,0);
+	pll_write(d,0x04,(uint32_t)(fb-1U)&0xff);
+	pll_write(d,0x08,(uint32_t)(fb-1U)>>8);
+	pll_write(d,0x0c,0);
+	pll_write(d,0x10,0x05);
+	pll_write(d,0x14,0x0f);
+	pll_write(d,0x18,0x01);
+	pll_write(d,0x1c,0x00);
+	pll_write(d,0x20,bit_div-1U);
+	pll_write(d,0x24,pixel_div*8U-1U);
+	pll_write(d,0x28,pixel_mux);
+	pll_write(d,0x2c,0);
+	pll_write(d,0x30,0);
+	pll_write(d,0x34,0);
+	pll_write(d,0x38,0);
+	pll_write(d,0x3c,0);
+	pll_write(d,0x40,0);
+	pll_write(d,0x44,0);
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	pll_write(d,0x00,1);
+	r=dsi_phy_wait(d->pll_base,0x80,BIT(0),true,DSI_PHY_PLL_TIMEOUT_US);
+	if(r){
+		pll_write(d,0x00,0);
+		dev_err(d->dev,"%s PLL failed to lock at %llu Hz",d->variant->name,(unsigned long long)d->vco_rate);
+		return r;
+	}
+	d->pll_on=true;
+	return 0;
+}
+
+int dsi_phy_program_pll(qcom_dsi_phy*d){
+	switch(d->variant->generation){
+	case QCOM_DSI_PHY_7NM:
+	case QCOM_DSI_PHY_10NM:return dsi_phy_program_pll_modern(d);
+	case QCOM_DSI_PHY_14NM:return dsi_phy_program_pll_14nm(d);
+	case QCOM_DSI_PHY_28NM:return dsi_phy_program_pll_28nm(d);
+	case QCOM_DSI_PHY_28NM_8960:return dsi_phy_program_pll_28nm_8960(d);
+	case QCOM_DSI_PHY_20NM:
+		d->vco_rate=d->bit_rate;
+		d->pll_on=false;
+		return 0;
+	}
+	return ENOTSUP;
+}
