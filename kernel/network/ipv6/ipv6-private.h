@@ -300,6 +300,11 @@ extern int ipv6_packet_create(
 	uint8_t protocol,const struct in6_addr*source,const struct in6_addr*destination,
 	const void*payload,size_t length,uint8_t hop_limit,uint8_t**out,size_t*total
 );
+extern int ipv6_packet_create_ex(
+	uint8_t protocol,const struct in6_addr*source,const struct in6_addr*destination,
+	const void*payload,size_t length,uint8_t hop_limit,uint8_t traffic_class,
+	uint8_t**out,size_t*total
+);
 extern void ipv6_multicast_hardware(uint8_t hardware[ETH_ALEN],const struct in6_addr*address);
 extern void ipv6_pending_packet_free(ipv6_pending_packet*pending);
 extern void ipv6_resolution_free(ipv6_resolution*resolution);
@@ -314,6 +319,10 @@ extern int ipv6_output_ex_loop(
 	uint8_t protocol,const struct in6_addr*source,const struct in6_addr*destination,
 	const void*payload,size_t length,uint8_t hop_limit,uint32_t bound_ifindex,
 	bool nonblock,bool dont_route,bool multicast_loop
+);
+extern int ipv6_output_flow_loop(
+	const inet_flow*flow,uint8_t protocol,const void*payload,size_t length,
+	uint8_t hop_limit,bool nonblock,bool dont_route,bool multicast_loop
 );
 extern int ipv6_ndp_send_request(net_device*dev,const struct in6_addr*source,const struct in6_addr*target);
 extern int ipv6_ndp_send_router_solicitation(net_device*dev,const struct in6_addr*source);

@@ -216,15 +216,19 @@ static int ipv6_pending_queue(
 static int ipv6_link_output(
 	net_device*dev,const struct in6_addr*source,
 	const struct in6_addr*destination,const struct in6_addr*next_hop,
-	const void*packet,size_t length,bool nonblock
+	const void*packet,size_t length,bool nonblock,bool multicast_loop
 ){
 	net_device_info info;
 	uint8_t hardware[ETH_ALEN];
 	int r;
 	(void)nonblock;
 	CHKRET(netdev_get_info(dev,&info));
-	if(info.type==ARPHRD_LOOPBACK)
-		return netdev_xmit_protocol(dev,ETH_P_IPV6,packet,length);
+	if(info.type==ARPHRD_LOOPBACK){
+		if(ipv6_address_multicast(destination)&&!multicast_loop)return 0;
+		r=netdev_xmit_protocol(dev,ETH_P_IPV6,packet,length);
+		if(r==EHOSTUNREACH&&ipv6_address_multicast(destination))r=0;
+		return r;
+	}
 	if(ipv6_address_is_local(destination)){
 		net_packet_info packet_info={
 			.packet_type=PACKET_LOOPBACK,
@@ -261,10 +265,11 @@ static int ipv6_link_output(
 	return ethernet_xmit(dev,hardware,ETH_P_IPV6,packet,length);
 }
 
-int ipv6_output_ex(
+static int ipv6_output_parameters(
 	uint8_t protocol,const struct in6_addr*source,
 	const struct in6_addr*destination,const void*payload,size_t length,
-	uint8_t hop_limit,uint32_t bound_ifindex,bool nonblock,bool dont_route
+	uint8_t hop_limit,uint32_t bound_ifindex,bool nonblock,bool dont_route,
+	bool multicast_loop,uint8_t traffic_class
 ){
 	ipv6_route_result route;
 	net_device_info info;
@@ -286,20 +291,70 @@ int ipv6_output_ex(
 		r=EMSGSIZE;
 		goto done;
 	}
-	r=ipv6_packet_create(
+	r=ipv6_packet_create_ex(
 		protocol,&selected_source,destination,payload,length,hop_limit,
-		&packet,&total
+		traffic_class,&packet,&total
 	);
 	if(r)goto done;
 	r=ipv6_link_output(
 		route.device,&selected_source,destination,&route.next_hop,
-		packet,total,nonblock
+		packet,total,nonblock,multicast_loop
 	);
+	if(
+		!r&&multicast_loop&&ipv6_address_multicast(destination)&&
+		info.type!=ARPHRD_LOOPBACK
+	){
+		net_packet_info packet_info={
+			.packet_type=PACKET_LOOPBACK,
+			.outgoing=false,
+		};
+		(void)netdev_receive_info(
+			route.device,ETH_P_IPV6,packet,total,&packet_info
+		);
+	}
 	done:
 	free(packet);
 	netdev_put(route.device);
 	if(r)return SETERR(r);
 	return 0;
+}
+
+int ipv6_output_ex_loop(
+	uint8_t protocol,const struct in6_addr*source,
+	const struct in6_addr*destination,const void*payload,size_t length,
+	uint8_t hop_limit,uint32_t bound_ifindex,bool nonblock,bool dont_route,
+	bool multicast_loop
+){
+	return ipv6_output_parameters(
+		protocol,source,destination,payload,length,hop_limit,bound_ifindex,
+		nonblock,dont_route,multicast_loop,0
+	);
+}
+
+int ipv6_output_flow_loop(
+	const inet_flow*flow,uint8_t protocol,const void*payload,size_t length,
+	uint8_t hop_limit,bool nonblock,bool dont_route,bool multicast_loop
+){
+	struct in6_addr source,destination;
+	if(unlikely(!flow))RET(EINVAL);
+	memcpy(source.s6_addr,flow->local.address.addr.v6,sizeof(source.s6_addr));
+	memcpy(destination.s6_addr,flow->remote.address.addr.v6,sizeof(destination.s6_addr));
+	return ipv6_output_parameters(
+		protocol,&source,&destination,payload,length,hop_limit,flow->local.ifindex,
+		nonblock,dont_route,multicast_loop,
+		flow->output_options?flow->traffic_class:0
+	);
+}
+
+int ipv6_output_ex(
+	uint8_t protocol,const struct in6_addr*source,
+	const struct in6_addr*destination,const void*payload,size_t length,
+	uint8_t hop_limit,uint32_t bound_ifindex,bool nonblock,bool dont_route
+){
+	return ipv6_output_ex_loop(
+		protocol,source,destination,payload,length,hop_limit,bound_ifindex,
+		nonblock,dont_route,true
+	);
 }
 
 int ipv6_output(

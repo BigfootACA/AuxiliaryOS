@@ -411,7 +411,6 @@ static int ipv6_raw_getsockopt(socket*sock,int level,int option,socket_buffer*va
 	else if(option==IPV6_RECVPKTINFO||option==IPV6_2292PKTINFO)
 		number=endpoint->pktinfo_cmsg?1:0;
 	else if(option==IPV6_UNICAST_HOPS)number=endpoint->hop_limit;
-	else if(option==IPV6_CHECKSUM)number=endpoint->checksum_offset;
 	else if(option==IPV6_V6ONLY)number=1;
 	else if(option==IPV6_MTU&&endpoint->connected){
 		memzero(&flow,sizeof(flow));

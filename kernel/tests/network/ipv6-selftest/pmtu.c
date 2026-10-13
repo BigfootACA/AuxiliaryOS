@@ -102,6 +102,11 @@ int ipv6_pmtu_selftest(file*sender,net_device*lo,const struct sockaddr_in6*peer)
 	);
 	packet.icmp.icmp6_type=ICMP6_DST_UNREACH;
 	packet.icmp.icmp6_code=ICMP6_DST_UNREACH_NOPORT;
+	/*
+	 * The helper sums the buffer as given, so the previous message's checksum
+	 * has to go before a new one is computed over the same packet.
+	 */
+	packet.icmp.icmp6_cksum=0;
 	packet.icmp.icmp6_cksum=ipv6_test_checksum(
 		&loopback,&loopback,&packet.icmp,
 		sizeof(packet)-sizeof(packet.outer)

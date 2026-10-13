@@ -147,13 +147,18 @@ static int ipv6_input_internal(
 	}
 	if(unlikely(!boundary_seen))RET(EPROTO);
 	if(protocol==IPPROTO_AH||protocol==IPPROTO_ESP)RET(EOPNOTSUPP);
-	if(protocol==IPPROTO_NONE)return 0;
+	/*
+	 * A packet addressed to a group this host has not joined is not ours,
+	 * whether or not it carries an upper-layer payload. Answering the
+	 * no-payload case first used to accept those silently.
+	 */
 	if(!destination_local){
 		inet_address group;
 		inet_address_set_ipv6(&group,header.daddr.s6_addr);
 		if(protocol!=IPPROTO_UDP||!udp_multicast_joined(dev,&group))
 			RET(EHOSTUNREACH);
 	}
+	if(protocol==IPPROTO_NONE)return 0;
 	payload+=offset;
 	payload_length-=offset;
 	memzero(&info,sizeof(info));

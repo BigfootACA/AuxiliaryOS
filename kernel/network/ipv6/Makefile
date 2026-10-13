@@ -1,0 +1,19 @@
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/core.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/address-route.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/route-neighbor.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/packet.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/output.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/maintenance.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/ndp.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/slaac.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/router.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/fragments.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/input.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/raw-endpoint.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/raw-io.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/inet-address.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/ioctl.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/backend.c.o
+target-kernel-network-ipv6 += $(O)/kernel/network/ipv6/lifecycle.c.o
+$(O)/kernel/network/ipv6/builtin.a: $(target-kernel-network-ipv6)
+target-kernel-network += $(O)/kernel/network/ipv6/builtin.a
