@@ -247,8 +247,12 @@ typedef struct vmxnet3_rx_queue_conf{
 	uint8_t reserved2[4];
 }vmxnet3_rx_queue_conf;
 
-typedef struct vmxnet3_tx_stats{uint64_t counter[10];}vmxnet3_tx_stats;
-typedef struct vmxnet3_rx_stats{uint64_t counter[10];}vmxnet3_rx_stats;
+typedef struct vmxnet3_tx_stats{
+	uint64_t counter[10];
+}vmxnet3_tx_stats;
+typedef struct vmxnet3_rx_stats{
+	uint64_t counter[10];
+}vmxnet3_rx_stats;
 
 typedef struct vmxnet3_tx_ts_conf{
 	uint64_t ring_pa;
@@ -299,17 +303,28 @@ static_assert(sizeof(vmxnet3_tx_queue_conf)==64,"vmxnet3 TX queue configuration 
 static_assert(sizeof(vmxnet3_rx_queue_conf)==64,"vmxnet3 RX queue configuration ABI");
 static_assert(sizeof(vmxnet3_tx_queue_desc)==256,"vmxnet3 TX queue descriptor ABI");
 static_assert(sizeof(vmxnet3_rx_queue_desc)==256,"vmxnet3 RX queue descriptor ABI");
-static_assert(offsetof(vmxnet3_driver_shared,event_cause)==696,
-	"vmxnet3 event cause ABI");
+static_assert(offsetof(vmxnet3_driver_shared,event_cause)==696,"vmxnet3 event cause ABI");
 
 #if defined(__BYTE_ORDER__)&&__BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-static inline uint16_t vmxnet3_le16(uint16_t value){return __builtin_bswap16(value);}
-static inline uint32_t vmxnet3_le32(uint32_t value){return __builtin_bswap32(value);}
-static inline uint64_t vmxnet3_le64(uint64_t value){return __builtin_bswap64(value);}
+static inline uint16_t vmxnet3_le16(uint16_t value){
+	return __builtin_bswap16(value);
+}
+static inline uint32_t vmxnet3_le32(uint32_t value){
+	return __builtin_bswap32(value);
+}
+static inline uint64_t vmxnet3_le64(uint64_t value){
+	return __builtin_bswap64(value);
+}
 #else
-static inline uint16_t vmxnet3_le16(uint16_t value){return value;}
-static inline uint32_t vmxnet3_le32(uint32_t value){return value;}
-static inline uint64_t vmxnet3_le64(uint64_t value){return value;}
+static inline uint16_t vmxnet3_le16(uint16_t value){
+	return value;
+}
+static inline uint32_t vmxnet3_le32(uint32_t value){
+	return value;
+}
+static inline uint64_t vmxnet3_le64(uint64_t value){
+	return value;
+}
 #endif
 
 #endif

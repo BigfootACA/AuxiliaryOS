@@ -2,13 +2,16 @@
 #ifndef _AUX_VMXNET3_H
 #define _AUX_VMXNET3_H
 
-#include<stdbool.h>
+#include<defines.h>
+#include<assert.h>
+#include<stddef.h>
 #include<stdint.h>
+#include<stdbool.h>
 #include<list.h>
-#include<kernel/dma.h>
-#include<kernel/pci.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
+#include<kernel/soc/dma.h>
+#include<kernel/pci/pci.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
 #include"vmxnet3_defs.h"
 
 struct device;
@@ -63,13 +66,20 @@ typedef struct vmxnet3_adapter{
 	bool vectors_allocated;
 	bool running;
 	bool removing;
+	bool shared_published;
 	bool link_up;
 	bool work_pending;
 	bool worker_stopping;
+	bool reset_pending;
+	bool resetting;
+	bool reset_failed;
+	volatile unsigned pending_rx_errors;
+	volatile unsigned pending_tx_errors;
 }vmxnet3_adapter;
 
 extern const struct pci_device_id vmxnet3_pci_ids[];
 extern int vmxnet3_probe(pci_dev*pdev,const struct pci_device_id*id);
+extern int vmxnet3_pci_quiesce(pci_dev*pdev);
 extern void vmxnet3_remove(pci_dev*pdev);
 
 #endif
