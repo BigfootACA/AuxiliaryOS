@@ -1,0 +1,115 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "xhci-handoff-test"
+#include"../../drivers/usb/host/xhci.h"
+#include"../../drivers/usb/core/usb-internal.h"
+#include<kernel/mm/pinned-range.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+static int submit(usb_hcd*hcd,usb_urb*urb){
+	(void)hcd;
+	(void)urb;
+	return 0;
+}
+
+static const usb_hcd_ops fixture_ops={.submit_urb=submit};
+
+static void gate_tests(xhci_controller*xhci,usb_device*udev){
+	void*prepared=NULL,*other=NULL;
+	usb_hcd*held=NULL;
+	check(!usb_hcd_acquire_device(udev,&held)&&held==&xhci->hcd,"a live HCD accepts and retains a device operation");
+	if(held)usb_hcd_release_device(held,udev);
+	if(!check(!xhci_handoff_prepare(xhci,&prepared),"prepare a handoff without changing running hardware"))return;
+	check(!xhci->hcd.handoff_closed&&xhci->running,"prepare leaves normal publication enabled");
+	check(xhci_handoff_drain(prepared,0)==EINVAL&&!xhci->hcd.handoff_closed,"invalid drain deadline changes no lifecycle state");
+	xhci->interrupt_readers=1;
+	check(xhci_handoff_drain(prepared,1)==ETIMEDOUT&&xhci->hcd.handoff_closed,"an unfinished IRQ reader prevents a successful drain");
+	check(usb_hcd_acquire_device(udev,&held)==EBUSY&&!held,"closed publication refuses new device operations");
+	check(usb_hcd_begin_enumeration(&xhci->hcd)==EBUSY,"closed publication also refuses enumeration");
+	check(xhci_handoff_prepare(xhci,&other)==EBUSY&&!other,"another transaction cannot prepare a closed controller");
+	xhci->interrupt_readers=0;
+	xhci_handoff_rollback(prepared);
+	check(!xhci->hcd.handoff_closed&&xhci->running,"timeout rollback reopens the same live HCD without resetting it");
+	if(check(!usb_hcd_begin_enumeration(&xhci->hcd),"enumeration resumes after cancellation"))
+		usb_hcd_end_enumeration(&xhci->hcd);
+	xhci_handoff_release(prepared);
+}
+
+static void stop_tests(xhci_controller*xhci,mm_pinned_region*memory,bool halted){
+	void*prepared=NULL;
+	uint64_t*data=mm_pinned_data(memory);
+	const uint64_t marker=UINT64_C(0x123456789abcdef0);
+	data[0]=marker;
+	xhci->command_ring.trbs=(void*)data;
+	xhci->command_ring.dma=mm_pinned_phys(memory);
+	xhci->dcbaa=data+16;
+	xhci->running=true;
+	xhci->dma_quiesced=false;
+	mmio_write32(xhci->op,XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE);
+	mmio_write32(xhci->op+4,halted?XHCI_STS_HALTED:0);
+	mmio_write32(xhci->runtime+0x20,XHCI_IMAN_ENABLE);
+	if(!check(!xhci_handoff_prepare(xhci,&prepared)&&!xhci_handoff_drain(prepared,1),"prepare and drain an idle simulated controller")){
+		xhci_handoff_rollback(prepared);
+		xhci_handoff_release(prepared);
+		return;
+	}
+	int error=xhci_handoff_stop(prepared,1);
+	if(halted){
+		check(!error&&!xhci->running&&xhci->dma_quiesced,"confirmed Halted status completes hardware retirement");
+		check(!(mmio_read32(xhci->op)&(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE)),"stop clears both running and interrupt-enable command bits");
+		check(!(mmio_read32(xhci->runtime+0x20)&XHCI_IMAN_ENABLE),"stop also disables the interrupter");
+	}else check(error==ETIMEDOUT&&!xhci->dma_quiesced,"a controller that never halts is never reported DMA-safe");
+	check(
+		data[0]==marker&&xhci->command_ring.trbs==(void*)data&&xhci->dcbaa==data+16&&
+		mm_pinned_phys(memory)==xhci->command_ring.dma,
+		"successful or failed stop preserves the exact live DMA storage and its contents"
+	);
+	xhci_handoff_rollback(prepared);
+	check(xhci->hcd.handoff_closed,"irreversible stop never reopens publication through rollback");
+	xhci_handoff_release(prepared);
+	/* This is private RAM standing in for registers; no real controller or
+	 * DMA engine is resumed. Restore only the fixture gate for its next case. */
+	usb_hcd_handoff_resume(&xhci->hcd);
+}
+
+static int selftest(void){
+	passed=failed=0;
+	xhci_controller*xhci=zalloc(sizeof(*xhci));
+	mm_pinned_region*memory=mm_pinned_alloc(0);
+	uint8_t*registers=zalloc(256);
+	usb_device*udev=NULL;
+	bool registered=false;
+	if(!check(xhci&&memory&&registers,"allocate independent controller, register and DMA fixtures"))goto done;
+	xhci->op=registers;
+	xhci->runtime=registers+128;
+	xhci->hcd.ops=&fixture_ops;
+	strlcpy(xhci->hcd.bus.name,"xhci-handoff-fixture",sizeof(xhci->hcd.bus.name));
+	if(!check(!usb_register_hcd(&xhci->hcd),"register a real USB lifecycle fixture without hardware"))goto done;
+	registered=true;
+	xhci->running=true;
+	udev=usb_alloc_device(&xhci->hcd.bus,NULL,1,USB_SPEED_FULL);
+	if(!check(udev!=NULL,"allocate a device associated with the fixture bus"))goto done;
+	udev->enumerating=true;
+	gate_tests(xhci,udev);
+	stop_tests(xhci,memory,true);
+	stop_tests(xhci,memory,false);
+done:
+	if(udev)usb_free_device(udev);
+	if(registered)check(!usb_unregister_hcd(&xhci->hcd),"remove the fixture without changing real host controllers");
+	mm_pinned_unref(memory);
+	free(registers);
+	free(xhci);
+	log_info("xHCI handoff self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(xhci_handoff,"xhci-handoff","USB publication, bounded halt and retained DMA storage",selftest,SELFTEST_DEFAULT);
