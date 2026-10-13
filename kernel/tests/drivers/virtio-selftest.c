@@ -6,23 +6,28 @@
 
 #define TAG "virtio-test"
 #include<defines.h>
+#include<kernel/tests/selftest.h>
 #include<assert.h>
 #include<errno.h>
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/virtio.h>
-#include"virtio-internal.h"
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/virtio/virtio.h>
+#include"virtio-selftest.h"
+#include<kernel/virtio/virtio-internal.h>
 
 struct test_transport{
 	virtio_device vdev;
-	uint64_t features,driver_features;
+	uint64_t features;
+	uint64_t driver_features;
 	uint8_t status;
 	uint16_t qsize;
-	bool queue_ready,notified,callback_called;
+	bool queue_ready;
+	bool notified;
+	bool callback_called;
 	struct virtio_vring_desc*desc;
 	struct virtio_vring_avail*avail;
 	struct virtio_vring_used*used;
@@ -50,7 +55,8 @@ static uint16_t test_get_queue_size(virtio_device*vdev,uint16_t index){
 	return ((struct test_transport*)vdev)->qsize;
 }
 
-static int test_setup_queue(virtio_device*vdev,uint16_t index,uint16_t size,
+static int test_setup_queue(
+	virtio_device*vdev,uint16_t index,uint16_t size,
 	dma_addr_t desc,dma_addr_t avail,dma_addr_t used
 ){
 	struct test_transport*t=(struct test_transport*)vdev;
@@ -102,7 +108,7 @@ static const virtio_transport_ops test_ops={
 	.reset=test_reset,
 };
 
-int virtio_selftest(void){
+static int virtio_selftest(void){
 	struct test_transport t={0};
 	virtio_queue*vq;
 	virtio_sg sg[2];
@@ -110,7 +116,12 @@ int virtio_selftest(void){
 	uint32_t len=0;
 	void*cookie=(void*)0x1234;
 	int failed=0;
-	#define check(c) do{if(!(c)){failed++;log_error("FAIL: %s",#c);}}while(0)
+	#define check(c) do{ \
+		if(!(c)){ \
+			failed++; \
+			log_error("FAIL: %s",#c); \
+		} \
+	}while(0)
 	t.features=BIT(VIRTIO_F_VERSION_1)|BIT(1)|BIT(5);
 	t.qsize=8;
 	t.vdev.ops=&test_ops;
@@ -118,19 +129,18 @@ int virtio_selftest(void){
 	t.vdev.device_id=0xfffe;
 	t.vdev.vendor_id=0x12345678;
 	check(virtio_register_device(&t.vdev)==0);
-	check((t.status&(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER))==
-		(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER));
+	check((t.status&(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER))==(VIRTIO_STATUS_ACKNOWLEDGE|VIRTIO_STATUS_DRIVER));
 	check(virtio_interrupt_begin(&t.vdev));
 	virtio_interrupt_end(&t.vdev);
 	check(virtio_negotiate_features(&t.vdev,BIT(5))==0);
-	check((t.driver_features&(BIT(VIRTIO_F_VERSION_1)|BIT(5)))==
-		(BIT(VIRTIO_F_VERSION_1)|BIT(5)));
+	check((t.driver_features&(BIT(VIRTIO_F_VERSION_1)|BIT(5)))==(BIT(VIRTIO_F_VERSION_1)|BIT(5)));
 	vq=virtio_queue_create(&t.vdev,0,8);
 	check(vq&&t.queue_ready);
 	if(vq){
 		memzero(out,sizeof(out));
 		memzero(in,sizeof(in));
 		sg[0].addr=out,sg[0].length=sizeof(out),sg[0].device_writes=false;
+		sg[0].dma=(dma_addr_t)mm_virt_to_phys((uintn_t)out),sg[0].dma_mapped=true;
 		sg[1].addr=in,sg[1].length=sizeof(in),sg[1].device_writes=true;
 		check(virtio_queue_add(vq,sg,2,cookie)==0);
 		check(virtio_queue_num_free(vq)==6);
@@ -154,9 +164,11 @@ int virtio_selftest(void){
 	virtio_unregister_device(&t.vdev);
 	check(!virtio_interrupt_begin(&t.vdev));
 	check(virtio_net_selftest()==0);
-	check(virtio_pci_selftest()==0);
+	check(virtio_pci_transport_selftest()==0);
 	if(failed)log_error("VirtIO self-test: %d failures",failed);
 	else log_info("VirtIO self-test: all checks passed");
 	#undef check
 	return failed?EIO:0;
 }
+
+REGISTER_DRIVER_SELFTEST(virtio,"virtio","VirtIO self test",virtio_selftest,SELFTEST_DEFAULT);
