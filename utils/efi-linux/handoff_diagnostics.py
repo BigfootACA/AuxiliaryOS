@@ -17,17 +17,22 @@ def capture_handoff(directory, kernel_elf=None):
                 if len(fields) != 3:
                     continue
                 name = fields[2].split(".")[0]
-                if name in ("trace_sequence", "trace_records"):
+                if name in ("trace_sequence", "trace_records", "handoff_trace_sequence", "handoff_trace_records"):
                     addresses[name] = int(fields[0], 16)
-            if len(addresses) != 2:
+            if "handoff_trace_sequence" in addresses and "handoff_trace_records" in addresses:
+                counter, storage, capacity = "handoff_trace_sequence", "handoff_trace_records", 128
+            else:
+                counter, storage, capacity = "trace_sequence", "trace_records", 1024
+            if counter not in addresses or storage not in addresses:
                 capture.write("Matching ELF does not contain the optional trace storage\n")
                 return
             subprocess.run(
                 [
                     "gdb", "-nx", "-q", "-batch", str(kernel_elf),
                     "-ex", "target remote " + str(directory / "gdb.sock"),
-                    "-ex", f"set $efi_trace_sequence_address = {addresses['trace_sequence']:#x}",
-                    "-ex", f"set $efi_trace_storage_address = {addresses['trace_records']:#x}",
+                    "-ex", f"set $efi_trace_sequence_address = {addresses[counter]:#x}",
+                    "-ex", f"set $efi_trace_storage_address = {addresses[storage]:#x}",
+                    "-ex", f"set $efi_trace_capacity = {capacity}",
                     "-x", str(Path(__file__).with_name("dump-handoff.gdb")),
                 ],
                 stdout=capture, stderr=subprocess.STDOUT, timeout=15, check=False,
