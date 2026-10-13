@@ -17,10 +17,18 @@ static unsigned passed,failed;
 extern const uint32_t arm64_atomic_sp_instructions[];
 
 typedef enum feature_register_instruction{
+	FEATURE_REGISTER_MIDR_READ_X10=0xd538000a,
+	FEATURE_REGISTER_MIDR_READ_XZR=0xd538001f,
+	FEATURE_REGISTER_MIDR_WRITE_X10=0xd518000a,
 	FEATURE_REGISTER_ISAR1_READ_X8=0xd5380628,
 	FEATURE_REGISTER_ISAR1_READ_XZR=0xd538063f,
 	FEATURE_REGISTER_ISAR1_WRITE_X8=0xd5180628,
 }feature_register_instruction;
+
+typedef enum identity_register_syndrome{
+	IDENTITY_REGISTER_UNDEFINED=0x02000000,
+	IDENTITY_REGISTER_SYSREG_TRAP=0x62300000,
+}identity_register_syndrome;
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -134,6 +142,36 @@ static cdecl_attr(noinline) void feature_register_tests(efi_execution*image,uint
 	);
 }
 
+static cdecl_attr(noinline) void identity_register_tests(efi_execution*image,uintn_t code){
+	const uint32_t instructions[]={FEATURE_REGISTER_MIDR_READ_X10,FEATURE_REGISTER_MIDR_READ_XZR,FEATURE_REGISTER_MIDR_WRITE_X10};
+	if(!check(
+		!mm_copy_to_user(image->domain->mm,code,instructions,sizeof(instructions)),
+		"install the actual Winload MIDR X10 read and readonly identity instruction cases"
+	))return;
+	const identity_register_syndrome causes[]={IDENTITY_REGISTER_UNDEFINED,IDENTITY_REGISTER_SYSREG_TRAP};
+	for(unsigned i=0;i<ARRAY_SIZE(causes);i++){
+		cpu_context context={.arch=ARCH_ARM64,.arm64={.elr=code,.x8=17,.x9=29,.x10=UINT64_MAX,.x11=43,.esr=causes[i]}};
+		if(!check(
+			efi_execution_emulate_register(image,&context)&&context.arm64.elr==code+4&&context.arm64.x10==arm_read_midr()&&
+			context.arm64.x8==17&&context.arm64.x9==29&&context.arm64.x11==43,
+			"Winload MIDR X10 read returns the actual processor identity through either trap path"
+		))continue;
+		cpu_context_aarch64 before=context.arm64;
+		before.elr+=4;
+		check(
+			efi_execution_emulate_register(image,&context)&&context.arch==ARCH_ARM64&&!context.size&&
+			!memcmp(&context.arm64,&before,sizeof(before)),
+			"MIDR XZR read discards processor identity and changes only the instruction PC"
+		);
+		before=context.arm64;
+		check(
+			!efi_execution_emulate_register(image,&context)&&context.arch==ARCH_ARM64&&!context.size&&
+			!memcmp(&context.arm64,&before,sizeof(before)),
+			"writing readonly MIDR rejects the instruction without changing any guest state"
+		);
+	}
+}
+
 static void unsupported_instruction_test(efi_domain*domain,efi_domain*other){
 	uintn_t code=0;
 	bool allocated=check(
@@ -222,6 +260,7 @@ static void unsupported_instruction_test(efi_domain*domain,efi_domain*other){
 		}
 		efi_arm64_cpu_end(state);
 		feature_register_tests(image,code);
+		identity_register_tests(image,code);
 	}
 	check(efi_domain_protect_owned(domain,code,1,efi_loader_code,VM_READ|VM_WRITE)==EFI_SUCCESS,"remove instruction execute permission");
 	uint32_t fetched=0;

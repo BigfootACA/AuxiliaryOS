@@ -49,6 +49,13 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	 * These stateful/system extensions must stay absent from the EL0 CPU. */
 	__asm__ volatile("mrs %0,id_aa64isar1_el1; mrs xzr,id_aa64isar1_el1; mrs %1,id_aa64isar1_el1":"=r"(features),"=r"(again));
 	if(features!=again||(features&MMU_PROBE_UNSUPPORTED_ISAR1))return EFI_DEVICE_ERROR;
+	uint64_t identity,repeated;
+	/* Use Winload's exact destination register as well as the XZR encoding. */
+	__asm__ volatile(
+		"mrs x10,midr_el1; mov %0,x10; mrs xzr,midr_el1; mrs %1,midr_el1"
+		:"=r"(identity),"=r"(repeated)::"x10"
+	);
+	if(!identity||identity!=repeated||identity>>32)return EFI_DEVICE_ERROR;
 #ifdef EFI_MMU_UNSAFE_ROOT
 	__asm__ volatile("msr ttbr0_el1, xzr; isb":::"memory");
 	return EFI_ABORTED;

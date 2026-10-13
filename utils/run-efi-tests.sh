@@ -300,6 +300,14 @@ run_case(){
 		grep -aE "$summary_pattern" "$log"
 		return
 	fi
+	if [ "$checks" = cpu ];then
+		grep -aEq 'EFI ARM64 CPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI ARM64 native self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI ARM64 exceptions self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE "$summary_pattern" "$log"
+		return
+	fi
 	if [ "$checks" = upper ];then
 		grep -aEq 'ARM64 upper mapping self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -495,6 +503,11 @@ selectors+=',kexec'
 if [ "${#selectors}" -ge 1024 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2
+fi
+if [ "${EFI_CPU_ONLY:-0}" = 1 ];then
+	run_case cpu-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
+	run_case cpu-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
+	exit
 fi
 if [ "${EFI_UPPER_ONLY:-0}" = 1 ];then
 	run_case upper-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias,pinned kernel_only_test" upper

@@ -41,6 +41,7 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_SP_EL0=EFI_ARM64_SYSREG(3,0,4,1,0),
 	EFI_ARM64_SPSEL=EFI_ARM64_SYSREG(3,0,4,2,0),
 	EFI_ARM64_CPACR=EFI_ARM64_SYSREG(3,0,1,0,2),
+	EFI_ARM64_MIDR=EFI_ARM64_SYSREG(3,0,0,0,0),
 	EFI_ARM64_ID_ISAR0=EFI_ARM64_SYSREG(3,0,0,6,0),
 	EFI_ARM64_ID_ISAR1=EFI_ARM64_SYSREG(3,0,0,6,1),
 	EFI_ARM64_CNTFRQ=EFI_ARM64_SYSREG(3,3,14,0,0),
@@ -247,6 +248,7 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 		/* Software firmware CPU state follows the UEFI EL1 binding. The
 		 * execution transport remains EL0 and cannot access the host CSR. */
 		case EFI_ARM64_CURRENT_EL:value=(uint64_t)CURR_EL1<<CURRENT_EL_BIT_OFF;break;
+		case EFI_ARM64_MIDR:value=arm_read_midr();break;
 		case EFI_ARM64_CNTFRQ:value=arm_read_cntfrq();break;
 		case EFI_ARM64_CNTPCT:value=arm_read_cntpct();break;
 		case EFI_ARM64_CNTVCT:value=arm_read_cntvct();break;
