@@ -35,6 +35,8 @@ extern tcr_data arm64_mmu_setup_tcr(uintn_t bits);
 extern mair_data arm64_mmu_setup_mair(void);
 extern mmu_table*arm64_mmu_alloc_table_noreclaim(void);
 extern void arm64_mmu_free_subtree(table_desc desc,uint8_t level);
+/* Only after all parent references and hardware walks have been retired. */
+extern void arm64_mmu_free_retired_subtree(table_desc desc,uint8_t level);
 extern void arm64_mmu_fill_block_flags(table_desc*item,mem_type type,memory_map_flags flags);
 extern void arm64_mmu_inventory_leaf(table_desc desc,uint8_t level,bool add);
 extern spinlock arm64_kernel_mapping_lock;

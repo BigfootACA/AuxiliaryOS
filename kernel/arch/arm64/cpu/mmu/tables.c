@@ -311,6 +311,22 @@ void arm64_mmu_free_subtree(table_desc dsc,uint8_t level){
 	mmu_free_tbl_rec(next_tbl,level+1);
 }
 
+void arm64_mmu_free_retired_subtree(table_desc dsc,uint8_t level){
+	if(!dsc.valid||level>3)return;
+	if(dsc.type!=TABLE_DESC_TABLE||level==3){
+		arm64_mmu_inventory_leaf(dsc,level,false);
+		return;
+	}
+	mmu_table*table=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(dsc.page));
+	if(!table||table==(void*)UINTN_MAX)return;
+	/* The caller already completed broadcast retirement of the detached
+	 * parent. These descendants can no longer participate in a hardware
+	 * walk, so their inventory release needs no further TLB invalidation. */
+	for(unsigned index=0;index<ARRAYLEN(table->entry);index++)
+		arm64_mmu_free_retired_subtree(table->entry[index],level+1);
+	mmu_free_tbl(table);
+}
+
 void mmu_free_tbl_rec(mmu_table*tbl,uint8_t level){
 	size_t i;
 	/*

@@ -16,6 +16,7 @@
 
 #define UPPER_TEST_ADDRESS UINT64_C(0xfffff00000000000)
 #define KERNEL_TEST_ADDRESS UINT64_C(0xffff010000000000)
+#define UPPER_TEST_SECOND_SLOT (UPPER_TEST_ADDRESS+(UINT64_C(1)<<39))
 
 static unsigned passed,failed;
 static spinlock probe_lock=spinlock_initiator;
@@ -83,6 +84,54 @@ static void hardware_tests(mm_struct*first,mm_struct*second,mm_pinned_region*bac
 	for(unsigned i=0;i<ARRAY_SIZE(results);i++)check(results[i],descriptions[i]);
 }
 
+static void clear_tests(
+	mm_struct*first,mm_struct*second,arm64_mmu_upper_space*space,mm_pinned_region*backing,bool shared
+){
+	uintn_t physical=mm_pinned_phys(backing);
+	memory_map_flags rw={.num=MEM_FLAG_READABLE|MEM_FLAG_WRITABLE};
+	bool installed=!arm64_mmu_upper_map_page(space,UPPER_TEST_SECOND_SLOT,physical,MEM_USER,rw);
+	check(installed,"map a second private root slot for complete subtree retirement");
+	if(!installed)return;
+	bool results[5]={0};
+	uintn_t flags=spinlock_lock_irqsave(&probe_lock);
+	ttbr_data lower=arm_read_ttbr0_el1(),upper=arm_read_ttbr1_el1();
+	tcr_data control=arm_read_tcr_el1();
+	arch_mmu_activate(first->root);
+	results[0]=hardware_address(UPPER_TEST_SECOND_SLOT,physical,true)&&
+		hardware_address(UPPER_TEST_ADDRESS+PAGE_SIZE,physical+PAGE_SIZE,false);
+	results[1]=!arm64_mmu_upper_clear(space)&&(translate(UPPER_TEST_SECOND_SLOT,false)&1)&&
+		(translate(UPPER_TEST_ADDRESS,false)&1)&&(translate(UPPER_TEST_ADDRESS+PAGE_SIZE,false)&1);
+	results[2]=!shared||(translate(KERNEL_TEST_ADDRESS,false)&1);
+	arch_mmu_activate(second->root);
+	results[3]=hardware_address(UPPER_TEST_ADDRESS,physical+PAGE_SIZE,true);
+	results[4]=!arm64_mmu_upper_clear(space);
+	arm_write_ttbr0_el1(lower);
+	arm_write_ttbr1_el1(upper);
+	arm_write_tcr_el1(control);
+	arm_inv_tlb_el1();
+	spinlock_unlock_irqrestore(&probe_lock,flags);
+	check(results[0],"both private root slots are visible through real hardware translations before clear");
+	check(results[1],"bulk clear retires every active upper hardware translation across distinct root slots");
+	check(results[2],"shared kernel mappings retain hierarchical EL0 denial through a bulk clear");
+	check(results[3],"clearing one private space preserves another Runtime's hardware translations");
+	check(results[4],"clearing an already empty private space succeeds");
+	uint8_t level=0;
+	check(
+		!mmu_lookup_map_in(arm64_mmu_upper_root_for(first->root),UPPER_TEST_SECOND_SLOT,&level)&&
+		(!shared||mmu_lookup_map_in(arm64_mmu_upper_root_for(first->root),KERNEL_TEST_ADDRESS,&level)),
+		"owned descriptors are removed while inherited kernel subtrees remain present"
+	);
+	bool remapped=true;
+	for(unsigned cycle=0;cycle<32;cycle++)remapped&=
+		!arm64_mmu_upper_map_page(space,UPPER_TEST_ADDRESS,physical,MEM_USER,rw)&&!arm64_mmu_upper_clear(space);
+	check(remapped,"repeated clear and remap reuse private slots without stale descriptors or references");
+	check(
+		!arm64_mmu_upper_map_page(space,UPPER_TEST_ADDRESS,physical,MEM_USER,rw)&&
+		!arm64_mmu_upper_map_page(space,UPPER_TEST_ADDRESS+PAGE_SIZE,physical+PAGE_SIZE,MEM_USER,rw),
+		"restore private leaves for subsequent targeted-unmap checks"
+	);
+}
+
 static int selftest(void){
 	passed=failed=0;
 	mm_struct*first=mm_new(),*second=mm_new();
@@ -134,6 +183,8 @@ static int selftest(void){
 		}
 	}
 	hardware_tests(first,second,backing,shared);
+	clear_tests(first,second,a,backing,shared);
+	check(arm64_mmu_upper_clear(NULL)==EINVAL,"reject clearing a missing private upper space");
 	if(shared){
 		check(!mmu_unmap_virt(kernel,KERNEL_TEST_ADDRESS,PAGE_SIZE),"remove the dynamically published kernel mapping");
 		shared=kernel->entry[index].valid;

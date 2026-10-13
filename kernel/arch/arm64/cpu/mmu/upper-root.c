@@ -169,6 +169,32 @@ int arm64_mmu_upper_unmap_page(arm64_mmu_upper_space*space,uint64_t virtual){
 	return error;
 }
 
+static void clear_owned_locked(arm64_mmu_upper_space*space){
+	mm_inventory_write_begin();
+	for(unsigned index=0;index<UPPER_ROOT_ENTRIES;index++){
+		uint64_t bit=UINT64_C(1)<<(index%64);
+		if(!(space->owned[index/64]&bit))continue;
+		table_desc old=space->root->entry[index];
+		space->root->entry[index].value=0;
+		mem_barrier();
+		cache_wb_data(space->root->entry+index,sizeof(table_desc));
+		/* Complete retirement before any unreachable table or physical
+		 * backing can be reused, including by another active CPU. */
+		arm_inv_tlb_el1();
+		arm64_mmu_free_retired_subtree(old,MMU_ROOT_LEVEL);
+		space->owned[index/64]&=~bit;
+	}
+	mm_inventory_write_end();
+}
+
+int arm64_mmu_upper_clear(arm64_mmu_upper_space*space){
+	if(!space)return EINVAL;
+	uintn_t flags=spinlock_lock_irqsave(&arm64_kernel_mapping_lock);
+	clear_owned_locked(space);
+	spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,flags);
+	return 0;
+}
+
 void arm64_mmu_upper_destroy(arm64_mmu_upper_space*space){
 	if(!space)return;
 	uintn_t flags=spinlock_lock_irqsave(&arm64_kernel_mapping_lock);
@@ -179,8 +205,7 @@ void arm64_mmu_upper_destroy(arm64_mmu_upper_space*space){
 	while(*at&&*at!=space)at=&(*at)->next;
 	if(at==&upper_spaces)__atomic_store_n(&upper_spaces,space->next,__ATOMIC_RELEASE);
 	else if(*at)*at=space->next;
-	for(unsigned index=0;index<UPPER_ROOT_ENTRIES;index++)if(space->owned[index/64]&(UINT64_C(1)<<(index%64)))
-		mmu_free_item_rec(space->root->entry+index,MMU_ROOT_LEVEL);
+	clear_owned_locked(space);
 	spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,flags);
 	mmu_free_tbl(space->root);
 	mm_slab_free(space);

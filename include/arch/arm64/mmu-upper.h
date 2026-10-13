@@ -16,6 +16,9 @@ extern void arm64_mmu_upper_destroy(arm64_mmu_upper_space*space);
 extern bool arm64_mmu_upper_address(uint64_t address,size_t size);
 extern int arm64_mmu_upper_map_page(arm64_mmu_upper_space*space,uint64_t virtual,uint64_t physical,mem_type type,memory_map_flags flags);
 extern int arm64_mmu_upper_unmap_page(arm64_mmu_upper_space*space,uint64_t virtual);
+/* Retire every owned guest subtree; shared kernel slots and the root survive.
+ * The caller serializes guest mapping operations and retains space lifetime. */
+extern int arm64_mmu_upper_clear(arm64_mmu_upper_space*space);
 /* Root selection is generic architecture state, independent of EFI. */
 extern mmu_table*arm64_mmu_upper_root_for(mmu_table*lower);
 extern mmu_table*arm64_mmu_kernel_root(void);
