@@ -10,8 +10,8 @@
 
 #include<defines.h>
 #include<limits.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 // kernel running stack
 .section .setup.stack,"aw"
@@ -28,5 +28,5 @@ END_ASM_VAR(setup_heap)
 // symbols table placeholder
 .section .symbols,"a"
 DECL_ASM_VAR(symbols)
-	.org 0x80000 // 512KiB
+	.org 0x200000 // 2MiB
 END_ASM_VAR(symbols)

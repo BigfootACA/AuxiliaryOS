@@ -1,5 +1,5 @@
 #include<defines.h>
-#include<kernel/log.h>
+#include<kernel/core/log.h>
 //#include<iostream>
 
 void cpp_test_func(){

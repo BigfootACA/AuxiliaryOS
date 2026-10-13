@@ -18,6 +18,7 @@
 
 #ifndef _ELF_H
 #define	_ELF_H
+#include <stdint.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -2703,7 +2704,7 @@ enum
 /* PowerPC64 specific values for the Elf64_Sym st_other field.  */
 #define STO_PPC64_LOCAL_BIT	5
 #define STO_PPC64_LOCAL_MASK	(7 << STO_PPC64_LOCAL_BIT)
-#define PPC64_LOCAL_ENTRY_OFFSET(other)				\
+#define PPC64_LOCAL_ENTRY_OFFSET(other) \
  (((1 << (((other) & STO_PPC64_LOCAL_MASK) >> STO_PPC64_LOCAL_BIT)) >> 2) << 2)
 
 

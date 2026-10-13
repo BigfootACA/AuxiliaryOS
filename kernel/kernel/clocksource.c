@@ -16,12 +16,14 @@
 #include<limits.h>
 #include<time.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/timer.h>
-#include<kernel/clocksource.h>
-#include<kernel/clockevent.h>
-#include<kernel/task.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/log.h>
+#include<kernel/time/timer.h>
+#include<kernel/time/clocksource.h>
+#include<kernel/time/clockevent.h>
+#include<kernel/task/task.h>
+#include<kernel/core/spinlock.h>
+
+extern void sched_wake_expired(void);
 
 static spinlock time_lock=spinlock_initiator;
 static clocksource*current_source;
@@ -68,7 +70,8 @@ clocksource*clocksource_get_current(void){
 
 uint64_t clocksource_read(void){
 	clocksource*source=clocksource_get_current();
-	return source?source->read(source)&source->mask:0;
+	if(source)return source->read(source)&source->mask;
+	return 0;
 }
 
 uint64_t clocksource_elapsed(void){
@@ -137,13 +140,13 @@ static bool clockevent_irq(unsigned irq,void*arg){
 
 static void clockevent_tick(clockevent_device*event){
 	(void)event;
+	sched_wake_expired();
 	sched_tick();
 }
 
 int clockevent_register(clockevent_device*event){
 	clockevent_device*old;
-	if(unlikely(!event||!event->name||event->irq>=IRQ_COUNT||
-		!event->frequency||!event->set_next_event))RET(EINVAL);
+	if(unlikely(!event||!event->name||event->irq>=IRQ_COUNT||!event->frequency||!event->set_next_event))RET(EINVAL);
 	if(!event->tick_cycles)event->tick_cycles=MAX(event->frequency/100,1);
 	if(!event->min_delta)event->min_delta=1;
 	if(!event->max_delta)event->max_delta=UINT64_MAX;

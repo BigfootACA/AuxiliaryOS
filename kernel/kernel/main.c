@@ -19,49 +19,31 @@
 #include<string.h>
 #include<limits.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/boot.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/driver.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/memtest.h>
-#include<kernel/initdata.h>
-#include<kernel/cmdline.h>
-#include<kernel/efi-rt.h>
-#include<kernel/spinlock.h>
-#include<kernel/filesystem.h>
-#include<kernel/devtmpfs.h>
-#include<kernel/tty.h>
-#include<kernel/fd.h>
-#include<kernel/pipe.h>
-#include<kernel/cpio.h>
-#include<kernel/reboot.h>
-#include<kernel/feature.h>
-#include<kernel/task.h>
-#include<kernel/irq.h>
-#include<kernel/timer.h>
-#include<kernel/block.h>
-#include<kernel/mtd.h>
-#include<kernel/pci.h>
-#include<kernel/gpio.h>
-#include<kernel/input.h>
-#include<kernel/i2c.h>
-#include<kernel/at24.h>
-#include<kernel/spi.h>
-#include<kernel/w25q.h>
-#include<kernel/usb.h>
-#include<kernel/scsi.h>
-#include<kernel/ahci.h>
-#include<kernel/regulator.h>
-#include<kernel/virtio.h>
-#include<kernel/pmu.h>
-#include<kernel/perf.h>
-#include<kernel/hwspinlock.h>
-#include<kernel/driver/clock.h>
-#include<kernel/driver/cpu.h>
-#include<kernel/driver/display.h>
+#include<kernel/core/log.h>
+#include<kernel/core/boot.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/firmware/efi-rt.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/devtmpfs.h>
+#include<kernel/fs/sysfs.h>
+#include<kernel/tty/tty.h>
+#include<kernel/task/fd.h>
+#include<kernel/fs/pipe.h>
+#include<kernel/fs/cpio.h>
+#include<kernel/core/reboot.h>
+#include<kernel/core/feature.h>
+#include<kernel/task/task.h>
+#include<kernel/core/irq.h>
+#include<kernel/time/timer.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/interaction/display/display.h>
 #include<config.h>
 #include<platform.h>
 
@@ -100,73 +82,14 @@ static void list_root(void){
 static int kernel_init_task(void*arg){
 	int r,code=0;
 	task*init;
-	bool poweroff,fork_stress,network_test;
+	bool poweroff,fork_stress,network_test,network_stress_test;
+	bool network_peer_server,network_peer_client,desktop_smoke,desktop_pressure;
 	const char*init_mode="";
 	char*init_argv[]={"/init",NULL,NULL};
 	char*init_envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	(void)arg;
 	log_verb("kernel init task running");
-	// pass mm_selftest, fs_selftest or sched_selftest on the kernel command line
-	if(cmdline_lookup("mm_selftest")>=0)mm_self_test();
-	if(cmdline_lookup("fs_selftest")>=0)fs_self_test();
-	if(cmdline_lookup("sched_selftest")>=0)sched_self_test();
-	if(cmdline_lookup("driver_selftest")>=0){
-		r=irq_selftest();
-		if(r)log_error("FAIL: IRQ domain self test: %s",strerror(r));
-		else log_info("IRQ domain self test passed");
-		r=fdt_selftest();
-		if(r)log_error("FAIL: FDT self test: %s",strerror(r));
-		else log_info("FDT self test passed");
-		clock_selftest();
-		regulator_selftest();
-		gpio_pinctrl_selftest();
-		r=input_selftest();
-		if(r)log_error("FAIL: input self test: %s",strerror(r));
-		else log_info("input self test passed");
-		r=usb_selftest();
-		if(r)log_error("FAIL: USB self test: %s",strerror(r));
-		else log_info("USB self test passed");
-		r=i2c_selftest();
-		if(r)log_error("FAIL: i2c self test: %s",strerror(r));
-		else log_info("i2c self test passed");
-		r=at24_selftest();
-		if(r)log_error("FAIL: AT24 self test: %s",strerror(r));
-		else log_info("AT24 self test passed");
-		r=spi_selftest();
-		if(r)log_error("FAIL: SPI self test: %s",strerror(r));
-		else log_info("SPI self test passed");
-		r=mtd_selftest();
-		if(r)log_error("FAIL: mtd self test: %s",strerror(r));
-		else log_info("mtd self test passed");
-		r=w25q_selftest();
-		if(r)log_error("FAIL: W25Q self test: %s",strerror(r));
-		else log_info("W25Q self test passed");
-		block_selftest();
-		r=scsi_selftest();
-		if(r)log_error("FAIL: SCSI self test: %s",strerror(r));
-		else log_info("SCSI self test passed");
-		r=ahci_selftest();
-		if(r)log_error("FAIL: AHCI self test: %s",strerror(r));
-		else log_info("AHCI self test passed");
-		r=pci_selftest();
-		if(r)log_error("FAIL: PCI self test: %s",strerror(r));
-		r=virtio_selftest();
-		if(r)log_error("FAIL: VirtIO self test: %s",strerror(r));
-		else log_info("VirtIO self test passed");
-		r=virtio_aux_selftest();
-		if(r)log_error("FAIL: VirtIO auxiliary self test: %s",strerror(r));
-		else log_info("VirtIO auxiliary self test passed");
-		r=pmu_selftest();
-		if(r&&r!=ENODEV&&r!=ENOTSUP)log_error("FAIL: PMU self test: %s",strerror(r));
-		else if(!r)log_info("PMU self test passed");
-		r=perf_selftest();
-		if(r&&r!=ENODEV)log_error("FAIL: perf self test: %s",strerror(r));
-		else if(!r)log_info("perf self test passed");
-		r=hwspinlock_selftest();
-		if(r)log_error("FAIL: hwspinlock self test: %s",strerror(r));
-	}
-	// and memtest=<size> to run the pattern tester over real memory
-	if(cmdline_lookup("memtest")>=0)memtest_main();
+	initdata_run_task_init();
 	log_verb("root filesystem contents:");
 	list_root();
 	sched_dump();
@@ -182,26 +105,48 @@ static int kernel_init_task(void*arg){
 	 * so a test harness does not have to guess how long a boot takes.
 	 */
 	fork_stress=cmdline_lookup("fork_stress_test")>=0;
+	network_stress_test=cmdline_lookup("network_stress_test")>=0;
 	network_test=cmdline_lookup("network_test")>=0;
-	poweroff=fork_stress||network_test||
+	network_peer_server=cmdline_lookup("network_peer_server")>=0;
+	network_peer_client=cmdline_lookup("network_peer_client")>=0;
+	desktop_smoke=cmdline_lookup("desktop_smoke_test")>=0;
+	desktop_pressure=cmdline_lookup("desktop_pressure_test")>=0;
+	poweroff=fork_stress||network_test||network_stress_test||
+		network_peer_client||desktop_smoke||desktop_pressure||
 		cmdline_lookup("poweroff_after_test")>=0;
 	if(fork_stress){
 		init_argv[1]="--fork-stress";
 		init_mode=" --fork-stress";
+	}else if(network_stress_test){
+		init_argv[1]="--network-stress-test";
+		init_mode=" --network-stress-test";
 	}else if(network_test){
 		init_argv[1]="--network-test";
 		init_mode=" --network-test";
+	}else if(network_peer_server){
+		init_argv[1]="--network-peer-server";
+		init_mode=" --network-peer-server";
+	}else if(network_peer_client){
+		init_argv[1]="--network-peer-client";
+		init_mode=" --network-peer-client";
+	}else if(desktop_smoke){
+		init_argv[1]="--desktop-smoke";
+		init_mode=" --desktop-smoke";
+	}else if(desktop_pressure){
+		init_argv[1]="--desktop-pressure";
+		init_mode=" --desktop-pressure";
 	}else if(poweroff){
 		init_argv[1]="--test";
 		init_mode=" --test";
 	}
-	if(unlikely(!(init=user_task_create_init_args(
+	init=user_task_create_init_args(
 		"init","/init",init_argv,init_envp
-	))))
+	);
+	if(unlikely(!init))
 		panic("no userspace init could be created: %s",strerr);
+	log_info("init: starting /init%s",init_mode);
 	if(unlikely((r=task_start(init))!=0))
 		panic("start the userspace init failed: %s",strerror(r));
-	log_info("init: starting /init%s",init_mode);
 	/* Keep the task object until the system-wide userspace init exits. */
 	if(unlikely((r=task_join_handoff(init,&code))!=0))
 		panic("wait for userspace init failed: %s",strerror(r));
@@ -310,16 +255,20 @@ void kernel_main(void){
 	PANIC_IF(!runner,"create kernel_main task failed: %s",strerr);
 	PANIC_IF(
 		task_get_pid(runner)!=2,
-		"kernel_main received pid %"FMT_64", expected 2",task_get_pid(runner)
+		"kernel_main received pid %"FMT_32", expected 2",task_get_pid(runner)
 	);
-	PANIC_IF((r=task_start(runner))!=0,
-		"start kernel_main task failed: %s",strerror(r));
+	PANIC_IF(
+		(r=task_start(runner))!=0,
+		"start kernel_main task failed: %s",strerror(r)
+	);
 
 	// call all kernel constructor
 	initdata_run_constructor();
 
 	// probe all devices
 	device_probe_all();
+	/* A chip pointer alone is not proof that a hardware INTC was enumerated. */
+	PANIC_IF(!irq_is_ready(),"no interrupt controller was enumerated before userspace");
 
 	// initialize consoles
 	console_populate();
@@ -344,14 +293,13 @@ void kernel_main(void){
 	initramfs_load();
 	if(unlikely((r=procfs_init())!=0))
 		log_warn("initialize procfs failed: %s",strerror(r));
+	if(unlikely((r=sysfs_init())!=0))
+		log_warn("initialize sysfs failed: %s",strerror(r));
 
 	/* Register Linux-compatible devices, then materialize them under /dev. */
 	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);
 	PANIC_IF(tty_init()!=0,"initialize tty devices failed: %s",strerr);
 	PANIC_IF(devtmpfs_init()!=0,"mount devtmpfs failed: %s",strerr);
-
-	extern void cpp_entry();
-	cpp_entry();
 
 	// create the idle task of this cpu and allow task switching
 	PANIC_IF(sched_init_cpu()!=0,"Initialize scheduler failed: %s",strerr);

@@ -14,13 +14,13 @@
 #include<libfdt.h>
 #include<stdint.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/cmdline.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/memory.h>
-#include<kernel/feature.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/feature.h>
 
 struct cpu_feature{
 	const cpu_feature_info*info;

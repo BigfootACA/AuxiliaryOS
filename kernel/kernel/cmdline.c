@@ -18,27 +18,45 @@
 #include<stdlib.h>
 #include<stdbool.h>
 #include<string.h>
-#include<kernel/log.h>
+#include<kernel/core/log.h>
 #include<value.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/cmdline.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
 
 static char cmdline_buffer[8192]={0};
+
+static size_t cmdline_copy_segment(size_t offset,const char*cmdline,size_t len){
+	const size_t capacity=sizeof(cmdline_buffer)-1U;
+	unsigned char value;
+	for(size_t index=0;index<len&&offset<capacity;index++){
+		value=(unsigned char)cmdline[index];
+		if(!value)break;
+		if(value=='\r'||value=='\n'||value=='\t'||value=='\v'||value=='\f'){
+			value=' ';
+			if(!offset||cmdline_buffer[offset-1U]==' ')continue;
+		}
+		cmdline_buffer[offset++]=(char)value;
+	}
+	cmdline_buffer[offset]=0;
+	return offset;
+}
 
 void cmdline_set(const char*cmdline,size_t len){
 	memzero(cmdline_buffer,sizeof(cmdline_buffer));
 	if(unlikely(!cmdline||!*cmdline))return;
 	if(len==0)len=strlen(cmdline);
-	memcpy(cmdline_buffer,cmdline,len);
+	(void)cmdline_copy_segment(0,cmdline,len);
 }
 
 void cmdline_append(const char*cmdline,size_t len){
+	size_t offset;
 	if(unlikely(!cmdline||!*cmdline))return;
 	if(len==0)len=strlen(cmdline);
-	if(cmdline_buffer[0])strlcat(cmdline_buffer," ",sizeof(cmdline_buffer)-1);
-	strlncat(cmdline_buffer,cmdline,sizeof(cmdline_buffer)-1,len);
+	offset=strnlen(cmdline_buffer,sizeof(cmdline_buffer));
+	if(offset&&offset<sizeof(cmdline_buffer)-1U)cmdline_buffer[offset++]=' ';
+	(void)cmdline_copy_segment(offset,cmdline,len);
 }
 
 const char*cmdline_get(void){

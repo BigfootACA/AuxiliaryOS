@@ -14,11 +14,11 @@
 #include<libfdt.h>
 #include<stdint.h>
 #include<readable.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/cmdline.h>
-#include<kernel/sections.h>
-#include<kernel/memory.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/sections.h>
+#include<kernel/mm/memory.h>
 
 void kernel_check_fdt(void){
 	char buff[32];

@@ -8,9 +8,9 @@
 #include<stdint.h>
 #include<limits.h>
 #include<stdbool.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/irq.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/irq.h>
 #include<platform.h>
 
 static spinlock*locked=NULL;

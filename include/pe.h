@@ -1,5 +1,8 @@
 #ifndef _PE_H
 #define _PE_H
+#ifndef _ASM_FILE
+#include <stdint.h>
+#endif
 #ifdef __cplusplus
 extern "C"{
 #endif

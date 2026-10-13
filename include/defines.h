@@ -38,6 +38,7 @@
 #define EXPRET(e) do{SETXERR(e);return NULL;}while(0)
 #define BOOL2STR(b) ((b)?"true":"false")
 #define ARRAYLEN(a) (sizeof(a)/sizeof((a)[0]))
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #ifdef _ASM_FILE
 #define U(x) (x)
 #define L(x) (x)
@@ -118,7 +119,9 @@
 #define header_func static inline cdecl_attr_unused
 #define force_inline cdecl_attr(__always_inline__)
 #define has_bit(val,bit) (((val)&(bit))==(bit))
+#ifndef AUXILIARYOS_NO_NORETURN_MACRO
 #define noreturn _Noreturn
+#endif
 #define thread_local _Thread_local
 #ifndef S_IRUSR
 #define S_ISUID 04000

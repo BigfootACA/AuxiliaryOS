@@ -19,14 +19,14 @@
 #include<stdio.h>
 #include<limits.h>
 #include<string.h>
-#include<kernel/log.h>
+#include<kernel/core/log.h>
 #include<value.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/cmdline.h>
-#include<kernel/debugging.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/debugging.h>
 
 static bool panic_on_warn=false;
 

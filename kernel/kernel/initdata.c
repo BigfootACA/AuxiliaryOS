@@ -14,12 +14,13 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<limits.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/kernel.h>
-#include<kernel/debugging.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/debugging.h>
 
 static bool constructor_run=false;
+static bool task_init_run=false;
 
 void initdata_run_constructor(void){
 	if(unlikely(constructor_run))return;
@@ -28,8 +29,17 @@ void initdata_run_constructor(void){
 	PANIC_IF(!constructor_run,"Bad .init.data constructor");
 }
 
-static void first_init(void){constructor_run=true;}
+static void first_init(void){
+	constructor_run=true;
+}
 KERNEL_CONSTRUCTOR(first_init);
+
+void initdata_run_task_init(void){
+	if(unlikely(task_init_run))return;
+	task_init_run=true;
+	FOREACH_INITDATA(INITDATA_TASK_INIT,l)
+		((constructor)l.data->value)();
+}
 
 size_t initdata_get_count(void){
 	uintn_t end=(uintn_t)&initdata_end;

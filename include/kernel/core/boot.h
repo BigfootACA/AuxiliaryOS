@@ -8,6 +8,7 @@ extern void kernel_main(void);
 extern void boot_serial_init(void);
 extern void platform_cleanup(void);
 extern void initdata_run_constructor(void);
+extern void initdata_run_task_init(void);
 #ifdef __cplusplus
 }
 #endif

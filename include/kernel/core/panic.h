@@ -1,0 +1,16 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _KERNEL_PANIC_H
+#define _KERNEL_PANIC_H
+
+#include<stdint.h>
+
+#define KERN_PANIC_EVENT_PANICKED     (1U<<0)
+#define KERN_PANIC_EVENT_CRASH_LOADED (1U<<1)
+
+typedef void(*kern_panic_notify)(void*data,unsigned event);
+
+extern int kern_panic_notify_register(kern_panic_notify func,void*data);
+extern int kern_panic_notify_unregister(kern_panic_notify func,void*data);
+extern void kern_panic_notify_all(unsigned event);
+
+#endif

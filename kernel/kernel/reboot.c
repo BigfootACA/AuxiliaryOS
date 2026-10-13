@@ -19,12 +19,12 @@
 #include<limits.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/reboot.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
-#include<kernel/driver/serial.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/reboot.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
 
 struct reboot_notifier{
 	uint64_t priority;
@@ -46,7 +46,8 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	switch(mode){
 		case REBOOT_REBOOT_COLD:
 		case REBOOT_REBOOT_WARM:
-			log_alert("Rebooting...");
+			if(len)log_alert("Rebooting with '%.*s'...",(int)MIN(len,(size_t)INT_MAX),(const char*)arg);
+			else log_alert("Rebooting...");
 		break;
 		case REBOOT_POWER_OFF:
 			log_alert("Powering off...");

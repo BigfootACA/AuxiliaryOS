@@ -19,12 +19,12 @@
 #include<stddef.h>
 #include<string.h>
 #include<elf.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/kernel.h>
-#include<kernel/context.h>
-#include<kernel/sections.h>
-#include<kernel/debugging.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/kernel.h>
+#include<kernel/task/context.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/debugging.h>
 
 extern ksym_head symbols;
 

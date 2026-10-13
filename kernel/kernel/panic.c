@@ -10,23 +10,27 @@
 
 #include<defines.h>
 #include<assert.h>
+#include<errno.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<stdarg.h>
 #include<stddef.h>
+#include<stdlib.h>
 #include<stdio.h>
 #include<limits.h>
 #include<string.h>
-#include<kernel/log.h>
+#include<kernel/core/log.h>
 #include<value.h>
-#include<kernel/context.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/cmdline.h>
-#include<kernel/reboot.h>
-#include<kernel/debugging.h>
+#include<kernel/task/context.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/reboot.h>
+#include<kernel/core/panic.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/debugging.h>
 #include<platform.h>
 
 cpu_context last_crash;
@@ -35,6 +39,58 @@ volatile bool panic_stop=false;
 char panic_reason[PAGE_SIZE]={0};
 static int panic_reboot=0;
 static bool stack_chk_panic=true;
+
+typedef struct panic_notifier panic_notifier;
+struct panic_notifier{
+	kern_panic_notify func;
+	void*data;
+	panic_notifier*next;
+};
+
+static spinlock panic_notify_lock=spinlock_initiator;
+static panic_notifier*panic_notifiers;
+
+int kern_panic_notify_register(kern_panic_notify func,void*data){
+	panic_notifier*notifier;
+	if(unlikely(!func))return EINVAL;
+	if(unlikely(!(notifier=zalloc(sizeof(*notifier)))))return errno?:ENOMEM;
+	notifier->func=func,notifier->data=data;
+	spinlock_lock(&panic_notify_lock);
+	for(panic_notifier*it=panic_notifiers;it;it=it->next)
+		if(it->func==func&&it->data==data){
+			spinlock_unlock(&panic_notify_lock);
+			free(notifier);
+			return EEXIST;
+		}
+	notifier->next=panic_notifiers;
+	panic_notifiers=notifier;
+	spinlock_unlock(&panic_notify_lock);
+	return 0;
+}
+
+int kern_panic_notify_unregister(kern_panic_notify func,void*data){
+	panic_notifier**at,*notifier;
+	if(unlikely(!func))return EINVAL;
+	spinlock_lock(&panic_notify_lock);
+	for(at=&panic_notifiers;*at;at=&(*at)->next)
+		if((*at)->func==func&&(*at)->data==data)break;
+	if(!*at){
+		spinlock_unlock(&panic_notify_lock);
+		return ENOENT;
+	}
+	notifier=*at,*at=notifier->next;
+	spinlock_unlock(&panic_notify_lock);
+	free(notifier);
+	return 0;
+}
+
+void kern_panic_notify_all(unsigned event){
+	panic_notifier*notifier;
+	if(!event||spinlock_trylock(&panic_notify_lock)!=0)return;
+	for(notifier=panic_notifiers;notifier;notifier=notifier->next)
+		if(notifier->func)notifier->func(notifier->data,event);
+	spinlock_unlock(&panic_notify_lock);
+}
 REGISTER_EARLY_CMDLINE(panic){
 	.key="panic=",
 	.type=cmd_cb_signed,
@@ -92,6 +148,7 @@ noreturn void vpanic(int skip,bool stack,const char*fmt,va_list va){
 	if(likely(!panic_happen)){
 		panic_happen=true;
 		mem_barrier();
+		kern_panic_notify_all(KERN_PANIC_EVENT_PANICKED);
 		panic_internal(skip+1,stack,fmt,va);
 	}
 	arch_set_boot_status(BOOT_STATUS_REC_PANIC);

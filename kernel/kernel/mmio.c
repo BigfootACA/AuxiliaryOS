@@ -12,18 +12,89 @@
 #include<assert.h>
 #include<stdint.h>
 #include<stdlib.h>
-#include<kernel/mmio.h>
+#include<kernel/mm/mmio.h>
 
-weak_func uintn_t mmio_readn(void*address){return *(volatile uintn_t*)address;}
-weak_func uint8_t mmio_read8(void*address){return *(volatile uint8_t*)address;}
-weak_func uint16_t mmio_read16(void*address){return *(volatile uint16_t*)address;}
-weak_func uint32_t mmio_read32(void*address){return *(volatile uint32_t*)address;}
-weak_func uint64_t mmio_read64(void*address){return *(volatile uint64_t*)address;}
-weak_func void mmio_writen(void*address,uintn_t value){*((volatile uintn_t*)address)=value;}
-weak_func void mmio_write8(void*address,uint8_t value){*((volatile uint8_t*)address)=value;}
-weak_func void mmio_write16(void*address,uint16_t value){*((volatile uint16_t*)address)=value;}
-weak_func void mmio_write32(void*address,uint32_t value){*((volatile uint32_t*)address)=value;}
-weak_func void mmio_write64(void*address,uint64_t value){*((volatile uint64_t*)address)=value;}
+/* KVM cannot decode post-index MMIO accesses whose abort syndrome has ISV=0. */
+weak_func uintn_t mmio_readn(void*address){
+#if defined(__aarch64__)
+	uintn_t value;
+	__asm__ volatile("ldr %0,[%1]":"=r"(value):"r"(address):"memory");
+	return value;
+#else
+	return *(volatile uintn_t*)address;
+#endif
+}
+weak_func uint8_t mmio_read8(void*address){
+#if defined(__aarch64__)
+	uint8_t value;
+	__asm__ volatile("ldrb %w0,[%1]":"=r"(value):"r"(address):"memory");
+	return value;
+#else
+	return *(volatile uint8_t*)address;
+#endif
+}
+weak_func uint16_t mmio_read16(void*address){
+#if defined(__aarch64__)
+	uint16_t value;
+	__asm__ volatile("ldrh %w0,[%1]":"=r"(value):"r"(address):"memory");
+	return value;
+#else
+	return *(volatile uint16_t*)address;
+#endif
+}
+weak_func uint32_t mmio_read32(void*address){
+#if defined(__aarch64__)
+	uint32_t value;
+	__asm__ volatile("ldr %w0,[%1]":"=r"(value):"r"(address):"memory");
+	return value;
+#else
+	return *(volatile uint32_t*)address;
+#endif
+}
+weak_func uint64_t mmio_read64(void*address){
+#if defined(__aarch64__)
+	uint64_t value;
+	__asm__ volatile("ldr %0,[%1]":"=r"(value):"r"(address):"memory");
+	return value;
+#else
+	return *(volatile uint64_t*)address;
+#endif
+}
+weak_func void mmio_writen(void*address,uintn_t value){
+#if defined(__aarch64__)
+	__asm__ volatile("str %1,[%0]"::"r"(address),"r"(value):"memory");
+#else
+	*((volatile uintn_t*)address)=value;
+#endif
+}
+weak_func void mmio_write8(void*address,uint8_t value){
+#if defined(__aarch64__)
+	__asm__ volatile("strb %w1,[%0]"::"r"(address),"r"(value):"memory");
+#else
+	*((volatile uint8_t*)address)=value;
+#endif
+}
+weak_func void mmio_write16(void*address,uint16_t value){
+#if defined(__aarch64__)
+	__asm__ volatile("strh %w1,[%0]"::"r"(address),"r"(value):"memory");
+#else
+	*((volatile uint16_t*)address)=value;
+#endif
+}
+weak_func void mmio_write32(void*address,uint32_t value){
+#if defined(__aarch64__)
+	__asm__ volatile("str %w1,[%0]"::"r"(address),"r"(value):"memory");
+#else
+	*((volatile uint32_t*)address)=value;
+#endif
+}
+weak_func void mmio_write64(void*address,uint64_t value){
+#if defined(__aarch64__)
+	__asm__ volatile("str %1,[%0]"::"r"(address),"r"(value):"memory");
+#else
+	*((volatile uint64_t*)address)=value;
+#endif
+}
 
 weak_func void mmio_reads(void*address,void*buffer,size_t size,int allow){
 	size_t off=0;
