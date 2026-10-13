@@ -1,0 +1,177 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "display-handoff-test"
+#include<kernel/interaction/display/display-handoff.h>
+#include<kernel/tests/selftest.h>
+#include"../../uefi/providers/provider-handoff.h"
+#include"../../uefi/providers/display/display-private.h"
+#include"../../uefi/execution/execution-private.h"
+
+typedef struct handoff_fixture{
+	display_device display;
+	device dev;
+	uint32_t pixels[16];
+	void*scanout;
+	unsigned releases;
+	bool fail_prepare;
+	bool fail_drain;
+	bool fail_rollback;
+}handoff_fixture;
+
+typedef struct scanout_snapshot{
+	void*original;
+	void*target;
+}scanout_snapshot;
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+static handoff_fixture*fixture_from(device*dev){
+	return container_of(dev->data,handoff_fixture,display);
+}
+
+static int prepare(device*dev,const display_handoff_frame*frame,void**prepared){
+	handoff_fixture*fixture=fixture_from(dev);
+	scanout_snapshot*snapshot=zalloc(sizeof(*snapshot));
+	if(!snapshot)return ENOMEM;
+	snapshot->original=fixture->scanout;
+	snapshot->target=mm_pinned_data(frame->memory);
+	*prepared=snapshot;
+	return fixture->fail_prepare?EIO:0;
+}
+
+static int drain(device*dev,void*prepared){
+	handoff_fixture*fixture=fixture_from(dev);
+	scanout_snapshot*snapshot=prepared;
+	fixture->scanout=snapshot->target;
+	return fixture->fail_drain?EIO:0;
+}
+
+static int rollback(device*dev,void*prepared){
+	handoff_fixture*fixture=fixture_from(dev);
+	scanout_snapshot*snapshot=prepared;
+	if(fixture->fail_rollback)return EIO;
+	fixture->scanout=snapshot->original;
+	return 0;
+}
+
+static void release(device*dev,void*prepared){
+	fixture_from(dev)->releases++;
+	free(prepared);
+}
+
+static int commit(device*dev,void*prepared){
+	(void)dev;
+	(void)prepared;
+	return 0;
+}
+
+static int set_mode(device*dev,const display_mode*mode){
+	(void)dev;
+	(void)mode;
+	return 0;
+}
+
+static const display_handoff_ops handoff_ops={.prepare=prepare,.drain=drain,.rollback=rollback,.release=release,.commit=commit};
+static const display_ops display_methods={.set_mode=set_mode,.handoff=&handoff_ops};
+static display_driver test_driver={.driver={.id="display-handoff-test",.type=DRIVER_DISPLAY},.ops=&display_methods};
+static const display_mode modes[]={
+	{.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,.format=FORMAT_BGRA8888},
+	{.id=1,.width=2,.height=2,.stride=8,.buffer_length=16,.format=FORMAT_BGRA8888},
+};
+
+static void transactions(handoff_fixture*fixture,mm_pinned_region*memory){
+	display_endpoint*endpoint=fixture->display.endpoint;
+	display_handoff_frame frame={.memory=memory,.mode=modes[0]};
+	display_handoff*handoff=NULL,*other=NULL;
+	fixture->fail_prepare=true;
+	check(display_handoff_prepare(endpoint,&frame,&handoff)==EIO&&!handoff&&fixture->releases==1,
+		"partial backend preparation releases its resources without retaining a display reservation");
+	fixture->fail_prepare=false;
+	if(!check(!display_handoff_prepare(endpoint,&frame,&handoff),"prepare a native scanout with an independently pinned physical buffer"))return;
+	check(display_handoff_commit(handoff)==EINVAL,"commit before drain is rejected");
+	check(display_handoff_prepare(endpoint,&frame,&other)==EBUSY&&!other,"one endpoint cannot be handed to two owners");
+	check(display_mode_set(&fixture->dev,1)==EBUSY&&display_endpoint_mode_set(endpoint,1)==EBUSY,
+		"both direct and endpoint mode entry points honor the handoff reservation");
+	check(display_device_unregister(&fixture->display)==EBUSY,"hardware unplug cannot invalidate a prepared physical scanout");
+	fixture->fail_drain=true;
+	check(display_handoff_drain(handoff)==EIO&&fixture->scanout==mm_pinned_data(memory),"a partial hardware rebind retains the new scanout on failure");
+	check(display_handoff_commit(handoff)==EINVAL,"failed drain cannot cross the irreversible commit boundary");
+	fixture->fail_rollback=true;
+	check(display_handoff_release(handoff)==EIO,"failed rollback prevents releasing framebuffer ownership");
+	check(display_endpoint_handoff_recover(endpoint)==EBUSY,"a live caller still owns its failed transaction");
+	display_handoff_abandon(handoff);
+	handoff=NULL;
+	check(display_endpoint_handoff_recover(endpoint)==EIO,"endpoint recovery keeps the physical pin when hardware restoration still fails");
+	uint32_t*pixel=mm_pinned_data(memory);
+	pixel[0]=UINT32_C(0x12345678);
+	check(*(uint32_t*)fixture->scanout==pixel[0],"retained scanout still follows actual writes after its original caller abandons it");
+	fixture->fail_rollback=false;
+	check(
+		!display_endpoint_handoff_recover(endpoint)&&fixture->scanout==fixture->pixels,
+		"confirmed recovery restores the original scanout and releases the reservation"
+	);
+	check(display_endpoint_handoff_recover(endpoint)==ENOENT,"completed recovery leaves no dangling transaction");
+	fixture->fail_drain=false;
+	if(!check(!display_handoff_prepare(endpoint,&frame,&handoff)&&!display_handoff_drain(handoff),"a fresh native rebind succeeds after recovery")){
+		(void)display_handoff_release(handoff);
+		return;
+	}
+	check(fixture->scanout==mm_pinned_data(memory),"native scanout uses the exact same buffer without a compositor copy");
+	check(!display_handoff_release(handoff)&&fixture->scanout==fixture->pixels,"normal cancellation restores hardware before dropping its storage pin");
+	check(!display_mode_set(&fixture->dev,1),"ordinary mode changes resume after cancellation");
+}
+
+static void provider_reservations(handoff_fixture*fixture){
+	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
+	if(!check(domain!=NULL,"create a Runtime for actual provider handoff reservation"))return;
+	efi_provider_handoff*handoff=NULL;
+	if(!check(!efi_execution_tables_create(domain),"create real GOP and the other Runtime providers"))goto done;
+	fixture->fail_prepare=true;
+	check(efi_providers_handoff_prepare(domain,&handoff)==EIO&&!handoff&&!domain->provider_calls,
+		"a display preparation failure unwinds every provider reservation and Runtime pin");
+	fixture->fail_prepare=false;
+	if(!check(!efi_providers_handoff_prepare(domain,&handoff),"reserve actual Runtime providers before the device snapshot"))goto done;
+	check(domain->provider_calls>0,"the prepared transaction retains provider lifetime");
+	uint64_t arguments[4]={0};
+	check(efi_provider_invoke(domain,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_QUERY_MODE,arguments)==EFI_UNSUPPORTED,
+		"new provider calls cannot mutate a prepared native framebuffer");
+	check(!efi_providers_handoff_release(handoff)&&!domain->provider_calls,"release reopens providers and drops the Runtime activity pin");
+	handoff=NULL;
+done:
+	(void)efi_providers_handoff_release(handoff);
+	check(!efi_domain_destroy(domain),"destroy the Runtime after handoff cancellation without retaining provider calls");
+	efi_domain_unref(domain);
+}
+
+static int selftest(void){
+	passed=failed=0;
+	handoff_fixture*fixture=zalloc(sizeof(*fixture));
+	mm_pinned_region*memory=mm_pinned_alloc(0);
+	if(!check(fixture&&memory,"allocate native display transaction fixtures"))goto done;
+	fixture->dev.data=&fixture->display;
+	fixture->dev.driver=&test_driver.driver;
+	fixture->dev.status=DEVICE_STARTED;
+	fixture->scanout=fixture->pixels;
+	spinlock_init(&fixture->dev.lock);
+	spinlock_init(&fixture->dev.tx_lock);
+	strlcpy(fixture->dev.id,"display-handoff-test",sizeof(fixture->dev.id));
+	if(!check(!display_device_init(&fixture->display,&fixture->dev,fixture->pixels,sizeof(fixture->pixels),modes,ARRAY_SIZE(modes),0),
+		"register the display endpoint used by the transaction"))goto done;
+	check(display_endpoint_handoff_supported(fixture->display.endpoint),"native framebuffer support requires a complete backend lifecycle");
+	transactions(fixture,memory);
+	provider_reservations(fixture);
+	check(!display_device_unregister(&fixture->display),"remove the recovered display without leaking a hardware reference");
+done:
+	mm_pinned_unref(memory);
+	free(fixture);
+	log_info("display handoff self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(display_handoff,"display-handoff","native framebuffer ownership, cancellation and recovery",selftest,SELFTEST_DEFAULT);
