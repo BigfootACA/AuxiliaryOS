@@ -14,15 +14,15 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/irq.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
 #include<platform.h>
 #include"gic-common.h"
 
@@ -82,15 +82,21 @@ static void gic_v2_eoi(irq_data*data,uint64_t token){
 static void gic_v2_enable(irq_data*data){
 	gic_v2*gic=data->chip_data;
 	if(data->hwirq<gic->common.lines)
-		gicd_write32(&gic->common,GICD_ISENABLER+(unsigned)(data->hwirq/32)*4,
-			BIT((unsigned)data->hwirq%32));
+		gicd_write32(
+			&gic->common,
+			GICD_ISENABLER+(unsigned)(data->hwirq/32)*4,
+			BIT((unsigned)data->hwirq%32)
+		);
 }
 
 static void gic_v2_disable(irq_data*data){
 	gic_v2*gic=data->chip_data;
 	if(data->hwirq<gic->common.lines)
-		gicd_write32(&gic->common,GICD_ICENABLER+(unsigned)(data->hwirq/32)*4,
-			BIT((unsigned)data->hwirq%32));
+		gicd_write32(
+			&gic->common,
+			GICD_ICENABLER+(unsigned)(data->hwirq/32)*4,
+			BIT((unsigned)data->hwirq%32)
+		);
 }
 
 static int gic_v2_set_type(irq_data*data,irq_type type){
@@ -163,8 +169,9 @@ static int gic_v2_probe(device*dev){
 	unsigned parent_irq=IRQ_SPURIOUS;
 	irq_data*parent_data;
 	irq_domain*parent_domain=NULL;
-	if(unlikely(!dev||!(gic=dev->data)||(dist=dev->res)==NULL||
-	   (cpuif=dist->next)==NULL))return EINVAL;
+	if(unlikely(!dev||!(gic=dev->data)))return EINVAL;
+	dist=dev->res;
+	if(unlikely(!dist||!(cpuif=dist->next)))return EINVAL;
 	if(dist->length<0x1000||cpuif->length<0x100)return ERANGE;
 	gic->common.dist=(void*)(uintn_t)dist->base;
 	gic->common.version=2;
@@ -173,15 +180,25 @@ static int gic_v2_probe(device*dev){
 	gic->common.lines=((gicd_read32(&gic->common,GICD_TYPER)&0x1fU)+1U)*32U;
 	gic->common.lines=MIN(gic->common.lines,GIC_INTID_SPURIOUS);
 	gic->chip=(irq_chip){
-		.name="gic-v2",.data=gic,.ack=gic_v2_ack,.irq_to_hwirq=gic_v2_hwirq,
-		.eoi=gic_v2_eoi,.enable=gic_v2_enable,.disable=gic_v2_disable,
-		.set_type=gic_v2_set_type,.set_affinity=gic_v2_set_affinity,
-		.send_ipi=gic_v2_send_ipi,.init_cpu=gic_v2_init_cpu,
+		.name="gic-v2",
+		.data=gic,
+		.ack=gic_v2_ack,
+		.irq_to_hwirq=gic_v2_hwirq,
+		.eoi=gic_v2_eoi,
+		.enable=gic_v2_enable,
+		.disable=gic_v2_disable,
+		.set_type=gic_v2_set_type,
+		.set_affinity=gic_v2_set_affinity,
+		.send_ipi=gic_v2_send_ipi,
+		.init_cpu=gic_v2_init_cpu,
 	};
-	if(of_irq_get(&dev->of,0,&parent_irq,NULL)==0&&
-	   parent_irq<IRQ_COUNT&&(parent_data=irq_get_data(parent_irq))!=NULL){
-		parent_domain=parent_data->domain,gic->cascaded=true,
-		gic->parent_irq=parent_irq;
+	if(of_irq_get(&dev->of,0,&parent_irq,NULL)==0&&parent_irq<IRQ_COUNT){
+		parent_data=irq_get_data(parent_irq);
+		if(parent_data){
+			parent_domain=parent_data->domain;
+			gic->cascaded=true;
+			gic->parent_irq=parent_irq;
+		}
 	}
 	gic->domain=irq_domain_create(
 		"gic-v2",of_node_get_fdt(&dev->of),dev->of.node,
@@ -203,8 +220,7 @@ static int gic_v2_probe(device*dev){
 		if((r=irq_set_primary_domain(gic->domain))!=0)goto fail_mappings;
 		irq_init_cpu();
 	}
-	dev_info(dev,"GICv2 with %u lines, dist 0x%"FMT_HN" cpu 0x%"FMT_HN,
-		gic->common.lines,(uintn_t)dist->base,(uintn_t)cpuif->base);
+	dev_info(dev,"GICv2 with %u lines, dist 0x%"FMT_HN" cpu 0x%"FMT_HN,gic->common.lines,(uintn_t)dist->base,(uintn_t)cpuif->base);
 	return 0;
 
 fail_mappings:
@@ -232,10 +248,17 @@ static const of_match gic_v2_of_match[]={
 };
 
 static driver gic_v2_driver={
-	.id="arm-gic-v2",.name="ARM Generic Interrupt Controller v2",
-	.type=DRIVER_INTC,.data_size=sizeof(gic_v2),.probe=gic_v2_probe,
+	.id="arm-gic-v2",
+	.name="ARM Generic Interrupt Controller v2",
+	.type=DRIVER_INTC,
+	.data_size=sizeof(gic_v2),
+	.probe=gic_v2_probe,
 	.of=(of_match*)gic_v2_of_match,
-	.features={.mmio=true,.early=true,.translatable=true},
+	.features={
+		.mmio=true,
+		.early=true,
+		.translatable=true,
+	},
 };
 
 REGISTER_DRIVER(gic_v2_driver);

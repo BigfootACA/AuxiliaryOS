@@ -12,16 +12,16 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/spinlock.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/irq.h>
-#include<kernel/pci.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
+#include<kernel/pci/pci.h>
 
 #define V2M_MSI_TYPER       0x008
 #define V2M_MSI_SETSPI_NS   0x040
@@ -29,7 +29,8 @@
 struct gic_v2m{
 	device*dev;
 	void*base;
-	unsigned first,count;
+	unsigned first;
+	unsigned count;
 	uint64_t used[16];
 	spinlock lock;
 	irq_chip chip;
@@ -59,22 +60,24 @@ static int v2m_set_type(irq_data*data,irq_type type){
 	irq_data*parent=v2m_parent_data(data);
 	if(type!=IRQ_TYPE_EDGE_RISING)return ENOTSUP;
 	if(!parent||!parent->chip)return ENODEV;
-	return parent->chip->set_type?parent->chip->set_type(parent,type):0;
+	if(parent->chip->set_type)return parent->chip->set_type(parent,type);
+	return 0;
 }
 
 static int v2m_set_affinity(irq_data*data,uint64_t cpu_mask){
 	irq_data*parent=v2m_parent_data(data);
 	if(!parent||!parent->chip)return ENODEV;
-	return parent->chip->set_affinity?
-		parent->chip->set_affinity(parent,cpu_mask):ENOTSUP;
+	if(parent->chip->set_affinity)
+		return parent->chip->set_affinity(parent,cpu_mask);
+	return ENOTSUP;
 }
 
 static int v2m_domain_map(irq_domain*domain,irq_data*data){
 	struct gic_v2m*v=domain->host_data;
 	unsigned parent_irq;
-	if(!domain->parent||(parent_irq=irq_find_mapping(
-		domain->parent,data->hwirq))==IRQ_SPURIOUS)
-		return EPROBE_DEFER;
+	if(!domain->parent)return EPROBE_DEFER;
+	parent_irq=irq_find_mapping(domain->parent,data->hwirq);
+	if(parent_irq==IRQ_SPURIOUS)return EPROBE_DEFER;
 	if(data->hwirq<v->first||data->hwirq-v->first>=v->count)return ERANGE;
 	if(!(data->parent_data=irq_get_data(parent_irq)))return EPROBE_DEFER;
 	data->chip=&v->chip,data->chip_data=v,data->flags|=IRQ_DATA_MSI;
@@ -83,9 +86,7 @@ static int v2m_domain_map(irq_domain*domain,irq_data*data){
 
 static const irq_domain_ops v2m_domain_ops={.map=v2m_domain_map};
 
-static int v2m_alloc(
-	void*data,uint32_t devid,unsigned*irq,uint64_t*address,uint32_t*message
-){
+static int v2m_alloc(void*data,uint32_t devid,unsigned*irq,uint64_t*address,uint32_t*message){
 	struct gic_v2m*v=data;
 	unsigned virq;
 	int r;
@@ -122,8 +123,7 @@ static void v2m_free(void*data,unsigned irq){
 	irq_data*irqd=irq_get_data(irq);
 	unsigned i;
 	uintn_t flags;
-	if(!v||!irqd||irqd->domain!=v->domain||irqd->hwirq<v->first||
-	   irqd->hwirq-v->first>=v->count)return;
+	if(!v||!irqd||irqd->domain!=v->domain||irqd->hwirq<v->first||irqd->hwirq-v->first>=v->count)return;
 	i=(unsigned)irqd->hwirq-v->first;
 	(void)irq_domain_dispose_mapping(irq);
 	flags=spinlock_lock_irqsave(&v->lock);
@@ -141,13 +141,14 @@ static int gic_v2m_probe(device*dev){
 	struct gic_v2m*v;
 	irq_domain*parent;
 	fdt tree;
-	int parent_node;
+	int parent_node,r;
 	if(unlikely(!dev||!dev->res||dev->res->length<=V2M_MSI_SETSPI_NS))RET(EINVAL);
 	v=dev->data,v->dev=dev,v->base=(void*)(uintptr_t)dev->res->base;
 	tree=of_node_get_fdt(&dev->of);
 	parent_node=fdt_parent_offset(tree,dev->of.node);
-	if(parent_node<0||(parent=irq_domain_find(tree,parent_node))==NULL)
-		RET(EPROBE_DEFER);
+	if(parent_node<0)RET(EPROBE_DEFER);
+	parent=irq_domain_find(tree,parent_node);
+	if(!parent)RET(EPROBE_DEFER);
 	spinlock_init(&v->lock);
 	typer=mmio_read32((uint8_t*)v->base+V2M_MSI_TYPER);
 	v->first=(typer>>16)&0x3ff,v->count=typer&0x3ff;
@@ -155,8 +156,12 @@ static int gic_v2m_probe(device*dev){
 	v->count=MIN(v->count,MIN(IRQ_COUNT-v->first,ARRAYLEN(v->used)*64));
 	if(v->first+v->count>parent->hwirq_max)RET(ERANGE);
 	v->chip=(irq_chip){
-		.name="gic-v2m",.data=v,.eoi=v2m_eoi,.enable=v2m_enable,
-		.disable=v2m_disable,.set_type=v2m_set_type,
+		.name="gic-v2m",
+		.data=v,
+		.eoi=v2m_eoi,
+		.enable=v2m_enable,
+		.disable=v2m_disable,
+		.set_type=v2m_set_type,
 		.set_affinity=v2m_set_affinity,
 	};
 	v->domain=irq_domain_create(
@@ -164,7 +169,7 @@ static int gic_v2m_probe(device*dev){
 		&v2m_domain_ops,v,parent,IRQ_DOMAIN_MSI
 	);
 	if(!v->domain)RET(errno?:ENOMEM);
-	int r=pci_msi_controller_register(tree,dev->of.node,&v2m_ops,v);
+	r=pci_msi_controller_register(tree,dev->of.node,&v2m_ops,v);
 	if(r){
 		(void)irq_domain_remove(v->domain);
 		v->domain=NULL;
@@ -180,13 +185,16 @@ static const of_match gic_v2m_of_match[]={
 };
 
 static driver gic_v2m_driver={
-	.id        = "gic-v2m",
-	.name      = "ARM GICv2m MSI frame",
-	.type      = DRIVER_INTC,
-	.data_size = sizeof(struct gic_v2m),
-	.probe     = gic_v2m_probe,
-	.of        = (of_match*)gic_v2m_of_match,
-	.features  = {.mmio=true,.translatable=true},
+	.id="gic-v2m",
+	.name="ARM GICv2m MSI frame",
+	.type=DRIVER_INTC,
+	.data_size=sizeof(struct gic_v2m),
+	.probe=gic_v2m_probe,
+	.of=(of_match*)gic_v2m_of_match,
+	.features  = {
+		.mmio=true,
+		.translatable=true,
+	},
 };
 
 REGISTER_DRIVER(gic_v2m_driver);

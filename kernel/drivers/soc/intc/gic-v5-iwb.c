@@ -15,16 +15,16 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/mmio.h>
-#include<kernel/irq.h>
-#include<kernel/pci.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/irq.h>
+#include<kernel/pci/pci.h>
+#include<kernel/core/spinlock.h>
 #include<platform.h>
 
 #define IWB_IDR0 0x0000U
@@ -38,7 +38,8 @@
 typedef struct gic_v5_iwb{
 	device*dev;
 	void*base;
-	unsigned regs,wires;
+	unsigned regs;
+	unsigned wires;
 	fdt tree;
 	int msi_node;
 	uint32_t devid;
@@ -120,14 +121,14 @@ static int iwb_set_affinity(irq_data*data,uint64_t mask){
 	return parent->chip->set_affinity(parent,mask);
 }
 
-static int iwb_translate(irq_domain*domain,const irq_fwspec*spec,
-	uint64_t*hwirq,irq_type*type){
+static int iwb_translate(irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type){
 	gic_v5_iwb*iwb=domain->host_data;
-	if(spec->param_count!=2||spec->param[0]>=iwb->wires||
-	   spec->param[1]&~0xfU)return EINVAL;
+	if(spec->param_count!=2||spec->param[0]>=iwb->wires||spec->param[1]&~0xfU)return EINVAL;
 	*hwirq=spec->param[0],*type=(irq_type)(spec->param[1]&0xfU);
-	if(*type!=IRQ_TYPE_EDGE_RISING&&*type!=IRQ_TYPE_EDGE_FALLING&&
-	   *type!=IRQ_TYPE_LEVEL_HIGH&&*type!=IRQ_TYPE_LEVEL_LOW)return EINVAL;
+	if(
+		*type!=IRQ_TYPE_EDGE_RISING&&*type!=IRQ_TYPE_EDGE_FALLING&&
+		*type!=IRQ_TYPE_LEVEL_HIGH&&*type!=IRQ_TYPE_LEVEL_LOW
+	)return EINVAL;
 	return 0;
 }
 
@@ -163,7 +164,9 @@ static void iwb_unmap(irq_domain*domain,irq_data*data){
 }
 
 static const irq_domain_ops iwb_domain_ops={
-	.translate=iwb_translate,.map=iwb_map,.unmap=iwb_unmap,
+	.translate=iwb_translate,
+	.map=iwb_map,
+	.unmap=iwb_unmap,
 };
 
 static int gicv5_iwb_probe(device*dev){
@@ -172,8 +175,7 @@ static int gicv5_iwb_probe(device*dev){
 	irq_domain*parent;
 	uint32_t idr,cr;
 	int r;
-	if(unlikely(!dev||!(iwb=dev->data)||!dev->res||dev->res->length<0x5000))
-		return EINVAL;
+	if(unlikely(!dev||!(iwb=dev->data)||!dev->res||dev->res->length<0x5000))return EINVAL;
 	iwb->dev=dev,iwb->tree=of_node_get_fdt(&dev->of);
 	iwb->base=(void*)(uintn_t)dev->res->base;
 	spinlock_init(&iwb->lock);
@@ -184,16 +186,21 @@ static int gicv5_iwb_probe(device*dev){
 	for(unsigned i=0;i<iwb->regs;i++)
 		mmio_write32((uint8_t*)iwb->base+IWB_WENABLER+i*4,0);
 	if((r=iwb_wait(iwb))!=0)return r;
-	if((r=of_parse_phandle_with_args(
-		&dev->of,"msi-parent","#msi-cells",0,&args))!=0)return r;
+	r=of_parse_phandle_with_args(&dev->of,"msi-parent","#msi-cells",0,&args);
+	if(r)return r;
 	if(args.args_count<1)return EINVAL;
 	iwb->msi_node=args.node.node,iwb->devid=args.args[0];
 	if(!(parent=irq_get_primary_domain()))return EPROBE_DEFER;
 	if(!(iwb->parent_irq=zalloc(iwb->wires*sizeof(*iwb->parent_irq))))return ENOMEM;
 	for(unsigned i=0;i<iwb->wires;i++)iwb->parent_irq[i]=IRQ_SPURIOUS;
 	iwb->chip=(irq_chip){
-		.name="gic-v5-iwb",.data=iwb,.eoi=iwb_eoi,.enable=iwb_enable,
-		.disable=iwb_disable,.set_type=iwb_set_type,.set_affinity=iwb_set_affinity,
+		.name="gic-v5-iwb",
+		.data=iwb,
+		.eoi=iwb_eoi,
+		.enable=iwb_enable,
+		.disable=iwb_disable,
+		.set_type=iwb_set_type,
+		.set_affinity=iwb_set_affinity,
 	};
 	iwb->domain=irq_domain_create(
 		"gic-v5-iwb",iwb->tree,dev->of.node,iwb->wires,&iwb->chip,
@@ -214,10 +221,17 @@ static const of_match gic_v5_iwb_of_match[]={
 };
 
 static driver gic_v5_iwb_driver={
-	.id="arm-gic-v5-iwb",.name="ARM GICv5 Interrupt Wire Block",
-	.type=DRIVER_INTC,.data_size=sizeof(gic_v5_iwb),.probe=gicv5_iwb_probe,
+	.id="arm-gic-v5-iwb",
+	.name="ARM GICv5 Interrupt Wire Block",
+	.type=DRIVER_INTC,
+	.data_size=sizeof(gic_v5_iwb),
+	.probe=gicv5_iwb_probe,
 	.of=(of_match*)gic_v5_iwb_of_match,
-	.features={.mmio=true,.early=true,.translatable=true},
+	.features={
+		.mmio=true,
+		.early=true,
+		.translatable=true,
+	},
 };
 
 REGISTER_DRIVER(gic_v5_iwb_driver);

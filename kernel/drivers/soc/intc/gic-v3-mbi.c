@@ -14,18 +14,19 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/driver.h>
-#include<kernel/irq.h>
-#include<kernel/pci.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
+#include<kernel/pci/pci.h>
+#include<kernel/core/spinlock.h>
 #include"gic-common.h"
 #include"gic-v3.h"
 
 typedef struct mbi_range{
-	uint32_t first,count;
+	uint32_t first;
+	uint32_t count;
 	uint64_t*used;
 }mbi_range;
 
@@ -40,8 +41,9 @@ typedef struct gic_mbi{
 
 #if defined(__aarch64__)
 
-static int mbi_alloc(void*data,uint32_t devid,unsigned*irq,
-	uint64_t*address,uint32_t*message){
+static int mbi_alloc(
+	void*data,uint32_t devid,unsigned*irq,uint64_t*address,uint32_t*message
+){
 	gic_mbi*mbi=data;
 	uintn_t flags;
 	(void)devid;
@@ -104,6 +106,7 @@ int gic_v3_mbi_init(device*dev,irq_domain*parent){
 	int cells,r;
 	uint64_t alias;
 	uint32_t first,count;
+	bool overlaps;
 	if(unlikely(!dev||!parent))return EINVAL;
 	tree=of_node_get_fdt(&dev->of);
 	if(!tree||!fdt_getprop(tree,dev->of.node,"msi-controller",NULL))return 0;
@@ -114,32 +117,44 @@ int gic_v3_mbi_init(device*dev,irq_domain*parent){
 	mbi->phys=dev->res?dev->res->real:0;
 	if(of_read_u64(&dev->of,"mbi-alias",&alias)==0)mbi->phys=alias;
 	spinlock_init(&mbi->lock);
-	if(unlikely(!(mbi->ranges=zalloc(
-		mbi->range_count*sizeof(*mbi->ranges))))){mbi_release(mbi);return ENOMEM;}
+	mbi->ranges=zalloc(mbi->range_count*sizeof(*mbi->ranges));
+	if(unlikely(!mbi->ranges)){
+		mbi_release(mbi);
+		return ENOMEM;
+	}
 	for(unsigned i=0;i<mbi->range_count;i++){
 		mbi_range*range=&mbi->ranges[i];
-		if(of_read_u32_index(&dev->of,"mbi-ranges",i*2,&first)<0||
-		   of_read_u32_index(&dev->of,"mbi-ranges",i*2+1,&count)<0||
-		   first<IRQ_SPI_BASE||!count||first>=parent->hwirq_max||
-		   count>parent->hwirq_max-first){
-			mbi_release(mbi);return EINVAL;
+		if(of_read_u32_index(&dev->of,"mbi-ranges",i*2,&first)<0){
+			mbi_release(mbi);
+			return EINVAL;
 		}
-		for(unsigned n=0;n<i;n++)if(first<mbi->ranges[n].first+
-			mbi->ranges[n].count&&mbi->ranges[n].first<first+count){
-			mbi_release(mbi);return EINVAL;
+		if(of_read_u32_index(&dev->of,"mbi-ranges",i*2+1,&count)<0){
+			mbi_release(mbi);
+			return EINVAL;
+		}
+		if(first<IRQ_SPI_BASE||!count||first>=parent->hwirq_max||count>parent->hwirq_max-first){
+			mbi_release(mbi);
+			return EINVAL;
+		}
+		for(unsigned n=0;n<i;n++){
+			overlaps=first<mbi->ranges[n].first+mbi->ranges[n].count&&mbi->ranges[n].first<first+count;
+			if(!overlaps)continue;
+			mbi_release(mbi);
+			return EINVAL;
 		}
 		range->first=first,range->count=count;
-		if(unlikely(!(range->used=zalloc(
-			((range->count+63)/64)*sizeof(*range->used))))){
-			mbi_release(mbi);return ENOMEM;
+		range->used=zalloc(((range->count+63)/64)*sizeof(*range->used));
+		if(unlikely(!range->used)){
+			mbi_release(mbi);
+			return ENOMEM;
 		}
-		dev_info(dev,"MBI range %u-%u",range->first,
-			range->first+range->count-1);
+		dev_info(dev,"MBI range %u-%u",range->first,range->first+range->count-1);
 	}
-	r=pci_msi_controller_register(
-		tree,dev->of.node,&mbi_ops,mbi
-	);
-	if(r){mbi_release(mbi);return r;}
+	r=pci_msi_controller_register(tree,dev->of.node,&mbi_ops,mbi);
+	if(r){
+		mbi_release(mbi);
+		return r;
+	}
 	dev_info(dev,"GIC MBI frame at 0x%"FMT_H64,mbi->phys);
 	return 0;
 }

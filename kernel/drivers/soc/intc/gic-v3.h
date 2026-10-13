@@ -5,7 +5,7 @@
 #include<limits.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<kernel/irq.h>
+#include<kernel/core/irq.h>
 
 typedef struct gic_v3 gic_v3;
 typedef struct device device;

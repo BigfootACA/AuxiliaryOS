@@ -15,15 +15,15 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/task.h>
-#include<kernel/driver/cpu.h>
-#include<kernel/irq.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/task/task.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/core/irq.h>
 #include<platform.h>
 #include"gic-v5.h"
 
@@ -163,8 +163,7 @@ static void gicv5_init_cpu(irq_chip*chip){
 	if(current)(void)gic_v5_irs_register_cpu((unsigned)current->index);
 }
 
-static int gicv5_translate(irq_domain*domain,const irq_fwspec*spec,
-	uint64_t*hwirq,irq_type*type){
+static int gicv5_translate(irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type){
 	uint32_t kind,id;
 	(void)domain;
 	if(spec->param_count<3)return EINVAL;
@@ -173,9 +172,10 @@ static int gicv5_translate(irq_domain*domain,const irq_fwspec*spec,
 	if(id>GICV5_HWIRQ_ID_MASK)return ERANGE;
 	if(spec->param[2]&~0xfU)return EINVAL;
 	*type=(irq_type)(spec->param[2]&0xfU);
-	if(*type!=IRQ_TYPE_EDGE_RISING&&*type!=IRQ_TYPE_EDGE_FALLING&&
-	   *type!=IRQ_TYPE_EDGE_BOTH&&*type!=IRQ_TYPE_LEVEL_HIGH&&
-	   *type!=IRQ_TYPE_LEVEL_LOW)return EINVAL;
+	if(
+		*type!=IRQ_TYPE_EDGE_RISING&&*type!=IRQ_TYPE_EDGE_FALLING&&*type!=IRQ_TYPE_EDGE_BOTH&&
+		*type!=IRQ_TYPE_LEVEL_HIGH&&*type!=IRQ_TYPE_LEVEL_LOW
+	)return EINVAL;
 	if(kind==1){
 		if(id>=128)return ERANGE;
 		*type=gicv5_ppi_is_level(id)?IRQ_TYPE_LEVEL_LOW:IRQ_TYPE_EDGE_RISING;
@@ -224,7 +224,8 @@ static int gicv5_map(irq_domain*domain,irq_data*data){
 }
 
 static const irq_domain_ops gicv5_domain_ops={
-	.translate=gicv5_translate,.map=gicv5_map,
+	.translate=gicv5_translate,
+	.map=gicv5_map,
 };
 #endif
 
@@ -235,10 +236,15 @@ static int gicv5_probe(device*dev){
 #if defined(__aarch64__)
 	if(!gicv5_has_cpuif())return ENOTSUP;
 	gic->chip=(irq_chip){
-		.name="gic-v5",.data=gic,.ack=gicv5_ack,
-		.irq_to_hwirq=gicv5_hwirq,.eoi=gicv5_eoi,
-		.enable=gicv5_enable,.disable=gicv5_disable,
-		.set_type=gicv5_set_type,.set_affinity=gicv5_set_affinity,
+		.name="gic-v5",
+		.data=gic,
+		.ack=gicv5_ack,
+		.irq_to_hwirq=gicv5_hwirq,
+		.eoi=gicv5_eoi,
+		.enable=gicv5_enable,
+		.disable=gicv5_disable,
+		.set_type=gicv5_set_type,
+		.set_affinity=gicv5_set_affinity,
 		.init_cpu=gicv5_init_cpu,
 	};
 	gic->domain=irq_domain_create(
@@ -264,10 +270,16 @@ static const of_match gic_v5_of_match[]={
 };
 
 static driver gic_v5_driver={
-	.id="arm-gic-v5",.name="ARM Generic Interrupt Controller v5",
-	.type=DRIVER_INTC,.data_size=sizeof(gic_v5),.probe=gicv5_probe,
+	.id="arm-gic-v5",
+	.name="ARM Generic Interrupt Controller v5",
+	.type=DRIVER_INTC,
+	.data_size=sizeof(gic_v5),
+	.probe=gicv5_probe,
 	.of=(of_match*)gic_v5_of_match,
-	.features={.early=true,.translatable=true},
+	.features={
+		.early=true,
+		.translatable=true,
+	},
 };
 
 REGISTER_DRIVER(gic_v5_driver);

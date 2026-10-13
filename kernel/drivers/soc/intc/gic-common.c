@@ -13,8 +13,8 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
-#include<kernel/irq.h>
-#include<kernel/mmio.h>
+#include<kernel/core/irq.h>
+#include<kernel/mm/mmio.h>
 #include<platform.h>
 #include"gic-common.h"
 
@@ -75,9 +75,7 @@ void gic_dist_config(gic_common*gic,bool route_v2){
 		gicd_write32(gic,GICD_ITARGETSR+i,0x01010101U);
 }
 
-int gic_irq_domain_translate(
-	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
-){
+int gic_irq_domain_translate(irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type){
 	gic_common*gic=domain?domain->host_data:NULL;
 	uint32_t kind,number,flags;
 	if(unlikely(!gic||!spec||!hwirq||!type))return EINVAL;
@@ -108,9 +106,10 @@ int gic_irq_domain_translate(
 	if(*hwirq>=domain->hwirq_max)return ERANGE;
 	if(kind==0&&flags&~0xfU)return EINVAL;
 	flags&=0xfU;
-	if(flags!=IRQ_TYPE_NONE&&flags!=IRQ_TYPE_EDGE_RISING&&
-	   flags!=IRQ_TYPE_EDGE_FALLING&&flags!=IRQ_TYPE_EDGE_BOTH&&
-	   flags!=IRQ_TYPE_LEVEL_HIGH&&flags!=IRQ_TYPE_LEVEL_LOW)return EINVAL;
+	if(
+		flags!=IRQ_TYPE_NONE&&flags!=IRQ_TYPE_EDGE_RISING&&flags!=IRQ_TYPE_EDGE_FALLING&&
+		flags!=IRQ_TYPE_EDGE_BOTH&&flags!=IRQ_TYPE_LEVEL_HIGH&&flags!=IRQ_TYPE_LEVEL_LOW
+	)return EINVAL;
 	*type=(irq_type)flags;
 	return 0;
 }

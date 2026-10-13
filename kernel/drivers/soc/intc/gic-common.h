@@ -2,8 +2,8 @@
 #ifndef _KERNEL_DRIVERS_INTC_GIC_COMMON_H
 #define _KERNEL_DRIVERS_INTC_GIC_COMMON_H
 
-#include<kernel/irq.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/spinlock.h>
 
 #define GICD_CTLR          0x0000U
 #define GICD_TYPER         0x0004U

@@ -2,7 +2,7 @@
 #ifndef _KERNEL_DRIVERS_INTC_GIC_V5_H
 #define _KERNEL_DRIVERS_INTC_GIC_V5_H
 
-#include<kernel/irq.h>
+#include<kernel/core/irq.h>
 
 #define GICV5_HWIRQ_ID_MASK   0x00ffffffU
 #define GICV5_HWIRQ_TYPE_MASK 0xe0000000U
@@ -62,24 +62,34 @@
 #define GICV5_GSB_ACK_INSN (0xd5000000U|GICV5_SYSREG(1,0,12,0,1)|31U)
 
 #if defined(__aarch64__)
-#define gicv5_read_s(r) ({uint64_t __v; \
+#define gicv5_read_s(r) ({\
+	uint64_t __v; \
 	register uint64_t __x0 __asm__("x0"); \
 	asm volatile(".inst 0xd5200000 | %1":"=r"(__x0):"i"(r)); \
 	__v=__x0;__v;})
-#define gicv5_write_s(v,r) do{uint64_t __v=(uint64_t)(v); \
+
+#define gicv5_write_s(v,r) do{\
+	uint64_t __v=(uint64_t)(v); \
 	register uint64_t __x0 __asm__("x0")=__v; \
-	asm volatile(".inst 0xd5000000 | %0"::"i"(r),"r"(__x0));}while(0)
+	asm volatile(".inst 0xd5000000 | %0"::"i"(r),"r"(__x0));\
+}while(0)
 #define gicv5_gic_write(v,op) gicv5_write_s((v),GICV5_OP_GIC_##op)
 #define gicv5_gicr_read(op) gicv5_read_s(GICV5_OP_GICR_##op)
 #define gicv5_gsb_sys() asm volatile(".inst %0"::"i"(GICV5_GSB_SYS_INSN):"memory")
 #define gicv5_gsb_ack() asm volatile(".inst %0"::"i"(GICV5_GSB_ACK_INSN):"memory")
 #else
 #define gicv5_read_s(r) (0ULL)
-#define gicv5_write_s(v,r) do{(void)(v),(void)(r);}while(0)
-#define gicv5_gic_write(v,op) do{(void)(v);}while(0)
+#define gicv5_write_s(v,r) do{\
+	(void)(v),(void)(r);\
+}while(0)
+#define gicv5_gic_write(v,op) do{\
+	(void)(v);\
+}while(0)
 #define gicv5_gicr_read(op) (0ULL)
-#define gicv5_gsb_sys() do{}while(0)
-#define gicv5_gsb_ack() do{}while(0)
+#define gicv5_gsb_sys() do{\
+}while(0)
+#define gicv5_gsb_ack() do{\
+}while(0)
 #endif
 
 extern int gic_v5_irs_cpu_to_iaffid(unsigned cpu_index,uint16_t*out);
