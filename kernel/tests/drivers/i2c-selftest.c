@@ -1,43 +1,32 @@
 /*
- *
  * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
- *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * In-memory I2C adapter and test clients
- *
  */
 
 #include<defines.h>
-#include<assert.h>
+#include<kernel/tests/selftest.h>
 #include<errno.h>
-#include<limits.h>
 #include<stdint.h>
-#include<stddef.h>
 #include<stdbool.h>
 #include<stdlib.h>
 #include<stdio.h>
 #include<string.h>
 #include<sys/stat.h>
-#include<list.h>
-#include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/timer.h>
-#include<kernel/driver.h>
-#include<kernel/filesystem.h>
-#include<kernel/i2c.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/connections/i2c.h>
 #include<platform.h>
-#include"i2c-internal.h"
 
-#define DUMMY_EEPROM_ADDR 0x50
-#define DUMMY_REG_ADDR    0x2a
-#define DUMMY_SILENT_ADDR 0x60
+#define DUMMY_EEPROM_ADDR  0x50
+#define DUMMY_REG_ADDR     0x2a
+#define DUMMY_SILENT_ADDR  0x60
 #define DUMMY_PARTIAL_ADDR 0x61
-#define DUMMY_SIZE        256
+#define DUMMY_SIZE         256
 
 typedef struct dummy_chip{
 	uint8_t data[DUMMY_SIZE];
@@ -84,8 +73,8 @@ static dummy_chip*get_chip(uint16_t addr){
 
 static int dummy_xfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done){
 	uint64_t started;
-	int i,j;
 	dummy_chip*chip;
+	int i,j;
 	(void)adap;
 	if(unlikely(!done))return EINVAL;
 	if(retry_test){
@@ -94,7 +83,10 @@ static int dummy_xfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done){
 			started=timer_read_milliseconds();
 			while(timer_read_milliseconds()-started<retry_delay_ms)cpu_relax();
 		}
-		if(retry_failures){retry_failures--;return EAGAIN;}
+		if(retry_failures){
+			retry_failures--;
+			return EAGAIN;
+		}
 	}
 	for(i=0;i<num;i++){
 		if(msgs[i].addr==DUMMY_SILENT_ADDR)continue;
@@ -127,15 +119,15 @@ static const i2c_algorithm dummy_algo={
 	.functionality=dummy_functionality,
 };
 
-int i2c_dummy_register(void){
+static int i2c_dummy_register(void){
 	int r;
 	if(dummy_adapter.registered)return 0;
 	dummy_adapter.algo=&dummy_algo;
 	if((r=i2c_add_adapter(&dummy_adapter))!=0)return r;
-	if(unlikely(!(d_eeprom=i2c_new_client_device(&dummy_adapter,
-		"dummy-eeprom",DUMMY_EEPROM_ADDR))))return errno?:EIO;
-	if(unlikely(!(d_regs=i2c_new_client_device(&dummy_adapter,
-		"dummy-registers",DUMMY_REG_ADDR))))return errno?:EIO;
+	d_eeprom=i2c_new_client_device(&dummy_adapter,"dummy-eeprom",DUMMY_EEPROM_ADDR);
+	if(unlikely(!d_eeprom))return errno?:EIO;
+	d_regs=i2c_new_client_device(&dummy_adapter,"dummy-registers",DUMMY_REG_ADDR);
+	if(unlikely(!d_regs))return errno?:EIO;
 	return 0;
 }
 
@@ -151,8 +143,7 @@ static void lifetime_release(i2c_adapter*adap){
 }
 
 static int test_i2c_dev_lifetime(void){
-	i2c_adapter adap={.name="i2c-dev-lifetime",.nr=-1,.algo=&dummy_algo,
-		.release=lifetime_release};
+	i2c_adapter adap={.name="i2c-dev-lifetime",.nr=-1,.algo=&dummy_algo,.release=lifetime_release};
 	char path[32];
 	file*fo=NULL;
 	uint8_t byte=0;
@@ -164,8 +155,7 @@ static int test_i2c_dev_lifetime(void){
 		i2c_del_adapter(&adap);
 		return EIO;
 	}
-	if(unlikely(file_open(NULL,&fo,path,FILE_READ)!=0||!fo||
-	   fo->type!=FILE_CHAR||major(fo->rdev)!=89||minor(fo->rdev)!=(unsigned)adap.nr)){
+	if(unlikely(file_open(NULL,&fo,path,FILE_READ)!=0||!fo||fo->type!=FILE_CHAR||major(fo->rdev)!=89||minor(fo->rdev)!=(unsigned)adap.nr)){
 		if(fo)file_unref(fo);
 		i2c_del_adapter(&adap);
 		return EIO;
@@ -175,17 +165,14 @@ static int test_i2c_dev_lifetime(void){
 		i2c_del_adapter(&adap);
 		return EIO;
 	}
-	if(unlikely(i2c_shutdown_adapter(&adap)!=0||adap.registered||
-	   !adap.release_pending||lifetime_releases||
-	   file_read(fo,&byte,1,&done)!=ENODEV||done)){
+	if(unlikely(i2c_shutdown_adapter(&adap)!=0||adap.registered||!adap.release_pending||lifetime_releases||file_read(fo,&byte,1,&done)!=ENODEV||done)){
 		if(fo)file_unref(fo);
 		return EIO;
 	}
-	file_unref(fo),fo=NULL;
-	if(unlikely(adap.users||lifetime_releases||
-	   file_open(NULL,&fo,path,FILE_READ)!=ENOENT))return EIO;
-	if(unlikely(i2c_finalize_adapter(&adap)!=0||lifetime_releases!=1))
-		return EIO;
+	file_unref(fo);
+	fo=NULL;
+	if(unlikely(adap.users||lifetime_releases||file_open(NULL,&fo,path,FILE_READ)!=ENOENT))return EIO;
+	if(unlikely(i2c_finalize_adapter(&adap)!=0||lifetime_releases!=1))return EIO;
 	return 0;
 }
 
@@ -193,34 +180,48 @@ static int test_i2c_retries(void){
 	uint8_t command=0;
 	i2c_msg msg={.addr=DUMMY_EEPROM_ADDR,.len=1,.buf=&command};
 	int done=-1,r;
-	dummy_adapter.retries=2,dummy_adapter.timeout_ms=1000;
-	retry_test=true,retry_calls=0,retry_delay_ms=0,retry_failures=2;
+	dummy_adapter.retries=2;
+	dummy_adapter.timeout_ms=1000;
+	retry_test=true;
+	retry_calls=0;
+	retry_delay_ms=0;
+	retry_failures=2;
 	r=i2c_transfer(&dummy_adapter,&msg,1,&done);
 	if(unlikely(r||done!=1||retry_calls!=3))goto fail;
 	if(timer_is_initialized()){
-		dummy_adapter.retries=5,dummy_adapter.timeout_ms=1;
-		retry_calls=0,retry_delay_ms=2,retry_failures=5,done=-1;
+		dummy_adapter.retries=5;
+		dummy_adapter.timeout_ms=1;
+		retry_calls=0;
+		retry_delay_ms=2;
+		retry_failures=5;
+		done=-1;
 		r=i2c_transfer(&dummy_adapter,&msg,1,&done);
 		if(unlikely(r!=EAGAIN||done||retry_calls!=1))goto fail;
 	}
-	retry_test=false,retry_delay_ms=retry_failures=0;
-	dummy_adapter.retries=0,dummy_adapter.timeout_ms=1000;
+	retry_test=false;
+	retry_delay_ms=0;
+	retry_failures=0;
+	dummy_adapter.retries=0;
+	dummy_adapter.timeout_ms=1000;
 	return 0;
 fail:
-	retry_test=false,retry_delay_ms=retry_failures=0;
-	dummy_adapter.retries=0,dummy_adapter.timeout_ms=1000;
+	retry_test=false;
+	retry_delay_ms=0;
+	retry_failures=0;
+	dummy_adapter.retries=0;
+	dummy_adapter.timeout_ms=1000;
 	return EIO;
 }
 
-int i2c_selftest(void){
-	int r,done;
+static int i2c_selftest(void){
 	uint8_t byte=0,command=0x20,read[3]={0},write[]={command,0x41,0x42,0x43};
-	uint16_t word=0;
 	i2c_msg five[5]={0};
 	i2c_msg msgs[]={
 		{.addr=DUMMY_EEPROM_ADDR,.len=1,.buf=&command},
 		{.addr=DUMMY_EEPROM_ADDR,.flags=I2C_M_RD,.len=sizeof(read),.buf=read},
 	};
+	uint16_t word=0;
+	int r,done;
 	if((r=i2c_dummy_register())!=0)return r;
 	if((r=i2c_register_driver(&dummy_client_driver))!=0&&r!=EEXIST)return r;
 	if((r=expect(d_regs->driver==&dummy_client_driver&&probe_count==1))!=0)return r;
@@ -228,14 +229,15 @@ int i2c_selftest(void){
 	if((r=i2c_smbus_read_byte_data(d_regs,0x10,&byte))!=0||byte!=5)return r?:EIO;
 	if((r=i2c_smbus_write_word_data(d_regs,0x12,0xa55a))!=0)return r;
 	if((r=i2c_smbus_read_word_data(d_regs,0x12,&word))!=0||word!=0xa55a)return r?:EIO;
-	msgs[0].len=sizeof(write),msgs[0].buf=write;
+	msgs[0].len=sizeof(write);
+	msgs[0].buf=write;
 	if((r=i2c_transfer(&dummy_adapter,msgs,1,&done))!=0||done!=1)return r?:EIO;
-	msgs[0].len=1,msgs[0].buf=&command;
+	msgs[0].len=1;
+	msgs[0].buf=&command;
 	if((r=i2c_transfer(&dummy_adapter,msgs,2,&done))!=0||done!=2)return r?:EIO;
 	if((r=expect(read[0]==0x41&&read[1]==0x42&&read[2]==0x43))!=0)return r;
 	for(size_t i=0;i<ARRAYLEN(five);i++)five[i].addr=DUMMY_EEPROM_ADDR;
-	if((r=i2c_transfer(&dummy_adapter,five,ARRAYLEN(five),&done))!=0||
-		done!=(int)ARRAYLEN(five))return r?:EIO;
+	if((r=i2c_transfer(&dummy_adapter,five,ARRAYLEN(five),&done))!=0||done!=(int)ARRAYLEN(five))return r?:EIO;
 	msgs[0].flags=I2C_M_TEN;
 	done=-1;
 	if((r=i2c_transfer(&dummy_adapter,msgs,1,&done))!=ENOTSUP||done!=0)return EIO;
@@ -243,3 +245,5 @@ int i2c_selftest(void){
 	if((r=test_i2c_dev_lifetime())!=0)return r;
 	return 0;
 }
+
+REGISTER_DRIVER_SELFTEST(i2c,"i2c","I2C self test",i2c_selftest,SELFTEST_DEFAULT);

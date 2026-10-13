@@ -19,17 +19,17 @@
 #include<list.h>
 #include<libfdt.h>
 #include<linux/i2c-dev.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/filesystem.h>
-#include<kernel/vma.h>
-#include<kernel/devtmpfs.h>
-#include<kernel/i2c.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/vma.h>
+#include<kernel/fs/devtmpfs.h>
+#include<kernel/connections/i2c.h>
 #include"i2c-internal.h"
 
 #define I2C_MAJOR 89
@@ -70,9 +70,12 @@ static int i2cdev_read(file*fo,void*buf,size_t len,size_t*done){
 	if(unlikely(!(i2c_get_functionality(client->adapter)&I2C_FUNC_I2C)))
 		RET(ENOTSUP);
 	memzero(buf,len);
-	msg=(i2c_msg){.addr=client->addr,
+	msg=(i2c_msg){
+		.addr=client->addr,
 		.flags=(client->flags&I2C_M_TEN)|I2C_M_RD,
-		.len=(uint16_t)len,.buf=buf};
+		.len=(uint16_t)len,
+		.buf=buf,
+	};
 	r=i2c_transfer(client->adapter,&msg,1,&messages);
 	if(unlikely(r))return r;
 	if(unlikely(messages!=1))RET(EIO);
@@ -89,9 +92,12 @@ static int i2cdev_write(file*fo,const void*buf,size_t len,size_t*done){
 	len=MIN(len,(size_t)I2C_DEV_MAX_RW);
 	if(unlikely(!(i2c_get_functionality(client->adapter)&I2C_FUNC_I2C)))
 		RET(ENOTSUP);
-	msg=(i2c_msg){.addr=client->addr,.flags=client->flags&I2C_M_TEN,
+	msg=(i2c_msg){
+		.addr=client->addr,
+		.flags=client->flags&I2C_M_TEN,
 		.len=(uint16_t)len,
-		.buf=(uint8_t*)buf};
+		.buf=(uint8_t*)buf,
+	};
 	r=i2c_transfer(client->adapter,&msg,1,&messages);
 	if(unlikely(r))return r;
 	if(unlikely(messages!=1))RET(EIO);
@@ -156,13 +162,18 @@ static int i2cdev_rdwr(
 	if(unlikely(mm_copy_from_user(mm,&request,arg,sizeof(request))!=0))RET(EFAULT);
 	if(unlikely(!request.nmsgs||request.nmsgs>I2C_RDWR_IOCTL_MAX_MSGS))RET(EINVAL);
 	if(unlikely(!request.msgs))RET(EINVAL);
-	if(unlikely(!(msgs=zalloc(sizeof(*msgs)*request.nmsgs))||
-	   !(user_buffers=zalloc(sizeof(*user_buffers)*request.nmsgs)))){
+	msgs=zalloc(sizeof(*msgs)*request.nmsgs);
+	user_buffers=zalloc(sizeof(*user_buffers)*request.nmsgs);
+	if(unlikely(!msgs||!user_buffers)){
 		r=ENOMEM;
 		goto out;
 	}
-	if(unlikely(mm_copy_from_user(mm,msgs,(uintn_t)request.msgs,
-	   sizeof(*msgs)*request.nmsgs)!=0)){
+	if(unlikely(mm_copy_from_user(
+		mm,
+		msgs,
+		(uintn_t)request.msgs,
+		sizeof(*msgs)*request.nmsgs
+	)!=0)){
 		r=EFAULT;
 		goto out;
 	}
@@ -173,28 +184,38 @@ static int i2cdev_rdwr(
 	for(i=0;i<request.nmsgs;i++){
 		user_buffers[i]=(uintn_t)msgs[i].buf;
 		msgs[i].flags&=~I2C_M_DMA_SAFE;
-		if(unlikely(msgs[i].len>I2C_DEV_MAX_RW)){r=EINVAL;goto out;}
+		if(unlikely(msgs[i].len>I2C_DEV_MAX_RW)){
+			r=EINVAL;
+			goto out;
+		}
 		if(!msgs[i].len){
-			if(unlikely(msgs[i].flags&I2C_M_RECV_LEN)){r=EINVAL;goto out;}
+			if(unlikely(msgs[i].flags&I2C_M_RECV_LEN)){
+				r=EINVAL;
+				goto out;
+			}
 			msgs[i].buf=NULL,allocated++;
 			continue;
 		}
-		if(unlikely(!user_buffers[i])){r=EFAULT;goto out;}
+		if(unlikely(!user_buffers[i])){
+			r=EFAULT;
+			goto out;
+		}
 		if(unlikely(!(msgs[i].buf=zalloc(msgs[i].len)))){
 			r=ENOMEM;
 			goto out;
 		}
 		allocated++;
 		if(unlikely(mm_copy_from_user(
-		   mm,msgs[i].buf,user_buffers[i],msgs[i].len)!=0)){
+			mm,msgs[i].buf,user_buffers[i],msgs[i].len
+		)!=0)){
 			r=EFAULT;
 			goto out;
 		}
 		msgs[i].flags|=I2C_M_DMA_SAFE;
 		if(msgs[i].flags&I2C_M_RECV_LEN){
-			if(unlikely(!(msgs[i].flags&I2C_M_RD)||msgs[i].len<1||
-			   msgs[i].buf[0]<1||msgs[i].len<
-			   (uint16_t)(msgs[i].buf[0]+I2C_SMBUS_BLOCK_MAX))){
+			bool invalid=!(msgs[i].flags&I2C_M_RD)||msgs[i].len<1||msgs[i].buf[0]<1;
+			if(!invalid)invalid=msgs[i].len<(uint16_t)(msgs[i].buf[0]+I2C_SMBUS_BLOCK_MAX);
+			if(unlikely(invalid)){
 				r=EINVAL;
 				goto out;
 			}
@@ -203,13 +224,12 @@ static int i2cdev_rdwr(
 	}
 	r=i2c_transfer(client->adapter,msgs,(int)request.nmsgs,&done);
 	if(unlikely(r))goto out;
-	for(i=0;i<request.nmsgs;i++)if((msgs[i].flags&I2C_M_RD)&&msgs[i].len&&
-	   unlikely(mm_copy_to_user(mm,user_buffers[i],msgs[i].buf,msgs[i].len)!=0)){
+	for(i=0;i<request.nmsgs;i++)if((msgs[i].flags&I2C_M_RD)&&msgs[i].len&&unlikely(mm_copy_to_user(mm,user_buffers[i],msgs[i].buf,msgs[i].len)!=0)){
 		r=EFAULT;
 		goto out;
 	}
 	*result=done;
-	out:
+out:
 	for(i=0;i<allocated;i++)free(msgs?msgs[i].buf:NULL);
 	free(user_buffers),free(msgs);
 	return r;
@@ -236,8 +256,7 @@ static int i2cdev_smbus(
 		case I2C_SMBUS_I2C_BLOCK_DATA:data_size=sizeof(data.block);break;
 		default:RET(EINVAL);
 	}
-	if(unlikely(request.read_write!=I2C_SMBUS_READ&&
-	   request.read_write!=I2C_SMBUS_WRITE))RET(EINVAL);
+	if(unlikely(request.read_write!=I2C_SMBUS_READ&&request.read_write!=I2C_SMBUS_WRITE))RET(EINVAL);
 	uses_data=request.size!=I2C_SMBUS_QUICK&&
 		(request.read_write==I2C_SMBUS_READ||request.size!=I2C_SMBUS_BYTE);
 	if(unlikely(uses_data&&!request.data))RET(EINVAL);
@@ -250,18 +269,20 @@ static int i2cdev_smbus(
 		request.read_write==I2C_SMBUS_READ;
 	memzero(&data,sizeof(data));
 	if(copy_in&&uses_data&&unlikely(mm_copy_from_user(
-	   mm,&data,(uintn_t)request.data,data_size)!=0))RET(EFAULT);
+		mm,&data,(uintn_t)request.data,data_size
+	)!=0))RET(EFAULT);
 	if(request.size==I2C_SMBUS_I2C_BLOCK_BROKEN){
 		request.size=I2C_SMBUS_I2C_BLOCK_DATA;
 		if(request.read_write==I2C_SMBUS_READ)
 			data.block[0]=I2C_SMBUS_BLOCK_MAX;
 	}
 	if(unlikely((r=i2c_smbus_xfer(
-	   client->adapter,client->addr,client->flags,request.read_write,
-	   request.command,request.size,uses_data?&data:NULL
+		client->adapter,client->addr,client->flags,request.read_write,
+		request.command,request.size,uses_data?&data:NULL
 	))!=0))return r;
 	if(copy_out&&uses_data&&unlikely(mm_copy_to_user(
-	   mm,(uintn_t)request.data,&data,data_size)!=0))RET(EFAULT);
+		mm,(uintn_t)request.data,&data,data_size
+	)!=0))RET(EFAULT);
 	return 0;
 }
 
@@ -275,8 +296,7 @@ static int i2cdev_ioctl(
 	switch(action){
 		case I2C_SLAVE:
 		case I2C_SLAVE_FORCE:
-			if(unlikely(value>0x3ff||
-			   (!(client->flags&I2C_M_TEN)&&value>0x7f)))RET(EINVAL);
+			if(unlikely(value>0x3ff||(!(client->flags&I2C_M_TEN)&&value>0x7f)))RET(EINVAL);
 			address=(uint16_t)value;
 			if(action==I2C_SLAVE&&i2c_addr_busy(client->adapter,address))
 				RET(EBUSY);
@@ -324,8 +344,14 @@ int i2c_dev_add_adapter(i2c_adapter*adap){
 	char name[32];
 	if(unlikely(!adap||adap->nr<0||adap->nr>0xfffff))RET(EINVAL);
 	if(unlikely(snprintf(name,sizeof(name),"i2c-%d",adap->nr)<=0))RET(EINVAL);
-	return devfs_register(name,FILE_CHAR,makedev(I2C_MAJOR,adap->nr),
-		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&i2cdev_fops,NULL);
+	return devfs_register(
+		name,
+		FILE_CHAR,
+		makedev(I2C_MAJOR,adap->nr),
+		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,
+		&i2cdev_fops,
+		NULL
+	);
 }
 
 int i2c_dev_remove_adapter(i2c_adapter*adap){

@@ -6,7 +6,7 @@
 #ifndef _KERNEL_DRIVERS_I2C_INTERNAL_H
 #define _KERNEL_DRIVERS_I2C_INTERNAL_H
 
-#include<kernel/i2c.h>
+#include<kernel/connections/i2c.h>
 
 extern int i2c_dev_add_adapter(i2c_adapter*adap);
 extern int i2c_dev_remove_adapter(i2c_adapter*adap);

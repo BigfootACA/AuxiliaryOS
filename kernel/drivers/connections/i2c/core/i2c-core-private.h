@@ -1,0 +1,31 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_CONNECTIONS_I2C_CORE_PRIVATE_H
+#define KERNEL_DRIVERS_CONNECTIONS_I2C_CORE_PRIVATE_H
+
+#include <defines.h>
+#include <assert.h>
+#include <errno.h>
+#include <limits.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdlib.h>
+#include <string.h>
+#include <list.h>
+#include <libfdt.h>
+#include <kernel/core/fdt.h>
+#include <kernel/core/of.h>
+#include <kernel/core/spinlock.h>
+#include <kernel/task/task.h>
+#include <kernel/task/sync.h>
+#include <kernel/time/timer.h>
+#include <kernel/core/driver.h>
+#include <kernel/connections/i2c.h>
+#include "../i2c-internal.h"
+
+extern spinlock i2c_lock;
+extern i2c_client*clients;
+extern i2c_driver*i2c_drivers;
+extern int i2c_bind_client(i2c_client*client);
+
+#endif

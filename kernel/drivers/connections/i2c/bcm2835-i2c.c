@@ -13,21 +13,21 @@
 #include<stdbool.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/log.h>
-#include<kernel/irq.h>
-#include<kernel/timer.h>
-#include<kernel/mmio.h>
-#include<kernel/pinctrl.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
-#include<kernel/i2c.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/log.h>
+#include<kernel/core/irq.h>
+#include<kernel/time/timer.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/connections/i2c.h>
 #include<platform.h>
 
 #define BSC_C       0x00
@@ -81,6 +81,8 @@ struct bcm2835_i2c_data{
 	bool active;
 	bool irq_claimed;
 	bool irq_armed;
+	bool clock_enabled;
+	bool hardware_initialized;
 	i2c_adapter adapter;
 };
 
@@ -125,8 +127,7 @@ static int bsc_divider(struct bcm2835_i2c_data*d){
 	return 0;
 }
 
-static void bsc_start(struct bcm2835_i2c_data*d,const i2c_msg*msg,bool last,
-	bool interrupts){
+static void bsc_start(struct bcm2835_i2c_data*d,const i2c_msg*msg,bool last,bool interrupts){
 	uint32_t control=BSC_C_I2CEN|BSC_C_ST;
 	/* INTT/INTR make TXW/RXR available while the transfer is active.  A
 	 * subsequent BSC_C_ST written while TA is set produces a repeated START;
@@ -190,8 +191,7 @@ static bool bcm2835_i2c_irq(unsigned irq,void*arg){
 		i2c_msg*msg=&d->msgs[d->current];
 		if(msg->flags&I2C_M_RD)bsc_drain_rxfifo_locked(d);
 		status=bsc_read(d,BSC_S);
-		if(d->remaining||(msg->flags&I2C_M_RD&&status&BSC_S_RXD)||
-		   d->current!=d->num_msgs-1)bsc_finish_locked(d,EIO);
+		if(d->remaining||(msg->flags&I2C_M_RD&&status&BSC_S_RXD)||d->current!=d->num_msgs-1)bsc_finish_locked(d,EIO);
 		else{
 			d->completed++;
 			bsc_finish_locked(d,0);
@@ -230,8 +230,7 @@ static bool bcm2835_i2c_irq(unsigned irq,void*arg){
 static int bcm2835_i2c_validate(i2c_msg*msgs,int num){
 	if(!msgs||num<=0)return EINVAL;
 	for(int i=0;i<num;i++){
-		if(msgs[i].addr>0x7f||msgs[i].len>0xffff||
-		   (msgs[i].len&&!msgs[i].buf))return EINVAL;
+		if(msgs[i].addr>0x7f||msgs[i].len>0xffff||(msgs[i].len&&!msgs[i].buf))return EINVAL;
 		if((msgs[i].flags&I2C_M_RD)&&i!=num-1)return ENOTSUP;
 	}
 	return 0;
@@ -248,8 +247,7 @@ static bool bcm2835_i2c_irq_start(struct bcm2835_i2c_data*d){
 	return true;
 }
 
-static int bcm2835_i2c_xfer_poll(struct bcm2835_i2c_data*d,
-	i2c_msg*msgs,int num,int*done){
+static int bcm2835_i2c_xfer_poll(struct bcm2835_i2c_data*d,i2c_msg*msgs,int num,int*done){
 	unsigned timeout=BCM2835_BSC_TIMEOUT;
 	int current=0;
 	size_t pos=0;
@@ -268,8 +266,7 @@ static int bcm2835_i2c_xfer_poll(struct bcm2835_i2c_data*d,
 		 * next message before DONE can generate a STOP.  TXW is asserted when
 		 * the FIFO reaches the low-water mark and is the reliable hand-off
 		 * point used by the mainline driver. */
-		if(!(msg->flags&I2C_M_RD)&&current+1<num&&pos==msg->len&&
-		   (status&BSC_S_TXW)){
+		if(!(msg->flags&I2C_M_RD)&&current+1<num&&pos==msg->len&&(status&BSC_S_TXW)){
 			(*done)++;
 			current++;
 			pos=0;
@@ -298,8 +295,7 @@ static int bcm2835_i2c_xfer_poll(struct bcm2835_i2c_data*d,
 			/* RXD after the expected length means the controller received more
 			 * data than requested; match the mainline length check instead of
 			 * silently accepting a truncated transaction. */
-			if(pos!=msg->len||(msg->flags&I2C_M_RD&&status&BSC_S_RXD)||
-			   current!=num-1){
+			if(pos!=msg->len||(msg->flags&I2C_M_RD&&status&BSC_S_RXD)||current!=num-1){
 				bsc_reset(d);
 				return EIO;
 			}
@@ -320,14 +316,17 @@ static int bcm2835_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	int r;
 	if(!adapter||!(d=adapter->algo_data)||!msgs||num<=0||!done)return EINVAL;
 	if((r=bcm2835_i2c_validate(msgs,num))!=0)return r;
-	if(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled()||
-	   !bcm2835_i2c_irq_start(d))
+	if(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled()||!bcm2835_i2c_irq_start(d))
 		return bcm2835_i2c_xfer_poll(d,msgs,num,done);
 	*done=0;
 	completion_reinit(&d->complete);
 	flags=spinlock_lock_irqsave(&d->state_lock);
-	d->msgs=msgs,d->num_msgs=num,d->current=0,d->completed=0;
-	d->result=0,d->active=true;
+	d->msgs=msgs;
+	d->num_msgs=num;
+	d->current=0;
+	d->completed=0;
+	d->result=0;
+	d->active=true;
 	bsc_reset(d);
 	bsc_start_current_locked(d);
 	spinlock_unlock_irqrestore(&d->state_lock,flags);
@@ -337,7 +336,11 @@ static int bcm2835_i2c_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 	if(r&&d->active)bsc_finish_locked(d,r);
 	else r=d->result;
 	*done=d->completed;
-	d->msgs=NULL,d->buf=NULL,d->remaining=0,d->num_msgs=0,d->current=0;
+	d->msgs=NULL;
+	d->buf=NULL;
+	d->remaining=0;
+	d->num_msgs=0;
+	d->current=0;
 	spinlock_unlock_irqrestore(&d->state_lock,flags);
 	return r;
 }
@@ -352,15 +355,44 @@ static const i2c_algorithm bcm2835_i2c_algo={
 	.functionality=bcm2835_i2c_functionality,
 };
 
+static int bcm2835_i2c_release(struct bcm2835_i2c_data*d){
+	int r;
+	if(!d)return EINVAL;
+	if(d->adapter.registered&&(r=i2c_del_adapter(&d->adapter))!=0)return r;
+	if(d->hardware_initialized){
+		bsc_quiesce(d);
+		d->hardware_initialized=false;
+	}
+	if(d->irq_claimed){
+		if(d->irq_armed)irq_disable(d->irq);
+		r=irq_unregister_handler(d->irq,bcm2835_i2c_irq,d);
+		if(r&&r!=ENOENT)return r;
+		d->irq_claimed=false;
+		d->irq_armed=false;
+		d->irq=IRQ_SPURIOUS;
+	}
+	if(d->clock){
+		if(d->clock_enabled)clk_disable_unprepare(d->clock);
+		clk_put(d->clock);
+		d->clock=NULL;
+		d->clock_enabled=false;
+	}
+	return 0;
+}
+
 static int bcm2835_i2c_probe(device*dev){
 	struct bcm2835_i2c_data*d;
 	uint32_t rate=100000;
 	irq_type type;
 	unsigned irq;
-	int r;
+	int cleanup,r;
 	if(!dev||!dev->data||!dev->res)return EINVAL;
 	d=dev->data;
 	if(dev->res->next||dev->res->length<0x20)return ERANGE;
+	if(d->adapter.registered||d->irq_claimed||d->clock){
+		if((r=bcm2835_i2c_release(d))!=0)return r;
+	}
+	memzero(d,sizeof(*d));
 	d->base=(uint8_t*)(uintptr_t)dev->res->base;
 	of_read_u32(&dev->of,"clock-frequency",&rate);
 	d->bus_hz=rate;
@@ -370,24 +402,29 @@ static int bcm2835_i2c_probe(device*dev){
 	if(!d->clock){
 		errno=0;
 		d->clock=clk_get_optional(dev,NULL);
-		if(errno)return errno;
-		if(d->clock&&(r=clk_prepare_enable(d->clock))!=0){
-			clk_put(d->clock);
-			d->clock=NULL;
-			return r;
+		if(errno){
+			r=errno;
+			goto fail;
 		}
+		if(d->clock&&(r=clk_prepare_enable(d->clock))!=0){
+			goto fail;
+		}
+		d->clock_enabled=d->clock!=NULL;
 	}
 	d->input_hz=d->clock?(uint32_t)clk_get_rate(d->clock):0;
 	if(!d->input_hz)d->input_hz=250000000;
 	bsc_divider(d);
-	if((r=pinctrl_apply_default(dev))!=0&&r!=ENOENT)return r;
+	d->hardware_initialized=true;
+	if((r=pinctrl_apply_default(dev))!=0&&r!=ENOENT)goto fail;
 	spinlock_init(&d->state_lock);
 	completion_init(&d->complete,"bcm2835-i2c");
 	d->irq=IRQ_SPURIOUS;
 	bsc_quiesce(d);
-	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
-	if((r=irq_register(irq,bcm2835_i2c_irq,d,"bcm2835-i2c"))!=0)return r;
-	d->irq=irq,d->irq_type=type,d->irq_claimed=true;
+	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
+	if((r=irq_register(irq,bcm2835_i2c_irq,d,"bcm2835-i2c"))!=0)goto fail;
+	d->irq=irq;
+	d->irq_type=type;
+	d->irq_claimed=true;
 	memzero(&d->adapter,sizeof(d->adapter));
 	strlcpy(d->adapter.name,dev->id,sizeof(d->adapter.name));
 	d->adapter.nr=-1;
@@ -397,18 +434,17 @@ static int bcm2835_i2c_probe(device*dev){
 	d->adapter.of_node=&dev->of;
 	d->adapter.retries=3;
 	d->adapter.timeout_ms=1000;
-	if((r=i2c_add_adapter(&d->adapter))!=0){
-		if(d->irq_claimed){
-			irq_unregister_handler(
-			d->irq,bcm2835_i2c_irq,d
-			);
-		}
-		d->irq_claimed=false,d->irq=IRQ_SPURIOUS;
-		return r;
-	}
-	dev_info(dev,"Broadcom BSC I2C at 0x%"FMT_H64" (%u Hz%s)",
-		dev->res->real,d->bus_hz,d->irq_claimed?", IRQ capable":"");
+	if((r=i2c_add_adapter(&d->adapter))!=0)goto fail;
+	dev_info(dev,"Broadcom BSC I2C at 0x%"FMT_H64" (%u Hz%s)",dev->res->real,d->bus_hz,d->irq_claimed?", IRQ capable":"");
 	return 0;
+fail:
+	cleanup=bcm2835_i2c_release(d);
+	return cleanup?:r;
+}
+
+static int bcm2835_i2c_remove(device*dev){
+	if(!dev||!dev->data)return EINVAL;
+	return bcm2835_i2c_release(dev->data);
 }
 
 static of_match bcm2835_i2c_of_match[]={
@@ -423,8 +459,13 @@ static driver bcm2835_i2c_driver={
 	.type=DRIVER_I2C_BUS,
 	.data_size=sizeof(struct bcm2835_i2c_data),
 	.probe=bcm2835_i2c_probe,
+	.remove=bcm2835_i2c_remove,
 	.of=bcm2835_i2c_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 
 REGISTER_DRIVER(bcm2835_i2c_driver);

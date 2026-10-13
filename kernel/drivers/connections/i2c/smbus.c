@@ -17,13 +17,13 @@
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/i2c.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/i2c.h>
 
 #define SMBUS_PEC_POLY (0x1070U<<3)
 
@@ -58,13 +58,17 @@ static int smbus_check_pec(uint8_t partial,i2c_msg*msg){
 	if(unlikely(!msg->len))RET(EPROTO);
 	received=msg->buf[--msg->len];
 	expected=smbus_msg_pec(partial,msg);
-	return received==expected?0:EBADMSG;
+	if(received==expected)return 0;
+	return EBADMSG;
 }
 
 static int smbus_transfer(i2c_adapter*adap,i2c_msg*msgs,int num){
 	int r,done;
 	r=i2c_transfer(adap,msgs,num,&done);
-	if(unlikely(r||done!=num))return r?:EIO;
+	if(unlikely(r||done!=num)){
+		if(r)return r;
+		return EIO;
+	}
 	return 0;
 }
 
@@ -83,8 +87,16 @@ int i2c_smbus_xfer(
 	uint32_t needed;
 	uint16_t msg_flags=flags&I2C_M_TEN;
 	i2c_msg msgs[2]={
-		{.addr=addr,.flags=msg_flags,.len=1,.buf=out},
-		{.addr=addr,.flags=msg_flags|I2C_M_RD,.buf=in},
+		{
+			.addr=addr,
+			.flags=msg_flags,
+			.len=1,
+			.buf=out,
+		},{
+			.addr=addr,
+			.flags=msg_flags|I2C_M_RD,
+			.buf=in,
+		},
 	};
 	uint8_t partial_pec=0;
 	bool wants_pec;
@@ -141,8 +153,7 @@ int i2c_smbus_xfer(
 				data->block[0]=I2C_SMBUS_BLOCK_MAX;
 			/* fall through */
 		case I2C_SMBUS_I2C_BLOCK_DATA:
-			if(unlikely(!data||!data->block[0]||
-			   data->block[0]>I2C_SMBUS_BLOCK_MAX))RET(EINVAL);
+			if(unlikely(!data||!data->block[0]||data->block[0]>I2C_SMBUS_BLOCK_MAX))RET(EINVAL);
 			needed=read_write==I2C_SMBUS_READ?
 				I2C_FUNC_SMBUS_READ_I2C_BLOCK:
 				I2C_FUNC_SMBUS_WRITE_I2C_BLOCK;
@@ -166,16 +177,14 @@ int i2c_smbus_xfer(
 				msgs[1].len=1;
 				count=2;
 			}else{
-				if(unlikely(!data->block[0]||
-				   data->block[0]>I2C_SMBUS_BLOCK_MAX))RET(EINVAL);
+				if(unlikely(!data->block[0]||data->block[0]>I2C_SMBUS_BLOCK_MAX))RET(EINVAL);
 				out[1]=data->block[0];
 				memcpy(out+2,data->block+1,data->block[0]);
 				msgs[0].len=(uint16_t)(data->block[0]+2),count=1;
 			}
 			break;
 		case I2C_SMBUS_BLOCK_PROC_CALL:
-			if(unlikely(!data||!data->block[0]||
-			   data->block[0]>I2C_SMBUS_BLOCK_MAX))RET(EINVAL);
+			if(unlikely(!data||!data->block[0]||data->block[0]>I2C_SMBUS_BLOCK_MAX))RET(EINVAL);
 			needed=I2C_FUNC_SMBUS_BLOCK_PROC_CALL;
 			out[1]=data->block[0];
 			memcpy(out+2,data->block+1,data->block[0]);
@@ -198,8 +207,7 @@ int i2c_smbus_xfer(
 		if(msgs[count-1].flags&I2C_M_RD)msgs[count-1].len++;
 	}
 	if(unlikely((r=smbus_transfer(adap,msgs,count))!=0))return r;
-	if(wants_pec&&(msgs[count-1].flags&I2C_M_RD)&&
-	   unlikely((r=smbus_check_pec(partial_pec,&msgs[count-1]))!=0))return r;
+	if(wants_pec&&(msgs[count-1].flags&I2C_M_RD)&&unlikely((r=smbus_check_pec(partial_pec,&msgs[count-1]))!=0))return r;
 	if(read_write==I2C_SMBUS_READ)switch(size){
 		case I2C_SMBUS_BYTE:data->byte=out[0];break;
 		case I2C_SMBUS_BYTE_DATA:data->byte=in[0];break;
@@ -210,8 +218,7 @@ int i2c_smbus_xfer(
 			break;
 		case I2C_SMBUS_BLOCK_DATA:
 		case I2C_SMBUS_BLOCK_PROC_CALL:
-			if(unlikely(!in[0]||in[0]>I2C_SMBUS_BLOCK_MAX||
-			   msgs[1].len<(uint16_t)(in[0]+1)))RET(EPROTO);
+			if(unlikely(!in[0]||in[0]>I2C_SMBUS_BLOCK_MAX||msgs[1].len<(uint16_t)(in[0]+1)))RET(EPROTO);
 			memcpy(data->block,in,(size_t)in[0]+1);
 			break;
 	}
@@ -223,8 +230,10 @@ int i2c_smbus_read_byte(i2c_client*client,uint8_t*value){
 	int r;
 	if(unlikely(!value))RET(EINVAL);
 	if(unlikely((r=smbus_client(client))!=0))return r;
-	r=i2c_smbus_xfer(client->adapter,client->addr,client->flags,
-		I2C_SMBUS_READ,0,I2C_SMBUS_BYTE,&data);
+	r=i2c_smbus_xfer(
+		client->adapter,client->addr,client->flags,
+		I2C_SMBUS_READ,0,I2C_SMBUS_BYTE,&data
+	);
 	if(!r)*value=data.byte;
 	return r;
 }
@@ -232,8 +241,10 @@ int i2c_smbus_read_byte(i2c_client*client,uint8_t*value){
 int i2c_smbus_write_byte(i2c_client*client,uint8_t value){
 	int r;
 	if(unlikely((r=smbus_client(client))!=0))return r;
-	return i2c_smbus_xfer(client->adapter,client->addr,client->flags,
-		I2C_SMBUS_WRITE,value,I2C_SMBUS_BYTE,NULL);
+	return i2c_smbus_xfer(
+		client->adapter,client->addr,client->flags,
+		I2C_SMBUS_WRITE,value,I2C_SMBUS_BYTE,NULL
+	);
 }
 
 int i2c_smbus_read_byte_data(i2c_client*client,uint8_t command,uint8_t*value){
@@ -241,8 +252,10 @@ int i2c_smbus_read_byte_data(i2c_client*client,uint8_t command,uint8_t*value){
 	int r;
 	if(unlikely(!value))RET(EINVAL);
 	if(unlikely((r=smbus_client(client))!=0))return r;
-	r=i2c_smbus_xfer(client->adapter,client->addr,client->flags,
-		I2C_SMBUS_READ,command,I2C_SMBUS_BYTE_DATA,&data);
+	r=i2c_smbus_xfer(
+		client->adapter,client->addr,client->flags,
+		I2C_SMBUS_READ,command,I2C_SMBUS_BYTE_DATA,&data
+	);
 	if(!r)*value=data.byte;
 	return r;
 }
@@ -251,8 +264,10 @@ int i2c_smbus_write_byte_data(i2c_client*client,uint8_t command,uint8_t value){
 	union i2c_smbus_data data={.byte=value};
 	int r;
 	if(unlikely((r=smbus_client(client))!=0))return r;
-	return i2c_smbus_xfer(client->adapter,client->addr,client->flags,
-		I2C_SMBUS_WRITE,command,I2C_SMBUS_BYTE_DATA,&data);
+	return i2c_smbus_xfer(
+		client->adapter,client->addr,client->flags,
+		I2C_SMBUS_WRITE,command,I2C_SMBUS_BYTE_DATA,&data
+	);
 }
 
 int i2c_smbus_read_word_data(i2c_client*client,uint8_t command,uint16_t*value){
@@ -260,8 +275,10 @@ int i2c_smbus_read_word_data(i2c_client*client,uint8_t command,uint16_t*value){
 	int r;
 	if(unlikely(!value))RET(EINVAL);
 	if(unlikely((r=smbus_client(client))!=0))return r;
-	r=i2c_smbus_xfer(client->adapter,client->addr,client->flags,
-		I2C_SMBUS_READ,command,I2C_SMBUS_WORD_DATA,&data);
+	r=i2c_smbus_xfer(
+		client->adapter,client->addr,client->flags,
+		I2C_SMBUS_READ,command,I2C_SMBUS_WORD_DATA,&data
+	);
 	if(!r)*value=data.word;
 	return r;
 }
@@ -270,6 +287,8 @@ int i2c_smbus_write_word_data(i2c_client*client,uint8_t command,uint16_t value){
 	union i2c_smbus_data data={.word=value};
 	int r;
 	if(unlikely((r=smbus_client(client))!=0))return r;
-	return i2c_smbus_xfer(client->adapter,client->addr,client->flags,
-		I2C_SMBUS_WRITE,command,I2C_SMBUS_WORD_DATA,&data);
+	return i2c_smbus_xfer(
+		client->adapter,client->addr,client->flags,
+		I2C_SMBUS_WRITE,command,I2C_SMBUS_WORD_DATA,&data
+	);
 }

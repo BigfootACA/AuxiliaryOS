@@ -10,7 +10,14 @@
 
 #ifndef _KERNEL_I2C_H
 #define _KERNEL_I2C_H
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<string.h>
 #include<linux/i2c.h>
+#include<kernel/core/of.h>
+#include<kernel/task/sync.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -24,7 +31,11 @@ typedef struct i2c_adapter i2c_adapter;
 typedef struct i2c_client i2c_client;
 typedef struct i2c_driver i2c_driver;
 typedef struct i2c_device_id i2c_device_id;
+typedef struct i2c_mux i2c_mux;
+typedef struct device device;
 typedef void(*i2c_adapter_release_fn)(i2c_adapter*adap);
+typedef int(*i2c_mux_select_fn)(i2c_mux*mux,unsigned channel);
+typedef int(*i2c_mux_deselect_fn)(i2c_mux*mux,unsigned channel);
 
 #define HAVE_i2c_msg
 
@@ -85,7 +96,7 @@ struct i2c_client{
 #define HAVE_i2c_client
 
 typedef int(*i2c_probe_fn)(i2c_client*client,const i2c_device_id*id);
-typedef void(*i2c_remove_fn)(i2c_client*client);
+typedef int(*i2c_remove_fn)(i2c_client*client);
 struct i2c_driver{
 	char name[I2C_NAME_SIZE];
 	const i2c_device_id*id_table;
@@ -99,6 +110,20 @@ struct i2c_driver{
 #endif
 
 #if defined(HAVE_i2c_adapter)
+struct i2c_mux{
+	i2c_adapter*parent;
+	i2c_mux_select_fn select;
+	i2c_mux_deselect_fn deselect;
+	void*priv;
+	mutex lock;
+	i2c_adapter**adapters;
+	unsigned channels;
+	unsigned created;
+};
+#define HAVE_i2c_mux
+#endif
+
+#if defined(HAVE_i2c_adapter)
 extern int i2c_add_adapter(i2c_adapter*adap);
 extern int i2c_del_adapter(i2c_adapter*adap);
 extern int i2c_shutdown_adapter(i2c_adapter*adap);
@@ -107,6 +132,12 @@ extern i2c_adapter*i2c_get_adapter(int nr);
 extern void i2c_put_adapter(i2c_adapter*adap);
 extern bool i2c_addr_busy(i2c_adapter*adap,uint16_t addr);
 extern uint32_t i2c_get_functionality(i2c_adapter*adap);
+extern int i2c_mux_init(
+	i2c_mux*mux,i2c_adapter*parent,unsigned channels,void*priv,
+	i2c_mux_select_fn select,i2c_mux_deselect_fn deselect
+);
+extern int i2c_mux_add_adapter(i2c_mux*mux,unsigned channel,of_node*node);
+extern int i2c_mux_del_adapters(i2c_mux*mux);
 #endif
 #if defined(HAVE_i2c_msg)
 extern int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done);
@@ -135,8 +166,6 @@ extern int i2c_smbus_read_word_data(
 	i2c_client*client,uint8_t command,uint16_t*value
 );
 extern int i2c_smbus_write_word_data(i2c_client*client,uint8_t command,uint16_t value);
-extern int i2c_dummy_register(void);
-extern int i2c_selftest(void);
 
 #ifdef __cplusplus
 }
