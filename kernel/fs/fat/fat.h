@@ -185,6 +185,7 @@ extern int fat_file_truncate(file*fo,size_t size);
 extern int fat_file_get_size(file*fo,size_t*size);
 
 extern fs_driver fat_driver;
+extern int fat_probe(void*source,bool*match);
 extern int fat_super_mount(filesystem*fs,file*root);
 extern int fat_super_umount(filesystem*fs);
 

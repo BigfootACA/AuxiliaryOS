@@ -149,6 +149,8 @@ struct fs_driver{
 	uint64_t sign;
 	/* Device-backed formats omit Linux's "nodev" /proc/filesystems prefix. */
 	bool requires_device;
+	/* Identify media without acquiring a filesystem claim or writing it. */
+	int(*fs_probe)(void*source,bool*match);
 	/*
 	 * Turn `root` into this filesystem's root directory: attach whatever
 	 * per file state the driver needs and set its type and mode. Called

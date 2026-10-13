@@ -302,5 +302,6 @@ extern int ext_dir_empty(ext_node*dir);
 extern int ext_dir_set_parent(ext_node*dir,uint32_t parent);
 
 extern fs_driver ext4_driver;
+extern int ext_probe(void*source,bool*match);
 
 #endif

@@ -644,6 +644,7 @@ static int ext_statfs_cb(filesystem*fs,struct statfs*st){
 
 #define EXT_DRIVER(_name) { \
 	.name=_name,.sign=EXT_MAGIC,.requires_device=true,.fs_mount=ext_super_mount, \
+	.fs_probe=ext_probe, \
 	.fs_umount=ext_super_umount,.fs_sync=ext_sync_cb,.fs_statfs=ext_statfs_cb, \
 	.fs_open=ext_open_cb, \
 	.fs_create=ext_create_cb,.fs_close=ext_close_cb,.fs_remove=ext_remove_cb, \
