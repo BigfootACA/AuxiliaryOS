@@ -3,6 +3,8 @@
 #include"display-private.h"
 #include"../discovery.h"
 
+#define EFI_DISPLAY_FOREGROUND_TIMEOUT_MS 1000U
+
 static efi_display_device*find_id(efi_display_state*state,uint64_t id){
 	for(list*l=list_first(state->devices);l;l=list_next(l)){
 		container_val(device,l,efi_display_device,node);
@@ -147,8 +149,24 @@ static void destroy_display(efi_domain*domain,void*data){
 	free(state);
 }
 
+static int foreground_present(efi_domain*domain,efi_display_device*device){
+	area full={{0,0},{device->pixels.width,device->pixels.height}};
+	uint64_t deadline=timer_read_milliseconds()+EFI_DISPLAY_FOREGROUND_TIMEOUT_MS;
+	for(;;){
+		if(!efi_event_live(domain))return ECANCELED;
+		int r=display_endpoint_mode_set(device->endpoint,device->current);
+		if(!r)r=display_surface_activate(device->surface);
+		if(!r)r=display_surface_refresh(device->surface,&full);
+		if(r!=EBUSY&&r!=EAGAIN)return r;
+		if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+		/* Composition can still own the backend after the App attaches.
+		 * Yield while retaining this provider/device lifetime; success must
+		 * activate and present the surface before starting its refresh worker. */
+		task_msleep(1);
+	}
+}
+
 static int foreground_display(efi_domain*domain,void*data){
-	(void)domain;
 	efi_display_state*state=data;
 	int r=0;
 	bool activated=false;
@@ -158,10 +176,7 @@ static int foreground_display(efi_domain*domain,void*data){
 		mutex_lock_uninterruptible(&device->lock);
 		display_record record;
 		if(device->present&&device->surface&&!display_endpoint_record_get(device->endpoint,&record)&&record.connected){
-			int result=display_endpoint_mode_set(device->endpoint,device->current);
-			if(!result)result=display_surface_activate(device->surface);
-			area full={{0,0},{device->pixels.width,device->pixels.height}};
-			if(!result)result=display_surface_refresh(device->surface,&full);
+			int result=foreground_present(domain,device);
 			if(!result)activated=true;
 			else if(!r)r=result;
 		}

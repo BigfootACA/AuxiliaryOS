@@ -4,6 +4,7 @@
 #include"../../uefi/providers/display/display-private.h"
 #include<kernel/tests/selftest.h>
 #include<mmu.h>
+#include<limits.h>
 
 static unsigned passed,failed;
 
@@ -20,6 +21,8 @@ typedef struct display_fixture{
 	device dev;
 	uint8_t pixels[64];
 	bool fail_mode;
+	unsigned busy_flushes;
+	int flush_error;
 	unsigned flushes;
 	unsigned mode_calls;
 }display_fixture;
@@ -35,6 +38,10 @@ static int flush(device*dev,const area*dirty){
 	(void)dirty;
 	display_fixture*fixture=container_of(dev->data,display_fixture,display);
 	fixture->flushes++;
+	if(fixture->busy_flushes){
+		fixture->busy_flushes--;
+		return fixture->flush_error;
+	}
 	return 0;
 }
 
@@ -209,6 +216,62 @@ static void edid_test(efi_domain*a,efi_domain*b,efi_display_device*va,efi_displa
 		"cached immutable EDID pointer survives metadata replacement and protocol patches");
 }
 
+static void foreground_contention_test(display_fixture*fixture,efi_domain*domain,efi_display_device*device){
+	efi_display_state*state=efi_provider_state(domain,EFI_PROVIDER_DISPLAY);
+	const int transient[]={EBUSY,EAGAIN};
+	for(unsigned i=0;i<ARRAY_SIZE(transient);i++){
+		efi_display_worker_stop(state);
+		unsigned before=fixture->flushes;
+		fixture->busy_flushes=2;
+		fixture->flush_error=transient[i];
+		check(
+			!efi_providers_foreground(domain)&&display_surface_active(device->surface),
+			"foreground survives transient backend contention and activates the real EFI surface"
+		);
+		check(
+			!fixture->busy_flushes&&fixture->flushes>=before+3,
+			"foreground retries actual failed refreshes before reporting presentation success"
+		);
+		uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
+		bool worker=state->worker_present;
+		spinlock_unlock_irqrestore(&state->worker_lock,flags);
+		check(worker,"contended foreground still starts the direct-framebuffer refresh worker");
+	}
+	efi_display_worker_stop(state);
+	unsigned before=fixture->flushes;
+	fixture->busy_flushes=1;
+	fixture->flush_error=EIO;
+	check(
+		efi_providers_foreground(domain)==EIO&&fixture->flushes==before+1,
+		"permanent backend errors propagate immediately without retries"
+	);
+	bool other_active=false;
+	mutex_lock_uninterruptible(&state->devices_lock);
+	for(list*l=list_first(state->devices);l;l=list_next(l)){
+		container_val(other,l,efi_display_device,node);
+		if(other!=device&&other->surface&&display_surface_active(other->surface))other_active=true;
+	}
+	mutex_unlock(&state->devices_lock);
+	uintn_t flags=spinlock_lock_irqsave(&state->worker_lock);
+	bool worker=state->worker_present;
+	spinlock_unlock_irqrestore(&state->worker_lock,flags);
+	check(worker==other_active,"a failed output still permits refresh of another successfully activated display");
+	efi_display_worker_stop(state);
+	fixture->busy_flushes=UINT_MAX;
+	fixture->flush_error=EBUSY;
+	check(
+		efi_providers_foreground(domain)==ETIMEDOUT,
+		"permanently busy foreground has a finite deadline and never reports presentation success"
+	);
+	flags=spinlock_lock_irqsave(&state->worker_lock);
+	worker=state->worker_present;
+	spinlock_unlock_irqrestore(&state->worker_lock,flags);
+	check(worker==other_active,"a timed-out output does not suppress refresh of the healthy display");
+	efi_display_worker_stop(state);
+	fixture->busy_flushes=0;
+	fixture->flush_error=0;
+}
+
 static void isolated_test(void){
 	display_fixture*fixture=zalloc(sizeof(*fixture));
 	efi_domain*a=NULL,*b=NULL;
@@ -233,6 +296,7 @@ static void isolated_test(void){
 		"GOP has a complete initial mode and true physical framebuffer before any SetMode");
 	check(!fixture->mode_calls&&!display_surface_active(va->surface)&&!display_surface_active(vb->surface),
 		"background Runtime publication never switches hardware mode or foreground surfaces");
+	foreground_contention_test(fixture,a,va);
 	check(!efi_providers_foreground(a)&&display_surface_active(va->surface),"actual App foreground hook activates the initial surface");
 	if(!check(!efi_domain_allocate_owned(a,efi_bs_data,1,VM_READ|VM_WRITE,&page)&&
 		!efi_domain_allocate_owned(b,efi_bs_data,1,VM_READ|VM_WRITE,&other),"allocate isolated protocol argument pages"))goto done;
