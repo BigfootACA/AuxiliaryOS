@@ -15,16 +15,16 @@
 #include<stdlib.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/gpio.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/virtio.h>
-#include"virtio-internal.h"
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/gpio.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/virtio/virtio.h>
+#include<kernel/virtio/virtio-internal.h>
 
 #define VIRTIO_ID_GPIO 41
 
@@ -91,8 +91,9 @@ static bool vgpio_irq(virtio_queue*vq){
 	return handled;
 }
 
-static int vgpio_request(virtio_gpio*vg,uint16_t type,unsigned offset,
-	uint32_t txvalue,uint8_t*rxvalue){
+static int vgpio_request(
+	virtio_gpio*vg,uint16_t type,unsigned offset,uint32_t txvalue,uint8_t*rxvalue
+){
 	virtio_sg sg[2];
 	int r;
 	if(unlikely(!vg||offset>=vg->chip.ngpio))return EINVAL;
@@ -113,10 +114,18 @@ static int vgpio_request(virtio_gpio*vg,uint16_t type,unsigned offset,
 	};
 	if(unlikely((r=virtio_queue_add(vg->vq,sg,ARRAYLEN(sg),vg))!=0))goto done;
 	virtio_queue_kick(vg->vq);
-	do r=wait_for_completion(&vg->complete);while(r==EINTR);
+	do{
+		r=wait_for_completion(&vg->complete);
+	}while(r==EINTR);
 	if(unlikely(r!=0))goto done;
-	if(unlikely(!vg->done||vg->used_length!=sizeof(vg->response))){r=EIO;goto done;}
-	if(unlikely(vg->response.status!=VIRTIO_GPIO_STATUS_OK)){r=EINVAL;goto done;}
+	if(unlikely(!vg->done||vg->used_length!=sizeof(vg->response))){
+		r=EIO;
+		goto done;
+	}
+	if(unlikely(vg->response.status!=VIRTIO_GPIO_STATUS_OK)){
+		r=EINVAL;
+		goto done;
+	}
 	if(rxvalue)*rxvalue=vg->response.value;
 done:
 	mutex_unlock(&vg->request_lock);
@@ -125,10 +134,8 @@ done:
 
 static void vgpio_free(gpio_chip*chip,unsigned offset){
 	virtio_gpio*vg=gpiochip_get_data(chip);
-	int r=vgpio_request(vg,VIRTIO_GPIO_MSG_SET_DIRECTION,offset,
-		VIRTIO_GPIO_DIRECTION_NONE,NULL);
-	if(r)dev_warn(vg?vg->vdev->dev:NULL,"failed to release GPIO %u: %s",
-		offset,strerror(r));
+	int r=vgpio_request(vg,VIRTIO_GPIO_MSG_SET_DIRECTION,offset,VIRTIO_GPIO_DIRECTION_NONE,NULL);
+	if(r)dev_warn(vg?vg->vdev->dev:NULL,"failed to release GPIO %u: %s",offset,strerror(r));
 }
 
 static int vgpio_get_direction(gpio_chip*chip,unsigned offset){
@@ -144,30 +151,25 @@ static int vgpio_get_direction(gpio_chip*chip,unsigned offset){
 }
 
 static int vgpio_direction_input(gpio_chip*chip,unsigned offset){
-	return vgpio_request(gpiochip_get_data(chip),VIRTIO_GPIO_MSG_SET_DIRECTION,
-		offset,VIRTIO_GPIO_DIRECTION_IN,NULL);
+	return vgpio_request(gpiochip_get_data(chip),VIRTIO_GPIO_MSG_SET_DIRECTION,offset,VIRTIO_GPIO_DIRECTION_IN,NULL);
 }
 
 static int vgpio_direction_output(gpio_chip*chip,unsigned offset,bool value){
 	virtio_gpio*vg=gpiochip_get_data(chip);
 	int r;
-	if(unlikely((r=vgpio_request(vg,VIRTIO_GPIO_MSG_SET_VALUE,offset,
-		value?1:0,NULL))!=0))return r;
-	return vgpio_request(vg,VIRTIO_GPIO_MSG_SET_DIRECTION,offset,
-		VIRTIO_GPIO_DIRECTION_OUT,NULL);
+	if(unlikely((r=vgpio_request(vg,VIRTIO_GPIO_MSG_SET_VALUE,offset,value?1:0,NULL))!=0))return r;
+	return vgpio_request(vg,VIRTIO_GPIO_MSG_SET_DIRECTION,offset,VIRTIO_GPIO_DIRECTION_OUT,NULL);
 }
 
 static int vgpio_get(gpio_chip*chip,unsigned offset){
 	uint8_t value;
-	int r=vgpio_request(gpiochip_get_data(chip),VIRTIO_GPIO_MSG_GET_VALUE,
-		offset,0,&value);
+	int r=vgpio_request(gpiochip_get_data(chip),VIRTIO_GPIO_MSG_GET_VALUE,offset,0,&value);
 	if(r)return r;
 	return value<=1?value:EIO;
 }
 
 static int vgpio_set(gpio_chip*chip,unsigned offset,bool value){
-	return vgpio_request(gpiochip_get_data(chip),VIRTIO_GPIO_MSG_SET_VALUE,
-		offset,value?1:0,NULL);
+	return vgpio_request(gpiochip_get_data(chip),VIRTIO_GPIO_MSG_SET_VALUE,offset,value?1:0,NULL);
 }
 
 static const gpio_ops vgpio_ops={
@@ -195,15 +197,26 @@ static int vgpio_probe(virtio_device*vdev){
 	uint16_t qsize;
 	int r;
 	if(unlikely(!vdev||!vdev->dev||vdev->device_id!=VIRTIO_ID_GPIO))return EINVAL;
-	if(unlikely(!(vg=zalloc(sizeof(*vg)))))return ENOMEM;
+	vg=zalloc(sizeof(*vg));
+	if(unlikely(!vg))return ENOMEM;
 	vg->vdev=vdev;
 	vdev->driver_data=vg;
 	if(unlikely((r=virtio_negotiate_features(vdev,0))!=0))goto fail;
 	if(unlikely((r=vgpio_read_config(vdev,&config))!=0))goto fail;
-	if(unlikely(!config.ngpio)){r=EINVAL;goto fail;}
+	if(unlikely(!config.ngpio)){
+		r=EINVAL;
+		goto fail;
+	}
 	qsize=vdev->ops->get_queue_size(vdev,0);
-	if(unlikely(qsize<2)){r=ENOSPC;goto fail;}
-	if(unlikely(!(vg->vq=virtio_queue_create(vdev,0,qsize)))){r=errno?:ENOMEM;goto fail;}
+	if(unlikely(qsize<2)){
+		r=ENOSPC;
+		goto fail;
+	}
+	vg->vq=virtio_queue_create(vdev,0,qsize);
+	if(unlikely(!vg->vq)){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
 	mutex_init(&vg->request_lock,"virtio-gpio-request");
 	completion_init(&vg->complete,"virtio-gpio");
 	virtio_queue_set_callback(vg->vq,vgpio_irq);
@@ -213,11 +226,9 @@ static int vgpio_probe(virtio_device*vdev){
 	vg->chip.driver_data=vg;
 	vg->chip.ngpio=config.ngpio;
 	vg->chip.base=-1;
-	if(unlikely((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0))
-		goto fail_queue;
+	if(unlikely((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0))goto fail_queue;
 	if(unlikely((r=gpiochip_add(&vg->chip))!=0))goto fail_queue;
-	dev_info(vdev->dev,"registered VirtIO GPIO controller with %u lines",
-		vg->chip.ngpio);
+	dev_info(vdev->dev,"registered VirtIO GPIO controller with %u lines",vg->chip.ngpio);
 	return 0;
 fail_queue:
 	if(vg->chip.registered)gpiochip_remove(&vg->chip);

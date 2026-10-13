@@ -11,16 +11,16 @@
 #include<stddef.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/spinlock.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
-#include<kernel/gpio.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/connections/gpio.h>
 #include<platform.h>
 
 #define PL061_DATA(line) (BIT(line)<<2)
@@ -95,7 +95,8 @@ static int pl061_set(gpio_chip*chip,unsigned offset,bool value){
 }
 
 static int pl061_set_config(gpio_chip*chip,unsigned offset,unsigned flags){
-	(void)chip,(void)offset;
+	(void)chip;
+	(void)offset;
 	return flags&(GPIO_PULL_UP|GPIO_PULL_DOWN|GPIO_BIAS_DISABLED)?ENOTSUP:0;
 }
 
@@ -116,7 +117,8 @@ static int pl061_probe(device*dev){
 	if(unlikely(dev->res->length<0x1000))return ERANGE;
 	if(unlikely(!(d->clock=clk_get(dev,"apb_pclk"))))return errno?:EPROBE_DEFER;
 	if(unlikely((r=clk_prepare_enable(d->clock))!=0)){
-		clk_put(d->clock),d->clock=NULL;
+		clk_put(d->clock);
+		d->clock=NULL;
 		return r;
 	}
 	d->base=(uint8_t*)(uintptr_t)dev->res->base;
@@ -124,11 +126,17 @@ static int pl061_probe(device*dev){
 	mmio_write32(d->base+PL061_IE,0);
 	mmio_write32(d->base+PL061_IC,0xff);
 	d->chip=(gpio_chip){
-		.label=dev->id,.dev=dev,.ops=&pl061_gpio_ops,.driver_data=d,
-		.ngpio=8,.base=-1,
+		.label=dev->id,
+		.dev=dev,
+		.ops=&pl061_gpio_ops,
+		.driver_data=d,
+		.ngpio=8,
+		.base=-1,
 	};
 	if(unlikely((r=gpiochip_add(&d->chip))!=0)){
-		clk_disable_unprepare(d->clock),clk_put(d->clock),d->clock=NULL;
+		clk_disable_unprepare(d->clock);
+		clk_put(d->clock);
+		d->clock=NULL;
 		return r;
 	}
 	dev_info(dev,"ARM PL061 GPIO at 0x%"FMT_H64,dev->res->real);
