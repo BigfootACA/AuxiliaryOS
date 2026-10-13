@@ -4,6 +4,9 @@
 
 #ifndef _VIDEO_FONT_H
 #define _VIDEO_FONT_H
+#include<stdint.h>
+#include<list.h>
+#include<kernel/video/color.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -23,7 +26,8 @@ typedef int(*font_get_size_func)(font*font,uint64_t code,uint16_t*w,uint16_t*h);
 typedef int(*font_get_bitmap_func)(font*font,uint64_t code,void**bitmap);
 struct font_desc{
 	const char*id;
-	uint8_t width,height;
+	uint8_t width;
+	uint8_t height;
 	uint16_t encode:16;
 	color_format format;
 	font_get_size_func get_size;
@@ -39,7 +43,8 @@ struct font_glyph_cache{
 	list head;
 	uint64_t code;
 	color_format format;
-	uint16_t width,height;
+	uint16_t width;
+	uint16_t height;
 	size_t size;
 	uint8_t bitmap[0];
 };
