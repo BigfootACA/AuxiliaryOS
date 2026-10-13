@@ -2,6 +2,77 @@
 
 #include"kexec-test-private.h"
 
+typedef enum kexec_resource_workload{
+	KEXEC_TEST_RESOURCE_PAGES=385,
+	KEXEC_TEST_RESOURCE_ORDER=9,
+}kexec_resource_workload;
+
+static void large_resource_tests(void){
+	kexec_test_fixture fixture;
+	if(!kexec_check(kexec_fixture_create(&fixture),"create a scalable retained-resource plan"))return;
+	mm_pinned_region*memory=mm_pinned_alloc(KEXEC_TEST_RESOURCE_ORDER);
+	if(!kexec_check(memory!=NULL,"allocate real backing for more than128 disjoint retained extents"))goto done;
+	uint64_t base=mm_pinned_phys(memory);
+	uint8_t*bytes=mm_pinned_data(memory);
+	bool preserved=true;
+	for(unsigned page=0;page<KEXEC_TEST_RESOURCE_PAGES;page++){
+		bytes[(size_t)page*PAGE_SIZE]=(uint8_t)(page^0x5a);
+		uint32_t permissions=KEXEC_MEMORY_READ;
+		if(page&1U)permissions|=KEXEC_MEMORY_WRITE;
+		preserved&=!kexec_plan_preserve(fixture.plan,memory,(size_t)page*PAGE_SIZE,PAGE_SIZE,permissions);
+	}
+	if(!kexec_check(preserved,"preserve385 real extents across multiple resource-vector growth boundaries"))goto release;
+	kexec_check(
+		fixture.plan->resource_count==KEXEC_TEST_RESOURCE_PAGES+1&&
+		fixture.plan->preserved_bytes==(KEXEC_TEST_RESOURCE_PAGES+2U)*PAGE_SIZE,
+		"expanded resource storage accounts every extent and the original entry/stack exactly once"
+	);
+	kexec_check(
+		kexec_plan_covered(fixture.plan,base,KEXEC_TEST_RESOURCE_PAGES*PAGE_SIZE,KEXEC_MEMORY_READ)&&
+		!kexec_plan_covered(fixture.plan,base,KEXEC_TEST_RESOURCE_PAGES*PAGE_SIZE,KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE),
+		"expanded coverage joins adjacent readable extents without widening readonly permissions"
+	);
+	size_t count=fixture.plan->resource_count,retained_bytes=fixture.plan->preserved_bytes;
+	kexec_check(
+		kexec_plan_preserve(fixture.plan,memory,128U*PAGE_SIZE,PAGE_SIZE,KEXEC_MEMORY_READ)==EEXIST&&
+		kexec_plan_stage(fixture.plan,base+256U*PAGE_SIZE,NULL,0,PAGE_SIZE,KEXEC_MEMORY_READ)==EEXIST&&
+		kexec_plan_preserve(fixture.plan,memory,0,PAGE_SIZE,KEXEC_MEMORY_EXECUTE)==EINVAL&&
+		fixture.plan->resource_count==count&&fixture.plan->preserved_bytes==retained_bytes,
+		"failed overlap and permission checks beyond the old boundary preserve existing accounting"
+	);
+	kexec_test_backend backend={.prepare_error=ENOMEM};
+	kexec_check(
+		kexec_plan_prepare(fixture.plan,&kexec_test_ops,&backend)==ENOMEM&&
+		kexec_plan_get_state(fixture.plan)==KEXEC_PLAN_BUILDING&&fixture.plan->resource_count==count,
+		"failed backend preparation leaves all expanded retained resources available for retry"
+	);
+	backend.prepare_error=0;
+	if(!kexec_check(!kexec_plan_prepare(fixture.plan,&kexec_test_ops,&backend),"prepare a continuation with385 extra retained ranges"))goto release;
+	kexec_resource*stable=fixture.plan->resources;
+	kexec_check(
+		kexec_plan_preserve(fixture.plan,memory,KEXEC_TEST_RESOURCE_PAGES*PAGE_SIZE,PAGE_SIZE,KEXEC_MEMORY_READ)==EBUSY&&
+		fixture.plan->resources==stable&&fixture.plan->resource_count==count,
+		"prepared resource views are immutable and cannot trigger a late vector allocation"
+	);
+	mm_pinned_unref(memory);
+	memory=NULL;
+	mm_pinned_region*churn=mm_pinned_alloc(KEXEC_TEST_RESOURCE_ORDER);
+	bool contents=true;
+	for(unsigned page=0;page<KEXEC_TEST_RESOURCE_PAGES;page++){
+		kexec_resource*resource=fixture.plan->resources+page+1;
+		const uint8_t*retained=mm_pinned_data(resource->memory)+resource->offset;
+		contents&=mm_pinned_phys(resource->memory)+resource->offset==base+(size_t)page*PAGE_SIZE&&
+			*retained==(uint8_t)(page^0x5a);
+	}
+	kexec_check(contents,"every real resource pin retains its original bytes after creator release and allocator churn");
+	mm_pinned_unref(churn);
+	kexec_check(!kexec_plan_cancel(fixture.plan)&&fixture.plan->resource_count==count,"cancellation retains expanded pins until plan destruction");
+release:
+	mm_pinned_unref(memory);
+done:
+	kexec_fixture_destroy(&fixture);
+}
+
 static void invalid_target_tests(kexec_test_fixture*fixture){
 	kexec_target saved=fixture->plan->target;
 	kexec_test_backend backend={0};
@@ -23,6 +94,7 @@ static void invalid_target_tests(kexec_test_fixture*fixture){
 }
 
 void kexec_test_resources(void){
+	large_resource_tests();
 	kexec_test_fixture fixture;
 	if(!kexec_check(kexec_fixture_create(&fixture),"create real pinned code and stack backing"))return;
 	mm_pinned_region*destination=mm_pinned_alloc(2);

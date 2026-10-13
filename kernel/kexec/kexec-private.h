@@ -16,7 +16,7 @@
 #include<errno.h>
 #include<limits.h>
 
-#define KEXEC_RESOURCE_LIMIT 128U
+#define KEXEC_RESOURCE_INITIAL_CAPACITY 16U
 #define KEXEC_SEGMENT_LIMIT 128U
 #define KEXEC_STAGED_BYTES_LIMIT (128U*1024U*1024U)
 #define KEXEC_SAFE_ALLOCATION_ATTEMPTS 128U
@@ -39,8 +39,9 @@ struct kexec_plan{
 	mutex lock;
 	kexec_plan_state state;
 	kexec_target target;
-	kexec_resource resources[KEXEC_RESOURCE_LIMIT];
+	kexec_resource*resources;
 	size_t resource_count;
+	size_t resource_capacity;
 	size_t preserved_bytes;
 	kexec_segment segments[KEXEC_SEGMENT_LIMIT];
 	size_t segment_count;

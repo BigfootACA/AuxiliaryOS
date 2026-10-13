@@ -21,6 +21,20 @@ static bool physical_ram(uint64_t address,size_t size){
 	return true;
 }
 
+static int reserve_resource(kexec_plan*plan){
+	if(plan->resource_count<plan->resource_capacity)return 0;
+	size_t maximum=SIZE_MAX/sizeof(*plan->resources);
+	if(plan->resource_count>=maximum)return E2BIG;
+	size_t capacity=KEXEC_RESOURCE_INITIAL_CAPACITY;
+	if(plan->resource_capacity)capacity=plan->resource_capacity>maximum/2?maximum:plan->resource_capacity*2;
+	capacity=MIN(capacity,maximum);
+	kexec_resource*resources=realloc(plan->resources,capacity*sizeof(*resources));
+	if(!resources)return ENOMEM;
+	plan->resources=resources;
+	plan->resource_capacity=capacity;
+	return 0;
+}
+
 bool kexec_plan_covered(const kexec_plan*plan,uint64_t start,size_t size,uint32_t permissions){
 	if(!kexec_range_valid(start,size))return false;
 	uint64_t end=start+size;
@@ -65,7 +79,7 @@ int kexec_plan_preserve(kexec_plan*plan,mm_pinned_region*memory,size_t offset,si
 	mutex_lock_uninterruptible(&plan->lock);
 	int error=0;
 	if(plan->operating||plan->state!=KEXEC_PLAN_BUILDING)error=EBUSY;
-	else if(plan->resource_count==KEXEC_RESOURCE_LIMIT||size>SIZE_MAX-plan->preserved_bytes)error=E2BIG;
+	else if(size>SIZE_MAX-plan->preserved_bytes)error=E2BIG;
 	if(!error)for(size_t i=0;i<plan->segment_count;i++){
 		kexec_segment*s=plan->segments+i;
 		if(kexec_ranges_overlap(start,size,s->target,s->size))error=EEXIST;
@@ -74,6 +88,9 @@ int kexec_plan_preserve(kexec_plan*plan,mm_pinned_region*memory,size_t offset,si
 		kexec_resource*r=plan->resources+i;
 		if(kexec_ranges_overlap(start,size,mm_pinned_phys(r->memory)+r->offset,r->size))error=EEXIST;
 	}
+	/* Grow only a mutable plan, after validation but before taking its new
+	 * pin. Allocation failure leaves every old range and reference intact. */
+	if(!error)error=reserve_resource(plan);
 	if(!error){
 		plan->resources[plan->resource_count++]=(kexec_resource){mm_pinned_ref(memory),offset,size,permissions};
 		plan->preserved_bytes+=size;
@@ -131,6 +148,9 @@ int kexec_plan_stage(kexec_plan*plan,uint64_t destination,const void*data,size_t
 void kexec_plan_discard_resources(kexec_plan*plan){
 	for(size_t i=0;i<plan->resource_count;i++)mm_pinned_unref(plan->resources[i].memory);
 	for(size_t i=0;i<plan->segment_count;i++)mm_pinned_unref(plan->segments[i].memory);
+	free(plan->resources);
+	plan->resources=NULL;
+	plan->resource_capacity=0;
 	plan->resource_count=plan->segment_count=plan->move_count=0;
 	plan->preserved_bytes=plan->staged_bytes=0;
 }
