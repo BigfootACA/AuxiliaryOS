@@ -1,0 +1,260 @@
+#include"../ext4.h"
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+
+static int ext_close_cb(file*fo){
+	ext_super*sb=ext_file_super(fo);
+	ext_node*node=ext_file_node(fo);
+	if(unlikely(!fo))RET(EINVAL);
+	fo->userdata=NULL;
+	if(!node)return 0;
+	if(sb)mutex_lock(&sb->lock);
+	ext_node_unref_locked(node);
+	if(sb)mutex_unlock(&sb->lock);
+	return 0;
+}
+
+static int ext_readdir_cb(file*fo,size_t index,char*name,size_t len){
+	ext_super*sb=ext_file_super(fo);
+	ext_node*dir=ext_file_node(fo);
+	ext_dirloc loc;
+	int r;
+	if(unlikely(!fo||!name||!len||!sb||!dir))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	r=ext_dir_nth(dir,index,&loc);
+	if(!r)strlcpy(name,loc.name,len);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int ext_remove_cb(file*fo){
+	ext_super*sb=ext_file_super(fo);
+	ext_node*node=ext_file_node(fo),*dir;
+	ext_dirloc loc;
+	int r;
+	if(unlikely(!fo||!sb||!node||node->ino==EXT_ROOT_INO))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	if(unlikely(sb->read_only)){
+		r=EROFS;
+		goto out;
+	}
+	if(unlikely(node->unlinked)){
+		r=ENOENT;
+		goto out;
+	}
+	dir=fo->parent?ext_node_ref(ext_file_node(fo->parent)):NULL;
+	if(unlikely(!dir||dir->sb!=sb)){
+		r=EIO;
+		goto put_dir;
+	}
+	r=ext_dir_find(dir,fo->name,&loc);
+	if(!r&&loc.ino!=node->ino)r=ENOENT;
+	if(!r&&ext_node_is_dir(node))r=ext_dir_empty(node);
+	if(!r&&ext_node_is_dir(node)&&unlikely(!dir->links))r=EIO;
+	if(!r)r=ext_dir_delete(dir,&loc);
+	if(!r){
+		if(ext_node_is_dir(node))node->links=0;
+		else if(node->links)node->links--;
+		node->unlinked=!node->links;
+		r=ext_inode_sync(node);
+		if(r)sb->read_only=true;
+	}
+	if(!r&&ext_node_is_dir(node)){
+		if(dir->links)dir->links--;
+		r=ext_inode_sync(dir);
+	}
+	put_dir:
+	ext_node_unref_locked(dir);
+out:
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int ext_directory_cycle(ext_node*node,ext_node*target){
+	ext_super*sb=node->sb;
+	ext_node*cur;
+	ext_dirloc dotdot;
+	uint32_t ino=target->ino;
+	unsigned walked=0;
+	int r=0;
+	if(!ext_node_is_dir(node))return 0;
+	while(ino!=EXT_ROOT_INO){
+		if(ino==node->ino)RET(EINVAL);
+		if(unlikely(++walked>sb->inode_count))RET(ELOOP);
+		if(unlikely(!(cur=ext_node_get(sb,ino,0,NULL))))RET(EIO);
+		r=ext_dir_find(cur,"..",&dotdot);
+		ext_node_unref_locked(cur);
+		if(r)return r;
+		if(unlikely(!dotdot.ino||dotdot.ino==ino))RET(EIO);
+		ino=dotdot.ino;
+	}
+	return ino==node->ino?EINVAL:0;
+}
+
+static int ext_rename_cb(file*fo,file*folder,const char*name){
+	ext_super*sb=ext_file_super(fo);
+	ext_node*node=ext_file_node(fo),*new_dir=ext_file_node(folder);
+	ext_node*old_dir=NULL,*victim=NULL;
+	file*old_parent_file=NULL;
+	ext_dirloc src,dst;
+	bool published=false,cross;
+	bool invalid;
+	int r;
+	invalid=!fo||!folder||!name||!name[0]||!sb||!node||!new_dir||node->ino==EXT_ROOT_INO;
+	if(unlikely(invalid))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	if(unlikely(sb->read_only)){
+		r=EROFS;
+		goto out;
+	}
+	if(unlikely((r=ext_directory_cycle(node,new_dir))!=0))goto out;
+	old_dir=fo->parent?ext_node_ref(ext_file_node(fo->parent)):NULL;
+	if(unlikely(!old_dir||old_dir->sb!=sb)){
+		r=EIO;
+		goto out;
+	}
+	if(unlikely((r=ext_dir_find(old_dir,fo->name,&src))!=0||src.ino!=node->ino)){
+		if(!r)r=ENOENT;
+		goto out;
+	}
+	cross=old_dir->ino!=new_dir->ino;
+	r=ext_dir_find(new_dir,name,&dst);
+	if(!r){
+		if(dst.ino==node->ino&&!cross&&!strcmp(fo->name,name)){
+			r=0;
+			goto success;
+		}
+		if(unlikely(dst.ino==node->ino)){
+			r=EINVAL;
+			goto out;
+		}
+		if(unlikely(!(victim=ext_node_get(sb,dst.ino,new_dir->ino,name)))){
+			r=EIO;
+			goto out;
+		}
+		if(ext_node_is_dir(victim)!=ext_node_is_dir(node)){
+			r=ext_node_is_dir(victim)?EISDIR:ENOTDIR;
+			goto out;
+		}
+		if(ext_node_is_dir(victim)&&unlikely((r=ext_dir_empty(victim))!=0))goto out;
+		if(unlikely(ext_node_is_dir(node)&&!old_dir->links)){
+			r=EIO;
+			goto out;
+		}
+		r=ext_dir_replace(new_dir,&dst,node->ino,ext_node_file_type(node));
+		if(!r){
+			published=true;
+			if(ext_node_is_dir(victim))victim->links=0;
+			else if(victim->links)victim->links--;
+			victim->unlinked=!victim->links;
+			if(unlikely((r=ext_inode_sync(victim))!=0))goto corrupt;
+		}
+	}else if(r==ENOENT){
+		if(unlikely(ext_node_is_dir(node)&&cross&&(!old_dir->links||new_dir->links==UINT16_MAX))){
+			r=!old_dir->links?EIO:EMLINK;
+			goto out;
+		}
+		r=ext_dir_add(new_dir,name,node->ino,ext_node_file_type(node),&dst);
+		if(!r)published=true;
+	}
+	if(unlikely(r))goto out;
+	if(cross&&ext_node_is_dir(node)&&unlikely((r=ext_dir_set_parent(node,new_dir->ino))!=0))goto corrupt;
+	if(unlikely((r=ext_dir_delete(old_dir,&src))!=0))goto corrupt;
+	if(ext_node_is_dir(node)&&(cross||victim)){
+		if(old_dir->links)old_dir->links--;
+		if(cross&&!victim)new_dir->links++;
+		if(unlikely((r=ext_inode_sync(old_dir))!=0))goto corrupt;
+		if(cross&&unlikely((r=ext_inode_sync(new_dir))!=0))goto corrupt;
+	}
+	node->parent_ino=new_dir->ino;
+	strlcpy(node->name,name,sizeof(node->name));
+success:
+	if(cross){
+		old_parent_file=fo->parent;
+		fo->parent=file_ref(folder);
+	}
+	strlcpy(fo->name,name,sizeof(fo->name));
+	r=0;goto out;
+corrupt:
+	if(published){
+		log_error("rename of inode %u was only partially committed",node->ino);
+		sb->read_only=true;
+	}
+out:
+	if(victim)ext_node_unref_locked(victim);
+	if(old_dir)ext_node_unref_locked(old_dir);
+	mutex_unlock(&sb->lock);
+	if(old_parent_file)file_unref(old_parent_file);
+	return r;
+}
+
+static int ext_move_cb(file*fo,file*folder){
+	if(unlikely(!ext_file_node(fo)))RET(EINVAL);
+	return ext_rename_cb(fo,folder,fo->name);
+}
+
+static int ext_sync_cb(filesystem*fs){
+	ext_super*sb=fs?fs->userdata:NULL;
+	int r;
+	if(unlikely(!sb))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	r=ext_super_sync(sb,false);
+	if(!r)r=ext_flush_media(sb);
+	mutex_unlock(&sb->lock);
+	return r;
+}
+
+static int ext_statfs_cb(filesystem*fs,struct statfs*st){
+	ext_super*sb=fs?fs->userdata:NULL;
+	if(unlikely(!sb||!st))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	st->f_type=EXT_MAGIC;
+	st->f_bsize=sb->block_size;
+	st->f_frsize=sb->block_size;
+	st->f_blocks=sb->blocks_count;
+	st->f_bfree=sb->free_blocks;
+	st->f_bavail=sb->free_blocks>sb->reserved_blocks?
+		sb->free_blocks-sb->reserved_blocks:0;
+	st->f_files=sb->inode_count;
+	st->f_ffree=sb->free_inodes;
+	st->f_namelen=255;
+	if(sb->read_only)st->f_flags|=ST_RDONLY;
+	mutex_unlock(&sb->lock);
+	return 0;
+}
+
+#define EXT_DRIVER(_name) { \
+	.name=_name, \
+	.sign=EXT_MAGIC, \
+	.requires_device=true, \
+	.fs_probe=ext_probe, \
+	.fs_mount=ext_super_mount, \
+	.fs_umount=ext_super_umount, \
+	.fs_sync=ext_sync_cb, \
+	.fs_statfs=ext_statfs_cb, \
+	.fs_open=ext_open_cb, \
+	.fs_create=ext_create_cb, \
+	.fs_close=ext_close_cb, \
+	.fs_remove=ext_remove_cb, \
+	.fs_symlink=ext_symlink_cb, \
+	.fs_readlink=ext_readlink_cb, \
+	.fs_move=ext_move_cb, \
+	.fs_rename=ext_rename_cb, \
+	.fs_read=ext_file_read, \
+	.fs_write=ext_file_write, \
+	.fs_readdir=ext_readdir_cb, \
+	.fs_truncate=ext_file_truncate, \
+	.fs_get_size=ext_file_get_size, \
+	.fs_get_metadata=ext_file_get_metadata, \
+	.fs_check_metadata=ext_file_check_metadata, \
+	.fs_set_metadata=ext_file_set_metadata, \
+	.fs_get_label=ext_get_label, \
+	.fs_set_label=ext_set_label, \
+}
+
+fs_driver ext4_driver=EXT_DRIVER("ext4");
+static fs_driver ext3_driver=EXT_DRIVER("ext3");
+static fs_driver ext2_driver=EXT_DRIVER("ext2");
+REGISTER_FILESYSTEM_DRIVER(ext4_driver);
+REGISTER_FILESYSTEM_DRIVER(ext3_driver);
+REGISTER_FILESYSTEM_DRIVER(ext2_driver);

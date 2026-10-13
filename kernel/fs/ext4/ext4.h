@@ -6,8 +6,8 @@
  * Small ext2/ext3/ext4 disk-format driver.
  */
 
-#ifndef _KERNEL_FS_EXT4_INTERNAL_H
-#define _KERNEL_FS_EXT4_INTERNAL_H
+#ifndef KERNEL_FS_EXT4_EXT4_H
+#define KERNEL_FS_EXT4_EXT4_H
 #define TAG "ext4"
 #include<assert.h>
 #include<errno.h>
@@ -20,14 +20,16 @@
 #include<string.h>
 #include<sys/stat.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/filesystem.h>
-#include<kernel/block.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/metadata.h>
+#include<kernel/storage/block.h>
+#include<kernel/storage/block-registry.h>
 
 #define EXT_MAGIC                 0xef53
 #define EXT_ROOT_INO              2U
@@ -133,9 +135,11 @@ struct ext_node{
 
 struct ext_super{
 	gendisk*disk;
+	uint64_t media_generation;
 	filesystem*fs;
 	mutex lock;
 	bool claimed;
+	bool shared_claim;
 	bool read_only;
 	bool has_filetype;
 	bool has_extents;
@@ -265,14 +269,16 @@ header_func bool ext_fixed_metadata_block(ext_super*sb,uint64_t block){
 
 extern int ext_raw_read(ext_super*sb,uint64_t off,void*data,size_t len);
 extern int ext_raw_write(ext_super*sb,uint64_t off,const void*data,size_t len);
+extern int ext_check_media(ext_super*sb);
+extern int ext_flush_media(ext_super*sb);
 extern int ext_block_read(ext_super*sb,uint64_t block,void*data);
 extern int ext_block_write(ext_super*sb,uint64_t block,const void*data);
 extern int ext_super_sync(ext_super*sb,bool clean);
 extern int ext_group_sync(ext_super*sb,uint32_t group);
 extern int ext_inode_read(ext_super*sb,uint32_t ino,ext_node*node);
+extern int ext_inode_location(ext_super*sb,uint32_t ino,uint64_t*off,uint32_t*group_out,uint32_t*index_out);
 extern int ext_inode_sync(ext_node*node);
-extern int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,
-	const char*name,ext_node**out);
+extern int ext_inode_alloc(ext_super*sb,uint16_t mode,uint32_t parent,const char*name,ext_node**out);
 extern int ext_inode_release(ext_node*node);
 extern ext_node*ext_node_get(ext_super*sb,uint32_t ino,uint32_t parent,const char*name);
 extern ext_node*ext_node_ref(ext_node*node);
@@ -281,25 +287,42 @@ extern void ext_attach(file*fo,ext_node*node);
 extern int ext_super_mount(filesystem*fs,file*root);
 extern int ext_super_umount(filesystem*fs);
 extern int ext_mount(file*at,gendisk*disk,const char*name,filesystem**out);
+extern int ext_read_groups(ext_super*sb);
 
 extern int ext_block_alloc(ext_super*sb,uint64_t*block);
 extern int ext_block_free(ext_super*sb,uint64_t block);
-extern int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,
-	bool*unwritten);
+extern bool ext_data_block(ext_super*sb,uint64_t block);
+extern void ext_node_del_sector(ext_node*node);
+extern int ext_extent_header(const uint8_t*raw,size_t bytes,unsigned expected,uint16_t*entries,uint16_t*depth);
+extern void ext_extent_root_load(ext_node*node,uint8_t raw[60]);
+extern void ext_extent_root_store(ext_node*node,const uint8_t raw[60]);
+extern int ext_classic_clear_one(ext_node*node,uint32_t logical);
+extern int ext_classic_drop_all(ext_node*node);
+extern int ext_map_block(ext_node*node,uint32_t logical,bool create,uint64_t*physical,bool*unwritten);
 extern int ext_drop_blocks(ext_node*node,uint64_t first,bool all);
 extern int ext_file_read(file*fo,void*buff,size_t len,size_t*done);
 extern int ext_file_write(file*fo,const void*buff,size_t len,size_t*done);
 extern int ext_file_truncate(file*fo,size_t size);
 extern int ext_file_get_size(file*fo,size_t*size);
+extern int ext_file_get_metadata(file*fo,file_metadata*metadata);
+extern int ext_file_check_metadata(file*fo,const file_metadata*metadata);
+extern int ext_file_set_metadata(file*fo,const file_metadata*metadata);
+extern int ext_get_label(filesystem*fs,char*label,size_t capacity);
+extern int ext_set_label(filesystem*fs,const char*label);
+extern void ext_inode_initialize_times(ext_super*sb,uint8_t*raw);
 
 extern int ext_dir_find(ext_node*dir,const char*name,ext_dirloc*out);
 extern int ext_dir_nth(ext_node*dir,size_t index,ext_dirloc*out);
-extern int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,
-	ext_dirloc*out);
+extern int ext_dir_add(ext_node*dir,const char*name,uint32_t ino,uint8_t type,ext_dirloc*out);
 extern int ext_dir_delete(ext_node*dir,const ext_dirloc*loc);
 extern int ext_dir_replace(ext_node*dir,const ext_dirloc*loc,uint32_t ino,uint8_t type);
 extern int ext_dir_empty(ext_node*dir);
 extern int ext_dir_set_parent(ext_node*dir,uint32_t parent);
+extern uint8_t ext_node_file_type(ext_node*node);
+extern int ext_open_cb(file*parent,file**out,const char*name,file_flag flag);
+extern int ext_create_cb(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
+extern int ext_symlink_cb(file*parent,file**out,const char*name,const char*target);
+extern int ext_readlink_cb(file*fo,char*target,size_t len,size_t*used);
 
 extern fs_driver ext4_driver;
 extern int ext_probe(void*source,bool*match);

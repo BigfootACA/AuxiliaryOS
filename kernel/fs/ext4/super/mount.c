@@ -1,0 +1,191 @@
+#include"../ext4.h"
+
+static void ext_release_claim(ext_super*sb,filesystem*fs){
+	if(unlikely(!sb||!sb->claimed))return;
+	if(sb->shared_claim)blk_release_shared(sb->disk);
+	else blk_release(sb->disk,fs);
+	sb->claimed=false;
+}
+
+static int ext_validate_super(ext_super*sb){
+	uint64_t disk_bytes,fs_bytes,gdt_off,gdt_bytes;
+	uint64_t data_blocks,groups_by_blocks,groups_by_inodes;
+	uint32_t log,rev;
+	const uint32_t supported_incompat=EXT_INCOMPAT_FILETYPE|
+		EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_EXTENTS|EXT_INCOMPAT_64BIT|
+		EXT_INCOMPAT_FLEX_BG|EXT_INCOMPAT_CSUM_SEED;
+	const uint32_t understood_ro=EXT_RO_SPARSE_SUPER|EXT_RO_LARGE_FILE|
+		EXT_RO_BTREE_DIR|EXT_RO_HUGE_FILE|EXT_RO_GDT_CSUM|EXT_RO_DIR_NLINK|
+		EXT_RO_EXTRA_ISIZE|EXT_RO_QUOTA|EXT_RO_METADATA_CSUM|EXT_RO_READONLY|
+		EXT_RO_PROJECT|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT;
+	if(unlikely(ext_get_le16(sb->raw_super+56)!=EXT_MAGIC))RET(EINVAL);
+	log=ext_get_le32(sb->raw_super+24);
+	if(unlikely(log>6))RET(EINVAL);
+	sb->block_size=EXT_MIN_BLOCK_SIZE<<log;
+	if(unlikely(sb->block_size>EXT_MAX_BLOCK_SIZE))RET(EINVAL);
+	sb->inode_count=ext_get_le32(sb->raw_super);
+	sb->blocks_count=ext_get_le32(sb->raw_super+4);
+	sb->first_data_block=ext_get_le32(sb->raw_super+20);
+	sb->blocks_per_group=ext_get_le32(sb->raw_super+32);
+	sb->inodes_per_group=ext_get_le32(sb->raw_super+40);
+	rev=ext_get_le32(sb->raw_super+76);
+	if(unlikely(rev>1))RET(ENOTSUP);
+	sb->first_ino=rev?ext_get_le32(sb->raw_super+84):11;
+	sb->inode_size=rev?ext_get_le16(sb->raw_super+88):EXT_GOOD_OLD_INODE_SIZE;
+	sb->compat=ext_get_le32(sb->raw_super+92);
+	sb->incompat=ext_get_le32(sb->raw_super+96);
+	sb->ro_compat=ext_get_le32(sb->raw_super+100);
+	sb->has_filetype=has_bit(sb->incompat,EXT_INCOMPAT_FILETYPE);
+	sb->has_extents=has_bit(sb->incompat,EXT_INCOMPAT_EXTENTS);
+	sb->has_64bit=has_bit(sb->incompat,EXT_INCOMPAT_64BIT);
+	if(sb->has_64bit)sb->blocks_count|=(uint64_t)ext_get_le32(sb->raw_super+336)<<32;
+	sb->free_blocks=ext_get_le32(sb->raw_super+12);
+	if(sb->has_64bit)sb->free_blocks|=(uint64_t)ext_get_le32(sb->raw_super+344)<<32;
+	sb->reserved_blocks=ext_get_le32(sb->raw_super+8);
+	if(sb->has_64bit)
+		sb->reserved_blocks|=(uint64_t)ext_get_le32(sb->raw_super+340)<<32;
+	sb->free_inodes=ext_get_le32(sb->raw_super+16);
+	sb->reserved_gdt_blocks=sb->compat&EXT_COMPAT_RESIZE_INODE?
+		ext_get_le16(sb->raw_super+206):0;
+	if(unlikely(!sb->inode_count||!sb->blocks_count||!sb->blocks_per_group||!sb->inodes_per_group))RET(EINVAL);
+	if(unlikely(sb->first_ino<=EXT_ROOT_INO||sb->first_ino>sb->inode_count))RET(EINVAL);
+	if(unlikely(sb->block_size==1024?sb->first_data_block!=1:sb->first_data_block!=0))RET(EINVAL);
+	if(unlikely(sb->blocks_per_group>sb->block_size*8U||sb->inodes_per_group>sb->block_size*8U))RET(EINVAL);
+	if(unlikely(sb->inode_size<EXT_GOOD_OLD_INODE_SIZE||sb->inode_size>sb->block_size||(sb->inode_size&(sb->inode_size-1))))RET(EINVAL);
+	if(unlikely((uint64_t)sb->inodes_per_group*sb->inode_size>(uint64_t)sb->blocks_per_group*sb->block_size))RET(EINVAL);
+	if(unlikely(sb->incompat&~supported_incompat))RET(ENOTSUP);
+	if(unlikely(sb->ro_compat&EXT_RO_BIGALLOC))RET(ENOTSUP);
+	if(unlikely(sb->incompat&EXT_INCOMPAT_META_BG))RET(ENOTSUP);
+	if(sb->ro_compat&~understood_ro)sb->read_only=true;
+	if(sb->ro_compat&(EXT_RO_GDT_CSUM|EXT_RO_METADATA_CSUM|EXT_RO_READONLY|
+		EXT_RO_DIR_NLINK|EXT_RO_QUOTA|EXT_RO_VERITY|EXT_RO_ORPHAN_PRESENT))
+		sb->read_only=true;
+	/* A clean journaled volume can be updated synchronously without replay. */
+	if(sb->compat&EXT_COMPAT_ORPHAN_FILE)sb->read_only=true;
+	if(sb->incompat&(EXT_INCOMPAT_RECOVER|EXT_INCOMPAT_CSUM_SEED))sb->read_only=true;
+	if(sb->disk->read_only)sb->read_only=true;
+	sb->desc_size=sb->has_64bit?ext_get_le16(sb->raw_super+254):32;
+	if(!sb->desc_size)sb->desc_size=32;
+	if(unlikely(sb->desc_size<(sb->has_64bit?64U:32U)||sb->desc_size>sb->block_size||(sb->desc_size&(sb->desc_size-1))))RET(EINVAL);
+	if(unlikely(sb->blocks_count<=sb->first_data_block))RET(EINVAL);
+	data_blocks=sb->blocks_count-sb->first_data_block;
+	groups_by_blocks=(data_blocks+sb->blocks_per_group-1)/sb->blocks_per_group;
+	groups_by_inodes=((uint64_t)sb->inode_count+sb->inodes_per_group-1)/sb->inodes_per_group;
+	if(unlikely(!groups_by_blocks||groups_by_blocks!=groups_by_inodes||groups_by_blocks>UINT32_MAX))RET(EINVAL);
+	sb->group_count=(uint32_t)groups_by_blocks;
+	if(unlikely(sb->free_blocks>sb->blocks_count||sb->reserved_blocks>sb->blocks_count||sb->free_inodes>sb->inode_count))RET(EINVAL);
+	if(unlikely(sb->group_count>UINT64_MAX/sb->desc_size))RET(EOVERFLOW);
+	gdt_bytes=(uint64_t)sb->group_count*sb->desc_size;
+	sb->gdt_blocks=(uint32_t)((gdt_bytes+sb->block_size-1)/sb->block_size);
+	if(unlikely(sb->reserved_gdt_blocks>sb->block_size/4U||(uint64_t)1+sb->gdt_blocks+sb->reserved_gdt_blocks>sb->blocks_per_group))
+		RET(EINVAL);
+	if(unlikely(sb->disk->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE))RET(EOVERFLOW);
+	disk_bytes=sb->disk->capacity*BLOCK_SECTOR_SIZE;
+	if(unlikely(sb->blocks_count>disk_bytes/sb->block_size))RET(EIO);
+	fs_bytes=sb->blocks_count*sb->block_size;
+	gdt_off=(uint64_t)(sb->first_data_block+1)*sb->block_size;
+	if(unlikely(gdt_off>fs_bytes||gdt_bytes>fs_bytes-gdt_off))RET(EINVAL);
+	return 0;
+}
+
+static int ext_mount_initial(filesystem*fs,file*root){
+	ext_super*sb;
+	ext_node*n,*next;
+	gendisk*disk=fs?fs->source:NULL;
+	uint16_t state;
+	int r;
+	if(unlikely(!fs||!root||!disk))RET(EINVAL);
+	fs->dev=disk->dev;
+	if(unlikely(!(sb=zalloc(sizeof(*sb)))))RET(ENOMEM);
+	sb->disk=disk,sb->fs=fs;
+	sb->media_generation=blk_disk_media_generation(disk);
+	sb->read_only=has_bit(fs->mount_flags,MS_RDONLY);
+	sb->shared_claim=sb->read_only;
+	mutex_init(&sb->lock,"ext4");
+	r=sb->shared_claim?blk_claim_shared(disk):blk_claim(disk,fs);
+	if(unlikely(r!=0))goto fail;
+	sb->claimed=true;
+	if(unlikely((r=ext_raw_read(sb,1024,sb->raw_super,sizeof(sb->raw_super)))!=0))goto fail;
+	if(unlikely((r=ext_validate_super(sb))!=0))goto fail;
+	state=ext_get_le16(sb->raw_super+58);
+	sb->mounted_dirty=!(state&EXT_VALID_FS)||has_bit(state,EXT_ERROR_FS);
+	if(sb->mounted_dirty)sb->read_only=true;
+	if(sb->read_only)fs->mount_flags|=MS_RDONLY;
+	if(unlikely((r=ext_read_groups(sb))!=0))goto fail;
+	if(unlikely(!(sb->root=ext_node_get(sb,EXT_ROOT_INO,EXT_ROOT_INO,"")))){
+		r=EIO;
+		goto fail;
+	}
+	if(unlikely(!ext_node_is_dir(sb->root)||!sb->root->links||sb->root->size<sb->block_size)){
+		r=EINVAL;
+		goto fail;
+	}
+	fs->userdata=sb;
+	ext_attach(root,sb->root);
+	root->type=FILE_FOLDER;
+	if(!sb->read_only){
+		if(unlikely((r=ext_super_sync(sb,false))!=0))goto attached_fail;
+		if(unlikely((r=ext_flush_media(sb))!=0))goto attached_fail;
+	}
+	if(fs->anonymous)
+		log_debug("opened direct %s ext volume %s%s",fs->drv->name,fs->source_name,sb->read_only?", read-only":"");
+	else log_info("mounted %s ext volume: %u byte blocks, %u groups%s",fs->name,sb->block_size,sb->group_count,sb->read_only?" (read-only)":"");
+	return 0;
+attached_fail:
+	root->userdata=NULL;
+	ext_node_unref_locked(sb->root);
+	ext_node_unref_locked(sb->root);
+	fs->userdata=NULL;
+fail:
+	ext_release_claim(sb,fs);
+	for(n=sb->nodes;n;n=next){
+		next=n->next;
+		free(n);
+	}
+	free(sb->groups);
+	free(sb);
+	return r;
+}
+
+int ext_super_mount(filesystem*fs,file*root){
+	ext_super*sb;
+	if(unlikely(!fs||!root))RET(EINVAL);
+	if(!(sb=fs->userdata))return ext_mount_initial(fs,root);
+	mutex_lock(&sb->lock);
+	ext_attach(root,sb->root);
+	root->type=FILE_FOLDER;
+	mutex_unlock(&sb->lock);
+	return 0;
+}
+
+int ext_super_umount(filesystem*fs){
+	ext_super*sb=fs?fs->userdata:NULL;
+	ext_node*n,*next;
+	int r=0;
+	if(unlikely(!sb))RET(EINVAL);
+	mutex_lock(&sb->lock);
+	if(!sb->read_only){
+		r=ext_super_sync(sb,true);
+		if(!r)r=ext_flush_media(sb);
+	}
+	if(sb->root){
+		ext_node_unref_locked(sb->root);
+		sb->root=NULL;
+	}
+	for(n=sb->nodes;n;n=next){
+		next=n->next;
+		free(n);
+	}
+	sb->nodes=NULL;
+	mutex_unlock(&sb->lock);
+	ext_release_claim(sb,fs);
+	free(sb->groups);
+	free(sb);
+	fs->userdata=NULL;
+	return r;
+}
+
+int ext_mount(file*at,gendisk*disk,const char*name,filesystem**out){
+	if(unlikely(!at||!disk))RET(EINVAL);
+	return filesystem_mount(at,"ext4",name?:disk->name,disk,out);
+}

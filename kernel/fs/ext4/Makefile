@@ -1,6 +1,10 @@
-target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/super.c.o
-target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/map.c.o
-target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/dir.c.o
+include $(TOPDIR)/kernel/fs/ext4/super/Makefile
+include $(TOPDIR)/kernel/fs/ext4/map/Makefile
+include $(TOPDIR)/kernel/fs/ext4/dir/Makefile
+target-kernel-fs-ext4 += $(target-kernel-fs-ext4-super)
+target-kernel-fs-ext4 += $(target-kernel-fs-ext4-map)
+target-kernel-fs-ext4 += $(target-kernel-fs-ext4-dir)
+target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/metadata.c.o
 target-kernel-fs-ext4 += $(O)/kernel/fs/ext4/probe.c.o
 $(O)/kernel/fs/ext4/builtin.a: $(target-kernel-fs-ext4)
 target-kernel-fs += $(O)/kernel/fs/ext4/builtin.a
