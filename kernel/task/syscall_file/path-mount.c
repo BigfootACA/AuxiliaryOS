@@ -1,0 +1,466 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * File descriptor system calls
+ *
+ * Two translations run through everything here. The filesystem core returns
+ * a *positive* errno and reports byte counts through an out parameter; a
+ * syscall returns a *negative* errno or the count itself. And a short read
+ * or write is success at both layers, never an error.
+ *
+ */
+
+// esr.h before context.h: it is what gives cpu_context its decoded esr view
+#include<defines.h>
+#include<assert.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<fcntl.h>
+#include<sys/mount.h>
+#include<sys/stat.h>
+#include<sys/statfs.h>
+#include<termios.h>
+#include<reference/esr.h>
+#include<context.h>
+#include"../task.h"
+#undef LOG_PREFIX
+#define LOG_PREFIX "syscall: "
+#include<stdio.h>
+#include<platform.h>
+// sections.h has to come first, initdata.h only defines INITDATA with it
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+#include<kernel/task/fd.h>
+#include<kernel/storage/block.h>
+#include<kernel/fs/pipe.h>
+#include"syscall-file-private.h"
+
+// the address space of the calling task, NULL when it has none
+mm_struct*syscall_file_mm(void){
+	task*t=task_current();
+	return t?t->mm:NULL;
+}
+
+/* Validate the whole writable userspace interval, including an unused tail. */
+bool syscall_file_user_write_range(mm_struct*mm,uintn_t start,size_t len){
+	vm_area*area;
+	uintn_t end,cur;
+	if(!len)return true;
+	if(unlikely(!mm||start<VIRT_USER_START||len>UINTN_MAX-start))return false;
+	end=start+len;
+	if(unlikely(end>VIRT_USER_END))return false;
+	for(cur=start;cur<end;cur=MIN(end,area->end)){
+		if(unlikely(!(area=mm_find_area(mm,cur))||!has_bit(area->prot,VM_WRITE)||area->end<=cur))return false;
+	}
+	return true;
+}
+
+static int path_parent(uintn_t dirfd,char*path,file**parent,char**leaf){
+	int r;
+	char*slash,*dirpath;
+	file*base=NULL,*dir=NULL;
+	if(unlikely(!path||!path[0]||!parent||!leaf))RET(ENOENT);
+	*parent=NULL,*leaf=NULL;
+	slash=strrchr(path,'/');
+	if(!slash){
+		if(unlikely((r=syscall_file_dirfd_base(dirfd,path,&dir))!=0))RET(r);
+		*parent=dir,*leaf=path;
+		return 0;
+	}
+	if(unlikely(!slash[1]))RET(ENOENT);
+	*leaf=slash+1;
+	if(slash==path)dirpath="/";
+	else *slash=0,dirpath=path;
+	if(unlikely((r=syscall_file_dirfd_base(dirfd,dirpath,&base))!=0))RET(r);
+	r=file_open(base,&dir,dirpath,FILE_PATH|FILE_DIR);
+	file_unref(base);
+	if(unlikely(r!=0))RET(r);
+	*parent=dir;
+	return 0;
+}
+
+/*
+ * Linux open flags into the core's file_flag. O_RDONLY is zero, so the
+ * access mode has to be switched on rather than tested bit by bit.
+ */
+file_flag syscall_file_oflags_to_file(uintn_t flags){
+	file_flag f=0;
+	if(has_bit(flags,O_PATH)){
+		f=FILE_PATH;
+		if(has_bit(flags,O_DIRECTORY))f|=FILE_DIR;
+		if(has_bit(flags,O_NOFOLLOW))f|=FILE_NOFOLLOW;
+		return f;
+	}
+	switch(flags&O_ACCMODE){
+		case O_WRONLY:f|=FILE_WRITE;break;
+		case O_RDWR:f|=FILE_RW;break;
+		default:f|=FILE_READ;break;
+	}
+	if(has_bit(flags,O_CREAT))f|=FILE_CREATE;
+	if(has_bit(flags,O_EXCL))f|=FILE_EXCL;
+	if(has_bit(flags,O_DIRECTORY))f|=FILE_DIR;
+	if(has_bit(flags,O_APPEND))f|=FILE_APPEND;
+	if(has_bit(flags,O_NONBLOCK))f|=FILE_NONBLOCK;
+	if(has_bit(flags,O_NOFOLLOW))f|=FILE_NOFOLLOW;
+	if(has_bit(flags,O_NOCTTY))f|=FILE_NOCTTY;
+	return f;
+}
+
+// and back again, for F_GETFL
+uintn_t syscall_file_to_oflags(file_flag f){
+	uintn_t o=O_RDONLY;
+	if(has_bit(f,FILE_WRITE))o=has_bit(f,FILE_READ)?O_RDWR:O_WRONLY;
+	if(has_bit(f,FILE_APPEND))o|=O_APPEND;
+	if(has_bit(f,FILE_NONBLOCK))o|=O_NONBLOCK;
+	if(has_bit(f,FILE_PATH))o|=O_PATH;
+	return o;
+}
+
+/* Resolve the directory from which a path starts, taking one reference. */
+int syscall_file_dirfd_base(uintn_t dirfd,const char*path,file**out){
+	file*base;
+	task*t=task_current();
+	if(unlikely(!path||!out))RET(EINVAL);
+	*out=NULL;
+	if(path[0]=='/'||file_path_is_url(path)){
+		if(unlikely(!(base=filesystem_get_root())))RET(ENOENT);
+		base=file_ref(base);
+	}else if((intn_t)dirfd==AT_FDCWD){
+		base=t&&t->cwd?file_ref(t->cwd):file_ref(filesystem_get_root());
+		if(unlikely(!base))RET(ENOENT);
+	}else if(unlikely(!(base=fd_get((int)dirfd))))RET(EBADF);
+	if(unlikely(base->type!=FILE_FOLDER)){
+		file_unref(base);
+		RET(ENOTDIR);
+	}
+	*out=base;
+	return 0;
+}
+
+static intn_t sys_getcwd(uintn_t buf,uintn_t len,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	char path[FILE_PATH_MAX];
+	size_t used;
+	task*t=task_current();
+	mm_struct*mm=syscall_file_mm();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t||!t->cwd||!mm)return -ENOENT;
+	if(!buf||len==0)return -EINVAL;
+	if(!file_get_path(t->cwd,path,sizeof(path)))return -ERANGE;
+	used=strlen(path)+1;
+	if(used>len)return -ERANGE;
+	if(mm_copy_to_user(mm,buf,path,used)!=0)return -EFAULT;
+	return (intn_t)used;
+}
+
+static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*dir=NULL,*old;
+	task*t=task_current();
+	mm_struct*mm=syscall_file_mm();
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t||!mm)return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
+	r=file_open(base,&dir,name,FILE_PATH|FILE_DIR);
+	file_unref(base);
+	if(r!=0)return -r;
+	old=t->cwd,t->cwd=dir;
+	if(old)file_unref(old);
+	return 0;
+}
+
+#define MOUNT_KNOWN_FLAGS ( \
+	MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_SYNCHRONOUS|MS_REMOUNT| \
+	MS_MANDLOCK|MS_DIRSYNC|MS_NOSYMFOLLOW|MS_NOATIME|MS_NODIRATIME| \
+	MS_BIND|MS_MOVE|MS_REC|MS_SILENT|MS_POSIXACL|MS_UNBINDABLE| \
+	MS_PRIVATE|MS_SLAVE|MS_SHARED|MS_RELATIME|MS_KERNMOUNT| \
+	MS_I_VERSION|MS_STRICTATIME|MS_LAZYTIME|MS_SUBMOUNT| \
+	MS_NOREMOTELOCK|MS_NOSEC|MS_BORN|MS_ACTIVE|MS_NOUSER \
+)
+
+#define MOUNT_UNSUPPORTED_FLAGS ( \
+	MS_REMOUNT|MS_BIND|MS_MOVE|MS_REC|MS_UNBINDABLE|MS_PRIVATE|MS_SLAVE| \
+	MS_SHARED|MS_KERNMOUNT|MS_SUBMOUNT|MS_NOREMOTELOCK|MS_NOSEC| \
+	MS_BORN|MS_ACTIVE|MS_NOUSER|MS_MANDLOCK|MS_POSIXACL|MS_I_VERSION| \
+	MS_SYNCHRONOUS|MS_DIRSYNC|MS_RELATIME|MS_STRICTATIME|MS_LAZYTIME \
+)
+
+static int mount_flags_validate(unsigned long*value){
+	unsigned long flags;
+	if(unlikely(!value))RET(EINVAL);
+	flags=*value;
+	/* Linux still accepts the old magic prefix and removes it before use. */
+	if((flags&MS_MGC_MSK)==MS_MGC_VAL)flags&=~MS_MGC_MSK;
+	if(flags&~MOUNT_KNOWN_FLAGS)RET(EINVAL);
+	if(flags&MOUNT_UNSUPPORTED_FLAGS)RET(EOPNOTSUPP);
+	*value=flags;
+	return 0;
+}
+
+static intn_t sys_mount(
+	uintn_t source,uintn_t target,uintn_t type,uintn_t raw_flags,
+	uintn_t data,uintn_t a5
+){
+	int r;
+	unsigned long flags=(unsigned long)raw_flags;
+	char source_name[FILE_PATH_MAX],target_name[FILE_PATH_MAX];
+	char options[FILE_PATH_MAX];
+	char type_name[FILE_NAME_MAX];
+	file*base=NULL,*at=NULL,*device=NULL;
+	gendisk*disk=NULL;
+	bool block_backed,is_9p;
+	mm_struct*mm=syscall_file_mm();
+	(void)a5;
+	if(!mm)return -EFAULT;
+	if(unlikely((r=mount_flags_validate(&flags))!=0))return -r;
+	if(!target||!type)return -EFAULT;
+	if((r=mm_copy_str_from_user(mm,target_name,target,sizeof(target_name)))!=0)
+		return -r;
+	if((r=mm_copy_str_from_user(mm,type_name,type,sizeof(type_name)))!=0)
+		return -r;
+	memzero(source_name,sizeof(source_name));
+	if(source&&(r=mm_copy_str_from_user(
+		mm,source_name,source,sizeof(source_name)
+	))!=0)return -r;
+	memzero(options,sizeof(options));
+	if(data&&(r=mm_copy_str_from_user(mm,options,data,sizeof(options)))!=0)
+		return -r;
+	/* No current driver parses filesystem-specific mount data. */
+	if(options[0])return -EOPNOTSUPP;
+	is_9p=!strcmp(type_name,"9p");
+	if(!strcmp(type_name,"vfat")||!strcmp(type_name,"msdos"))
+		strlcpy(type_name,"fat",sizeof(type_name));
+	fs_driver*driver=fs_driver_lookup(type_name);
+	if(!driver)return -ENODEV;
+	block_backed=driver->requires_device;
+	if(strcmp(type_name,"tmpfs")&&!block_backed&&!is_9p)
+		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;
+	if((r=syscall_file_dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;
+	r=file_open(base,&at,target_name,FILE_PATH|FILE_DIR);
+	file_unref(base),base=NULL;
+	if(r!=0)return -r;
+	if(block_backed){
+		if(!source||!source_name[0]){
+			r=ENODEV;
+			goto done;
+		}
+		if((r=syscall_file_dirfd_base(AT_FDCWD,source_name,&base))!=0)goto done;
+		r=file_open(base,&device,source_name,FILE_READ);
+		file_unref(base),base=NULL;
+		if(r!=0)goto done;
+		if(device->type!=FILE_BLOCK||!(disk=device->private)){
+			r=ENOTBLK;
+			goto done;
+		}
+		r=filesystem_mount_ex(
+			at,type_name,source_name,disk,flags,options[0]?options:NULL,NULL
+		);
+	}else if(is_9p)r=filesystem_mount_ex(
+		at,"9p",source_name[0]?source_name:"9p",NULL,
+		flags,options[0]?options:NULL,NULL
+	);else r=filesystem_mount_ex(
+		at,"tmpfs",source_name[0]?source_name:"tmpfs",NULL,
+		flags,options[0]?options:NULL,NULL
+	);
+done:
+	if(base)file_unref(base);
+	if(device)file_unref(device);
+	file_unref(at);
+	return r==0?0:-r;
+}
+
+static intn_t sys_umount2(
+	uintn_t target,uintn_t flags,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5
+){
+	int r;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*at=NULL;
+	mm_struct*mm=syscall_file_mm();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(flags&~(MNT_FORCE|MNT_DETACH|MNT_EXPIRE|UMOUNT_NOFOLLOW))return -EINVAL;
+	if(flags)return -EOPNOTSUPP;
+	if(!mm||!target)return -EFAULT;
+	if((r=mm_copy_str_from_user(mm,name,target,sizeof(name)))!=0)return -r;
+	if((r=syscall_file_dirfd_base(AT_FDCWD,name,&base))!=0)return -r;
+	r=file_open(base,&at,name,FILE_PATH|FILE_DIR);
+	file_unref(base);
+	if(r!=0)return -r;
+	r=filesystem_umount(at);
+	file_unref(at);
+	return r==0?0:-r;
+}
+
+static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX],*leaf;
+	file*parent=NULL;
+	mm_struct*mm=syscall_file_mm();
+	(void)a3;(void)a4;(void)a5;
+	if(!mm)return -EFAULT;
+	if((r=mm_copy_str_from_user(mm,name,path,sizeof(name)))!=0)return -r;
+	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	r=file_mkdir(parent,NULL,leaf,(mode_t)mode&07777);
+	file_unref(parent);
+	return r==0?0:-r;
+}
+
+static intn_t sys_unlinkat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX];
+	file*base=NULL,*fo=NULL;
+	mm_struct*mm=syscall_file_mm();
+	(void)a3;(void)a4;(void)a5;
+	if(flags&~AT_REMOVEDIR)return -EINVAL;
+	if(!mm)return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
+	r=file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
+	file_unref(base);
+	if(r!=0)return -r;
+	if((flags&AT_REMOVEDIR)&&fo->type!=FILE_FOLDER)r=ENOTDIR;
+	else if(!(flags&AT_REMOVEDIR)&&fo->type==FILE_FOLDER)r=EISDIR;
+	else r=file_remove(fo);
+	file_unref(fo);
+	return r==0?0:-r;
+}
+
+static intn_t sys_renameat(uintn_t olddir,uintn_t oldpath,uintn_t newdir,uintn_t newpath,uintn_t a4,uintn_t a5){
+	int r;
+	char oldname[FILE_PATH_MAX],newname[FILE_PATH_MAX],*leaf;
+	file*base=NULL,*fo=NULL,*parent=NULL;
+	mm_struct*mm=syscall_file_mm();
+	(void)a4;(void)a5;
+	if(!mm)return -EFAULT;
+	if(mm_copy_str_from_user(mm,oldname,oldpath,sizeof(oldname))!=0)return -EFAULT;
+	if(mm_copy_str_from_user(mm,newname,newpath,sizeof(newname))!=0)return -EFAULT;
+	if((r=syscall_file_dirfd_base(olddir,oldname,&base))!=0)return -r;
+	r=file_open(base,&fo,oldname,FILE_PATH|FILE_NOFOLLOW);
+	file_unref(base);
+	if(r!=0)return -r;
+	if((r=path_parent(newdir,newname,&parent,&leaf))==0)
+		r=file_rename(fo,parent,leaf);
+	if(parent)file_unref(parent);
+	file_unref(fo);
+	return r==0?0:-r;
+}
+
+// ---------------------------------------------------------------- open
+
+static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,uintn_t a4,uintn_t a5){
+	int r,fd;
+	mm_struct*mm;
+	file*base=NULL,*fo=NULL;
+	char name[FILE_PATH_MAX];
+	file_flag flag=syscall_file_oflags_to_file(flags);
+	(void)a4;(void)a5;
+	if(!(mm=syscall_file_mm()))return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	/*
+	 * AT_FDCWD means "relative to the working directory". There is no
+	 * working directory yet, and file_open() already treats a NULL parent
+	 * as the root, which is the same thing for a process that has never
+	 * had one.
+	 */
+	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
+	r=file_open_mode(base,&fo,name,flag,(mode_t)mode&07777);
+	file_unref(base);
+	if(r!=0)return -r;
+	if(fo->type==FILE_SYMLINK&&!has_bit(flags,O_PATH)){
+		file_unref(fo);
+		return -ELOOP;
+	}
+	/*
+	 * O_TRUNC is not something the core's open understands, so it is a
+	 * separate step. A failure here still leaves a usable handle, so the
+	 * file is opened and only the truncation is reported.
+	 */
+	if(has_bit(flags,O_TRUNC)&&fo->type==FILE_NORMAL&&has_bit(flag,FILE_WRITE)){
+		if((r=file_truncate(fo,0))!=0){
+			file_unref(fo);
+			return -r;
+		}
+	}
+	if((fd=fd_install(fo,0,has_bit(flags,O_CLOEXEC)?FD_CLOEXEC:0))<0){
+		file_unref(fo);
+		return fd;
+	}
+	return fd;
+}
+
+static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX],*leaf;
+	file*parent=NULL;
+	file_type type;
+	mm_struct*mm;
+	(void)a4;(void)a5;
+	if(!(mm=syscall_file_mm()))return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	switch((mode_t)mode&S_IFMT){
+		case S_IFCHR:type=FILE_CHAR;break;
+		case S_IFBLK:type=FILE_BLOCK;break;
+		default:return -EINVAL;
+	}
+	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	r=file_mknod(parent,NULL,leaf,type,(mode_t)mode&07777,(dev_t)dev);
+	file_unref(parent);
+	return r==0?0:-r;
+}
+
+static intn_t sys_symlinkat(uintn_t target,uintn_t dirfd,uintn_t linkpath,uintn_t a3,uintn_t a4,uintn_t a5){
+	int r;
+	char to[FILE_PATH_MAX],name[FILE_PATH_MAX],*leaf;
+	file*parent=NULL;
+	mm_struct*mm;
+	(void)a3;(void)a4;(void)a5;
+	if(!(mm=syscall_file_mm()))return -EFAULT;
+	if(mm_copy_str_from_user(mm,to,target,sizeof(to))!=0)return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,linkpath,sizeof(name))!=0)return -EFAULT;
+	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
+	r=file_symlink(parent,NULL,leaf,to);
+	file_unref(parent);
+	return r==0?0:-r;
+}
+
+static intn_t sys_readlinkat(uintn_t dirfd,uintn_t path,uintn_t buf,uintn_t len,uintn_t a4,uintn_t a5){
+	int r;
+	char name[FILE_PATH_MAX],*target;
+	size_t used=0,cap;
+	file*base=NULL,*fo=NULL;
+	mm_struct*mm;
+	(void)a4;(void)a5;
+	if(unlikely(len==0))return -EINVAL;
+	if(!(mm=syscall_file_mm()))return -EFAULT;
+	if(mm_copy_str_from_user(mm,name,path,sizeof(name))!=0)return -EFAULT;
+	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
+	r=file_open(base,&fo,name,FILE_PATH|FILE_NOFOLLOW);
+	file_unref(base);
+	if(r!=0)return -r;
+	cap=MIN((size_t)len,(size_t)FILE_PATH_MAX);
+	if(unlikely(!(target=malloc(cap)))){
+		file_unref(fo);
+		return -ENOMEM;
+	}
+	r=file_readlink(fo,target,cap,&used);
+	file_unref(fo);
+	if(r==0&&used&&mm_copy_to_user(mm,buf,target,used)!=0)r=EFAULT;
+	free(target);
+	return r==0?(intn_t)used:-r;
+}
+
+REGISTER_SYSCALL(openat,SYS_openat,"openat",sys_openat);
+REGISTER_SYSCALL(getcwd,SYS_getcwd,"getcwd",sys_getcwd);
+REGISTER_SYSCALL(chdir,SYS_chdir,"chdir",sys_chdir);
+REGISTER_SYSCALL(mkdirat,SYS_mkdirat,"mkdirat",sys_mkdirat);
+REGISTER_SYSCALL(unlinkat,SYS_unlinkat,"unlinkat",sys_unlinkat);
+REGISTER_SYSCALL(renameat,SYS_renameat,"renameat",sys_renameat);
+REGISTER_SYSCALL(umount2,SYS_umount2,"umount2",sys_umount2);
+REGISTER_SYSCALL(mount,SYS_mount,"mount",sys_mount);
+REGISTER_SYSCALL(mknodat,SYS_mknodat,"mknodat",sys_mknodat);
+REGISTER_SYSCALL(symlinkat,SYS_symlinkat,"symlinkat",sys_symlinkat);
+REGISTER_SYSCALL(readlinkat,SYS_readlinkat,"readlinkat",sys_readlinkat);
