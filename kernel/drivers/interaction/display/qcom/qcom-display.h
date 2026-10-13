@@ -1,0 +1,78 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_QCOM_DISPLAY_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_QCOM_DISPLAY_H
+
+#include<defines.h>
+#include<assert.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/interaction/display/display.h>
+
+#define QCOM_DISPLAY_MAX_CLOCKS 16U
+#define QCOM_DISPLAY_MAX_PATHS  4U
+#define QCOM_DPU_MAX_PIPES      8U
+#define QCOM_DSI_DPHY_TIMING_COUNT 12U
+
+typedef struct qcom_mdss qcom_mdss;
+typedef struct qcom_dpu qcom_dpu;
+
+typedef struct qcom_dsi_phy_timing{
+	uint8_t clk_pre;
+	uint8_t clk_post;
+	uint8_t dphy_timing[QCOM_DSI_DPHY_TIMING_COUNT];
+	bool clk_pre_inc_by_2;
+	bool byte_intf_clk_div_2;
+	bool clk_pre_valid;
+	bool clk_post_valid;
+	bool dphy_timing_valid;
+}qcom_dsi_phy_timing;
+
+/* Private configure payload shared by the Qualcomm DSI host and PHY. */
+typedef struct qcom_dsi_phy_config{
+	uint64_t bit_rate;
+	uint64_t pixel_rate;
+	uint64_t esc_rate;
+	unsigned lanes;
+	bool cphy;
+	bool continuous_clock;
+	qcom_dsi_phy_timing*timing;
+}qcom_dsi_phy_config;
+
+typedef enum qcom_dpu_intf_type{
+	QCOM_DPU_INTF_NONE,
+	QCOM_DPU_INTF_DSI,
+	QCOM_DPU_INTF_DP,
+}qcom_dpu_intf_type;
+
+extern qcom_mdss*qcom_mdss_from_child(device*dev);
+extern display_pipeline*qcom_mdss_pipeline(qcom_mdss*mdss);
+extern int qcom_mdss_set_bus_vote(qcom_mdss*mdss,bool active);
+extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
+extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
+
+extern qcom_dpu*qcom_dpu_from_mdss(qcom_mdss*mdss);
+extern int qcom_dpu_create_sdm845_embedded(
+	qcom_mdss*mdss,device*dev,uintptr_t base,size_t length,unsigned irq,qcom_dpu**result
+);
+extern int qcom_dpu_destroy_embedded(qcom_dpu*dpu);
+extern int qcom_dpu_bind_output(
+	qcom_dpu*dpu,device*dev,qcom_dpu_intf_type type,unsigned intf_id,display_encoder*encoder,display_plane**plane,display_crtc**crtc
+);
+extern int qcom_dpu_bind_output_topology(
+	qcom_dpu*dpu,device*dev,qcom_dpu_intf_type type,unsigned intf_id,unsigned mixers,display_encoder*encoder,display_plane**plane,
+	display_crtc**crtc
+);
+extern int qcom_dpu_bind_output_graph(
+	qcom_dpu*dpu,device*dev,unsigned input_port,qcom_dpu_intf_type type,display_encoder*encoder,display_plane**plane,display_crtc**crtc
+);
+extern int qcom_dpu_bind_bonded_output_graph(
+	qcom_dpu*dpu,device*dev,of_node*secondary,unsigned input_port,qcom_dpu_intf_type type,display_encoder*encoder,display_plane**plane,display_crtc**crtc
+);
+extern int qcom_dpu_configure_output_dsc(
+	qcom_dpu*dpu,device*dev,display_encoder*encoder,const display_dsc_config*config,bool video
+);
+extern int qcom_dpu_configure_output_mode(qcom_dpu*dpu,device*dev,display_encoder*encoder,bool video);
+extern int qcom_dpu_unbind_output(qcom_dpu*dpu,device*dev,display_encoder*encoder);
+
+#endif

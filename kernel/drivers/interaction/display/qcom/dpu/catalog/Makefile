@@ -1,0 +1,9 @@
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/codename-platforms.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/msm.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/qcm.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/automotive.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/sdm.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/sc.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/sm.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/x1e.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/matches.c.o

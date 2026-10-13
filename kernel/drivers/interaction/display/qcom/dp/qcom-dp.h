@@ -1,0 +1,311 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_DP_QCOM_DP_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_DP_QCOM_DP_H
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include<stdlib.h>
+#include<limits.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/phy.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/task/sync.h>
+#include"../qcom-display.h"
+
+#define DP_MAX_CLOCKS                         8U
+#define DP_DEFAULT_MAX_RATE_KHZ               540000U
+#define DP_MAX_LINK_CANDIDATES                24U
+#define DP_STANDARD_RATE_COUNT                4U
+#define DP_AHB_MIN_SIZE                       0x034U
+#define DP_AUX_MIN_SIZE                       0x0c0U
+#define DP_LINK_MIN_SIZE                      0x400U
+#define DP_P0_MIN_SIZE                        0x08cU
+#define DP_LEGACY_AHB_OFFSET                  0x000U
+#define DP_LEGACY_AHB_SIZE                    0x200U
+#define DP_LEGACY_AUX_OFFSET                  0x200U
+#define DP_LEGACY_AUX_SIZE                    0x200U
+#define DP_LEGACY_LINK_OFFSET                 0x400U
+#define DP_LEGACY_LINK_SIZE                   0xc00U
+#define DP_LEGACY_P0_OFFSET                   0x1000U
+#define DP_LEGACY_P0_SIZE                     0x400U
+
+#define REG_DP_HW_VERSION                     0x000U
+#define REG_DP_SW_RESET                       0x010U
+#define DP_SW_RESET                           BIT(0)
+#define REG_DP_INTR_STATUS                    0x020U
+#define REG_DP_INTR_STATUS2                   0x024U
+
+#define DP_INTR_HPD                           BIT(0)
+#define DP_INTR_AUX_XFER_DONE                 BIT(3)
+#define DP_INTR_WRONG_ADDR                    BIT(6)
+#define DP_INTR_TIMEOUT                       BIT(9)
+#define DP_INTR_NACK_DEFER                    BIT(12)
+#define DP_INTR_WRONG_DATA_CNT                BIT(15)
+#define DP_INTR_I2C_NACK                      BIT(18)
+#define DP_INTR_I2C_DEFER                     BIT(21)
+#define DP_INTR_PLL_UNLOCKED                  BIT(24)
+#define DP_INTR_AUX_ERROR                     BIT(27)
+#define DP_INTR_READY_FOR_VIDEO               BIT(0)
+#define DP_INTR_IDLE_PATTERN_SENT             BIT(3)
+#define DP_INTR_FRAME_END                     BIT(6)
+#define DP_INTR_CRC_UPDATED                   BIT(9)
+#define DP_INTR_ACK_SHIFT                     1U
+#define DP_INTR_MASK_SHIFT                    2U
+#define DP_AUX_NATIVE_IRQS (DP_INTR_AUX_XFER_DONE|DP_INTR_WRONG_ADDR|DP_INTR_TIMEOUT|DP_INTR_NACK_DEFER|DP_INTR_WRONG_DATA_CNT)
+#define DP_AUX_I2C_IRQS (DP_INTR_I2C_NACK|DP_INTR_I2C_DEFER)
+#define DP_AUX_IRQS (DP_AUX_NATIVE_IRQS|DP_AUX_I2C_IRQS|DP_INTR_PLL_UNLOCKED|DP_INTR_AUX_ERROR)
+#define DP_STREAM_IRQS (DP_INTR_READY_FOR_VIDEO|DP_INTR_IDLE_PATTERN_SENT|DP_INTR_FRAME_END|DP_INTR_CRC_UPDATED)
+
+#define REG_DP_HPD_CTRL                       0x000U
+#define DP_HPD_CTRL_ENABLE                    BIT(0)
+#define REG_DP_HPD_INT_STATUS                 0x004U
+#define REG_DP_HPD_INT_ACK                    0x008U
+#define REG_DP_HPD_INT_MASK                   0x00cU
+#define DP_HPD_PLUG                           BIT(0)
+#define DP_HPD_IRQ                            BIT(1)
+#define DP_HPD_REPLUG                         BIT(2)
+#define DP_HPD_UNPLUG                         BIT(3)
+#define DP_HPD_IRQS (DP_HPD_PLUG|DP_HPD_IRQ|DP_HPD_REPLUG|DP_HPD_UNPLUG)
+#define DP_HPD_STATE_CONNECTED                0x40000000U
+#define DP_HPD_STATE_MASK                     0xe0000000U
+#define REG_DP_HPD_REFTIMER                   0x018U
+#define DP_HPD_REFTIMER_ENABLE                BIT(16)
+#define REG_DP_HPD_EVENT_TIME_0               0x01cU
+#define REG_DP_HPD_EVENT_TIME_1               0x020U
+#define DP_HPD_EVENT_TIME_0                   0x03e800faU
+#define DP_HPD_EVENT_TIME_1                   0x01f407d0U
+
+#define REG_DP_AUX_CTRL                       0x030U
+#define DP_AUX_CTRL_ENABLE                    BIT(0)
+#define DP_AUX_CTRL_RESET                     BIT(1)
+#define REG_DP_AUX_DATA                       0x034U
+#define DP_AUX_DATA_READ                      BIT(0)
+#define DP_AUX_DATA_OFFSET                    8U
+#define DP_AUX_DATA_INDEX_OFFSET              16U
+#define DP_AUX_DATA_INDEX_WRITE               BIT(31)
+#define REG_DP_AUX_TRANS_CTRL                 0x038U
+#define DP_AUX_TRANS_I2C                      BIT(8)
+#define DP_AUX_TRANS_GO                       BIT(9)
+#define DP_AUX_TRANS_NO_SEND_ADDR             BIT(10)
+#define DP_AUX_TRANS_NO_SEND_STOP             BIT(11)
+#define REG_DP_TIMEOUT_COUNT                  0x03cU
+#define REG_DP_AUX_LIMITS                     0x040U
+#define REG_DP_PHY_AUX_INTERRUPT_CLEAR        0x04cU
+#define REG_DP_PHY_AUX_INTERRUPT_STATUS       0x0bcU
+
+#define REG_DP_MAINLINK_CTRL                  0x000U
+#define DP_MAINLINK_ENABLE                    BIT(0)
+#define DP_MAINLINK_RESET                     BIT(1)
+#define DP_MAINLINK_FB_BOUNDARY               BIT(25)
+#define REG_DP_STATE_CTRL                     0x004U
+#define DP_STATE_TPS1                         BIT(0)
+#define DP_STATE_TPS2                         BIT(1)
+#define DP_STATE_TPS3                         BIT(2)
+#define DP_STATE_TPS4                         BIT(3)
+#define DP_STATE_SEND_VIDEO                   BIT(7)
+#define DP_STATE_PUSH_IDLE                    BIT(8)
+#define REG_DP_CONFIGURATION_CTRL             0x008U
+#define DP_CONFIG_SYNC_CLK                    BIT(0)
+#define DP_CONFIG_STATIC_MN                   BIT(1)
+#define DP_CONFIG_PROGRESSIVE                 BIT(2)
+#define DP_CONFIG_ENHANCED                    BIT(6)
+#define DP_CONFIG_LANES_SHIFT                 4U
+#define DP_CONFIG_BPC_SHIFT                   8U
+#define DP_CONFIG_LSCLK_SHIFT                 13U
+#define REG_DP_SOFTWARE_MVID                  0x010U
+#define REG_DP_SOFTWARE_NVID                  0x018U
+#define REG_DP_TOTAL_HOR_VER                  0x01cU
+#define REG_DP_START_HOR_VER_FROM_SYNC        0x020U
+#define REG_DP_HSYNC_VSYNC_WIDTH_POLARITY     0x024U
+#define REG_DP_ACTIVE_HOR_VER                 0x028U
+#define REG_DP_MISC1_MISC0                    0x02cU
+#define DP_MISC0_SYNCHRONOUS_CLK              BIT(0)
+#define DP_MISC0_BPC_8                        (BIT(0)<<5)
+#define REG_DP_VALID_BOUNDARY                 0x030U
+#define REG_DP_VALID_BOUNDARY_2               0x034U
+#define REG_DP_LOGICAL2PHYSICAL_LANE_MAPPING  0x038U
+#define REG_DP_MAINLINK_READY                 0x040U
+#define DP_MAINLINK_READY_VIDEO               BIT(0)
+#define DP_MAINLINK_READY_TRAIN_SHIFT         3U
+#define REG_DP_TU                             0x04cU
+
+#define MMSS_DP_TIMING_ENGINE_EN              0x010U
+#define MMSS_DP_INTF_CONFIG                   0x014U
+#define DP_INTF_CONFIG_DATABUS_WIDEN          BIT(4)
+
+#define DP_DPCD_LINK_BW_SET                   0x100U
+#define DP_DPCD_LANE_COUNT_SET                0x101U
+#define DP_DPCD_TRAINING_PATTERN_SET          0x102U
+#define DP_DPCD_TRAINING_LANE0_SET            0x103U
+#define DP_DPCD_DOWNSPREAD_CTRL               0x107U
+#define DP_DPCD_CODING_SET                    0x108U
+#define DP_DPCD_LINK_RATE_SET                 0x115U
+#define DP_DPCD_EDP_CONFIGURATION_CAP         0x00dU
+#define DP_DPCD_EDP_CONFIGURATION_SET         0x10aU
+#define DP_DPCD_LANE_STATUS                   0x202U
+#define DP_DPCD_SET_POWER                     0x600U
+#define DP_SET_POWER_D0                       0x1U
+#define DP_SET_POWER_D3                       0x2U
+#define DP_LINK_SCRAMBLING_DISABLE            BIT(5)
+#define DP_LANE_COUNT_ENHANCED                BIT(7)
+#define DP_SPREAD_AMP_0_5                     BIT(4)
+#define DP_SET_ANSI_8B10B                     BIT(0)
+#define DP_ALTERNATE_SCRAMBLER_RESET_CAP      BIT(0)
+#define DP_ALTERNATE_SCRAMBLER_RESET_ENABLE   BIT(0)
+#define DP_TRAIN_PATTERN_DISABLE              0U
+#define DP_TRAIN_PATTERN_1                    1U
+#define DP_TRAIN_PATTERN_2                    2U
+#define DP_TRAIN_PATTERN_3                    3U
+#define DP_TRAIN_PATTERN_4                    7U
+#define DP_LANE_CR_DONE                       BIT(0)
+#define DP_LANE_CHANNEL_EQ_DONE               BIT(1)
+#define DP_LANE_SYMBOL_LOCKED                 BIT(2)
+#define DP_INTERLANE_ALIGN_DONE               BIT(0)
+#define DP_TRAIN_MAX_SWING                    BIT(2)
+#define DP_TRAIN_PRE_SHIFT                    3U
+#define DP_TRAIN_MAX_PRE                      BIT(5)
+#define DP_AUX_I2C_MOT                        BIT(2)
+
+typedef struct qcom_dp_variant{
+	const char*name;
+	uint32_t max_rate_khz;
+	bool edp;
+	bool wide_bus;
+}qcom_dp_variant;
+
+typedef struct qcom_dp_region{
+	uint8_t*base;
+	size_t length;
+}qcom_dp_region;
+
+typedef struct qcom_dp{
+	display_output output;
+	device*dev;
+	qcom_mdss*mdss;
+	qcom_dpu*dpu;
+	const qcom_dp_variant*variant;
+	qcom_dp_region ahb;
+	qcom_dp_region aux_regs;
+	qcom_dp_region link_regs;
+	qcom_dp_region p0;
+	clk*clocks[DP_MAX_CLOCKS];
+	clk*link_clock;
+	clk*link_iface_clock;
+	clk*pixel_clock;
+	phy*dp_phy;
+	display_dp_aux aux;
+	display_dp_link sink;
+	display_encoder encoder;
+	display_bridge bridge;
+	display_connector connector;
+	display_plane*plane;
+	display_crtc*crtc;
+	mutex aux_lock;
+	volatile uint32_t aux_status;
+	uint8_t dpcd[16];
+	uint8_t lane_map[4];
+	uint32_t selected_rate_khz;
+	uint32_t source_max_rate_khz;
+	unsigned selected_lanes;
+	unsigned source_lanes;
+	unsigned clock_count;
+	unsigned irq;
+	bool clocks_on;
+	bool phy_initialized;
+	bool phy_powered;
+	bool aux_enabled;
+	bool irq_registered;
+	bool irq_enabled;
+	bool aux_registered;
+	bool encoder_registered;
+	bool bridge_registered;
+	bool connector_registered;
+	bool output_initialized;
+	bool dpu_bound;
+	bool link_probed;
+	bool trained;
+	bool streaming;
+	bool aux_busy;
+	bool connected;
+}qcom_dp;
+
+extern const uint32_t qcom_dp_standard_rates[DP_STANDARD_RATE_COUNT];
+extern const display_dp_aux_ops qcom_dp_aux_ops;
+extern const display_encoder_ops qcom_dp_encoder_ops;
+extern const display_bridge_ops qcom_dp_bridge_ops;
+extern const display_connector_ops qcom_dp_connector_ops;
+
+extern void qcom_dp_aux_reset(qcom_dp*dp);
+extern void qcom_dp_aux_set_enabled(qcom_dp*dp,bool enable);
+extern int qcom_dp_probe_sink(qcom_dp*dp);
+extern int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t capacity);
+extern int qcom_dp_dpcd_write_byte(qcom_dp*dp,uint32_t address,uint8_t value);
+extern bool qcom_dp_sink_rate_supported(const qcom_dp*dp,uint32_t rate);
+extern bool qcom_dp_mode_fits(uint32_t clock_khz,uint32_t rate_khz,unsigned lanes);
+extern int qcom_dp_mode_valid(qcom_dp*dp,const display_timing*mode);
+extern int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes);
+extern void qcom_dp_mainlink_disable(qcom_dp*dp);
+extern void qcom_dp_source_link_config(qcom_dp*dp);
+extern int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode);
+extern void qcom_dp_bridge_disable(display_bridge*bridge);
+extern void qcom_dp_bridge_post_disable(display_bridge*bridge);
+extern bool qcom_dp_irq(unsigned irq,void*arg);
+extern int qcom_dp_map_resources(qcom_dp*dp);
+extern int qcom_dp_parse_lanes(qcom_dp*dp);
+extern int qcom_dp_get_clocks(qcom_dp*dp);
+extern void qcom_dp_put_clocks(qcom_dp*dp);
+extern void qcom_dp_hardware_init(qcom_dp*dp);
+
+static inline uint32_t qcom_dp_region_read(const qcom_dp_region*region,unsigned reg){
+	return mmio_read32(region->base+reg);
+}
+
+static inline void qcom_dp_region_write(const qcom_dp_region*region,unsigned reg,uint32_t value){
+	mmio_write32(region->base+reg,value);
+}
+
+static inline uint32_t qcom_dp_ahb_read(qcom_dp*dp,unsigned reg){
+	return qcom_dp_region_read(&dp->ahb,reg);
+}
+
+static inline void qcom_dp_ahb_write(qcom_dp*dp,unsigned reg,uint32_t value){
+	qcom_dp_region_write(&dp->ahb,reg,value);
+}
+
+static inline uint32_t qcom_dp_aux_read(qcom_dp*dp,unsigned reg){
+	return qcom_dp_region_read(&dp->aux_regs,reg);
+}
+
+static inline void qcom_dp_aux_write(qcom_dp*dp,unsigned reg,uint32_t value){
+	qcom_dp_region_write(&dp->aux_regs,reg,value);
+}
+
+static inline uint32_t qcom_dp_link_read(qcom_dp*dp,unsigned reg){
+	return qcom_dp_region_read(&dp->link_regs,reg);
+}
+
+static inline void qcom_dp_link_write(qcom_dp*dp,unsigned reg,uint32_t value){
+	qcom_dp_region_write(&dp->link_regs,reg,value);
+}
+
+static inline void qcom_dp_ack_ahb(qcom_dp*dp,unsigned reg,uint32_t events,uint32_t active){
+	qcom_dp_ahb_write(dp,reg,(active<<DP_INTR_ACK_SHIFT)|(events<<DP_INTR_MASK_SHIFT));
+}
+
+#endif

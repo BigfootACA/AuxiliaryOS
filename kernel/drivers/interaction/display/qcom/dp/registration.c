@@ -1,0 +1,246 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "qcom-dp"
+#include"qcom-dp.h"
+
+static int dp_release(qcom_dp*dp){
+	bool restore_irq=false;
+	int r;
+	if(!dp)return EINVAL;
+	if(dp->output_initialized){
+		if((r=display_output_deinit(&dp->output))!=0)return r;
+		dp->output_initialized=false;
+	}
+	if(dp->dpu_bound){
+		if((r=qcom_dpu_unbind_output(dp->dpu,dp->dev,&dp->encoder))!=0)return r;
+		dp->dpu_bound=false;
+	}
+	if(dp->streaming)qcom_dp_bridge_disable(&dp->bridge);
+	if(dp->trained||dp->phy_powered)qcom_dp_bridge_post_disable(&dp->bridge);
+	if(dp->connector_registered){
+		if((r=display_connector_unregister(&dp->connector))!=0)return r;
+		dp->connector_registered=false;
+	}
+	if(dp->bridge_registered){
+		if((r=display_bridge_unregister(&dp->bridge))!=0)return r;
+		dp->bridge_registered=false;
+	}
+	if(dp->encoder_registered){
+		if((r=display_encoder_unregister(&dp->encoder))!=0)return r;
+		dp->encoder_registered=false;
+	}
+	if(dp->aux_registered){
+		if((r=display_dp_aux_unregister(&dp->aux))!=0)return r;
+		dp->aux_registered=false;
+	}
+	if(dp->irq_enabled){
+		irq_disable(dp->irq);
+		dp->irq_enabled=false;
+		restore_irq=true;
+	}
+	if(dp->irq_registered){
+		if((r=irq_unregister_handler(dp->irq,qcom_dp_irq,dp))!=0){
+			if(restore_irq){
+				irq_enable(dp->irq);
+				dp->irq_enabled=true;
+			}
+			return r;
+		}
+		dp->irq_registered=false;
+	}
+	if(dp->aux_enabled)qcom_dp_aux_set_enabled(dp,false);
+	if(dp->phy_initialized){
+		phy_exit(dp->dp_phy);
+		dp->phy_initialized=false;
+	}
+	if(dp->dp_phy){
+		phy_put(dp->dp_phy);
+		dp->dp_phy=NULL;
+	}
+	qcom_dp_put_clocks(dp);
+	dp->link_probed=false;
+	return 0;
+}
+
+static int qcom_dp_probe(device*dev){
+	qcom_dp*dp;
+	display_pipeline*pipeline;
+	display_connector_type connector_type;
+	irq_type type;
+	unsigned irq;
+	int r;
+	if(unlikely(!dev||!dev->data))return EINVAL;
+	if(unlikely(!dev->of.match||!dev->of.match->data))return ENODEV;
+	dp=dev->data;
+	dp->variant=dev->of.match->data;
+	dp->mdss=qcom_mdss_from_child(dev);
+	if(!dp->mdss)return EPROBE_DEFER;
+	dp->dpu=qcom_dpu_from_mdss(dp->mdss);
+	if(!dp->dpu)return EPROBE_DEFER;
+	dp->dev=dev;
+	if((r=qcom_dp_map_resources(dp))!=0)goto fail;
+	if((r=qcom_dp_parse_lanes(dp))!=0)goto fail;
+	if((r=qcom_dp_get_clocks(dp))!=0)goto fail;
+	dp->dp_phy=phy_get(dev,"dp");
+	if(!dp->dp_phy){
+		r=errno?:EPROBE_DEFER;
+		goto fail;
+	}
+	if((r=phy_set_mode(dp->dp_phy,PHY_MODE_DP,dp->variant->edp?PHY_SUBMODE_EDP:PHY_SUBMODE_DP))!=0)goto fail;
+	if((r=phy_init(dp->dp_phy))!=0)goto fail;
+	dp->phy_initialized=true;
+	mutex_init(&dp->aux_lock,"qcom-dp-aux");
+	qcom_dp_hardware_init(dp);
+	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
+	if((r=irq_register(irq,qcom_dp_irq,dp,"qcom-dp"))!=0)goto fail;
+	dp->irq=irq;
+	dp->irq_registered=true;
+	if(type!=IRQ_TYPE_NONE&&(r=irq_set_type(irq,type))!=0&&r!=ENOTSUP)goto fail;
+	dp->aux=(display_dp_aux){
+		.dev=dev,
+		.name="qcom-dp-aux",
+		.ops=&qcom_dp_aux_ops,
+		.private=dp,
+	};
+	if((r=display_dp_aux_register(&dp->aux))!=0)goto fail;
+	dp->aux_registered=true;
+	pipeline=qcom_mdss_pipeline(dp->mdss);
+	if(!pipeline){
+		r=EPROBE_DEFER;
+		goto fail;
+	}
+	dp->encoder=(display_encoder){
+		.dev=dev,
+		.name=dp->variant->edp?"eDP-1":"DP-1",
+		.ops=&qcom_dp_encoder_ops,
+		.type=DISPLAY_ENCODER_DP,
+		.private=dp,
+	};
+	if((r=display_encoder_register(pipeline,&dp->encoder))!=0)goto fail;
+	dp->encoder_registered=true;
+	if((r=qcom_dpu_bind_output_graph(dp->dpu,dev,0,QCOM_DPU_INTF_DP,&dp->encoder,&dp->plane,&dp->crtc))!=0)goto fail;
+	dp->dpu_bound=true;
+	dp->bridge=(display_bridge){
+		.dev=dev,
+		.name="qcom-dp",
+		.ops=&qcom_dp_bridge_ops,
+		.private=dp,
+	};
+	if((r=display_bridge_register(pipeline,&dp->bridge))!=0)goto fail;
+	dp->bridge_registered=true;
+	connector_type=dp->variant->edp?DISPLAY_CONNECTOR_EDP:DISPLAY_CONNECTOR_DISPLAYPORT;
+	dp->connector=(display_connector){
+		.dev=dev,
+		.name=dp->variant->edp?"eDP-1":"DP-1",
+		.ops=&qcom_dp_connector_ops,
+		.type=connector_type,
+		.bridge=&dp->bridge,
+		.private=dp,
+	};
+	if((r=display_connector_register(pipeline,&dp->connector))!=0)goto fail;
+	dp->connector_registered=true;
+	r=display_output_init(
+		&dp->output,
+		dev,
+		pipeline,
+		dp->plane,
+		dp->crtc,
+		&dp->encoder,
+		&dp->connector,
+		NULL,
+		0
+	);
+	if(r)goto fail;
+	dp->output_initialized=true;
+	irq_enable(irq);
+	dp->irq_enabled=true;
+	dev_info(
+		dev,
+		"%s %s controller v%u.%u, %u lane%s",
+		dp->variant->name,
+		dp->variant->edp?"eDP":"DP",
+		qcom_dp_ahb_read(dp,REG_DP_HW_VERSION)>>28,
+		(qcom_dp_ahb_read(dp,REG_DP_HW_VERSION)>>16)&0xfffU,
+		dp->source_lanes,
+		dp->source_lanes==1?"":"s"
+	);
+	return 0;
+fail:
+	{
+		int cleanup=dp_release(dp);
+		if(cleanup){
+			dev->remove_pending=true;
+			return cleanup;
+		}
+	}
+	return r;
+}
+
+static int qcom_dp_remove(device*dev){
+	qcom_dp*dp=dev?dev->data:NULL;
+	if(dp)return dp_release(dp);
+	return EINVAL;
+}
+
+static const qcom_dp_variant dp_generic={
+	.name="Qualcomm",
+	.max_rate_khz=810000,
+	.wide_bus=true,
+};
+
+static const qcom_dp_variant dp_sdm845={
+	.name="SDM845",
+	.max_rate_khz=810000,
+};
+
+static const qcom_dp_variant edp_generic={
+	.name="Qualcomm",
+	.max_rate_khz=810000,
+	.edp=true,
+	.wide_bus=true,
+};
+
+static const of_match qcom_dp_of_match[]={
+	{"qcom,glymur-dp",&dp_generic},
+	{"qcom,sa8775p-dp",&dp_generic},
+	{"qcom,sc7180-dp",&dp_generic},
+	{"qcom,sc7280-dp",&dp_generic},
+	{"qcom,sc7280-edp",&edp_generic},
+	{"qcom,sc8180x-dp",&dp_generic},
+	{"qcom,sc8180x-edp",&edp_generic},
+	{"qcom,sc8280xp-dp",&dp_generic},
+	{"qcom,sc8280xp-edp",&edp_generic},
+	{"qcom,sdm845-dp",&dp_sdm845},
+	{"qcom,sm8350-dp",&dp_generic},
+	{"qcom,sm8650-dp",&dp_generic},
+	{"qcom,x1e80100-dp",&dp_generic},
+	{"qcom,qcs8300-dp",&dp_generic},
+	{"qcom,sm6350-dp",&dp_generic},
+	{"qcom,sar2130p-dp",&dp_generic},
+	{"qcom,sm7150-dp",&dp_generic},
+	{"qcom,sm8150-dp",&dp_generic},
+	{"qcom,sm8250-dp",&dp_generic},
+	{"qcom,sm8450-dp",&dp_generic},
+	{"qcom,sm8550-dp",&dp_generic},
+	{"qcom,sm6150-dp",&dp_generic},
+	{"qcom,eliza-dp",&dp_generic},
+	{"qcom,sm8750-dp",&dp_generic},
+	{NULL,NULL},
+};
+
+static driver qcom_dp_driver={
+	.id="qcom-dp",
+	.name="Qualcomm DisplayPort controller",
+	.type=DRIVER_DISPLAY,
+	.data_size=sizeof(qcom_dp),
+	.probe=qcom_dp_probe,
+	.remove=qcom_dp_remove,
+	.of=(of_match*)qcom_dp_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
+};
+
+REGISTER_DRIVER(qcom_dp_driver);

@@ -1,0 +1,265 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Qualcomm MSM DSI clocks, regulators, PHY and DMA resource lifetime. */
+
+#include"qcom-dsi-host.h"
+#include<errno.h>
+#include<limits.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/of.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/dma.h>
+#include<kernel/soc/phy.h>
+#include<kernel/power/regulator.h>
+
+static const char*const dsi_supply_candidates[]={
+	"vdd",
+	"vdda",
+	"avdd",
+	"vddio",
+	"vcca",
+	"lab_reg",
+	"ibb_reg",
+	"refgen",
+	"vdda-1p2",
+};
+
+static const char*const dsi_panel_supply_candidates[]={
+	"vddio",
+	"lab",
+	"ibb",
+};
+
+static int dsi_parse_lane_map(qcom_dsi*d){
+	static const uint8_t supported[][4]={
+		{0,1,2,3},
+		{3,0,1,2},
+		{2,3,0,1},
+		{1,2,3,0},
+		{0,3,2,1},
+		{1,0,3,2},
+		{2,1,0,3},
+		{3,2,1,0},
+	};
+	of_node endpoint;
+	uint32_t lanes[4]={0,1,2,3};
+	int count;
+	int r;
+	d->max_data_lanes=4;
+	d->lanes=4;
+	d->lane_swap=0;
+	if((r=of_graph_get_endpoint_by_id(&d->dev->of,1,0,&endpoint))!=0)return r==ENOENT?0:r;
+	count=of_count_u32(&endpoint,"data-lanes");
+	if(count==-FDT_ERR_NOTFOUND||count==ENOENT)return 0;
+	if(count<1||count>4)return EINVAL;
+	for(int i=0;i<count;i++)if(of_read_u32_index(&endpoint,"data-lanes",i,&lanes[i])||lanes[i]>3)return EINVAL;
+	for(unsigned swap=0;swap<ARRAY_SIZE(supported);swap++){
+		unsigned lane;
+		for(lane=0;lane<(unsigned)count;lane++)if(supported[swap][lanes[lane]]!=lane)break;
+		if(lane==(unsigned)count){
+			d->max_data_lanes=(unsigned)count;
+			d->lanes=(unsigned)count;
+			d->lane_swap=swap;
+			return 0;
+		}
+	}
+	return EINVAL;
+}
+
+static int dsi_detect_phy_mode(qcom_dsi*d){
+	of_phandle_args args;
+	uint32_t type;
+	int r;
+	r=of_parse_phandle_with_args(
+		&d->dev->of,
+		"phys",
+		"#phy-cells",
+		0,
+		&args
+	);
+	if(r)return d->downstream&&(r==ENOENT||r==ENODEV)?0:r;
+	if(!of_read_u32(&args.node,"phy-type",&type))d->cphy=type==11;
+	return 0;
+}
+
+static int dsi_get_clocks_from_node(qcom_dsi*d,of_node*node){
+	unsigned base=d->clock_count;
+	int count=of_count_string(node,"clock-names");
+	if(count<0)return count==-FDT_ERR_NOTFOUND?0:EINVAL;
+	if((unsigned)count>ARRAY_SIZE(d->clocks)-base)return E2BIG;
+	for(int i=0;i<count;i++){
+		unsigned index=base+(unsigned)i;
+		d->clock_names[index]=of_read_string_index(node,"clock-names",i,NULL);
+		if(!d->clock_names[index])return EINVAL;
+		d->clocks[index]=clk_get_index_from_node(d->dev,node,(unsigned)i);
+		if(!d->clocks[index]){
+			int r=errno?:EPROBE_DEFER;
+			free(d->clock_names[index]);
+			d->clock_names[index]=NULL;
+			return r;
+		}
+		d->clock_count++;
+	}
+	return 0;
+}
+
+static int dsi_get_clocks(qcom_dsi*d){
+	int r;
+	if((r=dsi_get_clocks_from_node(d,&d->dev->of))!=0)return r;
+	if(d->downstream&&d->downstream_active)
+		return dsi_get_clocks_from_node(d,&d->downstream_display);
+	return 0;
+}
+
+static clk*dsi_find_clock(qcom_dsi*d,const char*name){
+	for(unsigned i=0;i<d->clock_count;i++)if(!strcmp(d->clock_names[i],name))return d->clocks[i];
+	return NULL;
+}
+
+static int dsi_detect_version(qcom_dsi*d){
+	clk*iface=dsi_find_clock(d,"iface");
+	uint32_t version;
+	int r;
+	if(iface&&(r=clk_prepare_enable(iface))!=0)return r;
+	version=dsi_raw_read(d,DSI_VERSION);
+	if((version>>24)>0&&(version>>24)<=2){
+		d->is_6g=false;
+		d->base=d->raw_base;
+		d->length=d->raw_length;
+		d->hw_version=version;
+	}else{
+		version=dsi_raw_read(d,DSI_VERSION+DSI_6G_REG_SHIFT);
+		if((version>>24)!=3&&!d->variant->force_6g){
+			if(iface)clk_disable_unprepare(iface);
+			return ENODEV;
+		}
+		d->is_6g=true;
+		d->base=d->raw_base+DSI_6G_REG_SHIFT;
+		d->length=d->raw_length-DSI_6G_REG_SHIFT;
+		d->hw_version=dsi_raw_read(d,0);
+	}
+	if(iface)clk_disable_unprepare(iface);
+	return 0;
+}
+
+static int dsi_get_supplies(qcom_dsi*d){
+	char property[48];
+	int r;
+	for(unsigned i=0;i<ARRAY_SIZE(dsi_supply_candidates);i++){
+		snprintf(property,sizeof(property),"%s-supply",dsi_supply_candidates[i]);
+		if(!dsi_property_present(&d->dev->of,property))continue;
+		d->supplies[d->supply_count]=regulator_get(d->dev,dsi_supply_candidates[i]);
+		if(!d->supplies[d->supply_count])return errno?:EPROBE_DEFER;
+		d->supply_names[d->supply_count]=dsi_supply_candidates[i];
+		d->supply_loads[d->supply_count]=dsi_supply_load(d,dsi_supply_candidates[i]);
+		d->supply_count++;
+		if(d->supply_loads[d->supply_count-1U]>0){
+			r=regulator_set_load(d->supplies[d->supply_count-1U],d->supply_loads[d->supply_count-1U]);
+			if(r&&r!=ENOTSUP)return r;
+		}
+	}
+	return 0;
+}
+
+static int dsi_get_panel_supplies(qcom_dsi*d){
+	char property[32];
+	int r;
+	if(!d->downstream||!d->downstream_active)return 0;
+	for(unsigned i=0;i<ARRAY_SIZE(dsi_panel_supply_candidates);i++){
+		const char*name=dsi_panel_supply_candidates[i];
+		qcom_dsi_supply_config*config=&d->panel_supply_configs[d->panel_supply_count];
+		int voltage;
+		snprintf(property,sizeof(property),"%s-supply",name);
+		if(!dsi_property_present(&d->downstream_display,property))continue;
+		if((r=dsi_downstream_panel_supply_config(d,name,config))!=0)return r;
+		d->panel_supplies[d->panel_supply_count]=regulator_get_from_node(d->dev,&d->downstream_display,name);
+		if(!d->panel_supplies[d->panel_supply_count])return errno?:EPROBE_DEFER;
+		d->panel_supply_names[d->panel_supply_count]=name;
+		d->panel_supply_count++;
+		if(!config->have_voltage)continue;
+		voltage=regulator_get_voltage(d->panel_supplies[d->panel_supply_count-1U]);
+		if(voltage>=0&&voltage>=(int)config->min_uv&&voltage<=(int)config->max_uv)continue;
+		r=regulator_set_voltage(
+			d->panel_supplies[d->panel_supply_count-1U],
+			(int)config->min_uv,
+			(int)config->max_uv
+		);
+		if(r)return r;
+	}
+	return 0;
+}
+
+static int dsi_get_panel_gpio(qcom_dsi*d,const char*id,const char*label,gpio_desc**result){
+	gpio_desc*desc;
+	int r;
+	*result=NULL;
+	desc=gpiod_get_optional_from_node(d->dev,&d->downstream_display,id,GPIO_ACTIVE_HIGH);
+	if(!desc)return errno==ENODEV||errno==ENOENT?0:errno?:EPROBE_DEFER;
+	if((r=gpiod_request(desc,label))!=0){
+		gpiod_put(desc);
+		return r;
+	}
+	*result=desc;
+	return 0;
+}
+
+static int dsi_get_panel_gpios(qcom_dsi*d){
+	int r;
+	if(!d->downstream||!d->downstream_active)return 0;
+	if((r=dsi_get_panel_gpio(d,"qcom,platform-reset","qcom-dsi-panel-reset",&d->panel_reset_gpio))!=0)return r;
+	return dsi_get_panel_gpio(d,"qcom,panel-mode","qcom-dsi-panel-mode",&d->panel_mode_gpio);
+}
+
+int dsi_acquire_resources(qcom_dsi*d){
+	int r;
+	if((r=dsi_get_clocks(d))!=0)return r;
+	if((r=dsi_detect_version(d))!=0)return r;
+	if((r=dsi_get_supplies(d))!=0)return r;
+	if((r=dsi_get_panel_supplies(d))!=0)return r;
+	if((r=dsi_get_panel_gpios(d))!=0)return r;
+	if(d->downstream)d->dsi_phy=dsi_downstream_get_phy(d);
+	else{
+		d->dsi_phy=phy_get(d->dev,"dsi");
+		if(!d->dsi_phy&&errno==ENOENT)d->dsi_phy=phy_get(d->dev,NULL);
+	}
+	if(!d->dsi_phy)return errno?:EPROBE_DEFER;
+	if((r=dsi_detect_phy_mode(d))!=0)return r;
+	return dsi_parse_lane_map(d);
+}
+
+void dsi_release_resources(qcom_dsi*d){
+	if(!d)return;
+	dsi_power_off(d);
+	if(d->tx_buffer){
+		dma_free_coherent(d->dev,DSI_TX_BUFFER_SIZE,d->tx_buffer,d->tx_dma);
+		d->tx_buffer=NULL;
+		d->tx_dma=UINT64_MAX;
+	}
+	for(unsigned i=0;i<d->supply_count;i++){
+		(void)regulator_set_load(d->supplies[i],0);
+		regulator_put(d->supplies[i]);
+		d->supplies[i]=NULL;
+	}
+	d->supply_count=0;
+	for(unsigned i=0;i<d->panel_supply_count;i++){
+		(void)regulator_set_load(d->panel_supplies[i],0);
+		regulator_put(d->panel_supplies[i]);
+		d->panel_supplies[i]=NULL;
+		d->panel_supply_configs[i]=(qcom_dsi_supply_config){0};
+	}
+	d->panel_supply_count=0;
+	gpiod_put(d->panel_mode_gpio);
+	d->panel_mode_gpio=NULL;
+	gpiod_put(d->panel_reset_gpio);
+	d->panel_reset_gpio=NULL;
+	phy_put(d->dsi_phy);
+	d->dsi_phy=NULL;
+	for(unsigned i=0;i<d->clock_count;i++){
+		clk_put(d->clocks[i]);
+		d->clocks[i]=NULL;
+		free(d->clock_names[i]);
+		d->clock_names[i]=NULL;
+	}
+	d->clock_count=0;
+}

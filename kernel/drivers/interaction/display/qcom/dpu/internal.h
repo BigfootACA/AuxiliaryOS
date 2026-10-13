@@ -1,0 +1,238 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_DPU_INTERNAL_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_DPU_INTERNAL_H
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/task/sync.h>
+#include<kernel/soc/clock.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/soc/dma.h>
+#include<kernel/core/irq.h>
+#include"catalog-types.h"
+
+#define DPU_TOP_INTR_EN             0x010U
+#define DPU_TOP_INTR_STATUS         0x014U
+#define DPU_TOP_INTR_CLEAR          0x018U
+#define DPU_COMMIT_TIMEOUT_MS       100U
+#define DPU_TOP_SSPP_SPARE          0x028U
+#define DPU_TOP_SPLIT_ENABLE        0x2f4U
+#define DPU_TOP_SPLIT_UPPER_CTRL    0x2f8U
+#define DPU_TOP_SPLIT_LOWER_CTRL    0x3f0U
+#define DPU_TOP_PPB0_CTL             0x330U
+#define DPU_TOP_PPB0_CONFIG          0x334U
+#define DPU_TOP_PPB1_CTL             0x338U
+#define DPU_TOP_PPB1_CONFIG          0x33cU
+#define DPU_TOP_SPLIT_CMD            BIT(1)
+#define DPU_TOP_SPLIT_FREE_RUN       BIT(2)
+#define DPU_TOP_PPB_SPLIT_ENABLE     BIT(16)
+#define DPU_TOP_PPB_HORZ_SPLIT       BIT(5)
+
+#define SSPP_SRC_SIZE               0x000U
+#define SSPP_SRC_XY                 0x008U
+#define SSPP_OUT_SIZE               0x00cU
+#define SSPP_OUT_XY                 0x010U
+#define SSPP_SRC0_ADDR              0x014U
+#define SSPP_SRC_YSTRIDE0           0x024U
+#define SSPP_SRC_FORMAT             0x030U
+#define SSPP_SRC_UNPACK_PATTERN     0x034U
+#define SSPP_SRC_OP_MODE            0x038U
+#define SSPP_OP_PE_OVERRIDE         BIT(31)
+
+#define LM_OP_MODE                  0x000U
+#define LM_OUT_SIZE                 0x004U
+#define LM_BORDER_COLOR_0           0x008U
+#define LM_BORDER_COLOR_1           0x010U
+#define LM_BG_SRC_SEL_V12           0x014U
+#define LM_BORDER_COLOR_0_V12       0x01cU
+#define LM_BORDER_COLOR_1_V12       0x020U
+#define LM_BLEND0_BASE              0x020U
+#define LM_BLEND0_BASE_V12          0x040U
+#define LM_BLEND0_STRIDE_V12        0x030U
+#define LM_BLEND_STAGE_COUNT_V12    11U
+#define LM_BLEND_OP                 0x000U
+#define LM_BLEND_CONST_ALPHA        0x004U
+#define LM_BLEND_BG_ALPHA           0x008U
+#define LM_BLEND_FG_SRC_SEL_V12     0x004U
+#define LM_BLEND_CONST_ALPHA_V12    0x008U
+#define LM_SRC_SEL_RESET_V12        0x0000c0c0U
+
+#define CTL_TOP                     0x014U
+#define CTL_FLUSH                   0x018U
+#define CTL_START                   0x01cU
+#define CTL_LAYER_EXT_BASE          0x040U
+#define CTL_LAYER_EXT2_BASE         0x070U
+#define CTL_LAYER_EXT3_BASE         0x0a0U
+#define CTL_PREPARE                 0x0d0U
+#define CTL_DSC_ACTIVE              0x0e8U
+#define CTL_INTF_ACTIVE             0x0f4U
+#define CTL_FETCH_PIPE_ACTIVE       0x0fcU
+#define CTL_DSC_FLUSH               0x104U
+#define CTL_INTF_FLUSH              0x110U
+#define CTL_PIPE_ACTIVE             0x12cU
+#define CTL_LAYER_ACTIVE            0x130U
+#define CTL_INTF_MASTER             0x134U
+#define CTL_FLUSH_MASK_CTL          BIT(17)
+#define CTL_FLUSH_DSC_GROUP         BIT(22)
+#define CTL_FLUSH_INTF_GROUP        BIT(31)
+
+#define PP_DSC_MODE                 0x0a0U
+#define PP_DCE_DATA_OUT_SWAP        0x0c8U
+#define PP_TEAR_CHECK_EN            0x000U
+#define PP_SYNC_CONFIG_VSYNC        0x004U
+#define PP_SYNC_CONFIG_HEIGHT       0x008U
+#define PP_SYNC_WRCOUNT             0x00cU
+#define PP_VSYNC_INIT_VAL           0x010U
+#define PP_SYNC_THRESH              0x018U
+#define PP_START_POS                0x01cU
+#define PP_RD_PTR_IRQ               0x020U
+#define PP_VSYNC_COUNTER_EN         BIT(19)
+#define PP_VSYNC_EXTERNAL_TE        BIT(20)
+
+#define DSC_CMN_MAIN_CNF            0x000U
+#define DSC_ENC_BASE_EVEN           0x100U
+#define DSC_ENC_BASE_ODD            0x200U
+#define DSC_CTL_BASE_EVEN           0xf00U
+#define DSC_CTL_BASE_ODD            0xf80U
+#define DSC_ENC_DF_CTRL             0x000U
+#define DSC_MAIN_CONF               0x030U
+#define DSC_PICTURE_SIZE            0x034U
+#define DSC_SLICE_SIZE              0x038U
+#define DSC_MISC_SIZE               0x03cU
+#define DSC_HRD_DELAYS              0x040U
+#define DSC_RC_SCALE                0x044U
+#define DSC_RC_SCALE_INC_DEC        0x048U
+#define DSC_RC_OFFSETS_1            0x04cU
+#define DSC_RC_OFFSETS_2            0x050U
+#define DSC_RC_OFFSETS_3            0x054U
+#define DSC_RC_OFFSETS_4            0x058U
+#define DSC_FLATNESS_QP             0x05cU
+#define DSC_RC_MODEL_SIZE           0x060U
+#define DSC_RC_CONFIG               0x064U
+#define DSC_RC_BUF_THRESH_0         0x068U
+#define DSC_RC_MIN_QP_0             0x078U
+#define DSC_RC_MAX_QP_0             0x084U
+#define DSC_RC_RANGE_BPG_OFFSETS_0  0x090U
+#define DSC_CTL                     0x000U
+#define DSC_CFG                     0x004U
+#define DSC_MODE_SPLIT_PANEL        BIT(0)
+#define DSC_MODE_MULTIPLEX          BIT(1)
+#define DSC_MODE_VIDEO              BIT(2)
+
+#define INTF_TIMING_ENGINE_EN       0x000U
+#define INTF_CONFIG                 0x004U
+#define INTF_HSYNC_CTL              0x008U
+#define INTF_VSYNC_PERIOD_F0        0x00cU
+#define INTF_VSYNC_PULSE_WIDTH_F0   0x014U
+#define INTF_DISPLAY_V_START_F0     0x01cU
+#define INTF_DISPLAY_V_END_F0       0x024U
+#define INTF_ACTIVE_V_START_F0      0x02cU
+#define INTF_ACTIVE_V_END_F0        0x034U
+#define INTF_DISPLAY_HCTL           0x03cU
+#define INTF_ACTIVE_HCTL            0x040U
+#define INTF_BORDER_COLOR           0x044U
+#define INTF_UNDERFLOW_COLOR        0x048U
+#define INTF_HSYNC_SKEW             0x04cU
+#define INTF_POLARITY_CTL           0x050U
+#define INTF_CONFIG2                0x060U
+#define INTF_DISPLAY_DATA_HCTL      0x064U
+#define INTF_ACTIVE_DATA_HCTL       0x068U
+#define INTF_PANEL_FORMAT           0x090U
+#define INTF_FRAME_LINE_COUNT_EN    0x0a8U
+#define INTF_CFG_ACTIVE_H_EN        BIT(29)
+#define INTF_CFG_ACTIVE_V_EN        BIT(30)
+#define INTF_CFG2_DATA_HCTL_EN      BIT(4)
+#define INTF_CFG2_DCE_DATA_COMPRESS BIT(12)
+
+#define DPU_BGRA8888_FORMAT         0x000237ffU
+#define DPU_BGRA8888_UNPACK         0x01000203U
+#define DPU_PANEL_RGB888            0x0000213fU
+#define DPU_MAX_WIDTH               8192U
+#define DPU_MAX_HEIGHT              8192U
+
+typedef struct qcom_dpu_pipe{
+	struct qcom_dpu*dpu;
+	struct qcom_dpu_pipe*split_peer;
+	struct qcom_dpu_pipe*split_owner;
+	display_plane plane;
+	display_crtc crtc;
+	display_encoder*encoder;
+	device*output_dev;
+	spinlock frame_lock;
+	completion frame_done;
+	dma_addr_t active_dma;
+	size_t active_size;
+	display_dsc_config dsc;
+	unsigned intf_id;
+	qcom_dpu_intf_type intf_type;
+	bool bound;
+	bool mode_on;
+	bool video_mode;
+	bool dsc_configured;
+	bool dsc_video;
+	bool dsc_hw_on;
+	bool single_intf_split;
+	bool frame_pending;
+	bool commit_logged;
+	bool plane_registered;
+	bool crtc_registered;
+}qcom_dpu_pipe;
+
+typedef struct qcom_dpu_tearcheck{
+	uint32_t sync_config;
+	uint32_t sync_height;
+	uint32_t write_count;
+	uint32_t vsync_init;
+	uint32_t sync_threshold;
+	uint32_t start_position;
+	uint32_t read_pointer_irq;
+}qcom_dpu_tearcheck;
+
+struct qcom_dpu{
+	device*dev;
+	qcom_mdss*mdss;
+	const qcom_dpu_variant*variant;
+	uint8_t*base;
+	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
+	qcom_dpu_pipe pipes[QCOM_DPU_MAX_PIPES];
+	unsigned clock_count;
+	unsigned irq;
+	uint64_t vsync_rate;
+	bool irq_registered;
+	bool clocks_on;
+};
+
+extern const char*const dpu_plane_names[QCOM_DPU_MAX_PIPES];
+extern const char*const dpu_crtc_names[QCOM_DPU_MAX_PIPES];
+extern const display_plane_ops dpu_plane_ops;
+extern const display_crtc_ops dpu_crtc_ops;
+extern uint32_t dpu_read(qcom_dpu*dpu,unsigned reg);
+extern void dpu_write(qcom_dpu*dpu,unsigned reg,uint32_t value);
+extern void dpu_block_write(qcom_dpu*dpu,uint32_t base,unsigned reg,uint32_t value);
+extern uint32_t dpu_size(uint32_t width,uint32_t height);
+extern unsigned dpu_dsc_id(qcom_dpu_pipe*pipe);
+extern unsigned dpu_dsc_initial_lines(const display_dsc_config*config);
+extern uint32_t dpu_ctl_top_config(unsigned intf_id,bool video);
+extern int dpu_command_tearcheck_values(const display_timing*mode,uint64_t vsync_rate,qcom_dpu_tearcheck*values);
+extern void dpu_dsc_enable(qcom_dpu_pipe*pipe);
+extern void dpu_dsc_disable(qcom_dpu_pipe*pipe);
+extern unsigned dpu_ctl_layer_offset(unsigned lm_id);
+extern void dpu_lm_v12_route(qcom_dpu_pipe*pipe,bool enable);
+extern uint32_t dpu_sspp_flush_bit(unsigned id);
+extern unsigned dpu_vsync_bit(unsigned intf);
+extern bool dpu_irq_handler(unsigned irq,void*arg);
+
+#endif

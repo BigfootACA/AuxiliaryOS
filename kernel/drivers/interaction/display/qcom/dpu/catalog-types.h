@@ -1,0 +1,48 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_DPU_CATALOG_TYPES_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_DPU_CATALOG_TYPES_H
+
+#include<defines.h>
+#include<assert.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include"../qcom-display.h"
+
+#define DPU_INTF_UNUSED 0U
+#define DPU_INTF_DSI    QCOM_DPU_INTF_DSI
+#define DPU_INTF_DP     QCOM_DPU_INTF_DP
+
+enum dpu_sspp_id{
+	DPU_SSPP_VIG0=1,
+	DPU_SSPP_VIG1,
+	DPU_SSPP_VIG2,
+	DPU_SSPP_VIG3,
+	DPU_SSPP_DMA0=9,
+	DPU_SSPP_DMA1,
+	DPU_SSPP_DMA2,
+	DPU_SSPP_DMA3,
+};
+
+typedef struct qcom_dpu_variant{
+	const char*name;
+	uint32_t ctl[QCOM_DPU_MAX_PIPES];
+	uint32_t sspp[QCOM_DPU_MAX_PIPES];
+	uint32_t lm[QCOM_DPU_MAX_PIPES];
+	uint32_t intf[9];
+	uint32_t pingpong[QCOM_DPU_MAX_PIPES];
+	uint8_t lm_id[QCOM_DPU_MAX_PIPES];
+	uint8_t sspp_id[QCOM_DPU_MAX_PIPES];
+	uint8_t intf_type[9];
+	uint32_t dsc_base;
+	uint32_t dsc_stride;
+	uint8_t dsc_count;
+	uint8_t core_major;
+	uint8_t core_minor;
+	uint8_t pipe_count;
+	uint8_t intf_count;
+	uint32_t maximum_offset;
+	bool split_display;
+}qcom_dpu_variant;
+
+#endif

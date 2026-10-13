@@ -1,0 +1,289 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include<kernel/tests/selftest.h>
+#include<libfdt.h>
+
+typedef struct qcom_dsi_test_transfer{
+	unsigned count;
+	uint8_t channel[5];
+	uint8_t type[5];
+	size_t length[5];
+	uint32_t flags[5];
+	uint8_t first[5];
+	uint8_t second[5];
+}qcom_dsi_test_transfer;
+
+static int qcom_dsi_capture_transfer(
+	display_mipi_dsi_host*host,uint8_t channel,uint8_t type,
+	const void*tx,size_t tx_len,void*rx,size_t rx_len,uint32_t flags
+){
+	qcom_dsi_test_transfer*state=host?host->private:NULL;
+	const uint8_t*payload=tx;
+	unsigned index;
+	(void)rx;
+	if(unlikely(!state||state->count>=ARRAY_SIZE(state->type)||(!tx&&tx_len)||rx_len||tx_len>INT_MAX))return EINVAL;
+	index=state->count++;
+	state->channel[index]=channel;
+	state->type[index]=type;
+	state->length[index]=tx_len;
+	state->flags[index]=flags;
+	state->first[index]=tx_len?payload[0]:0;
+	state->second[index]=tx_len>1U?payload[1]:0;
+	return (int)tx_len;
+}
+
+static const display_mipi_dsi_host_ops qcom_dsi_test_host_ops={
+	.transfer_flags=qcom_dsi_capture_transfer,
+};
+
+static int qcom_dsi_add_timing(fdt tree,int panel){
+	static const uint8_t on_commands[]={
+		0x15,0x01,0x00,0x00,0x00,0x00,0x02,0x11,0x00,
+		0x05,0x01,0x00,0x00,0x0a,0x00,0x01,0x29,
+	};
+	static const uint8_t off_commands[]={
+		0x05,0x01,0x00,0x00,0x14,0x00,0x02,0x28,0x00,
+		0x05,0x01,0x00,0x00,0x14,0x00,0x02,0x10,0x00,
+	};
+	const fdt32_t topology[]={
+		cpu_to_fdt32(1),cpu_to_fdt32(1),cpu_to_fdt32(1),
+		cpu_to_fdt32(2),cpu_to_fdt32(2),cpu_to_fdt32(1),
+	};
+	int timings=fdt_add_subnode(tree,panel,"qcom,mdss-dsi-display-timings");
+	int timing;
+	if(timings<0)return timings;
+	if((timing=fdt_add_subnode(tree,timings,"timing@0"))<0)return timing;
+	#define SET(_name,_value) if(fdt_setprop_u32(tree,timing,_name,_value)<0)return EIO
+	SET("qcom,mdss-dsi-panel-width",1440);
+	SET("qcom,mdss-dsi-panel-height",2560);
+	SET("qcom,mdss-dsi-h-front-porch",100);
+	SET("qcom,mdss-dsi-h-back-porch",32);
+	SET("qcom,mdss-dsi-h-pulse-width",16);
+	SET("qcom,mdss-dsi-v-front-porch",10);
+	SET("qcom,mdss-dsi-v-back-porch",8);
+	SET("qcom,mdss-dsi-v-pulse-width",2);
+	SET("qcom,mdss-dsi-panel-framerate",60);
+	SET("qcom,mdss-dsc-slice-width",720);
+	SET("qcom,mdss-dsc-slice-height",16);
+	SET("qcom,mdss-dsc-slice-per-pkt",2);
+	SET("qcom,mdss-dsc-bit-per-component",8);
+	SET("qcom,mdss-dsc-bit-per-pixel",8);
+	#undef SET
+	if(
+		fdt_setprop_string(tree,timing,"qcom,compression-mode","dsc")<0||
+		fdt_setprop(tree,timing,"qcom,mdss-dsc-block-prediction-enable",NULL,0)<0||
+		fdt_setprop(tree,timing,"qcom,display-topology",topology,sizeof(topology))<0||
+		fdt_setprop_u32(tree,timing,"qcom,default-topology-index",1)<0||
+		fdt_setprop(tree,timing,"qcom,mdss-dsi-on-command",on_commands,sizeof(on_commands))<0||
+		fdt_setprop_string(tree,timing,"qcom,mdss-dsi-on-command-state","dsi_hs_mode")<0||
+		fdt_setprop(tree,timing,"qcom,mdss-dsi-off-command",off_commands,sizeof(off_commands))<0||
+		fdt_setprop_string(tree,timing,"qcom,mdss-dsi-off-command-state","dsi_hs_mode")<0
+	)return EIO;
+	return 0;
+}
+
+static int qcom_dsi_add_supply_config(fdt tree){
+	const fdt32_t supply_ref=cpu_to_fdt32(0x103);
+	int root=fdt_path_offset(tree,"/soc");
+	int supply;
+	int entry;
+	int panel;
+	if(root<0)return root;
+	if((supply=fdt_add_subnode(tree,root,"dsi_panel_pwr_supply"))<0)return supply;
+	if(fdt_setprop_u32(tree,supply,"phandle",0x103)<0)return EIO;
+	if((entry=fdt_add_subnode(tree,supply,"qcom,panel-supply-entry@2"))<0)return entry;
+	if(
+		fdt_setprop_string(tree,entry,"qcom,supply-name","ibb")<0||
+		fdt_setprop_u32(tree,entry,"qcom,supply-min-voltage",4600000)<0||
+		fdt_setprop_u32(tree,entry,"qcom,supply-max-voltage",6000000)<0||
+		fdt_setprop_u32(tree,entry,"qcom,supply-enable-load",100000)<0||
+		fdt_setprop_u32(tree,entry,"qcom,supply-disable-load",100)<0||
+		fdt_setprop_u32(tree,entry,"qcom,supply-post-on-sleep",20)<0
+	)return EIO;
+	panel=fdt_path_offset(tree,"/soc/panel");
+	if(
+		panel<0||
+		fdt_setprop(tree,panel,"qcom,panel-supply-entries",&supply_ref,sizeof(supply_ref))<0
+	)return EIO;
+	return 0;
+}
+
+static int qcom_dsi_build_downstream_tree(fdt tree,size_t size,int*controller){
+	fdt32_t controller_ref=cpu_to_fdt32(0x100);
+	fdt32_t phy_ref=cpu_to_fdt32(0x101);
+	fdt32_t panel_ref=cpu_to_fdt32(0x102);
+	const fdt32_t reset_sequence[]={
+		cpu_to_fdt32(1),cpu_to_fdt32(10),
+		cpu_to_fdt32(0),cpu_to_fdt32(10),
+		cpu_to_fdt32(1),cpu_to_fdt32(10),
+	};
+	int root,soc,phy,panel,display,r;
+	if((r=fdt_create_empty_tree(tree,(int)size))<0)return r;
+	root=fdt_path_offset(tree,"/");
+	if((soc=fdt_add_subnode(tree,root,"soc"))<0)return soc;
+	if((display=fdt_add_subnode(tree,soc,"qcom,dsi-display@6"))<0)return display;
+	if((panel=fdt_add_subnode(tree,soc,"panel"))<0)return panel;
+	if((phy=fdt_add_subnode(tree,soc,"qcom,mdss_dsi_phy0@ae96400"))<0)return phy;
+	if((*controller=fdt_add_subnode(tree,soc,"qcom,mdss_dsi_ctrl1@ae96000"))<0)return *controller;
+	panel=fdt_path_offset(tree,"/soc/panel");
+	if(panel<0)return panel;
+	if((r=qcom_dsi_add_timing(tree,panel))!=0)return r;
+	*controller=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	if(
+		fdt_setprop_string(tree,*controller,"compatible","qcom,dsi-ctrl-hw-v2.2")<0||
+		fdt_setprop_u32(tree,*controller,"phandle",0x100)<0||
+		fdt_setprop_u32(tree,*controller,"cell-index",1)<0
+	)return EIO;
+	phy=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_phy0@ae96400");
+	if(
+		phy<0||
+		fdt_setprop_string(tree,phy,"compatible","qcom,dsi-phy-v3.0")<0||
+		fdt_setprop_u32(tree,phy,"phandle",0x101)<0
+	)return EIO;
+	panel=fdt_path_offset(tree,"/soc/panel");
+	if(
+		panel<0||
+		fdt_setprop_u32(tree,panel,"phandle",0x102)<0||
+		fdt_setprop_string(tree,panel,"qcom,mdss-dsi-panel-name","nt35597 cmd mode dsi truly panel with DSC")<0||
+		fdt_setprop_string(tree,panel,"qcom,mdss-dsi-panel-type","dsi_cmd_mode")<0||
+		fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-bpp",24)<0||
+		fdt_setprop_u32(tree,panel,"qcom,mdss-dsi-virtual-channel-id",0)<0||
+		fdt_setprop(tree,panel,"qcom,mdss-dsi-reset-sequence",reset_sequence,sizeof(reset_sequence))<0||
+		fdt_setprop_string(tree,panel,"qcom,mdss-dsi-mode-sel-gpio-state","single_port")<0
+	)return EIO;
+	display=fdt_path_offset(tree,"/soc/qcom,dsi-display@6");
+	if(
+		display<0||
+		fdt_setprop_string(tree,display,"compatible","qcom,dsi-display")<0||
+		fdt_setprop(tree,display,"qcom,dsi-ctrl",&controller_ref,sizeof(controller_ref))<0||
+		fdt_setprop(tree,display,"qcom,dsi-phy",&phy_ref,sizeof(phy_ref))<0||
+		fdt_setprop(tree,display,"qcom,dsi-panel",&panel_ref,sizeof(panel_ref))<0||
+		fdt_setprop(tree,display,"qcom,dsi-display-active",NULL,0)<0
+	)return EIO;
+	if((r=qcom_dsi_add_supply_config(tree))!=0)return r;
+	*controller=fdt_path_offset(tree,"/soc/qcom,mdss_dsi_ctrl1@ae96000");
+	return *controller<0?*controller:0;
+}
+
+static int qcom_dsi_downstream_binding_selftest(void){
+	void*storage=zalloc(8192);
+	qcom_dsi*d=zalloc(sizeof(*d));
+	fdt tree=storage,holder=tree;
+	device dev={0};
+	qcom_dsi_test_transfer transfer={0};
+	qcom_dsi_supply_config supply={0};
+	const uint8_t short_payload[]={0x11,0x00};
+	const uint8_t long_payload[]={0xaa,0xbb,0xcc};
+	const uint8_t read_payload[]={0x0a};
+	uint8_t packet[16];
+	size_t packet_size=0;
+	uint64_t expected_pixel,expected_byte;
+	int controller,r,passed=0,failed=0;
+	#define check(_condition,_message) do{ \
+		if(_condition){ \
+			passed++; \
+			log_debug("pass: %s",_message); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",_message); \
+		} \
+	}while(0)
+	if(unlikely(!storage||!d)){
+		r=ENOMEM;
+		goto out;
+	}
+	if((r=qcom_dsi_build_downstream_tree(tree,8192,&controller))!=0)goto out;
+	dev.of=(of_node){.fdt=&holder,.node=controller};
+	d->dev=&dev;
+	r=dsi_downstream_resolve(d);
+	check(r==0,"parse downstream DSI topology");
+	check(d->downstream&&d->downstream_active,"select active downstream display wrapper");
+	check(d->downstream_controller_index==0&&d->downstream_intf_id==2,"map DSI1 to DPU interface 2");
+	check(d->downstream_panel_valid&&d->mode_flags==0&&d->format==MIPI_DSI_FMT_RGB888,"parse command-mode RGB888 panel");
+	check(
+		d->downstream_mode.hdisplay==1440&&d->downstream_mode.vdisplay==2560&&d->downstream_mode.htotal==1588&&
+		d->downstream_mode.vtotal==2580&&d->downstream_mode.clock_khz==245822,
+		"parse downstream panel timing"
+	);
+	check(
+		d->downstream_dsc_valid&&d->dsc==&d->downstream_dsc&&d->downstream_dsc.slice_width==720&&
+		d->downstream_dsc.slice_height==16&&d->downstream_dsc.slice_count==2&&d->downstream_dsc.slice_chunk_size==720&&
+		d->downstream_slices_per_packet==2,
+		"parse and complete downstream DSC configuration"
+	);
+	check(
+		d->downstream_mixers==2&&d->downstream_dsc_count==2&&d->downstream_interfaces==1&&d->downstream_topology_index==1,
+		"select downstream 2 LM / 2 DSC / 1 interface topology"
+	);
+	check(
+		d->downstream_wr_mem_start==0x2cU&&d->downstream_wr_mem_continue==0x3cU&&d->downstream_insert_dcs_command,
+		"apply downstream command-stream write-memory defaults"
+	);
+	r=dsi_build_command_packet(packet,sizeof(packet),0,MIPI_DSI_DCS_SHORT_WRITE_PARAM,short_payload,sizeof(short_payload),false,&packet_size);
+	check(
+		r==0&&packet_size==4U&&packet[0]==0x11&&packet[1]==0&&packet[2]==MIPI_DSI_DCS_SHORT_WRITE_PARAM&&packet[3]==DSI_PACKET_LAST,
+		"encode DCS short write without the long-packet payload bit"
+	);
+	r=dsi_build_command_packet(packet,sizeof(packet),0,MIPI_DSI_DCS_LONG_WRITE,long_payload,sizeof(long_payload),false,&packet_size);
+	check(
+		r==0&&packet_size==8U&&packet[0]==sizeof(long_payload)&&packet[1]==0&&packet[2]==MIPI_DSI_DCS_LONG_WRITE&&
+		packet[3]==(DSI_PACKET_LAST|DSI_PACKET_PAYLOAD)&&!memcmp(&packet[4],long_payload,sizeof(long_payload))&&packet[7]==0xff,
+		"encode and pad a DCS long write"
+	);
+	r=dsi_build_command_packet(packet,sizeof(packet),0,MIPI_DSI_DCS_READ,read_payload,sizeof(read_payload),true,&packet_size);
+	check(
+		r==0&&packet_size==4U&&packet[0]==0x0a&&packet[1]==0&&packet[2]==MIPI_DSI_DCS_READ&&
+		packet[3]==(DSI_PACKET_LAST|DSI_PACKET_READ),
+		"encode a DCS read with bus turnaround"
+	);
+	check(d->downstream_on_command_count==2&&d->downstream_off_command_count==2,"validate downstream panel command blobs");
+	r=dsi_downstream_panel_supply_config(d,"ibb",&supply);
+	check(
+		r==0&&supply.present&&supply.have_voltage&&supply.min_uv==4600000&&supply.max_uv==6000000&&
+		supply.enable_load==100000&&supply.disable_load==100&&supply.post_on_ms==20,
+		"parse downstream IBB voltage, load and stabilization delay"
+	);
+	r=dsi_downstream_panel_supply_config(d,"lab",&supply);
+	check(
+		r==0&&!supply.present&&!supply.have_voltage&&supply.enable_load==-1,
+		"accept an unlisted panel supply configuration"
+	);
+	d->lanes=4;
+	expected_pixel=(uint64_t)d->downstream_mode.clock_khz*1000U;
+	expected_pixel=(expected_pixel*628U+1587U)/1588U;
+	expected_byte=(expected_pixel*24U+31U)/32U;
+	r=dsi_calculate_rates(d,&d->downstream_mode);
+	check(
+		r==0&&d->pixel_rate==expected_pixel&&d->byte_rate==expected_byte&&d->bit_rate==expected_byte*8U,
+		"calculate command-mode DSC link rate from 24-bit RGB payload clocks"
+	);
+	d->host.ops=&qcom_dsi_test_host_ops;
+	d->host.private=&transfer;
+	d->downstream_panel_prepared=true;
+	r=dsi_downstream_panel_enable(d);
+	check(
+		r==0&&transfer.count==3&&transfer.channel[0]==0&&transfer.channel[1]==0&&transfer.channel[2]==0&&
+		transfer.type[0]==0x15&&transfer.type[1]==0x05&&transfer.type[2]==MIPI_DSI_PICTURE_PARAMETER_SET&&
+		transfer.length[0]==2&&transfer.length[1]==1&&transfer.length[2]==128&&transfer.first[0]==0x11&&transfer.second[0]==0&&
+		transfer.first[1]==0x29&&transfer.first[2]==0x11&&transfer.flags[0]==MIPI_DSI_MSG_USE_LPM&&
+		transfer.flags[1]==MIPI_DSI_MSG_USE_LPM&&transfer.flags[2]==MIPI_DSI_MSG_USE_LPM,
+		"send active NT35597 panel-on commands followed by the LP DSC PPS"
+	);
+	r=dsi_downstream_panel_disable(d);
+	check(
+		r==0&&transfer.count==5&&transfer.channel[3]==0&&transfer.channel[4]==0&&transfer.type[3]==0x05&&
+		transfer.type[4]==0x05&&transfer.length[3]==2&&transfer.length[4]==2&&transfer.first[3]==0x28&&
+		transfer.first[4]==0x10&&transfer.second[3]==0&&transfer.second[4]==0&&!transfer.flags[3]&&!transfer.flags[4],
+		"send NT35597 display-off and sleep-in commands in HS mode"
+	);
+	log_info("=== Qualcomm DSI self test: %d passed, %d failed ===",passed,failed);
+	r=failed?EIO:0;
+out:
+	free(d);
+	free(storage);
+	#undef check
+	return r;
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_dsi,"qcom-dsi","Qualcomm downstream DSI binding self test",qcom_dsi_downstream_binding_selftest,SELFTEST_DEFAULT);

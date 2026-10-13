@@ -1,0 +1,617 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Qualcomm DPU plane, CRTC and interrupt operations. */
+
+#include"internal.h"
+#include"../format.h"
+
+static uint32_t dpu_sspp_active_bit(unsigned id){
+	switch(id){
+		case DPU_SSPP_VIG0:return BIT(16);
+		case DPU_SSPP_VIG1:return BIT(17);
+		case DPU_SSPP_VIG2:return BIT(18);
+		case DPU_SSPP_VIG3:return BIT(19);
+		case DPU_SSPP_DMA0:return BIT(0);
+		case DPU_SSPP_DMA1:return BIT(1);
+		case DPU_SSPP_DMA2:return BIT(2);
+		case DPU_SSPP_DMA3:return BIT(3);
+		default:return 0;
+	}
+}
+
+static uint32_t dpu_lm_flush_bit(unsigned lm_id){
+	static const uint8_t bits[]={6,7,8,9,10,20,21,27};
+	return lm_id<ARRAY_SIZE(bits)?BIT(bits[lm_id]):0;
+}
+
+unsigned dpu_vsync_bit(unsigned intf){
+	static const uint8_t bits[]={25,27,29,31,21,23,17,19,13};
+	return intf<ARRAY_SIZE(bits)?bits[intf]:UINT32_MAX;
+}
+
+uint32_t dpu_ctl_top_config(unsigned intf_id,bool video){
+	/* CTL_TOP uses the hardware INTF_0=1 numbering; pipes use zero-based ids. */
+	uint32_t value=(intf_id+1U)<<4;
+	if(!video)value|=BIT(17);
+	return value;
+}
+
+int dpu_command_tearcheck_values(const display_timing*mode,uint64_t vsync_rate,qcom_dpu_tearcheck*values){
+	uint64_t pixels;
+	uint64_t refresh;
+	uint64_t divisor;
+	uint64_t count;
+	if(unlikely(!mode||!values||!vsync_rate||!mode->clock_khz||!mode->htotal||!mode->vtotal))return EINVAL;
+	pixels=(uint64_t)mode->htotal*mode->vtotal;
+	refresh=((uint64_t)mode->clock_khz*1000U+pixels/2U)/pixels;
+	if(!refresh||mode->vtotal>UINT64_MAX/refresh)return ERANGE;
+	divisor=(uint64_t)mode->vtotal*refresh;
+	count=vsync_rate/divisor;
+	if(!count||count>=PP_VSYNC_COUNTER_EN||mode->vdisplay>=UINT16_MAX)return ERANGE;
+	*values=(qcom_dpu_tearcheck){
+		.sync_config=PP_VSYNC_COUNTER_EN|PP_VSYNC_EXTERNAL_TE|(uint32_t)count,
+		.sync_height=0xfff0U,
+		.write_count=mode->vdisplay+5U,
+		.vsync_init=mode->vdisplay,
+		.sync_threshold=(4U<<16)|4U,
+		.start_position=mode->vdisplay,
+		.read_pointer_irq=mode->vdisplay+1U,
+	};
+	return 0;
+}
+
+static unsigned dpu_pipe_vsync_bit(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe->dpu;
+	if(!pipe->video_mode&&dpu->variant->core_major<5U)return 12U+(unsigned)(pipe-dpu->pipes);
+	return dpu_vsync_bit(pipe->intf_id);
+}
+
+static unsigned dpu_pipe_done_bit(qcom_dpu_pipe*pipe){
+	unsigned index=(unsigned)(pipe-pipe->dpu->pipes);
+	return pipe->dpu->variant->core_major<5U&&index<4U?8U+index:UINT32_MAX;
+}
+
+static int dpu_wait_for_frame(qcom_dpu_pipe*pipe){
+	uintn_t flags;
+	bool pending;
+	int r;
+	flags=spinlock_lock_irqsave(&pipe->frame_lock);
+	pending=pipe->frame_pending;
+	spinlock_unlock_irqrestore(&pipe->frame_lock,flags);
+	if(!pending)return 0;
+	do{
+		r=wait_for_completion_timeout(&pipe->frame_done,DPU_COMMIT_TIMEOUT_MS);
+	}while(r==EINTR);
+	if(r){
+		flags=spinlock_lock_irqsave(&pipe->frame_lock);
+		pipe->frame_pending=false;
+		spinlock_unlock_irqrestore(&pipe->frame_lock,flags);
+		dev_warn(pipe->dpu->dev,"DPU pipe %u frame completion failed: %s",(unsigned)(pipe-pipe->dpu->pipes),strerror(r));
+	}
+	return r;
+}
+
+static void dpu_arm_frame_done(qcom_dpu_pipe*pipe){
+	uintn_t flags;
+	completion_reinit(&pipe->frame_done);
+	flags=spinlock_lock_irqsave(&pipe->frame_lock);
+	pipe->frame_pending=true;
+	spinlock_unlock_irqrestore(&pipe->frame_lock,flags);
+}
+
+static void dpu_ctl_route_dma(qcom_dpu_pipe*pipe,bool enable){
+	qcom_dpu*dpu=pipe->dpu;
+	const qcom_dpu_variant*v=dpu->variant;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
+	uint32_t ctl=v->ctl[ctl_index],cfg=BIT(24);
+	unsigned lm=v->lm_id[index],sspp=v->sspp_id[index];
+	if(v->core_major>=12){
+		uint32_t active=enable?dpu_sspp_active_bit(sspp):0;
+		dpu_lm_v12_route(pipe,enable);
+		dpu_block_write(dpu,ctl,CTL_FETCH_PIPE_ACTIVE,active);
+		dpu_block_write(dpu,ctl,CTL_PIPE_ACTIVE,active);
+		dpu_block_write(dpu,ctl,CTL_LAYER_ACTIVE,enable?BIT(lm):0);
+		return;
+	}
+	dpu_block_write(dpu,ctl,CTL_LAYER_EXT_BASE+lm*4U,0);
+	dpu_block_write(dpu,ctl,CTL_LAYER_EXT2_BASE+lm*4U,0);
+	dpu_block_write(dpu,ctl,CTL_LAYER_EXT3_BASE+lm*4U,0);
+	if(v->core_major>=9)dpu_block_write(dpu,ctl,0x0b8U+lm*4U,0);
+	if(enable){
+		switch(sspp){
+			case DPU_SSPP_VIG0:cfg|=1U<<0;break;
+			case DPU_SSPP_VIG1:cfg|=1U<<3;break;
+			case DPU_SSPP_VIG2:cfg|=1U<<6;break;
+			case DPU_SSPP_VIG3:cfg|=1U<<26;break;
+			case DPU_SSPP_DMA0:cfg|=1U<<18;break;
+			case DPU_SSPP_DMA1:cfg|=1U<<21;break;
+			case DPU_SSPP_DMA2:
+				dpu_block_write(dpu,ctl,CTL_LAYER_EXT2_BASE+lm*4U,1);break;
+			case DPU_SSPP_DMA3:
+				dpu_block_write(dpu,ctl,CTL_LAYER_EXT2_BASE+lm*4U,1U<<4);break;
+			default:break;
+		}
+	}
+	dpu_block_write(dpu,ctl,dpu_ctl_layer_offset(lm),cfg);
+	if(v->core_major>=7)dpu_block_write(dpu,ctl,CTL_FETCH_PIPE_ACTIVE,enable?dpu_sspp_active_bit(sspp):0);
+}
+
+static int dpu_plane_check(display_plane*plane,display_crtc*crtc,const display_timing*mode,const display_layer_view*layers,size_t count){
+	qcom_dpu_pipe*pipe=plane?plane->private:NULL;
+	bool invalid;
+	if(unlikely(!pipe||!crtc||crtc!=&pipe->crtc||!mode||(!layers&&count)))
+		return EINVAL;
+	if(!pipe->bound||count>1||mode->hdisplay>DPU_MAX_WIDTH||mode->vdisplay>DPU_MAX_HEIGHT)return ENOTSUP;
+	if(pipe->split_peer&&((mode->hdisplay|mode->hsync_start|mode->hsync_end|mode->htotal)&1U))return ERANGE;
+	if(!count)return 0;
+	if(!layers[0].info.state.visible||!layers[0].info.state.opacity)return 0;
+	invalid=!layers[0].buffer||!layers[0].info.width||!layers[0].info.height;
+	invalid|=qcom_mdp_format_from_color(layers[0].info.format,NULL)!=0;
+	invalid|=layers[0].info.width>DPU_MAX_WIDTH||layers[0].info.height>DPU_MAX_HEIGHT;
+	invalid|=!layers[0].info.stride||layers[0].info.stride>UINT16_MAX;
+	invalid|=layers[0].info.buffer_size<layers[0].info.stride*layers[0].info.height;
+	invalid|=layers[0].info.state.x<0||layers[0].info.state.y<0;
+	invalid|=(uint64_t)layers[0].info.state.x+layers[0].info.width>mode->hdisplay;
+	invalid|=(uint64_t)layers[0].info.state.y+layers[0].info.height>mode->vdisplay;
+	if(invalid)return ENOTSUP;
+	return 0;
+}
+
+static void dpu_program_tile(
+	qcom_dpu_pipe*pipe,const display_timing*mode,const display_layer_view*layer,dma_addr_t dma,uint32_t tile_start,uint32_t tile_width
+){
+	qcom_dpu*dpu=pipe->dpu;
+	const qcom_dpu_variant*v=dpu->variant;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	qcom_mdp_format mdp_fmt;
+	uint32_t first,last,source_x,output_x,width;
+	uint32_t blend_alpha=0xffU;
+	if(layer&&layer->info.state.visible&&qcom_mdp_format_from_color(layer->info.format,&mdp_fmt)!=0)
+		return;
+	if(layer&&layer->info.state.opacity<255U)blend_alpha=layer->info.state.opacity;
+	dpu_block_write(dpu,v->lm[index],LM_OUT_SIZE,dpu_size(tile_width,mode->vdisplay));
+	if(v->core_major>=12){
+		dpu_block_write(dpu,v->lm[index],LM_BORDER_COLOR_0_V12,0);
+		dpu_block_write(dpu,v->lm[index],LM_BORDER_COLOR_1_V12,0);
+	}else{
+		dpu_block_write(dpu,v->lm[index],LM_BORDER_COLOR_0,0);
+		dpu_block_write(dpu,v->lm[index],LM_BORDER_COLOR_1,0);
+	}
+	if(!layer||!layer->info.state.visible){
+		dpu_ctl_route_dma(pipe,false);
+		return;
+	}
+	first=MAX((uint32_t)layer->info.state.x,tile_start);
+	last=MIN((uint32_t)layer->info.state.x+(uint32_t)layer->info.width,tile_start+tile_width);
+	if(first>=last){
+		dpu_ctl_route_dma(pipe,false);
+		return;
+	}
+	source_x=first-(uint32_t)layer->info.state.x;
+	output_x=first-tile_start,width=last-first;
+	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_SIZE,dpu_size(width,(uint32_t)layer->info.height));
+	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_XY,source_x);
+	dpu_block_write(dpu,v->sspp[index],SSPP_OUT_SIZE,dpu_size(width,(uint32_t)layer->info.height));
+	dpu_block_write(dpu,v->sspp[index],SSPP_OUT_XY,((uint32_t)layer->info.state.y<<16)|output_x);
+	dpu_block_write(dpu,v->sspp[index],SSPP_SRC0_ADDR,(uint32_t)dma);
+	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_YSTRIDE0,(uint32_t)layer->info.stride);
+	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_FORMAT,mdp_fmt.src_format);
+	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_UNPACK_PATTERN,mdp_fmt.unpack);
+	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_OP_MODE,SSPP_OP_PE_OVERRIDE);
+	dev_debug(
+		dpu->dev,
+		"DPU pipe %u tile sspp %#x lm %#x dma %#x size %#x stride %#x source %#x output %#x",
+		index,v->sspp[index],v->lm[index],(uint32_t)dma,dpu_size(width,(uint32_t)layer->info.height),
+		(uint32_t)layer->info.stride,source_x,((uint32_t)layer->info.state.y<<16)|output_x
+	);
+	if(v->core_major<4){
+		dpu_block_write(dpu,v->lm[index],LM_BLEND0_BASE+LM_BLEND_OP,0x100U);
+		dpu_block_write(dpu,v->lm[index],LM_BLEND0_BASE+LM_BLEND_CONST_ALPHA,blend_alpha);
+		dpu_block_write(dpu,v->lm[index],LM_BLEND0_BASE+LM_BLEND_BG_ALPHA,0);
+	}else if(v->core_major<12){
+		dpu_block_write(dpu,v->lm[index],LM_BLEND0_BASE+LM_BLEND_OP,0x100U);
+		dpu_block_write(dpu,v->lm[index],LM_BLEND0_BASE+LM_BLEND_CONST_ALPHA,blend_alpha<<16);
+	}
+	if(v->core_major<12){
+		uint32_t op=dpu_read(dpu,v->lm[index]+LM_OP_MODE);
+		dpu_block_write(dpu,v->lm[index],LM_OP_MODE,(op&(BIT(31)|BIT(30)))|BIT(1));
+	}
+	dpu_ctl_route_dma(pipe,true);
+}
+
+static uint32_t dpu_pipe_flush_mask(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe->dpu;
+	const qcom_dpu_variant*v=dpu->variant;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	uint32_t flush=dpu_sspp_flush_bit(v->sspp_id[index])|
+		dpu_lm_flush_bit(v->lm_id[index])|CTL_FLUSH_MASK_CTL;
+	if(pipe->dsc_hw_on&&v->core_major>=5U){
+		dpu_block_write(dpu,v->ctl[index],CTL_DSC_FLUSH,BIT(dpu_dsc_id(pipe)));
+		flush|=CTL_FLUSH_DSC_GROUP;
+	}
+	if(v->core_major>=5){
+		dpu_block_write(dpu,v->ctl[index],CTL_INTF_FLUSH,BIT(pipe->intf_id));
+		flush|=CTL_FLUSH_INTF_GROUP;
+	}else if(pipe->intf_id<4)flush|=BIT(31U-pipe->intf_id);
+	return flush;
+}
+
+static void dpu_flush_pipe(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe->dpu;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	uint32_t mask=dpu_pipe_flush_mask(pipe);
+	dpu_block_write(dpu,dpu->variant->ctl[index],CTL_FLUSH,mask);
+	dev_debug(dpu->dev,"DPU pipe %u CTL %#x FLUSH %#x",index,dpu->variant->ctl[index],mask);
+}
+
+static void dpu_flush_bound_pipes(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe->dpu;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	if(pipe->split_peer&&dpu->variant->core_major<5){
+		uint32_t flush=dpu_pipe_flush_mask(pipe)|
+			dpu_pipe_flush_mask(pipe->split_peer);
+		dpu_block_write(dpu,dpu->variant->ctl[index],CTL_FLUSH,flush);
+		return;
+	}
+	dpu_flush_pipe(pipe);
+	if(pipe->split_peer)dpu_flush_pipe(pipe->split_peer);
+}
+
+static void dpu_kickoff_bound_pipes(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe->dpu;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	if(dpu->variant->core_major>=5)
+		dpu_block_write(dpu,dpu->variant->ctl[index],CTL_PREPARE,1);
+	dpu_block_write(dpu,dpu->variant->ctl[index],CTL_START,1);
+	dev_debug(dpu->dev,"DPU pipe %u CTL %#x START",index,dpu->variant->ctl[index]);
+	if(pipe->split_peer&&dpu->variant->core_major>=5){
+		unsigned peer=(unsigned)(pipe->split_peer-dpu->pipes);
+		dpu_block_write(dpu,dpu->variant->ctl[peer],CTL_PREPARE,1);
+		dpu_block_write(dpu,dpu->variant->ctl[peer],CTL_START,1);
+		dev_debug(dpu->dev,"DPU pipe %u CTL %#x START",peer,dpu->variant->ctl[peer]);
+	}
+}
+
+static void dpu_log_commit_state(qcom_dpu_pipe*pipe){
+	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
+	const qcom_dpu_variant*v=dpu?dpu->variant:NULL;
+	unsigned index;
+	uint32_t ctl,sspp,lm;
+	if(!dpu||!v||!pipe||pipe->commit_logged)return;
+	index=(unsigned)(pipe-dpu->pipes);
+	if(index>=v->pipe_count)return;
+	ctl=v->ctl[index],sspp=v->sspp[index],lm=v->lm[index];
+	dev_info(
+		dpu->dev,
+		"DPU commit pipe %u sspp %#x addr %#x size %#x stride %#x format %#x unpack %#x",
+		index,sspp,dpu_read(dpu,sspp+SSPP_SRC0_ADDR),dpu_read(dpu,sspp+SSPP_SRC_SIZE),
+		dpu_read(dpu,sspp+SSPP_SRC_YSTRIDE0),dpu_read(dpu,sspp+SSPP_SRC_FORMAT),
+		dpu_read(dpu,sspp+SSPP_SRC_UNPACK_PATTERN)
+	);
+	dev_info(
+		dpu->dev,
+		"DPU commit pipe %u lm %#x out %#x op %#x ctl %#x top %#x layer %#x flush %#x start %#x intr %#x/%#x",
+		index,lm,dpu_read(dpu,lm+LM_OUT_SIZE),dpu_read(dpu,lm+LM_OP_MODE),ctl,
+		dpu_read(dpu,ctl+CTL_TOP),dpu_read(dpu,ctl+dpu_ctl_layer_offset(v->lm_id[index])),
+		dpu_read(dpu,ctl+CTL_FLUSH),dpu_read(dpu,ctl+CTL_START),
+		dpu_read(dpu,DPU_TOP_INTR_STATUS),dpu_read(dpu,DPU_TOP_INTR_EN)
+	);
+	pipe->commit_logged=true;
+}
+
+static int dpu_plane_commit(display_plane*plane,display_crtc*crtc,const display_timing*mode,const display_layer_view*layers,size_t count){
+	qcom_dpu_pipe*pipe=plane?plane->private:NULL;
+	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
+	dma_addr_t dma=UINT64_MAX;
+	uint32_t tile_width;
+	int r;
+	if((r=dpu_plane_check(plane,crtc,mode,layers,count))!=0)return r;
+	if((r=dpu_wait_for_frame(pipe))!=0)return r;
+	if(count&&layers[0].info.state.visible){
+		dma=dma_map_single(dpu->dev,(void*)layers[0].buffer,layers[0].info.buffer_size,DMA_TO_DEVICE);
+		if(dma==UINT64_MAX)return errno?:EIO;
+		if(dma>UINT32_MAX){
+			dma_unmap_single(dpu->dev,dma,layers[0].info.buffer_size,DMA_TO_DEVICE);
+			return ENOTSUP;
+		}
+	}
+	if(pipe->active_dma!=UINT64_MAX)
+		dma_unmap_single(dpu->dev,pipe->active_dma,pipe->active_size,DMA_TO_DEVICE);
+	tile_width=pipe->split_peer?mode->hdisplay/2U:mode->hdisplay;
+	dpu_program_tile(pipe,mode,count?&layers[0]:NULL,dma,0,tile_width);
+	if(pipe->split_peer)dpu_program_tile(pipe->split_peer,mode,count?&layers[0]:NULL,dma,tile_width,tile_width);
+	dpu_flush_bound_pipes(pipe);
+	pipe->active_dma=dma;
+	pipe->active_size=dma==UINT64_MAX?0:layers[0].info.buffer_size;
+	return 0;
+}
+
+static void dpu_plane_disable(display_plane*plane,display_crtc*crtc){
+	qcom_dpu_pipe*pipe=plane?plane->private:NULL;
+	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
+	(void)crtc;
+	if(!dpu)return;
+	if(dpu_wait_for_frame(pipe)!=0)return;
+	dpu_ctl_route_dma(pipe,false);
+	if(pipe->split_peer){
+		dpu_ctl_route_dma(pipe->split_peer,false);
+	}
+	dpu_flush_bound_pipes(pipe);
+	dpu_kickoff_bound_pipes(pipe);
+	if(pipe->active_dma!=UINT64_MAX)dma_unmap_single(
+		dpu->dev,pipe->active_dma,pipe->active_size,DMA_TO_DEVICE
+	);
+	pipe->active_dma=UINT64_MAX,pipe->active_size=0;
+}
+
+const display_plane_ops dpu_plane_ops={
+	.check=dpu_plane_check,
+	.commit=dpu_plane_commit,
+	.disable=dpu_plane_disable,
+};
+
+static int dpu_crtc_mode_valid(display_crtc*crtc,const display_timing*mode){
+	qcom_dpu_pipe*pipe=crtc?crtc->private:NULL;
+	bool invalid;
+	if(unlikely(!pipe||!pipe->bound||!mode))return ERANGE;
+	invalid=mode->clock_khz<1000U||!mode->hdisplay||!mode->vdisplay;
+	invalid|=mode->hdisplay>DPU_MAX_WIDTH||mode->vdisplay>DPU_MAX_HEIGHT||mode->hsync_start<mode->hdisplay;
+	invalid|=mode->hsync_end<mode->hsync_start||mode->htotal<mode->hsync_end;
+	invalid|=mode->vsync_start<mode->vdisplay||mode->vsync_end<mode->vsync_start||mode->vtotal<mode->vsync_end;
+	if(unlikely(invalid))return ERANGE;
+	if(pipe->split_peer&&((mode->hdisplay|mode->hsync_start|mode->hsync_end|mode->htotal)&1U))return ERANGE;
+	if(pipe->dsc_configured){
+		uint32_t interfaces=pipe->split_peer&&!pipe->single_intf_split?2U:1U;
+		invalid=pipe->dsc.pic_width!=mode->hdisplay||pipe->dsc.pic_height!=mode->vdisplay;
+		invalid|=(uint32_t)pipe->dsc.slice_width*pipe->dsc.slice_count*interfaces!=mode->hdisplay;
+		if(invalid)return ERANGE;
+	}
+	return 0;
+}
+
+static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
+	qcom_dpu*dpu=pipe->dpu;
+	uint32_t base=dpu->variant->intf[pipe->intf_id];
+	uint32_t divider=(pipe->split_peer||pipe->split_owner)&&!pipe->single_intf_split?2U:1U;
+	uint32_t hp=m->htotal/divider,vp=m->vtotal;
+	uint32_t hdisplay=m->hdisplay/divider;
+	uint32_t data_width=hdisplay;
+	uint32_t hsync=(m->hsync_end-m->hsync_start)/divider;
+	uint32_t vsync=m->vsync_end-m->vsync_start;
+	uint32_t hback=(m->htotal-m->hsync_end)/divider;
+	uint32_t vback=m->vtotal-m->vsync_end;
+	uint32_t hstart,hend,vstart,vend;
+	uint32_t cfg=INTF_CFG_ACTIVE_H_EN|INTF_CFG_ACTIVE_V_EN;
+	uint32_t cfg2=INTF_CFG2_DATA_HCTL_EN;
+	uint32_t polarity=0;
+	if(pipe->dsc_configured){
+		uint32_t bytes=(uint32_t)pipe->dsc.slice_chunk_size*
+			pipe->dsc.slice_count;
+		uint32_t bits_per_clock=pipe->dsc.bits_per_component*3U;
+		hp-=hdisplay;
+		hdisplay=(bytes*8U+bits_per_clock-1U)/bits_per_clock;
+		hp+=hdisplay;
+		data_width=(bytes+2U)/3U;
+		cfg2|=INTF_CFG2_DCE_DATA_COMPRESS;
+	}
+	hstart=hsync+hback,hend=hstart+hdisplay-1U;
+	vstart=(vsync+vback)*hp;
+	vend=(vp-(m->vsync_start-m->vdisplay))*hp-1U;
+	if(pipe->intf_type==QCOM_DPU_INTF_DP){
+		vstart+=hstart,vend-=m->hsync_start-m->hdisplay;
+	}
+	if(m->flags&DISPLAY_TIMING_PHSYNC)polarity|=BIT(0);
+	if(m->flags&DISPLAY_TIMING_PVSYNC)polarity|=BIT(1);
+	dpu_block_write(dpu,base,INTF_HSYNC_CTL,(hp<<16)|hsync);
+	dpu_block_write(dpu,base,INTF_VSYNC_PERIOD_F0,vp*hp);
+	dpu_block_write(dpu,base,INTF_VSYNC_PULSE_WIDTH_F0,vsync*hp);
+	dpu_block_write(dpu,base,INTF_DISPLAY_HCTL,(hend<<16)|hstart);
+	dpu_block_write(dpu,base,INTF_DISPLAY_V_START_F0,vstart);
+	dpu_block_write(dpu,base,INTF_DISPLAY_V_END_F0,vend);
+	dpu_block_write(dpu,base,INTF_ACTIVE_HCTL,(hend<<16)|hstart);
+	dpu_block_write(dpu,base,INTF_ACTIVE_V_START_F0,vstart);
+	dpu_block_write(dpu,base,INTF_ACTIVE_V_END_F0,vend);
+	dpu_block_write(dpu,base,INTF_BORDER_COLOR,0);
+	dpu_block_write(dpu,base,INTF_UNDERFLOW_COLOR,0xffU);
+	dpu_block_write(dpu,base,INTF_HSYNC_SKEW,0);
+	dpu_block_write(dpu,base,INTF_POLARITY_CTL,polarity);
+	dpu_block_write(dpu,base,INTF_FRAME_LINE_COUNT_EN,3);
+	dpu_block_write(dpu,base,INTF_CONFIG,cfg);
+	dpu_block_write(dpu,base,INTF_PANEL_FORMAT,DPU_PANEL_RGB888);
+	if(dpu->variant->core_major>=5){
+		dpu_block_write(dpu,base,INTF_CONFIG2,cfg2);
+		dpu_block_write(dpu,base,INTF_DISPLAY_DATA_HCTL,((hstart+data_width-1U)<<16)|hstart);
+		dpu_block_write(dpu,base,INTF_ACTIVE_DATA_HCTL,0);
+	}
+}
+
+static void dpu_setup_split(qcom_dpu_pipe*pipe,bool enable){
+	qcom_dpu*dpu=pipe->dpu;
+	uint32_t lower=0,upper=0;
+	if(enable){
+		if(pipe->intf_id==2U)lower=BIT(4),upper=BIT(8);
+		else lower=BIT(8),upper=BIT(4);
+	}
+	dpu_write(dpu,DPU_TOP_SSPP_SPARE,enable&&dpu->variant->core_major<5?1U:0U);
+	dpu_write(dpu,DPU_TOP_SPLIT_LOWER_CTRL,lower);
+	dpu_write(dpu,DPU_TOP_SPLIT_UPPER_CTRL,upper);
+	dpu_write(dpu,DPU_TOP_SPLIT_ENABLE,enable?1U:0U);
+}
+
+static void dpu_setup_pingpong_split(qcom_dpu_pipe*pipe,bool enable){
+	qcom_dpu*dpu=pipe->dpu;
+	unsigned index;
+	uint32_t config;
+	if(unlikely(!dpu||!pipe||!pipe->single_intf_split))return;
+	index=(unsigned)(pipe-dpu->pipes);
+	if(pipe->split_owner)index=(unsigned)(pipe->split_owner-dpu->pipes);
+	if(!enable){
+		dpu_write(dpu,DPU_TOP_SSPP_SPARE,0);
+		dpu_write(dpu,DPU_TOP_SPLIT_LOWER_CTRL,0);
+		dpu_write(dpu,DPU_TOP_SPLIT_UPPER_CTRL,0);
+		dpu_write(dpu,DPU_TOP_SPLIT_ENABLE,0);
+		dpu_write(dpu,DPU_TOP_PPB0_CTL,0);
+		dpu_write(dpu,DPU_TOP_PPB0_CONFIG,0);
+		dpu_write(dpu,DPU_TOP_PPB1_CTL,0);
+		dpu_write(dpu,DPU_TOP_PPB1_CONFIG,0);
+		return;
+	}
+	config=DPU_TOP_PPB_SPLIT_ENABLE|((pipe->intf_id+1U)<<20);
+	dpu_write(dpu,DPU_TOP_SSPP_SPARE,1);
+	dpu_write(dpu,DPU_TOP_SPLIT_LOWER_CTRL,DPU_TOP_SPLIT_FREE_RUN);
+	dpu_write(dpu,DPU_TOP_SPLIT_UPPER_CTRL,DPU_TOP_SPLIT_FREE_RUN);
+	dpu_write(dpu,DPU_TOP_SPLIT_ENABLE,1);
+	if(index&1U){
+		dpu_write(dpu,DPU_TOP_PPB0_CTL,0);
+		dpu_write(dpu,DPU_TOP_PPB0_CONFIG,0);
+		dpu_write(dpu,DPU_TOP_PPB1_CTL,DPU_TOP_PPB_HORZ_SPLIT);
+		dpu_write(dpu,DPU_TOP_PPB1_CONFIG,config);
+	}else{
+		dpu_write(dpu,DPU_TOP_PPB0_CTL,DPU_TOP_PPB_HORZ_SPLIT);
+		dpu_write(dpu,DPU_TOP_PPB0_CONFIG,config);
+		dpu_write(dpu,DPU_TOP_PPB1_CTL,0);
+		dpu_write(dpu,DPU_TOP_PPB1_CONFIG,0);
+	}
+}
+
+static int dpu_enable_pipe(qcom_dpu_pipe*pipe,const display_timing*mode,bool master,bool program_interface){
+	qcom_dpu*dpu=pipe->dpu;
+	const qcom_dpu_variant*v=dpu->variant;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
+	uint32_t ctl=v->ctl[ctl_index];
+	if(program_interface){
+		if(pipe->video_mode)dpu_program_timing(pipe,mode);
+		else{
+			qcom_dpu_tearcheck values;
+			uint32_t pp=v->pingpong[index];
+			int r;
+			if(unlikely(!pp))return ENOTSUP;
+			if((r=dpu_command_tearcheck_values(mode,dpu->vsync_rate,&values))!=0)return r;
+			dpu_block_write(dpu,pp,PP_SYNC_CONFIG_VSYNC,values.sync_config);
+			dpu_block_write(dpu,pp,PP_SYNC_CONFIG_HEIGHT,values.sync_height);
+			dpu_block_write(dpu,pp,PP_SYNC_WRCOUNT,values.write_count);
+			dpu_block_write(dpu,pp,PP_VSYNC_INIT_VAL,values.vsync_init);
+			dpu_block_write(dpu,pp,PP_SYNC_THRESH,values.sync_threshold);
+			dpu_block_write(dpu,pp,PP_START_POS,values.start_position);
+			dpu_block_write(dpu,pp,PP_RD_PTR_IRQ,values.read_pointer_irq);
+			dpu_block_write(dpu,pp,PP_TEAR_CHECK_EN,1);
+		}
+		if(v->core_major>=5){
+			dpu_block_write(dpu,ctl,CTL_TOP,0xfU<<28);
+			dpu_block_write(dpu,ctl,CTL_INTF_ACTIVE,BIT(pipe->intf_id));
+			dpu_block_write(dpu,ctl,CTL_INTF_MASTER,master?BIT(pipe->intf_id):0);
+		}else dpu_block_write(dpu,ctl,CTL_TOP,dpu_ctl_top_config(pipe->intf_id,pipe->video_mode));
+	}
+	if(pipe->dsc_configured)dpu_dsc_enable(pipe);
+	if(program_interface&&pipe->video_mode)dpu_block_write(dpu,v->intf[pipe->intf_id],INTF_TIMING_ENGINE_EN,1);
+	pipe->mode_on=true;
+	return 0;
+}
+
+static void dpu_disable_pipe(qcom_dpu_pipe*pipe,bool program_interface){
+	qcom_dpu*dpu=pipe->dpu;
+	const qcom_dpu_variant*v=dpu->variant;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
+	if(program_interface){
+		if(pipe->video_mode)dpu_block_write(dpu,v->intf[pipe->intf_id],INTF_TIMING_ENGINE_EN,0);
+		else dpu_block_write(dpu,v->pingpong[index],PP_TEAR_CHECK_EN,0);
+	}
+	dpu_dsc_disable(pipe);
+	if(program_interface){
+		if(v->core_major>=5){
+			dpu_block_write(dpu,v->ctl[ctl_index],CTL_INTF_ACTIVE,0);
+			dpu_block_write(dpu,v->ctl[ctl_index],CTL_INTF_MASTER,0);
+		}else dpu_block_write(dpu,v->ctl[ctl_index],CTL_TOP,0);
+	}
+	pipe->mode_on=false;
+}
+
+static int dpu_crtc_enable(display_crtc*crtc,const display_timing*mode){
+	qcom_dpu_pipe*pipe=crtc?crtc->private:NULL;
+	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
+	unsigned done,vsync;
+	int r;
+	if((r=dpu_crtc_mode_valid(crtc,mode))!=0)return r;
+	if(pipe->split_peer&&!pipe->single_intf_split)dpu_setup_split(pipe,true);
+	if(pipe->split_peer&&pipe->single_intf_split)dpu_setup_pingpong_split(pipe,true);
+	if((r=dpu_enable_pipe(pipe,mode,true,true))!=0)goto fail_split;
+	if(pipe->split_peer&&(r=dpu_enable_pipe(pipe->split_peer,mode,false,!pipe->single_intf_split))!=0)goto fail_primary;
+	done=dpu_pipe_done_bit(pipe);
+	if(done<32)dpu_write(dpu,DPU_TOP_INTR_EN,dpu_read(dpu,DPU_TOP_INTR_EN)|BIT(done));
+	vsync=dpu_pipe_vsync_bit(pipe);
+	if(vsync<32)dpu_write(dpu,DPU_TOP_INTR_EN,dpu_read(dpu,DPU_TOP_INTR_EN)|BIT(vsync));
+	return 0;
+fail_primary:
+	dpu_disable_pipe(pipe,true);
+fail_split:
+	if(pipe->split_peer&&pipe->single_intf_split)dpu_setup_pingpong_split(pipe,false);
+	if(pipe->split_peer&&!pipe->single_intf_split)dpu_setup_split(pipe,false);
+	return r;
+}
+
+static void dpu_crtc_disable(display_crtc*crtc){
+	qcom_dpu_pipe*pipe=crtc?crtc->private:NULL;
+	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
+	unsigned done,vsync;
+	if(!dpu||!pipe->bound)return;
+	if(dpu_wait_for_frame(pipe)!=0)return;
+	if(pipe->split_peer)dpu_disable_pipe(pipe->split_peer,!pipe->single_intf_split);
+	dpu_disable_pipe(pipe,true);
+	done=dpu_pipe_done_bit(pipe);
+	if(done<32)dpu_write(dpu,DPU_TOP_INTR_EN,dpu_read(dpu,DPU_TOP_INTR_EN)&~BIT(done));
+	vsync=dpu_pipe_vsync_bit(pipe);
+	if(vsync<32)dpu_write(dpu,DPU_TOP_INTR_EN,dpu_read(dpu,DPU_TOP_INTR_EN)&~BIT(vsync));
+	if(pipe->split_peer&&pipe->single_intf_split)dpu_setup_pingpong_split(pipe,false);
+	if(pipe->split_peer&&!pipe->single_intf_split)dpu_setup_split(pipe,false);
+}
+
+static int dpu_crtc_flush(display_crtc*crtc){
+	qcom_dpu_pipe*pipe=crtc?crtc->private:NULL;
+	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
+	int r;
+	if(unlikely(!dpu||!pipe->bound||!pipe->mode_on))return ENODEV;
+	if((r=dpu_wait_for_frame(pipe))!=0)return r;
+	if(dpu_pipe_done_bit(pipe)<32)dpu_arm_frame_done(pipe);
+	dpu_kickoff_bound_pipes(pipe);
+	dpu_log_commit_state(pipe);
+	return 0;
+}
+
+const display_crtc_ops dpu_crtc_ops={
+	.mode_valid=dpu_crtc_mode_valid,
+	.atomic_enable=dpu_crtc_enable,
+	.atomic_disable=dpu_crtc_disable,
+	.atomic_flush=dpu_crtc_flush,
+};
+
+bool dpu_irq_handler(unsigned irq,void*arg){
+	qcom_dpu*dpu=arg;
+	uint32_t status;
+	bool handled=false;
+	(void)irq;
+	if(unlikely(!dpu))return false;
+	status=dpu_read(dpu,DPU_TOP_INTR_STATUS)&dpu_read(dpu,DPU_TOP_INTR_EN);
+	if(status)dpu_write(dpu,DPU_TOP_INTR_CLEAR,status);
+	for(unsigned i=0;i<dpu->variant->pipe_count;i++){
+		qcom_dpu_pipe*pipe=&dpu->pipes[i];
+		unsigned bit,done;
+		bool signal=false;
+		uintn_t flags;
+		if(!pipe->bound||!pipe->mode_on)continue;
+		done=dpu_pipe_done_bit(pipe);
+		if(done<32&&(status&BIT(done))){
+			flags=spinlock_lock_irqsave(&pipe->frame_lock);
+			if(pipe->frame_pending)pipe->frame_pending=false,signal=true;
+			spinlock_unlock_irqrestore(&pipe->frame_lock,flags);
+			if(signal)complete(&pipe->frame_done);
+			handled=true;
+		}
+		bit=dpu_pipe_vsync_bit(pipe);
+		if(bit<32&&(status&BIT(bit))){
+			display_crtc_handle_vblank(&pipe->crtc),handled=true;
+		}
+	}
+	return handled||status!=0;
+}

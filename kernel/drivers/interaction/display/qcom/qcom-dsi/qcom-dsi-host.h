@@ -1,0 +1,357 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_QCOM_DSI_QCOM_DSI_HOST_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_QCOM_QCOM_DSI_QCOM_DSI_HOST_H
+
+#include<defines.h>
+#include<assert.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<limits.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/task/task.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/soc/dma.h>
+#include<kernel/soc/phy.h>
+#include<kernel/power/regulator.h>
+#include<kernel/connections/gpio.h>
+#include<kernel/connections/pinctrl.h>
+#include"../qcom-display.h"
+#include<platform.h>
+
+#define DSI_TX_BUFFER_SIZE             4096U
+#define DSI_MAX_RX_SIZE                UINT16_MAX
+#define DSI_MAX_SUPPLIES               9U
+#define DSI_RESET_TOGGLE_DELAY_MS      20U
+#define DSI_TRANSFER_TIMEOUT_MS        200U
+#define DSI_TRANSFER_IDLE_TIMEOUT_US   100000U
+#define DSI_TRANSFER_POLL_DELAY_US     5U
+#define DSI_6G_REG_SHIFT               4U
+#define DSI_6G_VERSION_1_1             0x10010000U
+#define DSI_6G_VERSION_1_2             0x10020000U
+#define DSI_6G_VERSION_1_3             0x10030000U
+#define DSI_6G_VERSION_1_3_1           0x10030001U
+#define DSI_6G_VERSION_1_4_1           0x10040001U
+#define DSI_6G_VERSION_1_4_2           0x10040002U
+#define DSI_6G_VERSION_2_0             0x20000000U
+#define DSI_6G_VERSION_2_1             0x20010000U
+#define DSI_6G_VERSION_2_2_1           0x20020001U
+#define DSI_6G_VERSION_2_5             0x20050000U
+#define DSI_6G_VERSION_2_5_1           0x20050001U
+#define DSI_6G_VERSION_2_6             0x20060000U
+#define DSI_6G_VERSION_2_7             0x20070000U
+#define DSI_6G_VERSION_2_8             0x20080000U
+
+#define DSI_CTRL                       0x000U
+#define DSI_STATUS0                    0x004U
+#define DSI_FIFO_STATUS                0x008U
+#define DSI_VID_CFG0                   0x00cU
+#define DSI_VID_CFG1                   0x01cU
+#define DSI_ACTIVE_H                   0x020U
+#define DSI_ACTIVE_V                   0x024U
+#define DSI_TOTAL                      0x028U
+#define DSI_ACTIVE_HSYNC               0x02cU
+#define DSI_ACTIVE_VSYNC_HPOS          0x030U
+#define DSI_ACTIVE_VSYNC_VPOS          0x034U
+#define DSI_CMD_DMA_CTRL               0x038U
+#define DSI_CMD_CFG0                   0x03cU
+#define DSI_CMD_CFG1                   0x040U
+#define DSI_DMA_BASE                   0x044U
+#define DSI_DMA_LEN                    0x048U
+#define DSI_DMA_FIFO_CTRL              0x04cU
+#define DSI_CMD_MDP_STREAM0_CTRL       0x054U
+#define DSI_CMD_MDP_STREAM0_TOTAL      0x058U
+#define DSI_CMD_MDP_STREAM1_CTRL       0x05cU
+#define DSI_CMD_MDP_STREAM1_TOTAL      0x060U
+#define DSI_ACK_ERR_STATUS             0x064U
+#define DSI_RDBK_DATA(n)               (0x068U+(n)*4U)
+#define DSI_TRIG_CTRL                  0x080U
+#define DSI_TRIG_DMA                   0x08cU
+#define DSI_LANE_STATUS                0x0a4U
+#define DSI_LANE_CTRL                  0x0a8U
+#define DSI_LANE_SWAP_CTRL             0x0acU
+#define DSI_DLN0_PHY_ERR               0x0b0U
+#define DSI_LP_TIMER_CTRL              0x0b4U
+#define DSI_HS_TIMER_CTRL              0x0b8U
+#define DSI_TIMEOUT_STATUS             0x0bcU
+#define DSI_CLKOUT_TIMING_CTRL         0x0c0U
+#define DSI_EOT_PACKET_CTRL            0x0c8U
+#define DSI_ERR_INT_MASK0              0x108U
+#define DSI_INTR_CTRL                  0x10cU
+#define DSI_RESET                      0x114U
+#define DSI_CLK_CTRL                   0x118U
+#define DSI_CLK_STATUS                 0x11cU
+#define DSI_PHY_RESET                  0x128U
+#define DSI_TEST_PATTERN_GEN_CTRL      0x158U
+#define DSI_T_CLK_PRE_EXTEND           0x17cU
+#define DSI_CMD_MODE_MDP_CTRL2         0x1b4U
+#define DSI_RDBK_DATA_CTRL             0x1d0U
+#define DSI_TPG_DMA_FIFO_RESET         0x1e8U
+#define DSI_VERSION                    0x1f0U
+#define DSI_VIDEO_COMPRESSION_CTRL     0x29cU
+#define DSI_COMMAND_COMPRESSION_CTRL   0x2a4U
+#define DSI_COMMAND_COMPRESSION_CTRL2  0x2a8U
+#define DSI_CPHY_MODE_CTRL             0x2d4U
+
+#define DSI_CTRL_ENABLE                BIT(0)
+#define DSI_CTRL_VIDEO_MODE            BIT(1)
+#define DSI_CTRL_COMMAND_MODE          BIT(2)
+#define DSI_CTRL_LANE0                 BIT(4)
+#define DSI_CTRL_CLOCK_LANE            BIT(8)
+#define DSI_CTRL_ECC_CHECK             BIT(20)
+#define DSI_CTRL_CRC_CHECK             BIT(24)
+#define DSI_STATUS_CMD_ENGINE_BUSY     BIT(0)
+#define DSI_STATUS_CMD_DMA_BUSY        BIT(1)
+#define DSI_STATUS_CMD_BUSY            (DSI_STATUS_CMD_ENGINE_BUSY|DSI_STATUS_CMD_DMA_BUSY)
+#define DSI_FIFO_DLN0_LP_EMPTY         BIT(12)
+#define DSI_FIFO_DLN_HS_EMPTY(lane)    BIT(16U+(lane)*4U)
+#define DSI_LANE_STOP_STATE(lane)      BIT(lane)
+
+#define DSI_VID_HSA_POWER_STOP         BIT(16)
+#define DSI_VID_HBP_POWER_STOP         BIT(20)
+#define DSI_VID_HFP_POWER_STOP         BIT(24)
+#define DSI_VID_PULSE_MODE_HSA_HE      BIT(28)
+
+#define DSI_IRQ_CMD_DMA_DONE           BIT(0)
+#define DSI_IRQ_MASK_CMD_DMA_DONE      BIT(1)
+#define DSI_IRQ_VIDEO_DONE             BIT(16)
+#define DSI_IRQ_MASK_VIDEO_DONE        BIT(17)
+#define DSI_IRQ_ERROR                  BIT(24)
+#define DSI_IRQ_MASK_ERROR             BIT(25)
+
+#define DSI_CMD_DMA_FROM_FRAMEBUFFER   BIT(28)
+#define DSI_CMD_DMA_LOW_POWER          BIT(26)
+#define DSI_DMA_FIFO_READ_WATERMARK_15_16 0x30U
+#define DSI_TRIG_DMA_SW                4U
+#define DSI_TRIG_MDP_NONE              0U
+#define DSI_TRIG_BLOCK_DMA_IN_FRAME    BIT(12)
+#define DSI_TRIG_TE                    BIT(31)
+#define DSI_CLK_ENABLE_ALL             (BIT(0)|BIT(1)|BIT(2)|BIT(3)|BIT(4)|BIT(5)|BIT(9))
+#define DSI_CLK_DYNAMIC_FORCE_ON       (DSI_CLK_ENABLE_ALL|BIT(8)|BIT(11)|BIT(21))
+#define DSI_HS_TIMER_DEFAULT           0x3fd08U
+#define DSI_LANE_FORCE_HS              BIT(28)
+#define DSI_LANE_HS_REQ_SEL_PHY        BIT(24)
+#define DSI_RDBK_CLEAR                 BIT(0)
+#define DSI_ACK_ERROR_MASK             0x0193bfffU
+#define DSI_TIMEOUT_ERROR_MASK         0x11111111U
+#define DSI_DLN0_PHY_ERROR_MASK        0x00011111U
+#define DSI_FIFO_ERROR_MASK            0xcccc4489U
+#define DSI_FIFO_FATAL_ERROR_MASK      0x44444489U
+#define DSI_CLK_ERROR_MASK             BIT(16)
+#define DSI_STATUS_ERROR_MASK          BIT(31)
+
+#define DSI_COMPRESSION_ENABLE         BIT(0)
+#define DSI_COMPRESSION_EOL(v)         (((v)&3U)<<4)
+#define DSI_COMPRESSION_PKTS(v)        (((v)&3U)<<6)
+#define DSI_COMPRESSION_DATATYPE(v)    (((v)&0x3fU)<<8)
+#define DSI_COMPRESSION_WORD_COUNT(v)  (((v)&0xffffU)<<16)
+
+#define DSI_PACKET_LAST                BIT(7)
+#define DSI_PACKET_PAYLOAD             BIT(6)
+#define DSI_PACKET_READ                BIT(5)
+
+#define MIPI_DSI_GENERIC_READ_0        0x04U
+#define MIPI_DSI_GENERIC_READ_1        0x14U
+#define MIPI_DSI_GENERIC_READ_2        0x24U
+#define MIPI_DSI_DCS_READ              0x06U
+#define MIPI_DSI_SET_MAX_RETURN        0x37U
+#define MIPI_DSI_NULL_PACKET           0x09U
+#define MIPI_DSI_BLANKING_PACKET       0x19U
+#define MIPI_DSI_GENERIC_LONG_WRITE    0x29U
+#define MIPI_DSI_DCS_LONG_WRITE        0x39U
+#define MIPI_DSI_RX_ACK_ERROR          0x02U
+#define MIPI_DSI_RX_SHORT_1            0x11U
+#define MIPI_DSI_RX_SHORT_2            0x12U
+#define MIPI_DSI_RX_LONG_GENERIC       0x1aU
+#define MIPI_DSI_RX_LONG_DCS           0x1cU
+#define MIPI_DSI_RX_DCS_SHORT_1        0x21U
+#define MIPI_DSI_RX_DCS_SHORT_2        0x22U
+#define MIPI_DSI_COMPRESSED_PIXEL_STREAM 0x0bU
+
+typedef struct qcom_dsi_variant{
+	const char*name;
+	bool force_6g;
+	bool downstream;
+}qcom_dsi_variant;
+
+typedef struct qcom_dsi_supply_config{
+	uint32_t min_uv;
+	uint32_t max_uv;
+	uint32_t post_on_ms;
+	int enable_load;
+	int disable_load;
+	bool have_voltage;
+	bool present;
+}qcom_dsi_supply_config;
+
+typedef struct qcom_dsi_error_snapshot{
+	uint32_t intr;
+	uint32_t ack;
+	uint32_t timeout;
+	uint32_t phy;
+	uint32_t fifo;
+	uint32_t clock;
+	uint32_t status;
+}qcom_dsi_error_snapshot;
+
+typedef struct qcom_dsi{
+	/* display_output must remain first; display core recovers it from dev->data. */
+	display_output output;
+	device*dev;
+	const qcom_dsi_variant*variant;
+	qcom_mdss*mdss;
+	qcom_dpu*dpu;
+	display_pipeline*pipeline;
+	display_plane*plane;
+	display_crtc*crtc;
+	display_encoder encoder;
+	display_bridge bridge;
+	display_connector connector;
+	display_mipi_dsi_host host;
+	display_panel*panel;
+	struct qcom_dsi*bond_peer;
+	phy*dsi_phy;
+	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
+	char*clock_names[QCOM_DISPLAY_MAX_CLOCKS];
+	regulator*supplies[DSI_MAX_SUPPLIES];
+	regulator*panel_supplies[3];
+	const char*supply_names[DSI_MAX_SUPPLIES];
+	const char*panel_supply_names[3];
+	qcom_dsi_supply_config panel_supply_configs[3];
+	int supply_loads[DSI_MAX_SUPPLIES];
+	gpio_desc*panel_reset_gpio;
+	gpio_desc*panel_mode_gpio;
+	uint8_t*raw_base;
+	uint8_t*base;
+	size_t raw_length;
+	size_t length;
+	void*tx_buffer;
+	dma_addr_t tx_dma;
+	spinlock irq_lock;
+	mutex transfer_lock;
+	completion transfer_done;
+	display_timing timing;
+	display_timing downstream_mode;
+	display_dsc_config downstream_dsc;
+	of_node downstream_display;
+	of_node downstream_panel;
+	of_node downstream_timing;
+	qcom_dsi_phy_timing phy_timing;
+	qcom_dsi_error_snapshot transfer_error;
+	uint64_t bit_rate;
+	uint64_t byte_rate;
+	uint64_t pixel_rate;
+	uint64_t esc_rate;
+	unsigned clock_count;
+	unsigned clocks_enabled;
+	unsigned supply_count;
+	unsigned supplies_enabled;
+	unsigned panel_supply_count;
+	unsigned panel_supplies_enabled;
+	unsigned irq;
+	unsigned lanes;
+	unsigned max_data_lanes;
+	unsigned lane_swap;
+	unsigned channel;
+	unsigned downstream_controller_index;
+	unsigned downstream_intf_id;
+	unsigned downstream_mixers;
+	unsigned downstream_dsc_count;
+	unsigned downstream_interfaces;
+	unsigned downstream_topology_index;
+	unsigned downstream_slices_per_packet;
+	unsigned downstream_on_command_count;
+	unsigned downstream_off_command_count;
+	unsigned transfer_sequence;
+	uint32_t format;
+	uint32_t mode_flags;
+	uint32_t dma_trigger;
+	uint32_t hw_version;
+	uint8_t downstream_wr_mem_start;
+	uint8_t downstream_wr_mem_continue;
+	const display_dsc_config*dsc;
+	int transfer_result;
+	bool is_6g;
+	bool cphy;
+	bool bonded;
+	bool bond_master;
+	bool attached;
+	bool transfer_active;
+	bool powered;
+	bool streaming;
+	bool phy_initialized;
+	bool phy_powered;
+	bool irq_registered;
+	bool irq_enabled;
+	bool host_registered;
+	bool encoder_registered;
+	bool bridge_registered;
+	bool connector_registered;
+	bool dpu_bound;
+	bool output_initialized;
+	bool downstream;
+	bool downstream_active;
+	bool downstream_panel_valid;
+	bool downstream_dsc_valid;
+	bool downstream_topology_selected;
+	bool downstream_insert_dcs_command;
+	bool downstream_panel_prepared;
+	bool downstream_panel_enabled;
+	bool transfer_poll_reported;
+}qcom_dsi;
+
+extern const display_mipi_dsi_host_ops qcom_dsi_host_ops;
+extern const display_encoder_ops qcom_dsi_encoder_ops;
+extern const display_bridge_ops qcom_dsi_bridge_ops;
+extern const display_connector_ops qcom_dsi_connector_ops;
+
+extern int dsi_supply_load(qcom_dsi*d,const char*name);
+extern uint32_t dsi_raw_read(qcom_dsi*d,unsigned reg);
+extern uint32_t dsi_read(qcom_dsi*d,unsigned reg);
+extern void dsi_write(qcom_dsi*d,unsigned reg,uint32_t value);
+extern bool dsi_property_present(of_node*node,const char*name);
+
+extern display_panel*dsi_find_panel(qcom_dsi*d);
+extern int dsi_bond_peer_node(qcom_dsi*d,of_node*controller);
+extern int dsi_resolve_bond(qcom_dsi*d,qcom_dsi**peer);
+extern qcom_dsi*dsi_bond_peer_get(qcom_dsi*d);
+extern void dsi_bond_disconnect(qcom_dsi*d);
+extern int dsi_bond_remove_check(qcom_dsi*d);
+
+extern bool dsi_type_is_long(uint8_t type,size_t tx_len);
+extern int dsi_build_command_packet(uint8_t*packet,size_t capacity,uint8_t channel,uint8_t type,const void*tx,size_t tx_len,bool read,size_t*size);
+extern unsigned dsi_format_bpp(uint32_t format);
+extern unsigned dsi_video_format(uint32_t format);
+extern unsigned dsi_command_format(uint32_t format);
+extern int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode);
+
+extern int dsi_acquire_resources(qcom_dsi*d);
+extern void dsi_release_resources(qcom_dsi*d);
+extern int dsi_downstream_resolve(qcom_dsi*d);
+extern phy*dsi_downstream_get_phy(qcom_dsi*d);
+extern int dsi_downstream_get_modes(qcom_dsi*d,display_timing*modes,size_t capacity);
+extern int dsi_downstream_panel_quiesce(qcom_dsi*d);
+extern int dsi_downstream_panel_prepare(qcom_dsi*d);
+extern int dsi_downstream_panel_enable(qcom_dsi*d);
+extern int dsi_downstream_panel_disable(qcom_dsi*d);
+extern int dsi_downstream_panel_unprepare(qcom_dsi*d);
+extern int dsi_downstream_parse_commands(qcom_dsi*d);
+extern int dsi_downstream_panel_supply_config(qcom_dsi*d,const char*name,qcom_dsi_supply_config*config);
+extern int dsi_power_on(qcom_dsi*d,const display_timing*mode);
+extern void dsi_power_off(qcom_dsi*d);
+extern void dsi_soft_reset(qcom_dsi*d);
+extern void dsi_reprogram_controller(qcom_dsi*d);
+extern bool dsi_irq_handler(unsigned irq,void*arg);
+
+#endif

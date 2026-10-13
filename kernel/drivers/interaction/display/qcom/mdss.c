@@ -1,0 +1,454 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * Qualcomm MDSS parent and interrupt controller, based on Linux msm_mdss.c.
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/soc/interconnect.h>
+#include<kernel/core/irq.h>
+#include<kernel/soc/reset.h>
+#include<kernel/power/regulator.h>
+#include<kernel/connections/gpio.h>
+#include<kernel/connections/pinctrl.h>
+#include"qcom-display.h"
+
+#define MDSS_HW_VERSION       0x000U
+#define MDSS_HW_INTR_STATUS   0x010U
+#define MDSS_UBWC_HW_VERSION  0x058U
+#define MDSS_UBWC_STATIC      0x144U
+#define MDSS_UBWC_CTRL_2      0x150U
+#define MDSS_UBWC_PREDICTION  0x154U
+#define MDSS_IRQ_LINES        32U
+#define MDSS_MIN_MDP_BW       400000U
+
+typedef struct qcom_mdss_variant{
+	uint32_t reg_bus_bw;
+	const char*name;
+	bool embedded_dpu;
+}qcom_mdss_variant;
+
+struct qcom_mdss{
+	device*dev;
+	uint8_t*base;
+	const qcom_mdss_variant*variant;
+	display_pipeline pipeline;
+	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
+	icc_path*paths[QCOM_DISPLAY_MAX_PATHS];
+	reset_control*reset;
+	regulator*core_supply;
+	irq_chip irqchip;
+	irq_domain*domain;
+	qcom_dpu*dpu;
+	uint32_t enabled_irqs;
+	unsigned clock_count;
+	unsigned path_count;
+	unsigned parent_irq;
+	bool clocks_on;
+	bool bus_voted;
+	bool parent_registered;
+	bool embedded_dpu;
+	bool core_supply_enabled;
+};
+
+static inline uint32_t mdss_read(qcom_mdss*mdss,unsigned reg){
+	return mmio_read32(mdss->base+reg);
+}
+
+qcom_mdss*qcom_mdss_from_child(device*dev){
+	device*parent=dev?dev->parent:NULL;
+	of_node interrupt_parent;
+	qcom_mdss*mdss;
+	if(!dev)return NULL;
+	if(!parent||!parent->driver||strcmp(parent->driver->id,"qcom-mdss")!=0){
+		if(of_irq_get_parent(&dev->of,&interrupt_parent)!=0)return NULL;
+		parent=device_find_by_node(of_node_get_fdt(&interrupt_parent),interrupt_parent.node);
+	}
+	if(!parent||!parent->driver||strcmp(parent->driver->id,"qcom-mdss")!=0||parent->status!=DEVICE_STARTED)return NULL;
+	mdss=parent->data;
+	return mdss&&mdss->dev==parent?mdss:NULL;
+}
+
+display_pipeline*qcom_mdss_pipeline(qcom_mdss*mdss){
+	return mdss?&mdss->pipeline:NULL;
+}
+
+qcom_dpu*qcom_dpu_from_mdss(qcom_mdss*mdss){
+	return mdss?mdss->dpu:NULL;
+}
+
+int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu){
+	if(unlikely(!mdss||!dpu))return EINVAL;
+	if(mdss->dpu&&mdss->dpu!=dpu)return EBUSY;
+	mdss->dpu=dpu;
+	return 0;
+}
+
+void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu){
+	if(mdss&&mdss->dpu==dpu)mdss->dpu=NULL;
+}
+
+static int mdss_enable_clocks(qcom_mdss*mdss){
+	unsigned done=0;
+	int r;
+	if(mdss->clocks_on)return 0;
+	for(;done<mdss->clock_count;done++)
+		if((r=clk_prepare_enable(mdss->clocks[done]))!=0)goto fail;
+	mdss->clocks_on=true;
+	return 0;
+fail:
+	while(done)clk_disable_unprepare(mdss->clocks[--done]);
+	return r;
+}
+
+static void mdss_disable_clocks(qcom_mdss*mdss){
+	if(!mdss||!mdss->clocks_on)return;
+	for(unsigned i=mdss->clock_count;i;i--)
+		clk_disable_unprepare(mdss->clocks[i-1]);
+	mdss->clocks_on=false;
+}
+
+int qcom_mdss_set_bus_vote(qcom_mdss*mdss,bool active){
+	uint32_t peak;
+	unsigned done=0;
+	int r;
+	if(unlikely(!mdss))return EINVAL;
+	if(mdss->bus_voted==active)return 0;
+	for(;done<mdss->path_count;done++){
+		peak=done+1==mdss->path_count&&mdss->variant->reg_bus_bw?
+			mdss->variant->reg_bus_bw:MDSS_MIN_MDP_BW;
+		if((r=icc_set_bw(mdss->paths[done],0,active?peak:0))!=0)goto fail;
+	}
+	mdss->bus_voted=active;
+	return 0;
+fail:
+	while(done--)(void)icc_set_bw(mdss->paths[done],0,active?0:MDSS_MIN_MDP_BW);
+	return r;
+}
+
+static void mdss_irq_enable(irq_data*data){
+	qcom_mdss*mdss=data?data->chip_data:NULL;
+	if(!mdss||data->hwirq>=MDSS_IRQ_LINES)return;
+	__atomic_or_fetch(&mdss->enabled_irqs,BIT(data->hwirq),__ATOMIC_RELEASE);
+}
+
+static void mdss_irq_disable(irq_data*data){
+	qcom_mdss*mdss=data?data->chip_data:NULL;
+	if(!mdss||data->hwirq>=MDSS_IRQ_LINES)return;
+	__atomic_and_fetch(&mdss->enabled_irqs,~BIT(data->hwirq),__ATOMIC_RELEASE);
+}
+
+static int mdss_irq_translate(
+	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
+){
+	(void)domain;
+	if(unlikely(!spec||!hwirq||!type||spec->param_count!=1||spec->param[0]>=MDSS_IRQ_LINES))return EINVAL;
+	*hwirq=spec->param[0],*type=IRQ_TYPE_LEVEL_HIGH;
+	return 0;
+}
+
+static int mdss_irq_map(irq_domain*domain,irq_data*data){
+	qcom_mdss*mdss=domain?domain->host_data:NULL;
+	if(unlikely(!mdss||!data||data->hwirq>=MDSS_IRQ_LINES))return EINVAL;
+	data->chip=&mdss->irqchip,data->chip_data=mdss;
+	return 0;
+}
+
+static const irq_domain_ops mdss_irq_domain_ops={
+	.translate=mdss_irq_translate,
+	.map=mdss_irq_map,
+};
+
+static bool mdss_irq_cascade(unsigned irq,void*arg){
+	qcom_mdss*mdss=arg;
+	uint32_t pending;
+	bool pending_seen;
+	(void)irq;
+	if(unlikely(!mdss||!mdss->domain))return false;
+	pending=mdss_read(mdss,MDSS_HW_INTR_STATUS);
+	pending_seen=pending!=0;
+	while(pending){
+		unsigned bit=(unsigned)__builtin_ctz(pending);
+		pending&=pending-1U;
+		(void)irq_dispatch_domain(mdss->domain,bit,bit);
+	}
+	return pending_seen;
+}
+
+static int mdss_get_clocks(qcom_mdss*mdss){
+	int count=of_count_string(&mdss->dev->of,"clock-names");
+	if(count<0)return count==-FDT_ERR_NOTFOUND?0:EINVAL;
+	if((unsigned)count>ARRAY_SIZE(mdss->clocks))return E2BIG;
+	for(int i=0;i<count;i++){
+		mdss->clocks[i]=clk_get_index(mdss->dev,(unsigned)i);
+		if(!mdss->clocks[i])return errno?:EPROBE_DEFER;
+		mdss->clock_count++;
+	}
+	return 0;
+}
+
+static int mdss_get_paths(qcom_mdss*mdss){
+	int count=of_count_phandle_with_args(
+		&mdss->dev->of,"interconnects","#interconnect-cells"
+	);
+	if(count<0)return count==-ENOENT?0:-count;
+	if((unsigned)count>ARRAY_SIZE(mdss->paths))return E2BIG;
+	for(int i=0;i<count;i++){
+		mdss->paths[i]=icc_get_index(mdss->dev,(unsigned)i);
+		if(!mdss->paths[i])return errno?:EPROBE_DEFER;
+		mdss->path_count++;
+	}
+	return 0;
+}
+
+static int mdss_quiesce_firmware_panel(qcom_mdss*mdss){
+	of_node display;
+	gpio_desc*reset;
+	fdt tree=of_node_get_fdt(&mdss->dev->of);
+	int node,parent,r;
+	if(unlikely(!tree))return ENODEV;
+	parent=fdt_parent_offset(tree,mdss->dev->of.node);
+	if(parent<0)return EINVAL;
+	fdt_for_each_subnode(node,tree,parent){
+		if(fdt_node_check_compatible(tree,node,"qcom,dsi-display"))continue;
+		if(!fdt_getprop(tree,node,"qcom,dsi-display-active",NULL))continue;
+		display=(of_node){.fdt=mdss->dev->of.fdt,.node=node};
+		r=pinctrl_select_state_from_node(mdss->dev,&display,"panel_active");
+		if(r&&r!=ENOENT)return r;
+		errno=0,reset=gpiod_get_optional_from_node(mdss->dev,&display,"qcom,platform-reset",GPIO_ACTIVE_HIGH);
+		if(!reset)return errno==ENOENT||errno==ENODEV?0:errno?:EPROBE_DEFER;
+		r=gpiod_request(reset,"qcom-mdss-firmware-panel");
+		if(!r)r=gpiod_direction_output(reset,false);
+		gpiod_put(reset);
+		if(r)return r;
+		dev_info(mdss->dev,"held active firmware DSI panel in reset before MDSS reset");
+		return 0;
+	}
+	return 0;
+}
+
+static int mdss_release_resources(qcom_mdss*mdss){
+	int r;
+	if(!mdss)return EINVAL;
+	if(mdss->embedded_dpu&&mdss->dpu){
+		if((r=qcom_dpu_destroy_embedded(mdss->dpu))!=0)return r;
+		mdss->dpu=NULL;
+		mdss->embedded_dpu=false;
+	}
+	if(mdss->parent_registered){
+		r=irq_unregister_handler(
+			mdss->parent_irq,mdss_irq_cascade,mdss
+		);
+		if(r)return r;
+		mdss->parent_registered=false;
+	}
+	if(mdss->domain){
+		if((r=irq_domain_dispose_mappings(mdss->domain))!=0)return r;
+		r=irq_domain_remove(mdss->domain);
+		if(r!=0&&r!=ENOENT)return r;
+		mdss->domain=NULL;
+	}
+	if((r=qcom_mdss_set_bus_vote(mdss,false))!=0)return r;
+	mdss_disable_clocks(mdss);
+	if(mdss->core_supply){
+		if(mdss->core_supply_enabled&&(r=regulator_disable(mdss->core_supply))!=0)return r;
+		mdss->core_supply_enabled=false;
+		regulator_put(mdss->core_supply);
+		mdss->core_supply=NULL;
+	}
+	for(unsigned i=0;i<mdss->path_count;i++)icc_put(mdss->paths[i]);
+	mdss->path_count=0;
+	for(unsigned i=0;i<mdss->clock_count;i++)clk_put(mdss->clocks[i]);
+	mdss->clock_count=0;
+	if(mdss->reset)reset_control_put(mdss->reset),mdss->reset=NULL;
+	return 0;
+}
+
+static int qcom_mdss_probe(device*dev){
+	qcom_mdss*mdss;
+	device_mem*mdp;
+	irq_data*parent_data;
+	irq_domain*parent_domain;
+	uint32_t dpu_offset=0x1000U;
+	irq_type type;
+	unsigned irq;
+	int r;
+	if(unlikely(!dev||!(mdss=dev->data)||!dev->of.match))return ENODEV;
+	mdss->variant=dev->of.match->data;
+	if(unlikely(!mdss->variant||!dev->res||dev->res->length<MDSS_UBWC_PREDICTION+sizeof(uint32_t)))return ENODEV;
+	mdss->dev=dev,mdss->base=(uint8_t*)(uintptr_t)dev->res->base;
+	if((r=mdss_quiesce_firmware_panel(mdss))!=0)return r;
+	if((r=display_pipeline_init(&mdss->pipeline,dev,"qcom-mdss"))!=0)return r;
+	if((r=mdss_get_clocks(mdss))!=0)goto fail;
+	if((r=mdss_get_paths(mdss))!=0)goto fail;
+	if(mdss->variant->embedded_dpu){
+		mdss->core_supply=regulator_get(dev,"sde-vdd");
+		if(!mdss->core_supply){
+			r=errno?:EPROBE_DEFER;
+			goto fail;
+		}
+		if((r=regulator_enable(mdss->core_supply))!=0)goto fail;
+		mdss->core_supply_enabled=true;
+	}
+	mdss->reset=reset_control_get_optional(dev,NULL);
+	if(!mdss->reset&&errno){
+		r=errno;
+		goto fail;
+	}
+	if(mdss->reset){
+		if((r=reset_control_assert(mdss->reset))!=0)goto fail;
+		usleep(20000);
+		if((r=reset_control_deassert(mdss->reset))!=0)goto fail;
+	}
+	if((r=qcom_mdss_set_bus_vote(mdss,true))!=0)goto fail;
+	if((r=mdss_enable_clocks(mdss))!=0)goto fail;
+	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
+	if(!(parent_data=irq_get_data(irq))||!(parent_domain=parent_data->domain)){
+		r=EPROBE_DEFER;goto fail;
+	}
+	mdss->irqchip=(irq_chip){
+		.name="qcom-mdss",
+		.data=mdss,
+		.enable=mdss_irq_enable,
+		.disable=mdss_irq_disable,
+	};
+	mdss->domain=irq_domain_create(
+		"qcom-mdss",of_node_get_fdt(&dev->of),dev->of.node,
+		MDSS_IRQ_LINES,&mdss->irqchip,&mdss_irq_domain_ops,mdss,
+		parent_domain,0
+	);
+	if(!mdss->domain){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
+	if((r=irq_domain_create_mappings(mdss->domain,0,MDSS_IRQ_LINES))!=0)
+		goto fail;
+	if((r=irq_register(irq,mdss_irq_cascade,mdss,"qcom-mdss"))!=0)
+		goto fail;
+	mdss->parent_irq=irq,mdss->parent_registered=true;
+	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
+	irq_enable(irq);
+	if(mdss->variant->embedded_dpu){
+		mdp=dev->res;
+		if(!mdp){
+			r=ENODEV;
+			goto fail;
+		}
+	if(!of_read_u32(&dev->of,"qcom,sde-off",&dpu_offset)&&dpu_offset>mdp->length){
+			r=ERANGE;
+			goto fail;
+		}
+		if(unlikely(!mdp||mdp->length>SIZE_MAX||dpu_offset>=mdp->length)){
+			r=ERANGE;
+			goto fail;
+		}
+		irq=irq_find_mapping(mdss->domain,0);
+		if(!irq){
+			r=ENOENT;
+			goto fail;
+		}
+		r=qcom_dpu_create_sdm845_embedded(
+			mdss,dev,(uintptr_t)mdp->base+dpu_offset,(size_t)mdp->length-dpu_offset,irq,&mdss->dpu
+		);
+		if(r)goto fail;
+		mdss->embedded_dpu=true;
+	}
+	dev_info(
+		dev,"%s MDSS v%u.%u on IRQ %u",mdss->variant->name,
+		mdss_read(mdss,MDSS_HW_VERSION)>>28,(mdss_read(mdss,MDSS_HW_VERSION)>>16)&0xfffU,irq
+	);
+	return 0;
+fail:
+	{
+		int cleanup=mdss_release_resources(mdss);
+		if(cleanup){
+			dev->remove_pending=true;
+			return cleanup;
+		}
+	}
+	return r;
+}
+
+static int qcom_mdss_remove(device*dev){
+	qcom_mdss*mdss=dev?dev->data:NULL;
+	if(!mdss)return EINVAL;
+	if(mdss->pipeline.output_count||mdss->pipeline.encoder_count||(!mdss->embedded_dpu&&mdss->dpu))
+		return EBUSY;
+	return mdss_release_resources(mdss);
+}
+
+static const qcom_mdss_variant mdss_57k={.reg_bus_bw=57000,.name="57k"};
+static const qcom_mdss_variant mdss_74k={.reg_bus_bw=74000,.name="74k"};
+static const qcom_mdss_variant mdss_76k8={.reg_bus_bw=76800,.name="76.8k"};
+static const qcom_mdss_variant mdss_153k6={.reg_bus_bw=153600,.name="153.6k"};
+static const qcom_mdss_variant mdss_sdm845_downstream={.reg_bus_bw=76800,.name="SDM845 downstream",.embedded_dpu=true};
+
+/* Keep this table in lock-step with Linux drivers/gpu/drm/msm/msm_mdss.c. */
+static const of_match qcom_mdss_of_match[]={
+	{"qcom,sde-kms",&mdss_sdm845_downstream},
+	{"qcom,mdss",&mdss_153k6},
+	{"qcom,eliza-mdss",&mdss_57k},
+	{"qcom,glymur-mdss",&mdss_57k},
+	{"qcom,kaanapali-mdss",&mdss_57k},
+	{"qcom,msm8998-mdss",&mdss_76k8},
+	{"qcom,qcm2290-mdss",&mdss_76k8},
+	{"qcom,qcs8300-mdss",&mdss_74k},
+	{"qcom,sa8775p-mdss",&mdss_74k},
+	{"qcom,sar2130p-mdss",&mdss_74k},
+	{"qcom,sdm670-mdss",&mdss_76k8},
+	{"qcom,sdm845-mdss",&mdss_76k8},
+	{"qcom,sc7180-mdss",&mdss_76k8},
+	{"qcom,sc7280-mdss",&mdss_74k},
+	{"qcom,sc8180x-mdss",&mdss_76k8},
+	{"qcom,sc8280xp-mdss",&mdss_76k8},
+	{"qcom,sm6115-mdss",&mdss_76k8},
+	{"qcom,sm6125-mdss",&mdss_76k8},
+	{"qcom,sm6150-mdss",&mdss_76k8},
+	{"qcom,sm6350-mdss",&mdss_76k8},
+	{"qcom,sm6375-mdss",&mdss_76k8},
+	{"qcom,sm7150-mdss",&mdss_76k8},
+	{"qcom,sm8150-mdss",&mdss_76k8},
+	{"qcom,sm8250-mdss",&mdss_76k8},
+	{"qcom,sm8350-mdss",&mdss_74k},
+	{"qcom,sm8450-mdss",&mdss_74k},
+	{"qcom,sm8550-mdss",&mdss_57k},
+	{"qcom,sm8650-mdss",&mdss_57k},
+	{"qcom,sm8750-mdss",&mdss_57k},
+	{"qcom,x1e80100-mdss",&mdss_153k6},
+	{NULL,NULL},
+};
+
+static driver qcom_mdss_driver={
+	.id="qcom-mdss",
+	.name="Qualcomm Mobile Display Subsystem",
+	.type=DRIVER_INTC,
+	.data_size=sizeof(qcom_mdss),
+	.probe=qcom_mdss_probe,
+	.remove=qcom_mdss_remove,
+	.of=(of_match*)qcom_mdss_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
+};
+
+REGISTER_DRIVER(qcom_mdss_driver);
