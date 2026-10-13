@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_SOC_CLOCK_SUNXI_H616_CLOCK_DATA_H
+#define KERNEL_DRIVERS_SOC_CLOCK_SUNXI_H616_CLOCK_DATA_H
+
+#include "../ccu.h"
+
+enum{
+	CLK_OSC12M,CLK_PLL_CPUX,CLK_PLL_DDR0,CLK_PLL_DDR1,CLK_PLL_PERIPH0,
+	CLK_PLL_PERIPH0_2X,CLK_PLL_PERIPH1,CLK_PLL_PERIPH1_2X,CLK_PLL_GPU,
+	CLK_PLL_VIDEO0,CLK_PLL_VIDEO0_4X,CLK_PLL_VIDEO1,CLK_PLL_VIDEO1_4X,
+	CLK_PLL_VIDEO2,CLK_PLL_VIDEO2_4X,CLK_PLL_VE,CLK_PLL_DE,
+	CLK_PLL_AUDIO_HS,CLK_PLL_AUDIO_1X,CLK_PLL_AUDIO_2X,CLK_PLL_AUDIO_4X,
+	CLK_CPUX,CLK_AXI,CLK_CPUX_APB,CLK_PSI_AHB1_AHB2,CLK_AHB3,CLK_APB1,
+	CLK_APB2,CLK_MBUS,CLK_DE,CLK_BUS_DE,CLK_DEINTERLACE,
+	CLK_BUS_DEINTERLACE,CLK_G2D,CLK_BUS_G2D,CLK_GPU0,CLK_BUS_GPU,CLK_GPU1,
+	CLK_CE,CLK_BUS_CE,CLK_VE,CLK_BUS_VE,CLK_BUS_DMA,CLK_BUS_HSTIMER,
+	CLK_AVS,CLK_BUS_DBG,CLK_BUS_PSI,CLK_BUS_PWM,CLK_BUS_IOMMU,CLK_DRAM,
+	CLK_MBUS_DMA,CLK_MBUS_VE,CLK_MBUS_CE,CLK_MBUS_TS,CLK_MBUS_NAND,
+	CLK_MBUS_G2D,CLK_BUS_DRAM,CLK_NAND0,CLK_NAND1,CLK_BUS_NAND,CLK_MMC0,
+	CLK_MMC1,CLK_MMC2,CLK_BUS_MMC0,CLK_BUS_MMC1,CLK_BUS_MMC2,
+	CLK_BUS_UART0,CLK_BUS_UART1,CLK_BUS_UART2,CLK_BUS_UART3,CLK_BUS_UART4,
+	CLK_BUS_UART5,CLK_BUS_I2C0,CLK_BUS_I2C1,CLK_BUS_I2C2,CLK_BUS_I2C3,
+	CLK_BUS_I2C4,CLK_SPI0,CLK_SPI1,CLK_BUS_SPI0,CLK_BUS_SPI1,CLK_EMAC_25M,
+	CLK_BUS_EMAC0,CLK_BUS_EMAC1,CLK_TS,CLK_BUS_TS,CLK_BUS_THS,CLK_SPDIF,
+	CLK_BUS_SPDIF,CLK_DMIC,CLK_BUS_DMIC,CLK_AUDIO_CODEC_1X,
+	CLK_AUDIO_CODEC_4X,CLK_BUS_AUDIO_CODEC,CLK_AUDIO_HUB,
+	CLK_BUS_AUDIO_HUB,CLK_USB_OHCI0,CLK_USB_PHY0,CLK_USB_OHCI1,
+	CLK_USB_PHY1,CLK_USB_OHCI2,CLK_USB_PHY2,CLK_USB_OHCI3,CLK_USB_PHY3,
+	CLK_BUS_OHCI0,CLK_BUS_OHCI1,CLK_BUS_OHCI2,CLK_BUS_OHCI3,
+	CLK_BUS_EHCI0,CLK_BUS_EHCI1,CLK_BUS_EHCI2,CLK_BUS_EHCI3,CLK_BUS_OTG,
+	CLK_BUS_KEYADC,CLK_HDMI,CLK_HDMI_SLOW,CLK_HDMI_CEC,CLK_BUS_HDMI,
+	CLK_BUS_TCON_TOP,CLK_TCON_TV0,CLK_TCON_TV1,CLK_BUS_TCON_TV0,
+	CLK_BUS_TCON_TV1,CLK_TVE0,CLK_BUS_TVE_TOP,CLK_BUS_TVE0,CLK_HDCP,
+	CLK_BUS_HDCP,CLK_PLL_SYSTEM_32K,CLK_BUS_GPADC,CLK_TCON_LCD0,
+	CLK_BUS_TCON_LCD0,CLK_TCON_LCD1,CLK_BUS_TCON_LCD1,CLK_NUMBER,
+};
+
+#define H616_P1(_parent) \
+	.parent_count=1,\
+	.parents={(_parent)}
+#define H616_P2(_first,_second) \
+	.parent_count=2,\
+	.parents={(_first),(_second)}
+#define H616_P3(_first,_second,_third) \
+	.parent_count=3,\
+	.parents={(_first),(_second),(_third)}
+#define H616_P4(_first,_second,_third,_fourth) \
+	.parent_count=4,\
+	.parents={(_first),(_second),(_third),(_fourth)}
+#define H616_P5(_first,_second,_third,_fourth,_fifth) \
+	.parent_count=5,\
+	.parents={(_first),(_second),(_third),(_fourth),(_fifth)}
+#define H616_FACTOR(_id,_name,_parent,_mult,_div,_flags) \
+	[_id]={\
+		.name=(_name),\
+		.kind=SUNXI_CCU_FIXED_FACTOR,\
+		.fixed_mult=(_mult),\
+		.fixed_div=(_div),\
+		.flags=(_flags),\
+		H616_P1(_parent),\
+	}
+#define H616_GATE_MASK(_id,_name,_reg,_mask,_parent) \
+	[_id]={\
+		.name=(_name),\
+		.kind=SUNXI_CCU_GATE,\
+		.reg=(_reg),\
+		.gate=(_mask),\
+		H616_P1(_parent),\
+	}
+#define H616_GATE(_id,_name,_reg,_bit,_parent) \
+	H616_GATE_MASK(_id,_name,_reg,BIT(_bit),_parent)
+
+extern const sunxi_ccu_clock_desc h616_core_clocks[CLK_NUMBER];
+extern const sunxi_ccu_clock_desc h616_peripheral_clocks[CLK_NUMBER];
+extern void h616_init_clock_data(sunxi_ccu_soc*soc);
+
+#endif
