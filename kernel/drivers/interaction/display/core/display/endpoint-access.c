@@ -34,6 +34,10 @@ void display_endpoint_access_end(display_access*access){
 int display_endpoint_suspend(display_endpoint*endpoint){
 	if(!endpoint)return 0;
 	mutex_lock_uninterruptible(&endpoint->access_lock);
+	if(endpoint->handoff_reserved){
+		mutex_unlock(&endpoint->access_lock);
+		return EBUSY;
+	}
 	endpoint->suspended=true;
 	int r=display_surfaces_detach(endpoint);
 	mutex_unlock(&endpoint->access_lock);
@@ -51,7 +55,8 @@ int display_endpoint_mode_set(display_endpoint*endpoint,size_t index){
 	display_access access;
 	int r=display_endpoint_access_begin(endpoint,&access);
 	if(r)return r;
-	r=display_mode_set(access.device,index);
+	if(endpoint->handoff_reserved)r=EBUSY;
+	else r=display_mode_set(access.device,index);
 	display_endpoint_access_end(&access);
 	return r;
 }

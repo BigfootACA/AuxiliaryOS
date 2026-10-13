@@ -151,6 +151,97 @@ static uint8_t compositor_blend_channel(uint8_t source,uint8_t dest,uint16_t alp
 	return (uint8_t)(((uint32_t)source*alpha+(uint32_t)dest*(255-alpha)+127)/255);
 }
 
+/*
+ * Byte index of the alpha channel when the format is four bytes with one
+ * whole 8-bit channel per byte, otherwise -1. Probing keeps this free of any
+ * channel-order table: each primary must light exactly one byte of its own.
+ */
+static int compositor_alpha_byte(color_format format){
+	static const color probes[4]={
+		{.alpha=255},{.red=255},{.green=255},{.blue=255},
+	};
+	unsigned used=0;
+	int alpha=-1;
+	if(color_format_bytes(format)!=4)return -1;
+	for(unsigned probe=0;probe<4;probe++){
+		uint8_t pixel[4];
+		int found=-1;
+		if(color_gen_pixel(format,probes[probe],pixel))return -1;
+		for(unsigned byte=0;byte<4;byte++){
+			if(!pixel[byte])continue;
+			if(pixel[byte]!=0xFFU||found>=0)return -1;
+			found=(int)byte;
+		}
+		if(found<0||(used&(1U<<found)))return -1;
+		used|=1U<<found;
+		if(!probe)alpha=found;
+	}
+	return alpha;
+}
+
+/*
+ * Blend one row of a layer that already shares the scanout format. Fully
+ * opaque runs, which is nearly every pixel of a window that only rounds its
+ * corners, are copied straight across instead of round tripping each chunk
+ * through ARGB8888.
+ */
+static void compositor_blend_row_direct(
+	uint8_t*dest,const uint8_t*source,size_t count,
+	unsigned alpha_byte,bool has_alpha,uint8_t opacity
+){
+	bool passthrough=has_alpha&&opacity==255U;
+	size_t index=0;
+	while(index<count){
+		const uint8_t*from=source+index*4U;
+		uint8_t*to=dest+index*4U;
+		uint16_t alpha=has_alpha?from[alpha_byte]:255U;
+		if(opacity!=255U)alpha=(uint16_t)((alpha*opacity+127U)/255U);
+		if(alpha==255U){
+			size_t run=1;
+			/*
+			 * A copied run already carries alpha 255 from the source, so
+			 * scanout memory is written once per run and never per pixel.
+			 */
+			if(passthrough){
+				while(index+run<count&&
+					source[(index+run)*4U+alpha_byte]==0xFFU)run++;
+				memcpy(to,from,run*4U);
+			}else{
+				memcpy(to,from,4U);
+				to[alpha_byte]=255U;
+			}
+			index+=run;
+			continue;
+		}
+		if(alpha){
+			for(unsigned byte=0;byte<4U;byte++){
+				if(byte==alpha_byte)continue;
+				to[byte]=compositor_blend_channel(from[byte],to[byte],alpha);
+			}
+			to[alpha_byte]=255U;
+		}
+		index++;
+	}
+}
+
+/*
+ * The area a layer can be relied on to cover. Rounded bottom corners make the
+ * last rows partly transparent, so they are not claimed as covering.
+ */
+static bool compositor_layer_cover(
+	const screen*output,const display_layer_view*layer,const area*clip,area*cover
+){
+	uint64_t bottom,strip;
+	if(!compositor_layer_dest(output,layer,clip,cover))return false;
+	if(!layer->info.state.corner_radius)return true;
+	strip=layer->info.state.corner_radius;
+	bottom=(uint64_t)layer->info.state.y+layer->info.height;
+	if(cover->d.y+strip<bottom)return true;
+	if(cover->d.y<=cover->s.y+strip)return false;
+	cover->d.y-=strip;
+	return true;
+}
+
 static int compositor_copy_opaque(
 	screen*output,const display_layer_view*layer,const area*dirty
 ){
@@ -248,12 +339,31 @@ static int compositor_blend_layer(
 	size_t source_bytes,output_bytes,required,source_row_bytes=0;
 	uint8_t*source_copy=NULL;
 	bool has_alpha,x_visible,y_visible,overlap;
-	int r;
+	int alpha_byte,r;
 	if(!layer->info.state.visible||!layer->info.state.opacity)RET(0);
 	if(unlikely(!layer->buffer))RET(EINVAL);
 	r=screen_required_size(layer->info.width,layer->info.height,layer->info.stride,layer->info.format,&required);
 	if(unlikely(r||required>layer->info.buffer_size))RET(EINVAL);
-	if(compositor_layer_opaque(layer))return compositor_copy_opaque(output,layer,dirty);
+	if(compositor_layer_opaque(layer)){
+		area body,strip;
+		uint64_t edge;
+		if(!layer->info.state.corner_radius)
+			return compositor_copy_opaque(output,layer,dirty);
+		/*
+		 * Split the rounded layer: everything above the corner strip is
+		 * copied, and only the strip goes through the blend below, where
+		 * the punched-out corners let the desktop show through.
+		 */
+		edge=(uint64_t)layer->info.state.y+layer->info.height;
+		edge=edge>layer->info.state.corner_radius?
+			edge-layer->info.state.corner_radius:0;
+		body=*dirty,strip=*dirty;
+		if(body.d.y>edge)body.d.y=edge;
+		if(strip.s.y<edge)strip.s.y=edge;
+		if(body.s.y<body.d.y)CHKRET(compositor_copy_opaque(output,layer,&body));
+		if(strip.s.y>=strip.d.y)RET(0);
+		dirty=&strip;
+	}
 	x_visible=compositor_axis_clip(layer->info.state.x,layer->info.width,output->width,dirty->s.x,dirty->d.x,&source_x,&dest_x,&width);
 	y_visible=compositor_axis_clip(layer->info.state.y,layer->info.height,output->height,dirty->s.y,dirty->d.y,&source_y,&dest_y,&height);
 	if(!x_visible||!y_visible)RET(0);
@@ -275,13 +385,23 @@ static int compositor_blend_layer(
 			source_row_bytes
 		);
 	}
-	has_alpha=!layer->info.state.opaque&&compositor_format_has_alpha(layer->info.format);
+	has_alpha=(!layer->info.state.opaque||layer->info.state.corner_radius)&&
+		compositor_format_has_alpha(layer->info.format);
+	alpha_byte=layer->info.format==output->format?
+		compositor_alpha_byte(output->format):-1;
 	for(uint64_t row=0;row<height;row++){
 		const uint8_t*source_row=source_copy?source_copy+(size_t)row*source_row_bytes:
 			(const uint8_t*)layer->buffer+
 			(source_y+row)*layer->info.stride+source_x*source_bytes;
 		uint8_t*dest_row=(uint8_t*)output->buffer+
 			(dest_y+row)*output->stride+dest_x*output_bytes;
+		if(alpha_byte>=0){
+			compositor_blend_row_direct(
+				dest_row,source_row,(size_t)width,(unsigned)alpha_byte,
+				has_alpha,layer->info.state.opacity
+			);
+			continue;
+		}
 		for(uint64_t column=0;column<width;column+=COMPOSITOR_CHUNK_PIXELS){
 			size_t count=(size_t)MIN(width-column,(uint64_t)COMPOSITOR_CHUNK_PIXELS);
 			r=color_convert(
@@ -339,7 +459,7 @@ int display_software_compose(screen*output,const display_layer_view*layers,size_
 	for(size_t i=layer_count;i>0;i--){
 		area mapped;
 		if(!compositor_layer_opaque(&layers[i-1]))continue;
-		if(!compositor_layer_dest(output,&layers[i-1],&clipped,&mapped))continue;
+		if(!compositor_layer_cover(output,&layers[i-1],&clipped,&mapped))continue;
 		if(compositor_area_contains(&mapped,&clipped)){
 			start=i-1;
 			break;
@@ -355,7 +475,7 @@ int display_software_compose(screen*output,const display_layer_view*layers,size_
 		if(!compositor_layer_dest(output,&layers[i],&clipped,&dest))continue;
 		for(size_t above=i+1;above<layer_count;above++){
 			if(!compositor_layer_opaque(&layers[above]))continue;
-			if(!compositor_layer_dest(output,&layers[above],&clipped,&cover))continue;
+			if(!compositor_layer_cover(output,&layers[above],&clipped,&cover))continue;
 			if(compositor_area_contains(&cover,&dest)){
 				hidden=true;
 				break;

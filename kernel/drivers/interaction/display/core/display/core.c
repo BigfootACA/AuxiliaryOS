@@ -10,7 +10,13 @@
 typedef struct display_layer_snapshot{
 	display_layer*layer;
 	area dirty;
-	bool was_flushing;
+	/*
+	 * Whether this compose acquired the layer's flushing flag, rather than
+	 * finding it already held. Saving the old value and restoring it on
+	 * release hands the flag back to an owner that has since finished, and
+	 * nothing ever clears it again.
+	 */
+	bool owns_flushing;
 	bool dirty_valid;
 }display_layer_snapshot;
 
@@ -197,7 +203,8 @@ bool display_layer_map_area(const display_device*display,const display_layer*lay
 bool display_layer_state_equal(const display_layer_state*left,const display_layer_state*right){
 	return left->x==right->x&&left->y==right->y&&left->z==right->z&&
 		left->opacity==right->opacity&&left->visible==right->visible&&
-		left->opaque==right->opaque&&left->overlay==right->overlay;
+		left->opaque==right->opaque&&left->overlay==right->overlay&&
+		left->corner_radius==right->corner_radius;
 }
 
 int display_damage_layer_locked(display_device*display,display_layer*layer,const area*local){
@@ -311,14 +318,14 @@ static void display_snapshot_release(
 		bool covered;
 		flags=spinlock_lock_irqsave(&scr->lock);
 		covered=false;
-		if(committed&&composed&&snapshots[i].dirty_valid&&!snapshots[i].was_flushing&&
+		if(committed&&composed&&snapshots[i].dirty_valid&&snapshots[i].owns_flushing&&
 			display_layer_map_area(display,snapshots[i].layer,&snapshots[i].dirty,&mapped))
 			covered=display_area_contains(composed,&mapped);
 		if(covered){
 			scr->dirty_valid=false;
 			scr->frame++;
 		}
-		scr->flushing=snapshots[i].was_flushing;
+		if(snapshots[i].owns_flushing)scr->flushing=false;
 		spinlock_unlock_irqrestore(&scr->lock,flags);
 	}
 	flags=spinlock_lock_irqsave(&display->layer_lock);
@@ -376,7 +383,7 @@ static int display_snapshot_prepare(
 		flags=spinlock_lock_irqsave(&scr->lock);
 		if(unlikely(!snapshot->layer->registered||!screen_check_locked(scr)||scr->changing))r=EBUSY;
 		else{
-			snapshot->was_flushing=scr->flushing;
+			snapshot->owns_flushing=!scr->flushing;
 			snapshot->dirty_valid=scr->dirty_valid;
 			if(scr->dirty_valid)snapshot->dirty=scr->dirty;
 			scr->flushing=true;

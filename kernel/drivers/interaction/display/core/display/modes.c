@@ -51,6 +51,7 @@ int display_mode_set(device*dev,size_t index){
 	layer_flags=spinlock_lock_irqsave(&display->layer_lock);
 	if(unlikely(!display->registered))r=ENODEV;
 	else if(unlikely(index>=display->mode_count))r=ERANGE;
+	else if(display->endpoint&&__atomic_load_n(&display->endpoint->handoff_reserved,__ATOMIC_ACQUIRE))r=EBUSY;
 	else if(index==display->current_mode)r=0;
 	else if(unlikely(display->screen.changing||display->screen.flushing||display->composing))r=EBUSY;
 	else if(unlikely(!driver->ops||!driver->ops->set_mode))r=ENOTSUP;

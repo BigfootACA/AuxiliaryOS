@@ -13,24 +13,29 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
-#include<kernel/driver/display.h>
-#include<kernel/driver/clock.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/soc/clock.h>
+#include<kernel/power/regulator.h>
 
 typedef struct simplefb_device{
 	display_device display;
 	display_mode mode;
 	clk**clocks;
 	size_t clock_count;
+	regulator**regulators;
+	size_t regulator_count;
+	size_t regulator_enabled;
+	device_mem*memory;
 }simplefb_device;
 
 typedef struct simplefb_variant{
@@ -72,13 +77,12 @@ static const char*const allwinner_pipelines[]={
 };
 
 static const simplefb_variant allwinner_simplefb={
-	.property="allwinner,pipeline",.values=allwinner_pipelines,
+	.property="allwinner,pipeline",
+	.values=allwinner_pipelines,
 	.value_count=ARRAYLEN(allwinner_pipelines),
 };
 
-static int simplefb_validate_variant(device*dev,
-	const simplefb_variant*variant
-){
+static int simplefb_validate_variant(device*dev,const simplefb_variant*variant){
 	const char*value;
 	if(!variant)return 0;
 	if(unlikely(!(value=of_read_string(&dev->of,variant->property,NULL))))
@@ -86,6 +90,7 @@ static int simplefb_validate_variant(device*dev,
 	for(size_t i=0;i<variant->value_count;i++)
 		if(strcmp(value,variant->values[i])==0)return 0;
 	e_dev_err(EINVAL,dev,"invalid %s value %s",variant->property,value);
+	return EINVAL;
 }
 
 static void simplefb_disable_clocks(simplefb_device*fb){
@@ -94,7 +99,67 @@ static void simplefb_disable_clocks(simplefb_device*fb){
 		clk_disable_unprepare(fb->clocks[i-1]);
 		clk_put(fb->clocks[i-1]);
 	}
-	free(fb->clocks),fb->clocks=NULL,fb->clock_count=0;
+	free(fb->clocks);
+	fb->clocks=NULL;
+	fb->clock_count=0;
+}
+
+static void simplefb_disable_regulators(simplefb_device*fb){
+	if(!fb)return;
+	for(size_t i=fb->regulator_enabled;i;i--)
+		(void)regulator_disable(fb->regulators[i-1]);
+	for(size_t i=0;i<fb->regulator_count;i++)regulator_put(fb->regulators[i]);
+	free(fb->regulators);
+	fb->regulators=NULL;
+	fb->regulator_count=0;
+	fb->regulator_enabled=0;
+}
+
+static bool simplefb_supply_name(fdt tree,const struct fdt_property*property,char*name,size_t size){
+	static const char suffix[]="-supply";
+	const char*property_name;
+	size_t length,suffix_length=sizeof(suffix)-1;
+	if(unlikely(!tree||!property||!name||!size))return false;
+	property_name=fdt_string(tree,(int)fdt32_to_cpu(property->nameoff));
+	if(!property_name)return false;
+	length=strlen(property_name);
+	if(length<=suffix_length||strcmp(property_name+length-suffix_length,suffix))return false;
+	length-=suffix_length;
+	if(length>=size)return false;
+	memcpy(name,property_name,length);
+	name[length]='\0';
+	return true;
+}
+
+static int simplefb_enable_regulators(device*dev,simplefb_device*fb){
+	const struct fdt_property*property;
+	fdt tree=of_node_get_fdt(&dev->of);
+	char name[128];
+	int offset,length,r,count=0;
+	if(unlikely(!tree))return ENODEV;
+	fdt_for_each_property_offset(offset,tree,dev->of.node){
+		property=fdt_get_property_by_offset(tree,offset,&length);
+		if(property&&simplefb_supply_name(tree,property,name,sizeof(name)))count++;
+	}
+	if(!count)return 0;
+	if(count>256)return E2BIG;
+	fb->regulators=zalloc((size_t)count*sizeof(*fb->regulators));
+	if(!fb->regulators)return ENOMEM;
+	fdt_for_each_property_offset(offset,tree,dev->of.node){
+		property=fdt_get_property_by_offset(tree,offset,&length);
+		if(!property||!simplefb_supply_name(tree,property,name,sizeof(name)))continue;
+		if(!(fb->regulators[fb->regulator_count]=regulator_get(dev,name))){
+			r=errno?:EPROBE_DEFER;
+			goto fail;
+		}
+		fb->regulator_count++;
+	}
+	for(;fb->regulator_enabled<fb->regulator_count;fb->regulator_enabled++)
+		if((r=regulator_enable(fb->regulators[fb->regulator_enabled]))!=0)goto fail;
+	return 0;
+fail:
+	simplefb_disable_regulators(fb);
+	return r;
 }
 
 static int simplefb_enable_clocks(device*dev,simplefb_device*fb){
@@ -108,13 +173,19 @@ static int simplefb_enable_clocks(device*dev,simplefb_device*fb){
 		RET(EINVAL);
 	}
 	count=of_count_phandle_with_args(&dev->of,"clocks","#clock-cells");
-	if(unlikely(count<=0||count>256))RET(count?:EINVAL);
+	if(unlikely(count<0))RET(-count);
+	if(unlikely(!count||count>256))RET(EINVAL);
 	if(unlikely(!(fb->clocks=zalloc((size_t)count*sizeof(*fb->clocks)))))
 		RET(ENOMEM);
 	for(int i=0;i<count;i++){
-		if(!(fb->clocks[i]=clk_get_index(dev,(unsigned)i))){r=errno?:ENODEV;goto fail;}
+		if(!(fb->clocks[i]=clk_get_index(dev,(unsigned)i))){
+			r=errno?:ENODEV;
+			goto fail;
+		}
 		if((r=clk_prepare_enable(fb->clocks[i]))!=0){
-			clk_put(fb->clocks[i]),fb->clocks[i]=NULL;goto fail;
+			clk_put(fb->clocks[i]);
+			fb->clocks[i]=NULL;
+			goto fail;
 		}
 		fb->clock_count++;
 	}
@@ -122,6 +193,32 @@ static int simplefb_enable_clocks(device*dev,simplefb_device*fb){
 fail:
 	simplefb_disable_clocks(fb);
 	return r;
+}
+
+static device_mem*simplefb_find_memory(device*dev,uint64_t physical,uint64_t length){
+	device_mem*memory;
+	if(unlikely(!dev||!length||physical>UINTN_MAX||length>UINTN_MAX))return NULL;
+	for(memory=dev->res;memory;memory=memory->next)
+		if(memory->real==physical&&memory->length==length)return memory;
+	return device_mem_add_locked(dev,(uintptr_t)physical,(uintn_t)length);
+}
+
+static int simplefb_get_memory(device*dev,simplefb_device*fb){
+	of_phandle_args args;
+	uint64_t physical,length;
+	int r;
+	if((r=of_parse_phandle_with_fixed_args(&dev->of,"memory-region",0,0,&args))==0){
+		if(unlikely(of_address_to_resource(&args.node,0,&physical,&length)!=0||!length))return EINVAL;
+		if(unlikely(of_get_reg(&args.node,1,NULL,NULL)))return EINVAL;
+		if(!(fb->memory=simplefb_find_memory(dev,physical,length)))return errno?:ENOMEM;
+		if(dev->res&&dev->res!=fb->memory)dev_warn(dev,"preferring memory-region over reg property");
+		return 0;
+	}
+	if(r!=ENOENT)return r;
+	if(unlikely(!dev->res||dev->res->length<=0))return ENODEV;
+	if(unlikely(dev->res->next))return EINVAL;
+	fb->memory=dev->res;
+	return 0;
 }
 
 static int simplefb_probe(device*dev){
@@ -136,8 +233,8 @@ static int simplefb_probe(device*dev){
 	if(unlikely(!dev||!dev->driver||!(fb=dev->data)))RET(EINVAL);
 	variant=dev->of.match?dev->of.match->data:NULL;
 	CHKRET(simplefb_validate_variant(dev,variant));
-	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
-	if(unlikely(dev->res->next||dev->res->length<PAGE_SIZE))RET(ERANGE);
+	CHKRET(simplefb_get_memory(dev,fb));
+	if(unlikely(fb->memory->length<PAGE_SIZE))RET(ERANGE);
 	if((r=of_read_u32(&dev->of,"width",&width))!=0)
 		e_dev_err(EINVAL,dev,"read framebuffer width failed: %s",fdt_strerror(r));
 	if((r=of_read_u32(&dev->of,"height",&height))!=0)
@@ -146,7 +243,8 @@ static int simplefb_probe(device*dev){
 		e_dev_err(EINVAL,dev,"read framebuffer format failed");
 	for(size_t i=0;i<ARRAYLEN(fmts);i++){
 		if(strcmp(format,fmts[i].name)!=0)continue;
-		fmt=fmts[i].fmt,found=true;
+		fmt=fmts[i].fmt;
+		found=true;
 		break;
 	}
 	if(!found)e_dev_err(EINVAL,dev,"unknown framebuffer format %s",format);
@@ -162,29 +260,45 @@ static int simplefb_probe(device*dev){
 		stride=(uint32_t)min_stride;
 	}
 	fb->mode=(display_mode){
-		.id=0,.width=width,.height=height,.stride=stride,.format=fmt,
+		.id=0,
+		.width=width,
+		.height=height,
+		.stride=stride,
+		.format=fmt,
 		.flags=DISPLAY_MODE_PREFERRED,
 	};
 	if((r=display_mode_required_size(&fb->mode,&required))!=0)
 		e_dev_err(r,dev,"invalid framebuffer mode: %s",strerror(r));
 	fb->mode.buffer_length=required;
-	if(required>dev->res->length)
+	if(required>fb->memory->length)
 		e_dev_err(ENOSPC,dev,"framebuffer region too small");
 	CHKRET(simplefb_enable_clocks(dev,fb));
+	if((r=simplefb_enable_regulators(dev,fb))!=0)goto fail_clocks;
 	dev_info(
 		dev,"Simple framebuffer %"FMT_U32"x%"FMT_U32" %s at 0x%"FMT_H64" (0x%"FMT_HN")",
-		width,height,format,dev->res->real,(uintn_t)dev->res->base
+		width,height,format,fb->memory->real,(uintn_t)fb->memory->base
 	);
 	if((r=display_device_init(
-		&fb->display,dev,(void*)(uintptr_t)dev->res->base,required,
+		&fb->display,dev,(void*)(uintptr_t)fb->memory->base,required,
 		&fb->mode,1,0
-	))!=0)goto fail_clocks;
-	if((r=screen_clear(&fb->display.screen))!=0)
-		dev_warn(dev,"clear framebuffer failed: %s",strerror(r));
+	))!=0)goto fail_regulators;
 	return 0;
+fail_regulators:
+	simplefb_disable_regulators(fb);
 fail_clocks:
 	simplefb_disable_clocks(fb);
 	return r;
+}
+
+static int simplefb_remove(device*dev){
+	simplefb_device*fb;
+	int r;
+	if(unlikely(!dev||!(fb=dev->data)))return EINVAL;
+	if((r=display_device_unregister(&fb->display))!=0)return r;
+	simplefb_disable_regulators(fb);
+	simplefb_disable_clocks(fb);
+	fb->memory=NULL;
+	return 0;
 }
 
 static of_match simplefb_of_match[]={
@@ -201,6 +315,7 @@ static display_driver simplefb_driver={
 		.name      = "Simple framebuffer",
 		.type      = DRIVER_DISPLAY,
 		.probe     = simplefb_probe,
+		.remove    = simplefb_remove,
 		.data_size = sizeof(simplefb_device),
 		.of        = simplefb_of_match,
 		.features  = {

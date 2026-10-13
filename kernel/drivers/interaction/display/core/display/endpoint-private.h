@@ -25,6 +25,8 @@ struct display_endpoint{
 	unsigned references;
 	bool published;
 	bool suspended;
+	bool handoff_reserved;
+	struct display_handoff*handoff;
 };
 
 extern display_endpoint*display_endpoint_prepare(device*dev,const display_mode*modes,size_t count,size_t current);

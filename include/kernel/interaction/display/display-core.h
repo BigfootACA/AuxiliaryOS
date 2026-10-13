@@ -47,6 +47,7 @@ typedef struct display_layer_visibility display_layer_visibility;
 typedef struct display_device display_device;
 struct display_endpoint;
 typedef struct display_ops display_ops;
+struct display_handoff_ops;
 typedef struct display_driver display_driver;
 typedef struct display_client display_client;
 typedef struct backlight_device backlight_device;
@@ -87,6 +88,13 @@ struct display_layer_state{
 	bool visible;
 	bool opaque;
 	bool overlay;
+	/*
+	 * Radius of the layer's rounded bottom corners. The layer stays opaque:
+	 * the compositor keeps its copy and culling fast paths for everything
+	 * above the corner strip and blends only those last rows, so rounding a
+	 * window costs a few hundred pixels rather than the whole frame.
+	 */
+	uint32_t corner_radius;
 };
 #define HAVE_display_layer_state
 #endif
@@ -133,6 +141,7 @@ struct display_ops{
 		size_t layer_count,const area*dirty
 	);
 	int(*flush)(device*dev,const area*dirty);
+	const struct display_handoff_ops*handoff;
 };
 #define HAVE_display_ops
 #endif

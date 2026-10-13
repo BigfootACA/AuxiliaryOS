@@ -11,17 +11,17 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
-#include<kernel/driver/display.h>
+#include<kernel/interaction/display/display.h>
 
 typedef struct efifb_device{
 	display_device display;
@@ -38,8 +38,11 @@ static int efifb_probe(device*dev){
 	if(unlikely(!dev||!dev->driver||!(fb=dev->data)))RET(EINVAL);
 	if(unlikely(!efi_screen.phys_base))RET(ENXIO);
 	fb->mode=(display_mode){
-		.id=0,.width=efi_screen.width,.height=efi_screen.height,
-		.stride=efi_screen.stride,.format=efi_screen.format,
+		.id=0,
+		.width=efi_screen.width,
+		.height=efi_screen.height,
+		.stride=efi_screen.stride,
+		.format=efi_screen.format,
 		.flags=DISPLAY_MODE_PREFERRED,
 	};
 	if((r=display_mode_required_size(&fb->mode,&required))!=0)
