@@ -24,6 +24,15 @@ file*file_ref(file*f){
 	return f;
 }
 
+int file_ref_count(file*f){
+	int refs;
+	if(unlikely(!f))return 0;
+	spinlock_lock(&fs_lock);
+	refs=f->refcnt;
+	spinlock_unlock(&fs_lock);
+	return refs;
+}
+
 void file_fd_ref(file*f){
 	if(unlikely(!f))return;
 	spinlock_lock(&fs_lock);
@@ -46,6 +55,7 @@ void file_fd_unref(file*f){
 
 void file_unref(file*f){
 	int left;
+	void(*ref_changed)(void);
 	file*parent;
 	filesystem*fs;
 	fs_driver*drv;
@@ -55,8 +65,10 @@ void file_unref(file*f){
 		spinlock_unlock(&fs_lock);
 		return;
 	}
+	ref_changed=f->ref_changed;
 	left=--f->refcnt;
 	spinlock_unlock(&fs_lock);
+	if(ref_changed)ref_changed();
 	if(left!=0)return;
 	// give the driver a chance to release fo->userdata before we go
 	if(f->ops&&f->ops->close)f->ops->close(f);

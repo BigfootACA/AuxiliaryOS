@@ -1,0 +1,133 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Direct filesystem URL access without a mount-table entry
+ */
+
+#include"fs.h"
+#include<kernel/storage/block.h>
+
+static bool file_url_scheme_char(char value){
+	return
+		(value>='a'&&value<='z')||(value>='A'&&value<='Z')||
+		(value>='0'&&value<='9')||value=='-'||value=='_'||value=='+'||value=='.';
+}
+
+static void file_url_release_disk(void*source){
+	blk_disk_put(source);
+}
+
+bool file_path_is_url(const char*path){
+	const char*separator;
+	if(unlikely(!path||!path[0]))return false;
+	if(!((path[0]>='a'&&path[0]<='z')||(path[0]>='A'&&path[0]<='Z')))return false;
+	if(unlikely(!(separator=strstr(path,"://"))||separator==path))return false;
+	for(const char*cursor=path;cursor<separator;cursor++)
+		if(!file_url_scheme_char(*cursor))return false;
+	return true;
+}
+
+static int file_url_block_device(
+	gendisk**out,const char*description,size_t length
+){
+	gendisk*disk=NULL;
+	const char*selector,*value,*separator;
+	size_t selector_length,value_length;
+	char name[FILE_NAME_MAX];
+	if(unlikely(!out||!description))RET(EINVAL);
+	*out=NULL;
+	if(unlikely(length<=6U||strncmp(description,"block:",6U)))RET(ENOTSUP);
+	selector=description+6U;
+	if(unlikely(!(separator=memchr(selector,':',length-6U))))RET(EINVAL);
+	selector_length=(size_t)(separator-selector);
+	value=separator+1U;
+	value_length=length-6U-selector_length-1U;
+	if(unlikely(!selector_length||!value_length||value_length>=sizeof(name)))RET(EINVAL);
+	if(unlikely(memchr(value,'/',value_length)))RET(EINVAL);
+	memcpy(name,value,value_length);
+	name[value_length]=0;
+	if(selector_length==6U&&!memcmp(selector,"kernel",6U))disk=blk_disk_get_by_name(name);
+	else if(selector_length==9U&&!memcmp(selector,"partlabel",9U))disk=blk_disk_get_by_partlabel(name);
+	else RET(ENOTSUP);
+	if(unlikely(!disk))RET(ENOENT);
+	*out=disk;
+	return 0;
+}
+
+static int file_url_mount(
+	filesystem**out,file**root_out,fs_driver*driver,gendisk*disk,
+	const char*device,size_t device_length
+){
+	filesystem*fs=NULL;
+	file*root=NULL;
+	int written,r;
+	if(unlikely(!out||!root_out||!driver||!disk))RET(EINVAL);
+	*out=NULL,*root_out=NULL;
+	if(unlikely(!(fs=filesystem_new()))){
+		blk_disk_put(disk);
+		RET(ENOMEM);
+	}
+	fs->anonymous=true;
+	fs->drv=driver;
+	fs->source=disk;
+	fs->source_release=file_url_release_disk;
+	fs->mount_flags=MS_RDONLY;
+	strlcpy(fs->name,disk->name,sizeof(fs->name));
+	written=snprintf(fs->source_name,sizeof(fs->source_name),"[%.*s]",(int)device_length,device);
+	if(unlikely(written<0||(size_t)written>=sizeof(fs->source_name))){
+		filesystem_unref(fs);
+		RET(ENAMETOOLONG);
+	}
+	if(unlikely(!(root=file_new()))){
+		filesystem_unref(fs);
+		RET(ENOMEM);
+	}
+	root->fs=filesystem_ref(fs);
+	root->type=FILE_FOLDER;
+	root->flags=FILE_READ;
+	if(unlikely((r=driver->fs_mount(fs,root))!=0)){
+		file_unref(root);
+		filesystem_unref(fs);
+		return r;
+	}
+	*out=fs,*root_out=root;
+	return 0;
+}
+
+int file_url_open_mode(
+	file**out,const char*url,file_flag flag,mode_t mode
+){
+	const char*scheme_end,*device,*device_end,*path;
+	size_t scheme_length,device_length;
+	char scheme[FILE_NAME_MAX];
+	fs_driver*driver;
+	gendisk*disk;
+	filesystem*fs=NULL;
+	file*root=NULL;
+	int r;
+	if(unlikely(!out||!url))RET(EINVAL);
+	*out=NULL;
+	if(unlikely(has_bit(flag,FILE_WRITE)||has_bit(flag,FILE_CREATE)))RET(EROFS);
+	if(unlikely(!file_path_is_url(url)||(scheme_end=strstr(url,"://"))==NULL))RET(EINVAL);
+	scheme_length=(size_t)(scheme_end-url);
+	if(unlikely(scheme_length>=sizeof(scheme)))RET(ENAMETOOLONG);
+	memcpy(scheme,url,scheme_length);
+	scheme[scheme_length]=0;
+	device=scheme_end+3U;
+	if(unlikely(device[0]!='['||!(device_end=strchr(device+1U,']'))||device_end[1]!='/'))RET(EINVAL);
+	device++;
+	device_length=(size_t)(device_end-device);
+	if(unlikely(!device_length))RET(EINVAL);
+	path=device_end+1U;
+	if(unlikely(!(driver=fs_driver_lookup(scheme))))RET(ENODEV);
+	if(unlikely(!driver->requires_device||!driver->fs_mount))RET(ENOTSUP);
+	if(unlikely((r=file_url_block_device(&disk,device,device_length))!=0))return r;
+	r=file_url_mount(&fs,&root,driver,disk,device,device_length);
+	if(unlikely(r!=0))return r;
+	r=file_open_mode(root,out,path[1]?path+1U:".",flag,mode);
+	file_unref(root);
+	filesystem_unref(fs);
+	return r;
+}

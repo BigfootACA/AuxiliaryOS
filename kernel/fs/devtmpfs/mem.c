@@ -19,13 +19,14 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/filesystem.h>
-#include<kernel/devtmpfs.h>
-#include<kernel/context.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/devtmpfs.h>
+#include<kernel/task/context.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/crypt/hwrng.h>
 #include<platform.h>
 
 typedef enum memdev_kind{
@@ -41,41 +42,6 @@ static memdev_kind kind_zero=MEMDEV_ZERO;
 static memdev_kind kind_full=MEMDEV_FULL;
 static memdev_kind kind_random=MEMDEV_RANDOM;
 static memdev_kind kind_kmsg=MEMDEV_KMSG;
-static spinlock random_lock=spinlock_initiator;
-static uint64_t random_state=UINT64_C(0x243f6a8885a308d3);
-
-static uint64_t random_word(void){
-	uint64_t value;
-	random_state^=(uint64_t)arm_read_cntpct()+UINT64_C(0x9e3779b97f4a7c15);
-	random_state+=UINT64_C(0x9e3779b97f4a7c15);
-	value=random_state;
-	value=(value^(value>>30))*UINT64_C(0xbf58476d1ce4e5b9);
-	value=(value^(value>>27))*UINT64_C(0x94d049bb133111eb);
-	return value^(value>>31);
-}
-
-static void random_fill(void*buffer,size_t length){
-	unsigned char*out=buffer;
-	spinlock_lock(&random_lock);
-	while(length){
-		uint64_t value=random_word();
-		size_t chunk=MIN(length,sizeof(value));
-		memcpy(out,&value,chunk),out+=chunk,length-=chunk;
-	}
-	spinlock_unlock(&random_lock);
-}
-
-static void random_mix(const void*buffer,size_t length){
-	const unsigned char*data=buffer;
-	spinlock_lock(&random_lock);
-	for(size_t i=0;i<length;i++){
-		random_state^=data[i];
-		random_state*=UINT64_C(0x100000001b3);
-		random_state^=random_state>>29;
-	}
-	spinlock_unlock(&random_lock);
-}
-
 static int simple_read(file*fo,void*buff,size_t len,size_t*reads){
 	memdev_kind kind=fo->private?*(memdev_kind*)fo->private:MEMDEV_NULL;
 	if(unlikely(!buff||!reads))RET(EINVAL);
@@ -91,7 +57,10 @@ static int simple_read(file*fo,void*buff,size_t len,size_t*reads){
 		}
 	}
 	if(kind==MEMDEV_RANDOM){
-		random_fill(buff,len);
+		int r=hwrng_read_random(
+			buff,len,has_bit(fo->flags,FILE_NONBLOCK)
+		);
+		if(r)return r;
 		*reads=len;
 		return 0;
 	}
@@ -108,7 +77,6 @@ static int simple_write(file*fo,const void*buff,size_t len,size_t*writes){
 	if(unlikely(!buff||!writes))RET(EINVAL);
 	*writes=0;
 	if(kind==MEMDEV_FULL)RET(ENOSPC);
-	if(kind==MEMDEV_RANDOM)random_mix(buff,len);
 	if(kind==MEMDEV_KMSG){
 		size_t n=MIN(len,sizeof(line)-1);
 		memcpy(line,buff,n),line[n]=0;

@@ -30,17 +30,17 @@
 #include<stdlib.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/filesystem.h>
-#include<kernel/task.h>
-#include<kernel/signal.h>
-#include<kernel/fd.h>
-#include<kernel/pipe.h>
-#include<kernel/poll.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/task.h>
+#include<kernel/task/signal.h>
+#include<kernel/task/fd.h>
+#include<kernel/fs/pipe.h>
+#include<kernel/task/poll.h>
 
 // one page, the same as Linux's minimum and enough for PIPE_BUF atomicity
 #define PIPE_SIZE PAGE_SIZE
@@ -52,7 +52,9 @@ struct pipe{
 	int readers;
 	int writers;
 	// a ring: head is where the next byte is written, tail where it is read
-	size_t head,tail,used;
+	size_t head;
+	size_t tail;
+	size_t used;
 	char*buf;
 	wait_queue rwait;
 	wait_queue wwait;
@@ -152,7 +154,8 @@ static int pipe_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	if(reads)*reads=got;
 	// bytes that did reach the caller count, whatever happened after them
 	if(got>0)return 0;
-	return r==0?0:SETERR(r);
+	if(r==0)return 0;
+	return SETERR(r);
 }
 
 static int pipe_write(file*fo,const void*buff,size_t to_write,size_t*writes){
@@ -194,7 +197,8 @@ static int pipe_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(writes)*writes=put;
 	if(put>0)return 0;
 	if(r==EPIPE)signal_raise(SIGPIPE,SI_KERNEL,0);
-	return r==0?0:SETERR(r);
+	if(r==0)return 0;
+	return SETERR(r);
 }
 
 // a pipe has no position, which is what makes lseek on one fail correctly
@@ -219,8 +223,12 @@ static uint32_t pipe_poll(file*fo,poll_table*table){
 	struct pipe*p=fo?fo->userdata:NULL;
 	uint32_t mask=0;
 	if(unlikely(!p))return POLLNVAL;
-	if(has_bit(fo->flags,FILE_READ))poll_wait(fo,&p->rwait,table);
-	if(has_bit(fo->flags,FILE_WRITE))poll_wait(fo,&p->wwait,table);
+	if(has_bit(fo->flags,FILE_READ))poll_wait_key(
+		fo,&p->rwait,table,POLLIN|POLLRDNORM|POLLHUP
+	);
+	if(has_bit(fo->flags,FILE_WRITE))poll_wait_key(
+		fo,&p->wwait,table,POLLOUT|POLLWRNORM|POLLERR
+	);
 	spinlock_lock(&p->lock);
 	if(has_bit(fo->flags,FILE_READ)){
 		if(p->used)mask|=POLLIN|POLLRDNORM;

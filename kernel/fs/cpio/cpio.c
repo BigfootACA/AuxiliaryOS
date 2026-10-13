@@ -30,11 +30,11 @@
 #include<string.h>
 #include<readable.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/filesystem.h>
-#include<kernel/cpio.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/cpio.h>
 
 #define CPIO_MAGIC_NEWC "070701"
 #define CPIO_MAGIC_CRC  "070702"

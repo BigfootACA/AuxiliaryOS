@@ -1,7 +1,7 @@
 #include<defines.h>
 #include<limits.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 .section .rodata,"a"
 
@@ -39,6 +39,12 @@ DECL_ASM_VAR(fs_kifs_object_toolbox_data)
 	incbin OUTDIR /user/toolbox.stripped.elf
 END_ASM_VAR(fs_kifs_object_toolbox_data)
 DECL_ASM_VAR64(fs_kifs_object_toolbox_len,(. - fs_kifs_object_toolbox_data))
+
+.balign 0x1000
+DECL_ASM_VAR(fs_kifs_object_ldso_data)
+	incbin OUTDIR /user/ldso.stripped.elf
+END_ASM_VAR(fs_kifs_object_ldso_data)
+DECL_ASM_VAR64(fs_kifs_object_ldso_len,(. - fs_kifs_object_ldso_data))
 
 .balign 0x1000
 DECL_ASM_VAR(fs_kifs_object_libc_data)

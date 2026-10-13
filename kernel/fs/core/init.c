@@ -9,8 +9,8 @@
  */
 
 #include"fs.h"
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 
 /*
  * The root starts life as a bare folder with no filesystem behind it, so

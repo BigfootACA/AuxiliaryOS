@@ -10,7 +10,7 @@
 
 #include"fs.h"
 #include<poll.h>
-#include<kernel/poll.h>
+#include<kernel/task/poll.h>
 
 bool file_has_flag(file*fo,file_flag flag){
 	if(unlikely(!fo))return false;
@@ -25,6 +25,14 @@ uint32_t file_poll(file*fo,poll_table*table){
 		return drv->fs_poll(fo,table);
 	/* Linux's no-poll fallback treats an operation as immediately ready. */
 	return POLLIN|POLLRDNORM|POLLOUT|POLLWRNORM;
+}
+
+bool file_can_poll(file*fo){
+	fs_driver*drv;
+	if(unlikely(!fo))return false;
+	if(fo->ops)return fo->ops->poll!=NULL;
+	drv=file_driver(fo);
+	return drv&&drv->fs_poll;
 }
 
 int file_statfs(file*fo,struct statfs*st){

@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include "fs-core-selftest-private.h"
+
+static int fs_self_test(void){
+	passed=0,failed=0;
+	log_info("=== filesystem self test start ===");
+	fs_driver_dump();
+	test_path();
+	test_resolve();
+	test_flags();
+	test_ioctl_result();
+	test_read();
+	test_read_all();
+	test_readdir();
+	test_map();
+	test_mount();
+	test_shared_folder();
+	test_refcount();
+	test_tmpfs();
+	test_tmpfs_large();
+	test_tmpfs_many();
+	test_tmpfs_large_dir();
+	test_special_nodes();
+	check(pty_selftest()==0,"Unix98 PTY data flow and hangup semantics");
+	test_initramfs();
+	check(fat_selftest()==0,"FAT12/FAT16/FAT32 image regressions");
+	filesystem_dump_mounts();
+	log_info(
+		"=== filesystem self test done: %"FMT_S" passed, %"FMT_S" failed ===",
+		passed,failed
+	);
+	return failed?EIO:0;
+}
+
+REGISTER_SELFTEST(filesystem,"filesystem","fs_selftest","filesystem self test",fs_self_test,SELFTEST_DEFAULT);

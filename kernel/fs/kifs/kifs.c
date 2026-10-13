@@ -27,12 +27,12 @@
 #include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/filesystem.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/fs/filesystem.h>
 
 // objects embedded by kernel/fs/kifs/builtin.S
 extern const char fs_kifs_object_init_data[];
@@ -45,6 +45,8 @@ extern const char fs_kifs_object_sh_data[];
 extern const uint64_t fs_kifs_object_sh_len;
 extern const char fs_kifs_object_toolbox_data[];
 extern const uint64_t fs_kifs_object_toolbox_len;
+extern const char fs_kifs_object_ldso_data[];
+extern const uint64_t fs_kifs_object_ldso_len;
 extern const char fs_kifs_object_libc_data[];
 extern const uint64_t fs_kifs_object_libc_len;
 
@@ -79,6 +81,7 @@ static const kifs_node kifs_nodes[]={
 	{"/bin",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	/* Static mount points needed before a writable initramfs is available. */
 	{"/proc",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/sys",          FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/bin/ktest",   FILE_NORMAL, fs_kifs_object_ktest_data,&fs_kifs_object_ktest_len,KIFS_EXEC_MODE},
 	{"/bin/ktools",  FILE_NORMAL, fs_kifs_object_ktools_data,&fs_kifs_object_ktools_len,KIFS_EXEC_MODE},
 	KIFS_KTOOL("eeprog"),
@@ -178,6 +181,7 @@ static const kifs_node kifs_nodes[]={
 	{"/etc/passwd",  FILE_NORMAL, kifs_passwd,              &kifs_passwd_len,          KIFS_FILE_MODE},
 	{"/init",        FILE_NORMAL, fs_kifs_object_init_data, &fs_kifs_object_init_len,  KIFS_EXEC_MODE},
 	{"/lib",         FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
+	{"/lib/ld.so",   FILE_NORMAL, fs_kifs_object_ldso_data, &fs_kifs_object_ldso_len,  KIFS_EXEC_MODE},
 	{"/lib/libc.so", FILE_NORMAL, fs_kifs_object_libc_data, &fs_kifs_object_libc_len,  KIFS_EXEC_MODE},
 	{"/sbin",        FILE_FOLDER, NULL,                     NULL,                      KIFS_DIR_MODE },
 	{"/sbin/getty",  FILE_NORMAL, fs_kifs_object_toolbox_data,&fs_kifs_object_toolbox_len,KIFS_EXEC_MODE},

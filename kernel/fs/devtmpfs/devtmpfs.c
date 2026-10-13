@@ -20,10 +20,11 @@
 #include<string.h>
 #include<sys/stat.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/spinlock.h>
-#include<kernel/filesystem.h>
-#include<kernel/devtmpfs.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/devtmpfs.h>
 
 typedef struct devfs_entry{
 	char name[FILE_NAME_MAX];
@@ -32,6 +33,9 @@ typedef struct devfs_entry{
 	mode_t mode;
 	const file_operations*ops;
 	void*data;
+	unsigned binders;
+	bool unregistering;
+	bool remove_active;
 }devfs_entry;
 
 static list_ext*devices=NULL;
@@ -61,8 +65,7 @@ static bool valid_device_path(const char*name){
 	if(!name||!name[0]||name[0]=='/'||strlen(name)>=FILE_NAME_MAX)return false;
 	for(;;at++)if(*at=='/'||!*at){
 		size_t len=(size_t)(at-start);
-		if(!len||(len==1&&start[0]=='.')||
-		   (len==2&&start[0]=='.'&&start[1]=='.'))return false;
+		if(!len||(len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.'))return false;
 		if(!*at)return true;
 		start=at+1;
 	}
@@ -78,8 +81,7 @@ static int device_parent(const char*name,file**out,const char**leaf){
 	while((next=strchr(at,'/'))){
 		*next=0;
 		r=file_lookup(parent,&child,at,FILE_READ);
-		if(r==ENOENT)r=file_mkdir(parent,&child,at,
-			S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH);
+		if(r==ENOENT)r=file_mkdir(parent,&child,at,S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH);
 		if(unlikely(r!=0)){
 			file_unref(parent);
 			return r;
@@ -149,18 +151,29 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 		spinlock_unlock(&devices_lock);
 		RET(ENODEV);
 	}
+	if(e->remove_active){
+		spinlock_unlock(&devices_lock);
+		RET(EBUSY);
+	}
+	e->unregistering=true;
+	if(e->binders){
+		spinlock_unlock(&devices_lock);
+		RET(EBUSY);
+	}
+	e->remove_active=true;
 	spinlock_unlock(&devices_lock);
 	if(dev_root){
 		r=file_open(dev_root,&node,name,FILE_READ|FILE_PATH);
-		if(r!=ENOENT&&unlikely(r!=0))return r;
+		if(r!=ENOENT&&unlikely(r!=0))goto fail;
 		if(node){
 			r=file_remove(node);
 			file_unref(node);
-			if(unlikely(r!=0))return r;
+			if(unlikely(r!=0))goto fail;
 		}
 	}
 	spinlock_lock(&devices_lock);
 	if(lookup_name_locked(name)!=e){
+		e->remove_active=false;
 		spinlock_unlock(&devices_lock);
 		RET(ENODEV);
 	}
@@ -168,6 +181,12 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 	spinlock_unlock(&devices_lock);
 	free(e);
 	return 0;
+fail:
+	spinlock_lock(&devices_lock);
+	if(lookup_name_locked(name)==e)
+		e->unregistering=false,e->remove_active=false;
+	spinlock_unlock(&devices_lock);
+	return r;
 }
 
 int devfs_bind(file*fo){
@@ -180,7 +199,8 @@ int devfs_bind(file*fo){
 	if(fo->ops)return 0;
 	spinlock_lock(&devices_lock);
 	e=lookup_rdev_locked(fo->type,fo->rdev);
-	if(e)ops=e->ops,data=e->data;
+	if(e&&!e->unregistering)e->binders++,ops=e->ops,data=e->data;
+	else e=NULL;
 	spinlock_unlock(&devices_lock);
 	if(unlikely(!e))RET(ENXIO);
 	fo->ops=ops;
@@ -188,9 +208,12 @@ int devfs_bind(file*fo){
 	if(fo->ops->open&&unlikely((r=fo->ops->open(fo,data))!=0)){
 		fo->ops=NULL;
 		fo->private=NULL;
-		RET(r);
 	}
-	return 0;
+	spinlock_lock(&devices_lock);
+	WARN_ON(!e->binders);
+	if(e->binders)e->binders--;
+	spinlock_unlock(&devices_lock);
+	return r;
 }
 
 int devtmpfs_init(void){
@@ -213,7 +236,9 @@ int devtmpfs_init(void){
 	if(unlikely((r=file_open(NULL,&mounted,"/dev",FILE_READ))!=0))RET(r);
 	dev_root=mounted;
 	spinlock_lock(&devices_lock);
-	if((l=list_first_ext(devices)))do count++;while((l=list_next_ext(l)));
+	if((l=list_first_ext(devices)))do{
+		count++;
+	}while((l=list_next_ext(l)));
 	spinlock_unlock(&devices_lock);
 	if(count&&unlikely(!(entries=zalloc(count*sizeof(*entries)))))RET(ENOMEM);
 	spinlock_lock(&devices_lock);

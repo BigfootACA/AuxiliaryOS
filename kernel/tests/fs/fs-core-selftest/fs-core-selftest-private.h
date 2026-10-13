@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_TESTS_FS_CORE_SELFTEST_PRIVATE_H
+#define KERNEL_TESTS_FS_CORE_SELFTEST_PRIVATE_H
+
+#include "../../../fs/core/fs.h"
+#include <kernel/core/driver.h>
+#include <kernel/fs/fat.h>
+#include <kernel/tests/selftest.h>
+#include <kernel/tty/serial.h>
+#include <kernel/tty/tty.h>
+
+extern size_t fs_passed;
+extern size_t fs_failed;
+extern void fs_check(bool ok,const char*what);
+#define passed fs_passed
+#define failed fs_failed
+#define check fs_check
+extern void test_flags(void);
+extern void test_initramfs(void);
+extern void test_ioctl_result(void);
+extern void test_map(void);
+extern void test_mount(void);
+extern void test_path(void);
+extern void test_read(void);
+extern void test_read_all(void);
+extern void test_readdir(void);
+extern void test_refcount(void);
+extern void test_resolve(void);
+extern void test_shared_folder(void);
+extern void test_special_nodes(void);
+extern void test_tmpfs(void);
+extern void test_tmpfs_large(void);
+extern void test_tmpfs_large_dir(void);
+extern void test_tmpfs_many(void);
+
+#endif

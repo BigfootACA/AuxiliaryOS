@@ -26,13 +26,13 @@
 #include<readable.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/log.h>
-#include<kernel/fdt.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/sections.h>
-#include<kernel/filesystem.h>
-#include<kernel/cpio.h>
+#include<kernel/core/log.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/sections.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/cpio.h>
 
 bool initramfs_load(void){
 	int r;

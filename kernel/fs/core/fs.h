@@ -23,12 +23,12 @@
 #include<stdio.h>
 #include<sys/stat.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/filesystem.h>
-#include<kernel/devtmpfs.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/devtmpfs.h>
 
 // the driver a handle should be routed through, NULL when it has none
 header_func fs_driver*file_driver(file*fo){
@@ -49,5 +49,9 @@ header_func bool file_has_generic_pos(file*fo){
  * or the recursive unref of a parent.
  */
 extern spinlock fs_lock;
+
+extern int file_url_open_mode(
+	file**out,const char*url,file_flag flag,mode_t mode
+);
 
 #endif

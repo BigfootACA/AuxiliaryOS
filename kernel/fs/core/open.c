@@ -31,6 +31,7 @@ static int cross_mount(file*fo){
 	fs_driver*old;
 	char path[FILE_PATH_MAX];
 	if(fo->type!=FILE_FOLDER)return 0;
+	if(fo->fs&&fo->fs->anonymous)return 0;
 	if(unlikely(!file_get_path(fo,path,sizeof(path))))return 0;
 	// this hands back a reference, which we either install or release
 	if(!(fs=filesystem_lookup_mount(path)))return 0;
@@ -56,6 +57,12 @@ static mode_t default_create_mode(file_flag flag){
 	return has_bit(flag,FILE_DIR)?
 		(S_IRWXU|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH):
 		(S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH);
+}
+
+static file*file_resolution_root(file*fo){
+	if(unlikely(!fo))return NULL;
+	while(fo->parent)fo=fo->parent;
+	return fo;
 }
 
 static int file_lookup_mode(
@@ -155,12 +162,11 @@ static int resolve(
 		 * the directories on the way just have to be traversable.
 		 */
 		while(*p=='/')p++;
-		if(unlikely((r=file_lookup_mode(
+		r=file_lookup_mode(
 			cur,&next,name,*p?FILE_READ:flag,mode
-		))!=0))goto fail;
-		if(next->type==FILE_SYMLINK&&next->fs&&
-		   (next->fs->mount_flags&MS_NOSYMFOLLOW)&&
-		   (*p||!has_bit(flag,FILE_NOFOLLOW))){
+		);
+		if(unlikely(r!=0))goto fail;
+		if(next->type==FILE_SYMLINK&&next->fs&&(next->fs->mount_flags&MS_NOSYMFOLLOW)&&(*p||!has_bit(flag,FILE_NOFOLLOW))){
 			r=SETERR(ELOOP);
 			goto fail;
 		}
@@ -182,7 +188,11 @@ static int resolve(
 					goto fail;
 				}
 			}else strlcpy(joined,target,FILE_PATH_MAX);
-			linkbase=file_ref(target[0]=='/'?filesystem_get_root():cur);
+			linkbase=file_ref(
+				target[0]=='/'?
+					(cur->fs&&cur->fs->anonymous?file_resolution_root(cur):filesystem_get_root()):
+					cur
+			);
 			file_unref(next),next=NULL;
 			file_unref(cur),cur=NULL;
 			r=resolve(linkbase,out,joined,flag,mode,fresh,depth+1);
@@ -214,6 +224,7 @@ int file_open_mode(
 	file*fo=NULL,*base;
 	if(unlikely(!out||!name))RET(EINVAL);
 	*out=NULL;
+	if(file_path_is_url(name))return file_url_open_mode(out,name,flag,mode);
 	/*
 	 * An empty path would fall straight out of resolve() as the base
 	 * directory, so opening "" would silently succeed and hand back a
@@ -224,19 +235,15 @@ int file_open_mode(
 	base=(name[0]=='/'||!parent)?filesystem_get_root():parent;
 	if(unlikely(!base))RET(ENOENT);
 	if(unlikely((r=resolve(base,&fo,name,flag,mode,&fresh,0))!=0))RET(r);
-	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->fs&&
-	   (fo->fs->mount_flags&MS_RDONLY)&&
-	   fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK)){
+	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->fs&&(fo->fs->mount_flags&MS_RDONLY)&&fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK)){
 		file_unref(fo);
 		RET(EROFS);
 	}
-	if(unlikely(has_bit(flag,FILE_EXEC)&&fo->fs&&
-	   (fo->fs->mount_flags&MS_NOEXEC))){
+	if(unlikely(has_bit(flag,FILE_EXEC)&&fo->fs&&(fo->fs->mount_flags&MS_NOEXEC))){
 		file_unref(fo);
 		RET(EACCES);
 	}
-	if(unlikely((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&fo->fs&&
-	   (fo->fs->mount_flags&MS_NODEV)&&!has_bit(flag,FILE_PATH))){
+	if(unlikely((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&fo->fs&&(fo->fs->mount_flags&MS_NODEV)&&!has_bit(flag,FILE_PATH))){
 		file_unref(fo);
 		RET(EACCES);
 	}
@@ -259,12 +266,10 @@ int file_open_mode(
 	 * holders are using, and writing to it would corrupt their view.
 	 */
 	if(fresh){
-		fo->flags=flag&(FILE_ACCESS|FILE_STATUS|FILE_PATH);
+		fo->flags=flag&(FILE_ACCESS|FILE_STATUS|FILE_PATH|FILE_NOCTTY);
 		fo->pos=0;
 	}
-	if((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&
-	   !has_bit(flag,FILE_PATH)&&
-	   unlikely((r=devfs_bind(fo))!=0)){
+	if((fo->type==FILE_CHAR||fo->type==FILE_BLOCK)&&!has_bit(flag,FILE_PATH)&&unlikely((r=devfs_bind(fo))!=0)){
 		file_unref(fo);
 		RET(r);
 	}
