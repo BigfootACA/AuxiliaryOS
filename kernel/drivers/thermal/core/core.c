@@ -1,0 +1,400 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Generic thermal providers, OF cooling maps and a step-wise governor. */
+
+#define TAG "thermal"
+#include "thermal-core.h"
+
+mutex thermal_registry_lock=mutex_initiator("thermal-registry");
+thermal_device*thermal_devices;
+thermal_cooling_device*thermal_cooling_devices;
+thermal_zone*thermal_zones;
+thermal_tree*thermal_trees;
+task*thermal_worker;
+bool thermal_worker_stop;
+
+int thermal_lock(mutex*lock){
+	int r=mutex_lock(lock);
+	if(r==EINTR)return EAGAIN;
+	return r;
+}
+
+void thermal_ref_get(unsigned*users){
+	__atomic_add_fetch(users,1U,__ATOMIC_RELAXED);
+}
+
+void thermal_ref_put(unsigned*users){
+	unsigned value=__atomic_load_n(users,__ATOMIC_RELAXED);
+	while(value)
+		if(__atomic_compare_exchange_n(users,&value,value-1U,false,__ATOMIC_RELAXED,__ATOMIC_RELAXED))break;
+}
+
+bool thermal_same_provider(device*dev,fdt tree,int node){
+	return dev&&of_node_get_fdt(&dev->of)==tree&&dev->of.node==node;
+}
+
+static thermal_trip_type thermal_trip_type_parse(const char*type){
+	if(!type)return THERMAL_TRIP_UNKNOWN;
+	if(!strcmp(type,"active"))return THERMAL_TRIP_ACTIVE;
+	if(!strcmp(type,"passive"))return THERMAL_TRIP_PASSIVE;
+	if(!strcmp(type,"hot"))return THERMAL_TRIP_HOT;
+	if(!strcmp(type,"critical"))return THERMAL_TRIP_CRITICAL;
+	return THERMAL_TRIP_UNKNOWN;
+}
+
+static void thermal_zone_free(thermal_zone*zone){
+	if(!zone)return;
+	free(zone->maps);
+	free(zone->trips);
+	free(zone);
+}
+
+static void thermal_zone_list_free(thermal_zone*zones){
+	while(zones){
+		thermal_zone*next=zones->next;
+		thermal_zone_free(zones);
+		zones=next;
+	}
+}
+
+static int thermal_zone_parse_trips(thermal_zone*zone,fdt*holder){
+	of_node trip_node;
+	const char*type;
+	uint32_t value;
+	int trips,trip,len,count=0;
+	if(unlikely(!zone||!zone->tree||!holder))return EINVAL;
+	trips=fdt_subnode_offset(zone->tree,zone->node,"trips");
+	if(trips<0)return 0;
+	fdt_for_each_subnode(trip,zone->tree,trips)
+		if(fdt_is_enabled(zone->tree,trip))count++;
+	if(!count)return 0;
+	if((size_t)count>SIZE_MAX/sizeof(*zone->trips))return ENOMEM;
+	zone->trips=zalloc((size_t)count*sizeof(*zone->trips));
+	if(!zone->trips)return ENOMEM;
+	fdt_for_each_subnode(trip,zone->tree,trips){
+		thermal_trip*entry;
+		if(!fdt_is_enabled(zone->tree,trip))continue;
+		if(fdt_getprop_u32(zone->tree,trip,"temperature",0,&value)<0)
+			continue;
+		entry=&zone->trips[zone->trip_count];
+		entry->node=trip;
+		entry->temperature=(int32_t)value;
+		entry->hysteresis=0;
+		trip_node=(of_node){.fdt=holder,.node=trip};
+		if(of_read_u32(&trip_node,"hysteresis",&value)==0){
+			if(value>INT_MAX)continue;
+			entry->hysteresis=(int)value;
+		}
+		type=fdt_getprop(zone->tree,trip,"type",&len);
+		if(!type||len<=0||!memchr(type,0,(size_t)len))
+			entry->type=THERMAL_TRIP_UNKNOWN;
+		else entry->type=thermal_trip_type_parse(type);
+		zone->trip_count++;
+	}
+	return 0;
+}
+
+static int thermal_zone_find_trip(thermal_zone*zone,int node){
+	for(unsigned i=0;i<zone->trip_count;i++)
+		if(zone->trips[i].node==node)return (int)i;
+	return -1;
+}
+
+static int thermal_zone_count_maps(thermal_zone*zone,fdt*holder,int maps){
+	of_node map_node;
+	int map,count,total=0;
+	fdt_for_each_subnode(map,zone->tree,maps){
+		if(!fdt_is_enabled(zone->tree,map))continue;
+		map_node=(of_node){.fdt=holder,.node=map};
+		count=of_count_phandle_with_args(&map_node,"cooling-device","#cooling-cells");
+		if(count<=0)continue;
+		if(total>INT_MAX-count)return EOVERFLOW;
+		total+=count;
+	}
+	return total;
+}
+
+static int thermal_zone_parse_maps(thermal_zone*zone,fdt*holder){
+	of_phandle_args trip_args,cooling_args;
+	of_node map_node;
+	thermal_map*entry;
+	int maps,map,count,total,r,trip;
+	if(unlikely(!zone||!holder))return EINVAL;
+	maps=fdt_subnode_offset(zone->tree,zone->node,"cooling-maps");
+	if(maps<0||!zone->trip_count)return 0;
+	total=thermal_zone_count_maps(zone,holder,maps);
+	if(total<0)return total;
+	if(!total)return 0;
+	if((size_t)total>SIZE_MAX/sizeof(*zone->maps))return ENOMEM;
+	zone->maps=zalloc((size_t)total*sizeof(*zone->maps));
+	if(!zone->maps)return ENOMEM;
+	fdt_for_each_subnode(map,zone->tree,maps){
+		if(!fdt_is_enabled(zone->tree,map))continue;
+		map_node=(of_node){.fdt=holder,.node=map};
+		if(of_parse_phandle_with_fixed_args(&map_node,"trip",0,0,&trip_args)!=0)continue;
+		trip=thermal_zone_find_trip(zone,trip_args.node.node);
+		if(trip<0)continue;
+		count=of_count_phandle_with_args(&map_node,"cooling-device","#cooling-cells");
+		if(count<=0)continue;
+		for(int i=0;i<count;i++){
+			r=of_parse_phandle_with_args(&map_node,"cooling-device","#cooling-cells",i,&cooling_args);
+			if(r||cooling_args.args_count!=2)continue;
+			entry=&zone->maps[zone->map_count++];
+			entry->node=map;
+			entry->cooling_node=cooling_args.node.node;
+			entry->trip=(unsigned)trip;
+			entry->lower=cooling_args.args[0];
+			entry->upper=cooling_args.args[1];
+		}
+	}
+	return 0;
+}
+
+static int thermal_zone_parse(fdt tree,fdt*holder,int node,thermal_zone**out){
+	of_phandle_args sensor;
+	of_node zone_node;
+	thermal_zone*zone;
+	uint32_t value;
+	int len,r;
+	if(unlikely(!tree||!holder||node<0||!out))return EINVAL;
+	*out=NULL;
+	zone_node=(of_node){.fdt=holder,.node=node};
+	if((r=of_parse_phandle_with_args(&zone_node,"thermal-sensors","#thermal-sensor-cells",0,&sensor))!=0)return r;
+	if(sensor.args_count<0||sensor.args_count>1)return EINVAL;
+	zone=zalloc(sizeof(*zone));
+	if(unlikely(!zone))return ENOMEM;
+	zone->tree=tree;
+	zone->node=node;
+	zone->sensor_node=sensor.node.node;
+	zone->sensor_has_channel=sensor.args_count==1;
+	if(zone->sensor_has_channel)zone->sensor_channel=sensor.args[0];
+	zone->name=fdt_get_name(tree,node,&len);
+	if(!zone->name||len<=0)zone->name="unnamed";
+	if(of_read_u32(&zone_node,"polling-delay",&value)==0)
+		zone->polling_delay_ms=value;
+	if(of_read_u32(&zone_node,"polling-delay-passive",&value)==0)
+		zone->passive_delay_ms=value;
+	if((r=thermal_zone_parse_trips(zone,holder))!=0||(r=thermal_zone_parse_maps(zone,holder))!=0){
+		thermal_zone_free(zone);
+		return r;
+	}
+	*out=zone;
+	return 0;
+}
+
+int thermal_parse_tree_locked(device*dev){
+	thermal_zone*local=NULL,*zone,*tail=NULL;
+	thermal_tree*parsed;
+	fdt*holder;
+	fdt tree;
+	int zones_node,node,r;
+	if(unlikely(!dev||!(holder=dev->of.fdt)||(tree=*holder)==NULL))return ENODEV;
+	for(parsed=thermal_trees;parsed;parsed=parsed->next)
+		if(parsed->tree==tree)return 0;
+	parsed=zalloc(sizeof(*parsed));
+	if(unlikely(!parsed))return ENOMEM;
+	parsed->tree=tree;
+	parsed->holder=holder;
+	zones_node=fdt_path_offset(tree,"/thermal-zones");
+	if(zones_node>=0)fdt_for_each_subnode(node,tree,zones_node){
+		if(!fdt_is_enabled(tree,node))continue;
+		r=thermal_zone_parse(tree,holder,node,&zone);
+		if(r==ENOENT||r==EINVAL||r==ENODEV)continue;
+		if(r){
+			thermal_zone_list_free(local);
+			free(parsed);
+			return r;
+		}
+		if(!local)local=zone;
+		else tail->next=zone;
+		tail=zone;
+	}
+	if(tail){
+		tail->next=thermal_zones;
+		thermal_zones=local;
+	}
+	parsed->next=thermal_trees;
+	thermal_trees=parsed;
+	return 0;
+}
+
+int thermal_device_get_temp_locked(thermal_device*thermal,unsigned channel,int*millidegrees){
+	int r;
+	if(unlikely(!thermal||!millidegrees))return EINVAL;
+	if((r=thermal_lock(&thermal->lock))!=0)return r;
+	if(!thermal->registered||thermal->unregistering)r=ENODEV;
+	else if(channel<thermal->channel_base||channel>=thermal->channel_base+thermal->channels)r=ERANGE;
+	else r=thermal->ops->get_temp(thermal,channel,millidegrees);
+	mutex_unlock(&thermal->lock);
+	return r;
+}
+
+int thermal_device_set_trip_locked(thermal_device*thermal,unsigned channel,int millidegrees){
+	int r;
+	if(unlikely(!thermal))return EINVAL;
+	if((r=thermal_lock(&thermal->lock))!=0)return r;
+	if(!thermal->registered||thermal->unregistering)r=ENODEV;
+	else if(channel<thermal->channel_base||channel>=thermal->channel_base+thermal->channels)r=ERANGE;
+	else if(!thermal->ops->set_high_trip)r=ENOTSUP;
+	else r=thermal->ops->set_high_trip(thermal,channel,millidegrees);
+	mutex_unlock(&thermal->lock);
+	return r;
+}
+
+int thermal_cooling_get_max_state(thermal_cooling_device*cooling,unsigned*state){
+	int r;
+	if(unlikely(!cooling||!state))return EINVAL;
+	if((r=thermal_lock(&cooling->lock))!=0)return r;
+	if(!cooling->registered||cooling->unregistering)r=ENODEV;
+	else r=cooling->ops->get_max_state(cooling,state);
+	mutex_unlock(&cooling->lock);
+	return r;
+}
+
+int thermal_cooling_get_cur_state(thermal_cooling_device*cooling,unsigned*state){
+	int r;
+	if(unlikely(!cooling||!state))return EINVAL;
+	if((r=thermal_lock(&cooling->lock))!=0)return r;
+	if(!cooling->registered||cooling->unregistering)r=ENODEV;
+	else r=cooling->ops->get_cur_state(cooling,state);
+	mutex_unlock(&cooling->lock);
+	return r;
+}
+
+int thermal_cooling_set_cur_state(thermal_cooling_device*cooling,unsigned state){
+	unsigned maximum;
+	int r;
+	if(unlikely(!cooling))return EINVAL;
+	if((r=thermal_lock(&cooling->lock))!=0)return r;
+	if(!cooling->registered||cooling->unregistering)r=ENODEV;
+	else if((r=cooling->ops->get_max_state(cooling,&maximum))==0){
+		if(state>maximum)r=ERANGE;
+		else r=cooling->ops->set_cur_state(cooling,state);
+	}
+	mutex_unlock(&cooling->lock);
+	return r;
+}
+
+static void thermal_release_bindings_locked(void){
+	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
+		if(zone->sensor){
+			thermal_ref_put(&zone->sensor->users);
+			zone->sensor=NULL;
+		}
+		for(unsigned i=0;i<zone->map_count;i++){
+			thermal_map*map=&zone->maps[i];
+			if(map->cooling)thermal_ref_put(&map->cooling->users);
+			map->cooling=NULL;
+		}
+	}
+}
+
+void thermal_rebind_locked(void){
+	thermal_release_bindings_locked();
+	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
+		for(thermal_device*thermal=thermal_devices;thermal;thermal=thermal->next){
+			uint32_t channel=zone->sensor_has_channel?
+				zone->sensor_channel:thermal->channel_base;
+			if(
+				!thermal->registered||thermal->unregistering||!thermal_same_provider(thermal->dev,zone->tree,zone->sensor_node)||
+				channel<thermal->channel_base||channel>=thermal->channel_base+thermal->channels
+			)continue;
+			zone->sensor=thermal;
+			zone->sensor_channel=channel;
+			thermal_ref_get(&thermal->users);
+			break;
+		}
+		for(unsigned i=0;i<zone->map_count;i++){
+			thermal_map*map=&zone->maps[i];
+			for(thermal_cooling_device*cooling=thermal_cooling_devices;cooling;cooling=cooling->next){
+				unsigned maximum,lower,upper;
+				if(!cooling->registered||cooling->unregistering||!thermal_same_provider(cooling->dev,zone->tree,map->cooling_node))continue;
+				if(thermal_cooling_get_max_state(cooling,&maximum)!=0)
+					break;
+				lower=map->lower==THERMAL_NO_LIMIT?0U:map->lower;
+				upper=map->upper==THERMAL_NO_LIMIT?maximum:map->upper;
+				if(lower>maximum||upper>maximum||lower>upper){
+					if(!map->limits_warned){
+						log_warn(
+							"zone %s has invalid cooling limits %u..%u for %s (max %u)",
+							zone->name,
+							lower,
+							upper,
+							cooling->name,
+							maximum
+						);
+						map->limits_warned=true;
+					}
+					break;
+				}
+				map->resolved_lower=lower;
+				map->resolved_upper=upper;
+				map->cooling=cooling;
+				thermal_ref_get(&cooling->users);
+				break;
+			}
+		}
+	}
+}
+
+bool thermal_any_runnable_zone(void){
+	for(thermal_zone*zone=thermal_zones;zone;zone=zone->next){
+		if(zone->sensor&&zone->trip_count)return true;
+	}
+	return false;
+}
+
+static bool thermal_update_trip(thermal_trip*trip,int temperature){
+	int64_t clear;
+	if(temperature>=trip->temperature)trip->tripped=true;
+	else{
+		clear=(int64_t)trip->temperature-trip->hysteresis;
+		if((int64_t)temperature<clear)trip->tripped=false;
+	}
+	return trip->tripped;
+}
+
+unsigned thermal_update_zone(thermal_zone*zone){
+	bool passive=false;
+	int temperature,r;
+	unsigned delay;
+	if(!zone->sensor)return 0;
+	for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
+		zone->maps[i].cooling->governor_mapped=true;
+	r=thermal_device_get_temp_locked(zone->sensor,zone->sensor_channel,&temperature);
+	if(r){
+		for(unsigned i=0;i<zone->map_count;i++)if(zone->maps[i].cooling)
+			zone->maps[i].cooling->governor_failed=true;
+		if(!zone->read_error_reported){
+			log_warn("failed to read zone %s: %s",zone->name,strerror(r));
+			zone->read_error_reported=true;
+		}
+		if(zone->polling_delay_ms)return zone->polling_delay_ms;
+		return THERMAL_POLL_DEFAULT_MS;
+	}
+	zone->read_error_reported=false;
+	for(unsigned i=0;i<zone->trip_count;i++){
+		thermal_trip*trip=&zone->trips[i];
+		bool active=thermal_update_trip(trip,temperature);
+		if(active&&trip->type==THERMAL_TRIP_PASSIVE)passive=true;
+		if(active&&trip->type==THERMAL_TRIP_CRITICAL){
+			if(!trip->critical_reported){
+				log_crit("zone %s reached critical temperature: %d mC",zone->name,temperature);
+				trip->critical_reported=true;
+			}
+		}else if(!active)trip->critical_reported=false;
+	}
+	for(unsigned i=0;i<zone->map_count;i++){
+		thermal_map*map=&zone->maps[i];
+		thermal_cooling_device*cooling=map->cooling;
+		unsigned target;
+		if(!cooling)continue;
+		cooling->governor_valid=true;
+		if(!zone->trips[map->trip].tripped)continue;
+		target=cooling->governor_current<map->resolved_upper?cooling->governor_current+1U:map->resolved_upper;
+		target=MAX(target,map->resolved_lower);
+		cooling->governor_target=MAX(cooling->governor_target,target);
+	}
+	delay=passive&&zone->passive_delay_ms?zone->passive_delay_ms:zone->polling_delay_ms;
+	if(delay)return delay;
+	return THERMAL_POLL_DEFAULT_MS;
+}

@@ -1,0 +1,324 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Qualcomm PMIC ADC5/ADC7 conversion and driver registration. */
+
+#define TAG "qcom-spmi-adc"
+#include"qcom-spmi-adc.h"
+#include"qcom-spmi-adc-data.h"
+
+static int qcom_adc_configure(qcom_spmi_adc*adc,qcom_adc_channel*channel){
+	uint8_t buffer[6],request=ADC5_CONV_REQ;
+	int r;
+	if(adc->variant->generation==QCOM_ADC5_GEN3)
+		return qcom_adc_gen3_configure(adc,channel);
+	if(adc->variant->generation==QCOM_ADC7){
+		if((r=qcom_adc_update(adc,ADC5_APP_SID,ADC5_APP_SID_MASK,channel->sid))!=0)return r;
+		if((r=qcom_adc_read(adc,ADC5_USR_DIG_PARAM,buffer,4))!=0)return r;
+	}else if((r=qcom_adc_read(adc,ADC5_USR_DIG_PARAM,buffer,6))!=0)return r;
+	buffer[0]&=(uint8_t)~(ADC5_DIG_CAL_VAL|ADC5_DIG_CAL_SEL|ADC5_DIG_DEC_RATIO);
+	buffer[0]|=(uint8_t)((channel->calibration_value<<6)|(channel->calibration<<4)|(channel->decimation<<2));
+	buffer[1]&=(uint8_t)~ADC5_FAST_AVG_SAMPLES;
+	buffer[1]|=channel->average;
+	buffer[2]=channel->channel;
+	buffer[3]&=(uint8_t)~ADC5_HW_SETTLE_DELAY;
+	buffer[3]|=channel->settle;
+	completion_reinit(&adc->complete);
+	if(adc->variant->generation==QCOM_ADC7){
+		if((r=qcom_adc_write(adc,ADC5_USR_DIG_PARAM,buffer,4))!=0)return r;
+		return qcom_adc_write(adc,ADC5_USR_CONV_REQ,&request,1);
+	}
+	buffer[4]|=ADC5_USR_EN;
+	buffer[5]|=ADC5_CONV_REQ;
+	return qcom_adc_write(adc,ADC5_USR_DIG_PARAM,buffer,6);
+}
+
+static int qcom_adc_poll(qcom_spmi_adc*adc){
+	uint8_t status;
+	for(unsigned retry=0;retry<ADC5_POLL_RETRIES;retry++){
+		int r=qcom_adc_read(adc,ADC5_USR_STATUS1,&status,1);
+		if(r)return r;
+		if(status&ADC5_USR_STATUS1_CONV_FAULT)return EIO;
+		if((status&ADC5_USR_STATUS1_REQ_EOC_MASK)==ADC5_USR_STATUS1_EOC)
+			return 0;
+		usleep(ADC5_POLL_DELAY_US);
+	}
+	return ETIMEDOUT;
+}
+
+static int qcom_adc_gen3_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
+	uint8_t data[2];
+	int r;
+	if(!adc->irq_registered)return ENOTSUP;
+	if((r=qcom_adc_gen3_wait_handshake(adc))!=0)return r;
+	if((r=qcom_adc_configure(adc,channel))!=0)return r;
+	if((r=wait_for_completion_timeout(&adc->complete,ADC5_GEN3_CONV_TIMEOUT_MS))!=0)return r;
+	if((r=qcom_adc_read(adc,ADC5_GEN3_CH_DATA0,data,sizeof(data)))!=0)
+		return r;
+	*result=(uint16_t)(data[0]|((uint16_t)data[1]<<8));
+	if(*result==ADC5_DATA_INVALID)return EINVAL;
+	return qcom_adc_gen3_status_clear(adc,ADC5_GEN3_EOC_CLR,ADC5_GEN3_EOC_CHAN_0);
+}
+
+static int qcom_adc_convert(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t*result){
+	uint8_t data[2],status;
+	int r;
+	if((r=mutex_lock(&adc->lock))!=0)return r;
+	if(adc->variant->generation==QCOM_ADC5_GEN3){
+		r=qcom_adc_gen3_convert(adc,channel,result);
+		goto done;
+	}
+	if((r=qcom_adc_configure(adc,channel))!=0)goto done;
+	if(adc->irq_registered){
+		r=wait_for_completion_timeout(&adc->complete,adc->variant->generation==QCOM_ADC7?10U:100U);
+		if(r!=0&&r!=ETIMEDOUT&&r!=ENOTSUP)goto done;
+	}
+	if(!adc->irq_registered||r==ETIMEDOUT||r==ENOTSUP)
+		if((r=qcom_adc_poll(adc))!=0)goto done;
+	if((r=qcom_adc_read(adc,ADC5_USR_STATUS1,&status,1))!=0)goto done;
+	if(status&ADC5_USR_STATUS1_CONV_FAULT){
+		r=EIO;
+		goto done;
+	}
+	if((status&ADC5_USR_STATUS1_REQ_EOC_MASK)!=ADC5_USR_STATUS1_EOC)
+		if((r=qcom_adc_poll(adc))!=0)goto done;
+	if((r=qcom_adc_read(adc,ADC5_USR_DATA0,data,sizeof(data)))!=0)goto done;
+	*result=(uint16_t)(data[0]|((uint16_t)data[1]<<8));
+	if(*result==ADC5_DATA_INVALID)r=EINVAL;
+done:
+	mutex_unlock(&adc->lock);
+	return r;
+}
+
+static int qcom_adc_scale_code(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,unsigned factor){
+	const qcom_adc_prescale*prescale=&qcom_adc_prescales[channel->prescale];
+	int64_t value;
+	if(code>ADC5_MAX_CODE)code=0;
+	value=(int64_t)code*1875000;
+	value/=adc->variant->full_scale;
+	value*=prescale->denominator;
+	value/=(int64_t)prescale->numerator*factor;
+	return value>INT_MAX?INT_MAX:(int)value;
+}
+
+static int qcom_adc_scale_result(qcom_spmi_adc*adc,qcom_adc_channel*channel,uint16_t code,int*value){
+	int scaled;
+	switch(channel->scale){
+	case QCOM_ADC_SCALE_VOLTAGE:
+		*value=qcom_adc_scale_code(adc,channel,code,1);
+		return 0;
+	case QCOM_ADC_SCALE_THERM_100K:
+		scaled=qcom_adc_scale_code(adc,channel,code,1000);
+		return qcom_adc_map(qcom_adc5_100k_1875,ARRAY_SIZE(qcom_adc5_100k_1875),scaled,value);
+	case QCOM_ADC_SCALE_THERM_100K_ADC7:{
+		int64_t resistance;
+		if(code>=ADC7_RATIO_MAX)return EINVAL;
+		resistance=(int64_t)code*ADC_PULLUP_OHMS/(ADC7_RATIO_MAX-code);
+		return qcom_adc_map(qcom_adc7_100k,ARRAY_SIZE(qcom_adc7_100k),(int32_t)resistance,value);
+	}
+	case QCOM_ADC_SCALE_DIE_TEMP:
+		*value=qcom_adc_scale_code(adc,channel,code,2)-273150;
+		return 0;
+	case QCOM_ADC_SCALE_DIE_TEMP_ADC7:
+		scaled=qcom_adc_scale_code(adc,channel,code,1);
+		return qcom_adc_map(qcom_adc7_die_temp,ARRAY_SIZE(qcom_adc7_die_temp),scaled,value);
+	case QCOM_ADC_SCALE_CHG_TEMP:
+		*value=377500-qcom_adc_scale_code(adc,channel,code,4);
+		return 0;
+	case QCOM_ADC_SCALE_SMB_TEMP:
+		*value=419400-qcom_adc_scale_code(adc,channel,(uint16_t)(code*100U),356);
+		return 0;
+	default:return EINVAL;
+	}
+}
+
+static int qcom_adc_read_raw(adc_device*core,unsigned channel,uint32_t*value){
+	qcom_spmi_adc*adc=core->private;
+	qcom_adc_channel*property;
+	uint16_t result;
+	int r;
+	if(unlikely(!adc||!value||!(property=qcom_adc_find_channel(adc,channel))))
+		return EINVAL;
+	if((r=qcom_adc_convert(adc,property,&result))!=0)return r;
+	*value=result;
+	return 0;
+}
+
+static int qcom_adc_read_processed(adc_device*core,unsigned channel,int*value){
+	qcom_spmi_adc*adc=core->private;
+	qcom_adc_channel*property;
+	uint16_t result;
+	int r;
+	if(unlikely(!adc||!value||!(property=qcom_adc_find_channel(adc,channel))))
+		return EINVAL;
+	if((r=qcom_adc_convert(adc,property,&result))!=0)return r;
+	return qcom_adc_scale_result(adc,property,result,value);
+}
+
+static int qcom_adc_get_type(adc_device*core,unsigned channel,adc_channel_type*type){
+	qcom_spmi_adc*adc=core?core->private:NULL;
+	qcom_adc_channel*property;
+	if(unlikely(!adc||!type||!(property=qcom_adc_find_channel(adc,channel))))return EINVAL;
+	*type=property->scale==QCOM_ADC_SCALE_VOLTAGE?
+		ADC_CHANNEL_VOLTAGE:ADC_CHANNEL_TEMPERATURE;
+	return 0;
+}
+
+static const adc_ops qcom_adc_ops={
+	.read_raw=qcom_adc_read_raw,
+	.read_processed=qcom_adc_read_processed,
+	.get_type=qcom_adc_get_type,
+};
+
+uint16_t qcom_adc_tm5_temp_volt_scale(unsigned prescale,uint32_t full_scale_code,int temperature){
+	const qcom_adc_prescale*ratio;
+	int64_t voltage,code;
+	if(prescale>=ARRAY_SIZE(qcom_adc_prescales)||!full_scale_code)return 0;
+	ratio=&qcom_adc_prescales[prescale];
+	voltage=qcom_adc_map_inverse(qcom_adc5_100k_1875,ARRAY_SIZE(qcom_adc5_100k_1875),temperature);
+	code=voltage*ratio->numerator*full_scale_code;
+	code/=ratio->denominator*1875;
+	return (uint16_t)MIN(code,UINT16_MAX);
+}
+
+uint16_t qcom_adc_tm5_gen2_temp_res_scale(int temperature){
+	int64_t resistance=qcom_adc_map_inverse(qcom_adc7_100k,ARRAY_SIZE(qcom_adc7_100k),temperature);
+	return (uint16_t)(resistance*ADC7_RATIO_MAX/(resistance+ADC_PULLUP_OHMS));
+}
+
+static bool qcom_adc_irq(unsigned irq,void*arg){
+	qcom_spmi_adc*adc=arg;
+	uint8_t status,eoc;
+	(void)irq;
+	if(!adc)return false;
+	if(adc->variant->generation==QCOM_ADC5_GEN3){
+		if(qcom_adc_read(adc,ADC5_GEN3_STATUS1,&status,1)!=0||qcom_adc_read(adc,ADC5_GEN3_EOC_STS,&eoc,1)!=0)return true;
+		if(status&ADC5_GEN3_STATUS1_CONV_FAULT){
+			(void)qcom_adc_gen3_status_clear(adc,ADC5_GEN3_CONV_ERR_CLR,ADC5_GEN3_CONV_ERR_CLR_REQ);
+			return true;
+		}
+		if(eoc&ADC5_GEN3_EOC_CHAN_0)complete(&adc->complete);
+		return true;
+	}
+	complete(&adc->complete);
+	return true;
+}
+
+static int qcom_adc_cleanup(qcom_spmi_adc*adc){
+	int r;
+	if(!adc)return 0;
+	if(adc->adc.registered&&(r=adc_device_unregister(&adc->adc))!=0)return r;
+	if(adc->irq_registered)
+		irq_unregister_handler(adc->irq,qcom_adc_irq,adc);
+	adc->irq_registered=false;
+	free(adc->channel);
+	adc->channel=NULL;
+	adc->channel_count=0;
+	return 0;
+}
+
+static int qcom_adc_probe(device*dev){
+	qcom_spmi_adc*adc;
+	fdt tree;
+	uint32_t base,range;
+	unsigned base_count;
+	irq_type type;
+	bool has_irq;
+	int r,count;
+	if(unlikely(!dev||!(adc=dev->data)||!dev->of.match||!(adc->variant=dev->of.match->data)))RET(ENODEV);
+	adc->dev=dev;
+	if((count=of_count_u32(&dev->of,"reg"))<=0)RET(EINVAL);
+	if(adc->variant->generation==QCOM_ADC5_GEN3){
+		if(count>(int)ADC5_GEN3_MAX_SDAMS)RET(EINVAL);
+		base_count=(unsigned)count;
+	}else{
+		if(count!=1&&(!adc->variant->downstream_enums||count!=2))RET(EINVAL);
+		base_count=1;
+		if(count==2){
+			if(of_read_u32_index(&dev->of,"reg",1,&range)!=0||range<ADC5_USR_DATA0+2U)RET(EINVAL);
+		}
+	}
+	adc->base_count=base_count;
+	for(unsigned i=0;i<base_count;i++){
+		if(
+			of_read_u32_index(&dev->of,"reg",(int)i,&base)!=0||
+			base>UINT16_MAX-(adc->variant->generation==QCOM_ADC5_GEN3?ADC5_GEN3_CONV_REQ:ADC5_USR_DATA0+1U)
+			)RET(EINVAL);
+		adc->base[i]=(uint16_t)base;
+	}
+	if((r=spmi_device_init(dev,&adc->spmi))!=0)return r;
+	mutex_init(&adc->lock,"qcom-spmi-adc");
+	completion_init(&adc->complete,"qcom-spmi-adc-eoc");
+	if((r=qcom_adc_parse_channels(adc))!=0)goto fail;
+	tree=device_get_fdt(dev);
+	has_irq=tree&&(fdt_getprop(tree,dev->of.node,"interrupts",NULL)||
+		fdt_getprop(tree,dev->of.node,"interrupts-extended",NULL));
+	if(adc->variant->generation==QCOM_ADC5_GEN3){
+		for(unsigned i=0;i<adc->base_count;i++){
+			unsigned irq;
+			if((r=of_irq_get(&dev->of,(int)i,&irq,&type))!=0)goto fail;
+			if(!i)adc->irq=irq;
+		}
+		r=0;
+	}else{
+		r=of_irq_get(&dev->of,0,&adc->irq,&type);
+		if(r&&has_irq)goto fail;
+	}
+	if(r==0){
+		if((r=irq_register(adc->irq,qcom_adc_irq,adc,"qcom-spmi-adc"))!=0)
+			goto fail;
+		adc->irq_registered=true;
+	}else r=0;
+	adc->adc=(adc_device){
+		.name=dev->id,
+		.dev=dev,
+		.ops=&qcom_adc_ops,
+		.private=adc,
+		.channels=adc->variant->generation==QCOM_ADC7||adc->variant->generation==QCOM_ADC5_GEN3?ADC7_MAX_VIRTUAL_CHANNEL:ADC5_MAX_CHANNEL,
+		.resolution=16,
+		.reference_uv=1875000,
+	};
+	if((r=adc_device_register(&adc->adc))!=0)goto fail;
+	dev_info(
+		dev,
+		"Qualcomm PMIC ADC%s (%u configured channel%s, %s EOC)",
+		adc->variant->generation==QCOM_ADC5_GEN3?"5 gen3":
+		adc->variant->generation==QCOM_ADC7?"7":
+		adc->variant->generation==QCOM_ADC5_REV2?" rev2":"5",
+		adc->channel_count,adc->channel_count==1?"":"s",
+		adc->irq_registered?"IRQ":"polled"
+	);
+	return 0;
+fail:
+	(void)qcom_adc_cleanup(adc);
+	return r;
+}
+
+static int qcom_adc_remove(device*dev){
+	qcom_spmi_adc*adc=dev?dev->data:NULL;
+	int r;
+	if(unlikely(!adc))return EINVAL;
+	if((r=qcom_adc_cleanup(adc))!=0)return r;
+	adc->base_count=0;
+	memzero(adc->base,sizeof(adc->base));
+	return 0;
+}
+
+static of_match qcom_adc_matches[]={
+	{"qcom,spmi-adc5",&adc5_variant},
+	{"qcom,spmi-adc7",&adc7_variant},
+	{"qcom,spmi-adc-rev2",&adc5_rev2_variant},
+	{"qcom,spmi-adc5-gen3",&adc5_gen3_variant},
+	{"qcom,qpnp-vadc-hc",&qpnp_vadc_hc_variant},
+	{NULL,NULL},
+};
+
+static driver qcom_adc_driver={
+	.id="qcom-spmi-adc",
+	.name="Qualcomm SPMI PMIC ADC5/ADC7",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(qcom_spmi_adc),
+	.probe=qcom_adc_probe,
+	.remove=qcom_adc_remove,
+	.of=qcom_adc_matches,
+	.features={.irq=true},
+};
+REGISTER_DRIVER(qcom_adc_driver);

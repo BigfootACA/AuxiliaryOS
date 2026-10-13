@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_DRIVERS_THERMAL_CORE_THERMAL_CORE_H
+#define KERNEL_DRIVERS_THERMAL_CORE_THERMAL_CORE_H
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/sensors/thermal.h>
+
+#define THERMAL_POLL_DEFAULT_MS 1000U
+
+typedef enum thermal_trip_type{
+	THERMAL_TRIP_ACTIVE,
+	THERMAL_TRIP_PASSIVE,
+	THERMAL_TRIP_HOT,
+	THERMAL_TRIP_CRITICAL,
+	THERMAL_TRIP_UNKNOWN,
+}thermal_trip_type;
+
+typedef struct thermal_trip{
+	int node;
+	int temperature;
+	int hysteresis;
+	thermal_trip_type type;
+	bool tripped;
+	bool critical_reported;
+}thermal_trip;
+
+typedef struct thermal_map{
+	int node;
+	int cooling_node;
+	unsigned trip;
+	uint32_t lower;
+	uint32_t upper;
+	unsigned resolved_lower;
+	unsigned resolved_upper;
+	thermal_cooling_device*cooling;
+	bool limits_warned;
+}thermal_map;
+
+typedef struct thermal_zone{
+	fdt tree;
+	const char*name;
+	int node;
+	int sensor_node;
+	uint32_t sensor_channel;
+	unsigned polling_delay_ms;
+	unsigned passive_delay_ms;
+	thermal_device*sensor;
+	thermal_trip*trips;
+	thermal_map*maps;
+	unsigned trip_count;
+	unsigned map_count;
+	bool sensor_has_channel;
+	bool read_error_reported;
+	struct thermal_zone*next;
+}thermal_zone;
+
+typedef struct thermal_tree{
+	fdt tree;
+	fdt*holder;
+	struct thermal_tree*next;
+}thermal_tree;
+
+extern mutex thermal_registry_lock;
+extern thermal_device*thermal_devices;
+extern thermal_cooling_device*thermal_cooling_devices;
+extern thermal_zone*thermal_zones;
+extern thermal_tree*thermal_trees;
+extern task*thermal_worker;
+extern bool thermal_worker_stop;
+
+extern int thermal_lock(mutex*lock);
+extern void thermal_ref_get(unsigned*users);
+extern void thermal_ref_put(unsigned*users);
+extern bool thermal_same_provider(device*dev,fdt tree,int node);
+extern int thermal_parse_tree_locked(device*dev);
+extern int thermal_device_get_temp_locked(thermal_device*thermal,unsigned channel,int*millidegrees);
+extern int thermal_device_set_trip_locked(thermal_device*thermal,unsigned channel,int millidegrees);
+extern void thermal_rebind_locked(void);
+extern bool thermal_any_runnable_zone(void);
+extern unsigned thermal_update_zone(thermal_zone*zone);
+
+#endif

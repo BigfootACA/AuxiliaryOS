@@ -1,0 +1,86 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_SENSORS_THERMAL_H
+#define KERNEL_SENSORS_THERMAL_H
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<list.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+
+#define THERMAL_NO_LIMIT UINT32_MAX
+
+typedef struct device device;
+typedef struct thermal_device thermal_device;
+typedef struct thermal_sensor thermal_sensor;
+typedef struct thermal_ops thermal_ops;
+typedef struct thermal_cooling_device thermal_cooling_device;
+typedef struct thermal_cooling_device_ops thermal_cooling_device_ops;
+
+struct thermal_ops{
+	int(*get_temp)(thermal_device*thermal,unsigned channel,int*millidegrees);
+	int(*set_high_trip)(thermal_device*thermal,unsigned channel,int millidegrees);
+};
+
+struct thermal_device{
+	const char*name;
+	device*dev;
+	const thermal_ops*ops;
+	void*private;
+	unsigned channel_base;
+	unsigned channels;
+	mutex lock;
+	thermal_device*next;
+	unsigned users;
+	bool registered;
+	bool unregistering;
+};
+
+struct thermal_sensor{
+	thermal_device*thermal;
+	device*consumer;
+	unsigned channel;
+};
+
+struct thermal_cooling_device_ops{
+	int(*get_max_state)(thermal_cooling_device*cooling,unsigned*state);
+	int(*get_cur_state)(thermal_cooling_device*cooling,unsigned*state);
+	int(*set_cur_state)(thermal_cooling_device*cooling,unsigned state);
+};
+
+struct thermal_cooling_device{
+	const char*name;
+	device*dev;
+	const thermal_cooling_device_ops*ops;
+	void*private;
+	mutex lock;
+	thermal_cooling_device*next;
+	unsigned users;
+	unsigned governor_current;
+	unsigned governor_target;
+	bool registered;
+	bool unregistering;
+	bool governor_mapped;
+	bool governor_valid;
+	bool governor_failed;
+};
+
+extern int thermal_device_register(thermal_device*thermal);
+extern int thermal_device_unregister(thermal_device*thermal);
+extern thermal_sensor*thermal_sensor_get(device*consumer,const char*name);
+extern thermal_sensor*thermal_sensor_get_index(device*consumer,unsigned index);
+extern void thermal_sensor_put(thermal_sensor*sensor);
+extern int thermal_sensor_get_temp(thermal_sensor*sensor,int*millidegrees);
+extern int thermal_sensor_set_high_trip(thermal_sensor*sensor,int millidegrees);
+extern int thermal_cooling_device_register(thermal_cooling_device*cooling);
+extern int thermal_cooling_device_unregister(thermal_cooling_device*cooling);
+extern int thermal_cooling_get_max_state(thermal_cooling_device*cooling,unsigned*state);
+extern int thermal_cooling_get_cur_state(thermal_cooling_device*cooling,unsigned*state);
+extern int thermal_cooling_set_cur_state(thermal_cooling_device*cooling,unsigned state);
+
+#endif
