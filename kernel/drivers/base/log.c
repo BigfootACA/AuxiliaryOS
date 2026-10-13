@@ -16,8 +16,8 @@
 #include<stdlib.h>
 #include<stdint.h>
 #include<stdio.h>
-#include<kernel/log.h>
-#include<kernel/driver.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
 
 void dev_print(const device*dev,log_level level,const char*str){
 	if(unlikely(!dev||!str))return;

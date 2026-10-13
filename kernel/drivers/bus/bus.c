@@ -13,12 +13,12 @@
 #include<errno.h>
 #include<stdint.h>
 #include<libfdt.h>
-#include<kernel/kernel.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
-#include<kernel/driver/bus.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/bus/bus.h>
 
 int bus_call_translate_locked(device*dev,uint64_t input,uint64_t*output){
 	int r;
@@ -27,15 +27,17 @@ int bus_call_translate_locked(device*dev,uint64_t input,uint64_t*output){
 	*output=input;
 	if(unlikely(dev->status!=DEVICE_STARTED))RET(ESRCH);
 	if(unlikely(dev->driver->type!=DRIVER_BUS))RET(EBADF);
-	bus_driver*drv=(bus_driver*)dev->driver;
 	bus=device_find_bus_locked(dev);
-	if(likely(drv->translate)){
+	if(dev->driver->features.bus_translate){
+		bus_driver*drv=(bus_driver*)dev->driver;
+		if(unlikely(!drv->translate))RET(EINVAL);
 		spinlock_with(&dev->lock,r=drv->translate(dev,input,output));
 		if(unlikely(r!=0))return r;
 		if(bus)r=bus_call_translate_locked(bus,*output,output);
 		return r;
 	}
-	RET(ENOTSUP);
+	if(bus)return bus_call_translate_locked(bus,input,output);
+	return 0;
 }
 spinlock_lock_func(
 	bus_call_translate,int,(device*dev,uint64_t input,uint64_t*output),
@@ -66,8 +68,12 @@ void device_retranslate_locked(device*dev){
 	if(unlikely(!(bus=device_find_bus_locked(dev))))return;
 	if(likely((mem=dev->res)))do{
 		uint64_t phys=0,virt;
+		bool identity;
 		int r=bus_call_translate_locked(bus,mem->real,&phys);
 		if(unlikely(r!=0))continue;
+		identity=phys==mem->real&&mem->real<=UINTN_MAX-VIRT_MEMORY_START&&
+			mem->base==VIRT_MEMORY_START+(uintn_t)mem->real;
+		if(identity)continue;
 		virt=mm_map_kernel_phy_mem(phys,mem->length,MEM_MMIO,flags);
 		if(unlikely(virt==0)){
 			dev_err(dev,"remap device memory 0x%"FMT_H64" failed: %s",mem->real,strerr);

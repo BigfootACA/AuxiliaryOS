@@ -14,7 +14,7 @@
 #include<stddef.h>
 #include<string.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
+#include<kernel/core/fdt.h>
 #include "path.h"
 
 int fdt_getprop_u8(fdt fdt,int off,const char*name,int id,uint8_t*val){
@@ -86,9 +86,10 @@ int32_t fdt_get_address_cells(fdt fdt,int off){
 	if(unlikely(!fdt))return -FDT_ERR_NOTFOUND;
 	do{
 		prop=fdt_getprop(fdt,parent,"#address-cells",&length);
+		if(prop)break;
 		parent=fdt_parent_offset(fdt,parent);
-	}while(!prop&&parent>=0);
-	if(length==4)ret=fdt32_to_cpu(*prop);
+	}while(parent>=0);
+	if(prop&&length==4)ret=fdt32_to_cpu(*prop);
 	else if(length<0)ret=length;
 	return ret;
 }
@@ -100,9 +101,10 @@ int32_t fdt_get_size_cells(fdt fdt,int off){
 	if(unlikely(!fdt))return -FDT_ERR_NOTFOUND;
 	do{
 		prop=fdt_getprop(fdt,parent,"#size-cells",&length);
+		if(prop)break;
 		parent=fdt_parent_offset(fdt,parent);
-	}while(!prop&&parent>=0);
-	if(length==4)ret=fdt32_to_cpu(*prop);
+	}while(parent>=0);
+	if(prop&&length==4)ret=fdt32_to_cpu(*prop);
 	else if(length<0)ret=length;
 	return ret;
 }
@@ -120,17 +122,15 @@ static bool fdt_apply_cells(int32_t cell,uint64_t*out,const void*prop){
 	}
 }
 
-bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
+bool fdt_get_reg_with_parent(fdt fdt,int off,int parent,int index,uint64_t*base,uint64_t*size){
 	const void*prop;
-	int parent;
 	int32_t ac,sc,item,len=0;
 	if(base)*base=0;
 	if(size)*size=0;
-	if(unlikely(!fdt||off<0||index<0))return false;
+	if(unlikely(!fdt||off<0||parent<0||index<0))return false;
 
 	/* A reg tuple is encoded with its parent bus' cell widths.  The node's
 	 * own values describe the address space of its children instead. */
-	if((parent=fdt_parent_offset(fdt,off))<0)return false;
 	ac=fdt_get_address_cells(fdt,parent);
 	sc=fdt_get_size_cells(fdt,parent);
 
@@ -152,6 +152,13 @@ bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
 	prop+=sc*sizeof(fdt32_t);
 
 	return true;
+}
+
+bool fdt_get_reg(fdt fdt,int off,int index,uint64_t*base,uint64_t*size){
+	int parent;
+	if(unlikely(!fdt||off<0||index<0))return false;
+	if((parent=fdt_parent_offset(fdt,off))<0)return false;
+	return fdt_get_reg_with_parent(fdt,off,parent,index,base,size);
 }
 
 bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint64_t*size){
@@ -194,10 +201,13 @@ bool fdt_get_ranges(fdt fdt,int off,int index,uint64_t*base,uint64_t*target,uint
 }
 
 bool fdt_get_memory(fdt fdt,int index,uint64_t*base,uint64_t*size){
+	int mem,root;
 	if(unlikely(!fdt))return false;
-	int mem=fdt_path_offset(fdt,"/memory");
+	mem=fdt_path_offset(fdt,"/memory");
 	if(unlikely(mem<0))return false;
-	return fdt_get_reg(fdt,mem,index,base,size);
+	root=fdt_path_offset(fdt,"/");
+	if(unlikely(root<0))return false;
+	return fdt_get_reg_with_parent(fdt,mem,root,index,base,size);
 }
 
 /*

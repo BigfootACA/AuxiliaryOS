@@ -8,17 +8,7 @@
  *
  */
 
-#include<defines.h>
-#include<assert.h>
-#include<limits.h>
-#include<stdint.h>
-#include<string.h>
-#include<errno.h>
-#include<libfdt.h>
-#include<readable.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/irq.h>
+#include "of-private.h"
 
 int32_t of_get_address_cells(of_node*node){
 	if(unlikely(!of_node_get_fdt(node)))return -FDT_ERR_NOTFOUND;
@@ -187,6 +177,55 @@ bool of_get_ranges(of_node*node,int index,uint64_t*base,uint64_t*target,uint64_t
 	return fdt_get_ranges(of_node_get_fdt(node),node->node,index,base,target,size);
 }
 
+static int of_translate_bus_address(fdt tree,int bus,uint64_t*address){
+	uint64_t child,parent,length,delta;
+	const void*ranges;
+	int index,len;
+	if(unlikely(!tree||bus<0||!address))return EINVAL;
+	ranges=fdt_getprop(tree,bus,"ranges",&len);
+	if(!ranges)return len==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
+	/* An empty ranges property is the OF representation of an identity map. */
+	if(!len)return 0;
+	if(len<0)return EINVAL;
+	for(index=0;fdt_get_ranges(
+		tree,bus,index,&child,&parent,&length
+	);index++){
+		if(!length||*address<child)continue;
+		delta=*address-child;
+		if(delta>=length)continue;
+		if(parent>UINT64_MAX-delta)return EOVERFLOW;
+		*address=parent+delta;
+		return 0;
+	}
+	return index?ENOENT:EINVAL;
+}
+
+int of_address_to_resource(
+	of_node*node,int index,uint64_t*base,uint64_t*size
+){
+	fdt tree;
+	uint64_t address=0,length=0;
+	int bus,parent,r;
+	unsigned depth;
+	if(base)*base=0;
+	if(size)*size=0;
+	if(unlikely(!node||index<0||(tree=of_node_get_fdt(node))==NULL))
+		return EINVAL;
+	if(!fdt_get_reg(tree,node->node,index,&address,&length))return ENOENT;
+	bus=fdt_parent_offset(tree,node->node);
+	for(depth=0;bus>=0&&depth<64U;depth++){
+		parent=fdt_parent_offset(tree,bus);
+		if(parent<0)break;
+		if((r=of_translate_bus_address(tree,bus,&address))!=0)return r;
+		if(parent==bus)return ELOOP;
+		bus=parent;
+	}
+	if(bus>=0&&depth==64U)return ELOOP;
+	if(base)*base=address;
+	if(size)*size=length;
+	return 0;
+}
+
 bool of_is_enabled(of_node*node){
 	if(unlikely(!of_node_get_fdt(node)))return false;
 	return fdt_is_enabled(of_node_get_fdt(node),node->node);
@@ -229,20 +268,6 @@ fdt*of_node_get_fdt(of_node*node){
 	return likely(node&&node->fdt)?*node->fdt:NULL;
 }
 
-int of_find_node_by_phandle(of_node*from,uint32_t phandle,of_node*out){
-	fdt*holder;
-	fdt tree;
-	int node;
-	if(unlikely(!from||!out||phandle==0))return EINVAL;
-	if(unlikely(!(holder=from->fdt)||(tree=*holder)==NULL))return ENODEV;
-	node=fdt_node_offset_by_phandle(tree,phandle);
-	if(node<0)return ENOENT;
-	memzero(out,sizeof(*out));
-	out->fdt=holder;
-	out->node=node;
-	return 0;
-}
-
 static bool of_graph_name(fdt tree,int node,const char*prefix){
 	const char*name=fdt_get_name(tree,node,NULL);
 	size_t len;
@@ -272,8 +297,12 @@ int of_graph_get_port_by_id(of_node*parent,uint32_t id,of_node*out){
 	if(unlikely(!parent||!out||(tree=of_node_get_fdt(parent))==NULL))return EINVAL;
 	ports=of_graph_ports_node(parent);
 	fdt_for_each_subnode(node,tree,ports){
-		if(!of_graph_name(tree,node,"port")||of_graph_reg(tree,node)!=id)continue;
-		*out=(of_node){.fdt=parent->fdt,.node=node};
+		if(
+			!of_graph_name(tree,node,"port")||
+			of_graph_reg(tree,node)!=id
+		)continue;
+		out->fdt=parent->fdt;
+		out->node=node;
 		return 0;
 	}
 	return ENOENT;
@@ -289,8 +318,10 @@ int of_graph_get_endpoint_by_id(
 	if((r=of_graph_get_port_by_id(parent,port_id,&port))!=0)return r;
 	tree=of_node_get_fdt(&port);
 	fdt_for_each_subnode(node,tree,port.node){
-		if(!of_graph_name(tree,node,"endpoint")||
-		   of_graph_reg(tree,node)!=endpoint_id)continue;
+		if(
+			!of_graph_name(tree,node,"endpoint")||
+			of_graph_reg(tree,node)!=endpoint_id
+		)continue;
 		*out=(of_node){.fdt=parent->fdt,.node=node};
 		return 0;
 	}
@@ -349,39 +380,55 @@ int of_graph_get_next_endpoint(
 static int phandle_cells(of_node*from,uint32_t phandle,const char*cells_name,of_node*provider){
 	uint32_t cells;
 	int r;
-	if(unlikely(!cells_name))return EINVAL;
-	if((r=of_find_node_by_phandle(from,phandle,provider)))return r;
+	if(unlikely(!cells_name))return -EINVAL;
+	if((r=of_find_node_by_phandle(from,phandle,provider)))return -r;
 	r=of_read_u32(provider,cells_name,&cells);
-	if(r<0)return EINVAL;
-	if(cells>OF_MAX_PHANDLE_ARGS)return E2BIG;
+	if(r<0)return -EINVAL;
+	if(cells>OF_MAX_PHANDLE_ARGS)return -E2BIG;
 	return (int)cells;
 }
 
-static int parse_phandle(of_node*node,const char*list_name,const char*cells_name,int fixed_cells,int index,of_phandle_args*out,bool count_only){
+static int phandle_parse_error(int error,bool count_only){
+	return count_only?-error:error;
+}
+
+static int parse_phandle(
+	of_node*node,const char*list_name,const char*cells_name,
+	int fixed_cells,int index,of_phandle_args*out,bool count_only
+){
 	const fdt32_t*list;
 	of_node provider;
 	fdt tree;
 	int len,pos=0,current=0,cells,r;
 	uint32_t phandle;
-	if(unlikely(!node||!list_name||index<0))return EINVAL;
-	if(unlikely(!(tree=of_node_get_fdt(node))))return ENODEV;
+	if(unlikely(!node||!list_name||index<0))
+		return phandle_parse_error(EINVAL,count_only);
+	if(unlikely(!(tree=of_node_get_fdt(node))))
+		return phandle_parse_error(ENODEV,count_only);
 	list=fdt_getprop(tree,node->node,list_name,&len);
-	if(!list)return len<0?ENOENT:EINVAL;
-	if(len<0||len%(int)sizeof(*list))return EINVAL;
+	if(!list)return phandle_parse_error(len<0?ENOENT:EINVAL,count_only);
+	if(len<0||len%(int)sizeof(*list))
+		return phandle_parse_error(EINVAL,count_only);
 	len/=(int)sizeof(*list);
 	while(pos<len){
 		phandle=fdt32_to_cpu(list[pos++]);
-		if(phandle==0)return EINVAL;
+		if(phandle==0){
+			if(current==index)
+				return phandle_parse_error(ENOENT,count_only);
+			current++;
+			continue;
+		}
 		if(fixed_cells>=0){
 			cells=fixed_cells;
-			if(cells>OF_MAX_PHANDLE_ARGS)return E2BIG;
+			if(cells>OF_MAX_PHANDLE_ARGS)
+				return phandle_parse_error(E2BIG,count_only);
 			r=of_find_node_by_phandle(node,phandle,&provider);
-			if(r)return r;
+			if(r)return phandle_parse_error(r,count_only);
 		}else{
 			cells=phandle_cells(node,phandle,cells_name,&provider);
-			if(cells<0)return cells;
+			if(cells<0)return phandle_parse_error(-cells,count_only);
 		}
-		if(cells>len-pos)return EINVAL;
+		if(cells>len-pos)return phandle_parse_error(EINVAL,count_only);
 		if(current==index){
 			if(count_only)return 0;
 			if(unlikely(!out))return EINVAL;
@@ -410,7 +457,10 @@ int of_parse_phandle_with_fixed_args(of_node*node,const char*list_name,int cells
 	return parse_phandle(node,list_name,NULL,cells_count,index,out,false);
 }
 
-int of_parse_phandle_with_args_by_name(of_node*node,const char*list_name,const char*cells_name,const char*names_name,const char*name,of_phandle_args*out){
+int of_parse_phandle_with_args_by_name(
+	of_node*node,const char*list_name,const char*cells_name,
+	const char*names_name,const char*name,of_phandle_args*out
+){
 	fdt tree;
 	int index;
 	if(unlikely(!node||!names_name||!name))return EINVAL;
@@ -418,87 +468,4 @@ int of_parse_phandle_with_args_by_name(of_node*node,const char*list_name,const c
 	index=fdt_stringlist_search(tree,node->node,names_name,name);
 	if(index<0)return ENOENT;
 	return of_parse_phandle_with_args(node,list_name,cells_name,index,out);
-}
-
-int of_irq_get_parent(of_node*node,of_node*parent){
-	fdt tree;
-	const fdt32_t*extended;
-	of_phandle_args args;
-	int current,len,r;
-	uint32_t phandle;
-	if(unlikely(!node||!parent||(tree=of_node_get_fdt(node))==NULL))return EINVAL;
-	if(unlikely(fdt_check_header(tree)!=0||!fdt_get_name(tree,node->node,NULL)))
-		return EINVAL;
-	/* An interrupts-extended entry carries its own interrupt-parent. */
-	extended=fdt_getprop(tree,node->node,"interrupts-extended",&len);
-	if(extended){
-		r=of_parse_phandle_with_args(
-			node,"interrupts-extended","#interrupt-cells",0,&args
-		);
-		if(r)return r;
-		*parent=args.node;
-		return 0;
-	}
-	if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
-	current=node->node;
-	while(current>=0){
-		/*
-		 * Check the exact property length before loading its cell. In
-		 * particular, never pass a missing or malformed property pointer to
-		 * fdt32_to_cpu()/fdt32_ld().
-		 */
-		if(fdt_getprop(tree,current,"interrupt-parent",&len)){
-			if(len!=(int)sizeof(fdt32_t))return EINVAL;
-			r=fdt_getprop_u32(tree,current,"interrupt-parent",0,&phandle);
-			if(r<0||phandle==0)return EINVAL;
-			return of_find_node_by_phandle(node,phandle,parent);
-		}
-		if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
-		current=fdt_parent_offset(tree,current);
-	}
-	return ENOENT;
-}
-
-int of_irq_get(of_node*node,int index,unsigned*irq,irq_type*type_out){
-	const fdt32_t*cell_prop;
-	const fdt32_t*extended;
-	fdt tree;
-	of_node parent;
-	of_phandle_args args;
-	irq_fwspec spec={0};
-	uint32_t cells;
-	int count,len,r;
-	if(irq)*irq=IRQ_SPURIOUS;
-	if(type_out)*type_out=IRQ_TYPE_NONE;
-	if(unlikely(!node||!irq||index<0||(tree=of_node_get_fdt(node))==NULL))return EINVAL;
-	if(unlikely(fdt_check_header(tree)!=0||!fdt_get_name(tree,node->node,NULL)))return EINVAL;
-	extended=fdt_getprop(tree,node->node,"interrupts-extended",&len);
-	if(extended){
-		if((r=of_parse_phandle_with_args(
-			node,"interrupts-extended","#interrupt-cells",index,&args
-		))!=0)return r;
-		parent=args.node;
-		cells=(uint32_t)args.args_count;
-		if(!cells||cells>IRQ_FWSPEC_CELLS)return ENOTSUP;
-		for(len=0;len<(int)cells;len++)spec.param[len]=args.args[len];
-	}else{
-		if(len!=-FDT_ERR_NOTFOUND)return EINVAL;
-		if((r=of_irq_get_parent(node,&parent)))return r;
-		cell_prop=fdt_getprop(tree,parent.node,"#interrupt-cells",&len);
-		if(unlikely(!cell_prop||len!=(int)sizeof(*cell_prop)))return EINVAL;
-		cells=fdt32_to_cpu(*cell_prop);
-		if(!cells||cells>IRQ_FWSPEC_CELLS)return ENOTSUP;
-		count=of_count_u32(node,"interrupts");
-		if(count<0)return count==-FDT_ERR_NOTFOUND?ENOENT:EINVAL;
-		if(count%(int)cells!=0)return EINVAL;
-		if((size_t)index>=(size_t)count/cells)return ENOENT;
-		for(len=0;len<(int)cells;len++){
-			r=of_read_u32_index(
-				node,"interrupts",index*(int)cells+len,&spec.param[len]
-			);
-			if(r<0)return EINVAL;
-		}
-	}
-	spec.fdt=tree,spec.node=parent.node,spec.param_count=cells;
-	return irq_domain_resolve(&spec,irq,type_out);
 }

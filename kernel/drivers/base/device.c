@@ -21,17 +21,31 @@
 #include<string.h>
 #include<stdio.h>
 #include<list.h>
-#include<kernel/fdt.h>
-#include<kernel/log.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
+#include<hashmap.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/log.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
 #include<kernel/core/device-handoff.h>
-#include<kernel/driver/serial.h>
+#include<kernel/tty/serial.h>
 #include"observation-private.h"
 
 list_ext*drv_devices=NULL;
 static spinlock devs_lock=spinlock_initiator;
+
+#define DEVICE_ID_HASH_WIDTH 16U
+
+static bool device_parent_name(device*parent,device*dev,char*name,size_t length){
+	int written;
+	size_t prefix;
+	if(unlikely(!parent||!dev||!name||length<=DEVICE_ID_HASH_WIDTH+2U||!parent->id[0]||!of_node_get_fdt(&dev->of)))return false;
+	written=snprintf(name,length,"%s@%s",dev->id,parent->id);
+	if(written>0&&(size_t)written<length)return true;
+	prefix=length-DEVICE_ID_HASH_WIDTH-2U;
+	written=snprintf(name,length,"%.*s@%016"FMT_H64,(int)prefix,dev->id,hash_string(parent->id));
+	return written>0&&(size_t)written<length;
+}
 
 static void device_fill_name(device*dev){
 	char*ret;
@@ -106,6 +120,29 @@ spinlock_lock_func(
 	(dev,node),&dev->lock,dev&&dev->driver,SETERR(EINVAL)
 )
 
+int device_fill_of_node_with_parent_locked(device*dev,of_node*node,int parent_node){
+	size_t i;
+	uint64_t base=0,len=0;
+	fdt tree;
+	if(
+		unlikely(
+			!dev||!dev->driver||parent_node<0||
+			(tree=of_node_get_fdt(node))==NULL
+		)
+	)RET(EINVAL);
+	memcpy(&dev->of,node,sizeof(of_node));
+	if(!dev->id[0])device_fill_name(dev);
+	if(dev->driver->features.mmio)
+		for(i=0;fdt_get_reg_with_parent(tree,node->node,parent_node,(int)i,&base,&len);i++)
+			device_mem_add_locked(dev,base,len);
+	RET(0);
+}
+spinlock_lock_func(
+	device_fill_of_node_with_parent,int,
+	(device*dev,of_node*node,int parent_node),(dev,node,parent_node),
+	&dev->lock,dev&&dev->driver,SETERR(EINVAL)
+)
+
 static void copy_features(device*dev,const driver*drv){
 	dev->features.console=drv->features.console;
 	dev->features.logger=drv->features.logger;
@@ -137,11 +174,15 @@ device*device_create_by_driver(const driver*drv){
 }
 
 static int device_register_impl(device*parent,device*dev){
+	char name[sizeof(dev->id)];
 	int err;
 	if(unlikely(!dev||!dev->driver||!dev->id[0]))RET(EINVAL);
 	if(unlikely(!parent&&dev!=drv_system))RET(EINVAL);
 	spinlock_lock(&dev->lock);
-	if(unlikely(device_find_by_id_locked(dev->id)))DONE(EEXIST);
+	if(unlikely(device_find_by_id_locked(dev->id))){
+		if(!device_parent_name(parent,dev,name,sizeof(name))||device_find_by_id_locked(name))DONE(EEXIST);
+		strlcpy(dev->id,name,sizeof(dev->id));
+	}
 	if(list_obj_add_new(&drv_devices,dev)!=0)goto done;
 	if(parent&&spinlock_with_val(
 		&parent->lock,int,
@@ -242,6 +283,44 @@ int device_unregister(device*dev){
 	return error;
 }
 
+static device**device_snapshot(size_t*count){
+	device**snapshot;
+	size_t capacity,used;
+	list_ext*l;
+	if(!count)return NULL;
+	*count=0;
+	for(;;){
+		capacity=0;
+		spinlock_lock(&devs_lock);
+		if((l=list_first_ext(drv_devices)))do{
+			capacity++;
+		}while((l=list_next_ext(l)));
+		spinlock_unlock(&devs_lock);
+		if(!capacity){
+			*count=0;
+			return NULL;
+		}
+		if(unlikely(capacity>SIZE_MAX/sizeof(*snapshot))){
+			errno=EOVERFLOW;
+			return NULL;
+		}
+		if(unlikely(!(snapshot=malloc(capacity*sizeof(*snapshot)))))return NULL;
+		used=0;
+		spinlock_lock(&devs_lock);
+		if((l=list_first_ext(drv_devices)))do{
+			if(used==capacity)break;
+			snapshot[used++]=l->data;
+		}while((l=list_next_ext(l)));
+		if(!l){
+			spinlock_unlock(&devs_lock);
+			*count=used;
+			return snapshot;
+		}
+		spinlock_unlock(&devs_lock);
+		free(snapshot);
+	}
+}
+
 device**device_observation_copy(size_t*count){
 	if(!count)EPRET(EINVAL);
 	*count=0;
@@ -334,12 +413,21 @@ spinlock_lock_func(
 )
 
 static bool probe_one(device*dev){
+	int r;
 	switch(dev->status){
 		case DEVICE_STOPPED:
 		case DEVICE_DEFERRED:break;
 		default:return false;
 	}
-	if(driver_call_probe_locked(dev)!=0)return false;
+	log_verbose("probe attempt %s (%s)",dev->id,dev->driver->id);
+	if((r=driver_call_probe(dev))!=0){
+		if(r==EPROBE_DEFER)
+			log_verbose("probe deferred %s (%s): %s",dev->id,dev->driver->id,strerror(r));
+		else
+			log_warn("probe failed %s (%s): %s",dev->id,dev->driver->id,strerror(r));
+		return false;
+	}
+	log_verbose("probe complete %s (%s)",dev->id,dev->driver->id);
 	if(dev->driver->type==DRIVER_SERIAL){
 		if(dev->features.logger)
 			serial_logger_register_locked(dev,LOG_ALL);
@@ -347,48 +435,76 @@ static bool probe_one(device*dev){
 	return true;
 }
 
+static const char*device_status_name(device_status status){
+	switch(status){
+		case DEVICE_NONE:return "none";
+		case DEVICE_STOPPED:return "stopped";
+		case DEVICE_PROBING:return "probing";
+		case DEVICE_STARTED:return "started";
+		case DEVICE_REMOVING:return "removing";
+		case DEVICE_FAILED:return "failed";
+		case DEVICE_DEFERRED:return "deferred";
+		default:return "unknown";
+	}
+}
+
+static void device_report_not_started(void){
+	device**devices;
+	size_t total;
+	devices=device_snapshot(&total);
+	for(size_t i=0;i<total;i++){
+		device*dev=devices[i];
+		if(!dev||!dev->driver||dev->status==DEVICE_STARTED)continue;
+		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev->status));
+	}
+	free(devices);
+}
+
 size_t device_probe_all_locked(void){
-	list_ext*l,*n;
+	device**devices=NULL;
+	size_t total=0;
 	size_t cnt=0;
 	bool cont=false;
-	log_debug("starting all devices");
+	log_verbose("starting all devices");
 	do{
 		cont=false;
-		if((l=list_first_ext(drv_devices)))do{
-			n=list_next_ext(l);
-			LIST_DATA_DECLARE(dev,l,device*);
+		free(devices);
+		devices=device_snapshot(&total);
+		for(size_t i=0;i<total;i++){
+			device*dev=devices[i];
 			if(unlikely(!dev||!dev->driver))continue;
-			if(spinlock_with_val(&dev->lock,bool,probe_one(dev)))
-				cont=true,cnt++;
-		}while((l=n));
+			if(dev->status!=DEVICE_STOPPED&&dev->status!=DEVICE_DEFERRED)continue;
+			if(probe_one(dev))cont=true,cnt++;
+		}
 	}while(cont);
+	free(devices);
 	log_info("started %zu devices",cnt);
+	device_report_not_started();
 	return cnt;
 }
 
 static bool probe_with_parents(device*dev){
 	if(unlikely(!dev||!dev->driver))return false;
 	if(dev->status==DEVICE_STARTED)return true;
-	if(dev->parent&&dev->parent!=drv_system&&
-	   dev->parent->status!=DEVICE_STARTED&&
-	   !probe_with_parents(dev->parent))return false;
+	if(dev->parent&&dev->parent!=drv_system&&dev->parent->status!=DEVICE_STARTED&&!probe_with_parents(dev->parent))return false;
 	return driver_call_probe(dev)==0;
 }
 
 size_t device_probe_type_locked(driver_type type){
-	list_ext*l,*n;
+	device**devices;
+	size_t total;
 	size_t cnt=0;
 	if(type==DRIVER_NONE)return 0;
+	devices=device_snapshot(&total);
 	/* An interrupt controller commonly sits below /soc or /scb. Bring its
 	 * device-tree parent chain up first so an early type probe does not depend
 	 * on the later all-device traversal having visited those buses already. */
-	if((l=list_first_ext(drv_devices)))do{
-		n=list_next_ext(l);
-		LIST_DATA_DECLARE(dev,l,device*);
-		if(!dev||!dev->driver||dev->driver->type!=type||
-		   dev->status==DEVICE_STARTED)continue;
+	for(size_t i=0;i<total;i++){
+		device*dev=devices[i];
+		if(!dev||!dev->driver||dev->driver->type!=type||dev->status==DEVICE_STARTED)continue;
 		if(probe_with_parents(dev))cnt++;
-	}while((l=n));
+	}
+	free(devices);
 	return cnt;
 }
 
@@ -411,10 +527,9 @@ size_t device_probe_type(driver_type type){
  * lock here would self-deadlock the first driver that has a provider
  * dependency, and the spinlocks are not recursive.
  *
- * Iterating unlocked is safe because the registry only grows, and only during
- * driver_scan_all(), which has already finished by the time anything probes.
- * Devices are never unregistered, so no node the walk is standing on can be
- * freed underneath it.
+ * The traversal uses a pointer snapshot. Unregister removes list nodes but
+ * deliberately retains device allocations, so callbacks can run without
+ * devs_lock and without invalidating the snapshot.
  */
 size_t device_probe_all(void){
 	return device_probe_all_locked();

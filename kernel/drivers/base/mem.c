@@ -19,14 +19,14 @@
 #include<string.h>
 #include<stddef.h>
 #include<list.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
-#include<kernel/memory.h>
-#include<kernel/driver/bus.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/mm/memory.h>
+#include<kernel/bus/bus.h>
 
 static void device_mem_free_rec(device_mem*f){
 	if(unlikely(!f))return;

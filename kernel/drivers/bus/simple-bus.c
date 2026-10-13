@@ -17,13 +17,13 @@
 #include<stdbool.h>
 #include<list.h>
 #include<readable.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/bus.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/bus/bus.h>
 
 struct simple_bus_range_entry{
 	uint64_t base;
@@ -92,6 +92,7 @@ static struct bus_driver simple_bus={
 		.of        = simple_bus_of_match,
 		.features  = {
 			.translatable = true,
+			.bus_translate = true,
 		},
 	},
 	.translate=simple_bus_translate,

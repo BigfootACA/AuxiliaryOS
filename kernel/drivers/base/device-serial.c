@@ -14,21 +14,22 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<stdint.h>
+#include<stdlib.h>
 #include<string.h>
 #include<stdio.h>
 #include<libfdt.h>
 #include<errno.h>
 #include<list.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/boot.h>
-#include<kernel/driver.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/boot.h>
+#include<kernel/core/driver.h>
 #include<value.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/cmdline.h>
-#include<kernel/driver/serial.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/tty/serial.h>
 
 static char bootserial[256]={0};
 REGISTER_EARLY_CMDLINE(bootserial){
@@ -37,12 +38,36 @@ REGISTER_EARLY_CMDLINE(bootserial){
 	.target.ptr=bootserial,
 	.val_len=sizeof(bootserial),
 };
+static char earlycon[256]={0};
+REGISTER_EARLY_CMDLINE(earlycon){
+	.key="earlycon=",
+	.type=cmd_cb_str,
+	.target.ptr=earlycon,
+	.val_len=sizeof(earlycon),
+};
 struct serial_match{
-	struct{int off;}node;
-	struct{const char*path;size_t len;}path;
+	struct{
+		int off;
+	}node;
+	struct{
+		const char*path;
+		size_t len;
+	}path;
+	struct{
+		uint64_t base;
+		bool valid;
+	}address;
 };
 
-static bool match_driver(const driver*drv,fdt*fdt,int off,struct serial_match*match){
+static bool match_driver_address(fdt*fdt,int off,int parent_node,uint64_t expected){
+	of_node node={.fdt=fdt,.node=off};
+	uint64_t base=0;
+	if(parent_node>=0&&fdt_get_reg_with_parent(*fdt,off,parent_node,0,&base,NULL)&&base==expected)return true;
+	if(of_address_to_resource(&node,0,&base,NULL)==0&&base==expected)return true;
+	return fdt_get_reg(*fdt,off,0,&base,NULL)&&base==expected;
+}
+
+static bool match_driver(const driver*drv,fdt*fdt,int off,int parent_node,struct serial_match*match){
 	char curr[256];
 	size_t curr_len;
 	if(unlikely(!drv||!fdt||!*fdt||off<0))return false;
@@ -54,12 +79,12 @@ static bool match_driver(const driver*drv,fdt*fdt,int off,struct serial_match*ma
 	}else return false;
 	if(!match)return true;
 	if(match->node.off>=0&&match->node.off==off)return true;
+	if(match->address.valid&&match_driver_address(fdt,off,parent_node,match->address.base))return true;
 	if(match->path.path){
 		if(match->path.len<=0)match->path.len=strlen(match->path.path);
 		if(fdt_get_path(fdt_address,off,curr,sizeof(curr))<0)return false;
 		curr_len=strlen(curr);
-		if(match->path.len==curr_len&&
-		   memcmp(match->path.path,curr,curr_len)==0)return true;
+		if(match->path.len==curr_len&&memcmp(match->path.path,curr,curr_len)==0)return true;
 	}
 	return false;
 }
@@ -70,7 +95,7 @@ static bool cmp_driver(list*l,void*d){
 	return dev->driver==drv;
 }
 
-static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,struct serial_match*match){
+static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,int parent_node,struct serial_match*match){
 	int r;
 	list_ext*l;
 	of_node node;
@@ -80,10 +105,10 @@ static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,struct serial_mat
 	if(!fdt_is_enabled(*fdt,off))return NULL;
 	if(
 		(drv=driver_find_by_node(*fdt,off,&of))&&
-		match_driver(drv,fdt,off,match)
+		match_driver(drv,fdt,off,parent_node,match)
 	)goto add;
 	if((r=fdt_first_subnode(*fdt,off))>=0)do{
-		if((dev=scan_serial_driver(lst,fdt,r,match))){
+		if((dev=scan_serial_driver(lst,fdt,r,off,match))){
 			prev=dev;
 			if(drv)goto add;
 			return dev;
@@ -97,13 +122,30 @@ static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,struct serial_mat
 	if(unlikely(!(dev=device_create_by_driver(drv))))
 		EDONE(log_warn("create device failed: %s",strerr));
 	node.fdt=fdt,node.node=off,node.match=of;
-	if(unlikely(device_fill_of_node(dev,&node)!=0))
+	if(unlikely(device_fill_of_node_with_parent(dev,&node,parent_node)!=0))
 		EDONE(log_warn("fill of node failed: %s",strerr));
 	if(prev&&device_register(dev,prev)!=0)
 		EDONE(log_warn("register device %s failed: %s",dev->id,strerr));
 	list_obj_insert_new(lst,dev);
 	if((l=list_first_ext(*lst)))*lst=l;
 	return dev;
+}
+
+static void boot_serial_attach_parent(device*dev){
+	device*parent;
+	fdt tree;
+	int r,node;
+	if(!dev||dev->parent||(tree=of_node_get_fdt(&dev->of))==NULL)return;
+	node=fdt_parent_offset(tree,dev->of.node);
+	while(node>=0){
+		if((parent=device_find_by_node(tree,node))&&parent->status==DEVICE_STARTED){
+			if((r=device_register(parent,dev))==0)return;
+			errno=r;
+			break;
+		}
+		node=fdt_parent_offset(tree,node);
+	}
+	if((r=device_register(drv_system,dev))!=0)errno=r;
 }
 
 static bool do_scan_serial_path(list_ext**lst,int root,const char*tag,const char*path,size_t len){
@@ -129,7 +171,7 @@ static bool do_scan_serial_path(list_ext**lst,int root,const char*tag,const char
 	if(unlikely(len==0))return false;
 	log_info("use stdout-path %s",name);
 	match.path.path=resolved,match.path.len=len;
-	if(!scan_serial_driver(lst,&fdt_address,root,&match))
+	if(!scan_serial_driver(lst,&fdt_address,root,-1,&match))
 		r_log_warn(false,"%s %s not found",tag,name);
 	return true;
 }
@@ -149,12 +191,42 @@ static bool do_scan_serial_stdout_path(list_ext**lst,int root){
 	return success;
 }
 
+static bool do_scan_serial_earlycon(list_ext**lst,int root){
+	struct serial_match match={.node.off=-1};
+	char spec[sizeof(earlycon)],*cursor,*end,*next;
+	unsigned long long address;
+	if(!earlycon[0])return false;
+	strlcpy(spec,earlycon,sizeof(spec));
+	if(!(cursor=strchr(spec,','))||!*++cursor){
+		log_warn("invalid earlycon specification %s",earlycon);
+		return true;
+	}
+	while(cursor&&*cursor){
+		next=strchr(cursor,',');
+		if(next)*next=0;
+		errno=0,end=NULL,address=strtoull(cursor,&end,0);
+		if(!errno&&end!=cursor&&!*end)break;
+		cursor=next?next+1:NULL;
+	}
+	if(!cursor||!*cursor){
+		log_warn("earlycon %s does not contain an address",earlycon);
+		return true;
+	}
+	match.address.base=(uint64_t)address;
+	match.address.valid=true;
+	log_info("use earlycon address 0x%"FMT_H64,match.address.base);
+	if(!scan_serial_driver(lst,&fdt_address,root,-1,&match))
+		log_warn("earlycon device at 0x%"FMT_H64" not found",match.address.base);
+	return true;
+}
+
 static bool do_scan_serial(list_ext**lst){
 	int root;
 	if(unlikely((root=fdt_path_offset(fdt_address,"/"))<0))return false;
 	if(do_scan_serial_path(lst,root,"bootserial",bootserial,strlen(bootserial)))return true;
 	if(do_scan_serial_stdout_path(lst,root))return true;
-	return scan_serial_driver(lst,&fdt_address,root,NULL);
+	if(do_scan_serial_earlycon(lst,root))return true;
+	return scan_serial_driver(lst,&fdt_address,root,-1,NULL);
 }
 
 void boot_serial_init(void){
@@ -167,7 +239,9 @@ void boot_serial_init(void){
 		LIST_DATA_DECLARE(d,l,device*);
 		if(unlikely(!d||!d->driver))continue;
 		d->features.early=true;
-		if(!d->parent&&unlikely((r=device_register(drv_system,d))!=0)){
+		boot_serial_attach_parent(d);
+		if(!d->parent){
+			r=errno?:ENODEV;
 			log_warn("register device %s failed: %s",d->id,strerror(r));
 			continue;
 		}
@@ -178,6 +252,7 @@ void boot_serial_init(void){
 		if(d->driver->type==DRIVER_SERIAL){
 			if(!d->driver->features.early)continue;
 			if(!d->driver->features.logger)continue;
+			(void)serial_print(d,"\r\n");
 			if(likely(serial_logger_register(d,LOG_ALL)==0)){
 				log_info(
 					"initialized boot serial driver %s (%s)",
