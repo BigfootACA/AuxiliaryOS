@@ -18,6 +18,7 @@ extern "C"{
 
 typedef struct device device;
 typedef struct qemu_fwcfg_client qemu_fwcfg_client;
+struct device_handoff_participant;
 typedef struct qemu_fwcfg_file{
 	uint32_t size;
 	uint16_t selector;
@@ -26,6 +27,9 @@ typedef struct qemu_fwcfg_file{
 
 struct qemu_fwcfg_client{
 	int(*ready)(device*dev);
+	/* Persistent DMA file consumers provide their own retirement participant. */
+	const char*dma_file;
+	struct device_handoff_participant*handoff;
 	bool registered;
 };
 
@@ -40,6 +44,7 @@ extern int qemu_fwcfg_write(uint16_t selector,const void*buffer,size_t length);
 /* Named writes replace the complete file from offset zero. */
 extern int qemu_fwcfg_write_file(const char*name,const void*buffer,size_t length);
 extern int qemu_fwcfg_client_register(qemu_fwcfg_client*client);
+extern struct device_handoff_participant*qemu_fwcfg_handoff_supplier(void);
 
 #ifdef __cplusplus
 }

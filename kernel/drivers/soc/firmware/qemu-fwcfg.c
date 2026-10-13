@@ -258,9 +258,17 @@ static int fwcfg_handoff_prepare(device_handoff_participant*participant,void**pr
 	int error=0;
 	spinlock_lock(&fwcfg.lock);
 	if(fwcfg.dev){
-		/* RAMFB keeps scanning a separately published physical buffer. Its
-		 * own shutdown provider is required before that allocation is safe. */
-		for(size_t i=0;i<fwcfg.count;i++)if(!strcmp(fwcfg.files[i].name,"etc/ramfb"))error=ENOTSUP;
+		/* File-backed scanout outlives the synchronous control DMA. Require
+		 * its consumer in the transaction before retiring this supplier. */
+		for(size_t i=0;i<fwcfg.count;i++)if(!strcmp(fwcfg.files[i].name,"etc/ramfb")){
+			bool covered=false;
+			for(size_t j=0;j<fwcfg.client_count;j++){
+				qemu_fwcfg_client*client=fwcfg.clients[j];
+				if(client->dma_file&&!strcmp(client->dma_file,fwcfg.files[i].name)&&client->handoff&&client->handoff->registered)
+					covered=true;
+			}
+			if(!covered)error=ENOTSUP;
+		}
 		if(fwcfg.handoff_closed||!fwcfg_dma_idle())error=EBUSY;
 		if(!error)*prepared=fwcfg.dev;
 	}
@@ -317,6 +325,10 @@ static const device_handoff_ops fwcfg_handoff_ops={
 };
 
 static device_handoff_participant fwcfg_handoff_participant={.name="qemu-fwcfg",.ops=&fwcfg_handoff_ops};
+
+device_handoff_participant*qemu_fwcfg_handoff_supplier(void){
+	return &fwcfg_handoff_participant;
+}
 
 static void fwcfg_handoff_register(void){
 	int error=device_handoff_register(&fwcfg_handoff_participant);
