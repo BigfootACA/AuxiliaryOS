@@ -7,6 +7,7 @@
 #define AUXILIARYOS_GUI_LVGL_APP_HOST_H
 
 #include<gui/lvgl-window.h>
+#include<gui/shell-prefs.h>
 #include<lvgl.h>
 #include<stdbool.h>
 #include<stdint.h>
@@ -16,6 +17,8 @@ typedef void(*aux_lv_app_build_fn)(lv_obj_t*screen,void*opaque);
 typedef void(*aux_lv_app_blit_fn)(uint32_t*fb,uint32_t width,uint32_t height,void*opaque);
 typedef bool(*aux_lv_app_click_fn)(int32_t x,int32_t y,void*opaque);
 typedef int(*aux_lv_app_event_fn)(const struct window_event*event,void*opaque);
+/* Called before a rebuild when the saved shell theme changed. */
+typedef void(*aux_lv_app_theme_fn)(shell_prefs_theme kind,void*opaque);
 
 enum aux_lv_app_event_result{
 	AUX_LV_APP_EVENT_NONE,
@@ -36,6 +39,7 @@ struct aux_lv_app_host{
 	aux_lv_app_blit_fn blit;
 	aux_lv_app_click_fn click;
 	aux_lv_app_event_fn event;
+	aux_lv_app_theme_fn theme_changed;
 	void*opaque;
 };
 

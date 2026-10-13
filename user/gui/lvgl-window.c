@@ -16,6 +16,13 @@
 #define AUX_LV_WHEEL_HI_RES_UNITS 120
 #define AUX_LV_CONFIGURE_RETRIES 4U
 
+/*
+ * A release that lands far away from its press is a drag, not a click. The
+ * window manager starts border resizes from presses that also reach the
+ * client, so a click has to stay inside this slop to survive.
+ */
+#define AUX_LV_CLICK_SLOP 12
+
 typedef enum aux_lv_press_kind{
 	AUX_LV_PRESS_NONE,
 	AUX_LV_PRESS_POINTER,
@@ -48,6 +55,8 @@ struct aux_lv_window{
 	int32_t pointer_y;
 	int32_t click_x;
 	int32_t click_y;
+	int32_t press_x;
+	int32_t press_y;
 	aux_lv_press_kind press_kind;
 	uint32_t touch_slot;
 	bool pointer_pressed;
@@ -185,6 +194,22 @@ static void aux_lv_pointer_park(aux_lv_window*window){
 	window->press_kind=AUX_LV_PRESS_NONE;
 	window->pointer_pressed=false;
 	window->pointer_active=false;
+}
+
+static void aux_lv_press_begin(aux_lv_window*window){
+	window->press_x=window->pointer_x;
+	window->press_y=window->pointer_y;
+}
+
+static void aux_lv_press_release(aux_lv_window*window){
+	int32_t delta_x=window->pointer_x-window->press_x;
+	int32_t delta_y=window->pointer_y-window->press_y;
+	if(delta_x<0)delta_x=-delta_x;
+	if(delta_y<0)delta_y=-delta_y;
+	if(delta_x>AUX_LV_CLICK_SLOP||delta_y>AUX_LV_CLICK_SLOP)return;
+	window->click_pending=true;
+	window->click_x=window->pointer_x;
+	window->click_y=window->pointer_y;
 }
 
 static void aux_lv_pointer_cancel(aux_lv_window*window,bool pressed){
@@ -402,11 +427,8 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 					window->press_kind!=AUX_LV_PRESS_POINTER)return 0;
 				window->press_kind=AUX_LV_PRESS_POINTER;
 			}else if(window->press_kind!=AUX_LV_PRESS_POINTER)return 0;
-			if(window->pointer_pressed&&!down){
-				window->click_pending=true;
-				window->click_x=window->pointer_x;
-				window->click_y=window->pointer_y;
-			}
+			if(down&&!window->pointer_pressed)aux_lv_press_begin(window);
+			if(window->pointer_pressed&&!down)aux_lv_press_release(window);
 			window->pointer_pressed=down;
 			if(!down)window->press_kind=AUX_LV_PRESS_NONE;
 		}
@@ -434,6 +456,7 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 		window->pointer_y=(int32_t)event->input.local_y;
 		window->pointer_pressed=true;
 		window->pointer_active=true;
+		aux_lv_press_begin(window);
 		break;
 	case WINDOW_EVENT_TOUCH_MOTION:
 		if(window->press_kind!=AUX_LV_PRESS_TOUCH||
@@ -448,11 +471,8 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 			window->touch_slot!=event->input.slot)return 0;
 		window->pointer_x=(int32_t)event->input.local_x;
 		window->pointer_y=(int32_t)event->input.local_y;
-		if(window->pointer_pressed&&event->type==WINDOW_EVENT_TOUCH_UP){
-			window->click_pending=true;
-			window->click_x=window->pointer_x;
-			window->click_y=window->pointer_y;
-		}
+		if(window->pointer_pressed&&event->type==WINDOW_EVENT_TOUCH_UP)
+			aux_lv_press_release(window);
 		window->press_kind=AUX_LV_PRESS_NONE;
 		window->pointer_pressed=false;
 		window->pointer_active=false;

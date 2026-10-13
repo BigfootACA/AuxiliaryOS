@@ -306,7 +306,7 @@ int gui_wm_client_ime_status(
 }
 
 int gui_wm_client_activity_status(
-	const char*socket_path,uint64_t*timestamp_ms
+	const char*socket_path,uint64_t*timestamp_ms,uint32_t*launcher_requests
 ){
 	struct wm_request request={
 		.type=WM_MSG_ACTIVITY_STATUS,
@@ -316,6 +316,7 @@ int gui_wm_client_activity_status(
 	struct wm_activity_info info;
 	int fd,saved;
 	if(timestamp_ms)*timestamp_ms=0;
+	if(launcher_requests)*launcher_requests=0;
 	fd=wm_connect(socket_path?socket_path:WM_SOCKET_DEFAULT);
 	if(fd<0)return -1;
 	if(wm_write_all(fd,&request,sizeof(request))<0){
@@ -365,6 +366,7 @@ int gui_wm_client_activity_status(
 		return -1;
 	}
 	if(timestamp_ms)*timestamp_ms=info.timestamp_ms;
+	if(launcher_requests)*launcher_requests=info.launcher_requests;
 	return 0;
 }
 
@@ -442,6 +444,87 @@ int gui_wm_client_snapshot(
 fail:
 	saved=errno?errno:EIO;
 	(void)close(fd);
+	errno=saved;
+	return -1;
+}
+
+/* Receive one descriptor sent alongside a reply body. */
+static int wm_read_with_fd(int fd,void*buffer,size_t size,int*received){
+	union{
+		struct cmsghdr align;
+		unsigned char data[CMSG_SPACE(sizeof(int))];
+	}control;
+	struct iovec vector={.iov_base=buffer,.iov_len=size};
+	struct msghdr message={
+		.msg_iov=&vector,
+		.msg_iovlen=1,
+		.msg_control=control.data,
+		.msg_controllen=sizeof(control.data),
+	};
+	struct cmsghdr*header;
+	ssize_t got;
+	*received=-1;
+	memset(&control,0,sizeof(control));
+	for(;;){
+		if(wm_wait(fd,POLLIN)<0)return -1;
+		got=recvmsg(fd,&message,0);
+		if(got<0){
+			if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)continue;
+			return -1;
+		}
+		break;
+	}
+	if((size_t)got!=size){errno=EPROTO;return -1;}
+	for(header=CMSG_FIRSTHDR(&message);header;header=CMSG_NXTHDR(&message,header)){
+		if(header->cmsg_level!=SOL_SOCKET||header->cmsg_type!=SCM_RIGHTS)continue;
+		if(header->cmsg_len<CMSG_LEN(sizeof(int)))continue;
+		memcpy(received,CMSG_DATA(header),sizeof(int));
+		break;
+	}
+	if(*received<0){errno=EPROTO;return -1;}
+	return 0;
+}
+
+int gui_wm_client_icon(
+	const char*socket_path,const char*name,uint32_t size,
+	struct wm_icon_info*info,int*fd
+){
+	struct wm_request request={.type=WM_MSG_ICON};
+	struct wm_icon_request payload={.size=size};
+	struct wm_request reply;
+	struct wm_icon_info received;
+	int socket_fd,icon_fd=-1,saved;
+	if(!name||!name[0]||!info||!fd||strlen(name)>=sizeof(payload.name)){
+		errno=EINVAL;
+		return -1;
+	}
+	memcpy(payload.name,name,strlen(name)+1);
+	if((socket_fd=wm_connect(socket_path?socket_path:WM_SOCKET_DEFAULT))<0)return -1;
+	if(wm_write_all(socket_fd,&request,sizeof(request))<0)goto fail;
+	if(wm_write_all(socket_fd,&payload,sizeof(payload))<0)goto fail;
+	if(wm_read_all(socket_fd,&reply,sizeof(reply))<0)goto fail;
+	if(reply.type==WM_MSG_REPLY_ERR){
+		saved=reply.window_id?(int)reply.window_id:EIO;
+		(void)close(socket_fd);
+		errno=saved;
+		return -1;
+	}
+	if(reply.type!=WM_MSG_REPLY_OK){errno=EPROTO;goto fail;}
+	if(wm_read_with_fd(socket_fd,&received,sizeof(received),&icon_fd)<0)goto fail;
+	if(received.format!=WM_ICON_FORMAT_ARGB8888||!received.width||!received.height||
+		received.stride<(uint64_t)received.width*4U||
+		received.bytes<(uint64_t)received.stride*received.height){
+		errno=EPROTO;
+		goto fail;
+	}
+	(void)close(socket_fd);
+	*info=received;
+	*fd=icon_fd;
+	return 0;
+fail:
+	saved=errno;
+	if(icon_fd>=0)(void)close(icon_fd);
+	(void)close(socket_fd);
 	errno=saved;
 	return -1;
 }

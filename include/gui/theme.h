@@ -6,6 +6,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<gui/canvas.h>
+#include<gui/shell-prefs.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -36,9 +37,18 @@ struct gui_theme{
 	uint16_t spacing;
 	uint16_t control_height;
 	bool high_contrast;
+	/* Shell preference this palette came from, for gui_theme_sync(). */
+	shell_prefs_theme kind;
 };
 
 extern void gui_theme_default(gui_theme*theme);
+extern void gui_theme_light(gui_theme*theme);
+/* Palette for an explicit shell preference. */
+extern void gui_theme_select(gui_theme*theme,shell_prefs_theme kind);
+/* Palette for the preference currently saved on disk. */
+extern void gui_theme_load(gui_theme*theme);
+/* Reload the saved palette into an existing theme; true when it changed. */
+extern bool gui_theme_sync(gui_theme*theme);
 extern int gui_theme_set_density(gui_theme*theme,gui_theme_density density);
 extern void gui_theme_high_contrast(gui_theme*theme,bool enabled);
 extern gui_color gui_theme_blend(gui_color first,gui_color second,uint8_t amount);

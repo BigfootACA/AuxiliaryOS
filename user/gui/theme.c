@@ -23,6 +23,49 @@ void gui_theme_default(gui_theme*theme){
 	};
 }
 
+void gui_theme_light(gui_theme*theme){
+	if(!theme)return;
+	gui_theme_default(theme);
+	theme->background=GUI_COLOR(238,241,245,255);
+	theme->surface=GUI_COLOR(255,255,255,255);
+	theme->surface_alt=GUI_COLOR(226,231,238,255);
+	theme->foreground=GUI_COLOR(28,32,38,255);
+	theme->muted=GUI_COLOR(98,107,120,255);
+	theme->accent=GUI_COLOR(25,118,210,255);
+	theme->accent_text=GUI_COLOR(255,255,255,255);
+	theme->border=GUI_COLOR(178,186,197,255);
+	theme->focus=GUI_COLOR(214,137,0,255);
+}
+
+void gui_theme_select(gui_theme*theme,shell_prefs_theme kind){
+	if(!theme)return;
+	switch(kind){
+	case SHELL_PREFS_THEME_LIGHT:gui_theme_light(theme);break;
+	case SHELL_PREFS_THEME_HIGH_CONTRAST:gui_theme_high_contrast(theme,true);break;
+	case SHELL_PREFS_THEME_DARK:
+	default:gui_theme_default(theme);break;
+	}
+	theme->kind=kind;
+}
+
+void gui_theme_load(gui_theme*theme){
+	shell_prefs prefs;
+	if(!theme)return;
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	gui_theme_select(theme,prefs.theme);
+}
+
+bool gui_theme_sync(gui_theme*theme){
+	shell_prefs prefs;
+	if(!theme)return false;
+	shell_prefs_init(&prefs);
+	if(shell_prefs_load(&prefs,NULL)<0)return false;
+	if(prefs.theme==theme->kind)return false;
+	gui_theme_select(theme,prefs.theme);
+	return true;
+}
+
 int gui_theme_set_density(gui_theme*theme,gui_theme_density density){
 	if(!theme||density>GUI_THEME_TOUCH){errno=EINVAL;return -1;}
 	switch(density){

@@ -64,6 +64,13 @@ extern int gui_canvas_fill_rect(gui_canvas*canvas,const gui_rect*rect,gui_color 
 extern int gui_canvas_stroke_rect(
 	gui_canvas*canvas,const gui_rect*rect,uint32_t width,gui_color color
 );
+extern int gui_canvas_fill_round_rect(
+	gui_canvas*canvas,const gui_rect*rect,uint32_t radius,gui_color color
+);
+extern int gui_canvas_stroke_round_rect(
+	gui_canvas*canvas,const gui_rect*rect,uint32_t radius,uint32_t width,
+	gui_color color
+);
 extern int gui_canvas_put_pixel(gui_canvas*canvas,int32_t x,int32_t y,gui_color color);
 extern int gui_canvas_get_pixel(const gui_canvas*canvas,int32_t x,int32_t y,gui_color*color);
 extern int gui_canvas_blit(
@@ -72,6 +79,7 @@ extern int gui_canvas_blit(
 );
 extern int gui_canvas_mark_damage(gui_canvas*canvas,const gui_rect*rect);
 extern bool gui_canvas_take_damage(gui_canvas*canvas,gui_rect*rect);
+extern int gui_canvas_restore_damage(gui_canvas*canvas,const gui_rect*rect);
 extern int gui_canvas_draw_line(
 	gui_canvas*canvas,gui_point first,gui_point second,gui_color color
 );

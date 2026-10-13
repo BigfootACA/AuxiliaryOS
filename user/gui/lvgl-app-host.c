@@ -4,6 +4,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
+#include<gui/theme.h>
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
@@ -65,7 +66,7 @@ static int aux_lv_app_present_now(
 		return -1;
 	}
 	client=aux_lv_window_client(window);
-	if(!client||!client->info_valid){
+	if(!client||!client->mapping){
 		errno=EINVAL;
 		return -1;
 	}
@@ -78,28 +79,66 @@ static int aux_lv_app_present_now(
 		if(!host->blit)lv_obj_update_layout(screen);
 	}
 	fb=(uint32_t*)gui_window_client_pixels(client);
-	width=client->info.width;
-	height=client->info.height;
+	width=client->mapped_info.width;
+	height=client->mapped_info.height;
 	if(!width||!height||width>2048U||height>2048U){
 		errno=EINVAL;
 		return -1;
 	}
-	fprintf(stderr,"lvgl-app: blit %ux%u\n",width,height);
 	if(fb){
 		if(host->blit)host->blit(fb,width,height,host->opaque);
 		else aux_lv_blit_ttf_obj_tree(fb,width,height,screen);
 	}
-	fprintf(stderr,"lvgl-app: blit done\n");
 	return aux_lv_window_present_full(window);
+}
+
+static lv_color_t aux_lv_app_color(gui_color color){
+	return lv_color_make(color.red,color.green,color.blue);
+}
+
+/*
+ * Follow the saved shell theme so a light or high-contrast desktop does not
+ * leave every LVGL application painted dark.
+ */
+static void aux_lv_app_apply_theme(lv_obj_t*screen,shell_prefs_theme kind){
+	lv_display_t*display=screen?lv_obj_get_display(screen):NULL;
+	gui_theme palette;
+	lv_theme_t*theme;
+	if(!screen)return;
+	gui_theme_select(&palette,kind);
+	if(display){
+		theme=lv_theme_default_init(
+			display,aux_lv_app_color(palette.accent),
+			aux_lv_app_color(palette.focus),
+			kind!=SHELL_PREFS_THEME_LIGHT,aux_lv_font_normal()
+		);
+		if(theme)lv_display_set_theme(display,theme);
+		aux_lv_fonts_apply(display);
+	}
+	lv_obj_set_style_bg_color(screen,aux_lv_app_color(palette.background),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	lv_obj_set_style_text_color(screen,aux_lv_app_color(palette.foreground),0);
+}
+
+/* True when the saved theme differs from the one this run last applied. */
+static bool aux_lv_app_theme_changed(shell_prefs*prefs){
+	shell_prefs current;
+	shell_prefs_init(&current);
+	if(shell_prefs_load(&current,NULL)<0)return false;
+	if(current.theme==prefs->theme)return false;
+	prefs->theme=current.theme;
+	return true;
 }
 
 static void aux_lv_app_rebuild(
 	const struct aux_lv_app_host*host,aux_lv_window*window,lv_obj_t*screen
 ){
+	shell_prefs prefs;
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
 	(void)aux_lv_fonts_init();
 	lv_obj_clean(screen);
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1e2430),0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	aux_lv_app_apply_theme(screen,prefs.theme);
 	{
 		lv_display_t*display=lv_obj_get_display(screen);
 		if(display)lv_display_enable_invalidation(display,false);
@@ -155,8 +194,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	}
 	aux_lv_window_set_refresh(window,false);
 	(void)aux_lv_fonts_init();
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1e2430),0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	aux_lv_app_apply_theme(screen,prefs.theme);
 	{
 		lv_display_t*display=lv_obj_get_display(screen);
 		if(display)lv_display_enable_invalidation(display,false);
@@ -198,6 +236,9 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 				if(gui_window_client_set_title(
 					aux_lv_window_client(window),gui_i18n_tr(host->title)
 				)<0)break;
+				aux_lv_app_rebuild(host,window,screen);
+			}else if(aux_lv_app_theme_changed(&prefs)){
+				if(host->theme_changed)host->theme_changed(prefs.theme,host->opaque);
 				aux_lv_app_rebuild(host,window,screen);
 			}
 			result=0;

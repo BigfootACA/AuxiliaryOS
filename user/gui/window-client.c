@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<limits.h>
+#include<linux/input-event-codes.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -267,6 +268,26 @@ int gui_window_client_remap(gui_window_client*client){
 	return gui_window_client_map(client);
 }
 
+/*
+ * A manager can resize a window between its creation and the client's first
+ * frame, and the kernel drops the old mapping when it does. A client that
+ * draws before it has read the configure event out of its queue therefore
+ * writes into pages that are no longer there. Comparing the live geometry
+ * against the one the current mapping was made for catches that without
+ * touching the event queue, and the configure that follows is then a no-op.
+ */
+int gui_window_client_sync_mapping(gui_window_client*client){
+	struct window_ioctl_info info;
+	if(gui_window_client_require_window(client)<0)return -1;
+	if(!client->mapping)return 0;
+	if(gui_window_client_get_info(client,&info)<0)return -1;
+	if(info.width==client->mapped_info.width&&
+		info.height==client->mapped_info.height&&
+		info.stride==client->mapped_info.stride&&
+		info.map_size==client->mapped_info.map_size)return 0;
+	return gui_window_client_remap(client);
+}
+
 void*gui_window_client_pixels(const gui_window_client*client){
 	return client?client->mapping:NULL;
 }
@@ -282,6 +303,8 @@ bool gui_window_client_event_replaces_buffer(
 		event->type!=WINDOW_EVENT_CONFIGURE)return false;
 	if(!client||!client->caps_valid||
 		!(client->caps.features&WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS))return true;
+	/* A dropped event may have been the one that carried the new buffer. */
+	if(event->flags&WINDOW_EVENT_OVERFLOW)return true;
 	return (event->flags&WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED)!=0;
 }
 
@@ -487,11 +510,35 @@ static void gui_window_client_apply_event(
 	}
 }
 
-int gui_window_client_next_event(
+/*
+ * Alt+Tab belongs to the window manager, which only observes the global copy
+ * of every key and cannot stop delivery. Drop the Tab here so switching
+ * windows does not also type into the focused application. The manager's own
+ * global copies keep the flag and pass straight through.
+ */
+static bool gui_window_client_reserved_key(
+	gui_window_client*client,const struct window_event*event
+){
+	if(event->flags&WINDOW_EVENT_GLOBAL)return false;
+	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
+		event->type==WINDOW_EVENT_KEYBOARD_RESET){
+		client->alt_held=false;
+		return false;
+	}
+	if(event->type!=WINDOW_EVENT_KEYBOARD_KEY)return false;
+	switch(event->input.input_code){
+	case KEY_LEFTALT:
+	case KEY_RIGHTALT:
+		client->alt_held=event->input.input_value!=0;
+		return false;
+	case KEY_TAB:return client->alt_held;
+	default:return false;
+	}
+}
+
+static int gui_window_client_read_event(
 	gui_window_client*client,struct window_event*event
 ){
-	if(!event){errno=EINVAL;return -1;}
-	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	while(client->event_partial_size<sizeof(*event)){
 		size_t remaining=sizeof(*event)-client->event_partial_size;
 		ssize_t length=client->ops->read(
@@ -513,6 +560,17 @@ int gui_window_client_next_event(
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	gui_window_client_apply_event(client,event);
 	return 1;
+}
+
+int gui_window_client_next_event(
+	gui_window_client*client,struct window_event*event
+){
+	int result;
+	if(!event){errno=EINVAL;return -1;}
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	while((result=gui_window_client_read_event(client,event))>0)
+		if(!gui_window_client_reserved_key(client,event))return result;
+	return result;
 }
 
 int gui_window_client_wait_event(
@@ -832,9 +890,17 @@ int gui_window_client_manager_activate(
 int gui_window_client_manager_move(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie
 ){
+	return gui_window_client_manager_move_deferred(client,id,x,y,cookie,false);
+}
+
+int gui_window_client_manager_move_deferred(
+	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie,
+	bool defer
+){
 	struct window_ioctl_manager_action action={
 		.action=WINDOW_MANAGER_MOVE,
 		.id=id,
+		.value=defer?WINDOW_MANAGER_MOVE_DEFER:0,
 		.x=x,
 		.y=y,
 		.cookie=cookie,
