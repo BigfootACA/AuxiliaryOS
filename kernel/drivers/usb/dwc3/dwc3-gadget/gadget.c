@@ -1,0 +1,498 @@
+#define TAG "dwc3-gadget"
+#include"gadget-controller.h"
+
+int dwc3_run_stop_locked(dwc3_gadget*g,bool run){
+	uint32_t dctl,expected=run?0:DWC3_DSTS_DEVCTRLHLT;
+	uint32_t phy,saved_phy=0;
+	int r=ETIMEDOUT;
+	if(g->running==run&&(dwc3_readl(g,DWC3_DSTS)&DWC3_DSTS_DEVCTRLHLT)==expected)return 0;
+	if(dwc3_offset_valid(g,DWC3_GUSB2PHYCFG(0))){
+		phy=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
+		saved_phy=phy&(DWC3_GUSB2PHYCFG_SUSPHY|DWC3_GUSB2PHYCFG_ENBLSLPM);
+		if(saved_phy)dwc3_writel(g,DWC3_GUSB2PHYCFG(0),phy&~saved_phy);
+	}
+	dctl=dwc3_readl(g,DWC3_DCTL);
+	if(run)dctl|=DWC3_DCTL_RUN_STOP;else dctl&=~DWC3_DCTL_RUN_STOP;
+	dwc3_writel(g,DWC3_DCTL,dctl);
+	for(unsigned i=0;i<DWC3_RUN_STOP_TIMEOUT_US;i++){
+		if((dwc3_readl(g,DWC3_DSTS)&DWC3_DSTS_DEVCTRLHLT)==expected){
+			g->running=run;
+			r=0;
+			break;
+		}
+		usleep(1);
+	}
+	if(saved_phy){
+		phy=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
+		dwc3_writel(g,DWC3_GUSB2PHYCFG(0),phy|saved_phy);
+	}
+	return r;
+}
+
+static int dwc3_gadget_get_frame_op(usb_gadget*gadget){
+	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
+	uintn_t flags;
+	int frame;
+	if(unlikely(!g))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&g->lock);
+	frame=g->active?(int)DWC3_DSTS_SOFFN(dwc3_readl(g,DWC3_DSTS)):ENODEV;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	return frame;
+}
+
+static int dwc3_gadget_wakeup_op(usb_gadget*gadget){
+	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
+	uint32_t dctl;
+	uintn_t flags;
+	int r=ETIMEDOUT;
+	if(unlikely(!g))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&g->lock);
+	if(!g->active||!g->running||!g->connected)r=ESHUTDOWN;
+	else if(!g->suspended||!gadget->remote_wakeup)r=EACCES;
+	else if(
+		g->link_state!=DWC3_LINK_STATE_U1&&g->link_state!=DWC3_LINK_STATE_U2&&
+		g->link_state!=DWC3_LINK_STATE_U3&&g->link_state!=DWC3_LINK_STATE_RX_DET&&g->link_state!=DWC3_LINK_STATE_RESET
+	)r=EINVAL;
+	else{
+		dctl=dwc3_readl(g,DWC3_DCTL)&~DWC3_DCTL_ULSTCHNGREQ_MASK;
+		dwc3_writel(g,DWC3_DCTL,dctl|DWC3_DCTL_ULSTCHNGREQ(DWC3_LINK_STATE_RECOVERY));
+		for(unsigned i=0;i<10000U;i++){
+			unsigned state=DWC3_DSTS_USBLNKST(dwc3_readl(g,DWC3_DSTS));
+			if(state==DWC3_LINK_STATE_U0||state==DWC3_LINK_STATE_RESUME){
+				g->link_state=(uint8_t)state;
+				r=0;
+				break;
+			}
+			usleep(1);
+		}
+		if(!r&&!dwc3_revision_at_least(g,0x194aU)){
+			dctl=dwc3_readl(g,DWC3_DCTL)&~DWC3_DCTL_ULSTCHNGREQ_MASK;
+			dwc3_writel(g,DWC3_DCTL,dctl);
+		}
+	}
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	return r;
+}
+
+static int dwc3_gadget_set_selfpowered_op(usb_gadget*gadget,bool selfpowered){
+	(void)gadget;(void)selfpowered;
+	return 0;
+}
+
+static int dwc3_gadget_vbus_session_op(usb_gadget*gadget,bool active){
+	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
+	uintn_t flags;
+	if(unlikely(!g))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&g->lock);
+	g->vbus_active=active;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	return 0;
+}
+
+static int dwc3_gadget_vbus_draw_op(usb_gadget*gadget,unsigned milliamps){
+	(void)gadget;(void)milliamps;
+	return 0;
+}
+
+static int dwc3_gadget_pullup_op(usb_gadget*gadget,bool connected){
+	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
+	dwc3_request*done=NULL,*tail=NULL;
+	uintn_t flags;
+	bool notify=false;
+	int r=0;
+	if(unlikely(!g))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&g->lock);
+	g->pullup_wanted=connected;
+	if(!g->active||g->activating||g->stopping)goto out;
+	if(connected){
+		if(!g->bound){
+			r=ENODEV;
+			goto out;
+		}
+		if(!g->running&&(r=dwc3_ep0_arm_setup_locked(g))==0)
+			r=dwc3_run_stop_locked(g,true);
+	}else if(g->running||g->connected){
+		if(g->running&&(r=dwc3_run_stop_locked(g,false))!=0)goto out;
+		/* DSTS confirmed halt, so no DMA transaction can remain in flight. */
+		for(unsigned i=0;i<g->num_eps;i++){
+			g->eps[i].transfer_started=false;
+			g->eps[i].resource_index=0;
+		}
+		if((r=dwc3_detach_all_locked(g,ESHUTDOWN,&done,&tail))!=0)goto out;
+		dwc3_writel(g,DWC3_DCTL,dwc3_readl(g,DWC3_DCTL)&~(DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA));
+		notify=g->connected;
+		g->connected=false;
+		g->suspended=false;
+		g->ep0_state=DWC3_EP0_UNCONNECTED;
+		g->setup_generation++;
+	}
+out:
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	dwc3_finish_requests(g,done);
+	/* usb_gadget_disconnect() owns the protocol disconnect notification. */
+	(void)notify;
+	return r;
+}
+
+static int dwc3_gadget_udc_start_op(usb_gadget*gadget,usb_gadget_driver*driver){
+	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
+	uintn_t flags;
+	if(unlikely(!g||!driver))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&g->lock);
+	if(g->destroying){
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		RET(ENODEV);
+	}
+	g->bound=true;
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	return 0;
+}
+
+static int dwc3_gadget_udc_stop_op(usb_gadget*gadget){
+	dwc3_gadget*g=dwc3_from_usb_gadget(gadget);
+	dwc3_request*done=NULL,*tail=NULL;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!g))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&g->lock);
+	if(g->activating){
+		spinlock_unlock_irqrestore(&g->lock,flags);
+		RET(EBUSY);
+	}
+	if(g->active){
+		if(g->running&&(r=dwc3_run_stop_locked(g,false))!=0)goto out;
+		for(unsigned i=0;i<g->num_eps;i++){
+			g->eps[i].transfer_started=false;
+			g->eps[i].resource_index=0;
+		}
+		if((r=dwc3_detach_all_locked(g,ESHUTDOWN,&done,&tail))!=0)goto out;
+		g->connected=false;
+		g->ep0_state=DWC3_EP0_UNCONNECTED;
+		g->setup_generation++;
+	}
+	g->bound=false;
+	g->pullup_wanted=false;
+out:
+	spinlock_unlock_irqrestore(&g->lock,flags);
+	dwc3_finish_requests(g,done);
+	return r;
+}
+
+const usb_gadget_ops dwc3_gadget_ops={
+	.get_frame=dwc3_gadget_get_frame_op,
+	.wakeup=dwc3_gadget_wakeup_op,
+	.set_selfpowered=dwc3_gadget_set_selfpowered_op,
+	.vbus_session=dwc3_gadget_vbus_session_op,
+	.vbus_draw=dwc3_gadget_vbus_draw_op,
+	.pullup=dwc3_gadget_pullup_op,
+	.udc_start=dwc3_gadget_udc_start_op,
+	.udc_stop=dwc3_gadget_udc_stop_op,
+};
+
+uint32_t dwc3_event_enable_mask(const dwc3_gadget*g){
+	uint32_t mask=DWC3_DEVTEN_DISCONNECT|DWC3_DEVTEN_RESET|
+		DWC3_DEVTEN_CONNECT_DONE|DWC3_DEVTEN_WAKEUP|
+		DWC3_DEVTEN_ERRATIC|DWC3_DEVTEN_COMMAND|DWC3_DEVTEN_OVERFLOW;
+	if(!dwc3_classic(g)||g->revision<0x250aU)mask|=DWC3_DEVTEN_LINK_STATUS;
+	if(!dwc3_classic(g)||g->revision>=0x230aU)mask|=DWC3_DEVTEN_SUSPEND;
+	return mask;
+}
+
+static uint32_t dwc3_dcfg_speed(const dwc3_gadget*g){
+	usb_speed speed=g->gadget.max_speed;
+	if(dwc3_classic(g)&&g->revision<0x220aU&&!g->dis_metastability&&g->hardware_max_speed>=USB_SPEED_SUPER)speed=USB_SPEED_SUPER;
+	switch(speed){
+		case USB_SPEED_FULL:return DWC3_DCFG_FULLSPEED;
+		case USB_SPEED_HIGH:return DWC3_DCFG_HIGHSPEED;
+		case USB_SPEED_SUPER:return DWC3_DCFG_SUPERSPEED;
+		case USB_SPEED_SUPER_PLUS:
+			if(dwc3_classic(g))return DWC3_DCFG_SUPERSPEED;
+			return DWC3_DCFG_SUPERSPEED_PLUS;
+		default:return DWC3_DCFG_HIGHSPEED;
+	}
+}
+
+void dwc3_program_dcfg_locked(dwc3_gadget*g){
+	uint32_t dcfg=dwc3_readl(g,DWC3_DCFG);
+	unsigned mdwidth=DWC3_GHWPARAMS0_MDWIDTH(g->hwparams0);
+	unsigned depth=DWC3_GHWPARAMS7_RAM2_DEPTH(g->hwparams7),nump=0;
+	if(((g->snpsid&DWC3_GSNPSID_MASK)>>16)==0x3332U)
+		mdwidth+=DWC3_GHWPARAMS6_MDWIDTH(g->hwparams6);
+	dcfg&=~(DWC3_DCFG_SPEED_MASK|DWC3_DCFG_DEVADDR_MASK|
+		DWC3_DCFG_NUMP_MASK|DWC3_DCFG_LPM_CAP);
+	dcfg|=dwc3_dcfg_speed(g)|DWC3_DCFG_IGNSTRMPP;
+	if(mdwidth&&depth&&((uint64_t)depth*mdwidth/8U)>40U)
+		nump=(unsigned)((((uint64_t)depth*mdwidth/8U)-40U)/1024U);
+	dcfg|=DWC3_DCFG_NUMP(MIN(nump,16U));
+	if(!g->usb2_lpm_disabled)dcfg|=DWC3_DCFG_LPM_CAP;
+	dwc3_writel(g,DWC3_DCFG,dcfg);
+	if(g->mst_capable&&dwc3_offset_valid(g,DWC3_DCFG1))
+		dwc3_writel(g,DWC3_DCFG1,dwc3_readl(g,DWC3_DCFG1)&~DWC3_DCFG1_DIS_MST_ENH);
+}
+
+int dwc3_configure_endpoints_locked(dwc3_gadget*g){
+	usb_endpoint_descriptor descriptor={
+		.bLength=sizeof(descriptor),
+		.bDescriptorType=USB_DT_ENDPOINT,
+		.bmAttributes=USB_ENDPOINT_XFER_CONTROL,
+		.wMaxPacketSize=usb_cpu_to_le16(512),
+	};
+	int r;
+	if((r=dwc3_start_configuration_locked(g,0))!=0)return r;
+	descriptor.bEndpointAddress=0;
+	if((r=dwc3_hw_enable_ep_locked(&g->eps[0],&descriptor,NULL,DWC3_DEPCFG_ACTION_INIT))!=0)return r;
+	descriptor.bEndpointAddress=USB_DIR_IN;
+	if((r=dwc3_hw_enable_ep_locked(&g->eps[1],&descriptor,NULL,DWC3_DEPCFG_ACTION_INIT))!=0)return r;
+	g->eps[0].ep.maxpacket=g->eps[1].ep.maxpacket=512U;
+	for(unsigned i=2;i<g->num_eps;i++){
+		dwc3_ep*ep=&g->eps[i];
+		if(!ep->ep.ops||!ep->configured||!ep->ep.desc)continue;
+		if((r=dwc3_hw_enable_ep_locked(ep,ep->ep.desc,ep->ep.comp_desc,DWC3_DEPCFG_ACTION_INIT))!=0)return r;
+	}
+	return 0;
+}
+
+static bool dwc3_endpoint_reserved(dwc3_gadget*g,unsigned physical){
+	fdt tree=of_node_get_fdt(&g->dev->of);
+	const uint8_t*property;
+	int length;
+	if(physical<2U||!tree)return false;
+	property=fdt_getprop(tree,g->dev->of.node,"snps,reserved-endpoints",&length);
+	if(!property||length<=0)return false;
+	for(int i=0;i<length;i++)if(property[i]==physical)return true;
+	return false;
+}
+
+static usb_speed dwc3_parse_maximum_speed(dwc3_gadget*g){
+	char*value=of_read_string(&g->dev->of,"maximum-speed",NULL);
+	usb_speed speed=g->hardware_max_speed;
+	if(value){
+		if(!strcmp(value,"full-speed"))speed=USB_SPEED_FULL;
+		else if(!strcmp(value,"high-speed"))speed=USB_SPEED_HIGH;
+		else if(!strcmp(value,"super-speed"))speed=USB_SPEED_SUPER;
+		else if(!strcmp(value,"super-speed-plus"))speed=USB_SPEED_SUPER_PLUS;
+		else dev_warn(g->dev,"ignoring unknown maximum-speed '%s'",value);
+		free(value);
+	}
+	if(speed>g->hardware_max_speed)speed=g->hardware_max_speed;
+	if(speed<USB_SPEED_FULL)speed=USB_SPEED_FULL;
+	return speed;
+}
+
+static int dwc3_initialize_endpoints(dwc3_gadget*g){
+	usb_ep*tail=NULL;
+	for(unsigned physical=0;physical<g->num_eps;physical++){
+		dwc3_ep*ep=&g->eps[physical];
+		unsigned number=physical>>1;
+		bool reserved=dwc3_endpoint_reserved(g,physical);
+		ep->gadget=g;
+		ep->physical=(uint8_t)physical;
+		ep->direction_in=(physical&1U)!=0;
+		snprintf(
+			ep->name,sizeof(ep->name),"ep%u%s",number,
+			ep->direction_in?"in":"out"
+		);
+		ep->ep.name=ep->name;
+		ep->ep.gadget=&g->gadget;
+		ep->ep.address=(uint8_t)(number|(ep->direction_in?USB_DIR_IN:0));
+		ep->ep.maxpacket_limit=physical<2U?512U:1024U;
+		ep->ep.max_streams=physical<2U?0U:16U;
+		if(physical<2U){
+			ep->ep.ops=&dwc3_ep0_ops;
+			ep->ep.caps.type_control=true;
+			ep->ep.caps.dir_in=ep->ep.caps.dir_out=true;
+			ep->desired_packet=512U;
+			ep->desired_mult=1U;
+			continue;
+		}
+		if(reserved)continue;
+		ep->ep.ops=&dwc3_ep_ops;
+		ep->ep.caps.type_iso=ep->ep.caps.type_bulk=
+			ep->ep.caps.type_int=true;
+		ep->ep.caps.dir_in=ep->direction_in;
+		ep->ep.caps.dir_out=!ep->direction_in;
+		ep->trbs=g->endpoint_trb_pool+(physical-2U)*DWC3_TRB_COUNT;
+		ep->trbs_dma=g->endpoint_trb_pool_dma+(dma_addr_t)(physical-2U)*sizeof(*ep->trbs)*DWC3_TRB_COUNT;
+		dwc3_init_trb_ring(ep);
+		if(tail)tail->next=&ep->ep;else g->gadget.endpoints=&ep->ep;
+		tail=&ep->ep;
+	}
+	g->gadget.ep0=&g->eps[0].ep;
+	return 0;
+}
+
+void dwc3_free_resources(dwc3_gadget*g){
+	if(!g)return;
+	if(g->endpoint_trb_pool){
+		dma_free_coherent(
+			g->dma_dev,g->endpoint_trb_pool_size,g->endpoint_trb_pool,
+			g->endpoint_trb_pool_dma
+		);
+		g->endpoint_trb_pool=NULL;
+	}
+	if(g->bounce){
+		dma_free_coherent(g->dma_dev,DWC3_BOUNCE_SIZE,g->bounce,g->bounce_dma);
+		g->bounce=NULL;
+	}
+	if(g->setup_buffer){
+		dma_free_coherent(g->dma_dev,DWC3_SETUP_BUFFER_SIZE,g->setup_buffer,g->setup_dma);
+		g->setup_buffer=NULL;
+	}
+	if(g->ep0_trbs){
+		dma_free_coherent(g->dma_dev,sizeof(*g->ep0_trbs)*2U,g->ep0_trbs,g->ep0_trbs_dma);
+		g->ep0_trbs=NULL;
+	}
+	if(g->event_buffer){
+		dma_free_coherent(g->dma_dev,DWC3_EVENT_BUFFER_SIZE,g->event_buffer,g->event_dma);
+		g->event_buffer=NULL;
+	}
+	if(g->event_cache){
+		free(g->event_cache);
+		g->event_cache=NULL;
+	}
+}
+
+dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
+	dwc3_gadget*g;
+	uint32_t mode;
+	int r;
+	if(unlikely(!dev||!base||length<DWC3_DEP_BASE(2)))return PSETERR(EINVAL);
+	if(unlikely(!(g=zalloc(sizeof(*g)))))return PSETERR(ENOMEM);
+	g->dev=dev;
+	g->dma_dev=dev;
+	if(dwc3_gadget_of_bool(dev,"linux,sysdev_is_parent")){
+		if(unlikely(!dev->parent)){
+			r=ENODEV;
+			goto fail;
+		}
+		g->dma_dev=dev->parent;
+	}
+	g->base=base;
+	g->length=length;
+	spinlock_init(&g->lock);
+	completion_init(&g->event_ready,"dwc3-event");
+	dev_verbose(dev,"DWC3 gadget: controller state allocated");
+	if(!dwc3_offset_valid(g,DWC3_GHWPARAMS9)&&!dwc3_offset_valid(g,DWC3_DEP_BASE(1))){
+		r=ERANGE;
+		goto fail;
+	}
+	g->snpsid=dwc3_readl(g,DWC3_GSNPSID);
+	dev_verbose(dev,"DWC3 gadget: GSNPSID read 0x%x",g->snpsid);
+	if(!dwc3_valid_id(g->snpsid)){
+		r=ENODEV;
+		goto fail;
+	}
+	g->revision=g->snpsid&0xffffU;
+	g->hwparams0=dwc3_readl(g,DWC3_GHWPARAMS0);
+	g->hwparams1=dwc3_readl(g,DWC3_GHWPARAMS1);
+	g->hwparams3=dwc3_readl(g,DWC3_GHWPARAMS3);
+	g->hwparams6=dwc3_readl(g,DWC3_GHWPARAMS6);
+	g->hwparams7=dwc3_readl(g,DWC3_GHWPARAMS7);
+	dev_verbose(dev,"DWC3 gadget: hardware parameters read");
+	mode=g->hwparams0&DWC3_GHWPARAMS0_MODE_MASK;
+	if(mode!=DWC3_GHWPARAMS0_MODE_GADGET&&mode!=DWC3_GHWPARAMS0_MODE_DRD){
+		r=ENOTSUP;
+		goto fail;
+	}
+	g->num_eps=DWC3_GHWPARAMS3_NUM_EPS(g->hwparams3);
+	g->num_in_eps=DWC3_GHWPARAMS3_NUM_IN_EPS(g->hwparams3);
+	if(g->num_eps<2U||g->num_eps>DWC3_MAX_ENDPOINTS||!g->num_in_eps||g->num_in_eps>g->num_eps){
+		r=EPROTO;
+		goto fail;
+	}
+	if(!dwc3_offset_valid(g,DWC3_DEPCMD(g->num_eps-1U))){
+		r=ERANGE;
+		goto fail;
+	}
+	dev_verbose(dev,"DWC3 gadget: %u endpoints detected",g->num_eps);
+	g->address_width=DWC3_GHWPARAMS0_AWIDTH(g->hwparams0);
+	if(g->address_width<32U)g->address_width=32U;
+	if(g->address_width>64U)g->address_width=64U;
+	g->hardware_max_speed=DWC3_GHWPARAMS3_SSPHY(g->hwparams3)?
+		(dwc3_classic(g)?USB_SPEED_SUPER:USB_SPEED_SUPER_PLUS):USB_SPEED_HIGH;
+	g->dis_u1_entry=dwc3_gadget_of_bool(dev,"snps,dis-u1-entry-quirk")||
+		dwc3_gadget_of_bool(dev,"snps,dis_u1_entry_quirk");
+	g->dis_u2_entry=dwc3_gadget_of_bool(dev,"snps,dis-u2-entry-quirk")||
+		dwc3_gadget_of_bool(dev,"snps,dis_u2_entry_quirk");
+	g->usb2_lpm_disabled=dwc3_gadget_of_bool(dev,"snps,usb2-gadget-lpm-disable");
+	g->dis_metastability=dwc3_gadget_of_bool(dev,"snps,dis-metastability-quirk")||
+		dwc3_gadget_of_bool(dev,"snps,dis_metastability_quirk");
+	g->mst_capable=((g->snpsid&DWC3_GSNPSID_MASK)>>16)==0x3332U&&
+		dwc3_offset_valid(g,DWC3_GHWPARAMS9)&&
+		(dwc3_readl(g,DWC3_GHWPARAMS9)&DWC3_GHWPARAMS9_DEV_MST);
+	dev_verbose(dev,"DWC3 gadget: DMA device %s",g->dma_dev->id);
+	g->event_buffer=dma_alloc_coherent(g->dma_dev,DWC3_EVENT_BUFFER_SIZE,&g->event_dma);
+	if(!g->event_buffer){
+		r=ENOMEM;
+		goto fail;
+	}
+	g->event_cache=zalloc(DWC3_EVENT_BUFFER_SIZE);
+	if(!g->event_cache){
+		r=ENOMEM;
+		goto fail;
+	}
+	memzero(g->event_buffer,DWC3_EVENT_BUFFER_SIZE);
+	g->ep0_trbs=dma_alloc_coherent(g->dma_dev,sizeof(*g->ep0_trbs)*2U,&g->ep0_trbs_dma);
+	if(!g->ep0_trbs){
+		r=ENOMEM;
+		goto fail;
+	}
+	g->setup_buffer=dma_alloc_coherent(g->dma_dev,DWC3_SETUP_BUFFER_SIZE,&g->setup_dma);
+	if(!g->setup_buffer){
+		r=ENOMEM;
+		goto fail;
+	}
+	g->bounce=dma_alloc_coherent(g->dma_dev,DWC3_BOUNCE_SIZE,&g->bounce_dma);
+	if(!g->bounce){
+		r=ENOMEM;
+		goto fail;
+	}
+	g->endpoint_trb_pool_size=(size_t)(g->num_eps-2U)*sizeof(*g->endpoint_trb_pool)*DWC3_TRB_COUNT;
+	g->endpoint_trb_pool=dma_alloc_coherent(
+		g->dma_dev,g->endpoint_trb_pool_size,&g->endpoint_trb_pool_dma
+	);
+	if(!g->endpoint_trb_pool){
+		r=ENOMEM;
+		goto fail;
+	}
+	dev_verbose(dev,"DWC3 gadget: DMA resources allocated");
+	if(
+		!dwc3_dma_fits(g,g->event_dma,DWC3_EVENT_BUFFER_SIZE)||
+		!dwc3_dma_fits(g,g->ep0_trbs_dma,sizeof(*g->ep0_trbs)*2U)||
+		!dwc3_dma_fits(g,g->setup_dma,DWC3_SETUP_BUFFER_SIZE)||
+		!dwc3_dma_fits(g,g->bounce_dma,DWC3_BOUNCE_SIZE)||
+		!dwc3_dma_fits(g,g->endpoint_trb_pool_dma,g->endpoint_trb_pool_size)
+	){
+		r=EOVERFLOW;
+		goto fail;
+	}
+	if(
+		((uintptr_t)g->endpoint_trb_pool&(DWC3_TRB_ALIGNMENT-1U))||
+		(g->endpoint_trb_pool_dma&(DWC3_TRB_ALIGNMENT-1U))
+	){
+		r=EFAULT;
+		goto fail;
+	}
+	g->gadget.ops=&dwc3_gadget_ops;
+	g->gadget.controller_data=g;
+	g->gadget.max_speed=dwc3_parse_maximum_speed(g);
+	snprintf(g->name,sizeof(g->name),"%s-gadget",dev->id[0]?dev->id:"dwc3");
+	g->gadget.name=g->name;
+	if((r=dwc3_initialize_endpoints(g))!=0)goto fail;
+	if((r=usb_add_gadget_udc(dev,&g->gadget))!=0)goto fail;
+	dev_info(
+		dev,
+		"DWC3 UDC %x.%04x: %u physical endpoints, %u IN, %u-bit DMA",
+		(g->snpsid&DWC3_GSNPSID_MASK)>>16,
+		g->revision,
+		g->num_eps,
+		g->num_in_eps,
+		g->address_width
+	);
+	return g;
+fail:
+	dwc3_free_resources(g);
+	free(g);
+	errno=r;
+	return NULL;
+}

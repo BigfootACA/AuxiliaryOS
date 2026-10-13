@@ -1,0 +1,293 @@
+#define TAG "dwc3-host"
+#include"dwc3-host.h"
+
+static bool dwc3_is_qcom_controller(device*dev){
+	if(!dev)return false;
+	return of_is_compatible(&dev->of,"qcom,snps-dwc3")||
+		of_is_compatible(&dev->of,"qcom,dwc3")||
+		of_is_compatible(&dev->of,"qcom,sdm845-dwc3")||
+		of_is_compatible(&dev->of,"qcom,dwc-usb3-msm");
+}
+
+static device*dwc3_legacy_extcon_source(device*dev){
+	if(!dev)return NULL;
+	if(dwc3_of_bool(dev,"extcon"))return dev;
+	if(dev->parent&&dwc3_of_bool(dev->parent,"extcon"))return dev->parent;
+	return NULL;
+}
+
+static int dwc3_role_set(usb_role_switch*sw,usb_role role){
+	return dwc3_apply_role(usb_role_switch_get_drvdata(sw),role);
+}
+
+static usb_role dwc3_role_get(usb_role_switch*sw){
+	dwc3_host*host=usb_role_switch_get_drvdata(sw);
+	usb_role role=USB_ROLE_NONE;
+	if(!host)return role;
+	if(mutex_lock_uninterruptible(&host->role_lock)!=0)return role;
+	role=host->current_role;
+	mutex_unlock(&host->role_lock);
+	return role;
+}
+
+static int dwc3_connector_worker(void*arg){
+	dwc3_host*host=arg;
+	if(!host)return EINVAL;
+	while(!__atomic_load_n(&host->role_stopping,__ATOMIC_ACQUIRE)){
+		if(!host->connector_switch&&host->legacy_extcon){
+			device*source=dwc3_legacy_extcon_source(host->dev);
+			errno=0;
+			if(source)host->connector_switch=usb_role_switch_get(source);
+			errno=0;
+		}
+		if(host->connector_switch){
+			usb_role role=usb_role_switch_get_role(host->connector_switch);
+			int r=dwc3_apply_role(host,role);
+			if(r&&r!=ENODEV&&r!=EINTR&&!__atomic_load_n(&host->role_stopping,__ATOMIC_ACQUIRE))
+				dev_warn(host->dev,"failed to follow Type-C role %s: %s",usb_role_string(role),strerror(r));
+		}
+		if(!__atomic_load_n(&host->role_stopping,__ATOMIC_ACQUIRE))
+			(void)wait_queue_wait_timeout(&host->role_wait,100);
+	}
+	return 0;
+}
+
+static int dwc3_start_connector_monitor(dwc3_host*host){
+	int r;
+	if(!host||(!host->connector_switch&&!host->legacy_extcon))return 0;
+	__atomic_store_n(&host->role_stopping,false,__ATOMIC_RELEASE);
+	host->role_task=task_create_kernel_ex("dwc3-typec-role",dwc3_connector_worker,host,TASK_PRIORITY_DEFAULT,false);
+	if(!host->role_task)return errno?:ENOMEM;
+	if((r=task_start(host->role_task))!=0){
+		task_free(host->role_task);
+		host->role_task=NULL;
+		return r;
+	}
+	return 0;
+}
+
+static int dwc3_stop_connector_monitor(dwc3_host*host){
+	task*worker;
+	int r;
+	if(!host||(worker=host->role_task)==NULL)return 0;
+	__atomic_store_n(&host->role_stopping,true,__ATOMIC_RELEASE);
+	(void)wait_queue_wake_all(&host->role_wait);
+	do{
+		r=task_join(worker,NULL);
+	}while(r==EINTR);
+	if(!r)host->role_task=NULL;
+	return r;
+}
+
+int dwc3_get_initial_role(device*dev,usb_role*role,bool*dynamic,bool*legacy_extcon){
+	char*mode,*default_mode;
+	bool role_switch;
+	if(unlikely(!dev||!role||!dynamic||!legacy_extcon))RET(EINVAL);
+	*dynamic=false;
+	*legacy_extcon=false;
+	role_switch=dwc3_of_bool(dev,"usb-role-switch");
+	mode=of_read_string(&dev->of,"dr_mode",NULL);
+	if(mode&&!strcmp(mode,"host"))*role=USB_ROLE_HOST;
+	else if(mode&&!strcmp(mode,"peripheral"))*role=USB_ROLE_DEVICE;
+	else if(!mode||!strcmp(mode,"otg")){
+		*legacy_extcon=!role_switch&&dwc3_legacy_extcon_source(dev)!=NULL;
+		*dynamic=role_switch||*legacy_extcon;
+		if(*legacy_extcon)*role=USB_ROLE_DEVICE;
+		else if(role_switch){
+			*dynamic=true;
+			*role=USB_ROLE_DEVICE;
+			default_mode=of_read_string(&dev->of,"role-switch-default-mode",NULL);
+			if(default_mode&&!strcmp(default_mode,"host"))
+				*role=USB_ROLE_HOST;
+			else if(default_mode&&strcmp(default_mode,"peripheral")){
+				free(default_mode);
+				free(mode);
+				RET(EINVAL);
+			}
+			free(default_mode);
+		}else *role=USB_ROLE_DEVICE;
+	}else{
+		free(mode);
+		RET(EINVAL);
+	}
+	free(mode);
+	return 0;
+}
+
+static int dwc3_host_probe(device*dev){
+	dwc3_host*host;
+	device*connector_dev=NULL;
+	device_mem*memory;
+	usb_role_switch_desc role_desc;
+	usb_role initial_role,requested_role;
+	int requested_orientation;
+	bool dynamic,legacy_extcon;
+	int cleanup,r;
+	log_verbose("dwc3 host probe entry");
+	if(unlikely(!dev||!(memory=dev->res)||!(host=dev->data)))RET(EINVAL);
+	log_verbose("dwc3 host probe state ready");
+	dev_verbose(dev,"host probe: resource length 0x%zx",(size_t)memory->length);
+	if(memory->next||!memory->length||memory->length>SIZE_MAX||memory->base>UINTN_MAX)return ERANGE;
+	if(memory->base>(uint64_t)UINTN_MAX-memory->length)return EOVERFLOW;
+	memzero(host,sizeof(*host));
+	host->dev=dev;
+	host->base=(uint8_t*)(uintn_t)memory->base;
+	host->length=(size_t)memory->length;
+	host->current_orientation=-1;
+	mutex_init(&host->role_lock,dev->id);
+	host->role_wait=(wait_queue)wait_queue_initiator("dwc3-typec-role");
+	if((r=dwc3_get_initial_role(dev,&initial_role,&dynamic,&legacy_extcon))!=0)return r;
+	host->legacy_extcon=legacy_extcon;
+	dev_verbose(dev,"host probe: initial role %s dynamic=%u legacy-extcon=%u",usb_role_string(initial_role),dynamic,legacy_extcon);
+	if(legacy_extcon)connector_dev=dwc3_legacy_extcon_source(dev);
+	if(connector_dev){
+		errno=0;
+		host->connector_switch=usb_role_switch_get(connector_dev);
+		if(!host->connector_switch)return errno?:EPROBE_DEFER;
+		errno=0;
+	}
+	requested_role=host->connector_switch?usb_role_switch_get_role(host->connector_switch):initial_role;
+	requested_orientation=host->connector_switch?usb_role_switch_get_orientation(host->connector_switch):-1;
+	dev_verbose(dev,"host probe: requested role %s",usb_role_string(requested_role));
+	r=usb_hcd_resources_prepare_mode_ext(
+		dev,
+		&host->resources,
+		dwc3_phy_names,
+		ARRAY_SIZE(dwc3_phy_names),
+		dwc3_role_phy_mode(requested_role),
+		dwc3_phy_orientation_submode(requested_orientation),
+		false
+	);
+	dev_verbose(dev,"host probe: platform resources returned %d",r);
+	if(r){
+		if(host->connector_switch){
+			usb_role_switch_put(host->connector_switch);
+			host->connector_switch=NULL;
+		}
+		return r;
+	}
+	host->resources_ready=true;
+	host->qcom=dwc3_is_qcom_controller(dev);
+	if(host->qcom){
+		dev_verbose(dev,"host probe: prepare Qualcomm core");
+		r=dwc3_qcom_prepare(dev,&host->resources,host->base,host->length);
+		if(r)goto fail;
+		r=qcom_dwc3_interconnect_prepare(dev,&host->interconnect);
+		if(r)goto fail;
+	}
+	dev_verbose(dev,"host probe: prepare DWC3 core");
+	r=dwc3_prepare_core(dev,host->base,host->length,requested_role);
+	if(r)goto fail;
+	host->role_dirty=true;
+	if(dynamic||initial_role==USB_ROLE_DEVICE){
+		host->gadget=dwc3_gadget_create(dev,host->base,host->length);
+		if(!host->gadget){
+			r=errno?:EIO;
+			goto fail;
+		}
+	}
+	if((r=dwc3_apply_role(host,requested_role))!=0)goto fail;
+	dev_verbose(dev,"host probe: role applied");
+	if(dynamic&&!legacy_extcon){
+		role_desc=(usb_role_switch_desc){
+			.name=dev->id,
+			.set=dwc3_role_set,
+			.get=dwc3_role_get,
+			.driver_data=host,
+		};
+		host->role_switch=usb_role_switch_register(dev,&role_desc);
+		if(!host->role_switch){
+			r=errno?:EIO;
+			goto fail;
+		}
+	}
+	if((r=dwc3_start_connector_monitor(host))!=0)goto fail;
+	if(host->xhci_active)
+		dev_info(dev,"DWC3 host using xHCI %x.%02x",host->xhci.version>>8,host->xhci.version&0xff);
+	else dev_info(dev,"DWC3 initialized in %s role",usb_role_string(host->current_role));
+	return 0;
+fail:
+	if((cleanup=dwc3_stop_connector_monitor(host))!=0){
+		dev->remove_pending=true;
+		return cleanup;
+	}
+	if(host->role_switch){
+		usb_role_switch_unregister(host->role_switch);
+		host->role_switch=NULL;
+	}
+	host->removing=true;
+	if(host->resources_ready&&(cleanup=dwc3_apply_role(host,USB_ROLE_NONE))!=0){
+		dev->remove_pending=true;
+		return cleanup;
+	}
+	if(host->gadget){
+		if((cleanup=dwc3_gadget_destroy(host->gadget))!=0){
+			dev->remove_pending=true;
+			return cleanup;
+		}
+		host->gadget=NULL;
+	}
+	qcom_dwc3_interconnect_release(&host->interconnect);
+	if(host->connector_switch){
+		usb_role_switch_put(host->connector_switch);
+		host->connector_switch=NULL;
+	}
+	if(host->resources_ready){
+		usb_hcd_resources_release(&host->resources);
+		host->resources_ready=false;
+	}
+	return r;
+}
+
+static int dwc3_host_remove(device*dev){
+	dwc3_host*host;
+	int r;
+	if(unlikely(!dev||!(host=dev->data)))RET(EINVAL);
+	if((r=mutex_lock_uninterruptible(&host->role_lock))!=0)return r;
+	host->removing=true;
+	mutex_unlock(&host->role_lock);
+	if((r=dwc3_stop_connector_monitor(host))!=0)return r;
+	if(host->role_switch){
+		usb_role_switch_unregister(host->role_switch);
+		host->role_switch=NULL;
+	}
+	if((r=dwc3_apply_role(host,USB_ROLE_NONE))!=0)return r;
+	if(host->gadget){
+		if((r=dwc3_gadget_destroy(host->gadget))!=0)return r;
+		host->gadget=NULL;
+	}
+	qcom_dwc3_interconnect_release(&host->interconnect);
+	if(host->connector_switch){
+		usb_role_switch_put(host->connector_switch);
+		host->connector_switch=NULL;
+	}
+	if(host->resources_ready){
+		usb_hcd_resources_release(&host->resources);
+		host->resources_ready=false;
+	}
+	return 0;
+}
+
+static of_match dwc3_host_of_match[]={
+	{"qcom,snps-dwc3",NULL},
+	{"snps,dwc3",NULL},
+	{"synopsys,dwc3",NULL},
+	{NULL,NULL},
+};
+
+static driver dwc3_host_driver={
+	.id="dwc3-host",
+	.name="Synopsys DWC3 host controller",
+	.type=DRIVER_GENERIC,
+	.probe=dwc3_host_probe,
+	.remove=dwc3_host_remove,
+	.data_size=sizeof(dwc3_host),
+	.of=dwc3_host_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
+};
+
+REGISTER_DRIVER(dwc3_host_driver);
