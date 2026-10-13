@@ -1,0 +1,18 @@
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-spmi-gpio/Makefile
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-msm/Makefile
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sdm845-data/Makefile
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc7280-data/Makefile
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sc8280xp-data/Makefile
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sm8250-data/Makefile
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-sm8750-data/Makefile
+include $(TOPDIR)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi/Makefile
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-milos.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-sdm660.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-sdm670.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-sm4250.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-sm6115.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-sm8250.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-sm8450.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-sm8550.c.o
+target-kernel-drivers-connections-pinctrl-qcom += $(O)/kernel/drivers/connections/pinctrl/qcom/qcom-lpass-lpi-sm8650.c.o
+$(O)/kernel/drivers/connections/pinctrl/qcom/builtin.a: $(target-kernel-drivers-connections-pinctrl-qcom)
