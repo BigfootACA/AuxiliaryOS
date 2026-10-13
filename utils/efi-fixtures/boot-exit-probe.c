@@ -5,6 +5,10 @@
 /* More than one firmware table chunk is needed for this64MiB growth. */
 #define EFI_EXIT_GROWTH_PAGES (64U*1024U*1024U/4096U+3U)
 
+typedef enum efi_exit_trace_workload{
+	EFI_EXIT_TRACE_SERVICE_FLOOD=2048,
+}efi_exit_trace_workload;
+
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
 	const uint8_t*in=source;
@@ -49,5 +53,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(boot->exit_boot_services(image,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
 	status=boot->free_pool(map);
 	if(status!=EFI_SUCCESS)return status;
+	/* Ordinary console/time polling after a failed boot exit must not evict
+	 * its dedicated diagnostic stages. These are actual guest SVC calls. */
+	for(unsigned i=0;i<EFI_EXIT_TRACE_SERVICE_FLOOD;i++){
+		if(boot->stall(0)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	}
 	return system->con_stdout->output_string(system->con_stdout,L"EFI boot exit validation and cancellation probe passed\r\n");
 }

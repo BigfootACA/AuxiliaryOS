@@ -67,6 +67,7 @@ typedef struct efi_service_trace_call{
 }efi_service_trace_call;
 
 #define EFI_SERVICE_TRACE_CAPACITY 1024U
+#define EFI_HANDOFF_TRACE_CAPACITY 128U
 
 /* Optional fixed storage: observing a call never allocates, logs or changes
  * Runtime state. ENTER sequence doubles as the immutable matching call id. */

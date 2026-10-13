@@ -20,6 +20,9 @@ static spinlock trace_lock=spinlock_initiator;
 static uint64_t trace_sequence;
 /* Debuggers observe this storage without a C reader; retain the writes in LTO. */
 static volatile efi_service_trace_record trace_records[EFI_SERVICE_TRACE_CAPACITY];
+/* Console/time polling must not evict the last boot-exit failure stages. */
+static uint64_t handoff_trace_sequence;
+static volatile efi_service_trace_record handoff_trace_records[EFI_HANDOFF_TRACE_CAPACITY];
 
 static void variable_name(efi_execution*image,efi_service_trace_record*record,const cpu_context_aarch64*cpu){
 	if(record->service!=EFI_SVC_GET_VARIABLE&&record->service!=EFI_SVC_SET_VARIABLE)return;
@@ -36,6 +39,11 @@ static uint64_t append(efi_service_trace_record*record){
 	record->sequence=trace_sequence+1;
 	if(record->phase==EFI_SERVICE_TRACE_ENTER)record->call=record->sequence;
 	trace_records[(record->sequence-1)%EFI_SERVICE_TRACE_CAPACITY]=*record;
+	if(record->phase==EFI_SERVICE_TRACE_HANDOFF){
+		uint64_t sequence=handoff_trace_sequence+1;
+		handoff_trace_records[(sequence-1)%EFI_HANDOFF_TRACE_CAPACITY]=*record;
+		__atomic_store_n(&handoff_trace_sequence,sequence,__ATOMIC_RELEASE);
+	}
 	/* Publish the count after the payload, so a halted debugger never
 	 * interprets an unfinished slot as the newest complete record. */
 	__atomic_store_n(&trace_sequence,record->sequence,__ATOMIC_RELEASE);
