@@ -1,0 +1,347 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Qualcomm IP Accelerator platform and downstream SMMU context setup.
+ */
+
+#define TAG "qcom-ipa"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<libfdt.h>
+#include<kernel/core/log.h>
+#include<kernel/core/of.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/dma.h>
+#include<kernel/soc/iommu.h>
+
+#define IPA_SDM845_HW_VERSION 0x0dU
+#define IPA_SDM845_CORE_RATE 75000000ULL
+#define IPA_DOWNSTREAM_WRAPPER_SIZE 0x34000U
+#define IPA_DOWNSTREAM_REG_OFFSET 0x40000U
+#define IPA_REGISTER_SIZE 0x7000U
+#define IPA_SHARED_SIZE 0x2000U
+#define GSI_MIN_REGISTER_SIZE 0x2c000U
+
+#define IPA_VERSION_OFFSET 0x34U
+#define IPA_QSB_MAX_WRITES_OFFSET 0x74U
+#define IPA_QSB_MAX_READS_OFFSET 0x78U
+#define IPA_BCR_OFFSET 0x1d0U
+#define IPA_COUNTER_CFG_OFFSET 0x1f0U
+#define IPA_IDLE_INDICATION_CFG_OFFSET 0x220U
+
+#define IPA_SDM845_BCR 0x3bU
+#define IPA_SDM845_QSB_MAX_WRITES 0x48U
+#define IPA_SDM845_QSB_MAX_READS 0xc8U
+#define IPA_SDM845_COUNTER_CFG 0xf0U
+#define IPA_SDM845_IDLE_DEBOUNCE 0x100U
+
+typedef struct ipa_profile{
+	bool downstream_wrapper;
+}ipa_profile;
+
+typedef struct ipa_hw{
+	device*dev;
+	clk*core_clock;
+	uint8_t*ipa_base;
+	uint8_t*shared_base;
+	uint8_t*gsi_base;
+	size_t ipa_size;
+	size_t shared_size;
+	size_t gsi_size;
+	uint32_t version;
+	uint32_t hardware_version;
+	bool clock_enabled;
+	bool configured;
+}ipa_hw;
+
+typedef struct ipa_smmu_profile{
+	const char*name;
+	bool require_iova_range;
+}ipa_smmu_profile;
+
+typedef struct ipa_smmu_mapping{
+	uint64_t iova;
+	size_t size;
+}ipa_smmu_mapping;
+
+typedef struct ipa_smmu_context{
+	device*dev;
+	const ipa_smmu_profile*profile;
+	ipa_smmu_mapping*mappings;
+	unsigned mapping_count;
+	uint64_t iova_start;
+	uint64_t iova_size;
+}ipa_smmu_context;
+
+static const ipa_smmu_profile ipa_smmu_ap_profile={.name="AP",.require_iova_range=true};
+static const ipa_smmu_profile ipa_smmu_wlan_profile={.name="WLAN"};
+static const ipa_smmu_profile ipa_smmu_uc_profile={.name="uC",.require_iova_range=true};
+static const ipa_profile ipa_downstream_profile={.downstream_wrapper=true};
+static const ipa_profile ipa_mainline_profile={.downstream_wrapper=false};
+
+static device_mem*ipa_find_resource(device*dev,uint64_t real){
+	for(device_mem*resource=dev?dev->res:NULL;resource;resource=resource->next)
+		if(resource->real==real)return resource;
+	return NULL;
+}
+
+static int ipa_get_resources(device*dev,const ipa_profile*profile,ipa_hw*ipa){
+	device_mem*first,*second,*third,*registers;
+	uint64_t register_real;
+	if(unlikely(!dev||!profile||!ipa||!(first=dev->res)||!(second=first->next)))return EINVAL;
+	if(profile->downstream_wrapper){
+		if(first->length<IPA_DOWNSTREAM_WRAPPER_SIZE||second->length<GSI_MIN_REGISTER_SIZE)return ERANGE;
+		register_real=first->real+IPA_DOWNSTREAM_REG_OFFSET;
+		if(register_real<first->real)return EOVERFLOW;
+		registers=ipa_find_resource(dev,register_real);
+		if(!registers&&(registers=device_mem_add(dev,(uintptr_t)register_real,IPA_REGISTER_SIZE+IPA_SHARED_SIZE))==NULL)
+			return errno?:ENOMEM;
+		if(registers->length<IPA_REGISTER_SIZE+IPA_SHARED_SIZE)return ERANGE;
+		ipa->ipa_base=(uint8_t*)(uintptr_t)registers->base;
+		ipa->shared_base=ipa->ipa_base+IPA_REGISTER_SIZE;
+		ipa->gsi_base=(uint8_t*)(uintptr_t)second->base;
+		ipa->ipa_size=IPA_REGISTER_SIZE;
+		ipa->shared_size=IPA_SHARED_SIZE;
+		ipa->gsi_size=(size_t)second->length;
+		return 0;
+	}
+	if(!(third=second->next)||first->length<IPA_REGISTER_SIZE||second->length<IPA_SHARED_SIZE||third->length<GSI_MIN_REGISTER_SIZE)
+		return ERANGE;
+	ipa->ipa_base=(uint8_t*)(uintptr_t)first->base;
+	ipa->shared_base=(uint8_t*)(uintptr_t)second->base;
+	ipa->gsi_base=(uint8_t*)(uintptr_t)third->base;
+	ipa->ipa_size=(size_t)first->length;
+	ipa->shared_size=(size_t)second->length;
+	ipa->gsi_size=(size_t)third->length;
+	return 0;
+}
+
+static int ipa_enable_power(device*dev,const ipa_profile*profile,ipa_hw*ipa){
+	int r;
+	if(profile->downstream_wrapper)ipa->core_clock=clk_get_by_name(dev,"ipa");
+	else ipa->core_clock=clk_get(dev,"core");
+	if(!ipa->core_clock){
+		r=errno?:EPROBE_DEFER;
+		if(profile->downstream_wrapper&&r==ENOENT)r=EPROBE_DEFER;
+		return r;
+	}
+	r=clk_set_rate(ipa->core_clock,IPA_SDM845_CORE_RATE);
+	if(r&&r!=ENOTSUP)goto fail;
+	if((r=clk_prepare_enable(ipa->core_clock))!=0)goto fail;
+	ipa->clock_enabled=true;
+	return 0;
+fail:
+	clk_put(ipa->core_clock);
+	ipa->core_clock=NULL;
+	return r;
+}
+
+static int ipa_configure_sdm845(ipa_hw*ipa){
+	uint32_t version;
+	if(unlikely(!ipa||!ipa->clock_enabled||!ipa->ipa_base||ipa->ipa_size<IPA_REGISTER_SIZE))return EINVAL;
+	version=mmio_read32(ipa->ipa_base+IPA_VERSION_OFFSET);
+	if(!version||version==UINT32_MAX)return ENODEV;
+	mmio_write32(ipa->ipa_base+IPA_BCR_OFFSET,IPA_SDM845_BCR);
+	mmio_write32(ipa->ipa_base+IPA_QSB_MAX_WRITES_OFFSET,IPA_SDM845_QSB_MAX_WRITES);
+	mmio_write32(ipa->ipa_base+IPA_QSB_MAX_READS_OFFSET,IPA_SDM845_QSB_MAX_READS);
+	mmio_write32(ipa->ipa_base+IPA_COUNTER_CFG_OFFSET,IPA_SDM845_COUNTER_CFG);
+	mmio_write32(ipa->ipa_base+IPA_IDLE_INDICATION_CFG_OFFSET,IPA_SDM845_IDLE_DEBOUNCE);
+	if(mmio_read32(ipa->ipa_base+IPA_BCR_OFFSET)!=IPA_SDM845_BCR)return EIO;
+	ipa->hardware_version=version;
+	ipa->configured=true;
+	return 0;
+}
+
+static int ipa_probe(device*dev){
+	ipa_hw*ipa;
+	const ipa_profile*profile;
+	fdt tree;
+	uint32_t version;
+	int r;
+	if(
+		unlikely(
+			!dev||!(ipa=dev->data)||!dev->of.match||
+			!(profile=dev->of.match->data)
+		)
+	)return EINVAL;
+	if(profile->downstream_wrapper){
+		if(of_read_u32(&dev->of,"qcom,ipa-hw-ver",&version)!=0)return EINVAL;
+	}else version=IPA_SDM845_HW_VERSION;
+	if(version!=IPA_SDM845_HW_VERSION)return ENOTSUP;
+	memzero(ipa,sizeof(*ipa));
+	ipa->dev=dev;
+	ipa->version=version;
+	if((r=ipa_enable_power(dev,profile,ipa))!=0)return r;
+	if((r=ipa_get_resources(dev,profile,ipa))!=0)goto fail;
+	if((r=ipa_configure_sdm845(ipa))!=0)goto fail;
+	tree=of_node_get_fdt(&dev->of);
+	if(tree&&fdt_getprop(tree,dev->of.node,"qcom,use-64-bit-dma-mask",NULL))
+		if((r=dma_set_mask_and_coherent(dev,UINT64_MAX))!=0)goto fail;
+	dev_info(
+		dev,"Qualcomm IPA 3.5.1 hardware %#x configured with 75 MHz RPMh vote",
+		ipa->hardware_version
+	);
+	return 0;
+fail:
+	if(ipa->clock_enabled)clk_disable_unprepare(ipa->core_clock);
+	clk_put(ipa->core_clock);
+	memzero(ipa,sizeof(*ipa));
+	return r;
+}
+
+static int ipa_remove(device*dev){
+	ipa_hw*ipa=dev?dev->data:NULL;
+	if(unlikely(!ipa))return EINVAL;
+	if(ipa->clock_enabled)clk_disable_unprepare(ipa->core_clock);
+	clk_put(ipa->core_clock);
+	memzero(ipa,sizeof(*ipa));
+	return 0;
+}
+
+static int ipa_smmu_read_range(ipa_smmu_context*context){
+	uint32_t start,size;
+	int count;
+	count=of_count_u32(&context->dev->of,"qcom,iova-mapping");
+	if(count==-FDT_ERR_NOTFOUND)return context->profile->require_iova_range?EINVAL:0;
+	if(count!=2)return EINVAL;
+	if(
+		of_read_u32_index(&context->dev->of,"qcom,iova-mapping",0,&start)!=0||
+		of_read_u32_index(&context->dev->of,"qcom,iova-mapping",1,&size)!=0||
+		!size||start>UINT32_MAX-size
+	)return EINVAL;
+	context->iova_start=start;
+	context->iova_size=size;
+	return 0;
+}
+
+static int ipa_smmu_page_mapping(
+	uint32_t raw_iova,uint32_t raw_paddr,uint32_t raw_size,
+	uint64_t*iova,uint64_t*paddr,size_t*size
+){
+	uint64_t offset=raw_paddr&(PAGE_SIZE-1U);
+	uint64_t total;
+	if(unlikely(!raw_size||!iova||!paddr||!size))return EINVAL;
+	if((raw_iova&(PAGE_SIZE-1U))!=offset)return EINVAL;
+	total=(uint64_t)raw_size+offset;
+	if(total>SIZE_MAX||total>UINT64_MAX-(PAGE_SIZE-1U))return EOVERFLOW;
+	*iova=(uint64_t)raw_iova-offset;
+	*paddr=(uint64_t)raw_paddr-offset;
+	*size=(size_t)((total+(PAGE_SIZE-1U))&~(PAGE_SIZE-1U));
+	return 0;
+}
+
+static void ipa_smmu_unmap_all(ipa_smmu_context*context){
+	while(context&&context->mapping_count){
+		ipa_smmu_mapping*mapping=&context->mappings[context->mapping_count-1U];
+		if(iommu_unmap_device(context->dev,mapping->iova,mapping->size)!=mapping->size)
+			dev_error(context->dev,"failed to unmap %s context IOVA 0x%"FMT_H64,context->profile->name,mapping->iova);
+		context->mapping_count--;
+	}
+	free(context?context->mappings:NULL);
+	if(context)context->mappings=NULL;
+}
+
+static int ipa_smmu_map_additional(ipa_smmu_context*context){
+	uint32_t raw_iova,raw_paddr,raw_size;
+	int count,r;
+	count=of_count_u32(&context->dev->of,"qcom,additional-mapping");
+	if(count==-FDT_ERR_NOTFOUND)return 0;
+	if(count<=0||count%3)return EINVAL;
+	if((size_t)(count/3)>SIZE_MAX/sizeof(*context->mappings))return EOVERFLOW;
+	context->mappings=zalloc((size_t)(count/3)*sizeof(*context->mappings));
+	if(unlikely(!context->mappings))return ENOMEM;
+	for(int index=0;index<count;index+=3){
+		uint64_t iova,paddr;
+		size_t size;
+		if(
+			of_read_u32_index(&context->dev->of,"qcom,additional-mapping",index,&raw_iova)!=0||
+			of_read_u32_index(&context->dev->of,"qcom,additional-mapping",index+1,&raw_paddr)!=0||
+			of_read_u32_index(&context->dev->of,"qcom,additional-mapping",index+2,&raw_size)!=0
+		){
+			r=EINVAL;
+			goto fail;
+		}
+		if((r=ipa_smmu_page_mapping(raw_iova,raw_paddr,raw_size,&iova,&paddr,&size))!=0)goto fail;
+		if((r=iommu_map_device(context->dev,iova,paddr,size,IOMMU_READ|IOMMU_WRITE))!=0)goto fail;
+		context->mappings[context->mapping_count++]=(ipa_smmu_mapping){.iova=iova,.size=size};
+	}
+	return 0;
+fail:
+	ipa_smmu_unmap_all(context);
+	return r;
+}
+
+static int ipa_smmu_probe(device*dev){
+	ipa_smmu_context*context;
+	const ipa_smmu_profile*profile;
+	int r;
+	if(unlikely(!dev||!(context=dev->data)||!dev->of.match||!(profile=dev->of.match->data)))return EINVAL;
+	memzero(context,sizeof(*context));
+	context->dev=dev,context->profile=profile;
+	if(!iommu_device_is_attached(dev))return ENODEV;
+	if((r=dma_set_mask_and_coherent(dev,UINT64_MAX))!=0)return r;
+	if((r=ipa_smmu_read_range(context))!=0)return r;
+	if((r=ipa_smmu_map_additional(context))!=0)return r;
+	dev_info(
+		dev,"Qualcomm IPA %s SMMU context ready%s",
+		profile->name,context->iova_size?" with private IOVA range":""
+	);
+	return 0;
+}
+
+static int ipa_smmu_remove(device*dev){
+	ipa_smmu_context*context=dev?dev->data:NULL;
+	if(unlikely(!context))return EINVAL;
+	ipa_smmu_unmap_all(context);
+	memzero(context,sizeof(*context));
+	return 0;
+}
+
+static const of_match ipa_of_match[]={
+	{"qcom,ipa",&ipa_downstream_profile},
+	{"qcom,sdm845-ipa",&ipa_mainline_profile},
+	{NULL,NULL},
+};
+
+static const of_match ipa_smmu_of_match[]={
+	{"qcom,ipa-smmu-ap-cb",&ipa_smmu_ap_profile},
+	{"qcom,ipa-smmu-wlan-cb",&ipa_smmu_wlan_profile},
+	{"qcom,ipa-smmu-uc-cb",&ipa_smmu_uc_profile},
+	{NULL,NULL},
+};
+
+static driver ipa_driver={
+	.id="qcom-ipa",
+	.name="Qualcomm IP Accelerator",
+	.type=DRIVER_NET,
+	.data_size=sizeof(ipa_hw),
+	.of=(of_match*)ipa_of_match,
+	.features={.mmio=true,.irq=true},
+	.probe=ipa_probe,
+	.remove=ipa_remove,
+};
+
+static driver ipa_smmu_driver={
+	.id="qcom-ipa-smmu",
+	.name="Qualcomm IPA SMMU context bank",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(ipa_smmu_context),
+	.of=(of_match*)ipa_smmu_of_match,
+	.probe=ipa_smmu_probe,
+	.remove=ipa_smmu_remove,
+};
+
+REGISTER_DRIVER(ipa_driver);
+REGISTER_DRIVER(ipa_smmu_driver);
