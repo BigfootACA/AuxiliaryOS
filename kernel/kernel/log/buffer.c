@@ -22,16 +22,17 @@
 #include<time.h>
 #include<errno.h>
 #include<list.h>
-#include<kernel/log.h>
+#include<kernel/core/log.h>
 #include<value.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/cmdline.h>
-#include<kernel/debugging.h>
-#include<kernel/timer.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/debugging.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/spinlock.h>
 #include<platform.h>
+#include "log-private.h"
 
 #define LOG_ITEM_MAGIC 0xea0a334e
 
@@ -89,13 +90,11 @@ static spinlock flush_lock=spinlock_initiator;
 static spinlock emit_lock=spinlock_initiator;
 static uintn_t emit_owner=UINTN_MAX;
 static list_ext*flush_cb=NULL;
-static log_level min_level=LOG_DEBUG;
+static log_level min_level=LOG_INFO;
 static uint64_t features=\
 	LOG_FEATURE_SHOW_TIME|\
 	LOG_FEATURE_SHOW_LEVEL|\
-	LOG_FEATURE_FAST_FLUSH|\
 	LOG_FEATURE_REFLUSH;
-
 #define LOG_RING_OFF(_p) ((size_t)((_p)%(LOG_MAX_USAGE)))
 #define LOG_RING_AT(_p)  ((log_rec*)(log_ring+LOG_RING_OFF(_p)))
 static_assert(
@@ -112,8 +111,8 @@ REGISTER_EARLY_CMDLINE(loglevel){
 	.type=cmd_cb_unsigned,
 	.target.ptr=&min_level,
 	.val_len=sizeof(min_level),
-	.min.c=LOG_EMERG,
-	.max.c=LOG_VERBOSE,
+	.min.uint32=LOG_EMERG,
+	.max.uint32=LOG_VERBOSE,
 };
 REGISTER_EARLY_CMDLINE(debug){
 	.key="debug",
@@ -158,8 +157,7 @@ static bool log_check_item(log_rec*item){
 static bool log_record_size_valid(uint64_t pos,const log_rec*record){
 	size_t offset=LOG_RING_OFF(pos);
 	uint32_t size;
-	if(unlikely(!record||!(size=record->size)||size>LOG_MAX_USAGE||
-	   (size&(LOG_REC_ALIGN-1))))return false;
+	if(unlikely(!record||!(size=record->size)||size>LOG_MAX_USAGE||(size&(LOG_REC_ALIGN-1))))return false;
 	if(record->magic==LOG_ITEM_MAGIC)return size>=sizeof(log_rec);
 	/* A padding record is only the aligned fragment up to the ring end. */
 	return offset+size==LOG_MAX_USAGE;
@@ -203,7 +201,7 @@ static void log_emit(log_rec*item,log_backend*only){
 	list_ext*l;
 	size_t len;
 	uintn_t irq_flags;
-	static char line[LOG_LINE_MAX];
+	static char line[LOG_RECORD_MAX];
 	if(unlikely(!log_check_item(item)))return;
 	irq_flags=spinlock_lock_irqsave(&emit_lock);
 	__atomic_store_n(&emit_owner,cpu_get_number(),__ATOMIC_RELEASE);
@@ -232,12 +230,17 @@ static void log_emit(log_rec*item,log_backend*only){
 /*
  * Walk the records between two positions and emit each one. The positions
  * are snapshots taken under the lock; records below log_tail may have been
- * evicted since, which the magic check catches.
+ * evicted since, which the bounds checks catch. Copy text records before
+ * dropping log_lock because a slow backend can otherwise let producers wrap
+ * the ring and overwrite the record while it is being formatted.
  */
 static void log_emit_range(uint64_t from,uint64_t to,log_backend*only){
+	static uint64_t snapshot_words[LOG_RECORD_MAX/sizeof(uint64_t)];
+	log_rec*snapshot=(log_rec*)snapshot_words;
 	log_rec*r;
 	uint64_t pos=from;
 	uint32_t size;
+	bool text;
 	while(pos<to){
 		spinlock_lock(&log_lock);
 		// anything the ring has already dropped is simply gone
@@ -252,64 +255,122 @@ static void log_emit_range(uint64_t from,uint64_t to,log_backend*only){
 			spinlock_unlock(&log_lock);
 			return;
 		}
+		text=r->magic==LOG_ITEM_MAGIC;
+		if(text){
+			if(unlikely(size>sizeof(snapshot_words))){
+				spinlock_unlock(&log_lock);
+				return;
+			}
+			memcpy(snapshot,r,size);
+		}
 		spinlock_unlock(&log_lock);
 		// a padding record has no text, it only fills a gap
-		if(r->magic==LOG_ITEM_MAGIC)log_emit(r,only);
+		if(text)log_emit(snapshot,only);
 		pos+=size;
 	}
 }
 
-void log_backend_reflush(log_backend*backend){
+static void log_backend_reflush_locked(log_backend*backend){
 	uint64_t from,to;
-	if(unlikely(!backend))return;
 	spinlock_lock(&log_lock);
-	from=log_tail,to=log_head;
+	from=log_tail,to=log_flushed;
 	spinlock_unlock(&log_lock);
-	// everything still in the buffer, so a late backend sees the whole boot
+	// replay only records already sent globally; pending records use normal flush
 	log_emit_range(from,to,backend);
+}
+
+void log_backend_reflush(log_backend*backend){
+	if(unlikely(!backend))return;
+	spinlock_lock(&flush_lock);
+	log_backend_reflush_locked(backend);
+	spinlock_unlock(&flush_lock);
 	log_flush_all();
 }
 
 log_backend*log_register_flush_cb(const char*name,log_level level,log_flush_cb cb,void*data){
 	log_backend info,*backend;
+	int r;
 	if(unlikely(!name||!*name||!cb))EPRET(EINVAL);
 	if(unlikely(strlen(name)>=sizeof(info.name)))EPRET(EINVAL);
+	strncpy(info.name,name,sizeof(info.name)-1);
+	info.level=level,info.cb=cb,info.data=data;
+	if(!(backend=memdup(&info,sizeof(info))))EPRET(ENOMEM);
+	spinlock_lock(&flush_lock);
+	spinlock_lock(&emit_lock);
 	if(unlikely((list_ext*)list_search_one(
 		(list*)flush_cb,
 		log_flush_cb_name_cmp,
 		(void*)name
-	)))EPRET(EEXIST);
-	strncpy(info.name,name,sizeof(info.name)-1);
-	info.level=level,info.cb=cb,info.data=data;
-	if(!(backend=memdup(&info,sizeof(info))))EPRET(ENOMEM);
-	if(list_obj_add_new(&flush_cb,backend)!=0)EXPRET(ENOMEM);
+	))){
+		r=EEXIST;
+		goto fail;
+	}
+	if(list_obj_add_new(&flush_cb,backend)!=0){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
+	spinlock_unlock(&emit_lock);
 	if(has_flag(features,LOG_FEATURE_REFLUSH))
-		log_backend_reflush(backend);
+		log_backend_reflush_locked(backend);
+	spinlock_unlock(&flush_lock);
+	log_flush_all();
 	log_printf(LOG_DEBUG,"logger: register backend %s",name);
 	return backend;
+	fail:
+	spinlock_unlock(&emit_lock);
+	spinlock_unlock(&flush_lock);
+	free(backend);
+	errno=r;
+	return NULL;
 }
 
 int log_unregister_flush_cb(log_backend*info){
 	char name[128];
+	int r=0;
 	if(unlikely(!info))RET(EINVAL);
-	log_flush_all();
-	if(!list_search_one((list*)flush_cb,list_pointer_comparator,info))RET(ENOENT);
-	strncpy(name,info->name,MIN(sizeof(name),sizeof(info->name))-1);
-	if(list_obj_del_data(&flush_cb,info,list_default_free)!=0)EXRET(EBUSY);
-	log_printf_noflush(LOG_DEBUG,"logger: unregister backend %s",name);
+	log_flush_sync();
+	spinlock_lock(&flush_lock);
+	spinlock_lock(&emit_lock);
+	if(!list_search_one((list*)flush_cb,list_pointer_comparator,info))r=ENOENT;
+	else{
+		strncpy(name,info->name,MIN(sizeof(name),sizeof(info->name))-1);
+		name[sizeof(name)-1]=0;
+		if(list_obj_del_data(&flush_cb,info,list_default_free)!=0)r=EBUSY;
+	}
+	spinlock_unlock(&emit_lock);
+	spinlock_unlock(&flush_lock);
+	if(r)return r;
+	log_printf(LOG_DEBUG,"logger: unregister backend %s",name);
 	RET(0);
 }
 
 int log_unregister_flush_cb_by_name(const char*name){
 	list_ext*l;
+	log_backend*backend;
 	if(unlikely(!name))RET(EINVAL);
+	log_flush_sync();
+	spinlock_lock(&flush_lock);
+	spinlock_lock(&emit_lock);
 	l=(list_ext*)list_search_one(
 		(list*)flush_cb,
 		log_flush_cb_name_cmp,
 		(void*)name
 	);
-	if(unlikely(!l))RET(ENOENT);
-	RET(log_unregister_flush_cb(LIST_DATA(l,log_backend*)));
+	if(unlikely(!l)){
+		spinlock_unlock(&emit_lock);
+		spinlock_unlock(&flush_lock);
+		RET(ENOENT);
+	}
+	backend=LIST_DATA(l,log_backend*);
+	if(list_obj_del_data(&flush_cb,backend,list_default_free)!=0){
+		spinlock_unlock(&emit_lock);
+		spinlock_unlock(&flush_lock);
+		RET(EBUSY);
+	}
+	spinlock_unlock(&emit_lock);
+	spinlock_unlock(&flush_lock);
+	log_printf(LOG_DEBUG,"logger: unregister backend %s",name);
+	RET(0);
 }
 
 /*
@@ -321,7 +382,7 @@ int log_unregister_flush_cb_by_name(const char*name){
  * appended in order, so a single watermark says where the unflushed ones
  * begin, and the usual case walks exactly one.
  */
-static void log_flush(bool wait){
+static void log_flush(void){
 	uint64_t from,to;
 	if(__atomic_load_n(&emit_owner,__ATOMIC_ACQUIRE)==cpu_get_number())return;
 	/*
@@ -329,8 +390,7 @@ static void log_flush(bool wait){
 	 * wait for hardware (the serial console does this), so other log callers
 	 * must not spin behind it and deadlock the system.
 	 */
-	if(wait)spinlock_lock(&flush_lock);
-	else if(spinlock_trylock(&flush_lock)!=0)return;
+	spinlock_lock(&flush_lock);
 	for(;;){
 		spinlock_lock(&log_lock);
 		from=log_flushed,to=log_head;
@@ -353,15 +413,28 @@ static void log_flush(bool wait){
 	}
 }
 
-void log_flush_all(void){log_flush(false);}
-void log_flush_sync(void){log_flush(true);}
+void log_flush_all(void){
+	log_flush();
+}
+
+void log_flush_sync(void){
+	log_flush();
+}
 
 // kernel/kernel/log.c: throw the buffer away, for the uefi loader
 void log_reset(void){
+	list_ext*backends;
+	spinlock_lock(&flush_lock);
+	spinlock_lock(&emit_lock);
+	backends=flush_cb;
+	flush_cb=NULL;
 	spinlock_lock(&log_lock);
 	log_head=log_tail=log_flushed=0;
 	log_dropped=0;
 	spinlock_unlock(&log_lock);
+	spinlock_unlock(&emit_lock);
+	spinlock_unlock(&flush_lock);
+	if(backends)list_free_all((list*)backends,list_default_free);
 }
 
 void log_clear(void){
@@ -385,7 +458,7 @@ int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
 	uint32_t size;
 	uint64_t pos;
 	if(unlikely(!cursor||!buff||len==0||!reads))RET(EINVAL);
-	*reads=0;
+ *reads=0;
 	spinlock_lock(&log_lock);
 	pos=*cursor;
 	if(pos<log_tail)pos=log_tail;
@@ -400,12 +473,12 @@ int log_read(uint64_t*cursor,char*buff,size_t len,size_t*reads){
 		// padding only carries the distance to the start of the ring
 		if(r->magic!=LOG_ITEM_MAGIC)continue;
 		got=log_gen_string(r,buff,len);
-		*cursor=pos;
-		*reads=got;
+	 *cursor=pos;
+	 *reads=got;
 		spinlock_unlock(&log_lock);
 		return 0;
 	}
-	*cursor=pos;
+ *cursor=pos;
 	spinlock_unlock(&log_lock);
 	RET(EAGAIN);
 }
@@ -461,122 +534,25 @@ static log_rec*log_reserve_locked(size_t text){
 	return r;
 }
 
-static void log_print_spilt(int skip,bool flush,log_level level,const char*str,size_t len){
+bool log_buffer_write(log_level level,const char*str,size_t len){
 	log_rec*r;
-	(void)skip;
-	if(unlikely(!str||!*str||level>min_level||len<=0))return;
-	if(unlikely(!log_level_to_string(level,NULL)))return;
-	if(unlikely(len>=LOG_LINE_MAX-128))len=LOG_LINE_MAX-129;
 	spinlock_lock(&log_lock);
 	if(unlikely(!(r=log_reserve_locked(len)))){
 		spinlock_unlock(&log_lock);
-		return;
+		return false;
 	}
 	r->level=level;
 	timer_read_timespec(&r->time);
 	memcpy(r->string,str,len);
 	r->string[len]=0;
 	spinlock_unlock(&log_lock);
-	if(flush&&has_flag(features,LOG_FEATURE_FAST_FLUSH))
-		log_flush_all();
+	return true;
 }
 
-static void log_print_int(int skip,bool flush,log_level level,const char*str){
-	size_t len;
-	char*ptr=(char*)str,*c;
-	while(ptr){
-		len=(c=strchr(ptr,'\n'))?c-ptr:strlen(ptr);
-		while(len>0&&(str[len-1]=='\n'||str[len-1]=='\r'))len--;
-		log_print_spilt(skip+1,flush,level,ptr,len);
-		ptr=c?c+1:NULL;
-	}
+bool log_level_enabled(log_level level){
+	return level<=min_level;
 }
 
-static void log_vprintf_int(int skip,bool flush,log_level level,const char*fmt,va_list va){
-	char*buffer=NULL;
-	if(unlikely(!fmt))return;
-	if(unlikely(vasprintf(&buffer,fmt,va)<0))return;
-	log_print_int(skip+1,flush,level,buffer);
-	free(buffer);
-}
-
-void log_print(log_level level,const char*str){
-	if(unlikely(!str))return;
-	log_print_int(1,true,level,str);
-}
-
-void log_vprintf(log_level level,const char*fmt,va_list va){
-	if(unlikely(!fmt))return;
-	log_vprintf_int(1,true,level,fmt,va);
-}
-
-void log_printf(log_level level,const char*fmt,...){
-	va_list va;
-	if(unlikely(!fmt))return;
-	va_start(va,fmt);
-	log_vprintf_int(1,true,level,fmt,va);
-	va_end(va);
-}
-
-void log_printf_noflush(log_level level,const char*fmt,...){
-	va_list va;
-	if(unlikely(!fmt))return;
-	va_start(va,fmt);
-	log_vprintf_int(1,false,level,fmt,va);
-	va_end(va);
-}
-
-int log_trace_errno(int err,const char*file,int line,const char*func){
-	if(err==0){
-		errno=0;
-		return 0;
-	}
-	bool can_print;
-	static bool inited=false;
-	static struct{
-		uint64_t msec;
-		const char*func;
-		const char*file;
-		int line;
-		int err;
-	}lasts[8];
-	uint64_t msec=timer_read_milliseconds();
-	if(err<0)err=-err;
-	can_print=min_level>=LOG_VERBOSE;
-	if(can_print){
-		if(!inited){
-			memzero(lasts,sizeof(lasts));
-			inited=true;
-		}else for(int i=0;i<ARRAYLEN(lasts);i++){
-			if(lasts[i].file!=file)continue;
-			if(lasts[i].func!=func)continue;
-			if(lasts[i].line!=line)continue;
-			if(lasts[i].err!=err)continue;
-			if(msec-lasts[i].msec>3000)continue;
-			lasts[i].msec=msec;
-			can_print=false;
-			break;
-		}
-	}
-	if(can_print){
-		log_printf_noflush(
-			LOG_VERBOSE,
-			"errno %d (%s) found at %s@%s:%d",
-			err,strerror(err),file,func,line
-		);
-		for(int i=1;i<ARRAYLEN(lasts);i++){
-			lasts[i-1].file=lasts[i].file;
-			lasts[i-1].func=lasts[i].func;
-			lasts[i-1].line=lasts[i].line;
-			lasts[i-1].err=lasts[i].err;
-		}
-		int ptr=ARRAYLEN(lasts)-1;
-		lasts[ptr].file=file;
-		lasts[ptr].func=func;
-		lasts[ptr].line=line;
-		lasts[ptr].err=err;
-		lasts[ptr].msec=msec;
-	}
-	errno=err;
-	return err;
+bool log_feature_enabled(uint64_t feature){
+	return has_flag(features,feature);
 }
