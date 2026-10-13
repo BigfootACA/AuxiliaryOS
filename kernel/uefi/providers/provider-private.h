@@ -40,6 +40,7 @@ struct file;
 struct efi_image_record;
 struct efi_execution;
 typedef struct efi_provider_call efi_provider_call;
+struct efi_provider_handoff_ops;
 
 typedef struct efi_provider_continuation_ops{
 	efi_status(*resume)(efi_provider_call*call,void*state,void*data,efi_status status);
@@ -65,6 +66,7 @@ typedef struct efi_provider_ops{
 	);
 	efi_status(*file_path)(efi_domain*domain,void*state,struct file*f,void**path,size_t*size,uintn_t*device,size_t*matched);
 	efi_status(*device)(efi_domain*domain,void*state,efi_provider_device_kind kind,uint64_t id,uintn_t*handle,void**path,size_t*size);
+	const struct efi_provider_handoff_ops*handoff;
 }efi_provider_ops;
 
 #define REGISTER_EFI_PROVIDER(_provider) INITDATA(efi_provider_##_provider,INITDATA_EFI_PROVIDER,&(_provider))

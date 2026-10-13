@@ -13,6 +13,7 @@ typedef struct efi_provider_instance{
 	size_t calls;
 	bool dirty;
 	bool ready;
+	bool handoff_reserved;
 }efi_provider_instance;
 
 typedef enum efi_provider_callback{

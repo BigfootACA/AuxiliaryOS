@@ -11,6 +11,7 @@
 #include<kernel/core/irq-retirement.h>
 #include<kernel/task/handoff.h>
 #include<kernel/soc/cpu-power.h>
+#include"../providers/provider-handoff.h"
 
 typedef struct efi_boot_exit{
 	kexec_plan*plan;
@@ -18,6 +19,7 @@ typedef struct efi_boot_exit{
 	sched_handoff*scheduler;
 	cpu_shutdown_plan*cpus;
 	device_handoff_plan*devices;
+	efi_provider_handoff*providers;
 	irq_retirement_state interrupts;
 	efi_retained_binding*runtime;
 	efi_execution*image;

@@ -199,6 +199,7 @@ static const efi_provider_ops display_provider={
 	.argument_count=argument_count,
 	.invoke=invoke_display,
 	.foreground=foreground_display,
+	.handoff=&efi_display_handoff_ops,
 };
 
 REGISTER_EFI_PROVIDER(display_provider);

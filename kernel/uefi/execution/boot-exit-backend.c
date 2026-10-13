@@ -15,6 +15,7 @@ static int prepare(kexec_plan*plan,void*context){
 	if(!exit->cpus)return errno?:ENOTSUP;
 	int error=cpu_shutdown_arm(exit->cpus,exit->scheduler);
 	if(error)return error;
+	if((error=efi_providers_handoff_prepare(exit->image->domain,&exit->providers)))return error;
 	exit->devices=device_handoff_prepare();
 	if(!exit->devices)return errno?:ENOTSUP;
 	if((error=irq_retirement_capture(&exit->interrupts)))return error;
@@ -34,7 +35,8 @@ static int quiesce(kexec_plan*plan,void*context){
 		if((error=sched_handoff_freeze(exit->scheduler,1000)))return error;
 		exit->tasks_frozen=true;
 	}
-	error=device_handoff_drain(exit->devices);
+	error=efi_providers_handoff_drain(exit->providers);
+	if(!error)error=device_handoff_drain(exit->devices);
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_DRAIN_DEVICES,error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
 	if(error)return error;
 	uint64_t version;
@@ -51,6 +53,8 @@ static void rollback(kexec_plan*plan,void*context){
 	(void)plan;
 	efi_boot_exit*exit=context;
 	(void)device_handoff_cancel(exit->devices);
+	int error=efi_providers_handoff_rollback(exit->providers);
+	if(error)log_warn("EFI provider handoff rollback failed: %s",strerror(error));
 	(void)sched_handoff_cancel(exit->scheduler);
 	efi_execution_retained_cancel(exit->runtime);
 }
@@ -60,6 +64,9 @@ static void release(kexec_plan*plan,void*context){
 	efi_boot_exit*exit=context;
 	irq_retirement_release(&exit->interrupts);
 	if(exit->devices)(void)device_handoff_destroy(exit->devices);
+	int error=efi_providers_handoff_release(exit->providers);
+	if(error)log_warn("EFI provider handoff release failed: %s",strerror(error));
+	exit->providers=NULL;
 	if(exit->scheduler)(void)sched_handoff_cancel(exit->scheduler);
 	if(exit->cpus)(void)cpu_shutdown_destroy(exit->cpus);
 	if(exit->scheduler)(void)sched_handoff_destroy(exit->scheduler);
@@ -75,6 +82,7 @@ static void release(kexec_plan*plan,void*context){
 static void commit(kexec_plan*plan,void*context){
 	(void)plan;
 	efi_boot_exit*exit=context;
+	PANIC_IF(efi_providers_handoff_commit(exit->providers),"EFI handoff failed to commit retained device protocols");
 	PANIC_IF(device_handoff_stop(exit->devices),"EFI handoff failed to stop DMA producers");
 	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");
 	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");

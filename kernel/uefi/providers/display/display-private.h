@@ -8,6 +8,8 @@
 #include"../../domain/memory-region.h"
 #include<kernel/interaction/display/display-surface.h>
 #include<kernel/interaction/display/display-edid.h>
+#include<kernel/interaction/display/display-handoff.h>
+#include"../provider-handoff.h"
 #include<efi/protocols/graphics_output.h>
 #include<efi/protocols/edid.h>
 #include<efi/protocols/device_path.h>
@@ -66,6 +68,7 @@ typedef struct efi_display_device{
 	bool edid_dirty;
 	bool guest_override_valid;
 	bool override_checked;
+	bool native_framebuffer;
 }efi_display_device;
 
 typedef struct efi_display_state{
@@ -99,5 +102,6 @@ extern void efi_display_edid_destroy(efi_display_state*state);
 extern void efi_display_edid_device_destroy(efi_display_state*state,efi_display_device*device);
 extern int efi_display_override_poll(efi_display_state*state,efi_display_device*device);
 extern void efi_display_override_cancel(efi_display_state*state,efi_display_device*device);
+extern const efi_provider_handoff_ops efi_display_handoff_ops;
 
 #endif
