@@ -15,10 +15,8 @@
 #include<libelf.h>
 #include<stdbool.h>
 #include<sys/stat.h>
-#include"kernel/debugging.h"
+#include"kernel/core/debugging.h"
 #include"stdc/crc.h"
-
-#define MAX_SIZE 0x80000
 
 int main(int argc,char**argv){
 	if(argc!=3){
@@ -34,26 +32,33 @@ int main(int argc,char**argv){
 	if(ofd<0)err(1,"open output file %s failed",argv[2]);
 	Elf*elf=elf_begin(ifd,ELF_C_READ,NULL);
 	if(!elf)errx(1,"read input file %s failed",argv[1]);
-	GElf_Shdr shdr;
-	bool found=false;
+	GElf_Shdr shdr,symtab_shdr;
+	size_t shstrndx,real_size=0;
+	Elf_Scn*symtab_scn=NULL;
+	if(elf_getshdrstrndx(elf,&shstrndx)!=0)
+		errx(1,"find section name table failed");
 	Elf_Scn*scn=NULL;
 	while((scn=elf_nextscn(elf,scn))){
 		if(!gelf_getshdr(scn,&shdr))continue;
-		if(shdr.sh_type!=SHT_SYMTAB)continue;
-		found=true;
-		break;
+		if(shdr.sh_type==SHT_SYMTAB&&!symtab_scn){
+			symtab_scn=scn;
+			symtab_shdr=shdr;
+		}
+		const char*section=elf_strptr(elf,shstrndx,shdr.sh_name);
+		if(section&&strcmp(section,".symbols")==0)real_size=shdr.sh_size;
 	}
-	if(!found)errx(1,"find symtab failed");
-	Elf_Data*data=elf_getdata(scn,NULL);
+	if(!symtab_scn)errx(1,"find symtab failed");
+	if(!real_size)errx(1,"find .symbols section failed");
+	Elf_Data*data=elf_getdata(symtab_scn,NULL);
 	if(!data)errx(1,"no symbol failed");
 	char*name;
 	GElf_Sym sym;
 	size_t count=0;
 	size_t str_size=0;
-	Elf64_Xword input_count=shdr.sh_size/shdr.sh_entsize;
+	Elf64_Xword input_count=symtab_shdr.sh_size/symtab_shdr.sh_entsize;
 	for(Elf64_Xword i=0;i<input_count;i++){
 		if(!gelf_getsym(data,i,&sym))continue;
-		name=elf_strptr(elf,shdr.sh_link,sym.st_name);
+		name=elf_strptr(elf,symtab_shdr.sh_link,sym.st_name);
 		if(
 			!name||!name[0]||name[0]=='$'||sym.st_shndx==SHN_UNDEF||
 			(ELF64_ST_TYPE(sym.st_info)!=STT_FUNC&&
@@ -64,7 +69,6 @@ int main(int argc,char**argv){
 	}
 	size_t table=sizeof(ksym_head)+(sizeof(ksym)*count);
 	size_t size=table+sizeof(uint64_t)+str_size;
-	size_t real_size=MAX_SIZE;
 	if(size>real_size)errx(1,"symbol table out of section: %zu",size);
 	void*body=malloc(real_size);
 	if(!body)errx(1,"allocate symtab failed");
@@ -79,7 +83,7 @@ int main(int argc,char**argv){
 	size_t index=0;
 	for(Elf64_Xword i=0;i<input_count;i++){
 		if(!gelf_getsym(data,i,&sym))continue;
-		name=elf_strptr(elf,shdr.sh_link,sym.st_name);
+		name=elf_strptr(elf,symtab_shdr.sh_link,sym.st_name);
 		if(
 			!name||!name[0]||name[0]=='$'||sym.st_shndx==SHN_UNDEF||
 			(ELF64_ST_TYPE(sym.st_info)!=STT_FUNC&&

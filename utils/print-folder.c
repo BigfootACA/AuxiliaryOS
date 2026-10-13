@@ -25,6 +25,7 @@ int main(int argc,char**argv){
 		if((len=strlen(buff1))>0&&buff1[len-1]!='/')buff1[len++]='/';
 		if(strncmp(buff1,path,len)!=0)errx(1,"output folder mismatch");
 		path+=len;
+		while(*path=='/')path++;
 	}
 	if(!*path||*path=='/')errx(1,"invalid obj path");
 	memset(buff1,0,sizeof(buff1));

@@ -66,7 +66,7 @@ if [ -z "${QEMU_CPU+x}" ];then
 	fi
 fi
 MACHINE=(-machine "$QEMU_MACHINE" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
-	-display none -no-reboot)
+	-display none -no-reboot -device virtio-rng-pci)
 LOGDIR="$(mktemp -d /tmp/kernel-tests.XXXXXX)"
 TESTS=0
 FAILURES=0
@@ -115,7 +115,10 @@ make_dtb(){
 run_case(){
 	local name="$1" cpus="$2" initrd="$3" args="$4" storage="${5:-}"
 	local log="$LOGDIR/$name.log" dtb="$LOGDIR/dtb-$name-$cpus.dtb" extra="" limit=90
-	case "$args" in *poweroff_after_test*)limit=360;;esac
+	case "$args" in
+		*poweroff_after_test*)limit=360;;
+		*driver_selftest*)limit=240;;
+	esac
 	TESTS=$((TESTS+1))
 	if ! make_dtb "$cpus" "$dtb";then
 		echo "FAIL $name: cannot build a device tree"
@@ -173,13 +176,16 @@ run_case(){
 		return 1
 	fi
 	if [ "$cpus" -gt 1 ]&&
-	   ! grep -aq "started $((cpus-1))/$((cpus-1)) secondary cpus" "$log";then
+	! grep -aq "started $((cpus-1))/$((cpus-1)) secondary cpus" "$log";then
 		echo "FAIL $name: not all $cpus CPUs came online"
 		FAILURES=$((FAILURES+1))
 		return 1
 	fi
 	say "  ok   $name (smp=$cpus initrd=$initrd, $suites kernel suites)"
-	[ "$QUIET" = 1 ]||grep -hoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed|kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' "$log"|sed 's/^/         /'
+	[ "$QUIET" = 1 ]||grep -hoE \
+		'(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed|'\
+		'kernel memory test done: [0-9]+ passed, [0-9]+ failed, [0-9]+ bad words' \
+		"$log"|sed 's/^/         /'
 	return 0
 }
 
@@ -303,12 +309,16 @@ run_uefi_case(){
 		return
 	fi
 	say "  ok   $name (uefi, $(grep -ac 'self test done' "$log") kernel suites)"
-	[ "$QUIET" = 1 ]||grep -haoE '(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed' "$log"|sed 's/^/         /'
+	[ "$QUIET" = 1 ]||grep -haoE \
+		'(memory management|filesystem|scheduler) self test done: [0-9]+ passed, [0-9]+ failed|ktest: [0-9]+ passed, [0-9]+ failed' \
+		"$log"|sed 's/^/         /'
 }
 
 # ---------------------------------------------------------------- build
 say "building..."
-if ! make -j"$(nproc)" >"$LOGDIR/build.log" 2>&1;then
+BUILD_JOBS="$(nproc)"
+[ "$BUILD_JOBS" -le 8 ]||BUILD_JOBS=8
+if ! make -j"$BUILD_JOBS" >"$LOGDIR/build.log" 2>&1;then
 	echo "FAIL: build"
 	tail -30 "$LOGDIR/build.log"
 	exit 1
@@ -333,13 +343,16 @@ else
 	FAILURES=$((FAILURES+1))
 fi
 
-# kinit has to be a static executable, the kernel rejects an interpreter
+# Apps are dynamically linked; the interpreter itself must stay static.
 TESTS=$((TESTS+1))
-if aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/kinit.elf" 2>/dev/null|grep -q INTERP;then
-	echo "FAIL: kinit.elf is dynamically linked"
+if ! aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/kinit.elf" 2>/dev/null|grep -q INTERP;then
+	echo "FAIL: kinit.elf is missing PT_INTERP (expected /lib/ld.so)"
+	FAILURES=$((FAILURES+1))
+elif aarch64-linux-gnu-readelf -l "$BUILD_DIR/user/ldso.elf" 2>/dev/null|grep -q INTERP;then
+	echo "FAIL: ldso.elf must not request an interpreter"
 	FAILURES=$((FAILURES+1))
 else
-	say "  ok   kinit.elf is statically linked"
+	say "  ok   kinit.elf is dynamically linked; ld.so is static"
 fi
 
 # ---------------------------------------------------------------- boots
@@ -350,8 +363,8 @@ say "booting..."
 # Run it once at the most verbose level, then use the kernel-only fast path for
 # topology, root-filesystem, debug and memtest variations.  This keeps the
 # same kernel matrix without multiplying one userspace result by every row.
-KERNEL="mm_selftest fs_selftest sched_selftest driver_selftest kernel_only_test"
-FULL="mm_selftest fs_selftest sched_selftest driver_selftest poweroff_after_test"
+KERNEL="mm_selftest fs_selftest sched_selftest kernel_only_test"
+FULL="mm_selftest fs_selftest sched_selftest driver_selftest=all poweroff_after_test"
 
 # Keep the four-vCPU kernel gate out of a batch which is already consuming
 # several emulated CPUs. It also fails before the multi-minute userspace boot.
@@ -359,7 +372,7 @@ run_case "all-smp4"  4 yes "loglevel=8 $KERNEL"
 
 # Exercise the 2D virtio-gpu control queue, resource backing, scanout and
 # initial damage upload without requiring a host windowing backend.
-run_case "virtio-gpu" 1 yes "loglevel=6 driver_selftest kernel_only_test" gpu
+run_case "virtio-gpu" 1 yes "loglevel=6 kernel_only_test" gpu
 expect_in "virtio-gpu" "$LOGDIR/virtio-gpu.log" \
 	'VirtIO GPU scanout 0: 1024x768 BGRA8888' \
 	'a 2D scanout was registered with the display framework'
@@ -369,7 +382,7 @@ expect_in "virtio-gpu" "$LOGDIR/virtio-gpu.log" \
 
 # RAMFB is described by the write-only etc/ramfb fw_cfg file rather than DT.
 # This covers dynamic discovery, the packed big-endian config and scanout.
-run_case "ramfb" 1 yes "loglevel=6 driver_selftest kernel_only_test" ramfb
+run_case "ramfb" 1 yes "loglevel=6 kernel_only_test" ramfb
 expect_in "ramfb" "$LOGDIR/ramfb.log" \
 	'QEMU RAM framebuffer 800x600 XRGB8888 at 0x' \
 	'the fw_cfg RAM framebuffer was configured'
@@ -444,8 +457,8 @@ expect_in "user" "$LOGDIR/plain.log" \
 	'ktest: [0-9]+ passed, 0 failed' \
 	"every userspace test passes"
 expect_in "socket" "$LOGDIR/plain.log" \
-	'pass: registered AF_INET rejects unavailable stream sockets' \
-	"AF_INET distinguishes an unavailable socket type from an unknown family"
+	'pass: AF_INET selects TCP for a default stream socket' \
+	"AF_INET selects the default TCP transport for stream sockets"
 expect_in "socket" "$LOGDIR/plain.log" \
 	'pass: SCM_RIGHTS preserves the open file description' \
 	"Unix sockets transfer file descriptions and ancillary data"

@@ -16,13 +16,15 @@
 
 #define PAGE_SIZE_BITS 12
 #define HAVE_uintn_t
+#define HAVE_uint32_t
 #define HAVE_uint64_t
 #define UINTN_MAX UINTPTR_MAX
 typedef uintptr_t uintn_t;
 #include<defines.h>
 #include<arch/arm/context.h>
+#undef CTX_OFF_SP
 #include<arch/arm64/context.h>
-#include<kernel/context.h>
+#include<kernel/task/context.h>
 
 #define LOG_ITEM_MAGIC 0xea0a334e
 struct file_info{

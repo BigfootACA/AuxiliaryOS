@@ -2,7 +2,7 @@
 $(O)/utils/dump-log: $(TOPDIR)/utils/dump-log.c
 	@mkdir -p $$(dirname $@)
 	@echo "  HOSTCC  $$(realpath --relative-to=$(O) $@)"
-	@$(HOSTCC) -I$(TOPDIR)/include -Wall -Wextra -Werror $^ -o $@
+	@$(HOSTCC) -I$(TOPDIR)/include -I$(TOPDIR)/include/arch/$(ARCH) -Wall -Wextra -Werror $^ -o $@
 
 dump-log: $(O)/utils/dump-log
 
