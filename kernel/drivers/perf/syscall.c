@@ -21,13 +21,13 @@
 #undef TAG
 #define TAG "perf"
 #include<linux/perf_event.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/fd.h>
-#include<kernel/filesystem.h>
-#include<kernel/perf.h>
-#include<kernel/syscall.h>
-#include<kernel/vma.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/fd.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/perf/perf.h>
+#include<kernel/task/syscall.h>
+#include<kernel/mm/vma.h>
 
 struct perf_task_event{
 	perf_event event;
@@ -295,8 +295,14 @@ static intn_t sys_perf_event_open(
 	if(pid==0)target=task_get(task_current());
 	else target=task_find_get((pid_t)pid);
 	if(!target)return -ESRCH;
-	if(target->scope!=TASK_USER){task_put(target);return -EINVAL;}
-	if(unlikely(!(pte=zalloc(sizeof(*pte))))){task_put(target);return -ENOMEM;}
+	if(target->scope!=TASK_USER){
+		task_put(target);
+		return -EINVAL;
+	}
+	if(unlikely(!(pte=zalloc(sizeof(*pte))))){
+		task_put(target);
+		return -ENOMEM;
+	}
 	pte->refs=1;
 	spinlock_init(&pte->lock);
 	pte->target=target;
@@ -304,7 +310,10 @@ static intn_t sys_perf_event_open(
 	if((r=perf_event_init(&pte->event,&attr,NULL))!=0)goto fail;
 	/* Scheduling code controls activation, even when userspace omitted disabled. */
 	pte->event.attr.flags|=PERF_ATTR_DISABLED;
-	if(unlikely(!(fo=file_new()))){r=ENOMEM;goto fail;}
+	if(unlikely(!(fo=file_new()))){
+		r=ENOMEM;
+		goto fail;
+	}
 	fo->ops=&perf_file_ops;
 	fo->private=pte;
 	fo->type=FILE_NORMAL;
@@ -325,7 +334,10 @@ static intn_t sys_perf_event_open(
 	spinlock_unlock(&target->perf_lock);
 	if(r!=0)goto fail_file;
 	fd=fd_install(fo,0,(flags&PERF_FLAG_FD_CLOEXEC)?FD_CLOEXEC:0);
-	if(fd<0){r=-fd;goto fail_file;}
+	if(fd<0){
+		r=-fd;
+		goto fail_file;
+	}
 	return fd;
 
 	fail_file:

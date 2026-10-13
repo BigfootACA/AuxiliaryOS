@@ -11,7 +11,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <linux/perf_event.h>
-#include <kernel/spinlock.h>
+#include <kernel/core/spinlock.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -73,29 +73,29 @@ struct perf_event {
 	void *private;
 };
 
-int perf_pmu_register(perf_pmu *pmu);
-int perf_pmu_unregister(perf_pmu *pmu);
-perf_pmu *perf_pmu_default(void);
-unsigned perf_pmu_count(void);
+extern int perf_pmu_register(perf_pmu *pmu);
+extern int perf_pmu_unregister(perf_pmu *pmu);
+extern perf_pmu *perf_pmu_default(void);
+extern unsigned perf_pmu_count(void);
 
-int perf_event_init(perf_event *event, const struct perf_event_attr *attr,
-	perf_pmu *pmu);
-int perf_event_add(perf_event *event, unsigned flags);
-int perf_event_del(perf_event *event, unsigned flags);
-int perf_event_start(perf_event *event, unsigned flags);
-int perf_event_stop(perf_event *event, unsigned flags);
-uint64_t perf_event_read(perf_event *event);
-int perf_event_reset(perf_event *event);
-void perf_event_set_overflow(perf_event *event, perf_overflow_fn fn, void *arg);
-void perf_event_overflow(perf_event *event);
-bool perf_pmu_handle_irq(perf_pmu *pmu);
-int perf_selftest(void);
+extern int perf_event_init(
+	perf_event *event, const struct perf_event_attr *attr,perf_pmu *pmu
+);
+extern int perf_event_add(perf_event *event, unsigned flags);
+extern int perf_event_del(perf_event *event, unsigned flags);
+extern int perf_event_start(perf_event *event, unsigned flags);
+extern int perf_event_stop(perf_event *event, unsigned flags);
+extern uint64_t perf_event_read(perf_event *event);
+extern int perf_event_reset(perf_event *event);
+extern void perf_event_set_overflow(perf_event *event, perf_overflow_fn fn, void *arg);
+extern void perf_event_overflow(perf_event *event);
+extern bool perf_pmu_handle_irq(perf_pmu *pmu);
 
 /* Task scheduler hooks used by task-scoped perf_event_open descriptors. */
 struct task;
-void perf_task_sched_in(struct task *task);
-void perf_task_sched_out(struct task *task);
-void perf_task_exit(struct task *task);
+extern void perf_task_sched_in(struct task *task);
+extern void perf_task_sched_out(struct task *task);
+extern void perf_task_exit(struct task *task);
 
 #ifdef __cplusplus
 }

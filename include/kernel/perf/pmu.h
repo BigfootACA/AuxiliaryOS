@@ -17,7 +17,6 @@ extern bool pmu_available(void);
 extern unsigned pmu_counter_count(void);
 extern uint64_t pmu_cycle_read(void);
 extern void pmu_init_cpu(void);
-extern int pmu_selftest(void);
 
 #ifdef __cplusplus
 }
