@@ -1,0 +1,330 @@
+#include"tmpfs-private.h"
+
+static int tmpfs_close(file*fo){
+	tmpfs_node*n;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo))RET(EINVAL);
+	n=tmpfs_file_node(fo);
+	fo->userdata=NULL;
+	if(!n)return 0;
+	// the count is shared with every other handle and with the tree
+	if(sb)spinlock_lock(&sb->lock);
+	tmpfs_node_unref(n);
+	if(sb)spinlock_unlock(&sb->lock);
+	return 0;
+}
+
+static int tmpfs_read(file*fo,void*buff,size_t to_read,size_t*reads){
+	size_t off,left,chunk,done=0;
+	page*p;
+	tmpfs_node*n;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo||!buff||!reads))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
+	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
+	if(unlikely(fo->pos<0))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	off=(size_t)fo->pos;
+	// reading at or past the end is an end of file, not an error
+	if(off>=n->size){
+		spinlock_unlock(&sb->lock);
+		*reads=0;
+		return 0;
+	}
+	left=MIN(to_read,n->size-off);
+	while(left>0){
+		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
+		// a hole reads as zeroes rather than allocating a page
+		if((p=tmpfs_node_page(n,off,false)))
+			memcpy(buff+done,page_to_virt(p)+(off%PAGE_SIZE),chunk);
+		else memzero(buff+done,chunk);
+		off+=chunk,done+=chunk,left-=chunk;
+	}
+	spinlock_unlock(&sb->lock);
+	fo->pos+=done;
+	tmpfs_node_touch(n,TMPFS_TIME_ACCESS);
+	*reads=done;
+	return 0;
+}
+
+static int tmpfs_write(file*fo,const void*buff,size_t to_write,size_t*writes){
+	size_t off,left,chunk,done=0;
+	page*p;
+	tmpfs_node*n;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo||!buff||!writes))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
+	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
+	if(unlikely(fo->pos<0))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	off=(size_t)fo->pos;
+	left=to_write;
+	while(left>0){
+		chunk=MIN(left,PAGE_SIZE-(off%PAGE_SIZE));
+		if(unlikely(!(p=tmpfs_node_page(n,off,true)))){
+			// out of memory part way through, report the short write
+			if(done==0){
+				spinlock_unlock(&sb->lock);
+				RET(ENOSPC);
+			}
+			break;
+		}
+		memcpy(page_to_virt(p)+(off%PAGE_SIZE),buff+done,chunk);
+		off+=chunk,done+=chunk,left-=chunk;
+	}
+	// writing past the end extends the file
+	if(off>n->size){
+		sb->bytes+=off-n->size;
+		n->size=off;
+	}
+	if(done)tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
+	spinlock_unlock(&sb->lock);
+	fo->pos+=done;
+	*writes=done;
+	return 0;
+}
+
+static int tmpfs_truncate(file*fo,size_t size){
+	tmpfs_node*n;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
+	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
+	spinlock_lock(&sb->lock);
+	tmpfs_node_truncate(sb,n,size);
+	tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
+static int tmpfs_get_times(file*fo,file_times*times){
+	tmpfs_node*n;
+	if(unlikely(!fo||!times))RET(EINVAL);
+	if(unlikely(!(n=tmpfs_file_node(fo))))RET(EBADF);
+	*times=n->times;
+	return 0;
+}
+
+static int tmpfs_get_size(file*fo,size_t*size){
+	tmpfs_node*n;
+	if(unlikely(!fo||!size))RET(EINVAL);
+	if(unlikely(!(n=tmpfs_file_node(fo))))RET(EBADF);
+	*size=n->size;
+	return 0;
+}
+
+static int tmpfs_readdir(file*fo,size_t index,char*name,size_t len){
+	list*l;
+	size_t i;
+	tmpfs_node*n;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo||!name))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
+	if(unlikely(n->type!=FILE_FOLDER))RET(ENOTDIR);
+	spinlock_lock(&sb->lock);
+	/*
+	 * Resume from where the last call stopped when the caller is walking
+	 * the indices in order, which every caller does. Without this each
+	 * call restarts at the head and enumerating a directory of N entries
+	 * costs N^2 steps.
+	 */
+	if(n->iter_at&&n->iter_index<=index){
+		l=n->iter_at;
+		i=n->iter_index;
+	}else{
+		l=list_first(n->children);
+		i=0;
+	}
+	if(l)do{
+		container_val(c,l,tmpfs_node,node);
+		if(i!=index){
+			i++;
+			continue;
+		}
+		strlcpy(name,c->name,len);
+		// remember this position for the next index along
+		n->iter_at=l;
+		n->iter_index=i;
+		spinlock_unlock(&sb->lock);
+		return 0;
+	}while((l=list_next(l)));
+	spinlock_unlock(&sb->lock);
+	RET(ENOENT);
+}
+
+static int tmpfs_remove(file*fo){
+	tmpfs_node*n;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
+	if(unlikely(!n->parent))RET(EBUSY);
+	spinlock_lock(&sb->lock);
+	// a folder has to be empty before it can go
+	if(n->type==FILE_FOLDER&&n->children){
+		spinlock_unlock(&sb->lock);
+		RET(ENOTEMPTY);
+	}
+	tmpfs_dir_del(n->parent,n);
+	n->parent=NULL;
+	if(sb->nodes>0)sb->nodes--;
+	if(sb->bytes>=n->size)sb->bytes-=n->size;
+	spinlock_unlock(&sb->lock);
+	/*
+	 * Drop the reference the parent held. Handles that are still open keep
+	 * the node alive until they close, which is what makes unlinking an
+	 * open file safe.
+	 */
+	tmpfs_node_unref(n);
+	return 0;
+}
+
+static int tmpfs_move(file*fo,file*folder){
+	tmpfs_node*n,*dir;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo||!folder))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))||!(dir=tmpfs_file_node(folder))))RET(EBADF);
+	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(!n->parent))RET(EBUSY);
+	spinlock_lock(&sb->lock);
+	if(unlikely(tmpfs_node_lookup(dir,n->name))){
+		spinlock_unlock(&sb->lock);
+		RET(EEXIST);
+	}
+	tmpfs_dir_del(n->parent,n);
+	n->parent=dir;
+	tmpfs_dir_add(dir,n);
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
+static int tmpfs_rename(file*fo,file*folder,const char*name){
+	tmpfs_node*n,*dir,*old;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))||!(dir=tmpfs_file_node(folder))))RET(EBADF);
+	if(unlikely(dir->type!=FILE_FOLDER))RET(ENOTDIR);
+	if(unlikely(!n->parent))RET(EBUSY);
+	spinlock_lock(&sb->lock);
+	old=tmpfs_node_lookup(dir,name);
+	if(old&&old!=n){
+		if(old->type==FILE_FOLDER&&old->children){
+			spinlock_unlock(&sb->lock);
+			RET(ENOTEMPTY);
+		}
+		if((old->type==FILE_FOLDER)!=(n->type==FILE_FOLDER)){
+			spinlock_unlock(&sb->lock);
+			RET(old->type==FILE_FOLDER?EISDIR:ENOTDIR);
+		}
+		tmpfs_dir_del(dir,old);
+		old->parent=NULL;
+		if(sb->nodes>0)sb->nodes--;
+		if(sb->bytes>=old->size)sb->bytes-=old->size;
+		tmpfs_node_unref(old);
+	}
+	tmpfs_dir_del(n->parent,n);
+	strlcpy(n->name,name,sizeof(n->name));
+	n->parent=dir;
+	tmpfs_dir_add(dir,n);
+	strlcpy(fo->name,name,sizeof(fo->name));
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
+/*
+ * A mapping is just the address of the page holding the offset, so it can
+ * only cover one page and cannot straddle a boundary. That is enough for the
+ * loader, and it means no copy is made.
+ */
+static int tmpfs_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+	page*p;
+	tmpfs_node*n;
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	if(unlikely(!fo||!addr))RET(EINVAL);
+	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
+	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
+	if(unlikely(off<0||(size_t)off>=n->size))RET(EINVAL);
+	if(unlikely(len>n->size-(size_t)off))RET(EINVAL);
+	if(unlikely((off%PAGE_SIZE)+len>PAGE_SIZE))RET(ENOTSUP);
+	spinlock_lock(&sb->lock);
+	p=tmpfs_node_page(n,(size_t)off,has_bit(flag,FILE_WRITE));
+	spinlock_unlock(&sb->lock);
+	if(unlikely(!p))RET(ENOENT);
+	*addr=(uintptr_t)page_to_virt(p)+((size_t)off%PAGE_SIZE);
+	return 0;
+}
+
+static int tmpfs_statfs(filesystem*fs,struct statfs*st){
+	tmpfs_super*sb;
+	size_t nodes,total,free;
+	if(unlikely(!fs||!st||!(sb=fs->userdata)))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	nodes=sb->nodes;
+	spinlock_unlock(&sb->lock);
+	total=mm_page_total_count();
+	free=mm_page_free_count();
+	st->f_type=0x01021994;
+	st->f_bsize=PAGE_SIZE;
+	st->f_frsize=PAGE_SIZE;
+	st->f_blocks=total;
+	st->f_bfree=free;
+	st->f_bavail=free;
+	st->f_files=(uint64_t)nodes+free;
+	st->f_ffree=free;
+	st->f_namelen=FILE_NAME_MAX-1;
+	return 0;
+}
+
+static fs_driver tmpfs_driver={
+	.name="tmpfs",
+	.sign=0x01021994,
+	.fs_mount=tmpfs_mount,
+	.fs_umount=tmpfs_umount,
+	.fs_statfs=tmpfs_statfs,
+	.fs_open=tmpfs_open,
+	.fs_create=tmpfs_create,
+	.fs_mknod=tmpfs_mknod,
+	.fs_symlink=tmpfs_symlink,
+	.fs_readlink=tmpfs_readlink,
+	.fs_close=tmpfs_close,
+	.fs_read=tmpfs_read,
+	.fs_write=tmpfs_write,
+	.fs_truncate=tmpfs_truncate,
+	.fs_readdir=tmpfs_readdir,
+	.fs_remove=tmpfs_remove,
+	.fs_move=tmpfs_move,
+	.fs_rename=tmpfs_rename,
+	.fs_get_size=tmpfs_get_size,
+	.fs_get_times=tmpfs_get_times,
+	.fs_get_metadata=tmpfs_get_metadata,
+	.fs_set_metadata=tmpfs_set_metadata,
+	.fs_get_label=tmpfs_get_label,
+	.fs_set_label=tmpfs_set_label,
+	.fs_map=tmpfs_map,
+};
+
+static fs_driver devtmpfs_driver={
+	.name="devtmpfs",
+	.sign=0x01021994,
+	.fs_mount=tmpfs_mount,
+	.fs_umount=tmpfs_umount,
+	.fs_statfs=tmpfs_statfs,
+	.fs_open=tmpfs_open,
+	.fs_create=tmpfs_create,
+	.fs_mknod=tmpfs_mknod,
+	.fs_symlink=tmpfs_symlink,
+	.fs_readlink=tmpfs_readlink,
+	.fs_close=tmpfs_close,
+	.fs_read=tmpfs_read,
+	.fs_write=tmpfs_write,
+	.fs_truncate=tmpfs_truncate,
+	.fs_readdir=tmpfs_readdir,
+	.fs_remove=tmpfs_remove,
+	.fs_move=tmpfs_move,
+	.fs_rename=tmpfs_rename,
+	.fs_get_size=tmpfs_get_size,
+	.fs_get_times=tmpfs_get_times,
+	.fs_map=tmpfs_map,
+};
+
+REGISTER_FILESYSTEM_DRIVER(tmpfs_driver);
+REGISTER_FILESYSTEM_DRIVER(devtmpfs_driver);

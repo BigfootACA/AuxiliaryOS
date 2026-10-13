@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_FS_TMPFS_TMPFS_TMPFS_PRIVATE_H
+#define KERNEL_FS_TMPFS_TMPFS_TMPFS_PRIVATE_H
+
+#define TAG "tmpfs"
+#include<assert.h>
+#include<errno.h>
+#include<defines.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<list.h>
+#include<hashmap.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/mm/page.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/metadata.h>
+#include<kernel/time/timer.h>
+
+#define TMPFS_HASH_MIN 8
+
+typedef struct tmpfs_node tmpfs_node;
+typedef struct tmpfs_super tmpfs_super;
+
+struct tmpfs_node{
+	list node;
+	list hnode;
+	tmpfs_node*parent;
+	char name[FILE_NAME_MAX];
+	file_type type;
+	mode_t mode;
+	dev_t rdev;
+	uint64_t ino;
+	int refcnt;
+	size_t size;
+	page**pages;
+	char*target;
+	size_t page_slots;
+	list*children;
+	size_t child_count;
+	hashmap by_name;
+	size_t iter_index;
+	list*iter_at;
+	file_times times;
+	int64_t birth;
+	uint64_t birth_nsec;
+	file_attribute attributes;
+};
+
+struct tmpfs_super{
+	tmpfs_node*root;
+	spinlock lock;
+	uint64_t next_ino;
+	size_t nodes;
+	size_t bytes;
+	char label[FILE_NAME_MAX];
+};
+
+/*
+ * Stamp a node. TMPFS_TIME_MODIFY implies a change to the file's contents, so
+ * it always carries a metadata change with it, the way POSIX describes mtime
+ * and ctime moving together on a write.
+ */
+typedef enum tmpfs_time_kind{
+	TMPFS_TIME_ACCESS=1,
+	TMPFS_TIME_MODIFY=2,
+	TMPFS_TIME_CHANGE=4,
+	TMPFS_TIME_ALL=7,
+}tmpfs_time_kind;
+
+extern void tmpfs_node_touch(tmpfs_node*n,tmpfs_time_kind kind);
+extern void tmpfs_node_unref(tmpfs_node*n);
+extern void tmpfs_dir_add(tmpfs_node*dir,tmpfs_node*n);
+extern void tmpfs_dir_del(tmpfs_node*dir,tmpfs_node*n);
+extern tmpfs_node*tmpfs_node_lookup(tmpfs_node*dir,const char*name);
+extern page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create);
+extern void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,size_t size);
+extern tmpfs_super*tmpfs_file_super(file*fo);
+extern tmpfs_node*tmpfs_file_node(file*fo);
+extern int tmpfs_mount(filesystem*fs,file*root);
+extern int tmpfs_umount(filesystem*fs);
+extern int tmpfs_open(file*parent,file**out,const char*name,file_flag flag);
+extern int tmpfs_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode);
+extern int tmpfs_mknod(file*parent,file**out,const char*name,file_type type,mode_t mode,dev_t rdev);
+extern int tmpfs_symlink(file*parent,file**out,const char*name,const char*target);
+extern int tmpfs_readlink(file*fo,char*target,size_t len,size_t*used);
+extern int tmpfs_get_metadata(file*fo,file_metadata*metadata);
+extern int tmpfs_set_metadata(file*fo,const file_metadata*metadata);
+extern int tmpfs_get_label(filesystem*fs,char*label,size_t capacity);
+extern int tmpfs_set_label(filesystem*fs,const char*label);
+
+#endif
