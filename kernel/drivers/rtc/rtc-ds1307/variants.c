@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"ds1307-internal.h"
+
+const ds_desc ds_descs[RX8130+1]={
+	[DS_1307]={
+		.nvram_offset=8,
+		.nvram_size=56,
+	},
+	[DS_1308]={
+		.nvram_offset=8,
+		.nvram_size=56,
+	},
+	[DS_1337]={
+		.alarm=DS_ALARM_1337,
+		.century_reg=DS_REG_MONTH,
+		.century_bit=DS1337_BIT_CENTURY,
+	},
+	[DS_1338]={
+		.nvram_offset=8,
+		.nvram_size=56,
+	},
+	[DS_1339]={
+		.alarm=DS_ALARM_1337,
+		.century_reg=DS_REG_MONTH,
+		.century_bit=DS1337_BIT_CENTURY,
+		.bbsqi=DS1339_BIT_BBSQI,
+		.trickle_reg=0x10,
+		.trickle_resistor=true,
+		.trickle_default=true,
+	},
+	[DS_1340]={
+		.century_reg=DS_REG_HOUR,
+		.century_enable=DS1340_BIT_CENTURY_ENABLE,
+		.century_bit=DS1340_BIT_CENTURY,
+		.trickle_reg=0x08,
+		.trickle_resistor=true,
+		.trickle_default=true,
+	},
+	[DS_1341]={
+		.alarm=DS_ALARM_1337,
+		.century_reg=DS_REG_MONTH,
+		.century_bit=DS1337_BIT_CENTURY,
+	},
+	[DS_1388]={
+		.offset=1,
+		.trickle_reg=0x0a,
+	},
+	[DS_3231]={
+		.alarm=DS_ALARM_1337,
+		.century_reg=DS_REG_MONTH,
+		.century_bit=DS1337_BIT_CENTURY,
+		.bbsqi=DS3231_BIT_BBSQW,
+	},
+	[M41T11]={
+		.nvram_offset=8,
+		.nvram_size=56,
+	},
+	[MCP794XX]={
+		.alarm=DS_ALARM_MCP794XX,
+		.nvram_offset=0x20,
+		.nvram_size=0x40,
+	},
+	[RX8130]={
+		.alarm=DS_ALARM_RX8130,
+		.offset=0x10,
+		.nvram_offset=0x20,
+		.nvram_size=4,
+		.trickle_reg=RX8130_REG_CONTROL1,
+	},
+};
