@@ -37,7 +37,7 @@ enum e100_csr_offset{
 	E100_SCB_CMD_HI=0x03,
 	E100_SCB_GEN_PTR=0x04,
 	E100_PORT=0x08,
-	E100_EEPROM_CTRL=0x0d,
+	E100_EEPROM_CTRL=0x0e,
 };
 
 #define E100_SCB_RUS_NO_RES       0x08U
