@@ -1,0 +1,192 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"optical.h"
+
+static void attach(file*handle,optical_node*node){
+	handle->userdata=optical_node_get(node);
+	handle->type=node->type;
+	handle->mode=node->mode;
+	handle->ino=node->ino;
+}
+
+int optical_mount(filesystem*fs,file*root,const optical_format*format){
+	if(!fs||!root||!format)return EINVAL;
+	optical_super*super=fs->userdata;
+	if(super){
+		int error=optical_check_media(super);
+		if(error)return error;
+		attach(root,super->root);
+		return 0;
+	}
+	gendisk*disk=fs->source;
+	if(!disk)return ENODEV;
+	if(disk->capacity>UINT64_MAX/BLOCK_SECTOR_SIZE)return EOVERFLOW;
+	if(!(super=zalloc(sizeof(*super))))return ENOMEM;
+	super->disk=disk;
+	super->bytes=disk->capacity*BLOCK_SECTOR_SIZE;
+	super->generation=blk_disk_media_generation(disk);
+	super->format=format;
+	int error=blk_claim_shared(disk);
+	if(error){
+		free(super);
+		return error;
+	}
+	error=format->probe(super);
+	if(!error)error=optical_check_media(super);
+	if(!error&&(!super->root||super->root->type!=FILE_FOLDER||!super->block_size))error=EIO;
+	if(error){
+		optical_node_put(super->root);
+		if(format->destroy)format->destroy(super);
+		blk_release_shared(disk);
+		free(super);
+		return error;
+	}
+	fs->dev=disk->dev;
+	fs->mount_flags|=MS_RDONLY;
+	fs->userdata=super;
+	attach(root,super->root);
+	return 0;
+}
+
+int optical_umount(filesystem*fs){
+	if(!fs)return EINVAL;
+	optical_super*super=fs->userdata;
+	if(!super)return 0;
+	fs->userdata=NULL;
+	optical_node_put(super->root);
+	if(super->format->destroy)super->format->destroy(super);
+	blk_release_shared(super->disk);
+	free(super);
+	return 0;
+}
+
+int optical_close(file*handle){
+	if(!handle)return EINVAL;
+	optical_node_put(handle->userdata);
+	handle->userdata=NULL;
+	return 0;
+}
+
+int optical_open(file*parent,file**output,const char*name,file_flag flags){
+	if(!parent||!output||!name||!parent->userdata)return EINVAL;
+	*output=NULL;
+	if(flags&FILE_WRITE)return EROFS;
+	optical_node*directory=parent->userdata;
+	if(directory->type!=FILE_FOLDER)return ENOTDIR;
+	optical_super*super=directory->super;
+	uint64_t cursor=0;
+	optical_entry entry;
+	int error;
+	while(!(error=super->format->next(directory,&cursor,&entry))){
+		bool equal=super->format->case_insensitive?!strcasecmp(name,entry.name):!strcmp(name,entry.name);
+		if(!equal)continue;
+		optical_node*node=NULL;
+		if((error=super->format->load(super,entry.location,&node)))return error;
+		file*handle=file_new_child(parent,entry.name,node->type);
+		if(!handle){
+			optical_node_put(node);
+			return ENOMEM;
+		}
+		attach(handle,node);
+		optical_node_put(node);
+		*output=handle;
+		return 0;
+	}
+	return error;
+}
+
+int optical_readdir(file*handle,size_t index,char*name,size_t capacity){
+	if(!handle||!handle->userdata||!name||!capacity)return EINVAL;
+	optical_node*directory=handle->userdata;
+	if(directory->type!=FILE_FOLDER)return ENOTDIR;
+	uint64_t cursor=0;
+	optical_entry entry;
+	for(size_t ordinal=0;;ordinal++){
+		int error=directory->super->format->next(directory,&cursor,&entry);
+		if(error)return error;
+		if(ordinal!=index)continue;
+		if(strlen(entry.name)>=capacity)return ENAMETOOLONG;
+		strlcpy(name,entry.name,capacity);
+		return 0;
+	}
+}
+
+int optical_file_read(file*handle,void*data,size_t length,size_t*done){
+	if(!handle||!handle->userdata||handle->pos<0||!done)return EINVAL;
+	optical_node*node=handle->userdata;
+	if(node->type==FILE_FOLDER)return EISDIR;
+	if(node->type!=FILE_NORMAL)return EINVAL;
+	int error=optical_cached_read(node,(uint64_t)handle->pos,data,length,done);
+	handle->pos+=(off_t)*done;
+	return error;
+}
+
+int optical_file_size(file*handle,size_t*size){
+	if(!handle||!handle->userdata||!size)return EINVAL;
+	optical_node*node=handle->userdata;
+	int error=optical_check_media(node->super);
+	if(error)return error;
+	if(node->size>SIZE_MAX)return EOVERFLOW;
+	*size=(size_t)node->size;
+	return 0;
+}
+
+int optical_times(file*handle,file_times*times){
+	if(!handle||!handle->userdata||!times)return EINVAL;
+	optical_node*node=handle->userdata;
+	int error=optical_check_media(node->super);
+	if(!error)*times=node->times;
+	return error;
+}
+
+int optical_metadata(file*handle,file_metadata*metadata){
+	if(!handle||!handle->userdata||!metadata)return EINVAL;
+	optical_node*node=handle->userdata;
+	int error=optical_check_media(node->super);
+	if(error)return error;
+	*metadata=(file_metadata){
+		.fields=FILE_METADATA_ALL,
+		.mode=node->mode&07777,
+		.times=node->times,
+		.birth=node->birth,
+		.attributes=FILE_ATTRIBUTE_READ_ONLY,
+		.allocated_size=node->allocated,
+	};
+	return 0;
+}
+
+int optical_readlink(file*handle,char*target,size_t capacity,size_t*used){
+	if(!handle||!handle->userdata||!target||!used)return EINVAL;
+	optical_node*node=handle->userdata;
+	if(node->type!=FILE_SYMLINK||!node->link)return EINVAL;
+	int error=optical_check_media(node->super);
+	if(error)return error;
+	*used=MIN(strlen(node->link),capacity);
+	memcpy(target,node->link,*used);
+	return 0;
+}
+
+int optical_statfs(filesystem*fs,struct statfs*stats){
+	if(!fs||!fs->userdata||!stats)return EINVAL;
+	optical_super*super=fs->userdata;
+	int error=optical_check_media(super);
+	if(error)return error;
+	memzero(stats,sizeof(*stats));
+	stats->f_type=fs->drv->sign;
+	stats->f_bsize=super->block_size;
+	stats->f_frsize=super->block_size;
+	stats->f_blocks=super->blocks;
+	stats->f_namelen=FILE_NAME_MAX-1;
+	stats->f_flags=ST_RDONLY;
+	return 0;
+}
+
+int optical_label(filesystem*fs,char*label,size_t capacity){
+	if(!fs||!fs->userdata||!label||!capacity)return EINVAL;
+	optical_super*super=fs->userdata;
+	int error=optical_check_media(super);
+	if(error)return error;
+	if(strlen(super->label)>=capacity)return ENAMETOOLONG;
+	strlcpy(label,super->label,capacity);
+	return 0;
+}

@@ -209,11 +209,11 @@ static intn_t sys_mount(
 		return -r;
 	/* No current driver parses filesystem-specific mount data. */
 	if(options[0])return -EOPNOTSUPP;
-	block_backed=!strcmp(type_name,"fat")||!strcmp(type_name,"vfat")||
-		!strcmp(type_name,"msdos")||!strcmp(type_name,"ext2")||
-		!strcmp(type_name,"ext3")||!strcmp(type_name,"ext4");
 	if(!strcmp(type_name,"vfat")||!strcmp(type_name,"msdos"))
 		strlcpy(type_name,"fat",sizeof(type_name));
+	fs_driver*driver=fs_driver_lookup(type_name);
+	if(!driver)return -ENODEV;
+	block_backed=driver->requires_device;
 	if(strcmp(type_name,"tmpfs")&&!block_backed)
 		return fs_driver_lookup(type_name)?-EOPNOTSUPP:-ENODEV;
 	if((r=dirfd_base(AT_FDCWD,target_name,&base))!=0)return -r;

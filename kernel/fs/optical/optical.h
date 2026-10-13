@@ -1,0 +1,135 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_FS_OPTICAL_OPTICAL_H
+#define KERNEL_FS_OPTICAL_OPTICAL_H
+
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<kernel/core/initdata.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/metadata.h>
+#include<kernel/storage/block-registry.h>
+
+typedef struct optical_super optical_super;
+typedef struct optical_node optical_node;
+
+typedef struct optical_extent{
+	uint64_t offset;
+	uint64_t length;
+	bool hole;
+}optical_extent;
+
+typedef struct optical_entry{
+	char name[FILE_NAME_MAX];
+	uint64_t location;
+}optical_entry;
+
+typedef struct optical_format{
+	int(*probe)(optical_super*super);
+	int(*next)(optical_node*directory,uint64_t*cursor,optical_entry*entry);
+	int(*load)(optical_super*super,uint64_t location,optical_node**node);
+	void(*destroy)(optical_super*super);
+	bool case_insensitive;
+}optical_format;
+
+struct optical_super{
+	gendisk*disk;
+	uint64_t generation;
+	uint64_t bytes;
+	uint64_t blocks;
+	uint32_t block_size;
+	char label[FILE_NAME_MAX];
+	const optical_format*format;
+	void*private;
+	optical_node*root;
+};
+
+struct optical_node{
+	optical_super*super;
+	unsigned refs;
+	uint64_t location;
+	uint64_t size;
+	uint64_t allocated;
+	uint64_t ino;
+	mode_t mode;
+	file_type type;
+	file_times times;
+	int64_t birth;
+	optical_extent*extents;
+	size_t extent_count;
+	size_t extent_capacity;
+	uint8_t*inline_data;
+	size_t inline_size;
+	char*link;
+	mutex cache_lock;
+	void*read_cache;
+	uint64_t cache_offset;
+	size_t cache_valid;
+};
+
+header_func uint16_t optical_le16(const void*data){
+	const uint8_t*p=data;
+	return (uint16_t)p[0]|((uint16_t)p[1]<<8);
+}
+
+header_func uint32_t optical_le32(const void*data){
+	const uint8_t*p=data;
+	return (uint32_t)p[0]|((uint32_t)p[1]<<8)|((uint32_t)p[2]<<16)|((uint32_t)p[3]<<24);
+}
+
+header_func uint64_t optical_le64(const void*data){
+	const uint8_t*p=data;
+	return optical_le32(p)|((uint64_t)optical_le32(p+4)<<32);
+}
+
+extern int optical_check_media(optical_super*super);
+extern int optical_probe_read(void*source,uint64_t offset,void*data,size_t length);
+extern int optical_read(optical_super*super,uint64_t offset,void*data,size_t length);
+extern optical_node*optical_node_new(optical_super*super,uint64_t location);
+extern optical_node*optical_node_get(optical_node*node);
+extern void optical_node_put(optical_node*node);
+extern int optical_node_extent(optical_node*node,uint64_t offset,uint64_t length,bool hole);
+extern int optical_node_read(optical_node*node,uint64_t offset,void*data,size_t length,size_t*done);
+extern int optical_cached_read(optical_node*node,uint64_t offset,void*data,size_t length,size_t*done);
+extern int optical_utf8(uint32_t codepoint,char*text,size_t capacity,size_t*length);
+extern int64_t optical_time(unsigned year,unsigned month,unsigned day,unsigned hour,unsigned minute,unsigned second,int timezone);
+extern int optical_mount(filesystem*fs,file*root,const optical_format*format);
+extern int optical_umount(filesystem*fs);
+extern int optical_open(file*parent,file**output,const char*name,file_flag flags);
+extern int optical_close(file*node);
+extern int optical_readdir(file*directory,size_t index,char*name,size_t capacity);
+extern int optical_file_read(file*node,void*data,size_t length,size_t*done);
+extern int optical_file_size(file*node,size_t*size);
+extern int optical_metadata(file*node,file_metadata*metadata);
+extern int optical_times(file*node,file_times*times);
+extern int optical_readlink(file*node,char*target,size_t capacity,size_t*used);
+extern int optical_statfs(filesystem*fs,struct statfs*stats);
+extern int optical_label(filesystem*fs,char*label,size_t capacity);
+
+#define OPTICAL_DRIVER(_name,_magic,_mount,_probe) { \
+	.name=(_name), \
+	.sign=(_magic), \
+	.requires_device=true, \
+	.fs_probe=(_probe), \
+	.fs_mount=(_mount), \
+	.fs_umount=optical_umount, \
+	.fs_open=optical_open, \
+	.fs_close=optical_close, \
+	.fs_readdir=optical_readdir, \
+	.fs_read=optical_file_read, \
+	.fs_get_size=optical_file_size, \
+	.fs_get_metadata=optical_metadata, \
+	.fs_get_times=optical_times, \
+	.fs_readlink=optical_readlink, \
+	.fs_statfs=optical_statfs, \
+	.fs_get_label=optical_label, \
+}
+
+#endif

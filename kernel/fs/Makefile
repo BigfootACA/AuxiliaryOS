@@ -7,6 +7,7 @@ include $(TOPDIR)/kernel/fs/cpio/Makefile
 include $(TOPDIR)/kernel/fs/pipe/Makefile
 include $(TOPDIR)/kernel/fs/fat/Makefile
 include $(TOPDIR)/kernel/fs/ext4/Makefile
+include $(TOPDIR)/kernel/fs/optical/Makefile
 include $(TOPDIR)/kernel/fs/9p/Makefile
 include $(TOPDIR)/kernel/fs/virtio-fs/Makefile
 $(O)/kernel/fs/builtin.a: $(target-kernel-fs)
