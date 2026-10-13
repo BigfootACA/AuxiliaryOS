@@ -284,6 +284,35 @@ void aux_lv_blit_ttf_text_stride(
 	aux_lv_blit_ttf_line(fb,fb_w,fb_h,fb_stride,x,y,font,text,color);
 }
 
+static uint32_t aux_lv_isqrt(uint32_t value){
+	uint32_t root=0;
+	while((root+1U)*(root+1U)<=value)root++;
+	return root;
+}
+
+void aux_lv_blit_round_rect(
+	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,
+	int32_t x,int32_t y,uint32_t width,uint32_t height,uint32_t radius,
+	uint32_t pixel
+){
+	uint32_t limit=width<height?width/2U:height/2U;
+	if(!fb||!width||!height)return;
+	if(radius>limit)radius=limit;
+	for(uint32_t row=0;row<height;row++){
+		int32_t py=y+(int32_t)row;
+		uint32_t inset=0,distance=0;
+		if(py<0||(uint32_t)py>=fb_h)continue;
+		if(row<radius)distance=radius-1U-row;
+		else if(row>=height-radius)distance=row-(height-radius);
+		if(distance)inset=radius-aux_lv_isqrt(radius*radius-distance*distance);
+		for(uint32_t column=inset;column<width-inset;column++){
+			int32_t px=x+(int32_t)column;
+			if(px<0||(uint32_t)px>=fb_w)continue;
+			fb[(size_t)(uint32_t)py*fb_w+(uint32_t)px]=pixel;
+		}
+	}
+}
+
 void aux_lv_blit_ttf_obj_tree(
 	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,lv_obj_t*obj
 ){

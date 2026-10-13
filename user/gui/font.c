@@ -153,6 +153,14 @@ int gui_font_rasterize(
 	return 0;
 }
 
+uint16_t gui_font_code_advance(const gui_font*font,uint32_t code){
+	uint16_t advance=0;
+	if(!font)return 0;
+	if(font->advance_of&&font->advance_of(font,code,&advance)==0&&advance)
+		return advance;
+	return font->advance;
+}
+
 static int gui_font_metrics(
 	const gui_font*font,const char*text,size_t length,
 	uint32_t*width,uint32_t*height
@@ -179,7 +187,7 @@ static int gui_font_metrics(
 			continue;
 		}
 		if(code=='\t')line=((line/font->advance+4)&~3ULL)*font->advance;
-		else line+=font->advance;
+		else line+=gui_font_code_advance(font,code);
 		if(line>UINT32_MAX){errno=EOVERFLOW;return -1;}
 	}
 	if(line>maximum)maximum=line;
@@ -201,11 +209,11 @@ int gui_font_measure(
 
 static int gui_font_draw_glyph(
 	gui_canvas*canvas,gui_point origin,const gui_font*font,
-	uint32_t code,gui_color foreground,gui_color background
+	uint32_t code,uint16_t cell_width,gui_color foreground,gui_color background
 ){
 	uint8_t storage[GUI_FONT_RASTER_CAPACITY];
 	gui_font_raster raster;
-	gui_rect cell={origin.x,origin.y,font->advance,font->glyph_height};
+	gui_rect cell={origin.x,origin.y,cell_width,font->glyph_height};
 	int64_t left,top,right,bottom,draw_x,draw_y;
 	size_t offset,total;
 	if(background.alpha&&gui_canvas_fill_rect(canvas,&cell,background)<0)return -1;
@@ -217,7 +225,8 @@ static int gui_font_draw_glyph(
 	left=raster.x<0?0:raster.x,top=raster.y<0?0:raster.y;
 	right=(int64_t)raster.x+raster.width;
 	bottom=(int64_t)raster.y+raster.height;
-	if(right>font->advance)right=font->advance;
+	/* A proportional glyph may legitimately overhang its advance. */
+	if(!font->proportional&&right>cell_width)right=cell_width;
 	if(bottom>font->glyph_height)bottom=font->glyph_height;
 	if(right<=left||bottom<=top)return 0;
 	offset=(size_t)(top-raster.y)*raster.stride+(size_t)(left-raster.x);
@@ -237,6 +246,7 @@ int gui_font_draw(
 ){
 	int64_t cursor_x=origin.x,cursor_y=origin.y;
 	size_t offset=0;
+	uint16_t advance;
 	if(!gui_canvas_valid(canvas)||!gui_font_valid(font)||(!text&&length)){
 		errno=EINVAL;
 		return -1;
@@ -261,14 +271,15 @@ int gui_font_draw(
 			cursor_x=(int64_t)origin.x+(int64_t)(((column+4)&~3ULL)*font->advance);
 			continue;
 		}
+		advance=gui_font_code_advance(font,code);
 		if(cursor_x>=INT32_MIN&&cursor_x<=INT32_MAX&&cursor_y>=INT32_MIN&&cursor_y<=INT32_MAX)
 			if(gui_font_draw_glyph(canvas,(gui_point){(int32_t)cursor_x,(int32_t)cursor_y},
-				font,code,foreground,background)<0)return -1;
-		if(cursor_x>INT64_MAX-(int64_t)font->advance){
+				font,code,advance,foreground,background)<0)return -1;
+		if(cursor_x>INT64_MAX-(int64_t)advance){
 			errno=EOVERFLOW;
 			return -1;
 		}
-		cursor_x+=font->advance;
+		cursor_x+=advance;
 	}
 	return 0;
 }

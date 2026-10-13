@@ -3,6 +3,7 @@
 #ifndef AUXILIARYOS_GUI_FONT_H
 #define AUXILIARYOS_GUI_FONT_H
 
+#include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<gui/canvas.h>
@@ -32,18 +33,28 @@ typedef int(*gui_font_rasterize_fn)(
 	const gui_font*font,uint32_t code,gui_font_raster*raster,
 	uint8_t*storage,size_t storage_size
 );
+/* Horizontal advance of one glyph, for faces that are not fixed width. */
+typedef int(*gui_font_advance_fn)(
+	const gui_font*font,uint32_t code,uint16_t*advance
+);
 
 struct gui_font{
 	uint8_t glyph_width;
 	uint8_t glyph_height;
 	uint8_t advance;
 	uint8_t line_gap;
+	/* Glyphs carry their own advance and may overhang their cell. */
+	bool proportional;
 	gui_font_glyph_fn glyph;
 	gui_font_rasterize_fn rasterize;
+	gui_font_advance_fn advance_of;
 };
 
 extern const gui_font*gui_font_builtin(void);
 extern const gui_font*gui_font_i18n(void);
+/* Proportional face for window chrome; falls back to the fixed-width one. */
+extern const gui_font*gui_font_ui(void);
+extern uint16_t gui_font_code_advance(const gui_font*font,uint32_t code);
 extern int gui_font_rasterize(
 	const gui_font*font,uint32_t code,gui_font_raster*raster,
 	uint8_t*storage,size_t storage_size
