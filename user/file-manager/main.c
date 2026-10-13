@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"file-manager-private.h"
+#include<gui/style.h>
 #include<gui/i18n.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
@@ -32,6 +33,8 @@ static int file_manager_canvas_init(
 	if((int)format<0){errno=ENOTSUP;return -1;}
 	if(info.width>INT32_MAX||info.height>INT32_MAX||info.stride>SIZE_MAX||
 		info.buffer_size>SIZE_MAX){errno=EOVERFLOW;return -1;}
+	/* Chrome metrics follow the window width, so refresh them on every map. */
+	(void)gui_style_update(info.width);
 	return gui_canvas_init(
 		canvas,gui_window_client_pixels(client),(size_t)info.buffer_size,
 		info.width,info.height,(size_t)info.stride,format
@@ -171,7 +174,8 @@ int main(int argc,char**argv){
 	}
 	if(!path){perror("file-manager: getcwd");free(cwd);return 1;}
 	file_manager_posix_context_init(&backend_context,output);
-	gui_theme_default(&theme);
+	gui_theme_load(&theme);
+	theme=gui_style_current()->theme;
 	gui_window_client_init(&client);
 	if(gui_window_client_open(&client,output,true)<0){
 		perror("file-manager: open window");
@@ -222,6 +226,12 @@ int main(int argc,char**argv){
 		goto out_manager;
 	}
 	free(cwd),cwd=NULL;
+	/* The manager may already have resized this window; on a phone it has. */
+	if(gui_window_client_sync_mapping(&client)<0||
+		file_manager_canvas_init(&client,&canvas)<0){
+		perror("file-manager: sync");
+		goto out_manager;
+	}
 	if(file_manager_draw(manager,&client,&canvas,&theme,accessibility)<0){
 		perror("file-manager: draw");
 		goto out_manager;
@@ -243,10 +253,13 @@ int main(int argc,char**argv){
 			if(errno==EINTR)continue;
 			break;
 		}
-		if(gui_i18n_sync_prefs(NULL)){
-			if(file_manager_set_title(&client)<0||file_manager_draw(
+		{
+			bool refresh=gui_i18n_sync_prefs(NULL);
+			if(gui_style_update(canvas.width))refresh=true;
+			theme=gui_style_current()->theme;
+			if(refresh&&(file_manager_set_title(&client)<0||file_manager_draw(
 				manager,&client,&canvas,&theme,accessibility
-			)<0)break;
+			)<0))break;
 		}
 		if(!event_result)continue;
 		if(event.type==WINDOW_EVENT_DESTROYED)break;

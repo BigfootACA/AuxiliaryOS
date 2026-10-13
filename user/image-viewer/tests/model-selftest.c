@@ -129,11 +129,20 @@ static void test_geometry_and_actions(void){
 		gui_image_viewer_image_allocate(
 			&viewer->image,400,200,GUI_IMAGE_VIEWER_FORMAT_PPM
 		)==0,"geometry fixture allocates a bounded image");
+	/*
+	 * The fit is checked as a property rather than a pixel count, so the
+	 * chrome is free to change height with the display density.
+	 */
 	image_viewer_test_check(image_viewer_layout_compute(&layout,640,400)==0&&
 		image_viewer_geometry_compute(
 			viewer,layout.content.width,layout.content.height,&geometry
 		)==0&&geometry.source_width==400&&geometry.source_height==200&&
-		geometry.zoom_milli==1600&&geometry.width==640&&geometry.height==320,
+		geometry.width<=layout.content.width&&
+		geometry.height<=layout.content.height&&
+		geometry.width==(uint64_t)400*geometry.zoom_milli/1000U&&
+		geometry.height==(uint64_t)200*geometry.zoom_milli/1000U&&
+		(geometry.width==layout.content.width||
+		geometry.height==layout.content.height),
 		"fit geometry preserves aspect ratio inside the content viewport");
 	image_viewer_test_check(gui_image_viewer_dispatch(
 		viewer,GUI_IMAGE_VIEWER_ACTION_ROTATE_CLOCKWISE,640,400

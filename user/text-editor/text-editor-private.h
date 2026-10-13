@@ -4,23 +4,27 @@
 #define AUXILIARYOS_USER_TEXT_EDITOR_PRIVATE_H
 
 #include<gui/accessibility.h>
+#include<gui/style.h>
 #include<gui/text-editor.h>
 #include<gui/window-client.h>
 
-#define TEXT_EDITOR_TOOLBAR_HEIGHT 36U
-#define TEXT_EDITOR_PATH_HEIGHT 28U
-#define TEXT_EDITOR_STATUS_HEIGHT 24U
+/*
+ * Chrome metrics come from the shared style so the editor matches the other
+ * apps and grows touch-sized targets on a narrow screen.
+ */
+#define TEXT_EDITOR_TOOLBAR_HEIGHT (gui_style_current()->bar)
+#define TEXT_EDITOR_PATH_HEIGHT (gui_style_current()->bar)
+#define TEXT_EDITOR_STATUS_HEIGHT (gui_style_current()->status)
 #define TEXT_EDITOR_GUTTER_WIDTH 52U
 #define TEXT_EDITOR_TEXT_PADDING 6U
 #define TEXT_EDITOR_TAB_COLUMNS 4U
 #define TEXT_EDITOR_SCROLL_LINES 3U
 #define TEXT_EDITOR_TOUCH_SCROLL_THRESHOLD 8U
-#define TEXT_EDITOR_CONTEXT_MENU_WIDTH 156U
-#define TEXT_EDITOR_CONTEXT_MENU_ITEM_HEIGHT 28U
-#define TEXT_EDITOR_DIALOG_MARGIN 12U
-#define TEXT_EDITOR_DIALOG_HEIGHT 136U
-#define TEXT_EDITOR_DIALOG_BUTTON_HEIGHT 28U
-#define TEXT_EDITOR_DIALOG_BUTTON_GAP 8U
+#define TEXT_EDITOR_CONTEXT_MENU_WIDTH ((uint32_t)gui_style_current()->row*5U)
+#define TEXT_EDITOR_CONTEXT_MENU_ITEM_HEIGHT ((uint32_t)gui_style_current()->row)
+#define TEXT_EDITOR_DIALOG_MARGIN (gui_style_current()->pad)
+#define TEXT_EDITOR_DIALOG_BUTTON_HEIGHT (gui_style_current()->control)
+#define TEXT_EDITOR_DIALOG_BUTTON_GAP (gui_style_current()->gap)
 #define TEXT_EDITOR_ACCESSIBILITY_TEXT_MAX (64U*1024U)
 #define TEXT_EDITOR_ACCESSIBILITY_NODE_CAPACITY 24U
 #define TEXT_EDITOR_ACCESSIBILITY_ROOT_ID UINT64_C(1)
@@ -53,6 +57,8 @@ enum text_editor_pointer_target{
 };
 
 struct text_editor_layout{
+	/* Touch layout: the toolbar wraps to two rows below the document. */
+	bool compact;
 	gui_rect frame;
 	gui_rect toolbar;
 	gui_rect path;

@@ -1,10 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"file-manager-private.h"
+#include<gui/icon-client.h>
 #include<gui/i18n.h>
+#include<gui/style.h>
 #include<errno.h>
 #include<stdio.h>
 #include<string.h>
+#include<time.h>
 
 static int file_manager_draw_text(
 	gui_canvas*canvas,const gui_font*font,const gui_rect*clip,
@@ -24,28 +27,37 @@ static int file_manager_draw_text(
 	return result;
 }
 
+/*
+ * Chrome is drawn with the shared style so buttons, bars and rows match the
+ * other applications; only file contents stay in the fixed-width face.
+ */
+static const gui_font*file_manager_chrome_font(const gui_font*fallback){
+	const gui_font*ui=gui_style_current()->ui;
+	return ui?:fallback;
+}
+
 static int file_manager_draw_button(
 	gui_canvas*canvas,const gui_font*font,const gui_theme*theme,
 	const gui_rect*frame,const char*label,bool active
 ){
-	gui_color background=active?theme->accent:theme->surface_alt;
-	gui_color foreground=active?theme->accent_text:theme->foreground;
-	gui_size size={0};
-	gui_point origin;
-	if(gui_canvas_fill_rect(canvas,frame,background)<0||
-		gui_canvas_stroke_rect(canvas,frame,theme->border_width?:1,theme->border)<0||
-		gui_font_measure(font,label,strlen(label),&size)<0)return -1;
-	origin=(gui_point){
-		frame->x+(int32_t)((frame->width>size.width?(frame->width-size.width)/2:0)),
-		frame->y+(int32_t)((frame->height>size.height?(frame->height-size.height)/2:0)),
-	};
-	return file_manager_draw_text(canvas,font,frame,origin,label,foreground);
+	(void)font;
+	(void)theme;
+	return gui_style_button(
+		canvas,gui_style_current(),frame,label,
+		active?GUI_STYLE_ACTIVE:GUI_STYLE_NORMAL
+	);
 }
 
 static int file_manager_draw_toolbar(
 	gui_file_manager*manager,gui_canvas*canvas,const file_manager_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
+	const gui_style*style=gui_style_current();
+	if(gui_style_fill_surface(
+		canvas,style,&layout->toolbar,GUI_STYLE_SURFACE_RAISED
+	)<0||gui_style_separator(
+		canvas,style,&layout->toolbar,!layout->compact
+	)<0)return -1;
 	for(size_t index=0;index<layout->toolbar_count;index++){
 		const file_manager_control*control=file_manager_toolbar_control(index);
 		if(file_manager_draw_button(
@@ -60,36 +72,52 @@ static int file_manager_draw_action_menu(
 	gui_file_manager*manager,gui_canvas*canvas,const file_manager_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
+	const gui_font*chrome=file_manager_chrome_font(font);
 	if(!manager->actions_menu_visible)return 0;
-	if(gui_canvas_fill_rect(canvas,&layout->action_menu,theme->surface_alt)<0||
-		gui_canvas_stroke_rect(
-			canvas,&layout->action_menu,theme->border_width?:1,theme->focus
-		)<0)return -1;
+	if(gui_canvas_fill_round_rect(
+		canvas,&layout->action_menu,theme->radius,theme->surface_alt
+	)<0||gui_canvas_stroke_round_rect(
+		canvas,&layout->action_menu,theme->radius,1,theme->border
+	)<0)return -1;
+	/* Menu entries read as a list, so they are left aligned, not centred. */
 	for(size_t index=0;index<layout->action_menu_count;index++){
 		const file_manager_control*control=file_manager_action_menu_control(index);
-		if(file_manager_draw_button(
-			canvas,font,theme,&layout->action_menu_controls[index],
-			gui_i18n_tr(control->label),manager->actions_menu_focus==index||
-				file_manager_control_selected(manager,control)
+		const gui_rect*item=&layout->action_menu_controls[index];
+		bool active=manager->actions_menu_focus==index||
+			file_manager_control_selected(manager,control);
+		gui_color foreground=active?theme->accent_text:theme->foreground;
+		int32_t baseline=item->y+(int32_t)(item->height>chrome->glyph_height?
+			(item->height-chrome->glyph_height)/2:0);
+		if(active&&gui_canvas_fill_round_rect(
+			canvas,item,theme->radius,theme->accent
+		)<0)return -1;
+		if(file_manager_draw_text(
+			canvas,chrome,item,(gui_point){item->x+10,baseline},
+			gui_i18n_tr(control->label),foreground
 		)<0)return -1;
 	}
 	return 0;
+}
+
+/* The last path component names the window; the full path is the subtitle. */
+static const char*file_manager_path_title(const char*path){
+	const char*slash;
+	if(!path||!path[0])return "Files";
+	slash=strrchr(path,'/');
+	if(!slash||!slash[1])return path;
+	return slash+1;
 }
 
 static int file_manager_draw_path(
 	const gui_file_manager*manager,gui_canvas*canvas,const gui_rect*frame,
 	const gui_font*font,const gui_theme*theme
 ){
-	gui_point origin={
-		frame->x+(int32_t)theme->padding,
-		frame->y+(int32_t)((frame->height>font->glyph_height?
-			(frame->height-font->glyph_height)/2:0)),
-	};
-	if(gui_canvas_fill_rect(canvas,frame,theme->surface)<0||
-		gui_canvas_stroke_rect(canvas,frame,theme->border_width?:1,theme->border)<0)
-		return -1;
-	return file_manager_draw_text(
-		canvas,font,frame,origin,manager->current_path,theme->foreground
+	const gui_style*style=gui_style_current();
+	(void)font;
+	(void)theme;
+	return gui_style_app_bar(
+		canvas,style,frame,
+		file_manager_path_title(manager->current_path),manager->current_path
 	);
 }
 
@@ -118,19 +146,60 @@ static void file_manager_format_size(uint64_t size,char*text,size_t length){
 		(unsigned)((remainder*10)/1024),units[unit]);
 }
 
+/*
+ * Filesystems without timestamp support report zero. Showing the raw epoch
+ * value there reads as a broken column, so mark it unknown instead.
+ */
+static void file_manager_format_modified(int64_t modified,char*text,size_t length){
+	struct tm broken;
+	time_t stamp=(time_t)modified;
+	if(modified<=0||!localtime_r(&stamp,&broken)||
+		!strftime(text,length,"%Y-%m-%d %H:%M",&broken))
+		snprintf(text,length,"%s","-");
+}
+
+static const char*file_manager_icon_name(gui_file_manager_entry_type type){
+	switch(type){
+	case GUI_FILE_MANAGER_ENTRY_DIRECTORY:return "folder";
+	case GUI_FILE_MANAGER_ENTRY_SYMLINK:return "link";
+	default:return "file";
+	}
+}
+
 static int file_manager_draw_entry_icon(
 	gui_canvas*canvas,const gui_rect*frame,gui_file_manager_entry_type type,
 	const gui_theme*theme
 ){
+	gui_icon_view icon;
 	gui_rect body={frame->x,frame->y+4,20,14};
 	gui_color color=type==GUI_FILE_MANAGER_ENTRY_DIRECTORY?
 		GUI_COLOR(244,190,68,255):GUI_COLOR(132,180,226,255);
+	uint32_t size=frame->width<frame->height?frame->width:frame->height;
+	/* The shared pool draws it when the manager can answer; boxes otherwise. */
+	if(size&&gui_icon_client_get(
+		NULL,file_manager_icon_name(type),size,&icon
+	)==0)return gui_style_image(
+		canvas,frame,icon.pixels,icon.width,icon.height,icon.stride
+	);
 	if(type==GUI_FILE_MANAGER_ENTRY_DIRECTORY){
 		gui_rect tab={frame->x+2,frame->y,9,6};
 		if(gui_canvas_fill_rect(canvas,&tab,color)<0)return -1;
 	}
 	if(gui_canvas_fill_rect(canvas,&body,color)<0)return -1;
 	return gui_canvas_stroke_rect(canvas,&body,1,theme->border);
+}
+
+/* The Latin subset has no arrow glyph, so the sort marker is drawn. */
+static int file_manager_draw_sort_arrow(
+	gui_canvas*canvas,int32_t x,int32_t y,bool ascending,gui_color color
+){
+	const int32_t height=4;
+	for(int32_t step=0;step<height;step++){
+		int32_t level=ascending?step:height-1-step;
+		gui_rect row={x+height-1-level,y+step,(uint32_t)(level*2+1),1};
+		if(gui_canvas_fill_rect(canvas,&row,color)<0)return -1;
+	}
+	return 0;
 }
 
 static int file_manager_draw_list_header(
@@ -143,21 +212,30 @@ static int file_manager_draw_list_header(
 		layout->content.height<FILE_MANAGER_HEADER_HEIGHT?
 			layout->content.height:FILE_MANAGER_HEADER_HEIGHT,
 	};
-	if(gui_canvas_fill_rect(canvas,&header,theme->surface_alt)<0)return -1;
+	const gui_font*chrome=file_manager_chrome_font(font);
+	const gui_style*style=gui_style_current();
+	if(gui_style_fill_surface(
+		canvas,style,&header,GUI_STYLE_SURFACE_RAISED
+	)<0||gui_style_separator(canvas,style,&header,true)<0)return -1;
 	for(size_t index=0;index<layout->list_header_count;index++){
 		gui_file_manager_sort_field field=(gui_file_manager_sort_field)index;
 		const char*text=gui_i18n_tr(file_manager_sort_label(field));
-		gui_color color=theme->muted;
-		if(manager->model.sort_field==field){
-			snprintf(
-				label,sizeof(label),"%s %c",text,
-				manager->model.sort_direction==GUI_FILE_MANAGER_SORT_ASCENDING?'^':'v'
-			);
-			text=label,color=theme->foreground;
-		}
+		const gui_rect*cell=&layout->list_header_controls[index];
+		bool sorted=manager->model.sort_field==field;
+		gui_color color=sorted?theme->foreground:theme->muted;
+		int32_t baseline=header.y+(int32_t)((header.height>chrome->glyph_height?
+			(header.height-chrome->glyph_height)/2:0));
+		gui_size size={0};
+		(void)label;
 		if(file_manager_draw_text(
-			canvas,font,&layout->list_header_controls[index],
-			(gui_point){layout->list_header_controls[index].x+8,header.y+8},text,color
+			canvas,chrome,cell,(gui_point){cell->x+8,baseline},text,color
+		)<0)return -1;
+		if(!sorted)continue;
+		if(gui_font_measure(chrome,text,strlen(text),&size)<0)return -1;
+		if(file_manager_draw_sort_arrow(
+			canvas,cell->x+8+(int32_t)size.width+5,
+			baseline+(int32_t)(chrome->glyph_height/2)-2,
+			manager->model.sort_direction==GUI_FILE_MANAGER_SORT_ASCENDING,color
 		)<0)return -1;
 	}
 	return 0;
@@ -165,34 +243,39 @@ static int file_manager_draw_list_header(
 
 static int file_manager_draw_list_row(
 	gui_canvas*canvas,const gui_rect*row,const gui_file_manager_entry*entry,
-	const gui_font*font,const gui_theme*theme
+	const gui_font*font,const gui_theme*theme,bool odd
 ){
 	const uint32_t size_width=100,type_width=80,modified_width=132;
-	gui_color background=entry->selected?theme->accent:theme->surface;
+	const gui_font*chrome=file_manager_chrome_font(font);
 	gui_color foreground=entry->selected?theme->accent_text:theme->foreground;
-	gui_rect icon={row->x+8,row->y+5,20,18};
-	gui_rect name={row->x+36,row->y,row->width,row->height};
+	gui_color detail=entry->selected?theme->accent_text:theme->muted;
+	int32_t baseline=row->y+(int32_t)((row->height>chrome->glyph_height?
+		(row->height-chrome->glyph_height)/2:0));
+	gui_rect icon={row->x+10,row->y+(int32_t)(row->height>18?(row->height-18)/2:0),20,18};
+	gui_rect name={row->x+38,row->y,row->width,row->height};
 	gui_rect size=*row,type=*row,modified=*row;
 	char size_text[32],modified_text[32];
-	if(row->width>size_width+type_width+modified_width+36){
-		name.width=row->width-size_width-type_width-modified_width-36;
+	if(row->width>size_width+type_width+modified_width+38){
+		name.width=row->width-size_width-type_width-modified_width-38;
 		size.x=row->x+(int32_t)(row->width-size_width-type_width-modified_width);
 		size.width=size_width;
 		type.x=size.x+(int32_t)size.width,type.width=type_width;
 		modified.x=type.x+(int32_t)type.width,modified.width=modified_width;
 	}
-	if(gui_canvas_fill_rect(canvas,row,background)<0||
-		file_manager_draw_entry_icon(canvas,&icon,entry->type,theme)<0)return -1;
+	if(gui_style_row(
+		canvas,gui_style_current(),row,
+		entry->selected?GUI_STYLE_ACTIVE:GUI_STYLE_NORMAL,odd
+	)<0||file_manager_draw_entry_icon(canvas,&icon,entry->type,theme)<0)return -1;
 	file_manager_format_size(entry->size,size_text,sizeof(size_text));
-	snprintf(modified_text,sizeof(modified_text),"%lld",(long long)entry->modified);
-	if(file_manager_draw_text(canvas,font,&name,(gui_point){name.x,name.y+10},
+	file_manager_format_modified(entry->modified,modified_text,sizeof(modified_text));
+	if(file_manager_draw_text(canvas,chrome,&name,(gui_point){name.x,baseline},
 		entry->name,foreground)<0)return -1;
-	if(file_manager_draw_text(canvas,font,&size,(gui_point){size.x+8,size.y+10},
-		size_text,foreground)<0)return -1;
-	if(file_manager_draw_text(canvas,font,&type,(gui_point){type.x+8,type.y+10},
-		file_manager_type_name(entry->type),foreground)<0)return -1;
-	return file_manager_draw_text(canvas,font,&modified,
-		(gui_point){modified.x+8,modified.y+10},modified_text,foreground);
+	if(file_manager_draw_text(canvas,chrome,&size,(gui_point){size.x+8,baseline},
+		size_text,detail)<0)return -1;
+	if(file_manager_draw_text(canvas,chrome,&type,(gui_point){type.x+8,baseline},
+		file_manager_type_name(entry->type),detail)<0)return -1;
+	return file_manager_draw_text(canvas,chrome,&modified,
+		(gui_point){modified.x+8,baseline},modified_text,detail);
 }
 
 static int file_manager_draw_list(
@@ -220,10 +303,13 @@ static int file_manager_draw_list(
 		index++,y+=FILE_MANAGER_ROW_HEIGHT){
 		gui_rect row={body.x,(int32_t)y,body.width,FILE_MANAGER_ROW_HEIGHT};
 		if(file_manager_draw_list_row(
-			canvas,&row,&manager->model.entries[index],font,theme
+			canvas,&row,&manager->model.entries[index],font,theme,(index&1)!=0
 		)<0)return -1;
 	}
-	return 0;
+	return gui_style_scrollbar(
+		canvas,gui_style_current(),&body,&manager->model.scroll,
+		GUI_SCROLL_VERTICAL
+	);
 }
 
 static int file_manager_draw_grid_tile(
@@ -272,7 +358,10 @@ static int file_manager_draw_grid(
 		}
 		y+=FILE_MANAGER_TILE_HEIGHT;
 	}
-	return 0;
+	return gui_style_scrollbar(
+		canvas,gui_style_current(),frame,&manager->model.scroll,
+		GUI_SCROLL_VERTICAL
+	);
 }
 
 static int file_manager_draw_status(
@@ -289,10 +378,18 @@ static int file_manager_draw_status(
 		GUI_FILE_MANAGER_PAGE_CAPACITY+1));
 	if(layout->page_control_count)
 		label.width=(uint32_t)(layout->page_controls[0].x-layout->status.x);
-	if(gui_canvas_fill_rect(canvas,&layout->status,theme->surface_alt)<0||
-		file_manager_draw_text(canvas,font,&label,
-			(gui_point){label.x+8,label.y+8},text,theme->muted
+	{
+		const gui_font*chrome=file_manager_chrome_font(font);
+		int32_t baseline=label.y+(int32_t)((label.height>chrome->glyph_height?
+			(label.height-chrome->glyph_height)/2:0));
+		if(gui_style_fill_surface(
+			canvas,gui_style_current(),&layout->status,GUI_STYLE_SURFACE_RAISED
+		)<0||gui_style_separator(
+			canvas,gui_style_current(),&layout->status,false
+		)<0||file_manager_draw_text(canvas,chrome,&label,
+			(gui_point){label.x+10,baseline},text,theme->muted
 		)<0)return -1;
+	}
 	for(size_t index=0;index<layout->page_control_count;index++){
 		result=file_manager_draw_button(
 			canvas,font,theme,&layout->page_controls[index],glyphs[index],false

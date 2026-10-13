@@ -6,8 +6,10 @@
 #include<gui/lvgl-app-host.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/style.h>
 #include<gui/scroll.h>
 #include<gui/shell-prefs.h>
+#include<gui/theme.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<getopt.h>
@@ -47,8 +49,9 @@ typedef struct settings_ctx{
 
 static settings_ctx settings_main;
 
-#define SETTINGS_ROW_HEIGHT 32U
-#define SETTINGS_DEFAULT_ROW_TOP 12
+/* Row metrics follow the shared style, so a phone gets touch-sized rows. */
+#define SETTINGS_ROW_HEIGHT ((uint32_t)gui_style_current()->row)
+#define SETTINGS_DEFAULT_ROW_TOP ((int32_t)gui_style_current()->pad)
 
 static int settings_save(void*opaque,const shell_prefs*prefs){
 	(void)opaque;
@@ -346,11 +349,18 @@ static void settings_add_button(
 	settings_status_error("Build menu",errno);
 }
 
+/*
+ * Only rows that fit whole count as visible. Rounding up used to hide the last
+ * row behind the bottom edge and left nothing to scroll to, because the list
+ * believed it was already showing everything.
+ */
 static size_t settings_visible_rows(void){
 	uint32_t top=settings_main.row_top>0?(uint32_t)settings_main.row_top:0;
 	uint32_t height=settings_main.viewport_height?:520U;
-	if(height<=top)return 1;
-	return (size_t)(height-top+SETTINGS_ROW_HEIGHT-1U)/SETTINGS_ROW_HEIGHT;
+	size_t rows;
+	if(height<=top+SETTINGS_ROW_HEIGHT)return 1;
+	rows=(size_t)((height-top)/SETTINGS_ROW_HEIGHT);
+	return rows?:1;
 }
 
 static void settings_follow_focus(void){
@@ -426,28 +436,51 @@ static bool settings_activate_focus(void){
 	return true;
 }
 
+static uint32_t settings_pixel(gui_color color){
+	return ((uint32_t)color.alpha<<24)|((uint32_t)color.red<<16)|
+		((uint32_t)color.green<<8)|(uint32_t)color.blue;
+}
+
+static lv_color_t settings_color(gui_color color){
+	return lv_color_make(color.red,color.green,color.blue);
+}
+
+/* The saved theme can change while this window is open, so resolve per paint. */
+static void settings_palette(gui_theme*palette){
+	gui_theme_select(palette,settings_main.prefs.theme);
+	palette->radius=gui_style_current()->radius;
+}
+
 static void settings_blit_focus(
-	uint32_t*fb,uint32_t width,uint32_t height,int32_t row_y
+	uint32_t*fb,uint32_t width,uint32_t height,int32_t row_y,uint32_t pixel
 ){
-	uint32_t left=width>24U?12U:0U,right=width>24U?width-12U:width;
-	uint32_t top,bottom;
+	const gui_style*style=gui_style_current();
+	uint32_t inset=style->pad;
+	uint32_t span=width>inset*2U?width-inset*2U:width;
 	if(!fb||!width||!height||row_y<0||(uint32_t)row_y>=height)return;
-	top=(uint32_t)row_y>4U?(uint32_t)row_y-4U:0U;
-	bottom=(uint32_t)row_y+26U;
-	if(bottom>height)bottom=height;
-	for(uint32_t y=top;y<bottom;y++)
-		for(uint32_t x=left;x<right;x++)fb[(size_t)y*width+x]=0xFF344055U;
+	aux_lv_blit_round_rect(
+		fb,width,height,(int32_t)inset,row_y,span,SETTINGS_ROW_HEIGHT,
+		style->radius,pixel
+	);
 }
 
 static void settings_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaque){
 	size_t count,first,last;
-	lv_color_t white=lv_color_hex(0xffffff);
+	gui_theme palette;
+	lv_color_t foreground;
+	uint32_t background,focus;
 	(void)opaque;
 	if(!fb||!width||!height||width>2048U||height>2048U)return;
+	settings_palette(&palette);
+	foreground=settings_color(palette.foreground);
+	background=settings_pixel(palette.background);
+	focus=settings_pixel(gui_theme_blend(palette.accent,palette.background,72));
 	settings_main.viewport_width=width,settings_main.viewport_height=height;
+	/* Row metrics follow the window width, so a phone gets touch-sized rows. */
+	if(gui_style_update(width))settings_main.viewport_pending=true;
 	(void)aux_lv_fonts_init();
 	count=(size_t)width*(size_t)height;
-	for(size_t index=0;index<count;index++)fb[index]=0xFF1E2430U;
+	for(size_t index=0;index<count;index++)fb[index]=background;
 	if(settings_main.viewport_pending){
 		(void)settings_row_menu_normalize(&settings_main.menu);
 		settings_follow_focus();
@@ -457,14 +490,50 @@ static void settings_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaque
 	if(first>settings_main.menu.count)first=settings_main.menu.count;
 	last=first+settings_visible_rows();
 	if(last<first||last>settings_main.menu.count)last=settings_main.menu.count;
-	for(size_t index=first;index<last;index++){
-		int32_t y=settings_main.row_top+(int32_t)((index-first)*SETTINGS_ROW_HEIGHT);
-		if(index==settings_main.menu.focused)
-			settings_blit_focus(fb,width,height,y);
-		aux_lv_blit_ttf_text(
-			fb,width,height,20,y,
-			aux_lv_font_normal(),settings_main.menu.rows[index].text,white
+	if(settings_main.menu.count>settings_visible_rows()){
+		/* A clipped list says so: the same bar shape the canvas apps draw. */
+		const gui_style*style=gui_style_current();
+		uint32_t bar=(uint32_t)style->unit+style->unit/2U;
+		uint32_t top=(uint32_t)(settings_main.row_top>0?settings_main.row_top:0);
+		uint32_t track=height>top?height-top:0;
+		uint32_t thumb=track*settings_visible_rows()/settings_main.menu.count;
+		uint32_t travel,offset;
+		if(bar<4U)bar=4U;
+		if(thumb<bar*3U)thumb=bar*3U;
+		if(thumb>track)thumb=track;
+		travel=track-thumb;
+		offset=settings_main.menu.count>settings_visible_rows()?
+			(uint32_t)(travel*first/
+			(settings_main.menu.count-settings_visible_rows())):0;
+		if(width>bar+2U)aux_lv_blit_round_rect(
+			fb,width,height,(int32_t)(width-bar-2U),(int32_t)top,bar,track,
+			bar/2U,settings_pixel(gui_theme_blend(
+				palette.surface_alt,palette.background,150
+			))
 		);
+		if(width>bar+2U)aux_lv_blit_round_rect(
+			fb,width,height,(int32_t)(width-bar-2U),(int32_t)(top+offset),
+			bar,thumb,bar/2U,settings_pixel(gui_theme_blend(
+				palette.muted,palette.surface_alt,120
+			))
+		);
+	}
+	{
+		const gui_style*style=gui_style_current();
+		const lv_font_t*font=aux_lv_font_normal();
+		int32_t line=font?(int32_t)lv_font_get_line_height(font):0;
+		int32_t inset=(int32_t)style->pad*2;
+		for(size_t index=first;index<last;index++){
+			int32_t y=settings_main.row_top+
+				(int32_t)((index-first)*SETTINGS_ROW_HEIGHT);
+			int32_t text_y=y+((int32_t)SETTINGS_ROW_HEIGHT-line)/2;
+			if(index==settings_main.menu.focused)
+				settings_blit_focus(fb,width,height,y,focus);
+			aux_lv_blit_ttf_text(
+				fb,width,height,inset,text_y<y?y:text_y,
+				font,settings_main.menu.rows[index].text,foreground
+			);
+		}
 	}
 }
 
@@ -979,9 +1048,11 @@ static void settings_show_home(void){
 }
 
 static void settings_build(lv_obj_t*screen,void*opaque){
+	gui_theme palette;
 	(void)opaque;
+	settings_palette(&palette);
 	settings_main.screen=screen;
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1e2430),0);
+	lv_obj_set_style_bg_color(screen,settings_color(palette.background),0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	lv_obj_clear_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	if(settings_pin_entry_active(&settings_main.pin))settings_page_pin(NULL);

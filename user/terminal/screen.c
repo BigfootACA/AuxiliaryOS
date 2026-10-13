@@ -306,7 +306,11 @@ int terminal_app_resize_screen(
 	if(gui_terminal_set_alternate_buffer(&next,new_alternate,cell_count)<0)goto fail;
 	if(gui_terminal_set_scrollback_handler(&next,terminal_capture_scrollback,app)<0)goto fail;
 	if(gui_terminal_set_response_handler(&next,terminal_queue_response,app)<0)goto fail;
+	/* The new buffer starts in the palette's colours, blank cells included. */
+	terminal_app_apply_palette_to(&next,&app->theme);
 	blank=terminal_blank_cell(&next);
+	terminal_fill_cells(new_cells,cell_count,blank);
+	terminal_fill_cells(new_alternate,cell_count,blank);
 	history_sequence=app->history_sequence;
 	if(app->screen_cells){
 		size_t keep=app->history_count<app->history_capacity?

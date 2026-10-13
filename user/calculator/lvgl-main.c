@@ -2,6 +2,7 @@
 
 #include"calculator-private.h"
 #include<gui/lvgl-app-host.h>
+#include<gui/style.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
 #include<gui/theme.h>
@@ -16,16 +17,7 @@
 static calculator_model calculator_lv_model;
 static calculator_layout calculator_lv_layout;
 static calculator_keyboard calculator_lv_keyboard;
-static const gui_theme calculator_lv_theme={
-	.background={24,27,32,255},
-	.surface={36,40,48,255},
-	.surface_alt={48,53,63,255},
-	.foreground={236,239,244,255},
-	.muted={157,165,180,255},
-	.accent={77,166,255,255},
-	.padding=8,
-	.spacing=6,
-};
+static gui_theme calculator_lv_theme;
 
 static void calculator_usage(const char*name){
 	printf(
@@ -54,24 +46,27 @@ static uint32_t calculator_pixel(gui_color color){
 		((uint32_t)color.green<<8)|(uint32_t)color.blue;
 }
 
-static void calculator_fill_rect(
-	uint32_t*fb,uint32_t fb_w,uint32_t fb_h,gui_rect rect,uint32_t pixel
-){
-	int32_t row,col;
-	if(!fb||rect.width==0||rect.height==0)return;
-	for(row=0;row<(int32_t)rect.height;row++){
-		int32_t py=rect.y+row;
-		if(py<0||(uint32_t)py>=fb_h)continue;
-		for(col=0;col<(int32_t)rect.width;col++){
-			int32_t px=rect.x+col;
-			if(px<0||(uint32_t)px>=fb_w)continue;
-			fb[(uint32_t)py*fb_w+(uint32_t)px]=pixel;
-		}
-	}
-}
-
 static bool calculator_operator_button(calculator_action action){
 	return action>=CALCULATOR_ACTION_ADD&&action<=CALCULATOR_ACTION_DIVIDE;
+}
+
+static int32_t calculator_text_width(const lv_font_t*font,const char*text){
+	if(!font||!text||!text[0])return 0;
+	return lv_text_get_width(text,(uint32_t)strlen(text),font,0);
+}
+
+/* Right edge of a right-aligned run, never pushed past the left inset. */
+static int32_t calculator_align_right(
+	const gui_rect*rect,uint32_t inset,const lv_font_t*font,const char*text
+){
+	int32_t x=rect->x+(int32_t)rect->width-(int32_t)inset-calculator_text_width(font,text);
+	return x<rect->x+(int32_t)inset?rect->x+(int32_t)inset:x;
+}
+
+static int32_t calculator_align_middle(const gui_rect*rect,const lv_font_t*font){
+	int32_t line=font?(int32_t)lv_font_get_line_height(font):0;
+	int32_t y=rect->y+((int32_t)rect->height-line)/2;
+	return y<rect->y?rect->y:y;
 }
 
 static const char*calculator_visible_suffix(const char*text,size_t length,const lv_font_t*font,uint32_t width){
@@ -81,33 +76,56 @@ static const char*calculator_visible_suffix(const char*text,size_t length,const 
 	return text;
 }
 
+static lv_color_t calculator_lv_color(gui_color color){
+	return lv_color_make(color.red,color.green,color.blue);
+}
+
 static void calculator_build(lv_obj_t*screen,void*opaque){
 	(void)opaque;
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1e2430),0);
+	lv_obj_set_style_bg_color(
+		screen,calculator_lv_color(calculator_lv_theme.background),0
+	);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	lv_obj_clear_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 }
 
 static void calculator_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaque){
 	size_t index,count;
-	lv_color_t white=lv_color_hex(0xffffff);
-	lv_color_t muted=lv_color_hex(0x9da5b4);
-	const lv_font_t*history_font;
+	lv_color_t foreground=calculator_lv_color(calculator_lv_theme.foreground);
+	lv_color_t accent_text=calculator_lv_color(calculator_lv_theme.accent_text);
+	lv_color_t muted=calculator_lv_color(calculator_lv_theme.muted);
+	const lv_font_t*history_font,*display_font,*label_font;
 	const char*display,*history;
-	uint32_t history_width;
+	gui_rect readout,history_rect,display_rect;
+	uint32_t history_width,history_height;
 	(void)opaque;
 	if(!fb||!width||!height||width>2048U||height>2048U)return;
 	(void)aux_lv_fonts_init();
+	if(gui_style_update(width))calculator_lv_theme=gui_style_current()->theme;
 	if(calculator_layout_compute(&calculator_lv_layout,width,height,&calculator_lv_theme)<0)
 		return;
 	count=(size_t)width*(size_t)height;
 	for(index=0;index<count;index++)fb[index]=calculator_pixel(calculator_lv_theme.background);
-	calculator_fill_rect(
-		fb,width,height,calculator_lv_layout.readout,
+	/*
+	 * The window manager already shows the title, so the reserved title band
+	 * stays empty here and is folded into the readout instead.
+	 */
+	readout=calculator_lv_layout.readout;
+	readout.height+=(uint32_t)(readout.y-calculator_lv_layout.title.y);
+	readout.y=calculator_lv_layout.title.y;
+	history_height=readout.height/3;
+	history_rect=(gui_rect){readout.x,readout.y,readout.width,history_height};
+	display_rect=(gui_rect){
+		readout.x,readout.y+(int32_t)history_height,
+		readout.width,readout.height-history_height,
+	};
+	aux_lv_blit_round_rect(
+		fb,width,height,readout.x,readout.y,readout.width,readout.height,
+		calculator_lv_theme.radius,
 		calculator_pixel(calculator_lv_theme.surface_alt)
 	);
 	history_font=aux_lv_font_small();
-	history_width=calculator_lv_layout.history.width>16U?calculator_lv_layout.history.width-16U:0;
+	history_width=history_rect.width>32U?history_rect.width-32U:0;
 	history=calculator_visible_suffix(
 		calculator_model_history(&calculator_lv_model),
 		calculator_lv_model.history_length,history_font,history_width
@@ -115,34 +133,50 @@ static void calculator_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaq
 	if(history[0])
 		aux_lv_blit_ttf_text(
 			fb,width,height,
-			calculator_lv_layout.history.x+8,calculator_lv_layout.history.y+4,
+			calculator_align_right(&history_rect,16,history_font,history),
+			calculator_align_middle(&history_rect,history_font),
 			history_font,history,muted
 		);
 	display=calculator_lv_model.display[0]?calculator_lv_model.display:"0";
+	display_font=aux_lv_font_large();
 	aux_lv_blit_ttf_text(
 		fb,width,height,
-		calculator_lv_layout.display.x+8,calculator_lv_layout.display.y+8,
-		aux_lv_font_large(),display,white
+		calculator_align_right(&display_rect,16,display_font,display),
+		calculator_align_middle(&display_rect,display_font),
+		display_font,display,foreground
 	);
+	label_font=aux_lv_font_normal();
 	for(index=0;index<CALCULATOR_BUTTON_COUNT;index++){
+		const gui_rect*cell=&calculator_lv_layout.buttons[index];
+		const char*label=calculator_buttons[index].label;
 		gui_color fill=calculator_lv_theme.surface;
 		calculator_action action=calculator_buttons[index].action;
-		int32_t tx,ty;
+		lv_color_t text=foreground;
+		int32_t tx;
 		if(calculator_operator_button(action))fill=calculator_lv_theme.surface_alt;
-		if(action==CALCULATOR_ACTION_EQUALS)fill=calculator_lv_theme.accent;
+		if(action==CALCULATOR_ACTION_EQUALS)
+			fill=calculator_lv_theme.accent,text=accent_text;
 		if(action==CALCULATOR_ACTION_CLEAR||action==CALCULATOR_ACTION_BACKSPACE)
-			fill=(gui_color){40,44,52,255};
-		calculator_fill_rect(
-			fb,width,height,calculator_lv_layout.buttons[index],calculator_pixel(fill)
+			fill=gui_theme_blend(
+				calculator_lv_theme.surface,calculator_lv_theme.background,160
+			);
+		aux_lv_blit_round_rect(
+			fb,width,height,cell->x,cell->y,cell->width,cell->height,
+			calculator_lv_theme.radius,calculator_pixel(fill)
 		);
-		tx=calculator_lv_layout.buttons[index].x+8;
-		ty=calculator_lv_layout.buttons[index].y+
-			(int32_t)(calculator_lv_layout.buttons[index].height>20?
-				(calculator_lv_layout.buttons[index].height-16)/2:4);
+		tx=cell->x+((int32_t)cell->width-calculator_text_width(label_font,label))/2;
+		if(tx<cell->x)tx=cell->x;
 		aux_lv_blit_ttf_text(
-			fb,width,height,tx,ty,aux_lv_font_normal(),calculator_buttons[index].label,white
+			fb,width,height,tx,calculator_align_middle(cell,label_font),
+			label_font,label,text
 		);
 	}
+}
+
+static void calculator_theme_changed(shell_prefs_theme kind,void*opaque){
+	(void)kind,(void)opaque;
+	(void)gui_style_update(calculator_lv_layout.readout.width);
+	calculator_lv_theme=gui_style_current()->theme;
 }
 
 static bool calculator_click(int32_t x,int32_t y,void*opaque){
@@ -150,7 +184,6 @@ static bool calculator_click(int32_t x,int32_t y,void*opaque){
 	(void)opaque;
 	index=calculator_layout_hit(&calculator_lv_layout,(gui_point){x,y});
 	if(index==CALCULATOR_BUTTON_NONE)return false;
-	fprintf(stderr,"calculator: click %d,%d key %u %s\n",x,y,index,calculator_buttons[index].label);
 	(void)calculator_model_apply(&calculator_lv_model,calculator_buttons[index].action);
 	return true;
 }
@@ -214,6 +247,7 @@ int main(int argc,char**argv){
 		.blit=calculator_blit,
 		.click=calculator_click,
 		.event=calculator_event,
+		.theme_changed=calculator_theme_changed,
 	};
 	int option,rc;
 	struct window_ioctl_caps caps;
@@ -235,6 +269,8 @@ int main(int argc,char**argv){
 	calculator_keyboard_reset(&calculator_lv_keyboard);
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
+	gui_theme_select(&calculator_lv_theme,prefs.theme);
+	calculator_lv_theme=gui_style_current()->theme;
 	gui_window_client_init(&probe);
 	if(gui_window_client_open(&probe,host.output,true)==0){
 		if(gui_window_client_get_caps(&probe,&caps)==0&&caps.width&&caps.height)

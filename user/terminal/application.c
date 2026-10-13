@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"terminal-private.h"
+#include<gui/style.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
@@ -107,7 +108,10 @@ static int terminal_window_setup(terminal_app*app){
 	};
 	if(!options.width||!options.height||gui_window_client_create(
 		&app->window,&options,NULL
-	)<0||gui_window_client_map(&app->window)<0||terminal_canvas_init(app)<0)return -1;
+	)<0||gui_window_client_map(&app->window)<0||
+		/* The manager may already have resized this window. */
+		gui_window_client_sync_mapping(&app->window)<0||
+		terminal_canvas_init(app)<0)return -1;
 	app->window_alive=true;
 	return 0;
 }
@@ -128,6 +132,11 @@ int terminal_app_configure_window(terminal_app*app,bool remap){
 	if(gui_window_client_get_info(&app->window,&info)<0)return -1;
 	if(remap&&gui_window_client_remap(&app->window)<0)return -1;
 	if(terminal_canvas_init(app)<0)return -1;
+	/*
+	 * A grown surface arrives with whatever the allocation held, and the cell
+	 * renderer only paints its own grid, so clear the new canvas first.
+	 */
+	if(gui_canvas_clear(&app->canvas,app->theme.background)<0)return -1;
 	terminal_calculate_geometry(app,&columns,&rows);
 	if(columns!=app->screen.columns||rows!=app->screen.rows){
 		if(terminal_app_resize_screen(app,columns,rows)<0)return -1;
@@ -177,7 +186,15 @@ int terminal_app_handle_event(
 	}
 	switch(event->type){
 	case WINDOW_EVENT_CONFIGURE:
-		if(!gui_window_client_event_replaces_buffer(&app->window,event))return 0;
+		/*
+		 * Repaint on every configure. A geometry change that keeps the
+		 * buffer can still leave the surface holding what was there
+		 * before, and the renderer only runs while the screen is dirty.
+		 */
+		if(!gui_window_client_event_replaces_buffer(&app->window,event)){
+			app->dirty=true;
+			return 0;
+		}
 		return terminal_app_configure_window(app,true);
 	case WINDOW_EVENT_DESTROYED:
 		app->window_alive=false,app->running=false;
@@ -316,13 +333,78 @@ int terminal_app_init(terminal_app*app,const terminal_config*config){
 	app->pty_fd=-1,app->child=-1,app->font=gui_font_i18n();
 	strlcpy(app->title,gui_i18n_tr("Terminal"),sizeof(app->title));
 	app->title_is_default=true;
-	gui_theme_default(&app->theme);
+	gui_theme_load(&app->theme);
+	app->theme=gui_style_current()->theme;
 	gui_window_client_init(&app->window);
 	if(config->window_ops&&gui_window_client_set_ops(
 		&app->window,config->window_ops,config->window_opaque
 	)<0)return -1;
 	app->initialized=true;
 	return 0;
+}
+
+/*
+ * The screen follows the palette instead of a hard-coded black, so the light
+ * theme gets a light terminal and every application shares one background.
+ */
+static bool terminal_color_equal(gui_color first,gui_color second){
+	return first.red==second.red&&first.green==second.green&&
+		first.blue==second.blue&&first.alpha==second.alpha;
+}
+
+static void terminal_recolor_cells(
+	gui_terminal_cell*cells,size_t count,gui_color old_foreground,
+	gui_color old_background,gui_color foreground,gui_color background
+){
+	if(!cells)return;
+	for(size_t index=0;index<count;index++){
+		if(!cells[index].foreground_indexed&&terminal_color_equal(
+			cells[index].foreground,old_foreground
+		))cells[index].foreground=foreground;
+		if(!cells[index].background_indexed&&terminal_color_equal(
+			cells[index].background,old_background
+		))cells[index].background=background;
+	}
+}
+
+void terminal_app_apply_palette_to(gui_terminal*screen,const gui_theme*theme){
+	if(!screen||!theme)return;
+	screen->default_foreground=theme->foreground;
+	screen->default_background=theme->background;
+	if(!screen->foreground_indexed)screen->foreground=theme->foreground;
+	if(!screen->background_indexed)screen->background=theme->background;
+}
+
+void terminal_app_apply_palette(terminal_app*app){
+	gui_color foreground,background;
+	if(!app)return;
+	foreground=app->screen.default_foreground;
+	background=app->screen.default_background;
+	terminal_app_apply_palette_to(&app->screen,&app->theme);
+	if(terminal_color_equal(foreground,app->theme.foreground)&&
+		terminal_color_equal(background,app->theme.background))return;
+	/* Cells left in the old default colours follow the new palette. */
+	terminal_recolor_cells(
+		app->screen_cells,app->screen.cell_count,foreground,background,
+		app->theme.foreground,app->theme.background
+	);
+	terminal_recolor_cells(
+		app->alternate_cells,app->screen.cell_count,foreground,background,
+		app->theme.foreground,app->theme.background
+	);
+	terminal_recolor_cells(
+		app->history_cells,app->history_capacity*app->screen.columns,
+		foreground,background,app->theme.foreground,app->theme.background
+	);
+}
+
+bool terminal_app_theme_changed(terminal_app*app){
+	if(!app||!app->initialized)return false;
+	if(!gui_style_update(app->canvas.width))return false;
+	app->theme=gui_style_current()->theme;
+	terminal_app_apply_palette(app);
+	app->dirty=true;
+	return true;
 }
 
 int terminal_app_locale_changed(terminal_app*app){

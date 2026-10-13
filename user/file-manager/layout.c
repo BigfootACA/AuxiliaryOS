@@ -1,15 +1,17 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"file-manager-private.h"
+#include<gui/i18n.h>
+#include<gui/style.h>
 #include<errno.h>
 #include<limits.h>
 
 static const file_manager_control file_manager_toolbar_controls[]={
-	{"<",30,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_BACK,0},
-	{">",30,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_FORWARD,0},
-	{"^",30,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_UP,0},
-	{"Reload",54,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_REFRESH,0},
-	{"Actions",58,FILE_MANAGER_CONTROL_TOGGLE_MENU,0,0},
+	{"<",32,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_BACK,0},
+	{">",32,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_FORWARD,0},
+	{"^",32,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_UP,0},
+	{"Reload",72,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_REFRESH,0},
+	{"Actions",76,FILE_MANAGER_CONTROL_TOGGLE_MENU,0,0},
 };
 
 static const file_manager_control file_manager_action_menu_controls[]={
@@ -143,32 +145,75 @@ static uint32_t file_manager_layout_available(uint32_t total,uint32_t used){
 static void file_manager_layout_regions(
 	const gui_rect*frame,file_manager_layout*layout
 ){
-	uint32_t content_used=FILE_MANAGER_TOOLBAR_HEIGHT+FILE_MANAGER_PATH_HEIGHT+
-		FILE_MANAGER_STATUS_HEIGHT;
+	const gui_style*style=gui_style_current();
+	uint32_t toolbar=style->bar,path=style->bar,status=style->status;
+	uint32_t used;
 	layout->frame=*frame;
-	layout->toolbar=(gui_rect){frame->x,frame->y,frame->width,
-		frame->height<FILE_MANAGER_TOOLBAR_HEIGHT?frame->height:FILE_MANAGER_TOOLBAR_HEIGHT};
-	layout->path=(gui_rect){frame->x,frame->y+(int32_t)layout->toolbar.height,
-		frame->width,file_manager_layout_available(frame->height,layout->toolbar.height)<FILE_MANAGER_PATH_HEIGHT?
-		file_manager_layout_available(frame->height,layout->toolbar.height):FILE_MANAGER_PATH_HEIGHT};
+	layout->compact=style->compact;
+	layout->row_height=style->row;
+	if(toolbar>frame->height)toolbar=frame->height;
+	if(path>file_manager_layout_available(frame->height,toolbar))
+		path=file_manager_layout_available(frame->height,toolbar);
+	if(status>frame->height)status=frame->height;
+	used=toolbar+path+status;
 	layout->status=(gui_rect){frame->x,
-		frame->y+(int32_t)file_manager_layout_available(frame->height,FILE_MANAGER_STATUS_HEIGHT),
-		frame->width,frame->height<FILE_MANAGER_STATUS_HEIGHT?frame->height:FILE_MANAGER_STATUS_HEIGHT};
+		frame->y+(int32_t)file_manager_layout_available(frame->height,status),
+		frame->width,status};
+	if(layout->compact){
+		/*
+		 * On a touch screen the path is the app bar and the actions sit
+		 * within reach at the bottom, above the status strip.
+		 */
+		layout->path=(gui_rect){frame->x,frame->y,frame->width,path};
+		layout->toolbar=(gui_rect){frame->x,
+			layout->status.y-(int32_t)toolbar,frame->width,toolbar};
+		layout->content=(gui_rect){frame->x,
+			layout->path.y+(int32_t)layout->path.height,frame->width,
+			file_manager_layout_available(frame->height,used)};
+		return;
+	}
+	layout->toolbar=(gui_rect){frame->x,frame->y,frame->width,toolbar};
+	layout->path=(gui_rect){frame->x,frame->y+(int32_t)toolbar,frame->width,path};
 	layout->content=(gui_rect){frame->x,
 		layout->path.y+(int32_t)layout->path.height,frame->width,
-		file_manager_layout_available(frame->height,content_used)};
+		file_manager_layout_available(frame->height,used)};
 }
 
 static void file_manager_layout_toolbar(file_manager_layout*layout){
-	int32_t x=layout->toolbar.x+(int32_t)FILE_MANAGER_TOOLBAR_PADDING;
-	int64_t right=(int64_t)layout->toolbar.x+layout->toolbar.width;
-	for(size_t index=0;index<file_manager_toolbar_control_count();index++){
+	const gui_style*style=gui_style_current();
+	size_t count=file_manager_toolbar_control_count();
+	uint32_t inset=style->pad,height;
+	int32_t x;
+	int64_t right;
+	height=layout->toolbar.height>style->unit*2U?
+		layout->toolbar.height-style->unit*2U:layout->toolbar.height;
+	if(layout->compact&&count){
+		/* Share the bar evenly so every action keeps a full touch target. */
+		uint32_t span=layout->toolbar.width>inset*2U?
+			layout->toolbar.width-inset*2U:layout->toolbar.width;
+		uint32_t gaps=(uint32_t)(count-1U)*style->gap;
+		uint32_t available=span>gaps?span-gaps:span;
+		uint32_t width=available/(uint32_t)count;
+		uint32_t remainder=available%(uint32_t)count;
+		x=layout->toolbar.x+(int32_t)inset;
+		for(size_t index=0;index<count;index++){
+			uint32_t current=width+(index<remainder?1U:0U);
+			layout->toolbar_controls[layout->toolbar_count++]=(gui_rect){
+				x,layout->toolbar.y+(int32_t)style->unit,current,height,
+			};
+			x+=(int32_t)(current+style->gap);
+		}
+		return;
+	}
+	x=layout->toolbar.x+(int32_t)inset;
+	right=(int64_t)layout->toolbar.x+layout->toolbar.width;
+	for(size_t index=0;index<count;index++){
 		const file_manager_control*control=file_manager_toolbar_control(index);
-		gui_rect button={x,layout->toolbar.y+4,control->width,
-			layout->toolbar.height>8?layout->toolbar.height-8:0};
+		uint32_t width=gui_style_button_width(style,gui_i18n_tr(control->label));
+		gui_rect button={x,layout->toolbar.y+(int32_t)style->unit,width,height};
 		if(x<layout->toolbar.x||(int64_t)x+button.width>right)break;
 		layout->toolbar_controls[layout->toolbar_count++]=button;
-		x+=(int32_t)(button.width+FILE_MANAGER_TOOLBAR_SPACING);
+		x+=(int32_t)(button.width+style->gap);
 	}
 }
 
@@ -177,35 +222,41 @@ static void file_manager_layout_page_controls(file_manager_layout*layout){
 	uint32_t width,height;
 	int32_t x,y;
 	if(!count)return;
-	width=count*FILE_MANAGER_PAGE_BUTTON_WIDTH+
-		(count-1U)*FILE_MANAGER_PAGE_BUTTON_GAP;
-	height=layout->status.height>FILE_MANAGER_PAGE_BUTTON_PADDING?
-		layout->status.height-FILE_MANAGER_PAGE_BUTTON_PADDING:0;
-	if(layout->status.width<width+FILE_MANAGER_PAGE_BUTTON_PADDING*2U||!height)return;
-	x=layout->status.x+(int32_t)(layout->status.width-
-		FILE_MANAGER_PAGE_BUTTON_PADDING-width);
-	y=layout->status.y+(int32_t)(FILE_MANAGER_PAGE_BUTTON_PADDING/2U);
+	const gui_style*style=gui_style_current();
+	uint32_t button=(uint32_t)style->status;
+	width=count*button+(count-1U)*style->unit;
+	height=layout->status.height>style->unit?
+		layout->status.height-style->unit:0;
+	if(layout->status.width<width+(uint32_t)style->pad*2U||!height)return;
+	x=layout->status.x+(int32_t)(layout->status.width-style->pad-width);
+	y=layout->status.y+(int32_t)(style->unit/2U);
 	for(size_t index=0;index<count;index++){
 		layout->page_controls[layout->page_control_count++]=(gui_rect){
-			x,y,FILE_MANAGER_PAGE_BUTTON_WIDTH,height,
+			x,y,button,height,
 		};
-		x+=(int32_t)(FILE_MANAGER_PAGE_BUTTON_WIDTH+FILE_MANAGER_PAGE_BUTTON_GAP);
+		x+=(int32_t)(button+style->unit);
 	}
 }
 
 static void file_manager_layout_action_menu(
 	const gui_file_manager*manager,file_manager_layout*layout
 ){
+	const gui_style*style=gui_style_current();
+	uint32_t columns=layout->compact?1U:FILE_MANAGER_ACTION_MENU_COLUMNS;
+	uint32_t item=style->compact?style->row:(uint32_t)style->control;
 	uint32_t width=layout->frame.width<FILE_MANAGER_ACTION_MENU_WIDTH?
 		layout->frame.width:FILE_MANAGER_ACTION_MENU_WIDTH;
-	uint32_t column_width=width/FILE_MANAGER_ACTION_MENU_COLUMNS;
-	uint32_t rows=(uint32_t)((file_manager_action_menu_control_count()+
-		FILE_MANAGER_ACTION_MENU_COLUMNS-1)/FILE_MANAGER_ACTION_MENU_COLUMNS);
+	uint32_t column_width;
+	uint32_t rows;
+	if(layout->compact&&layout->frame.width>(uint32_t)style->pad*2U)
+		width=layout->frame.width-(uint32_t)style->pad*2U;
+	column_width=width/columns;
+	rows=(uint32_t)((file_manager_action_menu_control_count()+columns-1U)/columns);
 	int32_t anchor=layout->toolbar.x;
 	int32_t top=layout->toolbar.y+(int32_t)layout->toolbar.height;
 	int64_t right=(int64_t)layout->frame.x+layout->frame.width;
 	int64_t bottom=(int64_t)layout->frame.y+layout->frame.height;
-	uint32_t height=rows*FILE_MANAGER_ACTION_MENU_ITEM_HEIGHT;
+	uint32_t height=rows*item;
 	if(layout->toolbar_count)
 		anchor=layout->toolbar_controls[layout->toolbar_count-1].x;
 	if(manager->actions_menu_contextual)
@@ -219,13 +270,13 @@ static void file_manager_layout_action_menu(
 		top,width,height};
 	for(size_t index=0;index<file_manager_action_menu_control_count();index++){
 		uint32_t column=(uint32_t)(index/rows),row=(uint32_t)(index%rows);
-		gui_rect item={
+		gui_rect cell={
 			anchor+(int32_t)(column*column_width),
-			layout->action_menu.y+(int32_t)(row*FILE_MANAGER_ACTION_MENU_ITEM_HEIGHT),
-			column+1==FILE_MANAGER_ACTION_MENU_COLUMNS?width-column*column_width:column_width,
-			FILE_MANAGER_ACTION_MENU_ITEM_HEIGHT,
+			layout->action_menu.y+(int32_t)(row*item),
+			column+1U==columns?width-column*column_width:column_width,
+			item,
 		};
-		layout->action_menu_controls[layout->action_menu_count++]=item;
+		layout->action_menu_controls[layout->action_menu_count++]=cell;
 	}
 }
 
@@ -244,10 +295,11 @@ static void file_manager_layout_list_header(
 ){
 	static const uint32_t widths[FILE_MANAGER_SORT_FIELD_COUNT]={0,100U,80U,132U};
 	const uint32_t fixed=widths[1]+widths[2]+widths[3];
+	const gui_style*style=gui_style_current();
 	gui_rect header={
 		layout->content.x,layout->content.y,layout->content.width,
-		layout->content.height<FILE_MANAGER_HEADER_HEIGHT?
-			layout->content.height:FILE_MANAGER_HEADER_HEIGHT,
+		layout->content.height<style->header?
+			layout->content.height:style->header,
 	};
 	if(manager->model.view_mode!=GUI_FILE_MANAGER_VIEW_LIST||!header.width||!header.height)
 		return;

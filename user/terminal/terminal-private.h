@@ -176,6 +176,9 @@ extern void terminal_app_request_stop(terminal_app*app);
 extern bool terminal_app_wants_ime(const terminal_app*app);
 extern int terminal_app_exit_status(const terminal_app*app);
 extern int terminal_app_locale_changed(terminal_app*app);
+extern void terminal_app_apply_palette_to(gui_terminal*screen,const gui_theme*theme);
+extern void terminal_app_apply_palette(terminal_app*app);
+extern bool terminal_app_theme_changed(terminal_app*app);
 
 extern int terminal_app_resize_screen(
 	terminal_app*app,size_t columns,size_t rows

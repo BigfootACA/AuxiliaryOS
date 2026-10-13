@@ -118,16 +118,18 @@ static void test_render_open_dialog(void){
 			viewer,canvas,&frame,gui_font_builtin(),theme
 		)==0,"the open dialog renders long selected path text without escaping its frame");
 	image_viewer_layout_compute(&layout,frame.width,frame.height);
+	/* The dialog has rounded corners, so its border is sampled mid-edge. */
 	image_viewer_test_check(layout.dialog_field.height>0&&
 		image_viewer_dialog_hit(
 			&layout,layout.dialog_open.x+1,layout.dialog_open.y+1
 		)==IMAGE_VIEWER_POINTER_DIALOG_OPEN&&gui_canvas_get_pixel(
-			canvas,frame.x+layout.dialog.x,frame.y+layout.dialog.y,&color
+			canvas,frame.x+layout.dialog.x+(int32_t)(layout.dialog.width/2U),
+			frame.y+layout.dialog.y,&color
 		)==0&&image_viewer_test_color(
-			color,theme->focus.red,theme->focus.green,theme->focus.blue,
-			theme->focus.alpha
+			color,theme->border.red,theme->border.green,theme->border.blue,
+			theme->border.alpha
 		),
-		"dialog layout exposes bounded field and button hit regions with a focused border");
+		"dialog layout exposes bounded field and button hit regions with a drawn border");
 	gui_image_viewer_destroy(viewer);
 }
 

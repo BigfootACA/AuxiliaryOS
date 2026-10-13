@@ -213,7 +213,11 @@ int text_editor_replace_range(
 	if(retain)text_editor_history_commit(&editor->history,&entry);
 	else if(record)text_editor_history_clear(&editor->history);
 	editor->preferred_column_valid=false;
-	text_editor_set_status(editor,"Modified",0);
+	/*
+	 * The status line carries transient messages; the dirty state already has
+	 * its own indicator, so an edit just retires whatever was shown before.
+	 */
+	text_editor_set_status(editor,NULL,0);
 	return result;
 }
 

@@ -14,14 +14,14 @@ struct text_editor_toolbar_control{
 };
 
 static const text_editor_toolbar_control text_editor_toolbar_controls[]={
-	{"New",44,GUI_TEXT_EDITOR_ACTION_NEW},
-	{"Open",44,GUI_TEXT_EDITOR_ACTION_OPEN},
-	{"Save",44,GUI_TEXT_EDITOR_ACTION_SAVE},
-	{"Save As",62,GUI_TEXT_EDITOR_ACTION_SAVE_AS},
-	{"Undo",44,GUI_TEXT_EDITOR_ACTION_UNDO},
-	{"Redo",44,GUI_TEXT_EDITOR_ACTION_REDO},
-	{"Find",44,GUI_TEXT_EDITOR_ACTION_FIND},
-	{"Replace",62,GUI_TEXT_EDITOR_ACTION_REPLACE},
+	{"New",52,GUI_TEXT_EDITOR_ACTION_NEW},
+	{"Open",56,GUI_TEXT_EDITOR_ACTION_OPEN},
+	{"Save",56,GUI_TEXT_EDITOR_ACTION_SAVE},
+	{"Save As",76,GUI_TEXT_EDITOR_ACTION_SAVE_AS},
+	{"Undo",56,GUI_TEXT_EDITOR_ACTION_UNDO},
+	{"Redo",56,GUI_TEXT_EDITOR_ACTION_REDO},
+	{"Find",52,GUI_TEXT_EDITOR_ACTION_FIND},
+	{"Replace",76,GUI_TEXT_EDITOR_ACTION_REPLACE},
 };
 
 static const text_editor_toolbar_control text_editor_context_menu_controls[]={
@@ -166,40 +166,94 @@ const char*text_editor_dialog_secondary_label(gui_text_editor_mode mode){
 	return "";
 }
 
+static uint32_t text_editor_toolbar_height(bool compact){
+	const gui_style*style=gui_style_current();
+	if(!compact)return style->bar;
+	return (uint32_t)style->control*2U+style->gap+style->pad;
+}
+
 static void text_editor_layout_regions(
 	const gui_rect*frame,text_editor_layout*layout
 ){
+	const gui_style*style=gui_style_current();
+	uint32_t toolbar,path=TEXT_EDITOR_PATH_HEIGHT,status=TEXT_EDITOR_STATUS_HEIGHT;
 	layout->frame=*frame;
-	layout->toolbar=(gui_rect){frame->x,frame->y,frame->width,
-		frame->height<TEXT_EDITOR_TOOLBAR_HEIGHT?frame->height:TEXT_EDITOR_TOOLBAR_HEIGHT};
-	layout->path=(gui_rect){
-		frame->x,layout->toolbar.y+(int32_t)layout->toolbar.height,frame->width,
-		text_editor_subtract(frame->height,layout->toolbar.height)<TEXT_EDITOR_PATH_HEIGHT?
-			text_editor_subtract(frame->height,layout->toolbar.height):TEXT_EDITOR_PATH_HEIGHT,
-	};
+	layout->compact=style->compact;
+	toolbar=text_editor_toolbar_height(layout->compact);
+	if(toolbar>frame->height)toolbar=frame->height;
+	if(path>text_editor_subtract(frame->height,toolbar))
+		path=text_editor_subtract(frame->height,toolbar);
+	if(status>text_editor_subtract(frame->height,toolbar+path))
+		status=text_editor_subtract(frame->height,toolbar+path);
 	layout->status=(gui_rect){
-		frame->x,frame->y+(int32_t)text_editor_subtract(frame->height,TEXT_EDITOR_STATUS_HEIGHT),
-		frame->width,frame->height<TEXT_EDITOR_STATUS_HEIGHT?frame->height:TEXT_EDITOR_STATUS_HEIGHT,
+		frame->x,frame->y+(int32_t)text_editor_subtract(frame->height,status),
+		frame->width,status,
+	};
+	if(layout->compact){
+		/*
+		 * On a touch screen the path is the app bar and the actions sit
+		 * within reach at the bottom, above the status strip.
+		 */
+		layout->path=(gui_rect){frame->x,frame->y,frame->width,path};
+		layout->toolbar=(gui_rect){
+			frame->x,layout->status.y-(int32_t)toolbar,frame->width,toolbar,
+		};
+		layout->body=(gui_rect){
+			frame->x,layout->path.y+(int32_t)path,frame->width,
+			text_editor_subtract(frame->height,toolbar+path+status),
+		};
+		return;
+	}
+	layout->toolbar=(gui_rect){frame->x,frame->y,frame->width,toolbar};
+	layout->path=(gui_rect){
+		frame->x,layout->toolbar.y+(int32_t)toolbar,frame->width,path,
 	};
 	layout->body=(gui_rect){
-		frame->x,layout->path.y+(int32_t)layout->path.height,frame->width,
-		text_editor_subtract(
-			frame->height,layout->toolbar.height+layout->path.height+layout->status.height
-		),
+		frame->x,layout->path.y+(int32_t)path,frame->width,
+		text_editor_subtract(frame->height,toolbar+path+status),
 	};
 }
 
 static void text_editor_layout_toolbar(text_editor_layout*layout){
-	int32_t x=layout->toolbar.x+8;
-	int64_t right=(int64_t)layout->toolbar.x+layout->toolbar.width;
-	for(size_t index=0;index<text_editor_toolbar_control_count();index++){
+	const gui_style*style=gui_style_current();
+	size_t count=text_editor_toolbar_control_count();
+	uint32_t height=style->control;
+	int32_t x=layout->toolbar.x+(int32_t)style->pad;
+	int64_t right=(int64_t)layout->toolbar.x+layout->toolbar.width-style->pad;
+	if(height>layout->toolbar.height)height=layout->toolbar.height;
+	if(layout->compact&&count){
+		/* Two even rows keep every action reachable without scrolling. */
+		size_t columns=(count+1U)/2U;
+		uint32_t span=text_editor_subtract(
+			layout->toolbar.width,(uint32_t)style->pad*2U+
+			(uint32_t)style->gap*(uint32_t)(columns-1U)
+		);
+		uint32_t width=(uint32_t)(span/columns),extra=(uint32_t)(span%columns);
+		int32_t top=layout->toolbar.y+(int32_t)(style->pad/2U);
+		for(size_t index=0;index<count;index++){
+			size_t column=index%columns;
+			uint32_t current=width+(column<extra?1U:0U);
+			gui_rect control={
+				x,top+(int32_t)((index/columns)*(height+style->gap)),current,height,
+			};
+			layout->toolbar_controls[layout->toolbar_count++]=control;
+			x+=(int32_t)(current+style->gap);
+			if(column+1U==columns)x=layout->toolbar.x+(int32_t)style->pad;
+		}
+		return;
+	}
+	for(size_t index=0;index<count;index++){
+		uint32_t width=gui_style_button_width(
+			style,text_editor_toolbar_control_label(index)
+		);
 		gui_rect control={
-			x,layout->toolbar.y+4,text_editor_toolbar_controls[index].width,
-			layout->toolbar.height>8?layout->toolbar.height-8:0,
+			x,layout->toolbar.y+(int32_t)text_editor_subtract(
+				layout->toolbar.height,height
+			)/2,width,height,
 		};
-		if(x<layout->toolbar.x||(int64_t)x+control.width>right)break;
+		if(x<layout->toolbar.x||(int64_t)x+width>right)break;
 		layout->toolbar_controls[layout->toolbar_count++]=control;
-		x+=(int32_t)control.width+6;
+		x+=(int32_t)(width+style->gap);
 	}
 }
 
@@ -235,40 +289,42 @@ static void text_editor_layout_context_menu(
 static void text_editor_layout_dialog(
 	const gui_text_editor*editor,text_editor_layout*layout
 ){
-	uint32_t width=text_editor_subtract(layout->frame.width,TEXT_EDITOR_DIALOG_MARGIN*2U);
-	uint32_t height=text_editor_subtract(layout->frame.height,TEXT_EDITOR_DIALOG_MARGIN*2U);
+	const gui_style*style=gui_style_current();
+	uint32_t pad=style->pad,title=style->ui->glyph_height+style->pad;
+	uint32_t width=text_editor_subtract(layout->frame.width,pad*4U);
+	uint32_t height=title+(uint32_t)style->control*2U+style->gap+pad*2U;
 	uint32_t count=editor->mode==GUI_TEXT_EDITOR_MODE_CONFIRM_DISCARD||
 		editor->mode==GUI_TEXT_EDITOR_MODE_REPLACE_WITH?3U:2U;
 	uint32_t available,button_width;
-	if(width>520U)width=520U;
-	if(height>TEXT_EDITOR_DIALOG_HEIGHT)height=TEXT_EDITOR_DIALOG_HEIGHT;
+	if(width>(uint32_t)style->unit*130U)width=(uint32_t)style->unit*130U;
+	if(height+pad*2U>layout->frame.height)
+		height=text_editor_subtract(layout->frame.height,pad*2U);
 	layout->dialog=(gui_rect){
 		layout->frame.x+(int32_t)((layout->frame.width-width)/2U),
 		layout->frame.y+(int32_t)((layout->frame.height-height)/2U),width,height,
 	};
 	layout->dialog_field=(gui_rect){
-		layout->dialog.x+12,layout->dialog.y+36,
-		text_editor_subtract(layout->dialog.width,24),32,
+		layout->dialog.x+(int32_t)pad,layout->dialog.y+(int32_t)title,
+		text_editor_subtract(width,pad*2U),style->control,
 	};
-	if(layout->dialog_field.height>text_editor_subtract(layout->dialog.height,84))
-		layout->dialog_field.height=text_editor_subtract(layout->dialog.height,84);
 	available=text_editor_subtract(
-		layout->dialog.width,24U+TEXT_EDITOR_DIALOG_BUTTON_GAP*(count-1U)
+		width,pad*2U+(uint32_t)style->gap*(count-1U)
 	);
 	button_width=count?available/count:0;
-	if(button_width>96U)button_width=96U;
+	if(button_width>(uint32_t)style->unit*24U)button_width=(uint32_t)style->unit*24U;
 	layout->dialog_primary=(gui_rect){
-		layout->dialog.x+(int32_t)layout->dialog.width-12-(int32_t)button_width,
+		layout->dialog.x+(int32_t)width-(int32_t)(pad+button_width),
 		layout->dialog.y+(int32_t)text_editor_subtract(
-			layout->dialog.height,12U+TEXT_EDITOR_DIALOG_BUTTON_HEIGHT
+			height,pad+style->control
 		),
-		button_width,TEXT_EDITOR_DIALOG_BUTTON_HEIGHT,
+		button_width,style->control,
 	};
 	layout->dialog_cancel=layout->dialog_primary;
-	layout->dialog_cancel.x-=(int32_t)(button_width+TEXT_EDITOR_DIALOG_BUTTON_GAP)*(int32_t)(count-1U);
+	layout->dialog_cancel.x-=
+		(int32_t)(button_width+style->gap)*(int32_t)(count-1U);
 	if(count==3U){
 		layout->dialog_secondary=layout->dialog_primary;
-		layout->dialog_secondary.x-=(int32_t)(button_width+TEXT_EDITOR_DIALOG_BUTTON_GAP);
+		layout->dialog_secondary.x-=(int32_t)(button_width+style->gap);
 	}
 }
 

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system-monitor-private.h"
+#include<gui/style.h>
 #include<gui/i18n.h>
 #include<errno.h>
 #include<limits.h>
@@ -62,6 +63,8 @@ static int system_monitor_window_open(system_monitor_app*app){
 		!width||!height||gui_window_client_create(
 			&app->window,&options,NULL
 		)<0||gui_window_client_map(&app->window)<0||
+		/* The manager may already have resized this window. */
+		gui_window_client_sync_mapping(&app->window)<0||
 		system_monitor_canvas_init(app)<0)return -1;
 	app->window_alive=true;
 	return 0;
@@ -81,7 +84,8 @@ int system_monitor_app_init(
 	if(config->window_ops&&gui_window_client_set_ops(
 		&app->window,config->window_ops,config->window_opaque
 	)<0){system_monitor_model_destroy(&app->model);return -1;}
-	gui_theme_default(&app->theme);
+	gui_theme_load(&app->theme);
+	app->theme=gui_style_current()->theme;
 	if(system_monitor_accessibility_init(&app->accessibility)<0){
 		system_monitor_model_destroy(&app->model);
 		return -1;
@@ -156,6 +160,11 @@ int system_monitor_app_step(system_monitor_app*app,int timeout_ms){
 		if(gui_window_client_set_title(
 			&app->window,gui_i18n_tr("System Monitor")
 		)<0)return -1;
+		system_monitor_render_cache_reset(app);
+		app->model.dirty=true;
+	}
+	if(gui_style_update(app->canvas.width)){
+		app->theme=gui_style_current()->theme;
 		system_monitor_render_cache_reset(app);
 		app->model.dirty=true;
 	}

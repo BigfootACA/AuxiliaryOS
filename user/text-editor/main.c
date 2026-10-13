@@ -171,6 +171,8 @@ static int text_editor_canvas_init(gui_window_client*client,gui_canvas*canvas){
 	format=text_editor_canvas_format(info.format);
 	if((int)format<0||info.width>INT32_MAX||info.height>INT32_MAX||
 		info.stride>SIZE_MAX||info.buffer_size>SIZE_MAX){errno=ENOTSUP;return -1;}
+	/* Chrome metrics follow the window width, so refresh them on every map. */
+	(void)gui_style_update(info.width);
 	return gui_canvas_init(
 		canvas,gui_window_client_pixels(client),(size_t)info.buffer_size,
 		info.width,info.height,(size_t)info.stride,format
@@ -263,7 +265,8 @@ int main(int argc,char**argv){
 	}
 	(void)gui_i18n_sync_prefs(NULL);
 	gui_window_client_init(&client);
-	gui_theme_default(&theme);
+	gui_theme_load(&theme);
+	theme=gui_style_current()->theme;
 	if(gui_text_editor_init(editor,&text_editor_window_backend,&client)<0){saved=errno;goto out;}
 	editor_initialized=true;
 	editor->focused=false;
@@ -297,7 +300,9 @@ int main(int argc,char**argv){
 	errno=0;
 	if(options.width<240||options.height<160||gui_window_client_create(
 		&client,&options,NULL
-	)<0||gui_window_client_map(&client)<0||text_editor_canvas_init(
+	)<0||gui_window_client_map(&client)<0||
+	/* The manager may already have resized this window. */
+	gui_window_client_sync_mapping(&client)<0||text_editor_canvas_init(
 		&client,&canvas
 	)<0||text_editor_draw(
 		editor,&client,&canvas,font,&theme,accessibility
@@ -320,9 +325,14 @@ int main(int argc,char**argv){
 			saved=errno;
 			break;
 		}
-		if(gui_i18n_sync_prefs(NULL)&&text_editor_draw(
-			editor,&client,&canvas,font,&theme,accessibility
-		)<0){saved=errno;break;}
+		{
+			bool refresh=gui_i18n_sync_prefs(NULL);
+			if(gui_style_update(canvas.width))refresh=true;
+			theme=gui_style_current()->theme;
+			if(refresh&&text_editor_draw(
+				editor,&client,&canvas,font,&theme,accessibility
+			)<0){saved=errno;break;}
+		}
 		if(!event_result)continue;
 		event_result=text_editor_accessibility_handle_event(
 			accessibility,editor,&event,canvas.width,canvas.height

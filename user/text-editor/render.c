@@ -29,21 +29,10 @@ static int text_editor_draw_button(
 	gui_canvas*canvas,const gui_font*font,const gui_theme*theme,
 	const gui_rect*frame,const char*label,bool active
 ){
-	gui_color background=active?theme->accent:theme->surface_alt;
-	gui_color foreground=active?theme->accent_text:theme->foreground;
-	gui_size size={0};
-	gui_point origin;
-	if(gui_canvas_fill_rect(canvas,frame,background)<0||
-		gui_canvas_stroke_rect(canvas,frame,theme->border_width?:1,theme->border)<0||
-		gui_font_measure(font,label,strlen(label),&size)<0)return -1;
-	origin=(gui_point){
-		.x=frame->x+(int32_t)(frame->width>size.width?
-			(frame->width-size.width)/2:0),
-		.y=frame->y+(int32_t)(frame->height>size.height?
-			(frame->height-size.height)/2:0),
-	};
-	return text_editor_draw_text(
-		canvas,font,frame,origin,label,strlen(label),foreground
+	(void)font,(void)theme;
+	return gui_style_button(
+		canvas,gui_style_current(),frame,label,
+		active?GUI_STYLE_ACTIVE:GUI_STYLE_NORMAL
 	);
 }
 
@@ -51,7 +40,12 @@ static int text_editor_draw_toolbar(
 	const gui_text_editor*editor,gui_canvas*canvas,const text_editor_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
-	if(gui_canvas_fill_rect(canvas,&layout->toolbar,theme->surface)<0)return -1;
+	const gui_style*style=gui_style_current();
+	if(gui_style_fill_surface(
+		canvas,style,&layout->toolbar,GUI_STYLE_SURFACE_RAISED
+	)<0||gui_style_separator(
+		canvas,style,&layout->toolbar,!layout->compact
+	)<0)return -1;
 	for(size_t index=0;index<layout->toolbar_count;index++){
 		const char*label=text_editor_toolbar_control_label(index);
 		gui_text_editor_action action=text_editor_toolbar_control_action(index);
@@ -69,28 +63,30 @@ static int text_editor_draw_context_menu(
 	const gui_text_editor*editor,gui_canvas*canvas,const text_editor_layout*layout,
 	const gui_font*font,const gui_theme*theme
 ){
+	const gui_style*style=gui_style_current();
+	(void)font;
 	if(!editor->context_menu_visible)return 0;
-	if(gui_canvas_fill_rect(canvas,&layout->context_menu,theme->surface_alt)<0||
-		gui_canvas_stroke_rect(
-			canvas,&layout->context_menu,theme->border_width?:1,theme->focus
-		)<0)return -1;
+	if(gui_canvas_fill_round_rect(
+		canvas,&layout->context_menu,style->radius,theme->surface_alt
+	)<0||gui_canvas_stroke_round_rect(
+		canvas,&layout->context_menu,style->radius,theme->border_width?:1,
+		theme->border
+	)<0)return -1;
 	for(size_t index=0;index<layout->context_menu_count;index++){
 		const gui_rect*item=&layout->context_menu_controls[index];
 		const char*label=text_editor_context_menu_control_label(index);
 		bool enabled=text_editor_context_menu_control_enabled(editor,index);
 		bool focused=enabled&&editor->context_menu_focus==index;
-		gui_color background=focused?theme->accent:theme->surface_alt;
 		gui_color foreground=focused?theme->accent_text:
 			enabled?theme->foreground:theme->muted;
 		gui_point origin={
-			.x=item->x+10,
-			.y=item->y+(int32_t)(item->height>font->glyph_height?
-				(item->height-font->glyph_height)/2U:0),
+			item->x+(int32_t)style->pad,gui_style_baseline(style,item),
 		};
-		if(gui_canvas_fill_rect(canvas,item,background)<0||
-			text_editor_draw_text(
-				canvas,font,item,origin,label,strlen(label),foreground
-			)<0)return -1;
+		if(gui_style_row(
+			canvas,style,item,focused?GUI_STYLE_ACTIVE:GUI_STYLE_NORMAL,false
+		)<0||gui_style_text(
+			canvas,style->ui,item,origin,label,foreground
+		)<0)return -1;
 	}
 	return 0;
 }
@@ -99,24 +95,18 @@ static int text_editor_draw_path(
 	const gui_text_editor*editor,gui_canvas*canvas,const gui_rect*frame,
 	const gui_font*font,const gui_theme*theme
 ){
+	const gui_style*style=gui_style_current();
 	const char*path=editor->path[0]?editor->path:"Untitled";
-	gui_point origin={
-		.x=frame->x+8,
-		.y=frame->y+(int32_t)(frame->height>font->glyph_height?
-			(frame->height-font->glyph_height)/2:0),
-	};
-	if(gui_canvas_fill_rect(canvas,frame,theme->surface_alt)<0||
-		gui_canvas_stroke_rect(canvas,frame,theme->border_width?:1,theme->border)<0)
-		return -1;
-	if(gui_text_editor_modified(editor)){
-		if(text_editor_draw_text(
-			canvas,font,frame,origin,"* ",2,theme->accent
-		)<0)return -1;
-		origin.x+=(int32_t)(font->advance*2U);
-	}
-	return text_editor_draw_text(
-		canvas,font,frame,origin,path,strlen(path),theme->foreground
+	const char*name=strrchr(path,'/');
+	char title[128];
+	(void)font,(void)theme;
+	name=name&&name[1]?name+1:path;
+	/* A leading dot marks unsaved work the way the window title does. */
+	snprintf(
+		title,sizeof(title),"%s%s",
+		gui_text_editor_modified(editor)?"* ":"",name
 	);
+	return gui_style_app_bar(canvas,style,frame,title,path);
 }
 
 static uint32_t text_editor_line_height(const gui_font*font){
@@ -168,7 +158,7 @@ static int text_editor_draw_line(
 		TEXT_EDITOR_TEXT_PADDING-(int64_t)editor->scroll.offset_x;
 	gui_rect gutter={body->x,y,TEXT_EDITOR_GUTTER_WIDTH,text_editor_line_height(font)};
 	int length=snprintf(number,sizeof(number),"%zu",line+1);
-	if(gui_canvas_fill_rect(canvas,&gutter,theme->surface_alt)<0)return -1;
+	if(gui_canvas_fill_rect(canvas,&gutter,theme->surface)<0)return -1;
 	if(length>0&&text_editor_draw_text(
 		canvas,font,&gutter,
 		(gui_point){gutter.x+4,gutter.y},number,(size_t)length,theme->muted
@@ -253,6 +243,17 @@ static int text_editor_draw_document(
 	y=(int64_t)body->y+TEXT_EDITOR_TEXT_PADDING-(int64_t)remainder;
 	if(gui_text_editor_offset_at(editor,first_line,0,&offset)<0)return -1;
 	if(gui_canvas_fill_rect(canvas,body,theme->background)<0)return -1;
+	{
+		/* The gutter is a full-height column, not a strip beside the text. */
+		gui_rect gutter={body->x,body->y,TEXT_EDITOR_GUTTER_WIDTH,body->height};
+		gui_rect edge={
+			body->x+(int32_t)TEXT_EDITOR_GUTTER_WIDTH-1,body->y,1,body->height,
+		};
+		if(gui_canvas_fill_rect(canvas,&gutter,theme->surface)<0||
+			gui_canvas_fill_rect(canvas,&edge,gui_theme_blend(
+				theme->border,theme->surface,120
+			))<0)return -1;
+	}
 	while(line<editor->line_count&&y<bottom){
 		if(y+(int64_t)line_height>body->y&&text_editor_draw_line(
 			editor,canvas,body,font,theme,line,&offset,(int32_t)y,
@@ -263,7 +264,9 @@ static int text_editor_draw_document(
 		}
 		line++,y+=line_height;
 	}
-	return 0;
+	return gui_style_scrollbar(
+		canvas,gui_style_current(),body,&editor->scroll,GUI_SCROLL_VERTICAL
+	);
 }
 
 static int text_editor_draw_status(
@@ -271,15 +274,21 @@ static int text_editor_draw_status(
 	const gui_font*font,const gui_theme*theme
 ){
 	char text[GUI_TEXT_EDITOR_STATUS_MAX+96];
+	const gui_style*style=gui_style_current();
 	size_t line=0,column=0;
+	(void)font;
 	(void)gui_text_editor_cursor_position(editor,&line,&column);
-	snprintf(text,sizeof(text),"%zu:%zu  %zu bytes%s  %s",
+	snprintf(text,sizeof(text),"Ln %zu, Col %zu    %zu bytes%s%s%s",
 		line+1,column+1,editor->document.length,
-		gui_text_editor_modified(editor)?"  Modified":"",editor->status);
-	if(gui_canvas_fill_rect(canvas,frame,theme->surface_alt)<0)return -1;
-	return text_editor_draw_text(
-		canvas,font,frame,(gui_point){frame->x+8,frame->y+7},
-		text,strlen(text),editor->status_code?GUI_COLOR(218,76,76,255):theme->muted
+		gui_text_editor_modified(editor)?"    Modified":"",
+		editor->status[0]?"    ":"",editor->status);
+	if(gui_style_fill_surface(
+		canvas,style,frame,GUI_STYLE_SURFACE_RAISED
+	)<0||gui_style_separator(canvas,style,frame,false)<0)return -1;
+	return gui_style_text(
+		canvas,style->ui,frame,
+		(gui_point){frame->x+(int32_t)style->pad,gui_style_baseline(style,frame)},
+		text,editor->status_code?GUI_COLOR(218,76,76,255):theme->muted
 	);
 }
 
@@ -290,22 +299,25 @@ static int text_editor_draw_prompt(
 	const char*label=text_editor_prompt_label(editor->mode);
 	const char*primary=text_editor_dialog_primary_label(editor->mode);
 	const gui_rect*field=&layout->dialog_field;
+	const gui_style*style=gui_style_current();
 	size_t start,end,cursor_column,columns;
 	uint32_t inner_width=field->width>8U?field->width-8U:1U;
 	columns=font->advance?inner_width/font->advance:1U;
 	text_editor_prompt_view(editor,columns,&start,&end,&cursor_column);
-	if(gui_canvas_fill_rect(canvas,&layout->dialog,theme->surface_alt)<0||
-		gui_canvas_stroke_rect(
-			canvas,&layout->dialog,theme->border_width?:1,theme->focus
-		)<0||
-		text_editor_draw_text(
-			canvas,font,&layout->dialog,
-			(gui_point){layout->dialog.x+12,layout->dialog.y+12},
-			label,strlen(label),theme->foreground
-		)<0||gui_canvas_fill_rect(canvas,field,theme->background)<0||
-		gui_canvas_stroke_rect(
-			canvas,field,theme->border_width?:1,theme->border
-		)<0)return -1;
+	if(gui_canvas_fill_round_rect(
+		canvas,&layout->dialog,style->radius,theme->surface_alt
+	)<0||gui_canvas_stroke_round_rect(
+		canvas,&layout->dialog,style->radius,theme->border_width?:1,theme->border
+	)<0||gui_style_text(
+		canvas,style->ui,&layout->dialog,
+		(gui_point){layout->dialog.x+(int32_t)style->pad,
+			layout->dialog.y+(int32_t)style->pad},
+		label,theme->foreground
+	)<0||gui_canvas_fill_round_rect(
+		canvas,field,style->radius,theme->background
+	)<0||gui_canvas_stroke_round_rect(
+		canvas,field,style->radius,theme->border_width?:1,theme->border
+	)<0)return -1;
 	if(text_editor_draw_text(
 		canvas,font,field,
 		(gui_point){field->x+4,field->y+7},
@@ -333,23 +345,26 @@ static int text_editor_draw_confirmation(
 	gui_canvas*canvas,const text_editor_layout*layout,const gui_font*font,
 	const gui_theme*theme
 ){
-	if(gui_canvas_fill_rect(canvas,&layout->dialog,theme->surface_alt)<0||
-		gui_canvas_stroke_rect(
-			canvas,&layout->dialog,theme->border_width?:1,theme->focus
-		)<0||
-		text_editor_draw_text(
-			canvas,font,&layout->dialog,
-			(gui_point){layout->dialog.x+14,layout->dialog.y+16},
-			"Unsaved changes",15,theme->foreground
-		)<0||text_editor_draw_text(
-			canvas,font,&layout->dialog,
-			(gui_point){layout->dialog.x+14,layout->dialog.y+40},
-			"Save changes before continuing?",31,theme->muted
-		)<0||text_editor_draw_button(
-			canvas,font,theme,&layout->dialog_cancel,"Cancel",false
-		)<0||text_editor_draw_button(
-			canvas,font,theme,&layout->dialog_secondary,"Discard",false
-		)<0)return -1;
+	const gui_style*style=gui_style_current();
+	int32_t inset=layout->dialog.x+(int32_t)style->pad;
+	int32_t top=layout->dialog.y+(int32_t)style->pad;
+	(void)font;
+	if(gui_canvas_fill_round_rect(
+		canvas,&layout->dialog,style->radius,theme->surface_alt
+	)<0||gui_canvas_stroke_round_rect(
+		canvas,&layout->dialog,style->radius,theme->border_width?:1,theme->border
+	)<0||gui_style_text(
+		canvas,style->ui,&layout->dialog,(gui_point){inset,top},
+		"Unsaved changes",theme->foreground
+	)<0||gui_style_text(
+		canvas,style->ui,&layout->dialog,
+		(gui_point){inset,top+(int32_t)(style->ui->glyph_height+style->gap)},
+		"Save changes before continuing?",theme->muted
+	)<0||text_editor_draw_button(
+		canvas,font,theme,&layout->dialog_cancel,"Cancel",false
+	)<0||text_editor_draw_button(
+		canvas,font,theme,&layout->dialog_secondary,"Discard",false
+	)<0)return -1;
 	return text_editor_draw_button(
 		canvas,font,theme,&layout->dialog_primary,"Save",true
 	);

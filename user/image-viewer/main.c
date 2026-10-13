@@ -123,6 +123,8 @@ static int image_viewer_canvas_init(gui_window_client*client,gui_canvas*canvas){
 	format=image_viewer_canvas_format(info.format);
 	if((int)format<0||info.width>INT32_MAX||info.height>INT32_MAX||
 		info.stride>SIZE_MAX||info.buffer_size>SIZE_MAX){errno=ENOTSUP;return -1;}
+	/* Chrome metrics follow the window width, so refresh them on every map. */
+	(void)gui_style_update(info.width);
 	return gui_canvas_init(
 		canvas,gui_window_client_pixels(client),(size_t)info.buffer_size,
 		info.width,info.height,(size_t)info.stride,format
@@ -211,7 +213,8 @@ int main(int argc,char**argv){
 	}
 	(void)gui_i18n_sync_prefs(NULL);
 	file_count=(size_t)argc-first_file;
-	gui_theme_default(&theme);
+	gui_theme_load(&theme);
+	theme=gui_style_current()->theme;
 	if(gui_image_viewer_init(viewer,NULL,NULL)<0){saved=errno;goto out;}
 	initialized=true;
 	if(image_viewer_accessibility_init(accessibility)<0){saved=errno;goto out;}
@@ -244,10 +247,12 @@ int main(int argc,char**argv){
 		.format=format,
 		.opacity=UINT8_MAX,
 	};
-	if(create.width<200U||create.height<IMAGE_VIEWER_TOOLBAR_HEIGHT+
-		IMAGE_VIEWER_STATUS_HEIGHT+48U||gui_window_client_create(
+	if(create.width<200U||create.height<IMAGE_VIEWER_CHROME_HEIGHT+48U||
+		gui_window_client_create(
 			&client,&create,NULL
-		)<0||gui_window_client_map(&client)<0||image_viewer_canvas_init(
+		)<0||gui_window_client_map(&client)<0||
+		/* The manager may already have resized this window. */
+		gui_window_client_sync_mapping(&client)<0||image_viewer_canvas_init(
 			&client,&canvas
 		)<0||image_viewer_draw(
 			viewer,&client,&canvas,font,&theme,accessibility
@@ -266,9 +271,14 @@ int main(int argc,char**argv){
 			&client,&event,GUI_I18N_POLL_INTERVAL_MS
 		);
 		if(event_result<0){if(errno==EINTR)continue;saved=errno;break;}
-		if(gui_i18n_sync_prefs(NULL)&&image_viewer_draw(
-			viewer,&client,&canvas,font,&theme,accessibility
-		)<0){saved=errno;break;}
+		{
+			bool refresh=gui_i18n_sync_prefs(NULL);
+			if(gui_style_update(canvas.width))refresh=true;
+			theme=gui_style_current()->theme;
+			if(refresh&&image_viewer_draw(
+				viewer,&client,&canvas,font,&theme,accessibility
+			)<0){saved=errno;break;}
+		}
 		if(!event_result)continue;
 		event_result=image_viewer_accessibility_handle_event(
 			accessibility,viewer,&event,canvas.width,canvas.height

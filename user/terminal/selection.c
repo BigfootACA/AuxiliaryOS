@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"terminal-private.h"
+#include<gui/style.h>
 #include<errno.h>
 #include<limits.h>
 
@@ -128,8 +129,19 @@ static int terminal_build_view(terminal_app*app,gui_terminal*view){
 		if(!source){errno=ERANGE;return -1;}
 		for(size_t column=0;column<app->screen.columns;column++){
 			gui_terminal_cell cell=source[column];
-			if(terminal_cell_selected(app,sequence,column))
-				cell.attributes|=GUI_TERMINAL_INVERSE;
+			/*
+			 * Selected text takes the accent, the way every other
+			 * application marks a selection. Inverting it instead filled
+			 * the cells with the foreground colour, which read as a grey
+			 * slab of corruption rather than as selected text.
+			 */
+			if(terminal_cell_selected(app,sequence,column)){
+				cell.foreground=app->theme.accent_text;
+				cell.background=app->theme.accent;
+				cell.foreground_indexed=false;
+				cell.background_indexed=false;
+				cell.attributes&=(uint16_t)~GUI_TERMINAL_INVERSE;
+			}
 			app->view_cells[row*app->screen.columns+column]=cell;
 		}
 	}
@@ -152,6 +164,26 @@ int terminal_app_render(terminal_app*app){
 		gui_canvas_clear(&app->canvas,app->screen.default_background)<0||
 		gui_terminal_draw(&app->canvas,&view,&app->terminal_frame,app->font)<0||
 		terminal_app_search_render(app)<0)return -1;
+	if(app->history_count){
+		/*
+		 * The scrollback is a scrolling view like any other, so it shows the
+		 * same bar. The offset counts rows back from the live screen.
+		 */
+		uint64_t rows=(uint64_t)app->history_count+app->screen.rows;
+		uint32_t line=app->font?
+			(uint32_t)app->font->glyph_height+app->font->line_gap:1U;
+		gui_scroll_view scroll={
+			.content_width=app->terminal_frame.width,
+			.content_height=rows*(line?:1U),
+			.viewport_width=app->terminal_frame.width,
+			.viewport_height=app->terminal_frame.height,
+			.offset_y=(uint64_t)(app->history_count-app->view_offset)*(line?:1U),
+		};
+		if(gui_style_scrollbar(
+			&app->canvas,gui_style_current(),&app->terminal_frame,&scroll,
+			GUI_SCROLL_VERTICAL
+		)<0)return -1;
+	}
 	if(terminal_accessibility_publish(app)<0)return -1;
 	(void)gui_terminal_take_damage(&app->screen,NULL,NULL);
 	if(!gui_canvas_take_damage(&app->canvas,&damage)){

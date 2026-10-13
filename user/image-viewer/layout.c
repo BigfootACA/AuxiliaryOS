@@ -12,73 +12,99 @@ static bool image_viewer_rect_contains(const gui_rect*rect,int64_t x,int64_t y){
 		x<(int64_t)rect->x+rect->width&&y<(int64_t)rect->y+rect->height;
 }
 
+const char*image_viewer_button_label(size_t index,bool compact){
+	static const char*labels[IMAGE_VIEWER_BUTTON_COUNT]={
+		"Prev","Next","-","+","Fit","1:1","Rotate","Open",
+	};
+	static const char*narrow[IMAGE_VIEWER_BUTTON_COUNT]={
+		"<",">","-","+","Fit","1:1","Rot","Open",
+	};
+	if(index>=IMAGE_VIEWER_BUTTON_COUNT)return "";
+	return compact?narrow[index]:labels[index];
+}
+
 static void image_viewer_layout_dialog(
 	image_viewer_layout*layout,uint32_t width,uint32_t height
 ){
-	uint32_t dialog_width=image_viewer_subtract(width,IMAGE_VIEWER_DIALOG_MARGIN*2U);
-	uint32_t dialog_height=image_viewer_subtract(height,IMAGE_VIEWER_DIALOG_MARGIN*2U);
-	uint32_t available,button_width,field_bottom;
-	if(dialog_width>520U)dialog_width=520U;
-	if(dialog_height>IMAGE_VIEWER_DIALOG_HEIGHT)dialog_height=IMAGE_VIEWER_DIALOG_HEIGHT;
+	const gui_style*style=gui_style_current();
+	uint32_t pad=style->pad,title=style->ui->glyph_height+style->pad;
+	uint32_t dialog_width=image_viewer_subtract(width,pad*4U);
+	uint32_t dialog_height=title+(uint32_t)style->control*2U+style->gap+pad*2U;
+	uint32_t available,button_width;
+	if(dialog_width>(uint32_t)style->unit*130U)dialog_width=(uint32_t)style->unit*130U;
+	if(dialog_height+pad*2U>height)dialog_height=image_viewer_subtract(height,pad*2U);
 	layout->dialog=(gui_rect){
 		(int32_t)((width-dialog_width)/2U),(int32_t)((height-dialog_height)/2U),
 		dialog_width,dialog_height,
 	};
-	available=image_viewer_subtract(
-		dialog_width,24U+IMAGE_VIEWER_DIALOG_BUTTON_GAP
-	);
+	available=image_viewer_subtract(dialog_width,pad*2U+style->gap);
 	button_width=available/2U;
-	if(button_width>96U)button_width=96U;
+	if(button_width>(uint32_t)style->unit*24U)button_width=(uint32_t)style->unit*24U;
 	layout->dialog_open=(gui_rect){
-		layout->dialog.x+(int32_t)dialog_width-12-(int32_t)button_width,
+		layout->dialog.x+(int32_t)dialog_width-(int32_t)(pad+button_width),
 		layout->dialog.y+(int32_t)image_viewer_subtract(
-			dialog_height,12U+IMAGE_VIEWER_DIALOG_BUTTON_HEIGHT
+			dialog_height,pad+style->control
 		),
-		button_width,IMAGE_VIEWER_DIALOG_BUTTON_HEIGHT,
+		button_width,style->control,
 	};
 	layout->dialog_cancel=layout->dialog_open;
-	layout->dialog_cancel.x-=(int32_t)(button_width+IMAGE_VIEWER_DIALOG_BUTTON_GAP);
-	field_bottom=layout->dialog_open.y>layout->dialog.y+42?
-		(uint32_t)(layout->dialog_open.y-layout->dialog.y-8):34U;
+	layout->dialog_cancel.x-=(int32_t)(button_width+style->gap);
 	layout->dialog_field=(gui_rect){
-		layout->dialog.x+12,layout->dialog.y+34,
-		image_viewer_subtract(dialog_width,24U),image_viewer_subtract(field_bottom,34U),
+		layout->dialog.x+(int32_t)pad,layout->dialog.y+(int32_t)title,
+		image_viewer_subtract(dialog_width,pad*2U),style->control,
 	};
 }
 
 int image_viewer_layout_compute(
 	image_viewer_layout*layout,uint32_t width,uint32_t height
 ){
-	uint32_t gaps=IMAGE_VIEWER_BUTTON_GAP*(IMAGE_VIEWER_BUTTON_COUNT-1U);
+	const gui_style*style=gui_style_current();
+	uint32_t header=IMAGE_VIEWER_HEADER_HEIGHT,bar=IMAGE_VIEWER_TOOLBAR_HEIGHT;
+	uint32_t status=IMAGE_VIEWER_STATUS_HEIGHT,content;
+	uint32_t gaps=(uint32_t)style->gap*(IMAGE_VIEWER_BUTTON_COUNT-1U);
 	uint32_t available,button_width,remainder;
-	int32_t x;
-	if(!layout||width<200U||height<IMAGE_VIEWER_TOOLBAR_HEIGHT+
-		IMAGE_VIEWER_STATUS_HEIGHT+48U){errno=EINVAL;return -1;}
+	int32_t x,button_y;
+	if(!layout||width<200U||height<IMAGE_VIEWER_CHROME_HEIGHT+48U){
+		errno=EINVAL;
+		return -1;
+	}
 	*layout=(image_viewer_layout){0};
 	layout->compact=width<IMAGE_VIEWER_COMPACT_WIDTH;
-	layout->status=(gui_rect){0,(int32_t)(height-IMAGE_VIEWER_STATUS_HEIGHT),
-		width,IMAGE_VIEWER_STATUS_HEIGHT};
-	if(layout->compact){
-		layout->toolbar=(gui_rect){0,
-			(int32_t)(height-IMAGE_VIEWER_STATUS_HEIGHT-IMAGE_VIEWER_TOOLBAR_HEIGHT),
-			width,IMAGE_VIEWER_TOOLBAR_HEIGHT};
-		layout->content=(gui_rect){0,0,width,
-			height-IMAGE_VIEWER_STATUS_HEIGHT-IMAGE_VIEWER_TOOLBAR_HEIGHT};
-	}else{
-		layout->toolbar=(gui_rect){0,0,width,IMAGE_VIEWER_TOOLBAR_HEIGHT};
-		layout->content=(gui_rect){0,(int32_t)IMAGE_VIEWER_TOOLBAR_HEIGHT,width,
-			height-IMAGE_VIEWER_STATUS_HEIGHT-IMAGE_VIEWER_TOOLBAR_HEIGHT};
+	content=height-header-bar-status;
+	/* The title bar stays on top; touch moves the actions within thumb reach. */
+	layout->header=(gui_rect){0,0,width,header};
+	layout->status=(gui_rect){0,(int32_t)(height-status),width,status};
+	layout->content=(gui_rect){0,(int32_t)header,width,content};
+	if(layout->compact)layout->toolbar=(gui_rect){
+		0,(int32_t)(height-status-bar),width,bar
+	};
+	else{
+		layout->toolbar=(gui_rect){0,(int32_t)header,width,bar};
+		layout->content.y+=(int32_t)bar;
 	}
-	available=width-IMAGE_VIEWER_LAYOUT_PADDING*2U-gaps;
+	button_y=layout->toolbar.y+(int32_t)(bar>style->control?
+		(bar-style->control)/2U:0U);
+	x=(int32_t)style->pad;
+	if(!layout->compact){
+		/* A pointer reads a row of labelled buttons, not a stretched strip. */
+		for(size_t index=0;index<IMAGE_VIEWER_BUTTON_COUNT;index++){
+			uint32_t current=gui_style_button_width(
+				style,image_viewer_button_label(index,false)
+			);
+			layout->buttons[index]=(gui_rect){x,button_y,current,style->control};
+			x+=(int32_t)(current+style->gap);
+		}
+		image_viewer_layout_dialog(layout,width,height);
+		return 0;
+	}
+	available=width>(uint32_t)style->pad*2U+gaps?
+		width-(uint32_t)style->pad*2U-gaps:0;
 	button_width=available/IMAGE_VIEWER_BUTTON_COUNT;
 	remainder=available%IMAGE_VIEWER_BUTTON_COUNT;
-	x=IMAGE_VIEWER_LAYOUT_PADDING;
 	for(size_t index=0;index<IMAGE_VIEWER_BUTTON_COUNT;index++){
 		uint32_t current=button_width+(index<remainder?1U:0U);
-		layout->buttons[index]=(gui_rect){
-			x,layout->toolbar.y+4,current,layout->toolbar.height-8U
-		};
-		x+=(int32_t)(current+IMAGE_VIEWER_BUTTON_GAP);
+		layout->buttons[index]=(gui_rect){x,button_y,current,style->control};
+		x+=(int32_t)(current+style->gap);
 	}
 	image_viewer_layout_dialog(layout,width,height);
 	return 0;

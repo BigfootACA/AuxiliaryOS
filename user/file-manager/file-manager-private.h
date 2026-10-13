@@ -6,20 +6,25 @@
 #include<gui/app-launcher.h>
 #include<gui/accessibility.h>
 #include<gui/file-manager.h>
+#include<gui/style.h>
 #include<gui/window-client.h>
 
-#define FILE_MANAGER_TOOLBAR_HEIGHT 36U
-#define FILE_MANAGER_PATH_HEIGHT    30U
-#define FILE_MANAGER_STATUS_HEIGHT  24U
+/*
+ * Chrome metrics come from the shared style so the window scales with the
+ * display density and switches to touch sizes on a narrow screen.
+ */
+#define FILE_MANAGER_TOOLBAR_HEIGHT (gui_style_current()->bar)
+#define FILE_MANAGER_PATH_HEIGHT    (gui_style_current()->bar)
+#define FILE_MANAGER_STATUS_HEIGHT  (gui_style_current()->status)
+#define FILE_MANAGER_HEADER_HEIGHT  (gui_style_current()->header)
+#define FILE_MANAGER_ROW_HEIGHT     ((uint32_t)gui_style_current()->row)
+#define FILE_MANAGER_TILE_WIDTH     ((uint32_t)gui_style_current()->row*4U)
+#define FILE_MANAGER_TILE_HEIGHT    ((uint32_t)gui_style_current()->row*3U)
+#define FILE_MANAGER_TOOLBAR_PADDING (gui_style_current()->pad)
+#define FILE_MANAGER_TOOLBAR_SPACING (gui_style_current()->gap)
 #define FILE_MANAGER_PAGE_BUTTON_WIDTH 28U
 #define FILE_MANAGER_PAGE_BUTTON_GAP 4U
 #define FILE_MANAGER_PAGE_BUTTON_PADDING 4U
-#define FILE_MANAGER_HEADER_HEIGHT  24U
-#define FILE_MANAGER_ROW_HEIGHT     28U
-#define FILE_MANAGER_TILE_WIDTH     120U
-#define FILE_MANAGER_TILE_HEIGHT    82U
-#define FILE_MANAGER_TOOLBAR_PADDING 8U
-#define FILE_MANAGER_TOOLBAR_SPACING 6U
 #define FILE_MANAGER_DOUBLE_CLICK_MS 500U
 #define FILE_MANAGER_TOUCH_SCROLL_THRESHOLD 8U
 #define FILE_MANAGER_ACTION_MENU_COLUMNS 2U
@@ -83,6 +88,9 @@ struct file_manager_control{
 };
 
 struct file_manager_layout{
+	/* Touch layout: the toolbar moves under the list and rows grow. */
+	bool compact;
+	uint32_t row_height;
 	gui_rect frame;
 	gui_rect toolbar;
 	gui_rect path;

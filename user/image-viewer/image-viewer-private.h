@@ -5,18 +5,24 @@
 
 #include<gui/accessibility.h>
 #include<gui/image-viewer.h>
+#include<gui/style.h>
 #include<gui/window-client.h>
 
-#define IMAGE_VIEWER_TOOLBAR_HEIGHT 48U
-#define IMAGE_VIEWER_STATUS_HEIGHT 26U
-#define IMAGE_VIEWER_LAYOUT_PADDING 8U
-#define IMAGE_VIEWER_BUTTON_GAP 5U
+/*
+ * Chrome metrics come from the shared style so the viewer matches the other
+ * apps and grows touch-sized targets on a narrow screen.
+ */
+#define IMAGE_VIEWER_HEADER_HEIGHT (gui_style_current()->bar)
+#define IMAGE_VIEWER_TOOLBAR_HEIGHT (gui_style_current()->bar)
+#define IMAGE_VIEWER_STATUS_HEIGHT (gui_style_current()->status)
+#define IMAGE_VIEWER_LAYOUT_PADDING (gui_style_current()->pad)
+#define IMAGE_VIEWER_BUTTON_GAP (gui_style_current()->gap)
 #define IMAGE_VIEWER_BUTTON_COUNT 8U
-#define IMAGE_VIEWER_COMPACT_WIDTH 560U
-#define IMAGE_VIEWER_DIALOG_MARGIN 12U
-#define IMAGE_VIEWER_DIALOG_HEIGHT 136U
-#define IMAGE_VIEWER_DIALOG_BUTTON_HEIGHT 28U
-#define IMAGE_VIEWER_DIALOG_BUTTON_GAP 8U
+#define IMAGE_VIEWER_COMPACT_WIDTH GUI_STYLE_COMPACT_WIDTH
+#define IMAGE_VIEWER_DIALOG_BUTTON_HEIGHT (gui_style_current()->control)
+#define IMAGE_VIEWER_DIALOG_BUTTON_GAP (gui_style_current()->gap)
+#define IMAGE_VIEWER_CHROME_HEIGHT (IMAGE_VIEWER_HEADER_HEIGHT+\
+	IMAGE_VIEWER_TOOLBAR_HEIGHT+IMAGE_VIEWER_STATUS_HEIGHT)
 #define IMAGE_VIEWER_PAN_STEP 48
 #define IMAGE_VIEWER_SWIPE_MIN 64U
 #define IMAGE_VIEWER_DOUBLE_TAP_MS 500U
@@ -47,6 +53,7 @@ enum image_viewer_pointer_target{
 };
 
 struct image_viewer_layout{
+	gui_rect header;
 	gui_rect toolbar;
 	gui_rect content;
 	gui_rect status;
@@ -109,6 +116,7 @@ extern int image_viewer_clamp_pan(
 extern int image_viewer_layout_compute(
 	image_viewer_layout*layout,uint32_t width,uint32_t height
 );
+extern const char*image_viewer_button_label(size_t index,bool compact);
 extern gui_image_viewer_action image_viewer_layout_hit(
 	const image_viewer_layout*layout,int64_t x,int64_t y
 );

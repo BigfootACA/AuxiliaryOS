@@ -1,28 +1,42 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"system-monitor-private.h"
+#include<gui/style.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdio.h>
 #include<string.h>
 
-#define SYSTEM_MONITOR_HEADER_HEIGHT 46U
-#define SYSTEM_MONITOR_SUMMARY_HEIGHT 46U
-#define SYSTEM_MONITOR_TOOLBAR_HEIGHT 40U
-#define SYSTEM_MONITOR_TABLE_HEADER_HEIGHT 26U
-#define SYSTEM_MONITOR_DETAILS_HEIGHT 112U
-#define SYSTEM_MONITOR_FILTER_WIDTH 196U
-#define SYSTEM_MONITOR_ACTION_WIDTH 70U
+/*
+ * Chrome metrics come from the shared style so the monitor matches the other
+ * apps and grows touch-sized targets on a narrow screen.
+ */
+#define SYSTEM_MONITOR_HEADER_HEIGHT ((uint32_t)gui_style_current()->bar)
+#define SYSTEM_MONITOR_SUMMARY_HEIGHT ((uint32_t)gui_style_current()->bar)
+#define SYSTEM_MONITOR_TOOLBAR_HEIGHT ((uint32_t)gui_style_current()->bar)
+#define SYSTEM_MONITOR_TABLE_HEADER_HEIGHT ((uint32_t)gui_style_current()->header)
+#define SYSTEM_MONITOR_DETAILS_HEIGHT ((uint32_t)gui_style_current()->row*3U)
+#define SYSTEM_MONITOR_FILTER_WIDTH ((uint32_t)gui_style_current()->row*6U)
+#define SYSTEM_MONITOR_ACTION_WIDTH ((uint32_t)gui_style_current()->row*2U)
 
 static uint32_t system_monitor_subtract(uint32_t value,uint32_t amount){
 	return value>amount?value-amount:0;
+}
+
+/*
+ * Every cell is drawn inside its own rectangle, so the proportional face keeps
+ * the columns aligned while reading far better than the fixed-width one.
+ */
+static const gui_font*system_monitor_font(void){
+	const gui_font*ui=gui_font_ui();
+	return ui?:gui_font_builtin();
 }
 
 static int system_monitor_draw_text(
 	gui_canvas*canvas,const gui_rect*frame,const char*text,gui_color color,
 	bool centered
 ){
-	const gui_font*font=gui_font_builtin();
+	const gui_font*font=system_monitor_font();
 	gui_rect saved,clip;
 	gui_size measured;
 	gui_point origin;
@@ -52,7 +66,7 @@ static int system_monitor_draw_text(
 }
 
 static int system_monitor_draw_filter(system_monitor_app*app){
-	const gui_font*font=gui_font_builtin();
+	const gui_font*font=system_monitor_font();
 	const char*parts[]={
 		"Filter: ",
 		app->model.filter_length?system_monitor_model_filter_text(&app->model):"all",
@@ -90,16 +104,9 @@ static int system_monitor_draw_button(
 	system_monitor_app*app,const gui_rect*frame,const char*text,uint32_t hit,
 	bool selected
 ){
-	gui_color fill=app->theme.surface_alt;
-	gui_color foreground=app->theme.foreground;
-	if(selected||app->pressed_hit==hit)
-		fill=app->theme.accent,foreground=app->theme.accent_text;
-	if(gui_canvas_fill_rect(&app->canvas,frame,fill)<0||
-		gui_canvas_stroke_rect(
-			&app->canvas,frame,app->theme.border_width,
-			app->pressed_hit==hit?app->theme.focus:app->theme.border
-		)<0)return -1;
-	return system_monitor_draw_text(&app->canvas,frame,text,foreground,true);
+	gui_style_state state=selected?GUI_STYLE_ACTIVE:
+		app->pressed_hit==hit?GUI_STYLE_PRESSED:GUI_STYLE_NORMAL;
+	return gui_style_button(&app->canvas,gui_style_current(),frame,text,state);
 }
 
 static void system_monitor_format_percent(
@@ -142,10 +149,12 @@ int system_monitor_layout_compute(
 	layout->narrow=width<640;
 	layout->row_height=theme->control_height<24?24:theme->control_height;
 	if(layout->narrow&&layout->row_height<30)layout->row_height=30;
-	layout->header=(gui_rect){0,0,width,height< SYSTEM_MONITOR_HEADER_HEIGHT?
-		height:SYSTEM_MONITOR_HEADER_HEIGHT};
-	layout->summary=(gui_rect){0,(int32_t)layout->header.height,width,
-		system_monitor_subtract(height,layout->header.height)};
+	/*
+	 * The window manager already shows the title, so the app bar carries it
+	 * together with the live summary instead of spending a band on each.
+	 */
+	layout->header=(gui_rect){0,0,width,0};
+	layout->summary=(gui_rect){0,0,width,height};
 	if(layout->summary.height>SYSTEM_MONITOR_SUMMARY_HEIGHT)
 		layout->summary.height=SYSTEM_MONITOR_SUMMARY_HEIGHT;
 	toolbar_y=layout->header.height+layout->summary.height;
@@ -273,34 +282,30 @@ size_t system_monitor_layout_row(
 }
 
 static int system_monitor_draw_summary(system_monitor_app*app){
-	char memory[64],available[64],load[96],text[160];
-	gui_rect content=gui_rect_inset(&app->layout.summary,app->theme.padding);
-	if(gui_canvas_fill_rect(
-		&app->canvas,&app->layout.summary,app->theme.background
-	)<0)return -1;
-	system_monitor_format_memory(memory,sizeof(memory),app->model.snapshot.memory_total_kib);
-	system_monitor_format_memory(available,sizeof(available),
-		app->model.snapshot.memory_available_kib);
-	system_monitor_format_load(load,sizeof(load),app->model.load_milli);
+	char memory[64],available[64],load[96],text[192];
 	if(app->layout.narrow){
-		gui_rect first=content,second=content;
-		first.height=content.height/2;
-		second.y+=(int32_t)first.height,second.height=content.height-first.height;
-		(void)snprintf(text,sizeof(text),"CPU %u.%02u%%   Memory %s",
-			app->model.cpu_basis_points/100,app->model.cpu_basis_points%100,memory);
-		if(system_monitor_draw_text(
-			&app->canvas,&first,text,app->theme.foreground,false
-		)<0)return -1;
-		(void)snprintf(text,sizeof(text),"%s   %zu processes",load,app->model.view_count);
-		return system_monitor_draw_text(
-			&app->canvas,&second,text,app->theme.muted,false
+		system_monitor_format_memory(
+			memory,sizeof(memory),app->model.snapshot.memory_available_kib
 		);
+		(void)snprintf(text,sizeof(text),"CPU %u.%02u%%   Free %s   %zu tasks",
+			app->model.cpu_basis_points/100,app->model.cpu_basis_points%100,
+			memory,app->model.view_count);
+	}else{
+		system_monitor_format_memory(
+			memory,sizeof(memory),app->model.snapshot.memory_total_kib
+		);
+		system_monitor_format_memory(available,sizeof(available),
+			app->model.snapshot.memory_available_kib);
+		system_monitor_format_load(load,sizeof(load),app->model.load_milli);
+		(void)snprintf(text,sizeof(text),
+			"CPU %u.%02u%%   Memory %s free %s   %s   %zu processes",
+			app->model.cpu_basis_points/100,app->model.cpu_basis_points%100,
+			memory,available,load,app->model.view_count);
 	}
-	(void)snprintf(text,sizeof(text),"CPU %u.%02u%%   Memory %s free %s   %s   %zu processes",
-		app->model.cpu_basis_points/100,app->model.cpu_basis_points%100,
-		memory,available,load,app->model.view_count);
-	return system_monitor_draw_text(&app->canvas,&content,text,
-		app->theme.foreground,false);
+	return gui_style_app_bar(
+		&app->canvas,gui_style_current(),&app->layout.summary,
+		"System Monitor",text
+	);
 }
 
 static int system_monitor_draw_table(
@@ -309,7 +314,6 @@ static int system_monitor_draw_table(
 	char pid_header[16]="PID",cpu_header[16]="CPU";
 	char memory_header[16]="MEM",name_header[16]="PROCESS";
 	char text[96];
-	gui_color header=app->theme.surface_alt;
 	char direction=app->model.ascending?'^':'v';
 	if(plan->table_header){
 		switch(app->model.sort){
@@ -326,7 +330,12 @@ static int system_monitor_draw_table(
 			(void)snprintf(name_header,sizeof(name_header),"PROCESS%c",direction);
 			break;
 		}
-		if(gui_canvas_fill_rect(&app->canvas,&app->layout.table_header,header)<0||
+		if(gui_style_fill_surface(
+			&app->canvas,gui_style_current(),&app->layout.table_header,
+			GUI_STYLE_SURFACE_RAISED
+		)<0||gui_style_separator(
+			&app->canvas,gui_style_current(),&app->layout.table_header,true
+		)<0||
 			system_monitor_draw_text(&app->canvas,&app->layout.pid_column,pid_header,
 				app->theme.muted,false)<0||
 			system_monitor_draw_text(&app->canvas,&app->layout.cpu_column,cpu_header,
@@ -346,13 +355,16 @@ static int system_monitor_draw_table(
 		const system_monitor_process*process=NULL;
 		gui_rect frame={0,app->layout.table_body.y+(int32_t)(row*app->layout.row_height),
 			app->layout.table_body.width,app->layout.row_height};
-		gui_color fill=row&1U?app->theme.surface:app->theme.background;
+		bool selected;
 		if(index<app->model.view_count&&app->model.view[index]<
 			app->model.snapshot.process_count)
 			process=&app->model.snapshot.processes[app->model.view[index]];
 		if(!system_monitor_render_cache_row_changed(app,row))continue;
-		if(process&&index==app->model.selected_view)fill=app->theme.surface_alt;
-		if(gui_canvas_fill_rect(&app->canvas,&frame,fill)<0)return -1;
+		selected=process&&index==app->model.selected_view;
+		if(gui_style_row(
+			&app->canvas,gui_style_current(),&frame,
+			selected?GUI_STYLE_ACTIVE:GUI_STYLE_NORMAL,(row&1U)!=0
+		)<0)return -1;
 		if(!process)continue;
 		(void)snprintf(text,sizeof(text),"%d",(int)process->identity.pid);
 		if(system_monitor_draw_text(&app->canvas,&(gui_rect){
@@ -374,7 +386,22 @@ static int system_monitor_draw_table(
 			frame.x+app->layout.name_column.x,frame.y,app->layout.name_column.width,frame.height
 		},process->identity.name,app->theme.foreground,false)<0)return -1;
 	}
-	return 0;
+	{
+		/* The table scrolls by whole rows, so the bar reports row positions. */
+		gui_scroll_view view={
+			.content_width=app->layout.table_body.width,
+			.content_height=(uint64_t)app->model.view_count*
+				app->layout.row_height,
+			.viewport_width=app->layout.table_body.width,
+			.viewport_height=app->layout.table_body.height,
+			.offset_y=(uint64_t)app->model.first_visible*
+				app->layout.row_height,
+		};
+		return gui_style_scrollbar(
+			&app->canvas,gui_style_current(),&app->layout.table_body,&view,
+			GUI_SCROLL_VERTICAL
+		);
+	}
 }
 
 static int system_monitor_draw_toolbar(system_monitor_app*app){
@@ -388,11 +415,18 @@ static int system_monitor_draw_toolbar(system_monitor_app*app){
 		pause_label=app->model.paused?">":"||";
 		refresh_label="R",term_label="T",kill_label="K";
 	}
-	if(gui_canvas_fill_rect(&app->canvas,&app->layout.toolbar,app->theme.surface)<0||
-		gui_canvas_stroke_rect(&app->canvas,&app->layout.filter,
-			app->filter_editing?app->theme.border_width:0,
-			app->filter_editing?app->theme.focus:app->theme.border)<0||
-		system_monitor_draw_filter(app)<0)return -1;
+	const gui_style*style=gui_style_current();
+	if(gui_style_fill_surface(
+		&app->canvas,style,&app->layout.toolbar,GUI_STYLE_SURFACE_RAISED
+	)<0||gui_style_separator(
+		&app->canvas,style,&app->layout.toolbar,true
+	)<0||gui_canvas_fill_round_rect(
+		&app->canvas,&app->layout.filter,style->radius,app->theme.background
+	)<0||gui_canvas_stroke_round_rect(
+		&app->canvas,&app->layout.filter,style->radius,
+		app->theme.border_width?:1,
+		app->filter_editing?app->theme.focus:app->theme.border
+	)<0||system_monitor_draw_filter(app)<0)return -1;
 	if(system_monitor_draw_button(app,&app->layout.pause_button,
 		pause_label,SYSTEM_MONITOR_HIT_PAUSE,app->model.paused)<0||
 		system_monitor_draw_button(app,&app->layout.refresh_button,refresh_label,
@@ -406,34 +440,47 @@ static int system_monitor_draw_toolbar(system_monitor_app*app){
 
 static int system_monitor_draw_details(system_monitor_app*app){
 	const system_monitor_process*process=system_monitor_model_selected(&app->model);
+	const gui_style*style=gui_style_current();
+	const gui_rect*panel=&app->layout.details;
 	char text[192],memory[64],percent[32];
-	int32_t y=app->layout.details.y+(int32_t)app->theme.padding;
-	if(gui_canvas_fill_rect(&app->canvas,&app->layout.details,app->theme.surface)<0)return -1;
+	gui_rect line={
+		panel->x+(int32_t)style->pad,panel->y+(int32_t)style->pad,
+		system_monitor_subtract(panel->width,(uint32_t)style->pad*2U),
+		style->ui?style->ui->glyph_height+style->unit:style->status,
+	};
+	gui_rect edge=app->layout.narrow?
+		(gui_rect){panel->x,panel->y,panel->width,1}:
+		(gui_rect){panel->x,panel->y,1,panel->height};
+	if(gui_style_fill_surface(
+		&app->canvas,style,panel,GUI_STYLE_SURFACE_RAISED
+	)<0||gui_canvas_fill_rect(&app->canvas,&edge,gui_theme_blend(
+		app->theme.border,app->theme.surface,120
+	))<0)return -1;
 	if(!process)return system_monitor_draw_text(
-		&app->canvas,&app->layout.details,"Select a process",
-		app->theme.muted,false
+		&app->canvas,&line,"Select a process",app->theme.muted,false
 	);
 	system_monitor_format_memory(memory,sizeof(memory),process->rss_kib);
 	system_monitor_format_percent(percent,sizeof(percent),process->memory_basis_points);
-	(void)snprintf(text,sizeof(text),"%s  (PID %d)",process->identity.name,
-		(int)process->identity.pid);
-	if(system_monitor_draw_text(&app->canvas,&(gui_rect){
-		app->layout.details.x+(int32_t)app->theme.padding,y,
-		system_monitor_subtract(app->layout.details.width,app->theme.padding*2),24
-	},text,app->theme.foreground,false)<0)return -1;
-	y+=24;
-	(void)snprintf(text,sizeof(text),"State %c   RSS %s (%s)   Parent %d",
-		process->state,memory,percent,(int)process->ppid);
-	if(system_monitor_draw_text(&app->canvas,&(gui_rect){
-		app->layout.details.x+(int32_t)app->theme.padding,y,
-		system_monitor_subtract(app->layout.details.width,app->theme.padding*2),22
-	},text,app->theme.muted,false)<0)return -1;
-	y+=22;
-	(void)snprintf(text,sizeof(text),"%s",process->command);
-	return system_monitor_draw_text(&app->canvas,&(gui_rect){
-		app->layout.details.x+(int32_t)app->theme.padding,y,
-		system_monitor_subtract(app->layout.details.width,app->theme.padding*2),36
-	},text,app->theme.muted,false);
+	(void)snprintf(text,sizeof(text),"%s",process->identity.name);
+	if(system_monitor_draw_text(
+		&app->canvas,&line,text,app->theme.foreground,false
+	)<0)return -1;
+	line.y+=(int32_t)line.height;
+	(void)snprintf(text,sizeof(text),"PID %d   Parent %d   State %c",
+		(int)process->identity.pid,(int)process->ppid,process->state);
+	if(system_monitor_draw_text(
+		&app->canvas,&line,text,app->theme.muted,false
+	)<0)return -1;
+	line.y+=(int32_t)line.height;
+	(void)snprintf(text,sizeof(text),"RSS %s (%s)",memory,percent);
+	if(system_monitor_draw_text(
+		&app->canvas,&line,text,app->theme.muted,false
+	)<0)return -1;
+	line.y+=(int32_t)line.height;
+	line.height*=2U;
+	return system_monitor_draw_text(
+		&app->canvas,&line,process->command,app->theme.muted,false
+	);
 }
 
 static int system_monitor_draw_confirmation(system_monitor_app*app){
@@ -452,9 +499,12 @@ static int system_monitor_draw_confirmation(system_monitor_app*app){
 		(int32_t)((app->canvas.height-frame_height)/2),
 		frame_width,frame_height,
 	};
-	if(gui_canvas_fill_rect(&app->canvas,&frame,app->theme.surface_alt)<0||
-		gui_canvas_stroke_rect(&app->canvas,&frame,app->theme.border_width,
-			app->theme.focus)<0)return -1;
+	if(gui_canvas_fill_round_rect(
+		&app->canvas,&frame,app->theme.radius,app->theme.surface_alt
+	)<0||gui_canvas_stroke_round_rect(
+		&app->canvas,&frame,app->theme.radius,app->theme.border_width?:1,
+		app->theme.border
+	)<0)return -1;
 	(void)snprintf(text,sizeof(text),"Send %s to %s (PID %d)?",
 		app->model.confirmation==SYSTEM_MONITOR_CONFIRM_KILL?"KILL":"TERM",
 		app->model.confirmation_identity.name,
@@ -495,7 +545,7 @@ static bool system_monitor_mapping_changed(
 
 int system_monitor_render(system_monitor_app*app){
 	struct window_ioctl_info info;
-	gui_rect damage,header_content;
+	gui_rect damage;
 	size_t visible_rows;
 	system_monitor_render_plan plan;
 	char text[96];
@@ -520,12 +570,6 @@ int system_monitor_render(system_monitor_app*app){
 		system_monitor_model_set_visible_rows(&app->model,visible_rows)<0)return -1;
 	if(system_monitor_render_cache_prepare(app,&plan)<0)return -1;
 	if(plan.full&&gui_canvas_clear(&app->canvas,app->theme.background)<0)return -1;
-	if(plan.full&&gui_canvas_fill_rect(
-		&app->canvas,&app->layout.header,app->theme.surface_alt
-	)<0)return -1;
-	header_content=gui_rect_inset(&app->layout.header,app->theme.padding);
-	if(plan.full&&system_monitor_draw_text(&app->canvas,&header_content,
-		"System Monitor",app->theme.foreground,false)<0)return -1;
 	if(plan.summary&&system_monitor_draw_summary(app)<0)return -1;
 	if(plan.toolbar&&system_monitor_draw_toolbar(app)<0)return -1;
 	if(system_monitor_draw_table(app,&plan)<0||

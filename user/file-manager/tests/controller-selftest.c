@@ -547,12 +547,18 @@ static void test_window_pointer_input(void){
 	)>0&&mock.launch_count==1,
 		"two completed clicks inside 500 ms activate the same entry");
 	opened=mock.open_count;
-	file_manager_test_check(manager_window_pointer(
-		WINDOW_EVENT_POINTER_BUTTON,120,18,1,600
-	)==0&&manager_window_pointer(
-		WINDOW_EVENT_POINTER_BUTTON,120,18,0,600
-	)>0&&mock.open_count==opened+1,
-		"toolbar hit testing dispatches refresh on release over the same button");
+	/* Take the point from the layout so button widths stay free to change. */
+	{
+		const gui_rect*reload=&layout.toolbar_controls[3];
+		int64_t reload_x=reload->x+(int64_t)reload->width/2;
+		int64_t reload_y=reload->y+(int64_t)reload->height/2;
+		file_manager_test_check(layout.toolbar_count>3&&manager_window_pointer(
+			WINDOW_EVENT_POINTER_BUTTON,reload_x,reload_y,1,600
+		)==0&&manager_window_pointer(
+			WINDOW_EVENT_POINTER_BUTTON,reload_x,reload_y,0,600
+		)>0&&mock.open_count==opened+1,
+			"toolbar hit testing dispatches refresh on release over the same button");
+	}
 	file_manager_test_check(manager_window_pointer(
 		WINDOW_EVENT_POINTER_BUTTON,200,FILE_MANAGER_TOOLBAR_HEIGHT+8,1,700
 	)==0&&manager_window_pointer(

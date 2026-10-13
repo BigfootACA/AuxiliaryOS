@@ -153,9 +153,12 @@ int main(int argc,char**argv){
 		result=terminal_app_step(&terminal_main_app,GUI_I18N_POLL_INTERVAL_MS);
 		terminal_sync_ime(&terminal_main_app,wm_socket,&ime_visible);
 		if(result<0){saved=errno;break;}
-		if(gui_i18n_sync_prefs(NULL)&&terminal_app_locale_changed(
+		if((gui_i18n_sync_prefs(NULL)||terminal_app_theme_changed(
 			&terminal_main_app
-		)<0){saved=errno;break;}
+		))&&terminal_app_locale_changed(&terminal_main_app)<0){
+			saved=errno;
+			break;
+		}
 		if(!result)break;
 	}
 	status=saved?1:terminal_app_exit_status(&terminal_main_app);
