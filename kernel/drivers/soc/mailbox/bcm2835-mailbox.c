@@ -8,15 +8,15 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/mmio.h>
-#include<kernel/irq.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/mailbox.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/mailbox.h>
 
 #define BCM_MBOX_MAIL0_RD  0x00U
 #define BCM_MBOX_MAIL0_STA 0x18U
@@ -56,8 +56,9 @@ static void bcm_mbox_shutdown(mbox_chan*chan){
 	bcm2835_mbox*d=bcm_mbox_from_chan(chan);
 	if(d)bcm_mbox_write(d,BCM_MBOX_MAIL0_CNF,0);
 }
-static int bcm_mbox_send(mbox_chan*chan,const void*message,size_t length,
-	uint64_t cookie){
+static int bcm_mbox_send(
+	mbox_chan*chan,const void*message,size_t length,uint64_t cookie
+){
 	bcm2835_mbox*d=bcm_mbox_from_chan(chan);
 	uint32_t value;
 	(void)cookie;
@@ -77,11 +78,14 @@ static bool bcm_mbox_tx_done(mbox_chan*chan){
 	return d&&!(bcm_mbox_read(d,BCM_MBOX_MAIL1_STA)&BCM_MBOX_FULL);
 }
 static const mbox_chan_ops bcm_mbox_ops={
-	.startup=bcm_mbox_startup,.shutdown=bcm_mbox_shutdown,
-	.send_data=bcm_mbox_send,.last_tx_done=bcm_mbox_tx_done,
+	.startup=bcm_mbox_startup,
+	.shutdown=bcm_mbox_shutdown,
+	.send_data=bcm_mbox_send,
+	.last_tx_done=bcm_mbox_tx_done,
 };
-static mbox_chan*bcm_mbox_xlate(mbox_controller*controller,
-	const uint32_t*args,unsigned count){
+static mbox_chan*bcm_mbox_xlate(
+	mbox_controller*controller,const uint32_t*args,unsigned count
+){
 	(void)args;
 	return controller&&count==0?&controller->chans[0]:NULL;
 }
@@ -108,8 +112,15 @@ static int bcm_mbox_probe(device*dev){
 	d->base=(uint8_t*)(uintptr_t)dev->res->base,d->irq=irq,d->irq_type=type;
 	spinlock_init(&d->reg_lock);
 	d->chan=(mbox_chan){.dev=dev,.name=dev->id,.index=0};
-	d->controller=(mbox_controller){.name=dev->id,.dev=dev,.chans=&d->chan,
-		.num_chans=1,.ops=&bcm_mbox_ops,.of_xlate=bcm_mbox_xlate,.con_priv=d};
+	d->controller=(mbox_controller){
+		.name=dev->id,
+		.dev=dev,
+		.chans=&d->chan,
+		.num_chans=1,
+		.ops=&bcm_mbox_ops,
+		.of_xlate=bcm_mbox_xlate,
+		.con_priv=d,
+	};
 	bcm_mbox_write(d,BCM_MBOX_MAIL0_CNF,0);
 	if((r=mbox_controller_register(&d->controller))!=0)return r;
 	if((r=irq_register(irq,bcm_mbox_irq,d,"bcm2835-mbox"))!=0){
@@ -127,9 +138,16 @@ static of_match bcm_mbox_of_match[]={
 	{NULL,NULL},
 };
 static driver bcm_mbox_driver={
-	.id="bcm2835-mbox",.name="Broadcom BCM2835 mailbox",
-	.type=DRIVER_GENERIC,.data_size=sizeof(bcm2835_mbox),
-	.probe=bcm_mbox_probe,.of=bcm_mbox_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.id="bcm2835-mbox",
+	.name="Broadcom BCM2835 mailbox",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(bcm2835_mbox),
+	.probe=bcm_mbox_probe,
+	.of=bcm_mbox_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 REGISTER_DRIVER(bcm_mbox_driver);

@@ -7,7 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/spinlock.h>
 
 typedef struct device device;
 typedef struct mbox_chan mbox_chan;
@@ -15,8 +15,9 @@ typedef struct mbox_client mbox_client;
 typedef struct mbox_controller mbox_controller;
 typedef struct mbox_spec mbox_spec;
 typedef struct mbox_chan_ops mbox_chan_ops;
-typedef mbox_chan*(*mbox_xlate_fn)(mbox_controller*controller,
-	const uint32_t*args,unsigned count);
+typedef mbox_chan*(*mbox_xlate_fn)(
+	mbox_controller*controller,const uint32_t*args,unsigned count
+);
 
 #define MBOX_MAX_ARGS 8U
 #define MBOX_TXDONE_UNKNOWN 1
@@ -24,8 +25,9 @@ typedef mbox_chan*(*mbox_xlate_fn)(mbox_controller*controller,
 #define MBOX_TXDONE_BY_POLL 3
 
 typedef void(*mbox_tx_done_fn)(mbox_client*client,void*message,int status);
-typedef void(*mbox_rx_callback_fn)(mbox_client*client,const void*message,
-	size_t length);
+typedef void(*mbox_rx_callback_fn)(
+	mbox_client*client,const void*message,size_t length
+);
 
 struct mbox_client{
 	device*dev;
@@ -41,8 +43,9 @@ struct mbox_client{
 struct mbox_chan_ops{
 	int(*startup)(mbox_chan*chan);
 	void(*shutdown)(mbox_chan*chan);
-	int(*send_data)(mbox_chan*chan,const void*message,size_t length,
-		uint64_t cookie);
+	int(*send_data)(
+		mbox_chan*chan,const void*message,size_t length,uint64_t cookie
+	);
 	bool(*last_tx_done)(mbox_chan*chan);
 	int(*peek_data)(mbox_chan*chan,void*message,size_t length,size_t*received);
 };
@@ -85,25 +88,30 @@ struct mbox_spec{
 	unsigned args_count;
 };
 
-int mbox_controller_register(mbox_controller*controller);
-int mbox_controller_unregister(mbox_controller*controller);
-mbox_controller*mbox_controller_find(const char*name);
+extern int mbox_controller_register(mbox_controller*controller);
+extern int mbox_controller_unregister(mbox_controller*controller);
+extern mbox_controller*mbox_controller_find(const char*name);
 
-mbox_chan*mbox_request_channel(mbox_client*client,unsigned index);
-mbox_chan*mbox_request_channel_by_index(device*consumer,mbox_client*client,
-	unsigned index);
-mbox_chan*mbox_request_channel_by_name(device*consumer,mbox_client*client,
-	const char*name);
-mbox_chan*mbox_request_channel_by_spec(mbox_client*client,
-	const mbox_spec*spec);
-void mbox_free_channel(mbox_chan*chan);
+extern mbox_chan*mbox_request_channel(mbox_client*client,unsigned index);
+extern mbox_chan*mbox_request_channel_by_index(
+	device*consumer,mbox_client*client,unsigned index
+);
+extern mbox_chan*mbox_request_channel_by_name(
+	device*consumer,mbox_client*client,const char*name
+);
+extern mbox_chan*mbox_request_channel_by_spec(
+	mbox_client*client,const mbox_spec*spec
+);
+extern void mbox_free_channel(mbox_chan*chan);
 
-int mbox_send_message(mbox_chan*chan,const void*message,size_t length);
-int mbox_send_message_wait(mbox_chan*chan,const void*message,size_t length,
-	unsigned timeout_ms);
-int mbox_chan_txdone(mbox_chan*chan,int status);
-int mbox_chan_received_data(mbox_chan*chan,const void*message,size_t length);
-int mbox_chan_peek_data(mbox_chan*chan,void*message,size_t length,
-	size_t*received);
+extern int mbox_send_message(mbox_chan*chan,const void*message,size_t length);
+extern int mbox_send_message_wait(
+	mbox_chan*chan,const void*message,size_t length,unsigned timeout_ms
+);
+extern int mbox_chan_txdone(mbox_chan*chan,int status);
+extern int mbox_chan_received_data(mbox_chan*chan,const void*message,size_t length);
+extern int mbox_chan_peek_data(
+	mbox_chan*chan,void*message,size_t length,size_t*received
+);
 
 #endif

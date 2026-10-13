@@ -9,16 +9,16 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/mmio.h>
-#include<kernel/irq.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/mailbox.h>
-#include<kernel/driver/clock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/mailbox.h>
+#include<kernel/soc/clock.h>
 
 #define SUN6I_MBOX_CHANNELS       8U
 #define MBOX_CTRL(n)              (0x0000U+4U*((n)/4U))
@@ -97,8 +97,9 @@ static void sun6i_mbox_shutdown(mbox_chan*chan){
 	}
 }
 
-static int sun6i_mbox_send(mbox_chan*chan,const void*message,size_t length,
-	uint64_t cookie){
+static int sun6i_mbox_send(
+	mbox_chan*chan,const void*message,size_t length,uint64_t cookie
+){
 	sun6i_mbox*d=mbox_from_chan(chan);
 	unsigned n=mbox_chan_number(chan);
 	uint32_t value;
@@ -118,8 +119,9 @@ static bool sun6i_mbox_tx_done(mbox_chan*chan){
 	return !(mbox_read(d,MBOX_REMOTE_IRQ_STAT)&MBOX_RX_IRQ(n));
 }
 
-static int sun6i_mbox_peek(mbox_chan*chan,void*message,size_t length,
-	size_t*received){
+static int sun6i_mbox_peek(
+	mbox_chan*chan,void*message,size_t length,size_t*received
+){
 	sun6i_mbox*d=mbox_from_chan(chan);
 	unsigned n=mbox_chan_number(chan);
 	uint32_t value;
@@ -140,8 +142,9 @@ static const mbox_chan_ops sun6i_mbox_ops={
 	.peek_data=sun6i_mbox_peek,
 };
 
-static mbox_chan*sun6i_mbox_xlate(mbox_controller*controller,
-	const uint32_t*args,unsigned count){
+static mbox_chan*sun6i_mbox_xlate(
+	mbox_controller*controller,const uint32_t*args,unsigned count
+){
 	if(!controller||!args||count!=1||args[0]>=controller->num_chans)return NULL;
 	return &controller->chans[args[0]];
 }
@@ -178,15 +181,24 @@ static int sun6i_mbox_probe(device*dev){
 	d->base=(uint8_t*)(uintptr_t)dev->res->base,d->irq=irq,d->irq_type=type;
 	d->clock=clk_get(dev,NULL);
 	if(!d->clock)return errno?:EPROBE_DEFER;
-	if((r=clk_prepare_enable(d->clock))!=0){clk_put(d->clock);return r;}
+	if((r=clk_prepare_enable(d->clock))!=0){
+		clk_put(d->clock);
+		return r;
+	}
 	spinlock_init(&d->reg_lock);
 	mbox_write(d,MBOX_LOCAL_IRQ_EN,0);
 	for(i=0;i<SUN6I_MBOX_CHANNELS;i++){
 		d->chans[i]=(mbox_chan){.dev=dev,.name=dev->id,.index=i};
 	}
-	d->controller=(mbox_controller){.name=dev->id,.dev=dev,
-		.chans=d->chans,.num_chans=SUN6I_MBOX_CHANNELS,.ops=&sun6i_mbox_ops,
-		.of_xlate=sun6i_mbox_xlate,.con_priv=d};
+	d->controller=(mbox_controller){
+		.name=dev->id,
+		.dev=dev,
+		.chans=d->chans,
+		.num_chans=SUN6I_MBOX_CHANNELS,
+		.ops=&sun6i_mbox_ops,
+		.of_xlate=sun6i_mbox_xlate,
+		.con_priv=d,
+	};
 	if((r=mbox_controller_register(&d->controller))!=0)goto fail_clock;
 	if((r=irq_register(irq,sun6i_mbox_irq,d,"sun6i-msgbox"))!=0){
 		mbox_controller_unregister(&d->controller);goto fail_clock;
@@ -208,9 +220,16 @@ static of_match sun6i_mbox_of_match[]={
 	{NULL,NULL},
 };
 static driver sun6i_mbox_driver={
-	.id="sun6i-msgbox",.name="Allwinner sun6i message box",
-	.type=DRIVER_GENERIC,.data_size=sizeof(sun6i_mbox),
-	.probe=sun6i_mbox_probe,.of=sun6i_mbox_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.id="sun6i-msgbox",
+	.name="Allwinner sun6i message box",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(sun6i_mbox),
+	.probe=sun6i_mbox_probe,
+	.of=sun6i_mbox_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 REGISTER_DRIVER(sun6i_mbox_driver);

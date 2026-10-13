@@ -9,20 +9,21 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/driver.h>
-#include<kernel/mailbox.h>
-#include<kernel/task.h>
-#include<kernel/timer.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/mailbox.h>
+#include<kernel/task/task.h>
+#include<kernel/time/timer.h>
 #include<platform.h>
 
 static spinlock mailbox_lock=spinlock_initiator;
 static mbox_controller*mailbox_controllers;
 static mbox_chan*claim_channel(mbox_client*client,mbox_chan*chan);
 
-static mbox_chan*find_controller_channel(device*provider,
-	const uint32_t*args,unsigned count){
+static mbox_chan*find_controller_channel(
+	device*provider,const uint32_t*args,unsigned count
+){
 	mbox_controller*controller;
 	mbox_chan*chan=NULL;
 	if(!provider)return NULL;
@@ -40,18 +41,18 @@ static mbox_chan*find_controller_channel(device*provider,
 	return chan;
 }
 
-static mbox_chan*request_dt_channel(device*consumer,mbox_client*client,
-	unsigned index,const char*name,bool*parsed){
+static mbox_chan*request_dt_channel(
+	device*consumer,mbox_client*client,unsigned index,const char*name,
+	bool*parsed
+){
 	of_phandle_args args;
 	device*provider;
 	mbox_chan*chan;
 	int r;
 	if(parsed)*parsed=false;
 	if(!consumer||!client)return NULL;
-	if(name)r=of_parse_phandle_with_args_by_name(&consumer->of,
-		"mboxes","#mbox-cells","mbox-names",name,&args);
-	else r=of_parse_phandle_with_args(&consumer->of,"mboxes",
-		"#mbox-cells",(int)index,&args);
+	if(name)r=of_parse_phandle_with_args_by_name(&consumer->of,"mboxes","#mbox-cells","mbox-names",name,&args);
+	else r=of_parse_phandle_with_args(&consumer->of,"mboxes","#mbox-cells",(int)index,&args);
 	if(r)return NULL;
 	if(parsed)*parsed=true;
 	provider=device_find_by_node(of_node_get_fdt(&args.node),args.node.node);
@@ -63,12 +64,10 @@ static mbox_chan*request_dt_channel(device*consumer,mbox_client*client,
 int mbox_controller_register(mbox_controller*controller){
 	mbox_controller*it;
 	unsigned i;
-	if(unlikely(!controller||!controller->name||!controller->name[0]||
-		!controller->chans||!controller->num_chans||!controller->ops||
-		!controller->ops->send_data))RET(EINVAL);
+	if(unlikely(!controller||!controller->name||!controller->name[0]||!controller->chans||!controller->num_chans))RET(EINVAL);
+	if(unlikely(!controller->ops||!controller->ops->send_data))RET(EINVAL);
 	spinlock_lock(&mailbox_lock);
-	for(it=mailbox_controllers;it;it=it->next)if(it==controller||
-		strcmp(it->name,controller->name)==0){
+	for(it=mailbox_controllers;it;it=it->next)if(it==controller||strcmp(it->name,controller->name)==0){
 		spinlock_unlock(&mailbox_lock);RET(EEXIST);
 	}
 	spinlock_init(&controller->lock);
@@ -96,7 +95,10 @@ int mbox_controller_unregister(mbox_controller*controller){
 	if(unlikely(!controller))RET(EINVAL);
 	spinlock_lock(&mailbox_lock);
 	for(at=&mailbox_controllers;*at&&*at!=controller;at=&(*at)->next);
-	if(!*at){spinlock_unlock(&mailbox_lock);RET(ENOENT);}
+	if(!*at){
+		spinlock_unlock(&mailbox_lock);
+		RET(ENOENT);
+	}
 	for(i=0;i<controller->num_chans;i++){
 		mbox_chan*chan=&controller->chans[i];
 		spinlock_lock(&chan->lock);
@@ -117,16 +119,14 @@ mbox_controller*mbox_controller_find(const char*name){
 	mbox_controller*controller;
 	if(unlikely(!name||!name[0]))return NULL;
 	spinlock_lock(&mailbox_lock);
-	for(controller=mailbox_controllers;controller&&
-		strcmp(controller->name,name)!=0;controller=controller->next);
+	for(controller=mailbox_controllers;controller&&strcmp(controller->name,name)!=0;controller=controller->next);
 	spinlock_unlock(&mailbox_lock);
 	return controller;
 }
 
 static mbox_chan*claim_channel(mbox_client*client,mbox_chan*chan){
 	int r;
-	if(unlikely(!client||!chan||!chan->controller||
-		!chan->controller->registered))return NULL;
+	if(unlikely(!client||!chan||!chan->controller||!chan->controller->registered))return NULL;
 	spinlock_lock(&mailbox_lock);
 	spinlock_lock(&chan->lock);
 	if(chan->allocated){
@@ -164,14 +164,18 @@ mbox_chan*mbox_request_channel(mbox_client*client,unsigned index){
 	spinlock_lock(&mailbox_lock);
 	for(controller=mailbox_controllers;controller;controller=controller->next)
 		if(controller->registered&&index<controller->num_chans)break;
-	if(!controller){spinlock_unlock(&mailbox_lock);return NULL;}
+	if(!controller){
+		spinlock_unlock(&mailbox_lock);
+		return NULL;
+	}
 	/* claim_channel performs the locked ownership transition. */
 	spinlock_unlock(&mailbox_lock);
 	return claim_channel(client,&controller->chans[index]);
 }
 
-mbox_chan*mbox_request_channel_by_index(device*consumer,mbox_client*client,
-	unsigned index){
+mbox_chan*mbox_request_channel_by_index(
+	device*consumer,mbox_client*client,unsigned index
+){
 	mbox_chan*chan;
 	if(unlikely(!client))return NULL;
 	if(!client->dev)client->dev=consumer;
@@ -183,8 +187,9 @@ mbox_chan*mbox_request_channel_by_index(device*consumer,mbox_client*client,
 	return mbox_request_channel(client,index);
 }
 
-mbox_chan*mbox_request_channel_by_name(device*consumer,mbox_client*client,
-	const char*name){
+mbox_chan*mbox_request_channel_by_name(
+	device*consumer,mbox_client*client,const char*name
+){
 	mbox_controller*controller;
 	unsigned i;
 	if(unlikely(!client||!name||!name[0]))return NULL;
@@ -198,11 +203,13 @@ mbox_chan*mbox_request_channel_by_name(device*consumer,mbox_client*client,
 	for(controller=mailbox_controllers;controller;controller=controller->next){
 		if(!controller->registered)continue;
 		for(i=0;i<controller->num_chans;i++)
-			if(controller->chans[i].name&&
-				strcmp(controller->chans[i].name,name)==0)break;
+			if(controller->chans[i].name&&strcmp(controller->chans[i].name,name)==0)break;
 		if(i<controller->num_chans)break;
 	}
-	if(!controller){spinlock_unlock(&mailbox_lock);return NULL;}
+	if(!controller){
+		spinlock_unlock(&mailbox_lock);
+		return NULL;
+	}
 	spinlock_unlock(&mailbox_lock);
 	return claim_channel(client,&controller->chans[i]);
 }
@@ -210,10 +217,10 @@ mbox_chan*mbox_request_channel_by_name(device*consumer,mbox_client*client,
 mbox_chan*mbox_request_channel_by_spec(mbox_client*client,const mbox_spec*spec){
 	mbox_controller*controller;
 	mbox_chan*chan;
-	if(unlikely(!client||!spec||!(controller=spec->controller)||
-		!controller->registered||spec->args_count>MBOX_MAX_ARGS))return NULL;
-	if(controller->of_xlate)chan=controller->of_xlate(controller,
-		spec->args,spec->args_count);
+	if(unlikely(!client||!spec))return NULL;
+	controller=spec->controller;
+	if(unlikely(!controller||!controller->registered||spec->args_count>MBOX_MAX_ARGS))return NULL;
+	if(controller->of_xlate)chan=controller->of_xlate(controller,spec->args,spec->args_count);
 	else if(spec->args_count==1&&spec->args[0]<controller->num_chans)
 		chan=&controller->chans[spec->args[0]];
 	else chan=NULL;
@@ -252,8 +259,9 @@ int mbox_send_message(mbox_chan*chan,const void*message,size_t length){
 	mbox_controller*controller;
 	uint64_t cookie;
 	int r;
-	if(unlikely(!chan||!(controller=chan->controller)||(!message&&length)||
-		!controller->registered||!controller->ops->send_data))return -EINVAL;
+	if(unlikely(!chan||(!message&&length)))return -EINVAL;
+	controller=chan->controller;
+	if(unlikely(!controller||!controller->registered||!controller->ops->send_data))return -EINVAL;
 	spinlock_lock(&chan->lock);
 	if(!chan->allocated||!chan->client){
 		spinlock_unlock(&chan->lock);return -ENODEV;
@@ -297,8 +305,9 @@ int mbox_chan_txdone(mbox_chan*chan,int status){
 	return 0;
 }
 
-int mbox_send_message_wait(mbox_chan*chan,const void*message,size_t length,
-	unsigned timeout_ms){
+int mbox_send_message_wait(
+	mbox_chan*chan,const void*message,size_t length,unsigned timeout_ms
+){
 	uint64_t deadline;
 	unsigned spins=0;
 	int r,status;
@@ -315,8 +324,7 @@ int mbox_send_message_wait(mbox_chan*chan,const void*message,size_t length,
 		status=chan->last_status;
 		spinlock_unlock(&chan->lock);
 		if(!pending)return status;
-		if(chan->controller->ops->last_tx_done&&
-			chan->controller->ops->last_tx_done(chan)){
+		if(chan->controller->ops->last_tx_done&&chan->controller->ops->last_tx_done(chan)){
 			mbox_chan_txdone(chan,0);
 			continue;
 		}
@@ -344,9 +352,9 @@ int mbox_chan_received_data(mbox_chan*chan,const void*message,size_t length){
 	return 0;
 }
 
-int mbox_chan_peek_data(mbox_chan*chan,void*message,size_t length,
-	size_t*received){
-	if(unlikely(!chan||!chan->controller||!chan->controller->ops||
-		!chan->controller->ops->peek_data))return -ENOTSUP;
+int mbox_chan_peek_data(
+	mbox_chan*chan,void*message,size_t length,size_t*received
+){
+	if(unlikely(!chan||!chan->controller||!chan->controller->ops||!chan->controller->ops->peek_data))return -ENOTSUP;
 	return chan->controller->ops->peek_data(chan,message,length,received);
 }
