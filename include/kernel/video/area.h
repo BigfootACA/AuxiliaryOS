@@ -10,8 +10,14 @@ extern "C"{
 typedef struct point point;
 typedef struct area area;
 #if defined(HAVE_uint64_t)
-struct point{uint64_t x,y;};
-struct area{point s,d;};
+struct point{
+	uint64_t x;
+	uint64_t y;
+};
+struct area{
+	point s;
+	point d;
+};
 #define HAVE_point
 #define HAVE_area
 #endif

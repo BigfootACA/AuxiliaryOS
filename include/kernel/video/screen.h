@@ -8,7 +8,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
 #ifdef __cplusplus
@@ -63,6 +63,7 @@ extern int screen_init(
 extern int screen_clear(screen*scr);
 extern int screen_flush(screen*scr);
 extern int screen_refresh(screen*scr,const area*dirty);
+extern int screen_refresh_replace(screen*scr,const area*dirty);
 extern int screen_mark_dirty(screen*scr,const area*dirty);
 extern bool screen_get_dirty(screen*scr,area*dirty);
 extern int screen_get_info(screen*scr,screen_info*info);

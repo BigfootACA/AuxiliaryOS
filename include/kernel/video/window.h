@@ -113,6 +113,8 @@ extern window_desktop*window_get_desktop(window*win);
 extern screen*window_get_screen(window*win);
 extern int window_get_info(window*win,window_info*info);
 extern int window_move(window*win,int64_t x,int64_t y);
+/* Move without flushing; the next non-deferred move composes both rectangles. */
+extern int window_move_deferred(window*win,int64_t x,int64_t y,bool defer);
 extern int window_resize(window*win,size_t width,size_t height);
 extern int window_set_border(window*win,size_t width,color border_color);
 extern int window_set_visible(window*win,bool visible);

@@ -691,33 +691,49 @@ void test_window_borders(void){
 		"decorated windows and their desktops detach cleanly"
 	);
 	memset(rounded_upload,0xff,sizeof(rounded_upload));
+	/*
+	 * A bordered alpha window rounds its bottom corners and stays opaque: the
+	 * radius travels on the layer so the compositor blends only that strip.
+	 */
 	check(
 		window_create(compositor,&rounded_config,&rounded)==0&&
 		window_upload(
 			rounded,rounded_upload,sizeof(rounded_upload),6U*4U,&rounded_full
 		)==0&&display_layer_get_info(rounded->layer,&layer_info)==0&&
-		!layer_info.state.opaque&&((uint8_t*)rounded->buffer)[7U*32U+3U]==0&&
+		layer_info.state.opaque&&layer_info.state.corner_radius==4&&
+		((uint8_t*)rounded->buffer)[7U*32U+3U]==0&&
 		((uint8_t*)rounded->buffer)[7U*32U+7U*4U+3U]==0&&
-		((uint8_t*)rounded->buffer)[7U*32U+3U*4U+3U]==255,
-		"alpha window borders clip their lower corners while preserving the rounded edge"
+		((uint8_t*)rounded->buffer)[7U*32U+3U*4U+3U]==255&&
+		((uint8_t*)rounded->buffer)[3U]==255,
+		"a bordered alpha window rounds its bottom corners and stays opaque"
 	);
 	check(
 		rounded&&window_set_border(
 			rounded,1,color_gen_argb(255,68,192,120)
-		)==0&&((uint8_t*)rounded->buffer)[7U*32U+3U]==0&&
+		)==0&&display_layer_get_info(rounded->layer,&layer_info)==0&&
+		layer_info.state.opaque&&layer_info.state.corner_radius==4&&
 		window_resize(rounded,7,6)==0&&
-		((uint8_t*)rounded->buffer)[7U*36U+3U]==0&&
-		((uint8_t*)rounded->buffer)[7U*36U+8U*4U+3U]==0,
-		"border recoloring and surface replacement retain transparent lower corners"
+		display_layer_get_info(rounded->layer,&layer_info)==0&&
+		layer_info.state.opaque&&layer_info.state.corner_radius==4,
+		"border recoloring and surface replacement keep the radius and opacity"
 	);
 	check(
-		rounded&&window_set_opacity(rounded,128)==0&&window_set_opacity(rounded,255)==0&&
+		rounded&&window_set_opacity(rounded,128)==0&&
+		window_set_opacity(rounded,255)==0&&
 		display_layer_get_info(rounded->layer,&layer_info)==0&&
-		!layer_info.state.opaque&&window_set_border(
-			rounded,0,color_gen_argb(255,68,192,120)
-		)==0&&display_layer_get_info(rounded->layer,&layer_info)==0&&
 		layer_info.state.opaque,
-		"rounded surfaces keep per-pixel alpha until their border is removed"
+		"an opacity round trip leaves the layer opaque"
+	);
+	check(
+		rounded&&window_set_border(
+			rounded,0,color_gen_argb(255,68,192,120)
+		)==0,
+		"dropping the border replaces the surface"
+	);
+	check(
+		rounded&&display_layer_get_info(rounded->layer,&layer_info)==0&&
+		layer_info.state.opaque&&!layer_info.state.corner_radius,
+		"an unbordered window is square again and still opaque"
 	);
 	if(rounded){
 		check(window_destroy(rounded)==0,"rounded window resources release cleanly");

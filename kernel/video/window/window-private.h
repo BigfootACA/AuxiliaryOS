@@ -60,6 +60,9 @@ struct window_compositor{
 	int64_t next_top_z;
 	int64_t next_bottom_z;
 	uint64_t generation;
+	/* Damage held back by a deferred move, flushed by the paired one. */
+	area deferred;
+	bool deferred_valid;
 	bool registered;
 	bool updating;
 	bool committing;
@@ -75,6 +78,7 @@ extern void window_end_update(window_compositor*compositor);
 extern void window_end_scene_update(window_compositor*compositor);
 extern int window_layer_mapped_area(window*win,area*mapped);
 extern int window_refresh_transition(window*win,const area*old_area);
+extern void window_discard_deferred(window_compositor*compositor);
 extern int window_begin_commit(
 	window_compositor*compositor,window*win,display_layer**layer
 );
@@ -87,6 +91,9 @@ extern int window_hit_test_locked(
 extern int window_surface_create(window*win,const window_config*config,const display_layer_state*state);
 extern int window_surface_destroy(window*win);
 extern bool window_surface_has_transparent_corners(size_t border,color_format format);
+extern size_t window_surface_corner_radius(
+	size_t width,size_t height,size_t border,color_format format
+);
 extern int window_surface_upload(
 	window*win,const void*buffer,size_t buffer_size,
 	size_t stride,const area*dirty

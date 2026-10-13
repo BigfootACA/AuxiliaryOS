@@ -44,6 +44,9 @@ typedef struct display_test_state{
 	unsigned storage_changes;
 	bool fail_flush;
 	bool fail_compose;
+	/* Cleared once by the flush hook, to stand in for a concurrent owner
+	 * of a layer flush finishing while a composition is in flight. */
+	screen*clear_flushing;
 }display_test_state;
 
 extern size_t video_passed;
@@ -62,6 +65,7 @@ extern void test_console_scroll(void);
 extern void test_display_framework(void);
 extern void test_display_hardware_layers(void);
 extern void test_display_owned_layer(void);
+void test_blit2d_engine(void);
 extern void test_display_primary_scanout(void);
 extern void test_display_software_layers(void);
 extern void test_drawing(void);

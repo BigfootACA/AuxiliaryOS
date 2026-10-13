@@ -6,6 +6,7 @@
  */
 
 #include "video-selftest-private.h"
+#include <stdlib.h>
 
 size_t video_passed,video_failed;
 
@@ -180,6 +181,12 @@ static int display_test_flush(device*dev,const area*dirty){
 	display_test_state*state=dev?dev->data:NULL;
 	if(unlikely(!state||!dirty))RET(EINVAL);
 	state->flush_calls++,state->flushed=*dirty;
+	if(state->clear_flushing){
+		uintn_t flags=spinlock_lock_irqsave(&state->clear_flushing->lock);
+		state->clear_flushing->flushing=false;
+		spinlock_unlock_irqrestore(&state->clear_flushing->lock,flags);
+		state->clear_flushing=NULL;
+	}
 	return state->fail_flush?EIO:0;
 }
 
@@ -327,89 +334,94 @@ void test_display_framework(void){
 		.buffer_length=63,
 		.format=FORMAT_RGBA8888,
 	};
-	display_test_state state={
-		.modes={
-			{
-				.id=0,
-				.width=4,
-				.height=4,
-				.stride=16,
-				.buffer_length=64,
-				.format=FORMAT_RGBA8888,
-				.flags=DISPLAY_MODE_PREFERRED,
-			},
-			{
-				.id=1,
-				.width=2,
-				.height=2,
-				.stride=8,
-				.buffer_length=16,
-				.format=FORMAT_RGBA8888,
-			},
-			{
-				.id=2,
-				.width=3,
-				.height=2,
-				.stride=12,
-				.buffer_length=24,
-				.format=FORMAT_RGBA8888,
-			},
-		},
-	};
-	device dev={.driver=&display_test_driver.driver,.data=&state};
+	display_test_state*state;
+	device dev={.driver=&display_test_driver.driver};
 	area first={{1,1},{2,2}},second={{0,0},{8,1}},dirty;
 	screen short_screen;
+	state=malloc(sizeof(*state));
+	if(unlikely(!state)){
+		check(false,"display framework test allocates its device state");
+		return;
+	}
+	memzero(state,sizeof(*state));
+	state->modes[0]=(display_mode){
+		.id=0,
+		.width=4,
+		.height=4,
+		.stride=16,
+		.buffer_length=64,
+		.format=FORMAT_RGBA8888,
+		.flags=DISPLAY_MODE_PREFERRED,
+	};
+	state->modes[1]=(display_mode){
+		.id=1,
+		.width=2,
+		.height=2,
+		.stride=8,
+		.buffer_length=16,
+		.format=FORMAT_RGBA8888,
+	};
+	state->modes[2]=(display_mode){
+		.id=2,
+		.width=3,
+		.height=2,
+		.stride=12,
+		.buffer_length=24,
+		.format=FORMAT_RGBA8888,
+	};
+	dev.data=state;
 	check(
 		screen_init(&short_screen,buffer,63,4,4,16,FORMAT_RGBA8888)==ENOSPC&&
 		screen_required_size(4,4,15,FORMAT_RGBA8888,&required)==EINVAL&&display_mode_required_size(&invalid,&required)==EINVAL,
 		"stride and framebuffer length constraints are enforced"
 	);
 	check(display_device_init(
-		&state.display,&dev,buffer,sizeof(buffer),state.modes,3,0
+		&state->display,&dev,buffer,sizeof(buffer),state->modes,3,0
 	)==0&&display_mode_count(&dev)==3&&
 		display_mode_current(&dev,&index,&current)==0&&index==0&&current.id==0,
 		"display mode enumeration reports the initial mode");
 	check(
-		screen_flush(&state.display.screen)==0&&state.flush_calls==1&&state.flushed.s.x==0&&state.flushed.s.y==0&&
-		state.flushed.d.x==4&&state.flushed.d.y==4&&!screen_get_dirty(&state.display.screen,NULL),
+		screen_flush(&state->display.screen)==0&&state->flush_calls==1&&state->flushed.s.x==0&&state->flushed.s.y==0&&
+		state->flushed.d.x==4&&state->flushed.d.y==4&&!screen_get_dirty(&state->display.screen,NULL),
 		"initial full-frame damage flushes and clears"
 	);
 	check(
-		screen_mark_dirty(&state.display.screen,&first)==0&&screen_mark_dirty(&state.display.screen,&second)==0&&
-		screen_get_dirty(&state.display.screen,&dirty)&&dirty.s.x==0&&dirty.s.y==0&&dirty.d.x==4&&dirty.d.y==2,
+		screen_mark_dirty(&state->display.screen,&first)==0&&screen_mark_dirty(&state->display.screen,&second)==0&&
+		screen_get_dirty(&state->display.screen,&dirty)&&dirty.s.x==0&&dirty.s.y==0&&dirty.d.x==4&&dirty.d.y==2,
 		"multiple dirty rectangles merge into one clipped region"
 	);
-	state.fail_flush=true;
+	state->fail_flush=true;
 	check(
-		screen_flush(&state.display.screen)==EIO&&screen_get_dirty(&state.display.screen,&dirty)&&
+		screen_flush(&state->display.screen)==EIO&&screen_get_dirty(&state->display.screen,&dirty)&&
 		dirty.s.x==0&&dirty.s.y==0&&dirty.d.x==4&&dirty.d.y==2,
 		"failed refresh preserves pending damage"
 	);
-	state.fail_flush=false;
-	check(screen_flush(&state.display.screen)==0&&!screen_get_dirty(&state.display.screen,NULL),"successful retry acknowledges pending damage");
-	generation=state.display.screen.generation;
+	state->fail_flush=false;
+	check(screen_flush(&state->display.screen)==0&&!screen_get_dirty(&state->display.screen,NULL),"successful retry acknowledges pending damage");
+	generation=state->display.screen.generation;
 	check(
-		display_mode_set(&dev,1)==0&&state.set_calls==1&&display_mode_current(&dev,&index,&current)==0&&index==1&&
-			current.id==1&&state.display.screen.width==2&&
-			state.display.screen.generation==generation+1&&
-			screen_get_dirty(&state.display.screen,&dirty)&&
+		display_mode_set(&dev,1)==0&&state->set_calls==1&&display_mode_current(&dev,&index,&current)==0&&index==1&&
+			current.id==1&&state->display.screen.width==2&&
+			state->display.screen.generation==generation+1&&
+			screen_get_dirty(&state->display.screen,&dirty)&&
 			dirty.d.x==2&&dirty.d.y==2,
 		"mode changes update geometry and damage the full frame"
 	);
-	generation=state.display.screen.generation;
+	generation=state->display.screen.generation;
 	check(
-		display_mode_set(&dev,2)==EIO&&state.set_calls==2&&display_mode_current(&dev,&index,&current)==0&&index==1&&
-		state.display.screen.generation==generation,
+		display_mode_set(&dev,2)==EIO&&state->set_calls==2&&display_mode_current(&dev,&index,&current)==0&&index==1&&
+		state->display.screen.generation==generation,
 		"failed mode changes preserve the active mode"
 	);
-	state.display.screen.flushing=true;
-	check(display_mode_set(&dev,0)==EBUSY&&screen_fill_block(&state.display.screen,&first,color_red)==EBUSY,"refresh state serializes mode changes and drawing");
-	state.display.screen.flushing=false;
+	state->display.screen.flushing=true;
+	check(display_mode_set(&dev,0)==EBUSY&&screen_fill_block(&state->display.screen,&first,color_red)==EBUSY,"refresh state serializes mode changes and drawing");
+	state->display.screen.flushing=false;
 	check(
-		display_refresh_area(&dev,&first)==0&&state.flush_calls==4&&state.flushed.s.x==0&&state.flushed.s.y==0&&
-		state.flushed.d.x==2&&state.flushed.d.y==2,
+		display_refresh_area(&dev,&first)==0&&state->flush_calls==4&&state->flushed.s.x==0&&state->flushed.s.y==0&&
+		state->flushed.d.x==2&&state->flushed.d.y==2,
 		"device refresh consumes accumulated damage through unified ops"
 	);
+	free(state);
 	test_display_client_lifecycle();
 }
 
@@ -517,6 +529,43 @@ void test_display_software_layers(void){
 		display_refresh(&dev)==0&&!test_display_layer_get_dirty(base,NULL)&&screen_pixel(&test.display.screen,0,0)[1]==255,
 		"a failed software composition commit can be retried"
 	);
+	/*
+	 * A composition snapshots every layer's flush flag. When another task
+	 * already holds one and releases it while the composition runs, handing
+	 * the saved value back leaves the flag set with no owner, and every later
+	 * flush of that layer fails with EBUSY forever.
+	 */
+	{
+		screen*base_screen=display_layer_get_screen(base);
+		check(base_screen!=NULL,"the base layer exposes its screen");
+		if(base_screen){
+			uintn_t base_flags;
+			/*
+			 * The base layer stands in for the contended one, so the damage
+			 * that drives this composition has to come from the other layer:
+			 * display_refresh skips a layer that is already flushing.
+			 */
+			base_flags=spinlock_lock_irqsave(&base_screen->lock);
+			base_screen->flushing=true;
+			spinlock_unlock_irqrestore(&base_screen->lock,base_flags);
+			test.clear_flushing=base_screen;
+			check(
+				test_display_layer_mark_dirty(top,&full)==0&&
+				display_refresh(&dev)==0&&test.clear_flushing==NULL&&
+				!base_screen->flushing,
+				"a layer flush released during compose is not re-armed"
+			);
+			test.clear_flushing=NULL;
+			base_flags=spinlock_lock_irqsave(&base_screen->lock);
+			base_screen->flushing=false;
+			spinlock_unlock_irqrestore(&base_screen->lock,base_flags);
+			check(
+				test_display_layer_mark_dirty(base,&pixel)==0&&display_layer_refresh(base)==0,
+				"the layer still flushes after a contended compose"
+			);
+			display_put_screen(base_screen);
+		}
+	}
 	check(
 		display_layer_get_info(top,&info)==0&&info.id==2&&info.state.x==0&&info.state.y==0&&info.width==2&&info.height==2,
 		"layer queries report geometry and composition state"

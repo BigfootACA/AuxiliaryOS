@@ -8,10 +8,10 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<value.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 #include<kernel/video/color.h>
-#include "kernel/driver.h"
+#include "kernel/core/driver.h"
 
 static int conv_1bit_to_rgb(color_convertor_ctx*ctx){
 	int r;

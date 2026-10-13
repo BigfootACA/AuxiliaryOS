@@ -51,8 +51,29 @@ static bool window_surface_format_has_alpha(color_format format){
 	}
 }
 
+/*
+ * A rounded client surface has alpha punched into its bottom corners so the
+ * frame matches the titlebar's rounded top. The layer stays opaque and carries
+ * the radius instead: the compositor keeps its copy and culling fast paths
+ * above the corner strip and blends only those last rows, which is what made
+ * the earlier all-or-nothing rounding cost fifty milliseconds a frame.
+ */
 bool window_surface_has_transparent_corners(size_t border,color_format format){
-	return border&&window_surface_format_has_alpha(format);
+	/*
+	 * Only bordered windows round: that is exactly the set the window manager
+	 * decorates, and it leaves the shell's own full-screen surfaces and the
+	 * transparent chrome overlays square.
+	 */
+	return border!=0&&window_surface_format_has_alpha(format);
+}
+
+size_t window_surface_corner_radius(
+	size_t width,size_t height,size_t border,color_format format
+){
+	size_t radius;
+	if(!window_surface_has_transparent_corners(border,format))return 0;
+	radius=MIN((size_t)WINDOW_SURFACE_CORNER_RADIUS,MIN(width/2U,height/2U));
+	return radius;
 }
 
 static int window_surface_calculate(
@@ -121,8 +142,9 @@ static int window_surface_round_bottom_corners(
 	int64_t diameter,radius_squared;
 	if(!window_surface_has_transparent_corners(border,format))RET(0);
 	if(unlikely(!buffer||!layout||layout->bytes>sizeof(transparent)))RET(EINVAL);
-	radius=MIN((size_t)WINDOW_SURFACE_CORNER_RADIUS,MIN(layout->width/2U,layout->height/2U));
-	if(border<=SIZE_MAX/4U)radius=MIN(radius,border*4U);
+	radius=window_surface_corner_radius(
+		layout->width,layout->height,border,format
+	);
 	if(!radius)RET(0);
 	CHKRET(color_gen_pixel(format,color_gen_argb(0,0,0,0),transparent));
 	diameter=(int64_t)radius*2;
@@ -445,9 +467,13 @@ static int window_surface_replace_locked(
 	if((r=display_layer_get_info(win->layer,&layer_info))!=0)goto restore;
 	old_layer_state=layer_info.state;
 	layer_state=old_layer_state;
-	layer_state.opaque=layer_state.opacity==255&&!win->input_ignore&&
-		!window_surface_has_transparent_corners(border,win->content.format);
-	if(layer_state.opaque!=old_layer_state.opaque){
+	layer_state.opaque=layer_state.opacity==255&&!win->input_ignore;
+	/* The rounded strip follows the new size, so republish it here. */
+	layer_state.corner_radius=(uint32_t)window_surface_corner_radius(
+		layout.width,layout.height,border,win->content.format
+	);
+	if(layer_state.opaque!=old_layer_state.opaque||
+		layer_state.corner_radius!=old_layer_state.corner_radius){
 		if((r=display_layer_set_state(win->layer,&layer_state))!=0)goto restore;
 		layer_state_changed=true;
 	}

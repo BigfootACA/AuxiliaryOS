@@ -2,6 +2,7 @@
 
 #include"video-selftest-private.h"
 #include"../../../video/window/seat-private.h"
+#include<stdlib.h>
 
 #define WINDOW_SEAT_TEST_EVENTS 64U
 
@@ -51,33 +52,15 @@ static int window_seat_test_input(
 
 void test_window_seat_routing(void){
 	uint8_t output[384]={0};
-	window_seat_test_state routed={0};
+	window_seat_test_state*routed;
 	window_compositor*compositor=NULL;
 	window_seat*seat=NULL,*duplicate=NULL;
 	window_desktop*primary=NULL,*alternate=NULL;
-	window*bottom=NULL,*top=NULL,*alternate_window=NULL;
+	window*bottom=NULL,*top=NULL,*no_focus=NULL,*alternate_window=NULL;
 	window*overflow_window=NULL;
 	window_seat_state state;
 	window_desktop*overflow_desktop=NULL,*default_desktop=NULL;
-	input_dev mouse={
-		.name="seat-test-mouse",
-		.kind=INPUT_DEVICE_MOUSE,
-		.properties=INPUT_PROP_POINTER,
-	};
-	input_dev second_mouse={
-		.name="seat-test-second-mouse",
-		.kind=INPUT_DEVICE_MOUSE,
-		.properties=INPUT_PROP_POINTER,
-	};
-	input_dev keyboard={
-		.name="seat-test-keyboard",
-		.kind=INPUT_DEVICE_KEYBOARD,
-	};
-	input_dev touch={
-		.name="seat-test-touchscreen",
-		.kind=INPUT_DEVICE_TOUCHSCREEN,
-		.properties=INPUT_PROP_DIRECT,
-	};
+	input_dev*mouse,*second_mouse,*keyboard,*touch;
 	display_test_state display={
 		.modes={{
 			.id=0,
@@ -118,20 +101,60 @@ void test_window_seat_routing(void){
 		.opacity=255,
 		.visible=true,
 	};
+	window_config no_focus_config={
+		.id=604,
+		.x=9,
+		.width=3,
+		.height=3,
+		.format=FORMAT_RGB888,
+		.opacity=255,
+		.visible=true,
+		.keyboard_focus_ignore=true,
+	};
+	routed=malloc(sizeof(*routed));
+	mouse=malloc(sizeof(*mouse));
+	second_mouse=malloc(sizeof(*second_mouse));
+	keyboard=malloc(sizeof(*keyboard));
+	touch=malloc(sizeof(*touch));
+	if(unlikely(!routed||!mouse||!second_mouse||!keyboard||!touch)){
+		free(routed);
+		free(mouse);
+		free(second_mouse);
+		free(keyboard);
+		free(touch);
+		check(false,"window seat test allocates its routed-event and input state");
+		return;
+	}
+	memzero(routed,sizeof(*routed));
+	memzero(mouse,sizeof(*mouse));
+	memzero(second_mouse,sizeof(*second_mouse));
+	memzero(keyboard,sizeof(*keyboard));
+	memzero(touch,sizeof(*touch));
+	mouse->name="seat-test-mouse";
+	mouse->kind=INPUT_DEVICE_MOUSE;
+	mouse->properties=INPUT_PROP_POINTER;
+	second_mouse->name="seat-test-second-mouse";
+	second_mouse->kind=INPUT_DEVICE_MOUSE;
+	second_mouse->properties=INPUT_PROP_POINTER;
+	keyboard->name="seat-test-keyboard";
+	keyboard->kind=INPUT_DEVICE_KEYBOARD;
+	touch->name="seat-test-touchscreen";
+	touch->kind=INPUT_DEVICE_TOUCHSCREEN;
+	touch->properties=INPUT_PROP_DIRECT;
 	check(
-		input_set_capability(&mouse,EV_REL,REL_X)==0&&
-		input_set_capability(&mouse,EV_REL,REL_Y)==0&&
-		input_set_capability(&mouse,EV_REL,REL_WHEEL)==0&&
-		input_set_capability(&mouse,EV_KEY,BTN_LEFT)==0&&
-		input_set_capability(&second_mouse,EV_REL,REL_X)==0&&
-		input_set_capability(&second_mouse,EV_REL,REL_Y)==0&&
-		input_set_capability(&second_mouse,EV_KEY,BTN_LEFT)==0&&
-		input_set_capability(&keyboard,EV_KEY,KEY_A)==0&&
-		input_set_capability(&touch,EV_KEY,BTN_TOUCH)==0&&
-		input_set_abs_params(&touch,ABS_MT_SLOT,0,1,0,0,0)==0&&
-		input_set_abs_params(&touch,ABS_MT_TRACKING_ID,-1,65535,0,0,0)==0&&
-		input_set_abs_params(&touch,ABS_MT_POSITION_X,0,11,0,0,0)==0&&
-		input_set_abs_params(&touch,ABS_MT_POSITION_Y,0,7,0,0,0)==0,
+		input_set_capability(mouse,EV_REL,REL_X)==0&&
+		input_set_capability(mouse,EV_REL,REL_Y)==0&&
+		input_set_capability(mouse,EV_REL,REL_WHEEL)==0&&
+		input_set_capability(mouse,EV_KEY,BTN_LEFT)==0&&
+		input_set_capability(second_mouse,EV_REL,REL_X)==0&&
+		input_set_capability(second_mouse,EV_REL,REL_Y)==0&&
+		input_set_capability(second_mouse,EV_KEY,BTN_LEFT)==0&&
+		input_set_capability(keyboard,EV_KEY,KEY_A)==0&&
+		input_set_capability(touch,EV_KEY,BTN_TOUCH)==0&&
+		input_set_abs_params(touch,ABS_MT_SLOT,0,1,0,0,0)==0&&
+		input_set_abs_params(touch,ABS_MT_TRACKING_ID,-1,65535,0,0,0)==0&&
+		input_set_abs_params(touch,ABS_MT_POSITION_X,0,11,0,0,0)==0&&
+		input_set_abs_params(touch,ABS_MT_POSITION_Y,0,7,0,0,0)==0,
 		"window seat test inputs expose Linux pointer, keyboard, and multitouch capabilities"
 	);
 	check(
@@ -143,68 +166,68 @@ void test_window_seat_routing(void){
 		window_compositor_active_desktop(compositor,&primary)==0&&
 		window_desktop_create(compositor,1,&alternate)==0&&
 		window_create_on_desktop(alternate,&alternate_config,&alternate_window)==0&&
-		window_seat_create(compositor,window_seat_test_event,&routed,&seat)==0&&
-		window_seat_create(compositor,window_seat_test_event,&routed,&duplicate)==EEXIST&&!duplicate,
+		window_seat_create(compositor,window_seat_test_event,routed,&seat)==0&&
+		window_seat_create(compositor,window_seat_test_event,routed,&duplicate)==EEXIST&&!duplicate,
 		"one reusable input seat binds to a window compositor"
 	);
 	check(
-		window_seat_set_pointer_position(seat,5,2)==0&&routed.count==2&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_MOTION&&
-		routed.events[1].target.config.id==602&&
-		routed.events[1].region==WINDOW_HIT_CLIENT&&
-		routed.events[1].local_x==0&&routed.events[1].local_y==0,
+		window_seat_set_pointer_position(seat,5,2)==0&&routed->count==2&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_MOTION&&
+		routed->events[1].target.config.id==602&&
+		routed->events[1].region==WINDOW_HIT_CLIENT&&
+		routed->events[1].local_x==0&&routed->events[1].local_y==0,
 		"pointer hit testing reports client coordinates through window decorations"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_move(top,20,20)==0&&routed.count==2&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
-		routed.events[0].target.config.id==602&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
-		routed.events[1].target.config.id==601&&
+		window_move(top,20,20)==0&&routed->count==2&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		routed->events[0].target.config.id==602&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
+		routed->events[1].target.config.id==601&&
 		window_seat_get_state(seat,&state)==0&&state.pointer_focus_id==601,
 		"moving a hit window away retargets the stationary pointer before returning"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_move(top,4,1)==0&&routed.count==2&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
-		routed.events[0].target.config.id==601&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
-		routed.events[1].target.config.id==602&&
+		window_move(top,4,1)==0&&routed->count==2&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		routed->events[0].target.config.id==601&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
+		routed->events[1].target.config.id==602&&
 		window_seat_get_state(seat,&state)==0&&state.pointer_focus_id==602,
 		"moving a window under a stationary pointer immediately establishes its hit target"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&mouse,&routed,EV_KEY,BTN_LEFT,1)==0&&
-		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,1)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
 		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
 		state.pointer_grab_id==602&&state.pointer_button_count==1,
 		"desktop transition setup establishes keyboard focus and an implicit pointer grab"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_desktop_activate(alternate)==0&&routed.count==4&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_CANCEL&&
-		routed.events[2].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
-		routed.events[2].target.config.id==602&&
-		routed.events[3].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
-		routed.events[3].target.config.id==603&&window_seat_get_state(seat,&state)==0&&
+		window_desktop_activate(alternate)==0&&routed->count==4&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_CANCEL&&
+		routed->events[2].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		routed->events[2].target.config.id==602&&
+		routed->events[3].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
+		routed->events[3].target.config.id==603&&window_seat_get_state(seat,&state)==0&&
 		state.keyboard_focus_id==WINDOW_SEAT_TARGET_NONE&&
 		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE&&state.pointer_button_count==0&&
 		state.pointer_focus_id==603,
 		"desktop activation synchronously clears old focus and grab before entering the new desktop"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_desktop_activate(primary)==0&&routed.count==2&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
-		routed.events[0].target.config.id==603&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
-		routed.events[1].target.config.id==602&&
+		window_desktop_activate(primary)==0&&routed->count==2&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		routed->events[0].target.config.id==603&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
+		routed->events[1].target.config.id==602&&
 		window_destroy(alternate_window)==0&&window_desktop_destroy(alternate)==0,
 		"returning desktops retargets the stationary pointer and releases the inactive desktop"
 	);
@@ -212,52 +235,52 @@ void test_window_seat_routing(void){
 	alternate=NULL;
 	window_desktop_put(primary);
 	primary=NULL;
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&mouse,&routed,EV_KEY,BTN_LEFT,1)==0&&routed.count==0&&
-		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed.count==2&&routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
-		routed.events[1].target.config.id==602&&window_seat_get_state(seat,&state)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,1)==0&&routed->count==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==2&&routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
+		routed->events[1].target.config.id==602&&window_seat_get_state(seat,&state)==0&&
 		state.keyboard_focus_id==602&&state.pointer_grab_id==602&&state.pointer_button_count==1,
 		"the first pointer button focuses its hit window and starts an implicit grab"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&mouse,&routed,EV_REL,REL_X,6)==0&&routed.count==0&&
-		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed.count==1&&routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_MOTION&&
-		routed.events[0].target.config.id==602&&routed.events[0].global_x==11&&
-		routed.events[0].local_x==6,
+		window_seat_test_input(seat,mouse,routed,EV_REL,REL_X,6)==0&&routed->count==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_MOTION&&
+		routed->events[0].target.config.id==602&&routed->events[0].global_x==11&&
+		routed->events[0].local_x==6,
 		"pointer motion remains routed to the grabbed window outside its frame"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&keyboard,&routed,EV_KEY,KEY_A,1)==0&&
-		routed.count==1&&routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
-		routed.events[0].target.config.id==602&&routed.events[0].input.code==KEY_A,
+		window_seat_test_input(seat,keyboard,routed,EV_KEY,KEY_A,1)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
+		routed->events[0].target.config.id==602&&routed->events[0].input.code==KEY_A,
 		"keyboard input follows explicit pointer-established focus"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&mouse,&routed,EV_KEY,BTN_LEFT,0)==0&&
-		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed.count==3&&routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
-		routed.events[0].target.config.id==602&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
-		routed.events[2].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
-		routed.events[2].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,0)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==3&&routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
+		routed->events[0].target.config.id==602&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		routed->events[2].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
+		routed->events[2].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
 		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE&&state.pointer_focus_id==601,
 		"releasing the final button ends the grab and retargets pointer focus"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	spinlock_lock(&compositor->lock);
 	compositor->updating=true;
 	spinlock_unlock(&compositor->lock);
 	check(
-		window_seat_set_keyboard_focus(seat,bottom)==0&&routed.count==2&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
+		window_seat_set_keyboard_focus(seat,bottom)==0&&routed->count==2&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
 		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==601,
 		"explicit keyboard focus remains available during a compositor update"
 	);
@@ -265,128 +288,197 @@ void test_window_seat_routing(void){
 	compositor->updating=false;
 	compositor->committing=true;
 	spinlock_unlock(&compositor->lock);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_set_keyboard_focus(seat,top)==0&&routed.count==2&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
+		window_seat_set_keyboard_focus(seat,top)==0&&routed->count==2&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_IN&&
 		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602,
 		"explicit keyboard focus remains available during a compositor commit"
 	);
 	spinlock_lock(&compositor->lock);
 	compositor->committing=false;
 	spinlock_unlock(&compositor->lock);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&mouse,&routed,EV_KEY,BTN_LEFT,1)==0&&
-		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		window_seat_test_input(seat,&second_mouse,&routed,EV_KEY,BTN_LEFT,1)==0&&
-		window_seat_test_input(seat,&second_mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
+		window_seat_set_keyboard_focus(seat,top)==0&&
+		window_create(compositor,&no_focus_config,&no_focus)==0&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602,
+		"creating an input window that ignores keyboard focus preserves the application focus"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_set_keyboard_focus(seat,no_focus)==0&&routed->count==0&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602,
+		"explicit focus requests cannot move keyboard focus to a no-keyboard-focus window"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,1)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==3&&routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		routed->events[0].target.config.id==601&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
+		routed->events[1].target.config.id==604&&
+		routed->events[2].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
+		routed->events[2].target.config.id==604&&
+		routed->events[2].target.config.keyboard_focus_ignore&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
+		state.pointer_grab_id==604&&state.pointer_button_count==1,
+		"pointer presses and grabs reach a no-keyboard-focus window without stealing keyboard focus"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,keyboard,routed,EV_KEY,KEY_A,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
+		routed->events[0].target.config.id==602,
+		"keyboard events remain routed to the application while the no-focus window has a pointer grab"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,0)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
+		routed->events[0].target.config.id==604&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
+		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE,
+		"releasing a no-keyboard-focus pointer grab preserves keyboard focus"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,6)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,10)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,1)==0&&
+		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
+		routed->events[0].target.config.id==604&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
+		state.active_touches==1,
+		"direct touch reaches a no-keyboard-focus window without stealing application focus"
+	);
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
+		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_UP&&
+		routed->events[0].target.config.id==604&&
+		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
+		state.active_touches==0&&window_destroy(no_focus)==0,
+		"ending direct touch on a no-keyboard-focus window leaves the application focused"
+	);
+	no_focus=NULL;
+	window_seat_test_reset(routed);
+	check(
+		window_seat_test_input(seat,mouse,routed,EV_KEY,BTN_LEFT,1)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		window_seat_test_input(seat,second_mouse,routed,EV_KEY,BTN_LEFT,1)==0&&
+		window_seat_test_input(seat,second_mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
 		window_seat_get_state(seat,&state)==0&&state.pointer_grab_id==601&&
 		state.pointer_button_count==2,
 		"buttons from two pointer devices contribute independently to one seat grab"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&mouse,&routed,EV_SYN,SYN_DROPPED,0)==0&&
-		routed.count==0&&window_seat_get_state(seat,&state)==0&&
+		window_seat_test_input(seat,mouse,routed,EV_SYN,SYN_DROPPED,0)==0&&
+		routed->count==0&&window_seat_get_state(seat,&state)==0&&
 		state.pointer_grab_id==601&&state.pointer_button_count==1,
 		"resetting one pointer source preserves another source's active button and grab"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&second_mouse,&routed,EV_KEY,BTN_LEFT,0)==0&&
-		window_seat_test_input(seat,&second_mouse,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed.count==1&&routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
+		window_seat_test_input(seat,second_mouse,routed,EV_KEY,BTN_LEFT,0)==0&&
+		window_seat_test_input(seat,second_mouse,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_BUTTON&&
 		window_seat_get_state(seat,&state)==0&&state.pointer_button_count==0&&
 		state.pointer_grab_id==WINDOW_SEAT_TARGET_NONE,
 		"the remaining pointer source releases the shared grab normally"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_SLOT,0)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_TRACKING_ID,7)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed.count==1&&routed.events[0].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
-		routed.events[0].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,7)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
+		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
+		routed->events[0].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
 		state.keyboard_focus_id==601&&state.active_touches==1,
 		"a direct-touch contact focuses and grabs the window hit at touch down"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_POSITION_X,5)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_POSITION_Y,2)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed.count==1&&routed.events[0].type==WINDOW_SEAT_EVENT_TOUCH_MOTION&&
-		routed.events[0].target.config.id==601&&routed.events[0].global_x==5&&
-		routed.events[0].global_y==2,
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,5)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,2)==0&&
+		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_MOTION&&
+		routed->events[0].target.config.id==601&&routed->events[0].global_x==5&&
+		routed->events[0].global_y==2,
 		"an active touch remains routed to its down target while crossing another window"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_TRACKING_ID,8)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
-		window_seat_test_input(seat,&touch,&routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed.count==2&&routed.events[0].type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&
-		routed.events[0].target.config.id==601&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
-		routed.events[1].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,8)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
+		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
+		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
+		routed->count==2&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&
+		routed->events[0].target.config.id==601&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
+		routed->events[1].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
 		state.active_touches==1,
 		"reusing an active multitouch slot cancels the old contact before delivering the replacement"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_test_input(seat,&touch,&routed,EV_SYN,SYN_DROPPED,0)==0&&
-		routed.count==1&&routed.events[0].type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&
-		routed.events[0].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
+		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_DROPPED,0)==0&&
+		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&
+		routed->events[0].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
 		state.active_touches==0,
 		"SYN_DROPPED cancels delivered contacts instead of leaving a stale touch grab"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
 		window_set_visible(bottom,false)==0&&
-		routed.count==2&&routed.events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		routed->count==2&&routed->events[0].type==WINDOW_SEAT_EVENT_KEYBOARD_FOCUS_OUT&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
 		window_seat_get_state(seat,&state)==0&&
 		state.keyboard_focus_id==WINDOW_SEAT_TARGET_NONE&&state.pointer_focus_id==WINDOW_SEAT_TARGET_NONE&&
-		window_seat_test_input(seat,&keyboard,&routed,EV_KEY,KEY_A,0)==0&&
-		routed.count==3&&routed.events[2].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
-		!routed.events[2].has_target&&routed.events[2].input.code==KEY_A&&
+		window_seat_test_input(seat,keyboard,routed,EV_KEY,KEY_A,0)==0&&
+		routed->count==3&&routed->events[2].type==WINDOW_SEAT_EVENT_KEYBOARD_KEY&&
+		!routed->events[2].has_target&&routed->events[2].input.code==KEY_A&&
 		window_set_visible(bottom,true)==0,
 		"hidden windows lose input targets while unfocused keyboard events remain available to the manager"
 	);
-	window_seat_test_reset(&routed);
-	routed.reenter_on_event=true;
+	window_seat_test_reset(routed);
+	routed->reenter_on_event=true;
 	check(
-		window_seat_set_pointer_position(seat,1,1)==0&&routed.reenter_result==0&&
-		routed.count==2&&routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_MOTION&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_MOTION&&
-		routed.events[1].global_x==2,
+		window_seat_set_pointer_position(seat,1,1)==0&&routed->reenter_result==0&&
+		routed->count==2&&routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_MOTION&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_MOTION&&
+		routed->events[1].global_x==2,
 		"seat-owned event queuing preserves callback order across reentrant routing"
 	);
-	window_seat_test_reset(&routed);
-	routed.destroy_on_event=true;
+	window_seat_test_reset(routed);
+	routed->destroy_on_event=true;
 	check(
-		window_seat_set_pointer_position(seat,3,1)==0&&routed.count==1&&
-		routed.destroy_result==EBUSY&&window_seat_get_state(seat,&state)==0,
+		window_seat_set_pointer_position(seat,3,1)==0&&routed->count==1&&
+		routed->destroy_result==EBUSY&&window_seat_get_state(seat,&state)==0,
 		"seat destruction is rejected while its event callback is dispatching"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
 		window_seat_set_pointer_position(seat,5,2)==0&&
 		window_seat_get_state(seat,&state)==0&&state.pointer_focus_id==602,
 		"the pointer can select a window immediately before its destruction"
 	);
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_destroy(top)==0&&routed.count==2&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
-		routed.events[0].target.config.id==602&&
-		routed.events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
-		routed.events[1].target.config.id==601&&
+		window_destroy(top)==0&&routed->count==2&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		routed->events[0].target.config.id==602&&
+		routed->events[1].type==WINDOW_SEAT_EVENT_POINTER_ENTER&&
+		routed->events[1].target.config.id==601&&
 		window_seat_get_state(seat,&state)==0&&state.pointer_focus_id==601,
 		"destroying the current hit target immediately retargets the pointer to the lower window"
 	);
@@ -422,18 +514,23 @@ void test_window_seat_routing(void){
 	default_desktop=NULL;
 	overflow_window=NULL;
 	overflow_desktop=NULL;
-	window_seat_test_reset(&routed);
+	window_seat_test_reset(routed);
 	check(
-		window_seat_shutdown(seat)==0&&routed.count==1&&
-		routed.events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
+		window_seat_shutdown(seat)==0&&routed->count==1&&
+		routed->events[0].type==WINDOW_SEAT_EVENT_POINTER_LEAVE&&
 		window_seat_get_state(seat,&state)==0&&state.input_count==0&&
 		state.keyboard_focus_id==WINDOW_SEAT_TARGET_NONE&&
 		state.pointer_focus_id==WINDOW_SEAT_TARGET_NONE&&state.active_touches==0&&
 		window_seat_shutdown(seat)==0&&
-		window_seat_test_input(seat,&mouse,&routed,EV_REL,REL_X,1)==ENODEV&&
+		window_seat_test_input(seat,mouse,routed,EV_REL,REL_X,1)==ENODEV&&
 		window_destroy(bottom)==0&&
 		window_compositor_destroy(compositor)==EBUSY&&
 		window_seat_destroy(seat)==0&&window_compositor_destroy(compositor)==0,
 		"seat shutdown is idempotent, clears all input state, and blocks new routing before destruction"
 	);
+	free(routed);
+	free(mouse);
+	free(second_mouse);
+	free(keyboard);
+	free(touch);
 }

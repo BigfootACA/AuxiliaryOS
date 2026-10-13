@@ -8,8 +8,8 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<value.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 #include<kernel/video/color.h>
 
 static int conv_32_to_24(color_convertor_ctx*ctx){

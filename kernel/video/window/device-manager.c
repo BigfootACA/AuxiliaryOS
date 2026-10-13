@@ -207,6 +207,8 @@ static int window_manager_release(
 		r=0;
 	}
 	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	/* A manager that leaves mid-drag must not strand a deferred rectangle. */
+	if(!r)window_discard_deferred(windowdev->compositor);
 	return r;
 }
 
@@ -406,8 +408,12 @@ static int window_manager_perform(
 			if(request->x||request->y||request->width||request->height)RET(EINVAL);
 			return window_manager_activate(target,request);
 		case WINDOW_MANAGER_MOVE:
-			if(request->value||request->width||request->height)RET(EINVAL);
-			r=window_move(target->win,request->x,request->y);
+			if((request->value&~WINDOW_MANAGER_MOVE_DEFER)||
+				request->width||request->height)RET(EINVAL);
+			r=window_move_deferred(
+				target->win,request->x,request->y,
+				(request->value&WINDOW_MANAGER_MOVE_DEFER)!=0
+			);
 			if(!r&&!window_ignores_input(target->win))
 				r=window_file_queue_configure(target,request->cookie,0);
 			return r;

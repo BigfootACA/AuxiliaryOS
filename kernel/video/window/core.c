@@ -445,9 +445,13 @@ static int window_create_internal(
 		.z=z,
 		.opacity=config->opacity,
 		.visible=config->visible&&active,
-		.opaque=config->opacity==255&&!config->input_ignore&&
-			!window_surface_has_transparent_corners(config->border_width,config->format),
+		.opaque=config->opacity==255&&!config->input_ignore,
 		.overlay=config->input_ignore,
+		.corner_radius=(uint32_t)window_surface_corner_radius(
+			config->width+config->border_width*2,
+			config->height+config->border_width*2,
+			config->border_width,config->format
+		),
 	};
 	r=window_surface_create(win,config,&state);
 	if(r){
@@ -600,6 +604,18 @@ static int window_flush_area(window_compositor*compositor,const area*mapped){
 			spins++;
 		}else break;
 	}while(r==EBUSY);
+	if(r==EBUSY){
+		uintn_t sflags;
+		bool changing,flushing;
+		static unsigned give_ups;
+		sflags=spinlock_lock_irqsave(&scr->lock);
+		changing=scr->changing,flushing=scr->flushing;
+		spinlock_unlock_irqrestore(&scr->lock,sflags);
+		if(__atomic_fetch_add(&give_ups,1,__ATOMIC_RELAXED)<24U)log_warn(
+			"window-flush: gave up spins=%u changing=%d flushing=%d",
+			spins,changing?1:0,flushing?1:0
+		);
+	}
 	display_put_screen(scr);
 	return r;
 }
@@ -611,24 +627,73 @@ static int window_refresh_mapped(
 	return window_flush_area(compositor,mapped);
 }
 
-int window_refresh_transition(window*win,const area*old_area){
+/*
+ * A framed window is two layers, so a manager moves it with two calls.
+ * Refreshing after each one puts a frame on screen with the titlebar already
+ * moved and the client still behind, which reads as tearing while dragging.
+ * A deferred move only records its damage; the paired one flushes both
+ * rectangles in a single composition.
+ */
+static int window_commit_transition(
+	window*win,const area*old_area,bool defer
+){
 	window_compositor*compositor=win?win->compositor:NULL;
 	area new_area,dirty;
+	uintn_t flags;
+	bool have_dirty=true;
 	int r;
 	if(unlikely(!compositor))RET(EINVAL);
 	r=window_layer_mapped_area(win,&new_area);
 	if(r==ERANGE){
-		if(!old_area)return 0;
-		dirty=*old_area;
+		if(old_area)dirty=*old_area;
+		else have_dirty=false;
 	}else{
 		if(r)return r;
 		dirty=new_area;
 		if(old_area)window_area_join(&dirty,old_area);
 	}
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(have_dirty){
+		if(compositor->deferred_valid)
+			window_area_join(&dirty,&compositor->deferred);
+		compositor->deferred=dirty;
+		compositor->deferred_valid=true;
+	}
+	if(defer){
+		spinlock_unlock_irqrestore(&compositor->lock,flags);
+		return 0;
+	}
+	have_dirty=compositor->deferred_valid;
+	dirty=compositor->deferred;
+	compositor->deferred_valid=false;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(!have_dirty)return 0;
 	return window_refresh_mapped(compositor,&dirty,false);
 }
 
+/* Drop damage a manager deferred but never paired, so it cannot go stale. */
+void window_discard_deferred(window_compositor*compositor){
+	area dirty;
+	uintn_t flags;
+	bool pending;
+	if(!compositor)return;
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	pending=compositor->deferred_valid;
+	dirty=compositor->deferred;
+	compositor->deferred_valid=false;
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	if(pending)(void)window_refresh_mapped(compositor,&dirty,false);
+}
+
+int window_refresh_transition(window*win,const area*old_area){
+	return window_commit_transition(win,old_area,false);
+}
+
 int window_move(window*win,int64_t x,int64_t y){
+	return window_move_deferred(win,x,y,false);
+}
+
+int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 	int r;
 	unsigned spins=0;
 	display_layer_state state;
@@ -680,7 +745,7 @@ int window_move(window*win,int64_t x,int64_t y){
 		if(spins)log_warn("window-move: id=%u r=%d spins=%u",win->id,r,spins);
 		return r;
 	}
-	r=window_refresh_transition(win,have_old?&old_area:NULL);
+	r=window_commit_transition(win,have_old?&old_area:NULL,defer);
 	if(r){
 		log_warn("window-move: id=%u flush r=%d",win->id,r);
 		return 0;
@@ -798,10 +863,7 @@ int window_set_opacity(window*win,uint8_t opacity){
 		if(!r){
 			r=window_read_layer_state(win,&state);
 			if(!r){
-				bool opaque=opacity==255&&!win->input_ignore&&
-					!window_surface_has_transparent_corners(
-						win->border_width,win->content.format
-					);
+				bool opaque=opacity==255&&!win->input_ignore;
 				changed=state.opacity!=opacity||state.opaque!=opaque;
 				state.opacity=opacity;
 				state.opaque=opaque;

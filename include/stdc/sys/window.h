@@ -119,6 +119,12 @@ enum window_pixel_format{
 #define WINDOW_MANAGER_INJECT_KEY  9U
 #define WINDOW_MANAGER_SET_BORDER 10U
 
+/*
+ * Hold this move's damage back so the paired move of a framed window composes
+ * both rectangles at once instead of showing the titlebar ahead of the client.
+ */
+#define WINDOW_MANAGER_MOVE_DEFER UINT32_C(0x00000001)
+
 #define WINDOW_MANAGER_ACTIVATE_DESKTOP UINT32_C(0x00000001)
 
 #define WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH  512U

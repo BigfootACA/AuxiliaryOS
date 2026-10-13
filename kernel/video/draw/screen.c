@@ -100,8 +100,12 @@ int screen_get_info(screen*scr,screen_info*info){
 	else if(unlikely(scr->changing))r=EBUSY;
 	else *info=(screen_info){
 		.buffer_size=scr->buffer_size,
-		.width=scr->width,.height=scr->height,.stride=scr->stride,
-		.format=scr->format,.generation=scr->generation,.frame=scr->frame,
+		.width=scr->width,
+		.height=scr->height,
+		.stride=scr->stride,
+		.format=scr->format,
+		.generation=scr->generation,
+		.frame=scr->frame,
 	};
 	spinlock_unlock_irqrestore(&scr->lock,flags);
 	return r;

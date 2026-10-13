@@ -4,6 +4,9 @@
 
 #ifndef _VIDEO_COLOR_H
 #define _VIDEO_COLOR_H
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -62,7 +65,8 @@ typedef bool(*color_convertor_accept)(
 	color_format to
 );
 struct color_convertor{
-	color_format from,to;
+	color_format from;
+	color_format to;
 	color_convertor_accept is_accept;
 	uint64_t priority;
 	color_convertor_func func;
@@ -72,9 +76,11 @@ struct color_convertor{
 
 #if defined(HAVE_value_collection_ptr)&&defined(HAVE_size_t)
 struct color_convertor_ctx{
-	color_format from,to;
+	color_format from;
+	color_format to;
 	color_convertor*conv;
-	size_t width,height;
+	size_t width;
+	size_t height;
 	value_collection_ptr src;
 	value_collection_ptr dest;
 	color_convertor_arg*arg;

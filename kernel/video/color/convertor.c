@@ -12,8 +12,8 @@
 #include<limits.h>
 #include<value.h>
 #include<list.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 #include<kernel/video/color.h>
 
 static color_format mid_fmts[]={
@@ -24,62 +24,72 @@ static list_ext*color_convertors=NULL;
 
 struct packed_layout{
 	uint8_t bytes;
-	uint8_t a_shift,a_bits;
-	uint8_t r_shift,r_bits;
-	uint8_t g_shift,g_bits;
-	uint8_t b_shift,b_bits;
+	uint8_t a_shift;
+	uint8_t a_bits;
+	uint8_t r_shift;
+	uint8_t r_bits;
+	uint8_t g_shift;
+	uint8_t g_bits;
+	uint8_t b_shift;
+	uint8_t b_bits;
 };
 
 #define PACKED_LAYOUT(_bytes,_as,_ab,_rs,_rb,_gs,_gb,_bs,_bb) \
 	(struct packed_layout){ \
-		.bytes=(_bytes),.a_shift=(_as),.a_bits=(_ab), \
-		.r_shift=(_rs),.r_bits=(_rb),.g_shift=(_gs),.g_bits=(_gb), \
-		.b_shift=(_bs),.b_bits=(_bb), \
+		.bytes=(_bytes), \
+		.a_shift=(_as), \
+		.a_bits=(_ab), \
+		.r_shift=(_rs), \
+		.r_bits=(_rb), \
+		.g_shift=(_gs), \
+		.g_bits=(_gb), \
+		.b_shift=(_bs), \
+		.b_bits=(_bb), \
 	}
 
 static bool packed_layout_get(color_format format,struct packed_layout*layout){
 	if(unlikely(!layout))return false;
 	switch(format){
 		case FORMAT_RGB565:
-			*layout=PACKED_LAYOUT(2,0,0,0,5,5,6,11,5);break;
+		 *layout=PACKED_LAYOUT(2,0,0,0,5,5,6,11,5);break;
 		case FORMAT_BGR565:
-			*layout=PACKED_LAYOUT(2,0,0,11,5,5,6,0,5);break;
+		 *layout=PACKED_LAYOUT(2,0,0,11,5,5,6,0,5);break;
 		case FORMAT_RGBA5551:
-			*layout=PACKED_LAYOUT(2,15,1,0,5,5,5,10,5);break;
+		 *layout=PACKED_LAYOUT(2,15,1,0,5,5,5,10,5);break;
 		case FORMAT_BGRA5551:
-			*layout=PACKED_LAYOUT(2,15,1,10,5,5,5,0,5);break;
+		 *layout=PACKED_LAYOUT(2,15,1,10,5,5,5,0,5);break;
 		case FORMAT_ARGB1555:
-			*layout=PACKED_LAYOUT(2,0,1,1,5,6,5,11,5);break;
+		 *layout=PACKED_LAYOUT(2,0,1,1,5,6,5,11,5);break;
 		case FORMAT_ABGR1555:
-			*layout=PACKED_LAYOUT(2,0,1,11,5,6,5,1,5);break;
+		 *layout=PACKED_LAYOUT(2,0,1,11,5,6,5,1,5);break;
 		case FORMAT_RGBA5658:
-			*layout=PACKED_LAYOUT(3,16,8,0,5,5,6,11,5);break;
+		 *layout=PACKED_LAYOUT(3,16,8,0,5,5,6,11,5);break;
 		case FORMAT_BGRA5658:
-			*layout=PACKED_LAYOUT(3,16,8,11,5,5,6,0,5);break;
+		 *layout=PACKED_LAYOUT(3,16,8,11,5,5,6,0,5);break;
 		case FORMAT_ARGB8565:
-			*layout=PACKED_LAYOUT(3,0,8,8,5,13,6,19,5);break;
+		 *layout=PACKED_LAYOUT(3,0,8,8,5,13,6,19,5);break;
 		case FORMAT_ABGR8565:
-			*layout=PACKED_LAYOUT(3,0,8,19,5,13,6,8,5);break;
+		 *layout=PACKED_LAYOUT(3,0,8,19,5,13,6,8,5);break;
 		case FORMAT_RGB888:
-			*layout=PACKED_LAYOUT(3,0,0,0,8,8,8,16,8);break;
+		 *layout=PACKED_LAYOUT(3,0,0,0,8,8,8,16,8);break;
 		case FORMAT_BGR888:
-			*layout=PACKED_LAYOUT(3,0,0,16,8,8,8,0,8);break;
+		 *layout=PACKED_LAYOUT(3,0,0,16,8,8,8,0,8);break;
 		case FORMAT_ARGB8888:
-			*layout=PACKED_LAYOUT(4,0,8,8,8,16,8,24,8);break;
+		 *layout=PACKED_LAYOUT(4,0,8,8,8,16,8,24,8);break;
 		case FORMAT_ABGR8888:
-			*layout=PACKED_LAYOUT(4,0,8,24,8,16,8,8,8);break;
+		 *layout=PACKED_LAYOUT(4,0,8,24,8,16,8,8,8);break;
 		case FORMAT_BGRA8888:
-			*layout=PACKED_LAYOUT(4,24,8,16,8,8,8,0,8);break;
+		 *layout=PACKED_LAYOUT(4,24,8,16,8,8,8,0,8);break;
 		case FORMAT_RGBA8888:
-			*layout=PACKED_LAYOUT(4,24,8,0,8,8,8,16,8);break;
+		 *layout=PACKED_LAYOUT(4,24,8,0,8,8,8,16,8);break;
 		case FORMAT_ARGB2101010:
-			*layout=PACKED_LAYOUT(4,0,2,2,10,12,10,22,10);break;
+		 *layout=PACKED_LAYOUT(4,0,2,2,10,12,10,22,10);break;
 		case FORMAT_ABGR2101010:
-			*layout=PACKED_LAYOUT(4,0,2,22,10,12,10,2,10);break;
+		 *layout=PACKED_LAYOUT(4,0,2,22,10,12,10,2,10);break;
 		case FORMAT_RGBA1010102:
-			*layout=PACKED_LAYOUT(4,30,2,0,10,10,10,20,10);break;
+		 *layout=PACKED_LAYOUT(4,30,2,0,10,10,10,20,10);break;
 		case FORMAT_BGRA1010102:
-			*layout=PACKED_LAYOUT(4,30,2,20,10,10,10,0,10);break;
+		 *layout=PACKED_LAYOUT(4,30,2,20,10,10,10,0,10);break;
 		default:return false;
 	}
 	return true;
@@ -143,10 +153,12 @@ static int packed_convert(color_convertor_ctx*ctx){
 	struct packed_layout from_layout={0},to_layout={0};
 	size_t pixels,from_size,to_size;
 	uint8_t*src,*dest;
+	bool invalid_size;
 	if(unlikely(!ctx||!ctx->conv))RET(EINVAL);
 	if(unlikely(!packed_convert_accept(ctx->from,ctx->to)))RET(ENOTSUP);
-	if(unlikely(!color_image_size(ctx->from,ctx->width,ctx->height,&from_size)||
-	   !color_image_size(ctx->to,ctx->width,ctx->height,&to_size)))RET(EOVERFLOW);
+	invalid_size=!color_image_size(ctx->from,ctx->width,ctx->height,&from_size);
+	invalid_size|=!color_image_size(ctx->to,ctx->width,ctx->height,&to_size);
+	if(unlikely(invalid_size))RET(EOVERFLOW);
 	if(unlikely(ctx->width>SIZE_MAX/ctx->height))RET(EOVERFLOW);
 	pixels=ctx->width*ctx->height;
 	src=ctx->src.ptr,dest=ctx->dest.ptr;
@@ -201,11 +213,13 @@ int color_convertor_call(
 	color_convertor_arg*arg
 ){
 	color_convertor_ctx ctx;
+	bool invalid_size;
 	if(unlikely(!conv||!conv->func||w<=0||h<=0))RET(EINVAL);
 	if(unlikely(!from_buff||!to_buff))RET(EINVAL);
 	size_t from_size,to_size;
-	if(unlikely(!color_image_size(from_fmt,w,h,&from_size)||
-	   !color_image_size(to_fmt,w,h,&to_size)))RET(EOVERFLOW);
+	invalid_size=!color_image_size(from_fmt,w,h,&from_size);
+	invalid_size|=!color_image_size(to_fmt,w,h,&to_size);
+	if(unlikely(invalid_size))RET(EOVERFLOW);
 	ctx.conv=conv,ctx.width=w,ctx.height=h;
 	ctx.dest.ptr=to_buff,ctx.src.ptr=(void*)from_buff;
 	ctx.from=from_fmt,ctx.to=to_fmt,ctx.arg=arg;
@@ -250,10 +264,12 @@ int color_convert(
 	color_convertor_arg*arg
 ){
 	color_convertor*conv;
+	bool invalid_size;
 	if(unlikely(w<=0||h<=0||!from_buff||!to_buff))RET(EINVAL);
 	size_t from_size,to_size;
-	if(unlikely(!color_image_size(from_fmt,w,h,&from_size)||
-	   !color_image_size(to_fmt,w,h,&to_size)))RET(EOVERFLOW);
+	invalid_size=!color_image_size(from_fmt,w,h,&from_size);
+	invalid_size|=!color_image_size(to_fmt,w,h,&to_size);
+	if(unlikely(invalid_size))RET(EOVERFLOW);
 	conv=color_convertor_get(from_fmt,to_fmt);
 	if(unlikely(!conv))XERET(ENOTSUP);
 	return color_convertor_call(

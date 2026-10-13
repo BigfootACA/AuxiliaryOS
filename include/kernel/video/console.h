@@ -4,11 +4,14 @@
 
 #ifndef _VIDEO_CONSOLE_H
 #define _VIDEO_CONSOLE_H
+#include<stdint.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
 typedef struct vconsole vconsole;
 typedef enum vconsole_scroll_type vconsole_scroll_type;
+typedef struct screen screen;
+typedef struct font font;
 
 enum vconsole_scroll_type{
 	SCROLL_MOVE,  // move all contents in vconsole up one line
@@ -19,9 +22,12 @@ enum vconsole_scroll_type{
 struct vconsole{
 	screen*screen;
 	uint16_t tab_size;
-	uint64_t cur_row,cur_col;
-	uint64_t rows_cnt,cols_cnt;
-	uint64_t char_width,char_height;
+	uint64_t cur_row;
+	uint64_t cur_col;
+	uint64_t rows_cnt;
+	uint64_t cols_cnt;
+	uint64_t char_width;
+	uint64_t char_height;
 	uint64_t screen_generation;
 	vconsole_scroll_type scroll;
 	font*f;
