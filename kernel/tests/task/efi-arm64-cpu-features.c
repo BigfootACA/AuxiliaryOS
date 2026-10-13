@@ -14,6 +14,9 @@ typedef enum feature_register_instruction{
 	FEATURE_REGISTER_PFR0_READ_X13=0xd538040d,
 	FEATURE_REGISTER_PFR0_READ_XZR=0xd538041f,
 	FEATURE_REGISTER_PFR0_WRITE_X13=0xd518040d,
+	FEATURE_REGISTER_MMFR2_READ_X8=0xd5380748,
+	FEATURE_REGISTER_MMFR2_READ_XZR=0xd538075f,
+	FEATURE_REGISTER_MMFR2_WRITE_X8=0xd5180748,
 }feature_register_instruction;
 
 typedef enum feature_register_syndrome{
@@ -22,11 +25,20 @@ typedef enum feature_register_syndrome{
 	FEATURE_PFR0_SYSREG_READ_X13=0x623001a9,
 	FEATURE_PFR0_SYSREG_READ_XZR=0x623003e9,
 	FEATURE_PFR0_SYSREG_WRITE_X13=0x623001a8,
+	FEATURE_MMFR2_SYSREG_READ_X8=0x6234010f,
+	FEATURE_MMFR2_SYSREG_READ_XZR=0x623403ef,
+	FEATURE_MMFR2_SYSREG_WRITE_X8=0x6234010e,
 }feature_register_syndrome;
 
 typedef enum processor_feature_mode{
 	PROCESSOR_FEATURE_AARCH64_ONLY=1,
 }processor_feature_mode;
+
+typedef enum memory_feature_syndrome{
+	MEMORY_FEATURE_IDS_SHIFT=36,
+	MEMORY_FEATURE_IDS_UNDEFINED=0,
+	MEMORY_FEATURE_IDS_SYSTEM_TRAP=1,
+}memory_feature_syndrome;
 
 static cdecl_attr(noinline) void feature_register_tests(efi_execution*image,uintn_t code,efi_arm64_feature_check check){
 	const uint32_t instructions[]={FEATURE_REGISTER_ISAR1_READ_X8,FEATURE_REGISTER_ISAR1_READ_XZR,FEATURE_REGISTER_ISAR1_WRITE_X8};
@@ -144,8 +156,52 @@ static cdecl_attr(noinline) void processor_feature_tests(efi_execution*image,uin
 	);
 }
 
+static cdecl_attr(noinline) void memory_feature_tests(efi_execution*image,uintn_t code,efi_arm64_feature_check check){
+	const uint32_t instructions[]={FEATURE_REGISTER_MMFR2_READ_X8,FEATURE_REGISTER_MMFR2_READ_XZR,FEATURE_REGISTER_MMFR2_WRITE_X8};
+	if(!check(
+		!mm_copy_to_user(image->domain->mm,code,instructions,sizeof(instructions)),
+		"install the actual Winload MMFR2 X8 read and readonly-register instruction cases"
+	))return;
+	uint64_t host;
+	__asm__ volatile("mrs %0,id_aa64mmfr2_el1":"=r"(host));
+	unsigned ids=(host>>MEMORY_FEATURE_IDS_SHIFT)&15U;
+	unsigned expected_ids=ids?MEMORY_FEATURE_IDS_SYSTEM_TRAP:MEMORY_FEATURE_IDS_UNDEFINED;
+	const feature_register_syndrome causes[]={FEATURE_REGISTER_UNDEFINED,FEATURE_MMFR2_SYSREG_READ_X8};
+	for(unsigned i=0;i<ARRAY_SIZE(causes);i++){
+		cpu_context context={.arch=ARCH_ARM64,.arm64={.elr=code,.x8=UINT64_MAX,.esr=causes[i]}};
+		if(!check(
+			efi_execution_emulate_register(image,&context)&&context.arm64.elr==code+4,
+			"Winload MMFR2 X8 read succeeds through both feature-ID trap classes"
+		))continue;
+		uint64_t features=context.arm64.x8;
+		check(
+			((features>>MEMORY_FEATURE_IDS_SHIFT)&15U)==expected_ids,
+			"MMFR2 reports actual ID-access exception behavior without exposing EL3 trapping"
+		);
+		const unsigned baseline_fields[]={0,4,8,12,16,20,24,28,32,40,44,48,52,56,60};
+		for(unsigned field=0;field<ARRAY_SIZE(baseline_fields);field++)check(
+			!((features>>baseline_fields[field])&15U),
+			"MMFR2 retains baseline geometry and hides unimplemented private state and LSE2 atomicity"
+		);
+		context.arm64.esr=FEATURE_MMFR2_SYSREG_READ_XZR;
+		cpu_context_aarch64 before=context.arm64;
+		before.elr+=4;
+		check(
+			efi_execution_emulate_register(image,&context)&&context.arch==ARCH_ARM64&&!context.size&&
+			!memcmp(&context.arm64,&before,sizeof(before)),"MMFR2 XZR changes only the return PC"
+		);
+		context.arm64.esr=FEATURE_MMFR2_SYSREG_WRITE_X8;
+		before=context.arm64;
+		check(
+			!efi_execution_emulate_register(image,&context)&&context.arch==ARCH_ARM64&&!context.size&&
+			!memcmp(&context.arm64,&before,sizeof(before)),"readonly MMFR2 rejects writes without changing guest state"
+		);
+	}
+}
+
 void efi_arm64_cpu_features_test(efi_execution*image,uintn_t code,efi_arm64_feature_check check){
 	feature_register_tests(image,code,check);
 	identity_register_tests(image,code,check);
 	processor_feature_tests(image,code,check);
+	memory_feature_tests(image,code,check);
 }

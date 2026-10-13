@@ -43,6 +43,7 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_CPACR=EFI_ARM64_SYSREG(3,0,1,0,2),
 	EFI_ARM64_MIDR=EFI_ARM64_SYSREG(3,0,0,0,0),
 	EFI_ARM64_ID_PFR0=EFI_ARM64_SYSREG(3,0,0,4,0),
+	EFI_ARM64_ID_MMFR2=EFI_ARM64_SYSREG(3,0,0,7,2),
 	EFI_ARM64_ID_ISAR0=EFI_ARM64_SYSREG(3,0,0,6,0),
 	EFI_ARM64_ID_ISAR1=EFI_ARM64_SYSREG(3,0,0,6,1),
 	EFI_ARM64_CNTFRQ=EFI_ARM64_SYSREG(3,3,14,0,0),
@@ -71,6 +72,12 @@ typedef enum efi_arm64_processor_feature{
 	EFI_ARM64_PFR0_FP_MASK=15U<<16,
 	EFI_ARM64_PFR0_ADVSIMD_MASK=15U<<20,
 }efi_arm64_processor_feature;
+
+typedef enum efi_arm64_id_access_feature{
+	EFI_ARM64_ID_ACCESS_UNDEFINED=0,
+	EFI_ARM64_ID_ACCESS_SYSTEM_TRAP=1,
+	EFI_ARM64_MMFR2_IDS_SHIFT=36,
+}efi_arm64_id_access_feature;
 
 typedef enum efi_arm64_cache_instruction{
 	EFI_ARM64_DC_CVAU=0xD50B7B20,
@@ -274,6 +281,14 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 			 * natively. Do not advertise TME/RNG or unimplemented extensions. */
 			__asm__ volatile("mrs %0, id_aa64isar0_el1":"=r"(value));
 			value&=EFI_ARM64_ISAR0_NATIVE_MASK;
+			break;
+		case EFI_ARM64_ID_MMFR2:
+			/* Match host ID-access syndromes, without advertising EL3 traps.
+			 * Other fields retain baseline48-bit/BBM semantics. In particular,
+			 * the fault-copy paths do not provide unaligned LSE2 atomicity. */
+			__asm__ volatile("mrs %0,id_aa64mmfr2_el1":"=r"(value));
+			value=(value>>EFI_ARM64_MMFR2_IDS_SHIFT)&15U?EFI_ARM64_ID_ACCESS_SYSTEM_TRAP:EFI_ARM64_ID_ACCESS_UNDEFINED;
+			value<<=EFI_ARM64_MMFR2_IDS_SHIFT;
 			break;
 		case EFI_ARM64_ID_ISAR1:
 			/* Stateless EL0 computations and barriers execute on the host.
