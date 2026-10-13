@@ -57,5 +57,17 @@ int ping_main(int argc,char **argv);
 int route_main(int argc,char **argv);
 int arp_main(int argc,char **argv);
 int arping_main(int argc,char **argv);
+int ftpget_main(int argc,char **argv);
+int ftpput_main(int argc,char **argv);
+int netstat_main(int argc,char **argv);
+int nc_main(int argc,char **argv);
+int nslookup_main(int argc,char **argv);
+int ntpd_main(int argc,char **argv);
+int pscan_main(int argc,char **argv);
+int telnet_main(int argc,char **argv);
+int telnetd_main(int argc,char **argv);
+int tftp_main(int argc,char **argv);
+int wget_main(int argc,char **argv);
+int whois_main(int argc,char **argv);
 
 #endif

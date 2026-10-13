@@ -6,5 +6,17 @@ target-user-nettools += $(O)/user/nettools/ping.c.o
 target-user-nettools += $(O)/user/nettools/route.c.o
 target-user-nettools += $(O)/user/nettools/arp.c.o
 target-user-nettools += $(O)/user/nettools/arping.c.o
-$(O)/user/nettools.elf: $(target-user-nettools)
+target-user-nettools += $(O)/user/nettools/ftpgetput.c.o
+target-user-nettools += $(O)/user/nettools/netstat.c.o
+target-user-nettools += $(O)/user/nettools/nc.c.o
+target-user-nettools += $(O)/user/nettools/nslookup.c.o
+target-user-nettools += $(O)/user/nettools/ntpd.c.o
+target-user-nettools += $(O)/user/nettools/pscan.c.o
+target-user-nettools += $(O)/user/nettools/telnet.c.o
+target-user-nettools += $(O)/user/nettools/telnetd.c.o
+target-user-nettools += $(O)/user/nettools/tftp.c.o
+target-user-nettools += $(O)/user/nettools/wget.c.o
+target-user-nettools += $(O)/user/nettools/whois.c.o
+target-flags-user-nettools += -I$(TOPDIR)/libs/mbedtls/include
+$(O)/user/nettools.elf: $(target-user-nettools) $(O)/libs/mbedtls/builtin.a
 target-user += $(O)/user/nettools.stripped.elf

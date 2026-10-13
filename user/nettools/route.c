@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"nettools.h"
+#include<limits.h>
 
 static void route_help(void){
 	puts("Usage: route [-n] [-A inet] [add|del] TARGET [netmask MASK] "
@@ -14,6 +15,16 @@ static int route_addr(struct sockaddr *address,uint32_t value){
 	struct sockaddr_in in={.sin_family=AF_INET,.sin_addr={.s_addr=value}};
 	memcpy(address,&in,sizeof(in));
 	return 0;
+}
+
+static uint32_t route_default_netmask(uint32_t address){
+	uint32_t host=ntohl(address),mask;
+	if(IN_CLASSA(host))mask=0xff000000U;
+	else if(IN_CLASSB(host))mask=0xffff0000U;
+	else mask=0xffffff00U;
+	if((host&~mask)==0)return htonl(mask);
+	if((host&0xffU)==0)return htonl(0xffffff00U);
+	return htonl(UINT32_MAX);
 }
 
 static char *route_next(char **at){
@@ -54,11 +65,13 @@ static int route_modify(int fd,int argc,char **argv,bool deleting){
 	struct rtentry entry={0};
 	char target[INET_ADDRSTRLEN]={0},device[IFNAMSIZ]={0};
 	uint32_t address,mask=0,gateway=0,metric=0;
-	bool host=false,have_gateway=false,have_mask=false;
+	bool host=false,network=false,have_gateway=false,have_mask=false,have_metric=false;
 	if(argc<1){net_error("missing route target");return 2;}
-	if(!strcmp(argv[0],"-net")||!strcmp(argv[0],"net")){host=false;argv++;argc--;}
+	if(!strcmp(argv[0],"-net")||!strcmp(argv[0],"net")){network=true;argv++;argc--;}
 	else if(!strcmp(argv[0],"-host")||!strcmp(argv[0],"host")){host=true;argv++;argc--;}
-	if(argc<1||net_parse_ipv4(argv[0],&address)<0){net_error("invalid route target");return 2;}
+	if(argc<1){net_error("invalid route target");return 2;}
+	if(!strcmp(argv[0],"default"))address=0,network=true;
+	else if(net_parse_ipv4(argv[0],&address)<0){net_error("invalid route target");return 2;}
 	strlcpy(target,argv[0],sizeof(target));argv++;argc--;
 	while(argc){
 		const char *key=argv[0],*value;
@@ -68,13 +81,17 @@ static int route_modify(int fd,int argc,char **argv,bool deleting){
 			if(!strcmp(key,"netmask")){if(net_parse_prefix(value,&mask,NULL)<0){net_error("invalid netmask");return 2;}have_mask=true;}
 			else if(!strcmp(key,"gw")||!strcmp(key,"gateway")){if(net_parse_ipv4(value,&gateway)<0){net_error("invalid gateway");return 2;}have_gateway=true;}
 			else if(!strcmp(key,"dev")){if(strlen(value)>=sizeof(device)){net_error("invalid device");return 2;}strlcpy(device,value,sizeof(device));}
-			else if(!net_parse_u32(value,&metric,10)){net_error("invalid metric");return 2;}
+			else if(!net_parse_u32(value,&metric,10)||
+				metric>(uint32_t)SHORT_MAX-1U){net_error("invalid metric");return 2;}
+			else have_metric=true;
 		}else{net_error("unknown argument '%s'",key);return 2;}
 	}
-	if(!have_mask)mask=host?htonl(0xffffffffU):htonl(0);
+	if(!have_mask)mask=host?htonl(UINT32_MAX):
+		address?(network?route_default_netmask(address):htonl(UINT32_MAX)):0;
 	if(host)mask=htonl(0xffffffffU);
 	entry.rt_flags=RTF_UP|(have_gateway?RTF_GATEWAY:0)|(host?RTF_HOST:0);
-	entry.rt_metric=(short)metric;entry.rt_dev=device[0]?device:NULL;
+	entry.rt_metric=have_metric?(short)(metric+1U):0;
+	entry.rt_dev=device[0]?device:NULL;
 	route_addr(&entry.rt_dst,address);route_addr(&entry.rt_genmask,mask);route_addr(&entry.rt_gateway,gateway);
 	if(ioctl(fd,deleting?SIOCDELRT:SIOCADDRT,&entry)<0){net_perror("route");return 1;}
 	return 0;
@@ -87,7 +104,7 @@ int route_main(int argc,char **argv){
 	};
 	int option,fd;bool numeric=false;
 	net_reset_getopt();
-	while((option=getopt_long(argc,argv,"+nA:eh",options,NULL))!=-1){
+	while((option=getopt_long(argc,argv,"nA:eh",options,NULL))!=-1){
 		if(option=='n')numeric=true;
 		else if(option=='A'){if(strcmp(optarg,"inet")){net_error("unsupported address family '%s'",optarg);return 2;}}
 		else if(option=='e')continue;

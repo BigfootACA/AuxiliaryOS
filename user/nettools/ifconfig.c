@@ -67,6 +67,13 @@ int ifconfig_main(int argc,char **argv){
 	if((fd=net_open_admin())<0){net_perror("socket");return 1;}
 	if(optind>=argc){int r=show_all(fd,all);close(fd);return r;}
 	name=argv[optind++];
+	if(optind>=argc){
+		short flags;
+		if(net_get_flags(fd,name,&flags)<0){net_perror(name);close(fd);return 1;}
+		show_one(fd,name);
+		close(fd);
+		return 0;
+	}
 	while(optind<argc){
 		const char *arg=argv[optind++];
 		if(!strcmp(arg,"up")){change_up=true;up=true;continue;}

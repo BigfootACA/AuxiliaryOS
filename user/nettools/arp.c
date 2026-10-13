@@ -24,7 +24,7 @@ static char *arp_next(char **at){
 	return value;
 }
 
-static int arp_show(const char *filter){
+static int arp_show(const char *host_filter,const char *device_filter){
 	char *buffer,*line,*next;
 	size_t length;
 	buffer=malloc(16384);if(!buffer){net_perror("malloc");return 1;}
@@ -38,7 +38,8 @@ static int arp_show(const char *filter){
 		type=arp_next(&at);flags=arp_next(&at);hardware=arp_next(&at);mask=arp_next(&at);device=arp_next(&at);
 		(void)type;(void)mask;
 		if(!type||!flags||!hardware||!device){line=next;continue;}
-		if(filter&&strcmp(filter,host)&&strcmp(filter,device)){line=next;continue;}
+		if((host_filter&&strcmp(host_filter,host))||
+		   (device_filter&&strcmp(device_filter,device))){line=next;continue;}
 		printf("? (%s) at %s [%s] on %s\n",host,hardware,flags,device);
 		line=next;
 	}
@@ -89,5 +90,5 @@ int arp_main(int argc,char **argv){
 	fd=net_open_admin();if(fd<0){net_perror("socket");return 1;}
 	if(setting||deleting){int r=arp_modify(fd,deleting,host,hardware,device,permanent,publish);close(fd);return r;}
 	(void)all;
-	{int r=arp_show(host);close(fd);return r;}
+	{int r=arp_show(host,device);close(fd);return r;}
 }
