@@ -1,0 +1,101 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+#ifndef KERNEL_DRIVERS_CONNECTIONS_PINCTRL_SUNXI_SUNIV_F1C100S_DATA_H
+#define KERNEL_DRIVERS_CONNECTIONS_PINCTRL_SUNXI_SUNIV_F1C100S_DATA_H
+
+#include"sun50i-h616-and-suniv-mux-data.h"
+
+static const sunxi_mux_entry suniv_f1c100s_mux_pins_164_165[]={
+	{164U,6U,"irq"},
+	{165U,0U,"gpio_in"},
+	{165U,1U,"gpio_out"},
+	{165U,2U,"mmc0"},
+	{165U,3U,"jtag"},
+	{165U,4U,"pwm1"},
+	{165U,6U,"irq"},
+};
+
+static const sunxi_irq_entry suniv_f1c100s_irq[]={
+	{96U,0U,0U,6U},
+	{97U,0U,1U,6U},
+	{98U,0U,2U,6U},
+	{99U,0U,3U,6U},
+	{100U,0U,4U,6U},
+	{101U,0U,5U,6U},
+	{102U,0U,6U,6U},
+	{103U,0U,7U,6U},
+	{104U,0U,8U,6U},
+	{105U,0U,9U,6U},
+	{106U,0U,10U,6U},
+	{107U,0U,11U,6U},
+	{108U,0U,12U,6U},
+	{109U,0U,13U,6U},
+	{110U,0U,14U,6U},
+	{111U,0U,15U,6U},
+	{112U,0U,16U,6U},
+	{113U,0U,17U,6U},
+	{114U,0U,18U,6U},
+	{115U,0U,19U,6U},
+	{116U,0U,20U,6U},
+	{117U,0U,21U,6U},
+	{128U,1U,0U,6U},
+	{129U,1U,1U,6U},
+	{130U,1U,2U,6U},
+	{131U,1U,3U,6U},
+	{132U,1U,4U,6U},
+	{133U,1U,5U,6U},
+	{134U,1U,6U,6U},
+	{135U,1U,7U,6U},
+	{136U,1U,8U,6U},
+	{137U,1U,9U,6U},
+	{138U,1U,10U,6U},
+	{139U,1U,11U,6U},
+	{140U,1U,12U,6U},
+	{160U,2U,0U,6U},
+	{161U,2U,1U,6U},
+	{162U,2U,2U,6U},
+	{163U,2U,3U,6U},
+	{164U,2U,4U,6U},
+	{165U,2U,5U,6U},
+};
+
+static const char*const suniv_f1c100s_functions[]={
+	"gpio_in",
+	"gpio_out",
+	"rtp",
+	"i2s",
+	"uart1",
+	"spi1",
+	"pwm0",
+	"ir0",
+	"dram",
+	"i2c1",
+	"spi0",
+	"mmc1",
+	"uart0",
+	"lcd",
+	"i2c0",
+	"rsb",
+	"irq",
+	"uart2",
+	"i2c2",
+	"spdif",
+	"csi",
+	"clk",
+	"pwm1",
+	"clk0",
+	"ir",
+	"mmc0",
+	"jtag",
+	"dgb0",
+};
+
+static const uint32_t suniv_f1c100s_valid[]={
+	0x0000000fU,
+	0x0000000fU,
+	0x0000000fU,
+	0x003fffffU,
+	0x00001fffU,
+	0x0000003fU,
+};
+
+#endif
