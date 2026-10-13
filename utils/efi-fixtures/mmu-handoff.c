@@ -2,6 +2,7 @@
 
 #include<efi/efi_spec.h>
 #include<efi/protocols/loaded_image.h>
+#include<efi/protocols/graphics_output.h>
 
 #define HANDOFF_UART_BASE UINT64_C(0x09000000)
 #define HANDOFF_PAGE_SIZE UINT64_C(4096)
@@ -19,6 +20,7 @@ typedef enum handoff_uart_register{
 typedef enum handoff_uart_flag{
 	HANDOFF_UART_BUSY=1U<<3,
 	HANDOFF_UART_TX_FULL=1U<<5,
+	HANDOFF_UART_RX_EMPTY=1U<<4,
 }handoff_uart_flag;
 
 typedef enum handoff_psci_function{
@@ -98,6 +100,17 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0, mair_el1":"=r"(mair));
 	if(level!=4||!root||!(control&1))return EFI_DEVICE_ERROR;
 	efi_boot_services*boot=system->boot_services;
+#if defined(EFI_HANDOFF_FRAMEBUFFER)
+	static const efi_guid graphics_guid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
+	efi_graphics_output_protocol*graphics=NULL;
+	if(boot->locate_proto(&graphics_guid,NULL,(void**)&graphics)!=EFI_SUCCESS||!graphics||!graphics->mode)return EFI_DEVICE_ERROR;
+	efi_graphics_output_protocol_mode*graphics_mode=graphics->mode;
+	if(!graphics_mode->info||graphics_mode->info->format!=PIXEL_BGRA8888||!graphics_mode->fb_base.uintn)return EFI_UNSUPPORTED;
+	if(graphics_mode->info->width<32||graphics_mode->info->height<32)return EFI_UNSUPPORTED;
+	uintn_t framebuffer=graphics_mode->fb_base.uintn,scan=graphics_mode->info->scan;
+	volatile uint32_t*pixels=(void*)framebuffer;
+	for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++)pixels[y*scan+x]=UINT32_C(0x00050b13);
+#endif
 	if(boot->set_watchdog_timer(60,UINT64_C(0x10004),0,NULL)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	static const efi_guid loaded_guid=EFI_LOADED_IMAGE_PROTOCOL_GUID;
 	efi_loaded_image_protocol*loaded=NULL;
@@ -155,6 +168,37 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	}
 	if(status!=EFI_SUCCESS)return status;
 	__asm__ volatile("mrs %0, CurrentEL":"=r"(level));
+#if defined(EFI_HANDOFF_FRAMEBUFFER)
+	/* No GOP calls or auxiliary kernel workers exist after this point. Only
+	 * stores to the original physical framebuffer can change native scanout. */
+	if(graphics_mode->fb_base.uintn!=framebuffer){
+		uart("FAIL: GOP framebuffer PA changed at EBS\r\n");
+		return EFI_DEVICE_ERROR;
+	}
+	for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++)pixels[y*scan+x]=UINT32_C(0x0011c953);
+	__asm__ volatile("dsb sy":::"memory");
+	uart("EFI_FRAMEBUFFER_HANDOFF_READY: original PA written after EBS\r\n");
+	volatile uint32_t*uart_flags=(void*)(uintn_t)(HANDOFF_UART_BASE+HANDOFF_UART_FLAGS);
+	volatile uint32_t*uart_data=(void*)(uintn_t)(HANDOFF_UART_BASE+HANDOFF_UART_DATA);
+	uint64_t counter,frequency,start;
+	__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
+	__asm__ volatile("mrs %0,cntvct_el0":"=r"(start));
+	bool acknowledged=false;
+	for(;;){
+		if(!(*uart_flags&HANDOFF_UART_RX_EMPTY)&&(*uart_data&255U)=='c'){
+			acknowledged=true;
+			break;
+		}
+		__asm__ volatile("mrs %0,cntvct_el0":"=r"(counter));
+		if(counter-start>frequency*10U)break;
+		__asm__ volatile("yield":::"memory");
+	}
+	if(!acknowledged){
+		uart("FAIL: post-EBS native framebuffer was not observed\r\n");
+		return EFI_DEVICE_ERROR;
+	}
+	uart("EFI_FRAMEBUFFER_HANDOFF_PASS: actual native scanout observed\r\n");
+#endif
 	if(level!=4){
 		uart("FAIL: EFI MMU handoff did not enter physical EL1\r\n");
 		return EFI_DEVICE_ERROR;

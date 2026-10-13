@@ -60,13 +60,19 @@ static bool blt_test(void){
 
 static bool direct_test(void){
 	efi_graphics_output_protocol_mode*mode=gop->mode;
-	if(!check(mode->fb_base.uintn&&mode->fb_size==(uintn_t)mode->info->scan*mode->info->height*4,L"physical linear framebuffer extent"))return false;
-	if(!check(system->boot_services->free_pool(mode->fb_base.ptr)==EFI_INVALID_PARAMETER,L"FreePool rejects object-owned framebuffer"))return false;
-	if(!check(system->boot_services->free_pages(mode->fb_base,1)==EFI_NOT_FOUND,L"FreePages rejects object-owned framebuffer"))return false;
-	volatile efi_graphics_output_blt_pixel*fb=mode->fb_base.ptr;
-	for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++)fb[y*mode->info->scan+x]=(efi_graphics_output_blt_pixel){.blue=83,.green=201,.red=17};
+	if(mode->info->format==PIXEL_BLT_ONLY){
+		if(!check(!mode->fb_base.uintn&&!mode->fb_size,L"BLT-only mode exposes no raw framebuffer"))return false;
+		efi_graphics_output_blt_pixel pixel={.blue=83,.green=201,.red=17};
+		if(!check(gop->blt(gop,&pixel,efi_blt_video_fill,0,0,0,0,32,32,0)==EFI_SUCCESS,L"BLT-only scanout presents pixels"))return false;
+	}else{
+		if(!check(mode->fb_base.uintn&&mode->fb_size==(uintn_t)mode->info->scan*mode->info->height*4,L"physical linear framebuffer extent"))return false;
+		if(!check(system->boot_services->free_pool(mode->fb_base.ptr)==EFI_INVALID_PARAMETER,L"FreePool rejects object-owned framebuffer"))return false;
+		if(!check(system->boot_services->free_pages(mode->fb_base,1)==EFI_NOT_FOUND,L"FreePages rejects object-owned framebuffer"))return false;
+		volatile efi_graphics_output_blt_pixel*fb=mode->fb_base.ptr;
+		for(unsigned y=0;y<32;y++)for(unsigned x=0;x<32;x++)fb[y*mode->info->scan+x]=(efi_graphics_output_blt_pixel){.blue=83,.green=201,.red=17};
+	}
 	if(!check(system->con_stdin->reset(system->con_stdin,false)==EFI_SUCCESS,L"reset screenshot acknowledgement input"))return false;
-	system->con_stdout->output_string(system->con_stdout,L"EFI GOP direct framebuffer ready\r\n");
+	system->con_stdout->output_string(system->con_stdout,L"EFI GOP scanout ready\r\n");
 	/* No GOP calls after direct stores: host observes autonomous display refresh. */
 	efi_input_key key;
 	for(unsigned i=0;i<5000;i++){
@@ -124,7 +130,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*table){
 	uintn_t size=0;
 	if(!check(gop->query_mode(gop,0,&size,&info)==EFI_SUCCESS&&size==sizeof(*info)&&info&&info->width>=64&&info->height>=64,L"QueryMode owned result"))
 		return EFI_COMPROMISED_DATA;
-	if(!check(info->format==PIXEL_BGRA8888&&info->scan==info->width,L"actual exported physical format"))return EFI_COMPROMISED_DATA;
+	if(!check((info->format==PIXEL_BGRA8888||info->format==PIXEL_BLT_ONLY)&&info->scan==info->width,L"actual exported GOP pixel format"))
+		return EFI_COMPROMISED_DATA;
 	if(!check(system->boot_services->free_pool(info)==EFI_SUCCESS,L"QueryMode result belongs to AllocatePool"))return EFI_COMPROMISED_DATA;
 	if(!check(gop->set_mode(gop,0)==EFI_SUCCESS,L"select real scanout mode"))return EFI_COMPROMISED_DATA;
 	efi_graphics_output_protocol_mode*mode=gop->mode;
@@ -135,7 +142,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*table){
 	efi_status status=gop->query_mode(gop,0,&size,&info);
 	bool preserved=gop->mode==(void*)1;
 	gop->mode=mode;
-	if(!check(status==EFI_SUCCESS&&preserved&&mode->fb_base.uintn>1&&mode->fb_size!=UINTN_MAX,L"writable public Mode does not replace private state"))
+	bool framebuffer=mode->info->format==PIXEL_BLT_ONLY?!mode->fb_base.uintn&&!mode->fb_size:mode->fb_base.uintn>1&&mode->fb_size!=UINTN_MAX;
+	if(!check(status==EFI_SUCCESS&&preserved&&framebuffer,L"writable public Mode does not replace private state"))
 		return EFI_COMPROMISED_DATA;
 	if(system->boot_services->free_pool(info)!=EFI_SUCCESS)return EFI_COMPROMISED_DATA;
 	if(!blt_test())return EFI_COMPROMISED_DATA;

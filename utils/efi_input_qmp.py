@@ -123,7 +123,7 @@ class EfiInputQmp:
             self._events([self._button("left", False)])
         elif gate == b"EFI standard keyboard input ready":
             self._events([self._key("ret", True), self._key("ret", False)])
-        elif gate == b"EFI GOP direct framebuffer ready":
+        elif gate == b"EFI GOP scanout ready":
             self._framebuffer()
             self._events([self._key("ret", True), self._key("ret", False)])
         else:

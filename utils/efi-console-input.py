@@ -35,7 +35,7 @@ def run():
         (b"EFI absolute input ready", None),
         (b"EFI standard keyboard input ready", None),
         (b"EFI physical input service probe passed", b""),
-        (b"EFI GOP direct framebuffer ready", None),
+        (b"EFI GOP scanout ready", None),
         (b"EFI GOP framebuffer service probe passed", b""),
     )
     deadline = time.monotonic() + 170

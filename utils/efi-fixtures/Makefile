@@ -90,6 +90,10 @@ $(O)/utils/efi-fixtures/mmu-handoff-off.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-ha
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_MMU_OFF -c $< -o $@
 
+$(O)/utils/efi-fixtures/framebuffer-handoff.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_FRAMEBUFFER -c $< -o $@
+
 $(O)/utils/efi-fixtures/mmu-fault.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_MMU_UNSAFE_ROOT -c $< -o $@
