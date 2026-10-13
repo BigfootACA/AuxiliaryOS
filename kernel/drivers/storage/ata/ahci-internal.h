@@ -8,9 +8,9 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
-#include<kernel/dma.h>
-#include<kernel/pci.h>
-#include<kernel/scsi.h>
+#include<kernel/soc/dma.h>
+#include<kernel/pci/pci.h>
+#include<kernel/storage/scsi.h>
 
 #define AHCI_MAX_PORTS 32
 #define AHCI_MAX_SLOTS 32
@@ -86,12 +86,16 @@ typedef struct ahci_command_header{
 	uint16_t flags;
 	uint16_t prdt_length;
 	uint32_t transferred;
-	uint32_t table_low,table_high;
+	uint32_t table_low;
+	uint32_t table_high;
 	uint32_t reserved[4];
 }cdecl_attr_packed ahci_command_header;
 
 typedef struct ahci_prdt{
-	uint32_t data_low,data_high,reserved,bytes;
+	uint32_t data_low;
+	uint32_t data_high;
+	uint32_t reserved;
+	uint32_t bytes;
 }cdecl_attr_packed ahci_prdt;
 
 typedef struct ahci_command_table{
@@ -121,15 +125,22 @@ typedef struct ahci_port{
 	dma_addr_t bounce_address;
 	uint64_t sectors;
 	uint32_t sector_size;
-	bool implemented,online,lba48,flush,flush_ext;
-	char model[41],revision[9],serial[21];
+	bool implemented;
+	bool online;
+	bool lba48;
+	bool flush;
+	bool flush_ext;
+	char model[41];
+	char revision[9];
+	char serial[21];
 }ahci_port;
 
 struct ahci_hba{
 	pci_dev*pdev;
 	uint8_t*mmio;
 	uint64_t mmio_size;
-	uint32_t capabilities,ports_implemented;
+	uint32_t capabilities;
+	uint32_t ports_implemented;
 	unsigned slots;
 	bool supports_64bit;
 	scsi_host*host;
@@ -138,10 +149,13 @@ struct ahci_hba{
 
 extern int ahci_port_init(ahci_port*port);
 extern void ahci_port_destroy(ahci_port*port);
-extern int ahci_issue(ahci_port*port,uint8_t command,uint64_t lba,
-	uint16_t count,bool write,void*data,size_t length);
-extern void ahci_build_fis(uint8_t*fis,uint8_t command,uint64_t lba,
-	uint16_t count,bool lba48);
+extern int ahci_issue(
+	ahci_port*port,uint8_t command,uint64_t lba,
+	uint16_t count,bool write,void*data,size_t length
+);
+extern void ahci_build_fis(
+	uint8_t*fis,uint8_t command,uint64_t lba,uint16_t count,bool lba48
+);
 extern int ahci_parse_identify(ahci_port*port,const uint16_t*identify);
 extern uint8_t ahci_flush_command(const ahci_port*port);
 extern int ahci_scsi_queue(scsi_command*command);

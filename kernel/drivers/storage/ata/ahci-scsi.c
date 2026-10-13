@@ -12,7 +12,7 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
-#include<kernel/scsi.h>
+#include<kernel/storage/scsi.h>
 #include"../scsi/scsi-internal.h"
 #include"ahci-internal.h"
 
@@ -24,8 +24,7 @@ static void inquiry_field(uint8_t*out,size_t length,const char*value){
 static int ahci_inquiry(ahci_port*p,scsi_command*cmd){
 	uint8_t response[36]={0};
 	uint8_t*out=cmd->data;
-	if(unlikely(!out||cmd->direction!=SCSI_DATA_FROM_DEVICE||cmd->data_len<5||
-		(cmd->cdb[1]&1)))RET(EINVAL);
+	if(unlikely(!out||cmd->direction!=SCSI_DATA_FROM_DEVICE||cmd->data_len<5||(cmd->cdb[1]&1)))RET(EINVAL);
 	memzero(out,cmd->data_len);
 	response[0]=SCSI_TYPE_DISK,response[2]=6,response[3]=2,response[4]=31;
 	inquiry_field(response+8,8,"ATA");
@@ -39,8 +38,7 @@ static int ahci_inquiry(ahci_port*p,scsi_command*cmd){
 static int ahci_capacity(ahci_port*p,scsi_command*cmd,bool sixteen){
 	uint8_t*out=cmd->data;
 	uint64_t last=p->sectors-1;
-	if(unlikely(cmd->direction!=SCSI_DATA_FROM_DEVICE||
-		cmd->data_len<(sixteen?12:8)))RET(EINVAL);
+	if(unlikely(cmd->direction!=SCSI_DATA_FROM_DEVICE||cmd->data_len<(sixteen?12:8)))RET(EINVAL);
 	memzero(out,cmd->data_len);
 	if(sixteen){
 		scsi_put_be64(out,last);
@@ -67,8 +65,7 @@ static int ahci_rw(ahci_port*p,scsi_command*cmd,bool sixteen,bool write){
 	}
 	if(unlikely(blocks>UINT16_MAX||blocks>SIZE_MAX/p->sector_size))RET(EINVAL);
 	bytes=(size_t)blocks*p->sector_size;
-	if(unlikely(lba>p->sectors||blocks>p->sectors-lba||cmd->data_len!=bytes||
-		cmd->direction!=(write?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE)))RET(EIO);
+	if(unlikely(lba>p->sectors||blocks>p->sectors-lba||cmd->data_len!=bytes||cmd->direction!=(write?SCSI_DATA_TO_DEVICE:SCSI_DATA_FROM_DEVICE)))RET(EIO);
 	if(fua&&unlikely(!(flush=ahci_flush_command(p))))RET(ENOTSUP);
 	if(p->lba48){
 		if(unlikely(lba>ATA_LBA48_MAX||blocks-1>ATA_LBA48_MAX-lba))RET(EOVERFLOW);

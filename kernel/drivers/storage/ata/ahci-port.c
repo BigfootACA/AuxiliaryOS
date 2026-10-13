@@ -13,9 +13,9 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
-#include<kernel/mmio.h>
-#include<kernel/timer.h>
-#include<kernel/dma.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/time/timer.h>
+#include<kernel/soc/dma.h>
 #include<platform.h>
 #include"ahci-internal.h"
 
@@ -27,8 +27,12 @@
 #define ahci_le32(v) ((uint32_t)(v))
 #endif
 
-static uint32_t port_read(ahci_port*p,unsigned reg){return mmio_read32(p->regs+reg);}
-static void port_write(ahci_port*p,unsigned reg,uint32_t value){mmio_write32(p->regs+reg,value);}
+static uint32_t port_read(ahci_port*p,unsigned reg){
+	return mmio_read32(p->regs+reg);
+}
+static void port_write(ahci_port*p,unsigned reg,uint32_t value){
+	mmio_write32(p->regs+reg,value);
+}
 
 static void port_delay_ms(unsigned delay){
 	if(timer_is_initialized()){
@@ -105,8 +109,8 @@ static int wait_signature(ahci_port*p){
 	}
 }
 
-void ahci_build_fis(uint8_t*fis,uint8_t command,uint64_t lba,
-	uint16_t count,bool lba48
+void ahci_build_fis(
+	uint8_t*fis,uint8_t command,uint64_t lba,uint16_t count,bool lba48
 ){
 	memzero(fis,64);
 	fis[0]=0x27,fis[1]=0x80,fis[2]=command;
@@ -147,7 +151,8 @@ static int port_recover(ahci_port*p){
 	return 0;
 }
 
-int ahci_issue(ahci_port*p,uint8_t command,uint64_t lba,
+int ahci_issue(
+	ahci_port*p,uint8_t command,uint64_t lba,
 	uint16_t count,bool write,void*data,size_t length
 ){
 	ahci_command_header*h;
@@ -158,8 +163,7 @@ int ahci_issue(ahci_port*p,uint8_t command,uint64_t lba,
 	unsigned spins=100000000;
 	uint32_t status;
 	int r=0;
-	if(unlikely(!p||!p->dma||!p->bounce||(length!=0)!=!!data||
-		length>AHCI_BOUNCE_SIZE||length>0x400000))RET(EINVAL);
+	if(unlikely(!p||!p->dma||!p->bounce||(length!=0)!=!!data||length>AHCI_BOUNCE_SIZE||length>0x400000))RET(EINVAL);
 	if(unlikely(!p->hba->supports_64bit&&(p->bounce_address>UINT32_MAX||
 		(length&&length-1>UINT32_MAX-p->bounce_address))))RET(EOVERFLOW);
 	if(unlikely((r=wait_clear(p,AHCI_P_TFD,AHCI_TFD_BSY|AHCI_TFD_DRQ,1000))!=0)){
@@ -192,8 +196,14 @@ int ahci_issue(ahci_port*p,uint8_t command,uint64_t lba,
 	deadline=timer_read_milliseconds()+5000;
 	while(port_read(p,AHCI_P_CI)&BIT(0)){
 		if(timer_is_initialized()){
-			if(timer_read_milliseconds()>=deadline){r=ETIMEDOUT;break;}
-		}else if(!--spins){r=ETIMEDOUT;break;}
+			if(timer_read_milliseconds()>=deadline){
+				r=ETIMEDOUT;
+				break;
+			}
+		}else if(!--spins){
+			r=ETIMEDOUT;
+			break;
+		}
 		cpu_relax();
 	}
 	status=port_read(p,AHCI_P_IS);
@@ -203,7 +213,10 @@ int ahci_issue(ahci_port*p,uint8_t command,uint64_t lba,
 			AHCI_TFD_DF|AHCI_TFD_BSY)))r=EIO;
 	if(!r&&length&&ahci_le32(h->transferred)!=length)r=EIO;
 	port_write(p,AHCI_P_IS,status),port_write(p,AHCI_P_SERR,port_read(p,AHCI_P_SERR));
-	if(unlikely(r!=0)){(void)port_recover(p);return r;}
+	if(unlikely(r!=0)){
+		(void)port_recover(p);
+		return r;
+	}
 	if(length&&!write){
 		dma_sync_single_for_cpu(NULL,p->bounce_address,length,DMA_FROM_DEVICE);
 		memcpy(data,p->bounce,length);
@@ -260,11 +273,17 @@ int ahci_port_init(ahci_port*p){
 	CHKRET(wait_link(p));
 	if(unlikely(!(p->dma=dma_alloc_coherent(NULL,sizeof(*p->dma),&p->dma_address))))RET(ENOMEM);
 	p->bounce=dma_alloc_coherent(NULL,AHCI_BOUNCE_SIZE,&p->bounce_address);
-	if(unlikely(!p->bounce)){r=ENOMEM;goto fail;}
+	if(unlikely(!p->bounce)){
+		r=ENOMEM;
+		goto fail;
+	}
 	if(unlikely(!p->hba->supports_64bit&&(p->dma_address>UINT32_MAX||
 		sizeof(*p->dma)-1>UINT32_MAX-p->dma_address||
 		p->bounce_address>UINT32_MAX||
-		AHCI_BOUNCE_SIZE-1>UINT32_MAX-p->bounce_address))){r=EOVERFLOW;goto fail;}
+		AHCI_BOUNCE_SIZE-1>UINT32_MAX-p->bounce_address))){
+		r=EOVERFLOW;
+		goto fail;
+	}
 	if(unlikely((r=port_stop(p))!=0))goto fail;
 	fis_address=p->dma_address+offsetof(ahci_port_dma,received_fis);
 	port_write(p,AHCI_P_CLB,(uint32_t)p->dma_address);
@@ -276,8 +295,7 @@ int ahci_port_init(ahci_port*p){
 	if(unlikely((r=port_start(p))!=0))goto fail_stop;
 	if(unlikely((r=wait_signature(p))!=0))goto fail_stop;
 	memzero(identify,sizeof(identify));
-	if(unlikely((r=ahci_issue(p,ATA_CMD_IDENTIFY,0,0,false,
-		identify,sizeof(identify)))!=0))goto fail_stop;
+	if(unlikely((r=ahci_issue(p,ATA_CMD_IDENTIFY,0,0,false,identify,sizeof(identify)))!=0))goto fail_stop;
 	if(unlikely((r=ahci_parse_identify(p,identify))!=0))goto fail_stop;
 	p->online=true;
 	return 0;

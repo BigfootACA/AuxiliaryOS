@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #ifndef _KERNEL_DRIVERS_SCSI_INTERNAL_H
 #define _KERNEL_DRIVERS_SCSI_INTERNAL_H
-#include<kernel/scsi.h>
+#include<kernel/storage/scsi.h>
 
 extern int scsi_disk_add(scsi_device*device);
-extern void scsi_disk_offline(scsi_device*device);
-extern scsi_device*scsi_device_lookup_locked(scsi_host*host,
-	unsigned target,unsigned lun);
+extern int scsi_disk_remove(scsi_device*device);
+extern scsi_device*scsi_device_lookup_locked(
+	scsi_host*host,unsigned target,unsigned lun
+);
 extern uint16_t scsi_get_be16(const void*value);
 extern uint32_t scsi_get_be32(const void*value);
 extern uint64_t scsi_get_be64(const void*value);

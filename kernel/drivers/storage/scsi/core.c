@@ -1,0 +1,237 @@
+/*
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * SCSI host and command core
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/storage/scsi.h>
+#include"scsi-internal.h"
+
+static spinlock hosts_lock=spinlock_initiator;
+static scsi_host*hosts;
+static unsigned next_host;
+
+static void scsi_lock_for_remove(mutex*lock){
+	while(mutex_trylock(lock)!=0)task_yield();
+}
+
+scsi_host*scsi_host_alloc(const scsi_host_template*t,size_t private_size){
+	scsi_host*h;
+	if(unlikely(!t||!t->name||!t->queuecommand||private_size>SIZE_MAX-sizeof(*h)))EPRET(EINVAL);
+	if(unlikely(!(h=zalloc(sizeof(*h)+private_size))))return NULL;
+	h->template=t,h->allocated=true;
+	if(private_size)h->hostdata=h+1;
+	return h;
+}
+
+void scsi_host_free(scsi_host*h){
+	if(unlikely(!h||!h->allocated||h->registered||h->devices))return;
+	free(h);
+}
+
+int scsi_add_host(scsi_host*h,device*dev){
+	scsi_host*at;
+	if(unlikely(!h||!h->template||!h->template->name||!h->template->queuecommand))RET(EINVAL);
+	if(unlikely(h->registered))RET(EEXIST);
+	if(unlikely(h->devices))RET(EBUSY);
+	if(!h->max_id)h->max_id=1;
+	if(!h->max_lun)h->max_lun=1;
+	if(!h->max_sectors)h->max_sectors=256;
+	if(unlikely(h->max_id>SCSI_MAX_TARGETS||h->max_lun>SCSI_MAX_LUNS))RET(E2BIG);
+	mutex_init(&h->lock,"scsi-host");
+	mutex_init(&h->scan_lock,"scsi-scan");
+	spinlock_lock(&hosts_lock);
+	for(at=hosts;at;at=at->next)if(at==h){
+		spinlock_unlock(&hosts_lock);
+		RET(EEXIST);
+	}
+	h->host_no=next_host++,h->dev=dev,h->online=true,h->registered=true;
+	h->next=hosts,hosts=h;
+	spinlock_unlock(&hosts_lock);
+	return 0;
+}
+
+int scsi_remove_host(scsi_host*h){
+	scsi_host**at;
+	scsi_device*d,*next;
+	int first_error=0;
+	if(unlikely(!h))RET(EINVAL);
+	if(!h->registered)return 0;
+	scsi_lock_for_remove(&h->scan_lock);
+	scsi_lock_for_remove(&h->lock);
+	h->online=false;
+	for(d=h->devices;d;d=d->next)d->online=false;
+	mutex_unlock(&h->lock);
+	/* del_disk() first unpublishes every node, then reports EBUSY until old
+	* file users and requests have drained. Keep the host transport allocated
+	* across that retry window. */
+	for(d=h->devices;d;d=d->next){
+		int r=scsi_disk_remove(d);
+		if(r&&!first_error)first_error=r;
+		spinlock_lock(&d->ref_lock);
+		d->removing=true;
+		if(d->users!=1&&!first_error)first_error=EBUSY;
+		spinlock_unlock(&d->ref_lock);
+	}
+	if(first_error){
+		mutex_unlock(&h->scan_lock);
+		return first_error;
+	}
+	spinlock_lock(&hosts_lock);
+	for(at=&hosts;*at;at=&(*at)->next)if(*at==h){
+		*at=h->next;
+		break;
+	}
+	h->next=NULL,h->registered=false;
+	spinlock_unlock(&hosts_lock);
+	d=h->devices,h->devices=NULL,h->device_count=0;
+	mutex_unlock(&h->scan_lock);
+	while(d){
+		next=d->next;
+		spinlock_lock(&d->ref_lock);
+		WARN_ON(d->users!=1);
+		d->users=0;
+		spinlock_unlock(&d->ref_lock);
+		free(d),d=next;
+	}
+	return 0;
+}
+
+int scsi_remove_target(scsi_host*h,unsigned target,unsigned lun){
+	scsi_device**at,*d;
+	int r;
+	if(unlikely(!h||target>=h->max_id||lun>=h->max_lun))RET(EINVAL);
+	if(unlikely((r=mutex_lock(&h->scan_lock))!=0))return r;
+	if(unlikely((r=mutex_lock(&h->lock))!=0)){
+		mutex_unlock(&h->scan_lock);
+		return r;
+	}
+	for(at=&h->devices;*at;at=&(*at)->next)
+		if((*at)->target==target&&(*at)->lun==lun)break;
+	d=*at;
+	if(!d){
+		mutex_unlock(&h->lock);
+		mutex_unlock(&h->scan_lock);
+		return ENODEV;
+	}
+	d->online=false;
+	mutex_unlock(&h->lock);
+	r=scsi_disk_remove(d);
+	spinlock_lock(&d->ref_lock);
+	d->removing=true;
+	if(!r&&d->users!=1)r=EBUSY;
+	spinlock_unlock(&d->ref_lock);
+	if(r){
+		mutex_unlock(&h->scan_lock);
+		return r;
+	}
+	*at=d->next;
+	d->next=NULL;
+	if(h->device_count)h->device_count--;
+	spinlock_lock(&d->ref_lock);
+	d->users=0;
+	spinlock_unlock(&d->ref_lock);
+	mutex_unlock(&h->scan_lock);
+	free(d);
+	return 0;
+}
+
+scsi_device*scsi_device_lookup_locked(scsi_host*h,unsigned target,unsigned lun){
+	scsi_device*d;
+	if(unlikely(!h))return NULL;
+	for(d=h->devices;d;d=d->next)
+		if(d->target==target&&d->lun==lun)return d;
+	return NULL;
+}
+
+scsi_device*scsi_device_lookup(scsi_host*h,unsigned target,unsigned lun){
+	scsi_device*d;
+	int r;
+	if(unlikely(!h))return NULL;
+	if(unlikely((r=mutex_lock(&h->scan_lock))!=0)){
+		errno=r;
+		return NULL;
+	}
+	d=scsi_device_get(scsi_device_lookup_locked(h,target,lun));
+	mutex_unlock(&h->scan_lock);
+	return d;
+}
+
+scsi_device*scsi_device_get(scsi_device*d){
+	scsi_device*result=d;
+	if(unlikely(!d))return NULL;
+	spinlock_lock(&d->ref_lock);
+	if(!d->users||d->removing)result=NULL;
+	else d->users++;
+	spinlock_unlock(&d->ref_lock);
+	return result;
+}
+
+void scsi_device_put(scsi_device*d){
+	if(unlikely(!d))return;
+	spinlock_lock(&d->ref_lock);
+	if(WARN_ON(d->users<=1)){
+		spinlock_unlock(&d->ref_lock);
+		return;
+	}
+	d->users--;
+	spinlock_unlock(&d->ref_lock);
+}
+
+int scsi_execute_crypt(
+	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
+	void*data,size_t data_len,uint8_t*sense,const bio_crypt_ctx*crypt_ctx,
+	blk_crypto_keyslot*crypt_keyslot
+){
+	scsi_command cmd={0};
+	bio_crypt_ctx last;
+	int r;
+	if(unlikely(!d||!d->host||!cdb||!cdb_len||cdb_len>SCSI_MAX_CDB_SIZE))RET(EINVAL);
+	if(unlikely(dir>SCSI_DATA_FROM_DEVICE||((data_len!=0)!=!!data)||(dir==SCSI_DATA_NONE&&data_len)))RET(EINVAL);
+	if(crypt_ctx){
+		blk_crypto_profile*profile=d->host->crypto_profile;
+		unsigned unit;
+		if(unlikely(!crypt_ctx->bc_key||dir==SCSI_DATA_NONE||!data_len))RET(EINVAL);
+		if(unlikely(!profile||!blk_crypto_config_supported(profile,&crypt_ctx->bc_key->crypto_cfg)))RET(ENOTSUP);
+		if(unlikely(profile->num_slots&&!crypt_keyslot))RET(EINVAL);
+		unit=crypt_ctx->bc_key->crypto_cfg.data_unit_size;
+		if(unlikely(!unit||data_len%unit))RET(EINVAL);
+		last=*crypt_ctx;
+		if(unlikely((r=bio_crypt_ctx_advance(&last,data_len-unit))!=0))return r;
+	}else if(unlikely(crypt_keyslot))RET(EINVAL);
+	if(unlikely(!d->online||!d->host->online))RET(ENODEV);
+	cmd.device=d,cmd.cdb_len=cdb_len,cmd.data=data,cmd.data_len=data_len;
+	cmd.direction=dir,cmd.resid=data_len;
+	if(crypt_ctx){
+		cmd.crypt_key=crypt_ctx->bc_key,cmd.crypt_keyslot=crypt_keyslot;
+		memcpy(cmd.crypt_dun,crypt_ctx->bc_dun,sizeof(cmd.crypt_dun));
+	}
+	memcpy(cmd.cdb,cdb,cdb_len);
+	memzero(cmd.sense,sizeof(cmd.sense));
+	if(unlikely((r=mutex_lock(&d->host->lock))!=0))return r;
+	if(unlikely(!d->host->online))r=ENODEV;
+	else r=d->host->template->queuecommand(&cmd);
+	mutex_unlock(&d->host->lock);
+	if(!r)r=cmd.result;
+	if(!r&&cmd.resid)r=EIO;
+	if(sense)memcpy(sense,cmd.sense,sizeof(cmd.sense));
+	return r;
+}
+
+int scsi_execute(
+	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
+	void*data,size_t data_len,uint8_t*sense
+){
+	return scsi_execute_crypt(d,cdb,cdb_len,dir,data,data_len,sense,NULL,NULL);
+}

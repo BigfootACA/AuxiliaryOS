@@ -2,6 +2,10 @@ include $(TOPDIR)/kernel/drivers/storage/scsi/usb-storage/Makefile
 include $(TOPDIR)/kernel/drivers/storage/scsi/usb-uas/Makefile
 include $(TOPDIR)/kernel/drivers/storage/scsi/virtio-scsi/Makefile
 include $(TOPDIR)/kernel/drivers/storage/scsi/pvscsi/Makefile
+include $(TOPDIR)/kernel/drivers/storage/scsi/esp/Makefile
+include $(TOPDIR)/kernel/drivers/storage/scsi/sym/Makefile
+include $(TOPDIR)/kernel/drivers/storage/scsi/megaraid/Makefile
+include $(TOPDIR)/kernel/drivers/storage/scsi/mptsas/Makefile
 include $(TOPDIR)/kernel/drivers/storage/scsi/dc390/Makefile
 
 target-kernel-drivers-storage-scsi += $(O)/kernel/drivers/storage/scsi/core.c.o

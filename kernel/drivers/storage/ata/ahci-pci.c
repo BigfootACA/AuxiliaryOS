@@ -14,13 +14,14 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/timer.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/pci.h>
-#include<kernel/scsi.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/pci/pci.h>
+#include<kernel/storage/scsi.h>
 #include<platform.h>
 #include"ahci-internal.h"
 
@@ -61,6 +62,20 @@ static void destroy_ports(ahci_hba*h){
 	for(unsigned i=0;i<AHCI_MAX_PORTS;i++)ahci_port_destroy(&h->ports[i]);
 }
 
+static int ahci_deferred_host_release(void*argument){
+	ahci_hba*h=argument;
+	int r;
+	if(unlikely(!h||!h->host))return EINVAL;
+	while((r=scsi_remove_host(h->host))==EBUSY)task_msleep(100);
+	if(r){
+		log_warn("deferred AHCI SCSI host release failed: %s",strerror(r));
+		return r;
+	}
+	scsi_host_free(h->host);
+	free(h);
+	return 0;
+}
+
 static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	ahci_hba*h;
 	unsigned online=0;
@@ -71,13 +86,19 @@ static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	h->pdev=pdev,h->mmio_size=pci_resource_len(pdev,5);
 	if(unlikely((r=pci_enable_device(pdev))!=0))goto fail;
 	pci_clear_master(pdev);
-	if(unlikely(!(h->mmio=pci_iomap(pdev,5)))){r=EFAULT;goto disable;}
+	if(unlikely(!(h->mmio=pci_iomap(pdev,5)))){
+		r=EFAULT;
+		goto disable;
+	}
 	if(unlikely((r=hba_reset(h))!=0))goto disable;
 	h->capabilities=mmio_read32(h->mmio+AHCI_CAP);
 	h->ports_implemented=mmio_read32(h->mmio+AHCI_PI);
 	h->slots=((h->capabilities>>8)&0x1f)+1;
 	h->supports_64bit=!!(h->capabilities&AHCI_CAP_S64A);
-	if(unlikely(!(h->host=scsi_host_alloc(&ahci_template,0)))){r=ENOMEM;goto disable;}
+	if(unlikely(!(h->host=scsi_host_alloc(&ahci_template,0)))){
+		r=ENOMEM;
+		goto disable;
+	}
 	h->host->hostdata=h,h->host->max_id=AHCI_MAX_PORTS,h->host->max_lun=1;
 	h->host->max_sectors=AHCI_BOUNCE_SIZE/BLOCK_SECTOR_SIZE;
 	pci_set_master(pdev);
@@ -89,25 +110,31 @@ static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
 		p->regs=h->mmio+AHCI_PORT_BASE+i*AHCI_PORT_SIZE;
 		r=ahci_port_init(p);
 		if(!r)online++;
-		else if(r==ENODEV)log_debug("%s port %u has no ATA disk (SSTS %08x SIG %08x)",
-			pdev->name,i,mmio_read32(p->regs+AHCI_P_SSTS),
-			mmio_read32(p->regs+AHCI_P_SIG));
+		else if(r==ENODEV)log_debug(
+			"%s port %u has no ATA disk (SSTS %08x SIG %08x)",
+			pdev->name,i,mmio_read32(p->regs+AHCI_P_SSTS),mmio_read32(p->regs+AHCI_P_SIG)
+		);
 		else{
 			log_warn("%s port %u initialization failed: %s",pdev->name,i,strerror(r));
 		}
 	}
-	if(unlikely(!online)){r=ENODEV;goto ports;}
+	if(unlikely(!online)){
+		r=ENODEV;
+		goto ports;
+	}
 	if(unlikely((r=scsi_add_host(h->host,NULL))!=0))goto ports;
 	pci_set_drvdata(pdev,h);
 	if((r=scsi_scan_host(h->host))!=0)
 		log_warn("%s SCSI scan completed with error: %s",pdev->name,strerror(r));
-	if(unlikely(!h->host->device_count)){r=ENODEV;goto remove_host;}
-	log_info("%s: AHCI, %u command slots, %u active ports%s",pdev->name,
-		h->slots,online,h->supports_64bit?", 64-bit DMA":"");
+	if(unlikely(!h->host->device_count)){
+		r=ENODEV;
+		goto remove_host;
+	}
+	log_info("%s: AHCI, %u command slots, %u active ports%s",pdev->name,h->slots,online,h->supports_64bit?", 64-bit DMA":"");
 	return 0;
 remove_host:
 	pci_set_drvdata(pdev,NULL);
-	scsi_remove_host(h->host);
+	WARN_ON(scsi_remove_host(h->host)!=0);
 ports:
 	pci_clear_master(pdev);
 	destroy_ports(h);
@@ -121,18 +148,35 @@ fail:
 
 static void ahci_remove(pci_dev*pdev){
 	ahci_hba*h=pci_get_drvdata(pdev);
+	task*worker=NULL;
+	int r;
 	if(unlikely(!h))return;
-	scsi_remove_host(h->host);
+	r=scsi_remove_host(h->host);
 	pci_clear_master(pdev);
 	destroy_ports(h);
 	pci_disable_device(pdev);
 	pci_set_drvdata(pdev,NULL);
-	/* Published block nodes retain their host and return ENODEV after removal. */
+	if(!r){
+		scsi_host_free(h->host);
+		free(h);
+		return;
+	}
+	/* PCI remove is infallible. Keep the detached host alive until old block
+	* file references close, then finish the retryable SCSI teardown. */
+	if(r==EBUSY&&(worker=task_create_kernel("ahci-remove",ahci_deferred_host_release,h))&&task_start(worker)==0)return;
+	if(worker)task_free(worker);
+	log_warn("AHCI SCSI host retained after remove: %s",strerror(r));
 }
 
 static const struct pci_device_id ahci_ids[]={
-	{.vendor=PCI_ANY_ID,.device=PCI_ANY_ID,.subvendor=PCI_ANY_ID,
-	 .subdevice=PCI_ANY_ID,.class=PCI_CLASS_STORAGE_SATA_AHCI,.class_mask=0xffffff},
+	{
+		.vendor=PCI_ANY_ID,
+		.device=PCI_ANY_ID,
+		.subvendor=PCI_ANY_ID,
+		.subdevice=PCI_ANY_ID,
+		.class=PCI_CLASS_STORAGE_SATA_AHCI,
+		.class_mask=0xffffff,
+	},
 	{},
 };
 

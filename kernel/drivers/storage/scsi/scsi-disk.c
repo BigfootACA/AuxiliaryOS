@@ -14,12 +14,13 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
-#include<kernel/spinlock.h>
-#include<kernel/scsi.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/storage/scsi.h>
 #include"scsi-internal.h"
 
 static spinlock disk_lock=spinlock_initiator;
 static unsigned next_disk;
+static unsigned next_rom;
 
 static void disk_name(char*name,size_t size,unsigned index){
 	char suffix[4]={0};
@@ -31,6 +32,15 @@ static void disk_name(char*name,size_t size,unsigned index){
 	}
 	strlcpy(name,"sd",size);
 	strlcat(name,suffix,size);
+}
+
+static void rom_name(char*name,size_t size,unsigned index){
+	char suffix[8];
+	size_t at=sizeof(suffix)-1;
+	suffix[at]=0;
+	do suffix[--at]=(char)('0'+index%10U),index/=10U; while(index);
+	strlcpy(name,"sr",size);
+	strlcat(name,suffix+at,size);
 }
 
 static void bio_copy(bio*b,size_t offset,void*buffer,size_t length,bool to_bio){
@@ -51,30 +61,61 @@ static void bio_copy(bio*b,size_t offset,void*buffer,size_t length,bool to_bio){
 static int scsi_disk_submit(gendisk*disk,bio*b){
 	scsi_device*d=disk?disk->private:NULL;
 	size_t offset=0,max_bytes,chunk;
+	bio_crypt_ctx crypt_ctx;
 	uint8_t*bounce=NULL;
 	uint64_t ratio,lba;
 	int r=0;
-	if(unlikely(!d||!b||!d->online||!d->host->online)){r=ENODEV;goto out;}
+	if(unlikely(!d||!b||!d->online||!d->host->online)){
+		r=ENODEV;
+		goto out;
+	}
+	if(unlikely(b->op==BIO_WRITE&&d->disk.read_only)){
+		r=EROFS;
+		goto out;
+	}
 	ratio=d->sector_size/BLOCK_SECTOR_SIZE;
-	if(unlikely(!ratio||b->sector%ratio)){r=EINVAL;goto out;}
+	if(unlikely(!ratio||b->sector%ratio)){
+		r=EINVAL;
+		goto out;
+	}
 	if(unlikely(d->host->max_sectors>SIZE_MAX/BLOCK_SECTOR_SIZE)){
 		r=EOVERFLOW;
 		goto out;
 	}
 	max_bytes=(size_t)d->host->max_sectors*BLOCK_SECTOR_SIZE;
 	max_bytes-=max_bytes%d->sector_size;
-	if(unlikely(!max_bytes)){r=E2BIG;goto out;}
-	if(unlikely(!(bounce=malloc(MIN(b->bytes,max_bytes))))){r=ENOMEM;goto out;}
+	if(b->crypt_ctx){
+		unsigned unit=b->crypt_ctx->bc_key->crypto_cfg.data_unit_size;
+		unsigned align;
+		if(unlikely(unit%d->sector_size&&d->sector_size%unit)){
+			r=EINVAL;
+			goto out;
+		}
+		align=MAX(unit,d->sector_size);
+		max_bytes-=max_bytes%align;
+	}
+	if(unlikely(!max_bytes)){
+		r=E2BIG;
+		goto out;
+	}
+	if(unlikely(!(bounce=malloc(MIN(b->bytes,max_bytes))))){
+		r=ENOMEM;
+		goto out;
+	}
 	while(offset<b->bytes){
 		uint32_t blocks;
 		chunk=MIN(b->bytes-offset,max_bytes);
 		blocks=(uint32_t)(chunk/d->sector_size);
 		lba=b->sector/ratio+offset/d->sector_size;
+		if(b->crypt_ctx){
+			crypt_ctx=*b->crypt_ctx;
+			if(unlikely((r=bio_crypt_ctx_advance(&crypt_ctx,offset))!=0))break;
+		}
 		if(b->op==BIO_WRITE){
 			bio_copy(b,offset,bounce,chunk,false);
-			r=scsi_write_blocks(d,lba,blocks,bounce);
+			r=scsi_write_blocks_crypt(d,lba,blocks,bounce,b->crypt_ctx?&crypt_ctx:NULL,b->crypt_keyslot);
 		}else{
-			r=scsi_read_blocks(d,lba,blocks,bounce);
+			r=scsi_read_blocks_crypt(d,lba,blocks,bounce,b->crypt_ctx?&crypt_ctx:NULL,b->crypt_keyslot);
 			if(!r)bio_copy(b,offset,bounce,chunk,true);
 		}
 		if(unlikely(r!=0))break;
@@ -100,24 +141,29 @@ static const block_device_operations scsi_disk_ops={
 int scsi_disk_add(scsi_device*d){
 	unsigned index;
 	uint64_t ratio;
-	if(unlikely(!d||d->type!=SCSI_TYPE_DISK||!d->logical_blocks||
-		!d->sector_size||d->sector_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
+	if(unlikely(!d||(d->type!=SCSI_TYPE_DISK&&d->type!=SCSI_TYPE_ROM)||
+		!d->logical_blocks||!d->sector_size||d->sector_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
 	ratio=d->sector_size/BLOCK_SECTOR_SIZE;
 	if(unlikely(d->logical_blocks>UINT64_MAX/ratio))RET(EOVERFLOW);
 	spinlock_lock(&disk_lock);
-	index=next_disk++;
+	if(d->type==SCSI_TYPE_ROM)index=next_rom++;
+	else index=next_disk++;
 	spinlock_unlock(&disk_lock);
 	if(unlikely(index>=26+26*26||index>UINT_MAX/16))RET(ENOSPC);
 	blk_queue_init(&d->queue);
-	disk_name(d->disk.name,sizeof(d->disk.name),index);
-	d->disk.dev=makedev(SCSI_DISK_MAJOR,index*16);
+	d->queue.crypto_profile=d->host?d->host->crypto_profile:NULL;
+	if(d->type==SCSI_TYPE_ROM)rom_name(d->disk.name,sizeof(d->disk.name),index);
+	else disk_name(d->disk.name,sizeof(d->disk.name),index);
 	d->disk.capacity=d->logical_blocks*ratio;
 	d->disk.logical_block_size=d->sector_size;
-	d->disk.read_only=d->write_protected;
+	d->disk.read_only=d->type==SCSI_TYPE_ROM||d->write_protected;
 	d->disk.queue=&d->queue,d->disk.ops=&scsi_disk_ops,d->disk.private=d;
 	return add_disk(&d->disk);
 }
 
-void scsi_disk_offline(scsi_device*d){
-	if(d)d->online=false;
+int scsi_disk_remove(scsi_device*d){
+	if(unlikely(!d))RET(EINVAL);
+	d->online=false;
+	if(d->type!=SCSI_TYPE_DISK&&d->type!=SCSI_TYPE_ROM)return 0;
+	return del_disk(&d->disk);
 }

@@ -13,8 +13,8 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
-#include<kernel/block.h>
-#include<kernel/driver.h>
+#include<kernel/storage/block.h>
+#include<kernel/core/driver.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -29,8 +29,14 @@ extern "C"{
 #define SCSI_OP_REQUEST_SENSE       0x03
 #define SCSI_OP_INQUIRY             0x12
 #define SCSI_OP_READ_CAPACITY_10    0x25
+#define SCSI_OP_READ_12             0xa8
 #define SCSI_OP_READ_10             0x28
 #define SCSI_OP_WRITE_10            0x2a
+#define SCSI_OP_MODE_SENSE_6        0x1a
+#define SCSI_OP_START_STOP_UNIT     0x1b
+#define SCSI_OP_PREVENT_ALLOW       0x1e
+#define SCSI_OP_READ_TOC            0x43
+#define SCSI_OP_GET_CONFIGURATION   0x46
 #define SCSI_OP_SYNCHRONIZE_CACHE   0x35
 #define SCSI_OP_READ_16             0x88
 #define SCSI_OP_WRITE_16            0x8a
@@ -67,6 +73,9 @@ struct scsi_command{
 	uint8_t sense[SCSI_SENSE_SIZE];
 	size_t sense_len;
 	int result;
+	const blk_crypto_key*crypt_key;
+	blk_crypto_keyslot*crypt_keyslot;
+	uint64_t crypt_dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
 };
 
 struct scsi_host_template{
@@ -83,6 +92,7 @@ struct scsi_host{
 	unsigned max_id;
 	unsigned max_lun;
 	unsigned max_sectors;
+	blk_crypto_profile*crypto_profile;
 	unsigned device_count;
 	mutex lock;
 	mutex scan_lock;
@@ -109,26 +119,50 @@ struct scsi_device{
 	request_queue queue;
 	gendisk disk;
 	void*private;
+	spinlock ref_lock;
+	unsigned users;
+	bool removing;
 	scsi_device*next;
 };
 
 extern scsi_host*scsi_host_alloc(const scsi_host_template*template,size_t private_size);
 extern void scsi_host_free(scsi_host*host);
 extern int scsi_add_host(scsi_host*host,device*dev);
-extern void scsi_remove_host(scsi_host*host);
+/* EBUSY means a published disk still has open or in-flight users. */
+extern int scsi_remove_host(scsi_host*host);
 extern int scsi_scan_host(scsi_host*host);
 extern int scsi_scan_target(scsi_host*host,unsigned target,unsigned lun,scsi_device**out);
+extern int scsi_rescan_host(scsi_host*host);
+extern int scsi_rescan_target(scsi_host*host,unsigned target,unsigned lun);
+extern int scsi_remove_target(scsi_host*host,unsigned target,unsigned lun);
+/* Lookup and scan outputs are referenced and require scsi_device_put(). */
 extern scsi_device*scsi_device_lookup(scsi_host*host,unsigned target,unsigned lun);
+extern scsi_device*scsi_device_get(scsi_device*device);
+extern void scsi_device_put(scsi_device*device);
 
-extern int scsi_execute(scsi_device*device,const void*cdb,unsigned cdb_len,
-	scsi_data_direction direction,void*data,size_t data_len,uint8_t*sense);
+extern int scsi_execute(
+	scsi_device*device,const void*cdb,unsigned cdb_len,
+	scsi_data_direction direction,void*data,size_t data_len,uint8_t*sense
+);
+extern int scsi_execute_crypt(
+	scsi_device*device,const void*cdb,unsigned cdb_len,
+	scsi_data_direction direction,void*data,size_t data_len,uint8_t*sense,
+	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot
+);
 extern int scsi_test_unit_ready(scsi_device*device);
 extern int scsi_inquiry(scsi_device*device,void*data,size_t length);
 extern int scsi_read_capacity(scsi_device*device,uint64_t*blocks,uint32_t*sector_size);
 extern int scsi_read_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,void*data);
 extern int scsi_write_blocks(scsi_device*device,uint64_t lba,uint32_t blocks,const void*data);
+extern int scsi_read_blocks_crypt(
+	scsi_device*device,uint64_t lba,uint32_t blocks,void*data,
+	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot
+);
+extern int scsi_write_blocks_crypt(
+	scsi_device*device,uint64_t lba,uint32_t blocks,const void*data,
+	const bio_crypt_ctx*crypt_ctx,blk_crypto_keyslot*crypt_keyslot
+);
 extern int scsi_synchronize_cache(scsi_device*device);
-extern int scsi_selftest(void);
 
 #ifdef __cplusplus
 }

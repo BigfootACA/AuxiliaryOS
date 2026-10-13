@@ -6,6 +6,7 @@
 
 #define TAG "scsi-test"
 #include<defines.h>
+#include<kernel/tests/selftest.h>
 #include<assert.h>
 #include<errno.h>
 #include<limits.h>
@@ -13,14 +14,15 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/scsi.h>
-#include"scsi-internal.h"
+#include<kernel/core/log.h>
+#include<kernel/storage/scsi.h>
+#include"../../drivers/storage/scsi/scsi-internal.h"
 
 #define TEST_BLOCKS 32
 struct scsi_test_backend{
 	uint8_t data[TEST_BLOCKS*BLOCK_SECTOR_SIZE];
-	bool fail_io,large_capacity;
+	bool fail_io;
+	bool large_capacity;
 	unsigned commands;
 };
 static struct scsi_test_backend backend;
@@ -79,7 +81,7 @@ static const scsi_host_template test_template={
 	.queuecommand=test_queue,
 };
 
-int scsi_selftest(void){
+static int scsi_selftest(void){
 	static bool ran;
 	static int result;
 	scsi_host*h;
@@ -88,7 +90,15 @@ int scsi_selftest(void){
 	uint64_t blocks;
 	uint32_t size;
 	unsigned passed=0,failed=0;
-	#define check(c,w) do{if(c){passed++;log_debug("pass: %s",w);}else{failed++;log_error("FAIL: %s",w);}}while(0)
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
 	if(ran)return result;
 	ran=true,memzero(&backend,sizeof(backend));
 	log_info("=== SCSI self test start ===");
@@ -99,29 +109,34 @@ int scsi_selftest(void){
 	check(scsi_add_host(h,NULL)==0,"register host");
 	check(scsi_scan_host(h)==0&&h->device_count==1,"scan one present target");
 	d=scsi_device_lookup(h,0,0),absent=scsi_device_lookup(h,1,0);
-	check(d&&d->sector_size==BLOCK_SECTOR_SIZE&&d->logical_blocks==TEST_BLOCKS,
-		"read inquiry and capacity");
+	check(d&&d->sector_size==BLOCK_SECTOR_SIZE&&d->logical_blocks==TEST_BLOCKS,"read inquiry and capacity");
 	check(!absent,"ignore absent target");
 	if(d){
 		for(size_t i=0;i<sizeof(in);i++)in[i]=(uint8_t)(i^0xa5);
 		memzero(out,sizeof(out));
 		check(blk_write(&d->disk,3,in,sizeof(in))==0,"write through block layer");
-		check(blk_read(&d->disk,3,out,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),
-			"read through block layer");
+		check(blk_read(&d->disk,3,out,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),"read through block layer");
 		check(blk_flush(&d->disk)==0,"synchronize cache");
 		backend.large_capacity=true;
-		check(scsi_read_capacity(d,&blocks,&size)==0&&blocks==UINT32_MAX+17ULL&&
-			size==BLOCK_SECTOR_SIZE,"READ CAPACITY(16) fallback");
+		check(scsi_read_capacity(d,&blocks,&size)==0&&blocks==UINT32_MAX+17ULL&&size==BLOCK_SECTOR_SIZE,"READ CAPACITY(16) fallback");
 		backend.large_capacity=false,backend.fail_io=true;
 		check(blk_read(&d->disk,0,out,sizeof(out))==EIO,"propagate transport error");
 		backend.fail_io=false;
-		check(scsi_execute(d,cdb,0,SCSI_DATA_NONE,NULL,0,NULL)==EINVAL,
-			"reject malformed command");
+		check(scsi_execute(d,cdb,0,SCSI_DATA_NONE,NULL,0,NULL)==EINVAL,"reject malformed command");
 	}
 	check(backend.commands>=8,"commands reached host transport");
+	scsi_device_put(d),d=NULL;
+	check(scsi_remove_host(h)==0&&!h->registered&&!h->devices,"remove host and unpublish discovered disks");
+	scsi_host_free(h),h=NULL;
 done:
+	if(h){
+		(void)scsi_remove_host(h);
+		scsi_host_free(h);
+	}
 	result=failed?EIO:0;
 	log_info("=== SCSI self test done: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return result;
 }
+
+REGISTER_DRIVER_SELFTEST(scsi,"scsi","SCSI self test",scsi_selftest,SELFTEST_DEFAULT);

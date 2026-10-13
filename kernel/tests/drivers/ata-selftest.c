@@ -6,6 +6,7 @@
 
 #define TAG "ahci-test"
 #include<defines.h>
+#include<kernel/tests/selftest.h>
 #include<assert.h>
 #include<errno.h>
 #include<limits.h>
@@ -14,9 +15,8 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/ahci.h>
-#include"ahci-internal.h"
+#include<kernel/core/log.h>
+#include"../../drivers/storage/ata/ahci-internal.h"
 
 static void set_ata_string(uint16_t*words,size_t count,const char*value){
 	for(size_t i=0;i<count;i++){
@@ -38,30 +38,40 @@ int ahci_selftest(void){
 	scsi_device device={.host=&host};
 	scsi_command command={.device=&device};
 	unsigned passed=0,failed=0;
-	#define check(c,w) do{if(c){passed++;log_debug("pass: %s",w);}else{failed++;log_error("FAIL: %s",w);}}while(0)
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
 	log_info("=== AHCI self test start ===");
 	ahci_build_fis(fis,ATA_CMD_WRITE_DMA_EXT,0x112233445566ULL,0x1234,true);
-	check(fis[0]==0x27&&fis[1]==0x80&&fis[2]==ATA_CMD_WRITE_DMA_EXT&&
-		fis[4]==0x66&&fis[5]==0x55&&fis[6]==0x44&&fis[8]==0x33&&
+	check(
+		fis[0]==0x27&&fis[1]==0x80&&fis[2]==ATA_CMD_WRITE_DMA_EXT&&fis[4]==0x66&&fis[5]==0x55&&fis[6]==0x44&&fis[8]==0x33&&
 		fis[9]==0x22&&fis[10]==0x11&&fis[12]==0x34&&fis[13]==0x12,
-		"build a 48-bit register FIS");
+		"build a 48-bit register FIS"
+	);
 	memzero(identify,sizeof(identify));
 	identify[83]=BIT(14)|BIT(13)|BIT(12)|BIT(10);
 	identify[100]=0x5678,identify[101]=0x1234;
 	identify[106]=BIT(14)|BIT(12),identify[117]=2048;
 	set_ata_string(identify+27,20,"BIGFOOT SATA DISK");
 	set_ata_string(identify+23,4,"1.0");
-	check(ahci_parse_identify(&port,identify)==0&&port.lba48&&port.flush&&
-		port.flush_ext&&ahci_flush_command(&port)==ATA_CMD_FLUSH_EXT&&
-		port.sectors==0x12345678&&port.sector_size==4096,
-		"parse LBA48 capacity, sector size and extended flush");
-	check(!strcmp(port.model,"BIGFOOT SATA DISK")&&!strcmp(port.revision,"1.0"),
-		"decode ATA identification strings");
+	check(
+		ahci_parse_identify(&port,identify)==0&&port.lba48&&port.flush&&port.flush_ext&&
+		ahci_flush_command(&port)==ATA_CMD_FLUSH_EXT&&port.sectors==0x12345678&&port.sector_size==4096,
+		"parse LBA48 capacity, sector size and extended flush"
+	);
+	check(!strcmp(port.model,"BIGFOOT SATA DISK")&&!strcmp(port.revision,"1.0"),"decode ATA identification strings");
 	memzero(identify,sizeof(identify));
 	identify[60]=0x1000,identify[83]=BIT(14)|BIT(12);
-	check(ahci_parse_identify(&port,identify)==0&&!port.lba48&&port.flush&&
-		!port.flush_ext&&ahci_flush_command(&port)==ATA_CMD_FLUSH,
-		"select legacy flush from valid IDENTIFY capability bits");
+	check(
+		ahci_parse_identify(&port,identify)==0&&!port.lba48&&port.flush&&!port.flush_ext&&ahci_flush_command(&port)==ATA_CMD_FLUSH,
+		"select legacy flush from valid IDENTIFY capability bits"
+	);
 	hba=zalloc(sizeof(*hba));
 	check(hba!=NULL,"allocate a synthetic HBA");
 	if(hba){
@@ -70,22 +80,18 @@ int ahci_selftest(void){
 		command.cdb[0]=SCSI_OP_INQUIRY,command.cdb_len=6;
 		command.direction=SCSI_DATA_FROM_DEVICE;
 		command.data=inquiry,command.data_len=sizeof(inquiry),command.resid=sizeof(inquiry);
-		check(ahci_scsi_queue(&command)==0&&command.resid==0&&
-			inquiry[0]==SCSI_TYPE_DISK&&inquiry[4]==31,
-			"serve the minimum five-byte SCSI INQUIRY");
+		check(ahci_scsi_queue(&command)==0&&command.resid==0&&inquiry[0]==SCSI_TYPE_DISK&&inquiry[4]==31,"serve the minimum five-byte SCSI INQUIRY");
 		memzero(&command,sizeof(command)),command.device=&device;
 		command.cdb[0]=SCSI_OP_READ_10,command.cdb_len=10;
 		command.direction=SCSI_DATA_FROM_DEVICE;
-		check(ahci_scsi_queue(&command)==0&&command.resid==0,
-			"complete a zero-block SCSI read without issuing ATA I/O");
+		check(ahci_scsi_queue(&command)==0&&command.resid==0,"complete a zero-block SCSI read without issuing ATA I/O");
 		memzero(&command,sizeof(command)),command.device=&device;
 		command.cdb[0]=SCSI_OP_WRITE_10,command.cdb[1]=SCSI_RW_FUA;
 		command.cdb_len=10,command.cdb[8]=1;
 		command.direction=SCSI_DATA_TO_DEVICE;
 		command.data=sector,command.data_len=sizeof(sector);
 		hba->ports[0].flush=false,hba->ports[0].flush_ext=false;
-		check(ahci_scsi_queue(&command)==ENOTSUP,
-			"reject FUA writes when the device cannot flush its cache");
+		check(ahci_scsi_queue(&command)==ENOTSUP,"reject FUA writes when the device cannot flush its cache");
 		free(hba);
 	}
 	memzero(identify,sizeof(identify));
@@ -94,3 +100,5 @@ int ahci_selftest(void){
 	#undef check
 	return failed?EIO:0;
 }
+
+REGISTER_DRIVER_SELFTEST(ahci,"ahci","AHCI self test",ahci_selftest,SELFTEST_DEFAULT);
