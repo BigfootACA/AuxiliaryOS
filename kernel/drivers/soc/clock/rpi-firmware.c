@@ -12,13 +12,13 @@
 #include<stdbool.h>
 #include<stdio.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
 
 #define RPI_FW_CLOCK_COUNT 32U
 
@@ -50,12 +50,14 @@ static int rpi_fw_clock_probe(device*dev){
 		CHKRET(clk_hw_register(d->hws[i]));
 	}
 	d->provider=(clk_provider){
-		.dev=dev,.clocks=d->hws,.num_clocks=RPI_FW_CLOCK_COUNT,
-		.clock_cells=1,.xlate=clk_provider_simple_xlate,
+		.dev=dev,
+		.clocks=d->hws,
+		.num_clocks=RPI_FW_CLOCK_COUNT,
+		.clock_cells=1,
+		.xlate=clk_provider_simple_xlate,
 	};
 	CHKRET(clk_provider_register(&d->provider));
-	dev_info(dev,"Raspberry Pi firmware clock provider with %u clocks",
-		RPI_FW_CLOCK_COUNT);
+	dev_info(dev,"Raspberry Pi firmware clock provider with %u clocks",RPI_FW_CLOCK_COUNT);
 	return 0;
 }
 
@@ -65,9 +67,12 @@ static const of_match rpi_fw_clock_of_match[]={
 };
 
 static driver rpi_fw_clock_driver={
-	.id="rpi-firmware-clocks",.name="Raspberry Pi firmware clocks",
-	.type=DRIVER_CLOCK,.data_size=sizeof(rpi_fw_clocks),
-	.probe=rpi_fw_clock_probe,.of=(of_match*)rpi_fw_clock_of_match,
+	.id="rpi-firmware-clocks",
+	.name="Raspberry Pi firmware clocks",
+	.type=DRIVER_CLOCK,
+	.data_size=sizeof(rpi_fw_clocks),
+	.probe=rpi_fw_clock_probe,
+	.of=(of_match*)rpi_fw_clock_of_match,
 };
 
 REGISTER_DRIVER(rpi_fw_clock_driver);

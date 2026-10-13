@@ -1,5 +1,12 @@
 #ifndef _KERNEL_DRIVER_CLOCK_H
 #define _KERNEL_DRIVER_CLOCK_H
+
+#include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<kernel/core/driver.h>
+
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -50,6 +57,8 @@ struct clk_ops{
 	uint64_t(*recalc_rate)(clk_hw*hw,uint64_t parent_rate);
 	int64_t(*round_rate)(clk_hw*hw,uint64_t rate,uint64_t*parent_rate);
 	int(*set_rate)(clk_hw*hw,uint64_t rate,uint64_t parent_rate);
+	int(*get_phase)(clk_hw*hw);
+	int(*set_phase)(clk_hw*hw,int degrees);
 	unsigned(*get_parent)(clk_hw*hw);
 	int(*set_parent)(clk_hw*hw,unsigned index);
 };
@@ -77,12 +86,16 @@ struct clk{
 typedef clk_hw*(*clk_provider_xlate)(clk_provider*provider,const uint32_t*args,unsigned count);
 struct clk_provider{
 	device*dev;
+	void*of_fdt;
+	int of_node;
 	clk_hw**clocks;
 	unsigned num_clocks;
 	unsigned clock_cells;
 	clk_provider_xlate xlate;
 	clk_provider*next;
 	bool registered;
+	bool configuring;
+	bool of_node_valid;
 };
 
 struct clk_fixed_rate{
@@ -114,12 +127,19 @@ struct clk_mux{
 
 extern int clk_hw_register(clk_hw*hw);
 extern int clk_hw_unregister(clk_hw*hw);
+extern int clk_hw_bulk_unregister(clk_hw*const*hws,size_t count);
+extern clk_hw*clk_hw_get_by_name(const char*name);
 extern int clk_provider_register(clk_provider*provider);
 extern int clk_provider_unregister(clk_provider*provider);
 extern clk_hw*clk_provider_simple_xlate(clk_provider*provider,const uint32_t*args,unsigned count);
 extern clk*clk_get(device*consumer,const char*id);
+extern clk*clk_get_by_name(device*consumer,const char*name);
 extern clk*clk_get_index(device*consumer,unsigned index);
 extern clk*clk_get_optional(device*consumer,const char*id);
+extern clk*clk_get_from_node(device*consumer,of_node*node,const char*id);
+extern clk*clk_get_index_from_node(device*consumer,of_node*node,unsigned index);
+extern clk*clk_get_optional_from_node(device*consumer,of_node*node,const char*id);
+extern int clk_set_defaults(device*dev,bool clk_supplier);
 extern void clk_put(clk*clock);
 extern int clk_prepare(clk*clock);
 extern void clk_unprepare(clk*clock);
@@ -131,6 +151,8 @@ extern int clk_is_enabled(clk*clock);
 extern uint64_t clk_get_rate(clk*clock);
 extern int64_t clk_round_rate(clk*clock,uint64_t rate);
 extern int clk_set_rate(clk*clock,uint64_t rate);
+extern int clk_get_phase(clk*clock);
+extern int clk_set_phase(clk*clock,int degrees);
 extern clk_hw*clk_get_parent(clk*clock);
 extern int clk_set_parent(clk*clock,clk_hw*parent);
 extern void*clk_get_private(clk*clock);
@@ -139,7 +161,6 @@ extern clk_hw*clk_fixed_factor_init(clk_fixed_factor*factor,const char*name,clk_
 extern clk_hw*clk_gate_init(clk_gate*gate,const char*name,clk_hw*parent,volatile uint32_t*reg,uint8_t bit,unsigned flags);
 extern clk_hw*clk_divider_init(clk_divider*divider,const char*name,clk_hw*parent,volatile uint32_t*reg,uint8_t shift,uint8_t width,unsigned flags);
 extern clk_hw*clk_mux_init(clk_mux*mux,const char*name,clk_hw**parents,unsigned num_parents,volatile uint32_t*reg,uint8_t shift,uint8_t width,unsigned flags);
-extern void clock_selftest(void);
 
 extern int clock_call_enable(device*dev,uint64_t id);
 extern int clock_call_enable_locked(device*dev,uint64_t id);

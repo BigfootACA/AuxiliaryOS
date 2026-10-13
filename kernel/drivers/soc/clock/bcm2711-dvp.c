@@ -12,16 +12,16 @@
 #include<stdbool.h>
 #include<stdio.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/spinlock.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
-#include<kernel/reset.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/reset.h>
 
 #define DVP_SW_INIT 0x04
 #define DVP_MISC_CONFIG 0x08
@@ -52,8 +52,7 @@ static int bcm_dvp_clock_enable(clk_hw*hw){
 	if(unlikely(!c||!c->data||c->id>=DVP_CLOCK_COUNT))RET(EINVAL);
 	spinlock_lock(&c->data->lock);
 	value=mmio_read32((void*)(c->data->base+DVP_MISC_CONFIG));
-	mmio_write32((void*)(c->data->base+DVP_MISC_CONFIG),
-		value&~BIT(3+c->id));
+	mmio_write32((void*)(c->data->base+DVP_MISC_CONFIG),value&~BIT(3+c->id));
 	spinlock_unlock(&c->data->lock);
 	return 0;
 }
@@ -64,8 +63,7 @@ static void bcm_dvp_clock_disable(clk_hw*hw){
 	if(unlikely(!c||!c->data||c->id>=DVP_CLOCK_COUNT))return;
 	spinlock_lock(&c->data->lock);
 	value=mmio_read32((void*)(c->data->base+DVP_MISC_CONFIG));
-	mmio_write32((void*)(c->data->base+DVP_MISC_CONFIG),
-		value|BIT(3+c->id));
+	mmio_write32((void*)(c->data->base+DVP_MISC_CONFIG),value|BIT(3+c->id));
 	spinlock_unlock(&c->data->lock);
 }
 
@@ -81,8 +79,10 @@ static uint64_t bcm_dvp_clock_rate(clk_hw*hw,uint64_t parent_rate){
 }
 
 static const clk_ops bcm_dvp_clock_ops={
-	.enable=bcm_dvp_clock_enable,.disable=bcm_dvp_clock_disable,
-	.is_enabled=bcm_dvp_clock_is_enabled,.recalc_rate=bcm_dvp_clock_rate,
+	.enable=bcm_dvp_clock_enable,
+	.disable=bcm_dvp_clock_disable,
+	.is_enabled=bcm_dvp_clock_is_enabled,
+	.recalc_rate=bcm_dvp_clock_rate,
 };
 
 static int bcm_dvp_reset_update(reset_controller*controller,uint32_t id,bool asserted){
@@ -114,14 +114,14 @@ static int bcm_dvp_reset_status(reset_controller*controller,uint32_t id){
 
 static const reset_controller_ops bcm_dvp_reset_ops={
 	.assert_reset=bcm_dvp_reset_assert,
-	.deassert_reset=bcm_dvp_reset_deassert,.status=bcm_dvp_reset_status,
+	.deassert_reset=bcm_dvp_reset_deassert,
+	.status=bcm_dvp_reset_status,
 };
 
 static int bcm_dvp_probe(device*dev){
 	bcm_dvp*d;
 	unsigned i;
-	if(unlikely(!dev||!(d=dev->data)||!dev->res||dev->res->length<0x10))
-		RET(ENODEV);
+	if(unlikely(!dev||!(d=dev->data)||!dev->res||dev->res->length<0x10))RET(ENODEV);
 	d->base=dev->res->base;
 	spinlock_init(&d->lock);
 	d->parent=clk_get(dev,NULL);
@@ -130,8 +130,10 @@ static int bcm_dvp_probe(device*dev){
 		snprintf(d->names[i],sizeof(d->names[i]),"hdmi%u-108MHz",i);
 		d->clocks[i]=(bcm_dvp_clock){.data=d,.id=i};
 		d->clocks[i].hw=(clk_hw){
-			.name=d->names[i],.ops=&bcm_dvp_clock_ops,
-			.private=&d->clocks[i],.parent_storage=d->parent->hw,
+			.name=d->names[i],
+			.ops=&bcm_dvp_clock_ops,
+			.private=&d->clocks[i],
+			.parent_storage=d->parent->hw,
 		};
 		d->clocks[i].hw.parents=&d->clocks[i].hw.parent_storage;
 		d->clocks[i].hw.num_parents=1;
@@ -139,12 +141,18 @@ static int bcm_dvp_probe(device*dev){
 		d->hws[i]=&d->clocks[i].hw;
 	}
 	d->provider=(clk_provider){
-		.dev=dev,.clocks=d->hws,.num_clocks=DVP_CLOCK_COUNT,
-		.clock_cells=1,.xlate=clk_provider_simple_xlate,
+		.dev=dev,
+		.clocks=d->hws,
+		.num_clocks=DVP_CLOCK_COUNT,
+		.clock_cells=1,
+		.xlate=clk_provider_simple_xlate,
 	};
 	CHKRET(clk_provider_register(&d->provider));
 	d->resets=(reset_controller){
-		.dev=dev,.ops=&bcm_dvp_reset_ops,.count=DVP_RESET_COUNT,.private=d,
+		.dev=dev,
+		.ops=&bcm_dvp_reset_ops,
+		.count=DVP_RESET_COUNT,
+		.private=d,
 	};
 	CHKRET(reset_controller_register(&d->resets));
 	dev_info(dev,"BCM2711 DVP clock/reset controller");
@@ -157,10 +165,16 @@ static of_match bcm_dvp_of_match[]={
 };
 
 static driver bcm_dvp_driver={
-	.id="bcm2711-dvp",.name="BCM2711 DVP clock/reset",
-	.type=DRIVER_CLOCK,.data_size=sizeof(bcm_dvp),
-	.probe=bcm_dvp_probe,.of=bcm_dvp_of_match,
-	.features={.mmio=true,.translatable=true},
+	.id="bcm2711-dvp",
+	.name="BCM2711 DVP clock/reset",
+	.type=DRIVER_CLOCK,
+	.data_size=sizeof(bcm_dvp),
+	.probe=bcm_dvp_probe,
+	.of=bcm_dvp_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+	},
 };
 
 REGISTER_DRIVER(bcm_dvp_driver);

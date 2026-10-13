@@ -15,15 +15,15 @@
 #include<stdbool.h>
 #include<stdio.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/spinlock.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
 
 #define BCM_CLOCK_COUNT 52
 
@@ -86,8 +86,10 @@ static int bcm_aux_is_enabled(clk_hw*hw){
 }
 
 static const clk_ops bcm_aux_ops={
-	.enable=bcm_aux_enable,.disable=bcm_aux_disable,
-	.is_enabled=bcm_aux_is_enabled,.recalc_rate=bcm_aux_recalc_rate,
+	.enable=bcm_aux_enable,
+	.disable=bcm_aux_disable,
+	.is_enabled=bcm_aux_is_enabled,
+	.recalc_rate=bcm_aux_recalc_rate,
 };
 
 static const struct bcm_clock_variant bcm_cprman={BCM_CLOCK_COUNT,false};
@@ -113,8 +115,9 @@ static int bcm_clock_probe(device*dev){
 	struct bcm_clock_data*d;
 	const struct bcm_clock_variant*variant;
 	unsigned i;
-	if(unlikely(!dev||!(d=dev->data)||!dev->of.match||
-	   !(variant=dev->of.match->data)))RET(EINVAL);
+	if(unlikely(!dev||!dev->data||!dev->of.match||!dev->of.match->data))RET(EINVAL);
+	d=dev->data;
+	variant=dev->of.match->data;
 	spinlock_init(&d->lock);
 	if(variant->aux){
 		if(!dev->res||dev->res->length<BCM2835_AUXENB+sizeof(uint32_t))
@@ -127,10 +130,15 @@ static int bcm_clock_probe(device*dev){
 		snprintf(d->names[i],sizeof(d->names[i]),"%s-%u",dev->id,i);
 		if(variant->aux){
 			d->aux_clocks[i]=(struct bcm_aux_clock){
-				.data=d,.id=i,
-				.hw={.name=d->names[i],.ops=&bcm_aux_ops,
-					.parents=&d->parent->hw,.num_parents=1,
-					.private=&d->aux_clocks[i]},
+				.data=d,
+				.id=i,
+				.hw={
+					.name=d->names[i],
+					.ops=&bcm_aux_ops,
+					.parents=&d->parent->hw,
+					.num_parents=1,
+					.private=&d->aux_clocks[i],
+				},
 			};
 			d->hws[i]=&d->aux_clocks[i].hw;
 		}else{
@@ -142,12 +150,14 @@ static int bcm_clock_probe(device*dev){
 		if(clk_hw_register(d->hws[i]))return errno?:EIO;
 	}
 	d->provider=(clk_provider){
-		.dev=dev,.clocks=d->hws,.num_clocks=variant->count,
-		.clock_cells=1,.xlate=clk_provider_simple_xlate,
+		.dev=dev,
+		.clocks=d->hws,
+		.num_clocks=variant->count,
+		.clock_cells=1,
+		.xlate=clk_provider_simple_xlate,
 	};
 	if(clk_provider_register(&d->provider))return errno?:EIO;
-	dev_info(dev,"Broadcom %s clock provider with %u clocks",
-		variant->aux?"AUX":"CPRMAN",variant->count);
+	dev_info(dev,"Broadcom %s clock provider with %u clocks",variant->aux?"AUX":"CPRMAN",variant->count);
 	return 0;
 }
 
@@ -165,7 +175,10 @@ static driver bcm_clock_driver={
 	.data_size=sizeof(struct bcm_clock_data),
 	.probe=bcm_clock_probe,
 	.of=bcm_clock_of_match,
-	.features={.mmio=true,.translatable=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+	},
 };
 
 REGISTER_DRIVER(bcm_clock_driver);
