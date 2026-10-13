@@ -1,0 +1,193 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<limits.h>
+#include<time.h>
+#include<sys/time.h>
+#include<reference/esr.h>
+#include<context.h>
+#include"../task.h"
+#include<platform.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+#include<kernel/time/timer.h>
+#include"syscall-time-private.h"
+
+static intn_t sys_gettimeofday32(
+	uintn_t result,uintn_t timezone,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm;
+	timespec now;
+	kernel_timeval32 value;
+	struct timezone zone;
+	task*current=task_current();
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!result&&!timezone)return 0;
+	if(unlikely(!current||!(mm=current->mm)))return -EFAULT;
+	if(result){
+		if((r=syscall_time_read(&now))!=0)return -r;
+		if(now.tv_sec>INT32_MAX||now.tv_sec<INT32_MIN)return -EOVERFLOW;
+		value.tv_sec=(int32_t)now.tv_sec;
+		value.tv_usec=(int32_t)(now.tv_nsec/(int64_t)SYSCALL_TIME_NSEC_PER_USEC);
+		if(mm_copy_to_user(mm,result,&value,sizeof(value))!=0)return -EFAULT;
+	}
+	if(timezone){
+		syscall_time_get_timezone(&zone);
+		if(mm_copy_to_user(mm,timezone,&zone,sizeof(zone))!=0)return -EFAULT;
+	}
+	return 0;
+}
+
+static intn_t sys_settimeofday32(
+	uintn_t source,uintn_t timezone,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm;
+	kernel_timeval32 wire;
+	timespec value;
+	struct timezone zone;
+	task*current=task_current();
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!source&&!timezone)return 0;
+	if(unlikely(!current||!(mm=current->mm)))return -EFAULT;
+	if(source){
+		if(mm_copy_from_user(mm,&wire,source,sizeof(wire))!=0)return -EFAULT;
+		if(wire.tv_usec<0||wire.tv_usec>=(int32_t)SYSCALL_TIME_USEC_PER_SEC)return -EINVAL;
+		value.tv_sec=wire.tv_sec;
+		value.tv_nsec=(int64_t)wire.tv_usec*(int64_t)SYSCALL_TIME_NSEC_PER_USEC;
+	}
+	if(timezone&&mm_copy_from_user(mm,&zone,timezone,sizeof(zone))!=0)
+		return -EFAULT;
+	if(source&&(r=syscall_time_set(&value))!=0)return -r;
+	if(timezone)syscall_time_set_timezone(&zone);
+	return 0;
+}
+
+static intn_t sys_clock_gettime(
+	uintn_t clock,uintn_t result,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	int r=0;
+	mm_struct*mm;
+	timespec value;
+	task*current=task_current();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	switch((clockid_t)(intn_t)clock){
+		case CLOCK_REALTIME:r=syscall_time_read(&value);break;
+		case CLOCK_MONOTONIC:
+		case CLOCK_BOOTTIME:
+			if(!timer_read_timespec(&value))r=ENODEV;
+			break;
+		default:return -EINVAL;
+	}
+	if(unlikely(r!=0))return -r;
+	if(unlikely(!result||!current||!(mm=current->mm)))return -EFAULT;
+	return mm_copy_to_user(mm,result,&value,sizeof(value))==0?0:-EFAULT;
+}
+
+static intn_t sys_clock_settime(
+	uintn_t clock,uintn_t source,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm;
+	timespec value;
+	task*current=task_current();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if((clockid_t)(intn_t)clock!=CLOCK_REALTIME)return -EINVAL;
+	if(unlikely(!source||!current||!(mm=current->mm)))return -EFAULT;
+	if(mm_copy_from_user(mm,&value,source,sizeof(value))!=0)return -EFAULT;
+	return -syscall_time_set(&value);
+}
+
+static intn_t sys_clock_getres(
+	uintn_t clock,uintn_t result,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm;
+	timespec value;
+	task*current=task_current();
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if((r=syscall_time_resolution((clockid_t)(intn_t)clock,&value))!=0)return -r;
+	if(!result)return 0;
+	if(unlikely(!current||!(mm=current->mm)))return -EFAULT;
+	return mm_copy_to_user(mm,result,&value,sizeof(value))==0?0:-EFAULT;
+}
+
+static intn_t sys_clock_gettime32(
+	uintn_t clock,uintn_t result,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm;
+	timespec value;
+	kernel_timespec32 wire;
+	task*current=task_current();
+	int r=0;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	switch((clockid_t)(intn_t)clock){
+		case CLOCK_REALTIME:r=syscall_time_read(&value);break;
+		case CLOCK_MONOTONIC:
+		case CLOCK_BOOTTIME:
+			if(!timer_read_timespec(&value))r=ENODEV;
+			break;
+		default:return -EINVAL;
+	}
+	if(r)return -r;
+	if(value.tv_sec>INT32_MAX||value.tv_sec<INT32_MIN)return -EOVERFLOW;
+	if(unlikely(!result||!current||!(mm=current->mm)))return -EFAULT;
+	wire.tv_sec=(int32_t)value.tv_sec,wire.tv_nsec=(int32_t)value.tv_nsec;
+	return mm_copy_to_user(mm,result,&wire,sizeof(wire))==0?0:-EFAULT;
+}
+
+static intn_t sys_clock_settime32(
+	uintn_t clock,uintn_t source,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm;
+	kernel_timespec32 wire;
+	timespec value;
+	task*current=task_current();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if((clockid_t)(intn_t)clock!=CLOCK_REALTIME)return -EINVAL;
+	if(unlikely(!source||!current||!(mm=current->mm)))return -EFAULT;
+	if(mm_copy_from_user(mm,&wire,source,sizeof(wire))!=0)return -EFAULT;
+	value.tv_sec=wire.tv_sec,value.tv_nsec=wire.tv_nsec;
+	return -syscall_time_set(&value);
+}
+
+static intn_t sys_clock_getres32(
+	uintn_t clock,uintn_t result,uintn_t a2,
+	uintn_t a3,uintn_t a4,uintn_t a5
+){
+	mm_struct*mm;
+	timespec value;
+	kernel_timespec32 wire;
+	task*current=task_current();
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if((r=syscall_time_resolution((clockid_t)(intn_t)clock,&value))!=0)return -r;
+	if(!result)return 0;
+	if(unlikely(!current||!(mm=current->mm)))return -EFAULT;
+	wire.tv_sec=(int32_t)value.tv_sec,wire.tv_nsec=(int32_t)value.tv_nsec;
+	return mm_copy_to_user(mm,result,&wire,sizeof(wire))==0?0:-EFAULT;
+}
+
+REGISTER_SYSCALL(clock_settime,SYS_clock_settime,"clock_settime",sys_clock_settime);
+REGISTER_SYSCALL(clock_gettime,SYS_clock_gettime,"clock_gettime",sys_clock_gettime);
+REGISTER_SYSCALL(clock_getres,SYS_clock_getres,"clock_getres",sys_clock_getres);
+REGISTER_SYSCALL(clock_gettime64,SYS_clock_gettime64,"clock_gettime64",sys_clock_gettime);
+REGISTER_SYSCALL(clock_settime64,SYS_clock_settime64,"clock_settime64",sys_clock_settime);
+REGISTER_SYSCALL(clock_getres_time64,SYS_clock_getres_time64,"clock_getres_time64",sys_clock_getres);
+REGISTER_SYSCALL(clock_settime32_compat,SYS_clock_settime32_compat,"clock_settime32",sys_clock_settime32);
+REGISTER_SYSCALL(clock_gettime32_compat,SYS_clock_gettime32_compat,"clock_gettime32",sys_clock_gettime32);
+REGISTER_SYSCALL(clock_getres32_compat,SYS_clock_getres32_compat,"clock_getres32",sys_clock_getres32);
+REGISTER_SYSCALL(gettimeofday32_compat,SYS_gettimeofday32_compat,"gettimeofday32",sys_gettimeofday32);
+REGISTER_SYSCALL(settimeofday32_compat,SYS_settimeofday32_compat,"settimeofday32",sys_settimeofday32);
