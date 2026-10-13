@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"core-registration.h"
+#include<kernel/task/handoff.h>
 
 static bool usb_hcd_scan_owned_by_current(usb_hcd*hcd){
 	return hcd&&__atomic_load_n(&hcd->scan_owner,__ATOMIC_ACQUIRE)==task_current()&&mutex_is_locked(&hcd->scan_lock);
@@ -48,7 +49,7 @@ static int usb_hcd_poll_worker(void*arg){
 			usb_hcd_scan_unlock(hcd);
 		}
 		if(__atomic_load_n(&hcd->poll_stopping,__ATOMIC_ACQUIRE))break;
-		(void)wait_queue_wait_timeout(&hcd->poll_wait,USB_HCD_POLL_INTERVAL_MS);
+		(void)sched_handoff_wait(&hcd->poll_wait,NULL,NULL,USB_HCD_POLL_INTERVAL_MS);
 	}
 	return 0;
 }

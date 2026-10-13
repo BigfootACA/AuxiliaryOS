@@ -20,6 +20,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/usb/usb.h>
 #include<kernel/interaction/input/input.h>
 
@@ -135,6 +136,8 @@ static int usb_hid_keyboard_output(input_dev*input,unsigned type,unsigned code,i
 static int usb_hid_keyboard_worker(void*arg){
 	usb_hid_keyboard*keyboard=arg;
 	while(!__atomic_load_n(&keyboard->stopping,__ATOMIC_ACQUIRE)){
+		/* No URB, input lock or HCD operation is retained at this boundary. */
+		sched_handoff_checkpoint();
 		usb_urb urb;
 		int r;
 		memzero(keyboard->report,sizeof(keyboard->report));

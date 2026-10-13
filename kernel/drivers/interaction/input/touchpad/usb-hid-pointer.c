@@ -20,6 +20,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/usb/usb.h>
 #include<kernel/interaction/input/input.h>
 
@@ -93,6 +94,7 @@ static void usb_hid_pointer_release_buttons(usb_hid_pointer*pointer){
 static int usb_hid_pointer_worker(void*arg){
 	usb_hid_pointer*pointer=arg;
 	while(!__atomic_load_n(&pointer->stopping,__ATOMIC_ACQUIRE)){
+		sched_handoff_checkpoint();
 		usb_urb urb;
 		int r;
 		memzero(pointer->report,sizeof(pointer->report));

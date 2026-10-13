@@ -6,6 +6,8 @@
 #include<kernel/mm/pinned-range.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/tests/selftest.h>
+#include<kernel/task/handoff.h>
+#include<kernel/time/timer.h>
 
 static unsigned passed,failed;
 
@@ -21,7 +23,40 @@ static int submit(usb_hcd*hcd,usb_urb*urb){
 	return 0;
 }
 
-static const usb_hcd_ops fixture_ops={.submit_urb=submit};
+static int scan(usb_hcd*hcd){
+	(void)hcd;
+	return 0;
+}
+
+static const usb_hcd_ops fixture_ops={.submit_urb=submit,.scan_ports=scan};
+
+static void poller_freeze(usb_hcd*hcd){
+	sched_handoff*handoff=sched_handoff_prepare();
+	if(!check(handoff&&hcd->poll_task,"prepare a transaction with the actual USB core polling worker"))goto done;
+	bool sleeping=false;
+	uint64_t deadline=timer_read_milliseconds()+1000;
+	do{
+		sched_lock_acquire();
+		sleeping=hcd->poll_task->handoff_waitable&&hcd->poll_task->state==TASK_SLEEP;
+		sched_lock_release();
+		if(!sleeping)task_msleep(1);
+	}while(!sleeping&&timer_read_milliseconds()<deadline);
+	if(!check(sleeping,"idle USB polling registers a real handoff-safe wait"))goto done;
+	int error=sched_handoff_begin(handoff,1000);
+	if(!error)error=sched_handoff_freeze(handoff,1000);
+	if(check(!error,"machine freeze reaches the USB polling worker without waiting for its timeout")){
+		sched_lock_acquire();
+		bool frozen=hcd->poll_task->handoff_frozen&&!hcd->poll_task->oncpu;
+		sched_lock_release();
+		check(frozen,"the actual HCD poller has acknowledged a lock-free frozen boundary");
+	}
+done:
+	if(handoff){
+		check(!sched_handoff_cancel(handoff),"cancel USB worker freeze without stopping the controller");
+		check(!sched_handoff_destroy(handoff),"release the USB worker freeze transaction");
+	}
+	check(!usb_rescan_hcd(hcd),"ordinary USB port scanning remains available after freeze rollback");
+}
 
 static void gate_tests(xhci_controller*xhci,usb_device*udev){
 	void*prepared=NULL,*other=NULL;
@@ -100,6 +135,7 @@ static int selftest(void){
 	if(!check(udev!=NULL,"allocate a device associated with the fixture bus"))goto done;
 	udev->enumerating=true;
 	gate_tests(xhci,udev);
+	poller_freeze(&xhci->hcd);
 	stop_tests(xhci,memory,true);
 	stop_tests(xhci,memory,false);
 done:

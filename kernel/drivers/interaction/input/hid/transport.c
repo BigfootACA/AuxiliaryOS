@@ -12,6 +12,7 @@
 #include<string.h>
 #include<kernel/core/log.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/usb/usb.h>
 #include"hid.h"
 
@@ -88,6 +89,7 @@ static unsigned usbhid_input_buffer_length(hid_device*hid){
 static int usbhid_worker(void*argument){
 	hid_device*hid=argument;
 	while(!__atomic_load_n(&hid->stopping,__ATOMIC_ACQUIRE)){
+		sched_handoff_checkpoint();
 		usb_urb urb;
 		int r;
 		memzero(hid->input_buffer,hid->input_buffer_length);
