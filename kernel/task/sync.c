@@ -16,10 +16,10 @@
 #include<stdbool.h>
 #include<errno.h>
 #include<list.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/timer.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/time/timer.h>
 
 void mutex_init(mutex*m,const char*name){
 	if(unlikely(!m))return;
@@ -49,6 +49,23 @@ int mutex_lock(mutex*m){
 		if(r){
 			spinlock_unlock(&m->lock);
 			return r;
+		}
+	}
+	m->held=true;
+	spinlock_unlock(&m->lock);
+	return 0;
+}
+
+int mutex_lock_uninterruptible(mutex*m){
+	int r;
+	if(unlikely(!m))return EINVAL;
+	spinlock_lock(&m->lock);
+	while(m->held){
+		r=wait_queue_wait_guarded(&m->wait,&m->lock);
+		if(r){
+			spinlock_unlock(&m->lock);
+			task_yield();
+			spinlock_lock(&m->lock);
 		}
 	}
 	m->held=true;

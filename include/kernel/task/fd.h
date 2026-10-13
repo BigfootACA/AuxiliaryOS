@@ -26,6 +26,7 @@
 
 #ifndef _KERNEL_FD_H
 #define _KERNEL_FD_H
+#include<stdbool.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -33,16 +34,18 @@ typedef struct fd_entry fd_entry;
 typedef struct fd_table fd_table;
 
 /*
- * A fixed table. A growable one would buy nothing here: at 64 slots the
- * whole thing is under two kilobytes, and nothing in this kernel opens
- * enough files for the limit to be interesting.
+ * A fixed table. Concurrent iperf3 streams open roughly two descriptors per
+ * parallel flow plus control sockets, so 512 slots keep -P 128 comfortable
+ * while remaining a few kilobytes per process.
  */
-#define FD_MAX 64
+#define FD_MAX 512
 
 #if defined(HAVE_file)&&defined(HAVE_spinlock)&&defined(HAVE_size_t)&&defined(HAVE_uint32_t)
 struct fd_entry{
 	// holds a reference, NULL when the slot is free
 	file*f;
+	/* Reserved syscall result slot; not visible through fd_get(). */
+	bool reserved;
 	// FD_CLOEXEC, and nothing else so far
 	uint32_t flags;
 	// where the next getdents64 continues from
@@ -81,6 +84,9 @@ extern void fdtable_close_exec(fd_table*t);
  */
 extern file*fd_get(int fd);
 
+/* Hold a file and its epoll-visible descriptor lifetime across fd-table work. */
+extern file*fd_get_inflight(int fd);
+
 // kernel/task/fd.c: the slot itself, for the few callers that need its flags
 extern fd_entry*fd_get_entry(int fd);
 
@@ -90,6 +96,15 @@ extern fd_entry*fd_get_entry(int fd);
  * negative errno.
  */
 extern int fd_install(file*f,int from,uint32_t flags);
+
+/* Reserve an unpublished descriptor for multi-result atomic publication. */
+extern int fd_reserve(int from);
+extern int fd_install_reserved(int fd,file*f,uint32_t flags);
+extern int fd_install_reserved_pair(
+	int first_fd,file*first,uint32_t first_flags,
+	int second_fd,file*second,uint32_t second_flags
+);
+extern void fd_unreserve(int fd);
 
 // kernel/task/fd.c: put a file in one specific slot, closing whatever was there
 extern int fd_install_at(int fd,file*f,uint32_t flags);

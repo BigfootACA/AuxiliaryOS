@@ -6,7 +6,7 @@
  *
  * Per process file descriptor table
  *
- * See include/kernel/fd.h for which state belongs to the description and
+ * See include/kernel/task/fd.h for which state belongs to the description and
  * which to the descriptor. One rule runs through everything here: never call
  * file_unref() while holding the table lock. Releasing a file calls into a
  * driver and then walks up the whole path releasing parents, and a driver is
@@ -26,14 +26,14 @@
 #include<string.h>
 #include<fcntl.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/filesystem.h>
-#include<kernel/task.h>
-#include<kernel/fd.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/task.h>
+#include<kernel/task/fd.h>
 
 fd_table*fdtable_new(void){
 	fd_table*t;
@@ -53,11 +53,38 @@ fd_table*fdtable_ref(fd_table*t){
 
 void fdtable_unref(fd_table*t){
 	int i,left;
-	file*dead[FD_MAX];
+	file**dead;
 	if(unlikely(!t))return;
+	dead=zalloc(sizeof(*dead)*FD_MAX);
+	if(unlikely(!dead)){
+		/*
+		 * Last-resort close without staging: still drop the table memory
+		 * after releasing each file under the lock release window.
+		 */
+		spinlock_lock(&t->lock);
+		if(WARN_ON(t->refcnt<=0)){
+			spinlock_unlock(&t->lock);
+			return;
+		}
+		left=--t->refcnt;
+		spinlock_unlock(&t->lock);
+		if(left!=0)return;
+		for(i=0;i<FD_MAX;i++){
+			file*f=t->fds[i].f;
+			t->fds[i].f=NULL;
+			t->fds[i].reserved=false;
+			if(f){
+				file_fd_unref(f);
+				file_unref(f);
+			}
+		}
+		free(t);
+		return;
+	}
 	spinlock_lock(&t->lock);
 	if(WARN_ON(t->refcnt<=0)){
 		spinlock_unlock(&t->lock);
+		free(dead);
 		return;
 	}
 	left=--t->refcnt;
@@ -69,21 +96,28 @@ void fdtable_unref(fd_table*t){
 		for(i=0;i<FD_MAX;i++){
 			dead[i]=t->fds[i].f;
 			t->fds[i].f=NULL;
+			t->fds[i].reserved=false;
 		}
 	}
 	spinlock_unlock(&t->lock);
-	if(left!=0)return;
+	if(left!=0){
+		free(dead);
+		return;
+	}
 	for(i=0;i<FD_MAX;i++)if(dead[i]){
 		file_fd_unref(dead[i]);
 		file_unref(dead[i]);
 	}
+	free(dead);
 	free(t);
 }
 
 void fdtable_close_exec(fd_table*t){
 	int i,n=0;
-	file*dead[FD_MAX];
+	file**dead;
 	if(unlikely(!t))return;
+	dead=zalloc(sizeof(*dead)*FD_MAX);
+	if(unlikely(!dead))return;
 	spinlock_lock(&t->lock);
 	for(i=0;i<FD_MAX;i++){
 		if(!t->fds[i].f||!has_bit(t->fds[i].flags,FD_CLOEXEC))continue;
@@ -97,6 +131,7 @@ void fdtable_close_exec(fd_table*t){
 		file_fd_unref(dead[i]);
 		file_unref(dead[i]);
 	}
+	free(dead);
 }
 
 /*
@@ -140,6 +175,21 @@ file*fd_get(int fd){
 	return f;
 }
 
+file*fd_get_inflight(int fd){
+	file*f;
+	fd_table*t;
+	if(unlikely(fd<0||fd>=FD_MAX))EPRET(EBADF);
+	if(unlikely(!(t=current_files())))EPRET(EBADF);
+	spinlock_lock(&t->lock);
+	if((f=t->fds[fd].f)!=NULL){
+		file_ref(f);
+		file_fd_ref(f);
+	}
+	spinlock_unlock(&t->lock);
+	if(unlikely(!f))EPRET(EBADF);
+	return f;
+}
+
 fd_entry*fd_get_entry(int fd){
 	fd_table*t;
 	if(unlikely(fd<0||fd>=FD_MAX))EPRET(EBADF);
@@ -155,7 +205,8 @@ int fd_install(file*f,int from,uint32_t flags){
 	if(unlikely(from<0))return -EINVAL;
 	if(unlikely(!(t=current_files())))return -EBADF;
 	spinlock_lock(&t->lock);
-	for(i=from;i<FD_MAX;i++)if(!t->fds[i].f)break;
+	for(i=from;i<FD_MAX;i++)
+		if(!t->fds[i].f&&!t->fds[i].reserved)break;
 	if(unlikely(i>=FD_MAX)){
 		spinlock_unlock(&t->lock);
 		return -EMFILE;
@@ -169,6 +220,83 @@ int fd_install(file*f,int from,uint32_t flags){
 	return i;
 }
 
+int fd_reserve(int from){
+	int i;
+	fd_table*t;
+	if(unlikely(from<0))return -EINVAL;
+	if(unlikely(!(t=current_files())))return -EBADF;
+	spinlock_lock(&t->lock);
+	for(i=from;i<FD_MAX;i++)
+		if(!t->fds[i].f&&!t->fds[i].reserved)break;
+	if(unlikely(i>=FD_MAX)){
+		spinlock_unlock(&t->lock);
+		return -EMFILE;
+	}
+	t->fds[i].reserved=true;
+	t->fds[i].flags=0;
+	t->fds[i].dir_pos=0;
+	spinlock_unlock(&t->lock);
+	return i;
+}
+
+int fd_install_reserved(int fd,file*f,uint32_t flags){
+	fd_table*t;
+	if(unlikely(!f))return -EINVAL;
+	if(unlikely(fd<0||fd>=FD_MAX))return -EBADF;
+	if(unlikely(!(t=current_files())))return -EBADF;
+	spinlock_lock(&t->lock);
+	if(unlikely(!t->fds[fd].reserved||t->fds[fd].f)){
+		spinlock_unlock(&t->lock);
+		return -EBUSY;
+	}
+	t->fds[fd].f=f;
+	t->fds[fd].reserved=false;
+	file_fd_ref(f);
+	t->fds[fd].flags=flags;
+	t->fds[fd].dir_pos=0;
+	spinlock_unlock(&t->lock);
+	return fd;
+}
+
+int fd_install_reserved_pair(
+	int first_fd,file*first,uint32_t first_flags,
+	int second_fd,file*second,uint32_t second_flags
+){
+	fd_table*t;
+	if(unlikely(!first||!second||first_fd==second_fd))return -EINVAL;
+	if(unlikely(first_fd<0||first_fd>=FD_MAX||second_fd<0||second_fd>=FD_MAX))return -EBADF;
+	if(unlikely(!(t=current_files())))return -EBADF;
+	spinlock_lock(&t->lock);
+	if(unlikely(!t->fds[first_fd].reserved||t->fds[first_fd].f||!t->fds[second_fd].reserved||t->fds[second_fd].f)){
+		spinlock_unlock(&t->lock);
+		return -EBUSY;
+	}
+	t->fds[first_fd].f=first;
+	t->fds[first_fd].reserved=false;
+	file_fd_ref(first);
+	t->fds[first_fd].flags=first_flags;
+	t->fds[first_fd].dir_pos=0;
+	t->fds[second_fd].f=second;
+	t->fds[second_fd].reserved=false;
+	file_fd_ref(second);
+	t->fds[second_fd].flags=second_flags;
+	t->fds[second_fd].dir_pos=0;
+	spinlock_unlock(&t->lock);
+	return 0;
+}
+
+void fd_unreserve(int fd){
+	fd_table*t;
+	if(fd<0||fd>=FD_MAX||(t=current_files())==NULL)return;
+	spinlock_lock(&t->lock);
+	if(!t->fds[fd].f&&t->fds[fd].reserved){
+		t->fds[fd].reserved=false;
+		t->fds[fd].flags=0;
+		t->fds[fd].dir_pos=0;
+	}
+	spinlock_unlock(&t->lock);
+}
+
 int fd_install_at(int fd,file*f,uint32_t flags){
 	fd_table*t;
 	file*old;
@@ -176,6 +304,10 @@ int fd_install_at(int fd,file*f,uint32_t flags){
 	if(unlikely(fd<0||fd>=FD_MAX))return -EBADF;
 	if(unlikely(!(t=current_files())))return -EBADF;
 	spinlock_lock(&t->lock);
+	if(unlikely(t->fds[fd].reserved)){
+		spinlock_unlock(&t->lock);
+		return -EBUSY;
+	}
 	old=t->fds[fd].f;
 	t->fds[fd].f=f;
 	file_fd_ref(f);
@@ -183,7 +315,10 @@ int fd_install_at(int fd,file*f,uint32_t flags){
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);
 	// outside the lock, see the note at the top
-	if(old){file_fd_unref(old);file_unref(old);}
+	if(old){
+		file_fd_unref(old);
+		file_unref(old);
+	}
 	return fd;
 }
 
@@ -194,11 +329,14 @@ int fd_close(int fd){
 	if(unlikely(!(t=current_files())))RET(EBADF);
 	spinlock_lock(&t->lock);
 	f=t->fds[fd].f;
+	if(unlikely(!f)){
+		spinlock_unlock(&t->lock);
+		RET(EBADF);
+	}
 	t->fds[fd].f=NULL;
 	t->fds[fd].flags=0;
 	t->fds[fd].dir_pos=0;
 	spinlock_unlock(&t->lock);
-	if(unlikely(!f))RET(EBADF);
 	file_fd_unref(f);
 	file_unref(f);
 	return 0;

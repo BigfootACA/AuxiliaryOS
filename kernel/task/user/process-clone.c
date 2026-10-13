@@ -1,0 +1,179 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"user-private.h"
+
+/*
+ * Body of a forked child. It resumes from the trap frame its parent was in
+ * when it called fork, with its return register already set to 0, so it returns
+ * the syscall exactly as the parent does.
+ */
+static int fork_child_entry(void*arg){
+	cpu_context ctx;
+	task*t=task_current();
+	if(unlikely(!arg))return -EINVAL;
+	/* The source lives in this task's kernel stack until the task is reaped. */
+	memcpy(&ctx,arg,sizeof(ctx));
+	if(unlikely(!t||!t->mm))return -EINVAL;
+	/*
+	 * Everything below drops to user mode with whatever this context says, so a
+	 * corrupted one turns into an unexplained fault at some random address
+	 * with nothing to trace it back to. Check it while its provenance is
+	 * still obvious.
+	 */
+	user_context_validate(t,&ctx);
+	mm_activate(t->mm);
+	/*
+	 * This path returns to user mode without going through trap_handler, so the
+	 * work that normally happens on the way out has to happen here: a
+	 * signal posted to the child before it ever ran would otherwise not be
+	 * delivered until its next trap.
+	 */
+	signal_deliver(&ctx);
+	arch_user_return(&ctx);
+	return 0;
+}
+
+#define CLONE_VM             0x00000100UL
+#define CLONE_FILES          0x00000400UL
+#define CLONE_SIGHAND        0x00000800UL
+#define CLONE_THREAD         0x00010000UL
+#define CLONE_SETTLS         0x00080000UL
+#define CLONE_PARENT_SETTID  0x00100000UL
+#define CLONE_CHILD_CLEARTID 0x00200000UL
+#define CLONE_CHILD_SETTID   0x01000000UL
+#define CLONE_SIGNAL_MASK    0x000000ffUL
+
+static int clone_write_tid(mm_struct*mm,uintn_t at,pid_t pid){
+	int32_t value=(int32_t)pid;
+	if(unlikely(!mm||!at))RET(EFAULT);
+	return mm_copy_to_user(mm,at,&value,sizeof(value));
+}
+
+intn_t task_clone(
+	uintn_t flags,uintn_t stack,uintn_t parent_tid,
+	uintn_t tls,uintn_t child_tid
+){
+	int r;
+	char*cmdline;
+	pid_t pid,tgid;
+	task*parent=task_current(),*child;
+	cpu_context*saved;
+	mm_struct*mm=NULL;
+	const uintn_t supported=
+		CLONE_SIGNAL_MASK|CLONE_VM|CLONE_FILES|CLONE_SIGHAND|
+		CLONE_THREAD|CLONE_SETTLS|CLONE_PARENT_SETTID|
+		CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID;
+	if(unlikely(!parent||!parent->mm))return -EINVAL;
+	// only a task that is inside a syscall has a frame to duplicate
+	if(unlikely(!parent->trap_ctx))return -EINVAL;
+	if(unlikely(flags&~supported))return -EINVAL;
+	if(unlikely((flags&CLONE_SIGHAND)&&!(flags&CLONE_VM)))return -EINVAL;
+	if(
+		unlikely(
+			(flags&CLONE_THREAD)&&
+			((flags&(CLONE_VM|CLONE_SIGHAND))!=(CLONE_VM|CLONE_SIGHAND))
+		)
+	)return -EINVAL;
+	if(unlikely((flags&CLONE_THREAD)&&(flags&CLONE_SIGNAL_MASK)))return -EINVAL;
+	if(unlikely((flags&CLONE_THREAD)&&!stack))return -EINVAL;
+	cmdline=malloc(parent->cmdline_len?:1);
+	if(unlikely(!cmdline))return -ENOMEM;
+	if(parent->cmdline_len)memcpy(cmdline,parent->cmdline,parent->cmdline_len);
+	else cmdline[0]=0;
+	if(flags&CLONE_VM)mm=mm_ref(parent->mm);
+	else mm=mm_clone(parent->mm);
+	if(unlikely(!mm)){
+		free(cmdline);
+		return -ENOMEM;
+	}
+	child=task_create_kernel_ex(parent->name?:"forked",fork_child_entry,NULL,parent->priority,false);
+	if(unlikely(!child)){
+		free(cmdline);
+		mm_unref(mm);
+		return -ENOMEM;
+	}
+	/*
+	 * The initial user frame only has to survive until fork_child_entry()
+	 * copies it. Keep it in the child's already allocated kernel stack instead
+	 * of a separate slab object whose lifetime can become detached from the
+	 * task under OOM pressure. The low page is otherwise only a stack-overflow
+	 * guard; the running stack grows down from the opposite end.
+	 */
+	saved=(cpu_context*)((uint8_t*)child->stack+PAGE_SIZE);
+	memzero(saved,sizeof(cpu_context));
+	memcpy(saved,parent->trap_ctx,CPU_CONTEXT_FRAME_SIZE);
+	// this is what makes fork return 0 in the child and a pid in the parent
+	user_context_set_fork_result(saved);
+	user_context_set_stack(saved,stack);
+	child->arg=saved;
+	child->mm=mm;
+	mm=NULL;
+	child->cmdline=cmdline,child->cmdline_len=parent->cmdline_len;
+	cmdline=NULL;
+	child->scope=TASK_USER;
+	child->user_entry=parent->user_entry;
+	child->user_stack=stack?:parent->user_stack;
+	child->user_tls=(flags&CLONE_SETTLS)?tls:parent->user_tls;
+	child->clear_child_tid=(flags&CLONE_CHILD_CLEARTID)?child_tid:0;
+	child->tgid=(flags&CLONE_THREAD)?parent->tgid:child->pid;
+	child->ppid=(flags&CLONE_THREAD)?parent->ppid:parent->tgid;
+	child->pgid=parent->pgid;
+	child->sid=parent->sid;
+	if(parent->cwd)child->cwd=file_ref(parent->cwd);
+	/*
+	 * The child gets its own table of descriptors pointing at its
+	 * parent's open file descriptions, so the two share a position per
+	 * open file but close independently.
+	 */
+	if(flags&CLONE_FILES)child->files=fdtable_ref(parent->files);
+	else child->files=fdtable_clone(parent->files);
+	if(unlikely(!child->files)){
+		r=ENOMEM;
+		goto fail;
+	}
+	/*
+	 * Handlers and the blocked mask are inherited; the pending set is not,
+	 * because a signal sent to the parent was sent to the parent.
+	 */
+	if(flags&CLONE_SIGHAND)child->signals=signal_state_share_handlers(parent->signals);
+	else child->signals=signal_state_clone(parent->signals);
+	if(unlikely(!child->signals)){
+		r=ENOMEM;
+		goto fail;
+	}
+	if(flags&CLONE_THREAD)child->detached=true;
+	/*
+	 * Read the pid before starting it. The child is detached, so from the
+	 * moment task_start() queues it another cpu may run it to completion
+	 * and let the reaper free it; touching child at all after that reads
+	 * memory that has been handed back to the allocator.
+	 */
+	pid=child->pid;
+	tgid=child->tgid;
+	if(flags&CLONE_PARENT_SETTID){
+		r=clone_write_tid(parent->mm,parent_tid,pid);
+		if(unlikely(r!=0))goto fail;
+	}
+	if(flags&CLONE_CHILD_SETTID){
+		r=clone_write_tid(child->mm,child_tid,pid);
+		if(unlikely(r!=0))goto fail;
+	}
+	if(unlikely((r=task_start(child))!=0)){
+		r=-r;
+		goto fail;
+	}
+	log_verbose(
+		"task %"FMT_64" cloned into %"FMT_64" (tgid %"FMT_64")",
+		(int64_t)parent->pid,(int64_t)pid,(int64_t)tgid
+	);
+	return (intn_t)pid;
+fail:
+	if(mm)mm_unref(mm);
+	free(cmdline);
+	if(child)task_free(child);
+	return r<0?r:-r;
+}
+
+intn_t task_fork(void){
+	return task_clone(0,0,0,0,0);
+}

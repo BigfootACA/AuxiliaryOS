@@ -3,6 +3,7 @@
  */
 #define TAG "schedtest"
 #include<defines.h>
+#include<kernel/tests/selftest.h>
 #include<assert.h>
 #include<limits.h>
 #include<stdint.h>
@@ -12,15 +13,16 @@
 #include<string.h>
 #include<errno.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/timer.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/irq.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/irq.h>
 #include<platform.h>
+#include"task-selftest-private.h"
 
 static wait_queue test_wq=wait_queue_initiator("schedtest");
 static wait_queue timed_test_wq=wait_queue_initiator("schedtest-timed");
@@ -30,55 +32,6 @@ static wait_queue multi_wait_c=wait_queue_initiator("schedtest-multi-c");
 static spinlock waiter_lock=spinlock_initiator;
 static bool test_flag=false;
 static unsigned waiters_ready=0,waiters_woken=0,waiters_done=0;
-static spinlock counter_lock=spinlock_initiator;
-static int counter=0;
-static int passed=0,failed=0;
-
-static void check(bool ok,const char*what){
-	if(ok){
-		passed++;
-		log_debug("pass: %s",what);
-		return;
-	}
-	failed++;
-	log_error("FAIL: %s",what);
-}
-
-// the workers run on any cpu, so the counter needs a lock of its own
-static int bump_counter(void){
-	int v;
-	spinlock_lock(&counter_lock);
-	v=++counter;
-	spinlock_unlock(&counter_lock);
-	return v;
-}
-
-static int read_counter(void){
-	int v;
-	spinlock_lock(&counter_lock);
-	v=counter;
-	spinlock_unlock(&counter_lock);
-	return v;
-}
-
-static bool wait_task_gone(pid_t pid,uint64_t timeout_ms){
-	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
-	while(task_find(pid)){
-		if(timer_read_milliseconds()>=deadline)return false;
-		task_msleep(1);
-	}
-	return true;
-}
-
-static int worker_yield(void*arg){
-	int n=(int)(intptr_t)arg;
-	for(int i=0;i<5;i++){
-		log_info("yield worker %d round %d counter %d",n,i,bump_counter());
-		task_yield();
-	}
-	return n*10;
-}
-
 static int worker_sleep(void*arg){
 	int n=(int)(intptr_t)arg;
 	uint64_t t0=timer_read_milliseconds();
@@ -204,7 +157,7 @@ static int worker_spinner(void*arg){
 	return 0;
 }
 
-void sched_self_test(void){
+static int sched_self_test(void){
 	int i,code=0,woken;
 	task*j,*t,*w[3];
 	pid_t tracked;
@@ -360,11 +313,9 @@ void sched_self_test(void){
 	// 15. completion waits use the same bounded scheduler path
 	{
 		completion c=completion_initiator("schedtest-completion");
-		check(wait_for_completion_timeout(&c,40)==ETIMEDOUT,
-			"an incomplete completion times out");
+		check(wait_for_completion_timeout(&c,40)==ETIMEDOUT,"an incomplete completion times out");
 		complete(&c);
-		check(wait_for_completion_timeout(&c,40)==0,
-			"a completed completion returns immediately");
+		check(wait_for_completion_timeout(&c,40)==0,"a completed completion returns immediately");
 	}
 
 	// 16. yielding with nothing else runnable has to come straight back
@@ -416,8 +367,7 @@ void sched_self_test(void){
 	if(t){
 		check(task_start(t)==0,"start the cancellable timed waiter");
 		check(wait_for_timed_waiter(t,40),"the timed waiter entered both queues");
-		check(wait_queue_wake_one(&timed_test_wq)==1,
-			"wake the timed waiter before its deadline");
+		check(wait_queue_wake_one(&timed_test_wq)==1,"wake the timed waiter before its deadline");
 		check(task_join(t,&code)==0&&code==0,"join the early-woken timed waiter");
 		task_msleep(100);
 		check(task_current()!=NULL,"the cancelled deadline left no stale task");
@@ -430,60 +380,42 @@ void sched_self_test(void){
 	 */
 	{
 		volatile unsigned ready=0,done=0;
-		multi_wait_args args={
-			.queues={&multi_wait_a,&multi_wait_b},
-			.ready=&ready,.done=&done,
-		};
+		multi_wait_args args={.queues={&multi_wait_a,&multi_wait_b},.ready=&ready,.done=&done};
 		t=task_create_kernel_ex("multi-wait",worker_multi_wait,&args,16,false);
 		check(t!=NULL,"create a multi-queue waiter");
 		if(t){
 			check(task_start(t)==0,"start the multi-queue waiter");
-			check(wait_for_atomic(&ready,1,100),
-				"the task subscribed to every wait queue");
-			check(wait_queue_wake_one(&multi_wait_b)==1,
-				"an event on the second queue wakes the task");
-			check(task_join(t,&code)==0&&code==0,
-				"the multi-queue waiter returned");
-			check(done==1&&wait_queue_is_empty(&multi_wait_a)&&
-				wait_queue_is_empty(&multi_wait_b),
-				"waking one source detached every subscription");
+			check(wait_for_atomic(&ready,1,100),"the task subscribed to every wait queue");
+			check(wait_queue_wake_one(&multi_wait_b)==1,"an event on the second queue wakes the task");
+			check(task_join(t,&code)==0&&code==0,"the multi-queue waiter returned");
+			check(
+				done==1&&wait_queue_is_empty(&multi_wait_a)&&wait_queue_is_empty(&multi_wait_b),
+				"waking one source detached every subscription"
+			);
 		}
 	}
 
 	/* A timeout uses the same all-subscription teardown path. */
 	{
 		volatile unsigned ready=0,done=0;
-		multi_wait_args args={
-			.queues={&multi_wait_a,&multi_wait_b},
-			.timeout_ms=40,.timed=true,.ready=&ready,.done=&done,
-		};
+		multi_wait_args args={.queues={&multi_wait_a,&multi_wait_b},.timeout_ms=40,.timed=true,.ready=&ready,.done=&done};
 		t=task_create_kernel_ex(
 			"multi-timeout",worker_multi_wait,&args,16,false
 		);
 		check(t!=NULL,"create a timed multi-queue waiter");
 		if(t){
 			check(task_start(t)==0,"start the timed multi-queue waiter");
-			check(wait_for_atomic(&ready,1,100),
-				"the timed task subscribed to every queue");
-			check(task_join(t,&code)==0&&code==0&&done==1,
-				"the multi-queue timeout expired");
-			check(wait_queue_is_empty(&multi_wait_a)&&
-				wait_queue_is_empty(&multi_wait_b),
-				"the timeout detached every subscription");
+			check(wait_for_atomic(&ready,1,100),"the timed task subscribed to every queue");
+			check(task_join(t,&code)==0&&code==0&&done==1,"the multi-queue timeout expired");
+			check(wait_queue_is_empty(&multi_wait_a)&&wait_queue_is_empty(&multi_wait_b),"the timeout detached every subscription");
 		}
 	}
 
 	/* Event wakeups select one exclusive epoll waiter; wake_all remains exact. */
 	{
 		volatile unsigned ready=0,done=0;
-		multi_wait_args a={
-			.queues={&multi_wait_a,&multi_wait_b},
-			.exclusive={true,false},.ready=&ready,.done=&done,
-		};
-		multi_wait_args b={
-			.queues={&multi_wait_a,&multi_wait_c},
-			.exclusive={true,false},.ready=&ready,.done=&done,
-		};
+		multi_wait_args a={.queues={&multi_wait_a,&multi_wait_b},.exclusive={true,false},.ready=&ready,.done=&done};
+		multi_wait_args b={.queues={&multi_wait_a,&multi_wait_c},.exclusive={true,false},.ready=&ready,.done=&done};
 		task*ta=task_create_kernel_ex(
 			"multi-exclusive-a",worker_multi_wait,&a,16,false
 		);
@@ -494,23 +426,17 @@ void sched_self_test(void){
 		if(ta&&tb){
 			bool started_a=task_start(ta)==0;
 			bool started_b=task_start(tb)==0;
-			check(started_a&&started_b,
-				"start exclusive multi-queue waiters");
+			check(started_a&&started_b,"start exclusive multi-queue waiters");
 			if(started_a&&started_b){
-				check(wait_for_atomic(&ready,2,100),
-					"both exclusive waiters subscribed");
-				check(wait_queue_wake(&multi_wait_a)==1,
-					"an event wakes one exclusive waiter");
-				check(wait_for_atomic(&done,1,100)&&done==1,
-					"only one exclusive waiter ran");
-				check(wait_queue_wake_all(&multi_wait_a)==1,
-					"wake_all releases the remaining exclusive waiter");
-				check(task_join(ta,NULL)==0&&task_join(tb,NULL)==0,
-					"join both exclusive waiters");
-				check(wait_queue_is_empty(&multi_wait_a)&&
-					wait_queue_is_empty(&multi_wait_b)&&
-					wait_queue_is_empty(&multi_wait_c),
-					"exclusive wakeups left no stale subscriptions");
+				check(wait_for_atomic(&ready,2,100),"both exclusive waiters subscribed");
+				check(wait_queue_wake(&multi_wait_a)==1,"an event wakes one exclusive waiter");
+				check(wait_for_atomic(&done,1,100)&&done==1,"only one exclusive waiter ran");
+				check(wait_queue_wake_all(&multi_wait_a)==1,"wake_all releases the remaining exclusive waiter");
+				check(task_join(ta,NULL)==0&&task_join(tb,NULL)==0,"join both exclusive waiters");
+				check(
+					wait_queue_is_empty(&multi_wait_a)&&wait_queue_is_empty(&multi_wait_b)&&wait_queue_is_empty(&multi_wait_c),
+					"exclusive wakeups left no stale subscriptions"
+				);
 			}else{
 				unsigned started=(started_a?1U:0U)+(started_b?1U:0U);
 				if(started)wait_for_atomic(&ready,started,100);
@@ -533,4 +459,7 @@ void sched_self_test(void){
 		"=== scheduler self test done: %d passed, %d failed ===",
 		passed,failed
 	);
+	return failed?EIO:0;
 }
+
+REGISTER_SELFTEST(scheduler,"scheduler","sched_selftest","scheduler self test",sched_self_test,SELFTEST_DEFAULT);

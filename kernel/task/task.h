@@ -22,19 +22,19 @@
 #include<errno.h>
 #include<stdio.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/timer.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/task.h>
-#include<kernel/memory.h>
-#include<kernel/filesystem.h>
-#include<kernel/fd.h>
-#include<kernel/vma.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/mm/memory.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/fd.h>
+#include<kernel/mm/vma.h>
 // after vma.h: signal_setup_mm is declared only once mm_struct exists
-#include<kernel/signal.h>
-#include<kernel/driver/cpu.h>
+#include<kernel/task/signal.h>
+#include<kernel/soc/cpu.h>
 
 /*
  * of_node is 24 bytes with or without HAVE_fdt (the fallback is char[24] and

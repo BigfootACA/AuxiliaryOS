@@ -14,6 +14,7 @@ extern void task_free(task*t);
 extern task*task_get(task*t);
 extern void task_put(task*t);
 extern task*task_current(void);
+extern void sched_request_resched(void);
 extern pid_t task_get_pid(task*t);
 extern struct file*task_get_cwd(task*t);
 extern const char*task_state_to_str(task_state st,const char*def);

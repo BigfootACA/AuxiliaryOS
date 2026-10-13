@@ -59,8 +59,11 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_exit         93
 #define SYS_exit_group   94
 #define SYS_set_tid_address 96
+#define SYS_futex        98
 #define SYS_nanosleep    101
+#define SYS_clock_settime 112
 #define SYS_clock_gettime 113
+#define SYS_clock_getres 114
 #define SYS_syslog       116
 #define SYS_sched_yield  124
 #define SYS_kill         129
@@ -71,14 +74,21 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_rt_sigprocmask 135
 #define SYS_rt_sigpending 136
 #define SYS_rt_sigreturn 139
+#define SYS_setpriority  140
+#define SYS_getpriority  141
 #define SYS_reboot       142
 #define SYS_setpgid      154
 #define SYS_getpgid      155
 #define SYS_getsid       156
 #define SYS_setsid       157
 #define SYS_uname        160
+#define SYS_getrusage    165
+#define SYS_gettimeofday 169
+#define SYS_settimeofday 170
+#define SYS_adjtimex     171
 #define SYS_getpid       172
 #define SYS_getppid      173
+#define SYS_gettid       178
 #define SYS_socket       198
 #define SYS_socketpair   199
 #define SYS_bind         200
@@ -94,6 +104,8 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_shutdown     210
 #define SYS_sendmsg      211
 #define SYS_recvmsg      212
+#define SYS_recvmmsg     243
+#define SYS_sendmmsg     269
 #define SYS_brk          214
 #define SYS_munmap       215
 #define SYS_mremap       216
@@ -104,8 +116,15 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_perf_event_open 241
 #define SYS_accept4      242
 #define SYS_wait4        260
+#define SYS_clock_adjtime 266
+#define SYS_getrandom     278
+#define SYS_clock_gettime64 403
+#define SYS_clock_settime64 404
+#define SYS_clock_adjtime64 405
+#define SYS_clock_getres_time64 406
 #define SYS_ppoll_time64 414
 #define SYS_epoll_pwait2 441
+#define SYS_recvmmsg_time64 417
 #define SYS_statmount    457
 #define SYS_listmount    458
 
@@ -122,6 +141,14 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_ppoll_time32_compat 65541
 #define SYS_epoll_create_compat 65542
 #define SYS_epoll_wait_compat 65543
+#define SYS_clock_settime32_compat 65544
+#define SYS_clock_gettime32_compat 65545
+#define SYS_clock_getres32_compat 65546
+#define SYS_adjtimex_time32_compat 65547
+#define SYS_clock_adjtime32_compat 65548
+#define SYS_gettimeofday32_compat 65549
+#define SYS_settimeofday32_compat 65550
+#define SYS_recvmmsg_time32_compat 65551
 
 #if defined(HAVE_intn_t)&&defined(HAVE_uintn_t)
 typedef intn_t(*syscall_fn)(
@@ -164,7 +191,9 @@ extern bool syscall_handle(cpu_context*ctx);
  */
 #define REGISTER_SYSCALL(_key,_nr,_name,_fn) \
 	static const syscall_entry syscall_entry_##_key={\
-		.number=(_nr),.name=(_name),.fn=(_fn)\
+		.number=(_nr),\
+		.name=(_name),\
+		.fn=(_fn)\
 	};\
 	INITDATA(syscall_##_key,INITDATA_SYSCALL,&syscall_entry_##_key)
 #endif

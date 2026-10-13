@@ -46,6 +46,11 @@ static void wait_queue_add_entry_mode_locked(
 	if(entry->owner==t)entry->exclusive=exclusive;
 }
 
+static uint64_t wait_queue_deadline(uint64_t timeout_ms){
+	uint64_t now=timer_read_milliseconds();
+	return timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+}
+
 void wait_queue_add_entry_locked(
 	wait_queue*wq,wait_queue_entry*entry,task*t
 ){
@@ -56,7 +61,7 @@ void wait_queue_add_entry_locked(
 	PANIC_IF(
 		t->node.prev||t->node.next,
 		"task %"FMT_64" (%s) has a stale scheduler link while waiting",
-		t->pid,t->name?:"(unnamed)"
+		(int64_t)t->pid,t->name?:"(unnamed)"
 	);
 	entry->queue=wq;
 	entry->owner=t;
@@ -113,13 +118,20 @@ int wait_queue_wake_all_locked(wait_queue*wq){
 	return wake_locked(wq,WAIT_WAKE_ALL);
 }
 
+static void wait_queue_wake_notify(int woken){
+	task*current;
+	if(woken<=0)return;
+	if((current=task_current())&&!current->is_idle)current->need_resched=true;
+	sched_notify();
+}
+
 int wait_queue_wake_one(wait_queue*wq){
 	int woken;
 	if(unlikely(!wq))RET(EINVAL);
 	sched_lock_acquire();
 	woken=wake_locked(wq,WAIT_WAKE_ONE);
 	sched_lock_release();
-	if(woken>0)sched_notify();
+	wait_queue_wake_notify(woken);
 	return woken;
 }
 
@@ -129,7 +141,7 @@ int wait_queue_wake(wait_queue*wq){
 	sched_lock_acquire();
 	woken=wake_locked(wq,WAIT_WAKE_EVENT);
 	sched_lock_release();
-	if(woken>0)sched_notify();
+	wait_queue_wake_notify(woken);
 	return woken;
 }
 
@@ -139,7 +151,7 @@ int wait_queue_wake_all(wait_queue*wq){
 	sched_lock_acquire();
 	woken=wait_queue_wake_all_locked(wq);
 	sched_lock_release();
-	if(woken>0)sched_notify();
+	wait_queue_wake_notify(woken);
 	return woken;
 }
 
@@ -164,8 +176,7 @@ int wait_queue_prepare_many_exclusive(
 		sched_lock_release();
 		return EINTR;
 	}
-	if(unlikely(t->queue_kind!=TASK_QUEUE_NONE||
-		!list_queue_empty(&t->wait_entries))){
+	if(unlikely(t->queue_kind!=TASK_QUEUE_NONE||!list_queue_empty(&t->wait_entries))){
 		sched_lock_release();
 		RET(EBUSY);
 	}
@@ -182,7 +193,7 @@ int wait_queue_prepare_many_exclusive(
 	);
 	if(!count)t->state=TASK_SLEEP;
 	if(timed){
-		t->wake_at=timer_read_milliseconds()+timeout_ms;
+		t->wake_at=wait_queue_deadline(timeout_ms);
 		if(unlikely(t->wake_at==0))t->wake_at=1;
 		sched_timed_add_locked(t);
 	}
@@ -236,12 +247,12 @@ int wait_queue_sleep_prepared(void){
 	PANIC_IF(
 		!list_queue_empty(&t->wait_entries)||t->timed_queued,
 		"task %"FMT_64" (%s) returned with stale wait subscriptions",
-		t->pid,t->name?:"(unnamed)"
+		(int64_t)t->pid,t->name?:"(unnamed)"
 	);
 	sched_lock_release();
+	sched_handoff_checkpoint();
 	return ret;
 }
-	sched_handoff_checkpoint();
 
 int wait_queue_wait(wait_queue*wq){
 	task*t;
@@ -290,6 +301,34 @@ int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard){
 	return 0;
 }
 
+int wait_queue_wait_guarded_timeout(
+	wait_queue*wq,spinlock*guard,uint64_t ms
+){
+	task*t;
+	uint64_t deadline;
+	if(unlikely(!wq||!guard||!ms))RET(EINVAL);
+	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))
+		return wait_queue_wait_guarded(wq,guard);
+	if(unlikely(!(t=task_current())))RET(ESRCH);
+	if(unlikely(t->is_idle))RET(EPERM);
+	deadline=wait_queue_deadline(ms);
+	sched_lock_acquire();
+	if(signal_pending(t)){
+		sched_lock_release();
+		return EINTR;
+	}
+	wait_queue_add_locked(wq,t);
+	t->wake_at=deadline?:1;
+	sched_timed_add_locked(t);
+	sched_lock_release();
+	spinlock_unlock(guard);
+	schedule();
+	spinlock_lock(guard);
+	if(signal_pending(t))return EINTR;
+	if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+	return 0;
+}
+
 /*
  * IRQ-facing completions need their condition lock masked as well as
  * sched_lock. Drop both masks before switching away, then reacquire the guard
@@ -321,17 +360,19 @@ int wait_queue_wait_guarded_irqsave_timeout(
 	wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t ms
 ){
 	task*t;
+	uint64_t deadline;
 	if(unlikely(!wq||!guard||!flags||ms==0))RET(EINVAL);
 	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))RET(ENOTSUP);
 	if(unlikely(!(t=task_current())))RET(ESRCH);
 	if(unlikely(t->is_idle))RET(EPERM);
+	deadline=wait_queue_deadline(ms);
 	sched_lock_acquire();
 	if(signal_pending(t)){
 		sched_lock_release();
 		return EINTR;
 	}
 	wait_queue_add_locked(wq,t);
-	t->wake_at=timer_read_milliseconds()+ms;
+	t->wake_at=deadline;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	sched_timed_add_locked(t);
 	sched_lock_release();
@@ -339,6 +380,7 @@ int wait_queue_wait_guarded_irqsave_timeout(
 	schedule();
 	*flags=spinlock_lock_irqsave(guard);
 	if(signal_pending(t))return EINTR;
+	if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
 	return 0;
 }
 
@@ -353,7 +395,7 @@ int wait_queue_wait_timeout(wait_queue*wq,uint64_t ms){
 	sched_lock_acquire();
 	wait_queue_add_locked(wq,t);
 	// the idle loop wakes us when the deadline passes, wake_at must not be 0
-	t->wake_at=timer_read_milliseconds()+ms;
+	t->wake_at=wait_queue_deadline(ms);
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	sched_timed_add_locked(t);
 	sched_lock_release();

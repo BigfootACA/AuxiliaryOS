@@ -17,12 +17,12 @@
 #include<reference/esr.h>
 #include<context.h>
 #include"task.h"
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/syscall.h>
-#include<kernel/reboot.h>
-#include<kernel/log.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+#include<kernel/core/reboot.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
 
 #define LINUX_REBOOT_MAGIC1       0xfee1deadU
 #define LINUX_REBOOT_MAGIC2       672274793U
@@ -90,20 +90,26 @@ static intn_t sys_reboot(
 }
 
 static int syslog_copy(uint64_t*cursor,uintn_t destination,size_t length){
-	char line[LOG_LINE_MAX];
+	char*line;
 	mm_struct*mm=system_mm();
 	size_t total=0,got;
-	int r;
+	int r,result;
 	if(!mm||(!destination&&length))return -EFAULT;
+	if(unlikely(!(line=malloc(LOG_LINE_MAX))))return -ENOMEM;
 	while(total<length){
-		r=log_read(cursor,line,MIN(sizeof(line),length-total),&got);
+		r=log_read(cursor,line,MIN((size_t)LOG_LINE_MAX,length-total),&got);
 		if(r==EAGAIN)break;
-		if(r!=0)return total?(int)total:-r;
-		if(got&&mm_copy_to_user(mm,destination+total,line,got)!=0)
-			return total?(int)total:-EFAULT;
+		if(r!=0){result=total?(int)total:-r;goto out;}
+		if(got&&mm_copy_to_user(mm,destination+total,line,got)!=0){
+			result=total?(int)total:-EFAULT;
+			goto out;
+		}
 		total+=got;
 	}
-	return (int)total;
+	result=(int)total;
+	out:
+	free(line);
+	return result;
 }
 
 /*
@@ -113,36 +119,45 @@ static int syslog_copy(uint64_t*cursor,uintn_t destination,size_t length){
  * reaching recent messages. Keep a sliding text window instead.
  */
 static int syslog_copy_recent(uintn_t destination,size_t length){
-	char line[LOG_LINE_MAX];
+	char*line;
 	mm_struct*mm=system_mm();
 	size_t capacity=MIN(length,(size_t)LOG_MAX_USAGE),formatted=0;
 	size_t total=0,got,skip,offset,copy;
 	uint64_t cursor=0,end;
-	int r;
+	int r,result;
 	if(!mm||(!destination&&length))return -EFAULT;
 	if(!capacity)return 0;
+	if(unlikely(!(line=malloc(LOG_LINE_MAX))))return -ENOMEM;
 	end=log_stored_bytes();
 	while(cursor<end){
-		r=log_read(&cursor,line,sizeof(line),&got);
+		r=log_read(&cursor,line,LOG_LINE_MAX,&got);
 		if(r==EAGAIN)break;
-		if(unlikely(r!=0))return -r;
+		if(unlikely(r!=0)){result=-r;goto out;}
 		if(unlikely(formatted>SIZE_MAX-got))formatted=SIZE_MAX;
 		else formatted+=got;
 	}
 	skip=formatted>capacity?formatted-capacity:0;
 	cursor=0;
 	while(cursor<end&&total<capacity){
-		r=log_read(&cursor,line,sizeof(line),&got);
+		r=log_read(&cursor,line,LOG_LINE_MAX,&got);
 		if(r==EAGAIN)break;
-		if(unlikely(r!=0))return total?(int)total:-r;
-		if(skip>=got){skip-=got;continue;}
+		if(unlikely(r!=0)){result=total?(int)total:-r;goto out;}
+		if(skip>=got){
+			skip-=got;
+			continue;
+		}
 		offset=skip,skip=0;
 		copy=MIN(got-offset,capacity-total);
-		if(copy&&mm_copy_to_user(mm,destination+total,line+offset,copy)!=0)
-			return total?(int)total:-EFAULT;
+		if(copy&&mm_copy_to_user(mm,destination+total,line+offset,copy)!=0){
+			result=total?(int)total:-EFAULT;
+			goto out;
+		}
 		total+=copy;
 	}
-	return (int)total;
+	result=(int)total;
+	out:
+	free(line);
+	return result;
 }
 
 static intn_t sys_syslog(

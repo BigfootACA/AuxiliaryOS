@@ -292,8 +292,8 @@ static void isolated_test(void){
 	vb=view(b,record.id);
 	if(!check(va&&vb,"same display endpoint publishes private GOP views"))goto done;
 	efi_display_backing*initial=(void*)mm_phys_to_virt(va->backing);
-	check(initial->mode.mode==0&&initial->info.width==4&&initial->mode.fb_size==64&&initial->mode.fb_base.uintn&&va->region,
-		"GOP has a complete initial mode and true physical framebuffer before any SetMode");
+	check(initial->mode.mode==0&&initial->info.width==4&&!initial->mode.fb_size&&!initial->mode.fb_base.uintn&&va->region&&
+		initial->info.format==PIXEL_BLT_ONLY,"a backend without native framebuffer handoff advertises a complete BLT-only GOP mode");
 	check(!fixture->mode_calls&&!display_surface_active(va->surface)&&!display_surface_active(vb->surface),
 		"background Runtime publication never switches hardware mode or foreground surfaces");
 	foreground_contention_test(fixture,a,va);
@@ -341,7 +341,8 @@ static void isolated_test(void){
 	args[1]=1;
 	args[2]=args[3]=0;
 	check(!efi_provider_invoke(a,EFI_PROVIDER_DISPLAY,EFI_DISPLAY_SET_MODE,args)&&public->protocol.mode==(void*)1&&
-		public->mode.fb_base.uintn==pa&&public->mode.fb_size==16,"mode patches remain writable without replacing private backing or physical address");
+		!public->mode.fb_base.uintn&&!public->mode.fb_size&&public->info.format==PIXEL_BLT_ONLY,
+		"mode patches remain writable without inventing a native framebuffer address");
 	(void)mm_copy_from_user(a->mm,&readback,pa,sizeof(readback));
 	check(!readback,"successful SetMode clears its visible framebuffer to black");
 	fixture->fail_mode=true;

@@ -19,15 +19,15 @@
 #include<string.h>
 #include<errno.h>
 #include<list.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/task.h>
-#include<kernel/memory.h>
-#include<kernel/filesystem.h>
-#include<kernel/fd.h>
-#include<kernel/vma.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/mm/memory.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/fd.h>
+#include<kernel/mm/vma.h>
 #include"task.h"
 
 static spinlock pid_lock=spinlock_initiator;
@@ -39,7 +39,9 @@ pid_t task_get_pid(task*t){
 }
 
 file*task_get_cwd(task*t){
-	return t&&t->cwd?file_ref(t->cwd):NULL;
+	if(t&&t->cwd)
+		return file_ref(t->cwd);
+	return NULL;
 }
 
 pid_t task_assign_pid(void){
@@ -95,6 +97,7 @@ task*task_new(void){
 		EPRET(EAGAIN);
 	}
 	t->pid=pid;
+	t->tgid=pid;
 	cur=task_current();
 	if(cur&&!cur->is_idle){
 		t->ppid=cur->pid;
@@ -107,6 +110,7 @@ task*task_new(void){
 task*task_new_idle(void){
 	task*t=task_alloc();
 	if(t)t->pid=0;
+	if(t)t->tgid=0;
 	return t;
 }
 
@@ -195,14 +199,14 @@ void task_free(task*t){
 	PANIC_IF(
 		t->oncpu!=NULL,
 		"releasing task %"FMT_64" (%s) while it is still on a cpu",
-		t->pid,t->name?:"(unnamed)"
+		(int64_t)t->pid,t->name?:"(unnamed)"
 	);
 	PANIC_IF(
 		t->queue_kind!=TASK_QUEUE_NONE||
 		t->node.prev!=NULL||t->node.next!=NULL||
 		!list_queue_empty(&t->wait_entries),
 		"releasing task %"FMT_64" (%s) while it is still on a queue",
-		t->pid,t->name?:"(unnamed)"
+		(int64_t)t->pid,t->name?:"(unnamed)"
 	);
 	task_put(t);
 }
@@ -281,7 +285,7 @@ noreturn void task_entry_trampoline(void){
 	runnable_t*entry;
 	t=task_current();
 	PANIC_IF(!t,"task trampoline started without a current task");
-	log_verbose("task %"FMT_64" (%s) started",t->pid,t->name?:"(unnamed)");
+	log_verbose("task %"FMT_64" (%s) started",(int64_t)t->pid,t->name?:"(unnamed)");
 	if(likely((entry=t->entrypoint)))ret=entry(t->arg);
 	task_exit(ret);
 }
