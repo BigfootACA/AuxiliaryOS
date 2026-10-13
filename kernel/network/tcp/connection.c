@@ -304,7 +304,7 @@ int tcp_passive_open(
 	child->snd_nxt=iss;
 	receive_window=tcp_syn_receive_window_locked(child);
 	synack=tcp_segment_new_scaled(
-		flow,iss,child->rcv_nxt,TH_SYN|TH_ACK,receive_window,child->local_mss,
+		&output_flow,iss,child->rcv_nxt,TH_SYN|TH_ACK,receive_window,child->local_mss,
 		child->window_scale_enabled?child->rcv_wscale:TCP_WINDOW_SCALE_NONE,NULL,0
 	);
 	if(unlikely(!synack)){

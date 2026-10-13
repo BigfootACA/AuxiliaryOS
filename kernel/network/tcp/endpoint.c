@@ -662,28 +662,30 @@ void tcp_tx_mark_transmitted_locked(
 	tcp_endpoint*endpoint,tcp_tx_segment*segment
 ){
 	uint64_t now;
-	if(!endpoint||!segment)return;
-	if(segment->queued&&!segment->transmitted){
-		now=timer_read_milliseconds();
+	if(!endpoint||!segment||segment->transmitted)return;
+	now=timer_read_milliseconds();
+	/* Loopback can ACK and retire the segment before this completion runs.
+	 * Still count a successful first transmission even when !queued. */
+	if(segment->queued){
 		tcp_rate_segment_sent_time_locked(
 			endpoint,segment,now,segment->sequence==endpoint->snd_una
 		);
 		segment->transmit_started_ms=now;
 		segment->deadline=segment->rto_ms>UINT64_MAX-now?
 			UINT64_MAX:now+segment->rto_ms;
-		segment->transmitted=true;
 		segment->corked=false;
 		segment->nagle_pending=false;
 		endpoint->notsent_bytes=endpoint->notsent_bytes>=segment->payload_length?
 			endpoint->notsent_bytes-segment->payload_length:0;
 		if(segment->payload_length)
 			tcp_rate_check_app_limited_locked(endpoint);
-		tcp_output_account_locked(endpoint,segment->payload_length);
 		tcp_tx_output_retry_clear_locked(endpoint,segment);
-		if(segment->payload_length)endpoint->last_data_sent_ms=now;
 		wait_queue_wake_all(&endpoint->write_wait);
 		wait_queue_wake(&tcp_timer_wait);
 	}
+	segment->transmitted=true;
+	if(segment->payload_length)endpoint->last_data_sent_ms=now;
+	tcp_output_account_locked(endpoint,segment->payload_length);
 }
 
 void tcp_tx_initial_output_result_locked(
