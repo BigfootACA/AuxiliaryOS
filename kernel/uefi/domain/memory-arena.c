@@ -84,7 +84,8 @@ efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,
 	memzero(arena,sizeof(*arena));
 	/* Claim the physical run before allocating record pages, so bookkeeping
 	 * cannot consume a page inside the caller's exact target. */
-	arena->memory=mm_pinned_alloc_range(&request);
+	if(allocation==allocate_address)arena->memory=mm_pinned_alloc_range_compact(&request);
+	else arena->memory=mm_pinned_alloc_range(&request);
 	if(!arena->memory&&request.pages!=pages){
 		request.pages=pages;
 		arena->memory=mm_pinned_alloc_range(&request);
