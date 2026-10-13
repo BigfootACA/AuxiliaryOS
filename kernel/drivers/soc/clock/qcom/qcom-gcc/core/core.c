@@ -1,0 +1,405 @@
+#define TAG "qcom-gcc"
+#include"qcom-gcc-private.h"
+
+const qcom_gcc_profile*qcom_gcc_find_profile(const qcom_gcc_profile_group*group,const char*compatible){
+	if(unlikely(!group||!group->profiles||!compatible))return NULL;
+	for(unsigned index=0;index<group->count;index++){
+		const qcom_gcc_profile*profile=group->profiles[index];
+		if(profile&&profile->compatible&&strcmp(profile->compatible,compatible)==0)return profile;
+	}
+	return NULL;
+}
+
+const qcom_gcc_profile*qcom_gcc_find_compatible_profile(const qcom_gcc_profile_group*group,const char*compatible){
+	const char*profile_compatible=compatible;
+	if(!compatible)return NULL;
+	if(
+		strcmp(compatible,"qcom,gcc-sdm845-v2")==0||
+		strcmp(compatible,"qcom,gcc-sdm845-v2.1")==0
+	)profile_compatible="qcom,gcc-sdm845";
+	else if(
+		strcmp(compatible,"qcom,dispcc-sdm845")==0||
+		strcmp(compatible,"qcom,dispcc-sdm845-v2")==0
+	)profile_compatible="qcom,sdm845-dispcc";
+	return qcom_gcc_find_profile(group,profile_compatible);
+}
+
+static int qcom_gcc_sdm845_downstream_clock_id(unsigned id,unsigned*internal){
+	if(unlikely(!internal))return EINVAL;
+	if(id>=6U&&id<=21U)*internal=id-6U;
+	else if(id==22U)*internal=185U;
+	else if(id==23U)*internal=186U;
+	else if(id>=24U&&id<=166U)*internal=id-8U;
+	else if(id==167U)*internal=160U;
+	else if(id==168U)*internal=159U;
+	else if(id>=169U&&id<=175U)*internal=id-8U;
+	else if(id>=176U&&id<=181U)*internal=id+18U;
+	else if(id>=182U&&id<=183U)*internal=id+10U;
+	else if(id>=184U&&id<=185U)*internal=id+16U;
+	else if(id>=186U&&id<=202U)*internal=id-18U;
+	else return ENOENT;
+	return 0;
+}
+
+static int qcom_gcc_sdm845_downstream_disp_clock_id(unsigned id,unsigned*internal){
+	if(unlikely(!internal))return EINVAL;
+	if(id<=7U)*internal=id;
+	else if(id<=18U)*internal=id+20U;
+	else if(id<=29U)*internal=id-11U;
+	else if(id<=31U)return ENOENT;
+	else if(id<=40U)*internal=id-13U;
+	else return ENOENT;
+	return 0;
+}
+
+clk_hw*qcom_gcc_xlate(clk_provider*provider,const uint32_t*args,unsigned count){
+	qcom_gcc_data*data;
+	const char*compatible;
+	bool downstream;
+	unsigned id,internal;
+	if(unlikely(!provider||!provider->dev||count!=provider->clock_cells))return NULL;
+	data=provider->dev->data;
+	if(unlikely(!data||!data->profile||!data->hws))return NULL;
+	compatible=provider->dev->of.match?provider->dev->of.match->compatible:NULL;
+	downstream=compatible&&(
+		strcmp(compatible,"qcom,gcc-sdm845-v2")==0||
+		strcmp(compatible,"qcom,gcc-sdm845-v2.1")==0
+	);
+	id=count?args[0]:0U;
+	internal=id;
+	if(downstream&&qcom_gcc_sdm845_downstream_clock_id(id,&internal)!=0)return NULL;
+	downstream=compatible&&(
+		strcmp(compatible,"qcom,dispcc-sdm845")==0||
+		strcmp(compatible,"qcom,dispcc-sdm845-v2")==0
+	);
+	if(downstream&&qcom_gcc_sdm845_downstream_disp_clock_id(id,&internal)!=0)return NULL;
+	return internal<data->profile->num_clocks?data->hws[internal]:NULL;
+}
+
+uint32_t qcom_mask(unsigned width){
+	return width>=32U?UINT32_MAX:(width?BIT(width)-1U:0U);
+}
+
+int qcom_gcc_check_reg(qcom_gcc_data*data,uint8_t bank,uint32_t reg){
+	qcom_gcc_bank*region;
+	if(unlikely(!data||!data->banks||bank>=data->num_banks||(reg&3U)))
+		return EINVAL;
+	region=&data->banks[bank];
+	if(unlikely(!region->base||reg>region->size||sizeof(uint32_t)>region->size-reg))return ERANGE;
+	return 0;
+}
+
+int qcom_gcc_read(qcom_gcc_data*data,uint8_t bank,uint32_t reg,uint32_t*value){
+	int r;
+	if(unlikely(!value))return EINVAL;
+	if((r=qcom_gcc_check_reg(data,bank,reg))!=0)return r;
+	*value=mmio_read32(data->banks[bank].base+reg);
+	return 0;
+}
+
+int qcom_gcc_write(qcom_gcc_data*data,uint8_t bank,uint32_t reg,uint32_t value){
+	int r;
+	if((r=qcom_gcc_check_reg(data,bank,reg))!=0)return r;
+	spinlock_lock(&data->lock);
+	mmio_write32(data->banks[bank].base+reg,value);
+	(void)mmio_read32(data->banks[bank].base+reg);
+	spinlock_unlock(&data->lock);
+	return 0;
+}
+
+int qcom_gcc_update(qcom_gcc_data*data,uint8_t bank,uint32_t reg,uint32_t mask,uint32_t value){
+	uint32_t old;
+	int r;
+	if(!mask)return 0;
+	if((r=qcom_gcc_check_reg(data,bank,reg))!=0)return r;
+	spinlock_lock(&data->lock);
+	old=mmio_read32(data->banks[bank].base+reg);
+	mmio_write32(data->banks[bank].base+reg,(old&~mask)|(value&mask));
+	(void)mmio_read32(data->banks[bank].base+reg);
+	spinlock_unlock(&data->lock);
+	return 0;
+}
+
+qcom_gcc_clock*qcom_clock(clk_hw*hw){
+	return hw?hw->private:NULL;
+}
+
+const qcom_gcc_parent_desc*qcom_parent_desc(qcom_gcc_clock*clock,unsigned index){
+	const qcom_gcc_clock_desc*desc;
+	const qcom_gcc_profile*profile;
+	unsigned position;
+	if(!clock||!clock->owner||(desc=clock->desc)==NULL||!(profile=clock->owner->profile)||index>=desc->parent_count)return NULL;
+	position=(unsigned)desc->parent_start+index;
+	return position<profile->num_parents?&profile->parents[position]:NULL;
+}
+
+clk_hw*qcom_parent_resolve(qcom_gcc_clock*clock,unsigned index){
+	const qcom_gcc_parent_desc*parent;
+	qcom_gcc_data*data;
+	clk*handle=NULL;
+	clk_hw*hw=NULL;
+	int saved_errno=errno;
+	if(!clock||(data=clock->owner)==NULL||index>=clock->desc->parent_count||!clock->parent_hws||!clock->parent_handles)return NULL;
+	if(clock->parent_hws[index])return clock->parent_hws[index];
+	if(!(parent=qcom_parent_desc(clock,index)))return NULL;
+	if(parent->internal>=0&&(unsigned)parent->internal<data->profile->num_clocks)
+		hw=data->hws[parent->internal];
+	else if(parent->input>=0)
+		handle=clk_get_index(data->dev,(unsigned)parent->input);
+	else if(parent->name&&*parent->name)
+		handle=clk_get_optional(data->dev,parent->name);
+	if(handle)hw=handle->hw;
+	if(!hw&&parent->name&&*parent->name)hw=clk_hw_get_by_name(parent->name);
+	if(hw){
+		clock->parent_hws[index]=hw;
+		clock->parent_handles[index]=handle;
+	}else if(handle)clk_put(handle);
+	errno=saved_errno;
+	return hw;
+}
+
+bool qcom_is_rcg(uint8_t type){
+	return type>=QCOM_CLK_RCG2&&type<=QCOM_CLK_RCG2_DP;
+}
+
+static int qcom_branch_hwcg_enabled(qcom_gcc_clock*clock,bool*enabled){
+	const qcom_gcc_clock_desc*desc;
+	uint32_t value;
+	int r;
+	if(unlikely(!clock||!clock->owner||(desc=clock->desc)==NULL||!enabled))
+		return EINVAL;
+	*enabled=false;
+	if(!desc->hwcg_reg)return 0;
+	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->hwcg_reg,&value))!=0)
+		return r;
+	*enabled=!!(value&BIT(desc->hwcg_bit));
+	return 0;
+}
+
+static int qcom_branch_status(qcom_gcc_clock*clock,bool enabling,bool*done){
+	const qcom_gcc_clock_desc*desc;
+	uint32_t value,clock_off;
+	bool invert;
+	int r;
+	if(unlikely(!clock||!clock->owner||(desc=clock->desc)==NULL||!done))
+		return EINVAL;
+	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->halt_reg,&value))!=0)
+		return r;
+	invert=!!(desc->halt_check&QCOM_BRANCH_HALT_ENABLE);
+	if(desc->branch_mode==QCOM_BRANCH_MODE_STATUS){
+		bool halted=!!(value&BIT(desc->halt_bit));
+		if(invert)halted=!halted;
+		*done=halted==!enabling;
+		return 0;
+	}
+	if(desc->branch_mode!=QCOM_BRANCH_MODE_STATUS2)return EINVAL;
+	clock_off=value&QCOM_BRANCH_CLK_OFF;
+	if(enabling){
+		*done=clock_off==(invert?QCOM_BRANCH_CLK_OFF:0U)||
+			((value&QCOM_BRANCH_NOC_FSM_STATUS)>>28)==
+			QCOM_BRANCH_FSM_STATUS_ON;
+	}else *done=clock_off==(invert?0U:QCOM_BRANCH_CLK_OFF);
+	return 0;
+}
+
+static int qcom_branch_wait(qcom_gcc_clock*clock,bool enabling){
+	const qcom_gcc_clock_desc*desc;
+	bool done,hwcg,voted;
+	int r;
+	if(unlikely(!clock||(desc=clock->desc)==NULL))return EINVAL;
+	if(desc->branch_mode==QCOM_BRANCH_MODE_SIMPLE)return 0;
+	if((r=qcom_branch_hwcg_enabled(clock,&hwcg))!=0)return r;
+	if(desc->halt_check==QCOM_BRANCH_HALT_SKIP||hwcg)return 0;
+	voted=!!(desc->halt_check&QCOM_BRANCH_VOTED);
+	if(desc->halt_check==QCOM_BRANCH_HALT_DELAY||(!enabling&&voted)){
+		usleep(10);
+		return 0;
+	}
+	if(desc->halt_check!=QCOM_BRANCH_HALT&&desc->halt_check!=QCOM_BRANCH_HALT_ENABLE&&!(enabling&&voted))return 0;
+	for(unsigned timeout=0;timeout<200U;timeout++){
+		if((r=qcom_branch_status(clock,enabling,&done))!=0)return r;
+		if(done)return 0;
+		usleep(1);
+	}
+	return EBUSY;
+}
+
+int qcom_branch_enable(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	int r;
+	if(unlikely(!clock||!clock->owner||!clock->desc))return EINVAL;
+	if(clock->desc->type==QCOM_CLK_PHY_MUX)
+		return qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,0);
+	if((r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,clock->desc->mask)))return r;
+	return qcom_branch_wait(clock,true);
+}
+
+void qcom_branch_disable(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	if(!clock||!clock->owner||!clock->desc||(clock->desc->flags&QCOM_CLK_NO_DISABLE))return;
+	if(clock->desc->type==QCOM_CLK_PHY_MUX)
+		(void)qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,2U);
+	else{
+		int r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,clock->desc->mask,0);
+		if(!r)r=qcom_branch_wait(clock,false);
+		if(r)dev_warn(clock->owner->dev,"%s failed to halt: %s",clock->desc->name,strerror(r));
+	}
+}
+
+int qcom_branch_is_enabled(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	uint32_t value;
+	int r;
+	if(unlikely(!clock||!clock->owner||!clock->desc))return EINVAL;
+	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg,&value)))return r;
+	if(clock->desc->type==QCOM_CLK_PHY_MUX)
+		return (value&clock->desc->mask)==0;
+	return (value&clock->desc->mask)==clock->desc->mask;
+}
+
+uint64_t qcom_parent_rate(clk_hw*hw,uint64_t parent_rate){
+	(void)hw;
+	return parent_rate;
+}
+
+const qcom_gcc_rate*qcom_rcg_find_rate(qcom_gcc_clock*clock,uint64_t wanted){
+	const qcom_gcc_clock_desc*desc=clock->desc;
+	const qcom_gcc_profile*profile=clock->owner->profile;
+	const qcom_gcc_rate*last=NULL;
+	unsigned end=(unsigned)desc->rate_start+desc->rate_count;
+	if(end>profile->num_rates)return NULL;
+	if(desc->flags&QCOM_CLK_RCG_FLOOR){
+		for(unsigned index=desc->rate_start;index<end;index++){
+			const qcom_gcc_rate*rate=&profile->rates[index];
+			if(rate->rate>wanted)break;
+			last=rate;
+		}
+		return last;
+	}
+	for(unsigned index=desc->rate_start;index<end;index++){
+		const qcom_gcc_rate*rate=&profile->rates[index];
+		last=rate;
+		if(rate->rate>=wanted)return rate;
+	}
+	return last;
+}
+
+bool qcom_rcg_shared(qcom_gcc_clock*clock){
+	return clock&&clock->desc&&!!(clock->desc->flags&QCOM_CLK_RCG_SHARED);
+}
+
+int qcom_rcg_is_enabled(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	uint32_t command;
+	int r;
+	if(unlikely(!clock||!clock->owner||!clock->desc))return EINVAL;
+	if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg,&command)))return r;
+	return !(command&QCOM_RCG_CMD_ROOT_OFF);
+}
+
+int qcom_rcg_wait_update(qcom_gcc_clock*clock){
+	const qcom_gcc_clock_desc*desc=clock->desc;
+	uint32_t command;
+	int r;
+	for(unsigned timeout=0;timeout<500U;timeout++){
+		if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg,&command)))return r;
+		if(!(command&QCOM_RCG_CMD_UPDATE))return 0;
+		usleep(1);
+	}
+	return ETIMEDOUT;
+}
+
+int qcom_rcg_force_enable(qcom_gcc_clock*clock){
+	int enabled,r;
+	if(unlikely(!clock||!clock->owner||!clock->desc))return EINVAL;
+	if((r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,QCOM_RCG_CMD_ROOT_EN,QCOM_RCG_CMD_ROOT_EN)))return r;
+	for(unsigned timeout=0;timeout<500U;timeout++){
+		enabled=qcom_rcg_is_enabled(&clock->hw);
+		if(enabled!=0&&enabled!=1){
+			r=enabled;
+			goto fail;
+		}
+		if(enabled)return 0;
+		usleep(1);
+	}
+	r=ETIMEDOUT;
+fail:
+	(void)qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,QCOM_RCG_CMD_ROOT_EN,0);
+	return r;
+}
+
+int qcom_rcg_clear_force_enable(qcom_gcc_clock*clock){
+	if(unlikely(!clock||!clock->owner||!clock->desc))return EINVAL;
+	return qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,QCOM_RCG_CMD_ROOT_EN,0);
+}
+
+int qcom_rcg_commit_cfg(qcom_gcc_clock*clock,uint32_t cfg,bool force){
+	const qcom_gcc_clock_desc*desc;
+	qcom_gcc_data*data;
+	int clear,r;
+	if(unlikely(!clock||(data=clock->owner)==NULL||(desc=clock->desc)==NULL))
+		return EINVAL;
+	if(qcom_gcc_check_reg(data,desc->bank,desc->reg+QCOM_RCG_CFG_REG)!=0)
+		return ERANGE;
+	if(force&&(r=qcom_rcg_force_enable(clock))!=0)return r;
+	spinlock_lock(&data->lock);
+	mmio_write32(data->banks[desc->bank].base+desc->reg+QCOM_RCG_CFG_REG,cfg);
+	mmio_write32(data->banks[desc->bank].base+desc->reg,mmio_read32(data->banks[desc->bank].base+desc->reg)|QCOM_RCG_CMD_UPDATE);
+	spinlock_unlock(&data->lock);
+	r=qcom_rcg_wait_update(clock);
+	if(force){
+		clear=qcom_rcg_clear_force_enable(clock);
+		if(!r)r=clear;
+	}
+	return r;
+}
+
+static int qcom_rcg_park(qcom_gcc_clock*clock){
+	const qcom_gcc_clock_desc*desc;
+	uint32_t cfg;
+	int r;
+	if(unlikely(!clock||(desc=clock->desc)==NULL))return EINVAL;
+	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&cfg)))return r;
+	clock->parked_cfg=cfg;
+	clock->parked_valid=true;
+	if((r=qcom_rcg_commit_cfg(clock,(uint32_t)desc->safe_src<<8,true))==0)
+		clock->parked=true;
+	return r;
+}
+
+int qcom_rcg_initialize(qcom_gcc_clock*clock){
+	const qcom_gcc_clock_desc*desc;
+	uint32_t value;
+	int r;
+	if(unlikely(!clock||!clock->owner||(desc=clock->desc)==NULL||!qcom_is_rcg(desc->type)))return EINVAL;
+	if(desc->flags&QCOM_CLK_DFS){
+		if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_DFS_CMD_OFFSET,&value)))return r;
+		clock->dfs_enabled=!!(value&QCOM_RCG_DFS_ENABLE);
+	}
+	if(clock->dfs_enabled||!qcom_rcg_shared(clock))return 0;
+	if(desc->flags&QCOM_CLK_RCG_NO_INIT_PARK){
+		if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&clock->parked_cfg)))return r;
+		clock->parked_valid=true;
+		clock->parked=true;
+		return 0;
+	}
+	return qcom_rcg_park(clock);
+}
+
+int qcom_rcg_enable(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	int r;
+	if(!qcom_rcg_shared(clock))return 0;
+	if(unlikely(!clock->parked_valid))return EINVAL;
+	if((r=qcom_rcg_commit_cfg(clock,clock->parked_cfg,true))==0)
+		clock->parked=false;
+	return r;
+}
+
+void qcom_rcg_disable(clk_hw*hw){
+	qcom_gcc_clock*clock=qcom_clock(hw);
+	int r;
+	if(!qcom_rcg_shared(clock))return;
+	if((r=qcom_rcg_park(clock))!=0)
+		dev_warn(clock->owner->dev,"%s failed to park: %s",clock->desc->name,strerror(r));
+}

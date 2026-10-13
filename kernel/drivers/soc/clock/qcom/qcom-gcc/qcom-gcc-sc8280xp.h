@@ -1,0 +1,6 @@
+#ifndef KERNEL_DRIVERS_SOC_CLOCK_QCOM_QCOM_GCC_SC8280XP_H
+#define KERNEL_DRIVERS_SOC_CLOCK_QCOM_QCOM_GCC_SC8280XP_H
+
+#include "qcom-gcc-sc8280xp/profile.h"
+
+#endif

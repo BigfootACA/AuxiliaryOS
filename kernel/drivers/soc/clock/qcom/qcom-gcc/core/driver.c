@@ -1,0 +1,238 @@
+#define TAG "qcom-gcc"
+#include"qcom-gcc-private.h"
+
+static int qcom_gcc_probe(device*dev){
+	qcom_gcc_data*data;
+	const qcom_gcc_profile_group*group;
+	const qcom_gcc_profile*profile;
+	device_mem*resource;
+	bool provider_registered=false,reset_registered=false;
+	int r;
+	if(unlikely(!dev||(data=dev->data)==NULL||!dev->of.match||(group=dev->of.match->data)==NULL||!dev->res))RET(EINVAL);
+	profile=qcom_gcc_find_compatible_profile(group,dev->of.match->compatible);
+	if(unlikely(!profile))RET(ENODEV);
+	memset(data,0,sizeof(*data));
+	data->dev=dev;
+	data->profile=profile;
+	spinlock_init(&data->lock);
+	if(!profile->num_banks){
+		r=EINVAL;
+		goto fail;
+	}
+	if(!(data->banks=zalloc(sizeof(*data->banks)*profile->num_banks)))
+		goto no_memory;
+	data->num_banks=profile->num_banks;
+	resource=dev->res;
+	for(unsigned bank=0;bank<profile->num_banks;bank++){
+		if(!resource){
+			r=ENODEV;
+			goto fail;
+		}
+		if(resource->length>SIZE_MAX||resource->base>(uint64_t)(uintptr_t)-1){
+			r=EOVERFLOW;
+			goto fail;
+		}
+		if(resource->length<sizeof(uint32_t)){
+			r=ERANGE;
+			goto fail;
+		}
+		data->banks[bank]=(qcom_gcc_bank){
+			.base=(uint8_t*)(uintptr_t)resource->base,
+			.size=(size_t)resource->length,
+		};
+		resource=resource->next;
+	}
+	if((r=qcom_gcc_validate(data))!=0)goto fail;
+	if((r=qcom_gcc_initialize(data))!=0)goto fail;
+	if(profile->num_clocks){
+		data->clocks=zalloc(sizeof(*data->clocks)*profile->num_clocks);
+		data->hws=zalloc(sizeof(*data->hws)*profile->num_clocks);
+		data->registered_hws=zalloc(sizeof(*data->registered_hws)*profile->num_clocks);
+		if(!data->clocks||!data->hws||!data->registered_hws)goto no_memory;
+	}
+	for(unsigned id=0;id<profile->num_clocks;id++){
+		const qcom_gcc_clock_desc*desc=&profile->clocks[id];
+		qcom_gcc_clock*clock=&data->clocks[id];
+		if(!desc->name)continue;
+		clock->owner=data;
+		clock->desc=desc;
+		clock->hw=(clk_hw){.name=desc->name,.ops=qcom_clock_ops(desc->type),.private=clock};
+		data->hws[id]=&clock->hw;
+	}
+	for(unsigned id=0;id<profile->num_clocks;id++)if(data->hws[id]){
+		const qcom_gcc_clock_desc*desc=&profile->clocks[id];
+		qcom_gcc_clock*clock=&data->clocks[id];
+		clk_hw*hw=data->hws[id];
+		if(desc->parent_count){
+			clock->parent_handles=zalloc(sizeof(*clock->parent_handles)*desc->parent_count);
+			clock->parent_hws=zalloc(sizeof(*clock->parent_hws)*desc->parent_count);
+			if(!clock->parent_handles||!clock->parent_hws)goto no_memory_fail;
+			hw->parents=clock->parent_hws;
+			hw->num_parents=desc->parent_count;
+			for(unsigned index=0;index<desc->parent_count;index++)
+				(void)qcom_parent_resolve(clock,index);
+		}
+		if(qcom_is_rcg(desc->type)&&(r=qcom_rcg_initialize(clock))!=0)
+			goto fail;
+		if((desc->flags&QCOM_CLK_RATE_PARENT)&&desc->type!=QCOM_CLK_RCG2)
+			hw->flags|=CLK_SET_RATE_PARENT;
+		if((r=clk_hw_register(hw))!=0)goto fail;
+		data->registered_hws[data->registered_count++]=hw;
+	}
+	if(profile->num_clocks){
+		data->clock_provider=(clk_provider){
+			.dev=dev,
+			.clocks=data->hws,
+			.num_clocks=profile->num_clocks,
+			.clock_cells=1,
+			.xlate=qcom_gcc_xlate,
+		};
+		if((r=clk_provider_register(&data->clock_provider))!=0)goto fail;
+		provider_registered=true;
+	}
+	if(profile->num_resets){
+		data->reset=(reset_controller){.dev=dev,.ops=&qcom_reset_ops,.count=profile->num_resets,.private=data};
+		if((r=reset_controller_register(&data->reset))!=0)goto fail;
+		reset_registered=true;
+	}
+	if(profile->num_gdscs){
+		data->parent_domain=power_domain_get_index(dev,0);
+		if(!data->parent_domain&&errno&&errno!=ENOENT&&errno!=ENODEV){
+			r=errno;
+			goto fail;
+		}
+		errno=0;
+		data->domains=zalloc(sizeof(*data->domains)*profile->num_gdscs);
+		data->domain_slots=zalloc(sizeof(*data->domain_slots)*profile->num_gdscs);
+		if(!data->domains||!data->domain_slots)goto no_memory_fail;
+		for(unsigned id=0;id<profile->num_gdscs;id++){
+			const qcom_gcc_gdsc_desc*desc=&profile->gdscs[id];
+			qcom_gcc_domain*gdsc=&data->domains[id];
+			if(!desc->name)continue;
+			gdsc->owner=data;
+			gdsc->desc=desc;
+			if(desc->supply){
+				gdsc->supply=regulator_get_optional(dev,desc->supply);
+				if(!gdsc->supply&&errno){
+					r=errno;
+					goto fail;
+				}
+			}
+			gdsc->domain=(power_domain){.name=desc->name,.id=id,.ops=&qcom_gdsc_ops,.private=gdsc};
+			data->domain_slots[id]=&gdsc->domain;
+		}
+		for(unsigned id=0;id<profile->num_gdscs;id++){
+			const qcom_gcc_gdsc_desc*desc=&profile->gdscs[id];
+			qcom_gcc_domain*gdsc=&data->domains[id];
+			power_domain*parent=NULL;
+			if(!desc->name)continue;
+			if(desc->parent>=0)parent=data->domain_slots[desc->parent];
+			else if(data->parent_domain)parent=data->parent_domain->domain;
+			if(parent&&(r=power_domain_add_parent(&gdsc->domain,parent))!=0)
+				goto fail;
+			if((r=qcom_gdsc_initialize(gdsc))!=0)goto fail;
+		}
+		data->domain_provider=(power_domain_provider){
+			.dev=dev,
+			.domains=data->domain_slots,
+			.num_domains=profile->num_gdscs,
+			.power_domain_cells=1,
+			.xlate=power_domain_simple_xlate,
+		};
+		if((r=power_domain_provider_register(&data->domain_provider))!=0)goto fail;
+	}
+	dev_info(
+		dev,"%s: %u clocks, %u resets, %u power domains",
+		profile->compatible,profile->num_clocks,profile->num_resets,
+		profile->num_gdscs
+	);
+	return 0;
+no_memory_fail:
+	r=ENOMEM;
+	goto fail;
+no_memory:
+	r=ENOMEM;
+	fail:
+	{
+		int cleanup=qcom_gcc_release(data,provider_registered,reset_registered,data->domain_provider.registered);
+		if(cleanup){
+			data->probe_cleanup_pending=true;
+			dev->remove_pending=true;
+			r=cleanup;
+		}
+	}
+	return r;
+}
+
+static int qcom_gcc_remove(device*dev){
+	qcom_gcc_data*data=dev?dev->data:NULL;
+	int r;
+	if(unlikely(!data||!data->profile))return EINVAL;
+	if(!data->probe_cleanup_pending)
+		for(unsigned id=0;data->domains&&id<data->profile->num_gdscs;id++)
+			if(data->domains[id].supply_enabled)return EBUSY;
+	r=qcom_gcc_release(data,data->clock_provider.registered,data->reset.registered,data->domain_provider.registered);
+	if(!r)data->probe_cleanup_pending=false;
+	return r;
+}
+
+static const of_match qcom_gcc_of_match[]={
+	{"qcom,gcc-sdm670",&qcom_gcc_sdm670_profiles},
+	{"qcom,gcc-sdm845",&qcom_gcc_sdm845_profiles},
+	{"qcom,gcc-sdm845-v2",&qcom_gcc_sdm845_profiles},
+	{"qcom,gcc-sdm845-v2.1",&qcom_gcc_sdm845_profiles},
+	{"qcom,gcc-sc7280",&qcom_gcc_sc7280_profiles},
+	{"qcom,gcc-sc8280xp",&qcom_gcc_sc8280xp_profiles},
+	{"qcom,gcc-sm8250",&qcom_gcc_sm8250_profiles},
+	{"qcom,sm8750-gcc",&qcom_gcc_sm8750_profiles},
+	{"qcom,sc8180x-dispcc",&qcom_gcc_display_profiles},
+	{"qcom,sm8150-dispcc",&qcom_gcc_display_profiles},
+	{"qcom,sm8250-dispcc",&qcom_gcc_display_profiles},
+	{"qcom,sm8350-dispcc",&qcom_gcc_display_profiles},
+	{"qcom,sm8750-dispcc",&qcom_gcc_display_profiles},
+	{"qcom,sdm845-gpucc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sdm845-videocc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sdm845-camcc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sm8250-camcc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sm8750-camcc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sm8750-cambistmclkcc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sdm845-dispcc",&qcom_gcc_sdm845_profiles},
+	{"qcom,dispcc-sdm845",&qcom_gcc_sdm845_profiles},
+	{"qcom,dispcc-sdm845-v2",&qcom_gcc_sdm845_profiles},
+	{"qcom,sdm845-lpasscc",&qcom_gcc_sdm845_profiles},
+	{"qcom,sc7280-gpucc",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc7280-videocc",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc7280-camcc",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc7280-dispcc",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc7280-lpasscc",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc7280-lpassaudiocc",&qcom_gcc_sc7280_profiles},
+	{"qcom,qcm6490-lpassaudiocc",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc7280-lpassaoncc",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc7280-lpasscorecc",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc7280-lpasshm",&qcom_gcc_sc7280_profiles},
+	{"qcom,sc8280xp-gpucc",&qcom_gcc_sc8280xp_profiles},
+	{"qcom,sc8280xp-videocc",&qcom_gcc_sc8280xp_profiles},
+	{"qcom,sm8350-videocc",&qcom_gcc_sc8280xp_profiles},
+	{"qcom,sc8280xp-camcc",&qcom_gcc_sc8280xp_profiles},
+	{"qcom,sc8280xp-dispcc0",&qcom_gcc_sc8280xp_profiles},
+	{"qcom,sc8280xp-dispcc1",&qcom_gcc_sc8280xp_profiles},
+	{"qcom,sc8280xp-lpassaudiocc",&qcom_gcc_sc8280xp_profiles},
+	{"qcom,sc8280xp-lpasscc",&qcom_gcc_sc8280xp_profiles},
+	{NULL,NULL},
+};
+
+static driver qcom_gcc_driver={
+	.id="qcom-gcc",
+	.name="Qualcomm Global Clock Controller",
+	.type=DRIVER_CLOCK,
+	.data_size=sizeof(qcom_gcc_data),
+	.probe=qcom_gcc_probe,
+	.remove=qcom_gcc_remove,
+	.of=(of_match*)qcom_gcc_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+	},
+};
+
+REGISTER_DRIVER(qcom_gcc_driver);

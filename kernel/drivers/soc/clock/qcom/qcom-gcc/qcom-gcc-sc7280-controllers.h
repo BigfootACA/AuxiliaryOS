@@ -1,0 +1,6 @@
+#ifndef KERNEL_DRIVERS_SOC_CLOCK_QCOM_QCOM_GCC_SC7280_CONTROLLERS_H
+#define KERNEL_DRIVERS_SOC_CLOCK_QCOM_QCOM_GCC_SC7280_CONTROLLERS_H
+
+#include "qcom-gcc-sc7280-controllers/lpass-controllers.h"
+
+#endif
