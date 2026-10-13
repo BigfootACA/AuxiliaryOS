@@ -22,20 +22,20 @@
 #include<string.h>
 #include<stdio.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/log.h>
-#include<kernel/of.h>
-#include<kernel/cache.h>
-#include<kernel/spinlock.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/kernel.h>
-#include<kernel/memory.h>
-#include<kernel/timer.h>
-#include<kernel/context.h>
-#include<kernel/task.h>
-#include<kernel/driver.h>
-#include<kernel/driver/cpu.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/log.h>
+#include<kernel/core/of.h>
+#include<kernel/mm/cache.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/memory.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/cpu.h>
 #include<platform.h>
 
 cpu*cpus_virt_map[PAGE_SIZE/sizeof(cpu*)] cdecl_attr(aligned(PAGE_SIZE));
@@ -149,10 +149,7 @@ void cpus_init_boot(void){
 	arm_write_tpidr_kernel(0);
 	memzero(cpus_phys_map,sizeof(cpus_phys_map));
 	memzero(cpus_virt_map,sizeof(cpus_virt_map));
-	log_printf(LOG_INFO,
-		"Booting kernel on CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",
-		cpu_num,cpu_id
-	);
+	log_printf(LOG_INFO,"Booting kernel on CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",cpu_num,cpu_id);
 	c=cpus_alloc_cpu(cpu_num);
 	PANIC_IF(!c,"Allocate Boot CPU failed");
 	arm_write_tpidr_kernel((uintn_t)c);
@@ -165,10 +162,7 @@ void cpus_init_secondary(cpu*cpu){
 	uintn_t cpu_num=cpu_get_number();
 	/* Do this before any helper asks which CPU is executing. */
 	arm_write_tpidr_kernel((uintn_t)cpu);
-	log_printf(LOG_INFO,
-		"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",
-		cpu_num,cpu_id
-	);
+	log_printf(LOG_INFO,"Booting secondary CPU 0x%010"FMT_HN" [CPUID: %"FMT_HN"]",cpu_num,cpu_id);
 	__atomic_store_n(&cpu->status,CPU_RUNNING,__ATOMIC_RELEASE);
 }
 
@@ -176,6 +170,7 @@ int cpus_probe_fdt(void){
 	cpu*c;
 	uint64_t base;
 	int cpus,off,len;
+	bool existing;
 	const char*str;
 	cpus=fdt_path_offset(fdt_address,"/cpus");
 	if(cpus==-FDT_ERR_NOTFOUND)RET(0);
@@ -187,19 +182,20 @@ int cpus_probe_fdt(void){
 		if(!fdt_is_enabled(fdt_address,off))continue;
 		str=fdt_stringlist_get(fdt_address,off,"device_type",0,&len);
 		if(!str||len<=0||strncmp(str,"cpu",len)!=0)continue;
-		if(!fdt_get_reg(fdt_address,off,0,&base,NULL))continue;
+		if(!fdt_get_reg_with_parent(fdt_address,off,cpus,0,&base,NULL))continue;
 		#if defined(__arm__)
 		/* ARM32's secondary entry is a holding loop until SMP is implemented. */
 		if((uintn_t)base!=cpu_get_number())continue;
 		#endif
-		if(!(c=cpus_alloc_cpu(base)))continue;
+		existing=(c=cpu_get_by_id((uintn_t)base,cpus_virt_map))!=NULL;
+		if(!existing&&!(c=cpus_alloc_cpu(base)))continue;
 		if(!(str=fdt_get_name(fdt_address,off,&len)))
 			str="unknown",len=strlen(str);
 		log_verbose("found cpu %*s with id 0x%010"FMT_H64,len,str,base);
 		if((str=fdt_stringlist_get(fdt_address,off,"enable-method",0,&len)))
 			strncpy(c->ops,str,MIN(len,sizeof(c->ops)-1));
 		c->of.fdt=&fdt_address,c->of.node=off;
-		if(cpu_alloc_stack(c,KERNEL_STACK_SIZE)!=0){
+		if(!c->stack_virt_mem&&cpu_alloc_stack(c,KERNEL_STACK_SIZE)!=0){
 			log_warn("allocate stack for cpu %"FMT_UN" failed",c->index);
 			c->status=CPU_FAILED;
 		}
@@ -248,7 +244,8 @@ static int cpus_pre_init(size_t*count,size_t*tostart){
 			"No CPU boot ops in %s for CPU %"FMT_UN,
 			c->ops,c->index
 		));
-		r=ops->cpu_init?ops->cpu_init(c):0;
+		if(ops->cpu_init)r=ops->cpu_init(c);
+		else r=0;
 		if(unlikely(r!=0))EDONE(log_warn(
 			"Initialize CPU %"FMT_UN" failed: %s",
 			c->index,strerror(r)
@@ -293,7 +290,8 @@ static int cpu_start_one(cpu*c){
 	__atomic_store_n(&c->status,CPU_STARTING,__ATOMIC_RELEASE);
 	/* CPU_STARTING shares a cache line with the physical stack pointer. */
 	cache_wb_data(c,sizeof(*c));
-	r=ops->cpu_on?ops->cpu_on(c):ENOTSUP;
+	if(ops->cpu_on)r=ops->cpu_on(c);
+	else r=ENOTSUP;
 	if(unlikely(r!=0)){
 		__atomic_store_n(&c->status,CPU_FAILED,__ATOMIC_RELEASE);
 		return r;

@@ -7,17 +7,17 @@
 #include<errno.h>
 #include<limits.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/task.h>
-#include<kernel/cache.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/memory.h>
-#include<kernel/driver/cpu.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/task/task.h>
+#include<kernel/mm/cache.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/mm/memory.h>
+#include<kernel/soc/cpu.h>
 
 static int spin_table_cpu_ops_on(cpu*c){
 	int r;

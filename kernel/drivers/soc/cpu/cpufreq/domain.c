@@ -1,0 +1,397 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Generic CPU frequency-domain lifecycle and operating-point transitions. */
+
+#define TAG "cpufreq"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<kernel/core/log.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/soc/cpufreq.h>
+#include<kernel/soc/interconnect.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<platform.h>
+#include"cpufreq-domain.h"
+
+static spinlock cpufreq_lock=spinlock_initiator;
+static cpufreq_domain*cpufreq_domains;
+
+static int cpufreq_copy_opps(cpufreq_domain*domain,const cpufreq_domain_config*config){
+	if(config->opp_count>SIZE_MAX/sizeof(*domain->opps))return EOVERFLOW;
+	domain->opps=zalloc(config->opp_count*sizeof(*domain->opps));
+	if(!domain->opps)return ENOMEM;
+	domain->opp_count=config->opp_count;
+	for(size_t i=0;i<config->opp_count;i++){
+		const cpufreq_opp*source=&config->opps[i];
+		cpufreq_opp*target=&domain->opps[i];
+		*target=*source;
+		target->peak_kbps=NULL;
+		if(source->peak_count){
+			target->peak_kbps=memdup(source->peak_kbps,source->peak_count*sizeof(*source->peak_kbps));
+			if(!target->peak_kbps)return ENOMEM;
+		}
+	}
+	cpufreq_opp_sort(domain->opps,domain->opp_count);
+	return 0;
+}
+
+static size_t cpufreq_driver_opp(const cpufreq_domain*domain,unsigned driver_index){
+	size_t nearest=0;
+	uint64_t difference=UINT64_MAX;
+	for(size_t i=0;i<domain->opp_count;i++){
+		uint64_t current;
+		if(domain->opps[i].driver_index==driver_index)return i;
+		current=domain->opps[i].driver_index>driver_index?domain->opps[i].driver_index-driver_index:driver_index-domain->opps[i].driver_index;
+		if(current<difference){
+			difference=current;
+			nearest=i;
+		}
+	}
+	return nearest;
+}
+
+static size_t cpufreq_nearest_opp(const cpufreq_domain*domain,uint64_t rate_hz){
+	size_t nearest=SIZE_MAX;
+	uint64_t difference=UINT64_MAX;
+	for(size_t i=0;i<domain->opp_count;i++){
+		uint64_t frequency=domain->opps[i].frequency_hz;
+		uint64_t current;
+		if(domain->opps[i].boost&&!domain->boost_enabled)continue;
+		current=frequency>rate_hz?frequency-rate_hz:rate_hz-frequency;
+		if(current<difference||(current==difference&&nearest!=SIZE_MAX&&frequency<domain->opps[nearest].frequency_hz)){
+			difference=current;
+			nearest=i;
+		}
+	}
+	return nearest;
+}
+
+static int cpufreq_vote(cpufreq_domain*domain,const uint32_t*new_peak,const uint32_t*old_peak){
+	int r,rollback;
+	size_t i;
+	for(i=0;i<domain->icc_count;i++){
+		if(new_peak[i]==old_peak[i])continue;
+		if((r=icc_set_bw(domain->paths[i],0,new_peak[i]))!=0)goto fail;
+	}
+	return 0;
+fail:
+	while(i--){
+		if(new_peak[i]==old_peak[i])continue;
+		rollback=icc_set_bw(domain->paths[i],0,old_peak[i]);
+		if(rollback)dev_warn(domain->dev,"%s: interconnect rollback failed: %s",domain->name,strerror(rollback));
+	}
+	return r;
+}
+
+static int cpufreq_set_opp_locked(cpufreq_domain*domain,size_t target){
+	const cpufreq_opp*opp,*old_opp;
+	unsigned old_driver;
+	size_t old;
+	bool scale_up;
+	int r,rollback;
+	if(unlikely(target>=domain->opp_count))return ERANGE;
+	opp=&domain->opps[target];
+	if((r=domain->ops->get_driver_index(domain,&old_driver))!=0)return r;
+	old=cpufreq_driver_opp(domain,old_driver);
+	old_opp=&domain->opps[old];
+	if(old_driver==opp->driver_index){
+		if(domain->icc_count&&(r=cpufreq_vote(domain,opp->peak_kbps,domain->current_peak))!=0)return r;
+		if(domain->icc_count)memcpy(domain->current_peak,opp->peak_kbps,domain->icc_count*sizeof(*domain->current_peak));
+		domain->current_driver_index=old_driver;
+		domain->current_opp=target;
+		return 0;
+	}
+	scale_up=opp->frequency_hz>old_opp->frequency_hz;
+	if(scale_up&&domain->icc_count&&(r=cpufreq_vote(domain,opp->peak_kbps,domain->current_peak))!=0)return r;
+	if((r=domain->ops->set_driver_index(domain,opp->driver_index))!=0){
+		rollback=domain->ops->set_driver_index(domain,old_driver);
+		if(rollback)dev_warn(domain->dev,"%s: hardware rollback failed: %s",domain->name,strerror(rollback));
+		if(scale_up&&domain->icc_count){
+			rollback=cpufreq_vote(domain,domain->current_peak,opp->peak_kbps);
+			if(rollback)dev_warn(domain->dev,"%s: interconnect rollback failed: %s",domain->name,strerror(rollback));
+		}
+		return r;
+	}
+	if(!scale_up&&domain->icc_count&&(r=cpufreq_vote(domain,opp->peak_kbps,domain->current_peak))!=0){
+		rollback=domain->ops->set_driver_index(domain,old_driver);
+		if(rollback)dev_warn(domain->dev,"%s: hardware rollback failed: %s",domain->name,strerror(rollback));
+		return r;
+	}
+	if(domain->icc_count)memcpy(domain->current_peak,opp->peak_kbps,domain->icc_count*sizeof(*domain->current_peak));
+	domain->current_driver_index=opp->driver_index;
+	domain->current_opp=target;
+	return 0;
+}
+
+static void cpufreq_domain_free(cpufreq_domain*domain){
+	if(!domain)return;
+	if(domain->paths)for(size_t i=0;i<domain->icc_count;i++)icc_put(domain->paths[i]);
+	free(domain->paths);
+	free(domain->current_peak);
+	cpufreq_opp_table_free(domain->opps,domain->opp_count);
+	free(domain->cpus);
+	free(domain);
+}
+
+cpufreq_domain*cpufreq_domain_register(const cpufreq_domain_config*config){
+	cpufreq_domain*domain,*other;
+	unsigned driver_index;
+	size_t current;
+	int r;
+	bool has_nonboost=false,invalid=!config||!config->dev||!config->cpus||!config->cpu_count||!config->opps||!config->opp_count;
+	if(!invalid)invalid=!config->ops||!config->ops->get_driver_index||!config->ops->set_driver_index;
+	if(unlikely(invalid))EPRET(EINVAL);
+	if(config->icc_count>SIZE_MAX/sizeof(icc_path*)||config->icc_count>SIZE_MAX/sizeof(uint32_t)||config->icc_count>UINT_MAX)EPRET(EOVERFLOW);
+	for(size_t i=0;i<config->opp_count;i++){
+		const cpufreq_opp*opp=&config->opps[i];
+		uint32_t min_uv=opp->microvolt_min?:opp->microvolt;
+		uint32_t max_uv=opp->microvolt_max?:opp->microvolt;
+		if(!opp->frequency_hz||opp->frequency_hz>(uint64_t)INT64_MAX||opp->peak_count!=config->icc_count||(opp->peak_count&&!opp->peak_kbps))
+			EPRET(EINVAL);
+		invalid=opp->microvolt&&(!min_uv||!max_uv||min_uv>opp->microvolt||max_uv<opp->microvolt);
+		if(!invalid)invalid=!opp->microvolt&&(opp->microvolt_min||opp->microvolt_max);
+		if(invalid)EPRET(EINVAL);
+		if(!opp->boost)has_nonboost=true;
+		for(size_t j=0;j<i;j++)if(config->opps[j].frequency_hz==opp->frequency_hz||config->opps[j].driver_index==opp->driver_index)EPRET(EEXIST);
+	}
+	if(!has_nonboost)EPRET(EINVAL);
+	for(size_t i=0;i<config->cpu_count;i++){
+		if(!config->cpus[i]||!of_node_get_fdt(&config->cpus[i]->of))EPRET(EINVAL);
+		for(size_t j=0;j<i;j++)if(config->cpus[j]==config->cpus[i])EPRET(EEXIST);
+	}
+	domain=zalloc(sizeof(*domain));
+	if(!domain)EPRET(ENOMEM);
+	domain->dev=config->dev;
+	domain->ops=config->ops;
+	domain->driver_data=config->driver_data;
+	domain->boost_enabled=config->boost_enabled;
+	domain->icc_count=config->icc_count;
+	strlcpy(domain->name,config->name?:"cpufreq",sizeof(domain->name));
+	mutex_init(&domain->lock,domain->name);
+	if(config->cpu_count>SIZE_MAX/sizeof(*config->cpus)){
+		r=EOVERFLOW;
+		goto fail;
+	}
+	domain->cpus=memdup(config->cpus,config->cpu_count*sizeof(*config->cpus));
+	if(!domain->cpus){
+		r=ENOMEM;
+		goto fail;
+	}
+	domain->cpu_count=config->cpu_count;
+	if((r=cpufreq_copy_opps(domain,config))!=0)goto fail;
+	memzero(&domain->consumer,sizeof(domain->consumer));
+	strlcpy(domain->consumer.id,domain->name,sizeof(domain->consumer.id));
+	domain->consumer.of=domain->cpus[0]->of;
+	domain->consumer.status=DEVICE_STARTED;
+	spinlock_init(&domain->consumer.lock);
+	spinlock_init(&domain->consumer.tx_lock);
+	if(domain->icc_count){
+		domain->paths=zalloc(domain->icc_count*sizeof(*domain->paths));
+		domain->current_peak=zalloc(domain->icc_count*sizeof(*domain->current_peak));
+		if(!domain->paths||!domain->current_peak){
+			r=ENOMEM;
+			goto fail;
+		}
+		for(size_t i=0;i<domain->icc_count;i++){
+			domain->paths[i]=icc_get_index(&domain->consumer,(unsigned)i);
+			if(!domain->paths[i]){
+				r=errno?:EPROBE_DEFER;
+				goto fail;
+			}
+		}
+	}
+	if((r=domain->ops->get_driver_index(domain,&driver_index))!=0)goto fail;
+	current=cpufreq_driver_opp(domain,driver_index);
+	if(domain->icc_count&&(r=cpufreq_vote(domain,domain->opps[current].peak_kbps,domain->current_peak))!=0)goto fail;
+	if(domain->icc_count)memcpy(domain->current_peak,domain->opps[current].peak_kbps,domain->icc_count*sizeof(*domain->current_peak));
+	domain->current_driver_index=driver_index;
+	domain->current_opp=current;
+	spinlock_lock(&cpufreq_lock);
+	for(other=cpufreq_domains;other;other=other->next)
+		for(size_t i=0;i<config->cpu_count;i++)
+			for(size_t j=0;j<other->cpu_count;j++)if(config->cpus[i]==other->cpus[j]){
+				spinlock_unlock(&cpufreq_lock);
+				r=EEXIST;
+				goto fail;
+			}
+	domain->next=cpufreq_domains;
+	cpufreq_domains=domain;
+	domain->registered=true;
+	spinlock_unlock(&cpufreq_lock);
+	return domain;
+fail:
+	cpufreq_domain_free(domain);
+	SETERR(r);
+	return NULL;
+}
+
+int cpufreq_domain_unregister(cpufreq_domain*domain){
+	cpufreq_domain**at;
+	if(unlikely(!domain))return EINVAL;
+	spinlock_lock(&cpufreq_lock);
+	for(at=&cpufreq_domains;*at&&*at!=domain;at=&(*at)->next);
+	if(!*at){
+		spinlock_unlock(&cpufreq_lock);
+		return ENOENT;
+	}
+	domain->registered=false;
+	domain->unregistering=true;
+	*at=domain->next;
+	domain->next=NULL;
+	spinlock_unlock(&cpufreq_lock);
+	while(__atomic_load_n(&domain->cpu_users,__ATOMIC_ACQUIRE))cpu_relax();
+	(void)mutex_lock_uninterruptible(&domain->lock);
+	mutex_unlock(&domain->lock);
+	cpufreq_domain_free(domain);
+	return 0;
+}
+
+void*cpufreq_domain_driver_data(cpufreq_domain*domain){
+	return domain?domain->driver_data:NULL;
+}
+
+size_t cpufreq_domain_opp_count(const cpufreq_domain*domain){
+	return domain?domain->opp_count:0;
+}
+
+const cpufreq_opp*cpufreq_domain_get_opp(const cpufreq_domain*domain,size_t index){
+	return domain&&index<domain->opp_count?&domain->opps[index]:NULL;
+}
+
+int cpufreq_domain_get_rate(cpufreq_domain*domain,uint64_t*rate_hz){
+	unsigned driver_index;
+	size_t current;
+	int r;
+	if(rate_hz)*rate_hz=0;
+	if(unlikely(!domain||!rate_hz))return EINVAL;
+	if((r=mutex_lock(&domain->lock))!=0)return r;
+	if(!domain->registered||domain->unregistering){
+		r=ENODEV;
+		goto out;
+	}
+	if(domain->ops->read_rate){
+		r=domain->ops->read_rate(domain,rate_hz);
+		if(!r&&*rate_hz)goto out;
+		if(r!=ENOTSUP)goto out;
+	}
+	if((r=domain->ops->get_driver_index(domain,&driver_index))!=0)goto out;
+	current=cpufreq_driver_opp(domain,driver_index);
+	*rate_hz=domain->opps[current].frequency_hz;
+	domain->current_driver_index=driver_index;
+	domain->current_opp=current;
+	r=0;
+out:
+	mutex_unlock(&domain->lock);
+	return r;
+}
+
+int64_t cpufreq_domain_round_rate(cpufreq_domain*domain,uint64_t rate_hz){
+	size_t target;
+	int r;
+	if(unlikely(!domain))return -EINVAL;
+	if((r=mutex_lock(&domain->lock))!=0)return -r;
+	if(!domain->registered||domain->unregistering){
+		r=ENODEV;
+		goto fail;
+	}
+	target=cpufreq_nearest_opp(domain,rate_hz);
+	if(target==SIZE_MAX){
+		r=ERANGE;
+		goto fail;
+	}
+	rate_hz=domain->opps[target].frequency_hz;
+	mutex_unlock(&domain->lock);
+	return (int64_t)rate_hz;
+fail:
+	mutex_unlock(&domain->lock);
+	return -r;
+}
+
+int cpufreq_domain_set_opp(cpufreq_domain*domain,size_t index){
+	int r;
+	if(unlikely(!domain))return EINVAL;
+	if((r=mutex_lock(&domain->lock))!=0)return r;
+	if(!domain->registered||domain->unregistering)r=ENODEV;
+	else if(index>=domain->opp_count)r=ERANGE;
+	else if(domain->opps[index].boost&&!domain->boost_enabled)r=EPERM;
+	else r=cpufreq_set_opp_locked(domain,index);
+	mutex_unlock(&domain->lock);
+	return r;
+}
+
+int cpufreq_domain_set_rate(cpufreq_domain*domain,uint64_t rate_hz){
+	size_t target;
+	int r;
+	if(unlikely(!domain))return EINVAL;
+	if((r=mutex_lock(&domain->lock))!=0)return r;
+	if(!domain->registered||domain->unregistering){
+		r=ENODEV;
+		goto out;
+	}
+	target=cpufreq_nearest_opp(domain,rate_hz);
+	r=target==SIZE_MAX?ERANGE:cpufreq_set_opp_locked(domain,target);
+out:
+	mutex_unlock(&domain->lock);
+	return r;
+}
+
+int cpufreq_domain_enable_boost(cpufreq_domain*domain,bool enable){
+	size_t target=SIZE_MAX,current;
+	unsigned driver_index;
+	int r=0;
+	if(unlikely(!domain))return EINVAL;
+	if((r=mutex_lock(&domain->lock))!=0)return r;
+	if(!domain->registered||domain->unregistering){
+		r=ENODEV;
+		goto out;
+	}
+	if(enable==domain->boost_enabled)goto out;
+	if(!enable){
+		if((r=domain->ops->get_driver_index(domain,&driver_index))!=0)goto out;
+		current=cpufreq_driver_opp(domain,driver_index);
+		if(domain->opps[current].boost){
+			for(size_t i=0;i<domain->opp_count;i++)
+				if(!domain->opps[i].boost&&(target==SIZE_MAX||domain->opps[i].frequency_hz>domain->opps[target].frequency_hz))target=i;
+			if(target==SIZE_MAX){
+				r=ERANGE;
+				goto out;
+			}
+			if((r=cpufreq_set_opp_locked(domain,target))!=0)goto out;
+		}
+	}
+	domain->boost_enabled=enable;
+out:
+	mutex_unlock(&domain->lock);
+	return r;
+}
+
+cpufreq_domain*cpufreq_domain_acquire_cpu(cpu*processor){
+	cpufreq_domain*domain;
+	if(!processor){
+		SETERR(EINVAL);
+		return NULL;
+	}
+	spinlock_lock(&cpufreq_lock);
+	for(domain=cpufreq_domains;domain;domain=domain->next){
+		for(size_t i=0;i<domain->cpu_count;i++)if(domain->cpus[i]==processor)goto found;
+	}
+found:
+	if(domain&&domain->registered&&!domain->unregistering)__atomic_add_fetch(&domain->cpu_users,1U,__ATOMIC_ACQUIRE);
+	else domain=NULL;
+	spinlock_unlock(&cpufreq_lock);
+	if(!domain)SETERR(ENODEV);
+	return domain;
+}
+
+void cpufreq_domain_release_cpu(cpufreq_domain*domain){
+	if(domain)__atomic_sub_fetch(&domain->cpu_users,1U,__ATOMIC_RELEASE);
+}
