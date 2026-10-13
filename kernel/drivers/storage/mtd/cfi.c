@@ -15,14 +15,14 @@
 #include<stdio.h>
 #include<string.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/mtd.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/storage/mtd.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
 
 #define CFI_QUERY_CMD       0x98
 #define CFI_QUERY_ADDR      0x55
@@ -81,7 +81,7 @@ static uint8_t cfi_query_byte(struct cfi_bank*bank,unsigned offset){
 
 static uint16_t cfi_query_u16(struct cfi_bank*bank,unsigned offset){
 	return (uint16_t)cfi_query_byte(bank,offset)|
-	       (uint16_t)cfi_query_byte(bank,offset+1)<<8;
+		(uint16_t)cfi_query_byte(bank,offset+1)<<8;
 }
 
 static void cfi_reset(struct cfi_bank*bank){
@@ -142,7 +142,10 @@ static int cfi_write(mtd_info*mtd,uint64_t to,size_t len,size_t*retlen,const voi
 	if(unlikely(!bank||to%bank->width||len%bank->width))RET(EINVAL);
 	for(done=0;done<len;done+=bank->width){
 		r=cfi_program_word(bank,to+done,cfi_load_data(bank,data+done));
-		if(unlikely(r)){*retlen=done;return r;}
+		if(unlikely(r)){
+			*retlen=done;
+			return r;
+		}
 	}
 	*retlen=len;
 	return 0;
@@ -185,8 +188,7 @@ static int cfi_probe_bank(device*dev,struct cfi_bank*bank,device_mem*res,unsigne
 	bank->width=width;
 	dev_debug(dev,"query CFI bank %u at 0x%"FMT_H64" width %u",index,res->base,width);
 	cfi_write_word(bank,CFI_QUERY_ADDR*width,cfi_word(width,CFI_QUERY_CMD));
-	if(cfi_query_byte(bank,CFI_QUERY_SIG)!='Q'||cfi_query_byte(bank,CFI_QUERY_SIG+1)!='R'||
-	   cfi_query_byte(bank,CFI_QUERY_SIG+2)!='Y'){
+	if(cfi_query_byte(bank,CFI_QUERY_SIG)!='Q'||cfi_query_byte(bank,CFI_QUERY_SIG+1)!='R'||cfi_query_byte(bank,CFI_QUERY_SIG+2)!='Y'){
 		cfi_reset(bank);
 		RET(ENODEV);
 	}
@@ -216,8 +218,14 @@ static int cfi_probe_bank(device*dev,struct cfi_bank*bank,device_mem*res,unsigne
 	CHKRET(mtd_register(&bank->mtd));
 	r=mtd_parse_fixed_partitions(&bank->mtd,&dev->of);
 	if(unlikely(r))return r;
-	dev_info(dev,"CFI bank %u size 0x%"FMT_H64" erase 0x%x cmdset 0x%04x",
-		index,reported,erase_size,bank->cmdset);
+	dev_info(
+		dev,
+		"CFI bank %u size 0x%"FMT_H64" erase 0x%x cmdset 0x%04x",
+		index,
+		reported,
+		erase_size,
+		bank->cmdset
+	);
 	return 0;
 }
 
@@ -246,15 +254,15 @@ static of_match cfi_of_match[]={
 };
 
 static driver cfi_driver={
-	.id        = "cfi-flash",
-	.name      = "Common Flash Interface NOR",
-	.type      = DRIVER_GENERIC,
-	.probe     = cfi_probe,
-	.data_size = sizeof(struct cfi_device),
-	.of        = cfi_of_match,
-	.features = {
-		.mmio = true,
-		.translatable = true,
+	.id="cfi-flash",
+	.name="Common Flash Interface NOR",
+	.type=DRIVER_GENERIC,
+	.probe=cfi_probe,
+	.data_size=sizeof(struct cfi_device),
+	.of=cfi_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
 	},
 };
 

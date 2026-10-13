@@ -11,9 +11,9 @@
 #include<stddef.h>
 #include<string.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/mtd.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/storage/mtd.h>
 
 static bool fixed_compatible(fdt tree,int node){
 	int len;
@@ -38,8 +38,7 @@ int mtd_parse_fixed_partitions(mtd_info*parent,of_node*node){
 		label=fdt_getprop(tree,child,"label",NULL);
 		if(!label)label=fdt_get_name(tree,child,NULL);
 		if(unlikely(!label||!label[0]))RET(EINVAL);
-		r=mtd_add_partition(parent,label,offset,size,
-			fdt_getprop(tree,child,"read-only",NULL)!=NULL,NULL);
+		r=mtd_add_partition(parent,label,offset,size,fdt_getprop(tree,child,"read-only",NULL)!=NULL,NULL);
 		if(unlikely(r!=0))return r;
 	}while((child=fdt_next_subnode(tree,child))>=0);
 	return 0;

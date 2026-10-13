@@ -26,6 +26,16 @@ typedef struct mtd_erase_info mtd_erase_info;
 typedef int(*mtd_read_fn)(mtd_info*mtd,uint64_t from,size_t len,size_t*retlen,void*buf);
 typedef int(*mtd_write_fn)(mtd_info*mtd,uint64_t to,size_t len,size_t*retlen,const void*buf);
 typedef int(*mtd_erase_fn)(mtd_info*mtd,mtd_erase_info*erase);
+typedef int(*mtd_read_oob_fn)(
+	mtd_info*mtd,uint64_t from,uint32_t ooboffs,
+	size_t len,size_t*retlen,void*buf
+);
+typedef int(*mtd_write_oob_fn)(
+	mtd_info*mtd,uint64_t to,uint32_t ooboffs,
+	size_t len,size_t*retlen,const void*buf
+);
+typedef int(*mtd_block_isbad_fn)(mtd_info*mtd,uint64_t offset);
+typedef int(*mtd_block_markbad_fn)(mtd_info*mtd,uint64_t offset);
 
 #define MTD_ABSENT       0
 #define MTD_RAM          1
@@ -50,6 +60,14 @@ struct mtd_info{
 	uint64_t size;
 	uint32_t erasesize;
 	uint32_t writesize;
+	uint32_t oobsize;
+	uint32_t oobavail;
+	uint32_t ecc_strength;
+	uint32_t ecc_step_size;
+	uint32_t ecc_corrected;
+	uint32_t ecc_failed;
+	uint32_t badblocks;
+	uint32_t bbtblocks;
 	int index;
 	struct device*dev;
 	mtd_info*parent;
@@ -58,6 +76,10 @@ struct mtd_info{
 	mtd_read_fn _read;
 	mtd_write_fn _write;
 	mtd_erase_fn _erase;
+	mtd_read_oob_fn _read_oob;
+	mtd_write_oob_fn _write_oob;
+	mtd_block_isbad_fn _block_isbad;
+	mtd_block_markbad_fn _block_markbad;
 	mtd_info*next;
 	unsigned users;
 	bool registered;
@@ -77,11 +99,20 @@ extern mtd_info*get_mtd_device_nm(const char*name);
 extern int mtd_read(mtd_info*mtd,uint64_t from,size_t len,size_t*retlen,void*buf);
 extern int mtd_write(mtd_info*mtd,uint64_t to,size_t len,size_t*retlen,const void*buf);
 extern int mtd_erase(mtd_info*mtd,uint64_t addr,uint64_t len);
+extern int mtd_read_oob(
+	mtd_info*mtd,uint64_t from,uint32_t ooboffs,size_t len,size_t*retlen,
+	void*buf
+);
+extern int mtd_write_oob(
+	mtd_info*mtd,uint64_t to,uint32_t ooboffs,size_t len,size_t*retlen,
+	const void*buf
+);
+extern int mtd_block_isbad(mtd_info*mtd,uint64_t offset);
+extern int mtd_block_markbad(mtd_info*mtd,uint64_t offset);
 extern int mtd_add_partition(mtd_info*parent,const char*name,uint64_t offset,uint64_t size,bool readonly,mtd_info**out);
 extern bool mtd_partition_overlaps(mtd_info*parent,uint64_t offset,uint64_t size);
 extern int mtd_parse_fixed_partitions(mtd_info*parent,union of_node*node);
 extern int mtd_ram_register(mtd_info*mtd,const char*name,void*memory,uint64_t size,uint32_t erasesize);
-extern int mtd_selftest(void);
 
 #ifdef __cplusplus
 }

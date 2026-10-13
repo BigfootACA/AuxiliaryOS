@@ -12,7 +12,7 @@
 #include<stddef.h>
 #include<stdlib.h>
 #include<string.h>
-#include<kernel/mtd.h>
+#include<kernel/storage/mtd.h>
 
 typedef struct mtd_ram_state{
 	uint8_t*memory;

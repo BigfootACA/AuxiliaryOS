@@ -1,0 +1,202 @@
+#include"spi-nor.h"
+
+#define PART3(_a,_b,_c,_name,_size,_flags,_qer) \
+	{ \
+		.id={(_a),(_b),(_c)},\
+		.id_len=3,\
+		.name=(_name),\
+		.size=(_size),\
+		.sector_size=4096,\
+		.page_size=256,\
+		.flags=(_flags),\
+		.qer=(_qer),\
+	}
+#define PART6(_a,_b,_c,_d,_e,_f,_name,_size,_flags,_qer) \
+	{ \
+		.id={(_a),(_b),(_c),(_d),(_e),(_f)},\
+		.id_len=6,\
+		.name=(_name),\
+		.size=(_size),\
+		.sector_size=4096,\
+		.page_size=256,\
+		.flags=(_flags),\
+		.qer=(_qer),\
+	}
+
+/* Explicit fallbacks are only for parts which are usable without SFDP. */
+static const snor_part snor_parts[]={
+	/* Atmel / Adesto */
+	PART3(0x1f,0x45,0x01,"at25df321a",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_NONE),
+	PART3(0x1f,0x45,0x02,"at26df081a",SZ_M(1),0,SNOR_QER_NONE),
+	PART3(0x1f,0x47,0x01,"at25df641",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_NONE),
+	PART3(0x1f,0x48,0x00,"at25df081a",SZ_M(1),0,SNOR_QER_NONE),
+	/* EON */
+	PART3(0x1c,0x30,0x15,"en25f16",SZ_M(2),0,SNOR_QER_NONE),
+	PART3(0x1c,0x30,0x16,"en25q32",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x1c,0x30,0x17,"en25q64",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x1c,0x30,0x18,"en25q128",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	/* ESMT */
+	PART3(0x8c,0x40,0x14,"f25l08pa",SZ_M(1),0,SNOR_QER_NONE),
+	PART3(0x8c,0x40,0x15,"f25l16pa",SZ_M(2),0,SNOR_QER_NONE),
+	PART3(0x8c,0x40,0x16,"f25l32pa",SZ_M(4),0,SNOR_QER_NONE),
+	PART3(0x8c,0x40,0x17,"f25l64qa",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x8c,0x40,0x18,"f25l128qa",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	/* GigaDevice */
+	PART3(0xc8,0x40,0x15,"gd25q16",SZ_M(2),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc8,0x40,0x16,"gd25q32",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc8,0x40,0x17,"gd25q64",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc8,0x40,0x18,"gd25q128",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc8,0x40,0x19,"gd25q256",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR1_BIT6),
+	PART3(0xc8,0x60,0x16,"gd25lq32",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc8,0x60,0x17,"gd25lq64",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc8,0x60,0x18,"gd25lq128",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	/* ISSI / PMC */
+	PART3(0x7f,0x9d,0x20,"is25cd512",SZ_K(64),0,SNOR_QER_SR1_BIT6),
+	PART3(0x7f,0x9d,0x46,"pm25lq032",SZ_M(4),SNOR_PART_PMC_ERASE,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x40,0x13,"is25lq040b",SZ_K(512),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x60,0x14,"is25lp080d",SZ_M(1),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x60,0x15,"is25lp016d",SZ_M(2),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x60,0x16,"is25lp032",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x60,0x17,"is25lp064",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x60,0x18,"is25lp128",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x60,0x19,"is25lp256",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x70,0x16,"is25wp032",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x70,0x17,"is25wp064",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x70,0x18,"is25wp128",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x9d,0x70,0x19,"is25wp256",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR1_BIT6),
+	/* Macronix */
+	PART3(0xc2,0x20,0x10,"mx25l512e",SZ_K(64),0,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x12,"mx25l2005a",SZ_K(256),0,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x13,"mx25l4005a",SZ_K(512),0,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x14,"mx25l8005",SZ_M(1),0,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x15,"mx25l1606e",SZ_M(2),0,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x16,"mx25l3205d",SZ_M(4),0,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x17,"mx25l6405d",SZ_M(8),0,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x18,"mx25l12805d",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x19,"mx25l25635",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_4B_MODE,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x20,0x1a,"mx66l51235",SZ_M(64),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x25,0x36,"mx25u3235f",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x25,0x37,"mx25u6435f",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0xc2,0x25,0x38,"mx25u12835f",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	/* Micron / ST */
+	PART3(0x20,0xba,0x16,"n25q032",SZ_M(4),SNOR_PART_QUAD|SNOR_PART_FSR,SNOR_QER_NONE),
+	PART3(0x20,0xba,0x17,"n25q064",SZ_M(8),SNOR_PART_QUAD|SNOR_PART_FSR,SNOR_QER_NONE),
+	PART3(0x20,0xba,0x18,"n25q128",SZ_M(16),SNOR_PART_QUAD|SNOR_PART_FSR,SNOR_QER_NONE),
+	PART6(0x20,0xba,0x19,0x10,0x44,0x00,"mt25ql256a",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_FSR|SNOR_PART_4B_OPCODES,SNOR_QER_NONE),
+	PART3(0x20,0xba,0x19,"n25q256a",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_FSR|SNOR_PART_4B_WREN,SNOR_QER_NONE),
+	PART6(0x20,0xba,0x20,0x10,0x44,0x00,"mt25ql512a",SZ_M(64),SNOR_PART_QUAD|SNOR_PART_FSR|SNOR_PART_4B_OPCODES,SNOR_QER_NONE),
+	PART3(0x20,0xba,0x20,"n25q512a",SZ_M(64),SNOR_PART_QUAD|SNOR_PART_FSR|SNOR_PART_4B_WREN,SNOR_QER_NONE),
+	PART3(0x20,0xbb,0x18,"n25q128a13",SZ_M(16),SNOR_PART_QUAD|SNOR_PART_FSR,SNOR_QER_NONE),
+	PART6(0x20,0xbb,0x19,0x10,0x44,0x00,"mt25qu256a",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_FSR|SNOR_PART_4B_OPCODES,SNOR_QER_NONE),
+	PART3(0x20,0xbb,0x19,"n25q256a13",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_FSR|SNOR_PART_4B_WREN,SNOR_QER_NONE),
+	PART6(0x20,0xbb,0x20,0x10,0x44,0x00,"mt25qu512a",SZ_M(64),SNOR_PART_QUAD|SNOR_PART_FSR|SNOR_PART_4B_OPCODES,SNOR_QER_NONE),
+	PART6(0x20,0xbb,0x21,0x10,0x44,0x00,"mt25qu01g",SZ_M(128),SNOR_PART_QUAD|SNOR_PART_FSR|SNOR_PART_4B_OPCODES,SNOR_QER_NONE),
+	/* Spansion / Cypress */
+	PART3(0x01,0x20,0x18,"s25fl128s",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR2_BIT1),
+	PART3(0x01,0x02,0x19,"s25fl256s",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR2_BIT1),
+	PART3(0x01,0x02,0x20,"s25fl512s",SZ_M(64),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR2_BIT1),
+	PART3(0x01,0x60,0x18,"s25fl128k",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR2_BIT1),
+	PART3(0x01,0x60,0x19,"s25fl256k",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR2_BIT1),
+	/* SST / Microchip: byte programming is conservative and universally safe. */
+	PART3(0xbf,0x25,0x01,"sst25wf512",SZ_K(64),SNOR_PART_SST_BYTE,SNOR_QER_NONE),
+	PART3(0xbf,0x25,0x02,"sst25wf010",SZ_K(128),SNOR_PART_SST_BYTE,SNOR_QER_NONE),
+	PART3(0xbf,0x25,0x03,"sst25wf020",SZ_K(256),SNOR_PART_SST_BYTE,SNOR_QER_NONE),
+	PART3(0xbf,0x25,0x04,"sst25wf040",SZ_K(512),SNOR_PART_SST_BYTE,SNOR_QER_NONE),
+	PART3(0xbf,0x25,0x05,"sst25wf080",SZ_M(1),SNOR_PART_SST_BYTE,SNOR_QER_NONE),
+	PART3(0xbf,0x25,0x41,"sst25vf016b",SZ_M(2),SNOR_PART_SST_BYTE,SNOR_QER_NONE),
+	PART3(0xbf,0x25,0x4a,"sst25vf032b",SZ_M(4),SNOR_PART_SST_BYTE,SNOR_QER_NONE),
+	PART3(0xbf,0x25,0x4b,"sst25vf064c",SZ_M(8),0,SNOR_QER_NONE),
+	PART3(0xbf,0x26,0x41,"sst26vf016b",SZ_M(2),0,SNOR_QER_NONE),
+	PART3(0xbf,0x26,0x43,"sst26vf064b",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_NONE),
+	PART3(0xbf,0x26,0x51,"sst26wf016b",SZ_M(2),SNOR_PART_QUAD,SNOR_QER_NONE),
+	/* Winbond */
+	PART3(0xef,0x30,0x10,"w25x05",SZ_K(64),0,SNOR_QER_NONE),
+	PART3(0xef,0x30,0x11,"w25x10",SZ_K(128),0,SNOR_QER_NONE),
+	PART3(0xef,0x30,0x12,"w25x20",SZ_K(256),0,SNOR_QER_NONE),
+	PART3(0xef,0x30,0x13,"w25x40",SZ_K(512),0,SNOR_QER_NONE),
+	PART3(0xef,0x30,0x14,"w25x80",SZ_M(1),0,SNOR_QER_NONE),
+	PART3(0xef,0x30,0x15,"w25x16",SZ_M(2),0,SNOR_QER_NONE),
+	PART3(0xef,0x30,0x16,"w25x32",SZ_M(4),0,SNOR_QER_NONE),
+	PART3(0xef,0x30,0x17,"w25x64",SZ_M(8),0,SNOR_QER_NONE),
+	PART3(0xef,0x40,0x13,"w25q40",SZ_K(512),0,SNOR_QER_SR2_BIT1),
+	PART3(0xef,0x40,0x14,"w25q80",SZ_M(1),0,SNOR_QER_SR2_BIT1),
+	PART3(0xef,0x40,0x15,"w25q16",SZ_M(2),SNOR_PART_QUAD,SNOR_QER_SR2_BIT1),
+	PART3(0xef,0x40,0x16,"w25q32",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_SR2_BIT1),
+	PART3(0xef,0x40,0x17,"w25q64",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR2_BIT1),
+	PART3(0xef,0x40,0x18,"w25q128",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR2_BIT1),
+	PART3(0xef,0x40,0x19,"w25q256",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR2_BIT1),
+	PART3(0xef,0x40,0x20,"w25q512",SZ_M(64),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR2_BIT1),
+	/* XMC */
+	PART3(0x20,0x40,0x15,"xm25qh16",SZ_M(2),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x20,0x40,0x16,"xm25qh32",SZ_M(4),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x20,0x40,0x17,"xm25qh64",SZ_M(8),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x20,0x40,0x18,"xm25qh128",SZ_M(16),SNOR_PART_QUAD,SNOR_QER_SR1_BIT6),
+	PART3(0x20,0x40,0x19,"xm25qh256",SZ_M(32),SNOR_PART_QUAD|SNOR_PART_4B_OPCODES,SNOR_QER_SR1_BIT6),
+};
+
+const snor_part mr25h128={
+	.name="mr25h128",
+	.size=SZ_K(16),
+	.sector_size=SZ_K(16),
+	.page_size=256,
+	.addr_width=2,
+	.flags=SNOR_PART_NO_ERASE,
+};
+const snor_part mr25h256={
+	.name="mr25h256",
+	.size=SZ_K(32),
+	.sector_size=SZ_K(32),
+	.page_size=256,
+	.addr_width=2,
+	.flags=SNOR_PART_NO_ERASE,
+};
+const snor_part mr25h10={
+	.name="mr25h10",
+	.size=SZ_K(128),
+	.sector_size=SZ_K(128),
+	.page_size=256,
+	.addr_width=3,
+	.flags=SNOR_PART_NO_ERASE,
+};
+const snor_part mr25h40={
+	.name="mr25h40",
+	.size=SZ_K(512),
+	.sector_size=SZ_K(512),
+	.page_size=256,
+	.addr_width=3,
+	.flags=SNOR_PART_NO_ERASE,
+};
+
+const snor_part*snor_find_part(const uint8_t*id,size_t id_len){
+	const snor_part*best=NULL;
+	for(size_t i=0;i<ARRAY_SIZE(snor_parts);i++){
+		const snor_part*part=&snor_parts[i];
+		if(part->id_len<=id_len&&!memcmp(part->id,id,part->id_len)&&(!best||part->id_len>best->id_len))best=part;
+	}
+	return best;
+}
+
+bool snor_has_long_id_prefix(const uint8_t*id,size_t id_len){
+	for(size_t i=0;i<ARRAY_SIZE(snor_parts);i++)
+		if(snor_parts[i].id_len>id_len&&!memcmp(snor_parts[i].id,id,id_len))return true;
+	return false;
+}
+
+void snor_apply_part(w25q_data*data,const snor_part*part){
+	if(!part)return;
+	data->part=part,data->size=part->size;
+	data->page_size=part->page_size?:SNOR_DEFAULT_PAGE_SIZE;
+	data->part_flags=part->flags,data->qer=part->qer;
+	data->no_erase=!!(part->flags&SNOR_PART_NO_ERASE);
+	data->address_width=part->addr_width?:3;
+	data->erase_count=1;
+	data->erase_types[0]=(snor_erase_type){
+		.size=part->sector_size?:SNOR_DEFAULT_ERASE_SIZE,
+		.opcode=(part->flags&SNOR_PART_PMC_ERASE)?SNOR_OP_BE_4K_PMC:SNOR_OP_BE_4K,
+		.index=0,
+	};
+	if(part->flags&SNOR_PART_4B_OPCODES)data->addr_mode=SNOR_ADDR_4B_OPCODES;
+	else if(part->flags&SNOR_PART_4B_WREN)data->addr_mode=SNOR_ADDR_4B_WREN_MODE;
+	else if(part->flags&SNOR_PART_4B_BRWR)data->addr_mode=SNOR_ADDR_4B_BRWR;
+	else if(part->flags&SNOR_PART_4B_MODE)data->addr_mode=SNOR_ADDR_4B_MODE;
+}

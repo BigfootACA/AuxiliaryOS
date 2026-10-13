@@ -6,6 +6,7 @@
 
 #define TAG "w25q-test"
 #include<defines.h>
+#include<kernel/tests/selftest.h>
 #include<assert.h>
 #include<errno.h>
 #include<limits.h>
@@ -16,16 +17,16 @@
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/log.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/spi.h>
-#include<kernel/mtd.h>
-#include<kernel/w25q.h>
+#include<kernel/core/log.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/spi.h>
+#include<kernel/storage/mtd.h>
+#include"../../drivers/storage/mtd/w25q.h"
 
 #define TEST_STORAGE_BASE UINT32_C(0x01000000)
 #define TEST_STORAGE_SIZE 8192U
@@ -104,8 +105,7 @@ static void test_start_busy(w25q_test_backend*state){
 static int test_program(w25q_test_backend*state,const uint8_t*tx,size_t len){
 	uint32_t address,page,target;
 	size_t payload,offset,i;
-	if(len<=5||len>5+TEST_PAGE_SIZE||
-		(state->status&(TEST_STATUS_BUSY|TEST_STATUS_WEL))!=TEST_STATUS_WEL)
+	if(len<=5||len>5+TEST_PAGE_SIZE||(state->status&(TEST_STATUS_BUSY|TEST_STATUS_WEL))!=TEST_STATUS_WEL)
 		return test_protocol_error(state);
 	address=test_decode_address(tx),payload=len-5;
 	page=address&~(TEST_PAGE_SIZE-1U);
@@ -132,11 +132,9 @@ static int test_program(w25q_test_backend*state,const uint8_t*tx,size_t len){
 static int test_erase(w25q_test_backend*state,const uint8_t*tx,size_t len){
 	uint32_t address;
 	size_t offset;
-	if(len!=5||(state->status&(TEST_STATUS_BUSY|TEST_STATUS_WEL))!=
-		TEST_STATUS_WEL)return test_protocol_error(state);
+	if(len!=5||(state->status&(TEST_STATUS_BUSY|TEST_STATUS_WEL))!=TEST_STATUS_WEL)return test_protocol_error(state);
 	address=test_decode_address(tx);
-	if(address%TEST_SECTOR_SIZE||
-		!test_storage_offset(address,TEST_SECTOR_SIZE,&offset))
+	if(address%TEST_SECTOR_SIZE||!test_storage_offset(address,TEST_SECTOR_SIZE,&offset))
 		return test_protocol_error(state);
 	if(state->erases<ARRAYLEN(state->erase_addresses))
 		state->erase_addresses[state->erases]=address;
@@ -229,8 +227,9 @@ static void test_set_cs(spi_device*spi,bool active){
 	state->cs_active=active;
 }
 
-static int test_transfer_one(spi_controller*controller,spi_device*spi,
-	spi_transfer*transfer){
+static int test_transfer_one(
+	spi_controller*controller,spi_device*spi,spi_transfer*transfer
+){
 	w25q_test_backend*state=controller?controller->data:NULL;
 	if(!state||!spi||!transfer||!state->cs_active||spi->chip_select)
 		return EIO;
@@ -263,7 +262,7 @@ static void test_init_device(spi_device*spi,const char*name){
 	spi->bits_per_word=8;
 }
 
-int w25q_selftest(void){
+static int w25q_selftest(void){
 	spi_device device={0},unknown={0};
 	mtd_info*mtd=NULL,*partition=NULL;
 	uint8_t input[40],output[40],ones[40];
@@ -271,13 +270,20 @@ int w25q_selftest(void){
 	size_t retlen;
 	unsigned passed=0,failed=0,before;
 	int mtd_index=-1,r;
-	#define check(c,w) do{if(c){passed++;log_debug("pass: %s",w);}else{failed++;log_error("FAIL: %s",w);}}while(0)
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
 	log_info("=== W25Q self test start ===");
 	memzero(&backend,sizeof(backend));
 	memset(backend.memory,0xff,sizeof(backend.memory));
 	backend.jedec_id=TEST_JEDEC_ID;
-	strlcpy(backend.controller.name,"w25q-selftest",
-		sizeof(backend.controller.name));
+	strlcpy(backend.controller.name,"w25q-selftest",sizeof(backend.controller.name));
 	backend.controller.bus_num=-1;
 	backend.controller.num_chipselect=1;
 	backend.controller.min_speed_hz=100000;
@@ -294,85 +300,79 @@ int w25q_selftest(void){
 	check(r==0&&device.driver&&device.data,"bind a W25Q256 SPI device");
 	if(r||!device.data)goto cleanup;
 	mtd=w25q_get_mtd(&device);
-	check(mtd&&mtd->type==MTD_NORFLASH&&
-		(mtd->flags&(MTD_WRITEABLE|MTD_BIT_WRITEABLE))==
-		(MTD_WRITEABLE|MTD_BIT_WRITEABLE)&&
-		mtd->size==UINT64_C(32)*1024*1024&&
-		mtd->erasesize==TEST_SECTOR_SIZE&&mtd->writesize==1,
-		"publish W25Q256 MTD geometry");
+	check(
+		mtd&&mtd->type==MTD_NORFLASH&&(mtd->flags&(MTD_WRITEABLE|MTD_BIT_WRITEABLE))==(MTD_WRITEABLE|MTD_BIT_WRITEABLE)&&
+		mtd->size==UINT64_C(32)*1024*1024&&mtd->erasesize==TEST_SECTOR_SIZE&&mtd->writesize==1,
+		"publish W25Q256 MTD geometry"
+	);
 	if(!mtd)goto cleanup;
 	strlcpy(mtd_name,mtd->name,sizeof(mtd_name)),mtd_index=mtd->index;
-	check(mtd_get_by_name(mtd_name)==mtd&&mtd_get_by_index(mtd_index)==mtd,
-		"publish the flash in the MTD registry");
+	check(mtd_get_by_name(mtd_name)==mtd&&mtd_get_by_index(mtd_index)==mtd,"publish the flash in the MTD registry");
 	r=mtd_add_partition(mtd,TEST_PARTITION,0,TEST_SECTOR_SIZE,false,&partition);
-	check(r==0&&partition&&mtd_get_by_name(TEST_PARTITION)==partition,
-		"register an MTD partition below the flash");
+	check(r==0&&partition&&mtd_get_by_name(TEST_PARTITION)==partition,"register an MTD partition below the flash");
 	before=backend.transfers,retlen=1;
 	r=mtd_read(mtd,TEST_STORAGE_BASE,0,&retlen,NULL);
 	r|=mtd_write(mtd,TEST_STORAGE_BASE,0,&retlen,NULL);
-	check(r==0&&retlen==0&&backend.transfers==before,
-		"accept zero-length I/O without touching SPI");
+	check(r==0&&retlen==0&&backend.transfers==before,"accept zero-length I/O without touching SPI");
 	for(size_t i=0;i<sizeof(input);i++)input[i]=(uint8_t)(0xa5^(i*7));
 	memset(output,0,sizeof(output));
 	r=mtd_write(mtd,TEST_STORAGE_BASE+250,sizeof(input),&retlen,input);
 	check(r==0&&retlen==sizeof(input),"program data across a page boundary");
-	check(backend.programs==2&&backend.program_addresses[0]==
-		TEST_STORAGE_BASE+250&&backend.program_lengths[0]==6&&
-		backend.program_addresses[1]==TEST_STORAGE_BASE+256&&
-		backend.program_lengths[1]==34&&
-		backend.last_program_opcode==TEST_CMD_PROGRAM_4B,
-		"split four-byte page-program commands at 256 bytes");
-	check(backend.write_enables==2&&backend.busy_reports==4&&
-		!backend.backend_error,"honor WEL and poll BUSY for every page");
+	check(
+		backend.programs==2&&backend.program_addresses[0]==TEST_STORAGE_BASE+250&&backend.program_lengths[0]==6&&
+		backend.program_addresses[1]==TEST_STORAGE_BASE+256&&backend.program_lengths[1]==34&&backend.last_program_opcode==TEST_CMD_PROGRAM_4B,
+		"split four-byte page-program commands at 256 bytes"
+	);
+	check(backend.write_enables==2&&backend.busy_reports==4&&!backend.backend_error,"honor WEL and poll BUSY for every page");
 	r=mtd_read(mtd,TEST_STORAGE_BASE+250,sizeof(output),&retlen,output);
-	check(r==0&&retlen==sizeof(output)&&!memcmp(input,output,sizeof(input))&&
-		backend.last_read_opcode==TEST_CMD_READ_4B,
-		"read data back with a four-byte address command");
+	check(
+		r==0&&retlen==sizeof(output)&&!memcmp(input,output,sizeof(input))&&backend.last_read_opcode==TEST_CMD_READ_4B,
+		"read data back with a four-byte address command"
+	);
 	before=backend.busy_reports;
 	test_start_busy(&backend),memzero(output,sizeof(output));
 	r=mtd_read(mtd,TEST_STORAGE_BASE+250,sizeof(output),&retlen,output);
-	check(r==0&&!memcmp(input,output,sizeof(input))&&
-		backend.busy_reports==before+TEST_BUSY_POLLS&&!backend.backend_error,
-		"wait for BUSY to clear before issuing a read command");
+	check(
+		r==0&&!memcmp(input,output,sizeof(input))&&backend.busy_reports==before+TEST_BUSY_POLLS&&!backend.backend_error,
+		"wait for BUSY to clear before issuing a read command"
+	);
 	memset(ones,0xff,sizeof(ones));
 	r=mtd_write(mtd,TEST_STORAGE_BASE+250,sizeof(ones),&retlen,ones);
 	memzero(output,sizeof(output));
 	r|=mtd_read(mtd,TEST_STORAGE_BASE+250,sizeof(output),&retlen,output);
-	check(r==0&&!memcmp(input,output,sizeof(input)),
-		"preserve cleared NOR bits until erase");
+	check(r==0&&!memcmp(input,output,sizeof(input)),"preserve cleared NOR bits until erase");
 	before=backend.transfers;
 	r=mtd_erase(mtd,TEST_STORAGE_BASE+1,TEST_SECTOR_SIZE);
-	check(r==EINVAL&&backend.transfers==before,
-		"reject an unaligned erase before issuing SPI commands");
+	check(r==EINVAL&&backend.transfers==before,"reject an unaligned erase before issuing SPI commands");
 	backend.memory[TEST_SECTOR_SIZE]=0x5a;
 	r=mtd_erase(mtd,TEST_STORAGE_BASE,TEST_SECTOR_SIZE);
-	check(r==0&&backend.erases==1&&
-		backend.erase_addresses[0]==TEST_STORAGE_BASE&&
-		backend.last_erase_opcode==TEST_CMD_ERASE_4B,
-		"erase a sector with a four-byte address command");
-	check(test_erased(backend.memory,TEST_SECTOR_SIZE)&&
-		backend.memory[TEST_SECTOR_SIZE]==0x5a,
-		"erase only the selected 4 KiB sector");
-	check(backend.write_enables==backend.programs+backend.erases&&
-		backend.busy_reports==TEST_BUSY_POLLS*backend.busy_cycles&&
-		!(backend.status&(TEST_STATUS_BUSY|TEST_STATUS_WEL))&&
-		!backend.backend_error,"complete every WEL and BUSY state transition");
+	check(
+		r==0&&backend.erases==1&&backend.erase_addresses[0]==TEST_STORAGE_BASE&&backend.last_erase_opcode==TEST_CMD_ERASE_4B,
+		"erase a sector with a four-byte address command"
+	);
+	check(test_erased(backend.memory,TEST_SECTOR_SIZE)&&backend.memory[TEST_SECTOR_SIZE]==0x5a,"erase only the selected 4 KiB sector");
+	check(
+		backend.write_enables==backend.programs+backend.erases&&backend.busy_reports==TEST_BUSY_POLLS*backend.busy_cycles&&
+		!(backend.status&(TEST_STATUS_BUSY|TEST_STATUS_WEL))&&!backend.backend_error,
+		"complete every WEL and BUSY state transition"
+	);
 	before=backend.transfers,retlen=1;
 	r=mtd_read(mtd,mtd->size,1,&retlen,output);
 	r|=mtd_write(mtd,mtd->size,1,&retlen,input);
-	check(r==EINVAL&&retlen==0&&backend.transfers==before,
-		"reject MTD I/O beyond flash capacity");
+	check(r==EINVAL&&retlen==0&&backend.transfers==before,"reject MTD I/O beyond flash capacity");
 	r=spi_unregister_device(&device);
-	check(r==0&&!device.registered&&!device.driver&&!device.data&&
-		mtd_get_by_name(TEST_PARTITION)==NULL&&mtd_get_by_name(mtd_name)==NULL&&
+	check(
+		r==0&&!device.registered&&!device.driver&&!device.data&&mtd_get_by_name(TEST_PARTITION)==NULL&&mtd_get_by_name(mtd_name)==NULL&&
 		mtd_get_by_index(mtd_index)==NULL,
-		"unbind W25Q state and unregister its MTD tree");
+		"unbind W25Q state and unregister its MTD tree"
+	);
 	backend.jedec_id=UINT32_C(0x123456);
 	test_init_device(&unknown,"w25q256");
 	r=spi_register_device(&unknown);
-	check(r==0&&unknown.registered&&!unknown.driver&&!unknown.data&&
-		w25q_get_mtd(&unknown)==NULL&&mtd_get_by_name(mtd_name)==NULL,
-		"leave an unknown JEDEC device unbound without MTD residue");
+	check(
+		r==0&&unknown.registered&&!unknown.driver&&!unknown.data&&w25q_get_mtd(&unknown)==NULL&&mtd_get_by_name(mtd_name)==NULL,
+		"leave an unknown JEDEC device unbound without MTD residue"
+	);
 	if(unknown.registered){
 		r=spi_unregister_device(&unknown);
 		check(r==0,"remove the rejected SPI device");
@@ -381,10 +381,11 @@ int w25q_selftest(void){
 	if(device.registered)spi_unregister_device(&device);
 	if(unknown.registered)spi_unregister_device(&unknown);
 	r=spi_unregister_controller(&backend.controller);
-	check(r==0&&!backend.controller.registered&&backend.cleanups==2,
-		"remove the synthetic SPI controller and devices");
+	check(r==0&&!backend.controller.registered&&backend.cleanups==2,"remove the synthetic SPI controller and devices");
 	done:
 	log_info("=== W25Q self test done: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;
 }
+
+REGISTER_DRIVER_SELFTEST(w25q,"w25q","W25Q self test",w25q_selftest,SELFTEST_DEFAULT);
