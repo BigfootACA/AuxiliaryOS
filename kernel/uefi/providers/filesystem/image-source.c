@@ -16,13 +16,13 @@ efi_status efi_filesystem_file_path(efi_domain*domain,void*data,file*f,void**pat
 			gendisk*disk=blk_disk_get_by_dev(f->fs->dev);
 			bool same=disk&&disk->registry_id==candidate->disk_id;
 			blk_disk_put(disk);
-			if(same&&candidate->kind==EFI_FILE_VOLUME_FAT)volume=candidate;
+			if(same&&candidate->kind==EFI_FILE_VOLUME_BLOCK)volume=candidate;
 		}
 	}
 	if(!volume)return EFI_NOT_FOUND;
 	char name[FILE_PATH_MAX];
 	if(!file_get_path(f,name,sizeof(name)))return EFI_INVALID_PARAMETER;
-	size_t skip=volume->kind==EFI_FILE_VOLUME_FAT||!strcmp(volume->target,"/")?0:strlen(volume->target);
+	size_t skip=volume->kind==EFI_FILE_VOLUME_BLOCK||!strcmp(volume->target,"/")?0:strlen(volume->target);
 	if(strncmp(name,volume->target,skip)||(skip&&name[skip]&&name[skip]!='/'))return EFI_INVALID_PARAMETER;
 	const char*relative=name+skip;
 	if(!*relative)relative="/";

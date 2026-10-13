@@ -71,7 +71,7 @@ efi_status efi_file_publish(efi_domain*domain,efi_file_state*state,efi_file_volu
 	object->volume=volume;
 	object->mode=mode;
 	volume->open_files++;
-	if(volume->kind==EFI_FILE_VOLUME_FAT)volume->active_root=root;
+	if(volume->kind==EFI_FILE_VOLUME_BLOCK)volume->active_root=root;
 	list_obj_add(&state->files,&object->node);
 	state->allocated++;
 	*interface=object->interface;

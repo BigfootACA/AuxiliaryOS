@@ -32,7 +32,7 @@ bool efi_file_volume_live(efi_file_volume*volume){
 		bool live=disk&&!blk_disk_record_get(disk,&record)&&record.media_present&&record.generation==volume->media_generation;
 		blk_disk_put(disk);
 		if(!live)return false;
-		if(volume->kind==EFI_FILE_VOLUME_FAT)return volume->present;
+		if(volume->kind==EFI_FILE_VOLUME_BLOCK)return volume->present;
 	}
 	filesystem*fs=filesystem_lookup_mount(volume->target);
 	bool live=volume->present&&fs&&fs->mount_id==volume->mount_id;
@@ -42,12 +42,12 @@ bool efi_file_volume_live(efi_file_volume*volume){
 
 int efi_file_volume_root(efi_file_volume*volume,file**root){
 	if(!efi_file_volume_live(volume))return ESTALE;
-	if(volume->kind==EFI_FILE_VOLUME_FAT){
+	if(volume->kind==EFI_FILE_VOLUME_BLOCK){
 		if(volume->active_root){
 			*root=file_ref(volume->active_root);
 			return 0;
 		}
-		return efi_file_open_fat(volume->disk_id,false,root);
+		return efi_file_open_block(volume->driver,volume->disk_id,false,root);
 	}
 	int r=file_open(NULL,root,volume->target,FILE_READ);
 	if(r)return r;
@@ -133,7 +133,7 @@ static int publish_mount(efi_domain*domain,efi_file_state*state,const filesystem
 	}
 	for(list*l=list_first(state->volumes);l;l=list_next(l)){
 		container_val(previous,l,efi_file_volume,node);
-		if(previous->kind==EFI_FILE_VOLUME_FAT&&previous->disk_id==volume->disk_id&&previous->present&&!previous->open_files)
+		if(previous->kind==EFI_FILE_VOLUME_BLOCK&&previous->disk_id==volume->disk_id&&previous->present&&!previous->open_files)
 			efi_file_retire_volume(domain,previous);
 	}
 	int r=efi_file_publish_volume(domain,state,volume);
@@ -144,7 +144,7 @@ static int publish_mount(efi_domain*domain,efi_file_state*state,const filesystem
 static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind kind){
 	efi_file_state*state=data;
 	uint64_t generation=filesystem_mount_generation();
-	if(generation==state->mount_generation)return efi_file_refresh_fat(domain,state,kind);
+	if(generation==state->mount_generation)return efi_file_refresh_block(domain,state,kind);
 	/* Unmount can expose an existing disk without changing its media generation. */
 	state->disk_generation=0;
 	filesystem_mount_record*mounts=NULL;
@@ -174,7 +174,7 @@ static int refresh_volumes(efi_domain*domain,void*data,efi_provider_refresh_kind
 	}
 	if(!r)state->mount_generation=generation;
 	free(mounts);
-	if(!r)r=efi_file_refresh_fat(domain,state,kind);
+	if(!r)r=efi_file_refresh_block(domain,state,kind);
 	return r;
 }
 

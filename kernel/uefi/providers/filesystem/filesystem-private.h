@@ -21,7 +21,7 @@
 
 typedef enum efi_file_volume_kind{
 	EFI_FILE_VOLUME_MOUNT,
-	EFI_FILE_VOLUME_FAT,
+	EFI_FILE_VOLUME_BLOCK,
 }efi_file_volume_kind;
 
 typedef enum efi_file_method{
@@ -49,6 +49,7 @@ typedef struct efi_file_volume{
 	uint64_t disk_id;
 	uint64_t media_generation;
 	efi_file_volume_kind kind;
+	fs_driver*driver;
 	uintn_t backing;
 	uintn_t handle;
 	size_t open_files;
@@ -88,8 +89,8 @@ extern efi_file_object*efi_file_find(efi_file_state*state,uintn_t interface);
 extern void efi_file_close_object(efi_file_object*object);
 extern bool efi_file_volume_live(efi_file_volume*volume);
 extern int efi_file_volume_root(efi_file_volume*volume,file**root);
-extern int efi_file_open_fat(uint64_t disk_id,bool probe,file**root);
-extern int efi_file_refresh_fat(efi_domain*domain,efi_file_state*state,efi_provider_refresh_kind kind);
+extern int efi_file_open_block(fs_driver*driver,uint64_t disk_id,bool probe,file**root);
+extern int efi_file_refresh_block(efi_domain*domain,efi_file_state*state,efi_provider_refresh_kind kind);
 extern int efi_file_publish_volume(efi_domain*domain,efi_file_state*state,efi_file_volume*volume);
 extern void efi_file_retire_volume(efi_domain*domain,efi_file_volume*volume);
 extern int efi_file_resolve(file*root,file*base,const char*path,uint64_t mode,uint64_t attributes,file**out,bool*created);
