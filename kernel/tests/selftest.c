@@ -146,13 +146,18 @@ static int selftest_run_one(const selftest_entry*entry){
 	return r;
 }
 
-static void selftest_run_requested(void){
-	bool have_drivers=driver_selftest_requested&&driver_selectors[0]!=0;
-	bool all_drivers=!strcmp(driver_selectors,"all");
+static bool selftest_all_drivers_selected(void){
+	if(!driver_selftest_requested)return false;
+	if(!driver_selectors[0])return true;
+	return !strcmp(driver_selectors,"all")||!strcmp(driver_selectors,"yes")||
+		!strcmp(driver_selectors,"1")||!strcmp(driver_selectors,"true");
+}
 
-	if(driver_selftest_requested&&!have_drivers)
-		log_warn("driver_selftest requires '=all' or a comma-separated list");
-	else if(have_drivers&&!all_drivers)selftest_warn_unknown(driver_selectors);
+static void selftest_run_requested(void){
+	bool all_drivers=selftest_all_drivers_selected();
+	bool have_drivers=all_drivers||(driver_selftest_requested&&driver_selectors[0]!=0);
+
+	if(have_drivers&&!all_drivers)selftest_warn_unknown(driver_selectors);
 
 	FOREACH_INITDATA(INITDATA_SELFTEST,item){
 		const selftest_entry*entry=item.data->value;
