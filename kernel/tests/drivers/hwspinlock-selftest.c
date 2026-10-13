@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #define TAG "hwspinlock-test"
 #include<defines.h>
+#include<kernel/tests/selftest.h>
 #include<assert.h>
 #include<errno.h>
 #include<stdint.h>
@@ -8,12 +9,12 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/driver.h>
-#include<kernel/hwspinlock.h>
-#include<kernel/irq.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/hwspinlock.h>
+#include<kernel/core/irq.h>
 
 #define TEST_BASE_ID 0x7f00
 
@@ -24,8 +25,7 @@ struct mock_hwspinlock{
 static int mock_trylock(hwspinlock*lock){
 	struct mock_hwspinlock*mock=lock?lock->priv:NULL;
 	unsigned expected=0;
-	return mock&&__atomic_compare_exchange_n(&mock->value,&expected,1,false,
-		__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+	return mock&&__atomic_compare_exchange_n(&mock->value,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
 }
 
 static void mock_unlock(hwspinlock*lock){
@@ -34,10 +34,11 @@ static void mock_unlock(hwspinlock*lock){
 }
 
 static const hwspinlock_ops mock_ops={
-	.trylock=mock_trylock,.unlock=mock_unlock,
+	.trylock=mock_trylock,
+	.unlock=mock_unlock,
 };
 
-int hwspinlock_selftest(void){
+static int hwspinlock_selftest(void){
 	uint64_t fdt_storage[256];
 	fdt tree=fdt_storage,holder=tree;
 	fdt32_t spec[2]={cpu_to_fdt32(1),cpu_to_fdt32(1)};
@@ -48,20 +49,31 @@ int hwspinlock_selftest(void){
 	uintn_t irq_flags,outer_flags;
 	int root,provider_node,consumer_node,failed=0,r;
 	bool registered=false,overlap_registered=false;
-	#define check(c) do{if(!(c)){failed++;log_error("failed: %s",#c);}}while(0)
+	#define check(c) do{ \
+		if(!(c)){ \
+			failed++; \
+			log_error("failed: %s",#c); \
+		} \
+	}while(0)
 	bank=zalloc(sizeof(*bank)+sizeof(hwspinlock)*ARRAYLEN(mock));
 	overlap=zalloc(sizeof(*overlap)+sizeof(hwspinlock));
-	if(!bank||!overlap){failed++;goto out;}
+	if(!bank||!overlap){
+		failed++;
+		goto out;
+	}
 	for(unsigned i=0;i<ARRAYLEN(mock);i++)bank->lock[i].priv=&mock[i];
-	if(fdt_create_empty_tree(tree,sizeof(fdt_storage))<0){failed++;goto out;}
+	if(fdt_create_empty_tree(tree,sizeof(fdt_storage))<0){
+		failed++;
+		goto out;
+	}
 	root=fdt_path_offset(tree,"/");
 	provider_node=fdt_add_subnode(tree,root,"hwlock@1000");
 	consumer_node=fdt_add_subnode(tree,root,"consumer");
-	if(provider_node<0||consumer_node<0||
-		fdt_setprop_u32(tree,provider_node,"phandle",1)<0||
-		fdt_setprop_u32(tree,provider_node,"#hwlock-cells",1)<0||
-		fdt_setprop(tree,consumer_node,"hwlocks",spec,sizeof(spec))<0||
-		fdt_setprop_string(tree,consumer_node,"hwlock-names","test")<0){
+	if(
+		provider_node<0||consumer_node<0||fdt_setprop_u32(tree,provider_node,"phandle",1)<0||
+		fdt_setprop_u32(tree,provider_node,"#hwlock-cells",1)<0||fdt_setprop(tree,consumer_node,"hwlocks",spec,sizeof(spec))<0||
+		fdt_setprop_string(tree,consumer_node,"hwlock-names","test")<0
+	){
 		failed++;goto out;
 	}
 	provider.of=(of_node){.fdt=&holder,.node=provider_node};
@@ -71,8 +83,7 @@ int hwspinlock_selftest(void){
 	if(r)goto out;
 	registered=true;
 	check(hwspin_lock_register(overlap,&provider,&mock_ops,TEST_BASE_ID+1,1)==EEXIST);
-	check(of_hwspin_lock_get_id(&(of_node){.fdt=&holder,.node=consumer_node},0)==
-		TEST_BASE_ID+1);
+	check(of_hwspin_lock_get_id(&(of_node){.fdt=&holder,.node=consumer_node},0)==TEST_BASE_ID+1);
 	check(of_hwspin_lock_get_id_by_name(
 		&(of_node){.fdt=&holder,.node=consumer_node},"test")==TEST_BASE_ID+1);
 	lock=hwspin_lock_request_specific(TEST_BASE_ID);
@@ -116,3 +127,5 @@ int hwspinlock_selftest(void){
 	#undef check
 	return failed?EIO:0;
 }
+
+REGISTER_DRIVER_SELFTEST(hwspinlock,"hwspinlock","hwspinlock self test",hwspinlock_selftest,SELFTEST_DEFAULT);

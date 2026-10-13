@@ -14,14 +14,14 @@
 #include<stdbool.h>
 #include<string.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/hwspinlock.h>
-#include<kernel/irq.h>
-#include<kernel/kernel.h>
-#include<kernel/driver.h>
-#include<kernel/timer.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/soc/hwspinlock.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/driver.h>
+#include<kernel/time/timer.h>
 #include<platform.h>
 
 #define HWSPINLOCK_RETRY_US 100U
@@ -44,8 +44,7 @@ static int find_dynamic_base(unsigned count,int*base){
 		conflict=false;
 		for(bank=hwspinlock_banks;bank;bank=bank->next){
 			uint64_t end=(uint64_t)(unsigned)bank->base_id+bank->num_locks;
-			if(!ranges_overlap((int)candidate,count,bank->base_id,
-				bank->num_locks))continue;
+			if(!ranges_overlap((int)candidate,count,bank->base_id,bank->num_locks))continue;
 			if(end>(uint64_t)INT_MAX+1)return ENOSPC;
 			candidate=(unsigned)end;
 			conflict=true;
@@ -57,15 +56,15 @@ static int find_dynamic_base(unsigned count,int*base){
 	return 0;
 }
 
-int hwspin_lock_register(hwspinlock_device*bank,device*dev,
-	const hwspinlock_ops*ops,int base_id,unsigned num_locks){
+int hwspin_lock_register(
+	hwspinlock_device*bank,device*dev,const hwspinlock_ops*ops,
+	int base_id,unsigned num_locks
+){
 	hwspinlock_device*it;
 	int r;
 	unsigned i;
-	if(unlikely(!bank||!dev||!ops||!ops->trylock||!ops->unlock||
-		!num_locks||num_locks>(unsigned)INT_MAX))RET(EINVAL);
-	if(base_id>=0&&(uint64_t)(unsigned)base_id+num_locks>
-		(uint64_t)INT_MAX+1)RET(ERANGE);
+	if(unlikely(!bank||!dev||!ops||!ops->trylock||!ops->unlock||!num_locks||num_locks>(unsigned)INT_MAX))RET(EINVAL);
+	if(base_id>=0&&(uint64_t)(unsigned)base_id+num_locks>(uint64_t)INT_MAX+1)RET(ERANGE);
 	spinlock_lock(&hwspinlock_registry_lock);
 	if(bank->registered){
 		spinlock_unlock(&hwspinlock_registry_lock);
@@ -106,8 +105,7 @@ int hwspin_lock_unregister(hwspinlock_device*bank){
 		spinlock_unlock(&hwspinlock_registry_lock);
 		RET(ENOENT);
 	}
-	for(i=0;i<bank->num_locks;i++)if(bank->lock[i].requested||
-		spinlock_locked(&bank->lock[i].lock)){
+	for(i=0;i<bank->num_locks;i++)if(bank->lock[i].requested||spinlock_locked(&bank->lock[i].lock)){
 		spinlock_unlock(&hwspinlock_registry_lock);
 		RET(EBUSY);
 	}
@@ -185,17 +183,14 @@ int hwspin_lock_to_id(const hwspinlock*lock){
 }
 
 int hwspin_lock_bust(hwspinlock*lock,unsigned id){
-	if(unlikely(!lock||!lock->bank||!lock->bank->ops||
-		!lock->bank->ops->bust))RET(ENOTSUP);
+	if(unlikely(!lock||!lock->bank||!lock->bank->ops||!lock->bank->ops->bust))RET(ENOTSUP);
 	return lock->bank->ops->bust(lock,id);
 }
 
 int __hwspin_trylock(hwspinlock*lock,int mode,uintn_t*flags){
 	uintn_t irq_flags=0;
 	int acquired;
-	if(unlikely(!lock||!lock->bank||!lock->bank->registered||
-		!lock->requested||!lock->bank->ops||
-		(mode==HWLOCK_IRQSTATE&&!flags)))RET(EINVAL);
+	if(unlikely(!lock||!lock->bank||!lock->bank->registered||!lock->requested||!lock->bank->ops||(mode==HWLOCK_IRQSTATE&&!flags)))RET(EINVAL);
 	if(mode!=0&&mode!=HWLOCK_IRQSTATE)RET(EINVAL);
 	if(mode==HWLOCK_IRQSTATE)irq_flags=irq_save();
 	/* This kernel's spinlock_trylock returns zero on success. */
@@ -214,8 +209,9 @@ int __hwspin_trylock(hwspinlock*lock,int mode,uintn_t*flags){
 	return 0;
 }
 
-int __hwspin_lock_timeout(hwspinlock*lock,unsigned timeout_ms,
-	int mode,uintn_t*flags){
+int __hwspin_lock_timeout(
+	hwspinlock*lock,unsigned timeout_ms,int mode,uintn_t*flags
+){
 	uint64_t start=timer_read_milliseconds(),waited_us=0;
 	bool timed=timer_is_initialized();
 	int r;
@@ -233,16 +229,16 @@ int __hwspin_lock_timeout(hwspinlock*lock,unsigned timeout_ms,
 }
 
 void __hwspin_unlock(hwspinlock*lock,int mode,uintn_t*flags){
-	if(unlikely(!lock||!lock->bank||!lock->bank->ops||
-		!lock->bank->ops->unlock||(mode==HWLOCK_IRQSTATE&&!flags)))return;
+	if(unlikely(!lock||!lock->bank||!lock->bank->ops||!lock->bank->ops->unlock||(mode==HWLOCK_IRQSTATE&&!flags)))return;
 	mem_barrier();
 	lock->bank->ops->unlock(lock);
 	spinlock_unlock(&lock->lock);
 	if(mode==HWLOCK_IRQSTATE)irq_restore(*flags);
 }
 
-static hwspinlock*default_xlate(hwspinlock_device*bank,
-	const uint32_t*args,unsigned count){
+static hwspinlock*default_xlate(
+	hwspinlock_device*bank,const uint32_t*args,unsigned count
+){
 	if(!bank||!args||count!=1||args[0]>=bank->num_locks)return NULL;
 	return &bank->lock[args[0]];
 }
@@ -256,8 +252,9 @@ static int of_hwspin_lock_get_id_args(const of_phandle_args*args){
 		if(!bank->registered||!bank->dev)continue;
 		if(of_node_get_fdt(&bank->dev->of)!=of_node_get_fdt(
 			(of_node*)&args->node)||bank->dev->of.node!=args->node.node)continue;
-		lock=(bank->of_xlate?:default_xlate)(bank,args->args,
-			(unsigned)args->args_count);
+		if(bank->of_xlate)
+			lock=bank->of_xlate(bank,args->args,(unsigned)args->args_count);
+		else lock=default_xlate(bank,args->args,(unsigned)args->args_count);
 		break;
 	}
 	spinlock_unlock(&hwspinlock_registry_lock);
@@ -274,8 +271,7 @@ int of_hwspin_lock_get_id_by_name(of_node*node,const char*name){
 	of_phandle_args args;
 	int r;
 	if(unlikely(!name||!name[0]))return -EINVAL;
-	r=of_parse_phandle_with_args_by_name(node,"hwlocks","#hwlock-cells",
-		"hwlock-names",name,&args);
+	r=of_parse_phandle_with_args_by_name(node,"hwlocks","#hwlock-cells","hwlock-names",name,&args);
 	return r?(r>0?-r:r):of_hwspin_lock_get_id_args(&args);
 }
 

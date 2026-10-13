@@ -12,15 +12,15 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
-#include<kernel/hwspinlock.h>
-#include<kernel/mmio.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/hwspinlock.h>
+#include<kernel/mm/mmio.h>
 
 #define SUN6I_SPINLOCK_SYSSTATUS 0x0000U
 #define SUN6I_SPINLOCK_LOCK_BASE 0x0100U
@@ -43,15 +43,15 @@ static void sun6i_unlock(hwspinlock*lock){
 }
 
 static const hwspinlock_ops sun6i_ops={
-	.trylock=sun6i_trylock,.unlock=sun6i_unlock,
+	.trylock=sun6i_trylock,
+	.unlock=sun6i_unlock,
 };
 
 static int sun6i_hwspinlock_probe(device*dev){
 	struct sun6i_hwspinlock_data*d;
 	unsigned banks,i;
 	int r;
-	if(unlikely(!dev||!dev->data||!dev->res||!dev->res->length||
-		!of_node_get_fdt(&dev->of)))RET(EINVAL);
+	if(unlikely(!dev||!dev->data||!dev->res||!dev->res->length||!of_node_get_fdt(&dev->of)))RET(EINVAL);
 	d=dev->data;
 	if(dev->res->length<SUN6I_SPINLOCK_LOCK_BASE+sizeof(uint32_t))RET(EINVAL);
 	d->base=dev->res->base;
@@ -70,13 +70,15 @@ static int sun6i_hwspinlock_probe(device*dev){
 		goto fail_clock;
 	}
 	d->nlocks=1U<<(4+banks);
-	if((uint64_t)SUN6I_SPINLOCK_LOCK_BASE+
-		(uint64_t)d->nlocks*sizeof(uint32_t)>dev->res->length){
+	if((uint64_t)SUN6I_SPINLOCK_LOCK_BASE+(uint64_t)d->nlocks*sizeof(uint32_t)>dev->res->length){
 		r=EINVAL;
 		goto fail_clock;
 	}
 	d->bank=zalloc(sizeof(*d->bank)+sizeof(hwspinlock)*d->nlocks);
-	if(!d->bank){r=ENOMEM;goto fail_clock;}
+	if(!d->bank){
+		r=ENOMEM;
+		goto fail_clock;
+	}
 	for(i=0;i<d->nlocks;i++)d->bank->lock[i].priv=(void*)(d->base+
 		SUN6I_SPINLOCK_LOCK_BASE+i*sizeof(uint32_t));
 	r=hwspin_lock_register(d->bank,dev,&sun6i_ops,0,d->nlocks);
@@ -92,6 +94,22 @@ fail_clock:
 	return r;
 }
 
+static int sun6i_hwspinlock_remove(device*dev){
+	struct sun6i_hwspinlock_data*d=dev?dev->data:NULL;
+	int r;
+	if(!d)return EINVAL;
+	if(d->bank){
+		r=hwspin_lock_unregister(d->bank);
+		if(r)return r;
+		free(d->bank),d->bank=NULL;
+	}
+	if(d->ahb){
+		clk_disable_unprepare(d->ahb);
+		clk_put(d->ahb),d->ahb=NULL;
+	}
+	return 0;
+}
+
 static of_match sun6i_hwspinlock_of_match[]={
 	{"allwinner,sun6i-a31-hwspinlock",NULL},
 	{NULL,NULL},
@@ -103,8 +121,12 @@ static driver sun6i_hwspinlock_driver={
 	.type=DRIVER_GENERIC,
 	.data_size=sizeof(struct sun6i_hwspinlock_data),
 	.probe=sun6i_hwspinlock_probe,
+	.remove=sun6i_hwspinlock_remove,
 	.of=sun6i_hwspinlock_of_match,
-	.features={.mmio=true,.translatable=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+	},
 };
 
 REGISTER_DRIVER(sun6i_hwspinlock_driver);
