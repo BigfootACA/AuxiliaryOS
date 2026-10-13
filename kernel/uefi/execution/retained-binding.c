@@ -108,7 +108,8 @@ efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_ret
 	}
 	if(status==EFI_NOT_READY){
 		int error=kexec_plan_preserve(plan,domain->memory,0,mm_pinned_size(domain->memory),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
-		status=error?EFI_INVALID_PARAMETER:EFI_SUCCESS;
+		if(error==ENOMEM)status=EFI_OUT_OF_RESOURCES;
+		else status=error?EFI_INVALID_PARAMETER:EFI_SUCCESS;
 	}
 	for(list*l=list_first(domain->arenas);status==EFI_SUCCESS&&l;l=list_next(l)){
 		container_val(arena,l,efi_memory_arena,node);
