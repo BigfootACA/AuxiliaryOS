@@ -33,6 +33,7 @@ typedef struct efi_boot_exit{
 
 extern const kexec_backend_ops efi_boot_exit_backend;
 extern void efi_boot_exit_release(efi_execution*image);
+extern void efi_boot_exit_check_layout(efi_execution*image);
 extern bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context);
 extern bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status);
 

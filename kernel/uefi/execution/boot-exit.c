@@ -29,10 +29,22 @@ void efi_boot_exit_release(efi_execution*image){
 	spinlock_lock(&image->domain->event_lock);
 	if(image->domain->boot_exit_owner==(uintn_t)image)image->domain->boot_exit_owner=0;
 	spinlock_unlock(&image->domain->event_lock);
-	if(exit->plan)(void)kexec_plan_destroy(exit->plan);
 	if(exit->architecture_held)efi_arm64_cpu_unseal(image->domain);
+	if(exit->plan)(void)kexec_plan_destroy(exit->plan);
 	if(exit->runtime)efi_execution_retained_release(exit->runtime);
 	free(exit);
+}
+
+void efi_boot_exit_check_layout(efi_execution*image){
+	efi_boot_exit*exit=image?image->boot_exit:NULL;
+	if(!exit)return;
+	mutex_lock_uninterruptible(&image->domain->lock);
+	bool changed=exit->arena_generation!=image->domain->arena_generation;
+	mutex_unlock(&image->domain->lock);
+	/* A new arena can require more firmware table pages than were held by
+	 * this plan. Cancel before CPU resume refreshes those sealed tables;
+	 * cancellation may wake other members of this Runtime. */
+	if(changed)efi_boot_exit_release(image);
 }
 
 static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu){

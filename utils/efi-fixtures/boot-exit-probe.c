@@ -2,6 +2,9 @@
 
 #include<efi/efi_spec.h>
 
+/* More than one firmware table chunk is needed for this64MiB growth. */
+#define EFI_EXIT_GROWTH_PAGES (64U*1024U*1024U/4096U+3U)
+
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
 	const uint8_t*in=source;
@@ -36,13 +39,13 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(status!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
 	/* A new physical arena after preparation needs a new preservation plan. */
 	efi_address growth={0};
-	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,4099,&growth);
+	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,EFI_EXIT_GROWTH_PAGES,&growth);
 	if(status!=EFI_SUCCESS)return status;
 	size=capacity;
 	status=boot->get_mem_map(&size,map,&key,&stride,&version);
 	if(status!=EFI_SUCCESS)return status;
 	if(boot->exit_boot_services(image,key)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
-	if(boot->free_pages(growth,4099)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
+	if(boot->free_pages(growth,EFI_EXIT_GROWTH_PAGES)!=EFI_SUCCESS)return EFI_DEVICE_ERROR;
 	if(boot->exit_boot_services(image,0)!=EFI_INVALID_PARAMETER)return EFI_DEVICE_ERROR;
 	status=boot->free_pool(map);
 	if(status!=EFI_SUCCESS)return status;
