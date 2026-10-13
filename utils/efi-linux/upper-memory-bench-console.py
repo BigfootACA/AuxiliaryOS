@@ -75,6 +75,14 @@ def run():
             raise RuntimeError("invalid architecture-counter sample")
         description = "8192 firmware AT queries, 512 pages" if firmware else "4096 upper ST1 stores, 512 extra VMAs"
         print(f"PASS: {description}: {ticks / frequency * 1000:.3f} ms; {ticks} ticks at {frequency} Hz")
+        if firmware:
+            cache = re.search(rb"EFI_FIRMWARE_CACHE_BENCH ticks=0x([0-9a-f]+) frequency=0x([0-9a-f]+)", output)
+            if not cache or b"EFI_FIRMWARE_CACHE_BENCH pairs=8192 pages=512" not in output:
+                raise RuntimeError("missing actual cache maintenance workload")
+            cache_ticks, cache_frequency = (int(value, 16) for value in cache.groups())
+            if not cache_ticks or not cache_frequency:
+                raise RuntimeError("invalid cache architecture-counter sample")
+            print(f"PASS: 8192 firmware DC/IC pairs, 512 pages: {cache_ticks / cache_frequency * 1000:.3f} ms")
     finally:
         selector.close()
         if process.poll() is None:
