@@ -149,8 +149,10 @@ int efi_arm64_cpu_cache_pin(efi_domain*domain,uint64_t address,uint32_t permissi
 	if(error)return error;
 	const arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
 	arm64_stage1_translation translated={0};
+	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
+	operations.read_authorized=efi_arm64_table_read_locked;
 	error=arm64_stage1_translate(
-		&state->translation,&efi_arm64_physical_ops,state,address,1,
+		&state->translation,&operations,state,address,1,
 		(arm64_stage1_access)permissions,&context,&translated
 	);
 	if(!error){

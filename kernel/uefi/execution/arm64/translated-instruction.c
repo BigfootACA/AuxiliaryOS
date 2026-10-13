@@ -58,6 +58,8 @@ static int preflight(
 		.pan=!!(memory->frame->spsr&EFI_ARM64_PSTATE_PAN),
 		.uao=!!(memory->frame->spsr&EFI_ARM64_PSTATE_UAO),
 	};
+	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
+	operations.read_authorized=efi_arm64_table_read_locked;
 	*count=0;
 	/* Preflight every operand/page before copying. The caller holds the
 	 * Runtime lifecycle/domain/CPU locks, so authorized backing stays live. */
@@ -66,7 +68,7 @@ static int preflight(
 		size_t size=access->size-done;
 		memory->address=access->address+done;
 		int error=arm64_stage1_translate(
-			&state->translation,&efi_arm64_physical_ops,state,memory->address,size,permissions,&stage,&memory->fault
+			&state->translation,&operations,state,memory->address,size,permissions,&stage,&memory->fault
 		);
 		if(error)return error;
 		if(atomic&&!memory->fault.identity&&!(memory->fault.mair&UINT8_C(0xf0))){

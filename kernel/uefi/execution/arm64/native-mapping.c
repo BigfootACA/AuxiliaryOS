@@ -29,8 +29,10 @@ int efi_arm64_native_map_locked(
 	uintn_t page=round_down((uintn_t)address,PAGE_SIZE);
 	const arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
 	arm64_stage1_translation translation={0};
+	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
+	operations.read_authorized=efi_arm64_table_read_locked;
 	int error=arm64_stage1_translate(
-		&state->translation,&efi_arm64_physical_ops,state,page,PAGE_SIZE,access,&context,&translation
+		&state->translation,&operations,state,page,PAGE_SIZE,access,&context,&translation
 	);
 	if(fault)*fault=translation;
 	if(error)return error;

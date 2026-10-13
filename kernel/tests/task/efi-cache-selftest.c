@@ -2,6 +2,7 @@
 
 #define TAG "efi-cache-test"
 #include"../../uefi/execution/execution-private.h"
+#include"../../uefi/execution/arm64/cpu-state.h"
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -14,6 +15,67 @@ static bool check(bool success,const char*description){
 
 static void release(void*data){
 	efi_domain_unref(data);
+}
+
+static void cache_pin_tests(void){
+	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
+	efi_domain*other=efi_domain_create(10,EFI_EXECUTION_EL0);
+	if(!check(domain&&other,"create independent cache operand domains"))goto done;
+	if(!check(!efi_arm64_cpu_prepare(domain),"prepare the actual firmware cache translation tables"))goto done;
+	uintn_t address=0,foreign=0;
+	bool allocated=check(
+		efi_domain_allocate_owned(domain,efi_loader_data,1,VM_READ|VM_WRITE,&address)==EFI_SUCCESS,
+		"allocate an owned cache operand"
+	);
+	bool foreign_allocated=check(
+		efi_domain_allocate_owned(other,efi_loader_data,1,VM_READ|VM_WRITE,&foreign)==EFI_SUCCESS,
+		"allocate foreign cache operand backing"
+	);
+	mm_pinned_region*held=NULL,*pin=NULL;
+	uintn_t physical=0;
+	if(allocated){
+		check(
+			!efi_arm64_cpu_cache_pin(domain,address+17,VM_READ|VM_WRITE,&held,&physical)&&held&&physical==address+17,
+			"cache translation retains the real physical page and interior operand offset"
+		);
+		check(
+			efi_domain_protect_owned(domain,address,1,efi_loader_data,VM_READ)==EFI_SUCCESS,
+			"change cache operand protection while its physical backing is retained"
+		);
+		check(
+			efi_arm64_cpu_cache_pin(domain,address,VM_WRITE,&pin,&physical)==EFAULT&&!pin,
+			"a retained page cannot bypass current readonly cache operand permission"
+		);
+		check(
+			efi_arm64_cpu_cache_pin(domain,address,VM_EXEC,&pin,&physical)==EFAULT&&!pin,
+			"firmware table reads do not grant execute permission to data backing"
+		);
+		check(
+			!efi_arm64_cpu_cache_pin(domain,address,VM_READ,&pin,&physical)&&pin&&physical==address,
+			"readonly cache operands remain accessible with the requested read permission"
+		);
+		mm_pinned_unref(pin);
+		pin=NULL;
+		check(efi_domain_free_owned(domain,address,1)==EFI_SUCCESS,"revoke cache operand ownership with an outstanding backing pin");
+		check(
+			efi_arm64_cpu_cache_pin(domain,address,VM_READ,&pin,&physical)==EFAULT&&!pin,
+			"retained physical memory is not accessible after its Runtime mapping is revoked"
+		);
+	}
+	if(foreign_allocated){
+		check(
+			efi_arm64_cpu_cache_pin(domain,foreign,VM_READ,&pin,&physical)==EFAULT&&!pin,
+			"firmware cache translation rejects another Runtime's physical backing"
+		);
+		check(efi_domain_free_owned(other,foreign,1)==EFI_SUCCESS,"release foreign cache operand backing");
+	}
+	mm_pinned_unref(pin);
+	mm_pinned_unref(held);
+done:
+	if(domain)check(!efi_domain_destroy(domain),"destroy the primary cache operand domain");
+	if(other)check(!efi_domain_destroy(other),"destroy the foreign cache operand domain");
+	efi_domain_unref(domain);
+	efi_domain_unref(other);
 }
 
 static void native(const char*path,bool fault){
@@ -57,6 +119,7 @@ static int cache_selftest(void){
 	if(file_open(NULL,&f,"/efi/cache-probe.efi",FILE_ROX))return ENODEV;
 	file_unref(f);
 	passed=failed=0;
+	cache_pin_tests();
 	native("/efi/cache-probe.efi",false);
 	native("/efi/cache-fault.efi",true);
 	log_info("EFI cache self test done: %u passed, %u failed",passed,failed);
