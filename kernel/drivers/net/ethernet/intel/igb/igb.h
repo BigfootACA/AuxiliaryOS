@@ -1,22 +1,24 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Intel 82575 and newer igb controller definitions for AuxiliaryOS. */
 
-#ifndef _AUX_INTEL_IGB_H
-#define _AUX_INTEL_IGB_H
+#ifndef KERNEL_DRIVERS_NET_ETHERNET_INTEL_IGB_H
+#define KERNEL_DRIVERS_NET_ETHERNET_INTEL_IGB_H
 
 #include<defines.h>
+#include<assert.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<list.h>
-#include<kernel/dma.h>
-#include<kernel/driver.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/mdio.h>
+#include<kernel/soc/dma.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/net/mdio.h>
 #include<kernel/net/phy.h>
-#include<kernel/netdevice.h>
-#include<kernel/pci.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/pci/pci.h>
 
 #define IGB_VENDOR_ID             0x8086
 #define IGB_BAR                   0U
@@ -253,6 +255,10 @@ typedef struct igb_adapter{
 	bool work_pending;
 	bool worker_active;
 	bool stopping;
+	volatile unsigned pending_rx_errors;
+	volatile unsigned pending_tx_errors;
+	volatile unsigned pending_rx_drops;
+	bool reset_done;
 }igb_adapter;
 
 #endif
