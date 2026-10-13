@@ -1,20 +1,22 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Intel 8254x PCI/PCI-X Ethernet definitions. */
 
-#ifndef _AUXILIARY_E1000_H
-#define _AUXILIARY_E1000_H
+#ifndef KERNEL_DRIVERS_NET_ETHERNET_INTEL_E1000_H
+#define KERNEL_DRIVERS_NET_ETHERNET_INTEL_E1000_H
 
 #include<defines.h>
+#include<assert.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<list.h>
-#include<kernel/dma.h>
-#include<kernel/mmio.h>
-#include<kernel/pci.h>
-#include<kernel/netdevice.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
+#include<kernel/soc/dma.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/pci/pci.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
 
 #define E1000_VENDOR_ID 0x8086
 
@@ -262,11 +264,21 @@ typedef struct e1000_adapter{
 	spinlock ring_lock;
 	e1000_rx_desc*rx_desc;
 	e1000_tx_desc*tx_desc;
-	dma_addr_t rx_desc_dma,tx_desc_dma;
+	dma_addr_t rx_desc_dma;
+	dma_addr_t tx_desc_dma;
 	uint8_t*rx_buffers;
 	uint8_t*tx_buffers;
-	dma_addr_t rx_buffers_dma,tx_buffers_dma;
-	unsigned rx_next,tx_next,tx_clean,tx_used;
+	dma_addr_t rx_buffers_dma;
+	dma_addr_t tx_buffers_dma;
+	unsigned rx_next;
+	unsigned tx_next;
+	unsigned tx_clean;
+	unsigned tx_used;
+	/* A packet may occupy two descriptors on 82544 PCI-X.  The bit is set
+	 * only on the descriptor which carries the completion (RS/RPS) status. */
+	bool tx_packet_end[E1000_RING_SIZE];
+	volatile unsigned pending_rx_errors;
+	volatile unsigned pending_tx_errors;
 	wait_queue worker_wait;
 	task*rx_worker;
 	int irq;

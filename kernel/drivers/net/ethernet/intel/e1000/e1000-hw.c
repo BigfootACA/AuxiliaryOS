@@ -9,8 +9,8 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<string.h>
-#include<kernel/kernel.h>
-#include<kernel/ethernet.h>
+#include<kernel/core/kernel.h>
+#include<kernel/net/ethernet.h>
 #include<platform.h>
 #include"e1000.h"
 
@@ -28,38 +28,41 @@ int e1000_identify(e1000_adapter*a,uintptr_t type){
 	uint32_t eecd,status;
 	if(unlikely(!a||type>E1000_MAC_CE4100))RET(EINVAL);
 	a->mac_type=(e1000_mac_type)type;
-	if(a->mac_type==E1000_MAC_82542&&a->pdev->revision!=2&&
-	   a->pdev->revision!=3)RET(ENODEV);
+	if(a->mac_type==E1000_MAC_82542&&a->pdev->revision!=2&&a->pdev->revision!=3)RET(ENODEV);
 	status=e1000_read(a,E1000_STATUS);
 	if(a->mac_type==E1000_MAC_82542)a->media_type=E1000_MEDIA_FIBER;
-	else if(a->pdev->device==E1000_DEV_ID_82545GM_SERDES||
-	        a->pdev->device==E1000_DEV_ID_82546GB_SERDES)
+	else if(a->pdev->device==E1000_DEV_ID_82545GM_SERDES||a->pdev->device==E1000_DEV_ID_82546GB_SERDES)
 		a->media_type=E1000_MEDIA_SERDES;
 	else a->media_type=status&E1000_STATUS_TBIMODE?
 		E1000_MEDIA_FIBER:E1000_MEDIA_COPPER;
 	eecd=e1000_read(a,E1000_EECD);
 	if(a->mac_type<=E1000_MAC_82544){
 		a->nvm_type=E1000_NVM_MICROWIRE;
-		a->nvm_address_bits=6,a->nvm_word_size=64,a->nvm_delay_us=50;
-	}else if(a->mac_type==E1000_MAC_82541||
-	         a->mac_type==E1000_MAC_82541_REV2||
-	         a->mac_type==E1000_MAC_82547||
-	         a->mac_type==E1000_MAC_82547_REV2){
+		a->nvm_address_bits=6;
+		a->nvm_word_size=64;
+		a->nvm_delay_us=50;
+	}else if(
+		a->mac_type==E1000_MAC_82541||a->mac_type==E1000_MAC_82541_REV2||
+		a->mac_type==E1000_MAC_82547||a->mac_type==E1000_MAC_82547_REV2
+	){
 		if(eecd&E1000_EECD_TYPE){
 			a->nvm_type=E1000_NVM_SPI;
 			a->nvm_address_bits=eecd&E1000_EECD_ADDR_BITS?16:8;
-			a->nvm_word_size=64,a->nvm_delay_us=1;
+			a->nvm_word_size=64;
+			a->nvm_delay_us=1;
 		}else{
 			a->nvm_type=E1000_NVM_MICROWIRE;
 			a->nvm_address_bits=eecd&E1000_EECD_ADDR_BITS?8:6;
-			a->nvm_word_size=1U<<a->nvm_address_bits,a->nvm_delay_us=50;
+			a->nvm_word_size=1U<<a->nvm_address_bits;
+			a->nvm_delay_us=50;
 		}
 	}else if(a->mac_type==E1000_MAC_CE4100){
 		a->nvm_type=E1000_NVM_NONE;
 	}else{
 		a->nvm_type=E1000_NVM_MICROWIRE;
 		a->nvm_address_bits=eecd&E1000_EECD_SIZE?8:6;
-		a->nvm_word_size=1U<<a->nvm_address_bits,a->nvm_delay_us=50;
+		a->nvm_word_size=1U<<a->nvm_address_bits;
+		a->nvm_delay_us=50;
 	}
 	return 0;
 }
@@ -220,21 +223,26 @@ int e1000_read_mac(e1000_adapter*a,uint8_t address[6]){
 			address[i*2]=(uint8_t)words[i];
 			address[i*2+1]=(uint8_t)(words[i]>>8);
 		}
-		if((a->mac_type==E1000_MAC_82546||
-		    a->mac_type==E1000_MAC_82546_REV3)&&
-		   (e1000_read(a,E1000_STATUS)&E1000_STATUS_FUNC_1))address[5]^=1;
+		if((a->mac_type==E1000_MAC_82546||a->mac_type==E1000_MAC_82546_REV3)&&(e1000_read(a,E1000_STATUS)&E1000_STATUS_FUNC_1))address[5]^=1;
 	}
 	if(!nvm_mac||!ethernet_address_valid(address)){
-		low=e1000_read(a,E1000_RAL),high=e1000_read(a,E1000_RAH);
-		address[0]=(uint8_t)low,address[1]=(uint8_t)(low>>8);
-		address[2]=(uint8_t)(low>>16),address[3]=(uint8_t)(low>>24);
-		address[4]=(uint8_t)high,address[5]=(uint8_t)(high>>8);
+		low=e1000_read(a,E1000_RAL);
+		high=e1000_read(a,E1000_RAH);
+		address[0]=(uint8_t)low;
+		address[1]=(uint8_t)(low>>8);
+		address[2]=(uint8_t)(low>>16);
+		address[3]=(uint8_t)(low>>24);
+		address[4]=(uint8_t)high;
+		address[5]=(uint8_t)(high>>8);
 		if(!(high&E1000_RAH_AV))RET(EADDRNOTAVAIL);
 	}
 	if(!ethernet_address_valid(address))RET(EADDRNOTAVAIL);
 	if(a->nvm_type!=E1000_NVM_NONE){
 		for(unsigned i=0;i<=E1000_NVM_CHECKSUM_REG;i++){
-			if(e1000_nvm_read(a,i,&word)!=0){sum=0;break;}
+			if(e1000_nvm_read(a,i,&word)!=0){
+				sum=0;
+				break;
+			}
 			sum=(uint16_t)(sum+word);
 		}
 		if(sum&&sum!=E1000_NVM_SUM)RET(EILSEQ);
@@ -355,8 +363,7 @@ void e1000_setup_link(e1000_adapter*a){
 	uint32_t ctrl=e1000_read(a,E1000_CTRL);
 	ctrl&=~(E1000_CTRL_LRST|E1000_CTRL_RFCE|E1000_CTRL_TFCE);
 	if(a->media_type==E1000_MEDIA_COPPER)ctrl|=E1000_CTRL_ASDE|E1000_CTRL_SLU;
-	else e1000_write(a,E1000_TXCW,
-		E1000_TXCW_ANE|E1000_TXCW_FD|E1000_TXCW_PAUSE_MASK);
+	else e1000_write(a,E1000_TXCW,E1000_TXCW_ANE|E1000_TXCW_FD|E1000_TXCW_PAUSE_MASK);
 	e1000_write(a,E1000_CTRL,ctrl);
 	e1000_flush(a);
 }
