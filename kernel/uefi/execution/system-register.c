@@ -42,6 +42,7 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_SPSEL=EFI_ARM64_SYSREG(3,0,4,2,0),
 	EFI_ARM64_CPACR=EFI_ARM64_SYSREG(3,0,1,0,2),
 	EFI_ARM64_MIDR=EFI_ARM64_SYSREG(3,0,0,0,0),
+	EFI_ARM64_ID_PFR0=EFI_ARM64_SYSREG(3,0,0,4,0),
 	EFI_ARM64_ID_ISAR0=EFI_ARM64_SYSREG(3,0,0,6,0),
 	EFI_ARM64_ID_ISAR1=EFI_ARM64_SYSREG(3,0,0,6,1),
 	EFI_ARM64_CNTFRQ=EFI_ARM64_SYSREG(3,3,14,0,0),
@@ -63,6 +64,13 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_PMSELR=EFI_ARM64_SYSREG(3,3,9,12,5),
 	EFI_ARM64_PMXEVTYPER=EFI_ARM64_SYSREG(3,3,9,13,1),
 }efi_arm64_system_register;
+
+typedef enum efi_arm64_processor_feature{
+	EFI_ARM64_PFR0_EL0_AARCH64=1U<<0,
+	EFI_ARM64_PFR0_EL1_AARCH64=1U<<4,
+	EFI_ARM64_PFR0_FP_MASK=15U<<16,
+	EFI_ARM64_PFR0_ADVSIMD_MASK=15U<<20,
+}efi_arm64_processor_feature;
 
 typedef enum efi_arm64_cache_instruction{
 	EFI_ARM64_DC_CVAU=0xD50B7B20,
@@ -253,6 +261,14 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 		case EFI_ARM64_CNTPCT:value=arm_read_cntpct();break;
 		case EFI_ARM64_CNTVCT:value=arm_read_cntvct();break;
 		case EFI_ARM64_CTR:value=arm_read_cache_info();break;
+		case EFI_ARM64_ID_PFR0:
+			/* DDI0487M.c D24.2.92: scalar FP/NEON execute with saved native
+			 * state. Logical EL0/EL1 support AArch64 only; SVE, GIC and
+			 * higher-EL/private register state are not part of this transport. */
+			__asm__ volatile("mrs %0,id_aa64pfr0_el1":"=r"(value));
+			value&=EFI_ARM64_PFR0_FP_MASK|EFI_ARM64_PFR0_ADVSIMD_MASK;
+			value|=EFI_ARM64_PFR0_EL0_AARCH64|EFI_ARM64_PFR0_EL1_AARCH64;
+			break;
 		case EFI_ARM64_ID_ISAR0:
 			/* Crypto, CRC, atomics, RDM, dot-product and half-precision execute
 			 * natively. Do not advertise TME/RNG or unimplemented extensions. */

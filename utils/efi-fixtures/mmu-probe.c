@@ -10,6 +10,7 @@ typedef enum mmu_probe_bits{
 	MMU_PROBE_STACK_ALIGN=1U<<3,
 	MMU_PROBE_INSTRUCTION_CACHE=1U<<12,
 	MMU_PROBE_LOGICAL_EL1=1U<<2,
+	MMU_PROBE_AARCH64_LOWER_LEVELS=0x11,
 }mmu_probe_bits;
 
 void*memcpy(void*destination,const void*source,size_t size){
@@ -56,6 +57,13 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		:"=r"(identity),"=r"(repeated)::"x10"
 	);
 	if(!identity||identity!=repeated||identity>>32)return EFI_DEVICE_ERROR;
+	uint64_t processor;
+	__asm__ volatile(
+		"mrs x13,id_aa64pfr0_el1; mov %0,x13; mrs xzr,id_aa64pfr0_el1; mrs %1,id_aa64pfr0_el1"
+		:"=r"(processor),"=r"(repeated)::"x13"
+	);
+	if(processor!=repeated||(processor&UINT64_C(0xffff))!=MMU_PROBE_AARCH64_LOWER_LEVELS||processor>>24)return EFI_DEVICE_ERROR;
+	if(((processor>>16)&15U)!=((processor>>20)&15U))return EFI_DEVICE_ERROR;
 #ifdef EFI_MMU_UNSAFE_ROOT
 	__asm__ volatile("msr ttbr0_el1, xzr; isb":::"memory");
 	return EFI_ABORTED;
