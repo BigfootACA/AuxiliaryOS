@@ -8,7 +8,9 @@
 #include"../../domain/attachment.h"
 #include"../../domain/memory-region.h"
 #include<kernel/mm/mmio.h>
+#include<reference/current_el.h>
 #include<platform.h>
+#include<arch/arm64/mmu-upper.h>
 
 #define EFI_ARM64_TABLE_CHUNK_PAGES 16U
 #define EFI_ARM64_TABLE_ENTRIES 512U
@@ -39,6 +41,8 @@ typedef struct efi_arm64_cpu_state{
 	uint64_t root;
 	list*chunks;
 	mm_struct*native_mm;
+	arm64_mmu_upper_space*native_upper;
+	list*upper_pages;
 	bool native_active;
 	int native_error;
 	bool sealed;
@@ -59,6 +63,11 @@ extern int efi_arm64_native_clear_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_native_seed_locked(efi_arm64_cpu_state*state,const cpu_context_aarch64*frame);
 extern int efi_arm64_native_map_locked(efi_arm64_cpu_state*state,uint64_t address,arm64_stage1_access access,arm64_stage1_translation*fault);
 extern int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write);
+extern int efi_arm64_physical_instruction(efi_arm64_cpu_state*state,uint64_t address,uint32_t*instruction);
+extern int efi_arm64_upper_map_locked(efi_arm64_cpu_state*state,uint64_t virtual,uint64_t physical,uint32_t permissions);
+extern int efi_arm64_upper_clear_locked(efi_arm64_cpu_state*state);
+extern void efi_arm64_upper_release_locked(efi_arm64_cpu_state*state);
+extern int efi_arm64_upper_fetch(efi_arm64_cpu_state*state,uint64_t address,uint32_t*instruction);
 extern int efi_arm64_physical_compare_exchange(
 	efi_arm64_cpu_state*state,uint64_t address,size_t size,void*expected,const void*desired,bool*exchanged
 );

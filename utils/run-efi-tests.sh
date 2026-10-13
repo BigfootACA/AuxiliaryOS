@@ -84,6 +84,7 @@ summary_pattern+='|EFI IFR storage self test done:'
 summary_pattern+='|EFI firmware volume self test done:'
 summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
+summary_pattern+='|ARM64 upper mapping self test done:'
 summary_pattern+='|ARM64 memory instruction self test done:'
 summary_pattern+='|ARM64 atomic instruction self test done:'
 summary_pattern+='|ARM64 thread CPU self test done:|EFI ARM64 exceptions self test done:'
@@ -291,6 +292,13 @@ run_case(){
 		grep -aE "$summary_pattern" "$log"
 		return
 	fi
+	if [ "$checks" = upper ];then
+		grep -aEq 'ARM64 upper mapping self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE "$summary_pattern" "$log"
+		return
+	fi
 	grep -aEq 'exec self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'PE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'pinned memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -470,7 +478,14 @@ if [ "${#selectors}" -ge 1024 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2
 fi
+if [ "${EFI_UPPER_ONLY:-0}" = 1 ];then
+	run_case upper-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias kernel_only_test" upper
+	run_case upper-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias kernel_only_test" upper
+	exit
+fi
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
+	run_case upper-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias kernel_only_test" upper
+	run_case upper-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias kernel_only_test" upper
 	run_case atomic-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-atomic kernel_only_test" atomic
 	run_case atomic-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-atomic kernel_only_test" atomic
 	run_case watchdog-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-watchdog kernel_only_test" watchdog

@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"cpu-state-private.h"
+#include<kernel/mm/page.h>
+
+typedef struct efi_upper_page{
+	list node;
+	uint64_t virtual;
+	mm_pinned_region*pin;
+	size_t offset;
+	uint32_t permissions;
+}efi_upper_page;
+
+int efi_arm64_upper_map_locked(efi_arm64_cpu_state*state,uint64_t virtual,uint64_t physical,uint32_t permissions){
+	if(!state->native_upper||!arm64_mmu_upper_address(virtual,PAGE_SIZE))return ENOTSUP;
+	efi_upper_page*page=mm_slab_alloc_flags(sizeof(*page),0);
+	if(!page)return ENOMEM;
+	memzero(page,sizeof(*page));
+	uint32_t source=0;
+	page->pin=efi_arm64_physical_pin(state,physical,&page->offset,&source);
+	if(!page->pin){
+		mm_slab_free(page);
+		return EFAULT;
+	}
+	page->virtual=virtual;
+	page->permissions=permissions&source;
+	memory_map_flags flags={.num=0};
+	if(page->permissions&VM_READ)flags.num|=MEM_FLAG_READABLE;
+	if(page->permissions&VM_WRITE)flags.num|=MEM_FLAG_WRITABLE;
+	if(page->permissions&VM_EXEC)flags.num|=MEM_FLAG_EXECUTABLE;
+	int error=0;
+	/* Hardware cannot enforce write-only backing. Keep that uncommon case
+	 * in the checked access path instead of granting an unintended read. */
+	if((page->permissions&VM_WRITE)&&!(page->permissions&VM_READ))error=ENOTSUP;
+	if(!error)error=arm64_mmu_upper_map_page(
+		state->native_upper,virtual,physical,(page->permissions&VM_EXEC)?MEM_USER_CODE:MEM_USER,flags
+	);
+	if(error){
+		mm_pinned_unref(page->pin);
+		mm_slab_free(page);
+		return error;
+	}
+	uintn_t irq_flags=spinlock_lock_irqsave(&state->translation_lock);
+	list_obj_add(&state->upper_pages,&page->node);
+	spinlock_unlock_irqrestore(&state->translation_lock,irq_flags);
+	return 0;
+}
+
+int efi_arm64_upper_clear_locked(efi_arm64_cpu_state*state){
+	int error=0;
+	for(;;){
+		uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+		list*node=list_first(state->upper_pages);
+		efi_upper_page*page=node?container_of(node,efi_upper_page,node):NULL;
+		if(page)list_obj_strip(&state->upper_pages,&page->node);
+		spinlock_unlock_irqrestore(&state->translation_lock,flags);
+		if(!page)break;
+		int unmapped=arm64_mmu_upper_unmap_page(state->native_upper,page->virtual);
+		if(unmapped){
+			flags=spinlock_lock_irqsave(&state->translation_lock);
+			list_obj_add(&state->upper_pages,&page->node);
+			spinlock_unlock_irqrestore(&state->translation_lock,flags);
+			error=unmapped;
+			break;
+		}
+		/* TLB retirement completes before any physical pin can be released. */
+		mm_pinned_unref(page->pin);
+		mm_slab_free(page);
+	}
+	return error;
+}
+
+void efi_arm64_upper_release_locked(efi_arm64_cpu_state*state){
+	/* Destruction also retires any leaf whose targeted unmap failed. */
+	arm64_mmu_upper_destroy(state->native_upper);
+	state->native_upper=NULL;
+	while(state->upper_pages){
+		container_val(page,list_first(state->upper_pages),efi_upper_page,node);
+		list_obj_strip(&state->upper_pages,&page->node);
+		mm_pinned_unref(page->pin);
+		mm_slab_free(page);
+	}
+}
+
+int efi_arm64_upper_fetch(efi_arm64_cpu_state*state,uint64_t address,uint32_t*instruction){
+	mm_pinned_region*pin=NULL;
+	uint64_t physical=0;
+	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+	if(state->native_active)for(list*node=list_first(state->upper_pages);node;node=list_next(node)){
+		container_val(page,node,efi_upper_page,node);
+		if(address<page->virtual||address-page->virtual>=PAGE_SIZE)continue;
+		if((page->permissions&(VM_READ|VM_EXEC))!=(VM_READ|VM_EXEC))break;
+		pin=mm_pinned_ref(page->pin);
+		physical=mm_pinned_phys(pin)+page->offset+address-page->virtual;
+		break;
+	}
+	spinlock_unlock_irqrestore(&state->translation_lock,flags);
+	if(!pin)return EFAULT;
+	int error=efi_arm64_physical_instruction(state,physical,instruction);
+	mm_pinned_unref(pin);
+	return error;
+}

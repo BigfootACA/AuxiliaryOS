@@ -5,11 +5,14 @@
 int efi_arm64_native_clear_locked(efi_arm64_cpu_state*state){
 	if(!state->native_mm)return 0;
 	int error=mm_unmap_area(state->native_mm,VIRT_USER_START,VIRT_USER_END-VIRT_USER_START);
+	int upper=efi_arm64_upper_clear_locked(state);
+	if(!error)error=upper;
 	if(error)state->native_error=error;
 	return error;
 }
 
 static int cache_page(efi_arm64_cpu_state*state,uintn_t virtual,uintn_t physical,uint32_t permissions){
+	if(virtual>=VIRT_USER_END)return efi_arm64_upper_map_locked(state,virtual,physical,permissions);
 	if(virtual<VIRT_USER_START||virtual>=VIRT_USER_END||virtual%PAGE_SIZE||physical%PAGE_SIZE)return EFAULT;
 	size_t offset=0;
 	uint32_t source_prot=0;
@@ -25,7 +28,8 @@ int efi_arm64_native_map_locked(
 	efi_arm64_cpu_state*state,uint64_t address,arm64_stage1_access access,arm64_stage1_translation*fault
 ){
 	if(state->native_error)return state->native_error;
-	if(address<VIRT_USER_START||address>=VIRT_USER_END)return EFAULT;
+	if(address<VIRT_USER_START)return EFAULT;
+	if(address>=VIRT_USER_END&&!arm64_mmu_upper_address(round_down(address,PAGE_SIZE),PAGE_SIZE))return ENOTSUP;
 	uintn_t page=round_down((uintn_t)address,PAGE_SIZE);
 	const arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
 	arm64_stage1_translation translation={0};

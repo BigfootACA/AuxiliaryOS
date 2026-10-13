@@ -52,6 +52,40 @@ done:
 	efi_domain_unref(domain);
 }
 
+static void concurrent(void){
+	efi_domain*domains[2]={0};
+	task*children[2]={0},*pins[2]={0};
+	bool started[2]={0};
+	for(unsigned i=0;i<ARRAY_SIZE(domains);i++){
+		domains[i]=efi_domain_create(10,EFI_EXECUTION_EL0);
+		if(!check(domains[i]&&!efi_execution_tables_create(domains[i]),"prepare two concurrent Runtimes with independent physical backing"))break;
+		const char*path="/efi/native-alias-probe.efi";
+		char*argv[]={(char*)path,NULL};
+		children[i]=user_task_create_format_args("efi-alias-smp",path,argv,NULL,"efi-arm64",efi_domain_ref(domains[i]),release_domain);
+		if(!check(children[i]!=NULL,"load concurrent upper-address fixtures"))break;
+		pins[i]=task_get(children[i]);
+		started[i]=!task_start(children[i]);
+		if(!check(started[i],"start concurrent upper-address fixtures")){
+			user_task_discard(children[i]);
+			break;
+		}
+	}
+	for(unsigned i=0;i<ARRAY_SIZE(domains);i++){
+		if(started[i]){
+			int code=-1;
+			check(
+				!task_join(children[i],&code)&&!code&&pins[i]->image_status_valid&&pins[i]->image_status==EFI_SUCCESS,
+				"concurrent upper code/data, register traps and TLBI preserve per-Runtime isolation"
+			);
+		}
+		task_put(pins[i]);
+		if(domains[i]){
+			(void)efi_domain_terminate(domains[i]);
+			efi_domain_unref(domains[i]);
+		}
+	}
+}
+
 static int selftest(void){
 	file*f=NULL;
 	if(file_open(NULL,&f,"/efi/native-alias-probe.efi",FILE_ROX))return ENODEV;
@@ -65,6 +99,7 @@ static int selftest(void){
 	native("/efi/native-alias-upper-write-fault.efi",true);
 	native("/efi/native-alias-upper-foreign-fault.efi",true);
 	native("/efi/native-alias-upper-release-fault.efi",true);
+	concurrent();
 	log_info("EFI native alias self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

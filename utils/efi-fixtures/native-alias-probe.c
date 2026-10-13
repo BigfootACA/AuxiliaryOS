@@ -22,6 +22,7 @@ typedef enum alias_descriptor_bits{
 	ALIAS_DESCRIPTOR_PXN=UINT64_C(1)<<53,
 	ALIAS_DESCRIPTOR_UXN=UINT64_C(1)<<54,
 	ALIAS_INSTRUCTION_RETURN_37=0xD28004A0,
+	ALIAS_INSTRUCTION_MRS_SCTLR_X0=0xD5381000,
 	ALIAS_INSTRUCTION_RET=0xD65F03C0,
 }alias_descriptor_bits;
 
@@ -175,12 +176,15 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	upper_level2[0]=(tables.uintn+7*ALIAS_PAGE_SIZE)|ALIAS_DESCRIPTOR_VALID|ALIAS_DESCRIPTOR_TABLE;
 	upper_level3[0]=data.uintn|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	upper_level3[1]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
+	upper_level3[2]=code.uintn|leaf|ALIAS_DESCRIPTOR_READ_ONLY;
 	uint64_t*physical=(void*)data.uintn;
 	physical[0]=UINT64_C(0x123456789abcdef0);
 	physical[ALIAS_PAGE_SIZE/sizeof(*physical)]=UINT64_C(0xfedcba9876543210);
 	volatile uint32_t*instructions=(void*)code.uintn;
 	instructions[0]=ALIAS_INSTRUCTION_RETURN_37;
 	instructions[1]=ALIAS_INSTRUCTION_RET;
+	instructions[2]=ALIAS_INSTRUCTION_MRS_SCTLR_X0;
+	instructions[3]=ALIAS_INSTRUCTION_RET;
 	__asm__ volatile("dc cvau, %0; dsb ish; ic ivau, %0; dsb ish; isb"::"r"(code.uintn):"memory");
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_WRITE_DENIED)level3[0]|=ALIAS_DESCRIPTOR_READ_ONLY;
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_FOREIGN_BACKING)level3[0]=UINT64_C(0x40000000)|leaf;
@@ -248,10 +252,19 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(status!=EFI_SUCCESS||crc!=checksum((void*)physical,sizeof(*upper)))return EFI_DEVICE_ERROR;
 	uintn_t(*function)(void)=(void*)(uintn_t)(ALIAS_VIRTUAL_BASE+2*ALIAS_PAGE_SIZE);
 	if(function()!=37)return EFI_DEVICE_ERROR;
+	function=(void*)(uintn_t)(ALIAS_UPPER_BASE+2*ALIAS_PAGE_SIZE);
+	if(function()!=37)return EFI_DEVICE_ERROR;
+	uint64_t control;
+	__asm__ volatile("mrs %0, sctlr_el1":"=r"(control));
+	function=(void*)(uintn_t)(ALIAS_UPPER_BASE+2*ALIAS_PAGE_SIZE+2*sizeof(*instructions));
+	if(function()!=control)return EFI_DEVICE_ERROR;
+	__asm__ volatile("dc cvau, %0; dsb ish; ic ivau, %0; dsb ish; isb"::"r"(ALIAS_UPPER_BASE+2*ALIAS_PAGE_SIZE):"memory");
 	__asm__ volatile("dc cvau, %0; dsb ish; ic ivau, %0; dsb ish; isb"::"r"(ALIAS_VIRTUAL_BASE+2*ALIAS_PAGE_SIZE):"memory");
 	level3[0]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
+	upper_level3[0]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	invalidate();
 	if(*alias!=UINT64_C(0xfedcba9876543210))return EFI_DEVICE_ERROR;
+	if(*upper!=UINT64_C(0xfedcba9876543210))return EFI_DEVICE_ERROR;
 	__asm__ volatile(
 		"msr ttbr0_el1, %0; msr ttbr1_el1, %1; msr tcr_el1, %2; isb"
 		::"r"(original),"r"(original_upper),"r"(original_tcr):"memory"

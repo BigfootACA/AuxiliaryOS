@@ -117,6 +117,7 @@ static int transfer(void*context,const arm64_emulated_memory_access*access){
 static int fetch(void*context,uint64_t address,uint32_t*instruction){
 	instruction_memory*memory=context;
 	efi_arm64_cpu_state*state=memory->state;
+	if(state->native_active&&address>=VIRT_USER_END)return efi_arm64_upper_fetch(state,address,instruction);
 	mm_struct*view=state->native_active?state->native_mm:state->domain->mm;
 	return mm_copy_from_executable(view,instruction,address,sizeof(*instruction));
 }

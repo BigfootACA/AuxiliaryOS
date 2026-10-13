@@ -19,6 +19,10 @@ int efi_arm64_cpu_fetch_instruction(efi_execution*image,uint64_t address,uint32_
 	 * dropping the selector lock; revocation/protection and copying are
 	 * checked together under its VMA lock, without a logical translation. */
 	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+	if(state->native_active&&address>=VIRT_USER_END){
+		spinlock_unlock_irqrestore(&state->translation_lock,flags);
+		return efi_arm64_upper_fetch(state,address,instruction);
+	}
 	mm_struct*view=mm_ref(state->native_active?state->native_mm:image->domain->mm);
 	spinlock_unlock_irqrestore(&state->translation_lock,flags);
 	if(!view)return ECANCELED;
@@ -84,7 +88,8 @@ bool efi_arm64_cpu_memory_fault(efi_execution*image,cpu_context*context){
 		return false;
 	}
 	arm64_stage1_translation translation={0};
-	if(frame->esr_data.EC==ESR_EC_LOW_EL_DATA_ABRT&&(address<VIRT_USER_START||address>=VIRT_USER_END)){
+	bool fallback=address<VIRT_USER_START||(address>=VIRT_USER_END&&!arm64_mmu_upper_address(round_down(address,PAGE_SIZE),PAGE_SIZE));
+	if(frame->esr_data.EC==ESR_EC_LOW_EL_DATA_ABRT&&fallback){
 		error=efi_arm64_emulate_memory_locked(state,frame);
 		efi_arm64_cpu_end(state);
 		if(!error)return true;
@@ -92,6 +97,13 @@ bool efi_arm64_cpu_memory_fault(efi_execution*image,cpu_context*context){
 		goto abort;
 	}
 	error=efi_arm64_native_map_locked(state,address,access,&translation);
+	if(error==ENOTSUP&&frame->esr_data.EC==ESR_EC_LOW_EL_DATA_ABRT){
+		error=efi_arm64_emulate_memory_locked(state,frame);
+		efi_arm64_cpu_end(state);
+		if(!error)return true;
+		if((error==EFAULT||error==ENOSYS)&&efi_arm64_exception_route(image,frame))return true;
+		goto abort;
+	}
 	if(error==EEXIST){
 		error=EFAULT;
 		translation.fault_status=ARM64_STAGE1_PERMISSION+3;
@@ -135,7 +147,8 @@ int efi_arm64_cpu_resume(efi_domain*domain){
 	else{
 		mm_struct*view=state->native_active?state->native_mm:domain->mm;
 		uintn_t root=mm_virt_to_phys((uintn_t)view->root);
-		if((arm_read_ttbr0_el1().BADDR<<1)!=root||arm_read_tcr_el1().r.l.EPD0)mm_activate(view);
+		mmu_table*upper=arm64_mmu_upper_root_for(view->root);
+		if((arm_read_ttbr0_el1().BADDR<<1)!=root||arm_get_mmu_table_el1(1)!=upper||arm_read_tcr_el1().r.l.EPD0)mm_activate(view);
 	}
 	efi_arm64_cpu_end(state);
 	return error;

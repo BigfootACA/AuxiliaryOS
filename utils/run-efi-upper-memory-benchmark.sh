@@ -21,6 +21,7 @@ case "$benchmark_kind" in
 	firmware-walk)fixture_source=firmware-walk-bench;fixture_name=FirmwareWalkBench;log_prefix=efi-firmware-bench;;
 	*)echo 'EFI_BENCHMARK must be upper-memory or firmware-walk' >&2;exit 2;;
 esac
+FIXTURE_IMAGE="${FIXTURE_IMAGE:-$BUILD_DIR/utils/efi-fixtures/$fixture_source.efi}"
 mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/$log_prefix.XXXXXX")"
 printf 'EFI %s benchmark logs: %s\n' "$benchmark_kind" "$LOGDIR"
@@ -31,7 +32,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 fi
 mkdir -p "$LOGDIR/initramfs/efi"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
-cp "$BUILD_DIR/utils/efi-fixtures/$fixture_source.efi" "$LOGDIR/initramfs/efi/$fixture_name.efi"
+cp "$FIXTURE_IMAGE" "$LOGDIR/initramfs/efi/$fixture_name.efi"
 chmod 755 "$LOGDIR/initramfs/efi/$fixture_name.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/initramfs.cpio")
 machine=(-machine virt,virtualization=off,gic-version=3 -accel kvm -cpu host -smp 1 -m 256M

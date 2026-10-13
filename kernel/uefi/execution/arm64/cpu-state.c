@@ -19,6 +19,7 @@ static void memory_changed(efi_domain_attachment*attachment,efi_memory_change ch
 static void release(efi_domain_attachment*attachment){
 	efi_arm64_cpu_state*state=container_of(attachment,efi_arm64_cpu_state,attachment);
 	(void)efi_arm64_native_clear_locked(state);
+	efi_arm64_upper_release_locked(state);
 	mm_unref(state->native_mm);
 	state->native_mm=NULL;
 	while(state->chunks){
@@ -63,6 +64,13 @@ int efi_arm64_cpu_prepare(efi_domain*domain){
 	if(!state->native_mm){
 		free(state);
 		error=ENOMEM;
+		goto done;
+	}
+	state->native_upper=arm64_mmu_upper_create(state->native_mm->root);
+	if(!state->native_upper){
+		error=errno?:ENOMEM;
+		mm_unref(state->native_mm);
+		free(state);
 		goto done;
 	}
 	error=efi_arm64_table_refresh(state);

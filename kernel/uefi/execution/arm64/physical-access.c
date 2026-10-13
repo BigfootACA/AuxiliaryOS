@@ -106,6 +106,19 @@ int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buff
 	return copy_physical(state,address,buffer,size,0,0,write);
 }
 
+int efi_arm64_physical_instruction(efi_arm64_cpu_state*state,uint64_t address,uint32_t*instruction){
+	if(!state||!instruction||(address&3U)||address>UINTN_MAX-sizeof(*instruction))return EFAULT;
+	int error=EFAULT;
+	spinlock_lock(&state->domain->mm->lock);
+	vm_area*area=physical_area_locked(state,address,VM_READ|VM_EXEC);
+	if(area&&sizeof(*instruction)<=area->end-address){
+		*instruction=__atomic_load_n((uint32_t*)mm_phys_to_virt(address),__ATOMIC_ACQUIRE);
+		error=0;
+	}
+	spinlock_unlock(&state->domain->mm->lock);
+	return error;
+}
+
 int efi_arm64_physical_compare_exchange(
 	efi_arm64_cpu_state*state,uint64_t address,size_t size,void*expected,const void*desired,bool*exchanged
 ){
