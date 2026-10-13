@@ -1,0 +1,319 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Shared definitions for the Qualcomm SDCC v4/v5 SDHCI driver. */
+
+#ifndef KERNEL_DRIVERS_STORAGE_MMC_SDHCI_MSM_H
+#define KERNEL_DRIVERS_STORAGE_MMC_SDHCI_MSM_H
+
+#include <defines.h>
+#include <assert.h>
+#include <errno.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <libfdt.h>
+#include <kernel/core/fdt.h>
+#include <kernel/core/of.h>
+#include <kernel/mm/mmio.h>
+#include <kernel/core/irq.h>
+#include <kernel/core/log.h>
+#include <kernel/core/kernel.h>
+#include <kernel/task/task.h>
+#include <kernel/time/timer.h>
+#include <kernel/core/sections.h>
+#include <kernel/core/initdata.h>
+#include <kernel/core/driver.h>
+#include <kernel/storage/mmc.h>
+#include <kernel/soc/dma.h>
+#include <kernel/connections/gpio.h>
+#include <kernel/connections/pinctrl.h>
+#include <kernel/power/regulator.h>
+#include <kernel/soc/reset.h>
+#include <kernel/soc/clock.h>
+#include <platform.h>
+
+#define SDHCI_BLOCK_SIZE 0x04U
+#define SDHCI_ARGUMENT 0x08U
+#define SDHCI_TRANSFER_MODE 0x0cU
+#define SDHCI_RESPONSE 0x10U
+#define SDHCI_BUFFER 0x20U
+#define SDHCI_PRESENT_STATE 0x24U
+#define SDHCI_HOST_CONTROL 0x28U
+#define SDHCI_POWER_CONTROL 0x29U
+#define SDHCI_CLOCK_CONTROL 0x2cU
+#define SDHCI_TIMEOUT_CONTROL 0x2eU
+#define SDHCI_SOFTWARE_RESET 0x2fU
+#define SDHCI_INT_STATUS 0x30U
+#define SDHCI_INT_ENABLE 0x34U
+#define SDHCI_SIGNAL_ENABLE 0x38U
+#define SDHCI_HOST_CONTROL2 0x3eU
+#define SDHCI_CAPABILITIES 0x40U
+#define SDHCI_ADMA_ADDRESS 0x58U
+#define SDHCI_ADMA_ADDRESS_HI 0x5cU
+#define SDHCI_HOST_VERSION 0xfeU
+
+#define SDHCI_CMD_INHIBIT BIT(0)
+#define SDHCI_DATA_INHIBIT BIT(1)
+#define SDHCI_SPACE_AVAILABLE BIT(10)
+#define SDHCI_DATA_AVAILABLE BIT(11)
+#define SDHCI_CARD_PRESENT BIT(16)
+#define SDHCI_WRITE_PROTECT BIT(19)
+#define SDHCI_DATA_0_LVL_MASK BIT(20)
+
+#define SDHCI_CTRL_4BITBUS BIT(1)
+#define SDHCI_CTRL_ADMA32 BIT(4)
+#define SDHCI_CTRL_ADMA64 (BIT(3)|BIT(4))
+#define SDHCI_CTRL_8BITBUS BIT(5)
+#define SDHCI_POWER_ON BIT(0)
+#define SDHCI_POWER_180 0x0aU
+#define SDHCI_POWER_300 0x0cU
+#define SDHCI_POWER_330 0x0eU
+
+#define SDHCI_CLOCK_INT_EN BIT(0)
+#define SDHCI_CLOCK_INT_STABLE BIT(1)
+#define SDHCI_CLOCK_CARD_EN BIT(2)
+#define SDHCI_RESET_ALL BIT(0)
+#define SDHCI_RESET_CMD BIT(1)
+#define SDHCI_RESET_DATA BIT(2)
+
+#define SDHCI_TRNS_DMA BIT(0)
+#define SDHCI_TRNS_BLK_CNT_EN BIT(1)
+#define SDHCI_TRNS_AUTO_CMD12 BIT(2)
+#define SDHCI_TRNS_READ BIT(4)
+#define SDHCI_TRNS_MULTI BIT(5)
+
+#define SDHCI_CMD_CRC BIT(3)
+#define SDHCI_CMD_INDEX BIT(4)
+#define SDHCI_CMD_DATA BIT(5)
+#define SDHCI_CMD_RESP_NONE 0U
+#define SDHCI_CMD_RESP_LONG 1U
+#define SDHCI_CMD_RESP_SHORT 2U
+#define SDHCI_CMD_RESP_BUSY 3U
+
+#define SDHCI_INT_RESPONSE BIT(0)
+#define SDHCI_INT_DATA_END BIT(1)
+#define SDHCI_INT_DMA_END BIT(3)
+#define SDHCI_INT_SPACE_AVAIL BIT(4)
+#define SDHCI_INT_DATA_AVAIL BIT(5)
+#define SDHCI_INT_CARD_INT BIT(8)
+#define SDHCI_INT_TIMEOUT BIT(16)
+#define SDHCI_INT_CRC BIT(17)
+#define SDHCI_INT_END_BIT BIT(18)
+#define SDHCI_INT_INDEX BIT(19)
+#define SDHCI_INT_DATA_TIMEOUT BIT(20)
+#define SDHCI_INT_DATA_CRC BIT(21)
+#define SDHCI_INT_DATA_END_BIT BIT(22)
+#define SDHCI_INT_BUS_POWER BIT(23)
+#define SDHCI_INT_AUTO_CMD_ERR BIT(24)
+#define SDHCI_INT_ADMA_ERROR BIT(25)
+#define SDHCI_INT_ERROR_MASK 0xffff8000U
+#define SDHCI_INT_REQUEST_MASK (SDHCI_INT_RESPONSE|SDHCI_INT_DATA_END|SDHCI_INT_DMA_END|SDHCI_INT_SPACE_AVAIL|SDHCI_INT_DATA_AVAIL|SDHCI_INT_ERROR_MASK)
+#define SDHCI_INT_HANDLED_MASK (SDHCI_INT_REQUEST_MASK|SDHCI_INT_CARD_INT)
+
+#define SDHCI_CTRL_VDD_180 BIT(3)
+#define SDHCI_CAN_DO_8BIT BIT(18)
+#define SDHCI_CAN_DO_ADMA2 BIT(19)
+#define SDHCI_CAN_VDD_300 BIT(25)
+#define SDHCI_CAN_VDD_180 BIT(26)
+#define SDHCI_CAN_64BIT BIT(28)
+
+#define CORE_VERSION_MAJOR_SHIFT 28U
+#define CORE_VERSION_MAJOR_MASK (0xfU<<CORE_VERSION_MAJOR_SHIFT)
+#define CORE_VERSION_MINOR_MASK 0xffU
+#define CORE_HC_MODE_EN BIT(0)
+#define CORE_FF_CLK_SW_RST_DIS BIT(13)
+#define CORE_VENDOR_SPEC_POR_VAL 0xa9cU
+#define CORE_IO_PAD_PWR_SWITCH_EN BIT(15)
+#define CORE_IO_PAD_PWR_SWITCH BIT(16)
+
+#define CORE_PWRCTL_BUS_OFF BIT(0)
+#define CORE_PWRCTL_BUS_ON BIT(1)
+#define CORE_PWRCTL_IO_LOW BIT(2)
+#define CORE_PWRCTL_IO_HIGH BIT(3)
+#define CORE_PWRCTL_BUS_SUCCESS BIT(0)
+#define CORE_PWRCTL_IO_SUCCESS BIT(2)
+#define CORE_PWRCTL_INT_MASK 0xfU
+#define REQ_BUS_OFF BIT(0)
+#define REQ_BUS_ON BIT(1)
+#define REQ_IO_LOW BIT(2)
+#define REQ_IO_HIGH BIT(3)
+
+#define QCOM_SDCC_MIN_CLOCK 400000U
+#define QCOM_SDCC_DEFAULT_MAX_CLOCK 200000000U
+#define QCOM_SDCC_TIMEOUT 1000000U
+#define QCOM_SDCC_POWER_TIMEOUT_MS 5000U
+#define QCOM_SDCC_ADMA_DESCS 256U
+#define QCOM_SDCC_ADMA_MAX 65536U
+#define QCOM_SDCC_ADMA_BOUNDARY (128U*1024U*1024U)
+#define QCOM_SDCC_CLOCKS 5U
+
+typedef struct qcom_sdhci qcom_sdhci;
+typedef struct qcom_sdhci_variant qcom_sdhci_variant;
+typedef struct qcom_sdhci_offsets qcom_sdhci_offsets;
+
+struct qcom_sdhci_offsets{
+	uint32_t hc_mode;
+	uint32_t mci_version;
+	uint32_t generics;
+	uint32_t pwrctl_status;
+	uint32_t pwrctl_mask;
+	uint32_t pwrctl_clear;
+	uint32_t pwrctl_ctl;
+	uint32_t dll_config;
+	uint32_t dll_status;
+	uint32_t vendor_spec;
+	uint32_t vendor_capabilities0;
+	uint32_t ddr_200_cfg;
+	uint32_t vendor_spec3;
+	uint32_t dll_config_2;
+	uint32_t dll_config_3;
+	uint32_t ddr_config_old;
+	uint32_t ddr_config;
+	uint32_t dll_usr_ctl;
+};
+
+struct qcom_sdhci_variant{
+	const qcom_sdhci_offsets *offsets;
+	bool mci_removed;
+	bool restore_dll_config;
+};
+
+typedef struct qcom_adma_desc{
+	uint16_t command;
+	uint16_t length;
+	uint32_t address_low;
+	uint32_t address_high;
+} cdecl_attr_packed qcom_adma_desc;
+
+enum qcom_clock_id{
+	QCOM_CLK_CORE,
+	QCOM_CLK_IFACE,
+	QCOM_CLK_CAL,
+	QCOM_CLK_SLEEP,
+	QCOM_CLK_BUS,
+};
+
+struct qcom_sdhci{
+	device *dev;
+	uint8_t *base;
+	uint8_t *core_base;
+	const qcom_sdhci_variant *variant;
+	const qcom_sdhci_offsets *offsets;
+	clk *clocks[QCOM_SDCC_CLOCKS];
+	clk *xo_clk;
+	reset_control *reset;
+	regulator *vmmc;
+	regulator *vqmmc;
+	gpio_desc *cd_gpio;
+	gpio_desc *wp_gpio;
+	qcom_adma_desc *adma;
+	dma_addr_t adma_dma;
+	dma_addr_t data_dma;
+	mmc_request *request;
+	size_t data_length;
+	size_t pio_position;
+	uint64_t current_clock;
+	uint32_t caps;
+	uint32_t status_sum;
+	uint32_t done_mask;
+	uint32_t curr_pwr_state;
+	uint32_t curr_io_level;
+	uint32_t dll_config;
+	uint32_t ddr_config;
+	unsigned clocks_enabled;
+	unsigned descriptor_size;
+	unsigned descriptor_count;
+	unsigned hc_irq;
+	unsigned pwr_irq;
+	unsigned core_major;
+	unsigned core_minor;
+	bool hc_irq_registered;
+	bool pwr_irq_registered;
+	bool adma64;
+	bool using_dma;
+	bool mapped;
+	bool writing;
+	bool sdio_irq_enabled;
+	bool powered;
+	bool non_removable;
+	bool broken_cd;
+	bool disable_wp;
+	bool cd_inverted;
+	bool wp_inverted;
+	bool fixed_1v8;
+	bool supports_1v8;
+	bool supports_3v;
+	bool use_14lpp_dll_reset;
+	bool updated_ddr_cfg;
+	bool uses_tassadar_dll;
+	spinlock lock;
+	spinlock pwr_lock;
+	mmc_host host;
+};
+
+static inline uint8_t qcom_read8(qcom_sdhci *sdhci,unsigned reg)
+{
+	return mmio_read8(sdhci->base+reg);
+}
+
+static inline uint16_t qcom_read16(qcom_sdhci *sdhci,unsigned reg)
+{
+	return mmio_read16(sdhci->base+reg);
+}
+
+static inline uint32_t qcom_read32(qcom_sdhci *sdhci,unsigned reg)
+{
+	return mmio_read32(sdhci->base+reg);
+}
+
+static inline void qcom_write8(qcom_sdhci *sdhci,unsigned reg,uint8_t value)
+{
+	mmio_write8(sdhci->base+reg,value);
+}
+
+static inline void qcom_write16(qcom_sdhci *sdhci,unsigned reg,uint16_t value)
+{
+	mmio_write16(sdhci->base+reg,value);
+}
+
+static inline void qcom_write32(qcom_sdhci *sdhci,unsigned reg,uint32_t value)
+{
+	mmio_write32(sdhci->base+reg,value);
+}
+
+static inline uint32_t qcom_core_read(qcom_sdhci *sdhci,unsigned reg)
+{
+	return mmio_read32(sdhci->core_base+reg);
+}
+
+static inline void qcom_core_write(qcom_sdhci *sdhci,unsigned reg,uint32_t value)
+{
+	mmio_write32(sdhci->core_base+reg,value);
+}
+
+extern bool qcom_sdhci_dt_bool(device *dev,const char *name);
+extern device_mem *qcom_sdhci_resource_by_name(device *dev,const char *name,unsigned fallback);
+extern int qcom_sdhci_optional_gpio(device *dev,const char *name,gpio_desc **out);
+extern int qcom_sdhci_optional_regulator(device *dev,const char *name,regulator **out);
+extern int qcom_sdhci_get_clocks(qcom_sdhci *sdhci);
+extern int qcom_sdhci_get_reset(qcom_sdhci *sdhci);
+extern void qcom_sdhci_detect_regulator_caps(qcom_sdhci *sdhci);
+extern void qcom_sdhci_release(qcom_sdhci *sdhci);
+extern bool qcom_sdhci_handle_power_irq(qcom_sdhci *sdhci);
+extern void qcom_sdhci_update_pad_voltage(qcom_sdhci *sdhci,uint32_t io_level);
+extern bool qcom_sdhci_pwr_irq(unsigned irq,void *arg);
+extern int qcom_sdhci_reset_controller(qcom_sdhci *sdhci,uint8_t mask);
+extern int qcom_sdhci_set_ios(mmc_host *host,unsigned clock,unsigned width,bool power);
+extern int qcom_sdhci_set_signal_voltage(mmc_host *host,mmc_signal_voltage voltage);
+extern int qcom_sdhci_get_cd(mmc_host *host);
+extern int qcom_sdhci_get_ro(mmc_host *host);
+extern int qcom_sdhci_card_busy(mmc_host *host);
+extern int qcom_sdhci_enable_sdio_irq(mmc_host *host,bool enable);
+extern bool qcom_sdhci_hc_irq(unsigned irq,void *arg);
+extern int qcom_sdhci_request(mmc_host *host,mmc_request *request);
+extern int qcom_sdhci_setup_adma(qcom_sdhci *sdhci);
+extern const mmc_host_ops qcom_sdhci_mmc_ops;
+
+#endif

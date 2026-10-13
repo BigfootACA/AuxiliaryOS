@@ -8,16 +8,16 @@
 #include <stddef.h>
 #include <limits.h>
 #include <libfdt.h>
-#include <kernel/fdt.h>
-#include <kernel/of.h>
-#include <kernel/log.h>
-#include <kernel/mmio.h>
-#include <kernel/mmc.h>
-#include <kernel/task.h>
-#include <kernel/sections.h>
-#include <kernel/initdata.h>
-#include <kernel/driver.h>
-#include <kernel/driver/clock.h>
+#include <kernel/core/fdt.h>
+#include <kernel/core/of.h>
+#include <kernel/core/log.h>
+#include <kernel/mm/mmio.h>
+#include <kernel/storage/mmc.h>
+#include <kernel/task/task.h>
+#include <kernel/core/sections.h>
+#include <kernel/core/initdata.h>
+#include <kernel/core/driver.h>
+#include <kernel/soc/clock.h>
 #include <platform.h>
 
 #define SDCMD 0x00
@@ -181,8 +181,10 @@ static int bcm2835_mmc_request(mmc_host *host, mmc_request *mrq)
 	}
 	if (!r && mrq->stop) {
 		sd_write(d, SDARG, mrq->stop->arg);
-		sd_write(d, SDCMD, SDCMD_NEW_FLAG | (mrq->stop->opcode & 0x3f) |
-			((mrq->stop->flags & MMC_RSP_PRESENT) ? 0 : SDCMD_NO_RESPONSE));
+		sd_write(
+			d, SDCMD,
+			SDCMD_NEW_FLAG | (mrq->stop->opcode & 0x3f) | ((mrq->stop->flags & MMC_RSP_PRESENT) ? 0 : SDCMD_NO_RESPONSE)
+		);
 		r = bcm2835_wait_cmd(d, mrq->stop);
 		mrq->stop->error = r;
 	}
@@ -190,13 +192,17 @@ static int bcm2835_mmc_request(mmc_host *host, mmc_request *mrq)
 	return 0;
 }
 
-static int bcm2835_mmc_set_ios(mmc_host *host, unsigned clock,
-	unsigned width, bool power)
+static int bcm2835_mmc_set_ios(
+	mmc_host *host, unsigned clock,unsigned width, bool power
+)
 {
 	struct bcm2835_mmc *d;
 	uint32_t div, cfg;
 	if (!host || !(d = host->dev ? host->dev->data : NULL)) return EINVAL;
-	if (!power) { sd_write(d, SDVDD, 0); return 0; }
+	if (!power) {
+		sd_write(d, SDVDD, 0);
+		return 0;
+	}
 	sd_write(d, SDVDD, SDVDD_POWER_ON);
 	if (clock) {
 		div = d->input_hz / clock;
@@ -230,9 +236,16 @@ static int bcm2835_mmc_probe(device *dev)
 	d->input_hz = hz;
 	sd_write(d, SDHSTS, 0x7f8);
 	sd_write(d, SDTOUT, 0xf00000);
-	d->host = (mmc_host){.name = dev->id, .dev = dev, .ops = &bcm2835_mmc_ops,
-		.f_min = 400000, .f_max = 50000000, .max_blk_size = 512,
-		.max_blk_count = 65535, .bus_width = 4};
+	d->host = (mmc_host){
+		.name = dev->id,
+		.dev = dev,
+		.ops = &bcm2835_mmc_ops,
+		.f_min = 400000,
+		.f_max = 50000000,
+		.max_blk_size = 512,
+		.max_blk_count = 65535,
+		.bus_width = 4,
+	};
 	r = mmc_add_host(&d->host);
 	if (r && d->clock) clk_disable_unprepare(d->clock), clk_put(d->clock);
 	if (!r) dev_info(dev, "Broadcom BCM2835 SDHOST at 0x%" FMT_HN, (uintn_t)d->base);
@@ -245,10 +258,16 @@ static of_match bcm2835_mmc_of_match[] = {
 };
 
 static driver bcm2835_mmc_driver = {
-	.id = "bcm2835-sdhost", .name = "Broadcom BCM2835 SDHOST",
-	.type = DRIVER_GENERIC, .data_size = sizeof(struct bcm2835_mmc),
-	.probe = bcm2835_mmc_probe, .of = bcm2835_mmc_of_match,
-	.features = {.mmio = true, .translatable = true},
+	.id = "bcm2835-sdhost",
+	.name = "Broadcom BCM2835 SDHOST",
+	.type = DRIVER_GENERIC,
+	.data_size = sizeof(struct bcm2835_mmc),
+	.probe = bcm2835_mmc_probe,
+	.of = bcm2835_mmc_of_match,
+	.features = {
+		.mmio = true,
+		.translatable = true,
+	},
 };
 
 REGISTER_DRIVER(bcm2835_mmc_driver);
