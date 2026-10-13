@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#ifndef _AUX_E1000E_H
-#define _AUX_E1000E_H
+#ifndef KERNEL_DRIVERS_NET_ETHERNET_INTEL_E1000E_H
+#define KERNEL_DRIVERS_NET_ETHERNET_INTEL_E1000E_H
 
 #include<defines.h>
 #include<assert.h>
@@ -8,10 +8,10 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<list.h>
-#include<kernel/dma.h>
-#include<kernel/pci.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
+#include<kernel/soc/dma.h>
+#include<kernel/pci/pci.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
 
 #define E1000E_VENDOR_ID       0x8086U
 #define E1000E_RX_RING_SIZE    128U
@@ -104,7 +104,10 @@ typedef struct e1000e_priv{
 	bool opened;
 	bool stopping;
 	bool rx_pending;
+	bool link_pending;
 	bool rx_active;
+	volatile unsigned pending_rx_errors;
+	volatile unsigned pending_tx_errors;
 	bool nvm_valid;
 	bool vectors_allocated;
 	bool removing;
@@ -123,6 +126,7 @@ extern int e1000e_phy_restart(e1000e_priv*priv);
 extern void e1000e_update_link(e1000e_priv*priv);
 
 extern int e1000e_probe(pci_dev*pdev,const struct pci_device_id*id);
+extern int e1000e_pci_quiesce(pci_dev*pdev);
 extern void e1000e_remove(pci_dev*pdev);
 
 #endif

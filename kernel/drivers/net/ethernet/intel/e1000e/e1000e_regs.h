@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#ifndef _AUX_E1000E_REGS_H
-#define _AUX_E1000E_REGS_H
+#ifndef KERNEL_DRIVERS_NET_ETHERNET_INTEL_E1000E_REGS_H
+#define KERNEL_DRIVERS_NET_ETHERNET_INTEL_E1000E_REGS_H
+
+#include<defines.h>
+#include<stdint.h>
 
 #define E1000E_CTRL       0x00000U
 #define E1000E_STATUS     0x00008U
@@ -38,7 +41,13 @@
 #define E1000E_RAL        0x05400U
 #define E1000E_RAH        0x05404U
 
+#define E1000E_CTRL_FD           BIT(0)
+#define E1000E_CTRL_ASDE         BIT(5)
 #define E1000E_CTRL_SLU          BIT(6)
+#define E1000E_CTRL_SPEED_MASK   (BIT(8)|BIT(9))
+#define E1000E_CTRL_SPEED_1000   BIT(9)
+#define E1000E_CTRL_FRCSPD       BIT(11)
+#define E1000E_CTRL_FRCDPX       BIT(12)
 #define E1000E_CTRL_RST          BIT(26)
 #define E1000E_CTRL_EXT_DRV_LOAD BIT(28)
 #define E1000E_TXCW_FD           BIT(5)

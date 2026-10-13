@@ -14,20 +14,27 @@
 #include<stdbool.h>
 #include<string.h>
 #include<linux/mii.h>
-#include<kernel/ethernet.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/netdevice.h>
-#include<kernel/timer.h>
+#include<kernel/net/ethernet.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
 #include<platform.h>
 #include"e1000e.h"
 #include"e1000e_regs.h"
+
+#define E1000E_M88_PHY_SPEC_CTRL 0x10U
+#define E1000E_M88_PSCR_AUTO_X_MODE 0x0060U
+#define E1000E_M88_PSCR_ASSERT_CRS_ON_TX 0x0800U
 
 static const e1000e_info e1000e_families[]={
 	[E1000E_82571]={"82571",E1000E_82571,0},
 	[E1000E_82572]={"82572",E1000E_82572,0},
 	[E1000E_82573]={"82573",E1000E_82573,0},
-	[E1000E_82574]={"82574",E1000E_82574,E1000E_INFO_MSIX_IVAR},
+	/* Keep the compact driver on MSI until the shared MSI-X domain can route
+	 * table notifications on every PCI host. */
+	[E1000E_82574]={"82574",E1000E_82574,0},
 	[E1000E_82583]={"82583",E1000E_82583,0},
 	[E1000E_80003ES2LAN]={"80003ES2LAN",E1000E_80003ES2LAN,0},
 	[E1000E_ICH8]={"ICH8",E1000E_ICH8,E1000E_INFO_INTEGRATED},
@@ -137,17 +144,19 @@ static int e1000e_read_nvm(e1000e_priv*priv,uint16_t words[E1000E_NVM_WORDS]){
 		CHKRET(e1000e_eerd_read(priv,(uint16_t)i,&words[i]));
 		sum+=words[i];
 	}
-	if((uint16_t)sum!=E1000E_NVM_SUM||
-	   words[E1000E_NVM_CHECKSUM_REG]==UINT16_MAX)RET(EILSEQ);
+	if((uint16_t)sum!=E1000E_NVM_SUM||words[E1000E_NVM_CHECKSUM_REG]==UINT16_MAX)RET(EILSEQ);
 	return 0;
 }
 
 static void e1000e_mac_from_rar(e1000e_priv*priv,uint8_t mac[6]){
 	uint32_t low=e1000e_read(priv,E1000E_RAL);
 	uint32_t high=e1000e_read(priv,E1000E_RAH);
-	mac[0]=(uint8_t)low,mac[1]=(uint8_t)(low>>8);
-	mac[2]=(uint8_t)(low>>16),mac[3]=(uint8_t)(low>>24);
-	mac[4]=(uint8_t)high,mac[5]=(uint8_t)(high>>8);
+	mac[0]=(uint8_t)low;
+	mac[1]=(uint8_t)(low>>8);
+	mac[2]=(uint8_t)(low>>16);
+	mac[3]=(uint8_t)(low>>24);
+	mac[4]=(uint8_t)high;
+	mac[5]=(uint8_t)(high>>8);
 }
 
 void e1000e_write_mac(e1000e_priv*priv,const uint8_t mac[6]){
@@ -222,25 +231,74 @@ static int e1000e_mdio_write(
 
 int e1000e_phy_restart(e1000e_priv*priv){
 	uint16_t id,bmcr;
+	uint32_t ctrl;
+	bool link=false;
 	int r=ENODEV;
 	if(unlikely(!priv))RET(EINVAL);
 	if(priv->quirks&E1000E_INFO_SERDES){
-		e1000e_write(priv,E1000E_TXCW,
-			E1000E_TXCW_ANE|E1000E_TXCW_FD|E1000E_TXCW_PAUSE);
+		e1000e_write(priv,E1000E_TXCW,E1000E_TXCW_ANE|E1000E_TXCW_FD|E1000E_TXCW_PAUSE);
 		(void)e1000e_read(priv,E1000E_STATUS);
 		return 0;
 	}
 	for(uint8_t phy=0;phy<8;phy++){
-		if(e1000e_mdio_read(priv,phy,MII_PHYSID1,&id)!=0||
-		   !id||id==UINT16_MAX)continue;
-		priv->phy_addr=phy,r=0;
+		if(e1000e_mdio_read(priv,phy,MII_PHYSID1,&id)!=0||!id||id==UINT16_MAX)continue;
+		priv->phy_addr=phy;
+		r=0;
 		break;
 	}
 	if(r)return r;
 	CHKRET(e1000e_mdio_read(priv,priv->phy_addr,MII_BMCR,&bmcr));
 	bmcr&=~(BMCR_ISOLATE|BMCR_PDOWN);
+	/* 82574 uses the Marvell/Broadcom-compatible copper PHY.  The
+	 * controller's Linux setup programs its MDI-X/CRS mode before changing
+	 * advertisement; without this vendor register QEMU's PHY model leaves
+	 * the link down after a BMCR restart. */
+	uint16_t phy_ctrl;
+	CHKRET(e1000e_mdio_read(priv,priv->phy_addr,E1000E_M88_PHY_SPEC_CTRL,&phy_ctrl));
+	phy_ctrl&=~E1000E_M88_PSCR_AUTO_X_MODE;
+	phy_ctrl|=E1000E_M88_PSCR_AUTO_X_MODE|E1000E_M88_PSCR_ASSERT_CRS_ON_TX;
+	CHKRET(e1000e_mdio_write(priv,priv->phy_addr,E1000E_M88_PHY_SPEC_CTRL,phy_ctrl));
+	CHKRET(e1000e_mdio_write(
+		priv,priv->phy_addr,MII_ADVERTISE,
+		ADVERTISE_CSMA|ADVERTISE_ALL|ADVERTISE_PAUSE_CAP|ADVERTISE_PAUSE_ASYM
+	));
+	CHKRET(e1000e_mdio_write(
+		priv,priv->phy_addr,MII_CTRL1000,ADVERTISE_1000FULL
+	));
 	bmcr|=BMCR_ANENABLE|BMCR_ANRESTART;
-	return e1000e_mdio_write(priv,priv->phy_addr,MII_BMCR,bmcr);
+	CHKRET(e1000e_mdio_write(priv,priv->phy_addr,MII_BMCR,bmcr));
+	/* A PHY restart can clear the MAC's forced-link state while the
+	 * controller is still expected to advertise the active copper link.
+	 * Linux re-enters the media-specific setup path here; keep the common
+	 * MAC-side part explicit for the compact PHY implementation. */
+	ctrl=e1000e_read(priv,E1000E_CTRL);
+	ctrl|=E1000E_CTRL_SLU|E1000E_CTRL_FD;
+	ctrl&=~(E1000E_CTRL_FRCSPD|E1000E_CTRL_FRCDPX);
+	e1000e_write(priv,E1000E_CTRL,ctrl);
+	(void)e1000e_read(priv,E1000E_STATUS);
+	/* Some 82574 implementations report completed auto-negotiation while
+	 * leaving the MAC link down until the forced-speed path is applied.  Give
+	 * normal negotiation a short opportunity, then use the same standard
+	 * fallback as Linux's force_speed_duplex_setup(). */
+	for(unsigned i=0;i<10;i++){
+		if(e1000e_read(priv,E1000E_STATUS)&E1000E_STATUS_LU){
+			link=true;
+			break;
+		}
+		task_msleep(10);
+	}
+	if(!link){
+		bmcr&=~(BMCR_ANENABLE|BMCR_ANRESTART|BMCR_SPEED100);
+		bmcr|=BMCR_SPEED1000|BMCR_FULLDPLX;
+		CHKRET(e1000e_mdio_write(priv,priv->phy_addr,MII_BMCR,bmcr));
+		ctrl=e1000e_read(priv,E1000E_CTRL);
+		ctrl&=~(E1000E_CTRL_ASDE|E1000E_CTRL_SPEED_MASK);
+		ctrl|=E1000E_CTRL_SLU|E1000E_CTRL_FD|E1000E_CTRL_SPEED_1000|
+			E1000E_CTRL_FRCSPD|E1000E_CTRL_FRCDPX;
+		e1000e_write(priv,E1000E_CTRL,ctrl);
+		(void)e1000e_read(priv,E1000E_STATUS);
+	}
+	return 0;
 }
 
 void e1000e_update_link(e1000e_priv*priv){

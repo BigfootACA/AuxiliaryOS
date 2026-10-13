@@ -7,14 +7,17 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<list.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/pci.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/pci/pci.h>
 #include"e1000e.h"
 
 #define E1000E_ID(_device,_family) { \
-	.vendor=E1000E_VENDOR_ID,.device=(_device), \
-	.subvendor=PCI_ANY_ID,.subdevice=PCI_ANY_ID,.driver_data=(_family), \
+	.vendor=E1000E_VENDOR_ID,\
+	.device=(_device), \
+	.subvendor=PCI_ANY_ID,\
+	.subdevice=PCI_ANY_ID,\
+	.driver_data=(_family), \
 }
 #define E1000E_SERDES_ID(_device,_family) \
 	E1000E_ID((_device),(_family)|E1000E_ID_SERDES)
@@ -169,6 +172,7 @@ static pci_driver e1000e_driver={
 	.name="e1000e",
 	.id_table=e1000e_pci_ids,
 	.probe=e1000e_probe,
+	.quiesce=e1000e_pci_quiesce,
 	.remove=e1000e_remove,
 };
 
