@@ -220,8 +220,9 @@ static void shell_session_menu_build(shell_session_menu*menu){
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(menu->window);
 	menu->root=screen;
 	lv_obj_clean(screen);
+	/* Dim the desktop behind the dialog instead of hiding it. */
 	lv_obj_set_style_bg_color(screen,lv_color_hex(0x10141a),0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_70,0);
 	menu->panel=lv_obj_create(screen);
 	lv_obj_set_size(menu->panel,360,360);
 	lv_obj_set_style_max_width(menu->panel,LV_PCT(90),0);
@@ -325,6 +326,7 @@ int shell_session_menu_open(
 		.dpi=menu->dpi,
 		.title="Session",
 		.decorated=false,
+		.transparent=true,
 		.event_observer=shell_session_window_event,
 		.event_opaque=menu,
 	};

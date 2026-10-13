@@ -25,7 +25,9 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
 #include<gui/i18n.h>
+#include<gui/image.h>
 #include<gui/wm-client.h>
+#include<sys/mman.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<getopt.h>
@@ -76,6 +78,8 @@
 #define SHELL_DOCK_PADDING_Y 6U
 #define SHELL_ACTIVITY_RETRY_MS 1000U
 #define SHELL_WORKAREA_RETRY_MS 250U
+#define SHELL_DOCK_POLL_MS 200U
+#define SHELL_LAUNCHER_POLL_MS 100U
 
 typedef enum shell_mode_kind{
 	SHELL_MODE_AUTO,
@@ -119,6 +123,23 @@ typedef struct shell_notification_action_target{
 	uint32_t id;
 	uint32_t action_index;
 }shell_notification_action_target;
+
+/*
+ * Icons come from the window manager's shared pool: the manager decodes each
+ * one once and hands back a descriptor, which is mapped read-only here. Every
+ * process that shows the same icon therefore reads the same pages.
+ */
+#define SHELL_ICON_CACHE_ENTRIES 32U
+#define SHELL_TASK_ICON_SIZE 18U
+
+typedef struct shell_icon_slot{
+	char name[WM_ICON_NAME_MAX];
+	uint32_t size;
+	void*pixels;
+	size_t bytes;
+	lv_image_dsc_t descriptor;
+	bool valid;
+}shell_icon_slot;
 
 typedef struct shell_state{
 	unsigned output;
@@ -188,6 +209,7 @@ typedef struct shell_state{
 	bool desktop_shortcut_rebuild;
 	desktop_shell_desktop_list desktops;
 	desktop_shell_desktop_list desktop_scratch;
+	bool desktops_seeded;
 	size_t active_desktop;
 	size_t desktop_page;
 	bool desktop_page_follow_active;
@@ -215,6 +237,13 @@ typedef struct shell_state{
 	uint32_t height;
 	uint32_t published_workarea_top;
 	uint32_t published_workarea_bottom;
+	bool dock_occluded;
+	uint64_t dock_poll_after_ms;
+	uint64_t launcher_poll_after_ms;
+	uint32_t launcher_requests_seen;
+	bool launcher_requests_valid;
+	shell_icon_slot icons[SHELL_ICON_CACHE_ENTRIES];
+	size_t icon_count;
 	uint64_t workarea_retry_after_ms;
 	bool workarea_published;
 	bool launcher_open;
@@ -286,6 +315,10 @@ static int shell_handle_accessibility_event(
 static const char*shell_app_glyph(const char*program);
 static lv_color_t shell_app_color(const char*program,lv_color_t fallback);
 static void shell_clear_children(lv_obj_t*obj);
+static const lv_image_dsc_t*shell_pool_icon(
+	shell_state*state,const char*name,uint32_t size
+);
+static void shell_nav_home(lv_event_t*event);
 static void shell_refresh_desktop_shortcut_widgets(shell_state*state);
 static void shell_refresh_desktop_top_widgets(shell_state*state);
 static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*screen);
@@ -518,8 +551,18 @@ static int shell_sync_desktops(shell_state*state){
 		if(desktop_shell_desktop_list_append(desktops,WINDOW_UAPI_DESKTOP_DEFAULT)<0)
 			goto fail;
 	}else{
-		if(!state->desktops.count)for(uint32_t requested=1;requested<SHELL_INITIAL_DESKTOPS;requested++)
-			(void)gui_window_client_desktop_create(client,requested,&desktop);
+		/*
+		 * Seeding can lose a desktop to a transient EBUSY from a busy
+		 * compositor, so keep retrying until every initial desktop either
+		 * exists or has been created once.
+		 */
+		if(!state->desktops_seeded){
+			bool seeded=true;
+			for(uint32_t requested=1;requested<SHELL_INITIAL_DESKTOPS;requested++)
+				if(gui_window_client_desktop_create(client,requested,&desktop)<0&&
+					errno!=EEXIST)seeded=false;
+			state->desktops_seeded=seeded;
+		}
 		for(uint32_t index=0;;index++){
 			if(gui_window_client_desktop_get_index(client,index,&desktop)<0){
 				if(errno==ENOENT)break;
@@ -732,26 +775,44 @@ static void shell_style_desktop_top_button(
 }
 
 static lv_obj_t*shell_create_desktop_top_button(
-	lv_obj_t*parent,const shell_theme*theme,const char*text,uint32_t width,bool active
+	lv_obj_t*parent,const shell_theme*theme,const char*text,uint32_t width,
+	bool active,const lv_image_dsc_t*icon
 ){
+	int32_t inset=icon?(int32_t)SHELL_TASK_ICON_SIZE+4:0;
 	lv_obj_t*button,*label;
 	if(!parent||!theme||!width)return NULL;
 	button=lv_button_create(parent);
 	if(!button)return NULL;
 	lv_obj_set_size(button,(int32_t)width,30);
 	shell_style_desktop_top_button(button,theme,active);
+	if(icon){
+		/* The window's own icon sits ahead of its title, as in the titlebar. */
+		lv_obj_t*image=lv_image_create(button);
+		if(image){
+			lv_image_set_src(image,icon);
+			lv_obj_set_size(
+				image,(int32_t)SHELL_TASK_ICON_SIZE,
+				(int32_t)SHELL_TASK_ICON_SIZE
+			);
+			lv_obj_align(image,LV_ALIGN_LEFT_MID,4,0);
+			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
+			lv_obj_add_flag(image,LV_OBJ_FLAG_EVENT_BUBBLE);
+		}else inset=0;
+	}
 	label=lv_label_create(button);
 	if(!label){
 		lv_obj_delete(button);
 		return NULL;
 	}
-	aux_lv_label_setup_ttf(label,aux_lv_font_small(),(int32_t)width-8,text);
+	aux_lv_label_setup_ttf(
+		label,aux_lv_font_small(),(int32_t)width-8-inset,text
+	);
 	lv_obj_set_style_text_color(
 		label,active?theme->accent_text:theme->foreground,0
 	);
 	lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 	lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
-	lv_obj_align(label,LV_ALIGN_CENTER,0,0);
+	lv_obj_align(label,LV_ALIGN_CENTER,inset/2,0);
 	lv_obj_clear_flag(label,LV_OBJ_FLAG_CLICKABLE);
 	return button;
 }
@@ -818,7 +879,7 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		(void)snprintf(label,sizeof(label),"%zu",index+1U);
 		button=shell_create_desktop_top_button(
 			state->task_bar,&state->theme,label,tabs.item_width,
-			index==state->active_desktop
+			index==state->active_desktop,NULL
 		);
 		if(!button)break;
 		lv_obj_add_event_cb(
@@ -827,12 +888,8 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		);
 	}
 	if(tabs.paged){
-		lv_obj_t*previous=shell_create_desktop_top_button(
-			state->task_bar,&state->theme,"<",tabs.page_width,false
-		);
-		lv_obj_t*next=shell_create_desktop_top_button(
-			state->task_bar,&state->theme,">",tabs.page_width,false
-		);
+		lv_obj_t*previous=shell_create_desktop_top_button(state->task_bar,&state->theme,"<",tabs.page_width,false,NULL);
+		lv_obj_t*next=shell_create_desktop_top_button(state->task_bar,&state->theme,">",tabs.page_width,false,NULL);
 		if(previous)lv_obj_add_event_cb(
 			previous,shell_desktop_page_previous,LV_EVENT_CLICKED,NULL
 		);
@@ -866,9 +923,17 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		if(limit>length)limit=length;
 		memcpy(clipped,title,limit);
 		clipped[limit]=0;
-		button=shell_create_desktop_top_button(
-			state->task_bar,&state->theme,clipped,tasks.item_width,index==selected
-		);
+		{
+			char icon_name[WM_ICON_NAME_MAX];
+			button=shell_create_desktop_top_button(
+				state->task_bar,&state->theme,clipped,tasks.item_width,
+				index==selected,shell_pool_icon(
+					state,gui_icon_name_for_pid(
+						windows[index].owner_pid,icon_name,sizeof(icon_name)
+					),SHELL_TASK_ICON_SIZE
+				)
+			);
+		}
 		if(!button)break;
 		lv_obj_add_event_cb(
 			button,shell_activate_task,LV_EVENT_CLICKED,
@@ -876,12 +941,8 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		);
 	}
 	if(tasks.paged){
-		lv_obj_t*previous=shell_create_desktop_top_button(
-			state->task_bar,&state->theme,"<",SHELL_TASK_PAGE_WIDTH,false
-		);
-		lv_obj_t*next=shell_create_desktop_top_button(
-			state->task_bar,&state->theme,">",SHELL_TASK_PAGE_WIDTH,false
-		);
+		lv_obj_t*previous=shell_create_desktop_top_button(state->task_bar,&state->theme,"<",SHELL_TASK_PAGE_WIDTH,false,NULL);
+		lv_obj_t*next=shell_create_desktop_top_button(state->task_bar,&state->theme,">",SHELL_TASK_PAGE_WIDTH,false,NULL);
 		if(previous)lv_obj_add_event_cb(
 			previous,shell_task_page_previous,LV_EVENT_CLICKED,NULL
 		);
@@ -1213,7 +1274,7 @@ static void shell_publish_workarea(shell_state*state,bool force){
 		int32_t workspace_y=state->desktop_shortcut_layout.workspace.y;
 		top=workspace_y>0?(uint32_t)workspace_y:SHELL_PANEL_HEIGHT;
 		if(top>state->height)top=state->height;
-		bottom=desktop_shell_shortcut_workarea_bottom(
+		bottom=state->dock_occluded?0U:desktop_shell_shortcut_workarea_bottom(
 			&state->desktop_shortcut_layout,state->height
 		);
 	}
@@ -1233,6 +1294,126 @@ static void shell_publish_workarea(shell_state*state,bool force){
 	state->published_workarea_bottom=bottom;
 	state->workarea_retry_after_ms=0;
 	state->workarea_published=true;
+}
+
+/*
+ * A maximised window is meant to own the screen, so the dock stops reserving
+ * space for itself and hides until the window is restored. The workarea is
+ * republished either way, which is what makes the window grow over it.
+ */
+static void shell_update_dock_occlusion(shell_state*state,uint64_t now){
+	struct wm_window_info*windows=NULL;
+	size_t count=0;
+	bool occluded=false;
+	if(!state||state->ui_mode!=SHELL_MODE_DESKTOP)return;
+	if(state->dock_poll_after_ms&&now<state->dock_poll_after_ms)return;
+	state->dock_poll_after_ms=now+SHELL_DOCK_POLL_MS;
+	if(shell_list_windows(state->socket_path,&windows,&count)==0){
+		uint32_t desktop=shell_active_desktop_id(state);
+		count=shell_filter_task_windows(windows,count,desktop);
+		for(size_t index=0;index<count;index++){
+			if(!(windows[index].flags&WINDOW_STATE_VISIBLE))continue;
+			if(!(windows[index].flags&WM_WINDOW_FLAG_MAXIMIZED))continue;
+			occluded=true;
+			break;
+		}
+	}
+	free(windows);
+	if(occluded==state->dock_occluded)return;
+	state->dock_occluded=occluded;
+	if(state->desktop_dock){
+		if(occluded)lv_obj_add_flag(state->desktop_dock,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_remove_flag(state->desktop_dock,LV_OBJ_FLAG_HIDDEN);
+		shell_desktop_shortcuts_dirty=true;
+		shell_chrome_dirty=true;
+	}
+	shell_publish_workarea(state,true);
+}
+
+
+/*
+ * Ask the manager for an icon and map it. The result stays mapped for the
+ * lifetime of the shell: the pool is shared, so this costs one mapping and no
+ * decoding, and the descriptor can be handed straight to LVGL.
+ */
+static const lv_image_dsc_t*shell_pool_icon(
+	shell_state*state,const char*name,uint32_t size
+){
+	struct wm_icon_info info;
+	shell_icon_slot*slot;
+	void*pixels;
+	int fd=-1;
+	if(!state||!name||!name[0])return NULL;
+	if(!size)size=24U;
+	for(size_t index=0;index<state->icon_count;index++){
+		slot=&state->icons[index];
+		if(slot->size!=size||strcmp(slot->name,name))continue;
+		return slot->valid?&slot->descriptor:NULL;
+	}
+	if(state->icon_count>=SHELL_ICON_CACHE_ENTRIES)return NULL;
+	slot=&state->icons[state->icon_count++];
+	memset(slot,0,sizeof(*slot));
+	strlcpy(slot->name,name,sizeof(slot->name));
+	slot->size=size;
+	if(gui_wm_client_icon(state->socket_path,name,size,&info,&fd)<0)return NULL;
+	pixels=mmap(NULL,(size_t)info.bytes,PROT_READ,MAP_SHARED,fd,0);
+	(void)close(fd);
+	if(pixels==MAP_FAILED)return NULL;
+	slot->pixels=pixels;
+	slot->bytes=(size_t)info.bytes;
+	slot->descriptor=(lv_image_dsc_t){
+		.header={
+			.magic=LV_IMAGE_HEADER_MAGIC,
+			.cf=LV_COLOR_FORMAT_ARGB8888,
+			.flags=0,
+			.w=info.width,
+			.h=info.height,
+			.stride=info.stride,
+			.reserved_2=0,
+		},
+		.data_size=(uint32_t)info.bytes,
+		.data=pixels,
+	};
+	slot->valid=true;
+	return &slot->descriptor;
+}
+
+/* The pool first, the built-in bitmaps only if the manager cannot answer. */
+static const lv_image_dsc_t*shell_program_icon(
+	shell_state*state,const char*program,uint32_t size
+){
+	const lv_image_dsc_t*icon=shell_pool_icon(
+		state,gui_icon_name_for_program(program),size
+	);
+	return icon?:shell_icon_for_program(program);
+}
+
+/*
+ * The launcher shortcut is pressed over whatever window has focus, so the
+ * manager counts it and the shell picks the count up here. Polling is what the
+ * shell already does for the work area and the dock; this adds one more.
+ */
+static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
+	uint32_t requests=0;
+	if(!state||!state->window)return;
+	if(state->launcher_poll_after_ms&&now<state->launcher_poll_after_ms)return;
+	state->launcher_poll_after_ms=now+SHELL_LAUNCHER_POLL_MS;
+	if(gui_wm_client_activity_status(
+		state->socket_path,NULL,&requests
+	)<0)return;
+	if(!state->launcher_requests_valid){
+		state->launcher_requests_seen=requests;
+		state->launcher_requests_valid=true;
+		return;
+	}
+	if(requests==state->launcher_requests_seen)return;
+	state->launcher_requests_seen=requests;
+	if(state->ui_mode==SHELL_MODE_MOBILE){
+		shell_nav_home(NULL);
+		return;
+	}
+	shell_launcher_want=!state->launcher_open;
+	shell_launcher_want_valid=true;
 }
 
 static void shell_note_window_activity(
@@ -2949,6 +3130,51 @@ static void shell_gesture_event(lv_event_t*event){
 	}
 }
 
+/*
+ * A coloured rounded tile behind the glyph. The desktop shortcuts and the
+ * mobile home screen share it so one application looks the same in both.
+ */
+static lv_obj_t*shell_create_icon_tile(
+	shell_state*state,lv_obj_t*parent,const char*program,
+	uint32_t size,uint32_t image_size
+){
+	const lv_image_dsc_t*icon;
+	lv_obj_t*tile;
+	if(!state||!parent)return NULL;
+	icon=shell_program_icon(state,program,image_size);
+	if(!(tile=lv_obj_create(parent)))return NULL;
+	lv_obj_set_size(tile,(int32_t)size,(int32_t)size);
+	lv_obj_set_style_bg_color(
+		tile,shell_app_color(program,state->theme.accent),0
+	);
+	lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
+	lv_obj_set_style_border_color(tile,state->theme.border,0);
+	lv_obj_set_style_border_width(tile,1,0);
+	lv_obj_set_style_radius(tile,8,0);
+	lv_obj_set_style_shadow_width(tile,0,0);
+	lv_obj_set_style_pad_all(tile,0,0);
+	lv_obj_clear_flag(tile,LV_OBJ_FLAG_CLICKABLE);
+	shell_harden_chrome(tile);
+	if(icon){
+		lv_obj_t*image=lv_image_create(tile);
+		lv_image_set_src(image,icon);
+		lv_obj_set_size(image,(int32_t)image_size,(int32_t)image_size);
+		lv_image_set_inner_align(image,LV_IMAGE_ALIGN_CENTER);
+		lv_obj_center(image);
+		lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
+	}else{
+		lv_obj_t*glyph=lv_label_create(tile);
+		aux_lv_label_setup_ttf(
+			glyph,aux_lv_font_normal(),(int32_t)image_size,
+			shell_app_glyph(program)
+		);
+		lv_obj_set_style_text_color(glyph,state->theme.accent_text,0);
+		lv_obj_set_style_text_align(glyph,LV_TEXT_ALIGN_CENTER,0);
+		lv_obj_center(glyph);
+	}
+	return tile;
+}
+
 static void shell_build_mobile_home(shell_state*state){
 	desktop_shell_launcher_page page;
 	uint32_t columns=state->width>=720?4:state->width>=420?3:2;
@@ -3027,7 +3253,6 @@ static void shell_build_mobile_home(shell_state*state){
 	state->mobile_app_grid=grid;
 	for(size_t slot=0;slot<page.shown;slot++){
 		size_t app_index=state->apps.filtered[page.first+slot];
-		const lv_image_dsc_t*icon=shell_icon_for_program(state->apps.items[app_index].program);
 		lv_obj_t*app_btn=lv_button_create(grid);
 		lv_obj_t*caption;
 		int32_t label_w=(int32_t)(cell>12?cell-12:cell);
@@ -3048,14 +3273,10 @@ static void shell_build_mobile_home(shell_state*state){
 		lv_obj_set_style_bg_color(app_btn,state->theme.surface_alt,0);
 		lv_obj_set_user_data(app_btn,(void*)(uintptr_t)(app_index+1U));
 		shell_harden_chrome(app_btn);
-		if(icon){
-			lv_obj_t*img=lv_image_create(app_btn);
-			lv_image_set_src(img,icon);
-		}else{
-			lv_obj_t*glyph=lv_label_create(app_btn);
-			aux_lv_label_setup_ttf(glyph,aux_lv_font_large(),24,shell_app_glyph(state->apps.items[app_index].program));
-			lv_obj_set_style_text_color(glyph,lv_color_hex(0xffffff),0);
-		}
+		(void)shell_create_icon_tile(
+			state,app_btn,state->apps.items[app_index].program,
+			SHELL_SHORTCUT_ICON_SIZE,SHELL_SHORTCUT_IMAGE_SIZE
+		);
 		caption=lv_label_create(app_btn);
 		aux_lv_label_setup_ttf(
 			caption,aux_lv_font_small(),label_w,gui_i18n_tr(state->apps.items[app_index].name)
@@ -3393,6 +3614,10 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_style_border_width(task_row,0,0);
 		lv_obj_set_style_pad_all(task_row,0,0);
 		lv_obj_set_flex_flow(task_row,LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(
+			task_row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,
+			LV_FLEX_ALIGN_CENTER
+		);
 		lv_obj_set_style_pad_column(task_row,6,0);
 		lv_obj_set_flex_grow(card,1);
 		lv_obj_set_height(card,LV_PCT(100));
@@ -3431,7 +3656,16 @@ static void shell_build_mobile_tasks(shell_state*state){
 			card,shell_activate_task,LV_EVENT_CLICKED,
 			(void*)(uintptr_t)windows[index].id
 		);
-		lv_obj_set_size(close,(int32_t)shell_prefs_scale(40,state->prefs.dpi),LV_PCT(100));
+		/*
+		 * A dismiss control as tall as the whole card reads as a second
+		 * panel rather than a button. Keep it a round target of the usual
+		 * touch size, centred against the card it closes.
+		 */
+		{
+			int32_t close_size=(int32_t)shell_prefs_scale(40,state->prefs.dpi);
+			lv_obj_set_size(close,close_size,close_size);
+			lv_obj_set_style_radius(close,close_size/2,0);
+		}
 		lv_obj_set_user_data(close,(void*)(uintptr_t)windows[index].id);
 		{
 			lv_obj_t*x=lv_label_create(close);
@@ -3732,12 +3966,8 @@ static lv_obj_t*shell_create_desktop_shortcut_widget(
 	shell_state*state,lv_obj_t*parent,const desktop_shell_launcher_app*app,
 	uint32_t width,uint32_t height,bool compact
 ){
-	const lv_image_dsc_t*icon;
 	lv_obj_t*button,*icon_tile,*label;
-	lv_color_t icon_color;
 	if(!state||!parent||!app)return NULL;
-	icon=shell_icon_for_program(app->program);
-	icon_color=shell_app_color(app->program,state->theme.accent);
 	button=lv_button_create(parent);
 	if(!button)return NULL;
 	lv_obj_set_size(button,(int32_t)width,(int32_t)height);
@@ -3760,42 +3990,13 @@ static lv_obj_t*shell_create_desktop_shortcut_widget(
 	);
 	lv_obj_set_user_data(button,(void*)app->program);
 	shell_harden_chrome(button);
-	icon_tile=lv_obj_create(button);
+	icon_tile=shell_create_icon_tile(
+		state,button,app->program,SHELL_SHORTCUT_ICON_SIZE,
+		SHELL_SHORTCUT_IMAGE_SIZE
+	);
 	if(!icon_tile){
 		lv_obj_delete(button);
 		return NULL;
-	}
-	lv_obj_set_size(
-		icon_tile,(int32_t)SHELL_SHORTCUT_ICON_SIZE,(int32_t)SHELL_SHORTCUT_ICON_SIZE
-	);
-	lv_obj_set_style_bg_color(icon_tile,icon_color,0);
-	lv_obj_set_style_bg_opa(icon_tile,LV_OPA_COVER,0);
-	lv_obj_set_style_border_color(icon_tile,state->theme.border,0);
-	lv_obj_set_style_border_width(icon_tile,1,0);
-	lv_obj_set_style_radius(icon_tile,8,0);
-	lv_obj_set_style_shadow_width(icon_tile,0,0);
-	lv_obj_set_style_pad_all(icon_tile,0,0);
-	lv_obj_clear_flag(icon_tile,LV_OBJ_FLAG_CLICKABLE);
-	shell_harden_chrome(icon_tile);
-	if(icon){
-		lv_obj_t*image=lv_image_create(icon_tile);
-		lv_image_set_src(image,icon);
-		lv_obj_set_size(
-			image,(int32_t)SHELL_SHORTCUT_IMAGE_SIZE,
-			(int32_t)SHELL_SHORTCUT_IMAGE_SIZE
-		);
-		lv_image_set_inner_align(image,LV_IMAGE_ALIGN_CENTER);
-		lv_obj_center(image);
-		lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
-	}else{
-		lv_obj_t*glyph=lv_label_create(icon_tile);
-		aux_lv_label_setup_ttf(
-			glyph,aux_lv_font_normal(),(int32_t)SHELL_SHORTCUT_IMAGE_SIZE,
-			shell_app_glyph(app->program)
-		);
-		lv_obj_set_style_text_color(glyph,state->theme.accent_text,0);
-		lv_obj_set_style_text_align(glyph,LV_TEXT_ALIGN_CENTER,0);
-		lv_obj_center(glyph);
 	}
 	label=lv_label_create(button);
 	aux_lv_label_setup_ttf(
@@ -5145,7 +5346,7 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	))return;
 	state->last_activity_query_ms=ms;
 	if(gui_wm_client_activity_status(
-		state->socket_path,&manager_activity_ms
+		state->socket_path,&manager_activity_ms,NULL
 	)<0)return;
 	state->last_input_ms=gui_activity_merge(
 		state->last_input_ms,manager_activity_ms
@@ -5373,6 +5574,10 @@ int main(int argc,char**argv){
 		ms=shell_now_ms();
 		aux_lv_tick(16);
 		shell_publish_workarea(&shell_main,false);
+		shell_update_dock_occlusion(&shell_main,ms);
+		shell_poll_launcher_requests(&shell_main,ms);
+		/* Reap the applications launched from here so they leave no zombies. */
+		while(waitpid(-1,NULL,WNOHANG)>0);
 		shell_apply_pending_launcher(&shell_main);
 		shell_update_ime(&shell_main);
 		shell_check_prefs_reload(&shell_main);

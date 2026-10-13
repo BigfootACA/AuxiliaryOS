@@ -91,6 +91,9 @@ target-user-desktop-shell-accessibility-selftest += \
 	$(O)/user/desktop-shell/tests/accessibility-selftest.c.o
 target-user-desktop-shell-accessibility-selftest += \
 	$(target-user-desktop-shell-core)
+# input.c translates keys through the grid, so the core needs it to link.
+target-user-desktop-shell-accessibility-selftest += \
+	$(O)/user/desktop-shell/keyboard-grid.c.o
 target-user-desktop-shell-accessibility-selftest += $(O)/user/gui/builtin.a
 
 $(O)/user/desktop-shell-accessibility-selftest.elf: \
