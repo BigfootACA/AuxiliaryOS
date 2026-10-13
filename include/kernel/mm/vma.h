@@ -109,6 +109,8 @@ struct mm_struct{
 	struct mmu_table*root;
 	// regions, kept sorted by start address
 	list*areas;
+	/* Pointer hints only, under lock; bounds/protection remain live. */
+	vm_area*lookup_areas[2];
 	spinlock lock;
 	int refcnt;
 	// program break, moved by the brk syscall
@@ -144,6 +146,8 @@ extern void mm_deactivate(void);
 
 // kernel/mm/vma.c: the region covering addr, or NULL
 extern vm_area*mm_find_area(mm_struct*mm,uintn_t addr);
+/* The caller holds mm->lock; the result must not outlive that lock. */
+extern vm_area*mm_find_area_locked(mm_struct*mm,uintn_t addr);
 
 /*
  * kernel/mm/vma.c: declare a region. Nothing is mapped: the pages are

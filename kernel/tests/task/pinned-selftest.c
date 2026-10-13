@@ -61,12 +61,98 @@ static void instruction_copy_tests(mm_struct*mm,mm_pinned_region*region,uintn_t 
 	);
 }
 
+static void lookup_lifetime_tests(void){
+	mm_struct*mm=mm_new(),*child=NULL;
+	uintn_t base=VIRT_USER_MMAP_BASE,other=base+8*PAGE_SIZE;
+	uint32_t value=37,copied=0;
+	check(mm!=NULL,"create a separate address space for lookup lifetime checks");
+	if(!mm)return;
+	bool mapped=!mm_map_area(mm,base,4*PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC,VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_map_area(mm,other,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0);
+	check(mapped,"create separate executable and writable lookup ranges");
+	if(!mapped)goto done;
+	check(
+		!mm_copy_to_user(mm,base+PAGE_SIZE,&value,sizeof(value))&&
+		!mm_copy_to_user(mm,base+2*PAGE_SIZE,&value,sizeof(value))&&
+		!mm_copy_to_user(mm,other,&value,sizeof(value)),"populate the real backing behind alternating lookup ranges"
+	);
+	bool consistent=true;
+	spinlock_lock(&mm->lock);
+	vm_area*first=mm_find_area_locked(mm,base),*second=mm_find_area_locked(mm,other);
+	for(unsigned i=0;i<64;i++){
+		consistent&=first&&second&&first!=second&&mm_find_area_locked(mm,base+3*PAGE_SIZE)==first&&
+			mm_find_area_locked(mm,other+PAGE_SIZE-1)==second;
+	}
+	consistent&=!mm_find_area_locked(mm,base-1)&&!mm_find_area_locked(mm,base+4*PAGE_SIZE)&&!mm_find_area_locked(mm,other+PAGE_SIZE);
+	spinlock_unlock(&mm->lock);
+	check(consistent,"alternating lookups retain live range identity and exclusive bounds");
+	check(mm_find_area_locked(NULL,base)==NULL,"locked lookup rejects a missing address space");
+	check(!mm_protect_area(mm,base+PAGE_SIZE,PAGE_SIZE,VM_READ),"split a warm lookup range and reduce its permissions");
+	check(
+		mm_copy_to_user(mm,base+PAGE_SIZE,&value,sizeof(value))==EFAULT&&
+		mm_copy_from_executable(mm,&copied,base+PAGE_SIZE,sizeof(copied))==EFAULT&&
+		!mm_copy_from_user(mm,&copied,base+PAGE_SIZE,sizeof(copied))&&copied==value,
+		"warm lookup pointers cannot retain old write or execute permissions after a split"
+	);
+	check(!mm_copy_from_user(mm,&copied,base+2*PAGE_SIZE,sizeof(copied))&&copied==value,"warm the tail that will be trimmed");
+	check(!mm_unmap_area(mm,base+2*PAGE_SIZE,PAGE_SIZE),"remove a page from a cached range");
+	check(
+		mm_copy_from_user(mm,&copied,base+2*PAGE_SIZE,sizeof(copied))==EFAULT,
+		"changed cached bounds do not authorize an unmapped hole"
+	);
+	check(!mm_unmap_area(mm,base,4*PAGE_SIZE),"release every split VMA behind a warm lookup");
+	check(
+		mm_copy_from_user(mm,&copied,base,sizeof(copied))==EFAULT&&
+		!mm_copy_from_user(mm,&copied,other,sizeof(copied))&&copied==value,
+		"released lookup objects disappear while another live range remains accessible"
+	);
+	bool recycled=true;
+	for(unsigned i=0;i<32;i++){
+		value=i+1;
+		recycled&=!mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)&&
+			!mm_copy_to_user(mm,base,&value,sizeof(value))&&
+			!mm_copy_from_user(mm,&copied,base,sizeof(copied))&&copied==value&&
+			mm_copy_from_executable(mm,&copied,base,sizeof(copied))==EFAULT;
+		recycled&=!mm_unmap_area(mm,base,PAGE_SIZE)&&mm_copy_from_user(mm,&copied,base,sizeof(copied))==EFAULT;
+		recycled&=!mm_map_area(mm,base,PAGE_SIZE,VM_READ,VM_PRIVATE|VM_ANON,NULL,0)&&
+			mm_copy_to_user(mm,base,&value,sizeof(value))==EFAULT&&
+			!mm_copy_from_user(mm,&copied,base,sizeof(copied))&&!copied&&!mm_unmap_area(mm,base,PAGE_SIZE);
+	}
+	check(recycled,"allocator reuse and replacement VMAs never revive cached backing or permissions");
+	value=83;
+	check(
+		!mm_map_area(mm,base,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_map_area(mm,base+PAGE_SIZE,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)&&
+		!mm_copy_to_user(mm,base,&value,sizeof(value)),"create a warm mapping with its growth path blocked"
+	);
+	uintn_t moved=mm_remap_area(mm,base,PAGE_SIZE,2*PAGE_SIZE,true);
+	check(
+		moved&&moved!=base&&mm_copy_from_user(mm,&copied,base,sizeof(copied))==EFAULT&&
+		!mm_copy_from_user(mm,&copied,moved,sizeof(copied))&&copied==value,
+		"moving a mapping retires its old lookup and preserves actual page contents"
+	);
+	child=mm_clone(mm);
+	check(child!=NULL,"clone a populated address space without inheriting lookup object pointers");
+	if(child&&moved){
+		check(!mm_copy_from_user(child,&copied,moved,sizeof(copied))&&copied==value,"cloned lookup finds the child's actual mapping");
+		check(
+			!mm_unmap_area(child,moved,2*PAGE_SIZE)&&mm_copy_from_user(child,&copied,moved,sizeof(copied))==EFAULT&&
+			!mm_copy_from_user(mm,&copied,moved,sizeof(copied))&&copied==value,
+			"retiring a child's warm lookup leaves the parent's independent mapping intact"
+		);
+	}
+done:
+	mm_unref(child);
+	mm_unref(mm);
+}
+
 static int pinned_selftest(void){
 	mm_pinned_region*region=mm_pinned_alloc(2);
 	mm_struct*mm=mm_new(),*child=NULL;
 	uintn_t base;
 	uint32_t value=0x54321098,readback=0;
 	passed=failed=0;
+	lookup_lifetime_tests();
 	check(region&&mm,"create pinned physical backing and an address space");
 	if(!region||!mm)goto done;
 	base=mm_pinned_phys(region);

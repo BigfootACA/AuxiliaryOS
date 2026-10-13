@@ -117,6 +117,7 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 }
 
 static void free_area(mm_struct*mm,vm_area*a){
+	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==a)mm->lookup_areas[i]=NULL;
 	unmap_area_pages(mm,a);
 	if(a->backing)file_unref(a->backing);
 	mm_pinned_unref(a->pinned);
@@ -171,13 +172,29 @@ void mm_deactivate(void){
 // the region covering addr, mm->lock must be held
 vm_area*find_area_locked(mm_struct*mm,uintn_t addr){
 	list*l;
+	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++){
+		vm_area*a=mm->lookup_areas[i];
+		if(!a||addr<a->start||addr>=a->end)continue;
+		if(i){
+			mm->lookup_areas[1]=mm->lookup_areas[0];
+			mm->lookup_areas[0]=a;
+		}
+		return a;
+	}
 	if((l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);
-		if(addr<a->start)continue;
+		if(addr<a->start)return NULL;
 		if(addr>=a->end)continue;
+		mm->lookup_areas[1]=mm->lookup_areas[0];
+		mm->lookup_areas[0]=a;
 		return a;
 	}while((l=list_next(l)));
 	return NULL;
+}
+
+vm_area*mm_find_area_locked(mm_struct*mm,uintn_t addr){
+	if(!mm)return NULL;
+	return find_area_locked(mm,addr);
 }
 
 vm_area*mm_find_area(mm_struct*mm,uintn_t addr){
