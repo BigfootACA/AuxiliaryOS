@@ -3,7 +3,7 @@
 
 #include<stdint.h>
 #include<stdbool.h>
-#include<kernel/irq.h>
+#include<kernel/core/irq.h>
 
 #ifdef __cplusplus
 extern "C"{

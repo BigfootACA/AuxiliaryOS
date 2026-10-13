@@ -4,7 +4,7 @@
  *
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * ARMv7 Generic Timer clocksource and clockevent driver
+ * ARM architected generic timer clocksource and clockevent driver
  *
  */
 
@@ -20,18 +20,18 @@
 #include<libfdt.h>
 #include<readable.h>
 #include<platform.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/irq.h>
-#include<kernel/timer.h>
-#include<kernel/task.h>
-#include<kernel/clocksource.h>
-#include<kernel/clockevent.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/task.h>
+#include<kernel/time/clocksource.h>
+#include<kernel/time/clockevent.h>
 
 #define TIMER_HZ 100
 #define ARM_TIMER_VIRT_INDEX 2
@@ -43,15 +43,20 @@ static uint64_t arm_clocksource_read(clocksource*source){
 	return arm_read_cntpct();
 }
 
-static uint64_t arm_timer_dt_frequency(void){
-	int node;
+static int arm_timer_dt_node(void){
+	int node=-1;
+	if(unlikely(!fdt_address))return -FDT_ERR_NOTFOUND;
+	while((node=fdt_node_offset_by_compatible(fdt_address,node,"arm,armv8-timer"))>=0)
+		if(fdt_is_enabled(fdt_address,node))return node;
+	node=-1;
+	while((node=fdt_node_offset_by_compatible(fdt_address,node,"arm,armv7-timer"))>=0)
+		if(fdt_is_enabled(fdt_address,node))return node;
+	return -FDT_ERR_NOTFOUND;
+}
+
+static uint64_t arm_timer_dt_frequency(int node){
 	uint32_t frequency=0;
-	if(unlikely(!fdt_address))return 0;
-	node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv8-timer");
-	if(node<0)node=fdt_node_offset_by_compatible(
-		fdt_address,-1,"arm,armv7-timer"
-	);
-	if(node<0||!fdt_is_enabled(fdt_address,node))return 0;
+	if(unlikely(!fdt_address||node<0))return 0;
 	if(fdt_getprop_u32(fdt_address,node,"clock-frequency",0,&frequency)!=0)
 		return 0;
 	return frequency;
@@ -60,10 +65,13 @@ static uint64_t arm_timer_dt_frequency(void){
 void arm_timer_init(void){
 	char buff[64];
 	uint64_t frequency;
+	int node;
 	int r;
 	if(clocksource_is_initialized())return;
+	/* ARM926 and other pre-generic-timer CPUs must not execute CNTFRQ. */
+	if((node=arm_timer_dt_node())<0)return;
 	frequency=arm_read_cntfrq();
-	if(!frequency)frequency=arm_timer_dt_frequency();
+	if(!frequency)frequency=arm_timer_dt_frequency(node);
 	if(unlikely(!frequency)){
 		log_warn("CNTFRQ is zero, generic timer is unavailable");
 		return;
@@ -157,8 +165,7 @@ void arch_timer_irq_init(void){
 	if(unlikely(!event||!irq_is_ready()))return;
 	if(unlikely(!event->started)){
 		if(clockevent_start(event)!=0)return;
-		log_info("scheduling tick at %d Hz (%"FMT_U32" ticks)",
-			TIMER_HZ,(uint32_t)event->tick_cycles);
+		log_info("scheduling tick at %d Hz (%"FMT_U32" ticks)",TIMER_HZ,(uint32_t)event->tick_cycles);
 		return;
 	}
 	clockevent_start_current_cpu();
