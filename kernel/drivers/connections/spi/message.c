@@ -17,11 +17,11 @@
 #include<stdbool.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/spi.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/connections/spi.h>
 
 void spi_message_init(spi_message*message){
 	if(message)memzero(message,sizeof(*message));
@@ -50,9 +50,18 @@ static bool valid_width(uint8_t width){
 }
 
 static uint32_t width_mode(uint8_t width,bool tx){
-	if(width==SPI_NBITS_DUAL)return tx?SPI_TX_DUAL:SPI_RX_DUAL;
-	if(width==SPI_NBITS_QUAD)return tx?SPI_TX_QUAD:SPI_RX_QUAD;
-	if(width==SPI_NBITS_OCTAL)return tx?SPI_TX_OCTAL:SPI_RX_OCTAL;
+	if(width==SPI_NBITS_DUAL){
+		if(tx)return SPI_TX_DUAL;
+		return SPI_RX_DUAL;
+	}
+	if(width==SPI_NBITS_QUAD){
+		if(tx)return SPI_TX_QUAD;
+		return SPI_RX_QUAD;
+	}
+	if(width==SPI_NBITS_OCTAL){
+		if(tx)return SPI_TX_OCTAL;
+		return SPI_RX_OCTAL;
+	}
 	return 0;
 }
 
@@ -67,8 +76,7 @@ static int validate_transfer(spi_device*spi,spi_transfer*transfer){
 	if(unlikely(!speed||speed>spi->max_speed_hz))return EINVAL;
 	if(unlikely(ctlr->max_speed_hz&&speed>ctlr->max_speed_hz))return EINVAL;
 	if(unlikely(ctlr->min_speed_hz&&speed<ctlr->min_speed_hz))return EINVAL;
-	if(unlikely(!bits||bits>32||
-		!(ctlr->bits_per_word_mask&SPI_BPW_MASK(bits))))return ENOTSUP;
+	if(unlikely(!bits||bits>32||!(ctlr->bits_per_word_mask&SPI_BPW_MASK(bits))))return ENOTSUP;
 	word_bytes=(bits+7U)/8U;
 	if(unlikely(transfer->len%word_bytes))return EINVAL;
 	if(unlikely((spi->mode&SPI_3WIRE)&&transfer->tx_buf&&transfer->rx_buf))return EINVAL;
@@ -76,23 +84,19 @@ static int validate_transfer(spi_device*spi,spi_transfer*transfer){
 		return EINVAL;
 	if(unlikely(!transfer->tx_buf&&transfer->tx_nbits))return EINVAL;
 	if(unlikely(!transfer->rx_buf&&transfer->rx_nbits))return EINVAL;
-	if(unlikely(transfer->tx_buf&&tx_width>SPI_NBITS_SINGLE&&
-		!(spi->mode&width_mode(tx_width,true))))return ENOTSUP;
-	if(unlikely(transfer->rx_buf&&rx_width>SPI_NBITS_SINGLE&&
-		!(spi->mode&width_mode(rx_width,false))))return ENOTSUP;
+	if(unlikely(transfer->tx_buf&&tx_width>SPI_NBITS_SINGLE&&!(spi->mode&width_mode(tx_width,true))))return ENOTSUP;
+	if(unlikely(transfer->rx_buf&&rx_width>SPI_NBITS_SINGLE&&!(spi->mode&width_mode(rx_width,false))))return ENOTSUP;
 	return 0;
 }
 
 static int validate_message(spi_device*spi,spi_message*message){
 	unsigned count=0;
 	spi_transfer*transfer,*tail=NULL;
-	if(unlikely(!spi||!spi->registered||!spi->controller||
-		!spi->controller->registered))return ENODEV;
+	if(unlikely(!spi||!spi->registered||!spi->controller||!spi->controller->registered))return ENODEV;
 	if(unlikely(!spi->controller->ops||!spi->controller->ops->transfer_one))
 		return ENODEV;
 	if(unlikely(spi->chip_select>=spi->controller->num_chipselect))return EINVAL;
-	if(unlikely(!message||!message->head||!message->count||
-		message->count>SPI_MAX_TRANSFERS))return EINVAL;
+	if(unlikely(!message||!message->head||!message->count||message->count>SPI_MAX_TRANSFERS))return EINVAL;
 	if(unlikely(spi->mode&~SPI_MODE_MASK))return EINVAL;
 	if(unlikely(spi->mode&~spi->controller->mode_bits))return ENOTSUP;
 	for(transfer=message->head;transfer;transfer=transfer->next){
@@ -142,8 +146,10 @@ int spi_sync(spi_device*spi,spi_message*message){
 		unprepare=ctlr->ops->unprepare_message(ctlr,message);
 		if(!r&&unprepare)r=unprepare;
 	}
-	unlock:mutex_unlock(&ctlr->bus_lock);
-	done:message->status=r;
+unlock:
+	mutex_unlock(&ctlr->bus_lock);
+done:
+	message->status=r;
 	return r;
 }
 
@@ -159,25 +165,104 @@ int spi_sync_transfer(spi_device*spi,spi_transfer*transfers,unsigned count){
 }
 
 int spi_write(spi_device*spi,const void*buf,size_t len){
-	spi_transfer transfer={.tx_buf=buf,.len=len};
+	spi_transfer transfer={
+		.tx_buf=buf,
+		.len=len,
+	};
 	if(unlikely(len&&!buf))RET(EINVAL);
 	return spi_sync_transfer(spi,&transfer,1);
 }
 
 int spi_read(spi_device*spi,void*buf,size_t len){
-	spi_transfer transfer={.rx_buf=buf,.len=len};
+	spi_transfer transfer={
+		.rx_buf=buf,
+		.len=len,
+	};
 	if(unlikely(len&&!buf))RET(EINVAL);
 	return spi_sync_transfer(spi,&transfer,1);
 }
 
-int spi_write_then_read(spi_device*spi,const void*txbuf,size_t txlen,
-	void*rxbuf,size_t rxlen){
+int spi_write_then_read(spi_device*spi,const void*txbuf,size_t txlen,void*rxbuf,size_t rxlen){
 	spi_transfer transfers[2]={
-		{.tx_buf=txbuf,.len=txlen},
-		{.rx_buf=rxbuf,.len=rxlen},
+		{
+			.tx_buf=txbuf,
+			.len=txlen,
+		},{
+			.rx_buf=rxbuf,
+			.len=rxlen,
+		},
 	};
 	if(unlikely((txlen&&!txbuf)||(rxlen&&!rxbuf)))RET(EINVAL);
 	if(!txlen)return spi_read(spi,rxbuf,rxlen);
 	if(!rxlen)return spi_write(spi,txbuf,txlen);
 	return spi_sync_transfer(spi,transfers,ARRAYLEN(transfers));
+}
+
+static int validate_mem_width(spi_device*spi,uint8_t width,bool output){
+	uint32_t mode;
+	if(width!=SPI_NBITS_SINGLE&&width!=SPI_NBITS_DUAL&&width!=SPI_NBITS_QUAD&&width!=SPI_NBITS_OCTAL)return EINVAL;
+	mode=width_mode(width,output);
+	if(mode&&!(spi->mode&mode))return ENOTSUP;
+	return 0;
+}
+
+static int validate_mem_op(spi_device*spi,const spi_mem_op*op,bool check_controller){
+	spi_controller*ctlr;
+	uint32_t speed;
+	int r;
+	if(unlikely(!spi||!spi->registered||!(ctlr=spi->controller)||!ctlr->registered||!ctlr->ops||!ctlr->ops->exec_mem_op))return ENODEV;
+	if(unlikely(!op||spi->chip_select>=ctlr->num_chipselect))return EINVAL;
+	speed=op->max_freq?:spi->max_speed_hz;
+	if(unlikely(!speed||speed>spi->max_speed_hz||(ctlr->max_speed_hz&&speed>ctlr->max_speed_hz)||(ctlr->min_speed_hz&&speed<ctlr->min_speed_hz)))return EINVAL;
+	if(unlikely((r=validate_mem_width(spi,op->cmd.buswidth,true))!=0))return r;
+	if(op->addr.nbytes){
+		if(unlikely(!op->addr.buswidth||op->addr.nbytes>sizeof(op->addr.val)))
+			return EINVAL;
+		if(unlikely((r=validate_mem_width(spi,op->addr.buswidth,true))!=0))return r;
+	}else if(op->addr.buswidth)return EINVAL;
+	if(op->dummy.nbytes){
+		if(unlikely(!op->dummy.buswidth))return EINVAL;
+		if(unlikely((r=validate_mem_width(spi,op->dummy.buswidth,true))!=0))return r;
+	}else if(op->dummy.buswidth)return EINVAL;
+	if(op->data.dir==SPI_MEM_NO_DATA){
+		if(unlikely(op->data.nbytes||op->data.buswidth||op->data.buf.in))return EINVAL;
+	}else if(op->data.dir==SPI_MEM_DATA_IN){
+		if(unlikely(!op->data.nbytes||!op->data.buf.in||!op->data.buswidth))return EINVAL;
+		if(unlikely((r=validate_mem_width(spi,op->data.buswidth,false))!=0))return r;
+	}else if(op->data.dir==SPI_MEM_DATA_OUT){
+		if(unlikely(!op->data.nbytes||!op->data.buf.out||!op->data.buswidth))return EINVAL;
+		if(unlikely((r=validate_mem_width(spi,op->data.buswidth,true))!=0))return r;
+	}else return EINVAL;
+	if(check_controller&&ctlr->ops->supports_mem_op&&!ctlr->ops->supports_mem_op(ctlr,spi,op))return ENOTSUP;
+	return 0;
+}
+
+int spi_mem_supports_op(spi_device*spi,const spi_mem_op*op){
+	return validate_mem_op(spi,op,true);
+}
+
+int spi_mem_adjust_op_size(spi_device*spi,spi_mem_op*op){
+	spi_controller*ctlr;
+	int r;
+	if(unlikely((r=validate_mem_op(spi,op,false))!=0))return r;
+	ctlr=spi->controller;
+	if(ctlr->ops->adjust_mem_op_size){
+		size_t original=op->data.nbytes;
+		if(unlikely((r=ctlr->ops->adjust_mem_op_size(ctlr,spi,op))!=0))return r;
+		if(unlikely(op->data.nbytes>original))return EOVERFLOW;
+		if(original&&unlikely(!op->data.nbytes))return EIO;
+	}
+	return validate_mem_op(spi,op,true);
+}
+
+int spi_mem_exec_op(spi_device*spi,const spi_mem_op*op){
+	spi_controller*ctlr;
+	int r;
+	if(unlikely((r=validate_mem_op(spi,op,true))!=0))return r;
+	ctlr=spi->controller;
+	if(unlikely((r=mutex_lock(&ctlr->bus_lock))!=0))return r;
+	if(unlikely(!ctlr->registered||!spi->registered))r=ENODEV;
+	else r=ctlr->ops->exec_mem_op(ctlr,spi,op);
+	mutex_unlock(&ctlr->bus_lock);
+	return r;
 }

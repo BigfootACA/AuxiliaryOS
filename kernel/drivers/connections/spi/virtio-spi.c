@@ -14,12 +14,12 @@
 #include<limits.h>
 #include<stdlib.h>
 #include<string.h>
-#include<kernel/log.h>
-#include<kernel/spi.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/virtio.h>
-#include"virtio-internal.h"
+#include<kernel/core/log.h>
+#include<kernel/connections/spi.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/virtio/virtio.h>
+#include<kernel/virtio/virtio-internal.h>
 
 #define VIRTIO_ID_SPI 45
 
@@ -149,8 +149,7 @@ static int vspi_result(const virtio_spi_req*req){
 	}
 }
 
-static int vspi_transfer_one(spi_controller*controller,spi_device*spi,
-	spi_transfer*transfer){
+static int vspi_transfer_one(spi_controller*controller,spi_device*spi,spi_transfer*transfer){
 	virtio_spi*vs=controller?controller->data:NULL;
 	virtio_spi_req req;
 	virtio_sg sg[4];
@@ -191,7 +190,9 @@ static int vspi_transfer_one(spi_controller*controller,spi_device*spi,
 	};
 	if(unlikely((r=virtio_queue_add(vs->vq,sg,count,&req))!=0))return r;
 	virtio_queue_kick(vs->vq);
-	do r=wait_for_completion(&req.complete);while(r==EINTR);
+	do{
+		r=wait_for_completion(&req.complete);
+	}while(r==EINTR);
 	if(unlikely(r!=0))return r;
 	return vspi_result(&req);
 }
@@ -242,22 +243,31 @@ static int vspi_probe(virtio_device*vdev){
 	virtio_spi_config config;
 	virtio_spi*vs;
 	uint16_t qsize;
+	bool valid_modes;
 	int r;
 	if(unlikely(!vdev||!vdev->dev||vdev->device_id!=VIRTIO_ID_SPI))return EINVAL;
-	if(unlikely(!(vs=zalloc(sizeof(*vs)))))return ENOMEM;
+	vs=zalloc(sizeof(*vs));
+	if(unlikely(!vs))return ENOMEM;
 	vs->vdev=vdev;
 	vdev->driver_data=vs;
 	if(unlikely((r=virtio_negotiate_features(vdev,0))!=0))goto fail;
 	if(unlikely((r=vspi_read_config(vdev,&config))!=0))goto fail;
-	if(unlikely(!config.cs_max_number||
-		!(config.mode_func_supported&(VIRTIO_SPI_CPHA_0|VIRTIO_SPI_CPHA_1))||
-		!(config.mode_func_supported&(VIRTIO_SPI_CPOL_0|VIRTIO_SPI_CPOL_1)))){
+	valid_modes=config.mode_func_supported&(VIRTIO_SPI_CPHA_0|VIRTIO_SPI_CPHA_1);
+	valid_modes&=(config.mode_func_supported&(VIRTIO_SPI_CPOL_0|VIRTIO_SPI_CPOL_1))!=0;
+	if(unlikely(!config.cs_max_number||!valid_modes)){
 		r=EINVAL;
 		goto fail;
 	}
 	qsize=vdev->ops->get_queue_size(vdev,0);
-	if(unlikely(qsize<4)){r=ENOSPC;goto fail;}
-	if(unlikely(!(vs->vq=virtio_queue_create(vdev,0,qsize)))){r=errno?:ENOMEM;goto fail;}
+	if(unlikely(qsize<4)){
+		r=ENOSPC;
+		goto fail;
+	}
+	vs->vq=virtio_queue_create(vdev,0,qsize);
+	if(unlikely(!vs->vq)){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
 	virtio_queue_set_callback(vs->vq,vspi_irq);
 	vs->mode_func_supported=config.mode_func_supported;
 	vs->max_cs_hold_ns=config.max_cs_hold_ns;
@@ -272,11 +282,9 @@ static int vspi_probe(virtio_device*vdev){
 	vs->controller.data=vs;
 	vs->controller.dev=vdev->dev;
 	vs->controller.of_node=&vdev->dev->of;
-	if(unlikely((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0))
-		goto fail_queue;
+	if(unlikely((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0))goto fail_queue;
 	if(unlikely((r=spi_register_controller(&vs->controller))!=0))goto fail_queue;
-	dev_info(vdev->dev,"registered VirtIO SPI controller %d with %u chip selects",
-		vs->controller.bus_num,vs->controller.num_chipselect);
+	dev_info(vdev->dev,"registered VirtIO SPI controller %d with %u chip selects",vs->controller.bus_num,vs->controller.num_chipselect);
 	return 0;
 fail_queue:
 	if(vs->controller.registered)spi_unregister_controller(&vs->controller);

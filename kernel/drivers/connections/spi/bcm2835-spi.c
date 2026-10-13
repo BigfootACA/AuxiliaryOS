@@ -8,21 +8,21 @@
 #include<stdbool.h>
 #include<libfdt.h>
 #include<list.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/irq.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/pinctrl.h>
-#include<kernel/timer.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
-#include<kernel/spi.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/connections/spi.h>
 #include<platform.h>
 
 #define SPI_CS       0x00
@@ -133,6 +133,7 @@ static bool bcm2835_spi_irq_handler(unsigned irq,void*arg){
 	uint32_t cs;
 	uintn_t flags;
 	bool finished=false;
+	bool pending;
 	(void)irq;
 	if(unlikely(!d||!d->base))return false;
 	flags=spinlock_lock_irqsave(&d->state_lock);
@@ -140,10 +141,8 @@ static bool bcm2835_spi_irq_handler(unsigned irq,void*arg){
 	/* The line can be shared: an enabled source is not, by itself, pending.
 	 * RXR/RXF report FIFO thresholds, while DONE is only actionable when the
 	 * corresponding interrupt source is enabled. */
-	if(!(cs&SPI_CS_INTR)||
-	   !((cs&SPI_CS_RXF)||(cs&SPI_CS_RXR)||
-	     ((cs&SPI_CS_INTD)&&(cs&SPI_CS_DONE)))||
-	   !__atomic_load_n(&d->irq_active,__ATOMIC_ACQUIRE)){
+	pending=(cs&SPI_CS_RXF)||(cs&SPI_CS_RXR)||((cs&SPI_CS_INTD)&&(cs&SPI_CS_DONE));
+	if(!(cs&SPI_CS_INTR)||!pending||!__atomic_load_n(&d->irq_active,__ATOMIC_ACQUIRE)){
 		spinlock_unlock_irqrestore(&d->state_lock,flags);
 		return false;
 	}
@@ -198,7 +197,8 @@ static uint32_t spi_clock_div(struct bcm2835_spi_data*d,uint32_t speed){
 }
 
 static int bcm2835_spi_setup(spi_device*spi){
-	return spi&&spi->controller&&spi->controller->data?0:EINVAL;
+	if(spi&&spi->controller&&spi->controller->data)return 0;
+	return EINVAL;
 }
 
 static void bcm2835_spi_set_cs(spi_device*spi,bool active){
@@ -217,9 +217,7 @@ static void bcm2835_spi_set_cs(spi_device*spi,bool active){
 	d->cs=cs;
 }
 
-static int bcm2835_spi_transfer_irq(
-	struct bcm2835_spi_data*d,spi_transfer*t,uint32_t cs
-){
+static int bcm2835_spi_transfer_irq(struct bcm2835_spi_data*d,spi_transfer*t,uint32_t cs){
 	uintn_t flags;
 	int r;
 	completion_reinit(&d->done);
@@ -236,7 +234,9 @@ static int bcm2835_spi_transfer_irq(
 	bcm2835_spi_write_fifo_blind(d,SPI_FIFO_SIZE);
 	bcm2835_spi_write_fifo(d);
 	spi_write_reg(d,SPI_CS,cs|SPI_CS_INTR|SPI_CS_INTD|SPI_CS_TA);
-	do r=wait_for_completion_timeout(&d->done,SPI_IRQ_TIMEOUT_MS);while(r==EINTR);
+	do{
+		r=wait_for_completion_timeout(&d->done,SPI_IRQ_TIMEOUT_MS);
+	}while(r==EINTR);
 	if(unlikely(r!=0)){
 		flags=spinlock_lock_irqsave(&d->state_lock);
 		bcm2835_spi_reset(d);
@@ -247,8 +247,7 @@ static int bcm2835_spi_transfer_irq(
 	return 0;
 }
 
-static int bcm2835_spi_transfer_one(spi_controller*ctlr,spi_device*spi,
-	spi_transfer*t){
+static int bcm2835_spi_transfer_one(spi_controller*ctlr,spi_device*spi,spi_transfer*t){
 	struct bcm2835_spi_data*d;
 	const uint8_t*tx;
 	uint8_t*rx;
@@ -357,8 +356,13 @@ static int bcm2835_spi_probe(device*dev){
 		);
 		return r;
 	}
-	dev_info(dev,"Broadcom BCM2835 SPI at 0x%"FMT_H64" (%u Hz core%s)",
-		dev->res->real,d->core_hz,d->irq_claimed?", IRQ capable":"");
+	dev_info(
+		dev,
+		"Broadcom BCM2835 SPI at 0x%"FMT_H64" (%u Hz core%s)",
+		dev->res->real,
+		d->core_hz,
+		d->irq_claimed?", IRQ capable":""
+	);
 	return 0;
 }
 
@@ -371,7 +375,11 @@ static driver bcm2835_spi_driver={
 	.data_size=sizeof(struct bcm2835_spi_data),
 	.probe=bcm2835_spi_probe,
 	.of=bcm2835_spi_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 
 REGISTER_DRIVER(bcm2835_spi_driver);

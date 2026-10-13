@@ -10,6 +10,7 @@
 
 #define TAG "spi-test"
 #include<defines.h>
+#include<kernel/tests/selftest.h>
 #include<assert.h>
 #include<errno.h>
 #include<limits.h>
@@ -20,14 +21,14 @@
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/spi.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/spi.h>
 
 #define TEST_CHIP_SELECTS 2
 #define TEST_MEMORY_SIZE 256
@@ -103,8 +104,9 @@ static void test_set_cs(spi_device*spi,bool active){
 	}
 }
 
-static int test_transfer_one(spi_controller*controller,spi_device*spi,
-	spi_transfer*transfer){
+static int test_transfer_one(
+	spi_controller*controller,spi_device*spi,spi_transfer*transfer
+){
 	spi_test_state*state=controller->data;
 	unsigned cs=spi->chip_select;
 	const uint8_t*tx=transfer->tx_buf;
@@ -148,10 +150,11 @@ static int test_probe(spi_device*spi,const spi_device_id*id){
 	return 0;
 }
 
-static void test_remove(spi_device*spi){
+static int test_remove(spi_device*spi){
 	unsigned index=(unsigned)(uintptr_t)spi->data;
 	if(index&&index<=TEST_CHIP_SELECTS)removes[index-1]++;
 	spi->data=NULL;
+	return 0;
 }
 
 static const spi_device_id first_ids[]={
@@ -178,7 +181,7 @@ static spi_driver second_driver={
 	.remove=test_remove,
 };
 
-int spi_selftest(void){
+static int spi_selftest(void){
 	spi_test_state state;
 	spi_board_info first_info={
 		.modalias="spi-test-first",
@@ -219,125 +222,106 @@ int spi_selftest(void){
 	state.controller.ops=&test_ops;
 	state.controller.data=&state;
 	log_info("=== SPI self test start ===");
-	check(spi_register_controller(&state.controller)==0,
-		"register an SPI controller");
+	check(spi_register_controller(&state.controller)==0,"register an SPI controller");
 	if(!state.controller.registered)goto done;
-	check(spi_register_driver(&first_driver)==0,
-		"register a driver before its device");
+	check(spi_register_driver(&first_driver)==0,"register a driver before its device");
 	first=spi_new_device(&state.controller,&first_info);
-	check(first&&first->driver==&first_driver&&probes[0]==1,
-		"bind a driver registered before its device");
+	check(first&&first->driver==&first_driver&&probes[0]==1,"bind a driver registered before its device");
 	second=spi_new_device(&state.controller,&second_info);
-	check(second&&second->driver==NULL,
-		"leave a device unbound before its driver exists");
-	check(spi_register_driver(&second_driver)==0&&second&&
-		second->driver==&second_driver&&probes[1]==1,
-		"bind a driver registered after its device");
+	check(second&&second->driver==NULL,"leave a device unbound before its driver exists");
+	check(spi_register_driver(&second_driver)==0&&second&&second->driver==&second_driver&&probes[1]==1,"bind a driver registered after its device");
 	check(state.setups==2,"run setup for each registered device");
 	if(!first||!second)goto unregister;
-	check(spi_write(first,write_data,sizeof(write_data))==0,
-		"write bytes through the controller");
-	check(spi_write_then_read(first,&command,1,read_data,sizeof(read_data))==0&&
-		memcmp(read_data,&write_data[1],sizeof(read_data))==0,
-		"read back bytes with a write-then-read message");
+	check(spi_write(first,write_data,sizeof(write_data))==0,"write bytes through the controller");
+	check(
+		spi_write_then_read(first,&command,1,read_data,sizeof(read_data))==0&&memcmp(read_data,&write_data[1],sizeof(read_data))==0,
+		"read back bytes with a write-then-read message"
+	);
 	command=0x20,memzero(read_data,sizeof(read_data));
-	check(spi_write(first,&command,1)==0&&
-		spi_read(first,read_data,sizeof(read_data))==0&&
+	check(
+		spi_write(first,&command,1)==0&&spi_read(first,read_data,sizeof(read_data))==0&&
 		memcmp(read_data,&write_data[1],sizeof(read_data))==0,
-		"read bytes with the synchronous read helper");
+		"read bytes with the synchronous read helper"
+	);
 	memzero(transfers,sizeof(transfers));
 	transfers[0].tx_buf=tx,transfers[0].rx_buf=rx;
 	transfers[0].len=sizeof(tx),transfers[0].speed_hz=500000;
-	check(spi_sync_transfer(first,transfers,1)==0&&
-		memcmp(tx,rx,sizeof(tx))==0,
-		"perform a full-duplex transfer");
-	check(state.last_speed_hz==500000&&state.last_bits_per_word==8,
-		"apply per-transfer speed and word-size defaults");
-	check(state.prepares==state.unprepares&&state.prepares>0,
-		"prepare and unprepare every valid message");
-	check(!state.assert_level[0]&&state.deassert_level[0],
-		"drive an active-low chip select with correct polarity");
-	check(spi_write(second,&command,1)==0&&state.assert_level[1]&&
-		!state.deassert_level[1],
-		"drive an active-high chip select with correct polarity");
+	check(spi_sync_transfer(first,transfers,1)==0&&memcmp(tx,rx,sizeof(tx))==0,"perform a full-duplex transfer");
+	check(state.last_speed_hz==500000&&state.last_bits_per_word==8,"apply per-transfer speed and word-size defaults");
+	check(state.prepares==state.unprepares&&state.prepares>0,"prepare and unprepare every valid message");
+	check(!state.assert_level[0]&&state.deassert_level[0],"drive an active-low chip select with correct polarity");
+	check(spi_write(second,&command,1)==0&&state.assert_level[1]&&!state.deassert_level[1],"drive an active-high chip select with correct polarity");
 	memzero(transfers,sizeof(transfers));
 	transfers[0].tx_buf=&command,transfers[0].len=1;
 	transfers[0].cs_change=true;
 	transfers[1].rx_buf=read_data,transfers[1].len=1;
 	spi_message_init(&message);
-	check(spi_message_add_tail(&transfers[0],&message)==0&&
-		spi_message_add_tail(&transfers[1],&message)==0,
-		"build a multi-transfer message");
+	check(
+		spi_message_add_tail(&transfers[0],&message)==0&&spi_message_add_tail(&transfers[1],&message)==0,
+		"build a multi-transfer message"
+	);
 	assert_before=state.assertions,deassert_before=state.deassertions;
-	check(spi_sync(first,&message)==0&&message.status==0&&
-		message.actual_length==2&&state.assertions==assert_before+2&&
+	check(
+		spi_sync(first,&message)==0&&message.status==0&&message.actual_length==2&&state.assertions==assert_before+2&&
 		state.deassertions==deassert_before+2,
-		"toggle chip select between cs_change transfers");
-	check(spi_message_add_tail(&transfers[0],&message)==EEXIST,
-		"reject a duplicate transfer in one message");
+		"toggle chip select between cs_change transfers"
+	);
+	check(spi_message_add_tail(&transfers[0],&message)==EEXIST,"reject a duplicate transfer in one message");
 	memzero(&corrupt,sizeof(corrupt)),memzero(&extra,sizeof(extra));
 	spi_message_init(&message);
 	message.head=message.tail=&corrupt,message.count=1,corrupt.next=&corrupt;
-	check(spi_message_add_tail(&extra,&message)==ELOOP,
-		"bound traversal of a corrupt transfer chain");
-	check(spi_sync(first,&message)==ELOOP&&message.status==ELOOP,
-		"report a corrupt message through its status field");
+	check(spi_message_add_tail(&extra,&message)==ELOOP,"bound traversal of a corrupt transfer chain");
+	check(spi_sync(first,&message)==ELOOP&&message.status==ELOOP,"report a corrupt message through its status field");
 	corrupt.next=NULL;
 	memzero(transfers,sizeof(transfers));
 	transfers[0].tx_buf=tx,transfers[0].len=3;
 	transfers[0].bits_per_word=16;
-	check(spi_sync_transfer(first,transfers,1)==EINVAL,
-		"reject a partial 16-bit word");
+	check(spi_sync_transfer(first,transfers,1)==EINVAL,"reject a partial 16-bit word");
 	transfers[0].len=sizeof(tx),transfers[0].bits_per_word=8;
 	transfers[0].speed_hz=first->max_speed_hz+1;
-	check(spi_sync_transfer(first,transfers,1)==EINVAL,
-		"reject a transfer above the device speed limit");
+	check(spi_sync_transfer(first,transfers,1)==EINVAL,"reject a transfer above the device speed limit");
 	transfers[0].speed_hz=0,transfers[0].tx_nbits=SPI_NBITS_DUAL;
-	check(spi_sync_transfer(first,transfers,1)==ENOTSUP,
-		"reject a bus width not enabled for the device");
+	check(spi_sync_transfer(first,transfers,1)==ENOTSUP,"reject a bus width not enabled for the device");
 	first->mode|=SPI_3WIRE;
 	check(spi_setup(first)==0,"reconfigure a device for three-wire mode");
 	transfers[0].tx_nbits=0,transfers[0].rx_buf=rx;
-	check(spi_sync_transfer(first,transfers,1)==EINVAL,
-		"reject full duplex in three-wire mode");
+	check(spi_sync_transfer(first,transfers,1)==EINVAL,"reject full duplex in three-wire mode");
 	first->mode&=~SPI_3WIRE;
 	check(spi_setup(first)==0,"restore full-duplex device mode");
 	state.fail_next=true;
 	assert_before=state.deassertions;
-	check(spi_write(first,&command,1)==EIO&&!state.cs_active[0]&&
-		state.deassertions==assert_before+1&&
+	check(
+		spi_write(first,&command,1)==EIO&&!state.cs_active[0]&&state.deassertions==assert_before+1&&
 		state.prepares==state.unprepares&&!mutex_is_locked(&state.controller.bus_lock),
-		"release chip select and bus state after a transfer error");
+		"release chip select and bus state after a transfer error"
+	);
 	memzero(&invalid,sizeof(invalid));
 	strlcpy(invalid.name,"spi-invalid",sizeof(invalid.name));
 	invalid.controller=&state.controller,invalid.chip_select=TEST_CHIP_SELECTS;
 	invalid.max_speed_hz=1000000,invalid.bits_per_word=8;
-	check(spi_register_device(&invalid)==EINVAL,
-		"reject a chip select outside the controller range");
+	check(spi_register_device(&invalid)==EINVAL,"reject a chip select outside the controller range");
 	invalid.chip_select=1,invalid.mode=SPI_LSB_FIRST;
-	check(spi_register_device(&invalid)==ENOTSUP,
-		"reject an unsupported device mode");
+	check(spi_register_device(&invalid)==ENOTSUP,"reject an unsupported device mode");
 	memzero(&duplicate,sizeof(duplicate));
 	strlcpy(duplicate.name,"spi-duplicate",sizeof(duplicate.name));
 	duplicate.controller=&state.controller,duplicate.chip_select=0;
 	duplicate.max_speed_hz=1000000,duplicate.bits_per_word=8;
-	check(spi_register_device(&duplicate)==EEXIST,
-		"reject a duplicate chip select");
+	check(spi_register_device(&duplicate)==EEXIST,"reject a duplicate chip select");
 	unregister:
 	r=first_driver.registered?spi_unregister_driver(&first_driver):0;
-	check(r==0&&removes[0]==(first?1U:0U)&&(!first||first->driver==NULL),
-		"unbind devices when a driver is unregistered");
+	check(r==0&&removes[0]==(first?1U:0U)&&(!first||first->driver==NULL),"unbind devices when a driver is unregistered");
 	r=spi_unregister_controller(&state.controller);
-	check(r==0&&!state.controller.registered,
-		"unregister a controller and its devices");
-	check(state.cleanups==(unsigned)((first?1:0)+(second?1:0))&&
-		removes[1]==(second?1U:0U),
-		"run remove and cleanup callbacks during teardown");
-	if(second_driver.registered)check(spi_unregister_driver(&second_driver)==0,
-		"unregister the remaining SPI driver");
+	check(r==0&&!state.controller.registered,"unregister a controller and its devices");
+	check(
+		state.cleanups==(unsigned)((first?1:0)+(second?1:0))&&removes[1]==(second?1U:0U),
+		"run remove and cleanup callbacks during teardown"
+	);
+	if(second_driver.registered)check(spi_unregister_driver(&second_driver)==0,"unregister the remaining SPI driver");
 	done:if(first_driver.registered)spi_unregister_driver(&first_driver);
 	if(second_driver.registered)spi_unregister_driver(&second_driver);
 	if(state.controller.registered)spi_unregister_controller(&state.controller);
 	log_info("=== SPI self test done: %zu passed, %zu failed ===",passed,failed);
 	return failed?EIO:0;
 }
+
+REGISTER_DRIVER_SELFTEST(spi,"spi","SPI self test",spi_selftest,SELFTEST_DEFAULT);

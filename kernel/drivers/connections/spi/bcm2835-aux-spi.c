@@ -8,21 +8,21 @@
 #include<stdbool.h>
 #include<libfdt.h>
 #include<list.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/irq.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/pinctrl.h>
-#include<kernel/timer.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
-#include<kernel/spi.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/connections/spi.h>
 #include<platform.h>
 
 #define AUX_CNTL0 0x00
@@ -112,8 +112,7 @@ static void aux_irq_read_fifo(struct bcm2835aux_spi_data*d){
 }
 
 static void aux_irq_write_fifo(struct bcm2835aux_spi_data*d){
-	while(d->tx_pos<d->transfer_len&&d->pending<12&&
-	      !(aux_read(d,AUX_STAT)&AUX_TX_FULL)){
+	while(d->tx_pos<d->transfer_len&&d->pending<12&&!(aux_read(d,AUX_STAT)&AUX_TX_FULL)){
 		size_t count=MIN((size_t)3,d->transfer_len-d->tx_pos);
 		uint32_t value=(uint32_t)(count*8U)<<24;
 		for(size_t i=0;i<count;i++)
@@ -140,8 +139,7 @@ static bool aux_irq_handler(unsigned irq,void*arg){
 	flags=spinlock_lock_irqsave(&d->state_lock);
 	cntl1=aux_read(d,AUX_CNTL1);
 	/* AUX interrupt lines are shared with the mini UART. */
-	if(!(cntl1&(AUX_IRQ_TXEMPTY|AUX_IRQ_IDLE))||
-	   !__atomic_load_n(&d->irq_active,__ATOMIC_ACQUIRE)){
+	if(!(cntl1&(AUX_IRQ_TXEMPTY|AUX_IRQ_IDLE))||!__atomic_load_n(&d->irq_active,__ATOMIC_ACQUIRE)){
 		spinlock_unlock_irqrestore(&d->state_lock,flags);
 		return false;
 	}
@@ -182,7 +180,8 @@ static bool aux_use_irq(
 }
 
 static int aux_setup(spi_device*spi){
-	return spi&&spi->controller&&spi->controller->data?0:EINVAL;
+	if(spi&&spi->controller&&spi->controller->data)return 0;
+	return EINVAL;
 }
 
 static void aux_set_cs(spi_device*spi,bool active){
@@ -207,9 +206,7 @@ static void aux_set_cs(spi_device*spi,bool active){
 	aux_write(d,AUX_CNTL0,d->cntl0);
 }
 
-static int aux_transfer_irq(
-	struct bcm2835aux_spi_data*d,spi_transfer*t,uint32_t cntl
-){
+static int aux_transfer_irq(struct bcm2835aux_spi_data*d,spi_transfer*t,uint32_t cntl){
 	uintn_t flags;
 	int r;
 	completion_reinit(&d->done);
@@ -227,9 +224,10 @@ static int aux_transfer_irq(
 	aux_write(d,AUX_CNTL1,d->transfer_cntl1);
 	aux_write(d,AUX_CNTL0,cntl|AUX_CLEARFIFO|AUX_ENABLE);
 	aux_irq_write_fifo(d);
-	aux_write(d,AUX_CNTL1,
-		d->transfer_cntl1|AUX_IRQ_TXEMPTY|AUX_IRQ_IDLE);
-	do r=wait_for_completion_timeout(&d->done,AUX_IRQ_TIMEOUT_MS);while(r==EINTR);
+	aux_write(d,AUX_CNTL1,d->transfer_cntl1|AUX_IRQ_TXEMPTY|AUX_IRQ_IDLE);
+	do{
+		r=wait_for_completion_timeout(&d->done,AUX_IRQ_TIMEOUT_MS);
+	}while(r==EINTR);
 	if(unlikely(r!=0)){
 		flags=spinlock_lock_irqsave(&d->state_lock);
 		aux_write(d,AUX_CNTL1,d->transfer_cntl1);
@@ -300,7 +298,9 @@ static int aux_transfer_one(spi_controller*ctlr,spi_device*spi,spi_transfer*t){
 }
 
 static const spi_controller_ops aux_ops={
-	.setup=aux_setup,.set_cs=aux_set_cs,.transfer_one=aux_transfer_one,
+	.setup=aux_setup,
+	.set_cs=aux_set_cs,
+	.transfer_one=aux_transfer_one,
 };
 
 static int aux_probe(device*dev){
@@ -364,8 +364,13 @@ static int aux_probe(device*dev){
 		);
 		return r;
 	}
-	dev_info(dev,"Broadcom AUX SPI at 0x%"FMT_H64" (%u Hz core%s)",
-		dev->res->real,d->core_hz,d->irq_claimed?", IRQ capable":"");
+	dev_info(
+		dev,
+		"Broadcom AUX SPI at 0x%"FMT_H64" (%u Hz core%s)",
+		dev->res->real,
+		d->core_hz,
+		d->irq_claimed?", IRQ capable":""
+	);
 	return 0;
 }
 
@@ -381,7 +386,11 @@ static driver aux_driver={
 	.data_size=sizeof(struct bcm2835aux_spi_data),
 	.probe=aux_probe,
 	.of=bcm2835aux_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 
 REGISTER_DRIVER(aux_driver);

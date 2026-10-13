@@ -19,13 +19,13 @@
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/spi.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/spi.h>
 
 static spinlock spi_lock=spinlock_initiator;
 static spi_controller*controllers;
@@ -47,18 +47,15 @@ static const of_match*match_of(spi_driver*driver,spi_device*spi){
 	const of_match*match;
 	fdt tree=of_node_get_fdt(&spi->of_node);
 	if(!tree||!driver->of_match_table)return NULL;
-	for(i=0;(compatible=fdt_stringlist_get(tree,spi->of_node.node,
-		"compatible",i,&len));i++){
+	for(i=0;(compatible=fdt_stringlist_get(tree,spi->of_node.node,"compatible",i,&len));i++){
 		if(len<=0)continue;
 		for(match=driver->of_match_table;match->compatible;match++)
-			if(strlen(match->compatible)==(size_t)len&&
-				strncmp(match->compatible,compatible,len)==0)return match;
+			if(strlen(match->compatible)==(size_t)len&&strncmp(match->compatible,compatible,len)==0)return match;
 	}
 	return NULL;
 }
 
-static bool device_matches(spi_driver*driver,spi_device*spi,
-	const spi_device_id**id,const of_match**of){
+static bool device_matches(spi_driver*driver,spi_device*spi,const spi_device_id**id,const of_match**of){
 	*of=match_of(driver,spi);
 	*id=match_id(driver,spi);
 	return *of||*id;
@@ -70,7 +67,7 @@ static int bind_device(spi_device*spi){
 	const of_match*of;
 	const spi_device_id*id;
 	spinlock_lock(&spi_lock);
-	if(!spi->registered||spi->driver||spi->probing){
+	if(!spi->registered||spi->driver||spi->probing||!spi->controller||spi->controller->unregistering){
 		spinlock_unlock(&spi_lock);
 		return 0;
 	}
@@ -85,10 +82,39 @@ static int bind_device(spi_device*spi){
 	spi->id=id;
 	spi->of_match=of;
 	spinlock_unlock(&spi_lock);
-	r=driver->probe?driver->probe(spi,id):0;
+	if(driver->probe)r=driver->probe(spi,id);
+	else r=0;
 	spinlock_lock(&spi_lock);
 	spi->probing=false;
 	if(r||!driver->registered){
+		spi->driver=NULL;
+		spi->id=NULL;
+		spi->of_match=NULL;
+	}
+	spinlock_unlock(&spi_lock);
+	return r;
+}
+
+static int unbind_device(spi_device*spi){
+	spi_device*it;
+	spi_driver*driver;
+	int r;
+	spinlock_lock(&spi_lock);
+	for(it=devices;it&&it!=spi;it=it->next);
+	if(!it||!spi->registered)r=ENOENT;
+	else if(spi->probing)r=EBUSY;
+	else{
+		spi->probing=true;
+		driver=spi->driver;
+		r=0;
+	}
+	spinlock_unlock(&spi_lock);
+	if(unlikely(r))return r;
+	if(driver&&driver->remove)r=driver->remove(spi);
+	else r=0;
+	spinlock_lock(&spi_lock);
+	spi->probing=false;
+	if(!r){
 		spi->driver=NULL;
 		spi->id=NULL;
 		spi->of_match=NULL;
@@ -101,7 +127,7 @@ static int validate_device(spi_device*spi){
 	spi_controller*ctlr;
 	uint8_t bits;
 	if(unlikely(!spi||!(ctlr=spi->controller)||!spi->name[0]))return EINVAL;
-	if(unlikely(!ctlr->registered))return EPROBE_DEFER;
+	if(unlikely(!ctlr->registered||ctlr->unregistering))return EPROBE_DEFER;
 	if(unlikely(spi->chip_select>=ctlr->num_chipselect))return EINVAL;
 	if(unlikely(!spi->max_speed_hz))return EINVAL;
 	if(unlikely(spi->mode&~SPI_MODE_MASK))return EINVAL;
@@ -120,7 +146,8 @@ int spi_setup(spi_device*spi){
 	if(unlikely((r=validate_device(spi))!=0))RET(r);
 	ctlr=spi->controller;
 	if(unlikely((r=mutex_lock(&ctlr->bus_lock))!=0))return r;
-	r=ctlr->ops->setup?ctlr->ops->setup(spi):0;
+	if(ctlr->ops->setup)r=ctlr->ops->setup(spi);
+	else r=0;
 	mutex_unlock(&ctlr->bus_lock);
 	return r;
 }
@@ -130,14 +157,12 @@ int spi_register_device(spi_device*spi){
 	spi_device*it;
 	if(unlikely((r=validate_device(spi))!=0))RET(r);
 	spinlock_lock(&spi_lock);
-	for(it=devices;it;it=it->next)if(it==spi||
-		(it->controller==spi->controller&&it->chip_select==spi->chip_select))break;
+	for(it=devices;it;it=it->next)if(it==spi||(it->controller==spi->controller&&it->chip_select==spi->chip_select))break;
 	spinlock_unlock(&spi_lock);
 	if(it)RET(EEXIST);
 	if(unlikely((r=spi_setup(spi))!=0))return r;
 	spinlock_lock(&spi_lock);
-	for(it=devices;it;it=it->next)if(it==spi||
-		(it->controller==spi->controller&&it->chip_select==spi->chip_select))break;
+	for(it=devices;it;it=it->next)if(it==spi||(it->controller==spi->controller&&it->chip_select==spi->chip_select))break;
 	if(it){
 		spinlock_unlock(&spi_lock);
 		if(spi->controller->ops->cleanup)spi->controller->ops->cleanup(spi);
@@ -154,27 +179,26 @@ int spi_register_device(spi_device*spi){
 
 int spi_unregister_device(spi_device*spi){
 	spi_device**at;
-	spi_driver*driver;
 	spi_controller*ctlr;
 	bool allocated;
+	int r;
 	if(unlikely(!spi))RET(EINVAL);
+	if(unlikely((r=unbind_device(spi))!=0))return r;
 	spinlock_lock(&spi_lock);
 	for(at=&devices;*at&&*at!=spi;at=&(*at)->next);
 	if(!*at){
 		spinlock_unlock(&spi_lock);
 		RET(ENOENT);
 	}
+	ctlr=spi->controller;
+	allocated=spi->allocated;
 	*at=spi->next;
 	spi->next=NULL;
 	spi->registered=false;
-	driver=spi->driver;
 	spi->driver=NULL;
 	spi->id=NULL;
 	spi->of_match=NULL;
-	ctlr=spi->controller;
-	allocated=spi->allocated;
 	spinlock_unlock(&spi_lock);
-	if(driver&&driver->remove)driver->remove(spi);
 	if(ctlr->ops->cleanup)ctlr->ops->cleanup(spi);
 	if(allocated)free(spi);
 	return 0;
@@ -202,6 +226,7 @@ int spi_register_driver(spi_driver*driver){
 int spi_unregister_driver(spi_driver*driver){
 	spi_driver**at;
 	spi_device*spi;
+	int r=0;
 	if(unlikely(!driver))RET(EINVAL);
 	spinlock_lock(&spi_lock);
 	for(at=&drivers;*at&&*at!=driver;at=&(*at)->next);
@@ -209,26 +234,49 @@ int spi_unregister_driver(spi_driver*driver){
 		spinlock_unlock(&spi_lock);
 		RET(ENOENT);
 	}
-	*at=driver->next;
-	driver->next=NULL;
 	driver->registered=false;
 	spinlock_unlock(&spi_lock);
-	for(spi=devices;spi;spi=spi->next)if(spi->driver==driver){
-		if(driver->remove)driver->remove(spi);
+	for(;;){
 		spinlock_lock(&spi_lock);
-		spi->driver=NULL;
-		spi->id=NULL;
-		spi->of_match=NULL;
+		for(spi=devices;spi&&spi->driver!=driver;spi=spi->next);
+		if(spi&&spi->probing)r=EBUSY;
+		else if(spi)spi->probing=true;
 		spinlock_unlock(&spi_lock);
+		if(!spi||r)break;
+		if(driver->remove)r=driver->remove(spi);
+		else r=0;
+		spinlock_lock(&spi_lock);
+		spi->probing=false;
+		if(!r){
+			spi->driver=NULL;
+			spi->id=NULL;
+			spi->of_match=NULL;
+		}
+		spinlock_unlock(&spi_lock);
+		if(r)break;
 	}
+	if(unlikely(r)){
+		spinlock_lock(&spi_lock);
+		driver->registered=true;
+		spinlock_unlock(&spi_lock);
+		for(spi=devices;spi;spi=spi->next)bind_device(spi);
+		return r;
+	}
+	spinlock_lock(&spi_lock);
+	for(at=&drivers;*at&&*at!=driver;at=&(*at)->next);
+	if(*at)*at=driver->next;
+	driver->next=NULL;
+	spinlock_unlock(&spi_lock);
 	return 0;
 }
 
 spi_device*spi_find_device(spi_controller*ctlr,unsigned chip_select){
 	spi_device*spi,*ret=NULL;
 	spinlock_lock(&spi_lock);
-	for(spi=devices;spi;spi=spi->next)
-		if(spi->controller==ctlr&&spi->chip_select==chip_select){ret=spi;break;}
+	for(spi=devices;spi;spi=spi->next)if(spi->controller==ctlr&&spi->chip_select==chip_select){
+		ret=spi;
+		break;
+	}
 	spinlock_unlock(&spi_lock);
 	return ret;
 }
@@ -236,7 +284,8 @@ spi_device*spi_find_device(spi_controller*ctlr,unsigned chip_select){
 static spi_device*alloc_device(spi_controller*ctlr,const spi_board_info*info){
 	spi_device*spi;
 	if(unlikely(!ctlr||!info||!info->modalias[0]))EPRET(EINVAL);
-	if(unlikely(!(spi=zalloc(sizeof(*spi)))))EPRET(ENOMEM);
+	spi=zalloc(sizeof(*spi));
+	if(unlikely(!spi))EPRET(ENOMEM);
 	strncpy(spi->name,info->modalias,sizeof(spi->name)-1);
 	spi->controller=ctlr;
 	spi->chip_select=info->chip_select;
@@ -267,8 +316,7 @@ static int read_bus_width(fdt tree,int node,const char*property,uint32_t*width){
 		return 0;
 	}
 	if(r<0)return EINVAL;
-	if(*width!=SPI_NBITS_SINGLE&&*width!=SPI_NBITS_DUAL&&
-		*width!=SPI_NBITS_QUAD&&*width!=SPI_NBITS_OCTAL)return EINVAL;
+	if(*width!=SPI_NBITS_SINGLE&&*width!=SPI_NBITS_DUAL&&*width!=SPI_NBITS_QUAD&&*width!=SPI_NBITS_OCTAL)return EINVAL;
 	return 0;
 }
 
@@ -285,10 +333,8 @@ static int enumerate_children(spi_controller*ctlr){
 		int len=0,r;
 		if(!fdt_is_enabled(tree,off))continue;
 		memzero(&info,sizeof(info));
-		if(fdt_getprop_u32(tree,off,"reg",0,&chip_select)<0||
-			chip_select>=ctlr->num_chipselect)return EINVAL;
-		if(fdt_getprop_u32(tree,off,"spi-max-frequency",0,&max_speed)<0||
-			!max_speed)return EINVAL;
+		if(fdt_getprop_u32(tree,off,"reg",0,&chip_select)<0||chip_select>=ctlr->num_chipselect)return EINVAL;
+		if(fdt_getprop_u32(tree,off,"spi-max-frequency",0,&max_speed)<0||!max_speed)return EINVAL;
 		name=fdt_stringlist_get(tree,off,"compatible",0,&len);
 		if(!name||len<=0)name=fdt_get_name(tree,off,&len);
 		if(!name||len<=0)return EINVAL;
@@ -316,7 +362,8 @@ static int enumerate_children(spi_controller*ctlr){
 			info.bits_per_word=(uint8_t)bits;
 		}else if(r!= -FDT_ERR_NOTFOUND)return EINVAL;
 		if(spi_find_device(ctlr,chip_select))continue;
-		if(unlikely(!(spi=alloc_device(ctlr,&info))))return errno?:EIO;
+		spi=alloc_device(ctlr,&info);
+		if(unlikely(!spi))return errno?:EIO;
 		spi->of_node.fdt=ctlr->of_node->fdt;
 		spi->of_node.node=off;
 		if((r=spi_register_device(spi))!=0){
@@ -330,18 +377,16 @@ static int enumerate_children(spi_controller*ctlr){
 int spi_register_controller(spi_controller*ctlr){
 	int r;
 	spi_controller*it;
-	if(unlikely(!ctlr||!ctlr->name[0]||!ctlr->num_chipselect||
-		!ctlr->ops||!ctlr->ops->transfer_one))RET(EINVAL);
+	if(unlikely(!ctlr||!ctlr->name[0]||!ctlr->num_chipselect||!ctlr->ops||(!ctlr->ops->transfer_one&&!ctlr->ops->exec_mem_op)))
+		RET(EINVAL);
 	if(unlikely(ctlr->mode_bits&~SPI_MODE_MASK))RET(EINVAL);
-	if(unlikely(ctlr->min_speed_hz&&ctlr->max_speed_hz&&
-		ctlr->min_speed_hz>ctlr->max_speed_hz))RET(EINVAL);
+	if(unlikely(ctlr->min_speed_hz&&ctlr->max_speed_hz&&ctlr->min_speed_hz>ctlr->max_speed_hz))RET(EINVAL);
 	spinlock_lock(&spi_lock);
 	if(ctlr->registered){
 		spinlock_unlock(&spi_lock);
 		RET(EALREADY);
 	}
-	for(it=controllers;it;it=it->next)if(it==ctlr||
-		(ctlr->bus_num>=0&&it->bus_num==ctlr->bus_num))break;
+	for(it=controllers;it;it=it->next)if(it==ctlr||(ctlr->bus_num>=0&&it->bus_num==ctlr->bus_num))break;
 	if(it){
 		spinlock_unlock(&spi_lock);
 		RET(EEXIST);
@@ -353,6 +398,7 @@ int spi_register_controller(spi_controller*ctlr){
 	ctlr->next=controllers;
 	controllers=ctlr;
 	ctlr->registered=true;
+	ctlr->unregistering=false;
 	spinlock_unlock(&spi_lock);
 	if(unlikely((r=enumerate_children(ctlr))!=0)){
 		spi_unregister_controller(ctlr);
@@ -363,11 +409,25 @@ int spi_register_controller(spi_controller*ctlr){
 
 int spi_unregister_controller(spi_controller*ctlr){
 	spi_controller**at;
-	spi_device*spi,*next;
+	spi_device*spi,*detached=NULL,*next;
+	int r=0;
 	if(unlikely(!ctlr))RET(EINVAL);
-	for(spi=devices;spi;spi=next){
-		next=spi->next;
-		if(spi->controller==ctlr)spi_unregister_device(spi);
+	spinlock_lock(&spi_lock);
+	for(at=&controllers;*at&&*at!=ctlr;at=&(*at)->next);
+	for(spi=devices;spi;spi=spi->next)
+		if(spi->controller==ctlr&&spi->probing)break;
+	if(!*at||!ctlr->registered||ctlr->unregistering)r=ENOENT;
+	else if(spi)r=EBUSY;
+	else ctlr->unregistering=true;
+	spinlock_unlock(&spi_lock);
+	if(unlikely(r))return r;
+	for(;;){
+		spinlock_lock(&spi_lock);
+		for(spi=devices;spi;spi=spi->next)
+			if(spi->controller==ctlr&&spi->driver)break;
+		spinlock_unlock(&spi_lock);
+		if(!spi)break;
+		if(unlikely((r=unbind_device(spi))!=0))goto rollback;
 	}
 	spinlock_lock(&spi_lock);
 	for(at=&controllers;*at&&*at!=ctlr;at=&(*at)->next);
@@ -375,9 +435,37 @@ int spi_unregister_controller(spi_controller*ctlr){
 		spinlock_unlock(&spi_lock);
 		RET(ENOENT);
 	}
+	for(spi_device**dp=&devices;*dp;){
+		spi=*dp;
+		if(spi->controller!=ctlr){
+			dp=&spi->next;
+			continue;
+		}
+		*dp=spi->next;
+		spi->next=detached;
+		detached=spi;
+		spi->registered=false;
+		spi->driver=NULL;
+		spi->id=NULL;
+		spi->of_match=NULL;
+	}
 	*at=ctlr->next;
 	ctlr->next=NULL;
 	ctlr->registered=false;
+	ctlr->unregistering=false;
 	spinlock_unlock(&spi_lock);
+	for(spi=detached;spi;spi=next){
+		next=spi->next;
+		spi->next=NULL;
+		if(ctlr->ops->cleanup)ctlr->ops->cleanup(spi);
+		if(spi->allocated)free(spi);
+	}
 	return 0;
+rollback:
+	spinlock_lock(&spi_lock);
+	ctlr->unregistering=false;
+	spinlock_unlock(&spi_lock);
+	for(spi=devices;spi;spi=spi->next)
+		if(spi->controller==ctlr)(void)bind_device(spi);
+	return r;
 }

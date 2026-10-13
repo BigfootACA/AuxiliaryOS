@@ -1,0 +1,240 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"geni-spi.h"
+
+static int geni_spi_prepare_internal(
+	geni_spi*d,spi_device*spi,spi_transfer*transfer,unsigned bits,uint32_t speed
+){
+	device*dma_dev=geni_spi_dma_device(d);
+	size_t words=geni_spi_word_count(transfer,bits);
+	uint32_t command=0,params=0;
+	geni_se_xfer_mode mode=GENI_SE_FIFO;
+	unsigned index,divider;
+	uintn_t flags;
+	int r;
+	if(!words||words>GENI_SPI_LENGTH_MASK)return ERANGE;
+	if((r=geni_spi_config_word(d,bits,spi->mode))!=0)return r;
+	if((r=geni_spi_clock_config(d,speed,&index,&divider))!=0)return r;
+	if(transfer->len>=GENI_SPI_DMA_MIN){
+		if(transfer->tx_buf){
+			d->tx_dma=dma_map_single(dma_dev,(void*)transfer->tx_buf,transfer->len,DMA_TO_DEVICE);
+			d->tx_mapped=d->tx_dma!=UINT64_MAX;
+		}
+		if(transfer->rx_buf){
+			d->rx_dma=dma_map_single(dma_dev,transfer->rx_buf,transfer->len,DMA_FROM_DEVICE);
+			d->rx_mapped=d->rx_dma!=UINT64_MAX;
+		}
+		if(
+			(!transfer->tx_buf||d->tx_mapped)&&
+			(!transfer->rx_buf||d->rx_mapped)
+		)mode=GENI_SE_DMA;
+		else{
+			if(d->tx_mapped)dma_unmap_single(dma_dev,d->tx_dma,transfer->len,DMA_TO_DEVICE);
+			if(d->rx_mapped)dma_unmap_single(dma_dev,d->rx_dma,transfer->len,DMA_FROM_DEVICE);
+			d->tx_mapped=d->rx_mapped=false;
+		}
+	}
+	if((r=geni_se_select_mode(&d->se,mode))!=0){
+		if(d->tx_mapped)dma_unmap_single(dma_dev,d->tx_dma,transfer->len,DMA_TO_DEVICE);
+		if(d->rx_mapped)dma_unmap_single(dma_dev,d->rx_dma,transfer->len,DMA_FROM_DEVICE);
+		d->tx_mapped=d->rx_mapped=false;
+		return r;
+	}
+	if(transfer->tx_buf){
+		command|=GENI_SPI_TX_ONLY;
+		geni_spi_write(d,SE_SPI_TX_TRANS_LEN,(uint32_t)words);
+	}
+	if(transfer->rx_buf){
+		command|=GENI_SPI_RX_ONLY;
+		geni_spi_write(d,SE_SPI_RX_TRANS_LEN,(uint32_t)words);
+	}
+	if(transfer->next?!transfer->cs_change:transfer->cs_change)
+		params|=GENI_SPI_FRAGMENTATION;
+	flags=spinlock_lock_irqsave(&d->state_lock);
+	d->current=transfer,d->active_mode=mode,d->error=0,d->busy=true;
+	d->tx_remaining=transfer->tx_buf?transfer->len:0;
+	d->rx_remaining=transfer->rx_buf?transfer->len:0;
+	d->tx_dma_done=d->rx_dma_done=false;
+	d->clock_index=index,d->clock_divider=divider,d->speed_hz=speed;
+	geni_se_setup_m_cmd(&d->se,command,params);
+	if(mode==GENI_SE_DMA){
+		if(transfer->rx_buf)geni_se_rx_init_dma(&d->se,d->rx_dma,transfer->len);
+		if(transfer->tx_buf)geni_se_tx_init_dma(&d->se,d->tx_dma,transfer->len);
+	}else if(transfer->tx_buf){
+		geni_spi_fill_tx_locked(d);
+		if(d->tx_remaining)geni_spi_write(d,SE_GENI_TX_WATERMARK_REG,GENI_SPI_TX_WATERMARK);
+	}else geni_spi_write(d,SE_GENI_TX_WATERMARK_REG,0);
+	mem_barrier();
+	spinlock_unlock_irqrestore(&d->state_lock,flags);
+	return 0;
+}
+
+static int geni_spi_transfer_internal(
+	geni_spi*d,spi_device*spi,spi_transfer*transfer,unsigned bits,uint32_t speed
+){
+	uintn_t flags;
+	uint64_t timeout=geni_spi_timeout_ms(transfer,speed);
+	bool use_irq=geni_spi_can_irq(d);
+	int r;
+	completion_reinit(&d->complete);
+	r=geni_spi_prepare_internal(d,spi,transfer,bits,speed);
+	if(r)return r;
+	if(use_irq){
+		do{
+			r=wait_for_completion_timeout(&d->complete,timeout);
+		}while(r==EINTR);
+	}else r=geni_spi_wait_poll(d,timeout);
+	flags=spinlock_lock_irqsave(&d->state_lock);
+	if(r&&d->busy){
+		d->error=r;
+		spinlock_unlock_irqrestore(&d->state_lock,flags);
+		geni_spi_abort(d);
+		flags=spinlock_lock_irqsave(&d->state_lock);
+	}
+	if(!r)r=d->error;
+	spinlock_unlock_irqrestore(&d->state_lock,flags);
+	geni_spi_unmap_internal(d,r);
+	d->current=NULL;
+	return r;
+}
+
+static void geni_spi_gpi_callback(void*arg){
+	geni_spi*d=arg;
+	if(d)complete(&d->complete);
+}
+
+static int geni_spi_transfer_gpi(
+	geni_spi*d,spi_device*spi,spi_transfer*transfer,unsigned bits,uint32_t speed
+){
+	dma_slave_config config={0};
+	gpi_spi_config peripheral={0};
+	dma_async_tx_descriptor*tx_desc=NULL,*rx_desc=NULL;
+	dma_sg tx_sg={0},rx_sg={0};
+	dma_status status;
+	dma_addr_t tx_dma=UINT64_MAX,rx_dma=UINT64_MAX;
+	dma_cookie_t tx_cookie=DMA_COOKIE_INVALID,rx_cookie=DMA_COOKIE_INVALID;
+	device*dma_dev=geni_spi_dma_device(d);
+	size_t words=geni_spi_word_count(transfer,bits);
+	unsigned index,divider;
+	void*dummy=NULL;
+	int r;
+	if(!sched_is_enabled()||!timer_is_initialized()||!irq_enabled())return EAGAIN;
+	if(!words||words>GENI_SPI_LENGTH_MASK)return ERANGE;
+	if((r=geni_spi_clock_config(d,speed,&index,&divider))!=0)return r;
+	peripheral.set_config=true;
+	peripheral.loopback_en=!!(spi->mode&SPI_LOOP);
+	peripheral.clock_pol_high=!!(spi->mode&SPI_CPOL);
+	peripheral.data_pol_high=!!(spi->mode&SPI_CPHA);
+	peripheral.pack_en=true;
+	peripheral.word_len=(uint8_t)(bits-GENI_SPI_MIN_WORD_LEN);
+	peripheral.fragmentation=transfer->next?!transfer->cs_change:
+		transfer->cs_change;
+	peripheral.cs=(uint8_t)spi->chip_select;
+	peripheral.clk_div=divider,peripheral.clk_src=index;
+	peripheral.rx_len=(uint32_t)words;
+	if(transfer->tx_buf&&transfer->rx_buf)peripheral.cmd=SPI_DUPLEX;
+	else if(transfer->tx_buf)peripheral.cmd=SPI_TX;
+	else peripheral.cmd=SPI_RX;
+	config.peripheral_config=&peripheral;
+	config.peripheral_size=sizeof(peripheral);
+	if(transfer->rx_buf){
+		rx_dma=dma_map_single(dma_dev,transfer->rx_buf,transfer->len,DMA_FROM_DEVICE);
+		if(rx_dma==UINT64_MAX){
+			r=EIO;
+			goto out;
+		}
+		config.direction=DMA_DEV_TO_MEM;
+		if((r=dmaengine_slave_config(d->rx_channel,&config))!=0)goto out;
+		rx_sg=(dma_sg){.addr=rx_dma,.len=transfer->len};
+		rx_desc=dmaengine_prep_slave_sg(
+			d->rx_channel,&rx_sg,1,DMA_DEV_TO_MEM,
+			DMA_PREP_INTERRUPT|DMA_CTRL_ACK
+		);
+		if(!rx_desc){
+			r=EIO;
+			goto out;
+		}
+	}
+	if(transfer->tx_buf)dummy=(void*)transfer->tx_buf;
+	else{
+		dummy=zalloc(transfer->len);
+		if(!dummy){
+			r=ENOMEM;
+			goto out;
+		}
+	}
+	tx_dma=dma_map_single(dma_dev,dummy,transfer->len,DMA_TO_DEVICE);
+	if(tx_dma==UINT64_MAX){
+		r=EIO;
+		goto out;
+	}
+	config.direction=DMA_MEM_TO_DEV;
+	if((r=dmaengine_slave_config(d->tx_channel,&config))!=0)goto out;
+	tx_sg=(dma_sg){.addr=tx_dma,.len=transfer->len};
+	tx_desc=dmaengine_prep_slave_sg(
+		d->tx_channel,&tx_sg,1,DMA_MEM_TO_DEV,
+		DMA_PREP_INTERRUPT|DMA_CTRL_ACK
+	);
+	if(!tx_desc){
+		r=EIO;
+		goto out;
+	}
+	tx_desc->callback=geni_spi_gpi_callback,tx_desc->callback_param=d;
+	if(rx_desc)rx_cookie=dmaengine_submit(rx_desc);
+	if(rx_desc&&rx_cookie==DMA_COOKIE_INVALID){
+		r=EIO;
+		goto stop;
+	}
+	tx_cookie=dmaengine_submit(tx_desc);
+	if(tx_cookie==DMA_COOKIE_INVALID){
+		r=EIO;
+		goto stop;
+	}
+	d->current=transfer,d->tx_cookie=tx_cookie,d->rx_cookie=rx_cookie;
+	completion_reinit(&d->complete);
+	if(rx_desc)dma_async_issue_pending(d->rx_channel);
+	dma_async_issue_pending(d->tx_channel);
+	do{
+		r=wait_for_completion_timeout(&d->complete,geni_spi_timeout_ms(transfer,speed));
+	}while(r==EINTR);
+	if(!r){
+		status=dmaengine_tx_status(d->tx_channel,tx_cookie,NULL);
+		if(status==DMA_TX_ERROR||status==DMA_TX_UNKNOWN)r=EIO;
+	}
+stop:
+	if(r){
+		(void)dmaengine_terminate_all(d->tx_channel);
+		if(d->rx_channel)(void)dmaengine_terminate_all(d->rx_channel);
+	}
+out:
+	d->current=NULL;
+	if(tx_desc&&tx_cookie==DMA_COOKIE_INVALID)
+		(void)dmaengine_desc_free(tx_desc);
+	if(rx_desc&&rx_cookie==DMA_COOKIE_INVALID)
+		(void)dmaengine_desc_free(rx_desc);
+	if(tx_dma!=UINT64_MAX)dma_unmap_single(dma_dev,tx_dma,transfer->len,DMA_TO_DEVICE);
+	if(rx_dma!=UINT64_MAX)dma_unmap_single(dma_dev,rx_dma,transfer->len,DMA_FROM_DEVICE);
+	if(dummy&&dummy!=transfer->tx_buf)free(dummy);
+	return r;
+}
+
+static int geni_spi_transfer_one(
+	spi_controller*controller,spi_device*spi,spi_transfer*transfer
+){
+	geni_spi*d=controller?controller->data:NULL;
+	uint32_t speed;
+	unsigned bits;
+	if(!d||!spi||!transfer)return EINVAL;
+	if(!transfer->len)return 0;
+	if(!transfer->tx_buf&&!transfer->rx_buf)return EINVAL;
+	bits=transfer->bits_per_word?:spi->bits_per_word;
+	speed=transfer->speed_hz?:spi->max_speed_hz;
+	if(bits<GENI_SPI_MIN_WORD_LEN||bits>32U||!speed)return EINVAL;
+	if(d->gpi_mode)return geni_spi_transfer_gpi(d,spi,transfer,bits,speed);
+	return geni_spi_transfer_internal(d,spi,transfer,bits,speed);
+}
+
+const spi_controller_ops geni_spi_ops={
+	.setup=geni_spi_setup,
+	.prepare_message=geni_spi_prepare_message,
+	.transfer_one=geni_spi_transfer_one,
+};

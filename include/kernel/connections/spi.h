@@ -21,12 +21,12 @@
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -70,6 +70,39 @@ typedef struct spi_device_id spi_device_id;
 typedef struct spi_board_info spi_board_info;
 typedef struct spi_message spi_message;
 typedef struct spi_transfer spi_transfer;
+typedef struct spi_mem_op spi_mem_op;
+
+typedef enum spi_mem_data_dir{
+	SPI_MEM_NO_DATA,
+	SPI_MEM_DATA_IN,
+	SPI_MEM_DATA_OUT,
+}spi_mem_data_dir;
+
+struct spi_mem_op{
+	struct{
+		uint8_t opcode;
+		uint8_t buswidth;
+	}cmd;
+	struct{
+		uint64_t val;
+		uint8_t nbytes;
+		uint8_t buswidth;
+	}addr;
+	struct{
+		uint8_t nbytes;
+		uint8_t buswidth;
+	}dummy;
+	struct{
+		size_t nbytes;
+		uint8_t buswidth;
+		spi_mem_data_dir dir;
+		union{
+			void*in;
+			const void*out;
+		}buf;
+	}data;
+	uint32_t max_freq;
+};
 
 struct spi_transfer{
 	const void*tx_buf;
@@ -100,6 +133,15 @@ struct spi_controller_ops{
 	void(*set_cs)(spi_device*spi,bool active);
 	int(*transfer_one)(spi_controller*ctlr,spi_device*spi,spi_transfer*transfer);
 	int(*unprepare_message)(spi_controller*ctlr,spi_message*message);
+	bool(*supports_mem_op)(
+		spi_controller*ctlr,spi_device*spi,const spi_mem_op*op
+	);
+	int(*adjust_mem_op_size)(
+		spi_controller*ctlr,spi_device*spi,spi_mem_op*op
+	);
+	int(*exec_mem_op)(
+		spi_controller*ctlr,spi_device*spi,const spi_mem_op*op
+	);
 };
 
 struct spi_controller{
@@ -117,6 +159,7 @@ struct spi_controller{
 	mutex bus_lock;
 	spi_controller*next;
 	bool registered;
+	bool unregistering;
 };
 
 struct spi_device_id{
@@ -144,7 +187,7 @@ struct spi_device{
 };
 
 typedef int(*spi_probe_fn)(spi_device*spi,const spi_device_id*id);
-typedef void(*spi_remove_fn)(spi_device*spi);
+typedef int(*spi_remove_fn)(spi_device*spi);
 struct spi_driver{
 	char name[SPI_NAME_SIZE];
 	const spi_device_id*id_table;
@@ -181,9 +224,12 @@ extern int spi_sync(spi_device*spi,spi_message*message);
 extern int spi_sync_transfer(spi_device*spi,spi_transfer*transfers,unsigned count);
 extern int spi_write(spi_device*spi,const void*buf,size_t len);
 extern int spi_read(spi_device*spi,void*buf,size_t len);
-extern int spi_write_then_read(spi_device*spi,const void*txbuf,size_t txlen,
-	void*rxbuf,size_t rxlen);
-extern int spi_selftest(void);
+extern int spi_write_then_read(
+	spi_device*spi,const void*txbuf,size_t txlen,void*rxbuf,size_t rxlen
+);
+extern int spi_mem_supports_op(spi_device*spi,const spi_mem_op*op);
+extern int spi_mem_adjust_op_size(spi_device*spi,spi_mem_op*op);
+extern int spi_mem_exec_op(spi_device*spi,const spi_mem_op*op);
 
 #ifdef __cplusplus
 }
