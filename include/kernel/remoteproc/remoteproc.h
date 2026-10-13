@@ -1,0 +1,96 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Remote processor lifecycle core.
+ */
+
+#ifndef _KERNEL_REMOTEPROC_H
+#define _KERNEL_REMOTEPROC_H
+
+#include<defines.h>
+#include<assert.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<list.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+
+typedef struct device device;
+typedef struct firmware firmware;
+typedef struct remoteproc remoteproc;
+typedef struct remoteproc_ops remoteproc_ops;
+typedef struct remoteproc_subdev remoteproc_subdev;
+
+typedef enum remoteproc_state{
+	REMOTEPROC_OFFLINE,
+	REMOTEPROC_LOADING,
+	REMOTEPROC_FAILED,
+	REMOTEPROC_RUNNING,
+	REMOTEPROC_CRASHED,
+	REMOTEPROC_STOPPING,
+}remoteproc_state;
+
+typedef enum remoteproc_crash_type{
+	REMOTEPROC_MMU_FAULT,
+	REMOTEPROC_WATCHDOG,
+	REMOTEPROC_FATAL_ERROR,
+}remoteproc_crash_type;
+
+struct remoteproc_ops{
+	int(*load)(remoteproc*rproc,const firmware*fw);
+	int(*start)(remoteproc*rproc);
+	int(*stop)(remoteproc*rproc);
+	void(*unprepare)(remoteproc*rproc);
+};
+
+struct remoteproc_subdev{
+	list node;
+	int(*start)(remoteproc_subdev*subdevice);
+	int(*stop)(remoteproc_subdev*subdevice,bool crashed);
+	void(*unprepare)(remoteproc_subdev*subdevice);
+	bool added;
+	bool started;
+};
+
+struct remoteproc{
+	device*dev;
+	const remoteproc_ops*ops;
+	const char*name;
+	const char*firmware_name;
+	void*private;
+	mutex operation_lock;
+	spinlock state_lock;
+	task*worker;
+	remoteproc_state state;
+	remoteproc_crash_type last_crash;
+	unsigned crash_count;
+	int last_error;
+	bool auto_boot;
+	bool registered;
+	bool removing;
+	list*subdevices;
+};
+
+extern int remoteproc_init(
+	remoteproc*rproc,device*dev,const char*name,const remoteproc_ops*ops,
+	const char*firmware_name,void*private,bool auto_boot
+);
+extern int remoteproc_register(remoteproc*rproc);
+extern int remoteproc_unregister(remoteproc*rproc);
+extern int remoteproc_boot(remoteproc*rproc);
+extern int remoteproc_shutdown(remoteproc*rproc);
+extern remoteproc_state remoteproc_get_state(remoteproc*rproc);
+extern void remoteproc_report_crash(
+	remoteproc*rproc,remoteproc_crash_type type
+);
+extern int remoteproc_add_subdev(
+	remoteproc*rproc,remoteproc_subdev*subdevice
+);
+extern int remoteproc_remove_subdev(
+	remoteproc*rproc,remoteproc_subdev*subdevice
+);
+
+#endif

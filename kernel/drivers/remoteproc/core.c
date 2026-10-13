@@ -1,0 +1,290 @@
+/*
+ * Copyright (C) 2026 BigfootACA <bigfoot@classfun.cn>
+ * SPDX-License-Identifier: GPL-2.0-only
+ *
+ * Remote processor lifecycle core, derived from Linux remoteproc_core.c.
+ */
+
+#define TAG "remoteproc"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/core/driver.h>
+#include<kernel/firmware/firmware.h>
+#include<kernel/remoteproc/remoteproc.h>
+#include<kernel/task/task.h>
+
+static const char*remoteproc_crash_name(remoteproc_crash_type type){
+	switch(type){
+		case REMOTEPROC_MMU_FAULT:return "MMU fault";
+		case REMOTEPROC_WATCHDOG:return "watchdog";
+		case REMOTEPROC_FATAL_ERROR:return "fatal error";
+		default:return "unknown";
+	}
+}
+
+remoteproc_state remoteproc_get_state(remoteproc*rproc){
+	remoteproc_state state=REMOTEPROC_OFFLINE;
+	uintn_t flags;
+	if(!rproc)return state;
+	flags=spinlock_lock_irqsave(&rproc->state_lock);
+	state=rproc->state;
+	spinlock_unlock_irqrestore(&rproc->state_lock,flags);
+	return state;
+}
+
+static void remoteproc_set_result(remoteproc*rproc,remoteproc_state state,int error){
+	uintn_t flags=spinlock_lock_irqsave(&rproc->state_lock);
+	rproc->state=state,rproc->last_error=error;
+	spinlock_unlock_irqrestore(&rproc->state_lock,flags);
+}
+
+int remoteproc_add_subdev(remoteproc*rproc,remoteproc_subdev*subdevice){
+	int r;
+	if(unlikely(!rproc||!subdevice||(!subdevice->start&&!subdevice->stop)))
+		return EINVAL;
+	if(subdevice->added)return EEXIST;
+	if(remoteproc_get_state(rproc)!=REMOTEPROC_OFFLINE)return EBUSY;
+	subdevice->node=(list){NULL,NULL};
+	if((r=list_obj_add(&rproc->subdevices,&subdevice->node))!=0)
+		return errno?:ENOMEM;
+	subdevice->added=true,subdevice->started=false;
+	return 0;
+}
+
+int remoteproc_remove_subdev(remoteproc*rproc,remoteproc_subdev*subdevice){
+	remoteproc_state state;
+	if(unlikely(!rproc||!subdevice))return EINVAL;
+	if(!subdevice->added)return ENOENT;
+	state=remoteproc_get_state(rproc);
+	if(subdevice->started||(state!=REMOTEPROC_OFFLINE&&state!=REMOTEPROC_FAILED))
+		return EBUSY;
+	if(list_obj_strip(&rproc->subdevices,&subdevice->node)!=0)
+		return errno?:ENOENT;
+	subdevice->node=(list){NULL,NULL},subdevice->added=false;
+	return 0;
+}
+
+static int remoteproc_start_subdevices(remoteproc*rproc){
+	list*entry;
+	int r;
+	for(entry=rproc->subdevices;entry;entry=entry->next){
+		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
+		if(subdevice->start&&(r=subdevice->start(subdevice))!=0){
+			dev_error(
+				rproc->dev,
+				"remoteproc %s subdevice start failed: %s",
+				rproc->name,strerror(r)
+			);
+			for(entry=entry->prev;entry;entry=entry->prev){
+				subdevice=container_of(entry,remoteproc_subdev,node);
+				if(subdevice->started&&subdevice->stop)
+					(void)subdevice->stop(subdevice,false);
+				subdevice->started=false;
+			}
+			return r;
+		}
+		subdevice->started=true;
+	}
+	return 0;
+}
+
+static int remoteproc_stop_subdevices(remoteproc*rproc,bool crashed){
+	list*entry=list_last(rproc->subdevices);
+	int r;
+	for(;entry;entry=entry->prev){
+		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
+		if(!subdevice->started)continue;
+		if(subdevice->stop&&(r=subdevice->stop(subdevice,crashed))!=0)return r;
+		subdevice->started=false;
+	}
+	return 0;
+}
+
+static void remoteproc_unprepare_subdevices(remoteproc*rproc){
+	list*entry=list_last(rproc->subdevices);
+	for(;entry;entry=entry->prev){
+		remoteproc_subdev*subdevice=container_of(entry,remoteproc_subdev,node);
+		if(subdevice->unprepare)subdevice->unprepare(subdevice);
+	}
+}
+
+int remoteproc_init(remoteproc*rproc,device*dev,const char*name,const remoteproc_ops*ops,const char*firmware_name,void*private,bool auto_boot){
+	if(unlikely(!rproc||!dev||!name||!name[0]||!ops||!ops->load||!ops->start||!ops->stop||!firmware_name||!firmware_name[0]))
+		return EINVAL;
+	memzero(rproc,sizeof(*rproc));
+	rproc->dev=dev,rproc->name=name,rproc->ops=ops;
+	rproc->firmware_name=firmware_name,rproc->private=private;
+	rproc->auto_boot=auto_boot,rproc->state=REMOTEPROC_OFFLINE;
+	mutex_init(&rproc->operation_lock,"remoteproc-operation");
+	spinlock_init(&rproc->state_lock);
+	return 0;
+}
+
+int remoteproc_boot(remoteproc*rproc){
+	const firmware*fw=NULL;
+	remoteproc_state state;
+	int r;
+	if(unlikely(!rproc))return EINVAL;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	if(unlikely(!rproc->registered||rproc->removing)){
+		r=ENODEV;
+		goto out;
+	}
+	state=remoteproc_get_state(rproc);
+	if(state==REMOTEPROC_RUNNING){
+		r=EALREADY;
+		goto out;
+	}
+	if(state!=REMOTEPROC_OFFLINE&&state!=REMOTEPROC_FAILED){
+		r=EBUSY;
+		goto out;
+	}
+	remoteproc_set_result(rproc,REMOTEPROC_LOADING,0);
+	if((r=request_firmware(&fw,rproc->firmware_name,rproc->dev))!=0){
+		dev_error(
+			rproc->dev,
+			"remoteproc %s firmware request failed: %s",
+			rproc->name,strerror(r)
+		);
+		goto failed;
+	}
+	if((r=rproc->ops->load(rproc,fw))!=0){
+		dev_error(
+			rproc->dev,
+			"remoteproc %s load callback failed: %s",
+			rproc->name,strerror(r)
+		);
+		goto failed;
+	}
+	if((r=rproc->ops->start(rproc))!=0){
+		dev_error(
+			rproc->dev,
+			"remoteproc %s start callback failed: %s",
+			rproc->name,strerror(r)
+		);
+		goto failed;
+	}
+	if((r=remoteproc_start_subdevices(rproc))!=0){
+		int cleanup=rproc->ops->stop(rproc);
+		if(cleanup)
+			dev_error(
+				rproc->dev,
+				"remoteproc %s subdevice rollback failed: %s",
+				rproc->name,strerror(cleanup)
+			);
+		goto failed;
+	}
+	remoteproc_set_result(rproc,REMOTEPROC_RUNNING,0);
+	release_firmware(fw);
+	mutex_unlock(&rproc->operation_lock);
+	return 0;
+failed:
+	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
+	remoteproc_unprepare_subdevices(rproc);
+	remoteproc_set_result(rproc,REMOTEPROC_FAILED,r);
+	release_firmware(fw);
+out:
+	mutex_unlock(&rproc->operation_lock);
+	return r;
+}
+
+int remoteproc_shutdown(remoteproc*rproc){
+	remoteproc_state state;
+	int r;
+	if(unlikely(!rproc))return EINVAL;
+	if((r=mutex_lock(&rproc->operation_lock))!=0)return r;
+	state=remoteproc_get_state(rproc);
+	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED){
+		r=state==REMOTEPROC_OFFLINE||state==REMOTEPROC_FAILED?0:EBUSY;
+		goto out;
+	}
+	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
+	if((r=remoteproc_stop_subdevices(rproc,state==REMOTEPROC_CRASHED))!=0){
+		remoteproc_set_result(rproc,state,r);
+		goto out;
+	}
+	r=rproc->ops->stop(rproc);
+	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
+	remoteproc_unprepare_subdevices(rproc);
+	remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
+out:
+	mutex_unlock(&rproc->operation_lock);
+	return r;
+}
+
+static int remoteproc_autoboot(void*argument){
+	remoteproc*rproc=argument;
+	int r=remoteproc_boot(rproc);
+	if(!r){
+		dev_info(rproc->dev,"remote processor %s is running",rproc->name);
+		return 0;
+	}
+	dev_error(rproc->dev,"failed to boot remote processor %s: %s",rproc->name,strerror(r));
+	return r;
+}
+
+int remoteproc_register(remoteproc*rproc){
+	task*worker=NULL;
+	int r;
+	if(unlikely(!rproc||!rproc->dev||!rproc->ops))return EINVAL;
+	if(rproc->registered)return EEXIST;
+	rproc->registered=true,rproc->removing=false;
+	if(!rproc->auto_boot)return 0;
+	worker=task_create_kernel_ex(rproc->name,remoteproc_autoboot,rproc,TASK_PRIORITY_DEFAULT,false);
+	if(unlikely(!worker)){
+		r=errno?:ENOMEM;
+		goto fail;
+	}
+	rproc->worker=worker;
+	if((r=task_start(worker))!=0)goto fail;
+	return 0;
+fail:
+	if(worker&&worker==rproc->worker)rproc->worker=NULL;
+	if(worker)task_free(worker);
+	rproc->registered=false;
+	return r;
+}
+
+int remoteproc_unregister(remoteproc*rproc){
+	task*worker;
+	int code=0,r=0,join_result;
+	if(unlikely(!rproc))return EINVAL;
+	if(!rproc->registered)return ENOENT;
+	rproc->removing=true,rproc->registered=false;
+	worker=rproc->worker,rproc->worker=NULL;
+	if(worker){
+		do{
+			join_result=task_join(worker,&code);
+		}while(join_result==EINTR);
+		if(join_result)r=join_result;
+	}
+	if(remoteproc_get_state(rproc)==REMOTEPROC_RUNNING||remoteproc_get_state(rproc)==REMOTEPROC_CRASHED){
+		/* Temporarily publish the object so shutdown can serialize normally. */
+		rproc->registered=true;
+		join_result=remoteproc_shutdown(rproc);
+		rproc->registered=false;
+		if(!r)r=join_result;
+	}
+	/* A failed subdevice stop leaves the remote processor published. */
+	if(r)rproc->registered=true;
+	rproc->removing=false;
+	return r;
+}
+
+void remoteproc_report_crash(remoteproc*rproc,remoteproc_crash_type type){
+	uintn_t flags;
+	if(unlikely(!rproc))return;
+	flags=spinlock_lock_irqsave(&rproc->state_lock);
+	if(rproc->crash_count<UINT_MAX)rproc->crash_count++;
+	rproc->last_crash=type;
+	if(rproc->state==REMOTEPROC_RUNNING)rproc->state=REMOTEPROC_CRASHED;
+	spinlock_unlock_irqrestore(&rproc->state_lock,flags);
+	dev_error(rproc->dev,"remote processor %s reported %s",rproc->name,remoteproc_crash_name(type));
+}

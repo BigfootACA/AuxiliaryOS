@@ -1,0 +1,10 @@
+target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/core.c.o
+target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/qcom-glink.c.o
+target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/qcom-q6v5.c.o
+include $(TOPDIR)/kernel/drivers/remoteproc/qcom-q6v5-pas/Makefile
+target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/qcom-q6v5-pas/builtin.a
+include $(TOPDIR)/kernel/drivers/remoteproc/qcom-q6v5-mss/Makefile
+target-kernel-drivers-remoteproc += $(O)/kernel/drivers/remoteproc/qcom-q6v5-mss/builtin.a
+include $(TOPDIR)/kernel/drivers/remoteproc/rpmsg/Makefile
+$(O)/kernel/drivers/remoteproc/builtin.a: $(target-kernel-drivers-remoteproc)
+target-kernel-drivers += $(O)/kernel/drivers/remoteproc/builtin.a
