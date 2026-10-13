@@ -1,0 +1,399 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Kinetic KTZ8866 six-string backlight with optional follower device. */
+
+#define TAG "ktz8866"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<stdio.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/i2c.h>
+#include<kernel/power/regulator.h>
+#include<kernel/connections/gpio.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/interaction/display/backlight.h>
+
+#define KTZ_DEVICE_ID              0x01U
+#define KTZ_BL_CFG1                0x02U
+#define KTZ_BL_CFG2                0x03U
+#define KTZ_BL_BRT_LSB             0x04U
+#define KTZ_BL_BRT_MSB             0x05U
+#define KTZ_BL_ENABLE              0x08U
+#define KTZ_LCD_BIAS_CFG1          0x09U
+#define KTZ_BL_DIMMING             0x14U
+
+#define KTZ_PWM_ENABLE             BIT(0)
+#define KTZ_BL_MODULE_ENABLE       BIT(6)
+#define KTZ_LCD_BIAS_ENABLE        0x9fU
+#define KTZ_PWM_HYSTERESIS         0x05U
+#define KTZ_DEFAULT_BRIGHTNESS     1500U
+#define KTZ_MAX_BRIGHTNESS         2047U
+
+typedef struct ktz8866_data ktz8866_data;
+struct ktz8866_data{
+	i2c_client*client;
+	device dev;
+	regulator*vddpos;
+	regulator*vddneg;
+	gpio_desc*enable_gpio;
+	backlight_device backlight;
+	char name[80];
+	of_node follower_node;
+	ktz8866_data*next;
+	unsigned brightness;
+	bool follower_mode;
+	bool has_follower;
+	bool vddpos_enabled;
+	bool vddneg_enabled;
+	bool gpio_requested;
+	bool backlight_registered;
+	bool listed;
+	bool configured;
+};
+
+static mutex ktz8866_lock=mutex_initiator("ktz8866-registry");
+static ktz8866_data*ktz8866_devices;
+
+static bool ktz_node_equal(const of_node*a,const of_node*b){
+	return a&&b&&a->fdt==b->fdt&&a->node==b->node;
+}
+
+static bool ktz_property_present(const of_node*node,const char*name){
+	fdt tree=node?of_node_get_fdt((of_node*)node):NULL;
+	return tree&&fdt_getprop(tree,node->node,name,NULL);
+}
+
+static int ktz_read(ktz8866_data*ktz,uint8_t reg,uint8_t*value){
+	if(ktz&&ktz->client&&value)
+		return i2c_smbus_read_byte_data(ktz->client,reg,value);
+	return EINVAL;
+}
+
+static int ktz_write(ktz8866_data*ktz,uint8_t reg,uint8_t value){
+	if(ktz&&ktz->client)
+		return i2c_smbus_write_byte_data(ktz->client,reg,value);
+	return EINVAL;
+}
+
+static int ktz_update(ktz8866_data*ktz,uint8_t reg,uint8_t mask,uint8_t value){
+	uint8_t current;
+	int r;
+	if((r=ktz_read(ktz,reg,&current))!=0)return r;
+	current=(uint8_t)((current&~mask)|(value&mask));
+	return ktz_write(ktz,reg,current);
+}
+
+static unsigned ktz_ilog2(unsigned value){
+	return value?(unsigned)(31U-__builtin_clz(value)):0;
+}
+
+static int ktz_configure(ktz8866_data*ktz){
+	uint32_t value;
+	uint8_t id;
+	int r;
+	if((r=ktz_read(ktz,KTZ_DEVICE_ID,&id))!=0)return r;
+	if((r=ktz_update(ktz,KTZ_BL_CFG1,KTZ_PWM_ENABLE,0))!=0)return r;
+	if(of_read_u32(&ktz->client->of_node,"current-num-sinks",&value)!=0)
+		value=6;
+	if(value<1||value>6)return EINVAL;
+	if((r=ktz_write(ktz,KTZ_BL_ENABLE,(uint8_t)(BIT(value)-1U)))!=0)
+		return r;
+	if(!of_read_u32(
+		&ktz->client->of_node,"kinetic,current-ramp-delay-ms",&value
+	)){
+		if(!value||value>640||(value<=128&&(value&(value-1U)))||(value>128&&(value<192||value%64U)))return EINVAL;
+		value=value<=128?ktz_ilog2(value):5U+value/64U;
+		r=ktz_write(
+			ktz,KTZ_BL_CFG2,
+			(uint8_t)(BIT(7)|(value<<3)|KTZ_PWM_HYSTERESIS)
+		);
+		if(r)return r;
+	}
+	if(!of_read_u32(
+		&ktz->client->of_node,"kinetic,led-enable-ramp-delay-ms",&value
+	)){
+		if(value>16384||(value&&(value&(value-1U))))return EINVAL;
+		value=value?ktz_ilog2(value)+1U:0;
+		r=ktz_write(
+			ktz,KTZ_BL_DIMMING,(uint8_t)((value<<4)|value)
+		);
+		if(r)return r;
+	}
+	if(ktz_property_present(&ktz->client->of_node,"kinetic,enable-lcd-bias")&&(r=ktz_write(ktz,KTZ_LCD_BIAS_CFG1,KTZ_LCD_BIAS_ENABLE))!=0)return r;
+	ktz->configured=true;
+	dev_info(
+		&ktz->dev,"KTZ8866 device 0x%02x configured%s",
+		id,ktz->follower_mode?" as follower":""
+	);
+	return 0;
+}
+
+static ktz8866_data*ktz_find_locked(const of_node*node){
+	for(ktz8866_data*iter=ktz8866_devices;iter;iter=iter->next)
+		if(iter->listed&&ktz_node_equal(&iter->client->of_node,node))return iter;
+	return NULL;
+}
+
+static int ktz_program_one(ktz8866_data*ktz,unsigned previous,unsigned brightness){
+	int r;
+	if(!previous&&brightness){
+		r=ktz_update(
+			ktz,KTZ_BL_ENABLE,KTZ_BL_MODULE_ENABLE,KTZ_BL_MODULE_ENABLE
+		);
+		if(r)return r;
+	}else if(!brightness){
+		if((r=ktz_update(ktz,KTZ_BL_ENABLE,KTZ_BL_MODULE_ENABLE,0))!=0)
+		return r;
+	}
+	if((r=ktz_write(ktz,KTZ_BL_BRT_LSB,(uint8_t)(brightness&7U)))!=0)return r;
+	if((r=ktz_write(ktz,KTZ_BL_BRT_MSB,(uint8_t)(brightness>>3)))!=0)return r;
+	return 0;
+}
+
+static int ktz_set_one(ktz8866_data*ktz,unsigned brightness){
+	unsigned previous;
+	int r;
+	if(unlikely(!ktz||!ktz->configured||brightness>KTZ_MAX_BRIGHTNESS))
+		return EINVAL;
+	previous=ktz->brightness;
+	if((r=ktz_program_one(ktz,previous,brightness))!=0){
+		(void)ktz_program_one(ktz,brightness,previous);
+		return r;
+	}
+	ktz->brightness=brightness;
+	return 0;
+}
+
+static int ktz_set_pair_locked(ktz8866_data*ktz,unsigned brightness){
+	ktz8866_data*follower=NULL;
+	unsigned previous,follower_previous=0;
+	int r;
+	if(ktz->has_follower){
+		follower=ktz_find_locked(&ktz->follower_node);
+		if(!follower||!follower->follower_mode)return EPROBE_DEFER;
+	}
+	previous=ktz->brightness;
+	if(follower)follower_previous=follower->brightness;
+	if((r=ktz_set_one(ktz,brightness))!=0)return r;
+	if(follower&&(r=ktz_set_one(follower,brightness))!=0){
+		(void)ktz_set_one(follower,follower_previous);
+		(void)ktz_set_one(ktz,previous);
+		return r;
+	}
+	return 0;
+}
+
+static int ktz_backlight_set(backlight_device*backlight,unsigned brightness){
+	ktz8866_data*ktz=backlight?backlight->private:NULL;
+	int r;
+	if(unlikely(!ktz))return EINVAL;
+	if((r=mutex_lock(&ktz8866_lock))!=0)return r;
+	r=ktz_set_pair_locked(ktz,brightness);
+	mutex_unlock(&ktz8866_lock);
+	return r;
+}
+
+static int ktz_backlight_get(backlight_device*backlight,unsigned*brightness){
+	ktz8866_data*ktz=backlight?backlight->private:NULL;
+	int r;
+	if(unlikely(!ktz||!brightness))return EINVAL;
+	if((r=mutex_lock(&ktz8866_lock))!=0)return r;
+	*brightness=ktz->brightness;
+	mutex_unlock(&ktz8866_lock);
+	return 0;
+}
+
+static const backlight_ops ktz_backlight_ops={
+	.set_brightness=ktz_backlight_set,
+	.get_brightness=ktz_backlight_get,
+};
+
+static void ktz_release(ktz8866_data*ktz){
+	if(!ktz)return;
+	if(ktz->gpio_requested)gpiod_free(ktz->enable_gpio);
+	if(ktz->enable_gpio)gpiod_put(ktz->enable_gpio);
+	ktz->enable_gpio=NULL;
+	ktz->gpio_requested=false;
+	if(ktz->vddneg_enabled)(void)regulator_disable(ktz->vddneg);
+	if(ktz->vddpos_enabled)(void)regulator_disable(ktz->vddpos);
+	ktz->vddneg_enabled=false;
+	ktz->vddpos_enabled=false;
+	regulator_put(ktz->vddneg);
+	regulator_put(ktz->vddpos);
+	ktz->vddneg=NULL;
+	ktz->vddpos=NULL;
+}
+
+static int ktz_parse_follower(ktz8866_data*ktz){
+	of_phandle_args args;
+	int r;
+	r=of_parse_phandle_with_fixed_args(
+		&ktz->client->of_node,"kinetic,follower",0,0,&args
+	);
+	if(r==ENOENT)return 0;
+	if(r)return r;
+	if(!ktz_property_present(&args.node,"kinetic,follower-mode"))return EINVAL;
+	ktz->follower_node=args.node;
+	ktz->has_follower=true;
+	return 0;
+}
+
+static int ktz_probe(i2c_client*client,const i2c_device_id*id){
+	ktz8866_data*ktz;
+	int r;
+	(void)id;
+	if(unlikely(!client||client->data||!client->adapter||!client->adapter->dev))return EINVAL;
+	if(unlikely(!(ktz=zalloc(sizeof(*ktz)))))return ENOMEM;
+	ktz->client=client;
+	ktz->dev=(device){
+		.parent=client->adapter->dev,
+		.of=client->of_node,
+		.status=DEVICE_STARTED,
+	};
+	snprintf(
+		ktz->dev.id,sizeof(ktz->dev.id),"ktz8866-%d-%02x",
+		client->adapter->nr,client->addr
+	);
+	ktz->follower_mode=ktz_property_present(
+		&client->of_node,"kinetic,follower-mode"
+	);
+	if(ktz->follower_mode&&ktz_property_present(
+		&client->of_node,"kinetic,follower"
+	)){
+		r=EINVAL;
+		goto fail;
+	}
+	if((r=ktz_parse_follower(ktz))!=0)goto fail;
+	if((r=pinctrl_apply_default(&ktz->dev))!=0&&r!=ENOENT)goto fail;
+	errno=0;
+	ktz->vddpos=regulator_get(&ktz->dev,"vddpos");
+	if(!ktz->vddpos){
+		r=errno?:EPROBE_DEFER;
+		goto fail;
+	}
+	errno=0;
+	ktz->vddneg=regulator_get(&ktz->dev,"vddneg");
+	if(!ktz->vddneg){
+		r=errno?:EPROBE_DEFER;
+		goto fail;
+	}
+	if((r=regulator_enable(ktz->vddpos))!=0)goto fail;
+	ktz->vddpos_enabled=true;
+	if((r=regulator_enable(ktz->vddneg))!=0)goto fail;
+	ktz->vddneg_enabled=true;
+	errno=0;
+	ktz->enable_gpio=gpiod_get_optional(&ktz->dev,"enable",0);
+	if(!ktz->enable_gpio&&errno&&errno!=ENODEV&&errno!=ENOENT){
+		r=errno;
+		goto fail;
+	}
+	if(!ktz->follower_mode&&!ktz->enable_gpio){
+		r=EINVAL;
+		goto fail;
+	}
+	if(ktz->enable_gpio){
+		if((r=gpiod_request(ktz->enable_gpio,"ktz8866-enable"))!=0)goto fail;
+		ktz->gpio_requested=true;
+		if((r=gpiod_direction_output(ktz->enable_gpio,true))!=0)goto fail;
+	}
+	if((r=ktz_configure(ktz))!=0)goto fail;
+	if(ktz->has_follower){
+		if((r=mutex_lock(&ktz8866_lock))!=0)goto fail;
+		if(!ktz_find_locked(&ktz->follower_node))r=EPROBE_DEFER;
+		mutex_unlock(&ktz8866_lock);
+		if(r)goto fail;
+	}
+	if(!ktz->follower_mode){
+		snprintf(
+			ktz->name,sizeof(ktz->name),"ktz8866-backlight-%d-%02x",
+			client->adapter->nr,client->addr
+		);
+		ktz->backlight=(backlight_device){
+			.name=ktz->name,
+			.dev=&ktz->dev,
+			.ops=&ktz_backlight_ops,
+			.private=ktz,
+			.brightness=KTZ_DEFAULT_BRIGHTNESS,
+			.max_brightness=KTZ_MAX_BRIGHTNESS,
+		};
+		if((r=backlight_device_register(&ktz->backlight))!=0)goto fail;
+		ktz->backlight_registered=true;
+	}
+	client->data=ktz;
+	if((r=mutex_lock(&ktz8866_lock))!=0)goto fail_bound;
+	ktz->next=ktz8866_devices;
+	ktz8866_devices=ktz;
+	ktz->listed=true;
+	mutex_unlock(&ktz8866_lock);
+	return 0;
+fail_bound:
+	client->data=NULL;
+	if(ktz->backlight_registered)
+		(void)backlight_device_unregister(&ktz->backlight);
+	ktz->backlight_registered=false;
+fail:
+	ktz_release(ktz);
+	free(ktz);
+	return r;
+}
+
+static int ktz_remove(i2c_client*client){
+	ktz8866_data*ktz=client?client->data:NULL;
+	ktz8866_data**at;
+	int r;
+	if(!ktz)return 0;
+	if((r=mutex_lock(&ktz8866_lock))!=0)return r;
+	if(ktz->follower_mode)(void)ktz_set_one(ktz,0);
+	else (void)ktz_set_pair_locked(ktz,0);
+	for(at=&ktz8866_devices;*at&&*at!=ktz;at=&(*at)->next);
+	if(*at)*at=ktz->next;
+	ktz->next=NULL;
+	ktz->listed=false;
+	mutex_unlock(&ktz8866_lock);
+	if(ktz->backlight_registered&&(r=backlight_device_unregister(&ktz->backlight))!=0)return r;
+	ktz->backlight_registered=false;
+	if(ktz->enable_gpio)(void)gpiod_direction_output(ktz->enable_gpio,false);
+	ktz_release(ktz);
+	client->data=NULL;
+	ktz->client=NULL;
+	free(ktz);
+	return 0;
+}
+
+static const of_match ktz_matches[]={
+	{"kinetic,ktz8866",NULL},{NULL,NULL},
+};
+
+static const i2c_device_id ktz_ids[]={
+	{"ktz8866",0},{{0},0},
+};
+
+static i2c_driver ktz_driver={
+	.name="ktz8866",
+	.id_table=ktz_ids,
+	.of_match_table=ktz_matches,
+	.probe=ktz_probe,
+	.remove=ktz_remove,
+};
+
+static void ktz_init(void){
+	int r=i2c_register_driver(&ktz_driver);
+	if(r&&r!=EEXIST)log_warn("driver registration failed: %s",strerror(r));
+}
+KERNEL_CONSTRUCTOR(ktz_init);
