@@ -13,11 +13,15 @@ import time
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--kind", choices=("upper-memory", "firmware-walk"), default="upper-memory")
+    parser.add_argument("--kind", choices=("upper-memory", "firmware-walk", "upper-tlbi"), default="upper-memory")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     firmware = args.kind == "firmware-walk"
-    fixture = "FirmwareWalkBench" if firmware else "UpperMemoryBench"
+    fixture, label, expected, description = {
+        "upper-memory": ("UpperMemoryBench", b"EFI_UPPER_BENCH", b" stores=4096 vmas=512", "4096 upper ST1 stores, 512 extra VMAs"),
+        "firmware-walk": ("FirmwareWalkBench", b"EFI_FIRMWARE_WALK_BENCH", b" queries=8192 pages=512", "8192 firmware AT queries, 512 pages"),
+        "upper-tlbi": ("UpperTlbiBench", b"EFI_UPPER_TLBI_BENCH", b" rounds=16 pages=128", "16 actual TLBI rounds over 128 upper pages"),
+    }[args.kind]
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     selector = selectors.DefaultSelector()
@@ -64,16 +68,13 @@ def run():
                     break
             else:
                 raise RuntimeError("benchmark deadline expired during " + phase)
-        label = b"EFI_FIRMWARE_WALK_BENCH" if firmware else b"EFI_UPPER_BENCH"
         match = re.search(label + rb" ticks=0x([0-9a-f]+) frequency=0x([0-9a-f]+)", output)
-        expected = b" queries=8192 pages=512" if firmware else b" stores=4096 vmas=512"
         workload = label + expected in output
         if not match or not workload or phase != "shutdown" or process.returncode != 0:
             raise RuntimeError("missing completed real EFI upper-memory benchmark")
         ticks, frequency = (int(value, 16) for value in match.groups())
         if not ticks or not frequency:
             raise RuntimeError("invalid architecture-counter sample")
-        description = "8192 firmware AT queries, 512 pages" if firmware else "4096 upper ST1 stores, 512 extra VMAs"
         print(f"PASS: {description}: {ticks / frequency * 1000:.3f} ms; {ticks} ticks at {frequency} Hz")
         if firmware:
             cache = re.search(rb"EFI_FIRMWARE_CACHE_BENCH ticks=0x([0-9a-f]+) frequency=0x([0-9a-f]+)", output)

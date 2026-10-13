@@ -19,7 +19,8 @@ benchmark_kind="${EFI_BENCHMARK:-upper-memory}"
 case "$benchmark_kind" in
 	upper-memory)fixture_source=upper-memory-bench;fixture_name=UpperMemoryBench;log_prefix=efi-upper-bench;;
 	firmware-walk)fixture_source=firmware-walk-bench;fixture_name=FirmwareWalkBench;log_prefix=efi-firmware-bench;;
-	*)echo 'EFI_BENCHMARK must be upper-memory or firmware-walk' >&2;exit 2;;
+	upper-tlbi)fixture_source=upper-tlbi-bench;fixture_name=UpperTlbiBench;log_prefix=efi-upper-tlbi-bench;;
+	*)echo 'EFI_BENCHMARK must be upper-memory, firmware-walk or upper-tlbi' >&2;exit 2;;
 esac
 FIXTURE_IMAGE="${FIXTURE_IMAGE:-$BUILD_DIR/utils/efi-fixtures/$fixture_source.efi}"
 mkdir -p "$BUILD_DIR/compiler-tmp"

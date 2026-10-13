@@ -11,6 +11,7 @@ typedef enum alias_probe_kind{
 	ALIAS_PROBE_UPPER_FOREIGN_BACKING,
 	ALIAS_PROBE_UPPER_RELEASED_BACKING,
 	ALIAS_PROBE_BENCHMARK,
+	ALIAS_PROBE_TLBI_BENCHMARK,
 }alias_probe_kind;
 
 typedef enum alias_descriptor_bits{
@@ -34,6 +35,8 @@ typedef enum alias_descriptor_bits{
 #define ALIAS_PHYSICAL_MASK UINT64_C(0x0000fffffffff000)
 #define ALIAS_BENCHMARK_VMAS 512U
 #define ALIAS_BENCHMARK_STORES 4096U
+#define ALIAS_TLBI_PAGES 128U
+#define ALIAS_TLBI_ROUNDS 16U
 #ifndef EFI_ALIAS_PROBE_KIND
 #define EFI_ALIAS_PROBE_KIND ALIAS_PROBE_SUCCESS
 #endif
@@ -134,6 +137,30 @@ static bool atomic_tests(volatile uint64_t*upper,uint64_t*physical){
 	return physical[2]==8&&physical[3]==~UINT64_C(8)&&first==8&&second==~UINT64_C(8);
 }
 
+static efi_status tlbi_benchmark(efi_system_table*system,uint64_t*physical){
+	uint64_t begin,end,frequency;
+	__asm__ volatile("isb; mrs %0,cntvct_el0":"=r"(begin)::"memory");
+	for(unsigned round=0;round<ALIAS_TLBI_ROUNDS;round++){
+		for(unsigned page=0;page<ALIAS_TLBI_PAGES;page++){
+			volatile uint64_t*alias=(void*)(uintn_t)(ALIAS_UPPER_BASE+(uint64_t)(page+3)*ALIAS_PAGE_SIZE);
+			*alias=round+1;
+		}
+		invalidate();
+	}
+	__asm__ volatile("isb; mrs %0,cntvct_el0":"=r"(end)::"memory");
+	__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
+	if(physical[ALIAS_PAGE_SIZE/sizeof(*physical)]!=ALIAS_TLBI_ROUNDS)return EFI_DEVICE_ERROR;
+	physical[ALIAS_PAGE_SIZE/sizeof(*physical)]=UINT64_C(0xfedcba9876543210);
+	char16 text[128],*out=text;
+	out=append_text(out,L"EFI_UPPER_TLBI_BENCH ticks=0x");
+	out=append_hex(out,end-begin);
+	out=append_text(out,L" frequency=0x");
+	out=append_hex(out,frequency);
+	out=append_text(out,L"\r\nEFI_UPPER_TLBI_BENCH rounds=16 pages=128\r\n");
+	*out=0;
+	return system->con_stdout->output_string(system->con_stdout,text);
+}
+
 efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!image||!system||!system->boot_services)return EFI_INVALID_PARAMETER;
 	efi_boot_services*boot=system->boot_services;
@@ -177,6 +204,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	upper_level3[0]=data.uintn|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	upper_level3[1]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	upper_level3[2]=code.uintn|leaf|ALIAS_DESCRIPTOR_READ_ONLY;
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_TLBI_BENCHMARK)for(unsigned page=0;page<ALIAS_TLBI_PAGES;page++)
+		upper_level3[page+3]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	uint64_t*physical=(void*)data.uintn;
 	physical[0]=UINT64_C(0x123456789abcdef0);
 	physical[ALIAS_PAGE_SIZE/sizeof(*physical)]=UINT64_C(0xfedcba9876543210);
@@ -241,6 +270,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!atomic_tests(upper,physical))return EFI_DEVICE_ERROR;
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_BENCHMARK){
 		status=benchmark(system,upper,physical);
+		if(status!=EFI_SUCCESS)return status;
+	}
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_TLBI_BENCHMARK){
+		status=tlbi_benchmark(system,physical);
 		if(status!=EFI_SUCCESS)return status;
 	}
 	*alias=UINT64_C(0x1122334455667788);

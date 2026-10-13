@@ -50,6 +50,10 @@ $(O)/utils/efi-fixtures/upper-memory-bench.c.o: $(TOPDIR)/utils/efi-fixtures/nat
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_BENCHMARK -c $< -o $@
 
+$(O)/utils/efi-fixtures/upper-tlbi-bench.c.o: $(TOPDIR)/utils/efi-fixtures/native-alias-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_TLBI_BENCHMARK -c $< -o $@
+
 $(O)/utils/efi-fixtures/firmware-walk-bench.c.o: $(TOPDIR)/utils/efi-fixtures/firmware-walk-bench.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
