@@ -47,7 +47,9 @@ int efi_arm64_upper_map_locked(efi_arm64_cpu_state*state,uint64_t virtual,uint64
 }
 
 int efi_arm64_upper_clear_locked(efi_arm64_cpu_state*state){
-	int error=0;
+	if(!state->native_upper)return state->upper_pages?EINVAL:0;
+	int error=arm64_mmu_upper_clear(state->native_upper);
+	if(error)return error;
 	for(;;){
 		uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
 		list*node=list_first(state->upper_pages);
@@ -55,15 +57,8 @@ int efi_arm64_upper_clear_locked(efi_arm64_cpu_state*state){
 		if(page)list_obj_strip(&state->upper_pages,&page->node);
 		spinlock_unlock_irqrestore(&state->translation_lock,flags);
 		if(!page)break;
-		int unmapped=arm64_mmu_upper_unmap_page(state->native_upper,page->virtual);
-		if(unmapped){
-			flags=spinlock_lock_irqsave(&state->translation_lock);
-			list_obj_add(&state->upper_pages,&page->node);
-			spinlock_unlock_irqrestore(&state->translation_lock,flags);
-			error=unmapped;
-			break;
-		}
-		/* TLB retirement completes before any physical pin can be released. */
+		/* The bulk clear retired every hardware reference before any pin
+		 * is released; readers retain their own independent backing pin. */
 		mm_pinned_unref(page->pin);
 		mm_slab_free(page);
 	}
