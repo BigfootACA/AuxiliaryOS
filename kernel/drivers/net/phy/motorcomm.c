@@ -13,10 +13,10 @@
 #include<stdint.h>
 #include<libfdt.h>
 #include<linux/mii.h>
-#include<kernel/log.h>
+#include<kernel/core/log.h>
 #include<kernel/net/phy.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 
 #define PHY_ID_YT8511   0x0000010aU
 #define PHY_ID_YT8521   0x0000011aU
@@ -142,7 +142,10 @@ static int yt_delay_value(
 	uint32_t delay=1950;
 	if(of_read_u32(&phydev->of_node,property,&delay)<0)delay=1950;
 	*extra=false;
-	if(rx&&delay>2250){delay-=1900;*extra=true;}
+	if(rx&&delay>2250){
+		delay-=1900;
+		*extra=true;
+	}
 	if(delay>2250||delay%150)return 13;
 	return (int)(delay/150);
 }
@@ -152,12 +155,16 @@ static int yt8511_config_init(phy_device*phydev){
 	int r;
 	switch(phydev->interface){
 		case PHY_INTERFACE_MODE_RGMII:
-			ge=YT8511_GE_TX_DELAY_OFF,fe=YT8511_FE_TX_DELAY_OFF;break;
+			ge=YT8511_GE_TX_DELAY_OFF;
+			fe=YT8511_FE_TX_DELAY_OFF;
+			break;
 		case PHY_INTERFACE_MODE_RGMII_RXID:
 			ge=YT8511_RX_DELAY|YT8511_GE_TX_DELAY_OFF;
 			fe=YT8511_FE_TX_DELAY_OFF;break;
 		case PHY_INTERFACE_MODE_RGMII_TXID:
-			ge=YT8511_GE_TX_DELAY_ON,fe=YT8511_FE_TX_DELAY_ON;break;
+			ge=YT8511_GE_TX_DELAY_ON;
+			fe=YT8511_FE_TX_DELAY_ON;
+			break;
 		case PHY_INTERFACE_MODE_RGMII_ID:
 			ge=YT8511_RX_DELAY|YT8511_GE_TX_DELAY_ON;
 			fe=YT8511_FE_TX_DELAY_ON;break;
@@ -211,7 +218,9 @@ static int yt_rgmii_config(phy_device*phydev){
 		case PHY_INTERFACE_MODE_RGMII:rx_extra=false;break;
 		case PHY_INTERFACE_MODE_RGMII_RXID:set=(uint16_t)(rx<<10);break;
 		case PHY_INTERFACE_MODE_RGMII_TXID:
-			rx_extra=false,set=(uint16_t)tx;break;
+			rx_extra=false;
+			set=(uint16_t)tx;
+			break;
 		case PHY_INTERFACE_MODE_RGMII_ID:
 			set=(uint16_t)((rx<<10)|tx);break;
 		case PHY_INTERFACE_MODE_GMII:
@@ -233,14 +242,8 @@ static int yt8521_config_init(phy_device*phydev){
 	int r;
 	if((r=yt_set_space(phydev,YT8521_SPACE_UTP))<0)return r;
 	if((r=yt_rgmii_config(phydev))<0)return r;
-	if(yt_of_has(phydev,"motorcomm,auto-sleep-disabled")&&
-	   (r=yt_ext_modify(
-		phydev,YT8521_SLEEP_CTRL,YT8521_SLEEP_SW,0
-	   ))<0)return r;
-	if(yt_of_has(phydev,"motorcomm,keep-pll-enabled")&&
-	   (r=yt_ext_modify(
-		phydev,YT8521_CLOCK_GATING,YT8521_RX_CLK_EN,0
-	   ))<0)return r;
+	if(yt_of_has(phydev,"motorcomm,auto-sleep-disabled")&&(r=yt_ext_modify(phydev,YT8521_SLEEP_CTRL,YT8521_SLEEP_SW,0))<0)return r;
+	if(yt_of_has(phydev,"motorcomm,keep-pll-enabled")&&(r=yt_ext_modify(phydev,YT8521_CLOCK_GATING,YT8521_RX_CLK_EN,0))<0)return r;
 	return yt_config_clock_output(
 		phydev,phydev->phy_id==PHY_ID_YT8531||
 		phydev->phy_id==PHY_ID_YT8531S
@@ -265,8 +268,7 @@ static void yt_decode_status(phy_device*phydev,uint16_t status,bool fiber){
 		default:phydev->speed=SPEED_UNKNOWN;break;
 	}
 	phydev->pause=!!(status&YTPHY_SSR_RX_PAUSE);
-	phydev->asym_pause=!!((status&YTPHY_SSR_RX_PAUSE)!=
-	                      (status&YTPHY_SSR_TX_PAUSE));
+	phydev->asym_pause=!!((status&YTPHY_SSR_RX_PAUSE)!=(status&YTPHY_SSR_TX_PAUSE));
 }
 
 static int yt8521_read_status(phy_device*phydev){
@@ -274,11 +276,17 @@ static int yt8521_read_status(phy_device*phydev){
 	if((old=yt_ext_read(phydev,YT8521_SPACE_SELECT))<0)return old;
 	if((r=yt_set_space(phydev,YT8521_SPACE_UTP))<0)return r;
 	if((r=genphy_read_status(phydev))<0)goto restore;
-	if((status=phy_read(phydev,YTPHY_SSR))<0){r=status;goto restore;}
+	if((status=phy_read(phydev,YTPHY_SSR))<0){
+		r=status;
+		goto restore;
+	}
 	yt_decode_status(phydev,(uint16_t)status,false);
 	if(!phydev->link&&phydev->phy_id!=PHY_ID_YT8531){
 		if((r=yt_set_space(phydev,YT8521_SPACE_FIBER))<0)goto restore;
-		if((status=phy_read(phydev,YTPHY_SSR))<0){r=status;goto restore;}
+		if((status=phy_read(phydev,YTPHY_SSR))<0){
+			r=status;
+			goto restore;
+		}
 		yt_decode_status(phydev,(uint16_t)status,true);
 	}
 	r=0;
@@ -298,8 +306,14 @@ static int yt8521_soft_reset(phy_device*phydev){
 		if((r=phy_modify(phydev,MII_BMCR,0,BMCR_RESET))<0)break;
 		for(unsigned retry=0;retry<500;retry++){
 			int value=phy_read(phydev,MII_BMCR);
-			if(value<0){r=value;break;}
-			if(!(value&BMCR_RESET)){r=0;break;}
+			if(value<0){
+				r=value;
+				break;
+			}
+			if(!(value&BMCR_RESET)){
+				r=0;
+				break;
+			}
 			if(retry==499)r=-ETIMEDOUT;
 			task_msleep(1);
 		}
@@ -381,14 +395,13 @@ static int yt_power(phy_device*phydev,bool down){
 	return r;
 }
 
-static int yt_suspend(phy_device*phydev){return yt_power(phydev,true);}
+static int yt_suspend(phy_device*phydev){
+	return yt_power(phydev,true);
+}
 
 static int yt_resume(phy_device*phydev){
 	int r;
-	if(phydev->phy_id!=PHY_ID_YT8511&&
-	   (r=yt_ext_modify(
-		phydev,YT8521_SLEEP_CTRL,YT8521_SLEEP_SW,0
-	   ))<0)return r;
+	if(phydev->phy_id!=PHY_ID_YT8511&&(r=yt_ext_modify(phydev,YT8521_SLEEP_CTRL,YT8521_SLEEP_SW,0))<0)return r;
 	return yt_power(phydev,false);
 }
 
@@ -410,26 +423,26 @@ int motorcomm_phy_handle_interrupt(phy_device*phydev){
 
 #define YT_DRIVER(_var,_name,_id,_features,_reset,_init,_aneg,_status) \
 	static phy_driver _var={ \
-		.name=_name,.phy_id=_id,.phy_id_mask=UINT32_MAX, \
-		.features=_features,.soft_reset=_reset,.config_init=_init, \
-		.config_aneg=_aneg,.read_status=_status, \
-		.suspend=yt_suspend,.resume=yt_resume, \
+		.name=_name, \
+		.phy_id=_id, \
+		.phy_id_mask=UINT32_MAX, \
+		.features=_features, \
+		.soft_reset=_reset, \
+		.config_init=_init, \
+		.config_aneg=_aneg, \
+		.read_status=_status, \
+		.suspend=yt_suspend, \
+		.resume=yt_resume, \
 	}
 
-YT_DRIVER(yt8511,"YT8511 Gigabit Ethernet",PHY_ID_YT8511,
-	PHY_FEATURE_GBIT,NULL,yt8511_config_init,NULL,NULL);
-YT_DRIVER(yt8521,"YT8521 Gigabit Ethernet",PHY_ID_YT8521,
-	PHY_FEATURE_GBIT,yt8521_soft_reset,yt8521_config_init,
-	genphy_config_aneg,yt8521_read_status);
-YT_DRIVER(yt8531,"YT8531 Gigabit Ethernet",PHY_ID_YT8531,
-	PHY_FEATURE_GBIT,genphy_soft_reset,yt8521_config_init,
-	genphy_config_aneg,yt8521_read_status);
-YT_DRIVER(yt8531s,"YT8531S Gigabit Ethernet",PHY_ID_YT8531S,
-	PHY_FEATURE_GBIT,yt8521_soft_reset,yt8521_config_init,
-	genphy_config_aneg,yt8521_read_status);
-YT_DRIVER(yt8821,"YT8821 2.5Gbps PHY",PHY_ID_YT8821,
-	PHY_FEATURE_GBIT|PHY_FEATURE_2500,yt8821_soft_reset,yt8821_config_init,
-	yt8821_config_aneg,yt8521_read_status);
+YT_DRIVER(yt8511,"YT8511 Gigabit Ethernet",PHY_ID_YT8511,PHY_FEATURE_GBIT,NULL,yt8511_config_init,NULL,NULL);
+YT_DRIVER(yt8521,"YT8521 Gigabit Ethernet",PHY_ID_YT8521,PHY_FEATURE_GBIT,yt8521_soft_reset,yt8521_config_init,genphy_config_aneg,yt8521_read_status);
+YT_DRIVER(yt8531,"YT8531 Gigabit Ethernet",PHY_ID_YT8531,PHY_FEATURE_GBIT,genphy_soft_reset,yt8521_config_init,genphy_config_aneg,yt8521_read_status);
+YT_DRIVER(yt8531s,"YT8531S Gigabit Ethernet",PHY_ID_YT8531S,PHY_FEATURE_GBIT,yt8521_soft_reset,yt8521_config_init,genphy_config_aneg,yt8521_read_status);
+YT_DRIVER(
+	yt8821,"YT8821 2.5Gbps PHY",PHY_ID_YT8821,PHY_FEATURE_GBIT|PHY_FEATURE_2500,
+	yt8821_soft_reset,yt8821_config_init,yt8821_config_aneg,yt8521_read_status
+);
 
 static phy_driver*const motorcomm_drivers[]={
 	&yt8511,&yt8521,&yt8531,&yt8531s,&yt8821,

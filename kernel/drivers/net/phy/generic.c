@@ -12,10 +12,10 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<linux/mii.h>
-#include<kernel/log.h>
+#include<kernel/core/log.h>
 #include<kernel/net/phy.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
 
 #define MDIO_MMD_PCS    3
 #define MDIO_MMD_AN     7
@@ -96,7 +96,8 @@ static int genphy_c45_speed(phy_device*phydev){
 int genphy_c45_read_status(phy_device*phydev){
 	int r,an,adv,lpa,high_adv,high_lpa;
 	if(!phydev)return -EINVAL;
-	phydev->pause=false,phydev->asym_pause=false;
+	phydev->pause=false;
+	phydev->asym_pause=false;
 	if((r=genphy_c45_link(phydev))<0)return r;
 	if(!phydev->link){
 		phydev->speed=SPEED_UNKNOWN;
@@ -127,14 +128,11 @@ int genphy_c45_read_status(phy_device*phydev){
 			phydev->speed=SPEED_10000;
 		else if((high_adv&MDIO_AN_ADV_5G)&&(high_lpa&MDIO_AN_LPA_5G))
 			phydev->speed=SPEED_5000;
-		else if((high_adv&MDIO_AN_ADV_2_5G)&&
-		        (high_lpa&MDIO_AN_LPA_2_5G))phydev->speed=SPEED_2500;
+		else if((high_adv&MDIO_AN_ADV_2_5G)&&(high_lpa&MDIO_AN_LPA_2_5G))phydev->speed=SPEED_2500;
 	}
 	if(adv>=0&&lpa>=0){
-		phydev->pause=!!((adv&ADVERTISE_PAUSE_CAP)&&
-		                 (lpa&LPA_PAUSE_CAP));
-		phydev->asym_pause=!!((adv&ADVERTISE_PAUSE_ASYM)&&
-		                      (lpa&(LPA_PAUSE_CAP|LPA_PAUSE_ASYM)));
+		phydev->pause=!!((adv&ADVERTISE_PAUSE_CAP)&&(lpa&LPA_PAUSE_CAP));
+		phydev->asym_pause=!!((adv&ADVERTISE_PAUSE_ASYM)&&(lpa&(LPA_PAUSE_CAP|LPA_PAUSE_ASYM)));
 	}
 	return 0;
 }
@@ -266,7 +264,9 @@ static phy_driver generic_clause45_driver={
 	.resume=genphy_resume,
 };
 
-phy_driver*genphy_c45_driver(void){return &generic_clause45_driver;}
+phy_driver*genphy_c45_driver(void){
+	return &generic_clause45_driver;
+}
 
 static void generic_phy_register(void){
 	int r;

@@ -60,13 +60,13 @@ extern phylink*phylink_create(
 	const phylink_config*config,phy_interface_t interface,
 	const phylink_mac_ops*ops,void*private
 );
-extern void phylink_destroy(phylink*link);
+extern int phylink_destroy(phylink*link);
 extern int phylink_set_pcs(phylink*link,phylink_pcs*pcs);
 extern int phylink_connect_phy(phylink*link,phy_device*phydev);
 extern int phylink_of_phy_connect(phylink*link,mii_bus*bus);
-extern void phylink_disconnect_phy(phylink*link);
+extern int phylink_disconnect_phy(phylink*link);
 extern int phylink_start(phylink*link);
-extern void phylink_stop(phylink*link);
+extern int phylink_stop(phylink*link);
 extern int phylink_suspend(phylink*link);
 extern int phylink_resume(phylink*link);
 extern int phylink_an_restart(phylink*link);

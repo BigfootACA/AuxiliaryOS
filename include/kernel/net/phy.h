@@ -7,12 +7,12 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<kernel/fdt.h>
-#include<kernel/atomic.h>
-#include<kernel/spinlock.h>
-#include<kernel/irq.h>
-#include<kernel/of.h>
-#include<kernel/mdio.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/atomic.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/of.h>
+#include<kernel/net/mdio.h>
 
 #define SPEED_UNKNOWN 0
 #define SPEED_10 10
@@ -92,6 +92,7 @@ struct phy_driver{
 	uint64_t features;
 	bool(*match)(phy_device*phydev);
 	int(*probe)(phy_device*phydev);
+	void(*remove)(phy_device*phydev);
 	int(*soft_reset)(phy_device*phydev);
 	int(*config_init)(phy_device*phydev);
 	int(*config_aneg)(phy_device*phydev);
@@ -110,6 +111,7 @@ struct phy_device{
 	spinlock state_lock;
 	wait_queue state_wait;
 	atomic_t refs;
+	struct device*dev;
 	mii_bus*bus;
 	phy_driver*drv;
 	struct net_device*attached_dev;
@@ -136,6 +138,7 @@ struct phy_device{
 	bool fixed;
 	bool started;
 	bool stopping;
+	bool disconnecting;
 	bool suspended;
 	bool irq_registered;
 	bool interrupts_enabled;
@@ -148,7 +151,8 @@ extern int phy_driver_unregister(phy_driver*driver);
 extern phy_device*phy_device_create(mii_bus*bus,int addr,uint32_t phy_id);
 extern phy_device*phy_device_get(phy_device*phydev);
 extern void phy_device_put(phy_device*phydev);
-extern void phy_device_free(phy_device*phydev);
+/* Teardown failures leave the caller's ownership reference intact. */
+extern int phy_device_free(phy_device*phydev);
 extern int phy_read(phy_device*phydev,int reg);
 extern int phy_write(phy_device*phydev,int reg,uint16_t value);
 extern int phy_modify(phy_device*phydev,int reg,uint16_t clear,uint16_t set);
@@ -170,7 +174,7 @@ extern int phy_connect_direct(
 	struct net_device*dev,phy_device*phydev,
 	void(*adjust_link)(struct net_device*,phy_device*),phy_interface_t interface
 );
-extern void phy_disconnect(phy_device*phydev);
+extern int phy_disconnect(phy_device*phydev);
 extern phy_device*of_phy_connect(
 	struct device*mac,struct net_device*dev,mii_bus*bus,
 	void(*adjust_link)(struct net_device*,phy_device*)

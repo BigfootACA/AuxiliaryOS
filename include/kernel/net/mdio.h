@@ -11,12 +11,12 @@
 #include<stdlib.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/fdt.h>
-#include<kernel/atomic.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/of.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/atomic.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/of.h>
 
 #define PHY_MAX_ADDR 32
 #define MDIO_NAME_LEN 32
@@ -35,6 +35,9 @@ typedef struct mii_bus mii_bus;
 
 struct mii_bus{
 	mutex lock;
+	/* Serializes registration teardown without blocking MDIO transactions
+	 * needed while PHY workers are being stopped. */
+	mutex lifecycle_lock;
 	atomic_t refs;
 	struct device*parent;
 	void*private;
@@ -50,6 +53,7 @@ struct mii_bus{
 	struct phy_device*phy_map[PHY_MAX_ADDR];
 	mii_bus*next;
 	bool registered;
+	bool registering;
 	bool unregistering;
 };
 
@@ -58,6 +62,7 @@ extern mii_bus*mdiobus_get(mii_bus*bus);
 extern void mdiobus_put(mii_bus*bus);
 extern void mdiobus_free(mii_bus*bus);
 extern int mdiobus_register(mii_bus*bus);
+/* Failed PHY teardown leaves the bus/map ownership intact or resumable. */
 extern int mdiobus_unregister(mii_bus*bus);
 extern int mdiobus_read(mii_bus*bus,int addr,int reg);
 extern int mdiobus_write(mii_bus*bus,int addr,int reg,uint16_t value);
@@ -69,6 +74,10 @@ extern int mdiobus_modify(
 	mii_bus*bus,int addr,int reg,uint16_t clear,uint16_t set
 );
 extern mii_bus*mdiobus_find(const char*id);
+extern struct phy_device*mdiobus_find_phy_by_node_on_bus(
+	mii_bus*bus,const of_node*node
+);
 extern struct phy_device*mdiobus_find_phy_by_node(const of_node*node);
+extern struct phy_device*mdiobus_get_single_phy(mii_bus*bus);
 
 #endif

@@ -7,7 +7,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<stdlib.h>
-#include<kernel/netdevice.h>
+#include<kernel/net/netdevice.h>
 #include<kernel/net/phy.h>
 
 phy_device*fixed_phy_create(
@@ -15,7 +15,10 @@ phy_device*fixed_phy_create(
 	void(*adjust_link)(net_device*,phy_device*)
 ){
 	phy_device*phydev;
-	if(!dev||speed<=0){SETERR(EINVAL);return NULL;}
+	if(!dev||speed<=0){
+		SETERR(EINVAL);
+		return NULL;
+	}
 	if(!(phydev=zalloc(sizeof(*phydev))))return NULL;
 	mutex_init(&phydev->lock,"fixed-phy-control");
 	spinlock_init(&phydev->state_lock);
