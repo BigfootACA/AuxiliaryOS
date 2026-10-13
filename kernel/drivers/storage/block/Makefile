@@ -1,0 +1,11 @@
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/core.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/crypto.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-disk.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-registry.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-raw-io.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-partition.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/eltorito.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/ramdisk.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/virtio-block.c.o
+$(O)/kernel/drivers/storage/block/builtin.a: $(target-kernel-drivers-storage-block)
+target-kernel-drivers-storage += $(O)/kernel/drivers/storage/block/builtin.a

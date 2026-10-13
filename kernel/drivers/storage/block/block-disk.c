@@ -9,15 +9,24 @@
  */
 
 #define TAG "block"
-#include<kernel/block.h>
-#include<kernel/log.h>
-#include<kernel/vma.h>
+#include<kernel/storage/block.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/vma.h>
+#include"block-registry-private.h"
 
 static int disk_open(file*fo,void*data){
 	gendisk*d=data;
+	int r=0;
 	if(unlikely(!fo||!d))RET(EINVAL);
-	if(unlikely((fo->flags&FILE_WRITE)&&d->read_only))RET(EROFS);
-	if(unlikely((fo->flags&FILE_WRITE)&&blk_claimed(d)))RET(EBUSY);
+	if(unlikely((fo->flags&FILE_WRITE)&&blk_disk_read_only(d)))RET(EROFS);
+	if(unlikely((fo->flags&FILE_WRITE)&&blk_raw_write_protected(d)))RET(EBUSY);
+	spinlock_lock(&d->lifetime_lock);
+	if(unlikely(!d->registered||d->removing))r=ENODEV;
+	else if(unlikely(d->openers==UINT_MAX))r=EOVERFLOW;
+	else d->openers++;
+	spinlock_unlock(&d->lifetime_lock);
+	if(unlikely(r))return r;
 	fo->private=d;
 	fo->pos=0;
 	return 0;
@@ -73,9 +82,12 @@ static int disk_read(file*fo,void*buff,size_t len,size_t*done){
 
 static int disk_write(file*fo,const void*buff,size_t len,size_t*done){
 	gendisk*d=fo?fo->private:NULL;
-	if(unlikely(d&&d->read_only))RET(EROFS);
-	if(unlikely(d&&blk_claimed(d)))RET(EBUSY);
-	return disk_io(fo,(void*)buff,len,done,true);
+	unsigned char token;
+	int r;
+	if((r=blk_raw_write_begin(d,&token)))return r;
+	r=disk_io(fo,(void*)buff,len,done,true);
+	blk_raw_write_end(d,&token);
+	return r;
 }
 
 static int disk_ioctl(
@@ -87,13 +99,12 @@ static int disk_ioctl(
 	if(unlikely(!d||!mm||!result))RET(EINVAL);
 	switch(action){
 		case BLKROGET:
-			setting=d->read_only;
+			setting=blk_disk_read_only(d);
 			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
 		case BLKROSET:
 			if(unlikely(blk_claimed(d)))RET(EBUSY);
 			if(mm_copy_from_user(mm,&setting,value,sizeof(setting))!=0)RET(EFAULT);
-			d->read_only=setting!=0;
-			return 0;
+			return blk_disk_set_read_only(d,setting!=0);
 		case BLKSSZGET:
 			setting=d->logical_block_size?:BLOCK_SECTOR_SIZE;
 			return mm_copy_to_user(mm,value,&setting,sizeof(setting));
@@ -106,6 +117,13 @@ static int disk_ioctl(
 }
 
 static int disk_close(file*fo){
+	gendisk*d=fo?fo->private:NULL;
+	if(d){
+		spinlock_lock(&d->lifetime_lock);
+		WARN_ON(!d->openers);
+		if(d->openers)d->openers--;
+		spinlock_unlock(&d->lifetime_lock);
+	}
 	if(fo)fo->private=NULL;
 	return 0;
 }
@@ -129,14 +147,33 @@ static const file_operations disk_fops={
 int add_disk(gendisk*d){
 	int r,partition_result;
 	if(unlikely(!d||!d->name[0]||strlen(d->name)>=FILE_NAME_MAX))RET(EINVAL);
+	if(unlikely(d->registered||d->registry_registered))RET(EEXIST);
 	if(unlikely(!d->capacity||!d->queue||!d->ops||!d->ops->submit))RET(EINVAL);
 	if(!d->logical_block_size)d->logical_block_size=BLOCK_SECTOR_SIZE;
-	if(!d->parent)spinlock_init(&d->claim_lock);
 	if(unlikely(d->logical_block_size<BLOCK_SECTOR_SIZE||d->logical_block_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
+	if(d->capacity%(d->logical_block_size/BLOCK_SECTOR_SIZE))RET(EINVAL);
+	if(d->physical_block_size&&d->physical_block_size%d->logical_block_size)RET(EINVAL);
+	if(d->io_align>1&&(d->io_align&(d->io_align-1)))RET(EINVAL);
+	if(!d->parent){
+		spinlock_init(&d->claim_lock);
+		mutex_init(&d->raw_io_lock,"block-raw-io");
+		d->raw_owner=NULL;
+	}
+	spinlock_init(&d->lifetime_lock);
+	d->hardware_read_only|=d->read_only;
+	d->openers=0,d->in_flight=0,d->removing=false,d->remove_active=false;
 	r=devfs_register(
 		d->name,FILE_BLOCK,d->dev,
 		S_IRUSR|S_IWUSR|S_IRGRP|S_IROTH,&disk_fops,d
 	);
+	if(unlikely(r!=0)){
+		return r;
+	}
+	r=blk_registry_publish(d);
+	if(unlikely(r!=0)){
+		(void)devfs_unregister(d->name,FILE_BLOCK,d->dev);
+		return r;
+	}
 	/*
 	 * Partition registration is best effort, just as it is on Linux: a
 	 * usable whole-disk node must not disappear merely because sector zero
@@ -144,10 +181,67 @@ int add_disk(gendisk*d){
 	 * and their parent pointer keeps them out of the parser.
 	 */
 	if(r==0&&!d->parent){
-		partition_result=blk_parse_mbr(d);
+		partition_result=blk_parse_partitions(d);
 		if(partition_result!=0&&partition_result!=ENOENT)
-			log_debug("%s: partition scan failed: %s",d->name,
-				strerror(partition_result));
+			log_debug("%s: partition scan failed: %s",d->name,strerror(partition_result));
 	}
+	return r;
+}
+
+int del_disk(gendisk*d){
+	bool unpublish=false;
+	int first_error=0,r=0;
+	if(unlikely(!d))RET(EINVAL);
+	spinlock_lock(&d->lifetime_lock);
+	if(d->remove_active){
+		spinlock_unlock(&d->lifetime_lock);
+		RET(EBUSY);
+	}
+	d->remove_active=true;
+	if(d->registered&&(d->openers||d->in_flight||blk_claimed(d))){
+		d->remove_active=false;
+		spinlock_unlock(&d->lifetime_lock);
+		RET(EBUSY);
+	}
+	if(d->registered){
+		d->removing=true;
+		unpublish=true;
+	}
+	spinlock_unlock(&d->lifetime_lock);
+	/* Partitions own independent devfs entries and lifetime counters. */
+	for(unsigned i=0;i<BLOCK_MAX_PARTITIONS;i++){
+		gendisk*p=d->partitions[i];
+		if(!p)continue;
+		r=del_disk(p);
+		if(!r){
+			d->partitions[i]=NULL;
+			free(p);
+		}
+		else if(!first_error)first_error=r;
+	}
+	if(unpublish){
+		r=devfs_unregister(d->name,FILE_BLOCK,d->dev);
+		spinlock_lock(&d->lifetime_lock);
+		if(!r)d->registered=false;
+		else if(r!=EBUSY)d->removing=false;
+		spinlock_unlock(&d->lifetime_lock);
+		if(r){
+			spinlock_lock(&d->lifetime_lock);
+			d->remove_active=false;
+			spinlock_unlock(&d->lifetime_lock);
+			if(first_error)return first_error;
+			return r;
+		}
+	}
+	spinlock_lock(&d->lifetime_lock);
+	if(!d->registered&&d->removing){
+		if(d->openers||d->in_flight)r=EBUSY;
+		else d->removing=false,r=0;
+	}else if(d->registered&&d->removing)r=EBUSY;
+	else if(!d->registered)r=0;
+	d->remove_active=false;
+	spinlock_unlock(&d->lifetime_lock);
+	if(!r)blk_registry_remove(d);
+	if(first_error)return first_error;
 	return r;
 }

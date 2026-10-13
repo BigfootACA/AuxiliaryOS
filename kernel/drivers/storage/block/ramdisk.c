@@ -8,7 +8,7 @@
  *
  */
 
-#include<kernel/block.h>
+#include<kernel/storage/block.h>
 
 typedef struct ramdisk{
 	gendisk disk;
@@ -40,9 +40,18 @@ static int ramdisk_flush(gendisk*d){
 	return 0;
 }
 
+static int ramdisk_reset(gendisk*d,bool extended_verify){
+	ramdisk*rd=d?d->private:NULL;
+	if(!rd||!rd->data)RET(EINVAL);
+	/* RAM has no command engine or volatile device cache to reset. */
+	if(extended_verify&&rd->disk.capacity!=rd->bytes/BLOCK_SECTOR_SIZE)RET(EIO);
+	return 0;
+}
+
 static const block_device_operations ramdisk_ops={
 	.submit=ramdisk_submit,
 	.flush=ramdisk_flush,
+	.reset=ramdisk_reset,
 };
 
 int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out){
@@ -60,6 +69,7 @@ int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out){
 	rd->disk.dev=dev;
 	rd->disk.capacity=bytes/BLOCK_SECTOR_SIZE;
 	rd->disk.logical_block_size=BLOCK_SECTOR_SIZE;
+	rd->disk.physical_block_size=BLOCK_SECTOR_SIZE;
 	rd->disk.queue=&rd->queue;
 	rd->disk.ops=&ramdisk_ops;
 	rd->disk.private=rd;

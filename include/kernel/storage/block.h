@@ -1,0 +1,321 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Linux-style block device interface
+ *
+ */
+
+#ifndef _KERNEL_BLOCK_H
+#define _KERNEL_BLOCK_H
+#include<assert.h>
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<sys/stat.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/fs/devtmpfs.h>
+#include<kernel/storage/block-partition.h>
+#ifdef __cplusplus
+extern "C"{
+#endif
+
+#define BLOCK_SECTOR_SIZE 512U
+#define BLOCK_LEGACY_PARTITIONS 15U
+#define BLOCK_MAX_PARTITIONS 128U
+#define BLOCK_EXTENDED_MAJOR 259U
+#define BLKROGET 0x125EU
+#define BLKROSET 0x125DU
+#define BLKSSZGET 0x1268U
+#define BLKGETSIZE64 0x80081272U
+
+#define BLK_CRYPTO_MAX_RAW_KEY_SIZE 64U
+#define BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE 128U
+#define BLK_CRYPTO_MAX_ANY_KEY_SIZE BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE
+#define BLK_CRYPTO_SW_SECRET_SIZE 32U
+#define BLK_CRYPTO_MAX_IV_SIZE 32U
+#define BLK_CRYPTO_DUN_ARRAY_SIZE (BLK_CRYPTO_MAX_IV_SIZE/sizeof(uint64_t))
+
+typedef uint64_t sector_t;
+typedef struct bio_vec bio_vec;
+typedef struct bio bio;
+typedef struct request request;
+typedef struct request_queue request_queue;
+typedef struct gendisk gendisk;
+typedef struct block_device_operations block_device_operations;
+typedef struct blk_crypto_config blk_crypto_config;
+typedef struct blk_crypto_key blk_crypto_key;
+typedef struct bio_crypt_ctx bio_crypt_ctx;
+typedef struct blk_crypto_keyslot blk_crypto_keyslot;
+typedef struct blk_crypto_profile blk_crypto_profile;
+typedef struct blk_crypto_ll_ops blk_crypto_ll_ops;
+typedef void(*bio_end_io_t)(bio*bio);
+
+typedef enum bio_op{
+	BIO_READ,
+	BIO_WRITE,
+	BIO_FLUSH,
+	BIO_RESET,
+}bio_op;
+
+typedef enum blk_crypto_mode_num{
+	BLK_ENCRYPTION_MODE_INVALID,
+	BLK_ENCRYPTION_MODE_AES_256_XTS,
+	BLK_ENCRYPTION_MODE_MAX,
+}blk_crypto_mode_num;
+
+typedef enum blk_crypto_key_type{
+	BLK_CRYPTO_KEY_TYPE_RAW=BIT(0),
+	BLK_CRYPTO_KEY_TYPE_HW_WRAPPED=BIT(1),
+}blk_crypto_key_type;
+
+struct blk_crypto_config{
+	blk_crypto_mode_num crypto_mode;
+	unsigned data_unit_size;
+	unsigned dun_bytes;
+	blk_crypto_key_type key_type;
+};
+
+struct blk_crypto_key{
+	blk_crypto_config crypto_cfg;
+	unsigned data_unit_size_bits;
+	unsigned size;
+	uint8_t bytes[BLK_CRYPTO_MAX_ANY_KEY_SIZE];
+};
+
+struct bio_crypt_ctx{
+	const blk_crypto_key*bc_key;
+	uint64_t bc_dun[BLK_CRYPTO_DUN_ARRAY_SIZE];
+};
+
+struct blk_crypto_ll_ops{
+	int(*keyslot_program)(
+		blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
+	);
+	int(*keyslot_evict)(
+		blk_crypto_profile*profile,const blk_crypto_key*key,unsigned slot
+	);
+	int(*derive_sw_secret)(
+		blk_crypto_profile*profile,const uint8_t*eph_key,size_t eph_key_size,
+		uint8_t sw_secret[BLK_CRYPTO_SW_SECRET_SIZE]
+	);
+	int(*import_key)(
+		blk_crypto_profile*profile,const uint8_t*raw_key,size_t raw_key_size,
+		uint8_t lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+	);
+	int(*generate_key)(
+		blk_crypto_profile*profile,
+		uint8_t lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+	);
+	int(*prepare_key)(
+		blk_crypto_profile*profile,const uint8_t*lt_key,size_t lt_key_size,
+		uint8_t eph_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+	);
+};
+
+struct blk_crypto_profile{
+	/* Driver-owned capability and hardware operation fields. */
+	blk_crypto_ll_ops ll_ops;
+	unsigned max_dun_bytes_supported;
+	unsigned key_types_supported;
+	unsigned modes_supported[BLK_ENCRYPTION_MODE_MAX];
+	void*private;
+	/* Core-owned fields. */
+	mutex lock;
+	completion idle_slots;
+	blk_crypto_keyslot*slots;
+	unsigned num_slots;
+	unsigned active_users;
+	uint64_t use_sequence;
+	bool initialized;
+	bool destroying;
+};
+
+struct bio_vec{
+	void*data;
+	size_t len;
+};
+
+struct bio{
+	gendisk*disk;
+	sector_t sector;
+	bio_op op;
+	bio_vec*vecs;
+	size_t vec_count;
+	size_t bytes;
+	int status;
+	completion done;
+	bio_end_io_t end_io;
+	void*private;
+	bio_crypt_ctx*crypt_ctx;
+	/* Set by the block core only while the request is dispatched. */
+	blk_crypto_keyslot*crypt_keyslot;
+	/* Meaningful only for BIO_RESET. */
+	bool extended_verify;
+};
+
+struct request{
+	bio*bio;
+	request*next;
+	completion done;
+	bio_crypt_ctx*crypt_ctx;
+	blk_crypto_keyslot*crypt_keyslot;
+};
+
+struct request_queue{
+	spinlock lock;
+	request*head;
+	request*tail;
+	bool active;
+	blk_crypto_profile*crypto_profile;
+};
+
+struct block_device_operations{
+	int(*submit)(gendisk*disk,bio*bio);
+	int(*flush)(gendisk*disk);
+	/* Executed in request-queue order, never synthesized from flush. */
+	int(*reset)(gendisk*disk,bool extended_verify);
+};
+
+struct gendisk{
+	char name[FILE_NAME_MAX];
+	char part_label[FILE_NAME_MAX];
+	dev_t dev;
+	sector_t capacity;
+	sector_t start_sector;
+	unsigned logical_block_size;
+	/* Zero physical geometry means the driver has not reported it. */
+	unsigned physical_block_size;
+	unsigned io_align;
+	unsigned minimum_io_size;
+	unsigned optimal_io_size;
+	unsigned alignment_offset;
+	bool read_only;
+	bool hardware_read_only;
+	bool removable;
+	bool no_media;
+	bool write_caching;
+	blk_partition_info partition;
+	request_queue*queue;
+	const block_device_operations*ops;
+	void*private;
+	gendisk*parent;
+	gendisk*partitions[BLOCK_MAX_PARTITIONS];
+	/* Claims are kept on the whole-disk ancestor and cover its partitions. */
+	spinlock claim_lock;
+	void*claim_holder;
+	unsigned claim_count;
+	unsigned shared_claim_count;
+	mutex raw_io_lock;
+	/* Protected by claim_lock, separate from persistent filesystem claims. */
+	void*raw_owner;
+	/* Protects publication and open/request users during hot removal. */
+	spinlock lifetime_lock;
+	unsigned openers;
+	unsigned in_flight;
+	bool registered;
+	bool registry_registered;
+	bool removing;
+	bool remove_active;
+	uint64_t registry_id;
+	uint64_t media_generation;
+	list registry_node;
+};
+
+extern void blk_queue_init(request_queue*queue);
+extern void bio_endio(bio*bio,int status);
+extern int submit_bio(bio*bio);
+extern int blk_crypto_init_key(
+	blk_crypto_key*key,const uint8_t*key_bytes,size_t key_size,
+	blk_crypto_key_type key_type,blk_crypto_mode_num crypto_mode,
+	unsigned dun_bytes,unsigned data_unit_size
+);
+extern int bio_crypt_set_ctx(
+	bio*bio,const blk_crypto_key*key,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]
+);
+extern void bio_crypt_free_ctx(bio*bio);
+extern int bio_crypt_clone_ctx(bio*dst,const bio*src);
+extern void blk_crypto_dun_increment(
+	uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE],uint64_t increment);
+extern int bio_crypt_ctx_advance(bio_crypt_ctx*ctx,size_t bytes);
+extern bool bio_crypt_dun_is_contiguous(
+	const bio_crypt_ctx*ctx,size_t bytes,
+	const uint64_t next_dun[BLK_CRYPTO_DUN_ARRAY_SIZE]
+);
+extern bool blk_crypto_config_supported(
+	const blk_crypto_profile*profile,const blk_crypto_config*config
+);
+extern void blk_crypto_intersect_capabilities(
+	blk_crypto_profile*parent,const blk_crypto_profile*child
+);
+extern bool blk_crypto_has_capabilities(
+	const blk_crypto_profile*target,const blk_crypto_profile*reference
+);
+extern void blk_crypto_update_capabilities(
+	blk_crypto_profile*dst,const blk_crypto_profile*src
+);
+extern int blk_crypto_profile_init(
+	blk_crypto_profile*profile,unsigned num_slots
+);
+/* EBUSY and hardware errors leave the profile intact for a later retry. */
+extern int blk_crypto_profile_destroy(blk_crypto_profile*profile);
+extern int blk_crypto_get_keyslot(
+	blk_crypto_profile*profile,const blk_crypto_key*key,blk_crypto_keyslot**slot
+);
+extern void blk_crypto_put_keyslot(blk_crypto_keyslot*slot);
+extern unsigned blk_crypto_keyslot_index(const blk_crypto_keyslot*slot);
+extern int blk_crypto_evict_key(
+	blk_crypto_profile*profile,const blk_crypto_key*key
+);
+extern int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile);
+extern int blk_crypto_derive_sw_secret(
+	blk_crypto_profile*profile,const uint8_t*eph_key,size_t eph_key_size,
+	uint8_t sw_secret[BLK_CRYPTO_SW_SECRET_SIZE]
+);
+/* Wrapped-key transforms return the generated blob size on success. */
+extern int blk_crypto_import_key(
+	blk_crypto_profile*profile,const uint8_t*raw_key,size_t raw_key_size,
+	uint8_t lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+);
+extern int blk_crypto_generate_key(
+	blk_crypto_profile*profile,uint8_t lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+);
+extern int blk_crypto_prepare_key(
+	blk_crypto_profile*profile,const uint8_t*lt_key,size_t lt_key_size,
+	uint8_t eph_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+);
+extern int blk_read(gendisk*disk,sector_t sector,void*data,size_t bytes);
+extern int blk_write(gendisk*disk,sector_t sector,const void*data,size_t bytes);
+extern int blk_flush(gendisk*disk);
+extern int blk_reset(gendisk*disk,bool extended_verify);
+extern int blk_claim(gendisk*disk,void*holder);
+extern void blk_release(gendisk*disk,void*holder);
+extern int blk_claim_shared(gendisk*disk);
+extern void blk_release_shared(gendisk*disk);
+extern bool blk_claimed(gendisk*disk);
+extern gendisk*blk_disk_get_by_name(const char*name);
+extern gendisk*blk_disk_get_by_partlabel(const char*label);
+extern void blk_disk_put(gendisk*disk);
+extern int add_disk(gendisk*disk);
+/* Unpublish a disk and its partitions. EBUSY is retryable after users drain. */
+extern int del_disk(gendisk*disk);
+extern int blk_disk_enter_io(gendisk*disk);
+extern void blk_disk_exit_io(gendisk*disk);
+extern int blk_parse_partitions(gendisk*disk);
+extern int ramdisk_create(const char*name,dev_t dev,size_t bytes,gendisk**out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

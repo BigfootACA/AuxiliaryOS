@@ -1,0 +1,493 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ * Inline encryption profile and keyslot management
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/storage/block.h>
+#include<kernel/core/kernel.h>
+
+struct blk_crypto_keyslot{
+	blk_crypto_profile*profile;
+	const blk_crypto_key*key;
+	unsigned index;
+	unsigned refs;
+	uint64_t last_used;
+	bool programmed;
+};
+
+static bool is_power_of_two(unsigned value){
+	return value&&!(value&(value-1));
+}
+
+static unsigned order_base_2(unsigned value){
+	unsigned order=0;
+	while(value>1)value>>=1,order++;
+	return order;
+}
+
+static bool key_valid(const blk_crypto_key*key){
+	const blk_crypto_config*cfg;
+	bool invalid;
+	if(!key)return false;
+	cfg=&key->crypto_cfg;
+	invalid=cfg->crypto_mode!=BLK_ENCRYPTION_MODE_AES_256_XTS||!cfg->dun_bytes||cfg->dun_bytes>16;
+	invalid|=!is_power_of_two(cfg->data_unit_size)||key->data_unit_size_bits!=order_base_2(cfg->data_unit_size);
+	if(invalid)return false;
+	switch(cfg->key_type){
+		case BLK_CRYPTO_KEY_TYPE_RAW:
+			return key->size==BLK_CRYPTO_MAX_RAW_KEY_SIZE;
+		case BLK_CRYPTO_KEY_TYPE_HW_WRAPPED:
+			return key->size>=32&&
+				key->size<=BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE;
+		default:return false;
+	}
+}
+
+static bool dun_fits(const blk_crypto_config*cfg,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]){
+	unsigned limbs,rem;
+	if(!cfg||!dun||!cfg->dun_bytes||cfg->dun_bytes>BLK_CRYPTO_MAX_IV_SIZE)return false;
+	limbs=(cfg->dun_bytes+sizeof(uint64_t)-1)/sizeof(uint64_t);
+	rem=cfg->dun_bytes%sizeof(uint64_t);
+	if(rem&&dun[limbs-1]>>(rem*8))return false;
+	for(unsigned i=limbs;i<BLK_CRYPTO_DUN_ARRAY_SIZE;i++)
+		if(dun[i])return false;
+	return true;
+}
+
+static bool dun_add(uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE],uint64_t add){
+	for(unsigned i=0;add&&i<BLK_CRYPTO_DUN_ARRAY_SIZE;i++){
+		uint64_t old=dun[i];
+		dun[i]+=add;
+		add=dun[i]<old;
+	}
+	return add==0;
+}
+
+void blk_crypto_dun_increment(uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE],uint64_t increment){
+	if(dun)(void)dun_add(dun,increment);
+}
+
+int blk_crypto_init_key(
+	blk_crypto_key*key,const uint8_t*bytes,size_t size,blk_crypto_key_type type,
+	blk_crypto_mode_num mode,unsigned dun_bytes,unsigned data_unit_size
+){
+	unsigned bits;
+	if(unlikely(!key))RET(EINVAL);
+	memzero(key,sizeof(*key));
+	if(unlikely(!bytes||mode!=BLK_ENCRYPTION_MODE_AES_256_XTS||!dun_bytes||dun_bytes>16||!is_power_of_two(data_unit_size)))RET(EINVAL);
+	switch(type){
+		case BLK_CRYPTO_KEY_TYPE_RAW:
+			if(unlikely(size!=BLK_CRYPTO_MAX_RAW_KEY_SIZE))RET(EINVAL);
+			break;
+		case BLK_CRYPTO_KEY_TYPE_HW_WRAPPED:
+			if(unlikely(size<32||size>BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE))
+				RET(EINVAL);
+			break;
+		default:RET(EINVAL);
+	}
+	bits=order_base_2(data_unit_size);
+	key->crypto_cfg=(blk_crypto_config){
+		.crypto_mode=mode,
+		.data_unit_size=data_unit_size,
+		.dun_bytes=dun_bytes,
+		.key_type=type,
+	};
+	key->data_unit_size_bits=bits,key->size=(unsigned)size;
+	memcpy(key->bytes,bytes,size);
+	return 0;
+}
+
+int bio_crypt_set_ctx(bio*b,const blk_crypto_key*key,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]){
+	bio_crypt_ctx*ctx;
+	if(unlikely(!b||!key_valid(key)||!dun))RET(EINVAL);
+	if(unlikely(b->crypt_ctx))RET(EEXIST);
+	if(unlikely(!dun_fits(&key->crypto_cfg,dun)))RET(EOVERFLOW);
+	if(unlikely(!(ctx=malloc(sizeof(*ctx)))))RET(ENOMEM);
+	ctx->bc_key=key;
+	memcpy(ctx->bc_dun,dun,sizeof(ctx->bc_dun));
+	b->crypt_ctx=ctx;
+	return 0;
+}
+
+void bio_crypt_free_ctx(bio*b){
+	if(unlikely(!b||!b->crypt_ctx))return;
+	memzero(b->crypt_ctx,sizeof(*b->crypt_ctx));
+	free(b->crypt_ctx),b->crypt_ctx=NULL;
+}
+
+int bio_crypt_clone_ctx(bio*dst,const bio*src){
+	bio_crypt_ctx*ctx;
+	if(unlikely(!dst||!src||dst->crypt_ctx))RET(EINVAL);
+	if(!src->crypt_ctx)return 0;
+	if(unlikely(!(ctx=malloc(sizeof(*ctx)))))RET(ENOMEM);
+	*ctx=*src->crypt_ctx,dst->crypt_ctx=ctx;
+	return 0;
+}
+
+int bio_crypt_ctx_advance(bio_crypt_ctx*ctx,size_t bytes){
+	uint64_t units;
+	unsigned size;
+	if(unlikely(!ctx||!key_valid(ctx->bc_key)))RET(EINVAL);
+	size=ctx->bc_key->crypto_cfg.data_unit_size;
+	if(unlikely(bytes%size))RET(EINVAL);
+	units=bytes/size;
+	if(unlikely(!dun_add(ctx->bc_dun,units)||!dun_fits(&ctx->bc_key->crypto_cfg,ctx->bc_dun)))RET(EOVERFLOW);
+	return 0;
+}
+
+bool bio_crypt_dun_is_contiguous(const bio_crypt_ctx*ctx,size_t bytes,const uint64_t next[BLK_CRYPTO_DUN_ARRAY_SIZE]){
+	bio_crypt_ctx advanced;
+	if(unlikely(!ctx||!next))return false;
+	advanced=*ctx;
+	return bio_crypt_ctx_advance(&advanced,bytes)==0&&
+		!memcmp(advanced.bc_dun,next,sizeof(advanced.bc_dun));
+}
+
+bool blk_crypto_config_supported(const blk_crypto_profile*profile,const blk_crypto_config*cfg){
+	if(unlikely(!profile||!profile->initialized||profile->destroying||!cfg))return false;
+	if(unlikely(cfg->crypto_mode<=BLK_ENCRYPTION_MODE_INVALID||cfg->crypto_mode>=BLK_ENCRYPTION_MODE_MAX))return false;
+	if(unlikely(!is_power_of_two(cfg->data_unit_size)||!cfg->dun_bytes))return false;
+	return !!(profile->modes_supported[cfg->crypto_mode]&cfg->data_unit_size)&&
+		profile->max_dun_bytes_supported>=cfg->dun_bytes&&
+		!!(profile->key_types_supported&cfg->key_type);
+}
+
+void blk_crypto_intersect_capabilities(blk_crypto_profile*parent,const blk_crypto_profile*child){
+	if(unlikely(!parent))return;
+	if(!child){
+		parent->max_dun_bytes_supported=0;
+		parent->key_types_supported=0;
+		memzero(parent->modes_supported,sizeof(parent->modes_supported));
+		return;
+	}
+	parent->max_dun_bytes_supported=MIN(parent->max_dun_bytes_supported,child->max_dun_bytes_supported);
+	parent->key_types_supported&=child->key_types_supported;
+	for(unsigned i=0;i<BLK_ENCRYPTION_MODE_MAX;i++)
+		parent->modes_supported[i]&=child->modes_supported[i];
+}
+
+bool blk_crypto_has_capabilities(const blk_crypto_profile*target,const blk_crypto_profile*reference){
+	if(unlikely(!target||!reference))return false;
+	if(unlikely(target->max_dun_bytes_supported<reference->max_dun_bytes_supported))return false;
+	if(unlikely(reference->key_types_supported&~target->key_types_supported))return false;
+	for(unsigned i=0;i<BLK_ENCRYPTION_MODE_MAX;i++)
+		if(reference->modes_supported[i]&~target->modes_supported[i])return false;
+	return true;
+}
+
+void blk_crypto_update_capabilities(blk_crypto_profile*dst,const blk_crypto_profile*src){
+	if(unlikely(!dst||!src))return;
+	dst->max_dun_bytes_supported=src->max_dun_bytes_supported;
+	dst->key_types_supported=src->key_types_supported;
+	memcpy(dst->modes_supported,src->modes_supported,sizeof(dst->modes_supported));
+}
+
+int blk_crypto_profile_init(blk_crypto_profile*profile,unsigned num_slots){
+	blk_crypto_keyslot*slots=NULL;
+	if(unlikely(!profile))RET(EINVAL);
+	memzero(profile,sizeof(*profile));
+	mutex_init(&profile->lock,"blk-crypto-profile");
+	completion_init(&profile->idle_slots,"blk-crypto-idle-slot");
+	if(num_slots){
+		if(unlikely(num_slots>SIZE_MAX/sizeof(*slots)))RET(EOVERFLOW);
+		if(unlikely(!(slots=zalloc((size_t)num_slots*sizeof(*slots)))))RET(ENOMEM);
+		for(unsigned i=0;i<num_slots;i++)
+			slots[i].profile=profile,slots[i].index=i;
+	}
+	profile->slots=slots,profile->num_slots=num_slots;
+	profile->initialized=true;
+	return 0;
+}
+
+unsigned blk_crypto_keyslot_index(const blk_crypto_keyslot*slot){
+	if(slot)return slot->index;
+	return UINT_MAX;
+}
+
+static void clear_stale_idle_events(blk_crypto_profile*profile){
+	for(unsigned i=0;i<profile->num_slots;i++)
+		if(!profile->slots[i].refs)return;
+	completion_reinit(&profile->idle_slots);
+}
+
+int blk_crypto_get_keyslot(blk_crypto_profile*profile,const blk_crypto_key*key,blk_crypto_keyslot**result){
+	blk_crypto_keyslot*slot,*idle;
+	int r;
+	if(unlikely(!profile||!result||!key_valid(key)))RET(EINVAL);
+	*result=NULL;
+	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+	if(unlikely(!profile->initialized||profile->destroying)){
+		mutex_unlock(&profile->lock);
+		RET(ENODEV);
+	}
+	if(unlikely(profile->active_users==UINT_MAX)){
+		mutex_unlock(&profile->lock);
+		RET(EOVERFLOW);
+	}
+	profile->active_users++;
+	for(;;){
+		if(unlikely(!profile->initialized||profile->destroying)){
+			r=ENODEV;
+			goto done;
+		}
+		if(unlikely(!blk_crypto_config_supported(profile,&key->crypto_cfg))){
+			r=ENOTSUP;
+			goto done;
+		}
+		if(!profile->num_slots){
+			r=0;
+			goto done;
+		}
+		for(unsigned i=0;i<profile->num_slots;i++){
+			slot=&profile->slots[i];
+			if(slot->programmed&&slot->key==key){
+				if(unlikely(slot->refs==UINT_MAX)){
+					r=EOVERFLOW;
+					goto done;
+				}
+				slot->refs++,*result=slot;
+				clear_stale_idle_events(profile);
+				r=0;
+				goto done;
+			}
+		}
+		idle=NULL;
+		for(unsigned i=0;i<profile->num_slots;i++){
+			slot=&profile->slots[i];
+			if(slot->refs)continue;
+			if(slot->key==key){
+				idle=slot;
+				break;
+			}
+			if(!idle||slot->last_used<idle->last_used)idle=slot;
+		}
+		if(!idle){
+			mutex_unlock(&profile->lock);
+			r=wait_for_completion(&profile->idle_slots);
+			(void)mutex_lock_uninterruptible(&profile->lock);
+			if(unlikely(r))goto done;
+			continue;
+		}
+		if(unlikely(!profile->ll_ops.keyslot_program)){
+			r=ENOTSUP;
+			goto done;
+		}
+		r=profile->ll_ops.keyslot_program(profile,key,idle->index);
+		if(unlikely(r)){
+			idle->key=key,idle->programmed=false;
+			complete(&profile->idle_slots);
+			goto done;
+		}
+		idle->key=key,idle->programmed=true,idle->refs=1;
+		idle->last_used=++profile->use_sequence,*result=idle;
+		clear_stale_idle_events(profile);
+		r=0;
+		goto done;
+	}
+done:
+	profile->active_users--;
+	mutex_unlock(&profile->lock);
+	return r;
+}
+
+void blk_crypto_put_keyslot(blk_crypto_keyslot*slot){
+	blk_crypto_profile*profile;
+	bool idle;
+	if(unlikely(!slot||!(profile=slot->profile)))return;
+	if(unlikely(mutex_lock_uninterruptible(&profile->lock)!=0))return;
+	if(WARN_ON(!slot->refs)){
+		mutex_unlock(&profile->lock);
+		return;
+	}
+	slot->refs--;
+	idle=!slot->refs;
+	if(idle)slot->last_used=++profile->use_sequence;
+	if(idle)complete(&profile->idle_slots);
+	mutex_unlock(&profile->lock);
+}
+
+int blk_crypto_evict_key(blk_crypto_profile*profile,const blk_crypto_key*key){
+	int r=0;
+	if(unlikely(!profile||!key))RET(EINVAL);
+	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+	if(unlikely(!profile->initialized||profile->destroying)){
+		r=ENODEV;
+		goto out;
+	}
+	if(!profile->num_slots){
+		if(profile->ll_ops.keyslot_evict)
+			r=profile->ll_ops.keyslot_evict(profile,key,UINT_MAX);
+		goto out;
+	}
+	for(unsigned i=0;i<profile->num_slots;i++){
+		blk_crypto_keyslot*slot=&profile->slots[i];
+		if(slot->key!=key)continue;
+		if(slot->refs){
+			r=EBUSY;
+			break;
+		}
+		if(!profile->ll_ops.keyslot_evict){
+			r=ENOTSUP;
+			break;
+		}
+		if((r=profile->ll_ops.keyslot_evict(profile,key,slot->index))!=0)break;
+		slot->key=NULL,slot->programmed=false;
+		break;
+	}
+out:
+	mutex_unlock(&profile->lock);
+	return r;
+}
+
+int blk_crypto_reprogram_all_keys(blk_crypto_profile*profile){
+	int first=0,r;
+	if(unlikely(!profile))RET(EINVAL);
+	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+	if(unlikely(!profile->initialized||profile->destroying)){
+		first=ENODEV;
+		goto out;
+	}
+	if(profile->num_slots&&!profile->ll_ops.keyslot_program){
+		first=ENOTSUP;
+		goto out;
+	}
+	for(unsigned i=0;i<profile->num_slots;i++)if(profile->slots[i].refs){
+		first=EBUSY;
+		goto out;
+	}
+	for(unsigned i=0;i<profile->num_slots;i++)
+		if(profile->slots[i].key)profile->slots[i].programmed=false;
+	for(unsigned i=0;i<profile->num_slots;i++){
+		blk_crypto_keyslot*slot=&profile->slots[i];
+		if(!slot->key)continue;
+		r=profile->ll_ops.keyslot_program(profile,slot->key,slot->index);
+		if(r){
+			if(!first)first=r;
+		}
+		else slot->programmed=true;
+	}
+out:
+	mutex_unlock(&profile->lock);
+	return first;
+}
+
+int blk_crypto_profile_destroy(blk_crypto_profile*profile){
+	int first=0,r;
+	if(!profile)return 0;
+	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+	if(!profile->initialized){
+		mutex_unlock(&profile->lock);
+		return 0;
+	}
+	profile->destroying=true;
+	complete_all(&profile->idle_slots);
+	if(profile->active_users){
+		mutex_unlock(&profile->lock);
+		RET(EBUSY);
+	}
+	for(unsigned i=0;i<profile->num_slots;i++)if(profile->slots[i].refs){
+		mutex_unlock(&profile->lock);
+		RET(EBUSY);
+	}
+	for(unsigned i=0;i<profile->num_slots;i++){
+		blk_crypto_keyslot*slot=&profile->slots[i];
+		if(!slot->key)continue;
+		if(!profile->ll_ops.keyslot_evict)r=ENOTSUP;
+		else r=profile->ll_ops.keyslot_evict(profile,slot->key,slot->index);
+		if(r){
+			if(!first)first=r;
+			continue;
+		}
+		slot->key=NULL,slot->programmed=false;
+	}
+	if(first){
+		mutex_unlock(&profile->lock);
+		return first;
+	}
+	free(profile->slots),profile->slots=NULL,profile->num_slots=0;
+	memzero(&profile->ll_ops,sizeof(profile->ll_ops));
+	memzero(profile->modes_supported,sizeof(profile->modes_supported));
+	profile->max_dun_bytes_supported=0,profile->key_types_supported=0;
+	profile->private=NULL,profile->initialized=false,profile->destroying=false;
+	mutex_unlock(&profile->lock);
+	return 0;
+}
+
+int blk_crypto_derive_sw_secret(
+	blk_crypto_profile*profile,const uint8_t*eph_key,size_t eph_key_size,
+	uint8_t secret[BLK_CRYPTO_SW_SECRET_SIZE]
+){
+	int r;
+	if(unlikely(!profile||!eph_key||!eph_key_size||eph_key_size>BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE||!secret))RET(EINVAL);
+	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+	if(unlikely(!profile->initialized||profile->destroying))r=ENODEV;
+	else if(!(profile->key_types_supported&BLK_CRYPTO_KEY_TYPE_HW_WRAPPED)||!profile->ll_ops.derive_sw_secret)r=ENOTSUP;
+	else r=profile->ll_ops.derive_sw_secret(profile,eph_key,eph_key_size,secret);
+	mutex_unlock(&profile->lock);
+	return r;
+}
+
+static int wrapped_op_enter(blk_crypto_profile*profile){
+	int r;
+	if(unlikely(!profile))return EINVAL;
+	if(unlikely((r=mutex_lock(&profile->lock))!=0))return r;
+	if(unlikely(!profile->initialized||profile->destroying)){
+		mutex_unlock(&profile->lock);
+		return ENODEV;
+	}
+	if(unlikely(!(profile->key_types_supported&
+		BLK_CRYPTO_KEY_TYPE_HW_WRAPPED))){
+		mutex_unlock(&profile->lock);
+		return ENOTSUP;
+	}
+	return 0;
+}
+
+int blk_crypto_import_key(
+	blk_crypto_profile*profile,const uint8_t*raw_key,size_t raw_key_size,
+	uint8_t lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+){
+	int r;
+	if(unlikely(!raw_key||raw_key_size!=BLK_CRYPTO_MAX_RAW_KEY_SIZE||!lt_key))
+		RET(EINVAL);
+	if(unlikely((r=wrapped_op_enter(profile))!=0))return r;
+	if(profile->ll_ops.import_key)
+		r=profile->ll_ops.import_key(profile,raw_key,raw_key_size,lt_key);
+	else r=ENOTSUP;
+	mutex_unlock(&profile->lock);
+	return r;
+}
+
+int blk_crypto_generate_key(blk_crypto_profile*profile,uint8_t lt_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]){
+	int r;
+	if(unlikely(!lt_key))RET(EINVAL);
+	if(unlikely((r=wrapped_op_enter(profile))!=0))return r;
+	if(profile->ll_ops.generate_key)r=profile->ll_ops.generate_key(profile,lt_key);
+	else r=ENOTSUP;
+	mutex_unlock(&profile->lock);
+	return r;
+}
+
+int blk_crypto_prepare_key(
+	blk_crypto_profile*profile,const uint8_t*lt_key,size_t lt_key_size,
+	uint8_t eph_key[BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE]
+){
+	int r;
+	if(unlikely(!lt_key||!lt_key_size||lt_key_size>BLK_CRYPTO_MAX_HW_WRAPPED_KEY_SIZE||!eph_key))RET(EINVAL);
+	if(unlikely((r=wrapped_op_enter(profile))!=0))return r;
+	if(profile->ll_ops.prepare_key)
+		r=profile->ll_ops.prepare_key(profile,lt_key,lt_key_size,eph_key);
+	else r=ENOTSUP;
+	mutex_unlock(&profile->lock);
+	return r;
+}
