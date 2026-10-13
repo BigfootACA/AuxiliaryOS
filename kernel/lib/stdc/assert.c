@@ -4,12 +4,12 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<stddef.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
 #include<value.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/cmdline.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/cmdline.h>
 
 static bool assert_panic=true;
 REGISTER_EARLY_CMDLINE(assert){

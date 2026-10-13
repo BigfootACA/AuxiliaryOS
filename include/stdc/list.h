@@ -12,6 +12,10 @@
 
 #ifndef _LIST_H
 #define _LIST_H
+
+#include<stddef.h>
+#include<stdint.h>
+
 #ifdef __cplusplus
 extern "C"{
 #endif

@@ -35,38 +35,23 @@ struct i2c_rdwr_ioctl_data{
 #define I2C_RDWR_IOCTL_MAX_MSGS 42
 #define I2C_RDRW_IOCTL_MAX_MSGS I2C_RDWR_IOCTL_MAX_MSGS
 
-static_assert(offsetof(struct i2c_smbus_ioctl_data,read_write)==0,
-	"i2c_smbus_ioctl_data read_write offset mismatch");
-static_assert(offsetof(struct i2c_smbus_ioctl_data,command)==1,
-	"i2c_smbus_ioctl_data command offset mismatch");
-static_assert(offsetof(struct i2c_smbus_ioctl_data,size)==4,
-	"i2c_smbus_ioctl_data size offset mismatch");
-static_assert(offsetof(struct i2c_smbus_ioctl_data,data)==8,
-	"i2c_smbus_ioctl_data pointer offset mismatch");
-static_assert(offsetof(struct i2c_rdwr_ioctl_data,msgs)==0,
-	"i2c_rdwr_ioctl_data pointer offset mismatch");
+static_assert(offsetof(struct i2c_smbus_ioctl_data,read_write)==0,"i2c_smbus_ioctl_data read_write offset mismatch");
+static_assert(offsetof(struct i2c_smbus_ioctl_data,command)==1,"i2c_smbus_ioctl_data command offset mismatch");
+static_assert(offsetof(struct i2c_smbus_ioctl_data,size)==4,"i2c_smbus_ioctl_data size offset mismatch");
+static_assert(offsetof(struct i2c_smbus_ioctl_data,data)==8,"i2c_smbus_ioctl_data pointer offset mismatch");
+static_assert(offsetof(struct i2c_rdwr_ioctl_data,msgs)==0,"i2c_rdwr_ioctl_data pointer offset mismatch");
 #if __SIZEOF_POINTER__==4
-static_assert(sizeof(struct i2c_smbus_ioctl_data)==12,
-	"ARM32 i2c_smbus_ioctl_data size mismatch");
-static_assert(_Alignof(struct i2c_smbus_ioctl_data)==4,
-	"ARM32 i2c_smbus_ioctl_data alignment mismatch");
-static_assert(offsetof(struct i2c_rdwr_ioctl_data,nmsgs)==4,
-	"ARM32 i2c_rdwr_ioctl_data nmsgs offset mismatch");
-static_assert(sizeof(struct i2c_rdwr_ioctl_data)==8,
-	"ARM32 i2c_rdwr_ioctl_data size mismatch");
-static_assert(_Alignof(struct i2c_rdwr_ioctl_data)==4,
-	"ARM32 i2c_rdwr_ioctl_data alignment mismatch");
+static_assert(sizeof(struct i2c_smbus_ioctl_data)==12,"ARM32 i2c_smbus_ioctl_data size mismatch");
+static_assert(_Alignof(struct i2c_smbus_ioctl_data)==4,"ARM32 i2c_smbus_ioctl_data alignment mismatch");
+static_assert(offsetof(struct i2c_rdwr_ioctl_data,nmsgs)==4,"ARM32 i2c_rdwr_ioctl_data nmsgs offset mismatch");
+static_assert(sizeof(struct i2c_rdwr_ioctl_data)==8,"ARM32 i2c_rdwr_ioctl_data size mismatch");
+static_assert(_Alignof(struct i2c_rdwr_ioctl_data)==4,"ARM32 i2c_rdwr_ioctl_data alignment mismatch");
 #elif __SIZEOF_POINTER__==8
-static_assert(sizeof(struct i2c_smbus_ioctl_data)==16,
-	"ARM64 i2c_smbus_ioctl_data size mismatch");
-static_assert(_Alignof(struct i2c_smbus_ioctl_data)==8,
-	"ARM64 i2c_smbus_ioctl_data alignment mismatch");
-static_assert(offsetof(struct i2c_rdwr_ioctl_data,nmsgs)==8,
-	"ARM64 i2c_rdwr_ioctl_data nmsgs offset mismatch");
-static_assert(sizeof(struct i2c_rdwr_ioctl_data)==16,
-	"ARM64 i2c_rdwr_ioctl_data size mismatch");
-static_assert(_Alignof(struct i2c_rdwr_ioctl_data)==8,
-	"ARM64 i2c_rdwr_ioctl_data alignment mismatch");
+static_assert(sizeof(struct i2c_smbus_ioctl_data)==16,"ARM64 i2c_smbus_ioctl_data size mismatch");
+static_assert(_Alignof(struct i2c_smbus_ioctl_data)==8,"ARM64 i2c_smbus_ioctl_data alignment mismatch");
+static_assert(offsetof(struct i2c_rdwr_ioctl_data,nmsgs)==8,"ARM64 i2c_rdwr_ioctl_data nmsgs offset mismatch");
+static_assert(sizeof(struct i2c_rdwr_ioctl_data)==16,"ARM64 i2c_rdwr_ioctl_data size mismatch");
+static_assert(_Alignof(struct i2c_rdwr_ioctl_data)==8,"ARM64 i2c_rdwr_ioctl_data alignment mismatch");
 #else
 #error unsupported pointer size
 #endif

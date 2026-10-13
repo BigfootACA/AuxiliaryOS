@@ -1,4 +1,4 @@
-/* Basic math without an external libm dependency (also used by LVGL TinyTTF). */
+/* Basic math without an external libm dependency. */
 #include<math.h>
 #include<stddef.h>
 #include<stdint.h>
@@ -94,16 +94,100 @@ float powf(float x,float y){
 
 double pow(double x,double y){ return (double)powf((float)x,(float)y); }
 
-float cosf(float x){
-	const float pi=3.14159265f;
-	float t2;
-	while(x>pi)x-=2.0f*pi;
-	while(x<-pi)x+=2.0f*pi;
-	t2=x*x;
+/*
+ * Trigonometry is reduced to a quadrant before the series is evaluated: the
+ * plain Taylor series is only accurate near zero, and an SVG rasteriser asks
+ * for angles across the whole circle.
+ */
+#define MATH_PI 3.14159265358979323846f
+#define MATH_HALF_PI (MATH_PI/2.0f)
+
+static float math_sin_kernel(float x){
+	float t2=x*x;
+	return x*(1.0f+t2*(-1.0f/6.0f+t2*(1.0f/120.0f+t2*(-1.0f/5040.0f))));
+}
+
+static float math_cos_kernel(float x){
+	float t2=x*x;
 	return 1.0f+t2*(-0.5f+t2*(1.0f/24.0f+t2*(-1.0f/720.0f)));
 }
 
+/* Quadrant of x reduced into [0,pi/2), with the octant index in *quadrant. */
+static float math_reduce(float x,int*quadrant){
+	float turns=x/(2.0f*MATH_PI);
+	int whole=(int)(turns<0.0f?turns-0.5f:turns+0.5f);
+	int index;
+	x-=(float)whole*2.0f*MATH_PI;
+	if(x<0.0f)x+=2.0f*MATH_PI;
+	index=(int)(x/MATH_HALF_PI);
+	if(index>3)index=3;
+	*quadrant=index;
+	return x-(float)index*MATH_HALF_PI;
+}
+
+float sinf(float x){
+	int quadrant;
+	float r=math_reduce(x,&quadrant);
+	switch(quadrant){
+	case 0:return math_sin_kernel(r);
+	case 1:return math_cos_kernel(r);
+	case 2:return -math_sin_kernel(r);
+	default:return -math_cos_kernel(r);
+	}
+}
+
+float cosf(float x){
+	int quadrant;
+	float r=math_reduce(x,&quadrant);
+	switch(quadrant){
+	case 0:return math_cos_kernel(r);
+	case 1:return -math_sin_kernel(r);
+	case 2:return -math_cos_kernel(r);
+	default:return math_sin_kernel(r);
+	}
+}
+
 double cos(double x){ return (double)cosf((float)x); }
+double sin(double x){ return (double)sinf((float)x); }
+
+float tanf(float x){
+	float c=cosf(x);
+	if(c==0.0f)return sinf(x)<0.0f?-HUGE_VALF:HUGE_VALF;
+	return sinf(x)/c;
+}
+
+double tan(double x){ return (double)tanf((float)x); }
+
+float asinf(float x){
+	if(x<-1.0f)x=-1.0f;
+	if(x>1.0f)x=1.0f;
+	return MATH_HALF_PI-acosf(x);
+}
+
+double asin(double x){ return (double)asinf((float)x); }
+
+/* Rational approximation on [0,1], folded for the rest of the line. */
+float atanf(float x){
+	float negate=x<0.0f?1.0f:0.0f,invert=0.0f,result;
+	if(x<0.0f)x=-x;
+	if(x>1.0f)x=1.0f/x,invert=1.0f;
+	result=x*(0.9998660f+x*x*(-0.3302995f+x*x*(0.1801410f+
+		x*x*(-0.0851330f+x*x*0.0208351f))));
+	if(invert!=0.0f)result=MATH_HALF_PI-result;
+	return negate!=0.0f?-result:result;
+}
+
+double atan(double x){ return (double)atanf((float)x); }
+
+float atan2f(float y,float x){
+	if(x>0.0f)return atanf(y/x);
+	if(x<0.0f)return y>=0.0f?atanf(y/x)+MATH_PI:atanf(y/x)-MATH_PI;
+	if(y>0.0f)return MATH_HALF_PI;
+	if(y<0.0f)return -MATH_HALF_PI;
+	return 0.0f;
+}
+
+double atan2(double y,double x){ return (double)atan2f((float)y,(float)x); }
 
 float acosf(float x){
 	const float pi=3.14159265f;

@@ -33,8 +33,7 @@ struct blkpg_partition{
 	char volname[BLKPG_VOLNAMELTH];
 };
 
-static_assert(sizeof(struct blkpg_ioctl_arg)==12+sizeof(void*)+
-	(sizeof(void*)==8?4:0),"blkpg_ioctl_arg ABI size");
+static_assert(sizeof(struct blkpg_ioctl_arg)==12+sizeof(void*)+(sizeof(void*)==8?4:0),"blkpg_ioctl_arg ABI size");
 static_assert(sizeof(struct blkpg_partition)==152,"blkpg_partition ABI size");
 
 #endif

@@ -185,54 +185,35 @@ enum mtd_file_modes{
 #define OTPERASE          _IOW('M',25,struct otp_info)
 #define MEMREAD           _IOWR('M',26,struct mtd_read_req)
 
-static_assert(sizeof(struct erase_info_user)==8,
-	"erase_info_user size mismatch");
-static_assert(sizeof(struct erase_info_user64)==16,
-	"erase_info_user64 size mismatch");
-static_assert(sizeof(struct mtd_oob_buf)==8+sizeof(void*),
-	"mtd_oob_buf size mismatch");
-static_assert(sizeof(struct mtd_oob_buf64)==24,
-	"mtd_oob_buf64 size mismatch");
-static_assert(sizeof(struct mtd_write_req)==48,
-	"mtd_write_req size mismatch");
-static_assert(sizeof(struct mtd_read_req_ecc_stats)==12,
-	"mtd_read_req_ecc_stats size mismatch");
-static_assert(sizeof(struct mtd_read_req)==64,
-	"mtd_read_req size mismatch");
-static_assert(offsetof(struct mtd_info_user,flags)==4,
-	"mtd_info_user flags offset mismatch");
-static_assert(offsetof(struct mtd_info_user,padding)==24,
-	"mtd_info_user padding offset mismatch");
-static_assert(sizeof(struct mtd_info_user)==32,
-	"mtd_info_user size mismatch");
-static_assert(sizeof(struct region_info_user)==16,
-	"region_info_user size mismatch");
+static_assert(sizeof(struct erase_info_user)==8,"erase_info_user size mismatch");
+static_assert(sizeof(struct erase_info_user64)==16,"erase_info_user64 size mismatch");
+static_assert(sizeof(struct mtd_oob_buf)==8+sizeof(void*),"mtd_oob_buf size mismatch");
+static_assert(sizeof(struct mtd_oob_buf64)==24,"mtd_oob_buf64 size mismatch");
+static_assert(sizeof(struct mtd_write_req)==48,"mtd_write_req size mismatch");
+static_assert(sizeof(struct mtd_read_req_ecc_stats)==12,"mtd_read_req_ecc_stats size mismatch");
+static_assert(sizeof(struct mtd_read_req)==64,"mtd_read_req size mismatch");
+static_assert(offsetof(struct mtd_info_user,flags)==4,"mtd_info_user flags offset mismatch");
+static_assert(offsetof(struct mtd_info_user,padding)==24,"mtd_info_user padding offset mismatch");
+static_assert(sizeof(struct mtd_info_user)==32,"mtd_info_user size mismatch");
+static_assert(sizeof(struct region_info_user)==16,"region_info_user size mismatch");
 static_assert(sizeof(struct otp_info)==12,"otp_info size mismatch");
 static_assert(sizeof(struct nand_oobinfo)==200,"nand_oobinfo size mismatch");
-static_assert(sizeof(struct nand_ecclayout_user)==328,
-	"nand_ecclayout_user size mismatch");
+static_assert(sizeof(struct nand_ecclayout_user)==328,"nand_ecclayout_user size mismatch");
 static_assert(sizeof(struct mtd_ecc_stats)==16,"mtd_ecc_stats size mismatch");
 static_assert(MEMGETINFO==0x80204d01UL,"MEMGETINFO command mismatch");
 static_assert(MEMERASE==0x40084d02UL,"MEMERASE command mismatch");
-static_assert(MEMWRITEOOB==(sizeof(void*)==8?0xc0104d03UL:0xc00c4d03UL),
-	"MEMWRITEOOB command mismatch");
-static_assert(MEMREADOOB==(sizeof(void*)==8?0xc0104d04UL:0xc00c4d04UL),
-	"MEMREADOOB command mismatch");
+static_assert(MEMWRITEOOB==(sizeof(void*)==8?0xc0104d03UL:0xc00c4d03UL),"MEMWRITEOOB command mismatch");
+static_assert(MEMREADOOB==(sizeof(void*)==8?0xc0104d04UL:0xc00c4d04UL),"MEMREADOOB command mismatch");
 static_assert(MEMLOCK==0x40084d05UL,"MEMLOCK command mismatch");
 static_assert(MEMUNLOCK==0x40084d06UL,"MEMUNLOCK command mismatch");
-static_assert(MEMGETREGIONCOUNT==0x80044d07UL,
-	"MEMGETREGIONCOUNT command mismatch");
-static_assert(MEMGETREGIONINFO==0xc0104d08UL,
-	"MEMGETREGIONINFO command mismatch");
+static_assert(MEMGETREGIONCOUNT==0x80044d07UL,"MEMGETREGIONCOUNT command mismatch");
+static_assert(MEMGETREGIONINFO==0xc0104d08UL,"MEMGETREGIONINFO command mismatch");
 static_assert(MEMGETOOBSEL==0x80c84d0aUL,"MEMGETOOBSEL command mismatch");
-static_assert(MEMGETBADBLOCK==0x40084d0bUL,
-	"MEMGETBADBLOCK command mismatch");
+static_assert(MEMGETBADBLOCK==0x40084d0bUL,"MEMGETBADBLOCK command mismatch");
 static_assert(MEMSETBADBLOCK==0x40084d0cUL,"MEMSETBADBLOCK command mismatch");
 static_assert(OTPSELECT==0x80044d0dUL,"OTPSELECT command mismatch");
-static_assert(OTPGETREGIONCOUNT==0x40044d0eUL,
-	"OTPGETREGIONCOUNT command mismatch");
-static_assert(OTPGETREGIONINFO==0x400c4d0fUL,
-	"OTPGETREGIONINFO command mismatch");
+static_assert(OTPGETREGIONCOUNT==0x40044d0eUL,"OTPGETREGIONCOUNT command mismatch");
+static_assert(OTPGETREGIONINFO==0x400c4d0fUL,"OTPGETREGIONINFO command mismatch");
 static_assert(OTPLOCK==0x800c4d10UL,"OTPLOCK command mismatch");
 static_assert(ECCGETLAYOUT==0x81484d11UL,"ECCGETLAYOUT command mismatch");
 static_assert(ECCGETSTATS==0x80104d12UL,"ECCGETSTATS command mismatch");

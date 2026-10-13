@@ -361,31 +361,31 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintfcb)(STBSP_SPRINTFCB *callback,
       stbsp__uint32 fl;
 
       // macros for the callback buffer stuff
-      #define stbsp__chk_cb_bufL(bytes)                        \
-         {                                                     \
-            int len = (int)(bf - buf);                         \
-            if ((len + (bytes)) >= STB_SPRINTF_MIN) {          \
-               tlen += len;                                    \
+      #define stbsp__chk_cb_bufL(bytes)  \
+         { \
+            int len = (int)(bf - buf); \
+            if ((len + (bytes)) >= STB_SPRINTF_MIN) { \
+               tlen += len; \
                if (0 == (bf = buf = callback(buf, user, len))) \
-                  goto done;                                   \
-            }                                                  \
+                  goto done; \
+            } \
          }
-      #define stbsp__chk_cb_buf(bytes)    \
-         {                                \
-            if (callback) {               \
+      #define stbsp__chk_cb_buf(bytes) \
+         { \
+            if (callback) { \
                stbsp__chk_cb_bufL(bytes); \
-            }                             \
+            } \
          }
-      #define stbsp__flush_cb()                      \
-         {                                           \
+      #define stbsp__flush_cb()  \
+         { \
             stbsp__chk_cb_bufL(STB_SPRINTF_MIN - 1); \
          } // flush if there is even one byte in the buffer
-      #define stbsp__cb_buf_clamp(cl, v)                \
-         cl = v;                                        \
-         if (callback) {                                \
+      #define stbsp__cb_buf_clamp(cl, v) \
+         cl = v;  \
+         if (callback) { \
             int lg = STB_SPRINTF_MIN - (int)(bf - buf); \
-            if (cl > lg)                                \
-               cl = lg;                                 \
+            if (cl > lg) \
+               cl = lg; \
          }
 
       // fast copy everything up to the next % (or end of string)
@@ -1480,10 +1480,10 @@ STBSP__PUBLICDEF int STB_SPRINTF_DECORATE(vsprintf)(char *buf, char const *fmt, 
 #ifndef STB_SPRINTF_NOFLOAT
 
 // copies d to bits w/ strict aliasing (this compiles to nothing on /Ox)
-#define STBSP__COPYFP(dest, src)                   \
-   {                                               \
-      int cn;                                      \
-      for (cn = 0; cn < 8; cn++)                   \
+#define STBSP__COPYFP(dest, src) \
+   { \
+      int cn;  \
+      for (cn = 0; cn < 8; cn++) \
          ((char *)&dest)[cn] = ((char *)&src)[cn]; \
    }
 
@@ -1596,39 +1596,39 @@ static stbsp__uint64 const stbsp__powten[20] = {
 #define stbsp__tento19th (1000000000000000000ULL)
 #endif
 
-#define stbsp__ddmulthi(oh, ol, xh, yh)                            \
-   {                                                               \
-      double ahi = 0, alo, bhi = 0, blo;                           \
-      stbsp__int64 bt;                                             \
-      oh = xh * yh;                                                \
-      STBSP__COPYFP(bt, xh);                                       \
-      bt &= ((~(stbsp__uint64)0) << 27);                           \
-      STBSP__COPYFP(ahi, bt);                                      \
-      alo = xh - ahi;                                              \
-      STBSP__COPYFP(bt, yh);                                       \
-      bt &= ((~(stbsp__uint64)0) << 27);                           \
-      STBSP__COPYFP(bhi, bt);                                      \
-      blo = yh - bhi;                                              \
+#define stbsp__ddmulthi(oh, ol, xh, yh) \
+   {  \
+      double ahi = 0, alo, bhi = 0, blo; \
+      stbsp__int64 bt; \
+      oh = xh * yh; \
+      STBSP__COPYFP(bt, xh); \
+      bt &= ((~(stbsp__uint64)0) << 27); \
+      STBSP__COPYFP(ahi, bt);  \
+      alo = xh - ahi; \
+      STBSP__COPYFP(bt, yh); \
+      bt &= ((~(stbsp__uint64)0) << 27); \
+      STBSP__COPYFP(bhi, bt);  \
+      blo = yh - bhi; \
       ol = ((ahi * bhi - oh) + ahi * blo + alo * bhi) + alo * blo; \
    }
 
-#define stbsp__ddtoS64(ob, xh, xl)          \
-   {                                        \
-      double ahi = 0, alo, vh, t;           \
-      ob = (stbsp__int64)xh;                \
-      vh = (double)ob;                      \
-      ahi = (xh - vh);                      \
-      t = (ahi - xh);                       \
-      alo = (xh - (ahi - t)) - (vh + t);    \
+#define stbsp__ddtoS64(ob, xh, xl) \
+   {  \
+      double ahi = 0, alo, vh, t; \
+      ob = (stbsp__int64)xh; \
+      vh = (double)ob;  \
+      ahi = (xh - vh);  \
+      t = (ahi - xh); \
+      alo = (xh - (ahi - t)) - (vh + t); \
       ob += (stbsp__int64)(ahi + alo + xl); \
    }
 
 #define stbsp__ddrenorm(oh, ol) \
-   {                            \
-      double s;                 \
-      s = oh + ol;              \
-      ol = ol - (s - oh);       \
-      oh = s;                   \
+   { \
+      double s; \
+      s = oh + ol; \
+      ol = ol - (s - oh); \
+      oh = s; \
    }
 
 #define stbsp__ddmultlo(oh, ol, xh, xl, yh, yl) ol = ol + (xh * yl + xl * yh);

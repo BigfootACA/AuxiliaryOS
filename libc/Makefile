@@ -8,6 +8,8 @@ include $(TOPDIR)/libc/print/Makefile
 include $(TOPDIR)/libc/regex/Makefile
 include $(TOPDIR)/libc/string/Makefile
 target-libc += $(O)/libc/implement.c.o
+# PIC so the same objects can be linked into user libc.so.
+target-flags-libc += -fPIC
 $(O)/libc/builtin.a: $(target-libc)
 target-kernel += $(O)/libc/builtin.a
 target += $(O)/libc/builtin.a

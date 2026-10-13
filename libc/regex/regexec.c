@@ -49,44 +49,44 @@ tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
  from tre-match-utils.h
 ***********************************************************************/
 
-#define GET_NEXT_WCHAR() do {                                                 \
-    prev_c = next_c; pos += pos_add_next;                                     \
-    if ((pos_add_next = mbtowc(&next_c, str_byte, MB_LEN_MAX)) <= 0) {        \
-        if (pos_add_next < 0) { ret = REG_NOMATCH; goto error_exit; }         \
-        else pos_add_next++;                                                  \
-    }                                                                         \
-    str_byte += pos_add_next;                                                 \
+#define GET_NEXT_WCHAR() do { \
+    prev_c = next_c; pos += pos_add_next; \
+    if ((pos_add_next = mbtowc(&next_c, str_byte, MB_LEN_MAX)) <= 0) { \
+        if (pos_add_next < 0) { ret = REG_NOMATCH; goto error_exit; } \
+        else pos_add_next++; \
+    } \
+    str_byte += pos_add_next; \
   } while (0)
 
 #define IS_WORD_CHAR(c)	 ((c) == L'_' || tre_isalnum(c))
 
-#define CHECK_ASSERTIONS(assertions)					      \
-  (((assertions & ASSERT_AT_BOL)					      \
-    && (pos > 0 || reg_notbol)						      \
-    && (prev_c != L'\n' || !reg_newline))				      \
-   || ((assertions & ASSERT_AT_EOL)					      \
-       && (next_c != L'\0' || reg_noteol)				      \
-       && (next_c != L'\n' || !reg_newline))				      \
-   || ((assertions & ASSERT_AT_BOW)					      \
-       && (IS_WORD_CHAR(prev_c) || !IS_WORD_CHAR(next_c)))	              \
-   || ((assertions & ASSERT_AT_EOW)					      \
-       && (!IS_WORD_CHAR(prev_c) || IS_WORD_CHAR(next_c)))		      \
-   || ((assertions & ASSERT_AT_WB)					      \
-       && (pos != 0 && next_c != L'\0'					      \
-	   && IS_WORD_CHAR(prev_c) == IS_WORD_CHAR(next_c)))		      \
-   || ((assertions & ASSERT_AT_WB_NEG)					      \
-       && (pos == 0 || next_c == L'\0'					      \
+#define CHECK_ASSERTIONS(assertions) \
+  (((assertions & ASSERT_AT_BOL) \
+    && (pos > 0 || reg_notbol) \
+    && (prev_c != L'\n' || !reg_newline)) \
+   || ((assertions & ASSERT_AT_EOL) \
+       && (next_c != L'\0' || reg_noteol) \
+       && (next_c != L'\n' || !reg_newline)) \
+   || ((assertions & ASSERT_AT_BOW) \
+       && (IS_WORD_CHAR(prev_c) || !IS_WORD_CHAR(next_c))) \
+   || ((assertions & ASSERT_AT_EOW) \
+       && (!IS_WORD_CHAR(prev_c) || IS_WORD_CHAR(next_c))) \
+   || ((assertions & ASSERT_AT_WB) \
+       && (pos != 0 && next_c != L'\0' \
+	   && IS_WORD_CHAR(prev_c) == IS_WORD_CHAR(next_c))) \
+   || ((assertions & ASSERT_AT_WB_NEG) \
+       && (pos == 0 || next_c == L'\0' \
 	   || IS_WORD_CHAR(prev_c) != IS_WORD_CHAR(next_c))))
 
-#define CHECK_CHAR_CLASSES(trans_i, tnfa, eflags)                             \
-  (((trans_i->assertions & ASSERT_CHAR_CLASS)                                 \
-       && !(tnfa->cflags & REG_ICASE)                                         \
-       && !tre_isctype((tre_cint_t)prev_c, trans_i->u.class))                 \
-    || ((trans_i->assertions & ASSERT_CHAR_CLASS)                             \
-        && (tnfa->cflags & REG_ICASE)                                         \
-        && !tre_isctype(tre_tolower((tre_cint_t)prev_c),trans_i->u.class)     \
-	&& !tre_isctype(tre_toupper((tre_cint_t)prev_c),trans_i->u.class))    \
-    || ((trans_i->assertions & ASSERT_CHAR_CLASS_NEG)                         \
+#define CHECK_CHAR_CLASSES(trans_i, tnfa, eflags) \
+  (((trans_i->assertions & ASSERT_CHAR_CLASS) \
+       && !(tnfa->cflags & REG_ICASE) \
+       && !tre_isctype((tre_cint_t)prev_c, trans_i->u.class)) \
+    || ((trans_i->assertions & ASSERT_CHAR_CLASS) \
+        && (tnfa->cflags & REG_ICASE) \
+        && !tre_isctype(tre_tolower((tre_cint_t)prev_c),trans_i->u.class) \
+	&& !tre_isctype(tre_toupper((tre_cint_t)prev_c),trans_i->u.class)) \
+    || ((trans_i->assertions & ASSERT_CHAR_CLASS_NEG) \
         && tre_neg_char_classes_match(trans_i->neg_classes,(tre_cint_t)prev_c,\
                                       tnfa->cflags & REG_ICASE)))
 
@@ -520,69 +520,69 @@ typedef struct tre_backtrack_struct {
 
 
 #define BT_STACK_PUSH(_pos, _str_byte, _str_wide, _state, _state_id, _next_c, _tags, _mbstate) \
-  do									      \
-    {									      \
-      int i;								      \
-      if (!stack->next)							      \
-	{								      \
-	  tre_backtrack_t s;						      \
-	  s = tre_bt_mem_alloc(mem, sizeof(*s));			      \
-	  if (!s)							      \
-	    {								      \
-	      tre_bt_mem_destroy(mem);					      \
-	      if (tags)							      \
-		xfree(tags);						      \
-	      if (pmatch)						      \
-		xfree(pmatch);						      \
-	      if (states_seen)						      \
-		xfree(states_seen);					      \
-	      return REG_ESPACE;					      \
-	    }								      \
-	  s->prev = stack;						      \
-	  s->next = NULL;						      \
-	  s->item.tags = tre_bt_mem_alloc(mem,				      \
-					  sizeof(*tags) * tnfa->num_tags);    \
-	  if (!s->item.tags)						      \
-	    {								      \
-	      tre_bt_mem_destroy(mem);					      \
-	      if (tags)							      \
-		xfree(tags);						      \
-	      if (pmatch)						      \
-		xfree(pmatch);						      \
-	      if (states_seen)						      \
-		xfree(states_seen);					      \
-	      return REG_ESPACE;					      \
-	    }								      \
-	  stack->next = s;						      \
-	  stack = s;							      \
-	}								      \
-      else								      \
-	stack = stack->next;						      \
-      stack->item.pos = (_pos);						      \
-      stack->item.str_byte = (_str_byte);				      \
-      stack->item.state = (_state);					      \
-      stack->item.state_id = (_state_id);				      \
-      stack->item.next_c = (_next_c);					      \
-      for (i = 0; i < tnfa->num_tags; i++)				      \
-	stack->item.tags[i] = (_tags)[i];				      \
-      BT_STACK_MBSTATE_IN;						      \
-    }									      \
+  do \
+    { \
+      int i; \
+      if (!stack->next) \
+	{ \
+	  tre_backtrack_t s; \
+	  s = tre_bt_mem_alloc(mem, sizeof(*s)); \
+	  if (!s) \
+	    { \
+	      tre_bt_mem_destroy(mem); \
+	      if (tags) \
+		xfree(tags); \
+	      if (pmatch) \
+		xfree(pmatch); \
+	      if (states_seen) \
+		xfree(states_seen); \
+	      return REG_ESPACE; \
+	    } \
+	  s->prev = stack; \
+	  s->next = NULL; \
+	  s->item.tags = tre_bt_mem_alloc(mem, \
+					  sizeof(*tags) * tnfa->num_tags); \
+	  if (!s->item.tags) \
+	    { \
+	      tre_bt_mem_destroy(mem); \
+	      if (tags) \
+		xfree(tags); \
+	      if (pmatch) \
+		xfree(pmatch); \
+	      if (states_seen) \
+		xfree(states_seen); \
+	      return REG_ESPACE; \
+	    } \
+	  stack->next = s; \
+	  stack = s; \
+	} \
+      else \
+	stack = stack->next; \
+      stack->item.pos = (_pos); \
+      stack->item.str_byte = (_str_byte); \
+      stack->item.state = (_state); \
+      stack->item.state_id = (_state_id); \
+      stack->item.next_c = (_next_c); \
+      for (i = 0; i < tnfa->num_tags; i++) \
+	stack->item.tags[i] = (_tags)[i]; \
+      BT_STACK_MBSTATE_IN; \
+    } \
   while (0)
 
-#define BT_STACK_POP()							      \
-  do									      \
-    {									      \
-      int i;								      \
-      assert(stack->prev);						      \
-      pos = stack->item.pos;						      \
-      str_byte = stack->item.str_byte;					      \
-      state = stack->item.state;					      \
-      next_c = stack->item.next_c;					      \
-      for (i = 0; i < tnfa->num_tags; i++)				      \
-	tags[i] = stack->item.tags[i];					      \
-      BT_STACK_MBSTATE_OUT;						      \
-      stack = stack->prev;						      \
-    }									      \
+#define BT_STACK_POP() \
+  do \
+    { \
+      int i; \
+      assert(stack->prev); \
+      pos = stack->item.pos; \
+      str_byte = stack->item.str_byte; \
+      state = stack->item.state; \
+      next_c = stack->item.next_c; \
+      for (i = 0; i < tnfa->num_tags; i++) \
+	tags[i] = stack->item.tags[i]; \
+      BT_STACK_MBSTATE_OUT; \
+      stack = stack->prev; \
+    } \
   while (0)
 
 #undef MIN

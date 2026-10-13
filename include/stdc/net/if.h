@@ -85,6 +85,13 @@ struct ifconf{
 #define ifc_buf ifc_ifcu.ifcu_buf
 #define ifc_req ifc_ifcu.ifcu_req
 
+struct aux_ifaddrreq{
+	char ifar_name[IFNAMSIZ];
+	struct sockaddr ifar_addr;
+	struct sockaddr ifar_netmask;
+	struct sockaddr ifar_broadaddr;
+};
+
 #define SIOCADDRT       0x890b
 #define SIOCDELRT       0x890c
 #define SIOCGIFNAME     0x8910
@@ -112,9 +119,17 @@ struct ifconf{
 #define SIOCGIFCOUNT    0x8938
 #define SIOCGIFTXQLEN   0x8942
 #define SIOCSIFTXQLEN   0x8943
+#define SIOCGIFMAP      0x8970
+#define SIOCSIFMAP      0x8971
 #define SIOCDARP        0x8953
 #define SIOCGARP        0x8954
 #define SIOCSARP        0x8955
+
+/* AuxiliaryOS protocol-private IPv4 address administration. */
+#define SIOCPROTOPRIVATE 0x89e0
+#define AUX_SIOCAIFADDR  (SIOCPROTOPRIVATE+0)
+#define AUX_SIOCDIFADDR  (SIOCPROTOPRIVATE+1)
+#define AUX_SIOCGIFADDR  (SIOCPROTOPRIVATE+2)
 
 #ifdef USER
 extern unsigned int if_nametoindex(const char*name);

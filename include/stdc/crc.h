@@ -1,5 +1,7 @@
 #ifndef _CRC_H
 #define _CRC_H
+#include<stddef.h>
+#include<stdint.h>
 #ifdef __cplusplus
 extern "C"{
 #endif

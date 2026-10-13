@@ -5,8 +5,8 @@
 #include<stdio.h>
 #include<limits.h>
 #include<list.h>
-#include<kernel/driver.h>
-#include<kernel/driver/serial.h>
+#include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
 
 weak_func int putchar(char ch){
 	list_ext*l;

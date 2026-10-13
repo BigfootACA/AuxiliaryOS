@@ -116,8 +116,7 @@ struct perf_event_attr{
 	__u64 config3;
 };
 
-static_assert(sizeof(struct perf_event_attr)==PERF_ATTR_SIZE_VER8,
-	"perf_event_attr ABI size mismatch");
+static_assert(sizeof(struct perf_event_attr)==PERF_ATTR_SIZE_VER8,"perf_event_attr ABI size mismatch");
 
 /* perf_event_attr bitfield positions, exposed as masks for C and assembly. */
 #define PERF_ATTR_DISABLED       (1ULL<<0)

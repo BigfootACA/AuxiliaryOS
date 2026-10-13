@@ -85,16 +85,11 @@ union i2c_smbus_data{
 	__u8 block[I2C_SMBUS_BLOCK_MAX+2];
 };
 
-static_assert(sizeof(union i2c_smbus_data)==34,
-	"i2c_smbus_data size mismatch");
-static_assert(_Alignof(union i2c_smbus_data)==2,
-	"i2c_smbus_data alignment mismatch");
-static_assert(offsetof(union i2c_smbus_data,byte)==0,
-	"i2c_smbus_data byte offset mismatch");
-static_assert(offsetof(union i2c_smbus_data,word)==0,
-	"i2c_smbus_data word offset mismatch");
-static_assert(offsetof(union i2c_smbus_data,block)==0,
-	"i2c_smbus_data block offset mismatch");
+static_assert(sizeof(union i2c_smbus_data)==34,"i2c_smbus_data size mismatch");
+static_assert(_Alignof(union i2c_smbus_data)==2,"i2c_smbus_data alignment mismatch");
+static_assert(offsetof(union i2c_smbus_data,byte)==0,"i2c_smbus_data byte offset mismatch");
+static_assert(offsetof(union i2c_smbus_data,word)==0,"i2c_smbus_data word offset mismatch");
+static_assert(offsetof(union i2c_smbus_data,block)==0,"i2c_smbus_data block offset mismatch");
 
 #define I2C_SMBUS_READ  1
 #define I2C_SMBUS_WRITE 0

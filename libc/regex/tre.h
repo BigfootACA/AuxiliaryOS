@@ -214,9 +214,9 @@ cdecl_attr_hidden void *tre_mem_alloc_impl(tre_mem_t mem, int provided, void *pr
 #define tre_mem_newa() \
   tre_mem_new_impl(1, alloca(sizeof(struct tre_mem_struct)))
 
-#define tre_mem_alloca(mem, size)					      \
-  ((mem)->n >= (size)							      \
-   ? tre_mem_alloc_impl((mem), 1, NULL, 0, (size))			      \
+#define tre_mem_alloca(mem, size) \
+  ((mem)->n >= (size) \
+   ? tre_mem_alloc_impl((mem), 1, NULL, 0, (size)) \
    : tre_mem_alloc_impl((mem), 1, alloca(TRE_MEM_BLOCK_SIZE), 0, (size)))
 #endif /* TRE_USE_ALLOCA */
 

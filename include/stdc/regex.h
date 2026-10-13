@@ -19,7 +19,8 @@ typedef intptr_t regoff_t;
 
 typedef struct re_pattern_buffer{
 	size_t re_nsub;
-	void*__opaque,*__padding[4];
+	void*__opaque;
+	void*__padding[4];
 	size_t __nsub2;
 	char __padding2;
 }regex_t;

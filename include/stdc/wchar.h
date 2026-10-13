@@ -6,7 +6,8 @@ extern "C"{
 #undef WEOF
 #define WEOF 0xffffffffU
 typedef struct mbstate{
-	unsigned __opaque1,__opaque2;
+	unsigned __opaque1;
+	unsigned __opaque2;
 }mbstate_t;
 typedef int wint_t;
 typedef short unsigned int wchar_t;

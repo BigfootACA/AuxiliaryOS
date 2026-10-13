@@ -245,24 +245,15 @@ static_assert(GPIO_GET_LINEINFO_IOCTL==0xc048b402UL,"GPIO v1 line info ioctl mis
 static_assert(GPIO_GET_LINEHANDLE_IOCTL==0xc16cb403UL,"GPIO v1 request ioctl mismatch");
 static_assert(GPIO_GET_LINEEVENT_IOCTL==0xc030b404UL,"GPIO v1 event ioctl mismatch");
 static_assert(GPIO_V2_GET_LINEINFO_IOCTL==0xc100b405UL,"GPIO v2 line info ioctl mismatch");
-static_assert(GPIO_V2_GET_LINEINFO_WATCH_IOCTL==0xc100b406UL,
-	"GPIO v2 watch ioctl mismatch");
+static_assert(GPIO_V2_GET_LINEINFO_WATCH_IOCTL==0xc100b406UL,"GPIO v2 watch ioctl mismatch");
 static_assert(GPIO_V2_GET_LINE_IOCTL==0xc250b407UL,"GPIO v2 request ioctl mismatch");
-static_assert(GPIOHANDLE_GET_LINE_VALUES_IOCTL==0xc040b408UL,
-	"GPIO v1 get values ioctl mismatch");
-static_assert(GPIOHANDLE_SET_LINE_VALUES_IOCTL==0xc040b409UL,
-	"GPIO v1 set values ioctl mismatch");
-static_assert(GPIOHANDLE_SET_CONFIG_IOCTL==0xc054b40aUL,
-	"GPIO v1 set config ioctl mismatch");
-static_assert(GPIO_GET_LINEINFO_WATCH_IOCTL==0xc048b40bUL,
-	"GPIO v1 watch ioctl mismatch");
-static_assert(GPIO_GET_LINEINFO_UNWATCH_IOCTL==0xc004b40cUL,
-	"GPIO unwatch ioctl mismatch");
-static_assert(GPIO_V2_LINE_SET_CONFIG_IOCTL==0xc110b40dUL,
-	"GPIO v2 set config ioctl mismatch");
-static_assert(GPIO_V2_LINE_GET_VALUES_IOCTL==0xc010b40eUL,
-	"GPIO v2 get values ioctl mismatch");
-static_assert(GPIO_V2_LINE_SET_VALUES_IOCTL==0xc010b40fUL,
-	"GPIO v2 set values ioctl mismatch");
+static_assert(GPIOHANDLE_GET_LINE_VALUES_IOCTL==0xc040b408UL,"GPIO v1 get values ioctl mismatch");
+static_assert(GPIOHANDLE_SET_LINE_VALUES_IOCTL==0xc040b409UL,"GPIO v1 set values ioctl mismatch");
+static_assert(GPIOHANDLE_SET_CONFIG_IOCTL==0xc054b40aUL,"GPIO v1 set config ioctl mismatch");
+static_assert(GPIO_GET_LINEINFO_WATCH_IOCTL==0xc048b40bUL,"GPIO v1 watch ioctl mismatch");
+static_assert(GPIO_GET_LINEINFO_UNWATCH_IOCTL==0xc004b40cUL,"GPIO unwatch ioctl mismatch");
+static_assert(GPIO_V2_LINE_SET_CONFIG_IOCTL==0xc110b40dUL,"GPIO v2 set config ioctl mismatch");
+static_assert(GPIO_V2_LINE_GET_VALUES_IOCTL==0xc010b40eUL,"GPIO v2 get values ioctl mismatch");
+static_assert(GPIO_V2_LINE_SET_VALUES_IOCTL==0xc010b40fUL,"GPIO v2 set values ioctl mismatch");
 
 #endif

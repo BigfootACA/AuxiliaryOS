@@ -174,47 +174,30 @@ struct usbdevfs_streams{
 #define USBDEVFS_ALLOW_SUSPEND    _IO('U',34)
 #define USBDEVFS_WAIT_FOR_RESUME  _IO('U',35)
 
-static_assert(offsetof(struct usbdevfs_ctrltransfer,timeout)==8,
-	"usbdevfs_ctrltransfer timeout offset mismatch");
-static_assert(offsetof(struct usbdevfs_ctrltransfer,data)==
-	(__SIZEOF_POINTER__==8?16:12),"usbdevfs_ctrltransfer data offset mismatch");
-static_assert(sizeof(struct usbdevfs_ctrltransfer)==
-	(__SIZEOF_POINTER__==8?24:16),"usbdevfs_ctrltransfer size mismatch");
-static_assert(offsetof(struct usbdevfs_bulktransfer,data)==
-	(__SIZEOF_POINTER__==8?16:12),"usbdevfs_bulktransfer data offset mismatch");
-static_assert(sizeof(struct usbdevfs_bulktransfer)==
-	(__SIZEOF_POINTER__==8?24:16),"usbdevfs_bulktransfer size mismatch");
-static_assert(sizeof(struct usbdevfs_getdriver)==260,
-	"usbdevfs_getdriver size mismatch");
-static_assert(sizeof(struct usbdevfs_connectinfo)==8,
-	"usbdevfs_connectinfo size mismatch");
-static_assert(sizeof(struct usbdevfs_conninfo_ex)==24,
-	"usbdevfs_conninfo_ex size mismatch");
-static_assert(sizeof(struct usbdevfs_disconnect_claim)==264,
-	"usbdevfs_disconnect_claim size mismatch");
+static_assert(offsetof(struct usbdevfs_ctrltransfer,timeout)==8,"usbdevfs_ctrltransfer timeout offset mismatch");
+static_assert(offsetof(struct usbdevfs_ctrltransfer,data)==(__SIZEOF_POINTER__==8?16:12),"usbdevfs_ctrltransfer data offset mismatch");
+static_assert(sizeof(struct usbdevfs_ctrltransfer)==(__SIZEOF_POINTER__==8?24:16),"usbdevfs_ctrltransfer size mismatch");
+static_assert(offsetof(struct usbdevfs_bulktransfer,data)==(__SIZEOF_POINTER__==8?16:12),"usbdevfs_bulktransfer data offset mismatch");
+static_assert(sizeof(struct usbdevfs_bulktransfer)==(__SIZEOF_POINTER__==8?24:16),"usbdevfs_bulktransfer size mismatch");
+static_assert(sizeof(struct usbdevfs_getdriver)==260,"usbdevfs_getdriver size mismatch");
+static_assert(sizeof(struct usbdevfs_connectinfo)==8,"usbdevfs_connectinfo size mismatch");
+static_assert(sizeof(struct usbdevfs_conninfo_ex)==24,"usbdevfs_conninfo_ex size mismatch");
+static_assert(sizeof(struct usbdevfs_disconnect_claim)==264,"usbdevfs_disconnect_claim size mismatch");
 #if __SIZEOF_POINTER__==4
-static_assert(USBDEVFS_CONTROL==0xc0105500UL,
-	"ARM32 USBDEVFS_CONTROL value mismatch");
-static_assert(USBDEVFS_BULK==0xc0105502UL,
-	"ARM32 USBDEVFS_BULK value mismatch");
-static_assert(USBDEVFS_IOCTL==0xc00c5512UL,
-	"ARM32 USBDEVFS_IOCTL value mismatch");
+static_assert(USBDEVFS_CONTROL==0xc0105500UL,"ARM32 USBDEVFS_CONTROL value mismatch");
+static_assert(USBDEVFS_BULK==0xc0105502UL,"ARM32 USBDEVFS_BULK value mismatch");
+static_assert(USBDEVFS_IOCTL==0xc00c5512UL,"ARM32 USBDEVFS_IOCTL value mismatch");
 #elif __SIZEOF_POINTER__==8
-static_assert(USBDEVFS_CONTROL==0xc0185500UL,
-	"ARM64 USBDEVFS_CONTROL value mismatch");
-static_assert(USBDEVFS_BULK==0xc0185502UL,
-	"ARM64 USBDEVFS_BULK value mismatch");
-static_assert(USBDEVFS_IOCTL==0xc0105512UL,
-	"ARM64 USBDEVFS_IOCTL value mismatch");
+static_assert(USBDEVFS_CONTROL==0xc0185500UL,"ARM64 USBDEVFS_CONTROL value mismatch");
+static_assert(USBDEVFS_BULK==0xc0185502UL,"ARM64 USBDEVFS_BULK value mismatch");
+static_assert(USBDEVFS_IOCTL==0xc0105512UL,"ARM64 USBDEVFS_IOCTL value mismatch");
 #else
 #error unsupported pointer size
 #endif
 static_assert(USBDEVFS_RESET==0x5514UL,"USBDEVFS_RESET value mismatch");
-static_assert(USBDEVFS_DISCONNECT==0x5516UL,
-	"USBDEVFS_DISCONNECT value mismatch");
+static_assert(USBDEVFS_DISCONNECT==0x5516UL,"USBDEVFS_DISCONNECT value mismatch");
 static_assert(USBDEVFS_CONNECT==0x5517UL,"USBDEVFS_CONNECT value mismatch");
-static_assert(USBDEVFS_DISCONNECT_CLAIM==0x8108551bUL,
-	"USBDEVFS_DISCONNECT_CLAIM value mismatch");
+static_assert(USBDEVFS_DISCONNECT_CLAIM==0x8108551bUL,"USBDEVFS_DISCONNECT_CLAIM value mismatch");
 static_assert(USBDEVFS_GET_SPEED==0x551fUL,"USBDEVFS_GET_SPEED value mismatch");
 
 #endif

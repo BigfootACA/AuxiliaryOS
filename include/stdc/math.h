@@ -33,5 +33,15 @@ extern double cos(double x);
 extern float cosf(float x);
 extern double acos(double x);
 extern float acosf(float x);
+extern double sin(double x);
+extern float sinf(float x);
+extern double tan(double x);
+extern float tanf(float x);
+extern double asin(double x);
+extern float asinf(float x);
+extern double atan(double x);
+extern float atanf(float x);
+extern double atan2(double y,double x);
+extern float atan2f(float y,float x);
 
 #endif
