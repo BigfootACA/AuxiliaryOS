@@ -29,6 +29,11 @@
 #include<sys/statfs.h>
 #include<sys/wait.h>
 #include<termios.h>
+#include<pty.h>
+#include<time.h>
+#include<sys/time.h>
+#include<sys/timex.h>
+#include<sys/random.h>
 #include<linux/i2c-dev.h>
 #include<linux/fb.h>
 #include<linux/gpio.h>
@@ -37,6 +42,15 @@
 #include<sys/socket.h>
 #include<sys/epoll.h>
 #include<sys/un.h>
+#include<net/if.h>
+#include<netinet/in.h>
+#include<netinet/ip.h>
+#include<netinet/tcp.h>
+#include<netinet/udp.h>
+#include<arpa/inet.h>
+#include<resolv.h>
+#include<linux/if_ether.h>
+#include<linux/if_packet.h>
 #include<poll.h>
 #include<syscall.h>
 
@@ -50,6 +64,10 @@ extern char**environ;
 #define MAP_ANONYMOUS  0x20
 #define MREMAP_MAYMOVE 1
 #define PAGE 4096
+#define NETWORK_TEST_UDP_PORT 19090
+#define NETWORK_TEST_TCP_PORT 19091
+#define NETWORK_LOCAL_TIMEOUT_MS 1000U
+#define NETWORK_EXTERNAL_TIMEOUT_MS 5000U
 
 #define SYS_WRITE   64
 #define SYS_EXIT    93
@@ -79,6 +97,7 @@ extern char**environ;
 #define SYS_MOUNT     21
 #define SYS_STATFS    266
 #define SYS_FSTATFS   267
+#define SYS_SOCKETPAIR 288
 #else
 #define SYS_MKNODAT  33
 #define SYS_SYMLINKAT 36
@@ -86,6 +105,7 @@ extern char**environ;
 #define SYS_MOUNT     40
 #define SYS_STATFS    43
 #define SYS_FSTATFS   44
+#define SYS_SOCKETPAIR 199
 #endif
 #define SYS_FTRUNCATE 46
 #if WORD_SIZE==4
@@ -101,8 +121,13 @@ extern char**environ;
 #define SYS_GETDENTS64 61
 #define SYS_LSEEK    62
 #define SYS_READ     63
+#if WORD_SIZE==4
+#define SYS_READLINKAT 332
+#define SYS_NEWFSTATAT 327
+#else
 #define SYS_READLINKAT 78
 #define SYS_NEWFSTATAT 79
+#endif
 #define SYS_FSTAT    80
 #define SYS_STATMOUNT 457
 #define SYS_LISTMOUNT 458
@@ -144,9 +169,13 @@ extern char**environ;
 #define SYS_NANOSLEEP      101
 #define SYS_CLOCK_GETTIME  113
 #if WORD_SIZE==4
+#define SYS_GETTIMEOFDAY    78
+#define SYS_SETTIMEOFDAY    79
 #define SYS_REBOOT          88
 #define SYS_SYSLOG         103
 #else
+#define SYS_GETTIMEOFDAY   169
+#define SYS_SETTIMEOFDAY   170
 #define SYS_REBOOT         142
 #define SYS_SYSLOG         116
 #endif
@@ -160,6 +189,7 @@ extern char**environ;
 #define SIGSTOP 19
 #define SIGSEGV 11
 #define SIGUSR2 12
+#define SIGPIPE 13
 #define SIGTERM 15
 #define SIGCONT 18
 #define SA_SIGINFO   0x00000004
@@ -214,6 +244,12 @@ static int sigaction_raw(int sig,const struct k_sigaction*act,struct k_sigaction
 		SYS_RT_SIGACTION,(uintn_t)sig,(uintn_t)act,(uintn_t)old,8,0,0
 	);
 }
+
+static volatile int tcp_sigpipe_count;
+
+static void tcp_sigpipe_handler(int sig){
+	if(sig==SIGPIPE)tcp_sigpipe_count++;
+}
 // not a Linux number: this kernel answers it, and it writes to a user buffer
 #define SYS_KERNEL_IDENT 65536
 
@@ -231,6 +267,241 @@ static void check(bool ok,const char*what){
 	}
 	failed++;
 	printf("  FAIL: %s\n",what);
+}
+
+static bool test_monotonic_milliseconds(uint64_t*milliseconds){
+	struct{int64_t sec,nsec;}now;
+	if(syscall(
+		SYS_CLOCK_GETTIME,CLOCK_MONOTONIC,(uintn_t)&now,0,0,0,0
+	)!=0||now.sec<0||now.nsec<0||now.nsec>=1000000000)return false;
+	*milliseconds=(uint64_t)now.sec*1000U+(uint64_t)now.nsec/1000000U;
+	return true;
+}
+
+static int test_socket_poll_until(
+	int fd,short events,uint64_t deadline,short*result_events
+){
+	struct pollfd ready={.fd=fd,.events=events};
+	uint64_t now,remaining;
+	int r,timeout;
+	for(;;){
+		if(!test_monotonic_milliseconds(&now)||now>=deadline)return 0;
+		remaining=deadline-now;
+		timeout=remaining>(uint64_t)INT_MAX?INT_MAX:(int)remaining;
+		ready.revents=0;
+		r=poll(&ready,1,timeout);
+		if(r<0&&errno==EINTR)continue;
+		if(result_events)*result_events=ready.revents;
+		return r;
+	}
+}
+
+static bool test_socket_wait_ready(int fd,short events,unsigned timeout_ms){
+	uint64_t now;
+	short result_events=0;
+	if(!test_monotonic_milliseconds(&now))return false;
+	return test_socket_poll_until(fd,events,now+timeout_ms,&result_events)==1&&
+		(result_events&events)&&!(result_events&(POLLERR|POLLNVAL));
+}
+
+static bool test_socket_send_all_timeout(
+	int fd,const void*buffer,size_t length,unsigned timeout_ms
+){
+	const uint8_t*bytes=buffer;
+	size_t offset=0;
+	uint64_t deadline;
+	short result_events;
+	if(!test_monotonic_milliseconds(&deadline))return false;
+	deadline+=timeout_ms;
+	while(offset<length){
+		ssize_t sent=send(fd,bytes+offset,length-offset,MSG_NOSIGNAL);
+		if(sent>0){offset+=(size_t)sent;continue;}
+		if(sent<0&&errno==EINTR)continue;
+		if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
+			if(test_socket_poll_until(
+				fd,POLLOUT,deadline,&result_events
+			)==1&&(result_events&POLLOUT)&&
+			   !(result_events&(POLLERR|POLLHUP|POLLNVAL)))continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+static bool test_socket_send_all(int fd,const void*buffer,size_t length){
+	return test_socket_send_all_timeout(
+		fd,buffer,length,NETWORK_LOCAL_TIMEOUT_MS
+	);
+}
+
+static bool test_socket_recv_exact_timeout(
+	int fd,void*buffer,size_t length,unsigned timeout_ms
+){
+	uint8_t*bytes=buffer;
+	size_t offset=0;
+	uint64_t deadline;
+	short result_events;
+	if(!test_monotonic_milliseconds(&deadline))return false;
+	deadline+=timeout_ms;
+	while(offset<length){
+		ssize_t received=recv(fd,bytes+offset,length-offset,0);
+		if(received>0){offset+=(size_t)received;continue;}
+		if(received<0&&errno==EINTR)continue;
+		if(received<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
+			if(test_socket_poll_until(
+				fd,POLLIN|POLLRDHUP,deadline,&result_events
+			)==1&&(result_events&(POLLIN|POLLRDHUP))&&
+			   !(result_events&(POLLERR|POLLNVAL)))continue;
+		}
+		return false;
+	}
+	return true;
+}
+
+static bool test_socket_recv_exact(int fd,void*buffer,size_t length){
+	return test_socket_recv_exact_timeout(
+		fd,buffer,length,NETWORK_LOCAL_TIMEOUT_MS
+	);
+}
+
+static bool test_socket_recv_eof_timeout(int fd,unsigned timeout_ms){
+	uint8_t byte;
+	uint64_t deadline;
+	short result_events;
+	if(!test_monotonic_milliseconds(&deadline))return false;
+	deadline+=timeout_ms;
+	for(;;){
+		ssize_t received=recv(fd,&byte,sizeof(byte),0);
+		if(received==0)return true;
+		if(received<0&&errno==EINTR)continue;
+		if(received<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
+			if(test_socket_poll_until(
+				fd,POLLIN|POLLRDHUP,deadline,&result_events
+			)==1&&(result_events&(POLLIN|POLLRDHUP))&&
+			   !(result_events&(POLLERR|POLLNVAL)))continue;
+		}
+		return false;
+	}
+}
+
+static void test_dns_put_u16(unsigned char*data,uint16_t value){
+	data[0]=(unsigned char)(value>>8);
+	data[1]=(unsigned char)value;
+}
+
+static int test_dns_tcp_fallback_server(int udp,int listener){
+	unsigned char query[512],response[528],prefix[2];
+	struct sockaddr_storage peer;
+	socklen_t peer_length=sizeof(peer);
+	ssize_t query_length;
+	int connection=-1,result=1;
+	uint16_t stream_length,response_length;
+
+	if(!test_socket_wait_ready(udp,POLLIN,NETWORK_LOCAL_TIMEOUT_MS))goto out;
+	query_length=recvfrom(
+		udp,query,sizeof(query),0,(struct sockaddr*)&peer,&peer_length
+	);
+	if(query_length<12)goto out;
+	memcpy(response,query,(size_t)query_length);
+	response[2]=0x83,response[3]=0x80;
+	test_dns_put_u16(response+6,0);
+	test_dns_put_u16(response+8,0);
+	test_dns_put_u16(response+10,0);
+	if(sendto(
+		udp,response,(size_t)query_length,0,
+		(struct sockaddr*)&peer,peer_length
+	)!=query_length)goto out;
+
+	if(!test_socket_wait_ready(listener,POLLIN,NETWORK_LOCAL_TIMEOUT_MS))goto out;
+	connection=accept4(listener,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
+	if(connection<0||!test_socket_recv_exact(connection,prefix,sizeof(prefix)))goto out;
+	stream_length=(uint16_t)(((uint16_t)prefix[0]<<8)|prefix[1]);
+	if(stream_length<12||stream_length>sizeof(query)||
+	   !test_socket_recv_exact(connection,query,stream_length))goto out;
+	memcpy(response,query,stream_length);
+	response[2]=0x81,response[3]=0x80;
+	test_dns_put_u16(response+6,1);
+	test_dns_put_u16(response+8,0);
+	test_dns_put_u16(response+10,0);
+	response_length=(uint16_t)(stream_length+16);
+	response[stream_length+0]=0xc0;
+	response[stream_length+1]=0x0c;
+	test_dns_put_u16(response+stream_length+2,T_A);
+	test_dns_put_u16(response+stream_length+4,C_IN);
+	response[stream_length+6]=0;
+	response[stream_length+7]=0;
+	response[stream_length+8]=0;
+	response[stream_length+9]=60;
+	test_dns_put_u16(response+stream_length+10,4);
+	response[stream_length+12]=192;
+	response[stream_length+13]=0;
+	response[stream_length+14]=2;
+	response[stream_length+15]=123;
+	test_dns_put_u16(prefix,response_length);
+	if(!test_socket_send_all(connection,prefix,sizeof(prefix))||
+	   !test_socket_send_all(connection,response,response_length))goto out;
+	result=0;
+	out:
+	if(connection>=0)close(connection);
+	close(listener);
+	close(udp);
+	return result;
+}
+
+static void test_dns_tcp_fallback(void){
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct sockaddr_storage server;
+	struct resolv_answer*answer=malloc(sizeof(*answer));
+	socklen_t address_length=sizeof(address);
+	pid_t child,waited;
+	int udp=-1,listener=-1,status=0;
+	bool ready=false,lookup_ok=false,server_ok=false;
+
+	check(answer!=NULL,"allocate a DNS fallback answer");
+	if(!answer)return;
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,IPPROTO_TCP);
+	udp=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,IPPROTO_UDP);
+	ready=listener>=0&&udp>=0&&
+		bind(listener,(struct sockaddr*)&address,sizeof(address))==0&&
+		listen(listener,1)==0&&
+		getsockname(listener,(struct sockaddr*)&address,&address_length)==0&&
+		address.sin_port!=0&&
+		bind(udp,(struct sockaddr*)&address,sizeof(address))==0;
+	check(ready,"create a local UDP/TCP DNS fallback endpoint");
+	if(!ready)goto out;
+	child=fork();
+	check(child>=0,"fork the local DNS fallback server");
+	if(child<0)goto out;
+	if(child==0)_exit(test_dns_tcp_fallback_server(udp,listener));
+	close(udp),udp=-1;
+	close(listener),listener=-1;
+	memzero(&server,sizeof(server));
+	memcpy(&server,&address,sizeof(address));
+	lookup_ok=resolv_lookup_a_ex("fallback.test",&server,answer)==0&&
+		answer->address_count==1&&
+		answer->addresses[0].s_addr==htonl(UINT32_C(0xc000027b));
+	if(lookup_ok){
+		do waited=waitpid(child,&status,0);while(waited<0&&errno==EINTR);
+	}else waited=waitpid(child,&status,WNOHANG);
+	if(!lookup_ok&&waited==0){
+		kill(child,SIGKILL);
+		do waited=waitpid(child,&status,0);while(waited<0&&errno==EINTR);
+	}else if(!lookup_ok&&waited<0&&errno==EINTR){
+		do waited=waitpid(child,&status,0);while(waited<0&&errno==EINTR);
+	}
+	server_ok=waited==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0;
+	check(server_ok,"serve a truncated UDP DNS reply and a complete TCP reply");
+	check(lookup_ok,"resolver retries a truncated UDP DNS answer over TCP");
+	out:
+	if(listener>=0)close(listener);
+	if(udp>=0)close(udp);
+	free(answer);
+}
+
+static bool test_socket_recv_eof(int fd){
+	return test_socket_recv_eof_timeout(fd,NETWORK_LOCAL_TIMEOUT_MS);
 }
 
 static void*do_mmap(size_t len){
@@ -269,15 +540,96 @@ static void test_basic(void){
 	);
 }
 
-static void test_socket_abi(void){
-	struct sockaddr address={.sa_family=AF_INET};
-	int fd;
-	char byte=0;
+static bool random_buffer_has_data(const uint8_t*buffer,size_t length){
+	for(size_t i=0;i<length;i++)if(buffer[i])return true;
+	return false;
+}
+
+static void test_random_api(void){
+	uint8_t first[64],second[257];
+	uint8_t*large;
+	ssize_t n;
+	memzero(first,sizeof(first));
+	memzero(second,sizeof(second));
+	n=getrandom(first,sizeof(first),0);
+	check(
+		n==(ssize_t)sizeof(first)&&random_buffer_has_data(first,sizeof(first)),
+		"getrandom fills the requested userspace buffer"
+	);
+	check(
+		getentropy(second,64)==0&&random_buffer_has_data(second,64)&&
+		memcmp(first,second,64)!=0,
+		"getentropy returns an independent entropy sample"
+	);
+	check(getrandom(NULL,0,0)==0,"getrandom accepts a zero-length request");
 	errno=0;
 	check(
-		socket(AF_INET,SOCK_STREAM,0)<0&&errno==ESOCKTNOSUPPORT,
-		"registered AF_INET rejects unavailable stream sockets"
+		getrandom(first,1,UINT_MAX)<0&&errno==EINVAL,
+		"getrandom rejects unsupported Linux flags"
 	);
+	errno=0;
+	check(
+		getentropy(second,sizeof(second))<0&&errno==EIO,
+		"getentropy enforces the POSIX 256-byte limit"
+	);
+	large=malloc(128U*1024U);
+	check(large!=NULL,"allocate an iperf-sized random buffer");
+	if(large){
+		n=getrandom(large,128U*1024U,0);
+		check(
+			n==128U*1024U&&random_buffer_has_data(large,128U*1024U)&&
+			memcmp(large,large+64U*1024U,64U*1024U)!=0,
+			"getrandom fills an iperf-sized buffer from the kernel CSPRNG"
+		);
+		free(large);
+	}
+}
+
+static void test_socket_abi(void){
+	struct sockaddr address={.sa_family=AF_INET};
+	struct sockaddr_storage source_address;
+	struct in_addr ipv4={.s_addr=htonl(UINT32_C(0xc0000201))};
+	struct in6_addr ipv6;
+	struct iovec receive_iov;
+	struct mmsghdr mmsgs[2];
+	char ipv6_text[INET6_ADDRSTRLEN];
+	char ipv4_text[4]={'k','e','e','p'};
+	char sent_byte='s',received_byte=0;
+	struct msghdr message={
+		.msg_name=&address,.msg_namelen=(socklen_t)UINT32_MAX,
+	};
+	int fd,pair[2]={-1,-1},option=0;
+	socklen_t address_length;
+	char byte=0;
+	errno=EIO;
+	check(getpid()>0&&errno==EIO,
+		"successful POSIX syscall wrappers preserve errno");
+	errno=0;
+	fd=socket(AF_INET,SOCK_STREAM,0);
+	check(fd>=0,"AF_INET selects TCP for a default stream socket");
+	if(fd>=0)close(fd);
+	check(sizeof(struct in6_addr)==16&&sizeof(struct sockaddr_in6)==28,
+		"IPv6 address ABI keeps Linux-compatible sizes");
+	check(inet_pton(AF_INET6,"2001:db8::1",&ipv6)==1&&
+		inet_ntop(AF_INET6,&ipv6,ipv6_text,sizeof(ipv6_text))&&
+		!strcmp(ipv6_text,"2001:db8::1"),
+		"IPv6 presentation and network conversion round trips");
+	check(inet_pton(AF_INET6,"::ffff:192.0.2.1",&ipv6)==1&&
+		IN6_IS_ADDR_V4MAPPED(&ipv6)&&
+		inet_ntop(AF_INET6,&ipv6,ipv6_text,sizeof(ipv6_text))&&
+		!strcmp(ipv6_text,"::ffff:192.0.2.1"),
+		"IPv4-mapped IPv6 presentation remains Linux compatible");
+	check(IN6_IS_ADDR_UNSPECIFIED(&in6addr_any)&&
+		IN6_IS_ADDR_LOOPBACK(&in6addr_loopback),
+		"IPv6 well-known address constants are available");
+	errno=0;
+	check(!inet_ntop(AF_INET,&ipv4,ipv4_text,sizeof(ipv4_text))&&
+		errno==ENOSPC&&!memcmp(ipv4_text,"keep",sizeof(ipv4_text)),
+		"inet_ntop leaves a short destination unchanged");
+	check(sizeof(struct tcphdr)==20&&_Alignof(struct tcphdr)==4,
+		"TCP header ABI keeps Linux-compatible size and alignment");
+	check(sizeof(struct udphdr)==8&&_Alignof(struct udphdr)==2,
+		"UDP header ABI keeps Linux-compatible size and alignment");
 	errno=0;
 	check(
 		socket(AF_INET,SOCK_STREAM|0x00100000,0)<0&&errno==EINVAL,
@@ -308,6 +660,1622 @@ static void test_socket_abi(void){
 		shutdown(-1,SHUT_RDWR)<0&&errno==EBADF,
 		"socket calls report EBADF for an invalid descriptor"
 	);
+	errno=0;
+	check(getsockname(-1,NULL,NULL)<0&&errno==EBADF,
+		"getsockname checks the descriptor before output pointers");
+	errno=0;
+	check(getsockopt(
+		-1,SOL_SOCKET,SO_TYPE,&option,(socklen_t*)(uintptr_t)1
+	)<0&&errno==EBADF,
+		"getsockopt checks the descriptor before its length pointer");
+	errno=0;
+	check(setsockopt(
+		-1,SOL_SOCKET,SO_TYPE,&option,(socklen_t)UINT32_MAX
+	)<0&&errno==EBADF,
+		"setsockopt checks the descriptor before its option length");
+	fd=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	errno=0;
+	check(fd>=0&&recvmsg(fd,&message,MSG_DONTWAIT)<0&&errno==EINVAL,
+		"recvmsg rejects a negative Linux msg_namelen");
+	errno=0;
+	check(fd>=0&&sendmmsg(fd,NULL,1025,0)<0&&errno==EFAULT,
+		"sendmmsg clamps vlen before validating the message vector");
+	errno=0;
+	check(fd>=0&&recvmmsg(fd,NULL,1025,MSG_DONTWAIT,NULL)<0&&errno==EFAULT,
+		"recvmmsg accepts a vlen larger than UIO_MAXIOV");
+	if(fd>=0)close(fd);
+
+	check(socketpair(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK,0,pair)==0,
+		"create a datagram pair for socket copyout checks");
+	if(pair[0]>=0&&pair[1]>=0){
+		check(send(pair[0],&sent_byte,1,0)==1,
+			"queue a datagram before recvfrom address copyout");
+		address_length=sizeof(source_address);
+		errno=0;
+		check(recvfrom(
+			pair[1],&received_byte,1,0,
+			(struct sockaddr*)(uintptr_t)1,&address_length
+		)<0&&errno==EFAULT&&
+			address_length==offsetof(struct sockaddr_un,sun_path),
+			"recvfrom writes the source length before a failed address copy");
+		errno=0;
+		check(recv(pair[1],&received_byte,1,MSG_DONTWAIT)<0&&errno==EAGAIN,
+			"recvfrom consumes a datagram before address copyout");
+
+		check(send(pair[0],&sent_byte,1,0)==1,
+			"queue a datagram before recvfrom length copyout");
+		errno=0;
+		check(recvfrom(
+			pair[1],&received_byte,1,0,(struct sockaddr*)&source_address,
+			(socklen_t*)(uintptr_t)1
+		)<0&&errno==EFAULT,
+			"recvfrom reports a failed source-length copyout");
+		errno=0;
+		check(recv(pair[1],&received_byte,1,MSG_DONTWAIT)<0&&errno==EAGAIN,
+			"recvfrom consumes a datagram before length copyout");
+
+		check(send(pair[0],&sent_byte,1,0)==1,
+			"queue a datagram before recvmsg address copyout");
+		receive_iov=(struct iovec){.iov_base=&received_byte,.iov_len=1};
+		message=(struct msghdr){
+			.msg_name=(void*)(uintptr_t)1,
+			.msg_namelen=sizeof(source_address),
+			.msg_iov=&receive_iov,.msg_iovlen=1,
+		};
+		errno=0;
+		check(recvmsg(pair[1],&message,0)<0&&errno==EFAULT&&
+			message.msg_namelen==offsetof(struct sockaddr_un,sun_path),
+			"recvmsg writes the source length before a failed address copy");
+		errno=0;
+		check(recv(pair[1],&received_byte,1,MSG_DONTWAIT)<0&&errno==EAGAIN,
+			"recvmsg consumes a datagram before address copyout");
+
+		memzero(mmsgs,sizeof(mmsgs));
+		receive_iov=(struct iovec){.iov_base=&received_byte,.iov_len=1};
+		mmsgs[0].msg_hdr.msg_iov=&receive_iov;
+		mmsgs[0].msg_hdr.msg_iovlen=1;
+		mmsgs[1].msg_hdr.msg_iov=(struct iovec*)(uintptr_t)1;
+		mmsgs[1].msg_hdr.msg_iovlen=1;
+		check(send(pair[0],&sent_byte,1,0)==1,
+			"queue a datagram before recvmmsg deferred-error check");
+		errno=0;
+		check(recvmmsg(pair[1],mmsgs,2,MSG_DONTWAIT,NULL)==1,
+			"recvmmsg returns completed entries before a later copy error");
+		mmsgs[0].msg_hdr.msg_iov=&receive_iov;
+		mmsgs[0].msg_hdr.msg_iovlen=1;
+		message=(struct msghdr){
+			.msg_iov=&receive_iov,
+			.msg_iovlen=1,
+		};
+		errno=0;
+		check(recvmsg(pair[1],&message,MSG_DONTWAIT)<0&&errno==EFAULT,
+			"recvmsg consumes a deferred recvmmsg copy error");
+		check(send(pair[0],&sent_byte,1,0)==1,
+			"queue another datagram before recvmmsg error consumption");
+		mmsgs[0].msg_hdr.msg_iov=&receive_iov;
+		mmsgs[0].msg_hdr.msg_iovlen=1;
+		mmsgs[1].msg_hdr.msg_iov=(struct iovec*)(uintptr_t)1;
+		mmsgs[1].msg_hdr.msg_iovlen=1;
+		check(recvmmsg(pair[1],mmsgs,2,MSG_DONTWAIT,NULL)==1,
+			"recvmmsg records a second deferred copy error");
+		errno=0;
+		check(recvmmsg(pair[1],mmsgs,1,MSG_DONTWAIT,NULL)<0&&errno==EFAULT,
+			"recvmmsg preserves a later copy error for the next call");
+	}
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+}
+
+static void test_socket_netdevice_options(void){
+	static const int domains[][3]={
+		{AF_UNIX,SOCK_DGRAM,0},
+		{AF_INET,SOCK_RAW,IPPROTO_ICMP},
+		{AF_PACKET,SOCK_RAW,ETH_P_ALL},
+	};
+	struct if_nameindex*names;
+	struct ifreq request;
+	char padded[IFNAMSIZ]={0},name[IFNAMSIZ]={0};
+	unsigned index;
+	bool listed=false;
+	int fd=-1,value=-1;
+	socklen_t length;
+
+	errno=EDOM;
+	index=if_nametoindex("lo");
+	check(index>0&&errno==EDOM,
+		"if_nametoindex finds loopback without clearing errno");
+	names=if_nameindex();
+	if(names){
+		for(struct if_nameindex*entry=names;entry->if_index;entry++)
+			if(entry->if_index==index&&entry->if_name&&
+			   !strcmp(entry->if_name,"lo"))listed=true;
+	}
+	check(listed,"if_nameindex lists the loopback interface");
+	if_freenameindex(names);
+
+	for(size_t i=0;i<ARRAYLEN(domains);i++){
+		int protocol=domains[i][0]==AF_PACKET?
+			htons((uint16_t)domains[i][2]):domains[i][2];
+		fd=socket(domains[i][0],domains[i][1],protocol);
+		memzero(&request,sizeof(request));
+		strlcpy(request.ifr_name,"lo",sizeof(request.ifr_name));
+		check(fd>=0&&ioctl(fd,SIOCGIFINDEX,&request)==0&&
+			(unsigned)request.ifr_ifindex==index,
+			"network ioctls work through every socket family");
+		if(fd>=0)close(fd);
+	}
+
+	fd=socket(AF_UNIX,SOCK_DGRAM,0);
+	check(fd>=0,"create a socket for generic interface binding");
+	if(fd<0)return;
+	strlcpy(padded,"lo",sizeof(padded));
+	check(setsockopt(
+		fd,SOL_SOCKET,SO_BINDTODEVICE,padded,sizeof(padded)
+	)==0,"SO_BINDTODEVICE accepts an IFNAMSIZ-padded name");
+	length=sizeof(value);
+	check(getsockopt(
+		fd,SOL_SOCKET,SO_BINDTOIFINDEX,&value,&length
+	)==0&&length==sizeof(value)&&(unsigned)value==index,
+		"SO_BINDTOIFINDEX reads back the device binding");
+	length=sizeof(name);
+	check(getsockopt(
+		fd,SOL_SOCKET,SO_BINDTODEVICE,name,&length
+	)==0&&length==3&&!strcmp(name,"lo"),
+		"SO_BINDTODEVICE reads back a terminated interface name");
+	length=2;
+	errno=0;
+	check(getsockopt(
+		fd,SOL_SOCKET,SO_BINDTODEVICE,name,&length
+	)<0&&errno==EINVAL&&length==2,
+		"SO_BINDTODEVICE rejects a short output buffer without overwriting it");
+	value=INT_MAX;
+	check(setsockopt(
+		fd,SOL_SOCKET,SO_BINDTOIFINDEX,&value,sizeof(value)
+	)==0,"SO_BINDTOIFINDEX accepts a not-yet-created interface index");
+	value=0;
+	check(setsockopt(
+		fd,SOL_SOCKET,SO_BINDTOIFINDEX,&value,sizeof(value)
+	)==0,"SO_BINDTOIFINDEX clears a device binding");
+	errno=ERANGE;
+	length=sizeof(value);
+	check(getsockopt(fd,SOL_SOCKET,SO_TYPE,&value,&length)==0&&
+		value==SOCK_DGRAM&&errno==ERANGE,
+		"successful socket libc calls preserve errno");
+	close(fd);
+}
+
+static uint16_t test_internet_checksum(const void*data,size_t length){
+	const uint8_t*bytes=data;
+	uint32_t sum=0;
+	while(length>=2){
+		sum+=((uint16_t)bytes[0]<<8)|bytes[1];
+		bytes+=2,length-=2;
+	}
+	if(length)sum+=(uint16_t)bytes[0]<<8;
+	while(sum>>16)sum=(sum&0xffffU)+(sum>>16);
+	return htons((uint16_t)~sum);
+}
+
+static void test_packet_loopback_cooked_send(void){
+	struct iphdr packet={
+		.version=IPVERSION,.ihl=sizeof(packet)/4,
+		.tot_len=htons(sizeof(packet)),.id=htons(0x4b54),
+		/* Use an experimental protocol so no ICMP socket receives the packet. */
+		.ttl=IPDEFTTL,.protocol=253,
+		.saddr=htonl(INADDR_LOOPBACK),.daddr=htonl(INADDR_LOOPBACK),
+	};
+	unsigned index=if_nametoindex("lo");
+	struct sockaddr_ll address={
+		.sll_family=AF_PACKET,.sll_protocol=htons(ETH_P_IP),
+		.sll_ifindex=(int)index,
+	};
+	bool bound=false;
+	int fd=socket(AF_PACKET,SOCK_DGRAM,htons(ETH_P_IP));
+	packet.check=test_internet_checksum(&packet,sizeof(packet));
+	check(fd>=0,"create a cooked packet socket for loopback transmit");
+	if(fd<0)return;
+	bound=index&&bind(fd,(const struct sockaddr*)&address,sizeof(address))==0;
+	check(bound,"bind a cooked packet socket to loopback");
+	if(bound)check(send(fd,&packet,sizeof(packet),0)==(ssize_t)sizeof(packet),
+		"send a bound cooked loopback packet without msg_name");
+	close(fd);
+}
+
+static void test_inet_transport_loopback(void){
+	static const char request[]="transport request";
+	static const char response[]="transport response";
+	struct sockaddr_in server_address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct sockaddr_in peer_address;
+	union{
+		struct cmsghdr align;
+		unsigned char bytes[CMSG_SPACE(sizeof(int))];
+	}send_control,receive_control;
+	union{
+		struct cmsghdr align;
+		unsigned char bytes[2*CMSG_SPACE(sizeof(int))];
+	}duplicate_control;
+	struct iovec iov;
+	struct msghdr message;
+	struct cmsghdr*cmsg;
+	char buffer[64];
+	socklen_t address_length;
+	struct pollfd ready;
+	struct sockaddr unspec={.sa_family=AF_UNSPEC};
+	struct tcp_info tcp_info;
+	int udp_server=-1,udp_client=-1;
+	int tcp_server=-1,tcp_client=-1,tcp_peer=-1;
+	int option=1,error=0,mss=512,ttl=42,first_ttl=17;
+	ssize_t received;
+	bool stream_sent,stream_received;
+
+	udp_server=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,0);
+	udp_client=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	check(udp_server>=0&&udp_client>=0,"create IPv4 UDP sockets");
+	if(udp_server>=0&&udp_client>=0){
+		check(bind(
+			udp_server,(const struct sockaddr*)&server_address,
+			sizeof(server_address)
+		)==0,"bind a UDP loopback endpoint");
+		address_length=sizeof(server_address);
+		check(getsockname(
+			udp_server,(struct sockaddr*)&server_address,&address_length
+		)==0&&server_address.sin_port!=0,
+			"UDP autobind exposes an ephemeral port");
+		check(connect(
+			udp_client,(const struct sockaddr*)&server_address,
+			sizeof(server_address)
+		)==0,"connect a UDP loopback endpoint");
+		check(sendto(
+			udp_client,request,sizeof(request),0,NULL,sizeof(server_address)
+		)==(ssize_t)sizeof(request),
+			"connected UDP sendto ignores a nonzero length with no address");
+		memzero(buffer,sizeof(buffer)),memzero(&peer_address,sizeof(peer_address));
+		address_length=sizeof(peer_address);
+		check(test_socket_wait_ready(
+			udp_server,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recvfrom(
+			udp_server,buffer,sizeof(buffer),0,
+			(struct sockaddr*)&peer_address,&address_length
+		)==(ssize_t)sizeof(request)&&!memcmp(buffer,request,sizeof(request))&&
+			peer_address.sin_family==AF_INET&&peer_address.sin_port!=0,
+			"receive a UDP datagram with its source endpoint");
+		check(sendto(
+			udp_server,response,sizeof(response),0,
+			(const struct sockaddr*)&peer_address,sizeof(peer_address)
+		)==(ssize_t)sizeof(response),"reply through an unconnected UDP socket");
+		memzero(buffer,sizeof(buffer));
+		check(test_socket_wait_ready(
+			udp_client,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recv(udp_client,buffer,sizeof(buffer),0)==(ssize_t)sizeof(response)&&
+			!memcmp(buffer,response,sizeof(response)),
+			"receive a connected UDP reply");
+		check(send(
+			udp_client,request,sizeof(request),0
+		)==(ssize_t)sizeof(request),"send a UDP datagram for truncation");
+		memzero(buffer,sizeof(buffer));
+			check(test_socket_wait_ready(
+				udp_server,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+			)&&recv(udp_server,buffer,4,MSG_TRUNC)==(ssize_t)sizeof(request)&&
+				!memcmp(buffer,request,4),
+				"MSG_TRUNC reports the complete UDP datagram length");
+			check(setsockopt(
+				udp_server,SOL_IP,IP_RECVTTL,&option,sizeof(option)
+			)==0,"enable UDP receive TTL ancillary data");
+			memzero(&send_control,sizeof(send_control));
+			iov=(struct iovec){.iov_base=(void*)request,.iov_len=sizeof(request)};
+			message=(struct msghdr){
+				.msg_iov=&iov,.msg_iovlen=1,
+				.msg_control=send_control.bytes,
+				.msg_controllen=sizeof(send_control.bytes),
+			};
+			cmsg=CMSG_FIRSTHDR(&message);
+			if(cmsg){
+				cmsg->cmsg_level=SOL_IP;
+				cmsg->cmsg_type=IP_TTL;
+				cmsg->cmsg_len=CMSG_LEN(sizeof(ttl));
+				memcpy(CMSG_DATA(cmsg),&ttl,sizeof(ttl));
+			}
+			check(cmsg&&sendmsg(udp_client,&message,0)==(ssize_t)sizeof(request),
+				"send UDP with a per-datagram TTL control message");
+			memzero(buffer,sizeof(buffer));
+			memzero(&receive_control,sizeof(receive_control));
+			iov=(struct iovec){.iov_base=buffer,.iov_len=sizeof(buffer)};
+			message=(struct msghdr){
+				.msg_iov=&iov,.msg_iovlen=1,
+				.msg_control=receive_control.bytes,
+				.msg_controllen=sizeof(receive_control.bytes),
+			};
+			received=test_socket_wait_ready(
+				udp_server,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+			)?recvmsg(udp_server,&message,0):-1;
+			cmsg=CMSG_FIRSTHDR(&message);
+			if(cmsg&&cmsg->cmsg_len==CMSG_LEN(sizeof(ttl)))
+				memcpy(&error,CMSG_DATA(cmsg),sizeof(error));
+			else error=-1;
+			check(received==(ssize_t)sizeof(request)&&
+				!memcmp(buffer,request,sizeof(request))&&cmsg&&
+				cmsg->cmsg_level==SOL_IP&&cmsg->cmsg_type==IP_TTL&&error==ttl,
+				"receive the UDP per-datagram TTL as ancillary data");
+			memzero(&duplicate_control,sizeof(duplicate_control));
+			iov=(struct iovec){.iov_base=(void*)request,.iov_len=sizeof(request)};
+			message=(struct msghdr){
+				.msg_iov=&iov,.msg_iovlen=1,
+				.msg_control=duplicate_control.bytes,
+				.msg_controllen=sizeof(duplicate_control.bytes),
+			};
+			cmsg=CMSG_FIRSTHDR(&message);
+			if(cmsg){
+				cmsg->cmsg_level=SOL_IP,cmsg->cmsg_type=IP_TTL;
+				cmsg->cmsg_len=CMSG_LEN(sizeof(first_ttl));
+				memcpy(CMSG_DATA(cmsg),&first_ttl,sizeof(first_ttl));
+				cmsg=CMSG_NXTHDR(&message,cmsg);
+			}
+			if(cmsg){
+				cmsg->cmsg_level=SOL_IP,cmsg->cmsg_type=IP_TTL;
+				cmsg->cmsg_len=CMSG_LEN(sizeof(ttl));
+				memcpy(CMSG_DATA(cmsg),&ttl,sizeof(ttl));
+			}
+			check(cmsg&&sendmsg(
+				udp_client,&message,0
+			)==(ssize_t)sizeof(request),
+				"send UDP with duplicate per-datagram TTL controls");
+			memzero(buffer,sizeof(buffer));
+			memzero(&receive_control,sizeof(receive_control));
+			iov=(struct iovec){.iov_base=buffer,.iov_len=sizeof(buffer)};
+			message=(struct msghdr){
+				.msg_iov=&iov,.msg_iovlen=1,
+				.msg_control=receive_control.bytes,
+				.msg_controllen=sizeof(receive_control.bytes),
+			};
+			received=test_socket_wait_ready(
+				udp_server,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+			)?recvmsg(udp_server,&message,0):-1;
+			cmsg=CMSG_FIRSTHDR(&message);
+			if(cmsg&&cmsg->cmsg_len==CMSG_LEN(sizeof(ttl)))
+				memcpy(&error,CMSG_DATA(cmsg),sizeof(error));
+			else error=-1;
+			check(received==(ssize_t)sizeof(request)&&
+				!memcmp(buffer,request,sizeof(request))&&error==ttl,
+				"the last duplicate UDP TTL control takes effect");
+			check(send(
+				udp_client,request,sizeof(request),0
+			)==(ssize_t)sizeof(request),
+				"send UDP before an ancillary copy fault");
+			memzero(buffer,sizeof(buffer));
+			iov=(struct iovec){.iov_base=buffer,.iov_len=sizeof(buffer)};
+			message=(struct msghdr){
+				.msg_iov=&iov,.msg_iovlen=1,
+				.msg_control=(void*)(uintptr_t)1,
+				.msg_controllen=CMSG_SPACE(sizeof(ttl)),
+			};
+			received=test_socket_wait_ready(
+				udp_server,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+			)?recvmsg(udp_server,&message,0):-1;
+			check(received==(ssize_t)sizeof(request)&&
+				!memcmp(buffer,request,sizeof(request))&&
+				message.msg_controllen==0,
+				"a UDP ancillary copy fault preserves the received payload");
+			iov=(struct iovec){.iov_base=(void*)request,.iov_len=sizeof(request)};
+			message=(struct msghdr){
+				.msg_iov=&iov,.msg_iovlen=1,
+				.msg_control=send_control.bytes,
+				.msg_controllen=sizeof(send_control.bytes),
+			};
+			check(sendmsg(udp_client,&message,0)==(ssize_t)sizeof(request),
+				"send UDP for truncated TTL ancillary data");
+			memzero(buffer,sizeof(buffer));
+			memzero(&receive_control,sizeof(receive_control));
+			iov=(struct iovec){.iov_base=buffer,.iov_len=sizeof(buffer)};
+			message=(struct msghdr){
+				.msg_iov=&iov,.msg_iovlen=1,
+				.msg_control=receive_control.bytes,
+				.msg_controllen=CMSG_LEN(sizeof(ttl))-1,
+			};
+			received=test_socket_wait_ready(
+				udp_server,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+			)?recvmsg(udp_server,&message,0):-1;
+			cmsg=(struct cmsghdr*)receive_control.bytes;
+			check(received==(ssize_t)sizeof(request)&&
+				!memcmp(buffer,request,sizeof(request))&&
+				(message.msg_flags&MSG_CTRUNC)&&
+				message.msg_controllen==CMSG_LEN(sizeof(ttl))-1&&
+				cmsg->cmsg_len==CMSG_LEN(sizeof(ttl))-1&&
+				cmsg->cmsg_level==SOL_IP&&cmsg->cmsg_type==IP_TTL&&
+				!memcmp(
+					CMSG_DATA(cmsg),&ttl,
+					CMSG_LEN(sizeof(ttl))-1-CMSG_LEN(0)
+				),"partially truncated UDP ancillary data matches Linux lengths");
+			check(connect(
+				udp_server,(const struct sockaddr*)&peer_address,
+				sizeof(peer_address)
+			)==0,"connect the UDP server for shutdown checks");
+			check(send(
+				udp_client,request,sizeof(request),0
+			)==(ssize_t)sizeof(request),"queue a UDP datagram before read shutdown");
+			ready=(struct pollfd){.fd=udp_server,.events=POLLIN};
+			check(poll(&ready,1,1000)==1&&(ready.revents&POLLIN),
+				"observe the queued UDP datagram before read shutdown");
+			check(shutdown(udp_server,SHUT_RD)==0,
+				"shut down a connected UDP receive side");
+			memzero(buffer,sizeof(buffer));
+			check(recv(
+				udp_server,buffer,sizeof(buffer),0
+			)==(ssize_t)sizeof(request)&&!memcmp(buffer,request,sizeof(request)),
+				"UDP read shutdown preserves an already queued datagram");
+			check(recv(udp_server,buffer,sizeof(buffer),0)==0,
+				"UDP read shutdown reports EOF after draining queued datagrams");
+			check(connect(
+				udp_client,&unspec,sizeof(unspec)
+		)==0,"disconnect a connected UDP endpoint with AF_UNSPEC");
+		errno=0;
+		check(send(udp_client,request,sizeof(request),0)<0&&
+			errno==EDESTADDRREQ,"a disconnected UDP endpoint needs a destination");
+	}
+	if(udp_client>=0)close(udp_client);
+	if(udp_server>=0)close(udp_server);
+
+	server_address=(struct sockaddr_in){
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	tcp_server=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	tcp_client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,0);
+	check(tcp_server>=0&&tcp_client>=0,"create IPv4 TCP sockets");
+	if(tcp_server>=0&&tcp_client>=0){
+		check(setsockopt(
+			tcp_client,SOL_TCP,TCP_MAXSEG,&mss,sizeof(mss)
+		)==0,"set TCP_MAXSEG before connecting");
+		address_length=sizeof(error),error=0;
+		check(getsockopt(
+			tcp_client,SOL_TCP,TCP_MAXSEG,&error,&address_length
+		)==0&&error==mss,
+			"read back a pre-connect TCP_MAXSEG clamp");
+		errno=0;
+		check(recv(tcp_client,buffer,1,0)<0&&errno==ENOTCONN,
+			"receive rejects a fresh TCP endpoint");
+		check(bind(
+			tcp_server,(const struct sockaddr*)&server_address,
+			sizeof(server_address)
+		)==0&&listen(tcp_server,4)==0,"bind and listen on TCP loopback");
+		errno=0;
+		check(recv(tcp_server,buffer,1,0)<0&&errno==ENOTCONN,
+			"receive rejects a TCP listening endpoint");
+		address_length=sizeof(server_address);
+		check(getsockname(
+			tcp_server,(struct sockaddr*)&server_address,&address_length
+		)==0&&server_address.sin_port!=0,
+			"TCP listen exposes an ephemeral port");
+		errno=0;
+		check(connect(
+			tcp_client,(const struct sockaddr*)&server_address,
+			sizeof(server_address)
+		)==0||errno==EINPROGRESS,"start a nonblocking TCP handshake");
+		ready=(struct pollfd){.fd=tcp_client,.events=POLLOUT};
+		check(poll(&ready,1,1000)==1&&(ready.revents&POLLOUT)&&
+			!(ready.revents&(POLLERR|POLLHUP|POLLNVAL)),
+			"complete a TCP loopback handshake without a long timeout");
+		address_length=sizeof(error);
+		check(getsockopt(
+			tcp_client,SOL_SOCKET,SO_ERROR,&error,&address_length
+		)==0&&error==0,"report a successful TCP connection");
+		memzero(&tcp_info,sizeof(tcp_info));
+		address_length=sizeof(tcp_info);
+		check(getsockopt(
+			tcp_client,SOL_TCP,TCP_INFO,&tcp_info,&address_length
+		)==0&&address_length==sizeof(tcp_info)&&
+			tcp_info.tcpi_state==TCP_ESTABLISHED&&
+			tcp_info.tcpi_snd_mss>0&&tcp_info.tcpi_snd_cwnd>0,
+			"report Linux-compatible TCP_INFO after connecting");
+		address_length=sizeof(error),error=0;
+		check(getsockopt(
+			tcp_client,SOL_TCP,TCP_MAXSEG,&error,&address_length
+		)==0&&error>0&&error<=mss,
+			"report the effective connected TCP maximum segment size");
+		memzero(&peer_address,sizeof(peer_address));
+		address_length=sizeof(peer_address);
+		if(test_socket_wait_ready(
+			tcp_server,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		))tcp_peer=accept4(
+			tcp_server,(struct sockaddr*)&peer_address,&address_length,
+			SOCK_NONBLOCK
+		);
+		check(tcp_peer>=0&&peer_address.sin_family==AF_INET&&
+			peer_address.sin_port!=0,"accept a TCP loopback connection");
+		check(setsockopt(
+			tcp_client,SOL_TCP,TCP_NODELAY,&option,sizeof(option)
+		)==0,"set TCP_NODELAY");
+		stream_sent=test_socket_send_all(tcp_client,request,sizeof(request));
+		check(stream_sent,
+			"send a TCP stream payload");
+		memzero(buffer,sizeof(buffer));
+		stream_received=tcp_peer>=0&&stream_sent&&test_socket_recv_exact(
+			tcp_peer,buffer,sizeof(request)
+		);
+		check(stream_received&&!memcmp(buffer,request,sizeof(request)),
+			"receive a TCP stream payload");
+		memzero(&tcp_info,sizeof(tcp_info));
+		address_length=sizeof(tcp_info);
+		check(getsockopt(
+			tcp_client,SOL_TCP,TCP_INFO,&tcp_info,&address_length
+		)==0&&tcp_info.tcpi_bytes_sent>=sizeof(request)&&
+			tcp_info.tcpi_segs_out>0&&tcp_info.tcpi_data_segs_out>0,
+			"TCP_INFO accounts transmitted stream data");
+		check(shutdown(tcp_client,SHUT_WR)==0,
+			"half-close the TCP client write side");
+		check(tcp_peer>=0&&test_socket_recv_eof(tcp_peer),
+			"deliver TCP FIN as stream EOF");
+		stream_sent=tcp_peer>=0&&test_socket_send_all(
+			tcp_peer,response,sizeof(response)
+		);
+		check(stream_sent,"send after the peer half-closes");
+		memzero(buffer,sizeof(buffer));
+		stream_received=stream_sent&&test_socket_recv_exact(
+			tcp_client,buffer,sizeof(response)
+		);
+		check(stream_received&&!memcmp(buffer,response,sizeof(response)),
+			"receive on a half-closed TCP connection");
+	}
+	if(tcp_peer>=0)close(tcp_peer);
+	if(tcp_client>=0)close(tcp_client);
+	if(tcp_server>=0)close(tcp_server);
+}
+
+static void test_udp_bind_source_rules(void){
+	static const char payload[]="udp bind source";
+	struct sockaddr_in local={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct sockaddr_in remote={
+		.sin_family=AF_INET,.sin_port=htons(9),
+		.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct sockaddr unspec={.sa_family=AF_UNSPEC};
+	struct sockaddr_in multicast={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(UINT32_C(0xe00000fb))},
+	};
+	struct sockaddr_in server={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct sockaddr_in source;
+	struct pollfd ready;
+	socklen_t length;
+	char buffer[sizeof(payload)];
+	unsigned loopback_index=if_nametoindex("lo");
+	int fd=-1,receiver=-1,sender=-1,device_index;
+	bool bound=false,delivered=false,receiver_bound=false,sender_bound=false;
+
+	fd=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	bound=fd>=0&&bind(
+		fd,(const struct sockaddr*)&local,sizeof(local)
+	)==0;
+	check(bound,"explicitly bind a UDP loopback address with an ephemeral port");
+	if(bound){
+		length=sizeof(local);
+		check(getsockname(fd,(struct sockaddr*)&local,&length)==0&&
+			local.sin_addr.s_addr==htonl(INADDR_LOOPBACK)&&local.sin_port!=0,
+			"resolve the explicitly bound UDP ephemeral port");
+		device_index=(int)loopback_index;
+		check(loopback_index&&setsockopt(
+			fd,SOL_SOCKET,SO_BINDTOIFINDEX,&device_index,sizeof(device_index)
+		)==0,"bind an explicitly addressed UDP endpoint to loopback");
+		check(connect(
+			fd,(const struct sockaddr*)&remote,sizeof(remote)
+		)==0,"connect an interface-bound UDP endpoint");
+		device_index=0;
+		check(setsockopt(
+			fd,SOL_SOCKET,SO_BINDTOIFINDEX,&device_index,sizeof(device_index)
+		)==0,"clear a connected UDP interface binding");
+		device_index=(int)loopback_index;
+		check(setsockopt(
+			fd,SOL_SOCKET,SO_BINDTOIFINDEX,&device_index,sizeof(device_index)
+		)==0&&connect(fd,&unspec,sizeof(unspec))==0,
+			"AF_UNSPEC disconnects an interface-bound UDP endpoint");
+		length=sizeof(device_index),device_index=-1;
+		check(getsockopt(
+			fd,SOL_SOCKET,SO_BINDTOIFINDEX,&device_index,&length
+		)==0&&device_index==0,
+			"UDP AF_UNSPEC disconnect clears the device binding");
+		length=sizeof(local);
+		check(getsockname(fd,(struct sockaddr*)&local,&length)==0&&
+			local.sin_addr.s_addr==htonl(INADDR_LOOPBACK)&&local.sin_port==0,
+			"UDP AF_UNSPEC disconnect releases port zero while retaining its address");
+		close(fd);
+	}
+
+	receiver=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	sender=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	receiver_bound=receiver>=0&&sender>=0&&bind(
+		receiver,(const struct sockaddr*)&server,sizeof(server)
+	)==0;
+	check(receiver_bound,
+		"create a UDP loopback receiver for multicast bind source selection");
+	if(receiver_bound){
+		length=sizeof(server);
+		sender_bound=getsockname(
+			receiver,(struct sockaddr*)&server,&length
+		)==0&&
+			server.sin_port!=0&&bind(
+				sender,(const struct sockaddr*)&multicast,sizeof(multicast)
+			)==0;
+		check(sender_bound,"bind a UDP sender to an IPv4 multicast address");
+		length=sizeof(multicast);
+		check(sender_bound&&getsockname(
+			sender,(struct sockaddr*)&multicast,&length
+		)==0&&
+			multicast.sin_addr.s_addr==htonl(UINT32_C(0xe00000fb))&&
+			multicast.sin_port!=0,
+			"retain the multicast receive binding on a UDP sender");
+		if(sender_bound&&sendto(
+			sender,payload,sizeof(payload),0,
+			(const struct sockaddr*)&server,sizeof(server)
+		)==(ssize_t)sizeof(payload)){
+			ready=(struct pollfd){.fd=receiver,.events=POLLIN};
+			if(poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+			   (ready.revents&POLLIN)&&
+			   !(ready.revents&(POLLERR|POLLNVAL))){
+				memzero(&source,sizeof(source));
+				memzero(buffer,sizeof(buffer));
+				length=sizeof(source);
+				delivered=recvfrom(
+					receiver,buffer,sizeof(buffer),0,
+					(struct sockaddr*)&source,&length
+				)==(ssize_t)sizeof(payload)&&
+					!memcmp(buffer,payload,sizeof(payload))&&
+					source.sin_addr.s_addr==htonl(INADDR_LOOPBACK)&&
+					source.sin_port==multicast.sin_port;
+			}
+		}
+		check(delivered,
+			"select a legal loopback source for UDP sent from a multicast binding");
+	}
+	if(sender>=0)close(sender);
+	if(receiver>=0)close(receiver);
+}
+
+static void test_udp_fault_consumption(void){
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	socklen_t length=sizeof(address);
+	char byte=0;
+	int receiver=-1,sender=-1;
+	bool ready=false;
+	receiver=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	sender=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	ready=receiver>=0&&sender>=0&&bind(
+		receiver,(const struct sockaddr*)&address,sizeof(address)
+	)==0&&getsockname(receiver,(struct sockaddr*)&address,&length)==0&&
+		address.sin_port!=0;
+	check(ready,"create UDP endpoints for receive-fault consumption checks");
+	if(!ready)goto done;
+	check(sendto(
+		sender,"a",1,0,(const struct sockaddr*)&address,sizeof(address)
+	)==1&&sendto(
+		sender,"b",1,0,(const struct sockaddr*)&address,sizeof(address)
+	)==1,"queue UDP datagrams before a receive copy fault");
+	errno=0;
+	check(test_socket_wait_ready(
+		receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+	)&&recv(receiver,(void*)(uintptr_t)1,1,0)<0&&errno==EFAULT,
+		"a non-peeking UDP receive reports its payload copy fault");
+	check(test_socket_wait_ready(
+		receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+	)&&recv(receiver,&byte,1,0)==1&&byte=='b',
+		"a non-peeking UDP receive consumes a datagram on copy failure");
+	check(sendto(
+		sender,"c",1,0,(const struct sockaddr*)&address,sizeof(address)
+	)==1,"queue a UDP datagram before a peeking receive fault");
+	errno=0;
+	check(test_socket_wait_ready(
+		receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+	)&&recv(
+		receiver,(void*)(uintptr_t)1,1,MSG_PEEK
+	)<0&&errno==EFAULT,
+		"a peeking UDP receive reports its payload copy fault");
+	check(test_socket_wait_ready(
+		receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+	)&&recv(receiver,&byte,1,0)==1&&byte=='c',
+		"a peeking UDP receive retains a datagram on copy failure");
+	done:
+	if(sender>=0)close(sender);
+	if(receiver>=0)close(receiver);
+}
+
+static bool test_tcp_connect_nonblocking(
+	int client,const struct sockaddr_in*server
+){
+	struct pollfd ready={.fd=client,.events=POLLOUT};
+	socklen_t length=sizeof(int);
+	int error=0,r;
+	errno=0;
+	r=connect(client,(const struct sockaddr*)server,sizeof(*server));
+	if(r<0&&errno!=EINPROGRESS)return false;
+	if(poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)!=1||
+	   !(ready.revents&POLLOUT)||
+	   (ready.revents&(POLLERR|POLLHUP|POLLNVAL)))return false;
+	return getsockopt(client,SOL_SOCKET,SO_ERROR,&error,&length)==0&&!error;
+}
+
+static void test_inet_socket_option_abi(void){
+	static const int invalid_mss[]={-1,1,87,32768};
+	static const int reuse_options[]={SO_REUSEADDR,SO_REUSEPORT};
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	socklen_t length;
+	uint8_t byte;
+	int fd=-1,value;
+
+	fd=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);
+	check(fd>=0,"create a TCP endpoint for socket-option ABI checks");
+	if(fd>=0){
+		length=sizeof(value),value=0;
+		check(getsockopt(fd,SOL_TCP,TCP_MAXSEG,&value,&length)==0&&
+			value==(int)TCP_MSS_DEFAULT,
+			"a fresh IPv4 TCP endpoint reports Linux's default MSS");
+		value=0;
+		check(setsockopt(fd,SOL_TCP,TCP_MAXSEG,&value,sizeof(value))==0,
+			"TCP_MAXSEG zero clears the user MSS clamp");
+		for(size_t i=0;i<ARRAYLEN(invalid_mss);i++){
+			value=invalid_mss[i],errno=0;
+			check(setsockopt(
+				fd,SOL_TCP,TCP_MAXSEG,&value,sizeof(value)
+			)<0&&errno==EINVAL,
+				"TCP_MAXSEG rejects values outside Linux's MSS range");
+		}
+		byte=88,errno=0;
+		check(setsockopt(fd,SOL_TCP,TCP_MAXSEG,&byte,sizeof(byte))<0&&
+			errno==EINVAL,"TCP_MAXSEG rejects an integer-short option value");
+		value=88;
+		check(setsockopt(fd,SOL_TCP,TCP_MAXSEG,&value,sizeof(value))==0,
+			"TCP_MAXSEG accepts Linux's minimum MSS clamp");
+		value=32767;
+		check(setsockopt(fd,SOL_TCP,TCP_MAXSEG,&value,sizeof(value))==0,
+			"TCP_MAXSEG accepts Linux's maximum MSS clamp");
+		length=sizeof(value),value=0;
+		check(getsockopt(fd,SOL_TCP,TCP_MAXSEG,&value,&length)==0&&
+			value==32767,"TCP_MAXSEG reads back a pre-connect user clamp");
+
+		length=sizeof(value),value=0;
+		check(getsockopt(fd,SOL_TCP,TCP_KEEPIDLE,&value,&length)==0&&
+			value==7200,"TCP_KEEPIDLE reports the Linux default");
+		length=sizeof(value),value=0;
+		check(getsockopt(fd,SOL_TCP,TCP_KEEPINTVL,&value,&length)==0&&
+			value==75,"TCP_KEEPINTVL reports the Linux default");
+		length=sizeof(value),value=0;
+		check(getsockopt(fd,SOL_TCP,TCP_KEEPCNT,&value,&length)==0&&
+			value==9,"TCP_KEEPCNT reports the Linux default");
+		value=1;
+		check(setsockopt(fd,SOL_TCP,TCP_KEEPIDLE,&value,sizeof(value))==0&&
+			setsockopt(fd,SOL_SOCKET,SO_KEEPALIVE,&value,sizeof(value))==0,
+			"enable TCP keepalive with a one-second idle interval");
+		value=2;
+		check(setsockopt(fd,SOL_TCP,TCP_KEEPINTVL,&value,sizeof(value))==0,
+			"set the TCP keepalive probe interval");
+		value=3;
+		check(setsockopt(fd,SOL_TCP,TCP_KEEPCNT,&value,sizeof(value))==0,
+			"set the TCP keepalive probe count");
+		value=0,errno=0;
+		check(setsockopt(
+			fd,SOL_TCP,TCP_KEEPIDLE,&value,sizeof(value)
+		)<0&&errno==EINVAL,"TCP_KEEPIDLE rejects zero");
+		close(fd),fd=-1;
+	}
+
+	for(int type=SOCK_STREAM;type<=SOCK_DGRAM;type++){
+		fd=socket(AF_INET,type,type==SOCK_STREAM?IPPROTO_TCP:IPPROTO_UDP);
+		check(fd>=0,"create an INET endpoint for TTL and reuse options");
+		if(fd<0)continue;
+		byte=37;
+		check(setsockopt(fd,SOL_IP,IP_TTL,&byte,sizeof(byte))==0,
+			"IP_TTL accepts Linux's one-byte encoding");
+		length=sizeof(value),value=0;
+		check(getsockopt(fd,SOL_IP,IP_TTL,&value,&length)==0&&value==37,
+			"IP_TTL reads back a one-byte option value");
+		byte=0,errno=0;
+		check(setsockopt(fd,SOL_IP,IP_TTL,&byte,sizeof(byte))<0&&errno==EINVAL,
+			"IP_TTL rejects a one-byte zero value");
+		byte=255;
+		check(setsockopt(fd,SOL_IP,IP_TTL,&byte,sizeof(byte))==0,
+			"IP_TTL accepts a one-byte maximum value");
+		value=-1;
+		check(setsockopt(fd,SOL_IP,IP_TTL,&value,sizeof(value))==0,
+			"IP_TTL minus one restores the protocol default");
+		length=sizeof(value),value=0;
+		check(getsockopt(fd,SOL_IP,IP_TTL,&value,&length)==0&&value==IPDEFTTL,
+			"IP_TTL reports the restored protocol default");
+		address.sin_port=0;
+		check(bind(fd,(const struct sockaddr*)&address,sizeof(address))==0,
+			"bind an INET endpoint before changing reuse options");
+		for(size_t i=0;i<ARRAYLEN(reuse_options);i++){
+			value=1;
+			check(setsockopt(
+				fd,SOL_SOCKET,reuse_options[i],&value,sizeof(value)
+			)==0,"enable an address reuse option after bind");
+			length=sizeof(value),value=0;
+			check(getsockopt(
+				fd,SOL_SOCKET,reuse_options[i],&value,&length
+			)==0&&value==1,"read back an enabled address reuse option");
+			value=0;
+			check(setsockopt(
+				fd,SOL_SOCKET,reuse_options[i],&value,sizeof(value)
+			)==0,"disable an address reuse option after bind");
+		}
+		close(fd),fd=-1;
+	}
+}
+
+static void test_inet_message_flags_and_names(void){
+	static const char payload[]="abcdef";
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct sockaddr_in ignored={
+		.sin_family=AF_INET,.sin_port=htons(1),
+		.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct sockaddr_storage name;
+	unsigned char name_before[sizeof(name)];
+	struct pollfd ready;
+	struct iovec iov;
+	struct msghdr message;
+	socklen_t length;
+	char buffer[sizeof(payload)],short_buffer[3],byte=0;
+	int listener=-1,client=-1,peer=-1,receiver=-1,sender=-1;
+	ssize_t result;
+	bool connected=false;
+
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	connected=listener>=0&&client>=0&&bind(
+		listener,(const struct sockaddr*)&address,sizeof(address)
+	)==0&&listen(listener,1)==0;
+	if(connected){
+		length=sizeof(address);
+		connected=getsockname(
+			listener,(struct sockaddr*)&address,&length
+		)==0&&address.sin_port&&test_tcp_connect_nonblocking(client,&address);
+	}
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	if(connected&&poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+	   (ready.revents&POLLIN))
+		peer=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	check(connected&&peer>=0,
+		"create a connected TCP pair for message ABI checks");
+	if(peer>=0){
+		check(sendto(
+			client,payload,1,0,NULL,sizeof(ignored)
+		)==1&&test_socket_wait_ready(
+			peer,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recv(peer,&byte,1,0)==1&&byte==payload[0],
+			"connected TCP sendto ignores a nonzero length with no address");
+		iov=(struct iovec){.iov_base=(void*)(payload+1),.iov_len=1};
+		message=(struct msghdr){
+			.msg_name=&ignored,.msg_namelen=0,
+			.msg_iov=&iov,.msg_iovlen=1,
+		};
+		check(sendmsg(client,&message,0)==1&&test_socket_wait_ready(
+			peer,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recv(peer,&byte,1,0)==1&&byte==payload[1],
+			"connected TCP sendmsg ignores a zero-length destination name");
+		iov=(struct iovec){.iov_base=(void*)payload,.iov_len=1};
+		message=(struct msghdr){
+			.msg_name=&ignored,.msg_namelen=sizeof(ignored),
+			.msg_iov=&iov,.msg_iovlen=1,
+		};
+		check(sendmsg(client,&message,0)==1&&test_socket_wait_ready(
+			peer,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recv(peer,&byte,1,0)==1&&
+			byte==payload[0],"connected TCP sendmsg ignores a destination name");
+		message.msg_name=NULL,message.msg_namelen=sizeof(ignored);
+		iov.iov_base=(void*)(payload+1);
+		check(sendmsg(client,&message,0)==1&&test_socket_wait_ready(
+			peer,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recv(peer,&byte,1,0)==1&&
+			byte==payload[1],
+			"sendmsg ignores msg_namelen when msg_name is NULL");
+		message.msg_name=(void*)(uintptr_t)1;
+		message.msg_namelen=sizeof(ignored);
+		errno=0;
+		check(sendmsg(client,&message,0)<0&&errno==EFAULT,
+			"sendmsg still validates a non-NULL destination pointer");
+
+		check(send(client,"n",1,0)==1,
+			"queue TCP data for connected receive-name checks");
+		memset(&name,0xa5,sizeof(name));
+		memcpy(name_before,&name,sizeof(name));
+		iov=(struct iovec){.iov_base=&byte,.iov_len=1};
+		message=(struct msghdr){
+			.msg_name=&name,.msg_namelen=sizeof(name),
+			.msg_iov=&iov,.msg_iovlen=1,
+		};
+		check(test_socket_wait_ready(
+			peer,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recvmsg(peer,&message,0)==1&&byte=='n'&&
+			message.msg_namelen==0&&!memcmp(&name,name_before,sizeof(name)),
+			"connected TCP recvmsg ignores and clears the peer name length");
+
+		check(send(client,payload,6,0)==6,
+			"queue TCP data for MSG_TRUNC stream checks");
+		memset(short_buffer,0xa5,sizeof(short_buffer));
+		iov=(struct iovec){.iov_base=short_buffer,.iov_len=sizeof(short_buffer)};
+		message=(struct msghdr){.msg_iov=&iov,.msg_iovlen=1};
+		result=test_socket_wait_ready(
+			peer,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)?recvmsg(peer,&message,MSG_TRUNC):-1;
+		check(result==(ssize_t)sizeof(short_buffer)&&
+			(unsigned char)short_buffer[0]==0xa5&&
+			!(message.msg_flags&MSG_TRUNC),
+			"TCP MSG_TRUNC consumes stream bytes without copying them");
+		memzero(short_buffer,sizeof(short_buffer));
+		check(test_socket_wait_ready(
+			peer,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recv(peer,short_buffer,sizeof(short_buffer),0)==
+			(ssize_t)sizeof(short_buffer)&&!memcmp(short_buffer,"def",3),
+			"TCP MSG_TRUNC consumes exactly the requested stream length");
+
+		check(send(client,"c",1,0)==1,
+			"queue TCP data for MSG_CMSG_CLOEXEC checks");
+		byte=0,iov=(struct iovec){.iov_base=&byte,.iov_len=1};
+		message=(struct msghdr){.msg_iov=&iov,.msg_iovlen=1};
+		check(test_socket_wait_ready(
+			peer,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recvmsg(peer,&message,MSG_CMSG_CLOEXEC)==1&&byte=='c'&&
+			(message.msg_flags&MSG_CMSG_CLOEXEC),
+			"TCP recvmsg accepts and preserves MSG_CMSG_CLOEXEC");
+	}
+
+	receiver=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	sender=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	address.sin_port=0;
+	connected=receiver>=0&&sender>=0&&bind(
+		receiver,(const struct sockaddr*)&address,sizeof(address)
+	)==0;
+	if(connected){
+		length=sizeof(address);
+		connected=getsockname(receiver,(struct sockaddr*)&address,&length)==0&&
+			address.sin_port!=0;
+	}
+	check(connected,"create UDP endpoints for recvmsg flag checks");
+	if(connected){
+		check(connect(
+			sender,(const struct sockaddr*)&address,sizeof(address)
+		)==0,"connect the UDP sender for zero-length name checks");
+		iov=(struct iovec){.iov_base=(void*)payload,.iov_len=1};
+		message=(struct msghdr){
+			.msg_name=&ignored,.msg_namelen=0,
+			.msg_iov=&iov,.msg_iovlen=1,
+		};
+		check(sendmsg(sender,&message,0)==1&&test_socket_wait_ready(
+			receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recv(receiver,&byte,1,0)==1&&byte==payload[0],
+			"connected UDP sendmsg ignores a zero-length destination name");
+		for(unsigned mode=0;mode<3;mode++){
+			check(sendto(
+				sender,payload,6,0,
+				(const struct sockaddr*)&address,sizeof(address)
+			)==6,"queue a UDP datagram for truncation checks");
+			memzero(buffer,sizeof(buffer));
+			iov=(struct iovec){
+				.iov_base=buffer,.iov_len=mode==2?6:sizeof(short_buffer),
+			};
+			message=(struct msghdr){.msg_iov=&iov,.msg_iovlen=1};
+			result=test_socket_wait_ready(
+				receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+			)?recvmsg(receiver,&message,mode?MSG_TRUNC:0):-1;
+			if(mode==0)check(result==(ssize_t)sizeof(short_buffer)&&
+				(message.msg_flags&MSG_TRUNC),
+				"a short UDP recvmsg reports copied length and MSG_TRUNC");
+			else if(mode==1)check(result==6&&(message.msg_flags&MSG_TRUNC),
+				"UDP input MSG_TRUNC reports the full short datagram length");
+			else check(result==6&&!(message.msg_flags&MSG_TRUNC)&&
+				!memcmp(buffer,payload,6),
+				"a full UDP MSG_TRUNC receive does not report truncation");
+		}
+		check(sendto(
+			sender,"u",1,0,(const struct sockaddr*)&address,sizeof(address)
+		)==1,"queue UDP data for MSG_CMSG_CLOEXEC checks");
+		byte=0,iov=(struct iovec){.iov_base=&byte,.iov_len=1};
+		message=(struct msghdr){.msg_iov=&iov,.msg_iovlen=1};
+		check(test_socket_wait_ready(
+			receiver,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		)&&recvmsg(receiver,&message,MSG_CMSG_CLOEXEC)==1&&byte=='u'&&
+			(message.msg_flags&MSG_CMSG_CLOEXEC),
+			"UDP recvmsg accepts and preserves MSG_CMSG_CLOEXEC");
+	}
+	if(sender>=0)close(sender);
+	if(receiver>=0)close(receiver);
+	if(peer>=0)close(peer);
+	if(client>=0)close(client);
+	if(listener>=0)close(listener);
+}
+
+static void test_tcp_reuseport_distribution(void){
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct pollfd ready[2];
+	socklen_t length;
+	int listeners[2]={-1,-1},accepted=-1,client=-1;
+	int one=1,accepted_count[2]={0,0};
+	bool listening=false;
+	listeners[0]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	listeners[1]=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	listening=listeners[0]>=0&&listeners[1]>=0&&setsockopt(
+		listeners[0],SOL_SOCKET,SO_REUSEPORT,&one,sizeof(one)
+	)==0&&setsockopt(
+		listeners[1],SOL_SOCKET,SO_REUSEPORT,&one,sizeof(one)
+	)==0&&bind(
+		listeners[0],(const struct sockaddr*)&address,sizeof(address)
+	)==0;
+	if(listening){
+		length=sizeof(address);
+		listening=getsockname(
+			listeners[0],(struct sockaddr*)&address,&length
+		)==0&&address.sin_port&&bind(
+			listeners[1],(const struct sockaddr*)&address,sizeof(address)
+		)==0&&listen(listeners[0],2)==0&&listen(listeners[1],2)==0;
+	}
+	check(listening,"create a pair of TCP SO_REUSEPORT listeners");
+	if(!listening)goto done;
+	for(unsigned attempt=0;attempt<8;attempt++){
+		client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+		if(client<0||!test_tcp_connect_nonblocking(client,&address))break;
+		ready[0]=(struct pollfd){.fd=listeners[0],.events=POLLIN};
+		ready[1]=(struct pollfd){.fd=listeners[1],.events=POLLIN};
+		if(poll(ready,2,NETWORK_LOCAL_TIMEOUT_MS)!=1)break;
+		int selected=(ready[1].revents&POLLIN)?1:0;
+		accepted=accept4(listeners[selected],NULL,NULL,SOCK_NONBLOCK);
+		if(accepted<0)break;
+		accepted_count[selected]++;
+		close(accepted),accepted=-1;
+		close(client),client=-1;
+	}
+	check(accepted_count[0]>0&&accepted_count[1]>0,
+		"TCP SO_REUSEPORT hashes connections across all listeners");
+	done:
+	if(accepted>=0)close(accepted);
+	if(client>=0)close(client);
+	if(listeners[0]>=0)close(listeners[0]);
+	if(listeners[1]>=0)close(listeners[1]);
+}
+
+static void test_tcp_accept_reservation_and_binding(void){
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct pollfd ready;
+	socklen_t length;
+	/* Must cover FD_MAX (512) headroom after stdio and the two sockets. */
+	int fillers[512],listener=-1,client=-1,accepted=-1;
+	int bound_ifindex=0,clear_ifindex=0,candidate;
+	size_t filler_count=0;
+	unsigned loopback=if_nametoindex("lo");
+	bool listening=false,connected=false,queued=false,exhausted=false;
+	for(size_t i=0;i<ARRAYLEN(fillers);i++)fillers[i]=-1;
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	bound_ifindex=(int)loopback;
+	listening=loopback&&listener>=0&&client>=0&&setsockopt(
+		listener,SOL_SOCKET,SO_BINDTOIFINDEX,
+		&bound_ifindex,sizeof(bound_ifindex)
+	)==0&&bind(
+		listener,(const struct sockaddr*)&address,sizeof(address)
+	)==0&&listen(listener,1)==0;
+	check(listening,
+		"create an interface-bound TCP listener for accept checks");
+	if(!listening)goto done;
+	length=sizeof(address);
+	if(getsockname(listener,(struct sockaddr*)&address,&length)!=0||
+	   !address.sin_port)goto done;
+	connected=test_tcp_connect_nonblocking(client,&address);
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	queued=connected&&poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+		(ready.revents&POLLIN)&&
+		!(ready.revents&(POLLERR|POLLNVAL));
+	check(queued,"queue a TCP connection before exhausting descriptors");
+	if(!queued)goto done;
+	check(setsockopt(
+		listener,SOL_SOCKET,SO_BINDTOIFINDEX,
+		&clear_ifindex,sizeof(clear_ifindex)
+	)==0,"change the listener interface binding after the handshake");
+	errno=0;
+	while(filler_count<ARRAYLEN(fillers)&&
+	      (candidate=open("/dev/null",O_RDONLY))>=0)
+		fillers[filler_count++]=candidate;
+	exhausted=errno==EMFILE;
+	check(exhausted,"exhaust descriptors before accepting a TCP connection");
+	errno=0;
+	check(exhausted&&accept4(
+		listener,NULL,NULL,SOCK_NONBLOCK
+	)<0&&errno==EMFILE,
+		"accept reports EMFILE before consuming a queued connection");
+	if(filler_count)close(fillers[--filler_count]),fillers[filler_count]=-1;
+	accepted=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	check(accepted>=0,
+		"accept retains a queued connection after descriptor exhaustion");
+	length=sizeof(bound_ifindex),bound_ifindex=0;
+	check(accepted>=0&&getsockopt(
+		accepted,SOL_SOCKET,SO_BINDTOIFINDEX,&bound_ifindex,&length
+	)==0&&(unsigned)bound_ifindex==loopback,
+		"an accepted TCP socket retains its handshake-time interface binding");
+	done:
+	while(filler_count)close(fillers[--filler_count]);
+	if(accepted>=0)close(accepted);
+	if(client>=0)close(client);
+	if(listener>=0)close(listener);
+}
+
+static void test_tcp_close_and_preaccept_fin(void){
+	static const char payload[]="unread TCP data";
+	struct sockaddr_in server={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct pollfd ready;
+	socklen_t length;
+	char byte,buffer[sizeof(payload)];
+	int listener=-1,client=-1,peer=-1,error=0,r;
+	bool connected=false,listening=false,unread=false,reset_ready=false,eof=false;
+	bool shutdown_readable=false,post_shutdown_readable=false,fin_seen=false;
+
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	listening=listener>=0&&bind(
+		listener,(const struct sockaddr*)&server,sizeof(server)
+	)==0&&listen(listener,2)==0;
+	check(listening,
+		"create a TCP listener for close and pre-accept FIN checks");
+	if(!listening)goto done;
+	length=sizeof(server);
+	listening=getsockname(listener,(struct sockaddr*)&server,&length)==0&&
+		server.sin_port!=0;
+	check(listening,"resolve the TCP close regression listener port");
+	if(!listening)goto done;
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	connected=client>=0&&test_tcp_connect_nonblocking(client,&server);
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	if(connected&&poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+	   (ready.revents&POLLIN))
+		peer=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	check(connected&&peer>=0,
+		"accept a TCP connection for unread-data reset checks");
+	if(peer>=0&&send(client,payload,sizeof(payload),MSG_NOSIGNAL)==
+	   (ssize_t)sizeof(payload)){
+		ready=(struct pollfd){.fd=peer,.events=POLLIN};
+		unread=poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+			(ready.revents&POLLIN)&&
+			!(ready.revents&(POLLERR|POLLNVAL));
+	}
+	check(unread,"queue unread data on an accepted TCP endpoint");
+	if(peer>=0)close(peer),peer=-1;
+	if(unread){
+		ready=(struct pollfd){.fd=client,.events=POLLIN|POLLOUT};
+		r=poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS);
+		reset_ready=r==1&&(ready.revents&POLLERR);
+	}
+	check(unread&&reset_ready,
+		"poll reports an accepted TCP close with unread data as an error");
+	length=sizeof(error),error=0;
+	check(unread&&getsockopt(
+		client,SOL_SOCKET,SO_ERROR,&error,&length
+	)==0&&error==ECONNRESET,
+		"accepted TCP close with unread data reports ECONNRESET to the sender");
+	if(client>=0)close(client),client=-1;
+
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	connected=client>=0&&test_tcp_connect_nonblocking(client,&server);
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	if(connected&&poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+	   (ready.revents&POLLIN))
+		peer=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	check(connected&&peer>=0,
+		"accept a TCP connection for receive-shutdown read checks");
+	unread=false;
+	if(peer>=0&&send(client,payload,sizeof(payload),MSG_NOSIGNAL)==
+	   (ssize_t)sizeof(payload)){
+		ready=(struct pollfd){.fd=peer,.events=POLLIN};
+		unread=poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+			(ready.revents&POLLIN)&&
+			!(ready.revents&(POLLERR|POLLNVAL));
+	}
+	r=unread?shutdown(peer,SHUT_RD):-1;
+	check(unread&&r==0,"shut down the TCP receive side with queued data");
+	memzero(buffer,sizeof(buffer));
+	shutdown_readable=unread&&r==0&&test_socket_recv_exact(
+		peer,buffer,sizeof(buffer)
+	)&&!memcmp(buffer,payload,sizeof(payload));
+	check(shutdown_readable,
+		"keep queued TCP data readable after receive shutdown");
+	if(shutdown_readable&&send(
+		client,payload,sizeof(payload),MSG_NOSIGNAL
+	)==(ssize_t)sizeof(payload)){
+		memzero(buffer,sizeof(buffer));
+		post_shutdown_readable=test_socket_recv_exact(
+			peer,buffer,sizeof(buffer)
+		)&&!memcmp(buffer,payload,sizeof(payload));
+	}
+	check(post_shutdown_readable,
+		"keep established TCP input readable after receive shutdown");
+	if(peer>=0)close(peer),peer=-1;
+	eof=post_shutdown_readable&&test_socket_recv_eof(client);
+	check(eof,"close TCP gracefully after draining receive-shutdown data");
+	if(client>=0)close(client),client=-1;
+
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	connected=client>=0&&test_tcp_connect_nonblocking(client,&server);
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	if(connected&&poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+	   (ready.revents&POLLIN))
+		peer=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	check(connected&&peer>=0,
+		"accept a TCP connection for full-shutdown reset checks");
+	fin_seen=peer>=0&&shutdown(peer,SHUT_RDWR)==0&&
+		test_socket_recv_eof(client);
+	check(fin_seen,"deliver TCP FIN after full shutdown");
+	reset_ready=false;
+	if(fin_seen&&send(client,payload,sizeof(payload),MSG_NOSIGNAL)==
+	   (ssize_t)sizeof(payload)){
+		ready=(struct pollfd){.fd=client,.events=POLLIN|POLLOUT};
+		r=poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS);
+		reset_ready=r==1&&(ready.revents&POLLERR);
+	}
+	length=sizeof(error),error=0;
+	check(reset_ready&&getsockopt(
+		client,SOL_SOCKET,SO_ERROR,&error,&length
+	)==0&&error==ECONNRESET,
+		"reset TCP data received after full shutdown");
+	if(peer>=0)close(peer),peer=-1;
+	if(client>=0)close(client),client=-1;
+
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	connected=client>=0&&test_tcp_connect_nonblocking(client,&server);
+	check(connected&&shutdown(client,SHUT_WR)==0,
+		"half-close a TCP client before the server accepts it");
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	if(connected&&poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+	   (ready.revents&POLLIN))
+		peer=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	check(peer>=0,"accept a TCP connection after its peer sent FIN");
+	eof=false;
+	if(peer>=0){
+		ready=(struct pollfd){.fd=peer,.events=POLLIN|POLLRDHUP};
+		if(poll(&ready,1,NETWORK_LOCAL_TIMEOUT_MS)==1&&
+		   (ready.revents&(POLLIN|POLLRDHUP))&&
+		   !(ready.revents&(POLLERR|POLLNVAL)))eof=recv(peer,&byte,1,0)==0;
+	}
+	check(eof,"deliver EOF when TCP FIN arrives before accept");
+	done:
+	if(peer>=0)close(peer);
+	if(client>=0)close(client);
+	if(listener>=0)close(listener);
+}
+
+static void test_tcp_buffered_fin_order(void){
+	struct sockaddr_in address={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct k_sigaction action={0},old_action={0};
+	struct pollfd ready;
+	socklen_t length;
+	uint8_t*payload=NULL,first_byte=0;
+	ssize_t filled=0;
+	size_t payload_size;
+	int listener=-1,client=-1,peer=-1;
+	int receive_size=1,error=0,r;
+	bool connected=false,handler_installed=false,resolved=false,sent=false;
+
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	client=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	check(listener>=0&&client>=0,
+		"create TCP endpoints for buffered FIN ordering checks");
+	if(listener<0||client<0)goto done;
+	check(setsockopt(
+		listener,SOL_SOCKET,SO_RCVBUF,&receive_size,sizeof(receive_size)
+	)==0&&bind(
+		listener,(const struct sockaddr*)&address,sizeof(address)
+	)==0&&listen(listener,1)==0,
+		"listen with the minimum TCP receive window");
+	length=sizeof(address);
+	if(getsockname(listener,(struct sockaddr*)&address,&length)!=0||
+	   !address.sin_port)goto done;
+	errno=0;
+	r=connect(client,(const struct sockaddr*)&address,sizeof(address));
+	if(r<0&&errno!=EINPROGRESS)goto connected_check;
+	ready=(struct pollfd){.fd=client,.events=POLLOUT};
+	if(poll(&ready,1,1000)!=1||!(ready.revents&POLLOUT)||
+	   (ready.revents&(POLLERR|POLLHUP|POLLNVAL)))goto connected_check;
+	length=sizeof(error),error=0;
+	connected=getsockopt(
+		client,SOL_SOCKET,SO_ERROR,&error,&length
+	)==0&&error==0;
+	connected_check:
+	check(connected,"connect the buffered FIN test endpoint");
+	if(!connected)goto done;
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	if(poll(&ready,1,1000)==1&&(ready.revents&POLLIN))
+		peer=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	check(peer>=0,"accept the buffered FIN test endpoint");
+	if(peer<0)goto done;
+	length=sizeof(receive_size);
+	resolved=getsockopt(
+		peer,SOL_SOCKET,SO_RCVBUF,&receive_size,&length
+	)==0&&receive_size>0&&receive_size<=UINT16_MAX;
+	check(resolved,
+		"resolve the TCP receive-buffer size");
+	if(!resolved)goto done;
+	/* SO_RCVBUF also budgets per-segment queue metadata. */
+	payload_size=MAX((size_t)receive_size/2U,(size_t)1);
+	payload=malloc(payload_size);
+	check(payload!=NULL,"allocate a TCP receive-buffer payload");
+	if(!payload)goto done;
+	for(size_t i=0;i<payload_size;i++)payload[i]=(uint8_t)i;
+	sent=test_socket_send_all(client,payload,payload_size);
+	filled=sent?(ssize_t)payload_size:0;
+	check(sent,"queue TCP payload without draining the receiver");
+	if(!sent)goto done;
+	check(shutdown(client,SHUT_WR)==0,
+		"queue TCP FIN behind buffered payload");
+	action.handler=(unsigned long)tcp_sigpipe_handler;
+	handler_installed=sigaction_raw(SIGPIPE,&action,&old_action)==0;
+	check(handler_installed,"install the TCP SIGPIPE regression handler");
+	if(handler_installed){
+		tcp_sigpipe_count=0;
+		errno=0;
+		r=(int)send(client,"x",1,MSG_NOSIGNAL);
+		check(r<0&&errno==EPIPE&&tcp_sigpipe_count==0,
+			"MSG_NOSIGNAL suppresses SIGPIPE for a shut-down TCP stream");
+		errno=0;
+		r=(int)send(client,"x",1,0);
+		check(r<0&&errno==EPIPE&&tcp_sigpipe_count==1,
+			"TCP EPIPE raises SIGPIPE without MSG_NOSIGNAL");
+		r=sigaction_raw(SIGPIPE,&old_action,NULL);
+		check(r==0,
+			"restore the SIGPIPE action after TCP checks");
+		if(r==0)handler_installed=false;
+	}
+	ready=(struct pollfd){.fd=peer,.events=POLLIN|POLLRDHUP};
+	r=poll(&ready,1,1000);
+	check(r==1&&(ready.revents&POLLIN),
+		"TCP payload remains readable after queuing FIN");
+	check(recv(peer,&first_byte,1,0)==1&&first_byte==payload[0],
+		"consume the first byte before the queued TCP FIN");
+	check(test_socket_recv_exact(
+		peer,payload+1,(size_t)filled-1
+	),"drain the remaining buffered TCP payload");
+	check(test_socket_recv_eof(peer),
+		"deliver TCP FIN after the buffered payload");
+	done:
+	if(handler_installed)sigaction_raw(SIGPIPE,&old_action,NULL);
+	free(payload);
+	if(peer>=0)close(peer);
+	if(client>=0)close(client);
+	if(listener>=0)close(listener);
+}
+
+static void test_tcp_error_and_tuple_rules(void){
+	struct sockaddr_in server={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct sockaddr_in local={
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	struct pollfd ready;
+	socklen_t length;
+	int listener=-1,first=-1,second=-1,accepted=-1,failed=-1;
+	int one=1,error=0,connect_error=0,r;
+
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	first=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	second=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	check(listener>=0&&first>=0&&second>=0,
+		"create TCP endpoints for tuple collision checks");
+	if(listener<0||first<0||second<0)goto collision_done;
+	check(bind(
+		listener,(const struct sockaddr*)&server,sizeof(server)
+	)==0&&listen(listener,2)==0,"listen for a duplicate TCP tuple check");
+	length=sizeof(server);
+	check(getsockname(
+		listener,(struct sockaddr*)&server,&length
+	)==0&&server.sin_port!=0,"resolve the TCP tuple test listener port");
+	check(setsockopt(
+		first,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one)
+	)==0&&setsockopt(
+		second,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one)
+	)==0,"enable TCP address reuse before binding clients");
+	check(bind(
+		first,(const struct sockaddr*)&local,sizeof(local)
+	)==0,"bind the first TCP client tuple");
+	length=sizeof(local);
+	check(getsockname(first,(struct sockaddr*)&local,&length)==0&&
+		local.sin_port!=0&&bind(
+			second,(const struct sockaddr*)&local,sizeof(local)
+		)==0,"reuse a local TCP port before either client connects");
+	errno=0;
+	r=connect(first,(const struct sockaddr*)&server,sizeof(server));
+	check(r==0||errno==EINPROGRESS,"connect the first reused TCP tuple");
+	ready=(struct pollfd){.fd=first,.events=POLLOUT};
+	check(poll(&ready,1,1000)==1&&(ready.revents&POLLOUT)&&
+		!(ready.revents&(POLLERR|POLLHUP|POLLNVAL)),
+		"complete the first reused TCP connection");
+	length=sizeof(error),error=0;
+	check(getsockopt(
+		first,SOL_SOCKET,SO_ERROR,&error,&length
+	)==0&&error==0,"verify the first reused TCP connection result");
+	ready=(struct pollfd){.fd=listener,.events=POLLIN};
+	check(poll(&ready,1,1000)==1&&(ready.revents&POLLIN),
+		"wait for the reused TCP connection on the accept queue");
+	accepted=accept4(listener,NULL,NULL,SOCK_NONBLOCK);
+	check(accepted>=0,"accept the first reused TCP connection");
+	errno=0;
+	check(connect(
+		second,(const struct sockaddr*)&server,sizeof(server)
+	)<0&&errno==EADDRNOTAVAIL,"reject a duplicate established TCP four-tuple");
+	collision_done:
+	if(accepted>=0)close(accepted);
+	if(second>=0)close(second);
+	if(first>=0)close(first);
+	if(listener>=0)close(listener);
+
+	server=(struct sockaddr_in){
+		.sin_family=AF_INET,.sin_addr={.s_addr=htonl(INADDR_LOOPBACK)},
+	};
+	listener=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	check(listener>=0&&bind(
+		listener,(const struct sockaddr*)&server,sizeof(server)
+	)==0,"reserve a closed TCP destination port");
+	if(listener<0)goto failure_done;
+	length=sizeof(server);
+	check(getsockname(
+		listener,(struct sockaddr*)&server,&length
+	)==0&&server.sin_port!=0,"resolve the closed TCP destination port");
+	failed=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	errno=0;
+	r=failed<0?-1:connect(
+		failed,(const struct sockaddr*)&server,sizeof(server)
+	);
+	connect_error=errno;
+	check(failed>=0&&r<0&&
+		(connect_error==EINPROGRESS||connect_error==ECONNREFUSED),
+		"start a TCP connection to a closed loopback port");
+	if(failed>=0&&connect_error==EINPROGRESS){
+		ready=(struct pollfd){.fd=failed,.events=POLLOUT};
+		check(poll(&ready,1,1000)==1&&
+			(ready.revents&POLLOUT)&&(ready.revents&POLLERR),
+			"poll reports a failed asynchronous TCP connection as complete");
+		length=sizeof(error);
+		check(getsockopt(
+			failed,SOL_SOCKET,SO_ERROR,&error,&length
+		)==0&&error==ECONNREFUSED,"consume the asynchronous TCP connection error");
+	}
+	failure_done:
+	if(failed>=0)close(failed);
+	if(listener>=0)close(listener);
+}
+
+static void test_external_inet_transport(void){
+	static const char request[]="AuxiliaryOS external transport";
+	struct sockaddr_in address={
+		.sin_family=AF_INET,
+		.sin_addr={.s_addr=htonl(UINT32_C(0x0a000202))},
+	};
+	struct pollfd ready;
+	socklen_t length;
+	char buffer[sizeof(request)];
+	int udp=-1,tcp=-1,error=0,r;
+	bool exchanged,started;
+
+	address.sin_port=htons(NETWORK_TEST_UDP_PORT);
+	udp=socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK,IPPROTO_UDP);
+	check(udp>=0&&connect(
+		udp,(const struct sockaddr*)&address,sizeof(address)
+	)==0,"connect UDP through the configured network interface");
+	exchanged=udp>=0&&send(udp,request,sizeof(request),0)==(ssize_t)sizeof(request);
+	if(exchanged){
+		ready=(struct pollfd){.fd=udp,.events=POLLIN};
+		exchanged=poll(&ready,1,3000)==1&&(ready.revents&POLLIN)&&
+			!(ready.revents&(POLLERR|POLLNVAL));
+	}
+	if(exchanged){
+		memzero(buffer,sizeof(buffer));
+		exchanged=recv(udp,buffer,sizeof(buffer),0)==(ssize_t)sizeof(request)&&
+			!memcmp(buffer,request,sizeof(request));
+	}
+	check(exchanged,"exchange a UDP datagram with the QEMU host");
+	if(udp>=0)close(udp);
+
+	address.sin_port=htons(NETWORK_TEST_TCP_PORT);
+	tcp=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK,IPPROTO_TCP);
+	errno=0;
+	r=tcp<0?-1:connect(tcp,(const struct sockaddr*)&address,sizeof(address));
+	started=tcp>=0&&(r==0||errno==EINPROGRESS);
+	check(started,
+		"start TCP through the configured network interface");
+	exchanged=started;
+	if(exchanged){
+		ready=(struct pollfd){.fd=tcp,.events=POLLOUT};
+		exchanged=poll(&ready,1,5000)==1&&(ready.revents&POLLOUT)&&
+			!(ready.revents&(POLLERR|POLLHUP|POLLNVAL));
+	}
+	if(exchanged){
+		length=sizeof(error);
+		exchanged=getsockopt(
+			tcp,SOL_SOCKET,SO_ERROR,&error,&length
+		)==0&&error==0;
+	}
+	check(exchanged,"complete the TCP handshake with the QEMU host");
+	if(exchanged)exchanged=test_socket_send_all_timeout(
+		tcp,request,sizeof(request),NETWORK_EXTERNAL_TIMEOUT_MS
+	);
+	if(exchanged){
+		memzero(buffer,sizeof(buffer));
+		exchanged=test_socket_recv_exact_timeout(
+			tcp,buffer,sizeof(buffer),NETWORK_EXTERNAL_TIMEOUT_MS
+		)&&
+			!memcmp(buffer,request,sizeof(request));
+	}
+	check(exchanged,"exchange a TCP stream payload with the QEMU host");
+	if(tcp>=0)close(tcp);
+}
+
+static void test_pair_publication_rollback(void){
+	int base,expected,actual;
+	base=open("/dev/null",O_RDONLY);
+	check(base>=0,"open a descriptor for pair publication checks");
+	if(base<0)return;
+	expected=dup(base);
+	if(expected>=0)close(expected);
+	check(syscall(
+		SYS_SOCKETPAIR,AF_UNIX,SOCK_STREAM,0,(uintn_t)1,0,0
+	)==-EFAULT,"socketpair rejects an invalid result pointer");
+	actual=dup(base);
+	check(actual==expected,"failed socketpair publishes no descriptors");
+	if(actual>=0)close(actual);
+	check(syscall(SYS_PIPE2,(uintn_t)1,0,0,0,0,0)==-EFAULT,
+		"pipe rejects an invalid result pointer");
+	actual=dup(base);
+	check(actual==expected,"failed pipe publishes no descriptors");
+	if(actual>=0)close(actual);
+	close(base);
+
+	#if __SIZEOF_POINTER__==8
+	{
+		int pair[2]={-1,-1};
+		uintn_t high=(uintn_t)1<<32;
+		intn_t result=syscall(
+			SYS_SOCKETPAIR,high|AF_UNIX,high|SOCK_STREAM,high,
+			(uintn_t)pair,0,0
+		);
+		check(result==0,
+			"AArch64 socketpair ignores typed argument extension bits");
+		if(pair[0]>=0)close(pair[0]);
+		if(pair[1]>=0)close(pair[1]);
+	}
+	#endif
+}
+
+static void test_cmsg_bounds(void){
+	union{
+		struct cmsghdr align;
+		uint8_t data[64];
+	}control;
+	struct msghdr message={
+		.msg_control=control.data,.msg_controllen=sizeof(control.data),
+	};
+	struct cmsghdr outside={.cmsg_len=CMSG_LEN(0)};
+	struct cmsghdr*cmsg=(struct cmsghdr*)control.data;
+	memzero(&control,sizeof(control));
+	cmsg->cmsg_len=SIZE_MAX;
+	check(CMSG_NXTHDR(&message,cmsg)==NULL,
+		"CMSG_NXTHDR rejects an overflowing control length");
+	cmsg->cmsg_len=sizeof(*cmsg)-1;
+	check(CMSG_NXTHDR(&message,cmsg)==NULL,
+		"CMSG_NXTHDR rejects a short control header");
+	check(CMSG_NXTHDR(&message,&outside)==NULL,
+		"CMSG_NXTHDR rejects a header outside the control buffer");
+	message.msg_controllen=sizeof(*cmsg);
+	cmsg->cmsg_len=CMSG_LEN(0);
+	check(CMSG_NXTHDR(&message,cmsg)==NULL,
+		"CMSG_NXTHDR stops at the last complete header");
 }
 
 static socklen_t unix_path_address(
@@ -329,6 +2297,28 @@ static socklen_t unix_abstract_address(
 	address->sun_family=AF_UNIX;
 	memcpy(address->sun_path+1,name,length);
 	return (socklen_t)(offsetof(struct sockaddr_un,sun_path)+1+length);
+}
+
+static ssize_t send_fd_message(
+	int socket_fd,const int*fds,size_t count,char payload
+){
+	union{
+		struct cmsghdr align;
+		uint8_t data[CMSG_SPACE(3*sizeof(int))];
+	}control;
+	struct iovec iov={.iov_base=&payload,.iov_len=1};
+	struct msghdr message={.msg_iov=&iov,.msg_iovlen=1};
+	struct cmsghdr*cmsg;
+	if(!fds||!count||count>3){errno=EINVAL;return -1;}
+	memzero(&control,sizeof(control));
+	message.msg_control=control.data;
+	message.msg_controllen=CMSG_SPACE(count*sizeof(int));
+	cmsg=CMSG_FIRSTHDR(&message);
+	cmsg->cmsg_len=CMSG_LEN(count*sizeof(int));
+	cmsg->cmsg_level=SOL_SOCKET;
+	cmsg->cmsg_type=SCM_RIGHTS;
+	memcpy(CMSG_DATA(cmsg),fds,count*sizeof(int));
+	return sendmsg(socket_fd,&message,0);
 }
 
 static void test_unix_socketpair(void){
@@ -424,6 +2414,105 @@ static void test_unix_socketpair(void){
 	unlink("/tmp/ktest-unix-rights");
 }
 
+static void test_unix_rights_truncation(void){
+	union{
+		struct cmsghdr align;
+		uint8_t data[CMSG_SPACE(sizeof(int))];
+	}control;
+	struct iovec iov;
+	struct msghdr message;
+	struct cmsghdr*cmsg;
+	char payload=0,zero=1;
+	int pair[2]={-1,-1},sources[3]={-1,-1,-1};
+	int received[3]={-1,-1,-1};
+	size_t expected_count=ARRAYLEN(sources),received_count=0;
+	ssize_t result;
+
+	check(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0,
+		"create a Unix pair for truncated descriptor control");
+	if(pair[0]<0||pair[1]<0)goto done;
+	sources[0]=open("/dev/zero",O_RDONLY);
+	check(sources[0]>=0&&send_fd_message(
+		pair[0],sources,1,'n'
+	)==1,"queue descriptor control for a NULL receive buffer");
+	if(sources[0]>=0)close(sources[0]),sources[0]=-1;
+	iov=(struct iovec){.iov_base=&payload,.iov_len=1};
+	message=(struct msghdr){
+		.msg_name=NULL,.msg_namelen=77,
+		.msg_iov=&iov,.msg_iovlen=1,
+		.msg_control=NULL,.msg_controllen=128,
+	};
+	result=recvmsg(pair[1],&message,0);
+	check(result==1&&payload=='n'&&(message.msg_flags&MSG_CTRUNC)&&
+		message.msg_controllen==0&&message.msg_namelen==77&&
+		message.msg_iov==&iov&&message.msg_iovlen==1&&
+		message.msg_control==NULL,
+		"recvmsg only updates output fields for missing ancillary storage");
+
+	sources[0]=open("/dev/zero",O_RDONLY);
+	sources[1]=open("/dev/null",O_RDONLY);
+	sources[2]=open("/dev/null",O_RDONLY);
+	check(sources[0]>=0&&sources[1]>=0&&sources[2]>=0&&send_fd_message(
+		pair[0],sources,ARRAYLEN(sources),'t'
+	)==1,"queue descriptors before closing their source fds");
+	for(size_t i=0;i<ARRAYLEN(sources);i++)
+		if(sources[i]>=0)close(sources[i]),sources[i]=-1;
+	memzero(&control,sizeof(control));
+	payload=0;
+	iov=(struct iovec){.iov_base=&payload,.iov_len=1};
+	message=(struct msghdr){
+		.msg_iov=&iov,.msg_iovlen=1,
+		.msg_control=control.data,.msg_controllen=sizeof(control.data),
+	};
+	result=recvmsg(pair[1],&message,MSG_CMSG_CLOEXEC);
+	cmsg=CMSG_FIRSTHDR(&message);
+	if(cmsg&&cmsg->cmsg_level==SOL_SOCKET&&
+	   cmsg->cmsg_type==SCM_RIGHTS&&cmsg->cmsg_len>=CMSG_LEN(0)&&
+	   (cmsg->cmsg_len-CMSG_LEN(0))%sizeof(int)==0){
+		received_count=(cmsg->cmsg_len-CMSG_LEN(0))/sizeof(int);
+		if(received_count<=ARRAYLEN(received))
+			memcpy(received,CMSG_DATA(cmsg),received_count*sizeof(int));
+		else received_count=0;
+	}
+	while(expected_count&&CMSG_SPACE(expected_count*sizeof(int))>
+	      sizeof(control.data))expected_count--;
+	bool prefix_valid=result==1&&payload=='t'&&
+		(message.msg_flags&MSG_CTRUNC)&&received_count==expected_count;
+	for(size_t i=0;i<received_count;i++)
+		if(received[i]<0||syscall(
+			SYS_FCNTL,received[i],F_GETFD,0,0,0,0
+		)!=FD_CLOEXEC)prefix_valid=false;
+	check(prefix_valid,
+		"SCM_RIGHTS installs the fitting prefix and reports MSG_CTRUNC");
+	if(received_count){
+		check(read(received[0],&zero,1)==1&&zero==0,
+			"a partially received descriptor retains its file and flags");
+	}
+	for(size_t i=0;i<received_count;i++)
+		if(received[i]>=0)close(received[i]),received[i]=-1;
+	check(send(pair[0],"q",1,0)==1&&recv(pair[1],&payload,1,0)==1&&
+		payload=='q',"the Unix stream remains usable after control truncation");
+	done:
+	for(size_t i=0;i<ARRAYLEN(received);i++)if(received[i]>=0)close(received[i]);
+	for(size_t i=0;i<ARRAYLEN(sources);i++)if(sources[i]>=0)close(sources[i]);
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+}
+
+static void test_unix_rights_cycles(void){
+	int pair[2]={-1,-1};
+	check(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0,
+		"create a Unix pair for descriptor cycle collection");
+	if(pair[0]<0||pair[1]<0)goto done;
+	check(send_fd_message(pair[0],&pair[0],1,'a')==1,
+		"queue the first side of a Unix descriptor graph");
+	check(send_fd_message(pair[1],&pair[1],1,'b')==1,
+		"SCM_RIGHTS permits a collectable descriptor ownership cycle");
+	done:
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+}
+
 static void test_unix_path_stream(void){
 	static const char path[]="/tmp/ktest-unix.sock";
 	struct sockaddr_un address,peer;
@@ -451,6 +2540,19 @@ static void test_unix_path_stream(void){
 	check(client>=0&&connect(
 		client,(struct sockaddr*)&address,address_length
 	)==0,"connect to a pathname Unix listener");
+	errno=0;
+	check(accept(
+		server,(struct sockaddr*)&peer,(socklen_t*)(uintptr_t)1
+	)<0&&errno==EFAULT,
+		"accept reports a failed peer-length copyout");
+	errno=0;
+	check(accept(server,NULL,NULL)<0&&errno==EAGAIN,
+		"accept consumes a connection before peer copyout");
+	if(client>=0)close(client),client=-1;
+	client=socket(AF_UNIX,SOCK_STREAM,0);
+	check(client>=0&&connect(
+		client,(struct sockaddr*)&address,address_length
+	)==0,"reconnect after the accept copyout check");
 	peer_length=sizeof(peer);
 	accepted=accept(server,(struct sockaddr*)&peer,&peer_length);
 	check(accepted>=0,"accept a pathname Unix connection");
@@ -595,6 +2697,8 @@ static void test_unix_blocking(void){
 
 static void test_unix_sockets(void){
 	test_unix_socketpair();
+	test_unix_rights_truncation();
+	test_unix_rights_cycles();
 	test_unix_path_stream();
 	test_unix_datagram();
 	test_unix_seqpacket();
@@ -816,6 +2920,118 @@ static void test_clock(void){
 		syscall(SYS_CLOCK_GETTIME,99,(uintn_t)&real,0,0,0,0)==-EINVAL,
 		"clock_gettime rejects an unknown clock id"
 	);
+}
+
+static void test_libc_time(void){
+	static const char expected[]=
+		"2024-02-29 23:07:05 Thu Thursday Feb February 060 4 4 +0000 UTC %";
+	#if WORD_SIZE==4
+	struct ktest_timeval_wire{int32_t tv_sec,tv_usec;}raw_time;
+	#else
+	struct ktest_timeval_wire{int64_t tv_sec,tv_usec;}raw_time;
+	#endif
+	struct tm leap={
+		.tm_sec=5,.tm_min=7,.tm_hour=23,
+		.tm_mday=29,.tm_mon=1,.tm_year=124,
+		.tm_wday=4,.tm_yday=59,.tm_isdst=0,
+	};
+	struct tm iso_boundary={
+		.tm_mday=1,.tm_mon=0,.tm_year=121,
+		.tm_wday=5,.tm_yday=0,
+	};
+	struct timeval wall;
+	struct timex query,request;
+	char buffer[160],short_buffer[5];
+	clock_t before,after;
+	int state,old_tai,new_tai;
+	intn_t raw_result;
+	bool tai_set;
+	size_t length;
+	length=strftime(
+		buffer,sizeof(buffer),
+		"%Y-%m-%d %H:%M:%S %a %A %b %B %j %u %w %z %Z %%",&leap
+	);
+	check(
+		length==sizeof(expected)-1&&!strcmp(buffer,expected),
+		"strftime formats calendar names, fields and the UTC zone"
+	);
+	length=strftime(buffer,sizeof(buffer),"%G-W%V-%u",&iso_boundary);
+	check(
+		length==10&&!strcmp(buffer,"2020-W53-5"),
+		"strftime handles an ISO week that crosses a calendar year"
+	);
+	memset(short_buffer,'x',sizeof(short_buffer));
+	check(
+		strftime(short_buffer,sizeof(short_buffer),"%F",&leap)==0&&
+		short_buffer[sizeof(short_buffer)-1]==0,
+		"strftime reports and terminates a truncated result"
+	);
+	before=clock();
+	for(volatile unsigned i=0;i<10000;i++);
+	after=clock();
+	check(
+		CLOCKS_PER_SEC==1000000&&before!=(clock_t)-1&&
+		after!=(clock_t)-1&&after>=before,
+		"clock reports nondecreasing POSIX process CPU time"
+	);
+	memzero(&wall,sizeof(wall));
+	check(
+		gettimeofday(&wall,NULL)==0&&wall.tv_sec>1609459200LL&&
+		wall.tv_usec>=0&&wall.tv_usec<1000000,
+		"gettimeofday exposes a valid libc timeval"
+	);
+	memzero(&raw_time,sizeof(raw_time));
+	raw_result=syscall(
+		SYS_GETTIMEOFDAY,(uintn_t)&raw_time,0,0,0,0,0
+	);
+	check(
+		raw_result==0&&raw_time.tv_sec>1609459200LL&&
+		raw_time.tv_usec>=0&&raw_time.tv_usec<1000000,
+		"gettimeofday follows the architecture Linux wire ABI"
+	);
+	raw_time.tv_sec=0,raw_time.tv_usec=1000000;
+	check(
+		syscall(SYS_SETTIMEOFDAY,(uintn_t)&raw_time,0,0,0,0,0)==-EINVAL,
+		"settimeofday rejects an invalid wire timeval without changing time"
+	);
+	memset(&query,0x5a,sizeof(query));
+	query.modes=0;
+	state=adjtimex(&query);
+	check(
+		state>=0&&query.time.tv_sec>1609459200LL&&
+		query.time.tv_usec>=0&&query.time.tv_usec<1000000&&
+		query.ppsfreq==0&&query.jitter==0&&query.shift==0&&
+		query.stabil==0&&query.jitcnt==0&&query.calcnt==0&&
+		query.errcnt==0&&query.stbcnt==0,
+		"adjtimex query fills Linux read-only clock and PPS fields"
+	);
+	memzero(&request,sizeof(request));
+	request.modes=ADJ_SETOFFSET;
+	request.time.tv_usec=-1;
+	errno=0;
+	check(
+		adjtimex(&request)==-1&&errno==EINVAL,
+		"ADJ_SETOFFSET rejects a negative subsecond value"
+	);
+	old_tai=state>=0?query.tai:0;
+	new_tai=old_tai==37?38:37;
+	memzero(&request,sizeof(request));
+	request.modes=ADJ_TAI;
+	request.constant=new_tai;
+	request.tai=new_tai+10;
+	tai_set=adjtimex(&request)>=0;
+	memzero(&query,sizeof(query));
+	state=adjtimex(&query);
+	check(
+		tai_set&&state>=0&&query.tai==new_tai,
+		"ADJ_TAI takes its Linux input from timex.constant"
+	);
+	if(tai_set){
+		memzero(&request,sizeof(request));
+		request.modes=ADJ_TAI;
+		request.constant=old_tai;
+		(void)adjtimex(&request);
+	}
 }
 
 static void test_system_control_abi(void){
@@ -1135,7 +3351,7 @@ static int run_fork_stress(void){
 				if((started&&now-started>=FORK_STRESS_TIMEOUT_MS)||
 				   idle_polls>=FORK_STRESS_MAX_IDLE_POLLS)failed=true;
 				syscall(SYS_SCHED_YIELD);
-			}
+	}
 		}
 		syscall(SYS_CLOSE,ready[0],0,0,0,0,0);
 		memset(tokens,0,sizeof(tokens));
@@ -1418,6 +3634,192 @@ static ssize_t read_test_path(const char*path,char*buffer,size_t capacity){
 	return total;
 }
 
+static bool proc_net_hex_field(const char*value,const char*end,size_t length){
+	if((size_t)(end-value)<length)return false;
+	for(size_t i=0;i<length;i++)
+		if(!((value[i]>='0'&&value[i]<='9')||
+		     (value[i]>='A'&&value[i]<='F')))return false;
+	return true;
+}
+
+static bool proc_net_table_valid(
+	const char*text,const char*header,size_t address_length
+){
+	const char*line,*end,*at;
+	size_t header_length=strlen(header);
+	if(strncmp(text,header,header_length)!=0)return false;
+	line=text+header_length;
+	while(*line){
+		if(!(end=strchr(line,'\n')))return false;
+		at=line;
+		while(at<end&&*at==' ')at++;
+		if(at==end||*at<'0'||*at>'9')return false;
+		while(at<end&&*at>='0'&&*at<='9')at++;
+		if(end-at<2||at[0]!=':'||at[1]!=' ')return false;
+		at+=2;
+		if(!proc_net_hex_field(at,end,address_length))return false;
+		at+=address_length;
+		if(end-at<5||*at++!=':'||!proc_net_hex_field(at,end,4))return false;
+		at+=4;
+		if(at==end||*at++!=' ')return false;
+		if(!proc_net_hex_field(at,end,address_length))return false;
+		at+=address_length;
+		if(end-at<5||*at++!=':'||!proc_net_hex_field(at,end,4))return false;
+		at+=4;
+		if(end-at<4||*at++!=' '||!proc_net_hex_field(at,end,2))return false;
+		at+=2;
+		if(at==end||*at!=' ')return false;
+		line=end+1;
+	}
+	return true;
+}
+
+static bool proc_net_dns_valid(const char*text){
+	static const char prefix[]="nameserver ";
+	const char*end;
+	char address[INET6_ADDRSTRLEN+IFNAMSIZ+1];
+	while(*text){
+		size_t length;
+		char*scope;
+		struct in_addr ipv4;
+		struct in6_addr ipv6;
+		if(!(end=strchr(text,'\n'))||
+		   strncmp(text,prefix,sizeof(prefix)-1)!=0)return false;
+		text+=sizeof(prefix)-1;
+		length=(size_t)(end-text);
+		if(!length||length>=sizeof(address))return false;
+		memcpy(address,text,length),address[length]=0;
+		scope=strchr(address,'%');
+		if(scope){
+			*scope++=0;
+			if(!*scope||strchr(scope,'%'))return false;
+		}
+		if(inet_pton(AF_INET,address,&ipv4)==1){
+			if(scope)return false;
+		}else if(inet_pton(AF_INET6,address,&ipv6)==1){
+			if(IN6_IS_ADDR_LINKLOCAL(&ipv6)!=(scope!=NULL))return false;
+		}else return false;
+		text=end+1;
+	}
+	return true;
+}
+
+static int proc_net_bound_socket(
+	sa_family_t family,int type,char*endpoint,size_t endpoint_size
+){
+	struct sockaddr_in address4={.sin_family=AF_INET};
+	struct sockaddr_in6 address6={.sin6_family=AF_INET6};
+	struct sockaddr_storage bound;
+	socklen_t length=sizeof(bound);
+	uint32_t words[4];
+	int fd,written;
+	if(!endpoint||!endpoint_size)return -1;
+	endpoint[0]=0;
+	if((fd=socket(family,type,0))<0)return -1;
+	if(family==AF_INET){
+		address4.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+		if(bind(fd,(struct sockaddr*)&address4,sizeof(address4))<0)goto fail;
+	}else if(family==AF_INET6){
+		address6.sin6_addr.s6_addr[15]=1;
+		if(bind(fd,(struct sockaddr*)&address6,sizeof(address6))<0)goto fail;
+	}else goto fail;
+	if(type==SOCK_STREAM&&listen(fd,1)<0)goto fail;
+	memzero(&bound,sizeof(bound));
+	if(getsockname(fd,(struct sockaddr*)&bound,&length)<0)goto fail;
+	if(family==AF_INET){
+		struct sockaddr_in*address=(struct sockaddr_in*)&bound;
+		written=snprintf(
+			endpoint,endpoint_size,"%08X:%04X",
+			(unsigned)address->sin_addr.s_addr,
+			(unsigned)ntohs(address->sin_port)
+		);
+	}else{
+		struct sockaddr_in6*address=(struct sockaddr_in6*)&bound;
+		memcpy(words,address->sin6_addr.s6_addr,sizeof(words));
+		written=snprintf(
+			endpoint,endpoint_size,"%08X%08X%08X%08X:%04X",
+			(unsigned)words[0],(unsigned)words[1],
+			(unsigned)words[2],(unsigned)words[3],
+			(unsigned)ntohs(address->sin6_port)
+		);
+	}
+	if(written<0||(size_t)written>=endpoint_size)goto fail;
+	return fd;
+fail:
+	close(fd);
+	return -1;
+}
+
+static void test_procfs_network(void){
+	static const char tcp_header[]=
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when "
+		"retrnsmt   uid  timeout inode\n";
+	static const char udp_header[]=
+		"   sl  local_address rem_address   st tx_queue rx_queue tr tm->when "
+		"retrnsmt   uid  timeout inode ref pointer drops\n";
+	static const char tcp6_header[]=
+		"  sl  local_address                         "
+		"remote_address                        "
+		"st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+	static const char udp6_header[]=
+		"  sl  local_address                         "
+		"remote_address                        "
+		"st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout "
+		"inode ref pointer drops\n";
+	char tcp4_endpoint[32],udp4_endpoint[32];
+	char tcp6_endpoint[48],udp6_endpoint[48];
+	char*text=malloc(8192);
+	int tcp4,udp4,tcp6,udp6;
+	ssize_t n;
+	if(!text){check(false,"allocate the procfs network test buffer");return;}
+	tcp4=proc_net_bound_socket(
+		AF_INET,SOCK_STREAM,tcp4_endpoint,sizeof(tcp4_endpoint)
+	);
+	udp4=proc_net_bound_socket(
+		AF_INET,SOCK_DGRAM,udp4_endpoint,sizeof(udp4_endpoint)
+	);
+	tcp6=proc_net_bound_socket(
+		AF_INET6,SOCK_STREAM,tcp6_endpoint,sizeof(tcp6_endpoint)
+	);
+	udp6=proc_net_bound_socket(
+		AF_INET6,SOCK_DGRAM,udp6_endpoint,sizeof(udp6_endpoint)
+	);
+	check(
+		read_test_path("/proc/net/tcp",text,8192)>0&&
+		proc_net_table_valid(text,tcp_header,8)&&tcp4>=0&&
+		strstr(text,tcp4_endpoint)!=NULL,
+		"procfs exports a bound IPv4 TCP endpoint in Linux format"
+	);
+	check(
+		read_test_path("/proc/net/udp",text,8192)>0&&
+		proc_net_table_valid(text,udp_header,8)&&udp4>=0&&
+		strstr(text,udp4_endpoint)!=NULL,
+		"procfs exports a bound IPv4 UDP endpoint in Linux format"
+	);
+	check(
+		read_test_path("/proc/net/tcp6",text,8192)>0&&
+		proc_net_table_valid(text,tcp6_header,32)&&tcp6>=0&&
+		strstr(text,tcp6_endpoint)!=NULL,
+		"procfs exports a bound IPv6 TCP endpoint in Linux format"
+	);
+	check(
+		read_test_path("/proc/net/udp6",text,8192)>0&&
+		proc_net_table_valid(text,udp6_header,32)&&udp6>=0&&
+		strstr(text,udp6_endpoint)!=NULL,
+		"procfs exports a bound IPv6 UDP endpoint in Linux format"
+	);
+	n=read_test_path("/proc/net/dns",text,8192);
+	check(
+		n>=0&&proc_net_dns_valid(text),
+		"procfs exports DNS servers as resolver-compatible addresses"
+	);
+	if(tcp4>=0)close(tcp4);
+	if(udp4>=0)close(udp4);
+	if(tcp6>=0)close(tcp6);
+	if(udp6>=0)close(udp6);
+	free(text);
+}
+
 static void test_procfs(void){
 	struct statfs st;
 	struct stat self,numeric;
@@ -1460,6 +3862,7 @@ static void test_procfs(void){
 		strstr(text,"nodev\tproc\n"),
 		"procfs enumerates the registered proc filesystem type"
 	);
+	test_procfs_network();
 	check(
 		read_test_path("/proc/self/mountinfo",text,8192)>0&&
 		strstr(text," /proc ")&&strstr(text," - proc proc "),
@@ -2745,6 +5148,230 @@ static void test_poll_epoll_multi_queue(void){
 	}
 }
 
+static void test_epoll_delivery_modes(void){
+	int pipefd[2]={-1,-1},epfd=-1;
+	struct epoll_event event,out;
+	char byte=0;
+	int r;
+	if(pipe(pipefd)!=0){
+		check(false,"create a pipe for epoll delivery modes");
+		return;
+	}
+	epfd=epoll_create1(EPOLL_CLOEXEC);
+	check(epfd>=0,"create an epoll instance for delivery modes");
+	if(epfd<0)goto done;
+	event=(struct epoll_event){
+		.events=EPOLLIN|EPOLLONESHOT,.data.u64=0x5101,
+	};
+	check(epoll_ctl(epfd,EPOLL_CTL_ADD,pipefd[0],&event)==0&&
+		write(pipefd[1],"a",1)==1,
+		"arm an EPOLLONESHOT pipe watch");
+	memzero(&out,sizeof(out));
+	check(epoll_wait(epfd,&out,1,100)==1&&out.data.u64==0x5101,
+		"EPOLLONESHOT delivers its first event");
+	check(epoll_wait(epfd,&out,1,0)==0,
+		"EPOLLONESHOT stays disabled while data remains ready");
+	check(epoll_ctl(epfd,EPOLL_CTL_MOD,pipefd[0],&event)==0&&
+		epoll_wait(epfd,&out,1,100)==1,
+		"EPOLL_CTL_MOD rearms an EPOLLONESHOT watch");
+	check(read(pipefd[0],&byte,1)==1&&byte=='a',
+		"drain the one-shot pipe event");
+
+	event=(struct epoll_event){.events=EPOLLIN|EPOLLET,.data.u64=0x5102};
+	check(epoll_ctl(epfd,EPOLL_CTL_MOD,pipefd[0],&event)==0&&
+		write(pipefd[1],"b",1)==1,
+		"arm an edge-triggered pipe watch");
+	check(epoll_wait(epfd,&out,1,100)==1&&out.data.u64==0x5102,
+		"EPOLLET delivers the readiness transition");
+	check(epoll_wait(epfd,&out,1,0)==0,
+		"EPOLLET does not redeliver an undrained edge");
+	check(read(pipefd[0],&byte,1)==1&&byte=='b'&&
+		write(pipefd[1],"c",1)==1&&epoll_wait(epfd,&out,1,100)==1,
+		"draining and refilling rearms an EPOLLET watch");
+	check(read(pipefd[0],&byte,1)==1&&byte=='c',
+		"drain the rearmed edge-triggered event");
+	errno=ERANGE;
+	r=epoll_wait(epfd,&out,1,0);
+	check(r==0&&errno==ERANGE,
+		"successful epoll libc calls preserve errno");
+	done:
+	if(epfd>=0)close(epfd);
+	if(pipefd[0]>=0)close(pipefd[0]);
+	if(pipefd[1]>=0)close(pipefd[1]);
+}
+
+static void test_epoll_lifetime_and_graph(void){
+	static const char regular_path[]="/tmp/ktest-epoll-regular";
+	int pipefd[2]={-1,-1},replacement[2]={-1,-1};
+	int epfd=-1,duplicate=-1,watched=-1,filefd=-1;
+	int first_ep=-1,second_ep=-1;
+	struct epoll_event event,out;
+	struct stat regular_stat;
+	bool regular=false;
+	char byte=0;
+	unlink(regular_path);
+	if(pipe(pipefd)!=0){
+		check(false,"create a pipe for epoll descriptor lifetime");
+		return;
+	}
+	epfd=epoll_create1(0);
+	duplicate=dup(pipefd[0]);
+	check(epfd>=0&&duplicate>=0,
+		"create duplicate descriptors for an epoll watch");
+	if(epfd<0||duplicate<0)goto done;
+	event=(struct epoll_event){.events=EPOLLIN,.data.u64=0x5201};
+	check(epoll_ctl(epfd,EPOLL_CTL_ADD,pipefd[0],&event)==0,
+		"watch an open file before duplicating its lifetime");
+	watched=pipefd[0];
+	close(pipefd[0]),pipefd[0]=-1;
+	check(write(pipefd[1],"d",1)==1&&
+		epoll_wait(epfd,&out,1,100)==1&&out.data.u64==0x5201&&
+		read(duplicate,&byte,1)==1&&byte=='d',
+		"an epoll watch survives closing one duplicate fd");
+	close(duplicate),duplicate=-1;
+	check(pipe(replacement)==0&&replacement[0]==watched,
+		"a closed watched descriptor number is reusable");
+	if(replacement[0]>=0&&replacement[1]>=0){
+		check(write(replacement[1],"r",1)==1&&
+			epoll_wait(epfd,&out,1,0)==0,
+			"fd reuse does not inherit the old epoll watch");
+		read(replacement[0],&byte,1);
+	}
+	filefd=open(regular_path,O_RDWR|O_CREAT|O_TRUNC,0600);
+	regular=filefd>=0&&fstat(filefd,&regular_stat)==0&&
+		S_ISREG(regular_stat.st_mode);
+	check(regular,"create a regular file for epoll rejection");
+	if(regular){
+		errno=0;
+		check(epoll_ctl(
+			epfd,EPOLL_CTL_ADD,filefd,&event
+		)<0&&errno==EPERM,"epoll rejects a non-pollable regular file");
+	}
+
+	first_ep=epoll_create1(0),second_ep=epoll_create1(0);
+	event=(struct epoll_event){.events=EPOLLIN,.data.u64=0x5202};
+	check(first_ep>=0&&second_ep>=0&&
+		epoll_ctl(first_ep,EPOLL_CTL_ADD,second_ep,&event)==0,
+		"epoll accepts an acyclic nested instance");
+	errno=0;
+	check(first_ep>=0&&second_ep>=0&&
+		epoll_ctl(second_ep,EPOLL_CTL_ADD,first_ep,&event)<0&&errno==ELOOP,
+		"epoll rejects a nested instance cycle");
+	done:
+	if(filefd>=0)close(filefd);
+	if(first_ep>=0)close(first_ep);
+	if(second_ep>=0)close(second_ep);
+	if(duplicate>=0)close(duplicate);
+	if(epfd>=0)close(epfd);
+	for(size_t i=0;i<2;i++){
+		if(pipefd[i]>=0)close(pipefd[i]);
+		if(replacement[i]>=0)close(replacement[i]);
+	}
+	unlink(regular_path);
+}
+
+static void test_epoll_large_and_fair(void){
+	/*
+	 * FD_MAX cannot represent more than FD_MAX distinct descriptor watches.
+	 * Each connected Unix socket contributes its three local queues and its
+	 * peer's write queue, so seventeen watches exercise 68 real wait sources
+	 * while consuming only 34 socket descriptors.
+	 */
+	enum{WATCHES=17,READY=3};
+	int pairs[WATCHES][2];
+	int epfd=-1,r;
+	struct epoll_event event,out;
+	bool seen[READY]={false},queued=true;
+	size_t added=0;
+	char byte;
+	for(size_t i=0;i<WATCHES;i++)pairs[i][0]=pairs[i][1]=-1;
+	epfd=epoll_create1(0);
+	check(epfd>=0,"create an epoll instance for wait-source growth");
+	if(epfd<0)goto done;
+	for(size_t i=0;i<WATCHES;i++){
+		if(socketpair(
+			AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK,0,pairs[i]
+		)!=0)break;
+		event=(struct epoll_event){
+			.events=EPOLLIN,.data.u64=0x6000+i,
+		};
+		if(epoll_ctl(epfd,EPOLL_CTL_ADD,pairs[i][0],&event)!=0)break;
+		added++;
+	}
+	check(added==WATCHES&&epoll_wait(epfd,&out,1,0)==0,
+		"epoll scans more than 64 wait sources within the fd limit");
+	check(added==WATCHES&&send(
+		pairs[WATCHES-1][1],"z",1,0
+	)==1&&epoll_wait(epfd,&out,1,100)==1&&
+		out.data.u64==0x6000+WATCHES-1,
+		"epoll waits on a source after growing its wait-source table");
+	if(pairs[WATCHES-1][0]>=0)recv(pairs[WATCHES-1][0],&byte,1,0);
+	for(size_t i=0;i<READY;i++)
+		if(pairs[i][1]<0||send(pairs[i][1],"l",1,0)!=1)queued=false;
+	check(queued,"queue multiple level-triggered epoll sources");
+	for(size_t i=0;i<READY;i++){
+		r=epoll_wait(epfd,&out,1,100);
+		if(r==1&&out.data.u64>=0x6000&&
+		   out.data.u64<0x6000+READY)
+			seen[out.data.u64-0x6000]=true;
+	}
+	check(seen[0]&&seen[1]&&seen[2],
+		"level-triggered epoll rotates fairly across ready watches");
+	done:
+	if(epfd>=0)close(epfd);
+	for(size_t i=0;i<WATCHES;i++){
+		if(pairs[i][0]>=0)close(pairs[i][0]);
+		if(pairs[i][1]>=0)close(pairs[i][1]);
+	}
+}
+
+static void test_poll_signal_masks(void){
+	struct k_sigaction action={0};
+	struct timespec timeout={.tv_sec=1,.tv_nsec=0};
+	struct epoll_event event;
+	sigset_t empty_set;
+	uint64_t blocked,current=0,clear=0;
+	int epfd=-1,r;
+	action.handler=(unsigned long)handler_plain;
+	sigemptyset(&empty_set);
+	sigaction_raw(SIGUSR1,&action,NULL);
+	sigaction_raw(SIGUSR2,&action,NULL);
+
+	blocked=sigmask(SIGUSR2);
+	syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&blocked,0,8,0,0);
+	sig_seen=0;
+	syscall(SYS_KILL,(uintn_t)syscall(SYS_GETPID),SIGUSR2,0,0,0,0);
+	errno=0;
+	r=ppoll(NULL,0,&timeout,&empty_set);
+	check(r<0&&errno==EINTR&&sig_seen==SIGUSR2,
+		"ppoll delivers a temporarily unblocked signal before returning");
+	syscall(SYS_RT_SIGPROCMASK,SIG_SETMASK,0,(uintn_t)&current,8,0,0);
+	check((current&blocked)!=0,
+		"ppoll restores the caller signal mask after EINTR");
+	syscall(SYS_RT_SIGPROCMASK,SIG_SETMASK,(uintn_t)&clear,0,8,0,0);
+
+	epfd=epoll_create1(0);
+	blocked=sigmask(SIGUSR1),current=0;
+	syscall(SYS_RT_SIGPROCMASK,SIG_BLOCK,(uintn_t)&blocked,0,8,0,0);
+	sig_seen=0;
+	syscall(SYS_KILL,(uintn_t)syscall(SYS_GETPID),SIGUSR1,0,0,0,0);
+	errno=0;
+	r=epfd<0?-1:epoll_pwait(epfd,&event,1,1000,&empty_set);
+	check(epfd>=0&&r<0&&errno==EINTR&&sig_seen==SIGUSR1,
+		"epoll_pwait delivers a temporary-mask signal before returning");
+	syscall(SYS_RT_SIGPROCMASK,SIG_SETMASK,0,(uintn_t)&current,8,0,0);
+	check((current&blocked)!=0,
+		"epoll_pwait restores the caller signal mask after EINTR");
+	syscall(SYS_RT_SIGPROCMASK,SIG_SETMASK,(uintn_t)&clear,0,8,0,0);
+	if(epfd>=0)close(epfd);
+	action.handler=SIG_DFL;
+	sigaction_raw(SIGUSR1,&action,NULL);
+	sigaction_raw(SIGUSR2,&action,NULL);
+	errno=ERANGE;
+	check(poll(NULL,0,0)==0&&errno==ERANGE,
+		"successful poll libc calls preserve errno");
+}
+
 /*
  * A file mapped into memory. The pages arrive through the fault handler
  * reading the file, so this exercises the whole demand paging path with a
@@ -2836,6 +5463,51 @@ static void test_mmap_file(void){
 	free(pattern);
 }
 
+/*
+ * Dynamic linking smoke: demand-map /lib/ld.so and /lib/libc.so, then exec a
+ * dynamically linked binary through PT_INTERP. Cross-process shared RO pages
+ * for the same SO are intentionally not required yet.
+ */
+static void test_dynamic_link(void){
+	static const char*libs[]={"/lib/ld.so","/lib/libc.so",NULL};
+	char*argv[]={"/bin/true",NULL};
+	char*envp[]={"PATH=/bin","HOME=/","TERM=linux",NULL};
+	const char**lib;
+	int status=0;
+	intn_t pid,n,fd;
+	unsigned char*p;
+
+	for(lib=libs;*lib;lib++){
+		fd=do_open(*lib,O_RDONLY);
+		if(fd<0){
+			check(false,*lib);
+			continue;
+		}
+		p=(unsigned char*)syscall(
+			SYS_MMAP,0,PAGE,PROT_READ,MAP_PRIVATE|MAP_FILE,(uintn_t)fd,0
+		);
+		if((intn_t)p<0||!p){
+			check(false,"mmap shared library");
+			syscall(SYS_CLOSE,fd,0,0,0,0,0);
+			continue;
+		}
+		check(p[0]==0x7f&&p[1]=='E'&&p[2]=='L'&&p[3]=='F',
+			"shared library ELF magic via demand paging");
+		check(syscall(SYS_MUNMAP,(uintn_t)p,PAGE)==0,"unmap shared library");
+		check(syscall(SYS_CLOSE,fd,0,0,0,0,0)==0,"close shared library");
+	}
+
+	pid=syscall(SYS_CLONE,0,0,0,0,0,0);
+	if(pid==0){
+		syscall(SYS_EXECVE,(uintn_t)argv[0],(uintn_t)argv,(uintn_t)envp,0,0,0);
+		syscall(SYS_EXIT,127,0,0,0,0,0);
+	}
+	check(pid>0,"fork starts a dynamic exec probe");
+	if(pid<=0)return;
+	n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,0,0,0,0);
+	check(n==pid&&status==0,"dynamic exec of /bin/true via ld.so succeeds");
+}
+
 static void test_cow_via_syscall(void){
 	intn_t pid;
 	int i;
@@ -2864,6 +5536,136 @@ static void test_cow_via_syscall(void){
 	for(i=0;i<200;i++)syscall(SYS_SCHED_YIELD);
 	check(mem[0]==11,"a kernel write for the child stays private to the child");
 	syscall(SYS_MUNMAP,(uintn_t)mem,PAGE);
+}
+
+static void test_pty_api(void){
+	static const char slave_message[]="slave-to-master";
+	static const char input_message[]="master-to-slave\n";
+	static const char child_message[]="forkpty-child";
+	struct winsize requested={.ws_row=31,.ws_col=97};
+	struct winsize actual={0};
+	struct termios attributes;
+	struct stat st;
+	char name[32]={0},buffer[64];
+	int master=-1,slave=-1,status=0;
+	pid_t child,waited;
+	ssize_t length=-1;
+	bool ready;
+	int r=openpty(&master,&slave,name,NULL,&requested);
+	check(r==0&&master>=0&&slave>=0,"openpty allocates a PTY pair");
+	if(r==0){
+		check(
+			read(master,NULL,0)==0&&write(master,NULL,0)==0&&
+			read(slave,NULL,0)==0&&write(slave,NULL,0)==0,
+			"PTY endpoints accept zero-length I/O without a buffer"
+		);
+		check(
+			!strncmp(name,"/dev/pts/",9)&&stat(name,&st)==0&&S_ISCHR(st.st_mode),
+			"openpty publishes its Unix98 slave device"
+		);
+		check(
+			ioctl(slave,TIOCGWINSZ,&actual)==0&&
+			actual.ws_row==requested.ws_row&&actual.ws_col==requested.ws_col,
+			"openpty applies the requested terminal size"
+		);
+		ready=write(slave,slave_message,sizeof(slave_message)-1)==
+			(ssize_t)sizeof(slave_message)-1&&
+			test_socket_wait_ready(master,POLLIN,NETWORK_LOCAL_TIMEOUT_MS);
+		check(ready,"the PTY master observes slave output");
+		memzero(buffer,sizeof(buffer));
+		if(ready)length=read(master,buffer,sizeof(buffer));
+		check(
+			length==(ssize_t)sizeof(slave_message)-1&&
+			!memcmp(buffer,slave_message,sizeof(slave_message)-1),
+			"the PTY master reads intact slave output"
+		);
+		if(tcgetattr(slave,&attributes)==0){
+			attributes.c_lflag&=~ECHO;
+			(void)tcsetattr(slave,TCSANOW,&attributes);
+		}
+		length=-1;
+		ready=write(master,input_message,sizeof(input_message)-1)==
+			(ssize_t)sizeof(input_message)-1&&
+			test_socket_wait_ready(slave,POLLIN,NETWORK_LOCAL_TIMEOUT_MS);
+		check(ready,"the PTY slave observes canonical master input");
+		memzero(buffer,sizeof(buffer));
+		if(ready)length=read(slave,buffer,sizeof(buffer));
+		check(
+			length==(ssize_t)sizeof(input_message)-1&&
+			!memcmp(buffer,input_message,sizeof(input_message)-1),
+			"the PTY slave reads intact canonical input"
+		);
+		close(slave),slave=-1;
+		close(master),master=-1;
+		check(stat(name,&st)<0&&errno==ENOENT,"closing a PTY pair removes its slave node");
+	}
+	if(slave>=0)close(slave);
+	if(master>=0)close(master);
+
+	memzero(name,sizeof(name));
+	master=posix_openpt(O_RDWR|O_NOCTTY|O_CLOEXEC);
+	r=master>=0?grantpt(master):-1;
+	if(r==0)r=unlockpt(master);
+	if(r==0)r=ptsname_r(master,name,sizeof(name));
+	check(
+		master>=0&&r==0&&name[0],
+		"prepare a PTY slave for controlling-terminal acquisition"
+	);
+	child=master>=0&&r==0?fork():-1;
+	if(child==0){
+		pid_t sid=0,foreground=0,expected=getpid();
+		int descriptor;
+		close(master);
+		if(setsid()!=expected)_exit(2);
+		descriptor=open(name,O_RDWR|O_NOCTTY|O_CLOEXEC);
+		if(descriptor<0)_exit(3);
+		errno=0;
+		if(ioctl(descriptor,TIOCGSID,&sid)!=-1||errno!=ENOTTY)_exit(4);
+		close(descriptor);
+		descriptor=open(name,O_RDWR|O_CLOEXEC);
+		if(descriptor<0)_exit(5);
+		if(ioctl(descriptor,TIOCGSID,&sid)<0||sid!=expected)_exit(6);
+		if(ioctl(descriptor,TIOCGPGRP,&foreground)<0||foreground!=expected)
+			_exit(7);
+		close(descriptor);
+		_exit(0);
+	}
+	if(child>0){
+		do waited=waitpid(child,&status,0);while(waited<0&&errno==EINTR);
+		check(
+			waited==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"setsid plus slave open acquires a Linux controlling PTY"
+		);
+	}else if(master>=0&&r==0)
+		check(false,"fork the controlling-terminal PTY test");
+	if(master>=0)close(master);
+
+	memzero(name,sizeof(name));
+	master=-1;
+	child=forkpty(&master,name,NULL,&requested);
+	if(child==0){
+		ssize_t written=write(STDOUT_FILENO,child_message,sizeof(child_message)-1);
+		_exit(written==(ssize_t)sizeof(child_message)-1?0:2);
+	}
+	check(child>0&&master>=0,"forkpty creates a child attached to a PTY");
+	if(child>0){
+		ready=master>=0&&test_socket_wait_ready(
+			master,POLLIN,NETWORK_LOCAL_TIMEOUT_MS
+		);
+		memzero(buffer,sizeof(buffer));
+		length=ready?read(master,buffer,sizeof(buffer)):-1;
+		do waited=waitpid(child,&status,0);while(waited<0&&errno==EINTR);
+		check(
+			ready&&length==(ssize_t)sizeof(child_message)-1&&
+			!memcmp(buffer,child_message,sizeof(child_message)-1),
+			"forkpty carries child standard output through the master"
+		);
+		check(
+			waited==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+			"the forkpty child exits and is reaped normally"
+		);
+	}
+	if(master>=0)close(master);
 }
 
 static void test_linux_devices(void){
@@ -3669,7 +6471,7 @@ static void test_ktools_block_applets(void){
 		"mknod -m 600 /tmp/ktools-block/dev/sda1 b 8 1 || exit 3; "
 		"lsblk --sysroot=/tmp/ktools-block -a -l -b -n "
 		"-o NAME,MAJ:MIN,TYPE,PKNAME > /tmp/ktools-block/list || exit 4; "
-		"printf 'sda 8:0 disk \nsda1 8:1 part sda\n' "
+		"printf 'sda  8:0     disk \nsda1 8:1     part sda\n' "
 		"> /tmp/ktools-block/list.expected; "
 		"cmp -s /tmp/ktools-block/list /tmp/ktools-block/list.expected || exit 5; "
 		"lsblk -a --sysroot /tmp/ktools-block --pairs --shell "
@@ -3686,7 +6488,7 @@ static void test_ktools_block_applets(void){
 		"cmp -s /tmp/ktools-block/json /tmp/ktools-block/json.expected || exit 9; "
 		"lsblk --sysroot=/tmp/ktools-block -a -l -n -m "
 		"> /tmp/ktools-block/perms || exit 10; "
-		"grep -E '^sda .* 0 0 brw-r-----$' /tmp/ktools-block/perms >/dev/null || exit 11; "
+		"grep -E '^sda[[:space:]].*[[:space:]]0[[:space:]]+0[[:space:]]+brw-r-----$' /tmp/ktools-block/perms >/dev/null || exit 11; "
 		"lsblk --sysroot=/tmp/ktools-block -a -n -l --scsi -o NAME "
 		"> /tmp/ktools-block/scsi || exit 12; "
 		"printf 'sda\n' > /tmp/ktools-block/scsi.expected; "
@@ -7267,7 +10069,10 @@ static void test_toolbox_more_system_tools(void){
 		"prtstat -r 1 > /tmp/tbox-more-util/prtstat || exit 25; "
 		"grep -F 'Name:' /tmp/tbox-more-util/prtstat >/dev/null || exit 26; "
 		"whereis ls | grep -F '/bin/ls' >/dev/null || exit 27; "
-		"for cmd in base32 bits cal cksum colrm column dir du expand factor free getopt groups hostid id join logname look namei nologin nproc pathchk pgrep pkill prtstat realpath rename split sum sync unexpand uuidgen uuidparse vdir waitpid whereis whoami; do "
+		"for cmd in base32 bits cal cksum colrm column dir du expand factor free "
+		"getopt groups hostid id join logname look namei nologin nproc pathchk "
+		"pgrep pkill prtstat realpath rename split sum sync unexpand uuidgen "
+		"uuidparse vdir waitpid whereis whoami; do "
 		"$cmd --help > /tmp/tbox-more-util/help 2>&1 || exit 28; "
 		"grep -F 'Usage:' /tmp/tbox-more-util/help >/dev/null || exit 29; done";
 	run_toolbox_regression(script,"ktest-more-util",
@@ -7323,17 +10128,67 @@ int main(int argc,char**argv){
 	}
 	if(argc==2&&!strcmp(argv[1],"--fork-stress"))
 		return run_fork_stress();
+	if(argc==2&&!strcmp(argv[1],"--network")){
+		printf("ktest: network regression is running\n");
+		test_socket_abi();
+		test_socket_netdevice_options();
+		test_packet_loopback_cooked_send();
+		test_inet_transport_loopback();
+		test_dns_tcp_fallback();
+		test_inet_socket_option_abi();
+		test_inet_message_flags_and_names();
+		test_tcp_reuseport_distribution();
+		test_udp_bind_source_rules();
+		test_udp_fault_consumption();
+		test_tcp_accept_reservation_and_binding();
+		test_tcp_close_and_preaccept_fin();
+		test_tcp_buffered_fin_order();
+		test_tcp_error_and_tuple_rules();
+		test_pair_publication_rollback();
+		test_cmsg_bounds();
+		test_unix_sockets();
+		test_poll_epoll_multi_queue();
+		test_epoll_delivery_modes();
+		test_epoll_lifetime_and_graph();
+		test_epoll_large_and_fair();
+		test_poll_signal_masks();
+		test_procfs_network();
+		printf("ktest network: %d passed, %d failed\n",passed,failed);
+		return failed==0?0:1;
+	}
+	if(argc==2&&!strcmp(argv[1],"--network-external")){
+		printf("ktest: external network transport regression is running\n");
+		test_external_inet_transport();
+		printf("ktest external network: %d passed, %d failed\n",passed,failed);
+		return failed==0?0:1;
+	}
 	printf("ktest: userspace is running\n");
 	test_basic();
 #if defined(__aarch64__)
 	check(ktest_tls_schedule_preserves_errno(),"errno storage and value survive scheduler switches");
 #endif
+	test_random_api();
 	test_socket_abi();
+	test_socket_netdevice_options();
+	test_packet_loopback_cooked_send();
+	test_inet_transport_loopback();
+	test_inet_socket_option_abi();
+	test_inet_message_flags_and_names();
+	test_tcp_reuseport_distribution();
+	test_udp_bind_source_rules();
+	test_udp_fault_consumption();
+	test_tcp_accept_reservation_and_binding();
+	test_tcp_close_and_preaccept_fin();
+	test_tcp_buffered_fin_order();
+	test_tcp_error_and_tuple_rules();
+	test_pair_publication_rollback();
+	test_cmsg_bounds();
 	test_unix_sockets();
 	test_perf_event();
 	test_getopt();
 	test_regex();
 	test_clock();
+	test_libc_time();
 	test_system_control_abi();
 	test_write();
 	test_ident();
@@ -7349,6 +10204,7 @@ int main(int argc,char**argv){
 	test_dup();
 	test_fcntl();
 	test_getdents();
+	test_pty_api();
 	test_linux_devices();
 	test_fbdev();
 	test_i2c_dev();
@@ -7437,7 +10293,12 @@ int main(int argc,char**argv){
 	test_pipe_blocking();
 	test_pipe_eintr();
 	test_poll_epoll_multi_queue();
+	test_epoll_delivery_modes();
+	test_epoll_lifetime_and_graph();
+	test_epoll_large_and_fair();
+	test_poll_signal_masks();
 	test_mmap_file();
+	test_dynamic_link();
 	test_fork();
 	test_cow_via_syscall();
 	// last, because the child it leaves behind never exits

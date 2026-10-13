@@ -25,7 +25,6 @@
 #include<linux/perf_event.h>
 #include<sys/ioctl.h>
 
-#define ARRAY_SIZE(a) (sizeof(a)/sizeof((a)[0]))
 #define PERF_MAX_EVENTS 16
 #define PERF_NAME_MAX 64
 
@@ -394,30 +393,31 @@ static int stat_main(int argc,char**argv){
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
-	struct event_spec events[PERF_MAX_EVENTS];
+	struct event_spec*events=calloc(PERF_MAX_EVENTS,sizeof(*events));
 	char*event_text[PERF_MAX_EVENTS];
 	char separator=0;
 	const char*output=NULL;
 	uint64_t repeat=1;
 	bool append=false,all_user=false,all_kernel=false;
 	size_t input_count=0,event_count=0;
-	int option;
+	int option,result=1;
+	if(!events){perror_msg("calloc");return 1;}
 	optind=0;
 	/* Stop at the command so its options are not parsed as perf options. */
 	while((option=getopt_long(argc,argv,"+e:r:o:x:h",options,NULL))!=-1)switch(option){
 		case'e':
-			if(input_count>=PERF_MAX_EVENTS){error_msg("too many event options");return 1;}
+			if(input_count>=PERF_MAX_EVENTS){error_msg("too many event options");goto done;}
 			event_text[input_count++]=optarg;break;
-		case'r':if(parse_u64(optarg,&repeat,10)||repeat==0||repeat>1000){error_msg("invalid repeat count");return 1;}break;
+		case'r':if(parse_u64(optarg,&repeat,10)||repeat==0||repeat>1000){error_msg("invalid repeat count");goto done;}break;
 		case'o':output=optarg;break;
 		case 1:append=true;break;
-		case'x':if(!optarg||strlen(optarg)!=1){error_msg("field separator must be one character");return 1;}separator=optarg[0];break;
+		case'x':if(!optarg||strlen(optarg)!=1){error_msg("field separator must be one character");goto done;}separator=optarg[0];break;
 		case 2:all_user=true;break;
 		case 3:all_kernel=true;break;
-		case'h':stat_help();return 0;
-		default:return 1;
+		case'h':stat_help();result=0;goto done;
+		default:goto done;
 	}
-	if(all_user&&all_kernel){error_msg("--all-user and --all-kernel conflict");return 1;}
+	if(all_user&&all_kernel){error_msg("--all-user and --all-kernel conflict");goto done;}
 	if(input_count==0){
 		event_text[input_count++]="cycles";
 		event_text[input_count++]="instructions";
@@ -427,11 +427,11 @@ static int stat_main(int argc,char**argv){
 	for(size_t i=0;i<input_count;i++){
 		char*list=strdup(event_text[i]);
 		char*at,*save=NULL;
-		if(!list){perror_msg("strdup");return 1;}
+		if(!list){perror_msg("strdup");goto done;}
 		at=strtok_r(list,",",&save);
 		while(at){
 			if(append_event(events,&event_count,at)!=0){
-				error_msg("unknown event '%s'",at);free(list);return 1;
+				error_msg("unknown event '%s'",at);free(list);goto done;
 			}
 			at=strtok_r(NULL,",",&save);
 		}
@@ -442,18 +442,20 @@ static int stat_main(int argc,char**argv){
 		if((all_user&&(events[i].attr.flags&PERF_ATTR_EXCLUDE_USER))||
 		   (all_kernel&&(events[i].attr.flags&PERF_ATTR_EXCLUDE_KERNEL))){
 			error_msg("event '%s' conflicts with the global mode filter",events[i].name);
-			return 1;
+			goto done;
 		}
 		events[i].attr.flags|=all_user?PERF_ATTR_EXCLUDE_KERNEL:PERF_ATTR_EXCLUDE_USER;
 	}
-	if(optind>=argc){error_msg("command is required");return 1;}
-	if(open_output(output,append)<0)return 1;
-	int result=0;
+	if(optind>=argc){error_msg("command is required");goto done;}
+	if(open_output(output,append)<0)goto done;
+	result=0;
 	for(uint64_t run=0;run<repeat;run++){
 		int r=run_stat_once(events,event_count,argc-optind,argv+optind,separator);
 		if(r>result)result=r;
 	}
+	done:
 	close_output();
+	free(events);
 	return result;
 }
 
