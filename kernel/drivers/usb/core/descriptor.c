@@ -18,11 +18,21 @@
 #include<stdlib.h>
 #include<string.h>
 #include<list.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/usb.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/usb/usb.h>
+#include"usb-internal.h"
+
+void usb_release_bos_descriptor(usb_device*udev){
+	if(!udev)return;
+	free(udev->bos_blob);
+	udev->bos_blob=NULL;
+	udev->bos_length=0;
+	udev->ssp_cap=NULL;
+	udev->ssp_attr_count=0;
+}
 
 void usb_release_parsed_configuration(usb_device*udev){
 	unsigned i,j;
@@ -77,9 +87,7 @@ usb_endpoint*usb_find_endpoint(usb_device*udev,uint8_t address){
 	return NULL;
 }
 
-const void*usb_find_extra_descriptor(const usb_host_interface*alt,
-	uint8_t type,unsigned index,size_t*length
-){
+const void*usb_find_extra_descriptor(const usb_host_interface*alt,uint8_t type,unsigned index,size_t*length){
 	size_t off;
 	if(length)*length=0;
 	if(!alt||!alt->raw||alt->raw_length<sizeof(usb_descriptor_header))return NULL;
@@ -88,7 +96,10 @@ const void*usb_find_extra_descriptor(const usb_host_interface*alt,
 		const usb_descriptor_header*h=(const void*)(alt->raw+off);
 		if(h->bLength<sizeof(*h)||off+h->bLength>alt->raw_length)return NULL;
 		if(h->bDescriptorType==type){
-			if(!index){if(length)*length=h->bLength;return h;}
+			if(!index){
+				if(length)*length=h->bLength;
+				return h;
+			}
 			index--;
 		}
 		off+=h->bLength;
@@ -99,10 +110,15 @@ const void*usb_find_extra_descriptor(const usb_host_interface*alt,
 static usb_interface*add_interface(usb_device*udev,uint8_t number){
 	usb_interface*interface,*resized;
 	if((interface=usb_find_interface(udev,number)))return interface;
-	if(udev->num_interfaces>=USB_MAX_INTERFACES){SETERR(E2BIG);return NULL;}
-	resized=realloc(udev->interfaces,
-		(udev->num_interfaces+1)*sizeof(*udev->interfaces));
-	if(!resized){SETERR(ENOMEM);return NULL;}
+	if(udev->num_interfaces>=USB_MAX_INTERFACES){
+		SETERR(E2BIG);
+		return NULL;
+	}
+	resized=realloc(udev->interfaces,(udev->num_interfaces+1)*sizeof(*udev->interfaces));
+	if(!resized){
+		SETERR(ENOMEM);
+		return NULL;
+	}
 	udev->interfaces=resized;
 	interface=&udev->interfaces[udev->num_interfaces++];
 	memzero(interface,sizeof(*interface));
@@ -110,17 +126,21 @@ static usb_interface*add_interface(usb_device*udev,uint8_t number){
 	return interface;
 }
 
-static usb_host_interface*add_altsetting(usb_interface*interface,
-	const usb_interface_descriptor*desc,const uint8_t*raw
-){
+static usb_host_interface*add_altsetting(usb_interface*interface,const usb_interface_descriptor*desc,const uint8_t*raw){
 	usb_host_interface*alt,*resized;
 	if(usb_find_altsetting(interface,desc->bAlternateSetting)){
-		SETERR(EEXIST);return NULL;
+		SETERR(EEXIST);
+		return NULL;
 	}
-	if(interface->num_altsettings>=USB_MAX_ALTSETTINGS){SETERR(E2BIG);return NULL;}
-	resized=realloc(interface->altsettings,
-		(interface->num_altsettings+1)*sizeof(*interface->altsettings));
-	if(!resized){SETERR(ENOMEM);return NULL;}
+	if(interface->num_altsettings>=USB_MAX_ALTSETTINGS){
+		SETERR(E2BIG);
+		return NULL;
+	}
+	resized=realloc(interface->altsettings,(interface->num_altsettings+1)*sizeof(*interface->altsettings));
+	if(!resized){
+		SETERR(ENOMEM);
+		return NULL;
+	}
 	interface->altsettings=resized;
 	alt=&interface->altsettings[interface->num_altsettings++];
 	memzero(alt,sizeof(*alt));
@@ -129,18 +149,17 @@ static usb_host_interface*add_altsetting(usb_interface*interface,
 	return alt;
 }
 
-static int add_endpoint(usb_host_interface*alt,
-	const usb_endpoint_descriptor*desc
-){
+static int add_endpoint(usb_host_interface*alt,const usb_endpoint_descriptor*desc){
 	usb_endpoint*endpoint,*resized;
 	unsigned i;
-	uint8_t number=desc->bEndpointAddress&USB_ENDPOINT_NUMBER_MASK;
-	uint16_t max_packet=usb_get_le16(&desc->wMaxPacketSize)&0x7ff;
-	if(!number||(desc->bEndpointAddress&0x70)||!max_packet||
-		(desc->bmAttributes&USB_ENDPOINT_XFERTYPE_MASK)==USB_ENDPOINT_XFER_CONTROL||
-		alt->num_endpoints>=USB_MAX_ENDPOINTS)RET(EINVAL);
+	uint8_t address=desc->bEndpointAddress&(USB_DIR_IN|USB_ENDPOINT_NUMBER_MASK);
+	uint8_t number=address&USB_ENDPOINT_NUMBER_MASK;
+	uint16_t raw_packet=usb_get_le16(&desc->wMaxPacketSize);
+	uint16_t max_packet=raw_packet&0x7ff;
+	if(!number||!max_packet||((raw_packet>>11)&3U)==3U)RET(EINVAL);
+	if((desc->bmAttributes&USB_ENDPOINT_XFERTYPE_MASK)==USB_ENDPOINT_XFER_CONTROL||alt->num_endpoints>=USB_MAX_ENDPOINTS)RET(EINVAL);
 	for(i=0;i<alt->num_endpoints;i++)
-		if(alt->endpoints[i].desc.bEndpointAddress==desc->bEndpointAddress)
+		if(alt->endpoints[i].desc.bEndpointAddress==address)
 			RET(EEXIST);
 	resized=realloc(alt->endpoints,(alt->num_endpoints+1)*sizeof(*alt->endpoints));
 	if(!resized)RET(ENOMEM);
@@ -148,22 +167,34 @@ static int add_endpoint(usb_host_interface*alt,
 	endpoint=&alt->endpoints[alt->num_endpoints++];
 	memzero(endpoint,sizeof(*endpoint));
 	memcpy(&endpoint->desc,desc,sizeof(endpoint->desc));
+	endpoint->desc.bEndpointAddress=address;
 	endpoint->max_packet_size=max_packet;
 	return 0;
 }
 
 static int finish_configuration(usb_device*udev){
 	unsigned i,j,k;
-	if(udev->num_interfaces!=udev->config.bNumInterfaces)return EINVAL;
+	if(!udev->num_interfaces)return EINVAL;
+	udev->config.bNumInterfaces=(uint8_t)udev->num_interfaces;
 	for(i=0;i<udev->num_interfaces;i++){
 		usb_interface*interface=&udev->interfaces[i];
 		usb_host_interface*active=usb_find_altsetting(interface,0);
-		if(!active)return EINVAL;
+		if(!active)active=&interface->altsettings[0];
 		interface->cur_altsetting=active;
 		for(j=0;j<interface->num_altsettings;j++){
 			usb_host_interface*alt=&interface->altsettings[j];
-			if(alt->num_endpoints!=alt->desc.bNumEndpoints)return EINVAL;
-			for(k=0;k<alt->num_endpoints;k++)alt->endpoints[k].interface=interface;
+			alt->desc.bNumEndpoints=(uint8_t)alt->num_endpoints;
+			for(k=0;k<alt->num_endpoints;k++){
+				usb_endpoint*endpoint=&alt->endpoints[k];
+				if(udev->speed>=USB_SPEED_SUPER&&!endpoint->has_ss_companion){
+					endpoint->ss_comp.bLength=sizeof(endpoint->ss_comp);
+					endpoint->ss_comp.bDescriptorType=USB_DT_SS_ENDPOINT_COMP;
+					if(usb_endpoint_type(endpoint)==USB_ENDPOINT_XFER_ISOC||usb_endpoint_type(endpoint)==USB_ENDPOINT_XFER_INT)
+						endpoint->ss_comp.wBytesPerInterval=endpoint->desc.wMaxPacketSize;
+					endpoint->has_ss_companion=true;
+				}
+				endpoint->interface=interface;
+			}
 		}
 	}
 	return 0;
@@ -172,6 +203,7 @@ static int finish_configuration(usb_device*udev){
 int usb_parse_configuration(usb_device*udev,const void*data,size_t len){
 	const usb_config_descriptor*input=data;
 	usb_host_interface*current=NULL;
+	usb_endpoint*last_endpoint=NULL;
 	uint8_t*blob;
 	size_t off,total,current_off=0;
 	int r=0;
@@ -179,9 +211,7 @@ int usb_parse_configuration(usb_device*udev,const void*data,size_t len){
 	if(input->bLength<sizeof(*input)||input->bDescriptorType!=USB_DT_CONFIG)
 		RET(EINVAL);
 	total=usb_get_le16(&input->wTotalLength);
-	if(total<input->bLength||total>len||total>USB_MAX_CONFIG_SIZE||
-		!input->bNumInterfaces||input->bNumInterfaces>USB_MAX_INTERFACES||
-		!input->bConfigurationValue||!(input->bmAttributes&USB_CONFIG_ATT_ONE))
+	if(total<input->bLength||total>len||total>USB_MAX_CONFIG_SIZE||!input->bConfigurationValue||!(input->bmAttributes&USB_CONFIG_ATT_ONE))
 		RET(EINVAL);
 	if(unlikely(!(blob=malloc(total))))RET(ENOMEM);
 	memcpy(blob,data,total);
@@ -190,43 +220,86 @@ int usb_parse_configuration(usb_device*udev,const void*data,size_t len){
 	memcpy(&udev->config,blob,sizeof(udev->config));
 	for(off=udev->config.bLength;off<total;){
 		usb_descriptor_header*h;
-		if(total-off<sizeof(*h)){r=EINVAL;goto fail;}
+		if(total-off<sizeof(*h)){
+			r=EINVAL;
+			goto fail;
+		}
 		h=(void*)(blob+off);
-		if(h->bLength<sizeof(*h)||h->bLength>total-off){r=EINVAL;goto fail;}
+		if(h->bLength<sizeof(*h)||h->bLength>total-off){
+			r=EINVAL;
+			goto fail;
+		}
 		if(h->bDescriptorType==USB_DT_INTERFACE){
 			usb_interface_descriptor*desc=(void*)h;
 			usb_interface*interface;
 			if(h->bLength<sizeof(*desc)||desc->bNumEndpoints>USB_MAX_ENDPOINTS){
-				r=EINVAL;goto fail;
+				r=EINVAL;
+				goto fail;
 			}
 			if(current)current->raw_length=off-current_off;
-			if(!(interface=add_interface(udev,desc->bInterfaceNumber))||
-				!(current=add_altsetting(interface,desc,blob+off))){
-				r=errno?:ENOMEM;goto fail;
+			if(!(interface=add_interface(udev,desc->bInterfaceNumber))||!(current=add_altsetting(interface,desc,blob+off))){
+				r=errno?:ENOMEM;
+				goto fail;
 			}
 			current_off=off;
+			last_endpoint=NULL;
 		}else if(h->bDescriptorType==USB_DT_ENDPOINT){
 			if(!current||h->bLength<sizeof(usb_endpoint_descriptor)){
-				r=EINVAL;goto fail;
+				r=EINVAL;
+				goto fail;
 			}
 			if((r=add_endpoint(current,(void*)h))!=0)goto fail;
+			last_endpoint=&current->endpoints[current->num_endpoints-1U];
+		}else if(h->bDescriptorType==USB_DT_SS_ENDPOINT_COMP){
+			usb_ss_endpoint_comp_descriptor*comp=(void*)h;
+			if(!last_endpoint||last_endpoint->has_ss_companion||h->bLength<sizeof(*comp)){
+				r=EINVAL;
+				goto fail;
+			}
+			memcpy(&last_endpoint->ss_comp,comp,sizeof(*comp));
+			if(last_endpoint->ss_comp.bMaxBurst>15)last_endpoint->ss_comp.bMaxBurst=15;
+			if(!last_endpoint->extra)last_endpoint->extra=(const uint8_t*)h;
+			last_endpoint->extra_length+=h->bLength;
+			last_endpoint->has_ss_companion=true;
+		}else if(last_endpoint){
+			if(!last_endpoint->extra)last_endpoint->extra=(const uint8_t*)h;
+			last_endpoint->extra_length+=h->bLength;
 		}
 		off+=h->bLength;
 	}
 	if(current)current->raw_length=total-current_off;
 	if(off!=total||(r=finish_configuration(udev))!=0)goto fail;
 	return 0;
-	fail:usb_release_configuration(udev);return SETERR(r);
+	fail:
+	usb_release_configuration(udev);
+	return SETERR(r);
+}
+
+static int usb_set_interface_common(usb_interface*interface,uint8_t alternate,usb_interface*probe_interface){
+	usb_host_interface*alt;
+	usb_device*udev;
+	int r;
+	if(unlikely(!interface||!(udev=interface->udev)))RET(EINVAL);
+	if(unlikely((r=usb_device_begin_configuration(udev,probe_interface))!=0))return r;
+	if(unlikely(!interface->registered||!udev->configuration_value||!(alt=usb_find_altsetting(interface,alternate)))){
+		r=EINVAL;
+		goto done;
+	}
+	r=usb_control_msg(
+		udev,USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_INTERFACE,
+		USB_REQ_SET_INTERFACE,alternate,interface->number,NULL,0,NULL
+	);
+	if(!r)interface->cur_altsetting=alt;
+	done:
+	usb_device_end_configuration(udev);
+	return r;
 }
 
 int usb_set_interface(usb_interface*interface,uint8_t alternate){
-	usb_host_interface*alt;
-	int r;
-	if(unlikely(!interface||!interface->registered||
-		!(alt=usb_find_altsetting(interface,alternate))))RET(EINVAL);
-	r=usb_control_msg(interface->udev,USB_DIR_OUT|USB_TYPE_STANDARD|
-		USB_RECIP_INTERFACE,USB_REQ_SET_INTERFACE,alternate,interface->number,
-		NULL,0,NULL);
-	if(!r)interface->cur_altsetting=alt;
-	return r;
+	return usb_set_interface_common(interface,alternate,NULL);
+}
+
+int usb_set_interface_in_probe(usb_interface*interface,uint8_t alternate,usb_interface*probe_interface){
+	if(unlikely(!probe_interface))RET(EINVAL);
+	return usb_set_interface_common(interface,alternate,probe_interface);
 }

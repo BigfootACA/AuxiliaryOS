@@ -1,0 +1,483 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "usb-test"
+#include<defines.h>
+#include<kernel/tests/selftest.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdio.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<linux/usbdevice_fs.h>
+#include<kernel/core/log.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/vma.h>
+#include<kernel/usb/usb.h>
+#include"usb-selftest-private.h"
+
+file*test_usbfs_abi(usb_test_state*state,usb_device*udev){
+	const uintn_t base=0x12000000;
+	struct usbdevfs_connectinfo connect;
+	struct usbdevfs_conninfo_ex connex;
+	struct usbdevfs_getdriver getdriver={.interface=0};
+	struct usbdevfs_disconnect_claim disconnect_claim;
+	struct usbdevfs_ioctl driver_ioctl={.ifno=0,.ioctl_code=USBDEVFS_CONNECT};
+	struct usbdevfs_ctrltransfer control;
+	struct usbdevfs_bulktransfer bulk;
+	mm_struct*mm=NULL;
+	file*fo=NULL;
+	char path[64];
+	uint8_t descriptors[sizeof(test_device_descriptor)+sizeof(test_config_descriptor)+
+		sizeof(test_second_config_descriptor)];
+	uint8_t data[8]={0},tx[]={0x91,0x82,0x73,0x64};
+	uint32_t capabilities=0;
+	unsigned number=0;
+	bool descriptors_match;
+	int configuration;
+	size_t done=0;
+	intn_t result=-1;
+	int r;
+	if(snprintf(path,sizeof(path),"/dev/bus/usb/%03d/%03u",udev->bus->busnum,udev->address)<=0)return NULL;
+	r=file_open(NULL,&fo,path,FILE_RW);
+	check(
+		r==0&&fo&&fo->type==FILE_CHAR&&major(fo->rdev)==189&&
+		minor(fo->rdev)==(unsigned)(udev->bus->busnum-1)*128+udev->address-1,
+		"publish a Linux usbfs device node"
+	);
+	if(r||!fo)return NULL;
+	memzero(descriptors,sizeof(descriptors));
+	r=file_read(fo,descriptors,sizeof(descriptors),&done);
+	descriptors_match=!memcmp(descriptors,test_device_descriptor,sizeof(test_device_descriptor));
+	descriptors_match&=!memcmp(descriptors+sizeof(test_device_descriptor),test_config_descriptor,sizeof(test_config_descriptor));
+	descriptors_match&=!memcmp(
+		descriptors+sizeof(test_device_descriptor)+sizeof(test_config_descriptor),
+		test_second_config_descriptor,sizeof(test_second_config_descriptor)
+	);
+	check(
+		r==0&&done==sizeof(descriptors)&&descriptors_match,
+		"read every configuration in the Linux usbfs descriptor stream"
+	);
+	check(
+		file_set_pos(fo,sizeof(test_device_descriptor))==0&&
+		file_read(fo,data,sizeof(data),&done)==0&&done==sizeof(data)&&
+		!memcmp(data,test_config_descriptor,sizeof(data)),
+		"seek within the usbfs descriptor stream"
+	);
+	if(unlikely(!(mm=mm_new())||mm_map_area(mm,base,2*PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)!=0)){
+		check(false,"allocate a usbfs ioctl address space");
+		if(mm)mm_unref(mm);
+		return fo;
+	}
+	check(file_ioctl(fo,USBDEVFS_GET_SPEED,0,mm,&result)==0&&result==USB_SPEED_FULL,"return Linux USB speed enum values");
+	result=-1;
+	check(
+		file_ioctl(fo,USBDEVFS_CONNECTINFO,base,mm,&result)==0&&
+		mm_copy_from_user(mm,&connect,base,sizeof(connect))==0&&
+		connect.devnum==udev->address&&!connect.slow,
+		"return the legacy usbfs connection information"
+	);
+	check(
+		file_ioctl(fo,USBDEVFS_CONNINFO_EX(sizeof(connex)),base,mm,&result)==0&&
+		mm_copy_from_user(mm,&connex,base,sizeof(connex))==0&&
+		connex.size==sizeof(connex)&&connex.busnum==(unsigned)udev->bus->busnum&&
+		connex.devnum==udev->address&&connex.speed==USB_SPEED_FULL&&
+		connex.num_ports==1&&connex.ports[0]==1,
+		"return variable-length usbfs connection information"
+	);
+	check(
+		file_ioctl(fo,USBDEVFS_GET_CAPABILITIES,base,mm,&result)==0&&
+		mm_copy_from_user(mm,&capabilities,base,sizeof(capabilities))==0&&
+		capabilities==USBDEVFS_CAP_CONNINFO_EX,
+		"advertise only implemented usbfs capabilities"
+	);
+	check(
+		mm_write_user(mm,base,&getdriver,sizeof(getdriver))==0&&
+		file_ioctl(fo,USBDEVFS_GETDRIVER,base,mm,&result)==0&&
+		mm_copy_from_user(mm,&getdriver,base,sizeof(getdriver))==0&&
+		!strcmp(getdriver.driver,vendor_driver.name),
+		"report the bound interface driver through usbfs"
+	);
+	getdriver.interface=99;
+	check(
+		mm_write_user(mm,base,&getdriver,sizeof(getdriver))==0&&
+		file_ioctl(fo,USBDEVFS_GETDRIVER,base,mm,&result)==ENODATA,
+		"return Linux ENODATA for an absent usbfs interface driver"
+	);
+	check(
+		mm_write_user(mm,base,&number,sizeof(number))==0&&
+		file_ioctl(fo,USBDEVFS_CLAIMINTERFACE,base,mm,&result)==EBUSY,
+		"refuse a usbfs claim while a kernel driver owns the interface"
+	);
+	disconnect_claim=(struct usbdevfs_disconnect_claim){.interface=0,.flags=USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER};
+	strlcpy(disconnect_claim.driver,"another-driver",sizeof(disconnect_claim.driver));
+	check(
+		mm_write_user(mm,base,&disconnect_claim,sizeof(disconnect_claim))==0&&
+		file_ioctl(fo,USBDEVFS_DISCONNECT_CLAIM,base,mm,&result)==EBUSY&&
+		udev->interfaces[0].driver==&vendor_driver&&!disconnects[0],
+		"honor the usbfs disconnect-claim driver match condition"
+	);
+	disconnect_claim.flags=USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER;
+	strlcpy(disconnect_claim.driver,vendor_driver.name,sizeof(disconnect_claim.driver));
+	check(
+		mm_write_user(mm,base,&disconnect_claim,sizeof(disconnect_claim))==0&&
+		file_ioctl(fo,USBDEVFS_DISCONNECT_CLAIM,base,mm,&result)==EBUSY&&
+		udev->interfaces[0].driver==&vendor_driver&&!disconnects[0],
+		"honor the usbfs disconnect-claim driver exclusion"
+	);
+	disconnect_claim.flags=USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER;
+	check(
+		mm_write_user(mm,base,&disconnect_claim,sizeof(disconnect_claim))==0&&
+		file_ioctl(fo,USBDEVFS_DISCONNECT_CLAIM,base,mm,&result)==0&&
+		udev->interfaces[0].driver==NULL&&udev->interfaces[0].claim_owner&&disconnects[0]==1,
+		"atomically disconnect and claim a kernel-owned interface"
+	);
+	check(
+		mm_write_user(mm,base,&driver_ioctl,sizeof(driver_ioctl))==0&&
+		file_ioctl(fo,USBDEVFS_IOCTL,base,mm,&result)==EBUSY,
+		"refuse to reconnect a usbfs-claimed interface"
+	);
+	check(
+		mm_write_user(mm,base,&number,sizeof(number))==0&&
+		file_ioctl(fo,USBDEVFS_RELEASEINTERFACE,base,mm,&result)==0&&
+		udev->interfaces[0].driver==NULL,
+		"release a disconnected usbfs interface without an implicit rebind"
+	);
+	result=-1;
+	check(
+		mm_write_user(mm,base,&driver_ioctl,sizeof(driver_ioctl))==0&&
+		file_ioctl(fo,USBDEVFS_IOCTL,base,mm,&result)==0&&result==1&&
+		udev->interfaces[0].driver==&vendor_driver&&probes[0]==2,
+		"reconnect a detached interface through the Linux usbfs ioctl wrapper"
+	);
+	driver_ioctl.ioctl_code=USBDEVFS_DISCONNECT;
+	check(
+		mm_write_user(mm,base,&driver_ioctl,sizeof(driver_ioctl))==0&&
+		file_ioctl(fo,USBDEVFS_IOCTL,base,mm,&result)==0&&
+		udev->interfaces[0].driver==NULL&&disconnects[0]==2,
+		"disconnect a driver through the Linux usbfs ioctl wrapper"
+	);
+	check(file_ioctl(fo,USBDEVFS_IOCTL,base,mm,&result)==ENODATA,"return Linux ENODATA when no interface driver is connected");
+	control=(struct usbdevfs_ctrltransfer){
+		.bRequestType=USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_DEVICE,
+		.bRequest=USB_REQ_GET_DESCRIPTOR,
+		.wValue=(uint16_t)USB_DT_DEVICE<<8,
+		.wLength=sizeof(test_device_descriptor),
+		.timeout=1000,
+		.data=(void*)(uintptr_t)(base+512),
+	};
+	check(
+		mm_write_user(mm,base,&control,sizeof(control))==0&&
+		file_ioctl(fo,USBDEVFS_CONTROL,base,mm,&result)==0&&
+		result==sizeof(test_device_descriptor)&&
+		mm_copy_from_user(mm,data,base+512,sizeof(data))==0&&
+		!memcmp(data,test_device_descriptor,sizeof(data)),
+		"execute a nested-pointer USBDEVFS_CONTROL transfer"
+	);
+	check(
+		mm_write_user(mm,base,&number,sizeof(number))==0&&
+		file_ioctl(fo,USBDEVFS_CLAIMINTERFACE,base,mm,&result)==0,
+		"claim an unbound interface through usbfs"
+	);
+	bulk=(struct usbdevfs_bulktransfer){.ep=0x01,.len=sizeof(tx),.timeout=1000,.data=(void*)(uintptr_t)(base+512)};
+	check(
+		mm_write_user(mm,base+512,tx,sizeof(tx))==0&&
+		mm_write_user(mm,base,&bulk,sizeof(bulk))==0&&
+		file_ioctl(fo,USBDEVFS_BULK,base,mm,&result)==0&&result==sizeof(tx),
+		"send a nested-pointer USBDEVFS_BULK transfer"
+	);
+	bulk.ep=0x81,bulk.len=sizeof(data),bulk.data=(void*)(uintptr_t)(base+768);
+	memzero(data,sizeof(data));
+	check(
+		mm_write_user(mm,base,&bulk,sizeof(bulk))==0&&
+		file_ioctl(fo,USBDEVFS_BULK,base,mm,&result)==0&&result==sizeof(tx)&&
+		mm_copy_from_user(mm,data,base+768,sizeof(tx))==0&&
+		!memcmp(data,tx,sizeof(tx)),
+		"receive a short USBDEVFS_BULK transfer"
+	);
+	bulk.ep=0x01,bulk.len=(unsigned)(INT_MAX-sizeof(usb_urb));
+	bulk.data=(void*)(uintptr_t)(base+512);
+	check(
+		mm_write_user(mm,base,&bulk,sizeof(bulk))==0&&
+		file_ioctl(fo,USBDEVFS_BULK,base,mm,&result)==EINVAL,
+		"reject the Linux usbfs bulk length overflow boundary"
+	);
+	number=0x01;
+	check(
+		mm_write_user(mm,base,&number,sizeof(number))==0&&
+		file_ioctl(fo,USBDEVFS_RESETEP,base,mm,&result)==0,
+		"reset a claimed usbfs endpoint"
+	);
+	check(file_ioctl(fo,USBDEVFS_CLEAR_HALT,base,mm,&result)==0&&state->clear_halts==1,"clear a claimed usbfs endpoint halt");
+	configuration=0;
+	check(
+		mm_write_user(mm,base,&configuration,sizeof(configuration))==0&&
+		file_ioctl(fo,USBDEVFS_SETCONFIGURATION,base,mm,&result)==EBUSY,
+		"refuse configuration changes while usbfs owns an interface"
+	);
+	number=0;
+	check(
+		mm_write_user(mm,base,&number,sizeof(number))==0&&
+		file_ioctl(fo,USBDEVFS_RELEASEINTERFACE,base,mm,&result)==0,
+		"release a usbfs interface claim"
+	);
+	check(usb_unregister_driver(&vendor_driver)==0,"unregister a detached interface driver before configuration changes");
+	check(
+		mm_write_user(mm,base,&configuration,sizeof(configuration))==0&&
+		file_ioctl(fo,USBDEVFS_SETCONFIGURATION,base,mm,&result)==EBUSY,
+		"refuse configuration changes while a kernel driver owns an interface"
+	);
+	check(
+		usb_unregister_driver(&hid_driver)==0&&
+		udev->interfaces[1].driver==NULL&&disconnects[1]==1,
+		"unbind kernel interfaces before a usbfs configuration change"
+	);
+	configuration=udev->config.bConfigurationValue;
+	check(
+		usb_set_interface(&udev->interfaces[1],1)==0&&state->alternate==1&&
+		mm_write_user(mm,base,&configuration,sizeof(configuration))==0&&
+		file_ioctl(fo,USBDEVFS_SETCONFIGURATION,base,mm,&result)==0&&
+		state->alternate==0&&
+		udev->interfaces[1].cur_altsetting->desc.bAlternateSetting==0,
+		"reset alternate settings when reselecting the current configuration"
+	);
+	configuration=2;
+	check(
+		mm_write_user(mm,base,&configuration,sizeof(configuration))==0&&
+		file_ioctl(fo,USBDEVFS_SETCONFIGURATION,base,mm,&result)==0&&
+		udev->configuration_value==2&&udev->config.bConfigurationValue==2&&
+		udev->num_interfaces==1&&usb_find_endpoint(udev,0x84)&&
+		!usb_find_endpoint(udev,0x82),
+		"select and publish a non-default USB configuration"
+	);
+	configuration=1;
+	check(
+		mm_write_user(mm,base,&configuration,sizeof(configuration))==0&&
+		file_ioctl(fo,USBDEVFS_SETCONFIGURATION,base,mm,&result)==0&&
+		udev->configuration_value==1&&udev->config.bConfigurationValue==1&&
+		udev->num_interfaces==2&&usb_find_endpoint(udev,0x82)&&
+		!usb_find_endpoint(udev,0x84),
+		"restore the default USB configuration"
+	);
+	configuration=-1;
+	r=mm_write_user(mm,base,&configuration,sizeof(configuration));
+	if(!r)r=file_ioctl(fo,USBDEVFS_SETCONFIGURATION,base,mm,&result);
+	bulk.len=sizeof(tx);
+	check(
+		r==0&&mm_write_user(mm,base,&bulk,sizeof(bulk))==0&&
+		file_ioctl(fo,USBDEVFS_BULK,base,mm,&result)==ESRCH,
+		"accept -1 and return ESRCH for bulk on an unconfigured device"
+	);
+	configuration=udev->config.bConfigurationValue;
+	check(
+		mm_write_user(mm,base,&configuration,sizeof(configuration))==0&&
+		file_ioctl(fo,USBDEVFS_SETCONFIGURATION,base,mm,&result)==0,
+		"restore usbfs device configuration after the error check"
+	);
+	check(
+		usb_register_driver(&vendor_driver)==0&&
+		udev->interfaces[0].driver==&vendor_driver&&probes[0]==3,
+		"bind a detached interface after restoring the USB configuration"
+	);
+	check(
+		usb_register_driver(&hid_driver)==0&&
+		udev->interfaces[1].driver==&hid_driver&&probes[1]==2,
+		"rebind interfaces after restoring the USB configuration"
+	);
+	check(file_ioctl(fo,USBDEVFS_RESET,0,mm,&result)==0&&state->resets==2,"reset a device through USBDEVFS_RESET");
+	check(
+		file_ioctl(fo,USBDEVFS_CONNINFO_EX(3),base,mm,&result)==EINVAL&&
+		file_ioctl(fo,0,base,mm,&result)==ENOTTY,
+		"reject malformed and unknown usbfs ioctl commands"
+	);
+	mm_unref(mm);
+	return fo;
+}
+
+static int usb_selftest(void){
+	usb_test_state state;
+	usb_device*udev=NULL,*failed_device=NULL,*found=NULL;
+	usb_interface*vendor,*hid;
+	usb_endpoint*endpoint;
+	usb_urb*urb;
+	usb_iso_packet_descriptor iso_packets[2];
+	file*usbfo=NULL;
+	char usbpath[64]={0};
+	uint8_t tx[]={0x10,0x20,0x30,0x40},rx[8],malformed[sizeof(test_config_descriptor)];
+	size_t actual,length;
+	bool callback=false;
+	intn_t ioctl_result=0;
+	int r;
+	passed=failed=0;
+	memzero(&state,sizeof(state));
+	memzero(probes,sizeof(probes)),memzero(disconnects,sizeof(disconnects));
+	probe_lifecycle_test=true,probe_unregister_result=0;
+	probe_device_remove_result=0;
+	strlcpy(state.hcd.bus.name,"usb-selftest",sizeof(state.hcd.bus.name));
+	state.hcd.bus.busnum=-1,state.hcd.ops=&test_hcd_ops,state.hcd.data=&state;
+	log_info("=== USB self test start ===");
+	test_gadget_framework();
+	test_usb_composite_functions();
+	test_usb_adb_protocol();
+	test_dwc3_reset_setup_transfer();
+	test_usb_role_binding();
+	check(usb_register_hcd(&state.hcd)==0&&state.starts==1,"register and start a USB host controller");
+	if(!state.hcd.bus.registered)goto done;
+	check(usb_register_driver(&vendor_driver)==0,"register an interface driver before enumeration");
+	state.fail_next=true;
+	r=usb_enumerate_device(&state.hcd,NULL,2,USB_SPEED_FULL,&failed_device);
+	check(r==EIO&&!failed_device&&state.device_allocs==1&&state.device_frees==1,"release HCD device state after failed enumeration");
+	state.resets=0;
+	r=usb_enumerate_device(&state.hcd,NULL,1,USB_SPEED_FULL,&udev);
+	check(r==0&&udev&&udev->registered&&state.address==udev->address&&state.configuration==1,"enumerate and configure a USB device");
+	if(!udev)goto cleanup;
+	found=usb_find_device(&state.hcd.bus,udev->address);
+	check(
+		found==udev&&
+		usb_get_le16(&udev->descriptor.idVendor)==0x1234&&
+		usb_get_le16(&udev->descriptor.idProduct)==0x5678,
+		"publish parsed device identity and address"
+	);
+	if(found)usb_put_device(found),found=NULL;
+	vendor=usb_find_interface(udev,0),hid=usb_find_interface(udev,1);
+	check(udev->num_interfaces==2&&vendor&&vendor->num_altsettings==1&&hid&&hid->num_altsettings==2,"parse interfaces and alternate settings");
+	check(vendor&&vendor->driver==&vendor_driver&&probes[0]==1,"bind a driver registered before its interface");
+	check(probe_unregister_result==EBUSY&&probe_device_remove_result==EBUSY,"serialize interface probe against driver and device removal");
+	check(hid&&hid->driver==NULL,"leave an unmatched HID interface unbound");
+	check(usb_register_driver(&hid_driver)==0&&hid&&hid->driver==&hid_driver&&probes[1]==1,"bind a driver registered after its interface");
+	snprintf(usbpath,sizeof(usbpath),"/dev/bus/usb/%03d/%03u",udev->bus->busnum,udev->address);
+	usbfo=test_usbfs_abi(&state,udev);
+	vendor=usb_find_interface(udev,0),hid=usb_find_interface(udev,1);
+	check(hid&&usb_find_extra_descriptor(hid->cur_altsetting,USB_DT_HID,0,&length)&&length==9,"expose HID class descriptors to interface drivers");
+	endpoint=usb_find_endpoint(udev,0x82);
+	check(
+		endpoint&&usb_endpoint_type(endpoint)==USB_ENDPOINT_XFER_INT&&usb_endpoint_dir_in(endpoint)&&endpoint->max_packet_size==8,
+		"parse endpoint direction, type and packet size"
+	);
+	check(usb_bulk_msg(udev,0x01,tx,sizeof(tx),&actual)==0&&actual==sizeof(tx),"send a bulk OUT transfer");
+	memzero(rx,sizeof(rx));
+	check(usb_bulk_msg(udev,0x81,rx,sizeof(rx),&actual)==0&&actual==sizeof(tx)&&memcmp(rx,tx,sizeof(tx))==0,"receive a short bulk IN transfer");
+	memzero(rx,sizeof(rx));
+	r=usb_control_msg(
+		udev,USB_DIR_IN|USB_TYPE_STANDARD|USB_RECIP_INTERFACE,USB_REQ_GET_DESCRIPTOR,
+		(uint16_t)USB_DT_REPORT<<8,1,rx,sizeof(rx),&actual
+	);
+	check(
+		r==0&&actual==sizeof(test_report_descriptor)&&memcmp(rx,test_report_descriptor,actual)==0,
+		"fetch a HID report descriptor with a control transfer"
+	);
+	memzero(rx,sizeof(rx));
+	check(usb_interrupt_msg(udev,0x82,rx,sizeof(rx),0,&actual)==0&&actual==3&&rx[0]==1&&rx[1]==2&&rx[2]==3,"receive an interrupt IN report");
+	check(
+		hid&&usb_set_interface(hid,1)==0&&state.alternate==1&&usb_find_endpoint(udev,0x83)&&!usb_find_endpoint(udev,0x82),
+		"select and publish an alternate interface setting"
+	);
+	check(usb_set_interface(hid,0)==0&&state.alternate==0,"restore the default interface setting");
+	urb=usb_alloc_urb();
+	if(urb){
+		usb_fill_bulk_urb(urb,udev,0x81,rx,sizeof(rx),completed,&callback);
+		r=usb_submit_urb(urb);
+		check(r==0&&urb->status==0&&urb->actual_length==sizeof(tx)&&callback,"submit and complete an allocated URB");
+		usb_free_urb(urb);
+	}else check(false,"allocate a USB request block");
+	endpoint=usb_find_endpoint(udev,0x82);
+	urb=usb_alloc_iso_urb(ARRAY_SIZE(iso_packets));
+	if(urb&&endpoint){
+		uint16_t saved_packet=endpoint->desc.wMaxPacketSize;
+		uint8_t saved_attributes=endpoint->desc.bmAttributes;
+		uint8_t saved_interval=endpoint->desc.bInterval;
+		usb_speed saved_speed=udev->speed;
+		endpoint->desc.bmAttributes=USB_ENDPOINT_XFER_ISOC;
+		endpoint->desc.wMaxPacketSize=usb_cpu_to_le16(8);
+		endpoint->desc.bInterval=1,udev->speed=USB_SPEED_FULL;
+		iso_packets[0]=(usb_iso_packet_descriptor){.offset=0,.length=4};
+		iso_packets[1]=(usb_iso_packet_descriptor){.offset=4,.length=4};
+		callback=false;
+		r=usb_fill_iso_urb(urb,udev,0x82,rx,sizeof(rx),iso_packets,ARRAY_SIZE(iso_packets),0,0,USB_ISO_ASAP,completed,&callback);
+		if(!r)r=usb_submit_urb(urb);
+		check(
+			r==0&&callback&&urb->actual_length==sizeof(rx)&&
+			urb->error_count==0&&urb->iso_frame_desc[0].status==0&&
+			urb->iso_frame_desc[1].status==0&&state.isochronous==1,
+			"submit and aggregate a multi-packet isochronous URB"
+		);
+		iso_packets[1]=(usb_iso_packet_descriptor){.offset=3,.length=4};
+		r=usb_fill_iso_urb(urb,udev,0x82,rx,sizeof(rx),iso_packets,ARRAY_SIZE(iso_packets),1,0,0,NULL,NULL);
+		if(!r)r=usb_submit_urb(urb);
+		check(r==EMSGSIZE,"reject overlapping isochronous packets");
+		iso_packets[1]=(usb_iso_packet_descriptor){.offset=7,.length=2};
+		r=usb_fill_iso_urb(urb,udev,0x82,rx,sizeof(rx),iso_packets,ARRAY_SIZE(iso_packets),1,0,0,NULL,NULL);
+		if(!r)r=usb_submit_urb(urb);
+		check(r==EMSGSIZE,"reject an isochronous packet outside the buffer");
+		iso_packets[0]=(usb_iso_packet_descriptor){.offset=0,.length=4};
+		iso_packets[1]=(usb_iso_packet_descriptor){.offset=4,.length=4};
+		udev->speed=USB_SPEED_HIGH;
+		endpoint->desc.wMaxPacketSize=usb_cpu_to_le16((3U<<11)|8U);
+		r=usb_fill_iso_urb(urb,udev,0x82,rx,sizeof(rx),iso_packets,ARRAY_SIZE(iso_packets),1,0,0,NULL,NULL);
+		if(!r)r=usb_submit_urb(urb);
+		check(r==EPROTO,"reject the reserved high-speed isochronous multiplier");
+		endpoint->desc.wMaxPacketSize=usb_cpu_to_le16(8);
+		r=usb_fill_iso_urb(urb,udev,0x82,rx,sizeof(rx),iso_packets,ARRAY_SIZE(iso_packets),17,0,0,NULL,NULL);
+		if(!r)r=usb_submit_urb(urb);
+		check(r==EINVAL,"reject an invalid isochronous service interval");
+		udev->speed=USB_SPEED_FULL,state.iso_overflow=true,callback=false;
+		r=usb_fill_iso_urb(urb,udev,0x82,rx,sizeof(rx),iso_packets,ARRAY_SIZE(iso_packets),1,0,0,completed,&callback);
+		if(!r)r=usb_submit_urb(urb);
+		check(
+			r==0&&callback&&urb->error_count==1&&urb->actual_length==4&&
+			urb->iso_frame_desc[0].status==EOVERFLOW&&
+			urb->iso_frame_desc[0].actual_length==0,
+			"bound per-packet completion lengths without double-counting errors"
+		);
+		endpoint->desc.wMaxPacketSize=saved_packet;
+		endpoint->desc.bmAttributes=saved_attributes;
+		endpoint->desc.bInterval=saved_interval,udev->speed=saved_speed;
+		usb_free_urb(urb);
+	}else{
+		check(false,"allocate an isochronous USB request block");
+		if(urb)usb_free_urb(urb);
+	}
+	check(usb_bulk_msg(udev,0x82,rx,sizeof(rx),NULL)==EINVAL,"reject a transfer helper used with the wrong endpoint type");
+	check(usb_interrupt_msg(udev,0x84,rx,sizeof(rx),1,NULL)==ENOENT,"reject a transfer to an absent endpoint");
+	memcpy(malformed,test_config_descriptor,sizeof(malformed));
+	malformed[18]=1;
+	check(usb_parse_configuration(&(usb_device){0},malformed,sizeof(malformed))==EINVAL,"reject a malformed endpoint descriptor chain");
+	state.fail_next=true;
+	check(usb_bulk_msg(udev,0x81,rx,sizeof(rx),NULL)==EIO&&!mutex_is_locked(&state.hcd.io_lock),"release the host lock after an injected transfer error");
+	check(usb_unregister_driver(&hid_driver)==0&&hid->driver==NULL&&disconnects[1]==2,"disconnect interfaces when a driver is removed");
+	check(usb_register_driver(&hid_driver)==0&&hid->driver==&hid_driver&&probes[1]==3,"rebind an interface after driver re-registration");
+	cleanup:r=usb_unregister_hcd(&state.hcd),udev=NULL;
+	check(
+		r==0&&!state.hcd.bus.registered&&state.stops==1&&
+		disconnects[0]==3&&disconnects[1]==3&&
+		state.device_allocs==2&&state.device_frees==2,
+		"disconnect devices and stop the host controller"
+	);
+	if(usbfo){
+		memzero(rx,sizeof(rx)),actual=1;
+		check(
+			file_read(usbfo,rx,sizeof(rx),&actual)==ENODEV&&!actual&&
+			file_ioctl(usbfo,USBDEVFS_GET_SPEED,0,NULL,&ioctl_result)==ENODEV,
+			"keep an unplugged usbfs fd valid until close"
+		);
+		file_unref(usbfo),usbfo=NULL;
+		check(file_open(NULL,&usbfo,usbpath,FILE_READ)==ENOENT,"remove the usbfs node when the device disconnects");
+		if(usbfo)file_unref(usbfo),usbfo=NULL;
+	}
+	if(vendor_driver.registered)check(usb_unregister_driver(&vendor_driver)==0,"unregister the vendor interface driver");
+	if(hid_driver.registered)check(usb_unregister_driver(&hid_driver)==0,"unregister the HID interface driver");
+	done:if(state.hcd.bus.registered)usb_unregister_hcd(&state.hcd);
+	if(usbfo)file_unref(usbfo);
+	if(vendor_driver.registered)usb_unregister_driver(&vendor_driver);
+	if(hid_driver.registered)usb_unregister_driver(&hid_driver);
+	log_info("=== USB self test done: %"FMT_S" passed, %"FMT_S" failed ===",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(usb,"usb","USB self test",usb_selftest,SELFTEST_DEFAULT);

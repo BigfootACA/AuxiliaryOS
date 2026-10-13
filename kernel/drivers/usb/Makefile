@@ -1,8 +1,16 @@
-target-kernel-drivers-usb += $(O)/kernel/drivers/usb/core.c.o
-target-kernel-drivers-usb += $(O)/kernel/drivers/usb/devio.c.o
-target-kernel-drivers-usb += $(O)/kernel/drivers/usb/descriptor.c.o
-target-kernel-drivers-usb += $(O)/kernel/drivers/usb/transfer.c.o
-target-kernel-drivers-usb += $(O)/kernel/drivers/usb/enumerate.c.o
-target-kernel-drivers-usb += $(O)/kernel/drivers/usb/selftest.c.o
+include $(TOPDIR)/kernel/drivers/usb/core/Makefile
+include $(TOPDIR)/kernel/drivers/usb/gadget/Makefile
+include $(TOPDIR)/kernel/drivers/usb/hub/Makefile
+include $(TOPDIR)/kernel/drivers/usb/typec/Makefile
+include $(TOPDIR)/kernel/drivers/usb/dwc3/Makefile
+include $(TOPDIR)/kernel/drivers/usb/musb/Makefile
+include $(TOPDIR)/kernel/drivers/usb/host/Makefile
+target-kernel-drivers-usb += $(target-kernel-drivers-usb-core)
+target-kernel-drivers-usb += $(target-kernel-drivers-usb-gadget)
+target-kernel-drivers-usb += $(target-kernel-drivers-usb-hub)
+target-kernel-drivers-usb += $(target-kernel-drivers-usb-typec)
+target-kernel-drivers-usb += $(target-kernel-drivers-usb-dwc3)
+target-kernel-drivers-usb += $(target-kernel-drivers-usb-musb)
+target-kernel-drivers-usb += $(target-kernel-drivers-usb-host)
 $(O)/kernel/drivers/usb/builtin.a: $(target-kernel-drivers-usb)
 target-kernel-drivers += $(O)/kernel/drivers/usb/builtin.a

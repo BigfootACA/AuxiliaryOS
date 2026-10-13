@@ -1,0 +1,496 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Synchronous USB URB and transfer helpers
+ *
+ */
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/usb/usb.h>
+#include"usb-internal.h"
+
+void usb_init_urb(usb_urb*urb){
+	if(!urb)return;
+	memzero(urb,sizeof(*urb));
+	spinlock_init(&urb->state_lock);
+}
+
+usb_urb*usb_alloc_urb(void){
+	usb_urb*urb;
+	if(unlikely(!(urb=zalloc(sizeof(*urb)))))EPRET(ENOMEM);
+	spinlock_init(&urb->state_lock);
+	urb->allocated=true;
+	return urb;
+}
+
+usb_urb*usb_alloc_iso_urb(unsigned packets){
+	usb_urb*urb;
+	size_t size;
+	if(unlikely(!packets||packets>USB_MAX_ISO_PACKETS))
+		return PSETERR(EINVAL);
+	if(packets>(SIZE_MAX-sizeof(*urb))/sizeof(usb_iso_packet_descriptor))
+		return PSETERR(EOVERFLOW);
+	size=sizeof(*urb)+packets*sizeof(usb_iso_packet_descriptor);
+	if(unlikely(!(urb=zalloc(size))))return PSETERR(ENOMEM);
+	spinlock_init(&urb->state_lock);
+	urb->allocated=true,urb->iso_capacity=packets;
+	urb->iso_storage=(usb_iso_packet_descriptor*)(urb+1);
+	urb->iso_frame_desc=urb->iso_storage;
+	return urb;
+}
+
+void usb_free_urb(usb_urb*urb){
+	bool submitted;
+	if(!urb||!urb->allocated)return;
+	spinlock_lock(&urb->state_lock);
+	submitted=urb->submitted;
+	if(!submitted)urb->allocated=false;
+	spinlock_unlock(&urb->state_lock);
+	if(WARN_ON(submitted))return;
+	free(urb);
+}
+
+static void reset_filled_urb(usb_urb*urb){
+	bool allocated=urb->allocated;
+	usb_iso_packet_descriptor*storage=urb->iso_storage;
+	unsigned capacity=urb->iso_capacity;
+	memzero(urb,sizeof(*urb));
+	spinlock_init(&urb->state_lock);
+	urb->allocated=allocated,urb->iso_storage=storage,urb->iso_capacity=capacity;
+	urb->timeout_ms=USB_DEFAULT_TIMEOUT_MS;
+}
+
+void usb_fill_control_urb(usb_urb*urb,usb_device*udev,const usb_ctrlrequest*setup,void*data,size_t len,usb_complete_fn complete,void*context){
+	if(!urb)return;
+	reset_filled_urb(urb);
+	urb->dev=udev,urb->type=USB_TRANSFER_CONTROL;
+	urb->transfer_buffer=data,urb->transfer_buffer_length=len;
+	urb->complete=complete,urb->context=context;
+	if(setup)memcpy(&urb->setup_packet,setup,sizeof(*setup));
+}
+
+void usb_fill_bulk_urb(usb_urb*urb,usb_device*udev,uint8_t endpoint,void*data,size_t len,usb_complete_fn complete,void*context){
+	if(!urb)return;
+	reset_filled_urb(urb);
+	urb->dev=udev,urb->type=USB_TRANSFER_BULK,urb->endpoint_address=endpoint;
+	urb->transfer_buffer=data,urb->transfer_buffer_length=len;
+	urb->complete=complete,urb->context=context;
+}
+
+void usb_fill_int_urb(usb_urb*urb,usb_device*udev,uint8_t endpoint,void*data,size_t len,unsigned interval,usb_complete_fn complete,void*context){
+	if(!urb)return;
+	reset_filled_urb(urb);
+	urb->dev=udev,urb->type=USB_TRANSFER_INTERRUPT;
+	urb->endpoint_address=endpoint,urb->interval=interval;
+	urb->transfer_buffer=data,urb->transfer_buffer_length=len;
+	urb->complete=complete,urb->context=context;
+}
+
+int usb_fill_iso_urb(
+	usb_urb*urb,usb_device*udev,uint8_t endpoint,void*data,size_t len,
+	usb_iso_packet_descriptor*packets,unsigned packet_count,unsigned interval,
+	unsigned start_frame,unsigned flags,usb_complete_fn complete,void*context
+){
+	usb_iso_packet_descriptor*descriptors;
+	if(unlikely(!urb||!packet_count||packet_count>USB_MAX_ISO_PACKETS||(flags&~USB_ISO_ASAP)))RET(EINVAL);
+	if(urb->iso_storage&&urb->iso_capacity>=packet_count){
+		descriptors=urb->iso_storage;
+		if(packets&&packets!=descriptors)memcpy(descriptors,packets,packet_count*sizeof(*descriptors));
+	}else{
+		if(!packets)RET(ENOSPC);
+		descriptors=packets;
+	}
+	reset_filled_urb(urb);
+	urb->dev=udev,urb->type=USB_TRANSFER_ISOCHRONOUS;
+	urb->endpoint_address=endpoint,urb->interval=interval;
+	urb->transfer_buffer=data,urb->transfer_buffer_length=len;
+	urb->iso_frame_desc=descriptors,urb->number_of_packets=packet_count;
+	urb->start_frame=start_frame,urb->transfer_flags=flags;
+	urb->complete=complete,urb->context=context;
+	return 0;
+}
+
+static int validate_control(usb_urb*urb){
+	size_t expected=usb_get_le16(&urb->setup_packet.wLength);
+	if(urb->endpoint_address||urb->endpoint)return EINVAL;
+	if(expected!=urb->transfer_buffer_length)return EINVAL;
+	if(expected&&!urb->transfer_buffer)return EINVAL;
+	return 0;
+}
+
+static int iso_packet_limit(const usb_urb*urb,const usb_endpoint*endpoint,size_t*limit){
+	uint16_t raw=usb_get_le16(&endpoint->desc.wMaxPacketSize);
+	size_t packet=raw&0x7ffU;
+	unsigned mult=(raw>>11)&3U;
+	if(unlikely(!limit||!packet))return EPROTO;
+	switch(urb->dev->speed){
+		case USB_SPEED_FULL:
+			if(unlikely(raw&~0x7ffU||packet>1023U))return EPROTO;
+			*limit=packet;
+			return 0;
+		case USB_SPEED_HIGH:
+			if(unlikely(raw&0xe000U||mult==3U||packet>1024U))return EPROTO;
+			*limit=packet*((size_t)mult+1U);
+			return 0;
+		case USB_SPEED_SUPER:
+		case USB_SPEED_SUPER_PLUS:{
+			size_t maximum,interval;
+			unsigned burst,ss_mult;
+			if(unlikely(raw&~0x7ffU||packet>1024U||!endpoint->has_ss_companion||endpoint->ss_comp.bMaxBurst>15U))
+				return EPROTO;
+			burst=(unsigned)endpoint->ss_comp.bMaxBurst+1U;
+			ss_mult=(endpoint->ss_comp.bmAttributes&3U)+1U;
+			if(unlikely(ss_mult>3U))return EPROTO;
+			maximum=packet*(size_t)burst*ss_mult;
+			interval=usb_get_le16(&endpoint->ss_comp.wBytesPerInterval);
+			if(unlikely(interval>maximum))return EPROTO;
+			*limit=interval;
+			return 0;
+		}
+		default:return EPROTO;
+	}
+}
+
+static int validate_iso_urb(usb_urb*urb,usb_endpoint*endpoint){
+	size_t previous=0,limit;
+	int r;
+	if(
+		unlikely(
+			!urb->number_of_packets||urb->number_of_packets>USB_MAX_ISO_PACKETS||
+			!urb->iso_frame_desc||(urb->transfer_flags&~USB_ISO_ASAP)
+		)
+	)RET(EINVAL);
+	if(!urb->interval)urb->interval=endpoint->desc.bInterval;
+	if(unlikely(urb->interval<1U||urb->interval>16U))RET(EINVAL);
+	if(unlikely((r=iso_packet_limit(urb,endpoint,&limit))!=0))return r;
+	for(unsigned i=0;i<urb->number_of_packets;i++){
+		usb_iso_packet_descriptor*packet=&urb->iso_frame_desc[i];
+		if(
+			packet->offset<previous||packet->length>limit||
+			packet->offset>urb->transfer_buffer_length||
+			packet->length>urb->transfer_buffer_length-packet->offset
+		)
+			RET(EMSGSIZE);
+		previous=packet->offset+packet->length;
+		packet->actual_length=0,packet->status=EINPROGRESS;
+	}
+	urb->error_count=0;
+	return 0;
+}
+
+static int validate_data_urb(usb_urb*urb){
+	usb_endpoint*endpoint;
+	uint8_t type;
+	bool in;
+	if(!(urb->endpoint_address&USB_ENDPOINT_NUMBER_MASK))return EINVAL;
+	if(urb->transfer_buffer_length&&!urb->transfer_buffer)return EINVAL;
+	if(!(endpoint=usb_find_endpoint(urb->dev,urb->endpoint_address)))return ENOENT;
+	if(urb->endpoint&&urb->endpoint!=endpoint)return EINVAL;
+	type=usb_endpoint_type(endpoint);
+	in=!!(urb->endpoint_address&USB_DIR_IN);
+	if(urb->type==USB_TRANSFER_BULK&&type!=USB_ENDPOINT_XFER_BULK)return EINVAL;
+	if(urb->type==USB_TRANSFER_INTERRUPT&&type!=USB_ENDPOINT_XFER_INT)return EINVAL;
+	if(urb->type==USB_TRANSFER_ISOCHRONOUS&&type!=USB_ENDPOINT_XFER_ISOC)
+		return EINVAL;
+	urb->endpoint=endpoint;
+	if(urb->type==USB_TRANSFER_BULK){
+		if(endpoint->streams&&(!urb->stream_id||urb->stream_id>endpoint->streams))return EINVAL;
+		if(!endpoint->streams&&urb->stream_id)return EINVAL;
+	}else if(urb->stream_id)return EINVAL;
+	if(urb->type==USB_TRANSFER_ISOCHRONOUS)return validate_iso_urb(urb,endpoint);
+	if(urb->transfer_flags&~(USB_SHORT_NOT_OK|USB_ZERO_PACKET))return EINVAL;
+	if((urb->transfer_flags&USB_SHORT_NOT_OK)&&!in)return EINVAL;
+	if((urb->transfer_flags&USB_ZERO_PACKET)&&(urb->type!=USB_TRANSFER_BULK||in))return EINVAL;
+	if(urb->type==USB_TRANSFER_INTERRUPT&&!urb->interval)
+		urb->interval=endpoint->desc.bInterval?:1;
+	return 0;
+}
+
+static void finish_iso_urb(usb_urb*urb,int status){
+	size_t actual=0;
+	unsigned errors=0;
+	if(status<0)status=status==INT_MIN?EIO:-status;
+	for(unsigned i=0;i<urb->number_of_packets;i++){
+		usb_iso_packet_descriptor*packet=&urb->iso_frame_desc[i];
+		if(packet->status<0)
+			packet->status=packet->status==INT_MIN?EIO:-packet->status;
+		if(packet->status==EINPROGRESS)packet->status=status?:EIO;
+		if(packet->actual_length>packet->length){
+			packet->actual_length=0,packet->status=EOVERFLOW;
+		}
+		if(packet->actual_length<=SIZE_MAX-actual)
+			actual+=packet->actual_length;
+		else packet->actual_length=0,packet->status=EOVERFLOW;
+		if(packet->status)errors++;
+	}
+	urb->actual_length=actual,urb->error_count=errors;
+}
+
+static int validate_urb(usb_urb*urb,usb_hcd*hcd){
+	usb_device*udev;
+	if(unlikely(!urb||!hcd||!(udev=urb->dev)||!udev->bus))return ENODEV;
+	if(unlikely(!udev->registered&&!udev->enumerating))return ENODEV;
+	if(urb->type==USB_TRANSFER_CONTROL)return validate_control(urb);
+	if(urb->type!=USB_TRANSFER_BULK&&urb->type!=USB_TRANSFER_INTERRUPT&&urb->type!=USB_TRANSFER_ISOCHRONOUS)return EINVAL;
+	if(!udev->registered)return ENODEV;
+	return validate_data_urb(urb);
+}
+
+int usb_submit_urb(usb_urb*urb){
+	usb_callback_guard callback_guard;
+	usb_hcd*hcd=NULL;
+	usb_device*udev=NULL;
+	usb_urb**at;
+	bool io_locked=false;
+	int r;
+	if(unlikely((r=usb_hcd_acquire_urb(urb,&hcd,&udev))!=0))RET(r);
+	if(unlikely((r=validate_urb(urb,hcd))!=0))goto release;
+	spinlock_lock(&urb->state_lock);
+	if(unlikely(urb->submitted)){
+		spinlock_unlock(&urb->state_lock);
+		r=EBUSY;
+		goto release;
+	}
+	urb->submitted=true,urb->hcd=hcd;
+	__atomic_store_n(&urb->cancel_requested,false,__ATOMIC_RELEASE);
+	spinlock_unlock(&urb->state_lock);
+	urb->actual_length=0,urb->status=0;
+	if(!hcd->ops->parallel_urbs){
+		if(unlikely((r=mutex_lock(&hcd->io_lock))!=0))goto complete;
+		io_locked=true;
+	}
+	if(unlikely(__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE)||!hcd->started||!hcd->bus.registered))r=ENODEV;
+	else if(unlikely(usb_urb_cancelled(urb)))r=ECANCELED;
+	else{
+		spinlock_lock(&hcd->state_lock);
+		urb->active_next=hcd->active_urb;
+		hcd->active_urb=urb;
+		spinlock_unlock(&hcd->state_lock);
+		if(unlikely(usb_urb_cancelled(urb)))r=ECANCELED;
+		else r=hcd->ops->submit_urb(hcd,urb);
+		spinlock_lock(&hcd->state_lock);
+		for(at=&hcd->active_urb;*at&&*at!=urb;at=&(*at)->active_next);
+		if(*at)*at=urb->active_next;
+		urb->active_next=NULL;
+		spinlock_unlock(&hcd->state_lock);
+	}
+	if(r<0)r=r==INT_MIN?EIO:-r;
+	if(urb->type!=USB_TRANSFER_ISOCHRONOUS&&!r&&urb->actual_length>urb->transfer_buffer_length){
+		urb->actual_length=0,r=EOVERFLOW;
+	}
+	if(
+		urb->type!=USB_TRANSFER_ISOCHRONOUS&&!r&&
+		(urb->transfer_flags&USB_SHORT_NOT_OK)&&urb->actual_length<urb->transfer_buffer_length
+	)r=EREMOTEIO;
+	urb->status=r;
+	if(io_locked)mutex_unlock(&hcd->io_lock);
+	complete:
+	if(r<0)r=r==INT_MIN?EIO:-r;
+	if(urb->type==USB_TRANSFER_ISOCHRONOUS)finish_iso_urb(urb,r);
+	if(r)urb->status=r;
+	spinlock_lock(&urb->state_lock);
+	urb->submitted=false,urb->hcd=NULL;
+	spinlock_unlock(&urb->state_lock);
+	if(urb->complete){
+		usb_callback_guard_enter(&callback_guard,hcd,udev);
+		urb->complete(urb);
+		usb_callback_guard_exit(&callback_guard);
+	}
+	usb_hcd_release_urb(hcd,udev);
+	return r;
+	release:
+	usb_hcd_release_urb(hcd,udev);
+	return r;
+}
+
+int usb_cancel_urb(usb_urb*urb){
+	usb_hcd*hcd;
+	if(unlikely(!urb))RET(EINVAL);
+	spinlock_lock(&urb->state_lock);
+	if(!urb->submitted){
+		spinlock_unlock(&urb->state_lock);
+		RET(ENOENT);
+	}
+	__atomic_store_n(&urb->cancel_requested,true,__ATOMIC_RELEASE);
+	hcd=urb->hcd;
+	spinlock_unlock(&urb->state_lock);
+	if(hcd)usb_hcd_notify_event(hcd,false);
+	return 0;
+}
+
+void usb_cancel_device_urbs(usb_device*udev){
+	usb_hcd*hcd;
+	usb_urb*urb;
+	bool wake=false;
+	if(!udev||!udev->bus||(hcd=udev->bus->hcd)==NULL)return;
+	spinlock_lock(&hcd->state_lock);
+	for(urb=hcd->active_urb;urb;urb=urb->active_next)
+		if(urb->dev==udev)
+			__atomic_store_n(&urb->cancel_requested,true,__ATOMIC_RELEASE),wake=true;
+	spinlock_unlock(&hcd->state_lock);
+	if(wake)usb_hcd_notify_event(hcd,false);
+}
+
+bool usb_urb_cancelled(const usb_urb*urb){
+	return urb&&__atomic_load_n(&urb->cancel_requested,__ATOMIC_ACQUIRE);
+}
+
+int usb_control_msg(usb_device*udev,uint8_t request_type,uint8_t request,uint16_t value,uint16_t index,void*data,size_t len,size_t*actual){
+	usb_ctrlrequest setup;
+	usb_urb urb;
+	int r;
+	if(actual)*actual=0;
+	if(unlikely(len>UINT16_MAX))RET(EMSGSIZE);
+	memzero(&setup,sizeof(setup));
+	setup.bRequestType=request_type,setup.bRequest=request;
+	setup.wValue=usb_cpu_to_le16(value),setup.wIndex=usb_cpu_to_le16(index);
+	setup.wLength=usb_cpu_to_le16((uint16_t)len);
+	usb_init_urb(&urb);
+	usb_fill_control_urb(&urb,udev,&setup,data,len,NULL,NULL);
+	r=usb_submit_urb(&urb);
+	if(actual)*actual=urb.actual_length;
+	return r;
+}
+
+int usb_bulk_msg(usb_device*udev,uint8_t endpoint,void*data,size_t len,size_t*actual){
+	usb_urb urb;
+	int r;
+	if(actual)*actual=0;
+	usb_init_urb(&urb);
+	usb_fill_bulk_urb(&urb,udev,endpoint,data,len,NULL,NULL);
+	r=usb_submit_urb(&urb);
+	if(actual)*actual=urb.actual_length;
+	return r;
+}
+
+int usb_interrupt_msg(usb_device*udev,uint8_t endpoint,void*data,size_t len,unsigned interval,size_t*actual){
+	usb_urb urb;
+	int r;
+	if(actual)*actual=0;
+	usb_init_urb(&urb);
+	usb_fill_int_urb(&urb,udev,endpoint,data,len,interval,NULL,NULL);
+	r=usb_submit_urb(&urb);
+	if(actual)*actual=urb.actual_length;
+	return r;
+}
+
+int usb_reset_device(usb_device*udev){
+	usb_hcd*hcd=NULL;
+	int r;
+	if(unlikely((r=usb_hcd_acquire_device(udev,&hcd))!=0))return r;
+	if(unlikely(!hcd->ops||!hcd->ops->reset_device)){
+		r=ENOTSUP;
+		goto release;
+	}
+	if(unlikely((r=mutex_lock(&hcd->io_lock))!=0))goto release;
+	if(unlikely(!udev->registered||!udev->bus->registered||!hcd->started))r=ENODEV;
+	else{
+		r=hcd->ops->reset_device(hcd,udev);
+		if(r<0)r=-r;
+	}
+	mutex_unlock(&hcd->io_lock);
+	release:
+	usb_hcd_release_device(hcd,udev);
+	return r;
+}
+
+static int validate_stream_endpoints(usb_interface*interface,usb_endpoint**endpoints,unsigned endpoint_count,bool allocated){
+	usb_host_interface*alt;
+	if(unlikely(!interface||!endpoints||!endpoint_count||!(alt=interface->cur_altsetting)))return EINVAL;
+	for(unsigned i=0;i<endpoint_count;i++){
+		usb_endpoint*endpoint=endpoints[i];
+		bool found=false;
+		if(!endpoint||usb_endpoint_type(endpoint)!=USB_ENDPOINT_XFER_BULK||endpoint->interface!=interface)return EINVAL;
+		for(unsigned n=0;n<alt->num_endpoints;n++)if(endpoint==&alt->endpoints[n]){
+			found=true;
+			break;
+		}
+		if(!found||!!endpoint->streams!=allocated)return EINVAL;
+		for(unsigned n=0;n<i;n++)if(endpoints[n]==endpoint)return EINVAL;
+	}
+	return 0;
+}
+
+int usb_alloc_streams(usb_interface*interface,usb_endpoint**endpoints,unsigned endpoint_count,unsigned stream_count){
+	usb_device*udev=interface?interface->udev:NULL;
+	usb_hcd*hcd=NULL;
+	bool owns_configuration=false;
+	int r;
+	if(unlikely(!udev||udev->speed<USB_SPEED_SUPER||!stream_count))ERET(EINVAL);
+	if(unlikely((r=validate_stream_endpoints(interface,endpoints,endpoint_count,false))!=0))return -r;
+	if(!udev->configuring||udev->configuration_owner!=task_current()){
+		if(unlikely((r=usb_device_begin_configuration(udev,interface->probing?interface:NULL))!=0))return -r;
+		owns_configuration=true;
+	}
+	if(unlikely((r=usb_hcd_acquire_device(udev,&hcd))!=0)){
+		r=-r;
+		goto done;
+	}
+	if(unlikely(!hcd->ops||!hcd->ops->alloc_streams||!hcd->ops->free_streams))r=-SETERR(ENOTSUP);
+	else r=hcd->ops->alloc_streams(hcd,udev,endpoints,endpoint_count,stream_count);
+	if(!r)r=-SETERR(EPROTO);
+	if(r>0)for(unsigned i=0;i<endpoint_count;i++)endpoints[i]->streams=(unsigned)r;
+	usb_hcd_release_device(hcd,udev);
+	done:
+	if(owns_configuration)usb_device_end_configuration(udev);
+	return r;
+}
+
+int usb_free_streams(usb_interface*interface,usb_endpoint**endpoints,unsigned endpoint_count){
+	usb_device*udev=interface?interface->udev:NULL;
+	usb_hcd*hcd=NULL;
+	bool owns_configuration=false;
+	int r;
+	if(unlikely(!udev||udev->speed<USB_SPEED_SUPER))RET(EINVAL);
+	if(unlikely((r=validate_stream_endpoints(interface,endpoints,endpoint_count,true))!=0))return r;
+	if(!udev->configuring||udev->configuration_owner!=task_current()){
+		if(unlikely((r=usb_device_begin_configuration(udev,interface->probing?interface:NULL))!=0))return r;
+		owns_configuration=true;
+	}
+	if(unlikely((r=usb_hcd_acquire_device(udev,&hcd))!=0))goto done;
+	if(unlikely(!hcd->ops||!hcd->ops->free_streams))r=ENOTSUP;
+	else r=hcd->ops->free_streams(hcd,udev,endpoints,endpoint_count);
+	if(!r)for(unsigned i=0;i<endpoint_count;i++)endpoints[i]->streams=0;
+	usb_hcd_release_device(hcd,udev);
+	done:
+	if(owns_configuration)usb_device_end_configuration(udev);
+	return r;
+}
+
+int usb_configure_hub(usb_device*udev,unsigned ports,unsigned tt_think_time,bool multi_tt){
+	usb_hcd*hcd=NULL;
+	int r;
+	if(unlikely(!udev||!ports||ports>31||tt_think_time>3))RET(EINVAL);
+	if(unlikely((r=usb_hcd_acquire_device(udev,&hcd))!=0))return r;
+	if(!hcd->ops||!hcd->ops->configure_hub){
+		r=0;
+		goto release;
+	}
+	if(unlikely((r=mutex_lock(&hcd->io_lock))!=0))goto release;
+	if(unlikely(!udev->registered||!hcd->started))r=ENODEV;
+	else{
+		r=hcd->ops->configure_hub(hcd,udev,ports,tt_think_time,multi_tt);
+		if(r<0)r=-r;
+	}
+	mutex_unlock(&hcd->io_lock);
+	release:
+	usb_hcd_release_device(hcd,udev);
+	return r;
+}

@@ -18,15 +18,15 @@
 #include<sys/stat.h>
 #include<list.h>
 #include<linux/usbdevice_fs.h>
-#include<kernel/spinlock.h>
-#include<kernel/context.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/filesystem.h>
-#include<kernel/vma.h>
-#include<kernel/devtmpfs.h>
-#include<kernel/usb.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/vma.h>
+#include<kernel/fs/devtmpfs.h>
+#include<kernel/usb/usb.h>
 #include"usb-internal.h"
 
 #define USB_DEVICE_MAJOR 189
@@ -87,8 +87,7 @@ static int usbdev_close(file*fo){
 	if(*at)*at=state->next;
 	spinlock_unlock(&usbdev_lock);
 	for(unsigned n=0;n<state->udev->num_interfaces;n++)
-		if(state->udev->interfaces[n].number<USBFS_MAX_CLAIMS&&
-		   (state->claimed&BIT(state->udev->interfaces[n].number)))
+		if(state->udev->interfaces[n].number<USBFS_MAX_CLAIMS&&(state->claimed&BIT(state->udev->interfaces[n].number)))
 			usb_release_interface_claim(&state->udev->interfaces[n],state);
 	fo->private=NULL;
 	usb_put_device(state->udev);
@@ -108,15 +107,12 @@ static int usbdev_descriptor_stream(usb_device*udev,uint8_t**out,size_t*length){
 	size=sizeof(udev->descriptor)+configuration_length;
 	if(unlikely(!(stream=malloc(size))))RET(ENOMEM);
 	memcpy(stream,&udev->descriptor,sizeof(udev->descriptor));
-	if(configuration_length)memcpy(stream+sizeof(udev->descriptor),
-		configurations,configuration_length);
+	if(configuration_length)memcpy(stream+sizeof(udev->descriptor),configurations,configuration_length);
 	*out=stream,*length=size;
 	return 0;
 }
 
-static int usbdev_read_common(file*fo,mm_struct*mm,uintn_t user,
-	void*kernel,size_t len,size_t*done
-){
+static int usbdev_read_common(file*fo,mm_struct*mm,uintn_t user,void*kernel,size_t len,size_t*done){
 	usbdev_state*state=fo?fo->private:NULL;
 	uint8_t*stream=NULL;
 	size_t size=0,offset,count;
@@ -127,7 +123,10 @@ static int usbdev_read_common(file*fo,mm_struct*mm,uintn_t user,
 	if(unlikely(fo->pos<0))RET(EINVAL);
 	if(unlikely((r=usbdev_descriptor_stream(state->udev,&stream,&size))!=0))return r;
 	offset=(size_t)fo->pos;
-	if(offset>=size){free(stream);return 0;}
+	if(offset>=size){
+		free(stream);
+		return 0;
+	}
 	count=MIN(len,size-offset);
 	if(user)r=mm_copy_to_user(mm,user,stream+offset,count);
 	else memcpy(kernel,stream+offset,count),r=0;
@@ -141,9 +140,7 @@ static int usbdev_read(file*fo,void*buf,size_t len,size_t*done){
 	return usbdev_read_common(fo,NULL,0,buf,len,done);
 }
 
-static int usbdev_read_user(file*fo,mm_struct*mm,uintn_t buf,
-	size_t len,size_t*done
-){
+static int usbdev_read_user(file*fo,mm_struct*mm,uintn_t buf,size_t len,size_t*done){
 	if(unlikely(!mm||!buf))RET(EFAULT);
 	return usbdev_read_common(fo,mm,buf,NULL,len,done);
 }
@@ -161,7 +158,10 @@ static int usbdev_claim(usbdev_state*state,unsigned number){
 	if(unlikely(!(interface=usbdev_interface(state->udev,number))))RET(ENOENT);
 	bit=BIT(number);
 	spinlock_lock(&usbdev_lock);
-	if(state->claimed&bit){spinlock_unlock(&usbdev_lock);return 0;}
+	if(state->claimed&bit){
+		spinlock_unlock(&usbdev_lock);
+		return 0;
+	}
 	if(unlikely((r=usb_claim_interface(interface,state))!=0)){
 		spinlock_unlock(&usbdev_lock);
 		return r;
@@ -181,8 +181,7 @@ static int usbdev_release(usbdev_state*state,unsigned number){
 		spinlock_unlock(&usbdev_lock);
 		RET(EINVAL);
 	}
-	if(unlikely(usb_release_interface_claim(
-	   usbdev_interface(state->udev,number),state)!=0)){
+	if(unlikely(usb_release_interface_claim(usbdev_interface(state->udev,number),state)!=0)){
 		spinlock_unlock(&usbdev_lock);
 		RET(EINVAL);
 	}
@@ -191,9 +190,7 @@ static int usbdev_release(usbdev_state*state,unsigned number){
 	return 0;
 }
 
-static int usbdev_endpoint_interface(usb_device*udev,uint8_t address,
-	usb_endpoint**found,unsigned*number
-){
+static int usbdev_endpoint_interface(usb_device*udev,uint8_t address,usb_endpoint**found,unsigned*number){
 	usb_endpoint*endpoint;
 	if(unlikely(!udev||!udev->configuration_value))RET(ESRCH);
 	endpoint=usb_find_endpoint(udev,address);
@@ -212,17 +209,14 @@ static int usbdev_ensure_interface(usbdev_state*state,unsigned number){
 	return usbdev_claim(state,number);
 }
 
-static int usbdev_control_access(usbdev_state*state,
-	const struct usbdevfs_ctrltransfer*ctrl
-){
+static int usbdev_control_access(usbdev_state*state,const struct usbdevfs_ctrltransfer*ctrl){
 	unsigned recipient=ctrl->bRequestType&USB_RECIP_MASK;
 	unsigned number=0;
 	if((ctrl->bRequestType&USB_TYPE_MASK)==USB_TYPE_VENDOR)return 0;
 	if(recipient==USB_RECIP_INTERFACE)
 		return usbdev_ensure_interface(state,ctrl->wIndex&0xff);
 	if(recipient!=USB_RECIP_ENDPOINT||(ctrl->wIndex&0x7f)==0)return 0;
-	CHKRET(usbdev_endpoint_interface(state->udev,(uint8_t)ctrl->wIndex,
-		NULL,&number));
+	CHKRET(usbdev_endpoint_interface(state->udev,(uint8_t)ctrl->wIndex,NULL,&number));
 	return usbdev_ensure_interface(state,number);
 }
 
@@ -238,9 +232,7 @@ static int copy_to_arg(mm_struct*mm,uintn_t arg,const void*data,size_t len){
 	return 0;
 }
 
-static int usbdev_control(usbdev_state*state,uintn_t arg,mm_struct*mm,
-	intn_t*result
-){
+static int usbdev_control(usbdev_state*state,uintn_t arg,mm_struct*mm,intn_t*result){
 	struct usbdevfs_ctrltransfer ctrl;
 	usb_ctrlrequest setup;
 	usb_urb urb;
@@ -251,29 +243,35 @@ static int usbdev_control(usbdev_state*state,uintn_t arg,mm_struct*mm,
 	if(unlikely(ctrl.wLength>PAGE_SIZE))RET(EINVAL);
 	CHKRET(usbdev_control_access(state,&ctrl));
 	if(ctrl.wLength&&unlikely(!(buffer=malloc(ctrl.wLength))))RET(ENOMEM);
-	if(ctrl.wLength&&!(ctrl.bRequestType&USB_DIR_IN)&&
-	   unlikely(mm_copy_from_user(mm,buffer,(uintn_t)ctrl.data,ctrl.wLength)!=0)){
+	if(
+		ctrl.wLength&&!(ctrl.bRequestType&USB_DIR_IN)&&
+		unlikely(mm_copy_from_user(mm,buffer,(uintn_t)ctrl.data,ctrl.wLength)!=0)
+	){
 		free(buffer);
 		RET(EFAULT);
 	}
-	setup=(usb_ctrlrequest){.bRequestType=ctrl.bRequestType,.bRequest=ctrl.bRequest,
-		.wValue=usb_cpu_to_le16(ctrl.wValue),.wIndex=usb_cpu_to_le16(ctrl.wIndex),
-		.wLength=usb_cpu_to_le16(ctrl.wLength)};
+	setup=(usb_ctrlrequest){
+		.bRequestType=ctrl.bRequestType,
+		.bRequest=ctrl.bRequest,
+		.wValue=usb_cpu_to_le16(ctrl.wValue),
+		.wIndex=usb_cpu_to_le16(ctrl.wIndex),
+		.wLength=usb_cpu_to_le16(ctrl.wLength),
+	};
 	usb_init_urb(&urb);
 	usb_fill_control_urb(&urb,state->udev,&setup,buffer,ctrl.wLength,NULL,NULL);
 	urb.timeout_ms=ctrl.timeout;
 	r=usb_submit_urb(&urb),actual=urb.actual_length;
-	if(!r&&actual&&(ctrl.bRequestType&USB_DIR_IN)&&
-	   unlikely(mm_copy_to_user(mm,(uintn_t)ctrl.data,buffer,actual)!=0))r=EFAULT;
+	if(
+		!r&&actual&&(ctrl.bRequestType&USB_DIR_IN)&&
+		unlikely(mm_copy_to_user(mm,(uintn_t)ctrl.data,buffer,actual)!=0)
+	)r=EFAULT;
 	free(buffer);
 	if(unlikely(r!=0))return r;
 	*result=(intn_t)actual;
 	return 0;
 }
 
-static int usbdev_bulk(usbdev_state*state,uintn_t arg,mm_struct*mm,
-	intn_t*result
-){
+static int usbdev_bulk(usbdev_state*state,uintn_t arg,mm_struct*mm,intn_t*result){
 	struct usbdevfs_bulktransfer bulk;
 	usb_endpoint*endpoint=NULL;
 	usb_urb urb;
@@ -283,28 +281,27 @@ static int usbdev_bulk(usbdev_state*state,uintn_t arg,mm_struct*mm,
 	int r;
 	CHKRET(copy_from_arg(mm,arg,&bulk,sizeof(bulk)));
 	if(unlikely(bulk.ep&~(USB_DIR_IN|USB_ENDPOINT_NUMBER_MASK)))RET(EINVAL);
-	CHKRET(usbdev_endpoint_interface(state->udev,(uint8_t)bulk.ep,&endpoint,
-		&number));
+	CHKRET(usbdev_endpoint_interface(state->udev,(uint8_t)bulk.ep,&endpoint,&number));
 	CHKRET(usbdev_ensure_interface(state,number));
 	if(unlikely(bulk.len>=USBFS_XFER_MAX))RET(EINVAL);
-	if(unlikely(usb_endpoint_type(endpoint)!=USB_ENDPOINT_XFER_BULK&&
-	   usb_endpoint_type(endpoint)!=USB_ENDPOINT_XFER_INT))RET(EINVAL);
+	if(
+		unlikely(
+			usb_endpoint_type(endpoint)!=USB_ENDPOINT_XFER_BULK&&
+			usb_endpoint_type(endpoint)!=USB_ENDPOINT_XFER_INT
+		)
+	)RET(EINVAL);
 	if(bulk.len&&unlikely(!(buffer=malloc(bulk.len))))RET(ENOMEM);
-	if(bulk.len&&!(bulk.ep&USB_DIR_IN)&&
-	   unlikely(mm_copy_from_user(mm,buffer,(uintn_t)bulk.data,bulk.len)!=0)){
+	if(bulk.len&&!(bulk.ep&USB_DIR_IN)&&unlikely(mm_copy_from_user(mm,buffer,(uintn_t)bulk.data,bulk.len)!=0)){
 		free(buffer);
 		RET(EFAULT);
 	}
 	usb_init_urb(&urb);
 	if(usb_endpoint_type(endpoint)==USB_ENDPOINT_XFER_INT)
-		usb_fill_int_urb(&urb,state->udev,(uint8_t)bulk.ep,buffer,bulk.len,
-			endpoint->desc.bInterval,NULL,NULL);
-	else usb_fill_bulk_urb(&urb,state->udev,(uint8_t)bulk.ep,buffer,bulk.len,
-		NULL,NULL);
+		usb_fill_int_urb(&urb,state->udev,(uint8_t)bulk.ep,buffer,bulk.len,endpoint->desc.bInterval,NULL,NULL);
+	else usb_fill_bulk_urb(&urb,state->udev,(uint8_t)bulk.ep,buffer,bulk.len,NULL,NULL);
 	urb.timeout_ms=bulk.timeout;
 	r=usb_submit_urb(&urb),actual=urb.actual_length;
-	if(!r&&actual&&(bulk.ep&USB_DIR_IN)&&
-	   unlikely(mm_copy_to_user(mm,(uintn_t)bulk.data,buffer,actual)!=0))r=EFAULT;
+	if(!r&&actual&&(bulk.ep&USB_DIR_IN)&&unlikely(mm_copy_to_user(mm,(uintn_t)bulk.data,buffer,actual)!=0))r=EFAULT;
 	free(buffer);
 	if(unlikely(r!=0))return r;
 	*result=(intn_t)actual;
@@ -329,13 +326,13 @@ static int usbdev_disconnect_claim(usbdev_state*state,uintn_t arg,mm_struct*mm){
 	int r;
 	CHKRET(copy_from_arg(mm,arg,&request,sizeof(request)));
 	if(unlikely(!state->udev->configuration_value))RET(EINVAL);
-	if(request.interface>=USBFS_MAX_CLAIMS||
-	   !(interface=usbdev_interface(state->udev,request.interface)))RET(EINVAL);
+	if(request.interface>=USBFS_MAX_CLAIMS||!(interface=usbdev_interface(state->udev,request.interface)))RET(EINVAL);
 	bit=BIT(request.interface);
-	r=usb_disconnect_claim_interface(interface,state,
-		request.flags&USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER,
+	r=usb_disconnect_claim_interface(
+		interface,state,request.flags&USBDEVFS_DISCONNECT_CLAIM_IF_DRIVER,
 		request.flags&USBDEVFS_DISCONNECT_CLAIM_EXCEPT_DRIVER,
-		request.driver,sizeof(request.driver));
+		request.driver,sizeof(request.driver)
+	);
 	if(r)return r;
 	spinlock_lock(&usbdev_lock);
 	state->claimed|=bit;
@@ -343,16 +340,16 @@ static int usbdev_disconnect_claim(usbdev_state*state,uintn_t arg,mm_struct*mm){
 	return 0;
 }
 
-static int usbdev_driver_ioctl(usbdev_state*state,uintn_t arg,mm_struct*mm,
-	intn_t*result
-){
+static int usbdev_driver_ioctl(usbdev_state*state,uintn_t arg,mm_struct*mm,intn_t*result){
 	struct usbdevfs_ioctl request;
 	usb_interface*interface;
 	int r;
 	CHKRET(copy_from_arg(mm,arg,&request,sizeof(request)));
 	if(unlikely(!state->udev->configuration_value))RET(EHOSTUNREACH);
-	if(request.ifno<0||request.ifno>UINT8_MAX||
-	   !(interface=usbdev_interface(state->udev,(unsigned)request.ifno)))RET(EINVAL);
+	if(
+		request.ifno<0||request.ifno>UINT8_MAX||
+		!(interface=usbdev_interface(state->udev,(unsigned)request.ifno))
+	)RET(EINVAL);
 	switch((unsigned)request.ioctl_code){
 		case USBDEVFS_DISCONNECT:
 			return usb_disconnect_interface(interface);
@@ -374,13 +371,10 @@ static int usbdev_set_configuration(usbdev_state*state,uintn_t arg,mm_struct*mm)
 		usb_interface*interface=&state->udev->interfaces[i];
 		if(interface->driver||interface->claim_owner)RET(EBUSY);
 	}
-	return usb_set_configuration(state->udev,
-		configuration<0?0:(uint8_t)configuration);
+	return usb_set_configuration(state->udev,configuration<0?0:(uint8_t)configuration);
 }
 
-static int usbdev_conninfo_ex(usbdev_state*state,uintn_t arg,mm_struct*mm,
-	size_t length
-){
+static int usbdev_conninfo_ex(usbdev_state*state,uintn_t arg,mm_struct*mm,size_t length){
 	struct usbdevfs_conninfo_ex info;
 	usb_device*at;
 	uint8_t reverse[7];
@@ -399,9 +393,7 @@ static int usbdev_conninfo_ex(usbdev_state*state,uintn_t arg,mm_struct*mm,
 	return copy_to_arg(mm,arg,&info,MIN(length,sizeof(info)));
 }
 
-static int usbdev_ioctl(file*fo,uint64_t action,uint64_t value,
-	mm_struct*mm,intn_t*result
-){
+static int usbdev_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*result){
 	usbdev_state*state=fo?fo->private:NULL;
 	uintn_t arg=(uintn_t)value;
 	unsigned number;
@@ -441,8 +433,7 @@ static int usbdev_ioctl(file*fo,uint64_t action,uint64_t value,
 		case USBDEVFS_SETCONFIGURATION:
 			return usbdev_set_configuration(state,arg,mm);
 		case USBDEVFS_CONNECTINFO:{
-			struct usbdevfs_connectinfo info={.devnum=state->udev->address,
-				.slow=state->udev->speed==USB_SPEED_LOW};
+			struct usbdevfs_connectinfo info={.devnum=state->udev->address,.slow=state->udev->speed==USB_SPEED_LOW};
 			return copy_to_arg(mm,arg,&info,sizeof(info));
 		}
 		case USBDEVFS_GET_CAPABILITIES:{
@@ -459,11 +450,11 @@ static int usbdev_ioctl(file*fo,uint64_t action,uint64_t value,
 			unsigned interface;
 			CHKRET(copy_from_arg(mm,arg,&number,sizeof(number)));
 			if(unlikely(number&~(USB_DIR_IN|USB_ENDPOINT_NUMBER_MASK)))RET(EINVAL);
-			CHKRET(usbdev_endpoint_interface(state->udev,(uint8_t)number,
-				NULL,&interface));
+			CHKRET(usbdev_endpoint_interface(state->udev,(uint8_t)number,NULL,&interface));
 			CHKRET(usbdev_ensure_interface(state,interface));
-			return action==USBDEVFS_CLEAR_HALT?
-				usb_clear_halt(state->udev,(uint8_t)number):0;
+			if(action==USBDEVFS_CLEAR_HALT)
+				return usb_clear_halt(state->udev,(uint8_t)number);
+			return 0;
 		}
 		default:
 			r=ENOTTY;
@@ -483,9 +474,12 @@ static const file_operations usbdev_fops={
 int usbdev_register_device(usb_device*udev){
 	char path[FILE_NAME_MAX];
 	mode_t mode=S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH|S_IWOTH;
-	if(unlikely(!udev||!udev->bus||udev->bus->busnum<=0||
-	   udev->bus->busnum>=USB_MAX_BUSES||!udev->address||
-	   udev->address>USB_MAX_ADDRESS))RET(EINVAL);
+	if(
+		unlikely(
+			!udev||!udev->bus||udev->bus->busnum<=0||udev->bus->busnum>=USB_MAX_BUSES||
+			!udev->address||udev->address>USB_MAX_ADDRESS
+		)
+	)RET(EINVAL);
 	CHKRET(usbdev_path(udev,path,sizeof(path)));
 	return devfs_register(path,FILE_CHAR,usbdev_devt(udev),mode,&usbdev_fops,NULL);
 }

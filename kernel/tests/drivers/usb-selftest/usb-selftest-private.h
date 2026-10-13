@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef _KERNEL_TESTS_DRIVERS_USB_SELFTEST_PRIVATE_H
+#define _KERNEL_TESTS_DRIVERS_USB_SELFTEST_PRIVATE_H
+
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/usb/usb.h>
+
+extern const uint8_t test_device_descriptor[18];
+extern const uint8_t test_second_config_descriptor[25];
+extern const uint8_t test_config_descriptor[73];
+extern const uint8_t test_report_descriptor[6];
+
+typedef struct usb_test_state{
+	usb_hcd hcd;
+	uint8_t bulk_data[64];
+	size_t bulk_length;
+	uint8_t address;
+	uint8_t configuration;
+	uint8_t alternate;
+	bool fail_next;
+	unsigned starts;
+	unsigned stops;
+	unsigned resets;
+	unsigned device_allocs;
+	unsigned device_frees;
+	unsigned controls;
+	unsigned clear_halts;
+	unsigned bulks;
+	unsigned interrupts;
+	unsigned isochronous;
+	bool iso_overflow;
+}usb_test_state;
+
+extern size_t usb_passed;
+extern size_t usb_failed;
+extern unsigned probes[2];
+extern unsigned disconnects[2];
+extern bool probe_lifecycle_test;
+extern int probe_unregister_result;
+extern int probe_device_remove_result;
+extern const usb_hcd_ops test_hcd_ops;
+extern usb_driver vendor_driver;
+extern usb_driver hid_driver;
+extern void usb_check(bool ok,const char*what);
+#define passed usb_passed
+#define failed usb_failed
+#define check usb_check
+extern void completed(usb_urb*urb);
+extern void test_gadget_framework(void);
+extern void test_usb_composite_functions(void);
+extern void test_usb_adb_protocol(void);
+extern void test_dwc3_reset_setup_transfer(void);
+extern void test_usb_role_binding(void);
+extern file*test_usbfs_abi(usb_test_state*state,usb_device*udev);
+
+#endif
