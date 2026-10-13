@@ -28,6 +28,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-watchdog-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-notification-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-rtc-selftest.c.o
 ifeq ($(ARCH),arm64)
+target-kernel-tests-task += $(O)/kernel/tests/task/arm64-upper-map-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-arm64-cpu-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-native-alias-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-arm64-exceptions-selftest.c.o

@@ -26,6 +26,7 @@
 #include<reference/tcr.h>
 #include<reference/ttbr.h>
 #include<reference/sctlr.h>
+#include<arch/arm64/mmu-upper.h>
 
 uintn_t mm_phys_to_virt(uintn_t phys){
 	if(!arm_is_enabled_mmu())return phys;
@@ -74,6 +75,8 @@ void arch_mmu_activate(mmu_table*root){
 	/* All address spaces currently share ASID 0 and flush on every switch. */
 	ttbr.BADDR=phys>>1;
 	arm_write_ttbr0_el1(ttbr);
+	mmu_table*upper=arm64_mmu_upper_root_for(root);
+	if(upper&&arm_get_mmu_table_el1(1)!=upper)arm_set_mmu_table1_el1(upper);
 	tcr=arm_read_tcr_el1();
 	if(tcr.r.l.EPD0){
 		tcr.r.l.EPD0=false;
@@ -85,6 +88,8 @@ void arch_mmu_activate(mmu_table*root){
 void arch_mmu_deactivate(void){
 	ttbr_data ttbr={.value=0};
 	tcr_data tcr=arm_read_tcr_el1();
+	mmu_table*upper=arm64_mmu_kernel_root();
+	if(upper&&arm_get_mmu_table_el1(1)!=upper)arm_set_mmu_table1_el1(upper);
 	if(!tcr.r.l.EPD0){
 		tcr.r.l.EPD0=true;
 		arm_write_tcr_el1(tcr);
@@ -130,14 +135,14 @@ int mm_map_virt_to_phy(
 	memory_map_flags flags
 ){
 	virt_addr_desc va={.address=virt};
-	mmu_table*tbl=arm_get_mmu_table_el1(va.ttbr_sel);
+	mmu_table*tbl=va.ttbr_sel?arm64_mmu_kernel_root():arm_get_mmu_table_el1(0);
 	if(unlikely(!tbl))RET(ERANGE);
 	return mmu_map_virt_to_phy(tbl,virt,phys,len,type,flags);
 }
 
 int mm_unmap_virt(uintn_t virt,size_t len){
 	virt_addr_desc va={.address=virt};
-	mmu_table*tbl=arm_get_mmu_table_el1(va.ttbr_sel);
+	mmu_table*tbl=va.ttbr_sel?arm64_mmu_kernel_root():arm_get_mmu_table_el1(0);
 	if(unlikely(!tbl))RET(ERANGE);
 	return mmu_unmap_virt(tbl,virt,len);
 }

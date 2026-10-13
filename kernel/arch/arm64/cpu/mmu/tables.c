@@ -288,6 +288,7 @@ void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 	 * descriptor after the child page has already been reused.
 	 */
 	dsc->value=0;
+	if(!level)arm64_mmu_upper_slot_changed_locked(dsc);
 	mem_barrier();
 	/*
 	 * dc ivac would discard the store we just made instead of pushing it
@@ -451,6 +452,7 @@ void mmu_item_set_next_tbl(
 	// push the contents of the new table out, do not discard them
 	cache_wb_data(next,sizeof(mmu_table));
 	item->value=tmp.value;
+	if(!level)arm64_mmu_upper_slot_changed_locked(item);
 	mem_barrier();
 	cache_wb_data(item,sizeof(*item));
 	arm_inv_tlb_el1();

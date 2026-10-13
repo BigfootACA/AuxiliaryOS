@@ -1,5 +1,6 @@
 #define TAG "mmu"
 #include"mmu-private.h"
+#include<arch/arm64/mmu-upper.h>
 
 static int expand_block(table_desc*desc,uint8_t level){
 	table_desc*item;
@@ -90,10 +91,15 @@ int mmu_map_virt_to_phy(
 	if(unlikely(phys>PHY_ADDR_MAX))RET(ERANGE);
 	if(unlikely((uint64_t)len>(uint64_t)PHY_ADDR_MAX+1-phys))RET(ERANGE);
 	arm64_mmu_fill_block_flags(&template,type,flags);
-	bool kernel=table&&(table==mmu_virtual_table||table==arm_get_mmu_table_el1(1));
+	bool kernel=table&&(table==arm64_mmu_kernel_root()||arm64_mmu_upper_is_private(table));
 	uintn_t irq_flags=kernel?spinlock_lock_irqsave(&arm64_kernel_mapping_lock):0;
+	int r=kernel?arm64_mmu_upper_mapping_check_locked(table,virt,len):0;
+	if(r){
+		spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
+		return r;
+	}
 	mm_inventory_write_begin();
-	int r=map_level(table,&va,&phys,&len,&template,0);
+	r=map_level(table,&va,&phys,&len,&template,0);
 	mm_inventory_write_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
 	return r;
@@ -152,10 +158,15 @@ int mmu_unmap_virt(
 	if(unlikely(len>=PHY_ADDR_MAX))RET(ERANGE);
 	if(unlikely(virt%PAGE_SIZE!=0))RET(EFAULT);
 	if(unlikely((uint64_t)len-1>UINT64_MAX-virt))RET(ERANGE);
-	bool kernel=table&&(table==mmu_virtual_table||table==arm_get_mmu_table_el1(1));
+	bool kernel=table&&(table==arm64_mmu_kernel_root()||arm64_mmu_upper_is_private(table));
 	uintn_t irq_flags=kernel?spinlock_lock_irqsave(&arm64_kernel_mapping_lock):0;
+	int r=kernel?arm64_mmu_upper_unmapping_check_locked(table,virt,len):0;
+	if(r){
+		spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
+		return r;
+	}
 	mm_inventory_write_begin();
-	int r=unmap_level(table,&va,&len,0);
+	r=unmap_level(table,&va,&len,0);
 	mm_inventory_write_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
 	return r;

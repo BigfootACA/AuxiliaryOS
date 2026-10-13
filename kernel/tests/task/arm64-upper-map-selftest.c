@@ -1,0 +1,164 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "arm64-upper-test"
+#include<arch/arm64/mmu-upper.h>
+#include<kernel/mm/pinned.h>
+#include<kernel/mm/vma.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<reference/current_el.h>
+#include<platform.h>
+#include<reference/ttbr.h>
+#include<reference/tcr.h>
+#include<reference/sctlr.h>
+#include<errno.h>
+
+#define UPPER_TEST_ADDRESS UINT64_C(0xfffff00000000000)
+#define KERNEL_TEST_ADDRESS UINT64_C(0xffff010000000000)
+
+static unsigned passed,failed;
+static spinlock probe_lock=spinlock_initiator;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+static uint64_t translate(uint64_t address,bool write){
+	uint64_t result;
+	if(write)__asm__ volatile("at s1e0w, %0; isb"::"r"(address):"memory");
+	else __asm__ volatile("at s1e0r, %0; isb"::"r"(address):"memory");
+	__asm__ volatile("mrs %0, par_el1":"=r"(result));
+	return result;
+}
+
+static bool hardware_address(uint64_t address,uintn_t physical,bool write){
+	uint64_t result=translate(address,write);
+	return !(result&1)&&(result&UINT64_C(0x0000fffffffff000))==physical;
+}
+
+static void hardware_tests(mm_struct*first,mm_struct*second,mm_pinned_region*backing,bool shared){
+	bool results[8]={0};
+	uintn_t physical=mm_pinned_phys(backing);
+	uint64_t*data=mm_pinned_data(backing);
+	data[0]=37,data[PAGE_SIZE/sizeof(*data)]=83;
+	uintn_t flags=spinlock_lock_irqsave(&probe_lock);
+	ttbr_data lower=arm_read_ttbr0_el1(),upper=arm_read_ttbr1_el1();
+	tcr_data control=arm_read_tcr_el1();
+	arch_mmu_activate(first->root);
+	results[0]=arm_get_mmu_table_el1(1)==arm64_mmu_upper_root_for(first->root);
+	results[1]=hardware_address(UPPER_TEST_ADDRESS,physical,false)&&hardware_address(UPPER_TEST_ADDRESS,physical,true);
+	if(results[1]){
+		volatile uint64_t*alias=(void*)(uintn_t)UPPER_TEST_ADDRESS;
+		results[2]=*alias==37;
+		*alias=41;
+		results[2]&=data[0]==41;
+	}
+	results[3]=hardware_address(UPPER_TEST_ADDRESS+PAGE_SIZE,physical+PAGE_SIZE,false)&&
+		(translate(UPPER_TEST_ADDRESS+PAGE_SIZE,true)&1);
+	results[4]=(translate(VIRT_KERNEL_START,false)&1)&&(translate((uintn_t)data,false)&1);
+	results[5]=!shared||(translate(KERNEL_TEST_ADDRESS,false)&1);
+	arch_mmu_activate(second->root);
+	results[6]=hardware_address(UPPER_TEST_ADDRESS,physical+PAGE_SIZE,false);
+	if(results[6])results[6]=*(volatile uint64_t*)(uintn_t)UPPER_TEST_ADDRESS==83;
+	arch_mmu_deactivate();
+	results[7]=arm_get_mmu_table_el1(1)==arm64_mmu_kernel_root()&&(translate(UPPER_TEST_ADDRESS,false)&1);
+	arm_write_ttbr0_el1(lower);
+	arm_write_ttbr1_el1(upper);
+	arm_write_tcr_el1(control);
+	arm_inv_tlb_el1();
+	spinlock_unlock_irqrestore(&probe_lock,flags);
+	const char*descriptions[]={
+		"activation selects the actual private hardware TTBR1",
+		"AT S1E0R/W resolves upper RW memory to the owned physical page",
+		"ordinary hardware loads and stores directly alias upper backing",
+		"the hardware walker enforces readonly upper leaves",
+		"inherited kernel image and direct map reject EL0 access",
+		"new shared kernel slots remain inaccessible to EL0",
+		"switching private roots selects different backing at the same upper address",
+		"deactivation restores the kernel root and removes guest upper access",
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(results);i++)check(results[i],descriptions[i]);
+}
+
+static int selftest(void){
+	passed=failed=0;
+	mm_struct*first=mm_new(),*second=mm_new();
+	mm_pinned_region*backing=mm_pinned_alloc(1);
+	arm64_mmu_upper_space*a=NULL,*b=NULL;
+	bool shared=false;
+	if(!check(first&&second&&backing,"allocate separate lower roots and retained physical backing"))goto done;
+	a=arm64_mmu_upper_create(first->root),b=arm64_mmu_upper_create(second->root);
+	if(!check(a&&b,"create independent composite upper roots"))goto done;
+	check(!arm64_mmu_upper_create(first->root)&&errno==EEXIST,"reject a second upper space for the same lower root");
+	check(
+		!arm64_mmu_upper_address(VIRT_KERNEL_START,PAGE_SIZE)&&!arm64_mmu_upper_address(VIRT_MEMORY_START,PAGE_SIZE)&&
+		!arm64_mmu_upper_address(VIRT_VMALLOC_START,PAGE_SIZE)&&!arm64_mmu_upper_address(UINT64_MAX,2),
+		"reserved kernel ranges and overflowing intervals never become guest mappings"
+	);
+	uintn_t physical=mm_pinned_phys(backing);
+	memory_map_flags rw={.num=MEM_FLAG_READABLE|MEM_FLAG_WRITABLE},ro={.num=MEM_FLAG_READABLE};
+	if(!check(
+		!arm64_mmu_upper_map_page(a,UPPER_TEST_ADDRESS,physical,MEM_USER,rw)&&
+		!arm64_mmu_upper_map_page(a,UPPER_TEST_ADDRESS+PAGE_SIZE,physical+PAGE_SIZE,MEM_USER,ro)&&
+		!arm64_mmu_upper_map_page(b,UPPER_TEST_ADDRESS,physical+PAGE_SIZE,MEM_USER,rw),
+		"install independently owned RW and RO upper leaves"
+	))goto done;
+	check(
+		arm64_mmu_upper_map_page(a,UPPER_TEST_ADDRESS,physical+PAGE_SIZE,MEM_USER,rw)==EEXIST,
+		"overlapping guest maps preserve existing physical backing"
+	);
+	check(
+		mmu_map_virt_to_phy(arm64_mmu_kernel_root(),UPPER_TEST_ADDRESS,physical,PAGE_SIZE,MEM_HEAP,rw)==EBUSY,
+		"kernel publication cannot overwrite an owned guest subtree"
+	);
+	mmu_table*kernel=arm64_mmu_kernel_root();
+	unsigned index=(unsigned)(KERNEL_TEST_ADDRESS>>39)&511U;
+	if(check(!kernel->entry[index].valid,"dynamic kernel test slot starts empty")){
+		shared=!mmu_map_virt_to_phy(kernel,KERNEL_TEST_ADDRESS,physical,PAGE_SIZE,MEM_HEAP,rw);
+		check(shared,"publish a new kernel root slot after both private roots exist");
+		if(shared){
+			mmu_table*one=arm64_mmu_upper_root_for(first->root),*two=arm64_mmu_upper_root_for(second->root);
+			check(
+				one->entry[index].valid&&two->entry[index].valid&&one->entry[index].page==kernel->entry[index].page&&
+				one->entry[index].table.unpriv_access&&two->entry[index].table.unpriv_access,
+				"kernel slot publication reaches both roots with hierarchical EL0 denial"
+			);
+			check(arm64_mmu_upper_unmap_page(a,KERNEL_TEST_ADDRESS)==ENOENT,"guest unmap cannot retire a shared kernel subtree");
+			check(
+				arm64_mmu_upper_map_page(a,KERNEL_TEST_ADDRESS+PAGE_SIZE,physical,MEM_USER,rw)==ENOTSUP,
+				"guest map cannot extend a shared kernel subtree"
+			);
+		}
+	}
+	hardware_tests(first,second,backing,shared);
+	if(shared){
+		check(!mmu_unmap_virt(kernel,KERNEL_TEST_ADDRESS,PAGE_SIZE),"remove the dynamically published kernel mapping");
+		shared=kernel->entry[index].valid;
+		check(
+			!arm64_mmu_upper_root_for(first->root)->entry[index].valid&&!arm64_mmu_upper_root_for(second->root)->entry[index].valid,
+			"kernel root removal clears private descriptors before reclaiming shared tables"
+		);
+	}
+	check(!arm64_mmu_upper_unmap_page(a,UPPER_TEST_ADDRESS),"retire one upper leaf without removing its neighbour");
+	uint8_t level=0;
+	check(
+		!mmu_lookup_map_in(arm64_mmu_upper_root_for(first->root),UPPER_TEST_ADDRESS,&level)&&
+		mmu_lookup_map_in(arm64_mmu_upper_root_for(first->root),UPPER_TEST_ADDRESS+PAGE_SIZE,&level),
+		"targeted upper unmap preserves other hardware leaves"
+	);
+done:
+	if(shared)(void)mmu_unmap_virt(arm64_mmu_kernel_root(),KERNEL_TEST_ADDRESS,PAGE_SIZE);
+	arm64_mmu_upper_destroy(a);
+	arm64_mmu_upper_destroy(b);
+	if(first)check(arm64_mmu_upper_root_for(first->root)==arm64_mmu_kernel_root(),"destroyed upper roots leave no selector entry");
+	mm_unref(first);
+	mm_unref(second);
+	mm_pinned_unref(backing);
+	log_info("ARM64 upper mapping self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(arm64_upper,"arm64-upper","private upper hardware mappings",selftest,SELFTEST_DEFAULT);

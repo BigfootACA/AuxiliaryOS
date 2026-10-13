@@ -38,5 +38,9 @@ extern void arm64_mmu_free_subtree(table_desc desc,uint8_t level);
 extern void arm64_mmu_fill_block_flags(table_desc*item,mem_type type,memory_map_flags flags);
 extern void arm64_mmu_inventory_leaf(table_desc desc,uint8_t level,bool add);
 extern spinlock arm64_kernel_mapping_lock;
+extern bool arm64_mmu_upper_is_private(mmu_table*root);
+extern int arm64_mmu_upper_mapping_check_locked(mmu_table*root,uint64_t address,size_t size);
+extern int arm64_mmu_upper_unmapping_check_locked(mmu_table*root,uint64_t address,size_t size);
+extern void arm64_mmu_upper_slot_changed_locked(table_desc*slot);
 
 #endif
