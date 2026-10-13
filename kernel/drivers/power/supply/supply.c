@@ -1,0 +1,173 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Small Linux-compatible power-supply class shared by PMIC and gauge drivers. */
+
+#define TAG "power-supply"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/irq.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/log.h>
+#include<kernel/power/power_supply.h>
+
+static spinlock power_supply_lock=spinlock_initiator;
+static power_supply*power_supplies;
+
+static bool power_supply_has_property(const power_supply_desc*desc,enum power_supply_property property){
+	if(!desc)return false;
+	for(size_t i=0;i<desc->num_properties;i++)
+		if(desc->properties[i]==property)return true;
+	return false;
+}
+
+power_supply*power_supply_register(device*dev,const power_supply_desc*desc,const power_supply_config*config){
+	power_supply*psy,*iter;
+	uintn_t flags;
+	if(unlikely(!desc||!desc->name||!*desc->name||!desc->get_property||(!desc->properties&&desc->num_properties))){
+		errno=EINVAL;
+		return NULL;
+	}
+	if(unlikely(!(psy=zalloc(sizeof(*psy))))){
+		errno=ENOMEM;
+		return NULL;
+	}
+	psy->desc=desc;
+	psy->dev=config&&config->dev?config->dev:dev;
+	psy->driver_data=config?config->driver_data:NULL;
+	if(config&&config->of_node)psy->of_node=config->of_node;
+	else if(dev)psy->of_node=&dev->of;
+	flags=spinlock_lock_irqsave(&power_supply_lock);
+	for(iter=power_supplies;iter;iter=iter->next)
+		if(iter->registered&&!strcmp(iter->desc->name,desc->name))break;
+	if(iter){
+		spinlock_unlock_irqrestore(&power_supply_lock,flags);
+		free(psy);
+		errno=EEXIST;
+		return NULL;
+	}
+	psy->next=power_supplies;
+	power_supplies=psy;
+	psy->registered=true;
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+	return psy;
+}
+
+int power_supply_unregister(power_supply*psy){
+	power_supply**link;
+	uintn_t flags;
+	if(unlikely(!psy))return EINVAL;
+	flags=spinlock_lock_irqsave(&power_supply_lock);
+	for(link=&power_supplies;*link&&*link!=psy;link=&(*link)->next);
+	if(!*link||!psy->registered){
+		spinlock_unlock_irqrestore(&power_supply_lock,flags);
+		return ENOENT;
+	}
+	*link=psy->next;
+	psy->next=NULL;
+	psy->registered=false;
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+	free(psy);
+	return 0;
+}
+
+power_supply*power_supply_find_by_name(const char*name){
+	power_supply*psy=NULL;
+	uintn_t flags;
+	if(unlikely(!name))return NULL;
+	flags=spinlock_lock_irqsave(&power_supply_lock);
+	for(psy=power_supplies;psy;psy=psy->next)
+		if(psy->registered&&!strcmp(psy->desc->name,name))break;
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+	return psy;
+}
+
+int power_supply_get_property(power_supply*psy,enum power_supply_property property,union power_supply_propval*value){
+	if(unlikely(!psy||!psy->registered||!value))return EINVAL;
+	if(!power_supply_has_property(psy->desc,property))return ENOTSUP;
+	return psy->desc->get_property(psy,property,value);
+}
+
+int power_supply_property_is_writeable(power_supply*psy,enum power_supply_property property){
+	if(unlikely(!psy||!psy->registered))return EINVAL;
+	if(!power_supply_has_property(psy->desc,property)||!psy->desc->set_property)
+		return 0;
+	if(psy->desc->property_is_writeable)
+		return psy->desc->property_is_writeable(psy,property);
+	return 1;
+}
+
+int power_supply_set_property(power_supply*psy,enum power_supply_property property,const union power_supply_propval*value){
+	int writable;
+	if(unlikely(!value))return EINVAL;
+	writable=power_supply_property_is_writeable(psy,property);
+	if(writable<0)return writable;
+	if(!writable)return EPERM;
+	return psy->desc->set_property(psy,property,value);
+}
+
+void power_supply_changed(power_supply*psy){
+	uintn_t flags;
+	if(!psy)return;
+	flags=spinlock_lock_irqsave(&power_supply_lock);
+	if(psy->registered)psy->change_generation++;
+	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+}
+
+void*power_supply_get_drvdata(power_supply*psy){
+	return psy?psy->driver_data:NULL;
+}
+
+static void power_supply_info_read(of_node*node,const char*name,int*value){
+	uint32_t raw;
+	if(!of_read_u32(node,name,&raw))*value=raw>INT_MAX?INT_MAX:(int)raw;
+}
+
+int power_supply_get_battery_info(power_supply*psy,power_supply_battery_info**out){
+	power_supply_battery_info*info;
+	of_phandle_args battery;
+	of_node node;
+	if(unlikely(!psy||!out))return EINVAL;
+	if(!psy->of_node)return ENODEV;
+	node=*psy->of_node;
+	if(!of_parse_phandle_with_fixed_args(psy->of_node,"monitored-battery",0,0,&battery))node=battery.node;
+	if(unlikely(!(info=malloc(sizeof(*info)))))return ENOMEM;
+	*info=(power_supply_battery_info){
+		.technology=POWER_SUPPLY_TECHNOLOGY_UNKNOWN,
+		.charge_full_design_uah=-1,
+		.charge_empty_design_uah=-1,
+		.energy_full_design_uwh=-1,
+		.voltage_min_design_uv=-1,
+		.voltage_max_design_uv=-1,
+		.constant_charge_current_max_ua=-1,
+		.constant_charge_voltage_max_uv=-1,
+		.charge_term_current_ua=-1,
+	};
+	power_supply_info_read(&node,"charge-full-design-microamp-hours",&info->charge_full_design_uah);
+	power_supply_info_read(&node,"charge-empty-design-microamp-hours",&info->charge_empty_design_uah);
+	power_supply_info_read(&node,"energy-full-design-microwatt-hours",&info->energy_full_design_uwh);
+	power_supply_info_read(&node,"voltage-min-design-microvolt",&info->voltage_min_design_uv);
+	power_supply_info_read(&node,"voltage-max-design-microvolt",&info->voltage_max_design_uv);
+	power_supply_info_read(&node,"constant-charge-current-max-microamp",&info->constant_charge_current_max_ua);
+	power_supply_info_read(&node,"constant-charge-voltage-max-microvolt",&info->constant_charge_voltage_max_uv);
+	power_supply_info_read(&node,"charge-term-current-microamp",&info->charge_term_current_ua);
+	*out=info;
+	return 0;
+}
+
+void power_supply_put_battery_info(power_supply*psy,power_supply_battery_info*info){
+	(void)psy;
+	free(info);
+}
