@@ -149,6 +149,42 @@ mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
 	return range;
 }
 
+mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
+	if(!request||request->policy!=MM_PAGE_RANGE_EXACT)EPRET(EINVAL);
+	mm_page_range*range=mm_page_range_alloc(request);
+	if(range||errno==EINVAL)return range;
+	if(!(range=mm_slab_alloc_flags(sizeof(*range),0)))EPRET(ENOMEM);
+	uintn_t first=request->minimum>>PAGE_SIZE_BITS;
+	if(!mm_page_compact_range_candidate(first,request->pages)){
+		mm_slab_free(range);
+		EPRET(EBUSY);
+	}
+	int error=mm_compact_migrate_range(first,request->pages);
+	struct page_fault_report report={0};
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
+	bool isolated=compact_active&&compact_start_pfn==first&&compact_end_pfn==first+request->pages;
+	bool found=false;
+	if(isolated){
+		/* All ordinary allocators excluded this interval during migration.
+		 * Drop that exclusion only while page_lock protects the final claim. */
+		compact_active=false;
+		bool enough=free_pages_count>=request->pages&&free_pages_count-request->pages>=page_watermarks.min;
+		if(!error&&enough&&claimable(first,request->pages,&report)){
+			acquire_range(first,request->pages);
+			found=true;
+		}
+		compact_start_pfn=compact_end_pfn=0;
+	}
+	spinlock_unlock_irqrestore(&page_lock,flags);
+	if(!found){
+		mm_slab_free(range);
+		if(report.what)page_report_panic(&report);
+		EPRET(error?:EBUSY);
+	}
+	*range=(mm_page_range){.start=first,.pages=request->pages,.refs=1};
+	return range;
+}
+
 mm_page_range*mm_page_range_ref(mm_page_range*range){
 	if(!range)return NULL;
 	unsigned refs=__atomic_load_n(&range->refs,__ATOMIC_RELAXED);

@@ -120,6 +120,7 @@ def run():
         for suite in (
             "xHCI handoff", "display handoff", "display endpoint", "EFI display", "EFI execution", "kexec core",
             "EFI ARM64 CPU", "EFI ARM64 native", "ARM64 thread CPU", "EFI ARM64 exceptions",
+            "pinned range", "range compaction",
         ):
             pattern = re.escape(suite.encode()) + rb" self test done: [1-9][0-9]* passed, 0 failed"
             if not re.search(pattern, output):

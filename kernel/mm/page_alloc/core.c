@@ -407,24 +407,25 @@ bool page_is_free_locked(page*p){
 	return (p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL))!=0;
 }
 
-bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
-	uintn_t i,count;
+bool mm_page_compact_range_candidate(uintn_t start_pfn,size_t count){
+	uintn_t i;
 	page*p;
 	bool ok=true;
-	if(unlikely(order==0||order>=MAX_ORDER))return false;
-	count=UL(1)<<order;
-	if(unlikely(start_pfn&(count-1)))return false;
-	if(unlikely(start_pfn<mem_map_start_pfn||start_pfn+count>mem_map_end_pfn))return false;
-	spinlock_lock(&page_lock);
+	if(!count||count>UINTN_MAX-start_pfn)return false;
+	uintn_t flags=spinlock_lock_irqsave(&page_lock);
 	if(compact_active){
-		spinlock_unlock(&page_lock);
+		spinlock_unlock_irqrestore(&page_lock,flags);
 		return false;
 	}
 	compact_active=true;
 	compact_start_pfn=start_pfn;
 	compact_end_pfn=start_pfn+count;
 	for(i=0;i<count;i++){
-		p=pfn_to_page(start_pfn+i);
+		p=mm_pfn_to_page_any(start_pfn+i);
+		if(!p||!(p->properties&PAGE_PROP_MANAGED)){
+			ok=false;
+			break;
+		}
 		if(page_is_free_locked(p))continue;
 		if(!has_bit(p->flags,PAGE_FLAG_HEAD)||p->order!=0||has_bit(p->flags,PAGE_FLAG_SLAB)||!page_owner_read(p,NULL,NULL)){
 			ok=false;
@@ -435,6 +436,14 @@ bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
 		compact_active=false;
 		compact_start_pfn=compact_end_pfn=0;
 	}
-	spinlock_unlock(&page_lock);
+	spinlock_unlock_irqrestore(&page_lock,flags);
 	return ok;
+}
+
+bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order){
+	if(unlikely(order==0||order>=MAX_ORDER))return false;
+	uintn_t count=UL(1)<<order;
+	if(unlikely(start_pfn&(count-1)))return false;
+	if(unlikely(start_pfn<mem_map_start_pfn||start_pfn>mem_map_end_pfn||count>mem_map_end_pfn-start_pfn))return false;
+	return mm_page_compact_range_candidate(start_pfn,count);
 }

@@ -1,5 +1,6 @@
 #define TAG "vma"
 #include"vma-private.h"
+#include<kernel/mm/cache.h>
 
 /*
  * Cut a region in two at addr, mm->lock must be held. The original keeps the
@@ -284,6 +285,7 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 		RET(EAGAIN);
 	}
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
+	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(new),PAGE_SIZE,
 		prot_to_type(a->prot),has_bit(a->flags,VM_COW)?
@@ -302,37 +304,9 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 	return 0;
 }
 
-static bool block_uses_mm(uintn_t start,unsigned order,mm_struct*mm){
-	uintn_t i,count=UL(1)<<order;
-	for(i=0;i<count;i++){
-		mm_struct*owner=NULL;
-		if(page_owner_read(pfn_to_page(start+i),&owner,NULL)&&owner==mm)
-			return true;
-	}
-	return false;
-}
-
-static bool block_mm_is_pinned(
-	uintn_t start,unsigned order,mm_struct**pins,size_t count
-){
-	uintn_t i,n=UL(1)<<order;
-	size_t j;
-	for(i=0;i<n;i++){
-		mm_struct*owner=NULL;
-		if(!page_owner_read(pfn_to_page(start+i),&owner,NULL))continue;
-		for(j=0;j<count;j++)if(pins[j]==owner)break;
-		if(j==count)return false;
-	}
-	return true;
-}
-
 page*mm_compact_alloc(unsigned order,uint32_t alloc_flags){
-	task*tasks[128];
-	mm_struct*pins[128];
-	uintn_t start,end,count,i;
-	size_t n,j,k,pin_count;
+	uintn_t start,end,count;
 	page*out=NULL;
-	bool isolated;
 	if(unlikely(order==0||order>=MAX_ORDER))return NULL;
 	if(!mm_page_watermark_ok(
 		mm_page_free_count(),order,MM_WMARK_MIN,alloc_flags
@@ -342,34 +316,8 @@ page*mm_compact_alloc(unsigned order,uint32_t alloc_flags){
 	end=mem_map_end_pfn-count;
 	for(;start<=end;start+=count){
 		if(!mm_page_compact_candidate(start,order))continue;
-		isolated=true;
-		memzero(pins,sizeof(pins));
-		pin_count=0;
-		n=task_snapshot_get(tasks,ARRAYLEN(tasks));
-		for(j=0;j<n;j++){
-			if(!tasks[j]->mm||!block_uses_mm(start,order,tasks[j]->mm))
-				continue;
-			for(k=0;k<pin_count;k++)if(pins[k]==tasks[j]->mm)break;
-			if(k<pin_count)continue;
-			if(!(pins[pin_count]=task_mm_reclaim_begin(tasks[j])))break;
-			pin_count++;
-		}
-		if(j<n||!block_mm_is_pinned(start,order,pins,pin_count))goto release;
-		for(i=0;i<count;i++){
-			page*p=pfn_to_page(start+i);
-			mm_struct*owner=NULL;
-			uintn_t owner_va=0;
-			if(!page_owner_read(p,&owner,&owner_va))continue;
-			for(k=0;k<pin_count;k++)if(pins[k]==owner)break;
-			if(k==pin_count||mm_migrate_user_page(owner,owner_va)!=0)break;
-		}
-		if(i==count)out=mm_page_compact_finish(start,order);
+		if(!mm_compact_migrate_range(start,count))out=mm_page_compact_finish(start,order);
 		else mm_page_compact_abort();
-		isolated=false;
-		release:
-		if(isolated)mm_page_compact_abort();
-		for(j=0;j<pin_count;j++)task_mm_reclaim_end(pins[j]);
-		for(j=0;j<n;j++)task_put(tasks[j]);
 		if(out)return out;
 	}
 	return NULL;

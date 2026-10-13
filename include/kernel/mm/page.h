@@ -207,6 +207,10 @@ extern size_t mm_direct_reclaim(size_t target,uint32_t alloc_flags);
 
 /* High-order compaction handshake used by kernel/mm/vma.c. */
 extern bool mm_page_compact_candidate(uintn_t start_pfn,unsigned order);
+extern bool mm_page_compact_range_candidate(uintn_t start_pfn,size_t pages);
+/* Migrate eligible private user pages while the allocator excludes this run.
+ * The caller keeps the isolation until claim/finish or abort completes. */
+extern int mm_compact_migrate_range(uintn_t start_pfn,size_t pages);
 extern void mm_page_compact_abort(void);
 extern page*mm_page_compact_finish(uintn_t start_pfn,unsigned order);
 

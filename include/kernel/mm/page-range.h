@@ -31,6 +31,9 @@ typedef struct mm_page_range_request{
  * aligned minimum. Only currently free managed RAM can be acquired; no page
  * migration, reclaim, OOM victim or minimum-reserve consumption is implicit. */
 extern mm_page_range*mm_page_range_alloc(const mm_page_range_request*request);
+/* Explicit EXACT-only compaction: preserves movable private user mappings
+ * before claiming their former physical pages. Kernel/pinned pages stay busy. */
+extern mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request);
 extern mm_page_range*mm_page_range_ref(mm_page_range*range);
 extern void mm_page_range_unref(mm_page_range*range);
 extern uintn_t mm_page_range_phys(const mm_page_range*range);

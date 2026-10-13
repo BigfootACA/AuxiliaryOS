@@ -10,11 +10,12 @@ struct mm_pinned_region{
 	mm_page_range*range;
 };
 
-mm_pinned_region*mm_pinned_alloc_range(const mm_page_range_request*request){
+static mm_pinned_region*allocate_range(const mm_page_range_request*request,bool compact){
 	mm_pinned_region*region=mm_slab_alloc_flags(sizeof(*region),0);
 	if(!region)return NULL;
 	memzero(region,sizeof(*region));
-	region->range=mm_page_range_alloc(request);
+	if(compact)region->range=mm_page_range_alloc_compact(request);
+	else region->range=mm_page_range_alloc(request);
 	if(!region->range){
 		mm_slab_free(region);
 		return NULL;
@@ -22,6 +23,14 @@ mm_pinned_region*mm_pinned_alloc_range(const mm_page_range_request*request){
 	region->refs=1;
 	memzero(mm_pinned_data(region),mm_pinned_size(region));
 	return region;
+}
+
+mm_pinned_region*mm_pinned_alloc_range(const mm_page_range_request*request){
+	return allocate_range(request,false);
+}
+
+mm_pinned_region*mm_pinned_alloc_range_compact(const mm_page_range_request*request){
+	return allocate_range(request,true);
 }
 
 mm_pinned_region*mm_pinned_alloc(unsigned order){
