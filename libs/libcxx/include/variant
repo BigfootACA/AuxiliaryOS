@@ -676,32 +676,32 @@ union __union;
 template <_Trait _DestructibleTrait, size_t _Index>
 union __union<_DestructibleTrait, _Index> {};
 
-#    define _LIBCPP_VARIANT_UNION(destructible_trait, destructor_definition)                                           \
-      template <size_t _Index, class _Tp, class... _Types>                                                             \
-      union __union<destructible_trait, _Index, _Tp, _Types...> {                                                      \
-      public:                                                                                                          \
-        _LIBCPP_HIDE_FROM_ABI explicit constexpr __union(__valueless_t) noexcept : __dummy{} {}                        \
-                                                                                                                       \
-        template <class... _Args>                                                                                      \
-        _LIBCPP_HIDE_FROM_ABI explicit constexpr __union(in_place_index_t<0>, _Args&&... __args)                       \
-            : __head(in_place, std::forward<_Args>(__args)...) {}                                                      \
-                                                                                                                       \
-        template <size_t _Ip, class... _Args>                                                                          \
-        _LIBCPP_HIDE_FROM_ABI explicit constexpr __union(in_place_index_t<_Ip>, _Args&&... __args)                     \
-            : __tail(in_place_index<_Ip - 1>, std::forward<_Args>(__args)...) {}                                       \
-                                                                                                                       \
-        _LIBCPP_HIDE_FROM_ABI __union(const __union&)            = default;                                            \
-        _LIBCPP_HIDE_FROM_ABI __union(__union&&)                 = default;                                            \
-        _LIBCPP_HIDE_FROM_ABI __union& operator=(const __union&) = default;                                            \
-        _LIBCPP_HIDE_FROM_ABI __union& operator=(__union&&)      = default;                                            \
-        destructor_definition;                                                                                         \
-                                                                                                                       \
-      private:                                                                                                         \
-        char __dummy;                                                                                                  \
-        __alt<_Index, _Tp> __head;                                                                                     \
-        __union<destructible_trait, _Index + 1, _Types...> __tail;                                                     \
-                                                                                                                       \
-        friend struct __access::__union;                                                                               \
+#    define _LIBCPP_VARIANT_UNION(destructible_trait, destructor_definition) \
+      template <size_t _Index, class _Tp, class... _Types>  \
+      union __union<destructible_trait, _Index, _Tp, _Types...> {  \
+      public:                                     \
+        _LIBCPP_HIDE_FROM_ABI explicit constexpr __union(__valueless_t) noexcept : __dummy{} {}  \
+                                                  \
+        template <class... _Args>                 \
+        _LIBCPP_HIDE_FROM_ABI explicit constexpr __union(in_place_index_t<0>, _Args&&... __args) \
+            : __head(in_place, std::forward<_Args>(__args)...) {}  \
+                                                  \
+        template <size_t _Ip, class... _Args>     \
+        _LIBCPP_HIDE_FROM_ABI explicit constexpr __union(in_place_index_t<_Ip>, _Args&&... __args) \
+            : __tail(in_place_index<_Ip - 1>, std::forward<_Args>(__args)...) {} \
+                                                  \
+        _LIBCPP_HIDE_FROM_ABI __union(const __union&)            = default; \
+        _LIBCPP_HIDE_FROM_ABI __union(__union&&)                 = default; \
+        _LIBCPP_HIDE_FROM_ABI __union& operator=(const __union&) = default; \
+        _LIBCPP_HIDE_FROM_ABI __union& operator=(__union&&)      = default; \
+        destructor_definition;                    \
+                                                  \
+      private:                                    \
+        char __dummy;                             \
+        __alt<_Index, _Tp> __head;                \
+        __union<destructible_trait, _Index + 1, _Types...> __tail; \
+                                                  \
+        friend struct __access::__union;          \
       }
 
 _LIBCPP_VARIANT_UNION(_Trait::_TriviallyAvailable,
@@ -751,23 +751,23 @@ protected:
 template <class _Traits, _Trait = _Traits::__destructible_trait>
 class __dtor;
 
-#    define _LIBCPP_VARIANT_DESTRUCTOR(destructible_trait, destructor_definition, destroy)                             \
-      template <class... _Types>                                                                                       \
-      class __dtor<__traits<_Types...>, destructible_trait> : public __base<destructible_trait, _Types...> {           \
-        using __base_type _LIBCPP_NODEBUG = __base<destructible_trait, _Types...>;                                     \
-        using __index_t _LIBCPP_NODEBUG   = typename __base_type::__index_t;                                           \
-                                                                                                                       \
-      public:                                                                                                          \
-        using __base_type::__base_type;                                                                                \
-        using __base_type::operator=;                                                                                  \
-        _LIBCPP_HIDE_FROM_ABI __dtor(const __dtor&)            = default;                                              \
-        _LIBCPP_HIDE_FROM_ABI __dtor(__dtor&&)                 = default;                                              \
-        _LIBCPP_HIDE_FROM_ABI __dtor& operator=(const __dtor&) = default;                                              \
-        _LIBCPP_HIDE_FROM_ABI __dtor& operator=(__dtor&&)      = default;                                              \
-        destructor_definition;                                                                                         \
-                                                                                                                       \
-      protected:                                                                                                       \
-        destroy;                                                                                                       \
+#    define _LIBCPP_VARIANT_DESTRUCTOR(destructible_trait, destructor_definition, destroy) \
+      template <class... _Types>                  \
+      class __dtor<__traits<_Types...>, destructible_trait> : public __base<destructible_trait, _Types...> { \
+        using __base_type _LIBCPP_NODEBUG = __base<destructible_trait, _Types...>; \
+        using __index_t _LIBCPP_NODEBUG   = typename __base_type::__index_t; \
+                                                  \
+      public:                                     \
+        using __base_type::__base_type;           \
+        using __base_type::operator=;             \
+        _LIBCPP_HIDE_FROM_ABI __dtor(const __dtor&)            = default; \
+        _LIBCPP_HIDE_FROM_ABI __dtor(__dtor&&)                 = default; \
+        _LIBCPP_HIDE_FROM_ABI __dtor& operator=(const __dtor&) = default; \
+        _LIBCPP_HIDE_FROM_ABI __dtor& operator=(__dtor&&)      = default; \
+        destructor_definition;                    \
+                                                  \
+      protected:                                  \
+        destroy;                                  \
       }
 
 _LIBCPP_VARIANT_DESTRUCTOR(
@@ -828,20 +828,20 @@ protected:
 template <class _Traits, _Trait = _Traits::__move_constructible_trait>
 class __move_constructor;
 
-#    define _LIBCPP_VARIANT_MOVE_CONSTRUCTOR(move_constructible_trait, move_constructor_definition)                    \
-      template <class... _Types>                                                                                       \
-      class __move_constructor<__traits<_Types...>, move_constructible_trait> : public __ctor<__traits<_Types...>> {   \
-        using __base_type _LIBCPP_NODEBUG = __ctor<__traits<_Types...>>;                                               \
-                                                                                                                       \
-      public:                                                                                                          \
-        using __base_type::__base_type;                                                                                \
-        using __base_type::operator=;                                                                                  \
-                                                                                                                       \
-        _LIBCPP_HIDE_FROM_ABI __move_constructor(const __move_constructor&)            = default;                      \
-        _LIBCPP_HIDE_FROM_ABI ~__move_constructor()                                    = default;                      \
-        _LIBCPP_HIDE_FROM_ABI __move_constructor& operator=(const __move_constructor&) = default;                      \
-        _LIBCPP_HIDE_FROM_ABI __move_constructor& operator=(__move_constructor&&)      = default;                      \
-        move_constructor_definition;                                                                                   \
+#    define _LIBCPP_VARIANT_MOVE_CONSTRUCTOR(move_constructible_trait, move_constructor_definition) \
+      template <class... _Types>                  \
+      class __move_constructor<__traits<_Types...>, move_constructible_trait> : public __ctor<__traits<_Types...>> { \
+        using __base_type _LIBCPP_NODEBUG = __ctor<__traits<_Types...>>; \
+                                                  \
+      public:                                     \
+        using __base_type::__base_type;           \
+        using __base_type::operator=;             \
+                                                  \
+        _LIBCPP_HIDE_FROM_ABI __move_constructor(const __move_constructor&)            = default;  \
+        _LIBCPP_HIDE_FROM_ABI ~__move_constructor()                                    = default;  \
+        _LIBCPP_HIDE_FROM_ABI __move_constructor& operator=(const __move_constructor&) = default;  \
+        _LIBCPP_HIDE_FROM_ABI __move_constructor& operator=(__move_constructor&&)      = default;  \
+        move_constructor_definition;              \
       }
 
 _LIBCPP_VARIANT_MOVE_CONSTRUCTOR(
@@ -864,21 +864,21 @@ _LIBCPP_VARIANT_MOVE_CONSTRUCTOR(
 template <class _Traits, _Trait = _Traits::__copy_constructible_trait>
 class __copy_constructor;
 
-#    define _LIBCPP_VARIANT_COPY_CONSTRUCTOR(copy_constructible_trait, copy_constructor_definition)                    \
-      template <class... _Types>                                                                                       \
-      class __copy_constructor<__traits<_Types...>, copy_constructible_trait>                                          \
-          : public __move_constructor<__traits<_Types...>> {                                                           \
-        using __base_type _LIBCPP_NODEBUG = __move_constructor<__traits<_Types...>>;                                   \
-                                                                                                                       \
-      public:                                                                                                          \
-        using __base_type::__base_type;                                                                                \
-        using __base_type::operator=;                                                                                  \
-                                                                                                                       \
-        _LIBCPP_HIDE_FROM_ABI __copy_constructor(__copy_constructor&&)                 = default;                      \
-        _LIBCPP_HIDE_FROM_ABI ~__copy_constructor()                                    = default;                      \
-        _LIBCPP_HIDE_FROM_ABI __copy_constructor& operator=(const __copy_constructor&) = default;                      \
-        _LIBCPP_HIDE_FROM_ABI __copy_constructor& operator=(__copy_constructor&&)      = default;                      \
-        copy_constructor_definition;                                                                                   \
+#    define _LIBCPP_VARIANT_COPY_CONSTRUCTOR(copy_constructible_trait, copy_constructor_definition) \
+      template <class... _Types>                  \
+      class __copy_constructor<__traits<_Types...>, copy_constructible_trait> \
+          : public __move_constructor<__traits<_Types...>> { \
+        using __base_type _LIBCPP_NODEBUG = __move_constructor<__traits<_Types...>>; \
+                                                  \
+      public:                                     \
+        using __base_type::__base_type;           \
+        using __base_type::operator=;             \
+                                                  \
+        _LIBCPP_HIDE_FROM_ABI __copy_constructor(__copy_constructor&&)                 = default;  \
+        _LIBCPP_HIDE_FROM_ABI ~__copy_constructor()                                    = default;  \
+        _LIBCPP_HIDE_FROM_ABI __copy_constructor& operator=(const __copy_constructor&) = default;  \
+        _LIBCPP_HIDE_FROM_ABI __copy_constructor& operator=(__copy_constructor&&)      = default;  \
+        copy_constructor_definition;              \
       }
 
 _LIBCPP_VARIANT_COPY_CONSTRUCTOR(
@@ -954,20 +954,20 @@ protected:
 template <class _Traits, _Trait = _Traits::__move_assignable_trait>
 class __move_assignment;
 
-#    define _LIBCPP_VARIANT_MOVE_ASSIGNMENT(move_assignable_trait, move_assignment_definition)                         \
-      template <class... _Types>                                                                                       \
+#    define _LIBCPP_VARIANT_MOVE_ASSIGNMENT(move_assignable_trait, move_assignment_definition) \
+      template <class... _Types>                  \
       class __move_assignment<__traits<_Types...>, move_assignable_trait> : public __assignment<__traits<_Types...>> { \
-        using __base_type _LIBCPP_NODEBUG = __assignment<__traits<_Types...>>;                                         \
-                                                                                                                       \
-      public:                                                                                                          \
-        using __base_type::__base_type;                                                                                \
-        using __base_type::operator=;                                                                                  \
-                                                                                                                       \
-        _LIBCPP_HIDE_FROM_ABI __move_assignment(const __move_assignment&)            = default;                        \
-        _LIBCPP_HIDE_FROM_ABI __move_assignment(__move_assignment&&)                 = default;                        \
-        _LIBCPP_HIDE_FROM_ABI ~__move_assignment()                                   = default;                        \
-        _LIBCPP_HIDE_FROM_ABI __move_assignment& operator=(const __move_assignment&) = default;                        \
-        move_assignment_definition;                                                                                    \
+        using __base_type _LIBCPP_NODEBUG = __assignment<__traits<_Types...>>; \
+                                                  \
+      public:                                     \
+        using __base_type::__base_type;           \
+        using __base_type::operator=;             \
+                                                  \
+        _LIBCPP_HIDE_FROM_ABI __move_assignment(const __move_assignment&)            = default;  \
+        _LIBCPP_HIDE_FROM_ABI __move_assignment(__move_assignment&&)                 = default;  \
+        _LIBCPP_HIDE_FROM_ABI ~__move_assignment()                                   = default;  \
+        _LIBCPP_HIDE_FROM_ABI __move_assignment& operator=(const __move_assignment&) = default;  \
+        move_assignment_definition;               \
       }
 
 _LIBCPP_VARIANT_MOVE_ASSIGNMENT(_Trait::_TriviallyAvailable,
@@ -992,21 +992,21 @@ _LIBCPP_VARIANT_MOVE_ASSIGNMENT(
 template <class _Traits, _Trait = _Traits::__copy_assignable_trait>
 class __copy_assignment;
 
-#    define _LIBCPP_VARIANT_COPY_ASSIGNMENT(copy_assignable_trait, copy_assignment_definition)                         \
-      template <class... _Types>                                                                                       \
-      class __copy_assignment<__traits<_Types...>, copy_assignable_trait>                                              \
-          : public __move_assignment<__traits<_Types...>> {                                                            \
-        using __base_type _LIBCPP_NODEBUG = __move_assignment<__traits<_Types...>>;                                    \
-                                                                                                                       \
-      public:                                                                                                          \
-        using __base_type::__base_type;                                                                                \
-        using __base_type::operator=;                                                                                  \
-                                                                                                                       \
-        _LIBCPP_HIDE_FROM_ABI __copy_assignment(const __copy_assignment&)       = default;                             \
-        _LIBCPP_HIDE_FROM_ABI __copy_assignment(__copy_assignment&&)            = default;                             \
-        _LIBCPP_HIDE_FROM_ABI ~__copy_assignment()                              = default;                             \
-        _LIBCPP_HIDE_FROM_ABI __copy_assignment& operator=(__copy_assignment&&) = default;                             \
-        copy_assignment_definition;                                                                                    \
+#    define _LIBCPP_VARIANT_COPY_ASSIGNMENT(copy_assignable_trait, copy_assignment_definition) \
+      template <class... _Types>                  \
+      class __copy_assignment<__traits<_Types...>, copy_assignable_trait> \
+          : public __move_assignment<__traits<_Types...>> { \
+        using __base_type _LIBCPP_NODEBUG = __move_assignment<__traits<_Types...>>; \
+                                                  \
+      public:                                     \
+        using __base_type::__base_type;           \
+        using __base_type::operator=;             \
+                                                  \
+        _LIBCPP_HIDE_FROM_ABI __copy_assignment(const __copy_assignment&)       = default; \
+        _LIBCPP_HIDE_FROM_ABI __copy_assignment(__copy_assignment&&)            = default; \
+        _LIBCPP_HIDE_FROM_ABI ~__copy_assignment()                              = default; \
+        _LIBCPP_HIDE_FROM_ABI __copy_assignment& operator=(__copy_assignment&&) = default; \
+        copy_assignment_definition;               \
       }
 
 _LIBCPP_VARIANT_COPY_ASSIGNMENT(_Trait::_TriviallyAvailable,

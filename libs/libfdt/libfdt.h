@@ -236,9 +236,9 @@ int fdt_next_subnode(const void *fdt, int offset);
  * iterator in the loop. The parent variable be constant or even a
  * literal.
  */
-#define fdt_for_each_subnode(node, fdt, parent)		\
-	for (node = fdt_first_subnode(fdt, parent);	\
-	     node >= 0;					\
+#define fdt_for_each_subnode(node, fdt, parent) \
+	for (node = fdt_first_subnode(fdt, parent); \
+	     node >= 0; \
 	     node = fdt_next_subnode(fdt, node))
 
 /**********************************************************************/
@@ -625,9 +625,9 @@ int fdt_next_property_offset(const void *fdt, int offset);
  * iterator in the loop. The node variable can be constant or even a
  * literal.
  */
-#define fdt_for_each_property_offset(property, fdt, node)	\
-	for (property = fdt_first_property_offset(fdt, node);	\
-	     property >= 0;					\
+#define fdt_for_each_property_offset(property, fdt, node) \
+	for (property = fdt_first_property_offset(fdt, node); \
+	     property >= 0; \
 	     property = fdt_next_property_offset(fdt, property))
 
 /**

@@ -11,11 +11,11 @@
 
 #define AbsMask 0x7fffffff
 #define Half 0x3f000000
-#define Expm1OFlowLimit                                                        \
-  0x42b17218 /* 0x1.62e43p+6, 2^7*ln2, minimum value for which expm1f          \
+#define Expm1OFlowLimit \
+  0x42b17218 /* 0x1.62e43p+6, 2^7*ln2, minimum value for which expm1f \
 		overflows.  */
-#define OFlowLimit                                                             \
-  0x42b2d4fd /* 0x1.65a9fap+6, minimum positive value for which sinhf should   \
+#define OFlowLimit  \
+  0x42b2d4fd /* 0x1.65a9fap+6, minimum positive value for which sinhf should \
 		overflow.  */
 
 float

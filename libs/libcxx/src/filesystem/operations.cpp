@@ -63,8 +63,8 @@
 
 // sendfile and copy_file_range need to fall back
 // to the fstream implementation for special files
-#if (defined(_LIBCPP_FILESYSTEM_USE_SENDFILE) || defined(_LIBCPP_FILESYSTEM_USE_COPY_FILE_RANGE) ||                    \
-     defined(_LIBCPP_FILESYSTEM_USE_FSTREAM)) &&                                                                       \
+#if (defined(_LIBCPP_FILESYSTEM_USE_SENDFILE) || defined(_LIBCPP_FILESYSTEM_USE_COPY_FILE_RANGE) || \
+     defined(_LIBCPP_FILESYSTEM_USE_FSTREAM)) &&  \
     _LIBCPP_HAS_LOCALIZATION
 #  include <fstream>
 #  define _LIBCPP_FILESYSTEM_NEED_FSTREAM

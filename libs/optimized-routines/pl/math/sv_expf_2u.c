@@ -20,8 +20,8 @@
 #if SV_EXPF_USE_FEXPA
 
 #define Shift (0x1.903f8p17f) /* 1.5*2^17 + 127.  */
-#define Thres                                                                  \
-  (0x1.5d5e2ap+6f) /* Roughly 87.3. For x < -Thres, the result is subnormal    \
+#define Thres \
+  (0x1.5d5e2ap+6f) /* Roughly 87.3. For x < -Thres, the result is subnormal \
 		      and not handled correctly by FEXPA.  */
 
 static NOINLINE sv_f32_t

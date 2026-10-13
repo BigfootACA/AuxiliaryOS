@@ -22,7 +22,7 @@
 
 #define AbsMask 0x7fffffffffffffff
 #define Half v_f64 (0.5)
-#define SpecialBound                                                           \
+#define SpecialBound \
   0x4086000000000000 /* 0x1.6p9, above which exp overflows.  */
 
 #if V_SUPPORTED

@@ -15,10 +15,10 @@
 #define MLn2hi v_f64 (-0x1.62e42fefa39efp-1)
 #define MLn2lo v_f64 (-0x1.abc9e3b39803fp-56)
 #define Shift v_f64 (0x1.8p52)
-#define TinyBound                                                              \
+#define TinyBound \
   0x3cc0000000000000 /* 0x1p-51, below which expm1(x) is within 2 ULP of x. */
-#define SpecialBound                                                           \
-  0x40862b7d369a5aa9 /* 0x1.62b7d369a5aa9p+9. For |x| > SpecialBound, the      \
+#define SpecialBound \
+  0x40862b7d369a5aa9 /* 0x1.62b7d369a5aa9p+9. For |x| > SpecialBound, the  \
 			final stage of the algorithm overflows so fall back to \
 			scalar.  */
 #define AbsMask 0x7fffffffffffffff

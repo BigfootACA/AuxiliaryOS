@@ -66,7 +66,7 @@
 #if defined(_LIBCPP_OBJECT_FORMAT_MACHO)
 
 #  define _LIBCPP_CAN_DETECT_OVERRIDDEN_FUNCTION 1
-#  define _LIBCPP_MAKE_OVERRIDABLE_FUNCTION_DETECTABLE                                                                 \
+#  define _LIBCPP_MAKE_OVERRIDABLE_FUNCTION_DETECTABLE \
     __attribute__((__section__("__TEXT,__lcxx_override,regular,pure_instructions")))
 
 _LIBCPP_BEGIN_NAMESPACE_STD

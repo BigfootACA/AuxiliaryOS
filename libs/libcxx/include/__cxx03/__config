@@ -141,9 +141,9 @@
 #    define _LIBCPP_HARDENING_MODE _LIBCPP_HARDENING_MODE_DEFAULT
 #  endif
 
-#  if _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_NONE &&                                                         \
-      _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_FAST &&                                                         \
-      _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_EXTENSIVE &&                                                    \
+#  if _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_NONE && \
+      _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_FAST && \
+      _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_EXTENSIVE &&  \
       _LIBCPP_HARDENING_MODE != _LIBCPP_HARDENING_MODE_DEBUG
 #    error _LIBCPP_HARDENING_MODE must be set to one of the following values: \
 _LIBCPP_HARDENING_MODE_NONE, \
@@ -287,7 +287,7 @@ _LIBCPP_HARDENING_MODE_DEBUG
 //      Use rand_s(), for use on Windows.
 //      When this option is used, the token passed to `std::random_device`'s
 //      constructor *must* be "/dev/urandom" -- anything else is an error.
-#  if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) ||                     \
+#  if defined(__APPLE__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__) || \
       defined(__DragonFly__)
 #    define _LIBCPP_USING_ARC4_RANDOM
 #  elif defined(__wasi__) || defined(__EMSCRIPTEN__)
@@ -466,7 +466,7 @@ typedef __char32_t char32_t;
 #    define _LIBCPP_EXCEPTIONS_SIG e
 #  endif
 
-#  define _LIBCPP_ODR_SIGNATURE                                                                                        \
+#  define _LIBCPP_ODR_SIGNATURE                   \
     _LIBCPP_CONCAT(_LIBCPP_CONCAT(_LIBCPP_HARDENING_SIG, _LIBCPP_EXCEPTIONS_SIG), _LIBCPP_VERSION)
 
 // This macro marks a symbol as being hidden from libc++'s ABI. This is achieved
@@ -521,8 +521,8 @@ typedef __char32_t char32_t;
 //       the length of symbols with an ABI tag. In practice, we should remove the escape hatch and
 //       use compression mangling instead, see https://github.com/itanium-cxx-abi/cxx-abi/issues/70.
 #  ifndef _LIBCPP_NO_ABI_TAG
-#    define _LIBCPP_HIDE_FROM_ABI                                                                                      \
-      _LIBCPP_HIDDEN _LIBCPP_EXCLUDE_FROM_EXPLICIT_INSTANTIATION                                                       \
+#    define _LIBCPP_HIDE_FROM_ABI                 \
+      _LIBCPP_HIDDEN _LIBCPP_EXCLUDE_FROM_EXPLICIT_INSTANTIATION \
       __attribute__((__abi_tag__(_LIBCPP_TOSTRING(_LIBCPP_ODR_SIGNATURE))))
 #  else
 #    define _LIBCPP_HIDE_FROM_ABI _LIBCPP_HIDDEN _LIBCPP_EXCLUDE_FROM_EXPLICIT_INSTANTIATION
@@ -550,16 +550,16 @@ typedef __char32_t char32_t;
 // Since all the headers are marked as system headers in the modulemap, we can simply disable this
 // pushing and popping when building with clang modules.
 #  if !__has_feature(modules)
-#    define _LIBCPP_PUSH_EXTENSION_DIAGNOSTICS                                                                         \
-      _LIBCPP_DIAGNOSTIC_PUSH                                                                                          \
-      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wc++11-extensions")                                                           \
-      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wc++14-extensions")                                                           \
-      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wc++17-extensions")                                                           \
-      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wc++20-extensions")                                                           \
-      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED_CXX23_EXTENSION                                                                 \
-      _LIBCPP_GCC_DIAGNOSTIC_IGNORED("-Wc++14-extensions")                                                             \
-      _LIBCPP_GCC_DIAGNOSTIC_IGNORED("-Wc++17-extensions")                                                             \
-      _LIBCPP_GCC_DIAGNOSTIC_IGNORED("-Wc++20-extensions")                                                             \
+#    define _LIBCPP_PUSH_EXTENSION_DIAGNOSTICS    \
+      _LIBCPP_DIAGNOSTIC_PUSH                     \
+      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wc++11-extensions") \
+      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wc++14-extensions") \
+      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wc++17-extensions") \
+      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED("-Wc++20-extensions") \
+      _LIBCPP_CLANG_DIAGNOSTIC_IGNORED_CXX23_EXTENSION \
+      _LIBCPP_GCC_DIAGNOSTIC_IGNORED("-Wc++14-extensions")  \
+      _LIBCPP_GCC_DIAGNOSTIC_IGNORED("-Wc++17-extensions")  \
+      _LIBCPP_GCC_DIAGNOSTIC_IGNORED("-Wc++20-extensions")  \
       _LIBCPP_GCC_DIAGNOSTIC_IGNORED("-Wc++23-extensions")
 #    define _LIBCPP_POP_EXTENSION_DIAGNOSTICS _LIBCPP_DIAGNOSTIC_POP
 #  else
@@ -569,8 +569,8 @@ typedef __char32_t char32_t;
 
 // Inline namespaces are available in Clang/GCC/MSVC regardless of C++ dialect.
 // clang-format off
-#  define _LIBCPP_BEGIN_NAMESPACE_STD _LIBCPP_PUSH_EXTENSION_DIAGNOSTICS                                               \
-                                      namespace _LIBCPP_TYPE_VISIBILITY_DEFAULT std {                                  \
+#  define _LIBCPP_BEGIN_NAMESPACE_STD _LIBCPP_PUSH_EXTENSION_DIAGNOSTICS \
+                                      namespace _LIBCPP_TYPE_VISIBILITY_DEFAULT std { \
                                inline namespace _LIBCPP_ABI_NAMESPACE {
 #  define _LIBCPP_END_NAMESPACE_STD }} _LIBCPP_POP_EXTENSION_DIAGNOSTICS
 
@@ -578,7 +578,7 @@ typedef __char32_t char32_t;
 #  define _LIBCPP_BEGIN_NAMESPACE_FILESYSTEM _LIBCPP_BEGIN_NAMESPACE_STD namespace filesystem {
 #  define _LIBCPP_END_NAMESPACE_FILESYSTEM } _LIBCPP_END_NAMESPACE_STD
 #else
-#  define _LIBCPP_BEGIN_NAMESPACE_FILESYSTEM _LIBCPP_BEGIN_NAMESPACE_STD                                               \
+#  define _LIBCPP_BEGIN_NAMESPACE_FILESYSTEM _LIBCPP_BEGIN_NAMESPACE_STD \
                                              inline namespace __fs { namespace filesystem {
 
 #  define _LIBCPP_END_NAMESPACE_FILESYSTEM }} _LIBCPP_END_NAMESPACE_STD
@@ -594,15 +594,15 @@ typedef __char32_t char32_t;
 #    define _LIBCPP_HAS_NO_INT128
 #  endif
 
-#    define _LIBCPP_DECLARE_STRONG_ENUM(x)                                                                             \
-      struct _LIBCPP_EXPORTED_FROM_ABI x {                                                                             \
+#    define _LIBCPP_DECLARE_STRONG_ENUM(x)        \
+      struct _LIBCPP_EXPORTED_FROM_ABI x {        \
         enum __lx
 // clang-format off
-#    define _LIBCPP_DECLARE_STRONG_ENUM_EPILOG(x)                                                                      \
-      __lx __v_;                                                                                                       \
-      _LIBCPP_HIDE_FROM_ABI x(__lx __v) : __v_(__v) {}                                                                 \
-      _LIBCPP_HIDE_FROM_ABI explicit x(int __v) : __v_(static_cast<__lx>(__v)) {}                                      \
-      _LIBCPP_HIDE_FROM_ABI operator int() const { return __v_; }                                                      \
+#    define _LIBCPP_DECLARE_STRONG_ENUM_EPILOG(x) \
+      __lx __v_;                                  \
+      _LIBCPP_HIDE_FROM_ABI x(__lx __v) : __v_(__v) {} \
+      _LIBCPP_HIDE_FROM_ABI explicit x(int __v) : __v_(static_cast<__lx>(__v)) {}  \
+      _LIBCPP_HIDE_FROM_ABI operator int() const { return __v_; }  \
       };
 // clang-format on
 
@@ -633,7 +633,7 @@ typedef __char32_t char32_t;
 // It is not yet possible to use aligned_alloc() on all Apple platforms since
 // 10.15 was the first version to ship an implementation of aligned_alloc().
 #  if defined(__APPLE__)
-#    if (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) &&                                                     \
+#    if (defined(__ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__) && \
          __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ < 101500)
 #      define _LIBCPP_HAS_NO_C11_ALIGNED_ALLOC
 #    endif
@@ -682,8 +682,8 @@ typedef __char32_t char32_t;
 
 // Macros to enter and leave a state where deprecation warnings are suppressed.
 #  if defined(_LIBCPP_COMPILER_CLANG_BASED) || defined(_LIBCPP_COMPILER_GCC)
-#    define _LIBCPP_SUPPRESS_DEPRECATED_PUSH                                                                           \
-      _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wdeprecated\"")                                \
+#    define _LIBCPP_SUPPRESS_DEPRECATED_PUSH      \
+      _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wdeprecated\"") \
           _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"")
 #    define _LIBCPP_SUPPRESS_DEPRECATED_POP _Pragma("GCC diagnostic pop")
 #  else
@@ -704,21 +704,21 @@ typedef __char32_t char32_t;
 
 // Thread API
 // clang-format off
-#  if !defined(_LIBCPP_HAS_NO_THREADS) &&                                                                              \
-      !defined(_LIBCPP_HAS_THREAD_API_PTHREAD) &&                                                                      \
-      !defined(_LIBCPP_HAS_THREAD_API_WIN32) &&                                                                        \
+#  if !defined(_LIBCPP_HAS_NO_THREADS) &&         \
+      !defined(_LIBCPP_HAS_THREAD_API_PTHREAD) && \
+      !defined(_LIBCPP_HAS_THREAD_API_WIN32) &&   \
       !defined(_LIBCPP_HAS_THREAD_API_EXTERNAL)
 
-#    if defined(__FreeBSD__) ||                                                                                        \
-        defined(__wasi__) ||                                                                                           \
-        defined(__NetBSD__) ||                                                                                         \
-        defined(__OpenBSD__) ||                                                                                        \
-        defined(__NuttX__) ||                                                                                          \
-        defined(__linux__) ||                                                                                          \
-        defined(__GNU__) ||                                                                                            \
-        defined(__APPLE__) ||                                                                                          \
-        defined(__MVS__) ||                                                                                            \
-        defined(_AIX) ||                                                                                               \
+#    if defined(__FreeBSD__) ||                   \
+        defined(__wasi__) ||                      \
+        defined(__NetBSD__) ||                    \
+        defined(__OpenBSD__) ||                   \
+        defined(__NuttX__) ||                     \
+        defined(__linux__) ||                     \
+        defined(__GNU__) ||                       \
+        defined(__APPLE__) ||                     \
+        defined(__MVS__) ||                       \
+        defined(_AIX) ||                          \
         defined(__EMSCRIPTEN__)
 // clang-format on
 #      define _LIBCPP_HAS_THREAD_API_PTHREAD
@@ -772,8 +772,8 @@ typedef __char32_t char32_t;
 // TODO(EricWF): Enable this optimization on Bionic after speaking to their
 //               respective stakeholders.
 // clang-format off
-#  if (defined(_LIBCPP_HAS_THREAD_API_PTHREAD) && defined(__GLIBC__)) ||                                               \
-      (defined(_LIBCPP_HAS_THREAD_API_C11) && defined(__Fuchsia__)) ||                                                 \
+#  if (defined(_LIBCPP_HAS_THREAD_API_PTHREAD) && defined(__GLIBC__)) || \
+      (defined(_LIBCPP_HAS_THREAD_API_C11) && defined(__Fuchsia__)) || \
        defined(_LIBCPP_HAS_THREAD_API_WIN32)
 // clang-format on
 #    define _LIBCPP_HAS_TRIVIAL_MUTEX_DESTRUCTION
@@ -791,7 +791,7 @@ typedef __char32_t char32_t;
 #    define _LIBCPP_HAS_TRIVIAL_CONDVAR_DESTRUCTION
 #  endif
 
-#  if defined(__BIONIC__) || defined(__NuttX__) || defined(__Fuchsia__) || defined(__wasi__) ||                        \
+#  if defined(__BIONIC__) || defined(__NuttX__) || defined(__Fuchsia__) || defined(__wasi__) ||  \
       defined(_LIBCPP_HAS_MUSL_LIBC) || defined(__OpenBSD__)
 #    define _LIBCPP_PROVIDES_DEFAULT_RUNE_TABLE
 #  endif
@@ -802,7 +802,7 @@ typedef __char32_t char32_t;
 #    define _LIBCPP_HAS_GCC_ATOMIC_IMP
 #  endif
 
-#  if !defined(_LIBCPP_HAS_C_ATOMIC_IMP) && !defined(_LIBCPP_HAS_GCC_ATOMIC_IMP) &&                                    \
+#  if !defined(_LIBCPP_HAS_C_ATOMIC_IMP) && !defined(_LIBCPP_HAS_GCC_ATOMIC_IMP) && \
       !defined(_LIBCPP_HAS_EXTERNAL_ATOMIC_IMP)
 #    define _LIBCPP_HAS_NO_ATOMIC_HEADER
 #  else
@@ -965,7 +965,7 @@ typedef __char32_t char32_t;
 // omp_out - refers to the final value of the combiner operator
 // omp_priv - refers to the private copy of the initial value
 // omp_orig - refers to the original variable to be reduced
-#    define _PSTL_PRAGMA_DECLARE_REDUCTION(NAME, OP)                                                                   \
+#    define _PSTL_PRAGMA_DECLARE_REDUCTION(NAME, OP) \
       _PSTL_PRAGMA(omp declare reduction(NAME:OP : omp_out(omp_in)) initializer(omp_priv = omp_orig))
 
 #  elif defined(_LIBCPP_COMPILER_CLANG_BASED)
@@ -1081,7 +1081,7 @@ typedef __char32_t char32_t;
 #  if __has_attribute(__format__)
 // The attribute uses 1-based indices for ordinary and static member functions.
 // The attribute uses 2-based indices for non-static member functions.
-#    define _LIBCPP_ATTRIBUTE_FORMAT(archetype, format_string_index, first_format_arg_index)                           \
+#    define _LIBCPP_ATTRIBUTE_FORMAT(archetype, format_string_index, first_format_arg_index) \
       __attribute__((__format__(archetype, format_string_index, first_format_arg_index)))
 #  else
 #    define _LIBCPP_ATTRIBUTE_FORMAT(archetype, format_string_index, first_format_arg_index) /* nothing */

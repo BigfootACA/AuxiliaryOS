@@ -85,8 +85,8 @@ private:
 #define _LIBCPP_NUMERIC_MASK _CATMASK(LC_NUMERIC)
 #define _LIBCPP_TIME_MASK _CATMASK(LC_TIME)
 #define _LIBCPP_MESSAGES_MASK _CATMASK(6)
-#define _LIBCPP_ALL_MASK                                                                                               \
-  (_LIBCPP_COLLATE_MASK | _LIBCPP_CTYPE_MASK | _LIBCPP_MESSAGES_MASK | _LIBCPP_MONETARY_MASK | _LIBCPP_NUMERIC_MASK |  \
+#define _LIBCPP_ALL_MASK                          \
+  (_LIBCPP_COLLATE_MASK | _LIBCPP_CTYPE_MASK | _LIBCPP_MESSAGES_MASK | _LIBCPP_MONETARY_MASK | _LIBCPP_NUMERIC_MASK | \
    _LIBCPP_TIME_MASK)
 #define _LIBCPP_LC_ALL LC_ALL
 

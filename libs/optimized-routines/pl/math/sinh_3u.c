@@ -11,8 +11,8 @@
 
 #define AbsMask 0x7fffffffffffffff
 #define Half 0x3fe0000000000000
-#define OFlowBound                                                             \
-  0x40862e42fefa39f0 /* 0x1.62e42fefa39fp+9, above which using expm1 results   \
+#define OFlowBound  \
+  0x40862e42fefa39f0 /* 0x1.62e42fefa39fp+9, above which using expm1 results \
 			in NaN.  */
 
 double

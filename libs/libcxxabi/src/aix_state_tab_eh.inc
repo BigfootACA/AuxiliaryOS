@@ -81,20 +81,20 @@ static bool state_tab_dbg() {
   return log;
 }
 
-#  define _LIBCXXABI_TRACE_STATETAB(msg, ...)                                  \
-     do {                                                                      \
-       if (state_tab_dbg())                                                    \
-         fprintf(stderr, "libcxxabi: " msg, __VA_ARGS__);                      \
+#  define _LIBCXXABI_TRACE_STATETAB(msg, ...) \
+     do { \
+       if (state_tab_dbg())  \
+         fprintf(stderr, "libcxxabi: " msg, __VA_ARGS__);  \
      } while (0)
-#  define _LIBCXXABI_TRACE_STATETAB0(msg)                                      \
-     do {                                                                      \
-       if (state_tab_dbg())                                                    \
-         fprintf(stderr, "libcxxabi: " msg);                                   \
+#  define _LIBCXXABI_TRACE_STATETAB0(msg)  \
+     do { \
+       if (state_tab_dbg())  \
+         fprintf(stderr, "libcxxabi: " msg); \
      } while (0)
-#  define _LIBCXXABI_TRACE_STATETAB1(msg)                                      \
-     do {                                                                      \
-       if (state_tab_dbg())                                                    \
-         fprintf(stderr, msg);                                                 \
+#  define _LIBCXXABI_TRACE_STATETAB1(msg)  \
+     do { \
+       if (state_tab_dbg())  \
+         fprintf(stderr, msg); \
      } while (0)
 
 #  define _LIBCXXABI_TRACING_STATETAB state_tab_dbg()

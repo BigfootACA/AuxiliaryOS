@@ -1371,7 +1371,7 @@ template <class... _Tp, class _Alloc>
 struct uses_allocator<tuple<_Tp...>, _Alloc> : true_type {};
 
 #    if _LIBCPP_STD_VER >= 17
-#      define _LIBCPP_NOEXCEPT_RETURN(...)                                                                             \
+#      define _LIBCPP_NOEXCEPT_RETURN(...)        \
         noexcept(noexcept(__VA_ARGS__)) { return __VA_ARGS__; }
 
 // The _LIBCPP_NOEXCEPT_RETURN macro breaks formatting.

@@ -40,7 +40,7 @@ int toupper(int c);
 
 #ifndef _LIBCPP___CXX03_CTYPE_H
 #   error <cctype> tried including <ctype.h> but didn't find libc++'s <ctype.h> header. \
-          This usually means that your header search paths are not configured properly.  \
+          This usually means that your header search paths are not configured properly. \
           The header search paths should contain the C++ Standard Library headers before \
           any C Standard Library.
 #endif

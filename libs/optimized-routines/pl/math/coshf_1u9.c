@@ -11,8 +11,8 @@
 
 #define AbsMask 0x7fffffff
 #define TinyBound 0x20000000 /* 0x1p-63: Round to 1 below this.  */
-#define SpecialBound                                                           \
-  0x42ad496c /* 0x1.5a92d8p+6: expf overflows above this, so have to use       \
+#define SpecialBound \
+  0x42ad496c /* 0x1.5a92d8p+6: expf overflows above this, so have to use \
 		special case.  */
 
 float

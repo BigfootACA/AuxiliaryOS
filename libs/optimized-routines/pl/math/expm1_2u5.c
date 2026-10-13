@@ -14,7 +14,7 @@
 #define Ln2hi 0x1.62e42fefa39efp-1
 #define Ln2lo 0x1.abc9e3b39803fp-56
 #define Shift 0x1.8p52
-#define TinyBound                                                              \
+#define TinyBound \
   0x3cc0000000000000 /* 0x1p-51, below which expm1(x) is within 2 ULP of x. */
 #define BigBound 0x1.63108c75a1937p+9  /* Above which expm1(x) overflows.  */
 #define NegBound -0x1.740bf7c0d927dp+9 /* Below which expm1(x) rounds to 1. */

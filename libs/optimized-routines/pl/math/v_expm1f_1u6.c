@@ -17,8 +17,8 @@
 #define MLn2lo v_f32 (-0x1.7f7d1cp-20f)
 #define AbsMask (0x7fffffff)
 #define One (0x3f800000)
-#define SpecialBound                                                           \
-  (0x42af5e20) /* asuint(0x1.5ebc4p+6). Largest value of x for which expm1(x)  \
+#define SpecialBound \
+  (0x42af5e20) /* asuint(0x1.5ebc4p+6). Largest value of x for which expm1(x) \
 		  should round to -1.  */
 #define TinyBound (0x34000000) /* asuint(0x1p-23).  */
 

@@ -12,9 +12,9 @@
 
 #define AbsMask 0x7fffffffffffffff
 #define Half 0x3fe0000000000000
-#define BigBound                                                               \
+#define BigBound  \
   0x4080000000000000 /* 2^9. expm1 helper overflows for large input.  */
-#define TinyBound                                                              \
+#define TinyBound \
   0x3e50000000000000 /* 2^-26, below which sinh(x) rounds to x.  */
 #define InvLn2 v_f64 (0x1.71547652b82fep0)
 #define MLn2hi v_f64 (-0x1.62e42fefa39efp-1)

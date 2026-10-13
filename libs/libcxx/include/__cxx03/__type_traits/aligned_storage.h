@@ -95,12 +95,12 @@ struct _LIBCPP_DEPRECATED_IN_CXX23 _LIBCPP_TEMPLATE_VIS aligned_storage {
   };
 };
 
-#define _CREATE_ALIGNED_STORAGE_SPECIALIZATION(n)                                                                      \
-  template <size_t _Len>                                                                                               \
-  struct _LIBCPP_DEPRECATED_IN_CXX23 _LIBCPP_TEMPLATE_VIS aligned_storage<_Len, n> {                                   \
-    struct _ALIGNAS(n) type {                                                                                          \
-      unsigned char __lx[(_Len + n - 1) / n * n];                                                                      \
-    };                                                                                                                 \
+#define _CREATE_ALIGNED_STORAGE_SPECIALIZATION(n) \
+  template <size_t _Len>                          \
+  struct _LIBCPP_DEPRECATED_IN_CXX23 _LIBCPP_TEMPLATE_VIS aligned_storage<_Len, n> { \
+    struct _ALIGNAS(n) type {                     \
+      unsigned char __lx[(_Len + n - 1) / n * n]; \
+    };                                            \
   }
 
 _CREATE_ALIGNED_STORAGE_SPECIALIZATION(0x1);

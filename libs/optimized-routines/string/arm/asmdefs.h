@@ -445,19 +445,19 @@
 	.endif
 .endm
 
-#define ENTRY_ALIGN(name, alignment)	\
-  .global name;		\
-  .type name,%function;	\
-  .align alignment;		\
-  name:			\
-  .fnstart;		\
+#define ENTRY_ALIGN(name, alignment) \
+  .global name; \
+  .type name,%function; \
+  .align alignment; \
+  name: \
+  .fnstart; \
   .cfi_startproc;
 
 #define ENTRY(name)	ENTRY_ALIGN(name, 6)
 
-#define ENTRY_ALIAS(name)	\
-  .global name;		\
-  .type name,%function;	\
+#define ENTRY_ALIAS(name) \
+  .global name; \
+  .type name,%function; \
   name:
 
 #if defined (IS_LEAF)
@@ -466,10 +466,10 @@
 # define END_UNWIND
 #endif
 
-#define END(name)	\
-  .cfi_endproc;		\
-  END_UNWIND		\
-  .fnend;		\
+#define END(name) \
+  .cfi_endproc; \
+  END_UNWIND \
+  .fnend; \
   .size name, .-name;
 
 #define L(l) .L ## l

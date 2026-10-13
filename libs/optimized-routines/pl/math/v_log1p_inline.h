@@ -14,8 +14,8 @@
 #define Ln2Hi v_f64 (0x1.62e42fefa3800p-1)
 #define Ln2Lo v_f64 (0x1.ef35793c76730p-45)
 #define HfRt2Top 0x3fe6a09e00000000 /* top32(asuint64(sqrt(2)/2)) << 32.  */
-#define OneMHfRt2Top                                                           \
-  0x00095f6200000000 /* (top32(asuint64(1)) - top32(asuint64(sqrt(2)/2)))      \
+#define OneMHfRt2Top \
+  0x00095f6200000000 /* (top32(asuint64(1)) - top32(asuint64(sqrt(2)/2)))  \
 			<< 32.  */
 #define OneTop 0x3ff
 #define BottomMask 0xffffffff
@@ -51,7 +51,7 @@ log1p_inline (v_f64_t x)
   v_f64_t cm = (x - (m - 1)) / m;
 
 #ifndef WANT_V_LOG1P_K0_SHORTCUT
-#error                                                                         \
+#error    \
   "Cannot use v_log1p_inline.h without specifying whether you need the k0 shortcut for greater accuracy close to 0"
 #elif WANT_V_LOG1P_K0_SHORTCUT
   /* Shortcut if k is 0 - set correction term to 0 and f to x. The result is

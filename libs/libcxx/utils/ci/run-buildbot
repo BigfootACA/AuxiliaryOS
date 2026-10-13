@@ -540,13 +540,13 @@ apple-configuration)
 
     step "Installing libc++ with the Apple system configuration"
     arch="$(uname -m)"
-    xcrun --sdk macosx                                              \
-        ${MONOREPO_ROOT}/libcxx/utils/ci/apple-install-libcxx.sh    \
-            --llvm-root ${MONOREPO_ROOT}                            \
-            --build-dir ${BUILD_DIR}                                \
-            --install-dir ${INSTALL_DIR}                            \
-            --symbols-dir "${BUILD_DIR}/symbols"                    \
-            --architectures "${arch}"                               \
+    xcrun --sdk macosx \
+        ${MONOREPO_ROOT}/libcxx/utils/ci/apple-install-libcxx.sh \
+            --llvm-root ${MONOREPO_ROOT} \
+            --build-dir ${BUILD_DIR} \
+            --install-dir ${INSTALL_DIR} \
+            --symbols-dir "${BUILD_DIR}/symbols" \
+            --architectures "${arch}" \
             --version "999.99"
 
     step "Running tests against Apple-configured libc++"

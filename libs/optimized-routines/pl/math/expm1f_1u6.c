@@ -15,9 +15,9 @@
 #define Ln2hi (0x1.62e4p-1f)
 #define Ln2lo (0x1.7f7d1cp-20f)
 #define AbsMask (0x7fffffff)
-#define InfLimit                                                               \
+#define InfLimit  \
   (0x1.644716p6) /* Smallest value of x for which expm1(x) overflows.  */
-#define NegLimit                                                               \
+#define NegLimit  \
   (-0x1.9bbabcp+6) /* Largest value of x for which expm1(x) rounds to 1.  */
 
 #define C(i) __expm1f_poly[i]

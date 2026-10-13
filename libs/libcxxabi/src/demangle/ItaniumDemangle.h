@@ -2635,8 +2635,8 @@ using LongDoubleLiteral = FloatLiteralImpl<long double>;
 template<typename Fn>
 void Node::visit(Fn F) const {
   switch (K) {
-#define NODE(X)                                                                \
-  case K##X:                                                                   \
+#define NODE(X) \
+  case K##X: \
     return F(static_cast<const X *>(this));
 #include "ItaniumNodes.def"
   }
@@ -2645,10 +2645,10 @@ void Node::visit(Fn F) const {
 
 /// Determine the kind of a node from its type.
 template<typename NodeT> struct NodeKind;
-#define NODE(X)                                                                \
-  template <> struct NodeKind<X> {                                             \
-    static constexpr Node::Kind Kind = Node::K##X;                             \
-    static constexpr const char *name() { return #X; }                         \
+#define NODE(X) \
+  template <> struct NodeKind<X> { \
+    static constexpr Node::Kind Kind = Node::K##X; \
+    static constexpr const char *name() { return #X; } \
   };
 #include "ItaniumNodes.def"
 

@@ -36,10 +36,10 @@ inline void __throw_bad_alloc_shim() {
 #endif
 }
 
-#define _LIBCPP_ASSERT_SHIM(expr, str)                                                                                 \
-  do {                                                                                                                 \
-    if (!expr)                                                                                                         \
-      __abort_message(str);                                                                                            \
+#define _LIBCPP_ASSERT_SHIM(expr, str)            \
+  do {                                            \
+    if (!expr)                                    \
+      __abort_message(str);                       \
   } while (false)
 
 // ------------------ BEGIN COPY ------------------

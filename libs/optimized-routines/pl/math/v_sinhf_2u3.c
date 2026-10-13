@@ -15,9 +15,9 @@
 
 #define AbsMask 0x7fffffff
 #define Half 0x3f000000
-#define BigBound                                                               \
+#define BigBound  \
   0x42b0c0a7 /* 0x1.61814ep+6, above which expm1f helper overflows.  */
-#define TinyBound                                                              \
+#define TinyBound \
   0x2fb504f4 /* 0x1.6a09e8p-32, below which expm1f underflows.  */
 
 static NOINLINE VPCS_ATTR v_f32_t

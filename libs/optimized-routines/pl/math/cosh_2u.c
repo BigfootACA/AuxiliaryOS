@@ -10,7 +10,7 @@
 #include "pl_test.h"
 
 #define AbsMask 0x7fffffffffffffff
-#define SpecialBound                                                           \
+#define SpecialBound \
   0x40861da04cbafe44 /* 0x1.61da04cbafe44p+9, above which exp overflows.  */
 
 double
