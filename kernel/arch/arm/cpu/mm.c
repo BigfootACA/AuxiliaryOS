@@ -15,10 +15,10 @@
 #include<stdint.h>
 #include<limits.h>
 #include<platform.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
 #include<mmu.h>
 
 #define ARM_TTBCR_EPD0 BIT(7)

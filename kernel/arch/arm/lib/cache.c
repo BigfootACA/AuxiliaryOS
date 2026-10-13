@@ -10,7 +10,7 @@
 #include<assert.h>
 #include<stdint.h>
 #include<platform.h>
-#include<kernel/cache.h>
+#include<kernel/mm/cache.h>
 
 typedef void(*line_op)(uintn_t);
 

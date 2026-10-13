@@ -1,5 +1,5 @@
 #include<asm.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 DECL_ASM_FUNC(__ucmpdi2)
 	stmfd sp!, {r4, r5, r8, lr}

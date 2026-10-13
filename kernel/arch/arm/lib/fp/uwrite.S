@@ -1,5 +1,5 @@
 #include<asm.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 DECL_ASM_FUNC(__aeabi_uwrite4)
 	mov r2, r0, lsr #8

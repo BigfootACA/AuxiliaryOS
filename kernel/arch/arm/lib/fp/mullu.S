@@ -1,5 +1,5 @@
 #include<asm.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 DECL_ASM_FUNC(__ARM_ll_mullu)
 	mov r3, #0

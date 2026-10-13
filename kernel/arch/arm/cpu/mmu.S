@@ -8,8 +8,8 @@
 
 #include<defines.h>
 #include<asm.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 .balign 0x1000
 .section .mmu.data,"aw"

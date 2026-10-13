@@ -1,5 +1,5 @@
 #include<asm.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 .syntax unified
 

@@ -21,15 +21,15 @@
 #include<list.h>
 #include<platform.h>
 #include<context.h>
-#include<kernel/log.h>
-#include<kernel/context.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/fault.h>
-#include<kernel/task.h>
-#include<kernel/signal.h>
-#include<kernel/irq.h>
-#include<kernel/syscall.h>
+#include<kernel/core/log.h>
+#include<kernel/task/context.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/fault.h>
+#include<kernel/task/task.h>
+#include<kernel/task/signal.h>
+#include<kernel/core/irq.h>
+#include<kernel/task/syscall.h>
 #include"exception.h"
 
 static_assert(ARCH_ARM==ARM_EXC_ARCH,"ARM architecture tag mismatch");
@@ -121,7 +121,7 @@ static bool user_fault(uint32_t vector,cpu_context*ctx){
 		default:return false;
 	}
 	log_error(
-		"task %"FMT_64" (%s) took %s at 0x%08"FMT_H32" accessing 0x%08"FMT_H32,
+		"task %"FMT_32" (%s) took %s at 0x%08"FMT_H32" accessing 0x%08"FMT_H32,
 		t->pid,t->name?:"(unnamed)",exception_name(vector),cpu->pc,cpu->far
 	);
 	signal_raise(sig,code,vector==ARM_EXC_UNDEFINED?cpu->pc:cpu->far);
@@ -157,6 +157,7 @@ static void exception_exit_to_user(cpu_context*ctx){
 		schedule();
 	}
 	signal_deliver(ctx);
+	signal_restore_deferred_mask(task_current());
 }
 
 void arm_exception_handler(uint32_t vector,cpu_context*ctx){

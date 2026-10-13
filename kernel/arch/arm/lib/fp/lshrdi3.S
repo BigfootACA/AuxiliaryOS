@@ -1,5 +1,5 @@
 #include<asm.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 DECL_ASM_FUNC(__lshrdi3)
 	cmp r2, #31

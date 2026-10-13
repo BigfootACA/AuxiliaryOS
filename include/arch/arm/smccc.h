@@ -9,6 +9,9 @@
 
 #ifndef _ARM_SMCCC_H
 #define _ARM_SMCCC_H
+
+#include<stdint.h>
+
 #define ARM_SMCCC_TYPE_SHIFT         31
 #define ARM_SMCCC_CALL_CONV_SHIFT    30
 #define ARM_SMCCC_OWNER_SHIFT        24
@@ -17,6 +20,7 @@
 #define ARM_SMCCC_STD_CALL           0U
 #define ARM_SMCCC_FAST_CALL          1U
 #define ARM_SMCCC_SMC_32             0U
+#define ARM_SMCCC_SMC_64             1U
 #define ARM_SMCCC_CALL_VAL(type,conv,owner,func) \
 	(((type)<<ARM_SMCCC_TYPE_SHIFT)|((conv)<<ARM_SMCCC_CALL_CONV_SHIFT)|\
 	(((owner)&ARM_SMCCC_OWNER_MASK)<<ARM_SMCCC_OWNER_SHIFT)|\
@@ -31,6 +35,16 @@
 #define ARM_SMCCC_ARCH_SOC_ID \
 	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,0,2)
 #define ARM_SMCCC_QUIRK_NONE         0
+#define ARM_SMCCC_QUIRK_QCOM_A6      1
+#define ARM_SMCCC_OWNER_ARCH         0
+#define ARM_SMCCC_OWNER_CPU          1
+#define ARM_SMCCC_OWNER_SIP          2
+#define ARM_SMCCC_OWNER_OEM          3
+#define ARM_SMCCC_OWNER_STANDARD     4
+#define ARM_SMCCC_OWNER_STANDARD_HYP 5
+#define ARM_SMCCC_OWNER_VENDOR_HYP   6
+#define ARM_SMCCC_OWNER_TRUSTED_APP  48
+#define ARM_SMCCC_OWNER_TRUSTED_OS   50
 #define SMCCC_RET_SUCCESS            0
 #define SMCCC_RET_NOT_SUPPORTED      -1
 #define SMCCC_RET_NOT_REQUIRED       -2
@@ -46,8 +60,18 @@ typedef enum arm_smccc_ret{
 typedef struct arm_smccc_res arm_smccc_res;
 typedef struct arm_smccc_quirk arm_smccc_quirk;
 
-struct arm_smccc_res{uint32_t a0,a1,a2,a3;};
-struct arm_smccc_quirk{int id;union{uint32_t a6;}state;};
+struct arm_smccc_res{
+	uint32_t a0;
+	uint32_t a1;
+	uint32_t a2;
+	uint32_t a3;
+};
+struct arm_smccc_quirk{
+	int id;
+	union{
+		uint32_t a6;
+	}state;
+};
 
 extern void __arm_smccc_smc(
 	uint32_t a0,uint32_t a1,uint32_t a2,uint32_t a3,
@@ -60,6 +84,7 @@ extern void __arm_smccc_hvc(
 	arm_smccc_res*res,arm_smccc_quirk*quirk
 );
 #define arm_smccc_smc(...) __arm_smccc_smc(__VA_ARGS__,(arm_smccc_quirk*)0)
+#define arm_smccc_smc_quirk(...) __arm_smccc_smc(__VA_ARGS__)
 #define arm_smccc_hvc(...) __arm_smccc_hvc(__VA_ARGS__,(arm_smccc_quirk*)0)
 
 #if defined(HAVE_arm_call_method)

@@ -1,5 +1,5 @@
 #include<asm.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 DECL_ASM_FUNC(__ffssi2)
 	cmp r0, #0

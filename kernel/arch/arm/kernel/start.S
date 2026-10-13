@@ -10,8 +10,8 @@
 
 #include<defines.h>
 #include<asm.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 .section .setup.data,"aw"
 DECL_ASM_VAR32(fdt_phy_address,0)

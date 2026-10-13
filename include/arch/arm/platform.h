@@ -29,6 +29,8 @@ extern uintn_t arm_read_daif(void);
 extern void arm_write_daif(uintn_t value);
 extern uintn_t arm_read_tpidr_kernel(void);
 extern void arm_write_tpidr_kernel(uintn_t value);
+extern uintn_t arm_read_tpidr(void);
+extern void arm_write_tpidr(uintn_t value);
 extern uintn_t arm_read_cache_info(void);
 extern uint32_t arm_read_sctlr(void);
 extern void arm_write_sctlr(uint32_t value);

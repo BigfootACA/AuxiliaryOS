@@ -4,6 +4,11 @@
 
 #ifndef _ARM_MMU_H
 #define _ARM_MMU_H
+#include <defines.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <kernel/mm/memory.h>
 #if PAGE_SIZE==0x1000
 #define VIRT_ADDR_LEVEL 9
 #endif

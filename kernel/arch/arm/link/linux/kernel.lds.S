@@ -1,8 +1,8 @@
 #include<defines.h>
 #include<asm.h>
 #include<limits.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 OUTPUT_ARCH(arm)
 ENTRY(kernel_entry)

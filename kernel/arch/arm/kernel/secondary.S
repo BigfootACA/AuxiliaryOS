@@ -8,7 +8,7 @@
  *
  */
 
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 .section .text,"ax"
 

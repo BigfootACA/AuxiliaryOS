@@ -7,7 +7,7 @@
  * ARM32 SMCCC calls
  */
 
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 .macro SMCCC_CALL instruction
 	push {r4-r8, lr}

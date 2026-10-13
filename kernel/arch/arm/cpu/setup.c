@@ -15,12 +15,12 @@
 #include<implement.h>
 #include<platform.h>
 #include<context.h>
-#include<kernel/log.h>
-#include<kernel/context.h>
-#include<kernel/kernel.h>
-#include<kernel/driver.h>
-#include<kernel/irq.h>
-#include<kernel/timer.h>
+#include<kernel/core/log.h>
+#include<kernel/task/context.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
+#include<kernel/time/timer.h>
 
 #define ARM_MODE_SVC U(0x13)
 
@@ -40,10 +40,6 @@ void arch_early_setup(void){
 
 void arch_cpu_setup(void){
 	device_probe_type(DRIVER_INTC);
-	if(unlikely(!irq_is_ready()))log_warn(
-		"no interrupt controller found, "
-		"scheduling stays cooperative"
-	);
 	device_probe_type(DRIVER_TIMER);
 	arch_timer_irq_init();
 	if(irq_is_ready())arm_enable_irq();

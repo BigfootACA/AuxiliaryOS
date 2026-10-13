@@ -17,9 +17,9 @@
 #include<limits.h>
 #include<platform.h>
 #include<context.h>
-#include<kernel/kernel.h>
-#include<kernel/context.h>
-#include<kernel/debugging.h>
+#include<kernel/core/kernel.h>
+#include<kernel/task/context.h>
+#include<kernel/core/debugging.h>
 
 typedef struct stack_frame stack_frame;
 struct stack_frame{

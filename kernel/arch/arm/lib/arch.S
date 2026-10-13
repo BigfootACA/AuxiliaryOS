@@ -1,5 +1,5 @@
 #include<asm.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 DECL_ASM_FUNC(cpu_relax)
 	yield
@@ -89,6 +89,19 @@ DECL_ASM_FUNC(arm_write_tpidr_kernel)
 	isb
 	bx lr
 END_ASM_FUNC(arm_write_tpidr_kernel)
+
+/* TPIDRURW is the Linux userspace thread pointer register. */
+DECL_ASM_FUNC(arm_read_tpidr)
+	mrc p15, 0, r0, c13, c0, 2
+	isb
+	bx lr
+END_ASM_FUNC(arm_read_tpidr)
+
+DECL_ASM_FUNC(arm_write_tpidr)
+	mcr p15, 0, r0, c13, c0, 2
+	isb
+	bx lr
+END_ASM_FUNC(arm_write_tpidr)
 
 DECL_ASM_FUNC(arm_enable_vfp)
 	mrc p15, 0, r0, c1, c0, 2

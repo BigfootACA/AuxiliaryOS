@@ -19,9 +19,9 @@
 #include<string.h>
 #include<list.h>
 #include<context.h>
-#include<kernel/kernel.h>
-#include<kernel/context.h>
-#include<kernel/task.h>
+#include<kernel/core/kernel.h>
+#include<kernel/task/context.h>
+#include<kernel/task/task.h>
 #include<platform.h>
 
 static_assert(offsetof(cpu_context,arm)==CTX_OFF_ARM,"cpu_context.arm offset mismatch");
@@ -47,6 +47,10 @@ uintn_t arch_task_irq_flags(const cpu_context*ctx){
 
 uintn_t arch_task_context_sp(const cpu_context*ctx){
 	return ctx?(uintn_t)ctx->arm.sp:0;
+}
+
+void arch_task_switch_user_tls(const task*t){
+	arm_write_tpidr(t&&t->scope==TASK_USER?t->user_tls:0);
 }
 
 int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg){

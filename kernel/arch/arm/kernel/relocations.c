@@ -13,7 +13,7 @@
 #include<stdint.h>
 #include<limits.h>
 #include<elf.h>
-#include<kernel/kernel.h>
+#include<kernel/core/kernel.h>
 
 static cdecl_attr_no_stack_chk noreturn void bad_reloc(void){
 	arch_set_boot_status(BOOT_STATUS_UNKNOWN_RELOC);

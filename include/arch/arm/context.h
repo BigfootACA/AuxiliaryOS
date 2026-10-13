@@ -40,12 +40,20 @@ typedef struct cpu_context_arm cpu_context_arm;
 typedef struct cpu_context_arm cpu_context_arm32;
 typedef struct cpu_context_arm cpu_context_aarch32;
 
-#if defined(HAVE_uint32_t)&&defined(static_assert)
+#if defined(HAVE_uint32_t)
 struct cpu_context_arm{
 	union{
 		struct{
-			uint32_t r0,r1,r2,r3,r4;
-			uint32_t r5,r6,r7,r8,r9;
+				uint32_t r0;
+				uint32_t r1;
+				uint32_t r2;
+				uint32_t r3;
+				uint32_t r4;
+				uint32_t r5;
+				uint32_t r6;
+				uint32_t r7;
+				uint32_t r8;
+				uint32_t r9;
 			uint32_t r10;
 			union{
 				uint32_t r11;
@@ -80,17 +88,17 @@ struct cpu_context_arm{
 };
 #define HAVE_cpu_context_arm
 
-static_assert(sizeof(cpu_context_arm)==0x50,"cpu_context_arm size mismatch");
+_Static_assert(sizeof(cpu_context_arm)==0x50,"cpu_context_arm size mismatch");
 #if defined(offsetof)
-static_assert(offsetof(cpu_context_arm,gregs)==0x00,"cpu_context_arm.gregs offset mismatch");
-static_assert(offsetof(cpu_context_arm,r11)==0x2c,"cpu_context_arm.r11 offset mismatch");
-static_assert(offsetof(cpu_context_arm,sp)==0x34,"cpu_context_arm.sp offset mismatch");
-static_assert(offsetof(cpu_context_arm,lr)==0x38,"cpu_context_arm.lr offset mismatch");
-static_assert(offsetof(cpu_context_arm,pc)==0x3c,"cpu_context_arm.pc offset mismatch");
-static_assert(offsetof(cpu_context_arm,cpsr)==0x40,"cpu_context_arm.cpsr offset mismatch");
-static_assert(offsetof(cpu_context_arm,far)==0x44,"cpu_context_arm.far offset mismatch");
-static_assert(offsetof(cpu_context_arm,fsr)==0x48,"cpu_context_arm.fsr offset mismatch");
-static_assert(offsetof(cpu_context_arm,vector)==0x4c,"cpu_context_arm.vector offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,gregs)==0x00,"cpu_context_arm.gregs offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,r11)==0x2c,"cpu_context_arm.r11 offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,sp)==0x34,"cpu_context_arm.sp offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,lr)==0x38,"cpu_context_arm.lr offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,pc)==0x3c,"cpu_context_arm.pc offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,cpsr)==0x40,"cpu_context_arm.cpsr offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,far)==0x44,"cpu_context_arm.far offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,fsr)==0x48,"cpu_context_arm.fsr offset mismatch");
+_Static_assert(offsetof(cpu_context_arm,vector)==0x4c,"cpu_context_arm.vector offset mismatch");
 #endif
 #endif
 #endif

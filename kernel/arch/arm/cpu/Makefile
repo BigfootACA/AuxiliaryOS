@@ -1,4 +1,3 @@
-target-kernel-arch-arm-cpu += $(O)/kernel/arch/arm/cpu/timer.c.o
 target-kernel-arch-arm-cpu += $(O)/kernel/arch/arm/cpu/setup.c.o
 target-kernel-arch-arm-cpu += $(O)/kernel/arch/arm/cpu/mmu-table.c.o
 target-kernel-arch-arm-cpu += $(O)/kernel/arch/arm/cpu/mmu.c.o

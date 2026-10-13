@@ -9,7 +9,7 @@
  */
 
 #include<defines.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 #include<context.h>
 
 .section .text,"ax"

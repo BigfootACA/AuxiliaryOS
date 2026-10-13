@@ -17,12 +17,12 @@
 #include<limits.h>
 #include<list.h>
 #include<platform.h>
-#include<kernel/log.h>
-#include<kernel/cache.h>
-#include<kernel/spinlock.h>
-#include<kernel/memory.h>
-#include<kernel/kernel.h>
-#include<kernel/page.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/cache.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/kernel.h>
+#include<kernel/mm/page.h>
 #include<mmu.h>
 
 static spinlock mmu_tbl_lock=spinlock_initiator;
@@ -90,8 +90,10 @@ static mmu_table*mmu_alloc_tbl_noreclaim(void){
 	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
 		ret=page_to_virt(p);
 	if(!ret)ret=mmu_alloc_pool_tbl();
-	if(!ret&&likely(mm_slab_is_ready())&&
-	   (p=alloc_pages_flags(0,MM_ALLOC_RESERVE)))ret=page_to_virt(p);
+	if(!ret&&likely(mm_slab_is_ready())){
+		p=alloc_pages_flags(0,MM_ALLOC_RESERVE);
+		if(p)ret=page_to_virt(p);
+	}
 	if(!ret)return NULL;
 	memzero(ret,PAGE_SIZE);
 	return ret;
@@ -102,11 +104,10 @@ mmu_table*mmu_alloc_tbl(void){
 	mmu_table*ret=mmu_alloc_tbl_noreclaim();
 	if(ret)return ret;
 	/* Root-table callers may reclaim after non-blocking sources are exhausted. */
-	if(likely(mm_slab_is_ready())&&
-	   (p=alloc_pages_flags(
-		0,MM_ALLOC_RECLAIM|MM_ALLOC_OOM|MM_ALLOC_RESERVE
-	   )))
-		ret=page_to_virt(p);
+	if(likely(mm_slab_is_ready())){
+		p=alloc_pages_flags(0,MM_ALLOC_RECLAIM|MM_ALLOC_OOM|MM_ALLOC_RESERVE);
+		if(p)ret=page_to_virt(p);
+	}
 	if(unlikely(!ret))EPRET(ENOMEM);
 	memzero(ret,PAGE_SIZE);
 	return ret;
@@ -348,7 +349,7 @@ static int map_level(
 			old.value=desc->value,update=true;
 		mmu_item_set_block(desc,level,*phys,template);
 		if(update)mmu_free_subtree(old,level);
-		*phys+=block,virt->address+=block,*len-=block;
+	 *phys+=block,virt->address+=block,*len-=block;
 		RET(0);
 	}
 	if(level>=MMU_LAST_LEVEL)RET(ERANGE);
@@ -447,7 +448,7 @@ static int unmap_level(
 	}
 	if(*len<block)RET(EFAULT);
 	mmu_free_item_rec(desc,level);
-	*len-=block,virt->address+=block;
+ *len-=block,virt->address+=block;
 	RET(0);
 }
 

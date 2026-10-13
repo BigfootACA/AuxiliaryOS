@@ -17,11 +17,11 @@
 #include<limits.h>
 #include<platform.h>
 #include<readable.h>
-#include<kernel/log.h>
-#include<kernel/cache.h>
-#include<kernel/memory.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/cache.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
 #include<mmu.h>
 
 #define ARM_LPAE_TTBCR U(0xB5013501)
