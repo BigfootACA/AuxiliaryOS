@@ -21,10 +21,10 @@
 #include<stdio.h>
 #include<platform.h>
 // sections.h has to come first, initdata.h only defines INITDATA with it
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/syscall.h>
-#include<kernel/signal.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+#include<kernel/task/signal.h>
 
 extern intn_t signal_sys_rt_sigreturn(void);
 
@@ -106,17 +106,21 @@ static intn_t sys_rt_sigaction(uintn_t sig,uintn_t act,uintn_t old,uintn_t size,
 		if(mm_copy_from_user(mm,&user_in,act,sizeof(user_in))!=0)return -EFAULT;
 		sigaction_from_user(&in,&user_in);
 	}
-	spinlock_lock(&s->lock);
-	out=s->action[sig-1];
+	spinlock_lock(&s->handlers->lock);
+	out=s->handlers->action[sig-1];
 	if(act){
-		s->action[sig-1]=in;
+		s->handlers->action[sig-1]=in;
 		// SIGKILL and SIGSTOP are already excluded above
-		s->action[sig-1].mask&=~(sigmask(SIGKILL)|sigmask(SIGSTOP));
-		if(in.handler==SIG_IGN||
-		   (in.handler==SIG_DFL&&signal_default_is_ignore((int)sig)))
-			s->pending&=~sigmask(sig);
+		s->handlers->action[sig-1].mask&=
+			~(sigmask(SIGKILL)|sigmask(SIGSTOP));
 	}
-	spinlock_unlock(&s->lock);
+	spinlock_unlock(&s->handlers->lock);
+	if(act&&(in.handler==SIG_IGN||
+	(in.handler==SIG_DFL&&signal_default_is_ignore((int)sig)))){
+		spinlock_lock(&s->lock);
+		s->pending&=~sigmask(sig);
+		spinlock_unlock(&s->lock);
+	}
 	if(old){
 		sigaction_to_user(&user_out,&out);
 		if(mm_copy_to_user(mm,old,&user_out,sizeof(user_out))!=0)return -EFAULT;
@@ -162,9 +166,9 @@ static intn_t sys_rt_sigpending(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 	if(!(mm=syscall_mm()))return -EFAULT;
 	spinlock_lock(&s->lock);
 	/*
-	 * Only the blocked ones. Anything unblocked would have been delivered
-	 * on the way out of the kernel and so is never observable here.
-	 */
+	* Only the blocked ones. Anything unblocked would have been delivered
+	* on the way out of the kernel and so is never observable here.
+	*/
 	out=s->pending&s->blocked;
 	spinlock_unlock(&s->lock);
 	if(set&&mm_copy_to_user(mm,set,&out,sizeof(out))!=0)return -EFAULT;
@@ -172,9 +176,9 @@ static intn_t sys_rt_sigpending(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 }
 
 /*
- * Replace the blocked mask, wait for a signal, put the old mask back. The
- * mask is restored before returning, so the handler that woke us has already
- * run by then, which is what makes the sequence race free.
+ * Replace the blocked mask and wait for a signal. Restoration is deferred to
+ * the return-to-userspace path so the signal that woke us is selected with the
+ * temporary mask while its handler frame records the original mask.
  */
 static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	mm_struct*mm;
@@ -192,9 +196,7 @@ static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 	spinlock_unlock(&s->lock);
 	// an interruptible sleep with no deadline, woken by signal_send
 	while(!signal_pending(t))task_sleep_interruptible();
-	spinlock_lock(&s->lock);
-	s->blocked=saved;
-	spinlock_unlock(&s->lock);
+	signal_defer_mask_restore(t,saved);
 	// always, even though a signal did arrive: that is what POSIX says
 	return -EINTR;
 }
@@ -227,14 +229,30 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 	return r==0?0:-r;
 }
 
-// one task is one process here, so a thread id is a pid
 static intn_t sys_tkill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
-	return sys_kill(pid,sig,a2,a3,a4,a5);
+	int r;
+	task*target;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
+	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
+	if(sig==0)r=0;
+	else r=signal_send(target,(int)sig,SI_USER,0);
+	task_put(target);
+	return r==0?0:-r;
 }
 
 static intn_t sys_tgkill(uintn_t tgid,uintn_t pid,uintn_t sig,uintn_t a3,uintn_t a4,uintn_t a5){
-	(void)tgid;
-	return sys_kill(pid,sig,a3,a4,a5,0);
+	int r;
+	task*target;
+	(void)a3;(void)a4;(void)a5;
+	if((intn_t)tgid<=0||(intn_t)pid<=0||(intn_t)sig<0||sig>NSIG)
+		return -EINVAL;
+	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
+	if(target->tgid!=(pid_t)tgid)r=ESRCH;
+	else if(sig==0)r=0;
+	else r=signal_send(target,(int)sig,SI_USER,0);
+	task_put(target);
+	return r==0?0:-r;
 }
 
 static intn_t sys_rt_sigreturn(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){

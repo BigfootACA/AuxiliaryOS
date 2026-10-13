@@ -1,0 +1,192 @@
+#include"signal-private.h"
+#if defined(HAVE_cpu_context_aarch64)
+#include"frame-aarch64.h"
+#elif defined(HAVE_cpu_context_arm)
+#include"frame-arm.h"
+#endif
+
+/*
+ * The signal trampoline page.
+ *
+ * Linux returns from a handler through a small userspace stub. There is no
+ * vDSO here, so every address space gets one page of its own holding the two
+ * architecture-specific instructions. A program that sets SA_RESTORER gets
+ * its own stub used instead.
+ */
+int signal_setup_mm(mm_struct*mm){
+	int r;
+	if(unlikely(!mm))RET(EINVAL);
+	/*
+	 * Mapped writable only long enough to place the code in it. The
+	 * region ends up read and execute, so a process cannot rewrite its
+	 * own return path into something else.
+	 */
+	r=mm_map_area(mm,SIGPAGE_ADDR,PAGE_SIZE,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0);
+	if(unlikely(r!=0))RET(r);
+	r=mm_write_user(mm,SIGPAGE_ADDR,signal_sigtramp,sizeof(signal_sigtramp));
+	if(unlikely(r!=0))RET(r);
+	r=mm_protect_area(mm,SIGPAGE_ADDR,PAGE_SIZE,VM_READ|VM_EXEC);
+	if(unlikely(r!=0))RET(r);
+	return 0;
+}
+
+// the lowest numbered deliverable signal, 0 when there is none
+static int signal_next(signal_state*s){
+	int i;
+	uint64_t ready=s->pending&~s->blocked;
+	if(!ready)return 0;
+	for(i=1;i<=NSIG;i++)if(ready&sigmask(i))return i;
+	return 0;
+}
+
+/*
+ * Terminate the process because nothing caught the signal. The exit code
+ * follows the shell convention of 128 plus the signal number, since there is
+ * no wait4 here to report it properly.
+ */
+static noreturn void signal_terminate(int sig){
+	task*t=task_current();
+	log_level level=LOG_VERBOSE;
+	switch(sig){
+		case SIGILL:
+		case SIGABRT:
+		case SIGBUS:
+		case SIGFPE:
+		case SIGSEGV:
+		case SIGSYS:
+			level=LOG_DEBUG;
+			break;
+	}
+	log_printf(
+		level,"task %"FMT_64" (%s) killed by signal %d",
+		(int64_t)(t?t->pid:0),t&&t->name?t->name:"(unnamed)",sig
+	);
+	task_exit_signal(sig);
+}
+
+bool signal_deliver(cpu_context*ctx){
+	int sig;
+	uint64_t handler,flags,restorer,action_mask,newmask,oldmask;
+	uintn_t sp,frame_addr;
+	struct rt_sigframe*f;
+	struct k_siginfo info;
+	signal_state*s;
+	task*t=task_current();
+	if(unlikely(!ctx||!signal_context_supported(ctx)||!t||!t->mm||!(s=t->signals)))return false;
+	spinlock_lock(&s->lock);
+	if(!(sig=signal_next(s))){
+		spinlock_unlock(&s->lock);
+		return false;
+	}
+	s->pending&=~sigmask(sig);
+	oldmask=s->restore_blocked?s->saved_blocked:s->blocked;
+	s->saved_blocked=0;
+	s->restore_blocked=false;
+	info=s->info[sig-1];
+	spinlock_unlock(&s->lock);
+	spinlock_lock(&s->handlers->lock);
+	handler=s->handlers->action[sig-1].handler;
+	flags=s->handlers->action[sig-1].flags;
+	restorer=s->handlers->action[sig-1].restorer;
+	action_mask=s->handlers->action[sig-1].mask;
+	// a one shot handler reverts before it runs, not after
+	if(has_bit(flags,SA_RESETHAND)&&handler!=SIG_DFL&&handler!=SIG_IGN)
+		s->handlers->action[sig-1].handler=SIG_DFL;
+	spinlock_unlock(&s->handlers->lock);
+	newmask=oldmask|action_mask;
+	if(!has_bit(flags,SA_NODEFER))newmask|=sigmask(sig);
+	if(handler==SIG_IGN){
+		spinlock_lock(&s->lock);
+		s->blocked=oldmask;
+		spinlock_unlock(&s->lock);
+		return true;
+	}
+	if(handler==SIG_DFL){
+		spinlock_lock(&s->lock);
+		s->blocked=oldmask;
+		spinlock_unlock(&s->lock);
+		if(signal_default_is_ignore(sig))return true;
+		if(sig==SIGSTOP||sig==SIGTSTP||sig==SIGTTIN||sig==SIGTTOU){
+			task_stop_current(sig);
+			/* A signal may have arrived while this task was stopped. */
+			if(signal_pending(task_current()))signal_deliver(ctx);
+			return true;
+		}
+		signal_terminate(sig);
+	}
+	spinlock_lock(&s->lock);
+	s->blocked=newmask;
+	spinlock_unlock(&s->lock);
+	/*
+	 * The frame is built in kernel memory and copied out in one go. Keep it
+	 * off the kernel stack: the AArch64 frame in particular is several KiB.
+	 */
+	f=zalloc(sizeof(struct rt_sigframe));
+	if(unlikely(!f)){
+		log_error("cannot allocate a signal frame for %d",sig);
+		signal_terminate(sig);
+	}
+	f->info=info;
+	signal_frame_save(f,ctx,oldmask);
+#if defined(HAVE_cpu_context_arm)
+	memcpy(f->retcode,signal_sigtramp,sizeof(signal_sigtramp));
+#endif
+	// the frame goes below the interrupted stack pointer, ABI aligned
+	sp=signal_context_sp(ctx);
+	frame_addr=round_down(sp-sizeof(struct rt_sigframe),SIGNAL_FRAME_ALIGNMENT);
+	if(unlikely(mm_copy_to_user(t->mm,frame_addr,f,sizeof(struct rt_sigframe))!=0)){
+		free(f);
+		/*
+		 * The stack is unusable, so there is nowhere to run a handler.
+		 * This is what SIGSEGV on an overflowed stack looks like.
+		 */
+		log_warn("cannot place a signal frame at 0x%"FMT_HN,frame_addr);
+		signal_terminate(SIGSEGV);
+	}
+	free(f);
+	/* Install the ABI argument registers and the handler return address. */
+	signal_context_enter(
+		ctx,frame_addr,sig,handler,
+		(uintn_t)(has_bit(flags,SA_RESTORER)&&restorer?restorer:SIGPAGE_ADDR)
+	);
+	return true;
+}
+
+/*
+ * rt_sigreturn.
+ *
+ * Deliberately not registered through the normal syscall table: it has to
+ * return the syscall-result register it restored, and the dispatcher writes
+ * its return value back into that same register afterwards. Returning the
+ * restored value makes that store a no-op, just as Linux does.
+ */
+intn_t signal_sys_rt_sigreturn(void){
+	struct rt_sigframe*f;
+	signal_state*s;
+	uintn_t sp;
+	intn_t ret;
+	task*t=task_current();
+	if(unlikely(!t||!t->mm||!(s=t->signals)||!t->trap_ctx))return -EFAULT;
+	if(unlikely(!signal_context_supported(t->trap_ctx)))return -EFAULT;
+	sp=signal_context_sp(t->trap_ctx);
+	// a stack pointer that violates the ABI alignment cannot name our frame
+	if(unlikely(sp%SIGNAL_FRAME_ALIGNMENT)){
+		log_warn("misaligned signal frame at 0x%"FMT_HN,sp);
+		signal_terminate(SIGSEGV);
+	}
+	f=zalloc(sizeof(struct rt_sigframe));
+	if(unlikely(!f))return -ENOMEM;
+	if(unlikely(mm_copy_from_user(t->mm,f,sp,sizeof(struct rt_sigframe))!=0)){
+		free(f);
+		log_warn("cannot read the signal frame at 0x%"FMT_HN,sp);
+		signal_terminate(SIGSEGV);
+	}
+	signal_frame_restore(f,t->trap_ctx);
+	spinlock_lock(&s->lock);
+	// SIGKILL and SIGSTOP cannot be blocked, whatever the frame says
+	s->blocked=f->uc.uc_sigmask&~(sigmask(SIGKILL)|sigmask(SIGSTOP));
+	spinlock_unlock(&s->lock);
+	ret=signal_context_return_value(t->trap_ctx);
+	free(f);
+	return ret;
+}

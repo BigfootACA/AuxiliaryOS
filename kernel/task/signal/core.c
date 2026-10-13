@@ -1,0 +1,280 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Signal state, posting and default actions
+ *
+ * Delivery into a user handler lives in the same file, further down; this
+ * half is what a signal is before anyone catches it.
+ *
+ */
+
+#include"signal-private.h"
+
+static spinlock signal_handlers_ref_lock=spinlock_initiator;
+
+static signal_handlers*signal_handlers_new(void){
+	signal_handlers*h;
+	if(unlikely(!(h=zalloc(sizeof(*h)))))return NULL;
+	h->lock=(spinlock)spinlock_initiator;
+	h->refs=1;
+	return h;
+}
+
+static signal_handlers*signal_handlers_ref(signal_handlers*h){
+	if(unlikely(!h))return NULL;
+	spinlock_lock(&signal_handlers_ref_lock);
+	if(likely(h->refs>0))h->refs++;
+	else h=NULL;
+	spinlock_unlock(&signal_handlers_ref_lock);
+	return h;
+}
+
+static void signal_handlers_unref(signal_handlers*h){
+	bool release=false;
+	if(unlikely(!h))return;
+	spinlock_lock(&signal_handlers_ref_lock);
+	if(likely(h->refs>0))release=--h->refs==0;
+	spinlock_unlock(&signal_handlers_ref_lock);
+	if(release)free(h);
+}
+
+signal_state*signal_state_new(void){
+	signal_state*s;
+	if(unlikely(!(s=zalloc(sizeof(signal_state)))))EPRET(ENOMEM);
+	s->lock=(spinlock)spinlock_initiator;
+	if(unlikely(!(s->handlers=signal_handlers_new()))){
+		free(s);
+		EPRET(ENOMEM);
+	}
+	// every action starts at SIG_DFL, which zalloc already gave us
+	return s;
+}
+
+/*
+ * fork inherits the handlers and the blocked mask but not the pending set:
+ * a signal sent to the parent was sent to the parent.
+ */
+signal_state*signal_state_clone(signal_state*src){
+	signal_state*s;
+	if(unlikely(!src))return signal_state_new();
+	if(unlikely(!(s=signal_state_new())))return NULL;
+	spinlock_lock(&src->handlers->lock);
+	memcpy(
+		s->handlers->action,src->handlers->action,
+		sizeof(s->handlers->action));
+	spinlock_unlock(&src->handlers->lock);
+	spinlock_lock(&src->lock);
+	s->blocked=src->blocked;
+	spinlock_unlock(&src->lock);
+	return s;
+}
+
+signal_state*signal_state_share_handlers(signal_state*src){
+	signal_state*s;
+	signal_handlers*h;
+	if(unlikely(!src))return signal_state_new();
+	if(unlikely(!(s=signal_state_new())))return NULL;
+	if(unlikely(!(h=signal_handlers_ref(src->handlers)))){
+		signal_state_free(s);
+		EPRET(ESRCH);
+	}
+	signal_handlers_unref(s->handlers);
+	s->handlers=h;
+	spinlock_lock(&src->lock);
+	s->blocked=src->blocked;
+	spinlock_unlock(&src->lock);
+	return s;
+}
+
+void signal_state_free(signal_state*s){
+	if(unlikely(!s))return;
+	signal_handlers_unref(s->handlers);
+	free(s);
+}
+
+void signal_state_exec(signal_state*s){
+	int i;
+	if(unlikely(!s))return;
+	spinlock_lock(&s->handlers->lock);
+	/*
+	* exec replaces caught dispositions with SIG_DFL, but it does not
+	* discard pending signals (or the siginfo which belongs to them).  In
+	* particular, a SIGKILL posted while this task is entering the new image
+	* must still be delivered after exec completes.
+	*/
+	for(i=0;i<NSIG;i++){
+		if(s->handlers->action[i].handler==SIG_IGN)continue;
+		memzero(&s->handlers->action[i],sizeof(s->handlers->action[i]));
+	}
+	spinlock_unlock(&s->handlers->lock);
+}
+
+/*
+ * What happens to a signal nobody installed a handler for. Only two outcomes
+ * are implemented: ignore it, or terminate the process. Stop and continue
+ * would need job control, which needs a session and a controlling terminal,
+ * and neither exists.
+ */
+bool signal_default_is_ignore(int sig){
+	switch(sig){
+		case SIGCHLD:
+		case SIGURG:
+		case SIGWINCH:
+		case SIGCONT:
+			return true;
+		default:
+			return false;
+	}
+}
+
+bool signal_default_is_fatal(int sig){
+	if(sig<=0||sig>NSIG)return false;
+	return !signal_default_is_ignore(sig);
+}
+
+bool signal_pending(task*t){
+	bool ret;
+	signal_state*s;
+	if(unlikely(!t||!(s=t->signals)))return false;
+	spinlock_lock(&s->lock);
+	ret=(s->pending&~s->blocked)!=0;
+	spinlock_unlock(&s->lock);
+	return ret;
+}
+
+void signal_defer_mask_restore(task*t,uint64_t saved){
+	signal_state*s=t?t->signals:NULL;
+	if(unlikely(!s))return;
+	spinlock_lock(&s->lock);
+	s->saved_blocked=saved;
+	s->restore_blocked=true;
+	spinlock_unlock(&s->lock);
+}
+
+void signal_restore_deferred_mask(task*t){
+	signal_state*s=t?t->signals:NULL;
+	if(unlikely(!s))return;
+	spinlock_lock(&s->lock);
+	if(s->restore_blocked){
+		s->blocked=s->saved_blocked;
+		s->saved_blocked=0;
+		s->restore_blocked=false;
+	}
+	spinlock_unlock(&s->lock);
+}
+
+/*
+ * Wake a task that is sleeping interruptibly so it can notice the signal.
+ * task_wake() cannot be used: it treats TASK_SLEEP and TASK_UNINTERRUPT
+ * identically, and an uninterruptible sleep is exactly the one that must be
+ * left alone.
+ */
+static void signal_wake_up(task*t,bool stopped){
+	bool woken=false;
+	sched_lock_acquire();
+	if(t->state==TASK_SLEEP||(stopped&&t->state==TASK_STOPPED)){
+		wait_queue_remove_task_locked(t);
+		// clears wake_at and puts it back on the run queue
+		sched_enqueue_locked(t);
+		woken=true;
+	}
+	sched_lock_release();
+	if(woken)sched_notify();
+}
+
+int signal_send(task*t,int sig,int code,uint64_t addr){
+	signal_state*s;
+	uint64_t disposition;
+	bool wake=false;
+	if(unlikely(sig<=0||sig>NSIG))RET(EINVAL);
+	if(unlikely(!t))RET(ESRCH);
+	sched_lock_acquire();
+	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)){
+		sched_lock_release();
+		RET(ESRCH);
+	}
+	s=t->signals;
+	sched_lock_release();
+	/*
+	* A kernel task has no signal state and no way to run a handler, so
+	* there is nothing to post to. Reporting success would tell the caller
+	* its signal will arrive when it never can.
+	*/
+	if(unlikely(!s))RET(EPERM);
+	if(sig==SIGCONT)task_continue(t);
+	/*
+	* SIGKILL and SIGSTOP can be neither blocked nor caught, so force
+	* their action back to the default on the way in rather than checking
+	* for them at every point that consults the table.
+	*/
+	spinlock_lock(&s->handlers->lock);
+	if(sig==SIGKILL||sig==SIGSTOP){
+		s->handlers->action[sig-1].handler=SIG_DFL;
+	}
+	disposition=s->handlers->action[sig-1].handler;
+	spinlock_unlock(&s->handlers->lock);
+	spinlock_lock(&s->lock);
+	if(sig==SIGKILL||sig==SIGSTOP)s->blocked&=~sigmask(sig);
+	/*
+	* Ignored signals are discarded rather than left pending. In
+	* particular, the default-ignored SIGCHLD must not interrupt a blocking
+	* syscall merely because a waitable child changed state.
+	*/
+	if(disposition==SIG_IGN||(disposition==SIG_DFL&&signal_default_is_ignore(sig))){
+		s->pending&=~sigmask(sig);
+		spinlock_unlock(&s->lock);
+		return 0;
+	}
+	/*
+	* Standard signals are not queued. If one is already pending its
+	* siginfo is replaced, which is what POSIX specifies outside the
+	* realtime range.
+	*/
+	s->pending|=sigmask(sig);
+	memzero(&s->info[sig-1],sizeof(s->info[sig-1]));
+	s->info[sig-1].si_signo=sig;
+	s->info[sig-1].si_code=code;
+	if(code==SI_USER){
+		task*cur=task_current();
+		s->info[sig-1].kill.si_pid=cur?(int32_t)cur->pid:0;
+	}else s->info[sig-1].fault.si_addr=addr;
+	// only an unblocked signal is worth interrupting a sleep for
+	wake=(s->pending&~s->blocked)!=0;
+	spinlock_unlock(&s->lock);
+	/* SIGKILL must also release a task stopped by SIGSTOP. */
+	if(wake)signal_wake_up(t,sig==SIGKILL);
+	return 0;
+}
+
+int signal_send_pgrp(int pgid,int sig){
+	pid_t pids[128];
+	size_t n=0,i;
+	list*l;
+	int sent=0,last=ESRCH;
+	if(unlikely(pgid<=0||sig<0||sig>NSIG))RET(EINVAL);
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->pgid!=pgid||t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+		if(n<sizeof(pids)/sizeof(pids[0]))pids[n++]=t->pid;
+	}while((l=list_next(l)));
+	sched_lock_release();
+	for(i=0;i<n;i++){
+		task*t=task_find_get(pids[i]);
+		int r;
+		if(!t)continue;
+		if(sig==0)r=0;
+		else r=signal_send(t,sig,SI_USER,0);
+		task_put(t);
+		if(r==0)sent++;
+		else last=r;
+	}
+	return sent?0:last;
+}
+
+int signal_raise(int sig,int code,uint64_t addr){
+	return signal_send(task_current(),sig,code,addr);
+}
