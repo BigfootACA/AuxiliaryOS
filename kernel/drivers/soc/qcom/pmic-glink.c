@@ -1,0 +1,457 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Qualcomm PMIC GLINK transport core, adapted from Linux pmic_glink.c. */
+
+#define TAG "qcom-pmic-glink"
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<list.h>
+#include<libfdt.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/task/task.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/remoteproc/rpmsg.h>
+#include<kernel/soc/qcom/pmic-glink.h>
+
+#define PMIC_GLINK_ADSP_CHANNEL  "PMIC_RTR_ADSP_APPS"
+#define PMIC_GLINK_SOCCP_CHANNEL "PMIC_RTR_SOCCP_APPS"
+#define PMIC_GLINK_SEND_TIMEOUT_MS 5000U
+
+typedef struct pmic_glink_rpmsg_link pmic_glink_rpmsg_link;
+
+struct qcom_pmic_glink_client{
+	list node;
+	qcom_pmic_glink*glink;
+	uint32_t owner;
+	qcom_pmic_glink_rx_callback receive;
+	qcom_pmic_glink_state_callback state;
+	void*private;
+	bool registered;
+};
+
+struct qcom_pmic_glink{
+	device*dev;
+	const char*channel_name;
+	mutex endpoint_lock;
+	mutex client_lock;
+	rpmsg_endpoint*endpoint;
+	list*clients;
+	qcom_pmic_glink_altmode*altmode;
+	qcom_pmic_glink_ucsi*ucsi;
+	qcom_pmic_glink_mca*mca;
+	qcom_pmic_glink_battmgr*battmgr;
+	pmic_glink_rpmsg_link*link;
+	qcom_pmic_glink*next;
+	bool online;
+	bool registered;
+	bool stopping;
+};
+
+struct pmic_glink_rpmsg_link{
+	rpmsg_device*rpdev;
+	qcom_pmic_glink*glink;
+	pmic_glink_rpmsg_link*next;
+};
+
+static mutex pmic_glink_global_lock=mutex_initiator("pmic-glink-global");
+static qcom_pmic_glink*pmic_glink_devices;
+static pmic_glink_rpmsg_link*pmic_glink_links;
+
+static bool pmic_glink_channel_matches(
+	const qcom_pmic_glink*glink,const rpmsg_device*rpdev
+){
+	return glink&&rpdev&&glink->channel_name&&
+		strncmp(glink->channel_name,rpdev->id.name,RPMSG_NAME_SIZE)==0;
+}
+
+static void pmic_glink_notify_state(qcom_pmic_glink*glink,bool online){
+	list*entry;
+	if(!glink)return;
+	if(mutex_lock_uninterruptible(&glink->client_lock)!=0)return;
+	if(glink->online==online){
+		mutex_unlock(&glink->client_lock);
+		return;
+	}
+	glink->online=online;
+	for(entry=glink->clients;entry;entry=entry->next){
+		qcom_pmic_glink_client*client=container_of(entry,qcom_pmic_glink_client,node);
+		if(client->registered&&client->state)
+			client->state(online,client->private);
+	}
+	mutex_unlock(&glink->client_lock);
+}
+
+static void pmic_glink_detach_locked(pmic_glink_rpmsg_link*link){
+	qcom_pmic_glink*glink;
+	if(!link||!(glink=link->glink))return;
+	if(mutex_lock_uninterruptible(&glink->endpoint_lock)==0){
+		glink->endpoint=NULL;
+		mutex_unlock(&glink->endpoint_lock);
+	}
+	link->glink=NULL;
+	glink->link=NULL;
+	pmic_glink_notify_state(glink,false);
+}
+
+static void pmic_glink_attach_locked(
+	qcom_pmic_glink*glink,pmic_glink_rpmsg_link*link
+){
+	if(
+		!glink||!link||glink->link||link->glink||
+		__atomic_load_n(&glink->stopping,__ATOMIC_ACQUIRE)||!pmic_glink_channel_matches(glink,link->rpdev)
+	)return;
+	if(mutex_lock_uninterruptible(&glink->endpoint_lock)!=0)return;
+	glink->endpoint=link->rpdev->endpoint;
+	mutex_unlock(&glink->endpoint_lock);
+	glink->link=link;
+	link->glink=glink;
+	pmic_glink_notify_state(glink,true);
+}
+
+static void pmic_glink_match_locked(void){
+	qcom_pmic_glink*glink;
+	pmic_glink_rpmsg_link*link;
+	for(glink=pmic_glink_devices;glink;glink=glink->next){
+		if(glink->link||!glink->registered||__atomic_load_n(&glink->stopping,__ATOMIC_ACQUIRE))continue;
+		for(link=pmic_glink_links;link;link=link->next)
+			if(!link->glink&&pmic_glink_channel_matches(glink,link->rpdev)){
+				pmic_glink_attach_locked(glink,link);
+				break;
+			}
+	}
+}
+
+qcom_pmic_glink_client*qcom_pmic_glink_client_register(
+	qcom_pmic_glink*glink,uint32_t owner,qcom_pmic_glink_rx_callback receive,
+	qcom_pmic_glink_state_callback state,void*private
+){
+	qcom_pmic_glink_client*client;
+	bool online;
+	int r;
+	if(unlikely(!glink||!owner||(!receive&&!state)||__atomic_load_n(&glink->stopping,__ATOMIC_ACQUIRE)))
+		return PSETERR(EINVAL);
+	if(!(client=zalloc(sizeof(*client))))return NULL;
+	client->glink=glink;
+	client->owner=owner;
+	client->receive=receive;
+	client->state=state;
+	client->private=private;
+	if(mutex_lock_uninterruptible(&glink->client_lock)!=0){
+		free(client);
+		return NULL;
+	}
+	if(__atomic_load_n(&glink->stopping,__ATOMIC_ACQUIRE)){
+		mutex_unlock(&glink->client_lock);
+		free(client);
+		return PSETERR(ENODEV);
+	}
+	client->registered=true;
+	if((r=list_obj_insert(&glink->clients,&client->node))!=0){
+		client->registered=false;
+		mutex_unlock(&glink->client_lock);
+		free(client);
+		errno=r;
+		return NULL;
+	}
+	online=glink->online;
+	if(state)state(online,private);
+	mutex_unlock(&glink->client_lock);
+	errno=0;
+	return client;
+}
+
+int qcom_pmic_glink_client_unregister(qcom_pmic_glink_client*client){
+	qcom_pmic_glink*glink;
+	int r;
+	if(unlikely(!client||!(glink=client->glink)))return EINVAL;
+	if((r=mutex_lock_uninterruptible(&glink->client_lock))!=0)return r;
+	if(!client->registered){
+		mutex_unlock(&glink->client_lock);
+		return ENOENT;
+	}
+	if((r=list_obj_strip(&glink->clients,&client->node))!=0){
+		mutex_unlock(&glink->client_lock);
+		return errno?:ENOENT;
+	}
+	client->registered=false;
+	client->glink=NULL;
+	mutex_unlock(&glink->client_lock);
+	free(client);
+	return 0;
+}
+
+int qcom_pmic_glink_send(
+	qcom_pmic_glink_client*client,const void*data,size_t length
+){
+	const qcom_pmic_glink_header*header=data;
+	qcom_pmic_glink*glink;
+	uint64_t deadline=0;
+	unsigned attempts=0;
+	int r;
+	if(unlikely(!client||!(glink=client->glink)||!data||length<sizeof(*header)))return EINVAL;
+	if(qcom_pmic_glink_le32_to_cpu(header->owner)!=client->owner)return EPERM;
+	if((r=mutex_lock(&glink->endpoint_lock))!=0)return r;
+	if(__atomic_load_n(&glink->stopping,__ATOMIC_ACQUIRE)||!glink->endpoint){
+		r=ENOTCONN;
+		goto out;
+	}
+	if(timer_is_initialized()){
+		uint64_t now=timer_read_milliseconds();
+		deadline=now>UINT64_MAX-PMIC_GLINK_SEND_TIMEOUT_MS?UINT64_MAX:now+PMIC_GLINK_SEND_TIMEOUT_MS;
+	}
+	for(;;){
+		r=rpmsg_send(glink->endpoint,data,length);
+		if(r!=EAGAIN)break;
+		attempts++;
+		if(attempts>=PMIC_GLINK_SEND_TIMEOUT_MS/2U||(deadline&&timer_read_milliseconds()>=deadline)){
+			r=ETIMEDOUT;
+			break;
+		}
+		task_msleep(2);
+	}
+out:
+	mutex_unlock(&glink->endpoint_lock);
+	return r;
+}
+
+static void pmic_glink_dispatch(
+	qcom_pmic_glink*glink,const void*data,size_t length
+){
+	const qcom_pmic_glink_header*header=data;
+	uint32_t owner;
+	list*entry;
+	if(length<sizeof(*header)){
+		dev_warn(glink->dev,"ignoring truncated PMIC GLINK message");
+		return;
+	}
+	owner=qcom_pmic_glink_le32_to_cpu(header->owner);
+	if(mutex_lock_uninterruptible(&glink->client_lock)!=0)return;
+	for(entry=glink->clients;entry;entry=entry->next){
+		qcom_pmic_glink_client*client=container_of(entry,qcom_pmic_glink_client,node);
+		if(client->registered&&client->owner==owner&&client->receive)
+			client->receive(data,length,client->private);
+	}
+	mutex_unlock(&glink->client_lock);
+}
+
+static int pmic_glink_rpmsg_callback(
+	rpmsg_device*rpdev,const void*data,size_t length,void*private,uint32_t source
+){
+	pmic_glink_rpmsg_link*link;
+	(void)private;
+	(void)source;
+	if(unlikely(!rpdev||!data))return EINVAL;
+	if(mutex_lock_uninterruptible(&pmic_glink_global_lock)!=0)return EBUSY;
+	for(link=pmic_glink_links;link&&link->rpdev!=rpdev;link=link->next);
+	if(link&&link->glink&&!__atomic_load_n(&link->glink->stopping,__ATOMIC_ACQUIRE))
+		pmic_glink_dispatch(link->glink,data,length);
+	mutex_unlock(&pmic_glink_global_lock);
+	return 0;
+}
+
+static int pmic_glink_rpmsg_probe(rpmsg_device*rpdev){
+	pmic_glink_rpmsg_link*link;
+	if(unlikely(!rpdev||!rpdev->endpoint))return EINVAL;
+	if(!(link=zalloc(sizeof(*link))))return ENOMEM;
+	link->rpdev=rpdev;
+	if(mutex_lock_uninterruptible(&pmic_glink_global_lock)!=0){
+		free(link);
+		return EBUSY;
+	}
+	for(pmic_glink_rpmsg_link*entry=pmic_glink_links;entry;entry=entry->next)if(entry->rpdev==rpdev){
+		mutex_unlock(&pmic_glink_global_lock);
+		free(link);
+		return EEXIST;
+	}
+	link->next=pmic_glink_links;
+	pmic_glink_links=link;
+	pmic_glink_match_locked();
+	mutex_unlock(&pmic_glink_global_lock);
+	return 0;
+}
+
+static void pmic_glink_rpmsg_remove(rpmsg_device*rpdev){
+	pmic_glink_rpmsg_link**at,*link;
+	if(!rpdev||mutex_lock_uninterruptible(&pmic_glink_global_lock)!=0)return;
+	for(at=&pmic_glink_links;*at&&(*at)->rpdev!=rpdev;at=&(*at)->next);
+	if(!(link=*at)){
+		mutex_unlock(&pmic_glink_global_lock);
+		return;
+	}
+	*at=link->next;
+	link->next=NULL;
+	pmic_glink_detach_locked(link);
+	mutex_unlock(&pmic_glink_global_lock);
+	free(link);
+}
+
+static const rpmsg_device_id pmic_glink_rpmsg_ids[]={
+	{PMIC_GLINK_ADSP_CHANNEL},
+	{PMIC_GLINK_SOCCP_CHANNEL},
+	{{0}},
+};
+
+static rpmsg_driver pmic_glink_rpmsg_driver={
+	.name="qcom-pmic-glink",
+	.id_table=pmic_glink_rpmsg_ids,
+	.probe=pmic_glink_rpmsg_probe,
+	.remove=pmic_glink_rpmsg_remove,
+	.callback=pmic_glink_rpmsg_callback,
+};
+
+static int pmic_glink_probe(device*dev){
+	qcom_pmic_glink*glink;
+	int r;
+	if(unlikely(!dev||!(glink=dev->data)))return EINVAL;
+	memzero(glink,sizeof(*glink));
+	glink->dev=dev;
+	mutex_init(&glink->endpoint_lock,"pmic-glink-endpoint");
+	mutex_init(&glink->client_lock,"pmic-glink-clients");
+	glink->channel_name=
+		of_is_compatible(&dev->of,"qcom,glymur-pmic-glink")||
+		of_is_compatible(&dev->of,"qcom,kaanapali-pmic-glink")?
+		PMIC_GLINK_SOCCP_CHANNEL:PMIC_GLINK_ADSP_CHANNEL;
+	glink->altmode=qcom_pmic_glink_altmode_register(glink,dev);
+	if(!glink->altmode)return errno?:EIO;
+	glink->ucsi=qcom_pmic_glink_ucsi_register(glink,dev);
+	if(!glink->ucsi){
+		r=errno?:EIO;
+		goto fail_altmode;
+	}
+	if(of_is_compatible(&dev->of,"xiaomi,mca-pmic-glink")){
+		glink->mca=qcom_pmic_glink_mca_register(glink,dev);
+		if(!glink->mca){
+			r=errno?:EIO;
+			goto fail_ucsi;
+		}
+	}else{
+		glink->battmgr=qcom_pmic_glink_battmgr_register(glink,dev);
+		if(!glink->battmgr){
+			r=errno?:EIO;
+			goto fail_ucsi;
+		}
+	}
+	if((r=mutex_lock_uninterruptible(&pmic_glink_global_lock))!=0)
+		goto fail_mca;
+	glink->registered=true;
+	glink->next=pmic_glink_devices;
+	pmic_glink_devices=glink;
+	pmic_glink_match_locked();
+	mutex_unlock(&pmic_glink_global_lock);
+	dev_info(dev,"PMIC GLINK waiting for %s",glink->channel_name);
+	return 0;
+fail_mca:
+	if(glink->battmgr){
+		(void)qcom_pmic_glink_battmgr_unregister(glink->battmgr);
+		glink->battmgr=NULL;
+	}
+	if(glink->mca){
+		(void)qcom_pmic_glink_mca_unregister(glink->mca);
+		glink->mca=NULL;
+	}
+fail_ucsi:
+	(void)qcom_pmic_glink_ucsi_unregister(glink->ucsi);
+	glink->ucsi=NULL;
+fail_altmode:
+	(void)qcom_pmic_glink_altmode_unregister(glink->altmode);
+	glink->altmode=NULL;
+	return r;
+}
+
+static int pmic_glink_remove(device*dev){
+	qcom_pmic_glink*glink=dev?dev->data:NULL;
+	qcom_pmic_glink**at;
+	bool clients_busy;
+	int r;
+	if(unlikely(!glink))return EINVAL;
+	if(glink->registered){
+		if((r=mutex_lock_uninterruptible(&pmic_glink_global_lock))!=0)return r;
+		__atomic_store_n(&glink->stopping,true,__ATOMIC_RELEASE);
+		for(at=&pmic_glink_devices;*at&&*at!=glink;at=&(*at)->next);
+		if(!*at){
+			__atomic_store_n(&glink->stopping,false,__ATOMIC_RELEASE);
+			mutex_unlock(&pmic_glink_global_lock);
+			return ENOENT;
+		}
+		*at=glink->next;
+		glink->next=NULL;
+		glink->registered=false;
+		if(glink->link)pmic_glink_detach_locked(glink->link);
+		mutex_unlock(&pmic_glink_global_lock);
+	}else if(!__atomic_load_n(&glink->stopping,__ATOMIC_ACQUIRE)){
+		return ENOENT;
+	}
+	if(glink->mca){
+		r=qcom_pmic_glink_mca_unregister(glink->mca);
+		if(r)return r;
+		glink->mca=NULL;
+	}
+	if(glink->battmgr){
+		r=qcom_pmic_glink_battmgr_unregister(glink->battmgr);
+		if(r)return r;
+		glink->battmgr=NULL;
+	}
+	if(glink->ucsi){
+		r=qcom_pmic_glink_ucsi_unregister(glink->ucsi);
+		if(r)return r;
+		glink->ucsi=NULL;
+	}
+	if(glink->altmode){
+		r=qcom_pmic_glink_altmode_unregister(glink->altmode);
+		if(r)return r;
+		glink->altmode=NULL;
+	}
+	if((r=mutex_lock_uninterruptible(&glink->client_lock))!=0)return r;
+	clients_busy=glink->clients!=NULL;
+	mutex_unlock(&glink->client_lock);
+	if(clients_busy){
+		dev_warn(dev,"PMIC GLINK still has registered clients");
+		return EBUSY;
+	}
+	return 0;
+}
+
+static const of_match pmic_glink_matches[]={
+	{"qcom,glymur-pmic-glink",NULL},
+	{"qcom,kaanapali-pmic-glink",NULL},
+	{"qcom,qcm6490-pmic-glink",NULL},
+	{"qcom,sc8180x-pmic-glink",NULL},
+	{"qcom,sc8280xp-pmic-glink",NULL},
+	{"qcom,sm7325-pmic-glink",NULL},
+	{"qcom,sm8350-pmic-glink",NULL},
+	{"qcom,sm8450-pmic-glink",NULL},
+	{"qcom,sm8550-pmic-glink",NULL},
+	{"qcom,milos-pmic-glink",NULL},
+	{"qcom,sm8650-pmic-glink",NULL},
+	{"qcom,sm8750-pmic-glink",NULL},
+	{"qcom,x1e80100-pmic-glink",NULL},
+	{"qcom,pmic-glink",NULL},
+	{"xiaomi,mca-pmic-glink",NULL},
+	{NULL,NULL},
+};
+
+static driver pmic_glink_driver={
+	.id="qcom-pmic-glink",
+	.name="Qualcomm PMIC GLINK",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(qcom_pmic_glink),
+	.probe=pmic_glink_probe,
+	.remove=pmic_glink_remove,
+	.of=(of_match*)pmic_glink_matches,
+};
+
+REGISTER_DRIVER(pmic_glink_driver);
+REGISTER_RPMSG_DRIVER(pmic_glink_rpmsg_driver);

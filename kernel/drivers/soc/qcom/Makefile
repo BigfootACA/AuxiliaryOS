@@ -1,0 +1,28 @@
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/cmd-db.c.o
+include $(TOPDIR)/kernel/drivers/soc/qcom/rpmh-rsc/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-rpmh-rsc)
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/geni-se.c.o
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/geni-se-wrapper.c.o
+include $(TOPDIR)/kernel/drivers/soc/qcom/ice/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-ice)
+include $(TOPDIR)/kernel/drivers/soc/qcom/llcc/Makefile
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/llcc/builtin.a
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/mdt-loader.c.o
+include $(TOPDIR)/kernel/drivers/soc/qcom/qcom-aoss-soc/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-qcom-aoss-soc)
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/qcom-pil-info.c.o
+include $(TOPDIR)/kernel/drivers/soc/qcom/qcom-stats/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-qcom-stats)
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/rmtfs-mem.c.o
+include $(TOPDIR)/kernel/drivers/soc/qcom/smem/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-smem)
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/smem-state.c.o
+include $(TOPDIR)/kernel/drivers/soc/qcom/smsm/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-smsm)
+include $(TOPDIR)/kernel/drivers/soc/qcom/smp2p/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-smp2p)
+target-kernel-drivers-soc-qcom += $(O)/kernel/drivers/soc/qcom/pmic-glink.c.o
+include $(TOPDIR)/kernel/drivers/soc/qcom/pmic-glink-altmode/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-pmic-glink-altmode)
+include $(TOPDIR)/kernel/drivers/soc/qcom/pmic-glink-ucsi/Makefile
+target-kernel-drivers-soc-qcom += $(target-kernel-drivers-soc-qcom-pmic-glink-ucsi)

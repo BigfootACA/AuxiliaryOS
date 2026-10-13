@@ -1,0 +1,350 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/* Qualcomm PMIC GLINK Type-C altmode consumer, based on Linux. */
+
+#define TAG "qcom-pmic-glink-altmode"
+#include"pmic-glink-altmode.h"
+
+static_assert(sizeof(qcom_pmic_glink_header)==12,"PMIC GLINK header wire size mismatch");
+static_assert(sizeof(usbc_write_request)==24,"PMIC GLINK write request wire size mismatch");
+static_assert(sizeof(usbc_sc8180x_notify)==24,"SC8180X PMIC GLINK notification wire size mismatch");
+static_assert(sizeof(usbc_notify)==32,"PMIC GLINK notification wire size mismatch");
+
+static bool pmic_altmode_online(qcom_pmic_glink_altmode*altmode){
+	bool online;
+	uintn_t flags=spinlock_lock_irqsave(&altmode->state_lock);
+	online=altmode->online&&!altmode->stopping;
+	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
+	return online;
+}
+
+bool pmic_altmode_stamp_event(qcom_pmic_glink_altmode*altmode,pmic_altmode_event*event){
+	bool online;
+	uintn_t flags=spinlock_lock_irqsave(&altmode->state_lock);
+	online=altmode->online&&!altmode->stopping;
+	if(online)event->generation=altmode->generation;
+	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
+	return online;
+}
+
+static bool pmic_altmode_event_current(qcom_pmic_glink_altmode*altmode,const pmic_altmode_event*event){
+	bool current;
+	uintn_t flags=spinlock_lock_irqsave(&altmode->state_lock);
+	current=altmode->online&&!altmode->stopping&&
+		altmode->generation==event->generation;
+	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
+	return current;
+}
+
+static pmic_altmode_event**pmic_altmode_event_slot(qcom_pmic_glink_altmode*altmode,const pmic_altmode_event*event){
+	if(event->type==PMIC_ALTMODE_EVENT_STATE)return &altmode->pending_state;
+	return &altmode->pending_ports[event->port];
+}
+
+int pmic_altmode_queue(qcom_pmic_glink_altmode*altmode,const pmic_altmode_event*event){
+	pmic_altmode_event**slot;
+	pmic_altmode_event*copy,*pending;
+	list node;
+	uintn_t flags;
+	if(unlikely(!altmode||!event))return EINVAL;
+	if(event->type!=PMIC_ALTMODE_EVENT_STATE&&event->type!=PMIC_ALTMODE_EVENT_NOTIFY)return EINVAL;
+	if(event->type==PMIC_ALTMODE_EVENT_NOTIFY&&event->port>=ARRAY_SIZE(altmode->pending_ports))return EINVAL;
+	if(!(copy=malloc(sizeof(*copy))))return ENOMEM;
+	*copy=*event;
+	copy->node=(list){NULL,NULL};
+	flags=spinlock_lock_irqsave(&altmode->event_lock);
+	if(__atomic_load_n(&altmode->stopping,__ATOMIC_ACQUIRE)){
+		spinlock_unlock_irqrestore(&altmode->event_lock,flags);
+		free(copy);
+		return ECANCELED;
+	}
+	slot=pmic_altmode_event_slot(altmode,event);
+	if((pending=*slot)){
+		node=pending->node;
+		*pending=*event;
+		pending->node=node;
+		spinlock_unlock_irqrestore(&altmode->event_lock,flags);
+		free(copy);
+		return 0;
+	}
+	if(altmode->events.count>=PMIC_GLINK_MAX_EVENTS){
+		spinlock_unlock_irqrestore(&altmode->event_lock,flags);
+		free(copy);
+		return ENOSPC;
+	}
+	list_queue_push(&altmode->events,&copy->node);
+	*slot=copy;
+	spinlock_unlock_irqrestore(&altmode->event_lock,flags);
+	complete(&altmode->event_available);
+	return 0;
+}
+
+pmic_altmode_event*pmic_altmode_dequeue(qcom_pmic_glink_altmode*altmode){
+	pmic_altmode_event**slot;
+	pmic_altmode_event*event;
+	list*entry;
+	uintn_t flags=spinlock_lock_irqsave(&altmode->event_lock);
+	entry=list_queue_pop(&altmode->events);
+	event=NULL;
+	if(entry)event=container_of(entry,pmic_altmode_event,node);
+	if(event){
+		slot=pmic_altmode_event_slot(altmode,event);
+		if(*slot==event)*slot=NULL;
+	}
+	spinlock_unlock_irqrestore(&altmode->event_lock,flags);
+	return event;
+}
+
+static int pmic_altmode_request(qcom_pmic_glink_altmode*altmode,uint32_t command,uint32_t argument){
+	usbc_write_request request;
+	int r;
+	if((r=mutex_lock(&altmode->request_lock))!=0)return r;
+	if(!pmic_altmode_online(altmode)){
+		r=ENOTCONN;
+		goto out;
+	}
+	memzero(&request,sizeof(request));
+	request.header.owner=qcom_pmic_glink_cpu_to_le32(altmode->owner);
+	request.header.type=qcom_pmic_glink_cpu_to_le32(PMIC_GLINK_REQ_RESP);
+	request.header.opcode=qcom_pmic_glink_cpu_to_le32(USBC_CMD_WRITE_REQ);
+	request.command=qcom_pmic_glink_cpu_to_le32(command);
+	request.argument=qcom_pmic_glink_cpu_to_le32(argument);
+	completion_reinit(&altmode->request_ack);
+	if((r=qcom_pmic_glink_send(altmode->client,&request,sizeof(request)))!=0)goto out;
+	do{
+		r=wait_for_completion_timeout(&altmode->request_ack,PMIC_GLINK_REQUEST_TIMEOUT);
+	}while(r==EINTR);
+	if(!r&&!pmic_altmode_online(altmode))r=ECANCELED;
+out:
+	mutex_unlock(&altmode->request_lock);
+	return r;
+}
+
+int pmic_altmode_set_safe(pmic_glink_altmode_port*port){
+	typec_mux_state state={
+		.svid=0,
+		.mode=TYPEC_STATE_SAFE,
+		.data=NULL,
+	};
+	int first=0,r;
+	if(!port||!port->active)return 0;
+	if((r=typec_switch_set(port->typec_switch,TYPEC_ORIENTATION_NONE))!=0)
+		first=r;
+	if((r=typec_mux_set(port->typec_mux,&state))!=0&&!first)first=r;
+	if((r=typec_retimer_set(port->typec_retimer,&state))!=0&&!first)first=r;
+	return first;
+}
+
+static int pmic_altmode_enable_notifications(qcom_pmic_glink_altmode*altmode){
+	bool request=false;
+	uint64_t generation=0;
+	int r;
+	uintn_t flags=spinlock_lock_irqsave(&altmode->state_lock);
+	if(altmode->online&&!altmode->stopping&&!altmode->notifications_requested){
+		altmode->notifications_requested=true;
+		generation=altmode->generation;
+		request=true;
+	}
+	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
+	if(!request)return 0;
+	r=pmic_altmode_request(altmode,ALTMODE_PAN_EN,0);
+	if(!r)return 0;
+	flags=spinlock_lock_irqsave(&altmode->state_lock);
+	if(altmode->generation==generation)altmode->notifications_requested=false;
+	spinlock_unlock_irqrestore(&altmode->state_lock,flags);
+	return r;
+}
+
+static int pmic_altmode_apply(qcom_pmic_glink_altmode*altmode,const pmic_altmode_event*event){
+	pmic_glink_altmode_port*port;
+	typec_mux_state state={0};
+	typec_displayport_data dp={0};
+	typec_thunderbolt_data tbt={0};
+	typec_enter_usb_data usb4={0};
+	uint32_t cable_speed;
+	int first=0,r;
+	if(event->port>=ARRAY_SIZE(altmode->ports)||!(port=&altmode->ports[event->port])->active)return ENODEV;
+	if((r=typec_switch_set(port->typec_switch,event->orientation))!=0)first=r;
+	if(event->svid==USB_TYPEC_DP_SID){
+		if(event->mux_ctrl==MUX_CTRL_STATE_NO_CONN||!event->mode_valid){
+			state=(typec_mux_state){
+				.svid=0,
+				.mode=TYPEC_STATE_SAFE,
+			};
+		}else{
+			dp.status=DP_STATUS_ENABLED|
+				(event->hpd_state?DP_STATUS_HPD_STATE:0)|
+				(event->hpd_irq?DP_STATUS_IRQ_HPD:0);
+			dp.conf=DP_CONF_SET_PIN_ASSIGN(event->mode);
+			state=(typec_mux_state){
+				.svid=USB_TYPEC_DP_SID,
+				.mode=TYPEC_DP_STATE_A+event->mode,
+				.data=&dp,
+			};
+		}
+	}else if(event->mux_ctrl==MUX_CTRL_STATE_TUNNELING){
+		if(event->svid==USB_TYPEC_TBT_SID){
+			if(event->usb_speed==0)cable_speed=TBT_CABLE_USB3_PASSIVE;
+			else if(event->usb_speed==1)
+				cable_speed=TBT_CABLE_10_AND_20GBPS;
+			else{
+				dev_warn(altmode->dev,"invalid TBT cable speed %u on port %u",event->usb_speed,event->port);
+				cable_speed=TBT_CABLE_USB3_PASSIVE;
+			}
+			tbt.device_mode=TBT_MODE|TBT_SET_ADAPTER(TBT_ADAPTER_TBT3);
+			tbt.cable_mode=TBT_MODE|TBT_SET_CABLE_SPEED(cable_speed);
+			tbt.enter_vdo=TBT_MODE|TBT_ENTER_MODE_CABLE_SPEED(cable_speed);
+			if(event->cable_type){
+				tbt.cable_mode|=TBT_CABLE_ACTIVE_PASSIVE|
+					TBT_SET_CABLE_ROUNDED(event->rounded_cable);
+				tbt.enter_vdo|=TBT_CABLE_ACTIVE_PASSIVE|
+					TBT_SET_CABLE_ROUNDED(event->rounded_cable);
+			}
+			state=(typec_mux_state){
+				.svid=USB_TYPEC_TBT_SID,
+				.mode=TYPEC_TBT_MODE,
+				.data=&tbt,
+			};
+		}else{
+			if(event->usb_speed==0)cable_speed=EUDO_CABLE_SPEED_USB4_GEN2;
+			else if(event->usb_speed==1)
+				cable_speed=EUDO_CABLE_SPEED_USB4_GEN3;
+			else{
+				dev_warn(altmode->dev,"invalid USB4 cable speed %u on port %u",event->usb_speed,event->port);
+				cable_speed=EUDO_CABLE_SPEED_USB4_GEN2;
+			}
+			usb4.eudo=EUDO_SET_USB_MODE(EUDO_USB_MODE_USB4)|
+				EUDO_SET_CABLE_SPEED(cable_speed)|
+				EUDO_SET_CABLE_TYPE(event->cable_type);
+			state=(typec_mux_state){
+				.svid=0,
+				.mode=TYPEC_MODE_USB4,
+				.data=&usb4,
+			};
+		}
+	}else if(event->mux_ctrl==MUX_CTRL_STATE_USB3_ONLY){
+		state=(typec_mux_state){
+			.svid=0,
+			.mode=TYPEC_STATE_USB,
+		};
+	}else{
+		state=(typec_mux_state){
+			.svid=0,
+			.mode=TYPEC_STATE_SAFE,
+		};
+		if(event->mux_ctrl!=MUX_CTRL_STATE_NO_CONN&&!first)first=ENOTSUP;
+	}
+	if((r=typec_mux_set(port->typec_mux,&state))!=0&&!first)first=r;
+	if((r=typec_retimer_set(port->typec_retimer,&state))!=0&&!first)first=r;
+	return first;
+}
+
+int pmic_altmode_worker(void*argument){
+	qcom_pmic_glink_altmode*altmode=argument;
+	for(;;){
+		pmic_altmode_event*event;
+		int r;
+		do{
+			r=wait_for_completion(&altmode->event_available);
+		}while(r==EINTR);
+		if(r&&r!=ENOTSUP)break;
+		while((event=pmic_altmode_dequeue(altmode))){
+			if(__atomic_load_n(&altmode->stopping,__ATOMIC_ACQUIRE)){
+				free(event);
+				continue;
+			}
+			if(event->type==PMIC_ALTMODE_EVENT_STATE){
+				if(event->online&&pmic_altmode_online(altmode)){
+					r=pmic_altmode_enable_notifications(altmode);
+					if(r)dev_warn(altmode->dev,"failed to enable altmode notifications: %s",strerror(r));
+				}else if(!event->online&&!pmic_altmode_online(altmode)){
+					for(unsigned i=0;i<ARRAY_SIZE(altmode->ports);i++)
+						(void)pmic_altmode_set_safe(&altmode->ports[i]);
+				}
+			}else if(pmic_altmode_event_current(altmode,event)){
+				r=pmic_altmode_apply(altmode,event);
+				if(r&&r!=ENOTSUP)dev_warn(altmode->dev,"failed to apply altmode state on port %u: %s",event->port,strerror(r));
+				r=pmic_altmode_request(altmode,ALTMODE_PAN_ACK,event->port);
+				if(r)dev_warn(altmode->dev,"failed to acknowledge altmode port %u: %s",event->port,strerror(r));
+			}
+			free(event);
+		}
+		if(__atomic_load_n(&altmode->stopping,__ATOMIC_ACQUIRE))break;
+		if(!pmic_altmode_online(altmode)){
+			for(unsigned i=0;i<ARRAY_SIZE(altmode->ports);i++)
+				(void)pmic_altmode_set_safe(&altmode->ports[i]);
+		}else if((r=pmic_altmode_enable_notifications(altmode))!=0)
+			dev_warn(altmode->dev,"failed to enable altmode notifications: %s",strerror(r));
+	}
+	return 0;
+}
+
+typec_orientation pmic_altmode_orientation(uint8_t orientation){
+	if(orientation==0)return TYPEC_ORIENTATION_NORMAL;
+	if(orientation==1)return TYPEC_ORIENTATION_REVERSE;
+	return TYPEC_ORIENTATION_NONE;
+}
+
+void pmic_altmode_sc8180x_notify(qcom_pmic_glink_altmode*altmode,const void*data,size_t length){
+	const usbc_sc8180x_notify*message=data;
+	pmic_altmode_event event={.type=PMIC_ALTMODE_EVENT_NOTIFY};
+	uint32_t notification;
+	uint8_t mux;
+	int r;
+	if(length!=sizeof(*message)){
+		dev_warn(altmode->dev,"invalid SC8180X altmode message length %zu",length);
+		return;
+	}
+	notification=qcom_pmic_glink_le32_to_cpu(message->notification);
+	event.port=(notification&SC8180X_PORT_MASK);
+	event.orientation=pmic_altmode_orientation((uint8_t)((notification&SC8180X_ORIENTATION_MASK)>>8));
+	mux=(uint8_t)((notification&SC8180X_MUX_MASK)>>16);
+	event.svid=mux==2?USB_TYPEC_DP_SID:0;
+	event.mux_ctrl=event.svid?MUX_CTRL_STATE_DP4LN:(mux==1?MUX_CTRL_STATE_USB3_ONLY:MUX_CTRL_STATE_NO_CONN);
+	event.mode=(uint8_t)((notification&SC8180X_MODE_MASK)>>24);
+	event.mode_valid=event.mode<=TYPEC_DP_STATE_F-TYPEC_DP_STATE_A;
+	event.hpd_state=(notification&SC8180X_HPD_STATE_MASK)!=0;
+	event.hpd_irq=(notification&SC8180X_HPD_IRQ_MASK)!=0;
+	if(event.port>=ARRAY_SIZE(altmode->ports)||!altmode->ports[event.port].active){
+		dev_warn(altmode->dev,"altmode notification for undefined port %u",event.port);
+		return;
+	}
+	if(!pmic_altmode_stamp_event(altmode,&event))return;
+	if((r=pmic_altmode_queue(altmode,&event))!=0&&r!=ECANCELED)
+		dev_warn(altmode->dev,"failed to queue altmode notification: %s",strerror(r));
+}
+
+void pmic_altmode_sc8280xp_notify(qcom_pmic_glink_altmode*altmode,uint16_t svid,const void*data,size_t length){
+	const usbc_notify*message=data;
+	pmic_altmode_event event={.type=PMIC_ALTMODE_EVENT_NOTIFY};
+	uint8_t dp;
+	int r;
+	if(length!=sizeof(*message)){
+		dev_warn(altmode->dev,"invalid altmode message length %zu",length);
+		return;
+	}
+	event.port=message->port;
+	if(event.port>=ARRAY_SIZE(altmode->ports)||!altmode->ports[event.port].active){
+		dev_warn(altmode->dev,"altmode notification for undefined port %u",event.port);
+		return;
+	}
+	event.orientation=pmic_altmode_orientation(message->orientation);
+	event.svid=svid;
+	event.mux_ctrl=message->mux_ctrl;
+	event.mode_valid=true;
+	if(svid==USB_TYPEC_DP_SID){
+		dp=message->extended[0];
+		event.mode=dp&SC8280XP_DPAM_MASK;
+		event.mode_valid=event.mode>=1&&event.mode<=6;
+		if(event.mode_valid)event.mode--;
+		event.hpd_state=(dp&SC8280XP_HPD_STATE_MASK)!=0;
+		event.hpd_irq=(dp&SC8280XP_HPD_IRQ_MASK)!=0;
+	}else if(event.mux_ctrl==MUX_CTRL_STATE_TUNNELING){
+		event.usb_speed=message->extended[0]&SC8280XP_USB_SPEED_MASK;
+		event.cable_type=(message->extended[0]&SC8280XP_CABLE_TYPE_MASK)>>SC8280XP_CABLE_TYPE_SHIFT;
+		event.rounded_cable=(message->extended[0]&SC8280XP_ROUNDED_CABLE_MASK)!=0;
+		event.power_limited=(message->extended[0]&SC8280XP_POWER_LIMITED_MASK)!=0;
+	}
+	if(!pmic_altmode_stamp_event(altmode,&event))return;
+	if((r=pmic_altmode_queue(altmode,&event))!=0&&r!=ECANCELED)
+		dev_warn(altmode->dev,"failed to queue altmode notification: %s",strerror(r));
+}
