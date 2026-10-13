@@ -34,6 +34,16 @@ static void vector(uintn_t page,unsigned offset,uintn_t handler){
 	__asm__ volatile("dc cvau, %0; dsb ish; ic ivau, %0; dsb ish; isb"::"r"(page+offset):"memory");
 }
 
+static bool unsupported_firmware_call(bool hypervisor){
+	register uint64_t result __asm__("x0")=UINT64_C(0xc3000001);
+	register uint64_t first __asm__("x1")=UINT64_C(0x123456789abcdef0);
+	register uint64_t second __asm__("x2")=1;
+	register uint64_t third __asm__("x3")=UINT64_C(0x13579bdf);
+	if(hypervisor)__asm__ volatile("hvc #0":"+r"(result),"+r"(first),"+r"(second),"+r"(third)::"memory");
+	else __asm__ volatile("smc #0":"+r"(result),"+r"(first),"+r"(second),"+r"(third)::"memory");
+	return result==UINT64_MAX&&first==UINT64_C(0x123456789abcdef0)&&second==1&&third==UINT64_C(0x13579bdf);
+}
+
 efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!image||!system||!system->boot_services||!system->con_stdout)return EFI_INVALID_PARAMETER;
 	uint64_t original,observed;
@@ -66,6 +76,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	vector(page.uintn,0,(uintn_t)efi_exception_handler);
 	vector(page.uintn,0x200,(uintn_t)efi_exception_handler);
 	__asm__ volatile("msr vbar_el1, %0; isb"::"r"(page.uintn):"memory");
+	if(!unsupported_firmware_call(false)||!unsupported_firmware_call(true)||efi_exception_observation.count)return EFI_DEVICE_ERROR;
 	__asm__ volatile("brk #0x43":::"memory");
 	if(efi_exception_observation.count!=1||(efi_exception_observation.syndrome>>26)!=0x3c)return EFI_DEVICE_ERROR;
 	__asm__ volatile(".inst 0":::"memory");

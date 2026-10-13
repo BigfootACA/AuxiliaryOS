@@ -265,6 +265,65 @@ static void physical_element_tests(efi_domain*domain,uint64_t foreign){
 	}
 }
 
+static void firmware_call_tests(efi_domain*domain){
+	uintn_t code=0;
+	cpu_context*context=NULL,*expected=NULL;
+	if(!check(
+		efi_domain_allocate_owned(domain,efi_loader_code,1,VM_READ|VM_WRITE|VM_EXEC,&code)==EFI_SUCCESS,
+		"allocate an owned firmware-call instruction page"
+	))return;
+	efi_execution*image=zalloc(sizeof(*image));
+	if(!check(image!=NULL,"allocate a firmware-call execution fixture"))goto done;
+	image->domain=domain;
+	if(!check(!efi_arm64_cpu_bind(image),"bind the firmware-call fixture to its Runtime"))goto release;
+	context=zalloc(sizeof(*context));
+	expected=zalloc(sizeof(*expected));
+	if(!check(context&&expected,"allocate firmware-call contexts without consuming the kernel stack"))goto release;
+	const uint32_t instructions[]={UINT32_C(0xd4000003),UINT32_C(0xd4000002)}; /* SMC #0, HVC #0 */
+	const uint64_t identifiers[]={UINT64_C(0xc3000001),UINT64_C(0x83000001),UINT64_C(0x84000009),UINT64_MAX};
+	for(unsigned operation=0;operation<ARRAY_SIZE(instructions);operation++){
+		check(!mm_copy_to_user(domain->mm,code,&instructions[operation],sizeof(uint32_t)),"populate an actual SMCCC instruction");
+		for(unsigned call=0;call<ARRAY_SIZE(identifiers);call++){
+			memzero(context,sizeof(*context));
+			context->arch=ARCH_ARM64;
+			context->arm64.elr=code;
+			context->arm64.esr=UINT64_C(0x02000000);
+			for(unsigned reg=0;reg<ARRAY_SIZE(context->arm64.gregs);reg++)context->arm64.gregs[reg]=UINT64_C(0x9876543200)+reg;
+			context->arm64.x0=identifiers[call];
+			*expected=*context;
+			expected->arm64.x0=UINT64_MAX;
+			expected->arm64.elr+=sizeof(uint32_t);
+			check(
+				efi_execution_emulate_register(image,context)&&!memcmp(context,expected,sizeof(*context)),
+				"unsupported OEM, reset and unknown calls advance only PC and return NOT_SUPPORTED in X0"
+			);
+		}
+	}
+	const uint32_t rejected[]={UINT32_C(0xd4000023),UINT32_C(0xd4000022),UINT32_C(0xd4000001)};
+	for(unsigned i=0;i<ARRAY_SIZE(rejected);i++){
+		check(!mm_copy_to_user(domain->mm,code,&rejected[i],sizeof(uint32_t)),"populate a non-SMCCC exception instruction");
+		memzero(context,sizeof(*context));
+		context->arch=ARCH_ARM64;
+		context->arm64.elr=code;
+		context->arm64.esr=UINT64_C(0x02000000);
+		*expected=*context;
+		check(!efi_execution_emulate_register(image,context)&&!memcmp(context,expected,sizeof(*context)),
+			"nonzero immediates and SVC retain their original exception context");
+	}
+	check(!mm_copy_to_user(domain->mm,code,&instructions[0],sizeof(uint32_t)),"restore the owned SMC instruction");
+	context->arm64.esr=UINT64_C(0x92000004);
+	check(!efi_execution_emulate_register(image,context)&&context->arm64.elr==code,"a memory fault is never treated as a firmware call");
+	check(efi_domain_protect_owned(domain,code,1,efi_loader_data,VM_READ|VM_WRITE)==EFI_SUCCESS,"revoke firmware-call execute permission");
+	context->arm64.esr=UINT64_C(0x02000000);
+	check(!efi_execution_emulate_register(image,context)&&context->arm64.elr==code,"nonexecutable SMCCC bytes are never decoded");
+release:
+	free(context);
+	free(expected);
+	free(image);
+done:
+	check(efi_domain_free_owned(domain,code,1)==EFI_SUCCESS,"release the firmware-call instruction allocation");
+}
+
 static void model_tests(void){
 	efi_domain*domain=efi_domain_create(10,EFI_EXECUTION_EL0);
 	efi_domain*other=efi_domain_create(10,EFI_EXECUTION_EL0);
@@ -333,6 +392,7 @@ static void model_tests(void){
 		((par>>1)&63U)==ARM64_STAGE1_TRANSLATION+3,"remove the identity leaf after freeing its allocation");
 	unsupported_instruction_test(domain,other);
 	physical_element_tests(domain,foreign_root);
+	firmware_call_tests(domain);
 	efi_domain_begin_abort(domain);
 	check(efi_arm64_cpu_resume(domain)==ECANCELED,"Runtime retirement cancels native activation before changing hardware");
 	mm_unref(mm);

@@ -8,6 +8,7 @@
 #include"arm64/cpu-state.h"
 #include"arm64/thread-state.h"
 #include<arch/arm64/emulated-atomic.h>
+#include<arch/arm64/smccc.h>
 
 #define EFI_ARM64_SYSREG(op0,op1,crn,crm,op2) (((op0)<<14)|((op1)<<11)|((crn)<<7)|((crm)<<3)|(op2))
 #define EFI_ARM64_MRS_MASK UINT32_C(0xFFF00000)
@@ -87,6 +88,11 @@ typedef enum efi_arm64_cache_instruction{
 	EFI_ARM64_IC_IALLU=0xD5087500,
 	EFI_ARM64_IC_IALLUIS=0xD5087100,
 }efi_arm64_cache_instruction;
+
+typedef enum efi_arm64_firmware_instruction{
+	EFI_ARM64_SMC=0xD4000003,
+	EFI_ARM64_HVC=0xD4000002,
+}efi_arm64_firmware_instruction;
 
 typedef enum efi_arm64_translation_instruction{
 	EFI_ARM64_AT_S1E1R=0xD5087800,
@@ -223,6 +229,15 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	if(context->arch!=ARCH_ARM64)return false;
 	if(cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS&&cpu->esr_data.EC!=ESR_EC_UNKNOWN)return false;
 	if(efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction))return false;
+	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&(instruction==EFI_ARM64_SMC||instruction==EFI_ARM64_HVC)){
+		/* EL0 has no secure-monitor/hypervisor conduit. Complete SMCCC #0
+		 * calls with its standard unsupported result instead of injecting an
+		 * Undefined exception into firmware. Never forward guest arguments or
+		 * physical addresses to the host's privileged firmware interface. */
+		cpu->x0=(uint64_t)(int64_t)smccc_ret_not_supported;
+		cpu->elr+=sizeof(instruction);
+		return true;
+	}
 	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&arm64_atomic_instruction_candidate(instruction)&&efi_arm64_cpu_atomic_fault(image,cpu))return true;
 	uint32_t opcode=instruction&EFI_ARM64_MRS_MASK;
 	if(opcode!=EFI_ARM64_MRS_OPCODE&&opcode!=EFI_ARM64_MSR_OPCODE){
