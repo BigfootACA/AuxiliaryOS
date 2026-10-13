@@ -5,15 +5,10 @@
 #include<arch/arm64/emulated-atomic.h>
 
 static vm_area*physical_area_locked(efi_arm64_cpu_state*state,uintn_t address,uint32_t wanted){
-	for(list*l=list_first(state->domain->mm->areas);l;l=list_next(l)){
-		container_val(area,l,vm_area,node);
-		if(address<area->start)return NULL;
-		if(address>=area->end)continue;
-		if(!(area->flags&VM_PINNED)||!area->pinned||(area->prot&wanted)!=wanted)return NULL;
-		uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
-		return physical==address?area:NULL;
-	}
-	return NULL;
+	vm_area*area=mm_find_area_locked(state->domain->mm,address);
+	if(!area||!(area->flags&VM_PINNED)||!area->pinned||(area->prot&wanted)!=wanted)return NULL;
+	uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
+	return physical==address?area:NULL;
 }
 
 static int authorize(void*context,uint64_t address,size_t size,arm64_stage1_access access){
@@ -145,16 +140,14 @@ int efi_arm64_physical_elements(
 mm_pinned_region*efi_arm64_physical_pin(efi_arm64_cpu_state*state,uintn_t address,size_t*offset,uint32_t*prot){
 	mm_pinned_region*pin=NULL;
 	spinlock_lock(&state->domain->mm->lock);
-	for(list*l=list_first(state->domain->mm->areas);l;l=list_next(l)){
-		container_val(area,l,vm_area,node);
-		if(address<area->start||address>=area->end)continue;
-		if(!(area->flags&VM_PINNED)||!area->pinned||PAGE_SIZE>area->end-address)break;
+	vm_area*area=mm_find_area_locked(state->domain->mm,address);
+	if(area&&(area->flags&VM_PINNED)&&area->pinned&&PAGE_SIZE<=area->end-address){
 		size_t backing=area->offset+address-area->start;
-		if(mm_pinned_phys(area->pinned)+backing!=address)break;
-		pin=mm_pinned_ref(area->pinned);
-		*offset=backing;
-		*prot=area->prot;
-		break;
+		if(mm_pinned_phys(area->pinned)+backing==address){
+			pin=mm_pinned_ref(area->pinned);
+			*offset=backing;
+			*prot=area->prot;
+		}
 	}
 	spinlock_unlock(&state->domain->mm->lock);
 	return pin;
