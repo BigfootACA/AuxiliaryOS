@@ -18,18 +18,18 @@
 #include<libfdt.h>
 #include<list.h>
 #include<kernel/task/handoff.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/irq.h>
-#include<kernel/task.h>
-#include<kernel/spinlock.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/serial.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/irq.h>
+#include<kernel/task/task.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
 #include<platform.h>
 #include"pl01x-private.h"
 
@@ -58,18 +58,19 @@ static bool pl01x_irq_start(struct pl01x_port*port){
 	if(unlikely(!port->dev||!irq_is_ready()||!sched_is_enabled()))return false;
 	flags=spinlock_lock_irqsave(&port->control_lock);
 	if(!port->irq_claimed){
-		if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||
-		   irq_register(irq,pl01x_irq_handler,port,"arm-pl01x")!=0){
+		if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||irq_register(irq,pl01x_irq_handler,port,"arm-pl01x")!=0){
 			spinlock_unlock_irqrestore(&port->control_lock,flags);
 			return false;
 		}
 		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
-		r=irq_set_type(port->irq,port->irq_type);
-		if(unlikely(r!=0)){
-			irq_unregister_handler(port->irq,pl01x_irq_handler,port);
-			port->irq=IRQ_SPURIOUS,port->irq_claimed=false;
-			spinlock_unlock_irqrestore(&port->control_lock,flags);
-			return false;
+		if(port->irq_type!=IRQ_TYPE_NONE){
+			r=irq_set_type(port->irq,port->irq_type);
+			if(unlikely(r!=0)){
+				irq_unregister_handler(port->irq,pl01x_irq_handler,port);
+				port->irq=IRQ_SPURIOUS,port->irq_claimed=false;
+				spinlock_unlock_irqrestore(&port->control_lock,flags);
+				return false;
+			}
 		}
 		if(port->pl011){
 			port->irq_mask=(pl01x_read(port,UART011_IMSC)&~UART011_IRQ_ALL)|
@@ -125,8 +126,7 @@ static void pl01x_tx_irq(struct pl01x_port*port,bool enable){
 
 static bool pl01x_tx_drain_locked(struct pl01x_port*port){
 	uint16_t value;
-	while(!(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)&&
-	      serial_ring_get(&port->tx,&value)){
+	while(!(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)&&serial_ring_get(&port->tx,&value)){
 		pl01x_write_char(port,value);
 	}
 	return !serial_ring_empty(&port->tx);
@@ -254,7 +254,10 @@ static int pl01x_rx_event_wait(device*dev,bool nonblock){
 			break;
 		}
 		if(!serial_ring_empty(&port->rx))break;
-		if(nonblock){r=EAGAIN;break;}
+		if(nonblock){
+			r=EAGAIN;
+			break;
+		}
 		if((r=sched_handoff_wait(
 			&port->rx_event,&port->rx_lock,&flags,0
 		))!=0)break;
@@ -280,8 +283,7 @@ static int pl01x_putc(device*dev,bool nonblock,uint8_t c){
 		if(unlikely((r=pl01x_tx_wait(dev,nonblock))!=0))return -r;
 		if(unlikely(!pl01x_tx_start(port,c)))ERET(EAGAIN);
 	}else{
-		if(unlikely(nonblock&&
-		   (pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)))ERET(EAGAIN);
+		if(unlikely(nonblock&&(pl01x_read(port,UART01X_FR)&UART01X_FR_TXFF)))ERET(EAGAIN);
 		pl01x_tx_poll(port,c);
 	}
 	errno=0;

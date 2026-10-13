@@ -14,20 +14,20 @@
 #include<errno.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/serial.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
+#include<kernel/core/spinlock.h>
 #include<kernel/video/color.h>
 #include<kernel/video/area.h>
 #include<kernel/video/font.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/console.h>
-#include<kernel/driver/display.h>
+#include<kernel/interaction/display/display.h>
 
 struct screen_vconsole{
 	vconsole con;

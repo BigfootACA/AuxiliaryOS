@@ -16,49 +16,174 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/serial.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
+#include<kernel/tty/serial.h>
 #include<platform.h>
 
-#define RAMOOPS_SIG "DBGC"
+#define RAMOOPS_SIG UINT32_C(0x43474244)
 struct ramoops_buffer{
 	uint32_t sig;
-	uint32_t start;
-	uint32_t size;
+	volatile uint32_t start;
+	volatile uint32_t size;
 	uint8_t data[];
 };
 
 struct ramoops_port{
 	struct ramoops_buffer*buf;
+	size_t capacity;
+	uint32_t mem_type;
+	uint32_t flags;
+	void*mapping;
+	size_t mapping_size;
+	spinlock lock;
 };
+
+static size_t ramoops_round_size(uint32_t value){
+	if(!value)return 0;
+	return (size_t)U(1)<<(31U-(unsigned)__builtin_clz(value));
+}
+
+static int ramoops_read_size(device*dev,const char*name,size_t*value){
+	uint32_t raw;
+	int r;
+	if(unlikely(!dev||!name||!value))return EINVAL;
+	*value=0;
+	if((r=of_read_u32(&dev->of,name,&raw))!=0)return r==-FDT_ERR_NOTFOUND?0:EINVAL;
+	*value=ramoops_round_size(raw);
+	if(*value!=raw)dev_warn(dev,"rounding %s from 0x%"FMT_H32" to 0x%"FMT_HN,name,raw,(uintn_t)*value);
+	return 0;
+}
+
+static bool ramoops_legacy_layout(device*dev){
+	fdt tree=of_node_get_fdt(&dev->of);
+	const char*name;
+	int parent,length;
+	if(!tree||(parent=fdt_parent_offset(tree,dev->of.node))<0)return false;
+	name=fdt_get_name(tree,parent,&length);
+	return !name||strcmp(name,"reserved-memory")!=0;
+}
+
+static int ramoops_console_layout(device*dev,size_t total,size_t*offset,size_t*zone_size){
+	size_t record,console,ftrace,pmsg,dump,count,size;
+	uint32_t ecc=0;
+	int r;
+	if(unlikely(!dev||!total))return EINVAL;
+	CHKRET(ramoops_read_size(dev,"record-size",&record));
+	CHKRET(ramoops_read_size(dev,"console-size",&console));
+	CHKRET(ramoops_read_size(dev,"ftrace-size",&ftrace));
+	CHKRET(ramoops_read_size(dev,"pmsg-size",&pmsg));
+	if((r=of_read_u32(&dev->of,"ecc-size",&ecc))!=0&&r!=-FDT_ERR_NOTFOUND)return EINVAL;
+	if(ecc)return ENOTSUP;
+	if(ramoops_legacy_layout(dev)&&record&&!console&&!ftrace&&!pmsg)
+		console=record,pmsg=record;
+	if(unlikely(console>total||ftrace>total-console||pmsg>total-console-ftrace))return ENOSPC;
+	dump=total-console-ftrace-pmsg;
+	*offset=0;
+	if(record){
+		if(unlikely(!(count=dump/record)))return ENOSPC;
+		size=(dump/count)&~(size_t)1;
+		if(unlikely(!size||count>SIZE_MAX/size))return EOVERFLOW;
+		*offset=count*size;
+	}
+	if(unlikely(!console||console<=sizeof(struct ramoops_buffer)))return ENODEV;
+	if(unlikely(*offset>total-console))return ENOSPC;
+	*zone_size=console;
+	return 0;
+}
+
+static void ramoops_reset_buffer(struct ramoops_port*port){
+	port->buf->sig=RAMOOPS_SIG;
+	__atomic_store_n(&port->buf->size,0,__ATOMIC_RELEASE);
+	__atomic_store_n(&port->buf->start,0,__ATOMIC_RELEASE);
+}
+
+static bool ramoops_buffer_valid(struct ramoops_port*port){
+	uint32_t start,size;
+	if(port->buf->sig!=RAMOOPS_SIG)return false;
+	start=__atomic_load_n(&port->buf->start,__ATOMIC_ACQUIRE);
+	size=__atomic_load_n(&port->buf->size,__ATOMIC_ACQUIRE);
+	return size<=port->capacity&&start<=size;
+}
 
 static int ramoops_putc(device*dev,bool nonblock,uint8_t c){
 	struct ramoops_port*port;
+	uint32_t start,size;
+	uintn_t irq_flags;
 	if(unlikely(!dev||!(port=dev->data)||!port->buf))RET(EINVAL);
 	(void)nonblock;
-	(void)c;
+	irq_flags=spinlock_lock_irqsave(&port->lock);
+	if(unlikely(!ramoops_buffer_valid(port)))ramoops_reset_buffer(port);
+	start=__atomic_load_n(&port->buf->start,__ATOMIC_RELAXED);
+	size=__atomic_load_n(&port->buf->size,__ATOMIC_RELAXED);
+	port->buf->data[start]=c;
+	if(++start==port->capacity)start=0;
+	if(size<port->capacity)size++;
+	__atomic_store_n(&port->buf->size,size,__ATOMIC_RELEASE);
+	__atomic_store_n(&port->buf->start,start,__ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&port->lock,irq_flags);
 	errno=0;
 	return 1;
 }
 
 static int ramoops_probe(device*dev){
 	struct ramoops_port*port;
+	memory_map_flags map_flags={.num=MEM_FLAG_RW};
+	uint64_t physical,total;
+	uintn_t aligned;
+	size_t memory_offset,mapping_size,span,offset=0,zone_size=0;
+	uint32_t value;
+	int r;
 	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
-	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
-	if(unlikely(dev->res->next||dev->res->length<PAGE_SIZE))RET(ERANGE);
-	port->buf=(void*)(uintptr_t)dev->res->base;
+	if(unlikely(of_address_to_resource(&dev->of,0,&physical,&total)!=0||!total))return ENODEV;
+	if(unlikely(of_get_reg(&dev->of,1,NULL,NULL)||physical>UINTN_MAX||total>SIZE_MAX||total<PAGE_SIZE))return ERANGE;
+	CHKRET(ramoops_console_layout(dev,(size_t)total,&offset,&zone_size));
+	port->mem_type=fdt_getprop(of_node_get_fdt(&dev->of),dev->of.node,"unbuffered",NULL)?1U:0U;
+	if((r=of_read_u32(&dev->of,"mem-type",&value))==0)port->mem_type=value;
+	else if(r!=-FDT_ERR_NOTFOUND)return EINVAL;
+	if(port->mem_type>2U)return EINVAL;
+	if((r=of_read_u32(&dev->of,"flags",&port->flags))!=0&&r!=-FDT_ERR_NOTFOUND)return EINVAL;
+	aligned=round_down((uintn_t)physical,PAGE_SIZE);
+	memory_offset=(size_t)((uintn_t)physical-aligned);
+	if(unlikely((size_t)total>SIZE_MAX-memory_offset))return EOVERFLOW;
+	span=memory_offset+(size_t)total;
+	if(unlikely(span>SIZE_MAX-(PAGE_SIZE-1U)))return EOVERFLOW;
+	mapping_size=round_up(span,PAGE_SIZE);
+	if(port->mem_type==1U)map_flags.num|=MEM_FLAG_UNBUFFERED;
+	port->mapping=vmap_phys(aligned,mapping_size,port->mem_type==2U?MEM_KERNEL:MEM_RESERVED,map_flags);
+	if(!port->mapping)return errno?:ENOMEM;
+	port->mapping_size=mapping_size;
+	port->buf=(void*)((uintptr_t)port->mapping+memory_offset+offset);
+	port->capacity=zone_size-sizeof(*port->buf);
+	spinlock_init(&port->lock);
+	if(!ramoops_buffer_valid(port))ramoops_reset_buffer(port);
 	dev_info(
-		dev,"RAM Oops at 0x%"FMT_H64" (0x%"FMT_HN")",
-		dev->res->real,(uintn_t)port->buf
+		dev,"RAM Oops console 0x%"FMT_HN" bytes at 0x%"FMT_H64" (0x%"FMT_HN"), mem-type %"FMT_U32,
+		(uintn_t)zone_size,physical+offset,(uintn_t)port->buf,port->mem_type
 	);
 	RET(0);
+}
+
+static int ramoops_remove(device*dev){
+	struct ramoops_port*port;
+	int r;
+	if(unlikely(!dev||!(port=dev->data)))return EINVAL;
+	if((r=serial_logger_unregister(dev))!=0&&r!=ENOENT)return r;
+	port->buf=NULL;
+	port->capacity=0;
+	if(port->mapping)vfree(port->mapping);
+	port->mapping=NULL;
+	port->mapping_size=0;
+	return 0;
 }
 
 static of_match ramoops_of_match[]={
@@ -72,14 +197,13 @@ static serial_driver ramoops={
 		.name      = "RAM Oops serial",
 		.type      = DRIVER_SERIAL,
 		.probe     = ramoops_probe,
+		.remove    = ramoops_remove,
 		.data_size = sizeof(struct ramoops_port),
 		.of        = ramoops_of_match,
 		.features  = {
-			.mmio = true,
 			.early = true,
 			.console = true,
 			.logger = true,
-			.translatable = true,
 		},
 	},
 	.putc = ramoops_putc,

@@ -18,18 +18,18 @@
 #include<libfdt.h>
 #include<list.h>
 #include<kernel/task/handoff.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/irq.h>
-#include<kernel/task.h>
-#include<kernel/spinlock.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/serial.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/irq.h>
+#include<kernel/task/task.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
 #include<platform.h>
 #include"ns16550-private.h"
 
@@ -58,18 +58,19 @@ static bool ns16550_irq_start(struct ns16550_port*port){
 	if(unlikely(!port->dev||!irq_is_ready()||!sched_is_enabled()))return false;
 	flags=spinlock_lock_irqsave(&port->control_lock);
 	if(!port->irq_claimed){
-		if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||
-		   irq_register(irq,ns16550_irq_handler,port,"ns16550")!=0){
+		if(of_irq_get(&port->dev->of,0,&irq,&type)!=0||irq_register(irq,ns16550_irq_handler,port,"ns16550")!=0){
 			spinlock_unlock_irqrestore(&port->control_lock,flags);
 			return false;
 		}
 		port->irq=irq,port->irq_type=type,port->irq_claimed=true;
-		r=irq_set_type(port->irq,port->irq_type);
-		if(unlikely(r!=0)){
-			irq_unregister_handler(port->irq,ns16550_irq_handler,port);
-			port->irq=IRQ_SPURIOUS,port->irq_claimed=false;
-			spinlock_unlock_irqrestore(&port->control_lock,flags);
-			return false;
+		if(port->irq_type!=IRQ_TYPE_NONE){
+			r=irq_set_type(port->irq,port->irq_type);
+			if(unlikely(r!=0)){
+				irq_unregister_handler(port->irq,ns16550_irq_handler,port);
+				port->irq=IRQ_SPURIOUS,port->irq_claimed=false;
+				spinlock_unlock_irqrestore(&port->control_lock,flags);
+				return false;
+			}
 		}
 		port->ier=(ns16550_read(port,NS16550_IER)&~NS16550_IER_THRI)|
 			NS16550_IER_RDI|NS16550_IER_RLSI;
@@ -117,8 +118,7 @@ static void ns16550_tx_irq(struct ns16550_port*port,bool enable){
 
 static bool ns16550_tx_drain_locked(struct ns16550_port*port){
 	uint16_t value;
-	while((ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)&&
-	      serial_ring_get(&port->tx,&value))
+	while((ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)&&serial_ring_get(&port->tx,&value))
 		ns16550_write(port,NS16550_THR,value);
 	return !serial_ring_empty(&port->tx);
 }
@@ -245,7 +245,10 @@ static int ns16550_rx_event_wait(device*dev,bool nonblock){
 			break;
 		}
 		if(!serial_ring_empty(&port->rx))break;
-		if(nonblock){r=EAGAIN;break;}
+		if(nonblock){
+			r=EAGAIN;
+			break;
+		}
 		if((r=sched_handoff_wait(
 			&port->rx_event,&port->rx_lock,&flags,0
 		))!=0)break;
@@ -271,8 +274,7 @@ static int ns16550_putc(device*dev,bool nonblock,uint8_t c){
 		if(unlikely((r=ns16550_tx_wait(dev,nonblock))!=0))return -r;
 		if(unlikely(!ns16550_tx_start(port,c)))ERET(EAGAIN);
 	}else{
-		if(unlikely(nonblock&&
-		   !(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)))ERET(EAGAIN);
+		if(unlikely(nonblock&&!(ns16550_read(port,NS16550_LSR)&NS16550_LSR_THRE)))ERET(EAGAIN);
 		ns16550_tx_poll(port,c);
 	}
 	errno=0;
@@ -337,8 +339,7 @@ static int ns16550_probe(device*dev){
 	}
 	if(unlikely(port->shift>=sizeof(size_t)*CHAR_BIT-5))RET(ERANGE);
 	last=(size_t)NS16550_MSR<<port->shift;
-	if(unlikely(port->offset>port->length||last>port->length-port->offset||
-	   port->width>port->length-port->offset-last))RET(ERANGE);
+	if(unlikely(port->offset>port->length||last>port->length-port->offset||port->width>port->length-port->offset-last))RET(ERANGE);
 	spinlock_init(&port->control_lock);
 	spinlock_init(&port->rx_lock);
 	spinlock_init(&port->tx_lock);
@@ -346,7 +347,7 @@ static int ns16550_probe(device*dev){
 	port->rx_event=(wait_queue)wait_queue_initiator("ns16550-rx");
 	lcr=ns16550_read(port,NS16550_LCR);
 	if(unlikely(lcr&NS16550_LCR_DLAB))
-		 ns16550_write(port,NS16550_LCR,lcr&~NS16550_LCR_DLAB);
+		ns16550_write(port,NS16550_LCR,lcr&~NS16550_LCR_DLAB);
 	port->irq=IRQ_SPURIOUS;
 	dev_info(
 		dev,

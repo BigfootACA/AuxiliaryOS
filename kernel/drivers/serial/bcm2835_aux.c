@@ -16,17 +16,17 @@
 #include<libfdt.h>
 #include<stdbool.h>
 #include<stddef.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/clock.h>
-#include<kernel/driver/serial.h>
-#include<kernel/pinctrl.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/clock.h>
+#include<kernel/tty/serial.h>
+#include<kernel/connections/pinctrl.h>
 #include<platform.h>
 
 #define BCM2835_AUX_LSR_TX_IDLE  0x40

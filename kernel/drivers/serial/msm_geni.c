@@ -1,13 +1,4 @@
-/*
- *
- * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
- *
- * SPDX-License-Identifier: LGPL-3.0-or-later
- *
- * Qualcomm MSM UART DM serial driver
- *
- */
-
+/* Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>, SPDX-License-Identifier: LGPL-3.0-or-later */
 #include<defines.h>
 #include<assert.h>
 #include<stdint.h>
@@ -15,209 +6,385 @@
 #include<limits.h>
 #include<stdbool.h>
 #include<stddef.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/serial.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/soc/qcom/geni-se.h>
+#include<kernel/task/task-api.h>
+#include<kernel/time/timer.h>
+#include<kernel/tty/serial.h>
 #include<platform.h>
-#define GENI_FORCE_DEFAULT_REG          0x20
-#define SE_GENI_M_CMD0                  0x600
-#define SE_GENI_M_CMD_CTRL_REG          0x604
-#define SE_GENI_M_IRQ_STATUS            0x610
-#define SE_GENI_M_IRQ_CLEAR             0x618
-#define SE_GENI_S_CMD_CTRL_REG          0x634
-#define SE_GENI_S_IRQ_STATUS            0x640
-#define SE_GENI_S_IRQ_CLEAR             0x648
-#define SE_GENI_TX_FIFOn                0x700
-#define SE_GENI_RX_FIFOn                0x780
-#define SE_GENI_RX_FIFO_STATUS          0x804
-#define SE_GENI_TX_WATERMARK_REG        0x80c
-#define FORCE_DEFAULT                   BIT(0)
-#define SE_UART_TX_TRANS_LEN            0x270
-#define M_OPCODE_SHFT                   27
-#define M_CMD_DONE_EN                   BIT(0)
-#define M_CMD_ABORT_EN                  BIT(5)
-#define M_GENI_CMD_ABORT                BIT(1)
-#define S_GENI_CMD_ABORT                BIT(1)
-#define S_CMD_DONE_EN                   BIT(0)
-#define S_CMD_ABORT_EN                  BIT(5)
-#define RX_LAST                         BIT(31)
-#define RX_LAST_BYTE_VALID_MSK          0x70000000
-#define RX_LAST_BYTE_VALID_SHFT         28
-#define RX_FIFO_WC_MSK                  0x1ffffff
-#define UART_START_TX                   0x1
-#define DEF_TX_WM                       2
-#define M_TX_FIFO_WATERMARK_EN          BIT(30)
-
-static const char*uart_msm_geni_uart="Qualcomm QUP GENI UART";
-static const char*uart_msm_geni_debug="Qualcomm QUP GENI Debug UART";
-static const char*uart_msm_geni_console="Qualcomm QUP GENI Console";
-
-struct geni_port{
-	union{
-		uintn_t base;
-		void*ptr;
-	}io;
-        uint32_t poll_cached_bytes;
-        uint32_t poll_cached_bytes_cnt;
-	bool debug;
-	bool console;
-	bool skip_init;
-	bool mem32;
-};
-
-static bool qcom_geni_serial_poll_bit(
-	struct geni_port*port,
-	int offset,
-	int field,
-	bool set
-){
-        u32 reg;
-        unsigned long timeout=20000;
-        while(timeout>0){
-                reg=mmio_read32(port->io.ptr+offset);
-                if((bool)(reg&field)==set)return true;
-                cpu_relax();
-                timeout-=1;
-        }
-        return false;
+#include"msm-geni-private.h"
+#define SE_UART_TX_TRANS_CFG    0x25cU
+#define SE_UART_TX_WORD_LEN     0x268U
+#define SE_UART_TX_STOP_BIT_LEN 0x26cU
+#define SE_UART_TX_TRANS_LEN    0x270U
+#define SE_UART_RX_TRANS_CFG    0x280U
+#define SE_UART_RX_WORD_LEN     0x28cU
+#define SE_UART_RX_STALE_CNT    0x294U
+#define SE_UART_TX_PARITY_CFG   0x2a4U
+#define SE_UART_RX_PARITY_CFG   0x2a8U
+#define UART_CTS_MASK           BIT(1)
+#define UART_START_TX           1U
+#define UART_BAUD_RATE          115200U
+#define UART_OVERSAMPLING       32U
+#define QUP_SE_VERSION_2_5      0x20050000U
+#define UART_BITS_PER_CHAR      8U
+#define UART_RX_STALE_COUNT     160U
+#define UART_RX_WATERMARK       2U
+#define UART_TX_WATERMARK       2U
+#define UART_POLL_RETRIES       20000U
+#define UART_POLL_TIMEOUT_MS    20U
+#define UART_FRAME_BITS         10U
+static const geni_uart_desc uart_msm_geni_uart={.name="Qualcomm QUP GENI UART"};
+static const geni_uart_desc uart_msm_geni_legacy_uart={.name="Qualcomm MSM GENI UART",.rfr_open=true};
+static const geni_uart_desc uart_msm_geni_debug={.name="Qualcomm QUP GENI Debug UART",.debug=true};
+static const geni_uart_desc uart_msm_geni_console={.name="Qualcomm QUP GENI Console",.console=true,.rfr_open=true};
+static bool geni_poll_bit_timeout(geni_port*port,unsigned offset,uint32_t field,bool set,uint64_t timeout_ms){
+	uint64_t frequency=arm_read_cntfrq();
+	uint64_t timeout_ticks=frequency*timeout_ms/1000U,start=arm_read_cntpct();
+	uint32_t value;
+	unsigned timeout=UART_POLL_RETRIES;
+	for(;;){
+		value=mmio_read32(port->se.base+offset);
+		if((bool)(value&field)==set)return true;
+		if(frequency){
+			if(arm_read_cntpct()-start>=timeout_ticks)return false;
+		}else if(!timeout--)return false;
+		cpu_relax();
+	}
 }
-static void qcom_geni_serial_setup_tx(struct geni_port*port,uint32_t size){
-        mmio_write32(port->io.ptr+SE_UART_TX_TRANS_LEN,size);
-        mmio_write32(port->io.ptr+SE_GENI_M_CMD0,UART_START_TX<<M_OPCODE_SHFT);
+static bool geni_poll_bit(geni_port*port,unsigned offset,uint32_t field,bool set){
+	return geni_poll_bit_timeout(port,offset,field,set,UART_POLL_TIMEOUT_MS);
 }
-static void qcom_geni_serial_poll_tx_done(struct geni_port*port){
-        uint32_t clear=M_CMD_DONE_EN;
-        if(!qcom_geni_serial_poll_bit(port,SE_GENI_M_IRQ_STATUS,M_CMD_DONE_EN,true)){
-                mmio_write32(port->io.ptr+SE_GENI_M_CMD_CTRL_REG,M_GENI_CMD_ABORT);
-                qcom_geni_serial_poll_bit(port,SE_GENI_M_IRQ_STATUS,M_CMD_ABORT_EN,true);
-                clear|=M_CMD_ABORT_EN;
-        }
-        mmio_write32(port->io.ptr+SE_GENI_M_IRQ_CLEAR,clear);
+static void geni_setup_tx(geni_port*port,uint32_t size){
+	mmio_write32(port->se.base+SE_UART_TX_TRANS_LEN,size);
+	geni_se_setup_m_cmd(&port->se,UART_START_TX,0);
+	mem_barrier();
 }
-//
-//static void qcom_geni_serial_abort_rx(struct geni_port *port){
-//        mmio_write32(port->io.ptr+SE_GENI_S_CMD_CTRL_REG,S_GENI_CMD_ABORT);
-//        qcom_geni_serial_poll_bit(port,SE_GENI_S_CMD_CTRL_REG,S_GENI_CMD_ABORT,false);
-//        mmio_write32(port->io.ptr+SE_GENI_S_IRQ_CLEAR,S_CMD_DONE_EN|S_CMD_ABORT_EN);
-//        mmio_write32(port->io.ptr+GENI_FORCE_DEFAULT_REG,FORCE_DEFAULT);
-//}
-
-//static int geni_rx_wait(device*dev,bool nonblock){
-//	uint32_t v;
-//	struct geni_port*port;
-//	if(unlikely(!dev))RET(EINVAL);
-//	if(unlikely(!(port=dev->data)))RET(EINVAL);
-//	if(unlikely(!port->io.ptr))RET(EINVAL);
-//	while(true){
-//		v=mmio_read32_mask(GENI4_DATA,GENI_S_IRQ_STATUS);
-//		if(v&(RX_LAST_IRQ|RX_FIFO_WATERMARK_IRQ))break;
-//		if(nonblock)ERET(EAGAIN);
-//		cpu_relax();
-//	}
-//	ERET(0);
-//}
-
-static int pl01x_putc(device*dev,bool nonblock,uint8_t c){
-	struct geni_port*port;
-	(void)nonblock;
-	if(unlikely(!dev||!(port=dev->data)||!port->io.ptr))ERET(EINVAL);
-        mmio_write32(port->io.ptr+SE_GENI_TX_WATERMARK_REG,DEF_TX_WM);
-        qcom_geni_serial_setup_tx(port,1);
-        WARN_ON(!qcom_geni_serial_poll_bit(port,SE_GENI_M_IRQ_STATUS,M_TX_FIFO_WATERMARK_EN,true));
-        mmio_write32(port->io.ptr+SE_GENI_TX_FIFOn,c);
-        mmio_write32(port->io.ptr+SE_GENI_M_IRQ_CLEAR,M_TX_FIFO_WATERMARK_EN);
-        qcom_geni_serial_poll_tx_done(port);
-	errno=0;
-	return 1;
+static bool geni_cancel_tx(geni_port*port){
+	bool stopped;
+	uint32_t clear=M_CMD_CANCEL_EN;
+	if(!(mmio_read32(port->se.base+SE_GENI_STATUS)&M_GENI_CMD_ACTIVE))return true;
+	geni_se_cancel_m_cmd(&port->se);
+	mem_barrier();
+	stopped=geni_poll_bit(port,SE_GENI_M_IRQ_STATUS,M_CMD_CANCEL_EN,true);
+	if(stopped)mmio_write32(port->se.base+SE_GENI_M_IRQ_CLEAR,M_CMD_CANCEL_EN);
+	stopped=geni_poll_bit(port,SE_GENI_STATUS,M_GENI_CMD_ACTIVE,false);
+	if(!stopped){
+		geni_se_abort_m_cmd(&port->se);
+		mem_barrier();
+		(void)geni_poll_bit(port,SE_GENI_M_IRQ_STATUS,M_CMD_ABORT_EN,true);
+		clear|=M_CMD_ABORT_EN;
+		stopped=geni_poll_bit(port,SE_GENI_STATUS,M_GENI_CMD_ACTIVE,false);
+	}
+	mmio_write32(port->se.base+SE_GENI_M_IRQ_CLEAR,clear);
+	mem_barrier();
+	return stopped;
 }
-
-static int pl01x_getc(device*dev,bool nonblock,uint8_t*c){
-        int word_cnt;
-        uint64_t status;
-	struct geni_port*port;
-	(void)nonblock;
-	if(unlikely(!c))ERET(EINVAL);
-	*c=0;
-	if(unlikely(!dev||!(port=dev->data)||!port->io.ptr))ERET(EINVAL);
-        if(port->poll_cached_bytes_cnt<=0){
-                status=mmio_read32(port->io.ptr+SE_GENI_M_IRQ_STATUS);
-                mmio_write32(port->io.ptr+SE_GENI_M_IRQ_CLEAR,status);
-                status=mmio_read32(port->io.ptr+SE_GENI_S_IRQ_STATUS);
-                mmio_write32(port->io.ptr+SE_GENI_S_IRQ_CLEAR,status);
-                status=mmio_read32(port->io.ptr+SE_GENI_RX_FIFO_STATUS);
-                word_cnt=status&RX_FIFO_WC_MSK;
-                if(!word_cnt)ERET(ENODATA);
-                if(word_cnt==1&&(status&RX_LAST))
-			port->poll_cached_bytes_cnt=
-                                (status&RX_LAST_BYTE_VALID_MSK)
-				>>RX_LAST_BYTE_VALID_SHFT;
-                if(port->poll_cached_bytes_cnt==0)
-                        port->poll_cached_bytes_cnt=4;
-                port->poll_cached_bytes=mmio_read32(port->io.ptr+SE_GENI_RX_FIFOn);
-        }
-        port->poll_cached_bytes_cnt--;
-        *c=port->poll_cached_bytes&0xff;
-        port->poll_cached_bytes>>=8;
-	errno=0;
-	return 1;
+static bool geni_finish_tx(geni_port*port,uint32_t length){
+	uint64_t timeout=UART_POLL_TIMEOUT_MS+((uint64_t)length*UART_FRAME_BITS*1000U+UART_BAUD_RATE-1U)/UART_BAUD_RATE;
+	bool completed=geni_poll_bit_timeout(port,SE_GENI_M_IRQ_STATUS,M_CMD_DONE_EN,true,timeout);
+	if(completed){
+		mmio_write32(port->se.base+SE_GENI_M_IRQ_CLEAR,M_CMD_DONE_EN);
+		mem_barrier();
+		completed=geni_poll_bit(port,SE_GENI_STATUS,M_GENI_CMD_ACTIVE,false);
+	}
+	if(completed)return true;
+	(void)geni_cancel_tx(port);
+	return false;
 }
-
-static int geni_probe(device*dev){
-	struct geni_port*port;
-	if(unlikely(!dev||!dev->driver||!(port=dev->data)))RET(EINVAL);
-	if(unlikely(!dev->res||dev->res->length<=0))RET(ENODEV);
-	if(unlikely(dev->res->next||dev->res->length<0x100))RET(ERANGE);
-	port->io.base=dev->res->base;
-	if(dev->of.match->data==&uart_msm_geni_debug)
-		port->console=true;
-	else if(dev->of.match->data==&uart_msm_geni_console)
-		port->debug=true;
-	else if(dev->of.match->data!=&uart_msm_geni_uart)
-		RET(EINVAL);
-	dev_info(
-		dev,
-		"%s at 0x%"FMT_H64" (0x%"FMT_HN")",
-		*(const char**)dev->of.match->data,
-		dev->res->real,port->io.base
+bool msm_geni_uart_abort_rx(geni_port*port){
+	bool command_stopped,engine_stopped;
+	uint32_t clear=S_CMD_DONE_EN|S_CMD_CANCEL_EN|S_CMD_ABORT_EN;
+	if(unlikely(!port||!port->se.base))return false;
+	geni_se_abort_s_cmd(&port->se);
+	mem_barrier();
+	command_stopped=geni_poll_bit(port,SE_GENI_S_IRQ_STATUS,S_CMD_ABORT_EN,true);
+	mmio_write32(port->se.base+SE_GENI_S_IRQ_CLEAR,clear);
+	mmio_write32(port->se.base+GENI_FORCE_DEFAULT_REG,FORCE_DEFAULT);
+	mem_barrier();
+	engine_stopped=geni_poll_bit(port,SE_GENI_STATUS,S_GENI_CMD_ACTIVE,false);
+	return command_stopped&&engine_stopped;
+}
+static int geni_config_baud(geni_port*port){
+	unsigned sampling=UART_OVERSAMPLING,index,divider;
+	uint64_t requested,source;
+	int r;
+	if(geni_se_get_qup_hw_version(&port->se)>=QUP_SE_VERSION_2_5)sampling/=2U;
+	requested=(uint64_t)UART_BAUD_RATE*sampling;
+	if((r=geni_se_clk_freq_match(&port->se,requested,&index,&source,false))!=0)return r;
+	divider=(unsigned)((source+requested-1U)/requested);
+	if(!divider||divider>(CLK_DIV_MSK>>CLK_DIV_SHFT)||index>CLK_SEL_MSK)return ERANGE;
+	r=clk_set_rate(port->se.clock,source);
+	if(r!=0&&r!=ENOTSUP)return r;
+	port->clock_config=((uint32_t)divider<<CLK_DIV_SHFT)|SER_CLK_EN;
+	port->clock_index=index;
+	return 0;
+}
+static int geni_setup(geni_port*port){
+	uint32_t status;
+	unsigned rx_depth;
+	int r;
+	if(geni_se_read_proto(&port->se)!=GENI_SE_UART)return ENXIO;
+	status=mmio_read32(port->se.base+SE_GENI_STATUS);
+	if((status&M_GENI_CMD_ACTIVE)&&!geni_cancel_tx(port))return ETIMEDOUT;
+	if((status&S_GENI_CMD_ACTIVE)&&!msm_geni_uart_abort_rx(port))return ETIMEDOUT;
+	if((r=geni_se_config_packing(&port->se,UART_BITS_PER_CHAR,4U,false,true,true))!=0)return r;
+	rx_depth=geni_se_get_rx_fifo_depth(&port->se);
+	if(rx_depth<2U||rx_depth>MSM_GENI_UART_FIFO_MAX_DEPTH)rx_depth=MSM_GENI_UART_FIFO_DEPTH;
+	port->rx_fifo_depth=rx_depth;
+	if((r=geni_se_init(&port->se,UART_RX_WATERMARK,MIN(rx_depth-2U,63U)))!=0)return r;
+	if((r=geni_se_select_mode(&port->se,GENI_SE_FIFO))!=0)return r;
+	if(port->clock_config){
+		mmio_write32(port->se.base+GENI_SER_M_CLK_CFG,port->clock_config);
+		mmio_write32(port->se.base+GENI_SER_S_CLK_CFG,port->clock_config);
+		mmio_write32(port->se.base+SE_GENI_CLK_SEL,port->clock_index&CLK_SEL_MSK);
+	}
+	port->tx_fifo_depth=geni_se_get_tx_fifo_depth(&port->se);
+	if(port->tx_fifo_depth<=UART_TX_WATERMARK||port->tx_fifo_depth>MSM_GENI_UART_FIFO_MAX_DEPTH)
+		port->tx_fifo_depth=MSM_GENI_UART_FIFO_DEPTH;
+	mmio_write32(port->se.base+SE_UART_TX_TRANS_CFG,UART_CTS_MASK);
+	mmio_write32(port->se.base+SE_UART_TX_PARITY_CFG,0);
+	mmio_write32(port->se.base+SE_UART_RX_TRANS_CFG,0);
+	mmio_write32(port->se.base+SE_UART_RX_PARITY_CFG,0);
+	mmio_write32(port->se.base+SE_UART_TX_WORD_LEN,UART_BITS_PER_CHAR);
+	mmio_write32(port->se.base+SE_UART_RX_WORD_LEN,UART_BITS_PER_CHAR);
+	mmio_write32(port->se.base+SE_UART_TX_STOP_BIT_LEN,0);
+	mmio_write32(port->se.base+SE_UART_RX_STALE_CNT,UART_RX_STALE_COUNT);
+	msm_geni_uart_irq_quiesce(port);
+	geni_se_setup_s_cmd(
+		&port->se,MSM_GENI_UART_START_READ,
+		port->rfr_open?MSM_GENI_UART_PARAM_RFR_OPEN:0
 	);
+	mem_barrier();
+	/* RX stale/last generation is required by polling even without a routed IRQ. */
+	msm_geni_uart_rx_events_enable(port);
+	return 0;
+}
+static int geni_late_setup(geni_port*port){
+	int r;
+	if(!port||!port->se.dev)return EINVAL;
+	if(__atomic_load_n(&port->runtime_ready,__ATOMIC_ACQUIRE))return 0;
+	if((r=msm_geni_uart_prepare_resources(port))!=0)return r;
+	if((r=geni_config_baud(port))!=0)goto fail;
+	if((r=geni_setup(port))!=0)goto fail;
+	__atomic_store_n(&port->runtime_ready,true,__ATOMIC_RELEASE);
+	return 0;
+	fail:
+	if(!port->early_configured||!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE))
+		msm_geni_uart_release_resources(port);
+	return r;
+}
+
+static int geni_runtime_setup_claim(geni_port*port,bool*claimed){
+	bool expected=false;
+	uint64_t now;
+	if(unlikely(!port||!claimed))return EINVAL;
+	*claimed=false;
+	if(__atomic_load_n(&port->runtime_setup,__ATOMIC_ACQUIRE))return EAGAIN;
+	if(__atomic_load_n(&port->runtime_ready,__ATOMIC_ACQUIRE))return 0;
+	now=timer_read_milliseconds();
+	if(port->runtime_error&&now<port->runtime_retry_at)return port->runtime_error;
+	if(!__atomic_compare_exchange_n(
+		&port->runtime_setup,&expected,true,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE
+	))return EAGAIN;
+	*claimed=true;
 	return 0;
 }
 
-static of_match msm_geni_of_match[]={
+static int geni_runtime_setup_finish(geni_port*port,int r,const char*stage){
+	uint64_t now=timer_read_milliseconds();
+	if(r&&port->runtime_error!=r)
+		dev_debug(port->se.dev,"runtime setup %s failed: %d",stage?:"unknown",r);
+	else if(!r&&port->runtime_error)
+		dev_debug(port->se.dev,"runtime setup recovered");
+	port->runtime_error=r;
+	port->runtime_retry_at=r?now+1000U:0;
+	__atomic_store_n(&port->runtime_setup,false,__ATOMIC_RELEASE);
+	return r;
+}
+static bool geni_output_next(
+	const uint8_t*str,size_t len,size_t*offset,uint32_t flags,bool*pending_lf,uint8_t*character
+){
+	if(*pending_lf){
+		*pending_lf=false;
+		*character='\n';
+		(*offset)++;
+		return true;
+	}
+	if(*offset>=len)return false;
+	*character=str[*offset];
+	if(
+		has_bit(flags,SERIAL_WRITE_ONLCR)&&*character=='\n'&&
+		(*offset==0||str[*offset-1]!='\r')
+	){
+		*character='\r';
+		*pending_lf=true;
+	}else (*offset)++;
+	return true;
+}
+int msm_geni_uart_prepare_runtime(device*dev,geni_port*port){
+	bool claimed;
+	int r;
+	if(unlikely(!dev||!port))return EINVAL;
+	if((r=geni_runtime_setup_claim(port,&claimed))!=0||!claimed)return r;
+	if((r=msm_geni_uart_prepare_resources(port))!=0)
+		return geni_runtime_setup_finish(port,r,"resources");
+	spinlock_lock(&dev->tx_lock);
+	/* The early console is already live. Only take ownership of its resources;
+	 * reprogramming it here can discard input received during the handoff. */
+	if(port->early_configured)r=0;
+	else if((r=geni_config_baud(port))==0)r=geni_setup(port);
+	if(r==0)__atomic_store_n(&port->runtime_ready,true,__ATOMIC_RELEASE);
+	spinlock_unlock(&dev->tx_lock);
+	return geni_runtime_setup_finish(port,r,"hardware");
+}
+static ssize_t geni_write_error(int error){
+	errno=error;
+	return -error;
+}
+static ssize_t geni_write(device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags){
+	uint32_t word=0;
+	geni_port*port;
+	size_t offset=0,wire_length=len;
+	unsigned bytes,capacity,used,word_bytes=0;
+	bool pending_lf=false;
+	uint8_t character;
+	(void)nonblock;
+	if(unlikely(!dev||!(port=dev->data)||!port->se.base||!str||!len))return geni_write_error(EINVAL);
+	if(
+		__atomic_load_n(&port->runtime_setup,__ATOMIC_ACQUIRE)&&
+		!port->early_configured
+	){
+		errno=EAGAIN;
+		return -EAGAIN;
+	}
+	if(!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE)&&!port->early_configured)return geni_write_error(EIO);
+	if(len>UINT32_MAX)return geni_write_error(ERANGE);
+	if(!geni_cancel_tx(port))return geni_write_error(ETIMEDOUT);
+	if(has_bit(flags,SERIAL_WRITE_ONLCR))for(size_t i=0;i<len;i++)if(str[i]=='\n'&&(i==0||str[i-1]!='\r')){
+		if(wire_length==UINT32_MAX)return geni_write_error(ERANGE);
+		wire_length++;
+	}
+	mmio_write32(port->se.base+SE_GENI_TX_WATERMARK_REG,UART_TX_WATERMARK);
+	mmio_write32(port->se.base+SE_GENI_M_IRQ_CLEAR,M_CMD_DONE_EN|M_TX_FIFO_WATERMARK_EN);
+	geni_setup_tx(port,(uint32_t)wire_length);
+	while(offset<len||pending_lf){
+		if(!geni_poll_bit(port,SE_GENI_M_IRQ_STATUS,M_TX_FIFO_WATERMARK_EN,true))goto timeout;
+		used=(unsigned)(mmio_read32(port->se.base+SE_GENI_TX_FIFO_STATUS)&TX_FIFO_WC);
+		capacity=used<port->tx_fifo_depth?(port->tx_fifo_depth-used)*MSM_GENI_UART_FIFO_BYTES:0;
+		for(bytes=0;bytes<capacity&&(offset<len||pending_lf);bytes++){
+			if(!geni_output_next(str,len,&offset,flags,&pending_lf,&character))break;
+			word|=(uint32_t)character<<(word_bytes*8U);
+			if(++word_bytes<MSM_GENI_UART_FIFO_BYTES)continue;
+			mmio_write32(port->se.base+SE_GENI_TX_FIFOn,word);
+			word=0,word_bytes=0;
+		}
+		mem_barrier();
+		mmio_write32(port->se.base+SE_GENI_M_IRQ_CLEAR,M_TX_FIFO_WATERMARK_EN);
+	}
+	if(word_bytes)mmio_write32(port->se.base+SE_GENI_TX_FIFOn,word);
+	mem_barrier();
+	if(!geni_finish_tx(port,(uint32_t)wire_length))goto failed;
+	errno=0;
+	return len;
+timeout:
+	(void)geni_cancel_tx(port);
+failed:
+	return geni_write_error(ETIMEDOUT);
+}
+static int geni_putc(device*dev,bool nonblock,uint8_t character){
+	if(geni_write(dev,nonblock,&character,1,0)==1)return 1;
+	return -(errno?:EIO);
+}
+static int geni_probe(device*dev){
+	const geni_uart_desc*desc;
+	geni_port*port;
+	int r;
+	if(unlikely(!dev||!dev->driver||!(port=dev->data)||!dev->of.match||(desc=dev->of.match->data)==NULL))RET(EINVAL);
+	if(unlikely(!dev->res||!dev->res->length))RET(ENODEV);
+	if(unlikely(dev->res->next||dev->res->length<SE_GENI_RX_FIFO_STATUS+sizeof(uint32_t)))RET(ERANGE);
+	port->se.dev=dev;
+	port->se.base=(uint8_t*)(uintptr_t)dev->res->base;
+	port->rfr_open=desc->rfr_open;
+	msm_geni_uart_runtime_init(port);
+	if(dev->features.early)r=geni_setup(port);
+	else r=geni_late_setup(port);
+	if(r!=0){
+		msm_geni_uart_release_resources(port);
+		return r;
+	}
+	port->early_configured=dev->features.early;
+	dev->features.logger=dev->features.early||desc->console||desc->debug;
+	dev->features.console=dev->features.logger;
+	dev_info(dev,"%s at 0x%"FMT_H64" (0x%"FMT_H64")",desc->name,dev->res->real,dev->res->base);
+	return 0;
+}
+static int geni_remove(device*dev){
+	geni_port*port;
+	if(!dev||!(port=dev->data))return EINVAL;
+	msm_geni_uart_runtime_remove(port);
+	msm_geni_uart_release_resources(port);
+	return 0;
+}
+static const of_match msm_geni_console_of_match[]={
 	{"qcom,msm-geni-console",&uart_msm_geni_console},
 	{"qcom,geni-debug-uart",&uart_msm_geni_debug},
-	{"qcom,geni-uart",&uart_msm_geni_uart},
+	{"qcom,sa8255p-geni-debug-uart",&uart_msm_geni_debug},
 	{NULL,NULL},
 };
-
-static serial_driver msm_geni={
-	.driver = {
-		.id        = "msm-geni",
-		.name      = "Qualcomm QUP GENI serial driver",
-		.type      = DRIVER_SERIAL,
-		.probe     = geni_probe,
-		.data_size = sizeof(struct geni_port),
-		.of        = msm_geni_of_match,
-		.features  = {
-			.mmio = true,
-			.early = true,
-			.console = true,
-			.logger = true,
-			.translatable = true,
+static const of_match msm_geni_uart_of_match[]={
+	{"qcom,msm-geni-serial-hs",&uart_msm_geni_legacy_uart},
+	{"qcom,geni-uart",&uart_msm_geni_uart},
+	{"qcom,sa8255p-geni-uart",&uart_msm_geni_uart},
+	{NULL,NULL},
+};
+static serial_driver msm_geni_console={
+	.driver={
+		.id="msm-geni-console",
+		.name="Qualcomm QUP GENI console driver",
+		.type=DRIVER_SERIAL,
+		.probe=geni_probe,
+		.remove=geni_remove,
+		.data_size=sizeof(geni_port),
+		.of=(of_match*)msm_geni_console_of_match,
+		.features={
+			.mmio=true,
+			.early=true,
+			.console=true,
+			.logger=true,
+			.translatable=true,
 		},
 	},
-	//.read = geni_read,
-	//.write = geni_write,
-	//.tx_wait = geni_tx_wait,
-	//.rx_wait = geni_rx_wait,
-	.putc = pl01x_putc,
-	.getc = pl01x_getc,
+	.tty={.name_prefix="ttyMSM",.major=204,.minor=213,.count=1},
+	.putc=geni_putc,
+	.getc=msm_geni_uart_getc,
+	.write=geni_write,
+	.rx_wait=msm_geni_uart_rx_wait,
+	.rx_event_wait=msm_geni_uart_rx_event_wait,
+	.rx_event_cancel=msm_geni_uart_rx_event_cancel,
 };
-
-REGISTER_DRIVER(msm_geni);
+static serial_driver msm_geni_uart={
+	.driver={
+		.id="msm-geni-uart",
+		.name="Qualcomm QUP GENI UART driver",
+		.type=DRIVER_SERIAL,
+		.probe=geni_probe,
+		.remove=geni_remove,
+		.data_size=sizeof(geni_port),
+		.of=(of_match*)msm_geni_uart_of_match,
+		.features={.mmio=true,.early=true,.logger=true,.translatable=true},
+	},
+	.tty={.name_prefix="ttyHS",.major=204,.minor=214,.count=1},
+	.putc=geni_putc,
+	.getc=msm_geni_uart_getc,
+	.write=geni_write,
+	.rx_wait=msm_geni_uart_rx_wait,
+	.rx_event_wait=msm_geni_uart_rx_event_wait,
+	.rx_event_cancel=msm_geni_uart_rx_event_cancel,
+};
+REGISTER_DRIVER(msm_geni_console);
+REGISTER_DRIVER(msm_geni_uart);

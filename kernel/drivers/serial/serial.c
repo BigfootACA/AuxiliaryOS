@@ -18,12 +18,12 @@
 #include<string.h>
 #include<libfdt.h>
 #include<errno.h>
-#include<kernel/fdt.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver.h>
-#include<kernel/driver/serial.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/core/driver.h>
+#include<kernel/tty/serial.h>
 
 static int serial_call_putc_raw(device*dev,bool nonblock,uint8_t c);
 static ssize_t serial_call_write_raw(
@@ -86,7 +86,9 @@ spinlock_lock_func(
 	serial_logger_register,int,
 	(device*dev,log_level level),(dev,level),
 	&dev->lock,dev&&dev->driver,SETERR(EINVAL),
-	{if(ret==0)log_flush_all();}
+	{
+		if(ret==0)log_flush_all();
+	}
 )
 
 int serial_logger_unregister_locked(device*dev){
@@ -234,11 +236,10 @@ static ssize_t serial_call_write_raw(
 	if(unlikely(dev->status!=DEVICE_STARTED))ERET(ESRCH);
 	if(unlikely(dev->driver->type!=DRIVER_SERIAL))ERET(EBADF);
 	serial_driver*drv=(serial_driver*)dev->driver;
-	if(likely(drv->write))return drv->write(dev,nonblock,str,len);
+	if(likely(drv->write))return drv->write(dev,nonblock,str,len,flags);
 	if(unlikely(!drv->putc))ERET(ENOTSUP);
 	for(cnt=0;cnt<len;cnt++){
-		if(has_bit(flags,SERIAL_WRITE_ONLCR)&&str[cnt]=='\n'&&
-		   (cnt==0||str[cnt-1]!='\r'))
+		if(has_bit(flags,SERIAL_WRITE_ONLCR)&&str[cnt]=='\n'&&(cnt==0||str[cnt-1]!='\r'))
 			serial_call_putc_raw(dev,nonblock,'\r');
 		if(serial_call_putc_raw(dev,nonblock,str[cnt])<=0)break;
 	}
