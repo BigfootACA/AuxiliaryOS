@@ -12,19 +12,20 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/display.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/interaction/display/display.h>
 #include"sun4i.h"
 
 static sun4i_display*sun4i_active;
 
 sun4i_display*sun4i_display_get(void){
-	return sun4i_active&&sun4i_active->pipeline.initialized?sun4i_active:NULL;
+	if(sun4i_active&&sun4i_active->pipeline.initialized)return sun4i_active;
+	return NULL;
 }
 
 static int sun4i_display_probe(device*dev){
@@ -58,9 +59,12 @@ static const of_match sun4i_display_of_match[]={
 };
 
 static driver sun4i_display_driver={
-	.id="sun4i-pipeline",.name="Allwinner sun4i display pipeline master",
-	.type=DRIVER_GENERIC,.data_size=sizeof(sun4i_display),
-	.probe=sun4i_display_probe,.of=(of_match*)sun4i_display_of_match,
+	.id="sun4i-pipeline",
+	.name="Allwinner sun4i display pipeline master",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(sun4i_display),
+	.probe=sun4i_display_probe,
+	.of=(of_match*)sun4i_display_of_match,
 };
 
 REGISTER_DRIVER(sun4i_display_driver);

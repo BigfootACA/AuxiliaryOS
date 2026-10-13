@@ -11,18 +11,18 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/display.h>
-#include<kernel/driver/dw-hdmi.h>
-#include<kernel/irq.h>
-#include<kernel/phy.h>
-#include<kernel/reset.h>
-#include<kernel/driver/clock.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/interaction/display/display.h>
+#include"../bridge/dw-hdmi.h"
+#include<kernel/core/irq.h>
+#include<kernel/soc/phy.h>
+#include<kernel/soc/reset.h>
+#include<kernel/soc/clock.h>
 #include"sun4i.h"
 
 typedef struct sun8i_dw_hdmi_variant{
@@ -34,7 +34,9 @@ typedef struct sun8i_dw_hdmi{
 	/* display_output must remain first for display_from_device(). */
 	display_output output;
 	device*dev;
-	clk*iahb,*isfr,*tmds;
+	clk*iahb;
+	clk*isfr;
+	clk*tmds;
 	reset_control*reset;
 	phy*phy;
 	dw_hdmi*controller;
@@ -42,12 +44,13 @@ typedef struct sun8i_dw_hdmi{
 	bool clocks_on;
 }sun8i_dw_hdmi;
 
-static int sun8i_dw_hdmi_mode_valid(void*private,
-	const display_timing*timing
+static int sun8i_dw_hdmi_mode_valid(
+	void*private,const display_timing*timing
 ){
 	sun8i_dw_hdmi*h=private;
-	if(unlikely(!h||!h->variant||!timing||
-	   timing->clock_khz>h->variant->max_pixel_clock_khz))RET(ERANGE);
+	bool invalid=!h||!h->variant||!timing;
+	if(!invalid)invalid=timing->clock_khz>h->variant->max_pixel_clock_khz;
+	if(unlikely(invalid))RET(ERANGE);
 	return 0;
 }
 
@@ -91,11 +94,12 @@ static int sun8i_dw_hdmi_probe(device*dev){
 	irq_type type;
 	unsigned irq;
 	int r;
-	if(unlikely(!dev||!(h=dev->data)||!dev->of.match||
-	   !(variant=dev->of.match->data)||!dev->res||dev->res->length<0x5000))
-		RET(ENODEV);
-	if(!(master=sun4i_display_get())||!(crtc=sun4i_tcon_crtc(sun4i_tcon_get()))||
-	   !(plane=sun8i_mixer_plane(sun8i_mixer_get())))RET(EPROBE_DEFER);
+	bool invalid=!dev||!(h=dev->data)||!dev->of.match;
+	if(!invalid)invalid=!(variant=dev->of.match->data)||!dev->res||dev->res->length<0x5000;
+	if(unlikely(invalid))RET(ENODEV);
+	if(!(master=sun4i_display_get()))RET(EPROBE_DEFER);
+	if(!(crtc=sun4i_tcon_crtc(sun4i_tcon_get())))RET(EPROBE_DEFER);
+	if(!(plane=sun8i_mixer_plane(sun8i_mixer_get())))RET(EPROBE_DEFER);
 	h->dev=dev,h->variant=variant;
 	h->iahb=clk_get(dev,"iahb"),h->isfr=clk_get(dev,"isfr");
 	h->tmds=clk_get(dev,"tmds");
@@ -106,38 +110,29 @@ static int sun8i_dw_hdmi_probe(device*dev){
 	if(!h->phy)RET(errno?:EPROBE_DEFER);
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
-	CHKRET(dw_hdmi_bind(&h->controller,&h->output,dev,
-		(void*)(uintptr_t)dev->res->base,dev->res->length,irq,
-		&master->pipeline,plane,crtc,&(dw_hdmi_plat_data){
+	r=dw_hdmi_bind(
+		&h->controller,&h->output,dev,(void*)(uintptr_t)dev->res->base,dev->res->length,irq,&master->pipeline,plane,crtc,
+		&(dw_hdmi_plat_data){
 			.output_name="HDMI-A-1",
 			.max_pixel_clock_khz=variant->max_pixel_clock_khz,
-			.private=h,.hdmi_phy=h->phy,
+			.private=h,
+			.hdmi_phy=h->phy,
 			.mode_valid=sun8i_dw_hdmi_mode_valid,
-			.enable=sun8i_dw_hdmi_enable,.disable=sun8i_dw_hdmi_disable,
+			.enable=sun8i_dw_hdmi_enable,
+			.disable=sun8i_dw_hdmi_disable,
 		}
-	));
+	);
+	if(r)return r;
 	dev_info(dev,"%s DW-HDMI output on IRQ %u",variant->name,irq);
 	return 0;
 }
 
-static const sun8i_dw_hdmi_variant sun8i_a83t_dw_hdmi={
-	.max_pixel_clock_khz=297000,.name="A83T",
-};
-static const sun8i_dw_hdmi_variant sun8i_h3_dw_hdmi={
-	.max_pixel_clock_khz=297000,.name="H3",
-};
-static const sun8i_dw_hdmi_variant sun8i_r40_dw_hdmi={
-	.max_pixel_clock_khz=297000,.name="R40",
-};
-static const sun8i_dw_hdmi_variant sun50i_a64_dw_hdmi={
-	.max_pixel_clock_khz=297000,.name="A64",
-};
-static const sun8i_dw_hdmi_variant sun50i_h6_dw_hdmi={
-	.max_pixel_clock_khz=594000,.name="H6",
-};
-static const sun8i_dw_hdmi_variant sun50i_h616_dw_hdmi={
-	.max_pixel_clock_khz=594000,.name="H616",
-};
+static const sun8i_dw_hdmi_variant sun8i_a83t_dw_hdmi={.max_pixel_clock_khz=297000,.name="A83T"};
+static const sun8i_dw_hdmi_variant sun8i_h3_dw_hdmi={.max_pixel_clock_khz=297000,.name="H3"};
+static const sun8i_dw_hdmi_variant sun8i_r40_dw_hdmi={.max_pixel_clock_khz=297000,.name="R40"};
+static const sun8i_dw_hdmi_variant sun50i_a64_dw_hdmi={.max_pixel_clock_khz=297000,.name="A64"};
+static const sun8i_dw_hdmi_variant sun50i_h6_dw_hdmi={.max_pixel_clock_khz=594000,.name="H6"};
+static const sun8i_dw_hdmi_variant sun50i_h616_dw_hdmi={.max_pixel_clock_khz=594000,.name="H616"};
 
 static const of_match sun8i_dw_hdmi_of_match[]={
 	{"allwinner,sun8i-a83t-dw-hdmi",&sun8i_a83t_dw_hdmi},
@@ -151,10 +146,18 @@ static const of_match sun8i_dw_hdmi_of_match[]={
 
 static display_driver sun8i_dw_hdmi_driver={
 	.driver={
-		.id="sun8i-dw-hdmi",.name="Allwinner DW-HDMI glue",
-		.type=DRIVER_DISPLAY,.data_size=sizeof(sun8i_dw_hdmi),
-		.probe=sun8i_dw_hdmi_probe,.of=(of_match*)sun8i_dw_hdmi_of_match,
-		.features={.mmio=true,.translatable=true,.irq=true,.console=true},
+		.id="sun8i-dw-hdmi",
+		.name="Allwinner DW-HDMI glue",
+		.type=DRIVER_DISPLAY,
+		.data_size=sizeof(sun8i_dw_hdmi),
+		.probe=sun8i_dw_hdmi_probe,
+		.of=(of_match*)sun8i_dw_hdmi_of_match,
+		.features={
+			.mmio=true,
+			.translatable=true,
+			.irq=true,
+			.console=true,
+		},
 	},
 	.ops=&display_pipeline_ops,
 };

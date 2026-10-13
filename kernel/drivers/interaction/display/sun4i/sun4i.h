@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#ifndef _DRIVERS_DISPLAY_SUN4I_H
-#define _DRIVERS_DISPLAY_SUN4I_H
+#ifndef KERNEL_DRIVERS_INTERACTION_DISPLAY_SUN4I_SUN4I_H
+#define KERNEL_DRIVERS_INTERACTION_DISPLAY_SUN4I_SUN4I_H
 
-#include<kernel/driver/display.h>
+#include<stdbool.h>
+#include<kernel/interaction/display/display.h>
 
 typedef struct sun4i_display sun4i_display;
 typedef struct sun8i_mixer sun8i_mixer;
@@ -22,5 +23,6 @@ extern display_plane*sun8i_mixer_plane(sun8i_mixer*mixer);
 extern int sun8i_mixer_bind_crtc(sun8i_mixer*mixer,display_crtc*crtc);
 extern int sun8i_mixer_flush(sun8i_mixer*mixer,const display_timing*mode);
 extern display_crtc*sun4i_tcon_crtc(sun4i_tcon*tcon);
+extern int sun8i_tcon_top_configure(unsigned mixer,unsigned tcon,bool hdmi);
 
 #endif

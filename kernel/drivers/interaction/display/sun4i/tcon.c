@@ -11,17 +11,17 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/driver/display.h>
-#include<kernel/irq.h>
-#include<kernel/driver/clock.h>
-#include<kernel/reset.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/core/irq.h>
+#include<kernel/soc/clock.h>
+#include<kernel/soc/reset.h>
 #include"sun4i.h"
 
 #define TCON_GCTL       0x000
@@ -56,7 +56,8 @@ typedef struct sun4i_tcon_variant{
 struct sun4i_tcon{
 	device*dev;
 	uint8_t*base;
-	clk*bus,*channel;
+	clk*bus;
+	clk*channel;
 	reset_control*reset;
 	unsigned irq;
 	display_crtc crtc;
@@ -76,13 +77,20 @@ static inline void tcon_write(sun4i_tcon*t,unsigned reg,uint32_t value){
 	mmio_write32(t->base+reg,value);
 }
 
-sun4i_tcon*sun4i_tcon_get(void){return active_tcon;}
-display_crtc*sun4i_tcon_crtc(sun4i_tcon*tcon){return tcon?&tcon->crtc:NULL;}
+sun4i_tcon*sun4i_tcon_get(void){
+	return active_tcon;
+}
+
+display_crtc*sun4i_tcon_crtc(sun4i_tcon*tcon){
+	return tcon?&tcon->crtc:NULL;
+}
 
 static int tcon_mode_valid(display_crtc*crtc,const display_timing*mode){
+	bool invalid;
 	(void)crtc;
-	if(unlikely(!mode||mode->clock_khz<25000||mode->clock_khz>165000||
-	   mode->hdisplay>4096||mode->vdisplay>4096))RET(ERANGE);
+	invalid=!mode;
+	if(!invalid)invalid=mode->clock_khz<25000||mode->clock_khz>165000||mode->hdisplay>4096||mode->vdisplay>4096;
+	if(unlikely(invalid))RET(ERANGE);
 	return 0;
 }
 
@@ -93,8 +101,8 @@ static int tcon_atomic_enable(display_crtc*crtc,const display_timing*mode){
 	int r;
 	if(unlikely(!t||!mode))RET(EINVAL);
 	CHKRET(tcon_mode_valid(crtc,mode));
-	if((r=clk_set_rate(t->channel,(uint64_t)mode->clock_khz*1000U))!=0&&
-	   r!=ENOTSUP)return r;
+	r=clk_set_rate(t->channel,(uint64_t)mode->clock_khz*1000U);
+	if(r&&r!=ENOTSUP)return r;
 	if(!t->channel_on){
 		CHKRET(clk_prepare_enable(t->channel));
 		t->channel_on=true;
@@ -136,12 +144,16 @@ static void tcon_atomic_disable(display_crtc*crtc){
 
 static int tcon_atomic_flush(display_crtc*crtc){
 	sun4i_tcon*t=crtc?crtc->private:NULL;
-	return t&&t->master?sun8i_mixer_flush(t->master->mixer,&t->mode):ENODEV;
+	if(t&&t->master)
+		return sun8i_mixer_flush(t->master->mixer,&t->mode);
+	return ENODEV;
 }
 
 static const display_crtc_ops tcon_crtc_ops={
-	.mode_valid=tcon_mode_valid,.atomic_enable=tcon_atomic_enable,
-	.atomic_disable=tcon_atomic_disable,.atomic_flush=tcon_atomic_flush,
+	.mode_valid=tcon_mode_valid,
+	.atomic_enable=tcon_atomic_enable,
+	.atomic_disable=tcon_atomic_disable,
+	.atomic_flush=tcon_atomic_flush,
 };
 
 static bool tcon_irq(unsigned irq,void*arg){
@@ -164,9 +176,9 @@ static int sun4i_tcon_probe(device*dev){
 	irq_type type;
 	unsigned irq;
 	int r;
-	if(unlikely(!dev||!(t=dev->data)||!dev->of.match||
-	   !(variant=dev->of.match->data)||!dev->res||dev->res->length<0x1000))
-		RET(ENODEV);
+	bool invalid=!dev||!(t=dev->data)||!dev->of.match;
+	if(!invalid)invalid=!(variant=dev->of.match->data)||!dev->res||dev->res->length<0x1000;
+	if(unlikely(invalid))RET(ENODEV);
 	if(!variant->supported||!variant->has_channel_1)RET(ENOTSUP);
 	if(!(master=sun4i_display_get())||!(mixer=sun8i_mixer_get()))RET(EPROBE_DEFER);
 	if(active_tcon&&active_tcon!=t)RET(EBUSY);
@@ -177,11 +189,20 @@ static int sun4i_tcon_probe(device*dev){
 	t->reset=reset_control_get(dev,"lcd");
 	if(!t->reset)RET(errno?:EPROBE_DEFER);
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)return r;
+	if(of_is_compatible(&dev->of,"allwinner,sun50i-h6-tcon-tv")){
+		if((r=sun8i_tcon_top_configure(0,2,true))!=0)return r;
+	}
 	CHKRET(reset_control_deassert(t->reset));
 	CHKRET(clk_prepare_enable(t->bus));
-	tcon_write(t,TCON_GCTL,0),tcon_write(t,TCON_GINT0,0);
-	t->crtc=(display_crtc){.dev=dev,.name="sun4i-tcon-tv",
-		.ops=&tcon_crtc_ops,.channel=1,.private=t};
+	tcon_write(t,TCON_GCTL,0);
+	tcon_write(t,TCON_GINT0,0);
+	t->crtc=(display_crtc){
+		.dev=dev,
+		.name="sun4i-tcon-tv",
+		.ops=&tcon_crtc_ops,
+		.channel=1,
+		.private=t,
+	};
 	CHKRET(display_crtc_register(&master->pipeline,&t->crtc));
 	CHKRET(sun8i_mixer_bind_crtc(mixer,&t->crtc));
 	if((r=irq_register(irq,tcon_irq,t,"sun4i-tcon-vblank"))!=0)return r;
@@ -192,22 +213,11 @@ static int sun4i_tcon_probe(device*dev){
 	return 0;
 }
 
-static const sun4i_tcon_variant tcon_both={
-	.has_channel_1=true,.supported=true,.name="TCON channel 1",
-};
-static const sun4i_tcon_variant tcon_lcd={
-	.has_channel_1=false,.supported=false,.name="TCON LCD",
-};
-static const sun4i_tcon_variant tcon_tv={
-	.has_channel_1=true,.supported=true,.name="TCON TV",
-};
-static const sun4i_tcon_variant tcon_r40_tv={
-	.has_channel_1=true,.polarity_in_channel_0=true,
-	.supported=true,.name="R40 TCON TV",
-};
-static const sun4i_tcon_variant tcon_a80_tv={
-	.has_channel_1=true,.supported=false,.name="A80 TCON TV",
-};
+static const sun4i_tcon_variant tcon_both={.has_channel_1=true,.supported=true,.name="TCON channel 1"};
+static const sun4i_tcon_variant tcon_lcd={.has_channel_1=false,.supported=false,.name="TCON LCD"};
+static const sun4i_tcon_variant tcon_tv={.has_channel_1=true,.supported=true,.name="TCON TV"};
+static const sun4i_tcon_variant tcon_r40_tv={.has_channel_1=true,.polarity_in_channel_0=true,.supported=true,.name="R40 TCON TV"};
+static const sun4i_tcon_variant tcon_a80_tv={.has_channel_1=true,.supported=false,.name="A80 TCON TV"};
 
 static const of_match sun4i_tcon_of_match[]={
 	{"allwinner,sun4i-a10-tcon",&tcon_both},
@@ -235,10 +245,17 @@ static const of_match sun4i_tcon_of_match[]={
 };
 
 static driver sun4i_tcon_driver={
-	.id="sun4i-tcon-tv",.name="Allwinner TCON-TV",
-	.type=DRIVER_GENERIC,.data_size=sizeof(sun4i_tcon),
-	.probe=sun4i_tcon_probe,.of=(of_match*)sun4i_tcon_of_match,
-	.features={.mmio=true,.translatable=true,.irq=true},
+	.id="sun4i-tcon-tv",
+	.name="Allwinner TCON-TV",
+	.type=DRIVER_GENERIC,
+	.data_size=sizeof(sun4i_tcon),
+	.probe=sun4i_tcon_probe,
+	.of=(of_match*)sun4i_tcon_of_match,
+	.features={
+		.mmio=true,
+		.translatable=true,
+		.irq=true,
+	},
 };
 
 REGISTER_DRIVER(sun4i_tcon_driver);
