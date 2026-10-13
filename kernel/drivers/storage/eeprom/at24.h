@@ -4,11 +4,13 @@
  * AT24-compatible serial EEPROM interface
  */
 
-#ifndef _KERNEL_AT24_H
-#define _KERNEL_AT24_H
+#ifndef _DRIVERS_STORAGE_EEPROM_AT24_H
+#define _DRIVERS_STORAGE_EEPROM_AT24_H
+
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -22,9 +24,9 @@ extern int at24_read(struct i2c_client*client,uint32_t offset,void*buf,size_t le
 extern int at24_write(struct i2c_client*client,uint32_t offset,const void*buf,size_t len);
 extern int at24_register_driver(void);
 extern int at24_unregister_driver(void);
-extern int at24_selftest(void);
 
 #ifdef __cplusplus
 }
 #endif
+
 #endif

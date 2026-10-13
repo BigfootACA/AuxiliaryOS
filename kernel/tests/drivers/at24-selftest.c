@@ -16,15 +16,16 @@
 #include<string.h>
 #include<list.h>
 #include<libfdt.h>
-#include<kernel/log.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/spinlock.h>
-#include<kernel/task.h>
-#include<kernel/sync.h>
-#include<kernel/driver.h>
-#include<kernel/i2c.h>
-#include<kernel/at24.h>
+#include<kernel/core/log.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/task/task.h>
+#include<kernel/task/sync.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/i2c.h>
+#include<kernel/tests/selftest.h>
+#include"../../drivers/storage/eeprom/at24.h"
 
 #define TEST_AT24_ADDR 0x50
 #define TEST_AT24_SIZE 512
@@ -57,10 +58,18 @@ static int test_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 		if(bank)t->bank1_seen=true;
 		if(!msgs[i].len){
 			t->polls++;
-			if(t->busy){t->busy--,t->busy_rejections++;return ENXIO;}
+			if(t->busy){
+				t->busy--;
+				t->busy_rejections++;
+				return ENXIO;
+			}
 			continue;
 		}
-		if(t->busy){t->busy--,t->busy_rejections++;return ENXIO;}
+		if(t->busy){
+			t->busy--;
+			t->busy_rejections++;
+			return ENXIO;
+		}
 		if(msgs[i].flags&I2C_M_RD){
 			if(t->position/256!=bank||msgs[i].len>TEST_AT24_SIZE-t->position){
 				t->backend_error=true;
@@ -71,11 +80,15 @@ static int test_xfer(i2c_adapter*adapter,i2c_msg*msgs,int num,int*done){
 			continue;
 		}
 		position=bank*256+msgs[i].buf[0];
-		if(msgs[i].len==1){t->position=position;continue;}
+		if(msgs[i].len==1){
+			t->position=position;
+			continue;
+		}
 		payload=msgs[i].len-1;
-		if(position>=TEST_AT24_SIZE||payload>TEST_AT24_SIZE-position||
-			position/TEST_AT24_PAGE!=(position+payload-1)/TEST_AT24_PAGE||
-			position/256!=(position+payload-1)/256){
+		if(
+			position>=TEST_AT24_SIZE||payload>TEST_AT24_SIZE-position||
+			position/TEST_AT24_PAGE!=(position+payload-1)/TEST_AT24_PAGE||position/256!=(position+payload-1)/256
+		){
 			t->backend_error=true;
 			return EIO;
 		}
@@ -97,12 +110,20 @@ static const i2c_algorithm test_algo={
 	.functionality=test_functionality,
 };
 
-int at24_selftest(void){
+static int at24_selftest(void){
 	i2c_client client={.name="at24c04",.addr=TEST_AT24_ADDR};
 	uint8_t input[40],output[40];
 	unsigned passed=0,failed=0;
 	int r;
-	#define check(c,w) do{if(c){passed++;log_debug("pass: %s",w);}else{failed++;log_error("FAIL: %s",w);}}while(0)
+	#define check(c,w) do{ \
+		if(c){ \
+			passed++; \
+			log_debug("pass: %s",w); \
+		}else{ \
+			failed++; \
+			log_error("FAIL: %s",w); \
+		} \
+	}while(0)
 	log_info("=== AT24 self test start ===");
 	memzero(&backend,sizeof(backend));
 	memset(backend.memory,0xff,sizeof(backend.memory));
@@ -116,27 +137,20 @@ int at24_selftest(void){
 	r=i2c_register_client(&client);
 	check(r==0&&client.driver&&client.data,"bind an AT24C04 client");
 	if(r||!client.data)goto cleanup_adapter;
-	check(at24_size(&client)==TEST_AT24_SIZE&&
-		at24_page_size(&client)==TEST_AT24_PAGE&&!at24_is_readonly(&client),
-		"publish EEPROM geometry and write access");
-	check(at24_read(&client,0,NULL,0)==0&&at24_write(&client,0,NULL,0)==0,
-		"accept zero-length operations");
+	check(at24_size(&client)==TEST_AT24_SIZE&&at24_page_size(&client)==TEST_AT24_PAGE&&!at24_is_readonly(&client),"publish EEPROM geometry and write access");
+	check(at24_read(&client,0,NULL,0)==0&&at24_write(&client,0,NULL,0)==0,"accept zero-length operations");
 	for(size_t i=0;i<sizeof(input);i++)input[i]=(uint8_t)(0x30+i);
 	memzero(output,sizeof(output));
 	r=at24_write(&client,248,input,sizeof(input));
 	check(r==0,"write across page and address-bank boundaries");
-	check(backend.writes==3&&!backend.backend_error,
-		"split writes at every EEPROM page and bank boundary");
-	check(backend.polls==9&&backend.busy_rejections==6,
-		"poll for write-cycle completion after every page");
+	check(backend.writes==3&&!backend.backend_error,"split writes at every EEPROM page and bank boundary");
+	check(backend.polls==9&&backend.busy_rejections==6,"poll for write-cycle completion after every page");
 	r=at24_read(&client,248,output,sizeof(output));
 	check(r==0,"read across an address-bank boundary");
 	check(!memcmp(input,output,sizeof(input)),"preserve EEPROM contents");
 	check(backend.bank1_seen,"select the second I2C address bank");
-	check(at24_write(&client,TEST_AT24_SIZE-1,input,2)==EINVAL,
-		"reject a write beyond EEPROM capacity");
-	check(at24_read(&client,TEST_AT24_SIZE,output,1)==EINVAL,
-		"reject a read beyond EEPROM capacity");
+	check(at24_write(&client,TEST_AT24_SIZE-1,input,2)==EINVAL,"reject a write beyond EEPROM capacity");
+	check(at24_read(&client,TEST_AT24_SIZE,output,1)==EINVAL,"reject a read beyond EEPROM capacity");
 	r=i2c_unregister_client(&client);
 	check(r==0&&!client.data&&!client.driver,"release AT24 state during client removal");
 cleanup_adapter:
@@ -147,3 +161,5 @@ done:
 	#undef check
 	return failed?EIO:0;
 }
+
+REGISTER_DRIVER_SELFTEST(at24,"at24","AT24 self test",at24_selftest,SELFTEST_DEFAULT);
