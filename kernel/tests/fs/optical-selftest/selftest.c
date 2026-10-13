@@ -1,0 +1,197 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "optical-test"
+#include"optical-test.h"
+#include"../../../fs/udf/udf.h"
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+static bool payload(const uint8_t*data,uint64_t offset,size_t length,bool sparse){
+	for(size_t i=0;i<length;i++){
+		uint64_t position=offset+i;
+		uint8_t expected=sparse&&position>=2048&&position<4096?0:optical_test_pattern(position);
+		if(data[i]!=expected)return false;
+	}
+	return true;
+}
+
+static void mounted_suite(optical_fixture*fixture,optical_test_mount*mount,const char*name,size_t size,bool sparse){
+	file*first=NULL,*second=NULL,*created=NULL;
+	uint8_t*data=malloc(4096);
+	if(!check(data!=NULL,"allocate a bounded optical read buffer"))return;
+	if(!check(!file_lookup(mount->root,&first,name,FILE_READ),"lookup a regular file in an optical volume"))goto out;
+	if(!check(!file_lookup(mount->root,&second,name,FILE_READ),"open a second independent file description"))goto out;
+	check(first!=second&&first->ino==second->ino,"independent handles retain the same backing inode identity");
+	size_t actual=0,done=0;
+	check(!file_get_size(first,&actual)&&actual==size,"report multi-extent file information length");
+	check(!file_read(first,data,19,&done)&&done==19&&payload(data,0,done,sparse),"read an unaligned file prefix");
+	check(second->pos==0,"a second open position is unaffected by the first read");
+	check(!file_pread(first,2031,data,128)&&payload(data,2031,128,sparse)&&first->pos==19,"pread crosses an extent boundary without changing position");
+	check(!file_set_pos(first,(off_t)size-13),"seek near the optical file end");
+	check(!file_read(first,data,100,&done)&&done==13&&payload(data,size-13,done,sparse),"clip the final read at EOF");
+	check(!file_read(first,data,100,&done)&&done==0,"EOF returns a zero-byte successful read");
+	file_metadata metadata;
+	check(
+		!file_get_metadata(first,&metadata)&&metadata.allocated_size>0&&metadata.settable==0&&
+		(metadata.attributes&FILE_ATTRIBUTE_READ_ONLY)&&metadata.times.modify==1709208000,
+		"optical metadata includes allocation, readonly policy and recording time"
+	);
+	file_metadata change={.fields=FILE_METADATA_MODE,.mode=0600};
+	check(file_set_metadata(first,&change)==EROFS,"metadata mutation is denied on readonly media");
+	check(file_lookup(mount->root,&created,name,FILE_RW)==EROFS&&!created,"a writable file open fails with EROFS");
+	check(file_create(mount->root,&created,"new",FILE_RW,0600)==EROFS,"new file creation is denied");
+	check(file_remove(first)==EROFS,"unlink does not modify optical directory data");
+	struct statfs stats;
+	check(!file_statfs(first,&stats)&&stats.f_bsize==2048&&stats.f_bfree==0&&(stats.f_flags&ST_RDONLY),"statfs reports immutable logical block geometry");
+	char label[FILE_NAME_MAX];
+	check(!filesystem_get_label(mount->fs,label,sizeof(label))&&!strcmp(label,"OPTICAL"),"decode the optical volume label");
+	check(filesystem_set_label(mount->fs,"changed")==EROFS,"changing a volume label is rejected");
+	fixture->fail_reads=true;
+	check(file_pread(second,0,data,32)==EIO,"backend read failures propagate to the caller");
+	fixture->fail_reads=false;
+	check(!fixture->writes,"no readonly operation reached a block write");
+out:
+	file_unref(created);
+	file_unref(second);
+	file_unref(first);
+	free(data);
+}
+
+static void iso_suite(unsigned logical_block,bool joliet){
+	optical_fixture fixture={0};
+	optical_test_mount mount={0},other={0};
+	if(!check(!optical_fixture_init(&fixture,logical_block),"initialize an ISO9660 block fixture"))return;
+	optical_test_iso(&fixture,joliet);
+	bool matched=false;
+	fixture.disk.read_only=false;
+	fs_driver*driver=fs_driver_lookup("iso9660");
+	check(driver&&driver->fs_probe&&!driver->fs_probe(&fixture.disk,&matched)&&matched,"identify ISO media before opening a filesystem");
+	check(!blk_raw_write_protected(&fixture.disk),"ISO identification does not acquire a temporary readonly claim");
+	fixture.disk.read_only=true;
+	if(!check(!optical_test_mount_open(&fixture,"iso9660",&mount),"mount externally laid-out ISO9660 descriptors"))goto out;
+	const char*name=joliet?"\xe6\xb5\x8b\xe8\xaf\x95.bin":"normal.bin";
+	mounted_suite(&fixture,&mount,name,2048+173,false);
+	char entry[FILE_NAME_MAX];
+	check(!file_readdir(mount.root,0,entry,sizeof(entry))&&!strcmp(entry,name),"readdir hides dot entries and coalesces ISO multi extents");
+	check(file_readdir(mount.root,1,entry,sizeof(entry))==ENOENT,"multi-extent continuation is not a duplicate name");
+	check(!optical_test_mount_open(&fixture,"iso9660",&other),"concurrent readonly mounts share the medium claim");
+	optical_test_mount_close(&other);
+	check(blk_claimed(&fixture.disk),"releasing one mount preserves the other claim");
+	optical_test_mount_close(&mount);
+	check(!blk_claimed(&fixture.disk),"the last ISO mount releases the shared claim");
+	fixture.data[16*2048+156]=1;
+	check(optical_test_mount_open(&fixture,"iso9660",&mount)==EIO,"reject an undersized root directory record");
+	optical_test_mount_close(&mount);
+	check(!blk_claimed(&fixture.disk),"a rejected ISO descriptor does not leak its media claim");
+out:
+	optical_test_mount_close(&other);
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+}
+
+static void udf_suite(unsigned logical_block){
+	optical_fixture fixture={0};
+	optical_test_mount mount={0};
+	file*handle=NULL;
+	if(!check(!optical_fixture_init(&fixture,logical_block),"initialize a UDF block fixture"))return;
+	optical_test_udf(&fixture);
+	bool matched=false;
+	fixture.disk.read_only=false;
+	fs_driver*driver=fs_driver_lookup("udf");
+	check(driver&&driver->fs_probe&&!driver->fs_probe(&fixture.disk,&matched)&&matched,"identify UDF media without mounting it");
+	check(!blk_raw_write_protected(&fixture.disk),"UDF identification leaves raw-write policy unchanged");
+	fixture.disk.read_only=true;
+	if(!check(!optical_test_mount_open(&fixture,"udf",&mount),"mount CRC-protected UDF descriptors and a physical partition map"))goto out;
+	mounted_suite(&fixture,&mount,"\xe6\xb5\x8b\xe8\xaf\x95.bin",5000,true);
+	char text[32];
+	size_t done=0;
+	if(check(!file_lookup(mount.root,&handle,"Inline.txt",FILE_READ),"lookup an embedded UDF file")){
+		check(!file_read(handle,text,sizeof(text),&done)&&done==5&&!memcmp(text,"hello",5),"read inline allocation data without an extent");
+		file_unref(handle),handle=NULL;
+	}
+	if(check(!file_lookup(mount.root,&handle,"link",FILE_READ|FILE_NOFOLLOW),"lookup a UDF symlink without following it")){
+		check(!file_readlink(handle,text,sizeof(text),&done)&&done==10&&!memcmp(text,"Inline.txt",10),"decode ECMA path components in a UDF symlink");
+		file_unref(handle),handle=NULL;
+	}
+	check(!file_open(mount.root,&handle,"link",FILE_READ)&&handle->type==FILE_NORMAL,"VFS follows an optical symlink to its target");
+	file_unref(handle),handle=NULL;
+	uint8_t*continuation=fixture.data+(300+6)*2048;
+	optical_test_le32(continuation+24,0xc0000000U|2048);
+	optical_test_le32(continuation+28,6);
+	optical_test_udf_tag(continuation,258,6,32);
+	check(file_lookup(mount.root,&handle,"\xe6\xb5\x8b\xe8\xaf\x95.bin",FILE_READ)==ELOOP,"cyclic UDF allocation continuation is rejected");
+	file_unref(handle),handle=NULL;
+	optical_test_mount_close(&mount);
+	optical_test_udf(&fixture);
+	fixture.data[301*2048+56]^=1;
+	check(optical_test_mount_open(&fixture,"udf",&mount)==EIO,"a corrupt file-entry CRC cannot publish a root");
+	optical_test_mount_close(&mount);
+	check(!blk_claimed(&fixture.disk),"UDF mount failure releases the shared claim");
+	optical_test_udf(&fixture);
+	uint8_t*logical=fixture.data+258*2048;
+	logical[440]=2;
+	optical_test_udf_tag(logical,6,258,446);
+	check(optical_test_mount_open(&fixture,"udf",&mount)==ENOTSUP,"unsupported UDF partition maps fail explicitly");
+out:
+	file_unref(handle);
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+}
+
+static void cache_suite(void){
+	optical_fixture fixture={0};
+	optical_test_mount mount={0};
+	file*handle=NULL;
+	uint8_t*data=malloc(2048);
+	if(!check(data!=NULL,"allocate a small-read cache verification buffer"))return;
+	if(!check(!optical_fixture_init(&fixture,2048),"initialize a native-sector cache fixture"))goto out;
+	optical_test_iso(&fixture,false);
+	const unsigned size=64U*1024U+4096;
+	uint8_t*directory=fixture.data+20*2048;
+	size_t first=68,second=first+directory[first];
+	optical_test_le32(directory+second+10,size-2048);
+	for(unsigned i=0;i<size-2048;i++)fixture.data[25*2048+i]=optical_test_pattern(2048+i);
+	if(!check(!optical_test_mount_open(&fixture,"iso9660",&mount),"mount the multi-extent streaming cache fixture"))goto out;
+	if(!check(!file_lookup(mount.root,&handle,"normal.bin",FILE_READ),"open a streaming file through the VFS"))goto out;
+	unsigned before=fixture.reads;
+	bool valid=true;
+	for(unsigned offset=0;offset<size;offset+=2048){
+		size_t done=0;
+		if(file_read(handle,data,2048,&done)||done!=2048||!payload(data,offset,done,false))valid=false;
+	}
+	check(valid,"small sequential reads preserve bytes across cache and physical extent boundaries");
+	check(fixture.reads-before<=4,"small streaming reads are combined into bounded block transfers");
+	file_unref(handle),handle=NULL;
+	if(!check(!file_lookup(mount.root,&handle,"normal.bin",FILE_READ),"open an uncached description for speculative read failures"))goto out;
+	fixture.fail_after=31*2048;
+	check(!file_pread(handle,4096,data,2048)&&payload(data,4096,2048,false),"failed read-ahead does not hide a readable requested prefix");
+	check(file_pread(handle,20*2048,data,2048)==EIO,"a requested unreadable sector still returns the real backend error");
+out:
+	file_unref(handle);
+	optical_test_mount_close(&mount);
+	optical_fixture_destroy(&fixture);
+	free(data);
+}
+
+static int run(void){
+	passed=failed=0;
+	iso_suite(512,false);
+	iso_suite(2048,true);
+	udf_suite(512);
+	udf_suite(2048);
+	cache_suite();
+	char name[16];
+	const uint8_t invalid[]={16,0xd8,0x00};
+	check(udf_decode(invalid,sizeof(invalid),name,sizeof(name))==EILSEQ,"an unpaired Unicode surrogate is rejected");
+	check(optical_time(2023,2,29,0,0,0,0)==0,"invalid leap-day metadata is rejected");
+	log_info("Optical filesystem self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(optical,"optical","ISO9660 and UDF readonly filesystems",run,SELFTEST_DEFAULT);
