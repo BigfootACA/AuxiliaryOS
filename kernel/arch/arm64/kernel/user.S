@@ -10,8 +10,8 @@
 
 #include<defines.h>
 #include<limits.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 #include<context.h>
 
 .section .text,"ax"
@@ -89,6 +89,40 @@ DECL_ASM_FUNC(arch_enter_user)
 	mov x28, #0
 	mov x29, #0
 	mov x30, #0
+	movi v0.16b,  #0
+	movi v1.16b,  #0
+	movi v2.16b,  #0
+	movi v3.16b,  #0
+	movi v4.16b,  #0
+	movi v5.16b,  #0
+	movi v6.16b,  #0
+	movi v7.16b,  #0
+	movi v8.16b,  #0
+	movi v9.16b,  #0
+	movi v10.16b, #0
+	movi v11.16b, #0
+	movi v12.16b, #0
+	movi v13.16b, #0
+	movi v14.16b, #0
+	movi v15.16b, #0
+	movi v16.16b, #0
+	movi v17.16b, #0
+	movi v18.16b, #0
+	movi v19.16b, #0
+	movi v20.16b, #0
+	movi v21.16b, #0
+	movi v22.16b, #0
+	movi v23.16b, #0
+	movi v24.16b, #0
+	movi v25.16b, #0
+	movi v26.16b, #0
+	movi v27.16b, #0
+	movi v28.16b, #0
+	movi v29.16b, #0
+	movi v30.16b, #0
+	movi v31.16b, #0
+	msr fpsr, xzr
+	msr fpcr, xzr
 	mov x0,  x1
 	mov x1,  #0
 	dsb sy
@@ -147,6 +181,10 @@ DECL_ASM_FUNC(arch_user_return)
 	ldp q26, q27, [x27, #CTX_OFF_Q(26)]
 	ldp q28, q29, [x27, #CTX_OFF_Q(28)]
 	ldp q30, q31, [x27, #CTX_OFF_Q(30)]
+	ldr w1, [x27, #CTX_OFF_FPSR]
+	msr fpsr, x1
+	ldr w1, [x27, #CTX_OFF_FPCR]
+	msr fpcr, x1
 
 	ldp x2,  x3,  [x27, #CTX_OFF_X(2)]
 	ldp x4,  x5,  [x27, #CTX_OFF_X(4)]

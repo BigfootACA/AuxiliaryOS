@@ -9,7 +9,7 @@
  */
 
 #include<defines.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 #include<context.h>
 
 .section .text,"ax"
@@ -51,6 +51,10 @@ DECL_ASM_FUNC(arch_task_switch)
 	stp q10, q11, [x0, #CTX_OFF_Q(10)]
 	stp q12, q13, [x0, #CTX_OFF_Q(12)]
 	stp q14, q15, [x0, #CTX_OFF_Q(14)]
+	mrs x9, fpsr
+	str w9, [x0, #CTX_OFF_FPSR]
+	mrs x9, fpcr
+	str w9, [x0, #CTX_OFF_FPCR]
 
 	/*
 	 * Publish the switch as soon as the incoming stack is active. Keeping
@@ -73,6 +77,10 @@ DECL_ASM_FUNC(arch_task_switch)
 	ldp q10, q11, [x1, #CTX_OFF_Q(10)]
 	ldp q12, q13, [x1, #CTX_OFF_Q(12)]
 	ldp q14, q15, [x1, #CTX_OFF_Q(14)]
+	ldr w10, [x1, #CTX_OFF_FPSR]
+	msr fpsr, x10
+	ldr w10, [x1, #CTX_OFF_FPCR]
+	msr fpcr, x10
 	ldp x19, x20, [x1, #CTX_OFF_X(19)]
 	ldp x21, x22, [x1, #CTX_OFF_X(21)]
 	ldp x23, x24, [x1, #CTX_OFF_X(23)]

@@ -27,18 +27,18 @@
 #include<reference/sctlr.h>
 #include<reference/esr.h>
 #include<context.h>
-#include<kernel/log.h>
-#include<kernel/context.h>
-#include<kernel/kernel.h>
-#include<kernel/debugging.h>
-#include<kernel/spinlock.h>
-#include<kernel/fault.h>
-#include<kernel/filesystem.h>
-#include<kernel/vma.h>
-#include<kernel/task.h>
-#include<kernel/signal.h>
-#include<kernel/irq.h>
-#include<kernel/syscall.h>
+#include<kernel/core/log.h>
+#include<kernel/task/context.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/debugging.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/fault.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/vma.h>
+#include<kernel/task/task.h>
+#include<kernel/task/signal.h>
+#include<kernel/core/irq.h>
+#include<kernel/task/syscall.h>
 #include<kernel/task/exec.h>
 
 #define FMT_ADR "0x%016"FMT_H64
@@ -94,7 +94,7 @@ static void print_reg(cpu_context_aarch64*cpu){
 	#undef X
 	log_emerg("CPU Special Registers");
 	log_emerg("  ESR: "FMT_ADR" SPSR: "FMT_ADR,cpu->esr,cpu->spsr);
-	log_emerg("  ELR: "FMT_ADR" FPSR: "FMT_ADR,cpu->elr,cpu->fpsr);
+	log_emerg("  ELR: "FMT_ADR" FPSR: 0x%08x FPCR: 0x%08x",cpu->elr,(unsigned)cpu->fpsr,(unsigned)cpu->fpcr);
 	log_emerg("  FAR: "FMT_ADR,cpu->far);
 	log_emerg("  ESR: EC 0x%02"FMT_H64" IL 0x%02"FMT_H64" ISS 0x%02"FMT_H64,ec,il,iss);
 	log_emerg("  Current EL SCTLR: 0x%"FMT_H64,arm_read_sctlr().value);
@@ -104,7 +104,7 @@ static void print_reg(cpu_context_aarch64*cpu){
 	log_emerg("  V0:  0x%016"FMT_H64"%016"FMT_H64" V1:  0x%016"FMT_H64"%016"FMT_H64,V(0),V(1));
 	log_emerg("  V2:  0x%016"FMT_H64"%016"FMT_H64" V3:  0x%016"FMT_H64"%016"FMT_H64,V(2),V(3));
 	log_emerg("  V4:  0x%016"FMT_H64"%016"FMT_H64" V5:  0x%016"FMT_H64"%016"FMT_H64,V(4),V(5));
-	log_emerg("  V6:  0x%016"FMT_H64"%016"FMT_H64" V6:  0x%016"FMT_H64"%016"FMT_H64,V(6),V(6));
+	log_emerg("  V6:  0x%016"FMT_H64"%016"FMT_H64" V7:  0x%016"FMT_H64"%016"FMT_H64,V(6),V(7));
 	log_emerg("  V8:  0x%016"FMT_H64"%016"FMT_H64" V9:  0x%016"FMT_H64"%016"FMT_H64,V(8),V(9));
 	log_emerg("  V10: 0x%016"FMT_H64"%016"FMT_H64" V11: 0x%016"FMT_H64"%016"FMT_H64,V(10),V(11));
 	log_emerg("  V12: 0x%016"FMT_H64"%016"FMT_H64" V13: 0x%016"FMT_H64"%016"FMT_H64,V(12),V(13));
@@ -288,7 +288,7 @@ static bool proc_user_fault(exception_type type,cpu_context*ctx){
 	}
 	address_stringify(cpu->elr,buff,sizeof(buff));
 	log_error(
-		"task %"FMT_64" (%s) faulted at 0x%"FMT_H64" accessing 0x%"FMT_H64,
+		"task %"FMT_32" (%s) faulted at 0x%"FMT_H64" accessing 0x%"FMT_H64,
 		t->pid,t->name?:"(unnamed)",cpu->elr,cpu->far
 	);
 	if((str=arm_esr_ec_to_string(cpu->esr_data.EC,NULL)))
@@ -361,6 +361,7 @@ static void exception_exit_to_user(cpu_context*ctx){
 	 * sigreturn, which traps back in here.
 	 */
 	signal_deliver(ctx);
+	signal_restore_deferred_mask(task_current());
 }
 
 void trap_handler(exception_type type,cpu_context*ctx){

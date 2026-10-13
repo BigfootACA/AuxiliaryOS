@@ -16,8 +16,8 @@
 #include<string.h>
 #include<limits.h>
 #include<context.h>
-#include<kernel/context.h>
-#include<kernel/debugging.h>
+#include<kernel/task/context.h>
+#include<kernel/core/debugging.h>
 
 int stack_backtrace(
 	int skip,

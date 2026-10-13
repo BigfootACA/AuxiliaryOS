@@ -11,9 +11,9 @@
 #include<defines.h>
 #include<asm.h>
 #include<limits.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
-#include<kernel/driver/cpu.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
+#include<kernel/soc/cpu.h>
 #include<reference/sctlr.h>
 
 // output: $x0 = (uint64_t)virt_offset

@@ -1,6 +1,40 @@
+/*
+ *
+ * Copyright (C) 2023 BigfootACA <bigfoot@classfun.cn>
+ *
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * ARM64 EL2 monitor ABI and exception context
+ *
+ */
 
-#ifndef _AARCH64_HYP_H
-#define _AARCH64_HYP_H
+#ifndef _INCLUDE_ARCH_ARM64_HYP_H
+#define _INCLUDE_ARCH_ARM64_HYP_H
+
+/* hyp_context offsets, shared with the EL2 vector assembly. */
+#define HYP_CONTEXT_X(_n)       ((_n)*8)
+#define HYP_CONTEXT_SP          0x0F8
+#define HYP_CONTEXT_ELR         0x100
+#define HYP_CONTEXT_SPSR        0x108
+#define HYP_CONTEXT_ESR         0x110
+#define HYP_CONTEXT_FAR         0x118
+#define HYP_CONTEXT_HPFAR       0x120
+#define HYP_CONTEXT_HCR         0x128
+#define HYP_CONTEXT_VTTBR       0x130
+#define HYP_CONTEXT_MPIDR       0x138
+#define HYP_CONTEXT_TYPE        0x140
+#define HYP_CONTEXT_RESERVED    0x148
+#define HYP_CONTEXT_SIZE        0x150
+
+/* Stable EL1 to EL2 register ABI. x0 is the call ID and x1-x8 are args. */
+#define HYP_HVC_IMM             0x4158
+#define HYP_ABI_VERSION         0x00010000
+#define HYP_FEATURE_CONTEXT     (1<<0)
+#define HYP_FEATURE_INFO        (1<<1)
+#define HYP_FEATURE_JUMP        (1<<2)
+#define HYP_FEATURE_TLBI        (1<<3)
+#define HYP_FEATURES            (HYP_FEATURE_CONTEXT|HYP_FEATURE_INFO|HYP_FEATURE_JUMP|HYP_FEATURE_TLBI)
+
 #define HYP_CALL_DATA_REQ_ID    0x00
 #define HYP_CALL_DATA_REQ_ARG0  0x08
 #define HYP_CALL_DATA_REQ_ARG1  0x10
@@ -15,24 +49,62 @@
 #define HYP_CALL_DATA_RES_ARG1  0x58
 #define HYP_CALL_DATA_RES_ARG2  0x60
 #define HYP_CALL_DATA_RES_ARG3  0x68
+#define HYP_CALL_DATA_SIZE      0x70
+
 #define HYP_CALL_ID_NOP         0
 #define HYP_CALL_ID_JUMP        1
 #define HYP_CALL_ID_JUMP_LIGHT  2
-#define HYP_CALL_ID_LAST        3
+#define HYP_CALL_ID_INFO        3
+#define HYP_CALL_ID_TLBI_ALL    4
+#define HYP_CALL_ID_LAST        5
+
 #ifndef _ASM_FILE
+#include<assert.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdbool.h>
+#include<stdint.h>
+
 typedef struct hyp_call_data hyp_call_data;
+typedef struct hyp_context hyp_context;
+typedef struct hyp_info hyp_info;
 typedef enum hyp_call_id hyp_call_id;
-#if defined(UINT64_MAX)
+
 enum hyp_call_id{
 	HYP_CALL_NOP         = HYP_CALL_ID_NOP,
 	HYP_CALL_JUMP        = HYP_CALL_ID_JUMP,
 	HYP_CALL_JUMP_LIGHT  = HYP_CALL_ID_JUMP_LIGHT,
+	HYP_CALL_INFO        = HYP_CALL_ID_INFO,
+	HYP_CALL_TLBI_ALL    = HYP_CALL_ID_TLBI_ALL,
 	HYP_CALL_LAST        = HYP_CALL_ID_LAST,
 	HYP_CALL_MAX         = UINT64_MAX,
 };
 #define HAVE_hyp_call_id
-#endif
-#if defined(HAVE_hyp_call_id)&&defined(HAVE_uint64_t)&&defined(HAVE_int64_t)
+
+struct hyp_context{
+	uint64_t x[31];
+	uint64_t sp;
+	uint64_t elr;
+	uint64_t spsr;
+	uint64_t esr;
+	uint64_t far;
+	uint64_t hpfar;
+	uint64_t hcr;
+	uint64_t vttbr;
+	uint64_t mpidr;
+	uint64_t type;
+	uint64_t reserved;
+};
+#define HAVE_hyp_context
+
+struct hyp_info{
+	uint64_t abi_version;
+	uint64_t features;
+	uint64_t hcr;
+	uint64_t sctlr;
+};
+#define HAVE_hyp_info
+
 struct hyp_call_data{
 	struct{
 		hyp_call_id id;
@@ -47,8 +119,21 @@ struct hyp_call_data{
 	}res;
 };
 #define HAVE_hyp_call_data
-#endif
-#if defined(HAVE_hyp_call_data)&&defined(static_assert)&&defined(offsetof)
+
+static_assert(offsetof(hyp_context,x[0])==HYP_CONTEXT_X(0),"hyp_context.x0 offset mismatch");
+static_assert(offsetof(hyp_context,x[30])==HYP_CONTEXT_X(30),"hyp_context.x30 offset mismatch");
+static_assert(offsetof(hyp_context,sp)==HYP_CONTEXT_SP,"hyp_context.sp offset mismatch");
+static_assert(offsetof(hyp_context,elr)==HYP_CONTEXT_ELR,"hyp_context.elr offset mismatch");
+static_assert(offsetof(hyp_context,spsr)==HYP_CONTEXT_SPSR,"hyp_context.spsr offset mismatch");
+static_assert(offsetof(hyp_context,esr)==HYP_CONTEXT_ESR,"hyp_context.esr offset mismatch");
+static_assert(offsetof(hyp_context,far)==HYP_CONTEXT_FAR,"hyp_context.far offset mismatch");
+static_assert(offsetof(hyp_context,hpfar)==HYP_CONTEXT_HPFAR,"hyp_context.hpfar offset mismatch");
+static_assert(offsetof(hyp_context,hcr)==HYP_CONTEXT_HCR,"hyp_context.hcr offset mismatch");
+static_assert(offsetof(hyp_context,vttbr)==HYP_CONTEXT_VTTBR,"hyp_context.vttbr offset mismatch");
+static_assert(offsetof(hyp_context,mpidr)==HYP_CONTEXT_MPIDR,"hyp_context.mpidr offset mismatch");
+static_assert(offsetof(hyp_context,type)==HYP_CONTEXT_TYPE,"hyp_context.type offset mismatch");
+static_assert(sizeof(hyp_context)==HYP_CONTEXT_SIZE,"hyp_context size mismatch");
+
 static_assert(offsetof(hyp_call_data,req.id)==HYP_CALL_DATA_REQ_ID,"hyp_call_data.req.id offset mismatch");
 static_assert(offsetof(hyp_call_data,req.arg[0])==HYP_CALL_DATA_REQ_ARG0,"hyp_call_data.req.arg0 offset mismatch");
 static_assert(offsetof(hyp_call_data,req.arg[1])==HYP_CALL_DATA_REQ_ARG1,"hyp_call_data.req.arg1 offset mismatch");
@@ -63,19 +148,20 @@ static_assert(offsetof(hyp_call_data,res.arg0)==HYP_CALL_DATA_RES_ARG0,"hyp_call
 static_assert(offsetof(hyp_call_data,res.arg1)==HYP_CALL_DATA_RES_ARG1,"hyp_call_data.res.arg1 offset mismatch");
 static_assert(offsetof(hyp_call_data,res.arg2)==HYP_CALL_DATA_RES_ARG2,"hyp_call_data.res.arg2 offset mismatch");
 static_assert(offsetof(hyp_call_data,res.arg3)==HYP_CALL_DATA_RES_ARG3,"hyp_call_data.res.arg3 offset mismatch");
-#endif
+static_assert(sizeof(hyp_call_data)==HYP_CALL_DATA_SIZE,"hyp_call_data size mismatch");
+
 extern hyp_call_data*hyp_call(hyp_call_data*data);
-#if defined(HAVE_uint64_t)&&defined(HAVE_bool)
-extern int hyp_call_jump(
-	uint64_t target,bool light,
-	uint64_t a0,uint64_t a1,uint64_t a2,
-	uint64_t a3,uint64_t a4,uint64_t a5
-);
-extern int hyp_call_jump_virt(
-	uint64_t virt_target,bool light,
-	uint64_t a0,uint64_t a1,uint64_t a2,
-	uint64_t a3,uint64_t a4,uint64_t a5
-);
-#endif
+extern bool hyp_cpu_is_available(void);
+extern bool hyp_is_available(void);
+extern int hyp_get_info(hyp_info*info);
+extern int hyp_tlbi_all(void);
+extern uint64_t hyp_get_last_context(hyp_context*context);
+/*
+ * target is a physical, 4-byte-aligned entry point. The full jump disables
+ * the EL1 and EL2 translation regimes, so the payload must already be clean to
+ * the point of coherency and must not depend on the caller's virtual stack.
+ */
+extern int hyp_call_jump(uint64_t target,bool light,uint64_t a0,uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5);
+extern int hyp_call_jump_virt(uint64_t virt_target,bool light,uint64_t a0,uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5);
 #endif
 #endif

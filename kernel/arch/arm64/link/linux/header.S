@@ -12,8 +12,8 @@
 #include<pe.h>
 #include<asm.h>
 #include<limits.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 #include<efi/efi_status.h>
 
 .section .setup.head,"a",@progbits

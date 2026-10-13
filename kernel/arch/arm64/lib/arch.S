@@ -9,8 +9,8 @@
  */
 
 #include<asm.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 EL_FUNC(arm_enable_vfp)
 EL_RW_FUNC(vbar)
@@ -104,7 +104,7 @@ DECL_ASM_FUNC(cpu_interrupt_disable)
 END_ASM_FUNC(cpu_interrupt_disable)
 
 /*
- * include/kernel/kernel.h declares these with the verb last. Provide them
+ * include/kernel/core/kernel.h declares these with the verb last. Provide them
  * under both names so calling the declared name links instead of failing
  * under -Wl,--no-undefined.
  */

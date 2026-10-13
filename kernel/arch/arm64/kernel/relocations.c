@@ -14,7 +14,7 @@
 #include<string.h>
 #include<limits.h>
 #include<elf.h>
-#include<kernel/kernel.h>
+#include<kernel/core/kernel.h>
 #include<stringlib.h>
 
 #define memcpy __memcpy_aarch64

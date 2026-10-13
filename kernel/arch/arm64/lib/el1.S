@@ -9,8 +9,8 @@
  */
 
 #include<asm.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 DECL_ASM_FUNC(arm_enable_vfp_el1)
 	push1(x0)

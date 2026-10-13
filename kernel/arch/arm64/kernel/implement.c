@@ -3,9 +3,9 @@
 #include<assert.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<kernel/log.h>
+#include<kernel/core/log.h>
 #include<implement.h>
-#include<kernel/feature.h>
+#include<kernel/core/feature.h>
 #include<stringlib.h>
 
 static bool check_ext(const char*id,const char*name){

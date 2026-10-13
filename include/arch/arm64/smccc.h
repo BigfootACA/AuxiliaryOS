@@ -25,11 +25,11 @@ typedef struct arm_smccc_1_2_regs arm_smccc_1_2_regs;
 #define ARM_SMCCC_OWNER_SHIFT           24
 #define ARM_SMCCC_FUNC_MASK             0xFFFF
 #ifdef _ASM_FILE
-#define ARM_SMCCC_STD_CALL	        0
-#define ARM_SMCCC_FAST_CALL	        1
+#define ARM_SMCCC_STD_CALL	0
+#define ARM_SMCCC_FAST_CALL	1
 #else
-#define ARM_SMCCC_STD_CALL	        0U
-#define ARM_SMCCC_FAST_CALL	        1U
+#define ARM_SMCCC_STD_CALL	0U
+#define ARM_SMCCC_FAST_CALL	1U
 #endif
 #define ARM_SMCCC_IS_FAST_CALL(smc_val) ((smc_val)&(ARM_SMCCC_FAST_CALL<<ARM_SMCCC_TYPE_SHIFT))
 #define ARM_SMCCC_IS_64(smc_val)        ((smc_val)&(ARM_SMCCC_SMC_64<<ARM_SMCCC_CALL_CONV_SHIFT))
@@ -76,8 +76,10 @@ typedef struct arm_smccc_1_2_regs arm_smccc_1_2_regs;
 #define ARM_SMCCC_ARCH_WORKAROUND_1                ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,0,0x8000)
 #define ARM_SMCCC_ARCH_WORKAROUND_2                ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,0,0x7fff)
 #define ARM_SMCCC_ARCH_WORKAROUND_3                ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,0,0x3fff)
-#define ARM_SMCCC_VENDOR_HYP_CALL_UID_FUNC_ID      ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,ARM_SMCCC_OWNER_VENDOR_HYP,ARM_SMCCC_FUNC_QUERY_CALL_UID)
-#define ARM_SMCCC_VENDOR_HYP_KVM_FEATURES_FUNC_ID  ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,ARM_SMCCC_OWNER_VENDOR_HYP,ARM_SMCCC_KVM_FUNC_FEATURES)
+#define ARM_SMCCC_VENDOR_HYP_CALL_UID_FUNC_ID \
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,ARM_SMCCC_OWNER_VENDOR_HYP,ARM_SMCCC_FUNC_QUERY_CALL_UID)
+#define ARM_SMCCC_VENDOR_HYP_KVM_FEATURES_FUNC_ID \
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,ARM_SMCCC_OWNER_VENDOR_HYP,ARM_SMCCC_KVM_FUNC_FEATURES)
 #define ARM_SMCCC_VENDOR_HYP_KVM_PTP_FUNC_ID       ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_32,ARM_SMCCC_OWNER_VENDOR_HYP,ARM_SMCCC_KVM_FUNC_PTP)
 #define ARM_SMCCC_HV_PV_TIME_FEATURES              ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_64,ARM_SMCCC_OWNER_STANDARD_HYP,0x20)
 #define ARM_SMCCC_HV_PV_TIME_ST                    ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL,ARM_SMCCC_SMC_64,ARM_SMCCC_OWNER_STANDARD_HYP,0x21)
@@ -105,17 +107,39 @@ extern void arm_smccc_version_init(uint32_t version,arm_call_method conduit);
 extern uint32_t arm_smccc_get_version(void);
 extern int32_t arm_smccc_get_soc_id_version(void);
 extern int32_t arm_smccc_get_soc_id_revision(void);
-struct arm_smccc_res{uint64_t a0,a1,a2,a3;};
+struct arm_smccc_res{
+	uint64_t a0;
+	uint64_t a1;
+	uint64_t a2;
+	uint64_t a3;
+};
 struct arm_smccc_1_2_regs{
-	uint64_t a0,a1,a2,a3,a4,a5;
-	uint64_t a6,a7,a8,a9,a10,a11;
-	uint64_t a12,a13,a14,a15,a16,a17;
+	uint64_t a0;
+	uint64_t a1;
+	uint64_t a2;
+	uint64_t a3;
+	uint64_t a4;
+	uint64_t a5;
+	uint64_t a6;
+	uint64_t a7;
+	uint64_t a8;
+	uint64_t a9;
+	uint64_t a10;
+	uint64_t a11;
+	uint64_t a12;
+	uint64_t a13;
+	uint64_t a14;
+	uint64_t a15;
+	uint64_t a16;
+	uint64_t a17;
 };
 extern void arm_smccc_1_2_hvc(const arm_smccc_1_2_regs*args,arm_smccc_1_2_regs*res);
 extern void arm_smccc_1_2_smc(const arm_smccc_1_2_regs*args,arm_smccc_1_2_regs*res);
 struct arm_smccc_quirk{
 	int id;
-	union{uint64_t a6;}state;
+	union{
+		uint64_t a6;
+	}state;
 };
 extern uint64_t __arm_smccc_sve_check(uint64_t x0);
 extern void __arm_smccc_smc(

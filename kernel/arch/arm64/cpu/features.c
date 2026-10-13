@@ -15,18 +15,18 @@
 #include<stdint.h>
 #include<limits.h>
 #include<platform.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/feature.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/feature.h>
 #include<reference/current_el.h>
 #include<reference/id_aa64pfr0.h>
 #include<reference/cpacr.h>
 
 static int sve_enable(cpu_feature*feat cdecl_attr_unused){
 	cpacr_data data=arm_read_cpacr_el1();
-	data.SMEN=CPACR_4BIT_NO_TRAPPED;
-	data.ZEN=CPACR_4BIT_NO_TRAPPED;
+	data.SMEN=CPACR_4BIT_TRAP_EL0;
+	data.ZEN=CPACR_4BIT_TRAP_EL0;
 	arm_write_cpacr_el1(data);
 	return 1;
 }
@@ -70,8 +70,8 @@ REGISTER_CPU_FEATURE(el2_aarch32){
 };
 
 REGISTER_CPU_FEATURE(el3_aarch32){
-	.id="el2-aarch32",
-	.name="AArch32 mode for EL2",
+	.id="el3-aarch32",
+	.name="AArch32 mode for EL3",
 };
 
 REGISTER_CPU_FEATURE(el2){
@@ -109,11 +109,11 @@ static int aa64pfr_checker(void*d cdecl_attr_unused){
 			WARN_IF(cpu_real_el.EL>=CURR_EL2,"EL2 not implemented but boot in EL2");
 		break;
 		case ID_AA64PFR0_EL23_A64_A32:
-			cpu_feature_set_supported_by_id("el2");
-		//fallthrough
-		case ID_AA64PFR0_EL23_ONLY_A64:
 			cpu_feature_set_supported_by_id("el2-aarch32");
 		//fallthrough
+		case ID_AA64PFR0_EL23_ONLY_A64:
+			cpu_feature_set_supported_by_id("el2");
+		break;
 		default:;
 	}
 	switch(data.EL3){
@@ -121,11 +121,11 @@ static int aa64pfr_checker(void*d cdecl_attr_unused){
 			WARN_IF(cpu_real_el.EL>=CURR_EL3,"EL3 not implemented but boot in EL3");
 		break;
 		case ID_AA64PFR0_EL23_A64_A32:
-			cpu_feature_set_supported_by_id("el3");
-		//fallthrough
-		case ID_AA64PFR0_EL23_ONLY_A64:
 			cpu_feature_set_supported_by_id("el3-aarch32");
 		//fallthrough
+		case ID_AA64PFR0_EL23_ONLY_A64:
+			cpu_feature_set_supported_by_id("el3");
+		break;
 		default:;
 	}
 	return 0;

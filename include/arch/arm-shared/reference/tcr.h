@@ -754,7 +754,7 @@ struct ttbcr2_reg{
 	 * Bits [63:60]
 	 *     Reserved, RES0.
 	 */
-        uint8_t RES0_3:4;
+	uint8_t RES0_3:4;
 }cdecl_attr_packed;
 
 struct tcr_reg{

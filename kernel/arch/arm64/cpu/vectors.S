@@ -9,8 +9,8 @@
  */
 
 #include<asm.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 .macro exception_entry, val
 	sub sp,  sp, #0x340 // sizeof(cpu_context)
@@ -116,11 +116,14 @@ DECL_ASM_FUNC(exception_proc)
 	mrs x5, esr_el3
 	mrs x6, far_el3
 4:	mrs x4, fpsr
+	mrs x8, fpcr
 	mrs x7, daif
 
 	add sp, x27, #0x310 // offsetof(cpu_context,arm64.elr)
 	stp x2, x3, [sp, #0x00] // elr spsr
-	stp x4, x5, [sp, #0x10] // fpsr esr
+	str w4, [sp, #0x10] // fpsr
+	str w8, [sp, #0x14] // fpcr
+	str x5, [sp, #0x18] // esr
 	stp x6, x7, [sp, #0x20] // far daif
 
 	// put cpu arch
@@ -156,9 +159,12 @@ DECL_ASM_FUNC(exception_proc)
 	ldp q30, q31, [sp, #0x1e0]
 	add sp,  x27, #0x310 // offsetof(cpu_context,arm64.v0)
 	ldp x2, x3, [sp, #0x00] // elr spsr
-	ldp x4, x5, [sp, #0x10] // fpsr esr
+	ldr w4, [sp, #0x10] // fpsr
+	ldr w8, [sp, #0x14] // fpcr
+	ldr x5, [sp, #0x18] // esr
 	ldp x6, x7, [sp, #0x20] // far daif
 	msr fpsr, x4
+	msr fpcr, x8
 	CHECK_EL(x1)
 1:	msr elr_el1, x2
 	msr spsr_el1, x3

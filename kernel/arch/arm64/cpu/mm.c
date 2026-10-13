@@ -17,10 +17,10 @@
 #include<stdint.h>
 #include<limits.h>
 #include<platform.h>
-#include<kernel/log.h>
-#include<kernel/memory.h>
-#include<kernel/kernel.h>
-#include<kernel/sections.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/sections.h>
 #include<mmu.h>
 #include<reference/current_el.h>
 #include<reference/tcr.h>
@@ -29,23 +29,22 @@
 #include<arch/arm64/mmu-upper.h>
 
 uintn_t mm_phys_to_virt(uintn_t phys){
-	if(!arm_is_enabled_mmu())return phys;
+	if(unlikely(!arm_is_enabled_mmu()))return phys;
 	if((uintn_t)image_virt_start!=VIRT_KERNEL_START)return phys;
 	size_t pks=(uint64_t)image_phy_start;
 	size_t kl=(size_t)&kernel_end-(size_t)&kernel_start;
 	if(phys>=pks&&phys<pks+kl)return VIRT_KERNEL_START-pks+phys;
-	if(phys>PHY_ADDR_MAX)return UINTN_MAX;
-	// phys==VIRT_MEMORY_SIZE would land one page past the linear window
-	if(phys>=VIRT_MEMORY_SIZE)return UINTN_MAX;
+	if(unlikely(phys>PHY_ADDR_MAX))return UINTN_MAX;
+	if(unlikely(phys>=VIRT_MEMORY_SIZE))return UINTN_MAX;
 	return phys+VIRT_MEMORY_START;
 }
 
 uintn_t mm_virt_to_phys(uintn_t virt){
-	if(virt<=PHY_ADDR_MAX){
+	if(unlikely(virt<=PHY_ADDR_MAX)){
 		if((uintn_t)image_virt_start!=VIRT_KERNEL_START)return virt;
-		return UINT64_MAX;
+		return UINTN_MAX;
 	}
-	if(arm_is_enabled_mmu()){
+	if(likely(arm_is_enabled_mmu())){
 		uint8_t lvl=0;
 		table_desc*desc;
 		virt_addr_desc va={.address=virt};
@@ -71,8 +70,8 @@ void arch_mmu_activate(mmu_table*root){
 	tcr_data tcr;
 	uintn_t phys;
 	if(unlikely(!root))return;
-	if(unlikely((phys=mm_virt_to_phys((uintn_t)root))==UINTN_MAX))return;
-	/* All address spaces currently share ASID 0 and flush on every switch. */
+	phys=mm_virt_to_phys((uintn_t)root);
+	if(unlikely(phys==UINTN_MAX))return;
 	ttbr.BADDR=phys>>1;
 	arm_write_ttbr0_el1(ttbr);
 	mmu_table*upper=arm64_mmu_upper_root_for(root);
@@ -104,7 +103,7 @@ bool platform_valid_address(
 	mode_t mode cdecl_attr_unused
 ){
 	size_t kl=(size_t)&kernel_end-(size_t)&kernel_start;
-	if(arm_is_enabled_mmu()){
+	if(likely(arm_is_enabled_mmu())){
 		size_t block;
 		table_desc*desc;
 		virt_addr_desc va={.address=addr};
@@ -154,9 +153,9 @@ uintn_t mm_map_kernel_phy_block(
 	memory_map_flags flags
 ){
 	errno=0;
-	if(!arm_is_enabled_mmu())return phys;
-	if(image_phy_start==image_virt_start)return phys;
-	if(image_virt_start!=(void*)VIRT_KERNEL_START)return phys;
+	if(unlikely(!arm_is_enabled_mmu()))return phys;
+	if(unlikely(image_phy_start==image_virt_start))return phys;
+	if(unlikely(image_virt_start!=(void*)VIRT_KERNEL_START))return phys;
 	if(unlikely(len<=0))goto inv;
 	if(unlikely(phys>PHY_ADDR_MAX))goto inv;
 	if(unlikely(phys%PAGE_SIZE!=0))goto inv;
@@ -164,7 +163,6 @@ uintn_t mm_map_kernel_phy_block(
 	uintn_t pks=(uintn_t)image_phy_start;
 	uintn_t vks=(uintn_t)image_virt_start;
 	uintn_t kl=(uintn_t)&kernel_end-(uintn_t)&kernel_start;
-	// a block that ends exactly at kernel_end is still the kernel alias
 	if(phys>=pks&&phys+len<=pks+kl)
 		return vks+(phys-pks);
 	if(phys+len<=VIRT_MEMORY_SIZE){

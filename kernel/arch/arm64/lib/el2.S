@@ -9,8 +9,8 @@
  */
 
 #include<asm.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 
 DECL_ASM_FUNC(arm_enable_vfp_el2)
 	push2(x0,x1)
@@ -21,11 +21,13 @@ DECL_ASM_FUNC(arm_enable_vfp_el2)
 	mrs x0, cptr_el2
 	bic x0, x0, x1
 	msr cptr_el2, x0
+	isb
 	pop2(x0,x1)
 	ret
 END_ASM_FUNC(arm_enable_vfp_el2)
 
 DECL_ASM_FUNC(arm_inv_tlb_el2)
+	dsb sy
 	tlbi alle2
 	dsb sy
 	isb
@@ -38,14 +40,24 @@ DECL_ASM_FUNC(arm_el2_to_el1)
 	mrs x0, CurrentEL
 	cmp x0, #AARCH64_EL2
 	bne 1f
-	msr sctlr_el1, xzr
-	mrs x0, hcr_el2
-	orr x0, x0, #(1<<31)
-	msr hcr_el2, x0
-	mov x0, #0b0101
+	/* Linux INIT_SCTLR_EL1_MMU_OFF for a little-endian EL1 host. */
+	movz x0, #0x0800
+	movk x0, #0x3050, lsl #16
+	mrs x1, hcr_el2
+	tbnz x1, #34, 2f
+	msr sctlr_el1, x0
+	b 3f
+2:	msr S3_5_C1_C0_0, x0            /* SCTLR_EL12 */
+3:	orr x1, x1, #(1<<31)
+	msr hcr_el2, x1
+	mov x1, sp
+	msr sp_el1, x1
+	/* EL1h with debug, SError, IRQ and FIQ masked until VBAR_EL1 exists. */
+	mov x0, #0x3c5
 	msr spsr_el2, x0
 	adr x0, 1f
 	msr elr_el2, x0
+	isb
 	eret
 1:	nop
 	mov sp, x1

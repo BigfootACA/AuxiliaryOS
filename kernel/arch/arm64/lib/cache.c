@@ -12,8 +12,8 @@
 #include<assert.h>
 #include<stdint.h>
 #include<platform.h>
-#include<kernel/cache.h>
-#include<kernel/kernel.h>
+#include<kernel/mm/cache.h>
+#include<kernel/core/kernel.h>
 
 typedef void(*line_op)(uintn_t);
 static void do_cache(void*start,uintn_t len,line_op op,uintn_t line){

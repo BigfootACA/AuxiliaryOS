@@ -20,18 +20,18 @@
 #include<libfdt.h>
 #include<readable.h>
 #include<platform.h>
-#include<kernel/log.h>
-#include<kernel/kernel.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/irq.h>
-#include<kernel/timer.h>
-#include<kernel/task.h>
-#include<kernel/clocksource.h>
-#include<kernel/clockevent.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/task.h>
+#include<kernel/time/clocksource.h>
+#include<kernel/time/clockevent.h>
 
 #define TIMER_HZ 100
 #define ARM_TIMER_VIRT_INDEX 2
@@ -157,8 +157,7 @@ void arch_timer_irq_init(void){
 	if(unlikely(!event||!irq_is_ready()))return;
 	if(unlikely(!event->started)){
 		if(clockevent_start(event)!=0)return;
-		log_info("scheduling tick at %d Hz (%"FMT_U64" ticks)",
-			TIMER_HZ,event->tick_cycles);
+		log_info("scheduling tick at %d Hz (%"FMT_U64" ticks)",TIMER_HZ,event->tick_cycles);
 		return;
 	}
 	clockevent_start_current_cpu();

@@ -31,3 +31,5 @@ default-ccflags += -mfix-cortex-a53-835769
 default-ccflags += -DPAGE_SIZE_BITS=12
 default-ccflags += -DPHY_ADDR_BITS=48
 CONFIG_USE_LIBGCC=y
+# LTO can introduce 128-bit division after the linker has scanned libgcc.a.
+required-symbols += __udivti3

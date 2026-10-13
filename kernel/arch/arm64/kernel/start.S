@@ -11,8 +11,8 @@
 #include<defines.h>
 #include<asm.h>
 #include<limits.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
 #include<efi/efi_status.h>
 #include<reference/sctlr.h>
 
@@ -81,6 +81,9 @@ DECL_ASM_FUNC(kernel_entry)
 	set_boot_status(0x7300)
 	bl clear_bss
 	set_boot_status(0x7400)
+	/* A direct firmware entry at EL3 must install the monitor from EL2. */
+	bl arm_el3_to_el2
+	mov x0, #0
 	bl hyp_init
 	set_boot_status(0x7500)
 	bl primary_setup_mmu
@@ -154,6 +157,9 @@ END_ASM_FUNC(efi_entry)
 DECL_ASM_FUNC(efi_jump_kernel)
 	bl primary_setup_stack
 	bl setup_cpu
+	/* Keep the EFI handoff robust if firmware entered above EL2. */
+	bl arm_el3_to_el2
+	mov x0, #0
 	bl hyp_init
 	bl primary_setup_mmu
 	bl install_vectors
@@ -197,21 +203,30 @@ DECL_ASM_FUNC(setup_cpu)
 	dc civac, x0
 	dsb sy
 	CHECK_EL(x0)
-3:	/* Linux INIT_SCTLR_EL2_MMU_OFF; EL3 has the same RES1 layout. */
+3:	/* Normalize only the current EL; lower banks depend on HCR_EL2.E2H. */
 	movz x0, #0x0830
 	movk x0, #0x30c5, lsl #16
 	msr sctlr_el3, x0
+	b 4f
 2:	/* Do not inherit firmware WXN, endianness, MTE or PAC policy. */
 	movz x0, #0x0830
 	movk x0, #0x30c5, lsl #16
 	msr sctlr_el2, x0
+	b 4f
 1:	/* Linux INIT_SCTLR_EL1_MMU_OFF for a little-endian kernel. */
 	movz x0, #0x0800
 	movk x0, #0x3050, lsl #16
 	msr sctlr_el1, x0
+4:
 	isb
 	bl arm_disable_interrupts
-	bl arm_enable_vfp
+	mrs x0, CurrentEL
+	cmp x0, #AARCH64_EL1
+	b.ne 5f
+	mrs x0, cpacr_el1
+	orr x0, x0, #CPACR_VFP_BITS
+	msr cpacr_el1, x0
+5:
 	dsb sy
 	isb
 	pop4(x0,x1,x29,x30)
@@ -224,23 +239,30 @@ DECL_ASM_FUNC(setup_secondary_cpu)
 	msr tpidr_el1, xzr
 	isb
 	CHECK_EL(x0)
-3:	/* Linux INIT_SCTLR_EL2_MMU_OFF; EL3 has the same RES1 layout. */
+3:	/* Normalize only the current EL; lower banks depend on HCR_EL2.E2H. */
 	movz x0, #0x0830
 	movk x0, #0x30c5, lsl #16
 	msr sctlr_el3, x0
+	b 4f
 2:	/* Do not inherit firmware WXN, endianness, MTE or PAC policy. */
 	movz x0, #0x0830
 	movk x0, #0x30c5, lsl #16
 	msr sctlr_el2, x0
+	b 4f
 1:	/* Linux INIT_SCTLR_EL1_MMU_OFF for a little-endian kernel. */
 	movz x0, #0x0800
 	movk x0, #0x3050, lsl #16
 	msr sctlr_el1, x0
+4:
 	isb
 	msr daifset, #DAIF_WR_ALL
+	mrs x0, CurrentEL
+	cmp x0, #AARCH64_EL1
+	b.ne 5f
 	mrs x0, cpacr_el1
 	orr x0, x0, #CPACR_VFP_BITS
 	msr cpacr_el1, x0
+5:
 	dsb sy
 	isb
 	ret

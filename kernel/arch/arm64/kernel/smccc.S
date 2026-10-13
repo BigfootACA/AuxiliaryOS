@@ -10,7 +10,7 @@
 
 #include<asm.h>
 #include<smccc.h>
-#include<kernel/asm.h>
+#include<kernel/core/asm.h>
 
 .macro SMCCC instr
 	push2(x29,x30)

@@ -17,7 +17,7 @@ typedef enum cpacr_1bit cpacr_1bit;
 
 enum cpacr_2bit{
 	CPACR_4BIT_ALL_TRAPPED  = 0,
-	CPACR_4BIT_TRAP_EL1     = 1,
+	CPACR_4BIT_TRAP_EL0     = 1,
 	CPACR_4BIT_ALL_TRAPPED2 = 2,
 	CPACR_4BIT_NO_TRAPPED   = 3,
 };

@@ -16,12 +16,12 @@
 #include<stdbool.h>
 #include<limits.h>
 #include<platform.h>
-#include<kernel/log.h>
-#include<kernel/context.h>
-#include<kernel/kernel.h>
-#include<kernel/driver.h>
-#include<kernel/irq.h>
-#include<kernel/timer.h>
+#include<kernel/core/log.h>
+#include<kernel/task/context.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/driver.h>
+#include<kernel/core/irq.h>
+#include<kernel/time/timer.h>
 #include<reference/current_el.h>
 
 cpu_architecture cpu_arch=ARCH_ARM64;
@@ -51,10 +51,6 @@ void arch_cpu_setup(void){
 	 * their interface switched off.
 	 */
 	device_probe_type(DRIVER_INTC);
-	if(unlikely(!irq_is_ready()))log_warn(
-		"no interrupt controller found, "
-		"scheduling stays cooperative"
-	);
 	/* The timer consumes the controller's PPI domain. */
 	device_probe_type(DRIVER_TIMER);
 	arch_timer_irq_init();

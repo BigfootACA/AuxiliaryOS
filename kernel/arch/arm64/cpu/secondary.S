@@ -11,9 +11,9 @@
 #include<defines.h>
 #include<asm.h>
 #include<limits.h>
-#include<kernel/asm.h>
-#include<kernel/kernel.h>
-#include<kernel/driver/cpu.h>
+#include<kernel/core/asm.h>
+#include<kernel/core/kernel.h>
+#include<kernel/soc/cpu.h>
 
 DECL_ASM_FUNC(secondary_setup_stack)
 	ldr x1, [x0, #CPU_OFF_STACK_PHYS_START]
@@ -34,8 +34,10 @@ DECL_ASM_FUNC(secondary_cpu_entry)
 	cbnz x0, .Lsecondary_cpu_found_phys
 	b cpu_freeze
 .Lsecondary_cpu_found_phys:
+	mov x19, x0
 	bl secondary_setup_stack
 	bl arm_el3_to_el2
+	ldr x0, [x19, #CPU_OFF_INDEX]
 	bl hyp_init
 	bl secondary_setup_mmu
 	bl install_vectors
