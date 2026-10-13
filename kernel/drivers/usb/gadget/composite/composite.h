@@ -1,0 +1,29 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef _KERNEL_DRIVERS_USB_GADGET_COMPOSITE_H
+#define _KERNEL_DRIVERS_USB_GADGET_COMPOSITE_H
+
+#include<defines.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/usb/usb-composite.h>
+
+#define USB_COMPOSITE_MAX_FUNCTIONS 16U
+#define USB_COMPOSITE_CONTROL_SIZE 2048U
+
+typedef struct usb_composite_state{
+	usb_gadget*gadget;
+	usb_request*control_request;
+	usb_function functions[USB_COMPOSITE_MAX_FUNCTIONS];
+	unsigned function_count;
+	unsigned interface_count;
+	uint8_t control_buffer[USB_COMPOSITE_CONTROL_SIZE];
+	uint8_t configuration;
+}usb_composite_state;
+
+extern int usb_composite_copy_descriptor(
+	usb_composite_state*state,uint8_t type,uint8_t index,uint16_t language,
+	void*buffer,size_t capacity,size_t*length
+);
+
+#endif
