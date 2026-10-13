@@ -1,0 +1,118 @@
+#include "rpmh-clock.h"
+
+#define RPMH_DOWNSTREAM_XO_RATE 38400000ULL
+
+static uint32_t rpmh_aux_le32(const uint8_t*value){
+	return (uint32_t)value[0]|((uint32_t)value[1]<<8)|
+		((uint32_t)value[2]<<16)|((uint32_t)value[3]<<24);
+}
+
+static int rpmh_clock_probe(device*dev){
+	rpmh_clock_data*data;
+	const rpmh_clock_profile*profile;
+	unsigned registered=0;
+	int r;
+	if(unlikely(!dev||!dev->data||!dev->of.match))RET(EINVAL);
+	data=dev->data;
+	profile=dev->of.match->data;
+	if(unlikely(!profile))RET(EINVAL);
+	memset(data,0,sizeof(*data));
+	data->dev=dev;
+	spinlock_init(&data->lock);
+	errno=0;
+	data->parent=clk_get_optional(dev,"xo");
+	if(!data->parent&&errno)return errno;
+	if(data->parent)data->parent_hw=data->parent->hw;
+	else data->parent_hw=clk_fixed_rate_init(
+		&data->fixed_parent,"xo_board",RPMH_DOWNSTREAM_XO_RATE
+	);
+	if(!data->parent_hw)return errno?:EINVAL;
+	for(unsigned id=0;id<RPMH_CLOCK_COUNT;id++){
+		const rpmh_clock_source*source=&profile->sources[id];
+		rpmh_clock*clock=&data->clocks[id];
+		const void*aux=NULL;
+		size_t aux_length=0;
+		uint32_t address;
+		uint8_t valid_state_mask;
+		int peer;
+		if(!source->resource)continue;
+		if((r=qcom_cmd_db_read_addr(source->resource,&address))!=0){
+			if(profile->clka_optional&&strncmp(source->resource,"clka",4)==0)
+				continue;
+			goto fail;
+		}
+		valid_state_mask=BIT(QCOM_RPMH_WAKE_ONLY_STATE)|BIT(QCOM_RPMH_ACTIVE_ONLY_STATE);
+		if(!rpmh_clock_is_always_on(id))valid_state_mask|=BIT(QCOM_RPMH_SLEEP_STATE);
+		*clock=(rpmh_clock){
+			.owner=data,
+			.source=source,
+			.address=address+(source->type==RPMH_CLOCK_VRM?4U:0U),
+			.valid_state_mask=valid_state_mask,
+			.id=(uint8_t)id,
+			.unit=1000,
+		};
+		strncpy(clock->name,rpmh_clock_names[id],sizeof(clock->name)-1);
+		clock->hw=(clk_hw){
+			.name=clock->name,
+			.ops=source->type==RPMH_CLOCK_BCM?&rpmh_bcm_ops:&rpmh_clock_ops,
+			.private=clock,
+		};
+		if(source->type!=RPMH_CLOCK_BCM){
+			clock->hw.parents=&data->parent_hw;
+			clock->hw.num_parents=1;
+		}else if(qcom_cmd_db_read_aux_data(source->resource,&aux,&aux_length)==0&&aux_length>=4)
+			clock->unit=rpmh_aux_le32(aux)*1000U;
+		data->hws[id]=&clock->hw;
+		peer=rpmh_clock_peer_id(id);
+		if(peer>=0&&profile->sources[peer].resource)
+			clock->peer=&data->clocks[peer];
+	}
+	for(unsigned id=0;id<RPMH_CLOCK_COUNT;id++)if(data->hws[id]){
+		if((r=clk_hw_register(data->hws[id]))!=0)goto fail;
+		registered=id+1;
+	}
+	data->provider=(clk_provider){
+		.dev=dev,
+		.clocks=data->hws,
+		.num_clocks=RPMH_CLOCK_COUNT,
+		.clock_cells=1,
+		.xlate=clk_provider_simple_xlate,
+	};
+	if((r=clk_provider_register(&data->provider))!=0)goto fail;
+	dev_info(dev,"Qualcomm RPMh clock provider registered");
+	return 0;
+fail:
+	while(registered--)if(data->hws[registered])
+		(void)clk_hw_unregister(data->hws[registered]);
+	clk_put(data->parent);
+	data->parent=NULL;
+	return r;
+}
+
+static int rpmh_clock_remove(device*dev){
+	rpmh_clock_data*data=dev?dev->data:NULL;
+	bool provider_registered;
+	int r;
+	if(unlikely(!data))return EINVAL;
+	provider_registered=data->provider.registered;
+	if(provider_registered&&(r=clk_provider_unregister(&data->provider))!=0)return r;
+	if((r=clk_hw_bulk_unregister(data->hws,ARRAY_SIZE(data->hws)))!=0){
+		if(provider_registered)(void)clk_provider_register(&data->provider);
+		return r;
+	}
+	clk_put(data->parent);
+	memzero(data,sizeof(*data));
+	return 0;
+}
+
+static driver rpmh_clock_driver={
+	.id="qcom-rpmh-clock",
+	.name="Qualcomm RPMh clocks",
+	.type=DRIVER_CLOCK,
+	.data_size=sizeof(rpmh_clock_data),
+	.probe=rpmh_clock_probe,
+	.remove=rpmh_clock_remove,
+	.of=(of_match*)rpmh_clock_of_match,
+};
+
+REGISTER_DRIVER(rpmh_clock_driver);
