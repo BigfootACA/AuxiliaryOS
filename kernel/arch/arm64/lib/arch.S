@@ -143,12 +143,14 @@ DECL_ASM_FUNC(arch_spin_lock)
 	add x3, x3, #:lo12:panic_stop
 	sevl
 1:	wfe
-	ldarb w4, [x3]
+2:	ldarb w4, [x3]
 	cbnz w4, cpu_freeze
 	ldaxr x2, [x0]
 	cbnz x2, 1b
 	stxr w2, x1, [x0]
-	cbnz w2, 1b
+	/* A failed store clears the exclusive monitor. Retry immediately: an
+	 * unlocked word has no remaining owner to send a wakeup event. */
+	cbnz w2, 2b
 	ret
 END_ASM_FUNC(arch_spin_lock)
 
