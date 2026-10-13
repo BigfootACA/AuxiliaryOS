@@ -9,16 +9,16 @@
 #include<stdlib.h>
 #include<string.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/log.h>
-#include<kernel/mmio.h>
-#include<kernel/spinlock.h>
-#include<kernel/gpio.h>
-#include<kernel/pinctrl.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/mmio.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/connections/gpio.h>
+#include<kernel/connections/pinctrl.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
 #include<platform.h>
 
 #define BCM2835_GPFSEL0   0x00
@@ -125,8 +125,7 @@ static int bcm_gpio_input(gpio_chip*chip,unsigned offset){
 static int bcm_gpio_set(gpio_chip*chip,unsigned offset,bool value){
 	struct bcm2835_pinctrl_data*d=gpiochip_get_data(chip);
 	if(!d||offset>=chip->ngpio)return EINVAL;
-	gpio_write(d,(value?BCM2835_GPSET0:BCM2835_GPCLR0)+(offset/32)*4,
-		BIT(offset%32));
+	gpio_write(d,(value?BCM2835_GPSET0:BCM2835_GPCLR0)+(offset/32)*4,BIT(offset%32));
 	return 0;
 }
 
@@ -183,7 +182,10 @@ static int parse_gpio_name(const char*name,unsigned*pin){
 }
 
 static int parse_function_name(const char*name,unsigned*function){
-	static const struct{const char*name;unsigned value;}functions[]={
+	static const struct{
+		const char*name;
+		unsigned value;
+	}functions[]={
 		{"input",BCM2835_FSEL_INPUT},{"output",BCM2835_FSEL_OUTPUT},
 		{"alt0",BCM2835_FSEL_ALT0},{"alt1",BCM2835_FSEL_ALT1},
 		{"alt2",BCM2835_FSEL_ALT2},{"alt3",BCM2835_FSEL_ALT3},
@@ -276,8 +278,12 @@ static int bcm_pinctrl_probe(device*dev){
 	d->base=(uint8_t*)(uintptr_t)dev->res->base;
 	spinlock_init(&d->lock);
 	d->chip=(gpio_chip){
-		.label=dev->id,.dev=dev,.ops=&bcm_gpio_ops,.driver_data=d,
-		.ngpio=d->variant->ngpio,.base=-1,
+		.label=dev->id,
+		.dev=dev,
+		.ops=&bcm_gpio_ops,
+		.driver_data=d,
+		.ngpio=d->variant->ngpio,
+		.base=-1,
 	};
 	if((r=gpiochip_add(&d->chip))!=0)return r;
 	d->desc=(pinctrl_desc){.name=dev->id,.ops=&bcm_pinctrl_ops};
@@ -287,13 +293,13 @@ static int bcm_pinctrl_probe(device*dev){
 		return r;
 	}
 	if((r=gpiochip_apply_hogs(&d->chip))!=0)return r;
-	dev_info(dev,"Broadcom GPIO/pinctrl at 0x%"FMT_H64" (%u GPIOs)",
-		dev->res->real,d->variant->ngpio);
+	dev_info(dev,"Broadcom GPIO/pinctrl at 0x%"FMT_H64" (%u GPIOs)",dev->res->real,d->variant->ngpio);
 	return 0;
 }
 
 static of_match bcm_pinctrl_of_match[]={
 	{"brcm,bcm2711-gpio",&bcm2711_variant},
+	{"brcm,bcm7211-gpio",&bcm2711_variant},
 	{"brcm,bcm2835-gpio",&bcm2835_variant},
 	{NULL,NULL},
 };
@@ -305,7 +311,10 @@ static driver bcm_pinctrl_driver={
 	.data_size=sizeof(struct bcm2835_pinctrl_data),
 	.probe=bcm_pinctrl_probe,
 	.of=bcm_pinctrl_of_match,
-	.features={.mmio=true,.translatable=true},
+	.features={
+		.mmio=true,
+		.translatable=true,
+	},
 };
 
 REGISTER_DRIVER(bcm_pinctrl_driver);

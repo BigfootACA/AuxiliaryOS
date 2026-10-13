@@ -16,13 +16,13 @@
 #include<string.h>
 #include<stdio.h>
 #include<libfdt.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/driver.h>
-#include<kernel/gpio.h>
-#include<kernel/pinctrl.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/driver.h>
+#include<kernel/connections/gpio.h>
+#include<kernel/connections/pinctrl.h>
 
 #define VIRTUAL_MAX_PINS 64
 #define VIRTUAL_MAX_GROUPS 8
@@ -195,12 +195,19 @@ static int virtual_probe(device*dev){
 		if(i<d->ngroups)d->groups[i]=i,d->group_names[i]=d->names[i];
 	}
 	d->chip=(gpio_chip){
-		.label=dev->id,.dev=dev,.ops=&virtual_gpio_ops,.driver_data=d,
-		.ngpio=count,.base=-1,
+		.label=dev->id,
+		.dev=dev,
+		.ops=&virtual_gpio_ops,
+		.driver_data=d,
+		.ngpio=count,
+		.base=-1,
 	};
 	if(gpiochip_add(&d->chip))return errno?:EIO;
 	d->desc=(pinctrl_desc){
-		.name=dev->id,.pins=d->pins,.npins=count,.ops=&virtual_pinctrl_ops,
+		.name=dev->id,
+		.pins=d->pins,
+		.npins=count,
+		.ops=&virtual_pinctrl_ops,
 	};
 	if(!(d->pctldev=pinctrl_register(&d->desc,dev,d))){
 		int r=errno?:EIO;
