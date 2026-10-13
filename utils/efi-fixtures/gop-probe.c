@@ -96,8 +96,16 @@ static bool edid_test(void){
 		efi_edid_active_protocol*active=NULL;
 		valid=system->boot_services->handle_proto(handles[i],&discovered_guid,(void**)&discovered)==EFI_SUCCESS&&
 			system->boot_services->handle_proto(handles[i],&active_guid,(void**)&active)==EFI_SUCCESS;
-		if(!check(valid&&discovered&&active&&discovered->size>=128&&!(discovered->size%128)&&
-			discovered->edid&&active->size==discovered->size&&active->edid,L"real backend EDID on GOP handle")){
+		if(!check(valid&&discovered&&active,L"EDID protocols share the actual GOP handle")){
+			valid=false;
+			break;
+		}
+		if(!discovered->size){
+			valid=check(!discovered->edid&&!active->size&&!active->edid,L"unavailable EDID has zero length and NULL buffers");
+			break;
+		}
+		if(!check(discovered->size>=128&&!(discovered->size%128)&&discovered->edid&&
+			active->size==discovered->size&&active->edid,L"available backend EDID contains complete blocks")){
 			valid=false;
 			break;
 		}
