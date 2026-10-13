@@ -6,6 +6,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-gcc-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/regulator-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/blit2d-registry-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-client-capacity-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-handoff-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/display-endpoint-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-pipeline-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-selftest.c.o
@@ -21,6 +22,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-keys-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-address-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pvscsi-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-protocol-selftest.c.o

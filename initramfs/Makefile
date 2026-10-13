@@ -11,15 +11,19 @@ initramfs-deps := \
 	$(O)/user/ktools.stripped.elf \
 	$(O)/user/perf.stripped.elf \
 	$(O)/user/nettools.stripped.elf \
+	$(O)/user/iperf3.stripped.elf \
+	$(O)/user/tcp-mass-stress.stripped.elf \
 	$(O)/user/open.stripped.elf \
 	$(O)/user/calculator.stripped.elf \
 	$(O)/user/file-manager.stripped.elf \
 	$(O)/user/text-editor.stripped.elf \
 	$(O)/user/image-viewer.stripped.elf \
+	$(O)/user/desktop-shell.stripped.elf \
+	$(O)/user/window-manager.stripped.elf \
+	$(O)/user/desktop-session.stripped.elf \
 	$(O)/user/notificationd.stripped.elf \
 	$(O)/user/notify-send.stripped.elf \
-	$(O)/user/desktop-shell.stripped.elf \
-	$(O)/user/desktop-session.stripped.elf \
+	$(O)/user/assistive.stripped.elf \
 	$(O)/user/terminal.stripped.elf \
 	$(O)/user/settings.stripped.elf \
 	$(O)/user/system-monitor.stripped.elf \
@@ -29,7 +33,8 @@ initramfs-deps := \
 	$(O)/user/libc.stripped.so \
 	$(O)/user/liblvgl.stripped.so \
 	$(O)/user/libgui.stripped.so \
-	$(TOPDIR)/libs/mbedtls/cacert.pem
+	$(TOPDIR)/libs/mbedtls/cacert.pem \
+	$(wildcard $(TOPDIR)/data/icons/*.svg)
 
 $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $$(dirname $@)
@@ -37,29 +42,39 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@rm -rf $(INITRAMFS_DIR)
 	@mkdir -p $(INITRAMFS_DIR)/lib
 	@mkdir -p $(INITRAMFS_DIR)/etc
+	@mkdir -p $(INITRAMFS_DIR)/etc/ssl/certs
 	@mkdir -p $(INITRAMFS_DIR)/dev
+	@mkdir -p $(INITRAMFS_DIR)/sys
 	@mkdir -p $(INITRAMFS_DIR)/bin
 	@mkdir -p $(INITRAMFS_DIR)/sbin
 	@mkdir -p $(INITRAMFS_DIR)/tmp
-	@cp $(O)/user/efi.stripped.elf $(INITRAMFS_DIR)/bin/efi
+	@mkdir -p $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos
 	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/init
 	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest
+	@cp $(O)/user/efi.stripped.elf $(INITRAMFS_DIR)/bin/efi
 	@cp $(O)/user/ktools.stripped.elf $(INITRAMFS_DIR)/bin/ktools
 	@cp $(O)/user/perf.stripped.elf $(INITRAMFS_DIR)/bin/perf
 	@cp $(O)/user/nettools.stripped.elf $(INITRAMFS_DIR)/bin/nettools
+	@cp $(O)/user/iperf3.stripped.elf $(INITRAMFS_DIR)/bin/iperf3
+	@cp $(O)/user/tcp-mass-stress.stripped.elf $(INITRAMFS_DIR)/bin/tcp-mass-stress
 	@cp $(O)/user/open.stripped.elf $(INITRAMFS_DIR)/bin/open
 	@cp $(O)/user/calculator.stripped.elf $(INITRAMFS_DIR)/bin/calculator
 	@cp $(O)/user/file-manager.stripped.elf $(INITRAMFS_DIR)/bin/file-manager
 	@cp $(O)/user/text-editor.stripped.elf $(INITRAMFS_DIR)/bin/text-editor
 	@cp $(O)/user/image-viewer.stripped.elf $(INITRAMFS_DIR)/bin/image-viewer
+	@cp $(O)/user/desktop-shell.stripped.elf $(INITRAMFS_DIR)/bin/desktop-shell
+	@cp $(O)/user/window-manager.stripped.elf $(INITRAMFS_DIR)/bin/window-manager
+	@cp $(O)/user/desktop-session.stripped.elf $(INITRAMFS_DIR)/bin/desktop-session
 	@cp $(O)/user/notificationd.stripped.elf $(INITRAMFS_DIR)/bin/notificationd
 	@cp $(O)/user/notify-send.stripped.elf $(INITRAMFS_DIR)/bin/notify-send
-	@cp $(O)/user/desktop-shell.stripped.elf $(INITRAMFS_DIR)/bin/desktop-shell
-	@cp $(O)/user/desktop-session.stripped.elf $(INITRAMFS_DIR)/bin/desktop-session
+	@cp $(O)/user/assistive.stripped.elf $(INITRAMFS_DIR)/bin/assistive
 	@cp $(O)/user/terminal.stripped.elf $(INITRAMFS_DIR)/bin/terminal
 	@cp $(O)/user/settings.stripped.elf $(INITRAMFS_DIR)/bin/settings
 	@cp $(O)/user/system-monitor.stripped.elf $(INITRAMFS_DIR)/bin/system-monitor
-	@for app in arp arping ifconfig ip ping route;do \
+	@cp $(TOPDIR)/libs/mbedtls/cacert.pem \
+		$(INITRAMFS_DIR)/etc/ssl/certs/ca-certificates.crt
+	@cp $(TOPDIR)/data/icons/*.svg $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos/
+	@for app in arp arping ftpget ftpput ifconfig ip nc netcat netstat nslookup ntpd ping pscan route telnet telnetd tftp wget whois;do \
 		ln -s nettools $(INITRAMFS_DIR)/bin/$$app; \
 	done
 	@for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer lsblk lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr setpci usb-devices usbhid-dump usbreset;do \

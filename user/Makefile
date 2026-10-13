@@ -5,20 +5,24 @@ include $(TOPDIR)/user/gui/Makefile
 include $(TOPDIR)/user/app-launcher/Makefile
 include $(TOPDIR)/user/calculator/Makefile
 include $(TOPDIR)/user/terminal/Makefile
+include $(TOPDIR)/user/settings/Makefile
+include $(TOPDIR)/user/system-monitor/Makefile
 include $(TOPDIR)/user/file-manager/Makefile
 include $(TOPDIR)/user/text-editor/Makefile
 include $(TOPDIR)/user/image-viewer/Makefile
-include $(TOPDIR)/user/notification/Makefile
 include $(TOPDIR)/user/desktop-shell/Makefile
+include $(TOPDIR)/user/window-manager/Makefile
 include $(TOPDIR)/user/desktop-session/Makefile
-include $(TOPDIR)/user/settings/Makefile
-include $(TOPDIR)/user/system-monitor/Makefile
+include $(TOPDIR)/user/notification/Makefile
+include $(TOPDIR)/user/assistive/Makefile
 include $(TOPDIR)/user/kinit/Makefile
 include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/ktools/Makefile
 include $(TOPDIR)/user/efi/Makefile
 include $(TOPDIR)/user/perf/Makefile
 include $(TOPDIR)/user/nettools/Makefile
+include $(TOPDIR)/user/iperf3/Makefile
+include $(TOPDIR)/user/tcp-mass-stress/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
 include $(TOPDIR)/user/sh/Makefile
 target-user += $(O)/user/start.c.o
@@ -41,7 +45,6 @@ user-so-ldflags := \
 	-Wl,--hash-style=sysv \
 	-Wl,--no-undefined
 
-# The bare-metal ARM linker starts executables at 0x8000, below the user VMA.
 ifeq ($(ARCH),arm)
 user-exec-ldflags += -Wl,-Ttext-segment=0x10000
 endif

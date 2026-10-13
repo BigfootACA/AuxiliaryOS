@@ -1,6 +1,8 @@
 O             ?= $(PWD)
+override O     := $(abspath $(O))
 TOPDIR         = $(PWD)
 ARCH          ?= arm64
+OPTIMIZE      ?= 2
 ifeq ($(ARCH),arm)
 CROSS_COMPILE ?= arm-none-eabi-
 QEMU          ?= qemu-system-arm
@@ -74,7 +76,9 @@ include $(TOPDIR)/utils/Makefile
 include $(TOPDIR)/user/Makefile
 include $(TOPDIR)/kernel/Makefile
 include $(TOPDIR)/initramfs/Makefile
--include $(O)/*.d
+build-object-targets := $(sort $(filter $(O)/%.o,$(foreach name,$(filter target-%,$(.VARIABLES)),$($(name)))))
+build-dependency-files := $(patsubst %.o,%.d,$(build-object-targets))
+-include $(O)/*.d $(build-dependency-files)
 
 ifeq (,$(findstring -display,$(default-qemu-flags)))
 	ifeq (,$(DISPLAY))
@@ -99,7 +103,20 @@ default-cflags += -O0
 default-cxxflags += -O0
 endif
 
-$(O)/%.c.o: %.c $(O)/include/config.h
+build-options-stamp := $(O)/.build-options
+build-options-value := \
+	ARCH=$(ARCH)|CROSS_COMPILE=$(CROSS_COMPILE)| \
+	CC=$(CC)|CXX=$(CXX)|CPP=$(CPP)|AS=$(AS)|LINK=$(LINK)| \
+	OPTIMIZE=$(OPTIMIZE)|LTO=$(LTO)| \
+	CFLAGS=$(default-cflags)|CXXFLAGS=$(default-cxxflags)| \
+	CCFLAGS=$(default-ccflags)|INCS=$(default-incs)
+
+$(build-options-stamp): .FORCE
+	@mkdir -p $(@D)
+	@printf '%s\n' '$(build-options-value)' > $@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
+$(O)/%.c.o: %.c $(O)/include/config.h $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -108,7 +125,7 @@ $(O)/%.c.o: %.c $(O)/include/config.h
 	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $(default-cflags) $${FLAGS} -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.cpp.o: %.cpp $(O)/include/config.h
+$(O)/%.cpp.o: %.cpp $(O)/include/config.h $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -117,7 +134,7 @@ $(O)/%.cpp.o: %.cpp $(O)/include/config.h
 	CMD="$(CXX) -MMD $(default-incs) $(default-ccflags) $(default-cxxflags) $${FLAGS} -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.S.o: %.S $(O)/utils/print-folder
+$(O)/%.S.o: %.S $(O)/utils/print-folder $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@[ -x $(O)/utils/print-folder ]
 	@DST=$$(realpath --relative-to=$(O) $@);\
@@ -126,14 +143,14 @@ $(O)/%.S.o: %.S $(O)/utils/print-folder
 	CMD="$(CC) -MMD $(default-incs) $(default-ccflags) $${FLAGS} -D_ASM_FILE -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.s.o: %.s
+$(O)/%.s.o: %.s $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  AS      $${DST}";\
 	CMD="$(AS) -c $< -o $@";\
 	$${CMD}&&echo "$<" "$@" "$${CMD}" >> $(O)/commands.lst
 
-$(O)/%.lds: %.lds.S $(O)/utils/print-folder
+$(O)/%.lds: %.lds.S $(O)/utils/print-folder $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  CPP     $${DST}";\
@@ -146,7 +163,7 @@ $(O)/%.a:
 	@rm -f $@
 	@$(AR) cDPrST $@ $^
 	@$(RANLIB) $@
-	@(for i in $^;do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;esac;done)> $@.d
+	@(for i in $^;do case $$i in *.a)echo '-include' $$(dirname $$i)/\*.d;;*.o)echo '-include' $${i%.o}.d;;esac;done)>$@.d
 
 $(O)/%.dtb: %.dts
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
@@ -157,7 +174,7 @@ $(O)/%.dtb: %.dts
 	echo "  DTC     $${DST}";\
 	dtc -I dts -O dtb -o $@ $@.tmp
 
-$(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh $(O)/utils/print-folder
+$(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh $(O)/utils/print-folder $(build-options-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  GEN     $${DST}";\
@@ -185,11 +202,11 @@ $(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh $(O)/utils/print-folder
 
 $(O)/commands.lst: $(O)/kernel.a
 
-$(O)/compile_commands.json: $(O)/commands.lst .FORCE
-	@echo "  GEN    $$(realpath --relative-to=$(O) $@)";\
+$(O)/compile_commands.json: $(O)/commands.lst
+	@echo "  GEN     $$(realpath --relative-to=$(O) $@)";\
 	(_file_next=0;\
 	printf '[';\
-	while read -r _file _out _cmds;do\
+	awk '{ _entries[$$2]=$$0 } END { for(_entry in _entries)print _entries[_entry] }' "$<"|while read -r _file _out _cmds;do\
 		[ -e "$${_file}" ]||continue;\
 		[ "$${_file_next}" == 0 ]||printf ',';\
 		_file_next=1;\
@@ -206,7 +223,7 @@ $(O)/compile_commands.json: $(O)/commands.lst .FORCE
 		printf '\t\t"file":"%s",\n' "$${_file}";\
 		printf '\t\t"output":"%s"\n' "$${_out}";\
 		printf '\t}' "$${_out}";\
-	done<"$<";\
+	done;\
 	printf '\n]\n') > $@
 
 compile_commands.json: $(O)/compile_commands.json

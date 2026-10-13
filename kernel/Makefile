@@ -24,14 +24,14 @@ kernel-ldflags := $(LDFLAGS) \
 
 $(O)/kernel.a: $(target-kernel)
 
-$(O)/kernel.sym.cmd: $(O)/kernel.a
+$(O)/kernel.sym.cmd: $(O)/kernel.a $(TOPDIR)/kernel/Makefile $(TOPDIR)/kernel/arch/$(ARCH)/Makefile
 	@mkdir -p $$(dirname $@)
 	@echo "  GEN     $$(realpath --relative-to=$(O) $@)"
 	@rm -f $@
 	@for i in $(required-symbols);do\
 		echo "-Wl,-u,$${i}";\
 	done >> "$@"
-	@$(NM) "$^" | awk '$$3 ~ "^_initdata.*"{print "-Wl,-u,"$$3}' >> "$@"
+	@$(NM) "$<" | awk '$$3 ~ "^_initdata.*"{print "-Wl,-u,"$$3}' >> "$@"
 
 $(O)/kernel.thin.elf: $(O)/kernel.a $(LDS) $(O)/kernel.sym.cmd $(O)/kernel.sym.cmd
 	@mkdir -p $$(dirname $@)
