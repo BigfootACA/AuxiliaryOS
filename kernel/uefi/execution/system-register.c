@@ -15,6 +15,13 @@
 #define EFI_ARM64_MSR_OPCODE UINT32_C(0xD5100000)
 #define EFI_ARM64_CACHE_MASK UINT32_C(0xFFFFFFE0)
 #define EFI_ARM64_ISAR0_NATIVE_MASK UINT64_C(0x000ffffff0fffff0)
+#define EFI_ARM64_ISAR1_JSCVT_MASK (UINT64_C(15)<<12)
+#define EFI_ARM64_ISAR1_FCMA_MASK (UINT64_C(15)<<16)
+#define EFI_ARM64_ISAR1_FRINTTS_MASK (UINT64_C(15)<<32)
+#define EFI_ARM64_ISAR1_SB_MASK (UINT64_C(15)<<36)
+#define EFI_ARM64_ISAR1_BF16_MASK (UINT64_C(15)<<44)
+#define EFI_ARM64_ISAR1_DGH_MASK (UINT64_C(15)<<48)
+#define EFI_ARM64_ISAR1_I8MM_MASK (UINT64_C(15)<<52)
 
 typedef enum efi_arm64_system_register{
 	EFI_ARM64_CURRENT_EL=EFI_ARM64_SYSREG(3,0,4,2,2),
@@ -35,6 +42,7 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_SPSEL=EFI_ARM64_SYSREG(3,0,4,2,0),
 	EFI_ARM64_CPACR=EFI_ARM64_SYSREG(3,0,1,0,2),
 	EFI_ARM64_ID_ISAR0=EFI_ARM64_SYSREG(3,0,0,6,0),
+	EFI_ARM64_ID_ISAR1=EFI_ARM64_SYSREG(3,0,0,6,1),
 	EFI_ARM64_CNTFRQ=EFI_ARM64_SYSREG(3,3,14,0,0),
 	EFI_ARM64_CNTPCT=EFI_ARM64_SYSREG(3,3,14,0,1),
 	EFI_ARM64_CNTVCT=EFI_ARM64_SYSREG(3,3,14,0,2),
@@ -248,6 +256,15 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 			 * natively. Do not advertise TME/RNG or unimplemented extensions. */
 			__asm__ volatile("mrs %0, id_aa64isar0_el1":"=r"(value));
 			value&=EFI_ARM64_ISAR0_NATIVE_MASK;
+			break;
+		case EFI_ARM64_ID_ISAR1:
+			/* Stateless EL0 computations and barriers execute on the host.
+			 * PAC requires private keys/control state; DPB, SPECRES, XS and
+			 * LS64 need instruction/register handling we do not provide. */
+			__asm__ volatile("mrs %0, id_aa64isar1_el1":"=r"(value));
+			value&=EFI_ARM64_ISAR1_JSCVT_MASK|EFI_ARM64_ISAR1_FCMA_MASK|
+				EFI_ARM64_ISAR1_FRINTTS_MASK|EFI_ARM64_ISAR1_SB_MASK|EFI_ARM64_ISAR1_BF16_MASK|
+				EFI_ARM64_ISAR1_DGH_MASK|EFI_ARM64_ISAR1_I8MM_MASK;
 			break;
 		default:return false;
 	}

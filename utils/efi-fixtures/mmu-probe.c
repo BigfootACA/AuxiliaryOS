@@ -2,6 +2,8 @@
 
 #include<efi/efi_spec.h>
 
+#define MMU_PROBE_UNSUPPORTED_ISAR1 UINT64_C(0xff000f00fff00fff)
+
 typedef enum mmu_probe_bits{
 	MMU_PROBE_ENABLED=1U<<0,
 	MMU_PROBE_DATA_CACHE=1U<<2,
@@ -42,6 +44,11 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0, mair_el1":"=r"(mair));
 	uint64_t expected=MMU_PROBE_ENABLED|MMU_PROBE_DATA_CACHE|MMU_PROBE_STACK_ALIGN|MMU_PROBE_INSTRUCTION_CACHE;
 	if(level!=MMU_PROBE_LOGICAL_EL1||!root||upper||(control&expected)!=expected||(tcr&63U)!=16||!mair)return EFI_DEVICE_ERROR;
+	uint64_t features,again;
+	/* Winload reads ISAR1 before choosing pointer-authentication setup.
+	 * These stateful/system extensions must stay absent from the EL0 CPU. */
+	__asm__ volatile("mrs %0,id_aa64isar1_el1; mrs xzr,id_aa64isar1_el1; mrs %1,id_aa64isar1_el1":"=r"(features),"=r"(again));
+	if(features!=again||(features&MMU_PROBE_UNSUPPORTED_ISAR1))return EFI_DEVICE_ERROR;
 #ifdef EFI_MMU_UNSAFE_ROOT
 	__asm__ volatile("msr ttbr0_el1, xzr; isb":::"memory");
 	return EFI_ABORTED;

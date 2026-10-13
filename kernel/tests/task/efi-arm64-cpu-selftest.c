@@ -16,6 +16,12 @@
 static unsigned passed,failed;
 extern const uint32_t arm64_atomic_sp_instructions[];
 
+typedef enum feature_register_instruction{
+	FEATURE_REGISTER_ISAR1_READ_X8=0xd5380628,
+	FEATURE_REGISTER_ISAR1_READ_XZR=0xd538063f,
+	FEATURE_REGISTER_ISAR1_WRITE_X8=0xd5180628,
+}feature_register_instruction;
+
 static bool check(bool success,const char*description){
 	if(success)passed++;
 	else failed++,log_error("FAIL: %s",description);
@@ -88,6 +94,44 @@ static void table_reader_tests(efi_domain*domain,uintn_t data,uint64_t foreign){
 		efi_arm64_cpu_end(state);
 	}
 	check(efi_domain_free_owned(domain,copy,1)==EFI_SUCCESS,"release the writable customer root");
+}
+
+static cdecl_attr(noinline) void feature_register_tests(efi_execution*image,uintn_t code){
+	const uint32_t instructions[]={FEATURE_REGISTER_ISAR1_READ_X8,FEATURE_REGISTER_ISAR1_READ_XZR,FEATURE_REGISTER_ISAR1_WRITE_X8};
+	if(!check(
+		!mm_copy_to_user(image->domain->mm,code,instructions,sizeof(instructions)),
+		"install Winload ISAR1 read and readonly-register instruction cases in owned executable backing"
+	))return;
+	cpu_context context={.arch=ARCH_ARM64,.arm64={.elr=code,.x8=UINT64_MAX,.esr=UINT64_C(0x02000000)}};
+	if(!check(
+		efi_execution_emulate_register(image,&context)&&context.arm64.elr==code+4,
+		"Winload's actual Undefined MRS ISAR1 X8 succeeds and advances exactly one instruction"
+	))return;
+	uint64_t features=context.arm64.x8,host;
+	__asm__ volatile("mrs %0,id_aa64isar1_el1":"=r"(host));
+	const unsigned native_fields[]={12,16,32,36,44,48,52};
+	for(unsigned i=0;i<ARRAY_SIZE(native_fields);i++)check(
+		((features>>native_fields[i])&15U)==((host>>native_fields[i])&15U),
+		"ISAR1 computational and barrier fields report the actual host capability"
+	);
+	const unsigned unsupported_fields[]={0,4,8,20,24,28,40,56,60};
+	for(unsigned i=0;i<ARRAY_SIZE(unsupported_fields);i++)check(
+		!((features>>unsupported_fields[i])&15U),"ISAR1 never enables unsupported key, cache, memory or system extensions"
+	);
+	check(
+		efi_execution_emulate_register(image,&context)&&context.arm64.elr==code+8&&context.arm64.x8==features,
+		"MRS ISAR1 XZR discards its result without modifying any general register"
+	);
+	check(
+		!efi_execution_emulate_register(image,&context)&&context.arm64.elr==code+8&&context.arm64.x8==features,
+		"MSR to readonly ISAR1 is rejected without changing guest registers or the return PC"
+	);
+	context.arm64.elr=code;
+	context.arm64.esr=UINT64_C(0x62300000);
+	check(
+		efi_execution_emulate_register(image,&context)&&context.arm64.x8==features&&context.arm64.elr==code+4,
+		"the privileged-register trap path returns the same ISAR1 feature view as Undefined"
+	);
 }
 
 static void unsupported_instruction_test(efi_domain*domain,efi_domain*other){
@@ -177,6 +221,7 @@ static void unsupported_instruction_test(efi_domain*domain,efi_domain*other){
 			);
 		}
 		efi_arm64_cpu_end(state);
+		feature_register_tests(image,code);
 	}
 	check(efi_domain_protect_owned(domain,code,1,efi_loader_code,VM_READ|VM_WRITE)==EFI_SUCCESS,"remove instruction execute permission");
 	uint32_t fetched=0;
