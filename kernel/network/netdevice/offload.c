@@ -119,8 +119,8 @@ static int netdev_gso_parse_ipv6(
 	uint8_t transport_protocol,netdev_gso_layout*layout
 ){
 	struct ipv6hdr ip;
-	size_t offset,extension_length;
-	uint8_t protocol,next;
+	size_t offset,extension_length=0;
+	uint8_t protocol,next=0;
 	unsigned extensions=0;
 	if(unlikely(length-layout->network_offset<sizeof(ip)))RET(EPROTO);
 	memcpy(&ip,packet+layout->network_offset,sizeof(ip));
@@ -418,7 +418,7 @@ int netdev_gso_segment_tcp(
 	const uint8_t*source=packet;
 	netdev_gso_layout layout;
 	uint8_t*segment;
-	size_t segments,payload_offset=0,capacity,index;
+	size_t segments=0,payload_offset=0,capacity,index;
 	int r;
 	if(unlikely(!emit))RET(EINVAL);
 	CHKRET(netdev_gso_parse(source,length,offload,&layout,&segments));
@@ -456,7 +456,7 @@ int netdev_gso_segment_udp(
 	const uint8_t*source=packet;
 	netdev_gso_layout layout;
 	uint8_t*segment;
-	size_t segments,payload_offset=0,capacity,index;
+	size_t segments=0,payload_offset=0,capacity,index;
 	int r;
 	if(unlikely(!emit))RET(EINVAL);
 	CHKRET(netdev_gso_parse_udp(source,length,offload,&layout,&segments));

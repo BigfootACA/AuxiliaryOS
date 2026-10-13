@@ -21,11 +21,11 @@
 #include<net/route.h>
 #include<netinet/in.h>
 #include<linux/if_ether.h>
-#include<kernel/ethernet.h>
-#include<kernel/ipv4.h>
-#include<kernel/netdevice.h>
-#include<kernel/filesystem.h>
-#include<kernel/vma.h>
+#include<kernel/net/ethernet.h>
+#include<kernel/net/ipv4.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/vma.h>
 
 static int copy_in(mm_struct*mm,void*dst,uint64_t src,size_t length){
 	if(!dst||(!src&&length))RET(EFAULT);
@@ -92,41 +92,44 @@ static int sockaddr_get_inet(const struct sockaddr*address,uint32_t*out){
 
 static int ifconf_ioctl(mm_struct*mm,uint64_t value){
 	struct ifconf config;
-	net_device_info*devices=NULL;
+	ipv4_address_info*addresses=NULL;
 	struct ifreq*requests=NULL;
 	size_t written,total,capacity,bytes;
 	int r;
 	if(!value||copy_in(mm,&config,value,sizeof(config))!=0)RET(EFAULT);
 	if(config.ifc_len<0)RET(EINVAL);
-	/* Linux uses a zero-length first call to query the required buffer size. */
-	if(config.ifc_len==0&&!config.ifc_buf){
-		CHKRET(netdev_snapshot(NULL,0,NULL,&total));
+	CHKRET(ipv4_address_snapshot(NULL,0,NULL,&total));
+	if(total>INT_MAX/(int)sizeof(struct ifreq))RET(EOVERFLOW);
+	/* A null buffer asks for the current required size. */
+	if(!config.ifc_buf){
 		config.ifc_len=(int)(total*sizeof(struct ifreq));
 		return copy_out(mm,value,&config,sizeof(config));
 	}
-	if(config.ifc_len&&!config.ifc_buf)RET(EFAULT);
 	capacity=(size_t)config.ifc_len/sizeof(struct ifreq);
-	if(capacity>NETDEV_RX_HANDLERS_MAX*8)capacity=NETDEV_RX_HANDLERS_MAX*8;
-	if(capacity&&unlikely(!(devices=calloc(capacity,sizeof(*devices)))))RET(ENOMEM);
-	r=netdev_snapshot(devices,capacity,&written,&total);
+	capacity=MIN(capacity,total);
+	if(capacity&&unlikely(!(addresses=calloc(capacity,sizeof(*addresses)))))
+		RET(ENOMEM);
+	r=ipv4_address_snapshot(addresses,capacity,&written,&total);
 	if(r!=0)goto out;
-	if(written&&unlikely(!(requests=calloc(written,sizeof(*requests))))){r=ENOMEM;goto out;}
+	if(written)requests=calloc(written,sizeof(*requests));
+	if(written&&unlikely(!requests)){
+		r=ENOMEM;
+		goto out;
+	}
 	for(size_t i=0;i<written;i++){
-		strlcpy(requests[i].ifr_name,devices[i].name,IFNAMSIZ);
-		if(devices[i].type==ARPHRD_ETHER||devices[i].type==ARPHRD_LOOPBACK){
-			ipv4_address_info address;
-			net_device*dev=netdev_get_by_index(devices[i].ifindex);
-			if(dev&&ipv4_address_get(dev,&address)==0)
-				sockaddr_set_inet(&requests[i].ifr_addr,address.address);
-			if(dev)netdev_put(dev);
-		}
+		strlcpy(requests[i].ifr_name,addresses[i].name,IFNAMSIZ);
+		sockaddr_set_inet(&requests[i].ifr_addr,addresses[i].address);
 	}
 	bytes=written*sizeof(struct ifreq);
-	if(config.ifc_buf&&bytes&&copy_out(mm,(uint64_t)(uintptr_t)config.ifc_buf,requests,bytes)!=0){r=EFAULT;goto out;}
+	if(config.ifc_buf&&bytes&&copy_out(mm,(uint64_t)(uintptr_t)config.ifc_buf,requests,bytes)!=0){
+		r=EFAULT;
+		goto out;
+	}
 	config.ifc_len=(int)bytes;
 	if(copy_out(mm,value,&config,sizeof(config))!=0)r=EFAULT;
 	out:
-	free(requests),free(devices);
+	free(requests);
+	free(addresses);
 	return r;
 }
 
@@ -142,21 +145,26 @@ static int route_ioctl(mm_struct*mm,uint64_t value,bool remove){
 	memcpy(&in,&request.rt_dst,sizeof(in));
 	if(in.sin_family!=AF_INET)RET(EAFNOSUPPORT);
 	route.destination=in.sin_addr.s_addr;
-	memcpy(&in,&request.rt_genmask,sizeof(in));
-	if(in.sin_family!=AF_INET)RET(EAFNOSUPPORT);
-	route.netmask=in.sin_addr.s_addr;
-	memcpy(&in,&request.rt_gateway,sizeof(in));
-	if(in.sin_family!=AF_INET)RET(EAFNOSUPPORT);
-	route.gateway=in.sin_addr.s_addr;
 	route.flags=request.rt_flags;
 	if(!route.flags)route.flags=RTF_UP;
-	/* rt_pad3 is reserved by the Linux rtentry ABI; use it for the
-	 * optional source address without changing the structure layout. */
-	route.source=(uint32_t)request.rt_pad3;
-	route.metric=request.rt_metric<0?0:(uint32_t)request.rt_metric;
-	route.mtu=(uint32_t)request.rt_mtu;
+	if(route.flags&RTF_HOST)route.netmask=htonl(UINT32_MAX);
+	else{
+		memcpy(&in,&request.rt_genmask,sizeof(in));
+		if(in.sin_family==AF_INET)route.netmask=in.sin_addr.s_addr;
+		else if(in.sin_family==AF_UNSPEC&&!in.sin_addr.s_addr)route.netmask=0;
+		else RET(EAFNOSUPPORT);
+	}
+	if(route.flags&RTF_GATEWAY){
+		memcpy(&in,&request.rt_gateway,sizeof(in));
+		if(in.sin_family!=AF_INET)RET(EAFNOSUPPORT);
+		route.gateway=in.sin_addr.s_addr;
+	}
+	if(request.rt_metric<0)RET(EINVAL);
+	route.metric=request.rt_metric?(uint32_t)request.rt_metric-1U:0;
+	if((route.flags&RTF_MTU)&&request.rt_mtu>UINT32_MAX)RET(EINVAL);
+	if(route.flags&RTF_MTU)route.mtu=(uint32_t)request.rt_mtu;
 	if(request.rt_dev){
-		if(copy_name(mm,name,(uint64_t)(uintptr_t)request.rt_dev)!=0)RET(EFAULT);
+		if((r=copy_name(mm,name,(uint64_t)(uintptr_t)request.rt_dev))!=0)return r;
 		strlcpy(route.name,name,sizeof(route.name));
 		dev=netdev_get_by_name(name);
 		if(!dev)return errno?:ENODEV;
@@ -177,10 +185,15 @@ static int arp_ioctl(mm_struct*mm,uint64_t value,bool remove,bool query){
 	int r;
 	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
 	if((r=sockaddr_get_inet(&request.arp_pa,&address))!=0)return r;
-	if(request.arp_dev[0])strlcpy(name,request.arp_dev,sizeof(name));
-	else if(request.arp_dev[0]==0)RET(ENODEV);
-	dev=netdev_get_by_name(name);
-	if(!dev)return errno?:ENODEV;
+	if(request.arp_dev[0]){
+		strlcpy(name,request.arp_dev,sizeof(name));
+		dev=netdev_get_by_name(name);
+		if(!dev)return errno?:ENODEV;
+	}else{
+		uint32_t source,next_hop;
+		r=ipv4_route_resolve(address,0,&dev,&source,&next_hop);
+		if(r)return r;
+	}
 	if(remove)r=ipv4_arp_delete(dev,address);
 	else if(query){
 		r=ipv4_arp_lookup(dev,address,hardware,&flags);
@@ -192,7 +205,10 @@ static int arp_ioctl(mm_struct*mm,uint64_t value,bool remove,bool query){
 			if(copy_out(mm,value,&request,sizeof(request))!=0)r=EFAULT;
 		}
 	}else{
-		if(request.arp_ha.sa_family!=ARPHRD_ETHER){r=EAFNOSUPPORT;goto out;}
+		if(request.arp_ha.sa_family!=ARPHRD_ETHER){
+			r=EAFNOSUPPORT;
+			goto out;
+		}
 		memcpy(hardware,request.arp_ha.sa_data,ETH_ALEN);
 		r=ipv4_arp_set(dev,address,hardware,(uint16_t)request.arp_flags);
 	}
@@ -201,22 +217,56 @@ static int arp_ioctl(mm_struct*mm,uint64_t value,bool remove,bool query){
 	return r;
 }
 
-int ipv4_ioctl(struct socket*sock,uint64_t action,uint64_t value,
-	struct mm_struct*mm,intn_t*result){
+static int aux_address_ioctl(
+	mm_struct*mm,uint64_t value,bool remove,bool query
+){
+	struct aux_ifaddrreq request;
+	ipv4_address_info info;
+	net_device*dev;
+	uint32_t address,netmask=0,broadcast=0;
+	int r;
+	if(!value||copy_in(mm,&request,value,sizeof(request))!=0)RET(EFAULT);
+	request.ifar_name[IFNAMSIZ-1]=0;
+	if(!request.ifar_name[0])RET(ENODEV);
+	CHKRET(sockaddr_get_inet(&request.ifar_addr,&address));
+	if(!remove&&!query){
+		CHKRET(sockaddr_get_inet(&request.ifar_netmask,&netmask));
+		CHKRET(sockaddr_get_inet(&request.ifar_broadaddr,&broadcast));
+	}
+	if(!(dev=netdev_get_by_name(request.ifar_name)))return errno?:ENODEV;
+	if(remove)r=ipv4_address_delete(dev,address);
+	else if(query){
+		r=ipv4_address_get_exact(dev,address,&info);
+		if(!r){
+			sockaddr_set_inet(&request.ifar_netmask,info.netmask);
+			sockaddr_set_inet(&request.ifar_broadaddr,info.broadcast);
+			r=copy_out(mm,value,&request,sizeof(request));
+		}
+	}else r=ipv4_address_add(dev,address,netmask,broadcast);
+	netdev_put(dev);
+	return r;
+}
+
+int netdev_ioctl(
+	struct socket*sock,uint64_t action,uint64_t value,struct mm_struct*mm,intn_t*result
+){
 	struct ifreq request;
 	net_device*dev=NULL;
 	net_device_info info;
-	ipv4_address_info address;
-	uint32_t value32;
 	int r;
 	(void)sock;
 	if(result)*result=0;
 	if(action==SIOCGIFCONF)return ifconf_ioctl(mm,value);
-	if(action==SIOCADDRT)return route_ioctl(mm,value,false);
-	if(action==SIOCDELRT)return route_ioctl(mm,value,true);
-	if(action==SIOCSARP)return arp_ioctl(mm,value,false,false);
-	if(action==SIOCDARP)return arp_ioctl(mm,value,true,false);
-	if(action==SIOCGARP)return arp_ioctl(mm,value,false,true);
+	switch(action){
+		case SIOCGIFNAME:case SIOCGIFINDEX:case SIOCGIFCOUNT:
+		case SIOCSIFNAME:case SIOCGIFFLAGS:case SIOCSIFFLAGS:
+		case SIOCGIFMTU:case SIOCSIFMTU:
+		case SIOCGIFTXQLEN:case SIOCSIFTXQLEN:
+		case SIOCGIFHWADDR:case SIOCSIFHWADDR:
+		case SIOCGIFMETRIC:case SIOCSIFMETRIC:
+		case SIOCGIFMAP:case SIOCSIFMAP:break;
+		default:RET(ENOTTY);
+	}
 	if(ifreq_read(mm,value,&request)!=0)RET(EFAULT);
 	if(action==SIOCGIFNAME){
 		dev=netdev_get_by_index((uint32_t)request.ifr_ifindex);
@@ -228,7 +278,8 @@ int ipv4_ioctl(struct socket*sock,uint64_t action,uint64_t value,
 		return ifreq_write(mm,value,&request);
 	}
 	if(action==SIOCGIFINDEX){
-		dev=ifreq_device(&request);if(!dev)return errno?:ENODEV;
+		dev=ifreq_device(&request);
+		if(!dev)return errno?:ENODEV;
 		request.ifr_ifindex=(int)dev->ifindex;
 		netdev_put(dev);
 		return ifreq_write(mm,value,&request);
@@ -253,49 +304,113 @@ int ipv4_ioctl(struct socket*sock,uint64_t action,uint64_t value,
 			break;
 		case SIOCSIFFLAGS:
 			r=netdev_set_up(dev,has_bit((uint32_t)(unsigned short)request.ifr_flags,IFF_UP));
-			if(!r)r=netdev_set_flags(dev,(uint32_t)(unsigned short)request.ifr_flags,
-				IFF_PROMISC|IFF_ALLMULTI|IFF_NOARP);
+			if(!r)r=netdev_set_flags(dev,(uint32_t)(unsigned short)request.ifr_flags,IFF_PROMISC|IFF_ALLMULTI|IFF_NOARP);
 			goto out;
 		case SIOCGIFMTU:request.ifr_mtu=(int)info.mtu;break;
 		case SIOCSIFMTU:r=netdev_set_mtu(dev,(uint32_t)request.ifr_mtu);goto out;
 		case SIOCGIFTXQLEN:request.ifr_qlen=(int)info.tx_queue_len;break;
-		case SIOCSIFTXQLEN:r=netdev_set_tx_queue_len(dev,(uint32_t)request.ifr_qlen);goto out;
+		case SIOCSIFTXQLEN:
+			if(request.ifr_qlen<0){
+				r=EINVAL;
+				goto out;
+			}
+			r=netdev_set_tx_queue_len(dev,(uint32_t)request.ifr_qlen);
+			goto out;
 		case SIOCGIFHWADDR:
 			memzero(&request.ifr_hwaddr,sizeof(request.ifr_hwaddr));
 			request.ifr_hwaddr.sa_family=info.type;
 			memcpy(request.ifr_hwaddr.sa_data,info.dev_addr,MIN(info.addr_len,sizeof(request.ifr_hwaddr.sa_data)));
 			break;
+		case SIOCGIFMETRIC:
+			request.ifr_metric=0;
+			break;
+		case SIOCGIFMAP:
+			memzero(&request.ifr_map,sizeof(request.ifr_map));
+			break;
+		case SIOCSIFMETRIC:case SIOCSIFMAP:
+			r=EOPNOTSUPP;
+			goto out;
 		case SIOCSIFHWADDR:
 			if(request.ifr_hwaddr.sa_family!=ARPHRD_ETHER)r=EAFNOSUPPORT;
 			else r=netdev_set_address(dev,request.ifr_hwaddr.sa_data,ETH_ALEN);
 			goto out;
-		case SIOCGIFADDR:case SIOCGIFBRDADDR:case SIOCGIFNETMASK:
-			r=ipv4_address_get(dev,&address);if(r!=0)goto out;
+		default:r=ENOTTY;goto out;
+	}
+	r=ifreq_write(mm,value,&request);
+	out:
+	netdev_put(dev);
+	return r;
+}
+
+int ipv4_ioctl(
+	struct socket*sock,uint64_t action,uint64_t value,struct mm_struct*mm,intn_t*result
+){
+	struct ifreq request;
+	net_device*dev;
+	ipv4_address_info address;
+	uint32_t value32;
+	int r;
+	(void)sock;
+	if(result)*result=0;
+	if(action==SIOCADDRT)return route_ioctl(mm,value,false);
+	if(action==SIOCDELRT)return route_ioctl(mm,value,true);
+	if(action==SIOCSARP)return arp_ioctl(mm,value,false,false);
+	if(action==SIOCDARP)return arp_ioctl(mm,value,true,false);
+	if(action==SIOCGARP)return arp_ioctl(mm,value,false,true);
+	if(action==AUX_SIOCAIFADDR)return aux_address_ioctl(mm,value,false,false);
+	if(action==AUX_SIOCDIFADDR)return aux_address_ioctl(mm,value,true,false);
+	if(action==AUX_SIOCGIFADDR)return aux_address_ioctl(mm,value,false,true);
+	switch(action){
+		case SIOCGIFADDR:case SIOCGIFDSTADDR:case SIOCGIFBRDADDR:
+		case SIOCGIFNETMASK:case SIOCSIFADDR:case SIOCSIFDSTADDR:
+		case SIOCSIFBRDADDR:case SIOCSIFNETMASK:case SIOCDIFADDR:
+			break;
+		default:RET(ENOTTY);
+	}
+	if(ifreq_read(mm,value,&request)!=0)RET(EFAULT);
+	dev=ifreq_device(&request);
+	if(!dev)return errno?:ENODEV;
+	if(action==SIOCDIFADDR){
+		r=sockaddr_get_inet(&request.ifr_addr,&value32);
+		if(!r)r=ipv4_address_delete(dev,value32);
+		netdev_put(dev);
+		return r;
+	}
+	switch(action){
+		case SIOCGIFADDR:case SIOCGIFDSTADDR:case SIOCGIFBRDADDR:
+		case SIOCGIFNETMASK:
+			r=ipv4_address_get(dev,&address);
+			if(r!=0)goto out;
 			value32=action==SIOCGIFADDR?address.address:
+				action==SIOCGIFDSTADDR?address.destination:
 				action==SIOCGIFBRDADDR?address.broadcast:address.netmask;
 			sockaddr_set_inet(&request.ifr_addr,value32);
+			r=ifreq_write(mm,value,&request);
 			break;
-		case SIOCSIFADDR:case SIOCSIFBRDADDR:case SIOCSIFNETMASK:
-			r=sockaddr_get_inet(&request.ifr_addr,&value32);if(r!=0)goto out;
+		case SIOCSIFADDR:case SIOCSIFDSTADDR:case SIOCSIFBRDADDR:
+		case SIOCSIFNETMASK:
+			r=sockaddr_get_inet(&request.ifr_addr,&value32);
+			if(r!=0)goto out;
+			if(action==SIOCSIFDSTADDR){
+				r=ipv4_address_update_destination(dev,value32);
+				break;
+			}
 			r=ipv4_address_get(dev,&address);
 			if(r==EADDRNOTAVAIL){
 				if(action!=SIOCSIFADDR)goto out;
-				r=ipv4_address_set(dev,value32,0,0);
+				r=ipv4_address_update_primary(dev,value32,0,0);
 				goto out;
 			}
 			if(r!=0)goto out;
 			if(action==SIOCSIFADDR)address.address=value32;
 			else if(action==SIOCSIFBRDADDR)address.broadcast=value32;
 			else address.netmask=value32;
-			r=ipv4_address_set(dev,address.address,address.netmask,address.broadcast);
-			goto out;
-		case SIOCDIFADDR:
-			r=sockaddr_get_inet(&request.ifr_addr,&value32);
-			if(r==0)r=ipv4_address_delete(dev,value32);
-			goto out;
-		default:r=ENOTTY;goto out;
+			r=ipv4_address_update_primary(
+				dev,address.address,address.netmask,address.broadcast
+			);
+			break;
+		default:r=ENOTTY;break;
 	}
-	r=ifreq_write(mm,value,&request);
 	out:
 	netdev_put(dev);
 	return r;

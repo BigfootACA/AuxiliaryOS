@@ -17,11 +17,11 @@
 #include<netinet/in.h>
 #include<linux/if_ether.h>
 #include<linux/if_packet.h>
-#include<kernel/sections.h>
-#include<kernel/initdata.h>
-#include<kernel/ipv4.h>
-#include<kernel/log.h>
-#include<kernel/netdevice.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/net/ipv4.h>
+#include<kernel/core/log.h>
+#include<kernel/net/netdevice.h>
 
 static int loopback_open(net_device*dev){
 	return netdev_set_carrier(dev,true);
@@ -33,21 +33,30 @@ static int loopback_stop(net_device*dev){
 
 static int loopback_set_mtu(net_device*dev,uint32_t mtu){
 	(void)dev;
-	return mtu>=ETH_MIN_MTU&&mtu<=UINT16_MAX?0:SETERR(EINVAL);
+	if(mtu>=ETH_MIN_MTU&&mtu<=UINT16_MAX)return 0;
+	return SETERR(EINVAL);
+}
+
+static int loopback_xmit_protocol(
+	net_device*dev,uint16_t protocol,const void*packet,size_t length
+){
+	net_packet_info info={.packet_type=PACKET_OUTGOING,.outgoing=true};
+	/* Loopback delivers the payload without taking the transmit lock again. */
+	(void)netdev_packet_outgoing(dev,protocol,packet,length,&info);
+	info.packet_type=PACKET_LOOPBACK;
+	info.outgoing=false;
+	return netdev_receive_info(dev,protocol,packet,length,&info);
 }
 
 static int loopback_xmit(net_device*dev,const void*packet,size_t length){
-	net_packet_info info={.packet_type=PACKET_OUTGOING,.outgoing=true};
-	/* Loopback delivers the payload without taking the transmit lock again. */
-	(void)netdev_packet_outgoing(dev,ETH_P_IP,packet,length,&info);
-	info.packet_type=PACKET_LOOPBACK,info.outgoing=false;
-	return netdev_receive_info(dev,ETH_P_IP,packet,length,&info);
+	return loopback_xmit_protocol(dev,ETH_P_IP,packet,length);
 }
 
 static const net_device_ops loopback_ops={
 	.open=loopback_open,
 	.stop=loopback_stop,
 	.start_xmit=loopback_xmit,
+	.start_xmit_protocol=loopback_xmit_protocol,
 	.set_mtu=loopback_set_mtu,
 };
 
@@ -67,8 +76,10 @@ static void loopback_init(void){
 		netdev_put(dev);
 		return;
 	}
-	if((r=ipv4_address_set(dev,htonl(INADDR_LOOPBACK),htonl(0xff000000U),
-		htonl(0x7fffffffU)))!=0)
+	r=ipv4_address_set(
+		dev,htonl(INADDR_LOOPBACK),htonl(0xff000000U),htonl(0x7fffffffU)
+	);
+	if(r)
 		log_error("configure loopback address failed: %s",strerror(r));
 	/* Keep the registry reference; loopback lives for the kernel lifetime. */
 }

@@ -17,8 +17,8 @@
 #include<net/if_arp.h>
 #include<linux/if_ether.h>
 #include<linux/if_packet.h>
-#include<kernel/netdevice.h>
-#include<kernel/ethernet.h>
+#include<kernel/net/netdevice.h>
+#include<kernel/net/ethernet.h>
 
 bool ethernet_address_broadcast(const uint8_t address[6]){
 	static const uint8_t broadcast[ETH_ALEN]={
@@ -55,7 +55,8 @@ int ethernet_xmit_from(
 	CHKRET(netdev_get_info(dev,&info));
 	if(unlikely(info.type!=ARPHRD_ETHER||info.addr_len!=ETH_ALEN))RET(EAFNOSUPPORT);
 	if(unlikely(length>info.mtu||length>SIZE_MAX-ETH_HLEN))RET(EMSGSIZE);
-	bytes=ETH_HLEN+length,padded=MAX(bytes,(size_t)ETH_ZLEN);
+	bytes=ETH_HLEN+length;
+	padded=MAX(bytes,(size_t)ETH_ZLEN);
 	if(unlikely(!(frame=zalloc(padded))))RET(ENOMEM);
 	header=(ethernet_header*)frame;
 	memcpy(header->destination,destination,ETH_ALEN);
@@ -102,6 +103,7 @@ int ethernet_receive_info(
 	if(unlikely(!dev||!frame||length<ETH_HLEN))RET(EINVAL);
 	CHKRET(netdev_get_info(dev,&info));
 	if(unlikely(info.type!=ARPHRD_ETHER||info.addr_len!=ETH_ALEN))RET(EAFNOSUPPORT);
+	if(unlikely(!ethernet_address_valid(header->source)))RET(EPROTO);
 	accepted=has_bit(info.flags,NETDEV_F_PROMISC)||
 		!memcmp(header->destination,info.dev_addr,ETH_ALEN)||
 		ethernet_address_broadcast(header->destination)||

@@ -12,7 +12,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<sys/socket.h>
-#include<kernel/spinlock.h>
+#include<kernel/core/spinlock.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -71,6 +71,7 @@ struct socket_message{
 
 struct socket_operations{
 	int(*release)(socket*sock);
+	int(*set_bound_ifindex)(socket*sock,uint32_t ifindex);
 	int(*bind)(socket*sock,const socket_address*address);
 	int(*connect)(socket*sock,const socket_address*address,int flags);
 	int(*socketpair)(socket*first,socket*second);
@@ -91,6 +92,7 @@ struct socket_operations{
 		struct mm_struct*mm,intn_t*result
 	);
 	uint32_t(*poll)(socket*sock,struct poll_table*table);
+	void(*file_ref_changed)(void);
 };
 
 struct socket_family{
@@ -111,8 +113,20 @@ struct socket{
 	int type;
 	int protocol;
 	int error;
+	/* Generic SO_BINDTODEVICE/SO_BINDTOIFINDEX state. */
+	uint32_t bound_ifindex;
+	/* Generic Linux socket-level options. */
+	uint32_t priority;
+	size_t receive_lowat;
+	/* Zero disables the Linux SO_RCVTIMEO/SO_SNDTIMEO deadlines. */
+	uint64_t receive_timeout_ms;
+	uint64_t send_timeout_ms;
+	/* Generic Linux SO_LINGER state, consumed by stream protocols on release. */
+	uint64_t linger_ms;
 	socket_state state;
 	bool accepting;
+	bool oob_inline;
+	bool linger_on;
 };
 
 extern int socket_family_register(socket_family*family);
@@ -139,6 +153,8 @@ extern int socket_getsockopt(
 	socket*sock,int level,int option,socket_buffer*value,socklen_t*length
 );
 extern int socket_shutdown(socket*sock,int how);
+extern uint64_t socket_receive_timeout_ms(socket*sock);
+extern uint64_t socket_send_timeout_ms(socket*sock);
 extern int socket_buffer_read(
 	const socket_buffer*buffer,size_t offset,void*out,size_t length
 );

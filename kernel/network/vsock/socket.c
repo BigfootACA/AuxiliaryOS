@@ -2195,9 +2195,15 @@ static int vsock_connect(
 		socket_address local;
 		if(unix_operations.getname(sock,&local,false)==0&&
 			local.length<=offsetof(struct sockaddr_un,sun_path)){
+			/*
+			 * An implicit bind must not pin a CID. Recording
+			 * VMADDR_CID_LOCAL here made getsockname() report the
+			 * loopback CID for a socket the caller never bound, and hid
+			 * the transport's own CID once one was assigned.
+			 */
 			sockaddr_vm bind={
 				.svm_family=AF_VSOCK,
-				.svm_cid=VMADDR_CID_LOCAL,
+				.svm_cid=VMADDR_CID_ANY,
 				.svm_port=VMADDR_PORT_ANY,
 			};
 			socket_address bind_address;
@@ -2215,6 +2221,7 @@ static int vsock_getname(
 	socket_address unix_address;
 	sockaddr_vm value;
 	vsock_transport_endpoint*transport;
+	bool bound;
 	int r;
 	if(unlikely(!address))RET(EINVAL);
 	if(peer){
@@ -2224,16 +2231,24 @@ static int vsock_getname(
 		spinlock_unlock(&sock->lock);
 		if(!connected)RET(ENOTCONN);
 	}
-	if(!peer&&vsock_socket_bound_get(sock,&value))
+	/*
+	 * A bound address wins, but only where it says something. A wildcard
+	 * CID is the absence of a choice, and reporting it back hid the CID of
+	 * the transport actually carrying the connection.
+	 */
+	bound=!peer&&vsock_socket_bound_get(sock,&value);
+	if(bound&&value.svm_cid!=VMADDR_CID_ANY)
 		return vsock_address_write(address,&value);
 	transport=vsock_transport_socket_get(sock);
 	if(transport){
+		sockaddr_vm assigned;
 		spinlock_lock(&transport->lock);
-		value=peer?transport->peer:transport->local;
+		assigned=peer?transport->peer:transport->local;
 		spinlock_unlock(&transport->lock);
 		vsock_transport_endpoint_put(transport);
-		return vsock_address_write(address,&value);
+		return vsock_address_write(address,&assigned);
 	}
+	if(bound)return vsock_address_write(address,&value);
 	if((r=unix_operations.getname(sock,&unix_address,peer))!=0)return r;
 	if(!peer&&unix_address.length<=offsetof(struct sockaddr_un,sun_path)){
 		memzero(&value,sizeof(value));
@@ -2333,9 +2348,22 @@ static int vsock_host_accept(
 		if(!r)return 0;
 		if(r!=EAGAIN)return r;
 		if(unix_operations.accept){
+			socket_address unix_peer;
+			sockaddr_vm peer_value;
 			r=unix_operations.accept(sock,accepted,
-				nonblock?SOCK_NONBLOCK:SOCK_NONBLOCK,peer);
-			if(!r)return 0;
+				nonblock?SOCK_NONBLOCK:SOCK_NONBLOCK,
+				peer?&unix_peer:NULL);
+			if(!r){
+				/*
+				 * The loopback fallback answers with the Unix address the
+				 * transport is layered on. Handing that straight back left
+				 * an AF_VSOCK caller holding a sockaddr_un.
+				 */
+				if(!peer)return 0;
+				if((r=vsock_from_unix_address(&unix_peer,&peer_value))!=0)
+					return r;
+				return vsock_address_write(peer,&peer_value);
+			}
 			if(r!=EAGAIN)return r;
 		}
 		if(nonblock)return EAGAIN;

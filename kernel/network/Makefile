@@ -1,14 +1,18 @@
-target-kernel-network += $(O)/kernel/network/netdevice.c.o
 target-kernel-network += $(O)/kernel/network/loopback.c.o
 target-kernel-network += $(O)/kernel/network/ethernet.c.o
-target-kernel-network += $(O)/kernel/network/socket.c.o
-target-kernel-network += $(O)/kernel/network/packet.c.o
-target-kernel-network += $(O)/kernel/network/ipv4.c.o
+target-kernel-network += $(O)/kernel/network/inet.c.o
+include $(TOPDIR)/kernel/network/netdevice/Makefile
+include $(TOPDIR)/kernel/network/socket/Makefile
+include $(TOPDIR)/kernel/network/packet/Makefile
+include $(TOPDIR)/kernel/network/ipv4/Makefile
+include $(TOPDIR)/kernel/network/ipv6/Makefile
+include $(TOPDIR)/kernel/network/udp/Makefile
+include $(TOPDIR)/kernel/network/tcp/Makefile
 target-kernel-network += $(O)/kernel/network/inet_ioctl.c.o
-target-kernel-network += $(O)/kernel/network/arp.c.o
-target-kernel-network += $(O)/kernel/network/dhcp.c.o
-target-kernel-network += $(O)/kernel/network/unix.c.o
-target-kernel-network += $(O)/kernel/network/selftest.c.o
+include $(TOPDIR)/kernel/network/arp/Makefile
+include $(TOPDIR)/kernel/network/dhcp/Makefile
+include $(TOPDIR)/kernel/network/unix/Makefile
+include $(TOPDIR)/kernel/network/vsock/Makefile
 include $(TOPDIR)/kernel/network/can/Makefile
 include $(TOPDIR)/kernel/network/switchdev/Makefile
 $(O)/kernel/network/builtin.a: $(target-kernel-network)
