@@ -1,0 +1,470 @@
+#include"procfs-private.h"
+
+typedef struct proc_named_node{
+	const char*name;
+	proc_kind kind;
+}proc_named_node;
+
+static const proc_named_node root_entries[]={
+	{"bus",PROC_BUS},
+	{"net",PROC_NET},
+	{"cmdline",PROC_CMDLINE},
+	{"cpuinfo",PROC_CPUINFO},
+	{"filesystems",PROC_FILESYSTEMS},
+	{"meminfo",PROC_MEMINFO},
+	{"mounts",PROC_MOUNTS_LINK},
+	{"self",PROC_SELF_LINK},
+	{"uptime",PROC_UPTIME},
+	{"version",PROC_VERSION},
+};
+
+static const proc_named_node net_entries[]={
+	{"dev",PROC_NET_DEV},
+	{"route",PROC_NET_ROUTE},
+	{"arp",PROC_NET_ARP},
+	{"tcp",PROC_NET_TCP},
+	{"udp",PROC_NET_UDP},
+	{"tcp6",PROC_NET_TCP6},
+	{"udp6",PROC_NET_UDP6},
+	{"dns",PROC_NET_DNS},
+	{"if_inet6",PROC_NET_IF_INET6},
+	{"ipv6_route",PROC_NET_IPV6_ROUTE},
+};
+
+static const proc_named_node pid_entries[]={
+	{"cmdline",PROC_PID_CMDLINE},
+	{"comm",PROC_PID_COMM},
+	{"mountinfo",PROC_PID_MOUNTINFO},
+	{"mounts",PROC_PID_MOUNTS},
+	{"stat",PROC_PID_STAT},
+	{"status",PROC_PID_STATUS},
+};
+
+static bool parse_decimal_pid(const char*name,pid_t*out){
+	uint64_t value=0;
+	if(!name||!name[0]||name[0]=='0')return false;
+	for(const char*p=name;*p;p++){
+		if(*p<'0'||*p>'9'||value>((uint64_t)INT_MAX-(unsigned)(*p-'0'))/10)return false;
+		value=value*10+(unsigned)(*p-'0');
+	}
+	if(!value)return false;
+	if(out)*out=(pid_t)value;
+	return true;
+}
+
+static bool parse_hex(const char*s,size_t len,unsigned*out){
+	unsigned value=0;
+	if(!s||!len)return false;
+	for(size_t i=0;i<len;i++){
+		unsigned digit;
+		if(s[i]>='0'&&s[i]<='9')digit=(unsigned)(s[i]-'0');
+		else if(s[i]>='a'&&s[i]<='f')digit=(unsigned)(s[i]-'a'+10);
+		else if(s[i]>='A'&&s[i]<='F')digit=(unsigned)(s[i]-'A'+10);
+		else return false;
+		value=(value<<4)|digit;
+	}
+	if(out)*out=value;
+	return true;
+}
+
+static bool proc_bus_has_domain(uint16_t domain){
+#ifdef __arm__
+	return domain!=0;
+#else
+	(void)domain;
+	return true;
+#endif
+}
+
+static int format_bus_name(char*name,size_t len,uint16_t domain,uint8_t bus){
+	int used;
+	if(unlikely(!name||!len))RET(EINVAL);
+	if(proc_bus_has_domain(domain))used=snprintf(name,len,"%04x:%02x",domain,bus);
+	else used=snprintf(name,len,"%02x",bus);
+	if(unlikely(used<0||(size_t)used>=len))RET(ENAMETOOLONG);
+	return 0;
+}
+
+static bool parse_bus(const char*name,uint16_t*domain,uint8_t*bus){
+	unsigned d=0,b;
+	size_t len=name?strlen(name):0;
+	if(len==2){
+		if(!parse_hex(name,2,&b))return false;
+	}else if(len==7&&name[4]==':'){
+		if(!parse_hex(name,4,&d)||!parse_hex(name+5,2,&b))return false;
+	}else return false;
+	if(domain)*domain=(uint16_t)d;
+	if(bus)*bus=(uint8_t)b;
+	return true;
+}
+
+static bool parse_function(const char*name,uint8_t*devfn){
+	unsigned slot,func;
+	if(
+		!name||strlen(name)!=4||name[2]!='.'||
+		!parse_hex(name,2,&slot)||!parse_hex(name+3,1,&func)||slot>31||func>7
+	)return false;
+	if(devfn)*devfn=PCI_DEVFN(slot,func);
+	return true;
+}
+
+pci_dev*find_pci_device(uint16_t domain,uint8_t bus,uint8_t devfn){
+	pci_dev*dev=NULL;
+	while((dev=pci_get_device(PCI_ANY_ID,PCI_ANY_ID,dev)))
+		if(dev->bus&&dev->bus->domain&&dev->bus->domain->number==domain&&dev->bus->number==bus&&dev->devfn==devfn)return dev;
+	return NULL;
+}
+
+static bool pci_bus_exists(uint16_t domain,uint8_t bus){
+	pci_dev*dev=NULL;
+	while((dev=pci_get_device(PCI_ANY_ID,PCI_ANY_ID,dev)))
+		if(dev->bus&&dev->bus->domain&&dev->bus->domain->number==domain&&dev->bus->number==bus)return true;
+	return false;
+}
+
+static bool task_exists(pid_t pid){
+	task_info_snapshot info;
+	return task_info_get(pid,&info)==0;
+}
+
+static proc_node*new_node(
+	proc_kind kind,pid_t pid,uint16_t domain,uint8_t bus,uint8_t devfn
+){
+	proc_node*n=zalloc(sizeof(*n));
+	if(!n)return NULL;
+	n->kind=kind,n->pid=pid,n->domain=domain,n->bus=bus,n->devfn=devfn;
+	mutex_init(&n->text_lock,"proc-text");
+	return n;
+}
+
+static int ensure_pids(proc_node*n){
+	pid_t*pids=NULL;
+	size_t initial,written,total;
+	int r=0;
+	if(unlikely(!n||n->kind!=PROC_ROOT))RET(EINVAL);
+	CHKRET(mutex_lock(&n->text_lock));
+	if(n->pids_built)goto out;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		initial=written=total=0;
+		r=task_pid_snapshot(NULL,0,&written,&initial);
+		if(unlikely(r!=0))break;
+		if(unlikely(initial>SIZE_MAX/sizeof(*pids))){
+			r=EOVERFLOW;
+			break;
+		}
+		if(initial){
+			pids=malloc(initial*sizeof(*pids));
+			if(unlikely(!pids)){
+				r=ENOMEM;
+				break;
+			}
+		}
+		r=task_pid_snapshot(pids,initial,&written,&total);
+		if(unlikely(r!=0))break;
+		if(total<=initial){
+			n->pids=pids,n->pid_count=written,n->pids_built=true;
+			pids=NULL;
+			break;
+		}
+		free(pids),pids=NULL;
+		r=EAGAIN;
+	}
+	out:
+	mutex_unlock(&n->text_lock);
+	free(pids);
+	return r;
+}
+
+file_type kind_type(proc_kind kind){
+	switch(kind){
+		case PROC_ROOT:case PROC_NET:case PROC_BUS:case PROC_PCI_ROOT:case PROC_PCI_BUS:
+		case PROC_PID_DIR:return FILE_FOLDER;
+		case PROC_MOUNTS_LINK:case PROC_SELF_LINK:return FILE_SYMLINK;
+		default:return FILE_NORMAL;
+	}
+}
+
+static mode_t kind_mode(proc_kind kind){
+	if(kind_type(kind)==FILE_FOLDER)return 0555;
+	if(kind_type(kind)==FILE_SYMLINK)return 0777;
+	if(kind==PROC_PCI_CONFIG)return 0644;
+	return 0444;
+}
+
+static file*make_child(file*parent,const char*name,proc_node*n){
+	file*fo;
+	if(unlikely(!parent||!name||!n))return NULL;
+	if(unlikely(!(fo=file_new_child(parent,name,kind_type(n->kind)))))return NULL;
+	fo->userdata=n;
+	fo->mode=kind_mode(n->kind);
+	fo->ino=((uint64_t)n->kind+1)<<56;
+	if(n->kind==PROC_PCI_BUS||n->kind==PROC_PCI_CONFIG)
+		fo->ino|=(uint64_t)n->domain<<32|(uint64_t)n->bus<<8|n->devfn;
+	else fo->ino|=(uint32_t)n->pid;
+	return fo;
+}
+
+static int open_named(
+	file*parent,file**out,const char*name,const proc_named_node*entries,
+	size_t count,pid_t pid
+){
+	for(size_t i=0;i<count;i++)if(strcmp(name,entries[i].name)==0){
+		proc_node*n=new_node(entries[i].kind,pid,0,0,0);
+		file*fo;
+		if(unlikely(!n))RET(ENOMEM);
+		if(unlikely(!(fo=make_child(parent,name,n)))){
+			free(n);
+			RET(ENOMEM);
+		}
+		*out=fo;
+		return 0;
+	}
+	RET(ENOENT);
+}
+
+static int proc_mount(filesystem*fs,file*root){
+	proc_node*n;
+	(void)fs;
+	if(unlikely(!root))RET(EINVAL);
+	if(unlikely(!(n=new_node(PROC_ROOT,0,0,0,0))))RET(ENOMEM);
+	root->userdata=n;
+	root->type=FILE_FOLDER;
+	root->mode=0555;
+	root->ino=1;
+	return 0;
+}
+
+static int proc_open(file*parent,file**out,const char*name,file_flag flag){
+	proc_node*p,*n=NULL;
+	file*fo;
+	pid_t pid;
+	uint16_t domain;
+	uint8_t bus,devfn;
+	int r;
+	(void)flag;
+	if(unlikely(!parent||!out||!name||(p=parent->userdata)==NULL))RET(EINVAL);
+	*out=NULL;
+	switch(p->kind){
+		case PROC_ROOT:
+			r=open_named(parent,out,name,root_entries,ARRAYLEN(root_entries),0);
+			if(r!=ENOENT)return r;
+			if(!parse_decimal_pid(name,&pid)||!task_exists(pid))RET(ENOENT);
+			n=new_node(PROC_PID_DIR,pid,0,0,0);
+			break;
+		case PROC_BUS:
+			if(strcmp(name,"pci")!=0)RET(ENOENT);
+			n=new_node(PROC_PCI_ROOT,0,0,0,0);
+			break;
+		case PROC_NET:
+			return open_named(parent,out,name,net_entries,ARRAYLEN(net_entries),0);
+		case PROC_PCI_ROOT:
+			if(strcmp(name,"devices")==0){
+				n=new_node(PROC_PCI_DEVICES,0,0,0,0);
+				break;
+			}
+			if(!parse_bus(name,&domain,&bus)||!pci_bus_exists(domain,bus))RET(ENOENT);
+			{
+				char canonical[8];
+				if(format_bus_name(canonical,sizeof(canonical),domain,bus)!=0||strcmp(name,canonical)!=0)RET(ENOENT);
+			}
+			n=new_node(PROC_PCI_BUS,0,domain,bus,0);
+			break;
+		case PROC_PCI_BUS:
+			if(!parse_function(name,&devfn)||!find_pci_device(p->domain,p->bus,devfn))RET(ENOENT);
+			n=new_node(PROC_PCI_CONFIG,0,p->domain,p->bus,devfn);
+			break;
+		case PROC_PID_DIR:
+			if(!task_exists(p->pid))RET(ENOENT);
+			return open_named(parent,out,name,pid_entries,ARRAYLEN(pid_entries),p->pid);
+		default:RET(ENOTDIR);
+	}
+	if(unlikely(!n))RET(ENOMEM);
+	if(unlikely(!(fo=make_child(parent,name,n)))){
+		free(n);
+		RET(ENOMEM);
+	}
+	*out=fo;
+	return 0;
+}
+
+static int proc_close(file*fo){
+	if(unlikely(!fo))RET(EINVAL);
+	if(fo->userdata){
+		proc_node*n=fo->userdata;
+		free(n->text);
+		free(n->pids);
+		free(n);
+	}
+	fo->userdata=NULL;
+	return 0;
+}
+
+int proc_readlink(file*fo,char*target,size_t len,size_t*used){
+	proc_node*n;
+	int nbytes;
+	char dynamic[32];
+	const char*value=NULL;
+	size_t available,copy;
+	if(unlikely(!fo||!target||!used||(n=fo->userdata)==NULL))RET(EINVAL);
+	if(n->kind==PROC_MOUNTS_LINK)value="self/mounts";
+	else if(n->kind==PROC_SELF_LINK){
+		task*t=task_current();
+		pid_t pid;
+		if(unlikely(!t))RET(ENOENT);
+		if(unlikely((pid=task_get_pid(t))<=0))RET(ENOENT);
+		nbytes=snprintf(dynamic,sizeof(dynamic),"%d",(int)pid);
+		if(unlikely(nbytes<0||(size_t)nbytes>=sizeof(dynamic)))RET(EOVERFLOW);
+		value=dynamic;
+	}else RET(EINVAL);
+	available=strlen(value),copy=MIN(available,len);
+	memcpy(target,value,copy);
+	*used=copy;
+	return 0;
+}
+
+static int proc_read(file*fo,void*buffer,size_t count,size_t*done){
+	proc_node*n;
+	pci_dev*dev;
+	size_t copy=0;
+	int r=0;
+	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
+	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(n->kind==PROC_PCI_CONFIG){
+		if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
+		r=pci_user_config_read(dev,(size_t)fo->pos,buffer,count,&copy);
+	}else if(kind_type(n->kind)==FILE_FOLDER)r=EISDIR;
+	else if(kind_type(n->kind)==FILE_SYMLINK)r=EINVAL;
+	else r=read_text(n,fo->pos,buffer,count,&copy);
+	if(r==0)fo->pos+=(off_t)copy;
+	*done=copy;
+	return r;
+}
+
+static int proc_write(file*fo,const void*buffer,size_t count,size_t*done){
+	proc_node*n;
+	pci_dev*dev;
+	size_t wrote=0;
+	int r;
+	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
+	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(unlikely(n->kind!=PROC_PCI_CONFIG))
+		RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
+	if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
+	r=pci_user_config_write(dev,(size_t)fo->pos,buffer,count,&wrote);
+	if(r==0)fo->pos+=(off_t)wrote;
+	*done=wrote;
+	return r;
+}
+
+static int proc_ioctl(
+	file*fo,uint64_t action,uint64_t value,
+	struct mm_struct*mm,intn_t*result
+){
+	proc_node*n;
+	(void)value;
+	(void)mm;
+	if(unlikely(!fo||!result||(n=fo->userdata)==NULL))RET(EINVAL);
+	if(unlikely(n->kind!=PROC_PCI_CONFIG))RET(ENOTTY);
+	if(unlikely(!find_pci_device(n->domain,n->bus,n->devfn)))RET(ENODEV);
+	if(action!=LINUX_PCIIOC_CONTROLLER)RET(EINVAL);
+	*result=(intn_t)n->domain;
+	return 0;
+}
+
+static bool pci_bus_seen_before(pci_dev*stop,uint16_t domain,uint8_t bus){
+	pci_dev*dev=NULL;
+	while((dev=pci_get_device(PCI_ANY_ID,PCI_ANY_ID,dev))&&dev!=stop)
+		if(dev->bus&&dev->bus->domain&&dev->bus->domain->number==domain&&dev->bus->number==bus)return true;
+	return false;
+}
+
+static int pci_root_readdir(size_t index,char*name,size_t len){
+	pci_dev*dev=NULL;
+	size_t at=0;
+	if(index==0){
+		if(unlikely(strlcpy(name,"devices",len)>=len))RET(ENAMETOOLONG);
+		return 0;
+	}
+	while((dev=pci_get_device(PCI_ANY_ID,PCI_ANY_ID,dev))){
+		uint16_t domain;
+		uint8_t bus;
+		if(!dev->bus||!dev->bus->domain)continue;
+		domain=dev->bus->domain->number,bus=dev->bus->number;
+		if(pci_bus_seen_before(dev,domain,bus))continue;
+		if(++at!=index)continue;
+		return format_bus_name(name,len,domain,bus);
+	}
+	RET(ENOENT);
+}
+
+static int pci_bus_readdir(proc_node*n,size_t index,char*name,size_t len){
+	pci_dev*dev=NULL;
+	size_t at=0;
+	int used;
+	while((dev=pci_get_device(PCI_ANY_ID,PCI_ANY_ID,dev))){
+		if(
+			!dev->bus||!dev->bus->domain||
+			dev->bus->domain->number!=n->domain||dev->bus->number!=n->bus
+		)continue;
+		if(at++!=index)continue;
+		used=snprintf(name,len,"%02x.%x",PCI_SLOT(dev->devfn),PCI_FUNC(dev->devfn));
+		if(unlikely(used<0||(size_t)used>=len))RET(ENAMETOOLONG);
+		return 0;
+	}
+	RET(ENOENT);
+}
+
+static int named_readdir(
+	const proc_named_node*entries,size_t count,size_t index,char*name,size_t len
+){
+	if(index>=count)RET(ENOENT);
+	if(unlikely(strlcpy(name,entries[index].name,len)>=len))RET(ENAMETOOLONG);
+	return 0;
+}
+
+static int proc_readdir(file*fo,size_t index,char*name,size_t len){
+	proc_node*n;
+	pid_t pid;
+	if(unlikely(!fo||!name||(n=fo->userdata)==NULL))RET(EINVAL);
+	switch(n->kind){
+		case PROC_ROOT:
+			if(index<ARRAYLEN(root_entries))return named_readdir(
+				root_entries,ARRAYLEN(root_entries),index,name,len
+			);
+			CHKRET(ensure_pids(n));
+			index-=ARRAYLEN(root_entries);
+			if(index>=n->pid_count)RET(ENOENT);
+			pid=n->pids[index];
+			if(unlikely(snprintf(name,len,"%d",(int)pid)>=(int)len))RET(ENAMETOOLONG);
+			return 0;
+		case PROC_BUS:
+			if(index>0)RET(ENOENT);
+			if(unlikely(strlcpy(name,"pci",len)>=len))RET(ENAMETOOLONG);
+			return 0;
+		case PROC_NET:
+			return named_readdir(net_entries,ARRAYLEN(net_entries),index,name,len);
+		case PROC_PCI_ROOT:return pci_root_readdir(index,name,len);
+		case PROC_PCI_BUS:return pci_bus_readdir(n,index,name,len);
+		case PROC_PID_DIR:
+			if(!task_exists(n->pid))RET(ENOENT);
+			return named_readdir(pid_entries,ARRAYLEN(pid_entries),index,name,len);
+		default:RET(ENOTDIR);
+	}
+}
+
+fs_driver proc_driver={
+	.name="proc",
+	.sign=PROC_SUPER_MAGIC,
+	.fs_mount=proc_mount,
+	.fs_statfs=proc_statfs,
+	.fs_open=proc_open,
+	.fs_readlink=proc_readlink,
+	.fs_close=proc_close,
+	.fs_read=proc_read,
+	.fs_write=proc_write,
+	.fs_ioctl=proc_ioctl,
+	.fs_readdir=proc_readdir,
+	.fs_check_pos=proc_check_pos,
+	.fs_get_size=proc_get_size,
+};
+REGISTER_FILESYSTEM_DRIVER(proc_driver);

@@ -1,0 +1,77 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"procfs-private.h"
+
+static int build_text(text_buffer*b,const proc_node*n){
+	uint64_t ms;
+	const char*cmdline;
+	if(unlikely(!b||!n))RET(EINVAL);
+	switch(n->kind){
+		case PROC_CMDLINE:
+			cmdline=cmdline_get()?:"";
+			CHKRET(text_append(b,cmdline,strlen(cmdline)));
+			return text_append(b,"\n",1);
+		case PROC_CPUINFO:return build_cpuinfo(b);
+		case PROC_FILESYSTEMS:return build_filesystems(b);
+		case PROC_MEMINFO:return build_meminfo(b);
+		case PROC_UPTIME:
+			ms=timer_read_milliseconds();
+			return text_printf(b,"%llu.%02llu 0.00\n",(unsigned long long)(ms/1000),(unsigned long long)((ms%1000)/10));
+		case PROC_VERSION:
+			return text_printf(b,"AuxiliaryOS version %s (%s) #1 %s\n",CONFIG_VERSION,CONFIG_BUILD_FQDN,CONFIG_BUILD_DATE);
+		case PROC_PCI_DEVICES:return build_pci_devices(b);
+		case PROC_NET_DEV:return build_net_dev(b);
+		case PROC_NET_ROUTE:return build_net_route(b);
+		case PROC_NET_ARP:return build_net_arp(b);
+		case PROC_NET_TCP:return build_net_tcp_family(b,AF_INET);
+		case PROC_NET_UDP:return build_net_udp_family(b,AF_INET);
+		case PROC_NET_TCP6:return build_net_tcp_family(b,AF_INET6);
+		case PROC_NET_UDP6:return build_net_udp_family(b,AF_INET6);
+		case PROC_NET_DNS:return build_net_dns(b);
+		case PROC_NET_IF_INET6:return build_net_if_inet6(b);
+		case PROC_NET_IPV6_ROUTE:return build_net_ipv6_route(b);
+		case PROC_PID_CMDLINE:case PROC_PID_COMM:
+		case PROC_PID_MOUNTINFO:case PROC_PID_MOUNTS:
+		case PROC_PID_STAT:case PROC_PID_STATUS:
+			return build_task_text(b,n);
+		default:RET(EISDIR);
+	}
+}
+
+static bool refresh_text_on_rewind(proc_kind kind){
+	return kind==PROC_NET_DEV||kind==PROC_NET_ROUTE||kind==PROC_NET_ARP||kind==PROC_NET_TCP||kind==PROC_NET_UDP||kind==PROC_NET_TCP6||
+		kind==PROC_NET_UDP6||kind==PROC_NET_DNS||kind==PROC_NET_IF_INET6||kind==PROC_NET_IPV6_ROUTE;
+}
+
+int ensure_text_locked(proc_node*n,bool refresh){
+	text_buffer text={0};
+	char*old;
+	int r;
+	if(unlikely(!n))RET(EINVAL);
+	if(n->text_built&&!refresh)return 0;
+	r=build_text(&text,n);
+	if(r==0){
+		old=n->text;
+		n->text=text.data,n->text_len=text.len,n->text_built=true;
+		text.data=NULL;
+		free(old);
+	}
+	free(text.data);
+	return r;
+}
+
+int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
+	size_t offset;
+	int r;
+	if(unlikely(!n||!buffer||!copied||pos<0))RET(EINVAL);
+	*copied=0;
+	CHKRET(mutex_lock(&n->text_lock));
+	r=ensure_text_locked(n,pos==0&&refresh_text_on_rewind(n->kind));
+	if(r==0&&(uint64_t)pos<n->text_len){
+		offset=(size_t)pos;
+		*copied=MIN(count,n->text_len-offset);
+		memcpy(buffer,n->text+offset,*copied);
+	}
+	mutex_unlock(&n->text_lock);
+	return r;
+}

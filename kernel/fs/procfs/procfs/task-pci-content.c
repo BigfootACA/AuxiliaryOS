@@ -1,0 +1,113 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"procfs-private.h"
+
+static int build_task_cmdline(text_buffer*b,pid_t pid){
+	size_t needed=0,actual=0;
+	int r;
+	for(unsigned attempt=0;attempt<4;attempt++){
+		if(unlikely((r=task_cmdline_copy(pid,NULL,0,&needed))!=0))return r;
+		CHKRET(text_reserve(b,needed));
+		r=task_cmdline_copy(pid,b->data+b->len,needed,&actual);
+		if(r==ENOSPC)continue;
+		if(unlikely(r!=0))return r;
+		b->len+=actual,b->data[b->len]=0;
+		return 0;
+	}
+	RET(EAGAIN);
+}
+
+static char task_state_char(task_state state){
+	switch(state){
+		case TASK_RUNNING:case TASK_READY:return 'R';
+		case TASK_UNINTERRUPT:return 'D';
+		case TASK_SLEEP:return 'S';
+		case TASK_STOPPED:return 'T';
+		case TASK_ZOMBIE:return 'Z';
+		case TASK_DEAD:return 'X';
+		case TASK_NEW:return 'I';
+		default:return '?';
+	}
+}
+
+int build_task_text(text_buffer*b,const proc_node*n){
+	task_info_snapshot info;
+	const char*name;
+	char state;
+	int r=0;
+	if(unlikely(task_info_get(n->pid,&info)!=0))RET(ENOENT);
+	name=info.name;
+	state=task_state_char(info.state);
+	switch(n->kind){
+		case PROC_PID_CMDLINE:
+			r=build_task_cmdline(b,n->pid);
+			break;
+		case PROC_PID_COMM:
+			r=text_printf(b,"%s\n",name);
+			break;
+		case PROC_PID_STAT:
+			/*
+			 * Linux field order, all 52 of them: 14 utime and 15 stime in
+			 * USER_HZ ticks, 18 priority, 24 the resident set in pages.
+			 * Process monitors index these positions, so the padding
+			 * zeros have to keep them where they belong.
+			 */
+			r=text_printf(
+				b,
+				"%d (%s) %c %d %d %d 0 -1 0 0 0 0 0 "
+				"%"FMT_U64" 0 0 0 %d 0 1 0 0 0 "
+				"%"FMT_U64" 0 "
+				"0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+				(int)info.pid,name,state,(int)info.ppid,(int)info.pgid,(int)info.sid,
+				(unsigned long long)(info.runtime_ms/10U),info.priority,
+				(unsigned long long)info.rss_pages
+			);
+			break;
+		case PROC_PID_STATUS:
+			r=text_printf(
+				b,
+				"Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\n"
+				"Pid:\t%d\nPPid:\t%d\nTracerPid:\t0\n"
+				"Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\n"
+				"FDSize:\t64\nGroups:\t0\nVmRSS:\t%"FMT_U64" kB\n"
+				"NStgid:\t%d\nNSpid:\t%d\n"
+				"NSpgid:\t%d\nNSsid:\t%d\nThreads:\t1\n",
+				name,state,task_state_to_str(info.state,"unknown"),(int)info.pid,
+				(int)info.pid,(int)info.ppid,
+				(unsigned long long)(info.rss_pages*(PAGE_SIZE/1024U)),
+				(int)info.pid,(int)info.pid,
+				(int)info.pgid,(int)info.sid
+			);
+			break;
+		case PROC_PID_MOUNTS:r=build_mounts(b,false);break;
+		case PROC_PID_MOUNTINFO:r=build_mounts(b,true);break;
+		default:r=EISDIR;break;
+	}
+	return r;
+}
+
+static uint64_t proc_pci_resource_start(const struct pci_resource*r){
+	uint64_t flags=0;
+	if(!r||!r->size)return 0;
+	if(r->flags&PCI_RESOURCE_IO)flags|=LINUX_PCI_BAR_IO;
+	if(r->flags&PCI_RESOURCE_MEM64)flags|=LINUX_PCI_BAR_MEM64;
+	if(r->flags&PCI_RESOURCE_PREFETCH)flags|=LINUX_PCI_BAR_PREFETCH;
+	return r->bus_addr|flags;
+}
+
+static int append_pci_device(text_buffer*b,const pci_dev*dev){
+	if(unlikely(!dev||!dev->bus))RET(EINVAL);
+	CHKRET(text_printf(b,"%02x%02x\t%04x%04x\t%x",dev->bus->number,dev->devfn,dev->vendor,dev->device,dev->irq<0?0:dev->irq));
+	for(unsigned i=0;i<PCI_NUM_RESOURCES;i++)CHKRET(
+		text_printf(b,"\t%16llx",(unsigned long long)proc_pci_resource_start(&dev->resource[i]))
+	);
+	for(unsigned i=0;i<PCI_NUM_RESOURCES;i++)CHKRET(text_printf(b,"\t%16llx",(unsigned long long)dev->resource[i].size));
+	CHKRET(text_printf(b,"\t%s\n",dev->driver&&dev->driver->name?dev->driver->name:""));
+	return 0;
+}
+
+int build_pci_devices(text_buffer*b){
+	pci_dev*dev=NULL;
+	while((dev=pci_get_device(PCI_ANY_ID,PCI_ANY_ID,dev)))CHKRET(append_pci_device(b,dev));
+	return 0;
+}
