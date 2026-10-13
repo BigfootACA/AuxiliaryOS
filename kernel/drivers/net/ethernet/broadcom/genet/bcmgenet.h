@@ -1,18 +1,21 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
-#ifndef _BCMGENET_H
-#define _BCMGENET_H
+#ifndef KERNEL_DRIVERS_NET_ETHERNET_BROADCOM_GENET_BCMGENET_H
+#define KERNEL_DRIVERS_NET_ETHERNET_BROADCOM_GENET_BCMGENET_H
 
 #include<defines.h>
+#include<assert.h>
+#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<kernel/fdt.h>
-#include<kernel/of.h>
-#include<kernel/dma.h>
-#include<kernel/spinlock.h>
-#include<kernel/driver/clock.h>
-#include<kernel/mdio.h>
+#include<kernel/core/fdt.h>
+#include<kernel/core/of.h>
+#include<kernel/soc/dma.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/soc/clock.h>
+#include<kernel/net/mdio.h>
 #include<kernel/net/phy.h>
+#include<kernel/task/task.h>
 
 #define GENET_DESC_COUNT 256U
 #define GENET_RING_INDEX 0U
@@ -127,10 +130,20 @@ typedef enum bcmgenet_version{
 
 typedef struct bcmgenet_hw_params{
 	bcmgenet_version version;
-	uint32_t rdma_offset,tdma_offset;
-	uint8_t words_per_bd,dma_ring_buf_size,dma_start_addr,dma_end_addr;
-	uint8_t dma_done_thresh,dma_flow_period,dma_read_ptr,dma_write_ptr;
-	uint8_t dma_cons_index,dma_prod_index,dma_ctrl,dma_burst;
+	uint32_t rdma_offset;
+	uint32_t tdma_offset;
+	uint8_t words_per_bd;
+	uint8_t dma_ring_buf_size;
+	uint8_t dma_start_addr;
+	uint8_t dma_end_addr;
+	uint8_t dma_done_thresh;
+	uint8_t dma_flow_period;
+	uint8_t dma_read_ptr;
+	uint8_t dma_write_ptr;
+	uint8_t dma_cons_index;
+	uint8_t dma_prod_index;
+	uint8_t dma_ctrl;
+	uint8_t dma_burst;
 	uint8_t qtag_mask;
 	bool address_40bit;
 }bcmgenet_hw_params;
@@ -154,12 +167,27 @@ typedef struct bcmgenet_priv{
 	mii_bus*mdiobus;
 	phy_device*phydev;
 	spinlock ring_lock;
-	unsigned irq0,irq1;
-	irq_type irq0_type,irq1_type;
-	uint16_t rx_cons,tx_prod,tx_cons,tx_used;
+	unsigned irq0;
+	unsigned irq1;
+	irq_type irq0_type;
+	irq_type irq1_type;
+	uint16_t rx_cons;
+	uint16_t tx_prod;
+	uint16_t tx_cons;
+	uint16_t tx_used;
 	bcmgenet_buffer rx[GENET_DESC_COUNT];
 	bcmgenet_buffer tx[GENET_DESC_COUNT];
-	bool buffers_allocated,irq0_registered,irq1_registered,running;
+	/* IRQs only enqueue work; protocol processing runs in this task context. */
+	wait_queue event_wait;
+	task*worker;
+	bool rx_pending;
+	bool tx_pending;
+	bool worker_stopping;
+	bool rx_active;
+	bool buffers_allocated;
+	bool irq0_registered;
+	bool irq1_registered;
+	bool running;
 }bcmgenet_priv;
 
 #endif
