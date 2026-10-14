@@ -5,6 +5,7 @@ include $(TOPDIR)/kernel/tests/fs/Makefile
 include $(TOPDIR)/kernel/tests/kernel/Makefile
 include $(TOPDIR)/kernel/tests/task/Makefile
 include $(TOPDIR)/kernel/tests/drivers/Makefile
+include $(TOPDIR)/kernel/tests/virt/Makefile
 target-kernel-tests += $(O)/kernel/tests/selftest.c.o
 target-kernel-tests += $(target-kernel-tests-network)
 target-kernel-tests += $(target-kernel-tests-mm)
@@ -13,6 +14,7 @@ target-kernel-tests += $(target-kernel-tests-fs)
 target-kernel-tests += $(target-kernel-tests-kernel)
 target-kernel-tests += $(target-kernel-tests-task)
 target-kernel-tests += $(target-kernel-tests-drivers)
+target-kernel-tests += $(target-kernel-tests-virt)
 include $(TOPDIR)/kernel/tests/kernel/kexec-selftest/Makefile
 target-kernel-tests += $(target-kernel-tests-kernel-kexec)
 include $(TOPDIR)/kernel/tests/kernel/handoff-selftest/Makefile
