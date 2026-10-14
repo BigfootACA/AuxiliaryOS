@@ -192,10 +192,13 @@ int xhci_configure_hub(
 	if(multi_tt)slot[0]|=BIT(25);else slot[0]&=~BIT(25);
 	slot[1]=(slot[1]&~(0xffU<<24))|(ports<<24);
 	slot[2]=(slot[2]&~(3U<<16))|(tt_think_time<<16);
+	slot[3] = 0;
 	dma_sync_single_for_device(xhci->dev,xdev->input_dma,PAGE_SIZE,DMA_TO_DEVICE);
-	r=xhci_command(
-		xhci,xdev->input_dma,0,XHCI_TRB_TYPE(XHCI_TRB_EVALUATE_CONTEXT)|((uint32_t)xdev->slot_id<<24),NULL
-	);
+	r = xhci_command(xhci, xdev->input_dma, 0,
+			 XHCI_TRB_TYPE(xhci->version > 0x95 ?
+				       XHCI_TRB_CONFIGURE_ENDPOINT :
+				       XHCI_TRB_EVALUATE_CONTEXT) |
+			 ((uint32_t)xdev->slot_id << 24), NULL);
 	return r;
 }
 
