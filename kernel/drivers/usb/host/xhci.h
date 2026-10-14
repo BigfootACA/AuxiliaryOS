@@ -238,6 +238,15 @@ typedef struct xhci_controller{
 	unsigned interrupt_readers;
 }xhci_controller;
 
+enum xhci_failure_trace_kind {
+	XHCI_TRACE_ALLOC,
+	XHCI_TRACE_ADDRESS,
+	XHCI_TRACE_COMMAND,
+	XHCI_TRACE_KINDS,
+};
+
+extern bool xhci_failure_trace_allowed(enum xhci_failure_trace_kind kind);
+
 /* OS handoff only: retire ordinary task publishers before drain/stop. Existing
  * URBs remain owned; these methods never unregister devices or free DMA. */
 extern int xhci_handoff_prepare(xhci_controller*xhci,void**prepared);

@@ -12,11 +12,80 @@
 #include<stddef.h>
 #include<stdbool.h>
 #include<string.h>
+#include <kernel/core/log.h>
+#include <kernel/core/boot-trace.h>
 #include<kernel/soc/dma.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
 #include"xhci.h"
+
+bool xhci_failure_trace_allowed(enum xhci_failure_trace_kind kind)
+{
+	static unsigned int counts[XHCI_TRACE_KINDS];
+	uintptr_t trace_base;
+	size_t trace_size;
+	unsigned int count;
+	bool allowed = false;
+	int saved_errno = errno;
+
+	if ((unsigned int)kind >= XHCI_TRACE_KINDS ||
+	    !boot_trace_get_range(&trace_base, &trace_size))
+		goto out;
+	count = __atomic_load_n(&counts[kind], __ATOMIC_RELAXED);
+	while (count < 8U) {
+		if (__atomic_compare_exchange_n(&counts[kind], &count, count + 1U,
+						false, __ATOMIC_RELAXED,
+						__ATOMIC_RELAXED)) {
+			allowed = true;
+			break;
+		}
+	}
+out:
+	errno = saved_errno;
+	return allowed;
+}
+
+static void xhci_trace_command_failure(xhci_controller *xhci, const char *stage,
+				       int error, uint64_t parameter,
+				       uint32_t status, uint32_t control,
+				       dma_addr_t command_dma, const xhci_trb *event)
+{
+	unsigned int type = XHCI_TRB_GET_TYPE(control);
+	int saved_errno = errno;
+
+	if (!error || !xhci ||
+	    (type != XHCI_TRB_ENABLE_SLOT && type != XHCI_TRB_ADDRESS_DEVICE &&
+	     type != XHCI_TRB_RESET_DEVICE) ||
+	    !xhci_failure_trace_allowed(XHCI_TRACE_COMMAND))
+		goto out;
+	log_info("xHCI command failure stage=%s error=%d bus=%d type=%u"
+		 " slot=%u bsr=%u run=%u command=%#" FMT_H64
+		 " parameter=%#" FMT_H64 " status=%#x control=%#x valid=%u"
+		 " event=%#x/%#x/%#x/%#x cc=%u event-slot=%u",
+		 stage, error, xhci->hcd.bus.busnum, type,
+		 XHCI_TRB_SLOT(control), !!(control & BIT(9)), xhci->running,
+		 command_dma, parameter, status, control, !!event,
+		 event ? event->parameter_lo : 0, event ? event->parameter_hi : 0,
+		 event ? event->status : 0, event ? event->control : 0,
+		 event ? XHCI_TRB_CC(event->status) : 0,
+		 event ? XHCI_TRB_SLOT(event->control) : 0);
+out:
+	errno = saved_errno;
+}
+
+static void xhci_trace_ring_range(xhci_controller *xhci, const xhci_ring *ring,
+				  size_t size)
+{
+	int saved_errno = errno;
+
+	if (xhci_failure_trace_allowed(XHCI_TRACE_ALLOC))
+		log_info("xHCI alloc failure stage=ring-dma-range bus=%d"
+			 " dma=%#" FMT_H64 " size=%zu dma32=%u ac64=%u",
+			 xhci->hcd.bus.busnum, ring->dma, size,
+			 xhci->force_32bit_dma, !!(xhci->hcc_params & BIT(0)));
+	errno = saved_errno;
+}
 
 static bool dma_fits(xhci_controller*xhci,dma_addr_t dma,size_t size){
 	if(!xhci->force_32bit_dma&&(xhci->hcc_params&BIT(0)))return true;
@@ -31,6 +100,7 @@ int xhci_ring_alloc(xhci_controller*xhci,xhci_ring*ring,bool linked){
 	ring->trbs=dma_alloc_coherent(xhci->dev,allocation_size,&ring->dma);
 	if(!ring->trbs)RET(ENOMEM);
 	if(!dma_fits(xhci,ring->dma,allocation_size)){
+		xhci_trace_ring_range(xhci, ring, allocation_size);
 		dma_free_coherent(xhci->dev,allocation_size,ring->trbs,ring->dma);
 		memzero(ring,sizeof(*ring));
 		RET(EOVERFLOW);
@@ -286,7 +356,9 @@ int xhci_command(
 	uint32_t status,uint32_t control,xhci_trb*completion
 ){
 	xhci_trb event;
-	dma_addr_t command_dma;
+	dma_addr_t command_dma = 0;
+	const char *stage = "controller-stopped";
+	bool event_valid = false;
 	dma_addr_t event_dma;
 	uint8_t code;
 	uint8_t slot;
@@ -298,6 +370,7 @@ int xhci_command(
 		goto done;
 	}
 	if(!xhci_ring_enqueue(xhci,&xhci->command_ring,parameter,status,control,&command_dma)){
+		stage = "command-enqueue";
 		r=ENOSPC;
 		goto done;
 	}
@@ -305,15 +378,19 @@ int xhci_command(
 	mmio_write32(xhci->doorbells,0);
 	r=wait_event(xhci,XHCI_TRB_COMMAND_COMPLETION,0,0,command_dma,&event,NULL,USB_DEFAULT_TIMEOUT_MS);
 	if(r!=0){
+		stage = "command-wait";
 		xhci->running=false;
 		goto done;
 	}
+	event_valid = true;
+	stage = "completion-pointer";
 	event_dma=(dma_addr_t)event.parameter_lo|((dma_addr_t)event.parameter_hi<<32);
 	if((event_dma&~0xfULL)!=(command_dma&~0xfULL)){
 		xhci->running=false;
 		r=EPROTO;
 		goto done;
 	}
+	stage = "completion-slot";
 	slot=XHCI_TRB_SLOT(control);
 	if(slot&&XHCI_TRB_SLOT(event.control)!=slot){
 		xhci->running=false;
@@ -321,6 +398,7 @@ int xhci_command(
 		goto done;
 	}
 	if(completion)*completion=event;
+	stage = "completion-code";
 	code=XHCI_TRB_CC(event.status);
 	if(code==XHCI_COMP_SUCCESS)r=0;
 	else{
@@ -329,6 +407,9 @@ int xhci_command(
 	}
 done:
 	mutex_unlock(&xhci->command_lock);
+	if (r)
+		xhci_trace_command_failure(xhci, stage, r, parameter, status,
+					   control, command_dma, event_valid ? &event : NULL);
 	return r;
 }
 

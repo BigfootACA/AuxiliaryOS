@@ -13,9 +13,76 @@
 #include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
+#include <kernel/core/log.h>
 #include<kernel/soc/dma.h>
 #include<kernel/usb/usb.h>
 #include"xhci.h"
+
+static void xhci_trace_device_failure(xhci_controller *xhci, const usb_device *udev,
+				      const xhci_device *xdev, const char *stage,
+				      int error, unsigned int speed_id,
+				      unsigned int slot_id, bool address_context)
+{
+	const usb_device *root = udev;
+	const xhci_port_protocol *protocol = NULL;
+	const uint32_t zero[8] = { 0 };
+	const uint32_t *control = zero, *slot = zero, *ep0 = zero;
+	const xhci_ring *ring = xdev ? &xdev->endpoints[1].ring : NULL;
+	int saved_errno = errno;
+
+	if (!error || !xhci || !udev ||
+	    !xhci_failure_trace_allowed(address_context ? XHCI_TRACE_ADDRESS :
+							 XHCI_TRACE_ALLOC))
+		goto out;
+	while (root->parent)
+		root = root->parent;
+	if (xhci->port_protocols && root->port && root->port <= xhci->max_ports)
+		protocol = &xhci->port_protocols[root->port - 1U];
+	if (address_context) {
+		if (xdev && xdev->input_context &&
+		    (xhci->context_size == 32 || xhci->context_size == 64)) {
+			control = xdev->input_context;
+			slot = (const void *)((const uint8_t *)control + xhci->context_size);
+			ep0 = (const void *)((const uint8_t *)slot + xhci->context_size);
+		}
+		log_info("xHCI address failure stage=%s error=%d bus=%d parent=%u"
+			 " port=%u speed=%u speed-id=%u slot=%u context=%u root-port=%u"
+			 " protocol=%u.%u/%u/%u speeds=%u/%u/%u"
+			 " input=%#" FMT_H64 " device=%#" FMT_H64 " ep0=%#" FMT_H64
+			 " producer=%u cycle=%u add=%#x drop=%#x"
+			 " slot-raw=%#x/%#x/%#x/%#x ep0-raw=%#x/%#x/%#x/%#x/%#x",
+			 stage, error, xhci->hcd.bus.busnum,
+			 udev->parent ? udev->parent->address : 0, udev->port,
+			 udev->speed, speed_id, slot_id, xhci->context_size, root->port,
+			 protocol ? protocol->major : 0, protocol ? protocol->minor : 0,
+			 protocol ? protocol->psi_count : 0, protocol ? protocol->valid : 0,
+			 protocol ? protocol->speed[1] : 0, protocol ? protocol->speed[2] : 0,
+			 protocol ? protocol->speed[3] : 0,
+			 xdev ? xdev->input_dma : 0, xdev ? xdev->device_dma : 0,
+			 ring ? ring->dma : 0, ring ? ring->enqueue : 0,
+			 ring ? ring->cycle : 0, control[1], control[0],
+			 slot[0], slot[1], slot[2], slot[3],
+			 ep0[0], ep0[1], ep0[2], ep0[3], ep0[4]);
+	} else {
+		log_info("xHCI alloc failure stage=%s error=%d bus=%d parent=%u"
+			 " port=%u speed=%u speed-id=%u slot=%u/%u root-port=%u"
+			 " protocol=%u.%u/%u/%u speeds=%u/%u/%u"
+			 " dma32=%u ac64=%u input=%#" FMT_H64
+			 " device=%#" FMT_H64 " ep0=%#" FMT_H64,
+			 stage, error, xhci->hcd.bus.busnum,
+			 udev->parent ? udev->parent->address : 0, udev->port,
+			 udev->speed, speed_id, slot_id, xhci->max_slots, root->port,
+			 protocol ? protocol->major : 0, protocol ? protocol->minor : 0,
+			 protocol ? protocol->psi_count : 0, protocol ? protocol->valid : 0,
+			 protocol ? protocol->speed[1] : 0, protocol ? protocol->speed[2] : 0,
+			 protocol ? protocol->speed[3] : 0, xhci->force_32bit_dma,
+			 !!(xhci->hcc_params & BIT(0)),
+			 xdev ? xdev->input_dma : 0, xdev ? xdev->device_dma : 0,
+			 ring ? ring->dma : 0);
+	}
+out:
+	errno = saved_errno;
+}
 
 static bool dma_fits(xhci_controller*xhci,dma_addr_t dma,size_t size){
 	if(!xhci->force_32bit_dma&&(xhci->hcc_params&BIT(0)))return true;
@@ -239,18 +306,36 @@ int xhci_alloc_device(xhci_controller*xhci,usb_device*udev){
 	uint8_t slot;
 	uint8_t speed_id;
 	int r;
+	const char *stage = "context-memory";
 	if(unlikely(!xhci||!udev||udev->hcd_data))RET(EINVAL);
-	if(!(speed_id=xhci_device_speed_id(xhci,udev)))RET(EPROTO);
+	speed_id = xhci_device_speed_id(xhci, udev);
+	if (!speed_id) {
+		xhci_trace_device_failure(xhci, udev, NULL, "speed-id", EPROTO,
+					  0, 0, false);
+		RET(EPROTO);
+	}
 	r=xhci_command(xhci,0,0,XHCI_TRB_TYPE(XHCI_TRB_ENABLE_SLOT),&completion);
-	if(r!=0)return r;
+	if (r) {
+		xhci_trace_device_failure(xhci, udev, NULL, "enable-slot", r,
+					  speed_id, 0, false);
+		return r;
+	}
 	slot=XHCI_TRB_SLOT(completion.control);
-	if(!slot)RET(EPROTO);
+	if (!slot) {
+		xhci_trace_device_failure(xhci, udev, NULL, "slot-zero", EPROTO,
+					  speed_id, slot, false);
+		RET(EPROTO);
+	}
 	if(slot>xhci->max_slots){
+		xhci_trace_device_failure(xhci, udev, NULL, "slot-range", EPROTO,
+					  speed_id, slot, false);
 		(void)xhci_command(xhci,0,0,XHCI_TRB_TYPE(XHCI_TRB_DISABLE_SLOT)|((uint32_t)slot<<24),NULL);
 		RET(EPROTO);
 	}
 	xdev=zalloc(sizeof(*xdev));
 	if(unlikely(!xdev)){
+		xhci_trace_device_failure(xhci, udev, NULL, "device-memory", ENOMEM,
+					  speed_id, slot, false);
 		r=ENOMEM;
 		goto disable;
 	}
@@ -262,21 +347,26 @@ int xhci_alloc_device(xhci_controller*xhci,usb_device*udev){
 	xdev->input_context=dma_alloc_coherent(xhci->dev,PAGE_SIZE,&xdev->input_dma);
 	xdev->device_context=dma_alloc_coherent(xhci->dev,PAGE_SIZE,&xdev->device_dma);
 	if(!xdev->input_context||!xdev->device_context){
+		stage = xdev->input_context ? "device-memory" : "input-memory";
 		r=ENOMEM;
 		goto fail;
 	}
 	memzero(xdev->input_context,PAGE_SIZE);
 	memzero(xdev->device_context,PAGE_SIZE);
 	if(!dma_fits(xhci,xdev->input_dma,PAGE_SIZE)||!dma_fits(xhci,xdev->device_dma,PAGE_SIZE)){
+		stage = dma_fits(xhci, xdev->input_dma, PAGE_SIZE) ?
+			"device-dma-range" : "input-dma-range";
 		r=EOVERFLOW;
 		goto fail;
 	}
+	stage = "ep0-ring";
 	if((r=xhci_ring_alloc(xhci,&xdev->endpoints[1].ring,true))!=0)goto fail;
 	xhci->dcbaa[slot]=xdev->device_dma;
 	dma_sync_single_for_device(xhci->dev,xhci->dcbaa_dma,sizeof(uint64_t)*(xhci->max_slots+1U),DMA_TO_DEVICE);
 	udev->hcd_data=xdev;
 	return 0;
 fail:
+	xhci_trace_device_failure(xhci, udev, xdev, stage, r, speed_id, slot, false);
 	if(xdev){
 		xhci_ring_free(xhci,&xdev->endpoints[1].ring);
 		if(xdev->device_context)dma_free_coherent(xhci->dev,PAGE_SIZE,xdev->device_context,xdev->device_dma);
@@ -346,6 +436,10 @@ int xhci_address_device(xhci_controller*xhci,xhci_device*xdev,bool bsr){
 		xhci,xdev->input_dma,0,
 		XHCI_TRB_TYPE(XHCI_TRB_ADDRESS_DEVICE)|(bsr?BIT(9):0)|((uint32_t)xdev->slot_id<<24),NULL
 	);
+	if (r)
+		xhci_trace_device_failure(xhci, xdev->udev, xdev,
+					  bsr ? "address-bsr" : "address", r,
+					  xdev->speed_id, xdev->slot_id, true);
 	if(!r)xdev->endpoints[1].configured=true;
 	return r;
 }
