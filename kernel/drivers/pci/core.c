@@ -99,6 +99,13 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 	const struct pci_device_id*id;
 	bool attached;
 	int detach,r;
+	spinlock_lock(&pci_lock);
+	if (dev->bus && dev->bus->domain && dev->bus->domain->host &&
+	    dev->bus->domain->host->registering) {
+		spinlock_unlock(&pci_lock);
+		return EPROBE_DEFER;
+	}
+	spinlock_unlock(&pci_lock);
 	if(!(id=pci_match_id(drv->id_table,dev)))return ENOENT;
 	attached=dev->dev&&iommu_device_is_attached(dev->dev);
 	if(dev->dev&&(r=iommu_attach_device(dev->dev))!=0){
@@ -280,6 +287,7 @@ static void unlink_host(pci_host_bridge*host){
 		break;
 	}
 	host->domain.next=NULL;
+	host->registering = false;
 	spinlock_unlock(&pci_lock);
 }
 
@@ -320,6 +328,7 @@ static int pci_register_host_bridge_impl(pci_host_bridge*host){
 			spinlock_unlock(&pci_lock);
 			RET(EEXIST);
 		}
+	host->registering = true;
 	host->domain.next=hosts?&hosts->domain:NULL;
 	hosts=host;
 	spinlock_unlock(&pci_lock);
@@ -332,6 +341,9 @@ static int pci_register_host_bridge_impl(pci_host_bridge*host){
 	if((r=pci_assign_resources(host))!=0)
 		log_warn("domain %u has unassigned resources: %s",host->domain.number,strerror(r));
 	pci_program_bridges(host);
+	spinlock_lock(&pci_lock);
+	host->registering = false;
+	spinlock_unlock(&pci_lock);
 	pci_bind_all(NULL);
 	log_info("PCI domain %u: buses %u-%u, %u functions",host->domain.number,host->bus_start,host->bus_end,host->device_count);
 	return 0;

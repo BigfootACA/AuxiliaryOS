@@ -223,6 +223,8 @@ struct pci_host_bridge{
 	uint16_t cfg_size;
 	/* Host performed a conventional reset before the next scan attempt. */
 	bool scan_after_reset;
+	/* Initial devices must not bind before host setup completes. */
+	bool registering;
 	uint8_t bus_used[32];
 	void*of_fdt;
 	int of_node;
