@@ -21,6 +21,8 @@
 #include<kernel/core/initdata.h>
 #include<kernel/task/syscall.h>
 #include<kernel/core/reboot.h>
+#include<kernel/core/kexec-linux.h>
+#include<sys/reboot.h>
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 
@@ -76,6 +78,7 @@ static intn_t sys_reboot(
 		case LINUX_REBOOT_CMD_RESTART:r=kern_reboot(REBOOT_REBOOT_COLD);break;
 		case LINUX_REBOOT_CMD_HALT:r=kern_reboot(REBOOT_HALT);break;
 		case LINUX_REBOOT_CMD_POWER_OFF:r=kern_reboot(REBOOT_POWER_OFF);break;
+		case RB_KEXEC:r=kexec_linux_execute();break;
 		case LINUX_REBOOT_CMD_RESTART2:
 			if(!mm||!argument)return -EFAULT;
 			r=mm_copy_str_from_user(mm,restart,argument,sizeof(restart));

@@ -4,6 +4,7 @@ target-kernel-kexec += $(O)/kernel/kexec/moves.c.o
 target-kernel-kexec += $(O)/kernel/kexec/transaction.c.o
 target-kernel-kexec += $(O)/kernel/kexec/arm64-image.c.o
 target-kernel-kexec += $(O)/kernel/kexec/control.c.o
+include $(TOPDIR)/kernel/kexec/linux/Makefile
 include $(TOPDIR)/kernel/kexec/platform/Makefile
 target-kernel-kexec += $(target-kernel-kexec-platform)
 include $(TOPDIR)/kernel/kexec/devices/Makefile

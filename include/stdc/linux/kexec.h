@@ -1,0 +1,46 @@
+/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
+#ifndef _UAPI_LINUX_KEXEC_H
+#define _UAPI_LINUX_KEXEC_H
+
+#include<stddef.h>
+#include<linux/types.h>
+
+#define KEXEC_ON_CRASH 0x00000001UL
+#define KEXEC_PRESERVE_CONTEXT 0x00000002UL
+#define KEXEC_UPDATE_ELFCOREHDR 0x00000004UL
+#define KEXEC_CRASH_HOTPLUG_SUPPORT 0x00000008UL
+#define KEXEC_ARCH_MASK 0xffff0000UL
+#define KEXEC_FILE_UNLOAD 0x00000001UL
+#define KEXEC_FILE_ON_CRASH 0x00000002UL
+#define KEXEC_FILE_NO_INITRAMFS 0x00000004UL
+#define KEXEC_FILE_DEBUG 0x00000008UL
+#define KEXEC_FILE_NO_CMA 0x00000010UL
+#define KEXEC_FILE_FORCE_DTB 0x00000020UL
+#define KEXEC_ARCH_DEFAULT (0UL<<16)
+#define KEXEC_ARCH_386 (3UL<<16)
+#define KEXEC_ARCH_68K (4UL<<16)
+#define KEXEC_ARCH_PARISC (15UL<<16)
+#define KEXEC_ARCH_X86_64 (62UL<<16)
+#define KEXEC_ARCH_PPC (20UL<<16)
+#define KEXEC_ARCH_PPC64 (21UL<<16)
+#define KEXEC_ARCH_IA_64 (50UL<<16)
+#define KEXEC_ARCH_ARM (40UL<<16)
+#define KEXEC_ARCH_S390 (22UL<<16)
+#define KEXEC_ARCH_SH (42UL<<16)
+#define KEXEC_ARCH_MIPS_LE (10UL<<16)
+#define KEXEC_ARCH_MIPS (8UL<<16)
+#define KEXEC_ARCH_AARCH64 (183UL<<16)
+#define KEXEC_ARCH_RISCV (243UL<<16)
+#define KEXEC_ARCH_LOONGARCH (258UL<<16)
+#define KEXEC_SEGMENT_MAX 16
+
+#ifndef __KERNEL__
+struct kexec_segment{
+	const void*buf;
+	size_t bufsz;
+	const void*mem;
+	size_t memsz;
+};
+#endif
+
+#endif

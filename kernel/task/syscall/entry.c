@@ -11,8 +11,15 @@
 #include<kernel/task/exec.h>
 
 #if defined(HAVE_cpu_context_arm)
+typedef enum arm_eabi_kexec_number{
+	ARM_EABI_KEXEC_LOAD=347,
+	ARM_EABI_KEXEC_FILE_LOAD=401,
+}arm_eabi_kexec_number;
+
 static uintn_t arm_eabi_syscall_number(uintn_t nr){
 	switch(nr){
+		case ARM_EABI_KEXEC_LOAD:return SYS_kexec_load;
+		case ARM_EABI_KEXEC_FILE_LOAD:return SYS_kexec_file_load;
 		case 120:return SYS_clone;
 		case 224:return SYS_gettid;
 		case 240:return SYS_futex;

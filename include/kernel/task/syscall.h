@@ -61,6 +61,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_set_tid_address 96
 #define SYS_futex        98
 #define SYS_nanosleep    101
+#define SYS_kexec_load   104
 #define SYS_clock_settime 112
 #define SYS_clock_gettime 113
 #define SYS_clock_getres 114
@@ -118,6 +119,7 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_wait4        260
 #define SYS_clock_adjtime 266
 #define SYS_getrandom     278
+#define SYS_kexec_file_load 294
 #define SYS_clock_gettime64 403
 #define SYS_clock_settime64 404
 #define SYS_clock_adjtime64 405
