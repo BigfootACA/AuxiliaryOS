@@ -22,6 +22,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/dma.h>
 #include<kernel/pci/pci.h>
+#include <kernel/pci/pwrctrl.h>
 #include<kernel/soc/iommu.h>
 #include"pci-internal.h"
 #include<kernel/core/device-handoff.h>
@@ -476,6 +477,9 @@ static int pci_register_host_bridge_impl(pci_host_bridge*host){
 	pci_host_bridge*h;
 	int r;
 	if(unlikely(!host||!host->ops.read||!host->ops.write||host->bus_start>host->bus_end))RET(EINVAL);
+	r = pci_pwrctrl_check_ready(host);
+	if (r)
+		return r;
 	host->domain.host=host;
 	spinlock_lock(&pci_lock);
 	for(h=hosts;h;h=h->domain.next?h->domain.next->host:NULL)

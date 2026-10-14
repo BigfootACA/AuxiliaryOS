@@ -24,6 +24,7 @@
 #include<kernel/soc/dma.h>
 #include<kernel/soc/iommu.h>
 #include<kernel/pci/pci.h>
+#include <kernel/pci/pwrctrl.h>
 #include"pci-internal.h"
 #include<kernel/core/device-handoff.h>
 #include <kernel/core/boot-trace.h>
@@ -884,7 +885,13 @@ static int pci_scan_late_endpoints_impl(pci_host_bridge *host)
 int pci_scan_late_endpoints(pci_host_bridge *host)
 {
 	int saved_errno = errno;
-	int r = pci_host_begin_endpoint_scan(host);
+	int r = pci_pwrctrl_check_ready(host);
+
+	if (r) {
+		errno = saved_errno;
+		return r;
+	}
+	r = pci_host_begin_endpoint_scan(host);
 
 	if (!r) {
 		r = device_handoff_mutation_begin();
@@ -1098,6 +1105,11 @@ int pci_scan_host(pci_host_bridge*host){
 
 	if (error)
 		return error;
+	error = pci_pwrctrl_check_ready(host);
+	if (error) {
+		pci_host_scan_exit(host);
+		return error;
+	}
 	error = device_handoff_mutation_begin();
 	if (error) {
 		pci_host_scan_exit(host);
