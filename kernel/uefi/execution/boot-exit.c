@@ -88,8 +88,9 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	}
 	if(status==EFI_SUCCESS){
 		int error=kexec_plan_prepare(exit->plan,&efi_boot_exit_backend,exit);
-		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_PREPARE_MACHINE,error?EFI_UNSUPPORTED:EFI_SUCCESS,error,cpu->x1);
-		if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_UNSUPPORTED;
+		if(error==EBUSY||error==ETIMEDOUT)status=EFI_NOT_READY;
+		else if(error)status=error==ENOMEM?EFI_OUT_OF_RESOURCES:EFI_UNSUPPORTED;
+		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_PREPARE_MACHINE,status,error,cpu->x1);
 	}
 	if(status==EFI_SUCCESS){
 		spinlock_lock(&image->domain->event_lock);

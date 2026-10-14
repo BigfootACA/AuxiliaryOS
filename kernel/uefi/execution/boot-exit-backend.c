@@ -16,7 +16,9 @@ static int prepare(kexec_plan*plan,void*context){
 	int error=cpu_shutdown_arm(exit->cpus,exit->scheduler);
 	if(error)return error;
 	if((error=efi_providers_handoff_prepare(exit->image->domain,&exit->providers)))return error;
-	exit->devices=device_handoff_prepare();
+	/* Probes may still need to start workers. Let them finish before the
+	 * scheduler reservation closes task publication and freezes the machine. */
+	exit->devices=device_handoff_prepare_timeout(1000);
 	if(!exit->devices)return errno?:ENOTSUP;
 	if((error=irq_retirement_capture(&exit->interrupts)))return error;
 	if((error=kexec_arm64_prepare(plan,&exit->architecture)))return error;
