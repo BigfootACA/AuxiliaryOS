@@ -442,9 +442,13 @@ static int pwrctrl_test_run(enum pwrctrl_test_mode mode)
 		}
 		if (mode == PWRCTRL_DIRECT_REMOVE) {
 			device *saved = test->controls[0];
+			pci_dev *endpoint = test->host.root_bus->devices;
+			int enable = endpoint ? pci_set_master_checked(endpoint) : ENODEV;
 			unsigned int writes = test->writes;
 
-			pwrctrl_check(test, device_unregister(saved) == EBUSY &&
+			pwrctrl_check(test, !enable &&
+				       (test->config[PCI_COMMAND] & PCI_COMMAND_MASTER) &&
+				       device_unregister(saved) == EBUSY &&
 				       test->acquired[0] &&
 				       saved->remove_pending && saved->unregistering &&
 				       !device_find_by_id(saved->id) && !test->removes &&
@@ -452,6 +456,7 @@ static int pwrctrl_test_run(enum pwrctrl_test_mode mode)
 				       "control unregister closes scans and retains active suppliers");
 			pwrctrl_check(test, !pci_unregister_host_bridge(&test->host) &&
 				       !test->host.root_bus && test->writes > writes &&
+				       !(test->config[PCI_COMMAND] & PCI_COMMAND_MASTER) &&
 				       test->acquired[0],
 				       "the retained active lease permits PCI cleanup config writes");
 			test->registered = false;

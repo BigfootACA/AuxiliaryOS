@@ -288,6 +288,9 @@ extern int pci_find_next_capability(
 extern int pci_find_ext_capability(pci_dev*dev,uint16_t capability);
 
 extern int pci_enable_device(pci_dev*dev);
+int pci_disable_device_checked(pci_dev *dev);
+int pci_set_master_checked(pci_dev *dev);
+int pci_clear_master_checked(pci_dev *dev);
 extern void pci_disable_device(pci_dev*dev);
 extern void pci_set_master(pci_dev*dev);
 extern void pci_clear_master(pci_dev*dev);

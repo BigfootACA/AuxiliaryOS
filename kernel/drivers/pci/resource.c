@@ -576,8 +576,28 @@ static int pci_enable_upstream(pci_dev *dev)
 	return command & PCI_COMMAND_MASTER ? 0 : EIO;
 }
 
+static int command_update_checked(pci_dev *dev, uint16_t clear, uint16_t set)
+{
+	uint16_t command, desired, check;
+	int r;
+
+	r = pci_read_config_word(dev, PCI_COMMAND, &command);
+	if (r)
+		return r;
+	desired = (command & ~clear) | set;
+	if (desired == command)
+		return 0;
+	r = pci_write_config_word(dev, PCI_COMMAND, desired);
+	if (r)
+		return r;
+	r = pci_read_config_word(dev, PCI_COMMAND, &check);
+	if (r)
+		return r;
+	return check == desired ? 0 : EIO;
+}
+
 int pci_enable_device(pci_dev*dev){
-	uint16_t command,enable=0;
+	uint16_t enable = 0;
 	if(unlikely(!dev))RET(EINVAL);
 	if(unlikely(dev->removed))RET(ENODEV);
 	for(unsigned i=0;i<PCI_NUM_RESOURCES;i++){
@@ -589,29 +609,37 @@ int pci_enable_device(pci_dev*dev){
 		enable|=(r->flags&PCI_RESOURCE_IO)?PCI_COMMAND_IO:PCI_COMMAND_MEMORY;
 	}
 	CHKRET(pci_enable_upstream(dev));
-	CHKRET(pci_read_config_word(dev,PCI_COMMAND,&command));
-	if ((command & enable) == enable)
-		return 0;
-	return pci_write_config_word(dev,PCI_COMMAND,command|enable);
+	return command_update_checked(dev, 0, enable);
 }
 
-void pci_disable_device(pci_dev*dev){
-	uint16_t command;
-	if(dev&&pci_read_config_word(dev,PCI_COMMAND,&command)==0)
-		pci_write_config_word(dev,PCI_COMMAND,command&~(PCI_COMMAND_IO|PCI_COMMAND_MEMORY));
+int pci_disable_device_checked(pci_dev *dev)
+{
+	return command_update_checked(dev, PCI_COMMAND_IO | PCI_COMMAND_MEMORY, 0);
 }
 
-static void command_bit(pci_dev*dev,uint16_t bit,bool set){
-	uint16_t command;
-	if(dev&&pci_read_config_word(dev,PCI_COMMAND,&command)==0)
-		pci_write_config_word(dev,PCI_COMMAND,set?command|bit:command&~bit);
+int pci_set_master_checked(pci_dev *dev)
+{
+	return command_update_checked(dev, 0, PCI_COMMAND_MASTER);
 }
 
-void pci_set_master(pci_dev*dev){
-	command_bit(dev,PCI_COMMAND_MASTER,true);
+int pci_clear_master_checked(pci_dev *dev)
+{
+	return command_update_checked(dev, PCI_COMMAND_MASTER, 0);
 }
-void pci_clear_master(pci_dev*dev){
-	command_bit(dev,PCI_COMMAND_MASTER,false);
+
+void pci_disable_device(pci_dev *dev)
+{
+	(void)pci_disable_device_checked(dev);
+}
+
+void pci_set_master(pci_dev *dev)
+{
+	(void)pci_set_master_checked(dev);
+}
+
+void pci_clear_master(pci_dev *dev)
+{
+	(void)pci_clear_master_checked(dev);
 }
 void*pci_iomap(pci_dev*dev,unsigned bar){
 	if(!dev||dev->removed||bar>=PCI_NUM_RESOURCES)return NULL;
