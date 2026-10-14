@@ -46,10 +46,31 @@ struct pci_function_owner {
 	bool published;
 	bool probing;
 	bool callback;
+	bool callback_probe;
 	bool quiescing;
 	bool unregistering;
+	bool draining_children;
 	bool released;
+	pci_function_child *children;
 	pci_function_owner *next;
+};
+
+struct pci_function_child {
+	const pci_function_child_driver *descriptor;
+	pci_function_owner *owner;
+	driver generic;
+	driver_probe probe;
+	driver_remove remove;
+	device *dev;
+	unsigned int users;
+	bool published;
+	bool publishing;
+	bool probing;
+	bool callback;
+	bool draining;
+	bool unregistering;
+	bool released;
+	pci_function_child *next;
 };
 
 /* Records follow the existing generic-device and PCI tombstone lifetime. */
@@ -90,6 +111,70 @@ static pci_function_owner *find_pci_owner(pci_dev *pci)
 	return NULL;
 }
 
+static pci_function_child *find_child(device *dev)
+{
+	struct function_driver_record *record;
+	pci_function_owner *owner;
+	pci_function_child *child;
+
+	for (record = function_drivers; record; record = record->next)
+		for (owner = record->owners; owner; owner = owner->next)
+			for (child = owner->children; child; child = child->next)
+				if (child->dev == dev)
+					return child;
+	return NULL;
+}
+
+static bool owner_has_children(const pci_function_owner *owner)
+{
+	pci_function_child *child;
+
+	for (child = owner->children; child; child = child->next)
+		if (!child->released)
+			return true;
+	return false;
+}
+
+static int function_unregister_device(device *dev)
+{
+	bool orphan, done;
+
+	orphan = device_find_by_id(dev->id) != dev;
+	spinlock_lock(&dev->lock);
+	orphan = orphan && !dev->parent;
+	done = orphan && dev->status == DEVICE_STOPPED &&
+		!dev->unregistering && !dev->remove_pending;
+	spinlock_unlock(&dev->lock);
+	if (done)
+		return 0;
+	/* A rejected probe of an unregistered tombstone can leave FAILED state. */
+	return orphan ? driver_call_remove(dev) : device_unregister(dev);
+}
+
+static int owner_drain_children(pci_function_owner *owner)
+{
+	pci_function_child *child;
+	int r = 0;
+
+	spinlock_lock(&function_lock);
+	if (owner->draining_children || owner->probing) {
+		spinlock_unlock(&function_lock);
+		return EBUSY;
+	}
+	owner->draining_children = true;
+	child = owner->children;
+	spinlock_unlock(&function_lock);
+	for (; child; child = child->next) {
+		r = pci_function_child_unregister(child);
+		if (r)
+			break;
+	}
+	spinlock_lock(&function_lock);
+	owner->draining_children = false;
+	spinlock_unlock(&function_lock);
+	return r;
+}
+
 static int function_probe_check(device *dev)
 {
 	pci_function_owner *owner;
@@ -121,6 +206,7 @@ static int owner_callback(device *dev, bool probe)
 {
 	pci_function_owner *owner;
 	struct function_driver_record *record;
+	bool retained = false;
 	int r;
 
 	spinlock_lock(&function_lock);
@@ -143,16 +229,38 @@ static int owner_callback(device *dev, bool probe)
 	}
 	if (!probe) {
 		owner->quiescing = true;
-		if (owner->users || owner->probing) {
+		if (owner->probing || owner->draining_children) {
 			r = EBUSY;
 			goto unlock;
 		}
 	}
 	owner->callback = true;
+	owner->callback_probe = probe;
 	spinlock_unlock(&function_lock);
-	r = probe ? record->probe(dev) : (record->remove ? record->remove(dev) : 0);
+	if (probe) {
+		r = record->probe(dev);
+	} else {
+		r = owner_drain_children(owner);
+		spinlock_lock(&function_lock);
+		if (!r && (owner_has_children(owner) || owner->users))
+			r = EBUSY;
+		spinlock_unlock(&function_lock);
+		if (!r && record->remove)
+			r = record->remove(dev);
+	}
 	spinlock_lock(&function_lock);
+	if (probe && r && owner_has_children(owner))
+		retained = true;
 	owner->callback = false;
+	owner->callback_probe = false;
+	spinlock_unlock(&function_lock);
+	if (retained) {
+		spinlock_lock(&dev->lock);
+		dev->remove_pending = true;
+		dev->remove_detach_only = false;
+		spinlock_unlock(&dev->lock);
+	}
+	return r;
 unlock:
 	spinlock_unlock(&function_lock);
 	return r;
@@ -250,23 +358,6 @@ discard:
 	return r;
 }
 
-static int owner_unregister(pci_function_owner *owner)
-{
-	device *dev = owner->dev;
-	bool orphan, done;
-
-	orphan = device_find_by_id(dev->id) != dev;
-	spinlock_lock(&dev->lock);
-	orphan = orphan && !dev->parent;
-	done = orphan && dev->status == DEVICE_STOPPED &&
-		!dev->unregistering && !dev->remove_pending;
-	spinlock_unlock(&dev->lock);
-	if (done)
-		return 0;
-	/* A rejected probe of an unregistered tombstone can leave FAILED state. */
-	return orphan ? driver_call_remove(dev) : device_unregister(dev);
-}
-
 static int function_pci_quiesce(pci_dev *pci)
 {
 	pci_function_owner *owner;
@@ -279,17 +370,20 @@ static int function_pci_quiesce(pci_dev *pci)
 		return 0;
 	}
 	owner->quiescing = true;
-	if (owner->users || owner->probing || owner->callback || owner->unregistering) {
+	if (owner->probing || owner->callback || owner->unregistering ||
+	    owner->draining_children) {
 		spinlock_unlock(&function_lock);
 		return EBUSY;
 	}
-	if (!owner->published) {
-		spinlock_unlock(&function_lock);
-		return 0;
-	}
 	owner->unregistering = true;
 	spinlock_unlock(&function_lock);
-	r = owner_unregister(owner);
+	r = owner_drain_children(owner);
+	spinlock_lock(&function_lock);
+	if (!r && (owner_has_children(owner) || owner->users))
+		r = EBUSY;
+	spinlock_unlock(&function_lock);
+	if (!r && owner->published)
+		r = function_unregister_device(owner->dev);
 	spinlock_lock(&function_lock);
 	owner->unregistering = false;
 	if (!r)
@@ -305,7 +399,8 @@ static void function_pci_remove(pci_dev *pci)
 	spinlock_lock(&function_lock);
 	owner = find_pci_owner(pci);
 	if (owner) {
-		assert(!owner->published && !owner->users && !owner->callback);
+		assert(!owner->published && !owner->users && !owner->callback &&
+		       !owner->draining_children && !owner_has_children(owner));
 		owner->released = true;
 	}
 	spinlock_unlock(&function_lock);
@@ -315,6 +410,7 @@ int pci_function_probe_pending(const pci_function_driver *drv)
 {
 	struct function_driver_record *record;
 	pci_function_owner *owner;
+	pci_function_child *child;
 	int r, result = 0;
 
 	r = device_handoff_mutation_begin();
@@ -345,6 +441,31 @@ int pci_function_probe_pending(const pci_function_driver *drv)
 		spinlock_unlock(&function_lock);
 		if (r && r != EALREADY && !result)
 			result = r;
+	}
+	for (owner = record->owners; owner; owner = owner->next) {
+		for (child = owner->children; child; child = child->next) {
+			spinlock_lock(&function_lock);
+			if (owner->released || !owner->published || owner->quiescing ||
+			    owner->probing || owner->callback ||
+			    record->state != FUNCTION_LIVE ||
+			    owner->dev->status != DEVICE_STARTED ||
+			    owner->dev->remove_pending || owner->dev->unregistering ||
+			    child->released || !child->published || child->publishing ||
+			    child->draining || child->unregistering || child->callback ||
+			    child->probing || child->dev->remove_pending ||
+			    child->dev->status == DEVICE_STARTED) {
+				spinlock_unlock(&function_lock);
+				continue;
+			}
+			child->probing = true;
+			spinlock_unlock(&function_lock);
+			r = driver_call_probe(child->dev);
+			spinlock_lock(&function_lock);
+			child->probing = false;
+			spinlock_unlock(&function_lock);
+			if (r && r != EALREADY && !result)
+				result = r;
+		}
 	}
 done:
 	device_handoff_mutation_end();
@@ -496,4 +617,298 @@ device *pci_function_dma_device(const pci_function_owner *owner)
 pci_dev *pci_function_pci_device(const pci_function_owner *owner)
 {
 	return owner && !owner->released ? owner->pci : NULL;
+}
+
+static int child_probe_check_locked(pci_function_child *child, device *dev)
+{
+	pci_function_owner *owner;
+	pci_host_bridge *host;
+
+	if (!child || child->released || !child->published ||
+	    dev->driver != &child->generic)
+		return ENODEV;
+	owner = child->owner;
+	if (owner->released || !owner->published || owner->pci->removed ||
+	    owner->dev->driver != &owner->driver->generic ||
+	    owner->pci->driver != &owner->driver->pci ||
+	    !owner->pci->bus || !owner->pci->bus->domain)
+		return ENODEV;
+	if (child->draining || child->publishing || child->unregistering ||
+	    child->callback || owner->quiescing || owner->unregistering ||
+	    owner->callback || owner->driver->state != FUNCTION_LIVE ||
+	    owner->dev->remove_pending || owner->dev->unregistering)
+		return EBUSY;
+	host = owner->pci->bus->domain->host;
+	if (!host || host->dev != owner->parent || dev->parent != owner->dev ||
+	    owner->dev->parent != owner->parent ||
+	    device_find_by_id(dev->id) != dev ||
+	    device_find_by_id(owner->dev->id) != owner->dev ||
+	    device_find_by_id(owner->parent->id) != owner->parent)
+		return ENODEV;
+	return 0;
+}
+
+static int child_probe_check(device *dev)
+{
+	int r;
+
+	spinlock_lock(&function_lock);
+	r = child_probe_check_locked(find_child(dev), dev);
+	spinlock_unlock(&function_lock);
+	return r;
+}
+
+static int child_callback(device *dev, bool probe)
+{
+	pci_function_child *child;
+	int r;
+
+	spinlock_lock(&function_lock);
+	child = find_child(dev);
+	if (!child || child->released || !child->published ||
+	    child->owner->released || dev->driver != &child->generic) {
+		r = ENODEV;
+		goto unlock;
+	}
+	if (child->callback || child->publishing) {
+		r = EBUSY;
+		goto unlock;
+	}
+	if (probe) {
+		r = child_probe_check_locked(child, dev);
+		if (r)
+			goto unlock;
+	} else {
+		child->draining = true;
+		if (child->users || child->probing) {
+			r = EBUSY;
+			goto unlock;
+		}
+	}
+	child->callback = true;
+	spinlock_unlock(&function_lock);
+	r = probe ? child->probe(dev) : (child->remove ? child->remove(dev) : 0);
+	spinlock_lock(&function_lock);
+	child->callback = false;
+unlock:
+	spinlock_unlock(&function_lock);
+	return r;
+}
+
+static int child_probe(device *dev)
+{
+	return child_callback(dev, true);
+}
+
+static int child_remove(device *dev)
+{
+	return child_callback(dev, false);
+}
+
+int pci_function_child_publish(pci_function_owner *owner,
+			       const pci_function_child_driver *drv,
+			       const void *init, size_t init_size,
+			       pci_function_child **out)
+{
+	pci_function_child *child, *other;
+	const driver *generic;
+	int r;
+
+	if (out)
+		*out = NULL;
+	if (!owner || !drv || !out || drv->role != PCI_FUNCTION_GPIO ||
+	    !drv->child_driver)
+		return EINVAL;
+	generic = drv->child_driver;
+	if (!generic->id[0] || !generic->probe || generic->probe_check ||
+	    !memchr(generic->id, 0, sizeof(generic->id)) ||
+	    generic->type != DRIVER_GENERIC || generic->of ||
+	    generic->features.mmio || generic->features.irq ||
+	    generic->features.translatable ||
+	    (!!init != !!init_size) ||
+	    (init && (init_size != generic->data_size || generic->data_init)))
+		return EINVAL;
+	r = device_handoff_mutation_begin();
+	if (r)
+		return r;
+	child = zalloc(sizeof(*child));
+	if (!child) {
+		r = ENOMEM;
+		goto done;
+	}
+	child->descriptor = drv;
+	child->owner = owner;
+	child->generic = *generic;
+	child->probe = generic->probe;
+	child->remove = generic->remove;
+	child->generic.probe = child_probe;
+	child->generic.remove = child_remove;
+	child->generic.probe_check = child_probe_check;
+	spinlock_lock(&function_lock);
+	if (owner->released || !owner->published || owner->quiescing ||
+	    owner->unregistering || !owner->callback || !owner->callback_probe ||
+	    owner->driver->state != FUNCTION_LIVE ||
+	    owner->dev->status != DEVICE_PROBING) {
+		r = EBUSY;
+		goto discard;
+	}
+	for (other = owner->children; other; other = other->next) {
+		if (!other->released && other->descriptor->role == drv->role) {
+			r = EEXIST;
+			goto discard;
+		}
+	}
+	child->publishing = true;
+	child->next = owner->children;
+	owner->children = child;
+	spinlock_unlock(&function_lock);
+	child->dev = device_create_by_driver(&child->generic);
+	if (!child->dev) {
+		r = errno ? errno : ENOMEM;
+		goto published;
+	}
+	if (init)
+		memcpy(child->dev->data, init, init_size);
+	snprintf(child->dev->id, sizeof(child->dev->id), "pci-gpio-%04x:%02x:%02x.%u",
+		 owner->pci->bus->domain->number, owner->pci->bus->number,
+		 PCI_SLOT(owner->pci->devfn), PCI_FUNC(owner->pci->devfn));
+	r = device_register(owner->dev, child->dev);
+published:
+	spinlock_lock(&function_lock);
+	child->published = !r;
+	child->released = r != 0;
+	child->publishing = false;
+	if (!r)
+		*out = child;
+	spinlock_unlock(&function_lock);
+done:
+	device_handoff_mutation_end();
+	return r;
+discard:
+	spinlock_unlock(&function_lock);
+	free(child);
+	goto done;
+}
+
+int pci_function_child_for_callback(device *dev,
+				    const pci_function_child_driver *drv,
+				    enum pci_function_role role,
+				    pci_function_child **out)
+{
+	pci_function_child *child;
+	int r = 0;
+
+	if (out)
+		*out = NULL;
+	if (!dev || !drv || !out || role != PCI_FUNCTION_GPIO || drv->role != role)
+		return EINVAL;
+	spinlock_lock(&function_lock);
+	child = find_child(dev);
+	if (!child || child->released || child->descriptor != drv ||
+	    dev->driver != &child->generic)
+		r = ENODEV;
+	else if (!child->callback)
+		r = EBUSY;
+	else
+		*out = child;
+	spinlock_unlock(&function_lock);
+	return r;
+}
+
+pci_function_owner *pci_function_child_parent(const pci_function_child *child)
+{
+	return child && !child->released && !child->owner->released ? child->owner : NULL;
+}
+
+device *pci_function_child_device(const pci_function_child *child)
+{
+	return child && !child->released ? child->dev : NULL;
+}
+
+int pci_function_child_get_ready(device *parent,
+				 const pci_function_driver *parent_driver,
+				 const pci_function_child_driver *child_driver,
+				 enum pci_function_role role,
+				 pci_function_child **out)
+{
+	pci_function_owner *owner;
+	pci_function_child *child;
+	int r = ENODEV;
+
+	if (out)
+		*out = NULL;
+	if (!parent || !parent_driver || !child_driver || !out ||
+	    role != PCI_FUNCTION_GPIO || child_driver->role != role)
+		return EINVAL;
+	spinlock_lock(&function_lock);
+	owner = find_owner(parent);
+	if (!owner || owner->released || owner->driver->descriptor != parent_driver ||
+	    parent->driver != &owner->driver->generic)
+		goto unlock;
+	for (child = owner->children; child; child = child->next) {
+		if (child->released || child->descriptor != child_driver)
+			continue;
+		if (child_probe_check_locked(child, child->dev) ||
+		    parent->status != DEVICE_STARTED ||
+		    child->dev->status != DEVICE_STARTED ||
+		    child->dev->remove_pending || child->dev->unregistering)
+			r = EPROBE_DEFER;
+		else if (child->users == UINT_MAX)
+			r = EOVERFLOW;
+		else {
+			child->users++;
+			*out = child;
+			r = 0;
+		}
+		break;
+	}
+unlock:
+	spinlock_unlock(&function_lock);
+	return r;
+}
+
+void pci_function_child_put(pci_function_child *child)
+{
+	if (!child)
+		return;
+	spinlock_lock(&function_lock);
+	assert(child->users);
+	child->users--;
+	spinlock_unlock(&function_lock);
+}
+
+int pci_function_child_unregister(pci_function_child *child)
+{
+	int r;
+
+	if (!child)
+		return EINVAL;
+	r = device_handoff_mutation_begin();
+	if (r)
+		return r;
+	spinlock_lock(&function_lock);
+	if (child->released) {
+		r = 0;
+		goto unlock;
+	}
+	child->draining = true;
+	if (child->publishing || child->probing || child->callback || child->unregistering) {
+		r = EBUSY;
+		goto unlock;
+	}
+	child->unregistering = true;
+	spinlock_unlock(&function_lock);
+	/* Native removal closes provider admission before the typed-ref check. */
+	r = function_unregister_device(child->dev);
+	spinlock_lock(&function_lock);
+	child->unregistering = false;
+	if (!r) {
+		assert(!child->users);
+		child->published = false;
+		child->released = true;
+	}
+unlock:
+	spinlock_unlock(&function_lock);
+	device_handoff_mutation_end();
+	return r;
 }
