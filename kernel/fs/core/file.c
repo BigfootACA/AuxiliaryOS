@@ -73,6 +73,7 @@ void file_unref(file*f){
 	// give the driver a chance to release fo->userdata before we go
 	if(f->ops&&f->ops->close)f->ops->close(f);
 	if((drv=file_driver(f))&&drv->fs_close)drv->fs_close(f);
+	file_write_access_drop(f);
 	/*
 	 * Take the references we own out of the object before freeing it, then
 	 * drop them. Releasing a parent can free it in turn, so this walks up

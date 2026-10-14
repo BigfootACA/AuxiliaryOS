@@ -1,4 +1,5 @@
 target-kernel-fs-core += $(O)/kernel/fs/core/file.c.o
+target-kernel-fs-core += $(O)/kernel/fs/core/read-guard.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/fs.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/block-volume.c.o
 target-kernel-fs-core += $(O)/kernel/fs/core/io.c.o

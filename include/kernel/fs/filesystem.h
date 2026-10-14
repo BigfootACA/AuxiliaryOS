@@ -34,6 +34,8 @@ typedef struct fs_driver fs_driver;
 typedef struct file_operations file_operations;
 typedef struct file_times file_times;
 typedef struct file_metadata file_metadata;
+typedef struct file_read_guard file_read_guard;
+struct file_access_entry;
 struct poll_table;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
@@ -243,6 +245,8 @@ struct file{
 	int refcnt;
 	/* Installed descriptors plus SCM_RIGHTS references in transit. */
 	unsigned fd_refs;
+	/* Counts the writable description until its final close, including VMAs. */
+	struct file_access_entry*write_access;
 	/* Object-independent notification after refcnt is decremented. */
 	void(*ref_changed)(void);
 	/* Serializes the position of an open file description shared by fork/dup. */
@@ -446,6 +450,10 @@ extern int file_read_user(
 	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_read,size_t*reads
 );
 extern int file_pread(file*fo,off_t off,void*buff,size_t to_read);
+/* Refuse existing writers and block new writable opens until release. The
+ * guard owns a file reference; callbacks/IO run without access-table locks. */
+extern int file_read_guard_acquire(file*fo,file_read_guard**out);
+extern void file_read_guard_release(file_read_guard*guard);
 extern int file_write(file*fo,const void*buff,size_t to_write,size_t*writes);
 extern int file_write_user(
 	file*fo,struct mm_struct*mm,uintn_t buff,size_t to_write,size_t*writes

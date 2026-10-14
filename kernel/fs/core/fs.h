@@ -49,6 +49,8 @@ header_func bool file_has_generic_pos(file*fo){
  * or the recursive unref of a parent.
  */
 extern spinlock fs_lock;
+extern int file_write_access_track(file*fo);
+extern void file_write_access_drop(file*fo);
 
 extern int file_url_open_mode(
 	file**out,const char*url,file_flag flag,mode_t mode

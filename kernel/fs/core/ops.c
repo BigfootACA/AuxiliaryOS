@@ -161,6 +161,10 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	if(unlikely((r=drv->fs_create(parent,&fo,name,flag,mode))!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
 	fo->flags=flag&FILE_ACCESS;
+	if((r=file_write_access_track(fo))){
+		file_unref(fo);
+		return r;
+	}
 	*out=fo;
 	return 0;
 }

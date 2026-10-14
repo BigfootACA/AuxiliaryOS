@@ -3,3 +3,4 @@ include $(TOPDIR)/kernel/tests/fs/fs-core-selftest/Makefile
 include $(TOPDIR)/kernel/tests/fs/optical-selftest/Makefile
 target-kernel-tests-fs += $(O)/kernel/tests/fs/file-metadata-selftest.c.o
 target-kernel-tests-fs += $(O)/kernel/tests/fs/fat-read-cache-selftest.c.o
+target-kernel-tests-fs += $(O)/kernel/tests/fs/file-read-guard-selftest.c.o

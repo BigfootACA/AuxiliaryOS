@@ -111,6 +111,10 @@ static int file_lookup_mode(
 		RET(r);
 	}
 	fo->flags=flag&FILE_ACCESS;
+	if((r=file_write_access_track(fo))){
+		file_unref(fo);
+		return r;
+	}
 	*out=fo;
 	return 0;
 }

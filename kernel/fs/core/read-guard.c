@@ -1,0 +1,119 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"fs.h"
+#include<kernel/core/kernel.h>
+
+typedef struct file_access_entry{
+	filesystem*fs;
+	uint64_t ino;
+	size_t writers;
+	size_t readers;
+	struct file_access_entry*next;
+}file_access_entry;
+
+struct file_read_guard{
+	file*fo;
+	file_access_entry*entry;
+};
+
+static spinlock access_lock=spinlock_initiator;
+static file_access_entry*entries;
+
+static file_access_entry*find(file*fo,file_access_entry*spare){
+	for(file_access_entry*entry=entries;entry;entry=entry->next)
+		if(entry->fs==fo->fs&&entry->ino==fo->ino)return entry;
+	spare->fs=fo->fs;
+	spare->ino=fo->ino;
+	spare->next=entries;
+	entries=spare;
+	return spare;
+}
+
+static file_access_entry*remove_idle(file_access_entry*entry){
+	if(entry->writers||entry->readers)return NULL;
+	file_access_entry**at=&entries;
+	while(*at&&*at!=entry)at=&(*at)->next;
+	PANIC_IF(!*at,"lost file access record");
+	*at=entry->next;
+	return entry;
+}
+
+int file_write_access_track(file*fo){
+	if(!fo)return EINVAL;
+	if(fo->type!=FILE_NORMAL||!(fo->flags&FILE_WRITE)||fo->write_access)return 0;
+	file_access_entry*spare=zalloc(sizeof(*spare));
+	if(!spare)return ENOMEM;
+	uintn_t flags=spinlock_lock_irqsave(&access_lock);
+	file_access_entry*entry=find(fo,spare),*idle=NULL;
+	int error=0;
+	if(entry->readers)error=ETXTBSY;
+	else if(entry->writers==SIZE_MAX)error=EOVERFLOW;
+	else{
+		entry->writers++;
+		fo->write_access=entry;
+	}
+	if(error)idle=remove_idle(entry);
+	spinlock_unlock_irqrestore(&access_lock,flags);
+	if(entry!=spare)free(spare);
+	free(idle);
+	return error;
+}
+
+void file_write_access_drop(file*fo){
+	file_access_entry*entry=fo?fo->write_access:NULL;
+	if(!entry)return;
+	fo->write_access=NULL;
+	uintn_t flags=spinlock_lock_irqsave(&access_lock);
+	PANIC_IF(!entry->writers,"unbalanced file write access");
+	entry->writers--;
+	file_access_entry*idle=remove_idle(entry);
+	spinlock_unlock_irqrestore(&access_lock,flags);
+	free(idle);
+}
+
+int file_read_guard_acquire(file*fo,file_read_guard**out){
+	if(!fo||!out)return EINVAL;
+	*out=NULL;
+	if(!(fo->flags&FILE_READ))return EBADF;
+	if(fo->type!=FILE_NORMAL)return EINVAL;
+	if(fo->flags&FILE_WRITE)return ETXTBSY;
+	file_read_guard*guard=zalloc(sizeof(*guard));
+	file_access_entry*spare=zalloc(sizeof(*spare));
+	if(!guard||!spare){
+		free(guard);
+		free(spare);
+		return ENOMEM;
+	}
+	guard->fo=file_ref(fo);
+	uintn_t flags=spinlock_lock_irqsave(&access_lock);
+	file_access_entry*entry=find(fo,spare),*idle=NULL;
+	int error=0;
+	if(entry->writers)error=ETXTBSY;
+	else if(entry->readers==SIZE_MAX)error=EOVERFLOW;
+	else{
+		entry->readers++;
+		guard->entry=entry;
+	}
+	if(error)idle=remove_idle(entry);
+	spinlock_unlock_irqrestore(&access_lock,flags);
+	if(entry!=spare)free(spare);
+	free(idle);
+	if(error){
+		file_unref(guard->fo);
+		free(guard);
+	}else *out=guard;
+	return error;
+}
+
+void file_read_guard_release(file_read_guard*guard){
+	if(!guard)return;
+	uintn_t flags=spinlock_lock_irqsave(&access_lock);
+	file_access_entry*entry=guard->entry;
+	PANIC_IF(!entry->readers,"unbalanced file read guard");
+	entry->readers--;
+	file_access_entry*idle=remove_idle(entry);
+	spinlock_unlock_irqrestore(&access_lock,flags);
+	free(idle);
+	file_unref(guard->fo);
+	free(guard);
+}
