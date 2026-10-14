@@ -378,7 +378,10 @@ static int qcom_smem_probe(device*dev){
 			goto fail;
 		}
 		if((r=hwspin_lock_timeout_irqsave(smem->hwlock,SMEM_HWLOCK_TIMEOUT_MS,&flags))!=0)goto fail;
-	}else if(hwlock_id!=-ENOENT)goto fail;
+	} else if (hwlock_id != -ENOENT) {
+		r = -hwlock_id;
+		goto fail;
+	}
 	version=smem_read_le32(header->version[SMEM_MASTER_SBL_VERSION_INDEX]);
 	free_offset=smem_read_le32(header->free_offset);
 	available=smem_read_le32(header->available);
