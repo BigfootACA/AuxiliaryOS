@@ -364,6 +364,12 @@ run_case(){
 		grep -aE 'USB Hub handoff self test done:' "$log"
 		return
 	fi
+	if [ "$checks" = usb_lifecycle ];then
+		grep -aEq 'USB lifecycle handoff self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'USB lifecycle handoff self test done:' "$log"
+		return
+	fi
 	grep -aEq 'exec self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'PE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'pinned memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -561,6 +567,8 @@ if [ "${EFI_XHCI_ONLY:-0}" = 1 ];then
 	run_case xhci-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address,xhci-bounce" xhci
 	run_case hub-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
 	run_case hub-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
+	run_case usb-lifecycle-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-lifecycle-handoff kernel_only_test" usb_lifecycle
+	run_case usb-lifecycle-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-lifecycle-handoff kernel_only_test" usb_lifecycle
 	exit
 fi
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
@@ -568,6 +576,8 @@ if [ "${SKIP_DIRECT:-0}" != 1 ];then
 	run_case xhci-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address,xhci-bounce" xhci
 	run_case hub-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
 	run_case hub-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
+	run_case usb-lifecycle-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-lifecycle-handoff kernel_only_test" usb_lifecycle
+	run_case usb-lifecycle-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-lifecycle-handoff kernel_only_test" usb_lifecycle
 	run_case upper-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias,pinned kernel_only_test" upper
 	run_case upper-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias,pinned kernel_only_test" upper
 	run_case atomic-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-atomic kernel_only_test" atomic
