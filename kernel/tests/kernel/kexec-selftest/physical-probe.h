@@ -28,7 +28,7 @@
 #define KEXEC_PROBE_RUNTIME_ATTRIBUTE_OFFSET 32
 #define KEXEC_PROBE_RUNTIME_CACHE_TOGGLE 9 /* EFI_MEMORY_WB xor EFI_MEMORY_UC */
 #define KEXEC_PROBE_EFI_NOT_FOUND 14
-#define KEXEC_PROBE_RUNTIME_MAP_CAPACITY 16
+#define KEXEC_PROBE_RUNTIME_MAP_CAPACITY 32
 #define KEXEC_PROBE_RUNTIME_MAP_SIZE (KEXEC_PROBE_RUNTIME_MAP_CAPACITY*KEXEC_PROBE_RUNTIME_MAP_STRIDE)
 #define KEXEC_PROBE_RUNTIME_COUNT_OFFSET (KEXEC_PROBE_RUNTIME_MAP_OFFSET+KEXEC_PROBE_RUNTIME_MAP_SIZE)
 #define KEXEC_PROBE_TRANSLATION_ROOT_OFFSET (KEXEC_PROBE_RUNTIME_COUNT_OFFSET+8)
@@ -36,6 +36,10 @@
 #define KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET (KEXEC_PROBE_TRANSLATION_TCR_OFFSET+8)
 #define KEXEC_PROBE_NOTIFICATION_OFFSET (KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET+8)
 #define KEXEC_PROBE_EXPECTED_NOTIFY_HANDLE_OFFSET (KEXEC_PROBE_NOTIFICATION_OFFSET+8)
+#define KEXEC_PROBE_IMAGE_FUNCTION_OFFSET (KEXEC_PROBE_EXPECTED_NOTIFY_HANDLE_OFFSET+8)
+#define KEXEC_PROBE_IMAGE_RODATA_OFFSET (KEXEC_PROBE_IMAGE_FUNCTION_OFFSET+8)
+#define KEXEC_PROBE_IMAGE_DATA_OFFSET (KEXEC_PROBE_IMAGE_RODATA_OFFSET+8)
+#define KEXEC_PROBE_IMAGE_VALUE 0x5a719c04
 #define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
 #define KEXEC_PROBE_RUNTIME_HOOK_OFFSET 1536
 #define KEXEC_PROBE_RUNTIME_NOTIFY_OFFSET 2048
@@ -99,6 +103,9 @@ typedef struct kexec_physical_probe{
 	uint64_t virtual_runtime;
 	uint64_t notification;
 	uint64_t expected_notify_handle;
+	uint64_t image_function;
+	uint64_t image_rodata;
+	uint64_t image_data;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -126,6 +133,9 @@ static_assert(offsetof(kexec_physical_probe,translation_tcr)==KEXEC_PROBE_TRANSL
 static_assert(offsetof(kexec_physical_probe,virtual_runtime)==KEXEC_PROBE_VIRTUAL_RUNTIME_OFFSET,"virtual Runtime table ABI");
 static_assert(offsetof(kexec_physical_probe,notification)==KEXEC_PROBE_NOTIFICATION_OFFSET,"virtual notification ABI");
 static_assert(offsetof(kexec_physical_probe,expected_notify_handle)==KEXEC_PROBE_EXPECTED_NOTIFY_HANDLE_OFFSET,"actual event handle ABI");
+static_assert(offsetof(kexec_physical_probe,image_function)==KEXEC_PROBE_IMAGE_FUNCTION_OFFSET,"retained kernel code ABI");
+static_assert(offsetof(kexec_physical_probe,image_rodata)==KEXEC_PROBE_IMAGE_RODATA_OFFSET,"retained kernel read-only data ABI");
+static_assert(offsetof(kexec_physical_probe,image_data)==KEXEC_PROBE_IMAGE_DATA_OFFSET,"retained kernel writable data ABI");
 static_assert(offsetof(kexec_runtime_notification,converter)==KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET,"ConvertPointer entry ABI");
 static_assert(offsetof(kexec_runtime_notification,pointer)==KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET,"ConvertPointer argument ABI");
 static_assert(offsetof(kexec_runtime_notification,calls)==KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET,"virtual notification count ABI");

@@ -77,6 +77,7 @@ for attributes in original normalized;do
 	grep -aq 'notification/hook/cached stub verified' "$case_dir/serial.log"
 	grep -aq 'production RS activation verified' "$case_dir/serial.log"
 	grep -aq 'cacheability rejection verified' "$case_dir/serial.log"
+	grep -aq 'kernel image code/data/rodata retained' "$case_dir/serial.log"
 	grep -aq 'platform reset and IRQ retirement verified' "$case_dir/serial.log"
 	if [ "$GIC_VERSION" = 3 ];then
 		grep -aEq 'stopped [1-9][0-9]* ITS engines and [1-9][0-9]* LPI redistributors' "$case_dir/serial.log"

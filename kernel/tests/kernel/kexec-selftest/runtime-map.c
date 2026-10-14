@@ -8,7 +8,7 @@
 #include<kernel/mm/cache.h>
 #include<errno.h>
 
-#define PROBE_TABLE_ORDER 5U
+#define PROBE_TABLE_ORDER 6U
 #define PROBE_IDENTITY_END UINT64_C(0x100000000)
 
 typedef struct probe_translation{

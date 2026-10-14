@@ -299,6 +299,37 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
 	cmp w1, #3
 	b.ne .Lprobe_fail
+	/* The original host image must survive the new OS's virtual map too.
+	 * Execute a self-contained .text function, deny writes to .text/.rodata,
+	 * and access writable .data without the retired host's page tables. */
+	ldr x16, [x19, #KEXEC_PROBE_IMAGE_FUNCTION_OFFSET]
+	at s1e1w, x16
+	isb
+	mrs x1, par_el1
+	tbz x1, #0, .Lprobe_fail
+	movz x0, #(KEXEC_PROBE_IMAGE_VALUE&0xffff)
+	movk x0, #(KEXEC_PROBE_IMAGE_VALUE>>16), lsl #16
+	mov x27, x0
+	blr x16
+	mvn x28, x27
+	cmp x0, x28
+	b.ne .Lprobe_fail
+	ldr x2, [x19, #KEXEC_PROBE_IMAGE_RODATA_OFFSET]
+	ldr x1, [x2]
+	cmp x1, x27
+	b.ne .Lprobe_fail
+	at s1e1w, x2
+	isb
+	mrs x1, par_el1
+	tbz x1, #0, .Lprobe_fail
+	ldr x2, [x19, #KEXEC_PROBE_IMAGE_DATA_OFFSET]
+	ldr x1, [x2]
+	cmp x1, x27
+	b.ne .Lprobe_fail
+	str x28, [x2]
+	ldr x1, [x2]
+	cmp x1, x28
+	b.ne .Lprobe_fail
 	adr x20, .Lprobe_success
 	b .Lprobe_output
 .Lprobe_fail:
@@ -353,6 +384,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
 	.ascii "notification/hook/cached stub verified, production RS activation verified, "
 	.ascii "cacheability rejection verified, "
+	.ascii "kernel image code/data/rodata retained, "
 	.asciz "platform reset and IRQ retirement verified\r\n"
 .Lprobe_failure:
 	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"

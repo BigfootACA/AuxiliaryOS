@@ -30,6 +30,13 @@ typedef struct physical_backend_context{
 }physical_backend_context;
 
 static bool normalized_runtime_map;
+static const uint64_t image_rodata=KEXEC_PROBE_IMAGE_VALUE;
+static uint64_t image_data=KEXEC_PROBE_IMAGE_VALUE;
+
+static __attribute__((noinline)) uint64_t image_function(uint64_t value){
+	return ~value;
+}
+
 REGISTER_CMDLINE(kexec_runtime_map_normalized){
 	.key="kexec_runtime_map_normalized",
 	.type=cmd_cb_bool,
@@ -175,12 +182,24 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	if(efi_execution_retained_arm(binding,&key)!=EFI_SUCCESS||state->memory_count>ARRAY_SIZE(probe->runtime_map))goto fail;
 	probe->runtime_count=state->memory_count;
 	memcpy(probe->runtime_map,state->memory,state->memory_count*sizeof(*state->memory));
+	const uintn_t image_addresses[]={
+		mm_virt_to_phys((uintn_t)image_function),
+		mm_virt_to_phys((uintn_t)&image_rodata),
+		mm_virt_to_phys((uintn_t)&image_data),
+	};
+	uint64_t*image_outputs[]={&probe->image_function,&probe->image_rodata,&probe->image_data};
 	for(size_t i=0;i<probe->runtime_count;i++){
 		efi_memory_descriptor*descriptor=probe->runtime_map+i;
 		uint64_t offset=UINT64_C(0x300000000);
 		if(descriptor->type==efi_rs_code)offset=descriptor->attribute&EFI_MEMORY_RO?UINT64_C(0x100000000):UINT64_C(0x200000000);
 		descriptor->virtual_start.uintn=descriptor->physical_start.uintn+offset;
+		for(size_t n=0;n<ARRAY_SIZE(image_addresses);n++){
+			uintn_t address=image_addresses[n];
+			if(address>=descriptor->physical_start.uintn&&address-descriptor->physical_start.uintn<descriptor->pages*PAGE_SIZE)
+				*image_outputs[n]=address+offset;
+		}
 	}
+	if(!probe->image_function||!probe->image_rodata||!probe->image_data)goto fail;
 	probe->virtual_runtime=state->runtime+UINT64_C(0x300000000);
 	return binding;
 fail:
