@@ -21,6 +21,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/connections/i2c.h>
 #include<platform.h>
+#include "i2c-selftest.h"
 
 #define DUMMY_EEPROM_ADDR  0x50
 #define DUMMY_REG_ADDR     0x2a
@@ -243,6 +244,9 @@ static int i2c_selftest(void){
 	if((r=i2c_transfer(&dummy_adapter,msgs,1,&done))!=ENOTSUP||done!=0)return EIO;
 	if((r=test_i2c_retries())!=0)return r;
 	if((r=test_i2c_dev_lifetime())!=0)return r;
+	r = i2c_device_selftest();
+	if (r)
+		return r;
 	return 0;
 }
 
