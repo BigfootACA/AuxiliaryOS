@@ -21,6 +21,8 @@ typedef struct efi_block_fixture_counters{
 	unsigned flushes;
 	unsigned resets;
 	unsigned extended_resets;
+	size_t largest_read;
+	size_t largest_write;
 }efi_block_fixture_counters;
 
 typedef struct efi_block_fixture_backend{
@@ -37,6 +39,9 @@ typedef struct efi_block_fixture_backend{
 	bool gate_waiting;
 	bool gate_released;
 	bool notify_on_reset;
+	sector_t failure_sector;
+	bool fail_read;
+	bool fail_write;
 	bool initialized;
 }efi_block_fixture_backend;
 

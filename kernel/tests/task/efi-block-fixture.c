@@ -76,6 +76,17 @@ static int memory_submit(gendisk*disk,bio*request){
 	if(request->sector>UINT64_MAX/BLOCK_SECTOR_SIZE)return EOVERFLOW;
 	uint64_t offset=request->sector*BLOCK_SECTOR_SIZE;
 	if(offset>backend->bytes||request->bytes>backend->bytes-offset)return EIO;
+	spinlock_lock(&backend->lock);
+	bool fail=request->sector<=backend->failure_sector&&backend->failure_sector-request->sector<request->bytes/BLOCK_SECTOR_SIZE;
+	if(request->op==BIO_WRITE){
+		fail&=backend->fail_write;
+		if(fail)backend->fail_write=false;
+	}else{
+		fail&=backend->fail_read;
+		if(fail)backend->fail_read=false;
+	}
+	spinlock_unlock(&backend->lock);
+	if(fail)return EIO;
 	int r=gate_wait(backend,request->op);
 	if(r)return r;
 	for(size_t i=0;i<request->vec_count;i++){
@@ -85,8 +96,13 @@ static int memory_submit(gendisk*disk,bio*request){
 		offset+=vector->len;
 	}
 	spinlock_lock(&backend->lock);
-	if(request->op==BIO_WRITE)backend->counters.writes++;
-	else backend->counters.reads++;
+	if(request->op==BIO_WRITE){
+		backend->counters.writes++;
+		backend->counters.largest_write=MAX(backend->counters.largest_write,request->bytes);
+	}else{
+		backend->counters.reads++;
+		backend->counters.largest_read=MAX(backend->counters.largest_read,request->bytes);
+	}
 	spinlock_unlock(&backend->lock);
 	bio_endio(request,0);
 	return 0;

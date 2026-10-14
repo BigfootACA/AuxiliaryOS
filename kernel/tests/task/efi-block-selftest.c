@@ -130,6 +130,7 @@ static int efi_block_selftest(void){
 	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),"initialize all media providers before filesystem providers"))goto done;
 	native_test(fixture,domain);
 	ownership_test(fixture,domain);
+	efi_block_batch_tests(fixture,domain);
 	efi_block_async_tests(fixture,domain);
 done:
 	if(domain){

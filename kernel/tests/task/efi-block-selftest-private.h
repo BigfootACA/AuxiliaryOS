@@ -24,6 +24,7 @@ extern bool efi_block_test_idle(efi_domain*domain);
 extern bool efi_block_test_wait_gate(efi_block_fixture*fixture,block_fixture_slot slot);
 extern bool efi_block_test_wait_status(efi_domain*domain,uintn_t token,efi_status wanted);
 extern void efi_block_async_tests(efi_block_fixture*fixture,efi_domain*domain);
+extern void efi_block_batch_tests(efi_block_fixture*fixture,efi_domain*domain);
 extern void efi_block_filesystem_tests(void);
 
 #endif

@@ -2,6 +2,8 @@
 
 #include"block-private.h"
 
+#define EFI_BLOCK_TRANSFER_BYTES (128U*1024U)
+
 efi_status efi_block_errno(int error){
 	switch(error){
 		case 0:return EFI_SUCCESS;
@@ -31,9 +33,12 @@ efi_status efi_block_transfer(efi_block_request*request){
 	if(request->action==EFI_MEDIA_RESET)return efi_block_errno(blk_reset(disk,request->extended));
 	if(request->action==EFI_MEDIA_FLUSH)return efi_block_errno(blk_flush(disk));
 	if(!request->size)return EFI_SUCCESS;
+	if(!request->block_size||request->block_size%BLOCK_SECTOR_SIZE)return EFI_DEVICE_ERROR;
 	bool write=request->action==EFI_MEDIA_WRITE;
 	if(write&&(r=blk_raw_write_begin(disk,request)))return efi_block_errno(r);
-	void*bounce=memalign(MAX(request->io_align,sizeof(uintn_t)),request->block_size);
+	size_t capacity=MAX((size_t)request->block_size,MIN(request->size,(size_t)EFI_BLOCK_TRANSFER_BYTES));
+	capacity=capacity/request->block_size*request->block_size;
+	void*bounce=memalign(MAX(request->io_align,sizeof(uintn_t)),capacity);
 	if(!bounce){
 		r=ENOMEM;
 		goto done;
@@ -54,16 +59,22 @@ efi_status efi_block_transfer(efi_block_request*request){
 		}
 		uint64_t at=request->offset+completed;
 		size_t inside=at%request->block_size;
-		size_t length=MIN(request->size-completed,(size_t)request->block_size-inside);
+		size_t remaining=request->size-completed;
+		size_t length=MIN(remaining,(size_t)request->block_size-inside),transfer=request->block_size;
+		if(!inside&&remaining>=request->block_size){
+			length=MIN(remaining,capacity);
+			length-=length%request->block_size;
+			transfer=length;
+		}
 		sector_t sector=(at-inside)/BLOCK_SECTOR_SIZE;
 		if(!write||inside||length<request->block_size){
-			r=blk_read(disk,sector,bounce,request->block_size);
+			r=blk_read(disk,sector,bounce,transfer);
 			if(r)break;
 		}
 		if(write){
 			r=mm_copy_from_user(request->domain->mm,(uint8_t*)bounce+inside,request->buffer+completed,length);
 			if(!r&&request_cancelled(request))r=ECANCELED;
-			if(!r)r=blk_write(disk,sector,bounce,request->block_size);
+			if(!r)r=blk_write(disk,sector,bounce,transfer);
 		}else r=mm_copy_to_user(request->domain->mm,request->buffer+completed,(uint8_t*)bounce+inside,length);
 		if(r)break;
 		if(blk_disk_media_generation(disk)!=request->generation){
