@@ -116,7 +116,11 @@ static int scsi_identity_read(gendisk *disk, off_t offset, uint64_t lba)
 {
 	scsi_device *device = disk->private;
 	struct scsi_identity_backend *state = device->host->hostdata;
-	file node = { .type = FILE_BLOCK, .rdev = disk->dev, .flags = FILE_READ };
+	file node={
+		.type=FILE_BLOCK,
+		.rdev=disk->dev,
+		.flags=FILE_READ,
+	};
 	uint8_t data[BLOCK_SECTOR_SIZE];
 	size_t received = 0;
 	int r;
@@ -131,9 +135,10 @@ static int scsi_identity_read(gendisk *disk, off_t offset, uint64_t lba)
 	} else {
 		node.pos = offset;
 		r = node.ops->read(&node, data, sizeof(data), &received);
-		if (!r && (received != sizeof(data) || state->last_lun != device->lun ||
-			   state->last_lba != lba ||
-			   data[0] != (uint8_t)(state->id + device->lun + lba)))
+		if(
+			!r&&(received!=sizeof(data)||state->last_lun!=device->lun||
+			state->last_lba!=lba||data[0]!=(uint8_t)(state->id+device->lun+lba))
+		)
 			r = EIO;
 	}
 	if (node.ops->close(&node) && !r)
@@ -183,18 +188,21 @@ static void scsi_test_identity(unsigned int *passed, unsigned int *failed)
 			goto cleanup;
 		}
 		added++;
-		identity_check(scsi_identity_read(&units[i].disk, 0, 0) == 0,
-			       "bind a SCSI node to its own host and LUN before reading");
+		identity_check(
+			scsi_identity_read(&units[i].disk,0,0)==0,
+			"bind a SCSI node to its own host and LUN before reading"
+		);
 	}
-	identity_check(units[0].disk.dev != units[1].disk.dev &&
-		       units[0].disk.dev != units[2].disk.dev &&
-		       units[1].disk.dev != units[2].disk.dev,
-		       "keep disk and ROM identities distinct across SCSI hosts");
+	identity_check(
+		units[0].disk.dev!=units[1].disk.dev&&units[0].disk.dev!=units[2].disk.dev&&units[1].disk.dev!=units[2].disk.dev,
+		"keep disk and ROM identities distinct across SCSI hosts"
+	);
 	saved_dev = units[0].disk.dev;
 	memcpy(saved_name, units[0].disk.name, sizeof(saved_name));
-	identity_check(scsi_disk_add(&units[0]) == EEXIST && units[0].disk.dev == saved_dev &&
-		       !strcmp(units[0].disk.name, saved_name),
-		       "preserve a published SCSI identity on duplicate registration");
+	identity_check(
+		scsi_disk_add(&units[0])==EEXIST&&units[0].disk.dev==saved_dev&&!strcmp(units[0].disk.name,saved_name),
+		"preserve a published SCSI identity on duplicate registration"
+	);
 	units[0].disk.dev = saved_dev;
 	memcpy(units[0].disk.name, saved_name, sizeof(saved_name));
 	for (unsigned int i = 0; i < 2; i++) {
@@ -202,21 +210,20 @@ static void scsi_test_identity(unsigned int *passed, unsigned int *failed)
 			gendisk *partition;
 			int r;
 
-			r = blk_partition_add(&units[i].disk, partitions[j], starts[j],
-					      16, NULL, NULL);
+			r=blk_partition_add(&units[i].disk,partitions[j],starts[j],16,NULL,NULL);
 			identity_check(!r, "publish legacy and extended SCSI partitions");
 			if (!r) {
 				partition = units[i].disk.partitions[partitions[j]];
-				identity_check(scsi_identity_read(partition, BLOCK_SECTOR_SIZE,
-							 starts[j] + 1) == 0,
-					       "route each partition through its own disk and start offset");
+				identity_check(
+					scsi_identity_read(partition,BLOCK_SECTOR_SIZE,starts[j]+1)==0,
+					"route each partition through its own disk and start offset"
+				);
 			}
 		}
 	}
 cleanup:
 	while (added)
-		identity_check(scsi_disk_remove(&units[--added]) == 0,
-			       "unpublish synthetic SCSI identities and partitions");
+		identity_check(scsi_disk_remove(&units[--added])==0,"unpublish synthetic SCSI identities and partitions");
 	#undef identity_check
 }
 

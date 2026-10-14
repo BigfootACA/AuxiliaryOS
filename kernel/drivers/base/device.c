@@ -142,8 +142,7 @@ int device_fill_of_node_physical_locked(device *dev, of_node *node)
 			return SETERR(r);
 		if (!length || base >= PHY_ADDR_MAX || length > PHY_ADDR_MAX - base)
 			return SETERR(EINVAL);
-		if (base > UINTPTR_MAX || length > UINTN_MAX ||
-		    length > UINTPTR_MAX - base)
+		if(base>UINTPTR_MAX||length>UINTN_MAX||length>UINTPTR_MAX-base)
 			return SETERR(EOVERFLOW);
 	}
 	for (int i = 0; i < count; i++) {

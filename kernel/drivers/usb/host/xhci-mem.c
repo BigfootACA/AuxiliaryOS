@@ -179,6 +179,7 @@ int xhci_configure_hub(
 	uint32_t*control;
 	uint32_t*slot;
 	uint32_t*out;
+	unsigned command_type;
 	int r;
 	if(unlikely(!xhci||!xdev||!ports||ports>255U||tt_think_time>3))RET(EINVAL);
 	memzero(xdev->input_context,PAGE_SIZE);
@@ -194,11 +195,8 @@ int xhci_configure_hub(
 	slot[2]=(slot[2]&~(3U<<16))|(tt_think_time<<16);
 	slot[3] = 0;
 	dma_sync_single_for_device(xhci->dev,xdev->input_dma,PAGE_SIZE,DMA_TO_DEVICE);
-	r = xhci_command(xhci, xdev->input_dma, 0,
-			 XHCI_TRB_TYPE(xhci->version > 0x95 ?
-				       XHCI_TRB_CONFIGURE_ENDPOINT :
-				       XHCI_TRB_EVALUATE_CONTEXT) |
-			 ((uint32_t)xdev->slot_id << 24), NULL);
+	command_type=xhci->version>0x95?XHCI_TRB_CONFIGURE_ENDPOINT:XHCI_TRB_EVALUATE_CONTEXT;
+	r=xhci_command(xhci,xdev->input_dma,0,XHCI_TRB_TYPE(command_type)|((uint32_t)xdev->slot_id<<24),NULL);
 	return r;
 }
 

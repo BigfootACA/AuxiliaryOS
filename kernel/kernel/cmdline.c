@@ -109,8 +109,7 @@ const char*cmdline_get_value(char*buff,size_t len,const char*key){
 	char*cpy=target+kl;
 	if(cpy[0]=='=')cpy++;
 	if(cpy[-1]!='=')return buff;
-	while (cpy + count < end && count < len - 1 && cpy[count] &&
-	       !isspace((unsigned char)cpy[count]))
+	while(cpy+count<end&&count<len-1&&cpy[count]&&!isspace((unsigned char)cpy[count]))
 		count++;
 	memcpy(buff, cpy, count);
 	return buff;

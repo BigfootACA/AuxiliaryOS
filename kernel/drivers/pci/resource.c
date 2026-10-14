@@ -261,8 +261,7 @@ static int pci_enable_upstream(pci_dev *dev)
 	CHKRET(pci_read_config_word(bridge, PCI_COMMAND, &command));
 	if (command & PCI_COMMAND_MASTER)
 		return 0;
-	CHKRET(pci_write_config_word(bridge, PCI_COMMAND,
-				     command | PCI_COMMAND_MASTER));
+	CHKRET(pci_write_config_word(bridge,PCI_COMMAND,command|PCI_COMMAND_MASTER));
 	CHKRET(pci_read_config_word(bridge, PCI_COMMAND, &command));
 	return command & PCI_COMMAND_MASTER ? 0 : EIO;
 }

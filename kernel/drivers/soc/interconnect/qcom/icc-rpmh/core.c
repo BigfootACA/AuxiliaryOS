@@ -59,8 +59,7 @@ int qcom_bcm_init(qcom_icc_bcm*bcm,bcm_voter*voter){
 	if((r=qcom_cmd_db_read_aux_data(bcm->name,&data,&length))!=0)return r;
 	if(unlikely(!data||length<sizeof(*wire)))return EINVAL;
 	wire=data;
-	if (unlikely(!bcm->enable_mask &&
-		     (!wire_le32(wire->unit) || !wire_le16(wire->width))))
+	if(unlikely(!bcm->enable_mask&&(!wire_le32(wire->unit)||!wire_le16(wire->width))))
 		return EINVAL;
 	for(size_t i=0;i<bcm->num_nodes;i++){
 		qcom_icc_node*node=bcm->nodes[i];

@@ -41,9 +41,7 @@ static void address_case(xhci_controller*xhci,xhci_device*xdev,unsigned producer
 	xhci->pending_events=NULL;
 }
 
-static void hub_case(xhci_controller *xhci, xhci_device *xdev,
-		     uint16_t version, bool multi_tt, unsigned int command_type)
-{
+static void hub_case(xhci_controller *xhci,xhci_device *xdev,uint16_t version,bool multi_tt,unsigned int command_type){
 	xhci_ring *commands = &xhci->command_ring;
 	unsigned int enqueue = commands->enqueue;
 	dma_addr_t command_dma = commands->dma + enqueue * sizeof(xhci_trb);
@@ -51,12 +49,10 @@ static void hub_case(xhci_controller *xhci, xhci_device *xdev,
 		.parameter_lo = (uint32_t)command_dma,
 		.parameter_hi = (uint32_t)(command_dma >> 32),
 		.status = (uint32_t)XHCI_COMP_SUCCESS << 24,
-		.control = XHCI_TRB_TYPE(XHCI_TRB_COMMAND_COMPLETION) |
-			   ((uint32_t)xdev->slot_id << 24),
+		.control=XHCI_TRB_TYPE(XHCI_TRB_COMMAND_COMPLETION)|((uint32_t)xdev->slot_id<<24),
 	};
 	uint32_t *out = xdev->device_context;
-	uint32_t *slot = (void *)((uint8_t *)xdev->input_context +
-				 xhci->context_size);
+	uint32_t *slot=(void*)((uint8_t*)xdev->input_context+xhci->context_size);
 	uint32_t *control = xdev->input_context;
 	int error;
 
@@ -69,19 +65,21 @@ static void hub_case(xhci_controller *xhci, xhci_device *xdev,
 	xhci->pending_events = &pending;
 	xhci->pending_event_count = 1;
 	error = xhci_configure_hub(xhci, xdev, 4, 2, multi_tt);
-	check(!error && !xhci->pending_event_count,
-	      "Hub update consumes the matching command completion");
-	check(XHCI_TRB_GET_TYPE(commands->trbs[enqueue].control) == command_type &&
-	      XHCI_TRB_SLOT(commands->trbs[enqueue].control) == xdev->slot_id,
-	      "Hub updates use the command required by the xHCI revision");
-	check(control[0] == 0 && control[1] == BIT(0) && slot[3] == 0,
-	      "Hub input context adds only the Slot and clears device state");
-	check(slot[0] == (((out[0] | BIT(26)) & ~BIT(25)) |
-			 (multi_tt ? BIT(25) : 0)),
-	      "Hub and multi-TT flags retain the existing route and speed");
-	check(slot[1] == (out[1] | (4U << 24)) &&
-	      slot[2] == ((out[2] & ~(3U << 16)) | (2U << 16)),
-	      "Hub port count and TT think time retain unrelated Slot fields");
+	check(!error&&!xhci->pending_event_count,"Hub update consumes the matching command completion");
+	check(
+		XHCI_TRB_GET_TYPE(commands->trbs[enqueue].control)==command_type&&
+		XHCI_TRB_SLOT(commands->trbs[enqueue].control)==xdev->slot_id,
+		"Hub updates use the command required by the xHCI revision"
+	);
+	check(control[0]==0&&control[1]==BIT(0)&&slot[3]==0,"Hub input context adds only the Slot and clears device state");
+	check(
+		slot[0]==(((out[0]|BIT(26))&~BIT(25))|(multi_tt?BIT(25):0)),
+		"Hub and multi-TT flags retain the existing route and speed"
+	);
+	check(
+		slot[1]==(out[1]|(4U<<24))&&slot[2]==((out[2]&~(3U<<16))|(2U<<16)),
+		"Hub port count and TT think time retain unrelated Slot fields"
+	);
 	xhci->pending_events = NULL;
 }
 

@@ -158,8 +158,7 @@ static int pm8xxx_enable_counter(pm8xxx_rtc *rtc)
 	r = pm8xxx_read(rtc, rtc->regs->ctrl, &control, 1);
 	if (r || (control & PM8XXX_RTC_ENABLE))
 		return r;
-	return pm8xxx_update(rtc, rtc->regs->ctrl,
-			     PM8XXX_RTC_ENABLE, PM8XXX_RTC_ENABLE);
+	return pm8xxx_update(rtc,rtc->regs->ctrl,PM8XXX_RTC_ENABLE,PM8XXX_RTC_ENABLE);
 }
 
 static int pm8xxx_read_raw_locked(pm8xxx_rtc*rtc,uint32_t*seconds){

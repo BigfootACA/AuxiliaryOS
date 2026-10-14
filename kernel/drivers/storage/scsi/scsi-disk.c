@@ -162,8 +162,7 @@ int scsi_disk_add(scsi_device*d){
 	d->queue.crypto_profile=d->host?d->host->crypto_profile:NULL;
 	if(d->type==SCSI_TYPE_ROM)rom_name(d->disk.name,sizeof(d->disk.name),index);
 	else disk_name(d->disk.name,sizeof(d->disk.name),index);
-	d->disk.dev = makedev(d->type == SCSI_TYPE_ROM ? SCSI_ROM_MAJOR : SCSI_DISK_MAJOR,
-			      index * SCSI_MINOR_STRIDE);
+	d->disk.dev=makedev(d->type==SCSI_TYPE_ROM?SCSI_ROM_MAJOR:SCSI_DISK_MAJOR,index*SCSI_MINOR_STRIDE);
 	d->disk.capacity=d->logical_blocks*ratio;
 	d->disk.logical_block_size=d->sector_size;
 	d->disk.read_only=d->type==SCSI_TYPE_ROM||d->write_protected;

@@ -57,9 +57,8 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			break;
 		case DWC3_DEVICE_EVENT_RESET:{
 			uint32_t dcfg,dctl;
-			bool preserve_setup = g->ep0_state == DWC3_EP0_SETUP &&
-				g->eps[0].transfer_started && !g->eps[1].transfer_started &&
-				!g->ep0_request;
+			bool preserve_setup=g->ep0_state==DWC3_EP0_SETUP&&
+				g->eps[0].transfer_started&&!g->eps[1].transfer_started&&!g->ep0_request;
 			r=dwc3_reset_transfers_locked(g,&done,&tail,preserve_setup);
 			if(r)break;
 			g->suspended=false;

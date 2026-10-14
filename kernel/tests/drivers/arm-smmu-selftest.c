@@ -2,9 +2,7 @@
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
 #include<kernel/tests/selftest.h>
 
-static int arm_smmu_test_leaf(arm_lpae_pgtable *table, uint64_t iova,
-			      uint64_t *pte)
-{
+static int arm_smmu_test_leaf(arm_lpae_pgtable *table,uint64_t iova,uint64_t *pte){
 	arm_lpae_page *page = table->root, *child;
 	uint64_t descriptor;
 	unsigned int index;
@@ -47,16 +45,13 @@ static int arm_smmu_pgtable_selftest(void)
 	int r;
 
 	for (unsigned int width = 0; width < ARRAY_SIZE(widths); width++) {
-		r = arm_lpae_pgtable_init(&table, &dev, widths[width],
-					  UINT64_C(0x0000ffffffffffff));
+		r=arm_lpae_pgtable_init(&table,&dev,widths[width],UINT64_C(0x0000ffffffffffff));
 		if (r)
 			return r;
-		r = arm_lpae_map(&table, iova, rw_phys, page_size,
-				 IOMMU_READ | IOMMU_WRITE | IOMMU_CACHE | IOMMU_NOEXEC);
+		r=arm_lpae_map(&table,iova,rw_phys,page_size,IOMMU_READ|IOMMU_WRITE|IOMMU_CACHE|IOMMU_NOEXEC);
 		if (r)
 			goto destroy;
-		r = arm_lpae_map(&table, iova + page_size, ro_phys, page_size,
-				 IOMMU_READ | IOMMU_NOEXEC);
+		r=arm_lpae_map(&table,iova+page_size,ro_phys,page_size,IOMMU_READ|IOMMU_NOEXEC);
 		if (r)
 			goto destroy;
 		r = arm_smmu_test_leaf(&table, iova, &rw_pte);
@@ -65,25 +60,28 @@ static int arm_smmu_pgtable_selftest(void)
 		r = arm_smmu_test_leaf(&table, iova + page_size, &ro_pte);
 		if (r)
 			goto destroy;
-		if (!arm_smmu_test_access(rw_pte, true, false) ||
-		    !arm_smmu_test_access(rw_pte, true, true) ||
-		    !arm_smmu_test_access(rw_pte, false, false) ||
-		    !arm_smmu_test_access(rw_pte, false, true) ||
-		    !arm_smmu_test_access(ro_pte, true, false) ||
-		    arm_smmu_test_access(ro_pte, true, true) ||
-		    !arm_smmu_test_access(ro_pte, false, false) ||
-		    arm_smmu_test_access(ro_pte, false, true) ||
-		    (rw_pte & xn) != xn || (ro_pte & xn) != xn ||
-		    ((rw_pte >> 2) & 7) != 1 || ((ro_pte >> 2) & 7) != 0 ||
-		    arm_lpae_iova_to_phys(&table, iova + 123) != rw_phys + 123 ||
-		    arm_lpae_iova_to_phys(&table, iova + page_size + 456) !=
-			ro_phys + 456) {
+		if(
+			!arm_smmu_test_access(rw_pte,true,false)||
+			!arm_smmu_test_access(rw_pte,true,true)||
+			!arm_smmu_test_access(rw_pte,false,false)||
+			!arm_smmu_test_access(rw_pte,false,true)||
+			!arm_smmu_test_access(ro_pte,true,false)||
+			arm_smmu_test_access(ro_pte,true,true)||
+			!arm_smmu_test_access(ro_pte,false,false)||
+			arm_smmu_test_access(ro_pte,false,true)||
+			(rw_pte&xn)!=xn||(ro_pte&xn)!=xn||
+			((rw_pte>>2)&7)!=1||((ro_pte>>2)&7)!=0||
+			arm_lpae_iova_to_phys(&table,iova+123)!=rw_phys+123||
+			arm_lpae_iova_to_phys(&table,iova+page_size+456)!=ro_phys+456
+		){
 			r = EIO;
 			goto destroy;
 		}
-		if (arm_lpae_unmap(&table, iova, 2 * page_size) != 2 * page_size ||
-		    arm_lpae_iova_to_phys(&table, iova) != UINT64_MAX ||
-		    arm_lpae_iova_to_phys(&table, iova + page_size) != UINT64_MAX)
+		if(
+			arm_lpae_unmap(&table,iova,2*page_size)!=2*page_size||
+			arm_lpae_iova_to_phys(&table,iova)!=UINT64_MAX||
+			arm_lpae_iova_to_phys(&table,iova+page_size)!=UINT64_MAX
+		)
 			r = EIO;
 destroy:
 		arm_lpae_pgtable_destroy(&table);
@@ -130,8 +128,7 @@ static int arm_smmu_selftest(void){
 		smmu_fault_status(0x40000402U)==(SMMU_FSR_SS|SMMU_FSR_TF),
 		"retain defined translation and stalled fault status bits"
 	);
-	check(arm_smmu_pgtable_selftest() == 0,
-	      "stage-1 DMA permissions and nonidentity RAM translations");
+	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;
