@@ -150,6 +150,18 @@ static int pm8xxx_update(
 	return spmi_update_bits(&rtc->spmi,reg,mask,value);
 }
 
+static int pm8xxx_enable_counter(pm8xxx_rtc *rtc)
+{
+	uint8_t control;
+	int r;
+
+	r = pm8xxx_read(rtc, rtc->regs->ctrl, &control, 1);
+	if (r || (control & PM8XXX_RTC_ENABLE))
+		return r;
+	return pm8xxx_update(rtc, rtc->regs->ctrl,
+			     PM8XXX_RTC_ENABLE, PM8XXX_RTC_ENABLE);
+}
+
 static int pm8xxx_read_raw_locked(pm8xxx_rtc*rtc,uint32_t*seconds){
 	uint8_t value[PM8XXX_RTC_BYTES],lsb;
 	int r;
@@ -477,7 +489,11 @@ static int pm8xxx_probe(device*dev){
 			goto fail;
 		}
 		if((r=pm8xxx_update(rtc,rtc->regs->alarm_ctrl,QPNP_ALARM_ABORT,QPNP_ALARM_ABORT))!=0)goto fail;
-	}else if((r=pm8xxx_update(rtc,rtc->regs->ctrl,PM8XXX_RTC_ENABLE,PM8XXX_RTC_ENABLE))!=0)goto fail;
+	} else {
+		r = pm8xxx_enable_counter(rtc);
+		if (r)
+			goto fail;
+	}
 	if(rtc->has_alarm){
 		if((r=of_irq_get(qpnp_binding?&alarm_node:&dev->of,0,&rtc->alarm_irq,&type))!=0)goto fail;
 		if((r=irq_register(rtc->alarm_irq,pm8xxx_alarm_irq,rtc,"pm8xxx-rtc-alarm"))!=0)goto fail;
