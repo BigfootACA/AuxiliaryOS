@@ -6,6 +6,15 @@
 #include"../../../kexec/arm64/handoff-private.h"
 
 .section .text,"ax",@progbits
+.macro probe_runtime_call
+	/* UEFI reserves x18 for the caller's platform state (Windows PCR). */
+	mov x18, #0x5a18
+	blr x16
+	mov x17, #0x5a18
+	cmp x18, x17
+	b.ne .Lprobe_fail
+.endm
+
 .balign 16
 DECL_ASM_FUNC(kexec_physical_probe_start)
 	sub sp, sp, #KEXEC_PROBE_FRAME_SIZE
@@ -175,7 +184,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x0, x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET
 	add x1, x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_TIME_OFFSET]
-	blr x16
+	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldrh w1, [x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET]
 	cmp w1, #1900
@@ -189,7 +198,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x3, x19, #KEXEC_PROBE_VARIABLE_SIZE_OFFSET
 	add x4, x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_VARIABLE_OFFSET]
-	blr x16
+	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldr w1, [x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET]
 	movz w2, #(KEXEC_PROBE_VARIABLE_VALUE&0xffff)
@@ -198,7 +207,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	b.ne .Lprobe_fail
 	add x0, x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_MONOTONIC_OFFSET]
-	blr x16
+	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
 	cmp w1, #1
@@ -232,7 +241,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	mov x2, #1
 	mov x3, x26
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
-	blr x16
+	probe_runtime_call
 	tbz x0, #63, .Lprobe_fail
 	cmp w0, #KEXEC_PROBE_EFI_NOT_FOUND
 	b.ne .Lprobe_fail
@@ -243,7 +252,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	mov x2, #1
 	add x3, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
-	blr x16
+	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	/* Use the converted public table, not the former host's dispatcher.
 	 * Thunks, code and state have distinct virtual displacements. */
@@ -266,7 +275,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	/* A function cached before EBS still reaches the converted thunk. */
 	add x0, x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET
 	ldr x16, [x19, #KEXEC_PROBE_RS_MONOTONIC_OFFSET]
-	blr x16
+	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
 	cmp w1, #2
@@ -274,7 +283,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x0, x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET
 	add x1, x19, #KEXEC_PROBE_CAPS_OUTPUT_OFFSET
 	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_TIME_OFFSET]
-	blr x16
+	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldrh w1, [x19, #KEXEC_PROBE_TIME_OUTPUT_OFFSET]
 	cmp w1, #1900
@@ -285,7 +294,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x3, x19, #KEXEC_PROBE_VARIABLE_SIZE_OFFSET
 	add x4, x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET
 	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_VARIABLE_OFFSET]
-	blr x16
+	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldr w1, [x19, #KEXEC_PROBE_VARIABLE_OUTPUT_OFFSET]
 	movz w2, #(KEXEC_PROBE_VARIABLE_VALUE&0xffff)
@@ -294,7 +303,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	b.ne .Lprobe_fail
 	add x0, x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET
 	ldr x16, [x24, #KEXEC_PROBE_RS_TABLE_MONOTONIC_OFFSET]
-	blr x16
+	probe_runtime_call
 	cbnz x0, .Lprobe_fail
 	ldr w1, [x19, #KEXEC_PROBE_MONOTONIC_OUTPUT_OFFSET]
 	cmp w1, #3
@@ -384,6 +393,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
 	.ascii "notification/hook/cached stub verified, production RS activation verified, "
 	.ascii "cacheability rejection verified, "
+	.ascii "platform register x18 preserved, "
 	.ascii "kernel image code/data/rodata retained, "
 	.asciz "platform reset and IRQ retirement verified\r\n"
 .Lprobe_failure:

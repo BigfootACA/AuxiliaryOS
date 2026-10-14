@@ -8,7 +8,7 @@ target-kernel-uefi-retained-image += $(O)/kernel/uefi/retained/image/reset.c.o
 target-kernel-uefi-retained-image += $(O)/kernel/uefi/retained/image/time-conversion.c.o
 
 target-flags-kernel-uefi-retained-image := -fpie -fplt -fvisibility=hidden -fno-stack-protector -fno-builtin \
-	-fno-tree-loop-distribute-patterns -mgeneral-regs-only
+	-fno-tree-loop-distribute-patterns -mgeneral-regs-only -ffixed-x18
 $(target-kernel-uefi-retained-image): kernel/uefi/retained/image/Makefile
 
 $(O)/kernel/uefi/retained/image/time-conversion.c.o: kernel/uefi/lib/time-conversion.c $(O)/include/config.h $(build-options-stamp)
