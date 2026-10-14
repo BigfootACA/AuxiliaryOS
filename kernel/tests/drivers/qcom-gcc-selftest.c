@@ -12,7 +12,7 @@ static int qcom_gcc_sdm845_dispcc_selftest(void){
 		19,20,21,22,23,24,25,26,27,
 	};
 	const qcom_gcc_profile*profile;
-	clk_hw clocks[39]={0};
+	clk_hw *clocks;
 	clk_hw*hws[39];
 	qcom_gcc_data data={0};
 	of_match match={"qcom,dispcc-sdm845-v2",&qcom_gcc_sdm845_profiles};
@@ -39,6 +39,9 @@ static int qcom_gcc_sdm845_dispcc_selftest(void){
 		"preserve mainline SDM845 DISP_CC profile"
 	);
 	if(!profile)return EIO;
+	clocks = zalloc(ARRAY_SIZE(hws) * sizeof(*clocks));
+	if (!clocks)
+		return ENOMEM;
 	for(unsigned id=0;id<ARRAY_SIZE(hws);id++)hws[id]=&clocks[id];
 	data.profile=profile;
 	data.hws=hws;
@@ -60,6 +63,7 @@ static int qcom_gcc_sdm845_dispcc_selftest(void){
 	}
 	log_info("=== Qualcomm GCC self test: %u passed, %u failed ===",passed,failed);
 	#undef check
+	free(clocks);
 	return failed?EIO:0;
 }
 

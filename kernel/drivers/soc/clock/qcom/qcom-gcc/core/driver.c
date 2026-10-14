@@ -14,6 +14,7 @@ static int qcom_gcc_probe(device*dev){
 	memset(data,0,sizeof(*data));
 	data->dev=dev;
 	data->profile=profile;
+	data->match_data = group;
 	spinlock_init(&data->lock);
 	if(!profile->num_banks){
 		r=EINVAL;
@@ -43,7 +44,6 @@ static int qcom_gcc_probe(device*dev){
 		resource=resource->next;
 	}
 	if((r=qcom_gcc_validate(data))!=0)goto fail;
-	if((r=qcom_gcc_initialize(data))!=0)goto fail;
 	if(profile->num_clocks){
 		data->clocks=zalloc(sizeof(*data->clocks)*profile->num_clocks);
 		data->hws=zalloc(sizeof(*data->hws)*profile->num_clocks);
@@ -72,6 +72,29 @@ static int qcom_gcc_probe(device*dev){
 			for(unsigned index=0;index<desc->parent_count;index++)
 				(void)qcom_parent_resolve(clock,index);
 		}
+	}
+	if (profile->num_clocks) {
+		data->clock_provider = (clk_provider) {
+			.dev = dev,
+			.clocks = data->hws,
+			.num_clocks = profile->num_clocks,
+			.clock_cells = 1,
+			.xlate = qcom_gcc_xlate,
+		};
+		r = clk_provider_boot_handoff(&data->clock_provider);
+		if (r)
+			goto fail;
+	}
+	r = qcom_gcc_initialize(data);
+	if (r)
+		goto fail;
+	for (unsigned int id = 0; id < profile->num_clocks; id++) {
+		const qcom_gcc_clock_desc *desc = &profile->clocks[id];
+		qcom_gcc_clock *clock = &data->clocks[id];
+		clk_hw *hw = data->hws[id];
+
+		if (!hw)
+			continue;
 		if(qcom_is_rcg(desc->type)&&(r=qcom_rcg_initialize(clock))!=0)
 			goto fail;
 		if((desc->flags&QCOM_CLK_RATE_PARENT)&&desc->type!=QCOM_CLK_RCG2)
@@ -80,13 +103,6 @@ static int qcom_gcc_probe(device*dev){
 		data->registered_hws[data->registered_count++]=hw;
 	}
 	if(profile->num_clocks){
-		data->clock_provider=(clk_provider){
-			.dev=dev,
-			.clocks=data->hws,
-			.num_clocks=profile->num_clocks,
-			.clock_cells=1,
-			.xlate=qcom_gcc_xlate,
-		};
 		if((r=clk_provider_register(&data->clock_provider))!=0)goto fail;
 		provider_registered=true;
 	}

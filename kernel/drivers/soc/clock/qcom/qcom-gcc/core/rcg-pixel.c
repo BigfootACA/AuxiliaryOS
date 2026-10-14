@@ -5,10 +5,13 @@ unsigned qcom_rcg_get_parent(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	const qcom_gcc_parent_desc*parent;
 	uint32_t cfg,selector;
-	if(!clock||!clock->owner||!clock->desc)return 0;
+	if (!clock || !clock->owner || !clock->desc)
+		return UINT_MAX;
 	if(qcom_rcg_shared(clock)&&clock->parked&&clock->parked_valid)
 		cfg=clock->parked_cfg;
-	else if(qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg+QCOM_RCG_CFG_REG,&cfg)!=0)return 0;
+	else if (qcom_gcc_read(clock->owner, clock->desc->bank,
+			       clock->desc->reg + QCOM_RCG_CFG_REG, &cfg) != 0)
+		return UINT_MAX;
 	selector=(cfg&QCOM_RCG_CFG_SRC_SEL_MASK)>>8;
 	for(unsigned index=0;index<clock->desc->parent_count;index++){
 		parent=qcom_parent_desc(clock,index);
@@ -17,7 +20,7 @@ unsigned qcom_rcg_get_parent(clk_hw*hw){
 			return index;
 		}
 	}
-	return 0;
+	return UINT_MAX;
 }
 
 int qcom_rcg_set_parent(clk_hw*hw,unsigned index){
@@ -242,14 +245,23 @@ int qcom_rcg_configure(qcom_gcc_clock*clock,bool change_parent,uint8_t source,ui
 	return r;
 }
 
-static int qcom_rcg_source_parent(qcom_gcc_clock*clock,uint8_t source,unsigned*index,clk_hw**parent){
-	const qcom_gcc_parent_desc*desc;
-	if(unlikely(!clock||!clock->desc||!index||!parent))return EINVAL;
-	for(unsigned candidate=0;candidate<clock->desc->parent_count;candidate++){
-		desc=qcom_parent_desc(clock,candidate);
-		if(!desc||desc->config!=source)continue;
-		if(!(*parent=qcom_parent_resolve(clock,candidate)))return ENODEV;
-		*index=candidate;
+static int qcom_rcg_source_parent(qcom_gcc_clock *clock, uint8_t source,
+				  unsigned int *index, clk_hw **parent)
+{
+	const qcom_gcc_parent_desc *desc;
+	unsigned int candidate;
+	int r;
+
+	if (!clock || !clock->desc || !index || !parent)
+		return EINVAL;
+	for (candidate = 0; candidate < clock->desc->parent_count; candidate++) {
+		desc = qcom_parent_desc(clock, candidate);
+		if (!desc || desc->config != source)
+			continue;
+		r = qcom_parent_get(clock, candidate, parent);
+		if (r)
+			return r;
+		*index = candidate;
 		return 0;
 	}
 	return ENOENT;

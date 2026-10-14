@@ -13,6 +13,17 @@ int qcom_gcc_configure_pll(qcom_gcc_data*data,const qcom_gcc_pll_config*config){
 	uint32_t mode,opmode,l_existing,l_value,user_value;
 	unsigned saved_count=0;
 	int cleanup,r;
+	if (data->clocks)
+		for (unsigned int i = 0; i < data->profile->num_clocks; i++) {
+			qcom_gcc_clock *clock = &data->clocks[i];
+			const qcom_gcc_clock_desc *desc = clock->desc;
+
+			if (!desc || desc->type != QCOM_CLK_PLL || desc->bank != config->bank ||
+			    desc->reg != config->offset || !clk_hw_boot_protected(&clock->hw))
+				continue;
+			r = clock->hw.ops->is_enabled(&clock->hw);
+			return r == 1 ? 0 : (r ? r : EBUSY);
+		}
 	if(unlikely(!layout))return EINVAL;
 	if((r=qcom_gcc_read(data,config->bank,config->offset,&mode))!=0)return r;
 	if((r=qcom_gcc_read(data,config->bank,config->offset+layout->opmode,&opmode)))return r;
@@ -140,7 +151,6 @@ int qcom_gcc_validate(qcom_gcc_data*data){
 		)return EINVAL;
 		if(!qcom_is_rcg(desc->type)&&(desc->flags&(QCOM_CLK_DFS|QCOM_CLK_RCG_SHARED|QCOM_CLK_RCG_NO_INIT_PARK|QCOM_CLK_RCG_FLOOR)))return EINVAL;
 		if((desc->flags&QCOM_CLK_RCG_NO_INIT_PARK)&&!(desc->flags&QCOM_CLK_RCG_SHARED))return EINVAL;
-		if((desc->flags&QCOM_CLK_DFS)&&(desc->flags&QCOM_CLK_RCG_SHARED))return EINVAL;
 		if((desc->flags&QCOM_CLK_PLL_FIXED)&&desc->type!=QCOM_CLK_PLL)return EINVAL;
 		if(desc->safe_src>7U)return EINVAL;
 		if(desc->type==QCOM_CLK_BRANCH){

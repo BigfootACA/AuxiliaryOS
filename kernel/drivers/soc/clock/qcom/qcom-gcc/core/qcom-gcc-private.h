@@ -59,6 +59,7 @@ typedef struct qcom_gcc_domain {
 struct qcom_gcc_data {
 	device *dev;
 	const qcom_gcc_profile *profile;
+	const qcom_gcc_profile_group *match_data;
 	qcom_gcc_bank *banks;
 	unsigned num_banks;
 	spinlock lock;
@@ -105,6 +106,8 @@ extern int qcom_gcc_update(qcom_gcc_data *data, uint8_t bank, uint32_t reg,uint3
 extern qcom_gcc_clock *qcom_clock(clk_hw *hw);
 extern const qcom_gcc_parent_desc *qcom_parent_desc(qcom_gcc_clock *clock,unsigned index);
 extern clk_hw *qcom_parent_resolve(qcom_gcc_clock *clock, unsigned index);
+extern int qcom_parent_get(qcom_gcc_clock *clock, unsigned int index,
+			   clk_hw **result);
 extern bool qcom_is_rcg(uint8_t type);
 extern int qcom_branch_enable(clk_hw *hw);
 extern void qcom_branch_disable(clk_hw *hw);

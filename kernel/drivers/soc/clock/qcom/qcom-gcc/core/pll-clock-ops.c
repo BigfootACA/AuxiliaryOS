@@ -104,6 +104,22 @@ static int qcom_pll_prepare(clk_hw*hw){
 	uint32_t mode,opmode,user,vote_bit;
 	int cleanup,r;
 	if(unlikely(!clock||!clock->owner||(desc=clock->desc)==NULL||!(layout=qcom_pll_layout_for(desc->shift))))return EINVAL;
+	if (clk_hw_boot_protected(hw)) {
+		vote_bit = qcom_pll_user_vote_bit(desc);
+		if (vote_bit) {
+			r = qcom_gcc_read(clock->owner, desc->bank,
+					  desc->reg + layout->user, &user);
+			if (r)
+				return r;
+			/* Vote-run PLLs may stay locked with OPMODE in standby. */
+			if (user & vote_bit) {
+				r = qcom_gcc_read(clock->owner, desc->bank, desc->reg, &mode);
+				return r ? r : (mode & QCOM_PLL_LOCK_DET ? 0 : EBUSY);
+			}
+		}
+		r = qcom_pll_is_enabled(hw);
+		return r == 1 ? 0 : (r ? r : EBUSY);
+	}
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg,&mode))!=0)return r;
 	if(desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||desc->shift==QCOM_PLL_TYPE_LUCID_5LPE){
 		if(
@@ -295,8 +311,18 @@ static int qcom_postdiv_set_rate(clk_hw*hw,uint64_t wanted,uint64_t parent_rate)
 	return qcom_gcc_update(clock->owner,desc->bank,desc->reg,qcom_mask(desc->width)<<desc->shift,(uint32_t)best->value<<desc->shift);
 }
 
-static const clk_ops qcom_firmware_ops={.recalc_rate=qcom_parent_rate};
+static unsigned int qcom_single_parent_get(clk_hw *hw)
+{
+	(void)qcom_parent_resolve(qcom_clock(hw), 0);
+	return 0;
+}
+
+static const clk_ops qcom_firmware_ops = {
+	.recalc_rate = qcom_parent_rate,
+	.get_parent = qcom_single_parent_get,
+};
 static const clk_ops qcom_branch_ops={
+	.get_parent = qcom_single_parent_get,
 	.enable=qcom_branch_enable,
 	.disable=qcom_branch_disable,
 	.is_enabled=qcom_branch_is_enabled,
@@ -353,15 +379,18 @@ static const clk_ops qcom_rcg_dp_ops={
 	.set_parent=qcom_rcg_set_parent,
 };
 static const clk_ops qcom_div_ops={
+	.get_parent = qcom_single_parent_get,
 	.recalc_rate=qcom_div_recalc_rate,
 	.round_rate=qcom_div_round_rate,
 };
 static const clk_ops qcom_div_programmable_ops={
+	.get_parent = qcom_single_parent_get,
 	.recalc_rate=qcom_div_recalc_rate,
 	.round_rate=qcom_div_programmable_round_rate,
 	.set_rate=qcom_div_set_rate,
 };
 static const clk_ops qcom_phy_mux_ops={
+	.get_parent = qcom_single_parent_get,
 	.enable=qcom_branch_enable,
 	.disable=qcom_branch_disable,
 	.is_enabled=qcom_branch_is_enabled,
@@ -379,10 +408,12 @@ static const clk_ops qcom_mux_ops={
 	.set_parent=qcom_mux_set_parent,
 };
 static const clk_ops qcom_fixed_div_ops={
+	.get_parent = qcom_single_parent_get,
 	.recalc_rate=qcom_fixed_div_recalc_rate,
 	.round_rate=qcom_fixed_div_round_rate,
 };
 static const clk_ops qcom_pll_ops={
+	.get_parent = qcom_single_parent_get,
 	.prepare=qcom_pll_prepare,
 	.enable=qcom_pll_enable,
 	.disable=qcom_pll_disable,
@@ -392,6 +423,7 @@ static const clk_ops qcom_pll_ops={
 	.set_rate=qcom_pll_set_rate,
 };
 static const clk_ops qcom_postdiv_ops={
+	.get_parent = qcom_single_parent_get,
 	.recalc_rate=qcom_postdiv_recalc_rate,
 	.round_rate=qcom_postdiv_round_rate,
 	.set_rate=qcom_postdiv_set_rate,

@@ -256,9 +256,27 @@ typedef struct qcom_gcc_profile{
 	unsigned num_banks;
 }qcom_gcc_profile;
 
+#define QCOM_GDSC_OBSERVE_MAX_REGS 8U
+
+struct qcom_gcc_observe_reg {
+	const char *name;
+	uint32_t reg;
+	uint8_t bank;
+};
+
+struct qcom_gcc_gdsc_observation {
+	const qcom_gcc_profile *profile;
+	uint32_t domain_id;
+	const struct qcom_gcc_observe_reg *regs;
+	unsigned int num_regs;
+	int16_t cache_clock;
+};
+
 typedef struct qcom_gcc_profile_group{
 	const qcom_gcc_profile*const*profiles;
 	unsigned count;
+	const struct qcom_gcc_gdsc_observation *observations;
+	unsigned int num_observations;
 }qcom_gcc_profile_group;
 
 extern const qcom_gcc_profile_group qcom_gcc_sdm670_profiles;

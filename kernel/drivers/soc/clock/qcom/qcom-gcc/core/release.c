@@ -22,7 +22,12 @@ static int qcom_gcc_unpublish(qcom_gcc_data*data,bool clocks,bool resets,bool do
 		if((r=clk_provider_unregister(&data->clock_provider)))goto rollback;
 		clocks_removed=true;
 	}
-	if(data->registered_count&&(r=clk_hw_bulk_unregister(data->registered_hws,data->registered_count)))goto rollback;
+	if (data->registered_count) {
+		r = clk_hw_bulk_unregister(data->registered_hws, data->registered_count);
+		if (r)
+			goto rollback;
+	}
+	clk_provider_boot_handoff_abort(&data->clock_provider);
 	data->registered_count=0;
 	return 0;
 rollback:

@@ -1,5 +1,6 @@
 #define TAG "qcom-gcc"
 #include"qcom-gcc-private.h"
+#include <kernel/core/boot-trace.h>
 
 const qcom_gcc_profile*qcom_gcc_find_profile(const qcom_gcc_profile_group*group,const char*compatible){
 	if(unlikely(!group||!group->profiles||!compatible))return NULL;
@@ -133,28 +134,98 @@ const qcom_gcc_parent_desc*qcom_parent_desc(qcom_gcc_clock*clock,unsigned index)
 	return position<profile->num_parents?&profile->parents[position]:NULL;
 }
 
-clk_hw*qcom_parent_resolve(qcom_gcc_clock*clock,unsigned index){
-	const qcom_gcc_parent_desc*parent;
-	qcom_gcc_data*data;
-	clk*handle=NULL;
-	clk_hw*hw=NULL;
-	int saved_errno=errno;
-	if(!clock||(data=clock->owner)==NULL||index>=clock->desc->parent_count||!clock->parent_hws||!clock->parent_handles)return NULL;
-	if(clock->parent_hws[index])return clock->parent_hws[index];
-	if(!(parent=qcom_parent_desc(clock,index)))return NULL;
-	if(parent->internal>=0&&(unsigned)parent->internal<data->profile->num_clocks)
-		hw=data->hws[parent->internal];
-	else if(parent->input>=0)
-		handle=clk_get_index(data->dev,(unsigned)parent->input);
-	else if(parent->name&&*parent->name)
-		handle=clk_get_optional(data->dev,parent->name);
-	if(handle)hw=handle->hw;
-	if(!hw&&parent->name&&*parent->name)hw=clk_hw_get_by_name(parent->name);
-	if(hw){
-		clock->parent_hws[index]=hw;
-		clock->parent_handles[index]=handle;
-	}else if(handle)clk_put(handle);
-	errno=saved_errno;
+static int qcom_parent_lookup(qcom_gcc_data *data,
+			      const qcom_gcc_parent_desc *parent, clk **handle)
+{
+	of_phandle_args args;
+	fdt tree;
+	int node, r;
+
+	if (parent->input >= 0)
+		r = of_parse_phandle_with_args(&data->dev->of, "clocks",
+					       "#clock-cells", parent->input, &args);
+	else
+		r = of_parse_phandle_with_args_by_name(&data->dev->of, "clocks",
+					       "#clock-cells", "clock-names",
+					       parent->name, &args);
+	if (r)
+		return r;
+	tree = of_node_get_fdt(&args.node);
+	if (!tree)
+		return ENODEV;
+	for (node = args.node.node; node >= 0; node = fdt_parent_offset(tree, node))
+		if (!fdt_is_enabled(tree, node))
+			return ENODEV;
+	if (parent->input >= 0)
+		*handle = clk_get_index(data->dev, (unsigned int)parent->input);
+	else
+		*handle = clk_get(data->dev, parent->name);
+	return *handle ? 0 : (errno ? errno : ENODEV);
+}
+
+int qcom_parent_get(qcom_gcc_clock *clock, unsigned int index, clk_hw **result)
+{
+	const qcom_gcc_parent_desc *parent;
+	qcom_gcc_data *data;
+	clk *handle = NULL;
+	clk_hw *hw = NULL;
+	fdt tree;
+	int r;
+
+	if (result)
+		*result = NULL;
+	if (!clock || !clock->owner || !clock->desc || !result ||
+	    index >= clock->desc->parent_count || !clock->parent_hws ||
+	    !clock->parent_handles)
+		return EINVAL;
+	data = clock->owner;
+	if (clock->parent_hws[index]) {
+		*result = clock->parent_hws[index];
+		return 0;
+	}
+	parent = qcom_parent_desc(clock, index);
+	if (!parent)
+		return EINVAL;
+	if (parent->internal >= 0) {
+		if ((unsigned int)parent->internal >= data->profile->num_clocks)
+			return ERANGE;
+		hw = data->hws[parent->internal];
+		if (!hw)
+			return ENODEV;
+	} else if (parent->input >= 0) {
+		r = qcom_parent_lookup(data, parent, &handle);
+		if (r)
+			return r;
+		hw = handle->hw;
+	} else if (parent->name && *parent->name) {
+		tree = of_node_get_fdt(&data->dev->of);
+		if (tree && fdt_stringlist_search(tree, data->dev->of.node,
+						 "clock-names", parent->name) >= 0) {
+			r = qcom_parent_lookup(data, parent, &handle);
+			if (r)
+				return r;
+			hw = handle->hw;
+		} else {
+			hw = clk_hw_get_by_name(parent->name);
+			if (!hw)
+				return errno ? errno : ENOENT;
+		}
+	} else {
+		return ENOENT;
+	}
+	clock->parent_hws[index] = hw;
+	clock->parent_handles[index] = handle;
+	*result = hw;
+	return 0;
+}
+
+clk_hw *qcom_parent_resolve(qcom_gcc_clock *clock, unsigned int index)
+{
+	clk_hw *hw = NULL;
+	int saved_errno = errno;
+
+	(void)qcom_parent_get(clock, index, &hw);
+	errno = saved_errno;
 	return hw;
 }
 
@@ -285,7 +356,8 @@ const qcom_gcc_rate*qcom_rcg_find_rate(qcom_gcc_clock*clock,uint64_t wanted){
 }
 
 bool qcom_rcg_shared(qcom_gcc_clock*clock){
-	return clock&&clock->desc&&!!(clock->desc->flags&QCOM_CLK_RCG_SHARED);
+	return clock && clock->desc && !clock->dfs_enabled &&
+	       (clock->desc->flags & QCOM_CLK_RCG_SHARED);
 }
 
 int qcom_rcg_is_enabled(clk_hw*hw){
@@ -376,6 +448,28 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 		if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_DFS_CMD_OFFSET,&value)))return r;
 		clock->dfs_enabled=!!(value&QCOM_RCG_DFS_ENABLE);
 	}
+	if (clk_hw_boot_protected(&clock->hw)) {
+		uintptr_t trace_base;
+		size_t trace_size;
+		uint32_t after;
+
+		r = qcom_gcc_read(clock->owner, desc->bank,
+				  desc->reg + QCOM_RCG_CFG_REG, &clock->parked_cfg);
+		if (r)
+			return r;
+		clock->parked_valid = true;
+		clock->parked = false;
+		if (boot_trace_get_range(&trace_base, &trace_size)) {
+			r = qcom_gcc_read(clock->owner, desc->bank,
+					  desc->reg + QCOM_RCG_CFG_REG, &after);
+			if (r)
+				return r;
+			dev_info(clock->owner->dev,
+				 "%s firmware clock CFG before %#x after %#x DFS %u",
+				 desc->name, clock->parked_cfg, after, clock->dfs_enabled);
+		}
+		return 0;
+	}
 	if(clock->dfs_enabled||!qcom_rcg_shared(clock))return 0;
 	if(desc->flags&QCOM_CLK_RCG_NO_INIT_PARK){
 		if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&clock->parked_cfg)))return r;
@@ -389,6 +483,8 @@ int qcom_rcg_initialize(qcom_gcc_clock*clock){
 int qcom_rcg_enable(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	int r;
+	if (clk_hw_boot_protected(hw))
+		return 0;
 	if(!qcom_rcg_shared(clock))return 0;
 	if(unlikely(!clock->parked_valid))return EINVAL;
 	if((r=qcom_rcg_commit_cfg(clock,clock->parked_cfg,true))==0)

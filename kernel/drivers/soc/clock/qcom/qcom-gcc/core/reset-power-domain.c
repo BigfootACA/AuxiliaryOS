@@ -1,5 +1,6 @@
 #define TAG "qcom-gcc-reset-power-domain"
 #include"qcom-gcc-private.h"
+#include <kernel/core/boot-trace.h>
 
 static int qcom_reset_valid(qcom_gcc_data*data,uint32_t id,const qcom_gcc_reset_desc**desc){
 	if(unlikely(!data||!data->profile||id>=data->profile->num_resets))return EINVAL;
@@ -81,6 +82,87 @@ static int qcom_gdsc_collapse(qcom_gcc_domain*gdsc,bool collapse){
 	return qcom_gcc_update(gdsc->owner,desc->bank,reg,mask,collapse?mask:0);
 }
 
+struct qcom_gdsc_snapshot {
+	const struct qcom_gcc_gdsc_observation *layout;
+	uint32_t values[QCOM_GDSC_OBSERVE_MAX_REGS];
+	int errors[QCOM_GDSC_OBSERVE_MAX_REGS];
+	uint32_t parked_cfg;
+	uint32_t cached_rate;
+	bool parked;
+	bool parked_valid;
+	int layout_error;
+	int cache_error;
+};
+
+static void qcom_gdsc_capture(qcom_gcc_domain *gdsc,
+			      struct qcom_gdsc_snapshot *snapshot)
+{
+	qcom_gcc_data *data = gdsc->owner;
+	const qcom_gcc_profile_group *group = data->match_data;
+	const struct qcom_gcc_gdsc_observation *layout;
+	qcom_gcc_clock *clock;
+
+	if (!group || !group->observations)
+		return;
+	for (unsigned int i = 0; i < group->num_observations; i++) {
+		layout = &group->observations[i];
+		if (layout->profile != data->profile || layout->domain_id != gdsc->domain.id)
+			continue;
+		snapshot->layout = layout;
+		if (layout->num_regs > QCOM_GDSC_OBSERVE_MAX_REGS ||
+		    (layout->num_regs && !layout->regs)) {
+			snapshot->layout_error = EINVAL;
+			return;
+		}
+		for (unsigned int n = 0; n < layout->num_regs; n++)
+			snapshot->errors[n] = qcom_gcc_read(data, layout->regs[n].bank,
+							  layout->regs[n].reg,
+							  &snapshot->values[n]);
+		if (layout->cache_clock < 0)
+			return;
+		if (!data->clocks ||
+		    (unsigned int)layout->cache_clock >= data->profile->num_clocks) {
+			snapshot->cache_error = ERANGE;
+			return;
+		}
+		clock = &data->clocks[layout->cache_clock];
+		if (!clock->desc) {
+			snapshot->cache_error = ENODEV;
+			return;
+		}
+		/* Cache fields are sampled independently without clock operations. */
+		snapshot->parked_cfg = __atomic_load_n(&clock->parked_cfg, __ATOMIC_RELAXED);
+		snapshot->cached_rate = __atomic_load_n(&clock->cached_rate, __ATOMIC_RELAXED);
+		snapshot->parked = __atomic_load_n(&clock->parked, __ATOMIC_RELAXED);
+		snapshot->parked_valid = __atomic_load_n(&clock->parked_valid, __ATOMIC_RELAXED);
+		return;
+	}
+}
+
+static void qcom_gdsc_report(qcom_gcc_domain *gdsc,
+			     const struct qcom_gdsc_snapshot *snapshot)
+{
+	const struct qcom_gcc_gdsc_observation *layout = snapshot->layout;
+
+	if (!layout)
+		return;
+	if (snapshot->layout_error) {
+		dev_warn(gdsc->owner->dev, "%s pre-rollback observation layout invalid: %d",
+			 gdsc->desc->name, snapshot->layout_error);
+		return;
+	}
+	for (unsigned int n = 0; n < layout->num_regs; n++)
+		dev_warn(gdsc->owner->dev, "%s pre-rollback %s %#x (read %d)",
+			 gdsc->desc->name, layout->regs[n].name,
+			 snapshot->values[n], snapshot->errors[n]);
+	if (layout->cache_clock >= 0)
+		dev_warn(gdsc->owner->dev,
+			 "%s pre-rollback clock %d cache %d: parked %u valid %u CFG %#x rate %u",
+			 gdsc->desc->name, layout->cache_clock, snapshot->cache_error,
+			 snapshot->parked, snapshot->parked_valid,
+			 snapshot->parked_cfg, snapshot->cached_rate);
+}
+
 static int qcom_gdsc_logic(qcom_gcc_domain*gdsc,bool on){
 	const qcom_gcc_gdsc_desc*desc=gdsc->desc;
 	uint32_t collapse_reg,collapse_mask,collapse_old;
@@ -103,9 +185,38 @@ static int qcom_gdsc_logic(qcom_gcc_domain*gdsc,bool on){
 	if(!on&&gdsc->supply&&(r=qcom_gdsc_supply_disable(gdsc))!=0)goto restore_collapse;
 	return 0;
 restore_collapse:
-	cleanup=qcom_gcc_update(gdsc->owner,desc->bank,collapse_reg,collapse_mask,collapse_old);
-	if(!cleanup)cleanup=qcom_gdsc_wait(gdsc,!on);
-	if(cleanup)dev_warn(gdsc->owner->dev,"%s failed to restore collapse state: %s",desc->name,strerror(cleanup));
+	{
+		uintptr_t trace_base;
+		size_t trace_size;
+		uint32_t failed_gdscr = 0, failed_cfg = 0;
+		int gdscr_read = ENOTSUP, cfg_read = ENOTSUP;
+		struct qcom_gdsc_snapshot snapshot = { 0 };
+		bool report = boot_trace_get_range(&trace_base, &trace_size);
+
+		if (report) {
+			gdscr_read = qcom_gcc_read(gdsc->owner, desc->bank,
+						 desc->gdscr, &failed_gdscr);
+			if (desc->flags & QCOM_GDSC_POLL_CFG)
+				cfg_read = qcom_gcc_read(gdsc->owner, desc->bank,
+						       desc->gdscr + QCOM_GDSC_CFG_OFFSET,
+						       &failed_cfg);
+			qcom_gdsc_capture(gdsc, &snapshot);
+		}
+		cleanup = qcom_gcc_update(gdsc->owner, desc->bank,
+					  collapse_reg, collapse_mask, collapse_old);
+		if (!cleanup)
+			cleanup = qcom_gdsc_wait(gdsc, !on);
+		if (cleanup)
+			dev_warn(gdsc->owner->dev, "%s failed to restore collapse state: %s",
+				 desc->name, strerror(cleanup));
+		if (report)
+			dev_warn(gdsc->owner->dev,
+				 "%s target %s failed: %d; pre-rollback GDSCR %#x (read %d), CFG %#x (read %d)",
+				 desc->name, on ? "on" : "off", r,
+				 failed_gdscr, gdscr_read, failed_cfg, cfg_read);
+		if (report)
+			qcom_gdsc_report(gdsc, &snapshot);
+	}
 disable_supply:
 	if(enabled_here)(void)qcom_gdsc_supply_disable(gdsc);
 	return r;
