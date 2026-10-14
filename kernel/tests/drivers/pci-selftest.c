@@ -20,6 +20,7 @@
 #include<kernel/pci/pci.h>
 #include"../../drivers/pci/pci-internal.h"
 #include"../../drivers/pci/brcmstb/brcmstb-pcie.h"
+#include "pci-selftest.h"
 
 #define TEST_PCIIOC_CONTROLLER ('P'<<24|'C'<<16|'I'<<8)
 
@@ -307,6 +308,10 @@ static int pci_selftest(void){
 	}
 	if(brcmstb_pcie_selftest()!=0){
 		log_error("FAIL: BCM2711 PCIe controller logic");
+		failed++;
+	}
+	if (pci_rrs_selftest() != 0) {
+		log_error("FAIL: PCI RRS visibility and vendor retry");
 		failed++;
 	}
 	if(failed)log_error("PCI self-test: %d failures",failed);

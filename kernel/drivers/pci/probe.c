@@ -45,6 +45,8 @@ enum pci_enum_phase {
 	PCI_ENUM_BRIDGE_SCAN,
 	PCI_ENUM_ROOT_DONE,
 	PCI_ENUM_SLOT_HEADER,
+	PCI_ENUM_RRS_CONFIG,
+	PCI_ENUM_RRS_RESULT,
 };
 
 struct pci_enum_event {
@@ -202,14 +204,22 @@ static pci_bus*new_bus(
 }
 
 static bool read_vendor(pci_bus*bus,uint8_t devfn,uint16_t*vendor){
+	struct pci_vendor_retry retry;
 	uint32_t value=0xffffffff;
 	int r = pci_bus_read_config(bus, devfn, PCI_VENDOR_ID, 4, &value);
+	bool rrs = (value & 0xffffU) == 1U;
 
 	pci_enum_record(bus, devfn, PCI_ENUM_VENDOR, r, value, 0);
 	if (r)
 		return false;
+	r = pci_wait_vendor_id(bus, devfn, &value, PCI_VENDOR_RETRY_MAX_MS, &retry);
+	if (rrs)
+		pci_enum_record(bus, devfn, PCI_ENUM_RRS_RESULT, r, value,
+				(retry.attempts << 16) | retry.waited_ms);
+	if (r)
+		return false;
 	*vendor=value&0xffff;
-	return *vendor!=0xffff&&*vendor!=0;
+	return true;
 }
 
 static void add_to_bus(pci_bus*bus,pci_dev*dev){
@@ -273,6 +283,11 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 	dev->pcie_cap=pci_find_capability(dev,PCI_CAP_ID_EXP);
 	dev->cfg_size=bus->domain->host->cfg_size?:
 		(dev->pcie_cap?PCI_CFG_SPACE_EXP_SIZE:PCI_CFG_SPACE_SIZE);
+	int rrs_error = pci_enable_rrs_sv(dev);
+
+	if (rrs_error)
+		pci_enum_record(bus, devfn, PCI_ENUM_RRS_CONFIG, rrs_error,
+				dev->pcie_cap, 0);
 	phase = PCI_ENUM_SETUP_BARS;
 	r = pci_probe_bars(dev);
 	if (r)

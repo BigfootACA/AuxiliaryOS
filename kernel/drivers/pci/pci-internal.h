@@ -4,6 +4,17 @@
 
 #include<kernel/pci/pci.h>
 
+#define PCI_VENDOR_RETRY_MAX_MS 60000U
+
+struct pci_vendor_retry {
+	unsigned int attempts;
+	unsigned int waited_ms;
+};
+
+int pci_enable_rrs_sv(pci_dev *dev);
+int pci_wait_vendor_id(pci_bus *bus, uint8_t devfn, uint32_t *id,
+			unsigned int timeout_ms, struct pci_vendor_retry *retry);
+
 extern int pci_scan_host(pci_host_bridge*host);
 extern int pci_scan_cleanup(pci_host_bridge*host);
 extern int pci_probe_bars(pci_dev*dev);

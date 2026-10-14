@@ -69,6 +69,14 @@ struct device;
 #define PCI_EXP_DEVSTA             0x0a
 #define PCI_EXP_DEVSTA_TRPND        0x0020
 
+#define PCI_EXP_FLAGS               0x02
+#define PCI_EXP_FLAGS_TYPE          0x00f0
+#define PCI_EXP_TYPE_ROOT_PORT      0x4
+#define PCI_EXP_RTCTL               0x1c
+#define PCI_EXP_RTCTL_RRS_SVE        0x0010
+#define PCI_EXP_RTCAP               0x1e
+#define PCI_EXP_RTCAP_RRS_SV         0x0001
+
 #define PCI_RESOURCE_IO            (1U<<0)
 #define PCI_RESOURCE_MEM           (1U<<1)
 #define PCI_RESOURCE_PREFETCH      (1U<<2)
