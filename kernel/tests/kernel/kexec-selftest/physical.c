@@ -291,7 +291,7 @@ static int kexec_physical_selftest(void){
 		memset(source,KEXEC_PROBE_MARKER,sizeof(bytes));
 		for(size_t i=0;i<plan->segment_count;i++)mm_pinned_unref(plan->segments[i].memory);
 		probe->destination+=PAGE_SIZE;
-		plan->segments[0]=(kexec_segment){
+		plan->segments[0]=(kexec_staged_segment){
 			.memory=mm_pinned_ref(destination),
 			.target=probe->destination,
 			.size=3*PAGE_SIZE,

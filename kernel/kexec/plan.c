@@ -16,7 +16,9 @@ bool kexec_ranges_overlap(uint64_t a,size_t a_size,uint64_t b,size_t b_size){
 
 kexec_plan*kexec_plan_create(const kexec_target*target){
 	if(
-		!target||(target->kind!=KEXEC_ENTRY_ARM64_IMAGE&&target->kind!=KEXEC_ENTRY_ARM64_CONTINUATION)||
+		!target||(
+			target->kind!=KEXEC_ENTRY_ARM64_IMAGE&&target->kind!=KEXEC_ENTRY_ARM64_CONTINUATION&&target->kind!=KEXEC_ENTRY_ARM64_RAW
+		)||
 		(target->level!=KEXEC_LEVEL_EL1&&target->level!=KEXEC_LEVEL_EL2)
 	)EPRET(EINVAL);
 	kexec_plan*plan=zalloc(sizeof(*plan));

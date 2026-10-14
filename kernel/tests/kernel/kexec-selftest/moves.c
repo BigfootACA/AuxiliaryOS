@@ -29,13 +29,13 @@ static void dependency_test(bool cycle,bool downstream){
 	if(downstream){
 		/* All destinations are disjoint and page aligned. The first source has
 		 * no incoming dependency, although its destination is blocked by a cycle. */
-		fixture.plan->segments[0]=(kexec_segment){mm_pinned_ref(d),mm_pinned_phys(b)+PAGE_SIZE,PAGE_SIZE,permissions};
-		fixture.plan->segments[1]=(kexec_segment){mm_pinned_ref(b),mm_pinned_phys(c),2*PAGE_SIZE,permissions};
-		fixture.plan->segments[2]=(kexec_segment){mm_pinned_ref(c),mm_pinned_phys(b),PAGE_SIZE,permissions};
+		fixture.plan->segments[0]=(kexec_staged_segment){mm_pinned_ref(d),mm_pinned_phys(b)+PAGE_SIZE,PAGE_SIZE,permissions};
+		fixture.plan->segments[1]=(kexec_staged_segment){mm_pinned_ref(b),mm_pinned_phys(c),2*PAGE_SIZE,permissions};
+		fixture.plan->segments[2]=(kexec_staged_segment){mm_pinned_ref(c),mm_pinned_phys(b),PAGE_SIZE,permissions};
 		fixture.plan->segment_count=3;
 	}else{
-		fixture.plan->segments[0]=(kexec_segment){mm_pinned_ref(a),mm_pinned_phys(b),PAGE_SIZE,permissions};
-		fixture.plan->segments[1]=(kexec_segment){mm_pinned_ref(b),mm_pinned_phys(cycle?a:c),PAGE_SIZE,permissions};
+		fixture.plan->segments[0]=(kexec_staged_segment){mm_pinned_ref(a),mm_pinned_phys(b),PAGE_SIZE,permissions};
+		fixture.plan->segments[1]=(kexec_staged_segment){mm_pinned_ref(b),mm_pinned_phys(cycle?a:c),PAGE_SIZE,permissions};
 		fixture.plan->segment_count=2;
 	}
 	kexec_test_backend backend={0};

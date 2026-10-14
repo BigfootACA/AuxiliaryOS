@@ -1,0 +1,169 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#define TAG "kexec-native-test"
+#include"../../kexec/kexec-private.h"
+#include<kernel/tests/selftest.h>
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+typedef struct reader_context{
+	unsigned calls;
+	unsigned fail_call;
+}reader_context;
+
+static int pattern_reader(void*context,size_t offset,void*buffer,size_t size){
+	reader_context*reader=context;
+	if(++reader->calls==reader->fail_call)return EIO;
+	for(size_t index=0;index<size;index++)((uint8_t*)buffer)[index]=(uint8_t)(offset+index);
+	return 0;
+}
+
+static int prepare(kexec_plan*plan,void*context){
+	(void)context;
+	size_t count=0;
+	return kexec_plan_moves(plan,&count)&&count?0:EIO;
+}
+
+static int quiesce(kexec_plan*plan,void*context){
+	(void)plan;
+	(void)context;
+	return 0;
+}
+
+static void release(kexec_plan*plan,void*context){
+	(void)plan;
+	(void)context;
+}
+
+static void commit(kexec_plan*plan,void*context){
+	(void)plan;
+	(void)context;
+	panic("native core test committed its mock backend");
+}
+
+static const kexec_backend_ops mock_backend={
+	.name="native-core-test",
+	.capabilities=KEXEC_BACKEND_ARM64_RAW|KEXEC_BACKEND_EL1|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
+		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
+	.prepare=prepare,
+	.quiesce=quiesce,
+	.rollback=release,
+	.release=release,
+	.commit=commit,
+};
+
+static void stream_and_entry(void){
+	mm_pinned_region*destination=mm_pinned_alloc(2);
+	kexec_plan*plan=NULL;
+	if(!check(destination!=NULL,"retain a real destination fixture"))return;
+	kexec_target target={.kind=KEXEC_ENTRY_ARM64_RAW,.level=KEXEC_LEVEL_EL1,.pc=mm_pinned_phys(destination)};
+	plan=kexec_plan_create(&target);
+	if(!check(plan!=NULL,"create a distinct raw ARM64 entry"))goto done;
+	const uint8_t prefix[]={0x5a,0x31,0x42,0x63};
+	if(!check(!kexec_plan_stage(plan,target.pc,prefix,sizeof(prefix),PAGE_SIZE,KEXEC_MEMORY_READ|KEXEC_MEMORY_EXECUTE),"snapshot the entry prefix"))goto done;
+	reader_context reader={.fail_call=2};
+	int error=kexec_plan_stage_read(
+		plan,target.pc+PAGE_SIZE,pattern_reader,&reader,3*PAGE_SIZE-17,3*PAGE_SIZE,KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE
+	);
+	check(error==EIO&&reader.calls==2,"a later streaming read propagates its concrete error");
+	check(plan->segment_count==1&&plan->staged_bytes==PAGE_SIZE,"a failed stream rolls back every new segment and its byte accounting");
+	check(!memcmp(mm_pinned_data(plan->segments[0].memory),prefix,sizeof(prefix)),"a failed stream preserves earlier staged contents");
+	reader=(reader_context){0};
+	error=kexec_plan_stage_read(
+		plan,target.pc+PAGE_SIZE,pattern_reader,&reader,3*PAGE_SIZE-17,3*PAGE_SIZE,KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE
+	);
+	if(!check(!error&&plan->staged_bytes==4*PAGE_SIZE,"the same destination can be retried after streaming failure"))goto done;
+	bool matching=true;
+	for(size_t index=1;index<plan->segment_count;index++){
+		kexec_staged_segment*segment=plan->segments+index;
+		const uint8_t*bytes=mm_pinned_data(segment->memory);
+		size_t offset=(size_t)(segment->target-target.pc-PAGE_SIZE);
+		for(size_t at=0;at<segment->size;at++){
+			uint8_t expected=offset+at<3*PAGE_SIZE-17?(uint8_t)(offset+at):0;
+			if(bytes[at]!=expected)matching=false;
+		}
+	}
+	check(matching,"stream offsets and the final zero-filled BSS tail are exact");
+	check(!kexec_target_validate(plan),"raw entry accepts zero x0 without a fabricated DTB");
+	plan->target.kind=KEXEC_ENTRY_ARM64_IMAGE;
+	check(kexec_target_validate(plan)==EINVAL,"Image entry still requires its actual DTB");
+	plan->target.kind=KEXEC_ENTRY_ARM64_RAW;
+	plan->target.registers[0]=1;
+	check(kexec_target_validate(plan)==EINVAL,"raw Linux entry refuses an unexpected register argument");
+	plan->target.registers[0]=0;
+	plan->target.translated=true;
+	check(kexec_target_validate(plan)==EINVAL,"raw entry cannot borrow a translated continuation regime");
+	plan->target.translated=false;
+	kexec_backend_ops missing=mock_backend;
+	missing.capabilities&=~KEXEC_BACKEND_ARM64_RAW;
+	check(kexec_plan_prepare(plan,&missing,NULL)==ENOTSUP,"a continuation backend cannot silently accept a raw entry");
+	check(!kexec_plan_prepare(plan,&mock_backend,NULL),"a declared raw backend can prepare the independent relocation list");
+done:
+	if(plan)check(!kexec_plan_destroy(plan),"cancel and release the staged raw test plan");
+	mm_pinned_unref(destination);
+}
+
+static void large_stage(void){
+	const size_t length=129U*1024U*1024U;
+	if(mm_get_heap_size()<4*length)return;
+	memory_map range;
+	bool found=false;
+	for(size_t index=0;mm_get_phy_map_item(&range,MEM_HEAP,index);index++){
+		if(range.size>=length){
+			found=true;
+			break;
+		}
+	}
+	if(!found)return;
+	kexec_target target={.kind=KEXEC_ENTRY_ARM64_RAW,.level=KEXEC_LEVEL_EL1,.pc=range.base};
+	kexec_plan*plan=kexec_plan_create(&target);
+	if(!check(plan!=NULL,"prepare an image larger than the former fixed128MiB budget"))return;
+	int error=kexec_plan_stage_read(plan,range.base,NULL,NULL,0,length,KEXEC_MEMORY_READ|KEXEC_MEMORY_EXECUTE);
+	if(check(!error,"real RAM budgeting permits a129MiB zero-filled image on a sufficiently large guest")){
+		bool zero=true;
+		for(size_t index=0;index<plan->segment_count;index++){
+			kexec_staged_segment*segment=plan->segments+index;
+			const uint8_t*data=mm_pinned_data(segment->memory);
+			if(data[0]||data[segment->size-1])zero=false;
+		}
+		check(zero&&plan->staged_bytes==length,"large-image source pages retain zeroed data and complete accounting");
+	}
+	check(!kexec_plan_destroy(plan),"large-image staging can be unloaded before any hardware transition");
+}
+
+static void control_exclusion(void){
+	memory_map range;
+	if(!mm_get_phy_map_item(&range,MEM_HEAP,0)||range.size<8*SIZE_1MB)return;
+	kexec_target target={.kind=KEXEC_ENTRY_ARM64_RAW,.level=KEXEC_LEVEL_EL1,.pc=range.base};
+	kexec_plan*plan=kexec_plan_create(&target);
+	if(!check(plan!=NULL,"prepare target exclusions for a physical control island"))return;
+	size_t excluded=round_down((size_t)(range.size/2),PAGE_SIZE);
+	plan->segments[0]=(kexec_staged_segment){.target=range.base,.size=excluded};
+	plan->segment_count=1;
+	mm_pinned_region*memory=kexec_alloc_outside_targets(plan,4);
+	if(check(memory!=NULL,"allocate directly from RAM outside a large target interval")){
+		uint64_t address=mm_pinned_phys(memory);
+		check(address%(16*PAGE_SIZE)==0,"the physical control island retains its required alignment");
+		check(!kexec_ranges_overlap(address,mm_pinned_size(memory),range.base,excluded),"control bytes cannot be overwritten by the prepared target");
+	}
+	mm_pinned_unref(memory);
+	plan->segment_count=0;
+	check(!kexec_plan_destroy(plan),"release the control-exclusion fixture");
+}
+
+static int selftest(void){
+	passed=failed=0;
+	stream_and_entry();
+	large_stage();
+	control_exclusion();
+	log_info("native kexec core self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(kexec_native_core,"kexec-native-core","Raw entry, streamed snapshots and physical control exclusions",selftest,SELFTEST_DEFAULT);

@@ -18,8 +18,6 @@
 
 #define KEXEC_RESOURCE_INITIAL_CAPACITY 16U
 #define KEXEC_SEGMENT_LIMIT 128U
-#define KEXEC_STAGED_BYTES_LIMIT (128U*1024U*1024U)
-#define KEXEC_SAFE_ALLOCATION_ATTEMPTS 128U
 
 typedef struct kexec_resource{
 	mm_pinned_region*memory;
@@ -28,12 +26,12 @@ typedef struct kexec_resource{
 	uint32_t permissions;
 }kexec_resource;
 
-typedef struct kexec_segment{
+typedef struct kexec_staged_segment{
 	mm_pinned_region*memory;
 	uint64_t target;
 	size_t size;
 	uint32_t permissions;
-}kexec_segment;
+}kexec_staged_segment;
 
 struct kexec_plan{
 	mutex lock;
@@ -43,7 +41,7 @@ struct kexec_plan{
 	size_t resource_count;
 	size_t resource_capacity;
 	size_t preserved_bytes;
-	kexec_segment segments[KEXEC_SEGMENT_LIMIT];
+	kexec_staged_segment segments[KEXEC_SEGMENT_LIMIT];
 	size_t segment_count;
 	size_t staged_bytes;
 	kexec_move moves[KEXEC_SEGMENT_LIMIT];

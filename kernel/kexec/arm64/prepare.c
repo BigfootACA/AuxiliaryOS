@@ -117,7 +117,7 @@ noreturn void kexec_arm64_enter(kexec_arm64_handoff*handoff){
 		cache_wb_data(mm_pinned_data(r->memory)+r->offset,r->size);
 	}
 	for(size_t i=0;i<plan->segment_count;i++){
-		kexec_segment*s=plan->segments+i;
+		kexec_staged_segment*s=plan->segments+i;
 		cache_wb_data(mm_pinned_data(s->memory),s->size);
 	}
 	cache_wb_data(mm_pinned_data(handoff->memory),KEXEC_ARM64_MEMORY_SIZE);

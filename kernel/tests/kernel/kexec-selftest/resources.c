@@ -121,7 +121,7 @@ void kexec_test_resources(void){
 	size_t resident=0;
 	bool snapshot=true,zeros=true;
 	for(size_t i=0;i<fixture.plan->segment_count;i++){
-		kexec_segment*s=fixture.plan->segments+i;
+		kexec_staged_segment*s=fixture.plan->segments+i;
 		const uint8_t*bytes=mm_pinned_data(s->memory);
 		resident+=mm_pinned_size(s->memory);
 		for(size_t j=0;j<s->size;j++){

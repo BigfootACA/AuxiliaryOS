@@ -14,6 +14,7 @@ typedef struct kexec_plan kexec_plan;
 typedef enum kexec_entry_kind{
 	KEXEC_ENTRY_ARM64_IMAGE,
 	KEXEC_ENTRY_ARM64_CONTINUATION,
+	KEXEC_ENTRY_ARM64_RAW,
 }kexec_entry_kind;
 
 typedef enum kexec_execution_level{
@@ -48,6 +49,7 @@ typedef enum kexec_backend_capability{
 	KEXEC_BACKEND_STOP_IRQS=0x80,
 	KEXEC_BACKEND_MMU_OFF=0x100,
 	KEXEC_BACKEND_ARM64_MMU=0x200,
+	KEXEC_BACKEND_ARM64_RAW=0x400,
 }kexec_backend_capability;
 
 /* Resources are physical. A translated continuation supplies authorized
@@ -73,6 +75,8 @@ typedef struct kexec_move{
 	size_t size;
 }kexec_move;
 
+typedef int(*kexec_source_reader)(void*context,size_t offset,void*buffer,size_t length);
+
 /* All reversible callbacks run with scheduling/IRQs available, without core
  * locks. prepare allocates resources only; release handles partial prepare.
  * rollback undoes partial or successful quiesce before release frees resources.
@@ -97,6 +101,13 @@ extern int kexec_plan_preserve(kexec_plan*plan,struct mm_pinned_region*memory,si
 /* The caller's source is snapshotted immediately. Targets may replace old
  * kernel RAM, but must be disjoint from each other and retained resources. */
 extern int kexec_plan_stage(kexec_plan*plan,uint64_t destination,const void*data,size_t size,size_t memory_size,uint32_t permissions);
+/* Snapshot from a bounded reader without a second whole-image allocation.
+ * The callback may sleep, returns a positive errno, and is never retained. */
+extern int kexec_plan_stage_read(
+	kexec_plan*plan,uint64_t destination,kexec_source_reader reader,void*context,
+	size_t size,size_t memory_size,uint32_t permissions
+);
+extern size_t kexec_plan_staging_limit(void);
 extern int kexec_plan_prepare(kexec_plan*plan,const kexec_backend_ops*backend,void*context);
 extern int kexec_plan_quiesce(kexec_plan*plan);
 extern int kexec_plan_cancel(kexec_plan*plan);

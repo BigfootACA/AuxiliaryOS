@@ -3,17 +3,17 @@
 #include"kexec-private.h"
 
 static bool safe_to_copy(const kexec_plan*plan,size_t index,const bool*copied){
-	const kexec_segment*segment=plan->segments+index;
+	const kexec_staged_segment*segment=plan->segments+index;
 	for(size_t i=0;i<plan->segment_count;i++){
 		if(i==index||copied[i])continue;
-		const kexec_segment*other=plan->segments+i;
+		const kexec_staged_segment*other=plan->segments+i;
 		if(kexec_ranges_overlap(segment->target,segment->size,mm_pinned_phys(other->memory),other->size))return false;
 	}
 	return true;
 }
 
 static int break_cycle(kexec_plan*plan,size_t index){
-	kexec_segment*segment=plan->segments+index;
+	kexec_staged_segment*segment=plan->segments+index;
 	unsigned order=0;
 	while(((size_t)PAGE_SIZE<<order)<segment->size)order++;
 	mm_pinned_region*replacement=kexec_alloc_outside_targets(plan,order);
@@ -31,7 +31,7 @@ int kexec_moves_build(kexec_plan*plan){
 		bool progress=false;
 		for(size_t i=0;i<plan->segment_count;i++){
 			if(copied[i]||!safe_to_copy(plan,i,copied))continue;
-			kexec_segment*s=plan->segments+i;
+			kexec_staged_segment*s=plan->segments+i;
 			plan->moves[plan->move_count++]=(kexec_move){mm_pinned_phys(s->memory),s->target,s->size};
 			copied[i]=true;
 			progress=true;
@@ -42,10 +42,10 @@ int kexec_moves_build(kexec_plan*plan){
 		size_t index=plan->segment_count;
 		for(size_t i=0;index==plan->segment_count&&i<plan->segment_count;i++){
 			if(copied[i])continue;
-			const kexec_segment*source=plan->segments+i;
+			const kexec_staged_segment*source=plan->segments+i;
 			for(size_t j=0;j<plan->segment_count;j++){
 				if(i==j||copied[j])continue;
-				const kexec_segment*destination=plan->segments+j;
+				const kexec_staged_segment*destination=plan->segments+j;
 				if(kexec_ranges_overlap(mm_pinned_phys(source->memory),source->size,destination->target,destination->size)){
 					index=i;
 					break;

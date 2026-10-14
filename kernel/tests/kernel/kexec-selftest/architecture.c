@@ -59,7 +59,7 @@ static void unavailable_control_test(void){
 	for(size_t i=0;mm_get_phy_map_item(&range,MEM_UNKNOWN,i);i++){
 		if(range.type!=MEM_KERNEL&&range.type!=MEM_HEAP&&range.type!=MEM_AVAILABLE)continue;
 		if(blocked->segment_count==KEXEC_SEGMENT_LIMIT)break;
-		blocked->segments[blocked->segment_count++]=(kexec_segment){.target=range.base,.size=range.size};
+		blocked->segments[blocked->segment_count++]=(kexec_staged_segment){.target=range.base,.size=range.size};
 	}
 	mm_pinned_region*memory=kexec_alloc_outside_targets(blocked,0);
 	kexec_check(!memory&&errno==ENOMEM,"refuse relocation control memory when every RAM bank would be overwritten");
