@@ -128,12 +128,15 @@ static void reset_waiters(void){
 static bool wait_for_waiters(unsigned*value,unsigned wanted,uint64_t timeout_ms){
 	uint64_t deadline=timer_read_milliseconds()+timeout_ms;
 	unsigned current;
+	uint64_t now;
 	for(;;){
+		now = timer_read_milliseconds();
 		spinlock_lock(&waiter_lock);
 		current=*value;
 		spinlock_unlock(&waiter_lock);
 		if(current>=wanted)return true;
-		if(timer_read_milliseconds()>=deadline)return false;
+		if (now >= deadline)
+			return false;
 		task_msleep(1);
 	}
 }
@@ -154,6 +157,15 @@ static volatile bool spinner_stop=false;
 static int worker_spinner(void*arg){
 	(void)arg;
 	while(!spinner_stop)task_yield();
+	return 0;
+}
+
+static int worker_detached_exit(void *arg)
+{
+	(void)arg;
+	/* Console latency must not consume the bounded exit check. */
+	task_yield();
+	task_msleep(1);
 	return 0;
 }
 
@@ -266,7 +278,7 @@ static int sched_self_test(void){
 	 * 11. a detached task cleans itself up. Nothing may join it afterwards,
 	 * and the scheduler has to be empty again once it has run.
 	 */
-	t=task_create_kernel_ex("detached",worker_yield,(void*)(intptr_t)5,16,false);
+	t = task_create_kernel_ex("detached", worker_detached_exit, NULL, 16, false);
 	check(t!=NULL,"create a task to detach");
 	tracked=t?task_get_pid(t):-1;
 	if(t){
