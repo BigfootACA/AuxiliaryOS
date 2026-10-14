@@ -195,6 +195,7 @@ static int handoff_selftest(void){
 	binding_test();
 	handoff_migration_timeout_test();
 	freeze_test();
+	handoff_stopped_test();
 	owner_exit_test();
 	log_info("scheduler handoff self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

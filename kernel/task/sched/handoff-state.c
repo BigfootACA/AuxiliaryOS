@@ -24,6 +24,9 @@ bool sched_handoff_tasks_ready_locked(sched_handoff*handoff){
 			return false;
 		}
 		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+		/* Job control stopped this task at the signal-return boundary. Its
+		 * saved context is already off CPU; keep the stop across rollback. */
+		if(t->state==TASK_STOPPED&&t->queue_kind==TASK_QUEUE_NONE&&list_queue_empty(&t->wait_entries))t->handoff_frozen=true;
 		if(!t->handoff_frozen){
 			handoff->blocking_task=t->pid;
 			handoff->blocking_reason=SCHED_HANDOFF_BLOCK_UNFROZEN;

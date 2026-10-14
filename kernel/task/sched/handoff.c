@@ -40,6 +40,7 @@ void sched_handoff_cancel_locked(sched_handoff*handoff,int error){
 			container_val(t,l,task,all);
 			if(!t->handoff_frozen)continue;
 			t->handoff_frozen=false;
+			if(t->state==TASK_STOPPED)continue;
 			wait_queue_remove_task_locked(t);
 			sched_enqueue_locked(t);
 		}while((l=list_next(l)));

@@ -188,7 +188,12 @@ void sched_enqueue_locked(task*t){
 	// the idle task is never queued, it is only used as a fallback
 	if(unlikely(t->is_idle))return;
 	if(unlikely(t->state==TASK_ZOMBIE||t->state==TASK_DEAD))return;
-	if(unlikely(t->handoff_frozen))return;
+	if(unlikely(t->handoff_frozen)){
+		/* SIGCONT/SIGKILL may release a job-control stop, but only rollback
+		 * may publish its saved context on a runnable queue. */
+		if(t->state==TASK_STOPPED)t->state=TASK_READY;
+		return;
+	}
 	sched_timed_remove_locked(t);
 	t->wake_at=0;
 	/* A reclaimer owns the address space; remember the wake for its release. */
