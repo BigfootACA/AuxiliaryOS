@@ -44,7 +44,6 @@
 #define QCOM_ICC_MAX_LINKS 128U
 #define QCOM_ICC_MAX_BCMS 64U
 #define QCOM_ICC_MAX_BCM_PER_NODE 3U
-#define QCOM_ICC_MAX_VCD 10U
 
 typedef struct bcm_voter bcm_voter;
 typedef struct qcom_icc_bcm qcom_icc_bcm;
