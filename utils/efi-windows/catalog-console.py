@@ -106,12 +106,14 @@ def run():
                         phase = "boot"
                 if phase != "boot":
                     continue
-                returned = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x([0-9a-f]+) valid=\d+ exit=-?\d+\r?\n", pending)
+                returned = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x([0-9a-f]+) valid=([01]) exit=-?\d+\r?\n", pending)
                 if returned:
+                    status = int(returned[1], 16)
+                    valid = returned[2] == b"1"
                     print("RETURNED: " + returned[0].decode().strip(), flush=True)
                     if args.stop_desktop:
                         send("killall -CONT desktop-session")
-                    return 0 if int(returned[1], 16) == 0 else 1
+                    return 0 if valid and status == 0 else 1
                 if not pressed:
                     running = qmp(directory, "query-status")["running"]
                     now = time.monotonic()
