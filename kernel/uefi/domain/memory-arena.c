@@ -107,6 +107,7 @@ efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,
 		arena->chunks[i]=page_to_virt(record_page);
 		memzero(arena->chunks[i],PAGE_SIZE);
 	}
+	if(mm_map_pinned(domain->mm,mm_pinned_phys(memory),memory,0,mm_pinned_size(memory),VM_READ|VM_WRITE|VM_EXEC))goto fail;
 	efi_inventory_lock();
 	list*l=list_first(domain->arenas);
 	uintn_t physical=mm_pinned_phys(arena->memory);
@@ -129,7 +130,8 @@ void efi_arenas_discard_empty_locked(efi_domain*domain){
 	for(list*l=list_first(domain->arenas);l;l=next){
 		next=list_next(l);
 		container_val(arena,l,efi_memory_arena,node);
-		if(arena->free_pages!=arena->pages)continue;
+		if(arena->retained||arena->free_pages!=arena->pages)continue;
+		(void)mm_unmap_area(domain->mm,mm_pinned_phys(arena->memory),mm_pinned_size(arena->memory));
 		efi_inventory_lock();
 		list_obj_strip(&domain->arenas,&arena->node);
 		efi_inventory_unlock();
@@ -140,18 +142,17 @@ void efi_arenas_discard_empty_locked(efi_domain*domain){
 }
 
 int efi_arenas_revoke_locked(efi_domain*domain){
-	for(list*l=list_first(domain->arenas);l;l=list_next(l)){
-		container_val(arena,l,efi_memory_arena,node);
+	while(domain->arenas){
+		container_val(arena,list_first(domain->arenas),efi_memory_arena,node);
 		int r=mm_unmap_area(domain->mm,mm_pinned_phys(arena->memory),mm_pinned_size(arena->memory));
 		if(r)return r;
-		efi_arena_view view;
-		efi_arena_extra(domain,arena,&view);
 		efi_inventory_lock();
-		for(size_t i=0;i<arena->pages;i++)*efi_arena_record(&view,i)=(efi_page_record){0};
+		list_obj_strip(&domain->arenas,&arena->node);
 		efi_inventory_unlock();
-		arena->free_pages=arena->pages;
+		domain->arena_generation++;
+		efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
+		destroy_arena(arena);
 	}
-	efi_arenas_discard_empty_locked(domain);
 	return 0;
 }
 

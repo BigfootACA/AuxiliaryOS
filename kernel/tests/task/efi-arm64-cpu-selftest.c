@@ -183,8 +183,11 @@ static void unsupported_instruction_test(efi_domain*domain,efi_domain*other){
 	check(efi_domain_protect_owned(domain,code,1,efi_loader_code,VM_READ|VM_WRITE)==EFI_SUCCESS,"remove instruction execute permission");
 	uint32_t fetched=0;
 	check(efi_arm64_cpu_fetch_instruction(image,code,&fetched)==EFAULT,"current NX protection rejects instruction fetch despite readable backing");
-	check(efi_domain_free_owned(domain,code,1)==EFI_SUCCESS,"release the pinned instruction and revoke its cached alias");
-	check(efi_arm64_cpu_fetch_instruction(image,code,&fetched)==EFAULT,"the execution view cannot read released instructions");
+	uint32_t retained=0;
+	check(!mm_copy_from_user(domain->mm,&retained,code,sizeof(retained)),"capture the actual bytes before returning code to its arena");
+	check(efi_domain_free_owned(domain,code,1)==EFI_SUCCESS,"return the instruction allocation to conventional ownership");
+	check(!efi_arm64_cpu_fetch_instruction(image,code,&fetched)&&fetched==retained,
+		"conventional physical instruction storage remains available until its Runtime ends");
 	free(image);
 	if(foreign_allocated)check(efi_domain_free_owned(other,foreign,1)==EFI_SUCCESS,"release the independent instruction allocation");
 }
@@ -256,11 +259,16 @@ static void physical_element_tests(efi_domain*domain,uint64_t foreign){
 		);
 		efi_arm64_cpu_end(state);
 	}
-	check(efi_domain_free_owned(domain,address,2)==EFI_SUCCESS,"release physical transfer backing");
+	uint64_t retained=0;
+	check(!mm_copy_from_user(domain->mm,&retained,address,sizeof(retained)),"capture bytes before returning transfer backing to conventional ownership");
+	check(efi_domain_free_owned(domain,address,2)==EFI_SUCCESS,"return physical transfer backing to conventional ownership");
 	if(!efi_arm64_cpu_begin(domain,&state)){
-		check(efi_arm64_physical_elements(state,address,copied,8,8,0,false)==EFAULT,"batched transfer rejects revoked backing");
+		check(!efi_arm64_physical_elements(state,address,copied,8,8,0,false)&&copied[0]==retained,
+			"batched transfers retain access to conventional physical bytes");
 		bool exchanged=false;
-		check(efi_arm64_physical_compare_exchange(state,address,8,pattern,copied,&exchanged)==EFAULT,"physical atomics reject revoked backing");
+		uint64_t expected=retained,desired=retained;
+		check(!efi_arm64_physical_compare_exchange(state,address,8,&expected,&desired,&exchanged)&&exchanged,
+			"physical atomics remain valid on retained conventional memory");
 		efi_arm64_cpu_end(state);
 	}
 }
@@ -394,8 +402,8 @@ static void model_tests(void){
 	);
 	if(allocated)check(efi_domain_free_owned(domain,code,1)==EFI_SUCCESS,"release pending-handoff test code");
 	check(efi_domain_free_owned(domain,address,1)==EFI_SUCCESS,"release firmware data allocation");
-	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&(par&1)&&
-		((par>>1)&63U)==ARM64_STAGE1_TRANSLATION+3,"remove the identity leaf after freeing its allocation");
+	check(!efi_arm64_cpu_translate(domain,address,ARM64_STAGE1_READ,ARM64_STAGE1_EL1,&par)&&!(par&1)&&
+		(par&ARM64_STAGE1_PA_MASK&~(uint64_t)(PAGE_SIZE-1))==address,"retain the physical identity leaf after returning an allocation to conventional memory");
 	unsupported_instruction_test(domain,other);
 	physical_element_tests(domain,foreign_root);
 	firmware_call_tests(domain);
@@ -444,7 +452,10 @@ static void native(const char*path,bool fault){
 	task_put(pin);
 	(void)efi_domain_query(domain,&after);
 	if(fault)check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages,"unsafe MMU change releases the complete Runtime");
-	else check(after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages,"successful MMU probe releases its allocation and image");
+	else check(
+		after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"successful MMU probe releases its allocation and image"
+	);
 done:
 	(void)efi_domain_terminate(domain);
 	uint64_t deadline=timer_read_milliseconds()+3000;

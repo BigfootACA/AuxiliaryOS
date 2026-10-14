@@ -230,19 +230,22 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		return EFI_ABORTED;
 	}
 	if(*alias!=UINT64_C(0x123456789abcdef0))return EFI_DEVICE_ERROR;
-	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_RELEASED_BACKING){
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_RELEASED_BACKING||EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_UPPER_RELEASED_BACKING){
 		status=boot->free_pages(data,2);
 		if(status!=EFI_SUCCESS)return status;
-		(void)*alias;
-		return EFI_ABORTED;
+		volatile uint64_t*freed=EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_RELEASED_BACKING?alias:(void*)(uintn_t)ALIAS_UPPER_BASE;
+		if(*freed!=UINT64_C(0x123456789abcdef0))return EFI_DEVICE_ERROR;
+		if(boot->free_pages(data,2)!=EFI_NOT_FOUND)return EFI_DEVICE_ERROR;
+		efi_address reused=data;
+		status=boot->alloc_pages(allocate_address,efi_loader_data,2,&reused);
+		if(status!=EFI_SUCCESS||reused.uintn!=data.uintn||*freed)return EFI_DEVICE_ERROR;
+		physical[0]=UINT64_C(0x123456789abcdef0);
+		physical[ALIAS_PAGE_SIZE/sizeof(*physical)]=UINT64_C(0xfedcba9876543210);
+		if(*freed!=physical[0])return EFI_DEVICE_ERROR;
+		status=system->con_stdout->output_string(system->con_stdout,L"EFI freed conventional alias and exact reuse passed\r\n");
+		if(status!=EFI_SUCCESS)return status;
 	}
 	volatile uint64_t*upper=(void*)(uintn_t)ALIAS_UPPER_BASE;
-	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_UPPER_RELEASED_BACKING){
-		status=boot->free_pages(data,2);
-		if(status!=EFI_SUCCESS)return status;
-		(void)*upper;
-		return EFI_ABORTED;
-	}
 	if(*upper!=UINT64_C(0x123456789abcdef0))return EFI_DEVICE_ERROR;
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_UPPER_WRITE_DENIED){
 		*upper=0;

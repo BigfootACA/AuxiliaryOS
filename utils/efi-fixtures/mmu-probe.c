@@ -101,7 +101,9 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	status=system->boot_services->free_pages(page,1);
 	if(status!=EFI_SUCCESS)return status;
 	__asm__ volatile("at s1e1r, %0; isb"::"r"(page.uintn):"memory");
-	if(!(read_par()&1))return EFI_DEVICE_ERROR;
+	par=read_par();
+	if((par&1)||(par&UINT64_C(0x0000fffffffff000))!=page.uintn)return EFI_DEVICE_ERROR;
+	if(system->boot_services->free_pages(page,1)!=EFI_NOT_FOUND)return EFI_DEVICE_ERROR;
 	return system->con_stdout->output_string(system->con_stdout,L"EFI logical EL1 MMU and ownership probe passed\r\n");
 #endif
 }

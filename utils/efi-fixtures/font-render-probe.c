@@ -351,7 +351,11 @@ static efi_status string_id_test(void){
 		fonts,EFI_HII_DIRECT_TO_SCREEN|EFI_HII_OUT_FLAG_TRANSPARENT,L"AB",(void*)&information,&image,30,30,&rows,&count,columns_pool
 	);
 	gop->blt=original_blt;
-	REQUIRE(status==EFI_INVALID_PARAMETER&&!retired_columns&&rows==(void*)UINTN_MAX&&count==UINTN_MAX&&!callback_failed);
+	/* FreePool returns the callback's temporary buffer to conventional RAM;
+	 * after its scratch reuse finishes, the same physical output remains valid. */
+	REQUIRE(status==EFI_SUCCESS&&!retired_columns&&rows&&rows!=(void*)UINTN_MAX&&count==1&&!callback_failed);
+	REQUIRE(columns_pool[0]==columns[0]&&columns_pool[1]==columns[1]);
+	REQUIRE(boot->free_pool(rows)==EFI_SUCCESS&&boot->free_pool(columns_pool)==EFI_INVALID_PARAMETER);
 	return EFI_SUCCESS;
 }
 

@@ -71,6 +71,7 @@ static void exercise(metadata_case operation){
 	if(!check(held&&(operation!=METADATA_EFI||domain),"prepare isolated metadata pressure storage and Runtime"))goto done;
 	size_t count=0;
 	bool owned=false,released=false;
+	uintn_t retained=0;
 	/* Keep local IRQ consumers from replenishing the caches or taking the
 	 * selected frame. All allocations in this section are non-reclaiming;
 	 * the private EFI domain's uncontended mutex never needs to sleep. */
@@ -107,6 +108,7 @@ static void exercise(metadata_case operation){
 				efi_status status=efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,1,&address);
 				owned=status==EFI_SUCCESS&&address==target;
 				if(status==EFI_SUCCESS)owned=efi_domain_free_pages(domain,address,1)==EFI_SUCCESS&&owned;
+				if(owned)retained=target;
 				break;
 			}
 			default:break;
@@ -115,6 +117,11 @@ static void exercise(metadata_case operation){
 		released=p&&(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL));
 	}
 	irq_restore(irqs);
+	if(retained){
+		(void)efi_domain_destroy(domain);
+		page*p=phys_to_page(retained);
+		released=p&&(p->flags&(PAGE_FLAG_FREE|PAGE_FLAG_FREE_TAIL));
+	}
 	check(pressured&&target,"exhaust small-object caches and select the allocator's next free frame");
 	check(owned,"exact page acquisition precedes token, pinned-region and EFI arena metadata growth");
 	check(released,"release returns the requested frame without retaining metadata inside it");

@@ -94,7 +94,10 @@ static void native(const char*path,bool fault){
 	task_put(pin);
 	(void)efi_domain_query(domain,&after);
 	if(fault)check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages,"failed exception application reclaims the entire Runtime");
-	else check(after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages,"successful exception application releases its vectors stack and image");
+	else check(
+		after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"successful exception application releases its vectors stack and image"
+	);
 done:
 	(void)efi_domain_terminate(domain);
 	uint64_t deadline=timer_read_milliseconds()+3000;

@@ -37,8 +37,8 @@ static void large_allocations(efi_domain*domain,efi_domain*foreign){
 	check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,10,&hole)==EFI_SUCCESS&&hole==address+125*PAGE_SIZE,
 		"exact allocation reuses a hole in the extra arena");
 	check(efi_domain_free_pages(domain,address,ARENA_TEST_PAGES)==EFI_SUCCESS,"release a page range made from several allocations");
-	check(!efi_domain_query(domain,&after)&&after.pages==before.pages&&after.free_pages==before.free_pages,
-		"last allocation release discards the extra arena and restores accounting");
+	check(!efi_domain_query(domain,&after)&&after.pages>before.pages&&after.pages-after.free_pages==before.pages-before.free_pages,
+		"last allocation release returns the retained arena to conventional ownership");
 	if(check(efi_domain_allocate_pool(domain,efi_bs_data,ARENA_TEST_PAGES*PAGE_SIZE,&pool)==EFI_SUCCESS,"large pool uses chunked source records")){
 		size_t extent=0;
 		check(efi_domain_pool_extent(domain,pool,&extent)==EFI_SUCCESS&&extent==ARENA_TEST_PAGES*PAGE_SIZE,"large pool extent retains the exact allocation base");
@@ -95,11 +95,11 @@ static bool adjacent_arenas(efi_domain*domain,uintn_t*base){
 static void boundary_allocations(efi_domain*domain){
 	uintn_t base=0;
 	if(!check(adjacent_arenas(domain,&base),"claim adjacent independent physical arenas without reserving future metadata pages"))return;
-	check(efi_domain_free_pages(domain,base+2*PAGE_SIZE,4)==EFI_SUCCESS,"FreePages validates and removes a span over both arena backings");
+	check(efi_domain_free_pages(domain,base+2*PAGE_SIZE,4)==EFI_SUCCESS,"FreePages validates ownership over both arena backings");
 	uintn_t middle=base+2*PAGE_SIZE;
 	check(efi_domain_allocate_pages(domain,allocate_address,efi_loader_data,4,&middle)==EFI_SUCCESS&&middle==base+2*PAGE_SIZE,
 		"AllocateAddress stitches adjacent owned free spans");
-	check(efi_domain_free_pages(domain,base,8)==EFI_SUCCESS,"a combined release drains every stitched VMA and both arenas");
+	check(efi_domain_free_pages(domain,base,8)==EFI_SUCCESS,"a combined release returns both stitched arenas to conventional ownership");
 	if(!check(adjacent_arenas(domain,&base),"claim a second adjacent pair for exact-allocation rollback testing"))return;
 	check(efi_domain_free_pages(domain,base,4)==EFI_SUCCESS,"release only the prefix arena before rollback testing");
 	uintn_t first=base+4*PAGE_SIZE;
@@ -110,7 +110,7 @@ static void boundary_allocations(efi_domain*domain){
 		"a target crossing allocated pages fails after preparing its free prefix");
 	uint8_t value;
 	check(!efi_domain_query(domain,&after)&&before.pages==after.pages&&before.free_pages==after.free_pages&&
-		mm_copy_from_user(domain->mm,&value,middle,1)==EFAULT,"failed exact preparation removes its empty arena and exposes no mapping");
+		!mm_copy_from_user(domain->mm,&value,middle,1),"failed exact preparation preserves existing conventional storage and allocation accounting");
 	check(efi_domain_free_pages(domain,first,4)==EFI_SUCCESS,"rollback preserves the suffix allocation for its original owner");
 }
 

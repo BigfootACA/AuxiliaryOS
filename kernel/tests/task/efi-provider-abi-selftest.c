@@ -47,12 +47,18 @@ static void snapshot_test(efi_domain*a,efi_domain*b,uintn_t memory,uintn_t forei
 	);
 	address=memory+2*PAGE_SIZE-2*sizeof(*stack);
 	if(!check(!mm_copy_to_user(a->mm,address,stack,2*sizeof(*stack)),"prepare a stack ending at the last readable page byte"))return;
-	check(
-		efi_provider_capture_arguments(a->mm,ARGUMENT_TEST_GOP_COUNT,registers,address,output)==EFI_SUCCESS&&
-		output[EFI_PROVIDER_REGISTER_ARGUMENTS+1]==stack[1],
-		"exact stack footprint at a mapped page end needs no speculative following-page read"
-	);
-	check(rejected(a->mm,ARGUMENT_TEST_GOP_COUNT+1,registers,address),"an extra unmapped stack word rejects the whole snapshot without partial output");
+	mm_struct*bounded=mm_new();
+	if(check(bounded&&!mm_map_pinned(bounded,memory,a->memory,memory-mm_pinned_phys(a->memory),2*PAGE_SIZE,VM_READ),
+		"map a genuinely bounded two-page argument view")){
+		check(
+			efi_provider_capture_arguments(bounded,ARGUMENT_TEST_GOP_COUNT,registers,address,output)==EFI_SUCCESS&&
+			output[EFI_PROVIDER_REGISTER_ARGUMENTS+1]==stack[1],
+			"exact stack footprint at a mapped page end needs no speculative following-page read"
+		);
+		check(rejected(bounded,ARGUMENT_TEST_GOP_COUNT+1,registers,address),
+			"an extra unmapped stack word rejects the whole snapshot without partial output");
+	}
+	mm_unref(bounded);
 	check(
 		rejected(a->mm,ARGUMENT_TEST_GOP_COUNT,registers,address+sizeof(*stack)),
 		"misaligned AAPCS64 SP is rejected before reading stack arguments"

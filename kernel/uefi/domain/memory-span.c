@@ -58,10 +58,7 @@ efi_status efi_allocate_address_locked(efi_domain*domain,efi_memory_type type,si
 	}
 	if(status==EFI_SUCCESS)for(list*l=list_first(fragments);l;l=list_next(l)){
 		container_val(fragment,l,efi_allocation_fragment,node);
-		int r=mm_map_pinned(
-			domain->mm,fragment->address,fragment->view.memory,
-			fragment->first*PAGE_SIZE,fragment->pages*PAGE_SIZE,prot
-		);
+		int r=mm_protect_pinned(domain->mm,fragment->address,fragment->pages*PAGE_SIZE,prot);
 		if(r){
 			status=EFI_OUT_OF_RESOURCES;
 			break;
@@ -77,8 +74,8 @@ efi_status efi_allocate_address_locked(efi_domain*domain,efi_memory_type type,si
 		container_val(fragment,list_first(fragments),efi_allocation_fragment,node);
 		list_obj_strip(&fragments,&fragment->node);
 		if(status!=EFI_SUCCESS&&fragment->mapped){
-			(void)mm_unmap_pinned(domain->mm,fragment->address,fragment->pages*PAGE_SIZE);
-			efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
+			(void)mm_protect_pinned(domain->mm,fragment->address,fragment->pages*PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC);
+			efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_UPDATED);
 		}
 		mm_slab_free(fragment);
 	}

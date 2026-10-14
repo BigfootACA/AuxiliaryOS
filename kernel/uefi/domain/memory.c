@@ -49,7 +49,8 @@ void efi_allocation_publish_locked(
 	};
 	efi_inventory_unlock();
 	*view->free_pages-=pages;
-	efi_domain_memory_changed_locked(view->domain,EFI_MEMORY_MAPPING_ADDED);
+	if(view->extra)view->extra->retained=true;
+	efi_domain_memory_changed_locked(view->domain,EFI_MEMORY_MAPPING_UPDATED);
 }
 
 efi_status efi_allocate_locked(
@@ -84,7 +85,7 @@ efi_status efi_allocate_locked(
 		}
 	}
 	physical=mm_pinned_phys(view.memory)+first*PAGE_SIZE;
-	r=mm_map_pinned(domain->mm,physical,view.memory,first*PAGE_SIZE,pages*PAGE_SIZE,prot);
+	r=mm_protect_pinned(domain->mm,physical,pages*PAGE_SIZE,prot);
 	if(r){
 		efi_arenas_discard_empty_locked(domain);
 		return EFI_OUT_OF_RESOURCES;
@@ -157,21 +158,21 @@ static efi_status release_locked(efi_domain*domain,uintn_t address,size_t pages,
 		}
 		cursor=next;
 	}
-	/* Prepare splitting and validate every VMA before removing any mapping. */
-	if((r=mm_unmap_pinned(domain->mm,address,pages*PAGE_SIZE)))return EFI_OUT_OF_RESOURCES;
+	/* FreePages changes allocation ownership, not the existence of RAM.
+	 * Keep conventional physical contents and identity access until Runtime
+	 * destruction; firmware/loader table cleanup may still walk that storage. */
+	if((r=mm_protect_pinned(domain->mm,address,pages*PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC)))return EFI_OUT_OF_RESOURCES;
 	for(uintn_t cursor=address;cursor<end;){
 		(void)efi_arena_find_locked(domain,cursor,&view);
 		uintn_t base=mm_pinned_phys(view.memory),next=MIN(end,base+view.pages*PAGE_SIZE);
 		size_t offset=(cursor-base)/PAGE_SIZE,count=(next-cursor)/PAGE_SIZE;
-		memzero((uint8_t*)mm_pinned_data(view.memory)+offset*PAGE_SIZE,count*PAGE_SIZE);
 		efi_inventory_lock();
 		for(size_t i=0;i<count;i++)*efi_arena_record(&view,offset+i)=(efi_page_record){0};
 		efi_inventory_unlock();
 		*view.free_pages+=count;
 		cursor=next;
 	}
-	efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
-	efi_arenas_discard_empty_locked(domain);
+	efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_UPDATED);
 	return EFI_SUCCESS;
 }
 
@@ -274,17 +275,17 @@ efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pag
 			goto done;
 		}
 	}
+	if(mm_protect_pinned(domain->mm,address,pages*PAGE_SIZE,prot)){
+		status=EFI_OUT_OF_RESOURCES;
+		goto done;
+	}
+	efi_inventory_lock();
 	for(size_t i=0;i<pages;i++){
-		if(mm_protect_area(domain->mm,address+i*PAGE_SIZE,PAGE_SIZE,prot)){
-			status=EFI_OUT_OF_RESOURCES;
-			break;
-		}
-		efi_inventory_lock();
 		efi_arena_record(&view,first+i)->type=type;
 		efi_arena_record(&view,first+i)->prot=prot;
-		efi_inventory_unlock();
-		efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_REVOKED);
 	}
+	efi_inventory_unlock();
+	efi_domain_memory_changed_locked(domain,EFI_MEMORY_MAPPING_UPDATED);
 done:
 	mutex_unlock(&domain->lock);
 	return status;

@@ -75,6 +75,7 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
 	if(!(domain->mm=mm_new()))goto fail;
 	if(!(domain->memory=mm_pinned_alloc(reserve_order)))goto fail;
+	if(mm_map_pinned(domain->mm,mm_pinned_phys(domain->memory),domain->memory,0,mm_pinned_size(domain->memory),VM_READ|VM_WRITE|VM_EXEC))goto fail;
 	efi_inventory_add(domain);
 	spinlock_lock(&registry_lock);
 	domain->id=is_default?1:next_id++;

@@ -7,7 +7,11 @@
 #include<list.h>
 
 typedef enum efi_memory_change{
+	/* New physical ownership has no older aliases to retire. */
 	EFI_MEMORY_MAPPING_ADDED,
+	/* Allocation/protection changed inside retained physical ownership. */
+	EFI_MEMORY_MAPPING_UPDATED,
+	/* Physical ownership is leaving the Runtime; release derived pins too. */
 	EFI_MEMORY_MAPPING_REVOKED,
 }efi_memory_change;
 

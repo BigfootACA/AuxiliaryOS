@@ -11,9 +11,10 @@
 static const char architecture_key;
 
 static void memory_changed(efi_domain_attachment*attachment,efi_memory_change change){
-	if(change!=EFI_MEMORY_MAPPING_REVOKED)return;
+	if(change==EFI_MEMORY_MAPPING_ADDED)return;
 	efi_arm64_cpu_state*state=container_of(attachment,efi_arm64_cpu_state,attachment);
-	(void)efi_arm64_native_clear_locked(state);
+	if(change==EFI_MEMORY_MAPPING_UPDATED)(void)efi_arm64_native_invalidate_locked(state);
+	else (void)efi_arm64_native_clear_locked(state);
 }
 
 static void release(efi_domain_attachment*attachment){

@@ -37,8 +37,9 @@ static void native(const char*path,bool fault){
 	}
 	task_put(pin);
 	(void)efi_domain_query(domain,&after);
-	if(fault)check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages,"permission/foreign/released aliases reclaim the complete Runtime");
-	else check(after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages,"successful guest root restoration releases all explicit allocations");
+	if(fault)check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages,"permission/foreign aliases reclaim the complete Runtime");
+	else check(after.state==EFI_DOMAIN_LIVE&&after.pages-after.free_pages==before.pages-before.free_pages,
+		"successful guest root restoration releases all explicit allocations while retaining conventional RAM");
 done:
 	(void)efi_domain_terminate(domain);
 	uint64_t deadline=timer_read_milliseconds()+3000;
@@ -95,10 +96,10 @@ static int selftest(void){
 	native("/efi/cached-register-probe.efi",false);
 	native("/efi/native-alias-write-fault.efi",true);
 	native("/efi/native-alias-foreign-fault.efi",true);
-	native("/efi/native-alias-release-fault.efi",true);
+	native("/efi/native-alias-free.efi",false);
 	native("/efi/native-alias-upper-write-fault.efi",true);
 	native("/efi/native-alias-upper-foreign-fault.efi",true);
-	native("/efi/native-alias-upper-release-fault.efi",true);
+	native("/efi/native-alias-upper-free.efi",false);
 	concurrent();
 	log_info("EFI native alias self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

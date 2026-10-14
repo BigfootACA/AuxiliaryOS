@@ -56,10 +56,10 @@ static void cache_pin_tests(void){
 		);
 		mm_pinned_unref(pin);
 		pin=NULL;
-		check(efi_domain_free_owned(domain,address,1)==EFI_SUCCESS,"revoke cache operand ownership with an outstanding backing pin");
+		check(efi_domain_free_owned(domain,address,1)==EFI_SUCCESS,"return cache storage to conventional ownership with an outstanding pin");
 		check(
-			efi_arm64_cpu_cache_pin(domain,address,VM_READ,&pin,&physical)==EFAULT&&!pin,
-			"retained physical memory is not accessible after its Runtime mapping is revoked"
+			!efi_arm64_cpu_cache_pin(domain,address,VM_READ,&pin,&physical)&&pin==held&&physical==address,
+			"conventional physical storage keeps its real backing and cache-operand access"
 		);
 	}
 	if(foreign_allocated){
@@ -100,7 +100,10 @@ static void native(const char*path,bool fault){
 	task_put(pin);
 	(void)efi_domain_query(domain,&after);
 	if(fault)check(after.state==EFI_DOMAIN_DEAD&&after.free_pages==after.pages,"cache operand fault reclaims image, generated code and complete Runtime backing");
-	else check(after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages,"cache/JIT success leaves no hidden Pool or generated-page allocations");
+	else check(
+		after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"cache/JIT success leaves no hidden Pool or generated-page allocations"
+	);
 done:
 	(void)efi_domain_terminate(domain);
 	uint64_t deadline=timer_read_milliseconds()+3000;

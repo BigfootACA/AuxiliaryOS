@@ -16,6 +16,8 @@ typedef struct efi_memory_arena{
 	size_t chunk_count;
 	size_t pages;
 	size_t free_pages;
+	/* Successful publication retains conventional storage until teardown. */
+	bool retained;
 }efi_memory_arena;
 
 typedef struct efi_arena_view{
