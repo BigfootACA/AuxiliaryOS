@@ -16,6 +16,7 @@
 #include<stdio.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include <kernel/core/boot-trace.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/soc/dma.h>
 #include<kernel/usb/usb.h>
@@ -33,6 +34,138 @@
 #define PCI_VENDOR_ID_TI        0x104c
 #define PCI_VENDOR_ID_VIA       0x1106
 #define PCI_VENDOR_ID_ZHAOXIN   0x1d17
+
+static void xhci_trace_failure(xhci_controller *xhci, const char *stage, int error)
+{
+	uintptr_t trace_base;
+	size_t trace_size;
+	size_t op_offset, runtime_offset, doorbell_offset;
+	unsigned int memory;
+	int saved_errno = errno;
+
+	if (!xhci || !xhci->dev || !boot_trace_get_range(&trace_base, &trace_size))
+		return;
+	op_offset = xhci->op ? (uintptr_t)xhci->op - (uintptr_t)xhci->base : 0;
+	runtime_offset = xhci->runtime ? (uintptr_t)xhci->runtime - (uintptr_t)xhci->base : 0;
+	doorbell_offset = xhci->doorbells ? (uintptr_t)xhci->doorbells - (uintptr_t)xhci->base : 0;
+	memory = (!!xhci->dcbaa) | (!!xhci->command_ring.trbs << 1) |
+		 (!!xhci->event_ring.trbs << 2) | (!!xhci->erst << 3) |
+		 (!!xhci->scratchpads << 4);
+	dev_info(xhci->dev,
+		 "xHCI trace stage=%s error=%d version=%#x hcc=%#x"
+		 " op=%#zx rt=%#zx db=%#zx"
+		 " run=%u swquiet=%u started=%u registered=%u irq=%u/%u/%u mode=%u mem=%#x"
+		 " cmd=%#" FMT_H64 " event=%#" FMT_H64 " dcbaa=%#" FMT_H64
+		 " erst=%#" FMT_H64,
+		 stage, error, xhci->version, xhci->hcc_params,
+		 op_offset, runtime_offset, doorbell_offset, xhci->running,
+		 xhci->dma_quiesced, xhci->hcd.started, xhci->hcd.bus.registered,
+		 xhci->irq.irq, xhci->irq.registered, xhci->irq.vectors,
+		 xhci->pdev ? xhci->pdev->irq_mode : 0, memory,
+		 xhci->command_ring.dma, xhci->event_ring.dma, xhci->dcbaa_dma,
+		 xhci->erst_dma);
+	errno = saved_errno;
+}
+
+static void xhci_trace_run_state(xhci_controller *xhci)
+{
+	struct {
+		pci_dev *dev;
+		char name[sizeof(((pci_dev *)0)->name)];
+		uint16_t command;
+		int result;
+		int read_errno;
+	} pci_state[32];
+	uintptr_t trace_base, base, op, runtime;
+	size_t trace_size;
+	uint32_t command, status, page_sizes, config, iman, erst_size;
+	uint64_t crcr, dcbaap, erst_base, erdp;
+	uint16_t pci_command = 0;
+	pci_dev *at;
+	unsigned int levels = 0;
+	bool truncated = false, cycle = false;
+	int pci_r = ENODEV;
+	int saved_errno = errno;
+
+	if (!xhci || !xhci->dev || !xhci->base || !xhci->op || !xhci->runtime ||
+	    !boot_trace_get_range(&trace_base, &trace_size))
+		return;
+	base = (uintptr_t)xhci->base;
+	op = (uintptr_t)xhci->op;
+	runtime = (uintptr_t)xhci->runtime;
+	if (xhci->length < 0x40 || op < base || runtime < base ||
+	    op - base > xhci->length - 0x40 ||
+	    runtime - base > xhci->length - 0x40)
+		return;
+	command = mmio_read32(xhci->op);
+	status = mmio_read32(xhci->op + 4);
+	page_sizes = mmio_read32(xhci->op + 8);
+	config = mmio_read32(xhci->op + 0x38);
+	crcr = mmio_read32(xhci->op + 0x18);
+	crcr |= (uint64_t)mmio_read32(xhci->op + 0x1c) << 32;
+	dcbaap = mmio_read32(xhci->op + 0x30);
+	dcbaap |= (uint64_t)mmio_read32(xhci->op + 0x34) << 32;
+	iman = mmio_read32(xhci->runtime + 0x20);
+	erst_size = mmio_read32(xhci->runtime + 0x28);
+	erst_base = mmio_read32(xhci->runtime + 0x30);
+	erst_base |= (uint64_t)mmio_read32(xhci->runtime + 0x34) << 32;
+	erdp = mmio_read32(xhci->runtime + 0x38);
+	erdp |= (uint64_t)mmio_read32(xhci->runtime + 0x3c) << 32;
+	for (at = xhci->pdev; at; at = at->bus ? at->bus->self : NULL) {
+		for (unsigned int i = 0; i < levels; i++)
+			if (pci_state[i].dev == at)
+				cycle = true;
+		if (cycle)
+			break;
+		if (levels == ARRAY_SIZE(pci_state)) {
+			truncated = true;
+			break;
+		}
+		pci_state[levels].dev = at;
+		memcpy(pci_state[levels].name, at->name, sizeof(at->name));
+		pci_state[levels].name[sizeof(at->name) - 1] = 0;
+		pci_state[levels].command = 0;
+		errno = 0;
+		pci_state[levels].result = pci_read_config_word(at, PCI_COMMAND,
+							    &pci_state[levels].command);
+		pci_state[levels].read_errno = errno;
+		levels++;
+	}
+	if (levels) {
+		pci_command = pci_state[0].command;
+		pci_r = pci_state[0].result;
+	}
+	dev_info(xhci->dev,
+		 "xHCI RUN state cmd=%#x sts=%#x pages=%#x cfg=%#x iman=%#x pci=%#x/%d",
+		 command, status, page_sizes, config, iman, pci_command, pci_r);
+	dev_info(xhci->dev,
+		 "xHCI RUN pointers crcr=%#" FMT_H64 " dcbaa=%#" FMT_H64
+		 " erst-size=%#x erst=%#" FMT_H64 " erdp=%#" FMT_H64
+		 " slots=%u scratch=%u scratch-array=%#" FMT_H64 " page-size=%u",
+		 crcr, dcbaap, erst_size, erst_base, erdp, xhci->max_slots,
+		 xhci->scratchpad_count, xhci->scratchpad_array_dma, xhci->page_size);
+	dev_info(xhci->dev, "xHCI RUN PCI levels=%u truncated=%u cycle=%u",
+		 levels, truncated, cycle);
+	for (unsigned int i = 0; i < levels; i++)
+		dev_info(xhci->dev, "xHCI RUN PCI[%u] %s command=%#x rc=%d errno=%d",
+			 i, pci_state[i].name, pci_state[i].command,
+			 pci_state[i].result, pci_state[i].read_errno);
+	errno = saved_errno;
+}
+
+static int xhci_wait32(xhci_controller *xhci, const char *stage,
+		       void *reg, uint32_t mask, uint32_t expected,
+		       unsigned int timeout_ms)
+{
+	int r = usb_hcd_wait32(reg, mask, expected, timeout_ms);
+
+	if (r) {
+		if (!strcmp(stage, "run"))
+			xhci_trace_run_state(xhci);
+		xhci_trace_failure(xhci, stage, r);
+	}
+	return r;
+}
 
 static bool xhci_force_32bit_dma(const pci_dev*pdev){
 	if(!pdev||pdev->vendor!=PCI_VENDOR_ID_ASMEDIA)return false;
@@ -139,13 +272,17 @@ static int xhci_legacy_handoff(xhci_controller*xhci){
 
 static int xhci_halt_reset(xhci_controller*xhci){
 	uint32_t command;
-	CHKRET(usb_hcd_wait32(xhci->op+4,XHCI_STS_CNR,0,5000));
+	CHKRET(xhci_wait32(xhci, "ready-before-halt",
+			   xhci->op + 4, XHCI_STS_CNR, 0, 5000));
 	command=mmio_read32(xhci->op);
 	mmio_write32(xhci->op,command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE));
-	CHKRET(usb_hcd_wait32(xhci->op+4,XHCI_STS_HALTED,XHCI_STS_HALTED,1000));
+	CHKRET(xhci_wait32(xhci, "halt",
+			   xhci->op + 4, XHCI_STS_HALTED, XHCI_STS_HALTED, 1000));
 	mmio_write32(xhci->op,(command&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE))|XHCI_CMD_RESET);
-	CHKRET(usb_hcd_wait32(xhci->op,XHCI_CMD_RESET,0,1000));
-	CHKRET(usb_hcd_wait32(xhci->op+4,XHCI_STS_CNR,0,1000));
+	CHKRET(xhci_wait32(xhci, "reset",
+			   xhci->op, XHCI_CMD_RESET, 0, 1000));
+	CHKRET(xhci_wait32(xhci, "ready-after-reset",
+			   xhci->op + 4, XHCI_STS_CNR, 0, 1000));
 	return 0;
 }
 
@@ -164,7 +301,8 @@ static int xhci_program(xhci_controller*xhci){
 	mem_barrier();
 	xhci->dma_quiesced=false;
 	mmio_write32(xhci->op,mmio_read32(xhci->op)|XHCI_CMD_RUN);
-	CHKRET(usb_hcd_wait32(xhci->op+4,XHCI_STS_HALTED,0,1000));
+	CHKRET(xhci_wait32(xhci, "run",
+			   xhci->op + 4, XHCI_STS_HALTED, 0, 1000));
 	if(mmio_read32(xhci->op+4)&XHCI_STS_FATAL)RET(EIO);
 	xhci->running=true;
 	for(unsigned port=1;port<=xhci->max_ports;port++){
@@ -188,16 +326,25 @@ static int xhci_start(usb_hcd*hcd){
 	uint32_t hcs2;
 	int r;
 	if(unlikely(!xhci||!xhci->base))RET(EINVAL);
-	if((r=xhci_legacy_handoff(xhci))!=0)return r;
+	r = xhci_legacy_handoff(xhci);
+	if (r) {
+		xhci_trace_failure(xhci, "legacy-handoff", r);
+		return r;
+	}
 	if((r=xhci_halt_reset(xhci))!=0)return r;
 	xhci->dma_quiesced=true;
 	hcs2=mmio_read32(xhci->base+8);
 	xhci->scratchpad_count=((hcs2>>27)&0x1fU)|((hcs2>>16)&0x3e0U);
-	if((r=xhci_alloc_controller_memory(xhci))!=0)return r;
+	r = xhci_alloc_controller_memory(xhci);
+	if (r) {
+		xhci_trace_failure(xhci, "dma-memory", r);
+		return r;
+	}
 	if((r=xhci_program(xhci))!=0){
 		int halt_r;
 		mmio_write32(xhci->op,mmio_read32(xhci->op)&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE));
-		halt_r=usb_hcd_wait32(xhci->op+4,XHCI_STS_HALTED,XHCI_STS_HALTED,1000);
+		halt_r = xhci_wait32(xhci, "run-failure-halt",
+				     xhci->op + 4, XHCI_STS_HALTED, XHCI_STS_HALTED, 1000);
 		xhci->running=false;
 		xhci->dma_quiesced=halt_r==0;
 		if(!halt_r)xhci_free_controller_memory(xhci);
@@ -213,7 +360,8 @@ static void xhci_stop(usb_hcd*hcd){
 	if(xhci->op){
 		mmio_write32(xhci->op,mmio_read32(xhci->op)&~(XHCI_CMD_RUN|XHCI_CMD_INTERRUPT_ENABLE));
 		if(xhci->runtime)mmio_write32(xhci->runtime+0x20,XHCI_IMAN_PENDING);
-		r=usb_hcd_wait32(xhci->op+4,XHCI_STS_HALTED,XHCI_STS_HALTED,1000);
+		r = xhci_wait32(xhci, "stop",
+				 xhci->op + 4, XHCI_STS_HALTED, XHCI_STS_HALTED, 1000);
 		mmio_write32(xhci->op+4,XHCI_STS_IRQ_MASK);
 	}
 	xhci->running=false;
@@ -372,8 +520,12 @@ int xhci_controller_init(
 			irq_flags=PCI_IRQ_LEGACY;
 		r=usb_hcd_irq_register_pci(&xhci->irq,&xhci->hcd,pdev,irq_flags,xhci_irq_handler,xhci,name);
 	}else r=usb_hcd_irq_register_of(&xhci->irq,&xhci->hcd,dev,0,xhci_irq_handler,xhci,name);
-	if(r)return r;
+	if (r) {
+		xhci_trace_failure(xhci, "irq-register", r);
+		return r;
+	}
 	if((r=usb_register_hcd(&xhci->hcd))!=0){
+		xhci_trace_failure(xhci, "hcd-register", r);
 		usb_hcd_irq_release(&xhci->irq);
 		return r;
 	}

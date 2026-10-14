@@ -16,6 +16,7 @@
 #include<string.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
+#include <kernel/core/boot-trace.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/firmware/firmware.h>
@@ -205,6 +206,23 @@ static bool xhci_pci_bar_valid(const pci_dev*pdev){
 	return bar&&bar->assigned&&(bar->flags&PCI_RESOURCE_MEM)&&bar->virt&&bar->size>=0x420U;
 }
 
+static void xhci_pci_trace_failure(pci_dev *pdev, const char *stage, int error)
+{
+	const struct pci_resource *bar = &pdev->resource[0];
+	uintptr_t trace_base;
+	size_t trace_size;
+	int saved_errno = errno;
+
+	if (!boot_trace_get_range(&trace_base, &trace_size))
+		return;
+	log_info("%s: xHCI trace pci-stage=%s error=%d BAR0 assigned=%u flags=%#x"
+		 " bus=%#" FMT_H64 " cpu=%#" FMT_H64 " size=%#" FMT_H64
+		 " virt=%p irq-mode=%u",
+		 pdev->name, stage, error, bar->assigned, bar->flags,
+		 bar->bus_addr, bar->cpu_addr, bar->size, bar->virt, pdev->irq_mode);
+	errno = saved_errno;
+}
+
 static int xhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	xhci_controller*xhci;
 	device*dma_dev;
@@ -212,19 +230,27 @@ static int xhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	size_t length;
 	int cleanup;
 	int r;
+	const char *stage = "pci-enable";
 	(void)id;
 	if(unlikely(!pdev||!(xhci=zalloc(sizeof(*xhci)))))RET(ENOMEM);
-	if((r=pci_enable_device(pdev))!=0)goto fail;
+	r = pci_enable_device(pdev);
+	if (r) {
+		xhci_pci_trace_failure(pdev, stage, r);
+		goto fail;
+	}
+	stage = "firmware-prepare";
 	if((r=renesas_prepare(pdev))!=0)goto disable;
 	if(pdev->vendor==PCI_VENDOR_ID_ASMEDIA&&pdev->device==0x1142&&(r=asmedia_modify_flow_control(pdev))!=0)
 		log_warn("%s: ASMedia flow-control quirk failed: %s",pdev->name,strerror(r));
 	if(pdev->vendor==PCI_VENDOR_ID_INTEL)intel_route_ports(pdev);
 	pci_set_master(pdev);
+	stage = "dma-device";
 	dma_dev=pci_dma_device(pdev);
 	if(!dma_dev){
 		r=ENODEV;
 		goto disable;
 	}
+	stage = "bar-map";
 	if(!xhci_pci_bar_valid(pdev)){
 		log_debug(
 			"%s: BAR0 invalid assigned=%u flags=0x%x size=0x%llx cpu=0x%llx virt=%p",
@@ -237,6 +263,7 @@ static int xhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	}
 	length=(size_t)pci_resource_len(pdev,0);
 	base=pci_iomap(pdev,0);
+	stage = "controller-init";
 	if((r=xhci_controller_init(xhci,dma_dev,pdev,base,length,"xhci-pci"))!=0)
 		goto disable;
 	xhci->pci_enabled=true;
@@ -244,6 +271,7 @@ static int xhci_pci_probe(pci_dev*pdev,const struct pci_device_id*id){
 	log_info("%s: xHCI %x.%02x, %u ports, %u slots",pdev->name,xhci->version>>8,xhci->version&0xff,xhci->max_ports,xhci->max_slots);
 	return 0;
 disable:
+	xhci_pci_trace_failure(pdev, stage, r);
 	xhci->pdev=pdev;
 	xhci->pci_enabled=true;
 	if((cleanup=xhci_controller_destroy(xhci))!=0){
