@@ -144,6 +144,49 @@ done:
 	if(first)(void)device_handoff_unregister(&producer);
 }
 
+typedef struct mutation_wait_fixture{
+	completion entered;
+	completion release;
+	int error;
+}mutation_wait_fixture;
+
+static int mutation_worker(void*context){
+	mutation_wait_fixture*fixture=context;
+	fixture->error=device_handoff_mutation_begin();
+	complete(&fixture->entered);
+	if(fixture->error)return fixture->error;
+	(void)wait_for_completion(&fixture->release);
+	task_msleep(20);
+	device_handoff_mutation_end();
+	return 0;
+}
+
+static void test_prepare_wait(void){
+	mutation_wait_fixture fixture={.error=EINPROGRESS};
+	completion_init(&fixture.entered,"handoff-mutation-entered");
+	completion_init(&fixture.release,"handoff-mutation-release");
+	task*worker=task_create_kernel_ex("handoff-mutation",mutation_worker,&fixture,TASK_PRIORITY_DEFAULT,false);
+	if(!kexec_check(worker!=NULL,"prepare a concurrent device lifecycle operation"))return;
+	if(!kexec_check(!task_start(worker),"start a real lifecycle operation before scheduler reservation")){
+		task_free(worker);
+		return;
+	}
+	bool entered=!wait_for_completion_timeout(&fixture.entered,1000);
+	if(kexec_check(entered&&!fixture.error,"the worker owns the real mutation barrier")){
+		device_handoff_plan*plan=device_handoff_prepare_timeout(0);
+		kexec_check(!plan&&errno==EBUSY,"zero-timeout prepare keeps nonblocking mutation refusal");
+		if(plan)(void)device_handoff_destroy(plan);
+		plan=device_handoff_prepare_timeout(5);
+		kexec_check(!plan&&errno==ETIMEDOUT,"a bounded prepare cannot capture an unfinished callback");
+		if(plan)(void)device_handoff_destroy(plan);
+		complete(&fixture.release);
+		plan=device_handoff_prepare_timeout(1000);
+		kexec_check(plan!=NULL,"normal scheduling retires the callback while prepare waits");
+		if(plan)kexec_check(!device_handoff_destroy(plan),"release the snapshot captured after callback retirement");
+	}else complete(&fixture.release);
+	kexec_check(!task_join(worker,NULL),"join the lifecycle worker without a retained reservation");
+}
+
 void kexec_test_device_transactions(void){
 	handoff_test_device provider={.id=1},consumer={.id=2},leaf={.id=3};
 	device_handoff_participant first={.name="handoff-test-provider",.ops=&test_ops,.context=&provider};
@@ -198,6 +241,7 @@ void kexec_test_device_transactions(void){
 	nested_busy=true;
 	kexec_check(event_count==3&&events[0].id==3&&events[1].id==2&&events[2].id==1,"prepare consumers before the suppliers that must survive them");
 	kexec_check(first.pins==1&&second.pins==1&&third.pins==1,"prepared snapshots pin participant lifetimes");
+	kexec_check(!device_handoff_prepare_timeout(1000)&&errno==EBUSY,"a competing reservation is refused without waiting for its owner");
 	kexec_check(device_handoff_mutation_begin()==EBUSY,"prepared handoff blocks new lifecycle operations");
 	kexec_check(device_handoff_unregister(&first)==EBUSY,"a retained supplier cannot be unregistered");
 	kexec_check(device_handoff_stop(plan)==EBUSY,"hardware stop requires successfully drained devices");
@@ -226,4 +270,5 @@ cleanup:
 	if(registered_first)kexec_check(!device_handoff_unregister(&first),"release dependency supplier registration");
 	test_device_lifetime();
 	test_shutdown_phases();
+	test_prepare_wait();
 }

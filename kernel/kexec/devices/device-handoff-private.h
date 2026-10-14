@@ -31,5 +31,6 @@ struct device_handoff_plan{
 
 extern int device_handoff_capture(device_handoff_plan*plan);
 extern void device_handoff_unclaim(device_handoff_plan*plan);
+extern bool device_handoff_reservation_held(void);
 
 #endif

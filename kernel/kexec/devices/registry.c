@@ -12,6 +12,13 @@ static unsigned mutations;
 static unsigned observers;
 static bool mutation_reserved;
 
+bool device_handoff_reservation_held(void){
+	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
+	bool held=mutation_reserved;
+	spinlock_unlock_irqrestore(&mutation_lock,flags);
+	return held;
+}
+
 int device_handoff_mutation_begin(void){
 	uintn_t flags=spinlock_lock_irqsave(&mutation_lock);
 	int error=mutation_reserved||observers?EBUSY:0;

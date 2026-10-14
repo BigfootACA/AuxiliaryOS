@@ -2,6 +2,8 @@
 
 #include"device-handoff-private.h"
 #include<kernel/soc/dma.h>
+#include<kernel/task/task.h>
+#include<kernel/time/timer.h>
 
 static bool covered_dma_owner(device*owner,void*context){
 	device_handoff_plan*plan=context;
@@ -52,6 +54,22 @@ device_handoff_plan*device_handoff_prepare(void){
 	__atomic_store_n(&plan->state,DEVICE_HANDOFF_READY,__ATOMIC_RELEASE);
 	plan->operating=false;
 	return plan;
+}
+
+device_handoff_plan*device_handoff_prepare_timeout(uint64_t timeout_ms){
+	if(!timeout_ms)return device_handoff_prepare();
+	if(!sched_is_enabled()||!timer_is_initialized())EPRET(ENOTSUP);
+	uint64_t now=timer_read_milliseconds();
+	uint64_t deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
+	for(;;){
+		device_handoff_plan*plan=device_handoff_prepare();
+		if(plan||errno!=EBUSY)return plan;
+		/* Another prepared owner may be freezing this caller. Do not wait
+		 * for its reservation while preventing that owner's freeze boundary. */
+		if(device_handoff_reservation_held())return NULL;
+		if(timer_read_milliseconds()>=deadline)EPRET(ETIMEDOUT);
+		task_msleep(1);
+	}
 }
 
 int device_handoff_drain(device_handoff_plan*plan){

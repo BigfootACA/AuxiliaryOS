@@ -59,6 +59,9 @@ struct device_handoff_participant{
 extern int device_handoff_register(device_handoff_participant*participant);
 extern int device_handoff_unregister(device_handoff_participant*participant);
 extern device_handoff_plan*device_handoff_prepare(void);
+/* Wait for in-flight lifecycle callbacks before reserving topology. Runs only
+ * with normal scheduling/IRQs; zero keeps the nonblocking prepare contract. */
+extern device_handoff_plan*device_handoff_prepare_timeout(uint64_t timeout_ms);
 extern int device_handoff_drain(device_handoff_plan*plan);
 extern int device_handoff_cancel(device_handoff_plan*plan);
 extern int device_handoff_destroy(device_handoff_plan*plan);
