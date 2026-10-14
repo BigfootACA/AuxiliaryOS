@@ -2,6 +2,7 @@
 
 #include"kexec-test-private.h"
 #include<kernel/task/handoff.h>
+#include<kernel/task/sync.h>
 #include<kernel/time/timer.h>
 #include<platform.h>
 
@@ -82,7 +83,51 @@ done:
 	}
 }
 
+static int completion_worker(void*context){
+	return wait_for_completion_handoff(context);
+}
+
+static void freeze_completion(void){
+	completion event=completion_initiator("handoff-completion");
+	sched_handoff*handoff=sched_handoff_prepare();
+	task*worker=task_create_kernel_ex("handoff-completion",completion_worker,&event,TASK_PRIORITY_DEFAULT,false);
+	bool started=false;
+	if(!kexec_check(handoff&&worker,"prepare a worker waiting for a real completion"))goto done;
+	if(!kexec_check(!task_start(worker),"start the freezable completion worker"))goto done;
+	started=true;
+	uint64_t deadline=timer_read_milliseconds()+1000;
+	bool waiting=false;
+	do{
+		sched_lock_acquire();
+		waiting=worker->handoff_waitable&&worker->state==TASK_SLEEP&&!worker->oncpu;
+		sched_lock_release();
+		if(!waiting)task_msleep(1);
+	}while(!waiting&&timer_read_milliseconds()<deadline);
+	if(!kexec_check(waiting,"completion wait atomically publishes a handoff-safe subscription"))goto done;
+	int error=sched_handoff_begin(handoff,1000);
+	if(!error)error=sched_handoff_freeze(handoff,1000);
+	if(!kexec_check(!error,"machine freeze wakes and parks an idle completion waiter"))goto done;
+	kexec_check(worker->handoff_frozen&&!event.done&&!event.all,"freezing does not invent or consume an I/O completion");
+	complete(&event);
+	kexec_check(worker->handoff_frozen&&event.done==1,"a real completion arriving while frozen remains pending");
+	kexec_check(!sched_handoff_cancel(handoff),"rollback releases the completion worker");
+	int code=-1;
+	kexec_check(!task_join(worker,&code)&&!code,"the resumed waiter receives the actual completion");
+	worker=NULL;
+	kexec_check(!event.done&&!event.all,"the real event is consumed exactly once after rollback");
+done:
+	if(handoff)(void)sched_handoff_cancel(handoff);
+	if(worker){
+		if(started){
+			complete_all(&event);
+			kexec_check(!task_join(worker,NULL),"release an unfinished completion fixture");
+		}else task_free(worker);
+	}
+	if(handoff)kexec_check(!sched_handoff_destroy(handoff),"destroy the completion handoff token");
+}
+
 void kexec_test_wait_preparation(void){
 	freeze_prepared(true);
 	freeze_prepared(false);
+	freeze_completion();
 }

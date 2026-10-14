@@ -19,6 +19,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
 
 void mutex_init(mutex*m,const char*name){
@@ -127,13 +128,19 @@ void complete_all(completion*c){
 	spinlock_unlock_irqrestore(&c->lock,flags);
 }
 
-static int completion_wait(completion*c){
+typedef enum completion_wait_mode{
+	COMPLETION_WAIT_NORMAL,
+	COMPLETION_WAIT_HANDOFF,
+}completion_wait_mode;
+
+static int completion_wait(completion*c,completion_wait_mode mode){
 	int r;
 	uintn_t flags;
 	if(unlikely(!c))return EINVAL;
 	flags=spinlock_lock_irqsave(&c->lock);
 	while(!c->all&&c->done==0){
-		r=wait_queue_wait_guarded_irqsave(&c->wait,&c->lock,&flags);
+		if(mode==COMPLETION_WAIT_HANDOFF)r=sched_handoff_wait(&c->wait,&c->lock,&flags,0);
+		else r=wait_queue_wait_guarded_irqsave(&c->wait,&c->lock,&flags);
 		if(r){
 			spinlock_unlock_irqrestore(&c->lock,flags);
 			return r;
@@ -145,7 +152,13 @@ static int completion_wait(completion*c){
 }
 
 int wait_for_completion(completion*c){
-	return completion_wait(c);
+	return completion_wait(c,COMPLETION_WAIT_NORMAL);
+}
+
+int wait_for_completion_handoff(completion*c){
+	if(!c)return EINVAL;
+	sched_handoff_checkpoint();
+	return completion_wait(c,COMPLETION_WAIT_HANDOFF);
 }
 
 int wait_for_completion_timeout(completion*c,uint64_t ms){
