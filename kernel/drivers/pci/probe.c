@@ -683,6 +683,7 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 	r = endpoint_device_init(dev);
 	if (r)
 		goto fail;
+	pci_of_associate_function(dev);
 	add_to_bus(bus,dev);
 	pci_publish_device(dev);
 	bus->domain->host->device_count++;

@@ -9,11 +9,147 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include <errno.h>
+#include <string.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/of.h>
+#include <kernel/core/driver.h>
 #include<kernel/pci/pci.h>
+#include "pci-internal.h"
+
+void pci_of_clear_function(pci_dev *dev)
+{
+	dev->function_of_fdt = NULL;
+	dev->function_of_node = -1;
+	dev->function_of_state = PCI_FUNCTION_OF_ABSENT;
+	dev->function_of_error = 0;
+}
+
+static int pci_of_child_devfn(fdt tree, int node, uint8_t *devfn)
+{
+	const fdt32_t *reg;
+	uint32_t high;
+	int length;
+
+	reg = fdt_getprop(tree, node, "reg", &length);
+	if (!reg)
+		return length == -FDT_ERR_NOTFOUND ? ENOENT : EINVAL;
+	if (length < 5 * sizeof(*reg) || length % (5 * sizeof(*reg)))
+		return EINVAL;
+	high = fdt32_to_cpu(reg[0]);
+	if ((high & ~0x00ffff00U) || reg[1] || reg[2] || reg[3] || reg[4])
+		return EINVAL;
+	*devfn = (uint8_t)(high >> 8);
+	return 0;
+}
+
+static int pci_of_available(fdt tree, int node, bool *available)
+{
+	const char *status;
+	int length;
+
+	*available = true;
+	while (node >= 0) {
+		status = fdt_getprop(tree, node, "status", &length);
+		if (status) {
+			if (length < 1 || status[length - 1] ||
+			    memchr(status, 0, (size_t)length - 1))
+				return EINVAL;
+			if (strcmp(status, "ok") && strcmp(status, "okay"))
+				*available = false;
+		} else if (length != -FDT_ERR_NOTFOUND) {
+			return EINVAL;
+		}
+		node = fdt_parent_offset(tree, node);
+	}
+	return node == -FDT_ERR_NOTFOUND ? 0 : EINVAL;
+}
+
+static int pci_of_find_function(fdt tree, int parent, uint8_t devfn,
+				int *result, bool *available)
+{
+	int child, found = -1, r;
+	uint8_t candidate;
+
+	*result = -1;
+	*available = false;
+	child = fdt_first_subnode(tree, parent);
+	while (child >= 0) {
+		r = pci_of_child_devfn(tree, child, &candidate);
+		if (r && r != ENOENT)
+			return r;
+		if (!r && candidate == devfn) {
+			if (found >= 0)
+				return EEXIST;
+			found = child;
+		}
+		child = fdt_next_subnode(tree, child);
+	}
+	if (child != -FDT_ERR_NOTFOUND)
+		return EINVAL;
+	if (found < 0)
+		return ENOENT;
+	r = pci_of_available(tree, found, available);
+	if (!r)
+		*result = found;
+	return r;
+}
+
+void pci_of_associate_function(pci_dev *dev)
+{
+	pci_host_bridge *host;
+	pci_dev *bridge;
+	fdt tree;
+	bool available, parent_available = true;
+	int parent, node, r = EINVAL;
+
+	if (!dev)
+		return;
+	pci_of_clear_function(dev);
+	if (!dev->bus || !dev->bus->domain || !dev->bus->domain->host)
+		goto invalid;
+	host = dev->bus->domain->host;
+	tree = host->of_fdt;
+	if (!tree)
+		return;
+	parent = host->of_node;
+	if (parent < 0 || fdt_check_header(tree) || !fdt_get_name(tree, parent, NULL) ||
+	    !dev->dev || of_node_get_fdt(&dev->dev->of) != tree ||
+	    dev->dev->of.node != host->of_node)
+		goto invalid;
+	if (dev->bus->parent) {
+		bridge = dev->bus->self;
+		if (!bridge || bridge->bus != dev->bus->parent || bridge->removed)
+			goto invalid;
+		if (bridge->function_of_state == PCI_FUNCTION_OF_ABSENT)
+			return;
+		if (bridge->function_of_state == PCI_FUNCTION_OF_INVALID) {
+			r = bridge->function_of_error ? bridge->function_of_error : EINVAL;
+			goto invalid;
+		}
+		if ((bridge->function_of_state != PCI_FUNCTION_OF_AVAILABLE &&
+		     bridge->function_of_state != PCI_FUNCTION_OF_UNAVAILABLE) ||
+		    bridge->function_of_fdt != tree || bridge->function_of_node < 0)
+			goto invalid;
+		parent = bridge->function_of_node;
+		parent_available = bridge->function_of_state == PCI_FUNCTION_OF_AVAILABLE;
+	}
+	r = pci_of_find_function(tree, parent, dev->devfn, &node, &available);
+	if (r == ENOENT)
+		return;
+	if (r)
+		goto invalid;
+	dev->function_of_fdt = tree;
+	dev->function_of_node = node;
+	dev->function_of_state = available && parent_available ?
+		PCI_FUNCTION_OF_AVAILABLE : PCI_FUNCTION_OF_UNAVAILABLE;
+	return;
+invalid:
+	dev->function_of_state = PCI_FUNCTION_OF_INVALID;
+	dev->function_of_error = r;
+}
 
 static int node_cells(fdt fdt,int node,const char*name,int fallback){
 	int len;

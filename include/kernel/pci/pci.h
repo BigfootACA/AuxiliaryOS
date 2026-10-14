@@ -26,6 +26,7 @@ typedef struct pci_bus pci_bus;
 typedef struct pci_dev pci_dev;
 typedef struct pci_driver pci_driver;
 struct device;
+union of_node;
 
 #define PCI_ANY_ID                 0xffff
 #define PCI_NUM_BARS               6
@@ -154,10 +155,22 @@ typedef struct pci_handoff_ops{
 	int(*stop)(pci_dev*dev,void*prepared);
 }pci_handoff_ops;
 
+enum pci_function_of_state {
+	PCI_FUNCTION_OF_ABSENT,
+	PCI_FUNCTION_OF_AVAILABLE,
+	PCI_FUNCTION_OF_UNAVAILABLE,
+	PCI_FUNCTION_OF_INVALID,
+};
+
 struct pci_dev{
 	pci_bus*bus;
 	/* Synthetic endpoint device used for all DMA and IOMMU operations. */
 	struct device*dev;
+	/* Function identity is separate from the DMA device's host OF context. */
+	void *function_of_fdt;
+	int function_of_node;
+	enum pci_function_of_state function_of_state;
+	int function_of_error;
 	pci_dev*next;
 	pci_dev*global_next;
 	const struct pci_device_id*id;
@@ -286,6 +299,8 @@ extern int pci_user_config_write(
 );
 extern void pci_set_drvdata(pci_dev*dev,void*data);
 extern void*pci_get_drvdata(const pci_dev*dev);
+/* Borrowed metadata; external readers retain a device_snapshot through use. */
+extern int pci_of_function_node(pci_dev *dev, union of_node *out, bool *available);
 extern struct device*pci_dma_device(const pci_dev*dev);
 
 extern int pci_msi_controller_register(

@@ -28,6 +28,9 @@ extern int pci_probe_bars(pci_dev*dev);
 extern int pci_assign_resources(pci_host_bridge*host);
 extern void pci_program_bridges(pci_host_bridge*host);
 extern int pci_of_map_irq(pci_dev*dev);
+void pci_of_associate_function(pci_dev *dev);
+/* Called by unpublish with pci_lock held. */
+void pci_of_clear_function(pci_dev *dev);
 extern void pci_publish_device(pci_dev*dev);
 extern void pci_unpublish_device(pci_dev*dev);
 extern void pci_bind_device(pci_dev*dev);

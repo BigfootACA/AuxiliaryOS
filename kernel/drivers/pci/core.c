@@ -94,7 +94,39 @@ void pci_unpublish_device(pci_dev*dev){
 		break;
 	}
 	dev->global_next=NULL;
+	pci_of_clear_function(dev);
 	spinlock_unlock(&pci_lock);
+}
+
+int pci_of_function_node(pci_dev *dev, of_node *out, bool *available)
+{
+	int r;
+
+	if (out)
+		memzero(out, sizeof(*out));
+	if (available)
+		*available = false;
+	if (!dev || !out || !available)
+		return EINVAL;
+	spinlock_lock(&pci_lock);
+	if (dev->removed) {
+		r = ENODEV;
+	} else if (dev->function_of_state == PCI_FUNCTION_OF_ABSENT) {
+		r = ENOENT;
+	} else if (dev->function_of_state == PCI_FUNCTION_OF_INVALID) {
+		r = dev->function_of_error ? dev->function_of_error : EINVAL;
+	} else if ((dev->function_of_state != PCI_FUNCTION_OF_AVAILABLE &&
+		    dev->function_of_state != PCI_FUNCTION_OF_UNAVAILABLE) ||
+		   !dev->function_of_fdt || dev->function_of_node < 0) {
+		r = EINVAL;
+	} else {
+		out->fdt = &dev->function_of_fdt;
+		out->node = dev->function_of_node;
+		*available = dev->function_of_state == PCI_FUNCTION_OF_AVAILABLE;
+		r = 0;
+	}
+	spinlock_unlock(&pci_lock);
+	return r;
 }
 
 pci_dev*pci_get_device(uint16_t vendor,uint16_t device,pci_dev*from){
@@ -110,6 +142,39 @@ pci_dev*pci_get_device(uint16_t vendor,uint16_t device,pci_dev*from){
 	return dev;
 }
 
+/* The caller holds pci_lock. Anonymous functions still inherit bridge policy. */
+static int pci_of_binding_error(pci_dev *dev)
+{
+	pci_host_bridge *host;
+	pci_dev *at;
+	unsigned int depth = 0;
+
+	for (at = dev; at; at = at->bus->self) {
+		if (at->removed || at->function_of_state == PCI_FUNCTION_OF_UNAVAILABLE)
+			return ENODEV;
+		if (at->function_of_state == PCI_FUNCTION_OF_INVALID)
+			return at->function_of_error ? at->function_of_error : EINVAL;
+		if (!at->bus || !at->bus->parent)
+			break;
+		if (++depth >= 256 || !at->bus->self ||
+		    at->bus->self->bus != at->bus->parent)
+			return EINVAL;
+	}
+	if (!dev->bus || !dev->bus->domain || !dev->bus->domain->host)
+		return 0;
+	host = dev->bus->domain->host;
+	if (!host->of_fdt)
+		return 0;
+	if (host->of_node < 0 || fdt_check_header(host->of_fdt) ||
+	    !fdt_get_name(host->of_fdt, host->of_node, NULL) || !dev->dev ||
+	    of_node_get_fdt(&dev->dev->of) != host->of_fdt ||
+	    dev->dev->of.node != host->of_node || !dev->dev->dma_requester_valid ||
+	    dev->dev->dma_requester_id !=
+		(((uint32_t)dev->bus->number << 8) | dev->devfn))
+		return EINVAL;
+	return 0;
+}
+
 static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 	const struct pci_device_id*id;
 	bool attached;
@@ -123,6 +188,11 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 	    dev->bus->domain->host->registering) {
 		spinlock_unlock(&pci_lock);
 		return EPROBE_DEFER;
+	}
+	r = pci_of_binding_error(dev);
+	if (r) {
+		spinlock_unlock(&pci_lock);
+		return r;
 	}
 	spinlock_unlock(&pci_lock);
 	if(!(id=pci_match_id(drv->id_table,dev)))return ENOENT;
