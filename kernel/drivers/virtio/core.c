@@ -46,7 +46,8 @@ static int virtio_probe_driver(virtio_device*vdev,virtio_driver*vdrv){
 	if(!id)return 0;
 	vdev->driver=vdrv;
 	if(vdrv->probe&&(r=vdrv->probe(vdev))!=0){
-		vdev->driver=NULL;
+		if (!vdev->dev || !vdev->dev->remove_pending)
+			vdev->driver = NULL;
 		return r;
 	}
 	return 0;
@@ -170,7 +171,7 @@ static int virtio_register_device_impl(virtio_device*vdev){
 			break;
 		}
 	}
-	if(r){
+	if (r && (!vdev->dev || !vdev->dev->remove_pending)) {
 		vdev->driver=NULL;
 		while(vdev->queues)virtio_queue_delete(vdev->queues);
 		virtio_reset_device(vdev);

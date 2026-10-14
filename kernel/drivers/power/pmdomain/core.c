@@ -28,12 +28,16 @@ static mutex power_domain_lock=mutex_initiator("power-domains");
 static power_domain_provider*power_domain_providers;
 static power_domain_handle*power_domain_handles;
 
+static int domain_release_parents_locked(power_domain *domain);
+static int domain_restore_parents_locked(power_domain *domain);
+
 int power_domain_add_parent(power_domain*domain,power_domain*parent){
 	unsigned i;
 	int r=0;
 	if(unlikely(!domain||!parent||domain==parent))return EINVAL;
 	(void)mutex_lock_uninterruptible(&power_domain_lock);
-	if(domain->use_count)r=EBUSY;
+	if (domain->use_count || domain->parents_held || domain->parents_pinned)
+		r = EBUSY;
 	else if(domain->parent==parent)r=0;
 	else{
 		for(i=0;i<domain->num_additional_parents;i++)
@@ -83,6 +87,30 @@ int power_domain_provider_register(power_domain_provider*provider){
 	}
 	for(i=0;i<provider->num_domains;i++)
 		if(provider->domains[i])provider->domains[i]->provider=provider;
+	for (i = 0; i < provider->num_domains; i++) {
+		power_domain *domain = provider->domains[i];
+		int r;
+
+		if (!domain || !domain->parents_pinned)
+			continue;
+		r = domain_restore_parents_locked(domain);
+		if (r) {
+			unsigned int j;
+
+			for (j = 0; j <= i; j++) {
+				power_domain *restore = provider->domains[j];
+				int rr;
+
+				if (!restore || !restore->parents_pinned)
+					continue;
+				rr = domain_release_parents_locked(restore);
+				if (rr)
+					r = rr;
+			}
+			mutex_unlock(&power_domain_lock);
+			return r;
+		}
+	}
 	provider->next=power_domain_providers;
 	power_domain_providers=provider;
 	provider->registered=true;
@@ -130,11 +158,36 @@ int power_domain_provider_unregister(power_domain_provider*provider){
 			}
 		}
 	}
+	for (i = 0; i < provider->num_domains; i++) {
+		power_domain *domain = provider->domains[i];
+		int r;
+
+		if (!domain || !domain->parents_held)
+			continue;
+		r = domain_release_parents_locked(domain);
+		if (r) {
+			unsigned int k;
+
+			for (k = 0; k <= i; k++) {
+				power_domain *restore = provider->domains[k];
+
+				if (restore && restore->parents_pinned) {
+					int rr = domain_restore_parents_locked(restore);
+
+					if (rr)
+						r = rr;
+				}
+			}
+			mutex_unlock(&power_domain_lock);
+			return r;
+		}
+	}
 	*at=provider->next;
 	provider->next=NULL;
 	provider->registered=false;
 	for(i=0;i<provider->num_domains;i++)
-		if(provider->domains[i])provider->domains[i]->provider=NULL;
+		if (provider->domains[i])
+			provider->domains[i]->provider = NULL;
 	mutex_unlock(&power_domain_lock);
 	return 0;
 }
@@ -171,7 +224,10 @@ static power_domain_handle*get_index_internal(device*consumer,unsigned index,boo
 	if(unlikely(!(handle=zalloc(sizeof(*handle)))))EPRET(ENOMEM);
 	(void)mutex_lock_uninterruptible(&power_domain_lock);
 	provider=find_provider_node_locked(of_node_get_fdt(&args.node),args.node.node,provider_dev);
-	if(!provider||!provider->dev||(provider->dev->status!=DEVICE_STARTED&&provider->dev->status!=DEVICE_PROBING))r=EPROBE_DEFER;
+	if (!provider || !provider->dev || provider->dev->remove_pending ||
+	    (provider->dev->status != DEVICE_STARTED &&
+	     provider->dev->status != DEVICE_PROBING))
+		r = EPROBE_DEFER;
 	else{
 		if(provider->xlate)
 			domain=provider->xlate(provider,args.args,(unsigned)args.args_count);
@@ -244,65 +300,140 @@ static power_domain*domain_parent_at(power_domain*domain,unsigned index){
 	return index<domain->num_additional_parents?domain->additional_parents[index]:NULL;
 }
 
-static int domain_off_locked(power_domain*domain,power_domain**stack,unsigned depth){
-	unsigned i,parents;
-	int r=0,rollback=0;
-	if(unlikely(!domain||!domain->provider||!domain->provider->registered))return ENODEV;
-	if(depth>=POWER_DOMAIN_MAX_DEPTH)return ELOOP;
-	for(i=0;i<depth;i++)if(stack[i]==domain)return ELOOP;
-	stack[depth]=domain;
-	if(!domain->use_count)return EALREADY;
-	if(--domain->use_count)return 0;
-	if(domain->ops&&domain->ops->power_off)r=domain->ops->power_off(domain);
-	if(r){
-		domain->use_count=1;
-		return r;
-	}
-	domain->powered=false;
-	parents=domain_parent_count(domain);
-	for(i=parents;i>0;i--){
-		r=domain_off_locked(domain_parent_at(domain,i-1U),stack,depth+1);
-		if(r&&!rollback)rollback=r;
-	}
-	return rollback?:r;
-}
+static int domain_on_locked(power_domain *domain, power_domain **stack,
+			    unsigned int depth);
 
-static int domain_on_locked(power_domain*domain,power_domain**stack,unsigned depth){
-	unsigned i,parents;
-	int r;
-	if(unlikely(!domain||!domain->provider||!domain->provider->registered))return ENODEV;
-	if(depth>=POWER_DOMAIN_MAX_DEPTH)return ELOOP;
-	for(i=0;i<depth;i++)if(stack[i]==domain)return ELOOP;
-	stack[depth]=domain;
-	if(domain->use_count){
-		domain->use_count++;
+static int domain_off_locked(power_domain *domain, power_domain **stack,
+			     unsigned int depth)
+{
+	unsigned int i, held;
+	int r, restore = 0;
+
+	if (!domain || !domain->provider || !domain->provider->registered)
+		return ENODEV;
+	if (depth >= POWER_DOMAIN_MAX_DEPTH)
+		return ELOOP;
+	for (i = 0; i < depth; i++)
+		if (stack[i] == domain)
+			return ELOOP;
+	stack[depth] = domain;
+	if (!domain->use_count)
+		return EALREADY;
+	if (--domain->use_count)
 		return 0;
-	}
-	parents=domain_parent_count(domain);
-	for(i=0;i<parents;i++){
-		power_domain*parent=domain_parent_at(domain,i);
-		if((r=domain_on_locked(parent,stack,depth+1))!=0){
-			int rollback=0,rr;
-			while(i--){
-				rr=domain_off_locked(domain_parent_at(domain,i),stack,depth+1);
-				if(rr&&!rollback)rollback=rr;
-			}
-			if(rollback)return rollback;
+	if (domain->flags & POWER_DOMAIN_ALWAYS_ON)
+		return 0;
+	if (domain->ops && domain->ops->power_off) {
+		r = domain->ops->power_off(domain);
+		if (r) {
+			domain->use_count = 1;
 			return r;
 		}
 	}
-	r=0;
-	if(!domain->powered&&domain->ops&&domain->ops->power_on)r=domain->ops->power_on(domain);
-	if(r){
-		int rollback=0,rr;
-		for(i=parents;i>0;i--){
-			rr=domain_off_locked(domain_parent_at(domain,i-1U),stack,depth+1);
-			if(rr&&!rollback)rollback=rr;
-		}
-		return rollback?:r;
+	domain->powered = false;
+	held = domain->parents_held;
+	while (domain->parents_held) {
+		i = domain->parents_held - 1U;
+		r = domain_off_locked(domain_parent_at(domain, i), stack, depth + 1);
+		if (r)
+			goto rollback;
+		domain->parents_held--;
 	}
-	domain->powered=true;
-	domain->use_count=1;
+	return 0;
+rollback:
+	while (domain->parents_held < held) {
+		i = domain->parents_held;
+		restore = domain_on_locked(domain_parent_at(domain, i), stack, depth + 1);
+		if (restore)
+			break;
+		domain->parents_held++;
+	}
+	if (!restore && domain->ops && domain->ops->power_on)
+		restore = domain->ops->power_on(domain);
+	if (!restore)
+		domain->powered = true;
+	domain->use_count = 1;
+	return restore ? restore : r;
+}
+
+static int domain_on_locked(power_domain *domain, power_domain **stack,
+			    unsigned int depth)
+{
+	unsigned int i, held, parents;
+	int r, rollback = 0;
+
+	if (!domain || !domain->provider || !domain->provider->registered)
+		return ENODEV;
+	if (depth >= POWER_DOMAIN_MAX_DEPTH)
+		return ELOOP;
+	for (i = 0; i < depth; i++)
+		if (stack[i] == domain)
+			return ELOOP;
+	stack[depth] = domain;
+	if (domain->use_count) {
+		domain->use_count++;
+		return 0;
+	}
+	held = domain->parents_held;
+	parents = domain_parent_count(domain);
+	while (domain->parents_held < parents) {
+		i = domain->parents_held;
+		r = domain_on_locked(domain_parent_at(domain, i), stack, depth + 1);
+		if (r)
+			goto rollback;
+		domain->parents_held++;
+	}
+	r = 0;
+	if (!domain->powered && domain->ops && domain->ops->power_on)
+		r = domain->ops->power_on(domain);
+	if (r)
+		goto rollback;
+	domain->powered = true;
+	domain->use_count = 1;
+	if (domain->flags & POWER_DOMAIN_ALWAYS_ON)
+		domain->parents_pinned = true;
+	return 0;
+rollback:
+	while (domain->parents_held > held) {
+		i = domain->parents_held - 1U;
+		rollback = domain_off_locked(domain_parent_at(domain, i), stack, depth + 1);
+		if (rollback)
+			break;
+		domain->parents_held--;
+	}
+	return rollback ? rollback : r;
+}
+
+static int domain_release_parents_locked(power_domain *domain)
+{
+	power_domain *stack[POWER_DOMAIN_MAX_DEPTH] = { domain };
+	int r;
+
+	while (domain->parents_held) {
+		unsigned int i = domain->parents_held - 1U;
+
+		r = domain_off_locked(domain_parent_at(domain, i), stack, 1);
+		if (r)
+			return r;
+		domain->parents_held--;
+	}
+	return 0;
+}
+
+static int domain_restore_parents_locked(power_domain *domain)
+{
+	power_domain *stack[POWER_DOMAIN_MAX_DEPTH] = { domain };
+	unsigned int parents = domain_parent_count(domain);
+	int r;
+
+	while (domain->parents_held < parents) {
+		unsigned int i = domain->parents_held;
+
+		r = domain_on_locked(domain_parent_at(domain, i), stack, 1);
+		if (r)
+			return r;
+		domain->parents_held++;
+	}
 	return 0;
 }
 
@@ -331,39 +462,82 @@ int power_domain_power_off(power_domain_handle*handle){
 	return r;
 }
 
-int power_domain_set_performance_state(power_domain_handle*handle,uint32_t state){
-	power_domain_handle*it;
-	power_domain*domain;
-	uint32_t target=state;
-	int r=0;
-	if(unlikely(!handle||(domain=handle->domain)==NULL))RET(EINVAL);
-	(void)mutex_lock_uninterruptible(&power_domain_lock);
-	for(it=power_domain_handles;it;it=it->next)
-		if(it!=handle&&it->domain==domain&&it->performance_state>target)
-			target=it->performance_state;
-	if(domain->ops&&domain->ops->set_performance_state)
-		r=domain->ops->set_performance_state(domain,target);
-	else if(target)r=ENOTSUP;
-	if(!r){
-		handle->performance_state=state;
-		domain->performance_state=target;
+static int set_performance_state_locked(power_domain_handle *handle,
+					uint32_t state)
+{
+	power_domain *domain = handle->domain;
+	power_domain_handle *it;
+	uint32_t target = state;
+	int r = 0;
+
+	if (!domain->provider || !domain->provider->registered)
+		return ENODEV;
+	if (domain->ops && domain->ops->validate_performance_state) {
+		r = domain->ops->validate_performance_state(domain, state);
+		if (r)
+			return r;
 	}
+	for (it = power_domain_handles; it; it = it->next)
+		if (it != handle && it->domain == domain && it->performance_state > target)
+			target = it->performance_state;
+	if (domain->ops && domain->ops->set_performance_state)
+		r = domain->ops->set_performance_state(domain, target);
+	else if (target)
+		r = ENOTSUP;
+	if (!r) {
+		handle->performance_state = state;
+		domain->performance_state = target;
+	}
+	return r;
+}
+
+int power_domain_set_performance_state(power_domain_handle *handle, uint32_t state)
+{
+	int r;
+
+	if (!handle || !handle->domain)
+		return EINVAL;
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	r = set_performance_state_locked(handle, state);
 	mutex_unlock(&power_domain_lock);
 	return r;
 }
 
-void power_domain_put(power_domain_handle*handle){
-	power_domain_handle**at;
-	if(!handle)return;
-	while(handle->enable_count)if(power_domain_power_off(handle)){
-		if(handle->consumer)handle->consumer->remove_pending=true;
-		return;
+static int power_domain_put_checked(power_domain_handle *handle)
+{
+	power_domain_handle **at;
+	int r = 0;
+
+	if (!handle)
+		return 0;
+	while (handle->enable_count) {
+		r = power_domain_power_off(handle);
+		if (r)
+			goto busy;
 	}
 	(void)mutex_lock_uninterruptible(&power_domain_lock);
-	for(at=&power_domain_handles;*at&&*at!=handle;at=&(*at)->next);
-	if(*at)*at=handle->next;
+	if (handle->performance_state)
+		r = set_performance_state_locked(handle, 0);
+	mutex_unlock(&power_domain_lock);
+	if (r)
+		goto busy;
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	for (at = &power_domain_handles; *at && *at != handle; at = &(*at)->next)
+		;
+	if (*at)
+		*at = handle->next;
 	mutex_unlock(&power_domain_lock);
 	free(handle);
+	return 0;
+busy:
+	if (handle->consumer)
+		handle->consumer->remove_pending = true;
+	return r;
+}
+
+void power_domain_put(power_domain_handle *handle)
+{
+	(void)power_domain_put_checked(handle);
 }
 
 int power_domain_attach_all(device*consumer){
@@ -394,19 +568,30 @@ int power_domain_attach_all(device*consumer){
 	}
 	return 0;
 fail:
-	power_domain_detach_all(consumer);
-	return r;
+	{
+		int cleanup = power_domain_detach_all(consumer);
+
+		return cleanup ? cleanup : r;
+	}
 }
 
-void power_domain_detach_all(device*consumer){
-	power_domain_handle*handle;
-	if(!consumer)return;
-	for(;;){
+int power_domain_detach_all(device *consumer)
+{
+	power_domain_handle *handle;
+	int r;
+
+	if (!consumer)
+		return 0;
+	for (;;) {
 		(void)mutex_lock_uninterruptible(&power_domain_lock);
-		for(handle=power_domain_handles;handle;handle=handle->next)
-			if(handle->consumer==consumer&&handle->automatic)break;
+		for (handle = power_domain_handles; handle; handle = handle->next)
+			if (handle->consumer == consumer && handle->automatic)
+				break;
 		mutex_unlock(&power_domain_lock);
-		if(!handle)break;
-		power_domain_put(handle);
+		if (!handle)
+			return 0;
+		r = power_domain_put_checked(handle);
+		if (r)
+			return r;
 	}
 }

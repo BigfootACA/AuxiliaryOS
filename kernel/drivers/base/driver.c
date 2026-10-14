@@ -176,6 +176,20 @@ const driver*driver_find_by_node(fdt fdt,int off,of_match**match){
 	return NULL;
 }
 
+static int driver_detach_resources(device *dev)
+{
+	int r;
+
+	r = iommu_detach_device(dev);
+	if (!r)
+		r = power_domain_detach_all(dev);
+	if (r) {
+		dev->remove_pending = true;
+		dev->remove_detach_only = true;
+	}
+	return r;
+}
+
 static int driver_call_probe_unlocked(device*dev){
 	int r=0;
 	of_node parent;
@@ -194,6 +208,7 @@ static int driver_call_probe_unlocked(device*dev){
 			dev_verbose(dev,"try re-probe failed device");
 		default:;
 	}
+	dev->remove_detach_only = false;
 	if(dev->parent&&dev->parent->status!=DEVICE_STARTED)
 		RET(EPROBE_DEFER);
 	if(dev->driver->features.irq){
@@ -219,13 +234,23 @@ static int driver_call_probe_unlocked(device*dev){
 	device_retranslate_locked(dev);
 	dev_verbose(dev,"probe resources translated");
 	if((r=power_domain_attach_all(dev))!=0){
-		dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
+		if (dev->remove_pending)
+			dev->remove_detach_only = true;
+		dev->status = !dev->remove_pending && r == EPROBE_DEFER ?
+			DEVICE_DEFERRED : DEVICE_FAILED;
 		return r;
 	}
 	dev_verbose(dev,"probe power domains ready");
 	if((r=iommu_attach_device(dev))!=0){
-		power_domain_detach_all(dev);
-		dev->status=r==EPROBE_DEFER?DEVICE_DEFERRED:DEVICE_FAILED;
+		int cleanup = power_domain_detach_all(dev);
+
+		if (cleanup) {
+			dev->remove_pending = true;
+			dev->remove_detach_only = true;
+			r = cleanup;
+		}
+		dev->status = !dev->remove_pending && r == EPROBE_DEFER ?
+			DEVICE_DEFERRED : DEVICE_FAILED;
 		return r;
 	}
 	dev_verbose(dev,"probe iommu ready");
@@ -247,7 +272,7 @@ static int driver_call_probe_unlocked(device*dev){
 		dev->remove_pending=false;
 	}
 	else if(r==EPROBE_DEFER){
-		int detach=iommu_detach_device(dev);
+		int detach = driver_detach_resources(dev);
 		if(unlikely(detach!=0)){
 			dev->status=DEVICE_FAILED;
 			dev->remove_pending=true;
@@ -255,12 +280,11 @@ static int driver_call_probe_unlocked(device*dev){
 			r=detach;
 			goto done;
 		}
-		power_domain_detach_all(dev);
 		dev->status=DEVICE_DEFERRED;
 	}
 	else{
 		int probe_error=r;
-		int detach=iommu_detach_device(dev);
+		int detach = driver_detach_resources(dev);
 		if(unlikely(detach!=0)){
 			dev->status=DEVICE_FAILED;
 			dev->remove_pending=true;
@@ -271,7 +295,6 @@ static int driver_call_probe_unlocked(device*dev){
 			r=detach;
 			goto done;
 		}
-		power_domain_detach_all(dev);
 		dev->status=DEVICE_FAILED;
 		dev_warn(
 			dev,"probe of %s (%s) failed: %s",
@@ -304,6 +327,7 @@ static int driver_remove_complete(device*dev,device_status status,int result){
 	spinlock_lock(&dev->lock);
 	if(!result){
 		dev->remove_pending=false;
+		dev->remove_detach_only = false;
 		dev->unregistering=false;
 	}
 	__atomic_store_n(&dev->status,status,__ATOMIC_RELEASE);
@@ -327,13 +351,14 @@ static int driver_call_remove_impl(device*dev){
 			spinlock_unlock(&dev->lock);
 			RET(EBUSY);
 		case DEVICE_REMOVING:
-			callback_pending=dev->remove_pending;
+			callback_pending = dev->remove_pending && !dev->remove_detach_only;
 			retry_status=dev->unregistering?DEVICE_FAILED:DEVICE_STARTED;
 			break;
 		case DEVICE_STARTED:
 			callback_pending=true;
 			retry_status=DEVICE_STARTED;
 			dev->remove_pending=true;
+			dev->remove_detach_only = false;
 			__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
 			break;
 		case DEVICE_STOPPED:
@@ -342,7 +367,7 @@ static int driver_call_remove_impl(device*dev){
 			__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
 			break;
 		case DEVICE_FAILED:
-			callback_pending=dev->remove_pending;
+			callback_pending = dev->remove_pending && !dev->remove_detach_only;
 			retry_status=DEVICE_FAILED;
 			__atomic_store_n(&dev->status,DEVICE_REMOVING,__ATOMIC_RELEASE);
 			break;
@@ -360,6 +385,7 @@ static int driver_call_remove_impl(device*dev){
 	if(dev->driver->type==DRIVER_SERIAL){
 		/* Keep REMOVING visible until every receiver has observed cancellation. */
 		if((r=tty_unregister_backend(dev)))return driver_remove_complete(dev,DEVICE_REMOVING,r);
+		clk_boot_handoff_cancel(dev);
 		retry_status=DEVICE_REMOVING;
 	}
 	/* Remove callbacks may wait for IRQs and worker tasks. */
@@ -368,18 +394,20 @@ static int driver_call_remove_impl(device*dev){
 		if(r<0)r=-r;
 		return driver_remove_complete(dev,retry_status,r);
 	}
+	if (dev->driver->type != DRIVER_SERIAL)
+		clk_boot_handoff_cancel(dev);
 	if(callback_pending){
 		spinlock_lock(&dev->lock);
 		dev->remove_pending=false;
 		spinlock_unlock(&dev->lock);
 	}
-	if((r=iommu_detach_device(dev))!=0){
-		if(r<0)r=-r;
-		/* The remove callback has completed.  Leave a detach-only retry state so
-		 * it is never invoked a second time for the same teardown. */
-		return driver_remove_complete(dev,DEVICE_REMOVING,r);
+	r = driver_detach_resources(dev);
+	if (r) {
+		if (r < 0)
+			r = -r;
+		/* The callback has completed; retry only framework attachments. */
+		return driver_remove_complete(dev, DEVICE_REMOVING, r);
 	}
-	power_domain_detach_all(dev);
 	mem_barrier();
 	return driver_remove_complete(dev,DEVICE_STOPPED,0);
 }

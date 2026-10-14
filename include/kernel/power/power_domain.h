@@ -21,11 +21,14 @@ typedef struct power_domain_provider power_domain_provider;
 typedef struct power_domain_handle power_domain_handle;
 
 #define POWER_DOMAIN_MAX_PARENTS 4U
+#define POWER_DOMAIN_ALWAYS_ON BIT(0)
+#define POWER_DOMAIN_PERFORMANCE_MAX UINT32_MAX
 
 struct power_domain_ops{
 	int(*power_on)(power_domain*domain);
 	int(*power_off)(power_domain*domain);
 	int(*set_performance_state)(power_domain*domain,uint32_t state);
+	int (*validate_performance_state)(power_domain *domain, uint32_t state);
 };
 
 struct power_domain{
@@ -40,6 +43,9 @@ struct power_domain{
 	unsigned use_count;
 	uint32_t performance_state;
 	bool powered;
+	unsigned int flags;
+	unsigned int parents_held;
+	bool parents_pinned;
 };
 
 typedef power_domain*(*power_domain_xlate_fn)(
@@ -85,7 +91,7 @@ extern int power_domain_set_performance_state(
 	power_domain_handle*handle,uint32_t state
 );
 extern int power_domain_attach_all(device*consumer);
-extern void power_domain_detach_all(device*consumer);
+extern int power_domain_detach_all(device *consumer);
 
 #ifdef __cplusplus
 }

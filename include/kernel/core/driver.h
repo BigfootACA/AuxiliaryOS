@@ -175,6 +175,7 @@ struct device{
 	bool dma_requester_valid;
 	bool unregistering;
 	bool remove_pending;
+	bool remove_detach_only;
 	bool remove_running;
 	bool dma_stopped;
 };
