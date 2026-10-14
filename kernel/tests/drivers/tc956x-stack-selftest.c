@@ -30,6 +30,7 @@ static const char *const tc_stack_modes[] = {
 	"gpio-lifetime", "owner-reference", "fn1-reference", "provider-late",
 	"pvm32", "pvm64", "pvm-mask-fail", "shared-devid",
 	"generic-probe-fail", "generic-quiesce",
+	"multi-instance",
 };
 
 bool tc_stack_check(struct tc_stack_test *test, bool passed, const char *message)
@@ -545,6 +546,184 @@ out:
 	return r;
 }
 
+static int tc_stack_multi_instance(struct tc_stack_test *test, gpio_chip *first)
+{
+	struct tc_stack_test *peer = zalloc(sizeof(*peer));
+	struct tc956x_resources resources[2];
+	struct tc956x_gpio_data *data[2] = {0};
+	struct gpiohandle_request line[2] = {
+		{.lines = 1, .lineoffsets = {1}, .flags = GPIOHANDLE_REQUEST_OUTPUT, .fd = -1},
+		{.lines = 1, .lineoffsets = {1}, .flags = GPIOHANDLE_REQUEST_OUTPUT, .fd = -1},
+	};
+	struct gpiohandle_data values = {.values = {1}};
+	struct tc_stack_test *fixtures[2] = {test, peer};
+	gpio_chip *chips[2] = {first, NULL};
+	struct gpio_desc *desc[2] = {0}, *pin = NULL, *extra = NULL;
+	struct pci_function_child *references[2] = {0};
+	device_snapshot *snapshot = NULL;
+	struct file *nodes[2] = {0}, *line_file = NULL, *new_node = NULL;
+	mm_struct *mm = NULL;
+	const uintn_t address = 0x10000000;
+	intn_t result = -1;
+	int r = EIO, cleanup;
+
+	if (!peer)
+		return ENOMEM;
+	peer->mode = TC_STACK_CHILD;
+	peer->serial = ++tc_stack_serial;
+	peer->next = tc_stack_tests;
+	tc_stack_tests = peer;
+	desc[0] = gpiod_get(&test->consumer, "reset", 0);
+	tc_require(test, desc[0] && gpiod_get_chip(desc[0]) == first,
+		   "retain the first real GPIO provider while starting a second instance");
+	tc_require(test, !tc_stack_prepare(peer) && !tc_stack_start_provider(peer) &&
+		   !tc_stack_start_host(peer),
+		   "enumerate a second live TC956x host with its real RAM providers");
+	(void)pci_function_probe_pending(&tc956x_function_driver);
+	(void)pci_function_probe_pending(&tc956x_function_driver);
+	tc_require(test, !tc_stack_policy(peer) &&
+		   !tc_stack_resources(peer, 0, &resources[0]) &&
+		   !tc_stack_resources(peer, 1, &resources[1]) &&
+		   !tc_stack_gpio_lookup(peer, &chips[1], &pin) &&
+		   !tc_stack_gpio_operations(peer, chips[1]),
+		   "second real common owner and GPIO child start while the first remains live");
+	tc_require(test, test->host.domain.number != peer->host.domain.number &&
+		   test->tree != peer->tree && chips[0] != chips[1] &&
+		   chips[0]->label && chips[1]->label && strcmp(chips[0]->label, chips[1]->label) &&
+		   chips[0]->dev == test->child_dev && chips[1]->dev == peer->child_dev,
+		   "two real TC956x instances publish separate chips and unique provider labels");
+	for (unsigned int i = 0; i < 2; i++) {
+		if (!desc[i])
+			desc[i] = gpiod_get(&fixtures[i]->consumer, "reset", 0);
+		tc_require(test, desc[i] && gpiod_get_chip(desc[i]) == chips[i] &&
+			   chips[i]->dev == fixtures[i]->child_dev && chips[i]->of_node_valid &&
+			   chips[i]->of_fdt == fixtures[i]->tree &&
+			   chips[i]->of_node == fixtures[i]->gpio_node,
+			   "each private FDT consumer resolves its actual GPIO provider");
+		data[i] = chips[i]->dev->data;
+	}
+	gpiod_put(pin);
+	pin = NULL;
+	tc_require(test, data[0]->gpio && data[1]->gpio && data[0]->gpio != data[1]->gpio &&
+		   data[0]->map != data[1]->map &&
+		   !gpiod_direction_output(desc[0], true) &&
+		   !gpiod_direction_output(desc[1], false) &&
+		   (tc_stack_read(test, 0, 1, 0x1210) & 1) &&
+		   !(tc_stack_read(peer, 0, 1, 0x1210) & 1),
+		   "independent descriptors drive only their original common BAR4 mappings");
+	mm = mm_new();
+	tc_require(test, mm && !mm_map_area(mm, address, PAGE_SIZE, VM_READ | VM_WRITE,
+					   VM_PRIVATE | VM_ANON, NULL, 0),
+		   "create real user ioctl memory for both live GPIO chips");
+	for (unsigned int i = 0; i < 2; i++)
+		tc_require(test, !tc_stack_open_chip(chips[i], &nodes[i]) &&
+			   !mm_write_user(mm, address, &line[i], sizeof(line[i])) &&
+			   !file_ioctl(nodes[i], GPIO_GET_LINEHANDLE_IOCTL, address, mm, &result) &&
+			   !mm_copy_from_user(mm, &line[i], address, sizeof(line[i])) &&
+			   line[i].fd >= 0 && line[i].fd < FD_MAX,
+			   "each native GPIO chip installs an actual line FD in the worker table");
+	tc_require(test, line[0].fd != line[1].fd,
+		   "separate providers retain separate real line file descriptors");
+	snapshot = device_snapshot_take();
+	tc_require(test, snapshot, "hold a device snapshot for both typed GPIO lookups");
+	for (unsigned int i = 0; i < 2; i++)
+		tc_require(test, !pci_function_child_get_ready(fixtures[i]->owner[0],
+							     &tc956x_function_driver,
+							     &tc956x_gpio_driver,
+							     PCI_FUNCTION_GPIO, &references[i]) &&
+			   pci_function_child_device(references[i]) == fixtures[i]->child_dev,
+			   "typed GPIO references preserve each original PCI parent identity");
+	device_snapshot_release(snapshot);
+	snapshot = NULL;
+	tc_require(test, pci_unregister_host_bridge(&test->host) == EBUSY &&
+		   data[0]->gpio && data[1]->gpio && data[0]->map->registered &&
+		   data[1]->map->registered && peer->child_dev->status == DEVICE_STARTED &&
+		   !peer->child_dev->remove_pending,
+		   "removing one instance closes its own child without draining the other");
+	pci_function_child_put(references[0]);
+	references[0] = NULL;
+	tc_require(test, pci_unregister_host_bridge(&test->host) == EBUSY &&
+		   data[0]->gpio && data[1]->gpio &&
+		   !gpiod_set_value(desc[0], false) && !gpiod_set_value(desc[1], true),
+		   "existing descriptors on both chips continue while only the first drains");
+	gpiod_put(desc[0]);
+	desc[0] = NULL;
+	tc_require(test, pci_unregister_host_bridge(&test->host) == EBUSY,
+		   "first chip open and first line FD independently retain its resources");
+	file_unref(nodes[0]);
+	nodes[0] = NULL;
+	tc_require(test, pci_unregister_host_bridge(&test->host) == EBUSY && data[0]->gpio,
+		   "first line FD alone blocks first-instance removal");
+	tc_require(test, !fd_close(line[0].fd), "close only the first instance's actual line FD");
+	line[0].fd = -1;
+	tc_require(test, !pci_unregister_host_bridge(&test->host),
+		   "first instance completes checked removal while second consumers remain live");
+	test->host_registered = false;
+	tc_require(test, !data[0]->gpio && !regmap_lookup_by_device(test->owner[0]) &&
+		   test->pci[0]->removed && !test->msi_irq[0] && !test->attached[0] &&
+		   data[1]->gpio && regmap_lookup_by_device(peer->owner[0]) == data[1]->map &&
+		   peer->host_registered && !peer->pci[0]->removed && peer->msi_irq[0] &&
+		   iommu_device_is_attached(pci_dma_device(peer->pci[0])),
+		   "first retirement preserves the second GPIO, common map, IRQ and DMA domain");
+	line_file = fd_get(line[1].fd);
+	tc_require(test, line_file && !mm_write_user(mm, address, &values, sizeof(values)) &&
+		   !file_ioctl(line_file, GPIOHANDLE_SET_LINE_VALUES_IOCTL, address, mm, &result) &&
+		   (tc_stack_read(peer, 0, 1, 0x1210) & BIT(1)),
+		   "second actual line FD drives GPIO after first retirement");
+	file_unref(line_file);
+	line_file = NULL;
+	extra = gpio_to_desc(chips[1], 4, 0);
+	tc_require(test, extra && !gpiod_direction_output(extra, true) &&
+		   !tc_stack_open_chip(chips[1], &new_node) &&
+		   !tc_stack_resources(peer, 0, &resources[0]),
+		   "second instance still accepts new GPIO consumers, opens and common leases");
+	gpiod_put(extra);
+	extra = NULL;
+	file_unref(new_node);
+	new_node = NULL;
+	pci_function_child_put(references[1]);
+	references[1] = NULL;
+	tc_require(test, pci_unregister_host_bridge(&peer->host) == EBUSY && data[1]->gpio,
+		   "second instance independently retains its descriptor, chip open and line FD");
+	gpiod_put(desc[1]);
+	desc[1] = NULL;
+	file_unref(nodes[1]);
+	nodes[1] = NULL;
+	tc_require(test, pci_unregister_host_bridge(&peer->host) == EBUSY && data[1]->gpio,
+		   "second line FD alone retains the second instance for checked retry");
+	tc_require(test, !fd_close(line[1].fd), "close the second instance's actual line FD");
+	line[1].fd = -1;
+	tc_require(test, !pci_unregister_host_bridge(&peer->host),
+		   "second instance completes its independent checked removal");
+	peer->host_registered = false;
+	tc_require(test, !data[1]->gpio && !regmap_lookup_by_device(peer->owner[0]) &&
+		   !peer->msi_irq[0] && !peer->attached[0],
+		   "both real common GPIO instances retire with no cross-instance resources");
+	r = 0;
+out:
+	device_snapshot_release(snapshot);
+	pci_function_child_put(references[0]);
+	pci_function_child_put(references[1]);
+	gpiod_put(pin);
+	gpiod_put(extra);
+	gpiod_put(desc[0]);
+	gpiod_put(desc[1]);
+	file_unref(line_file);
+	file_unref(new_node);
+	file_unref(nodes[0]);
+	file_unref(nodes[1]);
+	tc_stack_close_files();
+	mm_unref(mm);
+	cleanup = tc_stack_cleanup(peer);
+	tc_stack_check(test, !cleanup && !peer->host_registered &&
+		       !peer->provider_registered && !peer->msi_registered &&
+		       peer->allocs == peer->frees && peer->msi_allocs == peer->msi_frees,
+		       "second complete fixture cleanup balances real providers, domains and IRQs");
+	test->checks += peer->checks;
+	test->failures += peer->failures;
+	return cleanup ? cleanup : r;
+}
+
 static int tc_stack_run(struct tc_stack_test *test)
 {
 	struct tc956x_resources resources[2];
@@ -678,7 +857,10 @@ static int tc_stack_run(struct tc_stack_test *test)
 		gpiod_put(pin);
 		pin = NULL;
 	}
-	if (test->mode == TC_STACK_GPIO_LIFETIME)
+	if (test->mode == TC_STACK_MULTI_INSTANCE)
+		tc_require(test, !tc_stack_multi_instance(test, chip),
+			   "two live instances preserve independent GPIO and cleanup");
+	else if (test->mode == TC_STACK_GPIO_LIFETIME)
 		tc_require(test, !tc_stack_lifetime(test, chip),
 			   "drain GPIO consumers before common resources");
 	else if (test->mode == TC_STACK_OWNER_REFERENCE || test->mode == TC_STACK_FN1_REFERENCE)
