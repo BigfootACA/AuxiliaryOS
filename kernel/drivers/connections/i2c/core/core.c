@@ -11,7 +11,7 @@
 #include "i2c-core-private.h"
 
 spinlock i2c_lock=spinlock_initiator;
-static i2c_adapter*adapters;
+i2c_adapter *i2c_adapters;
 i2c_client*clients;
 i2c_driver*i2c_drivers;
 static int next_adapter_nr;
@@ -77,7 +77,8 @@ int i2c_bind_client(i2c_client*client){
 		spinlock_lock(&i2c_lock);
 		if (!client->registered || client->driver || client->dev ||
 		    client->owned_users || client->probing || !client->adapter ||
-		    client->adapter->unregistering) {
+		    client->adapter->unregistering ||
+		    i2c_remote_addr_busy_locked(client->adapter, client->addr)) {
 			spinlock_unlock(&i2c_lock);
 			return 0;
 		}
@@ -138,7 +139,8 @@ uint32_t i2c_get_functionality(i2c_adapter*adap){
 i2c_adapter*i2c_get_adapter(int nr){
 	i2c_adapter*adap;
 	spinlock_lock(&i2c_lock);
-	for(adap=adapters;adap&&adap->nr!=nr;adap=adap->next);
+	for (adap = i2c_adapters; adap && adap->nr != nr; adap = adap->next)
+		;
 	if(adap&&adap->registered&&!adap->unregistering)adap->users++;
 	else adap=NULL;
 	spinlock_unlock(&i2c_lock);
@@ -188,6 +190,7 @@ bool i2c_addr_busy(i2c_adapter*adap,uint16_t addr){
 			busy=true;
 			break;
 		}
+	busy = busy || i2c_remote_addr_busy_locked(adap, addr);
 	spinlock_unlock(&i2c_lock);
 	return busy;
 }
@@ -290,7 +293,9 @@ int i2c_add_adapter(i2c_adapter*adap){
 		if(adap->nr<0)RET(ENOSPC);
 		RET(EINVAL);
 	}
-	for(it=adapters;it;it=it->next)if(it==adap||(adap->nr>=0&&it->nr==adap->nr))break;
+	for (it = i2c_adapters; it; it = it->next)
+		if (it == adap || (adap->nr >= 0 && it->nr == adap->nr))
+			break;
 	if(it){
 		spinlock_unlock(&i2c_lock);
 		RET(EEXIST);
@@ -301,13 +306,14 @@ int i2c_add_adapter(i2c_adapter*adap){
 	if(!adap->timeout_ms)adap->timeout_ms=1000;
 	adap->users=0,adap->unregistering=false;
 	adap->release_pending=adap->release_ready=false;
-	adap->next=adapters;
-	adapters=adap;
+	adap->next = i2c_adapters;
+	i2c_adapters = adap;
 	adap->registered = false;
 	spinlock_unlock(&i2c_lock);
 	if(unlikely((r=i2c_dev_add_adapter(adap))!=0)){
 		spinlock_lock(&i2c_lock);
-		for(at=&adapters;*at&&*at!=adap;at=&(*at)->next);
+		for (at = &i2c_adapters; *at && *at != adap; at = &(*at)->next)
+			;
 		if(*at)*at=adap->next;
 		adap->next=NULL,adap->registered=false;
 		spinlock_unlock(&i2c_lock);
@@ -326,13 +332,15 @@ static int remove_adapter(i2c_adapter*adap,bool shutdown){
 	int r;
 	if(unlikely(!adap))RET(EINVAL);
 	spinlock_lock(&i2c_lock);
-	for(at=&adapters;*at&&*at!=adap;at=&(*at)->next);
+	for (at = &i2c_adapters; *at && *at != adap; at = &(*at)->next)
+		;
 	for (client = clients; client; client = client->next)
 		if (client->adapter == adap &&
 		    (client->probing || client->owned_users || client->dev))
 			break;
 	if(!*at||!adap->registered||adap->unregistering)r=ENOENT;
-	else if((adap->users&&!shutdown)||client)r=EBUSY;
+	else if ((adap->users && !shutdown) || client || i2c_remote_adapter_busy_locked(adap))
+		r = EBUSY;
 	else adap->unregistering=true,r=0;
 	spinlock_unlock(&i2c_lock);
 	if(unlikely(r))return r;
@@ -351,7 +359,8 @@ static int remove_adapter(i2c_adapter*adap,bool shutdown){
 	}
 	if(unlikely((r=i2c_dev_remove_adapter(adap))!=0))goto rollback;
 	spinlock_lock(&i2c_lock);
-	for(at=&adapters;*at&&*at!=adap;at=&(*at)->next);
+	for (at = &i2c_adapters; *at && *at != adap; at = &(*at)->next)
+		;
 	if(!*at){
 		spinlock_unlock(&i2c_lock);
 		RET(ENODEV);
@@ -406,6 +415,10 @@ int i2c_register_client(i2c_client*client){
 	if(!client->adapter->registered||client->adapter->unregistering){
 		spinlock_unlock(&i2c_lock);
 		RET(EPROBE_DEFER);
+	}
+	if (i2c_remote_addr_busy_locked(client->adapter, client->addr)) {
+		spinlock_unlock(&i2c_lock);
+		RET(EBUSY);
 	}
 	for(it=clients;it;it=it->next)if(it==client||(it->adapter==client->adapter&&it->addr==client->addr))break;
 	if(it){

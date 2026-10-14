@@ -30,6 +30,7 @@ typedef struct i2c_algorithm i2c_algorithm;
 typedef struct i2c_adapter i2c_adapter;
 typedef struct i2c_client i2c_client;
 typedef struct i2c_device i2c_device;
+typedef struct i2c_remote_connection i2c_remote_connection;
 typedef struct i2c_driver i2c_driver;
 typedef struct i2c_device_id i2c_device_id;
 typedef struct i2c_mux i2c_mux;
@@ -157,6 +158,18 @@ extern int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done);
 /* Initialize in the real OF device's generic probe callback. */
 int i2c_device_init(device *dev, struct i2c_device *connection);
 int i2c_device_release(struct i2c_device *connection);
+
+/* Exact remote adapter/address ownership; no synthetic client is registered. */
+int i2c_remote_connection_acquire(device *consumer, const of_node *adapter_node,
+				  uint16_t address, i2c_remote_connection **out);
+int i2c_remote_transfer(i2c_remote_connection *connection, i2c_msg *messages,
+			int count, int *done);
+/* Callers serialize entry against successful release with their own lock.
+ * Active transfers close admission with EBUSY and retain the handle for retry.
+ * A lifecycle-mutation refusal leaves the connection unchanged.
+ */
+int i2c_remote_connection_release(i2c_remote_connection *connection);
+
 
 extern int i2c_register_client(i2c_client*client);
 extern int i2c_unregister_client(i2c_client*client);

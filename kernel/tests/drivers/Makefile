@@ -66,3 +66,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-function-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-regmap-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-function-provider-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-iommu-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-remote-selftest.c.o
