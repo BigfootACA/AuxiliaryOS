@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 import selectors
+import signal
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ def run():
     parser.add_argument("--log", required=True)
     parser.add_argument("--mode", choices=("dt", "acpi", "generated"), default="dt")
     parser.add_argument("--diagnostics", help="Capture the matching kernel's handoff trace before shutting down a failed VM")
+    parser.add_argument("--usb", action="store_true", help="Require host USB readiness and native Linux access to both USB disks")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -49,7 +51,11 @@ def run():
                 if state == "login" and b"kernel login:" in output:
                     send("root\n")
                     state = "shell"
-                if state == "shell" and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
+                usb_ready = not args.usb or (
+                    b"USB HID boot keyboard ready" in output and b"QEMU USB tablet ready" in output
+                    and output.count(b"USB Mass Storage with 1 LUN(s)") >= 2
+                )
+                if state == "shell" and usb_ready and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
                     send("efi create --pages 4096 --execution el0\n")
                     state = "runtime"
                 if state == "runtime":
@@ -88,6 +94,16 @@ def run():
                                 "test -d /sys/class/tty/ttyAMA0 && "
                                 "test -d /sys/bus/pci/devices/0000:00:01.0 && echo EFI-HANDOFF-ACPI-DEVICES-PASS; "
                             )
+                        if args.usb:
+                            checks += (
+                                "for attempt in 1 2 3 4 5; do "
+                                "test -b /dev/sda && test -b /dev/sdb && break; sleep 1; done; "
+                                "mkdir -p /mnt/usb-a /mnt/usb-b; "
+                                "mount -t vfat /dev/sda /mnt/usb-a && "
+                                "grep -qx EFI-HANDOFF-USB-DISK /mnt/usb-a/marker.txt && "
+                                "mount -t vfat /dev/sdb /mnt/usb-b && "
+                                "grep -qx EFI-HANDOFF-USB-DISK /mnt/usb-b/marker.txt && echo EFI-HANDOFF-USB-PASS; "
+                            )
                         send(checks + "echo EFI-HANDOFF-COMMAND-END; poweroff -f\n")
                         state = "linux"
                 if process.poll() is not None and not selector.get_map():
@@ -116,6 +132,8 @@ def run():
             if args.mode == "generated":
                 if inherited or not new_root or b"generated ARM ACPI source:" not in output:
                     raise RuntimeError("Linux did not receive ACPI generated from AuxiliaryOS platform resources")
+        if args.usb and b"EFI-HANDOFF-USB-PASS" not in lines:
+            raise RuntimeError("Linux did not mount and read both actual USB storage devices after handoff")
         if process.returncode != 0:
             raise RuntimeError(f"QEMU returned {process.returncode}")
         print(f"PASS: AuxiliaryOS EFI {args.mode} handoff entered and exercised an unmodified Linux shell")
@@ -134,6 +152,11 @@ def run():
 
 
 if __name__ == "__main__":
+    def cancelled(signum, _frame):
+        raise SystemExit(f"EFI handoff cancelled by signal {signum}")
+
+    signal.signal(signal.SIGTERM, cancelled)
+    signal.signal(signal.SIGHUP, cancelled)
     try:
         sys.exit(run())
     except (OSError, RuntimeError) as error:

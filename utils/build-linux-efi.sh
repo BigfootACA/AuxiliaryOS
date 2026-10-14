@@ -34,19 +34,20 @@ if [ ! -e "$INITRAMFS/bin/busybox" ];then
 fi
 [ -s "$INITRAMFS/bin/busybox" ]
 chmod 755 "$INITRAMFS/bin/busybox"
-for applet in sh mount mkdir cat uname grep poweroff;do
+for applet in sh mount mkdir cat uname grep sleep poweroff;do
 	ln -sfn busybox "$INITRAMFS/bin/$applet"
 done
 cp "$TOPDIR/utils/efi-linux/init" "$INITRAMFS/init"
 chmod 755 "$INITRAMFS/init"
-(cd "$INITRAMFS" && printf '%s\n' . init bin bin/busybox bin/sh bin/mount bin/mkdir bin/cat bin/uname bin/grep bin/poweroff dev proc sys |
+(cd "$INITRAMFS" && printf '%s\n' . init bin bin/busybox bin/sh bin/mount bin/mkdir bin/cat bin/uname bin/grep bin/sleep bin/poweroff dev proc sys |
 	cpio --create --format=newc --quiet >"$BUILD_DIR/linux-efi-initramfs.cpio")
 linux_make=(make -C "$LINUX_SOURCE" "O=$LINUX_OUTPUT" ARCH=arm64 LLVM=1 LLVM_IAS=1
 	"LD=ld.lld --threads=$BUILD_JOBS --thinlto-jobs=$BUILD_JOBS" -j"$BUILD_JOBS")
 if [ ! -f "$LINUX_OUTPUT/.config" ]||[ "$CONFIG" -nt "$LINUX_OUTPUT/.config" ];then
 	"${linux_make[@]}" "KCONFIG_ALLCONFIG=$CONFIG" allnoconfig
 fi
-for symbol in EFI EFI_STUB ACPI BINFMT_ELF BINFMT_SCRIPT LTO_CLANG_THIN SERIAL_AMBA_PL011_CONSOLE BLK_DEV_INITRD VIRTIO_BLK TMPFS;do
+for symbol in EFI EFI_STUB ACPI BINFMT_ELF BINFMT_SCRIPT LTO_CLANG_THIN SERIAL_AMBA_PL011_CONSOLE BLK_DEV_INITRD VIRTIO_BLK TMPFS \
+	USB_XHCI_PCI USB_HID USB_STORAGE BLK_DEV_SD;do
 	rg -q "^CONFIG_${symbol}=y$" "$LINUX_OUTPUT/.config"||{
 		echo "Missing required CONFIG_$symbol in the resolved Linux configuration" >&2
 		exit 1
