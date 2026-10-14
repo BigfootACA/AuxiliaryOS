@@ -100,6 +100,13 @@ static int td_event_actual(
 	for(unsigned visited=0;visited<ring->count;visited++){
 		size_t length=ring->trbs[index].status&XHCI_TRB_TRANSFER_LENGTH;
 		if(index==event_index){
+			/* A stalled status stage has no data length to account. */
+			if (code == XHCI_COMP_STALL && index == last_index &&
+			    !(event->control & BIT(2)) && !(pointer & 0xfU) &&
+			    XHCI_TRB_GET_TYPE(ring->trbs[index].control) == XHCI_TRB_STATUS) {
+				*actual = 0;
+				return 0;
+			}
 			if(code==XHCI_COMP_STOPPED_SHORT)transferred=residual;
 			else if(code!=XHCI_COMP_STOPPED_INVALID){
 				if(residual>length||transferred>requested||length-residual>requested-transferred)RET(EPROTO);

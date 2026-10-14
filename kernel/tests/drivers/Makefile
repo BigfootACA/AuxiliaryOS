@@ -24,6 +24,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-address-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-protocol-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-transfer-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-handoff-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-bounce-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/usb-hub-handoff-selftest.c.o
