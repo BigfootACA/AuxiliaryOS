@@ -65,19 +65,34 @@ static int qcom_irq_by_name(qcom_sdhci *sdhci,const char *name,unsigned fallback
 	return of_irq_get(&sdhci->dev->of,index,irq,type);
 }
 
-static int qcom_read_max_frequency(device*dev,uint32_t*frequency){
-	uint32_t value;
-	int count;
-	if(!of_read_u32(&dev->of,"max-frequency",frequency))return *frequency?0:EINVAL;
-	count=of_count_u32(&dev->of,"qcom,clk-rates");
-	if(count==-FDT_ERR_NOTFOUND)return 0;
-	if(count<=0)return EINVAL;
-	*frequency=0;
-	for(int index=0;index<count;index++){
-		if(of_read_u32_index(&dev->of,"qcom,clk-rates",index,&value))return EINVAL;
-		if(value>*frequency)*frequency=value;
+static int qcom_read_max_frequency(device *dev, uint32_t *frequency)
+{
+	uint32_t value, maximum = 0;
+	int count, r;
+
+	r = of_read_u32(&dev->of, "max-frequency", &value);
+	if (!r) {
+		if (!value || of_count_u32(&dev->of, "max-frequency") != 1)
+			return EINVAL;
+		*frequency = value;
+		return 0;
 	}
-	return *frequency?0:EINVAL;
+	if (r != -FDT_ERR_NOTFOUND)
+		return EINVAL;
+	count = of_count_u32(&dev->of, "qcom,clk-rates");
+	if (count == -FDT_ERR_NOTFOUND)
+		return 0;
+	if (count <= 0)
+		return EINVAL;
+	for (int index = 0; index < count; index++) {
+		if (of_read_u32_index(&dev->of, "qcom,clk-rates", index, &value))
+			return EINVAL;
+		maximum = MAX(maximum, value);
+	}
+	if (!maximum)
+		return EINVAL;
+	*frequency = maximum;
+	return 0;
 }
 
 static int qcom_probe(device *dev)
