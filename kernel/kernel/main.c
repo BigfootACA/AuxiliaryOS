@@ -26,6 +26,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/memory.h>
+#include <kernel/mm/inventory.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/firmware/efi-rt.h>
@@ -177,6 +178,7 @@ void kernel_main(void){
 	task*runner;
 	/* TPIDR_EL1/TPIDRPRW has an unknown reset value. */
 	arm_write_tpidr_kernel(0);
+	mm_inventory_init();
 	spinlock_set_enabled(true);
 	kernel_running=true;
 

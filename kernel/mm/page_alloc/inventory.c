@@ -9,21 +9,36 @@ REGISTER_MM_INVENTORY_LOCK(refcount,&refcount_lock);
 
 static uint64_t inventory_version=1;
 static unsigned inventory_writers;
+/* Bootstrap mappings precede readers and may run without cacheable RAM. */
+static bool inventory_ready;
+
+void mm_inventory_init(void)
+{
+	__atomic_store_n(&inventory_ready, true, __ATOMIC_RELEASE);
+}
 
 void mm_inventory_update_begin(void){
+	if (!__atomic_load_n(&inventory_ready, __ATOMIC_RELAXED))
+		return;
 	__atomic_add_fetch(&inventory_writers,1,__ATOMIC_SEQ_CST);
 }
 
 void mm_inventory_update_end(void){
+	if (!__atomic_load_n(&inventory_ready, __ATOMIC_RELAXED))
+		return;
 	__atomic_sub_fetch(&inventory_writers,1,__ATOMIC_SEQ_CST);
 }
 
 void mm_inventory_write_begin(void){
+	if (!__atomic_load_n(&inventory_ready, __ATOMIC_RELAXED))
+		return;
 	mm_inventory_update_begin();
 	__atomic_add_fetch(&inventory_version,1,__ATOMIC_SEQ_CST);
 }
 
 void mm_inventory_write_end(void){
+	if (!__atomic_load_n(&inventory_ready, __ATOMIC_RELAXED))
+		return;
 	__atomic_add_fetch(&inventory_version,1,__ATOMIC_SEQ_CST);
 	mm_inventory_update_end();
 }

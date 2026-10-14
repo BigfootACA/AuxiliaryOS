@@ -198,16 +198,21 @@ static mmu_table*mmu_alloc_pool_tbl(void){
 mmu_table*arm64_mmu_alloc_table_noreclaim(void){
 	page*p;
 	mmu_table*ret=NULL;
+	bool buddy_ready = mm_page_total_count() > 0;
+
 	/*
-	 * Before the buddy allocator exists, the image-backed pool is the only
-	 * possible source. At runtime, use a non-reclaiming buddy fast path first:
-	 * mapping callers can hold mm->lock, so reclaim would be unsafe here. Keep
-	 * the image-backed tables as an emergency pool for low-memory progress.
+	 * The buddy allocator can supply tables while the remaining RAM banks are
+	 * being mapped, before slab initialization. Mapping callers can hold
+	 * mm->lock, so keep allocation non-reclaiming and retain the boot pool as
+	 * an emergency source for low-memory progress.
 	 */
-	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
-		ret=page_to_virt(p);
+	if (buddy_ready) {
+		p = alloc_pages_flags(0, 0);
+		if (p)
+			ret = page_to_virt(p);
+	}
 	if(!ret)ret=mmu_alloc_pool_tbl();
-	if(!ret&&likely(mm_slab_is_ready())){
+	if (!ret && buddy_ready) {
 		p=alloc_pages_flags(0,MM_ALLOC_RESERVE);
 		if(p)ret=page_to_virt(p);
 	}

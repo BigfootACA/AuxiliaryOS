@@ -68,7 +68,10 @@ static size_t add_heap(memory_map*item){
 		len=round_down(VIRT_MEMORY_SIZE-base,PAGE_SIZE);
 	if(len<=0)return 0;
 	uintn_t virt=mm_map_kernel_phy_block(base,len,item->type,item->flags);
-	if(virt==0)r_log_error(0,"remap available memory bank 0x%"FMT_HN" failed: %s",base,strerr);
+	if (!virt) {
+		log_error("remap available memory bank 0x%"FMT_HN" failed: %s", base, strerr);
+		return 0;
+	}
 	int registered=mm_add_phy_mem_simple(item->name,MEM_HEAP,base,len,item->flags.num);
 	if(unlikely(registered)){
 		log_warn("register memory bank 0x%"FMT_HN" failed: %s",base,strerror(registered));

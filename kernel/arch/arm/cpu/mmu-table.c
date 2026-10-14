@@ -87,10 +87,15 @@ static mmu_table*mmu_alloc_pool_tbl(void){
 static mmu_table*mmu_alloc_tbl_noreclaim(void){
 	page*p;
 	mmu_table*ret=NULL;
-	if(likely(mm_slab_is_ready())&&(p=alloc_pages_flags(0,0)))
-		ret=page_to_virt(p);
+	bool buddy_ready = mm_page_total_count() > 0;
+
+	if (buddy_ready) {
+		p = alloc_pages_flags(0, 0);
+		if (p)
+			ret = page_to_virt(p);
+	}
 	if(!ret)ret=mmu_alloc_pool_tbl();
-	if(!ret&&likely(mm_slab_is_ready())){
+	if (!ret && buddy_ready) {
 		p=alloc_pages_flags(0,MM_ALLOC_RESERVE);
 		if(p)ret=page_to_virt(p);
 	}

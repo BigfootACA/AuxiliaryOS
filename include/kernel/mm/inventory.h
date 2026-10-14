@@ -38,6 +38,9 @@ typedef int(*mm_map_reserver)(const struct memory_map*incoming);
  */
 extern int mm_map_reservation_prepare(mm_map_reserver reserver);
 
+/* Enable once after early boot, before any concurrent writer or reader. */
+extern void mm_inventory_init(void);
+
 /* Writers may nest; a snapshot is valid only while no writer overlaps it. */
 /* Updates protect intermediate mapping state without declaring a physical
  * change. Classification writers and actual allocation/free still advance
