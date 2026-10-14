@@ -39,6 +39,42 @@ static bool read_map(efi_domain*domain,efi_memory_descriptor*map,size_t*count,ui
 	return status==EFI_SUCCESS;
 }
 
+static void check_image(const efi_memory_descriptor*map,size_t count){
+	uintn_t base=(uintn_t)image_phy_start,size=(uintn_t)kernel_end-(uintn_t)kernel_start;
+	bool complete=true;
+	for(uintn_t offset=0;offset<size;offset+=PAGE_SIZE){
+		const efi_memory_descriptor*entry=covering(map,count,base+offset);
+		if(!entry||!(entry->attribute&EFI_MEMORY_RUNTIME)||(entry->type!=efi_rs_code&&entry->type!=efi_rs_data))complete=false;
+	}
+	check(complete,"every original kernel image page remains Runtime memory, including alignment gaps");
+	const struct{
+		const uint8_t*address;
+		efi_memory_type type;
+		uint64_t attributes;
+		const char*description;
+	}sections[]={
+		{text_start,efi_rs_code,EFI_MEMORY_RO,"kernel .text remains executable read-only RuntimeServicesCode"},
+		{setupcode_start,efi_rs_code,EFI_MEMORY_RO,"kernel early executable section remains RuntimeServicesCode"},
+		{rodata_start,efi_rs_code,EFI_MEMORY_RO|EFI_MEMORY_XP,"kernel .rodata remains read-only non-executable RuntimeServicesCode"},
+		{initdata_start,efi_rs_code,EFI_MEMORY_RO|EFI_MEMORY_XP,"kernel initdata remains read-only non-executable RuntimeServicesCode"},
+		{symbols_start,efi_rs_code,EFI_MEMORY_RO|EFI_MEMORY_XP,"kernel symbols remain read-only non-executable RuntimeServicesCode"},
+		{data_start,efi_rs_data,EFI_MEMORY_XP,"kernel .data remains writable non-executable RuntimeServicesData"},
+		{bss_start,efi_rs_data,EFI_MEMORY_XP,"kernel .bss remains writable non-executable RuntimeServicesData"},
+		{mmudata_start,efi_rs_data,EFI_MEMORY_XP,"kernel translation tables remain RuntimeServicesData"},
+		{setupdata_start,efi_rs_data,EFI_MEMORY_XP,"kernel early writable state remains RuntimeServicesData"},
+		{got_start,efi_rs_data,EFI_MEMORY_XP,"kernel writable GOT remains RuntimeServicesData"},
+		{setupstack_start,efi_rs_data,EFI_MEMORY_XP,"kernel setup stack remains RuntimeServicesData"},
+		{setupheap_start,efi_rs_code,0,"kernel early WAX arena remains writable executable RuntimeServicesCode"},
+	};
+	for(size_t i=0;i<ARRAY_SIZE(sections);i++){
+		const efi_memory_descriptor*entry=covering(map,count,mm_virt_to_phys((uintn_t)sections[i].address));
+		check(
+			entry&&entry->type==sections[i].type&&entry->attribute==(EFI_MEMORY_WB|EFI_MEMORY_RUNTIME|sections[i].attributes),
+			sections[i].description
+		);
+	}
+}
+
 static int efi_memory_map_selftest(void){
 	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0),*foreign=efi_domain_create(6,EFI_EXECUTION_EL0);
 	efi_memory_descriptor*map=malloc(MAP_CAPACITY*sizeof(*map));
@@ -71,8 +107,10 @@ static int efi_memory_map_selftest(void){
 	check(entry&&entry->type==efi_reserved_memory_type,"another Runtime's free physical pool cannot be allocated by this Runtime");
 	entry=covering(map,count,page_to_phys(kernel));
 	check(entry&&entry->type==efi_bs_data&&(entry->attribute&EFI_MEMORY_XP),"ordinary host kernel allocation is BootServicesData");
-	entry=covering(map,count,mm_virt_to_phys((uintn_t)text_start));
-	check(entry&&entry->type==efi_bs_code&&!(entry->attribute&EFI_MEMORY_XP),"actual privileged kernel executable mapping is BootServicesCode");
+	check_image(map,count);
+	uintn_t image_page=(uintn_t)image_phy_start;
+	check(efi_domain_free_pages(domain,image_page,1)!=EFI_SUCCESS,"FreePages cannot release permanently owned kernel image backing");
+	check(efi_domain_free_pool(domain,image_page)!=EFI_SUCCESS,"FreePool cannot release permanently owned kernel image backing");
 	uint32_t value=1;
 	check(!mm_map_area(user,0x190000,PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC,VM_PRIVATE|VM_ANON,NULL,0)&&
 		!mm_write_user(user,0x190000,&value,sizeof(value)),"populate a normal host user executable page");

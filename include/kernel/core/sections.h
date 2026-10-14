@@ -16,6 +16,7 @@ extern void*image_virt_start;
 #endif
 #if defined(DECL_SECTION_INFO_VAR)
 DECL_SECTION_INFO_VAR(setuphead);
+DECL_SECTION_INFO_VAR(setupdata);
 DECL_SECTION_INFO_VAR(setupheap);
 DECL_SECTION_INFO_VAR(setupstack);
 DECL_SECTION_INFO_VAR(setupcode);
@@ -26,6 +27,7 @@ DECL_SECTION_INFO_VAR(symbols);
 DECL_SECTION_INFO_VAR(initdata);
 DECL_SECTION_INFO_VAR(mmudata);
 DECL_SECTION_INFO_VAR(bss);
+DECL_SECTION_INFO_VAR(got);
 DECL_SECTION_INFO_VAR(kernel);
 #endif
 #ifdef __cplusplus

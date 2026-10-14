@@ -91,12 +91,15 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 			descriptor.physical_start.uintn=physical;
 			descriptor.pages=1;
 			descriptor.attribute=EFI_MEMORY_WB;
-			if(page->overlaid){
-				descriptor.type=page->type;
-				if(!(page->prot&VM_EXEC))descriptor.attribute|=EFI_MEMORY_XP;
-				if(!(page->prot&VM_WRITE))descriptor.attribute|=EFI_MEMORY_RO;
-				if(!(page->prot&VM_READ))descriptor.attribute|=EFI_MEMORY_RP;
-				if(page->type==efi_rs_code||page->type==efi_rs_data)descriptor.attribute|=EFI_MEMORY_RUNTIME;
+			uint32_t prot=page->prot;
+			efi_memory_type type=page->type;
+			bool image=efi_kernel_image_page(physical,&type,&prot);
+			if(image||page->overlaid){
+				descriptor.type=type;
+				if(!(prot&VM_EXEC))descriptor.attribute|=EFI_MEMORY_XP;
+				if(!(prot&VM_WRITE))descriptor.attribute|=EFI_MEMORY_RO;
+				if(!(prot&VM_READ))descriptor.attribute|=EFI_MEMORY_RP;
+				if(descriptor.type==efi_rs_code||descriptor.type==efi_rs_data)descriptor.attribute|=EFI_MEMORY_RUNTIME;
 			}else{
 				if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_FREE){
 					descriptor.type=efi_conventional_memory;

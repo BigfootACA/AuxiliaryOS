@@ -42,5 +42,8 @@ extern int efi_map_capture_prepare(void);
 extern int efi_map_capture(efi_domain*viewer,size_t*ranges);
 extern efi_map_page_snapshot*efi_map_capture_next(efi_map_capture_cursor*cursor,size_t remaining,size_t*count);
 extern void efi_inventory_capture_range(efi_domain*viewer,const memory_map*range,efi_map_capture_cursor cursor);
+/* Permanently reserved image pages use linker section permissions, not the
+ * host's broader direct-map alias. This does not grant EL0 access or ownership. */
+extern bool efi_kernel_image_page(uintn_t physical,efi_memory_type*type,uint32_t*prot);
 
 #endif
