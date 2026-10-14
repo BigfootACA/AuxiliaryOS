@@ -52,6 +52,12 @@ static int qcom_pcie_start_link(qcom_pcie*pcie){
 static int qcom_pcie_release(qcom_pcie*pcie){
 	int r;
 	if(!pcie)return 0;
+	if (pcie->host_registered || pcie->host.registering) {
+		r = pci_unregister_host_bridge(&pcie->host);
+		if (r)
+			return r;
+		pcie->host_registered = false;
+	}
 	if(pcie->dbi&&(r=qcom_pcie_cleanup_msi(pcie))!=0)return r;
 	if(pcie->ltssm_enabled){
 		(void)qcom_pcie_set_ltssm(pcie,false);
@@ -119,6 +125,8 @@ static int qcom_dw_pcie_probe(device*dev){
 	int r;
 	if(!dev||!dev->data||!dev->of.match||!dev->of.match->data)return EINVAL;
 	pcie=dev->data;
+	if (dev->remove_pending || pcie->host_registered || pcie->host.registering)
+		return EBUSY;
 	tree=of_node_get_fdt(&dev->of);
 	if(!tree)return EINVAL;
 	memzero(pcie,sizeof(*pcie));
@@ -182,19 +190,19 @@ static int qcom_dw_pcie_probe(device*dev){
 fail:
 	{
 		int cleanup=qcom_pcie_release(pcie);
+
+		if (cleanup) {
+			dev->remove_pending = true;
+			dev->remove_detach_only = false;
+		}
 		return cleanup?:r?:EIO;
 	}
 }
 
 static int qcom_dw_pcie_remove(device*dev){
 	qcom_pcie*pcie;
-	int r;
 	if(unlikely(!dev||!dev->data))return EINVAL;
 	pcie=dev->data;
-	if(pcie->host_registered){
-		if((r=pci_unregister_host_bridge(&pcie->host))!=0)return r;
-		pcie->host_registered=false;
-	}
 	return qcom_pcie_release(pcie);
 }
 
