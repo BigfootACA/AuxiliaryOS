@@ -144,6 +144,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/util
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-probe.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-write-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-index-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-free.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-upper-write-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-upper-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-upper-free.efi")
@@ -205,6 +206,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi" "$LOGDIR/initramfs/
 chmod 755 "$LOGDIR/initramfs/efi/cached-register-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{mmu-probe,mmu-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-free}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/native-alias-index-probe.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/native-alias-index-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-free}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-upper-write-fault,native-alias-upper-foreign-fault,native-alias-upper-free}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-upper-write-fault,native-alias-upper-foreign-fault,native-alias-upper-free}.efi

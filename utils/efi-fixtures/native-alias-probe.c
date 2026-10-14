@@ -12,6 +12,7 @@ typedef enum alias_probe_kind{
 	ALIAS_PROBE_UPPER_RELEASED_BACKING,
 	ALIAS_PROBE_BENCHMARK,
 	ALIAS_PROBE_TLBI_BENCHMARK,
+	ALIAS_PROBE_INDEX_STRESS,
 }alias_probe_kind;
 
 typedef enum alias_descriptor_bits{
@@ -31,15 +32,17 @@ typedef enum alias_descriptor_bits{
 #define ALIAS_UPPER_BASE UINT64_C(0xfffff00000000000)
 #define ALIAS_TCR_EPD1 (UINT64_C(1)<<23)
 #define ALIAS_PAGE_SIZE 4096U
-#define ALIAS_TABLE_PAGES 8U
+#define ALIAS_TABLE_BASE_PAGES 8U
 #define ALIAS_PHYSICAL_MASK UINT64_C(0x0000fffffffff000)
 #define ALIAS_BENCHMARK_VMAS 512U
 #define ALIAS_BENCHMARK_STORES 4096U
 #define ALIAS_TLBI_PAGES 128U
 #define ALIAS_TLBI_ROUNDS 16U
+#define ALIAS_INDEX_PAGES 4096U
 #ifndef EFI_ALIAS_PROBE_KIND
 #define EFI_ALIAS_PROBE_KIND ALIAS_PROBE_SUCCESS
 #endif
+#define ALIAS_TABLE_PAGES (ALIAS_TABLE_BASE_PAGES+(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_INDEX_STRESS?ALIAS_INDEX_PAGES/512U:0U))
 
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
@@ -161,6 +164,51 @@ static efi_status tlbi_benchmark(efi_system_table*system,uint64_t*physical){
 	return system->con_stdout->output_string(system->con_stdout,text);
 }
 
+static volatile uint64_t*index_leaf(efi_address tables,unsigned page){
+	unsigned table=(page+3)/512U;
+	size_t offset=table?ALIAS_TABLE_BASE_PAGES+table-1:ALIAS_TABLE_BASE_PAGES-1;
+	return (volatile uint64_t*)(tables.uintn+offset*ALIAS_PAGE_SIZE)+(page+3)%512U;
+}
+
+static efi_status index_stress(efi_system_table*system,efi_address tables,efi_address data,uint64_t leaf,uint64_t*physical){
+	uint64_t begin,end,frequency,control;
+	__asm__ volatile("mrs %0,sctlr_el1; isb; mrs %1,cntvct_el0":"=r"(control),"=r"(begin)::"memory");
+	for(unsigned round=0;round<2;round++){
+		if(round){
+			for(unsigned page=0;page<ALIAS_INDEX_PAGES;page++)if(page%17U){
+				uint64_t physical_page=data.uintn+((page&1U)?0:ALIAS_PAGE_SIZE);
+				*index_leaf(tables,page)=physical_page|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
+			}
+			invalidate();
+		}
+		for(unsigned iteration=0;iteration<ALIAS_INDEX_PAGES;iteration++){
+			unsigned page=round?ALIAS_INDEX_PAGES-iteration-1:iteration;
+			uint64_t address=ALIAS_UPPER_BASE+(uint64_t)(page+3)*ALIAS_PAGE_SIZE;
+			if(!(page%17U)){
+				uintn_t(*function)(void)=(void*)(uintn_t)(address+2*sizeof(uint32_t));
+				if(function()!=control)return EFI_DEVICE_ERROR;
+			}else{
+				volatile uint64_t*alias=(void*)(uintn_t)address;
+				uint64_t wanted=UINT64_C(0x1234567800000000)|page;
+				size_t offset=round&&(page&1U)?0:ALIAS_PAGE_SIZE/sizeof(*physical);
+				*alias=wanted;
+				if(physical[offset]!=wanted||*alias!=wanted)return EFI_DEVICE_ERROR;
+			}
+		}
+	}
+	__asm__ volatile("isb; mrs %0,cntvct_el0; mrs %1,cntfrq_el0":"=r"(end),"=r"(frequency)::"memory");
+	char16 text[128],*out=text;
+	out=append_text(out,L"EFI_UPPER_INDEX_BENCH ticks=0x");
+	out=append_hex(out,end-begin);
+	out=append_text(out,L" frequency=0x");
+	out=append_hex(out,frequency);
+	out=append_text(out,L"\r\nEFI_UPPER_INDEX_BENCH pages=4096 rounds=2\r\n");
+	*out=0;
+	physical[0]=UINT64_C(0x123456789abcdef0);
+	physical[ALIAS_PAGE_SIZE/sizeof(*physical)]=UINT64_C(0xfedcba9876543210);
+	return system->con_stdout->output_string(system->con_stdout,text);
+}
+
 efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!image||!system||!system->boot_services)return EFI_INVALID_PARAMETER;
 	efi_boot_services*boot=system->boot_services;
@@ -206,6 +254,16 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	upper_level3[2]=code.uintn|leaf|ALIAS_DESCRIPTOR_READ_ONLY;
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_TLBI_BENCHMARK)for(unsigned page=0;page<ALIAS_TLBI_PAGES;page++)
 		upper_level3[page+3]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_INDEX_STRESS){
+		for(unsigned table=1;table<=ALIAS_INDEX_PAGES/512U;table++){
+			upper_level2[table]=(tables.uintn+(ALIAS_TABLE_BASE_PAGES+table-1)*ALIAS_PAGE_SIZE)|ALIAS_DESCRIPTOR_VALID|ALIAS_DESCRIPTOR_TABLE;
+		}
+		for(unsigned page=0;page<ALIAS_INDEX_PAGES;page++){
+			uint64_t entry=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
+			if(!(page%17U))entry=code.uintn|leaf|ALIAS_DESCRIPTOR_READ_ONLY;
+			*index_leaf(tables,page)=entry;
+		}
+	}
 	uint64_t*physical=(void*)data.uintn;
 	physical[0]=UINT64_C(0x123456789abcdef0);
 	physical[ALIAS_PAGE_SIZE/sizeof(*physical)]=UINT64_C(0xfedcba9876543210);
@@ -277,6 +335,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	}
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_TLBI_BENCHMARK){
 		status=tlbi_benchmark(system,physical);
+		if(status!=EFI_SUCCESS)return status;
+	}
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_INDEX_STRESS){
+		status=index_stress(system,tables,data,leaf,physical);
 		if(status!=EFI_SUCCESS)return status;
 	}
 	*alias=UINT64_C(0x1122334455667788);

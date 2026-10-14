@@ -11,6 +11,7 @@
 #include<reference/current_el.h>
 #include<platform.h>
 #include<arch/arm64/mmu-upper.h>
+#include<hashmap.h>
 
 #define EFI_ARM64_TABLE_CHUNK_PAGES 16U
 #define EFI_ARM64_TABLE_ENTRIES 512U
@@ -43,6 +44,7 @@ typedef struct efi_arm64_cpu_state{
 	mm_struct*native_mm;
 	arm64_mmu_upper_space*native_upper;
 	list*upper_pages;
+	hashmap upper_index;
 	bool native_active;
 	int native_error;
 	bool sealed;
