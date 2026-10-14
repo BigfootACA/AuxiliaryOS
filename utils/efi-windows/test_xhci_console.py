@@ -56,7 +56,7 @@ class ConsoleTests(unittest.TestCase):
                                 raise RuntimeError("missing real login")
                             emit(b"\nWelcome\n$ ")
                             command = receive()
-                            if command != b"echo EFI-XHCI-INIT-PASS; poweroff -f\n":
+                            if command != b"efi_xhci_suffix=PASS; echo EFI-XHCI-INIT-$efi_xhci_suffix; poweroff -f\n":
                                 raise RuntimeError("missing real shell acceptance command")
                             stream.write(command + final)
                             finished.set()
@@ -92,6 +92,12 @@ class ConsoleTests(unittest.TestCase):
 
     def test_kernel_log_between_marker_and_newline(self):
         self.dialogue(b"EFI-XHCI-INIT-PASS[    0.732790] INFO: window-present\r\n\r\nPowering off\r\n", True)
+
+    def test_userspace_log_between_marker_and_newline(self):
+        self.dialogue(b"EFI-XHCI-INIT-PASSwindow-manager: ready on output 0\r\n\r\nPowering off\r\n", True)
+
+    def test_split_marker_is_not_acceptance(self):
+        self.dialogue(b"EFI-XHCI-INIT-window-manager: ready on output 0\r\nPASS\r\nPowering off\r\n", False)
 
     def test_echoed_command_is_not_acceptance(self):
         self.dialogue(b"Powering off\r\n", False)

@@ -50,9 +50,11 @@ def run():
                 phase = "shell"
             ready = b"USB HID boot keyboard ready" in accumulated and b"QEMU USB tablet ready" in accumulated
             if phase == "shell" and ready and re.search(rb"(?:^|\n)[^\r\n]*\$ ", accumulated):
-                connection.sendall(b"echo EFI-XHCI-INIT-PASS; poweroff -f\n")
+                connection.sendall(b"efi_xhci_suffix=PASS; echo EFI-XHCI-INIT-$efi_xhci_suffix; poweroff -f\n")
                 phase = "shutdown"
-            marker = rb"(?:^|\n)EFI-XHCI-INIT-PASS(?=\r?\n|\[\s*[0-9]+\.[0-9]+\])"
+            # Expansion keeps the marker out of echoed input. echo writes
+            # the complete expanded argument before its separate newline.
+            marker = rb"(?:^|\n)EFI-XHCI-INIT-PASS"
             if phase == "shutdown" and re.search(marker, accumulated):
                 print("PASS: actual xHCI keyboard/tablet and native init/shell in4GiB")
                 return
