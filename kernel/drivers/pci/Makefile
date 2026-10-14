@@ -4,6 +4,7 @@ include $(TOPDIR)/kernel/drivers/pci/qemu/Makefile
 include $(TOPDIR)/kernel/drivers/pci/rockchip-axi/Makefile
 include $(TOPDIR)/kernel/drivers/pci/rockchip-dw/Makefile
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/core.c.o
+target-kernel-drivers-pci += $(O)/kernel/drivers/pci/route-test.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/handoff.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/config.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/probe.c.o

@@ -43,6 +43,21 @@ int pci_handoff_snapshot(pci_dev**out,size_t capacity,size_t*count){
 	return total>capacity?ENOSPC:0;
 }
 
+bool pci_host_registration_pending(pci_host_bridge *host)
+{
+	pci_host_bridge *at;
+	bool pending = false;
+
+	spinlock_lock(&pci_lock);
+	for (at = hosts; at; at = at->domain.next ? at->domain.next->host : NULL)
+		if (at == host) {
+			pending = at->registering;
+			break;
+		}
+	spinlock_unlock(&pci_lock);
+	return pending;
+}
+
 static bool id_end(const struct pci_device_id*id){
 	return !id->vendor&&!id->device&&!id->subvendor&&!id->subdevice&&
 		!id->class&&!id->class_mask&&!id->driver_data;
@@ -337,7 +352,10 @@ static int pci_register_host_bridge_impl(pci_host_bridge*host){
 	host->domain.next=hosts?&hosts->domain:NULL;
 	hosts=host;
 	spinlock_unlock(&pci_lock);
-	if(unlikely((r=pci_scan_host(host))!=0)){
+	r = pci_scan_host(host);
+	if (!r)
+		r = pci_route_test(host);
+	if (unlikely(r)) {
 		int cleanup=pci_scan_cleanup(host);
 		if(cleanup)return cleanup;
 		unlink_host(host);

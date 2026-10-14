@@ -170,6 +170,19 @@ unlock:
 	errno = saved_errno;
 }
 
+bool pci_scan_observation_complete(void)
+{
+	int saved_errno = errno;
+	bool complete;
+
+	spinlock_lock(&pci_enum_lock);
+	complete = !pci_enum_active && !pci_enum_flushing &&
+		   pci_enum_count == pci_enum_printed;
+	spinlock_unlock(&pci_enum_lock);
+	errno = saved_errno;
+	return complete;
+}
+
 #define PCI_POST_ROOT_BUS_LIMIT 4U
 #define PCI_POST_ROOT_POINTS 2U
 #define PCI_POST_ROOT_WAIT_MS 1000U
