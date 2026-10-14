@@ -2,6 +2,7 @@
 
 #define TAG "efi-filesystem-test"
 #include"../../uefi/providers/filesystem/filesystem-private.h"
+#include"../../uefi/providers/call-private.h"
 #include<kernel/tests/selftest.h>
 
 static unsigned passed,failed;
@@ -34,14 +35,30 @@ static void unmount_fixture(file*folder){
 	file_unref(folder);
 }
 
-static uintn_t volume_interface(efi_domain*domain,const char*path){
-	efi_file_state*state=efi_provider_state(domain,EFI_PROVIDER_FILESYSTEM);
-	if(!state)return 0;
+static uintn_t volume_interface_locked(efi_file_state*state,const char*path){
 	for(list*l=list_first(state->volumes);l;l=list_next(l)){
 		container_val(volume,l,efi_file_volume,node);
 		if(volume->present&&!strcmp(volume->target,path))return volume->backing;
 	}
 	return 0;
+}
+
+static uintn_t volume_interface(efi_domain*domain,const char*path){
+	efi_provider_instance*instance=efi_provider_call_get(domain,EFI_PROVIDER_FILESYSTEM,EFI_PROVIDER_CALL_INVOKE);
+	if(!instance)return 0;
+	uintn_t result=volume_interface_locked(instance->state,path);
+	efi_provider_call_put(domain,instance);
+	return result;
+}
+
+static bool wait_volume(efi_domain*domain,const char*path,uintn_t previous,bool present){
+	uint64_t deadline=timer_read_milliseconds()+5000;
+	do{
+		uintn_t current=volume_interface(domain,path);
+		if(present?current&&current!=previous:!current)return true;
+		task_msleep(1);
+	}while(timer_read_milliseconds()<deadline);
+	return false;
 }
 
 static efi_status invoke(efi_domain*domain,efi_file_method method,uint64_t*args){
@@ -98,8 +115,15 @@ static void refresh_test(file*mount){
 	if(!domain)return;
 	uintn_t original=volume_interface(domain,"/efi-file-rw");
 	check(original!=0,"publish a handle for the current writable mount");
+	efi_provider_instance*lease=efi_provider_call_get(domain,EFI_PROVIDER_FILESYSTEM,EFI_PROVIDER_CALL_INVOKE);
+	check(lease!=NULL,"hold an active filesystem provider call while the mount changes");
 	check(!filesystem_umount(mount),"protocol publication alone does not pin the mounted filesystem");
-	check(!efi_providers_refresh(domain)&&!volume_interface(domain,"/efi-file-rw"),"withdraw the detached volume at provider reconciliation");
+	check(!efi_providers_refresh(domain),"reconciliation defers a busy provider without failing unrelated services");
+	if(lease){
+		check(volume_interface_locked(lease->state,"/efi-file-rw")==original,"a deferred refresh leaves the active call's provider state intact");
+		efi_provider_call_put(domain,lease);
+	}
+	check(wait_volume(domain,"/efi-file-rw",original,false),"withdraw the detached volume after its active provider call completes");
 	uintn_t ignored=0;
 	check(efi_protocol_lookup(domain,original,&gEfiSimpleFileSystemProtocolGuid,&ignored)==EFI_INVALID_PARAMETER,"removed volume leaves no public handle");
 	file*replacement=NULL;
@@ -107,7 +131,7 @@ static void refresh_test(file*mount){
 	if(!r)r=filesystem_mount(replacement,"tmpfs","efi-file-remount",NULL,NULL);
 	check(!r,"replace a detached path with a new filesystem identity");
 	if(!r){
-		check(!efi_providers_refresh(domain)&&volume_interface(domain,"/efi-file-rw")!=original,"remount creates a fresh EFI volume identity");
+		check(!efi_providers_refresh(domain)&&wait_volume(domain,"/efi-file-rw",original,true),"remount creates a fresh EFI volume identity");
 		uintn_t scratch=0;
 		check(efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&scratch)==EFI_SUCCESS,"allocate old-volume-call output");
 		uint64_t args[8]={original,scratch};
