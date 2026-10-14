@@ -16,6 +16,22 @@ static clk_provider*providers;
 static clk_hw*clocks;
 static clk*handles;
 
+bool clk_consumer_owns_hw(device *consumer, clk_hw *hw)
+{
+	clk *handle;
+	bool owned = false;
+
+	spinlock_lock(&clock_lock);
+	for (handle = handles; handle; handle = handle->next)
+		if (handle->consumer == consumer && handle->hw == hw &&
+		    handle->prepare_count && handle->enable_count) {
+			owned = true;
+			break;
+		}
+	spinlock_unlock(&clock_lock);
+	return owned;
+}
+
 clk_hw*hw_parent(clk_hw*hw){
 	unsigned id=0;
 	if(!hw||!hw->num_parents||!hw->parents)return NULL;
@@ -69,7 +85,8 @@ int clk_hw_bulk_unregister(clk_hw*const*hws,size_t count){
 		}
 		for(handle=handles;handle;handle=handle->next)
 			if(handle->hw==hw)break;
-		if(handle||hw->prepare_count||hw->enable_count){
+		if (handle || hw->prepare_count || hw->enable_count ||
+		    clk_hw_boot_protected(hw)) {
 			r=EBUSY;
 			break;
 		}
@@ -156,11 +173,14 @@ int clk_provider_register(clk_provider*provider){
 	provider->registered=false;
 	provider->configuring=true;
 	spinlock_unlock(&clock_lock);
-	if(provider->of_node_valid){
+	r = clk_provider_boot_handoff(provider);
+	if (!r && provider->of_node_valid) {
 		provider_tree=(fdt)provider->of_fdt;
 		provider_node=(of_node){.fdt=&provider_tree,.node=provider->of_node};
 		r=clk_set_defaults_node(provider->dev,&provider_node,true);
-	}else r=clk_set_defaults(provider->dev,true);
+	} else if (!r) {
+		r = clk_set_defaults(provider->dev, true);
+	}
 	spinlock_lock(&clock_lock);
 	if(likely(r==0)){
 		provider->configuring=false;
@@ -179,6 +199,7 @@ int clk_provider_register(clk_provider*provider){
 		provider->configuring=false;
 	}
 	spinlock_unlock(&clock_lock);
+	clk_provider_boot_handoff_abort(provider);
 	return SETERR(r);
 }
 
@@ -225,6 +246,7 @@ int clk_provider_unregister(clk_provider*provider){
 	provider->registered=false;
 	provider->configuring=false;
 	spinlock_unlock(&clock_lock);
+	clk_provider_boot_handoff_abort(provider);
 	return 0;
 }
 
@@ -240,6 +262,8 @@ static int provider_lookup_locked(device*dev,fdt tree,int node,const uint32_t*ar
 			match=provider->of_fdt==tree&&provider->of_node==node;
 		else match=provider->dev==dev;
 		if(!match)continue;
+		if (provider->dev->remove_pending)
+			return EPROBE_DEFER;
 		if(provider->dev->status!=DEVICE_STARTED&&!(allow_probing&&provider->dev==consumer&&provider->dev->status==DEVICE_PROBING))
 			return EPROBE_DEFER;
 		xlate=provider->xlate;
@@ -320,7 +344,9 @@ clk*clk_get_by_name(device*consumer,const char*name){
 	if(!hw)r=ENOENT;
 	else if(
 		hw->provider&&
-		(!hw->provider->registered||!hw->provider->dev||hw->provider->dev->status!=DEVICE_STARTED)
+		(!hw->provider->registered || !hw->provider->dev ||
+		 hw->provider->dev->remove_pending ||
+		 hw->provider->dev->status != DEVICE_STARTED)
 	)r=EPROBE_DEFER;
 	if(r){
 		spinlock_unlock(&clock_lock);

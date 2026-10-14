@@ -66,6 +66,10 @@ static int hw_prepare(clk_hw*hw){
 	spinlock_unlock(&clock_lock);
 	if(!first)return 0;
 	parent=hw_parent(hw);
+	if (hw->num_parents && !parent && clk_hw_boot_protected(hw)) {
+		r = EPROBE_DEFER;
+		goto fail;
+	}
 	if(parent&&(r=hw_prepare(parent))!=0)goto fail;
 	if(hw->ops&&hw->ops->prepare&&(r=hw->ops->prepare(hw))!=0){
 		if(parent)hw_unprepare(parent);
@@ -87,17 +91,36 @@ static void hw_unprepare(clk_hw*hw){
 	if(hw->prepare_count)last=--hw->prepare_count==0;
 	spinlock_unlock(&clock_lock);
 	if(!last)return;
-	if(hw->ops&&hw->ops->unprepare)hw->ops->unprepare(hw);
+	if (!clk_hw_boot_protected(hw) && hw->ops && hw->ops->unprepare)
+		hw->ops->unprepare(hw);
 	parent=hw_parent(hw);
 	if(parent)hw_unprepare(parent);
 }
 
 int clk_prepare(clk*clock){
-	if(clock&&clock->hw)return hw_prepare(clock->hw);
-	return SETERR(EINVAL);
+	int r;
+
+	if (!clock || !clock->hw)
+		return SETERR(EINVAL);
+	r = clk_boot_handoff_ready(clock->hw);
+	if (r)
+		return r;
+	r = hw_prepare(clock->hw);
+	if (!r) {
+		spinlock_lock(&clock_lock);
+		clock->prepare_count++;
+		spinlock_unlock(&clock_lock);
+	}
+	return r;
 }
 void clk_unprepare(clk*clock){
-	if(clock)hw_unprepare(clock->hw);
+	if (!clock)
+		return;
+	hw_unprepare(clock->hw);
+	spinlock_lock(&clock_lock);
+	if (clock->prepare_count)
+		clock->prepare_count--;
+	spinlock_unlock(&clock_lock);
 }
 
 static int hw_enable(clk_hw*hw){
@@ -110,6 +133,10 @@ static int hw_enable(clk_hw*hw){
 	spinlock_unlock(&clock_lock);
 	if(!first)return 0;
 	parent=hw_parent(hw);
+	if (hw->num_parents && !parent && clk_hw_boot_protected(hw)) {
+		r = EPROBE_DEFER;
+		goto fail;
+	}
 	if(parent&&(r=hw_enable(parent))!=0)goto fail;
 	if(hw->ops&&hw->ops->enable&&(r=hw->ops->enable(hw))!=0){
 		if(parent)hw_disable(parent);
@@ -131,17 +158,36 @@ static void hw_disable(clk_hw*hw){
 	if(hw->enable_count)last=--hw->enable_count==0;
 	spinlock_unlock(&clock_lock);
 	if(!last)return;
-	if(hw->ops&&hw->ops->disable)hw->ops->disable(hw);
+	if (!clk_hw_boot_protected(hw) && hw->ops && hw->ops->disable)
+		hw->ops->disable(hw);
 	parent=hw_parent(hw);
 	if(parent)hw_disable(parent);
 }
 
 int clk_enable(clk*clock){
-	if(clock&&clock->hw)return hw_enable(clock->hw);
-	return SETERR(EINVAL);
+	int r;
+
+	if (!clock || !clock->hw)
+		return SETERR(EINVAL);
+	r = clk_boot_handoff_ready(clock->hw);
+	if (r)
+		return r;
+	r = hw_enable(clock->hw);
+	if (!r) {
+		spinlock_lock(&clock_lock);
+		clock->enable_count++;
+		spinlock_unlock(&clock_lock);
+	}
+	return r;
 }
 void clk_disable(clk*clock){
-	if(clock)hw_disable(clock->hw);
+	if (!clock)
+		return;
+	hw_disable(clock->hw);
+	spinlock_lock(&clock_lock);
+	if (clock->enable_count)
+		clock->enable_count--;
+	spinlock_unlock(&clock_lock);
 }
 int clk_prepare_enable(clk*clock){
 	int r;
@@ -164,7 +210,13 @@ static uint64_t hw_get_rate(clk_hw*hw){
 	clk_hw*parent;
 	if(!hw)return 0;
 	parent=hw_parent(hw);
+	if (hw->num_parents && !parent && clk_hw_boot_protected(hw)) {
+		SETERR(EPROBE_DEFER);
+		return 0;
+	}
 	if(parent)parent_rate=hw_get_rate(parent);
+	if (parent && !parent_rate && clk_hw_boot_protected(hw))
+		return 0;
 	if(hw->ops&&hw->ops->recalc_rate)
 		return hw->ops->recalc_rate(hw,parent_rate);
 	return parent_rate;
@@ -191,6 +243,8 @@ static int hw_set_rate(clk_hw*hw,uint64_t rate){
 	uint64_t parent_rate;
 	clk_hw*parent;
 	if(unlikely(!hw))return EINVAL;
+	if (clk_hw_boot_protected(hw))
+		return EBUSY;
 	parent=hw_parent(hw);
 	parent_rate=hw_get_rate(parent);
 	if(hw->flags&CLK_SET_RATE_PARENT){
@@ -222,6 +276,8 @@ int clk_get_phase(clk*clock){
 
 int clk_set_phase(clk*clock,int degrees){
 	if(unlikely(!clock||!clock->hw||degrees<0||degrees>=360))RET(EINVAL);
+	if (clk_hw_boot_protected(clock->hw))
+		return EBUSY;
 	if(!clock->hw->ops||!clock->hw->ops->set_phase)RET(ENOTSUP);
 	return clock->hw->ops->set_phase(clock->hw,degrees);
 }
@@ -253,6 +309,8 @@ int clk_set_parent(clk*clock,clk_hw*parent){
 	clk_hw*hw,*old;
 	bool prepared,enabled;
 	if(unlikely(!clock||!(hw=clock->hw)||!parent))RET(EINVAL);
+	if (clk_hw_boot_protected(hw))
+		return EBUSY;
 	if(!hw->ops||!hw->ops->set_parent)RET(ENOTSUP);
 	for(i=0;i<hw->num_parents;i++)if(hw->parents[i]==parent)break;
 	if(i==hw->num_parents)RET(EINVAL);

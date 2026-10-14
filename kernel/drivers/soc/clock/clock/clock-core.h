@@ -33,6 +33,8 @@ typedef struct clk_rate_assignment{
 
 extern clk_hw*hw_parent(clk_hw*hw);
 extern spinlock clock_lock;
+extern bool clk_consumer_owns_hw(device *consumer, clk_hw *hw);
+extern int clk_boot_handoff_ready(clk_hw *hw);
 extern int clk_set_defaults_node(device*dev,of_node*node,bool clk_supplier);
 extern void clk_release_parent_assignments(clk_parent_assignment*assignments,size_t count);
 extern void clk_release_rate_assignments(clk_rate_assignment*assignments,size_t count);

@@ -69,8 +69,9 @@ struct clk_hw{
 	clk_hw**parents;
 	unsigned num_parents;
 	unsigned flags;
-	unsigned prepare_count;
-	unsigned enable_count;
+	unsigned int prepare_count;
+	unsigned int enable_count;
+	unsigned int boot_handoff_count;
 	clk_provider*provider;
 	clk_hw*next;
 	clk_hw*parent_storage;
@@ -81,6 +82,8 @@ struct clk{
 	clk_hw*hw;
 	device*consumer;
 	clk*next;
+	unsigned int prepare_count;
+	unsigned int enable_count;
 };
 
 typedef clk_hw*(*clk_provider_xlate)(clk_provider*provider,const uint32_t*args,unsigned count);
@@ -126,6 +129,12 @@ struct clk_mux{
 };
 
 extern int clk_hw_register(clk_hw*hw);
+extern int clk_boot_handoff_register(device *consumer);
+extern int clk_boot_handoff_complete(device *consumer);
+extern void clk_boot_handoff_cancel(device *consumer);
+extern int clk_provider_boot_handoff(clk_provider *provider);
+extern void clk_provider_boot_handoff_abort(clk_provider *provider);
+extern bool clk_hw_boot_protected(const clk_hw *hw);
 extern int clk_hw_unregister(clk_hw*hw);
 extern int clk_hw_bulk_unregister(clk_hw*const*hws,size_t count);
 extern clk_hw*clk_hw_get_by_name(const char*name);
