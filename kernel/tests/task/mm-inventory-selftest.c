@@ -109,6 +109,20 @@ static int mm_inventory_selftest(void){
 	}
 	check(mm_inventory_read_begin(&version),"begin a non-allocating inventory snapshot");
 	check(mm_inventory_snapshot_valid(version),"an unchanged snapshot version remains valid");
+	uint64_t update_version=0;
+	mm_inventory_update_begin();
+	check(!mm_inventory_snapshot_valid(version),"an in-progress mapping update excludes snapshot consumers");
+	mm_inventory_update_begin();
+	mm_inventory_update_end();
+	check(!mm_inventory_read_begin(&update_version),"a nested update cannot publish its outer guard as complete");
+	mm_inventory_update_end();
+	check(mm_inventory_snapshot_valid(version),"an unchanged physical classification preserves its generation after mapping updates");
+	mm_inventory_update_begin();
+	mm_inventory_write_begin();
+	mm_inventory_write_end();
+	mm_inventory_update_end();
+	check(!mm_inventory_snapshot_valid(version),"a physical change nested inside an update retains its invalidation history");
+	check(mm_inventory_read_begin(&version),"capture a fresh generation after the nested physical change");
 	mm_inventory_write_begin();
 	check(!mm_inventory_snapshot_valid(version),"a concurrent inventory writer invalidates the snapshot");
 	mm_inventory_write_begin();
@@ -120,6 +134,7 @@ static int mm_inventory_selftest(void){
 	check(kernel&&use_at(page_to_phys(kernel))==MM_PHYSICAL_KERNEL,"ordinary allocated pages retain kernel ownership");
 	check(!mm_inventory_snapshot_valid(version),"ordinary host allocation invalidates the physical inventory key");
 	free_page(kernel);
+	check(!mm_inventory_snapshot_valid(version),"restoring a physical allocation to free memory cannot resurrect an old key");
 done:
 	mm_unref(privileged);
 	mm_unref(child);

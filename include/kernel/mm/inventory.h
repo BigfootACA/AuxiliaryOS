@@ -39,6 +39,11 @@ typedef int(*mm_map_reserver)(const struct memory_map*incoming);
 extern int mm_map_reservation_prepare(mm_map_reserver reserver);
 
 /* Writers may nest; a snapshot is valid only while no writer overlaps it. */
+/* Updates protect intermediate mapping state without declaring a physical
+ * change. Classification writers and actual allocation/free still advance
+ * the version, including changes which later restore the original map. */
+extern void mm_inventory_update_begin(void);
+extern void mm_inventory_update_end(void);
 extern void mm_inventory_write_begin(void);
 extern void mm_inventory_write_end(void);
 extern uint64_t mm_inventory_version(void);

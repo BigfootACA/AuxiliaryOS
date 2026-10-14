@@ -280,7 +280,7 @@ void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 	next_tbl=old.type==TABLE_DESC_TABLE&&level<3?
 		(void*)mm_phys_to_virt(ADDR_FROM_PAGE(old.page)):NULL;
 	if(next_tbl==(void*)UINTN_MAX)next_tbl=NULL;
-	mm_inventory_write_begin();
+	mm_inventory_update_begin();
 	arm64_mmu_inventory_leaf(old,level,false);
 	/*
 	 * Break the hardware walk before returning a child table to the page
@@ -299,7 +299,7 @@ void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 	cache_wb_data(dsc,sizeof(*dsc));
 	arm_inv_tlb_el1();
 	if(next_tbl)mmu_free_tbl_rec(next_tbl,level+1);
-	mm_inventory_write_end();
+	mm_inventory_update_end();
 }
 
 // release the subtree hanging off a descriptor we no longer own a slot for

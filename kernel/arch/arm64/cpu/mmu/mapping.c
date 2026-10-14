@@ -98,9 +98,12 @@ int mmu_map_virt_to_phy(
 		spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
 		return r;
 	}
-	mm_inventory_write_begin();
+	bool physical=table==arm64_mmu_kernel_root();
+	if(physical)mm_inventory_write_begin();
+	else mm_inventory_update_begin();
 	r=map_level(table,&va,&phys,&len,&template,0);
-	mm_inventory_write_end();
+	if(physical)mm_inventory_write_end();
+	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
 	return r;
 }
@@ -165,9 +168,12 @@ int mmu_unmap_virt(
 		spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
 		return r;
 	}
-	mm_inventory_write_begin();
+	bool physical=table==arm64_mmu_kernel_root();
+	if(physical)mm_inventory_write_begin();
+	else mm_inventory_update_begin();
 	r=unmap_level(table,&va,&len,0);
-	mm_inventory_write_end();
+	if(physical)mm_inventory_write_end();
+	else mm_inventory_update_end();
 	if(kernel)spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
 	return r;
 }
