@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"vma-private.h"
+#include<kernel/mm/inventory.h>
 
 int mm_map_pinned_cached_page(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,uint32_t prot){
 	if(!mm||!region||(address|offset)%PAGE_SIZE||!prot||(prot&~(VM_READ|VM_WRITE|VM_EXEC)))return EINVAL;
@@ -50,6 +51,7 @@ done:
 int mm_invalidate_pinned_cache(mm_struct*mm){
 	if(!mm)return EINVAL;
 	int error=0;
+	bool present=false;
 	spinlock_lock(&mm->lock);
 	for(list*node=list_first(mm->areas);node;node=list_next(node)){
 		container_val(area,node,vm_area,node);
@@ -65,7 +67,12 @@ int mm_invalidate_pinned_cache(mm_struct*mm){
 			error=EFAULT;
 			goto done;
 		}
+		present=true;
 	}
+	if(!present)goto done;
+#if defined(HAVE_mmu_clear_page_leaf_deferred)
+	mm_inventory_update_begin();
+#endif
 	for(list*node=list_first(mm->areas);node;node=list_next(node)){
 		container_val(area,node,vm_area,node);
 		if(!(area->flags&VM_PINNED_CACHE)||!area->prot)continue;
@@ -73,10 +80,18 @@ int mm_invalidate_pinned_cache(mm_struct*mm){
 		table_desc*entry=mmu_lookup_map_in(mm->root,area->start,&level);
 		/* Retire just the leaf. Its parent tables and the VMA remain owned
 		 * by this address space, ready for a later translation generation. */
+#if defined(HAVE_mmu_clear_page_leaf_deferred)
+		mmu_clear_page_leaf_deferred(entry);
+#else
 		mmu_free_item_rec(entry,level);
+#endif
 		area->prot=0;
 		if(mm->mapped_pages)mm->mapped_pages--;
 	}
+#if defined(HAVE_mmu_clear_page_leaf_deferred)
+	arm_inv_tlb_el1();
+	mm_inventory_update_end();
+#endif
 done:
 	spinlock_unlock(&mm->lock);
 	return error;

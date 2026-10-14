@@ -14,8 +14,16 @@
 
 #if defined(HAVE_cpu_context_aarch64)
 #include<arch/arm64/mmu-upper.h>
+#include<platform.h>
+#include<reference/current_el.h>
+#include<reference/ttbr.h>
+#include<reference/tcr.h>
+#include<reference/sctlr.h>
+
+#define CACHE_ORDINARY_ADDRESS UINT64_C(0x5000000)
 
 static unsigned passed,failed;
+static spinlock hardware_lock=spinlock_initiator;
 
 static bool check(bool success,const char*description){
 	if(success)passed++;
@@ -27,6 +35,50 @@ static bool mapped(mmu_table*root,uintn_t address){
 	uint8_t level=0;
 	table_desc*entry=mmu_lookup_map_in(root,address,&level);
 	return entry&&entry->valid&&level==3;
+}
+
+static uint64_t translate(uintn_t address,bool write){
+	uint64_t result;
+	if(write)__asm__ volatile("at s1e0w,%0; isb"::"r"(address):"memory");
+	else __asm__ volatile("at s1e0r,%0; isb"::"r"(address):"memory");
+	__asm__ volatile("mrs %0,par_el1":"=r"(result));
+	return result;
+}
+
+static bool hardware_address(uintn_t address,uintn_t physical,bool write){
+	uint64_t result=translate(address,write);
+	return !(result&1)&&(result&UINT64_C(0x0000fffffffff000))==physical;
+}
+
+static void hardware_invalidation(
+	mm_struct*view,arm64_mmu_upper_space*upper,mm_pinned_region*memory,
+	uintn_t first,uintn_t second,uintn_t upper_first,uintn_t upper_second
+){
+	bool results[7]={0};
+	uintn_t physical=mm_pinned_phys(memory);
+	uintn_t flags=spinlock_lock_irqsave(&hardware_lock);
+	ttbr_data lower=arm_read_ttbr0_el1(),higher=arm_read_ttbr1_el1();
+	tcr_data control=arm_read_tcr_el1();
+	arch_mmu_activate(view->root);
+	results[0]=hardware_address(first,physical,false)&&hardware_address(second,physical+PAGE_SIZE,true);
+	results[1]=hardware_address(upper_first,physical,false)&&hardware_address(upper_second,physical+PAGE_SIZE,true);
+	results[2]=!mm_invalidate_pinned_cache(view)&&(translate(first,false)&1)&&(translate(second,true)&1);
+	results[3]=hardware_address(CACHE_ORDINARY_ADDRESS,physical+PAGE_SIZE,true);
+	results[4]=hardware_address(upper_first,physical,false)&&hardware_address(upper_second,physical+PAGE_SIZE,true);
+	results[5]=!arm64_mmu_upper_invalidate(upper)&&(translate(upper_first,false)&1)&&(translate(upper_second,true)&1);
+	results[6]=hardware_address(CACHE_ORDINARY_ADDRESS,physical+PAGE_SIZE,true)&&(translate(VIRT_KERNEL_START,false)&1);
+	arm_write_ttbr0_el1(lower);
+	arm_write_ttbr1_el1(higher);
+	arm_write_tcr_el1(control);
+	arm_inv_tlb_el1();
+	spinlock_unlock_irqrestore(&hardware_lock,flags);
+	check(results[0],"actual hardware translations warm both lower cache branches");
+	check(results[1],"actual hardware translations warm both upper cache branches");
+	check(results[2],"completed lower invalidation removes actual cached hardware translations");
+	check(results[3],"lower cache retirement preserves an ordinary pinned VMA in the same root");
+	check(results[4],"lower retirement preserves independently owned upper translations");
+	check(results[5],"completed upper invalidation removes both actual upper hardware translations");
+	check(results[6],"batched retirement preserves ordinary data and hierarchical kernel protection");
 }
 
 static int pinned_cache_selftest(void){
@@ -44,6 +96,10 @@ static int pinned_cache_selftest(void){
 	if(!check(!mm_map_pinned(source,source_address,memory,0,2*PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC),"publish the real physical owner mappings"))goto done;
 	if(!check(!mm_map_pinned_cached_page(view,first,memory,0,VM_READ|VM_EXEC),"map the first cached executable translation"))goto done;
 	if(!check(!mm_map_pinned_cached_page(view,second,memory,PAGE_SIZE,VM_READ|VM_WRITE),"warm a different leaf-table branch"))goto done;
+	if(!check(
+		!mm_map_pinned(view,CACHE_ORDINARY_ADDRESS,memory,PAGE_SIZE,PAGE_SIZE,VM_READ|VM_WRITE),
+		"install an ordinary mapping alongside the derived cache"
+	))goto done;
 	check(mm_map_pinned_cached_page(view,first,memory,0,VM_READ)==EEXIST,"an active cache slot cannot be silently replaced");
 	upper=arm64_mmu_upper_create(view->root);
 	if(!check(upper!=NULL,"prepare an isolated upper translation cache"))goto done;
@@ -52,6 +108,14 @@ static int pinned_cache_selftest(void){
 	if(!check(
 		!arm64_mmu_upper_map_page(upper,upper_second,mm_pinned_phys(memory)+PAGE_SIZE,MEM_USER,data_flags),
 		"warm an independent upper data leaf"
+	))goto done;
+	hardware_invalidation(view,upper,memory,first,second,upper_first,upper_second);
+	if(!check(
+		!mm_map_pinned_cached_page(view,first,memory,0,VM_READ|VM_EXEC)&&
+		!mm_map_pinned_cached_page(view,second,memory,PAGE_SIZE,VM_READ|VM_WRITE)&&
+		!arm64_mmu_upper_map_page(upper,upper_first,mm_pinned_phys(memory),MEM_USER_CODE,code_flags)&&
+		!arm64_mmu_upper_map_page(upper,upper_second,mm_pinned_phys(memory)+PAGE_SIZE,MEM_USER,data_flags),
+		"reuse the exact retired leaf tables after actual hardware retirement"
 	))goto done;
 	mmu_table*upper_root=arm64_mmu_upper_root_for(view->root);
 	uint8_t kernel_level=0;
@@ -69,7 +133,7 @@ static int pinned_cache_selftest(void){
 			retired=false;
 			break;
 		}
-		retired&=!mapped(view->root,first)&&!mapped(view->root,second)&&!mm_mapped_pages(view);
+		retired&=!mapped(view->root,first)&&!mapped(view->root,second)&&mapped(view->root,CACHE_ORDINARY_ADDRESS)&&mm_mapped_pages(view)==1;
 		if(arm64_mmu_upper_invalidate(upper)){
 			upper_retired=false;
 			break;
@@ -100,7 +164,7 @@ static int pinned_cache_selftest(void){
 		content&=!mm_copy_to_user(view,second,&value,sizeof(value))&&words[writable/sizeof(*words)]==value;
 	}
 	check(retired,"invalidation retires every hardware leaf while retaining reusable table branches");
-	check(reused&&mm_mapped_pages(view)==2,"repeated cache generations reuse both mapped slots");
+	check(reused&&mm_mapped_pages(view)==3,"repeated cache generations reuse both mapped slots and preserve ordinary data");
 	check(upper_retired&&upper_reused,"upper invalidation retires and reuses owned leaves without freeing table backing");
 	check(kernel_entry&&kernel_code->value==kernel_entry,"upper cache invalidation preserves shared kernel instructions");
 	check(protected,"inactive and executable-only cache views cannot be written or repopulated by user copies");

@@ -307,6 +307,15 @@ void mmu_free_item_rec(table_desc*dsc,uint8_t level){
 	mm_inventory_update_end();
 }
 
+void mmu_clear_page_leaf_deferred(table_desc*dsc){
+	if(!dsc||!dsc->valid)return;
+	table_desc old={.value=dsc->value};
+	arm64_mmu_inventory_leaf(old,3,false);
+	dsc->value=0;
+	mem_barrier();
+	cache_wb_data(dsc,sizeof(*dsc));
+}
+
 // release the subtree hanging off a descriptor we no longer own a slot for
 void arm64_mmu_free_subtree(table_desc dsc,uint8_t level){
 	mmu_table*next_tbl;

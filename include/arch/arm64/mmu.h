@@ -133,6 +133,11 @@ extern uint64_t mmu_tbl_usage;
 extern mmu_table*mmu_alloc_tbl(void);
 extern void mmu_free_tbl(mmu_table*tbl);
 extern void mmu_free_item_rec(table_desc*dsc,uint8_t level);
+/* Clear a validated level3 leaf while retaining its parent tables/backing.
+ * Caller serializes the tree, keeps backing pinned, and holds an inventory
+ * update until the final broadcast TLBI completes. No page may be reused first. */
+extern void mmu_clear_page_leaf_deferred(table_desc*dsc);
+#define HAVE_mmu_clear_page_leaf_deferred
 extern void mmu_free_tbl_rec(mmu_table*tbl,uint8_t level);
 extern table_desc*mmu_lookup_map(uintn_t virt,uint8_t*level);
 extern table_desc*mmu_lookup_map_in(mmu_table*root,uintn_t virt,uint8_t*level);
