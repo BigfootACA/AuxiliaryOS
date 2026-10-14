@@ -27,6 +27,8 @@
 #include"pci-internal.h"
 #include<kernel/core/device-handoff.h>
 #include <kernel/core/boot-trace.h>
+#include <kernel/core/kernel.h>
+#include <kernel/time/timer.h>
 
 #define PCI_ENUM_TRACE_LIMIT 32U
 
@@ -166,6 +168,124 @@ unlock:
 	errno = saved_errno;
 }
 
+#define PCI_POST_ROOT_BUS_LIMIT 4U
+#define PCI_POST_ROOT_POINTS 2U
+#define PCI_POST_ROOT_WAIT_MS 1000U
+#define PCI_POST_ROOT_LINK_STATUS 0x12U
+
+struct pci_post_root_event {
+	uint16_t domain;
+	uint8_t bus;
+	uint8_t parent_bus;
+	uint8_t parent_devfn;
+	unsigned int checkpoint;
+	unsigned int order;
+	uint64_t relative_ms;
+	uint64_t completed_ms;
+	uint32_t vendor;
+	uint16_t link;
+	int vendor_error;
+	int link_error;
+};
+
+static spinlock pci_post_root_lock = spinlock_initiator;
+static bool pci_post_root_claimed;
+
+static void pci_post_root_observe(pci_host_bridge *host)
+{
+	struct pci_post_root_event events[PCI_POST_ROOT_BUS_LIMIT *
+					 PCI_POST_ROOT_POINTS];
+	struct pci_bus *buses[PCI_POST_ROOT_BUS_LIMIT];
+	pci_bus *bus;
+	unsigned int count = 0, recorded = 0;
+	bool flushed;
+	uint64_t started;
+	int saved_errno = errno;
+	int r;
+
+	if (!host || !host->root_bus || !pci_enum_enabled())
+		goto out;
+	r = device_handoff_mutation_begin();
+	if (r)
+		goto out;
+	if (!timer_is_initialized())
+		goto end;
+	spinlock_lock(&pci_enum_lock);
+	flushed = !pci_enum_active && !pci_enum_flushing &&
+		  pci_enum_printed == pci_enum_count;
+	spinlock_unlock(&pci_enum_lock);
+	if (!flushed)
+		goto end;
+	for (bus = host->domain.buses;
+	     bus && count < PCI_POST_ROOT_BUS_LIMIT; bus = bus->next) {
+		if (bus->parent && bus->self && !bus->devices)
+			buses[count++] = bus;
+	}
+	if (!count)
+		goto end;
+	spinlock_lock(&pci_post_root_lock);
+	if (pci_post_root_claimed) {
+		spinlock_unlock(&pci_post_root_lock);
+		goto end;
+	}
+	pci_post_root_claimed = true;
+	spinlock_unlock(&pci_post_root_lock);
+	started = timer_read_milliseconds();
+	for (unsigned int point = 0; point < PCI_POST_ROOT_POINTS; point++) {
+		if (point)
+			msleep(PCI_POST_ROOT_WAIT_MS);
+		for (unsigned int i = 0; i < count; i++) {
+			struct pci_post_root_event *event = &events[recorded];
+			pci_dev *bridge = buses[i]->self;
+
+			*event = (struct pci_post_root_event) {
+				.domain = buses[i]->domain->number,
+				.bus = buses[i]->number,
+				.parent_bus = bridge->bus->number,
+				.parent_devfn = bridge->devfn,
+				.checkpoint = point,
+				.order = recorded,
+				.vendor = UINT32_MAX,
+				.link = UINT16_MAX,
+				.link_error = ENOTSUP,
+			};
+			event->relative_ms = timer_read_milliseconds() - started;
+			event->vendor_error =
+				pci_bus_read_config(buses[i], PCI_DEVFN(0, 0),
+						    PCI_VENDOR_ID, 4, &event->vendor);
+			if (bridge->pcie_cap >= 0x40U &&
+			    !(bridge->pcie_cap & 3U) && bridge->pcie_cap <=
+			    PCI_CFG_SPACE_SIZE - PCI_POST_ROOT_LINK_STATUS - 2U)
+				event->link_error =
+					pci_read_config_word(bridge, bridge->pcie_cap +
+							     PCI_POST_ROOT_LINK_STATUS,
+							     &event->link);
+			event->completed_ms = timer_read_milliseconds() - started;
+			recorded++;
+		}
+	}
+end:
+	device_handoff_mutation_end();
+	if (recorded) {
+		log_info("PCI post-root after-enum-flush buses=%u records=%u wait-ms=%u",
+			 count, recorded, PCI_POST_ROOT_WAIT_MS);
+		for (unsigned int i = 0; i < recorded; i++) {
+			struct pci_post_root_event *event = &events[i];
+
+			log_info("PCI post-root %04x:%02x:00.0 parent=%02x:%02x.%u"
+				 " point=%u order=%u at-ms=%" FMT_U64
+				 " done-ms=%" FMT_U64 " vendor-ret=%d raw=%#x"
+				 " link-ret=%d link=%#x", event->domain, event->bus,
+				 event->parent_bus, PCI_SLOT(event->parent_devfn),
+				 PCI_FUNC(event->parent_devfn), event->checkpoint,
+				 event->order, event->relative_ms, event->completed_ms,
+				 event->vendor_error, event->vendor,
+				 event->link_error, event->link);
+		}
+	}
+out:
+	errno = saved_errno;
+}
 
 static pci_bus*pci_retired_hierarchies;
 static spinlock pci_retired_lock=spinlock_initiator;
@@ -500,5 +620,7 @@ int pci_scan_host(pci_host_bridge*host){
 				error, host->device_count, 0);
 	device_handoff_mutation_end();
 	pci_enum_end(observed);
+	if (!error)
+		pci_post_root_observe(host);
 	return error;
 }
