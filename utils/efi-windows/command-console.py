@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Require fresh native Windows command output through real keyboard and USB I/O."""
+
+import argparse
+from pathlib import Path
+import shutil
+import subprocess
+import time
+import uuid
+
+from keyboard import EfiInputQmp, send_key, type_text
+from verify_result import validate_result
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path, help="Running Windows VM's QMP socket directory")
+    parser.add_argument("--result-image", required=True, type=Path, help="Attached isolated FAT16 USB disk seeded with EFITEST.CMD/ID")
+    parser.add_argument("--case", required=True, help="Exact EFI-TEST-CASE-* line seeded for this VM")
+    parser.add_argument("--version", required=True, help="Expected complete Windows version")
+    parser.add_argument("--require-optical", action="store_true", help="Also require native access to the original optical boot manager")
+    parser.add_argument("--mcopy", default=shutil.which("mcopy"), help="Host mcopy executable")
+    parser.add_argument("--resume-console", action="store_true", help="Type the first attempt into an already focused command window")
+    parser.add_argument("--timeout", type=float, default=300, help="Observation time in seconds; failed VMs remain alive")
+    args = parser.parse_args()
+    if not args.mcopy:
+        parser.error("mcopy is required; set --mcopy to an existing host executable")
+    if args.timeout <= 0:
+        parser.error("timeout must be positive")
+    directory = args.directory.resolve()
+    image = args.result_image.resolve()
+    if not image.is_file():
+        parser.error("result image does not exist")
+    token = uuid.uuid4().hex
+    destination = directory / ("windows-command-" + token + ".txt")
+    qmp = EfiInputQmp(str(directory / "qmp.sock"))
+    command = "for %d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %d:\\EFITEST.CMD call %d:\\EFITEST.CMD " + token
+    deadline = time.monotonic() + args.timeout
+    next_attempt = 0
+    attempts = 0
+    last_error = "the guest has not published a result"
+    print(f"OBSERVING: case={args.case} invocation={token}", flush=True)
+    try:
+        while time.monotonic() < deadline:
+            status = qmp.command("query-status")
+            if not status["running"]:
+                raise RuntimeError(f"guest stopped: {status}; use its existing debugger to diagnose it")
+            result = subprocess.run(
+                [args.mcopy, "-i", str(image), "::EFIRESULT.TXT", "-"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5,
+            )
+            if result.returncode == 0:
+                try:
+                    optical = validate_result(result.stdout, args.case, args.version, args.require_optical, token)
+                except RuntimeError as error:
+                    last_error = str(error)
+                else:
+                    destination.write_bytes(result.stdout)
+                    print(f"PASS: Windows {args.version}, native USB writes and fresh command execution", flush=True)
+                    for marker in optical:
+                        print("PASS: " + marker, flush=True)
+                    print(f"RESULT: {destination}", flush=True)
+                    return
+            if time.monotonic() >= next_attempt:
+                if attempts or not args.resume_console:
+                    send_key(qmp, ["meta_l", "r"])
+                    time.sleep(2)
+                    send_key(qmp, ["ctrl", "a"])
+                    type_text(qmp, "cmd", enter=True)
+                    time.sleep(5)
+                type_text(qmp, command, enter=True)
+                attempts += 1
+                next_attempt = time.monotonic() + 30
+                print(f"DELIVERED: native command attempt {attempts}", flush=True)
+            time.sleep(0.25)
+        raise RuntimeError("observation ended without fresh Windows acceptance: " + last_error)
+    finally:
+        qmp.close()
+
+
+if __name__ == "__main__":
+    try:
+        run()
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"INCOMPLETE: {error}; existing VM retained")
