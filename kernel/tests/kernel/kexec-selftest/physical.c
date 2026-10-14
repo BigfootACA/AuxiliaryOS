@@ -11,6 +11,7 @@
 #include<kernel/soc/cpu-power.h>
 #include<kernel/core/boot.h>
 #include<kernel/core/fdt.h>
+#include<value.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/core/sections.h>
 #include<libfdt.h>
@@ -27,6 +28,14 @@ typedef struct physical_backend_context{
 	kexec_physical_probe*probe;
 	irq_retirement_state interrupts;
 }physical_backend_context;
+
+static bool normalized_runtime_map;
+REGISTER_CMDLINE(kexec_runtime_map_normalized){
+	.key="kexec_runtime_map_normalized",
+	.type=cmd_cb_bool,
+	.target.boolean=&normalized_runtime_map,
+	.val_len=sizeof(normalized_runtime_map),
+};
 
 static int physical_prepare(kexec_plan*plan,void*context){
 	physical_backend_context*backend=context;
@@ -96,6 +105,8 @@ static void physical_commit(kexec_plan*plan,void*context){
 	arm_disable_exceptions();
 	PANIC_IF(irq_retirement_stop(&backend->interrupts),"physical probe interrupt controller retirement failed");
 	PANIC_IF(!efi_execution_retained_activate(backend->runtime),"production Runtime activation failed after machine shutdown");
+	if(normalized_runtime_map)for(size_t i=0;i<backend->probe->runtime_count;i++)
+		backend->probe->runtime_map[i].attribute&=~(EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RP);
 	kexec_arm64_enter(backend->architecture);
 }
 

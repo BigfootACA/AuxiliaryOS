@@ -79,9 +79,17 @@ static efi_status prepare_map(efi_retained_state*state,uintn_t bytes,uintn_t str
 		for(i=0;i<state->memory_count;i++)if(state->memory[i].physical_start.uintn==proposed.physical_start.uintn)break;
 		if(i==state->memory_count)return EFI_NOT_FOUND;
 		const efi_memory_descriptor*old=state->memory+i;
-		if(old->pages!=proposed.pages||old->type!=proposed.type||old->attribute!=proposed.attribute)return EFI_NOT_FOUND;
+		/* SetVirtualAddressMap supplies addresses, not new firmware access
+		 * permissions. Windows omits protection reporting bits; UEFI2.11
+		 * section8.4.1 still requires the original cacheability attributes. */
+		uint64_t protections=EFI_MEMORY_RO|EFI_MEMORY_XP|EFI_MEMORY_RP;
+		if(
+			old->pages!=proposed.pages||old->type!=proposed.type||
+			((old->attribute^proposed.attribute)&~protections)
+		)return EFI_NOT_FOUND;
 		if(state->proposed[i].virtual_start.uintn)return EFI_INVALID_PARAMETER;
 		state->proposed[i]=proposed;
+		state->proposed[i].attribute=old->attribute;
 	}
 	for(size_t i=0;i<state->memory_count;i++){
 		const efi_memory_descriptor*a=state->proposed+i;

@@ -219,6 +219,24 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	orr x1, x1, x2
 	msr sctlr_el1, x1
 	isb
+	/* A mapping proposal cannot alter the firmware's cacheability policy.
+	 * Reject this transaction before any virtual-address notification. */
+	add x26, x19, #KEXEC_PROBE_RUNTIME_MAP_OFFSET
+	ldr x27, [x26, #KEXEC_PROBE_RUNTIME_ATTRIBUTE_OFFSET]
+	mov x28, #KEXEC_PROBE_RUNTIME_CACHE_TOGGLE
+	eor x28, x27, x28
+	str x28, [x26, #KEXEC_PROBE_RUNTIME_ATTRIBUTE_OFFSET]
+	ldr x0, [x19, #KEXEC_PROBE_RUNTIME_COUNT_OFFSET]
+	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
+	mul x0, x0, x1
+	mov x2, #1
+	mov x3, x26
+	ldr x16, [x19, #KEXEC_PROBE_RS_VIRTUAL_MAP_OFFSET]
+	blr x16
+	tbz x0, #63, .Lprobe_fail
+	cmp w0, #KEXEC_PROBE_EFI_NOT_FOUND
+	b.ne .Lprobe_fail
+	str x27, [x26, #KEXEC_PROBE_RUNTIME_ATTRIBUTE_OFFSET]
 	ldr x0, [x19, #KEXEC_PROBE_RUNTIME_COUNT_OFFSET]
 	mov x1, #KEXEC_PROBE_RUNTIME_MAP_STRIDE
 	mul x0, x0, x1
@@ -334,6 +352,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
 	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
 	.ascii "notification/hook/cached stub verified, production RS activation verified, "
+	.ascii "cacheability rejection verified, "
 	.asciz "platform reset and IRQ retirement verified\r\n"
 .Lprobe_failure:
 	.asciz "KEXEC_ARM64_PHYSICAL_FAIL\r\n"
