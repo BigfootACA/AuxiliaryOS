@@ -4,5 +4,6 @@
 
 int pci_rrs_selftest(void);
 int pci_link_selftest(void);
+int pci_late_endpoints_selftest(void);
 
 #endif

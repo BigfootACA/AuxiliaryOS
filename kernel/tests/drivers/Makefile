@@ -25,6 +25,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-device-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-rrs-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-link-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-late-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-address-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xhci-transfer-selftest.c.o

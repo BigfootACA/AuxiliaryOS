@@ -318,6 +318,10 @@ static int pci_selftest(void){
 		log_error("FAIL: PCI secondary link readiness");
 		failed++;
 	}
+	if (pci_late_endpoints_selftest() != 0) {
+		log_error("FAIL: PCI late endpoint discovery");
+		failed++;
+	}
 	if(failed)log_error("PCI self-test: %d failures",failed);
 	else log_info("PCI self-test: all checks passed");
 	return failed?EIO:0;
