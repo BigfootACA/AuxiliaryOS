@@ -87,6 +87,11 @@ int msm_geni_uart_prepare_resources(geni_port*port){
 		port->pinctrl_ready=true;
 	}
 	if(!__atomic_load_n(&port->resources_on,__ATOMIC_ACQUIRE)&&(r=geni_enable_resources(port))!=0)goto fail;
+	if (port->early_configured) {
+		r = clk_boot_handoff_complete(port->se.dev);
+		if (r)
+			goto fail;
+	}
 	return 0;
 	fail:
 	if(!port->early_configured)msm_geni_uart_release_resources(port);

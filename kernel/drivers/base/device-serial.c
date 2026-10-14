@@ -30,6 +30,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/tty/serial.h>
+#include <kernel/soc/clock.h>
 
 static char bootserial[256]={0};
 REGISTER_EARLY_CMDLINE(bootserial){
@@ -101,18 +102,16 @@ static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,int parent_node,s
 	of_node node;
 	of_match*of=NULL;
 	const driver*drv=NULL;
-	device*dev=NULL,*prev=NULL;
+	device *dev = NULL;
 	if(!fdt_is_enabled(*fdt,off))return NULL;
 	if(
 		(drv=driver_find_by_node(*fdt,off,&of))&&
 		match_driver(drv,fdt,off,parent_node,match)
 	)goto add;
 	if((r=fdt_first_subnode(*fdt,off))>=0)do{
-		if((dev=scan_serial_driver(lst,fdt,r,off,match))){
-			prev=dev;
-			if(drv)goto add;
+		dev = scan_serial_driver(lst, fdt, r, off, match);
+		if (dev)
 			return dev;
-		}
 	}while((r=fdt_next_subnode(*fdt,r))>=0);
 	done:
 	return NULL;
@@ -122,10 +121,15 @@ static device*scan_serial_driver(list_ext**lst,fdt*fdt,int off,int parent_node,s
 	if(unlikely(!(dev=device_create_by_driver(drv))))
 		EDONE(log_warn("create device failed: %s",strerr));
 	node.fdt=fdt,node.node=off,node.match=of;
-	if(unlikely(device_fill_of_node_with_parent(dev,&node,parent_node)!=0))
-		EDONE(log_warn("fill of node failed: %s",strerr));
-	if(prev&&device_register(dev,prev)!=0)
-		EDONE(log_warn("register device %s failed: %s",dev->id,strerr));
+	r = device_fill_of_node_physical(dev, &node);
+	if (unlikely(r)) {
+		device_mem_free_all(dev);
+		free(dev->data);
+		free(dev);
+		log_warn("fill of node failed: %s", strerror(r));
+		errno = r;
+		goto done;
+	}
 	list_obj_insert_new(lst,dev);
 	if((l=list_first_ext(*lst)))*lst=l;
 	return dev;
@@ -254,6 +258,13 @@ void boot_serial_init(void){
 			if(!d->driver->features.logger)continue;
 			(void)serial_print(d,"\r\n");
 			if(likely(serial_logger_register(d,LOG_ALL)==0)){
+				r = clk_boot_handoff_register(d);
+				if (r) {
+					(void)serial_logger_unregister(d);
+					log_warn("boot clock handoff registration failed: %s",
+						 strerror(r));
+					continue;
+				}
 				log_info(
 					"initialized boot serial driver %s (%s)",
 					d->id,d->driver->name
@@ -263,6 +274,11 @@ void boot_serial_init(void){
 		}else if(d->driver->type==DRIVER_DISPLAY){
 			if(!d->driver->features.early)continue;
 			if(!d->driver->features.console)continue;
+			r = clk_boot_handoff_register(d);
+			if (r) {
+				log_warn("boot clock handoff registration failed: %s", strerror(r));
+				continue;
+			}
 			log_info(
 				"use screen %s (%s) as boot console backend",
 				d->id,d->driver->name

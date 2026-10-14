@@ -240,6 +240,8 @@ int msm_geni_uart_prepare_runtime(device*dev,geni_port*port){
 	else if((r=geni_config_baud(port))==0)r=geni_setup(port);
 	if(r==0)__atomic_store_n(&port->runtime_ready,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&dev->tx_lock);
+	if (!r && port->early_configured)
+		dev_info(dev, "early console resources acquired");
 	return geni_runtime_setup_finish(port,r,"hardware");
 }
 static ssize_t geni_write_error(int error){
