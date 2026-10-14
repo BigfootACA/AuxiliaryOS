@@ -164,6 +164,14 @@ static int pinned_selftest(void){
 	check(readback==value,"the user mapping aliases the owned backing directly");
 	check(mm_map_pinned(mm,base,region,0,PAGE_SIZE,VM_READ)==EEXIST,"reject overlaps without replacing the existing mapping");
 	check(mm_copy_to_user(mm,base,&value,sizeof(value))==0,"an overlap failure preserves existing write permissions");
+	check(!mm_protect_pinned(mm,base+PAGE_SIZE,2*PAGE_SIZE,VM_READ),"atomically protect a middle pinned span with two boundary splits");
+	check(mm_copy_to_user(mm,base+PAGE_SIZE,&value,sizeof(value))==EFAULT&&
+		!mm_copy_to_user(mm,base,&value,sizeof(value))&&!mm_copy_to_user(mm,base+3*PAGE_SIZE,&value,sizeof(value)),
+		"pinned permission changes leave both outside boundaries writable");
+	check(mm_protect_pinned(mm,base,5*PAGE_SIZE,VM_READ|VM_WRITE)==ENOENT&&
+		mm_copy_to_user(mm,base+PAGE_SIZE,&value,sizeof(value))==EFAULT,"a protection range crossing a hole preserves old permissions");
+	check(!mm_protect_pinned(mm,base+PAGE_SIZE,2*PAGE_SIZE,VM_READ|VM_WRITE),"restore middle pinned permissions without changing physical backing");
+	check(mm->areas&&!list_next(list_first(mm->areas)),"restoring pinned permissions coalesces the original contiguous view");
 	instruction_copy_tests(mm,region,base,value);
 	check(mm_map_pinned(mm,base+8*PAGE_SIZE,region,4*PAGE_SIZE,PAGE_SIZE,VM_READ)==EINVAL,"reject ranges outside the physical object");
 	check(mm_remap_area(mm,base,4*PAGE_SIZE,8*PAGE_SIZE,true)==0,"mremap cannot move pinned physical backing");

@@ -25,5 +25,8 @@ extern int mm_map_pinned_cached_page(struct mm_struct*mm,uintn_t address,mm_pinn
 extern int mm_invalidate_pinned_cache(struct mm_struct*mm);
 /* Validates full pinned coverage and prepares a split before any mutation. */
 extern int mm_unmap_pinned(struct mm_struct*mm,uintn_t address,size_t size);
+/* Validate complete populated pinned coverage and reserve boundary splits
+ * before changing permissions. Failure preserves backing and old rights. */
+extern int mm_protect_pinned(struct mm_struct*mm,uintn_t address,size_t size,uint32_t prot);
 
 #endif

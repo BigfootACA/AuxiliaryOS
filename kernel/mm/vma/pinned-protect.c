@@ -1,0 +1,115 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"vma-private.h"
+
+static void split(mm_struct*mm,vm_area*area,uintn_t boundary,vm_area*tail){
+	*tail=*area;
+	tail->node=(list){0};
+	tail->start=boundary;
+	tail->offset+=boundary-area->start;
+	tail->pinned=mm_pinned_ref(area->pinned);
+	tail->backing=area->backing?file_ref(area->backing):NULL;
+	area->end=boundary;
+	insert_area_locked(mm,tail);
+}
+
+static int remap(mm_struct*mm,vm_area*area,uintn_t end,uint32_t prot){
+	for(uintn_t address=area->start;address<MIN(end,area->end);address+=PAGE_SIZE){
+		uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
+		int error=mmu_map_virt_to_phy(mm->root,address,physical,PAGE_SIZE,prot_to_type(prot),prot_to_flags(prot));
+		if(error)return error;
+		arm_inv_tlb_page_el1(address);
+	}
+	return 0;
+}
+
+static void merge(mm_struct*mm){
+	for(list*node=list_first(mm->areas);node;){
+		vm_area*area=container_of(node,vm_area,node);
+		list*next=list_next(node);
+		if(!next)break;
+		vm_area*tail=container_of(next,vm_area,node);
+		if(
+			area->end!=tail->start||area->flags!=tail->flags||!(area->flags&VM_PINNED)||area->flags&VM_PINNED_CACHE||
+			area->prot!=tail->prot||area->pinned!=tail->pinned||area->backing||tail->backing||
+			area->offset+(off_t)(area->end-area->start)!=tail->offset
+		){
+			node=next;
+			continue;
+		}
+		for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==tail)mm->lookup_areas[i]=NULL;
+		area->end=tail->end;
+		list_obj_strip(&mm->areas,&tail->node);
+		mm_pinned_unref(tail->pinned);
+		free(tail);
+	}
+}
+
+int mm_protect_pinned(mm_struct*mm,uintn_t address,size_t size,uint32_t prot){
+	vm_area*prepared[2]={0};
+	uintn_t cursor=address,end;
+	int error=0;
+	unsigned splits=0;
+	bool changed=false;
+	if(!mm||!size||(address|size)%PAGE_SIZE||size>UINTN_MAX-address||prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
+	end=address+size;
+	spinlock_lock(&mm->lock);
+	while(cursor<end){
+		vm_area*area=mm_find_area_locked(mm,cursor);
+		if(!area||!area->pinned||!(area->flags&VM_PINNED)||area->flags&VM_PINNED_CACHE){
+			error=ENOENT;
+			goto done;
+		}
+		for(uintn_t va=cursor;va<MIN(end,area->end);va+=PAGE_SIZE){
+			uint8_t level=0;
+			table_desc*entry=mmu_lookup_map_in(mm->root,va,&level);
+			uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+va-area->start;
+			if(!entry||!entry->valid||level!=3||ADDR_FROM_PAGE(entry->page)!=physical){
+				error=EFAULT;
+				goto done;
+			}
+		}
+		if(area->start<address)splits++;
+		if(area->end>end)splits++;
+		if(area->prot!=prot)changed=true;
+		cursor=MIN(end,area->end);
+	}
+	if(!changed)goto done;
+	for(unsigned i=0;i<splits;i++)if(!(prepared[i]=alloc_area_locked())){
+		error=ENOMEM;
+		goto done;
+	}
+	unsigned used=0;
+	vm_area*first=mm_find_area_locked(mm,address);
+	if(first->start<address){
+		split(mm,first,address,prepared[used]);
+		first=prepared[used];
+		prepared[used++]=NULL;
+	}
+	vm_area*last=mm_find_area_locked(mm,end-1);
+	if(last->end>end){
+		split(mm,last,end,prepared[used]);
+		prepared[used++]=NULL;
+	}
+	for(list*l=&first->node;l;l=list_next(l)){
+		vm_area*area=container_of(l,vm_area,node);
+		if(area->start>=end)break;
+		if((error=remap(mm,area,end,prot)))break;
+	}
+	if(error){
+		for(list*l=&first->node;l;l=list_next(l)){
+			vm_area*area=container_of(l,vm_area,node);
+			if(area->start>=end)break;
+			(void)remap(mm,area,end,area->prot);
+		}
+	}else for(list*l=&first->node;l;l=list_next(l)){
+		vm_area*area=container_of(l,vm_area,node);
+		if(area->start>=end)break;
+		area->prot=prot;
+	}
+	merge(mm);
+done:
+	spinlock_unlock(&mm->lock);
+	for(unsigned i=0;i<ARRAY_SIZE(prepared);i++)free(prepared[i]);
+	return error;
+}
