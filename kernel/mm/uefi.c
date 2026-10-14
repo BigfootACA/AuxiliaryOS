@@ -39,12 +39,15 @@ static void dump_item(efi_memory_descriptor*d){
 }
 
 static void convert_attr(uint64_t attr,memory_map_bits*b){
-	if(has_flag(attr,EFI_MEMORY_UC))b->uncached=true;
+	/* GetMemoryMap reports cache capabilities; prefer writeback RAM. */
+	if (!has_flag(attr, EFI_MEMORY_WB)) {
+		if (has_flag(attr, EFI_MEMORY_WT))
+			b->write_through = true;
+		else if (attr & (EFI_MEMORY_UC | EFI_MEMORY_UCE | EFI_MEMORY_WC))
+			b->uncached = true;
+	}
 	if(has_flag(attr,EFI_MEMORY_UCE))b->exported=true;
-	if(has_flag(attr,EFI_MEMORY_WC))b->combinable=true;
-	if(has_flag(attr,EFI_MEMORY_WT))b->write_through=true;
 	if(has_flag(attr,EFI_MEMORY_RP))b->readable=false;
-	if(has_flag(attr,EFI_MEMORY_WP))b->writable=false;
 	if(has_flag(attr,EFI_MEMORY_XP))b->executable=false;
 	if(has_flag(attr,EFI_MEMORY_RO))b->readable=true,b->writable=false;
 	if(has_flag(attr,EFI_MEMORY_NV))b->persistable=true;
