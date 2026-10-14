@@ -129,6 +129,8 @@ static int dwc3_host_probe(device*dev){
 	dev_verbose(dev,"host probe: resource length 0x%zx",(size_t)memory->length);
 	if(memory->next||!memory->length||memory->length>SIZE_MAX||memory->base>UINTN_MAX)return ERANGE;
 	if(memory->base>(uint64_t)UINTN_MAX-memory->length)return EOVERFLOW;
+	if (dev->remove_pending)
+		return EBUSY;
 	memzero(host,sizeof(*host));
 	host->dev=dev;
 	host->base=(uint8_t*)(uintn_t)memory->base;
@@ -178,6 +180,7 @@ static int dwc3_host_probe(device*dev){
 	dev_verbose(dev,"host probe: prepare DWC3 core");
 	r=dwc3_prepare_core(dev,host->base,host->length,requested_role);
 	if(r)goto fail;
+	host->core_ready = true;
 	host->role_dirty=true;
 	if(dynamic||initial_role==USB_ROLE_DEVICE){
 		host->gadget=dwc3_gadget_create(dev,host->base,host->length);
@@ -216,7 +219,8 @@ fail:
 		host->role_switch=NULL;
 	}
 	host->removing=true;
-	if(host->resources_ready&&(cleanup=dwc3_apply_role(host,USB_ROLE_NONE))!=0){
+	cleanup = host->core_ready ? dwc3_apply_role(host, USB_ROLE_NONE) : 0;
+	if (cleanup) {
 		dev->remove_pending=true;
 		return cleanup;
 	}
@@ -227,15 +231,20 @@ fail:
 		}
 		host->gadget=NULL;
 	}
-	qcom_dwc3_interconnect_release(&host->interconnect);
 	if(host->connector_switch){
 		usb_role_switch_put(host->connector_switch);
 		host->connector_switch=NULL;
 	}
-	if(host->resources_ready){
-		usb_hcd_resources_release(&host->resources);
-		host->resources_ready=false;
+	host->core_ready = false;
+	if (host->resources.dev) {
+		cleanup = usb_hcd_resources_release_checked(&host->resources);
+		if (cleanup) {
+			dev->remove_pending = true;
+			return cleanup;
+		}
 	}
+	host->resources_ready = false;
+	qcom_dwc3_interconnect_release(&host->interconnect);
 	return r;
 }
 
@@ -251,20 +260,25 @@ static int dwc3_host_remove(device*dev){
 		usb_role_switch_unregister(host->role_switch);
 		host->role_switch=NULL;
 	}
-	if((r=dwc3_apply_role(host,USB_ROLE_NONE))!=0)return r;
+	r = host->core_ready ? dwc3_apply_role(host, USB_ROLE_NONE) : 0;
+	if (r)
+		return r;
 	if(host->gadget){
 		if((r=dwc3_gadget_destroy(host->gadget))!=0)return r;
 		host->gadget=NULL;
 	}
-	qcom_dwc3_interconnect_release(&host->interconnect);
 	if(host->connector_switch){
 		usb_role_switch_put(host->connector_switch);
 		host->connector_switch=NULL;
 	}
-	if(host->resources_ready){
-		usb_hcd_resources_release(&host->resources);
-		host->resources_ready=false;
+	host->core_ready = false;
+	if (host->resources.dev) {
+		r = usb_hcd_resources_release_checked(&host->resources);
+		if (r)
+			return r;
 	}
+	host->resources_ready = false;
+	qcom_dwc3_interconnect_release(&host->interconnect);
 	return 0;
 }
 

@@ -566,7 +566,9 @@ int xhci_controller_destroy(xhci_controller*xhci){
 		return EBUSY;
 	usb_hcd_irq_release(&xhci->irq);
 	if(xhci->platform_resources){
-		usb_hcd_resources_release(&xhci->resources);
+		r = usb_hcd_resources_release_checked(&xhci->resources);
+		if (r)
+			return r;
 		xhci->platform_resources=false;
 		isolated=true;
 	}

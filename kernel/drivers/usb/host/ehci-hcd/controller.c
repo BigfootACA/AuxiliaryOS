@@ -102,7 +102,10 @@ int ehci_controller_destroy(ehci_controller*ehci){
 		return EBUSY;
 	usb_hcd_irq_release(&ehci->irq);
 	if(ehci->platform_resources){
-		usb_hcd_resources_release(&ehci->resources);
+		r = usb_hcd_resources_release_checked(&ehci->resources);
+		if (r)
+			return r;
+		ehci->platform_resources = false;
 		isolated=true;
 	}
 	if(ehci->pci_enabled&&ehci->pdev){

@@ -32,6 +32,7 @@ typedef struct usb_hcd_resources{
 	device*dev;
 	clk**clocks;
 	phy**phys;
+	uint8_t *phy_stages;
 	reset_control*reset;
 	regulator*vbus;
 	unsigned clock_count;
@@ -41,6 +42,7 @@ typedef struct usb_hcd_resources{
 	bool reset_deasserted;
 	bool vbus_enabled;
 	bool mode_set;
+	bool releasing;
 }usb_hcd_resources;
 
 typedef struct usb_hcd_irq{
@@ -54,6 +56,7 @@ typedef struct usb_hcd_irq{
 	bool shared;
 }usb_hcd_irq;
 
+/* Zero initialize; failed cleanup retains the record for release retry. */
 extern int usb_hcd_resources_prepare(device*dev,usb_hcd_resources*resources,const char*const*phy_names,unsigned phy_name_count);
 extern int usb_hcd_resources_prepare_mode(
 	device*dev,usb_hcd_resources*resources,const char*const*phy_names,unsigned phy_name_count,phy_mode mode,bool enable_vbus
@@ -66,6 +69,7 @@ extern int usb_hcd_resources_prepare_mode_ext(
 extern int usb_hcd_resources_set_mode(usb_hcd_resources*resources,phy_mode mode);
 extern int usb_hcd_resources_set_mode_ext(usb_hcd_resources*resources,phy_mode mode,unsigned submode);
 extern int usb_hcd_resources_set_vbus(usb_hcd_resources*resources,bool enable);
+extern int usb_hcd_resources_release_checked(usb_hcd_resources *resources);
 extern void usb_hcd_resources_release(usb_hcd_resources*resources);
 extern int usb_hcd_wait32(volatile void*reg,uint32_t mask,uint32_t expected,unsigned timeout_ms);
 extern void usb_hcd_delay_ms(unsigned milliseconds);

@@ -99,6 +99,7 @@ typedef struct dwc3_host{
 	bool xhci_active;
 	bool gadget_active;
 	bool resources_ready;
+	bool core_ready;
 	bool removing;
 	bool role_dirty;
 	bool role_stopping;

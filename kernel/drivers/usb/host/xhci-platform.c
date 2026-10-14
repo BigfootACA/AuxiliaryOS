@@ -25,17 +25,30 @@
 #include<platform.h>
 #include"xhci.h"
 
+typedef struct xhci_platform {
+	xhci_controller controller;
+	usb_hcd_resources pending_resources;
+} xhci_platform;
+
 static const char*const xhci_phy_names[]={"usb2-phy","usb3-phy","usb"};
 
 static int xhci_platform_probe(device*dev){
-	xhci_controller*xhci;
-	usb_hcd_resources resources;
+	xhci_platform *platform;
+	xhci_controller *xhci;
 	int cleanup;
 	int r;
-	if(unlikely(!dev||!dev->res||!(xhci=dev->data)))RET(EINVAL);
-	if((r=usb_hcd_resources_prepare(dev,&resources,xhci_phy_names,ARRAYLEN(xhci_phy_names)))!=0)return r;
+
+	if (!dev || !dev->res || !dev->data)
+		return EINVAL;
+	platform = dev->data;
+	xhci = &platform->controller;
+	r = usb_hcd_resources_prepare(dev, &platform->pending_resources, xhci_phy_names,
+				      ARRAYLEN(xhci_phy_names));
+	if (r)
+		return r;
 	if((r=xhci_controller_init(xhci,dev,NULL,(void*)(uintn_t)dev->res->base,(size_t)dev->res->length,dev->id))!=0){
-		xhci->resources=resources;
+		xhci->resources = platform->pending_resources;
+		memzero(&platform->pending_resources, sizeof(platform->pending_resources));
 		xhci->platform_resources=true;
 		if((cleanup=xhci_controller_destroy(xhci))!=0){
 			dev->remove_pending=true;
@@ -43,17 +56,23 @@ static int xhci_platform_probe(device*dev){
 		}
 		return r;
 	}
-	xhci->resources=resources;
+	xhci->resources = platform->pending_resources;
+	memzero(&platform->pending_resources, sizeof(platform->pending_resources));
 	xhci->platform_resources=true;
 	(void)usb_rescan_hcd(&xhci->hcd);
 	dev_info(dev,"xHCI %x.%02x, %u ports, %u slots",xhci->version>>8,xhci->version&0xff,xhci->max_ports,xhci->max_slots);
 	return 0;
 }
 
-static int xhci_platform_remove(device*dev){
-	xhci_controller*xhci=dev?dev->data:NULL;
-	if(xhci)return xhci_controller_destroy(xhci);
-	return EINVAL;
+static int xhci_platform_remove(device *dev)
+{
+	xhci_platform *platform = dev ? dev->data : NULL;
+
+	if (!platform)
+		return EINVAL;
+	if (platform->pending_resources.dev)
+		return usb_hcd_resources_release_checked(&platform->pending_resources);
+	return xhci_controller_destroy(&platform->controller);
 }
 
 static of_match xhci_platform_of_match[]={
@@ -74,7 +93,7 @@ static driver xhci_platform_driver={
 	.type=DRIVER_GENERIC,
 	.probe=xhci_platform_probe,
 	.remove=xhci_platform_remove,
-	.data_size=sizeof(xhci_controller),
+	.data_size = sizeof(xhci_platform),
 	.of=xhci_platform_of_match,
 	.features={
 		.mmio=true,

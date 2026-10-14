@@ -25,6 +25,11 @@
 #include<platform.h>
 #include"ehci.h"
 
+typedef struct ehci_platform {
+	ehci_controller controller;
+	usb_hcd_resources pending_resources;
+} ehci_platform;
+
 static const char*const ehci_phy_names[]={"usb","usb2-phy"};
 
 static bool ehci_of_bool(device*dev,const char*name){
@@ -34,16 +39,23 @@ static bool ehci_of_bool(device*dev,const char*name){
 }
 
 static int ehci_platform_probe(device*dev){
-	ehci_controller*ehci;
-	usb_hcd_resources resources;
+	ehci_platform *platform;
+	ehci_controller *ehci;
 	bool big_endian;
 	bool big_regs;
 	bool big_desc;
 	bool has_tt;
 	bool is_aspeed;
-	int r;
-	if(unlikely(!dev||!dev->res||!(ehci=dev->data)))RET(EINVAL);
-	if((r=usb_hcd_resources_prepare(dev,&resources,ehci_phy_names,ARRAY_SIZE(ehci_phy_names)))!=0)return r;
+	int cleanup, r;
+
+	if (!dev || !dev->res || !dev->data)
+		return EINVAL;
+	platform = dev->data;
+	ehci = &platform->controller;
+	r = usb_hcd_resources_prepare(dev, &platform->pending_resources, ehci_phy_names,
+				      ARRAY_SIZE(ehci_phy_names));
+	if (r)
+		return r;
 	big_endian=ehci_of_bool(dev,"big-endian");
 	big_regs=big_endian||ehci_of_bool(dev,"big-endian-regs");
 	big_desc=big_endian||ehci_of_bool(dev,"big-endian-desc");
@@ -55,22 +67,33 @@ static int ehci_platform_probe(device*dev){
 		big_regs,big_desc,has_tt,is_aspeed
 	);
 	if(r!=0){
-		ehci->resources=resources;
+		ehci->resources = platform->pending_resources;
+		memzero(&platform->pending_resources, sizeof(platform->pending_resources));
 		ehci->platform_resources=true;
-		(void)ehci_controller_destroy(ehci);
+		cleanup = ehci_controller_destroy(ehci);
+		if (cleanup) {
+			dev->remove_pending = true;
+			return cleanup;
+		}
 		return r;
 	}
-	ehci->resources=resources;
+	ehci->resources = platform->pending_resources;
+	memzero(&platform->pending_resources, sizeof(platform->pending_resources));
 	ehci->platform_resources=true;
 	(void)usb_rescan_hcd(&ehci->hcd);
 	dev_info(dev,"EHCI %x.%02x, %u ports",ehci->version>>8,ehci->version&0xff,ehci->max_ports);
 	return 0;
 }
 
-static int ehci_platform_remove(device*dev){
-	ehci_controller*ehci=dev?dev->data:NULL;
-	if(ehci)return ehci_controller_destroy(ehci);
-	return EINVAL;
+static int ehci_platform_remove(device *dev)
+{
+	ehci_platform *platform = dev ? dev->data : NULL;
+
+	if (!platform)
+		return EINVAL;
+	if (platform->pending_resources.dev)
+		return usb_hcd_resources_release_checked(&platform->pending_resources);
+	return ehci_controller_destroy(&platform->controller);
 }
 
 static of_match ehci_platform_of_match[]={
@@ -90,7 +113,7 @@ static driver ehci_platform_driver={
 	.type=DRIVER_GENERIC,
 	.probe=ehci_platform_probe,
 	.remove=ehci_platform_remove,
-	.data_size=sizeof(ehci_controller),
+	.data_size = sizeof(ehci_platform),
 	.of=ehci_platform_of_match,
 	.features={
 		.mmio=true,

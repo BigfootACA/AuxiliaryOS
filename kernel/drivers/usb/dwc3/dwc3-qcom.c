@@ -214,8 +214,33 @@ static int qcom_dwc3_reset(qcom_dwc3_wrapper*wrapper){
 	if((r=reset_control_assert(reset))!=0)return r;
 	wrapper->resources.reset_deasserted=false;
 	usleep(10);
+	wrapper->resources.reset_deasserted = true;
 	if((r=reset_control_deassert(reset))!=0)return r;
 	wrapper->resources.reset_deasserted=true;
+	return 0;
+}
+
+static int qcom_dwc3_cleanup(qcom_dwc3_wrapper *wrapper)
+{
+	int r;
+
+	if (wrapper->vbus_override_valid && wrapper->vbus_override) {
+		r = qcom_dwc3_set_vbus_override(wrapper, false);
+		if (r)
+			return r;
+	}
+	r = usb_hcd_resources_release_checked(&wrapper->resources);
+	if (r)
+		return r;
+	if (wrapper->gdsc_enabled) {
+		r = regulator_disable(wrapper->gdsc);
+		if (r)
+			return r;
+		wrapper->gdsc_enabled = false;
+	}
+	regulator_put(wrapper->gdsc);
+	wrapper->gdsc = NULL;
+	qcom_dwc3_interconnect_release(&wrapper->interconnect);
 	return 0;
 }
 
@@ -231,6 +256,8 @@ static int qcom_dwc3_probe(device*dev){
 	 * the parent during probe. */
 	if(!memory->length||memory->length<QSCRATCH_SIZE||memory->length>SIZE_MAX||memory->base>UINTN_MAX)return ERANGE;
 	if(memory->base>(uint64_t)UINTN_MAX-memory->length)return EOVERFLOW;
+	if (dev->remove_pending)
+		return EBUSY;
 	memzero(wrapper,sizeof(*wrapper));
 	wrapper->base=(uint8_t*)(uintn_t)memory->base;
 	wrapper->length=(size_t)memory->length;
@@ -278,15 +305,14 @@ static int qcom_dwc3_probe(device*dev){
 	}
 	dev_info(dev,"Qualcomm DWC3 wrapper resources enabled");
 	return 0;
-fail:
-	qcom_dwc3_interconnect_release(&wrapper->interconnect);
-	usb_hcd_resources_release(&wrapper->resources);
-	if(wrapper->gdsc_enabled){
-		(void)regulator_disable(wrapper->gdsc);
-		wrapper->gdsc_enabled=false;
+fail: {
+	int cleanup = qcom_dwc3_cleanup(wrapper);
+
+	if (cleanup) {
+		dev->remove_pending = true;
+		return cleanup;
 	}
-	regulator_put(wrapper->gdsc);
-	wrapper->gdsc=NULL;
+}
 	return r;
 }
 
@@ -294,13 +320,9 @@ static int qcom_dwc3_remove(device*dev){
 	qcom_dwc3_wrapper*wrapper;
 	int r;
 	if(unlikely(!dev||!(wrapper=dev->data)))RET(EINVAL);
-	if(wrapper->vbus_override_valid&&wrapper->vbus_override&&(r=qcom_dwc3_set_vbus_override(wrapper,false))!=0)return r;
-	qcom_dwc3_interconnect_release(&wrapper->interconnect);
-	usb_hcd_resources_release(&wrapper->resources);
-	if(wrapper->gdsc_enabled&&(r=regulator_disable(wrapper->gdsc))!=0)return r;
-	wrapper->gdsc_enabled=false;
-	regulator_put(wrapper->gdsc);
-	wrapper->gdsc=NULL;
+	r = qcom_dwc3_cleanup(wrapper);
+	if (r)
+		return r;
 	wrapper->base=NULL;
 	wrapper->qscratch=NULL;
 	wrapper->length=0;

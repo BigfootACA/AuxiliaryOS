@@ -118,7 +118,12 @@ static int sunxi_musb_prepare_resources(sunxi_musb*musb,phy_mode mode){
 	int r=usb_hcd_resources_prepare_mode(musb->dev,&musb->resources,sunxi_musb_phy_names,ARRAY_SIZE(sunxi_musb_phy_names),mode,false);
 	if(r)return r;
 	if(!musb->resources.clock_count||!musb->resources.phy_count||(musb->cfg->has_reset&&!musb->resources.reset)){
-		usb_hcd_resources_release(&musb->resources);
+		int cleanup = usb_hcd_resources_release_checked(&musb->resources);
+
+		if (cleanup) {
+			musb->dev->remove_pending = true;
+			return cleanup;
+		}
 		return ENODEV;
 	}
 	musb->resources_ready=true;
@@ -150,15 +155,21 @@ static int sunxi_musb_cleanup(sunxi_musb*musb){
 	musb->removing=true;
 	mutex_unlock(&musb->role_lock);
 	if((r=sunxi_musb_stop_role_monitor(musb))!=0)return r;
-	if(musb->resources_ready&&(r=sunxi_musb_apply_role(musb,USB_ROLE_NONE))!=0)return r;
+	if (musb->resources_ready && !musb->resources.releasing) {
+		r = sunxi_musb_apply_role(musb, USB_ROLE_NONE);
+		if (r)
+			return r;
+	}
 	if(musb->gadget_registered&&(r=sunxi_musb_gadget_unregister(musb))!=0)return r;
 	if((r=sunxi_musb_irq_release(musb))!=0)return r;
 	if((r=sunxi_musb_sram_release(musb))!=0)return r;
-	if(musb->resources_ready){
-		usb_hcd_resources_release(&musb->resources);
-		musb->resources_ready=false;
-		musb->usb_phy=NULL;
+	if (musb->resources.dev) {
+		r = usb_hcd_resources_release_checked(&musb->resources);
+		if (r)
+			return r;
 	}
+	musb->resources_ready = false;
+	musb->usb_phy = NULL;
 	return 0;
 }
 
@@ -172,6 +183,8 @@ static int sunxi_musb_probe(device*dev){
 	int cleanup,r;
 	if(unlikely(!dev||!dev->res||!(musb=dev->data)||!dev->of.match||!(cfg=dev->of.match->data)))RET(EINVAL);
 	if(dev->res->length<=SUNXI_MUSB_CONFIGDATA)RET(ERANGE);
+	if (dev->remove_pending)
+		return EBUSY;
 	memzero(musb,sizeof(*musb));
 	musb->dev=dev;
 	musb->cfg=cfg;
