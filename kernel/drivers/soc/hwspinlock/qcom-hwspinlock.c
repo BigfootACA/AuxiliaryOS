@@ -127,13 +127,17 @@ static int qcom_mutex_probe(device*dev){
 	qcom_mutex*mutex;
 	const qcom_mutex_variant*variant;
 	uint32_t offset,stride,last,num_locks=QCOM_MUTEX_NUM_LOCKS;
+	uint32_t requested_locks;
 	int r;
 	if(unlikely(!dev||!(mutex=dev->data)||!dev->of.match))return EINVAL;
 	variant=dev->of.match->data;
 	if(unlikely(!variant))return EINVAL;
 	mutex->dev=dev,mutex->variant=variant;
-	r=of_read_u32(&dev->of,"qcom,num-locks",&num_locks);
-	if(r&&r!=-FDT_ERR_NOTFOUND)return EINVAL;
+	r = of_read_u32(&dev->of, "qcom,num-locks", &requested_locks);
+	if (!r)
+		num_locks = requested_locks;
+	else if (r != -FDT_ERR_NOTFOUND)
+		return EINVAL;
 	if(!num_locks||num_locks>QCOM_MUTEX_NUM_LOCKS)return ERANGE;
 	r=qcom_mutex_syscon(mutex,&offset,&stride);
 	if(r==ENOENT||r==-FDT_ERR_NOTFOUND){
