@@ -50,6 +50,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-vsock-selftest.c
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/virtio-console-selftest.c.o
 include $(TOPDIR)/kernel/tests/drivers/usb-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-publication-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/spi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/block-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ata-selftest.c.o
