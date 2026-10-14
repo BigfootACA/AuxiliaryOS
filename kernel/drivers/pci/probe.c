@@ -29,6 +29,7 @@
 #include <kernel/core/boot-trace.h>
 #include <kernel/core/kernel.h>
 #include <kernel/time/timer.h>
+#include <kernel/core/cmdline.h>
 
 #define PCI_ENUM_TRACE_LIMIT 32U
 
@@ -302,6 +303,248 @@ out:
 	errno = saved_errno;
 }
 
+/* Explicit read-only checkpoints around the existing scan finalization. */
+#define PCI_SCAN_PHASE_EVENTS 64U
+#define PCI_SCAN_PHASE_CANDIDATES 4U
+#define PCI_SCAN_PHASE_BRIDGES 4U
+
+static_assert(PCI_SCAN_PHASE_CANDIDATES * 3U +
+	      (PCI_SCAN_PHASE_BRIDGES * 2U + 1U) *
+	      (PCI_SCAN_PHASE_BRIDGES + 1U) <= PCI_SCAN_PHASE_EVENTS,
+	      "PCI scan phase read budget");
+
+enum pci_scan_phase {
+	PCI_SCAN_PHASE_FLAGS = 1,
+	PCI_SCAN_PHASE_CAPABILITY,
+	PCI_SCAN_PHASE_LINK,
+	PCI_SCAN_PHASE_BEFORE,
+	PCI_SCAN_PHASE_AFTER,
+	PCI_SCAN_PHASE_ROOT,
+};
+
+struct pci_scan_phase_event {
+	uint64_t at_ms, done_ms;
+	uint32_t raw, bus_word;
+	int result, scan_result, write_result;
+	uint16_t domain, offset;
+	uint8_t bus, devfn, size, phase, trigger_bus, trigger_devfn;
+};
+
+static struct {
+	pci_host_bridge *host;
+	pci_bus *target;
+	struct pci_dev *bridges[PCI_SCAN_PHASE_BRIDGES];
+	struct pci_scan_phase_event events[PCI_SCAN_PHASE_EVENTS];
+	uint64_t started;
+	unsigned int count, candidates, depth;
+	bool stopped, overflow;
+} pci_scan_phase_log;
+static spinlock pci_scan_phase_lock = spinlock_initiator;
+static bool pci_scan_phase_claimed;
+
+static bool pci_scan_phase_enabled(void)
+{
+	const char *line;
+	char option[16];
+	ssize_t offset = cmdline_lookup("pci_sp");
+
+	if (offset < 0)
+		return false;
+	line = cmdline_get();
+	if (!line)
+		return false;
+	if (line[offset + sizeof("pci_sp") - 1U] != '=')
+		return true;
+	return cmdline_get_value(option, sizeof(option), "pci_sp") &&
+		string_is_true(option);
+}
+
+static bool pci_scan_phase_quiet(pci_host_bridge *host)
+{
+	struct pci_dev *snapshot[64];
+	device *owner = host ? host->dev : NULL;
+	size_t count;
+	fdt tree;
+
+	if (!pci_host_registration_pending(host) || !owner || !owner->driver ||
+	    owner->status != DEVICE_PROBING || owner->unregistering ||
+	    owner->remove_pending)
+		return false;
+	tree = of_node_get_fdt(&owner->of);
+	if (!tree || host->of_fdt != tree || host->of_node != owner->of.node ||
+	    device_find_by_node(tree, owner->of.node) != owner ||
+	    pci_handoff_snapshot(snapshot, ARRAY_SIZE(snapshot), &count))
+		return false;
+	for (size_t i = 0; i < count; i++)
+		if (snapshot[i]->driver || snapshot[i]->removed ||
+		    (snapshot[i]->dev && dma_device_has_mappings(snapshot[i]->dev)))
+			return false;
+	return true;
+}
+
+static void pci_scan_phase_begin(pci_host_bridge *host)
+{
+	int saved_errno = errno;
+	uint64_t started;
+
+	if (!pci_scan_phase_enabled() || !timer_is_initialized() ||
+	    !pci_scan_phase_quiet(host))
+		goto out;
+	started = timer_read_milliseconds();
+	spinlock_lock(&pci_scan_phase_lock);
+	if (!pci_scan_phase_claimed) {
+		pci_scan_phase_claimed = true;
+		pci_scan_phase_log.host = host;
+		pci_scan_phase_log.started = started;
+	}
+	spinlock_unlock(&pci_scan_phase_lock);
+out:
+	errno = saved_errno;
+}
+
+static int pci_scan_phase_read(pci_bus *bus, uint8_t devfn,
+			       unsigned int offset, unsigned int size,
+			       unsigned int phase, pci_dev *trigger,
+			       uint32_t bus_word, int scan_result,
+			       int write_result, uint32_t *value)
+{
+	struct pci_scan_phase_event *event;
+	int saved_errno = errno, r = ENOTSUP;
+
+	if (pci_scan_phase_log.stopped)
+		goto out;
+	if (pci_scan_phase_log.count >= PCI_SCAN_PHASE_EVENTS) {
+		pci_scan_phase_log.overflow = true;
+		pci_scan_phase_log.stopped = true;
+		goto out;
+	}
+	if (!pci_scan_phase_quiet(pci_scan_phase_log.host)) {
+		pci_scan_phase_log.stopped = true;
+		goto out;
+	}
+	event = &pci_scan_phase_log.events[pci_scan_phase_log.count++];
+	*event = (struct pci_scan_phase_event) {
+		.domain = bus->domain->number, .bus = bus->number, .devfn = devfn,
+		.offset = offset, .size = size, .phase = phase,
+		.trigger_bus = trigger ? trigger->bus->number : UINT8_MAX,
+		.trigger_devfn = trigger ? trigger->devfn : UINT8_MAX,
+		.bus_word = bus_word, .scan_result = scan_result,
+		.write_result = write_result,
+		.at_ms = timer_read_milliseconds() - pci_scan_phase_log.started,
+	};
+	*value = UINT32_MAX;
+	r = pci_bus_read_config(bus, devfn, offset, size, value);
+	event->result = r;
+	event->raw = *value;
+	event->done_ms = timer_read_milliseconds() - pci_scan_phase_log.started;
+out:
+	errno = saved_errno;
+	return r;
+}
+
+static void pci_scan_phase_point(pci_host_bridge *host, pci_bus *child,
+				 pci_dev *trigger, unsigned int phase,
+				 uint32_t word, int scan_result, int write_result)
+{
+	pci_dev *bridges[PCI_SCAN_PHASE_BRIDGES], *dev;
+	pci_bus *bus;
+	uint32_t value = UINT32_MAX;
+	unsigned int depth = 0;
+	int saved_errno = errno;
+
+	if (!host || pci_scan_phase_log.host != host || pci_scan_phase_log.stopped)
+		goto out;
+	if (!pci_scan_phase_log.target) {
+		dev = child ? child->self : NULL;
+		if (phase != PCI_SCAN_PHASE_BEFORE || !child || child->devices ||
+		    !dev || !child->parent || dev->removed ||
+		    dev->pcie_cap < 0x40U || (dev->pcie_cap & 3U) ||
+		    dev->pcie_cap > PCI_CFG_SPACE_SIZE - 0x12U - 2U ||
+		    pci_scan_phase_log.candidates == PCI_SCAN_PHASE_CANDIDATES)
+			goto out;
+		for (bus = child; bus != host->root_bus; bus = bus->parent) {
+			if (depth == PCI_SCAN_PHASE_BRIDGES || !bus->parent || !bus->self ||
+			    bus->domain != &host->domain || bus->self->bus != bus->parent ||
+			    bus->self->removed ||
+			    bus->self->header_type != PCI_HEADER_TYPE_BRIDGE ||
+			    (bus->self->class >> 8) != PCI_CLASS_BRIDGE_PCI)
+				goto out;
+			bridges[depth++] = bus->self;
+		}
+		pci_scan_phase_log.candidates++;
+		if (pci_scan_phase_read(dev->bus, dev->devfn, dev->pcie_cap + PCI_EXP_FLAGS,
+					2, PCI_SCAN_PHASE_FLAGS, trigger, word,
+					scan_result, write_result, &value))
+			goto out;
+		value = (value & PCI_EXP_FLAGS_TYPE) >> 4;
+		if (value != PCI_EXP_TYPE_ROOT_PORT && value != PCI_EXP_TYPE_DOWNSTREAM)
+			goto out;
+		if (pci_scan_phase_read(dev->bus, dev->devfn, dev->pcie_cap + PCI_EXP_LNKCAP,
+					4, PCI_SCAN_PHASE_CAPABILITY, trigger, word,
+					scan_result, write_result, &value) ||
+		    !(value & PCI_EXP_LNKCAP_DLLLARC))
+			goto out;
+		if (pci_scan_phase_read(dev->bus, dev->devfn, dev->pcie_cap + 0x12U,
+					2, PCI_SCAN_PHASE_LINK, trigger, word,
+					scan_result, write_result, &value) ||
+		    !(value & PCI_EXP_LNKSTA_DLLLA))
+			goto out;
+		pci_scan_phase_log.target = child;
+		pci_scan_phase_log.depth = depth;
+		memcpy(pci_scan_phase_log.bridges, bridges, depth * sizeof(*bridges));
+	}
+	if (phase != PCI_SCAN_PHASE_ROOT) {
+		for (bus = pci_scan_phase_log.target, depth = 0;
+		     bus && bus != child && depth < PCI_SCAN_PHASE_BRIDGES;
+		     bus = bus->parent, depth++)
+			;
+		if (bus != child)
+			goto out;
+	}
+	bus = pci_scan_phase_log.target;
+	if (bus->devices || bus->domain != &host->domain || !bus->self || bus->self->removed)
+		goto out;
+	pci_scan_phase_read(bus, PCI_DEVFN(0, 0), PCI_VENDOR_ID, 4, phase,
+			    trigger, word, scan_result, write_result, &value);
+	for (unsigned int i = 0; i < pci_scan_phase_log.depth; i++) {
+		dev = pci_scan_phase_log.bridges[i];
+		value = UINT32_MAX;
+		pci_scan_phase_read(dev->bus, dev->devfn, PCI_PRIMARY_BUS, 4, phase,
+				    trigger, word, scan_result, write_result, &value);
+	}
+out:
+	errno = saved_errno;
+}
+
+static void pci_scan_phase_finish(pci_host_bridge *host)
+{
+	int saved_errno = errno;
+
+	if (!host || pci_scan_phase_log.host != host || !pci_scan_observation_complete())
+		goto out;
+	pci_scan_phase_log.host = NULL;
+	log_info("PCI scan-phase records=%u candidates=%u depth=%u stopped=%u overflow=%u",
+		 pci_scan_phase_log.count, pci_scan_phase_log.candidates,
+		 pci_scan_phase_log.depth, pci_scan_phase_log.stopped,
+		 pci_scan_phase_log.overflow);
+	for (unsigned int i = 0; i < pci_scan_phase_log.count; i++) {
+		struct pci_scan_phase_event *event = &pci_scan_phase_log.events[i];
+
+		log_info("PCI scan-phase order=%u phase=%u %04x:%02x:%02x.%u offset=%#x size=%u"
+			 " trigger=%02x:%02x.%u bus-word=%#x scan-ret=%d write-ret=%d"
+			 " at-ms=%" FMT_U64 " done-ms=%" FMT_U64 " ret=%d raw=%#x",
+			 i, event->phase, event->domain, event->bus, PCI_SLOT(event->devfn),
+			 PCI_FUNC(event->devfn), event->offset, event->size,
+			 event->trigger_bus, PCI_SLOT(event->trigger_devfn),
+			 PCI_FUNC(event->trigger_devfn), event->bus_word,
+			 event->scan_result, event->write_result, event->at_ms,
+			 event->done_ms, event->result, event->raw);
+	}
+out:
+	errno = saved_errno;
+}
+
+
 static pci_bus*pci_retired_hierarchies;
 static spinlock pci_retired_lock=spinlock_initiator;
 
@@ -500,7 +743,11 @@ static int scan_bridge(pci_dev*dev,uint8_t*highest){
 	}
 	child->subordinate=*highest;
 	value=(value&0xff00ffff)|((uint32_t)*highest<<16);
+	pci_scan_phase_point(host, child, dev, PCI_SCAN_PHASE_BEFORE,
+			     value, r, ENOTSUP);
 	written = pci_write_config_dword(dev, PCI_PRIMARY_BUS, value);
+	pci_scan_phase_point(host, child, dev, PCI_SCAN_PHASE_AFTER,
+			     value, r, written);
 
 	pci_enum_record(dev->bus, dev->devfn, PCI_ENUM_BRIDGE_SCAN,
 			r, value, written);
@@ -642,6 +889,7 @@ int pci_scan_host(pci_host_bridge*host){
 	bool observed;
 
 	if(error)return error;
+	pci_scan_phase_begin(host);
 	observed = pci_enum_begin();
 	error=pci_scan_host_impl(host);
 	if (host)
@@ -649,9 +897,12 @@ int pci_scan_host(pci_host_bridge*host){
 	if (host && host->root_bus)
 		pci_enum_record(host->root_bus, 0, PCI_ENUM_ROOT_DONE,
 				error, host->device_count, 0);
+	pci_scan_phase_point(host, NULL, NULL, PCI_SCAN_PHASE_ROOT,
+			     0, error, ENOTSUP);
 	device_handoff_mutation_end();
 	pci_enum_end(observed);
 	if (!error)
 		pci_post_root_observe(host);
+	pci_scan_phase_finish(host);
 	return error;
 }
