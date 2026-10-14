@@ -4,7 +4,11 @@
 # can also be inspected with `cpio -itv < initramfs.cpio` on the host.
 
 INITRAMFS_DIR := $(O)/initramfs.dir
+ifeq ($(ARCH),arm64)
+initramfs-kexec-deps := $(O)/user/kexec-test.stripped.elf
+endif
 initramfs-deps := \
+	$(initramfs-kexec-deps) \
 	$(O)/user/efi.stripped.elf \
 	$(O)/user/kinit.stripped.elf \
 	$(O)/user/ktest.stripped.elf \
@@ -53,6 +57,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest
 	@cp $(O)/user/efi.stripped.elf $(INITRAMFS_DIR)/bin/efi
 	@cp $(O)/user/ktools.stripped.elf $(INITRAMFS_DIR)/bin/ktools
+	@if [ "$(ARCH)" = arm64 ];then cp $(O)/user/kexec-test.stripped.elf $(INITRAMFS_DIR)/bin/kexec-test;fi
 	@cp $(O)/user/perf.stripped.elf $(INITRAMFS_DIR)/bin/perf
 	@cp $(O)/user/nettools.stripped.elf $(INITRAMFS_DIR)/bin/nettools
 	@cp $(O)/user/iperf3.stripped.elf $(INITRAMFS_DIR)/bin/iperf3
@@ -77,7 +82,9 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@for app in arp arping ftpget ftpput ifconfig ip nc netcat netstat nslookup ntpd ping pscan route telnet telnetd tftp wget whois;do \
 		ln -s nettools $(INITRAMFS_DIR)/bin/$$app; \
 	done
-	@for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer lsblk lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr setpci usb-devices usbhid-dump usbreset;do \
+	@for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon gpio-hammer gpio-watch gpiodetect gpioget gpioinfo \
+		gpiomon gpionotify gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec lsblk lsgpio lsmtd lspci lsscsi \
+		lsusb mmio mtd_debug mtdinfo mtdpart pcilmr setpci usb-devices usbhid-dump usbreset;do \
 		ln -s ktools $(INITRAMFS_DIR)/bin/$$app; \
 	done
 	@cp $(O)/user/sh.stripped.elf $(INITRAMFS_DIR)/bin/sh

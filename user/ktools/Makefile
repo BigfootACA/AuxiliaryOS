@@ -1,5 +1,11 @@
 target-user-ktools += $(O)/user/ktools/main.c.o
 target-user-ktools += $(O)/user/ktools/common.c.o
+target-user-ktools += $(O)/user/ktools/kexec.c.o
+target-user-ktools += $(O)/user/ktools/kexec-buffer.c.o
+target-user-ktools += $(O)/user/ktools/kexec-raw.c.o
+ifeq ($(ARCH),arm64)
+target-user-ktools += $(O)/user/ktools/kexec-purgatory.S.o
+endif
 target-user-ktools += $(O)/user/ktools/block-common.c.o
 target-user-ktools += $(O)/user/ktools/lsblk.c.o
 target-user-ktools += $(O)/user/ktools/lsscsi.c.o
@@ -37,5 +43,5 @@ target-user-ktools += $(O)/user/ktools/usb-devices.c.o
 target-user-ktools += $(O)/user/ktools/usbhid-dump.c.o
 target-user-ktools += $(O)/user/ktools/usbhid-stream.c.o
 target-user-ktools += $(O)/user/ktools/usbreset.c.o
-$(O)/user/ktools.elf: $(target-user-ktools)
+$(O)/user/ktools.elf: $(target-user-ktools) $(O)/libs/boot-fdt/builtin.a $(O)/libs/libfdt/builtin.a
 target-user += $(O)/user/ktools.stripped.elf
