@@ -94,8 +94,11 @@ unsigned irq_find_mapping_hierarchy(irq_domain*root,uint64_t hwirq){
 	leaf=&irqs[irq].data;
 	while(leaf->flags&IRQ_DATA_HAS_CHILD){
 		irq_data*child=NULL;
-		for(unsigned i=0;i<IRQ_COUNT;i++)if(irqs[i].data.mapped&&irqs[i].data.parent_data==leaf){
-			child=&irqs[i].data;
+		for (unsigned int i = 0; i < IRQ_COUNT; i++) {
+			if (!irqs[i].data.mapped || irqs[i].data.allocating ||
+			    irqs[i].data.parent_data != leaf)
+				continue;
+			child = &irqs[i].data;
 			break;
 		}
 		if(!child)break;
@@ -156,7 +159,9 @@ unsigned irq_find_mapping(irq_domain*d,uint64_t hwirq){
 		data;
 		data=__atomic_load_n(&data->revmap_next,__ATOMIC_ACQUIRE)
 	)
-		if(data->hwirq==hwirq&&data->domain==d&&data->mapped)return data->irq;
+		if (data->hwirq == hwirq && data->domain == d && data->mapped &&
+		    !__atomic_load_n(&data->allocating, __ATOMIC_ACQUIRE))
+			return data->irq;
 	return IRQ_SPURIOUS;
 }
 
@@ -225,15 +230,18 @@ int irq_domain_create_mapping(
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 
 	/* Mapping a child is allowed to allocate or inspect its parent domain. */
-	if(d->ops&&d->ops->map&&(r=d->ops->map(d,data))!=0){
-		if(d->ops->unmap)d->ops->unmap(d,data);
-		state=spinlock_lock_irqsave(&irq_domain_lock);
-		if(d->map_count)d->map_count--;
-		memzero(data,sizeof(*data));
-		spinlock_unlock_irqrestore(&irq_domain_lock,state);
-		return r;
+	if (d->ops && d->ops->map) {
+		r = d->ops->map(d, data);
+		if (r)
+			goto unmap;
 	}
-	state=spinlock_lock_irqsave(&irq_domain_lock);
+	state = spinlock_lock_irqsave(&irq_domain_lock);
+	if (data->parent_data && (!data->parent_data->mapped ||
+				 data->parent_data->allocating)) {
+		spinlock_unlock_irqrestore(&irq_domain_lock, state);
+		r = EBUSY;
+		goto unmap;
+	}
 	if(data->parent_data)data->parent_data->flags|=IRQ_DATA_HAS_CHILD;
 	data->mapped=true;
 	data->allocating=false;
@@ -243,6 +251,15 @@ int irq_domain_create_mapping(
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 	*out=virq;
 	return 0;
+unmap:
+	if (d->ops && d->ops->unmap)
+		d->ops->unmap(d, data);
+	state = spinlock_lock_irqsave(&irq_domain_lock);
+	if (d->map_count)
+		d->map_count--;
+	memzero(data, sizeof(*data));
+	spinlock_unlock_irqrestore(&irq_domain_lock, state);
+	return r;
 }
 
 int irq_domain_create_mappings(irq_domain*d,uint64_t first,uint64_t count){
@@ -270,12 +287,18 @@ int irq_domain_create_mappings(irq_domain*d,uint64_t first,uint64_t count){
 	return 0;
 }
 
-int irq_domain_dispose_mapping(unsigned irq){
+int irq_domain_dispose_mapping_checked(
+	unsigned int irq, int (*quiesce)(void *context), void *context
+)
+{
 	irq_data*data,*cur,*prev=NULL;
 	irq_domain*d;
 	unsigned bucket;
 	uintn_t state;
+	int error;
 	if(unlikely(!irq_number_valid(irq)))RET(EINVAL);
+	if (quiesce && !irq_enabled())
+		RET(EBUSY);
 	state=spinlock_lock_irqsave(&irq_domain_lock);
 	data=&irqs[irq].data;
 	if(!data->mapped){
@@ -295,7 +318,7 @@ int irq_domain_dispose_mapping(unsigned irq){
 			RET(EBUSY);
 		}
 	}
-	data->allocating=true;
+	__atomic_store_n(&data->allocating, true, __ATOMIC_RELEASE);
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 	state=spinlock_lock_irqsave(&irq_action_lock);
 	if(irqs[irq].actions){
@@ -306,7 +329,20 @@ int irq_domain_dispose_mapping(unsigned irq){
 		RET(EBUSY);
 	}
 	spinlock_unlock_irqrestore(&irq_action_lock,state);
-	irq_disable(irq);
+	if (quiesce) {
+		irqs[irq].enabled = false;
+		while (__atomic_load_n(&irq_domain_readers, __ATOMIC_ACQUIRE))
+			cpu_relax();
+		error = quiesce(context);
+		if (error) {
+			state = spinlock_lock_irqsave(&irq_domain_lock);
+			__atomic_store_n(&data->allocating, false, __ATOMIC_RELEASE);
+			spinlock_unlock_irqrestore(&irq_domain_lock, state);
+			return error < 0 ? -error : error;
+		}
+	} else {
+		irq_disable(irq);
+	}
 	state=spinlock_lock_irqsave(&irq_domain_lock);
 	/* The descriptor may only be disposed by its original owner. */
 	if(!data->mapped){
@@ -338,6 +374,11 @@ int irq_domain_dispose_mapping(unsigned irq){
 	memzero(data,sizeof(*data));
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 	return 0;
+}
+
+int irq_domain_dispose_mapping(unsigned int irq)
+{
+	return irq_domain_dispose_mapping_checked(irq, NULL, NULL);
 }
 
 int irq_domain_dispose_mappings(irq_domain*d){

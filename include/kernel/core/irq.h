@@ -148,6 +148,10 @@ extern int irq_domain_create_mappings(
 	irq_domain*domain,uint64_t first,uint64_t count
 );
 extern int irq_domain_dispose_mapping(unsigned irq);
+/* Quiesce runs without IRQ locks; an error preserves the reserved mapping. */
+extern int irq_domain_dispose_mapping_checked(
+	unsigned int irq, int (*quiesce)(void *context), void *context
+);
 extern int irq_domain_dispose_mappings(irq_domain*domain);
 extern int irq_domain_translate(
 	irq_domain*domain,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
