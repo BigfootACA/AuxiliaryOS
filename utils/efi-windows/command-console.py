@@ -23,6 +23,7 @@ def run():
     parser.add_argument("--mcopy", default=shutil.which("mcopy"), help="Host mcopy executable")
     parser.add_argument("--resume-console", action="store_true", help="Type the first attempt into an already focused command window")
     parser.add_argument("--timeout", type=float, default=300, help="Observation time in seconds; failed VMs remain alive")
+    parser.add_argument("--snapshot", action="store_true", help="Keep this invocation's latest framebuffer image for diagnosis")
     args = parser.parse_args()
     if not args.mcopy:
         parser.error("mcopy is required; set --mcopy to an existing host executable")
@@ -39,6 +40,8 @@ def run():
     deadline = time.monotonic() + args.timeout
     next_attempt = 0
     attempts = 0
+    next_snapshot = 0
+    snapshot = directory / ("windows-command-" + token + ".ppm")
     last_error = "the guest has not published a result"
     print(f"OBSERVING: case={args.case} invocation={token}", flush=True)
     try:
@@ -46,6 +49,9 @@ def run():
             status = qmp.command("query-status")
             if not status["running"]:
                 raise RuntimeError(f"guest stopped: {status}; use its existing debugger to diagnose it")
+            if args.snapshot and time.monotonic() >= next_snapshot:
+                qmp.command("screendump", {"filename": str(snapshot)})
+                next_snapshot = time.monotonic() + 30
             result = subprocess.run(
                 [args.mcopy, "-i", str(image), "::EFIRESULT.TXT", "-"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5,
