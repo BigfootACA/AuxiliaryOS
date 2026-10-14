@@ -8,6 +8,7 @@
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
@@ -56,6 +57,64 @@ bool pci_host_registration_pending(pci_host_bridge *host)
 		}
 	spinlock_unlock(&pci_lock);
 	return pending;
+}
+
+int pci_host_begin_endpoint_scan(pci_host_bridge *host)
+{
+	pci_host_bridge *at;
+	int r = ENODEV;
+
+	spinlock_lock(&pci_lock);
+	for (at = hosts; at; at = at->domain.next ? at->domain.next->host : NULL) {
+		if (at != host)
+			continue;
+		if (!host->registering)
+			break;
+		if (host->endpoint_scan_active || host->scan_users) {
+			r = EBUSY;
+		} else if (host->endpoint_scan_done) {
+			r = EALREADY;
+		} else {
+			host->endpoint_scan_done = true;
+			host->endpoint_scan_active = true;
+			r = 0;
+		}
+		break;
+	}
+	spinlock_unlock(&pci_lock);
+	return r;
+}
+
+void pci_host_end_endpoint_scan(pci_host_bridge *host)
+{
+	spinlock_lock(&pci_lock);
+	host->endpoint_scan_active = false;
+	spinlock_unlock(&pci_lock);
+}
+
+int pci_host_scan_enter(pci_host_bridge *host)
+{
+	int r = 0;
+
+	if (!host)
+		return EINVAL;
+	spinlock_lock(&pci_lock);
+	if (host->endpoint_scan_active)
+		r = EBUSY;
+	else if (host->scan_users == UINT_MAX)
+		r = EOVERFLOW;
+	else
+		host->scan_users++;
+	spinlock_unlock(&pci_lock);
+	return r;
+}
+
+void pci_host_scan_exit(pci_host_bridge *host)
+{
+	spinlock_lock(&pci_lock);
+	assert(host->scan_users);
+	host->scan_users--;
+	spinlock_unlock(&pci_lock);
 }
 
 static bool id_end(const struct pci_device_id*id){
@@ -400,10 +459,16 @@ static int pci_unregister_host_bridge_impl(pci_host_bridge*host){
 }
 
 int pci_unregister_host_bridge(pci_host_bridge*host){
-	int error=device_handoff_mutation_begin();
-	if(error)return error;
-	error=pci_unregister_host_bridge_impl(host);
-	device_handoff_mutation_end();
+	int error = pci_host_scan_enter(host);
+
+	if (error)
+		return error;
+	error = device_handoff_mutation_begin();
+	if (!error) {
+		error = pci_unregister_host_bridge_impl(host);
+		device_handoff_mutation_end();
+	}
+	pci_host_scan_exit(host);
 	return error;
 }
 
@@ -418,6 +483,8 @@ static int pci_register_host_bridge_impl(pci_host_bridge*host){
 			spinlock_unlock(&pci_lock);
 			RET(EEXIST);
 		}
+	host->endpoint_scan_done = false;
+	host->endpoint_scan_active = false;
 	host->registering = true;
 	host->domain.next=hosts?&hosts->domain:NULL;
 	hosts=host;
@@ -425,6 +492,8 @@ static int pci_register_host_bridge_impl(pci_host_bridge*host){
 	r = pci_scan_host(host);
 	if (!r)
 		r = pci_route_test(host);
+	if (!r)
+		r = pci_scan_late_endpoints(host);
 	if (unlikely(r)) {
 		int cleanup=pci_scan_cleanup(host);
 		if(cleanup)return cleanup;

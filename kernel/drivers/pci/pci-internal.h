@@ -18,6 +18,12 @@ int pci_wait_reset_vendor(pci_bus *bus, uint8_t devfn, uint32_t *id,
 int pci_wait_vendor_id(pci_bus *bus, uint8_t devfn, uint32_t *id,
 			unsigned int timeout_ms, struct pci_vendor_retry *retry);
 
+int pci_scan_late_endpoints(pci_host_bridge *host);
+int pci_host_begin_endpoint_scan(pci_host_bridge *host);
+void pci_host_end_endpoint_scan(pci_host_bridge *host);
+int pci_host_scan_enter(pci_host_bridge *host);
+void pci_host_scan_exit(pci_host_bridge *host);
+
 int pci_route_test(pci_host_bridge *host);
 bool pci_host_registration_pending(pci_host_bridge *host);
 bool pci_scan_observation_complete(void);

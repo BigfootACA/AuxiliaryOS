@@ -238,6 +238,9 @@ struct pci_host_bridge{
 	bool scan_after_reset;
 	/* Initial devices must not bind before host setup completes. */
 	bool registering;
+	bool endpoint_scan_done;
+	bool endpoint_scan_active;
+	unsigned int scan_users;
 	uint8_t bus_used[32];
 	void*of_fdt;
 	int of_node;

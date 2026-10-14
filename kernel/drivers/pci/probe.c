@@ -632,15 +632,34 @@ static int endpoint_device_init(pci_dev*pdev){
 	return 0;
 }
 
-static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
+#define PCI_LATE_BUS_LIMIT 256U
+
+enum pci_late_status {
+	PCI_LATE_ABSENT = -1,
+	PCI_LATE_UNSUPPORTED = -2,
+	PCI_LATE_NOT_READY = -3,
+	PCI_LATE_RRS = -4,
+};
+
+struct pci_endpoint_identity {
+	uint32_t id;
+	uint8_t header;
+};
+
+static pci_dev *setup_function(pci_bus *bus, uint8_t devfn, uint16_t vendor,
+			       const struct pci_endpoint_identity *identity, int *error)
+{
 	uint32_t value = UINT32_MAX;
 	uint8_t raw_header = 0;
 	unsigned int phase = PCI_ENUM_SETUP_ID;
 	int r;
 	pci_dev*dev;
+	if (error)
+		*error = ENOMEM;
 	dev = zalloc(sizeof(*dev));
 	if (unlikely(!dev)) {
-		pci_enum_record(bus, devfn, PCI_ENUM_SETUP_ALLOC, ENOMEM, 0, 0);
+		if (!identity)
+			pci_enum_record(bus, devfn, PCI_ENUM_SETUP_ALLOC, ENOMEM, 0, 0);
 		return NULL;
 	}
 	dev->bus=bus,dev->devfn=devfn,dev->vendor=vendor;
@@ -649,6 +668,10 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 	r = pci_read_config_dword(dev, PCI_VENDOR_ID, &value);
 	if (r)
 		goto fail;
+	if (identity && value != identity->id) {
+		r = ENODEV;
+		goto fail;
+	}
 	dev->device=value>>16;
 	phase = PCI_ENUM_SETUP_CLASS;
 	r = pci_read_config_dword(dev, PCI_CLASS_REVISION, &value);
@@ -660,6 +683,11 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 	raw_header = dev->header_type;
 	if (r)
 		goto fail;
+	if (identity && (raw_header != identity->header ||
+			 (raw_header & PCI_HEADER_TYPE_MASK) != PCI_HEADER_TYPE_NORMAL)) {
+		r = ENODEV;
+		goto fail;
+	}
 	dev->header_type&=PCI_HEADER_TYPE_MASK;
 	if(dev->header_type==PCI_HEADER_TYPE_NORMAL&&pci_read_config_dword(dev,0x2c,&value)==0){
 		dev->subsystem_vendor=value&0xffff;
@@ -670,7 +698,7 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 		(dev->pcie_cap?PCI_CFG_SPACE_EXP_SIZE:PCI_CFG_SPACE_SIZE);
 	int rrs_error = pci_enable_rrs_sv(dev);
 
-	if (rrs_error)
+	if (rrs_error && !identity)
 		pci_enum_record(bus, devfn, PCI_ENUM_RRS_CONFIG, rrs_error,
 				dev->pcie_cap, 0);
 	phase = PCI_ENUM_SETUP_BARS;
@@ -691,16 +719,185 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 		"%s: [%04x:%04x] class %06x%s%s",
 		dev->name,dev->vendor,dev->device,dev->class,dev->pcie_cap?" PCIe":"",dev->legacy_irq>=0?" INTx":""
 	);
-	pci_enum_record(bus, devfn, PCI_ENUM_SETUP_OK, 0, raw_header, dev->class);
+	if (!identity)
+		pci_enum_record(bus, devfn, PCI_ENUM_SETUP_OK, 0, raw_header, dev->class);
 	return dev;
 	fail:
-	pci_enum_record(bus, devfn, phase, r,
-			phase == PCI_ENUM_SETUP_HEADER ? raw_header :
-			(phase == PCI_ENUM_SETUP_BARS ||
-			 phase == PCI_ENUM_SETUP_ENDPOINT ? 0 : value), raw_header);
+	if (!identity)
+		pci_enum_record(bus, devfn, phase, r,
+				phase == PCI_ENUM_SETUP_HEADER ? raw_header :
+				(phase == PCI_ENUM_SETUP_BARS ||
+				 phase == PCI_ENUM_SETUP_ENDPOINT ? 0 : value), raw_header);
+	if (error)
+		*error = r;
+	/* Keep partially probed endpoints private until host cleanup. */
+	if (identity && phase >= PCI_ENUM_SETUP_BARS) {
+		add_to_bus(bus, dev);
+		return NULL;
+	}
 	free(dev->dev);
 	free(dev);
 	return NULL;
+}
+
+static bool pci_late_host_quiet(pci_host_bridge *host)
+{
+	pci_bus *bus;
+	unsigned int buses = 0;
+
+	for (bus = host->domain.buses; bus; bus = bus->next) {
+		unsigned int count = 0;
+
+		if (++buses > PCI_LATE_BUS_LIMIT || bus->domain != &host->domain)
+			return false;
+		for (pci_dev *dev = bus->devices; dev; dev = dev->next)
+			if (++count > 256U || dev->bus != bus || dev->driver || dev->removed ||
+			    (dev->dev && dma_device_has_mappings(dev->dev)))
+				return false;
+	}
+	return true;
+}
+
+static int pci_late_bus_ready(pci_host_bridge *host, pci_bus *target)
+{
+	pci_dev *dev = target->self;
+	pci_bus *bus;
+	uint32_t value;
+	uint16_t flags, link;
+	unsigned int depth = 0, type;
+	int r;
+
+	if (target->devices || !target->parent || !dev)
+		return PCI_LATE_UNSUPPORTED;
+	if (target->domain != &host->domain || target->parent->domain != &host->domain ||
+	    dev->bus != target->parent || dev->removed ||
+	    dev->header_type != PCI_HEADER_TYPE_BRIDGE ||
+	    (dev->class >> 8) != PCI_CLASS_BRIDGE_PCI)
+		return EINVAL;
+	if (!dev->pcie_cap)
+		return PCI_LATE_UNSUPPORTED;
+	if (dev->pcie_cap < 0x40U || (dev->pcie_cap & 3U) ||
+	    dev->pcie_cap > PCI_CFG_SPACE_SIZE - PCI_EXP_LNKSTA - 2U)
+		return EINVAL;
+	r = pci_read_config_word(dev, dev->pcie_cap + PCI_EXP_FLAGS, &flags);
+	if (r)
+		return r < 0 ? -r : r;
+	type = (flags & PCI_EXP_FLAGS_TYPE) >> 4;
+	if (type != PCI_EXP_TYPE_ROOT_PORT && type != PCI_EXP_TYPE_DOWNSTREAM)
+		return PCI_LATE_UNSUPPORTED;
+	r = pci_read_config_dword(dev, dev->pcie_cap + PCI_EXP_LNKCAP, &value);
+	if (r)
+		return r < 0 ? -r : r;
+	if (!(value & PCI_EXP_LNKCAP_DLLLARC))
+		return PCI_LATE_UNSUPPORTED;
+	r = pci_read_config_word(dev, dev->pcie_cap + PCI_EXP_LNKSTA, &link);
+	if (r)
+		return r < 0 ? -r : r;
+	if (!(link & PCI_EXP_LNKSTA_DLLLA))
+		return PCI_LATE_NOT_READY;
+	for (bus = target; bus != host->root_bus; bus = bus->parent) {
+		if (++depth >= PCI_LATE_BUS_LIMIT || !bus->parent || !bus->self ||
+		    bus->domain != &host->domain || bus->self->bus != bus->parent ||
+		    bus->self->removed || bus->self->header_type != PCI_HEADER_TYPE_BRIDGE ||
+		    (bus->self->class >> 8) != PCI_CLASS_BRIDGE_PCI ||
+		    bus->number <= bus->parent->number || bus->parent->number < host->bus_start ||
+		    bus->number > host->bus_end)
+			return EINVAL;
+		r = pci_read_config_dword(bus->self, PCI_PRIMARY_BUS, &value);
+		if (r)
+			return r < 0 ? -r : r;
+		if ((value & 0xffU) != bus->parent->number ||
+		    ((value >> 8) & 0xffU) != bus->number ||
+		    ((value >> 16) & 0xffU) < target->number ||
+		    ((value >> 16) & 0xffU) > host->bus_end)
+			return PCI_LATE_NOT_READY;
+	}
+	return 0;
+}
+
+static int pci_late_read_identity(pci_bus *bus, uint8_t devfn,
+				  struct pci_endpoint_identity *identity)
+{
+	uint32_t value = UINT32_MAX;
+	int r = pci_bus_read_config(bus, devfn, PCI_VENDOR_ID, 4, &value);
+	unsigned int vendor = value & 0xffffU;
+
+	if (r)
+		return r < 0 ? -r : r;
+	if (!vendor || vendor == 0xffffU)
+		return PCI_LATE_ABSENT;
+	if (vendor == 1U)
+		return PCI_LATE_RRS;
+	identity->id = value;
+	r = pci_bus_read_config(bus, devfn, PCI_HEADER_TYPE, 1, &value);
+	if (r)
+		return r < 0 ? -r : r;
+	identity->header = value;
+	return (value & PCI_HEADER_TYPE_MASK) == PCI_HEADER_TYPE_NORMAL ? 0 :
+		PCI_LATE_UNSUPPORTED;
+}
+
+static int pci_scan_late_endpoints_impl(pci_host_bridge *host)
+{
+	pci_bus *bus;
+	unsigned int count = 0;
+	int r;
+
+	if (!host->root_bus || host->root_bus->domain != &host->domain ||
+	    host->root_bus->parent || host->root_bus->number != host->bus_start ||
+	    host->domain.host != host || !pci_late_host_quiet(host))
+		return EBUSY;
+	for (bus = host->domain.buses; bus; bus = bus->next) {
+		struct pci_endpoint_identity identity;
+		uint8_t functions;
+
+		if (++count > PCI_LATE_BUS_LIMIT)
+			return ELOOP;
+		r = pci_late_bus_ready(host, bus);
+		if (r < 0)
+			continue;
+		if (r)
+			return r;
+		r = pci_late_read_identity(bus, 0, &identity);
+		if (r < 0)
+			continue;
+		if (r)
+			return r;
+		functions = identity.header & PCI_HEADER_TYPE_MULTI ? 8 : 1;
+		if (!setup_function(bus, 0, identity.id & 0xffffU, &identity, &r))
+			return r < 0 ? -r : r;
+		for (unsigned int fn = 1; fn < functions; fn++) {
+			uint8_t devfn = PCI_DEVFN(0, fn);
+
+			r = pci_late_read_identity(bus, devfn, &identity);
+			if (r < 0)
+				continue;
+			if (r)
+				return r;
+			if (!setup_function(bus, devfn, identity.id & 0xffffU, &identity, &r))
+				return r < 0 ? -r : r;
+		}
+	}
+	return 0;
+}
+
+int pci_scan_late_endpoints(pci_host_bridge *host)
+{
+	int saved_errno = errno;
+	int r = pci_host_begin_endpoint_scan(host);
+
+	if (!r) {
+		r = device_handoff_mutation_begin();
+		if (!r) {
+			r = pci_scan_late_endpoints_impl(host);
+			device_handoff_mutation_end();
+		}
+		pci_host_end_endpoint_scan(host);
+	} else if (r == EALREADY) {
+		r = 0;
+	}
+	errno = saved_errno;
+	return r;
 }
 
 static int scan_bus(pci_bus*bus,uint8_t*highest);
@@ -761,7 +958,9 @@ static int scan_slot(pci_bus*bus,unsigned slot,uint8_t*highest){
 	pci_dev*dev;
 	uint8_t devfn=PCI_DEVFN(slot,0);
 	if(!read_vendor(bus,devfn,&vendor))return 0;
-	if(!(dev=setup_function(bus,devfn,vendor)))RET(ENOMEM);
+	dev = setup_function(bus, devfn, vendor, NULL, NULL);
+	if (!dev)
+		RET(ENOMEM);
 	if((dev->class>>8)==PCI_CLASS_BRIDGE_PCI&&dev->header_type==PCI_HEADER_TYPE_BRIDGE)
 		scan_bridge(dev,highest);
 	int header_result = pci_read_config_byte(dev, PCI_HEADER_TYPE, &header);
@@ -772,7 +971,9 @@ static int scan_slot(pci_bus*bus,unsigned slot,uint8_t*highest){
 	for(unsigned fn=1;fn<8;fn++){
 		devfn=PCI_DEVFN(slot,fn);
 		if(!read_vendor(bus,devfn,&vendor))continue;
-		if(!(dev=setup_function(bus,devfn,vendor)))RET(ENOMEM);
+		dev = setup_function(bus, devfn, vendor, NULL, NULL);
+		if (!dev)
+			RET(ENOMEM);
 		if((dev->class>>8)==PCI_CLASS_BRIDGE_PCI&&dev->header_type==PCI_HEADER_TYPE_BRIDGE){
 			int r=scan_bridge(dev,highest);
 			if(r)return r;
@@ -866,10 +1067,16 @@ static int pci_scan_cleanup_impl(pci_host_bridge*host){
 }
 
 int pci_scan_cleanup(pci_host_bridge*host){
-	int error=device_handoff_mutation_begin();
-	if(error)return error;
-	error=pci_scan_cleanup_impl(host);
-	device_handoff_mutation_end();
+	int error = pci_host_scan_enter(host);
+
+	if (error)
+		return error;
+	error = device_handoff_mutation_begin();
+	if (!error) {
+		error = pci_scan_cleanup_impl(host);
+		device_handoff_mutation_end();
+	}
+	pci_host_scan_exit(host);
 	return error;
 }
 
@@ -886,10 +1093,16 @@ static int pci_scan_host_impl(pci_host_bridge*host){
 }
 
 int pci_scan_host(pci_host_bridge*host){
-	int error=device_handoff_mutation_begin();
+	int error = pci_host_scan_enter(host);
 	bool observed;
 
-	if(error)return error;
+	if (error)
+		return error;
+	error = device_handoff_mutation_begin();
+	if (error) {
+		pci_host_scan_exit(host);
+		return error;
+	}
 	pci_scan_phase_begin(host);
 	observed = pci_enum_begin();
 	error=pci_scan_host_impl(host);
@@ -905,5 +1118,6 @@ int pci_scan_host(pci_host_bridge*host){
 	if (!error)
 		pci_post_root_observe(host);
 	pci_scan_phase_finish(host);
+	pci_host_scan_exit(host);
 	return error;
 }
