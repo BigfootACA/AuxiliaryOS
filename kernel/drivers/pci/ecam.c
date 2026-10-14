@@ -143,9 +143,11 @@ static int parse_ranges(struct pci_ecam*ecam,fdt tree,int node){
 		w->bus_start=bus,w->cpu_start=cpu,w->size=size;
 		if(type==0x01000000)w->flags=PCI_RESOURCE_IO;
 		else if(type==0x02000000)w->flags=PCI_RESOURCE_MEM;
-		else if(type==0x03000000)
-			w->flags=PCI_RESOURCE_MEM|PCI_RESOURCE_PREFETCH;
+		else if (type == 0x03000000)
+			w->flags = PCI_RESOURCE_MEM;
 		else RET(EINVAL);
+		if ((w->flags & PCI_RESOURCE_MEM) && (fdt32_to_cpu(p[0]) & BIT(30)))
+			w->flags |= PCI_RESOURCE_PREFETCH;
 		p+=cells,len-=cells*4;
 	}
 	return 0;

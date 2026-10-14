@@ -121,8 +121,12 @@ int qcom_pcie_parse_ranges(qcom_pcie*pcie,fdt tree,int node){
 		window->size=size;
 		if(type==0x01000000U)window->flags=PCI_RESOURCE_IO;
 		else if(type==0x02000000U)window->flags=PCI_RESOURCE_MEM;
-		else if(type==0x03000000U)window->flags=PCI_RESOURCE_MEM|PCI_RESOURCE_PREFETCH;
+		else if (type == 0x03000000U)
+			window->flags = PCI_RESOURCE_MEM;
 		else return EINVAL;
+		if ((window->flags & PCI_RESOURCE_MEM) &&
+		    (fdt32_to_cpu(property[0]) & BIT(30)))
+			window->flags |= PCI_RESOURCE_PREFETCH;
 		property+=cells;
 		length-=(int)(cells*4U);
 	}
