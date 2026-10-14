@@ -250,6 +250,23 @@ int pci_assign_resources(pci_host_bridge*host){
 	return ret;
 }
 
+static int pci_enable_upstream(pci_dev *dev)
+{
+	pci_dev *bridge = dev->bus ? dev->bus->self : NULL;
+	uint16_t command;
+
+	if (!bridge)
+		return 0;
+	CHKRET(pci_enable_device(bridge));
+	CHKRET(pci_read_config_word(bridge, PCI_COMMAND, &command));
+	if (command & PCI_COMMAND_MASTER)
+		return 0;
+	CHKRET(pci_write_config_word(bridge, PCI_COMMAND,
+				     command | PCI_COMMAND_MASTER));
+	CHKRET(pci_read_config_word(bridge, PCI_COMMAND, &command));
+	return command & PCI_COMMAND_MASTER ? 0 : EIO;
+}
+
 int pci_enable_device(pci_dev*dev){
 	uint16_t command,enable=0;
 	if(unlikely(!dev))RET(EINVAL);
@@ -260,7 +277,10 @@ int pci_enable_device(pci_dev*dev){
 		if(!r->size)continue;
 		enable|=(r->flags&PCI_RESOURCE_IO)?PCI_COMMAND_IO:PCI_COMMAND_MEMORY;
 	}
+	CHKRET(pci_enable_upstream(dev));
 	CHKRET(pci_read_config_word(dev,PCI_COMMAND,&command));
+	if ((command & enable) == enable)
+		return 0;
 	return pci_write_config_word(dev,PCI_COMMAND,command|enable);
 }
 
