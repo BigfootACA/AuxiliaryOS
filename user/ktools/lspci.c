@@ -113,9 +113,37 @@ static void print_capabilities(const ktool_pci_device*d){
 	}
 }
 
+static void print_regions(const ktool_pci_device *dev, unsigned int count)
+{
+	for (unsigned int i = 0; i < count; i++) {
+		unsigned int region = i, offset = PCI_BASE_ADDRESS_0 + i * 4;
+		uint32_t bar = ktool_pci_get(dev->header, offset, 4);
+		uint64_t address;
+		bool wide;
+
+		if (!bar || bar == UINT32_MAX)
+			continue;
+		if (bar & PCI_BASE_ADDRESS_SPACE_IO) {
+			printf("\tRegion %u: I/O ports at %x\n", region, bar & ~3U);
+			continue;
+		}
+		wide = (bar & (3U << 1)) == PCI_BASE_ADDRESS_MEM_TYPE_64;
+		address = bar & ~15U;
+		if (wide) {
+			if (++i >= count)
+				continue;
+			address |= (uint64_t)ktool_pci_get(dev->header, offset + 4, 4) << 32;
+		}
+		printf("\tRegion %u: Memory at %08llx%s%s\n", region,
+			(unsigned long long)address, wide ? " (64-bit)" : "",
+			(bar & PCI_BASE_ADDRESS_MEM_PREFETCH) ? " (prefetchable)" : "");
+	}
+}
+
 static int show_device(const ktool_pci_device*d,void*data){
 	lspci_options*o=data;
-	uint16_t vendor,device,subvendor,subdevice;
+	uint16_t vendor, device, subvendor = 0, subdevice = 0;
+	unsigned int header = d->header[PCI_HEADER_TYPE] & PCI_HEADER_TYPE_MASK;
 	uint32_t class_revision,class_code;
 	char address[24];
 	if(!ktool_pci_match(d,&o->selector))return 0;
@@ -123,8 +151,10 @@ static int show_device(const ktool_pci_device*d,void*data){
 	device=(uint16_t)ktool_pci_get(d->header,PCI_DEVICE_ID,2);
 	class_revision=ktool_pci_get(d->header,PCI_CLASS_REVISION,4);
 	class_code=class_revision>>8;
-	subvendor=(uint16_t)ktool_pci_get(d->header,PCI_SUBSYSTEM_VENDOR_ID,2);
-	subdevice=(uint16_t)ktool_pci_get(d->header,PCI_SUBSYSTEM_ID,2);
+	if (header == PCI_HEADER_TYPE_NORMAL) {
+		subvendor = (uint16_t)ktool_pci_get(d->header, PCI_SUBSYSTEM_VENDOR_ID, 2);
+		subdevice = (uint16_t)ktool_pci_get(d->header, PCI_SUBSYSTEM_ID, 2);
+	}
 	display_address(d,o,address,sizeof(address));
 	o->count++;
 	if(o->tree){
@@ -153,19 +183,15 @@ static int show_device(const ktool_pci_device*d,void*data){
 	}
 	if(o->verbose){
 		uint16_t command=(uint16_t)ktool_pci_get(d->header,PCI_COMMAND,2);
-		printf("\tSubsystem: %04x:%04x\n",subvendor,subdevice);
+		unsigned int bars = header == PCI_HEADER_TYPE_NORMAL ? 6 :
+			header == PCI_HEADER_TYPE_BRIDGE ? 2 :
+			header == PCI_HEADER_TYPE_CARDBUS ? 1 : 0;
+		if (header == PCI_HEADER_TYPE_NORMAL)
+			printf("\tSubsystem: %04x:%04x\n", subvendor, subdevice);
 		printf("\tFlags:%s%s%s, IRQ %u\n",
 			(command&1)?" I/O":"",(command&2)?" memory":"",
 			(command&4)?" bus master":"",d->header[PCI_INTERRUPT_LINE]);
-		for(unsigned i=0;i<6;i++){
-			uint32_t bar=ktool_pci_get(d->header,PCI_BASE_ADDRESS_0+i*4,4);
-			if(!bar||bar==0xffffffff)continue;
-			if(bar&PCI_BASE_ADDRESS_SPACE_IO)
-				printf("\tRegion %u: I/O ports at %x\n",i,bar&~3U);
-			else printf("\tRegion %u: Memory at %08x%s%s\n",i,bar&~15U,
-				(bar&PCI_BASE_ADDRESS_MEM_TYPE_64)?" (64-bit)":"",
-				(bar&PCI_BASE_ADDRESS_MEM_PREFETCH)?" (prefetchable)":"");
-		}
+		print_regions(d, bars);
 		if(o->verbose>1)print_capabilities(d);
 	}
 	if(o->hex){
