@@ -273,7 +273,7 @@ static int vscsi_event_worker(void*argument){
 		uint32_t used;
 		int r;
 		do{
-			r=wait_for_completion(&scsi->event_ready);
+			r=wait_for_completion_handoff(&scsi->event_ready);
 		}while(r==EINTR);
 		if(r)return r;
 		if(__atomic_load_n(&scsi->stopping,__ATOMIC_ACQUIRE))break;
