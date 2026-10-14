@@ -60,12 +60,14 @@ extern const arm64_stage1_physical_ops efi_arm64_physical_ops;
 extern int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state);
 extern void efi_arm64_cpu_end(efi_arm64_cpu_state*state);
 extern int efi_arm64_native_clear_locked(efi_arm64_cpu_state*state);
+extern int efi_arm64_native_invalidate_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_native_seed_locked(efi_arm64_cpu_state*state,const cpu_context_aarch64*frame);
 extern int efi_arm64_native_map_locked(efi_arm64_cpu_state*state,uint64_t address,arm64_stage1_access access,arm64_stage1_translation*fault);
 extern int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write);
 extern int efi_arm64_physical_instruction(efi_arm64_cpu_state*state,uint64_t address,uint32_t*instruction);
 extern int efi_arm64_upper_map_locked(efi_arm64_cpu_state*state,uint64_t virtual,uint64_t physical,uint32_t permissions);
 extern int efi_arm64_upper_clear_locked(efi_arm64_cpu_state*state);
+extern int efi_arm64_upper_invalidate_locked(efi_arm64_cpu_state*state);
 extern void efi_arm64_upper_release_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_upper_fetch(efi_arm64_cpu_state*state,uint64_t address,uint32_t*instruction);
 extern int efi_arm64_physical_compare_exchange(

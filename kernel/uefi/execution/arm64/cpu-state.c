@@ -227,7 +227,7 @@ int efi_arm64_cpu_invalidate(efi_domain*domain){
 	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
 	arm64_stage1_invalidate(&state->translation);
 	spinlock_unlock_irqrestore(&state->translation_lock,flags);
-	error=efi_arm64_native_clear_locked(state);
+	error=efi_arm64_native_invalidate_locked(state);
 	efi_arm64_cpu_end(state);
 	return error;
 }

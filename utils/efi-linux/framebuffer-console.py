@@ -54,6 +54,7 @@ def run():
     parser.add_argument("--cpus", type=int, choices=(1, 4), required=True)
     parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("--mmu", choices=("on", "off"), default="on")
+    parser.add_argument("--switch-regimes", action="store_true", help="Switch firmware and loader MMU contexts around boot services")
     parser.add_argument("--regression", action="store_true", help="Run the focused kernel suites and acknowledge their native GOP probe")
     args = parser.parse_args()
     directory = args.directory.resolve()
@@ -90,7 +91,8 @@ def run():
                 elif phase == "runtime":
                     match = re.search(rb"(?:^|\n)(\d+) generation=\d+ execution=el0 state=live pages=4096 ", output)
                     if match:
-                        fixture = "FramebufferHandoff.efi" if args.mmu == "on" else "FramebufferHandoffOff.efi"
+                        stem = "FramebufferSwitchHandoff" if args.switch_regimes else "FramebufferHandoff"
+                        fixture = stem + ("Off" if args.mmu == "off" else "") + ".efi"
                         command = f"efi run --runtime {match[1].decode()} /efi/{fixture} {args.cpus}\n"
                         uart.sendall(command.encode())
                         phase = "handoff"
@@ -120,7 +122,7 @@ def run():
         for suite in (
             "xHCI handoff", "display handoff", "display endpoint", "EFI display", "EFI execution", "kexec core",
             "EFI ARM64 CPU", "EFI ARM64 native", "ARM64 thread CPU", "EFI ARM64 exceptions",
-            "pinned range", "range compaction",
+            "pinned range", "range compaction", "pinned cache", "physical inventory", "ARM64 stage1", "EFI native alias",
         ):
             pattern = re.escape(suite.encode()) + rb" self test done: [1-9][0-9]* passed, 0 failed"
             if not re.search(pattern, output):
@@ -138,6 +140,8 @@ def run():
     )
     if not acknowledged or any(marker not in output for marker in markers):
         raise RuntimeError("missing actual framebuffer, MMU, CPU-off or retained Runtime acceptance")
+    if args.switch_regimes and b"EFI_ARM64_SWITCHED_CALL_PASS: firmware and loader contexts restored across EBS" not in output:
+        raise RuntimeError("missing physical firmware-to-loader MMU restoration after EBS")
     warning = b"MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff"
     if output.count(warning) != 1:
         raise RuntimeError("pre-EBS MMU warning was not emitted exactly once")

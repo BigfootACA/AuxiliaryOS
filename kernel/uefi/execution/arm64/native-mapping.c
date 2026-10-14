@@ -11,6 +11,15 @@ int efi_arm64_native_clear_locked(efi_arm64_cpu_state*state){
 	return error;
 }
 
+int efi_arm64_native_invalidate_locked(efi_arm64_cpu_state*state){
+	if(!state->native_mm)return 0;
+	int error=mm_invalidate_pinned_cache(state->native_mm);
+	int upper=efi_arm64_upper_invalidate_locked(state);
+	if(!error)error=upper;
+	if(error)state->native_error=error;
+	return error;
+}
+
 static int cache_page(efi_arm64_cpu_state*state,uintn_t virtual,uintn_t physical,uint32_t permissions){
 	if(virtual>=VIRT_USER_END)return efi_arm64_upper_map_locked(state,virtual,physical,permissions);
 	if(virtual<VIRT_USER_START||virtual>=VIRT_USER_END||virtual%PAGE_SIZE||physical%PAGE_SIZE)return EFAULT;
@@ -19,7 +28,7 @@ static int cache_page(efi_arm64_cpu_state*state,uintn_t virtual,uintn_t physical
 	mm_pinned_region*pin=efi_arm64_physical_pin(state,physical,&offset,&source_prot);
 	if(!pin)return EFAULT;
 	permissions&=source_prot;
-	int error=mm_map_pinned(state->native_mm,virtual,pin,offset,PAGE_SIZE,permissions);
+	int error=mm_map_pinned_cached_page(state->native_mm,virtual,pin,offset,permissions);
 	mm_pinned_unref(pin);
 	return error;
 }

@@ -32,6 +32,24 @@ typedef enum handoff_psci_state{
 	HANDOFF_PSCI_OFF=1,
 }handoff_psci_state;
 
+#if defined(EFI_HANDOFF_SWITCH_REGIMES)
+typedef struct handoff_regime{
+	uint64_t lower;
+	uint64_t upper;
+	uint64_t control;
+	uint64_t tcr;
+	uint64_t mair;
+}handoff_regime;
+
+static void switch_regime(const handoff_regime*regime){
+	__asm__ volatile(
+		"dsb sy; msr ttbr0_el1,%0; msr ttbr1_el1,%1; msr tcr_el1,%2; msr mair_el1,%3;"
+		"tlbi vmalle1; dsb sy; isb; msr sctlr_el1,%4; isb"
+		::"r"(regime->lower),"r"(regime->upper),"r"(regime->tcr),"r"(regime->mair),"r"(regime->control):"memory"
+	);
+}
+#endif
+
 static bool cpu_off(unsigned index){
 	register uint64_t result __asm__("x0")=HANDOFF_PSCI_AFFINITY_INFO;
 	register uint64_t target __asm__("x1")=index;
@@ -99,6 +117,17 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0, sctlr_el1":"=r"(control));
 	__asm__ volatile("mrs %0, tcr_el1":"=r"(tcr));
 	__asm__ volatile("mrs %0, mair_el1":"=r"(mair));
+#if defined(EFI_HANDOFF_SWITCH_REGIMES)
+	uint64_t firmware_upper;
+	__asm__ volatile("mrs %0,ttbr1_el1":"=r"(firmware_upper));
+	const handoff_regime firmware={
+		.lower=root,
+		.upper=firmware_upper,
+		.control=control,
+		.tcr=tcr,
+		.mair=mair,
+	};
+#endif
 	if(level!=4||!root||!(control&1))return EFI_DEVICE_ERROR;
 	if((control&HANDOFF_SCTLR_NO_AA32_EL0_RES1)!=HANDOFF_SCTLR_NO_AA32_EL0_RES1)return EFI_DEVICE_ERROR;
 	uint64_t cleared=control&~HANDOFF_SCTLR_NO_AA32_EL0_RES1,readback;
@@ -152,6 +181,15 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0, tcr_el1":"=r"(actual_tcr));
 	__asm__ volatile("mrs %0, mair_el1":"=r"(actual_mair));
 	if(actual_root!=root||actual_upper||actual_control!=control||actual_tcr!=tcr||actual_mair!=mair)return EFI_DEVICE_ERROR;
+#if defined(EFI_HANDOFF_SWITCH_REGIMES)
+	const handoff_regime loader={
+		.lower=root,
+		.upper=0,
+		.control=control,
+		.tcr=tcr,
+		.mair=mair,
+	};
+#endif
 	status=system->con_stdout->output_string(system->con_stdout,L"EFI_ARM64_PENDING_MMU_PASS: simulated pre-EBS register readback\r\n");
 	if(status!=EFI_SUCCESS)return status;
 	uintn_t size=0,key=0,stride=0;
@@ -165,13 +203,42 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	status=EFI_INVALID_PARAMETER;
 	for(unsigned retry=0;retry<8;retry++){
 		size=capacity;
+#if defined(EFI_HANDOFF_SWITCH_REGIMES)
+		switch_regime(&firmware);
+#endif
 		status=boot->get_mem_map(&size,map,&key,&stride,&version);
+#if defined(EFI_HANDOFF_SWITCH_REGIMES)
+		switch_regime(&loader);
+#endif
 		if(status!=EFI_SUCCESS)return status;
+#if defined(EFI_HANDOFF_SWITCH_REGIMES)
+		switch_regime(&firmware);
+#endif
 		status=boot->exit_boot_services(image,key);
+#if defined(EFI_HANDOFF_SWITCH_REGIMES)
+		bool applied=true;
+		if(status==EFI_SUCCESS){
+			__asm__ volatile("mrs %0,ttbr0_el1":"=r"(actual_root));
+			__asm__ volatile("mrs %0,ttbr1_el1":"=r"(actual_upper));
+			__asm__ volatile("mrs %0,sctlr_el1":"=r"(actual_control));
+			__asm__ volatile("mrs %0,tcr_el1":"=r"(actual_tcr));
+			__asm__ volatile("mrs %0,mair_el1":"=r"(actual_mair));
+			applied=actual_root==firmware.lower&&actual_upper==firmware.upper&&actual_control==firmware.control&&
+				actual_tcr==firmware.tcr&&actual_mair==firmware.mair;
+		}
+		switch_regime(&loader);
+		if(!applied){
+			uart("FAIL: EBS did not apply the firmware call's pending MMU configuration\r\n");
+			return EFI_DEVICE_ERROR;
+		}
+#endif
 		if(status==EFI_SUCCESS)break;
 		if(status!=EFI_INVALID_PARAMETER)return status;
 	}
 	if(status!=EFI_SUCCESS)return status;
+#if defined(EFI_HANDOFF_SWITCH_REGIMES)
+	uart("EFI_ARM64_SWITCHED_CALL_PASS: firmware and loader contexts restored across EBS\r\n");
+#endif
 	__asm__ volatile("mrs %0, CurrentEL":"=r"(level));
 #if defined(EFI_HANDOFF_FRAMEBUFFER)
 	/* No GOP calls or auxiliary kernel workers exist after this point. Only

@@ -98,6 +98,14 @@ $(O)/utils/efi-fixtures/framebuffer-handoff-off.c.o: $(TOPDIR)/utils/efi-fixture
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_FRAMEBUFFER -DEFI_HANDOFF_MMU_OFF -c $< -o $@
 
+$(O)/utils/efi-fixtures/framebuffer-switch-handoff.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_FRAMEBUFFER -DEFI_HANDOFF_SWITCH_REGIMES -c $< -o $@
+
+$(O)/utils/efi-fixtures/framebuffer-switch-handoff-off.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_FRAMEBUFFER -DEFI_HANDOFF_SWITCH_REGIMES -DEFI_HANDOFF_MMU_OFF -c $< -o $@
+
 $(O)/utils/efi-fixtures/mmu-fault.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_MMU_UNSAFE_ROOT -c $< -o $@
