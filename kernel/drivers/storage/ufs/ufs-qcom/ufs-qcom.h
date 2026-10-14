@@ -69,6 +69,7 @@
 
 #define UFS_CAP_64_ADDRESSING            BIT(24)
 #define UFS_CAP_MCQ                      BIT(30)
+#define UFS_CAP_LEGACY_REMOVED           BIT(29)
 #define UFS_CAP_CRYPTO                   BIT(28)
 #define UFS_HCS_DEVICE_PRESENT           BIT(0)
 #define UFS_HCS_UTRL_READY               BIT(1)
@@ -250,9 +251,29 @@ static_assert(sizeof(qcom_ufs_utrd)==32,"UFS UTRD layout mismatch");
 static_assert(sizeof(qcom_ufs_prd)==16,"UFS PRDT layout mismatch");
 static_assert(sizeof(qcom_ufs_cqe)==32,"UFS MCQ completion layout mismatch");
 
+enum qcom_ufs_mcq_region_id {
+	QCOM_UFS_MCQ_CONFIG,
+	QCOM_UFS_MCQ_SQD,
+	QCOM_UFS_MCQ_SQIS,
+	QCOM_UFS_MCQ_CQD,
+	QCOM_UFS_MCQ_CQIS,
+	QCOM_UFS_MCQ_REGIONS,
+};
+
+struct qcom_ufs_mcq_region {
+	uint8_t *base;
+	size_t length;
+	uint32_t offset;
+};
+
+struct qcom_ufs_mcq_layout {
+	uint32_t offsets[QCOM_UFS_MCQ_REGIONS - 1];
+};
+
 typedef struct qcom_ufs_cfg{
 	bool firmware_managed;
 	bool generic;
+	const struct qcom_ufs_mcq_layout *mcq_layout;
 }qcom_ufs_cfg;
 
 typedef enum qcom_ufs_bw_mode{
@@ -273,6 +294,9 @@ typedef struct qcom_ufs{
 	const qcom_ufs_cfg*cfg;
 	uint8_t*base;
 	size_t length;
+	uint64_t physical;
+	struct qcom_ufs_mcq_region mcq_regions[QCOM_UFS_MCQ_REGIONS];
+	void *mcq_mapping;
 	clk*clocks[QCOM_UFS_MAX_CLOCKS];
 	unsigned clock_count;
 	uint8_t lane_clocks[QCOM_UFS_MAX_LANE_CLOCKS];
@@ -300,11 +324,6 @@ typedef struct qcom_ufs{
 	qcom_ufs_cqe*mcq_cq;
 	dma_addr_t mcq_cq_dma;
 	uint32_t mcq_capabilities;
-	uint32_t mcq_config_base;
-	uint32_t mcq_sq_head_reg;
-	uint32_t mcq_sq_tail_reg;
-	uint32_t mcq_cq_head_reg;
-	uint32_t mcq_cq_tail_reg;
 	unsigned mcq_depth;
 	unsigned mcq_sq_tail;
 	unsigned mcq_cq_head;
@@ -400,6 +419,12 @@ extern int qcom_ufs_device_reset(qcom_ufs*q);
 extern int qcom_ufs_validate_dma(qcom_ufs*q);
 extern int qcom_ufs_alloc_dma(qcom_ufs*q);
 extern int qcom_ufs_uic(qcom_ufs*q,uint32_t command,uint32_t arg1,uint32_t arg2,uint32_t arg3,uint32_t*out);
+extern int qcom_ufs_init_resources(qcom_ufs *q);
+extern void qcom_ufs_release_mcq(qcom_ufs *q);
+extern int qcom_ufs_setup_mcq(qcom_ufs *q);
+extern uint32_t qcom_ufs_mcq_read(qcom_ufs *q, unsigned int region, unsigned int offset);
+extern void qcom_ufs_mcq_write(qcom_ufs *q, unsigned int region, unsigned int offset,
+			       uint32_t value);
 extern int qcom_ufs_setup_lists(qcom_ufs*q);
 extern int qcom_ufs_prepare_utrd(
 	qcom_ufs*q,unsigned command_type,unsigned direction,size_t length,

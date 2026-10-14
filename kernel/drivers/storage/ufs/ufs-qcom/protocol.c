@@ -39,82 +39,27 @@ static int qcom_ufs_disable_local_lcc(qcom_ufs*q){
 	return qcom_ufs_uic(q,UFS_UIC_DME_SET,ufs_uic_mib(UFS_PA_LOCAL_TX_LCC_ENABLE),0,0,NULL);
 }
 
-static bool qcom_ufs_mmio_valid(const qcom_ufs*q,uint32_t offset,size_t size){
-	return q&&size<=q->length&&offset<=q->length-size;
-}
-
-static int qcom_ufs_setup_mcq(qcom_ufs*q){
-	uint32_t config_base,sqdao,sqisao,cqdao,cqisao,qsize,config,qcfgptr;
-	unsigned max_queues;
-	dma_addr_t sq_dma,cq_dma;
-	if(unlikely(!q||!q->base||!q->mcq_sq||!q->mcq_cq))return EINVAL;
-	q->mcq_enabled=false,q->mcq_inflight=false;
-	q->mcq_capabilities=qcom_ufs_read(q,UFS_REG_MCQ_CAPABILITIES);
-	if(!(q->capabilities&UFS_CAP_MCQ))return ENOTSUP;
-	qcfgptr=(q->mcq_capabilities>>16)&0xffU;
-	if(qcfgptr>UINT32_MAX/0x200U)return EOVERFLOW;
-	config_base=qcfgptr*0x200U;
-	if(!qcom_ufs_mmio_valid(q,config_base,QCOM_UFS_MCQ_QCFG_SIZE))return ERANGE;
-	sqdao=qcom_ufs_read(q,config_base+UFS_MCQ_REG_SQDAO);
-	sqisao=qcom_ufs_read(q,config_base+UFS_MCQ_REG_SQISAO);
-	cqdao=qcom_ufs_read(q,config_base+UFS_MCQ_REG_CQDAO);
-	cqisao=qcom_ufs_read(q,config_base+UFS_MCQ_REG_CQISAO);
-	if(
-		!qcom_ufs_mmio_valid(q,sqdao,2*sizeof(uint32_t))||
-		!qcom_ufs_mmio_valid(q,sqisao,3*sizeof(uint32_t))||
-		!qcom_ufs_mmio_valid(q,cqdao,2*sizeof(uint32_t))||
-		!qcom_ufs_mmio_valid(q,cqisao,3*sizeof(uint32_t))||
-		(sqdao&3U)||(sqisao&3U)||(cqdao&3U)||(cqisao&3U)
-	)return ERANGE;
-	max_queues=(q->mcq_capabilities&0xffU)+1U;
-	q->mcq_depth=MIN(QCOM_UFS_MCQ_DEPTH,max_queues);
-	if(!q->mcq_depth)return ENOTSUP;
-	q->mcq_config_base=config_base;
-	q->mcq_sq_head_reg=sqdao;
-	q->mcq_sq_tail_reg=sqdao+sizeof(uint32_t);
-	q->mcq_cq_head_reg=cqdao;
-	q->mcq_cq_tail_reg=q->mcq_cq_head_reg+4U;
-	q->mcq_sq_tail=0,q->mcq_cq_head=0,q->mcq_cq_tail=0;
-	memzero(q->mcq_sq,sizeof(*q->mcq_sq)*q->mcq_depth);
-	memzero(q->mcq_cq,sizeof(*q->mcq_cq)*q->mcq_depth);
-	sq_dma=q->mcq_sq_dma,cq_dma=q->mcq_cq_dma;
-	qsize=q->mcq_depth*QCOM_UFS_MCQ_ENTRY_DWORDS-1U;
-	if(qsize>UFS_MCQ_QUEUE_SIZE_MASK)return ERANGE;
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_SQLBA,(uint32_t)sq_dma);
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_SQUBA,(uint32_t)(sq_dma>>32));
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_SQDAO,sqdao);
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_SQISAO,sqisao);
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_CQLBA,(uint32_t)cq_dma);
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_CQUBA,(uint32_t)(cq_dma>>32));
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_CQDAO,cqdao);
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_CQISAO,cqisao);
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_CQATTR,UFS_MCQ_QUEUE_ENABLE|qsize);
-	qcom_ufs_write(q,config_base+UFS_MCQ_REG_SQATTR,UFS_MCQ_QUEUE_ENABLE|qsize);
-	qcom_ufs_write(q,q->mcq_sq_head_reg,0);
-	qcom_ufs_write(q,q->mcq_sq_tail_reg,0);
-	qcom_ufs_write(q,q->mcq_cq_head_reg,0);
-	qcom_ufs_write(q,q->mcq_cq_tail_reg,0);
-	config=qcom_ufs_read(q,UFS_REG_MCQ_CFG);
-	config=(config&~UFS_MCQ_CFG_MAC_MASK)|((q->mcq_depth-1U)<<8);
-	qcom_ufs_write(q,UFS_REG_MCQ_CFG,config);
-	qcom_ufs_write(q,UFS_REG_MEM_CFG,qcom_ufs_read(q,UFS_REG_MEM_CFG)|UFS_MEM_CFG_MCQ_ENABLE);
-	qcom_ufs_write(q,UFS_REG_INTERRUPT_ENABLE,0);
-	mem_barrier();
-	q->mcq_enabled=true;
-	return 0;
-}
-
 int qcom_ufs_setup_lists(qcom_ufs*q){
 	dma_addr_t utrd,utmrd;
 	uint32_t ready=UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY;
 	int r;
 	if(unlikely(!q||!q->base))return EINVAL;
+	if (q->mcq_inflight)
+		return EBUSY;
 	if(q->capabilities&UFS_CAP_MCQ){
 		r=qcom_ufs_setup_mcq(q);
 		if(!r)return 0;
 		if(r!=ENOTSUP)return r;
 	}
+	if (q->capabilities & UFS_CAP_LEGACY_REMOVED)
+		return ENOTSUP;
 	if(unlikely(q->length<UFS_REG_UTMRL_RUN_STOP+sizeof(uint32_t)))return ERANGE;
+	if (q->capabilities & UFS_CAP_MCQ) {
+		if (q->length < UFS_REG_MEM_CFG + sizeof(uint32_t))
+			return ERANGE;
+		qcom_ufs_write(q, UFS_REG_MEM_CFG,
+			       qcom_ufs_read(q, UFS_REG_MEM_CFG) & ~UFS_MEM_CFG_MCQ_ENABLE);
+	}
 	if(unlikely(q->descriptors_dma>UINT64_MAX-QCOM_UFS_UTMRD_OFFSET))return EOVERFLOW;
 	utrd=q->descriptors_dma;
 	utmrd=q->descriptors_dma+QCOM_UFS_UTMRD_OFFSET;
@@ -135,16 +80,21 @@ int qcom_ufs_prepare_utrd(
 	blk_crypto_keyslot*keyslot,const uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE]
 ){
 	dma_addr_t ucd;
-	unsigned slot;
+	unsigned int slot, wire_type = command_type;
 	if(unlikely(!q||!q->utrd||!q->prd))return EINVAL;
+	if (q->mcq_inflight)
+		return EBUSY;
 	if(unlikely(command_type>UFS_UTP_CMD_DEVICE_MANAGEMENT))return EINVAL;
 	if(unlikely(direction>UFS_UTP_DIR_DEVICE_TO_HOST||(length&&direction==UFS_UTP_DIR_NONE)))return EINVAL;
 	if(unlikely(length>QCOM_UFS_BOUNCE_SIZE))return E2BIG;
 	if(unlikely(keyslot&&command_type!=UFS_UTP_CMD_SCSI))return EINVAL;
 	if(unlikely(keyslot&&(!length||direction==UFS_UTP_DIR_NONE)))return EINVAL;
+	if (q->hci_version != UFS_HCI_VERSION_10 &&
+	    q->hci_version != UFS_HCI_VERSION_11)
+		wire_type = UFS_UTP_CMD_NATIVE;
 	ucd=q->descriptors_dma+QCOM_UFS_UCD_OFFSET;
 	memzero(q->utrd,sizeof(*q->utrd));
-	q->utrd->header[3]=(uint8_t)((command_type<<4)|(direction<<1));
+	q->utrd->header[3] = (uint8_t)((wire_type << 4) | (direction << 1));
 	q->utrd->header[8]=UFS_OCS_INVALID;
 	if(keyslot){
 		uint32_t lower,upper;
@@ -180,12 +130,21 @@ static void qcom_ufs_sync_for_cpu(qcom_ufs*q,unsigned direction,size_t length){
 		dma_sync_single_for_cpu(q->dev,q->bounce_dma,length,DMA_FROM_DEVICE);
 }
 
+static uint32_t qcom_ufs_doorbell(qcom_ufs *q)
+{
+	if (q->mcq_enabled)
+		return qcom_ufs_mcq_read(q, QCOM_UFS_MCQ_SQD, sizeof(uint32_t));
+	if (!(q->capabilities & UFS_CAP_LEGACY_REMOVED))
+		return qcom_ufs_read(q, UFS_REG_UTRL_DOORBELL);
+	return 0;
+}
+
 static void qcom_ufs_log_transfer_failure(qcom_ufs*q,const char*stage,int error){
 	dev_error(
 		q->dev,
 		"%s failed: %s, IS %#x HCS %#x doorbell %#x OCS %#x response %02x/%02x/%02x/%02x",
 		stage,strerror(error),qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS),
-		qcom_ufs_read(q,UFS_REG_CONTROLLER_STATUS),qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL),
+		qcom_ufs_read(q, UFS_REG_CONTROLLER_STATUS), qcom_ufs_doorbell(q),
 		q->utrd->header[8]&0x0fU,q->response[0],q->response[1],q->response[2],q->response[3]
 	);
 }
@@ -197,14 +156,16 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	uint64_t deadline=timer_is_initialized()?timer_read_milliseconds()+QCOM_UFS_COMMAND_TIMEOUT_MS:0;
 	uint64_t spins=(uint64_t)QCOM_UFS_COMMAND_TIMEOUT_MS*100000U;
 	for(;;){
-		dma_sync_single_for_cpu(q->dev,q->mcq_cq_dma,sizeof(*q->mcq_cq)*q->mcq_depth,DMA_FROM_DEVICE);
-		tail=qcom_ufs_read(q,q->mcq_cq_tail_reg);
+		tail = qcom_ufs_mcq_read(q, QCOM_UFS_MCQ_CQD, sizeof(uint32_t));
 		if(tail%sizeof(*q->mcq_cq)||tail>=q->mcq_depth*sizeof(*q->mcq_cq))return EPROTO;
 		q->mcq_cq_tail=tail/sizeof(*q->mcq_cq);
 		if(q->mcq_cq_tail!=q->mcq_cq_head)break;
 		if((deadline&&timer_read_milliseconds()>=deadline)||(!deadline&&!spins--))return ETIMEDOUT;
 		cpu_relax();
 	}
+	dma_sync_single_for_cpu(q->dev, q->mcq_cq_dma,
+				   sizeof(*q->mcq_cq) * q->mcq_depth, DMA_FROM_DEVICE);
+	__atomic_signal_fence(__ATOMIC_ACQUIRE);
 	cqe=&q->mcq_cq[q->mcq_cq_head];
 	command_desc=ufs_le64(cqe->command_desc_base);
 	if(!command_desc||((command_desc&~0x7fULL)!=((q->descriptors_dma+QCOM_UFS_UCD_OFFSET)&~0x7fULL)))return EPROTO;
@@ -213,7 +174,8 @@ static int qcom_ufs_complete_mcq(qcom_ufs*q,unsigned direction,size_t length){
 	qcom_ufs_write(q,UFS_REG_INTERRUPT_STATUS,status);
 	q->mcq_cq[q->mcq_cq_head].command_desc_base=0;
 	q->mcq_cq_head=(q->mcq_cq_head+1U)%q->mcq_depth;
-	qcom_ufs_write(q,q->mcq_cq_head_reg,q->mcq_cq_head*sizeof(*q->mcq_cq));
+	qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_CQD, 0,
+			    q->mcq_cq_head * sizeof(*q->mcq_cq));
 	q->mcq_inflight=false;
 	qcom_ufs_sync_for_cpu(q,direction,length);
 	mem_barrier();
@@ -230,8 +192,9 @@ static int qcom_ufs_issue(
 	int r;
 	if(unlikely(direction>UFS_UTP_DIR_DEVICE_TO_HOST||(length&&direction==UFS_UTP_DIR_NONE)))return EINVAL;
 	if(unlikely(length>QCOM_UFS_BOUNCE_SIZE))return E2BIG;
+	if (q->mcq_inflight)
+		return EBUSY;
 	if(q->mcq_enabled){
-		if(q->mcq_inflight)return EBUSY;
 		if((r=qcom_ufs_prepare_utrd(q,command_type,direction,length,keyslot,dun))!=0)return r;
 		memzero(q->response,QCOM_UFS_UPIU_SIZE);
 		if(length)dma_sync_single_for_device(q->dev,q->bounce_dma,length,direction==UFS_UTP_DIR_HOST_TO_DEVICE?DMA_TO_DEVICE:DMA_FROM_DEVICE);
@@ -242,9 +205,12 @@ static int qcom_ufs_issue(
 		q->mcq_sq_tail=(q->mcq_sq_tail+1U)%q->mcq_depth;
 		q->mcq_inflight=true;
 		mem_barrier();
-		qcom_ufs_write(q,q->mcq_sq_tail_reg,q->mcq_sq_tail*sizeof(*q->mcq_sq));
+		qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_SQD, sizeof(uint32_t),
+				    q->mcq_sq_tail * sizeof(*q->mcq_sq));
 		return qcom_ufs_complete_mcq(q,direction,length);
 	}
+	if (q->capabilities & UFS_CAP_LEGACY_REMOVED)
+		return ENOTSUP;
 	if(qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)&BIT(0))return EBUSY;
 	if((r=qcom_ufs_prepare_utrd(q,command_type,direction,length,keyslot,dun))!=0)return r;
 	memzero(q->response,QCOM_UFS_UPIU_SIZE);
@@ -273,11 +239,15 @@ static int qcom_ufs_issue(
 static int qcom_ufs_nop(qcom_ufs*q){
 	int r=EIO;
 	for(unsigned attempt=0;attempt<10;attempt++){
+		if (q->mcq_inflight)
+			return EBUSY;
 		memzero(q->request,QCOM_UFS_UPIU_SIZE);
 		q->request[0]=UFS_UPIU_NOP_OUT;
 		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL);
 		if(!r&&(q->response[0]&UFS_UPIU_TRANSACTION_MASK)==UFS_UPIU_NOP_IN&&!q->response[3])
 			return 0;
+		if (q->mcq_inflight)
+			break;
 		usleep(1000);
 	}
 	r=r?:EPROTO;
@@ -309,10 +279,14 @@ static int qcom_ufs_query_flag(qcom_ufs*q,uint8_t opcode,bool*value){
 	const char*stage=opcode==UFS_QUERY_READ_FLAG?"read fDeviceInit":"set fDeviceInit";
 	int r=EIO;
 	for(unsigned attempt=0;attempt<QCOM_UFS_QUERY_RETRIES;attempt++){
+		if (q->mcq_inflight)
+			return EBUSY;
 		if((r=qcom_ufs_prepare_query_flag(q->request,opcode))!=0)return r;
 		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL);
 		if(!r)r=qcom_ufs_parse_query_flag(q->response,opcode,value);
 		if(!r)return 0;
+		if (q->mcq_inflight)
+			break;
 		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
 	}
 	qcom_ufs_log_transfer_failure(q,stage,r);
@@ -458,23 +432,31 @@ static int qcom_ufs_configure_hs(qcom_ufs*q){
 }
 
 int qcom_ufs_quiesce(qcom_ufs*q){
-	int r=0;
+	uint32_t capabilities;
+	int r = 0, stopped;
 	if(unlikely(!q||!q->mmio_active))return 0;
+	capabilities = qcom_ufs_read(q, UFS_REG_CAPABILITIES);
 	qcom_ufs_write(q,UFS_REG_INTERRUPT_ENABLE,0);
 	if(q->mcq_enabled){
 		qcom_ufs_write(q,UFS_REG_MEM_CFG,qcom_ufs_read(q,UFS_REG_MEM_CFG)&~UFS_MEM_CFG_MCQ_ENABLE);
-		qcom_ufs_write(q,q->mcq_config_base+UFS_MCQ_REG_SQATTR,0);
-		qcom_ufs_write(q,q->mcq_config_base+UFS_MCQ_REG_CQATTR,0);
-		q->mcq_enabled=false,q->mcq_inflight=false;
+		qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_CONFIG, UFS_MCQ_REG_SQATTR, 0);
+		qcom_ufs_mcq_write(q, QCOM_UFS_MCQ_CONFIG, UFS_MCQ_REG_CQATTR, 0);
 	}
-	if(qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)&BIT(0)){
-		qcom_ufs_write(q,UFS_REG_UTRL_CLEAR,~(uint32_t)BIT(0));
-		r=qcom_ufs_wait(q,UFS_REG_UTRL_DOORBELL,BIT(0),0,1000);
+	if (!(capabilities & UFS_CAP_LEGACY_REMOVED)) {
+		if (qcom_ufs_read(q, UFS_REG_UTRL_DOORBELL) & BIT(0)) {
+			qcom_ufs_write(q, UFS_REG_UTRL_CLEAR, ~(uint32_t)BIT(0));
+			r = qcom_ufs_wait(q, UFS_REG_UTRL_DOORBELL, BIT(0), 0, 1000);
+		}
+		qcom_ufs_write(q, UFS_REG_UTRL_RUN_STOP, 0);
 	}
-	qcom_ufs_write(q,UFS_REG_UTRL_RUN_STOP,0);
 	qcom_ufs_write(q,UFS_REG_UTMRL_RUN_STOP,0);
 	qcom_ufs_write(q,UFS_REG_CONTROLLER_ENABLE,0);
-	return qcom_ufs_wait(q,UFS_REG_CONTROLLER_ENABLE,UFS_HCE_ENABLE,0,100)?:r;
+	stopped = qcom_ufs_wait(q, UFS_REG_CONTROLLER_ENABLE, UFS_HCE_ENABLE, 0, 100);
+	if (!stopped) {
+		q->mcq_enabled = false;
+		q->mcq_inflight = false;
+	}
+	return stopped ?: r;
 }
 
 int qcom_ufs_hw_init(qcom_ufs*q){
@@ -486,7 +468,11 @@ int qcom_ufs_hw_init(qcom_ufs*q){
 	q->online=false,q->hs_mode=false;
 	if(q->icc_ddr&&(r=qcom_ufs_icc_set_bw(q,max.mem,max.cfg))!=0)
 		return r;
-	if(was_online&&(r=qcom_ufs_quiesce(q))!=0)return r;
+	if (was_online || q->mcq_enabled || q->mcq_inflight) {
+		r = qcom_ufs_quiesce(q);
+		if (r)
+			return r;
+	}
 	qcom_ufs_disable_lane_clocks(q);
 	if(q->phy_powered)phy_power_off(q->generic_phy),q->phy_powered=false;
 	if(q->phy_initialized)phy_exit(q->generic_phy),q->phy_initialized=false;
@@ -555,6 +541,8 @@ int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	invalid|=q->response[3]!=0;
 	if(unlikely(invalid))return EPROTO;
 	status=q->response[7];
+	if (status == UFS_SCSI_STATUS_GOOD && q->response[6])
+		return EIO;
 	memcpy(&residual,q->response+12,sizeof(residual));
 	residual=ufs_be32(residual);
 	if(unlikely((q->response[1]&UFS_UPIU_FLAG_OVERFLOW)||residual>cmd->data_len))return EOVERFLOW;
@@ -589,7 +577,8 @@ static void qcom_ufs_log_scsi_failure(qcom_ufs*q,const scsi_command*cmd,const ch
 		q->dev,
 		"SCSI %s failed: LUN %u CDB %#02x: %s; OCS %#x IS %#x HCS %#x doorbell %#x",
 		stage,cmd->device->lun,cmd->cdb[0],strerror(error),q->utrd->header[8]&0x0fU,
-		qcom_ufs_read(q,UFS_REG_INTERRUPT_STATUS),qcom_ufs_read(q,UFS_REG_CONTROLLER_STATUS),qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL)
+		qcom_ufs_read(q, UFS_REG_INTERRUPT_STATUS),
+		qcom_ufs_read(q, UFS_REG_CONTROLLER_STATUS), qcom_ufs_doorbell(q)
 	);
 	dev_error(
 		q->dev,
@@ -661,6 +650,8 @@ static int qcom_ufs_scsi_queue(scsi_command*cmd){
 		)
 	)
 		return ENODEV;
+	if (q->mcq_inflight)
+		return EBUSY;
 	invalid=!cmd->cdb_len||cmd->cdb_len>SCSI_MAX_CDB_SIZE;
 	invalid|=cmd->direction>SCSI_DATA_FROM_DEVICE;
 	invalid|=(cmd->data_len!=0)!=!!cmd->data;

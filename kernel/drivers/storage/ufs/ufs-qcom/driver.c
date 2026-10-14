@@ -17,6 +17,7 @@ int qcom_ufs_release(qcom_ufs*q){
 	q->online=false;
 	if(q->host&&q->host->registered&&(r=scsi_remove_host(q->host))!=0)return r;
 	if((r=qcom_ufs_quiesce(q))!=0)return r;
+	qcom_ufs_release_mcq(q);
 	if((r=qcom_ufs_crypto_release(q))!=0)return r;
 	if(q->host)scsi_host_free(q->host),q->host=NULL;
 	qcom_ufs_disable_lane_clocks(q);
@@ -31,9 +32,6 @@ int qcom_ufs_release(qcom_ufs*q){
 	q->mcq_enabled=false;
 	q->mcq_inflight=false;
 	q->mcq_capabilities=0;
-	q->mcq_config_base=0;
-	q->mcq_sq_head_reg=0,q->mcq_sq_tail_reg=0;
-	q->mcq_cq_head_reg=0,q->mcq_cq_tail_reg=0;
 	q->mcq_depth=0,q->mcq_sq_tail=0,q->mcq_cq_head=0,q->mcq_cq_tail=0;
 	qcom_ufs_icc_release(q);
 	if(q->mcq_cq)dma_free_coherent(q->dev,sizeof(*q->mcq_cq)*QCOM_UFS_MCQ_DEPTH,q->mcq_cq,q->mcq_cq_dma),q->mcq_cq=NULL;
@@ -133,17 +131,16 @@ int qcom_ufs_start(qcom_ufs*q){
 
 static int qcom_ufs_probe(device*dev){
 	qcom_ufs*q;
-	device_mem*resource;
 	int probe_error;
 	int release_error;
 	int r;
 	if(unlikely(!dev||!dev->data||!dev->res||!dev->of.match||!dev->of.match->data))return EINVAL;
 	q=dev->data;
 	q->cfg=dev->of.match->data;
-	resource=dev->res;
-	if(resource->length>SIZE_MAX||resource->length<0x1000||resource->base>(uint64_t)(uintptr_t)-1)return ERANGE;
-	q->dev=dev,q->base=(uint8_t*)(uintptr_t)resource->base;
-	q->length=(size_t)resource->length;
+	q->dev = dev;
+	r = qcom_ufs_init_resources(q);
+	if (r)
+		return r;
 	if(!q->cfg->firmware_managed&&(r=qcom_ufs_icc_init(q))!=0)goto fail;
 	if((r=qcom_ufs_get_enable_supplies(q))!=0)goto fail;
 	if(!q->cfg->firmware_managed&&(r=qcom_ufs_get_enable_clocks(q))!=0)goto fail;
@@ -188,8 +185,17 @@ static int qcom_ufs_remove(device*dev){
 	return qcom_ufs_release(q);
 }
 
-static const qcom_ufs_cfg qcom_ufs_generic_cfg={0};
-static const qcom_ufs_cfg qcom_ufs_firmware_cfg={.firmware_managed=true};
+static const struct qcom_ufs_mcq_layout qcom_ufs_mcq_layout_data = {
+	.offsets = { 0x5000, 0x5040, 0x5080, 0x50c0 },
+};
+
+static const qcom_ufs_cfg qcom_ufs_generic_cfg = {
+	.mcq_layout = &qcom_ufs_mcq_layout_data,
+};
+static const qcom_ufs_cfg qcom_ufs_firmware_cfg = {
+	.firmware_managed = true,
+	.mcq_layout = &qcom_ufs_mcq_layout_data,
+};
 
 static const of_match qcom_ufs_of_match[]={
 	{"qcom,ufshc",&qcom_ufs_generic_cfg},

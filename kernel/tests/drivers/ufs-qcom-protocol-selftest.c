@@ -21,13 +21,32 @@ static void ufs_test_put_be32(uint8_t*destination,uint32_t value){
 }
 
 static int ufs_qcom_protocol_selftest(void){
+	static const struct {
+		uint32_t version;
+		unsigned int scsi_type;
+		unsigned int management_type;
+	} versions[] = {
+		{ 0x00010000, 0, 2 },
+		{ 0x00010100, 0, 2 },
+		{ 0x00000200, 1, 1 },
+		{ 0x00000210, 1, 1 },
+		{ 0x00000300, 1, 1 },
+		{ 0x00000400, 1, 1 },
+		{ 0x00000410, 1, 1 },
+	};
 	static bool ran;
 	static int result;
 	qcom_ufs q={0};
+	qcom_ufs_utrd saved_utrd;
+	blk_crypto_keyslot *keyslot;
+	uint64_t dun[BLK_CRYPTO_DUN_ARRAY_SIZE] = { 0x1122334455667788ULL };
+	uint32_t dun_low, dun_high;
+	uint8_t expected_data[8];
 	scsi_command command={0};
 	bool flag=false;
 	uint32_t lun_mask=0;
 	unsigned passed=0,failed=0;
+	int r;
 	#define check(c,w) do{ \
 		if(c){ \
 			passed++; \
@@ -53,10 +72,11 @@ static int ufs_qcom_protocol_selftest(void){
 	q.mcq_sq_dma=0x300000U;
 	q.mcq_cq=ufs_test_mcq_cq;
 	q.mcq_cq_dma=0x301000U;
+	q.hci_version = UFS_HCI_VERSION_10;
 	check(qcom_ufs_setup_lists(NULL)==EINVAL,"reject missing UFS request-list state");
 	memzero(ufs_test_registers,sizeof(ufs_test_registers));
-	q.capabilities=UFS_CAP_MCQ;
-	qcom_ufs_write(&q,UFS_REG_MCQ_CAPABILITIES,7U|(2U<<16));
+	q.capabilities = UFS_CAP_MCQ | UFS_CAP_LEGACY_REMOVED;
+	qcom_ufs_write(&q, UFS_REG_MCQ_CAPABILITIES, 2U << 16);
 	qcom_ufs_write(&q,2U*0x200U+UFS_MCQ_REG_SQDAO,0x500U);
 	qcom_ufs_write(&q,2U*0x200U+UFS_MCQ_REG_SQISAO,0x540U);
 	qcom_ufs_write(&q,2U*0x200U+UFS_MCQ_REG_CQDAO,0x580U);
@@ -69,7 +89,19 @@ static int ufs_qcom_protocol_selftest(void){
 		(UFS_MCQ_QUEUE_ENABLE|(QCOM_UFS_MCQ_DEPTH*QCOM_UFS_MCQ_ENTRY_DWORDS-1U)),
 		"configure one UFS MCQ submission and completion queue"
 	);
-	q.capabilities=0,q.mcq_enabled=false;
+	saved_utrd = *q.utrd;
+	q.mcq_inflight = true;
+	check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_SCSI,
+				    UFS_UTP_DIR_HOST_TO_DEVICE, 64, NULL, NULL) == EBUSY &&
+	      !memcmp(&saved_utrd, q.utrd, sizeof(saved_utrd)),
+	      "preserve a descriptor still owned by an in-flight MCQ command");
+	q.mcq_inflight = false;
+	q.mcq_enabled = false;
+	qcom_ufs_release_mcq(&q);
+	q.capabilities = UFS_CAP_LEGACY_REMOVED;
+	check(qcom_ufs_setup_lists(&q) == ENOTSUP,
+	      "reject legacy request lists when single doorbell support is removed");
+	q.capabilities = 0;
 	memzero(ufs_test_registers,sizeof(ufs_test_registers));
 	qcom_ufs_write(&q,UFS_REG_CONTROLLER_STATUS,UFS_HCS_UTRL_READY|UFS_HCS_UTMRL_READY|UFS_HCS_UIC_READY);
 	check(
@@ -92,6 +124,86 @@ static int ufs_qcom_protocol_selftest(void){
 	check(qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL)==0,"prepare UFS device-management descriptor");
 	check(q.utrd->header[3]==UFS_UTP_CMD_DEVICE_MANAGEMENT<<4,"encode UFS device-management command type");
 	check(qcom_ufs_prepare_utrd(&q,UFS_UTP_CMD_DEVICE_MANAGEMENT+1U,UFS_UTP_DIR_NONE,0,NULL,NULL)==EINVAL,"reject invalid UFS command type");
+	r = blk_crypto_profile_init(&q.crypto_profile, 1);
+	check(!r, "allocate a software keyslot for UFS descriptor tests");
+	if (!r) {
+		keyslot = q.crypto_profile.slots;
+		q.crypto_initialized = true;
+		for (unsigned int i = 0; i < ARRAY_SIZE(versions); i++) {
+			q.hci_version = versions[i].version;
+			memzero(q.request, QCOM_UFS_UPIU_SIZE);
+			q.request[0] = UFS_UPIU_NOP_OUT;
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_DEVICE_MANAGEMENT,
+						    UFS_UTP_DIR_NONE, 0, NULL, NULL) == 0 &&
+			      q.utrd->header[3] == versions[i].management_type << 4,
+			      "encode NOP command type for the raw HCI version");
+			check(qcom_ufs_prepare_query_flag(q.request, UFS_QUERY_READ_FLAG) == 0 &&
+			      qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_DEVICE_MANAGEMENT,
+						    UFS_UTP_DIR_NONE, 0, NULL, NULL) == 0 &&
+			      q.utrd->header[3] == versions[i].management_type << 4 &&
+			      q.request[0] == UFS_UPIU_QUERY_REQ,
+			      "encode query command type for the raw HCI version");
+			for (unsigned int direction = UFS_UTP_DIR_HOST_TO_DEVICE;
+			     direction <= UFS_UTP_DIR_DEVICE_TO_HOST; direction++) {
+				unsigned int expected = versions[i].scsi_type << 4 | direction << 1;
+
+				check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_SCSI,
+							    direction, 64, NULL, NULL) == 0 &&
+				      q.utrd->header[3] == expected,
+				      "encode SCSI command type and data direction per HCI version");
+				r = qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_SCSI,
+							  direction, 64, keyslot, dun);
+				memcpy(&dun_low, q.utrd->header + 4, sizeof(dun_low));
+				memcpy(&dun_high, q.utrd->header + 12, sizeof(dun_high));
+				check(!r && q.utrd->header[3] == expected &&
+				      q.utrd->header[2] == UFS_UTRD_CRYPTO_ENABLE &&
+				      q.utrd->header[0] == blk_crypto_keyslot_index(keyslot) &&
+				      ufs_le32(dun_low) == 0x55667788 &&
+				      ufs_le32(dun_high) == 0x11223344,
+				      "retain logical SCSI crypto eligibility after wire type encoding");
+			}
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_NATIVE,
+						    UFS_UTP_DIR_NONE, 0, NULL, NULL) == 0 &&
+			      q.utrd->header[3] == 0x10,
+			      "preserve the native storage command type across HCI versions");
+			saved_utrd = *q.utrd;
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_DEVICE_MANAGEMENT,
+						    UFS_UTP_DIR_HOST_TO_DEVICE, 64,
+						    keyslot, dun) == EINVAL &&
+			      !memcmp(&saved_utrd, q.utrd, sizeof(saved_utrd)),
+			      "reject crypto on logical management commands before mutation");
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_NATIVE,
+						    UFS_UTP_DIR_HOST_TO_DEVICE, 64,
+						    keyslot, dun) == EINVAL,
+			      "reject crypto on logical native commands");
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_SCSI,
+						    UFS_UTP_DIR_NONE, 0, keyslot, dun) == EINVAL,
+			      "reject encrypted SCSI without a data transfer");
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_SCSI,
+						    UFS_UTP_DIR_DEVICE_TO_HOST, 64,
+						    keyslot, NULL) == ENOTSUP,
+			      "require a DUN for encrypted SCSI");
+			dun[1] = 1;
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_SCSI,
+						    UFS_UTP_DIR_DEVICE_TO_HOST, 64,
+						    keyslot, dun) == EOVERFLOW,
+			      "reject a DUN outside the UFS descriptor width");
+			dun[1] = 0;
+			q.crypto_initialized = false;
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_SCSI,
+						    UFS_UTP_DIR_DEVICE_TO_HOST, 64,
+						    keyslot, dun) == ENOTSUP,
+			      "reject encrypted SCSI before crypto initialization");
+			q.crypto_initialized = true;
+			check(qcom_ufs_prepare_utrd(&q, UFS_UTP_CMD_SCSI,
+						    UFS_UTP_DIR_DEVICE_TO_HOST, 64,
+						    NULL, dun) == EINVAL,
+			      "reject a DUN without a crypto keyslot");
+		}
+		q.crypto_initialized = false;
+		check(blk_crypto_profile_destroy(&q.crypto_profile) == 0,
+		      "release the software UFS test keyslot");
+	}
 	check(qcom_ufs_prepare_query_flag(q.request,UINT8_MAX)==EINVAL,"reject an invalid UFS flag query opcode");
 	check(
 		qcom_ufs_prepare_query_flag(q.request,UFS_QUERY_READ_FLAG)==0&&
@@ -158,8 +270,13 @@ static int ufs_qcom_protocol_selftest(void){
 	q.response[7]=UFS_SCSI_STATUS_GOOD;
 	ufs_test_put_be32(q.response+12,4);
 	check(qcom_ufs_scsi_complete(&q,&command)==0&&command.resid==4&&!memcmp(command.data,"DATA",4),"copy only completed read bytes");
+	memset(expected_data, 0x5a, sizeof(expected_data));
+	memcpy(command.data, expected_data, sizeof(expected_data));
 	q.response[6]=1;
-	check(qcom_ufs_scsi_complete(&q,&command)==EIO,"reject a failed UFS response paired with SCSI GOOD status");
+	check(qcom_ufs_scsi_complete(&q, &command) == EIO &&
+	      command.resid == command.data_len &&
+	      !memcmp(command.data, expected_data, sizeof(expected_data)),
+	      "reject a failed UFS response paired with SCSI GOOD status");
 	q.response[6]=0;
 	q.response[1]=UFS_UPIU_FLAG_OVERFLOW;
 	check(qcom_ufs_scsi_complete(&q,&command)==EOVERFLOW&&command.resid==command.data_len,"reject an overflowing response");

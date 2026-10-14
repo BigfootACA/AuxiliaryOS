@@ -1,3 +1,4 @@
+target-kernel-drivers-storage-ufs-ufs-qcom += $(O)/kernel/drivers/storage/ufs/ufs-qcom/mcq.c.o
 target-kernel-drivers-storage-ufs-ufs-qcom += $(O)/kernel/drivers/storage/ufs/ufs-qcom/resources.c.o
 target-kernel-drivers-storage-ufs-ufs-qcom += $(O)/kernel/drivers/storage/ufs/ufs-qcom/crypto.c.o
 target-kernel-drivers-storage-ufs-ufs-qcom += $(O)/kernel/drivers/storage/ufs/ufs-qcom/protocol.c.o
