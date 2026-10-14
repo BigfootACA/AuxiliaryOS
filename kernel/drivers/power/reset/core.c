@@ -129,7 +129,7 @@ static reset_control*reset_control_get_int(device*consumer,const char*name,unsig
 	 * while its provider is still probing; all other provider states defer.
 	 */
 	if(
-		!controller||!controller->dev||
+		!controller || !controller->dev || controller->dev->remove_pending ||
 		(controller->dev->status!=DEVICE_STARTED&&controller->dev->status!=DEVICE_PROBING)
 	)r=EPROBE_DEFER;
 	else if(args.args[0]>=controller->count)r=ERANGE;
@@ -172,7 +172,7 @@ reset_control*reset_control_get_from_provider(device*consumer,device*provider,ui
 	for(controller=reset_controllers;controller;controller=controller->next)
 		if(controller->registered&&controller->dev==provider)break;
 	if(
-		!controller||
+		!controller || provider->remove_pending ||
 		(provider->status!=DEVICE_STARTED&&provider->status!=DEVICE_PROBING)
 	)r=EPROBE_DEFER;
 	else if(id>=controller->count)r=ERANGE;
