@@ -211,7 +211,7 @@ static void cmdline_proc_call_handler(
 static void cmdline_proc_single(char*start,char*end,initdata_type type){
 	size_t kl,vl;
 	bool have_val=false;
-	char key[128],val[1024],*x;
+	char key[128],val[CMDLINE_VALUE_MAX],*x;
 	if(unlikely(!start||!end||end==start))return;
 	while(isspace(*start)&&start<end)start++;
 	if(unlikely(start>=end))return;

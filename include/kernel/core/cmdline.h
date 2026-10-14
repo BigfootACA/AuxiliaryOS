@@ -1,5 +1,13 @@
 #ifndef _KERNEL_CMDLINE_H
 #define _KERNEL_CMDLINE_H
+#include<stdbool.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<sys/types.h>
+#include<value.h>
+#include<kernel/core/initdata.h>
+
+#define CMDLINE_VALUE_MAX 2048U
 #ifdef __cplusplus
 extern "C"{
 #endif

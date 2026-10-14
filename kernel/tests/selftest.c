@@ -17,7 +17,7 @@
 #include<kernel/core/cmdline.h>
 #include<kernel/tests/selftest.h>
 
-#define SELFTEST_SELECTOR_MAX 1024U
+#define SELFTEST_SELECTOR_MAX CMDLINE_VALUE_MAX
 
 static char driver_selectors[SELFTEST_SELECTOR_MAX];
 static char memtest_argument[64];
