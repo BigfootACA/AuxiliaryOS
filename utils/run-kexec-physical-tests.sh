@@ -23,6 +23,7 @@ case "$BUILD_JOBS" in
 esac
 mkdir -p "$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/kexec-physical.XXXXXX")"
+source "$TOPDIR/utils/qemu-test-cleanup.sh"
 printf 'Physical kexec logs: %s\n' "$LOGDIR"
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	if ! TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
@@ -47,7 +48,9 @@ for attributes in original normalized;do
 	commandline='loglevel=6 driver_selftest=kexec,kexec-physical kexec_physical_test kernel_only_test'
 	if [ "$mode" = overlap ];then commandline+=' kexec_physical_overlap';fi
 	if [ "$attributes" = normalized ];then commandline+=' kexec_runtime_map_normalized';fi
+	qemu_test_register_guest "$case_dir/qemu.pid" "$case_dir/qmp.sock"
 	"$QEMU" "${machine[@]}" "${debugger[@]}" -daemonize -pidfile "$case_dir/qemu.pid" \
+		-qmp "unix:$case_dir/qmp.sock,server=on,wait=off" \
 		-dtb "$case_dir/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
 		-append "$commandline" -serial "file:$case_dir/serial.log" >"$case_dir/qemu.log" 2>&1
 	vm_pid="$(<"$case_dir/qemu.pid")"
@@ -55,11 +58,11 @@ for attributes in original normalized;do
 	while kill -0 "$vm_pid" 2>/dev/null;do
 		if grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
 			tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
-			printf 'FAIL: same VM retained, PID=%s\n' "$vm_pid"
+			printf 'FAIL: logs retained in %s; test processes will be cleaned up\n' "$case_dir"
 			exit 1
 		fi
 		if [ "$SECONDS" -ge "$deadline" ];then
-			printf 'INCOMPLETE: observation ended; same VM retained, PID=%s\n' "$vm_pid"
+			printf 'INCOMPLETE: observation ended; logs retained in %s; test processes will be cleaned up\n' "$case_dir"
 			exit 2
 		fi
 		sleep 0.1

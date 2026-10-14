@@ -40,6 +40,7 @@ mkdir -p "$BUILD_DIR"
 mkdir -p "$BUILD_DIR/compiler-tmp"
 export TMPDIR="$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-tests.XXXXXX")"
+source "$TOPDIR/utils/qemu-test-cleanup.sh"
 fatal_pattern='PANIC|FAIL:|Unhandled CPU Exception|Alloc mmu table failed|Unexpected kernel behavior'
 fatal_pattern+='|firmware memory map changed across the boot handoff'
 failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* failed"
@@ -254,7 +255,7 @@ observe_guest(){
 	while kill -0 "$vm_pid" 2>/dev/null;do
 		if grep -aEq "$failure_pattern" "$log";then
 			tail -n 40 "$log" "$qemu_log"
-			printf 'FAIL: %s; same VM retained, PID=%s, GDB=%s\n' "$name" "$vm_pid" "$LOGDIR/$name-gdb.sock" >&2
+			printf 'FAIL: %s; logs retained in %s; test processes will be cleaned up\n' "$name" "$LOGDIR" >&2
 			return 1
 		fi
 		if [ -n "$input_pid" ]&&! kill -0 "$input_pid" 2>/dev/null;then
@@ -262,12 +263,12 @@ observe_guest(){
 			input_pid=''
 			if [ "$input_result" != 0 ];then
 				tail -n 20 "$input_log"
-				printf 'FAIL: %s console control; same VM retained, PID=%s\n' "$name" "$vm_pid" >&2
+				printf 'FAIL: %s console control; logs retained in %s\n' "$name" "$LOGDIR" >&2
 				return 1
 			fi
 		fi
 		if [ "$SECONDS" -ge "$deadline" ];then
-			printf 'INCOMPLETE: %s observation ended; same VM retained, PID=%s, GDB=%s\n' "$name" "$vm_pid" "$LOGDIR/$name-gdb.sock" >&2
+			printf 'INCOMPLETE: %s observation ended; logs retained in %s; test processes will be cleaned up\n' "$name" "$LOGDIR" >&2
 			return 2
 		fi
 		sleep 0.1
@@ -294,6 +295,7 @@ run_case(){
 	if [ "$checks" = xhci ];then machine+=(-device qemu-xhci -device usb-kbd -device usb-tablet);fi
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
+	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$dtb" -daemonize -pidfile "$pidfile" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/efi-initramfs.cpio" \
 		-append "$commandline" -chardev "socket,id=efi_uart,path=$uart,server=on,wait=off,logfile=$log" \
@@ -303,10 +305,12 @@ run_case(){
 	if [ "$checks" = foundation ];then
 		python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$log" --pid "$vm_pid" >"$LOGDIR/$name-console-input.log" 2>&1 &
 		input_pid=$!
+		qemu_test_register_child "$input_pid"
 	fi
 	if [ "$checks" = xhci ];then
 		python3 utils/efi-windows/xhci-console.py --socket "$uart" --log "$log" --pid "$vm_pid" >"$LOGDIR/$name-console-input.log" 2>&1 &
 		input_pid=$!
+		qemu_test_register_child "$input_pid"
 	fi
 	observe_guest "$name" "$vm_pid" "$log" "$LOGDIR/$name-qemu.log" "$input_pid" "$LOGDIR/$name-console-input.log"
 	if grep -aEq "$failure_pattern" "$log";then
@@ -589,6 +593,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>"$LOGDIR/uefi-dtc.log"
 	uart="$LOGDIR/uefi-uart.sock"
 	qmp="$LOGDIR/uefi-qmp.sock"
+	qemu_test_register_guest "$LOGDIR/uefi.pid" "$qmp"
 	"$QEMU" "${machine[@]}" -drive "file=fat:rw:$esp,format=raw,media=disk" -daemonize -pidfile "$LOGDIR/uefi.pid" \
 		-chardev "socket,id=efi_uart,path=$uart,server=on,wait=off,logfile=$LOGDIR/uefi.log" \
 		-serial chardev:efi_uart -qmp "unix:$qmp,server=on,wait=off" \
@@ -596,6 +601,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	vm_pid="$(<"$LOGDIR/uefi.pid")"
 	python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$LOGDIR/uefi.log" --pid "$vm_pid" >"$LOGDIR/uefi-console-input.log" 2>&1 &
 	input_pid=$!
+	qemu_test_register_child "$input_pid"
 	observe_guest uefi "$vm_pid" "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log" "$input_pid" "$LOGDIR/uefi-console-input.log"
 	if grep -aEq "$fatal_pattern" "$LOGDIR/uefi.log";then
 		grep -aE "$fatal_pattern" "$LOGDIR/uefi.log"
