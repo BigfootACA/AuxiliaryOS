@@ -142,7 +142,8 @@ static int tc_stack_map(iommu_domain *domain, uint64_t iova, uint64_t phys,
 			size_t size, unsigned int prot)
 {
 	struct tc_stack_domain *ram = domain->private;
-	struct tc_stack_map *slot = NULL;
+	unsigned int free_slots = 0;
+	size_t offset = 0;
 
 	ram->test->maps++;
 	if (!ram->attached || !size || (iova | phys | size) & (PAGE_SIZE - 1) ||
@@ -154,33 +155,42 @@ static int tc_stack_map(iommu_domain *domain, uint64_t iova, uint64_t phys,
 		struct tc_stack_map *map = &ram->maps[i];
 
 		if (!map->size) {
-			if (!slot)
-				slot = map;
+			free_slots++;
 			continue;
 		}
 		if (iova <= map->iova + map->size - 1 && map->iova <= iova + size - 1)
 			return EBUSY;
 	}
-	if (!slot)
+	if (free_slots < size / PAGE_SIZE)
 		return ENOSPC;
-	*slot = (struct tc_stack_map) {iova, phys, size, prot};
+	for (unsigned int i = 0; i < TC_STACK_MAPS && offset < size; i++) {
+		if (ram->maps[i].size)
+			continue;
+		ram->maps[i] = (struct tc_stack_map) {
+			iova + offset, phys + offset, PAGE_SIZE, prot,
+		};
+		offset += PAGE_SIZE;
+	}
 	return 0;
 }
 
 static size_t tc_stack_unmap(iommu_domain *domain, uint64_t iova, size_t size)
 {
 	struct tc_stack_domain *ram = domain->private;
+	size_t done = 0;
 
 	ram->test->unmaps++;
+	if (!size || (iova | size) & (PAGE_SIZE - 1) || size - 1 > UINT64_MAX - iova)
+		return 0;
 	for (unsigned int i = 0; i < TC_STACK_MAPS; i++) {
 		struct tc_stack_map *map = &ram->maps[i];
 
-		if (map->size == size && map->iova == iova) {
+		if (map->size && map->iova >= iova && map->iova - iova < size) {
+			done += map->size;
 			memzero(map, sizeof(*map));
-			return size;
 		}
 	}
-	return 0;
+	return done;
 }
 
 static uint64_t tc_stack_translate(iommu_domain *domain, uint64_t iova)

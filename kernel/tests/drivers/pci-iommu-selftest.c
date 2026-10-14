@@ -172,7 +172,8 @@ static int pci_iommu_map(iommu_domain *domain, uint64_t iova, uint64_t phys,
 {
 	struct pci_iommu_domain *ram = domain->private;
 	struct pci_iommu_test *test = ram->test;
-	struct pci_iommu_map *slot = NULL;
+	unsigned int free_slots = 0;
+	size_t offset = 0;
 
 	test->maps++;
 	if (!ram->attached || !size || (iova | phys | size) & (PAGE_SIZE - 1) ||
@@ -184,33 +185,42 @@ static int pci_iommu_map(iommu_domain *domain, uint64_t iova, uint64_t phys,
 		struct pci_iommu_map *map = &ram->maps[i];
 
 		if (!map->size) {
-			if (!slot)
-				slot = map;
+			free_slots++;
 			continue;
 		}
 		if (iova <= map->iova + map->size - 1 && map->iova <= iova + size - 1)
 			return EBUSY;
 	}
-	if (!slot)
+	if (free_slots < size / PAGE_SIZE)
 		return ENOSPC;
-	*slot = (struct pci_iommu_map) {iova, phys, size, prot};
+	for (unsigned int i = 0; i < PCI_IOMMU_MAPS && offset < size; i++) {
+		if (ram->maps[i].size)
+			continue;
+		ram->maps[i] = (struct pci_iommu_map) {
+			iova + offset, phys + offset, PAGE_SIZE, prot,
+		};
+		offset += PAGE_SIZE;
+	}
 	return 0;
 }
 
 static size_t pci_iommu_unmap(iommu_domain *domain, uint64_t iova, size_t size)
 {
 	struct pci_iommu_domain *ram = domain->private;
+	size_t done = 0;
 
 	ram->test->unmaps++;
+	if (!size || (iova | size) & (PAGE_SIZE - 1) || size - 1 > UINT64_MAX - iova)
+		return 0;
 	for (unsigned int i = 0; i < PCI_IOMMU_MAPS; i++) {
 		struct pci_iommu_map *map = &ram->maps[i];
 
-		if (map->size == size && map->iova == iova) {
+		if (map->size && map->iova >= iova && map->iova - iova < size) {
+			done += map->size;
 			memzero(map, sizeof(*map));
-			return size;
 		}
 	}
-	return 0;
+	return done;
 }
 
 static uint64_t pci_iommu_translate(iommu_domain *domain, uint64_t iova)
@@ -341,12 +351,31 @@ static const driver pci_iommu_host_driver = {
 	.probe = pci_iommu_host_probe, .remove = pci_iommu_host_remove,
 };
 
+static struct pci_iommu_host *pci_iommu_endpoint_host(pci_dev *pci)
+{
+	pci_host_bridge *host;
+	struct pci_iommu_host *ram;
+
+	if (!pci || !pci->bus || !pci->bus->domain)
+		return NULL;
+	host = pci->bus->domain->host;
+	if (!host || host->ops.read != pci_iommu_read ||
+	    host->ops.write != pci_iommu_write || !host->sysdata)
+		return NULL;
+	ram = host->sysdata;
+	return &ram->host == host && ram->test ? ram : NULL;
+}
+
 static int pci_iommu_endpoint_probe(pci_dev *pci, const struct pci_device_id *id)
 {
-	struct pci_iommu_host *ram = pci->bus->domain->host->sysdata;
-	struct pci_iommu_test *test = ram->test;
-	device *dma = pci_dma_device(pci);
+	struct pci_iommu_host *ram = pci_iommu_endpoint_host(pci);
+	struct pci_iommu_test *test;
+	device *dma;
 
+	if (!ram)
+		return ENODEV;
+	test = ram->test;
+	dma = pci_dma_device(pci);
 	test->pci_probes++;
 	if (!pci_iommu_check(test, ram->bus == 5 && iommu_device_is_attached(dma) &&
 			    !iommu_device_dma_direct(dma) && test->last_consumer == dma &&
@@ -359,9 +388,10 @@ static int pci_iommu_endpoint_probe(pci_dev *pci, const struct pci_device_id *id
 
 static void pci_iommu_endpoint_remove(pci_dev *pci)
 {
-	struct pci_iommu_host *ram = pci->bus->domain->host->sysdata;
+	struct pci_iommu_host *ram = pci_iommu_endpoint_host(pci);
 
-	ram->test->pci_removes++;
+	if (ram)
+		ram->test->pci_removes++;
 }
 
 static const struct pci_device_id pci_iommu_ids[] = {
@@ -612,10 +642,10 @@ static int pci_iommu_run(const struct pci_iommu_input *input, bool retain_attach
 		host->endpoint->driver == &pci_iommu_driver && !test->pci_removes,
 		"live coherent DMA blocks detach and checked PCI cleanup before writes");
 	dma_free_coherent(dma, PAGE_SIZE + 37, test->coherent, test->coherent_dma);
-	test->coherent = NULL;
 	require(test, !dma_device_has_mappings(dma) &&
 		!dma_is_coherent_allocation(dma, test->coherent_dma, 1),
 		"full coherent free removes actual mapping ownership");
+	test->coherent = NULL;
 	test->stream = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
 	require(test, test->stream, "allocate streaming backing pages");
 	test->stream_dma = dma_map_single(dma, test->stream, PAGE_SIZE, DMA_BIDIRECTIONAL);

@@ -384,10 +384,10 @@ static int tc_stack_dma(struct tc_stack_test *test)
 		   test->pci[0]->driver && !test->pci[0]->removed,
 		   "live coherent DMA rejects teardown before endpoint config writes");
 	dma_free_coherent(dma, PAGE_SIZE + 37, test->coherent, test->coherent_dma);
-	test->coherent = NULL;
 	tc_require(test, !dma_device_has_mappings(dma) &&
 		   !dma_is_coherent_allocation(dma, test->coherent_dma, 1),
 		   "coherent free retires the actual native DMA ledger entry");
+	test->coherent = NULL;
 	test->stream = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
 	tc_require(test, test->stream, "allocate real streaming DMA backing pages");
 	test->stream_dma = dma_map_single(dma, test->stream, PAGE_SIZE, DMA_BIDIRECTIONAL);
@@ -403,7 +403,7 @@ static int tc_stack_dma(struct tc_stack_test *test)
 	mm_mem_free(test->stream);
 	test->stream = NULL;
 	tc_require(test, !dma_device_has_mappings(dma) && test->maps >= 3 &&
-		   test->unmaps == 2 && test->flushes,
+		   test->unmaps == 3 && test->flushes,
 		   "streaming unmap drains real translations with native IOMMU flushes");
 	r = 0;
 out:

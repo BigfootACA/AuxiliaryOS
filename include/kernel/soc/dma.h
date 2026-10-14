@@ -86,6 +86,10 @@ extern int dma_set_mask(device*dev,uint64_t mask);
 extern int dma_set_coherent_mask(device*dev,uint64_t mask);
 extern int dma_set_mask_and_coherent(device*dev,uint64_t mask);
 extern void*dma_alloc_coherent(device*dev,size_t size,dma_addr_t*dma);
+/* Failed retirement retains the exact allocation for a checked retry. */
+extern int dma_free_coherent_checked(device *dev, size_t size, void *cpu, dma_addr_t dma);
+/* Retry allocations that returned no CPU address but retained live mappings. */
+extern int dma_cleanup_failed_coherent(device *dev);
 extern void dma_free_coherent(device*dev,size_t size,void*cpu,dma_addr_t dma);
 extern dma_addr_t dma_map_single(device*dev,void*cpu,size_t size,dma_direction dir);
 extern void dma_unmap_single(device*dev,dma_addr_t dma,size_t size,dma_direction dir);

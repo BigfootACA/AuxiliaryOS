@@ -23,6 +23,11 @@ int iommu_map_device(device*consumer,uint64_t iova,uint64_t paddr,size_t size,un
 		iommu_attachment_snapshot_put(attachments,count);
 		return ENODEV;
 	}
+	/* Partial rollback across providers needs a separate transaction ledger. */
+	if (count > 1) {
+		iommu_attachment_snapshot_put(attachments, count);
+		return ENOTSUP;
+	}
 	for(size_t i=0;i<count;i++){
 		iommu_attachment*attachment=attachments[i];
 		if(!mapping_valid(attachment->domain,iova,size)){
@@ -61,6 +66,10 @@ size_t iommu_unmap_device(device*consumer,uint64_t iova,size_t size){
 	size_t unmapped=size,done;
 	if(unlikely(!consumer||!size))return 0;
 	if(iommu_attachment_snapshot_get(consumer,&attachments,&count)!=0)return 0;
+	if (count > 1) {
+		iommu_attachment_snapshot_put(attachments, count);
+		return 0;
+	}
 	for(size_t i=0;i<count;i++){
 		iommu_attachment*attachment=attachments[i];
 		done=attachment->provider->ops->unmap(
