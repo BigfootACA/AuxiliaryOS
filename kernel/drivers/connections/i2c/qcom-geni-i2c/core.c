@@ -85,11 +85,9 @@ int geni_i2c_select_timing(geni_i2c*d){
 	if(r&&r!=-FDT_ERR_NOTFOUND)return EINVAL;
 	if(!r)bus_hz=configured;
 	if(!bus_hz)return EINVAL;
-	if((r=clk_set_rate(d->se.clock,19200000U))!=0){
-		if(!clk_get_rate(d->se.clock)&&(r==ENOENT||r==ENODEV||r==ENOTSUP))
-			return EPROBE_DEFER;
+	r = clk_set_rate(d->se.clock, 19200000U);
+	if (r)
 		return r;
-	}
 	source=clk_get_rate(d->se.clock);
 	if(!source)return EPROBE_DEFER;
 	if(source==32000000U)table=geni_i2c_32mhz;
