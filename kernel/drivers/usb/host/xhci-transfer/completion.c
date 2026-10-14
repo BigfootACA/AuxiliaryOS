@@ -5,8 +5,71 @@
  */
 
 #include"xhci-transfer.h"
+#include <kernel/core/log.h>
 
 #define XHCI_TRB_TRANSFER_LENGTH 0x1ffffU
+
+static bool xhci_trace_td_trb(const xhci_ring *ring, dma_addr_t dma, xhci_trb *trb)
+{
+	dma_addr_t offset;
+
+	if (!ring || !ring->trbs || dma < ring->dma)
+		return false;
+	offset = dma - ring->dma;
+	if (offset % sizeof(*trb) || offset / sizeof(*trb) >= ring->count)
+		return false;
+	*trb = ring->trbs[offset / sizeof(*trb)];
+	return true;
+}
+
+static void xhci_trace_transfer_failure(xhci_controller *xhci,
+	const xhci_device *xdev, const xhci_ring *ring,
+	uint8_t dci, dma_addr_t first, dma_addr_t last, dma_addr_t expected,
+	const xhci_trb *event, size_t requested, size_t actual, const usb_urb *urb,
+	const char *stage, int wait_error, int validation, bool completed)
+{
+	xhci_trb first_trb = { 0 }, last_trb = { 0 }, pointed_trb = { 0 };
+	dma_addr_t pointer = 0;
+	uint64_t setup = 0;
+	unsigned int trbs;
+	int saved_errno = errno;
+
+	if ((!wait_error && !validation) ||
+	    !xhci_failure_trace_allowed(XHCI_TRACE_ADDRESS))
+		goto out;
+	if (event)
+		pointer = (dma_addr_t)event->parameter_lo | ((dma_addr_t)event->parameter_hi << 32);
+	trbs = xhci_trace_td_trb(ring, first, &first_trb) |
+		(xhci_trace_td_trb(ring, last, &last_trb) << 1);
+	if (event)
+		trbs |= xhci_trace_td_trb(ring, pointer & ~0xfULL, &pointed_trb) << 2;
+	if (urb && urb->type == USB_TRANSFER_CONTROL)
+		memcpy(&setup, &urb->setup_packet, sizeof(urb->setup_packet));
+	log_info("xHCI transfer failure stage=%s wait=%d validation=%d bus=%d"
+		 " slot=%u dci=%u run=%u requested=%zu actual=%zu completed=%u"
+		 " first=%#" FMT_H64 " last=%#" FMT_H64 " expected=%#" FMT_H64
+		 " ring=%#" FMT_H64 " count=%u producer=%u cycle=%u"
+		 " urb=%u endpoint=%#x setup=%#" FMT_H64 " valid=%u"
+		 " event=%#x/%#x/%#x/%#x cc=%u residual=%u trbs=%#x"
+		 " first-raw=%#x/%#x/%#x/%#x last-raw=%#x/%#x/%#x/%#x"
+		 " pointed-raw=%#x/%#x/%#x/%#x",
+		 stage, wait_error, validation, xhci->hcd.bus.busnum,
+		 xdev->slot_id, dci, xhci->running, requested, actual, completed,
+		 first, last, expected, ring ? ring->dma : 0, ring ? ring->count : 0,
+		 ring ? ring->enqueue : 0, ring ? ring->cycle : 0,
+		 urb ? urb->type : 0, urb ? urb->endpoint_address : 0, setup, !!event,
+		 event ? event->parameter_lo : 0, event ? event->parameter_hi : 0,
+		 event ? event->status : 0, event ? event->control : 0,
+		 event ? XHCI_TRB_CC(event->status) : 0,
+		 event ? event->status & 0xffffffU : 0, trbs,
+		 first_trb.parameter_lo, first_trb.parameter_hi,
+		 first_trb.status, first_trb.control,
+		 last_trb.parameter_lo, last_trb.parameter_hi, last_trb.status, last_trb.control,
+		 pointed_trb.parameter_lo, pointed_trb.parameter_hi,
+		 pointed_trb.status, pointed_trb.control);
+out:
+	errno = saved_errno;
+}
 
 static int ring_index(const xhci_ring*ring,dma_addr_t dma,unsigned*index){
 	dma_addr_t offset;
@@ -65,16 +128,27 @@ int xhci_wait_td(
 	if(completed)*completed=false;
 	if(!seen){
 		if(actual)*actual=0;
+		if (r)
+			xhci_trace_transfer_failure(xhci, xdev, ring, dci, first, last,
+						    expected, NULL, requested, 0, urb,
+						    "wait", r, 0, false);
 		return r;
 	}
 	validation=td_event_actual(ring,first,last,&event,requested,&transferred);
 	if(validation!=0){
 		xhci->running=false;
 		if(actual)*actual=0;
+		xhci_trace_transfer_failure(xhci, xdev, ring, dci, first, last,
+					    expected, &event, requested, 0, urb,
+					    "td-validation", r, validation, false);
 		return validation;
 	}
 	if(completed)*completed=true;
 	if(actual)*actual=transferred;
+	if (r)
+		xhci_trace_transfer_failure(xhci, xdev, ring, dci, first, last,
+					    expected, &event, requested, transferred, urb,
+					    "completion", r, 0, true);
 	return r;
 }
 
