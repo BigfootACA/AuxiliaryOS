@@ -11,6 +11,7 @@
 #define TAG "uefi"
 #include"uefi_loader.h"
 #include<libfdt.h>
+#include <kernel/core/boot-trace.h>
 
 static size_t map_calc_mem(efi_boot_mem_map*map){
 	size_t mem=0;
@@ -155,6 +156,7 @@ efi_status efi_main(efi_handle ih,efi_system_table*st){
 	uefi_loader_dump_cfg_tables(st);
 	if(unlikely(!uefi_loader_parse_image(ih,st)))return efi_load_error;
 	if(unlikely(!uefi_loader_proc_fdt(st)))return efi_load_error;
+	boot_trace_init(fdt_phy_address);
 	// optional: a boot with no initramfs falls back to the built in root
 	if(!uefi_loader_load_initrd(st,fdt_phy_address))
 		log_info("no initramfs loaded");

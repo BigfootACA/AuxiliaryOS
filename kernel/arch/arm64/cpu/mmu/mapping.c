@@ -1,6 +1,7 @@
 #define TAG "mmu"
 #include"mmu-private.h"
 #include<arch/arm64/mmu-upper.h>
+#include <kernel/core/boot-trace.h>
 
 static int expand_block(table_desc*desc,uint8_t level){
 	table_desc*item;
@@ -180,6 +181,8 @@ int mmu_unmap_virt(
 
 int mmu_early_init_table(void){
 	int r;
+	uintptr_t trace_base;
+	size_t trace_size;
 	mmu_table*root0,*root1;
 	memory_map_flags flags={.num=MEM_FLAG_RWX};
 	arch_set_boot_status(0x7521);
@@ -205,6 +208,18 @@ int mmu_early_init_table(void){
 	arch_set_boot_status(0x7528);
 	r=mmu_map_virt_to_phy(root1,VIRT_KERNEL_START,start,size,MEM_KERNEL,flags);
 	PANIC_IF(r!=0,"Map virtual kernel failed: %s",strerror(r));
+	if (boot_trace_get_range(&trace_base, &trace_size)) {
+		memory_map_flags trace_flags = {.num = MEM_FLAG_RW};
+
+		r = mmu_map_virt_to_phy(root0, trace_base, trace_base, trace_size,
+				      MEM_MMIO, trace_flags);
+		if (r)
+			return r;
+		r = mmu_map_virt_to_phy(root1, VIRT_MEMORY_START + trace_base,
+				      trace_base, trace_size, MEM_MMIO, trace_flags);
+		if (r)
+			return r;
+	}
 	arch_set_boot_status(0x7529);
 	mmu_linear_table=root0;
 	mmu_virtual_table=root1;

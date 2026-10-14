@@ -25,6 +25,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/kernel.h>
+#include <kernel/core/boot-trace.h>
 #include<kernel/mm/memory.h>
 #include <kernel/mm/inventory.h>
 #include<kernel/core/initdata.h>
@@ -210,6 +211,7 @@ void kernel_main(void){
 
 	// init boot serial devices and flush log buffer
 	boot_serial_init();
+	boot_trace_dump_log();
 
 	// probe uefi runtime
 	efi_runtime_init();
