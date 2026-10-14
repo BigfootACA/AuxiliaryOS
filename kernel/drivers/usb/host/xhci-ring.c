@@ -131,6 +131,9 @@ static bool event_dequeue(xhci_controller*xhci,xhci_trb*event){
 	source=&ring->trbs[ring->dequeue];
 	dma_sync_single_for_cpu(xhci->dev,dma,sizeof(*source),DMA_FROM_DEVICE);
 	if(!!(source->control&XHCI_TRB_CYCLE)!=!!ring->cycle)return false;
+	/* Ownership must precede payload reads, including for coherent DMA. */
+	dma_sync_single_for_cpu(xhci->dev, dma, sizeof(*source), DMA_FROM_DEVICE);
+	__atomic_signal_fence(__ATOMIC_ACQUIRE);
 	*event=*source;
 	if(++ring->dequeue>=ring->count){
 		ring->dequeue=0;
