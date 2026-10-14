@@ -52,13 +52,6 @@ struct gpio_chip_file{
 	struct gpio_v2_line_info_changed events[GPIO_WATCH_EVENTS];
 };
 
-struct gpio_cdev{
-	spinlock lock;
-	gpio_chip*chip;
-	struct gpio_chip_file*opens;
-	int index;
-};
-
 static spinlock gpio_cdev_lock=spinlock_initiator;
 static int gpio_cdev_next_index;
 
@@ -144,6 +137,8 @@ static int gpio_chip_open(file*fo,void*data){
 	struct gpio_chip_file*opened;
 	struct gpio_cdev*cdev=data;
 	if(unlikely(!fo||!cdev))RET(EINVAL);
+	if (!gpiochip_is_ready(cdev->chip))
+		RET(EPROBE_DEFER);
 	opened=zalloc(sizeof(*opened));
 	if(unlikely(!opened))RET(ENOMEM);
 	opened->watched=zalloc(sizeof(bool)*cdev->chip->ngpio);
@@ -154,6 +149,12 @@ static int gpio_chip_open(file*fo,void*data){
 	opened->cdev=cdev;
 	opened->wait=(wait_queue)wait_queue_initiator("gpio-watch");
 	spinlock_lock(&cdev->lock);
+	if (!gpiochip_is_ready(cdev->chip)) {
+		spinlock_unlock(&cdev->lock);
+		free(opened->watched);
+		free(opened);
+		RET(EPROBE_DEFER);
+	}
 	opened->next=cdev->opens;
 	cdev->opens=opened;
 	spinlock_unlock(&cdev->lock);
@@ -199,6 +200,8 @@ static int gpio_chip_ioctl(
 	int r=0;
 	(void)result;
 	if(unlikely(!cdev||!mm))RET(EINVAL);
+	if (!gpiochip_is_ready(cdev->chip))
+		RET(EPROBE_DEFER);
 	switch(action){
 		case GPIO_GET_CHIPINFO_IOCTL:
 			memzero(&chipinfo,sizeof(chipinfo));

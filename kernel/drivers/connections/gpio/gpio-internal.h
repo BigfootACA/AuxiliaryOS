@@ -40,6 +40,9 @@ struct gpio_core_data{
 	spinlock lock;
 	struct gpio_line_state*lines;
 	void*cdev;
+	bool staged;
+	bool publish_requested;
+	bool draining;
 };
 
 struct gpio_line_snapshot{
@@ -59,6 +62,7 @@ struct gpio_line_snapshot{
 extern int gpio_line_snapshot(gpio_chip*chip,unsigned offset,struct gpio_line_snapshot*out);
 extern int gpio_line_set_cdev_config(gpio_chip*chip,unsigned offset,uint64_t flags,uint32_t debounce_us);
 extern struct gpio_core_data*gpio_chip_core(gpio_chip*chip);
+extern bool gpiochip_is_ready(gpio_chip *chip);
 extern int gpio_desc_validate(gpio_desc*desc);
 extern bool gpio_desc_logical_to_physical(gpio_desc*desc,bool value);
 extern int gpio_desc_set_physical(gpio_desc*desc,bool value,bool direction);

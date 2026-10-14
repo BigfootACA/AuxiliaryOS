@@ -65,6 +65,11 @@ struct gpio_chip{
 };
 
 extern int gpiochip_add(gpio_chip*chip);
+/* Prepared chips accept consumers only after publish and generic STARTED. */
+extern int gpiochip_prepare(gpio_chip *chip);
+extern int gpiochip_publish(gpio_chip *chip);
+/* Close new acquisitions; existing descriptors and opens still pin removal. */
+extern int gpiochip_unpublish(gpio_chip *chip);
 extern int gpiochip_remove(gpio_chip*chip);
 extern void*gpiochip_get_data(gpio_chip*chip);
 extern gpio_chip*gpiochip_find_by_device(struct device*dev);

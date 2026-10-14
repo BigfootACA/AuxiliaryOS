@@ -37,17 +37,33 @@ void*gpiochip_get_data(gpio_chip*chip){
 	return chip?chip->driver_data:NULL;
 }
 
+bool gpiochip_is_ready(gpio_chip *chip)
+{
+	struct gpio_core_data *core = gpio_chip_core(chip);
+	device *dev = chip ? chip->dev : NULL;
+
+	if (!chip || !chip->registered || !core)
+		return false;
+	if (!core->staged)
+		return true;
+	return __atomic_load_n(&core->publish_requested, __ATOMIC_ACQUIRE) &&
+		!__atomic_load_n(&core->draining, __ATOMIC_ACQUIRE) && dev &&
+		dev->status == DEVICE_STARTED && !dev->remove_pending &&
+		!dev->unregistering && !dev->remove_running;
+}
+
 static gpio_chip*find_chip_by_device_locked(struct device*dev){
 	gpio_chip*chip;
 	for(chip=gpiochips;chip;chip=chip->next)
-		if(chip->registered&&!chip->of_node_valid&&chip->dev==dev)return chip;
+		if (gpiochip_is_ready(chip) && !chip->of_node_valid && chip->dev == dev)
+			return chip;
 	return NULL;
 }
 
 static gpio_chip*find_chip_by_node_locked(fdt tree,int node){
 	gpio_chip*chip;
 	for(chip=gpiochips;chip;chip=chip->next)if(
-		chip->registered&&chip->of_node_valid&&
+		gpiochip_is_ready(chip) && chip->of_node_valid &&
 		chip->of_fdt==tree&&chip->of_node==node
 	)return chip;
 	return NULL;
@@ -73,7 +89,8 @@ gpio_chip*gpiochip_find_by_device(struct device*dev){
 	return chip;
 }
 
-int gpiochip_add(gpio_chip*chip){
+static int gpiochip_add_common(gpio_chip *chip, bool staged)
+{
 	gpio_chip*it;
 	struct gpio_core_data*core;
 	int r;
@@ -85,6 +102,7 @@ int gpiochip_add(gpio_chip*chip){
 		)
 	)return EINVAL;
 	if(unlikely(!(core=zalloc(sizeof(*core)))))return ENOMEM;
+	core->staged = staged;
 	if(unlikely(!(core->lines=zalloc(sizeof(*core->lines)*chip->ngpio)))){
 		free(core);
 		return ENOMEM;
@@ -129,9 +147,12 @@ int gpiochip_add(gpio_chip*chip){
 	chip->registered=true;
 	spinlock_unlock(&gpio_lock);
 	if(unlikely((r=gpio_cdev_add(chip))!=0))goto rollback;
-	if(unlikely((r=gpiochip_apply_hogs(chip))!=0)){
-		gpio_cdev_remove(chip);
-		goto rollback;
+	if (!staged) {
+		r = gpiochip_apply_hogs(chip);
+		if (unlikely(r)) {
+			gpio_cdev_remove(chip);
+			goto rollback;
+		}
 	}
 	return 0;
 rollback:
@@ -151,6 +172,71 @@ rollback:
 	return r;
 }
 
+int gpiochip_add(gpio_chip *chip)
+{
+	return gpiochip_add_common(chip, false);
+}
+
+int gpiochip_prepare(gpio_chip *chip)
+{
+	fdt tree;
+	int parent, node;
+
+	if (!chip || !chip->dev || !chip->dev->driver ||
+	    device_find_by_id(chip->dev->id) != chip->dev)
+		return EINVAL;
+	tree = chip->of_node_valid ? chip->of_fdt : of_node_get_fdt(&chip->dev->of);
+	parent = chip->of_node_valid ? chip->of_node : chip->dev->of.node;
+	if (chip->of_node_valid && !tree)
+		return EINVAL;
+	if (tree) {
+		if (fdt_check_header(tree) || !fdt_get_name(tree, parent, NULL))
+			return EINVAL;
+		/* Staged providers need managed hog ownership before supporting hogs. */
+		fdt_for_each_subnode(node, tree, parent)
+			if (fdt_getprop(tree, node, "gpio-hog", NULL))
+				return ENOTSUP;
+	}
+	return gpiochip_add_common(chip, true);
+}
+
+int gpiochip_publish(gpio_chip *chip)
+{
+	struct gpio_core_data *core;
+	int r = 0;
+
+	if (!chip || !chip->dev)
+		return EINVAL;
+	spinlock_lock(&gpio_lock);
+	core = gpio_chip_core(chip);
+	if (!chip->registered || !core || !core->staged)
+		r = EINVAL;
+	else if (core->draining || chip->dev->remove_pending ||
+		 chip->dev->unregistering || chip->dev->remove_running ||
+		 (chip->dev->status != DEVICE_PROBING &&
+		  chip->dev->status != DEVICE_STARTED))
+		r = EBUSY;
+	else
+		__atomic_store_n(&core->publish_requested, true, __ATOMIC_RELEASE);
+	spinlock_unlock(&gpio_lock);
+	return r;
+}
+
+int gpiochip_unpublish(gpio_chip *chip)
+{
+	struct gpio_core_data *core;
+	int r = 0;
+
+	spinlock_lock(&gpio_lock);
+	core = gpio_chip_core(chip);
+	if (!chip || !chip->registered || !core || !core->staged)
+		r = EINVAL;
+	else
+		__atomic_store_n(&core->draining, true, __ATOMIC_RELEASE);
+	spinlock_unlock(&gpio_lock);
+	return r;
+}
+
 int gpiochip_remove(gpio_chip*chip){
 	gpio_chip**at;
 	struct gpio_core_data*core;
@@ -163,6 +249,8 @@ int gpiochip_remove(gpio_chip*chip){
 		return ENOENT;
 	}
 	core=gpio_chip_core(chip);
+	if (core->staged)
+		__atomic_store_n(&core->draining, true, __ATOMIC_RELEASE);
 	spinlock_lock(&core->lock);
 	for(i=0;i<chip->ngpio;i++)if(core->lines[i].requested||core->lines[i].users)break;
 	if(i<chip->ngpio){
@@ -189,8 +277,20 @@ int gpiochip_remove(gpio_chip*chip){
 gpio_desc*gpio_to_desc(gpio_chip*chip,unsigned offset,unsigned flags){
 	gpio_desc*desc;
 	struct gpio_core_data*core;
-	if(unlikely(!chip||!chip->registered||offset>=chip->ngpio))EPRET(EINVAL);
+	if (unlikely(!chip || offset >= chip->ngpio))
+		EPRET(EINVAL);
 	if(unlikely(!(desc=zalloc(sizeof(*desc)))))EPRET(ENOMEM);
+	spinlock_lock(&gpio_lock);
+	if (!chip->registered) {
+		spinlock_unlock(&gpio_lock);
+		free(desc);
+		EPRET(EINVAL);
+	}
+	if (!gpiochip_is_ready(chip)) {
+		spinlock_unlock(&gpio_lock);
+		free(desc);
+		EPRET(EPROBE_DEFER);
+	}
 	desc->chip=chip;
 	desc->offset=offset;
 	desc->flags=flags;
@@ -198,6 +298,7 @@ gpio_desc*gpio_to_desc(gpio_chip*chip,unsigned offset,unsigned flags){
 	spinlock_lock(&core->lock);
 	core->lines[offset].users++;
 	spinlock_unlock(&core->lock);
+	spinlock_unlock(&gpio_lock);
 	errno=0;
 	return desc;
 }
@@ -332,6 +433,8 @@ static int gpiod_request_common(gpio_desc*desc,const char*label,bool notify_even
 	bool first=false;
 	int r=0;
 	if(unlikely(!desc||!desc->chip||!(core=gpio_chip_core(desc->chip))))return EINVAL;
+	if (!gpiochip_is_ready(desc->chip))
+		return EPROBE_DEFER;
 	spinlock_lock(&core->lock);
 	line=&core->lines[desc->offset];
 	if(desc->owns_request)r=EALREADY;
