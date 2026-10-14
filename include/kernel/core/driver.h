@@ -99,6 +99,8 @@ union device_feature{
 		bool console:1;
 		bool logger:1;
 		bool early:1;
+		/* Resource real addresses are already CPU physical addresses. */
+		bool physical_resources:1;
 		#endif
 	};
 };
@@ -226,6 +228,8 @@ extern int device_mem_remove_locked(device*dev,uintptr_t base);
 #if defined(HAVE_of_node)
 extern int device_fill_of_node(device*dev,of_node*info);
 extern int device_fill_of_node_locked(device*dev,of_node*info);
+extern int device_fill_of_node_physical(device *dev, of_node *info);
+extern int device_fill_of_node_physical_locked(device *dev, of_node *info);
 extern int device_fill_of_node_with_parent(device*dev,of_node*info,int parent_node);
 extern int device_fill_of_node_with_parent_locked(device*dev,of_node*info,int parent_node);
 #endif

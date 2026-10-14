@@ -73,8 +73,11 @@ device_mem*device_mem_add_locked(device*dev,uintptr_t base,uintn_t length){
 	for(start=&dev->res;*start;start=&(*start)->next);
 	if(unlikely(!(mem=zalloc(sizeof(device_mem)))))EPRET(ENOMEM);
 	mem->next=NULL,mem->base=base,mem->real=base,mem->length=length;
-	if(dev->driver->features.translatable&&(bus=device_find_bus_locked(dev)))
-		bus_call_translate_locked(bus,mem->real,&mem->base);
+	if (!dev->features.physical_resources && dev->driver->features.translatable) {
+		bus = device_find_bus_locked(dev);
+		if (bus)
+			bus_call_translate_locked(bus, mem->real, &mem->base);
+	}
 	if(mm_phy_is_initialized()){
 		int r=mm_add_device_mem_locked(dev,mem);
 		if(r!=0&&r!=EEXIST)dev_warn(dev,"add device memory failed: %s",strerror(r));

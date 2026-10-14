@@ -120,6 +120,46 @@ spinlock_lock_func(
 	(dev,node),&dev->lock,dev&&dev->driver,SETERR(EINVAL)
 )
 
+int device_fill_of_node_physical_locked(device *dev, of_node *node)
+{
+	uint64_t base, length;
+	int r, count;
+
+	if (!dev || !dev->driver || !of_node_get_fdt(node))
+		return SETERR(EINVAL);
+	if (dev->res)
+		return SETERR(EBUSY);
+	memcpy(&dev->of, node, sizeof(*node));
+	if (!dev->id[0])
+		device_fill_name(dev);
+	dev->features.physical_resources = true;
+	if (!dev->driver->features.mmio)
+		RET(0);
+	/* Validate every translation before creating MMIO mappings. */
+	for (count = 0; of_get_reg(node, count, NULL, NULL); count++) {
+		r = of_address_to_resource(node, count, &base, &length);
+		if (r)
+			return SETERR(r);
+		if (!length || base >= PHY_ADDR_MAX || length > PHY_ADDR_MAX - base)
+			return SETERR(EINVAL);
+		if (base > UINTPTR_MAX || length > UINTN_MAX ||
+		    length > UINTPTR_MAX - base)
+			return SETERR(EOVERFLOW);
+	}
+	for (int i = 0; i < count; i++) {
+		r = of_address_to_resource(node, i, &base, &length);
+		if (r)
+			return SETERR(r);
+		if (!device_mem_add_locked(dev, base, length))
+			return SETERR(errno ?: ENOMEM);
+	}
+	RET(0);
+}
+spinlock_lock_func(
+	device_fill_of_node_physical, int, (device *dev, of_node *node),
+	(dev, node), &dev->lock, dev && dev->driver, SETERR(EINVAL)
+)
+
 int device_fill_of_node_with_parent_locked(device*dev,of_node*node,int parent_node){
 	size_t i;
 	uint64_t base=0,len=0;

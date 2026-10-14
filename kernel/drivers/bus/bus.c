@@ -65,6 +65,8 @@ void device_retranslate_locked(device*dev){
 	memory_map_flags flags={.num=MEM_FLAG_RW};
 	if(unlikely(!dev||!dev->driver))return;
 	if(!dev->driver->features.translatable)return;
+	if (dev->features.physical_resources)
+		return;
 	if(unlikely(!(bus=device_find_bus_locked(dev))))return;
 	if(likely((mem=dev->res)))do{
 		uint64_t phys=0,virt;
