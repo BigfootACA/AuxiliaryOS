@@ -11,16 +11,16 @@ struct mm_pinned_region{
 };
 
 static mm_pinned_region*allocate_range(const mm_page_range_request*request,bool compact){
+	mm_page_range*range;
+	if(compact)range=mm_page_range_alloc_compact(request);
+	else range=mm_page_range_alloc(request);
+	if(!range)return NULL;
 	mm_pinned_region*region=mm_slab_alloc_flags(sizeof(*region),0);
-	if(!region)return NULL;
-	memzero(region,sizeof(*region));
-	if(compact)region->range=mm_page_range_alloc_compact(request);
-	else region->range=mm_page_range_alloc(request);
-	if(!region->range){
-		mm_slab_free(region);
-		return NULL;
+	if(!region){
+		mm_page_range_unref(range);
+		EPRET(ENOMEM);
 	}
-	region->refs=1;
+	*region=(mm_pinned_region){.refs=1,.range=range};
 	memzero(mm_pinned_data(region),mm_pinned_size(region));
 	return region;
 }

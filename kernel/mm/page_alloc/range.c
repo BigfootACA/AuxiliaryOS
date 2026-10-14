@@ -123,6 +123,48 @@ static void acquire_range(uintn_t first,size_t pages){
 	mm_inventory_write_end();
 }
 
+static void release_range(uintn_t first,size_t pages){
+	struct page_fault_report report={0};
+	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);
+	spinlock_lock(&refcount_lock);
+	for(size_t index=0;index<pages;index++){
+		page*p=mm_pfn_to_page_any(first+index);
+		if(p&&p->flags==(PAGE_FLAG_HEAD|PAGE_FLAG_RANGE)&&p->refcount==1&&!p->user_mappings&&!p->owner_mm)continue;
+		report.what="lost physical range ownership or retained a user mapping at release";
+		report.phys=(first+index)<<PAGE_SIZE_BITS;
+		break;
+	}
+	spinlock_unlock(&refcount_lock);
+	if(!report.what){
+		mm_inventory_write_begin();
+		uintn_t cursor=first;
+		size_t remaining=pages;
+		while(remaining){
+			unsigned order=chunk_order(cursor,remaining);
+			mm_page_free_block_locked(mm_pfn_to_page_any(cursor),order);
+			cursor+=UL(1)<<order;
+			remaining-=UL(1)<<order;
+		}
+		free_pages_count+=pages;
+		mm_inventory_write_end();
+	}
+	spinlock_unlock_irqrestore(&page_lock,irq_flags);
+	if(report.what)page_report_panic(&report);
+}
+
+static mm_page_range*publish_range(uintn_t first,size_t pages){
+	/* The token's slab may grow from the same buddy lists. Claim the caller's
+	 * physical run before allocating that metadata, then unwind a failed token
+	 * allocation through exactly the ordinary last-reference release path. */
+	mm_page_range*range=mm_slab_alloc_flags(sizeof(*range),0);
+	if(!range){
+		release_range(first,pages);
+		EPRET(ENOMEM);
+	}
+	*range=(mm_page_range){.start=first,.pages=pages,.refs=1};
+	return range;
+}
+
 mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
 	if(!request||!request->pages||request->pages>SIZE_MAX/PAGE_SIZE||request->minimum>request->maximum)EPRET(EINVAL);
 	if(!request->alignment_pages||(request->alignment_pages&(request->alignment_pages-1)))EPRET(EINVAL);
@@ -132,8 +174,6 @@ mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
 	if(request->maximum%PAGE_SIZE!=PAGE_SIZE-1)end--;
 	if(request->policy==MM_PAGE_RANGE_EXACT&&(request->minimum%PAGE_SIZE||(first&(request->alignment_pages-1))))EPRET(EINVAL);
 	if(first>=end||request->pages>end-first)EPRET(EINVAL);
-	mm_page_range*range=mm_slab_alloc_flags(sizeof(*range),0);
-	if(!range)return NULL;
 	struct page_fault_report report={0};
 	uintn_t selected=0,irq_flags=spinlock_lock_irqsave(&page_lock);
 	bool found=free_pages_count>=request->pages&&free_pages_count-request->pages>=page_watermarks.min;
@@ -141,24 +181,18 @@ mm_page_range*mm_page_range_alloc(const mm_page_range_request*request){
 	if(found)acquire_range(selected,request->pages);
 	spinlock_unlock_irqrestore(&page_lock,irq_flags);
 	if(!found){
-		mm_slab_free(range);
 		if(report.what)page_report_panic(&report);
 		EPRET(ENOMEM);
 	}
-	*range=(mm_page_range){.start=selected,.pages=request->pages,.refs=1};
-	return range;
+	return publish_range(selected,request->pages);
 }
 
 mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
 	if(!request||request->policy!=MM_PAGE_RANGE_EXACT)EPRET(EINVAL);
 	mm_page_range*range=mm_page_range_alloc(request);
 	if(range||errno==EINVAL)return range;
-	if(!(range=mm_slab_alloc_flags(sizeof(*range),0)))EPRET(ENOMEM);
 	uintn_t first=request->minimum>>PAGE_SIZE_BITS;
-	if(!mm_page_compact_range_candidate(first,request->pages)){
-		mm_slab_free(range);
-		EPRET(EBUSY);
-	}
+	if(!mm_page_compact_range_candidate(first,request->pages))EPRET(EBUSY);
 	int error=mm_compact_migrate_range(first,request->pages);
 	struct page_fault_report report={0};
 	uintn_t flags=spinlock_lock_irqsave(&page_lock);
@@ -177,12 +211,10 @@ mm_page_range*mm_page_range_alloc_compact(const mm_page_range_request*request){
 	}
 	spinlock_unlock_irqrestore(&page_lock,flags);
 	if(!found){
-		mm_slab_free(range);
 		if(report.what)page_report_panic(&report);
 		EPRET(error?:EBUSY);
 	}
-	*range=(mm_page_range){.start=first,.pages=request->pages,.refs=1};
-	return range;
+	return publish_range(first,request->pages);
 }
 
 mm_page_range*mm_page_range_ref(mm_page_range*range){
@@ -196,32 +228,7 @@ mm_page_range*mm_page_range_ref(mm_page_range*range){
 
 void mm_page_range_unref(mm_page_range*range){
 	if(!range||__atomic_sub_fetch(&range->refs,1,__ATOMIC_ACQ_REL))return;
-	struct page_fault_report report={0};
-	uintn_t irq_flags=spinlock_lock_irqsave(&page_lock);
-	spinlock_lock(&refcount_lock);
-	for(size_t index=0;index<range->pages;index++){
-		page*p=mm_pfn_to_page_any(range->start+index);
-		if(p&&p->flags==(PAGE_FLAG_HEAD|PAGE_FLAG_RANGE)&&p->refcount==1&&!p->user_mappings&&!p->owner_mm)continue;
-		report.what="lost physical range ownership or retained a user mapping at release";
-		report.phys=(range->start+index)<<PAGE_SIZE_BITS;
-		break;
-	}
-	spinlock_unlock(&refcount_lock);
-	if(!report.what){
-		mm_inventory_write_begin();
-		uintn_t cursor=range->start;
-		size_t remaining=range->pages;
-		while(remaining){
-			unsigned order=chunk_order(cursor,remaining);
-			mm_page_free_block_locked(mm_pfn_to_page_any(cursor),order);
-			cursor+=UL(1)<<order;
-			remaining-=UL(1)<<order;
-		}
-		free_pages_count+=range->pages;
-		mm_inventory_write_end();
-	}
-	spinlock_unlock_irqrestore(&page_lock,irq_flags);
-	if(report.what)page_report_panic(&report);
+	release_range(range->start,range->pages);
 	mm_slab_free(range);
 }
 

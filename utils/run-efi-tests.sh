@@ -93,6 +93,7 @@ summary_pattern+='|ARM64 virtual PMU self test done:|EFI ARM64 PMU self test don
 summary_pattern+='|pinned range self test done:'
 summary_pattern+='|pinned cache self test done:'
 summary_pattern+='|EFI arena self test done:'
+summary_pattern+='|EFI address metadata self test done:'
 summary_pattern+='|EFI native alias self test done:'
 summary_pattern+='|FAT read cache self test done:'
 summary_pattern+='|driver removal self test done:'
@@ -429,6 +430,7 @@ run_case(){
 	grep -aq 'EFI isolated virtual PMU counter and controls passed' "$log"
 	grep -aEq 'pinned range self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI arena self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI address metadata self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI large allocation and memory services passed' "$log"
 	grep -aEq 'FAT read cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$log"
@@ -495,7 +497,7 @@ selectors+=',efi-alias'
 selectors+=',arm64-thread-cpu,efi-arm64-exceptions'
 selectors+=',arm64-virtual-pmu,efi-arm64-pmu'
 selectors+=',pinned-range,pinned-cache'
-selectors+=',efi-arena'
+selectors+=',efi-arena,efi-address-metadata'
 selectors+=',fat-read-cache'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
@@ -675,6 +677,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI isolated virtual PMU counter and controls passed' "$LOGDIR/uefi.log"
 	grep -aEq 'pinned range self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI arena self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI address metadata self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI large allocation and memory services passed' "$LOGDIR/uefi.log"
 	grep -aEq 'FAT read cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$LOGDIR/uefi.log"

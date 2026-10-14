@@ -36,6 +36,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-arm64-exceptions-selftest
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-arm64-pmu-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-retained-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-retained-binding-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-address-metadata-selftest.c.o
 endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-callback-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-protocol-open-selftest.c.o

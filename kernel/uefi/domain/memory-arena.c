@@ -79,21 +79,22 @@ efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,
 			request.policy=MM_PAGE_RANGE_LAST;
 		}
 	}
-	efi_memory_arena*arena=mm_slab_alloc_flags(sizeof(*arena),0);
-	if(!arena)return EFI_OUT_OF_RESOURCES;
-	memzero(arena,sizeof(*arena));
 	/* Claim the physical run before allocating record pages, so bookkeeping
-	 * cannot consume a page inside the caller's exact target. */
-	if(allocation==allocate_address)arena->memory=mm_pinned_alloc_range_compact(&request);
-	else arena->memory=mm_pinned_alloc_range(&request);
-	if(!arena->memory&&request.pages!=pages){
+	 * and the arena object cannot consume the caller's exact target. */
+	mm_pinned_region*memory;
+	if(allocation==allocate_address)memory=mm_pinned_alloc_range_compact(&request);
+	else memory=mm_pinned_alloc_range(&request);
+	if(!memory&&request.pages!=pages){
 		request.pages=pages;
-		arena->memory=mm_pinned_alloc_range(&request);
+		memory=mm_pinned_alloc_range(&request);
 	}
-	if(!arena->memory){
-		destroy_arena(arena);
-		return allocation==allocate_address?EFI_NOT_FOUND:EFI_OUT_OF_RESOURCES;
+	if(!memory)return allocation==allocate_address?EFI_NOT_FOUND:EFI_OUT_OF_RESOURCES;
+	efi_memory_arena*arena=mm_slab_alloc_flags(sizeof(*arena),0);
+	if(!arena){
+		mm_pinned_unref(memory);
+		return EFI_OUT_OF_RESOURCES;
 	}
+	*arena=(efi_memory_arena){.memory=memory};
 	arena->pages=arena->free_pages=mm_pinned_size(arena->memory)/PAGE_SIZE;
 	arena->chunk_count=arena->pages/EFI_ARENA_RECORDS_PER_CHUNK+!!(arena->pages%EFI_ARENA_RECORDS_PER_CHUNK);
 	if(arena->chunk_count>SIZE_MAX/sizeof(*arena->chunks))goto fail;
