@@ -1,0 +1,102 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"boot-fdt.h"
+#include<libfdt.h>
+#include<stdlib.h>
+#include<string.h>
+#include<errno.h>
+#include<limits.h>
+
+static uint64_t chosen_address(const void*tree,int chosen,const char*name){
+	int length;
+	const void*data=fdt_getprop(tree,chosen,name,&length);
+	if(!data)return 0;
+	if(length==4){
+		fdt32_t value;
+		memcpy(&value,data,sizeof(value));
+		return fdt32_to_cpu(value);
+	}
+	if(length==8){
+		fdt64_t value;
+		memcpy(&value,data,sizeof(value));
+		return fdt64_to_cpu(value);
+	}
+	return 0;
+}
+
+static int remove_old_reservations(void*tree,uint64_t old_tree,size_t tree_size,uint64_t initrd,uint64_t end){
+	int count=fdt_num_mem_rsv(tree);
+	if(count<0)return EINVAL;
+	for(int index=count-1;index>=0;index--){
+		uint64_t base,size;
+		if(fdt_get_mem_rsv(tree,index,&base,&size))return EINVAL;
+		bool source=old_tree!=UINT64_MAX&&base==old_tree&&size==tree_size;
+		bool old_initrd=initrd&&end>initrd&&base==initrd&&
+			(size==end-initrd||(end-initrd<=UINT64_MAX-4095&&size==((end-initrd+4095)&~UINT64_C(4095))));
+		if((source||old_initrd)&&fdt_del_mem_rsv(tree,index))return EINVAL;
+	}
+	return 0;
+}
+
+int boot_fdt_native_copy(
+	const void*source,size_t source_size,uint64_t source_physical,
+	uint64_t initrd,size_t initrd_size,const char*commandline,void**out,size_t*out_size
+){
+	if(!source||!out||!out_size||source_size<sizeof(struct fdt_header))return EINVAL;
+	*out=NULL;
+	*out_size=0;
+	if(fdt_check_full(source,source_size))return EINVAL;
+	size_t tree_size=fdt_totalsize(source);
+	size_t arguments=commandline?strnlen(commandline,BOOT_FDT_MAX_SIZE):0;
+	if(tree_size>BOOT_FDT_MAX_SIZE-4096||arguments>BOOT_FDT_MAX_SIZE-4096-tree_size)return E2BIG;
+	if(initrd_size&&(!initrd||initrd>UINT64_MAX-initrd_size))return EOVERFLOW;
+	size_t capacity=tree_size+arguments+4096;
+	void*tree=malloc(capacity);
+	if(!tree)return ENOMEM;
+	int error=EINVAL;
+	if(fdt_open_into(source,tree,(int)capacity))goto fail;
+	int chosen=fdt_path_offset(tree,"/chosen");
+	if(chosen==-FDT_ERR_NOTFOUND)chosen=fdt_add_subnode(tree,0,"chosen");
+	if(chosen<0)goto fail;
+	uint64_t old_initrd=chosen_address(tree,chosen,"linux,initrd-start");
+	uint64_t old_end=chosen_address(tree,chosen,"linux,initrd-end");
+	if((error=remove_old_reservations(tree,source_physical,tree_size,old_initrd,old_end)))goto fail;
+	static const char*const stale[]={
+		"linux,initrd-start","linux,initrd-end","linux,uefi-system-table","linux,uefi-mmap-start","linux,uefi-mmap-size",
+		"linux,uefi-mmap-desc-size","linux,uefi-mmap-desc-ver","kaslr-seed","rng-seed","linux,elfcorehdr",
+		"linux,usable-memory-range","linux,ima-kexec-buffer","linux,kexec-dm-crypt-keys","bootargs",
+	};
+	for(size_t index=0;index<sizeof(stale)/sizeof(stale[0]);index++){
+		int result=fdt_delprop(tree,chosen,stale[index]);
+		if(result&&result!=-FDT_ERR_NOTFOUND)goto invalid;
+	}
+	if(commandline&&fdt_setprop_string(tree,chosen,"bootargs",commandline))goto invalid;
+	if(initrd_size){
+		if(fdt_setprop_u64(tree,chosen,"linux,initrd-start",initrd)||fdt_setprop_u64(tree,chosen,"linux,initrd-end",initrd+initrd_size))goto invalid;
+		if(fdt_add_mem_rsv(tree,initrd,initrd_size))goto invalid;
+	}
+	if(fdt_pack(tree))goto invalid;
+	*out_size=fdt_totalsize(tree);
+	*out=tree;
+	return 0;
+invalid:
+	error=EINVAL;
+fail:
+	free(tree);
+	return error;
+}
+
+int boot_fdt_native_initrd(void*tree,uint64_t address,size_t size){
+	if(!tree||!address||!size||address>UINT64_MAX-size)return EINVAL;
+	if(fdt_check_full(tree,fdt_totalsize(tree)))return EINVAL;
+	int chosen=fdt_path_offset(tree,"/chosen"),count=fdt_num_mem_rsv(tree);
+	if(chosen<0||count<=0)return EINVAL;
+	uint64_t previous=chosen_address(tree,chosen,"linux,initrd-start");
+	uint64_t end=chosen_address(tree,chosen,"linux,initrd-end"),reserved,reserved_size;
+	if(!previous||end<=previous||end-previous!=size)return EINVAL;
+	if(fdt_get_mem_rsv(tree,count-1,&reserved,&reserved_size)||reserved!=previous||reserved_size!=size)return EINVAL;
+	if(fdt_setprop_inplace_u64(tree,chosen,"linux,initrd-start",address))return EINVAL;
+	if(fdt_setprop_inplace_u64(tree,chosen,"linux,initrd-end",address+size))return EINVAL;
+	if(fdt_del_mem_rsv(tree,count-1)||fdt_add_mem_rsv(tree,address,size)||fdt_pack(tree))return EINVAL;
+	return 0;
+}

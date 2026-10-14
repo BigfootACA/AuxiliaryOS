@@ -1,4 +1,5 @@
 target-libs-libfdt += $(O)/libs/libfdt/fdt_strerror.c.o
+target-flags-libs-libfdt += -fPIC
 target-libs-libfdt += $(O)/libs/libfdt/fdt_overlay.c.o
 target-libs-libfdt += $(O)/libs/libfdt/fdt_rw.c.o
 target-libs-libfdt += $(O)/libs/libfdt/fdt_addresses.c.o

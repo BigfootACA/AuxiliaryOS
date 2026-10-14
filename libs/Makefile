@@ -1,6 +1,7 @@
 include $(TOPDIR)/libs/berkeley-softfloat-3/Makefile
 include $(TOPDIR)/libs/optimized-routines/Makefile
 include $(TOPDIR)/libs/libfdt/Makefile
+include $(TOPDIR)/libs/boot-fdt/Makefile
 include $(TOPDIR)/libs/stb/Makefile
 include $(TOPDIR)/libs/image/Makefile
 include $(TOPDIR)/libs/mbedtls/Makefile
