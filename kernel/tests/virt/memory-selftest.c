@@ -40,8 +40,10 @@ static void lifetime_test(void){
 	check(!virt_memory_set_slot(memory,0,&slot),"publish offset-backed read-only RAM");
 	first=virt_memory_acquire(memory);
 	check(virt_memory_view_ipa_bits(first)==32&&virt_memory_view_generation(first)==2,"snapshot has its actual address width and generation");
-	check(!virt_memory_translate(first,slot.address+7,23,VIRT_MEMORY_READ,&physical)&&physical==base+PAGE_SIZE+7,
-		"translate exact byte offsets using owned physical backing");
+	check(
+		!virt_memory_translate(first,slot.address+7,23,VIRT_MEMORY_READ,&physical)&&physical==base+PAGE_SIZE+7,
+		"translate exact byte offsets using owned physical backing"
+	);
 	check(virt_memory_translate(first,slot.address,1,VIRT_MEMORY_WRITE,&physical)==EACCES,"read-only RAM rejects write access");
 	check(virt_memory_translate(first,slot.address,1,VIRT_MEMORY_EXECUTE,&physical)==EACCES,"data RAM rejects execute access");
 	check(virt_memory_translate(first,slot.address+slot.size-1,2,VIRT_MEMORY_READ,&physical)==EFAULT,"translation cannot cross a slot end");
@@ -88,15 +90,19 @@ static void lifetime_test(void){
 	check(!virt_memory_set_slot(memory,0,&slot),"replace a slot with a new physical view and rights");
 	second=virt_memory_acquire(memory);
 	check(!virt_memory_translate(second,slot.address,1,slot.access,&physical)&&physical==base,"replacement resolves to the new backing offset");
-	check(!virt_memory_translate(first,slot.address,1,VIRT_MEMORY_READ,&physical)&&physical==base+PAGE_SIZE,
-		"previous snapshot retains its old physical mapping after replacement");
+	check(
+		!virt_memory_translate(first,slot.address,1,VIRT_MEMORY_READ,&physical)&&physical==base+PAGE_SIZE,
+		"previous snapshot retains its old physical mapping after replacement"
+	);
 	check(virt_memory_translate(first,slot.address,1,VIRT_MEMORY_WRITE,&physical)==EACCES,"previous snapshot retains its old rights");
 	slot.address=(UINT64_C(1)<<32)-PAGE_SIZE;
 	slot.size=PAGE_SIZE;
 	check(!virt_memory_set_slot(memory,VIRT_MEMORY_SLOT_COUNT-1,&slot),"highest numbered slot may occupy the final IPA page");
 	third=virt_memory_acquire(memory);
-	check(!virt_memory_translate(third,(UINT64_C(1)<<32)-1,1,VIRT_MEMORY_READ,&physical)&&physical==base+PAGE_SIZE-1,
-		"the final IPA byte translates without truncation");
+	check(
+		!virt_memory_translate(third,(UINT64_C(1)<<32)-1,1,VIRT_MEMORY_READ,&physical)&&physical==base+PAGE_SIZE-1,
+		"the final IPA byte translates without truncation"
+	);
 	virt_memory_view_unref(third);
 	third=NULL;
 	check(!virt_memory_remove_slot(memory,0),"remove an active slot atomically");
@@ -109,8 +115,10 @@ static void lifetime_test(void){
 	virt_memory_unref(virt_memory_ref(memory));
 	virt_memory_unref(memory);
 	memory=NULL;
-	check(!virt_memory_translate(second,0x100000,1,VIRT_MEMORY_WRITE,&physical)&&physical==base,
-		"retained snapshot survives memory-owner and creator-backing destruction");
+	check(
+		!virt_memory_translate(second,0x100000,1,VIRT_MEMORY_WRITE,&physical)&&physical==base,
+		"retained snapshot survives memory-owner and creator-backing destruction"
+	);
 	check(page_ref_read(phys_to_page(base))>0,"a retained snapshot keeps its physical pages allocated");
 done:
 	virt_memory_view_unref(third);
@@ -175,8 +183,10 @@ static void concurrent_test(void){
 		check(!task_join(children[i],&result)&&!result&&workers[i].committed==32,"concurrent writer completes and joins");
 	}
 	final=virt_memory_acquire(memory);
-	check(virt_memory_view_generation(final)==1+workers[0].committed+workers[1].committed,
-		"publication generation accounts for every committed update without lost writes");
+	check(
+		virt_memory_view_generation(final)==1+workers[0].committed+workers[1].committed,
+		"publication generation accounts for every committed update without lost writes"
+	);
 	for(unsigned i=0;i<ARRAY_SIZE(children);i++)if(children[i]){
 		virt_memory_slot slot;
 		check(!virt_memory_view_slot(final,i,&slot)&&slot.offset==PAGE_SIZE,"both final slots survive competing publication");

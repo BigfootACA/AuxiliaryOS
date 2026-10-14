@@ -2,6 +2,7 @@ target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/vectors.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-init.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-state.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-stage2.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/exception.c.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/udisasm.c.o

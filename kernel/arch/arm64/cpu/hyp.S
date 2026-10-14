@@ -167,6 +167,7 @@ hyp_call_table:
 	b hyp_proc_call_jump_light
 	b hyp_proc_call_info
 	b hyp_proc_call_tlbi_all
+	b hyp_proc_call_stage2_at
 DECL_ASM_END(hyp_call_table)
 
 /* x0 = hyp_context*. */
