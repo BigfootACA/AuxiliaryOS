@@ -18,6 +18,9 @@
 #include<kernel/storage/scsi.h>
 #include"scsi-internal.h"
 
+#define SCSI_ROM_MAJOR 11U
+#define SCSI_MINOR_STRIDE (BLOCK_LEGACY_PARTITIONS + 1U)
+
 static spinlock disk_lock=spinlock_initiator;
 static unsigned next_disk;
 static unsigned next_rom;
@@ -139,21 +142,28 @@ static const block_device_operations scsi_disk_ops={
 };
 
 int scsi_disk_add(scsi_device*d){
-	unsigned index;
+	unsigned int index, *next_index;
 	uint64_t ratio;
 	if(unlikely(!d||(d->type!=SCSI_TYPE_DISK&&d->type!=SCSI_TYPE_ROM)||
 		!d->logical_blocks||!d->sector_size||d->sector_size%BLOCK_SECTOR_SIZE))RET(EINVAL);
+	if (d->disk.registered || d->disk.registry_registered)
+		RET(EEXIST);
 	ratio=d->sector_size/BLOCK_SECTOR_SIZE;
 	if(unlikely(d->logical_blocks>UINT64_MAX/ratio))RET(EOVERFLOW);
 	spinlock_lock(&disk_lock);
-	if(d->type==SCSI_TYPE_ROM)index=next_rom++;
-	else index=next_disk++;
+	next_index = d->type == SCSI_TYPE_ROM ? &next_rom : &next_disk;
+	if (unlikely(*next_index >= 26U + 26U * 26U)) {
+		spinlock_unlock(&disk_lock);
+		RET(ENOSPC);
+	}
+	index = (*next_index)++;
 	spinlock_unlock(&disk_lock);
-	if(unlikely(index>=26+26*26||index>UINT_MAX/16))RET(ENOSPC);
 	blk_queue_init(&d->queue);
 	d->queue.crypto_profile=d->host?d->host->crypto_profile:NULL;
 	if(d->type==SCSI_TYPE_ROM)rom_name(d->disk.name,sizeof(d->disk.name),index);
 	else disk_name(d->disk.name,sizeof(d->disk.name),index);
+	d->disk.dev = makedev(d->type == SCSI_TYPE_ROM ? SCSI_ROM_MAJOR : SCSI_DISK_MAJOR,
+			      index * SCSI_MINOR_STRIDE);
 	d->disk.capacity=d->logical_blocks*ratio;
 	d->disk.logical_block_size=d->sector_size;
 	d->disk.read_only=d->type==SCSI_TYPE_ROM||d->write_protected;

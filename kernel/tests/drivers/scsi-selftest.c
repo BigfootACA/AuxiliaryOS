@@ -17,6 +17,8 @@
 #include<kernel/core/log.h>
 #include<kernel/storage/scsi.h>
 #include"../../drivers/storage/scsi/scsi-internal.h"
+#include"../../drivers/storage/block/block-partition-private.h"
+#include<kernel/fs/devtmpfs.h>
 
 #define TEST_BLOCKS 32
 struct scsi_test_backend{
@@ -81,6 +83,143 @@ static const scsi_host_template test_template={
 	.queuecommand=test_queue,
 };
 
+struct scsi_identity_backend {
+	unsigned int id;
+	unsigned int last_lun;
+	uint64_t last_lba;
+};
+
+static int scsi_identity_queue(scsi_command *cmd)
+{
+	struct scsi_identity_backend *state = cmd->device->host->hostdata;
+
+	if (cmd->direction != SCSI_DATA_FROM_DEVICE)
+		RET(ENOTSUP);
+	if (cmd->cdb[0] == SCSI_OP_READ_10)
+		state->last_lba = scsi_get_be32(cmd->cdb + 2);
+	else if (cmd->cdb[0] == SCSI_OP_READ_16)
+		state->last_lba = scsi_get_be64(cmd->cdb + 2);
+	else
+		RET(ENOTSUP);
+	state->last_lun = cmd->device->lun;
+	memset(cmd->data, state->id + state->last_lun + state->last_lba, cmd->data_len);
+	cmd->resid = 0;
+	return 0;
+}
+
+static const scsi_host_template identity_template = {
+	.name = "synthetic-scsi-identity",
+	.queuecommand = scsi_identity_queue,
+};
+
+static int scsi_identity_read(gendisk *disk, off_t offset, uint64_t lba)
+{
+	scsi_device *device = disk->private;
+	struct scsi_identity_backend *state = device->host->hostdata;
+	file node = { .type = FILE_BLOCK, .rdev = disk->dev, .flags = FILE_READ };
+	uint8_t data[BLOCK_SECTOR_SIZE];
+	size_t received = 0;
+	int r;
+
+	state->last_lun = UINT_MAX;
+	state->last_lba = UINT64_MAX;
+	r = devfs_bind(&node);
+	if (r)
+		return r;
+	if (node.private != disk) {
+		r = EIO;
+	} else {
+		node.pos = offset;
+		r = node.ops->read(&node, data, sizeof(data), &received);
+		if (!r && (received != sizeof(data) || state->last_lun != device->lun ||
+			   state->last_lba != lba ||
+			   data[0] != (uint8_t)(state->id + device->lun + lba)))
+			r = EIO;
+	}
+	if (node.ops->close(&node) && !r)
+		r = EIO;
+	return r;
+}
+
+static void scsi_test_identity(unsigned int *passed, unsigned int *failed)
+{
+	static scsi_host hosts[2];
+	static scsi_device units[3];
+	static struct scsi_identity_backend states[2];
+	static const unsigned int partitions[] = { 0, 15, 69 };
+	static const sector_t starts[] = { 8, 16, 32 };
+	unsigned int added = 0;
+	dev_t saved_dev;
+	char saved_name[sizeof(units[0].disk.name)];
+	#define identity_check(c, w) do { \
+		if (c) { \
+			(*passed)++; \
+		} else { \
+			(*failed)++; \
+			log_error("FAIL: %s", w); \
+		} \
+	} while (0)
+
+	memzero(hosts, sizeof(hosts));
+	memzero(units, sizeof(units));
+	memzero(states, sizeof(states));
+	for (unsigned int i = 0; i < ARRAY_SIZE(hosts); i++) {
+		states[i].id = 0x20 + i * 0x10;
+		hosts[i].hostdata = &states[i];
+		hosts[i].template = &identity_template;
+		hosts[i].online = true;
+		hosts[i].max_sectors = 8;
+		mutex_init(&hosts[i].lock, "scsi-identity");
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(units); i++) {
+		units[i].host = &hosts[i != 0];
+		units[i].lun = i == 2;
+		units[i].type = i == 2 ? SCSI_TYPE_ROM : SCSI_TYPE_DISK;
+		units[i].online = true;
+		units[i].logical_blocks = 128;
+		units[i].sector_size = BLOCK_SECTOR_SIZE;
+		if (scsi_disk_add(&units[i])) {
+			identity_check(false, "publish synthetic disks on distinct SCSI hosts");
+			goto cleanup;
+		}
+		added++;
+		identity_check(scsi_identity_read(&units[i].disk, 0, 0) == 0,
+			       "bind a SCSI node to its own host and LUN before reading");
+	}
+	identity_check(units[0].disk.dev != units[1].disk.dev &&
+		       units[0].disk.dev != units[2].disk.dev &&
+		       units[1].disk.dev != units[2].disk.dev,
+		       "keep disk and ROM identities distinct across SCSI hosts");
+	saved_dev = units[0].disk.dev;
+	memcpy(saved_name, units[0].disk.name, sizeof(saved_name));
+	identity_check(scsi_disk_add(&units[0]) == EEXIST && units[0].disk.dev == saved_dev &&
+		       !strcmp(units[0].disk.name, saved_name),
+		       "preserve a published SCSI identity on duplicate registration");
+	units[0].disk.dev = saved_dev;
+	memcpy(units[0].disk.name, saved_name, sizeof(saved_name));
+	for (unsigned int i = 0; i < 2; i++) {
+		for (unsigned int j = 0; j < ARRAY_SIZE(partitions); j++) {
+			gendisk *partition;
+			int r;
+
+			r = blk_partition_add(&units[i].disk, partitions[j], starts[j],
+					      16, NULL, NULL);
+			identity_check(!r, "publish legacy and extended SCSI partitions");
+			if (!r) {
+				partition = units[i].disk.partitions[partitions[j]];
+				identity_check(scsi_identity_read(partition, BLOCK_SECTOR_SIZE,
+							 starts[j] + 1) == 0,
+					       "route each partition through its own disk and start offset");
+			}
+		}
+	}
+cleanup:
+	while (added)
+		identity_check(scsi_disk_remove(&units[--added]) == 0,
+			       "unpublish synthetic SCSI identities and partitions");
+	#undef identity_check
+}
+
 static int scsi_selftest(void){
 	static bool ran;
 	static int result;
@@ -128,6 +267,7 @@ static int scsi_selftest(void){
 	scsi_device_put(d),d=NULL;
 	check(scsi_remove_host(h)==0&&!h->registered&&!h->devices,"remove host and unpublish discovered disks");
 	scsi_host_free(h),h=NULL;
+	scsi_test_identity(&passed, &failed);
 done:
 	if(h){
 		(void)scsi_remove_host(h);
