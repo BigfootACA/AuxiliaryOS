@@ -37,7 +37,8 @@ machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel kvm 
 	-nic none -display none -monitor none -no-reboot)
 machine+=(-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-gpu-pci,xres=320,yres=240)
 for mode in forward overlap;do
-	case_dir="$LOGDIR/smp$cpus-$mode"
+for attributes in original normalized;do
+	case_dir="$LOGDIR/smp$cpus-$mode-$attributes"
 	mkdir -p "$case_dir"
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
@@ -45,11 +46,25 @@ for mode in forward overlap;do
 	if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then debugger+=(-S);fi
 	commandline='loglevel=6 driver_selftest=kexec,kexec-physical kexec_physical_test kernel_only_test'
 	if [ "$mode" = overlap ];then commandline+=' kexec_physical_overlap';fi
-	result=0
-	timeout 90 "$QEMU" "${machine[@]}" "${debugger[@]}" \
+	if [ "$attributes" = normalized ];then commandline+=' kexec_runtime_map_normalized';fi
+	"$QEMU" "${machine[@]}" "${debugger[@]}" -daemonize -pidfile "$case_dir/qemu.pid" \
 		-dtb "$case_dir/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
-		-append "$commandline" -serial "file:$case_dir/serial.log" >"$case_dir/qemu.log" 2>&1 || result=$?
-	if [ "$result" != 0 ]||grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
+		-append "$commandline" -serial "file:$case_dir/serial.log" >"$case_dir/qemu.log" 2>&1
+	vm_pid="$(<"$case_dir/qemu.pid")"
+	deadline=$((SECONDS+90))
+	while kill -0 "$vm_pid" 2>/dev/null;do
+		if grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
+			tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
+			printf 'FAIL: same VM retained, PID=%s\n' "$vm_pid"
+			exit 1
+		fi
+		if [ "$SECONDS" -ge "$deadline" ];then
+			printf 'INCOMPLETE: observation ended; same VM retained, PID=%s\n' "$vm_pid"
+			exit 2
+		fi
+		sleep 0.1
+	done
+	if grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
 		tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
 		exit 1
 	fi
@@ -61,6 +76,7 @@ for mode in forward overlap;do
 	grep -aq 'RX code and independent virtual mappings verified' "$case_dir/serial.log"
 	grep -aq 'notification/hook/cached stub verified' "$case_dir/serial.log"
 	grep -aq 'production RS activation verified' "$case_dir/serial.log"
+	grep -aq 'cacheability rejection verified' "$case_dir/serial.log"
 	grep -aq 'platform reset and IRQ retirement verified' "$case_dir/serial.log"
 	if [ "$GIC_VERSION" = 3 ];then
 		grep -aEq 'stopped [1-9][0-9]* ITS engines and [1-9][0-9]* LPI redistributors' "$case_dir/serial.log"
@@ -69,7 +85,8 @@ for mode in forward overlap;do
 		grep -aq 'confirmed 2 device shutdown participants stopped' "$case_dir/serial.log"
 	fi
 	test "$(grep -ac 'bound to virtio-pci' "$case_dir/serial.log")" = 3
-	printf 'PASS: KVM physical EL1 continuation, %s vCPUs and %s relocation\n' "$cpus" "$mode"
+	printf 'PASS: KVM physical EL1 continuation, %s vCPUs, %s relocation, %s runtime attributes\n' "$cpus" "$mode" "$attributes"
 	grep -aE 'kexec core self test done:|KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
+done
 done
 done
