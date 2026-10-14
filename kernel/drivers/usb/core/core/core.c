@@ -9,6 +9,7 @@
  */
 
 #include"core-registration.h"
+#include<kernel/core/device-handoff.h>
 
 spinlock usb_lock=spinlock_initiator;
 usb_hcd*hcds;
@@ -63,7 +64,7 @@ unsigned usb_configuration_match_score(usb_device*udev){
 	return score;
 }
 
-int usb_bind_interface(usb_interface*interface){
+static int usb_bind_interface_impl(usb_interface*interface){
 	const usb_device_id*id=NULL;
 	usb_device*udev;
 	usb_driver*driver;
@@ -103,6 +104,14 @@ int usb_bind_interface(usb_interface*interface){
 		interface->driver=NULL,interface->id=NULL,interface->data=NULL;
 	spinlock_unlock(&usb_lock);
 	usb_put_device(udev);
+	return r;
+}
+
+int usb_bind_interface(usb_interface*interface){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_bind_interface_impl(interface);
+	device_handoff_mutation_end();
 	return r;
 }
 
@@ -334,7 +343,7 @@ usb_device*usb_get_device_by_devt(dev_t dev){
 	return found;
 }
 
-int usb_register_device(usb_device*udev){
+static int usb_register_device_impl(usb_device*udev){
 	usb_device*it,**at;
 	unsigned n;
 	int r;
@@ -403,4 +412,12 @@ int usb_register_device(usb_device*udev){
 	for(n=0;n<udev->num_interfaces;n++)usb_bind_interface(&udev->interfaces[n]);
 	usb_put_device(udev);
 	return 0;
+}
+
+int usb_register_device(usb_device*udev){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_register_device_impl(udev);
+	device_handoff_mutation_end();
+	return r;
 }

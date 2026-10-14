@@ -5,6 +5,7 @@
  */
 
 #include"core-registration.h"
+#include<kernel/core/device-handoff.h>
 
 static usb_callback_guard*callback_guards;
 
@@ -67,8 +68,9 @@ bool usb_callback_conflicts_device(usb_device*udev){
 
 int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe){
 	task*owner=task_current();
-	int r=0;
 	if(unlikely(!udev))RET(EINVAL);
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
 	spinlock_lock(&usb_lock);
 	if((!udev->registered&&!udev->enumerating)||udev->unregistering)r=ENODEV;
 	else if(udev->num_interfaces>USB_MAX_INTERFACES||(udev->num_interfaces&&!udev->interfaces))r=EINVAL;
@@ -90,6 +92,7 @@ int usb_device_begin_configuration(usb_device*udev,usb_interface*owned_probe){
 		udev->configuring=true;
 	}
 	spinlock_unlock(&usb_lock);
+	if(r)device_handoff_mutation_end();
 	return r;
 }
 
@@ -137,4 +140,5 @@ void usb_device_end_configuration(usb_device*udev){
 	udev->configuring=false;
 	udev->configuration_owner=NULL;
 	spinlock_unlock(&usb_lock);
+	device_handoff_mutation_end();
 }

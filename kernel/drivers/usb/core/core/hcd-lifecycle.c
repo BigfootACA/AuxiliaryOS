@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"core-registration.h"
 #include<kernel/task/handoff.h>
+#include<kernel/core/device-handoff.h>
 
 static bool usb_hcd_scan_owned_by_current(usb_hcd*hcd){
 	return hcd&&__atomic_load_n(&hcd->scan_owner,__ATOMIC_ACQUIRE)==task_current()&&mutex_is_locked(&hcd->scan_lock);
@@ -140,14 +141,16 @@ void usb_hcd_release_urb(usb_hcd*hcd,usb_device*udev){
 }
 
 int usb_hcd_begin_enumeration(usb_hcd*hcd){
-	int r=0;
 	if(unlikely(!hcd))RET(EINVAL);
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
 	spinlock_lock(&usb_lock);
 	if(!hcd->bus.registered||!hcd->started||__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE))r=ENODEV;
 	else if(hcd->handoff_closed)r=EBUSY;
 	else if(hcd->enumerators==UINT_MAX)r=EOVERFLOW;
 	else hcd->enumerators++;
 	spinlock_unlock(&usb_lock);
+	if(r)device_handoff_mutation_end();
 	return r;
 }
 
@@ -163,9 +166,10 @@ void usb_hcd_end_enumeration(usb_hcd*hcd){
 	if(!hcd->enumerators&&__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE))wake=true;
 	spinlock_unlock(&usb_lock);
 	if(wake)usb_hcd_notify_event(hcd,false);
+	device_handoff_mutation_end();
 }
 
-int usb_register_hcd(usb_hcd*hcd){
+static int usb_register_hcd_impl(usb_hcd*hcd){
 	usb_hcd*it,**at;
 	int busnum,r;
 	if(unlikely(!hcd||!hcd->bus.name[0]||!hcd->ops||!hcd->ops->submit_urb))RET(EINVAL);
@@ -230,6 +234,14 @@ poll_fail:
 	return r;
 }
 
+int usb_register_hcd(usb_hcd*hcd){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_register_hcd_impl(hcd);
+	device_handoff_mutation_end();
+	return r;
+}
+
 static int usb_scan_hcd_locked(usb_hcd*hcd){
 	int r;
 	if(unlikely(!hcd->bus.registered||!hcd->started||__atomic_load_n(&hcd->stopping,__ATOMIC_ACQUIRE)))r=ENODEV;
@@ -273,7 +285,7 @@ int usb_rescan_parent_hcd(device*dev){
 	return r;
 }
 
-int usb_unregister_hcd(usb_hcd*hcd){
+static int usb_unregister_hcd_impl(usb_hcd*hcd){
 	usb_hcd**at;
 	usb_device*udev,*child;
 	usb_urb*active;
@@ -364,5 +376,13 @@ done:
 		if(poll_stopped&&!hcd->poll_task&&(restart=usb_hcd_start_poller(hcd))!=0)r=restart;
 	}
 	usb_hcd_scan_unlock(hcd);
+	return r;
+}
+
+int usb_unregister_hcd(usb_hcd*hcd){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_unregister_hcd_impl(hcd);
+	device_handoff_mutation_end();
 	return r;
 }

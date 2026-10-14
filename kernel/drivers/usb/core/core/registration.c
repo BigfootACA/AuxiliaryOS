@@ -1,4 +1,5 @@
 #include"core-registration.h"
+#include<kernel/core/device-handoff.h>
 
 static int usb_get_child_device(usb_device*parent,usb_device**out){
 	usb_device*child;
@@ -60,7 +61,7 @@ static void usb_wait_for_device_submitters(usb_device*udev){
 	}
 }
 
-int usb_unregister_device(usb_device*udev){
+static int usb_unregister_device_impl(usb_device*udev){
 	usb_device**at;
 	void*claim_owners[USB_MAX_INTERFACES]={0};
 	unsigned n;
@@ -144,6 +145,14 @@ int usb_unregister_device(usb_device*udev){
 	return 0;
 }
 
+int usb_unregister_device(usb_device*udev){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_unregister_device_impl(udev);
+	device_handoff_mutation_end();
+	return r;
+}
+
 static bool usb_interface_probe_candidate(usb_interface*interface){
 	usb_device*udev=interface?interface->udev:NULL;
 	if(!interface||!interface->registered||!udev||!udev->registered)return false;
@@ -216,7 +225,7 @@ static int usb_reserve_driver_probes(usb_driver*driver,usb_interface***out,size_
 	return r;
 }
 
-int usb_register_driver(usb_driver*driver){
+static int usb_register_driver_impl(usb_driver*driver){
 	usb_driver*it;
 	usb_interface**snapshot=NULL;
 	size_t count=0;
@@ -256,7 +265,15 @@ int usb_register_driver(usb_driver*driver){
 	return 0;
 }
 
-int usb_unregister_driver(usb_driver*driver){
+int usb_register_driver(usb_driver*driver){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_register_driver_impl(driver);
+	device_handoff_mutation_end();
+	return r;
+}
+
+static int usb_unregister_driver_impl(usb_driver*driver){
 	usb_driver**at;
 	usb_interface*interface;
 	int r=0;
@@ -333,4 +350,12 @@ int usb_unregister_driver(usb_driver*driver){
 	spinlock_unlock(&usb_lock);
 	if(r)return r;
 	return 0;
+}
+
+int usb_unregister_driver(usb_driver*driver){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_unregister_driver_impl(driver);
+	device_handoff_mutation_end();
+	return r;
 }

@@ -1,4 +1,5 @@
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/host.c.o
+target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/handoff-lifecycle.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/gadget.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/composite-functions.c.o
 target-kernel-tests-drivers-usb-selftest += $(O)/kernel/tests/drivers/usb-selftest/adb-protocol.c.o

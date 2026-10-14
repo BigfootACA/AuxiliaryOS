@@ -18,6 +18,7 @@
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/usb/usb.h>
 #include"usb-internal.h"
 
@@ -77,7 +78,7 @@ static int usb_find_raw_configuration(usb_device*udev,uint8_t value,const uint8_
 	RET(EINVAL);
 }
 
-int usb_set_configuration(usb_device*udev,uint8_t configuration){
+static int usb_set_configuration_impl(usb_device*udev,uint8_t configuration){
 	usb_device replacement={0};
 	const uint8_t*raw=NULL;
 	size_t length=0;
@@ -122,6 +123,14 @@ int usb_set_configuration(usb_device*udev,uint8_t configuration){
 	usb_device_end_configuration(udev);
 	if(disconnected&&udev->registered&&(r||configuration))for(unsigned i=0;i<udev->num_interfaces;i++)
 		(void)usb_bind_interface(&udev->interfaces[i]);
+	return r;
+}
+
+int usb_set_configuration(usb_device*udev,uint8_t configuration){
+	int r=device_handoff_mutation_begin();
+	if(r)return SETERR(r);
+	r=usb_set_configuration_impl(udev,configuration);
+	device_handoff_mutation_end();
 	return r;
 }
 
