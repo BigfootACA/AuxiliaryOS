@@ -100,6 +100,10 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 	bool attached;
 	int detach,r;
 	spinlock_lock(&pci_lock);
+	if (!dev || dev->removed) {
+		spinlock_unlock(&pci_lock);
+		return ENODEV;
+	}
 	if (dev->bus && dev->bus->domain && dev->bus->domain->host &&
 	    dev->bus->domain->host->registering) {
 		spinlock_unlock(&pci_lock);
@@ -142,7 +146,8 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 static void pci_bind_device_impl(pci_dev*dev){
 	pci_driver*drv;
 	int r;
-	if(unlikely(!dev||dev->driver))return;
+	if (unlikely(!dev || dev->removed || dev->driver))
+		return;
 	for(drv=drivers;drv;drv=drv->next){
 		r=pci_probe_driver(dev,drv,true);
 		if(r==0)return;
