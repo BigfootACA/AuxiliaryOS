@@ -93,6 +93,7 @@ summary_pattern+='|ARM64 thread CPU self test done:|EFI ARM64 exceptions self te
 summary_pattern+='|ARM64 virtual PMU self test done:|EFI ARM64 PMU self test done:'
 summary_pattern+='|pinned range self test done:'
 summary_pattern+='|pinned cache self test done:'
+summary_pattern+='|virt memory self test done:|ARM64 Stage-2 self test done:'
 summary_pattern+='|EFI arena self test done:'
 summary_pattern+='|EFI address metadata self test done:'
 summary_pattern+='|EFI conventional memory self test done:'
@@ -398,6 +399,8 @@ run_case(){
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'pinned cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'virt memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'ARM64 Stage-2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI path protocol self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -550,6 +553,7 @@ selectors+=',efi-alias'
 selectors+=',arm64-thread-cpu,efi-arm64-exceptions'
 selectors+=',arm64-virtual-pmu,efi-arm64-pmu'
 selectors+=',pinned-range,pinned-cache'
+selectors+=',virt-memory,virt-stage2'
 selectors+=',efi-arena,efi-address-metadata,efi-conventional'
 selectors+=',fat-read-cache'
 selectors+=',driver-remove'

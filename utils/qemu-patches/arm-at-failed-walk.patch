@@ -1,0 +1,32 @@
+From: Peter Maydell <peter.maydell@linaro.org>
+Subject: [PATCH] target/arm: do_ats_write(): avoid assertion when ptw failed
+
+Backport of QEMU commit 84771c64a5ae0f28d4bacc3f85a1f852a70c6edc to
+v10.2.0 (whose get_phys_addr_for_at returns true on failure).
+
+GetPhysAddrResult fields are only valid on a successful page-table walk.
+An expected Stage-2 permission fault can leave cacheattrs in Stage-2 format;
+asserting on that invalid result aborts the host emulator before it reports
+the guest's PAR fault. Preserve the assertion on successful translations.
+
+Upstream: https://gitlab.com/qemu-project/qemu/-/commit/84771c64a5ae0f28d4bacc3f85a1f852a70c6edc
+Resolves: https://gitlab.com/qemu-project/qemu/-/work_items/3328
+Message-Id: 20260331092305.2062580-1-peter.maydell@linaro.org
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+Reviewed-by: Philippe Mathieu-Daudé <philmd@linaro.org>
+Reviewed-by: Richard Henderson <richard.henderson@linaro.org>
+
+diff --git a/target/arm/tcg/cpregs-at.c b/target/arm/tcg/cpregs-at.c
+--- a/target/arm/tcg/cpregs-at.c
++++ b/target/arm/tcg/cpregs-at.c
+@@ -37,7 +37,8 @@ static uint64_t do_ats_write(CPUARMState *env, uint64_t value,
+      * ATS operations only do S1 or S1+S2 translations, so we never
+      * have to deal with the ARMCacheAttrs format for S2 only.
++     * (Note that res fields are only valid on ptw success.)
+      */
+-    assert(!res.cacheattrs.is_s2_format);
++    assert(ret || !res.cacheattrs.is_s2_format);
+-
++
+     if (ret) {
+         /*
