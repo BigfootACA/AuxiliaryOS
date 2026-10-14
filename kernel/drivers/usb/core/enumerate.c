@@ -20,12 +20,47 @@
 #include<string.h>
 #include<list.h>
 #include<kernel/core/kernel.h>
+#include <kernel/core/boot-trace.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/core/driver.h>
 #include<kernel/usb/usb.h>
 #include"usb-internal.h"
+
+#define USB_ENUM_TRACE_LIMIT 16U
+
+static unsigned int usb_enum_trace_count;
+
+static void usb_trace_enumeration(usb_device *udev, const char *stage, int error,
+				  size_t actual, size_t expected, unsigned int index,
+				  const usb_config_descriptor *config)
+{
+	uintptr_t trace_base;
+	size_t trace_size;
+	int saved_errno = errno;
+
+	if (!boot_trace_get_range(&trace_base, &trace_size))
+		goto out;
+	if (__atomic_fetch_add(&usb_enum_trace_count, 1U, __ATOMIC_RELAXED) >=
+	    USB_ENUM_TRACE_LIMIT)
+		goto out;
+	log_info("USB enum trace bus=%d parent=%u port=%u address=%u speed=%u"
+		 " stage=%s error=%d actual=%zu expected=%zu index=%u"
+		 " length=%u type=%u ep0=%u configs=%u"
+		 " cfg-length=%u cfg-type=%u cfg-total=%u interfaces=%u value=%u",
+		 udev->bus->busnum, udev->parent ? udev->parent->address : 0,
+		 udev->port, udev->address, udev->speed, stage, error, actual,
+		 expected, index, udev->descriptor.bLength,
+		 udev->descriptor.bDescriptorType, udev->descriptor.bMaxPacketSize0,
+		 udev->descriptor.bNumConfigurations, config ? config->bLength : 0,
+		 config ? config->bDescriptorType : 0,
+		 config ? usb_get_le16(&config->wTotalLength) : 0,
+		 config ? config->bNumInterfaces : 0,
+		 config ? config->bConfigurationValue : 0);
+out:
+	errno = saved_errno;
+}
 
 static bool valid_ep0_size(usb_speed speed,uint8_t size){
 	if(speed==USB_SPEED_LOW)return size==8;
@@ -46,19 +81,38 @@ static int reset_port_device(usb_hcd*hcd,usb_device*udev){
 }
 
 static int fetch_device_descriptor(usb_device*udev){
-	size_t actual;
+	size_t actual = 0;
 	int r;
 	memzero(&udev->descriptor,sizeof(udev->descriptor));
 	r=usb_get_descriptor(udev,USB_DT_DEVICE,0,&udev->descriptor,8,&actual);
-	if(r)return r;
-	if(actual!=8||udev->descriptor.bLength<sizeof(udev->descriptor))return EPROTO;
-	if(udev->descriptor.bDescriptorType!=USB_DT_DEVICE||!valid_ep0_size(udev->speed,udev->descriptor.bMaxPacketSize0))return EPROTO;
+	if (r) {
+		usb_trace_enumeration(udev, "device-8-transfer", r, actual, 8, 0, NULL);
+		return r;
+	}
+	if (actual != 8 || udev->descriptor.bLength < sizeof(udev->descriptor)) {
+		usb_trace_enumeration(udev, "device-8-length", EPROTO, actual, 8, 0, NULL);
+		return EPROTO;
+	}
+	if (udev->descriptor.bDescriptorType != USB_DT_DEVICE ||
+	    !valid_ep0_size(udev->speed, udev->descriptor.bMaxPacketSize0)) {
+		usb_trace_enumeration(udev, "device-8-fields", EPROTO, actual, 8, 0, NULL);
+		return EPROTO;
+	}
+	actual = 0;
 	r=usb_get_descriptor(udev,USB_DT_DEVICE,0,&udev->descriptor,sizeof(udev->descriptor),&actual);
-	if(r)return r;
+	if (r) {
+		usb_trace_enumeration(udev, "device-full-transfer", r, actual,
+				      sizeof(udev->descriptor), 0, NULL);
+		return r;
+	}
 	if(
 		actual!=sizeof(udev->descriptor)||udev->descriptor.bLength<sizeof(udev->descriptor)||
 		udev->descriptor.bDescriptorType!=USB_DT_DEVICE||!udev->descriptor.bNumConfigurations
-	)return EPROTO;
+	){
+		usb_trace_enumeration(udev, "device-full-fields", EPROTO, actual,
+				      sizeof(udev->descriptor), 0, NULL);
+		return EPROTO;
+	}
 	return 0;
 }
 
@@ -125,10 +179,15 @@ static int fetch_bos_descriptor(usb_device*udev){
 static int fetch_configurations(usb_device*udev){
 	usb_config_descriptor header;
 	uint8_t*raw=NULL,*grown;
-	size_t actual,total,length=0;
+	size_t actual = 0, total = 0, length = 0, expected = 0;
+	const char *stage = "config-header";
+	unsigned int index;
 	int r=0;
-	for(unsigned index=0;index<udev->descriptor.bNumConfigurations;index++){
+	for (index = 0; index < udev->descriptor.bNumConfigurations; index++) {
 		memzero(&header,sizeof(header));
+		stage = "config-header";
+		actual = 0;
+		expected = sizeof(header);
 		r=usb_get_descriptor(udev,USB_DT_CONFIG,(uint8_t)index,&header,sizeof(header),&actual);
 		if(r)goto fail;
 		if(actual!=sizeof(header)||header.bLength<sizeof(header)||header.bDescriptorType!=USB_DT_CONFIG){
@@ -146,18 +205,23 @@ static int fetch_configurations(usb_device*udev){
 			goto fail;
 		}
 		raw=grown;
+		stage = "config-body";
+		actual = 0;
+		expected = total;
 		r=usb_get_descriptor(udev,USB_DT_CONFIG,(uint8_t)index,raw+length,total,&actual);
 		if(r)goto fail;
 		if(actual!=total){
 			r=EPROTO;
 			goto fail;
 		}
+		stage = "config-parse";
 		if(!index&&(r=usb_parse_configuration(udev,raw,total))!=0)goto fail;
 		length+=total;
 	}
 	udev->raw_configurations=raw,udev->raw_configurations_length=length;
 	return 0;
 	fail:
+	usb_trace_enumeration(udev, stage, r, actual, expected, index, &header);
 	free(raw);
 	return r;
 }
@@ -166,6 +230,8 @@ int usb_enumerate_device(usb_hcd*hcd,usb_device*parent,unsigned port,usb_speed s
 	usb_device*udev=NULL;
 	uint8_t configuration;
 	int lock_result,r;
+	const char *stage = "reset-device";
+	bool observed = false;
 	if(out)*out=NULL;
 	if(unlikely(!hcd||!out||!port))RET(EINVAL);
 	if(parent&&unlikely(parent->bus!=&hcd->bus||!usb_device_is_registered(parent)))RET(ENODEV);
@@ -179,16 +245,25 @@ int usb_enumerate_device(usb_hcd*hcd,usb_device*parent,unsigned port,usb_speed s
 		goto done;
 	}
 	if((r=reset_port_device(hcd,udev))!=0)goto fail;
+	stage = "device-descriptor";
 	if((r=fetch_device_descriptor(udev))!=0)goto fail;
+	stage = "set-address";
 	if((r=assign_address(udev))!=0)goto fail;
+	stage = "bos";
 	if((r=fetch_bos_descriptor(udev))!=0)goto fail_reset;
+	stage = "configurations";
 	if((r=fetch_configurations(udev))!=0)goto fail_reset;
+	stage = "choose-configuration";
 	if((r=usb_choose_configuration(udev,&configuration))!=0)goto fail_reset;
+	stage = "set-configuration";
 	if((r=usb_set_configuration(udev,configuration))!=0)
 		goto fail_reset;
 	/* Interface probes may enumerate a downstream hub recursively. */
 	mutex_unlock(&hcd->bus.enum_lock);
+	stage = "publish";
 	if((r=usb_register_device(udev))!=0){
+		usb_trace_enumeration(udev, stage, r, 0, 0, 0, NULL);
+		observed = true;
 		lock_result=mutex_lock(&hcd->bus.enum_lock);
 		if(lock_result){
 			usb_free_device(udev);
@@ -201,9 +276,14 @@ int usb_enumerate_device(usb_hcd*hcd,usb_device*parent,unsigned port,usb_speed s
 	usb_hcd_end_enumeration(hcd);
 	return 0;
 	fail_reset:
+	if (!observed)
+		usb_trace_enumeration(udev, stage, r, 0, 0, 0, NULL);
+	observed = true;
 	if(udev->configuration_value)usb_set_configuration(udev,0);
 	reset_port_device(hcd,udev);
 	fail:
+	if (!observed)
+		usb_trace_enumeration(udev, stage, r, 0, 0, 0, NULL);
 	usb_free_device(udev);
 	done:
 	mutex_unlock(&hcd->bus.enum_lock);

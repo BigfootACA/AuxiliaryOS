@@ -29,6 +29,7 @@
 #include<kernel/task/sync.h>
 #include<platform.h>
 #include"hcd-platform.h"
+#include <kernel/core/boot-trace.h>
 
 void usb_hcd_delay_ms(unsigned milliseconds){
 	if(timer_is_initialized()){
@@ -152,7 +153,9 @@ static void release_clocks(usb_hcd_resources*r){
 	r->clocks=NULL;
 }
 
-void usb_hcd_resources_release(usb_hcd_resources*r){
+static void usb_hcd_resources_release_record(usb_hcd_resources *r,
+					     int *reset_error)
+{
 	int err;
 	if(!r)return;
 	if(r->vbus_enabled&&r->vbus){
@@ -166,7 +169,9 @@ void usb_hcd_resources_release(usb_hcd_resources*r){
 	}
 	release_phys(r);
 	if(r->reset_deasserted){
-		reset_control_assert(r->reset);
+		err = reset_control_assert(r->reset);
+		if (reset_error)
+			*reset_error = err;
 		r->reset_deasserted=false;
 	}
 	if(r->reset){
@@ -178,6 +183,11 @@ void usb_hcd_resources_release(usb_hcd_resources*r){
 	r->mode=PHY_MODE_INVALID;
 	r->submode=PHY_USB_ORIENTATION_UNKNOWN;
 	r->mode_set=false;
+}
+
+void usb_hcd_resources_release(usb_hcd_resources *r)
+{
+	usb_hcd_resources_release_record(r, NULL);
 }
 
 int usb_hcd_resources_set_vbus(usb_hcd_resources*r,bool enable){
@@ -239,6 +249,8 @@ int usb_hcd_resources_prepare_mode_ext(
 	int clock_slots;
 	int legacy_phy_slots;
 	int err=0;
+	const char *stage = "legacy-phy-count";
+	int resource_index = -1;
 	if(unlikely(!dev||!r||(phy_name_count&&!phy_names)||mode<PHY_MODE_USB_HOST||mode>PHY_MODE_USB_OTG))RET(EINVAL);
 	memzero(r,sizeof(*r));
 	r->dev=dev;
@@ -250,6 +262,7 @@ int usb_hcd_resources_prepare_mode_ext(
 			goto fail;
 		}
 	}
+	stage = "clock-count";
 	clock_slots=of_count_phandle_with_args(&dev->of,"clocks","#clock-cells");
 	if(clock_slots<0){
 		if(clock_slots==-ENOENT||clock_slots==-ENODEV)clock_slots=0;
@@ -258,19 +271,24 @@ int usb_hcd_resources_prepare_mode_ext(
 			goto fail;
 		}
 	}
+	stage = "array-size";
 	if((size_t)clock_slots>SIZE_MAX/sizeof(*r->clocks)||phy_name_count>SIZE_MAX/sizeof(*r->phys)){
 		err=EOVERFLOW;
 		goto fail;
 	}
+	stage = "clock-array";
 	if(clock_slots&&unlikely(!(r->clocks=zalloc((size_t)clock_slots*sizeof(*r->clocks))))){
 		err=ENOMEM;
 		goto fail;
 	}
+	stage = "phy-array";
 	if(phy_name_count&&unlikely(!(r->phys=zalloc((size_t)phy_name_count*sizeof(*r->phys))))){
 		err=ENOMEM;
 		goto fail;
 	}
 	for(int i=0;i<clock_slots;i++){
+		resource_index = i;
+		stage = "clock-get";
 		dev_verbose(dev,"USB clock %d acquire begin",i);
 		clk*clock=clk_get_index(dev,i);
 		if(!clock){
@@ -282,6 +300,7 @@ int usb_hcd_resources_prepare_mode_ext(
 			goto fail;
 		}
 		dev_verbose(dev,"USB clock %d (%s) enable begin",i,clock->hw->name?:"unnamed");
+		stage = "clock-enable";
 		if((err=clk_prepare_enable(clock))!=0){
 			clk_put(clock);
 			goto fail;
@@ -289,13 +308,17 @@ int usb_hcd_resources_prepare_mode_ext(
 		r->clocks[r->clock_count++]=clock;
 		dev_verbose(dev,"USB clock %d (%s) enable complete",i,clock->hw->name?:"unnamed");
 	}
+	resource_index = -1;
+	stage = "reset-get";
 	r->reset=reset_control_get_optional(dev,NULL);
 	if(!r->reset&&errno){
 		err=errno;
 		goto fail;
 	}
+	stage = "reset-deassert";
 	if(r->reset&&(err=reset_control_deassert(r->reset))!=0)goto fail;
 	r->reset_deasserted=r->reset!=NULL;
+	stage = "vbus-get";
 	r->vbus=regulator_get_optional(dev,"vbus");
 	if(!r->vbus&&errno){
 		if(errno==ENODEV)errno=0;
@@ -305,10 +328,13 @@ int usb_hcd_resources_prepare_mode_ext(
 		}
 	}
 	for(unsigned i=0;i<phy_name_count;i++){
+		resource_index = (int)i;
+		stage = "phy-get";
 		dev_verbose(dev,"USB PHY %u (%s) acquire begin",i,phy_names[i]);
 		phy*lane=phy_get_optional(dev,phy_names[i]);
 		if(!lane&&!errno&&i<(unsigned)legacy_phy_slots){
 			dev_verbose(dev,"USB PHY %u (%s) legacy acquire begin",i,phy_names[i]);
+			stage = "legacy-phy-get";
 			lane=phy_get_fixed(dev,"usb-phy",i,0);
 		}
 		if(!lane){
@@ -321,18 +347,21 @@ int usb_hcd_resources_prepare_mode_ext(
 		}
 		dev_verbose(dev,"USB PHY %u (%s) acquire complete",i,phy_names[i]);
 		dev_verbose(dev,"USB PHY %u (%s) set mode begin",i,phy_names[i]);
+		stage = "phy-mode";
 		if((err=phy_set_mode(lane,mode,submode))!=0){
 			phy_put(lane);
 			goto fail;
 		}
 		dev_verbose(dev,"USB PHY %u (%s) set mode complete",i,phy_names[i]);
 		dev_verbose(dev,"USB PHY %u (%s) init begin",i,phy_names[i]);
+		stage = "phy-init";
 		if((err=phy_init(lane))!=0){
 			phy_put(lane);
 			goto fail;
 		}
 		dev_verbose(dev,"USB PHY %u (%s) init complete",i,phy_names[i]);
 		dev_verbose(dev,"USB PHY %u (%s) power on begin",i,phy_names[i]);
+		stage = "phy-power";
 		if((err=phy_power_on(lane))!=0){
 			phy_exit(lane);
 			phy_put(lane);
@@ -344,11 +373,28 @@ int usb_hcd_resources_prepare_mode_ext(
 	r->mode=mode;
 	r->submode=submode;
 	r->mode_set=true;
+	resource_index = -1;
+	stage = "vbus-enable";
 	if(enable_vbus&&r->vbus&&(err=usb_hcd_resources_set_vbus(r,true))!=0)
 		goto fail;
 	return 0;
 fail:
-	usb_hcd_resources_release(r);
+	{
+		uintptr_t trace_base;
+		size_t trace_size;
+		unsigned int clocks = r->clock_count, phys = r->phy_count;
+		bool reset = r->reset != NULL, deasserted = r->reset_deasserted;
+		bool vbus = r->vbus != NULL, enabled = r->vbus_enabled;
+		int reset_error = 0;
+		bool report = boot_trace_get_range(&trace_base, &trace_size);
+
+		usb_hcd_resources_release_record(r, report ? &reset_error : NULL);
+		if (report)
+			dev_warn(dev,
+				 "USB prepare %s index %d failed %d; cleanup clocks %u phys %u reset %u deasserted %u VBUS %u enabled %u; reset assert attempted %u result %d",
+				 stage, resource_index, err ? err : EIO, clocks, phys,
+				 reset, deasserted, vbus, enabled, deasserted, reset_error);
+	}
 	return err?:EIO;
 }
 

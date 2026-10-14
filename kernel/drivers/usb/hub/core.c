@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include <kernel/core/boot-trace.h>
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/usb/usb.h>
@@ -41,6 +42,26 @@ typedef struct usb_hub{
 	bool poll_ready;
 }usb_hub;
 
+static void hub_trace_port(usb_hub *hub, unsigned int port, const char *stage,
+			   int error, size_t actual, bool status_valid,
+			   uint16_t status, uint16_t change, usb_speed speed)
+{
+	usb_device *udev = hub->interface->udev;
+	uintptr_t trace_base;
+	size_t trace_size;
+	int saved_errno = errno;
+
+	/* Capture the initial scan; background retries must not flood the log. */
+	if (__atomic_load_n(&hub->poll_ready, __ATOMIC_ACQUIRE))
+		return;
+	if (boot_trace_get_range(&trace_base, &trace_size))
+		log_info("USB hub trace bus=%d hub=%u port=%u stage=%s error=%d"
+			 " actual=%zu valid=%u status=%#x initial-change=%#x speed=%u",
+			 udev->bus->busnum, udev->address, port, stage, error,
+			 actual, status_valid, status, change, speed);
+	errno = saved_errno;
+}
+
 static int hub_control(
 	usb_device*udev,uint8_t direction,uint8_t request,uint16_t value,
 	uint16_t index,void*data,size_t length,size_t*actual
@@ -64,8 +85,16 @@ static int hub_get_port_status(usb_hub*hub,unsigned port,uint16_t*status,uint16_
 			hub->interface->udev,USB_DIR_IN,USB_REQ_GET_STATUS,0,
 			port,buffer,sizeof(buffer),&actual
 		))!=0
-	)return r;
-	if(actual!=sizeof(buffer))RET(EPROTO);
+	){
+		hub_trace_port(hub, port, "get-status-transfer", r, actual,
+			       false, 0, 0, USB_SPEED_UNKNOWN);
+		return r;
+	}
+	if (actual != sizeof(buffer)) {
+		hub_trace_port(hub, port, "get-status-length", EPROTO, actual,
+			       false, 0, 0, USB_SPEED_UNKNOWN);
+		RET(EPROTO);
+	}
 	*status=usb_get_le16(buffer),*change=usb_get_le16(buffer+2);
 	return 0;
 }
@@ -168,13 +197,25 @@ static int hub_enumerate_port(usb_hub*hub,unsigned port){
 	usb_device*child=NULL;
 	uint16_t status,change;
 	uint32_t ext_status=0;
+	usb_speed speed;
 	int r;
 	if((r=hub_get_port_status(hub,port,&status,&change))!=0)return r;
 	hub_clear_changes(hub,port,change);
 	if(!(status&USB_PORT_STAT_CONNECTION))return 0;
-	if((r=hub_reset_port(hub,port,&status,&ext_status))!=0)return r;
-	r=usb_enumerate_device(hub->interface->udev->bus->hcd,hub->interface->udev,port,hub_port_speed(hub,status,ext_status),&child);
-	if(r)return r;
+	r = hub_reset_port(hub, port, &status, &ext_status);
+	if (r) {
+		hub_trace_port(hub, port, "reset", r, 0, false, 0, 0,
+			       USB_SPEED_UNKNOWN);
+		return r;
+	}
+	speed = hub_port_speed(hub, status, ext_status);
+	r = usb_enumerate_device(hub->interface->udev->bus->hcd,
+				 hub->interface->udev, port, speed, &child);
+	if (r) {
+		hub_trace_port(hub, port, "child-enumerate", r, 0, true,
+			       status, change, speed);
+		return r;
+	}
 	hub->children[port-1U]=usb_get_device(child);
 	if(hub->children[port-1U])return 0;
 	r=errno?:EIO;
@@ -296,7 +337,12 @@ static int hub_probe(usb_interface*interface,const usb_device_id*id){
 	usb_set_intfdata(interface,hub);
 	for(unsigned port=1;port<=hub->ports;port++){
 		r=hub_port_control(udev,USB_DIR_OUT,USB_REQ_SET_FEATURE,USB_PORT_FEAT_POWER,port,NULL,0,NULL);
-		if(r&&!first_error)first_error=r;
+		if (r) {
+			hub_trace_port(hub, port, "power", r, 0, false, 0, 0,
+				       USB_SPEED_UNKNOWN);
+			if (!first_error)
+				first_error = r;
+		}
 	}
 	usb_hcd_delay_ms(MAX(20U,(unsigned)descriptor[5]*2U));
 	if((r=hub_start_poller(hub))!=0)goto fail;
