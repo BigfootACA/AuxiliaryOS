@@ -119,27 +119,94 @@ static int scmi_clock_attributes(scmi_smc_data*data,uint32_t id,char*name,size_t
 	return 0;
 }
 
-int scmi_unregister_clocks(scmi_smc_data*data){
-	bool provider_removed=false;
+int scmi_unpublish_clocks(scmi_smc_data *data)
+{
+	clk_hw **active = data->clock_hws;
+	bool removed = data->clock_provider.registered;
+	bool subset = false, any = false;
+	unsigned int i;
+	int r = 0;
+
+	for (i = 0; i < data->num_clocks; i++) {
+		if (!data->clock_hws[i])
+			continue;
+		if (data->clocks[i].registered)
+			any = true;
+		else
+			subset = true;
+	}
+	if (any && subset) {
+		active = zalloc(data->num_clocks * sizeof(*active));
+		if (!active)
+			return ENOMEM;
+		for (i = 0; i < data->num_clocks; i++)
+			if (data->clocks[i].registered)
+				active[i] = data->clock_hws[i];
+	}
+	if (removed) {
+		r = clk_provider_unregister(&data->clock_provider);
+		if (r)
+			goto out;
+	}
+	if (any) {
+		r = clk_hw_bulk_unregister(active, data->num_clocks);
+		if (r) {
+			if (removed) {
+				int rr = scmi_publish_clocks(data);
+
+				if (rr)
+					r = rr;
+			}
+			goto out;
+		}
+	}
+	for (i = 0; i < data->num_clocks; i++)
+		data->clocks[i].registered = false;
+out:
+	if (active != data->clock_hws)
+		free(active);
+	return r;
+}
+
+int scmi_publish_clocks(scmi_smc_data *data)
+{
+	unsigned int i;
 	int r;
-	if(!data)return EINVAL;
-	if(data->clock_provider.registered){
-		if((r=clk_provider_unregister(&data->clock_provider))!=0)return r;
-		provider_removed=true;
+
+	for (i = 0; i < data->num_clocks; i++) {
+		if (!data->clock_hws[i] || data->clocks[i].registered)
+			continue;
+		r = clk_hw_register(data->clock_hws[i]);
+		if (r)
+			return r;
+		data->clocks[i].registered = true;
 	}
-	if(data->clock_hws&&(r=clk_hw_bulk_unregister(data->clock_hws,data->num_clocks))!=0){
-		if(provider_removed&&clk_provider_register(&data->clock_provider)!=0)
-			dev_err(data->dev,"failed to restore SCMI clock provider");
-		return r;
+	return data->clock_provider.registered || !data->registered_clocks ? 0 :
+		clk_provider_register(&data->clock_provider);
+}
+
+int scmi_unregister_clocks(scmi_smc_data *data)
+{
+	unsigned int i;
+	bool registered = false;
+	int r;
+
+	if (!data)
+		return EINVAL;
+	for (i = 0; i < data->num_clocks; i++)
+		registered |= data->clocks[i].registered;
+	if (data->clock_provider.registered || registered) {
+		r = scmi_unpublish_clocks(data);
+		if (r)
+			return r;
 	}
-	if(data->clocks)for(unsigned i=0;i<data->num_clocks;i++)data->clocks[i].registered=false;
 	free(data->clock_hws);
-	data->clock_hws=NULL;
+	data->clock_hws = NULL;
 	free(data->clocks);
-	data->clocks=NULL;
-	data->num_clocks=0;
-	data->registered_clocks=0;
-	data->clock_protocol_version=0;
+	data->clocks = NULL;
+	data->num_clocks = 0;
+	data->registered_clocks = 0;
+	data->clock_protocol_version = 0;
 	return 0;
 }
 
@@ -206,6 +273,13 @@ int scmi_register_clocks(scmi_smc_data*data){
 	dev_info(data->dev,"SCMI clock protocol %u.%u: %u/%u clocks",version>>16,version&0xffff,data->registered_clocks,count);
 	return 0;
 fail:
-	(void)scmi_unregister_clocks(data);
+	{
+		int cleanup = scmi_unregister_clocks(data);
+
+		if (cleanup) {
+			data->dev->remove_pending = true;
+			return cleanup;
+		}
+	}
 	return r;
 }

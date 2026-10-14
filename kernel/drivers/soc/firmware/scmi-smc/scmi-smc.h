@@ -31,7 +31,8 @@
 #include<kernel/virtio/virtio.h>
 
 #define SCMI_PROTOCOL_ATTRIBUTES 0x01U
-#define SCMI_PROTOCOL_POWER      0x13U
+#define SCMI_PROTOCOL_POWER      0x11U
+#define SCMI_PROTOCOL_PERF       0x13U
 #define SCMI_PROTOCOL_CLOCK      0x14U
 #define SCMI_PROTOCOL_RESET      0x16U
 
@@ -40,6 +41,12 @@
 #define SCMI_POWER_STATE_GET         0x05U
 #define SCMI_POWER_GENERIC_ON        0U
 #define SCMI_POWER_GENERIC_OFF       BIT(30)
+
+#define SCMI_PERF_DOMAIN_ATTRIBUTES 0x03U
+#define SCMI_PERF_DESCRIBE_LEVELS   0x04U
+#define SCMI_PERF_LEVEL_SET         0x07U
+#define SCMI_PERF_LEVEL_GET         0x08U
+#define SCMI_MAX_PERF_LEVELS        4096U
 
 #define SCMI_CLOCK_ATTRIBUTES 0x03U
 #define SCMI_CLOCK_RATE_SET   0x05U
@@ -65,6 +72,7 @@
 #define SCMI_MBOX_INVALID        UINT_MAX
 
 typedef struct scmi_smc_data scmi_smc_data;
+struct scmi_perf;
 
 typedef enum scmi_transport_type{
 	SCMI_TRANSPORT_SMC,
@@ -118,9 +126,24 @@ struct scmi_smc_data{
 	unsigned rx_reply_index;
 	mutex lock;
 	uint16_t token;
+	device power_owner;
+	device perf_owner;
+	unsigned int unpublished;
+	of_node perf_node;
 	of_node power_node;
 	of_node clock_node;
 	of_node reset_node;
+	struct scmi_perf *perf_domains;
+	power_domain **perf_domain_ptrs;
+
+	clk_hw **perf_clock_hws;
+	unsigned int num_perf_domains;
+	uint32_t perf_protocol_version;
+	power_domain_provider perf_provider;
+	clk_provider perf_clock_provider;
+	bool perf_node_valid;
+	bool perf_has_power_domains;
+	bool perf_has_clocks;
 	scmi_power*power_domains;
 	power_domain**power_domain_ptrs;
 	unsigned num_power_domains;
@@ -157,6 +180,16 @@ extern int scmi_setup_mailbox(scmi_smc_data*data);
 extern void scmi_release_transport(scmi_smc_data*data);
 extern int scmi_register_power_domains(scmi_smc_data*data);
 extern int scmi_unregister_power_domains(scmi_smc_data*data);
+extern int scmi_register_performance_domains(scmi_smc_data *data);
+extern int scmi_unregister_performance_domains(scmi_smc_data *data);
+extern int scmi_unpublish_perf_clocks(scmi_smc_data *data);
+extern int scmi_publish_perf_clocks(scmi_smc_data *data);
+extern int scmi_suspend_protocols(scmi_smc_data *data);
+extern int scmi_resume_protocols(scmi_smc_data *data);
+extern int scmi_cleanup_protocols(scmi_smc_data *data);
+extern void scmi_init_protocol_owners(scmi_smc_data *data);
+extern int scmi_unpublish_clocks(scmi_smc_data *data);
+extern int scmi_publish_clocks(scmi_smc_data *data);
 extern int scmi_register_clocks(scmi_smc_data*data);
 extern int scmi_unregister_clocks(scmi_smc_data*data);
 extern int scmi_register_resets(scmi_smc_data*data);

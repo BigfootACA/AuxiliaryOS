@@ -130,22 +130,49 @@ static uint16_t scmi_virtio_queue_size(virtio_device*vdev){
 	return selected;
 }
 
-static void scmi_virtio_unregister(scmi_smc_data*data){
-	if(!data)return;
-	if(data->power_provider.registered)(void)power_domain_provider_unregister(&data->power_provider);
-	if(data->reset_controller.registered)(void)reset_controller_unregister(&data->reset_controller);
-	(void)scmi_unregister_clocks(data);
+static int scmi_virtio_discover(scmi_smc_data *data, uint8_t protocol,
+				 bool *present)
+{
+	uint32_t version;
+	int r = scmi_protocol_version(data, protocol, &version);
+
+	*present = false;
+	if (r == ENOTSUP || r == ENOENT)
+		return 0;
+	if (r)
+		return r;
+	*present = true;
+	return 0;
+}
+
+static int scmi_virtio_prepare_remove(virtio_device *vdev)
+{
+	scmi_smc_data *data = vdev ? vdev->driver_data : NULL;
+
+	return data ? scmi_suspend_protocols(data) : 0;
+}
+
+static void scmi_virtio_cancel_remove(virtio_device *vdev)
+{
+	scmi_smc_data *data = vdev ? vdev->driver_data : NULL;
+	int r;
+
+	if (!data)
+		return;
+	r = scmi_resume_protocols(data);
+	if (r)
+		dev_err(data->dev, "failed to restore SCMI providers: %s", strerror(r));
 }
 
 static int scmi_virtio_probe(virtio_device*vdev){
 	scmi_smc_data*data;
-	uint32_t version;
 	uint16_t qsize;
 	int r;
 	if(unlikely(!vdev||!vdev->dev||vdev->device_id!=SCMI_VIRTIO_ID||!vdev->ops||!vdev->ops->get_queue_size))return EINVAL;
 	if(unlikely(!(data=zalloc(sizeof(*data)))))return ENOMEM;
 	data->dev=vdev->dev;
 	data->transport_type=SCMI_TRANSPORT_VIRTIO;
+	scmi_init_protocol_owners(data);
 	data->virtio_vdev=vdev;
 	data->virtio_buffer_size=SCMI_VIRTIO_MAX_PDU_SIZE;
 	vdev->driver_data=data;
@@ -169,20 +196,46 @@ static int scmi_virtio_probe(virtio_device*vdev){
 	}
 	virtio_queue_set_callback(data->virtio_tx,scmi_virtio_queue_irq);
 	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)goto fail_queue;
-	data->clock_node_valid=scmi_protocol_version(data,SCMI_PROTOCOL_CLOCK,&version)==0;
-	data->reset_node_valid=scmi_protocol_version(data,SCMI_PROTOCOL_RESET,&version)==0;
-	data->power_node_valid=scmi_protocol_version(data,SCMI_PROTOCOL_POWER,&version)==0;
-	if(!data->clock_node_valid&&!data->reset_node_valid&&!data->power_node_valid){
-		r=ENODEV;
+	r = scmi_virtio_discover(data, SCMI_PROTOCOL_CLOCK, &data->clock_node_valid);
+	if (r)
+		goto fail_queue;
+	r = scmi_virtio_discover(data, SCMI_PROTOCOL_RESET, &data->reset_node_valid);
+	if (r)
+		goto fail_queue;
+	r = scmi_virtio_discover(data, SCMI_PROTOCOL_POWER, &data->power_node_valid);
+	if (r)
+		goto fail_queue;
+	r = scmi_virtio_discover(data, SCMI_PROTOCOL_PERF, &data->perf_node_valid);
+	if (r)
+		goto fail_queue;
+	if (!data->clock_node_valid && !data->reset_node_valid &&
+	    !data->power_node_valid && !data->perf_node_valid) {
+		r = ENODEV;
 		goto fail_queue;
 	}
-	if((r=scmi_register_clocks(data))!=0)goto fail_protocols;
-	if((r=scmi_register_resets(data))!=0)goto fail_protocols;
-	if((r=scmi_register_power_domains(data))!=0)goto fail_protocols;
+	r = scmi_register_clocks(data);
+	if (r)
+		goto fail_protocols;
+	r = scmi_register_resets(data);
+	if (r)
+		goto fail_protocols;
+	r = scmi_register_power_domains(data);
+	if (r)
+		goto fail_protocols;
+	r = scmi_register_performance_domains(data);
+	if (r)
+		goto fail_protocols;
+	data->power_owner.status = DEVICE_STARTED;
+	data->perf_owner.status = DEVICE_STARTED;
 	dev_info(vdev->dev,"SCMI VirtIO transport ready");
 	return 0;
 fail_protocols:
-	scmi_virtio_unregister(data);
+	{
+		int cleanup = scmi_cleanup_protocols(data);
+
+		if (cleanup)
+			return cleanup;
+	}
 fail_queue:
 	virtio_reset_device(vdev);
 	virtio_synchronize_interrupts(vdev);
@@ -200,7 +253,10 @@ static void scmi_virtio_remove(virtio_device*vdev){
 	if(!data)return;
 	__atomic_store_n(&data->virtio_removed,true,__ATOMIC_RELEASE);
 	complete(&data->virtio_complete);
-	scmi_virtio_unregister(data);
+	if (scmi_cleanup_protocols(data)) {
+		dev_err(data->dev, "SCMI cleanup retained live resources");
+		return;
+	}
 	virtio_reset_device(vdev);
 	virtio_synchronize_interrupts(vdev);
 	if(data->virtio_tx)virtio_queue_delete(data->virtio_tx);
@@ -220,6 +276,8 @@ static virtio_driver scmi_virtio_driver={
 	.ids=scmi_virtio_ids,
 	.features=0,
 	.probe=scmi_virtio_probe,
+	.prepare_remove = scmi_virtio_prepare_remove,
+	.cancel_remove = scmi_virtio_cancel_remove,
 	.remove=scmi_virtio_remove,
 };
 

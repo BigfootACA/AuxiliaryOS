@@ -112,7 +112,8 @@ int scmi_register_power_domains(scmi_smc_data*data){
 		data->power_domain_ptrs[i]=&power->domain;
 	}
 	data->power_provider=(power_domain_provider){
-		.dev=data->dev,
+		.dev = data->transport_type == SCMI_TRANSPORT_VIRTIO ?
+			&data->power_owner : data->dev,
 		.domains=data->power_domain_ptrs,
 		.num_domains=count,
 		.power_domain_cells=1,

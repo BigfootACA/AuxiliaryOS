@@ -5,3 +5,4 @@ target-kernel-drivers-soc-firmware-scmi-smc += $(O)/kernel/drivers/soc/firmware/
 target-kernel-drivers-soc-firmware-scmi-smc += $(O)/kernel/drivers/soc/firmware/scmi-smc/reset.c.o
 target-kernel-drivers-soc-firmware-scmi-smc += $(O)/kernel/drivers/soc/firmware/scmi-smc/driver.c.o
 target-kernel-drivers-soc-firmware-scmi-smc += $(O)/kernel/drivers/soc/firmware/scmi-smc/virtio.c.o
+target-kernel-drivers-soc-firmware-scmi-smc += $(O)/kernel/drivers/soc/firmware/scmi-smc/perf.c.o
