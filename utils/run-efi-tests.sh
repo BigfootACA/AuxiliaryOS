@@ -94,6 +94,7 @@ summary_pattern+='|pinned range self test done:'
 summary_pattern+='|pinned cache self test done:'
 summary_pattern+='|EFI arena self test done:'
 summary_pattern+='|EFI address metadata self test done:'
+summary_pattern+='|EFI conventional memory self test done:'
 summary_pattern+='|EFI native alias self test done:'
 summary_pattern+='|FAT read cache self test done:'
 summary_pattern+='|driver removal self test done:'
@@ -140,9 +141,9 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/util
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-probe.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-write-fault.efi")
-build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-release-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-free.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-upper-write-fault.efi")
-build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-upper-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-upper-release-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/native-alias-upper-foreign-fault.efi" "$BUILD_DIR/utils/efi-fixtures/native-alias-upper-free.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/exception-probe.efi" "$BUILD_DIR/utils/efi-fixtures/exception-vector-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/exception-return-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/pmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/pmu-fault.efi")
@@ -155,12 +156,12 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/watchdog-bad-data.efi")
 if [ "${SKIP_BUILD:-0}" != 1 ];then
 	build_targets+=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio")
 fi
-if ! flock "$BUILD_DIR/.agent-build.lock" make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
+if [ "${PREBUILT:-0}" != 1 ]&&! flock "$BUILD_DIR/.agent-build.lock" make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 	"${build_targets[@]}" >"$LOGDIR/build.log" 2>&1;then
 	tail -n 40 "$LOGDIR/build.log"
 	exit 1
 fi
-if [ "${SKIP_HELLO_BUILD:-0}" != 1 ];then
+if [ "${PREBUILT:-0}" != 1 ]&&[ "${SKIP_HELLO_BUILD:-0}" != 1 ];then
 	if ! O="$BUILD_DIR" bash utils/build-efi-hello-world.sh >"$LOGDIR/hello-world-build.log" 2>&1;then
 		tail -n 35 "$LOGDIR/hello-world-build.log"
 		exit 1
@@ -200,10 +201,10 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{mmu-probe,mmu-fault}.efi "$LOGDIR/initramfs/
 cp "$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi" "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/cached-register-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/"{mmu-probe,mmu-fault}.efi
-cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-release-fault}.efi "$LOGDIR/initramfs/efi/"
-chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-release-fault}.efi
-cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-upper-write-fault,native-alias-upper-foreign-fault,native-alias-upper-release-fault}.efi "$LOGDIR/initramfs/efi/"
-chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-upper-write-fault,native-alias-upper-foreign-fault,native-alias-upper-release-fault}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-free}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-probe,native-alias-write-fault,native-alias-foreign-fault,native-alias-free}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"{native-alias-upper-write-fault,native-alias-upper-foreign-fault,native-alias-upper-free}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{native-alias-upper-write-fault,native-alias-upper-foreign-fault,native-alias-upper-free}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{exception-probe,exception-vector-fault,exception-return-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{exception-probe,exception-vector-fault,exception-return-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{pmu-probe,pmu-fault}.efi "$LOGDIR/initramfs/efi/"
@@ -247,12 +248,43 @@ chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/efi-initramfs.cpio")
 
+observe_guest(){
+	local name="$1" vm_pid="$2" log="$3" qemu_log="$4" input_pid="${5:-}" input_log="${6:-}"
+	local input_result=0 deadline=$((SECONDS+180))
+	while kill -0 "$vm_pid" 2>/dev/null;do
+		if grep -aEq "$failure_pattern" "$log";then
+			tail -n 40 "$log" "$qemu_log"
+			printf 'FAIL: %s; same VM retained, PID=%s, GDB=%s\n' "$name" "$vm_pid" "$LOGDIR/$name-gdb.sock" >&2
+			return 1
+		fi
+		if [ -n "$input_pid" ]&&! kill -0 "$input_pid" 2>/dev/null;then
+			wait "$input_pid" || input_result=$?
+			input_pid=''
+			if [ "$input_result" != 0 ];then
+				tail -n 20 "$input_log"
+				printf 'FAIL: %s console control; same VM retained, PID=%s\n' "$name" "$vm_pid" >&2
+				return 1
+			fi
+		fi
+		if [ "$SECONDS" -ge "$deadline" ];then
+			printf 'INCOMPLETE: %s observation ended; same VM retained, PID=%s, GDB=%s\n' "$name" "$vm_pid" "$LOGDIR/$name-gdb.sock" >&2
+			return 2
+		fi
+		sleep 0.1
+	done
+	if [ -n "$input_pid" ];then wait "$input_pid" || input_result=$?;fi
+	if [ "$input_result" != 0 ];then
+		tail -n 20 "$input_log"
+		return 1
+	fi
+}
+
 run_case(){
 	local name="$1" cpus="$2" commandline="$3"
 	local checks="${4:-foundation}"
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
-	local uart="$LOGDIR/$name-uart.sock" vm_pid input_pid='' vm_result=0 input_result=0
-	local qmp="$LOGDIR/$name-qmp.sock"
+	local uart="$LOGDIR/$name-uart.sock" vm_pid input_pid=''
+	local qmp="$LOGDIR/$name-qmp.sock" pidfile="$LOGDIR/$name.pid"
 	local memory=256M
 	if [ "$checks" = xhci ];then memory=4G;fi
 	local machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
@@ -262,11 +294,12 @@ run_case(){
 	if [ "$checks" = xhci ];then machine+=(-device qemu-xhci -device usb-kbd -device usb-tablet);fi
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"
-	timeout 180 "$QEMU" "${machine[@]}" -dtb "$dtb" \
+	"$QEMU" "${machine[@]}" -dtb "$dtb" -daemonize -pidfile "$pidfile" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/efi-initramfs.cpio" \
 		-append "$commandline" -chardev "socket,id=efi_uart,path=$uart,server=on,wait=off,logfile=$log" \
-		-serial chardev:efi_uart -qmp "unix:$qmp,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
-	vm_pid=$!
+		-serial chardev:efi_uart -qmp "unix:$qmp,server=on,wait=off" \
+		-gdb "unix:$LOGDIR/$name-gdb.sock,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1
+	vm_pid="$(<"$pidfile")"
 	if [ "$checks" = foundation ];then
 		python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$log" --pid "$vm_pid" >"$LOGDIR/$name-console-input.log" 2>&1 &
 		input_pid=$!
@@ -275,14 +308,7 @@ run_case(){
 		python3 utils/efi-windows/xhci-console.py --socket "$uart" --log "$log" --pid "$vm_pid" >"$LOGDIR/$name-console-input.log" 2>&1 &
 		input_pid=$!
 	fi
-	wait "$vm_pid" || vm_result=$?
-	if [ -n "$input_pid" ];then wait "$input_pid" || input_result=$?;fi
-	if [ "$vm_result" != 0 ]||[ "$input_result" != 0 ];then
-		tail -n 40 "$log" "$LOGDIR/$name-qemu.log"
-		if [ -n "$input_pid" ];then tail -n 10 "$LOGDIR/$name-console-input.log";fi
-		echo "FAIL: $name did not complete" >&2
-		return 1
-	fi
+	observe_guest "$name" "$vm_pid" "$log" "$LOGDIR/$name-qemu.log" "$input_pid" "$LOGDIR/$name-console-input.log"
 	if grep -aEq "$failure_pattern" "$log";then
 		grep -aE "$fatal_pattern|self test done:" "$log"
 		return 1
@@ -431,6 +457,7 @@ run_case(){
 	grep -aEq 'pinned range self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI arena self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI address metadata self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI conventional memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI large allocation and memory services passed' "$log"
 	grep -aEq 'FAT read cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$log"
@@ -456,7 +483,7 @@ run_case(){
 	grep -aE "$summary_pattern" "$log"
 }
 
-selectors='exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,acpi-generation,acpi-arm,efi-config,mm-inventory,efi-map,efi-path-protocol'
+selectors='cmdline,exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,acpi-generation,acpi-arm,efi-config,mm-inventory,efi-map,efi-path-protocol'
 selectors+=',efi-management,efi-variable,efi-event'
 selectors+=',efi-notify'
 selectors+=',efi-rtc'
@@ -497,14 +524,14 @@ selectors+=',efi-alias'
 selectors+=',arm64-thread-cpu,efi-arm64-exceptions'
 selectors+=',arm64-virtual-pmu,efi-arm64-pmu'
 selectors+=',pinned-range,pinned-cache'
-selectors+=',efi-arena,efi-address-metadata'
+selectors+=',efi-arena,efi-address-metadata,efi-conventional'
 selectors+=',fat-read-cache'
 selectors+=',driver-remove'
 selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
 selectors+=',efi-block,efi-protocol-capacity'
 selectors+=',kexec'
-if [ "${#selectors}" -ge 1024 ];then
+if [ "${#selectors}" -ge 2048 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2
 fi
@@ -545,7 +572,7 @@ fi
 
 UEFI_CODE="${UEFI_CODE:-/usr/share/AAVMF/AAVMF_CODE.fd}"
 UEFI_VARS="${UEFI_VARS:-/usr/share/AAVMF/AAVMF_VARS.fd}"
-if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
+if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	esp="$LOGDIR/esp"
 	mkdir -p "$esp/EFI/BOOT"
 	cp "$BUILD_DIR/kernel.kern" "$esp/EFI/BOOT/BOOTAA64.EFI"
@@ -562,21 +589,14 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	dtc -I dtb -O dtb -o "$esp/dtb.dtb" "$esp/dtb.dtb" 2>"$LOGDIR/uefi-dtc.log"
 	uart="$LOGDIR/uefi-uart.sock"
 	qmp="$LOGDIR/uefi-qmp.sock"
-	timeout 180 "$QEMU" "${machine[@]}" -drive "file=fat:rw:$esp,format=raw,media=disk" \
+	"$QEMU" "${machine[@]}" -drive "file=fat:rw:$esp,format=raw,media=disk" -daemonize -pidfile "$LOGDIR/uefi.pid" \
 		-chardev "socket,id=efi_uart,path=$uart,server=on,wait=off,logfile=$LOGDIR/uefi.log" \
-		-serial chardev:efi_uart -qmp "unix:$qmp,server=on,wait=off" >"$LOGDIR/uefi-qemu.log" 2>&1 &
-	vm_pid=$!
+		-serial chardev:efi_uart -qmp "unix:$qmp,server=on,wait=off" \
+		-gdb "unix:$LOGDIR/uefi-gdb.sock,server=on,wait=off" >"$LOGDIR/uefi-qemu.log" 2>&1
+	vm_pid="$(<"$LOGDIR/uefi.pid")"
 	python3 utils/efi-console-input.py --socket "$uart" --qmp "$qmp" --log "$LOGDIR/uefi.log" --pid "$vm_pid" >"$LOGDIR/uefi-console-input.log" 2>&1 &
 	input_pid=$!
-	vm_result=0
-	input_result=0
-	wait "$vm_pid" || vm_result=$?
-	wait "$input_pid" || input_result=$?
-	if [ "$vm_result" != 0 ]||[ "$input_result" != 0 ];then
-		tail -n 40 "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log"
-		tail -n 10 "$LOGDIR/uefi-console-input.log"
-		exit 1
-	fi
+	observe_guest uefi "$vm_pid" "$LOGDIR/uefi.log" "$LOGDIR/uefi-qemu.log" "$input_pid" "$LOGDIR/uefi-console-input.log"
 	if grep -aEq "$fatal_pattern" "$LOGDIR/uefi.log";then
 		grep -aE "$fatal_pattern" "$LOGDIR/uefi.log"
 		exit 1
@@ -678,6 +698,7 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'pinned range self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI arena self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI address metadata self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI conventional memory self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI large allocation and memory services passed' "$LOGDIR/uefi.log"
 	grep -aEq 'FAT read cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI cache maintenance and JIT probe passed' "$LOGDIR/uefi.log"
@@ -698,6 +719,8 @@ if [ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'UEFI Hello World!' "$LOGDIR/uefi.log"
 	grep -aq 'Powering off' "$LOGDIR/uefi.log"
 	echo 'PASS: inherit real firmware SMBIOS and execute EFI under AAVMF'
+elif [ "${SKIP_UEFI:-0}" = 1 ];then
+	echo 'SKIP: AAVMF case disabled by SKIP_UEFI'
 else
 	echo 'SKIP: AAVMF firmware images are not installed'
 fi

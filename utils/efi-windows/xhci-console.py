@@ -22,7 +22,6 @@ def run():
     deadline = time.monotonic() + 150
     try:
         while time.monotonic() < deadline:
-            os.kill(args.pid, 0)
             if log is None:
                 try:
                     log = open(args.log, "rb", buffering=0)
@@ -41,7 +40,7 @@ def run():
             if connection is not None:
                 try:
                     connection.recv(65536)
-                except socket.timeout:
+                except (socket.timeout, ConnectionResetError):
                     pass
             accumulated.extend(log.read(65536))
             if b"PANIC:" in accumulated or b"FAIL:" in accumulated:
@@ -53,9 +52,20 @@ def run():
             if phase == "shell" and ready and re.search(rb"(?:^|\n)[^\r\n]*\$ ", accumulated):
                 connection.sendall(b"echo EFI-XHCI-INIT-PASS; poweroff -f\n")
                 phase = "shutdown"
-            if phase == "shutdown" and re.search(rb"(?:^|\n)EFI-XHCI-INIT-PASS\r?\n", accumulated):
+            marker = rb"(?:^|\n)EFI-XHCI-INIT-PASS(?=\r?\n|\[\s*[0-9]+\.[0-9]+\])"
+            if phase == "shutdown" and re.search(marker, accumulated):
                 print("PASS: actual xHCI keyboard/tablet and native init/shell in4GiB")
                 return
+            try:
+                os.kill(args.pid, 0)
+            except ProcessLookupError:
+                # The final UART write may become visible after the process
+                # exits. Validate it before treating the missing PID as failure.
+                final = log.read(65536)
+                if final:
+                    accumulated.extend(final)
+                    continue
+                raise RuntimeError("VM exited before xHCI/init acceptance during " + phase) from None
             time.sleep(0.02)
         raise RuntimeError("actual xHCI/init deadline expired during " + phase)
     finally:
