@@ -142,6 +142,15 @@ uint8_t xhci_device_speed_id(xhci_controller*xhci,const usb_device*udev){
 				selected=(uint8_t)id;
 			}
 		}
+		/* Hubs can expose LS/FS devices behind a HS-only root port. */
+		if (!selected && udev != root && protocol->major == 2) {
+			if (udev->speed == USB_SPEED_LOW)
+				selected = 2;
+			else if (udev->speed == USB_SPEED_FULL)
+				selected = 1;
+			if (selected && protocol->speed[selected] != USB_SPEED_UNKNOWN)
+				selected = 0;
+		}
 		return selected;
 	}
 	switch(udev->speed){
