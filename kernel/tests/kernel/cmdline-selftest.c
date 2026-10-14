@@ -21,6 +21,61 @@ REGISTER_CMDLINE(cmdline_selftest_long){
 	.val_len=sizeof(captured_value),
 };
 
+static int cmdline_value_selftest(void)
+{
+	static const struct {
+		const char *cmdline;
+		const char *key;
+		const char *value;
+		size_t len;
+	} cases[] = {
+		{"dtb=image.dtb initrd=rootfs.img", "dtb", "image.dtb", 32},
+		{"dtb=image.dtb initrd=rootfs.img", "initrd", "rootfs.img", 32},
+		{"dtb=image.dtb initrd=rootfs.img", "dtb=", "image.dtb", 32},
+		{"dtb=image.dtb dtb=other.dtb", "dtb", "image.dtb", 32},
+		{"dtbo=bad xdtb=bad foo=dtb=bad dtb=good", "dtb", "good", 32},
+		{"dtbo=bad", "dtb", NULL, 32},
+		{"xdtb=bad", "dtb", NULL, 32},
+		{"foo=dtb=bad", "dtb", NULL, 32},
+		{"dtb= initrd=rootfs.img", "dtb", "", 32},
+		{"dtb=", "dtb=", "", 32},
+		{"flag dtb=image.dtb", "flag", "", 32},
+		{"dtb=image.dtb flag", "flag", "", 32},
+		{"dtb=image.dtb flag", "flag=", NULL, 32},
+		{"dtb=image.dtb\tinitrd=rootfs.img", "dtb", "image.dtb", 32},
+		{"dtb=image.dtb", "dtb", "", 1},
+		{"dtb=image.dtb", "dtb", "ima", 4},
+		{"dtb=foo=bar initrd=rootfs.img", "dtb", "foo=bar", 32},
+		{"dtb==value", "dtb", "=value", 32},
+		{"dtb==value", "dtb=", "value", 32},
+		{"dtb=image.dtb", "", NULL, 32},
+	};
+	char buffer[34];
+	const char *value;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		cmdline_set(cases[i].cmdline, 0);
+		memset(buffer, 'x', sizeof(buffer));
+		value = cmdline_get_value(buffer + 1, cases[i].len, cases[i].key);
+		if (buffer[0] != 'x' || buffer[cases[i].len + 1] != 'x')
+			return EOVERFLOW;
+		if (cases[i].value) {
+			if (value != buffer + 1 || strcmp(value, cases[i].value))
+				return EIO;
+		} else if (value || buffer[1]) {
+			return EIO;
+		}
+	}
+	memset(buffer, 'x', sizeof(buffer));
+	if (cmdline_get_value(buffer, 0, "dtb") || buffer[0] != 'x')
+		return EIO;
+	if (cmdline_get_value(NULL, sizeof(buffer), "dtb"))
+		return EIO;
+	if (cmdline_get_value(buffer, sizeof(buffer), NULL) || buffer[0] != 'x')
+		return EIO;
+	return 0;
+}
+
 static int cmdline_selftest(void){
 	static char saved[CMDLINE_SELFTEST_BUFFER_SIZE];
 	static char oversized[CMDLINE_SELFTEST_BUFFER_SIZE+128U];
@@ -40,6 +95,9 @@ static int cmdline_selftest(void){
 	cmdline_set(argument,0);
 	cmdline_call_setup(INITDATA_CMDLINE);
 	if(memcmp(captured_value,argument+sizeof(prefix)-1,CMDLINE_VALUE_MAX))r=EOVERFLOW;
+
+	if (!r)
+		r = cmdline_value_selftest();
 	cmdline_set(saved,strlen(saved));
 	return r;
 }

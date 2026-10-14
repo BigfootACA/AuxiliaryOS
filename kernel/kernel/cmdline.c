@@ -99,6 +99,7 @@ ssize_t cmdline_lookup(const char*key){
 
 const char*cmdline_get_value(char*buff,size_t len,const char*key){
 	char*end=cmdline_buffer+sizeof(cmdline_buffer);
+	size_t count = 0;
 	if(unlikely(!key||!buff||len<=0))return NULL;
 	memzero(buff,len);
 	size_t kl=strlen(key);
@@ -108,7 +109,10 @@ const char*cmdline_get_value(char*buff,size_t len,const char*key){
 	char*cpy=target+kl;
 	if(cpy[0]=='=')cpy++;
 	if(cpy[-1]!='=')return buff;
-	strncpy(buff,cpy,MIN(len,end-cpy)-1);
+	while (cpy + count < end && count < len - 1 && cpy[count] &&
+	       !isspace((unsigned char)cpy[count]))
+		count++;
+	memcpy(buff, cpy, count);
 	return buff;
 }
 
