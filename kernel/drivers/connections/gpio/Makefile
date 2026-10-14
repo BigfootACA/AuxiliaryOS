@@ -1,3 +1,4 @@
+target-kernel-drivers-connections-gpio += $(O)/kernel/drivers/connections/gpio/gpio-regmap.c.o
 include $(TOPDIR)/kernel/drivers/connections/gpio/core/Makefile
 target-kernel-drivers-connections-gpio += $(O)/kernel/drivers/connections/gpio/cdev.c.o
 include $(TOPDIR)/kernel/drivers/connections/gpio/cdev-line/Makefile
