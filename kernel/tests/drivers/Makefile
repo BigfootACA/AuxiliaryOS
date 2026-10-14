@@ -71,3 +71,6 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-pwrctrl-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc9563-config-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc9563-stack-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-command-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-stack-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-stack-ram.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-stack-pci.c.o
