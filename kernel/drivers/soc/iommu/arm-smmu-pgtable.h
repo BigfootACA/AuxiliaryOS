@@ -20,6 +20,7 @@
 #define ARM_LPAE_TABLE      BIT(1)
 #define ARM_LPAE_AF         BIT(10)
 #define ARM_LPAE_SH_ISH     (3ULL<<8)
+#define ARM_LPAE_AP_UNPRIV  BIT(6)
 #define ARM_LPAE_AP_RO      BIT(7)
 #define ARM_LPAE_ATTR_DEVICE (0ULL<<2)
 #define ARM_LPAE_ATTR_NORMAL (1ULL<<2)

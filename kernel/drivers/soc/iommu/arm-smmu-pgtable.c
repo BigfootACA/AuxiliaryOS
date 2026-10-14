@@ -119,6 +119,7 @@ static int arm_lpae_leaf(arm_lpae_pgtable*table,uint64_t iova,bool create,arm_lp
 
 static uint64_t arm_lpae_pte(uint64_t paddr,unsigned prot){
 	uint64_t pte=(paddr&ARM_LPAE_ADDR_MASK)|ARM_LPAE_VALID|ARM_LPAE_TABLE|ARM_LPAE_AF|ARM_LPAE_SH_ISH;
+	pte |= ARM_LPAE_AP_UNPRIV;
 	pte|=(prot&IOMMU_CACHE)?ARM_LPAE_ATTR_NORMAL:ARM_LPAE_ATTR_DEVICE;
 	if(!(prot&IOMMU_WRITE))pte|=ARM_LPAE_AP_RO;
 	if(prot&IOMMU_NOEXEC)pte|=ARM_LPAE_PXN|ARM_LPAE_UXN;

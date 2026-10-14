@@ -2,6 +2,98 @@
 #include"../../drivers/soc/iommu/arm-smmu/arm-smmu.h"
 #include<kernel/tests/selftest.h>
 
+static int arm_smmu_test_leaf(arm_lpae_pgtable *table, uint64_t iova,
+			      uint64_t *pte)
+{
+	arm_lpae_page *page = table->root, *child;
+	uint64_t descriptor;
+	unsigned int index;
+
+	for (unsigned int level = table->start_level; level <= 3; level++) {
+		index = (iova >> (ARM_LPAE_PAGE_SHIFT + 9 * (3 - level))) & 511;
+		descriptor = page->entries[index];
+		if ((descriptor & 3) != 3)
+			return ENOENT;
+		if (level == 3) {
+			*pte = descriptor;
+			return 0;
+		}
+		for (child = table->pages; child; child = child->next)
+			if (child->dma == (descriptor & ARM_LPAE_ADDR_MASK))
+				break;
+		if (!child)
+			return EFAULT;
+		page = child;
+	}
+	return EFAULT;
+}
+
+static bool arm_smmu_test_access(uint64_t pte, bool unprivileged, bool write)
+{
+	if (!(pte & BIT(0)) || (unprivileged && !(pte & BIT(6))))
+		return false;
+	return !write || !(pte & BIT(7));
+}
+
+static int arm_smmu_pgtable_selftest(void)
+{
+	const unsigned int widths[] = { 32, 39, 48 };
+	const uint64_t iova = 0x1ff000, rw_phys = 0x12345000;
+	const uint64_t ro_phys = 0x34567000, page_size = ARM_LPAE_PAGE_SIZE;
+	const uint64_t xn = BIT(53) | BIT(54);
+	arm_lpae_pgtable table;
+	device dev = { 0 };
+	uint64_t rw_pte, ro_pte;
+	int r;
+
+	for (unsigned int width = 0; width < ARRAY_SIZE(widths); width++) {
+		r = arm_lpae_pgtable_init(&table, &dev, widths[width],
+					  UINT64_C(0x0000ffffffffffff));
+		if (r)
+			return r;
+		r = arm_lpae_map(&table, iova, rw_phys, page_size,
+				 IOMMU_READ | IOMMU_WRITE | IOMMU_CACHE | IOMMU_NOEXEC);
+		if (r)
+			goto destroy;
+		r = arm_lpae_map(&table, iova + page_size, ro_phys, page_size,
+				 IOMMU_READ | IOMMU_NOEXEC);
+		if (r)
+			goto destroy;
+		r = arm_smmu_test_leaf(&table, iova, &rw_pte);
+		if (r)
+			goto destroy;
+		r = arm_smmu_test_leaf(&table, iova + page_size, &ro_pte);
+		if (r)
+			goto destroy;
+		if (!arm_smmu_test_access(rw_pte, true, false) ||
+		    !arm_smmu_test_access(rw_pte, true, true) ||
+		    !arm_smmu_test_access(rw_pte, false, false) ||
+		    !arm_smmu_test_access(rw_pte, false, true) ||
+		    !arm_smmu_test_access(ro_pte, true, false) ||
+		    arm_smmu_test_access(ro_pte, true, true) ||
+		    !arm_smmu_test_access(ro_pte, false, false) ||
+		    arm_smmu_test_access(ro_pte, false, true) ||
+		    (rw_pte & xn) != xn || (ro_pte & xn) != xn ||
+		    ((rw_pte >> 2) & 7) != 1 || ((ro_pte >> 2) & 7) != 0 ||
+		    arm_lpae_iova_to_phys(&table, iova + 123) != rw_phys + 123 ||
+		    arm_lpae_iova_to_phys(&table, iova + page_size + 456) !=
+			ro_phys + 456) {
+			r = EIO;
+			goto destroy;
+		}
+		if (arm_lpae_unmap(&table, iova, 2 * page_size) != 2 * page_size ||
+		    arm_lpae_iova_to_phys(&table, iova) != UINT64_MAX ||
+		    arm_lpae_iova_to_phys(&table, iova + page_size) != UINT64_MAX)
+			r = EIO;
+destroy:
+		arm_lpae_pgtable_destroy(&table);
+		if (r)
+			return r;
+	}
+	return 0;
+}
+
+
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
 	#define check(c,w) do{ \
@@ -38,6 +130,8 @@ static int arm_smmu_selftest(void){
 		smmu_fault_status(0x40000402U)==(SMMU_FSR_SS|SMMU_FSR_TF),
 		"retain defined translation and stalled fault status bits"
 	);
+	check(arm_smmu_pgtable_selftest() == 0,
+	      "stage-1 DMA permissions and nonidentity RAM translations");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check
 	return failed?EIO:0;
