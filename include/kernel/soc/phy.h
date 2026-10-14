@@ -8,6 +8,7 @@
 #include<stdbool.h>
 #include<stdint.h>
 #include<kernel/core/driver.h>
+#include <kernel/task/sync.h>
 #ifdef __cplusplus
 extern "C"{
 #endif
@@ -130,6 +131,11 @@ extern int phy_mipi_dphy_config_validate(const phy_configure_opts_mipi_dphy*conf
 #endif
 
 #if defined(HAVE_device)&&defined(HAVE_uint32_t)&&defined(HAVE_uint64_t)&&defined(HAVE_bool)
+enum phy_cleanup_phase {
+	PHY_CLEANUP_INIT = BIT(0),
+	PHY_CLEANUP_POWER = BIT(1),
+};
+
 struct phy_ops{
 	int(*init)(phy*lane);
 	void(*exit)(phy*lane);
@@ -137,6 +143,8 @@ struct phy_ops{
 	void(*power_off)(phy*lane);
 	int(*set_mode)(phy*lane,phy_mode mode,unsigned submode);
 	int(*configure)(phy*lane,const void*options);
+	int (*exit_checked)(phy *lane);
+	int (*power_off_checked)(phy *lane);
 };
 
 struct phy{
@@ -153,6 +161,11 @@ struct phy{
 	unsigned submode;
 	bool registered;
 	bool of_node_valid;
+	phy_provider *provider;
+	unsigned int get_count;
+	unsigned int active_ops;
+	unsigned int cleanup_pending;
+	unsigned int transition;
 };
 
 typedef phy*(*phy_xlate_fn)(
@@ -167,6 +180,8 @@ struct phy_provider{
 	phy_xlate_fn xlate;
 	phy_provider*next;
 	bool registered;
+	mutex lock;
+	unsigned int active_ops;
 };
 
 extern int phy_provider_register(phy_provider*provider);
@@ -175,6 +190,12 @@ extern phy*phy_get(device*consumer,const char*name);
 extern phy*phy_get_optional(device*consumer,const char*name);
 extern phy*phy_get_fixed(device*consumer,const char*property,unsigned index,unsigned cells);
 extern phy*phy_get_fixed_from_node(device*consumer,of_node*node,const char*property,unsigned index,unsigned cells);
+int phy_put_checked(phy *lane);
+int phy_exit_checked(phy *lane);
+int phy_power_off_checked(phy *lane);
+/* Init/on callbacks mark failed rollback before returning their error. */
+int phy_mark_cleanup_pending(phy *lane, unsigned int phases);
+bool phy_cleanup_pending(phy *lane, unsigned int phases);
 extern void phy_put(phy*lane);
 extern int phy_init(phy*lane);
 extern void phy_exit(phy*lane);
