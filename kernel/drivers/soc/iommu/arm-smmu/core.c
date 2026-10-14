@@ -199,7 +199,9 @@ int smmu_global_flush(arm_smmu_hw *hw)
 	return smmu_global_sync(hw);
 }
 
-static int smmu_context_flush(arm_smmu_domain*domain){
+/* Caller holds the hardware mutex. */
+int smmu_context_flush(arm_smmu_domain *domain)
+{
 	arm_smmu_hw*hw=domain->hw;
 	uint32_t base=smmu_context_base(hw,domain->context_bank);
 	if(!domain->attach_refs)return 0;
@@ -209,7 +211,17 @@ static int smmu_context_flush(arm_smmu_domain*domain){
 
 void smmu_flush_all(iommu_domain*core){
 	arm_smmu_domain*domain=core?core->private:NULL;
-	if(domain&&!domain->core.dma_direct)(void)smmu_context_flush(domain);
+	arm_smmu_hw *hw;
+
+	if (!domain || domain->core.dma_direct)
+		return;
+	hw = domain->hw;
+	if (!hw)
+		return;
+	if (smmu_lock(hw))
+		return;
+	(void)smmu_context_flush(domain);
+	mutex_unlock(&hw->lock);
 }
 
 int smmu_lock(arm_smmu_hw*hw){
@@ -309,7 +321,7 @@ void smmu_domain_free(iommu_domain*core){
 		mutex_unlock(&hw->lock);
 		return;
 	}
-	if(domain->attach_refs){
+	if (domain->attach_refs || domain->unmap_done) {
 		mutex_unlock(&hw->lock);
 		return;
 	}

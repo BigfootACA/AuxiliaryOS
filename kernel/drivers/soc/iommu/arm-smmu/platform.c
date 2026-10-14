@@ -161,6 +161,10 @@ static int smmu_detach(iommu_domain*core,device*consumer){
 	int r;
 	if(!domain||(hw=domain->hw)==NULL||!consumer)return EINVAL;
 	if(unlikely((r=smmu_lock(hw))!=0))return r;
+	if (domain->unmap_done) {
+		mutex_unlock(&hw->lock);
+		return EBUSY;
+	}
 	for(at=&hw->attachments;(attachment=*at)&&attachment->consumer!=consumer;at=&attachment->next);
 	if(!attachment){
 		mutex_unlock(&hw->lock);
@@ -186,19 +190,63 @@ static int smmu_detach(iommu_domain*core,device*consumer){
 
 static int smmu_map(iommu_domain*core,uint64_t iova,uint64_t paddr,size_t size,unsigned prot){
 	arm_smmu_domain*domain=core?core->private:NULL;
+	arm_smmu_hw *hw;
+	int r;
+
 	if(domain&&domain->core.dma_direct){
 		if(iova==paddr)return 0;
 		return EINVAL;
 	}
-	if(domain)return arm_lpae_map(&domain->table,iova,paddr,size,prot);
-	return EINVAL;
+	if (!domain)
+		return EINVAL;
+	hw = domain->hw;
+	if (!hw)
+		return EINVAL;
+	r = smmu_lock(hw);
+	if (r)
+		return r;
+	if (domain->unmap_done)
+		r = EBUSY;
+	else
+		r = arm_lpae_map(&domain->table, iova, paddr, size, prot);
+	mutex_unlock(&hw->lock);
+	return r;
 }
 
 static size_t smmu_unmap(iommu_domain*core,uint64_t iova,size_t size){
 	arm_smmu_domain*domain=core?core->private:NULL;
+	arm_smmu_hw *hw;
+	size_t done = 0;
+
 	if(domain&&domain->core.dma_direct)return size;
-	if(domain)return arm_lpae_unmap(&domain->table,iova,size);
-	return 0;
+	if (!domain)
+		return 0;
+	hw = domain->hw;
+	if (!hw || smmu_lock(hw))
+		return 0;
+	if (domain->unmap_done) {
+		if (domain->unmap_iova != iova || domain->unmap_size != size)
+			goto out;
+	} else {
+		done = arm_lpae_unmap(&domain->table, iova, size);
+		if (!done)
+			goto out;
+		domain->unmap_iova = iova;
+		domain->unmap_size = size;
+		domain->unmap_done = done;
+	}
+	/* Retain deleted PTE progress until this exact request retires its TLB. */
+	if (smmu_context_flush(domain)) {
+		done = 0;
+		goto out;
+	}
+	done = domain->unmap_done;
+	domain->unmap_iova = 0;
+	domain->unmap_size = 0;
+	domain->unmap_done = 0;
+out:
+	mutex_unlock(&hw->lock);
+	return done;
 }
 
 static uint64_t smmu_iova_to_phys(iommu_domain*core,uint64_t iova){

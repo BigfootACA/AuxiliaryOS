@@ -182,6 +182,9 @@ typedef struct arm_smmu_domain{
 	unsigned attach_refs;
 	uint16_t asid;
 	uint8_t context_bank;
+	uint64_t unmap_iova;
+	size_t unmap_size;
+	size_t unmap_done;
 	bool owns_context;
 	bool handoff_context;
 	bool shared;
@@ -252,6 +255,7 @@ extern int smmu_release_regulators(arm_smmu_hw*hw);
 extern int smmu_global_flush(arm_smmu_hw*hw);
 extern void smmu_global_invalidate(arm_smmu_hw *hw);
 extern int smmu_global_sync(arm_smmu_hw *hw);
+int smmu_context_flush(arm_smmu_domain *domain);
 extern void smmu_flush_all(iommu_domain*core);
 extern int smmu_lock(arm_smmu_hw*hw);
 extern iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer);
