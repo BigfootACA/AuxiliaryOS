@@ -71,6 +71,8 @@ typedef struct mm_struct mm_struct;
 #define VM_PFNMAP    BIT(14)
 /* Referenced physical backing; never COW, swap, migrate or move with mremap. */
 #define VM_PINNED    BIT(15)
+/* Internal derived mappings retain reusable metadata when invalidated. */
+#define VM_PINNED_CACHE BIT(16)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0

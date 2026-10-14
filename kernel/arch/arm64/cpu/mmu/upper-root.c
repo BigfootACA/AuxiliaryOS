@@ -170,7 +170,7 @@ int arm64_mmu_upper_unmap_page(arm64_mmu_upper_space*space,uint64_t virtual){
 }
 
 static void clear_owned_locked(arm64_mmu_upper_space*space){
-	mm_inventory_write_begin();
+	mm_inventory_update_begin();
 	for(unsigned index=0;index<UPPER_ROOT_ENTRIES;index++){
 		uint64_t bit=UINT64_C(1)<<(index%64);
 		if(!(space->owned[index/64]&bit))continue;
@@ -184,7 +184,34 @@ static void clear_owned_locked(arm64_mmu_upper_space*space){
 		arm64_mmu_free_retired_subtree(old,MMU_ROOT_LEVEL);
 		space->owned[index/64]&=~bit;
 	}
-	mm_inventory_write_end();
+	mm_inventory_update_end();
+}
+
+static void invalidate_table_locked(mmu_table*table,unsigned level){
+	for(unsigned index=0;index<ARRAY_SIZE(table->entry);index++){
+		table_desc*entry=table->entry+index;
+		if(!entry->valid)continue;
+		if(level<3&&entry->type==TABLE_DESC_TABLE){
+			mmu_table*child=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(entry->page));
+			invalidate_table_locked(child,level+1);
+		}else mmu_free_item_rec(entry,level);
+	}
+}
+
+int arm64_mmu_upper_invalidate(arm64_mmu_upper_space*space){
+	if(!space)return EINVAL;
+	uintn_t flags=spinlock_lock_irqsave(&arm64_kernel_mapping_lock);
+	mm_inventory_update_begin();
+	for(unsigned index=0;index<UPPER_ROOT_ENTRIES;index++){
+		if(!(space->owned[index/64]&(UINT64_C(1)<<(index%64))))continue;
+		table_desc*entry=space->root->entry+index;
+		if(!entry->valid)continue;
+		mmu_table*child=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(entry->page));
+		invalidate_table_locked(child,MMU_ROOT_LEVEL+1);
+	}
+	mm_inventory_update_end();
+	spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,flags);
+	return 0;
 }
 
 int arm64_mmu_upper_clear(arm64_mmu_upper_space*space){

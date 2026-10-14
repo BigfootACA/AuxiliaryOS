@@ -19,6 +19,8 @@ extern int arm64_mmu_upper_unmap_page(arm64_mmu_upper_space*space,uint64_t virtu
 /* Retire every owned guest subtree; shared kernel slots and the root survive.
  * The caller serializes guest mapping operations and retains space lifetime. */
 extern int arm64_mmu_upper_clear(arm64_mmu_upper_space*space);
+/* Invalidate owned leaves while keeping private table backing for reuse. */
+extern int arm64_mmu_upper_invalidate(arm64_mmu_upper_space*space);
 /* Root selection is generic architecture state, independent of EFI. */
 extern mmu_table*arm64_mmu_upper_root_for(mmu_table*lower);
 extern mmu_table*arm64_mmu_kernel_root(void);

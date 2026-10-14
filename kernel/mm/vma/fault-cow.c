@@ -20,6 +20,7 @@ static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	if(unlikely(!mm||!a))RET(EINVAL);
 	va=round_down(addr,PAGE_SIZE);
 	if(unlikely(va<a->start||va>=a->end))RET(EINVAL);
+	if((a->flags&VM_PINNED_CACHE)&&!a->prot)return EFAULT;
 	if(has_bit(a->flags,VM_PINNED)){
 		if(!a->pinned)return EFAULT;
 		r=mmu_map_virt_to_phy(
