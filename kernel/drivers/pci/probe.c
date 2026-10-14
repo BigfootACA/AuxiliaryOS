@@ -26,6 +26,144 @@
 #include<kernel/pci/pci.h>
 #include"pci-internal.h"
 #include<kernel/core/device-handoff.h>
+#include <kernel/core/boot-trace.h>
+
+#define PCI_ENUM_TRACE_LIMIT 32U
+
+enum pci_enum_phase {
+	PCI_ENUM_VENDOR = 1,
+	PCI_ENUM_SETUP_ALLOC,
+	PCI_ENUM_SETUP_ID,
+	PCI_ENUM_SETUP_CLASS,
+	PCI_ENUM_SETUP_HEADER,
+	PCI_ENUM_SETUP_BARS,
+	PCI_ENUM_SETUP_ENDPOINT,
+	PCI_ENUM_SETUP_OK,
+	PCI_ENUM_BRIDGE_BUS,
+	PCI_ENUM_BRIDGE_WRITE,
+	PCI_ENUM_BRIDGE_ALLOC,
+	PCI_ENUM_BRIDGE_SCAN,
+	PCI_ENUM_ROOT_DONE,
+	PCI_ENUM_SLOT_HEADER,
+};
+
+struct pci_enum_event {
+	uint16_t domain;
+	uint8_t bus;
+	uint8_t devfn;
+	unsigned int phase;
+	int error;
+	uint32_t raw;
+	uint32_t detail;
+};
+
+static struct pci_enum_event pci_enum_events[PCI_ENUM_TRACE_LIMIT];
+static spinlock pci_enum_lock = spinlock_initiator;
+static unsigned int pci_enum_count, pci_enum_printed, pci_enum_active;
+static unsigned int pci_enum_filtered, pci_enum_dropped;
+static bool pci_enum_flushing;
+
+static bool pci_enum_enabled(void)
+{
+	uintptr_t base;
+	size_t size;
+	int saved_errno = errno;
+	bool enabled = boot_trace_get_range(&base, &size);
+
+	errno = saved_errno;
+	return enabled;
+}
+
+static bool pci_enum_begin(void)
+{
+	int saved_errno = errno;
+
+	if (!pci_enum_enabled())
+		return false;
+	spinlock_lock(&pci_enum_lock);
+	pci_enum_active++;
+	spinlock_unlock(&pci_enum_lock);
+	errno = saved_errno;
+	return true;
+}
+
+static void pci_enum_record(pci_bus *bus, uint8_t devfn, unsigned int phase,
+			    int error, uint32_t raw, uint32_t detail)
+{
+	struct pci_enum_event event;
+	int saved_errno = errno;
+
+	if (!pci_enum_enabled())
+		return;
+	if (phase == PCI_ENUM_VENDOR && devfn != PCI_DEVFN(0, 0) &&
+	    (error || !(raw & 0xffffU) || (raw & 0xffffU) == 0xffffU)) {
+		spinlock_lock(&pci_enum_lock);
+		if (pci_enum_filtered != UINT_MAX)
+			pci_enum_filtered++;
+		spinlock_unlock(&pci_enum_lock);
+		goto out;
+	}
+	event = (struct pci_enum_event) {
+		.domain = bus->domain->number,
+		.bus = bus->number,
+		.devfn = devfn,
+		.phase = phase,
+		.error = error,
+		.raw = raw,
+		.detail = detail,
+	};
+	spinlock_lock(&pci_enum_lock);
+	if (pci_enum_count < PCI_ENUM_TRACE_LIMIT)
+		pci_enum_events[pci_enum_count++] = event;
+	else if (pci_enum_dropped != UINT_MAX)
+		pci_enum_dropped++;
+	spinlock_unlock(&pci_enum_lock);
+out:
+	errno = saved_errno;
+}
+
+static void pci_enum_end(bool enabled)
+{
+	struct pci_enum_event batch[PCI_ENUM_TRACE_LIMIT];
+	unsigned int first, count, filtered, dropped;
+	int saved_errno = errno;
+
+	if (!enabled)
+		return;
+	spinlock_lock(&pci_enum_lock);
+	pci_enum_active--;
+	if (pci_enum_active || pci_enum_flushing)
+		goto unlock;
+	pci_enum_flushing = true;
+	for (;;) {
+		first = pci_enum_printed;
+		count = pci_enum_count;
+		filtered = pci_enum_filtered;
+		dropped = pci_enum_dropped;
+		memcpy(batch, pci_enum_events, count * sizeof(*batch));
+		pci_enum_printed = count;
+		spinlock_unlock(&pci_enum_lock);
+		log_info("PCI enum trace count=%u filtered=%u dropped=%u",
+			 count, filtered, dropped);
+		for (unsigned int i = first; i < count; i++) {
+			struct pci_enum_event *event = &batch[i];
+
+			log_info("PCI enum trace %04x:%02x:%02x.%u phase=%u"
+				 " error=%d raw=%#x detail=%#x", event->domain,
+				 event->bus, PCI_SLOT(event->devfn),
+				 PCI_FUNC(event->devfn), event->phase,
+				 event->error, event->raw, event->detail);
+		}
+		spinlock_lock(&pci_enum_lock);
+		if (pci_enum_active || pci_enum_printed == pci_enum_count)
+			break;
+	}
+	pci_enum_flushing = false;
+unlock:
+	spinlock_unlock(&pci_enum_lock);
+	errno = saved_errno;
+}
+
 
 static pci_bus*pci_retired_hierarchies;
 static spinlock pci_retired_lock=spinlock_initiator;
@@ -65,7 +203,11 @@ static pci_bus*new_bus(
 
 static bool read_vendor(pci_bus*bus,uint8_t devfn,uint16_t*vendor){
 	uint32_t value=0xffffffff;
-	if(pci_bus_read_config(bus,devfn,PCI_VENDOR_ID,4,&value)!=0)return false;
+	int r = pci_bus_read_config(bus, devfn, PCI_VENDOR_ID, 4, &value);
+
+	pci_enum_record(bus, devfn, PCI_ENUM_VENDOR, r, value, 0);
+	if (r)
+		return false;
 	*vendor=value&0xffff;
 	return *vendor!=0xffff&&*vendor!=0;
 }
@@ -96,17 +238,33 @@ static int endpoint_device_init(pci_dev*pdev){
 }
 
 static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
-	uint32_t value;
+	uint32_t value = UINT32_MAX;
+	uint8_t raw_header = 0;
+	unsigned int phase = PCI_ENUM_SETUP_ID;
+	int r;
 	pci_dev*dev;
-	if(unlikely(!(dev=zalloc(sizeof(*dev)))))return NULL;
+	dev = zalloc(sizeof(*dev));
+	if (unlikely(!dev)) {
+		pci_enum_record(bus, devfn, PCI_ENUM_SETUP_ALLOC, ENOMEM, 0, 0);
+		return NULL;
+	}
 	dev->bus=bus,dev->devfn=devfn,dev->vendor=vendor;
 	dev->irq=-1,dev->legacy_irq=-1;
 	snprintf(dev->name,sizeof(dev->name),"%04x:%02x:%02x.%u",bus->domain->number,bus->number,PCI_SLOT(devfn),PCI_FUNC(devfn));
-	if(pci_read_config_dword(dev,PCI_VENDOR_ID,&value)!=0)goto fail;
+	r = pci_read_config_dword(dev, PCI_VENDOR_ID, &value);
+	if (r)
+		goto fail;
 	dev->device=value>>16;
-	if(pci_read_config_dword(dev,PCI_CLASS_REVISION,&value)!=0)goto fail;
+	phase = PCI_ENUM_SETUP_CLASS;
+	r = pci_read_config_dword(dev, PCI_CLASS_REVISION, &value);
+	if (r)
+		goto fail;
 	dev->revision=value&0xff,dev->class=value>>8;
-	if(pci_read_config_byte(dev,PCI_HEADER_TYPE,&dev->header_type)!=0)goto fail;
+	phase = PCI_ENUM_SETUP_HEADER;
+	r = pci_read_config_byte(dev, PCI_HEADER_TYPE, &dev->header_type);
+	raw_header = dev->header_type;
+	if (r)
+		goto fail;
 	dev->header_type&=PCI_HEADER_TYPE_MASK;
 	if(dev->header_type==PCI_HEADER_TYPE_NORMAL&&pci_read_config_dword(dev,0x2c,&value)==0){
 		dev->subsystem_vendor=value&0xffff;
@@ -115,10 +273,16 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 	dev->pcie_cap=pci_find_capability(dev,PCI_CAP_ID_EXP);
 	dev->cfg_size=bus->domain->host->cfg_size?:
 		(dev->pcie_cap?PCI_CFG_SPACE_EXP_SIZE:PCI_CFG_SPACE_SIZE);
-	if(pci_probe_bars(dev)!=0)goto fail;
+	phase = PCI_ENUM_SETUP_BARS;
+	r = pci_probe_bars(dev);
+	if (r)
+		goto fail;
 	dev->legacy_irq=pci_of_map_irq(dev);
 	dev->irq=dev->legacy_irq;
-	if(endpoint_device_init(dev)!=0)goto fail;
+	phase = PCI_ENUM_SETUP_ENDPOINT;
+	r = endpoint_device_init(dev);
+	if (r)
+		goto fail;
 	add_to_bus(bus,dev);
 	pci_publish_device(dev);
 	bus->domain->host->device_count++;
@@ -126,8 +290,13 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 		"%s: [%04x:%04x] class %06x%s%s",
 		dev->name,dev->vendor,dev->device,dev->class,dev->pcie_cap?" PCIe":"",dev->legacy_irq>=0?" INTx":""
 	);
+	pci_enum_record(bus, devfn, PCI_ENUM_SETUP_OK, 0, raw_header, dev->class);
 	return dev;
 	fail:
+	pci_enum_record(bus, devfn, phase, r,
+			phase == PCI_ENUM_SETUP_HEADER ? raw_header :
+			(phase == PCI_ENUM_SETUP_BARS ||
+			 phase == PCI_ENUM_SETUP_ENDPOINT ? 0 : value), raw_header);
 	free(dev->dev);
 	free(dev);
 	return NULL;
@@ -136,25 +305,41 @@ static pci_dev*setup_function(pci_bus*bus,uint8_t devfn,uint16_t vendor){
 static int scan_bus(pci_bus*bus,uint8_t*highest);
 
 static int scan_bridge(pci_dev*dev,uint8_t*highest){
-	uint32_t value;
+	uint32_t value = UINT32_MAX;
+	int written;
 	int number,r;
 	uint8_t secondary;
 	pci_host_bridge*host=dev->bus->domain->host;
-	if(pci_read_config_dword(dev,PCI_PRIMARY_BUS,&value)!=0)RET(EIO);
+	r = pci_read_config_dword(dev, PCI_PRIMARY_BUS, &value);
+	pci_enum_record(dev->bus, dev->devfn, PCI_ENUM_BRIDGE_BUS, r, value, 0);
+	if (r)
+		RET(EIO);
 	secondary=(value>>8)&0xff;
 	if(secondary<=dev->bus->number||secondary>host->bus_end||bus_used(host,secondary)){
 		if((number=next_bus_number(host))<0)return errno?:ENOSPC;
 		secondary=number;
 	}
 	value=(value&0xff000000)|dev->bus->number|(secondary<<8)|(0xff<<16);
-	CHKRET(pci_write_config_dword(dev,PCI_PRIMARY_BUS,value));
+	r = pci_write_config_dword(dev, PCI_PRIMARY_BUS, value);
+	if (r) {
+		pci_enum_record(dev->bus, dev->devfn, PCI_ENUM_BRIDGE_WRITE,
+				r, value, 0);
+		RET(r);
+	}
 	pci_bus*child=new_bus(host,dev->bus,dev,secondary);
-	if(unlikely(!child))return errno?:ENOMEM;
+	if (unlikely(!child)) {
+		pci_enum_record(dev->bus, dev->devfn, PCI_ENUM_BRIDGE_ALLOC,
+				errno ?: ENOMEM, value, 0);
+		return errno ?: ENOMEM;
+	}
 	if(secondary>*highest)*highest=secondary;
 	r=scan_bus(child,highest);
 	child->subordinate=*highest;
 	value=(value&0xff00ffff)|((uint32_t)*highest<<16);
-	pci_write_config_dword(dev,PCI_PRIMARY_BUS,value);
+	written = pci_write_config_dword(dev, PCI_PRIMARY_BUS, value);
+
+	pci_enum_record(dev->bus, dev->devfn, PCI_ENUM_BRIDGE_SCAN,
+			r, value, written);
 	return r;
 }
 
@@ -167,7 +352,11 @@ static int scan_slot(pci_bus*bus,unsigned slot,uint8_t*highest){
 	if(!(dev=setup_function(bus,devfn,vendor)))RET(ENOMEM);
 	if((dev->class>>8)==PCI_CLASS_BRIDGE_PCI&&dev->header_type==PCI_HEADER_TYPE_BRIDGE)
 		scan_bridge(dev,highest);
-	if(pci_read_config_byte(dev,PCI_HEADER_TYPE,&header)!=0||!(header&PCI_HEADER_TYPE_MULTI))return 0;
+	int header_result = pci_read_config_byte(dev, PCI_HEADER_TYPE, &header);
+
+	pci_enum_record(bus, devfn, PCI_ENUM_SLOT_HEADER, header_result, header, 0);
+	if (header_result || !(header & PCI_HEADER_TYPE_MULTI))
+		return 0;
 	for(unsigned fn=1;fn<8;fn++){
 		devfn=PCI_DEVFN(slot,fn);
 		if(!read_vendor(bus,devfn,&vendor))continue;
@@ -286,8 +475,15 @@ static int pci_scan_host_impl(pci_host_bridge*host){
 
 int pci_scan_host(pci_host_bridge*host){
 	int error=device_handoff_mutation_begin();
+	bool observed;
+
 	if(error)return error;
+	observed = pci_enum_begin();
 	error=pci_scan_host_impl(host);
+	if (host && host->root_bus)
+		pci_enum_record(host->root_bus, 0, PCI_ENUM_ROOT_DONE,
+				error, host->device_count, 0);
 	device_handoff_mutation_end();
+	pci_enum_end(observed);
 	return error;
 }
