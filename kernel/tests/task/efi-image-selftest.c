@@ -84,7 +84,10 @@ static void lifecycle_tests(file*f,const pe_image*pe){
 	image_map_test(domain,record,pe);
 	handle=record->metadata;
 	check(domain->image_count==1&&!domain->active,"loaded images have independent lifetime from execution threads");
-	check(!efi_domain_query(domain,&loaded)&&loaded.free_pages<before.free_pages,"the loaded image owns physical pages");
+	check(
+		!efi_domain_query(domain,&loaded)&&efi_domain_info_used_pages(&loaded)>efi_domain_info_used_pages(&before),
+		"the loaded image owns physical pages"
+	);
 	check(!efi_image_find_get(other,handle),"image handles cannot cross Runtime boundaries");
 	check(!efi_image_callback_get(domain,handle),"unstarted images cannot acquire a guest callback pin");
 	lookup=efi_image_find_get(domain,handle);
@@ -113,15 +116,21 @@ static void lifecycle_tests(file*f,const pe_image*pe){
 	check(efi_event_validate(domain,event)==EFI_INVALID_PARAMETER,"unloading removes the image's event handles");
 	check(!efi_event_validate(domain,unrelated),"unloading preserves unrelated Runtime events");
 	efi_domain_query(domain,&after);
-	check(after.free_pages==loaded.free_pages-1,"a live callback pin retains detached image pages");
+	check(efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&loaded)+1,"a live callback pin retains detached image pages");
 	efi_image_unref(record);
 	record=NULL;
 	efi_image_call_put(pin);
 	pin=NULL;
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages-1,"the final pin releases image pages exactly once");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)+1,
+		"the final pin releases image pages exactly once"
+	);
 	efi_event_close(domain,unrelated);
 	unrelated=0;
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"loaded image and event cleanup return all owned pages");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"loaded image and event cleanup return all owned pages"
+	);
 	check(!load_fixture(domain,f,pe,&record),"load another image for Runtime teardown");
 	if(record){
 		check(!efi_domain_destroy(domain),"Runtime destruction cleans unstarted and resident image registries");
@@ -175,7 +184,10 @@ static void notification_lifetime_tests(file*f,const pe_image*pe){
 	if(replacement)efi_image_detach(replacement),efi_image_unref(replacement),replacement=NULL;
 	efi_event_complete(domain,notification.event);
 	notification.event=NULL;
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"callback completion releases detached image and event backing");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"callback completion releases detached image and event backing"
+	);
 done:
 	if(notification.event)efi_event_complete(domain,notification.event);
 	efi_event_dispatch_idle(domain,owner);
@@ -207,7 +219,10 @@ static void allocation_failure_tests(file*f,const pe_image*pe){
 	check(exhausted,"image loading reports resource exhaustion without corrupting the Runtime");
 	for(size_t i=0;i<count;i++)if(images[i])efi_image_detach(images[i]),efi_image_unref(images[i]);
 	check(!domain->image_count,"failed and successful load cleanup leave no registry entries");
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"partial image construction releases every physical allocation");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"partial image construction releases every physical allocation"
+	);
 	efi_domain_destroy(domain);
 	efi_domain_unref(domain);
 }

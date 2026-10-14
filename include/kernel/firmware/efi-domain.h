@@ -35,6 +35,12 @@ typedef struct efi_domain_info{
 	uint64_t memory_generation;
 }efi_domain_info;
 
+/* Conventional capacity remains reserved until Runtime teardown; active
+ * allocations, rather than capacity growth, determine outstanding ownership. */
+static inline size_t efi_domain_info_used_pages(const efi_domain_info*info){
+	return info->pages-info->free_pages;
+}
+
 extern efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level execution);
 extern efi_domain*efi_domain_default_get(void);
 extern efi_domain*efi_domain_find_get(uint64_t id);

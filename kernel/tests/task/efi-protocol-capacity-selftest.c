@@ -140,13 +140,13 @@ static int efi_protocol_capacity_selftest(void){
 	uintn_t rejected=0;
 	unsigned emissions=0;
 	efi_domain_query(domain,&after);
-	size_t free_before=after.free_pages;
+	size_t used_before=efi_domain_info_used_pages(&after);
 	check(
 		efi_protocol_install_many(domain,&rejected,overflow,2,true,false,count_emission,&emissions)==EFI_OUT_OF_RESOURCES&&!rejected&&!emissions,
 		"an oversized final transaction cannot deliver or publish a partial new handle"
 	);
 	check(
-		!efi_domain_query(domain,&after)&&after.free_pages==free_before&&efi_protocol_count(domain,NULL)==EFI_PROTOCOL_LIMIT-1,
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==used_before&&efi_protocol_count(domain,NULL)==EFI_PROTOCOL_LIMIT-1,
 		"failed capacity growth restores the owned handle page and registry count"
 	);
 	check(!efi_protocol_install_many(domain,&handles[0],overflow,1,true,false,NULL,NULL),"fill the exact advertised 2048-interface capacity");
@@ -177,7 +177,10 @@ static int efi_protocol_capacity_selftest(void){
 	);
 	efi_protocol_remove_handle(domain,0);
 	check(!efi_protocol_count(domain,NULL)&&!efi_protocol_handles(domain,NULL,snapshot,CAPACITY_HANDLES),"expanded registry cleanup removes every handle");
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"expanded registry cleanup returns every owned handle page");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"expanded registry cleanup returns every owned handle page"
+	);
 done:
 	free(guids);
 	free(pairs);

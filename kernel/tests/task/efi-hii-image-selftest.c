@@ -116,7 +116,10 @@ static void native(const char*path,bool fault){
 			state&&!state->bytes&&state->image_views&&state->image_view_bytes,
 			"database removal reclaims raw images while returned immutable snapshots retain their independent lifetime"
 		);
-		check(after.free_pages==before.free_pages&&!domain->provider_calls,"draw metadata/pixel pools and ten-argument guest stacks return to baseline");
+		check(
+			efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)&&!domain->provider_calls,
+			"draw metadata/pixel pools and ten-argument guest stacks return to baseline"
+		);
 		check(!efi_domain_destroy(domain),"normal Runtime destruction quiesces image views before generic region teardown");
 		(void)efi_domain_query(domain,&after);
 		check(

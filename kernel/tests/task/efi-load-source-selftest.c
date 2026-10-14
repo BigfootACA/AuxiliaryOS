@@ -62,7 +62,8 @@ static void execute(bool fault){
 			count++;
 			bytes+=mm_pinned_size(region->memory);
 		}
-		check(after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages&&domain->regions==original_regions&&
+		check(
+			after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)&&domain->regions==original_regions&&
 			count==original_count&&bytes==original_bytes,
 			"successful and rejected protocol loads return exactly their private temporary allocations");
 	}

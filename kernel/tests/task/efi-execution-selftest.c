@@ -74,7 +74,10 @@ static int efi_execution_selftest(void){
 	check(!efi_domain_query(domain,&before),"query the populated default Runtime");
 	for(unsigned i=0;i<3;i++)execute("/efi/probe.efi",0,EFI_SUCCESS);
 	execute("/efi/error.efi",1,EFI_OUT_OF_RESOURCES);
-	check(!efi_domain_query(domain,&after)&&before.free_pages==after.free_pages,"normal image return releases code, metadata and private stacks");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after),
+		"normal image return releases code, metadata and private stacks"
+	);
 	held=user_task_create("efi-held","/efi/hold.efi");
 	if(held&&task_start(held)){
 		task_free(held);

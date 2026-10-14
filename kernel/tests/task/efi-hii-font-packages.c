@@ -256,7 +256,7 @@ static void native(void){
 	task_put(pin);
 	(void)efi_domain_query(domain,&after);
 	check(
-		after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages&&!domain->provider_calls,
+		after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)&&!domain->provider_calls,
 		"success and failed font imports return every temporary guest Pool and image allocation"
 	);
 	check(!efi_domain_destroy(domain),"destroy font import Runtime after completed calls");

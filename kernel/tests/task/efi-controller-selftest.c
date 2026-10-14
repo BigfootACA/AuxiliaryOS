@@ -144,7 +144,10 @@ static void native_test(void){
 	if(r)task_free(child);
 	else check(!task_join(child,&code)&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,"DriverBinding services pass native UEFI calls");
 	task_put(pin);
-	check(domain&&!efi_domain_query(domain,&after)&&before.free_pages==after.free_pages,"override, mutation and guest upcalls return every Runtime page");
+	check(
+		domain&&!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after),
+		"override, mutation and guest upcalls return every Runtime page"
+	);
 	if(domain)efi_domain_unref(domain);
 }
 

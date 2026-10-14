@@ -146,7 +146,10 @@ static void concurrent_native(void){
 	bool empty=!domain->controller_transactions&&!domain->controller_waiters;
 	spinlock_unlock(&domain->controller_lock);
 	check(empty,"guest completion leaves no transaction reservations");
-	check(!efi_domain_query(domain,&after)&&before.free_pages==after.free_pages,"concurrent calls return all image, stack, event, handle and Pool pages");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after),
+		"concurrent calls return all image, stack, event, handle and Pool pages"
+	);
 done:
 	if(holder_started||peer_started){
 		efi_domain_terminate(domain);

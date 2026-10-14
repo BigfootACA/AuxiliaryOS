@@ -121,7 +121,7 @@ static void allocation_tests(efi_domain*domain,efi_domain*foreign){
 		"grow beyond the initial reservation using actually free physical memory");
 	if(address)check(efi_domain_free_pages(domain,address,info.pages+1)==EFI_SUCCESS,"fully release an additional allocation arena");
 	count=0;
-	check(efi_domain_memory_snapshot(domain,NULL,&count,&again)==EFI_BUFFER_TOO_SMALL&&count==1,"a sizing snapshot reports the single free physical range");
+	check(efi_domain_memory_snapshot(domain,NULL,&count,&again)==EFI_BUFFER_TOO_SMALL&&count>=1,"a sizing snapshot includes retained conventional arenas");
 	mm_unref(other);
 	mm_unref(same);
 	mm_unref(mm);
@@ -164,7 +164,10 @@ static void concurrency_tests(efi_domain*domain){
 		int result=-1;
 		check(!task_join(workers[i],&result)&&result==0,"concurrent pool operations retain valid ownership");
 	}
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"concurrent memory calls leave no outstanding pool allocations");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"concurrent memory calls leave no outstanding pool allocations"
+	);
 }
 
 static int efi_domain_selftest(void){

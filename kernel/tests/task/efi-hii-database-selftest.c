@@ -54,7 +54,9 @@ static void execute(bool fault){
 		(void)efi_domain_query(domain,&after);
 		size_t remaining=0;
 		for(list*l=list_first(domain->regions);l;l=list_next(l))remaining++;
-		check(after.state==EFI_DOMAIN_LIVE&&before.free_pages==after.free_pages&&regions==remaining&&!domain->provider_calls,
+		check(
+			after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after)&&
+			regions==remaining&&!domain->provider_calls,
 			"successful and rejected HII operations return every temporary guest mapping and callback stack");
 		check(!database->bytes,"removed HII lists retain no copied package payload");
 		bool live=false;

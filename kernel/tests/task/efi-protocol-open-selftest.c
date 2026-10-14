@@ -195,7 +195,10 @@ static void backend_tests(void){
 		efi_protocol_install_many(domain,&transaction,pairs,2,true,false,reject_handle,NULL)==EFI_INVALID_PARAMETER&&!transaction,
 		"failed handle delivery cannot publish any part of an install transaction"
 	);
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"failed install restores its handle backing quota");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"failed install restores its handle backing quota"
+	);
 	check(!efi_protocol_install_many(domain,&transaction,pairs,2,true,false,NULL,NULL)&&transaction,"install a two-interface transaction");
 	efi_protocol_binding wrong[2]={pairs[0],pairs[1]};
 	wrong[1].interface=0;

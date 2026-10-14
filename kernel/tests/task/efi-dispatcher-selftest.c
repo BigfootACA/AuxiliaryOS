@@ -106,7 +106,10 @@ static void autonomous_test(void){
 	);
 	if(!execute(domain,"/efi/dispatch-consumer.efi"))goto done;
 	check(wait_idle(domain),"closing the last resident notification stops its dispatcher");
-	check(!efi_domain_query(domain,&after)&&before.free_pages==after.free_pages,"driver, worker stack, handles, events and Pool pages return exactly once");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after),
+		"driver, worker stack, handles, events and Pool pages return exactly once"
+	);
 done:
 	efi_domain_terminate(domain);
 	check(wait_dead(domain),"autonomous Runtime cleanup completes without stale worker references");

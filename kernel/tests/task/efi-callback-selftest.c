@@ -29,7 +29,7 @@ static void backend_tests(void){
 	check(domain!=NULL,"create a domain for callback queue regressions");
 	if(!domain)return;
 	efi_domain_query(domain,&before);
-	size_t initial_free=before.free_pages;
+	size_t initial_used=efi_domain_info_used_pages(&before);
 	check(!efi_event_create(domain,EVT_NOTIFY_SIGNAL,TPL_CALLBACK,function,owner,&first),"create a callback notification");
 	check(!efi_event_create(domain,EVT_NOTIFY_SIGNAL,TPL_CALLBACK,function,foreign,&second),"create a second notification");
 	check(!efi_event_create(domain,EVT_NOTIFY_SIGNAL,TPL_NOTIFY,function,0,&high),"create a higher-TPL notification");
@@ -63,10 +63,16 @@ static void backend_tests(void){
 		efi_domain_query(domain,&before);
 		check(!efi_event_close(domain,first),"a callback can close its own event");
 		check(efi_event_validate(domain,first)==EFI_INVALID_PARAMETER,"closing immediately removes the handle from the registry");
-		check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"running callback pins closed event backing");
+		check(
+			!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+			"running callback pins closed event backing"
+		);
 		efi_event_complete(domain,notification.event);
 		notification.event=NULL;
-		check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages+1,"callback completion releases closed backing exactly once");
+		check(
+			!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)+1==efi_domain_info_used_pages(&before),
+			"callback completion releases closed backing exactly once"
+		);
 		first=0;
 	}
 	check(!efi_event_take(domain,owner,&notification),"coalescing and callback close leave no stale work");
@@ -118,7 +124,10 @@ done:
 	if(wait)efi_event_close(domain,wait);
 	if(plain)efi_event_close(domain,plain);
 	if(grouped)efi_event_close(domain,grouped);
-	check(!efi_domain_query(domain,&after)&&after.free_pages==initial_free,"callback queue cleanup restores every event backing page");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==initial_used,
+		"callback queue cleanup restores every event backing page"
+	);
 	check(efi_domain_destroy(domain)==0,"destroy the drained callback domain");
 	efi_domain_unref(domain);
 }

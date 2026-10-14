@@ -275,7 +275,8 @@ static void native(void){
 	size_t remaining=0;
 	for(list*l=list_first(domain->regions);l;l=list_next(l))remaining++;
 	check(
-		after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages&&regions==remaining&&!domain->provider_calls,
+		after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)&&
+		regions==remaining&&!domain->provider_calls,
 		"native storage and error paths return every temporary guest mapping and Pool"
 	);
 	efi_hii_database*state=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);

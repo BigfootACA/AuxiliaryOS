@@ -104,7 +104,10 @@ static void limit_tests(efi_domain*domain){
 	check(efi_event_create(domain,0,0,0,0,&extra)==EFI_OUT_OF_RESOURCES,"the event registry enforces its capacity");
 	if(extra)efi_event_close(domain,extra);
 	for(unsigned i=0;i<created;i++)efi_event_close(domain,handles[i]);
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"capacity failure and close restore all event pages");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"capacity failure and close restore all event pages"
+	);
 }
 
 static int efi_event_selftest(void){
@@ -165,7 +168,10 @@ static int efi_event_selftest(void){
 	first=0;
 	efi_event_close(domain,second),second=0;
 	efi_event_close(domain,timer),timer=0;
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"closed events restore the Runtime page quota");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"closed events restore the Runtime page quota"
+	);
 	limit_tests(domain);
 	check(efi_event_create(domain,0,0,0,0,&first)==EFI_SUCCESS,"create an event before domain destruction");
 	check(efi_domain_destroy(domain)==0,"destroy the Runtime with an outstanding event");

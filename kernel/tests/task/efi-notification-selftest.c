@@ -51,7 +51,10 @@ static void capacity_tests(efi_domain*domain,uintn_t event,const efi_guid*guid){
 	if(extra)efi_protocol_unregister_notify(domain,extra);
 	for(unsigned i=0;i<count;i++)efi_protocol_unregister_notify(domain,registrations[i]);
 	free(registrations);
-	check(!efi_domain_query(domain,&after)&&before.free_pages==after.free_pages,"notification limit rollback restores the page quota");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after),
+		"notification limit rollback restores the page quota"
+	);
 }
 
 static int efi_notification_selftest(void){
@@ -147,7 +150,10 @@ static int efi_notification_selftest(void){
 	check(efi_protocol_modify(domain,low,&other,0,0,true)==EFI_SUCCESS,"release the remaining handle protocol");
 	check(efi_domain_free_pool(domain,buffer)==EFI_SUCCESS,"release the caller-owned interface buffer");
 	buffer=0;
-	check(!efi_domain_query(domain,&after)&&after.free_pages==before.free_pages,"notification lifecycle returns every owned page");
+	check(
+		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
+		"notification lifecycle returns every owned page"
+	);
 	efi_domain*capacity=efi_domain_create(12,EFI_EXECUTION_EL0);
 	check(capacity!=NULL,"reserve enough physical pages for every notification registration key");
 	if(capacity){

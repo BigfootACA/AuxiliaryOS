@@ -110,7 +110,8 @@ static void native(bool fault){
 	}else{
 		(void)efi_domain_query(domain,&after);
 		check(
-			after.state==EFI_DOMAIN_LIVE&&after.free_pages==before.free_pages&&!domain->provider_calls&&!domain->loaded_images,
+			after.state==EFI_DOMAIN_LIVE&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before)&&
+			!domain->provider_calls&&!domain->loaded_images,
 			"success/error/unregister/unload paths return all decoder Pool and guest image allocations"
 		);
 		efi_hii_database*state=efi_provider_state(domain,EFI_PROVIDER_HII_DATABASE);

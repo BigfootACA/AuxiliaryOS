@@ -92,7 +92,8 @@ static void native_test(const char*path,bool resident){
 		}
 	}else{
 		(void)efi_domain_query(domain,&after);
-		check(!efi_protocol_count(domain,&gEfiHiiPackageListProtocolGuid)&&before.free_pages==after.free_pages,
+		check(
+			!efi_protocol_count(domain,&gEfiHiiPackageListProtocolGuid)&&efi_domain_info_used_pages(&before)==efi_domain_info_used_pages(&after),
 			"App return and rejected HII images restore protocol count and exact pool allocation baseline");
 	}
 done:
