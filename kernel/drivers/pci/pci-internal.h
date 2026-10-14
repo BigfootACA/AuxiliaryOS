@@ -12,6 +12,9 @@ struct pci_vendor_retry {
 };
 
 int pci_enable_rrs_sv(pci_dev *dev);
+int pci_bridge_wait_ready(pci_dev *dev);
+int pci_wait_reset_vendor(pci_bus *bus, uint8_t devfn, uint32_t *id,
+			  struct pci_vendor_retry *retry);
 int pci_wait_vendor_id(pci_bus *bus, uint8_t devfn, uint32_t *id,
 			unsigned int timeout_ms, struct pci_vendor_retry *retry);
 

@@ -72,6 +72,11 @@ struct device;
 #define PCI_EXP_FLAGS               0x02
 #define PCI_EXP_FLAGS_TYPE          0x00f0
 #define PCI_EXP_TYPE_ROOT_PORT      0x4
+#define PCI_EXP_TYPE_DOWNSTREAM     0x6
+#define PCI_EXP_LNKCAP              0x0c
+#define PCI_EXP_LNKCAP_DLLLARC       0x00100000U
+#define PCI_EXP_LNKSTA              0x12
+#define PCI_EXP_LNKSTA_DLLLA         0x2000
 #define PCI_EXP_RTCTL               0x1c
 #define PCI_EXP_RTCTL_RRS_SVE        0x0010
 #define PCI_EXP_RTCAP               0x1e
@@ -216,6 +221,8 @@ struct pci_host_bridge{
 	uint8_t bus_end;
 	uint8_t next_bus;
 	uint16_t cfg_size;
+	/* Host performed a conventional reset before the next scan attempt. */
+	bool scan_after_reset;
 	uint8_t bus_used[32];
 	void*of_fdt;
 	int of_node;

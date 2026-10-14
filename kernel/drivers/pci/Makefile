@@ -8,6 +8,7 @@ target-kernel-drivers-pci += $(O)/kernel/drivers/pci/handoff.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/config.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/probe.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/rrs.c.o
+target-kernel-drivers-pci += $(O)/kernel/drivers/pci/link.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/resource.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/bridge.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/pci-of.c.o

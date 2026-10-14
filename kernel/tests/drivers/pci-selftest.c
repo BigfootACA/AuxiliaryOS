@@ -314,6 +314,10 @@ static int pci_selftest(void){
 		log_error("FAIL: PCI RRS visibility and vendor retry");
 		failed++;
 	}
+	if (pci_link_selftest() != 0) {
+		log_error("FAIL: PCI secondary link readiness");
+		failed++;
+	}
 	if(failed)log_error("PCI self-test: %d failures",failed);
 	else log_info("PCI self-test: all checks passed");
 	return failed?EIO:0;

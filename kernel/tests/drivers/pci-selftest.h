@@ -3,5 +3,6 @@
 #define KERNEL_TESTS_DRIVERS_PCI_SELFTEST_H
 
 int pci_rrs_selftest(void);
+int pci_link_selftest(void);
 
 #endif

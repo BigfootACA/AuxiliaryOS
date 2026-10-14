@@ -49,6 +49,8 @@ enum pci_enum_phase {
 	PCI_ENUM_SLOT_HEADER,
 	PCI_ENUM_RRS_CONFIG,
 	PCI_ENUM_RRS_RESULT,
+	PCI_ENUM_BRIDGE_READY,
+	PCI_ENUM_RESET_VENDOR,
 };
 
 struct pci_enum_event {
@@ -327,11 +329,18 @@ static bool read_vendor(pci_bus*bus,uint8_t devfn,uint16_t*vendor){
 	struct pci_vendor_retry retry;
 	uint32_t value=0xffffffff;
 	int r = pci_bus_read_config(bus, devfn, PCI_VENDOR_ID, 4, &value);
-	bool rrs = (value & 0xffffU) == 1U;
+	bool rrs;
 
 	pci_enum_record(bus, devfn, PCI_ENUM_VENDOR, r, value, 0);
 	if (r)
 		return false;
+	r = pci_wait_reset_vendor(bus, devfn, &value, &retry);
+	if (r || retry.waited_ms)
+		pci_enum_record(bus, devfn, PCI_ENUM_RESET_VENDOR, r, value,
+				(retry.attempts << 16) | retry.waited_ms);
+	if (r)
+		return false;
+	rrs = (value & 0xffffU) == 1U;
 	r = pci_wait_vendor_id(bus, devfn, &value, PCI_VENDOR_RETRY_MAX_MS, &retry);
 	if (rrs)
 		pci_enum_record(bus, devfn, PCI_ENUM_RRS_RESULT, r, value,
@@ -468,7 +477,14 @@ static int scan_bridge(pci_dev*dev,uint8_t*highest){
 		return errno ?: ENOMEM;
 	}
 	if(secondary>*highest)*highest=secondary;
-	r=scan_bus(child,highest);
+	r = host->scan_after_reset ? pci_bridge_wait_ready(dev) : 0;
+	if (r) {
+		pci_enum_record(dev->bus, dev->devfn, PCI_ENUM_BRIDGE_READY,
+				r, secondary, 0);
+		r = 0;
+	} else {
+		r = scan_bus(child, highest);
+	}
 	child->subordinate=*highest;
 	value=(value&0xff00ffff)|((uint32_t)*highest<<16);
 	written = pci_write_config_dword(dev, PCI_PRIMARY_BUS, value);
@@ -615,6 +631,8 @@ int pci_scan_host(pci_host_bridge*host){
 	if(error)return error;
 	observed = pci_enum_begin();
 	error=pci_scan_host_impl(host);
+	if (host)
+		host->scan_after_reset = false;
 	if (host && host->root_bus)
 		pci_enum_record(host->root_bus, 0, PCI_ENUM_ROOT_DONE,
 				error, host->device_count, 0);

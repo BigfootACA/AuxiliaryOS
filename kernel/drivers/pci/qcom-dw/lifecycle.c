@@ -170,6 +170,7 @@ static int qcom_dw_pcie_probe(device*dev){
 	if((r=qcom_pcie_start_link(pcie))!=0)dev_warn(dev,"PCIe link did not come up; registering an empty host");
 	else if((r=qcom_pcie_interconnect_update(pcie))!=0)
 		dev_warn(dev,"failed to update PCIe interconnect vote: %s",strerror(r));
+	pcie->host.scan_after_reset = true;
 	if((r=pci_register_host_bridge(&pcie->host))!=0)goto fail;
 	pcie->host_registered=true;
 	dev_info(
