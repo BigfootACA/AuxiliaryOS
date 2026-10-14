@@ -304,6 +304,8 @@ int list_obj_strip(list**lst,list*item){
 	if(list_is_alone(*lst)){
 		if(unlikely(*lst!=item))ERET(ENOENT);
 		*lst=NULL;
+		errno = 0;
+		return 0;
 	}else if(*lst==item){
 		if(item->prev)*lst=item->prev;
 		if(item->next)*lst=item->next;
