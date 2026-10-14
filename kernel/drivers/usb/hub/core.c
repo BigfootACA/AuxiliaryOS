@@ -18,6 +18,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/usb/usb.h>
+#include<kernel/task/handoff.h>
 #include"../host/hcd-platform.h"
 
 #define USB_MAX_HUB_PORTS 31
@@ -213,7 +214,8 @@ static int hub_poll_worker(void*arg){
 			usb_hcd_scan_unlock(hcd);
 		}
 		if(__atomic_load_n(&hub->stopping,__ATOMIC_ACQUIRE))break;
-		(void)wait_queue_wait_timeout(&hub->poll_wait,USB_HUB_POLL_INTERVAL_MS);
+		/* Port URBs and the scan lock have both retired before freezing. */
+		(void)sched_handoff_wait(&hub->poll_wait,NULL,NULL,USB_HUB_POLL_INTERVAL_MS);
 	}
 	return 0;
 }
