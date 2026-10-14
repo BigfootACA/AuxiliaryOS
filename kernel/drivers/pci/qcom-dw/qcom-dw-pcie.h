@@ -29,6 +29,7 @@
 #include<kernel/connections/gpio.h>
 #include<kernel/soc/interconnect.h>
 #include<kernel/pci/pci.h>
+#include<kernel/pci/pwrctrl.h>
 #include<kernel/soc/phy.h>
 #include<kernel/connections/pinctrl.h>
 #include<kernel/power/regulator.h>
@@ -216,6 +217,7 @@ struct qcom_pcie{
 	device*dev;
 	const qcom_pcie_cfg*cfg;
 	pci_host_bridge host;
+	pci_pwrctrl_group *power_group;
 	device_mem*parf_res;
 	device_mem*phy_res;
 	device_mem*dbi_res;
@@ -292,6 +294,7 @@ struct qcom_pcie{
 	unsigned boot_option;
 	bool atu_unrolled;
 	bool atu_upper_limit;
+	bool atu_cleanup_needed;
 	bool native_ecam;
 	bool resources_enabled;
 	bool ltssm_enabled;

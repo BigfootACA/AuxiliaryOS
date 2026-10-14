@@ -254,13 +254,20 @@ int qcom_pcie_cleanup_msi(qcom_pcie*pcie){
 			qcom_pcie_dbi_write32(pcie,PCIE_MSI_INTR_STATUS(bank),UINT32_MAX);
 		}
 		if(pcie->msi_parent[bank].registered){
-			(void)irq_unregister_handler(pcie->msi_parent[bank].irq,qcom_pcie_msi_cascade,&pcie->msi_parent[bank]);
+			r = irq_unregister_handler(pcie->msi_parent[bank].irq,
+					   qcom_pcie_msi_cascade, &pcie->msi_parent[bank]);
+			if (r && r != ENOENT)
+				return r;
 			pcie->msi_parent[bank].registered=false;
 		}
 	}
 	if(pcie->msi_domain){
-		(void)irq_domain_dispose_mappings(pcie->msi_domain);
-		(void)irq_domain_remove(pcie->msi_domain);
+		r = irq_domain_dispose_mappings(pcie->msi_domain);
+		if (r)
+			return r;
+		r = irq_domain_remove(pcie->msi_domain);
+		if (r)
+			return r;
 		pcie->msi_domain=NULL;
 	}
 	if(pcie->msi_doorbell){

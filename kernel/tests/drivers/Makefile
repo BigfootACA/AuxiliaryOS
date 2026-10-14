@@ -68,3 +68,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-function-provider-s
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-iommu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-remote-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-pwrctrl-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc9563-config-selftest.c.o

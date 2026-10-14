@@ -49,72 +49,109 @@ static int qcom_pcie_start_link(qcom_pcie*pcie){
 	return ETIMEDOUT;
 }
 
-static int qcom_pcie_release(qcom_pcie*pcie){
+static int qcom_pcie_release(qcom_pcie *pcie)
+{
 	int r;
-	if(!pcie)return 0;
-	if (pcie->host_registered || pcie->host.registering) {
+
+	if (!pcie)
+		return 0;
+	if (pcie->host_registered || pcie->host.registering || pcie->host.root_bus) {
 		r = pci_unregister_host_bridge(&pcie->host);
 		if (r)
 			return r;
 		pcie->host_registered = false;
 	}
-	if(pcie->dbi&&(r=qcom_pcie_cleanup_msi(pcie))!=0)return r;
-	if(pcie->ltssm_enabled){
-		(void)qcom_pcie_set_ltssm(pcie,false);
-		pcie->ltssm_enabled=false;
+	if (pcie->dbi) {
+		r = qcom_pcie_cleanup_msi(pcie);
+		if (r)
+			return r;
 	}
-	(void)qcom_pcie_set_perst(pcie,true);
-	if(pcie->atu_region_count)qcom_pcie_disable_iatu(pcie);
-	for(unsigned i=pcie->port_count;i;i--){
-		qcom_pcie_port*port=&pcie->ports[i-1U];
-		if(port->powered){
-			phy_power_off(port->lane);
-			port->powered=false;
-		}
-		if(port->initialized){
-			phy_exit(port->lane);
-			port->initialized=false;
-		}
-		phy_put(port->lane);
-		port->lane=NULL;
+	if (pcie->ltssm_enabled) {
+		r = qcom_pcie_set_ltssm(pcie, false);
+		if (r)
+			return r;
+		pcie->ltssm_enabled = false;
 	}
-	pcie->port_count=0;
-	for(unsigned i=pcie->clock_count;i;i--)
-		if(pcie->clock_enabled[i-1U]){
-			clk_disable_unprepare(pcie->clocks[i-1U]);
-			pcie->clock_enabled[i-1U]=false;
+	r = qcom_pcie_set_perst(pcie, true);
+	if (r)
+		return r;
+	if (pcie->atu_cleanup_needed)
+		qcom_pcie_disable_iatu(pcie);
+	if (pcie->power_group) {
+		r = pci_pwrctrl_power_off(pcie->power_group);
+		if (r)
+			return r;
+		r = pci_pwrctrl_destroy(pcie->power_group);
+		if (r)
+			return r;
+		pcie->power_group = NULL;
+	}
+	for (unsigned int i = pcie->port_count; i; i--) {
+		qcom_pcie_port *port = &pcie->ports[i - 1U];
+
+		if (port->powered || phy_cleanup_pending(port->lane, PHY_CLEANUP_POWER)) {
+			r = phy_power_off_checked(port->lane);
+			if (r)
+				return r;
+			port->powered = false;
 		}
-	for(unsigned i=pcie->reset_count;i;i--)
-		if(pcie->reset_touched[i-1U]&&!pcie->reset_asserted[i-1U]&&pcie->resets[i-1U]){
-			(void)reset_control_assert(pcie->resets[i-1U]);
-			pcie->reset_asserted[i-1U]=true;
+		if (port->initialized || phy_cleanup_pending(port->lane, PHY_CLEANUP_INIT)) {
+			r = phy_exit_checked(port->lane);
+			if (r)
+				return r;
+			port->initialized = false;
 		}
-	if(pcie->parf&&pcie->cfg&&pcie->cfg->ip==QCOM_PCIE_2_1_0)
-		(void)qcom_pcie_parf_write(pcie,PARF_PHY_CTRL,PHY_TEST_PWR_DOWN);
-	for(unsigned i=pcie->supply_count;i;i--)
-		if(pcie->supply_enabled[i-1U]){
-			(void)regulator_disable(pcie->supplies[i-1U]);
-			pcie->supply_enabled[i-1U]=false;
+		r = phy_put_checked(port->lane);
+		if (r)
+			return r;
+		port->lane = NULL;
+		pcie->port_count--;
+	}
+	for (unsigned int i = pcie->reset_count; i; i--) {
+		if (!pcie->reset_touched[i - 1U] || pcie->reset_asserted[i - 1U] ||
+		    !pcie->resets[i - 1U])
+			continue;
+		r = reset_control_assert(pcie->resets[i - 1U]);
+		if (r)
+			return r;
+		pcie->reset_asserted[i - 1U] = true;
+	}
+	if (pcie->resources_enabled && pcie->cfg->ip == QCOM_PCIE_2_1_0) {
+		r = qcom_pcie_parf_write(pcie, PARF_PHY_CTRL, PHY_TEST_PWR_DOWN);
+		if (r)
+			return r;
+	}
+	pcie->resources_enabled = false;
+	for (unsigned int i = pcie->clock_count; i; i--)
+		if (pcie->clock_enabled[i - 1U]) {
+			clk_disable_unprepare(pcie->clocks[i - 1U]);
+			pcie->clock_enabled[i - 1U] = false;
 		}
-	while(pcie->perst_count){
+	for (unsigned int i = pcie->supply_count; i; i--)
+		if (pcie->supply_enabled[i - 1U]) {
+			r = regulator_disable(pcie->supplies[i - 1U]);
+			if (r)
+				return r;
+			pcie->supply_enabled[i - 1U] = false;
+		}
+	while (pcie->perst_count) {
 		gpiod_put(pcie->perst[--pcie->perst_count]);
-		pcie->perst[pcie->perst_count]=NULL;
-		pcie->perst_legacy_active_low[pcie->perst_count]=false;
+		pcie->perst[pcie->perst_count] = NULL;
+		pcie->perst_legacy_active_low[pcie->perst_count] = false;
 	}
-	while(pcie->supply_count){
+	while (pcie->supply_count) {
 		regulator_put(pcie->supplies[--pcie->supply_count]);
-		pcie->supplies[pcie->supply_count]=NULL;
+		pcie->supplies[pcie->supply_count] = NULL;
 	}
-	while(pcie->reset_count){
+	while (pcie->reset_count) {
 		reset_control_put(pcie->resets[--pcie->reset_count]);
-		pcie->resets[pcie->reset_count]=NULL;
+		pcie->resets[pcie->reset_count] = NULL;
 	}
-	while(pcie->clock_count){
+	while (pcie->clock_count) {
 		clk_put(pcie->clocks[--pcie->clock_count]);
-		pcie->clocks[pcie->clock_count]=NULL;
+		pcie->clocks[pcie->clock_count] = NULL;
 	}
 	qcom_pcie_interconnect_release(pcie);
-	pcie->resources_enabled=false;
 	return 0;
 }
 
@@ -125,7 +162,8 @@ static int qcom_dw_pcie_probe(device*dev){
 	int r;
 	if(!dev||!dev->data||!dev->of.match||!dev->of.match->data)return EINVAL;
 	pcie=dev->data;
-	if (dev->remove_pending || pcie->host_registered || pcie->host.registering)
+	if (dev->remove_pending || pcie->host_registered || pcie->host.registering ||
+	    pcie->power_group)
 		return EBUSY;
 	tree=of_node_get_fdt(&dev->of);
 	if(!tree)return EINVAL;
@@ -140,9 +178,6 @@ static int qcom_dw_pcie_probe(device*dev){
 		dev_info(dev,"Qualcomm downstream PCIe enumeration disabled by boot option 0x%x",pcie->boot_option);
 		return 0;
 	}
-	if((r=pinctrl_apply_default(dev))!=0&&r!=ENOENT)return r;
-	if((r=qcom_pcie_parse_ranges(pcie,tree,dev->of.node))!=0)return r;
-	if((r=qcom_pcie_map_resources(pcie))!=0)goto fail;
 	pcie->host.dev=dev;
 	pcie->host.sysdata=pcie;
 	pcie->host.ops.read=qcom_pcie_config_read;
@@ -150,6 +185,24 @@ static int qcom_dw_pcie_probe(device*dev){
 	pcie->host.cfg_size=PCI_CFG_SPACE_EXP_SIZE;
 	pcie->host.of_fdt=tree;
 	pcie->host.of_node=dev->of.node;
+	if (!pcie->cfg->firmware_managed) {
+		r = pci_pwrctrl_prepare(&pcie->host, &pcie->power_group);
+		if (r)
+			goto fail;
+	} else {
+		r = pci_pwrctrl_check_ready(&pcie->host);
+		if (r)
+			return r;
+	}
+	r = pinctrl_apply_default(dev);
+	if (r && r != ENOENT)
+		goto fail;
+	r = qcom_pcie_parse_ranges(pcie, tree, dev->of.node);
+	if (r)
+		goto fail;
+	r = qcom_pcie_map_resources(pcie);
+	if (r)
+		goto fail;
 	internal_msi=!qcom_pcie_property_present(pcie,"msi-map")&&!qcom_pcie_property_present(pcie,"msi-parent");
 	if(pcie->cfg->firmware_managed){
 		if(internal_msi)
@@ -168,6 +221,9 @@ static int qcom_dw_pcie_probe(device*dev){
 	if(pcie->cfg->downstream_binding)usleep(1000);
 	if((r=qcom_pcie_enable_resources(pcie))!=0)goto fail;
 	if((r=qcom_pcie_power_phys(pcie))!=0)goto fail;
+	r = pci_pwrctrl_power_on(pcie->power_group);
+	if (r)
+		goto fail;
 	if((r=qcom_pcie_post_init(pcie))!=0)goto fail;
 	if((r=qcom_pcie_detect_iatu(pcie))!=0)goto fail;
 	if((r=qcom_pcie_setup_root(pcie))!=0)goto fail;

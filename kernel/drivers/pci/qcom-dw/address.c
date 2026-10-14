@@ -222,6 +222,7 @@ int qcom_pcie_detect_iatu(qcom_pcie*pcie){
 	}
 	if(!count)return ENODEV;
 	pcie->atu_region_count=count;
+	pcie->atu_cleanup_needed = true;
 	pcie->version=pcie->dbi_size>=PCIE_VERSION_NUMBER+4U?qcom_pcie_dbi_read32(pcie,PCIE_VERSION_NUMBER):0;
 	pcie->atu_upper_limit=pcie->atu_unrolled||pcie->version>=DW_PCIE_VER_460A;
 	qcom_pcie_atu_write(pcie,0,PCIE_ATU_LIMIT,0);
@@ -252,6 +253,7 @@ int qcom_pcie_program_atu(qcom_pcie*pcie,unsigned region,uint32_t type,uint64_t 
 		((limit&~pcie->atu_region_limit)!=(cpu&~pcie->atu_region_limit))
 	)return EINVAL;
 	if(pcie->atu_upper_limit&&(limit>>32)!=(cpu>>32))control|=PCIE_ATU_INCREASE_REGION_SIZE;
+	pcie->atu_cleanup_needed = true;
 	qcom_pcie_atu_write(pcie,region,PCIE_ATU_REGION_CTRL2,0);
 	qcom_pcie_atu_write(pcie,region,PCIE_ATU_LOWER_BASE,(uint32_t)cpu);
 	qcom_pcie_atu_write(pcie,region,PCIE_ATU_UPPER_BASE,(uint32_t)(cpu>>32));
@@ -314,4 +316,5 @@ int qcom_pcie_program_windows(qcom_pcie*pcie){
 
 void qcom_pcie_disable_iatu(qcom_pcie*pcie){
 	for(unsigned i=0;i<pcie->atu_region_count;i++)qcom_pcie_atu_write(pcie,i,PCIE_ATU_REGION_CTRL2,0);
+	pcie->atu_cleanup_needed = false;
 }

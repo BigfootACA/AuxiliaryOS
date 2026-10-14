@@ -75,15 +75,12 @@ static int qcom_pcie_add_port(qcom_pcie*pcie,device*consumer,const char*name){
 	if(name)lane=phy_get(consumer,name);
 	else lane=phy_get(consumer,NULL);
 	if(!lane)return errno?:EPROBE_DEFER;
-	port=&pcie->ports[pcie->port_count];
+	port = &pcie->ports[pcie->port_count++];
 	port->lane=lane;
-	if((r=phy_init(lane))!=0){
-		phy_put(lane);
-		port->lane=NULL;
+	r = phy_init(lane);
+	if (r)
 		return r;
-	}
 	port->initialized=true;
-	pcie->port_count++;
 	return 0;
 }
 
