@@ -88,7 +88,8 @@ static int submit_control(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	)r=xhci_drop_endpoints(xhci,xdev);
 done:
 	if(dma_safe)xhci_bounce_unmap(xhci,urb,&bounce,r==0);
-	else if(bounce.cpu){
+	/* Endpoint-owned pages remain pinned with the quarantined device. */
+	else if(bounce.cpu&&!bounce.endpoint_owned){
 		WARN_ON(xdev->quarantine_cpu!=NULL);
 		xdev->quarantine_cpu=bounce.cpu;
 		xdev->quarantine_dma=bounce.dma;
@@ -162,7 +163,7 @@ static int submit_normal(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	if(r)dma_safe=xhci_recover_transfer(xhci,xdev,ep->dci,urb->stream_id,completed);
 done:
 	if(dma_safe)xhci_bounce_unmap(xhci,urb,&bounce,r==0);
-	else if(bounce.cpu){
+	else if(bounce.cpu&&!bounce.endpoint_owned){
 		WARN_ON(xdev->quarantine_cpu!=NULL);
 		xdev->quarantine_cpu=bounce.cpu;
 		xdev->quarantine_dma=bounce.dma;
@@ -219,7 +220,9 @@ int xhci_submit_urb(usb_hcd*hcd,usb_urb*urb){
 		if(extra&&extra!=dci&&(r=mutex_lock_uninterruptible(&xdev->endpoints[extra].transfer_lock))!=0)goto unlock;
 		if(extra&&extra!=dci)locked=2;
 	}
-	if(urb->type==USB_TRANSFER_CONTROL)r=submit_control(xhci,xdev,urb);
+	/* A preceding request may have quarantined this endpoint while we waited. */
+	if(!__atomic_load_n(&xhci->running,__ATOMIC_ACQUIRE))r=ENODEV;
+	else if(urb->type==USB_TRANSFER_CONTROL)r=submit_control(xhci,xdev,urb);
 	else if(urb->type==USB_TRANSFER_ISOCHRONOUS)r=xhci_submit_isochronous(xhci,xdev,urb);
 	else if(urb->type==USB_TRANSFER_BULK||urb->type==USB_TRANSFER_INTERRUPT)r=submit_normal(xhci,xdev,urb);
 	else r=ENOTSUP;

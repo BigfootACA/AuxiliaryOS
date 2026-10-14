@@ -22,6 +22,9 @@ void xhci_clear_endpoint_state(xhci_controller*xhci,xhci_endpoint*ep){
 	xhci_free_stream_info(xhci,ep->stream_info);
 	ep->stream_info=NULL;
 	xhci_ring_free(xhci,&ep->ring);
+	if(ep->bounce_cpu)dma_free_coherent(xhci->dev,PAGE_SIZE,ep->bounce_cpu,ep->bounce_dma);
+	ep->bounce_cpu=NULL;
+	ep->bounce_dma=0;
 	ep->host_endpoint=NULL;
 	ep->dci=0;
 	ep->address=0;

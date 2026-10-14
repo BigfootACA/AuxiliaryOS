@@ -24,6 +24,7 @@ typedef struct xhci_bounce{
 	dma_addr_t dma;
 	size_t length;
 	dma_direction direction;
+	bool endpoint_owned;
 }xhci_bounce;
 
 #define XHCI_ISO_MAX_TRBS 2U

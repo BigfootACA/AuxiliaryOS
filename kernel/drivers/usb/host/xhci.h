@@ -156,6 +156,8 @@ typedef struct xhci_endpoint{
 	xhci_stream_info*stream_info;
 	usb_endpoint*host_endpoint;
 	mutex transfer_lock;
+	void*bounce_cpu;
+	dma_addr_t bounce_dma;
 	uint8_t dci;
 	uint8_t address;
 	uint8_t type;
