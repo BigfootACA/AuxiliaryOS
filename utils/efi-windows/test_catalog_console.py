@@ -14,7 +14,7 @@ import unittest
 
 
 class CatalogConsoleTest(unittest.TestCase):
-    def dialogue(self, resume, status, valid):
+    def dialogue(self, resume, status, valid, launch_failure=False):
         output = Path(os.environ.get("O", "build-agent2"))
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="catalog-", dir=output) as temporary:
@@ -48,6 +48,8 @@ class CatalogConsoleTest(unittest.TestCase):
                                 connection.sendall(b"\r\n9 generation=1 execution=el0 state=live pages=4096 free=4096 physical=0x46000000\r\n$ ")
                             elif command.startswith("efi run"):
                                 state["launch"] = time.monotonic()
+                                if launch_failure:
+                                    connection.sendall(b"efi: run: No such file or directory\r\n$ ")
                             elif command != "killall -CONT desktop-session":
                                 errors.append("unexpected command: " + command)
                 except Exception as error:
@@ -101,11 +103,17 @@ class CatalogConsoleTest(unittest.TestCase):
                 uart.close()
                 monitor.close()
             self.assertNotIn("Traceback", result.stdout)
-            self.assertEqual(result.returncode, 0 if valid and status == 0 else 1, result.stdout)
-            self.assertIn("RETURNED:", result.stdout)
-            self.assertIn(False, state["statuses"])
-            self.assertIn(True, state["statuses"])
-            self.assertGreaterEqual(state["key"] - state["launch"], 0.42)
+            if launch_failure:
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("EFI launch failed: No such file or directory", result.stdout)
+                self.assertNotIn("RETURNED:", result.stdout)
+                self.assertIsNone(state["key"])
+            else:
+                self.assertEqual(result.returncode, 0 if valid and status == 0 else 1, result.stdout)
+                self.assertIn("RETURNED:", result.stdout)
+                self.assertIn(False, state["statuses"])
+                self.assertIn(True, state["statuses"])
+                self.assertGreaterEqual(state["key"] - state["launch"], 0.42)
             self.assertEqual(any(command.startswith("efi create") for command in state["commands"]), not resume)
             self.assertIn("killall -CONT desktop-session", state["commands"])
             self.assertFalse(errors, errors)
@@ -118,6 +126,9 @@ class CatalogConsoleTest(unittest.TestCase):
 
     def test_reset_without_valid_image_status_is_not_success(self):
         self.dialogue(True, 0, 0)
+
+    def test_launch_rejection_preserves_the_existing_shell(self):
+        self.dialogue(True, 0, 0, launch_failure=True)
 
 
 if __name__ == "__main__":

@@ -65,7 +65,7 @@ def run():
 
         def launch(identifier):
             send(f"efi run --runtime {identifier} '{args.boot_path}'")
-            print(f"LAUNCHED: original optical EFI entry in Runtime {identifier}", flush=True)
+            print(f"DELIVERED: original optical EFI command to Runtime {identifier}", flush=True)
 
         with (directory / "catalog-console.log").open("xb", buffering=0) as log:
             while time.monotonic() < deadline:
@@ -106,6 +106,12 @@ def run():
                         phase = "boot"
                 if phase != "boot":
                     continue
+                rejected = re.search(rb"(?:^|\n)efi: run: ([^\r\n]+)\r?\n", pending)
+                if rejected and prompt:
+                    reason = rejected[1].decode(errors="replace")
+                    if args.stop_desktop:
+                        send("killall -CONT desktop-session")
+                    raise RuntimeError("EFI launch failed: " + reason + "; same VM retained")
                 returned = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x([0-9a-f]+) valid=([01]) exit=-?\d+\r?\n", pending)
                 if returned:
                     status = int(returned[1], 16)
