@@ -64,6 +64,9 @@ int*__errno_location(void){
 }
 
 cpu*cpu_get_current(void){
+	/* Firmware owns the thread pointer until the kernel takes control. */
+	if (unlikely(!kernel_running))
+		return NULL;
 	cpu*c=(cpu*)arm_read_tpidr_kernel();
 	if(likely(c))return c;
 	return cpu_get_by_id(cpu_get_number(),cpus_virt_map);

@@ -19,6 +19,7 @@ extern void arm_enable_irq(void);
 extern void arm_disable_irq(void);
 extern void arm_enable_fiq(void);
 extern void arm_disable_fiq(void);
+extern void arm_enable_exceptions(void);
 extern void arm_disable_exceptions(void);
 extern void arm_enable_vfp(void);
 extern void arm_data_mem_barrier(void);

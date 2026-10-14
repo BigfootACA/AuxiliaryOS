@@ -60,6 +60,12 @@ DECL_ASM_FUNC(arm_disable_fiq)
 	bx lr
 END_ASM_FUNC(arm_disable_fiq)
 
+DECL_ASM_FUNC(arm_enable_exceptions)
+	cpsie aif
+	isb
+	bx lr
+END_ASM_FUNC(arm_enable_exceptions)
+
 DECL_ASM_FUNC(arm_disable_exceptions)
 	cpsid aif
 	isb

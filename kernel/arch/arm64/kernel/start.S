@@ -43,13 +43,7 @@ DECL_ASM_VAR64(boot_status,0)
 
 .balign 0x1000
 .section .mmu.data,"aw",@progbits
-/*
- * Keep every table built during platform discovery in the image-backed boot
- * pool.  The 64-bit usage bitmap can describe 64 pages; the previous 16-page
- * pool overflowed into ordinary buddy pages while secondary CPUs were still
- * coming online, which made early shared mappings depend on runtime page-table
- * publication before bring-up had settled.
- */
+/* Bootstrap tables until mapped RAM is available to the buddy allocator. */
 DECL_ASM_SPACE_SIZE(mmu_tbl,0x40000)
 DECL_ASM_VAR64(mmu_tbl_usage,0)
 
@@ -138,9 +132,7 @@ END_ASM_FUNC(efi_set_rwx)
 DECL_ASM_FUNC(efi_entry)
 	push4(x0,x1,x29,x30)
 	bl efi_set_rwx
-	/* Do not retain firmware's private thread pointer in kernel code. */
-	msr tpidr_el1, xzr
-	isb
+	/* Firmware owns TPIDR_EL1 until ExitBootServices. */
 	bl clear_bss
 	mov x0, #0
 	adr x2, image_virt_start
@@ -155,6 +147,10 @@ END_ASM_FUNC(efi_entry)
 
 // input:  $x0 = (EFI_HANDLE*), $x1 = (EFI_SYSTEM_TABLE*)
 DECL_ASM_FUNC(efi_jump_kernel)
+	/* Boot services and their thread context are no longer live. */
+	msr daifset, #DAIF_WR_ALL
+	msr tpidr_el1, xzr
+	isb
 	bl primary_setup_stack
 	bl setup_cpu
 	/* Keep the EFI handoff robust if firmware entered above EL2. */
@@ -300,7 +296,7 @@ DECL_ASM_FUNC(install_vectors)
 	push2(x0,x1)
 	adr_l x1, vector_table
 	msr vbar_el1, x1
-	msr daifclr, #DAIF_WR_ALL
+	/* Keep IRQs masked until the controller and scheduler are ready. */
 	isb
 	pop2(x0,x1)
 	ret

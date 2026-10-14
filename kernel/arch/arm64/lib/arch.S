@@ -45,6 +45,7 @@ OUT_SYSREG(enable_irq,daifclr,#(DAIF_WR_IRQ_BIT))
 OUT_SYSREG(disable_irq,daifset,#(DAIF_WR_IRQ_BIT))
 OUT_SYSREG(enable_fiq,daifclr,#(DAIF_WR_FIQ_BIT))
 OUT_SYSREG(disable_fiq,daifset,#(DAIF_WR_FIQ_BIT))
+OUT_SYSREG(enable_exceptions, daifclr, #(DAIF_WR_ALL))
 OUT_SYSREG(disable_exceptions,daifset,#(DAIF_WR_ALL))
 
 DECL_ASM_FUNC(arm_data_mem_barrier)
