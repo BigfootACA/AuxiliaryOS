@@ -1,3 +1,4 @@
+target-kernel-drivers-connections-i2c += $(O)/kernel/drivers/connections/i2c/i2c-algo-bit.c.o
 include $(TOPDIR)/kernel/drivers/connections/i2c/rk3x/Makefile
 include $(TOPDIR)/kernel/drivers/connections/i2c/core/Makefile
 target-kernel-drivers-connections-i2c += $(O)/kernel/drivers/connections/i2c/bcm2835-i2c.c.o
