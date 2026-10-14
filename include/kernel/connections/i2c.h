@@ -29,6 +29,7 @@ typedef struct i2c_msg i2c_msg;
 typedef struct i2c_algorithm i2c_algorithm;
 typedef struct i2c_adapter i2c_adapter;
 typedef struct i2c_client i2c_client;
+typedef struct i2c_device i2c_device;
 typedef struct i2c_driver i2c_driver;
 typedef struct i2c_device_id i2c_device_id;
 typedef struct i2c_mux i2c_mux;
@@ -84,6 +85,8 @@ struct i2c_client{
 	uint16_t flags;
 	i2c_adapter*adapter;
 	of_node of_node;
+	device *dev;
+	unsigned int owned_users;
 	i2c_driver*driver;
 	const i2c_device_id*id;
 	const of_match*of_match;
@@ -94,6 +97,14 @@ struct i2c_client{
 	bool allocated;
 };
 #define HAVE_i2c_client
+
+/* A functional driver owns this handle until its users are quiescent. */
+struct i2c_device {
+	device *dev;
+	i2c_client *client;
+};
+
+#define HAVE_i2c_device
 
 typedef int(*i2c_probe_fn)(i2c_client*client,const i2c_device_id*id);
 typedef int(*i2c_remove_fn)(i2c_client*client);
@@ -143,6 +154,10 @@ extern int i2c_mux_del_adapters(i2c_mux*mux);
 extern int i2c_transfer(i2c_adapter*adap,i2c_msg*msgs,int num,int*done);
 #endif
 #if defined(HAVE_i2c_client)
+/* Initialize in the real OF device's generic probe callback. */
+int i2c_device_init(device *dev, struct i2c_device *connection);
+int i2c_device_release(struct i2c_device *connection);
+
 extern int i2c_register_client(i2c_client*client);
 extern int i2c_unregister_client(i2c_client*client);
 extern int i2c_register_driver(i2c_driver*driver);

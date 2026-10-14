@@ -22,6 +22,8 @@ static int detach_client_locked(
 	i2c_client**at;
 	for(at=&clients;*at&&*at!=client;at=&(*at)->next);
 	if(!*at)return ENOENT;
+	if (client->owned_users || client->dev)
+		return EBUSY;
 	if(client->probing)return EBUSY;
 	*at=client->next;
 	client->next=NULL;
@@ -73,7 +75,9 @@ int i2c_bind_client(i2c_client*client){
 	const i2c_device_id*id;
 	for(;;){
 		spinlock_lock(&i2c_lock);
-		if(!client->registered||client->driver||client->probing||!client->adapter||client->adapter->unregistering){
+		if (!client->registered || client->driver || client->dev ||
+		    client->owned_users || client->probing || !client->adapter ||
+		    client->adapter->unregistering) {
 			spinlock_unlock(&i2c_lock);
 			return 0;
 		}
@@ -109,6 +113,8 @@ static int unbind_client(i2c_client*client){
 	spinlock_lock(&i2c_lock);
 	for(it=clients;it&&it!=client;it=it->next);
 	if(!it||!client->registered)r=ENOENT;
+	else if (client->owned_users || client->dev)
+		r = EBUSY;
 	else if(client->probing)r=EBUSY;
 	else client->probing=true,drv=client->driver,r=0;
 	spinlock_unlock(&i2c_lock);
@@ -177,7 +183,8 @@ bool i2c_addr_busy(i2c_adapter*adap,uint16_t addr){
 	bool busy=false;
 	spinlock_lock(&i2c_lock);
 	for(client=clients;client;client=client->next)
-		if(client->registered&&client->driver&&client->adapter==adap&&client->addr==addr){
+		if (client->registered && (client->driver || client->owned_users) &&
+		    client->adapter == adap && client->addr == addr) {
 			busy=true;
 			break;
 		}
@@ -320,8 +327,10 @@ static int remove_adapter(i2c_adapter*adap,bool shutdown){
 	if(unlikely(!adap))RET(EINVAL);
 	spinlock_lock(&i2c_lock);
 	for(at=&adapters;*at&&*at!=adap;at=&(*at)->next);
-	for(client=clients;client;client=client->next)
-		if(client->adapter==adap&&client->probing)break;
+	for (client = clients; client; client = client->next)
+		if (client->adapter == adap &&
+		    (client->probing || client->owned_users || client->dev))
+			break;
 	if(!*at||!adap->registered||adap->unregistering)r=ENOENT;
 	else if((adap->users&&!shutdown)||client)r=EBUSY;
 	else adap->unregistering=true,r=0;
