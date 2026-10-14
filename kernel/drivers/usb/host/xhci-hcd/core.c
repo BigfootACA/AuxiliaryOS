@@ -178,6 +178,21 @@ static bool xhci_force_32bit_dma(const pci_dev*pdev){
 	}
 }
 
+static int xhci_configure_dma_mask(xhci_controller *xhci)
+{
+	device *dev = xhci->dev;
+	uint64_t mask = UINT32_MAX;
+	int r;
+
+	if (!xhci->force_32bit_dma && (xhci->hcc_params & BIT(0)))
+		mask = UINT64_MAX;
+	r = dma_set_mask(dev, MIN(dev->dma_mask ?: UINT64_MAX, mask));
+	if (r)
+		return r;
+	return dma_set_coherent_mask(dev,
+		MIN(dev->coherent_dma_mask ?: UINT64_MAX, mask));
+}
+
 static bool xhci_trb_overfetch(const pci_dev*pdev){
 	if(!pdev)return false;
 	if(pdev->vendor==PCI_VENDOR_ID_VIA&&pdev->device==0x3483)return true;
@@ -483,6 +498,9 @@ int xhci_controller_init(
 	xhci->hcc_params=mmio_read32((uint8_t*)base+0x10);
 	dev_verbose(dev,"xHCI init: hcs1=0x%x hcc=0x%x",hcs1,xhci->hcc_params);
 	xhci->force_32bit_dma=xhci_force_32bit_dma(pdev);
+	r = xhci_configure_dma_mask(xhci);
+	if (r)
+		return r;
 	xhci->max_slots=hcs1&0xffU;
 	xhci->max_ports=(hcs1>>24)&0xffU;
 	xhci->context_size=(xhci->hcc_params&BIT(2))?64:32;
