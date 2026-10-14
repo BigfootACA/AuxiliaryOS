@@ -72,6 +72,9 @@ static int psci_probe(device*dev){
 		REBOOT_PRIO_ACTION+UINT32_MAX,
 		psci_reboot,ctx
 	))!=0)return r;
+	r = psci_domains_create(ctx);
+	if (r)
+		dev_warn(dev, "optional PSCI power domains unavailable: %s", strerror(r));
 	RET(0);
 }
 

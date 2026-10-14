@@ -45,7 +45,10 @@ struct psci_ctx{
 	bool feat_sys_reset2;
 	bool feat_sys_suspend;
 	bool feat_cpu_suspend;
+	device *domain_device;
 };
+
+extern int psci_domains_create(psci_ctx *ctx);
 
 extern const psci_version psci_0_1;
 extern const psci_version psci_0_2;
