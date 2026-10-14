@@ -136,6 +136,8 @@ struct driver{
 	driver_probe probe;
 	driver_remove remove;
 	const struct driver_acpi_ops*acpi;
+	/* Optional state check before clock, power-domain and IOMMU preparation. */
+	driver_probe probe_check;
 };
 #define HAVE_driver
 #endif

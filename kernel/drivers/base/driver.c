@@ -211,6 +211,11 @@ static int driver_call_probe_unlocked(device*dev){
 	dev->remove_detach_only = false;
 	if(dev->parent&&dev->parent->status!=DEVICE_STARTED)
 		RET(EPROBE_DEFER);
+	if (dev->driver->probe_check) {
+		r = dev->driver->probe_check(dev);
+		if (r)
+			return r;
+	}
 	if(dev->driver->features.irq){
 		/* IRQ consumers must not register against an uninitialised domain.
 		 * Resolve the DT parent to a device so probe order follows the actual
