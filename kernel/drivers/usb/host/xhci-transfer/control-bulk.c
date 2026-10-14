@@ -1,20 +1,77 @@
 #include "xhci-transfer.h"
 
+int xhci_build_control_td(xhci_controller *xhci, xhci_device *xdev,
+			  const usb_ctrlrequest *request, dma_addr_t dma,
+			  size_t length, struct xhci_control_td *td)
+{
+	xhci_endpoint *ep;
+	dma_addr_t queued;
+	uint64_t setup = 0;
+	uint32_t trt = 0;
+	size_t remaining = length, offset = 0;
+	unsigned int data_trbs;
+	bool in;
+
+	if (!td)
+		return EINVAL;
+	memzero(td, sizeof(*td));
+	if (!xhci || !xdev || !request)
+		return EINVAL;
+	ep = &xdev->endpoints[1];
+	if (length && !ep->max_packet)
+		return EINVAL;
+	data_trbs = xhci_trb_count(dma, length);
+	if (data_trbs + 2U >= ep->ring.count)
+		return EMSGSIZE;
+	in = !!(request->bRequestType & USB_DIR_IN);
+	if (length && xhci->version >= 0x100)
+		trt = in ? 3U : 2U;
+	memcpy(&setup, request, sizeof(*request));
+	if (!xhci_ring_enqueue_staged(xhci, &ep->ring, setup, 8,
+				      XHCI_TRB_TYPE(XHCI_TRB_SETUP) | XHCI_TRB_IDT |
+				      (trt << 16), &td->setup))
+		return ENOSPC;
+	for (unsigned int i = 0; i < data_trbs; i++) {
+		size_t chunk = xhci_trb_chunk(dma + offset, remaining);
+		size_t td_size = 0;
+		bool more = i + 1U < data_trbs;
+		uint32_t control = XHCI_TRB_TYPE(i ? XHCI_TRB_NORMAL : XHCI_TRB_DATA);
+
+		if (more)
+			control |= XHCI_TRB_CHAIN;
+		if (xhci->version < 0x100)
+			td_size = remaining >> 10;
+		else if (more)
+			td_size = length / ep->max_packet + !!(length % ep->max_packet) -
+				  (offset + chunk) / ep->max_packet;
+		if (in) {
+			control |= XHCI_TRB_ISP;
+			if (!i)
+				control |= XHCI_TRB_DIR_IN;
+		}
+		if (!xhci_ring_enqueue(xhci, &ep->ring, dma + offset,
+				       (uint32_t)chunk | ((uint32_t)MIN(td_size, 31U) << 17),
+				       control, &queued))
+			return ENOSPC;
+		if (!i)
+			td->first_data = queued;
+		offset += chunk;
+		remaining -= chunk;
+	}
+	if (!xhci_ring_enqueue(xhci, &ep->ring, 0, 0,
+			       XHCI_TRB_TYPE(XHCI_TRB_STATUS) | XHCI_TRB_IOC |
+				(!length || !in ? XHCI_TRB_DIR_IN : 0), &td->status))
+		return ENOSPC;
+	return 0;
+}
+
 static int submit_control(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	xhci_endpoint*ep=&xdev->endpoints[1];
 	xhci_bounce bounce;
-	dma_addr_t setup_dma=0;
-	dma_addr_t first_data=0;
-	dma_addr_t last_data=0;
-	dma_addr_t status_dma=0;
-	uint64_t setup=0;
-	uint32_t trt=0;
+	struct xhci_control_td td;
 	bool in=!!(urb->setup_packet.bRequestType&USB_DIR_IN);
 	bool dma_safe=true;
 	bool completed=false;
-	unsigned data_trbs;
-	size_t remaining;
-	size_t offset=0;
 	size_t actual=0;
 	int r;
 	if(
@@ -25,55 +82,28 @@ static int submit_control(xhci_controller*xhci,xhci_device*xdev,usb_urb*urb){
 	}
 	CHKRET(xhci_update_ep0(xhci,xdev));
 	if((r=xhci_bounce_map(xhci,urb,in,&bounce))!=0)return r;
-	data_trbs=xhci_trb_count(bounce.dma,bounce.length);
-	if(data_trbs+2U>=ep->ring.count){
-		r=EMSGSIZE;
+	r = xhci_build_control_td(xhci, xdev, &urb->setup_packet, bounce.dma,
+				  bounce.length, &td);
+	if (r)
 		goto done;
-	}
-	if(bounce.length)trt=in?3U:2U;
-	memcpy(&setup,&urb->setup_packet,sizeof(urb->setup_packet));
-	if(
-		!xhci_ring_enqueue_staged(
-			xhci,&ep->ring,setup,8,XHCI_TRB_TYPE(XHCI_TRB_SETUP)|XHCI_TRB_IDT|XHCI_TRB_CHAIN|(trt<<16),&setup_dma
-		)
-	){
-		r=ENOSPC;
+	r = xhci_ring_publish(xhci, &ep->ring, td.setup);
+	if (r)
 		goto done;
-	}
-	remaining=bounce.length;
-	for(unsigned i=0;i<data_trbs;i++){
-		size_t chunk=xhci_trb_chunk(bounce.dma+offset,remaining);
-		uint32_t control=XHCI_TRB_TYPE(XHCI_TRB_DATA)|XHCI_TRB_CHAIN|
-			(in?(XHCI_TRB_DIR_IN|XHCI_TRB_ISP):0);
-		if(!xhci_ring_enqueue(xhci,&ep->ring,bounce.dma+offset,(uint32_t)chunk,control,&last_data)){
-			r=ENOSPC;
-			goto done;
-		}
-		if(!i)first_data=last_data;
-		offset+=chunk;
-		remaining-=chunk;
-	}
-	if(
-		!xhci_ring_enqueue(
-			xhci,&ep->ring,0,0,XHCI_TRB_TYPE(XHCI_TRB_STATUS)|XHCI_TRB_IOC|(!bounce.length||!in?XHCI_TRB_DIR_IN:0),&status_dma
-		)
-	){
-		r=ENOSPC;
-		goto done;
-	}
-	if((r=xhci_ring_publish(xhci,&ep->ring,setup_dma))!=0)goto done;
 	mem_barrier();
 	mmio_write32(xhci->doorbells+xdev->slot_id*4U,1);
 	if(bounce.length){
-		r=xhci_wait_td(
-			xhci,xdev,&ep->ring,1,first_data,status_dma,status_dma,bounce.length,&actual,&completed,urb,urb->timeout_ms
-		);
+		r = xhci_wait_td(xhci, xdev, &ep->ring, 1, td.first_data, td.status,
+				 td.status, bounce.length, &actual, &completed, urb,
+				 urb->timeout_ms);
 		urb->actual_length=actual;
 		if(r){
 			dma_safe=xhci_recover_transfer(xhci,xdev,1,0,completed);
 			goto done;
 		}
-	}else r=xhci_wait_td(xhci,xdev,&ep->ring,1,status_dma,status_dma,status_dma,0,NULL,&completed,urb,urb->timeout_ms);
+	} else {
+		r = xhci_wait_td(xhci, xdev, &ep->ring, 1, td.status, td.status,
+				 td.status, 0, NULL, &completed, urb, urb->timeout_ms);
+	}
 	if(r)dma_safe=xhci_recover_transfer(xhci,xdev,1,0,completed);
 	if(!r&&!bounce.length)urb->actual_length=0;
 	if(

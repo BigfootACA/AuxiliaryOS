@@ -27,6 +27,16 @@ typedef struct xhci_bounce{
 	bool endpoint_owned;
 }xhci_bounce;
 
+struct xhci_control_td {
+	dma_addr_t setup;
+	dma_addr_t first_data;
+	dma_addr_t status;
+};
+
+int xhci_build_control_td(xhci_controller *xhci, xhci_device *xdev,
+			  const usb_ctrlrequest *request, dma_addr_t dma,
+			  size_t length, struct xhci_control_td *td);
+
 #define XHCI_ISO_MAX_TRBS 2U
 #define XHCI_ISO_CFC_DELAY 10U
 #define XHCI_ISO_FRAME_MASK 0x7ffU
