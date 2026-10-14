@@ -11,6 +11,7 @@
  */
 
 #include "mm-selftest-private.h"
+#include "../../../mm/page_alloc/page-allocator-private.h"
 
 size_t passed=0,failed=0;
 
@@ -134,18 +135,89 @@ void test_usage(void){
 	check(freed==before,"heap usage shrinks back on free");
 }
 
+/* Caller holds page_lock, so the lists and counter describe one instant. */
+static bool test_free_count_consistent(void)
+{
+	size_t count = 0;
+
+	for (unsigned int order = 0; order < MAX_ORDER; order++)
+		for (struct list *node = free_area[order].head; node; node = list_next(node))
+			count += UL(1) << order;
+	return count == free_pages_count;
+}
+
+/* Keep the owned test block unavailable to unrelated allocations after free. */
+static bool test_block_isolate(page *block, unsigned int order)
+{
+	uintn_t flags = spinlock_lock_irqsave(&page_lock);
+	bool isolated = !compact_active && block->flags == PAGE_FLAG_HEAD &&
+			block->order == order && page_ref_read(block) == 1 &&
+			test_free_count_consistent();
+
+	if (isolated) {
+		compact_start_pfn = page_to_pfn(block);
+		compact_end_pfn = compact_start_pfn + (UL(1) << order);
+		compact_active = true;
+	}
+	spinlock_unlock_irqrestore(&page_lock, flags);
+	return isolated;
+}
+
+static bool test_block_returned(page *block, unsigned int order)
+{
+	uintn_t first = page_to_pfn(block), end = first + (UL(1) << order);
+	uintn_t flags = spinlock_lock_irqsave(&page_lock);
+	size_t count = 0;
+	bool returned = test_free_count_consistent() && compact_active &&
+			compact_start_pfn == first &&
+			compact_end_pfn == end;
+
+	for (unsigned int current = 0; current < MAX_ORDER; current++) {
+		for (struct list *node = free_area[current].head; node; node = list_next(node)) {
+			page *head = container_of(node, page, node);
+			uintn_t start = page_to_pfn(head);
+			uintn_t last = start + (UL(1) << current);
+
+			if (start < end && last > first)
+				count += MIN(last, end) - MAX(start, first);
+		}
+	}
+	for (size_t index = 0; index < (UL(1) << order); index++)
+		if (!page_is_free_locked(block + index) || page_ref_read(block + index))
+			returned = false;
+	returned = returned && count == (UL(1) << order);
+	spinlock_unlock_irqrestore(&page_lock, flags);
+	return returned;
+}
+
+static bool test_block_release(page *block, unsigned int order)
+{
+	uintn_t first = page_to_pfn(block), end = first + (UL(1) << order);
+	uintn_t flags = spinlock_lock_irqsave(&page_lock);
+	bool owned = compact_active && compact_start_pfn == first &&
+		     compact_end_pfn == end;
+
+	if (owned) {
+		compact_active = false;
+		compact_start_pfn = 0;
+		compact_end_pfn = 0;
+	}
+	spinlock_unlock_irqrestore(&page_lock, flags);
+	return owned;
+}
+
 void test_pages(void){
 	page*p,*q;
 	unsigned order;
-	size_t before,after;
+	bool isolated, released, conserved = true;
 	// an invalid order must be refused rather than wrapping the free lists
 	check(alloc_pages(MAX_ORDER)==NULL,"alloc_pages(MAX_ORDER) rejected");
-	before=mm_page_free_count();
 	if(!(p=alloc_page())){
 		check(false,"alloc a single page");
 		return;
 	}
-	check(mm_page_free_count()==before-1,"one page leaves the free pool");
+	isolated = test_block_isolate(p, 0);
+	check(isolated, "one page leaves the free pool");
 	// every conversion has to round trip, kfree depends on virt_to_page
 	check(virt_to_page(page_to_virt(p))==p,"virt_to_page round trips");
 	check(phys_to_page(page_to_phys(p))==p,"phys_to_page round trips");
@@ -153,39 +225,60 @@ void test_pages(void){
 	check(((uintn_t)page_to_virt(p)%PAGE_SIZE)==0,"a page is page aligned");
 	memset(page_to_virt(p),0x5A,PAGE_SIZE);
 	free_page(p);
-	check(mm_page_free_count()==before,"the page comes back");
+	conserved = isolated && test_block_returned(p, 0);
+	if (isolated) {
+		released = test_block_release(p, 0);
+		conserved = conserved && released;
+	}
+	check(conserved, "the page comes back");
 	// a higher order block must be aligned to its own size
 	for(order=1;order<6;order++){
 		if(!(q=alloc_pages(order))){
 			check(false,"alloc a higher order block");
+			conserved = false;
 			continue;
 		}
+		isolated = test_block_isolate(q, order);
 		check(
-			(page_to_phys(q)%(PAGE_SIZE<<order))==0,
+			isolated && (page_to_phys(q) % (PAGE_SIZE << order)) == 0,
 			"a buddy block is aligned to its order"
 		);
 		// the whole block has to be writable, not just the first page
 		memset(page_to_virt(q),0xA5,PAGE_SIZE<<order);
 		free_pages(q,order);
+		conserved = conserved && isolated && test_block_returned(q, order);
+		if (isolated) {
+			released = test_block_release(q, order);
+			conserved = conserved && released;
+		}
 	}
-	after=mm_page_free_count();
-	check(after==before,"splitting and merging conserves pages");
+	check(conserved, "splitting and merging conserves pages");
 }
 
 struct reclaim_test_state{
 	page*held;
+	task *owner;
 	size_t scans;
+	size_t released;
 	bool nested_suppressed;
 };
 
 static size_t reclaim_test_count(void*private){
 	struct reclaim_test_state*s=private;
+	task *owner = __atomic_load_n(&s->owner, __ATOMIC_ACQUIRE);
+
+	if (!owner || task_current() != owner)
+		return 0;
 	return s->held?1:0;
 }
 
 static size_t reclaim_test_scan(void*private,size_t target){
 	struct reclaim_test_state*s=private;
 	page*probe;
+	task *owner = __atomic_load_n(&s->owner, __ATOMIC_ACQUIRE);
+
+	if (!owner || task_current() != owner)
+		return 0;
 	s->scans++;
 	/* This must return immediately instead of recursing into this callback. */
 	s->nested_suppressed=mm_direct_reclaim(1,MM_ALLOC_RECLAIM)==0;
@@ -195,19 +288,29 @@ static size_t reclaim_test_scan(void*private,size_t target){
 	if(!target||!s->held)return 0;
 	free_page(s->held);
 	s->held=NULL;
+	s->released++;
 	return 1;
 }
 
 void test_reclaim_watermarks(void){
 	struct mm_page_watermarks wm;
-	struct reclaim_test_state state={0};
-	mm_shrinker shrinker={
+	static struct reclaim_test_state state;
+
+	static mm_shrinker shrinker = {
 		.name="selftest",
 		.count=reclaim_test_count,
 		.scan=reclaim_test_scan,
 		.private=&state,
 	};
-	size_t before,after,reclaimed;
+	page *held;
+	bool isolated, released = false;
+
+	__atomic_store_n(&state.owner, NULL, __ATOMIC_RELEASE);
+	state.held = NULL;
+	state.scans = 0;
+	state.released = 0;
+	state.nested_suppressed = false;
+	__atomic_store_n(&state.owner, task_current(), __ATOMIC_RELEASE);
 	mm_page_watermarks_get(&wm);
 	check(wm.min>0&&wm.min<wm.low&&wm.low<wm.high,"page watermarks are ordered");
 	check(mm_page_watermark_ok(wm.low+1,0,MM_WMARK_LOW,0),"low watermark accepts one allocatable page above it");
@@ -221,16 +324,27 @@ void test_reclaim_watermarks(void){
 	if(!state.held){
 		check(false,"hold a page for reclaim");
 		mm_shrinker_unregister(&shrinker);
+		__atomic_store_n(&state.owner, NULL, __ATOMIC_RELEASE);
 		return;
 	}
-	before=mm_page_free_count();
-	reclaimed=mm_direct_reclaim(1,MM_ALLOC_RECLAIM);
-	after=mm_page_free_count();
-	check(reclaimed==1&&after==before+1,"direct reclaim returns a page to the buddy allocator");
+	held = state.held;
+	isolated = test_block_isolate(held, 0);
+	/* A whole-pool target visits this shrinker even if earlier ones free pages. */
+	(void)mm_direct_reclaim(mm_page_total_count(), MM_ALLOC_RECLAIM);
+	check(isolated && state.released == 1 && !state.held &&
+	      test_block_returned(held, 0),
+	      "direct reclaim returns a page to the buddy allocator");
 	check(state.scans==1,"direct reclaim invokes the registered callback");
 	check(state.nested_suppressed,"nested direct reclaim is suppressed");
 	mm_shrinker_unregister(&shrinker);
-	check(!shrinker.registered,"a shrinker unregisters");
+	__atomic_store_n(&state.owner, NULL, __ATOMIC_RELEASE);
+	if (state.held) {
+		free_page(state.held);
+		state.held = NULL;
+	}
+	if (isolated)
+		released = test_block_release(held, 0);
+	check(!shrinker.registered && (!isolated || released), "a shrinker unregisters");
 }
 
 void test_page_table_pages(void){
