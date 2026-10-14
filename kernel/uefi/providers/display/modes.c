@@ -50,7 +50,10 @@ static efi_status prepare_mode(efi_display_state*state,efi_display_device*device
 		maximum=MAX(maximum,bytes);
 	}
 	if(!device->region){
-		efi_status status=efi_domain_allocate_region(state->domain,efi_loader_data,maximum,VM_READ|VM_WRITE,&device->region);
+		/* Native scanout outlives Boot Services and is mapped by the OS as a
+		 * device buffer. LoaderData would let its page allocator reuse it. */
+		efi_memory_type type=device->native_framebuffer?efi_reserved_memory_type:efi_loader_data;
+		efi_status status=efi_domain_allocate_region(state->domain,type,maximum,VM_READ|VM_WRITE,&device->region);
 		if(status!=EFI_SUCCESS)return status;
 	}
 	if(!device->shadow&&!(device->shadow=malloc(maximum)))return EFI_OUT_OF_RESOURCES;

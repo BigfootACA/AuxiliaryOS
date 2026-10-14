@@ -96,9 +96,10 @@ static void framebuffer_map_test(efi_domain*domain,efi_display_device*device){
 			if(base>=start&&base-start<map[i].pages*PAGE_SIZE)descriptor=&map[i];
 			if(i&&map[i-1].physical_start.uintn+map[i-1].pages*PAGE_SIZE>start)ordered=false;
 		}
-		check(descriptor&&descriptor->type==efi_loader_data&&(descriptor->attribute&EFI_MEMORY_WB)&&
+		efi_memory_type expected=device->native_framebuffer?efi_reserved_memory_type:efi_loader_data;
+		check(descriptor&&descriptor->type==expected&&(descriptor->attribute&EFI_MEMORY_WB)&&
 			(descriptor->attribute&EFI_MEMORY_XP)&&!(descriptor->attribute&(EFI_MEMORY_RO|EFI_MEMORY_RP|EFI_MEMORY_RUNTIME)),
-			"framebuffer describes real writable cacheable non-executable LoaderData outside the allocation arena");
+			"native scanout is reserved and BLT-only scratch is LoaderData, both writable cacheable and non-executable");
 		check(ordered,"framebuffer overlay keeps physical map descriptors ordered and disjoint");
 	}
 	free(map);
@@ -378,6 +379,11 @@ static void native_test(void){
 		}else check(!task_join(child,&code)&&!code&&pin->image_status_valid&&pin->image_status==EFI_SUCCESS,
 			"native Blt and host-observed direct physical framebuffer pass");
 		task_put(pin);
+		efi_display_state*state=efi_provider_state(domain,EFI_PROVIDER_DISPLAY);
+		if(state)for(list*l=list_first(state->devices);l;l=list_next(l)){
+			container_val(device,l,efi_display_device,node);
+			if(device->present&&device->region)framebuffer_map_test(domain,device);
+		}
 	}
 	destroy(domain);
 }
