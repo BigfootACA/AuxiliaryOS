@@ -56,6 +56,7 @@ extern int regmap_write(regmap*map,uint32_t reg,uint32_t value);
 extern int regmap_update_bits(
 	regmap*map,uint32_t reg,uint32_t mask,uint32_t value
 );
+extern int regmap_write_bits(regmap *map, uint32_t reg, uint32_t mask, uint32_t value);
 extern int regmap_set_bits(regmap*map,uint32_t reg,uint32_t bits);
 extern int regmap_clear_bits(regmap*map,uint32_t reg,uint32_t bits);
 extern int regmap_bulk_read(regmap*map,uint32_t reg,void*values,size_t count);

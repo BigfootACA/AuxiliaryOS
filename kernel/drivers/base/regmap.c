@@ -162,19 +162,33 @@ int regmap_write(regmap*map,uint32_t reg,uint32_t value){
 	return r;
 }
 
-int regmap_update_bits(
-	regmap*map,uint32_t reg,uint32_t mask,uint32_t value
-){
-	uint32_t old,new_value;
+static int update_bits(regmap *map, uint32_t reg, uint32_t mask, uint32_t value,
+		       bool force)
+{
+	uint32_t old, new_value;
 	int r;
-	if(unlikely(!map))return EINVAL;
+
+	if (!map)
+		return EINVAL;
 	mutex_lock(&map->lock);
-	if(!(r=read_locked(map,reg,&old))){
-		new_value=(old&~mask)|(value&mask);
-		if(new_value!=old)r=write_locked(map,reg,new_value);
+	r = read_locked(map, reg, &old);
+	if (!r) {
+		new_value = (old & ~mask) | (value & mask);
+		if (force || new_value != old)
+			r = write_locked(map, reg, new_value);
 	}
 	mutex_unlock(&map->lock);
 	return r;
+}
+
+int regmap_update_bits(regmap *map, uint32_t reg, uint32_t mask, uint32_t value)
+{
+	return update_bits(map, reg, mask, value, false);
+}
+
+int regmap_write_bits(regmap *map, uint32_t reg, uint32_t mask, uint32_t value)
+{
+	return update_bits(map, reg, mask, value, true);
 }
 
 int regmap_set_bits(regmap*map,uint32_t reg,uint32_t bits){
