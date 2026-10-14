@@ -14,7 +14,7 @@ import unittest
 
 
 class CatalogConsoleTest(unittest.TestCase):
-    def dialogue(self, resume, status, valid, launch_failure=False):
+    def dialogue(self, resume, status, valid, launch_failure=False, preserve_log=False):
         output = Path(os.environ.get("O", "build-agent2"))
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="catalog-", dir=output) as temporary:
@@ -94,6 +94,11 @@ class CatalogConsoleTest(unittest.TestCase):
             ]
             if resume:
                 arguments += ["--resume-shell", "--runtime", "7"]
+            old_log = directory / "catalog-console.log"
+            old_contents = b"preserved previous EFI boot attempt\n"
+            if preserve_log:
+                old_log.write_bytes(old_contents)
+                arguments += ["--log", str(directory / "retry.log")]
             try:
                 result = subprocess.run(arguments, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=7)
             finally:
@@ -117,6 +122,9 @@ class CatalogConsoleTest(unittest.TestCase):
             self.assertEqual(any(command.startswith("efi create") for command in state["commands"]), not resume)
             self.assertIn("killall -CONT desktop-session", state["commands"])
             self.assertFalse(errors, errors)
+            if preserve_log:
+                self.assertEqual(old_log.read_bytes(), old_contents)
+                self.assertTrue((directory / "retry.log").stat().st_size)
 
     def test_login_with_stale_prompt_and_fragmented_error(self):
         self.dialogue(False, 0x8000000000000011, 1)
@@ -129,6 +137,9 @@ class CatalogConsoleTest(unittest.TestCase):
 
     def test_launch_rejection_preserves_the_existing_shell(self):
         self.dialogue(True, 0, 0, launch_failure=True)
+
+    def test_new_log_preserves_prior_attempt_on_same_vm(self):
+        self.dialogue(True, 0, 1, preserve_log=True)
 
 
 if __name__ == "__main__":

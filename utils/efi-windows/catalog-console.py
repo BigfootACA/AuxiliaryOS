@@ -32,6 +32,7 @@ def qmp(directory, command, arguments=None):
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Existing VM's UART and QMP socket directory")
+    parser.add_argument("--log", type=Path, help="Write this attempt to a new log file while preserving earlier attempts")
     parser.add_argument("--resume-shell", action="store_true", help="Start at an already logged-in shell")
     parser.add_argument("--runtime", type=int, help="Reuse this live Runtime instead of creating one")
     parser.add_argument("--boot-path", default="fat://[block:kernel:sr01]/efi/boot/bootaa64.efi")
@@ -67,7 +68,8 @@ def run():
             send(f"efi run --runtime {identifier} '{args.boot_path}'")
             print(f"DELIVERED: original optical EFI command to Runtime {identifier}", flush=True)
 
-        with (directory / "catalog-console.log").open("xb", buffering=0) as log:
+        log_path = args.log if args.log is not None else directory / "catalog-console.log"
+        with log_path.open("xb", buffering=0) as log:
             while time.monotonic() < deadline:
                 try:
                     data = uart.recv(65536)
