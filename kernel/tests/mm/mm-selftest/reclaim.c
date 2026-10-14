@@ -285,6 +285,7 @@ void test_file_mapping_invalidation(void){
 void test_memory_compaction(void){
 	mm_struct*mm=NULL;
 	page*old,*new,*block;
+	bool isolated = false;
 	uintn_t base=0x3b000000;
 	unsigned char in[32],out[32];
 	size_t i,free_before,free_after;
@@ -296,10 +297,18 @@ void test_memory_compaction(void){
 		check(false,"create a movable user page for compaction");
 		goto out;
 	}
+	/* Keep the released PFN unavailable until its refcount is checked. */
+	if (!mm_page_compact_range_candidate(page_to_pfn(old), 1)) {
+		check(false, "isolate the source page for migration");
+		goto out;
+	}
+	isolated = true;
 	check(mm_migrate_user_page(mm,base)==0,"compaction migrates an exclusive user page");
 	new=find_owned_page(mm,base);
 	memzero(out,sizeof(out));
 	check(new&&new!=old&&page_ref_read(old)==0,"migration replaces and releases the old physical page");
+	mm_page_compact_abort();
+	isolated = false;
 	check(mm_copy_from_user(mm,out,base,sizeof(out))==0&&!memcmp(in,out,sizeof(in)),"migrated user data remains exact");
 	free_before=mm_page_free_count();
 	check(mm_migrate_user_page(mm,base+PAGE_SIZE)==EAGAIN&&mm_page_free_count()==free_before,"failed migration rolls its replacement page back");
@@ -311,6 +320,8 @@ void test_memory_compaction(void){
 	check(!block||mm_page_free_count()>=free_after+2,"freeing the compacted block returns both pages");
 	check(free_before>=free_after,"compaction allocation consumes only its requested pages");
 	out:
+	if (isolated)
+		mm_page_compact_abort();
 	if(mm)mm_unref(mm);
 }
 
