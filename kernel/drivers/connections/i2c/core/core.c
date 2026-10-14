@@ -296,7 +296,7 @@ int i2c_add_adapter(i2c_adapter*adap){
 	adap->release_pending=adap->release_ready=false;
 	adap->next=adapters;
 	adapters=adap;
-	adap->registered=true;
+	adap->registered = false;
 	spinlock_unlock(&i2c_lock);
 	if(unlikely((r=i2c_dev_add_adapter(adap))!=0)){
 		spinlock_lock(&i2c_lock);
@@ -306,6 +306,9 @@ int i2c_add_adapter(i2c_adapter*adap){
 		spinlock_unlock(&i2c_lock);
 		return r;
 	}
+	spinlock_lock(&i2c_lock);
+	adap->registered = true;
+	spinlock_unlock(&i2c_lock);
 	r=enumerate_children(adap);
 	return r;
 }
