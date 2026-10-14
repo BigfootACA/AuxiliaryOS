@@ -103,6 +103,8 @@ summary_pattern+='|EFI map capture self test done:|Physical map reserve self tes
 summary_pattern+='|EFI filesystem self test done:|file metadata self test done:'
 summary_pattern+='|EFI block self test done:|EFI protocol capacity self test done:'
 summary_pattern+='|kexec core self test done:|kexec actual Linux Image header accepted:'
+summary_pattern+='|native kexec core self test done:|native boot FDT self test done:'
+summary_pattern+='|sysfs attribute self test done:|file read guard self test done:'
 printf 'EFI test logs: %s\nQEMU: accel=%s cpu=%s\n' "$LOGDIR" "$QEMU_ACCEL" "$QEMU_CPU"
 build_targets=("$BUILD_DIR/utils/efi-fixtures/probe.efi" "$BUILD_DIR/utils/efi-fixtures/error.efi"
 	"$BUILD_DIR/utils/efi-fixtures/fault.efi" "$BUILD_DIR/utils/efi-fixtures/hold.efi"
@@ -374,6 +376,10 @@ run_case(){
 	grep -aEq 'PE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'pinned memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'native kexec core self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'native boot FDT self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'sysfs attribute self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'file read guard self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	if [ -f "$LOGDIR/initramfs/efi/linux-image" ];then
 		grep -aq 'kexec actual Linux Image header accepted:' "$log"
 	fi
@@ -548,6 +554,7 @@ selectors+=',efi-map-capture,physical-map-reserve'
 selectors+=',efi-filesystem,file-metadata'
 selectors+=',efi-block,efi-protocol-capacity'
 selectors+=',kexec'
+selectors+=',kexec-native-core,boot-fdt,sysfs-attributes,file-read-guard'
 if [ "${#selectors}" -ge 2048 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2
@@ -555,6 +562,12 @@ fi
 if [ "${EFI_CPU_ONLY:-0}" = 1 ];then
 	run_case cpu-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
 	run_case cpu-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
+	exit
+fi
+if [ "${EFI_USERSPACE_ONLY:-0}" = 1 ];then
+	run_case elf-userspace 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors poweroff_after_test"
+	grep -aEq 'ktest: [1-9][0-9]* passed, 0 failed' "$LOGDIR/elf-userspace.log"
+	echo 'PASS: native ELF userspace syscall and exec regression'
 	exit
 fi
 if [ "${EFI_UPPER_ONLY:-0}" = 1 ];then
