@@ -127,10 +127,84 @@ static void qcom_pcie_msi_free(void*data,unsigned irq){
 	spinlock_unlock_irqrestore(&pcie->msi_lock,flags);
 }
 
+struct qcom_msi_release {
+	qcom_pcie *pcie;
+	unsigned int bank, bit;
+};
+
+static int qcom_pcie_msi_quiesce(void *context)
+{
+	struct qcom_msi_release *release = context;
+	qcom_pcie *pcie = release->pcie;
+	uint32_t mask, check;
+	uintn_t flags;
+
+	flags = spinlock_lock_irqsave(&pcie->irq_lock);
+	mask = pcie->msi_mask[release->bank] | (uint32_t)BIT(release->bit);
+	qcom_pcie_dbi_write32(pcie, PCIE_MSI_INTR_MASK(release->bank), mask);
+	check = qcom_pcie_dbi_read32(pcie, PCIE_MSI_INTR_MASK(release->bank));
+	if (check & BIT(release->bit))
+		pcie->msi_mask[release->bank] = mask;
+	spinlock_unlock_irqrestore(&pcie->irq_lock, flags);
+	return check & BIT(release->bit) ? 0 : EIO;
+}
+
+static int qcom_pcie_msi_free_checked(void *data, unsigned int irq)
+{
+	qcom_pcie *pcie = data;
+	irq_data *irqd = irq_get_data(irq);
+	struct qcom_msi_release release;
+	uintn_t flags;
+	int r;
+
+	if (!pcie || pcie->msi_gicm)
+		return ENOTSUP;
+	if (!irqd || irqd->domain != pcie->msi_domain ||
+	    irqd->hwirq >= pcie->msi_vector_count)
+		return EINVAL;
+	release = (struct qcom_msi_release) {
+		.pcie = pcie,
+		.bank = (unsigned int)irqd->hwirq / QCOM_PCIE_MSI_PER_BANK,
+		.bit = (unsigned int)irqd->hwirq % QCOM_PCIE_MSI_PER_BANK,
+	};
+	flags = spinlock_lock_irqsave(&pcie->msi_lock);
+	r = pcie->msi_used[release.bank] & BIT(release.bit) ? 0 : ENOENT;
+	spinlock_unlock_irqrestore(&pcie->msi_lock, flags);
+	if (r)
+		return r;
+	r = irq_domain_dispose_mapping_checked(irq, qcom_pcie_msi_quiesce, &release);
+	if (r)
+		return r;
+	flags = spinlock_lock_irqsave(&pcie->msi_lock);
+	pcie->msi_used[release.bank] &= ~(uint32_t)BIT(release.bit);
+	spinlock_unlock_irqrestore(&pcie->msi_lock, flags);
+	return 0;
+}
+
+static int qcom_pcie_msi_alloc_checked(void *data, uint32_t devid,
+				     unsigned int *irq, uint64_t *address,
+				     uint32_t *message, bool *retained)
+{
+	qcom_pcie *pcie = data;
+	int r;
+
+	if (!retained)
+		return EINVAL;
+	*retained = false;
+	if (!pcie || pcie->msi_gicm)
+		return ENOTSUP;
+	r = qcom_pcie_msi_alloc(data, devid, irq, address, message);
+	if (!r)
+		*retained = true;
+	return r;
+}
+
 static const struct pci_msi_ops qcom_pcie_msi_ops={
 	.alloc=qcom_pcie_msi_alloc,
 	.alloc_event=qcom_pcie_msi_alloc_event,
 	.free=qcom_pcie_msi_free,
+	.alloc_checked = qcom_pcie_msi_alloc_checked,
+	.free_checked = qcom_pcie_msi_free_checked,
 };
 
 static bool qcom_pcie_msi_cascade(unsigned irq,void*arg){

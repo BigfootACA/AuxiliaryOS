@@ -194,6 +194,10 @@ static int its_set_enabled(irq_data*data,bool enabled){
 		spinlock_unlock_irqrestore(&its->device_lock,flags);
 		return ENOENT;
 	}
+	if (dev->releasing) {
+		spinlock_unlock_irqrestore(&its->device_lock, flags);
+		return EBUSY;
+	}
 	r=gic_v3_lpi_set_enabled(its->gic,(uint32_t)data->hwirq,enabled);
 	if(!r){
 		cmd_opcode(&inv,GITS_CMD_INV),cmd_devid(&inv,dev->devid);
@@ -237,6 +241,10 @@ int its_set_affinity(irq_data*data,uint64_t cpu_mask){
 		spinlock_unlock_irqrestore(&its->device_lock,flags);
 		return ENOENT;
 	}
+	if (dev->releasing) {
+		spinlock_unlock_irqrestore(&its->device_lock, flags);
+		return EBUSY;
+	}
 	cmd_opcode(&movi,GITS_CMD_MOVI),cmd_devid(&movi,dev->devid);
 	cmd_event(&movi,dev->event),cmd_collection(&movi,index);
 	r=its_send_sync(its,&movi,dev->collection);
@@ -255,65 +263,293 @@ static int its_domain_map(irq_domain*domain,irq_data*data){
 
 const irq_domain_ops its_domain_ops={.map=its_domain_map};
 
-static int its_map_device(gic_its*its,its_device*dev){
-	its_cmd mapd={0},mapti={0};
+static int its_msi_free_checked(void *data, unsigned int irq);
+static int its_msi_alloc_checked(void *data, uint32_t devid, unsigned int *irq,
+				 uint64_t *address, uint32_t *message, bool *retained);
+
+static int its_map_device(gic_its *its, its_device *dev)
+{
+	its_msi_group *group = dev->group;
+	its_cmd mapd = {0}, mapti = {0};
 	int r;
-	cmd_opcode(&mapd,GITS_CMD_MAPD),cmd_devid(&mapd,dev->devid);
-	cmd_size(&mapd,0),cmd_itt(&mapd,dev->itt_dma),cmd_valid(&mapd,true);
-	if((r=its_send(its,&mapd,NULL))!=0)return r;
-	cmd_opcode(&mapti,GITS_CMD_MAPTI),cmd_devid(&mapti,dev->devid);
-	cmd_event(&mapti,dev->event),cmd_physid(&mapti,dev->lpi);
-	cmd_collection(&mapti,dev->collection);
-	return its_send_sync(its,&mapti,dev->collection);
+
+	if (!group->ready) {
+		cmd_opcode(&mapd, GITS_CMD_MAPD);
+		cmd_devid(&mapd, group->devid);
+		cmd_size(&mapd, group->event_order - 1U);
+		cmd_itt(&mapd, group->itt_dma);
+		cmd_valid(&mapd, true);
+		group->mapd_started = true;
+		r = its_send(its, &mapd, NULL);
+		if (r)
+			return r;
+		group->ready = true;
+	}
+	cmd_opcode(&mapti, GITS_CMD_MAPTI);
+	cmd_devid(&mapti, dev->devid);
+	cmd_event(&mapti, dev->event);
+	cmd_physid(&mapti, dev->lpi);
+	cmd_collection(&mapti, dev->collection);
+	dev->mapti_started = true;
+	return its_send_sync(its, &mapti, dev->collection);
 }
 
-static void its_unmap_device(gic_its*its,its_device*dev){
-	its_cmd discard={0},mapd={0};
-	cmd_opcode(&discard,GITS_CMD_DISCARD),cmd_devid(&discard,dev->devid);
-	cmd_event(&discard,dev->event);
-	(void)its_send_sync(its,&discard,dev->collection);
-	cmd_opcode(&mapd,GITS_CMD_MAPD),cmd_devid(&mapd,dev->devid);
-	cmd_size(&mapd,0),cmd_itt(&mapd,dev->itt_dma),cmd_valid(&mapd,false);
-	(void)its_send(its,&mapd,NULL);
+static int its_msi_alloc(void *data, uint32_t devid, unsigned int *irq,
+			 uint64_t *address, uint32_t *message)
+{
+	bool retained = false;
+	int r, cleanup;
+
+	r = its_msi_alloc_checked(data, devid, irq, address, message, &retained);
+	if (r && retained) {
+		cleanup = its_msi_free_checked(data, *irq);
+		if (cleanup)
+			return cleanup;
+	}
+	return r;
 }
 
-static int its_msi_alloc(void*data,uint32_t devid,unsigned*irq,uint64_t*address,uint32_t*message){
-	gic_its*its=data;
-	its_device*dev=NULL;
+struct its_msi_release {
+	gic_its *its;
+	its_device *dev;
+	bool last;
+};
+
+static int its_msi_quiesce(void *context)
+{
+	struct its_msi_release *release = context;
+	gic_its *its = release->its;
+	its_device *dev = release->dev;
+	its_cmd command = {0};
+	int r;
+
+	if (!dev->release_stage) {
+		r = gic_v3_lpi_set_enabled(its->gic, dev->lpi, false);
+		if (r)
+			return r;
+		if (dev->mapti_started) {
+			cmd_opcode(&command, GITS_CMD_INV);
+			cmd_devid(&command, dev->devid);
+			cmd_event(&command, dev->event);
+			r = its_send_sync(its, &command, dev->collection);
+			if (r)
+				return r;
+		}
+		dev->release_stage = 1;
+	}
+	if (dev->release_stage == 1) {
+		if (dev->mapti_started) {
+			memzero(&command, sizeof(command));
+			cmd_opcode(&command, GITS_CMD_DISCARD);
+			cmd_devid(&command, dev->devid);
+			cmd_event(&command, dev->event);
+			r = its_send_sync(its, &command, dev->collection);
+			if (r)
+				return r;
+		}
+		dev->release_stage = 2;
+	}
+	if (dev->release_stage == 2) {
+		if (release->last && dev->group->mapd_started) {
+			memzero(&command, sizeof(command));
+			cmd_opcode(&command, GITS_CMD_MAPD);
+			cmd_devid(&command, dev->devid);
+			cmd_size(&command, 0);
+			cmd_itt(&command, dev->group->itt_dma);
+			cmd_valid(&command, false);
+			r = its_send_sync(its, &command, dev->collection);
+			if (r)
+				return r;
+		}
+		dev->release_stage = 3;
+	}
+	return 0;
+}
+
+static int its_msi_free_checked(void *data, unsigned int irq)
+{
+	gic_its *its = data;
+	its_device *dev, **at;
+	its_msi_group *group, **group_at;
+	struct its_msi_release release;
+	uintn_t flags;
+	int r;
+
+	if (!its)
+		return EINVAL;
+	flags = spinlock_lock_irqsave(&its->device_lock);
+	for (dev = its->devices; dev && dev->irq != irq; dev = dev->next)
+		;
+	if (!dev || dev->releasing || dev->group->busy) {
+		spinlock_unlock_irqrestore(&its->device_lock, flags);
+		return dev ? EBUSY : ENOENT;
+	}
+	group = dev->group;
+	group->busy = true;
+	if (group->refs == 1)
+		group->retiring = true;
+	dev->releasing = true;
+	spinlock_unlock_irqrestore(&its->device_lock, flags);
+	release = (struct its_msi_release) {
+		.its = its, .dev = dev, .last = group->refs == 1,
+	};
+	r = irq_domain_dispose_mapping_checked(irq, its_msi_quiesce, &release);
+	flags = spinlock_lock_irqsave(&its->device_lock);
+	if (r) {
+		dev->releasing = false;
+		group->busy = false;
+		spinlock_unlock_irqrestore(&its->device_lock, flags);
+		return r;
+	}
+	for (at = &its->devices; *at && *at != dev; at = &(*at)->next)
+		;
+	assert(*at == dev);
+	*at = dev->next;
+	group->events_used &= ~(uint32_t)BIT(dev->event);
+	group->refs--;
+	group->busy = false;
+	if (!group->refs) {
+		for (group_at = &its->msi_groups; *group_at && *group_at != group;
+		     group_at = &(*group_at)->next)
+			;
+		assert(*group_at == group);
+		*group_at = group->next;
+	}
+	spinlock_unlock_irqrestore(&its->device_lock, flags);
+	its_lpi_free(dev->lpi);
+	if (release.last) {
+		dma_free_coherent(its->dev, group->itt_size, group->itt, group->itt_dma);
+		free(group);
+	}
+	free(dev);
+	return 0;
+}
+
+static void its_msi_free(void *data, unsigned int irq)
+{
+	(void)its_msi_free_checked(data, irq);
+}
+
+static its_msi_group *its_group_alloc(gic_its *its, uint32_t devid)
+{
+	its_msi_group *group;
+
+	group = zalloc(sizeof(*group));
+	if (!group)
+		return NULL;
+	group->devid = devid;
+	group->event_order = MIN(its->event_bits, 5U);
+	group->itt_size = round_up(its->ite_size * BIT(group->event_order), GITS_ITT_ALIGN);
+	group->itt = dma_alloc_coherent(its->dev, group->itt_size, &group->itt_dma);
+	if (!group->itt) {
+		free(group);
+		return NULL;
+	}
+	return group;
+}
+
+static void its_group_free(gic_its *its, its_msi_group *group)
+{
+	if (!group)
+		return;
+	dma_free_coherent(its->dev, group->itt_size, group->itt, group->itt_dma);
+	free(group);
+}
+
+static int its_msi_alloc_checked(void *data, uint32_t devid, unsigned int *irq,
+				 uint64_t *address, uint32_t *message, bool *retained)
+{
+	gic_its *its = data;
+	its_device *dev;
+	its_msi_group *group, *spare = NULL;
 	uint32_t lpi;
-	unsigned virq;
+	unsigned int virq, event;
+	uintn_t flags;
 	int r;
-	if(unlikely(!its||!irq||!address||!message||(its->device_bits<32&&devid>=BIT(its->device_bits))))return EINVAL;
-	if((r=its_lpi_alloc(its,&lpi))!=0)return r;
-	if(!(dev=zalloc(sizeof(*dev)))){
-		r=ENOMEM;
+
+	if (!retained)
+		return EINVAL;
+	*retained = false;
+	if (!its || !irq || !address || !message || !its->event_bits ||
+	    (its->device_bits < 32 && devid >= BIT(its->device_bits)))
+		return EINVAL;
+	r = its_lpi_alloc(its, &lpi);
+	if (r)
+		return r;
+	dev = zalloc(sizeof(*dev));
+	if (!dev) {
+		r = ENOMEM;
 		goto fail_lpi;
 	}
-	/* A single-vector MSI uses EventID 0, which is valid for MAPD size 0. */
-	dev->devid=devid,dev->event=0,dev->lpi=lpi;
-	dev->collection=cpu_get_current()?(unsigned)cpu_get_current()->index:0;
-	if((r=its_map_collection(its,dev->collection))!=0)goto fail_dev;
-	dev->itt_size=round_up(its->ite_size*2U,GITS_ITT_ALIGN);
-	dev->itt=dma_alloc_coherent(its->dev,dev->itt_size,&dev->itt_dma);
-	if(!dev->itt){
-		r=ENOMEM;
+	dev->devid = devid;
+	dev->lpi = lpi;
+	dev->collection = cpu_get_current() ? (unsigned int)cpu_get_current()->index : 0;
+	r = its_map_collection(its, dev->collection);
+	if (r)
 		goto fail_dev;
+	r = irq_domain_create_mapping(its->domain, lpi, IRQ_TYPE_EDGE_RISING, &virq);
+	if (r)
+		goto fail_dev;
+	dev->irq = virq;
+	for (;;) {
+		flags = spinlock_lock_irqsave(&its->device_lock);
+		for (group = its->msi_groups; group && group->devid != devid; group = group->next)
+			;
+		if (!group && !spare) {
+			spinlock_unlock_irqrestore(&its->device_lock, flags);
+			spare = its_group_alloc(its, devid);
+			if (!spare) {
+				r = ENOMEM;
+				goto fail_mapping;
+			}
+			continue;
+		}
+		if (group && (group->busy || group->retiring || !group->ready)) {
+			spinlock_unlock_irqrestore(&its->device_lock, flags);
+			r = EBUSY;
+			goto fail_mapping;
+		}
+		if (!group) {
+			group = spare;
+			spare = NULL;
+			group->next = its->msi_groups;
+			its->msi_groups = group;
+		}
+		for (event = 0; event < BIT(group->event_order); event++)
+			if (!(group->events_used & BIT(event)))
+				break;
+		if (event == BIT(group->event_order)) {
+			spinlock_unlock_irqrestore(&its->device_lock, flags);
+			r = ENOSPC;
+			goto fail_mapping;
+		}
+		group->events_used |= (uint32_t)BIT(event);
+		group->refs++;
+		group->busy = true;
+		dev->group = group;
+		dev->event = event;
+		dev->itt = group->itt;
+		dev->itt_dma = group->itt_dma;
+		dev->itt_size = group->itt_size;
+		dev->next = its->devices;
+		__atomic_store_n(&its->devices, dev, __ATOMIC_RELEASE);
+		spinlock_unlock_irqrestore(&its->device_lock, flags);
+		break;
 	}
-	r=irq_domain_create_mapping(its->domain,lpi,IRQ_TYPE_EDGE_RISING,&virq);
-	if(r)goto fail_itt;
-	dev->irq=virq;
-	if((r=its_map_device(its,dev))!=0)goto fail_mapping;
-	uintn_t flags=spinlock_lock_irqsave(&its->device_lock);
-	dev->next=its->devices;
-	__atomic_store_n(&its->devices,dev,__ATOMIC_RELEASE);
-	spinlock_unlock_irqrestore(&its->device_lock,flags);
-	*irq=virq,*address=its->phys+GITS_TRANSLATER,*message=dev->event;
-	return 0;
+	its_group_free(its, spare);
+	*irq = virq;
+	*address = its->phys + GITS_TRANSLATER;
+	*message = dev->event;
+	*retained = true;
+	r = its_map_device(its, dev);
+	flags = spinlock_lock_irqsave(&its->device_lock);
+	group->busy = false;
+	spinlock_unlock_irqrestore(&its->device_lock, flags);
+	return r;
 
 fail_mapping:
+	its_group_free(its, spare);
 	(void)irq_domain_dispose_mapping(virq);
-fail_itt:
-	dma_free_coherent(its->dev,dev->itt_size,dev->itt,dev->itt_dma);
 fail_dev:
 	free(dev);
 fail_lpi:
@@ -321,27 +557,9 @@ fail_lpi:
 	return r;
 }
 
-static void its_msi_free(void*data,unsigned irq){
-	gic_its*its=data;
-	its_device*dev,**at;
-	uintn_t flags;
-	if(!its)return;
-	flags=spinlock_lock_irqsave(&its->device_lock);
-	for(at=&its->devices;(dev=*at)!=NULL;at=&dev->next)if(dev->irq==irq){
-		*at=dev->next;
-		spinlock_unlock_irqrestore(&its->device_lock,flags);
-		its_unmap_device(its,dev);
-		(void)gic_v3_lpi_set_enabled(its->gic,dev->lpi,false);
-		(void)irq_domain_dispose_mapping(irq);
-		its_lpi_free(dev->lpi);
-		dma_free_coherent(its->dev,dev->itt_size,dev->itt,dev->itt_dma);
-		free(dev);
-		return;
-	}
-	spinlock_unlock_irqrestore(&its->device_lock,flags);
-}
-
 const struct pci_msi_ops its_msi_ops={
 	.alloc=its_msi_alloc,
 	.free=its_msi_free,
+	.alloc_checked = its_msi_alloc_checked,
+	.free_checked = its_msi_free_checked,
 };

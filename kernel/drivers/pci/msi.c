@@ -260,6 +260,208 @@ static void mask_msix(pci_dev*dev,int cap){
 		);
 }
 
+static int msi_error(int error)
+{
+	return error < 0 ? -error : error;
+}
+
+static int mask_msi_checked(pci_dev *dev, unsigned int cap,
+			    uint16_t control, bool masked)
+{
+	uint32_t value, check, next;
+	unsigned int where;
+	int r;
+
+	if (!(control & BIT(8)))
+		return 0;
+	where = cap + (control & BIT(7) ? 16U : 12U);
+	r = pci_read_config_dword(dev, where, &value);
+	if (r)
+		return msi_error(r);
+	next = masked ? value | 1U : value & ~1U;
+	r = pci_write_config_dword(dev, where, next);
+	if (!r)
+		r = pci_read_config_dword(dev, where, &check);
+	if (r)
+		return msi_error(r);
+	return check == next ? 0 : EIO;
+}
+
+static int disable_msi_checked(pci_dev *dev, unsigned int cap)
+{
+	uint16_t control, check;
+	int r, mask_error;
+
+	r = pci_read_config_word(dev, cap + 2, &control);
+	if (r)
+		return msi_error(r);
+	mask_error = mask_msi_checked(dev, cap, control, true);
+	r = pci_write_config_word(dev, cap + 2, control & ~1U);
+	if (!r)
+		r = pci_read_config_word(dev, cap + 2, &check);
+	if (mask_error)
+		return mask_error;
+	if (r)
+		return msi_error(r);
+	return check & 1U ? EIO : 0;
+}
+
+int pci_free_irq_vectors_checked(pci_dev *dev)
+{
+	struct msi_controller *controller;
+	int r;
+
+	if (!dev)
+		return EINVAL;
+	if (!dev->irq_mode)
+		return 0;
+	controller = dev->msi_controller;
+	if (!dev->msi_checked || dev->irq_mode != PCI_IRQ_MSI ||
+	    dev->msi_vectors != 1 || !dev->msi_irqs || !dev->msi_cap ||
+	    !controller || !controller->ops->free_checked)
+		return ENOTSUP;
+	dev->msi_pending = true;
+	r = disable_msi_checked(dev, dev->msi_cap);
+	if (r)
+		return r;
+	r = controller->ops->free_checked(controller->data, dev->msi_irq);
+	if (r)
+		return msi_error(r);
+	controller_vector_put(controller);
+	free(dev->msi_irqs);
+	dev->msi_irqs = NULL;
+	dev->msi_controller = NULL;
+	dev->msi_vectors = 0;
+	dev->msi_irq = 0;
+	dev->msi_cap = 0;
+	dev->msi_checked = false;
+	dev->msi_pending = false;
+	dev->irq_mode = 0;
+	dev->irq = dev->legacy_irq;
+	return 0;
+}
+
+static int program_msi_checked(pci_dev *dev, uint64_t address, uint32_t message)
+{
+	unsigned int cap = dev->msi_cap, data_reg;
+	uint16_t control, check, enable;
+	uint32_t value;
+	int r;
+
+	r = pci_read_config_word(dev, cap + 2, &control);
+	if (r)
+		return msi_error(r);
+	if (address > UINT32_MAX && !(control & BIT(7)))
+		return ENOTSUP;
+	if (message > UINT16_MAX)
+		return ERANGE;
+	if (control & 1U)
+		return EBUSY;
+	r = pci_write_config_dword(dev, cap + 4, (uint32_t)address);
+	if (!r)
+		r = pci_read_config_dword(dev, cap + 4, &value);
+	if (r || value != (uint32_t)address)
+		return r ? msi_error(r) : EIO;
+	if (control & BIT(7)) {
+		r = pci_write_config_dword(dev, cap + 8, address >> 32);
+		if (!r)
+			r = pci_read_config_dword(dev, cap + 8, &value);
+		if (r || value != (uint32_t)(address >> 32))
+			return r ? msi_error(r) : EIO;
+		data_reg = cap + 12;
+	} else {
+		data_reg = cap + 8;
+	}
+	r = pci_write_config_word(dev, data_reg, (uint16_t)message);
+	if (!r)
+		r = pci_read_config_word(dev, data_reg, &check);
+	if (r || check != message)
+		return r ? msi_error(r) : EIO;
+	enable = (control & ~(7U << 4)) | 1U;
+	r = pci_write_config_word(dev, cap + 2, enable);
+	if (!r)
+		r = pci_read_config_word(dev, cap + 2, &check);
+	if (r || check != enable)
+		return r ? msi_error(r) : EIO;
+	return mask_msi_checked(dev, cap, control, false);
+}
+
+int pci_alloc_msi_checked(pci_dev *dev)
+{
+	struct msi_controller *controller;
+	uint64_t address = 0;
+	uint32_t message = 0, devid = 0;
+	unsigned int irq = 0, *irqs;
+	uint16_t control;
+	bool retained = false;
+	int cap, r, cleanup;
+
+	if (!dev)
+		return EINVAL;
+	if (dev->removed)
+		return ENODEV;
+	if (dev->irq_mode || dev->msi_checked)
+		return EBUSY;
+	cap = pci_find_capability(dev, PCI_CAP_ID_MSI);
+	if (!cap)
+		return ENOTSUP;
+	r = pci_read_config_word(dev, cap + 2, &control);
+	if (r)
+		return msi_error(r);
+	controller = resolve_msi(dev, &devid);
+	if (!controller)
+		return EPROBE_DEFER;
+	if (!controller->ops->alloc_checked || !controller->ops->free_checked) {
+		r = ENOTSUP;
+		goto put;
+	}
+	irqs = zalloc(sizeof(*irqs));
+	if (!irqs) {
+		r = ENOMEM;
+		goto put;
+	}
+	r = disable_msi_checked(dev, cap);
+	if (r) {
+		free(irqs);
+		goto put;
+	}
+	r = controller_vector_get(controller);
+	if (r) {
+		free(irqs);
+		goto put;
+	}
+	r = msi_error(controller->ops->alloc_checked(controller->data, devid,
+						   &irq, &address, &message, &retained));
+	if (!retained) {
+		controller_vector_put(controller);
+		free(irqs);
+		r = r ? r : EIO;
+		goto put;
+	}
+	irqs[0] = irq;
+	dev->irq_mode = PCI_IRQ_MSI;
+	dev->msi_irq = irq;
+	dev->irq = irq;
+	dev->msi_vectors = 1;
+	dev->msi_irqs = irqs;
+	dev->msi_controller = controller;
+	dev->msi_cap = cap;
+	dev->msi_checked = true;
+	dev->msi_pending = true;
+	if (!r)
+		r = program_msi_checked(dev, address, message);
+	if (!r) {
+		dev->msi_pending = false;
+	} else {
+		cleanup = pci_free_irq_vectors_checked(dev);
+		if (cleanup)
+			r = cleanup;
+	}
+put:
+	controller_put(controller);
+	return r;
+}
+
 int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags){
 	struct msi_controller*c;
 	uint64_t address;
@@ -327,6 +529,23 @@ int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags){
 			if(!(flags&(PCI_IRQ_MSI|PCI_IRQ_LEGACY)))return r;
 		}
 	}
+	if ((flags & PCI_IRQ_MSI) && min <= 1) {
+		cap = pci_find_capability(dev, PCI_CAP_ID_MSI);
+		c = cap ? resolve_msi(dev, &devid) : NULL;
+		if (c) {
+			bool checked = c->ops->alloc_checked && c->ops->free_checked;
+
+			controller_put(c);
+			if (checked) {
+				r = pci_alloc_msi_checked(dev);
+				if (!r)
+					return 1;
+				if (dev->irq_mode || !(flags & PCI_IRQ_LEGACY))
+					return r;
+				goto legacy;
+			}
+		}
+	}
 	if((flags&PCI_IRQ_MSI)&&min<=1){
 		cap=pci_find_capability(dev,PCI_CAP_ID_MSI);
 		c=cap?resolve_msi(dev,&devid):NULL;
@@ -365,6 +584,7 @@ int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags){
 			if(!(flags&PCI_IRQ_LEGACY))return r;
 		}
 	}
+legacy:
 	if((flags&PCI_IRQ_LEGACY)&&dev->legacy_irq>=0&&min<=1){
 		dev->irq=dev->legacy_irq,dev->irq_mode=PCI_IRQ_LEGACY;
 		return 1;
@@ -375,6 +595,8 @@ int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags){
 int pci_irq_vector(pci_dev*dev,unsigned vector){
 	unsigned irq;
 	if(!dev||!dev->irq_mode)return -EINVAL;
+	if (dev->msi_pending)
+		return -EBUSY;
 	if(vector>=dev->msi_vectors&&dev->irq_mode!=PCI_IRQ_LEGACY)return -EINVAL;
 	if(dev->irq_mode==PCI_IRQ_LEGACY)irq=dev->irq;
 	else irq=dev->msi_irqs[vector];
@@ -384,6 +606,10 @@ int pci_irq_vector(pci_dev*dev,unsigned vector){
 
 void pci_free_irq_vectors(pci_dev*dev){
 	if(!dev||!dev->irq_mode)return;
+	if (dev->msi_checked) {
+		(void)pci_free_irq_vectors_checked(dev);
+		return;
+	}
 	if(dev->irq_mode==PCI_IRQ_MSIX){
 		int cap=pci_find_capability(dev,PCI_CAP_ID_MSIX);
 		struct msi_controller*c=dev->msi_controller;

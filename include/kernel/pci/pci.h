@@ -192,6 +192,9 @@ struct pci_dev{
 	unsigned msi_irq;
 	unsigned*msi_irqs;
 	unsigned msi_vectors;
+	unsigned int msi_cap;
+	bool msi_checked;
+	bool msi_pending;
 	void*msi_controller;
 	void*driver_data;
 	char name[20];
@@ -256,6 +259,10 @@ struct pci_msi_ops{
 		uint64_t*address,uint32_t*message
 	);
 	void(*free)(void*data,unsigned irq);
+	/* A retained error owns valid outputs and must use free_checked(). */
+	int (*alloc_checked)(void *data, uint32_t devid, unsigned int *irq,
+			     uint64_t *address, uint32_t *message, bool *retained);
+	int (*free_checked)(void *data, unsigned int irq);
 };
 
 extern int pci_register_host_bridge(pci_host_bridge*host);
@@ -320,6 +327,9 @@ extern int pci_msi_controller_alloc(
 extern void pci_msi_controller_free(void*fdt,int node,unsigned irq);
 extern int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags);
 /* Returns a non-negative IRQ number, or a negative errno on failure. */
+/* Single MSI: zero success, positive errno; pending leases need checked free. */
+extern int pci_alloc_msi_checked(pci_dev *dev);
+extern int pci_free_irq_vectors_checked(pci_dev *dev);
 extern int pci_irq_vector(pci_dev*dev,unsigned vector);
 extern void pci_free_irq_vectors(pci_dev*dev);
 

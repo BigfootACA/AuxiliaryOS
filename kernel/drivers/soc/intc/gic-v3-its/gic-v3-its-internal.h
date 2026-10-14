@@ -86,13 +86,28 @@ typedef struct its_table{
 	size_t size;
 }its_table;
 
+typedef struct its_msi_group {
+	struct its_msi_group *next;
+	uint32_t devid;
+	uint32_t events_used;
+	unsigned int event_order, refs;
+	void *itt;
+	dma_addr_t itt_dma;
+	size_t itt_size;
+	bool mapd_started, ready, busy, retiring;
+} its_msi_group;
+
 typedef struct its_device{
 	struct its_device*next;
+	its_msi_group *group;
 	uint32_t devid;
 	uint32_t event;
 	uint32_t lpi;
 	unsigned irq;
 	unsigned collection;
+	bool releasing;
+	bool mapti_started;
+	unsigned int release_stage;
 	void*itt;
 	dma_addr_t itt_dma;
 	size_t itt_size;
@@ -116,6 +131,7 @@ typedef struct gic_its{
 	uint64_t*collection_target;
 	unsigned collection_count;
 	its_device*devices;
+	its_msi_group *msi_groups;
 	spinlock lock;
 	spinlock device_lock;
 	spinlock collection_lock;

@@ -275,6 +275,12 @@ static int pci_probe_driver(pci_dev*dev,pci_driver*drv,bool report){
 				dev->name,drv->name);
 			return 0;
 		}
+		if (dev->msi_checked && dev->irq_mode) {
+			if (report)
+				log_warn("%s: failed probe by %s retains MSI ownership",
+					 dev->name, drv->name);
+			return 0;
+		}
 		if(dev->dev&&!attached&&(detach=iommu_detach_device(dev->dev))!=0){
 			if(report)log_warn(
 				"%s: failed probe by %s retained after IOMMU detach failed: %s",
@@ -355,6 +361,11 @@ int pci_quiesce_bound_device(pci_dev*dev){
 	/* No endpoint may reach its infallible remove callback while tracked DMA
 	* objects still refer to it, including drivers without quiesce support. */
 	if(dev->dev&&dma_device_has_mappings(dev->dev))return EBUSY;
+	if (dev->msi_checked) {
+		r = pci_free_irq_vectors_checked(dev);
+		if (r)
+			return r;
+	}
 	return 0;
 }
 
