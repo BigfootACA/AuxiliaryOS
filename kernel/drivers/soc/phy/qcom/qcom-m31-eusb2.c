@@ -88,6 +88,9 @@ typedef struct qcom_m31_eusb2{
 	phy_mode mode;
 	unsigned enabled_vregs;
 	bool initialized;
+	bool repeater_initialized;
+	bool clock_enabled;
+	bool reset_assert_needed;
 }qcom_m31_eusb2;
 
 static const char*const qcom_m31_vreg_names[]={"vdd","vdda12"};
@@ -152,22 +155,58 @@ static int qcom_m31_write_sequence(
 	return 0;
 }
 
-static void qcom_m31_disable_vregs(qcom_m31_eusb2*m31){
-	while(m31->enabled_vregs){
-		unsigned i=--m31->enabled_vregs;
-		(void)regulator_disable(m31->vregs[i]);
+static int qcom_m31_disable_vregs(qcom_m31_eusb2 *m31)
+{
+	int r;
+
+	for (unsigned int i = ARRAY_SIZE(m31->vregs); i-- > 0;) {
+		if (!(m31->enabled_vregs & BIT(i)))
+			continue;
+		r = regulator_disable(m31->vregs[i]);
+		if (r)
+			return r;
+		m31->enabled_vregs &= ~BIT(i);
 	}
+	return 0;
 }
 
-static int qcom_m31_enable_vregs(qcom_m31_eusb2*m31){
+static int qcom_m31_enable_vregs(qcom_m31_eusb2 *m31)
+{
 	int r;
-	for(unsigned i=0;i<ARRAY_SIZE(m31->vregs);i++){
-		if((r=regulator_enable(m31->vregs[i]))!=0){
-			qcom_m31_disable_vregs(m31);
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(m31->vregs); i++) {
+		r = regulator_enable(m31->vregs[i]);
+		if (r)
 			return r;
-		}
-		m31->enabled_vregs++;
+		m31->enabled_vregs |= BIT(i);
 	}
+	return 0;
+}
+
+static int qcom_m31_cleanup(qcom_m31_eusb2 *m31)
+{
+	int r;
+
+	if (m31->reset_assert_needed) {
+		r = reset_control_assert(m31->reset);
+		if (r)
+			return r;
+		m31->reset_assert_needed = false;
+	}
+	if (m31->clock_enabled) {
+		clk_disable_unprepare(m31->ref_clk);
+		m31->clock_enabled = false;
+	}
+	if (m31->repeater_initialized) {
+		r = phy_exit_checked(m31->repeater);
+		if (r)
+			return r;
+		m31->repeater_initialized = false;
+	}
+	r = qcom_m31_disable_vregs(m31);
+	if (r)
+		return r;
+	m31->initialized = false;
 	return 0;
 }
 
@@ -189,20 +228,23 @@ static int qcom_m31_set_mode(phy*lane,phy_mode mode,unsigned submode){
 static int qcom_m31_init_phy(phy*lane){
 	qcom_m31_eusb2*m31=lane?lane->private:NULL;
 	qcom_m31_entry fsel={M31_HS_PHY_CTRL_COMMON0,M31_FSEL_MASK,0};
-	bool repeater_initialized=false,clock_enabled=false,reset_deasserted=false;
-	int r;
+	int cleanup, r;
 	if(unlikely(!m31))return EINVAL;
 	if(m31->initialized)return 0;
-	if((r=qcom_m31_enable_vregs(m31))!=0)return r;
-	if((r=phy_init(m31->repeater))!=0)goto fail;
-	repeater_initialized=true;
+	r = qcom_m31_enable_vregs(m31);
+	if (r)
+		goto fail;
+	r = phy_init(m31->repeater);
+	m31->repeater_initialized = !r || phy_cleanup_pending(m31->repeater, PHY_CLEANUP_INIT);
+	if (r)
+		goto fail;
 	if(m31->mode!=PHY_MODE_INVALID&&(r=phy_set_mode(m31->repeater,m31->mode,0))!=0)goto fail;
 	if((r=clk_prepare_enable(m31->ref_clk))!=0)goto fail;
-	clock_enabled=true;
+	m31->clock_enabled = true;
+	m31->reset_assert_needed = true;
 	if((r=reset_control_assert(m31->reset))!=0)goto fail;
 	usleep(5);
 	if((r=reset_control_deassert(m31->reset))!=0)goto fail;
-	reset_deasserted=true;
 	if((r=qcom_m31_write_sequence(m31,m31->data->setup,m31->data->setup_count))!=0)goto fail;
 	fsel.value=m31->data->fsel;
 	if((r=qcom_m31_update(m31,&fsel))!=0)goto fail;
@@ -211,37 +253,46 @@ static int qcom_m31_init_phy(phy*lane){
 	m31->initialized=true;
 	return 0;
 fail:
-	if(reset_deasserted)(void)reset_control_assert(m31->reset);
-	if(clock_enabled)clk_disable_unprepare(m31->ref_clk);
-	if(repeater_initialized)phy_exit(m31->repeater);
-	qcom_m31_disable_vregs(m31);
+	cleanup = qcom_m31_cleanup(m31);
+	if (cleanup) {
+		dev_warn(m31->dev, "PHY init failed %d; cleanup failed %d", r, cleanup);
+		(void)phy_mark_cleanup_pending(lane, PHY_CLEANUP_INIT);
+		return cleanup;
+	}
 	return r;
 }
 
-static void qcom_m31_exit_phy(phy*lane){
-	qcom_m31_eusb2*m31=lane?lane->private:NULL;
-	if(!m31||!m31->initialized)return;
-	(void)reset_control_assert(m31->reset);
-	clk_disable_unprepare(m31->ref_clk);
-	phy_exit(m31->repeater);
-	qcom_m31_disable_vregs(m31);
-	m31->initialized=false;
+static int qcom_m31_exit_phy(phy *lane)
+{
+	qcom_m31_eusb2 *m31 = lane ? lane->private : NULL;
+
+	return m31 ? qcom_m31_cleanup(m31) : EINVAL;
 }
 
-static const phy_ops qcom_m31_ops={
-	.init=qcom_m31_init_phy,
-	.exit=qcom_m31_exit_phy,
-	.set_mode=qcom_m31_set_mode,
+static const phy_ops qcom_m31_ops = {
+    .init = qcom_m31_init_phy,
+    .exit_checked = qcom_m31_exit_phy,
+    .set_mode = qcom_m31_set_mode,
 };
 
-static void qcom_m31_put_resources(qcom_m31_eusb2*m31){
-	phy_put(m31->repeater),m31->repeater=NULL;
+static int qcom_m31_put_resources(qcom_m31_eusb2 *m31)
+{
+	int r;
+
+	if (m31->initialized || m31->repeater_initialized || m31->clock_enabled ||
+	    m31->reset_assert_needed || m31->enabled_vregs)
+		return EBUSY;
+	r = phy_put_checked(m31->repeater);
+	if (r)
+		return r;
+	m31->repeater = NULL;
 	for(unsigned i=0;i<ARRAY_SIZE(m31->vregs);i++){
 		regulator_put(m31->vregs[i]);
 		m31->vregs[i]=NULL;
 	}
 	reset_control_put(m31->reset),m31->reset=NULL;
 	clk_put(m31->ref_clk),m31->ref_clk=NULL;
+	return 0;
 }
 
 static int qcom_m31_probe(device*dev){
@@ -284,8 +335,14 @@ static int qcom_m31_probe(device*dev){
 	if((r=phy_provider_register(&m31->provider))!=0)goto fail;
 	dev_info(dev,"Qualcomm M31 eUSB2 PHY registered");
 	return 0;
-fail:
-	qcom_m31_put_resources(m31);
+fail: {
+	int cleanup = qcom_m31_put_resources(m31);
+
+	if (cleanup) {
+		dev->remove_pending = true;
+		return cleanup;
+	}
+}
 	return r;
 }
 
@@ -293,10 +350,19 @@ static int qcom_m31_remove(device*dev){
 	qcom_m31_eusb2*m31=dev?dev->data:NULL;
 	int r;
 	if(!m31)return EINVAL;
-	if(m31->provider.registered&&(r=phy_provider_unregister(&m31->provider))!=0)return r;
-	qcom_m31_exit_phy(&m31->lane);
-	qcom_m31_put_resources(m31);
-	return 0;
+	if (m31->provider.registered) {
+		/* A failed owner init may have no consumer reference. */
+		if (!m31->lane.get_count && !m31->lane.power_count &&
+		    (m31->lane.init_count || phy_cleanup_pending(&m31->lane, PHY_CLEANUP_INIT))) {
+			r = phy_exit_checked(&m31->lane);
+			if (r)
+				return r;
+		}
+		r = phy_provider_unregister(&m31->provider);
+		if (r)
+			return r;
+	}
+	return qcom_m31_put_resources(m31);
 }
 
 static const of_match qcom_m31_of_match[]={
