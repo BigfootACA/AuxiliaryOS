@@ -36,6 +36,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/scsi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pvscsi-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/ufs-qcom-protocol-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qmp-ufs-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-ice-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-qpnp-pdphy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/arm-smmu-selftest.c.o
