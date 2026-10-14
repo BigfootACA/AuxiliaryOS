@@ -70,6 +70,7 @@
 #define SMMU_TLB_ACTIVE           BIT(0)
 #define SMMU_GR0_SMR(n)           (0x800U+((n)*4U))
 #define SMMU_SMR_VALID            BIT(31)
+#define SMMU_LEGACY_STREAMID_MASK 0x7fffU
 #define SMMU_GR0_S2CR(n)          (0xc00U+((n)*4U))
 #define SMMU_S2CR_TYPE_MASK       (3U<<16)
 #define SMMU_S2CR_TYPE_BYPASS     (1U<<16)
@@ -143,6 +144,9 @@ typedef struct arm_smmu_profile{
 	bool qcom;
 	bool mmu500;
 	bool sdm845;
+	bool qsmmuv500;
+	bool s2cr_shcfg;
+	bool preserve_boot_streams;
 }arm_smmu_profile;
 
 typedef struct arm_smmu_stream{
@@ -199,6 +203,7 @@ struct arm_smmu_hw{
 	uint64_t pa_mask;
 	uint8_t oas_encoding;
 	bool stream_match;
+	bool extended_ids_supported;
 	bool extended_ids;
 	bool vmid16;
 	bool qcom_bypass_quirk;
@@ -234,6 +239,9 @@ extern uint32_t smmu_read(arm_smmu_hw*hw,uint32_t offset);
 extern void smmu_write(arm_smmu_hw*hw,uint32_t offset,uint32_t value);
 extern uint32_t smmu_context_base(arm_smmu_hw*hw,unsigned context);
 extern void smmu_write_bypass(arm_smmu_hw*hw,unsigned index);
+extern void smmu_write_default_s2cr(arm_smmu_hw *hw, unsigned int index, bool valid);
+extern void smmu_write_smr(arm_smmu_hw *hw, unsigned int index,
+			   uint16_t sid, uint16_t mask, bool valid);
 extern int smmu_qcom_configure_bypass(arm_smmu_hw*hw);
 extern int smmu_apply_impl_reset(arm_smmu_hw*hw);
 extern int smmu_parse_impl_defs(arm_smmu_hw*hw);
@@ -242,13 +250,15 @@ extern void smmu_release_impl_defs(arm_smmu_hw*hw);
 extern int smmu_prepare_regulators(arm_smmu_hw*hw);
 extern int smmu_release_regulators(arm_smmu_hw*hw);
 extern int smmu_global_flush(arm_smmu_hw*hw);
+extern void smmu_global_invalidate(arm_smmu_hw *hw);
+extern int smmu_global_sync(arm_smmu_hw *hw);
 extern void smmu_flush_all(iommu_domain*core);
 extern int smmu_lock(arm_smmu_hw*hw);
 extern iommu_domain*smmu_domain_alloc(iommu_provider*provider,device*consumer);
 extern void smmu_domain_free(iommu_domain*core);
 extern bool smmu_context_mode_valid(uint32_t cbar,uint32_t sctlr,bool direct);
 extern int smmu_program_context(arm_smmu_domain*domain);
-extern unsigned smmu_preserve_firmware_streams(arm_smmu_hw*hw);
+extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);
 extern void smmu_put_stream(arm_smmu_hw*hw,unsigned slot);

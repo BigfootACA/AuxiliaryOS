@@ -94,6 +94,10 @@ destroy:
 
 static int arm_smmu_selftest(void){
 	unsigned passed=0,failed=0;
+	const arm_smmu_profile qcom = {.qcom = true};
+	const arm_smmu_profile legacy = {.s2cr_shcfg = true};
+	arm_smmu_hw hw = {.profile = &qcom};
+	uint8_t *registers = zalloc(PAGE_SIZE);
 	#define check(c,w) do{ \
 		if(c){ \
 			passed++; \
@@ -128,6 +132,24 @@ static int arm_smmu_selftest(void){
 		smmu_fault_status(0x40000402U)==(SMMU_FSR_SS|SMMU_FSR_TF),
 		"retain defined translation and stalled fault status bits"
 	);
+	check(registers != NULL, "allocate isolated SMMU register storage");
+	if (registers) {
+		hw.base = registers;
+		smmu_write_bypass(&hw, 0);
+		check(smmu_read(&hw, SMMU_GR0_S2CR(0)) == 0x10000U,
+		      "Qualcomm bypass excludes the legacy shareability field");
+		hw.qcom_bypass_quirk = true;
+		hw.bypass_context_bank = 82;
+		smmu_write_bypass(&hw, 0);
+		check(smmu_read(&hw, SMMU_GR0_S2CR(0)) == 82U,
+		      "Qualcomm emulated bypass selects only its reserved context");
+		hw.profile = &legacy;
+		hw.qcom_bypass_quirk = false;
+		smmu_write_bypass(&hw, 0);
+		check(smmu_read(&hw, SMMU_GR0_S2CR(0)) == 0x10300U,
+		      "legacy stream mappings retain non-shareable configuration");
+		free(registers);
+	}
 	check(arm_smmu_pgtable_selftest()==0,"stage-1 DMA permissions and nonidentity RAM translations");
 	log_info("=== ARM SMMU self test: %u passed, %u failed ===",passed,failed);
 	#undef check

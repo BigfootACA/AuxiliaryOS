@@ -37,9 +37,7 @@ static iommu_provider*find_provider_locked(device*dev){
 	return NULL;
 }
 
-/* Translate a bus requester ID through the standard four-cell iommu-map
- * binding used by PCI root complexes.  The current providers consume one
- * stream ID cell, matching Linux's PCI OF translation contract. */
+/* PCI iommu-map returns one stream ID independently of #iommu-cells. */
 static int parse_iommu_map(device*consumer,parsed_iommu**out,unsigned*out_count){
 	const fdt32_t*map,*mask_prop;
 	iommu_provider*provider;
@@ -80,7 +78,6 @@ static int parse_iommu_map(device*consumer,parsed_iommu**out,unsigned*out_count)
 		provider=find_provider_locked(provider_dev);
 		spinlock_unlock_irqrestore(&iommu_lock,flags);
 		if(!provider)return EPROBE_DEFER;
-		if(provider->iommu_cells!=1)return ENOTSUP;
 		if(unlikely(output>UINT32_MAX-(id-base)))return EOVERFLOW;
 		*out=zalloc(sizeof(**out));
 		if(unlikely(!*out))return ENOMEM;

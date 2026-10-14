@@ -1,14 +1,42 @@
 #define TAG "arm-smmu-platform"
 #include"arm-smmu.h"
+#include <kernel/core/boot-trace.h>
 #include"../qcom-tbu.h"
 
-static const arm_smmu_profile profile_v1={.version=ARM_SMMU_V1};
-static const arm_smmu_profile profile_v1_64k={.version=ARM_SMMU_V1_64K};
-static const arm_smmu_profile profile_v2={.version=ARM_SMMU_V2};
-static const arm_smmu_profile profile_mmu500={.version=ARM_SMMU_V2,.mmu500=true};
-static const arm_smmu_profile profile_qcom_v2={.version=ARM_SMMU_V2,.qcom=true};
-static const arm_smmu_profile profile_qcom_500={.version=ARM_SMMU_V2,.qcom=true,.mmu500=true};
-static const arm_smmu_profile profile_sdm845_500={.version=ARM_SMMU_V2,.qcom=true,.mmu500=true,.sdm845=true};
+static const arm_smmu_profile profile_v1 = {
+	.version = ARM_SMMU_V1, .s2cr_shcfg = true,
+};
+static const arm_smmu_profile profile_v1_64k = {
+	.version = ARM_SMMU_V1_64K, .s2cr_shcfg = true,
+};
+static const arm_smmu_profile profile_v2 = {
+	.version = ARM_SMMU_V2, .s2cr_shcfg = true,
+};
+static const arm_smmu_profile profile_mmu500 = {
+	.version = ARM_SMMU_V2, .mmu500 = true, .s2cr_shcfg = true,
+};
+
+static const arm_smmu_profile profile_qcom_v2 = {
+	.version = ARM_SMMU_V2, .qcom = true, .preserve_boot_streams = true,
+};
+
+static const arm_smmu_profile profile_qcom_500 = {
+	.version = ARM_SMMU_V2, .qcom = true, .mmu500 = true,
+	.preserve_boot_streams = true,
+};
+
+static const arm_smmu_profile profile_sdm845_500 = {
+	.version = ARM_SMMU_V2, .qcom = true, .mmu500 = true, .sdm845 = true,
+	.preserve_boot_streams = true,
+};
+
+static const arm_smmu_profile profile_qsmmuv500 = {
+	.version = ARM_SMMU_V2,
+	.qcom = true,
+	.mmu500 = true,
+	.qsmmuv500 = true,
+	.s2cr_shcfg = true,
+};
 
 static bool smmu_consumer_handoff_bypass(device*consumer){
 	fdt tree;
@@ -87,6 +115,20 @@ static int smmu_attach(iommu_domain*core,device*consumer,const iommu_fwspec*spec
 		consumer,"ARM SMMU stream %#x slot %u context %u mode %s",
 		specs[index].args[0],attachment->slots[index],domain->context_bank,domain->core.dma_direct?"stage-1-bypass":"translated"
 	);
+	{
+		uintptr_t trace_base;
+		size_t trace_size;
+
+		if (boot_trace_get_range(&trace_base, &trace_size))
+			for (unsigned int index = 0; index < count; index++)
+				dev_info(consumer,
+					 "SMMU trace SID %#x mask %#x context %u"
+					 " direct %u root %#" FMT_H64,
+					 specs[index].args[0],
+					 specs[index].args_count > 1 ? specs[index].args[1] : 0,
+					 domain->context_bank, domain->core.dma_direct,
+					 domain->table.root->dma);
+	}
 	attachment->next=hw->attachments;
 	hw->attachments=attachment;
 	domain->attach_refs++;
@@ -205,6 +247,7 @@ static bool smmu_fault_irq(unsigned irq,void*arg){
 			synr=BIT(hw->pgshift)+SMMU_GR1_CBFRSYNRA(context);
 			if(smmu_check(hw,synr,sizeof(uint32_t))!=0)goto clear;
 			sid=smmu_read(hw,synr)&UINT16_MAX;
+			dev_error(hw->dev, "context %u fault SID %#x", context, sid);
 			if(hw->context_direct[context])
 				dev_error(hw->dev,"stage-1 bypass context %u SID %#x faulted at physical address %#llx",context,sid,(unsigned long long)far);
 			else{
@@ -282,29 +325,46 @@ fail:
 	return r;
 }
 
-static void smmu_probe_smr_masks(arm_smmu_hw*hw){
+static void smmu_probe_smr_masks(arm_smmu_hw *hw)
+{
 	uint32_t value;
-	if(!hw->stream_match)return;
-	smmu_write(hw,SMMU_GR0_SMR(0),hw->streamid_mask);
-	value=smmu_read(hw,SMMU_GR0_SMR(0));
-	hw->streamid_mask&=value&UINT16_MAX;
-	smmu_write(hw,SMMU_GR0_SMR(0),hw->streamid_mask<<16);
-	value=smmu_read(hw,SMMU_GR0_SMR(0));
-	hw->smr_mask_mask=(value>>16)&hw->streamid_mask;
-	smmu_write(hw,SMMU_GR0_SMR(0),0);
+	unsigned int index;
+
+	if (!hw->stream_match)
+		return;
+	for (index = 0; index < hw->num_mapping_groups; index++)
+		if (!hw->streams[index].valid)
+			break;
+	if (index == hw->num_mapping_groups)
+		return;
+	smmu_write(hw, SMMU_GR0_SMR(index), hw->streamid_mask);
+	value = smmu_read(hw, SMMU_GR0_SMR(index));
+	hw->streamid_mask &= value & UINT16_MAX;
+	smmu_write(hw, SMMU_GR0_SMR(index), hw->streamid_mask << 16);
+	value = smmu_read(hw, SMMU_GR0_SMR(index));
+	hw->smr_mask_mask = (value >> 16) & hw->streamid_mask;
+	smmu_write(hw, SMMU_GR0_SMR(index), 0);
 }
 
 static int smmu_probe_config(arm_smmu_hw*hw){
 	uint32_t id0,id1,id2,scr0,gfsr;
+	uint32_t legacy_id_mask;
 	unsigned pa_bits,preserved;
 	int r;
 	if(smmu_check(hw,SMMU_GR0_TLBGSTATUS,sizeof(uint32_t))!=0)return ERANGE;
 	id0=smmu_read(hw,SMMU_GR0_ID0);
 	if(!(id0&SMMU_ID0_S1TS))return ENOTSUP;
 	hw->stream_match=!!(id0&SMMU_ID0_SMS);
-	hw->extended_ids=hw->profile->version==ARM_SMMU_V2&&!!(id0&SMMU_ID0_EXIDS);
-	hw->streamid_mask=hw->extended_ids?UINT16_MAX:(uint32_t)(BIT((id0&SMMU_ID0_NUMSIDB)>>9)-1U);
-	hw->num_mapping_groups=hw->stream_match?(id0&SMMU_ID0_NUMSMRG):hw->streamid_mask+1U;
+	hw->extended_ids_supported = hw->profile->version == ARM_SMMU_V2 &&
+				     (id0 & SMMU_ID0_EXIDS) != 0;
+	scr0 = smmu_read(hw, SMMU_GR0_SCR0);
+	hw->extended_ids = hw->extended_ids_supported && (scr0 & SMMU_SCR0_EXIDENABLE);
+	/* NUMSIDB is not the legacy width when extended IDs are implemented. */
+	legacy_id_mask = hw->extended_ids_supported ? SMMU_LEGACY_STREAMID_MASK :
+			 (uint32_t)(BIT((id0 & SMMU_ID0_NUMSIDB) >> 9) - 1U);
+	hw->streamid_mask = hw->extended_ids ? UINT16_MAX : legacy_id_mask;
+	hw->num_mapping_groups = hw->stream_match ? (id0 & SMMU_ID0_NUMSMRG) :
+		(hw->extended_ids_supported ? UINT16_MAX : legacy_id_mask) + 1U;
 	if(!hw->num_mapping_groups||hw->num_mapping_groups>UINT16_MAX+1U)return ENODEV;
 	id1=smmu_read(hw,SMMU_GR0_ID1);
 	hw->pgshift=(id1&SMMU_ID1_PAGESIZE)?16U:12U;
@@ -321,40 +381,71 @@ static int smmu_probe_config(arm_smmu_hw*hw){
 	hw->iova_bits=hw->profile->version==ARM_SMMU_V2?
 		smmu_limit_iova_bits(smmu_size_bits((id2&SMMU_ID2_UBS)>>8),hw->three_level):32U;
 	hw->vmid16=!!(id2&SMMU_ID2_VMID16);
-	if(hw->skip_init)hw->smr_mask_mask=hw->streamid_mask;
-	else smmu_probe_smr_masks(hw);
+	hw->smr_mask_mask = hw->streamid_mask;
 	if(smmu_check(hw,smmu_context_base(hw,hw->num_context_banks-1U)+SMMU_CB_TLBSTATUS,sizeof(uint32_t))!=0)return ERANGE;
+	hw->streams = zalloc(sizeof(*hw->streams) * hw->num_mapping_groups);
+	if (unlikely(!hw->streams))
+		return ENOMEM;
+	if (!hw->skip_init) {
+		r = smmu_qcom_configure_bypass(hw);
+		if (r)
+			return r;
+	}
+	preserved = smmu_preserve_firmware_streams(hw);
+	if (!hw->skip_init && !preserved) {
+		hw->extended_ids = hw->extended_ids_supported;
+		hw->streamid_mask = hw->extended_ids ? UINT16_MAX : legacy_id_mask;
+		hw->smr_mask_mask = hw->streamid_mask;
+	}
 	if(!hw->skip_init){
 		gfsr=smmu_read(hw,SMMU_GR0_GFSR);
 		if(gfsr)smmu_write(hw,SMMU_GR0_GFSR,gfsr);
-		for(unsigned index=0;index<hw->num_context_banks;index++){
-			uint32_t cb=smmu_context_base(hw,index);
-			smmu_write(hw,cb+SMMU_CB_SCTLR,0);
-			smmu_write(hw,cb+SMMU_CB_FSR,UINT32_MAX);
+		for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
+			arm_smmu_stream *stream = &hw->streams[index];
+
+			smmu_write_default_s2cr(hw, index, stream->valid);
+			if (hw->stream_match)
+				smmu_write_smr(hw, index, stream->id,
+					       stream->mask, stream->valid);
 		}
-		if((r=smmu_qcom_configure_bypass(hw))!=0)return r;
 	}
-	hw->streams=zalloc(sizeof(*hw->streams)*hw->num_mapping_groups);
-	if(unlikely(!hw->streams))return ENOMEM;
-	if(!hw->skip_init){
-		for(unsigned index=0;index<hw->num_mapping_groups;index++){
-			smmu_write_bypass(hw,index);
-			if(hw->stream_match)smmu_write(hw,SMMU_GR0_SMR(index),0);
+	if (hw->skip_init)
+		dev_info(hw->dev,
+			 "preserving %u firmware SMMU stream mappings and context configuration",
+			 preserved);
+	else if (preserved)
+		dev_info(hw->dev, "preserving %u firmware SMMU stream matches in bypass",
+			 preserved);
+	if (!hw->skip_init) {
+		for (unsigned int index = 0; index < hw->num_context_banks; index++) {
+			uint32_t cb = smmu_context_base(hw, index);
+
+			smmu_write(hw, cb + SMMU_CB_SCTLR, 0);
+			smmu_write(hw, cb + SMMU_CB_FSR, UINT32_MAX);
 		}
-	}else{
-		preserved=smmu_preserve_firmware_streams(hw);
-		dev_info(hw->dev,"preserving %u firmware SMMU stream mappings and context configuration",preserved);
+		smmu_global_invalidate(hw);
 	}
 	if((r=smmu_apply_impl_reset(hw))!=0)return r;
 	scr0=smmu_read(hw,SMMU_GR0_SCR0);
 	scr0|=SMMU_SCR0_GFRE|SMMU_SCR0_GFIE|SMMU_SCR0_GCFGFRE|SMMU_SCR0_GCFGFIE|SMMU_SCR0_PTM|SMMU_SCR0_VMIDPNE;
 	scr0&=~(SMMU_SCR0_CLIENTPD|SMMU_SCR0_USFCFG);
 	if(hw->vmid16)scr0|=SMMU_SCR0_VMID16EN;
-	if(hw->extended_ids)scr0|=SMMU_SCR0_EXIDENABLE;
+	scr0 &= ~SMMU_SCR0_EXIDENABLE;
+	if (hw->extended_ids)
+		scr0 |= SMMU_SCR0_EXIDENABLE;
+	if (!hw->skip_init) {
+		r = smmu_global_sync(hw);
+		if (r)
+			return r;
+	}
 	smmu_write(hw,SMMU_GR0_SCR0,scr0);
 	hw->configured=true;
+	if (!hw->skip_init)
+		smmu_probe_smr_masks(hw);
 	if((r=smmu_apply_impl_defs(hw))!=0)return r;
-	return smmu_global_flush(hw);
+	if (hw->skip_init || hw->impl_def_count)
+		r = smmu_global_flush(hw);
+	return r;
 }
 
 static void smmu_disable(arm_smmu_hw*hw){
@@ -476,7 +567,7 @@ static const of_match arm_smmu_of_match[]={
 	{"qcom,sdm670-smmu-500",&profile_qcom_500},
 	{"qcom,sdm845-smmu-v2",&profile_qcom_v2},
 	{"qcom,sdm845-smmu-500",&profile_sdm845_500},
-	{"qcom,qsmmu-v500",&profile_sdm845_500},
+	{ "qcom,qsmmu-v500", &profile_qsmmuv500 },
 	{"qcom,sm6115-smmu-500",&profile_qcom_500},
 	{"qcom,sm6125-smmu-500",&profile_qcom_500},
 	{"qcom,sm6350-smmu-v2",&profile_qcom_v2},

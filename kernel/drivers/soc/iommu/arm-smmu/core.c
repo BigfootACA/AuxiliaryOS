@@ -39,14 +39,44 @@ static void smmu_writeq(arm_smmu_hw*hw,uint32_t offset,uint64_t value){
 	mmio_write64(hw->base+offset,value);
 }
 
-void smmu_write_bypass(arm_smmu_hw*hw,unsigned index){
-	uint32_t value=SMMU_S2CR_TYPE_BYPASS|SMMU_S2CR_SHCFG_NSH;
-	if(hw->qcom_bypass_quirk)value=hw->bypass_context_bank|SMMU_S2CR_SHCFG_NSH;
-	smmu_write(hw,SMMU_GR0_S2CR(index),value);
+static uint32_t smmu_s2cr_shareability(const arm_smmu_hw *hw)
+{
+	return hw->profile->s2cr_shcfg ? SMMU_S2CR_SHCFG_NSH : 0;
+}
+
+void smmu_write_default_s2cr(arm_smmu_hw *hw, unsigned int index, bool valid)
+{
+	uint32_t value = SMMU_S2CR_TYPE_BYPASS | smmu_s2cr_shareability(hw);
+
+	if (hw->qcom_bypass_quirk)
+		value = hw->bypass_context_bank | smmu_s2cr_shareability(hw);
+	if (hw->extended_ids && valid)
+		value |= SMMU_S2CR_EXIDVALID;
+	smmu_write(hw, SMMU_GR0_S2CR(index), value);
+}
+
+void smmu_write_bypass(arm_smmu_hw *hw, unsigned int index)
+{
+	smmu_write_default_s2cr(hw, index, false);
+}
+
+void smmu_write_smr(arm_smmu_hw *hw, unsigned int index,
+		    uint16_t sid, uint16_t mask, bool valid)
+{
+	uint32_t value = ((uint32_t)mask << 16) | sid;
+
+	if (!hw->extended_ids && valid)
+		value |= SMMU_SMR_VALID;
+	smmu_write(hw, SMMU_GR0_SMR(index), value);
 }
 
 static void smmu_mmu500_reset(arm_smmu_hw*hw){
 	uint32_t acr,major;
+	if (hw->profile->qsmmuv500) {
+		acr = smmu_read(hw, SMMU_GR0_ACR);
+		smmu_write(hw, SMMU_GR0_ACR, acr & ~SMMU_MMU500_ACR_CACHE_LOCK);
+		return;
+	}
 	if(!hw->profile->mmu500)return;
 	major=(smmu_read(hw,SMMU_GR0_ID7)>>4)&0xfU;
 	acr=smmu_read(hw,SMMU_GR0_ACR);
@@ -65,24 +95,68 @@ static bool smmu_is_adreno(arm_smmu_hw*hw){
 		fdt_getprop(tree,hw->dev->of.node,"attach-impl-defs",NULL);
 }
 
-int smmu_qcom_configure_bypass(arm_smmu_hw*hw){
-	uint32_t index,value,gr1,cb;
-	if(!hw->profile->qcom||!hw->stream_match||smmu_is_adreno(hw))return 0;
-	index=MIN(hw->num_mapping_groups,128U)-1U;
-	smmu_write(hw,SMMU_GR0_S2CR(index),SMMU_S2CR_TYPE_BYPASS|SMMU_S2CR_SHCFG_NSH|SMMU_S2CR_CBNDX_MASK);
-	value=smmu_read(hw,SMMU_GR0_S2CR(index));
-	if((value&SMMU_S2CR_TYPE_MASK)==SMMU_S2CR_TYPE_BYPASS)return 0;
-	if(hw->num_context_banks-hw->num_s2_context_banks<2U)return ENOSPC;
-	hw->qcom_bypass_quirk=true;
-	hw->bypass_context_bank=(uint8_t)(hw->num_context_banks-1U);
-	if(hw->num_mapping_groups>128U)hw->num_mapping_groups=128U;
-	gr1=smmu_gr1_base(hw);
-	cb=smmu_context_base(hw,hw->bypass_context_bank);
-	if(smmu_check(hw,cb+SMMU_CB_SCTLR,sizeof(uint32_t))!=0||smmu_check(hw,gr1+SMMU_GR1_CBAR(hw->bypass_context_bank),sizeof(uint32_t))!=0)return ERANGE;
-	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
-	smmu_write(hw,gr1+SMMU_GR1_CBAR(hw->bypass_context_bank),SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+int smmu_qcom_configure_bypass(arm_smmu_hw *hw)
+{
+	uint32_t index = UINT32_MAX, value, saved_s2cr = 0, gr1, cb;
+	unsigned int groups, bypass_context;
+	bool extended;
+	int r = 0;
+
+	if (!hw->profile->qcom || hw->profile->qsmmuv500 ||
+	    !hw->stream_match || smmu_is_adreno(hw))
+		return 0;
+	groups = MIN(hw->num_mapping_groups, 128U);
+	extended = hw->extended_ids &&
+		   (smmu_read(hw, SMMU_GR0_SCR0) & SMMU_SCR0_EXIDENABLE);
+	/* Firmware may turn the probe into FAULT; never use a live match. */
+	for (unsigned int candidate = groups; candidate; candidate--) {
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(candidate - 1U));
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(candidate - 1U));
+		bool valid = extended ? (s2cr & SMMU_S2CR_EXIDVALID) != 0 :
+				       (smr & SMMU_SMR_VALID) != 0;
+
+		if (valid)
+			continue;
+		index = candidate - 1U;
+		saved_s2cr = s2cr;
+		break;
+	}
+	if (index == UINT32_MAX) {
+		dev_warn(hw->dev, "no unused stream group for firmware bypass probe");
+		return EBUSY;
+	}
+	smmu_write(hw, SMMU_GR0_S2CR(index), SMMU_S2CR_TYPE_BYPASS |
+		   smmu_s2cr_shareability(hw) | SMMU_S2CR_CBNDX_MASK);
+	value = smmu_read(hw, SMMU_GR0_S2CR(index));
+	if ((value & SMMU_S2CR_TYPE_MASK) == SMMU_S2CR_TYPE_BYPASS)
+		goto restore;
+	if (hw->num_context_banks - hw->num_s2_context_banks < 2U) {
+		r = ENOSPC;
+		goto restore;
+	}
+	bypass_context = hw->num_context_banks - 1U;
+	gr1 = smmu_gr1_base(hw);
+	cb = smmu_context_base(hw, bypass_context);
+	if (smmu_check(hw, cb + SMMU_CB_SCTLR, sizeof(uint32_t)) != 0 ||
+	    smmu_check(hw, gr1 + SMMU_GR1_CBAR(bypass_context), sizeof(uint32_t)) != 0) {
+		r = ERANGE;
+		goto restore;
+	}
+	hw->qcom_bypass_quirk = true;
+	hw->bypass_context_bank = (uint8_t)bypass_context;
+	if (hw->num_mapping_groups > 128U)
+		hw->num_mapping_groups = 128U;
+	smmu_write(hw, cb + SMMU_CB_SCTLR, 0);
+	smmu_write(hw, gr1 + SMMU_GR1_CBAR(bypass_context),
+		   SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+	hw->context_owned[hw->bypass_context_bank] = true;
+	smmu_write_default_s2cr(hw, index, false);
 	dev_warn(hw->dev,"firmware S2CR bypass quirk enabled on context bank %u",hw->bypass_context_bank);
 	return 0;
+
+restore:
+	smmu_write(hw, SMMU_GR0_S2CR(index), saved_s2cr);
+	return r;
 }
 
 int smmu_apply_impl_reset(arm_smmu_hw*hw){
@@ -108,10 +182,21 @@ static int smmu_tlb_sync(arm_smmu_hw*hw,uint32_t sync,uint32_t status){
 	return ETIMEDOUT;
 }
 
-int smmu_global_flush(arm_smmu_hw*hw){
+void smmu_global_invalidate(arm_smmu_hw *hw)
+{
 	smmu_write(hw,SMMU_GR0_TLBIALLH,0);
 	smmu_write(hw,SMMU_GR0_TLBIALLNSNH,0);
+}
+
+int smmu_global_sync(arm_smmu_hw *hw)
+{
 	return smmu_tlb_sync(hw,SMMU_GR0_TLBGSYNC,SMMU_GR0_TLBGSTATUS);
+}
+
+int smmu_global_flush(arm_smmu_hw *hw)
+{
+	smmu_global_invalidate(hw);
+	return smmu_global_sync(hw);
 }
 
 static int smmu_context_flush(arm_smmu_domain*domain){
@@ -333,23 +418,41 @@ int smmu_find_handoff_context(
 	return context;
 }
 
-unsigned smmu_preserve_firmware_streams(arm_smmu_hw*hw){
-	unsigned preserved=0;
-	if(unlikely(!hw||!hw->skip_init||!hw->streams))return 0;
-	for(unsigned index=0;index<hw->num_mapping_groups;index++){
-		arm_smmu_stream*stream=&hw->streams[index];
-		uint32_t smr=smmu_read(hw,SMMU_GR0_SMR(index));
-		uint32_t s2cr=smmu_read(hw,SMMU_GR0_S2CR(index));
-		bool valid=hw->extended_ids?(s2cr&SMMU_S2CR_EXIDVALID)!=0:(smr&SMMU_SMR_VALID)!=0;
-		if(!valid)continue;
-		stream->id=(uint16_t)(smr&hw->streamid_mask);
-		stream->mask=(uint16_t)((smr>>16)&hw->smr_mask_mask);
-		stream->saved_s2cr=s2cr;
-		stream->valid=true;
-		stream->firmware=true;
-		stream->context_bank=(uint8_t)(s2cr&SMMU_S2CR_CBNDX_MASK);
-		if(!(s2cr&SMMU_S2CR_TYPE_MASK)&&stream->context_bank<hw->num_context_banks)
-			hw->context_owned[stream->context_bank]=true;
+unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw)
+{
+	unsigned int preserved = 0;
+	bool extended;
+
+	if (!hw || !hw->streams || !hw->stream_match)
+		return 0;
+	if (!hw->skip_init &&
+	    (!hw->profile->preserve_boot_streams || smmu_is_adreno(hw)))
+		return 0;
+	extended = hw->extended_ids &&
+		   (smmu_read(hw, SMMU_GR0_SCR0) & SMMU_SCR0_EXIDENABLE);
+	for (unsigned int index = 0; index < hw->num_mapping_groups; index++) {
+		arm_smmu_stream *stream = &hw->streams[index];
+		uint32_t smr = smmu_read(hw, SMMU_GR0_SMR(index));
+		uint32_t s2cr = smmu_read(hw, SMMU_GR0_S2CR(index));
+		bool valid = extended ? (s2cr & SMMU_S2CR_EXIDVALID) != 0 :
+				       (smr & SMMU_SMR_VALID) != 0;
+
+		if (!valid)
+			continue;
+		if (!extended)
+			smr &= ~SMMU_SMR_VALID;
+		stream->id = (uint16_t)(smr & hw->streamid_mask);
+		stream->mask = (uint16_t)((smr >> 16) & hw->smr_mask_mask);
+		stream->valid = true;
+		/* Unowned boot mappings retain only their match, not their context. */
+		stream->firmware = hw->skip_init;
+		if (stream->firmware) {
+			stream->saved_s2cr = s2cr;
+			stream->context_bank = (uint8_t)(s2cr & SMMU_S2CR_CBNDX_MASK);
+			if (!(s2cr & SMMU_S2CR_TYPE_MASK) &&
+			    stream->context_bank < hw->num_context_banks)
+				hw->context_owned[stream->context_bank] = true;
+		}
 		preserved++;
 	}
 	return preserved;
@@ -358,7 +461,8 @@ unsigned smmu_preserve_firmware_streams(arm_smmu_hw*hw){
 static bool smmu_stream_programmed(arm_smmu_hw*hw,unsigned index,uint16_t sid,uint16_t mask,uint32_t s2cr){
 	uint32_t actual,expected,compare;
 	actual=smmu_read(hw,SMMU_GR0_S2CR(index));
-	compare=SMMU_S2CR_TYPE_MASK|SMMU_S2CR_SHCFG_NSH|SMMU_S2CR_EXIDVALID|SMMU_S2CR_CBNDX_MASK;
+	compare = SMMU_S2CR_TYPE_MASK | smmu_s2cr_shareability(hw) |
+		  SMMU_S2CR_EXIDVALID | SMMU_S2CR_CBNDX_MASK;
 	if((actual&compare)!=(s2cr&compare))return false;
 	if(!hw->stream_match)return true;
 	actual=smmu_read(hw,SMMU_GR0_SMR(index));
@@ -373,7 +477,7 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 	arm_smmu_stream*stream;
 	uint32_t raw_mask;
 	uint16_t sid,mask;
-	uint32_t smr,s2cr;
+	uint32_t s2cr;
 	int index;
 	if(unlikely(!spec||!slot||!spec->args_count||spec->args_count>2U))return EINVAL;
 	raw_mask=spec->args_count>1?spec->args[1]:0;
@@ -385,11 +489,11 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 	sid&=(uint16_t)~mask;
 	if((index=smmu_find_stream(hw,sid,mask))<0)return -index;
 	stream=&hw->streams[index];
-	if(stream->valid){
+	if (stream->valid && (stream->firmware || stream->refs)) {
 		if(unlikely(stream->refs==UINT_MAX))return EOVERFLOW;
 		if(stream->firmware&&!stream->refs){
 			if(stream->id!=sid||stream->mask!=mask)return EBUSY;
-			s2cr=domain->context_bank|SMMU_S2CR_SHCFG_NSH;
+			s2cr = domain->context_bank | smmu_s2cr_shareability(hw);
 			if(hw->extended_ids)s2cr|=SMMU_S2CR_EXIDVALID;
 			smmu_write(hw,SMMU_GR0_S2CR((unsigned)index),s2cr);
 			if(!smmu_stream_programmed(hw,(unsigned)index,sid,mask,s2cr)){
@@ -403,17 +507,17 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 		*slot=(unsigned)index;
 		return 0;
 	}
-	s2cr=domain->context_bank|SMMU_S2CR_SHCFG_NSH;
+	s2cr = domain->context_bank | smmu_s2cr_shareability(hw);
 	if(hw->extended_ids)s2cr|=SMMU_S2CR_EXIDVALID;
 	if(hw->stream_match){
-		smr=((uint32_t)mask<<16)|sid;
-		if(!hw->extended_ids)smr|=SMMU_SMR_VALID;
 		smmu_write(hw,SMMU_GR0_S2CR((unsigned)index),s2cr);
-		smmu_write(hw,SMMU_GR0_SMR((unsigned)index),smr);
+		smmu_write_smr(hw, (unsigned int)index, sid, mask, true);
 	}else smmu_write(hw,SMMU_GR0_S2CR((unsigned)index),s2cr);
 	if(!smmu_stream_programmed(hw,(unsigned)index,sid,mask,s2cr)){
-		smmu_write_bypass(hw,(unsigned)index);
-		if(hw->stream_match)smmu_write(hw,SMMU_GR0_SMR((unsigned)index),0);
+		smmu_write_default_s2cr(hw, (unsigned int)index, stream->valid);
+		if (hw->stream_match)
+			smmu_write_smr(hw, (unsigned int)index,
+				       stream->id, stream->mask, stream->valid);
 		return EIO;
 	}
 	*stream=(arm_smmu_stream){
