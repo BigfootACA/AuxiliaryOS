@@ -350,11 +350,18 @@ run_case(){
 	fi
 	if [ "$checks" = xhci ];then
 		grep -aEq 'xHCI address context self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'xHCI bounce self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq '^EFI-XHCI-INIT-PASS' "$log"
 		grep -aq 'USB HID boot keyboard ready' "$log"
 		grep -aq 'QEMU USB tablet ready' "$log"
 		printf 'PASS: %s (%s, %s vCPUs, actual xHCI/USB and init in4GiB)\n' "$name" "$QEMU_ACCEL" "$cpus"
-		grep -aE 'xHCI address context self test done:|^EFI-XHCI-INIT-PASS' "$log"
+		grep -aE 'xHCI (address context|bounce) self test done:|^EFI-XHCI-INIT-PASS' "$log"
+		return
+	fi
+	if [ "$checks" = hub ];then
+		grep -aEq 'USB Hub handoff self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'USB Hub handoff self test done:' "$log"
 		return
 	fi
 	grep -aEq 'exec self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -550,13 +557,17 @@ if [ "${EFI_UPPER_ONLY:-0}" = 1 ];then
 	exit
 fi
 if [ "${EFI_XHCI_ONLY:-0}" = 1 ];then
-	run_case xhci-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address" xhci
-	run_case xhci-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address" xhci
+	run_case xhci-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address,xhci-bounce" xhci
+	run_case xhci-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address,xhci-bounce" xhci
+	run_case hub-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
+	run_case hub-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
 	exit
 fi
 if [ "${SKIP_DIRECT:-0}" != 1 ];then
-	run_case xhci-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address" xhci
-	run_case xhci-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address" xhci
+	run_case xhci-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address,xhci-bounce" xhci
+	run_case xhci-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=xhci-address,xhci-bounce" xhci
+	run_case hub-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
+	run_case hub-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=usb-hub-handoff usb_hub_handoff_test kernel_only_test" hub
 	run_case upper-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias,pinned kernel_only_test" upper
 	run_case upper-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-upper,efi-alias,pinned kernel_only_test" upper
 	run_case atomic-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=arm64-atomic kernel_only_test" atomic
