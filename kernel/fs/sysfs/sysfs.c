@@ -13,6 +13,9 @@
 #include<kernel/core/log.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/sysfs.h>
+#include"sysfs-private.h"
+#include<stdlib.h>
+#include<limits.h>
 
 #define SYSFS_MAGIC 0x62656572
 #define SYSFS_DIR_MODE (S_IRUSR|S_IXUSR|S_IRGRP|S_IXGRP|S_IROTH|S_IXOTH)
@@ -43,6 +46,28 @@ static const sysfs_node*sysfs_node_by_path(const char*path){
 	return NULL;
 }
 
+int sysfs_register_attribute(const sysfs_attribute*attribute){
+	if(!attribute||!attribute->path||!attribute->read)return EINVAL;
+	const char*path=attribute->path;
+	size_t length=strnlen(path,FILE_PATH_MAX);
+	if(length>=FILE_PATH_MAX)return ENAMETOOLONG;
+	if(!length||path[0]!='/'||path[length-1]=='/')return EINVAL;
+	if(strstr(path,"//"))return EINVAL;
+	const char*slash=strrchr(path,'/');
+	if(!strcmp(slash+1,".")||!strcmp(slash+1,".."))return EINVAL;
+	if(strlen(slash+1)>=FILE_NAME_MAX)return ENAMETOOLONG;
+	if(attribute->mode&~0444U)return EINVAL;
+	if(sysfs_node_by_path(path))return EEXIST;
+	char*parent=strdup(path);
+	if(!parent)return ENOMEM;
+	size_t prefix=(size_t)(slash-path);
+	parent[prefix?:1]=0;
+	const sysfs_node*directory=sysfs_node_by_path(parent);
+	free(parent);
+	if(!directory||directory->type!=FILE_FOLDER)return ENOENT;
+	return sysfs_attribute_publish(attribute);
+}
+
 static bool sysfs_is_direct_child(const char*parent,const char*child){
 	size_t len,child_len;
 	if(unlikely(!parent||!child))return false;
@@ -69,6 +94,7 @@ static int sysfs_build_path(const sysfs_node*parent,const char*name,char*path,si
 
 static void sysfs_attach(file*fo,const sysfs_node*node){
 	fo->userdata=(void*)node;
+	fo->private=NULL;
 	fo->type=node->type;
 	fo->mode=node->mode;
 	fo->ino=(uint64_t)(node-sysfs_nodes)+1;
@@ -84,6 +110,7 @@ static int sysfs_mount(filesystem*fs,file*root){
 
 static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 	const sysfs_node*parent_node,*node;
+	sysfs_attribute_entry*attribute=NULL;
 	char path[FILE_PATH_MAX];
 	file*fo;
 	if(unlikely(!parent||!out||!name))RET(EINVAL);
@@ -91,15 +118,30 @@ static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 	if(unlikely(!(parent_node=parent->userdata)))RET(EBADF);
 	if(unlikely(parent_node->type!=FILE_FOLDER))RET(ENOTDIR);
 	CHKRET(sysfs_build_path(parent_node,name,path,sizeof(path)));
-	if(unlikely(!(node=sysfs_node_by_path(path))))RET(ENOENT);
-	if(unlikely(!(fo=file_new_child(parent,name,node->type))))RET(ENOMEM);
-	sysfs_attach(fo,node);
+	node=sysfs_node_by_path(path);
+	if(!node)CHKRET(sysfs_attribute_acquire(path,&attribute));
+	fo=file_new_child(parent,name,node?node->type:FILE_NORMAL);
+	if(!fo){
+		sysfs_attribute_release(attribute);
+		RET(ENOMEM);
+	}
+	if(node)sysfs_attach(fo,node);
+	else{
+		const sysfs_attribute*value=sysfs_attribute_value(attribute);
+		fo->private=attribute;
+		fo->userdata=NULL;
+		fo->type=FILE_NORMAL;
+		fo->mode=value->mode?:0444;
+		fo->ino=(uint64_t)(uintptr_t)value;
+	}
 	*out=fo;
 	return 0;
 }
 
 static int sysfs_close(file*fo){
 	if(unlikely(!fo))RET(EINVAL);
+	sysfs_attribute_release(fo->private);
+	fo->private=NULL;
 	fo->userdata=NULL;
 	return 0;
 }
@@ -119,14 +161,37 @@ static int sysfs_readdir(file*fo,size_t index,char*name,size_t len){
 		if(unlikely(strlcpy(name,child,len)>=len))RET(ENAMETOOLONG);
 		return 0;
 	}
-	RET(ENOENT);
+	return sysfs_attribute_child(parent->path,index-count,name,len);
 }
 
 static int sysfs_get_size(file*fo,size_t*size){
 	if(unlikely(!fo||!size))RET(EINVAL);
+	if(fo->private){
+		const sysfs_attribute*attribute=sysfs_attribute_value(fo->private);
+		*size=0;
+		if(attribute->get_size)return attribute->get_size(attribute->context,size);
+		return 0;
+	}
 	if(unlikely(!fo->userdata))RET(EBADF);
 	*size=0;
 	return 0;
+}
+
+static int sysfs_read(file*fo,void*buffer,size_t length,size_t*done){
+	if(!fo||(!buffer&&length)||!done)return EINVAL;
+	*done=0;
+	if(fo->type==FILE_FOLDER)return EISDIR;
+	if(!fo->private)return EBADF;
+	if(fo->pos<0)return EINVAL;
+	const sysfs_attribute*attribute=sysfs_attribute_value(fo->private);
+	size_t copied=0;
+	int error=attribute->read(attribute->context,(uint64_t)fo->pos,buffer,length,&copied);
+	if(copied>length||copied>(uint64_t)INT64_MAX-(uint64_t)fo->pos)return EOVERFLOW;
+	if(!error){
+		fo->pos+=(off_t)copied;
+		*done=copied;
+	}
+	return error;
 }
 
 static int sysfs_statfs(filesystem*fs,struct statfs*st){
@@ -135,7 +200,7 @@ static int sysfs_statfs(filesystem*fs,struct statfs*st){
 	st->f_type=SYSFS_MAGIC;
 	st->f_bsize=PAGE_SIZE;
 	st->f_frsize=PAGE_SIZE;
-	st->f_files=ARRAYLEN(sysfs_nodes);
+	st->f_files=ARRAYLEN(sysfs_nodes)+sysfs_attribute_count();
 	st->f_namelen=FILE_NAME_MAX-1;
 	st->f_flags=ST_RDONLY;
 	return 0;
@@ -148,6 +213,7 @@ static fs_driver sysfs_driver={
 	.fs_statfs=sysfs_statfs,
 	.fs_open=sysfs_open,
 	.fs_close=sysfs_close,
+	.fs_read=sysfs_read,
 	.fs_readdir=sysfs_readdir,
 	.fs_get_size=sysfs_get_size,
 };

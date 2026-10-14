@@ -3,6 +3,23 @@
 #ifndef KERNEL_FS_SYSFS_H
 #define KERNEL_FS_SYSFS_H
 
+#include<stdint.h>
+#include<stddef.h>
+
+typedef struct sysfs_attribute{
+	const char*path;
+	unsigned mode;
+	void*context;
+	int(*read)(void*context,uint64_t offset,void*buffer,size_t size,size_t*done);
+	int(*get_size)(void*context,size_t*size);
+}sysfs_attribute;
+
+/* Read-only attributes beneath existing sysfs directories. Descriptor/path
+ * stay immutable and context stays alive until unregister succeeds. Open files
+ * pin the owner; unregister returns EBUSY while any remain. Callbacks run outside
+ * registry locks and synchronize their own state. */
+extern int sysfs_register_attribute(const sysfs_attribute*attribute);
+extern int sysfs_unregister_attribute(const sysfs_attribute*attribute);
 extern int sysfs_init(void);
 
 #endif
