@@ -6,6 +6,11 @@ TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
+GIC_VERSION="${GIC_VERSION:-3}"
+case "$GIC_VERSION" in
+	2|3);;
+	*)echo 'GIC_VERSION must be2 or3' >&2;exit 2;;
+esac
 LOGDIR="$(mktemp -d "$BUILD_DIR/kvm-tests.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 printf 'KVM UAPI logs: %s\n' "$LOGDIR"
@@ -34,7 +39,7 @@ run_case(){
 	local name="$1" accel="$2" cpu="$3" virtualization="$4" tagged="${5:-off}"
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log" pidfile="$LOGDIR/$name.pid"
 	local qmp="$LOGDIR/$name.qmp" debugger="$LOGDIR/$name.gdb"
-	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off,mte=$tagged" -accel "$accel" -cpu "$cpu"
+	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION,its=off,mte=$tagged" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/$name-dtc.log"

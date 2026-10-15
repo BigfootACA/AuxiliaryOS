@@ -139,7 +139,7 @@ int main(int argc,char**argv){
 	check(ioctl(device,KVM_CHECK_EXTENSION,UINT64_MAX)==0,"unknown capability stays unsupported");
 	if(ioctl(device,KVM_CHECK_EXTENSION,KVM_CAP_USER_MEMORY)==0){
 		check(ioctl(device,KVM_CREATE_VM,0)<0&&errno==ENODEV,"VM creation requires a real execution engine");
-		printf("KVM_UAPI_BASIC_PASS: %u passed, %u failed\nKVM_EXECUTION_SKIP: no owned EL2 in this guest\n",passed,failed);
+		printf("KVM_UAPI_BASIC_%s: %u passed, %u failed\nKVM_EXECUTION_SKIP: no owned EL2 in this guest\n",failed?"FAIL":"PASS",passed,failed);
 		goto done;
 	}
 	check(ioctl(device,KVM_CREATE_VM,1UL<<30)<0&&errno==EINVAL,"reject unknown VM type bits");
@@ -172,6 +172,7 @@ int main(int argc,char**argv){
 	}
 	ram=mmap(NULL,2*TEST_PAGE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
 	if(!check(ram!=MAP_FAILED,"allocate ordinary userspace guest RAM"))goto done;
+	if(!check(kvm_guest_end-kvm_guest_start<=TEST_PAGE,"raw guest code and vectors fit before the guest data page"))goto done;
 	memcpy(ram,kvm_guest_start,kvm_guest_end-kvm_guest_start);
 	struct kvm_userspace_memory_region region={.slot=0,.guest_phys_addr=TEST_RAM,.memory_size=2*TEST_PAGE,.userspace_addr=(uintptr_t)ram};
 	check(!ioctl(vm,KVM_SET_USER_MEMORY_REGION,&region),"register normal RAM using the Linux region ABI");
@@ -238,6 +239,7 @@ int main(int argc,char**argv){
 	check(ioctl(cpu,KVM_RUN,0)<0&&errno==EINTR&&alarm_seen,"host signal interrupts a DAIF-masked infinite guest");
 	check(!pthread_join(interrupter,NULL)&&!request.result,"signal sender completes and joins");
 	kvm_power_tests(device,ram);
+	kvm_interrupt_tests(device,ram);
 	close(vm);
 	vm=-1;
 	data[0]=127;
@@ -249,7 +251,7 @@ int main(int argc,char**argv){
 	cpu=-1;
 	run->immediate_exit=0x5a;
 	check(run->immediate_exit==0x5a,"shared mapping remains owned after all KVM descriptions close");
-	printf("KVM_EXECUTION_PASS: %u passed, %u failed\n",passed,failed);
+	printf("KVM_EXECUTION_%s: %u passed, %u failed\n",failed?"FAIL":"PASS",passed,failed);
 done:
 	if(cpu>=0)close(cpu);
 	if(vm>=0)close(vm);
