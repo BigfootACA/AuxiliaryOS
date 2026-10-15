@@ -25,8 +25,8 @@ static const display_timing mode = {
 	.clock_khz = 1000,
 	.hdisplay = 8,
 	.hsync_start = 10,
-	.hsync_end = 11,
-	.htotal = 12,
+	.hsync_end = 12,
+	.htotal = 14,
 	.vdisplay = 4,
 	.vsync_start = 5,
 	.vsync_end = 6,
@@ -312,7 +312,7 @@ static int command_test(struct command_fixture *fixture)
 	pipe->te_source = peer->te_source = 15;
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
 	check(!r && dpu_read(dpu, 0x35000 + INTF_TE_SOURCE) == 15 &&
-		  dpu_read(dpu, 0x35000 + INTF_WD_TIMER_LOAD) == 115 &&
+		  dpu_read(dpu, 0x35000 + INTF_WD_TIMER_LOAD) == 134 &&
 		  dpu_read(dpu, 0x35000 + INTF_WD_TIMER_CTL2) == 0x103,
 	      "timer0 mode programs the hardware counter from its documented reference rate");
 	if (r)
