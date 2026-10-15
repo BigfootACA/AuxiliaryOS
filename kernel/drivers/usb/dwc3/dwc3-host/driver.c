@@ -1,5 +1,65 @@
 #define TAG "dwc3-host"
 #include"dwc3-host.h"
+#include <kernel/core/cmdline.h>
+
+static bool dwc3_role_test_enabled;
+
+REGISTER_CMDLINE(dwc3_role_test) {
+	.key = "dwc3_role_test", .type = cmd_cb_bool,
+	.target.ptr = &dwc3_role_test_enabled, .val_len = sizeof(dwc3_role_test_enabled),
+};
+
+static bool dwc3_test_role_matches(struct dwc3_host *host, usb_role role)
+{
+	bool active = role == USB_ROLE_HOST ? host->xhci_active && !host->gadget_active :
+		role == USB_ROLE_DEVICE ? !host->xhci_active && host->gadget_active :
+		!host->xhci_active && !host->gadget_active;
+
+	return host->current_role == role && !host->role_dirty && active;
+}
+
+static int dwc3_test_roles(struct dwc3_host *host)
+{
+	static const usb_role roles[] = {
+		USB_ROLE_NONE, USB_ROLE_HOST, USB_ROLE_NONE, USB_ROLE_DEVICE,
+	};
+	usb_role original = host->current_role;
+	unsigned int checks = 0, transitions = 0;
+	int r = 0, restore;
+
+	/* Run before role publication, while probe owns both controller sides. */
+	for (unsigned int i = 0; i < ARRAY_SIZE(roles); i++) {
+		uint32_t expected = roles[i] == USB_ROLE_HOST ? DWC3_GCTL_PRTCAP_HOST :
+			roles[i] == USB_ROLE_DEVICE ? DWC3_GCTL_PRTCAP_DEVICE :
+			DWC3_GCTL_PRTCAP_OTG;
+
+		r = dwc3_apply_role(host, roles[i]);
+		if (r)
+			break;
+		transitions++;
+		checks++;
+		if (!dwc3_test_role_matches(host, roles[i])) {
+			r = EIO;
+			break;
+		}
+		checks++;
+		if ((mmio_read32(host->base + DWC3_GCTL) & DWC3_GCTL_PRTCAP_MASK) != expected ||
+		    host->resources.mode != dwc3_role_phy_mode(roles[i])) {
+			r = EIO;
+			break;
+		}
+	}
+	restore = dwc3_apply_role(host, original);
+	checks++;
+	if (!restore && !dwc3_test_role_matches(host, original))
+		restore = EIO;
+	if (restore)
+		r = restore;
+	dev_info(host->dev, "DWC3 dual-role hardware test: %u transitions, %u checks, status %d",
+		 transitions, checks, r);
+	return r;
+}
+
 
 static bool dwc3_is_qcom_controller(device*dev){
 	if(!dev)return false;
@@ -191,6 +251,15 @@ static int dwc3_host_probe(device*dev){
 	}
 	if((r=dwc3_apply_role(host,requested_role))!=0)goto fail;
 	dev_verbose(dev,"host probe: role applied");
+	if (dwc3_role_test_enabled) {
+		if (!dynamic) {
+			r = ENOTSUP;
+			goto fail;
+		}
+		r = dwc3_test_roles(host);
+		if (r)
+			goto fail;
+	}
 	if(dynamic&&!legacy_extcon){
 		role_desc=(usb_role_switch_desc){
 			.name=dev->id,
