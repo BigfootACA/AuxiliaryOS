@@ -21,13 +21,13 @@
 #define HYP_ESR_EC_HVC64         0x16
 #define HYP_ESR_ISS_MASK         0xFFFF
 
-.section .bss,"aw",@nobits
+.section .hyp.bss,"aw",@nobits
 .balign 64
 DECL_ASM_SPACE(hyp_last_context,HYP_CONTEXT_SIZE)
 .balign 64
 DECL_ASM_VAR64(hyp_last_sequence,0)
 
-.section .text,"ax",@progbits
+.section .hyp.text,"ax",@progbits
 
 #define EXC_ENTRY(_name,_type) \
 	.balign 0x80; \

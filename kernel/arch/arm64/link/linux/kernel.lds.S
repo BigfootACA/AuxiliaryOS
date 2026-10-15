@@ -14,10 +14,26 @@ SECTIONS {
 	DECL_SECTION_NORMAL_ALIGN(.setup.code,setupcode,0x1000)
 	DECL_SECTION_NORMAL_ALIGN(.init.data,initdata,0x1000)
 	DECL_SECTION_NORMAL_ALIGN(.mmu.data,mmudata,0x1000)
-	DECL_SECTION_ALIGN(.text,text,0x1000,KEEP(*(.text .text.*)))
+	DECL_SECTION_ALIGN(
+		.text,text,0x1000,
+		KEEP(*(.text .text.*))
+		. = ALIGN(0x1000);
+		_hyp_text_start = .;
+		KEEP(*(.hyp.text .hyp.text.*))
+		. = ALIGN(0x1000);
+		_hyp_text_end = .;
+	)
 	DECL_SECTION_ALIGN(.rodata,rodata,0x1000,KEEP(*(.rodata .rodata.*)))
 	DECL_SECTION_ALIGN(.data,data,0x1000,KEEP(*(.data .data.*)))
-	DECL_SECTION_ALIGN(.bss,bss,0x1000,KEEP(*(COMMON .bss)))
+	DECL_SECTION_ALIGN(
+		.bss,bss,0x1000,
+		KEEP(*(COMMON .bss))
+		. = ALIGN(0x1000);
+		_hyp_data_start = .;
+		KEEP(*(.hyp.bss .hyp.bss.*))
+		. = ALIGN(0x1000);
+		_hyp_data_end = .;
+	)
 	DECL_SECTION_NORMAL(.got,got)
 	DECL_SECTION_ALIGN(.rel.dyn,reldyn,8,*(.rel .rel.*))
 	DECL_SECTION_ALIGN(.rela.dyn,reladyn,8,*(.rela .rela.*))

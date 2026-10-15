@@ -23,7 +23,7 @@
 #define HYP_CPU_RECORD_READY     0x08
 #define HYP_SPSR_EL1H_MASKED     0x3C5
 
-.section .bss,"aw",@nobits
+.section .hyp.bss,"aw",@nobits
 .balign PAGE_SIZE
 DECL_ASM_SPACE(hyp_stacks,HYP_STACKS_SIZE)
 .balign 64

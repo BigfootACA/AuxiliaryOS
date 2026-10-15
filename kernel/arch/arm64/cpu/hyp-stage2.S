@@ -12,7 +12,7 @@
 #define HCR_E2H_BIT 34
 #define SCTLR_M (1<<0)
 
-.section .text,"ax",@progbits
+.section .hyp.text,"ax",@progbits
 
 /* x1=root PA/VMID0, x2=VTCR, x3=IPA, x4=write, all trusted host inputs.
  * Disabling only EL1 Stage-1 makes AT's input an IPA without mapping any host
