@@ -40,6 +40,11 @@ struct kvm_mp_state{
 	__u32 mp_state;
 };
 
+struct kvm_irq_level{
+	union{__u32 irq;__s32 status;};
+	__u32 level;
+};
+
 #define KVM_MP_STATE_RUNNABLE 0
 #define KVM_MP_STATE_UNINITIALIZED 1
 #define KVM_MP_STATE_INIT_RECEIVED 2
@@ -97,6 +102,7 @@ struct kvm_run{
 #define KVM_GET_VCPU_MMAP_SIZE _IO(KVMIO,0x04)
 #define KVM_CREATE_VCPU _IO(KVMIO,0x41)
 #define KVM_SET_USER_MEMORY_REGION _IOW(KVMIO,0x46,struct kvm_userspace_memory_region)
+#define KVM_IRQ_LINE _IOW(KVMIO,0x61,struct kvm_irq_level)
 #define KVM_RUN _IO(KVMIO,0x80)
 #define KVM_GET_REGS _IOR(KVMIO,0x81,struct kvm_regs)
 #define KVM_SET_REGS _IOW(KVMIO,0x82,struct kvm_regs)
@@ -121,7 +127,9 @@ struct kvm_run{
 #define KVM_CAP_ARM_PSCI_0_2 102
 #define KVM_CAP_MAX_VCPU_ID 128
 #define KVM_CAP_IMMEDIATE_EXIT 136
+#define KVM_CAP_ARM_USER_IRQ 144
 #define KVM_CAP_ARM_VM_IPA_SIZE 165
+#define KVM_CAP_ARM_IRQ_LINE_LAYOUT_2 174
 #define KVM_CAP_SYSTEM_EVENT_DATA 215
 
 #define KVM_EXIT_UNKNOWN 0
