@@ -1,0 +1,75 @@
+#!/bin/bash
+# SPDX-License-Identifier: LGPL-3.0-or-later
+# Real EFI images through the independent virt engine and common services.
+set -euo pipefail
+TOPDIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$TOPDIR"
+BUILD_DIR="${O:-$TOPDIR/build-agent2}"
+case "$BUILD_DIR" in
+	/*);;
+	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
+esac
+QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
+LOGDIR="$(mktemp -d "$BUILD_DIR/efi-el1.XXXXXX")"
+source "$TOPDIR/utils/qemu-test-cleanup.sh"
+printf 'EFI EL1 logs: %s\n' "$LOGDIR"
+fixtures=(el1-bridge el1-spin el1-readonly-fault el1-foreign-fault probe runtime callback)
+if [ "${PREBUILT:-0}" != 1 ];then
+	mkdir -p "$BUILD_DIR/compiler-tmp"
+	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:8])))')"
+	targets=("$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio")
+	for fixture in "${fixtures[@]}";do targets+=("$BUILD_DIR/utils/efi-fixtures/$fixture.efi");done
+	taskset -c "$build_cpu_set" env TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
+		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j8 "${targets[@]}" >"$LOGDIR/build.log" 2>&1
+fi
+mkdir -p "$LOGDIR/root/efi"
+(cd "$LOGDIR/root" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+for fixture in "${fixtures[@]}";do
+	cp "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" "$LOGDIR/root/efi/"
+	chmod 755 "$LOGDIR/root/efi/$fixture.efi"
+done
+cp "$BUILD_DIR/edk2-hello/RELEASE_GCC5/AARCH64/HelloWorld.efi" "$LOGDIR/root/efi/"
+chmod 755 "$LOGDIR/root/efi/HelloWorld.efi"
+(cd "$LOGDIR/root" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
+
+run_case(){
+	local name="$1" cpu="$2" cpus="$3"
+	local serial="$LOGDIR/$name.log" pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp" debugger="$LOGDIR/$name.gdb"
+	local machine=(-machine virt,virtualization=on,gic-version=3,its=off -accel tcg -cpu "$cpu" -smp "$cpus" -m 256M
+		-display none -monitor none -nic none -no-reboot -no-shutdown)
+	"$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/$name.dtb" >"$LOGDIR/$name-dtb.log" 2>&1
+	dtc -I dtb -O dtb -o "$LOGDIR/$name.dtb" "$LOGDIR/$name.dtb" 2>"$LOGDIR/$name-dtc.log"
+	qemu_test_register_guest "$pidfile" "$qmp"
+	"$QEMU" "${machine[@]}" -dtb "$LOGDIR/$name.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
+		-append 'loglevel=6 driver_selftest=efi-el1 kernel_only_test' -serial "file:$serial" -pidfile "$pidfile" \
+		-qmp "unix:$qmp,server=on,wait=off" -gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
+	local child=$! deadline=$((SECONDS+180))
+	qemu_test_register_child "$child"
+	while kill -0 "$child" 2>/dev/null;do
+		if [ -f "$serial" ];then
+			if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$serial";then break;fi
+			if grep -aq 'kernel-only tests finished, powering off' "$serial";then break;fi
+		fi
+		if [ "$SECONDS" -ge "$deadline" ];then break;fi
+		sleep 0.1
+	done
+	if ! grep -aEq 'EFI EL1 self test done: [1-9][0-9]* passed, 0 failed' "$serial";then
+		timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" -ex 'set pagination off' \
+			-ex "target remote $debugger" -ex 'info threads' -ex 'thread apply all bt' \
+			-ex 'p/x last_crash' -ex detach >"$LOGDIR/$name-failure.gdb.log" 2>&1 || true
+		tail -n 60 "$serial"
+		return 1
+	fi
+	python3 utils/qemu-test-cleanup.py --guest "$pidfile" "$qmp"
+	wait "$child"
+	grep -aq 'EFI_EL1_BRIDGE_PASS' "$serial"
+	grep -aq 'EFI_EL1_SPIN_READY' "$serial"
+	grep -aq 'kernel-only tests finished, powering off' "$serial"
+	if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$serial";then return 1;fi
+	printf 'PASS: actual EFI EL1 services, callbacks and isolation (%s, %s CPUs)\n' "$cpu" "$cpus"
+	grep -aE 'EFI EL1 self test done:' "$serial"
+}
+
+run_case armv8-smp1 cortex-a53 1
+run_case armv8-smp4 cortex-a53 4
+run_case armv9-smp4 cortex-a710 4
