@@ -26,7 +26,7 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 	mem_barrier();
 	memcpy(&control,g->ep0_trbs,sizeof(control));
 	if(g->setup_trace_count<12U){
-		dev_info(
+		dev_verbose(
 			g->dev,
 			"DWC3 EP0 setup %u: type %#x request %#x value %#x index %#x length %u",
 			g->setup_trace_count,
@@ -75,7 +75,7 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 		);
 	}
 	if(g->setup_trace_count<=12U&&result.dispatch)
-		dev_info(
+		dev_verbose(
 			g->dev,
 			"DWC3 EP0 setup result: status %d response %u internal %u",
 			r,(unsigned)result.response_length,(unsigned)internal_response
@@ -351,7 +351,7 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 }
 static void dwc3_process_event(dwc3_gadget*g,uint32_t raw){
 	if(g->event_trace_count<24U){
-		dev_info(
+		dev_verbose(
 			g->dev,
 			"DWC3 event raw %#x device %u endpoint %u event %u status %u parameter %#x",
 			raw,raw&1U,(raw>>1)&0x1fU,(raw>>6)&0xfU,(raw>>12)&0xfU,raw>>16
