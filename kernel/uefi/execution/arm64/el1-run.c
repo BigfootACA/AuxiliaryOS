@@ -12,6 +12,14 @@ static void fault(efi_execution*image,cpu_context*context,const char*reason){
 	task_exit_signal(SIGSEGV);
 }
 
+static bool missing_exception_vector(efi_execution*image){
+	const arm64_native_state*state=&image->el1->state;
+	uint64_t base=state->sys[NATIVE_VBAR];
+	if(state->pc<base||state->pc-base>=ARM64_EMULATED_VECTOR_ALIGNMENT)return false;
+	uint32_t instruction;
+	return efi_arm64_cpu_fetch_instruction(image,state->pc,&instruction)!=0;
+}
+
 void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 	efi_el1_thread*thread=image->el1;
 	if(!thread||!owner||context->arch!=ARCH_ARM64){
@@ -56,6 +64,11 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		}
 		efi_el1_import(image,owner,&context->arm64,&exit);
 		if(exit.memory_invalidated)continue;
+		if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);
+		if((exit.reason==VIRT_EXIT_INTERRUPT||exit.reason==VIRT_EXIT_TIMESLICE)&&missing_exception_vector(image)){
+			fault(image,context,"unavailable EL1 exception vector");
+			return;
+		}
 		switch(exit.reason){
 			case VIRT_EXIT_HVC:
 				if((exit.arm64.esr&UINT16_MAX)==EFI_SVC_IMMEDIATE){

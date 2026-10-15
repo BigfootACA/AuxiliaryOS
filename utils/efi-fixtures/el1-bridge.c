@@ -7,6 +7,7 @@ typedef enum bridge_kind{
 	BRIDGE_SPIN,
 	BRIDGE_READONLY_FAULT,
 	BRIDGE_FOREIGN_FAULT,
+	BRIDGE_VECTOR_FAULT,
 }bridge_kind;
 #ifndef EFI_EL1_BRIDGE_KIND
 #define EFI_EL1_BRIDGE_KIND BRIDGE_NORMAL
@@ -16,6 +17,16 @@ static efi_boot_services*boot;
 static efi_allocate_pool original_allocate;
 static volatile unsigned allocations,notifications;
 static efi_el1_ready ready;
+
+static __attribute__((noinline)) bool stack_depth(void){
+	/* UEFI2.11 AArch64 requires at least128KiB, including nested firmware
+	 * calls. Touch96KiB here so the former64KiB stack cannot pass. */
+	volatile uint8_t bytes[96U*1024];
+	for(size_t index=0;index<sizeof(bytes);index+=EFI_EL1_PAGE_SIZE)bytes[index]=(uint8_t)(index/EFI_EL1_PAGE_SIZE);
+	bytes[sizeof(bytes)-1]=0x5a;
+	for(size_t index=0;index<sizeof(bytes);index+=EFI_EL1_PAGE_SIZE)if(bytes[index]!=(uint8_t)(index/EFI_EL1_PAGE_SIZE))return false;
+	return bytes[sizeof(bytes)-1]==0x5a;
+}
 
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
@@ -48,6 +59,10 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	__asm__ volatile("mrs %0,CurrentEL":"=r"(level));
 	if(level!=EFI_EL1_CURRENT_EL)return EFI_UNSUPPORTED;
 	boot=system->boot_services;
+	if(EFI_EL1_BRIDGE_KIND==BRIDGE_VECTOR_FAULT){
+		__asm__ volatile("msr vbar_el1,xzr; isb; mov x11,xzr; ldr xzr,[x11]":::"x11","memory");
+		return EFI_COMPROMISED_DATA;
+	}
 	if(EFI_EL1_BRIDGE_KIND==BRIDGE_SPIN){
 		system->con_stdout->output_string(system->con_stdout,L"EFI_EL1_SPIN_READY\r\n");
 		__asm__ volatile("msr daifset,#15":::"memory");
@@ -74,6 +89,7 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 		*(volatile uint64_t*)(uintptr_t)address=UINT64_C(0xbad0bad0bad0bad0);
 		return EFI_COMPROMISED_DATA;
 	}
+	if(!stack_depth())return EFI_COMPROMISED_DATA;
 	original_allocate=boot->alloc_pool;
 	boot->alloc_pool=allocate_hook;
 	void*pool=NULL;

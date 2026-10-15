@@ -8,7 +8,7 @@
 
 #define EFI_IMAGE_LIMIT 64U
 #define EFI_IMAGE_CALL_DEPTH 8U
-#define EFI_IMAGE_STACK_PAGES 16U
+#define EFI_IMAGE_STACK_PAGES 32U
 
 typedef enum efi_image_state{
 	EFI_IMAGE_LOADED,

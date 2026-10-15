@@ -10,10 +10,12 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
+KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
+KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-el1.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 printf 'EFI EL1 logs: %s\n' "$LOGDIR"
-fixtures=(el1-bridge el1-spin el1-readonly-fault el1-foreign-fault probe runtime callback)
+fixtures=(el1-bridge el1-spin el1-readonly-fault el1-foreign-fault el1-vector-fault probe runtime callback)
 if [ "${PREBUILT:-0}" != 1 ];then
 	mkdir -p "$BUILD_DIR/compiler-tmp"
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:8])))')"
@@ -40,7 +42,7 @@ run_case(){
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/$name.dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$LOGDIR/$name.dtb" "$LOGDIR/$name.dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
-	"$QEMU" "${machine[@]}" -dtb "$LOGDIR/$name.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
+	"$QEMU" "${machine[@]}" -dtb "$LOGDIR/$name.dtb" -kernel "$KERNEL_IMAGE" -initrd "$LOGDIR/initramfs.cpio" \
 		-append 'loglevel=6 driver_selftest=efi-el1 kernel_only_test' -serial "file:$serial" -pidfile "$pidfile" \
 		-qmp "unix:$qmp,server=on,wait=off" -gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	local child=$! deadline=$((SECONDS+180))
@@ -54,7 +56,7 @@ run_case(){
 		sleep 0.1
 	done
 	if ! grep -aEq 'EFI EL1 self test done: [1-9][0-9]* passed, 0 failed' "$serial";then
-		timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" -ex 'set pagination off' \
+		timeout -s KILL 10s gdb -batch -nx -q "$KERNEL_ELF" -ex 'set pagination off' \
 			-ex "target remote $debugger" -ex 'info threads' -ex 'thread apply all bt' \
 			-ex 'p/x last_crash' -ex detach >"$LOGDIR/$name-failure.gdb.log" 2>&1 || true
 		tail -n 60 "$serial"

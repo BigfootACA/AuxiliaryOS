@@ -139,6 +139,13 @@ static int efi_el1_selftest(void){
 	check(!task_join_handoff(held,&code)&&code==128+SIGKILL,"an EL1 fault interrupts even an IRQ-masked sibling");
 	check(!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD,"an unauthorized write destroys only its EFI Runtime");
 	foreign_access();
+	efi_domain*invalid=efi_domain_create(8,EFI_EXECUTION_EL1);
+	if(check(invalid!=NULL,"create an EL1 Runtime for an unavailable-vector fault")){
+		execute(invalid,"/efi/el1-vector-fault.efi",128+SIGSEGV,0);
+		check(!efi_domain_query(invalid,&info)&&info.state==EFI_DOMAIN_DEAD,"an unmapped EL1 exception vector terminates its Runtime");
+		(void)efi_domain_terminate(invalid);
+		efi_domain_unref(invalid);
+	}
 done:
 	(void)efi_domain_terminate(domain);
 	efi_domain_unref(domain);
