@@ -15,8 +15,9 @@ struct cleanup_fixture {
 	qcom_dsi_phy_config configs[2];
 	unsigned int inits[2], exits[2], ons[2], offs[2];
 	unsigned int off_order[8], off_count, disables;
-	int prepare_error, disable_error, unprepare_error;
+	int prepare_error, enable_error, disable_error, unprepare_error;
 	bool channel_lost;
+	bool enabled_before_video;
 	fdt tree;
 	uint32_t storage[1024];
 };
@@ -53,7 +54,10 @@ static int panel_enable(display_panel *panel)
 	struct cleanup_fixture *f = panel->private;
 
 	f->channel_lost |= !link_alive(f);
-	return 0;
+	f->enabled_before_video |= !f->hosts[0].streaming || !f->hosts[1].streaming ||
+		!(dsi_read(&f->hosts[0], DSI_CTRL) & DSI_CTRL_VIDEO_MODE) ||
+		!(dsi_read(&f->hosts[1], DSI_CTRL) & DSI_CTRL_VIDEO_MODE);
+	return f->enable_error;
 }
 
 static int panel_disable(display_panel *panel)
@@ -196,7 +200,6 @@ static void cleanup_cases(struct cleanup_fixture *f)
 		.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125,
 	};
 	qcom_dsi *d = &f->hosts[0], *peer = &f->hosts[1];
-	uint32_t ctrl[2];
 	int r;
 
 	f->prepare_error = EIO;
@@ -225,16 +228,17 @@ static void cleanup_cases(struct cleanup_fixture *f)
 	r = qcom_dsi_bridge_ops.atomic_pre_enable(&d->bridge, &mode);
 	if (!r)
 		r = qcom_dsi_bridge_ops.atomic_enable(&d->bridge, &mode);
-	check(!r && f->panel.enabled && d->streaming && peer->streaming && link_alive(f),
-	      "a clean retry prepares the panel and enables both video controllers");
-	ctrl[0] = dsi_read(d, DSI_CTRL);
-	ctrl[1] = dsi_read(peer, DSI_CTRL);
+	check(!r && f->panel.enabled && d->streaming && peer->streaming && link_alive(f) &&
+		!f->enabled_before_video,
+	      "both video controllers are streaming before panel enable is invoked");
 	f->disable_error = EIO;
 	r = dsi_bridge_stop(d);
 	check(r == EIO && f->panel.enabled && d->panel_cleanup_pending && link_alive(f) &&
-		d->streaming && peer->streaming && dsi_read(d, DSI_CTRL) == ctrl[0] &&
-		dsi_read(peer, DSI_CTRL) == ctrl[1] && f->offs[0] == 1 && f->offs[1] == 1,
-	      "panel disable failure preserves both controllers and powered PHY ownership");
+		!d->streaming && !peer->streaming &&
+		(dsi_read(d, DSI_CTRL) & 7) == (DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE) &&
+		(dsi_read(peer, DSI_CTRL) & 7) == (DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE) &&
+		f->offs[0] == 1 && f->offs[1] == 1,
+	      "panel disable failure retains command channels and PHYs after video quiesce");
 	check(dsi_power_off_pair(d, peer) == EBUSY && dsi_bond_remove_check(peer) == EBUSY &&
 		f->panel.cleanup_pending == DISPLAY_PANEL_CLEANUP_ENABLE && link_alive(f),
 	      "an enabled panel blocks low-level power-off and slave retirement");
@@ -256,13 +260,32 @@ static void cleanup_cases(struct cleanup_fixture *f)
 		f->offs[0] == 2 && f->offs[1] == 2 && f->exits[0] == 2 && f->exits[1] == 2 &&
 		f->disables == 2 && !f->channel_lost,
 	      "the final retry releases each PHY once without repeating completed panel disable");
+	r = qcom_dsi_bridge_ops.atomic_pre_enable(&d->bridge, &mode);
+	f->enable_error = EIO;
+	f->disable_error = EREMOTEIO;
+	if (!r)
+		r = qcom_dsi_bridge_ops.atomic_enable(&d->bridge, &mode);
+	check(r == EREMOTEIO && !f->enabled_before_video && link_alive(f) &&
+		d->streaming && peer->streaming && d->panel_cleanup_pending &&
+		f->panel.cleanup_pending == DISPLAY_PANEL_CLEANUP_ENABLE,
+	      "panel enable and rollback failure retain the running video link for checked stop");
+	r = dsi_bridge_stop(d);
+	check(r == EREMOTEIO && link_alive(f) && !d->streaming && !peer->streaming &&
+		(dsi_read(d, DSI_CTRL) & 7) == (DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE) &&
+		(dsi_read(peer, DSI_CTRL) & 7) == (DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE),
+	      "failed rollback retries stop video while preserving both command engines");
+	f->enable_error = f->disable_error = 0;
+	check(!dsi_bridge_cleanup(d) && !d->panel_cleanup_pending &&
+		!f->lanes[0].power_count && !f->lanes[1].power_count &&
+		f->offs[0] == 3 && f->offs[1] == 3 && !f->channel_lost,
+	      "checked retry finishes failed video activation without leaking PHY references");
 }
 
 static int fixture_cleanup(struct cleanup_fixture *f)
 {
 	int r;
 
-	f->prepare_error = f->disable_error = f->unprepare_error = 0;
+	f->prepare_error = f->enable_error = f->disable_error = f->unprepare_error = 0;
 	if (f->hosts[0].powered || f->hosts[0].phy_initialized ||
 	    f->hosts[1].powered || f->hosts[1].phy_initialized) {
 		r = dsi_bridge_cleanup(&f->hosts[0]);
