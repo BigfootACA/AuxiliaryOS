@@ -902,7 +902,7 @@ void tcp_tx_retire_locked(
 			!tcp_seq_before(endpoint->snd_una,endpoint->rto_recovery_point)
 		)tcp_rto_recovery_finish_locked(endpoint,now);
 		tcp_tx_segment*oldest=tcp_first_unsacked_locked(endpoint);
-		if(oldest){
+		if (oldest && oldest->transmitted) {
 			oldest->retries=0;
 			oldest->rto_ms=endpoint->rto_ms;
 			oldest->rto_retry_pending=false;
