@@ -967,7 +967,7 @@ route:
 		bridge_attached_here=true;
 	}
 	if((r=display_output_register(output))!=0)goto fail_dma;
-	if(connector->status!=DISPLAY_CONNECTOR_STATUS_DISCONNECTED){
+	if (count && connector->status != DISPLAY_CONNECTOR_STATUS_DISCONNECTED) {
 		r=display_output_set_timing(output,preferred);
 		if(r)goto fail_output;
 	}
