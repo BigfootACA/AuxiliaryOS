@@ -35,6 +35,7 @@ def run():
     parser.add_argument("--log", type=Path, help="Write this attempt to a new log file while preserving earlier attempts")
     parser.add_argument("--resume-shell", action="store_true", help="Start at an already logged-in shell")
     parser.add_argument("--runtime", type=int, help="Reuse this live Runtime instead of creating one")
+    parser.add_argument("--execution", choices=("el0", "el1"), default="el0")
     parser.add_argument("--boot-path", default="fat://[block:kernel:sr01]/efi/boot/bootaa64.efi")
     parser.add_argument("--stop-desktop", action="store_true", help="Reduce desktop memory fragmentation for legacy CDboot")
     parser.add_argument("--observe-seconds", type=float, default=1200)
@@ -96,16 +97,21 @@ def run():
                     phase = "prepare"
                 if phase == "prepare":
                     if args.runtime is None:
-                        send("efi create --pages 4096 --execution el0")
+                        send(f"efi create --pages 4096 --execution {args.execution}")
                         phase = "runtime"
                     else:
                         launch(args.runtime)
                         phase = "boot"
                 elif phase == "runtime":
-                    match = re.search(rb"(?:^|\n)(\d+) generation=\d+ execution=el0 state=live pages=4096 ", pending)
+                    pattern = rb"(?:^|\n)(\d+) generation=\d+ execution=" + args.execution.encode() + rb" state=live pages=4096 "
+                    match = re.search(pattern, pending)
                     if match:
                         launch(int(match[1]))
                         phase = "boot"
+                    elif prompt and re.search(rb"(?:^|\n)(?:efi: create:|\d+ generation=)", pending):
+                        if args.stop_desktop:
+                            send("killall -CONT desktop-session")
+                        raise RuntimeError("requested EFI execution mode was not created; same VM retained")
                 if phase != "boot":
                     continue
                 rejected = re.search(rb"(?:^|\n)efi: run: ([^\r\n]+)\r?\n", pending)

@@ -14,7 +14,7 @@ import unittest
 
 
 class CatalogConsoleTest(unittest.TestCase):
-    def dialogue(self, resume, status, valid, launch_failure=False, preserve_log=False):
+    def dialogue(self, resume, status, valid, launch_failure=False, preserve_log=False, execution="el0", reported=None):
         output = Path(os.environ.get("O", "build-agent2"))
         output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="catalog-", dir=output) as temporary:
@@ -45,7 +45,10 @@ class CatalogConsoleTest(unittest.TestCase):
                             elif command.startswith("efi create"):
                                 connection.sendall(b"$ " + line + b"$ ")
                                 time.sleep(0.05)
-                                connection.sendall(b"\r\n9 generation=1 execution=el0 state=live pages=4096 free=4096 physical=0x46000000\r\n$ ")
+                                mode = reported or execution
+                                connection.sendall(
+                                    f"\r\n9 generation=1 execution={mode} state=live pages=4096 free=4096 physical=0x46000000\r\n$ ".encode()
+                                )
                             elif command.startswith("efi run"):
                                 state["launch"] = time.monotonic()
                                 if launch_failure:
@@ -91,6 +94,7 @@ class CatalogConsoleTest(unittest.TestCase):
             arguments = [
                 "python3", str(Path(__file__).with_name("catalog-console.py")), str(directory),
                 "--observe-seconds", "4", "--boot-key-delay", "0.12", "--stop-desktop",
+                "--execution", execution,
             ]
             if resume:
                 arguments += ["--resume-shell", "--runtime", "7"]
@@ -108,7 +112,12 @@ class CatalogConsoleTest(unittest.TestCase):
                 uart.close()
                 monitor.close()
             self.assertNotIn("Traceback", result.stdout)
-            if launch_failure:
+            if reported is not None and reported != execution:
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("requested EFI execution mode was not created", result.stdout)
+                self.assertIsNone(state["launch"])
+                self.assertIsNone(state["key"])
+            elif launch_failure:
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn("EFI launch failed: No such file or directory", result.stdout)
                 self.assertNotIn("RETURNED:", result.stdout)
@@ -120,6 +129,8 @@ class CatalogConsoleTest(unittest.TestCase):
                 self.assertIn(True, state["statuses"])
                 self.assertGreaterEqual(state["key"] - state["launch"], 0.42)
             self.assertEqual(any(command.startswith("efi create") for command in state["commands"]), not resume)
+            if not resume:
+                self.assertIn(f"efi create --pages 4096 --execution {execution}", state["commands"])
             self.assertIn("killall -CONT desktop-session", state["commands"])
             self.assertFalse(errors, errors)
             if preserve_log:
@@ -140,6 +151,12 @@ class CatalogConsoleTest(unittest.TestCase):
 
     def test_new_log_preserves_prior_attempt_on_same_vm(self):
         self.dialogue(True, 0, 1, preserve_log=True)
+
+    def test_native_el1_runtime_is_requested_and_observed(self):
+        self.dialogue(False, 0, 1, execution="el1")
+
+    def test_el0_runtime_cannot_satisfy_requested_el1(self):
+        self.dialogue(False, 0, 1, execution="el1", reported="el0")
 
 
 if __name__ == "__main__":
