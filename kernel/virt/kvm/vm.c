@@ -92,6 +92,7 @@ int kvm_create_vm(mm_struct*mm,uint64_t type,intn_t*result){
 	vm->refs=1;
 	vm->info=info;
 	mutex_init(&vm->control,"kvm-vm");
+	spinlock_init(&vm->power_lock);
 	vm->core=virt_vm_create(info.kind,bits);
 	if(!vm->core){
 		error=errno?:ENOMEM;

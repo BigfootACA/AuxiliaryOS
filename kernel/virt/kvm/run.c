@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"kvm-private.h"
-#include<kernel/task/signal.h>
 #include<kernel/task/task-api.h>
 #include<errno.h>
 #include<string.h>
@@ -15,10 +14,6 @@
 #define KVM_ESR_SIGN (UINT64_C(1)<<21)
 #define KVM_ESR_WIDE (UINT64_C(1)<<15)
 #define KVM_IPA_PAGE_MASK UINT64_C(0x000000fffffff0)
-
-static bool interrupted(struct kvm_run*run){
-	return __atomic_load_n(&run->immediate_exit,__ATOMIC_ACQUIRE)||signal_pending(task_current());
-}
 
 static int complete_mmio(kvm_cpu*cpu,struct kvm_run*run){
 	if(!cpu->pending.active)return 0;
@@ -112,13 +107,16 @@ static int memory_exit(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit){
 
 int kvm_run_cpu(kvm_cpu*cpu){
 	struct kvm_run*run=mm_pinned_data(cpu->run_page);
-	int error=complete_mmio(cpu,run);
+	int error=kvm_apply_reset(cpu);
+	if(error)return error;
+	error=complete_mmio(cpu,run);
 	if(error)return error;
 	cpu->ran=true;
 	for(;;){
-		if(interrupted(run)){
+		error=kvm_cpu_prepare(cpu,run);
+		if(error){
 			run->exit_reason=KVM_EXIT_INTR;
-			return EINTR;
+			return error;
 		}
 		if(virt_vm_memory_revoked(cpu->owner->core)){
 			error=virt_user_memory_refresh(cpu->owner->source);
@@ -135,7 +133,17 @@ int kvm_run_cpu(kvm_cpu*cpu){
 			continue;
 		}
 		if(error)return error;
+		if(!kvm_cpu_runnable(cpu))continue;
 		switch(exit.reason){
+			case VIRT_EXIT_HVC:
+			case VIRT_EXIT_SMC:{
+				bool userspace;
+				error=kvm_hypercall(cpu,run,&exit,&userspace);
+				if(error||userspace)return error;
+				break;
+			}
+			case VIRT_EXIT_WFI:kvm_cpu_wait(cpu);break;
+			case VIRT_EXIT_WFE:task_yield();break;
 			case VIRT_EXIT_INTERRUPT:
 			case VIRT_EXIT_TIMESLICE:task_yield();break;
 			case VIRT_EXIT_MMIO:

@@ -20,6 +20,8 @@ struct kvm_vm{
 	virt_user_memory*source;
 	virt_engine_info info;
 	mutex control;
+	/* Firmware power transitions never take a target's execution mutex. */
+	spinlock power_lock;
 	uint64_t cpu_ids[ARM64_NATIVE_MAX_VCPUS/64];
 	kvm_cpu*cpus[ARM64_NATIVE_MAX_VCPUS];
 };
@@ -33,6 +35,12 @@ typedef struct kvm_pending_mmio{
 	unsigned reg;
 }kvm_pending_mmio;
 
+typedef enum kvm_cpu_power{
+	KVM_POWER_RUNNABLE=KVM_MP_STATE_RUNNABLE,
+	KVM_POWER_STOPPED=KVM_MP_STATE_STOPPED,
+	KVM_POWER_SUSPENDED=KVM_MP_STATE_SUSPENDED,
+}kvm_cpu_power;
+
 struct kvm_cpu{
 	kvm_vm*owner;
 	unsigned id;
@@ -41,6 +49,14 @@ struct kvm_cpu{
 	mutex control;
 	bool initialized;
 	bool ran;
+	uint32_t features;
+	kvm_cpu_power power;
+	wait_queue wake;
+	bool waiting;
+	bool reset_pending;
+	bool reset_big_endian;
+	uint64_t reset_entry;
+	uint64_t reset_context;
 	uint64_t compat_spsr[4];
 	kvm_pending_mmio pending;
 };
@@ -55,6 +71,14 @@ extern int kvm_one_reg(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write);
 extern int kvm_reg_list(kvm_cpu*cpu,mm_struct*mm,uint64_t address);
 extern int kvm_cpu_init(kvm_cpu*cpu,mm_struct*mm,uint64_t address);
 extern int kvm_run_cpu(kvm_cpu*cpu);
+extern void kvm_initial_state(arm64_native_state*state);
+extern void kvm_power_init(kvm_cpu*cpu,uint32_t features);
+extern int kvm_mp_state(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write);
+extern int kvm_apply_reset(kvm_cpu*cpu);
+extern int kvm_cpu_prepare(kvm_cpu*cpu,struct kvm_run*run);
+extern bool kvm_cpu_runnable(kvm_cpu*cpu);
+extern void kvm_cpu_wait(kvm_cpu*cpu);
+extern int kvm_hypercall(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit,bool*userspace);
 extern int kvm_no_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
 extern int kvm_sysreg_exit(kvm_cpu*cpu,arm64_native_state*state,uint64_t esr);
 extern const file_operations kvm_cpu_ops;

@@ -32,6 +32,8 @@ static int cpu_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*
 		case KVM_GET_ONE_REG:error=kvm_one_reg(cpu,mm,value,false);break;
 		case KVM_SET_ONE_REG:error=kvm_one_reg(cpu,mm,value,true);break;
 		case KVM_GET_REG_LIST:error=kvm_reg_list(cpu,mm,value);break;
+		case KVM_GET_MP_STATE:error=kvm_mp_state(cpu,mm,value,false);break;
+		case KVM_SET_MP_STATE:error=kvm_mp_state(cpu,mm,value,true);break;
 		case KVM_RUN:error=value?EINVAL:kvm_run_cpu(cpu);break;
 		default:error=EINVAL;break;
 	}
@@ -78,6 +80,7 @@ int kvm_create_cpu(kvm_vm*vm,unsigned id,intn_t*result){
 	cpu->owner=vm;
 	cpu->id=id;
 	mutex_init(&cpu->control,"kvm-vcpu");
+	cpu->wake=(wait_queue)wait_queue_initiator("kvm-vcpu-power");
 	cpu->core=virt_vcpu_create(vm->core,id);
 	file*fo=NULL;
 	error=ENOMEM;
@@ -101,9 +104,9 @@ int kvm_create_cpu(kvm_vm*vm,unsigned id,intn_t*result){
 		file_unref(fo);
 		goto fail;
 	}
-	mutex_lock_uninterruptible(&vm->control);
+	uintn_t flags=spinlock_lock_irqsave(&vm->power_lock);
 	vm->cpus[id]=cpu;
-	mutex_unlock(&vm->control);
+	spinlock_unlock_irqrestore(&vm->power_lock,flags);
 	*result=fd;
 	return 0;
 fail:

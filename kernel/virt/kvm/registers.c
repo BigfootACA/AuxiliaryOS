@@ -137,17 +137,25 @@ int kvm_reg_list(kvm_cpu*cpu,mm_struct*mm,uint64_t address){
 	return 0;
 }
 
+void kvm_initial_state(arm64_native_state*state){
+	memzero(state,sizeof(*state));
+	state->pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
+	state->sys[NATIVE_SCTLR]=UINT64_C(0x30d00800);
+}
+
 int kvm_cpu_init(kvm_cpu*cpu,mm_struct*mm,uint64_t address){
 	struct kvm_vcpu_init init;
 	if(mm_copy_from_user(mm,&init,address,sizeof(init)))return EFAULT;
 	if(init.target!=KVM_ARM_TARGET_GENERIC_V8)return EINVAL;
-	for(unsigned index=0;index<ARRAY_SIZE(init.features);index++)if(init.features[index])return ENOENT;
-	arm64_native_state state={0};
-	state.pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
-	state.sys[NATIVE_SCTLR]=UINT64_C(0x30d00800);
+	uint32_t supported=(1U<<KVM_ARM_VCPU_POWER_OFF)|(1U<<KVM_ARM_VCPU_PSCI_0_2);
+	if(init.features[0]&~supported)return ENOENT;
+	for(unsigned index=1;index<ARRAY_SIZE(init.features);index++)if(init.features[index])return ENOENT;
+	if(cpu->initialized&&cpu->features!=init.features[0])return EINVAL;
+	arm64_native_state state;
+	kvm_initial_state(&state);
 	int result=virt_vcpu_set_state(cpu->core,&state,sizeof(state));
 	if(!result){
-		cpu->initialized=true;
+		kvm_power_init(cpu,init.features[0]);
 		cpu->pending=(kvm_pending_mmio){0};
 		memzero(cpu->compat_spsr,sizeof(cpu->compat_spsr));
 	}

@@ -18,6 +18,10 @@ int kvm_capability(const virt_engine_info*info,uint64_t capability,intn_t*result
 		case KVM_CAP_ONE_REG:
 		case KVM_CAP_SYNC_MMU:
 		case KVM_CAP_READONLY_MEM:
+		case KVM_CAP_MP_STATE:
+		case KVM_CAP_ARM_PSCI:
+		case KVM_CAP_ARM_PSCI_0_2:
+		case KVM_CAP_SYSTEM_EVENT_DATA:
 		case KVM_CAP_IMMEDIATE_EXIT: *result=1;break;
 		case KVM_CAP_NR_MEMSLOTS: *result=VIRT_MEMORY_SLOT_COUNT;break;
 		case KVM_CAP_MAX_VCPUS:
