@@ -109,6 +109,8 @@ def parse_args():
                         help="Required boot-output regex; prefer complete output lines")
     parser.add_argument("--fatal", action="append", required=True,
                         help="Fatal console-output regex, checked in every phase")
+    parser.add_argument("--boot-fatal", action="append", default=[],
+                        help="Fatal regex checked only after the boot command is fully sent")
     parser.add_argument("--timeout", type=positive_seconds, default=180,
                         help="Total command and boot deadline in seconds (default: 180)")
     parser.add_argument("--settle-seconds", type=nonnegative_seconds, default=1,
@@ -125,7 +127,7 @@ def parse_args():
             parser.error("commands must be nonempty single lines without NUL")
     if args.settle_seconds >= args.timeout:
         parser.error("settle-seconds must be shorter than timeout")
-    for name in ("prompt", "require", "fatal"):
+    for name in ("prompt", "require", "fatal", "boot_fatal"):
         compiled = []
         for expression in getattr(args, name):
             try:
@@ -183,6 +185,7 @@ def run(args):
         "transport": transport, "commands": args.command,
         "boot_command": args.boot_command, "commands_sent": [],
         "required_patterns": args.require, "fatal_patterns": args.fatal,
+        "boot_fatal_patterns": args.boot_fatal,
         "prompt_patterns": args.prompt, "missing_requirements": args.require,
         "matched_requirements": [], "fatal_match": None,
         "logs": {name: str(path.resolve()) for name, path in paths.items()},
@@ -268,6 +271,11 @@ def run(args):
                     actual_boot = output_without_echoes(boot_text,
                                                         [args.boot_command],
                                                         args.prompt_patterns)
+                    for pattern in args.boot_fatal_patterns:
+                        if (match := pattern.search(actual_boot)):
+                            outcome["fatal_match"] = {"pattern": pattern.pattern,
+                                                      "text": match.group()}
+                            raise RuntimeError(f"fatal boot output during {phase}: {match.group()}")
                     matched = [pattern.pattern for pattern in args.require_patterns
                                if pattern.search(actual_boot)]
                     missing = [pattern for pattern in args.require if pattern not in matched]
