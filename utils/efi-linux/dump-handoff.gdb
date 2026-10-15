@@ -36,4 +36,15 @@ printf "\n"
 set $efi_handoff_task_node = $efi_handoff_task_node->next
 set $efi_handoff_task_count = $efi_handoff_task_count + 1
 end
+python
+import gdb
+try:
+    failure = gdb.parse_and_eval('sched_handoff_last_failure')
+except gdb.error:
+    failure = None
+if failure is not None and int(failure['sequence']):
+    gdb.write('FREEZE_BEFORE_CANCEL: ' + str(failure) + '\n')
+    for index in range(int(failure['frame_count'])):
+        gdb.write('  #' + str(index) + ' ' + gdb.format_address(int(failure['frames'][index])) + '\n')
+end
 detach

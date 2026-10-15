@@ -5,6 +5,7 @@
 
 #include"sched-private.h"
 #include<kernel/task/handoff.h>
+#include"handoff-diagnostics.h"
 
 struct sched_handoff{
 	sched_handoff_state state;

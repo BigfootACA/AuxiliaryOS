@@ -138,6 +138,7 @@ int sched_handoff_freeze(sched_handoff*handoff,uint64_t timeout_ms){
 			frozen=sched_handoff_cpus_ready_locked(handoff);
 		}
 		if(!error&&!frozen&&timer_read_milliseconds()>=deadline){
+			sched_handoff_capture_failure_locked(handoff);
 			sched_handoff_cancel_locked(handoff,ETIMEDOUT);
 			error=ETIMEDOUT;
 		}

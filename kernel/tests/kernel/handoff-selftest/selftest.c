@@ -2,6 +2,7 @@
 
 #define TAG "handoff-test"
 #include"handoff-test-private.h"
+#include"../../../task/sched/handoff-diagnostics.h"
 
 static unsigned passed,failed;
 
@@ -85,6 +86,16 @@ static void freeze_test(void){
 	handoff_check(error==ETIMEDOUT,"a noncooperating kernel thread prevents unsafe machine freeze");
 	sched_handoff_info info={0};
 	handoff_check(!sched_handoff_query(first,&info)&&info.state==SCHED_HANDOFF_CANCELLED&&info.error==ETIMEDOUT,"timeout cancels and records its exact reason");
+	handoff_check(
+		sched_handoff_last_failure.sequence&&sched_handoff_last_failure.owner==task_current()->pid&&
+		sched_handoff_last_failure.blocking==info.blocking_task&&sched_handoff_last_failure.reason==info.blocking_reason,
+		"timeout preserves the blocker snapshot before rollback changes its state"
+	);
+	handoff_check(sched_handoff_last_failure.frame_count<=SCHED_HANDOFF_DIAGNOSTIC_FRAMES,"saved failure frames stay bounded");
+	if(info.blocking_reason==SCHED_HANDOFF_BLOCK_UNFROZEN)handoff_check(
+		!sched_handoff_last_failure.on_cpu&&sched_handoff_last_failure.frame_count>0,
+		"an off-CPU blocked worker retains its actual kernel stack"
+	);
 	handoff_check(!sched_handoff_cancel(first),"cancelling an already timed-out request is harmless");
 	handoff_check(!sched_handoff_query(first,&info)&&info.error==ETIMEDOUT,"repeated cancellation preserves the original timeout reason");
 	uint32_t previous=__atomic_load_n(&cooperative.counter,__ATOMIC_ACQUIRE);

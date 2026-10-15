@@ -7,3 +7,4 @@ target-kernel-task-sched += $(O)/kernel/task/sched/affinity.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/handoff.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/handoff-state.c.o
 target-kernel-task-sched += $(O)/kernel/task/sched/handoff-wait.c.o
+target-kernel-task-sched += $(O)/kernel/task/sched/handoff-diagnostics.c.o
