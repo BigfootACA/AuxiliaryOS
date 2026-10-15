@@ -127,6 +127,25 @@ task*user_task_create_format_args(
 	return user_task_create_args_common(name,path,argv,envp,false,format,context,release_context);
 }
 
+int user_task_set_stdio(struct task *t, file *input, file *output, file *error)
+{
+	file *streams[] = { input, output, error };
+	user_start_info *info;
+
+	if (!t || t->state != TASK_NEW || t->entrypoint != user_task_entry ||
+	    !input || !output || !error)
+		return EINVAL;
+	info = t->arg;
+	for (size_t i = 0; i < ARRAY_SIZE(streams); i++) {
+		file *old = info->stdio[i];
+
+		info->stdio[i] = file_ref(streams[i]);
+		file_unref(old);
+	}
+	info->inherit_stdio = true;
+	return 0;
+}
+
 int user_task_discard(task*t){
 	if(!t||t->state!=TASK_NEW||t->entrypoint!=user_task_entry)return EINVAL;
 	user_start_info*info=t->arg;

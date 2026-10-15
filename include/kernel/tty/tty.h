@@ -17,6 +17,10 @@ extern bool tty_is_initialized(void);
 extern int tty_register_port(const char*name,unsigned major_no,unsigned minor_no,device*backend);
 extern int pty_init(void);
 extern int pty_selftest(void);
+struct file;
+extern int pty_open_pair(struct file **master, struct file **slave, bool raw);
+extern int pty_bind_session(struct file *slave, pid_t session, pid_t group);
+extern int pty_set_window(struct file *master, unsigned int rows, unsigned int columns);
 #if defined(HAVE_pid_t)
 /* Drop controlling-terminal state when a session leader exits. */
 extern void tty_release_session(pid_t sid);

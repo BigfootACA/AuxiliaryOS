@@ -117,6 +117,8 @@ extern struct task*user_task_create_format_args(
 );
 /* Transfer a prepared image on success; failure leaves the caller's ownership intact. */
 extern struct task*user_task_create_image(const char*name,exec_image*image);
+/* Set standard streams before task_start(); each stream gets a reference. */
+extern int user_task_set_stdio(struct task *task, file *input, file *output, file *error);
 extern int user_task_discard(struct task*task);
 extern void exec_image_discard(exec_image*image);
 extern int exec_task_adopt(struct task*owner,exec_image*image);

@@ -467,3 +467,74 @@ const file_operations pty_master_ops={
 	.get_pos=pty_stream_get_pos,
 	.get_size=pty_stream_get_size,
 };
+
+int pty_open_pair(file **master, file **slave, bool raw)
+{
+	file *m = NULL, *s = NULL;
+	pty_pair *p;
+	char path[32];
+	int r;
+
+	if (!master || !slave)
+		return EINVAL;
+	*master = *slave = NULL;
+	r = file_open(NULL, &m, "/dev/ptmx", FILE_RW | FILE_NONBLOCK | FILE_NOCTTY);
+	if (r)
+		return r;
+	p = m->private;
+	spinlock_lock(&p->lock);
+	p->slave_locked = false;
+	if (raw) {
+		p->termios.c_iflag = 0;
+		p->termios.c_oflag = 0;
+		p->termios.c_lflag = 0;
+	}
+	snprintf(path, sizeof(path), "/dev/pts/%u", p->index);
+	spinlock_unlock(&p->lock);
+	r = file_open(NULL, &s, path, FILE_RW | FILE_NOCTTY);
+	if (r) {
+		file_unref(m);
+		return r;
+	}
+	*master = m;
+	*slave = s;
+	return 0;
+}
+
+int pty_bind_session(file *slave, pid_t session, pid_t group)
+{
+	pty_pair *p;
+	int r = 0;
+
+	if (!slave || slave->ops != &pty_slave_ops || session <= 0 || group <= 0)
+		return EINVAL;
+	p = slave->private;
+	spinlock_lock(&p->lock);
+	if (p->session && p->session != session)
+		r = EBUSY;
+	else {
+		p->session = session;
+		p->foreground = group;
+	}
+	spinlock_unlock(&p->lock);
+	return r;
+}
+
+int pty_set_window(file *master, unsigned int rows, unsigned int columns)
+{
+	pty_pair *p;
+	pid_t group;
+
+	if (!master || master->ops != &pty_master_ops || rows > UINT16_MAX ||
+	    columns > UINT16_MAX)
+		return EINVAL;
+	p = master->private;
+	spinlock_lock(&p->lock);
+	p->winsize.ws_row = rows;
+	p->winsize.ws_col = columns;
+	group = p->foreground;
+	spinlock_unlock(&p->lock);
+	if (group > 0)
+		(void)signal_send_pgrp(group, SIGWINCH);
+	return 0;
+}

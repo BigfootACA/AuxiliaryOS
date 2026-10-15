@@ -7,6 +7,7 @@
 #include<stdio.h>
 #include<sys/stat.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/tty/tty.h>
 #include "../../../tty/pty/pty-private.h"
 
 int pty_selftest(void){
@@ -61,6 +62,20 @@ int pty_selftest(void){
 	}
 	check(file_open(NULL,&probe,path,FILE_PATH)==ENOENT);
 	if(probe)file_unref(probe);
+	check(pty_open_pair(&master, &slave, true) == 0 && master && slave);
+	if (master && slave) {
+		static const uint8_t raw[] = { 0, 10, 3, 13, 255 };
+
+		check(file_write(master, raw, sizeof(raw), &done) == 0 && done == sizeof(raw));
+		check(file_read(slave, buffer, sizeof(buffer), &done) == 0 &&
+		      done == sizeof(raw) && !memcmp(buffer, raw, sizeof(raw)));
+		check(file_read(master, buffer, sizeof(buffer), &done) == EAGAIN);
+		check(pty_set_window(master, 40, 120) == 0 &&
+		      pty_set_window(master, 65536, 120) == EINVAL &&
+		      pty_bind_session(slave, 0, 0) == EINVAL);
+		file_unref(master);
+		file_unref(slave);
+	}
 	#undef check
 	return failed?EIO:0;
 }
