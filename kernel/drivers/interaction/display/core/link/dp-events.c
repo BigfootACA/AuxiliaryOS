@@ -14,6 +14,7 @@ struct display_dp_event_subscription {
 	display_dp_event_subscription *next;
 	display_dp_event_notify notify;
 	void *private;
+	uint64_t pending_lease;
 };
 
 struct display_dp_event_source {
@@ -23,7 +24,12 @@ struct display_dp_event_source {
 	fdt tree;
 	int node;
 	mutex lock;
+	completion drained;
 	unsigned int users;
+	unsigned int pending_acks;
+	int prepare_error;
+	bool prepare_waiter;
+	bool prepared;
 	bool registered;
 };
 
@@ -67,6 +73,7 @@ display_dp_event_source_register(const of_node *connector)
 	source->registered = true;
 	source->snapshot.available = true;
 	mutex_init(&source->lock, "dp-events");
+	completion_init(&source->drained, "dp-events-drained");
 	spinlock_lock(&dp_event_lock);
 	for (display_dp_event_source *it = dp_event_sources; it;
 	     it = it->next) {
@@ -106,34 +113,22 @@ static int dp_event_validate(const display_dp_event *event)
 	return 0;
 }
 
-int display_dp_event_publish(display_dp_event_source *source,
-			     const display_dp_event *event)
+static int dp_event_apply(display_dp_event_source *source,
+			  const display_dp_event *event)
 {
-	display_dp_event_snapshot *state;
+	display_dp_event_snapshot *state = &source->snapshot;
 	bool changed;
-	int r = dp_event_validate(event);
 
-	if (!source || r)
-		return r ?: EINVAL;
-	r = mutex_lock(&source->lock);
-	if (r)
-		return r;
-	state = &source->snapshot;
-	if (!source->registered) {
-		r = ENODEV;
-		goto done;
-	}
-	changed = state->orientation != event->orientation ||
+	changed = state->preparing || state->orientation != event->orientation ||
 		       state->lanes != event->lanes ||
 		       state->active != event->active ||
 		       state->usb3 != event->usb3 || state->hpd != event->hpd;
 	if (!changed && !event->irq)
-		goto done;
+		return 0;
 	if (state->sequence == UINT64_MAX ||
 	    (changed && state->link_generation == UINT64_MAX) ||
 	    (event->irq && state->irq_sequence == UINT64_MAX)) {
-		r = EOVERFLOW;
-		goto done;
+		return EOVERFLOW;
 	}
 	state->sequence++;
 	if (changed)
@@ -145,8 +140,200 @@ int display_dp_event_publish(display_dp_event_source *source,
 	state->active = event->active;
 	state->usb3 = event->usb3;
 	state->hpd = event->hpd;
+	state->preparing = false;
+	source->prepared = false;
 	dp_event_notify(source);
-done:
+	return 0;
+}
+
+int display_dp_event_publish(display_dp_event_source *source,
+			     const display_dp_event *event)
+{
+	int r = dp_event_validate(event);
+
+	if (!source || r)
+		return r ?: EINVAL;
+	r = mutex_lock(&source->lock);
+	if (r)
+		return r;
+	if (!source->registered)
+		r = ENODEV;
+	else if (source->snapshot.preparing || source->prepare_waiter)
+		r = EBUSY;
+	else
+		r = dp_event_apply(source, event);
+	mutex_unlock(&source->lock);
+	return r;
+}
+
+static void dp_event_cancel(display_dp_event_source *source)
+{
+	display_dp_event_snapshot *state = &source->snapshot;
+
+	for (display_dp_event_subscription *it = source->subscriptions; it;
+	     it = it->next)
+		it->pending_lease = 0;
+	source->pending_acks = 0;
+	source->prepared = false;
+	state->preparing = false;
+	if (state->sequence != UINT64_MAX)
+		state->sequence++;
+	if (state->link_generation != UINT64_MAX)
+		state->link_generation++;
+	dp_event_notify(source);
+}
+
+int display_dp_event_prepare(display_dp_event_source *source,
+			     uint64_t timeout_ms, uint64_t *lease_id)
+{
+	display_dp_event_snapshot *state;
+	int r;
+
+	if (!source || !lease_id || !timeout_ms)
+		return EINVAL;
+	*lease_id = 0;
+	r = mutex_lock(&source->lock);
+	if (r)
+		return r;
+	state = &source->snapshot;
+	if (!source->registered) {
+		r = ENODEV;
+		goto out;
+	}
+	if (state->preparing || source->prepare_waiter) {
+		r = EBUSY;
+		goto out;
+	}
+	if (state->lease_id == UINT64_MAX ||
+	    state->sequence >= UINT64_MAX - 1 ||
+	    state->link_generation >= UINT64_MAX - 1) {
+		r = EOVERFLOW;
+		goto out;
+	}
+	spinlock_lock(&dp_event_lock);
+	if (source->users == UINT_MAX)
+		r = EOVERFLOW;
+	else
+		source->users++;
+	spinlock_unlock(&dp_event_lock);
+	if (r)
+		goto out;
+	completion_reinit(&source->drained);
+	source->prepare_error = 0;
+	source->prepare_waiter = true;
+	source->prepared = false;
+	state->lease_id++;
+	state->sequence++;
+	state->link_generation++;
+	state->preparing = true;
+	state->active = false;
+	state->hpd = false;
+	state->usb3 = false;
+	state->lanes = 0;
+	state->orientation = DISPLAY_DP_ORIENTATION_NONE;
+	for (display_dp_event_subscription *it = source->subscriptions; it;
+	     it = it->next) {
+		it->pending_lease = state->lease_id;
+		source->pending_acks++;
+	}
+	dp_event_notify(source);
+	if (!source->pending_acks)
+		complete(&source->drained);
+	mutex_unlock(&source->lock);
+	r = wait_for_completion_timeout(&source->drained, timeout_ms);
+	(void)mutex_lock_uninterruptible(&source->lock);
+	if (source->prepare_error)
+		r = source->prepare_error;
+	else if (!source->registered)
+		r = ENODEV;
+	else if (!r && source->pending_acks)
+		r = EIO;
+	source->prepare_waiter = false;
+	if (r) {
+		if (source->registered)
+			dp_event_cancel(source);
+	} else {
+		source->prepared = true;
+		*lease_id = state->lease_id;
+	}
+	mutex_unlock(&source->lock);
+	dp_event_source_put(source);
+	return r;
+out:
+	mutex_unlock(&source->lock);
+	return r;
+}
+
+int display_dp_event_commit(display_dp_event_source *source, uint64_t lease_id,
+			    const display_dp_event *event)
+{
+	int r = dp_event_validate(event);
+
+	if (!source || !lease_id || r)
+		return r ?: EINVAL;
+	r = mutex_lock(&source->lock);
+	if (r)
+		return r;
+	if (!source->registered)
+		r = ENODEV;
+	else if (!source->snapshot.preparing ||
+		 source->snapshot.lease_id != lease_id)
+		r = ESTALE;
+	else if (!source->prepared || source->prepare_waiter)
+		r = EBUSY;
+	else
+		r = dp_event_apply(source, event);
+	mutex_unlock(&source->lock);
+	return r;
+}
+
+int display_dp_event_abort(display_dp_event_source *source, uint64_t lease_id)
+{
+	int r;
+
+	if (!source || !lease_id)
+		return EINVAL;
+	r = mutex_lock(&source->lock);
+	if (r)
+		return r;
+	if (!source->registered)
+		r = ENODEV;
+	else if (!source->snapshot.preparing ||
+		 source->snapshot.lease_id != lease_id)
+		r = ESTALE;
+	else if (source->prepare_waiter)
+		r = EBUSY;
+	else
+		dp_event_cancel(source);
+	mutex_unlock(&source->lock);
+	return r;
+}
+
+int display_dp_events_ack(display_dp_event_subscription *subscription,
+			  uint64_t lease_id, int error)
+{
+	display_dp_event_source *source;
+	int r;
+
+	if (!subscription || !lease_id || error < 0)
+		return EINVAL;
+	source = subscription->source;
+	r = mutex_lock(&source->lock);
+	if (r)
+		return r;
+	if (!source->registered)
+		r = ENODEV;
+	else if (!source->snapshot.preparing || !source->prepare_waiter ||
+		 subscription->pending_lease != lease_id)
+		r = ESTALE;
+	else {
+		subscription->pending_lease = 0;
+		source->pending_acks--;
+		if (error && !source->prepare_error)
+			source->prepare_error = error;
+		if (error || !source->pending_acks)
+			complete(&source->drained);
+	}
 	mutex_unlock(&source->lock);
 	return r;
 }
@@ -171,12 +358,20 @@ void display_dp_event_source_unregister(display_dp_event_source *source)
 	spinlock_unlock(&dp_event_lock);
 	(void)mutex_lock_uninterruptible(&source->lock);
 	source->registered = false;
+	source->prepare_error = ENODEV;
+	source->prepared = false;
+	source->pending_acks = 0;
+	for (display_dp_event_subscription *it = source->subscriptions; it;
+	     it = it->next)
+		it->pending_lease = 0;
+	complete(&source->drained);
 	state = &source->snapshot;
 	if (state->sequence != UINT64_MAX)
 		state->sequence++;
 	if (state->link_generation != UINT64_MAX)
 		state->link_generation++;
 	state->available = false;
+	state->preparing = false;
 	state->active = false;
 	state->hpd = false;
 	state->usb3 = false;
@@ -216,7 +411,7 @@ display_dp_events_subscribe(const of_node *connector,
 	if (r)
 		goto fail;
 	(void)mutex_lock_uninterruptible(&source->lock);
-	if (!source->registered) {
+	if (!source->registered || source->snapshot.preparing) {
 		mutex_unlock(&source->lock);
 		dp_event_source_put(source);
 		r = EPROBE_DEFER;
@@ -250,6 +445,12 @@ void display_dp_events_unsubscribe(display_dp_event_subscription *subscription)
 		at = &(*at)->next;
 	if (*at)
 		*at = subscription->next;
+	if (subscription->pending_lease && source->prepare_waiter) {
+		source->pending_acks--;
+		if (!source->prepare_error)
+			source->prepare_error = ECANCELED;
+		complete(&source->drained);
+	}
 	mutex_unlock(&source->lock);
 	free(subscription);
 	dp_event_source_put(source);

@@ -28,12 +28,14 @@ typedef struct display_dp_event_snapshot {
 	uint64_t sequence;
 	uint64_t link_generation;
 	uint64_t irq_sequence;
+	uint64_t lease_id;
 	display_dp_orientation orientation;
 	unsigned int lanes;
 	bool available;
 	bool active;
 	bool usb3;
 	bool hpd;
+	bool preparing;
 } display_dp_event_snapshot;
 
 /*
@@ -45,10 +47,22 @@ typedef void (*display_dp_event_notify)(const struct display_dp_event_snapshot *
 
 extern display_dp_event_source *
 display_dp_event_source_register(const of_node *connector);
-/* The owner stops publishers first. Subscribers retain the final snapshot. */
+/* Stops new publishers first; withdrawal cancels an in-flight prepare wait. */
 extern void display_dp_event_source_unregister(display_dp_event_source *source);
 extern int display_dp_event_publish(display_dp_event_source *source,
 				    const display_dp_event *event);
+/* Waits without the registry lock for every current consumer to drain. */
+extern int display_dp_event_prepare(display_dp_event_source *source,
+				    uint64_t timeout_ms, uint64_t *lease_id);
+extern int display_dp_event_commit(display_dp_event_source *source,
+				   uint64_t lease_id,
+				   const display_dp_event *event);
+/* Failed transitions stay inactive; only restored hardware permits commit. */
+extern int display_dp_event_abort(display_dp_event_source *source,
+				  uint64_t lease_id);
+/* The subscriber keeps its subscription alive until its ACK worker exits. */
+extern int display_dp_events_ack(display_dp_event_subscription *subscription,
+				 uint64_t lease_id, int error);
 /* Registration delivers the current snapshot before returning. */
 extern display_dp_event_subscription *
 display_dp_events_subscribe(const of_node *connector,

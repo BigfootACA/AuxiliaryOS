@@ -26,8 +26,10 @@ typedef struct event_capture {
 	display_dp_event_snapshot snapshot;
 	unsigned int calls;
 	bool block;
+	bool signal_prepare;
 	completion entered;
 	completion release;
+	completion preparing;
 } event_capture;
 
 static void capture(const display_dp_event_snapshot *snapshot, void *private)
@@ -36,6 +38,8 @@ static void capture(const display_dp_event_snapshot *snapshot, void *private)
 
 	state->snapshot = *snapshot;
 	state->calls++;
+	if (state->signal_prepare && snapshot->preparing)
+		complete(&state->preparing);
 	if (state->block) {
 		complete(&state->entered);
 		(void)wait_for_completion_timeout(&state->release, 5000);
@@ -135,6 +139,158 @@ release_subscription:
 	display_dp_events_unsubscribe(subscription);
 }
 
+struct lease_race {
+	display_dp_event_source *source;
+	uint64_t timeout_ms;
+	uint64_t lease_id;
+	int result;
+	completion done;
+};
+
+static int prepare_task(void *private)
+{
+	struct lease_race *race = private;
+
+	race->result = display_dp_event_prepare(race->source, race->timeout_ms,
+						&race->lease_id);
+	complete(&race->done);
+	return race->result;
+}
+
+static task *start_prepare(struct lease_race *race, event_capture *state)
+{
+	task *worker;
+
+	completion_reinit(&state->preparing);
+	completion_init(&race->done, "dp-lease-done");
+	worker = task_create_kernel_ex("dp-lease-prepare", prepare_task, race,
+				      TASK_PRIORITY_DEFAULT, false);
+	if (!worker)
+		return NULL;
+	if (task_start(worker)) {
+		task_free(worker);
+		return NULL;
+	}
+	check(!wait_for_completion_timeout(&state->preparing, 1000),
+	      "prepare publishes its revocation before waiting for consumers");
+	return worker;
+}
+
+static void lease_selftest(const of_node *connector)
+{
+	event_capture first = { .signal_prepare = true }, second = { 0 };
+	display_dp_event_source *source;
+	display_dp_event_subscription *a = NULL, *b = NULL, *late;
+	display_dp_event event = {
+		.orientation = DISPLAY_DP_ORIENTATION_NORMAL,
+		.lanes = 4, .active = true, .hpd = true,
+	};
+	struct lease_race race = { .timeout_ms = 500 };
+	uint64_t lease;
+	task *worker;
+
+	completion_init(&first.preparing, "dp-lease-preparing");
+	source = display_dp_event_source_register(connector);
+	check(source != NULL, "register an independent lease fixture");
+	if (!source)
+		return;
+	check(!display_dp_event_prepare(source, 500, &lease) && lease,
+	      "a provider with no consumers can prepare immediately");
+	late = display_dp_events_subscribe(connector, capture, &second);
+	check(!late && errno == EPROBE_DEFER,
+	      "new consumers cannot enter a prepared hardware transition");
+	if (late)
+		display_dp_events_unsubscribe(late);
+	event.lanes = 3;
+	check(display_dp_event_commit(source, lease, &event) == EINVAL &&
+	      display_dp_event_publish(source, &event) == EINVAL,
+	      "invalid commits leave the transition owned until abort");
+	check(!display_dp_event_abort(source, lease) &&
+	      display_dp_event_abort(source, lease) == ESTALE,
+	      "abort keeps the lease inactive and rejects a reused token");
+	event.lanes = 4;
+	a = display_dp_events_subscribe(connector, capture, &first);
+	b = display_dp_events_subscribe(connector, capture, &second);
+	check(a && b, "register both lease participants after abort");
+	if (!a || !b)
+		goto done;
+	check(!display_dp_event_publish(source, &event),
+	      "start the lease fixture with a connected link");
+	race.source = source;
+	worker = start_prepare(&race, &first);
+	if (!worker)
+		goto worker_failed;
+	lease = first.snapshot.lease_id;
+	check(first.snapshot.preparing && !first.snapshot.active &&
+	      !first.snapshot.hpd && !first.snapshot.lanes,
+	      "prepare revokes scanout admission before producer hardware changes");
+	check(display_dp_event_publish(source, &event) == EBUSY &&
+	      display_dp_event_commit(source, lease, &event) == EBUSY,
+	      "publish and premature commit cannot bypass the drain barrier");
+	check(display_dp_events_ack(a, lease + 1, 0) == ESTALE &&
+	      !display_dp_events_ack(a, lease, 0) &&
+	      display_dp_events_ack(a, lease, 0) == ESTALE,
+	      "only one ACK for the current participant token is accepted");
+	check(wait_for_completion_timeout(&race.done, 10) == ETIMEDOUT,
+	      "every current participant must acknowledge before prepare succeeds");
+	check(!display_dp_events_ack(b, lease, 0),
+	      "the last participant can ACK without the source lock being held");
+	join_task(worker);
+	check(!race.result && race.lease_id == lease &&
+	      !display_dp_event_commit(source, lease, &event) &&
+	      first.snapshot.active && !first.snapshot.preparing,
+	      "commit advertises the new hardware lease only after all drains");
+	race.timeout_ms = 20;
+	worker = start_prepare(&race, &first);
+	if (!worker)
+		goto worker_failed;
+	lease = first.snapshot.lease_id;
+	join_task(worker);
+	check(race.result == ETIMEDOUT && !first.snapshot.active &&
+	      !first.snapshot.preparing &&
+	      display_dp_events_ack(a, lease, 0) == ESTALE,
+	      "timeout stays inactive and rejects a late drain ACK");
+	race.timeout_ms = 500;
+	worker = start_prepare(&race, &first);
+	if (!worker)
+		goto worker_failed;
+	check(!display_dp_events_ack(a, first.snapshot.lease_id, ENOTSUP),
+	      "a consumer can report that checked drain is unavailable");
+	join_task(worker);
+	check(race.result == ENOTSUP && !first.snapshot.preparing &&
+	      !first.snapshot.active,
+	      "a failed drain permits another prepare while keeping hardware inactive");
+	worker = start_prepare(&race, &first);
+	if (!worker)
+		goto worker_failed;
+	display_dp_events_unsubscribe(b);
+	b = NULL;
+	join_task(worker);
+	check(race.result == ECANCELED && !first.snapshot.preparing,
+	      "removing an undrained participant cancels the transition");
+	worker = start_prepare(&race, &first);
+	if (!worker)
+		goto worker_failed;
+	lease = first.snapshot.lease_id;
+	display_dp_event_source_unregister(source);
+	source = NULL;
+	join_task(worker);
+	check(race.result == ENODEV && !first.snapshot.available &&
+	      !first.snapshot.preparing &&
+	      display_dp_events_ack(a, lease, 0) == ENODEV,
+	      "source withdrawal cancels an in-flight wait without freeing subscribers");
+	goto done;
+worker_failed:
+	check(false, "start the bounded lease preparation worker");
+done:
+	if (a)
+		display_dp_events_unsubscribe(a);
+	if (b)
+		display_dp_events_unsubscribe(b);
+	if (source)
+		display_dp_event_source_unregister(source);
+}
+
 static int dp_events_selftest(void)
 {
 	char *storage = malloc(4096);
@@ -214,6 +370,7 @@ static int dp_events_selftest(void)
 	check(state.calls == calls && second && !late.snapshot.available &&
 		      !late.snapshot.active && !late.snapshot.hpd,
 	      "removal withdraws the link and never calls a detached consumer");
+	lease_selftest(&connector);
 done:
 	if (subscription)
 		display_dp_events_unsubscribe(subscription);
