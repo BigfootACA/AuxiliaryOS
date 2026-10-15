@@ -241,6 +241,7 @@ int main(int argc,char**argv){
 	kvm_power_tests(device,ram);
 	kvm_interrupt_tests(device,ram);
 	kvm_vgic_tests(device);
+	kvm_cpu_tests(device);
 	close(vm);
 	vm=-1;
 	data[0]=127;
