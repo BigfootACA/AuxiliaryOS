@@ -1,0 +1,107 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<kernel/virt/engine.h>
+#include<arch/arm64/native-virt.h>
+#include<errno.h>
+
+static int native_probe(virt_engine_info*info){
+	unsigned ipa_bits;
+	int result=arm64_native_probe(&ipa_bits);
+	if(result)return result;
+	*info=(virt_engine_info){
+		.architecture=VIRT_ARCH_ARM64,
+		.features=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_SHARED_TRANSLATION|VIRT_ENGINE_REPLACE_MEMORY|VIRT_ENGINE_FP_STATE,
+		.max_vcpus=ARM64_NATIVE_MAX_VCPUS,
+		.min_ipa_bits=VIRT_MEMORY_MIN_IPA_BITS,
+		.max_ipa_bits=ipa_bits,
+		.max_budget_us=ARM64_NATIVE_MAX_BUDGET_US,
+		.state_size=sizeof(arm64_native_state),
+	};
+	return 0;
+}
+
+static int native_create_vm(virt_memory_view*memory,void**backend){
+	arm64_native_vm*vm=arm64_native_vm_create(memory);
+	if(!vm)return errno?:ENOMEM;
+	*backend=vm;
+	return 0;
+}
+
+static void native_destroy_vm(void*backend){
+	arm64_native_vm_unref(backend);
+}
+
+static int native_replace_memory(void*backend,virt_memory_view*memory){
+	return arm64_native_vm_replace_memory(backend,memory);
+}
+
+static int native_create_vcpu(void*vm,unsigned id,void**backend){
+	arm64_native_vcpu*vcpu=arm64_native_vcpu_create(vm,id);
+	if(!vcpu)return errno?:ENOMEM;
+	*backend=vcpu;
+	return 0;
+}
+
+static void native_destroy_vcpu(void*backend){
+	arm64_native_vcpu_unref(backend);
+}
+
+static int native_get_state(void*backend,void*state){
+	return arm64_native_vcpu_get_state(backend,state);
+}
+
+static int native_set_state(void*backend,const void*state){
+	return arm64_native_vcpu_set_state(backend,state);
+}
+
+static int native_run(void*backend,unsigned budget_us,virt_exit*exit){
+	arm64_native_exit native;
+	int result=arm64_native_vcpu_run(backend,budget_us,&native);
+	if(result)return result;
+	switch(native.reason){
+		case NATIVE_EXIT_NONE: exit->reason=VIRT_EXIT_NONE;break;
+		case NATIVE_EXIT_HVC: exit->reason=VIRT_EXIT_HVC;break;
+		case NATIVE_EXIT_SMC: exit->reason=VIRT_EXIT_SMC;break;
+		case NATIVE_EXIT_MMIO: exit->reason=VIRT_EXIT_MMIO;break;
+		case NATIVE_EXIT_SYSREG: exit->reason=VIRT_EXIT_SYSREG;break;
+		case NATIVE_EXIT_WFI: exit->reason=VIRT_EXIT_WFI;break;
+		case NATIVE_EXIT_WFE: exit->reason=VIRT_EXIT_WFE;break;
+		case NATIVE_EXIT_INTERRUPT: exit->reason=VIRT_EXIT_INTERRUPT;break;
+		case NATIVE_EXIT_TIMESLICE: exit->reason=VIRT_EXIT_TIMESLICE;break;
+		case NATIVE_EXIT_FAULT: exit->reason=VIRT_EXIT_FAULT;break;
+		case NATIVE_EXIT_CANCELLED: exit->reason=VIRT_EXIT_CANCELLED;break;
+		case NATIVE_EXIT_INTERNAL: exit->reason=VIRT_EXIT_INTERNAL;break;
+		default: exit->reason=VIRT_EXIT_INTERNAL;break;
+	}
+	exit->arm64.esr=native.esr;
+	exit->arm64.far=native.far;
+	exit->arm64.hpfar=native.hpfar;
+	exit->arm64.vector=native.vector;
+	return 0;
+}
+
+static void native_stop(void*backend){
+	arm64_native_vcpu_stop(backend);
+}
+
+static const virt_engine_ops native_ops={
+	.probe=native_probe,
+	.create_vm=native_create_vm,
+	.destroy_vm=native_destroy_vm,
+	.replace_memory=native_replace_memory,
+	.create_vcpu=native_create_vcpu,
+	.destroy_vcpu=native_destroy_vcpu,
+	.get_state=native_get_state,
+	.set_state=native_set_state,
+	.run=native_run,
+	.stop=native_stop,
+};
+
+static const virt_engine native_engine={
+	.name="arm64-nvhe",
+	.kind=VIRT_ENGINE_ARM64_NVHE,
+	.priority=50,
+	.ops=&native_ops,
+};
+
+REGISTER_VIRT_ENGINE(native_engine);
