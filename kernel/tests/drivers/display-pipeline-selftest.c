@@ -900,22 +900,35 @@ static int test_links(void){
 	return 0;
 }
 
-static int display_pipeline_selftest(void){
+static int display_pipeline_selftest(void)
+{
 	int r;
-	memzero(&state,sizeof(state));
-	state.fail_crtc_mode=UINT32_MAX;
-	for(size_t i=0;i<ARRAYLEN(state.connector_status);i++)
-		state.connector_status[i]=DISPLAY_CONNECTOR_STATUS_CONNECTED;
-	if(
-		(r=test_registry_growth())!=0||(r=test_bridge_chain())!=0||
-		(r=display_pipeline_init(&test_pipeline,&master_dev,"pipeline-selftest"))!=0||
-		(r=test_objects())!=0||(r=test_mode_commit())!=0||(r=test_links())!=0
-	){
-		log_error("Display pipeline self test failed: %s",strerror(r));
-		return r;
-	}
+
+	memzero(&state, sizeof(state));
+	state.fail_crtc_mode = UINT32_MAX;
+	r = test_registry_growth();
+	if (!r)
+		r = test_bridge_chain();
+	if (r)
+		goto fail;
+	memzero(&state, sizeof(state));
+	state.fail_crtc_mode = UINT32_MAX;
+	for (size_t i = 0; i < ARRAYLEN(state.connector_status); i++)
+		state.connector_status[i] = DISPLAY_CONNECTOR_STATUS_CONNECTED;
+	r = display_pipeline_init(&test_pipeline, &master_dev, "pipeline-selftest");
+	if (!r)
+		r = test_objects();
+	if (!r)
+		r = test_mode_commit();
+	if (!r)
+		r = test_links();
+	if (r)
+		goto fail;
 	log_info("Display pipeline self test passed");
 	return 0;
+fail:
+	log_error("Display pipeline self test failed: %s", strerror(r));
+	return r;
 }
 
 REGISTER_DRIVER_SELFTEST(display,"display","display pipeline self test",display_pipeline_selftest,SELFTEST_DEFAULT);
