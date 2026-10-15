@@ -471,6 +471,10 @@ static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
 	uint32_t cfg=INTF_CFG_ACTIVE_H_EN|INTF_CFG_ACTIVE_V_EN;
 	uint32_t cfg2=INTF_CFG2_DATA_HCTL_EN;
 	uint32_t polarity=0;
+	bool wide_bus = pipe->dsc_configured && dpu->variant->dsc_wide_bus;
+
+	if (wide_bus)
+		cfg2 |= INTF_CFG2_DATABUS_WIDEN;
 	if(pipe->dsc_configured){
 		uint32_t bytes=(uint32_t)pipe->dsc.slice_chunk_size*
 			pipe->dsc.slice_count;
@@ -478,7 +482,7 @@ static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
 		hp-=hdisplay;
 		hdisplay=(bytes*8U+bits_per_clock-1U)/bits_per_clock;
 		hp+=hdisplay;
-		data_width=(bytes+2U)/3U;
+		data_width = (bytes + (wide_bus ? 5U : 2U)) / (wide_bus ? 6U : 3U);
 		cfg2|=INTF_CFG2_DCE_DATA_COMPRESS;
 	}
 	hstart=hsync+hback,hend=hstart+hdisplay-1U;
@@ -619,11 +623,11 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 				uint32_t base = variant->intf[pipe->intf_id];
 				uint32_t cfg = dpu_read(dpu, base + INTF_CONFIG2);
 
-				cfg &= ~(BIT(0) | INTF_CFG2_DCE_DATA_COMPRESS);
+				cfg &= ~(INTF_CFG2_DATABUS_WIDEN | INTF_CFG2_DCE_DATA_COMPRESS);
 				if (pipe->dsc_configured) {
 					cfg |= INTF_CFG2_DCE_DATA_COMPRESS;
 					if (variant->dsc_wide_bus)
-						cfg |= BIT(0);
+						cfg |= INTF_CFG2_DATABUS_WIDEN;
 				}
 				dpu_block_write(dpu, base, INTF_CONFIG2, cfg);
 			}

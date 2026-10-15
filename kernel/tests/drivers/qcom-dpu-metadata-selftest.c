@@ -39,7 +39,70 @@ static qcom_dpu_pipe *select_pipe(struct metadata_fixture *fixture,
 	fixture->dpu.variant = variant;
 	pipe->bound = pipe->video_mode = true;
 	pipe->intf_id = intf;
+	pipe->intf_type = variant->intf_type[intf] == DPU_INTF_DP ?
+		QCOM_DPU_INTF_DP : QCOM_DPU_INTF_DSI;
 	return pipe;
+}
+
+static int video_width_tests(struct metadata_fixture *fixture)
+{
+	static const display_timing timing = {
+		.clock_khz = 457380, .hdisplay = 3200, .hsync_start = 3240,
+		.hsync_end = 3260, .htotal = 3300, .vdisplay = 2136,
+		.vsync_start = 2290, .vsync_end = 2300, .vtotal = 2310,
+	};
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = select_pipe(fixture, &dpu_v12_0_sm8750, 0, 1);
+	qcom_dpu_pipe *peer = select_pipe(fixture, &dpu_v12_0_sm8750, 1, 2);
+	int r;
+
+	pipe->split_peer = peer;
+	peer->split_owner = pipe;
+	pipe->dsc = (display_dsc_config) {
+		.dsc_version_major = 1, .dsc_version_minor = 1,
+		.bits_per_component = 10, .line_buf_depth = 11, .bits_per_pixel = 128,
+		.pic_width = 3200, .pic_height = 2136, .slice_width = 800,
+		.slice_height = 24, .slice_count = 2, .slice_chunk_size = 800,
+		.initial_xmit_delay = 512, .convert_rgb = true,
+	};
+	peer->dsc = pipe->dsc;
+	pipe->dsc_configured = peer->dsc_configured = true;
+	pipe->dsc_video = peer->dsc_video = true;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &timing);
+	check(!r && (dpu_read(dpu, 0x35000 + INTF_CONFIG2) & (BIT(0) | BIT(12))) ==
+	      (BIT(0) | BIT(12)) &&
+	      (dpu_read(dpu, 0x36000 + INTF_CONFIG2) & (BIT(0) | BIT(12))) ==
+	      (BIT(0) | BIT(12)) &&
+	      dpu_read(dpu, 0x35000 + INTF_DISPLAY_DATA_HCTL) == ((296U << 16) | 30) &&
+	      dpu_read(dpu, 0x36000 + INTF_DISPLAY_DATA_HCTL) == ((296U << 16) | 30) &&
+	      dpu_read(dpu, 0x35000 + INTF_HSYNC_CTL) == ((477U << 16) | 10),
+	      "dual 10bpc DSC video uses 267 wide-bus cycles for each 1600-byte line");
+	if (r)
+		return r;
+	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	if (r)
+		return r;
+	fixture->variant = dpu_v12_0_sm8750;
+	fixture->variant.dsc_wide_bus = false;
+	dpu->variant = &fixture->variant;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &timing);
+	check(!r && !(dpu_read(dpu, 0x35000 + INTF_CONFIG2) & BIT(0)) &&
+	      (dpu_read(dpu, 0x35000 + INTF_CONFIG2) & BIT(12)) &&
+	      dpu_read(dpu, 0x35000 + INTF_DISPLAY_DATA_HCTL) == ((563U << 16) | 30),
+	      "a narrow compression bus preserves the 534-cycle data window");
+	if (r)
+		return r;
+	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	if (r)
+		return r;
+	dpu->variant = &dpu_v12_0_sm8750;
+	pipe->dsc_configured = peer->dsc_configured = false;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &timing);
+	check(!r && !(dpu_read(dpu, 0x35000 + INTF_CONFIG2) & (BIT(0) | BIT(12))) &&
+	      !(dpu_read(dpu, 0x36000 + INTF_CONFIG2) & (BIT(0) | BIT(12))) &&
+	      dpu_read(dpu, 0x35000 + INTF_DISPLAY_DATA_HCTL) == ((1629U << 16) | 30),
+	      "uncompressed video clears prior DSC widening and restores its data window");
+	return r ? r : dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 }
 
 static int qcom_dpu_metadata_selftest(void)
@@ -109,6 +172,9 @@ static int qcom_dpu_metadata_selftest(void)
 	check(r == ERANGE && !pipe->mode_on &&
 	      dpu_read(dpu, 0x35000 + INTF_MUX) == 0xd8d8000f,
 	      "invalid catalog identities fail before the interface route is changed");
+	r = video_width_tests(fixture);
+	if (r)
+		failed++;
 	for (unsigned int i = 0; i < QCOM_DPU_MAX_PIPES; i++) {
 		if (!dpu->pipes[i].mode_on)
 			continue;
