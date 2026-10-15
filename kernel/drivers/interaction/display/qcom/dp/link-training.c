@@ -213,6 +213,10 @@ static int dp_set_controller_clocks(qcom_dp*dp,uint32_t rate_khz){
 
 static void dp_mainlink_enable(qcom_dp*dp){
 	uint32_t value=qcom_dp_link_read(dp,REG_DP_MAINLINK_CTRL);
+	if (dp->mst_only)
+		value |= DP_MAINLINK_MST;
+	else
+		value &= ~DP_MAINLINK_MST;
 	value&=~(DP_MAINLINK_RESET|DP_MAINLINK_ENABLE);
 	qcom_dp_link_write(dp,REG_DP_MAINLINK_CTRL,value);
 	qcom_dp_link_write(dp,REG_DP_MAINLINK_CTRL,value|DP_MAINLINK_RESET);

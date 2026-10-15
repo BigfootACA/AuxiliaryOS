@@ -148,6 +148,8 @@ static int dp_edid_read_block(qcom_dp*dp,unsigned block,uint8_t data[128]){
 	uint8_t segment=(uint8_t)(block/2U);
 	uint8_t base=(uint8_t)((block&1U)*128U);
 	int r;
+	if (dp->mst_only)
+		return display_dp_mst_read_edid(&dp->mst, dp->mst_port, block, data);
 	for(unsigned at=0;at<128U;at+=16U){
 		uint8_t offset=(uint8_t)(base+at);
 		uint8_t request=DISPLAY_DP_AUX_I2C_READ;
@@ -170,6 +172,9 @@ int qcom_dp_probe_sink(qcom_dp*dp){
 	if((r=display_dp_dpcd_read(&dp->aux,0,dp->dpcd,sizeof(dp->dpcd)))!=0)return r<0?-r:r;
 	dp->sink.max_lanes=MIN(dp->sink.max_lanes,4U);
 	dp->sink.max_rate_khz=MIN(dp->sink.max_rate_khz,dp->source_max_rate_khz);
+	r = qcom_dp_mst_probe(dp);
+	if (r)
+		return r;
 	dp->link_probed=true;
 	return 0;
 }
@@ -182,7 +187,11 @@ int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t ca
 	if(unlikely(!dp||!modes||!capacity))return EINVAL;
 	if(!dp->variant->edp&&!dp->connected)return ENODEV;
 	if(!dp->link_probed&&(r=qcom_dp_probe_sink(dp))!=0)return r;
-	if((r=dp_edid_read_block(dp,0,data))!=0||!dp_edid_valid(data,true))return 0;
+	r = dp_edid_read_block(dp, 0, data);
+	if (r)
+		return dp->mst_only ? r : 0;
+	if (!dp_edid_valid(data, true))
+		return dp->mst_only ? EBADMSG : 0;
 	unsigned index=0;
 	for(unsigned at=54;at+18U<=126U;at+=18U){
 		display_timing timing;

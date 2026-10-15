@@ -30,8 +30,11 @@ bool qcom_dp_irq(unsigned irq,void*arg){
 		qcom_dp_aux_write(dp,REG_DP_HPD_INT_ACK,events);
 		dp->connected=dp->variant->edp||(hpd&DP_HPD_STATE_MASK)==DP_HPD_STATE_CONNECTED;
 		dp->connector.status=dp->connected?DISPLAY_CONNECTOR_STATUS_CONNECTED:DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
-		dp->link_probed=false;
-		if(events&(DP_HPD_IRQ|DP_HPD_REPLUG|DP_HPD_UNPLUG)){
+		/* MST sideband replies also raise HPD IRQ; they do not lose training. */
+		if (!dp->mst_only || (events & (DP_HPD_REPLUG | DP_HPD_UNPLUG)))
+			dp->link_probed = false;
+		if ((events & (DP_HPD_REPLUG | DP_HPD_UNPLUG)) ||
+		    (!dp->mst_only && (events & DP_HPD_IRQ))) {
 			dp->trained=false;
 			dp->sink.configured=false;
 		}

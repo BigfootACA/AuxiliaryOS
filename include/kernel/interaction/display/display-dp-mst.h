@@ -86,6 +86,7 @@ struct display_dp_mst {
 	uint64_t vcpi_used;
 	uint8_t sequence;
 	bool enabled;
+	bool discovered;
 	bool dirty;
 };
 
@@ -114,6 +115,7 @@ int display_dp_mst_read_edid(struct display_dp_mst *mst, uint8_t port,
 			     unsigned int block, uint8_t data[128]);
 int display_dp_mst_payload_prepare(struct display_dp_mst *mst,
 				   struct display_dp_mst_payload *payload);
+int display_dp_mst_wait_act(struct display_dp_mst *mst);
 int display_dp_mst_payload_complete(struct display_dp_mst *mst,
 				    struct display_dp_mst_payload *payload);
 int display_dp_mst_payload_release(struct display_dp_mst *mst,

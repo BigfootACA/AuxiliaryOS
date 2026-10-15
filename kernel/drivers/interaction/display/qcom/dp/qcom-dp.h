@@ -25,6 +25,7 @@
 #include<kernel/soc/clock.h>
 #include<kernel/soc/phy.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/interaction/display/display-dp-mst.h>
 #include<kernel/task/sync.h>
 #include"../qcom-display.h"
 
@@ -113,6 +114,13 @@
 #define DP_MAINLINK_ENABLE                    BIT(0)
 #define DP_MAINLINK_RESET                     BIT(1)
 #define DP_MAINLINK_FB_BOUNDARY               BIT(25)
+#define DP_MAINLINK_MST                       (BIT(8)|BIT(26))
+#define REG_DP_MST_SLOTS_LOW                   0x404U
+#define REG_DP_MST_SLOTS_HIGH                  0x408U
+#define REG_DP_MST_STREAM1_SLOTS_LOW            0x40cU
+#define REG_DP_MST_STREAM1_SLOTS_HIGH           0x410U
+#define REG_DP_MST_RATE_GOVERNOR               0x4f8U
+#define REG_DP_MST_ACT                         0x500U
 #define REG_DP_STATE_CTRL                     0x004U
 #define DP_STATE_TPS1                         BIT(0)
 #define DP_STATE_TPS2                         BIT(1)
@@ -187,6 +195,7 @@ typedef struct qcom_dp_variant{
 	uint32_t max_rate_khz;
 	bool edp;
 	bool wide_bus;
+	bool mst;
 }qcom_dp_variant;
 
 typedef struct qcom_dp_region{
@@ -211,6 +220,8 @@ typedef struct qcom_dp{
 	phy*dp_phy;
 	display_dp_aux aux;
 	display_dp_link sink;
+	struct display_dp_mst mst;
+	struct display_dp_mst_payload payload;
 	display_encoder encoder;
 	display_bridge bridge;
 	display_connector connector;
@@ -243,6 +254,10 @@ typedef struct qcom_dp{
 	bool streaming;
 	bool aux_busy;
 	bool connected;
+	bool mst_only;
+	bool mst_port_powered;
+	bool mst_source_programmed;
+	uint8_t mst_port;
 }qcom_dp;
 
 extern const uint32_t qcom_dp_standard_rates[DP_STANDARD_RATE_COUNT];
@@ -271,6 +286,16 @@ extern int qcom_dp_parse_lanes(qcom_dp*dp);
 extern int qcom_dp_get_clocks(qcom_dp*dp);
 extern void qcom_dp_put_clocks(qcom_dp*dp);
 extern void qcom_dp_hardware_init(qcom_dp*dp);
+extern int qcom_dp_mst_probe(qcom_dp *dp);
+extern int qcom_dp_mst_prepare(qcom_dp *dp, const display_timing *mode);
+extern int qcom_dp_mst_source(qcom_dp *dp, const display_timing *mode);
+extern int qcom_dp_mst_activate(qcom_dp *dp);
+extern int qcom_dp_mst_release_payload(qcom_dp *dp);
+extern int qcom_dp_mst_shutdown(qcom_dp *dp);
+extern int qcom_dp_mst_values(uint32_t clock_khz, uint32_t link_khz,
+			      unsigned int lanes, uint16_t pbn,
+			      unsigned int start, unsigned int slots,
+			      uint32_t *low, uint32_t *high, uint32_t *governor);
 
 static inline uint32_t qcom_dp_region_read(const qcom_dp_region*region,unsigned reg){
 	return mmio_read32(region->base+reg);

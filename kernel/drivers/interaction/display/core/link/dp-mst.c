@@ -256,6 +256,7 @@ int display_dp_mst_disable(struct display_dp_mst *mst)
 		error = mst_write_byte(mst, MST_CONTROL, 0);
 		if (!error) {
 			mst->enabled = false;
+			mst->discovered = false;
 			mst->slots_used = 0;
 			mst->vcpi_used = 0;
 			mst->root.port_count = 0;
@@ -279,6 +280,7 @@ int display_dp_mst_discover(struct display_dp_mst *mst)
 		error = ENODEV;
 		goto out;
 	}
+	mst->discovered = false;
 	error = mst_transaction(mst, &mst->root.route, request, 1, false,
 				&reply);
 	if (!error)
@@ -302,8 +304,10 @@ int display_dp_mst_discover(struct display_dp_mst *mst)
 		port->full_pbn = reply.data[2] << 8 | reply.data[3];
 		port->available_pbn = reply.data[4] << 8 | reply.data[5];
 	}
-	if (!error)
+	if (!error) {
 		mst->dirty = false;
+		mst->discovered = true;
+	}
 out:
 	mutex_unlock(&mst->lock);
 	return error;
@@ -410,7 +414,7 @@ int display_dp_mst_payload_prepare(struct display_dp_mst *mst,
 		return EINVAL;
 	slots = ((UINT64_C(1) << payload->slots) - 1) << payload->start_slot;
 	mutex_lock_uninterruptible(&mst->lock);
-	if (!mst->enabled)
+	if (!mst->enabled || !mst->discovered)
 		goto out;
 	if ((mst->slots_used & slots) ||
 	    (mst->vcpi_used & (UINT64_C(1) << payload->vcpi))) {
@@ -441,33 +445,52 @@ out:
 	return error;
 }
 
-int display_dp_mst_payload_complete(struct display_dp_mst *mst,
-				    struct display_dp_mst_payload *payload)
+static int mst_wait_act(struct display_dp_mst *mst)
 {
 	uint64_t started;
 	uint8_t status;
-	int error = EINVAL;
+	int error;
 
-	if (!mst || !payload || !payload->local || payload->remote)
-		return EINVAL;
-	mutex_lock_uninterruptible(&mst->lock);
 	if (!mst->enabled)
-		goto out;
+		return ENODEV;
 	started = timer_read_milliseconds();
 	do {
 		error = mst_read(mst, MST_PAYLOAD_STATUS, &status, 1);
 		if (error)
-			goto out;
-		if (status & MST_ACT_HANDLED) {
-			/* Preserve ownership when a timed out reply is ambiguous. */
-			payload->remote = true;
-			error = mst_allocate_remote(mst, payload, payload->pbn);
-			goto out;
-		}
+			return error;
+		if (status & MST_ACT_HANDLED)
+			return 0;
 		usleep(200);
 	} while (timer_read_milliseconds() - started < 3000);
-	error = ETIMEDOUT;
-out:
+	return ETIMEDOUT;
+}
+
+int display_dp_mst_wait_act(struct display_dp_mst *mst)
+{
+	int error;
+
+	if (!mst)
+		return EINVAL;
+	mutex_lock_uninterruptible(&mst->lock);
+	error = mst_wait_act(mst);
+	mutex_unlock(&mst->lock);
+	return error;
+}
+
+int display_dp_mst_payload_complete(struct display_dp_mst *mst,
+				    struct display_dp_mst_payload *payload)
+{
+	int error;
+
+	if (!mst || !payload || !payload->local || payload->remote)
+		return EINVAL;
+	mutex_lock_uninterruptible(&mst->lock);
+	error = mst_wait_act(mst);
+	if (!error) {
+		/* Preserve ownership when a timed out reply is ambiguous. */
+		payload->remote = true;
+		error = mst_allocate_remote(mst, payload, payload->pbn);
+	}
 	mutex_unlock(&mst->lock);
 	return error;
 }

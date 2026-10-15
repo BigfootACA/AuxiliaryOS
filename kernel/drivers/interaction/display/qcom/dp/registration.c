@@ -16,6 +16,9 @@ static int dp_release(qcom_dp*dp){
 		dp->dpu_bound=false;
 	}
 	if(dp->streaming)qcom_dp_bridge_disable(&dp->bridge);
+	r = qcom_dp_mst_shutdown(dp);
+	if (r)
+		return r;
 	if(dp->trained||dp->phy_powered)qcom_dp_bridge_post_disable(&dp->bridge);
 	if(dp->connector_registered){
 		if((r=display_connector_unregister(&dp->connector))!=0)return r;
@@ -66,6 +69,7 @@ static int qcom_dp_probe(device*dev){
 	qcom_dp*dp;
 	display_pipeline*pipeline;
 	display_connector_type connector_type;
+	const char *stage = "resources";
 	irq_type type;
 	unsigned irq;
 	int r;
@@ -73,6 +77,8 @@ static int qcom_dp_probe(device*dev){
 	if(unlikely(!dev->of.match||!dev->of.match->data))return ENODEV;
 	dp=dev->data;
 	dp->variant=dev->of.match->data;
+	dp->mst_only = fdt_getprop(of_node_get_fdt(&dev->of), dev->of.node,
+				  "qcom,mst-only", NULL) != NULL;
 	dp->mdss=qcom_mdss_from_child(dev);
 	if(!dp->mdss)return EPROBE_DEFER;
 	dp->dpu=qcom_dpu_from_mdss(dp->mdss);
@@ -80,17 +86,22 @@ static int qcom_dp_probe(device*dev){
 	dp->dev=dev;
 	if((r=qcom_dp_map_resources(dp))!=0)goto fail;
 	if((r=qcom_dp_parse_lanes(dp))!=0)goto fail;
+	stage = "clocks";
 	if((r=qcom_dp_get_clocks(dp))!=0)goto fail;
+	stage = "PHY lookup";
 	dp->dp_phy=phy_get(dev,"dp");
 	if(!dp->dp_phy){
 		r=errno?:EPROBE_DEFER;
 		goto fail;
 	}
+	stage = "PHY mode";
 	if((r=phy_set_mode(dp->dp_phy,PHY_MODE_DP,dp->variant->edp?PHY_SUBMODE_EDP:PHY_SUBMODE_DP))!=0)goto fail;
+	stage = "PHY initialization";
 	if((r=phy_init(dp->dp_phy))!=0)goto fail;
 	dp->phy_initialized=true;
 	mutex_init(&dp->aux_lock,"qcom-dp-aux");
 	qcom_dp_hardware_init(dp);
+	stage = "IRQ registration";
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
 	if((r=irq_register(irq,qcom_dp_irq,dp,"qcom-dp"))!=0)goto fail;
 	dp->irq=irq;
@@ -102,8 +113,10 @@ static int qcom_dp_probe(device*dev){
 		.ops=&qcom_dp_aux_ops,
 		.private=dp,
 	};
+	stage = "AUX registration";
 	if((r=display_dp_aux_register(&dp->aux))!=0)goto fail;
 	dp->aux_registered=true;
+	display_dp_mst_init(&dp->mst, &dp->aux);
 	pipeline=qcom_mdss_pipeline(dp->mdss);
 	if(!pipeline){
 		r=EPROBE_DEFER;
@@ -116,8 +129,10 @@ static int qcom_dp_probe(device*dev){
 		.type=DISPLAY_ENCODER_DP,
 		.private=dp,
 	};
+	stage = "encoder registration";
 	if((r=display_encoder_register(pipeline,&dp->encoder))!=0)goto fail;
 	dp->encoder_registered=true;
+	stage = "DPU route";
 	if((r=qcom_dpu_bind_output_graph(dp->dpu,dev,0,QCOM_DPU_INTF_DP,&dp->encoder,&dp->plane,&dp->crtc))!=0)goto fail;
 	dp->dpu_bound=true;
 	dp->bridge=(display_bridge){
@@ -126,6 +141,7 @@ static int qcom_dp_probe(device*dev){
 		.ops=&qcom_dp_bridge_ops,
 		.private=dp,
 	};
+	stage = "bridge registration";
 	if((r=display_bridge_register(pipeline,&dp->bridge))!=0)goto fail;
 	dp->bridge_registered=true;
 	connector_type=dp->variant->edp?DISPLAY_CONNECTOR_EDP:DISPLAY_CONNECTOR_DISPLAYPORT;
@@ -137,8 +153,10 @@ static int qcom_dp_probe(device*dev){
 		.bridge=&dp->bridge,
 		.private=dp,
 	};
+	stage = "connector registration";
 	if((r=display_connector_register(pipeline,&dp->connector))!=0)goto fail;
 	dp->connector_registered=true;
+	stage = "output initialization";
 	r=display_output_init(
 		&dp->output,
 		dev,
@@ -166,6 +184,7 @@ static int qcom_dp_probe(device*dev){
 	);
 	return 0;
 fail:
+	dev_error(dev, "DP %s failed: %s", stage, strerror(r));
 	{
 		int cleanup=dp_release(dp);
 		if(cleanup){
@@ -193,6 +212,13 @@ static const qcom_dp_variant dp_sdm845={
 	.max_rate_khz=810000,
 };
 
+static const qcom_dp_variant dp_mst = {
+	.name = "Qualcomm",
+	.max_rate_khz = 810000,
+	.wide_bus = true,
+	.mst = true,
+};
+
 static const qcom_dp_variant edp_generic={
 	.name="Qualcomm",
 	.max_rate_khz=810000,
@@ -212,7 +238,7 @@ static const of_match qcom_dp_of_match[]={
 	{"qcom,sc8280xp-edp",&edp_generic},
 	{"qcom,sdm845-dp",&dp_sdm845},
 	{"qcom,sm8350-dp",&dp_generic},
-	{"qcom,sm8650-dp",&dp_generic},
+	{ "qcom,sm8650-dp", &dp_mst },
 	{"qcom,x1e80100-dp",&dp_generic},
 	{"qcom,qcs8300-dp",&dp_generic},
 	{"qcom,sm6350-dp",&dp_generic},
@@ -224,7 +250,7 @@ static const of_match qcom_dp_of_match[]={
 	{"qcom,sm8550-dp",&dp_generic},
 	{"qcom,sm6150-dp",&dp_generic},
 	{"qcom,eliza-dp",&dp_generic},
-	{"qcom,sm8750-dp",&dp_generic},
+	{ "qcom,sm8750-dp", &dp_mst },
 	{NULL,NULL},
 };
 

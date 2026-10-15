@@ -70,7 +70,14 @@ static int dp_bridge_pre_enable(display_bridge*bridge,const display_timing*mode)
 			!qcom_dp_mode_fits(mode->clock_khz,candidate->rate,candidate->lanes)
 		)continue;
 		last=qcom_dp_try_link(dp,candidate->rate,candidate->lanes);
-		if(!last)return 0;
+		if (!last) {
+			last = qcom_dp_mst_prepare(dp, mode);
+			if (!last)
+				return 0;
+			r = qcom_dp_mst_release_payload(dp);
+			if (r)
+				return r;
+		}
 	}
 	return last;
 }
@@ -85,6 +92,15 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	if(dp->pixel_clock&&(r=clk_set_rate(dp->pixel_clock,pixel_rate))!=0)return r;
 	if((r=qcom_dp_program_stream(dp,mode))!=0)return r;
 	qcom_dp_link_write(dp,REG_DP_STATE_CTRL,DP_STATE_SEND_VIDEO);
+	r = qcom_dp_mst_activate(dp);
+	if (r) {
+		int cleanup = qcom_dp_mst_release_payload(dp);
+
+		if (cleanup)
+			dev_warn(dp->dev, "MST activation rollback failed: %s", strerror(cleanup));
+		qcom_dp_link_write(dp, REG_DP_STATE_CTRL, DP_STATE_PUSH_IDLE);
+		return r;
+	}
 	for(unsigned timeout=50000;timeout;timeout--){
 		if(qcom_dp_link_read(dp,REG_DP_MAINLINK_READY)&DP_MAINLINK_READY_VIDEO){
 			dp->streaming=true;
@@ -93,13 +109,20 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 		}
 		usleep(10);
 	}
+	r = qcom_dp_mst_release_payload(dp);
+	if (r)
+		dev_warn(dp->dev, "MST video timeout rollback failed: %s", strerror(r));
 	qcom_dp_link_write(dp,REG_DP_STATE_CTRL,DP_STATE_PUSH_IDLE);
 	return ETIMEDOUT;
 }
 
 void qcom_dp_bridge_disable(display_bridge*bridge){
 	qcom_dp*dp=bridge?bridge->private:NULL;
+	int r;
 	if(!dp||!dp->streaming)return;
+	r = qcom_dp_mst_release_payload(dp);
+	if (r)
+		dev_warn(dp->dev, "MST payload retirement failed: %s", strerror(r));
 	qcom_dp_link_write(dp,REG_DP_STATE_CTRL,DP_STATE_PUSH_IDLE);
 	for(unsigned timeout=3000;timeout;timeout--){
 		uint32_t active=qcom_dp_ahb_read(dp,REG_DP_INTR_STATUS2)&DP_INTR_IDLE_PATTERN_SENT;
@@ -115,10 +138,16 @@ void qcom_dp_bridge_disable(display_bridge*bridge){
 
 void qcom_dp_bridge_post_disable(display_bridge*bridge){
 	qcom_dp*dp=bridge?bridge->private:NULL;
+	int r;
 	if(!dp)return;
+	r = qcom_dp_mst_release_payload(dp);
+	if (r)
+		dev_warn(dp->dev, "MST payload rollback failed: %s", strerror(r));
 	qcom_dp_mainlink_disable(dp);
-	(void)qcom_dp_dpcd_write_byte(dp,DP_DPCD_SET_POWER,DP_SET_POWER_D3);
-	if(dp->phy_powered){
+	if (!dp->mst_only)
+		(void)qcom_dp_dpcd_write_byte(dp, DP_DPCD_SET_POWER, DP_SET_POWER_D3);
+	/* Keep AUX reachable until the retained MST branch ownership is released. */
+	if (dp->phy_powered && (!dp->mst_only || !dp->mst.enabled)) {
 		phy_power_off(dp->dp_phy);
 		dp->phy_powered=false;
 	}

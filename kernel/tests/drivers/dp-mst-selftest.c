@@ -4,6 +4,7 @@
 #include <kernel/interaction/display/display.h>
 #include <kernel/interaction/display/display-dp-mst.h>
 #include <kernel/tests/selftest.h>
+#include "../../drivers/interaction/display/qcom/dp/qcom-dp.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -101,6 +102,13 @@ static int fixture_reply(struct mst_fixture *fixture)
 		reply[2] = reply[4] = 0x09;
 		reply[3] = reply[5] = 0xd8;
 		fixture->response_size = 6;
+		break;
+	case DISPLAY_DP_MST_POWER_UP_PHY:
+	case DISPLAY_DP_MST_POWER_UP_PHY + 1:
+		if (length != 2)
+			return EPROTO;
+		reply[1] = request[1];
+		fixture->response_size = 2;
 		break;
 	case DISPLAY_DP_MST_REMOTE_I2C_READ:
 		if (length != 8 || request[1] != 0x11 ||
@@ -224,6 +232,11 @@ static void codec_checks(void)
 		.last = true,
 	};
 	uint8_t command = DISPLAY_DP_MST_LINK_ADDRESS;
+	struct display_dp_mst_branch branch = { .route.lct = 1 };
+	uint8_t ports[22] = {
+		[0] = DISPLAY_DP_MST_LINK_ADDRESS, [17] = 2,
+		[18] = 0x90, [19] = 0x80, [20] = 0x91, [21] = 0x80,
+	};
 	uint8_t wire[48], damaged[48];
 	uint16_t pbn;
 	uint8_t slots;
@@ -252,6 +265,65 @@ static void codec_checks(void)
 	      "reserve rounded RGB bandwidth and exclude the MTP header slot");
 	check(display_dp_mst_bandwidth(594000, 24, 162000, 1, &pbn, &slots) == ENOSPC,
 	      "reject a stream whose payload cannot fit the link");
+	check(display_dp_mst_parse_branch(ports, sizeof(ports) - 1, &branch) == EMSGSIZE &&
+	      !branch.port_count, "reject truncated port descriptors without publishing topology");
+	ports[20] = ports[18];
+	check(display_dp_mst_parse_branch(ports, sizeof(ports), &branch) == EPROTO,
+	      "reject duplicate branch port identifiers");
+	memzero(&message, sizeof(message));
+	header.last = false;
+	check(!display_dp_mst_encode_chunk(&header, &command, 1, wire,
+					  sizeof(wire), &used) &&
+	      !display_dp_mst_append_chunk(&message, wire, used),
+	      "retain a partial reply until its final chunk arrives");
+	header.first = false;
+	header.last = true;
+	header.sequence = 1;
+	check(!display_dp_mst_encode_chunk(&header, &command, 1, wire,
+					  sizeof(wire), &used) &&
+	      display_dp_mst_append_chunk(&message, wire, used) == EPROTO &&
+	      message.length == 1 && !message.complete,
+	      "reject a different transaction sequence inside a fragmented reply");
+}
+
+static void source_checks(void)
+{
+	qcom_dp *dp = zalloc(sizeof(*dp));
+	uint32_t *registers = zalloc(0x600);
+	uint32_t low, high, governor;
+	display_timing mode = { .clock_khz = 148500 };
+
+	check(!qcom_dp_mst_values(148500, 540000, 4, 532, 1, 14,
+				  &low, &high, &governor) &&
+	      low == 0x3fff && !high && governor == 0x350000,
+	      "derive SAT and rate governor values from actual stream bandwidth");
+	check(!qcom_dp_mst_values(148500, 540000, 4, 532, 30, 7,
+				  &low, &high, &governor) &&
+	      low == 0xe0000000 && high == 0xf,
+	      "map payload timeslots across both source allocation registers");
+	check(qcom_dp_mst_values(148500, 540000, 4, 532, 63, 2,
+				 &low, &high, &governor) == EINVAL,
+	      "reject source allocations beyond the 63 payload slots");
+	check(dp && registers, "allocate isolated source stream registers");
+	if (dp && registers) {
+		dp->mst_only = true;
+		dp->selected_rate_khz = 540000;
+		dp->selected_lanes = 4;
+		dp->payload = (struct display_dp_mst_payload) {
+			.pbn = 532, .start_slot = 1, .slots = 14, .local = true,
+		};
+		dp->link_regs = (qcom_dp_region) {
+			.base = (uint8_t *)registers, .length = 0x600,
+		};
+		check(!qcom_dp_mst_source(dp, &mode) && dp->mst_source_programmed &&
+		      registers[REG_DP_MST_SLOTS_LOW / 4] == 0x3fff &&
+		      !registers[REG_DP_MST_SLOTS_HIGH / 4] &&
+		      !registers[REG_DP_MST_STREAM1_SLOTS_LOW / 4] &&
+		      registers[REG_DP_MST_RATE_GOVERNOR / 4] == 0x350000,
+		      "program the selected source stream without activating stream one");
+	}
+	free(registers);
+	free(dp);
 }
 
 static int mst_selftest(void)
@@ -267,6 +339,7 @@ static int mst_selftest(void)
 
 	passed = failed = 0;
 	codec_checks();
+	source_checks();
 	if (!fixture)
 		return ENOMEM;
 	fixture->aux = (display_dp_aux) {
@@ -286,6 +359,8 @@ static int mst_selftest(void)
 	      fixture->mst.root.ports[1].number == 1 &&
 	      fixture->mst.root.ports[1].available_pbn == 2520,
 	      "discover multiple branch ports through fragmented LINK_ADDRESS replies");
+	check(!display_dp_mst_port_power(&fixture->mst, 1, true),
+	      "power the selected downstream PHY through its branch request");
 	check(!display_dp_mst_read_edid(&fixture->mst, 1, 0, edid) && fixture->reads == 1,
 	      "read remote EDID through a fragmented I2C sideband reply");
 	for (i = 0; i < sizeof(edid); i++)
