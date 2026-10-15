@@ -320,7 +320,7 @@ extern int netdev_xmit_protocol_ex(
 extern int netdev_tx_stop(net_device*dev);
 extern int netdev_tx_wake(net_device*dev);
 extern int netdev_tx_wait(net_device*dev,uint64_t timeout_ms);
-/* Zero accepts a private copy; later device errors are accounted as drops. */
+/* Zero accepts the frame; deferred output owns a private copy. */
 extern int netdev_queue_xmit(net_device *dev, const void *packet, size_t length);
 extern int netdev_queue_xmit_protocol(net_device *dev, uint16_t protocol,
 				      const void *packet, size_t length);

@@ -54,6 +54,7 @@ struct queue_fixture {
 	unsigned int retries;
 	uint8_t hold_id;
 	uint8_t fail_id;
+	const void *held_packet;
 	int stop_error;
 	bool wake_retry;
 	bool driver_down;
@@ -196,6 +197,8 @@ static int queue_test_output(net_device *dev, uint16_t protocol,
 	fixture->active++;
 	fixture->invalid |= fixture->active != 1 || fixture->driver_down;
 	hold = length && bytes[0] == fixture->hold_id;
+	if (hold && !fixture->held_packet)
+		fixture->held_packet = packet;
 	if (fixture->retries) {
 		fixture->retries--;
 		error = EAGAIN;
@@ -539,6 +542,10 @@ static void queue_error_case(void)
 	memset(packet, 7, sizeof(packet));
 	queue_check(netdev_xmit(fixture->dev, packet, sizeof(packet)) == EIO,
 		    "preserve synchronous permanent errors on the direct API");
+	queue_check(!netdev_queue_xmit(fixture->dev, packet, sizeof(packet)) &&
+		    queue_snapshot(fixture->dev).stats.tx_errors == 3 &&
+		    queue_snapshot(fixture->dev).stats.tx_dropped == 2,
+		    "account a permanent error on an idle queued transmit path");
 	queue_cleanup(fixture);
 }
 
@@ -733,6 +740,145 @@ done:
 	queue_cleanup(fixture);
 }
 
+static bool queue_borrowed_active(struct queue_fixture *fixture)
+{
+	uintn_t flags = spinlock_lock_irqsave(&fixture->lock);
+	bool borrowed = !fixture->invalid && fixture->active == 1 &&
+		fixture->attempts == 1 && !fixture->count &&
+		fixture->held_packet == fixture->calls[0].packet;
+
+	spinlock_unlock_irqrestore(&fixture->lock, flags);
+	return borrowed;
+}
+
+static void queue_borrowed_fifo_case(void)
+{
+	struct queue_fixture *fixture = queue_create(4);
+	uint8_t packet[QUEUE_TEST_PACKET];
+	struct queue_state state;
+	uintn_t flags;
+	unsigned int attempts;
+
+	if (!fixture)
+		return;
+	fixture->hold_id = 1;
+	fixture->retries = 1;
+	if (!queue_check(queue_start_call(fixture, 0, QUEUE_SEND, 1),
+			 "start a borrowed idle frame before a concurrent producer"))
+		goto done;
+	if (!queue_check(!wait_for_completion_timeout(&fixture->entered,
+						     QUEUE_TEST_TIMEOUT),
+			 "suspend the borrowed frame before its first EAGAIN"))
+		goto done;
+	state = queue_snapshot(fixture->dev);
+	queue_check(queue_borrowed_active(fixture) && state.packets == 1 &&
+		    state.running && state.active == 2,
+		    "borrow the caller buffer while retaining its outer activity and capacity");
+	memset(packet, 2, sizeof(packet));
+	queue_check(!netdev_queue_xmit(fixture->dev, packet, sizeof(packet)) &&
+		    queue_snapshot(fixture->dev).packets == 2,
+		    "append a copied producer behind the borrowed reservation");
+	memset(packet, 0xa5, sizeof(packet));
+	queue_check(!netdev_tx_stop(fixture->dev),
+		    "stop hardware before the borrowed frame becomes a copied retry");
+	complete_all(&fixture->release);
+	if (!queue_check(queue_finish_call(&fixture->calls[0]) &&
+			 !fixture->calls[0].result,
+			 "accept the refused borrowed frame as a stopped FIFO head"))
+		goto done;
+	memset(fixture->calls[0].packet, 0xa5, sizeof(fixture->calls[0].packet));
+	state = queue_snapshot(fixture->dev);
+	queue_check(state.packets == 2 && state.bytes >= 2 * QUEUE_TEST_PACKET &&
+		    state.stopped && !state.running && !state.active &&
+		    queue_records_match(fixture, NULL, 0),
+		    "retain both copied packets after releasing the caller buffer");
+	queue_check(!netdev_tx_wake(fixture->dev) && queue_wait_records(fixture, 2) &&
+		    queue_wait_idle(fixture) &&
+		    queue_records_match(fixture, (uint8_t[]) { 1, 2 }, 2),
+		    "send the copied retry before its concurrent follower without corruption");
+	flags = spinlock_lock_irqsave(&fixture->lock);
+	attempts = fixture->attempts;
+	spinlock_unlock_irqrestore(&fixture->lock, flags);
+	state = queue_snapshot(fixture->dev);
+	queue_check(attempts == 3 && state.stats.tx_packets == 2 &&
+		    state.stats.tx_bytes == 2 * QUEUE_TEST_PACKET &&
+		    !state.stats.tx_errors && !state.stats.tx_dropped &&
+		    !state.packets && !state.bytes && !state.running && !state.active,
+		    "release borrowed retry ownership and count only the two successful frames");
+done:
+	queue_cleanup(fixture);
+}
+
+static void queue_borrowed_lifecycle_case(bool unregister)
+{
+	struct queue_fixture *fixture = queue_create(4);
+	uint8_t packet[QUEUE_TEST_PACKET];
+	struct queue_state state;
+	uintn_t flags;
+	unsigned int stops;
+
+	if (!fixture)
+		return;
+	fixture->hold_id = 1;
+	fixture->retries = 1;
+	if (!queue_check(queue_start_call(fixture, 0, QUEUE_SEND, 1),
+			 "start a borrowed frame before lifecycle teardown"))
+		goto done;
+	if (!queue_check(!wait_for_completion_timeout(&fixture->entered,
+						     QUEUE_TEST_TIMEOUT),
+			 "hold the first borrowed output refusal during teardown"))
+		goto done;
+	queue_check(queue_borrowed_active(fixture),
+		    "exercise teardown with a live borrowed caller buffer");
+	memset(packet, 2, sizeof(packet));
+	queue_check(!netdev_queue_xmit(fixture->dev, packet, sizeof(packet)) &&
+		    queue_snapshot(fixture->dev).packets == 2,
+		    "queue a follower behind the borrowed frame before teardown");
+	if (!queue_check(queue_start_call(fixture, 1,
+					 unregister ? QUEUE_UNREGISTER : QUEUE_DOWN, 0),
+			 "start teardown while the borrowed output callback is held"))
+		goto done;
+	if (!queue_check(queue_wait_blocked(fixture),
+			 "close admission before releasing the borrowed callback"))
+		goto done;
+	flags = spinlock_lock_irqsave(&fixture->lock);
+	stops = fixture->stops;
+	spinlock_unlock_irqrestore(&fixture->lock, flags);
+	state = queue_snapshot(fixture->dev);
+	queue_check(!stops && state.running && state.active == 2 &&
+		    wait_for_completion_timeout(&fixture->calls[1].done, 10) == ETIMEDOUT,
+		    "wait for both outer admission and driver activity before stopping");
+	complete_all(&fixture->release);
+	if (!queue_check(queue_finish_call(&fixture->calls[0]) &&
+			 queue_finish_call(&fixture->calls[1]),
+			 "finish the refused borrowed frame and lifecycle waiter"))
+		goto done;
+	memset(fixture->calls[0].packet, 0xa5, sizeof(fixture->calls[0].packet));
+	state = queue_snapshot(fixture->dev);
+	queue_check(fixture->calls[0].result == EBUSY && !fixture->calls[1].result &&
+		    !state.up && state.registered == !unregister && !state.stop_pending &&
+		    !state.packets && !state.bytes && !state.running && !state.active &&
+		    state.stats.tx_dropped == 1 && !state.stats.tx_packets &&
+		    !state.stats.tx_bytes && !state.stats.tx_errors &&
+		    queue_records_match(fixture, NULL, 0),
+		    "reject the borrowed frame without ownership and purge only its accepted follower");
+	if (unregister) {
+		queue_check(netdev_queue_xmit(fixture->dev, packet, sizeof(packet)) == ENODEV &&
+			    queue_records_match(fixture, NULL, 0),
+			    "never replay either frame after unregister");
+	} else {
+		queue_check(!netdev_set_up(fixture->dev, true) && queue_wait_idle(fixture) &&
+			    queue_records_match(fixture, NULL, 0),
+			    "reopen without replaying the unaccepted or purged frame");
+		memset(packet, 3, sizeof(packet));
+		queue_check(!netdev_queue_xmit(fixture->dev, packet, sizeof(packet)) &&
+			    queue_records_match(fixture, (uint8_t[]) { 3 }, 1),
+			    "accept fresh traffic after borrowed-frame teardown");
+	}
+done:
+	queue_cleanup(fixture);
+}
+
 static void queue_byte_limit_case(void)
 {
 	struct queue_fixture *fixture = queue_create(64);
@@ -779,6 +925,9 @@ static int netdev_queue_selftest(void)
 	queue_lifecycle_case(true, false);
 	queue_lifecycle_case(false, true);
 	queue_lifecycle_case(true, true);
+	queue_borrowed_fifo_case();
+	queue_borrowed_lifecycle_case(false);
+	queue_borrowed_lifecycle_case(true);
 	queue_byte_limit_case();
 	log_info("netdev queue RAM self test done: %u checks, %u failures", checks, failures);
 	return failures ? EIO : 0;

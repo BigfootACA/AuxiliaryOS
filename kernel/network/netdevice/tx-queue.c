@@ -129,13 +129,46 @@ static void queue_activity_end_locked(net_device *dev)
 		wait_queue_wake_all(&dev->tx_wait);
 }
 
+static uint64_t queue_retry_locked(net_device *dev, uint64_t generation)
+{
+	uint64_t now = timer_read_milliseconds();
+
+	if (dev->tx_stopped)
+		return UINT64_MAX;
+	if (dev->tx_wake_generation != generation)
+		return 0;
+	return now > UINT64_MAX - TX_BUSY_RETRY_MS ? UINT64_MAX :
+	       now + TX_BUSY_RETRY_MS;
+}
+
+static void queue_finish(net_device *dev, uint64_t deadline, bool resource_busy,
+			 uint64_t retry_generation)
+{
+	uintn_t flags, tx_flags;
+	bool transferred = false;
+
+	tx_flags = spinlock_lock_irqsave(&dev->tx_lock);
+	flags = spinlock_lock_irqsave(&dev->lock);
+	dev->tx_queue_running = false;
+	if (queue_ready_locked(dev)) {
+		/* A completion can wake the queue before this runner parks it. */
+		if (!dev->tx_stopped && (deadline == UINT64_MAX ||
+		    (resource_busy && dev->tx_wake_generation != retry_generation)))
+			deadline = 0;
+		transferred = schedule_owned_locked(dev, deadline);
+	}
+	queue_activity_end_locked(dev);
+	spinlock_unlock_irqrestore(&dev->lock, flags);
+	spinlock_unlock_irqrestore(&dev->tx_lock, tx_flags);
+	if (!transferred)
+		netdev_put(dev);
+}
+
 /* Owns one activity slot and one reference, including for inline execution. */
 static void queue_run(net_device *dev)
 {
-	uint64_t deadline = 0;
-	uint64_t retry_generation = 0;
-	uintn_t flags, tx_flags;
-	bool transferred = false;
+	uint64_t deadline = 0, retry_generation = 0;
+	uintn_t flags;
 	bool resource_busy = false;
 
 	for (unsigned int count = 0; count < TX_RUN_BUDGET; count++) {
@@ -158,14 +191,9 @@ static void queue_run(net_device *dev)
 			status = -status;
 		flags = spinlock_lock_irqsave(&dev->lock);
 		if (status == EAGAIN || status == ENOSPC) {
-			uint64_t now = timer_read_milliseconds();
-
 			resource_busy = true;
 			retry_generation = generation;
-			deadline = dev->tx_stopped ? UINT64_MAX :
-				dev->tx_wake_generation != generation ? 0 :
-				now > UINT64_MAX - TX_BUSY_RETRY_MS ? UINT64_MAX :
-				now + TX_BUSY_RETRY_MS;
+			deadline = queue_retry_locked(dev, generation);
 			spinlock_unlock_irqrestore(&dev->lock, flags);
 			break;
 		}
@@ -177,21 +205,7 @@ static void queue_run(net_device *dev)
 		spinlock_unlock_irqrestore(&dev->lock, flags);
 		free(packet);
 	}
-	tx_flags = spinlock_lock_irqsave(&dev->tx_lock);
-	flags = spinlock_lock_irqsave(&dev->lock);
-	dev->tx_queue_running = false;
-	if (queue_ready_locked(dev)) {
-		/* A completion can wake the queue before this runner parks it. */
-		if (!dev->tx_stopped && (deadline == UINT64_MAX ||
-		    (resource_busy && dev->tx_wake_generation != retry_generation)))
-			deadline = 0;
-		transferred = schedule_owned_locked(dev, deadline);
-	}
-	queue_activity_end_locked(dev);
-	spinlock_unlock_irqrestore(&dev->lock, flags);
-	spinlock_unlock_irqrestore(&dev->tx_lock, tx_flags);
-	if (!transferred)
-		netdev_put(dev);
+	queue_finish(dev, deadline, resource_busy, retry_generation);
 }
 
 static bool queue_claim(net_device *dev)
@@ -253,6 +267,69 @@ static int queue_worker(void *argument)
 	return 0;
 }
 
+static struct tx_packet *queue_copy(uint16_t protocol, const void *data,
+				   size_t length, bool protocol_aware,
+				   const net_packet_offload *offload)
+{
+	struct tx_packet *packet = malloc(sizeof(*packet) + length);
+
+	if (packet) {
+		*packet = (struct tx_packet) {
+			.length = length, .protocol = protocol,
+			.protocol_aware = protocol_aware,
+			.offload = offload ? *offload : (net_packet_offload) { 0 },
+		};
+		memcpy(packet->data, data, length);
+	}
+	return packet;
+}
+
+static int queue_fast(net_device *dev, uint16_t protocol, const void *data,
+		      size_t length, bool protocol_aware,
+		      const net_packet_offload *offload, uint64_t generation)
+{
+	struct tx_packet *packet = NULL;
+	size_t charge = sizeof(*packet) + length;
+	uint64_t deadline = 0;
+	uintn_t flags;
+	int status, error = 0;
+	bool retry;
+
+	status = netdev_xmit_queued(dev, protocol, data, length, protocol_aware, offload);
+	if (status < 0)
+		status = -status;
+	retry = status == EAGAIN || status == ENOSPC;
+	if (retry)
+		packet = queue_copy(protocol, data, length, protocol_aware, offload);
+	flags = spinlock_lock_irqsave(&dev->lock);
+	if (retry)
+		error = !packet ? ENOMEM : dev->tx_blocked ? EBUSY : 0;
+	if (retry && !error) {
+		/* Producers may have appended behind the borrowed active frame. */
+		packet->node.next = dev->tx_pending.head;
+		if (dev->tx_pending.head)
+			dev->tx_pending.head->prev = &packet->node;
+		else
+			dev->tx_pending.tail = &packet->node;
+		dev->tx_pending.head = &packet->node;
+		dev->tx_pending.count++;
+		deadline = queue_retry_locked(dev, generation);
+	} else {
+		dev->tx_pending_packets--;
+		dev->tx_pending_bytes -= charge;
+		if (status && !retry)
+			dev->stats.tx_dropped++;
+	}
+	spinlock_unlock_irqrestore(&dev->lock, flags);
+	if (retry && !error)
+		queue_finish(dev, deadline, true, generation);
+	else {
+		free(packet);
+		queue_run(dev);
+	}
+	return error ? SETERR(error) : 0;
+}
+
 static int queue_submit(net_device *dev, uint16_t protocol, const void *data,
 			size_t length, bool protocol_aware,
 			const net_packet_offload *offload)
@@ -261,6 +338,8 @@ static int queue_submit(net_device *dev, uint16_t protocol, const void *data,
 	size_t charge;
 	uintn_t tx_flags, flags;
 	bool run = false, cancelled = false;
+	bool fast;
+	uint64_t generation;
 	int status;
 
 	if (!dev || !data || !length)
@@ -303,20 +382,26 @@ static int queue_submit(net_device *dev, uint16_t protocol, const void *data,
 		netdev_put(dev);
 		return SETERR(status);
 	}
+	fast = !dev->tx_pending_packets && !dev->tx_queue_running && !dev->tx_stopped;
+	generation = dev->tx_wake_generation;
+	if (fast) {
+		uintn_t schedule_flags = spinlock_lock_irqsave(&schedule_lock);
+
+		cancelled = schedule_remove_locked(dev);
+		spinlock_unlock_irqrestore(&schedule_lock, schedule_flags);
+		dev->tx_queue_running = true;
+	}
 	dev->tx_pending_packets++;
 	dev->tx_pending_bytes += charge;
 	dev->tx_active++;
 	spinlock_unlock_irqrestore(&dev->lock, flags);
 	spinlock_unlock_irqrestore(&dev->tx_lock, tx_flags);
-	packet = malloc(charge);
-	if (packet) {
-		*packet = (struct tx_packet) {
-			.length = length, .protocol = protocol,
-			.protocol_aware = protocol_aware,
-			.offload = offload ? *offload : (net_packet_offload) { 0 },
-		};
-		memcpy(packet->data, data, length);
-	}
+	if (cancelled)
+		netdev_put(dev);
+	if (fast)
+		return queue_fast(dev, protocol, data, length, protocol_aware, offload,
+				  generation);
+	packet = queue_copy(protocol, data, length, protocol_aware, offload);
 	tx_flags = spinlock_lock_irqsave(&dev->tx_lock);
 	flags = spinlock_lock_irqsave(&dev->lock);
 	status = !packet ? ENOMEM : dev->tx_blocked ? EBUSY : 0;
