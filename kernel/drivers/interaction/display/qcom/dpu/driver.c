@@ -176,37 +176,65 @@ static uint64_t dpu_get_vsync_rate(qcom_dpu*dpu){
 	return 0;
 }
 
-int qcom_dpu_configure_output_mode(qcom_dpu*dpu,device*dev,display_encoder*encoder,bool video){
-	display_pipeline*pipeline;
-	qcom_dpu_pipe*pipe=NULL;
-	uint64_t vsync_rate=0;
+int qcom_dpu_configure_output_mode(qcom_dpu *dpu, device *dev, display_encoder *encoder,
+				   bool video)
+{
+	display_pipeline *pipeline;
+	qcom_dpu_pipe *pipe = NULL;
+	uint64_t vsync_rate = 0;
+	uint8_t source = 0;
 	uintn_t flags;
-	int r=0;
-	if(unlikely(!dpu||!dev||!encoder))return EINVAL;
-	if(!video){
-		if(dpu->variant->core_major>=5U)return ENOTSUP;
-		vsync_rate=dpu->vsync_rate?:dpu_get_vsync_rate(dpu);
-		if(!vsync_rate)return errno?:EPROBE_DEFER;
+	int r = 0;
+
+	if (!dpu || !dev || !encoder)
+		return EINVAL;
+	if (!video) {
+		r = dpu_parse_te_source(dpu, dev, &source);
+		if (r)
+			return r;
+		vsync_rate = dpu->vsync_rate ?: dpu_get_vsync_rate(dpu);
+		if (!vsync_rate)
+			return errno ?: EPROBE_DEFER;
 	}
-	if(unlikely(!(pipeline=qcom_mdss_pipeline(dpu->mdss))))return EINVAL;
-	flags=spinlock_lock_irqsave(&pipeline->lock);
-	for(unsigned i=0;i<dpu->variant->pipe_count;i++)
-		if(dpu->pipes[i].bound&&!dpu->pipes[i].split_owner&&dpu->pipes[i].output_dev==dev&&dpu->pipes[i].encoder==encoder){
-			pipe=&dpu->pipes[i];
-			break;
-		}
-	if(!pipe)r=ENOENT;
-	else if(pipe->video_mode!=video&&(pipe->mode_on||(pipe->split_peer&&pipe->split_peer->mode_on)))r=EBUSY;
-	else{
-		pipe->video_mode=video;
-		pipe->dsc_video=video;
-		if(pipe->split_peer){
-			pipe->split_peer->video_mode=video;
-			pipe->split_peer->dsc_video=video;
-		}
-		if(!video)dpu->vsync_rate=vsync_rate;
+	pipeline = qcom_mdss_pipeline(dpu->mdss);
+	if (!pipeline)
+		return EINVAL;
+	flags = spinlock_lock_irqsave(&pipeline->lock);
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		if (!dpu->pipes[i].bound || dpu->pipes[i].split_owner ||
+		    dpu->pipes[i].output_dev != dev || dpu->pipes[i].encoder != encoder)
+			continue;
+		pipe = &dpu->pipes[i];
+		break;
 	}
-	spinlock_unlock_irqrestore(&pipeline->lock,flags);
+	if (!pipe) {
+		r = ENOENT;
+		goto out;
+	}
+	if ((pipe->video_mode != video || (!video && pipe->te_source != source)) &&
+	    (pipe->mode_on || (pipe->split_peer && pipe->split_peer->mode_on))) {
+		r = EBUSY;
+		goto out;
+	}
+	if (!video) {
+		r = dpu_command_supported(pipe, source);
+		if (!r && pipe->split_peer && !pipe->single_intf_split)
+			r = dpu_command_supported(pipe->split_peer, source);
+		if (r)
+			goto out;
+	}
+	pipe->video_mode = video;
+	pipe->dsc_video = video;
+	pipe->te_source = source;
+	if (pipe->split_peer) {
+		pipe->split_peer->video_mode = video;
+		pipe->split_peer->dsc_video = video;
+		pipe->split_peer->te_source = source;
+	}
+	if (!video)
+		dpu->vsync_rate = vsync_rate;
+out:
+	spinlock_unlock_irqrestore(&pipeline->lock, flags);
 	return r;
 }
 

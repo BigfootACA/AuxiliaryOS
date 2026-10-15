@@ -3,5 +3,7 @@ target-kernel-drivers-interaction-display-qcom-dpu += $(target-kernel-drivers-in
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/core.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/pipeline.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/scanout.c.o
+target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/interrupts.c.o
+target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/tearcheck.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/driver.c.o
 $(O)/kernel/drivers/interaction/display/qcom/dpu/builtin.a: $(target-kernel-drivers-interaction-display-qcom-dpu)

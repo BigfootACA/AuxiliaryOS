@@ -24,6 +24,32 @@ enum dpu_sspp_id{
 	DPU_SSPP_DMA3,
 };
 
+enum dpu_irq_bank {
+	DPU_IRQ_NONE,
+	DPU_IRQ_TOP0,
+	DPU_IRQ_TOP2,
+	DPU_IRQ_INTF1_TE,
+	DPU_IRQ_INTF2_TE,
+	DPU_IRQ_BANK_COUNT,
+};
+
+struct dpu_irq {
+	uint8_t bank;
+	uint8_t bit;
+};
+
+struct dpu_irq_regs {
+	uint32_t enable;
+	uint32_t status;
+	uint32_t clear;
+};
+
+enum dpu_te_location {
+	DPU_TE_NONE,
+	DPU_TE_PINGPONG,
+	DPU_TE_INTF,
+};
+
 typedef struct qcom_dpu_variant{
 	const char*name;
 	uint32_t ctl[QCOM_DPU_MAX_PIPES];
@@ -35,6 +61,14 @@ typedef struct qcom_dpu_variant{
 	uint8_t sspp_id[QCOM_DPU_MAX_PIPES];
 	uint8_t intf_type[9];
 	const uint8_t *pingpong_ids;
+	const struct dpu_irq_regs *irq_banks;
+	const struct dpu_irq *pingpong_done;
+	const struct dpu_irq *pingpong_rdptr;
+	const struct dpu_irq *intf_vsync;
+	const struct dpu_irq *intf_rdptr;
+	enum dpu_te_location te_location;
+	uint16_t te_sources;
+	uint32_t te_timer_rate;
 	const uint8_t *intf_ports;
 	uint32_t dsc_base;
 	uint32_t dsc_stride;
@@ -46,6 +80,7 @@ typedef struct qcom_dpu_variant{
 	uint32_t maximum_offset;
 	bool split_display;
 	bool dsc_native_42x;
+	bool dsc_wide_bus;
 }qcom_dpu_variant;
 
 #endif

@@ -154,6 +154,19 @@
 #define INTF_PANEL_FORMAT           0x090U
 #define INTF_FRAME_LINE_COUNT_EN    0x0a8U
 #define INTF_MUX                    0x25cU
+#define INTF_WD_TIMER_CTL            0x230U
+#define INTF_WD_TIMER_CTL2           0x234U
+#define INTF_WD_TIMER_LOAD           0x238U
+#define INTF_TE_SOURCE              0x280U
+#define INTF_TE_ENABLE              0x284U
+#define INTF_TE_SYNC_CONFIG         0x288U
+#define INTF_TE_SYNC_HEIGHT         0x28cU
+#define INTF_TE_WRCOUNT             0x290U
+#define INTF_TE_INIT                0x294U
+#define INTF_TE_THRESHOLD           0x29cU
+#define INTF_TE_START               0x2a0U
+#define INTF_TE_RDPTR               0x2a4U
+#define INTF_TE_AUTOREFRESH         0x2b4U
 #define INTF_CFG_ACTIVE_H_EN        BIT(29)
 #define INTF_CFG_ACTIVE_V_EN        BIT(30)
 #define INTF_CFG2_DATA_HCTL_EN      BIT(4)
@@ -193,6 +206,7 @@ typedef struct qcom_dpu_pipe{
 	uint64_t frame_events;
 	uint64_t frame_start[2];
 	unsigned int frame_required;
+	uint8_t te_source;
 	display_dsc_config dsc;
 	unsigned intf_id;
 	qcom_dpu_intf_type intf_type;
@@ -262,5 +276,18 @@ extern unsigned dpu_vsync_bit(unsigned intf);
 extern bool dpu_irq_handler(unsigned irq,void*arg);
 extern int dpu_scanout_stage(qcom_dpu_pipe *pipe, const display_layer_view *layer);
 extern int dpu_scanout_release(qcom_dpu_pipe *pipe);
+extern const struct dpu_irq_regs *dpu_irq_bank(qcom_dpu *dpu, unsigned int bank);
+extern bool dpu_irq_valid(qcom_dpu *dpu, struct dpu_irq irq);
+extern struct dpu_irq dpu_frame_irq(qcom_dpu_pipe *pipe);
+extern struct dpu_irq dpu_vblank_irq(qcom_dpu_pipe *pipe);
+extern int dpu_irq_collect(qcom_dpu_pipe *pipe, bool frame_only,
+			   uint32_t masks[DPU_IRQ_BANK_COUNT]);
+extern void dpu_irq_clear(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT]);
+extern void dpu_irq_update(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT], bool enable);
+extern int dpu_parse_te_source(qcom_dpu *dpu, device *output, uint8_t *source);
+extern int dpu_command_supported(qcom_dpu_pipe *pipe, uint8_t source);
+extern int dpu_te_check(qcom_dpu_pipe *pipe, const display_timing *mode);
+extern int dpu_te_configure(qcom_dpu_pipe *pipe, const display_timing *mode);
+extern void dpu_te_disable(qcom_dpu_pipe *pipe);
 
 #endif
