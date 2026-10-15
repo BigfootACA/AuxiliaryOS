@@ -24,33 +24,13 @@
 #include<kernel/connections/gpio.h>
 #include<kernel/power/regulator.h>
 
-typedef struct nt36532 nt36532;
-
-typedef struct nt36532_desc{
-	const char*name;
-	uint8_t esd_threshold;
-	int(*vendor_init)(nt36532*ctx);
-	bool framerate_regs_swapped;
-}nt36532_desc;
+#include "nt36532-private.h"
 
 typedef struct nt36532_mode{
 	display_timing timing;
 	uint8_t fps_b2;
 	uint8_t fps_b3;
 }nt36532_mode;
-
-struct nt36532{
-	device*dev;
-	const nt36532_desc*desc;
-	display_panel panel;
-	display_mipi_dsi_device dsi[2];
-	display_dsc_config dsc;
-	uint8_t pps[128];
-	regulator*vddi;
-	gpio_desc*reset_gpio;
-	bool reset_requested;
-	bool vddi_enabled;
-};
 
 static int nt36532_write_both(nt36532*ctx,const uint8_t*data,size_t length){
 	int r;
@@ -218,22 +198,45 @@ static int nt36532_reset(nt36532*ctx){
 	return 0;
 }
 
-static int nt36532_prepare(display_panel*panel){
-	nt36532*ctx=panel?panel->private:NULL;
+static int nt36532_power_down(nt36532 *ctx)
+{
 	int r;
-	if(unlikely(!ctx))return EINVAL;
-	if((r=regulator_enable(ctx->vddi))!=0)return r;
-	ctx->vddi_enabled=true;
-	if((r=nt36532_reset(ctx))!=0)goto fail;
-	if((r=nt36532_init_sequence(ctx))!=0)goto fail;
-	if((r=NT36532_CMD(ctx,MIPI_DCS_EXIT_SLEEP_MODE))!=0)goto fail;
-	msleep(120);
-	return 0;
-fail:
-	(void)gpiod_set_value(ctx->reset_gpio,true);
-	(void)regulator_disable(ctx->vddi);
-	ctx->vddi_enabled=false;
+
+	if (!ctx->vddi_enabled)
+		return 0;
+	r = gpiod_set_value(ctx->reset_gpio, true);
+	if (r)
+		return r;
+	r = regulator_disable(ctx->vddi);
+	if (!r)
+		ctx->vddi_enabled = false;
 	return r;
+}
+
+static int nt36532_prepare(display_panel *panel)
+{
+	nt36532 *ctx = panel ? panel->private : NULL;
+	int r, cleanup;
+
+	if (unlikely(!ctx))
+		return EINVAL;
+	if (ctx->vddi_enabled)
+		return EBUSY;
+	r = regulator_enable(ctx->vddi);
+	if (r)
+		return r;
+	ctx->vddi_enabled = true;
+	r = nt36532_reset(ctx);
+	if (!r)
+		r = nt36532_init_sequence(ctx);
+	if (!r)
+		r = NT36532_CMD(ctx, MIPI_DCS_EXIT_SLEEP_MODE);
+	if (!r) {
+		msleep(120);
+		return 0;
+	}
+	cleanup = nt36532_power_down(ctx);
+	return cleanup ? cleanup : r;
 }
 
 static int nt36532_enable(display_panel*panel){
@@ -256,18 +259,18 @@ static int nt36532_disable(display_panel*panel){
 	return r;
 }
 
-static int nt36532_unprepare(display_panel*panel){
-	nt36532*ctx=panel?panel->private:NULL;
-	int first=0,r;
-	if(unlikely(!ctx))return EINVAL;
-	if((r=NT36532_CMD(ctx,MIPI_DCS_ENTER_SLEEP_MODE))!=0)first=r;
+static int nt36532_unprepare(display_panel *panel)
+{
+	nt36532 *ctx = panel ? panel->private : NULL;
+
+	if (unlikely(!ctx))
+		return EINVAL;
+	if (!ctx->vddi_enabled)
+		return 0;
+	/* Reset and power removal complete teardown even if sleep is rejected. */
+	(void)NT36532_CMD(ctx, MIPI_DCS_ENTER_SLEEP_MODE);
 	msleep(100);
-	if((r=gpiod_set_value(ctx->reset_gpio,true))!=0&&!first)first=r;
-	if(ctx->vddi_enabled){
-		if((r=regulator_disable(ctx->vddi))!=0&&!first)first=r;
-		else if(!r)ctx->vddi_enabled=false;
-	}
-	return first;
+	return nt36532_power_down(ctx);
 }
 
 static int nt36532_get_modes(display_panel*panel,display_timing*timings,size_t capacity){
@@ -278,7 +281,7 @@ static int nt36532_get_modes(display_panel*panel,display_timing*timings,size_t c
 	return (int)capacity;
 }
 
-static const display_panel_ops nt36532_panel_ops={
+const display_panel_ops nt36532_panel_ops = {
 	.prepare=nt36532_prepare,
 	.enable=nt36532_enable,
 	.disable=nt36532_disable,
@@ -286,7 +289,7 @@ static const display_panel_ops nt36532_panel_ops={
 	.get_modes=nt36532_get_modes,
 };
 
-static const nt36532_desc nt36532_boe_desc={
+const nt36532_desc nt36532_boe_desc = {
 	.name="BOE",
 	.esd_threshold=0x20,
 	.vendor_init=nt36532_boe_vendor_init,
@@ -386,12 +389,11 @@ static int nt36532_release(nt36532*ctx){
 	if(ctx->panel.registered){
 		if((r=display_panel_unregister(&ctx->panel))!=0)return r;
 	}
+	r = nt36532_power_down(ctx);
+	if (r)
+		return r;
 	for(unsigned i=ARRAY_SIZE(ctx->dsi);i;i--)
 		if(ctx->dsi[i-1U].host)display_mipi_dsi_detach(&ctx->dsi[i-1U]);
-	if(ctx->vddi_enabled){
-		if((r=regulator_disable(ctx->vddi))!=0)return r;
-		ctx->vddi_enabled=false;
-	}
 	if(ctx->reset_gpio){
 		if(ctx->reset_requested)gpiod_free(ctx->reset_gpio);
 		gpiod_put(ctx->reset_gpio);
@@ -467,8 +469,12 @@ static int nt36532_remove(device*dev){
 	nt36532*ctx=dev?dev->data:NULL;
 	int r;
 	if(unlikely(!ctx))return EINVAL;
-	if(ctx->panel.enabled&&(r=display_panel_disable(&ctx->panel))!=0)return r;
-	if(ctx->panel.prepared&&(r=display_panel_unprepare(&ctx->panel))!=0)return r;
+	r = display_panel_disable(&ctx->panel);
+	if (r)
+		return r;
+	r = display_panel_unprepare(&ctx->panel);
+	if (r)
+		return r;
 	return nt36532_release(ctx);
 }
 

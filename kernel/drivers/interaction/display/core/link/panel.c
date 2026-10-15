@@ -82,6 +82,7 @@ int display_panel_register(display_panel*panel){
 	mutex_init(&panel->lock,"display-panel");
 	panel->backlight=backlight;
 	panel->followers=NULL,panel->timing_valid=false;
+	panel->cleanup_pending = 0;
 	panel->next=panels,panels=panel,panel->registered=true;
 	spinlock_unlock(&panel_registry_lock);
 	display_panel_attach_pending(panel);
@@ -93,7 +94,7 @@ int display_panel_unregister(display_panel*panel){
 	int r;
 	if(unlikely(!panel))RET(EINVAL);
 	CHKRET(mutex_lock(&panel->lock));
-	if(panel->prepared||panel->enabled||panel->followers){
+	if (panel->prepared || panel->enabled || panel->cleanup_pending || panel->followers) {
 		mutex_unlock(&panel->lock);
 		RET(EBUSY);
 	}
@@ -110,100 +111,137 @@ int display_panel_unregister(display_panel*panel){
 	return r;
 }
 
-int display_panel_prepare(display_panel*panel){
-	display_panel_follower*follower;
-	int r=0,rollback=0;
-	if(unlikely(!panel))RET(EINVAL);
+static int display_panel_unprepare_locked(display_panel *panel)
+{
+	int r;
+
+	panel->cleanup_pending |= DISPLAY_PANEL_CLEANUP_PREPARE;
+	for (display_panel_follower *f = panel->followers; f; f = f->next) {
+		if (!f->active)
+			continue;
+		r = f->ops && f->ops->panel_unpreparing ? f->ops->panel_unpreparing(f) : 0;
+		if (r)
+			return r;
+		f->active = false;
+	}
+	r = panel->ops->unprepare ? panel->ops->unprepare(panel) : 0;
+	if (!r) {
+		panel->prepared = false;
+		panel->cleanup_pending &= ~DISPLAY_PANEL_CLEANUP_PREPARE;
+	}
+	return r;
+}
+
+int display_panel_prepare(display_panel *panel)
+{
+	int r = 0, cleanup;
+
+	if (unlikely(!panel))
+		return EINVAL;
 	CHKRET(mutex_lock(&panel->lock));
-	if(!panel->registered)r=ENODEV;
-	else if(!panel->prepared){
-		if(panel->ops->prepare)r=panel->ops->prepare(panel);
-		if(!r)for(follower=panel->followers;follower;follower=follower->next){
-			if(follower->active)continue;
-			if(follower->ops&&follower->ops->panel_prepared)
-				r=follower->ops->panel_prepared(follower);
-			if(r)break;
-			follower->active=true;
-		}
-		if(r){
-			for(follower=panel->followers;follower;follower=follower->next)
-				if(follower->active){
-					int stop;
-					if(follower->ops&&follower->ops->panel_unpreparing)
-						stop=follower->ops->panel_unpreparing(follower);
-					else stop=0;
-					if(!stop)follower->active=false;
-					else if(!rollback)rollback=stop;
-				}
-			if(panel->ops->unprepare){
-				int stop=panel->ops->unprepare(panel);
-				if(stop&&!rollback)rollback=stop;
+	if (!panel->registered)
+		r = ENODEV;
+	else if (panel->cleanup_pending)
+		r = EBUSY;
+	else if (!panel->prepared) {
+		panel->cleanup_pending |= DISPLAY_PANEL_CLEANUP_PREPARE;
+		r = panel->ops->prepare ? panel->ops->prepare(panel) : 0;
+		if (!r)
+			for (display_panel_follower *f = panel->followers; f; f = f->next) {
+				if (f->active)
+					continue;
+				f->active = true;
+				r = f->ops && f->ops->panel_prepared ?
+					f->ops->panel_prepared(f) : 0;
+				if (r)
+					break;
 			}
-			if(rollback)r=rollback;
-		}else panel->prepared=true;
-	}
-	mutex_unlock(&panel->lock);
-	return r;
-}
-
-int display_panel_enable(display_panel*panel){
-	int r=0;
-	if(unlikely(!panel))RET(EINVAL);
-	CHKRET(mutex_lock(&panel->lock));
-	if(!panel->registered||!panel->prepared)r=EINVAL;
-	else if(!panel->enabled){
-		if(panel->ops->enable)r=panel->ops->enable(panel);
-		if(!r&&panel->backlight&&(r=backlight_enable(panel->backlight))!=0)
-			if(panel->ops->disable)(void)panel->ops->disable(panel);
-		if(!r)panel->enabled=true;
-	}
-	mutex_unlock(&panel->lock);
-	return r;
-}
-
-int display_panel_disable(display_panel*panel){
-	int r=0;
-	if(unlikely(!panel))RET(EINVAL);
-	CHKRET(mutex_lock(&panel->lock));
-	if(panel->enabled){
-		if(panel->backlight&&(r=backlight_disable(panel->backlight))!=0)goto out;
-		if(panel->ops->disable)r=panel->ops->disable(panel);
-		if(!r)panel->enabled=false;
-		else if(panel->backlight)(void)backlight_enable(panel->backlight);
-	}
-out:
-	mutex_unlock(&panel->lock);
-	return r;
-}
-
-int display_panel_unprepare(display_panel*panel){
-	display_panel_follower*follower;
-	int r=0,rollback=0;
-	if(unlikely(!panel))RET(EINVAL);
-	CHKRET(mutex_lock(&panel->lock));
-	if(panel->enabled)r=EBUSY;
-	else if(panel->prepared){
-		for(follower=panel->followers;follower;follower=follower->next){
-			if(!follower->active)continue;
-			if(follower->ops&&follower->ops->panel_unpreparing)
-				r=follower->ops->panel_unpreparing(follower);
-			if(r)break;
-			follower->active=false;
+		if (r) {
+			cleanup = display_panel_unprepare_locked(panel);
+			if (cleanup)
+				r = cleanup;
+		} else {
+			panel->prepared = true;
+			panel->cleanup_pending &= ~DISPLAY_PANEL_CLEANUP_PREPARE;
 		}
-		if(!r&&panel->ops->unprepare)r=panel->ops->unprepare(panel);
-		if(r){
-			for(follower=panel->followers;follower;follower=follower->next)
-				if(!follower->active){
-					int start;
-					if(follower->ops&&follower->ops->panel_prepared)
-						start=follower->ops->panel_prepared(follower);
-					else start=0;
-					if(!start)follower->active=true;
-					else if(!rollback)rollback=start;
-				}
-			if(rollback)r=rollback;
-		}else panel->prepared=false;
 	}
+	mutex_unlock(&panel->lock);
+	return r;
+}
+
+static int display_panel_disable_locked(display_panel *panel)
+{
+	int r;
+
+	panel->cleanup_pending |= DISPLAY_PANEL_CLEANUP_ENABLE;
+	if (panel->backlight) {
+		r = backlight_disable(panel->backlight);
+		if (r)
+			return r;
+	}
+	r = panel->ops->disable ? panel->ops->disable(panel) : 0;
+	if (!r) {
+		panel->enabled = false;
+		panel->cleanup_pending &= ~DISPLAY_PANEL_CLEANUP_ENABLE;
+	}
+	return r;
+}
+
+int display_panel_enable(display_panel *panel)
+{
+	int r = 0, cleanup;
+
+	if (unlikely(!panel))
+		return EINVAL;
+	CHKRET(mutex_lock(&panel->lock));
+	if (!panel->registered)
+		r = EINVAL;
+	else if (panel->cleanup_pending)
+		r = EBUSY;
+	else if (!panel->prepared)
+		r = EINVAL;
+	else if (!panel->enabled) {
+		panel->cleanup_pending |= DISPLAY_PANEL_CLEANUP_ENABLE;
+		r = panel->ops->enable ? panel->ops->enable(panel) : 0;
+		if (!r && panel->backlight)
+			r = backlight_enable(panel->backlight);
+		if (r) {
+			cleanup = display_panel_disable_locked(panel);
+			if (cleanup)
+				r = cleanup;
+		} else {
+			panel->enabled = true;
+			panel->cleanup_pending &= ~DISPLAY_PANEL_CLEANUP_ENABLE;
+		}
+	}
+	mutex_unlock(&panel->lock);
+	return r;
+}
+
+int display_panel_disable(display_panel *panel)
+{
+	int r = 0;
+
+	if (unlikely(!panel))
+		return EINVAL;
+	CHKRET(mutex_lock(&panel->lock));
+	if (panel->enabled || (panel->cleanup_pending & DISPLAY_PANEL_CLEANUP_ENABLE))
+		r = display_panel_disable_locked(panel);
+	mutex_unlock(&panel->lock);
+	return r;
+}
+
+int display_panel_unprepare(display_panel *panel)
+{
+	int r = 0;
+
+	if (unlikely(!panel))
+		return EINVAL;
+	CHKRET(mutex_lock(&panel->lock));
+	if (panel->enabled || (panel->cleanup_pending & DISPLAY_PANEL_CLEANUP_ENABLE))
+		r = EBUSY;
+	else if (panel->prepared || (panel->cleanup_pending & DISPLAY_PANEL_CLEANUP_PREPARE))
+		r = display_panel_unprepare_locked(panel);
 	mutex_unlock(&panel->lock);
 	return r;
 }
@@ -222,7 +260,8 @@ int display_panel_set_timing(display_panel*panel,const display_timing*timing){
 	if(unlikely(!panel||!timing||!timing->clock_khz||!timing->hdisplay||!timing->vdisplay))return EINVAL;
 	CHKRET(mutex_lock(&panel->lock));
 	if(!panel->registered)r=ENODEV;
-	else if(panel->prepared||panel->enabled)r=EBUSY;
+	else if (panel->prepared || panel->enabled || panel->cleanup_pending)
+		r = EBUSY;
 	else panel->timing=*timing,panel->timing_valid=true;
 	mutex_unlock(&panel->lock);
 	return r;

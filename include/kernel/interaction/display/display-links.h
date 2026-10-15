@@ -168,6 +168,9 @@ struct display_panel_follower{
 	void*private;
 };
 
+#define DISPLAY_PANEL_CLEANUP_PREPARE BIT(0)
+#define DISPLAY_PANEL_CLEANUP_ENABLE BIT(1)
+
 struct display_panel{
 	device*dev;
 	const display_panel_ops*ops;
@@ -176,6 +179,8 @@ struct display_panel{
 	display_panel_follower*followers;
 	display_timing timing;
 	mutex lock;
+	/* Unfinished teardown stages, including partially failed activation. */
+	unsigned int cleanup_pending;
 	bool registered;
 	bool prepared;
 	bool enabled;
