@@ -209,7 +209,7 @@ int vgic_cpu_access(arm_vgic*gic,vgic_cpu*cpu,unsigned offset,uint64_t*value,boo
 			if(!write)*value=vgic_pick(gic,cpu,offset==VGIC_CPU_ALIAS_HIGHEST_PENDING);
 			break;
 		case VGIC_CPU_ACTIVE_PRIORITIES:if(write)cpu->apr[0]=(uint32_t)*value;else *value=cpu->apr[0]|cpu->apr[1];break;
-		case VGIC_CPU_IIDR:if(!write)*value=VGIC_IIDR;break;
+		case VGIC_CPU_IIDR:if(!write)*value=user?VGIC_CPU_IIDR_KVM_VALUE:VGIC_CPU_IIDR_VALUE;break;
 		default:if(!write)*value=0;break;
 	}
 	return 0;

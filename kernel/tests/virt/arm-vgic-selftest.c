@@ -134,6 +134,9 @@ static void v2_tests(void){
 	address=CPU_BASE;
 	arm_vgic_region(gic,ARM_VGIC_CPU_REGION,&address,true);
 	check(!arm_vgic_initialize(gic),"initialize GICv2");
+	check((bus(gic,0,CPU_BASE+0xfc,0,4,false)&0xff0fff)==0x02043b,"Linux recognizes the GICv2 CPU interface architecture");
+	uint32_t identity=0;
+	check(!arm_vgic_register(gic,0,ARM_VGIC_CPU_INTERFACE,0xfc,&identity,false)&&identity==0x04b2043b,"KVM migration retains its CPU product encoding");
 	bus(gic,0,DIST,1,4,true);
 	for(unsigned cpu=0;cpu<2;cpu++){
 		bus(gic,cpu,CPU_BASE,1,4,true);
