@@ -24,7 +24,8 @@ static int add(acpi_description_builder*builder,acpi_object_description object){
 	return acpi_description_add(builder,&object,&token);
 }
 
-static acpi_description_builder*fixture(bool version3){
+static acpi_description_builder *fixture(bool version3, bool msi_frame)
+{
 	const acpi_description_context context={.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=7,.major=6,.minor=6};
 	acpi_description_builder*builder=acpi_description_create(&context);
 	if(!builder)return NULL;
@@ -56,9 +57,17 @@ static acpi_description_builder*fixture(bool version3){
 		.kind=ACPI_OBJECT_PCI_WINDOW,.pci_window={.parent=root,.type=ACPI_PCI_IO,.bus=0,.cpu=0x3eff0000,.size=0x10000},
 	});
 	if(!error)error=add(builder,(acpi_object_description){.kind=ACPI_OBJECT_PCI_ROUTE,.pci_route={.parent=root,.slot=1,.pin=0,.gsi=35}});
-	if(!error&&!version3)error=add(builder,(acpi_object_description){
-		.kind=ACPI_OBJECT_GIC_MSI,.gic_msi={.base=0x8020000,.size=0x1000,.first=80,.count=64},
-	});
+	if (!error && msi_frame)
+		error = add(builder, (acpi_object_description) {
+			.kind = ACPI_OBJECT_GIC_MSI,
+			.uid = 80,
+			.gic_msi = {
+				.base = 0x8020000,
+				.size = 0x1000,
+				.first = 80,
+				.count = 64,
+			},
+		});
 	if(!error)error=acpi_description_seal(builder);
 	if(error){
 		acpi_description_destroy(builder);
@@ -97,8 +106,10 @@ static void*find_table(acpi_region*regions,const char signature[4]){
 	return NULL;
 }
 
-static void generated_tests(bool version3){
-	acpi_description_builder*builder=fixture(version3);
+static void generated_tests(bool version3, bool msi_frame)
+{
+	acpi_description_builder *builder = fixture(version3, msi_frame);
+
 	check(builder!=NULL,"assemble a sealed typed ARM platform fixture");
 	if(!builder)return;
 	acpi_snapshot*snapshot=acpi_arm_generate(builder);
@@ -135,11 +146,24 @@ static void generated_tests(bool version3){
 			acpi_arm_gicc*cpu=(void*)record;
 			check(cpu->uid==cpus&&cpu->mpidr==cpus&&cpu->flags==(cpus?8U:1U),"MADT preserves CPU UID, MPIDR and enabled/online-capable state");
 			cpus++;
-		}else if(record[0]==ACPI_MADT_MSI_FRAME)msi++;
-		else if(record[0]==ACPI_MADT_GICR)redists++;
+		} else if (record[0] == ACPI_MADT_MSI_FRAME) {
+			acpi_arm_msi_frame *frame = (void *)record;
+
+			check(frame->length == sizeof(*frame) &&
+			      frame->id == 80 && frame->base == 0x8020000,
+			      "MADT retains MSI frame identity and doorbell base");
+			check(frame->flags == 1 && frame->first == 80 &&
+			      frame->count == 64,
+			      "MADT overrides MSI_TYPER with the declared SPI range");
+			msi++;
+		} else if (record[0] == ACPI_MADT_GICR) {
+			redists++;
+		}
 		at+=record[1];
 	}
-	check(cpus==2&&msi==(version3?0U:1U)&&redists==(version3?1U:0U),"emit the selected GIC's CPU, MSI or redistributor records");
+	check(cpus == 2 && msi == (msi_frame ? 1U : 0U) &&
+	      redists == (version3 ? 1U : 0U),
+	      "emit the selected GIC's CPU, MSI and redistributor records");
 	acpi_header*dsdt=find_table(regions,"DSDT");
 	check(dsdt&&dsdt->length>sizeof(*dsdt),"build a structured CPU/UART/PCI namespace");
 	if(dsdt&&!version3)acpi_test_export_aml(dsdt,dsdt->length);
@@ -163,8 +187,9 @@ static void parser_tests(void){
 
 static int acpi_arm_selftest(void){
 	passed=failed=0;
-	generated_tests(false);
-	generated_tests(true);
+	generated_tests(false, true);
+	generated_tests(true, false);
+	generated_tests(true, true);
 	parser_tests();
 	log_info("ARM ACPI self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

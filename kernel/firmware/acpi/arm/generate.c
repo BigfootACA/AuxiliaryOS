@@ -19,7 +19,6 @@ static int discover(acpi_arm_generation*generation){
 		}
 	}
 	if(!generation->gic||!generation->timer||!generation->firmware||!generation->cpus)return ENODEV;
-	if(generation->gic->gic.version!=ACPI_GIC_V2&&generation->msi_frames)return EINVAL;
 	return 0;
 }
 
