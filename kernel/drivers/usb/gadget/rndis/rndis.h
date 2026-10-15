@@ -31,6 +31,7 @@ struct rndis_state {
 	usb_function *function;
 	net_device *netdev;
 	spinlock lock;
+	mutex io_lock;
 	struct rndis_protocol protocol;
 	usb_request *notify_request;
 	usb_request *out_request;

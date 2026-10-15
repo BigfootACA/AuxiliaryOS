@@ -86,6 +86,20 @@ static void adb_queue_prepared_tx(adb_state *state)
 	complete(&state->rx_ready);
 }
 
+static bool adb_write_cancelled(adb_state *state, uint32_t command,
+				uint32_t local, uint32_t remote)
+{
+	if (command != ADB_COMMAND_WRTE)
+		return false;
+	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
+		adb_session *s = &state->sessions[i];
+
+		if (s->active && s->local_id == local && s->remote_id == remote)
+			return s->stopped;
+	}
+	return true;
+}
+
 int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 		      uint32_t arg1, const void *payload, size_t payload_length)
 {
@@ -98,7 +112,8 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 		return EINVAL;
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	while (state->tx_count >= ADB_TX_QUEUE_DEPTH && state->configured &&
-	       !state->transport_error) {
+	       !state->transport_error &&
+	       !adb_write_cancelled(state, command, arg0, arg1)) {
 		int r = wait_queue_wait_guarded_irqsave(
 			&state->changed, &state->tx_lock, &flags);
 		if (r) {
@@ -106,7 +121,8 @@ int adb_queue_message(adb_state *state, uint32_t command, uint32_t arg0,
 			return r;
 		}
 	}
-	if (!state->configured || state->transport_error) {
+	if (!state->configured || state->transport_error ||
+	    adb_write_cancelled(state, command, arg0, arg1)) {
 		spinlock_unlock_irqrestore(&state->tx_lock, flags);
 		return ESHUTDOWN;
 	}
@@ -257,7 +273,9 @@ static int adb_disable(adb_state *state)
 	int first = 0, r;
 	if (unlikely(!state))
 		return EINVAL;
+	flags = spinlock_lock_irqsave(&state->tx_lock);
 	state->configured = false;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	r = usb_ep_disable(state->function->endpoints[1]);
 	if (r)
 		first = r;

@@ -137,7 +137,7 @@ static int rndis_net_mtu(net_device *dev, uint32_t mtu)
 	return mtu >= 68 && mtu <= 1500 ? 0 : EINVAL;
 }
 
-static int rndis_xmit(net_device *dev, const void *frame, size_t length)
+static int rndis_xmit_locked(net_device *dev, const void *frame, size_t length)
 {
 	struct rndis_state *state = rndis_net_state(dev);
 	uintn_t flags = spinlock_lock_irqsave(&state->lock);
@@ -185,6 +185,19 @@ static int rndis_xmit(net_device *dev, const void *frame, size_t length)
 		state->tx_busy = false;
 		spinlock_unlock_irqrestore(&state->lock, flags);
 	}
+	return r;
+}
+
+static int rndis_xmit(net_device *dev, const void *frame, size_t length)
+{
+	struct rndis_state *state = rndis_net_state(dev);
+	int r;
+
+	/* Completion callbacks may transmit while endpoint disable drains them. */
+	if (mutex_trylock(&state->io_lock))
+		return EBUSY;
+	r = rndis_xmit_locked(dev, frame, length);
+	mutex_unlock(&state->io_lock);
 	return r;
 }
 
@@ -249,7 +262,7 @@ static int rndis_setup(usb_function *function, const usb_ctrlrequest *request)
 	return usb_composite_ep0_queue(function, state->response, used, NULL, NULL);
 }
 
-static int rndis_disable(struct rndis_state *state)
+static int rndis_disable_locked(struct rndis_state *state)
 {
 	uintn_t flags = spinlock_lock_irqsave(&state->lock);
 	int first = 0, r;
@@ -271,6 +284,17 @@ static int rndis_disable(struct rndis_state *state)
 	state->notifications = 0;
 	spinlock_unlock_irqrestore(&state->lock, flags);
 	return 0;
+}
+
+static int rndis_disable(struct rndis_state *state)
+{
+	int r = mutex_lock_uninterruptible(&state->io_lock);
+
+	if (r)
+		return r;
+	r = rndis_disable_locked(state);
+	mutex_unlock(&state->io_lock);
+	return r;
 }
 
 static int rndis_configure(usb_function *function, uint8_t configuration)
@@ -332,6 +356,7 @@ static int rndis_bind(usb_function *function)
 		return ENOMEM;
 	state->function = function;
 	spinlock_init(&state->lock);
+	mutex_init(&state->io_lock, "rndis-io");
 	memcpy(state->protocol.host_mac, host, sizeof(host));
 	state->notification[0] = 1;
 	state->notify_request = usb_ep_alloc_request(function->endpoints[0]);
