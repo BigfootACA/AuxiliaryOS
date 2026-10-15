@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <libfdt.h>
 #include <kernel/core/kernel.h>
 #include <kernel/core/log.h>
 #include <kernel/tests/selftest.h>
