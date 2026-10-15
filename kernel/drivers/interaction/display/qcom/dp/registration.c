@@ -55,9 +55,17 @@ static int dp_release(qcom_dp*dp){
 		dp->irq_registered=false;
 	}
 	if(dp->aux_enabled)qcom_dp_aux_set_enabled(dp,false);
-	if(dp->phy_initialized){
-		phy_exit(dp->dp_phy);
-		dp->phy_initialized=false;
+	if (dp->phy_powered) {
+		r = phy_power_off_checked(dp->dp_phy);
+		if (r)
+			return r;
+		dp->phy_powered = false;
+	}
+	if (dp->phy_initialized) {
+		r = phy_exit_checked(dp->dp_phy);
+		if (r)
+			return r;
+		dp->phy_initialized = false;
 	}
 	if(dp->dp_phy){
 		phy_put(dp->dp_phy);

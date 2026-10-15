@@ -25,6 +25,8 @@ bool qcom_dp_events_connected(qcom_dp *dp)
 {
 	display_dp_event_snapshot state;
 
+	if (__atomic_load_n(&dp->events_quiescing, __ATOMIC_ACQUIRE))
+		return false;
 	if (!dp->virtual_hpd)
 		return dp->connected;
 	dp_event_snapshot(dp, &state);
@@ -66,22 +68,22 @@ static int dp_event_connector(qcom_dp *dp, of_node *connector)
 	return ELOOP;
 }
 
-static int dp_event_update_link(void *private)
+static int dp_event_release_link(void *private)
 {
 	qcom_dp *dp = private;
-	display_timing *modes;
-	const display_timing *current;
-	unsigned int i;
-	int error, count;
+	int error;
 
-	/* The generic output has stopped DPU scanout and retired its old DMA. */
 	qcom_dp_mainlink_disable(dp);
 	if (dp->phy_powered) {
-		phy_power_off(dp->dp_phy);
+		error = phy_power_off_checked(dp->dp_phy);
+		if (error)
+			return error;
 		dp->phy_powered = false;
 	}
 	if (dp->phy_initialized) {
-		phy_exit(dp->dp_phy);
+		error = phy_exit_checked(dp->dp_phy);
+		if (error)
+			return error;
 		dp->phy_initialized = false;
 	}
 	if (dp->mst_only) {
@@ -96,6 +98,20 @@ static int dp_event_update_link(void *private)
 	dp->trained = false;
 	dp->sink.configured = false;
 	dp->link_probed = false;
+	return 0;
+}
+
+static int dp_event_update_link(void *private)
+{
+	qcom_dp *dp = private;
+	display_timing *modes;
+	const display_timing *current;
+	unsigned int i;
+	int error, count;
+
+	error = dp_event_release_link(dp);
+	if (error)
+		return error;
 	if (!dp->connected)
 		return 0;
 	error = phy_init(dp->dp_phy);
@@ -156,6 +172,21 @@ static int dp_event_worker(void *private)
 			!!(physical & DP_HPD_IRQ);
 		dp->event_generation = state.link_generation;
 		dp->event_irq_sequence = state.irq_sequence;
+		if (dp->virtual_hpd && state.preparing) {
+			if (state.lease_id == dp->event_lease_id)
+				continue;
+			dp->event_lease_id = state.lease_id;
+			error = display_output_quiesce_checked(&dp->output);
+			if (!error)
+				error = display_output_update_link(&dp->output,
+							 dp_event_release_link, dp);
+			if (error)
+				dev_warn(dp->dev, "DP lease drain failed: %s", strerror(error));
+			error = display_dp_events_ack(dp->events, state.lease_id, error);
+			if (error && error != ESTALE && error != ENODEV)
+				dev_warn(dp->dev, "DP lease ACK failed: %s", strerror(error));
+			continue;
+		}
 		if (!changed && irq && dp->mst.enabled) {
 			error = display_dp_mst_poll(&dp->mst, &changed);
 			if (error)
@@ -202,7 +233,9 @@ int qcom_dp_events_init(qcom_dp *dp)
 	dp->event_physical = 0;
 	dp->event_generation = 0;
 	dp->event_irq_sequence = 0;
+	dp->event_lease_id = 0;
 	dp->events_stopping = false;
+	dp->events_quiescing = false;
 	dp->virtual_hpd = false;
 	dp->physical_lanes = dp->source_lanes;
 	dp->events_initialized = true;
@@ -257,11 +290,22 @@ int qcom_dp_events_stop(qcom_dp *dp)
 
 	if (!dp->events_initialized)
 		return 0;
-	__atomic_store_n(&dp->events_stopping, true, __ATOMIC_RELEASE);
-	if (dp->events) {
-		display_dp_events_unsubscribe(dp->events);
-		dp->events = NULL;
+	__atomic_store_n(&dp->events_quiescing, true, __ATOMIC_RELEASE);
+	if (dp->output_initialized) {
+		error = display_output_quiesce_checked(&dp->output);
+		if (!error)
+			error = display_output_update_link(&dp->output,
+							 dp_event_release_link, dp);
+	} else if (dp->phy_initialized || dp->phy_powered) {
+		error = dp_event_release_link(dp);
+	} else {
+		error = 0;
 	}
+	if (error) {
+		__atomic_store_n(&dp->events_quiescing, false, __ATOMIC_RELEASE);
+		return error;
+	}
+	__atomic_store_n(&dp->events_stopping, true, __ATOMIC_RELEASE);
 	complete_all(&dp->event_ready);
 	if (dp->event_worker) {
 		do {
@@ -270,6 +314,10 @@ int qcom_dp_events_stop(qcom_dp *dp)
 		if (error)
 			return error;
 		dp->event_worker = NULL;
+	}
+	if (dp->events) {
+		display_dp_events_unsubscribe(dp->events);
+		dp->events = NULL;
 	}
 	dp->virtual_hpd = false;
 	dp->events_initialized = false;

@@ -280,9 +280,11 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 	int r;
 	dp->selected_rate_khz=rate_khz;
 	dp->selected_lanes=lanes;
-	if(dp->phy_powered){
-		phy_power_off(dp->dp_phy);
-		dp->phy_powered=false;
+	if (dp->phy_powered) {
+		r = phy_power_off_checked(dp->dp_phy);
+		if (r)
+			return r;
+		dp->phy_powered = false;
 	}
 	if((r=dp_set_controller_clocks(dp,rate_khz))!=0)return r;
 	if((r=phy_configure(dp->dp_phy,&options))!=0)return r;
@@ -298,9 +300,12 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 	return 0;
 fail:
 	qcom_dp_mainlink_disable(dp);
-	if(dp->phy_powered){
-		phy_power_off(dp->dp_phy);
-		dp->phy_powered=false;
+	if (dp->phy_powered) {
+		int cleanup = phy_power_off_checked(dp->dp_phy);
+
+		if (cleanup)
+			return cleanup;
+		dp->phy_powered = false;
 	}
 	dp->trained=false;
 	dp->sink.configured=false;

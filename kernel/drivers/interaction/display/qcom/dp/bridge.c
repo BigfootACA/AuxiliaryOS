@@ -148,8 +148,11 @@ void qcom_dp_bridge_post_disable(display_bridge*bridge){
 		(void)qcom_dp_dpcd_write_byte(dp, DP_DPCD_SET_POWER, DP_SET_POWER_D3);
 	/* Keep AUX reachable until the retained MST branch ownership is released. */
 	if (dp->phy_powered && (!dp->mst_only || !dp->mst.enabled)) {
-		phy_power_off(dp->dp_phy);
-		dp->phy_powered=false;
+		r = phy_power_off_checked(dp->dp_phy);
+		if (r)
+			dev_warn(dp->dev, "DP PHY power off failed: %s", strerror(r));
+		else
+			dp->phy_powered = false;
 	}
 	dp->trained=false;
 	dp->sink.configured=false;

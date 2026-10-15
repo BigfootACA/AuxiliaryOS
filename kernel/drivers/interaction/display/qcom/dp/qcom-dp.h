@@ -267,10 +267,12 @@ typedef struct qcom_dp{
 	task *event_worker;
 	uint64_t event_generation;
 	uint64_t event_irq_sequence;
+	uint64_t event_lease_id;
 	unsigned int event_physical;
 	unsigned int physical_lanes;
 	bool events_initialized;
 	bool events_stopping;
+	bool events_quiescing;
 	bool virtual_hpd;
 }qcom_dp;
 
