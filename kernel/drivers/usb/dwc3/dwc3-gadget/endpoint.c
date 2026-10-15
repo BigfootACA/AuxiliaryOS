@@ -90,7 +90,8 @@ complete:
 		}
 	}
 out:
-	if(opcode==DWC3_DEPCMD_ENDTRANSFER&&!dwc3_classic(g))usleep(1000);
+	if (opcode == DWC3_DEPCMD_ENDTRANSFER)
+		usleep(1000);
 	if(saved_phy){
 		value=dwc3_readl(g,DWC3_GUSB2PHYCFG(0));
 		dwc3_writel(g,DWC3_GUSB2PHYCFG(0),value|saved_phy);

@@ -2,6 +2,7 @@
 
 #include<stdlib.h>
 #include<string.h>
+#include <kernel/time/timer.h>
 #include"usb-selftest-private.h"
 #include"../../../drivers/usb/dwc3/dwc3-gadget/gadget-controller.h"
 
@@ -80,15 +81,24 @@ void test_dwc3_reset_setup_transfer(void){
 	      gadget->pending_test_mode_valid && gadget->pending_test_mode == USB_TEST_J &&
 	      !(dwc3_readl(gadget, DWC3_DCTL) & DWC3_DCTL_TSTCTRL_MASK),
 	      "USB test mode still waits for its status stage");
-	gadget->eps[2].gadget = gadget;
-	gadget->eps[2].physical = 2;
-	gadget->eps[2].resource_index = 7;
-	gadget->eps[2].transfer_started = true;
-	check(!dwc3_end_transfer_locked(&gadget->eps[2], true) &&
-	      !gadget->eps[2].transfer_started && !gadget->eps[2].resource_index &&
-	      !(dwc3_readl(gadget, DWC3_DEPCMD(2)) & DWC3_DEPCMD_CMDIOC) &&
-	      (dwc3_readl(gadget, DWC3_DEPCMD(2)) & DWC3_DEPCMD_HIPRI_FORCERM),
-	      "retire DWC3 transfers synchronously before callback resource reuse");
+	for (unsigned int family = 0; family < 2; family++) {
+		uint64_t started, elapsed;
+		int status;
+
+		gadget->snpsid = family ? 0x55330000 : 0x33310000;
+		gadget->eps[2].gadget = gadget;
+		gadget->eps[2].physical = 2;
+		gadget->eps[2].resource_index = 7;
+		gadget->eps[2].transfer_started = true;
+		started = timer_read_tick();
+		status = dwc3_end_transfer_locked(&gadget->eps[2], true);
+		elapsed = timer_read_tick() - started;
+		check(!status && !gadget->eps[2].transfer_started &&
+		      !gadget->eps[2].resource_index && elapsed >= timer_read_freq() / 1000 &&
+		      !(dwc3_readl(gadget, DWC3_DEPCMD(2)) & DWC3_DEPCMD_CMDIOC) &&
+		      (dwc3_readl(gadget, DWC3_DEPCMD(2)) & DWC3_DEPCMD_HIPRI_FORCERM),
+		      "settle synchronous DWC3 and DWC31 End Transfer before resource reuse");
+	}
 	free(gadget);
 	free(registers);
 }
