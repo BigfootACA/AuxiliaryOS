@@ -160,107 +160,162 @@ static void dpu_modern_dsc_selftest(uint8_t *registers, int *passed, int *failed
 	free(dpu);
 }
 
-static int qcom_dpu_command_selftest(void){
-	static const display_timing mode={
-		.clock_khz=245822,
-		.hdisplay=1440,
-		.hsync_start=1540,
-		.hsync_end=1556,
-		.htotal=1588,
-		.vdisplay=2560,
-		.vsync_start=2570,
-		.vsync_end=2572,
-		.vtotal=2580,
-		.flags=DISPLAY_TIMING_NHSYNC|DISPLAY_TIMING_NVSYNC,
+static int qcom_dpu_command_selftest(void)
+{
+	static const display_timing mode = {
+		.clock_khz = 245822,
+		.hdisplay = 1440,
+		.hsync_start = 1540,
+		.hsync_end = 1556,
+		.htotal = 1588,
+		.vdisplay = 2560,
+		.vsync_start = 2570,
+		.vsync_end = 2572,
+		.vtotal = 2580,
+		.flags = DISPLAY_TIMING_NHSYNC | DISPLAY_TIMING_NVSYNC,
 	};
-	qcom_dpu dpu={0};
-	qcom_dpu_pipe*pipe=&dpu.pipes[0];
-	qcom_dpu_pipe*peer=&dpu.pipes[1];
-	uint8_t*registers=zalloc(DPU_TEST_REG_SIZE);
-	int passed=0;
-	int failed=0;
+	qcom_dpu *dpu = zalloc(sizeof(*dpu));
+	qcom_dpu_pipe *pipe, *peer;
+	uint8_t *registers = zalloc(DPU_TEST_REG_SIZE);
+	int passed = 0;
+	int failed = 0;
 	int r;
-	if(unlikely(!registers))return ENOMEM;
+	if (!dpu || !registers) {
+		free(dpu);
+		free(registers);
+		return ENOMEM;
+	}
+	pipe = &dpu->pipes[0];
+	peer = &dpu->pipes[1];
 	dpu_graph_selftest(&passed, &failed);
-	dpu.base=registers;
-	dpu.variant=&dpu_command_test_variant;
-	dpu.vsync_rate=19200000U;
-	pipe->dpu=&dpu;
-	peer->dpu=&dpu;
-	pipe->bound=true;
-	pipe->intf_id=2;
-	pipe->intf_type=QCOM_DPU_INTF_DSI;
-	pipe->crtc.private=pipe;
-	pipe->video_mode=false;
-	r=dpu_crtc_ops.atomic_enable(&pipe->crtc,&mode);
-	dpu_selftest_check(r==0,"enable SDM845 command-mode CRTC",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x1000+CTL_TOP)==0x20030U,"select command mode on DSI interface 2",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x6b000+INTF_TIMING_ENGINE_EN)==0,"leave video timing engine disabled",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_TEAR_CHECK_EN)==1,"enable pingpong tear check",&passed,&failed);
+	dpu->base = registers;
+	dpu->variant = &dpu_command_test_variant;
+	dpu->vsync_rate = 19200000U;
+	pipe->dpu = dpu;
+	peer->dpu = dpu;
+	pipe->bound = true;
+	pipe->intf_id = 2;
+	pipe->intf_type = QCOM_DPU_INTF_DSI;
+	pipe->crtc.private = pipe;
+	pipe->video_mode = false;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	dpu_selftest_check(r == 0, "enable SDM845 command-mode CRTC", &passed,
+			   &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x1000 + CTL_TOP) == 0x20030U,
+			   "select command mode on DSI interface 2", &passed,
+			   &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x6b000 + INTF_TIMING_ENGINE_EN) == 0,
+			   "leave video timing engine disabled", &passed,
+			   &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_TEAR_CHECK_EN) == 1,
+			   "enable pingpong tear check", &passed, &failed);
 	dpu_selftest_check(
-		dpu_read(&dpu,0x70000+PP_SYNC_CONFIG_VSYNC)==(PP_VSYNC_COUNTER_EN|PP_VSYNC_EXTERNAL_TE|124U),
-		"program 19.2-MHz external-TE counter",
-		&passed,
-		&failed
-	);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_SYNC_CONFIG_HEIGHT)==0xfff0U,"program tear-check height",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_VSYNC_INIT_VAL)==2560U,"program tear-check initial line",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_RD_PTR_IRQ)==2561U,"program read-pointer IRQ line",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_START_POS)==2560U,"program command start line",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_SYNC_THRESH)==0x00040004U,"program tear-check thresholds",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_SYNC_WRCOUNT)==2565U,"program tear-check write count",&passed,&failed);
-	dpu_selftest_check((dpu_read(&dpu,DPU_TOP_INTR_EN)&BIT(12))!=0,"select pingpong read-pointer vblank IRQ",&passed,&failed);
+		dpu_read(dpu, 0x70000 + PP_SYNC_CONFIG_VSYNC) ==
+			(PP_VSYNC_COUNTER_EN | PP_VSYNC_EXTERNAL_TE | 124U),
+		"program 19.2-MHz external-TE counter", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_SYNC_CONFIG_HEIGHT) ==
+				   0xfff0U,
+			   "program tear-check height", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_VSYNC_INIT_VAL) == 2560U,
+			   "program tear-check initial line", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_RD_PTR_IRQ) == 2561U,
+			   "program read-pointer IRQ line", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_START_POS) == 2560U,
+			   "program command start line", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_SYNC_THRESH) ==
+				   0x00040004U,
+			   "program tear-check thresholds", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_SYNC_WRCOUNT) == 2565U,
+			   "program tear-check write count", &passed, &failed);
+	dpu_selftest_check((dpu_read(dpu, DPU_TOP_INTR_EN) & BIT(12)) != 0,
+			   "select pingpong read-pointer vblank IRQ", &passed,
+			   &failed);
 	dpu_crtc_ops.atomic_disable(&pipe->crtc);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_TEAR_CHECK_EN)==0,"disable command tear check",&passed,&failed);
-	memzero(registers,DPU_TEST_REG_SIZE);
-	pipe->video_mode=true;
-	r=dpu_crtc_ops.atomic_enable(&pipe->crtc,&mode);
-	dpu_selftest_check(r==0,"enable SDM845 video-mode CRTC",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x1000+CTL_TOP)==0x30U,"select video mode on DSI interface 2",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x6b000+INTF_TIMING_ENGINE_EN)==1,"enable video timing engine",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_TEAR_CHECK_EN)==0,"leave tear check disabled in video mode",&passed,&failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_TEAR_CHECK_EN) == 0,
+			   "disable command tear check", &passed, &failed);
+	memzero(registers, DPU_TEST_REG_SIZE);
+	pipe->video_mode = true;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	dpu_selftest_check(r == 0, "enable SDM845 video-mode CRTC", &passed,
+			   &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x1000 + CTL_TOP) == 0x30U,
+			   "select video mode on DSI interface 2", &passed,
+			   &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x6b000 + INTF_TIMING_ENGINE_EN) == 1,
+			   "enable video timing engine", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_TEAR_CHECK_EN) == 0,
+			   "leave tear check disabled in video mode", &passed,
+			   &failed);
 	dpu_crtc_ops.atomic_disable(&pipe->crtc);
-	memzero(registers,DPU_TEST_REG_SIZE);
-	pipe->video_mode=false;
-	peer->video_mode=false;
-	pipe->split_peer=peer;
-	peer->split_owner=pipe;
-	pipe->single_intf_split=true;
-	peer->single_intf_split=true;
-	peer->bound=true;
-	peer->intf_id=2;
-	peer->intf_type=QCOM_DPU_INTF_DSI;
-	pipe->dsc=dpu_command_test_dsc;
-	peer->dsc=dpu_command_test_dsc;
-	pipe->dsc_configured=true;
-	peer->dsc_configured=true;
-	r=dpu_crtc_ops.atomic_enable(&pipe->crtc,&mode);
-	dpu_selftest_check(r==0,"enable SDM845 dual-pipe DSC-merge command mode",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x80000)==(DSC_MODE_SPLIT_PANEL|DSC_MODE_MULTIPLEX),"configure DSC0 merge mode",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x80400)==(DSC_MODE_SPLIT_PANEL|DSC_MODE_MULTIPLEX),"configure DSC1 merge mode",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_DSC_MODE)==1,"route pingpong 0 through DSC0",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,0x70800+PP_DSC_MODE)==1,"route pingpong 1 through DSC1",&passed,&failed);
-	dpu_selftest_check((dpu_read(&dpu,0x70000+PP_DCE_DATA_OUT_SWAP)&BIT(18))!=0,"enable pingpong 0 DSC endian routing",&passed,&failed);
-	dpu_selftest_check((dpu_read(&dpu,0x70800+PP_DCE_DATA_OUT_SWAP)&BIT(18))!=0,"enable pingpong 1 DSC endian routing",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,DPU_TOP_SPLIT_ENABLE)==1,"enable pingpong split routing",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,DPU_TOP_SPLIT_LOWER_CTRL)==DPU_TOP_SPLIT_FREE_RUN,"enable command split lower path",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,DPU_TOP_SPLIT_UPPER_CTRL)==DPU_TOP_SPLIT_FREE_RUN,"enable command split upper path",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,DPU_TOP_PPB0_CONFIG)==(DPU_TOP_PPB_SPLIT_ENABLE|(3U<<20)),"route PPB0 to DSI interface 2",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,DPU_TOP_PPB0_CTL)==DPU_TOP_PPB_HORZ_SPLIT,"enable PPB0 horizontal split",&passed,&failed);
-	dpu_crtc_ops.atomic_disable(&pipe->crtc);
-	dpu_selftest_check(dpu_read(&dpu,0x70000+PP_DSC_MODE)==0&&dpu_read(&dpu,0x70800+PP_DSC_MODE)==0,"disable both DSC pingpong routes",&passed,&failed);
+	memzero(registers, DPU_TEST_REG_SIZE);
+	pipe->video_mode = false;
+	peer->video_mode = false;
+	pipe->split_peer = peer;
+	peer->split_owner = pipe;
+	pipe->single_intf_split = true;
+	peer->single_intf_split = true;
+	peer->bound = true;
+	peer->intf_id = 2;
+	peer->intf_type = QCOM_DPU_INTF_DSI;
+	pipe->dsc = dpu_command_test_dsc;
+	peer->dsc = dpu_command_test_dsc;
+	pipe->dsc_configured = true;
+	peer->dsc_configured = true;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	dpu_selftest_check(r == 0,
+			   "enable SDM845 dual-pipe DSC-merge command mode",
+			   &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x80000) ==
+				   (DSC_MODE_SPLIT_PANEL | DSC_MODE_MULTIPLEX),
+			   "configure DSC0 merge mode", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x80400) ==
+				   (DSC_MODE_SPLIT_PANEL | DSC_MODE_MULTIPLEX),
+			   "configure DSC1 merge mode", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_DSC_MODE) == 1,
+			   "route pingpong 0 through DSC0", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, 0x70800 + PP_DSC_MODE) == 1,
+			   "route pingpong 1 through DSC1", &passed, &failed);
 	dpu_selftest_check(
-		!(dpu_read(&dpu,0x70000+PP_DCE_DATA_OUT_SWAP)&BIT(18))&&!(dpu_read(&dpu,0x70800+PP_DCE_DATA_OUT_SWAP)&BIT(18)),
-		"disable both DSC endian routes",
-		&passed,
-		&failed
-	);
-	dpu_selftest_check(dpu_read(&dpu,DPU_TOP_SPLIT_ENABLE)==0,"disable pingpong split routing",&passed,&failed);
-	dpu_selftest_check(dpu_read(&dpu,DPU_TOP_PPB0_CONFIG)==0&&dpu_read(&dpu,DPU_TOP_PPB0_CTL)==0,"disable PPB0 split routing",&passed,&failed);
+		(dpu_read(dpu, 0x70000 + PP_DCE_DATA_OUT_SWAP) & BIT(18)) != 0,
+		"enable pingpong 0 DSC endian routing", &passed, &failed);
+	dpu_selftest_check(
+		(dpu_read(dpu, 0x70800 + PP_DCE_DATA_OUT_SWAP) & BIT(18)) != 0,
+		"enable pingpong 1 DSC endian routing", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) == 1,
+			   "enable pingpong split routing", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_LOWER_CTRL) ==
+				   DPU_TOP_SPLIT_FREE_RUN,
+			   "enable command split lower path", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_UPPER_CTRL) ==
+				   DPU_TOP_SPLIT_FREE_RUN,
+			   "enable command split upper path", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_PPB0_CONFIG) ==
+				   (DPU_TOP_PPB_SPLIT_ENABLE | (3U << 20)),
+			   "route PPB0 to DSI interface 2", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_PPB0_CTL) ==
+				   DPU_TOP_PPB_HORZ_SPLIT,
+			   "enable PPB0 horizontal split", &passed, &failed);
+	dpu_crtc_ops.atomic_disable(&pipe->crtc);
+	dpu_selftest_check(dpu_read(dpu, 0x70000 + PP_DSC_MODE) == 0 &&
+				   dpu_read(dpu, 0x70800 + PP_DSC_MODE) == 0,
+			   "disable both DSC pingpong routes", &passed,
+			   &failed);
+	dpu_selftest_check(
+		!(dpu_read(dpu, 0x70000 + PP_DCE_DATA_OUT_SWAP) & BIT(18)) &&
+			!(dpu_read(dpu, 0x70800 + PP_DCE_DATA_OUT_SWAP) &
+			  BIT(18)),
+		"disable both DSC endian routes", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) == 0,
+			   "disable pingpong split routing", &passed, &failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_PPB0_CONFIG) == 0 &&
+				   dpu_read(dpu, DPU_TOP_PPB0_CTL) == 0,
+			   "disable PPB0 split routing", &passed, &failed);
 	dpu_modern_dsc_selftest(registers, &passed, &failed);
 	free(registers);
-	log_info("=== Qualcomm DPU self test: %d passed, %d failed ===",passed,failed);
-	return failed?EIO:0;
+	free(dpu);
+	log_info("=== Qualcomm DPU self test: %d passed, %d failed ===", passed,
+		 failed);
+	return failed ? EIO : 0;
 }
 
 REGISTER_DRIVER_SELFTEST(qcom_dpu,"qcom-dpu","Qualcomm DPU command-mode self test",qcom_dpu_command_selftest,SELFTEST_DEFAULT);
