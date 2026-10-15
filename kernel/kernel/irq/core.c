@@ -61,12 +61,26 @@ static unsigned revmap_bucket(uint64_t hwirq){
 }
 
 static bool domain_descends_from(irq_domain*domain,irq_domain*parent){
-	for(;domain;domain=domain->parent)if(domain==parent)return true;
+	for (; domain; domain = domain->parent) {
+		if (domain == parent)
+			return true;
+		if (domain->flags & IRQ_DOMAIN_CASCADE)
+			return false;
+	}
 	return false;
 }
 
 bool irq_number_valid(unsigned irq){
 	return irq<IRQ_COUNT&&irq!=IRQ_SPURIOUS;
+}
+
+bool irq_domain_admits(irq_domain *domain)
+{
+	for (; domain; domain = domain->parent)
+		if (!__atomic_load_n(&domain->registered, __ATOMIC_ACQUIRE) ||
+		    __atomic_load_n(&domain->closing, __ATOMIC_ACQUIRE))
+			return false;
+	return true;
 }
 
 /*
@@ -107,13 +121,15 @@ unsigned irq_find_mapping_hierarchy(irq_domain*root,uint64_t hwirq){
 	return leaf->irq;
 }
 
-irq_domain*irq_domain_create(
-	const char*name,void*fdt,int node,uint64_t hwirq_max,
-	irq_chip*chip,const irq_domain_ops*ops,void*host_data,
-	irq_domain*parent,unsigned flags
-){
+static irq_domain *irq_domain_create_internal(
+	const char *name, void *fdt, int node, uint64_t hwirq_max,
+	irq_chip *chip, const irq_domain_ops *ops, void *host_data,
+	irq_domain *parent, unsigned int flags, unsigned int parent_irq
+)
+{
 	irq_domain*d;
 	uintn_t state;
+	int error = 0;
 	if(unlikely(!name||!*name||!chip||!hwirq_max))EPRET(EINVAL);
 	d=zalloc(sizeof(*d));
 	if(unlikely(!d))EPRET(ENOMEM);
@@ -126,12 +142,33 @@ irq_domain*irq_domain_create(
 	d->host_data=host_data;
 	d->parent=parent;
 	d->flags=flags;
+	d->parent_irq = parent_irq;
 	state=spinlock_lock_irqsave(&irq_domain_lock);
-	for(irq_domain*i=domains;i;i=i->next)if(i->fdt==fdt&&i->node==node){
-		spinlock_unlock_irqrestore(&irq_domain_lock,state);
-		free(d);
-		EPRET(EEXIST);
+	if (flags & IRQ_DOMAIN_CASCADE) {
+		irq_data *data = irq_get_data(parent_irq);
+
+		if (!data || data->allocating || (data->flags & IRQ_DATA_HAS_CHILD) ||
+		    chip->domain)
+			error = EBUSY;
+		else
+			d->parent = data->domain;
+	} else {
+		for (irq_domain *i = domains; i; i = i->next)
+			if (!(i->flags & IRQ_DOMAIN_CASCADE) && i->fdt == fdt && i->node == node) {
+				error = EEXIST;
+				break;
+			}
 	}
+	if (!error && d->parent && !d->parent->registered)
+		error = ENOENT;
+	if (!error && d->parent && !irq_domain_admits(d->parent))
+		error = EBUSY;
+	if (error) {
+		spinlock_unlock_irqrestore(&irq_domain_lock, state);
+		free(d);
+		EPRET(error);
+	}
+	d->registered = true;
 	d->next=domains;
 	__atomic_store_n(&domains,d,__ATOMIC_RELEASE);
 	chip->domain=d;
@@ -139,12 +176,55 @@ irq_domain*irq_domain_create(
 	return d;
 }
 
+irq_domain *irq_domain_create(
+	const char *name, void *fdt, int node, uint64_t hwirq_max,
+	irq_chip *chip, const irq_domain_ops *ops, void *host_data,
+	irq_domain *parent, unsigned int flags
+)
+{
+	if (flags & IRQ_DOMAIN_CASCADE)
+		EPRET(EINVAL);
+	return irq_domain_create_internal(name, fdt, node, hwirq_max, chip,
+					ops, host_data, parent, flags, IRQ_SPURIOUS);
+}
+
+irq_domain *irq_domain_create_cascade(
+	const char *name, uint64_t hwirq_max, irq_chip *chip,
+	const irq_domain_ops *ops, void *host_data, unsigned int parent_irq
+)
+{
+	if (!irq_number_valid(parent_irq))
+		EPRET(EINVAL);
+	return irq_domain_create_internal(name, NULL, -1, hwirq_max, chip,
+					ops, host_data, NULL, IRQ_DOMAIN_CASCADE, parent_irq);
+}
+
 irq_domain*irq_domain_find(void*fdt,int node){
 	irq_domain*d;
 	uintn_t state=spinlock_lock_irqsave(&irq_domain_lock);
-	for(d=domains;d;d=d->next)if(d->fdt==fdt&&d->node==node)break;
+	for (d = domains; d; d = d->next)
+		if (!(d->flags & IRQ_DOMAIN_CASCADE) && d->fdt == fdt && d->node == node)
+			break;
 	spinlock_unlock_irqrestore(&irq_domain_lock,state);
 	return d;
+}
+
+int irq_domain_close(irq_domain *domain)
+{
+	uintn_t flags, action_flags;
+
+	if (!domain)
+		return EINVAL;
+	flags = spinlock_lock_irqsave(&irq_domain_lock);
+	if (!domain->registered) {
+		spinlock_unlock_irqrestore(&irq_domain_lock, flags);
+		return ENOENT;
+	}
+	action_flags = spinlock_lock_irqsave(&irq_action_lock);
+	__atomic_store_n(&domain->closing, true, __ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&irq_action_lock, action_flags);
+	spinlock_unlock_irqrestore(&irq_domain_lock, flags);
+	return 0;
 }
 
 irq_data*irq_get_data(unsigned irq){
@@ -169,6 +249,8 @@ int irq_domain_translate(
 	irq_domain*d,const irq_fwspec*spec,uint64_t*hwirq,irq_type*type
 ){
 	if(unlikely(!d||!spec||!hwirq||!type))RET(EINVAL);
+	if (d->flags & IRQ_DOMAIN_CASCADE)
+		RET(ENOTSUP);
 	if(unlikely(spec->fdt!=d->fdt||spec->node!=d->node))RET(ENOENT);
 	if(d->ops&&d->ops->translate)return d->ops->translate(d,spec,hwirq,type);
 	if(spec->param_count!=1)RET(EINVAL);
@@ -204,6 +286,14 @@ int irq_domain_create_mapping(
 	int r=0;
 	if(unlikely(!d||!out||hwirq>=d->hwirq_max))RET(EINVAL);
 	state=spinlock_lock_irqsave(&irq_domain_lock);
+	if (!d->registered) {
+		spinlock_unlock_irqrestore(&irq_domain_lock, state);
+		RET(ENOENT);
+	}
+	if (!irq_domain_admits(d)) {
+		spinlock_unlock_irqrestore(&irq_domain_lock, state);
+		RET(EBUSY);
+	}
 	if((existing=irq_find_mapping(d,hwirq))!=IRQ_SPURIOUS){
 		spinlock_unlock_irqrestore(&irq_domain_lock,state);
 		*out=existing;
@@ -236,11 +326,31 @@ int irq_domain_create_mapping(
 			goto unmap;
 	}
 	state = spinlock_lock_irqsave(&irq_domain_lock);
+	if (!irq_domain_admits(d)) {
+		spinlock_unlock_irqrestore(&irq_domain_lock, state);
+		r = EBUSY;
+		goto unmap;
+	}
+	if ((d->flags & IRQ_DOMAIN_CASCADE) && data->parent_data) {
+		spinlock_unlock_irqrestore(&irq_domain_lock, state);
+		r = EINVAL;
+		goto unmap;
+	}
 	if (data->parent_data && (!data->parent_data->mapped ||
 				 data->parent_data->allocating)) {
 		spinlock_unlock_irqrestore(&irq_domain_lock, state);
 		r = EBUSY;
 		goto unmap;
+	}
+	if (data->parent_data) {
+		for (irq_domain *i = domains; i; i = i->next) {
+			if ((i->flags & IRQ_DOMAIN_CASCADE) &&
+			    i->parent_irq == data->parent_data->irq) {
+				spinlock_unlock_irqrestore(&irq_domain_lock, state);
+				r = EBUSY;
+				goto unmap;
+			}
+		}
 	}
 	if(data->parent_data)data->parent_data->flags|=IRQ_DATA_HAS_CHILD;
 	data->mapped=true;
@@ -310,6 +420,12 @@ int irq_domain_dispose_mapping_checked(
 	if(data->allocating){
 		spinlock_unlock_irqrestore(&irq_domain_lock,state);
 		RET(EBUSY);
+	}
+	for (irq_domain *i = domains; i; i = i->next) {
+		if ((i->flags & IRQ_DOMAIN_CASCADE) && i->parent_irq == irq) {
+			spinlock_unlock_irqrestore(&irq_domain_lock, state);
+			RET(EBUSY);
+		}
 	}
 	for(unsigned i=0;i<IRQ_COUNT;i++){
 		bool active=irqs[i].data.mapped||irqs[i].data.allocating;
@@ -409,6 +525,7 @@ int irq_domain_remove(irq_domain*d){
 	for(cur=domains;cur;prev=cur,cur=cur->next)if(cur==d){
 		if(prev)prev->next=cur->next;
 		else domains=cur->next;
+		__atomic_store_n(&d->registered, false, __ATOMIC_RELEASE);
 		if(d->chip&&d->chip->domain==d)d->chip->domain=NULL;
 		spinlock_unlock_irqrestore(&irq_domain_lock,state);
 		/* Readers in hard-IRQ context are lockless; reclaim needs RCU. */
@@ -493,10 +610,13 @@ int irq_register(unsigned irq,irq_handler fn,void*arg,const char*name){
 	uintn_t flags;
 	if(unlikely(!irq_number_valid(irq)||!fn))RET(EINVAL);
 	if(unlikely(!irq_is_ready()))RET(ENODEV);
-	if(unlikely(!irqs[irq].data.mapped||irqs[irq].data.allocating))RET(ENXIO);
+	if (unlikely(!irqs[irq].data.mapped || irqs[irq].data.allocating ||
+		     !irq_domain_admits(irqs[irq].data.domain)))
+		RET(ENXIO);
 	flags=spinlock_lock_irqsave(&irq_action_lock);
 	irq_reap_actions_locked();
-	if(unlikely(!irqs[irq].data.mapped||irqs[irq].data.allocating)){
+	if (unlikely(!irqs[irq].data.mapped || irqs[irq].data.allocating ||
+		     !irq_domain_admits(irqs[irq].data.domain))) {
 		spinlock_unlock_irqrestore(&irq_action_lock,flags);
 		RET(ENXIO);
 	}

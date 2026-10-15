@@ -40,6 +40,7 @@ typedef struct irq_fwspec irq_fwspec;
 #define IRQ_DOMAIN_IDENTITY BIT(0)
 #define IRQ_DOMAIN_MSI      BIT(1)
 #define IRQ_DOMAIN_PRIMARY  BIT(2)
+#define IRQ_DOMAIN_CASCADE  BIT(3)
 #define IRQ_DATA_PER_CPU    BIT(0)
 #define IRQ_DATA_MSI        BIT(1)
 #define IRQ_DATA_HAS_CHILD  BIT(2)
@@ -124,6 +125,9 @@ struct irq_domain{
 	uint64_t hwirq_max;
 	unsigned flags;
 	unsigned map_count;
+	unsigned parent_irq;
+	bool registered;
+	bool closing;
 	const irq_domain_ops*ops;
 	irq_chip*chip;
 	void*host_data;
@@ -137,6 +141,13 @@ extern irq_domain*irq_domain_create(
 	irq_chip*chip,const irq_domain_ops*ops,void*host_data,
 	irq_domain*parent,unsigned flags
 );
+/* Explicit dispatch retains the parent mapping without a parent_data route. */
+extern irq_domain *irq_domain_create_cascade(
+	const char *name, uint64_t hwirq_max, irq_chip *chip,
+	const irq_domain_ops *ops, void *host_data, unsigned int parent_irq
+);
+/* Close mapping and action admission before provider quiescence. */
+extern int irq_domain_close(irq_domain *domain);
 extern int irq_domain_remove(irq_domain*domain);
 extern irq_domain*irq_domain_find(void*fdt,int node);
 extern unsigned irq_find_mapping(irq_domain*domain,uint64_t hwirq);

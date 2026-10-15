@@ -40,6 +40,7 @@ extern uint64_t irqs_spurious;
 extern bool spurious_reported;
 
 extern bool irq_number_valid(unsigned irq);
+extern bool irq_domain_admits(irq_domain *domain);
 extern void irq_reap_actions_locked(void);
 
 #endif

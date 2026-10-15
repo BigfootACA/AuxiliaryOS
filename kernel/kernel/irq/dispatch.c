@@ -72,6 +72,8 @@ int irq_unregister(unsigned irq){
 void irq_enable(unsigned irq){
 	irq_data*data;
 	if(unlikely(!irq_number_valid(irq)||!irq_is_ready()||!(data=irq_get_data(irq))||data->allocating))return;
+	if (!irq_domain_admits(data->domain))
+		return;
 	irqs[irq].enabled=true;
 	if(data->chip&&data->chip->enable)data->chip->enable(data);
 }
