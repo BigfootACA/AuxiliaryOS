@@ -195,25 +195,82 @@ static void display_bridge_disable(display_bridge*bridge){
 	}
 }
 
-void display_output_disable_locked(display_output*output){
-	display_bridge*bridge;
+static int display_output_stop_locked(display_output *output, bool checked)
+{
+	display_bridge *bridge;
 	bool changed;
-	if(unlikely(!output))return;
-	bridge=output->connector?output->connector->bridge:NULL;
-	changed=output->active||output->hardware_composed||
-		(output->crtc&&output->crtc->enabled)||
-		(output->encoder&&output->encoder->enabled);
-	if(output->active&&output->plane&&output->plane->ops&&output->plane->ops->disable)
-		output->plane->ops->disable(output->plane,output->crtc);
-	if(output->active)display_bridge_disable(bridge);
-	if(output->crtc&&output->crtc->enabled&&output->crtc->ops&&output->crtc->ops->atomic_disable)
-		output->crtc->ops->atomic_disable(output->crtc);
-	if(output->encoder&&output->encoder->enabled&&output->encoder->ops&&output->encoder->ops->atomic_disable)
+	int r;
+
+	if (!output)
+		return EINVAL;
+	if (checked && (!output->crtc || !output->crtc->ops ||
+	    !output->crtc->ops->atomic_disable_checked || !output->plane ||
+	    !output->plane->ops || !output->plane->ops->disable_checked))
+		return ENOTSUP;
+	bridge = output->connector ? output->connector->bridge : NULL;
+	changed = output->active || output->hardware_composed ||
+		(output->crtc && output->crtc->enabled) ||
+		(output->encoder && output->encoder->enabled);
+	if (output->crtc && output->crtc->enabled && output->crtc->ops) {
+		if (output->crtc->ops->atomic_disable_checked) {
+			r = output->crtc->ops->atomic_disable_checked(output->crtc);
+			if (r) {
+				output->stop_error = r;
+				return r;
+			}
+		} else if (output->crtc->ops->atomic_disable) {
+			output->crtc->ops->atomic_disable(output->crtc);
+		}
+	}
+	if ((output->active || output->hardware_composed) &&
+	    output->plane && output->plane->ops) {
+		if (output->plane->ops->disable_checked) {
+			r = output->plane->ops->disable_checked(output->plane, output->crtc);
+			if (r) {
+				output->stop_error = r;
+				return r;
+			}
+		} else if (output->plane->ops->disable) {
+			output->plane->ops->disable(output->plane, output->crtc);
+		}
+	}
+	if (output->active)
+		display_bridge_disable(bridge);
+	if (output->encoder && output->encoder->enabled && output->encoder->ops &&
+	    output->encoder->ops->atomic_disable)
 		output->encoder->ops->atomic_disable(output->encoder);
-	output->active=false,output->hardware_composed=false;
-	if(output->crtc)output->crtc->enabled=false;
-	if(output->encoder)output->encoder->enabled=false;
-	if(changed)output->generation++;
+	output->active = false;
+	output->hardware_composed = false;
+	output->stop_error = 0;
+	if (output->crtc)
+		output->crtc->enabled = false;
+	if (output->encoder)
+		output->encoder->enabled = false;
+	if (changed)
+		output->generation++;
+	return 0;
+}
+
+int display_output_disable_locked(display_output *output)
+{
+	return display_output_stop_locked(output, false);
+}
+
+int display_output_quiesce_checked(display_output *output)
+{
+	int r;
+
+	if (!output)
+		return EINVAL;
+	r = mutex_lock(&output->commit_lock);
+	if (r)
+		return r;
+	if (!output->registered || output->unregistering)
+		r = ENODEV;
+	else
+		r = display_output_stop_locked(output, true);
+	mutex_unlock(&output->commit_lock);
+	return r;
 }
 
 static int display_output_detect_locked(
@@ -229,8 +286,12 @@ static int display_output_detect_locked(
 		output->connector->status=detected;
 		output->generation++;
 	}
-	if(detected==DISPLAY_CONNECTOR_STATUS_DISCONNECTED)
-		display_output_disable_locked(output);
+	if (detected == DISPLAY_CONNECTOR_STATUS_DISCONNECTED) {
+		int r = display_output_disable_locked(output);
+
+		if (r)
+			return r;
+	}
 	if(status)*status=detected;
 	return 0;
 }
@@ -250,7 +311,8 @@ int display_output_disable(display_output*output){
 	if(unlikely(!output))RET(EINVAL);
 	CHKRET(mutex_lock(&output->commit_lock));
 	if(unlikely(!output->registered||output->unregistering))r=ENODEV;
-	else display_output_disable_locked(output);
+	else
+		r = display_output_disable_locked(output);
 	mutex_unlock(&output->commit_lock);
 	return r;
 }
@@ -279,8 +341,16 @@ int display_output_enable_locked(display_output*output,size_t index){
 	output->generation++;
 	return 0;
 fail_crtc:
-	if(output->crtc->ops&&output->crtc->ops->atomic_disable)
+	if (output->crtc->ops && output->crtc->ops->atomic_disable_checked) {
+		int stop = output->crtc->ops->atomic_disable_checked(output->crtc);
+
+		if (stop) {
+			output->stop_error = stop;
+			return stop;
+		}
+	} else if (output->crtc->ops && output->crtc->ops->atomic_disable) {
 		output->crtc->ops->atomic_disable(output->crtc);
+	}
 	output->crtc->enabled=false;
 fail_encoder:
 	if(output->encoder->ops&&output->encoder->ops->atomic_disable)
@@ -327,15 +397,19 @@ int display_output_set_timing(display_output*output,size_t index){
 		if(r)goto out;
 	}
 	if((r=display_output_bridge_mode_valid(bridge,mode))!=0)goto out;
-	if(output->active&&output->current_mode==index){
+	if (output->active && !output->stop_error && output->current_mode == index) {
 		r=0;
 		goto out;
 	}
 	previous=output->current_mode;
 	restore=output->active&&previous<output->mode_count;
-	if(output->active)display_output_disable_locked(output);
+	if (output->active || output->crtc->enabled || output->encoder->enabled) {
+		r = display_output_disable_locked(output);
+		if (r)
+			goto out;
+	}
 	r=display_output_enable_locked(output,index);
-	if(r&&restore){
+	if (r && restore && !output->crtc->enabled && !output->encoder->enabled) {
 		rollback=display_output_enable_locked(output,previous);
 		if(rollback)dev_error(
 			output->dev,"failed to restore display mode %zu: %s",
@@ -364,7 +438,9 @@ int display_output_update_link(display_output *output,
 		error = ENODEV;
 		goto out;
 	}
-	display_output_disable_locked(output);
+	error = display_output_disable_locked(output);
+	if (error)
+		goto out;
 	error = update(private);
 	if (error)
 		goto out;
@@ -404,6 +480,10 @@ static int display_pipeline_compose(device*dev,const display_layer_view*layers,s
 	(void)dirty;
 	if(unlikely(!output))RET(ENODEV);
 	CHKRET(mutex_lock(&output->commit_lock));
+	if (output->stop_error) {
+		r = output->stop_error;
+		goto out;
+	}
 	invalid=!output->plane||!output->active||output->current_mode>=output->mode_count;
 	if(unlikely(invalid)){
 		r=ENODEV;
@@ -443,6 +523,10 @@ static int display_pipeline_flush(device*dev,const area*dirty){
 	(void)dirty;
 	if(unlikely(!output))RET(ENODEV);
 	CHKRET(mutex_lock(&output->commit_lock));
+	if (output->stop_error) {
+		r = output->stop_error;
+		goto out;
+	}
 	scr=&output->display.screen;
 	invalid=!output->display.registered||!output->active||!output->plane||
 		!screen_check(scr)||output->current_mode>=output->mode_count;
@@ -507,6 +591,12 @@ int display_output_deinit(display_output*output){
 		mutex_unlock(&output->commit_lock);
 		return r;
 	}
+	r = display_output_disable_locked(output);
+	if (r) {
+		display_output_cancel_unregister_locked(output);
+		mutex_unlock(&output->commit_lock);
+		return r;
+	}
 	display_registered=output->display.registered;
 	mutex_unlock(&output->commit_lock);
 	if(display_registered&&(r=display_device_unregister(&output->display))!=0){
@@ -516,7 +606,6 @@ int display_output_deinit(display_output*output){
 		return r;
 	}
 	(void)mutex_lock_uninterruptible(&output->commit_lock);
-	display_output_disable_locked(output);
 	if((r=display_output_unregister_locked(output))!=0){
 		if(!display_registered)display_output_cancel_unregister_locked(output);
 		goto out;

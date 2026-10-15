@@ -256,6 +256,7 @@ struct display_output{
 	dma_addr_t scanout_dma;
 	size_t scanout_size;
 	mutex commit_lock;
+	int stop_error;
 	atomic_t references;
 	size_t index;
 	uint64_t generation;
@@ -317,7 +318,7 @@ extern display_plane*display_plane_find_crtc(
 );
 extern void display_crtc_handle_vblank(display_crtc*crtc);
 extern uint64_t display_crtc_vblank_count(const display_crtc*crtc);
-/* Retire the old scanout before changing link constraints under commit_lock. */
+/* Stop old scanout before changing link constraints under commit_lock. */
 extern int display_output_update_link(display_output *output,
 				      int (*update)(void *private), void *private);
 extern int display_bridge_attach(
@@ -349,6 +350,8 @@ extern int display_output_init(
 );
 extern int display_output_deinit(display_output*output);
 extern int display_output_disable(display_output*output);
+/* Requires checked CRTC and plane stops before releasing link resources. */
+extern int display_output_quiesce_checked(display_output *output);
 extern int display_output_set_timing(display_output*output,size_t index);
 
 #endif

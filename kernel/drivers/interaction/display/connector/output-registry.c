@@ -109,7 +109,11 @@ int display_output_unregister_locked(display_output*output){
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	for(index=0;index<pipeline->output_count&&pipeline->outputs[index]!=output;index++);
 	if(!output->registered||index==pipeline->output_count)r=ENOENT;
-	else if(output->active||output->display.registered)r=EBUSY;
+	else if (output->active || output->hardware_composed ||
+		 (output->crtc && output->crtc->enabled) ||
+		 (output->encoder && output->encoder->enabled) ||
+		 output->display.registered)
+		r = EBUSY;
 	else if(atomic_read(&output->references)!=1)r=EBUSY;
 	else{
 		connector=output->connector,encoder=output->encoder;
@@ -342,11 +346,24 @@ int display_bridge_attach_output(display_output*output,display_bridge*bridge){
 	was_active=output->active,mode=output->current_mode;
 	if(was_active&&(r=display_output_bridge_mode_valid(bridge,&output->timings[mode]))!=0)
 		goto fail_locked;
-	if(was_active)display_output_disable_locked(output);
+	if (was_active) {
+		r = display_output_disable_locked(output);
+		if (r)
+			goto fail_locked;
+	}
 	if((r=display_output_bridge_append_locked(output,bridge))!=0)goto fail_restore;
 	linked=true;
 	if((r=display_bridge_attach(output->encoder,bridge))!=0)goto fail_linked;
-	if(was_active&&(r=display_output_enable_locked(output,mode))!=0)goto fail_attached;
+	if (was_active) {
+		r = display_output_enable_locked(output, mode);
+		if (r) {
+			if (output->crtc->enabled || output->encoder->enabled) {
+				mutex_unlock(&output->commit_lock);
+				return r;
+			}
+			goto fail_attached;
+		}
+	}
 	output->generation++;
 	mutex_unlock(&output->commit_lock);
 	return 0;
@@ -382,11 +399,29 @@ int display_bridge_detach_output(display_output*output,display_bridge*bridge){
 		goto out;
 	}
 	was_active=output->active,mode=output->current_mode;
-	if(was_active)display_output_disable_locked(output);
+	if (was_active) {
+		r = display_output_disable_locked(output);
+		if (r)
+			goto out;
+	}
 	if((r=display_output_bridge_remove_locked(output,bridge,&previous,&next))!=0)goto restore_active;
-	if(was_active&&(r=display_output_enable_locked(output,mode))!=0)goto restore_bridge;
+	if (was_active) {
+		r = display_output_enable_locked(output, mode);
+		if (r) {
+			if (output->crtc->enabled || output->encoder->enabled)
+				goto out;
+			goto restore_bridge;
+		}
+	}
 	if((r=display_bridge_unregister(bridge))!=0){
-		if(was_active)display_output_disable_locked(output);
+		if (was_active) {
+			int stop = display_output_disable_locked(output);
+
+			if (stop) {
+				r = stop;
+				goto out;
+			}
+		}
 		goto restore_bridge;
 	}
 	output->generation++;

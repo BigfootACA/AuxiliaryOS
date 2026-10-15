@@ -728,6 +728,37 @@ struct link_update_test {
 	int error;
 };
 
+static unsigned int checked_stop_order;
+static int checked_crtc_error, checked_plane_error;
+
+static int crtc_disable_checked(display_crtc *crtc)
+{
+	(void)crtc;
+	checked_stop_order = 1;
+	return checked_crtc_error;
+}
+
+static int plane_disable_checked(display_plane *plane, display_crtc *crtc)
+{
+	(void)plane;
+	(void)crtc;
+	if (checked_stop_order != 1)
+		return EFAULT;
+	checked_stop_order = 2;
+	return checked_plane_error;
+}
+
+static const display_plane_ops checked_plane_ops = {
+	.commit = plane_commit,
+	.disable_checked = plane_disable_checked,
+};
+
+static const display_crtc_ops checked_crtc_ops = {
+	.atomic_enable = crtc_enable,
+	.atomic_disable_checked = crtc_disable_checked,
+	.atomic_flush = crtc_flush,
+};
+
 static int test_link_quiesced(void *private)
 {
 	struct link_update_test *test = private;
@@ -737,6 +768,47 @@ static int test_link_quiesced(void *private)
 		return EFAULT;
 	test->calls++;
 	return test->error;
+}
+
+static int test_checked_stops(display_output *output)
+{
+	struct link_update_test test = { .output = output };
+	unsigned int disables = state.bridge_disables;
+	int error = EFAULT;
+
+	if (display_output_quiesce_checked(output) != ENOTSUP || !output->active)
+		return EFAULT;
+	output->plane->ops = &checked_plane_ops;
+	output->crtc->ops = &checked_crtc_ops;
+	checked_stop_order = 0;
+	checked_crtc_error = EIO;
+	checked_plane_error = 0;
+	if (display_output_quiesce_checked(output) != EIO ||
+	    checked_stop_order != 1 || !output->active ||
+	    !output->crtc->enabled || !output->encoder->enabled)
+		goto out;
+	checked_crtc_error = 0;
+	checked_plane_error = ENOSPC;
+	if (display_output_update_link(output, test_link_quiesced, &test) != ENOSPC ||
+	    checked_stop_order != 2 || test.calls || !output->active ||
+	    display_output_set_timing(output, output->current_mode) != ENOSPC ||
+	    display_output_set_timing(output, 1) != ENOSPC ||
+	    display_output_deinit(output) != ENOSPC || !output->registered ||
+	    output->unregistering || state.bridge_disables != disables)
+		goto out;
+	checked_plane_error = 0;
+	if (display_output_quiesce_checked(output) || output->active ||
+	    output->crtc->enabled || output->encoder->enabled ||
+	    checked_stop_order != 2 || state.bridge_disables != disables + 1)
+		goto out;
+	error = 0;
+out:
+	output->plane->ops = &plane_ops;
+	output->crtc->ops = &crtc_ops;
+	checked_crtc_error = checked_plane_error = 0;
+	if (!error)
+		error = display_output_set_timing(output, 0);
+	return error;
 }
 
 static int test_link_updates(display_output *output)
@@ -857,6 +929,7 @@ static int test_mode_commit(void){
 	CHKRET(display_output_set_timing(&test_output[1],0));
 	CHKRET(test_surface_commits());
 	CHKRET(test_link_updates(&test_output[1]));
+	CHKRET(test_checked_stops(&test_output[1]));
 	CHKRET(display_output_disable(&test_output[1]));
 	CHKRET(display_output_unregister(&test_output[1]));
 	if(display_pipeline_output_count(&test_pipeline)||display_pipeline_output_generation(&test_pipeline)!=4)RET(EFAULT);
