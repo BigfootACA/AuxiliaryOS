@@ -12,6 +12,7 @@ esac
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
 KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
 KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
+BASE_INITRAMFS="${BASE_INITRAMFS:-$BUILD_DIR/initramfs.cpio}"
 EFI_EL1_SUITE="${EFI_EL1_SUITE:-core}"
 case "$EFI_EL1_SUITE" in
 	core)selector=efi-el1,efi-identity;summary='EFI EL1 self test done:';memory=256M;default_timeout=180;;
@@ -36,7 +37,7 @@ if [ "${PREBUILT:-0}" != 1 ];then
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 LDFLAGS=-flto=8 -j8 "${targets[@]}" >"$LOGDIR/build.log" 2>&1
 fi
 mkdir -p "$LOGDIR/root/efi"
-(cd "$LOGDIR/root" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+(cd "$LOGDIR/root" && cpio -idmu --quiet <"$BASE_INITRAMFS")
 for fixture in "${fixtures[@]}";do
 	cp "$BUILD_DIR/utils/efi-fixtures/$fixture.efi" "$LOGDIR/root/efi/"
 	chmod 755 "$LOGDIR/root/efi/$fixture.efi"
