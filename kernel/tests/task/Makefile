@@ -13,6 +13,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o
 ifeq ($(ARCH),arm64)
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-el1-large-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-identity-selftest.c.o
 endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-cache-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-provider-abi-selftest.c.o

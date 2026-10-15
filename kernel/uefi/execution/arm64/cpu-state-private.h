@@ -25,10 +25,18 @@
 #define EFI_ARM64_TABLE_UXN (UINT64_C(1)<<54)
 #define EFI_ARM64_TABLE_ATTR (UINT64_C(3)<<8)
 
+typedef struct efi_arm64_table_page{
+	list node;
+	uint64_t physical;
+	uint64_t*data;
+	efi_memory_region*region;
+}efi_arm64_table_page;
+
 typedef struct efi_arm64_table_chunk{
 	list node;
 	efi_memory_region*region;
 	unsigned used;
+	efi_arm64_table_page pages[EFI_ARM64_TABLE_CHUNK_PAGES];
 }efi_arm64_table_chunk;
 
 typedef struct efi_arm64_cpu_state{
@@ -41,6 +49,8 @@ typedef struct efi_arm64_cpu_state{
 	uint64_t mapping_generation;
 	uint64_t root;
 	list*chunks;
+	hashmap table_index;
+	size_t table_available;
 	mm_struct*native_mm;
 	arm64_mmu_upper_space*native_upper;
 	list*upper_pages;
@@ -52,7 +62,12 @@ typedef struct efi_arm64_cpu_state{
 	bool mmu_pending;
 }efi_arm64_cpu_state;
 
+/* Lifecycle/CPU locks serialize table ownership and index publication.
+ * Grow allocates outside domain/VMA locks; allocate/pointer use owned pages. */
 extern int efi_arm64_table_grow(efi_arm64_cpu_state*state);
+extern uint64_t efi_arm64_table_allocate(efi_arm64_cpu_state*state);
+extern uint64_t*efi_arm64_table_pointer(efi_arm64_cpu_state*state,uint64_t address);
+extern void efi_arm64_table_release(efi_arm64_cpu_state*state);
 extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
 /* The caller retains lifecycle, CPU and domain locks as in cpu_begin/end.
  * Only immutable object-owned table chunks use their retained backing;

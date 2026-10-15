@@ -23,12 +23,7 @@ static void release(efi_domain_attachment*attachment){
 	efi_arm64_upper_release_locked(state);
 	mm_unref(state->native_mm);
 	state->native_mm=NULL;
-	while(state->chunks){
-		container_val(chunk,list_first(state->chunks),efi_arm64_table_chunk,node);
-		list_obj_strip(&state->chunks,&chunk->node);
-		(void)efi_domain_release_region(state->domain,chunk->region);
-		free(chunk);
-	}
+	efi_arm64_table_release(state);
 	free(state);
 }
 

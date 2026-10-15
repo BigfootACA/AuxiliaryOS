@@ -2,124 +2,111 @@
 
 #include"cpu-state-private.h"
 
-int efi_arm64_table_grow(efi_arm64_cpu_state*state){
-	if(state->sealed)return EAGAIN;
-	efi_arm64_table_chunk*chunk=zalloc(sizeof(*chunk));
-	if(!chunk)return ENOMEM;
-	efi_status status=efi_domain_allocate_region(
-		state->domain,efi_bs_data,EFI_ARM64_TABLE_CHUNK_PAGES*PAGE_SIZE,
-		VM_READ,&chunk->region
-	);
-	if(status!=EFI_SUCCESS){
-		free(chunk);
-		return status==EFI_ABORTED?ECANCELED:ENOMEM;
-	}
-	list_obj_add(&state->chunks,&chunk->node);
-	return 0;
-}
+typedef struct identity_cursor{
+	list*next;
+	vm_area*area;
+}identity_cursor;
 
-static uint64_t*table_pointer(efi_arm64_cpu_state*state,uint64_t address){
-	for(list*l=list_first(state->chunks);l;l=list_next(l)){
-		container_val(chunk,l,efi_arm64_table_chunk,node);
-		uint64_t start=mm_pinned_phys(chunk->region->memory);
-		if(address>=start&&address-start<(uint64_t)chunk->used*PAGE_SIZE&&!(address&(PAGE_SIZE-1)))
-			return (void*)((uint8_t*)mm_pinned_data(chunk->region->memory)+address-start);
-	}
-	return NULL;
-}
-
-int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,size_t size){
-	efi_arm64_cpu_state*state=context;
-	if(!state||!data||!size)return EFAULT;
-	if(size==sizeof(uint64_t)&&!(address&(sizeof(uint64_t)-1))){
-		for(list*l=list_first(state->chunks);l;l=list_next(l)){
-			container_val(chunk,l,efi_arm64_table_chunk,node);
-			if(chunk->region->prot!=VM_READ)continue;
-			uint64_t start=mm_pinned_phys(chunk->region->memory);
-			uint64_t used=(uint64_t)chunk->used*PAGE_SIZE;
-			if(address<start||address-start>=used||size>used-(address-start))continue;
-			/* This is retained private backing, published read-only and never
-			 * owned by AllocatePages/Pool. The attachment locks serialize its
-			 * refresh and release. Read the actual descriptor on every walk. */
-			uint64_t*source=(void*)((uint8_t*)mm_pinned_data(chunk->region->memory)+address-start);
-			uint64_t descriptor=__atomic_load_n(source,__ATOMIC_ACQUIRE);
-			memcpy(data,&descriptor,sizeof(descriptor));
-			return 0;
-		}
-	}
-	return efi_arm64_physical_ops.read_authorized(context,address,data,size);
-}
-
-static uint64_t allocate_table(efi_arm64_cpu_state*state){
-	for(list*l=list_first(state->chunks);l;l=list_next(l)){
-		container_val(chunk,l,efi_arm64_table_chunk,node);
-		if(chunk->used<EFI_ARM64_TABLE_CHUNK_PAGES){
-			uint64_t address=mm_pinned_phys(chunk->region->memory)+(uint64_t)chunk->used++*PAGE_SIZE;
-			memzero(table_pointer(state,address),PAGE_SIZE);
-			return address;
-		}
-	}
-	return 0;
+static bool eligible(const vm_area*area){
+	if(area->end<=area->start||!(area->flags&VM_PINNED)||!area->pinned||!(area->prot&VM_READ)||area->offset<0)return false;
+	uint64_t physical=mm_pinned_phys(area->pinned);
+	return physical<=UINT64_MAX-(uint64_t)area->offset&&physical+(uint64_t)area->offset==area->start;
 }
 
 static uint64_t leaf_value(const vm_area*area,uint64_t address){
-	if(!area||!(area->flags&VM_PINNED)||!area->pinned||!(area->prot&VM_READ))return 0;
-	uint64_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
-	if(physical!=address)return 0;
-	uint64_t value=physical|EFI_ARM64_TABLE_VALID|EFI_ARM64_TABLE_NEXT|EFI_ARM64_TABLE_AF|EFI_ARM64_TABLE_ATTR;
+	if(!area||area->start>address)return 0;
+	uint64_t value=address|EFI_ARM64_TABLE_VALID|EFI_ARM64_TABLE_NEXT|EFI_ARM64_TABLE_AF|EFI_ARM64_TABLE_ATTR;
 	if(!(area->prot&VM_WRITE))value|=EFI_ARM64_TABLE_RO;
 	if(!(area->prot&VM_EXEC))value|=EFI_ARM64_TABLE_PXN|EFI_ARM64_TABLE_UXN;
 	return value;
 }
 
-static int refresh_existing(efi_arm64_cpu_state*state,uint64_t physical,unsigned level,uint64_t prefix,list**cursor){
-	uint64_t*table=table_pointer(state,physical);
+static vm_area*next_area(identity_cursor*cursor,uint64_t address){
+	if(cursor->area&&cursor->area->end>address)return cursor->area;
+	cursor->area=NULL;
+	while(cursor->next){
+		vm_area*area=container_of(cursor->next,vm_area,node);
+		cursor->next=list_next(cursor->next);
+		if(area->end>address&&eligible(area)){
+			cursor->area=area;
+			return area;
+		}
+	}
+	return NULL;
+}
+
+static int table_exists(efi_arm64_cpu_state*state,uint64_t address,unsigned target,bool*exists){
+	uint64_t*table=efi_arm64_table_pointer(state,state->root);
 	if(!table)return EFAULT;
-	unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(3U-level);
-	for(unsigned index=0;index<EFI_ARM64_TABLE_ENTRIES;index++){
-		uint64_t descriptor=__atomic_load_n(table+index,__ATOMIC_ACQUIRE);
-		if(!(descriptor&EFI_ARM64_TABLE_VALID))continue;
-		uint64_t address=prefix|((uint64_t)index<<shift);
-		if(level<3){
-			if(!(descriptor&EFI_ARM64_TABLE_NEXT))return EFAULT;
-			int error=refresh_existing(state,descriptor&EFI_ARM64_TABLE_ADDRESS,level+1,address,cursor);
-			if(error)return error;
-			continue;
+	*exists=false;
+	for(unsigned level=0;level<target;level++){
+		unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(3U-level);
+		unsigned index=(address>>shift)&(EFI_ARM64_TABLE_ENTRIES-1);
+		uint64_t entry=__atomic_load_n(table+index,__ATOMIC_ACQUIRE);
+		if(!(entry&EFI_ARM64_TABLE_VALID))return 0;
+		if(!(entry&EFI_ARM64_TABLE_NEXT))return EFAULT;
+		table=efi_arm64_table_pointer(state,entry&EFI_ARM64_TABLE_ADDRESS);
+		if(!table)return EFAULT;
+	}
+	*exists=true;
+	return 0;
+}
+
+static int missing_tables(efi_arm64_cpu_state*state,size_t*needed){
+	/* Ordered VMA branches deduplicate each level, including descendants of
+	 * a missing parent. Count table pages rather than visiting every data page. */
+	uint64_t last[3]={UINT64_MAX,UINT64_MAX,UINT64_MAX};
+	*needed=0;
+	for(list*node=list_first(state->domain->mm->areas);node;node=list_next(node)){
+		container_val(area,node,vm_area,node);
+		if(!eligible(area))continue;
+		for(unsigned level=1;level<=3;level++){
+			unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(4U-level);
+			uint64_t first=area->start>>shift,end=(area->end-1)>>shift;
+			if(last[level-1]!=UINT64_MAX&&first<=last[level-1])first=last[level-1]+1;
+			for(uint64_t key=first;key<=end;key++){
+				bool exists;
+				int error=table_exists(state,key<<shift,level,&exists);
+				if(error)return error;
+				if(!exists){
+					if(*needed==SIZE_MAX)return EOVERFLOW;
+					(*needed)++;
+				}
+			}
+			last[level-1]=end;
 		}
-		vm_area*area=NULL;
-		while(*cursor){
-			area=container_of(*cursor,vm_area,node);
-			if(area->end>address)break;
-			*cursor=list_next(*cursor);
-		}
-		if(!*cursor||!area||area->start>address)area=NULL;
-		__atomic_store_n(table+index,leaf_value(area,address),__ATOMIC_RELEASE);
 	}
 	return 0;
 }
 
-static int insert_page(efi_arm64_cpu_state*state,const vm_area*area,uint64_t address){
-	uint64_t physical=state->root;
-	for(unsigned level=0;level<=3;level++){
-		uint64_t*table=table_pointer(state,physical);
-		if(!table)return EFAULT;
-		unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(3U-level);
-		unsigned index=(unsigned)((address>>shift)&(EFI_ARM64_TABLE_ENTRIES-1));
-		if(level==3){
-			__atomic_store_n(table+index,leaf_value(area,address),__ATOMIC_RELEASE);
-			return 0;
-		}
+static int sync_table(efi_arm64_cpu_state*state,uint64_t physical,unsigned level,uint64_t prefix,identity_cursor*cursor){
+	/* Retained branches are visited even after their last VMA disappears.
+	 * One ordered pass clears holes, fills old empty leaves and creates branches. */
+	uint64_t*table=efi_arm64_table_pointer(state,physical);
+	if(!table)return EFAULT;
+	unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(3U-level);
+	for(unsigned index=0;index<EFI_ARM64_TABLE_ENTRIES;index++){
+		uint64_t address=prefix|((uint64_t)index<<shift);
+		vm_area*area=next_area(cursor,address);
 		uint64_t descriptor=__atomic_load_n(table+index,__ATOMIC_ACQUIRE);
-		if(!(descriptor&EFI_ARM64_TABLE_VALID)){
-			uint64_t child=allocate_table(state);
-			if(!child)return ENOSPC;
-			mem_barrier();
-			descriptor=child|EFI_ARM64_TABLE_VALID|EFI_ARM64_TABLE_NEXT;
-			__atomic_store_n(table+index,descriptor,__ATOMIC_RELEASE);
+		if(level<3){
+			if(!(descriptor&EFI_ARM64_TABLE_VALID)){
+				if(!area||area->start>=address+(UINT64_C(1)<<shift))continue;
+				uint64_t child=efi_arm64_table_allocate(state);
+				if(!child)return ENOSPC;
+				mem_barrier();
+				descriptor=child|EFI_ARM64_TABLE_VALID|EFI_ARM64_TABLE_NEXT;
+				__atomic_store_n(table+index,descriptor,__ATOMIC_RELEASE);
+			}
+			if(!(descriptor&EFI_ARM64_TABLE_NEXT))return EFAULT;
+			int error=sync_table(state,descriptor&EFI_ARM64_TABLE_ADDRESS,level+1,address,cursor);
+			if(error)return error;
+		}else{
+			uint64_t value=leaf_value(area,address);
+			if(value!=descriptor)__atomic_store_n(table+index,value,__ATOMIC_RELEASE);
 		}
-		physical=descriptor&EFI_ARM64_TABLE_ADDRESS;
 	}
-	return EFAULT;
+	return 0;
 }
 
 int efi_arm64_table_refresh(efi_arm64_cpu_state*state){
@@ -129,7 +116,7 @@ int efi_arm64_table_refresh(efi_arm64_cpu_state*state){
 				int error=efi_arm64_table_grow(state);
 				if(error)return error;
 			}
-			state->root=allocate_table(state);
+			state->root=efi_arm64_table_allocate(state);
 			if(!state->root)return ENOMEM;
 		}
 		mutex_lock_uninterruptible(&state->domain->lock);
@@ -143,13 +130,22 @@ int efi_arm64_table_refresh(efi_arm64_cpu_state*state){
 			return 0;
 		}
 		spinlock_lock(&state->domain->mm->lock);
-		list*cursor=list_first(state->domain->mm->areas);
-		int error=refresh_existing(state,state->root,0,0,&cursor);
-		for(list*l=list_first(state->domain->mm->areas);!error&&l;l=list_next(l)){
-			container_val(area,l,vm_area,node);
-			if(!(area->flags&VM_PINNED)||!area->pinned||area->start!=mm_pinned_phys(area->pinned)+area->offset)continue;
-			for(uintn_t address=area->start;!error&&address<area->end;address+=PAGE_SIZE)error=insert_page(state,area,address);
+		size_t needed=0;
+		int error=missing_tables(state,&needed);
+		if(!error&&needed>state->table_available){
+			/* New chunks add their own identity VMAs. Recapture after growing
+			 * the complete current deficit, before publishing any new leaves. */
+			needed-=state->table_available;
+			spinlock_unlock(&state->domain->mm->lock);
+			mutex_unlock(&state->domain->lock);
+			while(needed){
+				if((error=efi_arm64_table_grow(state)))return error;
+				needed-=MIN(needed,EFI_ARM64_TABLE_CHUNK_PAGES);
+			}
+			continue;
 		}
+		identity_cursor cursor={.next=list_first(state->domain->mm->areas)};
+		if(!error)error=sync_table(state,state->root,0,0,&cursor);
 		spinlock_unlock(&state->domain->mm->lock);
 		if(!error){
 			state->mapping_generation=generation;
