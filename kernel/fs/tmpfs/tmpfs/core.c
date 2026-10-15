@@ -20,7 +20,9 @@
 #include"tmpfs-private.h"
 
 static tmpfs_node*node_ref(tmpfs_node*n){
-	if(likely(n))n->refcnt++;
+	/* Handle attachment also takes references outside the superblock lock. */
+	if (likely(n))
+		__atomic_add_fetch(&n->refcnt, 1, __ATOMIC_RELAXED);
 	return n;
 }
 
@@ -53,7 +55,8 @@ static void node_free(tmpfs_node*n){
 
 void tmpfs_node_unref(tmpfs_node*n){
 	if(unlikely(!n))return;
-	if(--n->refcnt>0)return;
+	if (__atomic_sub_fetch(&n->refcnt, 1, __ATOMIC_ACQ_REL) > 0)
+		return;
 	node_free(n);
 }
 
