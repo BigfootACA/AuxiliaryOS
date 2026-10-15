@@ -16,6 +16,7 @@
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
+#include <kernel/core/cmdline.h>
 #include<kernel/mm/mmio.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/sections.h>
@@ -40,6 +41,31 @@
 #define MDSS_IRQ_LINES        32U
 #define MDSS_MIN_MDP_BW       400000U
 
+static uint32_t irq_trace_limit;
+
+REGISTER_CMDLINE(qcom_display_irq_debug) {
+	.key = "qcom_display_irq_debug=",
+	.type = cmd_cb_unsigned,
+	.target.uint32 = &irq_trace_limit,
+	.val_len = sizeof(irq_trace_limit),
+	.max.uint32 = 32,
+};
+
+unsigned int qcom_display_irq_trace_begin(unsigned int *count)
+{
+	unsigned int previous;
+
+	if (!irq_trace_limit)
+		return 0;
+	previous = __atomic_load_n(count, __ATOMIC_RELAXED);
+	do {
+		if (previous >= irq_trace_limit)
+			return 0;
+	} while (!__atomic_compare_exchange_n(count, &previous, previous + 1, false,
+					      __ATOMIC_RELAXED, __ATOMIC_RELAXED));
+	return previous + 1;
+}
+
 typedef struct qcom_mdss_variant{
 	uint32_t reg_bus_bw;
 	const char*name;
@@ -62,6 +88,7 @@ struct qcom_mdss{
 	unsigned clock_count;
 	unsigned path_count;
 	unsigned parent_irq;
+	unsigned int irq_trace_count;
 	bool clocks_on;
 	bool bus_voted;
 	bool parent_registered;
@@ -180,16 +207,29 @@ static const irq_domain_ops mdss_irq_domain_ops={
 static bool mdss_irq_cascade(unsigned irq,void*arg){
 	qcom_mdss*mdss=arg;
 	uint32_t pending;
+	unsigned int trace;
 	bool pending_seen;
-	(void)irq;
 	if(unlikely(!mdss||!mdss->domain))return false;
+	trace = qcom_display_irq_trace_begin(&mdss->irq_trace_count);
+	if (trace)
+		dev_info(mdss->dev, "mdss-irq %u irq=%u read parent status clocks=%u",
+			 trace, irq, mdss->clocks_on);
 	pending=mdss_read(mdss,MDSS_HW_INTR_STATUS);
+	if (trace)
+		dev_info(mdss->dev, "mdss-irq %u parent=%#x enabled=%#x", trace, pending,
+			 __atomic_load_n(&mdss->enabled_irqs, __ATOMIC_ACQUIRE));
 	pending_seen=pending!=0;
 	while(pending){
 		unsigned bit=(unsigned)__builtin_ctz(pending);
 		pending&=pending-1U;
+		if (trace)
+			dev_info(mdss->dev, "mdss-irq %u child=%u begin", trace, bit);
 		(void)irq_dispatch_domain(mdss->domain,bit,bit);
+		if (trace)
+			dev_info(mdss->dev, "mdss-irq %u child=%u end", trace, bit);
 	}
+	if (trace)
+		dev_info(mdss->dev, "mdss-irq %u return handled=%u", trace, pending_seen);
 	return pending_seen;
 }
 

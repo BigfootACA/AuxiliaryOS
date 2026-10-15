@@ -826,22 +826,41 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 	qcom_dpu *dpu = arg;
 	uint32_t status[DPU_IRQ_BANK_COUNT] = { 0 };
 	uintn_t flags;
+	unsigned int trace;
 	bool handled = false;
 
-	(void)irq;
 	if (!dpu)
 		return false;
+	trace = qcom_display_irq_trace_begin(&dpu->irq_trace_count);
+	if (trace)
+		dev_info(dpu->dev, "dpu-irq %u irq=%u enter clocks=%u", trace, irq,
+			 dpu->clocks_on);
 	flags = spinlock_lock_irqsave(&dpu->irq_lock);
 	for (unsigned int bank = 1; bank < DPU_IRQ_BANK_COUNT; bank++) {
 		const struct dpu_irq_regs *regs = dpu_irq_bank(dpu, bank);
+		uint32_t raw, enabled;
 
 		if (!regs)
 			continue;
-		status[bank] = dpu_read(dpu, regs->status) & dpu_read(dpu, regs->enable);
+		if (trace)
+			dev_info(dpu->dev, "dpu-irq %u bank=%u read status reg=%#x", trace,
+				 bank, regs->status);
+		raw = dpu_read(dpu, regs->status);
+		if (trace)
+			dev_info(dpu->dev, "dpu-irq %u bank=%u raw=%#x read enable reg=%#x",
+				 trace, bank, raw, regs->enable);
+		enabled = dpu_read(dpu, regs->enable);
+		status[bank] = raw & enabled;
 		if (status[bank]) {
+			if (trace)
+				dev_info(dpu->dev, "dpu-irq %u bank=%u pending=%#x write clear=%#x",
+					 trace, bank, status[bank], regs->clear);
 			dpu_write(dpu, regs->clear, status[bank]);
 			handled = true;
 		}
+		if (trace)
+			dev_info(dpu->dev, "dpu-irq %u bank=%u enabled=%#x cleared=%#x", trace,
+				 bank, enabled, status[bank]);
 	}
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 		qcom_dpu_pipe *pipe = &dpu->pipes[i];
@@ -862,5 +881,7 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 			display_crtc_handle_vblank(&pipe->crtc);
 	}
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	if (trace)
+		dev_info(dpu->dev, "dpu-irq %u return handled=%u", trace, handled);
 	return handled;
 }

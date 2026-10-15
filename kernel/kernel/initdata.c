@@ -18,9 +18,19 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/debugging.h>
+#include <kernel/core/cmdline.h>
+#include <kernel/core/log.h>
 
 static bool constructor_run=false;
 static bool task_init_run=false;
+static bool initcall_debug;
+
+REGISTER_CMDLINE(initcall_debug) {
+	.key = "initcall_debug",
+	.type = cmd_cb_bool,
+	.target.boolean = &initcall_debug,
+	.val_len = sizeof(initcall_debug),
+};
 
 void initdata_run_constructor(void){
 	if(unlikely(constructor_run))return;
@@ -37,8 +47,13 @@ KERNEL_CONSTRUCTOR(first_init);
 void initdata_run_task_init(void){
 	if(unlikely(task_init_run))return;
 	task_init_run=true;
-	FOREACH_INITDATA(INITDATA_TASK_INIT,l)
+	FOREACH_INITDATA(INITDATA_TASK_INIT, l) {
+		if (initcall_debug)
+			log_info("initcall task begin index=%zu fn=%p", l.i, l.data->value);
 		((constructor)l.data->value)();
+		if (initcall_debug)
+			log_info("initcall task end index=%zu fn=%p", l.i, l.data->value);
+	}
 }
 
 size_t initdata_get_count(void){

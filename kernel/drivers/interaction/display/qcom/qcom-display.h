@@ -17,6 +17,8 @@
 typedef struct qcom_mdss qcom_mdss;
 typedef struct qcom_dpu qcom_dpu;
 
+extern unsigned int qcom_display_irq_trace_begin(unsigned int *count);
+
 typedef struct qcom_dsi_phy_timing{
 	uint8_t clk_pre;
 	uint8_t clk_post;

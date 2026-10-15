@@ -254,6 +254,7 @@ typedef struct qcom_dp{
 	unsigned source_lanes;
 	unsigned clock_count;
 	unsigned irq;
+	unsigned int irq_trace_count;
 	bool phy_initialized;
 	bool phy_powered;
 	bool aux_enabled;

@@ -247,6 +247,7 @@ struct qcom_dpu{
 	qcom_dpu_pipe pipes[QCOM_DPU_MAX_PIPES];
 	unsigned clock_count;
 	unsigned irq;
+	unsigned int irq_trace_count;
 	uint64_t vsync_rate;
 	spinlock irq_lock;
 	bool irq_registered;
