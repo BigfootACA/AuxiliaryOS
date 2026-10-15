@@ -9,6 +9,7 @@
 #include "../../drivers/interaction/display/qcom/dp/qcom-dp.h"
 #include <errno.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 struct mst_fixture {
@@ -375,6 +376,127 @@ static void source_checks(void)
 	free(dp);
 }
 
+static int graph_endpoint(fdt tree, const char *path, unsigned int id,
+			  uint32_t phandle, uint32_t remote)
+{
+	char name[16];
+	int node = fdt_path_offset(tree, path), ports, port, endpoint;
+
+	if (node < 0)
+		return EINVAL;
+	ports = fdt_subnode_offset(tree, node, "ports");
+	if (ports < 0)
+		ports = fdt_add_subnode(tree, node, "ports");
+	if (ports < 0 || fdt_setprop_u32(tree, ports, "#address-cells", 1) ||
+	    fdt_setprop_u32(tree, ports, "#size-cells", 0))
+		return EINVAL;
+	snprintf(name, sizeof(name), "port@%u", id);
+	port = fdt_add_subnode(tree, ports, name);
+	if (port < 0 || fdt_setprop_u32(tree, port, "reg", id))
+		return EINVAL;
+	endpoint = fdt_add_subnode(tree, port, "endpoint");
+	if (endpoint < 0 || fdt_setprop_u32(tree, endpoint, "phandle", phandle) ||
+	    fdt_setprop_u32(tree, endpoint, "remote-endpoint", remote))
+		return EINVAL;
+	return 0;
+}
+
+static int graph_fixture(fdt tree)
+{
+	static const struct {
+		const char *name;
+		const char *compatible;
+	} nodes[] = {
+		{ "displayport", "qcom,sm8750-dp" },
+		{ "phy", "qcom,sm8750-qmp-usb3-dp-phy" },
+		{ "usb", "snps,dwc3" },
+		{ "bridge", "lontium,lt8712sx" },
+		{ "usb-connector", "usb-c-connector" },
+		{ "display-connector", "usb-c-connector" },
+	};
+
+	if (fdt_create_empty_tree(tree, 8192))
+		return EINVAL;
+	for (unsigned int i = 0; i < ARRAY_SIZE(nodes); i++) {
+		int node = fdt_add_subnode(tree, 0, nodes[i].name);
+
+		if (node < 0 || fdt_setprop_string(tree, node, "compatible",
+						  nodes[i].compatible))
+			return EINVAL;
+	}
+	CHKRET(graph_endpoint(tree, "/displayport", 1, 1, 2));
+	CHKRET(graph_endpoint(tree, "/phy", 2, 2, 1));
+	CHKRET(graph_endpoint(tree, "/phy", 0, 3, 4));
+	CHKRET(graph_endpoint(tree, "/bridge", 0, 4, 3));
+	CHKRET(graph_endpoint(tree, "/phy", 1, 5, 6));
+	CHKRET(graph_endpoint(tree, "/usb", 1, 6, 5));
+	CHKRET(graph_endpoint(tree, "/usb", 0, 7, 8));
+	CHKRET(graph_endpoint(tree, "/usb-connector", 0, 8, 7));
+	return graph_endpoint(tree, "/display-connector", 1, 9, 3);
+}
+
+static void graph_tests(void)
+{
+	fdt tree = malloc(8192);
+	const qcom_dp_variant variant = { 0 };
+	device dev = { .id = "dp-event-graph" };
+	qcom_dp *dp = zalloc(sizeof(*dp));
+	of_node connector = { .fdt = &tree };
+	display_dp_event_source *source = NULL;
+	display_dp_event event = {
+		.orientation = DISPLAY_DP_ORIENTATION_NORMAL,
+		.lanes = 2, .active = true, .hpd = true,
+	};
+	int endpoint, error = tree && dp ? graph_fixture(tree) : ENOMEM;
+
+	check(!error, "construct directional combo PHY graph");
+	if (error)
+		goto out;
+	dev.of = (of_node) { .fdt = &tree,
+		.node = fdt_path_offset(tree, "/displayport") };
+	dp->dev = &dev;
+	dp->variant = &variant;
+	dp->source_lanes = 4;
+	connector.node = fdt_path_offset(tree, "/usb-connector");
+	source = display_dp_event_source_register(&connector);
+	check(source && !qcom_dp_events_init(dp) && !dp->virtual_hpd && !dp->events,
+	      "stop at a fixed DP bridge without selecting a USB controller connector");
+	if (dp->events_initialized)
+		check(!qcom_dp_events_stop(dp), "release the fixed-output graph fixture");
+	if (source)
+		display_dp_event_source_unregister(source);
+	source = NULL;
+	endpoint = fdt_node_offset_by_phandle(tree, 3);
+	check(!fdt_setprop_inplace_u32(tree, endpoint, "remote-endpoint", 9) &&
+	      qcom_dp_events_init(dp) == EPROBE_DEFER,
+	      "follow DP input two to physical output zero and defer for its provider");
+	connector.node = fdt_path_offset(tree, "/display-connector");
+	source = display_dp_event_source_register(&connector);
+	check(source && !qcom_dp_events_init(dp) && dp->virtual_hpd && dp->events &&
+	      !display_dp_event_publish(source, &event) && qcom_dp_events_connected(dp) &&
+	      dp->source_lanes == 2,
+	      "subscribe to the forward USB-C connector and preserve its HPD lane lease");
+	if (dp->events_initialized)
+		check(!qcom_dp_events_stop(dp), "drain the virtual HPD graph subscription");
+	if (source)
+		display_dp_event_source_unregister(source);
+	source = NULL;
+	check(!fdt_setprop_inplace_u32(tree, endpoint, "remote-endpoint", 1) &&
+	      qcom_dp_events_init(dp) == ELOOP,
+	      "reject a malformed forward cycle back to the DP controller");
+	endpoint = fdt_node_offset_by_phandle(tree, 1);
+	check(!fdt_setprop_inplace_u32(tree, endpoint, "remote-endpoint", 5) &&
+	      qcom_dp_events_init(dp) == EPROTO && !dp->events,
+	      "reject DP entering the combo PHY through its USB input");
+out:
+	if (dp && dp->events_initialized)
+		(void)qcom_dp_events_stop(dp);
+	if (source)
+		display_dp_event_source_unregister(source);
+	free(dp);
+	free(tree);
+}
+
 static int mst_selftest(void)
 {
 	struct mst_fixture *fixture = zalloc(sizeof(*fixture));
@@ -387,6 +509,7 @@ static int mst_selftest(void)
 	int error;
 
 	passed = failed = 0;
+	graph_tests();
 	codec_checks();
 	source_checks();
 	if (!fixture)

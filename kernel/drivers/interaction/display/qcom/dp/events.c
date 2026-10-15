@@ -39,12 +39,52 @@ bool qcom_dp_events_connected(qcom_dp *dp)
 	return state.available && state.active && state.hpd && state.lanes;
 }
 
+static int dp_event_phy_output(const of_node *node, const of_node *incoming,
+			       unsigned int *output)
+{
+	static const char * const compatible[] = {
+		"qcom,glymur-qmp-usb3-dp-phy",
+		"qcom,sar2130p-qmp-usb3-dp-phy",
+		"qcom,sc7180-qmp-usb3-dp-phy",
+		"qcom,sc7280-qmp-usb3-dp-phy",
+		"qcom,sc8180x-qmp-usb3-dp-phy",
+		"qcom,sc8280xp-qmp-usb43dp-phy",
+		"qcom,sdm845-qmp-usb3-dp-phy",
+		"qcom,sm6350-qmp-usb3-dp-phy",
+		"qcom,sm8150-qmp-usb3-dp-phy",
+		"qcom,sm8250-qmp-usb3-dp-phy",
+		"qcom,sm8350-qmp-usb3-dp-phy",
+		"qcom,sm8450-qmp-usb3-dp-phy",
+		"qcom,sm8550-qmp-usb3-dp-phy",
+		"qcom,sm8650-qmp-usb3-dp-phy",
+		"qcom,sm8750-qmp-usb3-dp-phy",
+		"qcom,x1e80100-qmp-usb3-dp-phy",
+	};
+	fdt tree = of_node_get_fdt((of_node *)node);
+	uint32_t port;
+	int parent;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(compatible); i++) {
+		if (fdt_node_check_compatible(tree, node->node, compatible[i]))
+			continue;
+		parent = fdt_parent_offset(tree, incoming->node);
+		if (parent < 0 || fdt_getprop_u32(tree, parent, "reg", 0, &port) < 0)
+			return EPROTO;
+		/* Combo PHY port 2 receives DP; port 0 carries the physical output. */
+		if (port != 2)
+			return EPROTO;
+		*output = 0;
+		return 0;
+	}
+	return ENODEV;
+}
+
 static int dp_event_connector(qcom_dp *dp, of_node *connector)
 {
-	of_node current = dp->dev->of, endpoint, remote;
+	of_node current = dp->dev->of, endpoint, incoming, remote;
 	fdt tree;
 	int visited[8];
-	unsigned int depth, i;
+	unsigned int depth, i, output = 1;
 	int error;
 
 	for (depth = 0; depth < ARRAY_SIZE(visited); depth++) {
@@ -52,17 +92,26 @@ static int dp_event_connector(qcom_dp *dp, of_node *connector)
 			if (visited[i] == current.node)
 				return ELOOP;
 		visited[depth] = current.node;
-		error = of_graph_get_endpoint_by_id(&current, 1, 0, &endpoint);
+		error = of_graph_get_endpoint_by_id(&current, output, 0, &endpoint);
+		if (error)
+			return error;
+		error = of_graph_get_remote_endpoint(&endpoint, &incoming);
 		if (error)
 			return error;
 		error = of_graph_get_remote_port_parent(&endpoint, &remote);
 		if (error)
 			return error;
+		for (i = 0; i <= depth; i++)
+			if (visited[i] == remote.node)
+				return ELOOP;
 		tree = of_node_get_fdt(&remote);
 		if (!fdt_node_check_compatible(tree, remote.node, "usb-c-connector")) {
 			*connector = remote;
 			return 0;
 		}
+		error = dp_event_phy_output(&remote, &incoming, &output);
+		if (error)
+			return error;
 		current = remote;
 	}
 	return ELOOP;
