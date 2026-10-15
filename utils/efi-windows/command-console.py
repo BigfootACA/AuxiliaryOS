@@ -20,6 +20,7 @@ def run():
     parser.add_argument("--case", required=True, help="Exact EFI-TEST-CASE-* line seeded for this VM")
     parser.add_argument("--version", required=True, help="Expected complete Windows version")
     parser.add_argument("--require-optical", action="store_true", help="Also require native access to the original optical boot manager")
+    parser.add_argument("--cpus", type=int, choices=(1, 4), help="Require the actual Windows logical CPU count")
     parser.add_argument("--mcopy", default=shutil.which("mcopy"), help="Host mcopy executable")
     parser.add_argument("--resume-console", action="store_true", help="Type the first attempt into an already focused command window")
     parser.add_argument("--timeout", type=float, default=300, help="Observation time in seconds; failed VMs remain alive")
@@ -58,7 +59,7 @@ def run():
             )
             if result.returncode == 0:
                 try:
-                    optical = validate_result(result.stdout, args.case, args.version, args.require_optical, token)
+                    optical = validate_result(result.stdout, args.case, args.version, args.require_optical, token, args.cpus)
                 except RuntimeError as error:
                     last_error = str(error)
                 else:

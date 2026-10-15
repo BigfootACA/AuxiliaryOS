@@ -50,6 +50,13 @@ class CommandResultTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "optical"):
             validate_result(result, self.case, self.version, True)
 
+    def test_requires_the_fresh_native_smp_result(self):
+        result = self.result + b"EFI-WINPE-CPUS-4\r\n"
+        self.assertTrue(validate_result(result, self.case, self.version, True, self.invocation, 4))
+        for invalid in (self.result, result.replace(b"CPUS-4", b"CPUS-1"), result + b"EFI-WINPE-CPUS-4\r\n"):
+            with self.subTest(result=invalid), self.assertRaisesRegex(RuntimeError, "EFI-WINPE-CPUS-4"):
+                validate_result(invalid, self.case, self.version, True, self.invocation, 4)
+
 
 if __name__ == "__main__":
     unittest.main()

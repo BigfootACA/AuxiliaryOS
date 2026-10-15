@@ -7,13 +7,15 @@ from pathlib import Path
 import re
 
 
-def validate_result(contents, case, version, require_optical=False, invocation=None):
+def validate_result(contents, case, version, require_optical=False, invocation=None, cpus=None):
     if not contents or len(contents) > 64 * 1024:
         raise RuntimeError("invalid result length")
     lines = [line.strip() for line in contents.decode("ascii", errors="replace").splitlines()]
     markers = ["EFI-WINPE-CMD-PASS", case, "EFI-WINPE-COMMAND-END"]
     if invocation is not None:
         markers.append("EFI-COMMAND-RUN-" + invocation)
+    if cpus is not None:
+        markers.append(f"EFI-WINPE-CPUS-{cpus}")
     for marker in markers:
         if lines.count(marker) != 1:
             raise RuntimeError(f"missing unique guest-written marker: {marker}")
@@ -33,8 +35,9 @@ def run():
     parser.add_argument("--version", required=True, help="Expected full Windows version, for example 10.0.19045.3803")
     parser.add_argument("--require-optical", action="store_true", help="Require a complete native read of the original optical boot manager")
     parser.add_argument("--invocation", help="Require this fresh command invocation token")
+    parser.add_argument("--cpus", type=int, choices=(1, 4), help="Require the native command processor's logical CPU count")
     args = parser.parse_args()
-    optical = validate_result(args.result.read_bytes(), args.case, args.version, args.require_optical, args.invocation)
+    optical = validate_result(args.result.read_bytes(), args.case, args.version, args.require_optical, args.invocation, args.cpus)
     print(f"PASS: actual Windows {args.version} command output, isolated result volume and unique VM case")
     for line in optical:
         print("PASS: " + line)
