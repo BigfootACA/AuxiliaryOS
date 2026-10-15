@@ -74,7 +74,9 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 		if(backing)file_unref(backing);
 		return -ENOMEM;
 	}
-	r=mm_map_area(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off);
+	if(backing&&backing->ops&&backing->ops->map_user)
+		r=backing->ops->map_user(backing,mm,addr,(off_t)off,len,prot_of(prot),vmflags);
+	else r=mm_map_area(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off);
 	if(backing)file_unref(backing);
 	if(r!=0)return -r;
 	return (intn_t)round_down(addr,PAGE_SIZE);

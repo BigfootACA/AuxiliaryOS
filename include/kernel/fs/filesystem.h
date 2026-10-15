@@ -129,6 +129,8 @@ struct file_operations{
 	);
 	uint32_t(*poll)(file*fo,struct poll_table*table);
 	int(*map)(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag);
+	/* A special file can install referenced user mappings directly. */
+	int(*map_user)(file*fo,struct mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
 	int(*truncate)(file*fo,size_t size);
 	int(*sync)(file*fo);
 	int(*set_pos)(file*fo,off_t pos);
