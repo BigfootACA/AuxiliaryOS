@@ -14,6 +14,30 @@ case "$BUILD_JOBS" in
 	*)echo 'BUILD_JOBS must be between1 and8' >&2;exit 2;;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+EFI_EXECUTION="${EFI_EXECUTION:-el0}"
+case "$EFI_EXECUTION" in
+	el0)virtualization=off;;
+	el1)virtualization=on;;
+	*)echo 'EFI_EXECUTION must be el0 or el1' >&2;exit 2;;
+esac
+virtualization="${QEMU_VIRTUALIZATION:-$virtualization}"
+case "$virtualization" in
+	on)target_level=2;default_accel=tcg;;
+	off)target_level=1;default_accel=kvm;;
+	*)echo 'QEMU_VIRTUALIZATION must be on or off' >&2;exit 2;;
+esac
+QEMU_ACCEL="${QEMU_ACCEL:-$default_accel}"
+case "$QEMU_ACCEL" in
+	kvm|tcg);;
+	*)echo 'QEMU_ACCEL must be kvm or tcg' >&2;exit 2;;
+esac
+QEMU_CPU="${QEMU_CPU:-host}"
+if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
+DEVICE_TOPOLOGY="${DEVICE_TOPOLOGY:-virtio}"
+case "$DEVICE_TOPOLOGY" in
+	virtio|minimal);;
+	*)echo 'DEVICE_TOPOLOGY must be virtio or minimal' >&2;exit 2;;
+esac
 EFI_HANDOFF_TRACE="${EFI_HANDOFF_TRACE:-0}"
 EFI_HANDOFF_CASE="${EFI_HANDOFF_CASE:-}"
 case "$EFI_HANDOFF_CASE" in
@@ -52,10 +76,15 @@ for mmu in on off;do
 	if [ -n "$EFI_HANDOFF_CASE" ]&&[ "$EFI_HANDOFF_CASE" != "$case_name" ];then continue;fi
 	case_dir="$LOGDIR/$case_name"
 	mkdir -p "$case_dir"
-	diagnostics=()
-	if [ "$EFI_HANDOFF_TRACE" = 1 ];then diagnostics=(--diagnostics "$case_dir" --kernel-elf "$LOGDIR/kernel.elf");fi
-	machine=(-machine "virt,virtualization=off,gic-version=$version" -accel kvm -cpu host -smp "$cpus" -m 128M
-		-display none -monitor none -no-reboot -nic none -device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
+	diagnostics=(--execution "$EFI_EXECUTION" --target-level "$target_level")
+	if [ "$EFI_HANDOFF_TRACE" = 1 ];then diagnostics+=(--diagnostics "$case_dir" --kernel-elf "$LOGDIR/kernel.elf");fi
+	machine=(-machine "virt,virtualization=$virtualization,gic-version=$version" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 128M
+		-display none -monitor none -no-reboot -nic none)
+	if [ "$DEVICE_TOPOLOGY" = virtio ];then machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240);fi
+	if [ "$virtualization" = on ];then
+		machine+=(-S)
+		diagnostics+=(--gdb-socket "$case_dir/gdb.sock" --kernel-elf "$BUILD_DIR/kernel.elf")
+	fi
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
 	python3 utils/efi-linux/mmu-console.py --log "$case_dir/serial.log" --cpus "$cpus" --mmu "$mmu" "${diagnostics[@]}" -- \

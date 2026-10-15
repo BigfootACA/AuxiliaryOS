@@ -8,7 +8,9 @@ import re
 import selectors
 import subprocess
 import time
+import signal
 from handoff_diagnostics import capture_handoff
+from handoff_observer import HandoffObserver, capture_failure
 
 
 def run():
@@ -18,6 +20,9 @@ def run():
     parser.add_argument("--mmu", choices=("on", "off"), default="on")
     parser.add_argument("--diagnostics", help="Capture handoff checkpoints if the EFI application returns")
     parser.add_argument("--kernel-elf", help="Matching ELF for the optional checkpoint capture")
+    parser.add_argument("--execution", choices=("el0", "el1"), default="el0")
+    parser.add_argument("--target-level", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--gdb-socket")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -27,12 +32,17 @@ def run():
     output = bytearray()
     phase = "login"
     deadline = time.monotonic() + 90
+    observer = None
 
     def send(text):
         process.stdin.write(text.encode())
         process.stdin.flush()
 
     try:
+        if args.gdb_socket:
+            if not args.kernel_elf:
+                raise RuntimeError('physical-level verification requires the matching kernel ELF')
+            observer = HandoffObserver(process, args.gdb_socket, args.kernel_elf, args.target_level, args.log + '.level.log')
         with open(args.log, "wb", buffering=0) as log:
             while time.monotonic() < deadline:
                 for key, _ in selector.select(timeout=0.1):
@@ -48,10 +58,11 @@ def run():
                     send("root\n")
                     phase = "shell"
                 if phase == "shell" and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
-                    send("efi create --pages 4096 --execution el0\n")
+                    send(f"efi create --pages 4096 --execution {args.execution}\n")
                     phase = "runtime"
                 if phase == "runtime":
-                    match = re.search(rb"(?:^|\n)(\d+) generation=\d+ execution=el0 state=live pages=4096 ", output)
+                    pattern = rb"(?:^|\n)(\d+) generation=\d+ execution=" + args.execution.encode() + rb" state=live pages=4096 "
+                    match = re.search(pattern, output)
                     if match:
                         fixture = "MmuHandoff.efi" if args.mmu == "on" else "MmuHandoffOff.efi"
                         send(f"efi run --runtime {match[1].decode()} /efi/{fixture} {args.cpus}\n")
@@ -64,22 +75,34 @@ def run():
                     break
             else:
                 raise RuntimeError(f"EFI MMU handoff deadline expired during {phase}")
-        if b"EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL1 saved TTBR0 and retained RS" not in output:
+        prefix = f"EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL{args.target_level} saved TTBR0 and retained RS".encode()
+        if prefix not in output:
             raise RuntimeError("missing actual MMU-on firmware continuation marker")
-        if b"EFI_ARM64_PENDING_MMU_PASS: simulated pre-EBS register readback" not in output:
+        if b"EFI_ARM64_PENDING_MMU_PASS: pre-EBS register readback" not in output:
             raise RuntimeError("missing simulated pending register verification")
-        marker = f"EFI_ARM64_PENDING_MMU_{args.mmu.upper()}_PASS: real EL1 registers match pending state".encode()
+        marker = f"EFI_ARM64_PENDING_MMU_{args.mmu.upper()}_PASS: real EL{args.target_level} registers match pending state".encode()
         if marker not in output:
-            raise RuntimeError("missing real EL1 pending-MMU restoration verification")
+            raise RuntimeError(f"missing real EL{args.target_level} pending-MMU restoration verification")
         warning = b"MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff"
+        if args.execution == 'el1':
+            warning = b"guest MMU configuration remains isolated until physical handoff"
         if output.count(warning) != 1:
             raise RuntimeError("pre-EBS MMU warning must appear exactly once despite repeated register writes")
         if f"EFI_ARM64_CPUS_OFF_PASS: {args.cpus-1}".encode() not in output:
             raise RuntimeError("missing actual post-handoff PSCI CPU-off verification")
         if process.returncode != 0:
             raise RuntimeError(f"QEMU returned {process.returncode}")
+        if observer is not None:
+            observer.check()
         print("PASS: actual EFI EBS restored firmware TTBR0 and exercised retained RS with MMU enabled")
+    except BaseException:
+        if observer is not None:
+            observer.close()
+        capture_failure(process, args.gdb_socket, args.kernel_elf, args.log + '.failure.gdb.log')
+        raise
     finally:
+        if observer is not None:
+            observer.close()
         selector.close()
         if process.poll() is None:
             process.terminate()
@@ -93,6 +116,11 @@ def run():
 
 
 if __name__ == "__main__":
+    def cancelled(signum, _frame):
+        raise SystemExit(f'EFI MMU handoff cancelled by signal {signum}')
+
+    signal.signal(signal.SIGTERM, cancelled)
+    signal.signal(signal.SIGHUP, cancelled)
     try:
         run()
     except (OSError, RuntimeError) as error:

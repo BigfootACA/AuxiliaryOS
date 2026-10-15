@@ -133,7 +133,7 @@ def run():
         return
     markers = (
         b"EFI_FRAMEBUFFER_HANDOFF_PASS: actual native scanout observed",
-        b"EFI_ARM64_PENDING_MMU_PASS: simulated pre-EBS register readback",
+        b"EFI_ARM64_PENDING_MMU_PASS: pre-EBS register readback",
         f"EFI_ARM64_PENDING_MMU_{args.mmu.upper()}_PASS: real EL1 registers match pending state".encode(),
         b"EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL1 saved TTBR0 and retained RS",
         f"EFI_ARM64_CPUS_OFF_PASS: {args.cpus - 1}".encode(),
