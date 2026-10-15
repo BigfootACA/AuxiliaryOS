@@ -97,6 +97,7 @@ int network_selftest_netdevice(void){
 	int failed=0;
 	file*cooked_file=NULL,*raw_file=NULL,*disabled_file=NULL;
 	ipv4_route_info test_route={0};
+	uint32_t fixture_address = htonl(0xc6336401U);
 	uint32_t test_primary=htonl(0xc0000201U);
 	uint32_t test_secondary=htonl(0xc0000202U);
 	uint32_t test_owned=htonl(0xc0000203U);
@@ -126,6 +127,11 @@ int network_selftest_netdevice(void){
 		handler.private=state;
 		check(netdev_register(dev)==0,"register an interface");
 		check(netdev_register(duplicate)==EEXIST,"reject a duplicate name");
+		check(
+			ipv4_address_add(dev, fixture_address, htonl(0xffffff00U),
+					 htonl(0xc63364ffU)) == 0,
+			"configure the fixture before publishing an UP interface"
+		);
 		check(
 			netdev_xmit(dev,packet,sizeof(packet))==ENETDOWN,
 			"reject transmit while down"
@@ -350,6 +356,7 @@ int network_selftest_netdevice(void){
 			uint16_t arp_flags=0;
 			check(
 				ipv4_address_add(dev,test_primary,test_mask,test_broadcast)==0&&
+				ipv4_address_delete(dev, fixture_address) == 0 &&
 				ipv4_address_add(dev,test_secondary,test_mask,test_broadcast)==0,
 				"add primary and secondary IPv4 addresses"
 			);
