@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"kvm-private.h"
+#include<arch/arm64/virt-fault.h>
 #include<kernel/task/task-api.h>
 #include<errno.h>
 #include<string.h>
@@ -13,7 +14,6 @@
 #define KVM_ESR_WRITE (UINT64_C(1)<<6)
 #define KVM_ESR_SIGN (UINT64_C(1)<<21)
 #define KVM_ESR_WIDE (UINT64_C(1)<<15)
-#define KVM_IPA_PAGE_MASK UINT64_C(0x000000fffffff0)
 
 static uint64_t bus_value(uint64_t value,unsigned size,bool big_endian){
 	if(!big_endian)return value;
@@ -75,10 +75,11 @@ static int memory_exit(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit){
 	arm64_native_state state;
 	int result=virt_vcpu_get_state(cpu->core,&state,sizeof(state));
 	if(result)return result;
-	uint64_t address=((exit->arm64.hpfar&KVM_IPA_PAGE_MASK)<<8)|(exit->arm64.far&(PAGE_SIZE-1));
-	/* HPFAR need not be updated for a permission fault. With guest S1 off,
-	 * FAR already names the exact IPA and avoids using a stale HPFAR. */
-	if(!(state.sys[NATIVE_SCTLR]&1))address=exit->arm64.far;
+	uint64_t address;
+	virt_memory_view*memory=virt_vm_memory(cpu->owner->core);
+	result=arm64_guest_fault_ipa(&state,memory,esr,exit->arm64.far,exit->arm64.hpfar,&address);
+	virt_memory_view_unref(memory);
+	if(result)return result;
 	bool write=esr&KVM_ESR_WRITE;
 	unsigned size=1U<<((esr>>22)&3);
 	bool wide=!!(esr&KVM_ESR_WIDE),sign=!!(esr&KVM_ESR_SIGN);
