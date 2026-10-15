@@ -1,0 +1,334 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "qcom-dsi-width-test"
+#include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include <kernel/tests/selftest.h>
+#include <stdio.h>
+
+enum width_clock_id { WIDTH_BYTE, WIDTH_PIXEL, WIDTH_INTF, WIDTH_SRC, WIDTH_ESC, WIDTH_CLOCKS };
+
+struct width_clock {
+	clk_hw hw;
+	uint64_t requested;
+	unsigned int requests;
+	bool registered;
+	char name[32];
+};
+
+struct width_fixture {
+	device dev;
+	qcom_dsi host;
+	display_dsc_config dsc;
+	struct width_clock clocks[WIDTH_CLOCKS];
+	uint32_t regs[0x300 / 4];
+};
+
+struct width_case {
+	const char *name;
+	uint32_t version;
+	unsigned int bpc, active;
+	bool is_6g, video, wide;
+};
+
+static struct width_fixture *retained;
+static unsigned int passed, failed;
+
+static void check(bool good, const char *message)
+{
+	if (good)
+		passed++;
+	else {
+		failed++;
+		log_error("FAIL: %s", message);
+	}
+}
+
+static uint64_t width_recalc_rate(clk_hw *hw, uint64_t parent_rate)
+{
+	struct width_clock *clock = hw->private;
+
+	(void)parent_rate;
+	return clock->requested;
+}
+
+static int width_set_rate(clk_hw *hw, uint64_t rate, uint64_t parent_rate)
+{
+	struct width_clock *clock = hw->private;
+
+	(void)parent_rate;
+	clock->requested = rate;
+	clock->requests++;
+	return 0;
+}
+
+static const clk_ops width_clock_ops = {
+	.recalc_rate = width_recalc_rate,
+	.set_rate = width_set_rate,
+};
+
+static int width_clocks_init(struct width_fixture *f)
+{
+	static char *const names[] = { "byte", "pixel", "byte_intf", "src", "esc" };
+	qcom_dsi *d = &f->host;
+	int r;
+
+	d->dev = &f->dev;
+	strlcpy(f->dev.id, "dsi-width-test", sizeof(f->dev.id));
+	for (unsigned int i = 0; i < WIDTH_CLOCKS; i++) {
+		struct width_clock *clock = &f->clocks[i];
+
+		snprintf(clock->name, sizeof(clock->name), "dsi-width-test-%s", names[i]);
+		clock->hw = (clk_hw) {
+			.name = clock->name,
+			.ops = &width_clock_ops,
+			.private = clock,
+		};
+		r = clk_hw_register(&clock->hw);
+		if (r)
+			return r;
+		clock->registered = true;
+		d->clocks[i] = clk_get_by_name(d->dev, clock->name);
+		if (!d->clocks[i])
+			return errno ?: EIO;
+		d->clock_names[i] = names[i];
+		d->clock_count++;
+	}
+	return 0;
+}
+
+static void width_configure(struct width_fixture *f, unsigned int bpc, bool video)
+{
+	qcom_dsi *d = &f->host;
+
+	memset(f->regs, 0, sizeof(f->regs));
+	d->base = (uint8_t *)f->regs;
+	d->length = sizeof(f->regs);
+	d->timing = (display_timing) {
+		.clock_khz = 148500,
+		.hdisplay = 1920, .hsync_start = 2008, .hsync_end = 2052, .htotal = 2200,
+		.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125,
+	};
+	f->dsc = (display_dsc_config) {
+		.slice_width = 960, .slice_height = 12, .slice_count = 2,
+		.slice_chunk_size = 960, .bits_per_component = bpc, .bits_per_pixel = 128,
+	};
+	d->dsc = &f->dsc;
+	d->format = bpc == 10 ? MIPI_DSI_FMT_RGB101010 : MIPI_DSI_FMT_RGB888;
+	d->mode_flags = video ? MIPI_DSI_MODE_VIDEO : 0;
+	d->lanes = 4;
+	d->is_6g = true;
+	d->hw_version = DSI_6G_VERSION_2_5;
+	d->downstream = d->bonded = d->cphy = false;
+	d->downstream_slices_per_packet = 1;
+	d->downstream_wr_mem_start = 0x2c;
+	d->downstream_wr_mem_continue = 0x3c;
+	d->downstream_insert_dcs_command = true;
+	d->phy_timing.byte_intf_clk_div_2 = false;
+}
+
+static bool width_request_rates(struct width_fixture *f, uint64_t pixel, uint64_t byte,
+				uint64_t bit, uint64_t src, uint64_t intf)
+{
+	const uint64_t expected[] = {
+		[WIDTH_BYTE] = byte, [WIDTH_PIXEL] = pixel, [WIDTH_INTF] = intf,
+		[WIDTH_SRC] = src, [WIDTH_ESC] = 19200000,
+	};
+	qcom_dsi *d = &f->host;
+	int r;
+
+	for (unsigned int i = 0; i < WIDTH_CLOCKS; i++)
+		f->clocks[i].requested = f->clocks[i].requests = 0;
+	r = dsi_calculate_rates(d, &d->timing);
+	if (r)
+		return false;
+	r = dsi_set_clock_rates(d);
+	if (r || d->pixel_rate != pixel || d->byte_rate != byte || d->bit_rate != bit)
+		return false;
+	for (unsigned int i = 0; i < WIDTH_CLOCKS; i++)
+		if (f->clocks[i].requests != 1 || f->clocks[i].requested != expected[i])
+			return false;
+	return true;
+}
+
+static void width_matrix(struct width_fixture *f)
+{
+	static const struct width_case cases[] = {
+		{ "legacy command", DSI_6G_VERSION_2_8, 8, 640, false, false, false },
+		{ "6G 1.2 command", DSI_6G_VERSION_1_2, 8, 640, true, false, false },
+		{ "6G 2.2 command", DSI_6G_VERSION_2_2_1, 8, 640, true, false, false },
+		{ "6G 2.5 command", DSI_6G_VERSION_2_5, 8, 320, true, false, true },
+		{ "6G 2.8 10bpc command", DSI_6G_VERSION_2_8, 10, 320, true, false, true },
+		{ "6G 2.2 10bpc video", DSI_6G_VERSION_2_2_1, 10, 640, true, true, false },
+		{ "6G 2.5 10bpc video", DSI_6G_VERSION_2_5, 10, 512, true, true, true },
+		{ "6G 2.5 8bpc video", DSI_6G_VERSION_2_5, 8, 640, true, true, true },
+		{ "6G 2.11 command", 0x200b0000, 8, 320, true, false, true },
+	};
+	qcom_dsi *d = &f->host;
+	char message[128];
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		const struct width_case *c = &cases[i];
+
+		for (unsigned int binding = 0; binding < 2; binding++) {
+			uint32_t ctrl2 = BIT(7);
+			bool has_ctrl2 = c->is_6g && c->version >= DSI_6G_VERSION_1_3;
+			bool timing, enable, rates;
+
+			width_configure(f, c->bpc, c->video);
+			d->is_6g = c->is_6g;
+			d->hw_version = c->version;
+			d->downstream = binding;
+			f->regs[DSI_CMD_MODE_MDP_CTRL2 / 4] = ctrl2 |
+				(has_ctrl2 ? DSI_CMD_MDP_DATABUS_WIDEN : 0);
+			f->regs[DSI_VID_CFG0 / 4] = DSI_VID_DATABUS_WIDEN;
+			dsi_reprogram_controller(d);
+			if (c->video) {
+				uint32_t active = dsi_read(d, DSI_ACTIVE_H);
+				uint32_t total = dsi_read(d, DSI_TOTAL);
+
+				timing = (active & 0xffff) == 192 &&
+					(active >> 16) == 192 + c->active &&
+					(total & 0xffff) == 279 + c->active &&
+					(total >> 16) == 1124 &&
+					dsi_read(d, DSI_ACTIVE_HSYNC) == (44U << 16);
+				enable = !!(dsi_read(d, DSI_VID_CFG0) &
+					    DSI_VID_DATABUS_WIDEN) == c->wide;
+			} else {
+				uint32_t total = (1080U << 16) | c->active;
+
+				timing = dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL) == total &&
+					dsi_read(d, DSI_CMD_MDP_STREAM1_TOTAL) == total &&
+					dsi_read(d, DSI_CMD_MDP_STREAM0_CTRL) ==
+						((961U << 16) | 0x39U);
+				if (has_ctrl2)
+					ctrl2 |= DSI_CMD_MDP_BURST_MODE;
+				if (c->wide)
+					ctrl2 |= DSI_CMD_MDP_DATABUS_WIDEN;
+				enable = dsi_read(d, DSI_CMD_MODE_MDP_CTRL2) == ctrl2;
+			}
+			if (c->bpc == 10)
+				rates = width_request_rates(f, 53460000, 50118750, 400950000,
+							    200475000, 50118750);
+			else
+				rates = width_request_rates(f, 62100000, 46575000, 372600000,
+							    186300000, 46575000);
+			snprintf(message, sizeof(message), "%s binding %u timing and packet size",
+				 c->name, binding);
+			check(timing, message);
+			snprintf(message, sizeof(message), "%s binding %u controller width bits",
+				 c->name, binding);
+			check(enable, message);
+			snprintf(message, sizeof(message), "%s binding %u native clock requests",
+				 c->name, binding);
+			check(rates, message);
+		}
+	}
+}
+
+static void width_transitions(struct width_fixture *f)
+{
+	qcom_dsi *d = &f->host;
+
+	width_configure(f, 8, false);
+	f->regs[DSI_CMD_MODE_MDP_CTRL2 / 4] = BIT(7);
+	dsi_reprogram_controller(d);
+	d->dsc = NULL;
+	dsi_reprogram_controller(d);
+	check(dsi_read(d, DSI_CMD_MODE_MDP_CTRL2) == (BIT(7) | DSI_CMD_MDP_BURST_MODE) &&
+		!dsi_read(d, DSI_COMMAND_COMPRESSION_CTRL) &&
+		dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL) == ((1080U << 16) | 1920U) &&
+		dsi_read(d, DSI_CMD_MDP_STREAM0_CTRL) == ((5761U << 16) | 0x39U),
+	      "DSC removal restores command width and clears stale hardware widening");
+	check(width_request_rates(f, 148500000, 111375000, 891000000, 445500000, 111375000),
+	      "DSC removal restores the uncompressed native clock requests");
+	width_configure(f, 10, true);
+	dsi_reprogram_controller(d);
+	d->dsc = NULL;
+	dsi_reprogram_controller(d);
+	check(!(dsi_read(d, DSI_VID_CFG0) & DSI_VID_DATABUS_WIDEN) &&
+		!dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL) &&
+		dsi_read(d, DSI_ACTIVE_H) == ((2112U << 16) | 192U) &&
+		(dsi_read(d, DSI_TOTAL) & 0xffff) == 2199,
+	      "DSC removal restores video timing and clears its stale widen bit");
+	width_configure(f, 8, false);
+	d->downstream = true;
+	d->downstream_slices_per_packet = 2;
+	dsi_reprogram_controller(d);
+	check(dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL) == ((1080U << 16) | 320U) &&
+		dsi_read(d, DSI_CMD_MDP_STREAM0_CTRL) == ((1921U << 16) | 0x39U),
+	      "downstream packet grouping changes word count without changing bus width");
+	width_configure(f, 10, false);
+	d->phy_timing.byte_intf_clk_div_2 = true;
+	check(width_request_rates(f, 53460000, 50118750, 400950000, 200475000, 25059375),
+	      "the PHY byte interface divider does not halve the byte or pixel requests");
+}
+
+static void width_bonded(struct width_fixture *f)
+{
+	qcom_dsi *d = &f->host;
+	bool rates;
+
+	width_configure(f, 10, false);
+	d->bonded = true;
+	d->timing.clock_khz = 148635;
+	d->timing.hdisplay = 1922;
+	d->timing.hsync_start = 2010;
+	d->timing.hsync_end = 2054;
+	d->timing.htotal = 2202;
+	f->dsc.slice_width = f->dsc.slice_chunk_size = 961;
+	f->dsc.slice_count = 1;
+	dsi_reprogram_controller(d);
+	rates = width_request_rates(f, 26797500, 25122657, 200981256, 100490625, 25122657);
+	check(rates && dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL) == ((1080U << 16) | 161U),
+	      "bonded command rounds each compressed half before requesting link clocks");
+	d->hw_version = DSI_6G_VERSION_2_2_1;
+	dsi_reprogram_controller(d);
+	rates = width_request_rates(f, 26797500, 25122657, 200981256, 100490625, 25122657);
+	check(rates && dsi_read(d, DSI_CMD_MDP_STREAM0_TOTAL) == ((1080U << 16) | 321U),
+	      "bonded narrow command retains the same clocks with a wider horizontal count");
+	d->hw_version = DSI_6G_VERSION_2_5;
+	d->mode_flags = MIPI_DSI_MODE_VIDEO;
+	dsi_reprogram_controller(d);
+	rates = width_request_rates(f, 26797500, 25122657, 200981256, 100490625, 25122657);
+	check(rates && dsi_read(d, DSI_ACTIVE_H) == ((353U << 16) | 96U) &&
+		(dsi_read(d, DSI_TOTAL) & 0xffff) == 396,
+	      "bonded video rounds RGB depth per link and preserves the split porches");
+	d->cphy = true;
+	d->lanes = 3;
+	check(width_request_rates(f, 26797500, 16748438, 117239066, 100490625, 16748438),
+	      "bonded CPHY requests use 16-bit byte units and seven symbols per byte");
+}
+
+static int qcom_dsi_width_selftest(void)
+{
+	struct width_fixture *f;
+	int r, cleanup;
+
+	if (retained)
+		return EBUSY;
+	f = zalloc(sizeof(*f));
+	if (!f)
+		return ENOMEM;
+	passed = failed = 0;
+	r = width_clocks_init(f);
+	if (!r) {
+		width_matrix(f);
+		width_transitions(f);
+		width_bonded(f);
+	}
+	for (unsigned int i = 0; i < f->host.clock_count; i++)
+		clk_put(f->host.clocks[i]);
+	for (unsigned int i = WIDTH_CLOCKS; i; i--)
+		if (f->clocks[i - 1].registered) {
+			cleanup = clk_hw_unregister(&f->clocks[i - 1].hw);
+			if (cleanup) {
+				retained = f;
+				return cleanup;
+			}
+		}
+	free(f);
+	log_info("Qualcomm DSI width self test done: %u passed, %u failed", passed, failed);
+	return r ? r : (failed ? EIO : 0);
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_dsi_width, "qcom-dsi-width", "Qualcomm DSI bus width and link clocks",
+			 qcom_dsi_width_selftest, SELFTEST_DEFAULT);

@@ -48,6 +48,11 @@ unsigned dsi_command_format(uint32_t format){
 	}
 }
 
+bool dsi_wide_bus_enabled(const qcom_dsi *d)
+{
+	return d && d->dsc && d->is_6g && d->hw_version >= DSI_6G_VERSION_2_5;
+}
+
 int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode){
 	uint64_t pixel;
 	uint64_t payload;
@@ -64,7 +69,7 @@ int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode){
 		unsigned bits_per_clock=d->dsc->bits_per_component*3U;
 		uint32_t divider=d->bonded?2U:1U;
 		uint64_t active;
-		/* Command-mode wide-bus timing uses 48 bits/pclk, but the DSI link still carries RGB-width payload clocks. */
+		/* Link clocks follow RGB payload depth, independent of the MDP bus. */
 		if(unlikely(!bits_per_clock))return EINVAL;
 		active=(bytes*8U+bits_per_clock-1U)/bits_per_clock;
 		source_htotal=mode->htotal/divider;

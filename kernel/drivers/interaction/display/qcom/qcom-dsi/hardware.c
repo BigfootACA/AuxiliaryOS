@@ -83,7 +83,8 @@ static int dsi_set_one_clock(qcom_dsi*d,const char*name,uint64_t rate){
 	return r==ENOTSUP?0:r;
 }
 
-static int dsi_set_clock_rates(qcom_dsi*d){
+int dsi_set_clock_rates(qcom_dsi *d)
+{
 	uint64_t byte_intf=d->phy_timing.byte_intf_clk_div_2?d->byte_rate/2U:d->byte_rate;
 	uint64_t src_rate=d->pixel_rate*dsi_format_bpp(d->format)/8U;
 	CHKRET(dsi_set_one_clock(d,"byte",d->byte_rate));
@@ -251,8 +252,15 @@ static void dsi_program_timing(qcom_dsi*d,const display_timing*m){
 	uint32_t va_start=m->vtotal-m->vsync_start;
 	uint32_t va_end=va_start+m->vdisplay;
 	if(d->dsc){
-		uint32_t bits_per_clock=(d->mode_flags&MIPI_DSI_MODE_VIDEO)?d->dsc->bits_per_component*3U:(d->downstream?24U:48U);
+		uint32_t bits_per_clock = 24U;
 		uint32_t bytes=d->dsc->slice_chunk_size*d->dsc->slice_count;
+
+		if (dsi_wide_bus_enabled(d)) {
+			if (d->mode_flags & MIPI_DSI_MODE_VIDEO)
+				bits_per_clock = d->dsc->bits_per_component * 3U;
+			else
+				bits_per_clock = 48U;
+		}
 		htotal-=hdisplay;
 		hdisplay=(bytes*8U+bits_per_clock-1U)/bits_per_clock;
 		htotal+=hdisplay;
@@ -292,6 +300,8 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_NO_HFP)value|=DSI_VID_HFP_POWER_STOP;
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_NO_HBP)value|=DSI_VID_HBP_POWER_STOP;
 		if(d->mode_flags&MIPI_DSI_MODE_VIDEO_NO_HSA)value|=DSI_VID_HSA_POWER_STOP;
+		if (dsi_wide_bus_enabled(d))
+			value |= DSI_VID_DATABUS_WIDEN;
 		dsi_write(d,DSI_VID_CFG0,value);
 		dsi_write(d,DSI_VID_CFG1,0);
 	}else{
@@ -299,8 +309,14 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 		value=d->downstream?((uint32_t)d->downstream_wr_mem_continue<<8)|d->downstream_wr_mem_start:0x3c2cU;
 		if(!d->downstream||d->downstream_insert_dcs_command)value|=BIT(16);
 		dsi_write(d,DSI_CMD_CFG1,value);
-		if(d->is_6g&&d->hw_version>=DSI_6G_VERSION_1_3)
-			dsi_write(d,DSI_CMD_MODE_MDP_CTRL2,dsi_read(d,DSI_CMD_MODE_MDP_CTRL2)|BIT(16));
+		if (d->is_6g && d->hw_version >= DSI_6G_VERSION_1_3) {
+			value = dsi_read(d, DSI_CMD_MODE_MDP_CTRL2);
+			value &= ~(DSI_CMD_MDP_BURST_MODE | DSI_CMD_MDP_DATABUS_WIDEN);
+			value |= DSI_CMD_MDP_BURST_MODE;
+			if (dsi_wide_bus_enabled(d))
+				value |= DSI_CMD_MDP_DATABUS_WIDEN;
+			dsi_write(d, DSI_CMD_MODE_MDP_CTRL2, value);
+		}
 	}
 	value=dsi_read(d,DSI_CMD_DMA_CTRL);
 	value&=~(BIT(31)|BIT(30)|BIT(24)|BIT(29));

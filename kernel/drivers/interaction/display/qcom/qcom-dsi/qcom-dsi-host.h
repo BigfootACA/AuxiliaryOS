@@ -121,7 +121,11 @@
 #define DSI_VID_HSA_POWER_STOP         BIT(16)
 #define DSI_VID_HBP_POWER_STOP         BIT(20)
 #define DSI_VID_HFP_POWER_STOP         BIT(24)
+#define DSI_VID_DATABUS_WIDEN          BIT(25)
 #define DSI_VID_PULSE_MODE_HSA_HE      BIT(28)
+
+#define DSI_CMD_MDP_BURST_MODE         BIT(16)
+#define DSI_CMD_MDP_DATABUS_WIDEN      BIT(20)
 
 #define DSI_IRQ_CMD_DMA_DONE           BIT(0)
 #define DSI_IRQ_MASK_CMD_DMA_DONE      BIT(1)
@@ -340,6 +344,7 @@ extern int dsi_build_command_packet(uint8_t*packet,size_t capacity,uint8_t chann
 extern unsigned dsi_format_bpp(uint32_t format);
 extern unsigned dsi_video_format(uint32_t format);
 extern unsigned dsi_command_format(uint32_t format);
+extern bool dsi_wide_bus_enabled(const qcom_dsi *d);
 extern int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode);
 
 extern int dsi_acquire_resources(qcom_dsi*d);
@@ -365,6 +370,7 @@ extern int dsi_link_lock(void);
 extern void dsi_link_unlock(void);
 extern int dsi_set_link_parents(qcom_dsi *d);
 extern int dsi_restore_link_parents(qcom_dsi *d);
+extern int dsi_set_clock_rates(qcom_dsi *d);
 extern void dsi_soft_reset(qcom_dsi*d);
 extern void dsi_reprogram_controller(qcom_dsi*d);
 extern bool dsi_irq_handler(unsigned irq,void*arg);
