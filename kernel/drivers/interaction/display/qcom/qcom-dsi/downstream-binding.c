@@ -73,6 +73,26 @@ static int dsi_downstream_phandle_node(of_node*from,const char*property,unsigned
 	return 0;
 }
 
+static int dsi_downstream_find_panel(qcom_dsi *d)
+{
+	of_node *display = &d->downstream_display;
+	fdt tree = of_node_get_fdt(display);
+	const char *property = "qcom,dsi-panel";
+	int length;
+
+	if (!fdt_get_property(tree, display->node, property, &length)) {
+		if (length != -FDT_ERR_NOTFOUND)
+			return EINVAL;
+		property = "qcom,dsi-default-panel";
+		if (!fdt_get_property(tree, display->node, property, &length))
+			return length == -FDT_ERR_NOTFOUND ? ENOENT : EINVAL;
+		if (length != sizeof(fdt32_t))
+			return EINVAL;
+	}
+	return dsi_downstream_phandle_node(display, property, 0,
+					 &d->downstream_panel);
+}
+
 static int dsi_downstream_supply_u32(
 	fdt tree,int node,const char*property,uint32_t*value,bool*present
 ){
@@ -410,7 +430,9 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	if(unlikely(!d||!d->dev))return EINVAL;
 	if((r=dsi_downstream_find_display(d))!=0)return r;
 	d->downstream=true;
-	if((r=dsi_downstream_phandle_node(&d->downstream_display,"qcom,dsi-panel",0,&d->downstream_panel))!=0)return r;
+	r = dsi_downstream_find_panel(d);
+	if (r)
+		return r;
 	d->downstream_panel_valid=true;
 	(void)of_read_u32(&d->dev->of,"cell-index",&cell);
 	d->downstream_intf_id=cell+1U;

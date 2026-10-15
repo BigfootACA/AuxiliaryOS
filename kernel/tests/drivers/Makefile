@@ -11,6 +11,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-handoff-selftes
 include $(TOPDIR)/kernel/tests/drivers/display-endpoint-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-pipeline-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-panel-reference-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdss-selftest.c.o
