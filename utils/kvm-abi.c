@@ -1,0 +1,27 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Compile once against installed Linux, once against the repository UAPI. */
+#include<linux/kvm.h>
+#include<stddef.h>
+extern int printf(const char*format,...);
+
+int main(void){
+	printf(
+		"%zu %zu %zu %zu %zu %zu %zu %zu %zu\n",
+		sizeof(struct kvm_run),offsetof(struct kvm_run,mmio),offsetof(struct kvm_run,s),
+		sizeof(struct kvm_regs),offsetof(struct kvm_regs,fp_regs),sizeof(struct kvm_vcpu_init),
+		sizeof(struct kvm_userspace_memory_region),sizeof(struct kvm_one_reg),sizeof(struct kvm_reg_list)
+	);
+	printf(
+		"%lx %lx %lx %lx %lx %lx %lx %lx %lx\n",
+		(unsigned long)KVM_GET_API_VERSION,(unsigned long)KVM_CREATE_VM,(unsigned long)KVM_GET_VCPU_MMAP_SIZE,
+		(unsigned long)KVM_CREATE_VCPU,(unsigned long)KVM_SET_USER_MEMORY_REGION,(unsigned long)KVM_RUN,
+		(unsigned long)KVM_ARM_VCPU_INIT,(unsigned long)KVM_GET_ONE_REG,(unsigned long)KVM_GET_REG_LIST
+	);
+	printf(
+		"%llx %llx %llx %zu %zu\n",
+		(unsigned long long)KVM_REG_ARM_TIMER_CTL,(unsigned long long)KVM_REG_ARM_TIMER_CVAL,
+		(unsigned long long)KVM_REG_ARM_TIMER_CNT,(size_t)KVM_REG_ARM_CORE_REG(regs.pc),
+		(size_t)KVM_REG_ARM_CORE_REG(fp_regs.fpcr)
+	);
+	return 0;
+}

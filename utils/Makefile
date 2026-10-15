@@ -23,3 +23,11 @@ print-folder: $(O)/utils/print-folder
 utils: dump-log gen-symtab print-folder
 include $(TOPDIR)/utils/efi-fixtures/Makefile
 include $(TOPDIR)/utils/libc-memory/Makefile
+$(O)/utils/kvm-abi-linux: $(TOPDIR)/utils/kvm-abi.c
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -std=gnu23 -Wall -Wextra -Werror $< -o $@
+
+$(O)/utils/kvm-abi-repo: $(TOPDIR)/utils/kvm-abi.c $(TOPDIR)/include/stdc/linux/kvm.h \
+	$(TOPDIR)/include/arch/arm64/asm/kvm.h $(TOPDIR)/include/arch/arm64/asm/ptrace.h
+	@mkdir -p $(dir $@)
+	$(HOSTCC) -std=gnu23 -Wall -Wextra -Werror -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -I$(TOPDIR)/include $< -o $@
