@@ -2,6 +2,7 @@
 /* Qualcomm DPU plane, CRTC and interrupt operations. */
 
 #include "../format.h"
+#include <platform.h>
 #include "internal.h"
 
 static uint32_t dpu_sspp_active_bit(unsigned id){
