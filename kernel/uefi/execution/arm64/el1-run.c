@@ -49,7 +49,9 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		if(!error&&(first||virt_vm_memory_revoked(thread->domain->vm)))
 			error=virt_identity_memory_refresh(thread->domain->memory);
 		if(error)efi_el1_release_lease(thread);
-		if(error==EAGAIN||error==EBUSY){
+		if(error&&(error==ECANCELED||!efi_event_live(image->domain)))
+			task_exit_signal(SIGKILL);
+		if(error==EINTR||error==EAGAIN||error==EBUSY){
 			task_yield();
 			continue;
 		}
