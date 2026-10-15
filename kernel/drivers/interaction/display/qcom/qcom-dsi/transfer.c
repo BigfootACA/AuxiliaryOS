@@ -291,37 +291,45 @@ static size_t dsi_readback(qcom_dsi*d,uint8_t*data,unsigned words){
 	return at;
 }
 
-static int dsi_parse_response(const uint8_t*raw,size_t count,void*rx,size_t rx_len){
-	uint8_t*out=rx;
-	if(unlikely(!raw||!count||!out||!rx_len))return EINVAL;
-	switch(raw[0]){
+static int dsi_parse_response(const uint8_t *raw, size_t count, void *rx, size_t rx_len)
+{
+	uint8_t *out = rx;
+
+	if (unlikely(!raw || !count || !out || !rx_len))
+		return -EINVAL;
+	switch (raw[0]) {
 	case MIPI_DSI_RX_ACK_ERROR:
-		return EIO;
+		return -EIO;
 	case MIPI_DSI_RX_SHORT_1:
 	case MIPI_DSI_RX_DCS_SHORT_1:
-		if(count<2)return EPROTO;
-		out[0]=raw[1];
+		if (count < 2)
+			return -EPROTO;
+		out[0] = raw[1];
 		return 1;
 	case MIPI_DSI_RX_SHORT_2:
 	case MIPI_DSI_RX_DCS_SHORT_2:
-		if(rx_len<2)return EMSGSIZE;
-		if(count<3)return EPROTO;
-		out[0]=raw[1];
-		out[1]=raw[2];
+		if (rx_len < 2)
+			return -EMSGSIZE;
+		if (count < 3)
+			return -EPROTO;
+		out[0] = raw[1];
+		out[1] = raw[2];
 		return 2;
 	case MIPI_DSI_RX_LONG_GENERIC:
-	case MIPI_DSI_RX_LONG_DCS:{
+	case MIPI_DSI_RX_LONG_DCS: {
 		size_t length;
 		size_t copy;
-		if(count<6)return EPROTO;
-		length=(size_t)raw[1]|((size_t)raw[2]<<8);
-		copy=MIN(length,rx_len);
-		if(copy>count-6U)return ENOBUFS;
-		memcpy(out,&raw[4],copy);
+		if (count < 6)
+			return -EPROTO;
+		length = (size_t)raw[1] | ((size_t)raw[2] << 8);
+		copy = MIN(length, rx_len);
+		if (copy > count - 6U)
+			return -ENOBUFS;
+		memcpy(out, &raw[4], copy);
 		return (int)copy;
 	}
 	default:
-		return EPROTO;
+		return -EPROTO;
 	}
 }
 
@@ -447,69 +455,81 @@ static int dsi_set_maximum_return(qcom_dsi*d,uint8_t channel,size_t length,bool 
 	return dsi_submit_packet(d,channel,MIPI_DSI_SET_MAX_RETURN,maximum,sizeof(maximum),false,low_power);
 }
 
-static int dsi_read_message(
-	qcom_dsi*d,
-	uint8_t channel,
-	uint8_t type,
-	const void*tx,
-	size_t tx_len,
-	void*rx,
-	size_t rx_len,
-	bool low_power
-){
+static int dsi_read_message(qcom_dsi *d, uint8_t channel, uint8_t type, const void *tx,
+			    size_t tx_len, void *rx, size_t rx_len, bool low_power)
+{
 	uint8_t raw[16];
-	uint8_t*response;
+	uint8_t *response;
 	size_t response_size;
 	size_t remaining;
 	size_t packet_size;
 	size_t data_bytes;
-	size_t offset=0;
+	size_t offset = 0;
 	int r;
-	if(unlikely(!rx||!rx_len||rx_len>DSI_MAX_RX_SIZE))return EINVAL;
-	if(rx_len<=2U){
-		CHKRET(dsi_set_maximum_return(d,channel,rx_len,low_power));
-		CHKRET(dsi_submit_packet(d,channel,type,tx,tx_len,true,low_power));
-		if(dsi_readback(d,raw,1)!=4U)return EIO;
-		return dsi_parse_response(raw,4U,rx,rx_len);
+
+	if (unlikely(!rx || !rx_len || rx_len > DSI_MAX_RX_SIZE))
+		return -EINVAL;
+	if (rx_len <= 2U) {
+		r = dsi_set_maximum_return(d, channel, rx_len, low_power);
+		if (r)
+			return -r;
+		r = dsi_submit_packet(d, channel, type, tx, tx_len, true, low_power);
+		if (r)
+			return -r;
+		if (dsi_readback(d, raw, 1) != 4U)
+			return -EIO;
+		return dsi_parse_response(raw, 4U, rx, rx_len);
 	}
-	if(rx_len>SIZE_MAX-6U)return EOVERFLOW;
-	response_size=rx_len+6U;
-	response=malloc(response_size);
-	if(!response)return ENOMEM;
-	remaining=rx_len;
-	packet_size=MIN(rx_len,10U);
-	data_bytes=10U;
-	for(;;){
+	if (rx_len > SIZE_MAX - 6U)
+		return -EOVERFLOW;
+	response_size = rx_len + 6U;
+	response = malloc(response_size);
+	if (!response)
+		return -ENOMEM;
+	remaining = rx_len;
+	packet_size = MIN(rx_len, 10U);
+	data_bytes = 10U;
+	for (;;) {
 		size_t read_count;
 		size_t shifted;
 		size_t repeated;
 		size_t copy;
-		if((r=dsi_set_maximum_return(d,channel,packet_size,low_power))!=0)goto out;
-		if((r=dsi_submit_packet(d,channel,type,tx,tx_len,true,low_power))!=0)goto out;
-		if(dsi_readback(d,raw,4)!=sizeof(raw)){
-			r=EIO;
+		r = dsi_set_maximum_return(d, channel, packet_size, low_power);
+		if (r) {
+			r = -r;
 			goto out;
 		}
-		read_count=packet_size+6U;
-		shifted=read_count>sizeof(raw)?read_count-sizeof(raw):0;
-		repeated=!offset&&packet_size<10U?10U-packet_size:(offset>shifted?offset-shifted:0);
-		if(unlikely(repeated>sizeof(raw))){
-			r=EPROTO;
+		r = dsi_submit_packet(d, channel, type, tx, tx_len, true, low_power);
+		if (r) {
+			r = -r;
 			goto out;
 		}
-		copy=MIN(sizeof(raw)-repeated,response_size-offset);
-		memcpy(response+offset,raw+repeated,copy);
-		if(remaining<=data_bytes)break;
-		remaining-=data_bytes;
-		if(unlikely(copy<2U)){
-			r=EPROTO;
+		if (dsi_readback(d, raw, 4) != sizeof(raw)) {
+			r = -EIO;
 			goto out;
 		}
-		offset+=copy-2U;
-		data_bytes=14U;
-		packet_size+=MIN(remaining,data_bytes);
+		read_count = packet_size + 6U;
+		shifted = read_count > sizeof(raw) ? read_count - sizeof(raw) : 0;
+		repeated = !offset && packet_size < 10U ? 10U - packet_size
+							: (offset > shifted ? offset - shifted : 0);
+		if (unlikely(repeated > sizeof(raw))) {
+			r = -EPROTO;
+			goto out;
+		}
+		copy = MIN(sizeof(raw) - repeated, response_size - offset);
+		memcpy(response + offset, raw + repeated, copy);
+		if (remaining <= data_bytes)
+			break;
+		remaining -= data_bytes;
+		if (unlikely(copy < 2U)) {
+			r = -EPROTO;
+			goto out;
+		}
+		offset += copy - 2U;
+		data_bytes = 14U;
+		packet_size += MIN(remaining, data_bytes);
 	}
-	r=dsi_parse_response(response,response_size,rx,rx_len);
+	r = dsi_parse_response(response, response_size, rx, rx_len);
 out:
 	free(response);
 	return r;
@@ -570,24 +590,26 @@ static void qcom_dsi_host_detach(display_mipi_dsi_host*host){
 	d->dsc=NULL;
 }
 
-static int qcom_dsi_host_transfer_common(
-	display_mipi_dsi_host*host,
-	uint8_t channel,
-	uint8_t type,
-	const void*tx,
-	size_t tx_len,
-	void*rx,
-	size_t rx_len,
-	uint32_t flags
-){
-	qcom_dsi*d=host?host->private:NULL;
+static int qcom_dsi_host_transfer_common(display_mipi_dsi_host *host, uint8_t channel, uint8_t type,
+					 const void *tx, size_t tx_len, void *rx, size_t rx_len,
+					 uint32_t flags)
+{
+	qcom_dsi *d = host ? host->private : NULL;
 	int r;
-	if(unlikely(!d||!d->powered||channel>3||(!tx&&tx_len)||(!rx&&rx_len)||tx_len>DSI_TX_BUFFER_SIZE-4U||rx_len>DSI_MAX_RX_SIZE))return EINVAL;
-	CHKRET(mutex_lock(&d->transfer_lock));
-	if(rx_len)r=dsi_read_message(d,channel,type,tx,tx_len,rx,rx_len,flags&MIPI_DSI_MSG_USE_LPM);
-	else{
-		r=dsi_submit_packet(d,channel,type,tx,tx_len,false,flags&MIPI_DSI_MSG_USE_LPM);
-		if(!r)r=(int)tx_len;
+
+	if (unlikely(!d || !d->powered || channel > 3 || (!tx && tx_len) || (!rx && rx_len) ||
+		     tx_len > DSI_TX_BUFFER_SIZE - 4U || rx_len > DSI_MAX_RX_SIZE))
+		return -EINVAL;
+	r = mutex_lock(&d->transfer_lock);
+	if (r)
+		return -r;
+	if (rx_len)
+		r = dsi_read_message(d, channel, type, tx, tx_len, rx, rx_len,
+				     flags & MIPI_DSI_MSG_USE_LPM);
+	else {
+		r = dsi_submit_packet(d, channel, type, tx, tx_len, false,
+				      flags & MIPI_DSI_MSG_USE_LPM);
+		r = r ? -r : (int)tx_len;
 	}
 	mutex_unlock(&d->transfer_lock);
 	return r;
@@ -607,18 +629,13 @@ static int qcom_dsi_host_transfer(
 	return qcom_dsi_host_transfer_common(host,channel,type,tx,tx_len,rx,rx_len,flags);
 }
 
-static int qcom_dsi_host_transfer_flags(
-	display_mipi_dsi_host*host,
-	uint8_t channel,
-	uint8_t type,
-	const void*tx,
-	size_t tx_len,
-	void*rx,
-	size_t rx_len,
-	uint32_t flags
-){
-	if(unlikely(flags&~MIPI_DSI_MSG_USE_LPM))return EINVAL;
-	return qcom_dsi_host_transfer_common(host,channel,type,tx,tx_len,rx,rx_len,flags);
+static int qcom_dsi_host_transfer_flags(display_mipi_dsi_host *host, uint8_t channel, uint8_t type,
+					const void *tx, size_t tx_len, void *rx, size_t rx_len,
+					uint32_t flags)
+{
+	if (unlikely(flags & ~MIPI_DSI_MSG_USE_LPM))
+		return -EINVAL;
+	return qcom_dsi_host_transfer_common(host, channel, type, tx, tx_len, rx, rx_len, flags);
 }
 
 const display_mipi_dsi_host_ops qcom_dsi_host_ops={

@@ -119,22 +119,28 @@ out:
 	mutex_unlock(&dsi->lock);
 }
 
-int display_mipi_dsi_transfer(
-	display_mipi_dsi_device*dsi,uint8_t type,const void*tx,size_t tx_len,
-	void*rx,size_t rx_len
-){
-	display_mipi_dsi_host*host;
+int display_mipi_dsi_transfer(display_mipi_dsi_device *dsi, uint8_t type, const void *tx,
+			      size_t tx_len, void *rx, size_t rx_len)
+{
+	display_mipi_dsi_host *host;
 	int r;
-	if(unlikely(!dsi||(!tx&&tx_len)||(!rx&&rx_len)))RET(EINVAL);
-	CHKRET(mutex_lock(&dsi->lock));
-	host=dsi->host;
-	if(unlikely(!dsi->attached||!host||!host->registered||!host->ops||!host->ops->transfer))r=ENODEV;
-	else if(host->ops->transfer_flags)
-		r=host->ops->transfer_flags(
-			host,dsi->channel,type,tx,tx_len,rx,rx_len,
-			(dsi->mode_flags&MIPI_DSI_MODE_LPM)?MIPI_DSI_MSG_USE_LPM:0
-		);
-	else r=host->ops->transfer(host,dsi->channel,type,tx,tx_len,rx,rx_len);
+	if (unlikely(!dsi || (!tx && tx_len) || (!rx && rx_len)))
+		return -EINVAL;
+	if (tx_len > INT_MAX || rx_len > INT_MAX)
+		return -EOVERFLOW;
+	r = mutex_lock(&dsi->lock);
+	if (r)
+		return -r;
+	host = dsi->host;
+	if (unlikely(!dsi->attached || !host || !host->registered || !host->ops ||
+		     !host->ops->transfer))
+		r = -ENODEV;
+	else if (host->ops->transfer_flags)
+		r = host->ops->transfer_flags(
+		    host, dsi->channel, type, tx, tx_len, rx, rx_len,
+		    (dsi->mode_flags & MIPI_DSI_MODE_LPM) ? MIPI_DSI_MSG_USE_LPM : 0);
+	else
+		r = host->ops->transfer(host, dsi->channel, type, tx, tx_len, rx, rx_len);
 	mutex_unlock(&dsi->lock);
 	return r;
 }
@@ -150,7 +156,7 @@ int display_mipi_dsi_generic_write(display_mipi_dsi_device*dsi,const void*data,s
 	default:type=MIPI_DSI_GENERIC_LONG_WRITE;break;
 	}
 	r=display_mipi_dsi_transfer(dsi,type,data,length,NULL,0);
-	return r==(int)length?0:r?:EIO;
+	return r < 0 ? -r : (r == (int)length ? 0 : EIO);
 }
 
 int display_mipi_dsi_dcs_write_buffer(display_mipi_dsi_device*dsi,const void*data,size_t length){
@@ -159,7 +165,7 @@ int display_mipi_dsi_dcs_write_buffer(display_mipi_dsi_device*dsi,const void*dat
 	if(unlikely(!data||!length))RET(EINVAL);
 	type=length==1U?MIPI_DSI_DCS_SHORT_WRITE:length==2U?MIPI_DSI_DCS_SHORT_WRITE_PARAM:MIPI_DSI_DCS_LONG_WRITE;
 	r=display_mipi_dsi_transfer(dsi,type,data,length,NULL,0);
-	return r==(int)length?0:r?:EIO;
+	return r < 0 ? -r : (r == (int)length ? 0 : EIO);
 }
 
 int display_mipi_dsi_dcs_write(display_mipi_dsi_device*dsi,uint8_t command,const void*data,size_t length){
@@ -178,5 +184,5 @@ int display_mipi_dsi_picture_parameter_set(display_mipi_dsi_device*dsi,const uin
 	int r;
 	if(unlikely(!pps))RET(EINVAL);
 	r=display_mipi_dsi_transfer(dsi,MIPI_DSI_PICTURE_PARAMETER_SET,pps,128,NULL,0);
-	return r==128?0:r?:EIO;
+	return r < 0 ? -r : (r == 128 ? 0 : EIO);
 }

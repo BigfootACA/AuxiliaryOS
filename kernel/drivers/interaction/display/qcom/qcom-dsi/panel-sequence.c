@@ -14,16 +14,20 @@
 
 static int dsi_downstream_reset(qcom_dsi*d);
 
-static int dsi_downstream_send_pps(qcom_dsi*d){
+static int dsi_downstream_send_pps(qcom_dsi *d)
+{
 	uint8_t pps[128];
 	int r;
-	if(!d->downstream_dsc_valid)return 0;
-	if(unlikely(!d->host.ops||!d->host.ops->transfer_flags))return ENOTSUP;
-	if((r=display_dsc_pack_pps(&d->downstream_dsc,pps))!=0)return r;
-	r=d->host.ops->transfer_flags(
-		&d->host,d->channel,MIPI_DSI_PICTURE_PARAMETER_SET,pps,sizeof(pps),NULL,0,MIPI_DSI_MSG_USE_LPM
-	);
-	return r==(int)sizeof(pps)?0:r?:EIO;
+	if (!d->downstream_dsc_valid)
+		return 0;
+	if (unlikely(!d->host.ops || !d->host.ops->transfer_flags))
+		return ENOTSUP;
+	r = display_dsc_pack_pps(&d->downstream_dsc, pps);
+	if (r)
+		return r;
+	r = d->host.ops->transfer_flags(&d->host, d->channel, MIPI_DSI_PICTURE_PARAMETER_SET, pps,
+					sizeof(pps), NULL, 0, MIPI_DSI_MSG_USE_LPM);
+	return r < 0 ? -r : (r == (int)sizeof(pps) ? 0 : EIO);
 }
 
 static int dsi_downstream_command_blob(qcom_dsi*d,const char*property,const uint8_t**blob,size_t*length,unsigned*command_count){
@@ -69,47 +73,57 @@ int dsi_downstream_parse_commands(qcom_dsi*d){
 	return dsi_downstream_command_blob(d,"qcom,mdss-dsi-off-command",&blob,&length,&d->downstream_off_command_count);
 }
 
-static int dsi_downstream_send_commands(qcom_dsi*d,const char*property,const char*state_property){
-	const uint8_t*blob;
-	char*state;
+static int dsi_downstream_send_commands(qcom_dsi *d, const char *property,
+					const char *state_property)
+{
+	const uint8_t *blob;
+	char *state;
 	size_t length;
-	size_t offset=0;
+	size_t offset = 0;
 	unsigned count;
-	uint32_t flags=MIPI_DSI_MSG_USE_LPM;
-	bool hs_fallback=false;
+	uint32_t flags = MIPI_DSI_MSG_USE_LPM;
+	bool hs_fallback = false;
 	int r;
-	if((r=dsi_downstream_command_blob(d,property,&blob,&length,&count))!=0||!blob)return r;
-	state=of_read_string(&d->downstream_timing,state_property,NULL);
-	if(state){
-		if(!strcmp(state,"dsi_hs_mode")){
-			flags=0;
-		}
-		else if(strcmp(state,"dsi_lp_mode")){
+	r = dsi_downstream_command_blob(d, property, &blob, &length, &count);
+	if (r || !blob)
+		return r;
+	state = of_read_string(&d->downstream_timing, state_property, NULL);
+	if (state) {
+		if (!strcmp(state, "dsi_hs_mode")) {
+			flags = 0;
+		} else if (strcmp(state, "dsi_lp_mode")) {
 			free(state);
 			return EINVAL;
 		}
 	}
 	free(state);
-	if(unlikely(!d->host.ops||!d->host.ops->transfer_flags))return ENOTSUP;
-	while(offset<length){
-		const uint8_t*header=&blob[offset];
-		size_t payload_length=((size_t)header[5]<<8)|header[6];
-		const uint8_t*payload=&header[DSI_DOWNSTREAM_COMMAND_HEADER_SIZE];
-		r=d->host.ops->transfer_flags(
-				&d->host,header[2],header[0],payload,payload_length,NULL,0,flags
-			);
-		if(r!=(int)payload_length&&!hs_fallback&&!flags&&(r==ETIMEDOUT||r==EIO)){
-			hs_fallback=true;
-			flags=MIPI_DSI_MSG_USE_LPM;
-			dev_info(d->dev,"panel command sequence restarting in LP mode after HS failure");
-			if((r=dsi_downstream_reset(d))!=0)return r;
+	if (unlikely(!d->host.ops || !d->host.ops->transfer_flags))
+		return ENOTSUP;
+	while (offset < length) {
+		const uint8_t *header = &blob[offset];
+		size_t payload_length = ((size_t)header[5] << 8) | header[6];
+		const uint8_t *payload = &header[DSI_DOWNSTREAM_COMMAND_HEADER_SIZE];
+
+		r = d->host.ops->transfer_flags(&d->host, header[2], header[0], payload,
+						payload_length, NULL, 0, flags);
+		if (r != (int)payload_length && !hs_fallback && !flags &&
+		    (r == -ETIMEDOUT || r == -EIO)) {
+			hs_fallback = true;
+			flags = MIPI_DSI_MSG_USE_LPM;
+			dev_info(d->dev,
+				 "panel command sequence restarting in LP mode after HS failure");
+			r = dsi_downstream_reset(d);
+			if (r)
+				return r;
 			dsi_reprogram_controller(d);
-			offset=0;
+			offset = 0;
 			continue;
 		}
-		if(r!=(int)payload_length)return r?:EIO;
-		if(header[4])msleep(header[4]);
-		offset+=DSI_DOWNSTREAM_COMMAND_HEADER_SIZE+payload_length;
+		if (r != (int)payload_length)
+			return r < 0 ? -r : EIO;
+		if (header[4])
+			msleep(header[4]);
+		offset += DSI_DOWNSTREAM_COMMAND_HEADER_SIZE + payload_length;
 	}
 	return 0;
 }

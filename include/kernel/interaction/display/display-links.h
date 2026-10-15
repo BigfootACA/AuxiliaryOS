@@ -107,6 +107,7 @@ struct display_mipi_dsi_host_ops{
 		uint32_t mode_flags
 	);
 	void(*detach)(display_mipi_dsi_host*host);
+	/* Transfers return a byte count or negative errno; lifecycle ops return status. */
 	int(*transfer)(
 		display_mipi_dsi_host*host,uint8_t channel,uint8_t type,
 		const void*tx,size_t tx_len,void*rx,size_t rx_len

@@ -22,7 +22,9 @@ static int qcom_dsi_capture_transfer(
 	const uint8_t*payload=tx;
 	unsigned index;
 	(void)rx;
-	if(unlikely(!state||state->count>=ARRAY_SIZE(state->type)||(!tx&&tx_len)||rx_len||tx_len>INT_MAX))return EINVAL;
+	if (unlikely(!state || state->count >= ARRAY_SIZE(state->type) ||
+		     (!tx && tx_len) || rx_len || tx_len > INT_MAX))
+		return -EINVAL;
 	index=state->count++;
 	state->channel[index]=channel;
 	state->type[index]=type;

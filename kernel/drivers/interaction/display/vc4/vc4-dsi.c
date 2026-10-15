@@ -140,61 +140,68 @@ static void vc4_dsi_detach(display_mipi_dsi_host*host){
 	clk_disable_unprepare(d->phy_clock);
 }
 
-static int vc4_dsi_transfer(display_mipi_dsi_host*host,uint8_t channel,uint8_t type,const void*tx,size_t tx_len,void*rx,size_t rx_len){
-	vc4_dsi*d=host?host->private:NULL;
-	const uint8_t*bytes=tx;
-	uint8_t*out=rx;
-	uint32_t word,header,control,status,done,error;
+static int vc4_dsi_transfer(display_mipi_dsi_host *host, uint8_t channel, uint8_t type,
+			    const void *tx, size_t tx_len, void *rx, size_t rx_len)
+{
+	vc4_dsi *d = host ? host->private : NULL;
+	const uint8_t *bytes = tx;
+	uint8_t *out = rx;
+	uint32_t word, header, control, status, done, error;
 	uintn_t flags;
 	unsigned fifo;
 	int r;
-	if(unlikely(!d||!d->lanes||channel>3||tx_len>DSI_CMD_FIFO_BYTES||rx_len>2||(!tx&&tx_len)||(!rx&&rx_len)))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&d->lock);
-	if(d->active){
-		spinlock_unlock_irqrestore(&d->lock,flags);
-		RET(EBUSY);
+	if (unlikely(!d || !d->lanes || channel > 3 || tx_len > DSI_CMD_FIFO_BYTES || rx_len > 2 ||
+		     (!tx && tx_len) || (!rx && rx_len)))
+		return -EINVAL;
+	flags = spinlock_lock_irqsave(&d->lock);
+	if (d->active) {
+		spinlock_unlock_irqrestore(&d->lock, flags);
+		return -EBUSY;
 	}
 	completion_reinit(&d->complete);
-	d->active=true;
-	d->result=0;
-	fifo=d->port?DSI1_CMD_FIFO:DSI0_CMD_FIFO;
-	for(size_t at=0;at<tx_len;at+=4){
-		word=0;
-		for(size_t i=0;i<4&&at+i<tx_len;i++)word|=(uint32_t)bytes[at+i]<<(8*i);
-		dsi_write(d,fifo,word);
+	d->active = true;
+	d->result = 0;
+	fifo = d->port ? DSI1_CMD_FIFO : DSI0_CMD_FIFO;
+	for (size_t at = 0; at < tx_len; at += 4) {
+		word = 0;
+		for (size_t i = 0; i < 4 && at + i < tx_len; i++)
+			word |= (uint32_t)bytes[at + i] << (8 * i);
+		dsi_write(d, fifo, word);
 	}
-	header=(uint32_t)type|((uint32_t)channel<<6)|((uint32_t)tx_len<<8)|
-		((uint32_t)tx_len<<24);
-	dsi_write(d,DSI_TXPKT1H,header);
-	control=DSI_CMD_EN|(tx_len>2?DSI_CMD_LONG:0)|
-		(d->mode_flags&MIPI_DSI_MODE_LPM?DSI_CMD_LP:0)|(rx_len?DSI_CMD_RX:0);
-	dsi_write(d,DSI_TXPKT1C,control);
-	spinlock_unlock_irqrestore(&d->lock,flags);
-	if(sched_is_enabled()&&timer_is_initialized()&&irq_enabled())
-		r=wait_for_completion_timeout(&d->complete,100);
-	else{
-		done=d->port?DSI1_DONE:DSI0_DONE;
-		error=d->port?DSI1_ERROR:DSI0_ERROR;
-		r=ETIMEDOUT;
-			for(unsigned timeout=1000000;timeout;timeout--){
-				status=dsi_read(d,vc4_dsi_int_stat(d));
-				if(status&(done|error)){
-					dsi_write(d,vc4_dsi_int_stat(d),status);
-					r=(status&error)?EIO:0;
-					break;
-				}
+	header = (uint32_t)type | ((uint32_t)channel << 6) | ((uint32_t)tx_len << 8) |
+		 ((uint32_t)tx_len << 24);
+	dsi_write(d, DSI_TXPKT1H, header);
+	control = DSI_CMD_EN | (tx_len > 2 ? DSI_CMD_LONG : 0) |
+		  (d->mode_flags & MIPI_DSI_MODE_LPM ? DSI_CMD_LP : 0) | (rx_len ? DSI_CMD_RX : 0);
+	dsi_write(d, DSI_TXPKT1C, control);
+	spinlock_unlock_irqrestore(&d->lock, flags);
+	if (sched_is_enabled() && timer_is_initialized() && irq_enabled())
+		r = wait_for_completion_timeout(&d->complete, 100);
+	else {
+		done = d->port ? DSI1_DONE : DSI0_DONE;
+		error = d->port ? DSI1_ERROR : DSI0_ERROR;
+		r = ETIMEDOUT;
+		for (unsigned int timeout = 1000000; timeout; timeout--) {
+			status = dsi_read(d, vc4_dsi_int_stat(d));
+			if (status & (done | error)) {
+				dsi_write(d, vc4_dsi_int_stat(d), status);
+				r = (status & error) ? EIO : 0;
+				break;
+			}
 			cpu_relax();
 		}
 	}
-	flags=spinlock_lock_irqsave(&d->lock);
-	if(!r)r=d->result;
-	d->active=false;
-	if(!r&&rx_len){
-		word=dsi_read(d,d->port?DSI1_RXPKT1H:DSI0_RXPKT1H);
-		for(size_t i=0;i<rx_len;i++)out[i]=(uint8_t)(word>>(8*(i+1)));
+	flags = spinlock_lock_irqsave(&d->lock);
+	if (!r)
+		r = d->result;
+	d->active = false;
+	if (!r && rx_len) {
+		word = dsi_read(d, d->port ? DSI1_RXPKT1H : DSI0_RXPKT1H);
+		for (size_t i = 0; i < rx_len; i++)
+			out[i] = (uint8_t)(word >> (8 * (i + 1)));
 	}
-	spinlock_unlock_irqrestore(&d->lock,flags);
-	return r?r:(int)(rx_len?:tx_len);
+	spinlock_unlock_irqrestore(&d->lock, flags);
+	return r ? -r : (int)(rx_len ?: tx_len);
 }
 
 static const display_mipi_dsi_host_ops vc4_dsi_host_ops={

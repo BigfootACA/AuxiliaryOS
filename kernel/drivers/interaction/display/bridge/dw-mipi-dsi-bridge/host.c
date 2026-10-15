@@ -132,22 +132,27 @@ static void dw_host_detach(display_mipi_dsi_host*host){
 	dsi->attached=false;
 }
 
-static int dw_host_transfer(display_mipi_dsi_host*host,uint8_t channel,uint8_t type,const void*tx,size_t tx_len,void*rx,size_t rx_len){
-	dw_mipi_dsi*dsi=host?host->private:NULL;
+static int dw_host_transfer(display_mipi_dsi_host *host, uint8_t channel, uint8_t type,
+			    const void *tx, size_t tx_len, void *rx, size_t rx_len)
+{
+	dw_mipi_dsi *dsi = host ? host->private : NULL;
 	int r;
-	if(
-		!dsi||!dsi->powered||channel>3U||(!tx&&tx_len)||
-		(!rx&&rx_len)||tx_len>DSI_MAX_PACKET||rx_len>DSI_MAX_PACKET
-	)RET(EINVAL);
-	CHKRET(mutex_lock(&dsi->transfer_lock));
+	if (!dsi || !dsi->powered || channel > 3U || (!tx && tx_len) || (!rx && rx_len) ||
+	    tx_len > DSI_MAX_PACKET || rx_len > DSI_MAX_PACKET)
+		return -EINVAL;
+	r = mutex_lock(&dsi->transfer_lock);
+	if (r)
+		return -r;
 	dw_message_config(dsi);
-	if(dsi->slave)dw_message_config(dsi->slave);
-	r=dw_write_packet_one(dsi,channel,type,tx,tx_len);
-	if(!r&&dsi->slave)
-		r=dw_write_packet_one(dsi->slave,channel,type,tx,tx_len);
-	if(!r&&rx_len)r=dw_read_packet(dsi,rx,rx_len);
+	if (dsi->slave)
+		dw_message_config(dsi->slave);
+	r = dw_write_packet_one(dsi, channel, type, tx, tx_len);
+	if (!r && dsi->slave)
+		r = dw_write_packet_one(dsi->slave, channel, type, tx, tx_len);
+	if (!r && rx_len)
+		r = dw_read_packet(dsi, rx, rx_len);
 	mutex_unlock(&dsi->transfer_lock);
-	return r?r:(int)(rx_len?:tx_len);
+	return r ? -r : (int)(rx_len ?: tx_len);
 }
 
 const display_mipi_dsi_host_ops dw_host_ops={

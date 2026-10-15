@@ -85,3 +85,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-hw-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dio36600-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-events-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-transfers-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mipi-dsi-errors-selftest.c.o

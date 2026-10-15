@@ -93,37 +93,48 @@ static int dsi2_write_packet(dw_mipi_dsi2*dsi,uint8_t channel,uint8_t type,const
 	return dsi2_wait_cri_idle(dsi);
 }
 
-static int dsi2_read_response(dw_mipi_dsi2*dsi,void*rx,size_t rx_len){
-	uint8_t*payload=rx;
+static int dsi2_read_response(dw_mipi_dsi2 *dsi, void *rx, size_t rx_len)
+{
+	uint8_t *payload = rx;
 	uint32_t header;
 	uint8_t type;
 	size_t count;
-	CHKRET(dsi2_wait(dsi,DSI2_CORE_STATUS,DSI2_CRI_RD_DATA_AVAIL,DSI2_CRI_RD_DATA_AVAIL,DSI2_CMD_TIMEOUT_US));
-	header=dsi2_read(dsi,DSI2_CRI_RX_HDR),type=(uint8_t)(header&0x3fU);
-	switch(type){
-	case MIPI_DSI_RX_ACK_ERROR:return EIO;
+	int r = dsi2_wait(dsi, DSI2_CORE_STATUS, DSI2_CRI_RD_DATA_AVAIL, DSI2_CRI_RD_DATA_AVAIL,
+			  DSI2_CMD_TIMEOUT_US);
+
+	if (r)
+		return -r;
+	header = dsi2_read(dsi, DSI2_CRI_RX_HDR), type = (uint8_t)(header & 0x3fU);
+	switch (type) {
+	case MIPI_DSI_RX_ACK_ERROR:
+		return -EIO;
 	case MIPI_DSI_RX_GENERIC_SHORT_1:
 	case MIPI_DSI_RX_DCS_SHORT_1:
-		if(!rx_len)return 0;
-		payload[0]=(uint8_t)(header>>8);return 1;
+		if (!rx_len)
+			return 0;
+		payload[0] = (uint8_t)(header >> 8);
+		return 1;
 	case MIPI_DSI_RX_GENERIC_SHORT_2:
 	case MIPI_DSI_RX_DCS_SHORT_2:
-		count=MIN(rx_len,(size_t)2);
-		for(size_t i=0;i<count;i++)payload[i]=(uint8_t)(header>>(8U*(i+1U)));
+		count = MIN(rx_len, (size_t)2);
+		for (size_t i = 0; i < count; i++)
+			payload[i] = (uint8_t)(header >> (8U * (i + 1U)));
 		return (int)count;
 	case MIPI_DSI_RX_GENERIC_LONG:
-	case MIPI_DSI_RX_DCS_LONG:
-		{
-			size_t wire_count=(size_t)((header>>8)&0xffffU);
-			count=MIN(rx_len,wire_count);
-			for(size_t offset=0;offset<wire_count;offset+=4U){
-				uint32_t word=dsi2_read(dsi,DSI2_CRI_RX_PLD);
-				for(unsigned i=0;i<4U&&offset+i<count;i++)
-					payload[offset+i]=(uint8_t)(word>>(i*8U));
-			}
+	case MIPI_DSI_RX_DCS_LONG: {
+		size_t wire_count = (size_t)((header >> 8) & 0xffffU);
+
+		count = MIN(rx_len, wire_count);
+		for (size_t offset = 0; offset < wire_count; offset += 4U) {
+			uint32_t word = dsi2_read(dsi, DSI2_CRI_RX_PLD);
+
+			for (unsigned int i = 0; i < 4U && offset + i < count; i++)
+				payload[offset + i] = (uint8_t)(word >> (i * 8U));
 		}
+	}
 		return (int)count;
-	default:return EPROTO;
+	default:
+		return -EPROTO;
 	}
 }
 
@@ -147,20 +158,28 @@ static void dsi2_host_detach(display_mipi_dsi_host*host){
 	dsi->attached=false;
 }
 
-static int dsi2_host_transfer(display_mipi_dsi_host*host,uint8_t channel,uint8_t type,const void*tx,size_t tx_len,void*rx,size_t rx_len){
-	dw_mipi_dsi2*dsi=host?host->private:NULL;
+static int dsi2_host_transfer(display_mipi_dsi_host *host, uint8_t channel, uint8_t type,
+			      const void *tx, size_t tx_len, void *rx, size_t rx_len)
+{
+	dw_mipi_dsi2 *dsi = host ? host->private : NULL;
 	bool lpm;
 	int r;
-	if(
-		!dsi||!dsi->powered||channel>3U||(!tx&&tx_len)||
-		(!rx&&rx_len)||tx_len>DSI2_MAX_PACKET||rx_len>DSI2_MAX_PACKET
-	)RET(EINVAL);
-	CHKRET(mutex_lock(&dsi->transfer_lock));
-	lpm=!!(dsi->mode_flags&MIPI_DSI_MODE_LPM);
-	dsi2_update(dsi,DSI2_DSI_VID_TX_CFG,DSI2_LPDT_DISPLAY_CMD_EN,lpm?DSI2_LPDT_DISPLAY_CMD_EN:0);
-	r=dsi2_write_packet(dsi,channel,type,tx,tx_len,lpm);
-	if(!r&&rx_len)r=dsi2_read_response(dsi,rx,rx_len);
-	else if(!r)r=(int)tx_len;
+	if (!dsi || !dsi->powered || channel > 3U || (!tx && tx_len) || (!rx && rx_len) ||
+	    tx_len > DSI2_MAX_PACKET || rx_len > DSI2_MAX_PACKET)
+		return -EINVAL;
+	r = mutex_lock(&dsi->transfer_lock);
+	if (r)
+		return -r;
+	lpm = !!(dsi->mode_flags & MIPI_DSI_MODE_LPM);
+	dsi2_update(dsi, DSI2_DSI_VID_TX_CFG, DSI2_LPDT_DISPLAY_CMD_EN,
+		    lpm ? DSI2_LPDT_DISPLAY_CMD_EN : 0);
+	r = dsi2_write_packet(dsi, channel, type, tx, tx_len, lpm);
+	if (r)
+		r = -r;
+	else if (rx_len)
+		r = dsi2_read_response(dsi, rx, rx_len);
+	else
+		r = (int)tx_len;
 	mutex_unlock(&dsi->transfer_lock);
 	return r;
 }

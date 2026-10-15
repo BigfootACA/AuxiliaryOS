@@ -116,62 +116,73 @@ static bool sun6i_dsi_irq(unsigned irq,void*arg){
 	return true;
 }
 
-static int sun6i_dsi_transfer(
-	display_mipi_dsi_host*host,uint8_t channel,uint8_t type,const void*tx,size_t tx_len,void*rx,size_t rx_len
-){
-	sun6i_dsi*d=host?host->private:NULL;
-	const uint8_t*bytes=tx;
-	uint8_t*out=rx;
-	uint32_t header,word,status;
+static int sun6i_dsi_transfer(display_mipi_dsi_host *host, uint8_t channel, uint8_t type,
+			      const void *tx, size_t tx_len, void *rx, size_t rx_len)
+{
+	sun6i_dsi *d = host ? host->private : NULL;
+	const uint8_t *bytes = tx;
+	uint8_t *out = rx;
+	uint32_t header, word, status;
 	uintn_t flags;
-	int r=0;
-	bool finished=false;
-	bool invalid=!d||channel>3||tx_len>DSI_MAX_PAYLOAD||rx_len>DSI_MAX_PAYLOAD;
-	invalid|=(!tx&&tx_len)||(!rx&&rx_len)||!d->lanes;
-	if(unlikely(invalid))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&d->lock);
-	if(d->active){
-		spinlock_unlock_irqrestore(&d->lock,flags);
-		RET(EBUSY);
+	int r = 0;
+	bool finished = false;
+	bool invalid = !d || channel > 3 || tx_len > DSI_MAX_PAYLOAD || rx_len > DSI_MAX_PAYLOAD;
+
+	invalid |= (!tx && tx_len) || (!rx && rx_len) || (!d || !d->lanes);
+	if (unlikely(invalid))
+		return -EINVAL;
+	flags = spinlock_lock_irqsave(&d->lock);
+	if (d->active) {
+		spinlock_unlock_irqrestore(&d->lock, flags);
+		return -EBUSY;
 	}
 	completion_reinit(&d->complete);
-	d->active=true,d->result=0;
-	dsi_write(d,DSI_CMD_CTL,DSI_TX_FLAG|DSI_RX_FLAG|DSI_RX_OVERFLOW);
-	header=(uint32_t)type|((uint32_t)channel<<6)|((uint32_t)tx_len<<8);
-	dsi_write(d,DSI_CMD_TX(0),header);
-	for(size_t at=0;at<tx_len;at+=4){
-		word=0;
-		for(size_t i=0;i<4&&at+i<tx_len;i++)word|=(uint32_t)bytes[at+i]<<(8*i);
-		dsi_write(d,DSI_CMD_TX(1+at/4),word);
+	d->active = true;
+	d->result = 0;
+	dsi_write(d, DSI_CMD_CTL, DSI_TX_FLAG | DSI_RX_FLAG | DSI_RX_OVERFLOW);
+	header = (uint32_t)type | ((uint32_t)channel << 6) | ((uint32_t)tx_len << 8);
+	dsi_write(d, DSI_CMD_TX(0), header);
+	for (size_t at = 0; at < tx_len; at += 4) {
+		word = 0;
+		for (size_t i = 0; i < 4 && at + i < tx_len; i++)
+			word |= (uint32_t)bytes[at + i] << (8 * i);
+		dsi_write(d, DSI_CMD_TX(1 + at / 4), word);
 	}
-	dsi_write(d,DSI_CMD_CTL,(uint32_t)(tx_len+3));
-	dsi_write(d,DSI_BASIC_CTL0,dsi_read(d,DSI_BASIC_CTL0)|DSI_INST_START);
-	spinlock_unlock_irqrestore(&d->lock,flags);
-	if(sched_is_enabled()&&timer_is_initialized()&&irq_enabled()){
-		r=wait_for_completion_timeout(&d->complete,100);
-	}else{
-		unsigned timeout=1000000;
-		while(timeout--){
-			status=dsi_read(d,DSI_CMD_CTL);
-			if(status&(DSI_TX_FLAG|DSI_RX_FLAG|DSI_RX_OVERFLOW)){
-				dsi_write(d,DSI_CMD_CTL,status&(DSI_TX_FLAG|DSI_RX_FLAG|DSI_RX_OVERFLOW));
-				finished=true;
+	dsi_write(d, DSI_CMD_CTL, (uint32_t)(tx_len + 3));
+	dsi_write(d, DSI_BASIC_CTL0, dsi_read(d, DSI_BASIC_CTL0) | DSI_INST_START);
+	spinlock_unlock_irqrestore(&d->lock, flags);
+	if (sched_is_enabled() && timer_is_initialized() && irq_enabled()) {
+		r = wait_for_completion_timeout(&d->complete, 100);
+	} else {
+		unsigned int timeout = 1000000;
+
+		while (timeout--) {
+			status = dsi_read(d, DSI_CMD_CTL);
+			if (status & (DSI_TX_FLAG | DSI_RX_FLAG | DSI_RX_OVERFLOW)) {
+				dsi_write(d, DSI_CMD_CTL,
+					  status & (DSI_TX_FLAG | DSI_RX_FLAG | DSI_RX_OVERFLOW));
+				finished = true;
 				break;
 			}
 			cpu_relax();
 		}
-		if(!finished)r=ETIMEDOUT;
-		else if(status&DSI_RX_OVERFLOW)r=EOVERFLOW;
+		if (!finished)
+			r = ETIMEDOUT;
+		else if (status & DSI_RX_OVERFLOW)
+			r = EOVERFLOW;
 	}
-	flags=spinlock_lock_irqsave(&d->lock);
-	if(!r)r=d->result;
-	d->active=false;
-	if(!r&&rx_len)for(size_t at=0;at<rx_len;at+=4){
-		word=dsi_read(d,DSI_CMD_RX(at/4));
-		for(size_t i=0;i<4&&at+i<rx_len;i++)out[at+i]=(uint8_t)(word>>(8*i));
-	}
-	spinlock_unlock_irqrestore(&d->lock,flags);
-	return r?r:(int)(rx_len?:tx_len);
+	flags = spinlock_lock_irqsave(&d->lock);
+	if (!r)
+		r = d->result;
+	d->active = false;
+	if (!r && rx_len)
+		for (size_t at = 0; at < rx_len; at += 4) {
+			word = dsi_read(d, DSI_CMD_RX(at / 4));
+			for (size_t i = 0; i < 4 && at + i < rx_len; i++)
+				out[at + i] = (uint8_t)(word >> (8 * i));
+		}
+	spinlock_unlock_irqrestore(&d->lock, flags);
+	return r ? -r : (int)(rx_len ?: tx_len);
 }
 
 static const display_mipi_dsi_host_ops sun6i_dsi_host_ops={
