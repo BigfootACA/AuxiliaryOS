@@ -89,12 +89,16 @@ struct display_plane_ops{
 		size_t layer_count
 	);
 	void(*disable)(display_plane*plane,display_crtc*crtc);
+	/* Success confirms that hardware no longer references the plane buffers. */
+	int (*disable_checked)(display_plane *plane, display_crtc *crtc);
 };
 
 struct display_crtc_ops{
 	int(*mode_valid)(display_crtc*crtc,const display_timing*timing);
 	int(*atomic_enable)(display_crtc*crtc,const display_timing*timing);
 	void(*atomic_disable)(display_crtc*crtc);
+	/* Failure leaves ownership with the caller so stop can be retried. */
+	int (*atomic_disable_checked)(display_crtc *crtc);
 	int(*atomic_flush)(display_crtc*crtc);
 };
 
