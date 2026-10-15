@@ -42,12 +42,9 @@ static uint32_t stmmac_high32(dma_addr_t address){
 	return (uint32_t)(address>>32);
 }
 
-bool stmmac_dma_address_ok(stmmac_priv*priv,dma_addr_t address){
-	return priv->hw->dma_64bit||stmmac_high32(address)==0;
-}
 
 static void stmmac_make_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]){
-	uint64_t value=priv->dev->res?priv->dev->res->real:(uintptr_t)priv;
+	uint64_t value = priv->physical ? priv->physical : (uintptr_t)priv;
 	mac[0]=0x02;
 	mac[1]=(uint8_t)(value>>32);
 	mac[2]=(uint8_t)(value>>24);
@@ -57,13 +54,19 @@ static void stmmac_make_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]){
 }
 
 void stmmac_read_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]){
-	fdt tree=of_node_get_fdt(&priv->dev->of);
+	fdt tree = of_node_get_fdt(&priv->firmware);
 	const uint8_t*property=NULL;
 	int length=0;
-	if(tree)property=fdt_getprop(tree,priv->dev->of.node,"local-mac-address",&length);
+	if (tree)
+		property = fdt_getprop(tree, priv->firmware.node,
+				       "local-mac-address", &length);
 	if((!property||length!=ETH_ALEN)&&tree)
-		property=fdt_getprop(tree,priv->dev->of.node,"mac-address",&length);
-	if(property&&length==ETH_ALEN&&ethernet_address_valid(property))
+		property = fdt_getprop(tree, priv->firmware.node, "mac-address",
+				       &length);
+	if (priv->mac_supplied)
+		memcpy(mac, priv->initial_mac, ETH_ALEN);
+	else if (property && length == ETH_ALEN &&
+		 ethernet_address_valid(property))
 		memcpy(mac,property,ETH_ALEN);
 	else stmmac_make_mac(priv,mac);
 }
@@ -71,27 +74,29 @@ void stmmac_read_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]){
 static void stmmac_desc_sync_cpu(stmmac_priv*priv,bool rx){
 	dma_addr_t address=rx?priv->rx_desc_dma:priv->tx_desc_dma;
 	size_t length=(rx?STMMAC_RX_RING_SIZE:STMMAC_TX_RING_SIZE)*sizeof(stmmac_desc);
-	dma_sync_single_for_cpu(priv->dev,address,length,DMA_BIDIRECTIONAL);
+	dma_sync_single_for_cpu(priv->dma_dev, address, length,
+				DMA_BIDIRECTIONAL);
 }
 
 static void stmmac_desc_sync_device(stmmac_priv*priv,bool rx){
 	dma_addr_t address=rx?priv->rx_desc_dma:priv->tx_desc_dma;
 	size_t length=(rx?STMMAC_RX_RING_SIZE:STMMAC_TX_RING_SIZE)*sizeof(stmmac_desc);
-	dma_sync_single_for_device(priv->dev,address,length,DMA_BIDIRECTIONAL);
+	dma_sync_single_for_device(priv->dma_dev, address, length,
+				   DMA_BIDIRECTIONAL);
 }
 
 static void stmmac_init_rx_desc(stmmac_priv*priv,unsigned index){
 	stmmac_desc*desc=&priv->rx_desc[index];
 	memzero(desc,sizeof(*desc));
 	if(priv->hw->descriptor_v4){
-		desc->des0=stmmac_low32(priv->rx_buf[index].dma);
-		desc->des1=stmmac_high32(priv->rx_buf[index].dma);
+		desc->des0 = stmmac_low32(priv->rx_buf[index].hw);
+		desc->des1 = stmmac_high32(priv->rx_buf[index].hw);
 		__atomic_thread_fence(__ATOMIC_RELEASE);
 		desc->des3=D4_RDES3_OWN|D4_RDES3_BUF1_VALID|D4_RDES3_IOC;
 	}else{
 		desc->des1=((STMMAC_BUFFER_SIZE-1)&RDES1_SIZE_MASK)|
 			(index==STMMAC_RX_RING_SIZE-1?RDES1_END_RING:0);
-		desc->des2=stmmac_low32(priv->rx_buf[index].dma);
+		desc->des2 = stmmac_low32(priv->rx_buf[index].hw);
 		__atomic_thread_fence(__ATOMIC_RELEASE);
 		desc->des0=RDES0_OWN;
 	}
@@ -101,11 +106,11 @@ static void stmmac_init_tx_desc(stmmac_priv*priv,unsigned index){
 	stmmac_desc*desc=&priv->tx_desc[index];
 	memzero(desc,sizeof(*desc));
 	if(priv->hw->descriptor_v4){
-		desc->des0=stmmac_low32(priv->tx_buf[index].dma);
-		desc->des1=stmmac_high32(priv->tx_buf[index].dma);
+		desc->des0 = stmmac_low32(priv->tx_buf[index].hw);
+		desc->des1 = stmmac_high32(priv->tx_buf[index].hw);
 	}else{
 		desc->des1=index==STMMAC_TX_RING_SIZE-1?TDES1_END_RING:0;
-		desc->des2=stmmac_low32(priv->tx_buf[index].dma);
+		desc->des2 = stmmac_low32(priv->tx_buf[index].hw);
 	}
 }
 
@@ -215,7 +220,9 @@ int stmmac_rx_worker(void*arg){
 			priv->rx_active=true;
 			spinlock_unlock_irqrestore(&priv->state_lock,flags);
 
-				dma_sync_single_for_cpu(priv->dev,buffer->dma,STMMAC_BUFFER_SIZE,DMA_FROM_DEVICE);
+			dma_sync_single_for_cpu(priv->dma_dev, buffer->dma,
+						STMMAC_BUFFER_SIZE,
+						DMA_FROM_DEVICE);
 			/* DWMAC reports the trailing Ethernet FCS in the frame length. */
 			if(length>=4)length-=4;
 				if(valid&&length>=ETH_HLEN&&length<=priv->netdev->mtu+ETH_HLEN)
@@ -227,13 +234,19 @@ int stmmac_rx_worker(void*arg){
 				spinlock_unlock_irqrestore(&priv->netdev->lock,stat_flags);
 			}
 
-				dma_sync_single_for_device(priv->dev,buffer->dma,STMMAC_BUFFER_SIZE,DMA_FROM_DEVICE);
+			dma_sync_single_for_device(priv->dma_dev, buffer->dma,
+						   STMMAC_BUFFER_SIZE,
+						   DMA_FROM_DEVICE);
 			flags=spinlock_lock_irqsave(&priv->state_lock);
 			if(priv->opened){
 				stmmac_init_rx_desc(priv,index);
 				priv->rx_cur=(index+1)%STMMAC_RX_RING_SIZE;
 				stmmac_desc_sync_device(priv,true);
-					if(priv->hw->kick_rx)priv->hw->kick_rx(priv,priv->rx_desc_dma+index*sizeof(stmmac_desc));
+				if (priv->hw->kick_rx)
+					priv->hw->kick_rx(
+						priv,
+						priv->rx_desc_hw +
+							index * sizeof(stmmac_desc));
 			}
 			priv->rx_active=false;
 			wait_queue_wake_all(&priv->rx_wait);
@@ -244,7 +257,8 @@ int stmmac_rx_worker(void*arg){
 }
 
 bool stmmac_irq(unsigned irq,void*arg){
-	stmmac_priv*priv=arg;
+	struct stmmac_irq_context *context = arg;
+	stmmac_priv *priv = context ? context->priv : NULL;
 	uint32_t status;
 	uintn_t flags;
 	(void)irq;
@@ -254,7 +268,10 @@ bool stmmac_irq(unsigned irq,void*arg){
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
 		return false;
 	}
-	status=priv->hw->irq_status(priv);
+	status = priv->hw->irq_status_masked ?
+			 priv->hw->irq_status_masked(priv,
+						     context->resource.causes) :
+			 priv->hw->irq_status(priv);
 	if(!status){
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
 		return false;
@@ -279,99 +296,192 @@ static stmmac_priv*stmmac_from_netdev(net_device*dev){
 	return slot?*slot:NULL;
 }
 
-void stmmac_adjust_link(net_device*dev,phy_device*phydev){
-	stmmac_priv*priv=stmmac_from_netdev(dev);
+void stmmac_adjust_link(net_device *dev, phy_device *phydev)
+{
+	stmmac_priv *priv = stmmac_from_netdev(dev);
 	uintn_t flags;
 	bool opened;
 	int r;
-	if(!priv||!phydev)return;
-	flags=spinlock_lock_irqsave(&priv->state_lock);
-	opened=priv->opened;
-	spinlock_unlock_irqrestore(&priv->state_lock,flags);
-	if(!opened)return;
-	if(phydev->link&&priv->plat->fix_mac_speed&&(r=priv->plat->fix_mac_speed(priv,phydev->speed))!=0){
-		dev_warn(priv->dev,"cannot configure MAC clock for %d Mbps: %s",phydev->speed,strerror(r));
-		(void)netdev_set_carrier(dev,false);
+
+	if (!priv || !phydev)
 		return;
+	r = mutex_lock_uninterruptible(&priv->link_lock);
+	if (r)
+		return;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	opened = priv->opened;
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	if (!opened)
+		goto out;
+	if (phydev->link && priv->plat->fix_mac_speed) {
+		r = priv->plat->fix_mac_speed(priv, phydev->speed);
+		if (r) {
+			dev_warn(priv->dev, "cannot configure MAC clock for %d Mbps: %s",
+					 phydev->speed, strerror(r));
+			(void)netdev_set_carrier(dev, false);
+			goto out;
+		}
 	}
-	if(phydev->link&&priv->hw->set_link)
-		priv->hw->set_link(priv,phydev->speed,phydev->duplex);
-	(void)netdev_set_carrier(dev,phydev->link);
+	if (phydev->link && priv->hw->set_link)
+		priv->hw->set_link(priv, phydev->speed, phydev->duplex);
+	(void)netdev_set_carrier(dev, phydev->link &&
+		!__atomic_load_n(&priv->io_error, __ATOMIC_ACQUIRE));
+out:
+	mutex_unlock(&priv->link_lock);
 }
 
-static int stmmac_open(net_device*dev){
-	stmmac_priv*priv=stmmac_from_netdev(dev);
+int stmmac_irq_enable_all(stmmac_priv *priv, bool enable)
+{
+	int first = 0;
+
+	for (unsigned int i = 0; i < priv->irq_count; i++) {
+		struct stmmac_irq_context *context = &priv->irqs[i];
+		int r = 0;
+
+		if (!context->claimed)
+			continue;
+		if (priv->platform_resources) {
+			if (enable)
+				irq_enable(context->resource.irq);
+			else
+				irq_disable(context->resource.irq);
+		} else {
+			r = irq_set_enabled_checked(context->resource.irq,
+						    enable);
+		}
+		if (r && !first)
+			first = r;
+		if (r && enable)
+			break;
+	}
+	return first;
+}
+
+int stmmac_quiesce(stmmac_priv *priv)
+{
 	uintn_t flags;
-	int r;
-	if(unlikely(!priv))RET(ENODEV);
-	flags=spinlock_lock_irqsave(&priv->state_lock);
-	if(priv->opened){
-		spinlock_unlock_irqrestore(&priv->state_lock,flags);
+	int r, irq_error;
+
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	priv->opened = false;
+	priv->rx_pending = false;
+	wait_queue_wake_all(&priv->rx_wait);
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	if (priv->netdev)
+		(void)netdev_set_carrier(priv->netdev, false);
+	irq_error = stmmac_irq_enable_all(priv, false);
+	r = mutex_lock_uninterruptible(&priv->link_lock);
+	if (r)
+		return r;
+	if (priv->hw_active) {
+		if (priv->hw->quiesce) {
+			__atomic_store_n(&priv->io_error, 0, __ATOMIC_RELEASE);
+			r = priv->hw->quiesce(priv);
+			if (!r)
+				r = __atomic_load_n(&priv->io_error,
+						    __ATOMIC_ACQUIRE);
+			if (r) {
+				mutex_unlock(&priv->link_lock);
+				return r < 0 ? -r : r;
+			}
+		} else if (priv->platform_resources) {
+			priv->hw->stop(priv);
+		} else {
+			mutex_unlock(&priv->link_lock);
+			return ENOTSUP;
+		}
+		priv->hw_active = false;
+	}
+	mutex_unlock(&priv->link_lock);
+	stmmac_wait_rx_idle(priv);
+	return irq_error;
+}
+
+static int stmmac_open(net_device *dev)
+{
+	stmmac_priv *priv = stmmac_from_netdev(dev);
+	uintn_t flags;
+	int r, cleanup;
+
+	if (!priv)
+		return ENODEV;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	if (priv->opened) {
+		spinlock_unlock_irqrestore(&priv->state_lock, flags);
 		return 0;
 	}
-	priv->rx_cur=priv->tx_head=priv->tx_tail=priv->tx_used=0;
-	for(unsigned i=0;i<STMMAC_RX_RING_SIZE;i++)stmmac_init_rx_desc(priv,i);
-	for(unsigned i=0;i<STMMAC_TX_RING_SIZE;i++)stmmac_init_tx_desc(priv,i);
-	stmmac_desc_sync_device(priv,true);
-	stmmac_desc_sync_device(priv,false);
-	spinlock_unlock_irqrestore(&priv->state_lock,flags);
-	if((r=priv->hw->init(priv))!=0)goto fail;
-	priv->hw->set_mac(priv,dev->dev_addr);
-	priv->hw->set_filter(priv,dev->flags);
-	priv->hw->start(priv);
-	flags=spinlock_lock_irqsave(&priv->state_lock);
-	priv->opened=true;
-	priv->rx_pending=true;
-	spinlock_unlock_irqrestore(&priv->state_lock,flags);
-	irq_enable(priv->irq);
-	if(priv->phydev){
-		if((r=phy_start(priv->phydev))!=0)goto fail_started;
-	}else{
-		r=ENODEV;
-		goto fail_started;
+	if (priv->removing || priv->hw_active || priv->stopping ||
+	    !priv->rx_desc || !priv->tx_desc) {
+		spinlock_unlock_irqrestore(&priv->state_lock, flags);
+		return EBUSY;
 	}
+	priv->rx_cur = priv->tx_head = priv->tx_tail = priv->tx_used = 0;
+	for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE; i++)
+		stmmac_init_rx_desc(priv, i);
+	for (unsigned int i = 0; i < STMMAC_TX_RING_SIZE; i++)
+		stmmac_init_tx_desc(priv, i);
+	stmmac_desc_sync_device(priv, true);
+	stmmac_desc_sync_device(priv, false);
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	priv->hw_active = true;
+	r = priv->hw->init(priv);
+	if (r)
+		goto fail;
+	r = __atomic_load_n(&priv->io_error, __ATOMIC_ACQUIRE);
+	if (r)
+		goto fail;
+	priv->hw->set_mac(priv, dev->dev_addr);
+	priv->hw->set_filter(priv, dev->flags);
+	if (priv->hw->start_checked) {
+		r = priv->hw->start_checked(priv);
+		if (r)
+			goto fail;
+	} else {
+		priv->hw->start(priv);
+	}
+	r = __atomic_load_n(&priv->io_error, __ATOMIC_ACQUIRE);
+	if (r)
+		goto fail;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	priv->opened = true;
+	priv->rx_pending = true;
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	r = stmmac_irq_enable_all(priv, true);
+	if (r)
+		goto fail;
+	if (!priv->phydev) {
+		r = ENODEV;
+		goto fail;
+	}
+	r = phy_start(priv->phydev);
+	if (r)
+		goto fail;
 	wait_queue_wake_all(&priv->rx_wait);
 	return 0;
-fail_started:
-	irq_disable(priv->irq);
-	flags=spinlock_lock_irqsave(&priv->state_lock);
-	priv->opened=false;
-	priv->rx_pending=false;
-	wait_queue_wake_all(&priv->rx_wait);
-	spinlock_unlock_irqrestore(&priv->state_lock,flags);
-	priv->hw->stop(priv);
-	stmmac_wait_rx_idle(priv);
 fail:
-	return r;
+	flags = spinlock_lock_irqsave(&dev->lock);
+	dev->stop_pending = true;
+	spinlock_unlock_irqrestore(&dev->lock, flags);
+	cleanup = stmmac_quiesce(priv);
+	return cleanup ? cleanup : (r < 0 ? -r : r);
 }
 
-static int stmmac_stop(net_device*dev){
-	stmmac_priv*priv=stmmac_from_netdev(dev);
+static int stmmac_stop(net_device *dev)
+{
+	stmmac_priv *priv = stmmac_from_netdev(dev);
 	uintn_t flags;
-	bool opened;
-	int r=0;
-	if(unlikely(!priv))RET(ENODEV);
-	flags=spinlock_lock_irqsave(&priv->state_lock);
-	opened=priv->opened;
-	if(opened){
-		priv->opened=false;
-		priv->rx_pending=false;
-		wait_queue_wake_all(&priv->rx_wait);
-	}
-	spinlock_unlock_irqrestore(&priv->state_lock,flags);
-	if(opened){
-		irq_disable(priv->irq);
-		priv->hw->stop(priv);
-		stmmac_wait_rx_idle(priv);
-		flags=spinlock_lock_irqsave(&priv->state_lock);
+	int r;
+
+	if (!priv)
+		return ENODEV;
+	r = stmmac_quiesce(priv);
+	if (r)
+		return r;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	if (priv->tx_desc)
 		stmmac_tx_reclaim_locked(priv);
-		spinlock_unlock_irqrestore(&priv->state_lock,flags);
-		(void)netdev_set_carrier(dev,false);
-	}
-	/* netdev keeps stop_pending set after an error, so a retry reaches this
-	 * call even though the data path above has already been quiesced. */
-	if(priv->phydev)r=phy_stop(priv->phydev);
-	return r;
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	return priv->phydev ? phy_stop(priv->phydev) : 0;
 }
 
 static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
@@ -396,10 +506,11 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	desc=&priv->tx_desc[index];
 	buffer=&priv->tx_buf[index];
 	memcpy(buffer->cpu,packet,length);
-	dma_sync_single_for_device(priv->dev,buffer->dma,length,DMA_TO_DEVICE);
+	dma_sync_single_for_device(priv->dma_dev, buffer->dma, length,
+				   DMA_TO_DEVICE);
 	if(priv->hw->descriptor_v4){
-		desc->des0=stmmac_low32(buffer->dma);
-		desc->des1=stmmac_high32(buffer->dma);
+		desc->des0 = stmmac_low32(buffer->hw);
+		desc->des1 = stmmac_high32(buffer->hw);
 		desc->des2=((uint32_t)length&D4_TDES2_SIZE_MASK)|D4_TDES2_IOC;
 		__atomic_thread_fence(__ATOMIC_RELEASE);
 		desc->des3=((uint32_t)length&0x7fffU)|D4_TDES3_FIRST|
@@ -408,7 +519,7 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 		desc->des1=((uint32_t)length&TDES1_SIZE_MASK)|TDES1_FIRST|
 			TDES1_LAST|TDES1_INTERRUPT|
 			(index==STMMAC_TX_RING_SIZE-1?TDES1_END_RING:0);
-		desc->des2=stmmac_low32(buffer->dma);
+		desc->des2 = stmmac_low32(buffer->hw);
 		__atomic_thread_fence(__ATOMIC_RELEASE);
 		desc->des0=TDES0_OWN;
 	}
@@ -416,7 +527,8 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	priv->tx_head=(index+1)%STMMAC_TX_RING_SIZE;
 	priv->tx_used++;
 	if(priv->tx_used==STMMAC_TX_RING_SIZE)(void)netdev_tx_stop(dev);
-	priv->hw->kick_tx(priv,priv->tx_desc_dma+priv->tx_head*sizeof(stmmac_desc));
+	priv->hw->kick_tx(priv, priv->tx_desc_hw +
+					priv->tx_head * sizeof(stmmac_desc));
 	spinlock_unlock_irqrestore(&priv->state_lock,flags);
 	return 0;
 }

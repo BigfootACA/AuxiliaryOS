@@ -25,7 +25,12 @@
 #include<platform.h>
 #include"../stmmac.h"
 
-extern bool stmmac_dma_address_ok(stmmac_priv*priv,dma_addr_t address);
+extern int stmmac_dma_encode(stmmac_priv *priv, dma_addr_t address,
+			     size_t length, dma_addr_t *out);
+extern int stmmac_alloc_dma(stmmac_priv *priv);
+extern int stmmac_free_dma(stmmac_priv *priv);
+extern int stmmac_quiesce(stmmac_priv *priv);
+extern int stmmac_irq_enable_all(stmmac_priv *priv, bool enable);
 extern void stmmac_read_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]);
 extern void stmmac_wait_rx_idle(stmmac_priv*priv);
 extern int stmmac_rx_worker(void*arg);

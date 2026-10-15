@@ -98,11 +98,12 @@ static int sun8i_reset(stmmac_priv*priv){
 }
 
 static int sun8i_init(stmmac_priv*priv){
-	if(priv->rx_desc_dma>UINT32_MAX||priv->tx_desc_dma>UINT32_MAX)return EOVERFLOW;
+	if (priv->rx_desc_hw > UINT32_MAX || priv->tx_desc_hw > UINT32_MAX)
+		return EOVERFLOW;
 	stmmac_write(priv,EMAC_RX_CTL1,0);
 	stmmac_write(priv,EMAC_TX_CTL1,0);
-	stmmac_write(priv,EMAC_RX_DESC_LIST,(uint32_t)priv->rx_desc_dma);
-	stmmac_write(priv,EMAC_TX_DESC_LIST,(uint32_t)priv->tx_desc_dma);
+	stmmac_write(priv, EMAC_RX_DESC_LIST, (uint32_t)priv->rx_desc_hw);
+	stmmac_write(priv, EMAC_TX_DESC_LIST, (uint32_t)priv->tx_desc_hw);
 	stmmac_write(priv,EMAC_BASIC_CTL1,EMAC_CTL1_BURST8);
 	stmmac_write(priv,EMAC_RX_CTL1,EMAC_RX_MD);
 	stmmac_write(priv,EMAC_TX_CTL1,EMAC_TX_MD|EMAC_TX_NEXT_FRM);
@@ -206,18 +207,19 @@ static int sun8i_mdio_write(stmmac_priv*priv,int addr,int reg,uint16_t data){
 	return sun8i_wait_clear(priv,EMAC_MDIO_CMD,SUN8I_MDIO_BUSY);
 }
 
-const stmmac_hw_ops stmmac_sun8i_ops={
-	.name="Allwinner sun8i EMAC",
-	.reset=sun8i_reset,
-	.init=sun8i_init,
-	.start=sun8i_start,
-	.stop=sun8i_stop,
-	.kick_tx=sun8i_kick_tx,
-	.kick_rx=sun8i_kick_rx,
-	.irq_status=sun8i_irq,
-	.set_mac=sun8i_set_mac,
-	.set_filter=sun8i_set_filter,
-	.set_link=sun8i_set_link,
-	.mdio_read=sun8i_mdio_read,
-	.mdio_write=sun8i_mdio_write,
+const stmmac_hw_ops stmmac_sun8i_ops = {
+	.name = "Allwinner sun8i EMAC",
+	.min_mmio_size = 0x100,
+	.reset = sun8i_reset,
+	.init = sun8i_init,
+	.start = sun8i_start,
+	.stop = sun8i_stop,
+	.kick_tx = sun8i_kick_tx,
+	.kick_rx = sun8i_kick_rx,
+	.irq_status = sun8i_irq,
+	.set_mac = sun8i_set_mac,
+	.set_filter = sun8i_set_filter,
+	.set_link = sun8i_set_link,
+	.mdio_read = sun8i_mdio_read,
+	.mdio_write = sun8i_mdio_write,
 };
