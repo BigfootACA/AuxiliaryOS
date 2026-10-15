@@ -14,6 +14,67 @@ static clk*dsi_find_clock(qcom_dsi*d,const char*name){
 	return NULL;
 }
 
+int dsi_set_link_parents(qcom_dsi *d)
+{
+	static const char *const sources[] = { "byte_src", "pixel_src" };
+	static const char *const parents[] = { "dsi_pll_byte", "dsi_pll_pixel" };
+	bool modern;
+
+	if (!d)
+		return EINVAL;
+	modern = dsi_find_clock(d, sources[0]) || dsi_find_clock(d, sources[1]);
+	if (!modern)
+		return 0;
+	for (unsigned int i = 0; i < ARRAY_SIZE(sources); i++) {
+		clk *source = dsi_find_clock(d, sources[i]);
+		clk *parent = dsi_find_clock(d, parents[i]);
+		clk_hw *old;
+		clk *saved;
+		int r;
+
+		if (!source || !parent)
+			return EINVAL;
+		if (d->parent_sources[i])
+			return EBUSY;
+		old = clk_get_parent(source);
+		if (!old)
+			return EPROBE_DEFER;
+		if (old == parent->hw)
+			continue;
+		saved = clk_get_by_name(d->dev, old->name);
+		if (!saved)
+			return errno ?: EPROBE_DEFER;
+		r = clk_set_parent(source, parent->hw);
+		if (r) {
+			clk_put(saved);
+			return r;
+		}
+		d->parent_sources[i] = source;
+		d->saved_parents[i] = saved;
+	}
+	return 0;
+}
+
+int dsi_restore_link_parents(qcom_dsi *d)
+{
+	if (!d)
+		return EINVAL;
+	for (unsigned int i = ARRAY_SIZE(d->parent_sources); i; i--) {
+		unsigned int index = i - 1;
+		int r;
+
+		if (!d->parent_sources[index])
+			continue;
+		r = clk_set_parent(d->parent_sources[index], d->saved_parents[index]->hw);
+		if (r)
+			return r;
+		clk_put(d->saved_parents[index]);
+		d->saved_parents[index] = NULL;
+		d->parent_sources[index] = NULL;
+	}
+	return 0;
+}
+
 static int dsi_set_one_clock(qcom_dsi*d,const char*name,uint64_t rate){
 	clk*clock=dsi_find_clock(d,name);
 	int r;
@@ -58,58 +119,79 @@ static void dsi_disable_clocks(qcom_dsi*d){
 	while(d->clocks_enabled)clk_disable_unprepare(d->clocks[--d->clocks_enabled]);
 }
 
-static int dsi_enable_supplies(qcom_dsi*d){
-	int r;
-	for(unsigned i=0;i<d->supply_count;i++){
-		if((r=regulator_enable(d->supplies[i]))!=0){
-			while(d->supplies_enabled)(void)regulator_disable(d->supplies[--d->supplies_enabled]);
+static int dsi_enable_supplies(qcom_dsi *d)
+{
+	while (d->supplies_enabled < d->supply_count) {
+		int r = regulator_enable(d->supplies[d->supplies_enabled]);
+
+		if (r)
 			return r;
-		}
 		d->supplies_enabled++;
 	}
 	return 0;
 }
 
-static void dsi_disable_supplies(qcom_dsi*d){
-	while(d->supplies_enabled)(void)regulator_disable(d->supplies[--d->supplies_enabled]);
-}
+static int dsi_disable_supplies(qcom_dsi *d)
+{
+	while (d->supplies_enabled) {
+		int r = regulator_disable(d->supplies[d->supplies_enabled - 1]);
 
-static int dsi_enable_panel_supplies(qcom_dsi*d){
-	int r;
-	for(unsigned i=0;i<d->panel_supply_count;i++){
-		qcom_dsi_supply_config*config=&d->panel_supply_configs[i];
-		if(config->enable_load>=0){
-			r=regulator_set_load(d->panel_supplies[i],config->enable_load);
-			if(r&&r!=ENOTSUP)goto fail;
-		}
-		if((r=regulator_enable(d->panel_supplies[i]))!=0){
-			if(config->disable_load>=0)
-				(void)regulator_set_load(d->panel_supplies[i],config->disable_load);
-			goto fail;
-		}
-		d->panel_supplies_enabled++;
-		if(config->post_on_ms)msleep(config->post_on_ms);
+		if (r)
+			return r;
+		d->supplies_enabled--;
 	}
 	return 0;
-fail:
-	while(d->panel_supplies_enabled){
-		unsigned index=--d->panel_supplies_enabled;
-		qcom_dsi_supply_config*config=&d->panel_supply_configs[index];
-		(void)regulator_disable(d->panel_supplies[index]);
-		if(config->disable_load>=0)
-			(void)regulator_set_load(d->panel_supplies[index],config->disable_load);
-	}
-	return r;
 }
 
-static void dsi_disable_panel_supplies(qcom_dsi*d){
-	while(d->panel_supplies_enabled){
-		unsigned index=--d->panel_supplies_enabled;
-		qcom_dsi_supply_config*config=&d->panel_supply_configs[index];
-		(void)regulator_disable(d->panel_supplies[index]);
-		if(config->disable_load>=0)
-			(void)regulator_set_load(d->panel_supplies[index],config->disable_load);
+static int dsi_enable_panel_supplies(qcom_dsi *d)
+{
+	while (d->panel_supplies_enabled < d->panel_supply_count) {
+		unsigned int i = d->panel_supplies_enabled;
+		qcom_dsi_supply_config *config = &d->panel_supply_configs[i];
+		int r;
+
+		if (config->enable_load >= 0) {
+			r = regulator_set_load(d->panel_supplies[i], config->enable_load);
+			if (r && r != ENOTSUP)
+				return r;
+			if (!r)
+				d->panel_loads_active |= BIT(i);
+		}
+		r = regulator_enable(d->panel_supplies[i]);
+		if (r)
+			return r;
+		d->panel_supplies_enabled++;
+		if (config->post_on_ms)
+			msleep(config->post_on_ms);
 	}
+	return 0;
+}
+
+static int dsi_disable_panel_supplies(qcom_dsi *d)
+{
+	while (d->panel_supplies_enabled) {
+		unsigned int index = d->panel_supplies_enabled - 1;
+		int r = regulator_disable(d->panel_supplies[index]);
+
+		if (r)
+			return r;
+		d->panel_supplies_enabled--;
+	}
+	for (unsigned int i = d->panel_supply_count; i; i--) {
+		unsigned int index = i - 1;
+		qcom_dsi_supply_config *config = &d->panel_supply_configs[index];
+		int r;
+
+		if (!(d->panel_loads_active & BIT(index)))
+			continue;
+		if (config->disable_load >= 0) {
+			r = regulator_set_load(d->panel_supplies[index], config->disable_load);
+			if (r && r != ENOTSUP)
+				return r;
+		}
+		d->panel_loads_active &= ~BIT(index);
+	}
+	return 0;
 }
 
 void dsi_soft_reset(qcom_dsi*d){
@@ -258,62 +340,185 @@ void dsi_reprogram_controller(qcom_dsi*d){
 	dsi_program_controller(d,&d->timing);
 }
 
-int dsi_power_on(qcom_dsi*d,const display_timing*mode){
+static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode,
+			   enum qcom_dsi_phy_usecase usecase)
+{
 	qcom_dsi_phy_config config;
 	int r;
-	if(d->powered)return 0;
-	CHKRET(dsi_calculate_rates(d,mode));
-	if((r=dsi_enable_supplies(d))!=0)return r;
-	if((r=dsi_enable_panel_supplies(d))!=0)goto fail_supplies;
-	if(d->downstream&&(r=dsi_downstream_panel_quiesce(d))!=0)goto fail_panel_supplies;
-	if((r=phy_init(d->dsi_phy))!=0)goto fail_panel_supplies;
-	d->phy_initialized=true;
-	if((r=phy_set_mode(d->dsi_phy,PHY_MODE_MIPI_DPHY,0))!=0)goto fail_phy;
-	config=(qcom_dsi_phy_config){
-		.bit_rate=d->bit_rate,
-		.pixel_rate=d->pixel_rate,
-		.esc_rate=d->esc_rate,
-		.lanes=d->lanes,
-		.cphy=d->cphy,
-		.continuous_clock=!(d->mode_flags&MIPI_DSI_CLOCK_NON_CONTINUOUS),
-		.timing=&d->phy_timing,
+
+	r = dsi_calculate_rates(d, mode);
+	if (r)
+		return r;
+	r = dsi_enable_supplies(d);
+	if (r)
+		return r;
+	r = dsi_enable_panel_supplies(d);
+	if (r)
+		return r;
+	if (d->downstream) {
+		r = dsi_downstream_panel_quiesce(d);
+		if (r)
+			return r;
+	}
+	r = phy_init(d->dsi_phy);
+	if (r) {
+		d->phy_initialized = phy_cleanup_pending(d->dsi_phy, PHY_CLEANUP_INIT);
+		return r;
+	}
+	d->phy_initialized = true;
+	r = phy_set_mode(d->dsi_phy, PHY_MODE_MIPI_DPHY, 0);
+	if (r)
+		return r;
+	config = (qcom_dsi_phy_config) {
+		.bit_rate = d->bit_rate, .pixel_rate = d->pixel_rate, .esc_rate = d->esc_rate,
+		.lanes = d->lanes, .cphy = d->cphy,
+		.continuous_clock = !(d->mode_flags & MIPI_DSI_CLOCK_NON_CONTINUOUS),
+		.timing = &d->phy_timing, .usecase = usecase,
+		.pll_peer = peer ? peer->dsi_phy : NULL,
 	};
-	if((r=phy_configure(d->dsi_phy,&config))!=0)goto fail_phy;
-	if((r=dsi_set_clock_rates(d))!=0)goto fail_phy;
-	if((r=dsi_enable_clocks(d))!=0)goto fail_phy;
-	if((r=phy_power_on(d->dsi_phy))!=0)goto fail_clocks;
-	d->phy_powered=true;
-	d->timing=*mode;
-	dsi_reprogram_controller(d);
-	d->powered=true;
-	return 0;
-fail_clocks:
-	dsi_disable_clocks(d);
-fail_phy:
-	phy_exit(d->dsi_phy);
-	d->phy_initialized=false;
-fail_panel_supplies:
-	dsi_disable_panel_supplies(d);
-fail_supplies:
-	dsi_disable_supplies(d);
+	return phy_configure(d->dsi_phy, &config);
+}
+
+static int dsi_enable_phy(qcom_dsi *d)
+{
+	int r = phy_power_on(d->dsi_phy);
+
+	d->phy_powered = !r || phy_cleanup_pending(d->dsi_phy, PHY_CLEANUP_POWER);
 	return r;
 }
 
-void dsi_power_off(qcom_dsi*d){
-	if(!d||!d->powered)return;
-	dsi_write(d,DSI_CTRL,0);
-	dsi_write(d,DSI_CLK_CTRL,0);
-	if(d->phy_powered){
-		phy_power_off(d->dsi_phy);
-		d->phy_powered=false;
+static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode)
+{
+	int r = dsi_set_link_parents(d);
+
+	if (r)
+		return r;
+	r = dsi_set_clock_rates(d);
+	if (r)
+		return r;
+	r = dsi_enable_clocks(d);
+	if (r)
+		return r;
+	d->timing = *mode;
+	dsi_reprogram_controller(d);
+	d->powered = true;
+	return 0;
+}
+
+static int dsi_stop_controller(qcom_dsi *d)
+{
+	if (d->powered) {
+		dsi_write(d, DSI_CTRL, 0);
+		dsi_write(d, DSI_CLK_CTRL, 0);
+		d->powered = d->streaming = false;
 	}
 	dsi_disable_clocks(d);
-	if(d->phy_initialized){
-		phy_exit(d->dsi_phy);
-		d->phy_initialized=false;
+	return dsi_restore_link_parents(d);
+}
+
+static int dsi_release_power(qcom_dsi *d)
+{
+	int r;
+
+	if (d->phy_powered) {
+		r = phy_power_off_checked(d->dsi_phy);
+		if (r)
+			return r;
+		d->phy_powered = false;
 	}
-	dsi_disable_panel_supplies(d);
-	dsi_disable_supplies(d);
-	d->powered=false;
-	d->streaming=false;
+	if (d->phy_initialized) {
+		r = phy_exit_checked(d->dsi_phy);
+		if (r)
+			return r;
+		d->phy_initialized = false;
+	}
+	r = dsi_disable_panel_supplies(d);
+	if (r)
+		return r;
+	return dsi_disable_supplies(d);
+}
+
+int dsi_power_off(qcom_dsi *d)
+{
+	int r;
+
+	if (!d)
+		return EINVAL;
+	r = dsi_stop_controller(d);
+	return r ? r : dsi_release_power(d);
+}
+
+int dsi_power_on(qcom_dsi *d, const display_timing *mode)
+{
+	int r, cleanup;
+
+	if (!d || !mode)
+		return EINVAL;
+	if (d->powered)
+		return 0;
+	r = dsi_power_off(d);
+	if (r)
+		return r;
+	r = dsi_prepare_phy(d, NULL, mode, QCOM_DSI_PHY_STANDALONE);
+	if (!r)
+		r = dsi_enable_phy(d);
+	if (!r)
+		r = dsi_enable_controller(d, mode);
+	if (!r)
+		return 0;
+	cleanup = dsi_power_off(d);
+	return cleanup ? cleanup : r;
+}
+
+int dsi_power_off_pair(qcom_dsi *d, qcom_dsi *peer)
+{
+	qcom_dsi *source, *sink;
+	int r;
+
+	if (!peer)
+		return dsi_power_off(d);
+	if (!d || !d->dev || !peer->dev || !d->dev->res || !peer->dev->res || d == peer)
+		return EINVAL;
+	source = d->dev->res->real < peer->dev->res->real ? d : peer;
+	sink = source == d ? peer : d;
+	r = dsi_stop_controller(sink);
+	if (r)
+		return r;
+	r = dsi_stop_controller(source);
+	if (r)
+		return r;
+	r = dsi_release_power(source);
+	return r ? r : dsi_release_power(sink);
+}
+
+int dsi_power_on_pair(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode)
+{
+	qcom_dsi *source, *sink;
+	int r, cleanup;
+
+	if (!d || !peer || !mode || !d->dev || !peer->dev ||
+	    !d->dev->res || !peer->dev->res || d == peer)
+		return EINVAL;
+	if (d->powered && peer->powered)
+		return 0;
+	source = d->dev->res->real < peer->dev->res->real ? d : peer;
+	sink = source == d ? peer : d;
+	r = dsi_power_off_pair(d, peer);
+	if (r)
+		return r;
+	r = dsi_prepare_phy(source, sink, mode, QCOM_DSI_PHY_MASTER);
+	if (!r)
+		r = dsi_prepare_phy(sink, source, mode, QCOM_DSI_PHY_SLAVE);
+	if (!r)
+		r = dsi_enable_phy(sink);
+	if (!r)
+		r = dsi_enable_phy(source);
+	if (!r)
+		r = dsi_enable_controller(source, mode);
+	if (!r)
+		r = dsi_enable_controller(sink, mode);
+	if (!r)
+		return 0;
+	cleanup = dsi_power_off_pair(d, peer);
+	return cleanup ? cleanup : r;
 }

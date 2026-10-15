@@ -13,32 +13,93 @@ static uint64_t dsi_phy_clock_recalc(clk_hw*hw,uint64_t parent_rate){
 	return clock->phy->pixel_rate;
 }
 
-static int64_t dsi_phy_clock_round(clk_hw*hw,uint64_t rate,uint64_t*parent_rate){
-	qcom_dsi_phy_clock*clock=dsi_phy_clock_from_hw(hw);
-	uint64_t minimum,maximum;
+static int64_t dsi_phy_clock_round_value(clk_hw *hw, uint64_t rate, uint64_t *parent_rate)
+{
+	qcom_dsi_phy_clock *clock = dsi_phy_clock_from_hw(hw);
+	uint64_t minimum, maximum;
+	uint64_t actual;
+	unsigned int divider, mux;
+	int r;
 	(void)parent_rate;
-	if(!clock||!clock->phy||!rate)return EINVAL;
-	if(clock->id==DSI_PHY_BYTE_PLL_CLK){
-		unsigned divisor=clock->phy->cphy?7U:8U;
-		minimum=clock->phy->variant->min_pll_rate/(15U*divisor);
-		maximum=clock->phy->variant->max_pll_rate/divisor;
-	}else{
-		minimum=1000000U;
-		maximum=clock->phy->variant->max_pll_rate;
+	if (!clock || !clock->phy || !rate)
+		return -EINVAL;
+	minimum = 1000000U;
+	maximum = clock->phy->variant->max_pll_rate;
+	if (clock->id == DSI_PHY_BYTE_PLL_CLK) {
+		unsigned int divisor = clock->phy->cphy ? 7U : 8U;
+
+		minimum = clock->phy->variant->min_pll_rate / (15U * divisor);
+		maximum = clock->phy->variant->max_pll_rate / divisor;
+	} else if (clock->phy->variant->generation == QCOM_DSI_PHY_7NM ||
+		   clock->phy->variant->generation == QCOM_DSI_PHY_10NM) {
+		r = dsi_phy_pixel_dividers(clock->phy, rate, &divider, &mux, &actual);
+		return r ? -r : (int64_t)actual;
 	}
-	return (int64_t)MAX(minimum,MIN(rate,maximum));
+	return (int64_t)MAX(minimum, MIN(rate, maximum));
 }
 
-static int dsi_phy_clock_set(clk_hw*hw,uint64_t rate,uint64_t parent_rate){
-	qcom_dsi_phy_clock*clock=dsi_phy_clock_from_hw(hw);
+static int64_t dsi_phy_clock_round(clk_hw *hw, uint64_t rate, uint64_t *parent_rate)
+{
+	qcom_dsi_phy_clock *clock = dsi_phy_clock_from_hw(hw);
+	qcom_dsi_phy *peer;
+	int64_t result;
+	int r;
+
+	if (!clock || !clock->phy)
+		return -EINVAL;
+	peer = dsi_phy_pll_peer(clock->phy);
+	r = dsi_phy_change_begin(clock->phy, peer);
+	if (r)
+		return -r;
+	result = dsi_phy_clock_round_value(hw, rate, parent_rate);
+	dsi_phy_change_end(clock->phy, peer);
+	return result;
+}
+
+static int dsi_phy_clock_set(clk_hw *hw, uint64_t rate, uint64_t parent_rate)
+{
+	qcom_dsi_phy_clock *clock = dsi_phy_clock_from_hw(hw);
+	qcom_dsi_phy *d;
+	qcom_dsi_phy *peer;
+	uint64_t actual;
+	unsigned int divider, mux;
+	int r;
 	(void)parent_rate;
-	if(unlikely(!clock||!clock->phy||!rate))return EINVAL;
-	if(clock->phy->powered)return EBUSY;
-	if(clock->id==DSI_PHY_BYTE_PLL_CLK){
-		clock->phy->byte_rate=rate;
-		clock->phy->bit_rate=rate*(clock->phy->cphy?7U:8U);
-	}else clock->phy->pixel_rate=rate;
-	return 0;
+	if (unlikely(!clock || !clock->phy || !rate))
+		return EINVAL;
+	d = clock->phy;
+	peer = dsi_phy_pll_peer(d);
+	r = dsi_phy_change_begin(d, peer);
+	if (r)
+		return r;
+	if (clock->id == DSI_PHY_PIXEL_PLL_CLK && (d->variant->generation == QCOM_DSI_PHY_7NM ||
+						   d->variant->generation == QCOM_DSI_PHY_10NM)) {
+		r = dsi_phy_pixel_dividers(d, rate, &divider, &mux, &actual);
+		if (r)
+			goto out;
+		if (d->powered) {
+			phy_write(d, 0x10, (phy_read(d, 0x10) & 0xfU) | (divider << 4));
+			phy_write(d, 0x14, (phy_read(d, 0x14) & ~3U) | mux);
+		}
+		d->pixel_rate = actual;
+		goto out;
+	}
+	if (d->powered) {
+		r = rate == dsi_phy_clock_recalc(hw, parent_rate) ? 0 : EBUSY;
+		goto out;
+	}
+	if (clock->id == DSI_PHY_BYTE_PLL_CLK) {
+		if (rate > UINT64_MAX / (clock->phy->cphy ? 7U : 8U)) {
+			r = EOVERFLOW;
+			goto out;
+		}
+		clock->phy->byte_rate = rate;
+		clock->phy->bit_rate = rate * (clock->phy->cphy ? 7U : 8U);
+	} else
+		clock->phy->pixel_rate = rate;
+out:
+	dsi_phy_change_end(d, peer);
+	return r;
 }
 
 static const clk_ops dsi_phy_clock_ops={

@@ -87,7 +87,9 @@ static int qcom_dsi_phy_clock_selftest(void){
 		r=clk_set_rate(byte_clock,100000000ULL);
 		if(!r)r=clk_set_rate(pixel_clock,250000000ULL);
 	}
-	check(!r&&d.byte_rate==100000000ULL&&d.bit_rate==800000000ULL&&d.pixel_rate==250000000ULL,"propagate downstream byte and pixel rates to the PHY");
+	check(!r && d.byte_rate == 100000000ULL && d.bit_rate == 800000000ULL &&
+	      d.pixel_rate == 266666666ULL,
+	      "propagate byte rates and round pixel output to a real PHY postdivider");
 	r=failed?EIO:0;
 out:
 	clk_put(pixel_clock);

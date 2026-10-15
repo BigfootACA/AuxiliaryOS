@@ -28,6 +28,12 @@ typedef struct qcom_dsi_phy_timing{
 	bool dphy_timing_valid;
 }qcom_dsi_phy_timing;
 
+enum qcom_dsi_phy_usecase {
+	QCOM_DSI_PHY_STANDALONE,
+	QCOM_DSI_PHY_MASTER,
+	QCOM_DSI_PHY_SLAVE,
+};
+
 /* Private configure payload shared by the Qualcomm DSI host and PHY. */
 typedef struct qcom_dsi_phy_config{
 	uint64_t bit_rate;
@@ -37,6 +43,8 @@ typedef struct qcom_dsi_phy_config{
 	bool cphy;
 	bool continuous_clock;
 	qcom_dsi_phy_timing*timing;
+	enum qcom_dsi_phy_usecase usecase;
+	struct phy *pll_peer;
 }qcom_dsi_phy_config;
 
 typedef enum qcom_dpu_intf_type{

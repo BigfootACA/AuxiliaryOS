@@ -123,6 +123,7 @@ struct qcom_dsi_phy{
 	clk*ref_clk;
 	regulator*supplies[DSI_PHY_MAX_SUPPLIES];
 	unsigned supply_count;
+	unsigned int supplies_enabled;
 	unsigned id;
 	phy lane;
 	phy*lanes[1];
@@ -147,6 +148,8 @@ struct qcom_dsi_phy{
 	bool configured;
 	bool initialized;
 	bool powered;
+	bool hardware_on;
+	bool changing;
 	bool pll_on;
 	bool phy_registered;
 	bool clock_provider_registered;
@@ -192,6 +195,13 @@ extern int dsi_phy_apply_dphy_timing(qcom_dsi_phy*d,const qcom_dsi_phy_timing*ti
 extern void dsi_phy_write_old_timing(qcom_dsi_phy*d);
 extern void dsi_phy_write_modern_timing(qcom_dsi_phy*d,unsigned start);
 extern int dsi_phy_program_pll(qcom_dsi_phy*d);
+extern int dsi_phy_validate_usecase(qcom_dsi_phy *d, const qcom_dsi_phy_config *config);
+extern int dsi_phy_change_begin(qcom_dsi_phy *d, qcom_dsi_phy *peer);
+extern void dsi_phy_change_end(qcom_dsi_phy *d, qcom_dsi_phy *peer);
+extern int dsi_phy_program_usecase(qcom_dsi_phy *d);
+extern qcom_dsi_phy *dsi_phy_pll_peer(qcom_dsi_phy *d);
+extern int dsi_phy_pixel_dividers(qcom_dsi_phy *d, uint64_t wanted,
+				 unsigned int *divider, unsigned int *mux, uint64_t *rate);
 extern void dsi_phy_stop_pll(qcom_dsi_phy*d);
 extern int dsi_phy_program_hardware(qcom_dsi_phy*d);
 extern void dsi_phy_disable_hardware(qcom_dsi_phy*d);

@@ -237,8 +237,10 @@ fail_components:
 		return cleanup;
 	}
 fail_resources:
-	dsi_release_resources(d);
-	return r;
+	cleanup = dsi_release_resources(d);
+	if (cleanup)
+		dev->remove_pending = true;
+	return cleanup ? cleanup : r;
 }
 
 static int qcom_dsi_remove(device*dev){
@@ -246,8 +248,7 @@ static int qcom_dsi_remove(device*dev){
 	int r;
 	if(unlikely(!d))return EINVAL;
 	if((r=dsi_unregister_components(d))!=0)return r;
-	dsi_release_resources(d);
-	return 0;
+	return dsi_release_resources(d);
 }
 
 static const qcom_dsi_variant dsi_generic={.name="Qualcomm MDSS",.force_6g=false};

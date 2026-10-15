@@ -60,7 +60,7 @@ static int dsi_bridge_pre_enable(display_bridge*bridge,const display_timing*mode
 	qcom_dsi*d=bridge?bridge->private:NULL;
 	qcom_dsi*peer=NULL;
 	bool mismatch;
-	int r;
+	int r, cleanup;
 	if(unlikely(!d))return EINVAL;
 	if(d->bonded){
 		if(!d->bond_master)return EINVAL;
@@ -69,28 +69,23 @@ static int dsi_bridge_pre_enable(display_bridge*bridge,const display_timing*mode
 		if(!mismatch&&d->dsc)mismatch=memcmp(peer->dsc,d->dsc,sizeof(*d->dsc))!=0;
 		if(mismatch)return EPROBE_DEFER;
 	}
-	if((r=dsi_power_on(d,mode))!=0)return r;
-	if(peer&&(r=dsi_power_on(peer,mode))!=0){
-		dsi_power_off(d);
+	r = peer ? dsi_power_on_pair(d, peer, mode) : dsi_power_on(d, mode);
+	if (r)
 		return r;
-	}
 	d->panel=dsi_find_panel(d);
 	if(d->panel&&(r=display_panel_set_timing(d->panel,mode))!=0){
-		if(peer)dsi_power_off(peer);
-		dsi_power_off(d);
-		return r;
+		goto fail_power;
 	}
 	if(d->panel&&(r=display_panel_prepare(d->panel))!=0){
-		if(peer)dsi_power_off(peer);
-		dsi_power_off(d);
-		return r;
+		goto fail_power;
 	}
 	if(!d->panel&&d->downstream&&(r=dsi_downstream_panel_prepare(d))!=0){
-		if(peer)dsi_power_off(peer);
-		dsi_power_off(d);
-		return r;
+		goto fail_power;
 	}
 	return 0;
+fail_power:
+	cleanup = dsi_power_off_pair(d, peer);
+	return cleanup ? cleanup : r;
 }
 
 static int dsi_bridge_enable(display_bridge*bridge,const display_timing*mode){
@@ -149,16 +144,27 @@ static void dsi_bridge_disable(display_bridge*bridge){
 	d->streaming=false;
 }
 
-static void dsi_bridge_post_disable(display_bridge*bridge){
-	qcom_dsi*d=bridge?bridge->private:NULL;
-	qcom_dsi*peer=dsi_bond_peer_get(d);
+static void dsi_bridge_post_disable(display_bridge *bridge)
+{
+	qcom_dsi *d = bridge ? bridge->private : NULL;
+	qcom_dsi *peer = dsi_bond_peer_get(d);
 	int r;
-	if(!d)return;
-	if(d->panel&&(r=display_panel_unprepare(d->panel))!=0)dev_warn(d->dev,"panel unprepare failed: %s",strerror(r));
-	if(!d->panel&&d->downstream&&(r=dsi_downstream_panel_unprepare(d))!=0)
-		dev_warn(d->dev,"downstream panel unprepare failed: %s",strerror(r));
-	if(peer)dsi_power_off(peer);
-	dsi_power_off(d);
+
+	if (!d)
+		return;
+	if (d->panel)
+		r = display_panel_unprepare(d->panel);
+	else if (d->downstream)
+		r = dsi_downstream_panel_unprepare(d);
+	else
+		r = 0;
+	if (r) {
+		dev_warn(d->dev, "panel unprepare failed: %s", strerror(r));
+		return;
+	}
+	r = dsi_power_off_pair(d, peer);
+	if (r)
+		dev_warn(d->dev, "DSI power cleanup retained: %s", strerror(r));
 }
 
 const display_bridge_ops qcom_dsi_bridge_ops={

@@ -228,38 +228,58 @@ int dsi_acquire_resources(qcom_dsi*d){
 	return dsi_parse_lane_map(d);
 }
 
-void dsi_release_resources(qcom_dsi*d){
-	if(!d)return;
-	dsi_power_off(d);
-	if(d->tx_buffer){
-		dma_free_coherent(d->dev,DSI_TX_BUFFER_SIZE,d->tx_buffer,d->tx_dma);
-		d->tx_buffer=NULL;
-		d->tx_dma=UINT64_MAX;
+int dsi_release_resources(qcom_dsi *d)
+{
+	int r;
+
+	if (!d)
+		return EINVAL;
+	r = dsi_power_off(d);
+	if (r)
+		return r;
+	if (d->tx_buffer) {
+		r = dma_free_coherent_checked(d->dev, DSI_TX_BUFFER_SIZE, d->tx_buffer, d->tx_dma);
+		if (r)
+			return r;
+		d->tx_buffer = NULL;
+		d->tx_dma = UINT64_MAX;
 	}
-	for(unsigned i=0;i<d->supply_count;i++){
-		(void)regulator_set_load(d->supplies[i],0);
-		regulator_put(d->supplies[i]);
-		d->supplies[i]=NULL;
+	while (d->supply_count) {
+		unsigned int index = d->supply_count - 1;
+
+		r = regulator_set_load(d->supplies[index], 0);
+		if (r && r != ENOTSUP)
+			return r;
+		regulator_put(d->supplies[index]);
+		d->supplies[index] = NULL;
+		d->supply_count--;
 	}
-	d->supply_count=0;
-	for(unsigned i=0;i<d->panel_supply_count;i++){
-		(void)regulator_set_load(d->panel_supplies[i],0);
-		regulator_put(d->panel_supplies[i]);
-		d->panel_supplies[i]=NULL;
-		d->panel_supply_configs[i]=(qcom_dsi_supply_config){0};
+	while (d->panel_supply_count) {
+		unsigned int index = d->panel_supply_count - 1;
+
+		r = regulator_set_load(d->panel_supplies[index], 0);
+		if (r && r != ENOTSUP)
+			return r;
+		regulator_put(d->panel_supplies[index]);
+		d->panel_supplies[index] = NULL;
+		d->panel_supply_configs[index] = (qcom_dsi_supply_config) { 0 };
+		d->panel_supply_count--;
 	}
-	d->panel_supply_count=0;
 	gpiod_put(d->panel_mode_gpio);
-	d->panel_mode_gpio=NULL;
+	d->panel_mode_gpio = NULL;
 	gpiod_put(d->panel_reset_gpio);
-	d->panel_reset_gpio=NULL;
-	phy_put(d->dsi_phy);
-	d->dsi_phy=NULL;
-	for(unsigned i=0;i<d->clock_count;i++){
-		clk_put(d->clocks[i]);
-		d->clocks[i]=NULL;
-		free(d->clock_names[i]);
-		d->clock_names[i]=NULL;
+	d->panel_reset_gpio = NULL;
+	r = phy_put_checked(d->dsi_phy);
+	if (r)
+		return r;
+	d->dsi_phy = NULL;
+	while (d->clock_count) {
+		unsigned int index = --d->clock_count;
+
+		clk_put(d->clocks[index]);
+		d->clocks[index] = NULL;
+		free(d->clock_names[index]);
+		d->clock_names[index] = NULL;
 	}
-	d->clock_count=0;
+	return 0;
 }
