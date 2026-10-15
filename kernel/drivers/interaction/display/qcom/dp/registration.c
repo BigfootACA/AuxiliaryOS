@@ -283,19 +283,22 @@ static const of_match qcom_dp_of_match[]={
 	{NULL,NULL},
 };
 
-static driver qcom_dp_driver={
-	.id="qcom-dp",
-	.name="Qualcomm DisplayPort controller",
-	.type=DRIVER_DISPLAY,
-	.data_size=sizeof(qcom_dp),
-	.probe=qcom_dp_probe,
-	.remove=qcom_dp_remove,
-	.of=(of_match*)qcom_dp_of_match,
-	.features={
-		.mmio=true,
-		.translatable=true,
-		.irq=true,
+static display_driver qcom_dp_driver = {
+	.driver = {
+		.id = "qcom-dp",
+		.name = "Qualcomm DisplayPort controller",
+		.type = DRIVER_DISPLAY,
+		.data_size = sizeof(qcom_dp),
+		.probe = qcom_dp_probe,
+		.remove = qcom_dp_remove,
+		.of = (of_match *)qcom_dp_of_match,
+		.features = {
+			.mmio = true,
+			.translatable = true,
+			.irq = true,
+		},
 	},
+	.ops = &display_pipeline_ops,
 };
 
 REGISTER_DRIVER(qcom_dp_driver);
