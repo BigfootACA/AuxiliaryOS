@@ -11,6 +11,9 @@ import gdb
 directory = Path(os.environ['EFI_WINDOWS_DIRECTORY'])
 expected_level = int(os.environ['EFI_WINDOWS_LEVEL'])
 symbols = {}
+ARM64_DIRECT_MAP_BASE = 0xffff800000000000
+ARM64_PAGE_SHIFT = 12
+NATIVE_CONTEXT_MAGIC = 0x4158564350553031
 for line in subprocess.check_output(['nm', '--defined-only', gdb.current_progspace().filename], text=True).splitlines():
     fields = line.split()
     if len(fields) == 3:
@@ -59,6 +62,62 @@ def traces():
         save(storage + '.json', {'count': count, 'records': rows})
 
 
+def efi_threads():
+    """Read stopped kernel objects; never call into the target or change state."""
+    selected = gdb.selected_thread()
+    errors = []
+    for cpu in gdb.selected_inferior().threads():
+        cpu.switch()
+        try:
+            node = gdb.Value(address('sched_tasks')).cast(gdb.lookup_type('list').pointer().pointer()).dereference()
+            task_type = gdb.lookup_type('task')
+            task_offset = int(gdb.parse_and_eval('(size_t)&((task*)0)->all'))
+            rows, seen = [], set()
+            while int(node) and int(node) not in seen and len(seen) < 4096:
+                seen.add(int(node))
+                owner = gdb.Value(int(node) - task_offset).cast(task_type.pointer()).dereference()
+                binding = owner['exec_binding']
+                if int(binding) and int(binding['ops']) == address('efi_execution_ops'):
+                    image = binding.cast(gdb.lookup_type('efi_execution').pointer()).dereference()
+                    row = {'task': int(owner['pid']), 'domain': int(image['domain']['id']), 'logical_cpu': str(image['arm64_cpu'])}
+                    shared = image['arm64_translation_state']
+                    if int(shared):
+                        row['shared_translation'] = str(shared['translation']['registers'])
+                    thread = image['el1']
+                    if int(thread):
+                        row['frontend_state'] = str(thread['state'])
+                        vcpu = thread['vcpu']
+                        if str(vcpu['vm']['info']['kind']) == 'VIRT_ENGINE_ARM64_NVHE':
+                            backend = vcpu['backend'].cast(gdb.lookup_type('arm64_native_vcpu').pointer())
+                            region = backend['context'].cast(gdb.lookup_type('struct mm_pinned_region').pointer())
+                            # Native context RAM uses mm_pinned_alloc, with the
+                            # ARM64 kernel's standard linear physical alias.
+                            if not int(region['range']) and int(region['pages']):
+                                physical = int(region['pages']['pfn']) << ARM64_PAGE_SHIFT
+                                context_type = gdb.lookup_type('native_vcpu_context')
+                                context = gdb.Value(ARM64_DIRECT_MAP_BASE + physical).cast(context_type.pointer()).dereference()
+                                if int(context['magic']) == NATIVE_CONTEXT_MAGIC and int(context['size']) == context_type.sizeof:
+                                    row['context_physical'] = hex(physical)
+                                    row['backend_state'] = str(context['guest'])
+                                    row['backend_registers'] = {
+                                        key: hex(int(context['guest'][key])) for key in ('pc', 'pstate', 'sp_el0', 'sp_el1')
+                                    }
+                                    row['backend_sysregs'] = {
+                                        field.name: hex(int(context['guest']['sys'][field.enumval]))
+                                        for field in gdb.lookup_type('arm64_native_sysreg').fields()
+                                        if field.name != 'NATIVE_SYSREG_COUNT'
+                                    }
+                                    row['backend_exit'] = {key: hex(int(context[key])) for key in ('exit', 'esr', 'far', 'hpfar', 'vector')}
+                    rows.append(row)
+                node = node['next']
+            selected.switch()
+            return {'threads': rows, 'visited_tasks': len(seen)}
+        except (gdb.error, TypeError, ValueError) as error:
+            errors.append(str(error))
+    selected.switch()
+    return {'threads': [], 'read_errors': errors}
+
+
 def capture(label, image=None):
     data = {'label': label, 'cpus': []}
     selected = gdb.selected_thread()
@@ -80,6 +139,8 @@ def capture(label, image=None):
                 pass
         data['cpus'].append(cpu)
     selected.switch()
+    if label in ('interrupted', 'native', 'kernel-panic'):
+        data['efi_threads'] = efi_threads()
     if image is not None:
         data['domain'] = int(image['domain']['id'])
         data['logical_cpu'] = str(image['arm64_cpu'])
