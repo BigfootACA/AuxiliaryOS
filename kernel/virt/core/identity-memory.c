@@ -1,0 +1,154 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<kernel/virt/identity-memory.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/notifier.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task-api.h>
+#include<errno.h>
+#include<stdlib.h>
+
+typedef struct identity_range{
+	uintn_t start;
+	size_t size;
+	unsigned access;
+}identity_range;
+
+struct virt_identity_memory{
+	virt_vm*vm;
+	mm_notifier notifier;
+	mutex control;
+	uint64_t epoch;
+	bool dead;
+};
+
+static int invalidate_start(mm_notifier*notifier,const mm_invalidation*range){
+	virt_identity_memory*source=notifier->private;
+	__atomic_add_fetch(&source->epoch,1,__ATOMIC_RELEASE);
+	if(range->event==MM_INVALIDATE_RELEASE)__atomic_store_n(&source->dead,true,__ATOMIC_RELEASE);
+	int result=virt_vm_invalidate_start(source->vm);
+	if(result)virt_vm_invalidate_end(source->vm);
+	return result;
+}
+
+static void invalidate_end(mm_notifier*notifier,const mm_invalidation*range){
+	(void)range;
+	virt_identity_memory*source=notifier->private;
+	virt_vm_invalidate_end(source->vm);
+}
+
+static const mm_notifier_ops identity_ops={.start=invalidate_start,.end=invalidate_end};
+
+virt_identity_memory*virt_identity_memory_create(mm_struct*mm,virt_vm*vm){
+	if(!mm||!vm)EPRET(EINVAL);
+	virt_engine_info info;
+	int result=virt_vm_get_info(vm,&info);
+	if(result)EPRET(result);
+	if(!(info.features&VIRT_ENGINE_INVALIDATE_MEMORY))EPRET(ENOTSUP);
+	virt_identity_memory*source=zalloc(sizeof(*source));
+	if(!source)return NULL;
+	source->vm=virt_vm_ref(vm);
+	mutex_init(&source->control,"virt-identity-memory");
+	source->notifier=(mm_notifier){
+		.ops=&identity_ops,
+		.private=source,
+		.start=VIRT_USER_START,
+		.end=VIRT_USER_END,
+	};
+	if((result=mm_notifier_register(mm,&source->notifier))){
+		virt_vm_unref(source->vm);
+		free(source);
+		EPRET(result);
+	}
+	return source;
+}
+
+void virt_identity_memory_destroy(virt_identity_memory*source){
+	if(!source)return;
+	int result;
+	do{
+		result=virt_vm_stop(source->vm);
+		if(result)task_yield();
+	}while(result==EINTR);
+	mm_notifier_unregister(&source->notifier);
+	virt_vm_unref(source->vm);
+	free(source);
+}
+
+static int capture(virt_identity_memory*source,identity_range*ranges,unsigned*count,uint64_t*epoch){
+	mm_struct*mm=source->notifier.mm;
+	int result=0;
+	*count=0;
+	spinlock_lock(&mm->lock);
+	*epoch=__atomic_load_n(&source->epoch,__ATOMIC_ACQUIRE);
+	if(mm->released||__atomic_load_n(&source->dead,__ATOMIC_ACQUIRE))result=ESRCH;
+	else for(list*node=list_first(mm->areas);node;node=list_next(node)){
+		container_val(area,node,vm_area,node);
+		if(!(area->flags&VM_PINNED)||!area->pinned||!area->prot||area->offset<0)continue;
+		if(area->start!=mm_pinned_phys(area->pinned)+(uintn_t)area->offset)continue;
+		if(*count==VIRT_MEMORY_SLOT_COUNT){
+			result=ENOSPC;
+			break;
+		}
+		unsigned access=0;
+		if(area->prot&VM_READ)access|=VIRT_MEMORY_READ;
+		if(area->prot&VM_WRITE)access|=VIRT_MEMORY_WRITE;
+		if(area->prot&VM_EXEC)access|=VIRT_MEMORY_EXECUTE;
+		if(!access)continue;
+		ranges[(*count)++]=(identity_range){.start=area->start,.size=area->end-area->start,.access=access};
+	}
+	spinlock_unlock(&mm->lock);
+	return result;
+}
+
+static int replace(virt_memory_view**view,unsigned id,const virt_memory_slot*slot){
+	virt_memory_view*next=virt_memory_view_replace(*view,id,slot);
+	if(!next)return errno?:ENOMEM;
+	virt_memory_view_unref(*view);
+	*view=next;
+	return 0;
+}
+
+int virt_identity_memory_refresh(virt_identity_memory*source){
+	if(!source)return EINVAL;
+	int result=mutex_lock(&source->control);
+	if(result)return result;
+	identity_range*ranges=malloc(VIRT_MEMORY_SLOT_COUNT*sizeof(*ranges));
+	virt_memory_view*old=virt_vm_memory(source->vm),*next=virt_memory_view_clone(old);
+	unsigned count=0;
+	uint64_t epoch=0;
+	if(!ranges||!next){
+		result=ENOMEM;
+		goto done;
+	}
+	if((result=capture(source,ranges,&count,&epoch)))goto done;
+	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
+		virt_memory_slot slot;
+		if(virt_memory_view_slot(next,id,&slot))continue;
+		if((result=replace(&next,id,NULL)))goto done;
+	}
+	for(unsigned id=0;id<count;id++){
+		identity_range*range=&ranges[id];
+		unsigned access=MM_PIN_READ;
+		if(range->access&VIRT_MEMORY_WRITE)access|=MM_PIN_WRITE;
+		mm_user_pages*pages=mm_user_pages_pin(source->notifier.mm,range->start,range->size,access);
+		if(!pages){
+			result=errno?:ENOMEM;
+			goto done;
+		}
+		virt_memory_slot slot={.address=range->start,.size=range->size,.access=range->access,.user_pages=pages};
+		result=replace(&next,id,&slot);
+		mm_user_pages_unref(pages);
+		if(result)goto done;
+	}
+	if(__atomic_load_n(&source->epoch,__ATOMIC_ACQUIRE)!=epoch){
+		result=EAGAIN;
+		goto done;
+	}
+	result=virt_vm_replace_memory(source->vm,old,next);
+done:
+	virt_memory_view_unref(next);
+	virt_memory_view_unref(old);
+	free(ranges);
+	mutex_unlock(&source->control);
+	return result;
+}
