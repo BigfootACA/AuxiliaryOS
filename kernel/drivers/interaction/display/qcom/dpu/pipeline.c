@@ -433,6 +433,19 @@ static int dpu_crtc_mode_valid(display_crtc *crtc, const display_timing *mode)
 	if (pipe->split_peer &&
 	    ((mode->hdisplay | mode->hsync_start | mode->hsync_end | mode->htotal) & 1U))
 		return ERANGE;
+	if (pipe->intf_type == QCOM_DPU_INTF_DP && pipe->pixels_per_clock == 2 &&
+	    !pipe->dsc_configured) {
+		unsigned int divider = pipe->split_peer && !pipe->single_intf_split ? 2 : 1;
+		uint32_t width = (mode->hdisplay / divider) >> 1;
+		uint32_t sync = ((mode->hsync_end - mode->hsync_start) / divider) >> 1;
+		uint32_t back = ((mode->htotal - mode->hsync_end) / divider +
+				 (mode->hsync_start - mode->hdisplay) / divider) >> 1;
+		uint64_t period = (uint64_t)width + sync + back;
+
+		if (!width || period > UINT16_MAX ||
+		    period * mode->vtotal + sync + back - 1 > UINT32_MAX)
+			return ERANGE;
+	}
 	if (!pipe->video_mode) {
 		r = dpu_te_check(pipe, mode);
 		if (r)
@@ -466,15 +479,29 @@ static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
 	uint32_t hsync=(m->hsync_end-m->hsync_start)/divider;
 	uint32_t vsync=m->vsync_end-m->vsync_start;
 	uint32_t hback=(m->htotal-m->hsync_end)/divider;
+	uint32_t hfront = (m->hsync_start - m->hdisplay) / divider;
 	uint32_t vback=m->vtotal-m->vsync_end;
+	uint32_t vfront = m->vsync_start - m->vdisplay;
 	uint32_t hstart,hend,vstart,vend;
+	uint32_t active_vend;
 	uint32_t cfg=INTF_CFG_ACTIVE_H_EN|INTF_CFG_ACTIVE_V_EN;
 	uint32_t cfg2=INTF_CFG2_DATA_HCTL_EN;
 	uint32_t polarity=0;
-	bool wide_bus = pipe->dsc_configured && dpu->variant->dsc_wide_bus;
+	bool wide_bus = pipe->pixels_per_clock == 2 ||
+		(pipe->dsc_configured && dpu->variant->dsc_wide_bus);
 
 	if (wide_bus)
 		cfg2 |= INTF_CFG2_DATABUS_WIDEN;
+	if (pipe->intf_type == QCOM_DPU_INTF_DP && wide_bus && !pipe->dsc_configured) {
+		hback = (hback + hfront) >> 1;
+		hfront = 0;
+		vback += vfront;
+		vfront = 0;
+		hdisplay >>= 1;
+		hsync >>= 1;
+		hp = hdisplay + hsync + hback;
+		data_width = hdisplay;
+	}
 	if(pipe->dsc_configured){
 		uint32_t bytes=(uint32_t)pipe->dsc.slice_chunk_size*
 			pipe->dsc.slice_count;
@@ -484,12 +511,17 @@ static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
 		hp+=hdisplay;
 		data_width = (bytes + (wide_bus ? 5U : 2U)) / (wide_bus ? 6U : 3U);
 		cfg2|=INTF_CFG2_DCE_DATA_COMPRESS;
+	} else if (wide_bus && pipe->intf_type != QCOM_DPU_INTF_DP) {
+		data_width >>= 1;
 	}
 	hstart=hsync+hback,hend=hstart+hdisplay-1U;
 	vstart=(vsync+vback)*hp;
-	vend=(vp-(m->vsync_start-m->vdisplay))*hp-1U;
+	vend = (vp - vfront) * hp - 1U;
+	active_vend = vend;
 	if(pipe->intf_type==QCOM_DPU_INTF_DP){
-		vstart+=hstart,vend-=m->hsync_start-m->hdisplay;
+		vstart += hstart;
+		vend -= hfront;
+		active_vend = vstart + m->vdisplay * hp - 1;
 	}
 	if(m->flags&DISPLAY_TIMING_PHSYNC)polarity|=BIT(0);
 	if(m->flags&DISPLAY_TIMING_PVSYNC)polarity|=BIT(1);
@@ -501,7 +533,7 @@ static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
 	dpu_block_write(dpu,base,INTF_DISPLAY_V_END_F0,vend);
 	dpu_block_write(dpu,base,INTF_ACTIVE_HCTL,(hend<<16)|hstart);
 	dpu_block_write(dpu,base,INTF_ACTIVE_V_START_F0,vstart);
-	dpu_block_write(dpu,base,INTF_ACTIVE_V_END_F0,vend);
+	dpu_block_write(dpu, base, INTF_ACTIVE_V_END_F0, active_vend);
 	dpu_block_write(dpu,base,INTF_BORDER_COLOR,0);
 	dpu_block_write(dpu,base,INTF_UNDERFLOW_COLOR,0xffU);
 	dpu_block_write(dpu,base,INTF_HSYNC_SKEW,0);
@@ -624,6 +656,8 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 				uint32_t cfg = dpu_read(dpu, base + INTF_CONFIG2);
 
 				cfg &= ~(INTF_CFG2_DATABUS_WIDEN | INTF_CFG2_DCE_DATA_COMPRESS);
+				if (pipe->pixels_per_clock == 2)
+					cfg |= INTF_CFG2_DATABUS_WIDEN;
 				if (pipe->dsc_configured) {
 					cfg |= INTF_CFG2_DCE_DATA_COMPRESS;
 					if (variant->dsc_wide_bus)

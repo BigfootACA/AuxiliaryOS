@@ -154,6 +154,11 @@ static int qcom_dp_probe(device*dev){
 	stage = "DPU route";
 	if((r=qcom_dpu_bind_output_graph(dp->dpu,dev,0,QCOM_DPU_INTF_DP,&dp->encoder,&dp->plane,&dp->crtc))!=0)goto fail;
 	dp->dpu_bound=true;
+	stage = "DPU bus width";
+	r = qcom_dpu_configure_output_bus(dp->dpu, dev, &dp->encoder,
+					  dp->variant->wide_bus ? 2 : 1);
+	if (r)
+		goto fail;
 	dp->bridge=(display_bridge){
 		.dev=dev,
 		.name="qcom-dp",

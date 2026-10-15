@@ -211,6 +211,7 @@ typedef struct qcom_dpu_pipe{
 	display_dsc_config dsc;
 	unsigned intf_id;
 	qcom_dpu_intf_type intf_type;
+	uint8_t pixels_per_clock;
 	bool bound;
 	bool mode_on;
 	bool video_mode;
@@ -288,6 +289,7 @@ extern void dpu_irq_update(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUN
 extern int dpu_parse_te_source(qcom_dpu *dpu, device *output, uint8_t *source);
 extern int dpu_command_supported(qcom_dpu_pipe *pipe, uint8_t source);
 extern int dpu_te_check(qcom_dpu_pipe *pipe, const display_timing *mode);
+extern int dpu_output_bus_configure(qcom_dpu_pipe *pipe, unsigned int pixels_per_clock);
 extern int dpu_te_configure(qcom_dpu_pipe *pipe, const display_timing *mode);
 extern void dpu_te_disable(qcom_dpu_pipe *pipe);
 

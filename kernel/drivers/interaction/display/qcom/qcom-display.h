@@ -81,6 +81,8 @@ extern int qcom_dpu_configure_output_dsc(
 	qcom_dpu*dpu,device*dev,display_encoder*encoder,const display_dsc_config*config,bool video
 );
 extern int qcom_dpu_configure_output_mode(qcom_dpu*dpu,device*dev,display_encoder*encoder,bool video);
+extern int qcom_dpu_configure_output_bus(qcom_dpu *dpu, device *dev,
+					display_encoder *encoder, unsigned int pixels_per_clock);
 extern int qcom_dpu_unbind_output(qcom_dpu*dpu,device*dev,display_encoder*encoder);
 
 #endif

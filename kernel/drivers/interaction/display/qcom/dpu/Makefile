@@ -1,6 +1,7 @@
 include $(TOPDIR)/kernel/drivers/interaction/display/qcom/dpu/catalog/Makefile
 target-kernel-drivers-interaction-display-qcom-dpu += $(target-kernel-drivers-interaction-display-qcom-dpu-catalog)
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/core.c.o
+target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/bus.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/pipeline.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/scanout.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/interrupts.c.o

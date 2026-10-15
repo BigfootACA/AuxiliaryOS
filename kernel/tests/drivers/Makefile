@@ -93,5 +93,6 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/nt36532-cleanup-selftes
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-cleanup-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-scanout-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-metadata-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-bus-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-command-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/device-opp-selftest.c.o

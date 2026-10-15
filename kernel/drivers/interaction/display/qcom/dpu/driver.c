@@ -35,6 +35,7 @@ int qcom_dpu_bind_output(
 	selected->bound=true,selected->output_dev=dev,selected->encoder=encoder;
 	selected->intf_type=type,selected->intf_id=intf_id;
 	selected->video_mode=true;
+	selected->pixels_per_clock = 1;
 	selected->plane.possible_crtcs|=BIT(selected->crtc.index);
 	selected->crtc.primary=&selected->plane;
 	selected->crtc.possible_encoders|=BIT(encoder->index);
@@ -79,10 +80,12 @@ int qcom_dpu_bind_output_topology(
 	primary->bound=true,primary->output_dev=dev,primary->encoder=encoder;
 	primary->intf_type=type,primary->intf_id=intf_id,primary->single_intf_split=true;
 	primary->video_mode=true;
+	primary->pixels_per_clock = 1;
 	primary->split_peer=secondary;
 	secondary->bound=true,secondary->output_dev=dev,secondary->encoder=encoder;
 	secondary->intf_type=type,secondary->intf_id=intf_id,secondary->single_intf_split=true;
 	secondary->video_mode=true;
+	secondary->pixels_per_clock = 1;
 	secondary->split_owner=primary;
 	primary->plane.possible_crtcs|=BIT(primary->crtc.index);
 	primary->crtc.primary=&primary->plane;
@@ -128,10 +131,12 @@ static int qcom_dpu_bind_bonded_output(
 	primary->bound=true,primary->output_dev=dev,primary->encoder=encoder;
 	primary->intf_type=type,primary->intf_id=primary_intf;
 	primary->video_mode=true;
+	primary->pixels_per_clock = 1;
 	primary->split_peer=secondary;
 	secondary->bound=true,secondary->output_dev=dev,secondary->encoder=encoder;
 	secondary->intf_type=type,secondary->intf_id=secondary_intf;
 	secondary->video_mode=true;
+	secondary->pixels_per_clock = 1;
 	secondary->split_owner=primary;
 	primary->plane.possible_crtcs|=BIT(primary->crtc.index);
 	primary->crtc.primary=&primary->plane;
@@ -419,6 +424,7 @@ int qcom_dpu_unbind_output(qcom_dpu*dpu,device*dev,display_encoder*encoder){
 		peer->bound=false,peer->output_dev=NULL,peer->encoder=NULL;
 		peer->intf_type=QCOM_DPU_INTF_NONE,peer->intf_id=0;
 		peer->video_mode=true;
+		peer->pixels_per_clock = 1;
 		peer->single_intf_split=false;
 		peer->split_owner=NULL,pipe->split_peer=NULL;
 	}
@@ -427,6 +433,7 @@ int qcom_dpu_unbind_output(qcom_dpu*dpu,device*dev,display_encoder*encoder){
 	pipe->bound=false,pipe->output_dev=NULL,pipe->encoder=NULL;
 	pipe->intf_type=QCOM_DPU_INTF_NONE,pipe->intf_id=0;
 	pipe->video_mode=true;
+	pipe->pixels_per_clock = 1;
 	pipe->single_intf_split=false;
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
 	return 0;
