@@ -405,7 +405,7 @@ static int its_msi_free_checked(void *data, unsigned int irq)
 		;
 	assert(*at == dev);
 	*at = dev->next;
-	group->events_used &= ~(uint32_t)BIT(dev->event);
+	group->events_used[dev->event / 32] &= ~(uint32_t)BIT(dev->event % 32);
 	group->refs--;
 	group->busy = false;
 	if (!group->refs) {
@@ -438,7 +438,7 @@ static its_msi_group *its_group_alloc(gic_its *its, uint32_t devid)
 	if (!group)
 		return NULL;
 	group->devid = devid;
-	group->event_order = MIN(its->event_bits, 5U);
+	group->event_order = MIN(its->event_bits, 7U);
 	group->itt_size = round_up(its->ite_size * BIT(group->event_order), GITS_ITT_ALIGN);
 	group->itt = dma_alloc_coherent(its->dev, group->itt_size, &group->itt_dma);
 	if (!group->itt) {
@@ -456,8 +456,10 @@ static void its_group_free(gic_its *its, its_msi_group *group)
 	free(group);
 }
 
-static int its_msi_alloc_checked(void *data, uint32_t devid, unsigned int *irq,
-				 uint64_t *address, uint32_t *message, bool *retained)
+static int its_msi_alloc_aligned_checked(
+	void *data, uint32_t devid, unsigned int alignment, unsigned int *irq,
+	uint64_t *address, uint32_t *message, bool *retained
+)
 {
 	gic_its *its = data;
 	its_device *dev;
@@ -470,7 +472,8 @@ static int its_msi_alloc_checked(void *data, uint32_t devid, unsigned int *irq,
 	if (!retained)
 		return EINVAL;
 	*retained = false;
-	if (!its || !irq || !address || !message || !its->event_bits ||
+	if (!its || !irq || !address || !message || !its->event_bits || !alignment ||
+	    alignment > UINT16_MAX + 1U || (alignment & (alignment - 1U)) ||
 	    (its->device_bits < 32 && devid >= BIT(its->device_bits)))
 		return EINVAL;
 	r = its_lpi_alloc(its, &lpi);
@@ -515,15 +518,15 @@ static int its_msi_alloc_checked(void *data, uint32_t devid, unsigned int *irq,
 			group->next = its->msi_groups;
 			its->msi_groups = group;
 		}
-		for (event = 0; event < BIT(group->event_order); event++)
-			if (!(group->events_used & BIT(event)))
+		for (event = 0; event < BIT(group->event_order); event += alignment)
+			if (!(group->events_used[event / 32] & BIT(event % 32)))
 				break;
-		if (event == BIT(group->event_order)) {
+		if (event >= BIT(group->event_order)) {
 			spinlock_unlock_irqrestore(&its->device_lock, flags);
 			r = ENOSPC;
 			goto fail_mapping;
 		}
-		group->events_used |= (uint32_t)BIT(event);
+		group->events_used[event / 32] |= (uint32_t)BIT(event % 32);
 		group->refs++;
 		group->busy = true;
 		dev->group = group;
@@ -557,9 +560,16 @@ fail_lpi:
 	return r;
 }
 
+static int its_msi_alloc_checked(void *data, uint32_t devid, unsigned int *irq,
+				 uint64_t *address, uint32_t *message, bool *retained)
+{
+	return its_msi_alloc_aligned_checked(data, devid, 1, irq, address, message, retained);
+}
+
 const struct pci_msi_ops its_msi_ops={
 	.alloc=its_msi_alloc,
 	.free=its_msi_free,
 	.alloc_checked = its_msi_alloc_checked,
+	.alloc_aligned_checked = its_msi_alloc_aligned_checked,
 	.free_checked = its_msi_free_checked,
 };

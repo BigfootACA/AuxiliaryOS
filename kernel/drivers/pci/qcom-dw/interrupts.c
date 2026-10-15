@@ -31,16 +31,6 @@ static void qcom_pcie_msi_disable(irq_data*data){
 	spinlock_unlock_irqrestore(&pcie->irq_lock,flags);
 }
 
-static void qcom_pcie_msi_eoi(irq_data*data,uint64_t token){
-	qcom_pcie*pcie=data?data->chip_data:NULL;
-	unsigned bank;
-	unsigned bit;
-	(void)token;
-	if(!pcie||data->hwirq>=pcie->msi_vector_count)return;
-	bank=(unsigned)data->hwirq/QCOM_PCIE_MSI_PER_BANK;
-	bit=(unsigned)data->hwirq%QCOM_PCIE_MSI_PER_BANK;
-	qcom_pcie_dbi_write32(pcie,PCIE_MSI_INTR_STATUS(bank),(uint32_t)BIT(bit));
-}
 
 static int qcom_pcie_msi_map(irq_domain*domain,irq_data*data){
 	qcom_pcie*pcie=domain?domain->host_data:NULL;
@@ -56,22 +46,26 @@ static const irq_domain_ops qcom_pcie_msi_domain_ops={
 	.map=qcom_pcie_msi_map,
 };
 
-static int qcom_pcie_msi_alloc(
-	void*data,uint32_t devid,unsigned*irq,uint64_t*address,uint32_t*message
-){
+static int qcom_pcie_msi_alloc_aligned(
+	void *data, uint32_t devid, unsigned int alignment, unsigned int *irq,
+	uint64_t *address, uint32_t *message
+)
+{
 	qcom_pcie*pcie=data;
 	unsigned vector;
 	uintn_t flags;
 	int r;
 	(void)devid;
-	if(!pcie||!irq||!address||!message)return EINVAL;
+	if (!pcie || !irq || !address || !message || !alignment ||
+	    alignment > UINT16_MAX + 1U || (alignment & (alignment - 1U)))
+		return EINVAL;
 	flags=spinlock_lock_irqsave(&pcie->msi_lock);
-	for(vector=0;vector<pcie->msi_vector_count;vector++){
+	for (vector = 0; vector < pcie->msi_vector_count; vector += alignment) {
 		unsigned bank=vector/QCOM_PCIE_MSI_PER_BANK;
 		unsigned bit=vector%QCOM_PCIE_MSI_PER_BANK;
 		if(!(pcie->msi_used[bank]&BIT(bit)))break;
 	}
-	if(vector==pcie->msi_vector_count){
+	if (vector >= pcie->msi_vector_count) {
 		spinlock_unlock_irqrestore(&pcie->msi_lock,flags);
 		return ENOSPC;
 	}
@@ -92,6 +86,13 @@ static int qcom_pcie_msi_alloc(
 	*address=pcie->msi_doorbell_dma;
 	*message=vector;
 	return 0;
+}
+
+static int qcom_pcie_msi_alloc(
+	void *data, uint32_t devid, unsigned int *irq, uint64_t *address, uint32_t *message
+)
+{
+	return qcom_pcie_msi_alloc_aligned(data, devid, 1, irq, address, message);
 }
 
 static int qcom_pcie_msi_alloc_event(
@@ -199,11 +200,31 @@ static int qcom_pcie_msi_alloc_checked(void *data, uint32_t devid,
 	return r;
 }
 
+static int qcom_pcie_msi_alloc_aligned_checked(
+	void *data, uint32_t devid, unsigned int alignment, unsigned int *irq,
+	uint64_t *address, uint32_t *message, bool *retained
+)
+{
+	qcom_pcie *pcie = data;
+	int r;
+
+	if (!retained)
+		return EINVAL;
+	*retained = false;
+	if (!pcie || pcie->msi_gicm)
+		return ENOTSUP;
+	r = qcom_pcie_msi_alloc_aligned(data, devid, alignment, irq, address, message);
+	if (!r)
+		*retained = true;
+	return r;
+}
+
 static const struct pci_msi_ops qcom_pcie_msi_ops={
 	.alloc=qcom_pcie_msi_alloc,
 	.alloc_event=qcom_pcie_msi_alloc_event,
 	.free=qcom_pcie_msi_free,
 	.alloc_checked = qcom_pcie_msi_alloc_checked,
+	.alloc_aligned_checked = qcom_pcie_msi_alloc_aligned_checked,
 	.free_checked = qcom_pcie_msi_free_checked,
 };
 
@@ -220,6 +241,7 @@ static bool qcom_pcie_msi_cascade(unsigned irq,void*arg){
 	while(pending){
 		unsigned bit=(unsigned)__builtin_ctz(pending);
 		pending&=pending-1U;
+		qcom_pcie_dbi_write32(pcie, PCIE_MSI_INTR_STATUS(parent->bank), (uint32_t)BIT(bit));
 		(void)irq_dispatch_domain(pcie->msi_domain,parent->bank*QCOM_PCIE_MSI_PER_BANK+bit,bit);
 	}
 	return true;
@@ -406,7 +428,6 @@ int qcom_pcie_setup_msi(qcom_pcie*pcie){
 	pcie->msi_chip=(irq_chip){
 		.name="qcom-pcie-msi",
 		.data=pcie,
-		.eoi=qcom_pcie_msi_eoi,
 		.enable=qcom_pcie_msi_enable,
 		.disable=qcom_pcie_msi_disable,
 	};

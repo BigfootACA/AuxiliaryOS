@@ -89,7 +89,7 @@ typedef struct its_table{
 typedef struct its_msi_group {
 	struct its_msi_group *next;
 	uint32_t devid;
-	uint32_t events_used;
+	uint32_t events_used[4];
 	unsigned int event_order, refs;
 	void *itt;
 	dma_addr_t itt_dma;

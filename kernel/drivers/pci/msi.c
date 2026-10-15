@@ -386,7 +386,7 @@ static int program_msi_checked(pci_dev *dev, uint64_t address, uint32_t message)
 	return mask_msi_checked(dev, cap, control, false);
 }
 
-int pci_alloc_msi_checked(pci_dev *dev)
+int pci_alloc_msi_aligned_checked(pci_dev *dev, unsigned int alignment)
 {
 	struct msi_controller *controller;
 	uint64_t address = 0;
@@ -396,7 +396,8 @@ int pci_alloc_msi_checked(pci_dev *dev)
 	bool retained = false;
 	int cap, r, cleanup;
 
-	if (!dev)
+	if (!dev || !alignment || alignment > UINT16_MAX + 1U ||
+	    (alignment & (alignment - 1U)))
 		return EINVAL;
 	if (dev->removed)
 		return ENODEV;
@@ -411,7 +412,9 @@ int pci_alloc_msi_checked(pci_dev *dev)
 	controller = resolve_msi(dev, &devid);
 	if (!controller)
 		return EPROBE_DEFER;
-	if (!controller->ops->alloc_checked || !controller->ops->free_checked) {
+	if (!controller->ops->free_checked ||
+	    (alignment == 1 ? !controller->ops->alloc_checked :
+	     !controller->ops->alloc_aligned_checked)) {
 		r = ENOTSUP;
 		goto put;
 	}
@@ -430,8 +433,13 @@ int pci_alloc_msi_checked(pci_dev *dev)
 		free(irqs);
 		goto put;
 	}
-	r = msi_error(controller->ops->alloc_checked(controller->data, devid,
-						   &irq, &address, &message, &retained));
+	if (alignment == 1)
+		r = controller->ops->alloc_checked(controller->data, devid,
+						 &irq, &address, &message, &retained);
+	else
+		r = controller->ops->alloc_aligned_checked(controller->data, devid, alignment,
+							 &irq, &address, &message, &retained);
+	r = msi_error(r);
 	if (!retained) {
 		controller_vector_put(controller);
 		free(irqs);
@@ -448,6 +456,8 @@ int pci_alloc_msi_checked(pci_dev *dev)
 	dev->msi_cap = cap;
 	dev->msi_checked = true;
 	dev->msi_pending = true;
+	if (!r && (message & (alignment - 1U)))
+		r = EIO;
 	if (!r)
 		r = program_msi_checked(dev, address, message);
 	if (!r) {
@@ -460,6 +470,11 @@ int pci_alloc_msi_checked(pci_dev *dev)
 put:
 	controller_put(controller);
 	return r;
+}
+
+int pci_alloc_msi_checked(pci_dev *dev)
+{
+	return pci_alloc_msi_aligned_checked(dev, 1);
 }
 
 int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned flags){

@@ -262,6 +262,9 @@ struct pci_msi_ops{
 	/* A retained error owns valid outputs and must use free_checked(). */
 	int (*alloc_checked)(void *data, uint32_t devid, unsigned int *irq,
 			     uint64_t *address, uint32_t *message, bool *retained);
+	int (*alloc_aligned_checked)(void *data, uint32_t devid, unsigned int alignment,
+				     unsigned int *irq, uint64_t *address,
+				     uint32_t *message, bool *retained);
 	int (*free_checked)(void *data, unsigned int irq);
 };
 
@@ -329,6 +332,8 @@ extern int pci_alloc_irq_vectors(pci_dev*dev,unsigned min,unsigned max,unsigned 
 /* Returns a non-negative IRQ number, or a negative errno on failure. */
 /* Single MSI: zero success, positive errno; pending leases need checked free. */
 extern int pci_alloc_msi_checked(pci_dev *dev);
+/* One vector with power-of-two message-data alignment, not a vector block. */
+extern int pci_alloc_msi_aligned_checked(pci_dev *dev, unsigned int alignment);
 extern int pci_free_irq_vectors_checked(pci_dev *dev);
 extern int pci_irq_vector(pci_dev*dev,unsigned vector);
 extern void pci_free_irq_vectors(pci_dev*dev);
