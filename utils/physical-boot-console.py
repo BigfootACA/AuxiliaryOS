@@ -115,6 +115,10 @@ def parse_args():
                         help="Total command and boot deadline in seconds (default: 180)")
     parser.add_argument("--settle-seconds", type=nonnegative_seconds, default=1,
                         help="Observe after all required output appears (default: 1)")
+    parser.add_argument("--send-chunk-bytes", type=int, default=0,
+                        help="Paced write size; 0 keeps unpaced sending (default: 0)")
+    parser.add_argument("--send-interval", type=nonnegative_seconds, default=0.02,
+                        help="Seconds between paced writes, including final CR (default: 0.02)")
     parser.add_argument("--wake", action="store_true",
                         help="Request a prompt with an empty line if none arrives")
     args = parser.parse_args()
@@ -127,6 +131,8 @@ def parse_args():
             parser.error("commands must be nonempty single lines without NUL")
     if args.settle_seconds >= args.timeout:
         parser.error("settle-seconds must be shorter than timeout")
+    if args.send_chunk_bytes < 0:
+        parser.error("send-chunk-bytes must be nonnegative")
     for name in ("prompt", "require", "fatal", "boot_fatal"):
         compiled = []
         for expression in getattr(args, name):
@@ -186,6 +192,7 @@ def run(args):
         "boot_command": args.boot_command, "commands_sent": [],
         "required_patterns": args.require, "fatal_patterns": args.fatal,
         "boot_fatal_patterns": args.boot_fatal,
+        "send_chunk_bytes": args.send_chunk_bytes, "send_interval": args.send_interval,
         "prompt_patterns": args.prompt, "missing_requirements": args.require,
         "matched_requirements": [], "fatal_match": None,
         "logs": {name: str(path.resolve()) for name, path in paths.items()},
@@ -196,6 +203,7 @@ def run(args):
     cleaner = ConsoleCleaner()
     console_text = prompt_text = boot_text = ""
     pending = b""
+    next_write = started
     wake_pending = args.wake
     wake_time = started + min(0.1, args.timeout / 4)
     pending_command = None
@@ -218,9 +226,14 @@ def run(args):
             os.set_blocking(master, False)
             selector.register(master, selectors.EVENT_READ)
             while time.monotonic() < deadline:
+                now = time.monotonic()
+                write_ready = pending and now >= next_write
                 selector.modify(master, selectors.EVENT_READ |
-                                (selectors.EVENT_WRITE if pending else 0))
-                events = selector.select(timeout=min(0.1, max(0, deadline - time.monotonic())))
+                                (selectors.EVENT_WRITE if write_ready else 0))
+                wait = min(0.1, max(0, deadline - now))
+                if pending and not write_ready:
+                    wait = min(wait, max(0, next_write - now))
+                events = selector.select(timeout=wait)
                 closed = False
                 changed = False
                 for _, mask in events:
@@ -245,11 +258,18 @@ def run(args):
                             if boot_sent:
                                 boot_text += text
                     if mask & selectors.EVENT_WRITE and pending and not closed:
+                        data = pending
+                        if args.send_chunk_bytes:
+                            # Keep the command terminator in its own final write.
+                            size = min(args.send_chunk_bytes, max(1, len(pending) - 1))
+                            data = pending[:size]
                         try:
-                            count = os.write(master, pending)
+                            count = os.write(master, data)
                         except BlockingIOError:
                             count = 0
                         pending = pending[count:]
+                        if count and args.send_chunk_bytes:
+                            next_write = time.monotonic() + args.send_interval
                         if not pending and pending_command is not None:
                             outcome["commands_sent"].append(pending_command)
                             prompt_text = ""
