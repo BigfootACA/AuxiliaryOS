@@ -28,7 +28,7 @@ struct cleanup_fixture {
 	uint32_t storage[1024];
 	unsigned int enables, disables, writes;
 	int supply_error, reset_error, command_error, off_error, pps_error;
-	bool supply_on, reset_value;
+	bool supply_on, reset_value, reset_output;
 };
 
 static struct cleanup_fixture *retained;
@@ -85,10 +85,39 @@ static int reset_set(gpio_chip *chip, unsigned int offset, bool value)
 	if (!value && f->reset_error)
 		return f->reset_error;
 	f->reset_value = value;
+	f->reset_output = true;
 	return 0;
 }
 
-static const gpio_ops reset_ops = {.direction_output = reset_set, .set = reset_set};
+static int reset_get(gpio_chip *chip, unsigned int offset)
+{
+	struct cleanup_fixture *f = gpiochip_get_data(chip);
+
+	(void)offset;
+	return f->reset_value;
+}
+
+static int reset_input(gpio_chip *chip, unsigned int offset)
+{
+	struct cleanup_fixture *f = gpiochip_get_data(chip);
+
+	(void)offset;
+	f->reset_output = false;
+	return 0;
+}
+
+static int reset_direction(gpio_chip *chip, unsigned int offset)
+{
+	struct cleanup_fixture *f = gpiochip_get_data(chip);
+
+	(void)offset;
+	return f->reset_output ? GPIO_DIRECTION_OUTPUT : GPIO_DIRECTION_INPUT;
+}
+
+static const gpio_ops reset_ops = {
+	.get_direction = reset_direction, .direction_input = reset_input,
+	.direction_output = reset_set, .get = reset_get, .set = reset_set,
+};
 
 static int capture_transfer(display_mipi_dsi_host *host, uint8_t channel, uint8_t type,
 			    const void *tx, size_t tx_len, void *rx, size_t rx_len)
@@ -332,6 +361,8 @@ static int nt36532_cleanup_selftest(void)
 	r = fixture_init(f);
 	if (!r)
 		cleanup_cases(f);
+	else
+		log_error("NT36532 fixture setup returned %s", strerror(r));
 	cleanup = fixture_cleanup(f);
 	if (cleanup) {
 		retained = f;
