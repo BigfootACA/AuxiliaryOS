@@ -6,8 +6,8 @@
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
 
-static kexec_target continuation(const cpu_context_aarch64*cpu){
-	kexec_target target={
+static int continuation(const cpu_context_aarch64*cpu,kexec_target*target){
+	*target=(kexec_target){
 		.kind=KEXEC_ENTRY_ARM64_CONTINUATION,
 		.level=KEXEC_LEVEL_EL1,
 		.pc=cpu->elr,
@@ -16,10 +16,10 @@ static kexec_target continuation(const cpu_context_aarch64*cpu){
 		.fpsr=cpu->fpsr,
 		.fpcr=cpu->fpcr,
 	};
-	memcpy(target.registers,cpu->gregs,sizeof(target.registers));
-	memcpy(target.vectors,cpu->vregs,sizeof(target.vectors));
-	target.registers[0]=EFI_SUCCESS;
-	return target;
+	memcpy(target->registers,cpu->gregs,sizeof(target->registers));
+	memcpy(target->vectors,cpu->vregs,sizeof(target->vectors));
+	target->registers[0]=EFI_SUCCESS;
+	return kexec_arm64_preferred_level(&target->level);
 }
 
 void efi_boot_exit_release(efi_execution*image){
@@ -64,8 +64,8 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	efi_boot_exit*exit=zalloc(sizeof(*exit));
 	if(!exit)return EFI_OUT_OF_RESOURCES;
 	exit->image=image;
-	exit->target=continuation(cpu);
-	int capture=efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,NULL);
+	int capture=continuation(cpu,&exit->target);
+	if(!capture)capture=efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,NULL);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_CAPTURE_CONTEXT,capture?EFI_UNSUPPORTED:EFI_SUCCESS,capture,cpu->x1);
 	if(capture){
 		free(exit);
@@ -96,7 +96,8 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 		spinlock_lock(&image->domain->event_lock);
 		bool callbacks=image->domain->callback_active!=0;
 		spinlock_unlock(&image->domain->event_lock);
-		int error=callbacks?EBUSY:sched_handoff_begin(exit->scheduler,1000);
+		int error=EBUSY;
+		if(!callbacks)error=sched_handoff_begin(exit->scheduler,1000);
 		if(!error)error=sched_handoff_freeze(exit->scheduler,1000);
 		efi_service_trace_handoff_scheduler(image,exit->scheduler,error?EFI_NOT_READY:EFI_SUCCESS,error,cpu->x1);
 		if(error)status=EFI_NOT_READY;
@@ -143,7 +144,7 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 		efi_boot_exit_release(image);
 		goto done;
 	}
-	exit->target=continuation(cpu);
+	if(continuation(cpu,&exit->target))goto done;
 	if(efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,NULL))goto done;
 	if(kexec_plan_update_target(exit->plan,&exit->target))goto done;
 	exit->key=cpu->x1;
