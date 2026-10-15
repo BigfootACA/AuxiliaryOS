@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "stmmac-descriptor-test"
+#include "stmmac-resource-selftest.h"
+
+static void descriptor_rx_tail(stmmac_priv *priv, dma_addr_t tail)
+{
+	net_packet_handler *handler = priv->glue;
+	struct stmmac_test *test = handler->private;
+
+	test->rx_tail = tail;
+	test->rx_kicks++;
+}
+
+void stmmac_test_descriptor_configure(struct stmmac_test *test)
+{
+	if (test->mode == 14 || test->mode == 18) {
+		test->hw.descs = &stmmac_legacy_desc_ops;
+		if (test->mode == 14)
+			test->offset = 0;
+	} else if (test->mode == 15) {
+		test->hw.descs = &stmmac_v4_desc_ops;
+	} else if (test->mode >= 16) {
+		test->hw.descs = &stmmac_xgmac_desc_ops;
+		if (test->mode == 19)
+			test->hw.dma_64bit = false;
+	}
+	if (test->mode >= 14 && test->mode <= 16)
+		test->hw.kick_rx = descriptor_rx_tail;
+}
+
+int stmmac_test_descriptor_invalid(struct stmmac_test *test,
+				   struct stmmac_resources *resources)
+{
+	stmmac_priv *priv = test->mac_dev->data;
+	int r = EIO;
+
+	for (unsigned int i = 0; i < 4; i++) {
+		test->invalid_descs = stmmac_xgmac_desc_ops;
+		if (i == 0)
+			test->invalid_descs.owned = NULL;
+		if (i == 1)
+			test->invalid_descs.address_bits = 33;
+		if (i == 2)
+			test->invalid_descs.rx_buffer_size = ETH_FRAME_LEN;
+		if (i == 3)
+			test->invalid_descs.rx_buffer_size =
+				STMMAC_BUFFER_SIZE + 1;
+		test->hw.descs = &test->invalid_descs;
+		mac_require(
+			stmmac_probe_resources(test->mac_dev, &test->platform,
+					       resources) == EINVAL &&
+				!priv->initialized && !test->resets &&
+				!test->maps,
+			"invalid descriptor operations fail before hardware or DMA side effects");
+	}
+	r = 0;
+out:
+	return r;
+}
+
+static int descriptor_receive(net_device *dev, uint16_t protocol,
+			      const void *packet, size_t length,
+			      const net_packet_info *info, void *context)
+{
+	struct stmmac_test *test = context;
+	stmmac_priv *priv = test->mac_dev->data;
+
+	if (dev != priv->netdev)
+		return ENOPROTOOPT;
+	if (protocol != 0x88b5 || length != test->expected_length - ETH_HLEN ||
+	    !info || info->link_header_length != ETH_HLEN ||
+	    memcmp(packet, test->expected_rx + ETH_HLEN, length))
+		__atomic_store_n(&test->rx_bad, 1, __ATOMIC_RELEASE);
+	__atomic_add_fetch(&test->received, 1, __ATOMIC_RELEASE);
+	return 0;
+}
+
+static bool descriptor_rx(struct stmmac_test *test, unsigned int raw_length,
+			  bool last, bool first, bool error, bool context,
+			  bool delivered)
+{
+	stmmac_priv *priv = test->mac_dev->data;
+	bool legacy = test->mode == 14;
+	uintn_t flags = spinlock_lock_irqsave(&priv->state_lock);
+	unsigned int index = priv->rx_cur;
+	unsigned int received =
+		__atomic_load_n(&test->received, __ATOMIC_ACQUIRE);
+	unsigned int kicks = test->rx_kicks;
+	uintn_t stats = spinlock_lock_irqsave(&priv->netdev->lock);
+	uint64_t packets = priv->netdev->stats.rx_packets;
+	uint64_t errors = priv->netdev->stats.rx_errors;
+	uint64_t drops = priv->netdev->stats.rx_dropped;
+	stmmac_desc *desc = &priv->rx_desc[index];
+	uint32_t value =
+		legacy ? (raw_length << 16) | (last ? BIT(8) : 0) |
+				 (first ? BIT(9) : 0) :
+			 raw_length | (last ? BIT(28) : 0) |
+				 (test->mode == 15 && first ? BIT(29) : 0);
+	uint64_t deadline;
+	bool rearmed = false, address_ok = false;
+	bool counters_ok;
+
+	spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
+
+	if (!priv->descs->owned(desc)) {
+		spinlock_unlock_irqrestore(&priv->state_lock, flags);
+		return false;
+	}
+	if (error)
+		value |= BIT(15);
+	if (context)
+		value |= BIT(30);
+	test->expected_length = raw_length == 1518 ? 1514 : 60;
+	for (unsigned int i = 0; i < sizeof(test->expected_rx); i++)
+		test->expected_rx[i] = i ^ 0x6d;
+	memcpy(test->expected_rx, priv->netdev->dev_addr, ETH_ALEN);
+	memcpy(test->expected_rx + ETH_ALEN, "\x02\xaa\xbb\xcc\xdd\xee",
+	       ETH_ALEN);
+	test->expected_rx[12] = 0x88;
+	test->expected_rx[13] = 0xb5;
+	memcpy(priv->rx_buf[index].cpu, test->expected_rx,
+	       test->expected_length + ETH_FCS_LEN);
+	if (!legacy) {
+		desc->des0 = htole32(0xdeadbeef);
+		desc->des1 = htole32(0xa5a5a5a5);
+		desc->des2 = htole32(0x12345678);
+	}
+	__atomic_thread_fence(__ATOMIC_RELEASE);
+	__atomic_store_n(legacy ? &desc->des0 : &desc->des3, htole32(value),
+			 __ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	test->pending = STMMAC_IRQ_RX;
+	if (!irq_dispatch_domain(test->interrupts, 0, 0))
+		return false;
+	deadline = timer_read_milliseconds() + 500;
+	while (timer_read_milliseconds() < deadline) {
+		flags = spinlock_lock_irqsave(&priv->state_lock);
+		rearmed = priv->descs->owned(desc) &&
+			  priv->rx_cur == (index + 1) % STMMAC_RX_RING_SIZE &&
+			  !priv->rx_active;
+		if (rearmed) {
+			dma_addr_t address = priv->rx_buf[index].hw;
+			uint32_t own = legacy ? BIT(31) :
+						BIT(31) | BIT(30) |
+							(test->mode == 15 ?
+								 BIT(24) :
+								 0);
+
+			address_ok =
+				legacy ?
+					le32toh(desc->des2) == address &&
+						le32toh(desc->des0) == own &&
+						le32toh(desc->des1) ==
+							(2047U |
+							 (index == STMMAC_RX_RING_SIZE -
+										  1 ?
+								  BIT(25) :
+								  0)) :
+					le32toh(desc->des0) ==
+							(uint32_t)address &&
+						le32toh(desc->des1) ==
+							(uint32_t)(address >>
+								   32) &&
+						!desc->des2 &&
+						le32toh(desc->des3) == own;
+			address_ok =
+				address_ok && test->rx_kicks == kicks + 1 &&
+				test->rx_tail == priv->rx_desc_hw +
+							 index * sizeof(*desc);
+		}
+		spinlock_unlock_irqrestore(&priv->state_lock, flags);
+		if (rearmed)
+			break;
+		task_msleep(1);
+	}
+	stats = spinlock_lock_irqsave(&priv->netdev->lock);
+	counters_ok = priv->netdev->stats.rx_packets == packets + delivered &&
+		      priv->netdev->stats.rx_errors ==
+			      errors + (!delivered && !context) &&
+		      priv->netdev->stats.rx_dropped ==
+			      drops + (!delivered && !context);
+	spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
+	return rearmed && address_ok && counters_ok &&
+	       !__atomic_load_n(&test->rx_bad, __ATOMIC_ACQUIRE) &&
+	       __atomic_load_n(&test->received, __ATOMIC_ACQUIRE) ==
+		       received + delivered;
+}
+
+static bool descriptor_tx(struct stmmac_test *test)
+{
+	stmmac_priv *priv = test->mac_dev->data;
+	uint8_t packet[60] = { 0 };
+	bool legacy = test->mode == 14;
+	uintn_t flags;
+	unsigned int head;
+	uint64_t errors;
+
+	for (unsigned int pass = 0; pass < 2; pass++) {
+		int r = 0;
+
+		for (unsigned int i = 0; i <= STMMAC_TX_RING_SIZE && !r; i++)
+			r = priv->netdev->ops->start_xmit(priv->netdev, packet,
+							  sizeof(packet));
+		if (r != ENOSPC)
+			return false;
+		flags = spinlock_lock_irqsave(&priv->state_lock);
+		bool valid = priv->tx_used == STMMAC_TX_RING_SIZE;
+
+		head = priv->tx_head;
+		for (unsigned int i = 0; i < STMMAC_TX_RING_SIZE; i++) {
+			stmmac_desc *desc = &priv->tx_desc[i];
+			dma_addr_t address = priv->tx_buf[i].hw;
+			uint32_t control =
+				le32toh(legacy ? desc->des1 : desc->des3);
+
+			valid = valid && priv->descs->owned(desc) &&
+				(control & (legacy ? BIT(29) | BIT(30) :
+						     BIT(29) | BIT(28))) ==
+					(legacy ? BIT(29) | BIT(30) :
+						  BIT(29) | BIT(28));
+			valid = valid &&
+				(legacy ? le32toh(desc->des2) == address :
+					  le32toh(desc->des0) ==
+							  (uint32_t)address &&
+						  le32toh(desc->des1) ==
+							  (uint32_t)(address >>
+								     32));
+			if (legacy)
+				valid = valid &&
+					!!(control & BIT(25)) ==
+						(i == STMMAC_TX_RING_SIZE - 1);
+			valid = valid &&
+				(legacy ? !!(control & BIT(31)) :
+					  !!(le32toh(desc->des2) & BIT(31)) &&
+						  (le32toh(desc->des2) &
+						   0x3fffU) ==
+							  (control & 0x7fffU));
+			uint32_t *owner = legacy ? &desc->des0 : &desc->des3;
+			uint32_t value = le32toh(*owner) & ~BIT(31);
+
+			if (i == priv->tx_tail)
+				value |= BIT(15);
+			__atomic_store_n(owner, htole32(value),
+					 __ATOMIC_RELEASE);
+		}
+		uintn_t stats = spinlock_lock_irqsave(&priv->netdev->lock);
+
+		errors = priv->netdev->stats.tx_errors;
+		spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
+		spinlock_unlock_irqrestore(&priv->state_lock, flags);
+		if (!valid)
+			return false;
+		test->pending = STMMAC_IRQ_TX;
+		if (!irq_dispatch_domain(test->interrupts, 1, 0))
+			return false;
+		flags = spinlock_lock_irqsave(&priv->state_lock);
+		stats = spinlock_lock_irqsave(&priv->netdev->lock);
+		valid = priv->tx_tail == head &&
+			priv->netdev->stats.tx_errors ==
+				errors + (test->mode != 16);
+		spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
+		spinlock_unlock_irqrestore(&priv->state_lock, flags);
+		if (!valid)
+			return false;
+	}
+	return true;
+}
+
+int stmmac_test_descriptors(struct stmmac_test *test)
+{
+	stmmac_priv *priv = test->mac_dev->data;
+	const struct stmmac_desc_ops *expected =
+		test->mode == 14 ? &stmmac_legacy_desc_ops :
+		test->mode == 15 ? &stmmac_v4_desc_ops :
+				   &stmmac_xgmac_desc_ops;
+	int r = EIO;
+
+	test->handler = (net_packet_handler){
+		.protocol = 0x88b5,
+		.receive = descriptor_receive,
+		.private = test,
+	};
+	priv->glue = &test->handler;
+	mac_require(
+		priv->descs == expected &&
+			!net_packet_handler_register(&test->handler),
+		"explicit descriptor format drives a native packet consumer");
+	mac_require(
+		descriptor_tx(test),
+		"two full TX rings wrap and reclaim with format-specific completion status");
+	uintn_t flags = spinlock_lock_irqsave(&priv->netdev->lock);
+	uint32_t saved_mtu = priv->netdev->mtu;
+
+	priv->netdev->mtu = 9000;
+	spinlock_unlock_irqrestore(&priv->netdev->lock, flags);
+	bool bounded =
+		descriptor_rx(test, 4096, true, true, false, false, false) &&
+		priv->netdev->ops->start_xmit(priv->netdev, test->expected_rx,
+					      test->mode == 14 ? 2048 : 2049) ==
+			EINVAL;
+
+	flags = spinlock_lock_irqsave(&priv->netdev->lock);
+	priv->netdev->mtu = saved_mtu;
+	spinlock_unlock_irqrestore(&priv->netdev->lock, flags);
+	mac_require(
+		bounded,
+		"allocation and descriptor capacities bound RX and TX independently of MTU");
+	for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE + 1; i++)
+		mac_require(
+			descriptor_rx(test, 64, true, true, false, false, true),
+			"native RX worker receives bytes and rearms encoded descriptors across wrap");
+	mac_require(descriptor_rx(test, 1518, true, true, false, false, true),
+		    "maximum standard Ethernet frame excludes exactly one FCS");
+	mac_require(
+		descriptor_rx(test, 17, true, true, false, false, false) &&
+			descriptor_rx(test, 3, true, true, false, false,
+				      false) &&
+			descriptor_rx(test, 1520, true, true, false, false,
+				      false) &&
+			descriptor_rx(test, 2049, true, true, false, false,
+				      false),
+		"short, FCS-underflow, MTU and allocation overrun lengths never enter the stack");
+	mac_require(
+		descriptor_rx(test, 64, true, true, true, false, false),
+		"descriptor error summary drops the frame before protocol delivery");
+	mac_require(
+		descriptor_rx(test, 64, false, true, false, false, false) &&
+			descriptor_rx(test, 64, true, false, false, false,
+				      false) &&
+			descriptor_rx(test, 64, true, true, false, false, true),
+		"unsupported fragments drain through LAST and the next complete frame recovers");
+	if (test->mode != 14)
+		mac_require(
+			descriptor_rx(test, 64, true, true, false, true,
+				      false) &&
+				descriptor_rx(test, 64, false, true, false,
+					      false, false) &&
+				descriptor_rx(test, 64, true, true, false, true,
+					      false) &&
+				descriptor_rx(test, 64, true, false, false,
+					      false, false) &&
+				descriptor_rx(test, 64, true, true, false,
+					      false, true),
+			"RX context cannot become packet data or finish a fragmented frame");
+	if (test->mode == 15)
+		mac_require(
+			descriptor_rx(test, 64, true, false, false, false,
+				      false) &&
+				descriptor_rx(test, BIT(14) | 64, true, true,
+					      false, false, false),
+			"DWMAC4 FIRST and full fifteen-bit length must satisfy the frame bounds");
+	if (test->mode == 16)
+		mac_require(
+			descriptor_rx(test, BIT(14) | 64, true, true, false,
+				      false, true),
+			"XGMAC length uses fourteen bits without a synthetic FIRST requirement");
+	r = 0;
+out:
+	return r;
+}

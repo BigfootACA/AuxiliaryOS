@@ -1,36 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "stmmac-resource-test"
-#include "../../drivers/net/ethernet/stmmac/stmmac-core/stmmac-core.h"
-#include <kernel/tests/selftest.h>
-#include <kernel/soc/iommu.h>
-#include <kernel/mm/memory.h>
-
-#define TEST_PAGES 256U
-#define TEST_MODES 14U
-#define TEST_MASK ((UINT64_C(1) << 36) - 1)
-
-struct stmmac_test {
-	struct stmmac_test *next;
-	void *tree;
-	uint64_t fdt_space[1024];
-	uint32_t registers[2048];
-	device *provider_dev, *dma_dev, *mac_dev;
-	iommu_provider provider;
-	iommu_domain domain;
-	irq_domain *interrupts;
-	irq_chip chip;
-	uint64_t iova[TEST_PAGES], phys[TEST_PAGES];
-	unsigned int irq[3], enabled, pending, scopes;
-	unsigned int mode, serial, checks, failures, maps, unmaps, attempts;
-	unsigned int starts, stops, inits, resets, teardowns, cleanups, domains,
-		frees;
-	unsigned int fail_unmap;
-	uint64_t offset, tx_tail;
-	int stop_error, start_error, irq_enable_error;
-	bool attached, registered, bad_io;
-	task *link_task, *stop_task;
-	unsigned int link_ready, link_release;
-};
+#include "stmmac-resource-selftest.h"
 
 struct stmmac_test_data {
 	struct stmmac_test *test;
@@ -38,8 +8,8 @@ struct stmmac_test_data {
 static struct stmmac_test *stmmac_tests;
 static unsigned int stmmac_serial;
 
-static bool stmmac_test_check(struct stmmac_test *test, bool success,
-			      const char *message)
+bool stmmac_test_check(struct stmmac_test *test, bool success,
+		       const char *message)
 {
 	test->checks++;
 	if (!success) {
@@ -48,14 +18,6 @@ static bool stmmac_test_check(struct stmmac_test *test, bool success,
 	}
 	return success;
 }
-
-#define mac_require(condition, message)                             \
-	do {                                                        \
-		if (!stmmac_test_check(test, condition, message)) { \
-			r = EIO;                                    \
-			goto out;                                   \
-		}                                                   \
-	} while (0)
 
 static struct stmmac_test *stmmac_test_for(stmmac_priv *priv)
 {
@@ -74,7 +36,7 @@ static iommu_domain *stmmac_test_domain(iommu_provider *provider,
 		return NULL;
 	test->domains++;
 	test->domain.private = test;
-	test->domain.aperture_end = TEST_MASK;
+	test->domain.aperture_end = test->mode == 14 ? UINT32_MAX : TEST_MASK;
 	return &test->domain;
 }
 
@@ -244,7 +206,9 @@ static int stmmac_test_dma_probe(device *dev)
 {
 	struct stmmac_test *test = ((struct stmmac_test_data *)dev->data)->test;
 
-	return test->attached && iommu_device_is_attached(dev) ? 0 : EIO;
+	if (!test->attached || !iommu_device_is_attached(dev))
+		return EIO;
+	return test->mode == 14 ? dma_set_mask_and_coherent(dev, UINT32_MAX) : 0;
 }
 
 static int stmmac_test_encode(void *context, dma_addr_t dma, size_t size,
@@ -397,7 +361,7 @@ static struct stmmac_resources stmmac_test_resources(struct stmmac_test *test)
 		.base = test->registers,
 		.length = sizeof(test->registers),
 		.dma_dev = test->dma_dev,
-		.dma_mask = TEST_MASK,
+		.dma_mask = test->mode == 14 ? UINT32_MAX : TEST_MASK,
 		.firmware = { .fdt = &test->tree,
 			      .node = fdt_path_offset(test->tree, "/mac") },
 		.irq_count = 3,
@@ -426,9 +390,8 @@ static int stmmac_test_mac_probe(device *dev)
 	struct stmmac_resources resources = stmmac_test_resources(test);
 
 	return test->mode == 6 ?
-		       stmmac_probe(dev, &stmmac_test_platform) :
-		       stmmac_probe_resources(dev, &stmmac_test_platform,
-					      &resources);
+		       stmmac_probe(dev, &test->platform) :
+		       stmmac_probe_resources(dev, &test->platform, &resources);
 }
 
 static const driver stmmac_test_provider_driver = {
@@ -644,6 +607,19 @@ static int stmmac_test_run(struct stmmac_test *test)
 		r = 0;
 		goto out;
 	}
+	if (test->mode == 17) {
+		r = stmmac_test_descriptor_invalid(test, &resources);
+		goto out;
+	}
+	if (test->mode == 18 || test->mode == 19) {
+		mac_require(
+			driver_call_probe(test->mac_dev) == ERANGE &&
+				!priv->initialized && !test->inits &&
+				test->maps == test->unmaps,
+			"descriptor and DMA-engine address widths both bound encoded spans");
+		r = 0;
+		goto out;
+	}
 	if (test->mode == 13) {
 		mac_require(
 			driver_call_probe(test->mac_dev) == ENOTSUP &&
@@ -727,6 +703,11 @@ static int stmmac_test_run(struct stmmac_test *test)
 			iommu_iova_to_phys_device(
 				test->dma_dev, priv->rx_desc_dma) != UINT64_MAX,
 		"original DMA identity and separate fixed-link consumer drive real native lifecycles");
+	if (test->mode >= 14 && test->mode <= 16) {
+		r = stmmac_test_descriptors(test);
+		if (r)
+			goto out;
+	}
 	if (test->mode == 0) {
 		uint8_t packet[60];
 		void *cpu = NULL;
@@ -875,6 +856,12 @@ out:
 			"failed cleanup retains fixture; stop later modes");
 		return cleanup;
 	}
+	if (test->handler.registered) {
+		cleanup = net_packet_handler_unregister(&test->handler);
+		if (cleanup)
+			return cleanup;
+	}
+
 	stmmac_test_check(
 		test,
 		!test->attached && test->domains == test->frees &&
@@ -896,6 +883,10 @@ static int stmmac_resource_selftest(void)
 		test->serial = ++stmmac_serial;
 		test->mode = mode;
 		test->offset = mode == 1 || mode == 6 ? 0 : UINT64_C(1) << 36;
+		test->hw = stmmac_test_hw;
+		test->platform = stmmac_test_platform;
+		test->platform.ops = &test->hw;
+		stmmac_test_descriptor_configure(test);
 		test->next = stmmac_tests;
 		stmmac_tests = test;
 		r = stmmac_test_run(test);
