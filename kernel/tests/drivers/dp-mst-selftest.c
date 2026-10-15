@@ -1,0 +1,321 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "dp-mst-test"
+#include <kernel/core/driver.h>
+#include <kernel/interaction/display/display.h>
+#include <kernel/interaction/display/display-dp-mst.h>
+#include <kernel/tests/selftest.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+struct mst_fixture {
+	device dev;
+	display_dp_aux aux;
+	struct display_dp_mst mst;
+	struct display_dp_mst_message request;
+	uint8_t response[DISPLAY_DP_MST_MESSAGE_SIZE];
+	uint8_t chunk[DISPLAY_DP_MST_CHUNK_SIZE];
+	size_t response_size;
+	size_t response_offset;
+	size_t chunk_size;
+	size_t chunk_payload;
+	unsigned int reads;
+	unsigned int allocations;
+	unsigned int removals;
+	uint8_t sequence;
+	uint8_t local_slots;
+	bool enabled;
+	bool reject_allocation;
+	bool corrupt_reply;
+	bool invalid;
+};
+
+static unsigned int passed, failed;
+
+static void check(bool good, const char *message)
+{
+	if (good)
+		passed++;
+	else {
+		failed++;
+		log_error("FAIL: %s", message);
+	}
+}
+
+static int fixture_chunk(struct mst_fixture *fixture)
+{
+	struct display_dp_mst_header header = {
+		.route.lct = 1,
+		.first = !fixture->response_offset,
+		.sequence = fixture->sequence,
+	};
+	size_t length = fixture->response_size - fixture->response_offset;
+	int error;
+
+	if (length > 44)
+		length = 44;
+	header.last = length == fixture->response_size - fixture->response_offset;
+	fixture->chunk_payload = length;
+	error = display_dp_mst_encode_chunk(&header,
+		fixture->response + fixture->response_offset, length,
+		fixture->chunk, sizeof(fixture->chunk), &fixture->chunk_size);
+	if (!error && fixture->corrupt_reply)
+		fixture->chunk[fixture->chunk_size - 1] ^= 1;
+	return error;
+}
+
+static int fixture_reply(struct mst_fixture *fixture)
+{
+	const uint8_t *request = fixture->request.data;
+	uint8_t *reply = fixture->response;
+	size_t length = fixture->request.length;
+	unsigned int i;
+
+	memzero(reply, sizeof(fixture->response));
+	fixture->sequence = fixture->request.header.sequence;
+	fixture->response_offset = 0;
+	reply[0] = request[0];
+	switch (request[0]) {
+	case DISPLAY_DP_MST_CLEAR_PAYLOAD_TABLE:
+		fixture->response_size = 1;
+		break;
+	case DISPLAY_DP_MST_LINK_ADDRESS:
+		memset(reply + 1, 0x42, 16);
+		reply[17] = 3;
+		reply[18] = 0x90;
+		reply[19] = 0x80;
+		for (i = 0; i < 2; i++) {
+			uint8_t *port = reply + 20 + 20 * i;
+
+			port[0] = 0x40 | (i + 1);
+			port[1] = 0x60;
+			port[2] = 0x12;
+			port[19] = 0x11;
+		}
+		fixture->response_size = 60;
+		break;
+	case DISPLAY_DP_MST_ENUM_PATH_RESOURCES:
+		if (length != 2)
+			return EPROTO;
+		reply[1] = request[1];
+		reply[2] = reply[4] = 0x09;
+		reply[3] = reply[5] = 0xd8;
+		fixture->response_size = 6;
+		break;
+	case DISPLAY_DP_MST_REMOTE_I2C_READ:
+		if (length != 8 || request[1] != 0x11 ||
+		    request[2] != 0x50 || request[3] != 1 ||
+		    request[4] || request[5] != 0x10 ||
+		    request[6] != 0x50 || request[7] != 128)
+			return EPROTO;
+		reply[1] = 1;
+		reply[2] = 128;
+		for (i = 0; i < 128; i++)
+			reply[3 + i] = i ^ 0x5a;
+		fixture->reads++;
+		fixture->response_size = 131;
+		break;
+	case DISPLAY_DP_MST_ALLOCATE_PAYLOAD:
+		if (length != 6 || request[1] != 0x11 || request[2] != 1)
+			return EPROTO;
+		if (fixture->reject_allocation && (request[3] || request[4])) {
+			reply[0] |= 0x80;
+			reply[17] = 4;
+			fixture->response_size = 19;
+			break;
+		}
+		reply[1] = 0x10;
+		memcpy(reply + 2, request + 2, 3);
+		if (request[3] || request[4])
+			fixture->allocations++;
+		else
+			fixture->removals++;
+		fixture->response_size = 5;
+		break;
+	default:
+		return ENOTSUP;
+	}
+	return fixture_chunk(fixture);
+}
+
+static int fixture_transfer(display_dp_aux *aux, uint8_t request,
+			    uint32_t address, void *buffer, size_t length)
+{
+	struct mst_fixture *fixture = aux->private;
+	uint8_t *data = buffer;
+	size_t offset;
+	int error;
+
+	if (request == DISPLAY_DP_AUX_NATIVE_READ) {
+		if (address == 0x21 && length == 1)
+			data[0] = 1;
+		else if (address == 0x2003 && length == 1)
+			data[0] = fixture->response_size ? 0x10 : 0;
+		else if (address == 0x2c0 && length == 1)
+			data[0] = 3;
+		else if (address >= 0x1400 && address + length <= 0x1430) {
+			offset = address - 0x1400;
+			memzero(data, length);
+			if (offset < fixture->chunk_size) {
+				size_t copy = fixture->chunk_size - offset;
+
+				memcpy(data, fixture->chunk + offset,
+				       MIN(length, copy));
+			}
+		} else {
+			fixture->invalid = true;
+			return -EIO;
+		}
+		return length;
+	}
+	if (request != DISPLAY_DP_AUX_NATIVE_WRITE)
+		return -EINVAL;
+	if (address == 0x111 && length == 1)
+		fixture->enabled = data[0] != 0;
+	else if (address == 0x2c0 && length == 1) {
+		if (data[0] != 1)
+			return -EPROTO;
+	} else if (address == 0x1c0 && length == 3) {
+		fixture->local_slots = data[0] ? data[2] : 0;
+	} else if (address == 0x2003 && length == 1 && data[0] == 0x10) {
+		fixture->response_offset += fixture->chunk_payload;
+		if (fixture->response_offset < fixture->response_size) {
+			error = fixture_chunk(fixture);
+			if (error)
+				return -error;
+		} else {
+			fixture->response_size = 0;
+			memzero(&fixture->request, sizeof(fixture->request));
+		}
+	} else if (address >= 0x1000 && address + length <= 0x1030) {
+		offset = address - 0x1000;
+		if (!offset)
+			fixture->chunk_size = 3 + (data[0] >> 4) / 2 +
+					      (data[1 + (data[0] >> 4) / 2] & 0x3f);
+		memcpy(fixture->chunk + offset, data, length);
+		if (offset + length == fixture->chunk_size) {
+			error = display_dp_mst_append_chunk(&fixture->request,
+						fixture->chunk, fixture->chunk_size);
+			if (!error)
+				error = fixture_reply(fixture);
+			if (error) {
+				fixture->invalid = true;
+				return -error;
+			}
+		}
+	} else {
+		fixture->invalid = true;
+		return -EIO;
+	}
+	return length;
+}
+
+static const display_dp_aux_ops fixture_ops = {
+	.transfer = fixture_transfer,
+};
+
+static void codec_checks(void)
+{
+	static const uint8_t link_address[] = { 0x10, 0x02, 0xcb, 0x01, 0xd5 };
+	struct display_dp_mst_message message = { 0 };
+	struct display_dp_mst_header header = {
+		.route.lct = 1,
+		.first = true,
+		.last = true,
+	};
+	uint8_t command = DISPLAY_DP_MST_LINK_ADDRESS;
+	uint8_t wire[48], damaged[48];
+	uint16_t pbn;
+	uint8_t slots;
+	size_t used = 0;
+
+	check(!display_dp_mst_encode_chunk(&header, &command, 1,
+					  wire, sizeof(wire), &used) && used == 5,
+	      "encode a primary branch LINK_ADDRESS request");
+	check(!memcmp(wire, link_address, sizeof(link_address)),
+	      "match an independent polynomial division wire vector");
+	memcpy(damaged, wire, used);
+	damaged[2] ^= 1;
+	check(display_dp_mst_append_chunk(&message, damaged, used) == EBADMSG &&
+	      !message.started, "reject a damaged header before publishing receive state");
+	check(display_dp_mst_append_chunk(&message, wire, used - 1) == EMSGSIZE,
+	      "reject a truncated sideband CRC");
+	memcpy(damaged, wire, used);
+	damaged[used - 1] ^= 1;
+	check(display_dp_mst_append_chunk(&message, damaged, used) == EBADMSG,
+	      "reject corrupted sideband payload");
+	check(!display_dp_mst_append_chunk(&message, wire, used) &&
+	      message.complete && message.length == 1 && message.data[0] == command,
+	      "reassemble the validated sideband message");
+	check(!display_dp_mst_bandwidth(148500, 24, 540000, 4, &pbn, &slots) &&
+	      pbn == 532 && slots == 14,
+	      "reserve rounded RGB bandwidth and exclude the MTP header slot");
+	check(display_dp_mst_bandwidth(594000, 24, 162000, 1, &pbn, &slots) == ENOSPC,
+	      "reject a stream whose payload cannot fit the link");
+}
+
+static int mst_selftest(void)
+{
+	struct mst_fixture *fixture = zalloc(sizeof(*fixture));
+	struct display_dp_mst_payload payload = {
+		.pbn = 532, .vcpi = 1, .start_slot = 1, .slots = 14, .port = 1,
+	};
+	uint8_t edid[128];
+	bool content = true;
+	unsigned int i;
+	int error;
+
+	passed = failed = 0;
+	codec_checks();
+	if (!fixture)
+		return ENOMEM;
+	fixture->aux = (display_dp_aux) {
+		.dev = &fixture->dev, .name = "mst-fixture",
+		.ops = &fixture_ops, .private = fixture,
+	};
+	error = display_dp_aux_register(&fixture->aux);
+	check(!error, "register an isolated AUX branch transport");
+	if (error)
+		goto out;
+	display_dp_mst_init(&fixture->mst, &fixture->aux);
+	check(!display_dp_mst_enable(&fixture->mst) && fixture->enabled,
+	      "enable MST and clear the real branch payload table");
+	check(!display_dp_mst_discover(&fixture->mst) &&
+	      fixture->mst.root.port_count == 3 &&
+	      fixture->mst.root.ports[0].input &&
+	      fixture->mst.root.ports[1].number == 1 &&
+	      fixture->mst.root.ports[1].available_pbn == 2520,
+	      "discover multiple branch ports through fragmented LINK_ADDRESS replies");
+	check(!display_dp_mst_read_edid(&fixture->mst, 1, 0, edid) && fixture->reads == 1,
+	      "read remote EDID through a fragmented I2C sideband reply");
+	for (i = 0; i < sizeof(edid); i++)
+		content &= edid[i] == (i ^ 0x5a);
+	check(content, "preserve every byte across remote EDID reply chunks");
+	check(!display_dp_mst_payload_prepare(&fixture->mst, &payload) &&
+	      payload.local && !payload.remote && fixture->local_slots == 14,
+	      "stage local timeslots before ACT and remote allocation");
+	check(!display_dp_mst_payload_complete(&fixture->mst, &payload) &&
+	      payload.remote && fixture->allocations == 1,
+	      "finish payload allocation only after ACT handled and branch ACK");
+	check(!display_dp_mst_payload_release(&fixture->mst, &payload) &&
+	      !payload.local && !payload.remote && !fixture->local_slots &&
+	      !fixture->mst.slots_used && !fixture->mst.vcpi_used,
+	      "release remote allocation and local slot ownership");
+	fixture->reject_allocation = true;
+	check(!display_dp_mst_payload_prepare(&fixture->mst, &payload) &&
+	      display_dp_mst_payload_complete(&fixture->mst, &payload) == EREMOTEIO,
+	      "propagate an explicit remote payload NAK");
+	check(!display_dp_mst_payload_release(&fixture->mst, &payload) &&
+	      fixture->removals == 2 && !fixture->mst.slots_used,
+	      "undo an ambiguous remote allocation after failure");
+	check(!fixture->invalid && !display_dp_mst_disable(&fixture->mst) &&
+	      !fixture->enabled, "disable MST without leaving a fabricated active stream");
+	check(!display_dp_aux_unregister(&fixture->aux), "retire the isolated AUX fixture");
+out:
+	free(fixture);
+	log_info("DP MST protocol self test done: %u passed, %u failed", passed, failed);
+	return failed ? EIO : 0;
+}
+
+REGISTER_DRIVER_SELFTEST(dp_mst, "dp-mst", "DisplayPort MST sideband and payloads",
+			 mst_selftest, SELFTEST_DEFAULT);

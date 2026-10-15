@@ -13,6 +13,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/display-pipeline-selfte
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-phy-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dp-mst-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mss-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/input-selftest.c.o
