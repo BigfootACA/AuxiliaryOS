@@ -262,8 +262,16 @@ done:
 	file_unref(child_err);
 	if (child) {
 		if (r) {
-			(void)signal_send_pgrp(child->pgid, SIGKILL);
-			(void)signal_send(child, SIGKILL, SI_KERNEL, 0);
+			for (;;) {
+				int status;
+
+				(void)signal_send_pgrp(child->pgid, SIGKILL);
+				status = signal_send(child, SIGKILL, SI_KERNEL,
+						     0);
+				if (status != EPERM)
+					break;
+				task_msleep(1);
+			}
 		}
 		(void)task_join(child, &code);
 	}

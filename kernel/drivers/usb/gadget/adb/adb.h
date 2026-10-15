@@ -78,7 +78,7 @@ struct adb_state {
 	adb_tx_frame tx_frames[ADB_TX_QUEUE_DEPTH];
 	adb_session sessions[ADB_MAX_SESSIONS];
 	adb_message rx_message;
-	uint8_t rx_buffer[sizeof(adb_message) + ADB_MAX_PAYLOAD];
+	uint8_t *rx_buffer;
 	uint8_t token[ADB_AUTH_TOKEN_SIZE];
 	unsigned int tx_head;
 	unsigned int tx_count;

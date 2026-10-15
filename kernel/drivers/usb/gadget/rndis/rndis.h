@@ -39,18 +39,20 @@ struct rndis_state {
 	usb_endpoint_descriptor notify_desc;
 	usb_endpoint_descriptor out_desc;
 	usb_endpoint_descriptor in_desc;
-	uint8_t notification[8];
-	uint8_t command[RNDIS_CONTROL_BUFFER_SIZE];
-	uint8_t response[RNDIS_RESPONSE_SIZE];
-	uint8_t out_buffer[RNDIS_BUFFER_SIZE];
-	uint8_t in_buffer[RNDIS_FRAME_SIZE + sizeof(rndis_data_header)];
+	uint8_t *io_buffer;
+	uint8_t *notification;
+	uint8_t *command;
+	uint8_t *response;
+	uint8_t *out_buffer;
+	uint8_t *in_buffer;
 	unsigned int notifications;
 	bool notify_busy;
 	bool tx_busy;
 	bool configured;
 };
 
-int rndis_command(struct rndis_protocol *protocol, const void *data, size_t length);
+int rndis_command(struct rndis_protocol *protocol, const void *data,
+		  size_t length);
 int rndis_response_get(struct rndis_protocol *protocol, void *data,
 		       size_t capacity, size_t *length);
 void rndis_protocol_reset(struct rndis_protocol *protocol);

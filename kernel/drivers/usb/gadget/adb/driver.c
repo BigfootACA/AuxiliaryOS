@@ -11,6 +11,7 @@
 #include <kernel/core/log.h>
 #include <kernel/core/cmdline.h>
 #include <kernel/core/spinlock.h>
+#include <kernel/mm/memory.h>
 #include <kernel/usb/usb-composite.h>
 #include "adb.h"
 
@@ -79,6 +80,9 @@ static void adb_queue_prepared_tx(adb_state *state)
 
 	if (!r)
 		return;
+	log_warn("ADB transmit queue failed: %s (queued %u allocated %u)",
+		 strerror(r), state->in_request->queued,
+		 state->in_request->allocated);
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	state->transport_error = true;
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
@@ -205,8 +209,11 @@ static int adb_daemon(void *argument)
 		(void)wait_for_completion(&state->rx_ready);
 		if (!state->configured || state->transport_error)
 			break;
-		if (state->out_request->status)
+		if (state->out_request->status) {
+			log_warn("ADB receive failed: %s",
+				 strerror(state->out_request->status));
 			break;
+		}
 		state->rx_received += state->out_request->actual;
 		if (!state->rx_expected &&
 		    state->rx_received == sizeof(adb_message)) {
@@ -216,8 +223,12 @@ static int adb_daemon(void *argument)
 			length = usb_get_le32(&state->rx_message.data_length);
 			if (usb_get_le32(&state->rx_message.magic) !=
 				    (command ^ UINT32_MAX) ||
-			    length > ADB_MAX_PAYLOAD)
+			    length > ADB_MAX_PAYLOAD) {
+				log_warn(
+					"ADB malformed header: command %#x length %u",
+					command, length);
 				break;
+			}
 			state->rx_expected = sizeof(adb_message) + length;
 		}
 		if (state->rx_expected &&
@@ -237,13 +248,21 @@ static int adb_daemon(void *argument)
 			r = adb_protocol_receive(
 				state, &state->rx_message,
 				state->rx_buffer + sizeof(adb_message), length);
-			if (r && r != EACCES && r != ENOTSUP)
+			if (r && r != EACCES && r != ENOTSUP) {
+				log_warn("ADB command %#x failed: %s", command,
+					 strerror(r));
 				break;
+			}
 			state->rx_received = state->rx_expected = 0;
 		}
 		r = adb_queue_out(state);
-		if (r)
+		if (r) {
+			log_warn(
+				"ADB receive queue failed: %s (queued %u allocated %u)",
+				strerror(r), state->out_request->queued,
+				state->out_request->allocated);
 			break;
+		}
 	}
 	adb_protocol_reset(state);
 	return 0;
@@ -364,6 +383,10 @@ static int adb_bind(usb_function *function)
 	state->no_auth = cmdline_get_value(auth, sizeof(auth), "adb_auth") &&
 			 !strcmp(auth, "off");
 	function->private = state;
+	/* RX cache invalidation must not cover CPU-owned protocol state. */
+	state->rx_buffer = memalign(PAGE_SIZE, 2 * PAGE_SIZE);
+	if (!state->rx_buffer)
+		goto fail;
 	state->out_request = usb_ep_alloc_request(function->endpoints[0]);
 	if (!state->out_request)
 		goto fail;
@@ -382,6 +405,7 @@ fail:
 	if (state->out_request)
 		usb_ep_free_request(function->endpoints[0], state->out_request);
 	function->private = NULL;
+	free(state->rx_buffer);
 	free(state);
 	return r;
 }
@@ -398,6 +422,7 @@ static void adb_unbind(usb_function *function)
 	if (state->out_request)
 		usb_ep_free_request(function->endpoints[0], state->out_request);
 	function->private = NULL;
+	free(state->rx_buffer);
 	free(state);
 }
 

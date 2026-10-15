@@ -5,12 +5,14 @@
 #include <string.h>
 #include <net/if_arp.h>
 #include <kernel/core/log.h>
+#include <kernel/mm/memory.h>
 #include <kernel/net/ethernet.h>
 #include "rndis.h"
 
 static bool rndis_connected(struct rndis_state *state)
 {
-	return state->configured && state->protocol.initialized && state->protocol.filter;
+	return state->configured && state->protocol.initialized &&
+	       state->protocol.filter;
 }
 
 static void rndis_update_carrier(struct rndis_state *state)
@@ -35,14 +37,17 @@ static void rndis_notify(struct rndis_state *state)
 	spinlock_unlock_irqrestore(&state->lock, flags);
 	/* RESPONSE_AVAILABLE is two little-endian words, 1 and 0. */
 	state->notify_request->buf = state->notification;
-	state->notify_request->length = sizeof(state->notification);
+	state->notify_request->length = 8;
 	r = usb_ep_queue(state->function->endpoints[0], state->notify_request);
 	if (r) {
 		flags = spinlock_lock_irqsave(&state->lock);
 		state->notify_busy = false;
 		spinlock_unlock_irqrestore(&state->lock, flags);
 		if (r != ESHUTDOWN)
-			log_warn("queue RNDIS notification failed: %s", strerror(r));
+			log_warn(
+				"queue RNDIS notification failed: %s (queued %u allocated %u)",
+				strerror(r), state->notify_request->queued,
+				state->notify_request->allocated);
 	}
 }
 
@@ -66,7 +71,7 @@ static int rndis_queue_out(struct rndis_state *state)
 	if (!state->configured)
 		return ESHUTDOWN;
 	state->out_request->buf = state->out_buffer;
-	state->out_request->length = sizeof(state->out_buffer);
+	state->out_request->length = RNDIS_BUFFER_SIZE;
 	return usb_ep_queue(state->function->endpoints[1], state->out_request);
 }
 
@@ -88,13 +93,16 @@ static void rndis_out_complete(usb_ep *ep, usb_request *request)
 	if (!request->status && connected) {
 		while (offset < request->actual) {
 			/* Some hosts append one zero byte instead of a bulk ZLP. */
-			if (request->actual - offset == 1 && !state->out_buffer[offset])
+			if (request->actual - offset == 1 &&
+			    !state->out_buffer[offset])
 				break;
 			r = rndis_packet_next(state->out_buffer + offset,
-					      request->actual - offset, &used, &frame, &frame_length);
+					      request->actual - offset, &used,
+					      &frame, &frame_length);
 			if (r)
 				break;
-			(void)ethernet_receive(state->netdev, frame, frame_length);
+			(void)ethernet_receive(state->netdev, frame,
+					       frame_length);
 			offset += used;
 		}
 	}
@@ -102,7 +110,10 @@ static void rndis_out_complete(usb_ep *ep, usb_request *request)
 		return;
 	r = rndis_queue_out(state);
 	if (r && r != ESHUTDOWN)
-		log_warn("queue RNDIS receive failed: %s", strerror(r));
+		log_warn(
+			"queue RNDIS receive failed: %s (queued %u allocated %u)",
+			strerror(r), state->out_request->queued,
+			state->out_request->allocated);
 }
 
 static void rndis_in_complete(usb_ep *ep, usb_request *request)
@@ -156,11 +167,15 @@ static int rndis_xmit_locked(net_device *dev, const void *frame, size_t length)
 	}
 	if (!(filter & RNDIS_PACKET_TYPE_PROMISCUOUS)) {
 		bool broadcast = !memcmp(dest, "\xff\xff\xff\xff\xff\xff", 6);
-		bool accept = broadcast ? filter & RNDIS_PACKET_TYPE_BROADCAST :
-			(dest[0] & 1) ? filter & (RNDIS_PACKET_TYPE_MULTICAST |
-						RNDIS_PACKET_TYPE_ALL_MULTICAST) :
-			(filter & RNDIS_PACKET_TYPE_DIRECTED) &&
-			!memcmp(dest, state->protocol.host_mac, 6);
+		bool accept =
+			broadcast ?
+				filter & RNDIS_PACKET_TYPE_BROADCAST :
+			(dest[0] & 1) ?
+				filter & (RNDIS_PACKET_TYPE_MULTICAST |
+					  RNDIS_PACKET_TYPE_ALL_MULTICAST) :
+				(filter & RNDIS_PACKET_TYPE_DIRECTED) &&
+					!memcmp(dest, state->protocol.host_mac,
+						6);
 
 		if (!accept) {
 			spinlock_unlock_irqrestore(&state->lock, flags);
@@ -173,12 +188,15 @@ static int rndis_xmit_locked(net_device *dev, const void *frame, size_t length)
 	}
 	state->tx_busy = true;
 	spinlock_unlock_irqrestore(&state->lock, flags);
-	r = rndis_packet_wrap(state->in_buffer, sizeof(state->in_buffer), frame, length, &used);
+	r = rndis_packet_wrap(state->in_buffer,
+			      RNDIS_FRAME_SIZE + sizeof(rndis_data_header),
+			      frame, length, &used);
 	if (!r) {
 		state->in_request->buf = state->in_buffer;
 		state->in_request->length = used;
 		state->in_request->zero = true;
-		r = usb_ep_queue(state->function->endpoints[2], state->in_request);
+		r = usb_ep_queue(state->function->endpoints[2],
+				 state->in_request);
 	}
 	if (r) {
 		flags = spinlock_lock_irqsave(&state->lock);
@@ -240,12 +258,13 @@ static int rndis_setup(usb_function *function, const usb_ctrlrequest *request)
 
 	if (!state || !state->configured)
 		return ESHUTDOWN;
-	if (usb_get_le16(&request->wIndex) != usb_function_interface(function, 0) ||
+	if (usb_get_le16(&request->wIndex) !=
+		    usb_function_interface(function, 0) ||
 	    usb_get_le16(&request->wValue))
 		return EINVAL;
 	if (request->bRequest == USB_CDC_SEND_ENCAPSULATED_COMMAND &&
 	    request->bRequestType == 0x21) {
-		if (length < 8 || length > sizeof(state->command))
+		if (length < 8 || length > RNDIS_CONTROL_BUFFER_SIZE)
 			return EINVAL;
 		return usb_composite_ep0_queue(function, state->command, length,
 					       rndis_command_complete, state);
@@ -255,11 +274,12 @@ static int rndis_setup(usb_function *function, const usb_ctrlrequest *request)
 		return ENOTSUP;
 	flags = spinlock_lock_irqsave(&state->lock);
 	r = rndis_response_get(&state->protocol, state->response,
-				MIN((size_t)length, sizeof(state->response)), &used);
+			       MIN((size_t)length, RNDIS_RESPONSE_SIZE), &used);
 	spinlock_unlock_irqrestore(&state->lock, flags);
 	if (r)
 		return r;
-	return usb_composite_ep0_queue(function, state->response, used, NULL, NULL);
+	return usb_composite_ep0_queue(function, state->response, used, NULL,
+				       NULL);
 }
 
 static int rndis_disable_locked(struct rndis_state *state)
@@ -301,7 +321,9 @@ static int rndis_configure(usb_function *function, uint8_t configuration)
 {
 	struct rndis_state *state = function->private;
 	usb_speed speed = function->gadget->speed;
-	uint16_t packet = speed >= USB_SPEED_SUPER ? 1024 : speed == USB_SPEED_HIGH ? 512 : 64;
+	uint16_t packet = speed >= USB_SPEED_SUPER ? 1024 :
+			  speed == USB_SPEED_HIGH  ? 512 :
+						     64;
 	struct usb_endpoint_descriptor *descriptors[3];
 	int r;
 
@@ -319,9 +341,12 @@ static int rndis_configure(usb_function *function, uint8_t configuration)
 			.bLength = sizeof(usb_endpoint_descriptor),
 			.bDescriptorType = USB_DT_ENDPOINT,
 			.bEndpointAddress = function->endpoints[i]->address,
-			.bmAttributes = i ? USB_ENDPOINT_XFER_BULK : USB_ENDPOINT_XFER_INT,
+			.bmAttributes = i ? USB_ENDPOINT_XFER_BULK :
+					    USB_ENDPOINT_XFER_INT,
 			.wMaxPacketSize = usb_cpu_to_le16(i ? packet : 8),
-			.bInterval = i ? 0 : speed >= USB_SPEED_HIGH ? 9 : 32,
+			.bInterval = i			     ? 0 :
+				     speed >= USB_SPEED_HIGH ? 9 :
+							       32,
 		};
 		r = usb_ep_enable(function->endpoints[i], descriptors[i], NULL);
 		if (r) {
@@ -336,7 +361,8 @@ static int rndis_configure(usb_function *function, uint8_t configuration)
 	return r;
 }
 
-static int rndis_set_interface(usb_function *function, uint8_t interface, uint8_t alternate)
+static int rndis_set_interface(usb_function *function, uint8_t interface,
+			       uint8_t alternate)
 {
 	if (alternate || interface < function->first_interface ||
 	    interface >= function->first_interface + 2)
@@ -355,6 +381,16 @@ static int rndis_bind(usb_function *function)
 	if (!state)
 		return ENOMEM;
 	state->function = function;
+	/* Each DMA direction owns complete cache lines. */
+	state->io_buffer = memalign(PAGE_SIZE, 8 * PAGE_SIZE);
+	if (!state->io_buffer)
+		goto fail;
+	memzero(state->io_buffer, 8 * PAGE_SIZE);
+	state->notification = state->io_buffer;
+	state->command = state->io_buffer + PAGE_SIZE;
+	state->response = state->io_buffer + 2 * PAGE_SIZE;
+	state->out_buffer = state->io_buffer + 3 * PAGE_SIZE;
+	state->in_buffer = state->io_buffer + 7 * PAGE_SIZE;
 	spinlock_init(&state->lock);
 	mutex_init(&state->io_lock, "rndis-io");
 	memcpy(state->protocol.host_mac, host, sizeof(host));
@@ -388,11 +424,13 @@ fail:
 	if (state->netdev)
 		netdev_put(state->netdev);
 	if (state->notify_request)
-		usb_ep_free_request(function->endpoints[0], state->notify_request);
+		usb_ep_free_request(function->endpoints[0],
+				    state->notify_request);
 	if (state->out_request)
 		usb_ep_free_request(function->endpoints[1], state->out_request);
 	if (state->in_request)
 		usb_ep_free_request(function->endpoints[2], state->in_request);
+	free(state->io_buffer);
 	free(state);
 	return r;
 }
@@ -416,6 +454,7 @@ static void rndis_unbind(usb_function *function)
 	usb_ep_free_request(function->endpoints[1], state->out_request);
 	usb_ep_free_request(function->endpoints[2], state->in_request);
 	function->private = NULL;
+	free(state->io_buffer);
 	free(state);
 }
 
