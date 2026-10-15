@@ -21,6 +21,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
 #include<kernel/usb/typec.h>
+#include <kernel/interaction/display/display-dp-events.h>
 #include<kernel/soc/qcom/pmic-glink.h>
 
 #define PMIC_GLINK_MAX_PORTS       3U
@@ -61,8 +62,13 @@ typedef struct pmic_glink_altmode_port{
 	typec_switch*typec_switch;
 	typec_mux*typec_mux;
 	typec_retimer*typec_retimer;
+	display_dp_event_source *dp_events;
+	typec_orientation orientation;
+	uint16_t svid;
+	unsigned long mode;
 	unsigned index;
 	bool active;
+	bool state_valid;
 }pmic_glink_altmode_port;
 
 typedef enum pmic_altmode_event_type{
@@ -102,12 +108,12 @@ struct qcom_pmic_glink_altmode{
 	completion request_ack;
 	list_queue events;
 	pmic_altmode_event*pending_state;
-	pmic_altmode_event*pending_ports[PMIC_GLINK_MAX_PORTS];
 	task*worker;
 	uint64_t generation;
 	bool online;
 	bool notifications_requested;
 	bool stopping;
+	bool resync;
 };
 
 typedef struct usbc_write_request{

@@ -58,6 +58,9 @@ static void pmic_altmode_state(bool online,void*private){
 static void pmic_altmode_put_ports(qcom_pmic_glink_altmode*altmode){
 	for(unsigned i=0;i<ARRAY_SIZE(altmode->ports);i++){
 		pmic_glink_altmode_port*port=&altmode->ports[i];
+		if (port->dp_events)
+			display_dp_event_source_unregister(port->dp_events);
+		port->dp_events = NULL;
 		if(port->typec_retimer)typec_retimer_put(port->typec_retimer);
 		if(port->typec_mux)typec_mux_put(port->typec_mux);
 		if(port->typec_switch)typec_switch_put(port->typec_switch);
@@ -98,6 +101,9 @@ static int pmic_altmode_parse_ports(qcom_pmic_glink_altmode*altmode){
 		errno=0;
 		port->typec_retimer=typec_retimer_get_node(&port->node);
 		if(!port->typec_retimer&&errno)return errno;
+		port->dp_events = display_dp_event_source_register(&port->node);
+		if (!port->dp_events)
+			return errno ?: ENOMEM;
 		port->active=true;
 	}
 	return 0;
