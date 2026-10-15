@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #define TAG "native-vcpu-test"
+#include<arch/arm64/asm.h>
 #include<arch/arm64/native-virt.h>
 #include<arch/arm64/hyp.h>
 #include<kernel/core/log.h>
@@ -30,6 +31,7 @@ extern char native_fixture_sysreg[],native_fixture_wfx[],native_fixture_smc[];
 extern char native_fixture_loop[],native_fixture_counter[];
 extern char native_fixture_mmu[];
 extern char native_fixture_cache_loop[];
+extern char native_fixture_tlbi_loop[];
 extern int native_host_abi_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native_exit*exit);
 
 static unsigned passed,failed;
@@ -275,6 +277,36 @@ static void maintenance_deadline_tests(native_fixture*fixture){
 	}
 }
 
+static void tlbi_deadline_tests(native_fixture*fixture){
+	if(!check(!reset_fixture(fixture,native_fixture_tlbi_loop),"initialize the masked-DAIF translation-maintenance loop"))return;
+	fixture->state.x[1]=UINT64_C(0x1234567812345678);
+	fixture->state.x[2]=UINT64_C(0xabcdef0123456789);
+	if(!check(!arm64_native_vcpu_set_state(fixture->vcpu,&fixture->state),"retain real TLBI scratch-register operands"))return;
+	for(unsigned repeat=0;repeat<2;repeat++){
+		bool bounded=false;
+		for(unsigned attempt=0;attempt<64;attempt++){
+			arm64_native_exit exit={0};
+			uint64_t started=timer_read_milliseconds();
+			int result=native_host_abi_run(fixture->vcpu,TEST_BUDGET_US,&exit);
+			uint64_t elapsed=timer_read_milliseconds()-started;
+			if(result)break;
+			/* Ordinary host IRQs may interrupt a run early. A completed TLBI
+			 * must continue in EL2 until that run's original deadline instead. */
+			if(exit.reason==NATIVE_EXIT_INTERRUPT&&(exit.vector&AARCH64_EXC_TYPE_MASK)!=AARCH64_EXC_TYPE_SYNC)continue;
+			bool returned=exit.reason==NATIVE_EXIT_TIMESLICE||exit.reason==NATIVE_EXIT_INTERRUPT;
+			bounded=returned&&elapsed>=TEST_BUDGET_US/1000&&elapsed<500;
+			break;
+		}
+		check(bounded,"TLBI loops retain their independent bounded deadline without per-instruction host returns");
+	}
+	check(!arm64_native_vcpu_get_state(fixture->vcpu,&fixture->state),"read the native state after repeated TLBI deadlines");
+	check(
+		fixture->state.x[0]==TEST_DATA&&fixture->state.x[1]==UINT64_C(0x1234567812345678)&&
+		fixture->state.x[2]==UINT64_C(0xabcdef0123456789),
+		"in-monitor TLBI preserves every guest scratch operand"
+	);
+}
+
 typedef struct native_worker{
 	arm64_native_vcpu*vcpu;
 	unsigned*ready;
@@ -342,6 +374,7 @@ static int native_selftest(void){
 		isolation_tests(fixture);
 		deadline_tests(fixture);
 		maintenance_deadline_tests(fixture);
+		tlbi_deadline_tests(fixture);
 		concurrent_tests(fixture);
 	}
 	mm_pinned_region*previous=mm_pinned_ref(fixture->ram);

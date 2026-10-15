@@ -42,12 +42,20 @@ END_ASM_FUNC(native_host_abi_run)
 .global native_fixture_mmu
 .global native_fixture_signal_loop
 .global native_fixture_cache_loop
+.global native_fixture_tlbi_loop
 
 native_fixture_start:
 	b native_fixture_basic
 native_fixture_cache_loop:
 	dc ivac, x0
 	b native_fixture_cache_loop
+native_fixture_tlbi_loop:
+	msr daifset, #15
+	tlbi vmalle1is
+	tlbi vae1is, x0
+	tlbi aside1is, x1
+	tlbi vale1, x2
+	b native_fixture_tlbi_loop
 native_fixture_basic:
 	mrs x9, CurrentEL
 	str x9, [x0]

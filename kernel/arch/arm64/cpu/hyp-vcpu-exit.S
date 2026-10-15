@@ -21,10 +21,12 @@
 	msr \reg, x1
 .endm
 
-/* Cache-disabled boot has no guest cache lines to invalidate: the host has
+/* Complete guest-only TLBI without retiring the suspended host's bank. Keep
+ * the exact decoding and VMID-scoped superset used by the full exit below.
+ * Cache-disabled boot has no guest cache lines to invalidate: the host has
  * retired all owned backing before entry, and the private EL2 map does not
- * contain guest RAM. Complete only DC IVAC here, without touching a guest
- * address or restarting the existing independent preemption deadline. */
+ * contain guest RAM. Only DC IVAC uses that cache-disabled shortcut. Neither
+ * shortcut touches guest RAM or restarts the independent preemption deadline. */
 DECL_ASM_FUNC(hyp_vcpu_trap)
 	ldr x1, [sp, #HYP_CONTEXT_TYPE]
 	mov x2, #AARCH64_EXC_SYNC_AARCH64
@@ -38,7 +40,7 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	bic x1, x1, #(31<<5)
 	ldr x2, =((1<<20)|(1<<17)|(7<<10)|(6<<1))
 	cmp x1, x2
-	b.ne hyp_vcpu_exit
+	b.ne .Lguest_fast_tlbi_decode
 	mrs x1, sctlr_el1
 	mov x2, #0x1005
 	tst x1, x2
@@ -46,6 +48,29 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	mrs x1, cnthp_ctl_el2
 	tbnz x1, #2, hyp_vcpu_exit
 	dsb sy
+	b .Lguest_fast_maintenance_complete
+.Lguest_fast_tlbi_decode:
+	bic x1, x1, #(7<<17)
+	bic x1, x1, #(4<<1)
+	ldr x2, =((1<<20)|(8<<10)|(3<<1))
+	cmp x1, x2
+	b.ne hyp_vcpu_exit
+	ldr x1, [sp, #HYP_CONTEXT_ESR]
+	ubfx x1, x1, #17, #3
+	cmp x1, #4
+	b.lo .Lguest_fast_tlbi
+	cmp x1, #5
+	b.eq .Lguest_fast_tlbi
+	cmp x1, #7
+	b.ne hyp_vcpu_exit
+.Lguest_fast_tlbi:
+	mrs x1, cnthp_ctl_el2
+	tbnz x1, #2, hyp_vcpu_exit
+	dsb ishst
+	tlbi vmalle1is
+	dsb ish
+	isb
+.Lguest_fast_maintenance_complete:
 	ldr x1, [sp, #HYP_CONTEXT_ELR]
 	add x1, x1, #4
 	str x1, [sp, #HYP_CONTEXT_ELR]
