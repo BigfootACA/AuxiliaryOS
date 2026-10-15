@@ -18,6 +18,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/net/socket.h>
 #include<kernel/net/vsock.h>
+#include <kernel/task/poll.h>
 #include<kernel/task/task.h>
 #include"network-selftest-private.h"
 
@@ -1492,6 +1493,7 @@ static int network_selftest_vsock_transport_reset(void){
 		socket_iovec send_iov={.base=(uintn_t)send_payload,.length=sizeof(send_payload)};
 		socket_iovec oversize_iov={.base=(uintn_t)oversize_payload,.length=sizeof(oversize_payload)};
 		struct timeval receive_timeout={.tv_usec=1000};
+		unsigned int close_before_overflow;
 		socket_buffer timeout_option={
 			.address=(uintn_t)&receive_timeout,
 			.length=sizeof(receive_timeout),
@@ -1660,6 +1662,7 @@ static int network_selftest_vsock_transport_reset(void){
 			)==EMSGSIZE&&transferred==0&&vsock_test_send_count==0,
 			"reject an AF_VSOCK seqpacket larger than the peer receive window"
 		);
+		close_before_overflow = vsock_test_close_count;
 		check(
 			vsock_transport_rx(
 				45U,62002U,VSOCK_TEST_LOCAL_CID,listener_address.svm_port,
@@ -1677,6 +1680,7 @@ static int network_selftest_vsock_transport_reset(void){
 				VSOCK_TRANSPORT_SEQ_EOM|VSOCK_TRANSPORT_SEQ_EOR,64U,0,
 				receive_capacity_payload,1U
 			)==ENOBUFS&&
+			vsock_test_close_count == close_before_overflow &&
 			(events=file_poll(accepted,NULL))&&
 			has_bit(events,POLLERR)&&has_bit(events,POLLHUP)&&
 			has_bit(events,POLLRDHUP)&&has_bit(events,POLLIN)&&
@@ -1703,10 +1707,28 @@ static int network_selftest_vsock_transport_reset(void){
 		);
 	}
 	if(accepted){
-		vsock_test_close_detached=false;
+		struct wait_queue *queues[2];
+		void *owners[2] = { 0 };
+		poll_owner_put_t owner_put[2] = { 0 };
+		poll_table table = {
+			.queues = queues,
+			.owners = owners,
+			.owner_put = owner_put,
+			.capacity = ARRAY_SIZE(queues),
+		};
+		unsigned int close_before = vsock_test_close_count;
+		bool held;
+
+		(void)file_poll(accepted, &table);
+		held = !table.error && table.count == 2 && owners[0] == owners[1] &&
+			owners[0] && owner_put[0] && owner_put[1];
+		check(held, "retain the closed AF_VSOCK endpoint through poll references");
 		file_unref(accepted);
 		accepted=NULL;
-		check(vsock_test_close_detached,"detach the AF_VSOCK socket before the transport close callback");
+		check(held && vsock_transport_socket(owners[0]) == NULL &&
+		      vsock_test_close_count == close_before,
+		      "detach a receive-aborted AF_VSOCK socket without another transport close");
+		poll_table_release(&table);
 	}
 	if(listener&&local.length==sizeof(listener_address)){
 		file*cid_accepted=NULL;
@@ -1725,7 +1747,15 @@ static int network_selftest_vsock_transport_reset(void){
 			)==0&&cid_accepted!=NULL,
 			"move an AF_VSOCK listener to the replacement transport CID"
 		);
-		if(cid_accepted)file_unref(cid_accepted);
+		if (cid_accepted) {
+			unsigned int close_before = vsock_test_close_count;
+
+			vsock_test_close_detached = false;
+			file_unref(cid_accepted);
+			check(vsock_test_close_count == close_before + 1 &&
+			      vsock_test_close_detached,
+			      "detach an established AF_VSOCK socket before its transport close");
+		}
 		vsock_test_local_cid=VSOCK_TEST_LOCAL_CID;
 		check(
 			vsock_transport_reset(&vsock_test_transport,ECONNRESET)==0,

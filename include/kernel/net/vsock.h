@@ -45,6 +45,7 @@ struct vsock_transport_ops{
 	int(*unsent_bytes)(vsock_transport_endpoint*endpoint,size_t*out);
 	bool(*writable)(void);
 	int(*shutdown)(vsock_transport_endpoint*endpoint,int how);
+	/* Protocol closure is independent of endpoint destruction. */
 	void(*close)(vsock_transport_endpoint*endpoint);
 	uint32_t max_payload;
 };
@@ -70,6 +71,7 @@ extern int vsock_transport_credit_state(
 );
 extern void*vsock_transport_private(vsock_transport_endpoint*endpoint);
 extern socket*vsock_transport_socket(vsock_transport_endpoint*endpoint);
+/* The calling transport sends any reset response required by a receive error. */
 extern int vsock_transport_rx(
 	uint64_t src_cid,uint32_t src_port,uint64_t dst_cid,uint32_t dst_port,
 	uint16_t type,uint16_t op,uint32_t flags,uint32_t buf_alloc,
