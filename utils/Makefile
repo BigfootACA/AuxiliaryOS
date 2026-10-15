@@ -23,6 +23,9 @@ print-folder: $(O)/utils/print-folder
 utils: dump-log gen-symtab print-folder
 include $(TOPDIR)/utils/efi-fixtures/Makefile
 include $(TOPDIR)/utils/libc-memory/Makefile
+ifeq ($(ARCH),arm64)
+include $(TOPDIR)/utils/kvm-linux/Makefile
+endif
 $(O)/utils/kvm-abi-linux: $(TOPDIR)/utils/kvm-abi.c
 	@mkdir -p $(dir $@)
 	$(HOSTCC) -std=gnu23 -Wall -Wextra -Werror $< -o $@
