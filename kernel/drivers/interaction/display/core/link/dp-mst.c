@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 /* Synchronous AUX transactions; protocol layout follows drm_dp_mst_topology.c. */
+#include <kernel/core/of.h>
+#include <kernel/core/kernel.h>
 #include <kernel/interaction/display/display.h>
 #include <kernel/interaction/display/display-dp-mst.h>
 #include <kernel/time/timer.h>

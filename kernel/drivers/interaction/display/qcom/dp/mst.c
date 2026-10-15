@@ -2,6 +2,7 @@
 /* Qualcomm SAT and rate governor follow the downstream DP catalog. */
 #define TAG "qcom-dp"
 #include "qcom-dp.h"
+#include <platform.h>
 
 static bool mst_edid_valid(const uint8_t data[128])
 {
