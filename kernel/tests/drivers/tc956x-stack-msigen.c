@@ -4,12 +4,13 @@
 #include <string.h>
 #include "tc956x-stack-selftest.h"
 #include <kernel/core/of.h>
+#include <kernel/core/device-snapshot.h>
 
 #define MSIGEN_OUT 0x00U
 #define MSIGEN_CLEAR 0x0cU
 #define MSIGEN_STATUS 0x10U
 #define MSIGEN_ROUTE 0x20U
-#define MSIGEN_ALL ((UINT32_C(1) << TC956X_IRQ_COUNT) - 1)
+#define MSIGEN_ALL TC956X_IRQ_VALID_MASK
 
 static bool tc_stack_msigen_irq(unsigned int irq, void *context)
 {
@@ -64,10 +65,11 @@ static int tc_stack_msigen_fanin(struct tc_stack_test *test)
 	for (unsigned int function = 0; function < 2; function++) {
 		base = 0xf000 + function * 0x100;
 		for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source++)
-			tc_require(test, !tc_stack_msigen_claim(test, function, source),
-				   "register and enable every real MSIGEN source mapping");
+			if (MSIGEN_ALL & BIT(source))
+				tc_require(test, !tc_stack_msigen_claim(test, function, source),
+				   "register and enable each of23 valid source mappings");
 		tc_require(test, tc_stack_read(test, function, 1, base + MSIGEN_OUT) == MSIGEN_ALL,
-			   "source enable RMW preserves all25 output bits");
+			   "source enable RMW preserves all23 valid output bits");
 		tc_stack_write(test, function, 1, base + MSIGEN_STATUS, UINT32_MAX);
 	}
 	for (unsigned int function = 0; function < 2; function++) {
@@ -79,9 +81,9 @@ static int tc_stack_msigen_fanin(struct tc_stack_test *test)
 			   test->msi_eois[parent_hwirq] == eois + 1 &&
 			   tc_stack_read(test, function, 1, base + MSIGEN_CLEAR) == BIT(0) &&
 			   tc_stack_read(test, function, 1, base + MSIGEN_STATUS) == ~MSIGEN_ALL,
-			   "one parent EOI and vector0 flag clear follow all25 source handlers");
+			   "one parent EOI and vector0 flag clear follow all23 valid source handlers");
 		for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source++) {
-			tc_require(test, test->msigen_source[function][source].hits == 1 &&
+			tc_require(test, test->msigen_source[function][source].hits == !!(MSIGEN_ALL & BIT(source)) &&
 				   (function || !test->msigen_source[1][source].hits),
 				   "equal local source numbers stay isolated between functions");
 		}
@@ -163,7 +165,7 @@ static int tc_stack_msigen_retain(struct tc_stack_test *test)
 	}
 	tc_require(test, driver_call_remove(test->owner[0]) == EBUSY &&
 		   regmap_lookup_by_device(test->owner[0]) == map && domain->registered &&
-		   domain->closing && domain->map_count == TC956X_IRQ_COUNT - TC956X_IRQ_RX0 &&
+		   domain->closing && domain->map_count == TC956X_IRQ_SOURCES - TC956X_IRQ_RX0 &&
 		   irq_find_mapping(domain, TC956X_IRQ_RX0) == irq && irq_get_data(irq) &&
 		   irq_get_data(pci->msi_irq) && pci->msi_irqs == vectors &&
 		   pci->msi_controller == controller && test->attached[0] &&
@@ -178,7 +180,7 @@ static int tc_stack_msigen_retain(struct tc_stack_test *test)
 	irq_enable(irq);
 	tc_require(test, !tc_stack_read(test, 0, 1, 0xf000 + MSIGEN_OUT) &&
 		   driver_call_remove(test->owner[0]) == EBUSY &&
-		   domain->map_count == TC956X_IRQ_COUNT - TC956X_IRQ_RX0 &&
+		   domain->map_count == TC956X_IRQ_SOURCES - TC956X_IRQ_RX0 &&
 		   irq_find_mapping(domain, TC956X_IRQ_RX0) == irq && pci->msi_irqs == vectors,
 		   "repeat cleanup and late enable cannot reopen or replace retained resources");
 	if (test->msigen_child)
@@ -188,6 +190,40 @@ static int tc_stack_msigen_retain(struct tc_stack_test *test)
 			   "ancestor closure also rejects nested mapping and action admission");
 	r = 0;
 out:
+	return r;
+}
+
+static int tc_stack_msigen_wait_test(struct tc_stack_test *test)
+{
+	device_snapshot *snapshot = device_snapshot_take();
+	tc956x_function *function = NULL;
+	irq_domain *domain = test->msigen_domain[0];
+	int r = EIO;
+
+	tc_require(test, snapshot && !tc956x_function_get_ready(test->owner[0], &function) &&
+			   !tc_stack_msigen_claim(test, 0, TC956X_IRQ_MSIREQ),
+			   "hold the real function and subscribe to software source24");
+	tc_stack_write(test, 0, 1, 0xf068, 1);
+	tc_stack_write(test, 0, 1, 0xf010, BIT(TC956X_IRQ_MSIREQ));
+	tc_require(test, tc_stack_msigen_dispatch(test, 0) &&
+			   tc956x_irq_status(function) == ETIMEDOUT && domain->closing &&
+			   !test->msigen_source[0][TC956X_IRQ_MSIREQ].hits &&
+			   domain->map_count == TC956X_IRQ_SOURCES,
+			   "ACK timeout masks the parent without dispatching or retiring pending sources");
+	tc956x_function_put(function);
+	function = NULL;
+	device_snapshot_release(snapshot);
+	snapshot = NULL;
+	tc_require(test, driver_call_remove(test->owner[0]) == ETIMEDOUT &&
+			   domain->registered && domain->map_count == TC956X_IRQ_SOURCES &&
+			   test->pci[0]->msi_irqs && test->attached[0] &&
+			   tc_stack_read(test, 0, 0, 0x800) == 0x47,
+			   "stuck PCIe ACK retains MSI, translations, clocked BARs and all pending mappings");
+	r = 0;
+out:
+	tc_stack_write(test, 0, 1, 0xf068, 0);
+	tc956x_function_put(function);
+	device_snapshot_release(snapshot);
 	return r;
 }
 
@@ -209,13 +245,15 @@ int tc_stack_msigen_test(struct tc_stack_test *test, struct tc956x_resources res
 						 test->msi_irq[function],
 			   "MSI demultiplexer is retained without inventing a firmware identity");
 		for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source += 4) {
-			uint32_t mask = source + 4 <= TC956X_IRQ_COUNT ? 0x1f1f1f1f : 0x1f;
+			uint32_t mask = source < 20 ? 0x1f1f1f1f : source == 20 ? 0x1f1f : 0x1f;
 
 			tc_require(test, tc_stack_read(test, function, 1, base + MSIGEN_ROUTE + source) ==
 					   (0xa5e3c1ff & ~mask),
 				   "all valid route lanes use vector0 and preserve reserved fields");
 		}
-		tc_require(test, irq_domain_create_mapping(domain, TC956X_IRQ_COUNT,
+		tc_require(test, irq_domain_create_mapping(domain, 22, IRQ_TYPE_LEVEL_HIGH, &scratch) == EINVAL &&
+			   irq_domain_create_mapping(domain, 23, IRQ_TYPE_LEVEL_HIGH, &scratch) == EINVAL &&
+			   irq_domain_create_mapping(domain, TC956X_IRQ_COUNT,
 							 IRQ_TYPE_LEVEL_HIGH, &scratch) == EINVAL &&
 			   irq_set_type(irq_find_mapping(domain, TC956X_IRQ_TX0),
 					IRQ_TYPE_EDGE_RISING) == ENOTSUP &&
@@ -226,6 +264,10 @@ int tc_stack_msigen_test(struct tc_stack_test *test, struct tc956x_resources res
 		tc_require(test, !of_node_get_fdt(&test->owner[0]->of) &&
 			   !of_node_get_fdt(&test->owner[1]->of),
 			   "hardware-discovered functions need no fabricated endpoint firmware nodes");
+	if (test->mode == TC_STACK_MSIGEN_WAIT) {
+		r = tc_stack_msigen_wait_test(test);
+		goto out;
+	}
 	r = test->mode == TC_STACK_MSIGEN_RETAIN || test->mode == TC_STACK_MSIGEN_SUBDOMAIN ?
 		tc_stack_msigen_retain(test) : tc_stack_msigen_fanin(test);
 out:

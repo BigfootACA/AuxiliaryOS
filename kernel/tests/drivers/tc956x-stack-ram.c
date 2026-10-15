@@ -254,6 +254,20 @@ static int tc_stack_msi_alloc(void *context, uint32_t devid, unsigned int *irq,
 	return test->msi_alloc_error;
 }
 
+static int tc_stack_msi_alloc_aligned(void *context, uint32_t devid, unsigned int alignment,
+									  unsigned int *irq, uint64_t *address,
+									  uint32_t *message, bool *retained)
+{
+	int r;
+
+	if (alignment != 32)
+		return EINVAL;
+	r = tc_stack_msi_alloc(context, devid, irq, address, message, retained);
+	if (*retained)
+		*message = 0x40 + (*message - 0x40) * 32;
+	return r;
+}
+
 static int tc_stack_msi_quiesce(void *context)
 {
 	struct tc_stack_test *test = context;
@@ -300,6 +314,7 @@ static void tc_stack_msi_legacy_free(void *context, unsigned int irq)
 static const struct pci_msi_ops tc_stack_msi_ops = {
 	.alloc = tc_stack_msi_legacy_alloc, .free = tc_stack_msi_legacy_free,
 	.alloc_checked = tc_stack_msi_alloc, .free_checked = tc_stack_msi_free,
+	.alloc_aligned_checked = tc_stack_msi_alloc_aligned,
 };
 
 static void tc_stack_msi_eoi(irq_data *data, uint64_t token)

@@ -32,6 +32,7 @@ static const char *const tc_stack_modes[] = {
 	"generic-probe-fail", "generic-quiesce",
 	"multi-instance",
 	"msigen-dispatch", "msigen-retain", "msigen-subdomain", "msigen-anonymous",
+	"msigen-wait",
 };
 
 bool tc_stack_check(struct tc_stack_test *test, bool passed, const char *message)
@@ -84,7 +85,7 @@ static int tc_stack_resources(struct tc_stack_test *test, unsigned int index,
 		   "single MSI fallback owns an actual native IRQ-domain mapping");
 	tc_require(test, resources->msigen_domain && resources->msigen_domain->registered &&
 		   !resources->msigen_domain->closing &&
-		   resources->msigen_domain->map_count == TC956X_IRQ_COUNT &&
+		   resources->msigen_domain->map_count == TC956X_IRQ_SOURCES &&
 		   resources->msigen_domain->parent_irq == resources->msigen_irq &&
 		   resources->msigen_domain->parent == test->msi_domain,
 		   "explicit source domain retains the checked parent MSI mapping");

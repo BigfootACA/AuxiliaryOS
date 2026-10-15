@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-/* Explicit physical TC956x common-state and software DMA mapping diagnostic. */
+/* Explicit TC956x state, coherent mapping and software interrupt diagnostic. */
 #define TAG "tc956x-hw"
 #include <defines.h>
 #include <assert.h>
@@ -15,6 +15,8 @@
 #include <kernel/soc/dma.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/tests/selftest.h>
+#include <kernel/time/timer.h>
+#include <kernel/task/task.h>
 #include <platform.h>
 #include "../../drivers/soc/iommu/iommu-core.h"
 
@@ -32,6 +34,10 @@ struct tc_hw_fixture {
 	unsigned int checks, profiles, targets;
 	int profile_error;
 	bool allocated, free_called, unknown_mapping;
+	uint8_t *msigen;
+	unsigned int source_irq, interrupts;
+	int interrupt_error;
+	bool source_action, source_dirty, hard_irq;
 };
 
 static struct tc_hw_fixture tc_hw;
@@ -91,12 +97,74 @@ static bool tc_hw_unmapped(void)
 		iommu_iova_to_phys_device(tc_hw.dma_dev, tc_hw.dma + PAGE_SIZE - 1) == UINT64_MAX;
 }
 
+static bool tc_hw_source_irq(unsigned int irq, void *context)
+{
+	struct tc_hw_fixture *test = context;
+	unsigned int polls = 256;
+
+	if (irq != test->source_irq)
+		return false;
+	mmio_write32(test->msigen + 0x54, 1);
+	while (polls && (mmio_read32(test->msigen + 0x14) & BIT(TC956X_IRQ_MSIREQ)))
+		polls--;
+	if ((mmio_read32(test->msigen + 0x54) & 1) || !polls) {
+		__atomic_store_n(&test->interrupt_error, EIO, __ATOMIC_RELEASE);
+		irq_disable(irq);
+	}
+	__atomic_store_n(&test->hard_irq, !irq_enabled(), __ATOMIC_RELEASE);
+	__atomic_add_fetch(&test->interrupts, 1, __ATOMIC_RELEASE);
+	return true;
+}
+
+static int tc_hw_source_idle(void)
+{
+	uint64_t start = timer_read_milliseconds();
+
+	do {
+		if (!(mmio_read32(tc_hw.msigen + 0x68) & 1) &&
+		    !(mmio_read32(tc_hw.msigen + 0x08) & 1))
+			return 0;
+		task_msleep(1);
+	} while (timer_read_milliseconds() - start < 500);
+	return ETIMEDOUT;
+}
+
+static int tc_hw_source_cleanup(void)
+{
+	int r;
+
+	if (!tc_hw.source_dirty)
+		return 0;
+	if (mmio_read32(tc_hw.msigen + 0x68) & 1)
+		return ETIMEDOUT;
+	mmio_write32(tc_hw.msigen + 0x54, 1);
+	if (mmio_read32(tc_hw.msigen + 0x54) & 1)
+		return EIO;
+	irq_disable(tc_hw.source_irq);
+	if (mmio_read32(tc_hw.msigen) & BIT(TC956X_IRQ_MSIREQ))
+		return EIO;
+	if (tc_hw.source_action) {
+		r = irq_unregister_handler(tc_hw.source_irq, tc_hw_source_irq, &tc_hw);
+		if (r)
+			return r;
+		tc_hw.source_action = false;
+	}
+	mmio_write32(tc_hw.msigen + 0x0c, 1);
+	r = tc_hw_source_idle();
+	if (!r)
+		tc_hw.source_dirty = false;
+	return r;
+}
+
 static int tc_hw_cleanup(void)
 {
 	int r;
 
 	if (!tc_hw.function)
 		return 0;
+	r = tc_hw_source_cleanup();
+	if (r)
+		return r;
 	if (tc_hw.unknown_mapping) {
 		r = dma_cleanup_failed_coherent(tc_hw.dma_dev);
 		if (r)
@@ -250,14 +318,18 @@ static int tc_hw_state(const struct tc956x_resources *resources)
 		!resources->msigen_domain->closing &&
 		(resources->msigen_domain->flags & IRQ_DOMAIN_CASCADE) &&
 		resources->msigen_domain->parent_irq == resources->msigen_irq &&
-		resources->msigen_domain->map_count == TC956X_IRQ_COUNT;
+		resources->msigen_domain->map_count == TC956X_IRQ_SOURCES;
 	for (unsigned int source = 0; sources_ready && source < TC956X_IRQ_COUNT; source++) {
+		if (!(TC956X_IRQ_VALID_MASK & BIT(source))) {
+			sources_ready = irq_find_mapping(resources->msigen_domain, source) == IRQ_SPURIOUS;
+			continue;
+		}
 		irq_data *data = irq_get_data(irq_find_mapping(resources->msigen_domain, source));
 
 		sources_ready = data && data->domain == resources->msigen_domain &&
 			data->hwirq == source && !data->parent_data;
 	}
-	r = tc_hw_check(sources_ready, "physical source domain retains all25 explicit mappings");
+	r = tc_hw_check(sources_ready, "physical source domain retains all23 valid source mappings");
 	if (r)
 		return r;
 	tc_hw.dma_dev = resources->dma_dev;
@@ -294,7 +366,7 @@ static int tc_hw_state(const struct tc956x_resources *resources)
 			pci->msi_cap == (unsigned int)cap && pci->msi_vectors == 1 &&
 			resources->msigen_nvec == 1 && resources->msigen_irq == pci->msi_irq &&
 			pci_irq_vector(pci, 0) == (int)resources->msigen_irq &&
-			(control & 1) && !(control & (7U << 4)) && irq && irq->domain &&
+			(control & 1) && !(control & (7U << 4)) && !(message & 31) && irq && irq->domain &&
 			(irq->domain->flags & IRQ_DOMAIN_MSI),
 			"physical command, enabled single MSI and native IRQ lease agree");
 	if (r)
@@ -381,6 +453,71 @@ static int tc_hw_dma(void)
 	return r;
 }
 
+static int tc_hw_interrupts(const struct tc956x_resources *resources)
+{
+	void *window;
+	int r;
+
+	r = tc956x_sfr_window(tc_hw.function, resources->msigen_offset, 0x6c, &window);
+	if (r)
+		return r;
+	tc_hw.msigen = window;
+	tc_hw.interrupts = 0;
+	tc_hw.interrupt_error = 0;
+	tc_hw.hard_irq = false;
+	r = tc_hw_check(!tc956x_irq_status(tc_hw.function) && irq_enabled() &&
+			!mmio_read32(tc_hw.msigen) && !(mmio_read32(tc_hw.msigen + 0x54) & 1),
+			"physical software IRQ starts with all outputs quiet and no pending request");
+	if (r)
+		return r;
+	r = tc_hw_source_idle();
+	if (r)
+		return r;
+	tc_hw.source_irq = irq_find_mapping(resources->msigen_domain, TC956X_IRQ_MSIREQ);
+	r = irq_register(tc_hw.source_irq, tc_hw_source_irq, &tc_hw, "tc956x-software-test");
+	if (r)
+		return r;
+	tc_hw.source_action = tc_hw.source_dirty = true;
+	irq_enable(tc_hw.source_irq);
+	r = tc_hw_check(!tc956x_irq_status(tc_hw.function) &&
+			mmio_read32(tc_hw.msigen) == BIT(TC956X_IRQ_MSIREQ),
+			"only real software source24 is enabled");
+	if (r)
+		return r;
+	for (unsigned int expected = 1; expected <= 3; expected++) {
+		uint64_t start;
+
+		mmio_write32(tc_hw.msigen + 0x54, 1);
+		if (mmio_read32(tc_hw.msigen + 0x54) & 1)
+			return EIO;
+		mmio_write32(tc_hw.msigen + 0x50, 1);
+		start = timer_read_milliseconds();
+		while (__atomic_load_n(&tc_hw.interrupts, __ATOMIC_ACQUIRE) < expected &&
+		       timer_read_milliseconds() - start < 500 &&
+		       !tc956x_irq_status(tc_hw.function))
+			task_msleep(1);
+		r = tc_hw_check(__atomic_load_n(&tc_hw.interrupts, __ATOMIC_ACQUIRE) == expected &&
+				__atomic_load_n(&tc_hw.hard_irq, __ATOMIC_ACQUIRE) &&
+				!__atomic_load_n(&tc_hw.interrupt_error, __ATOMIC_ACQUIRE) &&
+				!tc956x_irq_status(tc_hw.function),
+				"real PCI MSI reaches source24 in hard IRQ context exactly once");
+		if (r)
+			return r;
+		r = tc_hw_source_idle();
+		if (r)
+			return r;
+	}
+	r = tc_hw_source_cleanup();
+	if (r)
+		return r;
+	r = tc_hw_check(!mmio_read32(tc_hw.msigen) &&
+			!(mmio_read32(tc_hw.msigen + 0x54) & 1),
+			"software source action retires and restores the quiet physical baseline");
+	log_info("%s: physical software source24: %u interrupts, hard IRQ %u, status %d",
+		 tc_hw.pci->name, tc_hw.interrupts, __atomic_load_n(&tc_hw.hard_irq, __ATOMIC_ACQUIRE), r);
+	return r;
+}
+
 static int tc_hw_run(void)
 {
 	const struct tc956x_resources *resources;
@@ -439,6 +576,8 @@ static int tc_hw_run(void)
 			r = tc_hw_state(resources);
 		if (!r)
 			r = tc_hw_dma();
+		if (!r)
+			r = tc_hw_interrupts(resources);
 		tc_hw.profile_error = r;
 		cleanup = tc_hw_cleanup();
 		if (cleanup) {
