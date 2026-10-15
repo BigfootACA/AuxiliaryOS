@@ -17,6 +17,7 @@ static const composite_function_expectation composite_expected[]={
 	{"cdc-acm",20,2,3},
 	{"cdc-ecm",30,2,3},
 	{"cdc-ncm",40,2,3},
+	{ "rndis", 45, 2, 3 },
 	{"adb",50,1,2},
 };
 
@@ -164,8 +165,10 @@ void test_usb_composite_functions(void){
 		composite_test_driver(driver,&first_interface,&next_in,&next_out);
 		count++;
 	}
-	check(count==ARRAY_SIZE(composite_expected),"register diagnostic, CDC ACM, CDC ECM, CDC NCM, and ADB functions");
-	check(first_interface==8U&&next_in==9U&&next_out==6U,"fit every composite function in the DWC3 interface and endpoint budget");
+	check(count == ARRAY_SIZE(composite_expected),
+	      "register diagnostic, CDC ACM, CDC ECM, CDC NCM, RNDIS, and ADB functions");
+	check(first_interface == 10U && next_in == 11U && next_out == 7U,
+	      "fit every composite function in the DWC3 interface and endpoint budget");
 	if (count == ARRAY_SIZE(composite_expected))
 		composite_test_selection(drivers);
 }

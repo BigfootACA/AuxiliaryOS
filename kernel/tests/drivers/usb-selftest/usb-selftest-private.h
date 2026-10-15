@@ -57,6 +57,7 @@ extern void completed(usb_urb*urb);
 extern void test_gadget_framework(void);
 extern void test_usb_composite_functions(void);
 extern void test_usb_adb_protocol(void);
+extern void test_usb_rndis_protocol(void);
 extern void test_dwc3_reset_setup_transfer(void);
 extern void test_usb_role_binding(void);
 extern file*test_usbfs_abi(usb_test_state*state,usb_device*udev);

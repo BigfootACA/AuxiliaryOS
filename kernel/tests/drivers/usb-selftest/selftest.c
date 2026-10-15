@@ -325,6 +325,7 @@ static int usb_selftest(void){
 	test_gadget_framework();
 	test_usb_composite_functions();
 	test_usb_adb_protocol();
+	test_usb_rndis_protocol();
 	test_dwc3_reset_setup_transfer();
 	test_usb_role_binding();
 	check(usb_register_hcd(&state.hcd)==0&&state.starts==1,"register and start a USB host controller");
