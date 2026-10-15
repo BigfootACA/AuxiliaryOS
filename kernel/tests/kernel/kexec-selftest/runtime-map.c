@@ -14,6 +14,7 @@
 typedef struct probe_translation{
 	mm_pinned_region*memory;
 	size_t used;
+	bool el2;
 }probe_translation;
 
 static mmu_table*next_table(probe_translation*map){
@@ -63,16 +64,17 @@ static bool map_pages(probe_translation*map,const efi_memory_descriptor*descript
 		entry.block.shareable=true;
 		entry.block.shareable_inner=true;
 		entry.block.unwritable=(descriptor->attribute&EFI_MEMORY_RO)!=0;
-		entry.block.priv_noexec=(descriptor->attribute&EFI_MEMORY_XP)!=0;
-		entry.block.unpriv_noexec=true;
+		bool nx=(descriptor->attribute&EFI_MEMORY_XP)!=0;
+		entry.block.priv_noexec=nx&&!map->el2;
+		entry.block.unpriv_noexec=!map->el2||nx;
 		table->entry[virt_level_index(address,3)]=entry;
 	}
 	return true;
 }
 
-mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe){
+mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe,bool el2){
 	if(!probe||!probe->runtime_count||probe->runtime_count>ARRAY_SIZE(probe->runtime_map))EPRET(EINVAL);
-	probe_translation map={.memory=mm_pinned_alloc(PROBE_TABLE_ORDER)};
+	probe_translation map={.memory=mm_pinned_alloc(PROBE_TABLE_ORDER),.el2=el2};
 	if(!map.memory)return NULL;
 	mmu_table*root=next_table(&map),*first=next_table(&map);
 	root->entry[0]=(table_desc){.valid=true,.type=TABLE_DESC_TABLE,.page=ADDR_TO_PAGE(mm_pinned_phys(map.memory)+PAGE_SIZE)};
@@ -85,8 +87,8 @@ mm_pinned_region*kexec_probe_runtime_map(kexec_physical_probe*probe){
 		entry->block.accessible=true;
 		entry->block.shareable=true;
 		entry->block.shareable_inner=true;
-		entry->block.priv_noexec=!i;
-		entry->block.unpriv_noexec=true;
+		entry->block.priv_noexec=!i&&!el2;
+		entry->block.unpriv_noexec=!el2||!i;
 	}
 	for(size_t i=0;i<probe->runtime_count;i++){
 		const efi_memory_descriptor*descriptor=probe->runtime_map+i;

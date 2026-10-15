@@ -10,5 +10,6 @@ target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/arch
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/physical.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/runtime-map.c.o
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/physical-probe.S.o
+target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/physical-probe-el2.S.o
 endif
 target-kernel-tests-kernel-kexec += $(O)/kernel/tests/kernel/kexec-selftest/wait-preparation.c.o

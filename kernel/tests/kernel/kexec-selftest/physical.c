@@ -18,6 +18,7 @@
 #include<platform.h>
 #include"../../../uefi/execution/retained-binding-private.h"
 #include<kernel/firmware/efi-variable.h>
+#include"../../../kexec/arm64/handoff-private.h"
 
 typedef struct physical_backend_context{
 	kexec_arm64_handoff*architecture;
@@ -30,6 +31,7 @@ typedef struct physical_backend_context{
 }physical_backend_context;
 
 static bool normalized_runtime_map;
+static bool physical_el2;
 static const uint64_t image_rodata=KEXEC_PROBE_IMAGE_VALUE;
 static uint64_t image_data=KEXEC_PROBE_IMAGE_VALUE;
 
@@ -42,6 +44,13 @@ REGISTER_CMDLINE(kexec_runtime_map_normalized){
 	.type=cmd_cb_bool,
 	.target.boolean=&normalized_runtime_map,
 	.val_len=sizeof(normalized_runtime_map),
+};
+
+REGISTER_CMDLINE(kexec_physical_el2){
+	.key="kexec_physical_el2",
+	.type=cmd_cb_bool,
+	.target.boolean=&physical_el2,
+	.val_len=sizeof(physical_el2),
 };
 
 static int physical_prepare(kexec_plan*plan,void*context){
@@ -119,7 +128,7 @@ static void physical_commit(kexec_plan*plan,void*context){
 
 static const kexec_backend_ops physical_ops={
 	.name="physical-smp-test-only",
-	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
+	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_EL2|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
 		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
 	.prepare=physical_prepare,
 	.quiesce=physical_quiesce,
@@ -142,7 +151,8 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	);
 	if(status!=EFI_SUCCESS)goto fail;
 	efi_retained_state*state=runtime->state;
-	if(state->reset!=EFI_RETAINED_RESET_HVC||state->power_off!=KEXEC_PROBE_PSCI_SYSTEM_OFF||!state->cold_reset||!state->warm_reset)goto fail;
+	efi_retained_reset_conduit conduit=physical_el2?EFI_RETAINED_RESET_SMC:EFI_RETAINED_RESET_HVC;
+	if(state->reset!=conduit||state->power_off!=KEXEC_PROBE_PSCI_SYSTEM_OFF||!state->cold_reset||!state->warm_reset)goto fail;
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
 	efi_runtime_services*services=&tables->runtime;
 	state->stubs=efi_stub_address(domain,EFI_SVC_GET_TIME);
@@ -224,12 +234,15 @@ static int kexec_physical_selftest(void){
 	if(uart<0||psci<0||!fdt_get_reg(tree,uart,0,&uart_base,&uart_size)||uart_size<0x100)return ENOTSUP;
 	int length=0;
 	const char*method=fdt_getprop(tree,psci,"method",&length);
-	if(!method||length!=4||memcmp(method,"hvc",4))return ENOTSUP;
+	if(!method||length!=4||memcmp(method,physical_el2?"smc":"hvc",4))return ENOTSUP;
+	if(physical_el2&&!kexec_arm64_owns_el2())return ENOTSUP;
 	if(!(payload=mm_pinned_alloc(3))||!(destination=mm_pinned_alloc(2))){
 		error=ENOMEM;
 		goto done;
 	}
-	size_t code_size=kexec_physical_probe_end-kexec_physical_probe_start;
+	const uint8_t*code=physical_el2?kexec_physical_el2_probe_start:kexec_physical_probe_start;
+	const uint8_t*end=physical_el2?kexec_physical_el2_probe_end:kexec_physical_probe_end;
+	size_t code_size=end-code;
 	if(code_size>PAGE_SIZE){
 		error=E2BIG;
 		goto done;
@@ -237,7 +250,7 @@ static int kexec_physical_selftest(void){
 	uint64_t base=mm_pinned_phys(payload);
 	kexec_target target={
 		.kind=KEXEC_ENTRY_ARM64_CONTINUATION,
-		.level=KEXEC_LEVEL_EL1,
+		.level=physical_el2?KEXEC_LEVEL_EL2:KEXEC_LEVEL_EL1,
 		.pc=base,
 		.sp=base+mm_pinned_size(payload),
 		.condition=UINT64_C(0xa0000000),
@@ -262,9 +275,20 @@ static int kexec_physical_selftest(void){
 	}
 	backend.runtime=runtime;
 	backend.probe=probe;
-	if(!(translations=kexec_probe_runtime_map(probe))){
+	if(!(translations=kexec_probe_runtime_map(probe,physical_el2))){
 		error=errno?:ENOMEM;
 		goto done;
+	}
+	if(physical_el2){
+		kexec_arm64_mmu logical={
+			.apply=true,
+			.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF|KEXEC_ARM64_SCTLR_MMU_ENABLE,
+			.ttbr0=probe->translation_root,
+			.tcr=probe->translation_tcr,
+		};
+		kexec_arm64_el2_registers converted;
+		if((error=kexec_arm64_el2_format(&logical,false,&converted)))goto done;
+		probe->translation_tcr=converted.tcr;
 	}
 	for(size_t i=1;i<ARRAY_SIZE(cpus_virt_map);i++){
 		cpu*c=cpus_virt_map[i];
@@ -275,7 +299,7 @@ static int kexec_physical_selftest(void){
 		}
 		probe->cpu_ids[probe->cpu_count++]=c->cpu_id;
 	}
-	memcpy(mm_pinned_data(payload),kexec_physical_probe_start,code_size);
+	memcpy(mm_pinned_data(payload),code,code_size);
 	error=kexec_plan_preserve(plan,payload,0,mm_pinned_size(payload),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE|KEXEC_MEMORY_EXECUTE);
 	if(error)goto done;
 	uint8_t bytes[64];

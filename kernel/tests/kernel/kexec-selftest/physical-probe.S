@@ -5,6 +5,28 @@
 #include"physical-probe.h"
 #include"../../../kexec/arm64/handoff-private.h"
 
+#if defined(KEXEC_PROBE_EL2)
+#define kexec_physical_probe_start kexec_physical_el2_probe_start
+#define kexec_physical_probe_end kexec_physical_el2_probe_end
+#define kexec_runtime_notify_start kexec_runtime_el2_notify_start
+#define kexec_runtime_notify_end kexec_runtime_el2_notify_end
+#define PROBE_SCTLR sctlr_el2
+#define PROBE_TTBR0 ttbr0_el2
+#define PROBE_TCR tcr_el2
+#define PROBE_TLBI alle2
+#define PROBE_TRANSLATE s1e2w
+#define PROBE_CONDUIT smc
+#define PROBE_CURRENT_EL 8
+#else
+#define PROBE_SCTLR sctlr_el1
+#define PROBE_TTBR0 ttbr0_el1
+#define PROBE_TCR tcr_el1
+#define PROBE_TLBI vmalle1
+#define PROBE_TRANSLATE s1e1w
+#define PROBE_CONDUIT hvc
+#define PROBE_CURRENT_EL 4
+#endif
+
 .section .text,"ax",@progbits
 .macro probe_runtime_call
 	/* UEFI reserves x18 for the caller's platform state (Windows PCR). */
@@ -54,7 +76,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	stp q30, q31, [sp, #KEXEC_PROBE_Q_OFFSET(30)]
 	mrs x1, nzcv
 	str x1, [sp, #KEXEC_PROBE_NZCV_OFFSET]
-	mrs x1, sctlr_el1
+	mrs x1, PROBE_SCTLR
 	str x1, [sp, #KEXEC_PROBE_SCTLR_OFFSET]
 	mrs x1, CurrentEL
 	str x1, [sp, #KEXEC_PROBE_EL_OFFSET]
@@ -102,7 +124,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	cmp x1, x2
 	b.ne .Lprobe_fail
 	ldr x1, [sp, #KEXEC_PROBE_EL_OFFSET]
-	cmp x1, #4
+	cmp x1, #PROBE_CURRENT_EL
 	b.ne .Lprobe_fail
 	ldr x1, [sp, #KEXEC_PROBE_DAIF_OFFSET]
 	cmp x1, #0x3c0
@@ -136,7 +158,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	movz x0, #(KEXEC_PROBE_PSCI_AFFINITY_INFO&0xffff)
 	movk x0, #(KEXEC_PROBE_PSCI_AFFINITY_INFO>>16), lsl #16
 	mov x2, #0
-	hvc #0
+	PROBE_CONDUIT #0
 	cmp x0, #KEXEC_PROBE_AFFINITY_OFF
 	b.ne .Lprobe_fail
 	/* A new OS must be able to start the CPUs again, not just observe OFF. */
@@ -146,7 +168,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	add x3, x3, x25, lsl #3
 	movz x0, #(KEXEC_PROBE_PSCI_CPU_ON&0xffff)
 	movk x0, #(KEXEC_PROBE_PSCI_CPU_ON>>16), lsl #16
-	hvc #0
+	PROBE_CONDUIT #0
 	cbnz x0, .Lprobe_fail
 	mrs x27, cntvct_el0
 	mrs x28, cntfrq_el0
@@ -169,7 +191,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	movz x0, #(KEXEC_PROBE_PSCI_AFFINITY_INFO&0xffff)
 	movk x0, #(KEXEC_PROBE_PSCI_AFFINITY_INFO>>16), lsl #16
 	mov x2, #0
-	hvc #0
+	PROBE_CONDUIT #0
 	cmp x0, #KEXEC_PROBE_AFFINITY_OFF
 	b.eq .Lprobe_next_cpu
 	mrs x2, cntvct_el0
@@ -216,17 +238,19 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	 * aliases of the independent service body are now read-only executable. */
 	ldr x1, [x19, #KEXEC_PROBE_TRANSLATION_ROOT_OFFSET]
 	ldr x2, [x19, #KEXEC_PROBE_TRANSLATION_TCR_OFFSET]
-	msr ttbr0_el1, x1
+	msr PROBE_TTBR0, x1
+#if !defined(KEXEC_PROBE_EL2)
 	msr ttbr1_el1, xzr
-	msr tcr_el1, x2
+#endif
+	msr PROBE_TCR, x2
 	isb
-	tlbi vmalle1
+	tlbi PROBE_TLBI
 	dsb sy
 	isb
-	mrs x1, sctlr_el1
+	mrs x1, PROBE_SCTLR
 	mov x2, #0x1005 /* M, C, I */
 	orr x1, x1, x2
-	msr sctlr_el1, x1
+	msr PROBE_SCTLR, x1
 	isb
 	/* A mapping proposal cannot alter the firmware's cacheability policy.
 	 * Reject this transaction before any virtual-address notification. */
@@ -312,7 +336,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	 * Execute a self-contained .text function, deny writes to .text/.rodata,
 	 * and access writable .data without the retired host's page tables. */
 	ldr x16, [x19, #KEXEC_PROBE_IMAGE_FUNCTION_OFFSET]
-	at s1e1w, x16
+	at PROBE_TRANSLATE, x16
 	isb
 	mrs x1, par_el1
 	tbz x1, #0, .Lprobe_fail
@@ -327,7 +351,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	ldr x1, [x2]
 	cmp x1, x27
 	b.ne .Lprobe_fail
-	at s1e1w, x2
+	at PROBE_TRANSLATE, x2
 	isb
 	mrs x1, par_el1
 	tbz x1, #0, .Lprobe_fail
@@ -364,16 +388,16 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	blr x16
 	movz x0, #(KEXEC_PROBE_PSCI_SYSTEM_OFF&0xffff)
 	movk x0, #(KEXEC_PROBE_PSCI_SYSTEM_OFF>>16), lsl #16
-	hvc #0
+	PROBE_CONDUIT #0
 .Lprobe_park:
 	wfe
 	b .Lprobe_park
 .Lprobe_secondary:
 	/* Firmware starts here with x0=context. No inherited stack or host access. */
 	mrs x1, CurrentEL
-	cmp x1, #4
+	cmp x1, #PROBE_CURRENT_EL
 	b.ne .Lprobe_secondary_bad
-	mrs x1, sctlr_el1
+	mrs x1, PROBE_SCTLR
 	tbnz x1, #0, .Lprobe_secondary_bad
 	mov x1, #KEXEC_PROBE_AP_MARKER
 	b .Lprobe_secondary_publish
@@ -386,10 +410,14 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	movz x0, #(KEXEC_PROBE_PSCI_CPU_OFF&0xffff)
 	movk x0, #(KEXEC_PROBE_PSCI_CPU_OFF>>16), lsl #16
 	mov x1, #0x10000
-	hvc #0
+	PROBE_CONDUIT #0
 	b .Lprobe_park
 .Lprobe_success:
+#if defined(KEXEC_PROBE_EL2)
+	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL2 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
+#else
 	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
+#endif
 	.ascii "retained RS verified, RX code and independent virtual mappings verified, "
 	.ascii "notification/hook/cached stub verified, production RS activation verified, "
 	.ascii "cacheability rejection verified, "

@@ -11,6 +11,19 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+KEXEC_TARGET_LEVEL="${KEXEC_TARGET_LEVEL:-el1}"
+case "$KEXEC_TARGET_LEVEL" in
+	el1)virtualization=off;default_accel=kvm;;
+	el2)virtualization=on;default_accel=tcg;;
+	*)echo 'KEXEC_TARGET_LEVEL must be el1 or el2' >&2;exit 2;;
+esac
+QEMU_ACCEL="${QEMU_ACCEL:-$default_accel}"
+case "$QEMU_ACCEL" in
+	kvm|tcg);;
+	*)echo 'QEMU_ACCEL must be kvm or tcg' >&2;exit 2;;
+esac
+QEMU_CPU="${QEMU_CPU:-host}"
+if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
 GIC_VERSION="${GIC_VERSION:-2}"
 case "$GIC_VERSION" in
 	2|3);;
@@ -33,8 +46,15 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 		exit 1
 	fi
 fi
+capture_failure(){
+	local directory="$1"
+	timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" -ex 'set pagination off' \
+		-ex "target remote $directory/gdb.sock" -ex 'info threads' -ex 'thread apply all info registers' \
+		-ex 'thread apply all bt' -ex 'p/x last_crash' -ex detach >"$directory/failure.gdb.log" 2>&1 || true
+}
+
 for cpus in 1 4;do
-machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel kvm -cpu host -smp "$cpus" -m 128M
+machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 128M
 	-nic none -display none -monitor none -no-reboot)
 machine+=(-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-gpu-pci,xres=320,yres=240)
 for mode in forward overlap;do
@@ -46,6 +66,7 @@ for attributes in original normalized;do
 	debugger=(-gdb "unix:$case_dir/gdb.sock,server=on,wait=off")
 	if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then debugger+=(-S);fi
 	commandline='loglevel=6 driver_selftest=kexec,kexec-physical kexec_physical_test kernel_only_test'
+	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then commandline+=' kexec_physical_el2';fi
 	if [ "$mode" = overlap ];then commandline+=' kexec_physical_overlap';fi
 	if [ "$attributes" = normalized ];then commandline+=' kexec_runtime_map_normalized';fi
 	qemu_test_register_guest "$case_dir/qemu.pid" "$case_dir/qmp.sock"
@@ -57,22 +78,26 @@ for attributes in original normalized;do
 	deadline=$((SECONDS+90))
 	while kill -0 "$vm_pid" 2>/dev/null;do
 		if grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
+			capture_failure "$case_dir"
 			tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
 			printf 'FAIL: logs retained in %s; test processes will be cleaned up\n' "$case_dir"
 			exit 1
 		fi
 		if [ "$SECONDS" -ge "$deadline" ];then
+			capture_failure "$case_dir"
 			printf 'INCOMPLETE: observation ended; logs retained in %s; test processes will be cleaned up\n' "$case_dir"
 			exit 2
 		fi
 		sleep 0.1
 	done
 	if grep -aEq 'FAIL|PANIC|Unexpected kernel behavior|Alloc mmu table failed' "$case_dir/serial.log";then
+		capture_failure "$case_dir"
 		tail -n 40 "$case_dir/serial.log" "$case_dir/qemu.log"
 		exit 1
 	fi
 	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$case_dir/serial.log"
 	grep -aq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
+	grep -aq "KEXEC_ARM64_PHYSICAL_PASS: ${KEXEC_TARGET_LEVEL^^} " "$case_dir/serial.log"
 	grep -aq "confirmed $((cpus-1)) secondary CPUs OFF through firmware" "$case_dir/serial.log"
 	grep -aq 'CPU_OFF/CPU_ON verified' "$case_dir/serial.log"
 	grep -aq 'retained RS verified' "$case_dir/serial.log"
@@ -90,7 +115,7 @@ for attributes in original normalized;do
 		grep -aq 'confirmed 2 device shutdown participants stopped' "$case_dir/serial.log"
 	fi
 	test "$(grep -ac 'bound to virtio-pci' "$case_dir/serial.log")" = 3
-	printf 'PASS: KVM physical EL1 continuation, %s vCPUs, %s relocation, %s runtime attributes\n' "$cpus" "$mode" "$attributes"
+	printf 'PASS: %s physical %s continuation, %s vCPUs, %s relocation, %s runtime attributes\n' "$QEMU_ACCEL" "$KEXEC_TARGET_LEVEL" "$cpus" "$mode" "$attributes"
 	grep -aE 'kexec core self test done:|KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
 done
 done

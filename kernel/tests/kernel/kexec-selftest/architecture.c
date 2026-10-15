@@ -52,6 +52,69 @@ static bool valid_identity(kexec_arm64_handoff*handoff){
 
 extern void kexec_test_cpu_preparation(void);
 
+static void el2_format_tests(void){
+	kexec_execution_level level;
+	kexec_check(!kexec_arm64_preferred_level(&level),"query the physical privilege level from the actual environment");
+	kexec_check(level==(kexec_arm64_owns_el2()?KEXEC_LEVEL_EL2:KEXEC_LEVEL_EL1),"an external hypervisor never grants physical EL2");
+	kexec_arm64_mmu pending={0};
+	kexec_arm64_el2_registers converted={0};
+	kexec_check(
+		!kexec_arm64_el2_format(&pending,false,&converted)&&converted.hcr==KEXEC_ARM64_HCR_RW&&
+		converted.sctlr==KEXEC_ARM64_SCTLR_EL2_MMU_OFF,
+		"untranslated EL2 entry disables Stage2 and all old guest traps"
+	);
+	pending=(kexec_arm64_mmu){
+		.apply=true,
+		.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF|UINT64_C(0x100d),
+		.ttbr0=UINT64_C(0x1234000001234000),
+		.tcr=UINT64_C(32)|(UINT64_C(5)<<32)|(UINT64_C(1)<<37),
+	};
+	kexec_check(
+		!kexec_arm64_el2_format(&pending,false,&converted)&&converted.ttbr0==UINT64_C(0x1234000)&&
+		(converted.tcr&63)==32&&((converted.tcr>>16)&7)==5&&(converted.tcr&(UINT64_C(1)<<20)),
+		"translate EL1 PS/TBI fields to their EL2 positions without retaining an ASID"
+	);
+	kexec_arm64_el2_registers before=converted;
+	pending.ttbr1=UINT64_C(0x9876000);
+	kexec_check(
+		kexec_arm64_el2_format(&pending,false,&converted)==ENOTSUP&&!memcmp(&before,&converted,sizeof(before)),
+		"a non-VHE handoff rejects an active upper range without changing the accepted state"
+	);
+	kexec_check(
+		!kexec_arm64_el2_format(&pending,true,&converted)&&converted.ttbr0==pending.ttbr0&&converted.tcr==pending.tcr&&
+		converted.sctlr==pending.sctlr&&(converted.hcr&(KEXEC_ARM64_HCR_E2H|KEXEC_ARM64_HCR_TGE))==
+		(KEXEC_ARM64_HCR_E2H|KEXEC_ARM64_HCR_TGE),
+		"VHE handoff retains the complete two-range register interpretation"
+	);
+	pending.sctlr|=UINT64_C(1)<<25;
+	kexec_check(kexec_arm64_el2_format(&pending,true,&converted)==ENOTSUP,"reject a non-UEFI endian regime before irreversible entry");
+}
+
+static void el2_table_tests(kexec_plan*plan){
+	mm_pinned_region*memory=mm_pinned_alloc(1);
+	if(!kexec_check(memory!=NULL,"allocate real source tables for EL2 compatibility checks"))return;
+	uint64_t*table=mm_pinned_data(memory);
+	kexec_arm64_mmu mmu={.apply=true,.sctlr=KEXEC_ARM64_SCTLR_MMU_ENABLE,.ttbr0=mm_pinned_phys(memory),.tcr=39};
+	kexec_check(kexec_arm64_el2_tables(plan,&mmu)==EFAULT,"refuse to read a table without a preserved ownership token");
+	if(kexec_check(
+		!kexec_plan_preserve(plan,memory,0,2*PAGE_SIZE,KEXEC_MEMORY_READ),
+		"preserve the actual table backing before validating descriptors"
+	)){
+		table[0]=UINT64_C(1)|(UINT64_C(1)<<53);
+		kexec_check(kexec_arm64_el2_tables(plan,&mmu)==ENOTSUP,"reject an EL1-only PXN policy instead of enabling EL2 execution");
+		table[0]|=UINT64_C(1)<<54;
+		kexec_check(!kexec_arm64_el2_tables(plan,&mmu),"matching privileged/unprivileged XN remains non-executable at EL2");
+		table[0]=mmu.ttbr0|UINT64_C(3)|(UINT64_C(1)<<59);
+		kexec_check(kexec_arm64_el2_tables(plan,&mmu)==ENOTSUP,"hierarchical execution permissions require compatible EL2 interpretation");
+		uint64_t*child=(void*)table+PAGE_SIZE;
+		child[0]=UINT64_C(3)|(UINT64_C(1)<<53)|(UINT64_C(1)<<54);
+		table[0]=(mmu.ttbr0+PAGE_SIZE)|UINT64_C(3);
+		mmu.ttbr0|=UINT64_C(1);
+		kexec_check(!kexec_arm64_el2_tables(plan,&mmu),"nested tables strip descriptor attributes and root CnP before aligned atomic reads");
+	}
+	mm_pinned_unref(memory);
+}
+
 static void unavailable_control_test(void){
 	kexec_plan*blocked=zalloc(sizeof(*blocked));
 	if(!kexec_check(blocked!=NULL,"prepare exclusion ranges for the control allocation failure case"))return;
@@ -71,10 +134,12 @@ static void unavailable_control_test(void){
 }
 
 void kexec_test_architecture(void){
+	el2_format_tests();
 	kexec_test_cpu_preparation();
 	unavailable_control_test();
 	kexec_test_fixture fixture;
 	if(!kexec_check(kexec_fixture_create(&fixture),"create real ARM64 physical preparation resources"))return;
+	el2_table_tests(fixture.plan);
 	mm_pinned_region*destination=mm_pinned_alloc(0);
 	if(!kexec_check(destination!=NULL,"reserve a real staged physical destination"))goto done;
 	uint64_t base=mm_pinned_phys(destination);

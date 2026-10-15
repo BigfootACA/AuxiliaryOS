@@ -148,6 +148,7 @@ static_assert(offsetof(efi_runtime_services,reset_system)==KEXEC_PROBE_RS_TABLE_
 static_assert(RESET_SHUTDOWN==KEXEC_PROBE_EFI_RESET_SHUTDOWN,"physical ResetSystem ABI");
 
 extern const uint8_t kexec_physical_probe_start[],kexec_physical_probe_end[];
+extern const uint8_t kexec_physical_el2_probe_start[],kexec_physical_el2_probe_end[];
 extern const uint8_t kexec_runtime_notify_start[],kexec_runtime_notify_end[];
 #endif
 #endif
