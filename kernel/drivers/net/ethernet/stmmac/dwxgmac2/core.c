@@ -51,7 +51,7 @@ static void dwxgmac_set_filter(stmmac_priv *priv, uint32_t flags)
 	stmmac_write(priv, XGMAC_PACKET_FILTER, value);
 }
 
-static void dwxgmac_set_link(stmmac_priv *priv, int speed, int duplex)
+static int dwxgmac_set_link(stmmac_priv *priv, int speed, int duplex)
 {
 	phy_interface_t interface = priv->phydev ? priv->phydev->interface :
 						PHY_INTERFACE_MODE_NA;
@@ -86,9 +86,9 @@ static void dwxgmac_set_link(stmmac_priv *priv, int speed, int duplex)
 	}
 	value = stmmac_read(priv, XGMAC_TX_CONFIG) & ~XGMAC_TX_SPEED_MASK;
 	stmmac_write(priv, XGMAC_TX_CONFIG, value | (encoding << 29));
-	return;
+	return dwxgmac_io_error(priv);
 unsupported:
-	__atomic_store_n(&priv->io_error, ENOTSUP, __ATOMIC_RELEASE);
+	return ENOTSUP;
 }
 
 const stmmac_hw_ops stmmac_dwxgmac2_ops = {
@@ -106,7 +106,7 @@ const stmmac_hw_ops stmmac_dwxgmac2_ops = {
 	.irq_status_masked = dwxgmac_irq,
 	.set_mac = dwxgmac_set_mac,
 	.set_filter = dwxgmac_set_filter,
-	.set_link = dwxgmac_set_link,
+	.set_link_checked = dwxgmac_set_link,
 	.mdio_read = dwxgmac_mdio_read,
 	.mdio_write = dwxgmac_mdio_write,
 	.mdio_read_c45 = dwxgmac_mdio_read_c45,

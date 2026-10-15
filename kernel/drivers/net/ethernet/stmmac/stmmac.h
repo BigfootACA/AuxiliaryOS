@@ -141,6 +141,7 @@ struct stmmac_hw_ops{
 			     uint16_t reg);
 	int (*mdio_write_c45)(stmmac_priv *priv, int addr, int devad,
 			      uint16_t reg, uint16_t value);
+	int (*set_link_checked)(stmmac_priv *priv, int speed, int duplex);
 };
 
 struct stmmac_platform_data{

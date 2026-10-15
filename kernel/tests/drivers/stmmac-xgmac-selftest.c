@@ -95,7 +95,7 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		require(ops->descs == &stmmac_xgmac_desc_ops &&
 			ops->tail_32bit && ops->dma_64bit &&
 			ops->min_mmio_size == XGMAC_MMIO_SIZE &&
-			ops->start_checked && ops->quiesce,
+			ops->start_checked && ops->quiesce && ops->set_link_checked,
 			"backend selects XGMAC format and checked lifetime operations");
 		require(!ops->init(priv), "explicit FIFO and DMA configuration initializes");
 		const unsigned int regs[] = {
@@ -309,23 +309,25 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 			"normal filtering removes previous promiscuous state");
 		for (unsigned int i = 0; i < ARRAY_SIZE(speeds); i++) {
 			*xgmac_register(test, XGMAC_TX_CONFIG) = XGMAC_TX_JD | XGMAC_TX_ENABLE;
-			ops->set_link(priv, speeds[i], DUPLEX_FULL);
-			require(!priv->io_error && *xgmac_register(test, XGMAC_TX_CONFIG) ==
+			require(!ops->set_link_checked(priv, speeds[i], DUPLEX_FULL) &&
+				!priv->io_error && *xgmac_register(test, XGMAC_TX_CONFIG) ==
 				((encodings[i] << 29) | XGMAC_TX_JD | XGMAC_TX_ENABLE),
 				"speed selection preserves MAC enable and jabber configuration");
 		}
 		test->phy.interface = PHY_INTERFACE_MODE_USXGMII;
-		ops->set_link(priv, SPEED_2500, DUPLEX_FULL);
-		require((*xgmac_register(test, XGMAC_TX_CONFIG) >> 29) == 6,
+		require(!ops->set_link_checked(priv, SPEED_2500, DUPLEX_FULL) &&
+			(*xgmac_register(test, XGMAC_TX_CONFIG) >> 29) == 6,
 			"2500 Mbps distinguishes GMII and XGMII encodings");
-		ops->set_link(priv, SPEED_1000, DUPLEX_HALF);
-		require(priv->io_error == ENOTSUP,
+		require(ops->set_link_checked(priv, SPEED_1000, DUPLEX_HALF) == ENOTSUP &&
+			!priv->io_error,
 			"unsupported duplex cannot advertise working carrier");
-		priv->io_error = 0;
 		*xgmac_register(test, XGMAC_VERSION) = 0x21;
-		ops->set_link(priv, SPEED_100, DUPLEX_FULL);
-		require(priv->io_error == ENOTSUP,
+		require(ops->set_link_checked(priv, SPEED_100, DUPLEX_FULL) == ENOTSUP &&
+			!priv->io_error,
 			"older XGMAC cannot silently select unsupported low speed");
+		require(!ops->set_link_checked(priv, SPEED_1000, DUPLEX_FULL) &&
+			!priv->io_error,
+			"supported negotiation recovers without clearing genuine MMIO faults");
 	} else if (mode == 8) {
 		require(ops->mdio_read(priv, -1, 0) == -EINVAL &&
 			ops->mdio_read(priv, 32, 0) == -EINVAL &&

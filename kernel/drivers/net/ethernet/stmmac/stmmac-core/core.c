@@ -261,8 +261,15 @@ void stmmac_adjust_link(net_device *dev, phy_device *phydev)
 			goto out;
 		}
 	}
-	if (phydev->link && priv->hw->set_link)
+	if (phydev->link && priv->hw->set_link_checked) {
+		r = priv->hw->set_link_checked(priv, phydev->speed, phydev->duplex);
+		if (r) {
+			(void)netdev_set_carrier(dev, false);
+			goto out;
+		}
+	} else if (phydev->link && priv->hw->set_link) {
 		priv->hw->set_link(priv, phydev->speed, phydev->duplex);
+	}
 	(void)netdev_set_carrier(dev, phydev->link &&
 		!__atomic_load_n(&priv->io_error, __ATOMIC_ACQUIRE));
 out:
