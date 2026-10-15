@@ -47,7 +47,7 @@ run_case(){
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
 	local pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp"
 	local debugger="$LOGDIR/$name.gdb"
-	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core'
+	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
 	commandline+=',virt-user-memory kernel_only_test'
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
@@ -96,6 +96,7 @@ run_case(){
 	fi
 	if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$log";then return 1;fi
 	grep -aEq 'virt memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'Virtual GIC self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'user page pin self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 Stage-2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	if [ "$virtualization" = on ];then
@@ -111,6 +112,7 @@ run_case(){
 	printf 'PASS: %s (4 CPUs, %s, virtualization=%s)\n' "$name" "$accel" "$virtualization"
 	grep -aE 'virt memory self test done:|ARM64 Stage-2 self test done:|EL2 private space self test done:|ARM64 native vCPU self test done:' "$log"
 	grep -aE 'virt core self test done:|generic VM lifecycle.*skipped:' "$log"
+	grep -aE 'Virtual GIC self test done:' "$log"
 	grep -aE 'user page pin self test done:|virt user memory self test done:|ordinary VMM RAM.*skipped:' "$log"
 }
 

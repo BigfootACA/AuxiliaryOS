@@ -1,5 +1,6 @@
 target-kernel-tests-virt += $(O)/kernel/tests/virt/memory-selftest.c.o
 ifeq ($(ARCH),arm64)
+target-kernel-tests-virt += $(O)/kernel/tests/virt/arm-vgic-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-stage2-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-hyp-space-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-native-selftest.c.o
