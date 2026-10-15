@@ -13,6 +13,8 @@ struct hcd_phy_fixture {
 	phy lane;
 	phy *lanes[1];
 	phy_provider provider;
+	reset_controller reset;
+	unsigned int asserts, deasserts;
 	usb_hcd_resources resources;
 	unsigned int inits, unpowers;
 	int init_error, power_error, exit_error, off_error;
@@ -73,22 +75,55 @@ static const phy_ops fixture_ops = {
 	.power_off_checked = fixture_off,
 };
 
+static int fixture_assert(reset_controller *controller, uint32_t id)
+{
+	struct hcd_phy_fixture *fixture = controller->private;
+
+	(void)id;
+	fixture->asserts++;
+	return 0;
+}
+
+static int fixture_deassert(reset_controller *controller, uint32_t id)
+{
+	struct hcd_phy_fixture *fixture = controller->private;
+
+	(void)id;
+	fixture->deasserts++;
+	return 0;
+}
+
+static const reset_controller_ops reset_ops = {
+	.assert_reset = fixture_assert,
+	.deassert_reset = fixture_deassert,
+};
+
 static int prepare_fixture(struct hcd_phy_fixture *fixture)
 {
-	int node;
+	const fdt32_t phys[] = { cpu_to_fdt32(1), cpu_to_fdt32(2) };
+	const fdt32_t resets[] = { cpu_to_fdt32(1), cpu_to_fdt32(0) };
+	static const char phy_names[] = "usb\0late";
+	int node, r;
 
 	fixture->tree = fixture->storage;
 	if (fdt_create_empty_tree(fixture->tree, sizeof(fixture->storage)) ||
+	    fdt_add_subnode(fixture->tree, 0, "late") < 0 ||
 	    fdt_add_subnode(fixture->tree, 0, "provider") < 0 ||
 	    fdt_add_subnode(fixture->tree, 0, "consumer") < 0)
 		return EIO;
 	node = fdt_path_offset(fixture->tree, "/provider");
 	if (fdt_setprop_u32(fixture->tree, node, "phandle", 1) ||
+	    fdt_setprop_u32(fixture->tree, node, "#phy-cells", 0) ||
+	    fdt_setprop_u32(fixture->tree, node, "#reset-cells", 1))
+		return EIO;
+	node = fdt_path_offset(fixture->tree, "/late");
+	if (fdt_setprop_u32(fixture->tree, node, "phandle", 2) ||
 	    fdt_setprop_u32(fixture->tree, node, "#phy-cells", 0))
 		return EIO;
 	node = fdt_path_offset(fixture->tree, "/consumer");
-	if (fdt_setprop_u32(fixture->tree, node, "phys", 1) ||
-	    fdt_setprop_string(fixture->tree, node, "phy-names", "usb"))
+	if (fdt_setprop(fixture->tree, node, "phys", phys, sizeof(phys)) ||
+	    fdt_setprop(fixture->tree, node, "resets", resets, sizeof(resets)) ||
+	    fdt_setprop(fixture->tree, node, "phy-names", phy_names, sizeof(phy_names)))
 		return EIO;
 	fixture->owner.of = (of_node) {
 		.fdt = &fixture->tree,
@@ -108,7 +143,19 @@ static int prepare_fixture(struct hcd_phy_fixture *fixture)
 	fixture->provider.dev = &fixture->owner;
 	fixture->provider.phys = fixture->lanes;
 	fixture->provider.count = 1;
-	return phy_provider_register(&fixture->provider);
+	r = phy_provider_register(&fixture->provider);
+
+	if (r)
+		return r;
+	fixture->reset = (reset_controller) {
+		.dev = &fixture->owner, .ops = &reset_ops, .count = 1,
+		.private = fixture, .of_fdt = fixture->tree,
+		.of_node = fixture->owner.of.node, .of_node_valid = true,
+	};
+	r = reset_controller_register(&fixture->reset);
+	if (r)
+		(void)phy_provider_unregister(&fixture->provider);
+	return r;
 }
 
 static void test_release(struct hcd_phy_fixture *fixture)
@@ -200,6 +247,24 @@ static void test_prepare_failure(struct hcd_phy_fixture *fixture)
 	      "failed power preparation eventually releases all resources");
 }
 
+static void test_deferred_supplier(struct hcd_phy_fixture *fixture)
+{
+	const char *const late_names[] = { "usb", "late" };
+	unsigned int asserts = fixture->asserts, deasserts = fixture->deasserts;
+	unsigned int inits = fixture->inits;
+
+	check(usb_hcd_resources_prepare(&fixture->consumer, &fixture->resources,
+				       late_names, ARRAY_SIZE(late_names)) == EPROBE_DEFER,
+	      "a declared PHY without a published provider defers preparation");
+	check(fixture->asserts == asserts && fixture->deasserts == deasserts &&
+	      fixture->inits == inits,
+	      "deferred PHY discovery leaves controller reset and earlier PHYs untouched");
+	check(!fixture->resources.dev && !fixture->lane.get_count &&
+	      !fixture->lane.init_count && !fixture->lane.power_count &&
+	      !fixture->consumer.remove_pending,
+	      "supplier defer releases acquired PHY pins without retained hardware state");
+}
+
 static int hcd_phy_selftest(void)
 {
 	struct hcd_phy_fixture *fixture;
@@ -216,9 +281,12 @@ static int hcd_phy_selftest(void)
 		free(fixture);
 		return r;
 	}
+	test_deferred_supplier(fixture);
 	test_release(fixture);
 	test_prepare_failure(fixture);
-	r = phy_provider_unregister(&fixture->provider);
+	r = reset_controller_unregister(&fixture->reset);
+	if (!r)
+		r = phy_provider_unregister(&fixture->provider);
 	check(!r, "complete HCD cleanup releases the provider lifetime pin");
 	if (r)
 		retained = fixture;

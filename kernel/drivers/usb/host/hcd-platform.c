@@ -335,6 +335,30 @@ int usb_hcd_resources_prepare_mode_ext(
 			goto fail;
 		}
 	}
+	/* A missing PHY must not leave the controller reset asserted on defer. */
+	for (unsigned int i = 0; i < phy_name_count; i++) {
+		phy *lane;
+
+		resource_index = (int)i;
+		stage = "phy-get";
+		dev_verbose(dev, "USB PHY %u (%s) acquire begin", i, phy_names[i]);
+		lane = phy_get_optional(dev, phy_names[i]);
+		if (!lane && !errno && i < (unsigned int)legacy_phy_slots) {
+			dev_verbose(dev, "USB PHY %u (%s) legacy acquire begin", i, phy_names[i]);
+			stage = "legacy-phy-get";
+			lane = phy_get_fixed(dev, "usb-phy", i, 0);
+		}
+		if (!lane) {
+			if (errno) {
+				err = errno;
+				goto fail;
+			}
+			dev_verbose(dev, "USB PHY %u (%s) not present", i, phy_names[i]);
+			continue;
+		}
+		r->phys[r->phy_count++] = lane;
+		dev_verbose(dev, "USB PHY %u (%s) acquire complete", i, phy_names[i]);
+	}
 	for(int i=0;i<clock_slots;i++){
 		resource_index = i;
 		stage = "clock-get";
@@ -376,50 +400,32 @@ int usb_hcd_resources_prepare_mode_ext(
 			goto fail;
 		}
 	}
-	for(unsigned i=0;i<phy_name_count;i++){
-		resource_index = (int)i;
-		stage = "phy-get";
-		dev_verbose(dev,"USB PHY %u (%s) acquire begin",i,phy_names[i]);
-		phy*lane=phy_get_optional(dev,phy_names[i]);
-		if(!lane&&!errno&&i<(unsigned)legacy_phy_slots){
-			dev_verbose(dev,"USB PHY %u (%s) legacy acquire begin",i,phy_names[i]);
-			stage = "legacy-phy-get";
-			lane=phy_get_fixed(dev,"usb-phy",i,0);
-		}
-		if(!lane){
-			if(errno){
-				err=errno;
-				goto fail;
-			}
-			dev_verbose(dev,"USB PHY %u (%s) not present",i,phy_names[i]);
-			continue;
-		}
-		unsigned int slot = r->phy_count++;
+	for (unsigned int i = 0; i < r->phy_count; i++) {
+		phy *lane = r->phys[i];
 
-		r->phys[slot] = lane;
-		dev_verbose(dev,"USB PHY %u (%s) acquire complete",i,phy_names[i]);
-		dev_verbose(dev,"USB PHY %u (%s) set mode begin",i,phy_names[i]);
+		resource_index = (int)i;
+		dev_verbose(dev, "USB PHY %u set mode begin", i);
 		stage = "phy-mode";
 		err = phy_set_mode(lane, mode, submode);
 		if (err)
 			goto fail;
-		dev_verbose(dev,"USB PHY %u (%s) set mode complete",i,phy_names[i]);
-		dev_verbose(dev,"USB PHY %u (%s) init begin",i,phy_names[i]);
+		dev_verbose(dev, "USB PHY %u set mode complete", i);
+		dev_verbose(dev, "USB PHY %u init begin", i);
 		stage = "phy-init";
 		err = phy_init(lane);
 		if (!err || phy_cleanup_pending(lane, PHY_CLEANUP_INIT))
-			r->phy_stages[slot] |= USB_HCD_PHY_INIT;
+			r->phy_stages[i] |= USB_HCD_PHY_INIT;
 		if (err)
 			goto fail;
-		dev_verbose(dev,"USB PHY %u (%s) init complete",i,phy_names[i]);
-		dev_verbose(dev,"USB PHY %u (%s) power on begin",i,phy_names[i]);
+		dev_verbose(dev, "USB PHY %u init complete", i);
+		dev_verbose(dev, "USB PHY %u power on begin", i);
 		stage = "phy-power";
 		err = phy_power_on(lane);
 		if (!err || phy_cleanup_pending(lane, PHY_CLEANUP_POWER))
-			r->phy_stages[slot] |= USB_HCD_PHY_POWER;
+			r->phy_stages[i] |= USB_HCD_PHY_POWER;
 		if (err)
 			goto fail;
-		dev_verbose(dev,"USB PHY %u (%s) power on complete",i,phy_names[i]);
+		dev_verbose(dev, "USB PHY %u power on complete", i);
 	}
 	r->mode=mode;
 	r->submode=submode;
