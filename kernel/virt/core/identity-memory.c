@@ -5,6 +5,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task-api.h>
 #include<errno.h>
+#include<limits.h>
 #include<stdlib.h>
 
 typedef struct identity_range{
@@ -74,7 +75,7 @@ void virt_identity_memory_destroy(virt_identity_memory*source){
 	free(source);
 }
 
-static int capture(virt_identity_memory*source,identity_range*ranges,unsigned*count,uint64_t*epoch){
+static int capture(virt_identity_memory*source,identity_range*ranges,unsigned capacity,unsigned*count,uint64_t*epoch){
 	mm_struct*mm=source->notifier.mm;
 	int result=0;
 	*count=0;
@@ -85,8 +86,8 @@ static int capture(virt_identity_memory*source,identity_range*ranges,unsigned*co
 		container_val(area,node,vm_area,node);
 		if(!(area->flags&VM_PINNED)||!area->pinned||!area->prot||area->offset<0)continue;
 		if(area->start!=mm_pinned_phys(area->pinned)+(uintn_t)area->offset)continue;
-		if(*count==VIRT_MEMORY_SLOT_COUNT){
-			result=ENOSPC;
+		if(*count==UINT_MAX){
+			result=EOVERFLOW;
 			break;
 		}
 		unsigned access=0;
@@ -94,9 +95,11 @@ static int capture(virt_identity_memory*source,identity_range*ranges,unsigned*co
 		if(area->prot&VM_WRITE)access|=VIRT_MEMORY_WRITE;
 		if(area->prot&VM_EXEC)access|=VIRT_MEMORY_EXECUTE;
 		if(!access)continue;
-		ranges[(*count)++]=(identity_range){.start=area->start,.size=area->end-area->start,.access=access};
+		if(*count<capacity)ranges[*count]=(identity_range){.start=area->start,.size=area->end-area->start,.access=access};
+		(*count)++;
 	}
 	spinlock_unlock(&mm->lock);
+	if(!result&&*count>capacity)result=ENOSPC;
 	return result;
 }
 
@@ -112,16 +115,35 @@ int virt_identity_memory_refresh(virt_identity_memory*source){
 	if(!source)return EINVAL;
 	int result=mutex_lock(&source->control);
 	if(result)return result;
-	identity_range*ranges=malloc(VIRT_MEMORY_SLOT_COUNT*sizeof(*ranges));
-	virt_memory_view*old=virt_vm_memory(source->vm),*next=virt_memory_view_clone(old);
+	identity_range*ranges=NULL;
+	virt_memory_view*old=virt_vm_memory(source->vm),*next=NULL;
 	unsigned count=0;
+	unsigned capacity=virt_memory_view_slot_count(old);
 	uint64_t epoch=0;
-	if(!ranges||!next){
-		result=ENOMEM;
+	for(;;){
+		if(!capacity||capacity>SIZE_MAX/sizeof(*ranges)){
+			result=EOVERFLOW;
+			goto done;
+		}
+		ranges=malloc((size_t)capacity*sizeof(*ranges));
+		if(!ranges){
+			result=ENOMEM;
+			goto done;
+		}
+		result=capture(source,ranges,capacity,&count,&epoch);
+		if(result!=ENOSPC)break;
+		free(ranges);
+		ranges=NULL;
+		capacity=count;
+		task_yield();
+	}
+	if(result)goto done;
+	next=virt_memory_view_resize(old,capacity);
+	if(!next){
+		result=errno?:ENOMEM;
 		goto done;
 	}
-	if((result=capture(source,ranges,&count,&epoch)))goto done;
-	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
+	for(unsigned id=0;id<virt_memory_view_slot_count(next);id++){
 		virt_memory_slot slot;
 		if(virt_memory_view_slot(next,id,&slot))continue;
 		if((result=replace(&next,id,NULL)))goto done;

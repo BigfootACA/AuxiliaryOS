@@ -120,6 +120,40 @@ done:
 	virt_memory_unref(memory);
 }
 
+static void resized_view_test(void){
+	virt_memory*memory=virt_memory_create(32);
+	mm_pinned_region*backing=mm_pinned_alloc(0);
+	virt_memory_view*old=NULL,*grown=NULL,*mapped=NULL;
+	arm64_stage2*stage2=NULL;
+	if(!check(memory&&backing,"prepare real backing for a grown Stage-2 source view"))goto done;
+	old=virt_memory_acquire(memory);
+	unsigned count=VIRT_MEMORY_SLOT_COUNT+8;
+	grown=virt_memory_view_resize(old,count);
+	if(!check(grown!=NULL,"grow an internal Stage-2 view beyond the fixed UAPI slots"))goto done;
+	virt_memory_slot slot={.address=TEST_IPA,.size=PAGE_SIZE,.access=VIRT_MEMORY_READ|VIRT_MEMORY_EXECUTE,.backing=backing};
+	mapped=virt_memory_view_replace(grown,count-1,&slot);
+	if(!check(mapped!=NULL,"authorize a page through the last dynamically added slot"))goto done;
+	stage2=arm64_stage2_create(mapped);
+	if(!check(stage2!=NULL,"construct Stage-2 from every slot in the grown view"))goto done;
+	uintn_t physical=0;
+	check(
+		!arm64_stage2_lookup(stage2,TEST_IPA,slot.access,&physical)&&physical==mm_pinned_phys(backing),
+		"the high slot retains exact read and execute rights in actual descriptors"
+	);
+	check(arm64_stage2_lookup(stage2,TEST_IPA,VIRT_MEMORY_WRITE,&physical)==EACCES,"a dynamically added executable page stays read-only");
+	if(hyp_is_available()){
+		check(hardware_address(stage2,TEST_IPA,mm_pinned_phys(backing),false),"the physical EL2 walker reaches a dynamically added slot");
+		check(hardware_fault(stage2,TEST_IPA,true),"the physical EL2 walker enforces the high slot's write protection");
+	}
+done:
+	arm64_stage2_unref(stage2);
+	virt_memory_view_unref(mapped);
+	virt_memory_view_unref(grown);
+	virt_memory_view_unref(old);
+	mm_pinned_unref(backing);
+	virt_memory_unref(memory);
+}
+
 static int stage2_selftest(void){
 	virt_memory*memory=virt_memory_create(32);
 	mm_pinned_region*backing=mm_pinned_alloc(1);
@@ -128,6 +162,7 @@ static int stage2_selftest(void){
 	uintn_t physical=0;
 	uint64_t probe=0;
 	passed=failed=0;
+	resized_view_test();
 	virt_memory_slot slot={.address=TEST_IPA,.size=PAGE_SIZE,.access=VIRT_MEMORY_READ|VIRT_MEMORY_EXECUTE,.backing=backing};
 	if(!check(memory&&backing,"prepare an EFI-independent VM memory fixture"))goto done;
 	check(!arm64_stage2_create(NULL)&&errno==EINVAL,"Stage-2 requires an owned memory view");

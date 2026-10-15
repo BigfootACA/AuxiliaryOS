@@ -255,7 +255,7 @@ static void retire_range(uintn_t physical,size_t size,bool instructions){
 }
 
 static void retire_guest_cache(arm64_native_vm*vm,bool instructions){
-	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
+	for(unsigned id=0;id<virt_memory_view_slot_count(vm->memory);id++){
 		virt_memory_slot slot;
 		if(virt_memory_view_slot(vm->memory,id,&slot))continue;
 		uintn_t first=0;

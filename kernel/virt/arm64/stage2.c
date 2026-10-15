@@ -184,7 +184,7 @@ arm64_stage2*arm64_stage2_create(virt_memory_view*view){
 		result=errno?:ENOMEM;
 		goto fail;
 	}
-	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
+	for(unsigned id=0;id<virt_memory_view_slot_count(view);id++){
 		virt_memory_slot slot;
 		if(virt_memory_view_slot(view,id,&slot))continue;
 		for(size_t offset=0;offset<slot.size;offset+=PAGE_SIZE){
