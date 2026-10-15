@@ -55,7 +55,9 @@
 #define M31_HSTX_PREEMPHASIS           (0x3U<<2)
 #define M31_XCFGI_71_64                0x17cU
 #define M31_HSTX_SWING                 0xfU
-#define M31_LAST_REGISTER              M31_XCFGI_71_64
+#define M31_XCFGI_159_152 0x1a8U
+#define M31_SE0_TIMEOUT BIT(7)
+#define M31_LAST_REGISTER M31_XCFGI_159_152
 
 typedef struct qcom_m31_entry{
 	uint16_t offset;
@@ -71,6 +73,9 @@ typedef struct qcom_m31_data{
 	const qcom_m31_entry*reset;
 	unsigned reset_count;
 	unsigned fsel;
+	unsigned int supply_count;
+	const char *supply_names[3];
+	bool legacy;
 }qcom_m31_data;
 
 typedef struct qcom_m31_eusb2{
@@ -80,7 +85,17 @@ typedef struct qcom_m31_eusb2{
 	const qcom_m31_data*data;
 	clk*ref_clk;
 	reset_control*reset;
-	regulator*vregs[2];
+	struct regulator *vregs[3];
+	clk *ref_clk_src;
+	device_mem *eud_enable;
+	device_mem *eud_detect;
+	qcom_m31_entry *param_override;
+	unsigned int param_override_count;
+	unsigned int loaded_vregs;
+	int voltage_min;
+	int voltage_max;
+	bool source_clock_enabled;
+	bool eud_detect_owned;
 	phy*repeater;
 	phy lane;
 	phy*lanes[1];
@@ -93,7 +108,6 @@ typedef struct qcom_m31_eusb2{
 	bool reset_assert_needed;
 }qcom_m31_eusb2;
 
-static const char*const qcom_m31_vreg_names[]={"vdd","vdda12"};
 
 static const qcom_m31_entry qcom_m31_setup[]={
 	{M31_CFG0,M31_UTMI_OVERRIDE,1},
@@ -121,15 +135,55 @@ static const qcom_m31_entry qcom_m31_reset_sequence[]={
 	{M31_CFG0,M31_UTMI_OVERRIDE,0},
 };
 
-static const qcom_m31_data qcom_m31_v1={
-	.setup=qcom_m31_setup,
-	.setup_count=ARRAY_SIZE(qcom_m31_setup),
-	.override=qcom_m31_override,
-	.override_count=ARRAY_SIZE(qcom_m31_override),
-	.reset=qcom_m31_reset_sequence,
-	.reset_count=ARRAY_SIZE(qcom_m31_reset_sequence),
-	.fsel=6,
+static const qcom_m31_data qcom_m31_v1 = {
+	.setup = qcom_m31_setup,
+	.setup_count = ARRAY_SIZE(qcom_m31_setup),
+	.override = qcom_m31_override,
+	.override_count = ARRAY_SIZE(qcom_m31_override),
+	.reset = qcom_m31_reset_sequence,
+	.reset_count = ARRAY_SIZE(qcom_m31_reset_sequence),
+	.fsel = 6,
+	.supply_count = 2,
+	.supply_names = {"vdd", "vdda12"},
 };
+
+static const qcom_m31_entry qcom_m31_legacy_setup[] = {
+	{M31_CFG0, M31_UTMI_OVERRIDE, 1},
+	{M31_UTMI_CTRL5, M31_UTMI_POR, 1},
+	{M31_FSEL_SEL, M31_FSEL_SELECT, 1},
+};
+
+static const qcom_m31_entry qcom_m31_legacy_override[] = {
+	{M31_XCFGI_159_152, M31_SE0_TIMEOUT, 1}, {M31_XCFGI_39_32, M31_HSTX_PREEMPHASIS, 0},
+	{M31_XCFGI_71_64, M31_HSTX_SWING, 7},	 {M31_XCFGI_31_24, M31_HSTX_SLEW, 0},
+	{M31_XCFGI_7_0, M31_PLL_LOCK_TIME, 0},
+};
+
+static const qcom_m31_data qcom_m31_v1_legacy = {
+	.setup = qcom_m31_legacy_setup,
+	.setup_count = ARRAY_SIZE(qcom_m31_legacy_setup),
+	.override = qcom_m31_legacy_override,
+	.override_count = ARRAY_SIZE(qcom_m31_legacy_override),
+	.reset = qcom_m31_reset_sequence,
+	.reset_count = ARRAY_SIZE(qcom_m31_reset_sequence),
+	.fsel = 6,
+	.supply_count = 3,
+	.supply_names = {"vdd_refgen", "vdd", "vdda12"},
+	.legacy = true,
+};
+
+static int qcom_m31_update_eud(qcom_m31_eusb2 *m31, bool enable)
+{
+	uint32_t value;
+
+	if (!m31->eud_detect)
+		return 0;
+	value = mmio_read32((void *)(uintptr_t)m31->eud_detect->base);
+	value = enable ? value | BIT(0) : value & ~BIT(0);
+	mmio_write32((void *)(uintptr_t)m31->eud_detect->base, value);
+	value = mmio_read32((void *)(uintptr_t)m31->eud_detect->base);
+	return !!(value & BIT(0)) == enable ? 0 : EIO;
+}
 
 static int qcom_m31_update(qcom_m31_eusb2*m31,const qcom_m31_entry*entry){
 	uint32_t value,expected;
@@ -160,12 +214,18 @@ static int qcom_m31_disable_vregs(qcom_m31_eusb2 *m31)
 	int r;
 
 	for (unsigned int i = ARRAY_SIZE(m31->vregs); i-- > 0;) {
-		if (!(m31->enabled_vregs & BIT(i)))
-			continue;
-		r = regulator_disable(m31->vregs[i]);
-		if (r)
-			return r;
-		m31->enabled_vregs &= ~BIT(i);
+		if (m31->enabled_vregs & BIT(i)) {
+			r = regulator_disable(m31->vregs[i]);
+			if (r)
+				return r;
+			m31->enabled_vregs &= ~BIT(i);
+		}
+		if (m31->loaded_vregs & BIT(i)) {
+			r = regulator_set_load(m31->vregs[i], 0);
+			if (r)
+				return r;
+			m31->loaded_vregs &= ~BIT(i);
+		}
 	}
 	return 0;
 }
@@ -174,11 +234,27 @@ static int qcom_m31_enable_vregs(qcom_m31_eusb2 *m31)
 {
 	int r;
 
-	for (unsigned int i = 0; i < ARRAY_SIZE(m31->vregs); i++) {
+	for (unsigned int i = 0; i < m31->data->supply_count; i++) {
+		if (m31->data->legacy) {
+			int min = i == 2 ? 1200000 : m31->voltage_min;
+			int max = i == 2 ? 1200000 : m31->voltage_max;
+
+			r = regulator_set_load(m31->vregs[i], i == 2 ? 5905 : 7757);
+			if (r)
+				return r;
+			m31->loaded_vregs |= BIT(i);
+			r = regulator_set_voltage(m31->vregs[i], min, max);
+			if (r)
+				return r;
+		}
 		r = regulator_enable(m31->vregs[i]);
 		if (r)
 			return r;
 		m31->enabled_vregs |= BIT(i);
+	}
+	if (m31->eud_detect) {
+		m31->eud_detect_owned = true;
+		return qcom_m31_update_eud(m31, true);
 	}
 	return 0;
 }
@@ -197,11 +273,21 @@ static int qcom_m31_cleanup(qcom_m31_eusb2 *m31)
 		clk_disable_unprepare(m31->ref_clk);
 		m31->clock_enabled = false;
 	}
+	if (m31->source_clock_enabled) {
+		clk_disable_unprepare(m31->ref_clk_src);
+		m31->source_clock_enabled = false;
+	}
 	if (m31->repeater_initialized) {
 		r = phy_exit_checked(m31->repeater);
 		if (r)
 			return r;
 		m31->repeater_initialized = false;
+	}
+	if (m31->eud_detect_owned) {
+		r = qcom_m31_update_eud(m31, false);
+		if (r)
+			return r;
+		m31->eud_detect_owned = false;
 	}
 	r = qcom_m31_disable_vregs(m31);
 	if (r)
@@ -231,6 +317,9 @@ static int qcom_m31_init_phy(phy*lane){
 	int cleanup, r;
 	if(unlikely(!m31))return EINVAL;
 	if(m31->initialized)return 0;
+	/* Firmware may own an active embedded debug session. */
+	if (m31->eud_enable && (mmio_read32((void *)(uintptr_t)m31->eud_enable->base) & BIT(0)))
+		return EBUSY;
 	r = qcom_m31_enable_vregs(m31);
 	if (r)
 		goto fail;
@@ -239,16 +328,31 @@ static int qcom_m31_init_phy(phy*lane){
 	if (r)
 		goto fail;
 	if(m31->mode!=PHY_MODE_INVALID&&(r=phy_set_mode(m31->repeater,m31->mode,0))!=0)goto fail;
-	if((r=clk_prepare_enable(m31->ref_clk))!=0)goto fail;
-	m31->clock_enabled = true;
+	if (m31->ref_clk_src) {
+		r = clk_prepare_enable(m31->ref_clk_src);
+		if (r)
+			goto fail;
+		m31->source_clock_enabled = true;
+	}
+	if (m31->ref_clk) {
+		r = clk_prepare_enable(m31->ref_clk);
+		if (r)
+			goto fail;
+		m31->clock_enabled = true;
+	}
+	if (m31->data->legacy)
+		usleep(1500);
 	m31->reset_assert_needed = true;
 	if((r=reset_control_assert(m31->reset))!=0)goto fail;
-	usleep(5);
+	usleep(m31->data->legacy ? 100 : 5);
 	if((r=reset_control_deassert(m31->reset))!=0)goto fail;
 	if((r=qcom_m31_write_sequence(m31,m31->data->setup,m31->data->setup_count))!=0)goto fail;
 	fsel.value=m31->data->fsel;
 	if((r=qcom_m31_update(m31,&fsel))!=0)goto fail;
 	if((r=qcom_m31_write_sequence(m31,m31->data->override,m31->data->override_count))!=0)goto fail;
+	r = qcom_m31_write_sequence(m31, m31->param_override, m31->param_override_count);
+	if (r)
+		goto fail;
 	if((r=qcom_m31_write_sequence(m31,m31->data->reset,m31->data->reset_count))!=0)goto fail;
 	m31->initialized=true;
 	return 0;
@@ -280,46 +384,138 @@ static int qcom_m31_put_resources(qcom_m31_eusb2 *m31)
 	int r;
 
 	if (m31->initialized || m31->repeater_initialized || m31->clock_enabled ||
-	    m31->reset_assert_needed || m31->enabled_vregs)
+	    m31->reset_assert_needed || m31->enabled_vregs || m31->loaded_vregs ||
+	    m31->source_clock_enabled || m31->eud_detect_owned)
 		return EBUSY;
 	r = phy_put_checked(m31->repeater);
 	if (r)
 		return r;
 	m31->repeater = NULL;
 	for(unsigned i=0;i<ARRAY_SIZE(m31->vregs);i++){
-		regulator_put(m31->vregs[i]);
+		r = regulator_put_checked(m31->vregs[i]);
+		if (r)
+			return r;
 		m31->vregs[i]=NULL;
 	}
 	reset_control_put(m31->reset),m31->reset=NULL;
 	clk_put(m31->ref_clk),m31->ref_clk=NULL;
+	clk_put(m31->ref_clk_src);
+	m31->ref_clk_src = NULL;
+	free(m31->param_override);
+	m31->param_override = NULL;
+	m31->param_override_count = 0;
+	return 0;
+}
+
+static device_mem *qcom_m31_named_resource(device *dev, const char *name)
+{
+	fdt tree = of_node_get_fdt(&dev->of);
+	device_mem *resource = dev->res;
+	int index;
+
+	if (!tree)
+		return NULL;
+	index = fdt_stringlist_search(tree, dev->of.node, "reg-names", name);
+	if (index < 0)
+		return NULL;
+	while (resource && index--)
+		resource = resource->next;
+	return resource;
+}
+
+static int qcom_m31_parse_legacy(qcom_m31_eusb2 *m31)
+{
+	fdt tree = of_node_get_fdt(&m31->dev->of);
+	const fdt32_t *levels, *overrides;
+	int length;
+
+	if (!tree)
+		return ENODEV;
+	levels = fdt_getprop(tree, m31->dev->of.node, "qcom,vdd-voltage-level", &length);
+	if (!levels || length != 3 * sizeof(*levels) || !fdt32_to_cpu(levels[1]) ||
+	    fdt32_to_cpu(levels[2]) > INT_MAX ||
+	    fdt32_to_cpu(levels[0]) > fdt32_to_cpu(levels[1]) ||
+	    fdt32_to_cpu(levels[1]) > fdt32_to_cpu(levels[2]))
+		return EINVAL;
+	m31->voltage_min = (int)fdt32_to_cpu(levels[1]);
+	m31->voltage_max = (int)fdt32_to_cpu(levels[2]);
+	m31->eud_enable = qcom_m31_named_resource(m31->dev, "eud_enable_reg");
+	m31->eud_detect = qcom_m31_named_resource(m31->dev, "eud_detect_reg");
+	if (!m31->eud_detect || m31->eud_detect->length < 4 ||
+	    (m31->eud_enable && m31->eud_enable->length < 4))
+		return EINVAL;
+	overrides = fdt_getprop(tree, m31->dev->of.node, "qcom,param-override-seq", &length);
+	if (!overrides)
+		return length == -FDT_ERR_NOTFOUND ? 0 : EINVAL;
+	if (length <= 0 || length % (2 * sizeof(*overrides)) ||
+	    (unsigned int)length / (2 * sizeof(*overrides)) > 128)
+		return EINVAL;
+	m31->param_override_count = (unsigned int)length / (2 * sizeof(*overrides));
+	m31->param_override = zalloc(m31->param_override_count * sizeof(*m31->param_override));
+	if (!m31->param_override)
+		return ENOMEM;
+	for (unsigned int i = 0; i < m31->param_override_count; i++) {
+		uint32_t offset = fdt32_to_cpu(overrides[2 * i]);
+
+		if (offset % 4 || offset > m31->length || 4 > m31->length - offset ||
+		    offset > UINT16_MAX)
+			return EINVAL;
+		m31->param_override[i] = (qcom_m31_entry){
+			.offset = (uint16_t)offset,
+			.mask = UINT32_MAX,
+			.value = fdt32_to_cpu(overrides[2 * i + 1]),
+		};
+	}
 	return 0;
 }
 
 static int qcom_m31_probe(device*dev){
 	qcom_m31_eusb2*m31;
+	device_mem *resource;
 	int r;
 	if(unlikely(!dev||!(m31=dev->data)||!dev->res))return EINVAL;
-	if(dev->res->length<M31_LAST_REGISTER+4U||dev->res->length>SIZE_MAX)
+	m31->dev = dev;
+	m31->data = dev->of.match ? dev->of.match->data : NULL;
+	if (!m31->data)
 		return EINVAL;
-	m31->dev=dev,m31->base=(uint8_t*)(uintptr_t)dev->res->base;
-	m31->length=(size_t)dev->res->length;
-	m31->data=dev->of.match?dev->of.match->data:NULL;
-	if(!m31->data)return EINVAL;
-	m31->reset=reset_control_get(dev,NULL);
-	if(!m31->reset)return errno?:EPROBE_DEFER;
-	m31->ref_clk=clk_get(dev,"ref");
-	if(!m31->ref_clk){
+	resource = m31->data->legacy ? qcom_m31_named_resource(dev, "eusb2_phy_base") : dev->res;
+	if (!resource || resource->length < M31_LAST_REGISTER + 4U || resource->length > SIZE_MAX)
+		return EINVAL;
+	m31->base = (uint8_t *)(uintptr_t)resource->base;
+	m31->length = (size_t)resource->length;
+	if (m31->data->legacy) {
+		r = qcom_m31_parse_legacy(m31);
+		if (r)
+			goto fail;
+	}
+	m31->reset = reset_control_get(dev, m31->data->legacy ? "phy_reset" : NULL);
+	if (!m31->reset) {
+		r = errno ? errno : EPROBE_DEFER;
+		goto fail;
+	}
+	if (m31->data->legacy) {
+		m31->ref_clk_src = clk_get(dev, "ref_clk_src");
+		if (!m31->ref_clk_src) {
+			r = errno ? errno : EPROBE_DEFER;
+			goto fail;
+		}
+		m31->ref_clk = clk_get_optional(dev, "ref_clk");
+	} else {
+		m31->ref_clk = clk_get(dev, "ref");
+	}
+	if (!m31->ref_clk && (!m31->data->legacy || errno)) {
 		r=errno?:EPROBE_DEFER;
 		goto fail;
 	}
-	for(unsigned i=0;i<ARRAY_SIZE(m31->vregs);i++){
-		m31->vregs[i]=regulator_get(dev,qcom_m31_vreg_names[i]);
+	for (unsigned int i = 0; i < m31->data->supply_count; i++) {
+		m31->vregs[i] = regulator_get(dev, m31->data->supply_names[i]);
 		if(!m31->vregs[i]){
 			r=errno?:EPROBE_DEFER;
 			goto fail;
 		}
 	}
-	m31->repeater=phy_get(dev,NULL);
+	m31->repeater =
+		m31->data->legacy ? phy_get_fixed(dev, "usb-repeater", 0, 0) : phy_get(dev, NULL);
 	if(!m31->repeater){
 		r=errno?:EPROBE_DEFER;
 		goto fail;
@@ -365,9 +561,10 @@ static int qcom_m31_remove(device*dev){
 	return qcom_m31_put_resources(m31);
 }
 
-static const of_match qcom_m31_of_match[]={
-	{"qcom,sm8750-m31-eusb2-phy",&qcom_m31_v1},
-	{NULL,NULL},
+static const of_match qcom_m31_of_match[] = {
+	{"qcom,sm8750-m31-eusb2-phy", &qcom_m31_v1},
+	{"qcom,usb-m31-eusb2-phy", &qcom_m31_v1_legacy},
+	{NULL, NULL},
 };
 
 static driver qcom_m31_driver={
