@@ -91,6 +91,7 @@ static int stmmac_validate(const stmmac_platform_data *plat,
 {
 	uint32_t covered = 0;
 	of_node firmware;
+	const struct stmmac_desc_ops *descs;
 
 	if (!plat || !plat->ops || !resources || !resources->base ||
 	    ((uintptr_t)resources->base & 3) || !resources->dma_dev ||
@@ -102,6 +103,14 @@ static int stmmac_validate(const stmmac_platform_data *plat,
 	    !resources->irq_count || resources->irq_count > STMMAC_MAX_IRQS)
 		return EINVAL;
 	if (resources->dma_mask & (resources->dma_mask + 1))
+		return EINVAL;
+	descs = stmmac_descriptor_ops(plat->ops);
+	if ((descs->address_bits != 32 && descs->address_bits != 64) ||
+	    descs->rx_buffer_size < ETH_FRAME_LEN + ETH_FCS_LEN ||
+	    descs->rx_buffer_size > STMMAC_BUFFER_SIZE ||
+	    descs->tx_max_size < ETH_FRAME_LEN || !descs->init_rx ||
+	    !descs->init_tx || !descs->prepare_tx || !descs->owned ||
+	    !descs->rx_status || !descs->tx_error)
 		return EINVAL;
 	if (!plat->ops->reset || !plat->ops->init ||
 	    (!plat->ops->start && !plat->ops->start_checked) ||
@@ -179,6 +188,7 @@ static int stmmac_probe_common(device *dev, const stmmac_platform_data *plat,
 				    .node = resources->firmware.node };
 	priv->plat = plat;
 	priv->hw = plat->ops;
+	priv->descs = stmmac_descriptor_ops(priv->hw);
 	priv->platform_resources = platform;
 	priv->irq_count = resources->irq_count;
 	for (unsigned int i = 0; i < priv->irq_count; i++) {

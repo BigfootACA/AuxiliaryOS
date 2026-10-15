@@ -8,6 +8,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include <endian.h>
 #include<list.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
@@ -44,7 +45,32 @@ typedef struct stmmac_desc{
 	uint32_t des1;
 	uint32_t des2;
 	uint32_t des3;
-}cdecl_attr_packed stmmac_desc;
+} __attribute__((aligned(16))) stmmac_desc;
+
+static_assert(sizeof(stmmac_desc) == 16, "invalid stmmac descriptor size");
+
+#define STMMAC_RX_LAST BIT(0)
+#define STMMAC_RX_ERROR BIT(1)
+#define STMMAC_RX_CONTEXT BIT(2)
+
+struct stmmac_rx_status {
+	size_t length;
+	uint32_t flags;
+};
+
+struct stmmac_desc_ops {
+	/* Tables outlive probe/remove; DMA spans and TX lengths are prechecked. */
+	unsigned int address_bits;
+	size_t rx_buffer_size, tx_max_size;
+	void (*init_rx)(stmmac_desc *desc, dma_addr_t address, bool last);
+	void (*init_tx)(stmmac_desc *desc, dma_addr_t address, bool last);
+	void (*prepare_tx)(stmmac_desc *desc, dma_addr_t address, size_t length,
+			   bool last);
+	bool (*owned)(const stmmac_desc *desc);
+	void (*rx_status)(const stmmac_desc *desc,
+			  struct stmmac_rx_status *status);
+	bool (*tx_error)(const stmmac_desc *desc);
+};
 
 typedef struct stmmac_buffer{
 	uint8_t*cpu;
@@ -86,6 +112,7 @@ struct stmmac_irq_context {
 struct stmmac_hw_ops{
 	const char*name;
 	bool descriptor_v4;
+	const struct stmmac_desc_ops *descs;
 	bool dma_64bit;
 	bool tail_32bit;
 	size_t min_mmio_size;
@@ -131,6 +158,7 @@ struct stmmac_priv{
 	int io_error;
 	const stmmac_platform_data*plat;
 	const stmmac_hw_ops*hw;
+	const struct stmmac_desc_ops *descs;
 	net_device*netdev;
 	clk*clock;
 	reset_control*reset;
@@ -158,6 +186,7 @@ struct stmmac_priv{
 	bool opened;
 	bool rx_pending;
 	bool rx_active;
+	bool rx_discarding;
 	bool stopping;
 	bool initialized, removing, hw_active, platform_resources;
 	struct stmmac_irq_context irqs[STMMAC_MAX_IRQS];
@@ -172,6 +201,17 @@ extern int stmmac_remove(device*dev);
 extern const stmmac_hw_ops stmmac_dwmac1000_ops;
 extern const stmmac_hw_ops stmmac_dwmac4_ops;
 extern const stmmac_hw_ops stmmac_sun8i_ops;
+extern const struct stmmac_desc_ops stmmac_legacy_desc_ops;
+extern const struct stmmac_desc_ops stmmac_v4_desc_ops;
+extern const struct stmmac_desc_ops stmmac_xgmac_desc_ops;
+
+static inline const struct stmmac_desc_ops *
+stmmac_descriptor_ops(const stmmac_hw_ops *hw)
+{
+	return hw->descs	 ? hw->descs :
+	       hw->descriptor_v4 ? &stmmac_v4_desc_ops :
+				   &stmmac_legacy_desc_ops;
+}
 
 static inline uint32_t stmmac_read(stmmac_priv*priv,unsigned reg){
 	if ((reg & 3U) || reg > priv->mmio_size || 4 > priv->mmio_size - reg) {

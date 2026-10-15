@@ -11,7 +11,8 @@ int stmmac_dma_encode(stmmac_priv *priv, dma_addr_t address, size_t length,
 
 	if (out)
 		*out = 0;
-	if (!priv || !priv->hw || !out || !length || !priv->dma_mask)
+	if (!priv || !priv->hw || !priv->descs || !out || !length ||
+	    !priv->dma_mask)
 		return EINVAL;
 	if (address > priv->dma_mask || length - 1 > priv->dma_mask - address)
 		return ERANGE;
@@ -21,7 +22,9 @@ int stmmac_dma_encode(stmmac_priv *priv, dma_addr_t address, size_t length,
 		if (r)
 			return r < 0 ? -r : r;
 	}
-	mask = priv->hw->dma_64bit ? UINT64_MAX : UINT32_MAX;
+	mask = priv->hw->dma_64bit && priv->descs->address_bits == 64 ?
+		       UINT64_MAX :
+		       UINT32_MAX;
 	if (encoded > mask || length - 1 > mask - encoded)
 		return ERANGE;
 	*out = encoded;

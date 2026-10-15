@@ -4,45 +4,6 @@
 #define TAG "stmmac"
 #include"stmmac-core.h"
 
-/* Legacy normal descriptors, as defined by the DWMAC 3.x databooks. */
-#define RDES0_OWN             BIT(31)
-#define RDES0_FRAME_LEN_MASK  (0x3fffU<<16)
-#define RDES0_LAST            BIT(8)
-#define RDES0_FIRST           BIT(9)
-#define RDES0_ERROR           BIT(15)
-#define RDES1_SIZE_MASK       0x7ffU
-#define RDES1_END_RING        BIT(25)
-#define TDES0_OWN             BIT(31)
-#define TDES0_ERROR           BIT(15)
-#define TDES1_SIZE_MASK       0x7ffU
-#define TDES1_END_RING        BIT(25)
-#define TDES1_FIRST           BIT(29)
-#define TDES1_LAST            BIT(30)
-#define TDES1_INTERRUPT       BIT(31)
-
-/* DWMAC4 read/write-back descriptors. */
-#define D4_RDES3_LEN_MASK      0x7fffU
-#define D4_RDES3_ERROR         BIT(15)
-#define D4_RDES3_BUF1_VALID    BIT(24)
-#define D4_RDES3_LAST          BIT(28)
-#define D4_RDES3_IOC           BIT(30)
-#define D4_RDES3_OWN           BIT(31)
-#define D4_TDES2_SIZE_MASK     0x3fffU
-#define D4_TDES2_IOC           BIT(31)
-#define D4_TDES3_ERROR         BIT(15)
-#define D4_TDES3_FIRST         BIT(29)
-#define D4_TDES3_LAST          BIT(28)
-#define D4_TDES3_OWN           BIT(31)
-
-static uint32_t stmmac_low32(dma_addr_t address){
-	return (uint32_t)address;
-}
-
-static uint32_t stmmac_high32(dma_addr_t address){
-	return (uint32_t)(address>>32);
-}
-
-
 static void stmmac_make_mac(stmmac_priv*priv,uint8_t mac[ETH_ALEN]){
 	uint64_t value = priv->physical ? priv->physical : (uintptr_t)priv;
 	mac[0]=0x02;
@@ -85,52 +46,16 @@ static void stmmac_desc_sync_device(stmmac_priv*priv,bool rx){
 				   DMA_BIDIRECTIONAL);
 }
 
-static void stmmac_init_rx_desc(stmmac_priv*priv,unsigned index){
-	stmmac_desc*desc=&priv->rx_desc[index];
-	memzero(desc,sizeof(*desc));
-	if(priv->hw->descriptor_v4){
-		desc->des0 = stmmac_low32(priv->rx_buf[index].hw);
-		desc->des1 = stmmac_high32(priv->rx_buf[index].hw);
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		desc->des3=D4_RDES3_OWN|D4_RDES3_BUF1_VALID|D4_RDES3_IOC;
-	}else{
-		desc->des1=((STMMAC_BUFFER_SIZE-1)&RDES1_SIZE_MASK)|
-			(index==STMMAC_RX_RING_SIZE-1?RDES1_END_RING:0);
-		desc->des2 = stmmac_low32(priv->rx_buf[index].hw);
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		desc->des0=RDES0_OWN;
-	}
+static void stmmac_init_rx_desc(stmmac_priv *priv, unsigned int index)
+{
+	priv->descs->init_rx(&priv->rx_desc[index], priv->rx_buf[index].hw,
+			     index == STMMAC_RX_RING_SIZE - 1);
 }
 
-static void stmmac_init_tx_desc(stmmac_priv*priv,unsigned index){
-	stmmac_desc*desc=&priv->tx_desc[index];
-	memzero(desc,sizeof(*desc));
-	if(priv->hw->descriptor_v4){
-		desc->des0 = stmmac_low32(priv->tx_buf[index].hw);
-		desc->des1 = stmmac_high32(priv->tx_buf[index].hw);
-	}else{
-		desc->des1=index==STMMAC_TX_RING_SIZE-1?TDES1_END_RING:0;
-		desc->des2 = stmmac_low32(priv->tx_buf[index].hw);
-	}
-}
-
-static bool stmmac_rx_owned(stmmac_priv*priv,stmmac_desc*desc){
-	return !!((priv->hw->descriptor_v4?desc->des3:desc->des0)&BIT(31));
-}
-
-static bool stmmac_tx_owned(stmmac_priv*priv,stmmac_desc*desc){
-	return !!((priv->hw->descriptor_v4?desc->des3:desc->des0)&BIT(31));
-}
-
-static size_t stmmac_rx_length(stmmac_priv*priv,stmmac_desc*desc,bool*valid){
-	uint32_t status=priv->hw->descriptor_v4?desc->des3:desc->des0;
-	if(priv->hw->descriptor_v4){
-		*valid=!!(status&D4_RDES3_LAST)&&!(status&D4_RDES3_ERROR);
-		return status&D4_RDES3_LEN_MASK;
-	}
-	*valid=(status&(RDES0_FIRST|RDES0_LAST))==(RDES0_FIRST|RDES0_LAST)&&
-		!(status&RDES0_ERROR);
-	return (status&RDES0_FRAME_LEN_MASK)>>16;
+static void stmmac_init_tx_desc(stmmac_priv *priv, unsigned int index)
+{
+	priv->descs->init_tx(&priv->tx_desc[index], priv->tx_buf[index].hw,
+			     index == STMMAC_TX_RING_SIZE - 1);
 }
 
 static void stmmac_tx_reclaim_locked(stmmac_priv*priv){
@@ -139,8 +64,9 @@ static void stmmac_tx_reclaim_locked(stmmac_priv*priv){
 	stmmac_desc_sync_cpu(priv,false);
 	while(priv->tx_used){
 		stmmac_desc*desc=&priv->tx_desc[priv->tx_tail];
-		if(stmmac_tx_owned(priv,desc))break;
-		if((priv->hw->descriptor_v4?desc->des3:desc->des0)&(priv->hw->descriptor_v4?D4_TDES3_ERROR:TDES0_ERROR)){
+		if (priv->descs->owned(desc))
+			break;
+		if (priv->descs->tx_error(desc)) {
 			flags=spinlock_lock_irqsave(&priv->netdev->lock);
 			priv->netdev->stats.tx_errors++;
 			spinlock_unlock_irqrestore(&priv->netdev->lock,flags);
@@ -157,7 +83,7 @@ static void stmmac_tx_reclaim_locked(stmmac_priv*priv){
 static bool stmmac_rx_ready(stmmac_priv*priv){
 	bool ready;
 	stmmac_desc_sync_cpu(priv,true);
-	ready=!stmmac_rx_owned(priv,&priv->rx_desc[priv->rx_cur]);
+	ready = !priv->descs->owned(&priv->rx_desc[priv->rx_cur]);
 	return ready;
 }
 
@@ -201,7 +127,8 @@ int stmmac_rx_worker(void*arg){
 			stmmac_desc*desc;
 			stmmac_buffer*buffer;
 			size_t length;
-			bool valid;
+			bool valid, context;
+			struct stmmac_rx_status status;
 			unsigned index;
 			flags=spinlock_lock_irqsave(&priv->state_lock);
 			if(!priv->opened){
@@ -211,23 +138,35 @@ int stmmac_rx_worker(void*arg){
 				stmmac_desc_sync_cpu(priv,true);
 				index=priv->rx_cur;
 				desc=&priv->rx_desc[index];
-			if(stmmac_rx_owned(priv,desc)){
-				spinlock_unlock_irqrestore(&priv->state_lock,flags);
-				break;
-			}
+				if (priv->descs->owned(desc)) {
+					spinlock_unlock_irqrestore(
+						&priv->state_lock, flags);
+					break;
+				}
 			buffer=&priv->rx_buf[index];
-			length=stmmac_rx_length(priv,desc,&valid);
+			priv->descs->rx_status(desc, &status);
+			length = status.length;
+			context = !!(status.flags & STMMAC_RX_CONTEXT);
+			valid = !context && (status.flags & STMMAC_RX_LAST) &&
+				!(status.flags & STMMAC_RX_ERROR) &&
+				!priv->rx_discarding &&
+				length >= ETH_HLEN + ETH_FCS_LEN &&
+				length <= priv->descs->rx_buffer_size;
+			if (!context)
+				priv->rx_discarding =
+					!(status.flags & STMMAC_RX_LAST);
 			priv->rx_active=true;
 			spinlock_unlock_irqrestore(&priv->state_lock,flags);
 
 			dma_sync_single_for_cpu(priv->dma_dev, buffer->dma,
 						STMMAC_BUFFER_SIZE,
 						DMA_FROM_DEVICE);
-			/* DWMAC reports the trailing Ethernet FCS in the frame length. */
-			if(length>=4)length-=4;
-				if(valid&&length>=ETH_HLEN&&length<=priv->netdev->mtu+ETH_HLEN)
-					(void)ethernet_receive(priv->netdev,buffer->cpu,length);
-			else{
+			if (valid && length - ETH_FCS_LEN <=
+					     priv->netdev->mtu + ETH_HLEN)
+				(void)ethernet_receive(priv->netdev,
+						       buffer->cpu,
+						       length - ETH_FCS_LEN);
+			else if (!context) {
 				uintn_t stat_flags=spinlock_lock_irqsave(&priv->netdev->lock);
 				priv->netdev->stats.rx_errors++;
 				priv->netdev->stats.rx_dropped++;
@@ -416,6 +355,7 @@ static int stmmac_open(net_device *dev)
 		return EBUSY;
 	}
 	priv->rx_cur = priv->tx_head = priv->tx_tail = priv->tx_used = 0;
+	priv->rx_discarding = false;
 	for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE; i++)
 		stmmac_init_rx_desc(priv, i);
 	for (unsigned int i = 0; i < STMMAC_TX_RING_SIZE; i++)
@@ -490,7 +430,11 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	stmmac_buffer*buffer;
 	uintn_t flags;
 	unsigned index;
-	if(unlikely(!priv||!packet||length<ETH_HLEN||length>(size_t)dev->mtu+ETH_HLEN||length>STMMAC_BUFFER_SIZE))RET(EINVAL);
+	if (unlikely(!priv || !priv->descs || !packet || length < ETH_HLEN ||
+		     length > (size_t)dev->mtu + ETH_HLEN ||
+		     length > STMMAC_BUFFER_SIZE ||
+		     length > priv->descs->tx_max_size))
+		RET(EINVAL);
 	flags=spinlock_lock_irqsave(&priv->state_lock);
 	if(!priv->opened){
 		spinlock_unlock_irqrestore(&priv->state_lock,flags);
@@ -508,21 +452,8 @@ static int stmmac_xmit(net_device*dev,const void*packet,size_t length){
 	memcpy(buffer->cpu,packet,length);
 	dma_sync_single_for_device(priv->dma_dev, buffer->dma, length,
 				   DMA_TO_DEVICE);
-	if(priv->hw->descriptor_v4){
-		desc->des0 = stmmac_low32(buffer->hw);
-		desc->des1 = stmmac_high32(buffer->hw);
-		desc->des2=((uint32_t)length&D4_TDES2_SIZE_MASK)|D4_TDES2_IOC;
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		desc->des3=((uint32_t)length&0x7fffU)|D4_TDES3_FIRST|
-			D4_TDES3_LAST|D4_TDES3_OWN;
-	}else{
-		desc->des1=((uint32_t)length&TDES1_SIZE_MASK)|TDES1_FIRST|
-			TDES1_LAST|TDES1_INTERRUPT|
-			(index==STMMAC_TX_RING_SIZE-1?TDES1_END_RING:0);
-		desc->des2 = stmmac_low32(buffer->hw);
-		__atomic_thread_fence(__ATOMIC_RELEASE);
-		desc->des0=TDES0_OWN;
-	}
+	priv->descs->prepare_tx(desc, buffer->hw, length,
+				index == STMMAC_TX_RING_SIZE - 1);
 	stmmac_desc_sync_device(priv,false);
 	priv->tx_head=(index+1)%STMMAC_TX_RING_SIZE;
 	priv->tx_used++;
