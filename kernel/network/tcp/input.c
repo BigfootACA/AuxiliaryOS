@@ -24,6 +24,31 @@ static bool tcp_rx_room_locked(
 	return chunk->charge<=endpoint->receive_limit-charge;
 }
 
+static bool tcp_rx_prune_locked(tcp_endpoint *endpoint, const tcp_rx_chunk *incoming,
+				size_t length, list_queue *pruned)
+{
+	bool removed = false;
+
+	/* Do not discard queued data if the incoming allocation still cannot fit. */
+	if (endpoint->receive_charge > endpoint->receive_limit ||
+	    incoming->charge > endpoint->receive_limit - endpoint->receive_charge)
+		return false;
+	while (endpoint->out_of_order.tail && !tcp_rx_room_locked(endpoint, incoming, length)) {
+		container_val(chunk, endpoint->out_of_order.tail, tcp_rx_chunk, node);
+
+		list_queue_remove(&endpoint->out_of_order, &chunk->node);
+		endpoint->out_of_order_bytes -= tcp_rx_chunk_length(chunk);
+		endpoint->out_of_order_charge -= chunk->charge;
+		list_queue_push(pruned, &chunk->node);
+		removed = true;
+	}
+	if (removed) {
+		endpoint->duplicate_sack_valid = false;
+		endpoint->duplicate_sack = (tcp_sack_block) { 0 };
+	}
+	return removed;
+}
+
 void tcp_input_account_locked(tcp_endpoint*endpoint,size_t payload){
 	if(endpoint->segments_in<UINT32_MAX)endpoint->segments_in++;
 	if(payload&&endpoint->data_segments_in<UINT32_MAX)
@@ -559,6 +584,7 @@ int tcp_input_endpoint(
 	tcp_tx_segment*retransmit=NULL;
 	list_queue retired=list_queue_initiator;
 	list_queue discarded=list_queue_initiator;
+	list_queue pruned = list_queue_initiator;
 	list*discarded_node;
 	inet_flow flow;
 	uint32_t ack_sequence=0,ack_send_sequence=0,sack_generation=0;
@@ -736,18 +762,23 @@ int tcp_input_endpoint(
 	if(duplicate_ack)
 		retransmit=tcp_duplicate_ack_update_locked(endpoint);
 	if(data_length||has_bit(flags,TH_FIN)){
-		size_t receive_window=tcp_receive_window_bytes_locked(endpoint);
-		size_t sequence_offset=out_of_order?
-			(size_t)(sequence-endpoint->rcv_nxt):0;
-		size_t accepted_length=sequence_offset<receive_window?
-			MIN(data_length,receive_window-sequence_offset):0;
-		bool fin_acceptable=!out_of_order&&has_bit(flags,TH_FIN)&&
-			accepted_length==data_length&&accepted_length<receive_window;
-		bool receive_state=!endpoint->peer_fin&&(
-			endpoint->state==TCP_ESTABLISHED||
-			endpoint->state==TCP_FIN_WAIT1||
-			endpoint->state==TCP_FIN_WAIT2
-		);
+		size_t receive_window, sequence_offset, accepted_length;
+		bool fin_acceptable;
+		bool receive_state = !endpoint->peer_fin &&
+			(endpoint->state == TCP_ESTABLISHED ||
+			endpoint->state == TCP_FIN_WAIT1 ||
+			endpoint->state == TCP_FIN_WAIT2);
+
+		/* Reclaim later data before a zero window can reject its missing prefix. */
+		if (receive_state && !endpoint->read_shutdown && !out_of_order && data_length &&
+		    tcp_rx_prune_locked(endpoint, chunk, data_length, &pruned))
+			send_ack = true;
+		receive_window = tcp_receive_window_bytes_locked(endpoint);
+		sequence_offset = out_of_order ? (size_t)(sequence - endpoint->rcv_nxt) : 0;
+		accepted_length = sequence_offset < receive_window ?
+			MIN(data_length, receive_window - sequence_offset) : 0;
+		fin_acceptable = !out_of_order && has_bit(flags, TH_FIN) &&
+			accepted_length == data_length && accepted_length < receive_window;
 		if(accepted_length&&endpoint->read_shutdown&&(endpoint->released||endpoint->state!=TCP_ESTABLISHED)){
 			send_reset=true;
 			abort_error=ECONNRESET;
@@ -849,6 +880,8 @@ int tcp_input_endpoint(
 	unlock:
 	spinlock_unlock(&endpoint->lock);
 	if(chunk)free(chunk);
+	while ((discarded_node = list_queue_pop(&pruned)))
+		list_queue_push(&discarded, discarded_node);
 	while((discarded_node=list_queue_pop(&discarded))){
 		container_val(discarded_chunk,discarded_node,tcp_rx_chunk,node);
 		tcp_rx_free(discarded_chunk);
