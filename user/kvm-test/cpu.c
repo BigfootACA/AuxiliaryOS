@@ -25,6 +25,7 @@ typedef enum cpu_test_register{
 }cpu_test_register;
 
 extern char kvm_cpu_guest_start[],kvm_cpu_guest_end[],kvm_cpu_guest_ids[],kvm_cpu_guest_mmu[];
+extern char kvm_cpu_guest_modify[],kvm_cpu_guest_modified[],kvm_cpu_guest_patch123[],kvm_cpu_guest_patch45[];
 
 static const uint64_t observed_ids[]={
 	CPU_MIDR,ARM64_SYS_REG(3,0,0,0,6),ARM64_SYS_REG(3,3,0,0,1),ARM64_SYS_REG(3,3,0,0,7),
@@ -105,6 +106,31 @@ static uint64_t endpoint(struct kvm_run*run,bool big_endian){
 	return big_endian?__builtin_bswap64(value):value;
 }
 
+static bool instruction_result(int cpu,struct kvm_run*run,char*code,uint64_t expected){
+	entry(cpu,code);
+	if(!mmio(cpu,run,TEST_MMIO,8,true))return false;
+	check(endpoint(run,false)==expected,"guest executes the currently published instruction");
+	finish_pending(cpu,run);
+	return true;
+}
+
+static void instruction_sync(int cpu,struct kvm_run*run,uint8_t*ram){
+	const uint64_t uncached=UINT64_C(0x30d00800),cached=uncached|(UINT64_C(1)<<12);
+	check(!set_reg(cpu,CPU_SCTLR,uncached),"disable guest I-cache for in-guest code modification");
+	if(!instruction_result(cpu,run,kvm_cpu_guest_modify,99))return;
+	uint8_t*target=ram+(kvm_cpu_guest_modified-kvm_cpu_guest_start);
+	memcpy(target,kvm_cpu_guest_patch123,4);
+	if(!instruction_result(cpu,run,kvm_cpu_guest_modified,123))return;
+	check(!set_reg(cpu,CPU_SCTLR,cached),"enable I-cache after uncached code writes");
+	if(!instruction_result(cpu,run,kvm_cpu_guest_modified,123))return;
+	check(!set_reg(cpu,CPU_SCTLR,uncached),"disable an already used I-cache");
+	memcpy(target,kvm_cpu_guest_patch45,4);
+	if(!instruction_result(cpu,run,kvm_cpu_guest_modified,45))return;
+	check(!set_reg(cpu,CPU_SCTLR,cached),"reenable I-cache after replacing its previous instruction");
+	if(!instruction_result(cpu,run,kvm_cpu_guest_modified,45))return;
+	check(!set_reg(cpu,CPU_SCTLR,uncached),"restore uncached state before S1 regression");
+}
+
 static void translated_access(int vm,int cpu,struct kvm_run*run,uint8_t*ram,bool big_endian){
 	uint64_t*root=(void*)(ram+TEST_PAGE),*middle=(void*)(ram+2*TEST_PAGE);
 	uint64_t*identity=(void*)(ram+3*TEST_PAGE),*device=(void*)(ram+4*TEST_PAGE),*alias=(void*)(ram+5*TEST_PAGE);
@@ -183,7 +209,10 @@ void kvm_cpu_tests(int device){
 		uint64_t features=get_reg(cpu,CPU_ISAR0);
 		if(endian)check(features==baseline,"feature reductions do not leak to another VM");
 		else baseline=features;
-		if(!endian)identity(vm,cpu,run,ram);
+		if(!endian){
+			identity(vm,cpu,run,ram);
+			instruction_sync(cpu,run,ram);
+		}
 		translated_access(vm,cpu,run,ram,!!endian);
 done:
 		if(run!=MAP_FAILED)munmap(run,TEST_PAGE);

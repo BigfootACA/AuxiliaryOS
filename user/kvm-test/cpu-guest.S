@@ -3,6 +3,8 @@
 .section .rodata,"a",@progbits
 .balign 16
 .global kvm_cpu_guest_start,kvm_cpu_guest_end,kvm_cpu_guest_ids,kvm_cpu_guest_mmu
+.global kvm_cpu_guest_modify,kvm_cpu_guest_modified
+.global kvm_cpu_guest_patch99,kvm_cpu_guest_patch123,kvm_cpu_guest_patch45
 kvm_cpu_guest_start:
 kvm_cpu_guest_ids:
 	mrs x10, midr_el1
@@ -94,4 +96,21 @@ kvm_cpu_guest_mmu:
 	mrs x10, par_el1
 	str x10, [x9, #32]
 	b .
+kvm_cpu_guest_modify:
+	adr x11, kvm_cpu_guest_modified
+	adr x12, kvm_cpu_guest_patch99
+	ldr w12, [x12]
+	str w12, [x11]
+	dsb sy
+	isb
+kvm_cpu_guest_modified:
+	mov x10, #17
+	str x10, [x9]
+	b .
+kvm_cpu_guest_patch99:
+	mov x10, #99
+kvm_cpu_guest_patch123:
+	mov x10, #123
+kvm_cpu_guest_patch45:
+	mov x10, #45
 kvm_cpu_guest_end:

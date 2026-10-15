@@ -26,7 +26,7 @@ int arm64_native_vm_replace_memory(arm64_native_vm*vm,virt_memory_view*memory){
 		vm->memory=next_view;
 		vm->revoked=false;
 		for(unsigned id=0;id<ARM64_NATIVE_MAX_VCPUS;id++)if(vm->vcpus[id]){
-			vm->vcpus[id]->cache_ready=false;
+			__atomic_store_n(&vm->vcpus[id]->cache_ready,false,__ATOMIC_RELEASE);
 			native_vcpu_context*context=mm_pinned_data(vm->vcpus[id]->context);
 			context->root=arm64_stage2_root(next);
 			context->vtcr=arm64_stage2_control(next);

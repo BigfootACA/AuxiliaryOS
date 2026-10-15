@@ -22,6 +22,9 @@
 #define NATIVE_PSTATE_ALLOWED (UINT64_C(0xf0000000)|UINT64_C(0x03f03fcf))
 #define NATIVE_INITIAL_SCTLR UINT64_C(0x30d00800)
 #define NATIVE_INITIAL_CPACR (UINT64_C(3)<<20)
+#define NATIVE_SCTLR_M (UINT64_C(1)<<0)
+#define NATIVE_SCTLR_C (UINT64_C(1)<<2)
+#define NATIVE_SCTLR_I (UINT64_C(1)<<12)
 
 typedef enum native_timer_level{
 	NATIVE_LEVEL_VIRTUAL=1U<<0,
@@ -233,6 +236,11 @@ int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*
 	if(state->sys[NATIVE_MPIDR]&~UINT64_C(0xffc1ffffff))return EINVAL;
 	if(!take_cpu(vcpu))return EBUSY;
 	native_vcpu_context*context=mm_pinned_data(vcpu->context);
+	/* Frontends apply trapped SCTLR writes between runs. Seed coherency
+	 * when M/C/I change, including enabling I after uncached code writes. */
+	uint64_t cache_controls=NATIVE_SCTLR_M|NATIVE_SCTLR_C|NATIVE_SCTLR_I;
+	if((context->guest.sys[NATIVE_SCTLR]^state->sys[NATIVE_SCTLR])&cache_controls)
+		__atomic_store_n(&vcpu->cache_ready,false,__ATOMIC_RELEASE);
 	memcpy(&context->guest,state,sizeof(*state));
 	context->guest.sys[NATIVE_MPIDR]|=UINT64_C(1)<<31;
 	__atomic_store_n(&vcpu->stopped,false,__ATOMIC_RELEASE);
@@ -240,24 +248,38 @@ int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*
 	return 0;
 }
 
-static void retire_guest_cache(arm64_native_vm*vm){
+static void retire_range(uintn_t physical,size_t size,bool instructions){
+	void*data=(void*)mm_phys_to_virt(physical);
+	cache_wb_inv_data(data,size);
+	if(instructions)cache_inv_ins(data,size);
+}
+
+static void retire_guest_cache(arm64_native_vm*vm,bool instructions){
 	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
 		virt_memory_slot slot;
 		if(virt_memory_view_slot(vm->memory,id,&slot))continue;
+		uintn_t first=0;
+		size_t length=0;
+		bool code=instructions&&(slot.access&VIRT_MEMORY_EXECUTE);
 		for(size_t offset=0;offset<slot.size;offset+=PAGE_SIZE){
 			uintn_t physical;
-			if(virt_memory_slot_page(&slot,offset,&physical))continue;
-			void*data=(void*)mm_phys_to_virt(physical);
-			cache_wb_inv_data(data,PAGE_SIZE);
-			if(slot.access&VIRT_MEMORY_EXECUTE)cache_inv_ins(data,PAGE_SIZE);
+			int result=virt_memory_slot_page(&slot,offset,&physical);
+			if(length&&(result||physical!=first+length)){
+				retire_range(first,length,code);
+				length=0;
+			}
+			if(result)continue;
+			if(!length)first=physical;
+			length+=PAGE_SIZE;
 		}
+		if(length)retire_range(first,length,code);
 	}
 }
 
 static bool guest_cached(const arm64_native_state*state){
 	/* Without S1 the effective memory type can be noncacheable regardless
 	 * of C. Preserve explicit host/guest retirement at that boundary. */
-	return (state->sys[NATIVE_SCTLR]&5)==5;
+	return (state->sys[NATIVE_SCTLR]&(NATIVE_SCTLR_M|NATIVE_SCTLR_C))==(NATIVE_SCTLR_M|NATIVE_SCTLR_C);
 }
 
 static bool cache_exit(const native_vcpu_context*context){
@@ -316,8 +338,9 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 	/* Cached guest accesses use the same coherent PA as their host backing.
 	 * Seed D/I coherency on the first entry and every memory-root replacement;
 	 * uncached execution and trapped maintenance retain full retirement. */
-	if(!vcpu->cache_ready||!guest_cached(&context->guest))retire_guest_cache(vcpu->vm);
-	vcpu->cache_ready=true;
+	bool instructions=!!(context->guest.sys[NATIVE_SCTLR]&NATIVE_SCTLR_I);
+	if(!__atomic_load_n(&vcpu->cache_ready,__ATOMIC_ACQUIRE)||!guest_cached(&context->guest))retire_guest_cache(vcpu->vm,instructions);
+	__atomic_store_n(&vcpu->cache_ready,true,__ATOMIC_RELEASE);
 	uintn_t flags=irq_save();
 	result=arm64_stage2_check_cpu(vcpu->vm->stage2);
 	bool masked=true,changed=false;
@@ -357,8 +380,15 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 		if(!result)result=restored;
 	}
 	irq_restore(flags);
-	if(!guest_cached(&context->guest))retire_guest_cache(vcpu->vm);
-	else if(cache_exit(context)&&!retire_cache_operand(vcpu->vm,context))retire_guest_cache(vcpu->vm);
+	instructions=!!(context->guest.sys[NATIVE_SCTLR]&NATIVE_SCTLR_I);
+	if(cache_exit(context)){
+		uint64_t esr=context->esr;
+		uint16_t reg=ARM64_CPU_SYSREG((esr>>20)&3,(esr>>14)&7,(esr>>10)&15,(esr>>1)&15,(esr>>17)&7);
+		arm64_guest_cache_kind kind=arm64_guest_cache_classify(reg);
+		if(kind==GUEST_CACHE_INSTRUCTION_VA||kind==GUEST_CACHE_INSTRUCTION_ALL)instructions=true;
+	}
+	if(!guest_cached(&context->guest))retire_guest_cache(vcpu->vm,instructions);
+	else if(cache_exit(context)&&!retire_cache_operand(vcpu->vm,context))retire_guest_cache(vcpu->vm,instructions);
 	if(!result){
 		exit->reason=context->exit;
 		exit->esr=context->esr;
