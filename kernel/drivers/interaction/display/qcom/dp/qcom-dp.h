@@ -207,6 +207,16 @@ typedef struct qcom_dp_region{
 	size_t length;
 }qcom_dp_region;
 
+enum qcom_dp_clock_phase {
+	QCOM_DP_CLOCK_CORE,
+	QCOM_DP_CLOCK_LINK,
+	QCOM_DP_CLOCK_STREAM0,
+	QCOM_DP_CLOCK_STREAM1,
+	QCOM_DP_CLOCK_STREAM2,
+	QCOM_DP_CLOCK_STREAM3,
+	QCOM_DP_CLOCK_PHASE_COUNT,
+};
+
 typedef struct qcom_dp{
 	display_output output;
 	device*dev;
@@ -218,6 +228,9 @@ typedef struct qcom_dp{
 	qcom_dp_region link_regs;
 	qcom_dp_region p0;
 	clk*clocks[DP_MAX_CLOCKS];
+	uint8_t clock_phase[DP_MAX_CLOCKS];
+	uint32_t clock_enabled;
+	uint32_t clock_phases;
 	clk*link_clock;
 	clk*link_iface_clock;
 	clk*pixel_clock;
@@ -241,7 +254,6 @@ typedef struct qcom_dp{
 	unsigned source_lanes;
 	unsigned clock_count;
 	unsigned irq;
-	bool clocks_on;
 	bool phy_initialized;
 	bool phy_powered;
 	bool aux_enabled;
@@ -306,6 +318,10 @@ extern bool qcom_dp_irq(unsigned irq,void*arg);
 extern int qcom_dp_map_resources(qcom_dp*dp);
 extern int qcom_dp_parse_lanes(qcom_dp*dp);
 extern int qcom_dp_get_clocks(qcom_dp*dp);
+/* Returns a clock phase or a negative error for an unsupported name. */
+extern int qcom_dp_clock_phase_for_name(const char *name);
+extern int qcom_dp_enable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase);
+extern void qcom_dp_disable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase);
 extern void qcom_dp_put_clocks(qcom_dp*dp);
 extern void qcom_dp_hardware_init(qcom_dp*dp);
 extern int qcom_dp_mst_probe(qcom_dp *dp);

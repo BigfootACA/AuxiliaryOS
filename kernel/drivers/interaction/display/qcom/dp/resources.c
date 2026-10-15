@@ -125,42 +125,114 @@ int qcom_dp_parse_lanes(qcom_dp*dp){
 	return 0;
 }
 
-int qcom_dp_get_clocks(qcom_dp*dp){
-	int count=of_count_string(&dp->dev->of,"clock-names");
-	unsigned done=0;
-	int r;
-	if(count<0)return count==-FDT_ERR_NOTFOUND?0:EINVAL;
-	if((unsigned)count>ARRAY_SIZE(dp->clocks))return E2BIG;
-	for(int i=0;i<count;i++){
-		const char*name=of_read_string_index(&dp->dev->of,"clock-names",i,NULL);
-		dp->clocks[i]=clk_get_index(dp->dev,(unsigned)i);
-		if(!dp->clocks[i])return errno?:EPROBE_DEFER;
-		dp->clock_count++;
-		if(name&&!strcmp(name,"ctrl_link"))dp->link_clock=dp->clocks[i];
-		else if(name&&!strcmp(name,"ctrl_link_iface"))dp->link_iface_clock=dp->clocks[i];
-		else if(name&&(!strcmp(name,"stream_pixel")||!strcmp(name,"stream_0_pixel")))dp->pixel_clock=dp->clocks[i];
-	}
-	for (; done < dp->clock_count; done++) {
-		clk_hw *hw = dp->clocks[done]->hw;
-
-		r = clk_prepare_enable(dp->clocks[done]);
-		if (r) {
-			dev_error(dp->dev, "DP clock %u (%s) enable failed: %s", done,
-				  hw && hw->name ? hw->name : "unnamed", strerror(r));
-			goto fail;
-		}
-	}
-	dp->clocks_on=true;
-	return 0;
-fail:
-	while(done)clk_disable_unprepare(dp->clocks[--done]);
-	return r;
+int qcom_dp_clock_phase_for_name(const char *name)
+{
+	if (!name)
+		return -EINVAL;
+	if (!strncmp(name, "core_", 5))
+		return QCOM_DP_CLOCK_CORE;
+	if (!strncmp(name, "ctrl_", 5) || !strncmp(name, "link_", 5))
+		return QCOM_DP_CLOCK_LINK;
+	if (!strcmp(name, "stream_pixel") || !strcmp(name, "stream_0_pixel") ||
+	    !strncmp(name, "strm0_", 6))
+		return QCOM_DP_CLOCK_STREAM0;
+	if (!strcmp(name, "stream_1_pixel") || !strncmp(name, "strm1_", 6))
+		return QCOM_DP_CLOCK_STREAM1;
+	if (!strcmp(name, "stream_2_pixel") || !strncmp(name, "strm2_", 6))
+		return QCOM_DP_CLOCK_STREAM2;
+	if (!strcmp(name, "stream_3_pixel") || !strncmp(name, "strm3_", 6))
+		return QCOM_DP_CLOCK_STREAM3;
+	return -EINVAL;
 }
 
-void qcom_dp_put_clocks(qcom_dp*dp){
-	if(dp->clocks_on)for(unsigned i=dp->clock_count;i;i--)
-		clk_disable_unprepare(dp->clocks[i-1U]);
-	dp->clocks_on=false;
+void qcom_dp_disable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase)
+{
+	if (!dp || (unsigned int)phase >= QCOM_DP_CLOCK_PHASE_COUNT)
+		return;
+	for (unsigned int i = dp->clock_count; i > 0; i--) {
+		unsigned int index = i - 1;
+
+		if (dp->clock_phase[index] != phase || !(dp->clock_enabled & BIT(index)))
+			continue;
+		clk_disable_unprepare(dp->clocks[index]);
+		dp->clock_enabled &= ~BIT(index);
+	}
+	dp->clock_phases &= ~BIT(phase);
+}
+
+int qcom_dp_enable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase)
+{
+	uint32_t previous;
+	int r;
+
+	if (!dp || (unsigned int)phase >= QCOM_DP_CLOCK_PHASE_COUNT)
+		return EINVAL;
+	if (dp->clock_phases & BIT(phase))
+		return 0;
+	if (phase != QCOM_DP_CLOCK_CORE &&
+	    (!dp->phy_powered || !(dp->clock_phases & BIT(QCOM_DP_CLOCK_CORE))))
+		return EAGAIN;
+	if (phase >= QCOM_DP_CLOCK_STREAM0 &&
+	    (!dp->trained || !(dp->clock_phases & BIT(QCOM_DP_CLOCK_LINK))))
+		return EAGAIN;
+	previous = dp->clock_enabled;
+	for (unsigned int i = 0; i < dp->clock_count; i++) {
+		clk_hw *hw;
+
+		if (dp->clock_phase[i] != phase || (dp->clock_enabled & BIT(i)))
+			continue;
+		hw = dp->clocks[i]->hw;
+		r = clk_prepare_enable(dp->clocks[i]);
+		if (r) {
+			dev_error(dp->dev, "DP clock %u (%s) enable failed: %s", i,
+				  hw && hw->name ? hw->name : "unnamed", strerror(r));
+			for (unsigned int j = i; j > 0; j--)
+				if ((dp->clock_enabled & BIT(j - 1)) && !(previous & BIT(j - 1))) {
+					clk_disable_unprepare(dp->clocks[j - 1]);
+					dp->clock_enabled &= ~BIT(j - 1);
+				}
+			return r;
+		}
+		dp->clock_enabled |= BIT(i);
+	}
+	dp->clock_phases |= BIT(phase);
+	return 0;
+}
+
+int qcom_dp_get_clocks(qcom_dp *dp)
+{
+	int count = of_count_string(&dp->dev->of, "clock-names");
+
+	if (count < 0 && count != -FDT_ERR_NOTFOUND)
+		return EINVAL;
+	if (count > (int)ARRAY_SIZE(dp->clocks))
+		return E2BIG;
+	for (int i = 0; i < count; i++) {
+		const char *name = of_read_string_index(&dp->dev->of, "clock-names", i, NULL);
+		int phase = qcom_dp_clock_phase_for_name(name);
+
+		if (phase < 0)
+			return -phase;
+		dp->clocks[i] = clk_get_index(dp->dev, (unsigned int)i);
+		if (!dp->clocks[i])
+			return errno ? errno : EPROBE_DEFER;
+		dp->clock_phase[i] = phase;
+		dp->clock_count++;
+		if (!strcmp(name, "ctrl_link") || !strcmp(name, "link_clk_src"))
+			dp->link_clock = dp->clocks[i];
+		else if (!strcmp(name, "ctrl_link_iface") || !strcmp(name, "link_iface_clk"))
+			dp->link_iface_clock = dp->clocks[i];
+		else if (!strcmp(name, "stream_pixel") || !strcmp(name, "stream_0_pixel") ||
+			 !strcmp(name, "strm0_pixel_clk"))
+			dp->pixel_clock = dp->clocks[i];
+	}
+	return qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_CORE);
+}
+
+void qcom_dp_put_clocks(qcom_dp *dp)
+{
+	for (unsigned int phase = QCOM_DP_CLOCK_PHASE_COUNT; phase > 0; phase--)
+		qcom_dp_disable_clocks(dp, phase - 1);
 	for(unsigned i=0;i<dp->clock_count;i++){
 		clk_put(dp->clocks[i]);
 		dp->clocks[i]=NULL;

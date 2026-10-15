@@ -90,6 +90,9 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	pixel_rate=(uint64_t)mode->clock_khz*1000U;
 	if(dp->variant->wide_bus)pixel_rate/=2U;
 	if(dp->pixel_clock&&(r=clk_set_rate(dp->pixel_clock,pixel_rate))!=0)return r;
+	r = qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_STREAM0);
+	if (r)
+		return r;
 	if((r=qcom_dp_program_stream(dp,mode))!=0)return r;
 	qcom_dp_link_write(dp,REG_DP_STATE_CTRL,DP_STATE_SEND_VIDEO);
 	r = qcom_dp_mst_activate(dp);

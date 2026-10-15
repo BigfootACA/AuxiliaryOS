@@ -227,6 +227,10 @@ static void dp_mainlink_enable(qcom_dp*dp){
 void qcom_dp_mainlink_disable(qcom_dp*dp){
 	qcom_dp_link_write(dp,REG_DP_MAINLINK_CTRL,qcom_dp_link_read(dp,REG_DP_MAINLINK_CTRL)&~DP_MAINLINK_ENABLE);
 	qcom_dp_mst_stream_config(dp, false);
+	qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_STREAM0);
+	qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_LINK);
+	dp->trained = false;
+	dp->sink.configured = false;
 }
 
 static int dp_sink_link_config(qcom_dp*dp){
@@ -268,7 +272,6 @@ void qcom_dp_source_link_config(qcom_dp*dp){
 	if(dp->variant->wide_bus)intf|=DP_INTF_CONFIG_DATABUS_WIDEN;
 	else intf&=~DP_INTF_CONFIG_DATABUS_WIDEN;
 	qcom_dp_region_write(&dp->p0,MMSS_DP_INTF_CONFIG,intf);
-	qcom_dp_mst_stream_config(dp, true);
 }
 
 int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
@@ -282,16 +285,21 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 	int r;
 	dp->selected_rate_khz=rate_khz;
 	dp->selected_lanes=lanes;
+	qcom_dp_mainlink_disable(dp);
 	if (dp->phy_powered) {
 		r = phy_power_off_checked(dp->dp_phy);
 		if (r)
 			return r;
 		dp->phy_powered = false;
 	}
-	if((r=dp_set_controller_clocks(dp,rate_khz))!=0)return r;
 	if((r=phy_configure(dp->dp_phy,&options))!=0)return r;
 	if((r=phy_power_on(dp->dp_phy))!=0)return r;
 	dp->phy_powered=true;
+	r = dp_set_controller_clocks(dp, rate_khz);
+	if (!r)
+		r = qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_LINK);
+	if (r)
+		goto fail;
 	dp_mainlink_enable(dp);
 	qcom_dp_source_link_config(dp);
 	if((r=dp_sink_link_config(dp))!=0||(r=dp_train_link(dp))!=0)goto fail;

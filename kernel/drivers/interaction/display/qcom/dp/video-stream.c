@@ -129,6 +129,7 @@ int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode){
 			return r;
 	}
 	qcom_dp_source_link_config(dp);
+	qcom_dp_mst_stream_config(dp, true);
 	qcom_dp_link_write(dp,REG_DP_TOTAL_HOR_VER,total);
 	qcom_dp_link_write(dp,REG_DP_START_HOR_VER_FROM_SYNC,start);
 	qcom_dp_link_write(dp,REG_DP_HSYNC_VSYNC_WIDTH_POLARITY,width);

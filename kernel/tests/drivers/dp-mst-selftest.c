@@ -301,7 +301,11 @@ static void source_checks(void)
 	uint32_t p0[DP_P0_MIN_SIZE / 4] = { 0 };
 	const qcom_dp_variant variant = { .wide_bus = true };
 	uint32_t low, high, governor;
-	display_timing mode = { .clock_khz = 148500 };
+	display_timing mode = {
+		.clock_khz = 148500,
+		.hdisplay = 1920, .hsync_start = 2008, .hsync_end = 2052, .htotal = 2200,
+		.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125,
+	};
 
 	check(!qcom_dp_mst_values(148500, 540000, 4, 532, 1, 14,
 				  &low, &high, &governor) &&
@@ -350,8 +354,8 @@ static void source_checks(void)
 		};
 		p0[MMSS_DP_TIMING_ENGINE_EN / 4] = BIT(0);
 		p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] = 0xa5;
-		qcom_dp_source_link_config(dp);
-		qcom_dp_source_link_config(dp);
+		check(!qcom_dp_program_stream(dp, &mode) && !qcom_dp_program_stream(dp, &mode),
+		      "configure the MST pixel context when programming the video stream");
 		check(p0[MMSS_DP_TIMING_ENGINE_EN / 4] == (BIT(0) | DP_TIMING_ENGINE_MST) &&
 		      p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] == 1 && dp->mst_stream_configured,
 		      "enable the selected MST stream timing and asynchronous FIFO");
@@ -374,6 +378,157 @@ static void source_checks(void)
 	}
 	free(registers);
 	free(dp);
+}
+
+struct phase_fixture;
+
+struct phase_clock {
+	clk_hw hw;
+	clk lease;
+	struct phase_fixture *fixture;
+	uint64_t rate;
+	unsigned int index;
+	unsigned int attempts;
+	bool fail;
+	bool on;
+};
+
+struct phase_fixture {
+	qcom_dp dp;
+	device dev;
+	struct phase_clock clocks[6];
+	uint32_t link[4];
+	unsigned int disable_order[16];
+	unsigned int disabled;
+	bool source_live;
+};
+
+static int phase_enable(clk_hw *hw)
+{
+	struct phase_clock *clock = hw->private;
+	struct phase_fixture *fixture = clock->fixture;
+
+	clock->attempts++;
+	if (clock->index >= 2 && !fixture->source_live)
+		return EBUSY;
+	if (clock->index == 4 && !clock->rate)
+		return EINVAL;
+	if (clock->fail)
+		return EIO;
+	clock->on = true;
+	return 0;
+}
+
+static void phase_disable(clk_hw *hw)
+{
+	struct phase_clock *clock = hw->private;
+	struct phase_fixture *fixture = clock->fixture;
+
+	clock->on = false;
+	if (fixture->disabled < ARRAY_SIZE(fixture->disable_order))
+		fixture->disable_order[fixture->disabled++] = clock->index;
+}
+
+static int phase_set_rate(clk_hw *hw, uint64_t rate, uint64_t parent_rate)
+{
+	struct phase_clock *clock = hw->private;
+
+	(void)parent_rate;
+	if (!clock->fixture->source_live)
+		return EBUSY;
+	clock->rate = rate;
+	return 0;
+}
+
+static const clk_ops phase_ops = {
+	.enable = phase_enable,
+	.disable = phase_disable,
+	.set_rate = phase_set_rate,
+};
+
+static void clock_phase_tests(void)
+{
+	static const char * const names[] = {
+		"core_iface", "core_aux", "ctrl_link", "ctrl_link_iface",
+		"stream_pixel", "stream_1_pixel",
+	};
+	struct phase_fixture *fixture = zalloc(sizeof(*fixture));
+	qcom_dp *dp;
+	clk borrowed;
+	unsigned int attempts;
+
+	check(fixture != NULL, "allocate the DP source clock lifecycle fixture");
+	if (!fixture)
+		return;
+	dp = &fixture->dp;
+	fixture->dev.id = "dp-phase-fixture";
+	dp->dev = &fixture->dev;
+	dp->link_regs = (qcom_dp_region) {
+		.base = (uint8_t *)fixture->link, .length = sizeof(fixture->link),
+	};
+	dp->clock_count = ARRAY_SIZE(names);
+	for (unsigned int i = 0; i < ARRAY_SIZE(names); i++) {
+		struct phase_clock *clock = &fixture->clocks[i];
+
+		clock->fixture = fixture;
+		clock->index = i;
+		clock->hw = (clk_hw) { .name = names[i], .ops = &phase_ops,
+			.private = clock };
+		clock->lease = (clk) { .hw = &clock->hw };
+		dp->clocks[i] = &clock->lease;
+		dp->clock_phase[i] = qcom_dp_clock_phase_for_name(names[i]);
+	}
+	borrowed = (clk) { .hw = &fixture->clocks[0].hw };
+	check(!clk_prepare_enable(&borrowed) &&
+	      !qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_CORE) &&
+	      dp->clock_enabled == 3 && !fixture->clocks[2].attempts &&
+	      !fixture->clocks[4].attempts && !fixture->clocks[5].attempts,
+	      "power AUX core access while PHY-derived and unused stream clocks stay off");
+	check(qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_LINK) == EAGAIN &&
+	      !fixture->clocks[2].attempts,
+	      "reject link gates before their PHY clock source is powered");
+	fixture->source_live = true;
+	dp->phy_powered = true;
+	fixture->clocks[3].fail = true;
+	check(qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_LINK) == EIO &&
+	      dp->clock_enabled == 3 && !fixture->clocks[2].on &&
+	      !fixture->clocks[2].lease.enable_count &&
+	      !fixture->clocks[2].lease.prepare_count && fixture->clocks[0].on,
+	      "unwind a partial link enable without consuming core ownership");
+	fixture->clocks[3].fail = false;
+	check(!qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_LINK),
+	      "retry link gates after restoring the PHY source");
+	attempts = fixture->clocks[2].attempts;
+	check(!qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_LINK) &&
+	      fixture->clocks[2].attempts == attempts &&
+	      qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_STREAM0) == EAGAIN,
+	      "keep phase enable idempotent and wait for training before pixel admission");
+	dp->trained = true;
+	check(!clk_set_rate(dp->clocks[4], 74250000) &&
+	      !qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_STREAM0) &&
+	      fixture->clocks[4].on && !fixture->clocks[5].attempts,
+	      "enable only the active pixel stream after its mode rate is set");
+	fixture->disabled = 0;
+	qcom_dp_mainlink_disable(dp);
+	check(fixture->disabled == 3 && fixture->disable_order[0] == 4 &&
+	      fixture->disable_order[1] == 3 && fixture->disable_order[2] == 2 &&
+	      dp->clock_enabled == 3 && !dp->trained,
+	      "stop pixel and link gates before PHY teardown while AUX remains powered");
+	qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_CORE);
+	fixture->clocks[1].fail = true;
+	check(qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_CORE) == EIO &&
+	      !dp->clock_enabled && fixture->clocks[0].hw.enable_count == 1 &&
+	      borrowed.enable_count == 1,
+	      "preserve another consumer clock lease across partial core rollback");
+	fixture->clocks[1].fail = false;
+	qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_CORE);
+	clk_disable_unprepare(&borrowed);
+	check(!fixture->clocks[0].on && !fixture->clocks[0].hw.enable_count &&
+	      qcom_dp_clock_phase_for_name("link_clk_src") == QCOM_DP_CLOCK_LINK &&
+	      qcom_dp_clock_phase_for_name("strm0_pixel_clk") == QCOM_DP_CLOCK_STREAM0 &&
+	      qcom_dp_clock_phase_for_name("strm1_pixel_clk") == QCOM_DP_CLOCK_STREAM1,
+	      "retire exact clock leases and accept downstream clock group names");
+	free(fixture);
 }
 
 static int graph_endpoint(fdt tree, const char *path, unsigned int id,
@@ -510,6 +665,7 @@ static int mst_selftest(void)
 
 	passed = failed = 0;
 	graph_tests();
+	clock_phase_tests();
 	codec_checks();
 	source_checks();
 	if (!fixture)
