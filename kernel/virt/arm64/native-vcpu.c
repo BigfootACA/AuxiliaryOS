@@ -25,6 +25,7 @@
 #define NATIVE_SCTLR_M (UINT64_C(1)<<0)
 #define NATIVE_SCTLR_C (UINT64_C(1)<<2)
 #define NATIVE_SCTLR_I (UINT64_C(1)<<12)
+#define NATIVE_ICACHE_FULL_THRESHOLD (1U<<20)
 
 typedef enum native_timer_level{
 	NATIVE_LEVEL_VIRTUAL=1U<<0,
@@ -254,13 +255,25 @@ static void retire_range(uintn_t physical,size_t size,bool instructions){
 	if(instructions)cache_inv_ins(data,size);
 }
 
+static bool large_instruction_range(virt_memory_view*memory){
+	size_t executable=0;
+	for(unsigned id=0;id<virt_memory_view_slot_count(memory);id++){
+		virt_memory_slot slot;
+		if(virt_memory_view_slot(memory,id,&slot)||!(slot.access&VIRT_MEMORY_EXECUTE))continue;
+		if(slot.size>=NATIVE_ICACHE_FULL_THRESHOLD-executable)return true;
+		executable+=slot.size;
+	}
+	return false;
+}
+
 static void retire_guest_cache(arm64_native_vm*vm,bool instructions){
+	bool whole=instructions&&large_instruction_range(vm->memory);
 	for(unsigned id=0;id<virt_memory_view_slot_count(vm->memory);id++){
 		virt_memory_slot slot;
 		if(virt_memory_view_slot(vm->memory,id,&slot))continue;
 		uintn_t first=0;
 		size_t length=0;
-		bool code=instructions&&(slot.access&VIRT_MEMORY_EXECUTE);
+		bool code=instructions&&!whole&&(slot.access&VIRT_MEMORY_EXECUTE);
 		for(size_t offset=0;offset<slot.size;offset+=PAGE_SIZE){
 			uintn_t physical;
 			int result=virt_memory_slot_page(&slot,offset,&physical);
@@ -274,6 +287,10 @@ static void retire_guest_cache(arm64_native_vm*vm,bool instructions){
 		}
 		if(length)retire_range(first,length,code);
 	}
+	/* Every owned range has already been cleaned/invalidated to PoC. For
+	 * large executable mappings, invalidate once across the shareable domain
+	 * instead of repeating data-to-PoU and per-line instruction operations. */
+	if(whole)__asm__ volatile("dsb ish; ic ialluis; dsb ish; isb":::"memory");
 }
 
 static bool guest_cached(const arm64_native_state*state){

@@ -48,7 +48,7 @@ run_case(){
 	local pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp"
 	local debugger="$LOGDIR/$name.gdb"
 	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
-	commandline+=',virt-user-memory,virt-cpu,virt-identity kernel_only_test'
+	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache kernel_only_test'
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	if ! "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1;then
@@ -103,6 +103,8 @@ run_case(){
 	if [ "$virtualization" = on ];then
 		grep -aEq 'EL2 private space self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'ARM64 native vCPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'ARM64 native cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'native cache execution CPUs: BSP0 AP[1-9][0-9]*' "$log"
 		grep -aEq 'virt core self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'virt user memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'virt identity memory self test done: [1-9][0-9]* passed, 0 failed' "$log"

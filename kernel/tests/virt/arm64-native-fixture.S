@@ -125,4 +125,14 @@ native_fixture_counter:
 	b native_fixture_counter
 native_fixture_end:
 
+.balign 16
+.global native_cache_probe_start,native_cache_probe_end,native_cache_patch
+native_cache_probe_start:
+	mov x19, #17
+	hvc #HYP_HVC_IMM
+	b .
+native_cache_probe_end:
+native_cache_patch:
+	mov x19, #29
+
 .section .note.GNU-stack,"",@progbits
