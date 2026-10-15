@@ -242,7 +242,6 @@ typedef struct qcom_dsi{
 	void*tx_buffer;
 	dma_addr_t tx_dma;
 	spinlock irq_lock;
-	mutex transfer_lock;
 	completion transfer_done;
 	display_timing timing;
 	display_timing downstream_mode;
@@ -289,6 +288,10 @@ typedef struct qcom_dsi{
 	bool cphy;
 	bool bonded;
 	bool bond_master;
+	bool sync_dual;
+	bool retiring;
+	bool dma_dirty;
+	bool panel_cleanup_pending;
 	bool attached;
 	bool transfer_active;
 	bool powered;
@@ -355,6 +358,11 @@ extern int dsi_power_on(qcom_dsi*d,const display_timing*mode);
 extern int dsi_power_on_pair(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode);
 extern int dsi_power_off(qcom_dsi *d);
 extern int dsi_power_off_pair(qcom_dsi *d, qcom_dsi *peer);
+/* Panel callbacks and output deinit run outside the link mutex. */
+extern int dsi_power_off_pair_locked(qcom_dsi *d, qcom_dsi *peer);
+extern int dsi_quiesce_commands(qcom_dsi *d);
+extern int dsi_link_lock(void);
+extern void dsi_link_unlock(void);
 extern int dsi_set_link_parents(qcom_dsi *d);
 extern int dsi_restore_link_parents(qcom_dsi *d);
 extern void dsi_soft_reset(qcom_dsi*d);

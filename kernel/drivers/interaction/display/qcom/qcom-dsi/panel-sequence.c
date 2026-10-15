@@ -115,7 +115,16 @@ static int dsi_downstream_send_commands(qcom_dsi *d, const char *property,
 			r = dsi_downstream_reset(d);
 			if (r)
 				return r;
-			dsi_reprogram_controller(d);
+			r = dsi_link_lock();
+			if (r)
+				return r;
+			if (d->dma_dirty)
+				r = EBUSY;
+			else
+				dsi_reprogram_controller(d);
+			dsi_link_unlock();
+			if (r)
+				return r;
 			offset = 0;
 			continue;
 		}
@@ -222,7 +231,9 @@ int dsi_downstream_panel_unprepare(qcom_dsi*d){
 	if(d->panel_mode_gpio&&(r=gpiod_direction_output(d->panel_mode_gpio,false))!=0&&!first)first=r;
 	r=pinctrl_select_state_from_node(d->dev,&d->downstream_display,"panel_suspend");
 	if(r&&r!=ENOENT&&!first)first=r;
-	d->downstream_panel_prepared=false;
-	d->downstream_panel_enabled=false;
+	if (!first) {
+		d->downstream_panel_prepared = false;
+		d->downstream_panel_enabled = false;
+	}
 	return first;
 }

@@ -12,74 +12,121 @@
 #include<kernel/core/of.h>
 #include<kernel/soc/dma.h>
 
-static int dsi_unregister_components(qcom_dsi*d){
-	bool restore_irq=false;
+static int dsi_unregister_locked(qcom_dsi *d)
+{
 	int r;
-	if(unlikely(!d))return EINVAL;
-	if((r=dsi_bond_remove_check(d))!=0)return r;
-	if(d->output_initialized){
-		if(d->irq_enabled){
-			irq_disable(d->irq);
-			d->irq_enabled=false;
-			restore_irq=true;
-		}
-		if((r=display_output_deinit(&d->output))!=0){
-			if(restore_irq){
-				irq_enable(d->irq);
-				d->irq_enabled=true;
-			}
-			return r;
-		}
-		d->output_initialized=false;
-	}
+
+	d->retiring = true;
+	r = dsi_power_off_pair_locked(d, dsi_bond_peer_get(d));
+	if (r)
+		return r;
 	dsi_bond_disconnect(d);
-	if(d->dpu_bound){
-		if((r=qcom_dpu_unbind_output(d->dpu,d->dev,&d->encoder))!=0)return r;
-		d->dpu_bound=false;
+	if (d->dpu_bound) {
+		r = qcom_dpu_unbind_output(d->dpu, d->dev, &d->encoder);
+		if (r)
+			return r;
+		d->dpu_bound = false;
 	}
-	if(d->connector_registered){
-		if((r=display_connector_unregister(&d->connector))!=0)return r;
-		d->connector_registered=false;
+	if (d->connector_registered) {
+		r = display_connector_unregister(&d->connector);
+		if (r)
+			return r;
+		d->connector_registered = false;
 	}
-	if(d->bridge_registered){
-		if((r=display_bridge_unregister(&d->bridge))!=0)return r;
-		d->bridge_registered=false;
-		d->host.bridge=NULL;
+	if (d->bridge_registered) {
+		r = display_bridge_unregister(&d->bridge);
+		if (r)
+			return r;
+		d->bridge_registered = false;
+		d->host.bridge = NULL;
 	}
-	if(d->encoder_registered){
-		if((r=display_encoder_unregister(&d->encoder))!=0)return r;
-		d->encoder_registered=false;
+	if (d->encoder_registered) {
+		r = display_encoder_unregister(&d->encoder);
+		if (r)
+			return r;
+		d->encoder_registered = false;
 	}
-	if(d->host_registered){
-		if((r=display_mipi_dsi_host_unregister(&d->host))!=0)return r;
-		d->host_registered=false;
+	if (d->host_registered) {
+		r = display_mipi_dsi_host_unregister(&d->host);
+		if (r)
+			return r;
+		d->host_registered = false;
 	}
-	if(d->irq_enabled){
+	if (d->irq_enabled) {
 		irq_disable(d->irq);
-		d->irq_enabled=false;
+		d->irq_enabled = false;
 	}
-	if(d->irq_registered){
-		if((r=irq_unregister_handler(d->irq,dsi_irq_handler,d))!=0)return r;
-		d->irq_registered=false;
+	if (d->irq_registered) {
+		r = irq_unregister_handler(d->irq, dsi_irq_handler, d);
+		if (r)
+			return r;
+		d->irq_registered = false;
 	}
 	return 0;
 }
 
-static int qcom_dsi_probe(device*dev){
-	qcom_dsi*d;
-	device_mem*resource;
+static int dsi_unregister_components(qcom_dsi *d)
+{
+	bool restore_irq = false;
+	int r;
+
+	if (unlikely(!d))
+		return EINVAL;
+	r = dsi_bond_remove_check(d);
+	if (r)
+		return r;
+	if (d->output_initialized) {
+		if (d->irq_enabled) {
+			irq_disable(d->irq);
+			d->irq_enabled = false;
+			restore_irq = true;
+		}
+		r = display_output_deinit(&d->output);
+		if (r) {
+			if (restore_irq) {
+				irq_enable(d->irq);
+				d->irq_enabled = true;
+			}
+			return r;
+		}
+		r = dsi_link_lock();
+		if (r)
+			return r;
+		d->output_initialized = false;
+		dsi_link_unlock();
+	}
+	if (d->panel_cleanup_pending) {
+		qcom_dsi_bridge_ops.atomic_post_disable(&d->bridge);
+		if (d->panel_cleanup_pending)
+			return EBUSY;
+	}
+	/* Output deinit may invoke panel transfers and must precede this lock. */
+	r = dsi_link_lock();
+	if (r)
+		return r;
+	r = dsi_unregister_locked(d);
+	dsi_link_unlock();
+	return r;
+}
+
+static int qcom_dsi_probe(device *dev)
+{
+	qcom_dsi *d;
+	device_mem *resource;
 	of_node peer_node;
 	irq_type type;
 	unsigned irq;
 	int cleanup;
 	int r;
-	if(
-		unlikely(
-			!dev||!(d=dev->data)||!dev->of.match||!(d->variant=dev->of.match->data)||(void*)d!=dev->data||
-			!(resource=dev->res)||resource->length>SIZE_MAX||resource->length<DSI_VERSION+DSI_6G_REG_SHIFT+sizeof(uint32_t)
-		)
-	)return ENODEV;
-	d->dev=dev;
+	if (!dev || !dev->data || !dev->of.match || !dev->of.match->data || !dev->res)
+		return ENODEV;
+	d = dev->data;
+	d->variant = dev->of.match->data;
+	resource = dev->res;
+	if (resource->length > SIZE_MAX ||
+	    resource->length < DSI_VERSION + DSI_6G_REG_SHIFT + sizeof(uint32_t))
+		return ENODEV;
+	d->dev = dev;
 	if((r=dma_set_mask_and_coherent(dev,UINT32_MAX))!=0)return r;
 	d->raw_base=(uint8_t*)(uintptr_t)resource->base;
 	d->raw_length=(size_t)resource->length;
@@ -90,10 +137,11 @@ static int qcom_dsi_probe(device*dev){
 	d->channel=0;
 	d->bonded=dsi_property_present(&dev->of,"qcom,dual-dsi-mode");
 	d->bond_master=dsi_property_present(&dev->of,"qcom,master-dsi");
-	if(d->bond_master&&!d->bonded)return EINVAL;
+	d->sync_dual = dsi_property_present(&dev->of, "qcom,sync-dual-dsi");
+	if ((d->bond_master || d->sync_dual) && !d->bonded)
+		return EINVAL;
 	if(d->variant->downstream&&(r=dsi_downstream_resolve(d))!=0)return r;
 	spinlock_init(&d->irq_lock);
-	mutex_init(&d->transfer_lock,"qcom-dsi-transfer");
 	completion_init(&d->transfer_done,"qcom-dsi-command");
 	if(!d->bonded||d->bond_master){
 		d->mdss=qcom_mdss_from_child(dev);

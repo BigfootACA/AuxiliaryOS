@@ -407,8 +407,14 @@ static int dsi_enable_controller(qcom_dsi *d, const display_timing *mode)
 
 static int dsi_stop_controller(qcom_dsi *d)
 {
+	int r;
+
 	if (d->powered) {
 		dsi_write(d, DSI_CTRL, 0);
+		d->streaming = false;
+		r = dsi_quiesce_commands(d);
+		if (r)
+			return r;
 		dsi_write(d, DSI_CLK_CTRL, 0);
 		d->powered = d->streaming = false;
 	}
@@ -438,7 +444,7 @@ static int dsi_release_power(qcom_dsi *d)
 	return dsi_disable_supplies(d);
 }
 
-int dsi_power_off(qcom_dsi *d)
+static int dsi_power_off_locked(qcom_dsi *d)
 {
 	int r;
 
@@ -448,15 +454,15 @@ int dsi_power_off(qcom_dsi *d)
 	return r ? r : dsi_release_power(d);
 }
 
-int dsi_power_on(qcom_dsi *d, const display_timing *mode)
+static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 {
 	int r, cleanup;
 
 	if (!d || !mode)
 		return EINVAL;
 	if (d->powered)
-		return 0;
-	r = dsi_power_off(d);
+		return d->dma_dirty ? EBUSY : 0;
+	r = dsi_power_off_locked(d);
 	if (r)
 		return r;
 	r = dsi_prepare_phy(d, NULL, mode, QCOM_DSI_PHY_STANDALONE);
@@ -466,17 +472,17 @@ int dsi_power_on(qcom_dsi *d, const display_timing *mode)
 		r = dsi_enable_controller(d, mode);
 	if (!r)
 		return 0;
-	cleanup = dsi_power_off(d);
+	cleanup = dsi_power_off_locked(d);
 	return cleanup ? cleanup : r;
 }
 
-int dsi_power_off_pair(qcom_dsi *d, qcom_dsi *peer)
+int dsi_power_off_pair_locked(qcom_dsi *d, qcom_dsi *peer)
 {
 	qcom_dsi *source, *sink;
 	int r;
 
 	if (!peer)
-		return dsi_power_off(d);
+		return dsi_power_off_locked(d);
 	if (!d || !d->dev || !peer->dev || !d->dev->res || !peer->dev->res || d == peer)
 		return EINVAL;
 	source = d->dev->res->real < peer->dev->res->real ? d : peer;
@@ -491,7 +497,7 @@ int dsi_power_off_pair(qcom_dsi *d, qcom_dsi *peer)
 	return r ? r : dsi_release_power(sink);
 }
 
-int dsi_power_on_pair(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode)
+static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode)
 {
 	qcom_dsi *source, *sink;
 	int r, cleanup;
@@ -500,10 +506,10 @@ int dsi_power_on_pair(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode)
 	    !d->dev->res || !peer->dev->res || d == peer)
 		return EINVAL;
 	if (d->powered && peer->powered)
-		return 0;
+		return d->dma_dirty || peer->dma_dirty ? EBUSY : 0;
 	source = d->dev->res->real < peer->dev->res->real ? d : peer;
 	sink = source == d ? peer : d;
-	r = dsi_power_off_pair(d, peer);
+	r = dsi_power_off_pair_locked(d, peer);
 	if (r)
 		return r;
 	r = dsi_prepare_phy(source, sink, mode, QCOM_DSI_PHY_MASTER);
@@ -519,6 +525,45 @@ int dsi_power_on_pair(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode)
 		r = dsi_enable_controller(sink, mode);
 	if (!r)
 		return 0;
-	cleanup = dsi_power_off_pair(d, peer);
+	cleanup = dsi_power_off_pair_locked(d, peer);
 	return cleanup ? cleanup : r;
+}
+
+int dsi_power_on(qcom_dsi *d, const display_timing *mode)
+{
+	int r = dsi_link_lock();
+
+	if (r)
+		return r;
+	r = d && d->retiring ? ENODEV : dsi_power_on_locked(d, mode);
+	dsi_link_unlock();
+	return r;
+}
+
+int dsi_power_on_pair(qcom_dsi *d, qcom_dsi *peer, const display_timing *mode)
+{
+	int r = dsi_link_lock();
+
+	if (r)
+		return r;
+	r = (d && d->retiring) || (peer && peer->retiring) ?
+		ENODEV : dsi_power_on_pair_locked(d, peer, mode);
+	dsi_link_unlock();
+	return r;
+}
+
+int dsi_power_off_pair(qcom_dsi *d, qcom_dsi *peer)
+{
+	int r = dsi_link_lock();
+
+	if (r)
+		return r;
+	r = dsi_power_off_pair_locked(d, peer);
+	dsi_link_unlock();
+	return r;
+}
+
+int dsi_power_off(qcom_dsi *d)
+{
+	return dsi_power_off_pair(d, NULL);
 }

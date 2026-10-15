@@ -87,3 +87,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-events-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-transfers-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/mipi-dsi-errors-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-link-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-sync-selftest.c.o

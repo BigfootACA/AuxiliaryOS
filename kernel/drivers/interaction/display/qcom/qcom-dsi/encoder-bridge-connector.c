@@ -90,58 +90,98 @@ fail_power:
 
 static int dsi_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	qcom_dsi*d=bridge?bridge->private:NULL;
-	qcom_dsi*peer=dsi_bond_peer_get(d);
+	qcom_dsi *peer = dsi_bond_peer_get(d);
 	uint32_t saved_ctrl;
-	uint32_t saved_peer_ctrl=0;
+	uint32_t saved_peer_ctrl = 0;
 	uint32_t value;
 	int r;
 	(void)mode;
-	if(unlikely(!d||!d->powered))return EINVAL;
-	if(peer&&unlikely(!peer->powered))return EINVAL;
-	saved_ctrl=dsi_read(d,DSI_CTRL);
-	dsi_write(d,DSI_CTRL,saved_ctrl|DSI_CTRL_ENABLE|DSI_CTRL_COMMAND_MODE);
-	if(peer){
-		saved_peer_ctrl=dsi_read(peer,DSI_CTRL);
-		dsi_write(peer,DSI_CTRL,saved_peer_ctrl|DSI_CTRL_ENABLE|DSI_CTRL_COMMAND_MODE);
+	if (!d)
+		return EINVAL;
+	r = dsi_link_lock();
+	if (r)
+		return r;
+	if (!d->powered || (peer && !peer->powered)) {
+		dsi_link_unlock();
+		return EINVAL;
 	}
-	if(!d->panel&&d->downstream&&(r=dsi_downstream_panel_enable(d))!=0)goto restore;
-	if(d->panel&&(r=display_panel_enable(d->panel))!=0)goto restore;
-	value=dsi_read(d,DSI_CTRL)&~(DSI_CTRL_VIDEO_MODE|DSI_CTRL_COMMAND_MODE);
-	value|=(d->mode_flags&MIPI_DSI_MODE_VIDEO)?DSI_CTRL_VIDEO_MODE:DSI_CTRL_COMMAND_MODE;
-	value|=DSI_CTRL_ENABLE;
-	dsi_write(d,DSI_CTRL,value);
-	d->streaming=true;
-	if(peer){
-		value=dsi_read(peer,DSI_CTRL)&~(DSI_CTRL_VIDEO_MODE|DSI_CTRL_COMMAND_MODE);
-		value|=(peer->mode_flags&MIPI_DSI_MODE_VIDEO)?DSI_CTRL_VIDEO_MODE:DSI_CTRL_COMMAND_MODE;
-		value|=DSI_CTRL_ENABLE;
-		dsi_write(peer,DSI_CTRL,value);
-		peer->streaming=true;
+	if (d->dma_dirty || d->retiring || (peer && (peer->dma_dirty || peer->retiring))) {
+		dsi_link_unlock();
+		return EBUSY;
 	}
+	saved_ctrl = dsi_read(d, DSI_CTRL);
+	dsi_write(d, DSI_CTRL, saved_ctrl | DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE);
+	if (peer) {
+		saved_peer_ctrl = dsi_read(peer, DSI_CTRL);
+		dsi_write(peer, DSI_CTRL,
+			  saved_peer_ctrl | DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE);
+	}
+	dsi_link_unlock();
+	if (!d->panel && d->downstream)
+		r = dsi_downstream_panel_enable(d);
+	else if (d->panel)
+		r = display_panel_enable(d->panel);
+	if (r)
+		goto restore;
+	r = dsi_link_lock();
+	if (r)
+		return r;
+	value = dsi_read(d, DSI_CTRL) & ~(DSI_CTRL_VIDEO_MODE | DSI_CTRL_COMMAND_MODE);
+	value |=
+	    (d->mode_flags & MIPI_DSI_MODE_VIDEO) ? DSI_CTRL_VIDEO_MODE : DSI_CTRL_COMMAND_MODE;
+	value |= DSI_CTRL_ENABLE;
+	dsi_write(d, DSI_CTRL, value);
+	d->streaming = true;
+	if (peer) {
+		value = dsi_read(peer, DSI_CTRL) & ~(DSI_CTRL_VIDEO_MODE | DSI_CTRL_COMMAND_MODE);
+		value |= (peer->mode_flags & MIPI_DSI_MODE_VIDEO) ? DSI_CTRL_VIDEO_MODE
+								  : DSI_CTRL_COMMAND_MODE;
+		value |= DSI_CTRL_ENABLE;
+		dsi_write(peer, DSI_CTRL, value);
+		peer->streaming = true;
+	}
+	dsi_link_unlock();
 	return 0;
 restore:
-	if(peer)dsi_write(peer,DSI_CTRL,saved_peer_ctrl);
-	dsi_write(d,DSI_CTRL,saved_ctrl);
+	if (dsi_link_lock())
+		return r;
+	if (peer && !peer->dma_dirty)
+		dsi_write(peer, DSI_CTRL, saved_peer_ctrl);
+	if (!d->dma_dirty)
+		dsi_write(d, DSI_CTRL, saved_ctrl);
+	dsi_link_unlock();
 	return r;
 }
 
-static void dsi_bridge_disable(display_bridge*bridge){
-	qcom_dsi*d=bridge?bridge->private:NULL;
-	qcom_dsi*peer=dsi_bond_peer_get(d);
+static void dsi_bridge_disable(display_bridge *bridge)
+{
+	qcom_dsi *d = bridge ? bridge->private : NULL;
+	qcom_dsi *peer = dsi_bond_peer_get(d);
 	uint32_t value;
 	int r;
-	if(!d||!d->powered)return;
-	if(d->panel&&(r=display_panel_disable(d->panel))!=0)dev_warn(d->dev,"panel disable failed: %s",strerror(r));
-	if(!d->panel&&d->downstream&&(r=dsi_downstream_panel_disable(d))!=0)
-		dev_warn(d->dev,"downstream panel disable failed: %s",strerror(r));
-	if(peer&&peer->powered){
-		value=dsi_read(peer,DSI_CTRL)&~(DSI_CTRL_ENABLE|DSI_CTRL_VIDEO_MODE|DSI_CTRL_COMMAND_MODE);
-		dsi_write(peer,DSI_CTRL,value);
-		peer->streaming=false;
+	if (!d || !d->powered)
+		return;
+	if (d->panel)
+		r = display_panel_disable(d->panel);
+	else if (d->downstream)
+		r = dsi_downstream_panel_disable(d);
+	else
+		r = 0;
+	if (r)
+		dev_warn(d->dev, "panel disable failed: %s", strerror(r));
+	if (dsi_link_lock())
+		return;
+	if (peer && peer->powered) {
+		value = dsi_read(peer, DSI_CTRL) &
+			~(DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE | DSI_CTRL_COMMAND_MODE);
+		dsi_write(peer, DSI_CTRL, value);
+		peer->streaming = false;
 	}
-	value=dsi_read(d,DSI_CTRL)&~(DSI_CTRL_ENABLE|DSI_CTRL_VIDEO_MODE|DSI_CTRL_COMMAND_MODE);
-	dsi_write(d,DSI_CTRL,value);
-	d->streaming=false;
+	value = dsi_read(d, DSI_CTRL) &
+		~(DSI_CTRL_ENABLE | DSI_CTRL_VIDEO_MODE | DSI_CTRL_COMMAND_MODE);
+	dsi_write(d, DSI_CTRL, value);
+	d->streaming = false;
+	dsi_link_unlock();
 }
 
 static void dsi_bridge_post_disable(display_bridge *bridge)
@@ -158,6 +198,10 @@ static void dsi_bridge_post_disable(display_bridge *bridge)
 		r = dsi_downstream_panel_unprepare(d);
 	else
 		r = 0;
+	if (dsi_link_lock())
+		return;
+	d->panel_cleanup_pending = r != 0;
+	dsi_link_unlock();
 	if (r) {
 		dev_warn(d->dev, "panel unprepare failed: %s", strerror(r));
 		return;

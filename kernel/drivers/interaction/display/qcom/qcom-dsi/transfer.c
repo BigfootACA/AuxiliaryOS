@@ -119,9 +119,37 @@ static void dsi_reset_command_fifo(qcom_dsi*d){
 	mem_barrier();
 }
 
-static void dsi_recover_command_failure(qcom_dsi*d){
-	dsi_reprogram_controller(d);
+int dsi_quiesce_commands(qcom_dsi *d)
+{
+	int r;
+
+	if (!d || !d->base)
+		return EINVAL;
+	if (!d->dma_dirty)
+		return 0;
+	dsi_write(d, DSI_CTRL, 0);
+	mem_barrier();
+	dsi_soft_reset(d);
+	r = dsi_wait_idle(d, DSI_TRANSFER_IDLE_TIMEOUT_US);
+	if (r)
+		return r;
+	dsi_reset_command_fifo(d);
 	dsi_clear_pending_errors(d);
+	d->dma_dirty = false;
+	return 0;
+}
+
+static int dsi_recover_command_failure(qcom_dsi *d)
+{
+	int r;
+
+	d->dma_dirty = true;
+	r = dsi_quiesce_commands(d);
+	if (!r) {
+		dsi_reprogram_controller(d);
+		dsi_clear_pending_errors(d);
+	}
+	return r;
 }
 
 static void dsi_trace_command(qcom_dsi*d,unsigned sequence,const char*stage,const uint8_t*packet,int result){
@@ -359,95 +387,190 @@ int dsi_build_command_packet(uint8_t*packet,size_t capacity,uint8_t channel,uint
 	return 0;
 }
 
-static int dsi_submit_packet(
-	qcom_dsi*d,
-	uint8_t channel,
-	uint8_t type,
-	const void*tx,
-	size_t tx_len,
-	bool read,
-	bool low_power
-){
-	uint8_t*packet=d->tx_buffer;
-	size_t dma_size;
+struct dsi_packet {
+	qcom_dsi *host;
 	uint32_t saved_ctrl;
-	uint32_t intr;
+	uint32_t saved_dma;
+	uint32_t saved_irq;
+	unsigned int sequence;
+	uint8_t channel;
+	uint8_t type;
+	size_t tx_len;
+	bool read;
+	bool low_power;
+	bool prepared;
+};
+
+static void dsi_packet_restore(struct dsi_packet *packet)
+{
+	qcom_dsi *d = packet->host;
+	uintn_t flags;
+
+	if (!packet->prepared)
+		return;
+	flags = spinlock_lock_irqsave(&d->irq_lock);
+	d->transfer_active = false;
+	spinlock_unlock_irqrestore(&d->irq_lock, flags);
+	if (!d->dma_dirty) {
+		dsi_write(d, DSI_CMD_DMA_CTRL, packet->saved_dma);
+		dsi_restore_command_engine(d, packet->saved_ctrl);
+	}
+	dsi_write(d, DSI_INTR_CTRL, packet->saved_irq);
+	packet->prepared = false;
+}
+
+static int dsi_packet_prepare(struct dsi_packet *packet, qcom_dsi *d, uint8_t channel, uint8_t type,
+			      const void *tx, size_t tx_len, bool read, bool low_power)
+{
+	size_t dma_size;
 	uint32_t dma_ctrl;
-	uintn_t irq_flags;
-	unsigned sequence;
-	bool polled;
+	uintn_t flags;
 	int r;
-	if((r=dsi_build_command_packet(packet,DSI_TX_BUFFER_SIZE,channel,type,tx,tx_len,read,&dma_size))!=0)return r;
-	sequence=++d->transfer_sequence;
-	if((r=dsi_wait_idle(d,DSI_TRANSFER_IDLE_TIMEOUT_US))!=0){
-		dsi_report_command_failure(d,sequence,"idle",channel,type,tx_len,read,low_power,r);
-		dsi_recover_command_failure(d);
+
+	*packet = (struct dsi_packet){
+	    .host = d,
+	    .channel = channel,
+	    .type = type,
+	    .tx_len = tx_len,
+	    .read = read,
+	    .low_power = low_power,
+	};
+	if (!d->powered || !d->tx_buffer || d->retiring || d->dma_dirty)
+		return EBUSY;
+	flags = spinlock_lock_irqsave(&d->irq_lock);
+	if (d->transfer_active) {
+		spinlock_unlock_irqrestore(&d->irq_lock, flags);
+		return EBUSY;
+	}
+	spinlock_unlock_irqrestore(&d->irq_lock, flags);
+	packet->sequence = ++d->transfer_sequence;
+	r = dsi_wait_idle(d, DSI_TRANSFER_IDLE_TIMEOUT_US);
+	if (!r && !d->streaming)
+		r = dsi_wait_lanes_idle(d, DSI_TRANSFER_IDLE_TIMEOUT_US);
+	if (r) {
+		dsi_report_command_failure(d, packet->sequence, "prepare", channel, type, tx_len,
+					   read, low_power, r);
+		(void)dsi_recover_command_failure(d);
 		return r;
 	}
-	if(!d->streaming&&(r=dsi_wait_lanes_idle(d,DSI_TRANSFER_IDLE_TIMEOUT_US))!=0){
-		dsi_report_command_failure(d,sequence,"lane-idle",channel,type,tx_len,read,low_power,r);
-		dsi_recover_command_failure(d);
+	/* A previous DMA must be retired before its coherent payload is touched. */
+	r = dsi_build_command_packet(d->tx_buffer, DSI_TX_BUFFER_SIZE, channel, type, tx, tx_len,
+				     read, &dma_size);
+	if (r)
 		return r;
-	}
-	dma_sync_single_for_device(d->dev,d->tx_dma,dma_size,DMA_TO_DEVICE);
-	if(read&&d->is_6g&&d->hw_version>=DSI_6G_VERSION_1_1){
-		dsi_write(d,DSI_RDBK_DATA_CTRL,DSI_RDBK_CLEAR);
-		__atomic_thread_fence(__ATOMIC_SEQ_CST);
-		dsi_write(d,DSI_RDBK_DATA_CTRL,0);
+	dma_sync_single_for_device(d->dev, d->tx_dma, dma_size, DMA_TO_DEVICE);
+	if (read && d->is_6g && d->hw_version >= DSI_6G_VERSION_1_1) {
+		dsi_write(d, DSI_RDBK_DATA_CTRL, DSI_RDBK_CLEAR);
+		mem_barrier();
+		dsi_write(d, DSI_RDBK_DATA_CTRL, 0);
 	}
 	dsi_clear_pending_errors(d);
 	completion_reinit(&d->transfer_done);
-	irq_flags=spinlock_lock_irqsave(&d->irq_lock);
-	if(d->transfer_active){
-		spinlock_unlock_irqrestore(&d->irq_lock,irq_flags);
-		return EBUSY;
+	flags = spinlock_lock_irqsave(&d->irq_lock);
+	d->transfer_active = true;
+	d->transfer_result = 0;
+	d->transfer_error = (qcom_dsi_error_snapshot) { 0 };
+	spinlock_unlock_irqrestore(&d->irq_lock, flags);
+	packet->saved_ctrl = dsi_read(d, DSI_CTRL);
+	packet->saved_dma = dsi_read(d, DSI_CMD_DMA_CTRL);
+	packet->saved_irq = dsi_read(d, DSI_INTR_CTRL) &
+			    ~(DSI_IRQ_CMD_DMA_DONE | DSI_IRQ_VIDEO_DONE | DSI_IRQ_ERROR);
+	packet->prepared = true;
+	dsi_write(d, DSI_INTR_CTRL,
+		  packet->saved_irq | DSI_IRQ_MASK_CMD_DMA_DONE | DSI_IRQ_MASK_ERROR);
+	dsi_enable_command_engine(d, packet->saved_ctrl);
+	dma_ctrl = packet->saved_dma & ~(BIT(31) | BIT(30) | BIT(24) | BIT(29));
+	dma_ctrl |= DSI_CMD_DMA_FROM_FRAMEBUFFER;
+	if (low_power)
+		dma_ctrl |= DSI_CMD_DMA_LOW_POWER;
+	else
+		dma_ctrl &= ~DSI_CMD_DMA_LOW_POWER;
+	dsi_write(d, DSI_CMD_DMA_CTRL, dma_ctrl);
+	dsi_write(d, DSI_DMA_FIFO_CTRL, DSI_DMA_FIFO_READ_WATERMARK_15_16);
+	dsi_write(d, DSI_TEST_PATTERN_GEN_CTRL, 0);
+	dsi_write(d, DSI_DMA_BASE, (uint32_t)d->tx_dma);
+	dsi_write(d, DSI_DMA_LEN, (uint32_t)dma_size);
+	return 0;
+}
+
+static void dsi_packet_trigger(struct dsi_packet *packet)
+{
+	qcom_dsi *d = packet->host;
+
+	d->dma_dirty = true;
+	dsi_write(d, DSI_TRIG_DMA, 1);
+}
+
+static int dsi_packet_finish(struct dsi_packet *packet)
+{
+	qcom_dsi *d = packet->host;
+	bool polled;
+	int r;
+
+	r = dsi_wait_command(d, &polled);
+	if (!r)
+		r = dsi_check_command_errors(d);
+	if (polled && !d->transfer_poll_reported) {
+		dev_info(d->dev, "command DMA completion uses hardware-status polling fallback");
+		d->transfer_poll_reported = true;
 	}
-	d->transfer_active=true;
-	d->transfer_result=0;
-	d->transfer_error=(qcom_dsi_error_snapshot){0};
-	spinlock_unlock_irqrestore(&d->irq_lock,irq_flags);
-	intr=dsi_read(d,DSI_INTR_CTRL)|DSI_IRQ_MASK_CMD_DMA_DONE|DSI_IRQ_MASK_ERROR;
-	dsi_write(d,DSI_INTR_CTRL,intr);
-	saved_ctrl=dsi_read(d,DSI_CTRL);
-	dsi_enable_command_engine(d,saved_ctrl);
-	dma_ctrl=dsi_read(d,DSI_CMD_DMA_CTRL);
-	dma_ctrl&=~(BIT(31)|BIT(30)|BIT(24)|BIT(29));
-	dma_ctrl|=DSI_CMD_DMA_FROM_FRAMEBUFFER;
-	if(low_power)dma_ctrl|=DSI_CMD_DMA_LOW_POWER;
-	else dma_ctrl&=~DSI_CMD_DMA_LOW_POWER;
-	dsi_write(d,DSI_CMD_DMA_CTRL,dma_ctrl);
-	dsi_write(d,DSI_DMA_FIFO_CTRL,DSI_DMA_FIFO_READ_WATERMARK_15_16);
-	dsi_write(d,DSI_TEST_PATTERN_GEN_CTRL,0);
-	/* Embedded DMA only needs base, length, and trigger. */
-	dsi_write(d,DSI_DMA_BASE,(uint32_t)d->tx_dma);
-	dsi_write(d,DSI_DMA_LEN,(uint32_t)dma_size);
-	mem_barrier();
-	dsi_trace_command(d,sequence,"pre-trigger",packet,0);
-	dsi_write(d,DSI_TRIG_DMA,1);
-	mem_barrier();
-	r=dsi_wait_command(d,&polled);
-	dsi_trace_command(d,sequence,"completed",packet,r);
-	if(!r)r=dsi_check_command_errors(d);
-	if(polled&&!d->transfer_poll_reported){
-		dev_info(d->dev,"command DMA completion uses hardware-status polling fallback");
-		d->transfer_poll_reported=true;
+	if (!r) {
+		r = dsi_wait_idle(d, DSI_TRANSFER_IDLE_TIMEOUT_US);
+		if (!r && !d->streaming)
+			r = dsi_wait_lanes_idle(d, DSI_TRANSFER_IDLE_TIMEOUT_US);
 	}
-	if(!r){
-		if((r=dsi_wait_idle(d,DSI_TRANSFER_IDLE_TIMEOUT_US))==0&&!d->streaming)
-			r=dsi_wait_lanes_idle(d,DSI_TRANSFER_IDLE_TIMEOUT_US);
-		if(r){
-			dsi_report_command_failure(d,sequence,"drain",channel,type,tx_len,read,low_power,r);
-		}else dsi_trace_command(d,sequence,"drained",packet,0);
-	}else{
-		dsi_report_command_failure(d,sequence,"completion",channel,type,tx_len,read,low_power,r);
+	if (r) {
+		dsi_report_command_failure(d, packet->sequence, "completion", packet->channel,
+					   packet->type, packet->tx_len, packet->read,
+					   packet->low_power, r);
+		(void)dsi_recover_command_failure(d);
+	} else {
+		d->dma_dirty = false;
+		dsi_reset_command_fifo(d);
 	}
-	dsi_reset_command_fifo(d);
-	if(r)
-		dsi_recover_command_failure(d);
-	dsi_restore_command_engine(d,saved_ctrl);
-	intr=dsi_read(d,DSI_INTR_CTRL)&~DSI_IRQ_MASK_CMD_DMA_DONE;
-	dsi_write(d,DSI_INTR_CTRL,intr);
+	dsi_packet_restore(packet);
 	return r;
+}
+
+static int dsi_submit_packet(qcom_dsi *d, uint8_t channel, uint8_t type, const void *tx,
+			     size_t tx_len, bool read, bool low_power)
+{
+	struct dsi_packet packet;
+	int r = dsi_packet_prepare(&packet, d, channel, type, tx, tx_len, read, low_power);
+
+	if (r)
+		return r;
+	dsi_trace_command(d, packet.sequence, "pre-trigger", d->tx_buffer, 0);
+	mem_barrier();
+	dsi_packet_trigger(&packet);
+	mem_barrier();
+	return dsi_packet_finish(&packet);
+}
+
+static int dsi_submit_pair(qcom_dsi *first, qcom_dsi *trigger, uint8_t channel, uint8_t type,
+			   const void *tx, size_t tx_len, bool low_power)
+{
+	struct dsi_packet packets[2];
+	int r, other;
+
+	r = dsi_packet_prepare(&packets[0], first, channel, type, tx, tx_len, false, low_power);
+	if (r)
+		return r;
+	r = dsi_packet_prepare(&packets[1], trigger, channel, type, tx, tx_len, false, low_power);
+	if (r) {
+		dsi_packet_restore(&packets[0]);
+		return r;
+	}
+	/* Each controller uses its own DMA mapping, staged before either trigger. */
+	dsi_trace_command(first, packets[0].sequence, "pre-trigger", first->tx_buffer, 0);
+	dsi_trace_command(trigger, packets[1].sequence, "pre-trigger", trigger->tx_buffer, 0);
+	mem_barrier();
+	dsi_packet_trigger(&packets[0]);
+	dsi_packet_trigger(&packets[1]);
+	mem_barrier();
+	r = dsi_packet_finish(&packets[0]);
+	other = dsi_packet_finish(&packets[1]);
+	return r ? r : other;
 }
 
 static int dsi_set_maximum_return(qcom_dsi*d,uint8_t channel,size_t length,bool low_power){
@@ -535,59 +658,122 @@ out:
 	return r;
 }
 
-static int qcom_dsi_host_attach(display_mipi_dsi_host*host,unsigned lanes,uint32_t format,uint32_t mode_flags){
-	qcom_dsi*d=host?host->private:NULL;
+static int qcom_dsi_host_attach_locked(display_mipi_dsi_host *host, unsigned int lanes,
+				       uint32_t format, uint32_t mode_flags)
+{
+	qcom_dsi *d = host ? host->private : NULL;
 	int r;
-	if(unlikely(!d||!lanes||lanes>d->max_data_lanes||!dsi_format_bpp(format)))return EINVAL;
-	if(format==MIPI_DSI_FMT_RGB101010&&(!d->is_6g||d->hw_version<DSI_6G_VERSION_2_1))return EINVAL;
-	if(d->attached){
-		if(d->lanes==lanes&&d->format==format&&d->mode_flags==mode_flags)return 0;
+
+	if (unlikely(!d || !lanes || lanes > d->max_data_lanes || !dsi_format_bpp(format)))
+		return EINVAL;
+	if (format == MIPI_DSI_FMT_RGB101010 && (!d->is_6g || d->hw_version < DSI_6G_VERSION_2_1))
+		return EINVAL;
+	if (d->attached) {
+		if (d->lanes == lanes && d->format == format && d->mode_flags == mode_flags)
+			return 0;
 		return EBUSY;
 	}
-	if(d->powered&&(d->lanes!=lanes||d->format!=format||d->mode_flags!=mode_flags))return EBUSY;
-	if(d->dpu_bound&&(r=qcom_dpu_configure_output_mode(d->dpu,d->dev,&d->encoder,!!(mode_flags&MIPI_DSI_MODE_VIDEO)))!=0)return r;
-	d->lanes=lanes;
-	d->format=format;
-	d->mode_flags=mode_flags;
-	d->attached=true;
+	if (d->powered && (d->lanes != lanes || d->format != format || d->mode_flags != mode_flags))
+		return EBUSY;
+	if (d->dpu_bound) {
+		r = qcom_dpu_configure_output_mode(d->dpu, d->dev, &d->encoder,
+					    !!(mode_flags & MIPI_DSI_MODE_VIDEO));
+		if (r)
+			return r;
+	}
+	d->lanes = lanes;
+	d->format = format;
+	d->mode_flags = mode_flags;
+	d->attached = true;
 	return 0;
 }
 
-static int qcom_dsi_host_configure_dsc(display_mipi_dsi_host*host,const display_dsc_config*config){
-	qcom_dsi*d=host?host->private:NULL;
+static int qcom_dsi_host_configure_dsc_locked(display_mipi_dsi_host *host,
+					      const display_dsc_config *config)
+{
+	qcom_dsi *d = host ? host->private : NULL;
 	bool valid_component_bits;
 	bool valid_slice_count;
 	uint32_t interfaces;
 	int r;
-	if(unlikely(!d||!config))return EINVAL;
-	valid_component_bits=config->bits_per_component==8U||config->bits_per_component==10U||config->bits_per_component==12U;
-	valid_slice_count=config->slice_count==1U||config->slice_count==2U||config->slice_count==4U;
-	if(
-		!config->slice_chunk_size||config->dsc_version_major!=1U||config->dsc_version_minor>2U||
-		!valid_component_bits||!config->bits_per_pixel||!valid_slice_count||!config->slice_width||!config->slice_height||
-		!config->pic_width||!config->pic_height
-	)return EINVAL;
-	interfaces=d->bonded?2U:1U;
-	if((uint32_t)config->slice_width*config->slice_count*interfaces!=config->pic_width)return EINVAL;
-	if(d->powered&&d->dsc!=config)return EBUSY;
-	if(d->dsc&&memcmp(d->dsc,config,sizeof(*config)))return EBUSY;
-	if(d->dpu_bound){
-		r=qcom_dpu_configure_output_dsc(d->dpu,d->dev,&d->encoder,config,!!(d->mode_flags&MIPI_DSI_MODE_VIDEO));
-		if(r)return r;
+	if (unlikely(!d || !config))
+		return EINVAL;
+	valid_component_bits = config->bits_per_component == 8U ||
+			       config->bits_per_component == 10U ||
+			       config->bits_per_component == 12U;
+	valid_slice_count =
+	    config->slice_count == 1U || config->slice_count == 2U || config->slice_count == 4U;
+	if (!config->slice_chunk_size || config->dsc_version_major != 1U ||
+	    config->dsc_version_minor > 2U || !valid_component_bits || !config->bits_per_pixel ||
+	    !valid_slice_count || !config->slice_width || !config->slice_height ||
+	    !config->pic_width || !config->pic_height)
+		return EINVAL;
+	interfaces = d->bonded ? 2U : 1U;
+	if ((uint32_t)config->slice_width * config->slice_count * interfaces != config->pic_width)
+		return EINVAL;
+	if (d->powered && d->dsc != config)
+		return EBUSY;
+	if (d->dsc && memcmp(d->dsc, config, sizeof(*config)))
+		return EBUSY;
+	if (d->dpu_bound) {
+		r = qcom_dpu_configure_output_dsc(d->dpu, d->dev, &d->encoder, config,
+						  !!(d->mode_flags & MIPI_DSI_MODE_VIDEO));
+		if (r)
+			return r;
 	}
-	d->dsc=config;
+	d->dsc = config;
 	return 0;
 }
 
-static void qcom_dsi_host_detach(display_mipi_dsi_host*host){
-	qcom_dsi*d=host?host->private:NULL;
-	if(!d)return;
-	if(d->dpu_bound&&d->dsc){
-		int r=qcom_dpu_configure_output_dsc(d->dpu,d->dev,&d->encoder,NULL,false);
-		if(r)dev_warn(d->dev,"cannot release DPU DSC state: %s",strerror(r));
+static void qcom_dsi_host_detach_locked(display_mipi_dsi_host *host)
+{
+	qcom_dsi *d = host ? host->private : NULL;
+
+	if (!d)
+		return;
+	if (d->dpu_bound && d->dsc) {
+		int r = qcom_dpu_configure_output_dsc(d->dpu, d->dev, &d->encoder, NULL, false);
+
+		if (r)
+			dev_warn(d->dev, "cannot release DPU DSC state: %s", strerror(r));
 	}
-	d->attached=false;
-	d->dsc=NULL;
+	d->attached = false;
+	d->dsc = NULL;
+}
+
+static int qcom_dsi_host_attach(display_mipi_dsi_host *host, unsigned int lanes, uint32_t format,
+				uint32_t mode_flags)
+{
+	qcom_dsi *d = host ? host->private : NULL;
+	int r = dsi_link_lock();
+
+	if (r)
+		return r;
+	r = d && d->retiring ? ENODEV
+			     : qcom_dsi_host_attach_locked(host, lanes, format, mode_flags);
+	dsi_link_unlock();
+	return r;
+}
+
+static int qcom_dsi_host_configure_dsc(display_mipi_dsi_host *host,
+				       const display_dsc_config *config)
+{
+	qcom_dsi *d = host ? host->private : NULL;
+	int r = dsi_link_lock();
+
+	if (r)
+		return r;
+	r = d && d->retiring ? ENODEV : qcom_dsi_host_configure_dsc_locked(host, config);
+	dsi_link_unlock();
+	return r;
+}
+
+static void qcom_dsi_host_detach(display_mipi_dsi_host *host)
+{
+	if (dsi_link_lock())
+		return;
+	qcom_dsi_host_detach_locked(host);
+	dsi_link_unlock();
 }
 
 static int qcom_dsi_host_transfer_common(display_mipi_dsi_host *host, uint8_t channel, uint8_t type,
@@ -595,23 +781,47 @@ static int qcom_dsi_host_transfer_common(display_mipi_dsi_host *host, uint8_t ch
 					 uint32_t flags)
 {
 	qcom_dsi *d = host ? host->private : NULL;
+	qcom_dsi *peer = NULL;
+	bool low_power = flags & MIPI_DSI_MSG_USE_LPM;
 	int r;
 
-	if (unlikely(!d || !d->powered || channel > 3 || (!tx && tx_len) || (!rx && rx_len) ||
-		     tx_len > DSI_TX_BUFFER_SIZE - 4U || rx_len > DSI_MAX_RX_SIZE))
+	if (!d || channel > 3 || type > 0x3f || (!tx && tx_len) || (!rx && rx_len) ||
+	    tx_len > DSI_TX_BUFFER_SIZE - 4U || rx_len > DSI_MAX_RX_SIZE)
 		return -EINVAL;
-	r = mutex_lock(&d->transfer_lock);
+	r = dsi_link_lock();
 	if (r)
 		return -r;
-	if (rx_len)
-		r = dsi_read_message(d, channel, type, tx, tx_len, rx, rx_len,
-				     flags & MIPI_DSI_MSG_USE_LPM);
-	else {
-		r = dsi_submit_packet(d, channel, type, tx, tx_len, false,
-				      flags & MIPI_DSI_MSG_USE_LPM);
+	if (!d->powered || d->retiring || d->dma_dirty) {
+		r = !d->powered ? -EINVAL : (d->retiring ? -ENODEV : -EBUSY);
+		goto out;
+	}
+	if (!rx_len && d->sync_dual) {
+		r = dsi_resolve_bond(d, &peer);
+		if (r) {
+			r = -r;
+			goto out;
+		}
+		if (!peer || !peer->powered || peer->retiring || peer->dma_dirty ||
+		    !d->dev || !peer->dev || !d->dev->res || !peer->dev->res ||
+		    peer->dev->res->real == d->dev->res->real) {
+			r = -EBUSY;
+			goto out;
+		}
+		/* The second physical controller triggers the common write once. */
+		if (d->dev->res->real < peer->dev->res->real) {
+			r = (int)tx_len;
+			goto out;
+		}
+		r = dsi_submit_pair(peer, d, channel, type, tx, tx_len, low_power);
+		r = r ? -r : (int)tx_len;
+	} else if (rx_len) {
+		r = dsi_read_message(d, channel, type, tx, tx_len, rx, rx_len, low_power);
+	} else {
+		r = dsi_submit_packet(d, channel, type, tx, tx_len, false, low_power);
 		r = r ? -r : (int)tx_len;
 	}
-	mutex_unlock(&d->transfer_lock);
+out:
+	dsi_link_unlock();
 	return r;
 }
 
