@@ -327,6 +327,10 @@ int mdiobus_unregister(mii_bus*bus){
 		if((r=phy_device_free(bus->phy_map[addr]))!=0)goto out;
 		bus->phy_map[addr]=NULL;
 	}
+	/* A transport callback may still use the controller's private storage. */
+	r = mutex_trylock(&bus->lock);
+	if (r)
+		goto out;
 	spinlock_lock(&mdio_lock);
 	for(at=&mdio_buses;*at&&*at!=bus;at=&(*at)->next);
 	if(unlikely(!*at))r=ENOENT;
@@ -336,6 +340,7 @@ int mdiobus_unregister(mii_bus*bus){
 		bus->registered=false;
 	}
 	spinlock_unlock(&mdio_lock);
+	mutex_unlock(&bus->lock);
 	out:
 	mutex_unlock(&bus->lifecycle_lock);
 	if(r)return SETERR(r);
