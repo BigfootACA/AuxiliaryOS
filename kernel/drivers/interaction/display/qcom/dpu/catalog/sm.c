@@ -227,4 +227,5 @@ const qcom_dpu_variant dpu_v12_0_sm8750={
 	.intf_ports = (const uint8_t[]){2, 0, 1, 2},
 	.maximum_offset=0x83f90,
 	.split_display=true,
+	.dsc_native_42x = true,
 };

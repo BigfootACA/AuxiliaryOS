@@ -44,6 +44,7 @@ typedef struct qcom_dpu_variant{
 	uint8_t intf_count;
 	uint32_t maximum_offset;
 	bool split_display;
+	bool dsc_native_42x;
 }qcom_dpu_variant;
 
 #endif

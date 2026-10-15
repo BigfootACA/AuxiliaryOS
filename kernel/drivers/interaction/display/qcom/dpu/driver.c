@@ -254,6 +254,15 @@ int qcom_dpu_configure_output_dsc(
 		r=ENOTSUP;
 		goto out;
 	}
+	if ((config->native_422 || config->native_420) &&
+	    !dpu->variant->dsc_native_42x) {
+		r = ENOTSUP;
+		goto out;
+	}
+	if (pipe->single_intf_split && config->slice_count < 2) {
+		r = EINVAL;
+		goto out;
+	}
 	interfaces=pipe->split_peer&&!pipe->single_intf_split?2U:1U;
 	if((uint32_t)config->slice_width*config->slice_count*interfaces!=config->pic_width){
 		r=EINVAL;

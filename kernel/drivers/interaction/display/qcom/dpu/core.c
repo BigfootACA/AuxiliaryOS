@@ -186,7 +186,8 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 	const qcom_dpu_variant*v=dpu->variant;
 	unsigned index=(unsigned)(pipe-dpu->pipes),id=dpu_dsc_id(pipe);
 	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
-	unsigned active_slices=c->slice_count,initial_lines;
+	unsigned int active_slices = c->slice_count, initial_lines;
+	uint32_t bpp = c->bits_per_pixel;
 	uint32_t bank=dpu_dsc_bank(pipe),enc=dpu_dsc_encoder(pipe);
 	uint32_t control=dpu_dsc_control(pipe),pp=v->pingpong[index];
 	uint32_t mode=pipe->dsc_video?DSC_MODE_VIDEO:0,data,maximum;
@@ -195,9 +196,15 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 		return;
 	}
 	if(pipe->split_peer||pipe->split_owner)mode|=DSC_MODE_SPLIT_PANEL;
-	if(pipe->single_intf_split)mode|=DSC_MODE_MULTIPLEX;
+	if (pipe->single_intf_split) {
+		mode |= DSC_MODE_MULTIPLEX;
+		active_slices /= 2;
+	}
 	initial_lines=dpu_dsc_pipe_initial_lines(pipe);
-	maximum=2400U/active_slices/2U-1U;
+	maximum = 2400U / active_slices;
+	if (v->dsc_native_42x)
+		maximum /= 2;
+	maximum--;
 	data=(mode&DSC_MODE_SPLIT_PANEL?BIT(0):0)|
 		(mode&DSC_MODE_MULTIPLEX?BIT(1):0)|
 		((active_slices&3U)<<7);
@@ -210,7 +217,9 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 		if(c->native_422)data|=BIT(22);
 		if(c->native_420)data|=BIT(21);
 	}
-	data|=(uint32_t)c->bits_per_pixel<<10;
+	if (c->native_422 || c->native_420)
+		bpp *= 2;
+	data |= bpp << 10;
 	if(c->block_pred_enable)data|=BIT(20);
 	if(c->convert_rgb)data|=BIT(4);
 	data|=((uint32_t)c->line_buf_depth&0xfU)<<6;
