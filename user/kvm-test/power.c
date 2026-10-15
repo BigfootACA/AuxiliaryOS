@@ -129,7 +129,7 @@ void kvm_power_tests(int device,uint8_t*ram){
 	if(!check(vm>=0,"create an independent SMP firmware VM"))goto done;
 	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_MP_STATE)==1,"advertise implemented MP state support");
 	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_ARM_PSCI_0_2)==1,"advertise implemented PSCI0.2 support");
-	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_IRQCHIP)==0,"do not advertise an unimplemented virtual GIC");
+	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_IRQCHIP)==1,"advertise the implemented virtual GIC device interface");
 	struct kvm_userspace_memory_region region={.slot=0,.guest_phys_addr=TEST_RAM,.memory_size=2*TEST_PAGE,.userspace_addr=(uintptr_t)ram};
 	if(!check(!ioctl(vm,KVM_SET_USER_MEMORY_REGION,&region),"register SMP guest code RAM"))goto done;
 	cpu=ioctl(vm,KVM_CREATE_VCPU,0);

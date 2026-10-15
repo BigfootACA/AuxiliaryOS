@@ -185,7 +185,7 @@ void kvm_interrupt_tests(int device,uint8_t*ram){
 	if(!check(vm>=0,"create an independent interrupt and timer VM"))goto done;
 	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_ARM_USER_IRQ)==1,"advertise standard userspace device IRQ reporting");
 	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_ARM_IRQ_LINE_LAYOUT_2)==1,"advertise extended vCPU IRQ encoding");
-	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_IRQCHIP)==0,"userspace IRQ support does not imply an in-kernel VGIC");
+	check(ioctl(vm,KVM_CHECK_EXTENSION,KVM_CAP_IRQCHIP)==1,"VGIC capability coexists with userspace IRQ support");
 	struct kvm_userspace_memory_region memory={.slot=0,.guest_phys_addr=TEST_RAM,.memory_size=2*TEST_PAGE,.userspace_addr=(uintptr_t)ram};
 	if(!check(!ioctl(vm,KVM_SET_USER_MEMORY_REGION,&memory),"register interrupt guest RAM"))goto done;
 	cpu=ioctl(vm,KVM_CREATE_VCPU,0);
@@ -232,6 +232,17 @@ void kvm_interrupt_tests(int device,uint8_t*ram){
 	timer_test(vm,cpu,run,true);
 	timer_test(vm,cpu,run,false);
 	timer_registers(cpu,other,run);
+	uint64_t sctlr=get_reg(cpu,ARM64_SYS_REG(3,0,1,0,0));
+	check(!set_reg(cpu,ARM64_SYS_REG(3,0,1,0,0),sctlr|(UINT64_C(1)<<25)),"select big-endian guest data accesses");
+	entry(cpu,kvm_guest_be_mmio);
+	check(!ioctl(cpu,KVM_RUN,0)&&run->exit_reason==KVM_EXIT_MMIO&&!run->mmio.is_write,"big-endian guest performs a real MMIO read");
+	const uint8_t bytes[]={1,2,3,4,5,6,7,8};
+	memcpy(run->mmio.data,bytes,sizeof(bytes));
+	finish_pending(cpu,run);
+	check(get_reg(cpu,REG64(regs.regs[2]))==UINT64_C(0x0102030405060708),"MMIO read completion honors captured guest endianness");
+	if(next_mmio(cpu,run,TEST_MMIO+8))check(!memcmp(run->mmio.data,bytes,sizeof(bytes)),"big-endian MMIO write exports actual bus bytes");
+	finish_pending(cpu,run);
+	check(!set_reg(cpu,ARM64_SYS_REG(3,0,1,0,0),sctlr),"restore little-endian guest accesses");
 	struct kvm_mp_state stopped={.mp_state=KVM_MP_STATE_STOPPED};
 	check(!ioctl(cpu,KVM_SET_MP_STATE,&stopped),"stop primary before observing an in-kernel timer output");
 	uint64_t deadline=get_reg(cpu,KVM_REG_ARM_TIMER_CNT)+1000000;

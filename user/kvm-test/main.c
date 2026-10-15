@@ -240,6 +240,7 @@ int main(int argc,char**argv){
 	check(!pthread_join(interrupter,NULL)&&!request.result,"signal sender completes and joins");
 	kvm_power_tests(device,ram);
 	kvm_interrupt_tests(device,ram);
+	kvm_vgic_tests(device);
 	close(vm);
 	vm=-1;
 	data[0]=127;

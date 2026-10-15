@@ -153,6 +153,11 @@ kvm_guest_vtval:
 	mrs x11, cntv_tval_el0
 	str x11, [x9]
 	b kvm_guest_spin
+.global kvm_guest_be_mmio
+kvm_guest_be_mmio:
+	ldr x2, [x9]
+	str x2, [x9, #8]
+	b kvm_guest_spin
 .Lfixture_irq:
 	mov x20, #1
 	b .Lfixture_interrupt
