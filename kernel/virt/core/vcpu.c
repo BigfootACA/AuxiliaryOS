@@ -1,0 +1,116 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"vm-objects.h"
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+
+virt_vcpu*virt_vcpu_ref(virt_vcpu*vcpu){
+	if(vcpu)__atomic_add_fetch(&vcpu->refs,1,__ATOMIC_RELAXED);
+	return vcpu;
+}
+
+void virt_vcpu_unref(virt_vcpu*vcpu){
+	if(!vcpu||__atomic_sub_fetch(&vcpu->refs,1,__ATOMIC_ACQ_REL))return;
+	virt_vm*vm=vcpu->vm;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	virt_vcpu**link=&vm->vcpus;
+	while(*link&&*link!=vcpu)link=&(*link)->next;
+	if(*link)*link=vcpu->next;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	vm->engine->ops->destroy_vcpu(vcpu->backend);
+	free(vcpu);
+	virt_vm_unref(vm);
+}
+
+virt_vcpu*virt_vcpu_create(virt_vm*vm,unsigned id){
+	if(!vm||id>=vm->info.max_vcpus)EPRET(EINVAL);
+	int result=mutex_lock(&vm->control);
+	if(result)EPRET(result);
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	if(vm->stopped)result=ESHUTDOWN;
+	for(virt_vcpu*cpu=vm->vcpus;cpu;cpu=cpu->next)if(cpu->id==id)result=EEXIST;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	virt_vcpu*vcpu=NULL;
+	if(result)goto done;
+	if(!(vcpu=zalloc(sizeof(*vcpu)))){
+		result=ENOMEM;
+		goto done;
+	}
+	result=vm->engine->ops->create_vcpu(vm->backend,id,&vcpu->backend);
+	if(result){
+		free(vcpu);
+		vcpu=NULL;
+		goto done;
+	}
+	vcpu->refs=1;
+	vcpu->id=id;
+	vcpu->vm=virt_vm_ref(vm);
+	flags=spinlock_lock_irqsave(&vm->lock);
+	vcpu->next=vm->vcpus;
+	vm->vcpus=vcpu;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+done:
+	mutex_unlock(&vm->control);
+	if(result)EPRET(result);
+	return vcpu;
+}
+
+static bool take_cpu(virt_vcpu*vcpu){
+	unsigned expected=0;
+	return __atomic_compare_exchange_n(&vcpu->busy,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+}
+
+int virt_vcpu_get_state(virt_vcpu*vcpu,void*state,size_t size){
+	if(!vcpu||!state||size!=vcpu->vm->info.state_size)return EINVAL;
+	if(!take_cpu(vcpu))return EBUSY;
+	int result=vcpu->vm->engine->ops->get_state(vcpu->backend,state);
+	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
+	return result;
+}
+
+int virt_vcpu_set_state(virt_vcpu*vcpu,const void*state,size_t size){
+	if(!vcpu||!state||size!=vcpu->vm->info.state_size)return EINVAL;
+	if(!take_cpu(vcpu))return EBUSY;
+	uintn_t flags=spinlock_lock_irqsave(&vcpu->vm->lock);
+	int result=vcpu->vm->stopped?ESHUTDOWN:0;
+	spinlock_unlock_irqrestore(&vcpu->vm->lock,flags);
+	if(!result)result=vcpu->vm->engine->ops->set_state(vcpu->backend,state);
+	if(!result)__atomic_store_n(&vcpu->stopped,false,__ATOMIC_RELEASE);
+	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
+	return result;
+}
+
+int virt_vcpu_run(virt_vcpu*vcpu,unsigned budget_us,virt_exit*exit){
+	if(!vcpu||!exit||!budget_us||budget_us>vcpu->vm->info.max_budget_us)return EINVAL;
+	virt_vcpu_ref(vcpu);
+	if(!take_cpu(vcpu)){
+		virt_vcpu_unref(vcpu);
+		return EBUSY;
+	}
+	virt_vm*vm=vcpu->vm;
+	memzero(exit,sizeof(*exit));
+	int result=0;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	exit->memory_generation=virt_memory_view_generation(vm->memory);
+	if(vm->updating)result=EBUSY;
+	else if(vm->stopped||__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE))exit->reason=VIRT_EXIT_CANCELLED;
+	else vm->active++;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	if(!result&&exit->reason!=VIRT_EXIT_CANCELLED){
+		result=vm->engine->ops->run(vcpu->backend,budget_us,exit);
+		if(__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE))exit->reason=VIRT_EXIT_CANCELLED;
+		flags=spinlock_lock_irqsave(&vm->lock);
+		if(!--vm->active)wait_queue_wake_all(&vm->quiescent);
+		spinlock_unlock_irqrestore(&vm->lock,flags);
+	}
+	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
+	virt_vcpu_unref(vcpu);
+	return result;
+}
+
+void virt_vcpu_stop(virt_vcpu*vcpu){
+	if(!vcpu)return;
+	__atomic_store_n(&vcpu->stopped,true,__ATOMIC_RELEASE);
+	vcpu->vm->engine->ops->stop(vcpu->backend);
+}

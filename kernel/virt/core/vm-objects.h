@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef VIRT_CORE_VM_OBJECTS_H
+#define VIRT_CORE_VM_OBJECTS_H
+
+#include<kernel/virt/vm.h>
+#include<kernel/task/sync.h>
+
+struct virt_vm{
+	unsigned refs;
+	const virt_engine*engine;
+	virt_engine_info info;
+	void*backend;
+	mutex control;
+	spinlock lock;
+	wait_queue quiescent;
+	unsigned active;
+	bool updating;
+	bool stopped;
+	virt_memory_view*memory;
+	virt_vcpu*vcpus;
+};
+
+struct virt_vcpu{
+	unsigned refs;
+	unsigned busy;
+	unsigned id;
+	bool stopped;
+	virt_vm*vm;
+	virt_vcpu*next;
+	void*backend;
+};
+
+extern const virt_engine*virt_engine_select(virt_engine_kind kind,unsigned ipa_bits,virt_engine_info*info);
+
+#endif

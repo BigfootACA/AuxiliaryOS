@@ -1,0 +1,98 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_VIRT_ENGINE_H
+#define KERNEL_VIRT_ENGINE_H
+
+#include<kernel/virt/memory.h>
+#include<kernel/core/initdata.h>
+
+typedef enum virt_engine_kind{
+	VIRT_ENGINE_AUTO,
+	VIRT_ENGINE_ARM64_NVHE,
+	VIRT_ENGINE_ARM64_VHE,
+	VIRT_ENGINE_GUNYAH_DOWNSTREAM,
+	VIRT_ENGINE_GUNYAH_UPSTREAM,
+}virt_engine_kind;
+
+typedef enum virt_architecture{
+	VIRT_ARCH_ARM64=1,
+}virt_architecture;
+
+typedef enum virt_engine_feature{
+	VIRT_ENGINE_BOUNDED_RUN=1U<<0,
+	VIRT_ENGINE_SHARED_TRANSLATION=1U<<1,
+	VIRT_ENGINE_REPLACE_MEMORY=1U<<2,
+	VIRT_ENGINE_FP_STATE=1U<<3,
+}virt_engine_feature;
+
+typedef enum virt_exit_reason{
+	VIRT_EXIT_NONE,
+	VIRT_EXIT_HVC,
+	VIRT_EXIT_SMC,
+	VIRT_EXIT_MMIO,
+	VIRT_EXIT_SYSREG,
+	VIRT_EXIT_WFI,
+	VIRT_EXIT_WFE,
+	VIRT_EXIT_INTERRUPT,
+	VIRT_EXIT_TIMESLICE,
+	VIRT_EXIT_FAULT,
+	VIRT_EXIT_CANCELLED,
+	VIRT_EXIT_INTERNAL,
+}virt_exit_reason;
+
+typedef struct virt_exit{
+	virt_exit_reason reason;
+	uint64_t memory_generation;
+	union{
+		struct{
+			uint64_t esr;
+			uint64_t far;
+			uint64_t hpfar;
+			uint64_t vector;
+		}arm64;
+	};
+}virt_exit;
+
+typedef struct virt_engine_info{
+	const char*name;
+	virt_engine_kind kind;
+	virt_architecture architecture;
+	unsigned features;
+	unsigned max_vcpus;
+	unsigned min_ipa_bits;
+	unsigned max_ipa_bits;
+	unsigned max_budget_us;
+	size_t state_size;
+}virt_engine_info;
+
+/* Providers have kernel-image lifetime. probe reports the actual current
+ * environment. All providers of an architecture share its state-bank ABI.
+ * run must preempt guest execution within its budget even with guest IRQs
+ * masked; host preparation/cache work and scheduling are outside that budget.
+ * stop only posts a cancellation request and must never block or allocate.
+ * replace_memory is transactional: any error retains the previous root. */
+typedef struct virt_engine_ops{
+	int(*probe)(virt_engine_info*info);
+	int(*create_vm)(virt_memory_view*memory,void**backend);
+	void(*destroy_vm)(void*backend);
+	int(*replace_memory)(void*backend,virt_memory_view*memory);
+	int(*create_vcpu)(void*vm,unsigned id,void**backend);
+	void(*destroy_vcpu)(void*backend);
+	int(*get_state)(void*backend,void*state);
+	int(*set_state)(void*backend,const void*state);
+	int(*run)(void*backend,unsigned budget_us,virt_exit*exit);
+	void(*stop)(void*backend);
+}virt_engine_ops;
+
+typedef struct virt_engine{
+	const char*name;
+	virt_engine_kind kind;
+	unsigned priority;
+	const virt_engine_ops*ops;
+}virt_engine;
+
+extern int virt_engine_query(virt_engine_kind kind,virt_engine_info*info);
+
+#define REGISTER_VIRT_ENGINE(_engine) INITDATA(virt_engine_##_engine,INITDATA_VIRT_ENGINE,&(_engine))
+
+#endif
