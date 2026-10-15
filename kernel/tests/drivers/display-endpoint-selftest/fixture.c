@@ -46,7 +46,6 @@ display_endpoint_fixture*display_endpoint_test_create(const char*id){
 	strlcpy(fixture->dev.id,id,sizeof(fixture->dev.id));
 	fixture->dev.driver=&test_driver.driver;
 	fixture->dev.data=&fixture->display;
-	fixture->dev.status=DEVICE_STARTED;
 	spinlock_init(&fixture->dev.lock);
 	spinlock_init(&fixture->dev.tx_lock);
 	fixture->modes[0]=(display_mode){.id=0,.width=4,.height=4,.stride=16,.buffer_length=64,.format=FORMAT_BGRA8888};

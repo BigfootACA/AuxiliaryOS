@@ -59,8 +59,13 @@ static display_driver pipeline_test_display_driver={
 static device master_dev={.id="pipeline-selftest-master"};
 static device crtc_dev[2]={{.id="pipeline-selftest-crtc0"},{.id="pipeline-selftest-crtc1"}};
 static device output_dev[2]={
-	{.id="pipeline-selftest-output0",.driver=&pipeline_test_display_driver.driver,.status=DEVICE_STARTED},
-	{.id="pipeline-selftest-output1",.driver=&pipeline_test_display_driver.driver,.status=DEVICE_STARTED},
+	{
+		.id = "pipeline-selftest-output0",
+		.driver = &pipeline_test_display_driver.driver,
+	}, {
+		.id = "pipeline-selftest-output1",
+		.driver = &pipeline_test_display_driver.driver,
+	},
 };
 static device dsi_dev={.id="pipeline-selftest-dsi"};
 static device dp_dev={.id="pipeline-selftest-dp"};

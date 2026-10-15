@@ -423,7 +423,9 @@ static int window_device_attach(device*display){
 	window_device*windowdev;
 	unsigned index=0;
 	int r;
-	if(unlikely(!display||display->status!=DEVICE_PROBING))RET(ENODEV);
+	if (unlikely(!display || (display->status != DEVICE_PROBING &&
+				 display->status != DEVICE_STARTED)))
+		return ENODEV;
 	CHKRET(window_device_registry_reserve(&index));
 	if(unlikely(!(windowdev=zalloc(sizeof(*windowdev))))){
 		r=ENOMEM;

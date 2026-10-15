@@ -281,7 +281,6 @@ static void isolated_test(void){
 	if(!check(fixture!=NULL,"allocate real display fixture"))return;
 	fixture->dev.data=&fixture->display;
 	fixture->dev.driver=&test_driver.driver;
-	fixture->dev.status=DEVICE_STARTED;
 	strlcpy(fixture->dev.id,"efi-display-test",sizeof(fixture->dev.id));
 	if(!check(!display_device_init(&fixture->display,&fixture->dev,fixture->pixels,sizeof(fixture->pixels),modes,2,0),"register actual display modes"))goto done;
 	display_record record;

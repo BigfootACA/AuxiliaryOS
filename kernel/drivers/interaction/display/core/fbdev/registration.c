@@ -92,7 +92,9 @@ static int fbdev_attach(device*display){
 	unsigned index=0;
 	char name[16];
 	int r;
-	if(unlikely(!display||display->status!=DEVICE_PROBING))RET(ENODEV);
+	if (unlikely(!display || (display->status != DEVICE_PROBING &&
+				 display->status != DEVICE_STARTED)))
+		return ENODEV;
 	if((r=display_mode_current(display,NULL,&mode))!=0)return r;
 	if(unlikely(mode.width>UINT32_MAX||mode.height>UINT32_MAX||mode.stride>UINT32_MAX))RET(EOVERFLOW);
 	CHKRET(display_mode_required_size(&mode,&required));

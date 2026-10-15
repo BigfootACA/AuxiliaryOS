@@ -156,7 +156,6 @@ static int selftest(void){
 	if(!check(fixture&&memory,"allocate native display transaction fixtures"))goto done;
 	fixture->dev.data=&fixture->display;
 	fixture->dev.driver=&test_driver.driver;
-	fixture->dev.status=DEVICE_STARTED;
 	fixture->scanout=fixture->pixels;
 	spinlock_init(&fixture->dev.lock);
 	spinlock_init(&fixture->dev.tx_lock);
