@@ -58,6 +58,7 @@ int dwc3_gadget_activate(dwc3_gadget*g){
 	g->event_pos=0;
 	g->event_count=0;
 	g->event_overflow=0;
+	__atomic_store_n(&g->event_fault, false, __ATOMIC_RELEASE);
 	g->ep0_state=DWC3_EP0_UNCONNECTED;
 	dwc3_writel(g,DWC3_DEVTEN,0);
 	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_INTMASK|DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));

@@ -122,12 +122,22 @@ int dwc3_generic_command_locked(dwc3_gadget*g,uint32_t command,uint32_t paramete
 int dwc3_start_configuration_locked(dwc3_gadget*g,unsigned index){
 	int r;
 	if(index!=0U&&index!=2U)RET(EINVAL);
+	for (unsigned int i = index; i < g->num_eps; i++) {
+		if (g->eps[i].active || g->eps[i].transfer_started || g->eps[i].pending_head)
+			return EBUSY;
+		if (index && g->eps[i].transfer_fault)
+			return EIO;
+	}
 	r=dwc3_dep_command_locked(&g->eps[0],DWC3_DEPCMD_DEPSTARTCFG|DWC3_DEPCMD_PARAM(index),0,0,0);
 	if(r)return r;
 	for(unsigned i=index;i<g->num_eps;i++){
 		g->eps[i].resource_allocated=false;
 		g->eps[i].resource_index=0;
 		g->eps[i].transfer_started=false;
+		if (!index) {
+			g->eps[i].transfer_fault = false;
+			g->eps[i].restart_pending = false;
+		}
 		if(index)g->eps[i].hw_enabled=false;
 	}
 	return 0;
@@ -158,6 +168,12 @@ static unsigned dwc3_endpoint_interval(const dwc3_ep*ep,uint8_t type,uint8_t int
 	return 1U<<MIN((unsigned)interval-1U,15U);
 }
 
+bool dwc3_finite_transfer(uint8_t type, bool streams)
+{
+	return !streams && (type == USB_ENDPOINT_XFER_BULK ||
+			    type == USB_ENDPOINT_XFER_INT);
+}
+
 int dwc3_hw_enable_ep_locked(
 	dwc3_ep*ep,
 	const usb_endpoint_descriptor*desc,
@@ -170,6 +186,8 @@ int dwc3_hw_enable_ep_locked(
 	uint32_t parameter0,parameter1;
 	unsigned stream_bits=0,interval_m1=0;
 	int r;
+	if (ep->transfer_fault)
+		return EIO;
 	if(unlikely(!packet||type>USB_ENDPOINT_XFER_INT))RET(EINVAL);
 	if(comp_desc&&type==USB_ENDPOINT_XFER_BULK){
 		stream_bits=comp_desc->bmAttributes&0x1fU;
@@ -180,8 +198,10 @@ int dwc3_hw_enable_ep_locked(
 	if(ep->direction_in)parameter0|=DWC3_DEPCFG_FIFO_NUMBER(ep->physical>>1);
 	if(comp_desc)parameter0|=DWC3_DEPCFG_BURST_SIZE(comp_desc->bMaxBurst);
 	parameter1=DWC3_DEPCFG_EP_NUMBER(ep->physical);
-	if(ep->physical<=1U)parameter1|=DWC3_DEPCFG_XFER_COMPLETE_EN;
-	else parameter1|=DWC3_DEPCFG_XFER_IN_PROGRESS_EN;
+	if (ep->physical <= 1U || dwc3_finite_transfer(type, stream_bits != 0))
+		parameter1 |= DWC3_DEPCFG_XFER_COMPLETE_EN;
+	if (ep->physical > 1U)
+		parameter1 |= DWC3_DEPCFG_XFER_IN_PROGRESS_EN;
 	if(ep->physical<=1U||type==USB_ENDPOINT_XFER_ISOC)
 		parameter1|=DWC3_DEPCFG_XFER_NOT_READY_EN;
 	if(desc->bInterval){
@@ -222,6 +242,11 @@ int dwc3_end_transfer_locked(dwc3_ep*ep,bool force){
 	if(!r){
 		ep->transfer_started=false;
 		ep->resource_index=0;
+		if (dwc3_finite_transfer(ep->type, ep->stream_capable)) {
+			ep->restart_pending = true;
+			if (ep->gadget->event_worker)
+				complete(&ep->gadget->event_ready);
+		}
 		return 0;
 	}
 	return r;
@@ -233,6 +258,7 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 	unsigned data_count,total,index=0;
 	bool needs_in_zlp,needs_out_short;
 	bool extra=false;
+	bool finite = dwc3_finite_transfer(ep->type, ep->stream_capable);
 	if(!remaining&&!request->direction_in){
 		data_count=0;
 		extra=true;
@@ -270,14 +296,21 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 		if(ep->stream_capable)control|=
 			DWC3_TRB_CTRL_SID_SOFN(request->request.stream_id);
 		if(!request->direction_in){
-			if(!ep->stream_capable)control|=DWC3_TRB_CTRL_CSP;
-			if(request->request.short_not_ok)control|=DWC3_TRB_CTRL_ISP_IMI;
+			if (!ep->stream_capable && !finite)
+				control |= DWC3_TRB_CTRL_CSP;
+			if (request->request.short_not_ok && !finite)
+				control |= DWC3_TRB_CTRL_ISP_IMI;
 		}
 		if(ep->stream_capable&&g->mst_capable)control|=DWC3_TRB_CTRL_CSP;
 		if(i+1U<data_count||extra)control|=DWC3_TRB_CTRL_CHN;
 		else{
 			control|=DWC3_TRB_CTRL_IOC;
 			if(ep->stream_capable&&!g->mst_capable)control|=DWC3_TRB_CTRL_LST;
+			if (finite) {
+				/* Each request owns a complete transfer resource. */
+				control |= DWC3_TRB_CTRL_LST;
+				control &= ~DWC3_TRB_CTRL_CSP;
+			}
 		}
 		trb->bpl=dwc3_dma_low(dma);
 		trb->bph=dwc3_dma_high(dma);
@@ -301,6 +334,10 @@ int dwc3_prepare_request_trbs_locked(dwc3_ep*ep,dwc3_request*request,unsigned fr
 		if(ep->stream_capable&&!g->mst_capable)trb->ctrl|=DWC3_TRB_CTRL_LST;
 		if(!request->direction_in&&!ep->stream_capable)trb->ctrl|=DWC3_TRB_CTRL_CSP;
 		if(ep->stream_capable&&g->mst_capable)trb->ctrl|=DWC3_TRB_CTRL_CSP;
+		if (finite) {
+			trb->ctrl |= DWC3_TRB_CTRL_LST;
+			trb->ctrl &= ~DWC3_TRB_CTRL_CSP;
+		}
 		mem_barrier();
 		trb->ctrl|=DWC3_TRB_CTRL_HWO;
 	}
@@ -344,7 +381,9 @@ int dwc3_start_request_locked(dwc3_ep*ep,dwc3_request*request){
 }
 
 int dwc3_start_next_locked(dwc3_ep*ep){
-	if(ep->active||!ep->pending_head||ep->ep.halted||!ep->hw_enabled)
+	if (ep->active || !ep->pending_head || ep->ep.halted || !ep->hw_enabled ||
+	    ep->transfer_fault || ep->restart_pending ||
+	    __atomic_load_n(&ep->gadget->event_fault, __ATOMIC_ACQUIRE))
 		return 0;
 	return dwc3_start_request_locked(ep,ep->pending_head);
 }

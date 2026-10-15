@@ -3,8 +3,9 @@
 
 static bool dwc3_endpoint_can_queue_locked(dwc3_ep*ep){
 	dwc3_gadget*g=ep->gadget;
-	return ep->configured&&ep->hw_enabled&&g->active&&!g->stopping&&
-		g->running&&g->connected;
+	return ep->configured && ep->hw_enabled && !ep->transfer_fault &&
+		g->active && !g->stopping && g->running && g->connected &&
+		!__atomic_load_n(&g->event_fault, __ATOMIC_ACQUIRE);
 }
 
 static int dwc3_ep_queue_op(usb_ep*usb_ep,usb_request*usb_request){

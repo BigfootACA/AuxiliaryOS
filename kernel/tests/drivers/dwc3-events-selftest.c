@@ -60,6 +60,7 @@ static int dwc3_events_selftest(void)
 	g->event_cache = (uint8_t *)fixture->cache;
 	g->event_trace_count = 24;
 	spinlock_init(&g->lock);
+	spinlock_init(&g->event_lock);
 	g->event_ready = (completion)completion_initiator("dwc3-event-test");
 	fixture->buffer[0] = fixture->buffer[1] = 1;
 	r = dwc3_start_event_worker(g);

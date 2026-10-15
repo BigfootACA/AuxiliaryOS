@@ -284,16 +284,28 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 		case DWC3_DEPEVT_XFERCOMPLETE:
 		case DWC3_DEPEVT_XFERINPROGRESS:
 			if(!ep->active)break;
+			if ((status & DWC3_DEPEVT_STATUS_BUSERR) &&
+			    dwc3_finite_transfer(ep->type, ep->stream_capable))
+				ep->transfer_fault = true;
+			/* Only the terminal event retires a finite transfer resource. */
+			if (event == DWC3_DEPEVT_XFERINPROGRESS &&
+			    dwc3_finite_transfer(ep->type, ep->stream_capable) &&
+			    !ep->transfer_fault)
+				break;
 			/* XFERINPROGRESS does not retire the transfer resource. */
 			/* An OUT short event may arrive while later chained TRBs are still owned by hardware. */
 			/* This backend starts one request per resource, so stop it before giving the request back. */
 			if(event==DWC3_DEPEVT_XFERINPROGRESS&&ep->transfer_started&&(r=dwc3_end_transfer_locked(ep,true))!=0)break;
-			if(status&DWC3_DEPEVT_STATUS_BUSERR)completion_status=EIO;
+			if ((status & DWC3_DEPEVT_STATUS_BUSERR) || ep->transfer_fault)
+				completion_status = EIO;
 			else if(ep->type==USB_ENDPOINT_XFER_ISOC&&(status&DWC3_DEPEVT_STATUS_MISSED_ISOC))completion_status=EXDEV;
 			{
 				dwc3_request*request=ep->active;
 				size_t actual=dwc3_request_actual_locked(ep,request);
-				if(!completion_status&&(status&DWC3_DEPEVT_STATUS_SHORT)&&request->request.short_not_ok&&actual<request->transfer_length)
+				if (!completion_status && request->request.short_not_ok &&
+				    actual < request->transfer_length &&
+				    ((status & DWC3_DEPEVT_STATUS_SHORT) ||
+				     dwc3_finite_transfer(ep->type, ep->stream_capable)))
 					completion_status=EREMOTEIO;
 				ep->active=NULL;
 				ep->transfer_started=false;
@@ -301,7 +313,10 @@ static void dwc3_normal_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned 
 				request->started=false;
 				dwc3_complete_append(&done,&tail,request,completion_status,actual);
 			}
-			dwc3_kick_pending_locked(ep,&done,&tail);
+			if (ep->transfer_fault)
+				r = dwc3_detach_endpoint_locked(ep, EIO, &done, &tail);
+			else
+				dwc3_kick_pending_locked(ep, &done, &tail);
 			break;
 		case DWC3_DEPEVT_XFERNOTREADY:
 			ep->not_ready=true;
@@ -383,6 +398,32 @@ static void dwc3_unmask_event_interrupt(dwc3_gadget*g){
 	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
 }
 
+static bool dwc3_capture_events_locked(dwc3_gadget *g)
+{
+	unsigned int count, amount;
+
+	count = dwc3_readl(g, DWC3_GEVNTCOUNT(0)) & DWC3_GEVNTCOUNT_MASK;
+	if (!count || __atomic_load_n(&g->event_fault, __ATOMIC_ACQUIRE))
+		return false;
+	dwc3_mask_event_interrupt(g);
+	if (__atomic_exchange_n(&g->event_pending, true, __ATOMIC_ACQ_REL))
+		return false;
+	if (count > DWC3_EVENT_BUFFER_SIZE) {
+		g->event_overflow = count;
+		__atomic_store_n(&g->event_fault, true, __ATOMIC_RELEASE);
+		return true;
+	}
+	mem_barrier();
+	amount = MIN(count, DWC3_EVENT_BUFFER_SIZE - g->event_pos);
+	memcpy(g->event_cache + g->event_pos, g->event_buffer + g->event_pos, amount);
+	if (amount < count)
+		memcpy(g->event_cache, g->event_buffer, count - amount);
+	mem_barrier();
+	g->event_count = count;
+	dwc3_writel(g, DWC3_GEVNTCOUNT(0), count);
+	return true;
+}
+
 static int dwc3_event_worker(void *argument)
 {
 	dwc3_gadget *g = argument;
@@ -397,13 +438,51 @@ static int dwc3_event_worker(void *argument)
 			return r;
 		if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
 			break;
-		dwc3_process_events(g);
-		if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
-			break;
-		__atomic_store_n(&g->event_pending, false, __ATOMIC_RELEASE);
-		mem_barrier();
-		/* The next IRQ captures and publishes any newly arrived events. */
-		dwc3_unmask_event_interrupt(g);
+		for (;;) {
+			dwc3_request *done = NULL, *tail = NULL;
+			bool restart = false, captured = false, ready;
+			uintn_t flags;
+
+			flags = spinlock_lock_irqsave(&g->event_lock);
+			ready = __atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE);
+			spinlock_unlock_irqrestore(&g->event_lock, flags);
+			if (ready)
+				dwc3_process_events(g);
+			if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
+				return 0;
+			flags = spinlock_lock_irqsave(&g->event_lock);
+			if (!ready && __atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE)) {
+				spinlock_unlock_irqrestore(&g->event_lock, flags);
+				continue;
+			}
+			__atomic_store_n(&g->event_pending, false, __ATOMIC_RELEASE);
+			spinlock_lock(&g->lock);
+			for (unsigned int i = 2; i < g->num_eps; i++)
+				restart |= g->eps[i].restart_pending;
+			/* Drain events queued before synchronous End Transfer settled. */
+			if (restart)
+				captured = dwc3_capture_events_locked(g);
+			if (!captured && !__atomic_load_n(&g->event_fault, __ATOMIC_ACQUIRE)) {
+				for (unsigned int i = 2; i < g->num_eps; i++) {
+					dwc3_ep *ep = &g->eps[i];
+
+					if (!ep->restart_pending)
+						continue;
+					ep->restart_pending = false;
+					if (g->active && g->running && g->connected &&
+					    !g->stopping && !g->suspended)
+						dwc3_kick_pending_locked(ep, &done, &tail);
+				}
+				if (!g->stopping &&
+				    !__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
+					dwc3_unmask_event_interrupt(g);
+			}
+			spinlock_unlock(&g->lock);
+			spinlock_unlock_irqrestore(&g->event_lock, flags);
+			dwc3_finish_requests(g, done);
+			if (!captured)
+				break;
+		}
 	}
 	return 0;
 }
@@ -414,7 +493,6 @@ int dwc3_start_event_worker(dwc3_gadget*g){
 	if(unlikely(!g))return EINVAL;
 	if(g->event_worker)return 0;
 	completion_reinit(&g->event_ready);
-	__atomic_store_n(&g->event_pending,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&g->event_stopping,false,__ATOMIC_RELEASE);
 	worker=task_create_kernel_ex("dwc3-event",dwc3_event_worker,g,TASK_PRIORITY_HIGHEST,false);
 	if(!worker)return errno?:ENOMEM;
@@ -424,6 +502,7 @@ int dwc3_start_event_worker(dwc3_gadget*g){
 		task_free(worker);
 		return r;
 	}
+	complete(&g->event_ready);
 	return 0;
 }
 
@@ -444,29 +523,19 @@ int dwc3_stop_event_worker(dwc3_gadget*g){
 	return 0;
 }
 
-bool dwc3_irq_handler(unsigned irq,void*arg){
-	dwc3_gadget*g=arg;
-	unsigned count,amount,ack_count;
+bool dwc3_irq_handler(unsigned int irq, void *arg)
+{
+	dwc3_gadget *g = arg;
+	uintn_t flags;
+	bool captured;
+
 	(void)irq;
-	if(unlikely(!g||!g->event_buffer||!g->event_cache))return false;
-	count=dwc3_readl(g,DWC3_GEVNTCOUNT(0))&DWC3_GEVNTCOUNT_MASK;
-	if(!count)return true;
-	ack_count=count;
-	if(count>DWC3_EVENT_BUFFER_SIZE){
-		g->event_overflow=count;
-		count=0;
-	}
-	dwc3_mask_event_interrupt(g);
-	mem_barrier();
-	if(!__atomic_exchange_n(&g->event_pending,true,__ATOMIC_ACQ_REL)){
-		amount=MIN(count,DWC3_EVENT_BUFFER_SIZE-g->event_pos);
-		memcpy(g->event_cache+g->event_pos,g->event_buffer+g->event_pos,amount);
-		if(amount<count)
-			memcpy(g->event_cache,g->event_buffer,count-amount);
-		mem_barrier();
-		g->event_count=count;
-		dwc3_writel(g,DWC3_GEVNTCOUNT(0),ack_count);
+	if (!g || !g->event_buffer || !g->event_cache)
+		return false;
+	flags = spinlock_lock_irqsave(&g->event_lock);
+	captured = dwc3_capture_events_locked(g);
+	spinlock_unlock_irqrestore(&g->event_lock, flags);
+	if (captured)
 		complete(&g->event_ready);
-	}
 	return true;
 }

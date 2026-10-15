@@ -370,6 +370,7 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 	g->base=base;
 	g->length=length;
 	spinlock_init(&g->lock);
+	spinlock_init(&g->event_lock);
 	completion_init(&g->event_ready,"dwc3-event");
 	dev_verbose(dev,"DWC3 gadget: controller state allocated");
 	if(!dwc3_offset_valid(g,DWC3_GHWPARAMS9)&&!dwc3_offset_valid(g,DWC3_DEP_BASE(1))){

@@ -252,6 +252,8 @@ typedef enum dwc3_ep0_state{
 typedef struct dwc3_ep dwc3_ep;
 typedef struct dwc3_request dwc3_request;
 
+extern bool dwc3_finite_transfer(uint8_t type, bool streams);
+
 typedef struct dwc3_setup_result{
 	size_t response_length;
 	bool internal;
@@ -309,6 +311,8 @@ struct dwc3_ep{
 	bool configured;
 	bool hw_enabled;
 	bool transfer_started;
+	bool transfer_fault;
+	bool restart_pending;
 	bool resource_allocated;
 	bool stream_capable;
 	bool not_ready;
@@ -323,6 +327,7 @@ struct dwc3_gadget{
 	dwc3_ep eps[DWC3_MAX_ENDPOINTS];
 	char name[USB_NAME_SIZE];
 	spinlock lock;
+	spinlock event_lock;
 	uint32_t snpsid;
 	uint32_t revision;
 	uint32_t hwparams0;
@@ -333,6 +338,7 @@ struct dwc3_gadget{
 	unsigned num_eps;
 	unsigned num_in_eps;
 	unsigned address_width;
+	bool event_fault;
 	usb_speed hardware_max_speed;
 
 	uint8_t*event_buffer;
