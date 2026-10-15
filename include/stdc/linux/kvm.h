@@ -45,6 +45,31 @@ struct kvm_irq_level{
 	__u32 level;
 };
 
+#define KVM_CREATE_DEVICE_TEST 1
+struct kvm_create_device{
+	__u32 type;
+	__u32 fd;
+	__u32 flags;
+};
+
+struct kvm_device_attr{
+	__u32 flags;
+	__u32 group;
+	__u64 attr;
+	__u64 addr;
+};
+
+enum kvm_device_type{
+	KVM_DEV_TYPE_FSL_MPIC_20=1,
+	KVM_DEV_TYPE_FSL_MPIC_42,
+	KVM_DEV_TYPE_XICS,
+	KVM_DEV_TYPE_VFIO,
+	KVM_DEV_TYPE_ARM_VGIC_V2,
+	KVM_DEV_TYPE_FLIC,
+	KVM_DEV_TYPE_ARM_VGIC_V3,
+	KVM_DEV_TYPE_ARM_VGIC_ITS,
+};
+
 #define KVM_MP_STATE_RUNNABLE 0
 #define KVM_MP_STATE_UNINITIALIZED 1
 #define KVM_MP_STATE_INIT_RECEIVED 2
@@ -103,6 +128,11 @@ struct kvm_run{
 #define KVM_CREATE_VCPU _IO(KVMIO,0x41)
 #define KVM_SET_USER_MEMORY_REGION _IOW(KVMIO,0x46,struct kvm_userspace_memory_region)
 #define KVM_IRQ_LINE _IOW(KVMIO,0x61,struct kvm_irq_level)
+#define KVM_CREATE_IRQCHIP _IO(KVMIO,0x60)
+#define KVM_CREATE_DEVICE _IOWR(KVMIO,0xe0,struct kvm_create_device)
+#define KVM_SET_DEVICE_ATTR _IOW(KVMIO,0xe1,struct kvm_device_attr)
+#define KVM_GET_DEVICE_ATTR _IOW(KVMIO,0xe2,struct kvm_device_attr)
+#define KVM_HAS_DEVICE_ATTR _IOW(KVMIO,0xe3,struct kvm_device_attr)
 #define KVM_RUN _IO(KVMIO,0x80)
 #define KVM_GET_REGS _IOR(KVMIO,0x81,struct kvm_regs)
 #define KVM_SET_REGS _IOW(KVMIO,0x82,struct kvm_regs)
@@ -124,6 +154,7 @@ struct kvm_run{
 #define KVM_CAP_ONE_REG 70
 #define KVM_CAP_READONLY_MEM 81
 #define KVM_CAP_ARM_PSCI 87
+#define KVM_CAP_DEVICE_CTRL 89
 #define KVM_CAP_ARM_PSCI_0_2 102
 #define KVM_CAP_MAX_VCPU_ID 128
 #define KVM_CAP_IMMEDIATE_EXIT 136

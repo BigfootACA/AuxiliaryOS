@@ -35,5 +35,11 @@ int main(void){
 		sizeof(struct kvm_irq_level),(unsigned long)KVM_IRQ_LINE,KVM_ARM_IRQ_VCPU2_SHIFT,KVM_ARM_IRQ_VCPU_SHIFT,
 		KVM_ARM_IRQ_TYPE_SHIFT,KVM_CAP_ARM_USER_IRQ,KVM_ARM_DEV_EL1_VTIMER,KVM_ARM_DEV_EL1_PTIMER
 	);
+	printf(
+		"%zu %zu %lx %lx %lx %lx %u %u %u %u\n",
+		sizeof(struct kvm_create_device),sizeof(struct kvm_device_attr),(unsigned long)KVM_CREATE_DEVICE,
+		(unsigned long)KVM_SET_DEVICE_ATTR,(unsigned long)KVM_GET_DEVICE_ATTR,(unsigned long)KVM_HAS_DEVICE_ATTR,
+		KVM_DEV_TYPE_ARM_VGIC_V2,KVM_DEV_TYPE_ARM_VGIC_V3,KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS,KVM_ARM_VCPU_TIMER_CTRL
+	);
 	return 0;
 }
