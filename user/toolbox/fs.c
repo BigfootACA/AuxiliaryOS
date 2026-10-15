@@ -20,6 +20,35 @@ static int cat_bytes(const char*bytes,size_t length){
 	return full_write(1,bytes,length);
 }
 
+static int cat_copy_plain(int fd)
+{
+	const size_t capacity = 128U * 1024U;
+	char *buffer = malloc(capacity);
+	int result = 0, saved;
+
+	if (!buffer)
+		return -1;
+	for (;;) {
+		ssize_t length = read(fd, buffer, capacity);
+
+		if (length < 0 && errno == EINTR)
+			continue;
+		if (length <= 0) {
+			if (length < 0)
+				result = -1;
+			break;
+		}
+		if (cat_bytes(buffer, (size_t)length) < 0) {
+			result = -1;
+			break;
+		}
+	}
+	saved = errno;
+	free(buffer);
+	errno = saved;
+	return result;
+}
+
 static int cat_number(cat_state*state){
 	char number[32];
 	int length=snprintf(number,sizeof(number),"%6llu\t",state->line++);
@@ -68,6 +97,11 @@ static int cat_newline(const cat_options*options,cat_state*state){
 
 static int cat_stream(int fd,const cat_options*options,cat_state*state){
 	unsigned char buffer[2048];
+
+	if (!options->number && !options->number_nonblank &&
+	    !options->squeeze_blank && !options->show_ends &&
+	    !options->show_tabs && !options->show_nonprinting)
+		return cat_copy_plain(fd);
 	for(;;){
 		ssize_t length=read(fd,buffer,sizeof(buffer));
 		if(length<0&&errno==EINTR)continue;
