@@ -56,8 +56,12 @@ int stmmac_test_descriptor_invalid(struct stmmac_test *test,
 	stmmac_priv *priv = test->mac_dev->data;
 	int r = EIO;
 
-	for (unsigned int i = 0; i < 4; i++) {
+	for (unsigned int i = 0; i < 6; i++) {
 		test->invalid_descs = stmmac_xgmac_desc_ops;
+		test->hw.mdio_read_c45 =
+			i == 4 ? stmmac_dwxgmac2_ops.mdio_read_c45 : NULL;
+		test->hw.mdio_write_c45 =
+			i == 5 ? stmmac_dwxgmac2_ops.mdio_write_c45 : NULL;
 		if (i == 0)
 			test->invalid_descs.owned = NULL;
 		if (i == 1)
@@ -73,7 +77,7 @@ int stmmac_test_descriptor_invalid(struct stmmac_test *test,
 					       resources) == EINVAL &&
 				!priv->initialized && !test->resets &&
 				!test->maps,
-			"invalid descriptor operations fail before hardware or DMA side effects");
+			"invalid descriptor or MDIO operations fail before hardware or DMA side effects");
 	}
 	r = 0;
 out:
