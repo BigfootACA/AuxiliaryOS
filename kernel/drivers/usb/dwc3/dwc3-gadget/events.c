@@ -383,29 +383,27 @@ static void dwc3_unmask_event_interrupt(dwc3_gadget*g){
 	dwc3_writel(g,DWC3_GEVNTSIZ(0),DWC3_GEVNTSIZ_SIZE(DWC3_EVENT_BUFFER_SIZE));
 }
 
-static int dwc3_event_worker(void*argument){
-	dwc3_gadget*g=argument;
-	for(;;){
+static int dwc3_event_worker(void *argument)
+{
+	dwc3_gadget *g = argument;
+
+	for (;;) {
 		int r;
-		do{
-			r=wait_for_completion(&g->event_ready);
-		}while(r==EINTR);
-		if(r)return r;
-		if(__atomic_load_n(&g->event_stopping,__ATOMIC_ACQUIRE))break;
-			do{
-				dwc3_process_events(g);
-				if(__atomic_load_n(&g->event_stopping,__ATOMIC_ACQUIRE))break;
-				__atomic_store_n(&g->event_pending,false,__ATOMIC_RELEASE);
-				mem_barrier();
-				dwc3_unmask_event_interrupt(g);
-				mem_barrier();
-				if((dwc3_readl(g,DWC3_GEVNTCOUNT(0))&DWC3_GEVNTCOUNT_MASK)||
-					__atomic_load_n(&g->event_pending,__ATOMIC_ACQUIRE)){
-					dwc3_mask_event_interrupt(g);
-					continue;
-				}
-				break;
-			}while(true);
+
+		do {
+			r = wait_for_completion(&g->event_ready);
+		} while (r == EINTR);
+		if (r)
+			return r;
+		if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
+			break;
+		dwc3_process_events(g);
+		if (__atomic_load_n(&g->event_stopping, __ATOMIC_ACQUIRE))
+			break;
+		__atomic_store_n(&g->event_pending, false, __ATOMIC_RELEASE);
+		mem_barrier();
+		/* The next IRQ captures and publishes any newly arrived events. */
+		dwc3_unmask_event_interrupt(g);
 	}
 	return 0;
 }

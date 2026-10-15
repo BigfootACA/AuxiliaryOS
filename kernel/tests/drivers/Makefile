@@ -82,3 +82,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/xpcs-regmap-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dma-coherent-free-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-hw-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dio36600-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dwc3-events-selftest.c.o
