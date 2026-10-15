@@ -199,10 +199,41 @@ done:
 	virt_memory_unref(memory);
 }
 
+static void preparation_test(void){
+	virt_memory*memory=virt_memory_create(32);
+	mm_pinned_region*backing=mm_pinned_alloc(0);
+	virt_memory_view*old=NULL,*next=NULL,*removed=NULL,*current=NULL;
+	uintn_t physical=0;
+	if(!check(memory&&backing,"prepare independently publishable memory snapshots"))goto done;
+	old=virt_memory_acquire(memory);
+	virt_memory_slot slot={.address=0x100000,.size=PAGE_SIZE,.access=VIRT_MEMORY_READ,.backing=backing};
+	next=virt_memory_view_replace(old,0,&slot);
+	if(!check(next!=NULL,"prepare a slot before any engine or reader observes it"))goto done;
+	current=virt_memory_acquire(memory);
+	check(current==old&&virt_memory_view_generation(next)==2,"preparing a candidate never publishes it to the memory owner");
+	check(
+		!virt_memory_translate(next,slot.address,1,VIRT_MEMORY_READ,&physical)&&physical==mm_pinned_phys(backing),
+		"prepared view retains its own complete pinned translation"
+	);
+	check(virt_memory_translate(old,slot.address,1,VIRT_MEMORY_READ,&physical)==EFAULT,"old readers remain isolated from the candidate");
+	removed=virt_memory_view_replace(next,0,NULL);
+	check(removed&&virt_memory_view_generation(removed)==3,"slot removal can also be prepared before hardware publication");
+	check(virt_memory_translate(removed,slot.address,1,VIRT_MEMORY_READ,&physical)==EFAULT,"prepared removal has no residual translation");
+	check(!virt_memory_translate(next,slot.address,1,VIRT_MEMORY_READ,&physical),"removal preparation preserves the previous candidate");
+done:
+	virt_memory_view_unref(current);
+	virt_memory_view_unref(removed);
+	virt_memory_view_unref(next);
+	virt_memory_view_unref(old);
+	virt_memory_unref(memory);
+	mm_pinned_unref(backing);
+}
+
 static int memory_selftest(void){
 	passed=failed=0;
 	lifetime_test();
 	concurrent_test();
+	preparation_test();
 	log_info("virt memory self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

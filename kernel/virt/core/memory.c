@@ -99,24 +99,17 @@ static int validate_slot(const virt_memory_view*view,unsigned id,const virt_memo
 	return 0;
 }
 
-static int replace_slot(virt_memory*memory,unsigned id,const virt_memory_slot*slot){
-	int result=0;
-	if(!memory||id>=VIRT_MEMORY_SLOT_COUNT)return EINVAL;
-	virt_memory_view*old=virt_memory_acquire(memory),*next=NULL;
+virt_memory_view*virt_memory_view_replace(const virt_memory_view*old,unsigned id,const virt_memory_slot*slot){
+	if(!old||id>=VIRT_MEMORY_SLOT_COUNT)EPRET(EINVAL);
+	int result;
 	if(slot){
-		if((result=validate_slot(old,id,slot)))goto done;
+		if((result=validate_slot(old,id,slot)))EPRET(result);
 	}else if(!old->slots[id].backing){
-		result=ENOENT;
-		goto done;
+		EPRET(ENOENT);
 	}
-	if(old->generation==UINT64_MAX){
-		result=EOVERFLOW;
-		goto done;
-	}
-	if(!(next=zalloc(sizeof(*next)))){
-		result=ENOMEM;
-		goto done;
-	}
+	if(old->generation==UINT64_MAX)EPRET(EOVERFLOW);
+	virt_memory_view*next=zalloc(sizeof(*next));
+	if(!next)return NULL;
 	next->refs=1;
 	next->ipa_bits=old->ipa_bits;
 	next->generation=old->generation+1;
@@ -125,6 +118,17 @@ static int replace_slot(virt_memory*memory,unsigned id,const virt_memory_slot*sl
 		if(!source)continue;
 		next->slots[other]=*source;
 		mm_pinned_ref(source->backing);
+	}
+	return next;
+}
+
+static int replace_slot(virt_memory*memory,unsigned id,const virt_memory_slot*slot){
+	if(!memory||id>=VIRT_MEMORY_SLOT_COUNT)return EINVAL;
+	virt_memory_view*old=virt_memory_acquire(memory),*next=virt_memory_view_replace(old,id,slot);
+	int result=0;
+	if(!next){
+		result=errno?:ENOMEM;
+		goto done;
 	}
 	uintn_t flags=spinlock_lock_irqsave(&memory->lock);
 	if(memory->current!=old)result=EAGAIN;
