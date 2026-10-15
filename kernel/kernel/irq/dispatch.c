@@ -84,6 +84,28 @@ void irq_disable(unsigned irq){
 		data->chip->disable(data);
 }
 
+int irq_get_irqchip_state(unsigned irq,irqchip_irq_state which,bool*state){
+	if(!state||!irq_number_valid(irq))return EINVAL;
+	irq_data*data=irq_get_data(irq);
+	if(!data||data->allocating)return ENXIO;
+	if(!data->chip||!data->chip->get_state)return ENOTSUP;
+	uintn_t flags=irq_save();
+	int result=data->chip->get_state(data,which,state);
+	irq_restore(flags);
+	return result;
+}
+
+int irq_set_irqchip_state(unsigned irq,irqchip_irq_state which,bool state){
+	if(!irq_number_valid(irq))return EINVAL;
+	irq_data*data=irq_get_data(irq);
+	if(!data||data->allocating)return ENXIO;
+	if(!data->chip||!data->chip->set_state)return ENOTSUP;
+	uintn_t flags=irq_save();
+	int result=data->chip->set_state(data,which,state);
+	irq_restore(flags);
+	return result;
+}
+
 int irq_set_type(unsigned irq,irq_type type){
 	irq_data*data;
 	bool invalid;

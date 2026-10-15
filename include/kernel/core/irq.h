@@ -56,6 +56,13 @@ typedef enum irq_type{
 #define HAVE_irq_type
 #endif
 
+typedef enum irqchip_irq_state{
+	IRQCHIP_STATE_PENDING,
+	IRQCHIP_STATE_ACTIVE,
+	IRQCHIP_STATE_MASKED,
+	IRQCHIP_STATE_LINE_LEVEL,
+}irqchip_irq_state;
+
 #if defined(HAVE_bool)
 typedef bool(*irq_handler)(unsigned irq,void*arg);
 #define HAVE_irq_handler
@@ -91,6 +98,8 @@ struct irq_chip{
 	void(*eoi)(irq_data*data,uint64_t token);
 	void(*enable)(irq_data*data);
 	void(*disable)(irq_data*data);
+	int(*get_state)(irq_data*data,irqchip_irq_state which,bool*state);
+	int(*set_state)(irq_data*data,irqchip_irq_state which,bool state);
 	#if defined(HAVE_irq_type)
 	int(*set_type)(irq_data*data,irq_type type);
 	#endif
@@ -160,6 +169,11 @@ extern int irq_unregister_handler(unsigned irq,irq_handler fn,void*arg);
 extern int irq_unregister(unsigned irq);
 extern void irq_enable(unsigned irq);
 extern void irq_disable(unsigned irq);
+/* Per-CPU hardware state refers to the calling CPU; callers must prevent
+ * migration across a save/change/restore sequence. Software enable state
+ * and interrupt-handler registration are unaffected. */
+extern int irq_get_irqchip_state(unsigned irq,irqchip_irq_state which,bool*state);
+extern int irq_set_irqchip_state(unsigned irq,irqchip_irq_state which,bool state);
 #if defined(HAVE_irq_type)
 extern int irq_set_type(unsigned irq,irq_type type);
 #endif

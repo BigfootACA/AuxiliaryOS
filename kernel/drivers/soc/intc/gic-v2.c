@@ -99,6 +99,25 @@ static void gic_v2_disable(irq_data*data){
 		);
 }
 
+static int gic_v2_get_state(irq_data*data,irqchip_irq_state which,bool*state){
+	gic_v2*gic=data->chip_data;
+	if(which!=IRQCHIP_STATE_MASKED)return ENOTSUP;
+	if(data->hwirq>=gic->common.lines)return EINVAL;
+	uint32_t enabled=gicd_read32(&gic->common,GICD_ISENABLER+(unsigned)(data->hwirq/32)*4);
+	*state=!(enabled&BIT((unsigned)data->hwirq%32));
+	return 0;
+}
+
+static int gic_v2_set_state(irq_data*data,irqchip_irq_state which,bool state){
+	if(which!=IRQCHIP_STATE_MASKED)return ENOTSUP;
+	if(state)gic_v2_disable(data);else gic_v2_enable(data);
+	mem_barrier();
+	bool masked;
+	int result=gic_v2_get_state(data,which,&masked);
+	if(result)return result;
+	return masked==state?0:EIO;
+}
+
 static int gic_v2_set_type(irq_data*data,irq_type type){
 	gic_v2*gic=data->chip_data;
 	int r;
@@ -187,6 +206,8 @@ static int gic_v2_probe(device*dev){
 		.eoi=gic_v2_eoi,
 		.enable=gic_v2_enable,
 		.disable=gic_v2_disable,
+		.get_state=gic_v2_get_state,
+		.set_state=gic_v2_set_state,
 		.set_type=gic_v2_set_type,
 		.set_affinity=gic_v2_set_affinity,
 		.send_ipi=gic_v2_send_ipi,

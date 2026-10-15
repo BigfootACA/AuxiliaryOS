@@ -97,6 +97,8 @@ extern uint64_t gic_v3_hwirq(irq_chip*chip,uint64_t token);
 extern void gic_v3_eoi(irq_data*data,uint64_t token);
 extern void gic_v3_enable(irq_data*data);
 extern void gic_v3_disable(irq_data*data);
+extern int gic_v3_get_state(irq_data*data,irqchip_irq_state which,bool*state);
+extern int gic_v3_set_state(irq_data*data,irqchip_irq_state which,bool state);
 extern int gic_v3_set_type(irq_data*data,irq_type type);
 extern int gic_v3_set_affinity(irq_data*data,uint64_t cpu_mask);
 extern int gic_v3_send_ipi(irq_chip*chip,unsigned sgi,uint64_t cpu_mask);

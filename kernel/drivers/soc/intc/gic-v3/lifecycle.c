@@ -39,6 +39,8 @@ int gic_v3_probe(device*dev){
 		.eoi=gic_v3_eoi,
 		.enable=gic_v3_enable,
 		.disable=gic_v3_disable,
+		.get_state=gic_v3_get_state,
+		.set_state=gic_v3_set_state,
 		.set_type=gic_v3_set_type,
 		.set_affinity=gic_v3_set_affinity,
 		.send_ipi=gic_v3_send_ipi,

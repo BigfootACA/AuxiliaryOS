@@ -163,6 +163,34 @@ void gic_v3_disable(irq_data*data){
 	if(base)mmio_write32((uint8_t*)base+offset,BIT((unsigned)data->hwirq%32));
 }
 
+int gic_v3_get_state(irq_data*data,irqchip_irq_state which,bool*state){
+	gic_v3*gic=data->chip_data;
+	if(which!=IRQCHIP_STATE_MASKED||data->hwirq>=IRQ_LPI_BASE)return ENOTSUP;
+	unsigned offset;
+	void*base=gic_v3_irq_base(gic,data->hwirq,&offset,GICD_ISENABLER,GICD_ISENABLERNE,32U);
+	if(!base)return EINVAL;
+	*state=!(mmio_read32((uint8_t*)base+offset)&BIT((unsigned)data->hwirq%32));
+	return 0;
+}
+
+int gic_v3_set_state(irq_data*data,irqchip_irq_state which,bool state){
+	gic_v3*gic=data->chip_data;
+	if(which!=IRQCHIP_STATE_MASKED||data->hwirq>=IRQ_LPI_BASE)return ENOTSUP;
+	if(state)gic_v3_disable(data);else gic_v3_enable(data);
+	mem_barrier();
+	int result;
+	if(data->flags&IRQ_DATA_PER_CPU){
+		void*rdist=gic_v3_current_rdist(gic,NULL);
+		if(!rdist)return ENODEV;
+		result=gic_v3_wait_rdist(rdist,GICR_CTLR,GICR_CTLR_RWP,false);
+	}else result=gic_wait_rwp(&gic->common,1000000);
+	if(result)return result;
+	bool masked;
+	result=gic_v3_get_state(data,which,&masked);
+	if(result)return result;
+	return masked==state?0:EIO;
+}
+
 int gic_v3_set_type(irq_data*data,irq_type type){
 	gic_v3*gic=data->chip_data;
 	void*base;
