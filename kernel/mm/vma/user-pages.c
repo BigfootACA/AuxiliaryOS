@@ -50,7 +50,7 @@ void mm_user_pages_unref(mm_user_pages*pages){
 
 static mm_user_pages*pin_pages(mm_struct*mm,uintn_t address,size_t size,unsigned access,bool sparse){
 	if(!mm||!size||(address|size)%PAGE_SIZE||!access||(access&~(MM_PIN_READ|MM_PIN_WRITE)))EPRET(EINVAL);
-	if(address<VIRT_USER_START||address>=VIRT_USER_END||size>VIRT_USER_END-address)EPRET(EFAULT);
+	if((!sparse&&address<VIRT_USER_START)||address>=VIRT_USER_END||size>VIRT_USER_END-address)EPRET(EFAULT);
 	size_t count=size/PAGE_SIZE;
 	if(count>(SIZE_MAX-sizeof(mm_user_pages))/sizeof(user_pin_entry))EPRET(EOVERFLOW);
 	mm_user_pages*pages=zalloc(sizeof(*pages)+count*sizeof(user_pin_entry));
