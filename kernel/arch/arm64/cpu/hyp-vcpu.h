@@ -1,0 +1,185 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef ARM64_HYP_VCPU_CONTEXT_H
+#define ARM64_HYP_VCPU_CONTEXT_H
+
+#define NATIVE_VCPU_MAGIC 0x4158564350553031
+#define NATIVE_VCPU_SIZE 0x4000
+#define NATIVE_VCPU_GUEST 0x400
+#define NATIVE_VCPU_HOST 0xa00
+#define NATIVE_VCPU_HOST_SVE 0x1000
+#define NATIVE_VCPU_HOST_SVE_SIZE 0x2300
+#define NATIVE_VCPU_GUEST_ACTIVE_BIT 63
+
+#define NCTX_MAGIC 0x00
+#define NCTX_SIZE 0x08
+#define NCTX_ROOT 0x10
+#define NCTX_VTCR 0x18
+#define NCTX_VMID 0x20
+#define NCTX_ID 0x28
+#define NCTX_BUDGET 0x30
+#define NCTX_EXIT 0x38
+#define NCTX_ESR 0x40
+#define NCTX_FAR 0x48
+#define NCTX_HPFAR 0x50
+#define NCTX_VECTOR 0x58
+#define NCTX_FEATURES 0x60
+#define NCTX_HYP 0x100
+
+#define NBANK_X(_n) ((_n)*8)
+#define NBANK_SP0 0xf8
+#define NBANK_SP1 0x100
+#define NBANK_PC 0x108
+#define NBANK_PSTATE 0x110
+#define NBANK_SYS 0x118
+#define NBANK_SYSREG(_n) (NBANK_SYS+(_n)*8)
+#define NBANK_Q 0x230
+#define NBANK_FPSR 0x430
+#define NBANK_FPCR 0x434
+#define NBANK_SIZE 0x440
+
+#define NHYP_HCR 0
+#define NHYP_CPTR 1
+#define NHYP_MDCR 2
+#define NHYP_VTTBR 3
+#define NHYP_VTCR 4
+#define NHYP_CNTHCTL 5
+#define NHYP_CNTVOFF 6
+#define NHYP_VPIDR 7
+#define NHYP_VMPIDR 8
+#define NHYP_ICH_HCR 9
+#define NHYP_ICH_VMCR 10
+#define NHYP_ICC_SRE 11
+#define NHYP_CNTHP_CTL 12
+#define NHYP_CNTHP_CVAL 13
+#define NHYP_HCRX 14
+#define NHYP_SCTLR 15
+#define NHYP_TPIDR 16
+#define NHYP_SVE_VL 17
+#define NHYP_HSTR 18
+#define NHYP_FPMR 19
+#define NHYP_MDSCR 20
+#define NHYP_VALUE(_n) (NCTX_HYP+(_n)*8)
+
+#define NFEAT_SVE (1<<0)
+#define NFEAT_SME (1<<1)
+#define NFEAT_HCX (1<<2)
+#define NFEAT_GICV3 (1<<3)
+#define NFEAT_MTE (1<<4)
+#define NFEAT_SCXT (1<<5)
+#define NFEAT_FPMR (1<<6)
+
+/* Assembly-visible indexes, checked against the public state declaration. */
+#define NSYS_ACTLR 0
+#define NSYS_CPACR 1
+#define NSYS_CONTEXTIDR 2
+#define NSYS_CSSELR 3
+#define NSYS_MAIR 4
+#define NSYS_AMAIR 5
+#define NSYS_VBAR 6
+#define NSYS_ELR 7
+#define NSYS_SPSR 8
+#define NSYS_ESR 9
+#define NSYS_FAR 10
+#define NSYS_PAR 11
+#define NSYS_AFSR0 12
+#define NSYS_AFSR1 13
+#define NSYS_TPIDR0 14
+#define NSYS_TPIDRRO 15
+#define NSYS_TPIDR1 16
+#define NSYS_CNTKCTL 17
+#define NSYS_CNTP_CTL 18
+#define NSYS_CNTP_CVAL 19
+#define NSYS_CNTV_CTL 20
+#define NSYS_CNTV_CVAL 21
+#define NSYS_TTBR0 22
+#define NSYS_TTBR1 23
+#define NSYS_TCR 24
+#define NSYS_SCTLR 25
+#define NSYS_ZCR 26
+#define NSYS_SMCR 27
+#define NSYS_TPIDR2 28
+#define NSYS_GCR 29
+#define NSYS_RGSR 30
+#define NSYS_TFSR 31
+#define NSYS_TFSRE0 32
+#define NSYS_SCXTNUM 33
+
+#define NEXIT_NONE 0
+#define NEXIT_HVC 1
+#define NEXIT_SMC 2
+#define NEXIT_MMIO 3
+#define NEXIT_SYSREG 4
+#define NEXIT_WFI 5
+#define NEXIT_WFE 6
+#define NEXIT_INTERRUPT 7
+#define NEXIT_TIMESLICE 8
+#define NEXIT_FAULT 9
+#define NEXIT_CANCELLED 10
+#define NEXIT_INTERNAL 11
+
+#ifndef _ASM_FILE
+#include<assert.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<arch/arm64/native-virt.h>
+
+typedef struct native_vcpu_context{
+	uint64_t magic;
+	uint64_t size;
+	uint64_t root;
+	uint64_t vtcr;
+	uint64_t vmid;
+	uint64_t id;
+	uint64_t budget;
+	uint64_t exit;
+	uint64_t esr;
+	uint64_t far;
+	uint64_t hpfar;
+	uint64_t vector;
+	uint64_t features;
+	uint64_t reserved_header[3];
+	uint8_t reserved_hyp[0x80];
+	uint64_t hyp[32];
+	uint8_t reserved_guest[0x200];
+	arm64_native_state guest;
+	uint8_t reserved_host[NATIVE_VCPU_HOST-NATIVE_VCPU_GUEST-NBANK_SIZE];
+	arm64_native_state host;
+	uint8_t reserved_sve[NATIVE_VCPU_HOST_SVE-NATIVE_VCPU_HOST-NBANK_SIZE];
+	uint8_t host_sve[NATIVE_VCPU_HOST_SVE_SIZE];
+	uint8_t reserved_end[NATIVE_VCPU_SIZE-NATIVE_VCPU_HOST_SVE-NATIVE_VCPU_HOST_SVE_SIZE];
+}native_vcpu_context;
+
+#define NATIVE_OFFSET_CHECK(_member,_offset) static_assert(offsetof(native_vcpu_context,_member)==(_offset),"native " #_member " offset")
+NATIVE_OFFSET_CHECK(magic,NCTX_MAGIC);
+NATIVE_OFFSET_CHECK(size,NCTX_SIZE);
+NATIVE_OFFSET_CHECK(root,NCTX_ROOT);
+NATIVE_OFFSET_CHECK(vtcr,NCTX_VTCR);
+NATIVE_OFFSET_CHECK(vmid,NCTX_VMID);
+NATIVE_OFFSET_CHECK(id,NCTX_ID);
+NATIVE_OFFSET_CHECK(budget,NCTX_BUDGET);
+NATIVE_OFFSET_CHECK(exit,NCTX_EXIT);
+NATIVE_OFFSET_CHECK(esr,NCTX_ESR);
+NATIVE_OFFSET_CHECK(far,NCTX_FAR);
+NATIVE_OFFSET_CHECK(hpfar,NCTX_HPFAR);
+NATIVE_OFFSET_CHECK(vector,NCTX_VECTOR);
+NATIVE_OFFSET_CHECK(features,NCTX_FEATURES);
+NATIVE_OFFSET_CHECK(hyp,NCTX_HYP);
+NATIVE_OFFSET_CHECK(guest,NATIVE_VCPU_GUEST);
+NATIVE_OFFSET_CHECK(host,NATIVE_VCPU_HOST);
+NATIVE_OFFSET_CHECK(host_sve,NATIVE_VCPU_HOST_SVE);
+#undef NATIVE_OFFSET_CHECK
+static_assert(sizeof(native_vcpu_context)==NATIVE_VCPU_SIZE,"native context size");
+static_assert(sizeof(arm64_native_state)==NBANK_SIZE,"native bank size");
+static_assert(offsetof(arm64_native_state,sp_el0)==NBANK_SP0,"native SP0 offset");
+static_assert(offsetof(arm64_native_state,sp_el1)==NBANK_SP1,"native SP1 offset");
+static_assert(offsetof(arm64_native_state,pc)==NBANK_PC,"native PC offset");
+static_assert(offsetof(arm64_native_state,pstate)==NBANK_PSTATE,"native PSTATE offset");
+static_assert(offsetof(arm64_native_state,sys)==NBANK_SYS,"native sysreg offset");
+static_assert(offsetof(arm64_native_state,q)==NBANK_Q,"native SIMD offset");
+static_assert(offsetof(arm64_native_state,fpsr)==NBANK_FPSR,"native FPSR offset");
+static_assert(offsetof(arm64_native_state,fpcr)==NBANK_FPCR,"native FPCR offset");
+static_assert(NATIVE_SYSREG_COUNT==34&&NATIVE_SCXTNUM==NSYS_SCXTNUM,"native sysreg indexes");
+static_assert(NATIVE_EXIT_INTERNAL==NEXIT_INTERNAL&&NATIVE_EXIT_TIMESLICE==NEXIT_TIMESLICE,"native exit indexes");
+#endif
+#endif
