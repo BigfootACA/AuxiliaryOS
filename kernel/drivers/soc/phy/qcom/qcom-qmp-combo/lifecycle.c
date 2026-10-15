@@ -482,6 +482,8 @@ int qmp_combo_reconfigure_locked(
 	bool old_reverse=qmp->reverse;
 	int r,restore;
 	if(old_reverse==reverse&&old_mode==mode)return 0;
+	if (qmp->dp_powered)
+		return EBUSY;
 	if(!users){
 		qmp->reverse=reverse,qmp->qmpphy_mode=mode;
 		qmp->dp_lane_limit = limit;

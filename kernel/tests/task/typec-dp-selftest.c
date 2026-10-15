@@ -78,6 +78,13 @@ static void phy_tests(void)
 	check(qmp_combo_dp_configure(&qmp->dp_lane, &options) == EBUSY &&
 		      qmp->dp_opts.lanes == 2,
 	      "a live link cannot silently replace its lane count");
+	check(qmp_combo_reconfigure_locked(qmp, true, QMPPHY_MODE_DP_ONLY) == EBUSY &&
+		      qmp->qmpphy_mode == QMPPHY_MODE_USB3DP && !qmp->reverse,
+	      "lane routing waits until the DP owner has drained the PHY");
+	qmp->dp_powered = false;
+	check(!qmp_combo_reconfigure_locked(qmp, true, QMPPHY_MODE_DP_ONLY) &&
+		      qmp->reverse && qmp->dp_lane_limit == 4,
+	      "a drained PHY can accept the new polarity and lane role");
 	free(qmp);
 }
 
