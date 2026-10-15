@@ -42,8 +42,11 @@ static int fixture_write(void *context, uint32_t reg, uint32_t value)
 	struct dio_fixture *fixture = context;
 
 	fixture->writes++;
-	if (reg == DIO36600_REG_RESET_CTRL)
+	if (reg == DIO36600_REG_RESET_CTRL) {
+		if (!fixture->reset_error || fixture->reset_error == EIO)
+			memset(fixture->registers + 2, 0x88, 9);
 		return fixture->reset_error;
+	}
 	if (fixture->write_error)
 		return fixture->write_error;
 	fixture->registers[reg] = value;

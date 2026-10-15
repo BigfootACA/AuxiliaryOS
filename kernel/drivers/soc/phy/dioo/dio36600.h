@@ -44,7 +44,7 @@ struct dio36600 {
 	struct phy_provider provider;
 	uint8_t tune_mask[DIO36600_REG_USB2_HS_DISC + 1];
 	uint8_t tune_val[DIO36600_REG_USB2_HS_DISC + 1];
-	unsigned int enabled;
+	unsigned int enabled, loaded;
 	bool reset_requested;
 };
 

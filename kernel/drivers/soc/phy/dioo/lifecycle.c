@@ -73,12 +73,18 @@ static int dio36600_disable(struct dio36600 *dio)
 			return r;
 	}
 	for (unsigned int i = ARRAY_SIZE(dio->supplies); i-- > 0;) {
-		if (!(dio->enabled & BIT(i)))
-			continue;
-		r = regulator_disable(dio->supplies[i]);
-		if (r)
-			return r;
-		dio->enabled &= ~BIT(i);
+		if (dio->enabled & BIT(i)) {
+			r = regulator_disable(dio->supplies[i]);
+			if (r)
+				return r;
+			dio->enabled &= ~BIT(i);
+		}
+		if (dio->loaded & BIT(i)) {
+			r = regulator_set_load(dio->supplies[i], 0);
+			if (r)
+				return r;
+			dio->loaded &= ~BIT(i);
+		}
 	}
 	return 0;
 }
@@ -88,6 +94,13 @@ static int dio36600_enable(struct dio36600 *dio)
 	int r;
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(dio->supplies); i++) {
+		if (!(dio->loaded & BIT(i))) {
+			r = regulator_set_load(dio->supplies[i], i ? 5000 : 44000);
+			if (r && r != ENOTSUP)
+				return r;
+			if (!r)
+				dio->loaded |= BIT(i);
+		}
 		if (dio->enabled & BIT(i))
 			continue;
 		r = regulator_enable(dio->supplies[i]);
@@ -158,7 +171,9 @@ static int dio36600_release(struct dio36600 *dio)
 	dio->reset = NULL;
 	dio->reset_requested = false;
 	for (unsigned int i = 0; i < ARRAY_SIZE(dio->supplies); i++) {
-		regulator_put(dio->supplies[i]);
+		r = regulator_put_checked(dio->supplies[i]);
+		if (r)
+			return r;
 		dio->supplies[i] = NULL;
 	}
 	return i2c_device_release(&dio->connection);
@@ -181,9 +196,6 @@ static int dio36600_probe(struct device *dev)
 			r = errno ? errno : EPROBE_DEFER;
 			goto fail;
 		}
-		r = regulator_set_load(dio->supplies[i], i ? 5000 : 44000);
-		if (r && r != ENOTSUP)
-			goto fail;
 	}
 	dio->reset = gpiod_get_optional(dev, "reset", 0);
 	if (!dio->reset && errno) {
