@@ -87,6 +87,22 @@ static int stage2_configuration(unsigned ipa_bits,uint64_t*control,uint64_t*limi
 	return 0;
 }
 
+int arm64_stage2_cpu_limits(unsigned*ipa_bits){
+	if(!ipa_bits)return EINVAL;
+	uint64_t control,limit;
+	int result=stage2_configuration(VIRT_MEMORY_MIN_IPA_BITS,&control,&limit);
+	if(!result)*ipa_bits=__builtin_ctzll(limit);
+	return result;
+}
+
+int arm64_stage2_check_cpu(const arm64_stage2*stage2){
+	if(!stage2)return EINVAL;
+	uint64_t control,limit;
+	int result=stage2_configuration(virt_memory_view_ipa_bits(stage2->view),&control,&limit);
+	if(result)return result;
+	return stage2->physical_limit>limit?ENOTSUP:0;
+}
+
 static uint64_t*allocate_table(arm64_stage2*stage2,unsigned order){
 	stage2_page*table=zalloc(sizeof(*table));
 	size_t bytes=(size_t)PAGE_SIZE<<order;

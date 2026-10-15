@@ -13,31 +13,12 @@
 #include<stdlib.h>
 #include<string.h>
 #include"../../arch/arm64/cpu/hyp-vcpu.h"
+#include"native-objects.h"
 
 #define NATIVE_VMID_COUNT 256
-#define NATIVE_MAX_BUDGET_US 10000
 #define NATIVE_PSTATE_ALLOWED (UINT64_C(0xf0000000)|UINT64_C(0x03f03fcf))
 #define NATIVE_INITIAL_SCTLR UINT64_C(0x30d00800)
 #define NATIVE_INITIAL_CPACR (UINT64_C(3)<<20)
-
-struct arm64_native_vm{
-	unsigned refs;
-	unsigned vmid;
-	spinlock lock;
-	uint64_t cpus[ARM64_NATIVE_MAX_VCPUS/64];
-	virt_memory_view*memory;
-	arm64_stage2*stage2;
-};
-
-struct arm64_native_vcpu{
-	unsigned refs;
-	unsigned id;
-	unsigned busy;
-	bool stopped;
-	arm64_native_vm*vm;
-	mm_pinned_region*context;
-	arm64_hyp_space*space;
-};
 
 static spinlock vmid_lock=spinlock_initiator;
 static uint64_t vmids[NATIVE_VMID_COUNT/64]={1};
@@ -81,10 +62,26 @@ static int native_ready(void){
 	return result;
 }
 
+int arm64_native_probe(unsigned*ipa_bits){
+	if(!ipa_bits)return EINVAL;
+	int result=native_ready();
+	if(result)return result;
+	return arm64_stage2_cpu_limits(ipa_bits);
+}
+
 static void release_vmid(unsigned id){
 	uintn_t flags=spinlock_lock_irqsave(&vmid_lock);
 	vmids[id/64]&=~(UINT64_C(1)<<(id%64));
 	spinlock_unlock_irqrestore(&vmid_lock,flags);
+}
+
+int arm64_native_flush_vmid(unsigned id){
+	hyp_call_data flush={.req={.id=HYP_CALL_TLBI_VMID}};
+	flush.req.arg[0]=id;
+	uintn_t flags=irq_save();
+	int result=hyp_call(&flush)?flush.res.error:(errno?:ENOTSUP);
+	irq_restore(flags);
+	return result;
 }
 
 static int allocate_vmid(unsigned*id){
@@ -94,13 +91,8 @@ static int allocate_vmid(unsigned*id){
 	if(found<NATIVE_VMID_COUNT)vmids[found/64]|=UINT64_C(1)<<(found%64);
 	spinlock_unlock_irqrestore(&vmid_lock,flags);
 	if(found==NATIVE_VMID_COUNT)return ENOSPC;
-	/* Always retire an ID's previous translations before its first new use.
-	 * Destruction itself may run on a PE without an owned monitor. */
-	hyp_call_data flush={.req={.id=HYP_CALL_TLBI_VMID}};
-	flush.req.arg[0]=found;
-	flags=irq_save();
-	int result=hyp_call(&flush)?flush.res.error:(errno?:ENOTSUP);
-	irq_restore(flags);
+	/* Retire an ID's previous translations before its first new use. */
+	int result=arm64_native_flush_vmid(found);
 	if(result){
 		release_vmid(found);
 		return result;
@@ -151,11 +143,12 @@ arm64_native_vcpu*arm64_native_vcpu_ref(arm64_native_vcpu*vcpu){
 
 void arm64_native_vcpu_unref(arm64_native_vcpu*vcpu){
 	if(!vcpu||__atomic_sub_fetch(&vcpu->refs,1,__ATOMIC_ACQ_REL))return;
-	arm64_hyp_space_unref(vcpu->space);
-	mm_pinned_unref(vcpu->context);
 	uintn_t flags=spinlock_lock_irqsave(&vcpu->vm->lock);
+	vcpu->vm->vcpus[vcpu->id]=NULL;
 	vcpu->vm->cpus[vcpu->id/64]&=~(UINT64_C(1)<<(vcpu->id%64));
 	spinlock_unlock_irqrestore(&vcpu->vm->lock,flags);
+	arm64_hyp_space_unref(vcpu->space);
+	mm_pinned_unref(vcpu->context);
 	arm64_native_vm_unref(vcpu->vm);
 	free(vcpu);
 }
@@ -185,13 +178,16 @@ arm64_native_vcpu*arm64_native_vcpu_create(arm64_native_vm*vm,unsigned id){
 	native_vcpu_context*context=mm_pinned_data(vcpu->context);
 	context->magic=NATIVE_VCPU_MAGIC;
 	context->size=NATIVE_VCPU_SIZE;
-	context->root=arm64_stage2_root(vm->stage2);
-	context->vtcr=arm64_stage2_control(vm->stage2);
 	context->vmid=vm->vmid;
 	context->id=id;
 	context->guest.pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
 	context->guest.sys[NATIVE_SCTLR]=NATIVE_INITIAL_SCTLR;
 	context->guest.sys[NATIVE_CPACR]=NATIVE_INITIAL_CPACR;
+	flags=spinlock_lock_irqsave(&vm->lock);
+	context->root=arm64_stage2_root(vm->stage2);
+	context->vtcr=arm64_stage2_control(vm->stage2);
+	vm->vcpus[id]=vcpu;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
 	return vcpu;
 }
 
@@ -233,13 +229,16 @@ static void retire_guest_cache(arm64_native_vm*vm){
 }
 
 int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native_exit*exit){
-	if(!vcpu||!exit||!budget_us||budget_us>NATIVE_MAX_BUDGET_US)return EINVAL;
+	if(!vcpu||!exit||!budget_us||budget_us>ARM64_NATIVE_MAX_BUDGET_US)return EINVAL;
 	arm64_native_vcpu_ref(vcpu);
 	if(!take_cpu(vcpu)){
 		arm64_native_vcpu_unref(vcpu);
 		return EBUSY;
 	}
 	int result=0;
+	uintn_t active_flags=spinlock_lock_irqsave(&vcpu->vm->lock);
+	vcpu->vm->active++;
+	spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
 	memzero(exit,sizeof(*exit));
 	if(__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE)){
 		exit->reason=NATIVE_EXIT_CANCELLED;
@@ -257,12 +256,15 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 	 * sides of the MMU-off/cache-disabled execution boundary. */
 	retire_guest_cache(vcpu->vm);
 	uintn_t flags=irq_save();
-	irq_enable(timer_irq);
-	hyp_call_data call={.req={.id=HYP_CALL_VCPU_RUN}};
-	call.req.arg[0]=mm_pinned_phys(vcpu->context);
-	result=arm64_hyp_space_call(vcpu->space,&call);
+	result=arm64_stage2_check_cpu(vcpu->vm->stage2);
+	if(!result){
+		irq_enable(timer_irq);
+		hyp_call_data call={.req={.id=HYP_CALL_VCPU_RUN}};
+		call.req.arg[0]=mm_pinned_phys(vcpu->context);
+		result=arm64_hyp_space_call(vcpu->space,&call);
+		if(!result&&call.res.error)result=call.res.error;
+	}
 	irq_restore(flags);
-	if(!result&&call.res.error)result=call.res.error;
 	retire_guest_cache(vcpu->vm);
 	if(!result){
 		exit->reason=context->exit;
@@ -273,6 +275,9 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 		if(__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE))exit->reason=NATIVE_EXIT_CANCELLED;
 	}
 done:
+	active_flags=spinlock_lock_irqsave(&vcpu->vm->lock);
+	vcpu->vm->active--;
+	spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
 	arm64_native_vcpu_unref(vcpu);
 	return result;

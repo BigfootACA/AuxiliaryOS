@@ -9,6 +9,7 @@ typedef struct arm64_native_vm arm64_native_vm;
 typedef struct arm64_native_vcpu arm64_native_vcpu;
 
 #define ARM64_NATIVE_MAX_VCPUS 512
+#define ARM64_NATIVE_MAX_BUDGET_US 10000
 #define ARM64_NATIVE_PSTATE_EL0 0
 #define ARM64_NATIVE_PSTATE_EL1T 4
 #define ARM64_NATIVE_PSTATE_EL1H 5
@@ -91,6 +92,9 @@ typedef struct arm64_native_exit{
 /* Native nVHE execution primitive. Guest RAM is an owned immutable Stage-2
  * view; no EFI services or user-facing KVM capabilities are implied. */
 extern arm64_native_vm*arm64_native_vm_create(virt_memory_view*memory);
+extern int arm64_native_probe(unsigned*ipa_bits);
+/* EBUSY leaves the existing view intact while any native entry is active. */
+extern int arm64_native_vm_replace_memory(arm64_native_vm*vm,virt_memory_view*memory);
 extern arm64_native_vm*arm64_native_vm_ref(arm64_native_vm*vm);
 extern void arm64_native_vm_unref(arm64_native_vm*vm);
 extern arm64_native_vcpu*arm64_native_vcpu_create(arm64_native_vm*vm,unsigned id);
