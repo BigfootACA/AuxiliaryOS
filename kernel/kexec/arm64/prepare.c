@@ -4,7 +4,9 @@
 #include"handoff-private.h"
 
 static bool supported_environment(const kexec_target*target){
-	if(target->level!=KEXEC_LEVEL_EL1||arm_read_current_el().EL!=CURR_EL1)return false;
+	if(arm_read_current_el().EL!=CURR_EL1)return false;
+	if(target->level==KEXEC_LEVEL_EL2&&!kexec_arm64_owns_el2())return false;
+	if(target->level!=KEXEC_LEVEL_EL1&&target->level!=KEXEC_LEVEL_EL2)return false;
 	tcr_data tcr=arm_read_tcr_el1();
 	return tcr.r.l.TG0==TCR_TG0_4KB&&tcr.r.l.T0SZ==16;
 }
@@ -58,6 +60,14 @@ int kexec_arm64_prepare(kexec_plan*plan,kexec_arm64_handoff**out){
 	kexec_arm64_handoff*handoff=zalloc(sizeof(*handoff));
 	if(!handoff)return ENOMEM;
 	handoff->plan=plan;
+	if(target->level==KEXEC_LEVEL_EL2){
+		kexec_arm64_mmu disabled={0};
+		int error=kexec_arm64_el2_format(&disabled,false,&handoff->el2);
+		if(error){
+			free(handoff);
+			return error;
+		}
+	}
 	handoff->memory=kexec_plan_control_alloc(plan,KEXEC_ARM64_ORDER);
 	if(!handoff->memory){
 		int error=errno?:ENOMEM;
@@ -97,6 +107,16 @@ int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu){
 	if(kexec_plan_get_state(handoff->plan)!=KEXEC_PLAN_READY)return EBUSY;
 	if(mmu->apply&&kexec_plan_target(handoff->plan)->kind!=KEXEC_ENTRY_ARM64_CONTINUATION)return EINVAL;
 	if(kexec_plan_target(handoff->plan)->translated&&(!mmu->apply||!(mmu->sctlr&KEXEC_ARM64_SCTLR_MMU_ENABLE)))return EINVAL;
+	if(kexec_plan_target(handoff->plan)->level==KEXEC_LEVEL_EL2){
+		uint64_t features;
+		__asm__ volatile("mrs %0,id_aa64mmfr1_el1":"=r"(features));
+		bool vhe=!!((features>>8)&15);
+		kexec_arm64_el2_registers next;
+		int error=kexec_arm64_el2_format(mmu,vhe,&next);
+		if(!error&&!vhe)error=kexec_arm64_el2_tables(handoff->plan,mmu);
+		if(error)return error;
+		handoff->el2=next;
+	}
 	handoff->mmu=*mmu;
 	return 0;
 }
@@ -109,7 +129,11 @@ noreturn void kexec_arm64_enter(kexec_arm64_handoff*handoff){
 	kexec_arm64_control*control=mm_pinned_data(handoff->memory)+KEXEC_ARM64_DATA_OFFSET;
 	control->target=*kexec_plan_target(plan);
 	control->mmu=handoff->mmu;
-	if(!control->mmu.apply)control->mmu.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF;
+	control->el2=handoff->el2;
+	if(!control->mmu.apply){
+		control->mmu.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF;
+		__asm__ volatile("mrs %0,mair_el1":"=r"(control->mmu.mair));
+	}
 	/* Other CPUs and DMA have stopped before commit. Clean retained and staged
 	 * data to PoC while virtual access and its normal cache attributes remain. */
 	for(size_t i=0;i<plan->resource_count;i++){

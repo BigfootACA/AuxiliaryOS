@@ -4,6 +4,7 @@
 #include<kernel/core/asm.h>
 #include"handoff-private.h"
 #include<cache-ops.h>
+#include<hyp.h>
 
 .section .text,"ax",@progbits
 .balign 16
@@ -53,7 +54,58 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	add x1, x1, #KEXEC_ARM64_MEMORY_SIZE
 	mov sp, x1
 	isb
+	/* Move into the retained EL2 island before overwriting any old kernel
+	 * destinations: those destinations may include the former monitor. */
+	ldr w1, [x19, #KEXEC_ARM64_LEVEL_OFFSET]
+	cmp w1, #KEXEC_ARM64_EL2
+	b.ne .Lmoves_begin
+	mov x0, #HYP_CALL_ID_JUMP
+	adr x1, .Lphysical_el2
+	mov x2, x19
+	mov x3, xzr
+	mov x4, xzr
+	mov x5, xzr
+	mov x6, xzr
+	mov x7, xzr
+	mov x8, xzr
+	hvc #HYP_HVC_IMM
+.Lhandoff_failed:
+	wfe
+	b .Lhandoff_failed
 
+.Lphysical_el2:
+	mov x19, x0
+	msr daifset, #15
+	msr spsel, #1
+	adr x1, kexec_arm64_trampoline_start
+	add x2, x1, #KEXEC_ARM64_VECTOR_OFFSET
+	msr vbar_el2, x2
+	add x1, x1, #KEXEC_ARM64_MEMORY_SIZE
+	mov sp, x1
+	/* Revoke the old VM and monitor routing before accepting any target
+	 * memory. No old stack, vector or Stage-2 root survives this point. */
+	mov x1, #KEXEC_ARM64_HCR_RW
+	msr hcr_el2, x1
+	isb
+	msr vttbr_el2, xzr
+	msr vtcr_el2, xzr
+	msr tpidr_el2, xzr
+	msr hstr_el2, xzr
+	msr cnthp_ctl_el2, xzr
+	msr cntvoff_el2, xzr
+	mov x1, #3
+	msr cnthctl_el2, x1
+	mrs x1, cptr_el2
+	bic x1, x1, #KEXEC_ARM64_CPTR_TFP
+	msr cptr_el2, x1
+	dsb sy
+	tlbi alle2
+	tlbi alle1
+	dsb sy
+	ic iallu
+	isb
+
+.Lmoves_begin:
 	ldr x20, [x19, #KEXEC_ARM64_MOVE_COUNT_OFFSET]
 	add x21, x19, #KEXEC_ARM64_MOVES_OFFSET
 .Lmove:
@@ -94,6 +146,9 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	b .Lmove
 
 .Lrestore:
+	ldr w1, [x19, #KEXEC_ARM64_LEVEL_OFFSET]
+	cmp w1, #KEXEC_ARM64_EL2
+	b.eq .Lrestore_el2
 	ldrb w1, [x19, #KEXEC_ARM64_MMU_APPLY_OFFSET]
 	cbz w1, .Ltranslation_ready
 	/* Pending guest registers replace the former host only after CPU/DMA/IRQ
@@ -122,6 +177,57 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	mov x2, #KEXEC_ARM64_SPSR_EL1H
 	orr x1, x1, x2
 	msr spsr_el1, x1
+	b .Ltarget_stack
+
+.Lrestore_el2:
+	ldrb w1, [x19, #KEXEC_ARM64_MMU_APPLY_OFFSET]
+	cbz w1, .Lel1_bank_ready
+	/* Preserve the caller's EL1 bank before E2H can select EL12 aliases. */
+	ldr x1, [x19, #KEXEC_ARM64_MMU_TTBR0_OFFSET]
+	msr ttbr0_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_TTBR1_OFFSET]
+	msr ttbr1_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_TCR_OFFSET]
+	msr tcr_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_MAIR_OFFSET]
+	msr mair_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_VBAR_OFFSET]
+	msr vbar_el1, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_SCTLR_OFFSET]
+	msr sctlr_el1, x1
+.Lel1_bank_ready:
+	ldr x1, [x19, #KEXEC_ARM64_EL2_HCR_OFFSET]
+	msr hcr_el2, x1
+	isb
+	tbz x1, #34, .Lel2_nonvhe
+	mov x2, #KEXEC_ARM64_CPTR_FPEN
+	msr cptr_el2, x2
+	mov x2, #(3<<10)
+	msr cnthctl_el2, x2
+	ldr x2, [x19, #KEXEC_ARM64_MMU_TTBR1_OFFSET]
+	msr S3_4_C2_C0_1, x2 /* TTBR1_EL2, available with VHE. */
+	ldr x2, [x19, #KEXEC_ARM64_MMU_VBAR_OFFSET]
+	cbz x2, .Lel2_nonvhe
+	msr vbar_el2, x2
+.Lel2_nonvhe:
+	ldr x1, [x19, #KEXEC_ARM64_EL2_TTBR0_OFFSET]
+	msr ttbr0_el2, x1
+	ldr x1, [x19, #KEXEC_ARM64_EL2_TCR_OFFSET]
+	msr tcr_el2, x1
+	ldr x1, [x19, #KEXEC_ARM64_MMU_MAIR_OFFSET]
+	msr mair_el2, x1
+	isb
+	tlbi alle2
+	dsb sy
+	ic iallu
+	isb
+	ldr x1, [x19, #KEXEC_ARM64_PC_OFFSET]
+	msr elr_el2, x1
+	ldr x1, [x19, #KEXEC_ARM64_NZCV_OFFSET]
+	mov x2, #KEXEC_ARM64_SPSR_EL2H
+	orr x1, x1, x2
+	msr spsr_el2, x1
+.Ltarget_stack:
 	ldr x1, [x19, #KEXEC_ARM64_SP_OFFSET]
 	cbz x1, .Lstack_ready
 	mov sp, x1
@@ -166,8 +272,16 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	ldr x30, [x18, #KEXEC_ARM64_X_OFFSET(30)]
 	/* Code and control have validated identity mappings in the final regime.
 	 * Restore the last two scratch registers after activating its SCTLR. */
+	ldr w17, [x18, #KEXEC_ARM64_LEVEL_OFFSET]
+	cmp w17, #KEXEC_ARM64_EL2
+	b.eq .Lactivate_el2
 	ldr x17, [x18, #KEXEC_ARM64_MMU_SCTLR_OFFSET]
 	msr sctlr_el1, x17
+	b .Lactivated
+.Lactivate_el2:
+	ldr x17, [x18, #KEXEC_ARM64_EL2_SCTLR_OFFSET]
+	msr sctlr_el2, x17
+.Lactivated:
 	isb
 	ldr x17, [x18, #KEXEC_ARM64_X_OFFSET(17)]
 	ldr x18, [x18, #KEXEC_ARM64_X_OFFSET(18)]

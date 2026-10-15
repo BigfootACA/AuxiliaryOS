@@ -7,6 +7,10 @@
 
 typedef struct kexec_arm64_handoff kexec_arm64_handoff;
 
+/* Prefer EL2 only when the current environment owns a working monitor jump.
+ * An external hypervisor never grants this capability merely through CPU ID. */
+extern int kexec_arm64_preferred_level(kexec_execution_level*level);
+
 typedef struct kexec_arm64_mmu{
 	uint64_t sctlr;
 	uint64_t ttbr0;
