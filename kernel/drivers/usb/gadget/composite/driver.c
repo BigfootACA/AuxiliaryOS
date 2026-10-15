@@ -13,8 +13,58 @@
 #include<kernel/core/initdata.h>
 #include<kernel/usb/usb-composite.h>
 #include"composite.h"
+#include <kernel/core/cmdline.h>
 
 static usb_composite_state composite;
+static char function_selection[CMDLINE_VALUE_MAX];
+
+REGISTER_CMDLINE(usb_gadget_functions) {
+	.key = "usb_gadget_functions=", .type = cmd_cb_str,
+	.target.ptr = function_selection, .val_len = sizeof(function_selection),
+};
+
+int usb_composite_select_drivers(const char *selection,
+				const usb_function_driver **drivers, unsigned int *count)
+{
+	bool selected[USB_COMPOSITE_MAX_FUNCTIONS] = { 0 };
+	unsigned int used = 0;
+
+	if (!drivers || !count || *count > ARRAY_SIZE(selected))
+		return EINVAL;
+	if (!selection || !*selection)
+		return 0;
+	for (unsigned int i = 0; i < *count; i++)
+		if (!drivers[i] || !drivers[i]->name)
+			return EINVAL;
+	for (const char *token = selection; *token;) {
+		const char *end = strchr(token, ',');
+		unsigned int match = *count;
+		size_t length;
+
+		if (!end)
+			end = token + strlen(token);
+		length = end - token;
+		if (!length || (*end && !end[1]))
+			return EINVAL;
+		for (unsigned int i = 0; i < *count; i++)
+			if (strlen(drivers[i]->name) == length &&
+			    !memcmp(drivers[i]->name, token, length)) {
+				match = i;
+				break;
+			}
+		if (match == *count)
+			return ENOENT;
+		if (selected[match])
+			return EEXIST;
+		selected[match] = true;
+		token = *end ? end + 1 : end;
+	}
+	for (unsigned int i = 0; i < *count; i++)
+		if (selected[i])
+			drivers[used++] = drivers[i];
+	*count = used;
+	return 0;
+}
 
 static usb_composite_state*composite_from_gadget(usb_gadget*gadget){
 	return gadget?gadget->driver_data:NULL;
@@ -116,6 +166,9 @@ static int composite_collect_drivers(
 		const usb_function_driver*driver=item.data->value;
 		if((r=composite_insert_driver(driver,drivers,count))!=0)return r;
 	}
+	r = usb_composite_select_drivers(function_selection, drivers, count);
+	if (r)
+		return r;
 	return *count?0:ENODEV;
 }
 

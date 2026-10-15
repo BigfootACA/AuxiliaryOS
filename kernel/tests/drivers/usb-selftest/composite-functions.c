@@ -3,6 +3,7 @@
 #include<string.h>
 #include<kernel/usb/usb-composite.h>
 #include"usb-selftest-private.h"
+#include "../../../drivers/usb/gadget/composite/composite.h"
 
 typedef struct composite_function_expectation{
 	const char*name;
@@ -110,8 +111,41 @@ static void composite_test_driver(
 	*first_interface+=driver->interface_count;
 }
 
+static void composite_test_selection(const usb_function_driver *const *all)
+{
+	const usb_function_driver *drivers[ARRAY_SIZE(composite_expected)];
+	static const char *const invalid[] = {
+		"diagnostic,diagnostic", "unknown", "diagnostic,", ",diagnostic", "diagnostic,,adb",
+	};
+	static const int errors[] = { EEXIST, ENOENT, EINVAL, EINVAL, EINVAL };
+	unsigned int count = ARRAY_SIZE(drivers);
+
+	memcpy(drivers, all, sizeof(drivers));
+	check(!usb_composite_select_drivers(NULL, drivers, &count) &&
+	      count == ARRAY_SIZE(drivers) && !memcmp(drivers, all, sizeof(drivers)),
+	      "absent function selection preserves the complete composition");
+	check(!usb_composite_select_drivers("cdc-ncm,diagnostic", drivers, &count) &&
+	      count == 2 && drivers[0] == all[0] && drivers[1] == all[3],
+	      "explicit selection preserves registered function order");
+	count = ARRAY_SIZE(drivers);
+	memcpy(drivers, all, sizeof(drivers));
+	check(!usb_composite_select_drivers("diagnostic", drivers, &count) &&
+	      count == 1 && drivers[0] == all[0], "select a single diagnostic function");
+	for (unsigned int i = 0; i < ARRAY_SIZE(invalid); i++) {
+		count = ARRAY_SIZE(drivers);
+		memcpy(drivers, all, sizeof(drivers));
+		check(usb_composite_select_drivers(invalid[i], drivers, &count) == errors[i] &&
+		      count == ARRAY_SIZE(drivers) && !memcmp(drivers, all, sizeof(drivers)),
+		      "invalid selection preserves the caller's composition");
+	}
+	count = USB_COMPOSITE_MAX_FUNCTIONS + 1;
+	check(usb_composite_select_drivers("diagnostic", drivers, &count) == EINVAL,
+	      "reject an oversized composition before reading its entries");
+}
+
 void test_usb_composite_functions(void){
 	bool found[ARRAY_SIZE(composite_expected)]={0};
+	const usb_function_driver *drivers[ARRAY_SIZE(composite_expected)] = { 0 };
 	unsigned first_interface=0,next_in=1,next_out=1,count=0;
 	FOREACH_INITDATA(INITDATA_USB_FUNCTION,item){
 		const usb_function_driver*driver=item.data->value;
@@ -120,6 +154,7 @@ void test_usb_composite_functions(void){
 		if(expected<0)continue;
 		check(!found[expected],"register each USB composite function once");
 		found[expected]=true;
+		drivers[expected] = driver;
 		check(
 			driver->order==composite_expected[expected].order&&
 			driver->interface_count==composite_expected[expected].interfaces&&
@@ -131,4 +166,6 @@ void test_usb_composite_functions(void){
 	}
 	check(count==ARRAY_SIZE(composite_expected),"register diagnostic, CDC ACM, CDC ECM, CDC NCM, and ADB functions");
 	check(first_interface==8U&&next_in==9U&&next_out==6U,"fit every composite function in the DWC3 interface and endpoint budget");
+	if (count == ARRAY_SIZE(composite_expected))
+		composite_test_selection(drivers);
 }

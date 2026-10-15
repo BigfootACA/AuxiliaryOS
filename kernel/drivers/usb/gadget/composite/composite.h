@@ -21,6 +21,9 @@ typedef struct usb_composite_state{
 	uint8_t configuration;
 }usb_composite_state;
 
+int usb_composite_select_drivers(const char *selection,
+				const usb_function_driver **drivers, unsigned int *count);
+
 extern int usb_composite_copy_descriptor(
 	usb_composite_state*state,uint8_t type,uint8_t index,uint16_t language,
 	void*buffer,size_t capacity,size_t*length
