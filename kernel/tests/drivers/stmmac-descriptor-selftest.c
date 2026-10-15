@@ -320,7 +320,7 @@ static bool descriptor_tx(struct stmmac_test *test)
 	return true;
 }
 
-int stmmac_test_descriptors(struct stmmac_test *test)
+static int descriptor_packets(struct stmmac_test *test)
 {
 	stmmac_priv *priv = test->mac_dev->data;
 	const struct stmmac_desc_ops *expected =
@@ -411,5 +411,40 @@ int stmmac_test_descriptors(struct stmmac_test *test)
 			"XGMAC length uses fourteen bits without a synthetic FIRST requirement");
 	r = 0;
 out:
+	return r;
+}
+
+int stmmac_test_descriptors(struct stmmac_test *test)
+{
+	stmmac_priv *priv = test->mac_dev->data;
+	net_device *dev = priv->netdev;
+	uintn_t tx_flags, dev_flags;
+	bool blocked;
+	int r;
+
+	/* Autoconfiguration can otherwise block RX or send into the RAM ring. */
+	r = mutex_lock_uninterruptible(&dev->lifecycle_lock);
+	if (r)
+		return r;
+	tx_flags = spinlock_lock_irqsave(&dev->tx_lock);
+	dev_flags = spinlock_lock_irqsave(&dev->lock);
+	blocked = dev->tx_blocked;
+	dev->tx_blocked = true;
+	spinlock_unlock_irqrestore(&dev->lock, dev_flags);
+	while (dev->tx_active) {
+		r = wait_queue_wait_guarded_irqsave(
+			&dev->tx_wait, &dev->tx_lock, &tx_flags);
+		if (r)
+			break;
+	}
+	spinlock_unlock_irqrestore(&dev->tx_lock, tx_flags);
+	if (!r)
+		r = descriptor_packets(test);
+	tx_flags = spinlock_lock_irqsave(&dev->tx_lock);
+	dev_flags = spinlock_lock_irqsave(&dev->lock);
+	dev->tx_blocked = blocked;
+	spinlock_unlock_irqrestore(&dev->lock, dev_flags);
+	spinlock_unlock_irqrestore(&dev->tx_lock, tx_flags);
+	mutex_unlock(&dev->lifecycle_lock);
 	return r;
 }
