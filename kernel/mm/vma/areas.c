@@ -67,6 +67,7 @@ mm_struct*mm_new(void){
 	if(unlikely(!(mm=zalloc(sizeof(mm_struct)))))EPRET(ENOMEM);
 	mm->lock=(spinlock)spinlock_initiator;
 	mm->refcnt=1;
+	mm->object_refs=1;
 	if(unlikely(!(mm->root=mmu_alloc_tbl()))){
 		free(mm);
 		EPRET(ENOMEM);
@@ -86,6 +87,21 @@ mm_struct*mm_ref(mm_struct*mm){
 		spinlock_unlock(&mm_ref_lock);
 	}
 	return mm;
+}
+
+bool mm_object_get(mm_struct*mm){
+	spinlock_lock(&mm_ref_lock);
+	bool live=mm->refcnt>0;
+	if(live)mm->object_refs++;
+	spinlock_unlock(&mm_ref_lock);
+	return live;
+}
+
+void mm_object_put(mm_struct*mm){
+	spinlock_lock(&mm_ref_lock);
+	bool last=!--mm->object_refs;
+	spinlock_unlock(&mm_ref_lock);
+	if(last)free(mm);
 }
 
 // release every page a region has mapped, mm->lock must be held
@@ -137,27 +153,34 @@ void mm_unref(mm_struct*mm){
 		spinlock_unlock(&mm_ref_lock);
 		return;
 	}
+	__atomic_store_n(&mm->released,true,__ATOMIC_RELEASE);
 	spinlock_unlock(&mm_ref_lock);
 	spinlock_lock(&mm_registry_lock);
 	list_obj_strip(&mm_registry,&mm->registry);
 	spinlock_unlock(&mm_registry_lock);
 	spinlock_lock(&mm->lock);
+	mm_invalidation range={0};
+	int notified=mm_notify_begin_locked(mm,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_RELEASE);
 	if((l=list_first(mm->areas)))do{
 		n=list_next(l);
 		container_val(a,l,vm_area,node);
 		list_obj_strip(&mm->areas,&a->node);
 		free_area(mm,a);
 	}while((l=n));
+	mm_notify_end_locked(&range);
+	mmu_table*root=mm->root;
+	mm->root=NULL;
 	spinlock_unlock(&mm->lock);
 	/*
 	* Every leaf mapping is gone, so this only reclaims the tables
 	* themselves. The hardware root level is architecture-defined.
 	*/
-	if(mm->root)mmu_free_tbl_rec(mm->root,MMU_ROOT_LEVEL);
+	if(root)mmu_free_tbl_rec(root,MMU_ROOT_LEVEL);
 	mm_swap_drop_mm(mm);
 	// a full flush, the address space this ASID described is gone
 	arm_inv_tlb_el1();
-	free(mm);
+	if(notified)log_warn("source MM release reported secondary translation error: %s",strerror(notified));
+	mm_object_put(mm);
 }
 
 void mm_activate(mm_struct*mm){
@@ -219,25 +242,34 @@ void insert_area_locked(mm_struct*mm,vm_area*n){
 	list_obj_add(&mm->areas,&n->node);
 }
 
-uintn_t mm_find_free_area(mm_struct*mm,uintn_t hint,size_t len){
+uintn_t find_free_area_locked(mm_struct*mm,uintn_t hint,size_t len){
 	list*l;
 	uintn_t cur;
 	if(unlikely(!mm||len==0))return 0;
 	len=round_up(len,PAGE_SIZE);
 	cur=hint?round_down(hint,PAGE_SIZE):VIRT_USER_MMAP_BASE;
 	if(cur<VIRT_USER_START)cur=VIRT_USER_START;
-	spinlock_lock(&mm->lock);
+	uintn_t limit=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE;
+	if(cur>=limit||len>limit-cur)return 0;
 	if((l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);
 		// regions are sorted, so the first gap that fits is the lowest
 		if(a->end<=cur)continue;
 		if(a->start>=cur+len)break;
 		cur=a->end;
+		if(cur>=limit||len>limit-cur)return 0;
 	}while((l=list_next(l)));
-	spinlock_unlock(&mm->lock);
 	// leave the stack region alone
 	if(cur+len>VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE)return 0;
 	return cur;
+}
+
+uintn_t mm_find_free_area(mm_struct*mm,uintn_t hint,size_t len){
+	if(!mm||!len||len>UINTN_MAX-(PAGE_SIZE-1))return 0;
+	spinlock_lock(&mm->lock);
+	uintn_t address=find_free_area_locked(mm,hint,len);
+	spinlock_unlock(&mm->lock);
+	return address;
 }
 
 int mm_map_area(
@@ -253,11 +285,10 @@ int mm_map_area(
 	uintn_t end;
 	if(unlikely(!mm||len==0))RET(EINVAL);
 	start=round_down(start,PAGE_SIZE);
+	if(start>=VIRT_USER_END||len>VIRT_USER_END-start)RET(EINVAL);
 	end=round_up(start+len,PAGE_SIZE);
 	if(unlikely(start<VIRT_USER_START))RET(EINVAL);
 	if(unlikely(end>VIRT_USER_END||end<=start))RET(EINVAL);
-	// replace anything already covering this range
-	mm_unmap_area(mm,start,end-start);
 	if(unlikely(!(a=zalloc(sizeof(vm_area)))))RET(ENOMEM);
 	a->start=start;
 	a->end=end;
@@ -266,12 +297,20 @@ int mm_map_area(
 	a->offset=offset;
 	a->backing=backing?file_ref(backing):NULL;
 	spinlock_lock(&mm->lock);
-	insert_area_locked(mm,a);
+	mm_invalidation range={0};
+	int error=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP);
+	if(!error)error=unmap_areas_locked(mm,start,end,NULL);
+	if(!error)insert_area_locked(mm,a);
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
-	return 0;
+	if(error){
+		if(a->backing)file_unref(a->backing);
+		free(a);
+	}
+	return error;
 }
 
-static int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared){
+int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared){
 	list*l,*n;
 	vm_area*tail;
 	if((l=list_first(mm->areas)))do{
@@ -347,7 +386,10 @@ int mm_unmap_area(mm_struct*mm,uintn_t start,size_t len){
 	if(len>UINTN_MAX-start-(PAGE_SIZE-1))RET(EINVAL);
 	end=round_up(start+len,PAGE_SIZE);
 	spinlock_lock(&mm->lock);
-	r=unmap_areas_locked(mm,start,end,NULL);
+	mm_invalidation range={0};
+	r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_UNMAP);
+	if(!r)r=unmap_areas_locked(mm,start,end,NULL);
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	return r;
 }
@@ -356,6 +398,7 @@ int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
 	vm_area*prepared=NULL,*a;
 	uintn_t cursor=address,end;
 	int r=0;
+	mm_invalidation range={0};
 	if(!mm||!size||(address|size)%PAGE_SIZE||size>UINTN_MAX-address)return EINVAL;
 	end=address+size;
 	spinlock_lock(&mm->lock);
@@ -382,8 +425,10 @@ int mm_unmap_pinned(mm_struct*mm,uintn_t address,size_t size){
 		}
 		cursor=MIN(a->end,end);
 	}
-	r=unmap_areas_locked(mm,address,end,&prepared);
+	r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_UNMAP);
+	if(!r)r=unmap_areas_locked(mm,address,end,&prepared);
 done:
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	free(prepared);
 	return r;
@@ -443,8 +488,8 @@ int populate_shared_file_page_locked(
 	return 0;
 }
 
-size_t mm_invalidate_file_mappings(
-	mm_file_mapping_match_fn match,const void*data
+static size_t invalidate_file_mappings(
+	mm_file_mapping_match_fn match,const void*data,bool shared,uint64_t offset
 ){
 	mm_struct*mm=NULL,*next=NULL;
 	list*l;
@@ -461,9 +506,23 @@ size_t mm_invalidate_file_mappings(
 		spinlock_lock(&mm->lock);
 		if((l=list_first(mm->areas)))do{
 			container_val(a,l,vm_area,node);
-			if(!a->backing||!has_bit(a->flags,VM_SHARED)||!match(a->backing,data))continue;
-			unmap_area_pages(mm,a);
+			if(!a->backing||has_bit(a->flags,VM_SHARED)!=shared||!match(a->backing,data))continue;
+			uintn_t start=a->start;
+			if(!shared){
+				if(a->offset<0)continue;
+				uint64_t file_offset=a->offset;
+				if(offset>=file_offset){
+					if(offset-file_offset>=a->end-a->start)continue;
+					start+=offset-file_offset;
+				}
+			}
+			mm_invalidation range={0};
+			if(mm_notify_begin_locked(mm,&range,start,a->end,MM_INVALIDATE_FILE))continue;
+			vm_area cut=*a;
+			cut.start=start;
+			unmap_area_pages(mm,&cut);
 			a->flags&=~VM_PFNMAP;
+			mm_notify_end_locked(&range);
 			invalidated++,changed=true;
 		}while((l=list_next(l)));
 		spinlock_unlock(&mm->lock);
@@ -472,4 +531,13 @@ size_t mm_invalidate_file_mappings(
 		mm=next;
 	}
 	return invalidated;
+}
+
+size_t mm_invalidate_file_mappings(mm_file_mapping_match_fn match,const void*data){
+	return invalidate_file_mappings(match,data,true,0);
+}
+
+size_t mm_invalidate_private_file_mappings_after(mm_file_mapping_match_fn match,const void*data,uint64_t offset){
+	if(offset%PAGE_SIZE)return 0;
+	return invalidate_file_mappings(match,data,false,offset);
 }

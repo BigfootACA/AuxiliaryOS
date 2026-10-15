@@ -28,7 +28,7 @@ static intn_t sys_brk(uintn_t addr,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,u
 	if(want>=VIRT_USER_STACK_TOP-VIRT_USER_STACK_SIZE)return (intn_t)old;
 	if(want>old){
 		if(mm_map_area(mm,old,want-old,VM_READ|VM_WRITE,VM_PRIVATE|VM_ANON,NULL,0)!=0)return (intn_t)old;
-	}else if(want<old)mm_unmap_area(mm,want,old-want);
+	}else if(want<old&&mm_unmap_area(mm,want,old-want))return (intn_t)old;
 	mm->brk_end=want;
 	return (intn_t)want;
 }
@@ -76,7 +76,7 @@ static intn_t sys_mmap(uintn_t addr,uintn_t len,uintn_t prot,uintn_t flags,uintn
 	}
 	r=mm_map_area(mm,addr,len,prot_of(prot),vmflags,backing,(off_t)off);
 	if(backing)file_unref(backing);
-	if(r!=0)return -ENOMEM;
+	if(r!=0)return -r;
 	return (intn_t)round_down(addr,PAGE_SIZE);
 }
 
@@ -85,7 +85,8 @@ static intn_t sys_munmap(uintn_t addr,uintn_t len,uintn_t a2,uintn_t a3,uintn_t 
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!(mm=current_mm()))return -ENOMEM;
 	if(len==0)return -EINVAL;
-	return mm_unmap_area(mm,addr,len)==0?0:-EINVAL;
+	int result=mm_unmap_area(mm,addr,len);
+	return result?-result:0;
 }
 
 static intn_t sys_mremap(uintn_t addr,uintn_t old,uintn_t new,uintn_t flags,uintn_t a4,uintn_t a5){

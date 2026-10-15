@@ -31,11 +31,13 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 	page*p;
 	int r=0;
 	bool found=false;
+	mm_invalidation range={0};
 	if(unlikely(!mm||len==0))RET(EINVAL);
 	start=round_down(start,PAGE_SIZE);
 	end=round_up(start+len,PAGE_SIZE);
 	if(unlikely(end<=start))RET(EINVAL);
 	spinlock_lock(&mm->lock);
+	if((r=mm_notify_begin_locked(mm,&range,start,end,MM_INVALIDATE_PROTECT)))goto finish;
 	if((l=list_first(mm->areas)))do{
 		container_val(a,l,vm_area,node);
 		n=list_next(l);
@@ -75,6 +77,8 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			arm_inv_tlb_page_el1(va);
 		}
 	}while((l=n));
+finish:
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	if(unlikely(r!=0))RET(r);
 	/*
@@ -86,8 +90,9 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 	return 0;
 }
 
-// move every backed page of a range to a new address, dropping the old one
-static void move_pages(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,size_t len){
+/* Prepare every destination before removing any source. mm->lock is held;
+ * a failed map can drop the new VMA without losing original user data. */
+static int copy_page_mappings(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,size_t len){
 	uintn_t off;
 	uint8_t lvl;
 	table_desc*d;
@@ -99,35 +104,27 @@ static void move_pages(mm_struct*mm,vm_area*a,uintn_t from,uintn_t to,size_t len
 	* a permission fault.
 	*/
 	bool cow=has_bit(a->flags,VM_COW);
-	if(has_bit(a->flags,VM_PFNMAP))return;
+	if(has_bit(a->flags,VM_PFNMAP))return 0;
 	for(off=0;off<len;off+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map_in(mm->root,from+off,&lvl))||!d->valid||lvl!=3){
-			mm_swap_move(mm,from+off,to+off);
 			continue;
 		}
-		if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
+		if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))return EFAULT;
 		/* The destination mapping owns a reference before it becomes visible. */
-		if(unlikely(page_ref_inc(p)<=1))continue;
-		if(mmu_map_virt_to_phy(
+		if(unlikely(page_ref_inc(p)<=1))return EFAULT;
+		int error=mmu_map_virt_to_phy(
 			mm->root,to+off,page_to_phys(p),PAGE_SIZE,
 			prot_to_type(a->prot),
-			cow?prot_to_ro_flags(a->prot):prot_to_flags(a->prot)
-		)!=0){
+			cow?prot_to_ro_flags(a->prot):direct_file_map_flags(a,a->prot)
+		);
+		if(error){
 			page_ref_dec(p);
-			continue;
+			return error;
 		}
-		/* Drop the source reference only after its PTE is really gone. */
-		if(mmu_unmap_virt(mm->root,from+off,PAGE_SIZE)==0)
-			page_ref_dec(p);
-		{
-			mm_struct*owner=NULL;
-			uintn_t owner_va=0;
-			if(page_owner_read(p,&owner,&owner_va)&&owner==mm&&owner_va==from+off)
-				page_owner_set(p,mm,to+off);
-		}
-		arm_inv_tlb_page_el1(from+off);
+		mm->mapped_pages++;
 		arm_inv_tlb_page_el1(to+off);
 	}
+	return 0;
 }
 
 uintn_t mm_remap_area(
@@ -135,43 +132,84 @@ uintn_t mm_remap_area(
 	uintn_t old_addr,size_t old_len,
 	size_t new_len,bool may_move
 ){
-	vm_area*a,copy;
-	uintn_t addr;
+	vm_area*a,*destination=NULL,*prepared=NULL;
+	uintn_t addr=0,old_end;
+	mm_invalidation range={0};
+	int error=0;
 	if(unlikely(!mm||old_len==0||new_len==0))return 0;
 	old_addr=round_down(old_addr,PAGE_SIZE);
+	if(old_len>UINTN_MAX-old_addr-(PAGE_SIZE-1)||new_len>UINTN_MAX-old_addr-(PAGE_SIZE-1))return 0;
 	old_len=round_up(old_len,PAGE_SIZE);
 	new_len=round_up(new_len,PAGE_SIZE);
-	if(unlikely(!(a=mm_find_area(mm,old_addr))))return 0;
-	// take a copy, the region can be split or freed under us below
-	copy=*a;
-	if(has_bit(copy.flags,VM_PINNED))return 0;
+	old_end=old_addr+old_len;
+	spinlock_lock(&mm->lock);
+	a=find_area_locked(mm,old_addr);
+	if(!a||(a->flags&VM_PINNED))goto done;
 	// shrinking never has to move, just give the tail back
 	if(new_len<=old_len){
-		if(new_len<old_len)
-			mm_unmap_area(mm,old_addr+new_len,old_len-new_len);
-		return old_addr;
+		if(new_len<old_len){
+			error=mm_notify_begin_locked(mm,&range,old_addr+new_len,old_end,MM_INVALIDATE_UNMAP);
+			if(!error)error=unmap_areas_locked(mm,old_addr+new_len,old_end,NULL);
+		}
+		if(!error)addr=old_addr;
+		goto done;
 	}
-	/*
-	* Growing in place needs the *whole* new tail to be free. Probing a
-	* single address was not enough: mm_map_area() starts by unmapping the
-	* range it is about to claim, so a neighbour a little further up was
-	* silently destroyed.
-	*/
-	if(mm_find_free_area(mm,old_addr+old_len,new_len-old_len)==old_addr+old_len){
-		if(mm_map_area(
-			mm,old_addr+old_len,new_len-old_len,
-			copy.prot,copy.flags,copy.backing,
-			copy.offset+(off_t)old_len
-		)==0)return old_addr;
+	/* Shrinking is a tail unmap and can cross protection-split VMAs.
+	 * Growing/moving still needs one coherent source extent. */
+	if(old_end>a->end)goto done;
+	if(find_free_area_locked(mm,old_end,new_len-old_len)==old_end){
+		error=mm_notify_begin_locked(mm,&range,old_end,old_addr+new_len,MM_INVALIDATE_POPULATE);
+		if(error)goto done;
+		a->end=old_addr+new_len;
+		addr=old_addr;
+		goto done;
 	}
-	if(!may_move)return 0;
-	// otherwise place it somewhere it fits and carry the pages across
-	if(unlikely(!(addr=mm_find_free_area(mm,0,new_len))))return 0;
-	if(unlikely(mm_map_area(
-		mm,addr,new_len,copy.prot,copy.flags,copy.backing,copy.offset
-	)!=0))return 0;
-	if((a=mm_find_area(mm,old_addr)))move_pages(mm,a,old_addr,addr,old_len);
-	mm_unmap_area(mm,old_addr,old_len);
+	if(!may_move||!(addr=find_free_area_locked(mm,0,new_len)))goto done;
+	destination=alloc_area_locked();
+	if(!destination){
+		addr=0;
+		goto done;
+	}
+	if(a->start<old_addr&&a->end>old_end&&!(prepared=alloc_area_locked())){
+		addr=0;
+		goto done;
+	}
+	error=mm_notify_begin_locked(mm,&range,MIN(old_addr,addr),MAX(old_end,addr+new_len),MM_INVALIDATE_MOVE);
+	if(error){
+		addr=0;
+		goto done;
+	}
+	destination->start=addr;
+	destination->end=addr+new_len;
+	destination->prot=a->prot;
+	destination->flags=a->flags&~VM_PFNMAP;
+	destination->backing=a->backing?file_ref(a->backing):NULL;
+	destination->offset=a->offset+(off_t)(old_addr-a->start);
+	insert_area_locked(mm,destination);
+	destination=NULL;
+	error=copy_page_mappings(mm,a,old_addr,addr,old_len);
+	if(error){
+		(void)unmap_areas_locked(mm,addr,addr+new_len,NULL);
+		addr=0;
+		goto done;
+	}
+	for(size_t off=0;off<old_len;off+=PAGE_SIZE)mm_swap_move(mm,old_addr+off,addr+off);
+	error=unmap_areas_locked(mm,old_addr,old_end,&prepared);
+	if(error){
+		addr=0;
+		goto done;
+	}
+	vm_area*target=find_area_locked(mm,addr);
+	if(target&&!(target->flags&VM_SHARED))for(size_t off=0;off<old_len;off+=PAGE_SIZE){
+		uint8_t level=0;
+		table_desc*entry=mmu_lookup_map_in(mm->root,addr+off,&level);
+		if(entry&&entry->valid&&level==3)page_owner_set(phys_to_page(ADDR_FROM_PAGE(entry->page)),mm,addr+off);
+	}
+done:
+	mm_notify_end_locked(&range);
+	spinlock_unlock(&mm->lock);
+	free(destination);
+	free(prepared);
 	return addr;
 }
 
@@ -196,9 +234,15 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 				if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3)continue;
 				if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
 				if(page_ref_read(p)!=1)continue;
-				if(mode==MM_RECLAIM_SWAP&&mm_swap_store(mm,va,page_to_virt(p))!=0)continue;
+				mm_invalidation range={0};
+				if(mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_RECLAIM))continue;
+				if(mode==MM_RECLAIM_SWAP&&mm_swap_store(mm,va,page_to_virt(p))!=0){
+					mm_notify_end_locked(&range);
+					continue;
+				}
 				if(mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0){
 					if(mode==MM_RECLAIM_SWAP)mm_swap_discard(mm,va);
+					mm_notify_end_locked(&range);
 					continue;
 				}
 				arm_inv_tlb_page_el1(va);
@@ -206,6 +250,7 @@ static size_t reclaim_mm_locked(mm_struct*mm,size_t target,uint32_t modes){
 				if(page_ref_dec(p)==0)free_page(p);
 				if(mm->mapped_pages>0)mm->mapped_pages--;
 				if(mode==MM_RECLAIM_SWAP)mm->swapped_pages++;
+				mm_notify_end_locked(&range);
 				reclaimed++;
 			}
 		}while((l=list_next(l))&&reclaimed<target);
@@ -271,6 +316,7 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 	uintn_t owner_va=0;
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	int r;
+	mm_invalidation range={0};
 	if(unlikely(!mm))RET(EINVAL);
 	/* Active compaction makes the ordinary allocator avoid its target. */
 	if(unlikely(!(new=alloc_pages_flags(0,MM_ALLOC_RESERVE|MM_ALLOC_MOVABLE))))RET(ENOMEM);
@@ -284,6 +330,11 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 		free_page(new);
 		RET(EAGAIN);
 	}
+	if((r=mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_MIGRATE))){
+		spinlock_unlock(&mm->lock);
+		free_page(new);
+		return r;
+	}
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
 	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
@@ -292,12 +343,14 @@ int mm_migrate_user_page(mm_struct*mm,uintn_t addr){
 			prot_to_ro_flags(a->prot):prot_to_flags(a->prot)
 	);
 	if(unlikely(r!=0)){
+		mm_notify_end_locked(&range);
 		spinlock_unlock(&mm->lock);
 		free_page(new);
 		RET(r);
 	}
 	page_owner_set(new,mm,va);
 	page_owner_clear(old,mm,va);
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	arm_inv_tlb_page_el1(va);
 	if(page_ref_dec(old)==0)free_page(old);

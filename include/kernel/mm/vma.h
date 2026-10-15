@@ -31,6 +31,7 @@ extern "C"{
 #endif
 typedef struct vm_area vm_area;
 typedef struct mm_struct mm_struct;
+struct mm_notifier;
 
 // where a user process lives, the whole of the TTBR0 half
 #define VIRT_USER_START UL(0x00010000)
@@ -115,6 +116,11 @@ struct mm_struct{
 	vm_area*lookup_areas[2];
 	spinlock lock;
 	int refcnt;
+	/* Object-only holds do not postpone release of the source page tables. */
+	unsigned object_refs;
+	bool released;
+	struct mm_notifier*notifiers;
+	uint64_t notifier_sequence;
 	// program break, moved by the brk syscall
 	uintn_t brk_start;
 	uintn_t brk_end;
@@ -232,6 +238,7 @@ typedef bool(*mm_file_mapping_match_fn)(const file*fo,const void*data);
 extern size_t mm_invalidate_file_mappings(
 	mm_file_mapping_match_fn match,const void*data
 );
+extern size_t mm_invalidate_private_file_mappings_after(mm_file_mapping_match_fn match,const void*data,uint64_t offset);
 #endif
 
 #if defined(HAVE_fault_info)

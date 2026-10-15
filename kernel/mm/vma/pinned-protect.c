@@ -51,6 +51,7 @@ int mm_protect_pinned(mm_struct*mm,uintn_t address,size_t size,uint32_t prot){
 	int error=0;
 	unsigned splits=0;
 	bool changed=false;
+	mm_invalidation range={0};
 	if(!mm||!size||(address|size)%PAGE_SIZE||size>UINTN_MAX-address||prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
 	end=address+size;
 	spinlock_lock(&mm->lock);
@@ -79,6 +80,7 @@ int mm_protect_pinned(mm_struct*mm,uintn_t address,size_t size,uint32_t prot){
 		error=ENOMEM;
 		goto done;
 	}
+	if((error=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_PROTECT)))goto done;
 	unsigned used=0;
 	vm_area*first=mm_find_area_locked(mm,address);
 	if(first->start<address){
@@ -109,6 +111,7 @@ int mm_protect_pinned(mm_struct*mm,uintn_t address,size_t size,uint32_t prot){
 	}
 	merge(mm);
 done:
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	for(unsigned i=0;i<ARRAY_SIZE(prepared);i++)free(prepared[i]);
 	return error;

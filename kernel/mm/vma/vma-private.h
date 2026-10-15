@@ -29,6 +29,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/task.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/notifier.h>
 #include<kernel/task/signal.h>
 #include<kernel/mm/swap.h>
 
@@ -41,5 +42,13 @@ extern memory_map_flags direct_file_map_flags(const vm_area*a,uint32_t prot);
 extern vm_area*find_area_locked(mm_struct*mm,uintn_t addr);
 extern void insert_area_locked(mm_struct*mm,vm_area*n);
 extern int populate_shared_file_page_locked(mm_struct*mm,vm_area*a,uintn_t va);
+extern void*user_page_kaddr_locked(mm_struct*mm,vm_area*area,uintn_t address,bool write);
+extern bool mm_object_get(mm_struct*mm);
+extern void mm_object_put(mm_struct*mm);
+extern int mm_notifier_register_locked(mm_struct*mm,mm_notifier*subscription);
+extern int mm_notify_begin_locked(mm_struct*mm,mm_invalidation*range,uintn_t start,uintn_t end,mm_invalidation_event event);
+extern void mm_notify_end_locked(mm_invalidation*range);
+extern int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared);
+extern uintn_t find_free_area_locked(mm_struct*mm,uintn_t hint,size_t length);
 
 #endif

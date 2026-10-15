@@ -10,7 +10,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr);
  * zeroes; a private file backed page is filled from the file, and the tail
  * past the end of the file is zeroed.
  */
-static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
+static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	int r;
 	page*p;
 	uintn_t va;
@@ -31,7 +31,11 @@ static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		return r;
 	}
 	swapped=mm_swap_contains(mm,va);
-	if(!swapped&&a->backing&&has_bit(a->flags,VM_SHARED)&&populate_shared_file_page_locked(mm,a,va)==0)return 0;
+	if(!swapped&&a->backing&&has_bit(a->flags,VM_SHARED)){
+		r=populate_shared_file_page_locked(mm,a,va);
+		if(!r)return 0;
+		if(r!=ENOTSUP&&r!=ENOSYS)return r;
+	}
 	if(unlikely(!(p=alloc_pages_flags(0,MM_ALLOC_MOVABLE))))return ENOMEM;
 	dst=page_to_virt(p);
 	if(swapped){
@@ -80,6 +84,15 @@ static int populate_page_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	return 0;
 }
 
+static int populate_page_locked(mm_struct*mm,vm_area*area,uintn_t address){
+	uintn_t base=round_down(address,PAGE_SIZE);
+	mm_invalidation range={0};
+	int result=mm_notify_begin_locked(mm,&range,base,base+PAGE_SIZE,MM_INVALIDATE_POPULATE);
+	if(!result)result=populate_page_storage_locked(mm,area,address);
+	mm_notify_end_locked(&range);
+	return result;
+}
+
 int mm_populate_page(mm_struct*mm,vm_area*a,uintn_t addr){
 	int r;
 	vm_area*current;
@@ -112,7 +125,7 @@ static void*user_pfn_file_kaddr(vm_area*a,uintn_t va,file_flag access){
  * descriptor says, so writing through it without breaking copy-on-write
  * first would silently modify a page another address space still shares.
  */
-static void*user_page_kaddr_locked(
+void*user_page_kaddr_locked(
 	mm_struct*mm,vm_area*a,uintn_t addr,bool write
 ){
 	file_flag access=write?FILE_WRITE:FILE_READ;
@@ -121,8 +134,9 @@ static void*user_page_kaddr_locked(
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if((d=mmu_lookup_map_in(mm->root,va,&lvl))&&d->valid&&lvl==3){
 		// a shared page has to become private before it can be written
-		if(write&&a&&has_bit(a->flags,VM_COW)){
-			if(break_cow_locked(mm,a,va)!=0)return NULL;
+		if(write&&a&&has_bit(a->flags,VM_COW)&&d->block.unwritable){
+			int error=break_cow_locked(mm,a,va);
+			if(error)EPRET(error);
 			if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)
 				return NULL;
 		}
@@ -131,7 +145,8 @@ static void*user_page_kaddr_locked(
 		return (void*)mm_phys_to_virt(ADDR_FROM_PAGE(d->page));
 	}
 	if(!a)return NULL;
-	if(populate_page_locked(mm,a,va)!=0)return NULL;
+	int error=populate_page_locked(mm,a,va);
+	if(error)EPRET(error);
 	if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid)return NULL;
 	if(a->backing&&has_bit(a->flags,VM_PFNMAP))
 		return user_pfn_file_kaddr(a,va,access);
@@ -323,23 +338,28 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	uint8_t lvl;
 	table_desc*d;
 	page*old,*new;
+	mm_invalidation range={0};
 	uintn_t va=round_down(addr,PAGE_SIZE);
 	if(unlikely(!mm||!a))RET(EINVAL);
 	if(unlikely(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3))
 		RET(EFAULT);
 	if(unlikely(!(old=phys_to_page(ADDR_FROM_PAGE(d->page)))))RET(EFAULT);
+	if((r=mm_notify_begin_locked(mm,&range,va,va+PAGE_SIZE,MM_INVALIDATE_COW)))return r;
 	if(page_ref_read(old)<=1){
 		// sole owner, just restore write access
 		r=mmu_map_virt_to_phy(
 			mm->root,va,page_to_phys(old),PAGE_SIZE,
 			prot_to_type(a->prot),prot_to_flags(a->prot)
 		);
-		if(unlikely(r!=0))RET(r);
+		if(unlikely(r!=0))goto done;
 		arm_inv_tlb_page_el1(va);
 		page_owner_set(old,mm,va);
-		return 0;
+		goto done;
 	}
-	if(unlikely(!(new=alloc_pages_flags(0,MM_ALLOC_MOVABLE))))return ENOMEM;
+	if(unlikely(!(new=alloc_pages_flags(0,MM_ALLOC_MOVABLE)))){
+		r=ENOMEM;
+		goto done;
+	}
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(new),PAGE_SIZE,
@@ -347,7 +367,7 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	);
 	if(unlikely(r!=0)){
 		free_page(new);
-		RET(r);
+		goto done;
 	}
 	arm_inv_tlb_page_el1(va);
 	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
@@ -355,7 +375,9 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 	page_owner_set(old,NULL,0);
 	// one fewer sharer of the original
 	if(page_ref_dec(old)==0)free_page(old);
-	return 0;
+done:
+	mm_notify_end_locked(&range);
+	return r;
 }
 
 int mm_break_cow(mm_struct*mm,vm_area*a,uintn_t addr){
@@ -399,12 +421,18 @@ mm_struct*mm_clone(mm_struct*src){
 	vm_area*n;
 	mm_struct*dst;
 	bool failed=false,pfnmap;
+	mm_invalidation range={0};
 	if(unlikely(!src))EPRET(EINVAL);
 	if(unlikely(!(dst=mm_new())))return NULL;
 	dst->brk_start=src->brk_start;
 	dst->brk_end=src->brk_end;
 	dst->stack_top=src->stack_top;
 	spinlock_lock(&src->lock);
+	if(mm_notify_begin_locked(src,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_CLONE)){
+		spinlock_unlock(&src->lock);
+		mm_unref(dst);
+		EPRET(EAGAIN);
+	}
 	if((l=list_first(src->areas)))do{
 		container_val(a,l,vm_area,node);
 		if(has_bit(a->flags,VM_PINNED)){
@@ -490,6 +518,7 @@ mm_struct*mm_clone(mm_struct*src){
 		}
 		if(failed)break;
 	}while((l=list_next(l)));
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&src->lock);
 	if(failed){
 		mm_unref(dst);

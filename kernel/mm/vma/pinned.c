@@ -82,6 +82,7 @@ int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t of
 	uintn_t end,physical;
 	size_t mapped=0;
 	int r=0;
+	mm_invalidation range={0};
 	if(!mm||!region||!size||(address|offset|size)%PAGE_SIZE)return EINVAL;
 	if(offset>mm_pinned_size(region)||size>mm_pinned_size(region)-offset)return EINVAL;
 	if(address<VIRT_USER_START||address>=VIRT_USER_END||size>VIRT_USER_END-address)return EINVAL;
@@ -104,6 +105,7 @@ int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t of
 			goto fail;
 		}
 	}while((l=list_next(l)));
+	if((r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_POPULATE)))goto fail;
 	for(mapped=0;mapped<size;mapped+=PAGE_SIZE){
 		r=mmu_map_virt_to_phy(mm->root,address+mapped,physical+mapped,PAGE_SIZE,prot_to_type(prot),prot_to_flags(prot));
 		if(r)goto fail;
@@ -111,10 +113,12 @@ int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t of
 	insert_area_locked(mm,a);
 	mm->mapped_pages+=size/PAGE_SIZE;
 	for(size_t off=0;off<size;off+=PAGE_SIZE)arm_inv_tlb_page_el1(address+off);
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	return 0;
 fail:
 	for(size_t off=0;off<mapped;off+=PAGE_SIZE)mmu_unmap_virt(mm->root,address+off,PAGE_SIZE);
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	mm_pinned_unref(a->pinned);
 	free(a);

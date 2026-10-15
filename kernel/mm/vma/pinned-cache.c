@@ -11,6 +11,7 @@ int mm_map_pinned_cached_page(mm_struct*mm,uintn_t address,mm_pinned_region*regi
 	mm_pinned_region*old=NULL;
 	bool fresh=false;
 	int error=0;
+	mm_invalidation range={0};
 	spinlock_lock(&mm->lock);
 	area=find_area_locked(mm,address);
 	if(area){
@@ -26,6 +27,8 @@ int mm_map_pinned_cached_page(mm_struct*mm,uintn_t address,mm_pinned_region*regi
 		}
 		fresh=true;
 	}
+	error=mm_notify_begin_locked(mm,&range,address,address+PAGE_SIZE,MM_INVALIDATE_POPULATE);
+	if(error)goto done;
 	error=mmu_map_virt_to_phy(
 		mm->root,address,mm_pinned_phys(region)+offset,PAGE_SIZE,
 		prot_to_type(prot),prot_to_flags(prot)
@@ -42,6 +45,7 @@ int mm_map_pinned_cached_page(mm_struct*mm,uintn_t address,mm_pinned_region*regi
 	mm->mapped_pages++;
 	arm_inv_tlb_page_el1(address);
 done:
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	if(error&&fresh)free(area);
 	mm_pinned_unref(old);
@@ -52,6 +56,7 @@ int mm_invalidate_pinned_cache(mm_struct*mm){
 	if(!mm)return EINVAL;
 	int error=0;
 	bool present=false;
+	mm_invalidation range={0};
 	spinlock_lock(&mm->lock);
 	for(list*node=list_first(mm->areas);node;node=list_next(node)){
 		container_val(area,node,vm_area,node);
@@ -70,6 +75,7 @@ int mm_invalidate_pinned_cache(mm_struct*mm){
 		present=true;
 	}
 	if(!present)goto done;
+	if((error=mm_notify_begin_locked(mm,&range,VIRT_USER_START,VIRT_USER_END,MM_INVALIDATE_UNMAP)))goto done;
 #if defined(HAVE_mmu_clear_page_leaf_deferred)
 	mm_inventory_update_begin();
 #endif
@@ -93,6 +99,7 @@ int mm_invalidate_pinned_cache(mm_struct*mm){
 	mm_inventory_update_end();
 #endif
 done:
+	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	return error;
 }
