@@ -460,12 +460,22 @@ static int dsi_release_power(qcom_dsi *d)
 	return dsi_disable_supplies(d);
 }
 
+bool dsi_panel_owns_link(const qcom_dsi *d)
+{
+	return d && (d->panel_cleanup_pending || d->downstream_panel_prepared ||
+		     d->downstream_panel_enabled ||
+		     (d->panel && (d->panel->prepared || d->panel->enabled ||
+				   d->panel->cleanup_pending)));
+}
+
 static int dsi_power_off_locked(qcom_dsi *d)
 {
 	int r;
 
 	if (!d)
 		return EINVAL;
+	if (dsi_panel_owns_link(d))
+		return EBUSY;
 	r = dsi_stop_controller(d);
 	return r ? r : dsi_release_power(d);
 }
@@ -501,6 +511,8 @@ int dsi_power_off_pair_locked(qcom_dsi *d, qcom_dsi *peer)
 		return dsi_power_off_locked(d);
 	if (!d || !d->dev || !peer->dev || !d->dev->res || !peer->dev->res || d == peer)
 		return EINVAL;
+	if (dsi_panel_owns_link(d) || dsi_panel_owns_link(peer))
+		return EBUSY;
 	source = d->dev->res->real < peer->dev->res->real ? d : peer;
 	sink = source == d ? peer : d;
 	r = dsi_stop_controller(sink);

@@ -16,6 +16,8 @@ static int dsi_unregister_locked(qcom_dsi *d)
 {
 	int r;
 
+	if (dsi_panel_owns_link(d))
+		return EBUSY;
 	d->retiring = true;
 	r = dsi_power_off_pair_locked(d, dsi_bond_peer_get(d));
 	if (r)
@@ -95,10 +97,10 @@ static int dsi_unregister_components(qcom_dsi *d)
 		d->output_initialized = false;
 		dsi_link_unlock();
 	}
-	if (d->panel_cleanup_pending) {
-		qcom_dsi_bridge_ops.atomic_post_disable(&d->bridge);
-		if (d->panel_cleanup_pending)
-			return EBUSY;
+	if (dsi_panel_owns_link(d)) {
+		r = dsi_bridge_cleanup(d);
+		if (r)
+			return r;
 	}
 	/* Output deinit may invoke panel transfers and must precede this lock. */
 	r = dsi_link_lock();

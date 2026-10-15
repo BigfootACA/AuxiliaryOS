@@ -1,0 +1,312 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "qcom-dsi-cleanup-test"
+#include "../../drivers/interaction/display/qcom/qcom-dsi/qcom-dsi-host.h"
+#include <kernel/tests/selftest.h>
+#include <stdio.h>
+
+struct cleanup_fixture {
+	qcom_dsi hosts[2];
+	device devices[2], panel_dev, phy_dev;
+	device_mem resources[2];
+	uint32_t registers[2][0x300 / 4];
+	display_panel panel;
+	phy lanes[2], *lane_ptrs[2];
+	phy_provider provider;
+	qcom_dsi_phy_config configs[2];
+	unsigned int inits[2], exits[2], ons[2], offs[2];
+	unsigned int off_order[8], off_count, disables;
+	int prepare_error, disable_error, unprepare_error;
+	bool channel_lost;
+	fdt tree;
+	uint32_t storage[1024];
+};
+
+static struct cleanup_fixture *retained;
+static unsigned int passed, failed;
+
+static void check(bool good, const char *message)
+{
+	if (good)
+		passed++;
+	else {
+		failed++;
+		log_error("FAIL: %s", message);
+	}
+}
+
+static bool link_alive(struct cleanup_fixture *f)
+{
+	return f->hosts[0].powered && f->hosts[1].powered &&
+		f->lanes[0].power_count == 1 && f->lanes[1].power_count == 1;
+}
+
+static int panel_prepare(display_panel *panel)
+{
+	struct cleanup_fixture *f = panel->private;
+
+	f->channel_lost |= !link_alive(f);
+	return f->prepare_error;
+}
+
+static int panel_enable(display_panel *panel)
+{
+	struct cleanup_fixture *f = panel->private;
+
+	f->channel_lost |= !link_alive(f);
+	return 0;
+}
+
+static int panel_disable(display_panel *panel)
+{
+	struct cleanup_fixture *f = panel->private;
+
+	f->channel_lost |= !link_alive(f);
+	f->disables++;
+	return f->disable_error;
+}
+
+static int panel_unprepare(display_panel *panel)
+{
+	struct cleanup_fixture *f = panel->private;
+
+	f->channel_lost |= !link_alive(f);
+	return f->unprepare_error;
+}
+
+static const display_panel_ops panel_ops = {
+	.prepare = panel_prepare, .enable = panel_enable,
+	.disable = panel_disable, .unprepare = panel_unprepare,
+};
+
+static int lane_init(phy *lane)
+{
+	struct cleanup_fixture *f = lane->private;
+
+	f->inits[lane->id]++;
+	return 0;
+}
+
+static int lane_exit(phy *lane)
+{
+	struct cleanup_fixture *f = lane->private;
+
+	f->exits[lane->id]++;
+	return 0;
+}
+
+static int lane_on(phy *lane)
+{
+	struct cleanup_fixture *f = lane->private;
+
+	f->ons[lane->id]++;
+	return 0;
+}
+
+static int lane_off(phy *lane)
+{
+	struct cleanup_fixture *f = lane->private;
+
+	f->offs[lane->id]++;
+	if (f->off_count < ARRAY_SIZE(f->off_order))
+		f->off_order[f->off_count++] = lane->id;
+	return 0;
+}
+
+static int lane_configure(phy *lane, const void *options)
+{
+	struct cleanup_fixture *f = lane->private;
+
+	f->configs[lane->id] = *(const qcom_dsi_phy_config *)options;
+	return 0;
+}
+
+static const phy_ops lane_ops = {
+	.init = lane_init, .exit_checked = lane_exit,
+	.power_on = lane_on, .power_off_checked = lane_off, .configure = lane_configure,
+};
+
+static int fixture_init(struct cleanup_fixture *f)
+{
+	int r;
+
+	f->tree = f->storage;
+	if (fdt_create_empty_tree(f->tree, sizeof(f->storage)))
+		return EIO;
+	f->phy_dev.status = DEVICE_STARTED;
+	strlcpy(f->phy_dev.id, "dsi-cleanup-phy", sizeof(f->phy_dev.id));
+	for (unsigned int i = 0; i < ARRAY_SIZE(f->lanes); i++) {
+		f->lanes[i] = (phy) { .ops = &lane_ops, .private = f };
+		f->lane_ptrs[i] = &f->lanes[i];
+	}
+	f->provider = (phy_provider) {
+		.dev = &f->phy_dev, .phys = f->lane_ptrs, .count = 2,
+	};
+	r = phy_provider_register(&f->provider);
+	if (r)
+		return r;
+	for (unsigned int i = 0; i < ARRAY_SIZE(f->hosts); i++) {
+		qcom_dsi *d = &f->hosts[i];
+
+		d->dev = &f->devices[i];
+		snprintf(d->dev->id, sizeof(d->dev->id), "dsi-cleanup-host%u", i);
+		d->dev->res = &f->resources[i];
+		d->dev->res->real = 0x30000000U + i * 0x1000U;
+		d->base = (uint8_t *)f->registers[i];
+		d->length = sizeof(f->registers[i]);
+		d->dsi_phy = &f->lanes[i];
+		d->bonded = d->sync_dual = true;
+		d->bond_master = !i;
+		d->bond_peer = &f->hosts[!i];
+		d->attached = true;
+		d->lanes = d->max_data_lanes = 4;
+		d->format = MIPI_DSI_FMT_RGB888;
+		d->mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_LPM;
+		d->is_6g = true;
+		d->hw_version = DSI_6G_VERSION_2_8;
+		d->bridge.private = d;
+		spinlock_init(&d->irq_lock);
+		completion_init(&d->transfer_done, "dsi-cleanup-transfer");
+		d->host = (display_mipi_dsi_host) {
+			.dev = d->dev, .ops = &qcom_dsi_host_ops, .private = d,
+		};
+		r = display_mipi_dsi_host_register(&d->host);
+		if (r)
+			return r;
+		d->host_registered = true;
+	}
+	f->panel_dev.of = (of_node) { .fdt = &f->tree, .node = 0 };
+	strlcpy(f->panel_dev.id, "dsi-cleanup-panel", sizeof(f->panel_dev.id));
+	f->panel = (display_panel) {
+		.dev = &f->panel_dev, .ops = &panel_ops, .private = f,
+	};
+	r = display_panel_register(&f->panel);
+	if (r)
+		return r;
+	/* Supply a registered panel node through the existing lookup path. */
+	f->hosts[0].downstream_panel_valid = true;
+	f->hosts[0].downstream_panel = f->panel_dev.of;
+	return 0;
+}
+
+static void cleanup_cases(struct cleanup_fixture *f)
+{
+	static const display_timing mode = {
+		.clock_khz = 148500,
+		.hdisplay = 1920, .hsync_start = 2008, .hsync_end = 2052, .htotal = 2200,
+		.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125,
+	};
+	qcom_dsi *d = &f->hosts[0], *peer = &f->hosts[1];
+	uint32_t ctrl[2];
+	int r;
+
+	f->prepare_error = EIO;
+	f->unprepare_error = EREMOTEIO;
+	r = qcom_dsi_bridge_ops.atomic_pre_enable(&d->bridge, &mode);
+	check(r == EREMOTEIO && d->panel_cleanup_pending && link_alive(f) &&
+		f->panel.cleanup_pending == DISPLAY_PANEL_CLEANUP_PREPARE &&
+		f->configs[0].usecase == QCOM_DSI_PHY_MASTER &&
+		f->configs[1].usecase == QCOM_DSI_PHY_SLAVE &&
+		f->configs[0].pll_peer == &f->lanes[1] && f->configs[1].pll_peer == &f->lanes[0],
+	      "failed pre-enable retains both native PHY references and shared PLL identities");
+	r = qcom_dsi_bridge_ops.atomic_pre_enable(&d->bridge, &mode);
+	check(r == EREMOTEIO && link_alive(f) && f->inits[0] == 1 && f->inits[1] == 1 &&
+		f->ons[0] == 1 && f->ons[1] == 1,
+	      "pre-enable retry cleans the pending panel before adding any power references");
+	check(dsi_power_off_pair(d, peer) == EBUSY && dsi_bond_remove_check(peer) == EBUSY &&
+		link_alive(f) && !f->off_count,
+	      "direct power-off and slave removal cannot bypass pending panel cleanup");
+	f->prepare_error = f->unprepare_error = 0;
+	r = dsi_bridge_cleanup(d);
+	check(!r && !d->panel_cleanup_pending && !d->panel && !d->powered && !peer->powered &&
+		!f->lanes[0].init_count && !f->lanes[1].init_count &&
+		f->offs[0] == 1 && f->offs[1] == 1 && f->exits[0] == 1 && f->exits[1] == 1 &&
+		f->off_order[0] == 0 && f->off_order[1] == 1 && !f->channel_lost,
+	      "cleanup retry retires the PLL source before its sink after panel commands finish");
+	r = qcom_dsi_bridge_ops.atomic_pre_enable(&d->bridge, &mode);
+	if (!r)
+		r = qcom_dsi_bridge_ops.atomic_enable(&d->bridge, &mode);
+	check(!r && f->panel.enabled && d->streaming && peer->streaming && link_alive(f),
+	      "a clean retry prepares the panel and enables both video controllers");
+	ctrl[0] = dsi_read(d, DSI_CTRL);
+	ctrl[1] = dsi_read(peer, DSI_CTRL);
+	f->disable_error = EIO;
+	r = dsi_bridge_stop(d);
+	check(r == EIO && f->panel.enabled && d->panel_cleanup_pending && link_alive(f) &&
+		d->streaming && peer->streaming && dsi_read(d, DSI_CTRL) == ctrl[0] &&
+		dsi_read(peer, DSI_CTRL) == ctrl[1] && f->offs[0] == 1 && f->offs[1] == 1,
+	      "panel disable failure preserves both controllers and powered PHY ownership");
+	check(dsi_power_off_pair(d, peer) == EBUSY && dsi_bond_remove_check(peer) == EBUSY &&
+		f->panel.cleanup_pending == DISPLAY_PANEL_CLEANUP_ENABLE && link_alive(f),
+	      "an enabled panel blocks low-level power-off and slave retirement");
+	f->disable_error = 0;
+	f->unprepare_error = EREMOTEIO;
+	r = dsi_bridge_cleanup(d);
+	check(r == EREMOTEIO && d->panel_cleanup_pending && !f->panel.enabled && link_alive(f) &&
+		!d->streaming && !peer->streaming &&
+		f->panel.cleanup_pending == DISPLAY_PANEL_CLEANUP_PREPARE &&
+		(dsi_read(d, DSI_CTRL) & (DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE)) ==
+			(DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE) &&
+		(dsi_read(peer, DSI_CTRL) & (DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE)) ==
+			(DSI_CTRL_ENABLE | DSI_CTRL_COMMAND_MODE),
+	      "unprepare failure leaves both command channels available for a later retry");
+	f->unprepare_error = 0;
+	r = dsi_bridge_cleanup(d);
+	check(!r && !d->panel_cleanup_pending && !f->panel.cleanup_pending &&
+		!f->lanes[0].power_count && !f->lanes[1].power_count &&
+		f->offs[0] == 2 && f->offs[1] == 2 && f->exits[0] == 2 && f->exits[1] == 2 &&
+		f->disables == 2 && !f->channel_lost,
+	      "the final retry releases each PHY once without repeating completed panel disable");
+}
+
+static int fixture_cleanup(struct cleanup_fixture *f)
+{
+	int r;
+
+	f->prepare_error = f->disable_error = f->unprepare_error = 0;
+	if (f->hosts[0].powered || f->hosts[0].phy_initialized ||
+	    f->hosts[1].powered || f->hosts[1].phy_initialized) {
+		r = dsi_bridge_cleanup(&f->hosts[0]);
+		if (r)
+			return r;
+	}
+	if (f->panel.registered) {
+		r = display_panel_unregister(&f->panel);
+		if (r)
+			return r;
+	}
+	for (unsigned int i = ARRAY_SIZE(f->hosts); i; i--)
+		if (f->hosts[i - 1].host_registered) {
+			r = display_mipi_dsi_host_unregister(&f->hosts[i - 1].host);
+			if (r)
+				return r;
+		}
+	return f->provider.registered ? phy_provider_unregister(&f->provider) : 0;
+}
+
+static int qcom_dsi_cleanup_selftest(void)
+{
+	struct cleanup_fixture *f;
+	int r, cleanup;
+
+	if (retained)
+		return EBUSY;
+	f = zalloc(sizeof(*f));
+	if (!f)
+		return ENOMEM;
+	passed = failed = 0;
+	r = fixture_init(f);
+	if (!r)
+		cleanup_cases(f);
+	cleanup = fixture_cleanup(f);
+	if (cleanup) {
+		retained = f;
+		return cleanup;
+	}
+	free(f);
+	log_info("Qualcomm DSI cleanup self test done: %u passed, %u failed", passed, failed);
+	return r ? r : (failed ? EIO : 0);
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_dsi_cleanup, "qcom-dsi-cleanup",
+			 "Qualcomm DSI panel cleanup ownership", qcom_dsi_cleanup_selftest,
+			 SELFTEST_DEFAULT);
