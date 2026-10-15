@@ -274,7 +274,7 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	msr cntvoff_el2, x1
 	mrs x1, midr_el1
 	msr vpidr_el2, x1
-	ldr x1, [x20, #NCTX_ID]
+	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_SYSREG(NSYS_MPIDR))]
 	orr x1, x1, #(1<<31)
 	msr vmpidr_el2, x1
 	ldr x1, [x20, #NCTX_VTCR]

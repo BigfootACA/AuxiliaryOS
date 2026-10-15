@@ -200,6 +200,7 @@ arm64_native_vcpu*arm64_native_vcpu_create(arm64_native_vm*vm,unsigned id){
 	context->guest.pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
 	context->guest.sys[NATIVE_SCTLR]=NATIVE_INITIAL_SCTLR;
 	context->guest.sys[NATIVE_CPACR]=NATIVE_INITIAL_CPACR;
+	context->guest.sys[NATIVE_MPIDR]=(UINT64_C(1)<<31)|id;
 	flags=spinlock_lock_irqsave(&vm->lock);
 	context->root=arm64_stage2_root(vm->stage2);
 	context->vtcr=arm64_stage2_control(vm->stage2);
@@ -227,9 +228,11 @@ int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*
 	unsigned mode=state->pstate&31;
 	if(mode!=ARM64_NATIVE_PSTATE_EL0&&mode!=ARM64_NATIVE_PSTATE_EL1T&&mode!=ARM64_NATIVE_PSTATE_EL1H)return EINVAL;
 	if((state->pstate&~NATIVE_PSTATE_ALLOWED)||(state->pc&3))return EINVAL;
+	if(state->sys[NATIVE_MPIDR]&~UINT64_C(0xffc1ffffff))return EINVAL;
 	if(!take_cpu(vcpu))return EBUSY;
 	native_vcpu_context*context=mm_pinned_data(vcpu->context);
 	memcpy(&context->guest,state,sizeof(*state));
+	context->guest.sys[NATIVE_MPIDR]|=UINT64_C(1)<<31;
 	__atomic_store_n(&vcpu->stopped,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
 	return 0;

@@ -25,6 +25,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_FP_STATE=1U<<3,
 	VIRT_ENGINE_INVALIDATE_MEMORY=1U<<4,
 	VIRT_ENGINE_CPU_IRQ_LINES=1U<<5,
+	VIRT_ENGINE_ARM_GIC_SYSREGS=1U<<6,
 }virt_engine_feature;
 
 typedef enum virt_cpu_line{

@@ -2,6 +2,7 @@
 
 #include<kernel/virt/engine.h>
 #include<arch/arm64/native-virt.h>
+#include<arch/arm64/hyp.h>
 #include<errno.h>
 
 static int native_probe(virt_engine_info*info){
@@ -18,6 +19,8 @@ static int native_probe(virt_engine_info*info){
 		.max_budget_us=ARM64_NATIVE_MAX_BUDGET_US,
 		.state_size=sizeof(arm64_native_state),
 	};
+	hyp_info hyp;
+	if(!hyp_get_info(&hyp)&&(hyp.features&HYP_FEATURE_GIC_TRAPS))info->features|=VIRT_ENGINE_ARM_GIC_SYSREGS;
 	return 0;
 }
 

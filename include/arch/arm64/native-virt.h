@@ -49,6 +49,7 @@ typedef enum arm64_native_sysreg{
 	NATIVE_TFSR,
 	NATIVE_TFSRE0,
 	NATIVE_SCXTNUM,
+	NATIVE_MPIDR,
 	NATIVE_SYSREG_COUNT,
 }arm64_native_sysreg;
 
@@ -75,6 +76,7 @@ typedef struct arm64_native_state{
 	uint64_t pstate;
 	uint64_t sys[NATIVE_SYSREG_COUNT];
 	uint64_t cntvoff;
+	uint64_t reserved_align;
 	uint64_t q[32][2];
 	uint32_t fpsr;
 	uint32_t fpcr;

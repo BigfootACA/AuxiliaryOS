@@ -193,6 +193,13 @@ DECL_ASM_FUNC(hyp_proc_call_info)
 	str xzr, [x0, #HYP_CONTEXT_X(0)]
 	mov x1, #HYP_ABI_VERSION
 	mov x2, #HYP_FEATURES
+	mrs x3, id_aa64pfr0_el1
+	ubfx x3, x3, #24, #4
+	cbz x3, .Lhyp_info_no_gic
+	mrs x3, ICC_SRE_EL2
+	tbz x3, #0, .Lhyp_info_no_gic
+	orr x2, x2, #HYP_FEATURE_GIC_TRAPS
+.Lhyp_info_no_gic:
 	mrs x3, hcr_el2
 	mrs x4, sctlr_el2
 	stp x1, x2, [x0, #HYP_CONTEXT_X(1)]

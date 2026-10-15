@@ -34,12 +34,12 @@
 #define NBANK_PSTATE 0x110
 #define NBANK_SYS 0x118
 #define NBANK_SYSREG(_n) (NBANK_SYS+(_n)*8)
-#define NBANK_Q 0x230
-#define NBANK_CNTVOFF 0x228
-#define NBANK_CNTPOFF 0x438
-#define NBANK_FPSR 0x430
-#define NBANK_FPCR 0x434
-#define NBANK_SIZE 0x440
+#define NBANK_Q 0x240
+#define NBANK_CNTVOFF 0x230
+#define NBANK_CNTPOFF 0x448
+#define NBANK_FPSR 0x440
+#define NBANK_FPCR 0x444
+#define NBANK_SIZE 0x450
 
 #define NHYP_HCR 0
 #define NHYP_CPTR 1
@@ -108,6 +108,7 @@
 #define NSYS_TFSR 31
 #define NSYS_TFSRE0 32
 #define NSYS_SCXTNUM 33
+#define NSYS_MPIDR 34
 
 #define NEXIT_NONE 0
 #define NEXIT_HVC 1
@@ -187,7 +188,7 @@ static_assert(offsetof(arm64_native_state,cntvoff)==NBANK_CNTVOFF,"native virtua
 static_assert(offsetof(arm64_native_state,cntpoff)==NBANK_CNTPOFF,"native physical counter offset");
 static_assert(offsetof(arm64_native_state,fpsr)==NBANK_FPSR,"native FPSR offset");
 static_assert(offsetof(arm64_native_state,fpcr)==NBANK_FPCR,"native FPCR offset");
-static_assert(NATIVE_SYSREG_COUNT==34&&NATIVE_SCXTNUM==NSYS_SCXTNUM,"native sysreg indexes");
+static_assert(NATIVE_SYSREG_COUNT==35&&NATIVE_MPIDR==NSYS_MPIDR,"native sysreg indexes");
 static_assert(NATIVE_EXIT_INTERNAL==NEXIT_INTERNAL&&NATIVE_EXIT_TIMESLICE==NEXIT_TIMESLICE,"native exit indexes");
 #endif
 #endif
