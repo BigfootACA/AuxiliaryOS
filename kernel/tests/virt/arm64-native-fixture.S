@@ -40,6 +40,7 @@ END_ASM_FUNC(native_host_abi_run)
 .global native_fixture_sysreg, native_fixture_wfx, native_fixture_smc
 .global native_fixture_loop, native_fixture_counter
 .global native_fixture_mmu
+.global native_fixture_signal_loop
 
 native_fixture_start:
 native_fixture_basic:
@@ -96,6 +97,12 @@ native_fixture_smc:
 	hvc #0x4567
 
 native_fixture_loop:
+	msr daifset, #15
+	b .
+
+native_fixture_signal_loop:
+	str x2, [x0]
+	dmb sy
 	msr daifset, #15
 	b .
 
