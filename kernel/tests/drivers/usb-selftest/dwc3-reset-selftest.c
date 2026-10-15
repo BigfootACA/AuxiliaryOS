@@ -7,7 +7,7 @@
 
 void test_dwc3_reset_setup_transfer(void){
 	dwc3_gadget*gadget=zalloc(sizeof(*gadget));
-	uint8_t*registers=zalloc(DWC3_DCFG1+sizeof(uint32_t));
+	uint8_t *registers = zalloc(DWC3_DEPCMD(3) + sizeof(uint32_t));
 	usb_ctrlrequest control = {
 		.bRequestType = USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_DEVICE,
 		.bRequest = USB_REQ_SET_ADDRESS,
@@ -23,7 +23,7 @@ void test_dwc3_reset_setup_transfer(void){
 		return;
 	}
 	gadget->base=registers;
-	gadget->length=DWC3_DCFG1+sizeof(uint32_t);
+	gadget->length = DWC3_DEPCMD(3) + sizeof(uint32_t);
 	gadget->num_eps=2U;
 	gadget->active=true;
 	gadget->running=true;
@@ -80,6 +80,15 @@ void test_dwc3_reset_setup_transfer(void){
 	      gadget->pending_test_mode_valid && gadget->pending_test_mode == USB_TEST_J &&
 	      !(dwc3_readl(gadget, DWC3_DCTL) & DWC3_DCTL_TSTCTRL_MASK),
 	      "USB test mode still waits for its status stage");
+	gadget->eps[2].gadget = gadget;
+	gadget->eps[2].physical = 2;
+	gadget->eps[2].resource_index = 7;
+	gadget->eps[2].transfer_started = true;
+	check(!dwc3_end_transfer_locked(&gadget->eps[2], true) &&
+	      !gadget->eps[2].transfer_started && !gadget->eps[2].resource_index &&
+	      !(dwc3_readl(gadget, DWC3_DEPCMD(2)) & DWC3_DEPCMD_CMDIOC) &&
+	      (dwc3_readl(gadget, DWC3_DEPCMD(2)) & DWC3_DEPCMD_HIPRI_FORCERM),
+	      "retire DWC3 transfers synchronously before callback resource reuse");
 	free(gadget);
 	free(registers);
 }

@@ -37,6 +37,7 @@ static int dwc3_ep_queue_op(usb_ep*usb_ep,usb_request*usb_request){
 	return 0;
 fail:
 	spinlock_unlock_irqrestore(&g->lock,flags);
+	dwc3_report_command_failure(g);
 	dwc3_unmap_request(g,request);
 	return r;
 }

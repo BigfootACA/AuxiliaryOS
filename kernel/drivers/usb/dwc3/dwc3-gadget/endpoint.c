@@ -214,7 +214,8 @@ int dwc3_end_transfer_locked(dwc3_ep*ep,bool force){
 	int r;
 	if(!ep->transfer_started)return 0;
 	if(!ep->resource_index&&ep->physical!=0U)RET(EIO);
-	command=DWC3_DEPCMD_ENDTRANSFER|DWC3_DEPCMD_CMDIOC|DWC3_DEPCMD_PARAM(ep->resource_index);
+	/* Finish synchronously before callbacks can reuse the transfer resource. */
+	command = DWC3_DEPCMD_ENDTRANSFER | DWC3_DEPCMD_PARAM(ep->resource_index);
 	if(force)command|=DWC3_DEPCMD_HIPRI_FORCERM;
 	r=dwc3_dep_command_locked(ep,command,0,0,0);
 	if(!r){
