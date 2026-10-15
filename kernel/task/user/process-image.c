@@ -133,6 +133,7 @@ int user_task_entry(void*arg){
 	arch_task_switch_user_tls(t);
 	arch_task_init_context(&context);
 	image_context(&context,&image);
+	exec_task_resume(t,&context);
 	arch_user_return(&context);
 fail:
 	if(t)t->exec_error=r;
