@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"kvm-private.h"
+#include<kernel/core/irq.h>
 #include<fcntl.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<platform.h>
 
 void kvm_destroy_cpu(kvm_cpu*cpu){
 	if(!cpu)return;
@@ -52,7 +54,12 @@ static int cpu_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*
 			spinlock_unlock_irqrestore(&cpu->owner->power_lock,flags);
 			mutex_unlock(&cpu->owner->control);
 			if(error)break;
+			/* SVC enters with IRQ masked. A long KVM_RUN must still service
+			 * host timers and devices; native EL2 entry masks its own window. */
+			uintn_t interrupt_flags=irq_save();
+			arm_enable_irq();
 			error=kvm_run_cpu(cpu);
+			irq_restore(interrupt_flags);
 			int sampled=kvm_timer_publish(cpu);
 			if(!error)error=sampled;
 			flags=spinlock_lock_irqsave(&cpu->owner->power_lock);

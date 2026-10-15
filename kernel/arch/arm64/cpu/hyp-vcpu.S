@@ -311,6 +311,22 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	msr spsr_el2, x1
 	mrs x1, cntpct_el0
 	ldr x2, [x20, #NCTX_BUDGET]
+	/* The physical guest timer is emulated. A larger host run quantum must
+	 * still return at its next unmasked deadline; an already asserted level
+	 * is left to the injected IRQ so the guest can execute its handler. */
+	ldr x3, [x20, #(NATIVE_VCPU_GUEST+NBANK_SYSREG(NSYS_CNTP_CTL))]
+	and x3, x3, #3
+	cmp x3, #1
+	b.ne .Lvcpu_deadline_ready
+	ldr x3, [x20, #(NATIVE_VCPU_GUEST+NBANK_CNTPOFF)]
+	sub x3, x1, x3
+	ldr x4, [x20, #(NATIVE_VCPU_GUEST+NBANK_SYSREG(NSYS_CNTP_CVAL))]
+	cmp x3, x4
+	b.hs .Lvcpu_deadline_ready
+	sub x4, x4, x3
+	cmp x4, x2
+	csel x2, x4, x2, lo
+.Lvcpu_deadline_ready:
 	add x1, x1, x2
 	msr cnthp_cval_el2, x1
 	mov x1, #1

@@ -6,7 +6,7 @@
 #include<errno.h>
 #include<string.h>
 
-#define KVM_SLICE_US 1000
+#define KVM_SLICE_US 10000
 #define KVM_ESR_EC_SHIFT 26
 #define KVM_ESR_DABT 0x24
 #define KVM_ESR_IABT 0x20
@@ -145,6 +145,11 @@ int kvm_run_cpu(kvm_cpu*cpu){
 	if(error)return error;
 	cpu->ran=true;
 	for(;;){
+		/* IRQs are serviced in the host between bounded native entries.
+		 * Respect real scheduler demand instead of rotating on each guest
+		 * timer edge or monitor budget. */
+		task*current=task_current();
+		if(current&&current->need_resched)task_yield();
 		error=kvm_cpu_prepare(cpu,run);
 		if(error){
 			run->exit_reason=KVM_EXIT_INTR;
@@ -159,7 +164,8 @@ int kvm_run_cpu(kvm_cpu*cpu){
 			if(error)return error;
 		}
 		virt_exit exit={0};
-		error=virt_vcpu_run(cpu->core,KVM_SLICE_US,&exit);
+		unsigned budget=MIN(KVM_SLICE_US,cpu->owner->info.max_budget_us);
+		error=virt_vcpu_run(cpu->core,budget,&exit);
 		if(error==EBUSY||error==EAGAIN){
 			task_yield();
 			continue;
@@ -177,7 +183,7 @@ int kvm_run_cpu(kvm_cpu*cpu){
 			case VIRT_EXIT_WFI:kvm_cpu_wait(cpu);break;
 			case VIRT_EXIT_WFE:task_yield();break;
 			case VIRT_EXIT_INTERRUPT:
-			case VIRT_EXIT_TIMESLICE:task_yield();break;
+			case VIRT_EXIT_TIMESLICE:break;
 			case VIRT_EXIT_MMIO:
 			case VIRT_EXIT_FAULT:
 				if(exit.memory_invalidated)break;
