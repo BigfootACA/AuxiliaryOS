@@ -1,5 +1,16 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"catalog.h"
+#include "../perf.h"
+
+static const struct dpu_perf_cfg sm8750_perf = {
+	.bandwidth_margin = 120,
+	.clock_margin = 105,
+	.prefill_lines = 35,
+	.min_dram_kbps = 800000,
+	.max_bandwidth_kbps = 28500000,
+	.max_mixer_width = 2560,
+	.has_3d_merge = true,
+};
 
 const qcom_dpu_variant dpu_v6_3_sm6115={
 	.name="SM6115",
@@ -206,6 +217,7 @@ const qcom_dpu_variant dpu_v10_0_sm8650={
 };
 
 const qcom_dpu_variant dpu_v12_0_sm8750={
+	.perf = &sm8750_perf,
 	.name="SM8750",
 	.core_major=12,
 	.core_minor=0,

@@ -24,6 +24,9 @@
 #include<kernel/core/irq.h>
 #include<kernel/time/timer.h>
 #include"catalog-types.h"
+#include "perf.h"
+struct qcom_dpu_perf;
+struct qcom_mdss_bus;
 
 #define DPU_TOP_INTR_EN             0x010U
 #define DPU_TOP_INTR_STATUS         0x014U
@@ -253,13 +256,16 @@ struct qcom_dpu{
 	uint8_t*base;
 	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
 	qcom_dpu_pipe pipes[QCOM_DPU_MAX_PIPES];
+	struct qcom_dpu_perf *perf;
 	unsigned clock_count;
+	unsigned int clocks_enabled;
 	unsigned irq;
 	unsigned int irq_trace_count;
 	uint64_t vsync_rate;
 	spinlock irq_lock;
 	bool irq_registered;
 	bool clocks_on;
+	bool perf_required;
 };
 
 static inline device *dpu_dma_device(qcom_dpu *dpu)
@@ -308,5 +314,14 @@ extern int dpu_te_check(qcom_dpu_pipe *pipe, const display_timing *mode);
 extern int dpu_output_bus_configure(qcom_dpu_pipe *pipe, unsigned int pixels_per_clock);
 extern int dpu_te_configure(qcom_dpu_pipe *pipe, const display_timing *mode);
 extern void dpu_te_disable(qcom_dpu_pipe *pipe);
+extern int dpu_perf_init(qcom_dpu *dpu, struct qcom_mdss_bus *bus);
+extern int dpu_perf_release(qcom_dpu *dpu);
+extern bool dpu_perf_manages_clock(qcom_dpu *dpu, clk *clock);
+extern bool dpu_perf_busy(qcom_dpu_pipe *pipe);
+extern int dpu_perf_check(qcom_dpu_pipe *pipe, const display_timing *mode,
+			   const display_layer_view *layer, struct dpu_perf_demand *demand);
+extern int dpu_perf_prepare(qcom_dpu_pipe *pipe, const display_timing *mode,
+			     const display_layer_view *layer);
+extern int dpu_perf_stop(qcom_dpu_pipe *pipe);
 
 #endif

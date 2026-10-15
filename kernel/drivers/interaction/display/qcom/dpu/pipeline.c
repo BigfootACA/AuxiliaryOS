@@ -156,6 +156,7 @@ static int dpu_plane_check(display_plane *plane, display_crtc *crtc, const displ
 	qcom_dpu_pipe *pipe = plane ? plane->private : NULL;
 	const display_layer_view *layer;
 	qcom_mdp_format format;
+	struct dpu_perf_demand demand;
 	size_t size;
 
 	if (!pipe || !crtc || crtc != &pipe->crtc || !mode || (!layers && count))
@@ -181,7 +182,7 @@ static int dpu_plane_check(display_plane *plane, display_crtc *crtc, const displ
 	    (uint64_t)layer->info.state.x + layer->info.width > mode->hdisplay ||
 	    (uint64_t)layer->info.state.y + layer->info.height > mode->vdisplay)
 		return ENOTSUP;
-	return 0;
+	return dpu_perf_check(pipe, mode, layer, &demand);
 }
 
 static void dpu_program_source_region(qcom_dpu *dpu, unsigned int index,
@@ -407,6 +408,9 @@ static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const disp
 		pipe->staged_size = 0;
 		pipe->staged_valid = true;
 	}
+	r = dpu_perf_prepare(pipe, mode, layer);
+	if (r)
+		return r;
 	tile_width = pipe->split_peer ? mode->hdisplay / 2 : mode->hdisplay;
 	dpu_program_tile(pipe, mode, layer, dma, 0, tile_width);
 	if (pipe->split_peer)
@@ -439,6 +443,7 @@ static int dpu_crtc_mode_valid(display_crtc *crtc, const display_timing *mode)
 {
 	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
 	bool invalid;
+	struct dpu_perf_demand demand;
 	int r;
 
 	if (unlikely(!pipe || !pipe->bound || !mode))
@@ -488,7 +493,7 @@ static int dpu_crtc_mode_valid(display_crtc *crtc, const display_timing *mode)
 		if (invalid)
 			return ERANGE;
 	}
-	return 0;
+	return dpu_perf_check(pipe, mode, NULL, &demand);
 }
 
 static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
@@ -743,6 +748,9 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	r = dpu_irq_collect(pipe, false, masks);
 	if (r)
 		return r;
+	r = dpu_perf_prepare(pipe, mode, NULL);
+	if (r)
+		return r;
 	if (pipe->split_peer && !pipe->single_intf_split)
 		dpu_setup_split(pipe, true);
 	if (pipe->split_peer && pipe->single_intf_split)
@@ -767,7 +775,11 @@ fail_split:
 		dpu_setup_pingpong_split(pipe, false);
 	if (pipe->split_peer && !pipe->single_intf_split)
 		dpu_setup_split(pipe, false);
-	return r;
+	{
+		int cleanup = dpu_perf_stop(pipe);
+
+		return cleanup ? cleanup : r;
+	}
 }
 
 static int dpu_crtc_disable_checked(display_crtc *crtc)
@@ -781,7 +793,7 @@ static int dpu_crtc_disable_checked(display_crtc *crtc)
 	if (!dpu || !pipe->bound || pipe->split_owner)
 		return EINVAL;
 	if (!pipe->mode_on && (!pipe->split_peer || !pipe->split_peer->mode_on))
-		return pipe->frame_pending ? EBUSY : 0;
+		return pipe->frame_pending ? EBUSY : dpu_perf_stop(pipe);
 	r = dpu_irq_collect(pipe, false, masks);
 	if (r)
 		return r;
@@ -811,7 +823,7 @@ static int dpu_crtc_disable_checked(display_crtc *crtc)
 		dpu_setup_split(pipe, false);
 	pipe->stop_pending = false;
 	pipe->staged_valid = false;
-	return 0;
+	return dpu_perf_stop(pipe);
 }
 
 static void dpu_crtc_disable(display_crtc *crtc)

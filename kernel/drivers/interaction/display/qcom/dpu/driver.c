@@ -423,7 +423,7 @@ int qcom_dpu_unbind_output(qcom_dpu*dpu,device*dev,display_encoder*encoder){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		return ENOENT;
 	}
-	if (pipe->mode_on || pipe->frame_pending || pipe->staged_valid ||
+	if (pipe->mode_on || pipe->frame_pending || pipe->staged_valid || dpu_perf_busy(pipe) ||
 	    pipe->scanout_cleanup_pending ||
 	    pipe->scanout[0].cpu || pipe->scanout[1].cpu ||
 	    (pipe->split_peer && pipe->split_peer->mode_on)) {
@@ -476,12 +476,25 @@ static int dpu_enable_clocks(qcom_dpu*dpu){
 		if(!dpu->clocks[i])return errno?:EPROBE_DEFER;
 		dpu->clock_count++;
 	}
-	for(;done<dpu->clock_count;done++)
+	r = dpu_perf_init(dpu, qcom_mdss_get_bus(dpu->mdss));
+	if (r)
+		return r;
+	for (; done < dpu->clock_count; done++) {
+		if (dpu_perf_manages_clock(dpu, dpu->clocks[done]))
+			continue;
 		if((r=clk_prepare_enable(dpu->clocks[done]))!=0)goto fail;
+		dpu->clocks_enabled |= BIT(done);
+	}
 	dpu->clocks_on=true;
 	return 0;
 fail:
-	while(done)clk_disable_unprepare(dpu->clocks[--done]);
+	while (done) {
+		done--;
+		if (!(dpu->clocks_enabled & BIT(done)))
+			continue;
+		clk_disable_unprepare(dpu->clocks[done]);
+		dpu->clocks_enabled &= ~BIT(done);
+	}
 	return r;
 }
 
@@ -493,6 +506,11 @@ static int dpu_release(qcom_dpu*dpu){
 
 		if (pipe->mode_on || pipe->frame_pending)
 			return EBUSY;
+		if (!pipe->split_owner) {
+			r = dpu_perf_stop(pipe);
+			if (r)
+				return r;
+		}
 		if (!pipe->scanout[0].cpu && !pipe->scanout[1].cpu &&
 		    !pipe->scanout_cleanup_pending)
 			continue;
@@ -500,6 +518,9 @@ static int dpu_release(qcom_dpu*dpu){
 		if (r)
 			return r;
 	}
+	r = dpu_perf_release(dpu);
+	if (r)
+		return r;
 	for(unsigned i=dpu->variant->pipe_count;i;i--){
 		qcom_dpu_pipe*pipe=&dpu->pipes[i-1U];
 		if(pipe->crtc_registered){
@@ -516,8 +537,11 @@ static int dpu_release(qcom_dpu*dpu){
 			return r;
 		dpu->irq_registered=false;
 	}
-	if(dpu->clocks_on)for(unsigned i=dpu->clock_count;i;i--)
-		clk_disable_unprepare(dpu->clocks[i-1]);
+	for (unsigned int i = dpu->clock_count; i; i--)
+		if (dpu->clocks_enabled & BIT(i - 1)) {
+			clk_disable_unprepare(dpu->clocks[i-1]);
+			dpu->clocks_enabled &= ~BIT(i - 1);
+		}
 	dpu->clocks_on=false;
 	for(unsigned i=0;i<dpu->clock_count;i++)clk_put(dpu->clocks[i]);
 	dpu->clock_count=0;
@@ -533,6 +557,9 @@ static int dpu_start(
 	int r;
 	if(unlikely(!dpu||!dev||!mdss||!variant||length<variant->maximum_offset||irq>=IRQ_COUNT))return EINVAL;
 	dpu->dev=dev,dpu->mdss=mdss,dpu->variant=variant,dpu->base=(uint8_t*)base;
+	dpu->perf_required = qcom_mdss_uses_dynamic_perf(mdss);
+	for (unsigned int i = 0; i < variant->pipe_count; i++)
+		dpu->pipes[i].dpu = dpu;
 	spinlock_init(&dpu->irq_lock);
 	r = dpu_configure_dma(dpu, qcom_mdss_device(mdss));
 	if (r)

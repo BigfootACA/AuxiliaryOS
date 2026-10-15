@@ -8,6 +8,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include"../qcom-display.h"
+struct dpu_perf_cfg;
 
 #define DPU_INTF_UNUSED 0U
 #define DPU_INTF_DSI    QCOM_DPU_INTF_DSI
@@ -83,6 +84,7 @@ typedef struct qcom_dpu_variant{
 	bool split_display;
 	bool dsc_native_42x;
 	bool dsc_wide_bus;
+	const struct dpu_perf_cfg *perf;
 }qcom_dpu_variant;
 
 #endif

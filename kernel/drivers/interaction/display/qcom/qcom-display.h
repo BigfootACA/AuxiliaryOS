@@ -16,6 +16,8 @@
 
 typedef struct qcom_mdss qcom_mdss;
 typedef struct qcom_dpu qcom_dpu;
+struct qcom_mdss_bus;
+struct clk;
 
 extern unsigned int qcom_display_irq_trace_begin(unsigned int *count);
 
@@ -59,6 +61,9 @@ extern qcom_mdss*qcom_mdss_from_child(device*dev);
 extern device *qcom_mdss_device(qcom_mdss *mdss);
 extern display_pipeline*qcom_mdss_pipeline(qcom_mdss*mdss);
 extern int qcom_mdss_set_bus_vote(qcom_mdss*mdss,bool active);
+extern struct qcom_mdss_bus *qcom_mdss_get_bus(qcom_mdss *mdss);
+extern bool qcom_mdss_uses_dynamic_perf(qcom_mdss *mdss);
+extern int qcom_mdss_handoff_core_clock(qcom_mdss *mdss, struct clk *claim, bool *attempted);
 extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 extern void qcom_mdss_unregister_dpu(qcom_mdss*mdss,qcom_dpu*dpu);
 

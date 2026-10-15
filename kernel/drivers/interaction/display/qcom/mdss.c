@@ -31,6 +31,7 @@
 #include<kernel/connections/gpio.h>
 #include<kernel/connections/pinctrl.h>
 #include"qcom-display.h"
+#include "mdss-perf.h"
 
 #define MDSS_HW_VERSION       0x000U
 #define MDSS_HW_INTR_STATUS   0x010U
@@ -70,6 +71,7 @@ typedef struct qcom_mdss_variant{
 	uint32_t reg_bus_bw;
 	const char*name;
 	bool embedded_dpu;
+	bool dynamic_perf;
 }qcom_mdss_variant;
 
 struct qcom_mdss{
@@ -78,7 +80,8 @@ struct qcom_mdss{
 	const qcom_mdss_variant*variant;
 	display_pipeline pipeline;
 	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
-	icc_path*paths[QCOM_DISPLAY_MAX_PATHS];
+	struct qcom_mdss_bus *bus;
+	bool clock_enabled[QCOM_DISPLAY_MAX_CLOCKS];
 	reset_control*reset;
 	regulator*core_supply;
 	irq_chip irqchip;
@@ -86,10 +89,10 @@ struct qcom_mdss{
 	qcom_dpu*dpu;
 	uint32_t enabled_irqs;
 	unsigned clock_count;
-	unsigned path_count;
 	unsigned parent_irq;
 	unsigned int irq_trace_count;
 	bool clocks_on;
+	bool firmware_quiesced;
 	bool bus_voted;
 	bool parent_registered;
 	bool embedded_dpu;
@@ -142,37 +145,70 @@ static int mdss_enable_clocks(qcom_mdss*mdss){
 	unsigned done=0;
 	int r;
 	if(mdss->clocks_on)return 0;
-	for(;done<mdss->clock_count;done++)
+	for (; done < mdss->clock_count; done++) {
 		if((r=clk_prepare_enable(mdss->clocks[done]))!=0)goto fail;
+		mdss->clock_enabled[done] = true;
+	}
 	mdss->clocks_on=true;
 	return 0;
 fail:
-	while(done)clk_disable_unprepare(mdss->clocks[--done]);
+	while (done) {
+		done--;
+		clk_disable_unprepare(mdss->clocks[done]);
+		mdss->clock_enabled[done] = false;
+	}
 	return r;
 }
 
 static void mdss_disable_clocks(qcom_mdss*mdss){
 	if(!mdss||!mdss->clocks_on)return;
 	for(unsigned i=mdss->clock_count;i;i--)
-		clk_disable_unprepare(mdss->clocks[i-1]);
+		if (mdss->clock_enabled[i - 1]) {
+			clk_disable_unprepare(mdss->clocks[i-1]);
+			mdss->clock_enabled[i - 1] = false;
+		}
 	mdss->clocks_on=false;
 }
 
 int qcom_mdss_set_bus_vote(qcom_mdss*mdss,bool active){
-	uint32_t peak;
-	unsigned done=0;
 	int r;
 	if(unlikely(!mdss))return EINVAL;
-	if(mdss->bus_voted==active)return 0;
-	for(;done<mdss->path_count;done++){
-		peak=done+1==mdss->path_count&&mdss->variant->reg_bus_bw?
-			mdss->variant->reg_bus_bw:MDSS_MIN_MDP_BW;
-		if((r=icc_set_bw(mdss->paths[done],0,active?peak:0))!=0)goto fail;
-	}
-	mdss->bus_voted=active;
-	return 0;
-fail:
-	while(done--)(void)icc_set_bw(mdss->paths[done],0,active?0:MDSS_MIN_MDP_BW);
+	if (!mdss->bus)
+		return active ? ENODEV : 0;
+	r = qcom_mdss_bus_register_vote(mdss->bus, active);
+	if (!r)
+		mdss->bus_voted = active;
+	return r;
+}
+
+struct qcom_mdss_bus *qcom_mdss_get_bus(qcom_mdss *mdss)
+{
+	return mdss ? mdss->bus : NULL;
+}
+
+bool qcom_mdss_uses_dynamic_perf(qcom_mdss *mdss)
+{
+	return mdss && mdss->variant->dynamic_perf;
+}
+
+int qcom_mdss_handoff_core_clock(qcom_mdss *mdss, clk *claim, bool *attempted)
+{
+	bool idle = false;
+	int r;
+
+	if (attempted)
+		*attempted = false;
+	if (!mdss || !claim || mdss->dpu)
+		return EBUSY;
+	if (!mdss->variant->dynamic_perf)
+		return ENOTSUP;
+	r = qcom_mdss_handoff_clock(claim, mdss->clocks, mdss->clock_enabled,
+				    mdss->clock_count, mdss->firmware_quiesced, attempted);
+	(void)clk_is_quiesced(claim, &idle);
+	dev_info(mdss->dev, "performance clock %s handoff %d: boot owners %u, enabled %d idle %u",
+		 claim->hw->name, r,
+		 __atomic_load_n(&claim->hw->boot_handoff_count, __ATOMIC_ACQUIRE),
+		 clk_is_enabled(claim), idle);
 	return r;
 }
 
@@ -253,20 +289,9 @@ static int mdss_get_clocks(qcom_mdss*mdss){
 }
 
 static int mdss_get_paths(qcom_mdss*mdss){
-	int count=of_count_phandle_with_args(
-		&mdss->dev->of,"interconnects","#interconnect-cells"
-	);
-	if(count<0)return count==-ENOENT?0:-count;
-	if (count % 2)
-		return EINVAL;
-	count /= 2;
-	if((unsigned)count>ARRAY_SIZE(mdss->paths))return E2BIG;
-	for(int i=0;i<count;i++){
-		mdss->paths[i]=icc_get_index(mdss->dev,(unsigned)i);
-		if(!mdss->paths[i])return errno?:EPROBE_DEFER;
-		mdss->path_count++;
-	}
-	return 0;
+	return qcom_mdss_bus_create(mdss->dev, mdss->variant->reg_bus_bw,
+				    mdss->variant->dynamic_perf ? 0 : MDSS_MIN_MDP_BW,
+				    &mdss->bus);
 }
 
 static int mdss_quiesce_firmware_panel(qcom_mdss*mdss){
@@ -324,8 +349,9 @@ static int mdss_release_resources(qcom_mdss*mdss){
 		regulator_put(mdss->core_supply);
 		mdss->core_supply=NULL;
 	}
-	for(unsigned i=0;i<mdss->path_count;i++)icc_put(mdss->paths[i]);
-	mdss->path_count=0;
+	r = qcom_mdss_bus_destroy(&mdss->bus);
+	if (r)
+		return r;
 	for(unsigned i=0;i<mdss->clock_count;i++)clk_put(mdss->clocks[i]);
 	mdss->clock_count=0;
 	if(mdss->reset)reset_control_put(mdss->reset),mdss->reset=NULL;
@@ -345,6 +371,7 @@ static int qcom_mdss_probe(device*dev){
 	mdss->variant=dev->of.match->data;
 	if(unlikely(!mdss->variant||!dev->res||dev->res->length<MDSS_UBWC_PREDICTION+sizeof(uint32_t)))return ENODEV;
 	mdss->dev=dev,mdss->base=(uint8_t*)(uintptr_t)dev->res->base;
+	mdss->firmware_quiesced = false;
 	if((r=mdss_quiesce_firmware_panel(mdss))!=0)return r;
 	if((r=display_pipeline_init(&mdss->pipeline,dev,"qcom-mdss"))!=0)return r;
 	if((r=mdss_get_clocks(mdss))!=0)goto fail;
@@ -367,6 +394,7 @@ static int qcom_mdss_probe(device*dev){
 		if((r=reset_control_assert(mdss->reset))!=0)goto fail;
 		usleep(20000);
 		if((r=reset_control_deassert(mdss->reset))!=0)goto fail;
+		mdss->firmware_quiesced = true;
 	}
 	if((r=qcom_mdss_set_bus_vote(mdss,true))!=0)goto fail;
 	if((r=mdss_enable_clocks(mdss))!=0)goto fail;
@@ -446,6 +474,9 @@ static int qcom_mdss_remove(device*dev){
 }
 
 static const qcom_mdss_variant mdss_57k={.reg_bus_bw=57000,.name="57k"};
+static const qcom_mdss_variant mdss_sm8750 = {
+	.reg_bus_bw = 57000, .name = "SM8750", .dynamic_perf = true,
+};
 static const qcom_mdss_variant mdss_74k={.reg_bus_bw=74000,.name="74k"};
 static const qcom_mdss_variant mdss_76k8={.reg_bus_bw=76800,.name="76.8k"};
 static const qcom_mdss_variant mdss_153k6={.reg_bus_bw=153600,.name="153.6k"};
@@ -481,7 +512,7 @@ static const of_match qcom_mdss_of_match[]={
 	{"qcom,sm8450-mdss",&mdss_74k},
 	{"qcom,sm8550-mdss",&mdss_57k},
 	{"qcom,sm8650-mdss",&mdss_57k},
-	{"qcom,sm8750-mdss",&mdss_57k},
+	{"qcom,sm8750-mdss", &mdss_sm8750},
 	{"qcom,x1e80100-mdss",&mdss_153k6},
 	{NULL,NULL},
 };
