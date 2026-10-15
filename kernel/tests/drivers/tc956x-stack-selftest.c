@@ -129,6 +129,7 @@ static int tc_stack_gpio_lookup(struct tc_stack_test *test, gpio_chip **out, gpi
 	device_snapshot *snapshot = device_snapshot_take();
 	pci_function_child *child = NULL, *duplicate = NULL;
 	struct tc956x_gpio_data *data;
+	struct tc956x_child_lease denied = { 0 };
 	int r = EIO;
 
 	*out = NULL;
@@ -147,6 +148,20 @@ static int tc_stack_gpio_lookup(struct tc_stack_test *test, gpio_chip **out, gpi
 		   data->map == regmap_lookup_by_device(test->owner[0]) &&
 		   data->tree == test->tree && data->node == test->gpio_node,
 		   "GPIO uses exact runtime map data and no duplicate generic OF identity");
+	tc_require(
+		test,
+		data->lease.function && data->lease.child == child &&
+			tc956x_function_resources(data->lease.function)->sfr ==
+				data->map &&
+			tc956x_function_resources(data->lease.function)
+					->dma_dev ==
+				pci_dma_device(test->pci[0]),
+		"internal child lease exposes common resources without external owner pins");
+	tc_require(test,
+		   tc956x_child_acquire(test->child_dev, &tc956x_gpio_driver,
+					&denied) == EBUSY &&
+			   !denied.function && !denied.child,
+		   "external code cannot acquire a callback-only child lease");
 	*out = gpio_regmap_get_chip(data->gpio);
 	tc_require(test, *out && (*out)->ngpio == 37 && (*out)->dev == test->child_dev &&
 		   (*out)->of_node_valid && (*out)->of_fdt == test->tree &&
@@ -309,10 +324,15 @@ static int tc_stack_lifetime(struct tc_stack_test *test, gpio_chip *chip)
 		   "real typed child lookup holds a snapshot and counted reference");
 	device_snapshot_release(snapshot);
 	snapshot = NULL;
-	tc_require(test, driver_call_remove(test->child_dev) == EBUSY &&
-		   test->child_dev->remove_pending && data->gpio == original &&
-		   data->map == map && map->registered,
-		   "typed reference rejects removal and preserves exact GPIO/map handles");
+	tc_require(
+		test,
+		driver_call_remove(test->child_dev) == EBUSY &&
+			test->child_dev->remove_pending &&
+			data->gpio == original && data->map == map &&
+			map->registered && data->lease.function &&
+			tc956x_function_resources(data->lease.function)->sfr ==
+				map,
+		"typed reference rejects removal and preserves exact GPIO/map handles");
 	denied = gpio_to_desc(chip, 4, 0);
 	tc_stack_check(test, !denied && errno == EPROBE_DEFER,
 		       "busy direct child removal closes new GPIO descriptors");
@@ -343,9 +363,12 @@ static int tc_stack_lifetime(struct tc_stack_test *test, gpio_chip *chip)
 	tc_require(test, !pci_unregister_host_bridge(&test->host),
 		   "last GPIO file close permits complete checked PCI retirement");
 	test->host_registered = false;
-	tc_require(test, !data->gpio && !regmap_lookup_by_device(test->owner[0]) &&
-		   !test->msi_irq[0] && !test->attached[0],
-		   "successful same-pointer retry releases common map, IRQ and translated domain");
+	tc_require(
+		test,
+		!data->gpio && !data->lease.function && !data->lease.child &&
+			!regmap_lookup_by_device(test->owner[0]) &&
+			!test->msi_irq[0] && !test->attached[0],
+		"successful same-pointer retry releases common map, IRQ and translated domain");
 	r = 0;
 out:
 	device_snapshot_release(snapshot);

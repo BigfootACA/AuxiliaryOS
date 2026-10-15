@@ -11,6 +11,12 @@
 typedef struct tc956x_function tc956x_function;
 struct gpio_regmap;
 
+/* Child-owned storage starts zero, must not be copied and survives cleanup failures. */
+struct tc956x_child_lease {
+	tc956x_function *function;
+	pci_function_child *child;
+};
+
 #define TC956X_GPIO_BASE 0x1200U
 #define TC956X_SFR_MIN_SIZE 0xf16cU
 #define TC956X_BRIDGE_MIN_SIZE 0x880U
@@ -25,6 +31,7 @@ struct tc956x_gpio_data {
 	void *tree;
 	int node;
 	struct gpio_regmap *gpio;
+	struct tc956x_child_lease lease;
 };
 
 struct tc956x_resources {
@@ -81,6 +88,11 @@ extern const pci_function_child_driver tc956x_gpio_driver;
 /* External users retain a device_snapshot through lookup and resource use. */
 int tc956x_function_get_ready(device *dev, tc956x_function **out);
 void tc956x_function_put(tc956x_function *function);
+/* Internal leases do not pin generic owner removal. Release after quiescence. */
+int tc956x_child_acquire(device *dev, const pci_function_child_driver *driver,
+			 struct tc956x_child_lease *lease);
+void tc956x_child_release(struct tc956x_child_lease *lease);
+/* Resource helpers accept an external reference or a held internal lease. */
 const struct tc956x_resources *tc956x_function_resources(const tc956x_function *function);
 /* Explicit bounds for future MAC/PCS windows; no assumed BAR layout size. */
 int tc956x_sfr_window(const tc956x_function *function, uint32_t offset,

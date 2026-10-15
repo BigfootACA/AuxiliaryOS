@@ -268,10 +268,14 @@ static int tc956x_release(struct tc956x_function *function)
 	struct tc956x_chip *chip = function->chip;
 	pci_dev *pci = function->pci;
 	device *dma = function->resources.dma_dev;
+	bool busy;
 	int r;
 
+	spinlock_lock(&tc956x_lock);
 	function->state = TC956X_DRAINING;
-	if (function->users)
+	busy = function->users || function->child_users;
+	spinlock_unlock(&tc956x_lock);
+	if (busy)
 		return EBUSY;
 	if (!function->resources.mac_id) {
 		r = tc956x_drain_secondary(chip);
@@ -553,7 +557,9 @@ static int tc956x_probe(device *dev)
 			r = cleanup;
 		}
 	} else {
+		spinlock_lock(&tc956x_lock);
 		function->state = TC956X_READY;
+		spinlock_unlock(&tc956x_lock);
 	}
 	if (primary_pin)
 		pci_function_put(primary_pin);
@@ -618,7 +624,7 @@ int tc956x_function_get_ready(device *dev, tc956x_function **out)
 		}
 	}
 	spinlock_lock(&tc956x_lock);
-	function->users++;
+	__atomic_add_fetch(&function->users, 1, __ATOMIC_RELAXED);
 	*out = function;
 	spinlock_unlock(&tc956x_lock);
 	if (primary)
@@ -632,14 +638,73 @@ void tc956x_function_put(tc956x_function *function)
 		return;
 	spinlock_lock(&tc956x_lock);
 	assert(function->users);
-	function->users--;
+	__atomic_sub_fetch(&function->users, 1, __ATOMIC_ACQ_REL);
 	spinlock_unlock(&tc956x_lock);
 	pci_function_put(function->owner);
 }
 
+int tc956x_child_acquire(device *dev, const pci_function_child_driver *driver,
+			 struct tc956x_child_lease *lease)
+{
+	pci_function_child *child = NULL;
+	pci_function_owner *owner;
+	struct tc956x_function *function;
+	int r;
+
+	if (!dev || !driver || !lease)
+		return EINVAL;
+	if (lease->function || lease->child)
+		return EBUSY;
+	r = pci_function_child_for_callback(dev, driver, driver->role, &child);
+	if (r)
+		return r;
+	if (dev->status != DEVICE_PROBING || dev->remove_pending ||
+	    dev->unregistering)
+		return EBUSY;
+	owner = pci_function_child_parent(child);
+	spinlock_lock(&tc956x_lock);
+	function = tc956x_find_function(dev->parent);
+	if (!function || function->owner != owner ||
+	    function->state != TC956X_READY || function->chip->draining) {
+		r = EPROBE_DEFER;
+	} else if (function->child_users == UINT_MAX) {
+		r = EOVERFLOW;
+	} else {
+		__atomic_add_fetch(&function->child_users, 1, __ATOMIC_RELAXED);
+		lease->function = function;
+		lease->child = child;
+		r = 0;
+	}
+	spinlock_unlock(&tc956x_lock);
+	return r;
+}
+
+void tc956x_child_release(struct tc956x_child_lease *lease)
+{
+	if (!lease)
+		return;
+	spinlock_lock(&tc956x_lock);
+	if (lease->function) {
+		assert(lease->function->child_users);
+		__atomic_sub_fetch(&lease->function->child_users, 1,
+				   __ATOMIC_ACQ_REL);
+		lease->function = NULL;
+		lease->child = NULL;
+	}
+	spinlock_unlock(&tc956x_lock);
+}
+
+static bool tc956x_resource_reference(const struct tc956x_function *function)
+{
+	return function &&
+	       (__atomic_load_n(&function->users, __ATOMIC_ACQUIRE) ||
+		__atomic_load_n(&function->child_users, __ATOMIC_ACQUIRE));
+}
+
 const struct tc956x_resources *tc956x_function_resources(const tc956x_function *function)
 {
-	return function && function->users ? &function->resources : NULL;
+	return tc956x_resource_reference(function) ? &function->resources :
+						     NULL;
 }
 
 int tc956x_sfr_window(const tc956x_function *function, uint32_t offset,
@@ -647,7 +712,7 @@ int tc956x_sfr_window(const tc956x_function *function, uint32_t offset,
 {
 	if (out)
 		*out = NULL;
-	if (!function || !out || !function->users || !length)
+	if (!out || !length || !tc956x_resource_reference(function))
 		return EINVAL;
 	if (offset > function->resources.sfr_size || length > function->resources.sfr_size - offset)
 		return ERANGE;
@@ -658,14 +723,14 @@ int tc956x_sfr_window(const tc956x_function *function, uint32_t offset,
 int tc956x_reset_clock_set(tc956x_function *function, bool reset,
 			    bool reg0, bool set, uint8_t bit)
 {
-	if (!function || !function->users)
+	if (!tc956x_resource_reference(function))
 		return EINVAL;
 	return tc956x_clock_set(function->chip, reset, reg0, set, bit);
 }
 
 int tc956x_irq_status(const tc956x_function *function)
 {
-	if (!function || !function->users)
+	if (!tc956x_resource_reference(function))
 		return EINVAL;
 	return __atomic_load_n(&function->msigen.error, __ATOMIC_ACQUIRE);
 }

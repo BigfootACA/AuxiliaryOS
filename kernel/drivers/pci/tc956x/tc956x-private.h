@@ -61,6 +61,7 @@ struct tc956x_function {
 	pci_function_child *gpio_child;
 	uint64_t old_dma_mask, old_coherent_mask;
 	unsigned int users;
+	unsigned int child_users;
 	unsigned int msigen_cleanup_step;
 	uint16_t old_command;
 	enum tc956x_function_state state;

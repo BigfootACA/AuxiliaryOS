@@ -82,8 +82,15 @@ static int tc956x_gpio_probe(device *dev)
 
 	if (r)
 		return r;
-	if (data->gpio)
+	if (data->gpio || data->lease.function)
 		return EBUSY;
+	r = tc956x_child_acquire(dev, &tc956x_gpio_driver, &data->lease);
+	if (r)
+		return r;
+	if (tc956x_function_resources(data->lease.function)->sfr != data->map) {
+		tc956x_child_release(&data->lease);
+		return EINVAL;
+	}
 	for (unsigned int i = 0; i < TC956X_GPIO_COUNT; i++)
 		tc956x_gpio_bit(valid, i, true);
 	/* Reset GPIOs 2 and 3 remain owned by the pre-scan power controller. */
@@ -99,6 +106,8 @@ static int tc956x_gpio_probe(device *dev)
 		r = gpio_regmap_publish(data->gpio);
 	if (r && data->gpio)
 		dev->remove_pending = true;
+	else if (r)
+		tc956x_child_release(&data->lease);
 	return r;
 }
 
@@ -112,13 +121,17 @@ static int tc956x_gpio_remove(device *dev)
 					    PCI_FUNCTION_GPIO, &child);
 	if (r || !data)
 		return r ? r : EINVAL;
-	if (!data->gpio)
+	if (!data->gpio) {
+		tc956x_child_release(&data->lease);
 		return 0;
+	}
 	r = gpio_regmap_unpublish(data->gpio);
 	if (!r)
 		r = gpio_regmap_unregister(data->gpio);
-	if (!r)
+	if (!r) {
 		data->gpio = NULL;
+		tc956x_child_release(&data->lease);
+	}
 	return r;
 }
 
