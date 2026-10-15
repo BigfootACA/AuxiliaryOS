@@ -6,6 +6,7 @@
 #include <kernel/pci/function.h>
 #include <kernel/task/sync.h>
 #include <kernel/core/regmap.h>
+#include <kernel/core/irq.h>
 
 typedef struct tc956x_function tc956x_function;
 struct gpio_regmap;
@@ -33,8 +34,22 @@ struct tc956x_resources {
 	uint32_t emac_ctl_offset;
 	unsigned int msigen_irq;
 	unsigned int msigen_nvec;
+	irq_domain *msigen_domain;
 	uint8_t rev_id;
 	uint8_t mac_id;
+};
+
+enum tc956x_irq_source {
+	TC956X_IRQ_LPI = 0,
+	TC956X_IRQ_PMT = 1,
+	TC956X_IRQ_EVENT = 2,
+	TC956X_IRQ_TX0 = 3,
+	TC956X_IRQ_RX0 = 11,
+	TC956X_IRQ_XPCS = 19,
+	TC956X_IRQ_PHY = 20,
+	TC956X_IRQ_PFMAILBOX = 21,
+	TC956X_IRQ_MSIREQ = 24,
+	TC956X_IRQ_COUNT = 25,
 };
 
 enum tc956x_reset_id {

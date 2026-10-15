@@ -4,6 +4,7 @@
 #define TC956X_PRIVATE_H
 
 #include <kernel/pci/tc956x.h>
+#include <kernel/core/spinlock.h>
 
 #define TC956X_BAR_BRIDGE 0
 #define TC956X_BAR_SFR 4
@@ -29,6 +30,18 @@
 
 struct tc956x_chip;
 
+struct tc956x_msigen {
+	spinlock lock;
+	irq_chip chip;
+	irq_domain *domain;
+	uint8_t *base;
+	unsigned int parent_irq;
+	unsigned int irq[TC956X_IRQ_COUNT];
+	uint32_t mapped;
+	int error;
+	bool action, closing;
+};
+
 enum tc956x_function_state {
 	TC956X_INITIALIZING,
 	TC956X_READY,
@@ -43,6 +56,7 @@ struct tc956x_function {
 	device *dev;
 	struct tc956x_chip *chip;
 	struct tc956x_resources resources;
+	struct tc956x_msigen msigen;
 	uint8_t *sfr_base;
 	pci_function_child *gpio_child;
 	uint64_t old_dma_mask, old_coherent_mask;
@@ -73,5 +87,8 @@ struct tc956x_chip {
 struct tc956x_device_data {
 	struct tc956x_function *function;
 };
+
+int tc956x_msigen_initialize(struct tc956x_function *function);
+int tc956x_msigen_remove(struct tc956x_function *function);
 
 #endif

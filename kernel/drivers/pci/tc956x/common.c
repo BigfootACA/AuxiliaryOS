@@ -286,7 +286,9 @@ static int tc956x_release(struct tc956x_function *function)
 			return r;
 	}
 	if (function->msigen_owned) {
-		r = tc956x_msigen_quiet(function, &function->msigen_cleanup_step);
+		r = tc956x_msigen_remove(function);
+		if (!r)
+			r = tc956x_msigen_quiet(function, &function->msigen_cleanup_step);
 		if (r)
 			return r;
 		function->msigen_owned = false;
@@ -429,7 +431,9 @@ static int tc956x_acquire(struct tc956x_function *function)
 		return -irq;
 	function->resources.msigen_irq = (unsigned int)irq;
 	function->resources.msigen_nvec = 1;
-	r = pci_set_master_checked(pci);
+	r = tc956x_msigen_initialize(function);
+	if (!r)
+		r = pci_set_master_checked(pci);
 	if (r)
 		return r;
 	if (!function->resources.mac_id) {

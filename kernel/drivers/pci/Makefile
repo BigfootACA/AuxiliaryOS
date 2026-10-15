@@ -9,6 +9,7 @@ target-kernel-drivers-pci += $(O)/kernel/drivers/pci/pwrctrl/core.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/pwrctrl/tc9563.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/pwrctrl/tc9563-of.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/tc956x/common.c.o
+target-kernel-drivers-pci += $(O)/kernel/drivers/pci/tc956x/msigen.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/route-test.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/handoff.c.o
 target-kernel-drivers-pci += $(O)/kernel/drivers/pci/config.c.o
