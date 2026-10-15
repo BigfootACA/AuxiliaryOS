@@ -59,7 +59,9 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 	uint32_t feature = stmmac_read(priv, XGMAC_HW_FEATURE1);
 	uint32_t tx_fifo, rx_fifo, pbl = config ? config->pbl : 32;
 	uint32_t requests = config ? config->rx_write_requests : 0;
+	uint32_t covered = 0;
 	unsigned int width = (feature >> 14) & 3U;
+	bool shared_errors = false;
 	uint64_t mask;
 	int r = dwxgmac_io_error(priv);
 
@@ -69,6 +71,19 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 		return ENODEV;
 	mask = (UINT64_C(1) << (width == 0 ? 32 : width == 1 ? 40 : 48)) - 1;
 	if (!pbl || pbl > 32 || (pbl & (pbl - 1)) || requests > 3)
+		return EINVAL;
+	if (!priv->irq_count || priv->irq_count > STMMAC_MAX_IRQS)
+		return EINVAL;
+	for (unsigned int i = 0; i < priv->irq_count; i++) {
+		uint32_t causes = priv->irqs[i].resource.causes;
+
+		covered |= causes;
+		if ((causes & (STMMAC_IRQ_EVENT | STMMAC_IRQ_FATAL)) ==
+		    (STMMAC_IRQ_EVENT | STMMAC_IRQ_FATAL))
+			shared_errors = true;
+	}
+	if (!(covered & STMMAC_IRQ_FATAL) ||
+	    (priv->irq_count > 1 && !shared_errors))
 		return EINVAL;
 	r = dwxgmac_fifo(config ? config->tx_fifo_size : 0,
 			 (feature >> 6) & 31U, &tx_fifo);
@@ -211,6 +226,9 @@ uint32_t dwxgmac_irq(stmmac_priv *priv, uint32_t causes)
 		mask |= XGMAC_DMA_TX_STATUS;
 	if (causes & STMMAC_IRQ_FATAL)
 		mask |= XGMAC_DMA_FATAL_STATUS;
+	/* Buffer-unavailable events remain on the shared IRQ in split mode. */
+	if (causes & STMMAC_IRQ_EVENT)
+		mask |= XGMAC_DMA_RBU | XGMAC_DMA_TBU;
 	if (!mask)
 		return 0;
 	enabled = stmmac_read(priv, XGMAC_DMA_INT_ENABLE);

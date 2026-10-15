@@ -43,6 +43,9 @@ static void xgmac_seed(struct xgmac_test *test)
 	priv->base = (uint8_t *)&test->words[1];
 	priv->mmio_size = XGMAC_MMIO_SIZE;
 	priv->irq_count = 3;
+	priv->irqs[0].resource.causes = STMMAC_IRQ_RX;
+	priv->irqs[1].resource.causes = STMMAC_IRQ_TX;
+	priv->irqs[2].resource.causes = STMMAC_IRQ_EVENT | STMMAC_IRQ_FATAL;
 	priv->rx_desc = &test->rings[0];
 	priv->tx_desc = &test->rings[1];
 	priv->rx_desc_hw = UINT64_C(0x1010000000);
@@ -171,7 +174,7 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		*xgmac_register(test, XGMAC_DMA_MODE) = 0;
 		require(!ops->quiesce(priv), "simulated reset completion permits idle stop");
 	} else if (mode == 4) {
-		for (unsigned int i = 0; i < 13; i++) {
+		for (unsigned int i = 0; i < 14; i++) {
 			xgmac_seed(test);
 			if (i == 0)
 				test->config.pbl = 0;
@@ -199,6 +202,8 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 				*xgmac_register(test, XGMAC_HW_FEATURE1) = UINT32_MAX;
 			if (i == 12)
 				test->config.pbl = 3;
+			if (i == 13)
+				priv->irq_count = 2;
 			*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = 0x11223344;
 			require(ops->init(priv) != 0 &&
 				*xgmac_register(test, XGMAC_DMA_INT_ENABLE) == 0x11223344 &&
@@ -224,6 +229,11 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		priv->rx_buf[0].hw++;
 		require(ops->init(priv) == ERANGE,
 			"48-bit packet buffer cannot cross the hardware limit");
+		xgmac_seed(test);
+		priv->irq_count = 1;
+		priv->irqs[0].resource.causes = STMMAC_IRQ_ALL;
+		require(!ops->init(priv) && !*xgmac_register(test, XGMAC_DMA_MODE),
+			"one IRQ uses combined completion mode");
 	} else if (mode == 6) {
 		require(!ops->init(priv) && !ops->start_checked(priv), "IRQ fixture starts");
 		*xgmac_register(test, XGMAC_DMA_STATUS) = XGMAC_DMA_TI | XGMAC_DMA_RI |
@@ -273,7 +283,15 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 			*xgmac_register(test, XGMAC_DMA_STATUS) == (XGMAC_DMA_RI | XGMAC_DMA_NIS),
 			"normal RX acknowledgment leaves the unrelated abnormal summary alone");
 		require(!ops->irq_status_masked(priv, STMMAC_IRQ_EVENT),
-			"unimplemented MAC event causes do not consume DMA status");
+			"unrelated MAC events do not consume packet completion status");
+		*xgmac_register(test, XGMAC_DMA_STATUS) =
+			XGMAC_DMA_RBU | XGMAC_DMA_TBU | XGMAC_DMA_RI | XGMAC_DMA_TI |
+			XGMAC_DMA_NIS | XGMAC_DMA_AIS;
+		require(ops->irq_status_masked(priv, STMMAC_IRQ_EVENT) ==
+				(STMMAC_IRQ_RX | STMMAC_IRQ_TX) &&
+			*xgmac_register(test, XGMAC_DMA_STATUS) ==
+				(XGMAC_DMA_RBU | XGMAC_DMA_TBU | XGMAC_DMA_NIS | XGMAC_DMA_AIS),
+			"shared buffer events schedule queue work without consuming RI or TI");
 	} else if (mode == 7) {
 		const uint8_t mac[] = { 0x02, 0x11, 0x22, 0x33, 0x44, 0x55 };
 		const int speeds[] = { 10, 100, 1000, 2500, 5000, 10000 };
