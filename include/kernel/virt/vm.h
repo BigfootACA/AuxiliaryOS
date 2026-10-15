@@ -18,6 +18,12 @@ extern virt_memory_view*virt_vm_memory(virt_vm*vm);
  * runs, then install the new engine root before publishing its generation.
  * Failure and interruption preserve the complete old memory view. */
 extern int virt_vm_update_slot(virt_vm*vm,unsigned id,const virt_memory_slot*slot);
+extern int virt_vm_replace_memory(virt_vm*vm,virt_memory_view*expected,virt_memory_view*next);
+/* Nonblocking paired admission exclusion and synchronous secondary-TLB
+ * retirement. end never restores a stale root: install fresh valid pins. */
+extern int virt_vm_invalidate_start(virt_vm*vm);
+extern void virt_vm_invalidate_end(virt_vm*vm);
+extern bool virt_vm_memory_revoked(virt_vm*vm);
 extern int virt_vm_stop(virt_vm*vm);
 
 extern virt_vcpu*virt_vcpu_create(virt_vm*vm,unsigned id);

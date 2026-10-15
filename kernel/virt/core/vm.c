@@ -58,21 +58,18 @@ virt_memory_view*virt_vm_memory(virt_vm*vm){
 	return view;
 }
 
-int virt_vm_update_slot(virt_vm*vm,unsigned id,const virt_memory_slot*slot){
-	if(!vm)return EINVAL;
-	int result=mutex_lock(&vm->control);
-	if(result)return result;
-	virt_memory_view*old=vm->memory,*next=NULL;
+/* vm->control serializes publication; source invalidation never takes it. */
+static int install_memory_locked(virt_vm*vm,virt_memory_view*next){
+	virt_memory_view*old=vm->memory;
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	int result=0;
+	uint64_t epoch=vm->invalidate_epoch;
 	if(vm->stopped)result=ESHUTDOWN;
-	spinlock_unlock_irqrestore(&vm->lock,flags);
-	if(result)goto done;
-	next=virt_memory_view_replace(old,id,slot);
-	if(!next){
-		result=errno?:ENOMEM;
-		goto done;
+	else if(vm->invalidating||!virt_memory_view_valid(next))result=EAGAIN;
+	if(result){
+		spinlock_unlock_irqrestore(&vm->lock,flags);
+		return result;
 	}
-	flags=spinlock_lock_irqsave(&vm->lock);
 	vm->updating=true;
 	while(vm->active){
 		result=wait_queue_wait_guarded_irqsave(&vm->quiescent,&vm->lock,&flags);
@@ -82,16 +79,68 @@ int virt_vm_update_slot(virt_vm*vm,unsigned id,const virt_memory_slot*slot){
 	if(!result)result=vm->engine->ops->replace_memory(vm->backend,next);
 	flags=spinlock_lock_irqsave(&vm->lock);
 	if(!result){
-		vm->memory=next;
-		next=NULL;
+		vm->memory=virt_memory_view_ref(next);
+		vm->revoked=vm->invalidating||epoch!=vm->invalidate_epoch||!virt_memory_view_valid(next);
 	}
 	vm->updating=false;
 	spinlock_unlock_irqrestore(&vm->lock,flags);
 	if(!result)virt_memory_view_unref(old);
-done:
+	return result;
+}
+
+int virt_vm_update_slot(virt_vm*vm,unsigned id,const virt_memory_slot*slot){
+	if(!vm)return EINVAL;
+	int result=mutex_lock(&vm->control);
+	if(result)return result;
+	virt_memory_view*next=virt_memory_view_replace(vm->memory,id,slot);
+	if(!next)result=errno?:ENOMEM;
+	else result=install_memory_locked(vm,next);
 	virt_memory_view_unref(next);
 	mutex_unlock(&vm->control);
 	return result;
+}
+
+int virt_vm_replace_memory(virt_vm*vm,virt_memory_view*expected,virt_memory_view*next){
+	if(!vm||!expected||!next||virt_memory_view_ipa_bits(expected)!=virt_memory_view_ipa_bits(next))return EINVAL;
+	if(virt_memory_view_generation(next)<=virt_memory_view_generation(expected))return EINVAL;
+	int result=mutex_lock(&vm->control);
+	if(result)return result;
+	if(vm->memory!=expected)result=EAGAIN;
+	else result=install_memory_locked(vm,next);
+	mutex_unlock(&vm->control);
+	return result;
+}
+
+int virt_vm_invalidate_start(virt_vm*vm){
+	if(!vm)return EINVAL;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	vm->invalidating++;
+	vm->invalidate_epoch++;
+	vm->revoked=true;
+	int result=ENOTSUP;
+	if(vm->engine->ops->invalidate_memory)result=vm->engine->ops->invalidate_memory(vm->backend);
+	if(result){
+		vm->engine_error=result;
+		vm->stopped=true;
+		for(virt_vcpu*vcpu=vm->vcpus;vcpu;vcpu=vcpu->next)virt_vcpu_stop(vcpu);
+	}
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	return result;
+}
+
+void virt_vm_invalidate_end(virt_vm*vm){
+	if(!vm)return;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	if(vm->invalidating)vm->invalidating--;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+}
+
+bool virt_vm_memory_revoked(virt_vm*vm){
+	if(!vm)return true;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	bool revoked=vm->revoked||vm->invalidating;
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	return revoked;
 }
 
 int virt_vm_stop(virt_vm*vm){
@@ -101,6 +150,15 @@ int virt_vm_stop(virt_vm*vm){
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	vm->stopped=true;
 	for(virt_vcpu*vcpu=vm->vcpus;vcpu;vcpu=vcpu->next)virt_vcpu_stop(vcpu);
+	/* Closing a memory source must finish active accesses before removing
+	 * its MM subscription. No source-MM lock is held at this boundary. */
+	while(vm->active){
+		if(wait_queue_wait_guarded_irqsave(&vm->quiescent,&vm->lock,&flags)){
+			spinlock_unlock_irqrestore(&vm->lock,flags);
+			task_yield();
+			flags=spinlock_lock_irqsave(&vm->lock);
+		}
+	}
 	spinlock_unlock_irqrestore(&vm->lock,flags);
 	mutex_unlock(&vm->control);
 	return 0;

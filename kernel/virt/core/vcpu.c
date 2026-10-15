@@ -93,14 +93,17 @@ int virt_vcpu_run(virt_vcpu*vcpu,unsigned budget_us,virt_exit*exit){
 	int result=0;
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	exit->memory_generation=virt_memory_view_generation(vm->memory);
-	if(vm->updating)result=EBUSY;
+	if(vm->engine_error)result=vm->engine_error;
 	else if(vm->stopped||__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE))exit->reason=VIRT_EXIT_CANCELLED;
+	else if(vm->updating)result=EBUSY;
+	else if(vm->revoked||vm->invalidating)result=EAGAIN;
 	else vm->active++;
 	spinlock_unlock_irqrestore(&vm->lock,flags);
 	if(!result&&exit->reason!=VIRT_EXIT_CANCELLED){
 		result=vm->engine->ops->run(vcpu->backend,budget_us,exit);
 		if(__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE))exit->reason=VIRT_EXIT_CANCELLED;
 		flags=spinlock_lock_irqsave(&vm->lock);
+		exit->memory_invalidated=vm->revoked||vm->invalidating;
 		if(!--vm->active)wait_queue_wake_all(&vm->quiescent);
 		spinlock_unlock_irqrestore(&vm->lock,flags);
 	}

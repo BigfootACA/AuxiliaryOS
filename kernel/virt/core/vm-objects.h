@@ -17,6 +17,10 @@ struct virt_vm{
 	unsigned active;
 	bool updating;
 	bool stopped;
+	bool revoked;
+	unsigned invalidating;
+	uint64_t invalidate_epoch;
+	int engine_error;
 	virt_memory_view*memory;
 	virt_vcpu*vcpus;
 };

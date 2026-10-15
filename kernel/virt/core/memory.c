@@ -4,6 +4,7 @@
 #include<kernel/core/spinlock.h>
 #include<errno.h>
 #include<stdbool.h>
+#include<limits.h>
 #include<stdlib.h>
 #include<string.h>
 
@@ -29,7 +30,10 @@ virt_memory_view*virt_memory_view_ref(virt_memory_view*view){
 
 void virt_memory_view_unref(virt_memory_view*view){
 	if(!view||__atomic_sub_fetch(&view->refs,1,__ATOMIC_ACQ_REL))return;
-	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++)mm_pinned_unref(view->slots[id].backing);
+	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
+		mm_pinned_unref(view->slots[id].backing);
+		mm_user_pages_unref(view->slots[id].user_pages);
+	}
 	free(view);
 }
 
@@ -79,34 +83,29 @@ unsigned virt_memory_view_ipa_bits(const virt_memory_view*view){
 
 int virt_memory_view_slot(const virt_memory_view*view,unsigned id,virt_memory_slot*slot){
 	if(!view||!slot||id>=VIRT_MEMORY_SLOT_COUNT)return EINVAL;
-	if(!view->slots[id].backing)return ENOENT;
+	if(!view->slots[id].backing&&!view->slots[id].user_pages)return ENOENT;
 	*slot=view->slots[id];
 	return 0;
 }
 
 static int validate_slot(const virt_memory_view*view,unsigned id,const virt_memory_slot*slot){
-	if(!slot->backing||!slot->size||(slot->address|slot->offset|slot->size)%PAGE_SIZE)return EINVAL;
+	if((!!slot->backing==!!slot->user_pages)||!slot->size||(slot->address|slot->offset|slot->size)%PAGE_SIZE)return EINVAL;
 	if(!slot->access||(slot->access&~VIRT_MEMORY_ACCESS_MASK))return EINVAL;
 	uint64_t limit=UINT64_C(1)<<view->ipa_bits;
 	if(slot->address>=limit||slot->size>limit-slot->address)return EINVAL;
-	size_t backing_size=mm_pinned_size(slot->backing);
+	size_t backing_size=slot->backing?mm_pinned_size(slot->backing):mm_user_pages_size(slot->user_pages);
 	if(slot->offset>backing_size||slot->size>backing_size-slot->offset)return EINVAL;
+	if(slot->user_pages&&(slot->access&VIRT_MEMORY_WRITE)&&!mm_user_pages_allows_write(slot->user_pages))return EACCES;
 	for(unsigned other=0;other<VIRT_MEMORY_SLOT_COUNT;other++){
 		const virt_memory_slot*existing=&view->slots[other];
-		if(other==id||!existing->backing)continue;
+		if(other==id||(!existing->backing&&!existing->user_pages))continue;
 		if(slot->address<existing->address+existing->size&&existing->address<slot->address+slot->size)return EEXIST;
 	}
 	return 0;
 }
 
-virt_memory_view*virt_memory_view_replace(const virt_memory_view*old,unsigned id,const virt_memory_slot*slot){
-	if(!old||id>=VIRT_MEMORY_SLOT_COUNT)EPRET(EINVAL);
-	int result;
-	if(slot){
-		if((result=validate_slot(old,id,slot)))EPRET(result);
-	}else if(!old->slots[id].backing){
-		EPRET(ENOENT);
-	}
+static virt_memory_view*copy_view(const virt_memory_view*old,unsigned id,const virt_memory_slot*slot){
+	if(!old)EPRET(EINVAL);
 	if(old->generation==UINT64_MAX)EPRET(EOVERFLOW);
 	virt_memory_view*next=zalloc(sizeof(*next));
 	if(!next)return NULL;
@@ -118,8 +117,24 @@ virt_memory_view*virt_memory_view_replace(const virt_memory_view*old,unsigned id
 		if(!source)continue;
 		next->slots[other]=*source;
 		mm_pinned_ref(source->backing);
+		mm_user_pages_ref(source->user_pages);
 	}
 	return next;
+}
+
+virt_memory_view*virt_memory_view_replace(const virt_memory_view*old,unsigned id,const virt_memory_slot*slot){
+	if(!old||id>=VIRT_MEMORY_SLOT_COUNT)EPRET(EINVAL);
+	int result;
+	if(slot){
+		if((result=validate_slot(old,id,slot)))EPRET(result);
+	}else if(!old->slots[id].backing&&!old->slots[id].user_pages){
+		EPRET(ENOENT);
+	}
+	return copy_view(old,id,slot);
+}
+
+virt_memory_view*virt_memory_view_clone(const virt_memory_view*view){
+	return copy_view(view,VIRT_MEMORY_SLOT_COUNT,NULL);
 }
 
 static int replace_slot(virt_memory*memory,unsigned id,const virt_memory_slot*slot){
@@ -160,12 +175,44 @@ int virt_memory_translate(const virt_memory_view*view,uint64_t address,size_t si
 	if(address>=limit||size>limit-address)return EFAULT;
 	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
 		const virt_memory_slot*slot=&view->slots[id];
-		if(!slot->backing||address<slot->address||address-slot->address>=slot->size)continue;
+		if((!slot->backing&&!slot->user_pages)||address<slot->address||address-slot->address>=slot->size)continue;
 		uint64_t offset=address-slot->address;
 		if(size>slot->size-offset)return EFAULT;
 		if(access&~slot->access)return EACCES;
-		*physical=mm_pinned_phys(slot->backing)+slot->offset+offset;
+		if(slot->user_pages&&!mm_user_pages_valid(slot->user_pages))return EAGAIN;
+		uintn_t first;
+		if(virt_memory_slot_page(slot,round_down(offset,PAGE_SIZE),&first))return EFAULT;
+		if((access&VIRT_MEMORY_WRITE)&&!(virt_memory_slot_access(slot,round_down(offset,PAGE_SIZE))&VIRT_MEMORY_WRITE))return EACCES;
+		*physical=first+(offset%PAGE_SIZE);
+		/* A range result promises physical contiguity, including scatter pins. */
+		for(size_t part=PAGE_SIZE-(offset%PAGE_SIZE);part<size;part+=PAGE_SIZE){
+			uintn_t next;
+			if((access&VIRT_MEMORY_WRITE)&&!(virt_memory_slot_access(slot,offset+part)&VIRT_MEMORY_WRITE))return EACCES;
+			if(virt_memory_slot_page(slot,offset+part,&next)||next!=*physical+part)return EXDEV;
+		}
 		return 0;
 	}
 	return EFAULT;
+}
+
+bool virt_memory_view_valid(const virt_memory_view*view){
+	if(!view)return false;
+	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
+		if(view->slots[id].user_pages&&!mm_user_pages_valid(view->slots[id].user_pages))return false;
+	}
+	return true;
+}
+
+int virt_memory_slot_page(const virt_memory_slot*slot,size_t offset,uintn_t*physical){
+	if(!slot||!physical||offset>=slot->size||offset%PAGE_SIZE)return EINVAL;
+	if(slot->backing)*physical=mm_pinned_phys(slot->backing)+slot->offset+offset;
+	else if(slot->user_pages)*physical=mm_user_pages_phys(slot->user_pages,(slot->offset+offset)/PAGE_SIZE);
+	else return ENOENT;
+	return *physical==UINTN_MAX?EFAULT:0;
+}
+
+unsigned virt_memory_slot_access(const virt_memory_slot*slot,size_t offset){
+	unsigned access=slot->access;
+	if(slot->user_pages&&!mm_user_pages_page_writable(slot->user_pages,(slot->offset+offset)/PAGE_SIZE))access&=~VIRT_MEMORY_WRITE;
+	return access;
 }

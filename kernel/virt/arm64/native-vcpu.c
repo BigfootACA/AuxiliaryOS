@@ -9,6 +9,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/task/sync.h>
 #include<kernel/mm/cache.h>
+#include<kernel/mm/memory.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -222,9 +223,13 @@ static void retire_guest_cache(arm64_native_vm*vm){
 	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
 		virt_memory_slot slot;
 		if(virt_memory_view_slot(vm->memory,id,&slot))continue;
-		void*data=(uint8_t*)mm_pinned_data(slot.backing)+slot.offset;
-		cache_wb_inv_data(data,slot.size);
-		if(slot.access&VIRT_MEMORY_EXECUTE)cache_inv_ins(data,slot.size);
+		for(size_t offset=0;offset<slot.size;offset+=PAGE_SIZE){
+			uintn_t physical;
+			if(virt_memory_slot_page(&slot,offset,&physical))continue;
+			void*data=(void*)mm_phys_to_virt(physical);
+			cache_wb_inv_data(data,PAGE_SIZE);
+			if(slot.access&VIRT_MEMORY_EXECUTE)cache_inv_ins(data,PAGE_SIZE);
+		}
 	}
 }
 
@@ -237,6 +242,12 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 	}
 	int result=0;
 	uintn_t active_flags=spinlock_lock_irqsave(&vcpu->vm->lock);
+	if(vcpu->vm->revoked){
+		spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
+		__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
+		arm64_native_vcpu_unref(vcpu);
+		return EAGAIN;
+	}
 	vcpu->vm->active++;
 	spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
 	memzero(exit,sizeof(*exit));

@@ -12,6 +12,8 @@ struct arm64_native_vm{
 	unsigned refs;
 	unsigned vmid;
 	unsigned active;
+	uint64_t invalidate_epoch;
+	bool revoked;
 	spinlock lock;
 	uint64_t cpus[ARM64_NATIVE_MAX_VCPUS/64];
 	arm64_native_vcpu*vcpus[ARM64_NATIVE_MAX_VCPUS];

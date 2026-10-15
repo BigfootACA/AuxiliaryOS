@@ -10,7 +10,7 @@ static int native_probe(virt_engine_info*info){
 	if(result)return result;
 	*info=(virt_engine_info){
 		.architecture=VIRT_ARCH_ARM64,
-		.features=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_SHARED_TRANSLATION|VIRT_ENGINE_REPLACE_MEMORY|VIRT_ENGINE_FP_STATE,
+		.features=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_SHARED_TRANSLATION|VIRT_ENGINE_REPLACE_MEMORY|VIRT_ENGINE_FP_STATE|VIRT_ENGINE_INVALIDATE_MEMORY,
 		.max_vcpus=ARM64_NATIVE_MAX_VCPUS,
 		.min_ipa_bits=VIRT_MEMORY_MIN_IPA_BITS,
 		.max_ipa_bits=ipa_bits,
@@ -33,6 +33,10 @@ static void native_destroy_vm(void*backend){
 
 static int native_replace_memory(void*backend,virt_memory_view*memory){
 	return arm64_native_vm_replace_memory(backend,memory);
+}
+
+static int native_invalidate_memory(void*backend){
+	return arm64_native_vm_invalidate(backend);
 }
 
 static int native_create_vcpu(void*vm,unsigned id,void**backend){
@@ -89,6 +93,7 @@ static const virt_engine_ops native_ops={
 	.create_vm=native_create_vm,
 	.destroy_vm=native_destroy_vm,
 	.replace_memory=native_replace_memory,
+	.invalidate_memory=native_invalidate_memory,
 	.create_vcpu=native_create_vcpu,
 	.destroy_vcpu=native_destroy_vcpu,
 	.get_state=native_get_state,

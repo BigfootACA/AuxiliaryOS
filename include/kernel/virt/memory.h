@@ -7,6 +7,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<kernel/mm/pinned.h>
+#include<kernel/mm/user-pages.h>
 
 #define VIRT_MEMORY_SLOT_COUNT 64
 #define VIRT_MEMORY_MIN_IPA_BITS 32
@@ -27,6 +28,7 @@ typedef struct virt_memory_slot{
 	size_t offset;
 	unsigned access;
 	mm_pinned_region*backing;
+	mm_user_pages*user_pages;
 }virt_memory_slot;
 
 /* Callers retain the memory object across concurrent updates and destruction. */
@@ -50,6 +52,11 @@ extern int virt_memory_view_slot(const virt_memory_view*view,unsigned id,virt_me
 /* Prepare a new owned snapshot without publishing it. NULL removes a slot.
  * The caller can install hardware translations before publishing the view. */
 extern virt_memory_view*virt_memory_view_replace(const virt_memory_view*view,unsigned id,const virt_memory_slot*slot);
+extern virt_memory_view*virt_memory_view_clone(const virt_memory_view*view);
 extern int virt_memory_translate(const virt_memory_view*view,uint64_t address,size_t size,unsigned access,uintn_t*physical);
+extern bool virt_memory_view_valid(const virt_memory_view*view);
+/* Raw owned frames remain available for cache retirement after revocation. */
+extern int virt_memory_slot_page(const virt_memory_slot*slot,size_t offset,uintn_t*physical);
+extern unsigned virt_memory_slot_access(const virt_memory_slot*slot,size_t offset);
 
 #endif

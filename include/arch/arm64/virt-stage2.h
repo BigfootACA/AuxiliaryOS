@@ -8,7 +8,8 @@
 
 typedef struct arm64_stage2 arm64_stage2;
 
-/* Immutable 4KiB Stage-2 tables retain their complete memory view. No table or
+/* Built 4KiB Stage-2 tables retain their complete memory view; only explicit
+ * terminal root revocation changes installed descriptors. No table or
  * backing page is released until the final reference. A vCPU engine must pin
  * this object and own VMID allocation, CPU quiescence and TLB invalidation. */
 extern arm64_stage2*arm64_stage2_create(virt_memory_view*view);
@@ -20,6 +21,9 @@ extern int arm64_stage2_cpu_limits(unsigned*ipa_bits);
 /* Check the actual current PE, including granule, IPA and output PA limits.
  * The execution engine prevents migration between this check and entry. */
 extern int arm64_stage2_check_cpu(const arm64_stage2*stage2);
+/* Retire root descriptors without freeing tables/backing; the owner must
+ * complete VMID invalidation before any source mapping may be reused. */
+extern void arm64_stage2_revoke(arm64_stage2*stage2);
 extern int arm64_stage2_lookup(const arm64_stage2*stage2,uint64_t address,unsigned access,uintn_t*physical);
 /* Diagnostic AT S12E1R/W in the installed monitor; never executes a guest.
  * Returns the raw PAR, including fault syndromes, with host state restored.

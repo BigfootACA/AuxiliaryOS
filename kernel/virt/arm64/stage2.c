@@ -170,6 +170,7 @@ void arm64_stage2_unref(arm64_stage2*stage2){
 arm64_stage2*arm64_stage2_create(virt_memory_view*view){
 	int result;
 	if(!view)EPRET(EINVAL);
+	if(!virt_memory_view_valid(view))EPRET(EAGAIN);
 	arm64_stage2*stage2=zalloc(sizeof(*stage2));
 	if(!stage2)return NULL;
 	stage2->refs=1;
@@ -186,13 +187,21 @@ arm64_stage2*arm64_stage2_create(virt_memory_view*view){
 	for(unsigned id=0;id<VIRT_MEMORY_SLOT_COUNT;id++){
 		virt_memory_slot slot;
 		if(virt_memory_view_slot(view,id,&slot))continue;
-		uint64_t physical=mm_pinned_phys(slot.backing)+slot.offset;
-		if(physical>=stage2->physical_limit||slot.size>stage2->physical_limit-physical){
-			result=ERANGE;
-			goto fail;
+		for(size_t offset=0;offset<slot.size;offset+=PAGE_SIZE){
+			uintn_t physical;
+			result=virt_memory_slot_page(&slot,offset,&physical);
+			if(result==EFAULT&&slot.user_pages)continue;
+			if(result)goto fail;
+			if(physical>=stage2->physical_limit||PAGE_SIZE>stage2->physical_limit-physical){
+				result=ERANGE;
+				goto fail;
+			}
+			if((result=map_page(stage2,slot.address+offset,physical,virt_memory_slot_access(&slot,offset))))goto fail;
 		}
-		for(size_t offset=0;offset<slot.size;offset+=PAGE_SIZE)
-			if((result=map_page(stage2,slot.address+offset,physical+offset,slot.access)))goto fail;
+	}
+	if(!virt_memory_view_valid(view)){
+		result=EAGAIN;
+		goto fail;
 	}
 	/* A physical EL2 walker must not depend on dirty EL1 cache lines. */
 	for(stage2_page*table=stage2->pages;table;table=table->next)
@@ -201,6 +210,11 @@ arm64_stage2*arm64_stage2_create(virt_memory_view*view){
 fail:
 	arm64_stage2_unref(stage2);
 	EPRET(result);
+}
+
+void arm64_stage2_revoke(arm64_stage2*stage2){
+	for(unsigned index=0;index<stage2->root_entries;index++)__atomic_store_n(&stage2->root[index],0,__ATOMIC_RELEASE);
+	cache_wb_data(stage2->root,(size_t)stage2->root_entries*sizeof(uint64_t));
 }
 
 uint64_t arm64_stage2_root(const arm64_stage2*stage2){
@@ -217,7 +231,7 @@ int arm64_stage2_lookup(const arm64_stage2*stage2,uint64_t address,unsigned acce
 	const uint64_t*table=stage2->root;
 	uint64_t entry=0;
 	for(unsigned level=stage2->first_level;level<S2_LEVEL_COUNT;level++){
-		entry=table[table_index(stage2,address,level)];
+		entry=__atomic_load_n(&table[table_index(stage2,address,level)],__ATOMIC_ACQUIRE);
 		if((entry&S2_TYPE_MASK)!=S2_TABLE_OR_PAGE)return EFAULT;
 		if(level<S2_LEVEL_COUNT-1)table=(void*)mm_phys_to_virt(entry&S2_ADDRESS_MASK);
 	}

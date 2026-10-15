@@ -95,6 +95,7 @@ extern arm64_native_vm*arm64_native_vm_create(virt_memory_view*memory);
 extern int arm64_native_probe(unsigned*ipa_bits);
 /* EBUSY leaves the existing view intact while any native entry is active. */
 extern int arm64_native_vm_replace_memory(arm64_native_vm*vm,virt_memory_view*memory);
+extern int arm64_native_vm_invalidate(arm64_native_vm*vm);
 extern arm64_native_vm*arm64_native_vm_ref(arm64_native_vm*vm);
 extern void arm64_native_vm_unref(arm64_native_vm*vm);
 extern arm64_native_vcpu*arm64_native_vcpu_create(arm64_native_vm*vm,unsigned id);

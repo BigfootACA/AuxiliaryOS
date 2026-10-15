@@ -23,6 +23,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_SHARED_TRANSLATION=1U<<1,
 	VIRT_ENGINE_REPLACE_MEMORY=1U<<2,
 	VIRT_ENGINE_FP_STATE=1U<<3,
+	VIRT_ENGINE_INVALIDATE_MEMORY=1U<<4,
 }virt_engine_feature;
 
 typedef enum virt_exit_reason{
@@ -43,6 +44,7 @@ typedef enum virt_exit_reason{
 typedef struct virt_exit{
 	virt_exit_reason reason;
 	uint64_t memory_generation;
+	bool memory_invalidated;
 	union{
 		struct{
 			uint64_t esr;
@@ -76,6 +78,9 @@ typedef struct virt_engine_ops{
 	int(*create_vm)(virt_memory_view*memory,void**backend);
 	void(*destroy_vm)(void*backend);
 	int(*replace_memory)(void*backend,virt_memory_view*memory);
+	/* Allocation-free synchronous descriptor retirement + TLB completion;
+	 * may run under a source-MM spinlock while guest execution is active. */
+	int(*invalidate_memory)(void*backend);
 	int(*create_vcpu)(void*vm,unsigned id,void**backend);
 	void(*destroy_vcpu)(void*backend);
 	int(*get_state)(void*backend,void*state);
