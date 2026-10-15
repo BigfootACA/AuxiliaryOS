@@ -12,6 +12,7 @@ import uuid
 
 from keyboard import EfiInputQmp, type_text
 from native_console import ConsoleNotReady, NativeConsole
+from result_disk import image_spec
 from verify_result import validate_result
 
 
@@ -50,6 +51,7 @@ def run():
     image = args.result_image.resolve()
     if not image.is_file():
         parser.error("result image does not exist")
+    partition = image_spec(image)
     token = uuid.uuid4().hex
     destination = directory / ("windows-command-" + token + ".txt")
     qmp = EfiInputQmp(str(directory / "qmp.sock"))
@@ -73,7 +75,7 @@ def run():
                 qmp.command("screendump", {"filename": str(snapshot)})
                 next_snapshot = time.monotonic() + 30
             result = subprocess.run(
-                [args.mcopy, "-i", str(image), "::EFIRESULT.TXT", "-"],
+                [args.mcopy, "-i", partition, "::EFIRESULT.TXT", "-"],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5,
             )
             if result.returncode == 0:

@@ -43,10 +43,9 @@ fi
 cp "$BUILD_DIR/kernel.kern" "$BUILD_DIR/kernel.elf" "$BUILD_DIR/initramfs.cpio" "$LOGDIR/"
 case_id="EFI-TEST-CASE-$(git rev-parse --short HEAD)-$(basename "$LOGDIR")"
 printf '%s\n' "$case_id" >"$LOGDIR/EFITEST.ID"
-truncate -s 64M "$LOGDIR/result.img"
-mkfs.fat -F 16 -n EFIPROOF "$LOGDIR/result.img" >"$LOGDIR/mkfs.log"
-mcopy -i "$LOGDIR/result.img" utils/efi-windows/accept.cmd ::EFITEST.CMD
-mcopy -i "$LOGDIR/result.img" "$LOGDIR/EFITEST.ID" ::EFITEST.ID
+python3 utils/efi-windows/result_disk.py "$LOGDIR/result.img" \
+	--batch utils/efi-windows/accept.cmd --case-id "$LOGDIR/EFITEST.ID" \
+	>"$LOGDIR/mkfs.log" 2>&1
 sha256sum "$LOGDIR/kernel.kern" "$LOGDIR/kernel.elf" "$LOGDIR/initramfs.cpio" "$WINDOWS_ISO" \
 	utils/efi-windows/accept.cmd >"$LOGDIR/artifacts.sha256"
 machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp 4 -m 4G
