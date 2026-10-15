@@ -25,6 +25,10 @@ else
 fi
 BUILD_JOBS="${BUILD_JOBS:-8}"
 EFI_TEST_LOGLEVEL="${EFI_TEST_LOGLEVEL:-6}"
+EFI_DEBUG_AFTER="${EFI_DEBUG_AFTER:-0}"
+case "$EFI_DEBUG_AFTER" in
+	''|*[!0-9]*)echo 'EFI_DEBUG_AFTER must be a nonnegative integer' >&2;exit 2;;
+esac
 case "$EFI_TEST_LOGLEVEL" in
 	[0-8]|255);;
 	*)echo 'EFI_TEST_LOGLEVEL must be between 0 and 8, or 255' >&2;exit 2;;
@@ -256,11 +260,25 @@ chmod 755 "$LOGDIR/initramfs/efi/file-probe.efi"
 chmod 755 "$LOGDIR/initramfs/efi/block-probe.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o -H newc --quiet >"$LOGDIR/efi-initramfs.cpio")
 
+debug_guest(){
+	local name="$1" reason="${2:-failure}"
+	timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" \
+		-ex 'set pagination off' -ex "target remote $LOGDIR/$name-gdb.sock" \
+		-ex 'info threads' -ex 'thread apply all bt' -ex 'p/x last_crash' -ex detach \
+		>"$LOGDIR/$name-$reason.gdb.log" 2>&1 || true
+}
+
 observe_guest(){
 	local name="$1" vm_pid="$2" log="$3" qemu_log="$4" input_pid="${5:-}" input_log="${6:-}"
 	local input_result=0 deadline=$((SECONDS+180))
+	local inspected=0 inspect_at=$((SECONDS+${EFI_DEBUG_AFTER:-0}))
 	while kill -0 "$vm_pid" 2>/dev/null;do
+		if [ "${EFI_DEBUG_AFTER:-0}" -gt 0 ]&&[ "$inspected" = 0 ]&&[ "$SECONDS" -ge "$inspect_at" ];then
+			debug_guest "$name" snapshot
+			inspected=1
+		fi
 		if grep -aEq "$failure_pattern" "$log";then
+			debug_guest "$name"
 			tail -n 40 "$log" "$qemu_log"
 			printf 'FAIL: %s; logs retained in %s; test processes will be cleaned up\n' "$name" "$LOGDIR" >&2
 			return 1
@@ -269,12 +287,14 @@ observe_guest(){
 			wait "$input_pid" || input_result=$?
 			input_pid=''
 			if [ "$input_result" != 0 ];then
+				debug_guest "$name"
 				tail -n 20 "$input_log"
 				printf 'FAIL: %s console control; logs retained in %s\n' "$name" "$LOGDIR" >&2
 				return 1
 			fi
 		fi
 		if [ "$SECONDS" -ge "$deadline" ];then
+			debug_guest "$name"
 			printf 'INCOMPLETE: %s observation ended; logs retained in %s; test processes will be cleaned up\n' "$name" "$LOGDIR" >&2
 			return 2
 		fi
@@ -571,6 +591,11 @@ fi
 if [ "${EFI_CPU_ONLY:-0}" = 1 ];then
 	run_case cpu-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
 	run_case cpu-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
+	exit
+fi
+if [ "${EFI_FOUNDATION_ONLY:-0}" = 1 ];then
+	run_case foundation-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$selectors mm_selftest kernel_only_test"
+	grep -aEq 'memory management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/foundation-smp4.log"
 	exit
 fi
 if [ "${EFI_USERSPACE_ONLY:-0}" = 1 ];then
