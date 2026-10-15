@@ -33,5 +33,38 @@ kvm_guest_store:
 	str x2, [x1]
 	str x2, [x9]
 	b kvm_guest_spin
+.global kvm_guest_hvc,kvm_guest_smc,kvm_guest_bad_hvc
+.global kvm_guest_secondary,kvm_guest_wfi,kvm_guest_wfe
+kvm_guest_hvc:
+	hvc #0
+	str x0, [x9]
+	b kvm_guest_spin
+kvm_guest_smc:
+	smc #0
+	str x0, [x9]
+	b kvm_guest_spin
+kvm_guest_bad_hvc:
+	hvc #1
+	str x0, [x9]
+	b kvm_guest_spin
+kvm_guest_secondary:
+	mov x9, #0x28000000
+	str x0, [x9]
+	mrs x2, mpidr_el1
+	str x2, [x9, #8]
+	movz x0, #2
+	movk x0, #0x8400, lsl #16
+	hvc #0
+	mov x0, #0xbad
+	str x0, [x9, #16]
+	b kvm_guest_spin
+kvm_guest_wfi:
+	wfi
+	str x0, [x9]
+	b kvm_guest_spin
+kvm_guest_wfe:
+	wfe
+	str x0, [x9]
+	b kvm_guest_spin
 kvm_guest_end:
 .section .note.GNU-stack,"",@progbits

@@ -14,20 +14,16 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<string.h>
+#include"kvm-test.h"
 
-#define TEST_PAGE 4096
-#define TEST_RAM UINT64_C(0x10000000)
-#define TEST_MMIO UINT64_C(0x28000000)
 #define TEST_HOLE (TEST_RAM+0x20000)
 #define TEST_ROM (TEST_RAM+0x30000)
-#define REG64(_field) (KVM_REG_ARM64|KVM_REG_SIZE_U64|KVM_REG_ARM_CORE|KVM_REG_ARM_CORE_REG(_field))
-#define REG128(_field) (KVM_REG_ARM64|KVM_REG_SIZE_U128|KVM_REG_ARM_CORE|KVM_REG_ARM_CORE_REG(_field))
 
 extern char kvm_guest_start[],kvm_guest_end[],kvm_guest_load[],kvm_guest_store[],kvm_guest_spin[];
 static unsigned passed,failed;
 static volatile sig_atomic_t alarm_seen;
 
-static bool check(bool success,const char*description){
+bool check(bool success,const char*description){
 	if(success)passed++;
 	else{
 		failed++;
@@ -37,12 +33,12 @@ static bool check(bool success,const char*description){
 	return success;
 }
 
-static int set_reg(int cpu,uint64_t id,uint64_t value){
+int set_reg(int cpu,uint64_t id,uint64_t value){
 	struct kvm_one_reg reg={.id=id,.addr=(uintptr_t)&value};
 	return ioctl(cpu,KVM_SET_ONE_REG,&reg);
 }
 
-static uint64_t get_reg(int cpu,uint64_t id){
+uint64_t get_reg(int cpu,uint64_t id){
 	uint64_t value=UINT64_MAX;
 	struct kvm_one_reg reg={.id=id,.addr=(uintptr_t)&value};
 	check(ioctl(cpu,KVM_GET_ONE_REG,&reg)==0,"get one register");
@@ -57,7 +53,7 @@ static void entry_at(int cpu,char*entry,uint64_t target,uint64_t value){
 	check(!set_reg(cpu,REG64(regs.regs[9]),TEST_MMIO),"set MMIO device address");
 }
 
-static bool mmio(int cpu,struct kvm_run*run,uint64_t address,unsigned size,bool write){
+bool mmio(int cpu,struct kvm_run*run,uint64_t address,unsigned size,bool write){
 	int result;
 	do{
 		result=ioctl(cpu,KVM_RUN,0);
@@ -76,7 +72,7 @@ static uint64_t mmio_data(struct kvm_run*run){
 	return value;
 }
 
-static void finish_pending(int cpu,struct kvm_run*run){
+void finish_pending(int cpu,struct kvm_run*run){
 	__atomic_store_n(&run->immediate_exit,1,__ATOMIC_RELEASE);
 	check(ioctl(cpu,KVM_RUN,0)<0&&errno==EINTR,"pending MMIO completes before immediate exit");
 	check(run->exit_reason==KVM_EXIT_INTR,"immediate exit reports an interrupt");
@@ -241,6 +237,7 @@ int main(int argc,char**argv){
 	if(!check(!pthread_create(&interrupter,NULL,interrupt_guest,&request),"start host signal sender"))goto done;
 	check(ioctl(cpu,KVM_RUN,0)<0&&errno==EINTR&&alarm_seen,"host signal interrupts a DAIF-masked infinite guest");
 	check(!pthread_join(interrupter,NULL)&&!request.result,"signal sender completes and joins");
+	kvm_power_tests(device,ram);
 	close(vm);
 	vm=-1;
 	data[0]=127;
