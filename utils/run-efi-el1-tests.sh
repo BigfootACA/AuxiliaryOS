@@ -14,7 +14,7 @@ KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
 KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
 EFI_EL1_SUITE="${EFI_EL1_SUITE:-core}"
 case "$EFI_EL1_SUITE" in
-	core)selector=efi-el1;summary='EFI EL1 self test done:';memory=256M;default_timeout=180;;
+	core)selector=efi-el1,efi-identity;summary='EFI EL1 self test done:';memory=256M;default_timeout=180;;
 	large)selector=efi-el1-large;summary='EFI EL1 large memory self test done:';memory=4G;default_timeout=600;;
 	*)echo 'EFI_EL1_SUITE must be core or large' >&2;exit 2;;
 esac
@@ -78,11 +78,13 @@ run_case(){
 	if [ "$EFI_EL1_SUITE" = core ];then
 		grep -aq 'EFI_EL1_BRIDGE_PASS' "$serial"
 		grep -aq 'EFI_EL1_SPIN_READY' "$serial"
+		grep -aEq 'EFI identity table self test done: [1-9][0-9]* passed, 0 failed' "$serial"
 	else grep -aq 'EFI_EL1_LARGE_MEMORY_PASS' "$serial";fi
 	grep -aq 'kernel-only tests finished, powering off' "$serial"
 	if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$serial";then return 1;fi
 	printf 'PASS: actual EFI EL1 %s suite (%s, %s CPUs)\n' "$EFI_EL1_SUITE" "$cpu" "$cpus"
 	grep -aE "$summary" "$serial"
+	if [ "$EFI_EL1_SUITE" = large ];then grep -a 'EFI_EL1_LARGE_MEMORY_TIME:' "$serial";fi
 }
 
 run_skip_case(){

@@ -6,6 +6,38 @@
 #define LARGE_PAGES 232710U
 #define LARGE_CANARY UINT64_C(0x12345678abcdef90)
 
+static uint64_t counter(void){
+	uint64_t value;
+	__asm__ volatile("isb; mrs %0,cntpct_el0":"=r"(value)::"memory");
+	return value;
+}
+
+static void number(char16**output,uint64_t value){
+	char16 digits[24];
+	unsigned count=0;
+	do{
+		digits[count++]=L'0'+value%10;
+		value/=10;
+	}while(value);
+	while(count)*(*output)++=digits[--count];
+}
+
+static efi_status timing(efi_system_table*system,uint64_t ticks){
+	char16 text[128],*out=text;
+	const char16*prefix=L"EFI_EL1_LARGE_MEMORY_TIME: ticks=";
+	while(*prefix)*out++=*prefix++;
+	number(&out,ticks);
+	prefix=L" frequency=";
+	while(*prefix)*out++=*prefix++;
+	uint64_t frequency;
+	__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
+	number(&out,frequency);
+	*out++=L'\r';
+	*out++=L'\n';
+	*out=0;
+	return system->con_stdout->output_string(system->con_stdout,text);
+}
+
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
 	const uint8_t*in=source;
@@ -25,6 +57,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0,CurrentEL":"=r"(level));
 	if(level!=EFI_EL1_CURRENT_EL)return EFI_UNSUPPORTED;
 	efi_boot_services*boot=system->boot_services;
+	uint64_t started=counter();
 	/* A real loader already owns code/data fragments when it reserves its WIM.
 	 * Alternating protections also exercise the identity view's range growth. */
 	efi_address fragments[32]={0};
@@ -52,5 +85,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		status=boot->free_pages(fragments[index],1);
 		if(status!=EFI_SUCCESS)return status;
 	}
+	status=timing(system,counter()-started);
+	if(status!=EFI_SUCCESS)return status;
 	return system->con_stdout->output_string(system->con_stdout,L"EFI_EL1_LARGE_MEMORY_PASS: LoaderCode write/execute/free\r\n");
 }
