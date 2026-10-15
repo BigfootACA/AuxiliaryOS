@@ -21,6 +21,37 @@
 	msr \reg, x1
 .endm
 
+/* Cache-disabled boot has no guest cache lines to invalidate: the host has
+ * retired all owned backing before entry, and the private EL2 map does not
+ * contain guest RAM. Complete only DC IVAC here, without touching a guest
+ * address or restarting the existing independent preemption deadline. */
+DECL_ASM_FUNC(hyp_vcpu_trap)
+	ldr x1, [sp, #HYP_CONTEXT_TYPE]
+	mov x2, #AARCH64_EXC_SYNC_AARCH64
+	cmp x1, x2
+	b.ne hyp_vcpu_exit
+	ldr x1, [sp, #HYP_CONTEXT_ESR]
+	ubfx x2, x1, #26, #6
+	cmp x2, #EXIT_EC_SYS64
+	b.ne hyp_vcpu_exit
+	ubfx x1, x1, #0, #25
+	bic x1, x1, #(31<<5)
+	ldr x2, =((1<<20)|(1<<17)|(7<<10)|(6<<1))
+	cmp x1, x2
+	b.ne hyp_vcpu_exit
+	mrs x1, sctlr_el1
+	mov x2, #0x1005
+	tst x1, x2
+	b.ne hyp_vcpu_exit
+	mrs x1, cnthp_ctl_el2
+	tbnz x1, #2, hyp_vcpu_exit
+	dsb sy
+	ldr x1, [sp, #HYP_CONTEXT_ELR]
+	add x1, x1, #4
+	str x1, [sp, #HYP_CONTEXT_ELR]
+	b hyp_vector_exit
+END_ASM_FUNC(hyp_vcpu_trap)
+
 DECL_ASM_FUNC(hyp_vcpu_exit)
 	mov x21, sp
 	add x22, x21, #HYP_VECTOR_FRAME_SIZE
@@ -71,6 +102,74 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	mov x1, x23
 	orr x1, x1, #NFEAT_EMUL_PTIMER
 	bl hyp_vcpu_save_bank
+	/* HCR.TTLB traps EL1 invalidations. Execute a safe superset while the
+	 * guest VTTBR/VMID and translation regime are still installed. */
+	mov x25, #0
+	ldr x1, [x20, #NCTX_ESR]
+	ldr x2, [x20, #NCTX_VECTOR]
+	and x3, x2, #AARCH64_EXC_EL_MASK
+	mov x4, #AARCH64_EXC_EL_LOW
+	cmp x3, x4
+	b.ne .Lguest_maintenance_done
+	and x2, x2, #AARCH64_EXC_TYPE_MASK
+	cmp x2, #AARCH64_EXC_TYPE_SYNC
+	b.ne .Lguest_maintenance_done
+	ubfx x2, x1, #26, #6
+	cmp x2, #EXIT_EC_SYS64
+	b.ne .Lguest_maintenance_done
+	tbnz x1, #0, .Lguest_maintenance_done
+	ubfx x2, x1, #20, #2
+	cmp x2, #1
+	b.ne .Lguest_maintenance_done
+	ubfx x2, x1, #14, #3
+	cbnz x2, .Lguest_maintenance_done
+	ubfx x2, x1, #10, #4
+	cmp x2, #8
+	b.eq .Lguest_tlbi_register
+	cmp x2, #7
+	b.eq .Lguest_icache_operation
+	b .Lguest_maintenance_done
+.Lguest_tlbi_register:
+	ubfx x2, x1, #1, #4
+	cmp x2, #3
+	b.eq .Lguest_tlbi_operation
+	cmp x2, #7
+	b.ne .Lguest_maintenance_done
+.Lguest_tlbi_operation:
+	ubfx x2, x1, #17, #3
+	cmp x2, #4
+	b.lo .Lguest_tlbi
+	cmp x2, #5
+	b.eq .Lguest_tlbi
+	cmp x2, #7
+	b.ne .Lguest_maintenance_done
+.Lguest_tlbi:
+	dsb ishst
+	tlbi vmalle1is
+	dsb ish
+	isb
+	b .Lguest_maintenance_complete
+.Lguest_icache_operation:
+	/* Global I-cache invalidation, like TLBI, runs before restoring the
+	 * host translation regime and under the guest's selected VMID. */
+	ubfx x2, x1, #17, #3
+	cbnz x2, .Lguest_maintenance_done
+	ubfx x2, x1, #1, #4
+	cmp x2, #1
+	b.eq .Lguest_icache_all
+	cmp x2, #5
+	b.ne .Lguest_maintenance_done
+.Lguest_icache_all:
+	dsb ish
+	ic ialluis
+	dsb ish
+	isb
+.Lguest_maintenance_complete:
+	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_PC)]
+	add x1, x1, #4
+	str x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_PC)]
+	mov x25, #1
+.Lguest_maintenance_done:
 	/* Guest SCTLR/TCR have been captured; now prevent any residual guest
 	 * walk from observing a partially restored host translation regime. */
 	bl hyp_vcpu_block_walks
@@ -131,6 +230,7 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	restore_hyp cnthp_ctl_el2, NHYP_CNTHP_CTL
 	isb
 	/* Classify from the immutable captured syndrome, not host registers. */
+	cbnz x25, .Lguest_maintenance_exit
 	ldr x1, [x20, #NCTX_VECTOR]
 	and x2, x1, #AARCH64_EXC_EL_MASK
 	mov x3, #AARCH64_EXC_EL_LOW
@@ -180,6 +280,9 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	mov x1, #NEXIT_INTERRUPT
 	tbz x24, #2, .Lguest_result
 	mov x1, #NEXIT_TIMESLICE
+	b .Lguest_result
+.Lguest_maintenance_exit:
+	mov x1, #NEXIT_INTERRUPT
 	b .Lguest_result
 .Lguest_internal:
 	mov x1, #NEXIT_INTERNAL

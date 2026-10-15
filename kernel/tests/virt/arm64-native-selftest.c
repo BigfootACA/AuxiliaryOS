@@ -29,6 +29,7 @@ extern char native_fixture_store[],native_fixture_fetch[],native_fixture_private
 extern char native_fixture_sysreg[],native_fixture_wfx[],native_fixture_smc[];
 extern char native_fixture_loop[],native_fixture_counter[];
 extern char native_fixture_mmu[];
+extern char native_fixture_cache_loop[];
 extern int native_host_abi_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native_exit*exit);
 
 static unsigned passed,failed;
@@ -260,6 +261,20 @@ static void deadline_tests(native_fixture*fixture){
 	check(arm64_native_vcpu_set_state(fixture->vcpu,&fixture->state)==EINVAL,"misaligned guest PC is rejected");
 }
 
+static void maintenance_deadline_tests(native_fixture*fixture){
+	check(!reset_fixture(fixture,native_fixture_cache_loop),"reset the uncached maintenance loop");
+	for(unsigned attempt=0;attempt<2;attempt++){
+		arm64_native_exit exit={0};
+		uint64_t start=timer_read_milliseconds();
+		int result=run_guest(fixture->vcpu,&exit);
+		uint64_t elapsed=timer_read_milliseconds()-start;
+		/* The deadline can expire while taking either the PPI or a final
+		 * maintenance trap; both must leave the loop and restore the host. */
+		bool returned=exit.reason==NATIVE_EXIT_TIMESLICE||exit.reason==NATIVE_EXIT_SYSREG;
+		check(!result&&returned&&elapsed>=TEST_BUDGET_US/1000&&elapsed<500,"uncached maintenance preserves its bounded execution deadline");
+	}
+}
+
 typedef struct native_worker{
 	arm64_native_vcpu*vcpu;
 	unsigned*ready;
@@ -326,6 +341,7 @@ static int native_selftest(void){
 		timer_entry_tests(fixture);
 		isolation_tests(fixture);
 		deadline_tests(fixture);
+		maintenance_deadline_tests(fixture);
 		concurrent_tests(fixture);
 	}
 	mm_pinned_region*previous=mm_pinned_ref(fixture->ram);

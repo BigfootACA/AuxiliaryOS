@@ -5,6 +5,8 @@
 #include<arch/arm64/hyp-space.h>
 #include<arch/arm64/hyp-timer.h>
 #include<arch/arm64/virt-stage2.h>
+#include<arch/arm64/virt-cpu.h>
+#include<arch/arm64/virt-fault.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
 #include<kernel/task/sync.h>
@@ -252,6 +254,34 @@ static void retire_guest_cache(arm64_native_vm*vm){
 	}
 }
 
+static bool guest_cached(const arm64_native_state*state){
+	/* Without S1 the effective memory type can be noncacheable regardless
+	 * of C. Preserve explicit host/guest retirement at that boundary. */
+	return (state->sys[NATIVE_SCTLR]&5)==5;
+}
+
+static bool cache_exit(const native_vcpu_context*context){
+	if(context->exit!=NATIVE_EXIT_SYSREG)return false;
+	uint64_t esr=context->esr;
+	return !(esr&1)&&((esr>>20)&3)==1&&((esr>>10)&15)==7;
+}
+
+static bool retire_cache_operand(arm64_native_vm*vm,const native_vcpu_context*context){
+	uint64_t esr=context->esr;
+	unsigned op0=(esr>>20)&3,op1=(esr>>14)&7,crn=(esr>>10)&15,crm=(esr>>1)&15,op2=(esr>>17)&7;
+	arm64_guest_cache_kind kind=arm64_guest_cache_classify(ARM64_CPU_SYSREG(op0,op1,crn,crm,op2));
+	if(kind!=GUEST_CACHE_DATA_VA&&kind!=GUEST_CACHE_INSTRUCTION_VA)return false;
+	unsigned reg=(esr>>5)&31;
+	uint64_t address=reg==31?0:context->guest.x[reg],ipa;
+	uintn_t physical;
+	if(arm64_guest_virtual_ipa(&context->guest,vm->memory,address,&ipa))return false;
+	if(virt_memory_translate(vm->memory,ipa,1,VIRT_MEMORY_READ,&physical))return false;
+	void*data=(void*)mm_phys_to_virt(physical);
+	cache_wb_inv_data(data,1);
+	if(kind==GUEST_CACHE_INSTRUCTION_VA)cache_inv_ins(data,1);
+	return true;
+}
+
 int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native_exit*exit){
 	if(!vcpu||!exit||!budget_us||budget_us>ARM64_NATIVE_MAX_BUDGET_US)return EINVAL;
 	arm64_native_vcpu_ref(vcpu);
@@ -283,9 +313,11 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 	}
 	context->budget=MAX((frequency*budget_us+999999)/1000000,UINT64_C(1));
 	context->interrupts=__atomic_load_n(&vcpu->interrupt_lines,__ATOMIC_ACQUIRE);
-	/* Until guest cache-control writes are handled, retire owned RAM on both
-	 * sides of the MMU-off/cache-disabled execution boundary. */
-	retire_guest_cache(vcpu->vm);
+	/* Cached guest accesses use the same coherent PA as their host backing.
+	 * Seed D/I coherency on the first entry and every memory-root replacement;
+	 * uncached execution and trapped maintenance retain full retirement. */
+	if(!vcpu->cache_ready||!guest_cached(&context->guest))retire_guest_cache(vcpu->vm);
+	vcpu->cache_ready=true;
 	uintn_t flags=irq_save();
 	result=arm64_stage2_check_cpu(vcpu->vm->stage2);
 	bool masked=true,changed=false;
@@ -325,7 +357,8 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 		if(!result)result=restored;
 	}
 	irq_restore(flags);
-	retire_guest_cache(vcpu->vm);
+	if(!guest_cached(&context->guest))retire_guest_cache(vcpu->vm);
+	else if(cache_exit(context)&&!retire_cache_operand(vcpu->vm,context))retire_guest_cache(vcpu->vm);
 	if(!result){
 		exit->reason=context->exit;
 		exit->esr=context->esr;

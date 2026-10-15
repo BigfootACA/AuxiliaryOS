@@ -124,7 +124,7 @@ DECL_ASM_FUNC(hyp_vector_dispatch)
 	/* A guest's private HVC immediate is still a guest exit, never a host
 	 * service request. Test this before decoding any call ID or syndrome. */
 	mrs x1, tpidr_el2
-	tbnz x1, #NATIVE_VCPU_GUEST_ACTIVE_BIT, hyp_vcpu_exit
+	tbnz x1, #NATIVE_VCPU_GUEST_ACTIVE_BIT, hyp_vcpu_trap
 	ldr x1, [x0, #HYP_CONTEXT_TYPE]
 	mov x2, #AARCH64_EXC_SYNC_AARCH64
 	cmp x1, x2
