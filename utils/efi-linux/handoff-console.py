@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from handoff_diagnostics import capture_handoff
+from handoff_observer import HandoffObserver, capture_failure
 
 
 def run():
@@ -19,24 +20,37 @@ def run():
     parser.add_argument("--mode", choices=("dt", "acpi", "generated"), default="dt")
     parser.add_argument("--diagnostics", help="Capture the matching kernel's handoff trace before shutting down a failed VM")
     parser.add_argument("--usb", action="store_true", help="Require host USB readiness and native Linux access to both USB disks")
+    parser.add_argument("--execution", choices=("el0", "el1"), default="el0")
+    parser.add_argument("--minimal", action="store_true", help="Validate the PCI root without optional VirtIO endpoints")
+    parser.add_argument("--target-level", type=int, choices=(1, 2))
+    parser.add_argument("--gdb-socket")
+    parser.add_argument("--kernel-elf")
+    parser.add_argument("--timeout", type=int, default=120)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command:
         parser.error("missing QEMU command")
+    if args.timeout <= 0:
+        parser.error("--timeout must be positive")
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
     output = bytearray()
     state = "login"
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + args.timeout
     failure = None
+    observer = None
 
     def send(text):
         process.stdin.write(text.encode())
         process.stdin.flush()
 
     try:
+        if args.target_level:
+            if not args.gdb_socket or not args.kernel_elf:
+                raise RuntimeError('physical-level verification needs the matching ELF and GDB socket')
+            observer = HandoffObserver(process, args.gdb_socket, args.kernel_elf, args.target_level, args.log + '.level.log')
         with open(args.log, "wb", buffering=0) as log:
             while time.monotonic() < deadline:
                 for key, _ in selector.select(timeout=0.1):
@@ -56,10 +70,11 @@ def run():
                     and output.count(b"USB Mass Storage with 1 LUN(s)") >= 2
                 )
                 if state == "shell" and usb_ready and re.search(rb"(?:^|\n)[^\r\n]*\$ ", output):
-                    send("efi create --pages 4096 --execution el0\n")
+                    send(f"efi create --pages 4096 --execution {args.execution}\n")
                     state = "runtime"
                 if state == "runtime":
-                    match = re.search(rb"(?:^|\n)(\d+) generation=\d+ execution=el0 state=live pages=4096 ", output)
+                    pattern = rb"(?:^|\n)(\d+) generation=\d+ execution=" + args.execution.encode() + rb" state=live pages=4096 "
+                    match = re.search(pattern, output)
                     if match:
                         identifier = match[1].decode()
                         send(
@@ -85,6 +100,7 @@ def run():
                             "test \"$(grep -c '^processor' /proc/cpuinfo)\" -eq 4 && echo EFI-HANDOFF-SMP-PASS; "
                         )
                         if args.mode != "dt":
+                            pci_device = "0000:00:00.0" if args.minimal else "0000:00:01.0"
                             checks += (
                                 "test -s /sys/firmware/acpi/tables/FACP && "
                                 "test -s /sys/firmware/acpi/tables/DSDT && "
@@ -92,7 +108,7 @@ def run():
                                 "test -s /sys/firmware/acpi/tables/GTDT && "
                                 "test -s /sys/firmware/acpi/tables/MCFG && echo EFI-HANDOFF-ACPI-PASS; "
                                 "test -d /sys/class/tty/ttyAMA0 && "
-                                "test -d /sys/bus/pci/devices/0000:00:01.0 && echo EFI-HANDOFF-ACPI-DEVICES-PASS; "
+                                f"test -d /sys/bus/pci/devices/{pci_device} && echo EFI-HANDOFF-ACPI-DEVICES-PASS; "
                             )
                         if args.usb:
                             checks += (
@@ -136,9 +152,18 @@ def run():
             raise RuntimeError("Linux did not mount and read both actual USB storage devices after handoff")
         if process.returncode != 0:
             raise RuntimeError(f"QEMU returned {process.returncode}")
+        if observer is not None:
+            observer.check()
         print(f"PASS: AuxiliaryOS EFI {args.mode} handoff entered and exercised an unmodified Linux shell")
         return 0
+    except BaseException:
+        if observer is not None:
+            observer.close()
+        capture_failure(process, args.gdb_socket, args.kernel_elf, args.log + '.failure.gdb.log')
+        raise
     finally:
+        if observer is not None:
+            observer.close()
         selector.close()
         if process.poll() is None:
             process.terminate()

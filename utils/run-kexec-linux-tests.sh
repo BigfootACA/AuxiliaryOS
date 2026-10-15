@@ -8,6 +8,19 @@ cd "$TOPDIR"
 BUILD_DIR="${O:-$TOPDIR/build-agent2}"
 case "$BUILD_DIR" in /*);; *)BUILD_DIR="$TOPDIR/$BUILD_DIR";;esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+QEMU_VIRTUALIZATION="${QEMU_VIRTUALIZATION:-off}"
+case "$QEMU_VIRTUALIZATION" in
+	on)default_accel=tcg;;
+	off)default_accel=kvm;;
+	*)echo 'QEMU_VIRTUALIZATION must be on or off' >&2;exit 2;;
+esac
+QEMU_ACCEL="${QEMU_ACCEL:-$default_accel}"
+case "$QEMU_ACCEL" in
+	kvm|tcg);;
+	*)echo 'QEMU_ACCEL must be kvm or tcg' >&2;exit 2;;
+esac
+QEMU_CPU="${QEMU_CPU:-host}"
+if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
 BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in [1-8]);; *)echo 'BUILD_JOBS must be between 1 and 8' >&2;exit 2;;esac
 if [ "${SKIP_BUILD:-0}" != 1 ];then
@@ -41,12 +54,16 @@ run_case(){
 	printf '%s\n' 'not-a-Linux-Image' >"$directory/initramfs/kexec/bad-image"
 	(cd "$directory/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$directory/initramfs.cpio")
 	make_disk "$directory/block.img" KEXEC-BLOCK-DISK
-	local machine=(-machine virt,virtualization=off,gic-version=3 -accel kvm -cpu host -smp "$cpus" -m 1G
+	local machine=(-machine "virt,virtualization=$QEMU_VIRTUALIZATION,gic-version=3" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 1G
 		-display none -monitor none -no-reboot -nic none
 		-device virtio-rng-pci -device virtio-keyboard-pci -device virtio-mouse-pci -device virtio-tablet-pci
 		-device virtio-gpu-pci,xres=320,yres=240 -netdev user,id=net -device virtio-net-pci,netdev=net
 		-drive "file=$directory/block.img,format=raw,if=none,id=block" -device virtio-blk-pci,drive=block)
 	local extra=()
+	if [ "$QEMU_VIRTUALIZATION" = on ];then
+		machine+=(-S)
+		extra+=(--target-level 2)
+	fi
 	if [ "$topology" = usb ];then
 		machine+=(-m 4G -machine its=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0)
 		for disk in a b;do

@@ -10,6 +10,26 @@ case "$BUILD_DIR" in
 	*)BUILD_DIR="$TOPDIR/$BUILD_DIR";;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+EFI_EXECUTION="${EFI_EXECUTION:-el0}"
+case "$EFI_EXECUTION" in
+	el0)default_timeout=120;;
+	el1)default_timeout=240;;
+	*)echo 'EFI_EXECUTION must be el0 or el1' >&2;exit 2;;
+esac
+QEMU_ACCEL="${QEMU_ACCEL:-kvm}"
+case "$QEMU_ACCEL" in
+	kvm|tcg);;
+	*)echo 'QEMU_ACCEL must be kvm or tcg' >&2;exit 2;;
+esac
+QEMU_CPU="${QEMU_CPU:-host}"
+if [ "$QEMU_ACCEL" = tcg ]&&[ "$QEMU_CPU" = host ];then QEMU_CPU=cortex-a53;fi
+virtualization=off
+if [ "$EFI_EXECUTION" = el1 ];then virtualization=on;fi
+virtualization="${QEMU_VIRTUALIZATION:-$virtualization}"
+case "$virtualization" in
+	on|off);;
+	*)echo 'QEMU_VIRTUALIZATION must be on or off' >&2;exit 2;;
+esac
 GIC_VERSION="${GIC_VERSION:-2}"
 case "$GIC_VERSION" in
 	2|3);;
@@ -22,8 +42,8 @@ case "$HANDOFF_MODE" in
 esac
 DEVICE_TOPOLOGY="${DEVICE_TOPOLOGY:-virtio}"
 case "$DEVICE_TOPOLOGY" in
-	virtio|usb);;
-	*)echo 'DEVICE_TOPOLOGY must be virtio or usb' >&2;exit 2;;
+	virtio|usb|minimal);;
+	*)echo 'DEVICE_TOPOLOGY must be virtio, usb or minimal' >&2;exit 2;;
 esac
 EFI_HANDOFF_TRACE="${EFI_HANDOFF_TRACE:-0}"
 case "$EFI_HANDOFF_TRACE" in
@@ -45,12 +65,16 @@ for artifact in kernel.kern initramfs.cpio linux-efi-build/arch/arm64/boot/Image
 done
 LOGDIR="$(mktemp -d "$BUILD_DIR/linux-efi-handoff.XXXXXX")"
 printf 'EFI Linux handoff logs: %s\n' "$LOGDIR"
-diagnostics=()
+diagnostics=(--execution "$EFI_EXECUTION" --timeout "${HANDOFF_TIMEOUT:-$default_timeout}")
+if [ "$DEVICE_TOPOLOGY" = minimal ];then diagnostics+=(--minimal);fi
+if [ "$virtualization" = on ];then
+	diagnostics+=(--target-level 2 --kernel-elf "$BUILD_DIR/kernel.elf" --gdb-socket "$LOGDIR/gdb.sock")
+fi
 boot_commandline='loglevel=6'
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
 	cp "$BUILD_DIR/kernel.elf" "$LOGDIR/kernel.elf"
 	boot_commandline+=' efi_trace'
-	diagnostics=(--diagnostics "$LOGDIR")
+	diagnostics+=(--diagnostics "$LOGDIR")
 fi
 mkdir -p "$LOGDIR/initramfs/efi"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
@@ -60,8 +84,11 @@ chmod 755 "$LOGDIR/initramfs/efi/Linux.efi"
 # This private extracted archive needs directories and symlinks too, including
 # EFI binaries excluded by the repository's source-search ignore rules.
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
-machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel kvm -cpu host -smp 4 -m 1024M
-	-display none -monitor none -no-reboot -device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
+machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp 4 -m 1024M
+	-display none -monitor none -no-reboot)
+if [ "$DEVICE_TOPOLOGY" != minimal ];then
+	machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240)
+else machine+=(-nic none);fi
 if [ "$DEVICE_TOPOLOGY" = usb ];then
 	machine+=(-m 4G -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0 -device usb-tablet,bus=xhci.0)
 	if [ "$GIC_VERSION" = 3 ];then machine+=(-machine its=off);fi
@@ -95,6 +122,7 @@ if [ "$HANDOFF_MODE" = acpi ];then
 	dtb="$esp/dtb.dtb"
 fi
 if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then machine+=(-S);fi
+if [ "$virtualization" = on ];then machine+=(-S);fi
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/dtc.log"
 if [ "$HANDOFF_MODE" != acpi ];then boot+=(-dtb "$dtb");fi

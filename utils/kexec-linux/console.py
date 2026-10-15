@@ -11,6 +11,8 @@ import signal
 import subprocess
 import sys
 import time
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'efi-linux'))
+from handoff_observer import HandoffObserver
 
 
 def stop(child):
@@ -50,6 +52,7 @@ def run():
     parser.add_argument("--usb", action="store_true")
     parser.add_argument("--kernel-elf", required=True, type=Path)
     parser.add_argument("--linux-elf", required=True, type=Path)
+    parser.add_argument("--target-level", type=int, choices=(1, 2))
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
@@ -62,6 +65,7 @@ def run():
     output = bytearray()
     phase = "login"
     deadline = time.monotonic() + 180
+    observer = None
 
     def send(text):
         child.stdin.write((text + "\n").encode())
@@ -72,6 +76,8 @@ def run():
         return int(match[1]) if match else None
 
     try:
+        if args.target_level:
+            observer = HandoffObserver(child, directory / 'gdb.sock', args.kernel_elf, args.target_level, directory / 'level.log')
         with (directory / "serial.log").open("wb", buffering=0) as log:
             while time.monotonic() < deadline:
                 for key, _ in selector.select(timeout=0.1):
@@ -177,8 +183,12 @@ def run():
         print(f"PASS: native {args.api} kexec, {args.cpus} CPUs, separate load/exec, immutable snapshot and Linux block IO")
         if args.usb:
             print("PASS: native Linux reinitialized, mounted and read both actual USB storage devices")
+        if observer is not None:
+            observer.check()
         return 0
     except Exception:
+        if observer is not None:
+            observer.close()
         if child.poll() is None:
             executable = args.linux_elf if b"Linux version " in output else args.kernel_elf
             try:
@@ -187,6 +197,8 @@ def run():
                 print("Diagnostic capture: " + str(error), file=sys.stderr)
         raise
     finally:
+        if observer is not None:
+            observer.close()
         selector.close()
         stop(child)
         child.stdin.close()
