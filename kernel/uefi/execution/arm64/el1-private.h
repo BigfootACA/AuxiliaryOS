@@ -1,0 +1,30 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef KERNEL_UEFI_ARM64_EL1_PRIVATE_H
+#define KERNEL_UEFI_ARM64_EL1_PRIVATE_H
+
+#include"../virtual.h"
+#include"../execution-private.h"
+#include"cpu-state-private.h"
+#include<kernel/virt/identity-memory.h>
+#include<arch/arm64/native-virt.h>
+
+typedef struct efi_el1_domain{
+	efi_domain_attachment attachment;
+	virt_vm*vm;
+	virt_identity_memory*memory;
+	spinlock ids_lock;
+	uint64_t ids[ARM64_NATIVE_MAX_VCPUS/64];
+}efi_el1_domain;
+
+typedef struct efi_el1_thread{
+	efi_el1_domain*domain;
+	virt_vcpu*vcpu;
+	arm64_native_state state;
+	unsigned id;
+	bool initialized;
+}efi_el1_thread;
+
+extern int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context);
+extern void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,const virt_exit*exit);
+
+#endif

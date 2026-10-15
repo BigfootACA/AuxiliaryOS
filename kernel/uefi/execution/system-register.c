@@ -275,8 +275,8 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 		goto read;
 	}
 	switch(reg){
-		/* Software firmware CPU state follows the UEFI EL1 binding. The
-		 * execution transport remains EL0 and cannot access the host CSR. */
+		/* Firmware-visible state belongs to the Runtime; trapped MRS never
+		 * exposes the host privilege level or its private register state. */
 		case EFI_ARM64_CURRENT_EL:value=(uint64_t)CURR_EL1<<CURRENT_EL_BIT_OFF;break;
 		case EFI_ARM64_MIDR:value=arm_read_midr();break;
 		case EFI_ARM64_CNTFRQ:value=arm_read_cntfrq();break;

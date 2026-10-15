@@ -4,6 +4,7 @@
 #include"execution-private.h"
 #include"../providers/provider-private.h"
 #include<platform.h>
+#include"virtual.h"
 #if defined(HAVE_cpu_context_aarch64)
 #include"arm64/thread-state.h"
 #include"arm64/cpu-state.h"
@@ -108,6 +109,9 @@ done:
 		if(foreground)log_warn("Runtime %"FMT_U64" foreground device activation failed: %s",domain->id,strerror(foreground));
 	}
 	if(!r)wait_queue_wake_all(&domain->event_wait);
+#if defined(__aarch64__)
+	if(!r)r=efi_el1_bind(image);
+#endif
 	return r;
 }
 
@@ -126,6 +130,9 @@ static void release(exec_binding*binding,task*owner){
 	}
 	bool stopped=image->kind==EFI_EXECUTION_DISPATCHER&&(__atomic_load_n(&image->stopping,__ATOMIC_ACQUIRE)||!efi_event_live(domain));
 	if(owner&&!image->returned&&!stopped)efi_execution_abort(image,owner->user_entry,"execution terminated");
+#if defined(__aarch64__)
+	efi_el1_release(image);
+#endif
 	efi_execution_callbacks_release(image);
 	if(image->tpl_registered){
 		efi_event_tpl_change(domain,image->tpl,0);

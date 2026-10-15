@@ -46,7 +46,7 @@ int efi_execution_tables_create(efi_domain*domain){
 	_Static_assert(EFI_SVC_COUNT*EFI_STUB_SIZE<=PAGE_SIZE,"EFI stub backing size");
 	for(unsigned i=0;i<EFI_SVC_COUNT;i++){
 		stubs[i*4]=0xD2800008U|(i<<5); /* movz x8, #service */
-		stubs[i*4+1]=0xD4000001U|(EFI_SVC_IMMEDIATE<<5);
+		stubs[i*4+1]=efi_service_trap_instruction(domain);
 		stubs[i*4+2]=0xD65F03C0U; /* ret */
 		stubs[i*4+3]=0xD503201FU; /* nop */
 	}

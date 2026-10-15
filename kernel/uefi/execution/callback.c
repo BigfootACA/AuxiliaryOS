@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"execution-private.h"
+#include"virtual.h"
 #if defined(HAVE_cpu_context_aarch64)
 #include"arm64/cpu-state.h"
 #include"boot-exit-private.h"
@@ -34,13 +35,14 @@ static void callback_fault(efi_execution*image,uintn_t pc,const char*reason){
 }
 #endif
 
-void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
+void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	if(!owner||!context||context->arch!=ARCH_ARM64)return;
 	if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);
 	efi_boot_exit_check_layout(image);
-	int error=efi_arm64_cpu_resume(image->domain);
+	int error=0;
+	if(image->domain->execution!=EFI_EXECUTION_EL1)error=efi_arm64_cpu_resume(image->domain);
 	/* Another CPU can retire the Runtime after the initial liveness check.
 	 * Cancellation is a sibling kill, not a new guest segmentation fault. */
 	if(error==ECANCELED)task_exit_signal(SIGKILL);
@@ -110,6 +112,17 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 	(void)owner;
 	(void)context;
 #endif
+}
+
+void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
+#if defined(__aarch64__)
+	efi_execution*image=container_of(binding,efi_execution,binding);
+	if(image->domain->execution==EFI_EXECUTION_EL1){
+		efi_el1_run(image,owner,context);
+		return;
+	}
+#endif
+	efi_execution_prepare_resume(binding,owner,context);
 }
 
 bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context){

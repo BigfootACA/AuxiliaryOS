@@ -1,0 +1,92 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include"el1-private.h"
+#include<kernel/core/irq.h>
+#include<kernel/task/handoff.h>
+#include<platform.h>
+#include<arch/arm64/smccc.h>
+
+#define EFI_EL1_BUDGET_US 10000U
+
+static void fault(efi_execution*image,cpu_context*context,const char*reason){
+	efi_execution_abort(image,context->arm64.elr,reason);
+	task_exit_signal(SIGSEGV);
+}
+
+void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
+	efi_el1_thread*thread=image->el1;
+	if(!thread||!owner||context->arch!=ARCH_ARM64){
+		fault(image,context,"invalid EL1 execution binding");
+		return;
+	}
+	virt_engine_info info;
+	if(virt_vm_get_info(thread->domain->vm,&info)){
+		fault(image,context,"unavailable EL1 execution engine");
+		return;
+	}
+	/* No spinlock or service/provider lock spans a native entry. The
+	 * native primitive masks only its unsafe register transition window. */
+	arm_enable_irq();
+	bool first=true;
+	for(;;){
+		sched_handoff_checkpoint();
+		if(owner->need_resched)task_yield();
+		(void)signal_deliver(context);
+		efi_execution_prepare_resume(&image->binding,owner,context);
+		int error=efi_el1_export(image,owner,&context->arm64);
+		if(!error&&(first||virt_vm_memory_revoked(thread->domain->vm)))
+			error=virt_identity_memory_refresh(thread->domain->memory);
+		if(error==EAGAIN||error==EBUSY){
+			task_yield();
+			continue;
+		}
+		if(error){
+			fault(image,context,"EL1 state or authorized memory activation failed");
+			return;
+		}
+		first=false;
+		virt_exit exit={0};
+		error=virt_vcpu_run(thread->vcpu,MIN(EFI_EL1_BUDGET_US,info.max_budget_us),&exit);
+		if(error==EAGAIN||error==EBUSY){
+			task_yield();
+			continue;
+		}
+		if(error||virt_vcpu_get_state(thread->vcpu,&thread->state,sizeof(thread->state))){
+			fault(image,context,"EL1 execution engine failed");
+			return;
+		}
+		efi_el1_import(image,owner,&context->arm64,&exit);
+		if(exit.memory_invalidated)continue;
+		switch(exit.reason){
+			case VIRT_EXIT_HVC:
+				if((exit.arm64.esr&UINT16_MAX)==EFI_SVC_IMMEDIATE){
+					(void)efi_execution_syscall(&image->binding,owner,context);
+					break;
+				}
+				if(exit.arm64.esr&UINT16_MAX){
+					fault(image,context,"unsupported EL1 hypercall immediate");
+					return;
+				}
+				context->arm64.x0=(uint64_t)(int64_t)smccc_ret_not_supported;
+				break;
+			case VIRT_EXIT_SMC:
+				if(exit.arm64.esr&UINT16_MAX){
+					fault(image,context,"unsupported EL1 secure call immediate");
+					return;
+				}
+				context->arm64.x0=(uint64_t)(int64_t)smccc_ret_not_supported;
+				context->arm64.elr+=sizeof(uint32_t);
+				break;
+			case VIRT_EXIT_SYSREG:
+				if(efi_execution_emulate_register(image,context))break;
+				fault(image,context,"unsupported EL1 system register or instruction");
+				return;
+			case VIRT_EXIT_WFI:
+			case VIRT_EXIT_WFE:task_yield();break;
+			case VIRT_EXIT_INTERRUPT:
+			case VIRT_EXIT_TIMESLICE:break;
+			default:
+				fault(image,context,"unrecoverable EL1 exception or unauthorized physical access");
+				return;
+		}
+	}
+}

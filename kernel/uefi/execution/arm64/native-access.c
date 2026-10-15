@@ -13,6 +13,18 @@
 int efi_arm64_cpu_fetch_instruction(efi_execution*image,uint64_t address,uint32_t*instruction){
 	if(!image||!image->domain||!instruction||!image->arm64_translation_state)return EINVAL;
 	if(address>UINTN_MAX||(address&3U))return EFAULT;
+	if(image->domain->execution==EFI_EXECUTION_EL1){
+		exec_memory_access access={
+			.operation=EXEC_MEMORY_READ,
+			.address=address,
+			.buffer=instruction,
+			.size=sizeof(*instruction),
+			.permissions=VM_READ|VM_EXEC,
+		};
+		int error=efi_arm64_cpu_memory_access(image,image->domain->mm,&access);
+		if(error!=ENOSYS)return error;
+		return mm_copy_from_executable(image->domain->mm,instruction,address,sizeof(*instruction));
+	}
 	efi_arm64_cpu_state*state=image->arm64_translation_state;
 	if(state->domain!=image->domain)return EINVAL;
 	/* The live binding retains this attachment. Pin the selected MM before

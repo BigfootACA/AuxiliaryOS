@@ -14,6 +14,7 @@
 #include"memory-region.h"
 #include"memory-arena.h"
 #include"attachment.h"
+#include"../execution/virtual.h"
 
 static spinlock registry_lock=spinlock_initiator;
 static list*domains;
@@ -48,14 +49,15 @@ void efi_domain_unref(efi_domain*domain){
 static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execution,bool is_default){
 	efi_domain*domain;
 	if(sizeof(uintn_t)!=8)EPRET(ENOTSUP);
-	if(execution==EFI_EXECUTION_EL1)EPRET(ENOTSUP);
-	if(execution!=EFI_EXECUTION_AUTO&&execution!=EFI_EXECUTION_EL0)EPRET(EINVAL);
+	efi_execution_level selected;
+	int selected_error=efi_execution_select_level(execution,&selected);
+	if(selected_error)EPRET(selected_error);
 	if(reserve_order>=MAX_ORDER)EPRET(EINVAL);
 	int prepared=efi_map_capture_prepare();
 	if(prepared)EPRET(prepared);
 	if(!(domain=zalloc(sizeof(*domain))))return NULL;
 	domain->refs=1;
-	domain->execution=EFI_EXECUTION_EL0;
+	domain->execution=selected;
 	domain->pages=(size_t)1<<reserve_order;
 	domain->free_pages=domain->pages;
 	domain->memory_generation=1;

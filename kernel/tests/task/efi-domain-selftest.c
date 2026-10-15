@@ -27,7 +27,10 @@ static void default_tests(void){
 	efi_domain_info before={0},after={0};
 	check(old&&other&&old==other,"default Runtime requests share one execution domain");
 	if(!old||!other)goto done;
-	check(efi_domain_query(old,&before)==0&&before.id==1&&before.execution==EFI_EXECUTION_EL0,"default Runtime has a stable identity and usable execution level");
+	check(
+		!efi_domain_query(old,&before)&&before.id==1&&(before.execution==EFI_EXECUTION_EL0||before.execution==EFI_EXECUTION_EL1),
+		"default Runtime has a stable identity and usable execution level"
+	);
 	check(efi_domain_destroy(old)==0,"destroy the current default Runtime");
 	replacement=efi_domain_default_get();
 	check(replacement&&replacement!=old,"recreate a destroyed default Runtime");
@@ -177,7 +180,14 @@ static int efi_domain_selftest(void){
 	mm_struct*mm=NULL;
 	uint32_t value=0;
 	passed=failed=0;
-	check(efi_domain_create(2,EFI_EXECUTION_EL1)==NULL&&errno==ENOTSUP,"explicit unavailable EL1 cannot silently select EL0");
+	efi_domain*el1=efi_domain_create(2,EFI_EXECUTION_EL1);
+	bool selected=errno==ENOTSUP;
+	if(el1)selected=!efi_domain_query(el1,&info)&&info.execution==EFI_EXECUTION_EL1;
+	check(selected,"explicit EL1 either selects the requested engine or reports unavailable");
+	if(el1){
+		(void)efi_domain_destroy(el1);
+		efi_domain_unref(el1);
+	}
 	default_tests();
 	domain=efi_domain_create(6,EFI_EXECUTION_AUTO);
 	foreign=efi_domain_create(6,EFI_EXECUTION_EL0);

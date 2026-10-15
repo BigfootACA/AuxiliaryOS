@@ -175,7 +175,7 @@ int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_
 		else if(root)error=efi_arm64_physical_ops.authorize(state,root,sizeof(uint64_t),ARM64_STAGE1_READ);
 	}
 	if(!error&&candidate.registers[reg]!=state->translation.registers[reg]){
-		error=efi_arm64_native_seed_locked(state,frame);
+		if(domain->execution!=EFI_EXECUTION_EL1)error=efi_arm64_native_seed_locked(state,frame);
 		if(!error){
 			uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
 			state->translation=candidate;
@@ -183,12 +183,14 @@ int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_
 			spinlock_unlock_irqrestore(&state->translation_lock,flags);
 		}
 	}
-	/* The shared model drives MRS/AT/TLBI and isolated shadow execution now;
-	 * only the successful EBS trampoline may install its raw hardware state. */
+	/* The shared model drives EL0 shadows or the isolated EL1 bank; only
+	 * successful EBS may install it as physical host translation state. */
 	if(!error)state->mmu_pending=true;
 	efi_arm64_cpu_end(state);
 	if(warn){
-		log_warn(
+		if(domain->execution==EFI_EXECUTION_EL1)
+			log_warn("EFI Runtime %llu: guest MMU configuration remains isolated until physical handoff",id);
+		else log_warn(
 			"EFI Runtime %llu: MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff",id
 		);
 	}

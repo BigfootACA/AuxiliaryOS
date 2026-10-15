@@ -151,6 +151,7 @@ typedef struct efi_execution{
 	struct efi_arm64_cpu_state*arm64_translation_state;
 	arm64_emulated_pmu arm64_pmu;
 	struct efi_boot_exit*boot_exit;
+	struct efi_el1_thread*el1;
 }efi_execution;
 
 extern const exec_binding_ops efi_execution_ops;
@@ -179,6 +180,7 @@ extern bool efi_hii_package_list_valid(const void*data,size_t capacity,size_t*si
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);
 extern bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context);
 extern void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context);
+extern void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*context);
 extern bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context);
 extern bool efi_execution_emulate_register(efi_execution*image,cpu_context*context);
 extern void efi_execution_callbacks_release(efi_execution*image);
@@ -213,6 +215,11 @@ extern bool efi_service_event_continue(efi_execution*image,efi_status*status);
 
 static inline uintn_t efi_stub_address(const efi_domain*domain,efi_service_id service){
 	return domain->stubs+(uintn_t)service*EFI_STUB_SIZE;
+}
+
+static inline uint32_t efi_service_trap_instruction(const efi_domain*domain){
+	uint32_t instruction=domain->execution==EFI_EXECUTION_EL1?UINT32_C(0xd4000002):UINT32_C(0xd4000001);
+	return instruction|(EFI_SVC_IMMEDIATE<<5);
 }
 
 #endif

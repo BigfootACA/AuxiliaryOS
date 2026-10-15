@@ -361,7 +361,7 @@ efi_status efi_provider_stubs_create(efi_domain*domain,efi_provider_type type,un
 		stub[0]=0xD2800008U|(EFI_SVC_PROVIDER_METHOD<<5); /* movz x8, service */
 		stub[1]=0xD2800009U|(type<<5); /* movz x9, provider */
 		stub[2]=0xD280000AU|(i<<5); /* movz x10, method */
-		stub[3]=0xD4000001U|(EFI_SVC_IMMEDIATE<<5);
+		stub[3]=efi_service_trap_instruction(domain);
 		stub[4]=0xD65F03C0U; /* ret */
 		for(unsigned n=5;n<EFI_PROVIDER_STUB_SIZE/sizeof(*code);n++)stub[n]=0xD503201FU;
 	}
