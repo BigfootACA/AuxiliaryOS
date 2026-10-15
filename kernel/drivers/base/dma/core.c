@@ -906,15 +906,23 @@ dma_addr_t dma_map_single(device *dev, void *cpu, size_t size, dma_direction dir
 	uintn_t phys, flags;
 	int r;
 
-	if (dev && __atomic_load_n(&dev->dma_stopped, __ATOMIC_ACQUIRE))
+	if (dev && __atomic_load_n(&dev->dma_stopped, __ATOMIC_ACQUIRE)) {
+		SETERR(ESHUTDOWN);
 		return UINT64_MAX;
-	if (!cpu || !size)
+	}
+	if (!cpu || !size) {
+		SETERR(EINVAL);
 		return UINT64_MAX;
-	if (dma_coherent_map_begin(dev, cpu, 0, false, size, &cpu_pin))
+	}
+	r = dma_coherent_map_begin(dev, cpu, 0, false, size, &cpu_pin);
+	if (r) {
+		SETERR(r);
 		return UINT64_MAX;
+	}
 	phys = mm_virt_to_phys((uintn_t)cpu);
 	if (phys == UINTN_MAX || phys > mask || size - 1U > mask - phys) {
 		dma_coherent_map_end(cpu_pin);
+		SETERR(phys == UINTN_MAX ? EFAULT : EOVERFLOW);
 		return UINT64_MAX;
 	}
 	r = dma_coherent_map_begin(dev, cpu, phys, true, size, &physical_pin);
@@ -944,6 +952,8 @@ physical_out:
 	dma_coherent_map_end(physical_pin);
 out:
 	dma_coherent_map_end(cpu_pin);
+	if (r)
+		SETERR(r);
 	return r ? UINT64_MAX : (dma_addr_t)phys;
 }
 
