@@ -30,7 +30,8 @@ static int display_output_validate_locked(display_output*output){
 			return EINVAL;
 	} else if (output->timings || output->modes || output->current_mode ||
 		   output->active || output->scanout ||
-		   output->connector->status != DISPLAY_CONNECTOR_STATUS_DISCONNECTED) {
+		   (output->connector->status != DISPLAY_CONNECTOR_STATUS_DISCONNECTED &&
+		    !output->connector->require_modes)) {
 		return EINVAL;
 	}
 	for(size_t i=0;i<output->mode_count;i++){

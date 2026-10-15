@@ -857,6 +857,16 @@ int display_output_init(
 	}
 	if(connector->ops&&connector->ops->get_modes){
 		if((r=display_output_detect_timings(connector,&detected,&detected_count))!=0)return r;
+		if (connector->ops->detect)
+			connector->status = connector->ops->detect(connector);
+		if (connector->status == DISPLAY_CONNECTOR_STATUS_DISCONNECTED ||
+		    (connector->require_modes && !detected_count)) {
+			free(detected);
+			detected = NULL;
+			modes = NULL;
+			mode_count = 0;
+			goto initialize;
+		}
 		if(detected_count){
 			modes=detected;
 			mode_count=detected_count;

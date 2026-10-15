@@ -169,6 +169,7 @@ static int qcom_dp_probe(device*dev){
 		.name=dp->variant->edp?"eDP-1":"DP-1",
 		.ops=&qcom_dp_connector_ops,
 		.type=connector_type,
+		.require_modes = dp->mst_only,
 		.bridge=&dp->bridge,
 		.private=dp,
 	};

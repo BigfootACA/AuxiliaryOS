@@ -925,6 +925,17 @@ static int test_dormant_output(void)
 	    output.display.registered || hotplug_reads != reads)
 		return EFAULT;
 	CHKRET(display_output_deinit(&output));
+	status = DISPLAY_CONNECTOR_STATUS_CONNECTED;
+	connector.require_modes = true;
+	hotplug_count = 0;
+	hotplug_error = 0;
+	reads = hotplug_reads;
+	CHKRET(display_output_init(&output, &dev, &pipeline, &plane, &crtc,
+				  &encoder, &connector, NULL, 0));
+	if (output.mode_count || output.active || output.display.registered ||
+	    hotplug_reads != reads + 1)
+		return EFAULT;
+	CHKRET(display_output_deinit(&output));
 	CHKRET(display_connector_unregister(&connector));
 	CHKRET(display_encoder_unregister(&encoder));
 	CHKRET(display_crtc_unregister(&crtc));
