@@ -153,6 +153,7 @@
 #define INTF_ACTIVE_DATA_HCTL       0x068U
 #define INTF_PANEL_FORMAT           0x090U
 #define INTF_FRAME_LINE_COUNT_EN    0x0a8U
+#define INTF_MUX                    0x25cU
 #define INTF_CFG_ACTIVE_H_EN        BIT(29)
 #define INTF_CFG_ACTIVE_V_EN        BIT(30)
 #define INTF_CFG2_DATA_HCTL_EN      BIT(4)

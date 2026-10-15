@@ -34,6 +34,7 @@ typedef struct qcom_dpu_variant{
 	uint8_t lm_id[QCOM_DPU_MAX_PIPES];
 	uint8_t sspp_id[QCOM_DPU_MAX_PIPES];
 	uint8_t intf_type[9];
+	const uint8_t *pingpong_ids;
 	const uint8_t *intf_ports;
 	uint32_t dsc_base;
 	uint32_t dsc_stride;

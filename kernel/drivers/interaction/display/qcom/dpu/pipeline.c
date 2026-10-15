@@ -573,6 +573,28 @@ static void dpu_setup_pingpong_split(qcom_dpu_pipe*pipe,bool enable){
 	}
 }
 
+static int dpu_bind_pingpong(qcom_dpu_pipe *pipe, bool enable)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	const qcom_dpu_variant *variant = dpu->variant;
+	unsigned int index = (unsigned int)(pipe - dpu->pipes);
+	uint32_t base, value;
+
+	if (!variant->pingpong_ids)
+		return 0;
+	if (index >= variant->pipe_count || pipe->intf_id >= variant->intf_count)
+		return EINVAL;
+	if (enable && variant->pingpong_ids[index] > 7)
+		return ERANGE;
+	base = variant->intf[pipe->intf_id];
+	if (!base)
+		return ENODEV;
+	value = dpu_read(dpu, base + INTF_MUX) & ~0xfU;
+	value |= enable ? variant->pingpong_ids[index] : 0xf;
+	dpu_block_write(dpu, base, INTF_MUX, value);
+	return 0;
+}
+
 static int dpu_enable_pipe(qcom_dpu_pipe*pipe,const display_timing*mode,bool master,bool program_interface){
 	qcom_dpu*dpu=pipe->dpu;
 	const qcom_dpu_variant*v=dpu->variant;
@@ -580,6 +602,10 @@ static int dpu_enable_pipe(qcom_dpu_pipe*pipe,const display_timing*mode,bool mas
 	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
 	uint32_t ctl=v->ctl[ctl_index];
 	if(program_interface){
+		int r = dpu_bind_pingpong(pipe, true);
+
+		if (r)
+			return r;
 		if(pipe->video_mode)dpu_program_timing(pipe,mode);
 		else{
 			qcom_dpu_tearcheck values;
@@ -616,6 +642,7 @@ static void dpu_disable_pipe(qcom_dpu_pipe*pipe,bool program_interface){
 	if(program_interface){
 		if(pipe->video_mode)dpu_block_write(dpu,v->intf[pipe->intf_id],INTF_TIMING_ENGINE_EN,0);
 		else dpu_block_write(dpu,v->pingpong[index],PP_TEAR_CHECK_EN,0);
+		(void)dpu_bind_pingpong(pipe, false);
 	}
 	dpu_dsc_disable(pipe);
 	if(program_interface){
