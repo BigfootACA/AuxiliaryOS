@@ -136,7 +136,13 @@ int dwc3_map_request(dwc3_ep*ep,dwc3_request*request,bool direction_in){
 		return 0;
 	}
 	request->request.dma=dma_map_single(g->dma_dev,request->request.buf,request->request.length,direction);
-	if(request->request.dma==UINT64_MAX)RET(errno?:EIO);
+	if (request->request.dma == UINT64_MAX) {
+		int error = errno ?: EIO;
+
+		dev_warn(g->dev, "DWC3 DMA map failed: ep %u length %"FMT_S" status %s",
+			 ep->physical, request->request.length, strerror(error));
+		RET(error);
+	}
 	if(!dwc3_dma_fits(g,request->request.dma,request->request.length)){
 		dma_unmap_single(g->dma_dev,request->request.dma,request->request.length,direction);
 		request->request.dma=UINT64_MAX;

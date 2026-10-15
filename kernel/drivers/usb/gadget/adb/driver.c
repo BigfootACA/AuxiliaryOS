@@ -249,7 +249,8 @@ static int adb_daemon(void *argument)
 				state, &state->rx_message,
 				state->rx_buffer + sizeof(adb_message), length);
 			if (r && r != EACCES && r != ENOTSUP) {
-				log_warn("ADB command %#x failed: %s", command,
+				log_warn("ADB command %#x failed: %s",
+				 usb_get_le32(&state->rx_message.command),
 					 strerror(r));
 				break;
 			}

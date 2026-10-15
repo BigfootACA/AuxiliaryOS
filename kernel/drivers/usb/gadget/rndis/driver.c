@@ -124,6 +124,7 @@ static void rndis_in_complete(usb_ep *ep, usb_request *request)
 	(void)ep;
 	state->tx_busy = false;
 	spinlock_unlock_irqrestore(&state->lock, flags);
+	(void)netdev_tx_wake(state->netdev);
 }
 
 static struct rndis_state *rndis_net_state(net_device *dev)
@@ -184,10 +185,11 @@ static int rndis_xmit_locked(net_device *dev, const void *frame, size_t length)
 	}
 	if (state->tx_busy) {
 		spinlock_unlock_irqrestore(&state->lock, flags);
-		return EBUSY;
+		return EAGAIN;
 	}
 	state->tx_busy = true;
 	spinlock_unlock_irqrestore(&state->lock, flags);
+	(void)netdev_tx_stop(dev);
 	r = rndis_packet_wrap(state->in_buffer,
 			      RNDIS_FRAME_SIZE + sizeof(rndis_data_header),
 			      frame, length, &used);
@@ -202,6 +204,7 @@ static int rndis_xmit_locked(net_device *dev, const void *frame, size_t length)
 		flags = spinlock_lock_irqsave(&state->lock);
 		state->tx_busy = false;
 		spinlock_unlock_irqrestore(&state->lock, flags);
+		(void)netdev_tx_wake(dev);
 	}
 	return r;
 }
@@ -213,7 +216,7 @@ static int rndis_xmit(net_device *dev, const void *frame, size_t length)
 
 	/* Completion callbacks may transmit while endpoint disable drains them. */
 	if (mutex_trylock(&state->io_lock))
-		return EBUSY;
+		return EAGAIN;
 	r = rndis_xmit_locked(dev, frame, length);
 	mutex_unlock(&state->io_lock);
 	return r;
@@ -303,6 +306,7 @@ static int rndis_disable_locked(struct rndis_state *state)
 	state->tx_busy = false;
 	state->notifications = 0;
 	spinlock_unlock_irqrestore(&state->lock, flags);
+	(void)netdev_tx_wake(state->netdev);
 	return 0;
 }
 
