@@ -178,7 +178,6 @@ int dwc3_gadget_deactivate(dwc3_gadget*g){
 	g->running=false;
 	g->ep0_state=DWC3_EP0_UNCONNECTED;
 	g->setup_generation++;
-	g->pending_address_valid=false;
 	g->pending_test_mode_valid=false;
 	dwc3_writel(g,DWC3_DALEPENA,0);
 	for(unsigned i=0;i<g->num_eps;i++){

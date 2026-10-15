@@ -51,7 +51,6 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			g->link_state=DWC3_LINK_STATE_RX_DET;
 			g->ep0_state=DWC3_EP0_UNCONNECTED;
 			g->setup_generation++;
-			g->pending_address_valid=false;
 			g->pending_test_mode_valid=false;
 			callbacks|=DWC3_CALLBACK_DISCONNECT;
 			break;
@@ -63,7 +62,6 @@ void dwc3_device_event(dwc3_gadget*g,unsigned event,unsigned info){
 			if(r)break;
 			g->suspended=false;
 			g->setup_generation++;
-			g->pending_address_valid=false;
 			g->pending_test_mode_valid=false;
 			g->ep0_delayed_status=false;
 			g->ep0_completing_delayed=false;

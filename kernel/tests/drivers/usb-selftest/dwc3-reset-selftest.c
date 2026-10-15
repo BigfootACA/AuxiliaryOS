@@ -8,6 +8,13 @@
 void test_dwc3_reset_setup_transfer(void){
 	dwc3_gadget*gadget=zalloc(sizeof(*gadget));
 	uint8_t*registers=zalloc(DWC3_DCFG1+sizeof(uint32_t));
+	usb_ctrlrequest control = {
+		.bRequestType = USB_DIR_OUT | USB_TYPE_STANDARD | USB_RECIP_DEVICE,
+		.bRequest = USB_REQ_SET_ADDRESS,
+		.wValue = usb_cpu_to_le16(23),
+	};
+	dwc3_setup_result result = { 0 };
+	uint32_t dcfg = DWC3_DCFG_LPM_CAP | DWC3_DCFG_HIGHSPEED;
 	unsigned generation;
 	if(unlikely(!gadget||!registers)){
 		check(false,"allocate DWC3 reset self-test state");
@@ -46,6 +53,33 @@ void test_dwc3_reset_setup_transfer(void){
 		!(dwc3_readl(gadget,DWC3_DCTL)&(DWC3_DCTL_TSTCTRL_MASK|DWC3_DCTL_INITU1ENA|DWC3_DCTL_INITU2ENA)),
 		"clear DWC3 address and link-test state without restarting EP0"
 	);
+	dwc3_writel(gadget, DWC3_DCFG, dcfg | DWC3_DCFG_DEVADDR(31));
+	check(!dwc3_ep0_handle_special_locked(gadget, &control, &result) &&
+	      dwc3_readl(gadget, DWC3_DCFG) == (dcfg | DWC3_DCFG_DEVADDR(23)) &&
+	      gadget->gadget.state == USB_STATE_ADDRESS && !result.dispatch && result.internal,
+	      "program DWC3 address during SETUP before the status handshake");
+	control.wValue = 0;
+	check(!dwc3_ep0_handle_special_locked(gadget, &control, &result) &&
+	      dwc3_readl(gadget, DWC3_DCFG) == dcfg && gadget->gadget.state == USB_STATE_DEFAULT,
+	      "address zero restores the default state without changing other DCFG fields");
+	control.wValue = usb_cpu_to_le16(128);
+	check(dwc3_ep0_handle_special_locked(gadget, &control, &result) == EINVAL &&
+	      dwc3_readl(gadget, DWC3_DCFG) == dcfg && gadget->gadget.state == USB_STATE_DEFAULT,
+	      "reject invalid DWC3 addresses before changing the register or USB state");
+	gadget->gadget.state = USB_STATE_CONFIGURED;
+	control.wValue = usb_cpu_to_le16(23);
+	check(dwc3_ep0_handle_special_locked(gadget, &control, &result) == EINVAL &&
+	      dwc3_readl(gadget, DWC3_DCFG) == dcfg && gadget->gadget.state == USB_STATE_CONFIGURED,
+	      "reject SET_ADDRESS while configured");
+	gadget->gadget.state = USB_STATE_ADDRESS;
+	gadget->gadget.speed = USB_SPEED_HIGH;
+	control.bRequest = USB_REQ_SET_FEATURE;
+	control.wValue = usb_cpu_to_le16(USB_DEVICE_TEST_MODE);
+	control.wIndex = usb_cpu_to_le16(USB_TEST_J << 8);
+	check(!dwc3_ep0_handle_special_locked(gadget, &control, &result) &&
+	      gadget->pending_test_mode_valid && gadget->pending_test_mode == USB_TEST_J &&
+	      !(dwc3_readl(gadget, DWC3_DCTL) & DWC3_DCTL_TSTCTRL_MASK),
+	      "USB test mode still waits for its status stage");
 	free(gadget);
 	free(registers);
 }

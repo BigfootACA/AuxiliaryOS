@@ -6,7 +6,7 @@ int dwc3_ep0_handle_special_locked(dwc3_gadget*g,const usb_ctrlrequest*control,d
 	uint16_t index=usb_get_le16(&control->wIndex);
 	uint16_t length=usb_get_le16(&control->wLength);
 	uint8_t type=control->bRequestType;
-	uint32_t dctl;
+	uint32_t dctl, dcfg;
 	usb_device_state state;
 	bool set;
 	spinlock_lock(&g->gadget.state_lock);
@@ -18,8 +18,11 @@ int dwc3_ep0_handle_special_locked(dwc3_gadget*g,const usb_ctrlrequest*control,d
 	switch(control->bRequest){
 		case USB_REQ_SET_ADDRESS:
 			if(type!=(USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_DEVICE)||index||length||value>USB_MAX_ADDRESS||state==USB_STATE_CONFIGURED)RET(EINVAL);
-			g->pending_address=(uint8_t)value;
-			g->pending_address_valid=true;
+			/* DWC3 needs the new address before the status handshake. */
+			dcfg = dwc3_readl(g, DWC3_DCFG) & ~DWC3_DCFG_DEVADDR_MASK;
+			dwc3_writel(g, DWC3_DCFG, dcfg | DWC3_DCFG_DEVADDR(value));
+			usb_gadget_set_state(&g->gadget,
+					     value ? USB_STATE_ADDRESS : USB_STATE_DEFAULT);
 			result->dispatch=false;
 			result->internal=true;
 			return 0;

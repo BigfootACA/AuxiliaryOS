@@ -38,7 +38,6 @@ static void dwc3_ep0_handle_setup_event(dwc3_gadget*g){
 	}
 	g->setup_generation++;
 	generation=g->setup_generation;
-	g->pending_address_valid=false;
 	g->pending_test_mode_valid=false;
 	g->ep0_delayed_status=false;
 	g->ep0_completing_delayed=false;
@@ -197,7 +196,6 @@ static void dwc3_ep0_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned eve
 					dwc3_complete_append(&done,&tail,request,completion_status,0);
 				}
 				if(completion_status){
-					g->pending_address_valid=false;
 					g->pending_test_mode_valid=false;
 					complete_delayed=g->ep0_completing_delayed;
 					delayed_status=completion_status;
@@ -208,14 +206,6 @@ static void dwc3_ep0_endpoint_event(dwc3_gadget*g,unsigned physical,unsigned eve
 						r=dwc3_ep0_arm_setup_locked(g);
 					}else r=dwc3_ep0_stall_and_restart_locked(g,&done,&tail);
 					break;
-				}
-				if(g->pending_address_valid){
-					uint32_t dcfg=dwc3_readl(g,DWC3_DCFG)&
-						~DWC3_DCFG_DEVADDR_MASK;
-					dcfg|=DWC3_DCFG_DEVADDR(g->pending_address);
-					dwc3_writel(g,DWC3_DCFG,dcfg);
-					usb_gadget_set_state(&g->gadget,g->pending_address?USB_STATE_ADDRESS:USB_STATE_DEFAULT);
-					g->pending_address_valid=false;
 				}
 				if(g->pending_test_mode_valid){
 					uint32_t dctl=dwc3_readl(g,DWC3_DCTL)&

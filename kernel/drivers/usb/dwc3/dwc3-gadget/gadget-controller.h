@@ -365,7 +365,6 @@ struct dwc3_gadget{
 	size_t ep0_internal_length;
 	uint16_t isoch_delay;
 	uint8_t link_state;
-	uint8_t pending_address;
 	uint8_t pending_test_mode;
 	uint8_t protocol_halt_address;
 	unsigned setup_generation;
@@ -391,7 +390,6 @@ struct dwc3_gadget{
 	bool ep0_internal_out;
 	bool protocol_halt;
 	bool protocol_halt_value;
-	bool pending_address_valid;
 	bool pending_test_mode_valid;
 	bool dis_u1_entry;
 	bool dis_u2_entry;

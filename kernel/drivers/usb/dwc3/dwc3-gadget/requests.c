@@ -193,7 +193,6 @@ int dwc3_ep0_arm_setup_locked(dwc3_gadget*g){
 	g->ep0_completing_delayed=false;
 	g->ep0_internal=false;
 	g->ep0_internal_out=false;
-	g->pending_address_valid=false;
 	g->pending_test_mode_valid=false;
 	out->not_ready=false;
 	g->eps[1].not_ready=false;
@@ -294,7 +293,6 @@ int dwc3_ep0_stall_and_restart_locked(dwc3_gadget*g,dwc3_request**head,dwc3_requ
 	if(r&&!first)first=r;
 	r=dwc3_dep_command_locked(&g->eps[0],DWC3_DEPCMD_SETSTALL,0,0,0);
 	if(r&&!first)first=r;
-	g->pending_address_valid=false;
 	g->pending_test_mode_valid=false;
 	g->ep0_delayed_status=false;
 	g->ep0_completing_delayed=false;
