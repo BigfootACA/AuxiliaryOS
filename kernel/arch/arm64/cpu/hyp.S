@@ -15,8 +15,9 @@
 #include<kernel/core/asm.h>
 #include<kernel/core/kernel.h>
 #include<hyp.h>
+#include"hyp-scope.h"
 
-#define HYP_VECTOR_FRAME_SIZE    (HYP_CONTEXT_SIZE+0x10)
+#define HYP_VECTOR_FRAME_SIZE    (HYP_CONTEXT_SIZE+HYP_SCOPE_SAVE_SIZE+0x10)
 #define HYP_ESR_EC_SHIFT         26
 #define HYP_ESR_EC_HVC64         0x16
 #define HYP_ESR_ISS_MASK         0xFFFF
@@ -68,7 +69,7 @@ DECL_ASM_END(hyp_vector_table)
  * the vector type without losing any host state.
  */
 DECL_ASM_FUNC(hyp_vector_entry)
-	sub sp, sp, #HYP_CONTEXT_SIZE
+	sub sp, sp, #(HYP_CONTEXT_SIZE+HYP_SCOPE_SAVE_SIZE)
 	str x0, [sp, #HYP_CONTEXT_TYPE]
 	stp x2,  x3,  [sp, #HYP_CONTEXT_X(2)]
 	stp x4,  x5,  [sp, #HYP_CONTEXT_X(4)]
@@ -87,7 +88,7 @@ DECL_ASM_FUNC(hyp_vector_entry)
 	str x30, [sp, #HYP_CONTEXT_X(30)]
 
 	/* Copy the pair saved by the vector slot into its canonical offsets. */
-	ldp x2, x3, [sp, #HYP_CONTEXT_SIZE]
+	ldp x2, x3, [sp, #(HYP_CONTEXT_SIZE+HYP_SCOPE_SAVE_SIZE)]
 	stp x2, x3, [sp, #HYP_CONTEXT_X(0)]
 
 	ldr x0, [sp, #HYP_CONTEXT_TYPE]
@@ -154,6 +155,7 @@ DECL_ASM_FUNC(hyp_vector_dispatch)
 
 .Lhyp_unexpected:
 	bl hyp_publish_trap
+	bl hyp_scope_fatal_disable
 	set_boot_status(BOOT_STATUS_BAD_EXCEPTION)
 	b cpu_freeze
 END_ASM_FUNC(hyp_vector_dispatch)
@@ -168,6 +170,8 @@ hyp_call_table:
 	b hyp_proc_call_info
 	b hyp_proc_call_tlbi_all
 	b hyp_proc_call_stage2_at
+	b hyp_proc_call_scoped
+	b hyp_proc_call_stage1_at
 DECL_ASM_END(hyp_call_table)
 
 /* x0 = hyp_context*. */
@@ -301,6 +305,8 @@ DECL_ASM_FUNC(hyp_publish_trap)
 END_ASM_FUNC(hyp_publish_trap)
 
 DECL_ASM_FUNC(hyp_vector_exit)
+	ldr x1, [sp, #HYP_CONTEXT_RESERVED]
+	cbnz x1, hyp_scope_finish
 	ldr x1, [sp, #HYP_CONTEXT_ELR]
 	msr elr_el2, x1
 	ldr x1, [sp, #HYP_CONTEXT_SPSR]
