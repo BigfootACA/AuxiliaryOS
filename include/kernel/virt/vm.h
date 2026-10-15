@@ -33,5 +33,6 @@ extern int virt_vcpu_get_state(virt_vcpu*vcpu,void*state,size_t size);
 extern int virt_vcpu_set_state(virt_vcpu*vcpu,const void*state,size_t size);
 extern int virt_vcpu_run(virt_vcpu*vcpu,unsigned budget_us,virt_exit*exit);
 extern void virt_vcpu_stop(virt_vcpu*vcpu);
+extern int virt_vcpu_set_interrupt(virt_vcpu*vcpu,virt_cpu_line line,bool asserted);
 
 #endif

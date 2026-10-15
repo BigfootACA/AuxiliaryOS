@@ -3,7 +3,7 @@
 #ifndef ARCH_ARM64_NATIVE_VIRT_H
 #define ARCH_ARM64_NATIVE_VIRT_H
 
-#include<kernel/virt/memory.h>
+#include<kernel/virt/engine.h>
 
 typedef struct arm64_native_vm arm64_native_vm;
 typedef struct arm64_native_vcpu arm64_native_vcpu;
@@ -74,11 +74,11 @@ typedef struct arm64_native_state{
 	uint64_t pc;
 	uint64_t pstate;
 	uint64_t sys[NATIVE_SYSREG_COUNT];
-	uint64_t reserved_align;
+	uint64_t cntvoff;
 	uint64_t q[32][2];
 	uint32_t fpsr;
 	uint32_t fpcr;
-	uint64_t reserved_tail;
+	uint64_t cntpoff;
 }arm64_native_state;
 
 typedef struct arm64_native_exit{
@@ -105,5 +105,6 @@ extern int arm64_native_vcpu_get_state(arm64_native_vcpu*vcpu,arm64_native_state
 extern int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*state);
 extern int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native_exit*exit);
 extern void arm64_native_vcpu_stop(arm64_native_vcpu*vcpu);
+extern int arm64_native_vcpu_set_interrupt(arm64_native_vcpu*vcpu,virt_cpu_line line,bool asserted);
 
 #endif

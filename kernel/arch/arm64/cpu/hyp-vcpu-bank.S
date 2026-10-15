@@ -39,8 +39,11 @@ DECL_ASM_FUNC(hyp_vcpu_save_bank)
 	save_sys tpidrro_el0, NSYS_TPIDRRO
 	save_sys tpidr_el1, NSYS_TPIDR1
 	save_sys cntkctl_el1, NSYS_CNTKCTL
+	tst x1, #NFEAT_EMUL_PTIMER
+	b.ne .Lbank_save_no_ptimer
 	save_sys cntp_ctl_el0, NSYS_CNTP_CTL
 	save_sys cntp_cval_el0, NSYS_CNTP_CVAL
+.Lbank_save_no_ptimer:
 	save_sys cntv_ctl_el0, NSYS_CNTV_CTL
 	save_sys cntv_cval_el0, NSYS_CNTV_CVAL
 	save_sys ttbr0_el1, NSYS_TTBR0
@@ -94,7 +97,10 @@ DECL_ASM_FUNC(hyp_vcpu_load_bank)
 	load_sys tpidrro_el0, NSYS_TPIDRRO
 	load_sys tpidr_el1, NSYS_TPIDR1
 	load_sys cntkctl_el1, NSYS_CNTKCTL
+	tst x1, #NFEAT_EMUL_PTIMER
+	b.ne .Lbank_load_no_ptimer_cval
 	load_sys cntp_cval_el0, NSYS_CNTP_CVAL
+.Lbank_load_no_ptimer_cval:
 	load_sys cntv_cval_el0, NSYS_CNTV_CVAL
 	tst x1, #NFEAT_SVE
 	b.eq .Lbank_load_no_sve
@@ -119,7 +125,10 @@ DECL_ASM_FUNC(hyp_vcpu_load_bank)
 	ldp x2, x3, [x0, #NBANK_SP0]
 	msr sp_el0, x2
 	msr sp_el1, x3
+	tst x1, #NFEAT_EMUL_PTIMER
+	b.ne .Lbank_load_no_ptimer_ctl
 	load_sys cntp_ctl_el0, NSYS_CNTP_CTL
+.Lbank_load_no_ptimer_ctl:
 	load_sys cntv_ctl_el0, NSYS_CNTV_CTL
 	load_sys sctlr_el1, NSYS_SCTLR
 	isb

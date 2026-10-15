@@ -25,6 +25,8 @@ struct arm64_native_vcpu{
 	unsigned refs;
 	unsigned id;
 	unsigned busy;
+	unsigned interrupt_lines;
+	unsigned timer_levels;
 	bool stopped;
 	arm64_native_vm*vm;
 	mm_pinned_region*context;

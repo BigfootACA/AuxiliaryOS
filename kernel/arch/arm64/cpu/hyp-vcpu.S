@@ -17,6 +17,8 @@
 #define GUEST_MDCR ((1<<27)|(1<<19)|(1<<14)|(1<<11)|(1<<10)|(1<<9)|(1<<8)|(1<<6)|(1<<5))
 #define GUEST_ICH_HCR ((1<<14)|(1<<12)|(1<<11)|(1<<10))
 #define HCR_E2H_BIT 34
+#define HCR_VIRQ_BIT 7
+#define HCR_VFIQ_BIT 6
 #define CPTR_TFP_BIT 10
 #define CPTR_TZ_BIT 8
 #define ESR_EC_SHIFT 26
@@ -262,9 +264,14 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	bic x1, x1, #8
 	msr ICC_SRE_EL2, x1
 .Lvcpu_guest_no_gic:
-	mov x1, #1
+	/* Physical timer accesses always trap. Offset physical counters trap
+	 * as well on ARMv8.0, which has no CNTPOFF_EL2. */
+	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_CNTPOFF)]
+	cmp x1, #0
+	cset x1, eq
 	msr cnthctl_el2, x1
-	msr cntvoff_el2, xzr
+	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_CNTVOFF)]
+	msr cntvoff_el2, x1
 	mrs x1, midr_el1
 	msr vpidr_el2, x1
 	ldr x1, [x20, #NCTX_ID]
@@ -277,10 +284,19 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	orr x1, x1, x2, lsl #48
 	msr vttbr_el2, x1
 	ldr x1, =GUEST_HCR
+	ldr x2, [x20, #NCTX_INTERRUPTS]
+	/* Metadata bit0 is IRQ, bit1 FIQ; HCR orders VI/VF oppositely. */
+	tbz x2, #0, .Lvcpu_no_virq
+	orr x1, x1, #(1<<HCR_VIRQ_BIT)
+.Lvcpu_no_virq:
+	tbz x2, #1, .Lvcpu_no_vfiq
+	orr x1, x1, #(1<<HCR_VFIQ_BIT)
+.Lvcpu_no_vfiq:
 	msr hcr_el2, x1
 	isb
 	add x0, x20, #NATIVE_VCPU_GUEST
 	mov x1, x22
+	orr x1, x1, #NFEAT_EMUL_PTIMER
 	bl hyp_vcpu_load_bank
 	add x0, x20, #NATIVE_VCPU_GUEST
 	bl hyp_vcpu_load_fp

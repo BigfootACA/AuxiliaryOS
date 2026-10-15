@@ -69,6 +69,7 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	bl hyp_vcpu_save_fp
 	add x0, x20, #NATIVE_VCPU_GUEST
 	mov x1, x23
+	orr x1, x1, #NFEAT_EMUL_PTIMER
 	bl hyp_vcpu_save_bank
 	/* Guest SCTLR/TCR have been captured; now prevent any residual guest
 	 * walk from observing a partially restored host translation regime. */

@@ -24,6 +24,7 @@
 #define NCTX_HPFAR 0x50
 #define NCTX_VECTOR 0x58
 #define NCTX_FEATURES 0x60
+#define NCTX_INTERRUPTS 0x68
 #define NCTX_HYP 0x100
 
 #define NBANK_X(_n) ((_n)*8)
@@ -34,6 +35,8 @@
 #define NBANK_SYS 0x118
 #define NBANK_SYSREG(_n) (NBANK_SYS+(_n)*8)
 #define NBANK_Q 0x230
+#define NBANK_CNTVOFF 0x228
+#define NBANK_CNTPOFF 0x438
 #define NBANK_FPSR 0x430
 #define NBANK_FPCR 0x434
 #define NBANK_SIZE 0x440
@@ -68,6 +71,7 @@
 #define NFEAT_MTE (1<<4)
 #define NFEAT_SCXT (1<<5)
 #define NFEAT_FPMR (1<<6)
+#define NFEAT_EMUL_PTIMER (1<<7)
 
 /* Assembly-visible indexes, checked against the public state declaration. */
 #define NSYS_ACTLR 0
@@ -138,7 +142,8 @@ typedef struct native_vcpu_context{
 	uint64_t hpfar;
 	uint64_t vector;
 	uint64_t features;
-	uint64_t reserved_header[3];
+	uint64_t interrupts;
+	uint64_t reserved_header[2];
 	uint8_t reserved_hyp[0x80];
 	uint64_t hyp[32];
 	uint8_t reserved_guest[0x200];
@@ -164,6 +169,7 @@ NATIVE_OFFSET_CHECK(far,NCTX_FAR);
 NATIVE_OFFSET_CHECK(hpfar,NCTX_HPFAR);
 NATIVE_OFFSET_CHECK(vector,NCTX_VECTOR);
 NATIVE_OFFSET_CHECK(features,NCTX_FEATURES);
+NATIVE_OFFSET_CHECK(interrupts,NCTX_INTERRUPTS);
 NATIVE_OFFSET_CHECK(hyp,NCTX_HYP);
 NATIVE_OFFSET_CHECK(guest,NATIVE_VCPU_GUEST);
 NATIVE_OFFSET_CHECK(host,NATIVE_VCPU_HOST);
@@ -177,6 +183,8 @@ static_assert(offsetof(arm64_native_state,pc)==NBANK_PC,"native PC offset");
 static_assert(offsetof(arm64_native_state,pstate)==NBANK_PSTATE,"native PSTATE offset");
 static_assert(offsetof(arm64_native_state,sys)==NBANK_SYS,"native sysreg offset");
 static_assert(offsetof(arm64_native_state,q)==NBANK_Q,"native SIMD offset");
+static_assert(offsetof(arm64_native_state,cntvoff)==NBANK_CNTVOFF,"native virtual counter offset");
+static_assert(offsetof(arm64_native_state,cntpoff)==NBANK_CNTPOFF,"native physical counter offset");
 static_assert(offsetof(arm64_native_state,fpsr)==NBANK_FPSR,"native FPSR offset");
 static_assert(offsetof(arm64_native_state,fpcr)==NBANK_FPCR,"native FPCR offset");
 static_assert(NATIVE_SYSREG_COUNT==34&&NATIVE_SCXTNUM==NSYS_SCXTNUM,"native sysreg indexes");

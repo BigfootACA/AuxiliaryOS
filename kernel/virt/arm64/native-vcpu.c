@@ -21,10 +21,16 @@
 #define NATIVE_INITIAL_SCTLR UINT64_C(0x30d00800)
 #define NATIVE_INITIAL_CPACR (UINT64_C(3)<<20)
 
+typedef enum native_timer_level{
+	NATIVE_LEVEL_VIRTUAL=1U<<0,
+	NATIVE_LEVEL_PHYSICAL=1U<<1,
+}native_timer_level;
+
 static spinlock vmid_lock=spinlock_initiator;
 static uint64_t vmids[NATIVE_VMID_COUNT/64]={1};
 static mutex timer_lock=mutex_initiator("native-hyp-timer");
 static unsigned timer_irq=IRQ_SPURIOUS;
+static unsigned virtual_timer_irq=IRQ_SPURIOUS;
 
 static bool late_timer_interrupt(unsigned irq,void*argument){
 	(void)argument;
@@ -57,6 +63,16 @@ static int native_ready(void){
 			timer_irq=irq;
 			result=irq_register(irq,late_timer_interrupt,NULL,"native-hyp-timer");
 			if(result)timer_irq=IRQ_SPURIOUS;
+		}
+	}
+	if(!result&&virtual_timer_irq==IRQ_SPURIOUS){
+		unsigned irq;
+		irq_type type;
+		result=arm64_virtual_timer_get_irq(&irq,&type);
+		if(!result){
+			irq_data*data=irq_get_data(irq);
+			if(!data||!(data->flags&IRQ_DATA_PER_CPU)||!data->chip||!data->chip->get_state||!data->chip->set_state)result=ENOTSUP;
+			else virtual_timer_irq=irq;
 		}
 	}
 	mutex_unlock(&timer_lock);
@@ -263,17 +279,47 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 		goto done;
 	}
 	context->budget=MAX((frequency*budget_us+999999)/1000000,UINT64_C(1));
+	context->interrupts=__atomic_load_n(&vcpu->interrupt_lines,__ATOMIC_ACQUIRE);
 	/* Until guest cache-control writes are handled, retire owned RAM on both
 	 * sides of the MMU-off/cache-disabled execution boundary. */
 	retire_guest_cache(vcpu->vm);
 	uintn_t flags=irq_save();
 	result=arm64_stage2_check_cpu(vcpu->vm->stage2);
+	bool masked=true,changed=false;
+	uint64_t count;
+	__asm__ volatile("isb; mrs %0,cntpct_el0":"=r"(count)::"memory");
+	bool guest_level=(context->guest.sys[NATIVE_CNTV_CTL]&3)==1&&
+		count-context->guest.cntvoff>=context->guest.sys[NATIVE_CNTV_CVAL];
+	bool physical_level=(context->guest.sys[NATIVE_CNTP_CTL]&3)==1&&
+		count-context->guest.cntpoff>=context->guest.sys[NATIVE_CNTP_CVAL];
+	unsigned levels=(guest_level?NATIVE_LEVEL_VIRTUAL:0)|(physical_level?NATIVE_LEVEL_PHYSICAL:0);
+	if(!result&&levels!=vcpu->timer_levels){
+		/* Cache preparation may cross a deadline after the VMM's sample.
+		 * Give it a chance to report that transition before guest entry. */
+		vcpu->timer_levels=levels;
+		exit->reason=NATIVE_EXIT_INTERRUPT;
+		irq_restore(flags);
+		goto done;
+	}
+	if(!result)result=irq_get_irqchip_state(virtual_timer_irq,IRQCHIP_STATE_MASKED,&masked);
+	/* A future timer may interrupt EL2 immediately when it expires. Mask
+	 * an already high level, as Linux does, so the guest handler can run. */
+	if(!result&&masked!=guest_level){
+		changed=true;
+		result=irq_set_irqchip_state(virtual_timer_irq,IRQCHIP_STATE_MASKED,guest_level);
+	}
 	if(!result){
 		irq_enable(timer_irq);
 		hyp_call_data call={.req={.id=HYP_CALL_VCPU_RUN}};
 		call.req.arg[0]=mm_pinned_phys(vcpu->context);
 		result=arm64_hyp_space_call(vcpu->space,&call);
 		if(!result&&call.res.error)result=call.res.error;
+	}
+	/* The RPC has restored CNTV_CTL/CVAL and CNTVOFF before unmasking the
+	 * host clockevent PPI. Never change its global descriptor enable bit. */
+	if(changed){
+		int restored=irq_set_irqchip_state(virtual_timer_irq,IRQCHIP_STATE_MASKED,masked);
+		if(!result)result=restored;
 	}
 	irq_restore(flags);
 	retire_guest_cache(vcpu->vm);
@@ -296,4 +342,12 @@ done:
 
 void arm64_native_vcpu_stop(arm64_native_vcpu*vcpu){
 	if(vcpu)__atomic_store_n(&vcpu->stopped,true,__ATOMIC_RELEASE);
+}
+
+int arm64_native_vcpu_set_interrupt(arm64_native_vcpu*vcpu,virt_cpu_line line,bool asserted){
+	if(!vcpu||(line!=VIRT_CPU_IRQ&&line!=VIRT_CPU_FIQ))return EINVAL;
+	unsigned bit=1U<<line;
+	if(asserted)__atomic_fetch_or(&vcpu->interrupt_lines,bit,__ATOMIC_RELEASE);
+	else __atomic_fetch_and(&vcpu->interrupt_lines,~bit,__ATOMIC_RELEASE);
+	return 0;
 }

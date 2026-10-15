@@ -10,6 +10,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
+#include<kernel/time/clockevent.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -129,15 +130,34 @@ static void basic_tests(native_fixture*fixture){
 	fixture->state.sys[NATIVE_CONTEXTIDR]=42;
 	check(!arm64_native_vcpu_set_state(fixture->vcpu,&fixture->state),"supply guest GPR operands");
 	uint64_t before[4],after[4];
+	uint64_t timer_before[5],timer_after[5];
+	bool mask_before=true,mask_after=false;
+	clockevent_device*event=clockevent_get_current();
 	uintn_t flags=irq_save();
+	bool timer_mask=event&&!irq_get_irqchip_state(event->irq,IRQCHIP_STATE_MASKED,&mask_before);
+	__asm__ volatile(
+		"mrs %0,cntp_ctl_el0; mrs %1,cntp_cval_el0; mrs %2,cntv_ctl_el0; mrs %3,cntv_cval_el0; mrs %4,cntfrq_el0"
+		:"=r"(timer_before[0]),"=r"(timer_before[1]),"=r"(timer_before[2]),"=r"(timer_before[3]),"=r"(timer_before[4])
+	);
 	__asm__ volatile("mrs %0,sctlr_el1; mrs %1,ttbr1_el1; mrs %2,tpidr_el1; mrs %3,tcr_el1"
 		:"=r"(before[0]),"=r"(before[1]),"=r"(before[2]),"=r"(before[3]));
 	bool ran=run_for(fixture,NATIVE_EXIT_HVC,&exit);
 	__asm__ volatile("mrs %0,sctlr_el1; mrs %1,ttbr1_el1; mrs %2,tpidr_el1; mrs %3,tcr_el1"
 		:"=r"(after[0]),"=r"(after[1]),"=r"(after[2]),"=r"(after[3]));
+	__asm__ volatile(
+		"mrs %0,cntp_ctl_el0; mrs %1,cntp_cval_el0; mrs %2,cntv_ctl_el0; mrs %3,cntv_cval_el0; mrs %4,cntfrq_el0"
+		:"=r"(timer_after[0]),"=r"(timer_after[1]),"=r"(timer_after[2]),"=r"(timer_after[3]),"=r"(timer_after[4])
+	);
+	if(timer_mask)timer_mask=!irq_get_irqchip_state(event->irq,IRQCHIP_STATE_MASKED,&mask_after);
 	irq_restore(flags);
 	if(!check(ran,"real EL1 guest returns through HVC"))return;
 	check(!memcmp(before,after,sizeof(before)),"host MMU and per-CPU TLS survive guest register changes");
+	check(timer_mask&&mask_before==mask_after,"native entry restores this CPU's actual clockevent PPI mask");
+	check(
+		(timer_before[0]&3)==(timer_after[0]&3)&&timer_before[1]==timer_after[1]&&
+		(timer_before[2]&3)==(timer_after[2]&3)&&timer_before[3]==timer_after[3]&&timer_before[4]==timer_after[4],
+		"host physical/virtual timer controls, deadlines and frequency survive guest execution"
+	);
 	uint64_t*data=(void*)((uint8_t*)mm_pinned_data(fixture->ram)+PAGE_SIZE);
 	check(data[0]==4,"CurrentEL proves the fixture executed at EL1");
 	check(data[1]==42&&fixture->state.x[12]==19&&fixture->state.x[13]==23,"guest arithmetic and real stack access use authorized RAM");
@@ -154,6 +174,23 @@ static void basic_tests(native_fixture*fixture){
 	bool repeated=true;
 	for(unsigned i=0;i<16;i++)if(!run_for(fixture,NATIVE_EXIT_HVC,&exit)||fixture->state.x[11]!=44+i)repeated=false;
 	check(repeated,"repeated entries retain guest state and restore the host each time");
+}
+
+static void timer_entry_tests(native_fixture*fixture){
+	for(unsigned timer=0;timer<2;timer++){
+		check(!reset_fixture(fixture,native_fixture_basic),"reset a native timer-entry fixture");
+		unsigned ctl=timer?NATIVE_CNTP_CTL:NATIVE_CNTV_CTL;
+		fixture->state.sys[ctl]=1;
+		check(!arm64_native_vcpu_set_state(fixture->vcpu,&fixture->state),"arm an already expired architected timer");
+		arm64_native_exit exit={0};
+		int result=arm64_native_vcpu_run(fixture->vcpu,1000,&exit);
+		check(!result&&exit.reason==NATIVE_EXIT_INTERRUPT,"native timer transition returns before entering the guest");
+		check(!arm64_native_vcpu_get_state(fixture->vcpu,&fixture->state),"read the untouched guest state");
+		check(fixture->state.pc==TEST_CODE+(native_fixture_basic-native_fixture_start),"pre-entry timer exit cannot execute a guest instruction");
+		fixture->state.sys[ctl]=0;
+		check(!arm64_native_vcpu_set_state(fixture->vcpu,&fixture->state),"disable the pending native timer");
+		check(run_for(fixture,NATIVE_EXIT_HVC,&exit),"guest resumes after reporting the deasserted timer level");
+	}
 }
 
 static void fault_test(native_fixture*fixture,char*entry,uint64_t target,arm64_native_exit_reason reason,const char*description){
@@ -286,6 +323,7 @@ static int native_selftest(void){
 	int result=create_fixture(fixture);
 	if(check(!result,"create an owned VM, pinned guest memory and EL2 vCPU")){
 		basic_tests(fixture);
+		timer_entry_tests(fixture);
 		isolation_tests(fixture);
 		deadline_tests(fixture);
 		concurrent_tests(fixture);

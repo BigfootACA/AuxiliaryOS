@@ -24,7 +24,13 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_REPLACE_MEMORY=1U<<2,
 	VIRT_ENGINE_FP_STATE=1U<<3,
 	VIRT_ENGINE_INVALIDATE_MEMORY=1U<<4,
+	VIRT_ENGINE_CPU_IRQ_LINES=1U<<5,
 }virt_engine_feature;
+
+typedef enum virt_cpu_line{
+	VIRT_CPU_IRQ,
+	VIRT_CPU_FIQ,
+}virt_cpu_line;
 
 typedef enum virt_exit_reason{
 	VIRT_EXIT_NONE,
@@ -87,6 +93,9 @@ typedef struct virt_engine_ops{
 	int(*set_state)(void*backend,const void*state);
 	int(*run)(void*backend,unsigned budget_us,virt_exit*exit);
 	void(*stop)(void*backend);
+	/* Nonblocking and concurrent with run; reflected by the next bounded
+	 * guest entry. The caller retains the vCPU for this operation. */
+	int(*set_interrupt)(void*backend,virt_cpu_line line,bool asserted);
 }virt_engine_ops;
 
 typedef struct virt_engine{

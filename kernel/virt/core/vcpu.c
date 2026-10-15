@@ -117,3 +117,14 @@ void virt_vcpu_stop(virt_vcpu*vcpu){
 	__atomic_store_n(&vcpu->stopped,true,__ATOMIC_RELEASE);
 	vcpu->vm->engine->ops->stop(vcpu->backend);
 }
+
+int virt_vcpu_set_interrupt(virt_vcpu*vcpu,virt_cpu_line line,bool asserted){
+	if(!vcpu||(line!=VIRT_CPU_IRQ&&line!=VIRT_CPU_FIQ))return EINVAL;
+	virt_vm*vm=vcpu->vm;
+	if(!(vm->info.features&VIRT_ENGINE_CPU_IRQ_LINES)||!vm->engine->ops->set_interrupt)return ENOTSUP;
+	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
+	int result=ESHUTDOWN;
+	if(!vm->stopped)result=vm->engine->ops->set_interrupt(vcpu->backend,line,asserted);
+	spinlock_unlock_irqrestore(&vm->lock,flags);
+	return result;
+}

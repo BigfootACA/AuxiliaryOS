@@ -8,5 +8,6 @@
 /* Resolve the hypervisor physical timer through the architected DT binding.
  * IRQ domain readiness is required; this does not claim or enable the IRQ. */
 extern int arm64_hyp_timer_get_irq(unsigned*irq,irq_type*type);
+extern int arm64_virtual_timer_get_irq(unsigned*irq,irq_type*type);
 
 #endif

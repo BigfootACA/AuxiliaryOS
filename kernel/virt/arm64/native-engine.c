@@ -10,7 +10,8 @@ static int native_probe(virt_engine_info*info){
 	if(result)return result;
 	*info=(virt_engine_info){
 		.architecture=VIRT_ARCH_ARM64,
-		.features=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_SHARED_TRANSLATION|VIRT_ENGINE_REPLACE_MEMORY|VIRT_ENGINE_FP_STATE|VIRT_ENGINE_INVALIDATE_MEMORY,
+		.features=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_SHARED_TRANSLATION|VIRT_ENGINE_REPLACE_MEMORY|
+			VIRT_ENGINE_FP_STATE|VIRT_ENGINE_INVALIDATE_MEMORY|VIRT_ENGINE_CPU_IRQ_LINES,
 		.max_vcpus=ARM64_NATIVE_MAX_VCPUS,
 		.min_ipa_bits=VIRT_MEMORY_MIN_IPA_BITS,
 		.max_ipa_bits=ipa_bits,
@@ -88,6 +89,10 @@ static void native_stop(void*backend){
 	arm64_native_vcpu_stop(backend);
 }
 
+static int native_interrupt(void*backend,virt_cpu_line line,bool asserted){
+	return arm64_native_vcpu_set_interrupt(backend,line,asserted);
+}
+
 static const virt_engine_ops native_ops={
 	.probe=native_probe,
 	.create_vm=native_create_vm,
@@ -100,6 +105,7 @@ static const virt_engine_ops native_ops={
 	.set_state=native_set_state,
 	.run=native_run,
 	.stop=native_stop,
+	.set_interrupt=native_interrupt,
 };
 
 static const virt_engine native_engine={
