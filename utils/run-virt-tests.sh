@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-License-Identifier: LGPL-3.0-or-later
-# Independent virt memory and actual EL2 Stage-2 translation regression.
+# Owned virt memory, real EL2 translations and actual EL1 vCPU execution.
 # QEMU 10.2.0 needs qemu-patches/arm-at-failed-walk.patch; QEMU can name a fixed binary.
 
 set -euo pipefail
@@ -37,15 +37,17 @@ capture_failure(){
 	timeout -s KILL 10s "$GDB" -batch -nx -q "$BUILD_DIR/kernel.elf" \
 		-ex 'set pagination off' -ex "target remote $endpoint" -ex 'info threads' \
 		-ex 'thread apply all info registers pc sp x0 x1 x2 x9 x10 x11 x12 x13' \
-		-ex 'thread apply all bt' >"$output" 2>&1 || true
+		-ex 'thread apply all bt' -ex 'p/x last_crash' \
+		-ex 'x/gx &hyp_last_sequence' -ex 'p/x *(hyp_context*)&hyp_last_context' >"$output" 2>&1 || true
 }
 
 run_case(){
 	local name="$1" accel="$2" cpu="$3" virtualization="$4"
+	local tagged_memory="${5:-off}"
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
 	local pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp"
 	local debugger="$LOGDIR/$name.gdb"
-	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off" -accel "$accel" -cpu "$cpu"
+	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	if ! "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1;then
 		cat "$LOGDIR/$name-dtb.log"
@@ -55,7 +57,7 @@ run_case(){
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$dtb" -pidfile "$pidfile" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
-		-append 'loglevel=6 driver_selftest=virt-memory,virt-stage2,virt-hyp-space kernel_only_test' \
+		-append 'loglevel=6 driver_selftest=virt-memory,virt-stage2,virt-hyp-space,virt-native kernel_only_test' \
 		-serial "file:$log" -qmp "unix:$qmp,server=on,wait=off" \
 		-gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	local child=$! startup=$((SECONDS+10))
@@ -95,16 +97,19 @@ run_case(){
 	grep -aEq 'ARM64 Stage-2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	if [ "$virtualization" = on ];then
 		grep -aEq 'EL2 private space self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'ARM64 native vCPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'ARM64 Stage-2 hardware checks complete' "$log"
 		grep -aq 'ARM64 Stage-2 width 40 hardware checks complete' "$log"
 		if [ "$cpu" = neoverse-n1 ];then grep -aq 'ARM64 Stage-2 width 48 hardware checks complete' "$log";fi
 		if grep -aq 'Stage-2 hardware probe unavailable' "$log";then return 1;fi
 	fi
 	printf 'PASS: %s (4 CPUs, %s, virtualization=%s)\n' "$name" "$accel" "$virtualization"
-	grep -aE 'virt memory self test done:|ARM64 Stage-2 self test done:|Stage-2 hardware checks complete|EL2 private space self test done:' "$log"
+	grep -aE 'virt memory self test done:|ARM64 Stage-2 self test done:|EL2 private space self test done:|ARM64 native vCPU self test done:' "$log"
 }
 
 acceleration="$(bash utils/qemu-accel.sh "$QEMU")"
 if [ "$acceleration" = kvm ];then run_case host-kvm kvm host off;fi
+run_case monitor-v8-tcg tcg cortex-a53 on
 run_case monitor-tcg tcg cortex-a710 on
+run_case monitor-mte-tcg tcg cortex-a710 on on
 run_case monitor-wide-tcg tcg neoverse-n1 on
