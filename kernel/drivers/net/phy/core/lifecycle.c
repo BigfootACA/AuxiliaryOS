@@ -76,103 +76,127 @@ static bool of_property_present(const of_node*node,const char*name){
 		fdt_getprop(tree,node->node,name,&length)!=NULL;
 }
 
-static phy_device*of_fixed_phy_create(
-	device*mac,net_device*dev,
-	void(*adjust_link)(net_device*,phy_device*),bool*present
-){
-	fdt tree=of_node_get_fdt(&mac->of);
+static phy_device *of_fixed_phy_create(of_node *mac, net_device *dev,
+									  void (*adjust_link)(net_device *, phy_device *),
+									  bool *present)
+{
+	fdt tree = of_node_get_fdt(mac);
 	of_node fixed;
 	uint32_t speed;
 	int node;
-	if(present)*present=false;
-	if(!tree||(node=fdt_subnode_offset(tree,mac->of.node,"fixed-link"))<0)
+
+	if (present)
+		*present = false;
+	if (!tree)
 		return NULL;
-	if(present)*present=true;
-	fixed=(of_node){.fdt=mac->of.fdt,.node=node};
-	if(of_read_u32(&fixed,"speed",&speed)<0||!speed){
+	node = fdt_subnode_offset(tree, mac->node, "fixed-link");
+	if (node < 0)
+		return NULL;
+	if (present)
+		*present = true;
+	fixed = (of_node) {.fdt = mac->fdt, .node = node};
+	if (!of_is_enabled(&fixed)) {
+		SETERR(ENODEV);
+		return NULL;
+	}
+	if (of_read_u32(&fixed, "speed", &speed) < 0 || !speed) {
 		SETERR(EINVAL);
 		return NULL;
 	}
-	return fixed_phy_create(
-		dev,(int)speed,of_property_present(&fixed,"full-duplex"),
-		of_property_present(&fixed,"pause"),
-		of_property_present(&fixed,"asym-pause"),adjust_link
-	);
+	return fixed_phy_create(dev, (int)speed, of_property_present(&fixed, "full-duplex"),
+		of_property_present(&fixed, "pause"), of_property_present(&fixed, "asym-pause"),
+		adjust_link);
 }
 
-phy_device*of_phy_connect(
-	device*mac,net_device*dev,mii_bus*bus,
-	void(*adjust_link)(net_device*,phy_device*)
-){
-	phy_device*phydev=NULL;
+phy_device *of_phy_connect_node(const of_node *firmware, net_device *dev, mii_bus *bus,
+							   void (*adjust_link)(net_device *, phy_device *))
+{
+	of_node consumer, node;
+	phy_device *phydev = NULL;
 	phy_interface_t mode;
-	of_node node;
-	uint32_t phandle=0;
-	bool explicit_phy=false;
-	bool fixed_present=false;
+	uint32_t phandle = 0;
+	bool explicit_phy = false, fixed_present = false;
 	int count;
-	if(unlikely(!mac||!dev))return NULL;
-	mode=of_get_phy_mode(&mac->of);
-	if((phydev=of_fixed_phy_create(mac,dev,adjust_link,&fixed_present))){
-		phydev->interface=mode;
+
+	if (!firmware || !dev) {
+		SETERR(EINVAL);
+		return NULL;
+	}
+	consumer = *firmware;
+	mode = of_get_phy_mode(&consumer);
+	phydev = of_fixed_phy_create(&consumer, dev, adjust_link, &fixed_present);
+	if (phydev) {
+		phydev->interface = mode;
 		return phydev;
 	}
-	if(fixed_present)return NULL;
-	if(of_property_present(&mac->of,"phy-handle")){
-		explicit_phy=true;
-		if(of_read_u32(&mac->of,"phy-handle",&phandle)<0||!phandle){
+	if (fixed_present)
+		return NULL;
+	if (of_property_present(&consumer, "phy-handle")) {
+		explicit_phy = true;
+		if (of_read_u32(&consumer, "phy-handle", &phandle) < 0 || !phandle) {
 			SETERR(EINVAL);
 			return NULL;
 		}
-	}else if(of_property_present(&mac->of,"phy")){
-		explicit_phy=true;
-		if(of_read_u32(&mac->of,"phy",&phandle)<0||!phandle){
+	} else if (of_property_present(&consumer, "phy")) {
+		explicit_phy = true;
+		if (of_read_u32(&consumer, "phy", &phandle) < 0 || !phandle) {
 			SETERR(EINVAL);
 			return NULL;
 		}
 	}
-	if(explicit_phy){
-		if(of_find_node_by_phandle(&mac->of,phandle,&node)!=0){
+	if (explicit_phy) {
+		if (of_find_node_by_phandle(&consumer, phandle, &node)) {
 			SETERR(ENODEV);
 			return NULL;
 		}
-		if(bus)phydev=mdiobus_find_phy_by_node_on_bus(bus,&node);
-		if(!phydev)phydev=mdiobus_find_phy_by_node(&node);
-		/* An explicit handle must never fall through to an unrelated PHY. */
-		if(!phydev){
+		if (bus)
+			phydev = mdiobus_find_phy_by_node_on_bus(bus, &node);
+		if (!phydev)
+			phydev = mdiobus_find_phy_by_node(&node);
+		/* An explicit handle cannot select an unrelated PHY. */
+		if (!phydev) {
 			SETERR(EPROBE_DEFER);
 			return NULL;
 		}
 	}
-	if(!phydev&&of_property_present(&mac->of,"fixed-link")){
-		uint32_t duplex=0,speed=0,pause=0,asym=0;
-		if((count=of_count_u32(&mac->of,"fixed-link"))<5){
+	if (!phydev && of_property_present(&consumer, "fixed-link")) {
+		uint32_t duplex = 0, speed = 0, pause = 0, asym = 0;
+
+		count = of_count_u32(&consumer, "fixed-link");
+		if (count < 5) {
 			SETERR(EINVAL);
 			return NULL;
 		}
-		(void)of_read_u32_index(&mac->of,"fixed-link",1,&duplex);
-		(void)of_read_u32_index(&mac->of,"fixed-link",2,&speed);
-		(void)of_read_u32_index(&mac->of,"fixed-link",3,&pause);
-		(void)of_read_u32_index(&mac->of,"fixed-link",4,&asym);
-		phydev=fixed_phy_create(
-			dev,(int)speed,duplex!=0,pause!=0,asym!=0,adjust_link
-		);
-		if(phydev)phydev->interface=mode;
+		(void)of_read_u32_index(&consumer, "fixed-link", 1, &duplex);
+		(void)of_read_u32_index(&consumer, "fixed-link", 2, &speed);
+		(void)of_read_u32_index(&consumer, "fixed-link", 3, &pause);
+		(void)of_read_u32_index(&consumer, "fixed-link", 4, &asym);
+		phydev = fixed_phy_create(dev, (int)speed, duplex != 0, pause != 0, asym != 0, adjust_link);
+		if (phydev)
+			phydev->interface = mode;
 		return phydev;
 	}
-	/* Legacy firmware without a handle is accepted only when the supplied
-	 * bus has one unambiguous PHY.  Never pick the first device on a
-	 * multi-port bus. */
-	if(!phydev&&!explicit_phy&&bus)phydev=mdiobus_get_single_phy(bus);
-	if(!phydev){
+	if (!phydev && !explicit_phy && bus)
+		phydev = mdiobus_get_single_phy(bus);
+	if (!phydev) {
 		SETERR(ENODEV);
 		return NULL;
 	}
-	if(phy_connect_direct(dev,phydev,adjust_link,mode)!=0){
+	if (phy_connect_direct(dev, phydev, adjust_link, mode)) {
 		phy_device_put(phydev);
 		return NULL;
 	}
 	return phydev;
+}
+
+phy_device *of_phy_connect(device *mac, net_device *dev, mii_bus *bus,
+						   void (*adjust_link)(net_device *, phy_device *))
+{
+	if (!mac) {
+		SETERR(EINVAL);
+		return NULL;
+	}
+	return of_phy_connect_node(&mac->of, dev, bus, adjust_link);
 }
 
 int phy_start(phy_device*phydev){

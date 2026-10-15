@@ -179,6 +179,10 @@ extern phy_device*of_phy_connect(
 	struct device*mac,struct net_device*dev,mii_bus*bus,
 	void(*adjust_link)(struct net_device*,phy_device*)
 );
+extern phy_device *of_phy_connect_node(
+	const of_node *firmware, struct net_device *dev, mii_bus *bus,
+	void (*adjust_link)(struct net_device *, phy_device *)
+);
 extern int phy_start(phy_device*phydev);
 extern int phy_stop(phy_device*phydev);
 extern int phy_suspend(phy_device*phydev);
