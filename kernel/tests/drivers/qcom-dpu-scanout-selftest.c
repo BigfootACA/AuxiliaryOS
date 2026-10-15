@@ -226,6 +226,27 @@ static int video_test(struct scanout_fixture *fixture)
 		  dpu_read(dpu, dpu->variant->sspp[0] + SSPP_SRC0_ADDR) == dma_first &&
 		  dpu_read(dpu, dpu->variant->sspp[1] + SSPP_SRC_YSTRIDE0) == 12,
 	      "reuse the retired odd/even slot with a different native packed pixel format");
+	fixture->alias_size = pipe->scanout[0].size;
+	fixture->alias = dma_map_single(&fixture->dev, first, fixture->alias_size, DMA_TO_DEVICE);
+	if (fixture->alias == UINT64_MAX)
+		return errno ?: EIO;
+	r = stage_pattern(fixture, 0x55, FORMAT_BGRA8888, 32);
+	check(r == EBUSY && pipe->scanout[0].cpu == first && pipe->scanout[0].retiring &&
+	      pipe->active_slot == 2 && ((uint8_t *)first)[0] == 0x33,
+	      "a larger frame cannot replace an inactive slot whose coherent free is blocked");
+	r = stage_pattern(fixture, 0x66, FORMAT_RGB565, 12);
+	check(r == EBUSY && pipe->scanout[0].cpu == first && !pipe->staged_valid &&
+	      ((uint8_t *)first)[0] == 0x33,
+	      "a smaller fallback frame cannot reuse a slot whose mapping is closing");
+	dma_unmap_single(&fixture->dev, fixture->alias, fixture->alias_size, DMA_TO_DEVICE);
+	fixture->alias = UINT64_MAX;
+	r = stage_pattern(fixture, 0x33, FORMAT_RGB565, 12);
+	first = pipe->scanout[0].cpu;
+	check(!r && first && !pipe->scanout[0].retiring && pipe->staged_slot == 1 &&
+	      pipe->scanout[1].cpu == second,
+	      "staging retries the exact closing allocation before admitting a new payload");
+	if (r)
+		return r;
 	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 	check(r == ETIMEDOUT && pipe->mode_on && peer->mode_on && pipe->stop_pending &&
 		  pipe->frame_pending && pipe->scanout[0].cpu == first &&

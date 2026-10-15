@@ -168,6 +168,7 @@ struct qcom_dpu_scanout {
 	void *cpu;
 	dma_addr_t dma;
 	size_t size;
+	bool retiring;
 };
 
 typedef struct qcom_dpu_pipe{

@@ -20,7 +20,8 @@ int dpu_scanout_stage(qcom_dpu_pipe *pipe, const display_layer_view *layer)
 			return r;
 		pipe->scanout_cleanup_pending = false;
 	}
-	if (slot->cpu && slot->size < size) {
+	if (slot->cpu && (slot->retiring || slot->size < size)) {
+		slot->retiring = true;
 		r = dma_free_coherent_checked(pipe->dpu->dev, slot->size, slot->cpu, slot->dma);
 		if (r)
 			return r;
@@ -68,6 +69,7 @@ int dpu_scanout_release(qcom_dpu_pipe *pipe)
 
 		if (!slot->cpu)
 			continue;
+		slot->retiring = true;
 		r = dma_free_coherent_checked(pipe->dpu->dev, slot->size, slot->cpu, slot->dma);
 		if (r)
 			return r;
