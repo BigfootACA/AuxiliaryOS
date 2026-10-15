@@ -182,6 +182,9 @@ static int pipe_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 				r=EAGAIN;
 				break;
 			}
+			/* Readers must consume this prefix before a large write can finish. */
+			if (put)
+				wait_queue_wake(&p->rwait);
 			if((r=pipe_wait(p,&p->wwait))!=0)break;
 			continue;
 		}
