@@ -3,5 +3,7 @@ target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/hyp-space.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/native-vcpu.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/native-memory.c.o
 target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/native-engine.c.o
+target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/cpu-model.c.o
+target-kernel-virt-arm64 += $(O)/kernel/virt/arm64/debug-control.c.o
 include $(TOPDIR)/kernel/virt/arm64/vgic/Makefile
 target-kernel-virt-arm64 += $(target-kernel-virt-arm64-vgic)
