@@ -347,6 +347,7 @@ struct dwc3_gadget{
 	unsigned event_pos;
 	unsigned event_count;
 	unsigned event_overflow;
+	unsigned expected_event_overflow;
 	unsigned event_trace_count;
 	unsigned setup_trace_count;
 	dwc3_trb*ep0_trbs;

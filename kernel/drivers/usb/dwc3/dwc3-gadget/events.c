@@ -375,7 +375,11 @@ static void dwc3_process_event(dwc3_gadget*g,uint32_t raw){
 static void dwc3_process_events(dwc3_gadget*g){
 	unsigned count=g->event_count;
 	if(g->event_overflow){
-		dev_warn(g->dev,"event count overflow: %u",g->event_overflow);
+		if (g->event_overflow == g->expected_event_overflow)
+			dev_verbose(g->dev, "expected event count overflow: %u", g->event_overflow);
+		else
+			dev_warn(g->dev, "event count overflow: %u", g->event_overflow);
+		g->expected_event_overflow = 0;
 		g->event_overflow=0;
 	}
 	while(count){

@@ -557,6 +557,7 @@ static int overflow_fence(struct transfer_fixture *fixture)
 	      "queue a real request behind the restart fence before event overflow");
 	dwc3_writel(g, DWC3_DEPCMD(ep->physical), TEST_COMMAND_SENTINEL);
 	dwc3_writel(g, DWC3_GEVNTSIZ(0), DWC3_EVENT_BUFFER_SIZE);
+	g->expected_event_overflow = 2 * DWC3_EVENT_BUFFER_SIZE;
 	dwc3_writel(g, DWC3_GEVNTCOUNT(0), 2 * DWC3_EVENT_BUFFER_SIZE);
 	flags = spinlock_lock_irqsave(&g->lock);
 	captured = dwc3_irq_handler(0, g);
@@ -576,7 +577,8 @@ static int overflow_fence(struct transfer_fixture *fixture)
 	while (__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) &&
 	       timer_read_milliseconds() < deadline)
 		task_msleep(1);
-	check(!__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) && !g->event_overflow,
+	check(!__atomic_load_n(&g->event_pending, __ATOMIC_ACQUIRE) && !g->event_overflow &&
+	      !g->expected_event_overflow,
 	      "consume the overflow report without inventing a valid event batch");
 	r = dwc3_stop_event_worker(g);
 	check(!r && !g->event_worker, "join the overflow consumer before inspecting its fence");
