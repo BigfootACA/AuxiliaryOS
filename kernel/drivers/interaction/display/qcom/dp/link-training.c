@@ -225,8 +225,12 @@ static void dp_mainlink_enable(qcom_dp*dp){
 }
 
 void qcom_dp_mainlink_disable(qcom_dp*dp){
-	qcom_dp_link_write(dp,REG_DP_MAINLINK_CTRL,qcom_dp_link_read(dp,REG_DP_MAINLINK_CTRL)&~DP_MAINLINK_ENABLE);
-	qcom_dp_mst_stream_config(dp, false);
+	if (dp->clock_phases & BIT(QCOM_DP_CLOCK_LINK)) {
+		uint32_t control = qcom_dp_link_read(dp, REG_DP_MAINLINK_CTRL);
+
+		qcom_dp_link_write(dp, REG_DP_MAINLINK_CTRL, control & ~DP_MAINLINK_ENABLE);
+		qcom_dp_mst_stream_config(dp, false);
+	}
 	qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_STREAM0);
 	qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_LINK);
 	dp->trained = false;

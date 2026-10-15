@@ -321,6 +321,8 @@ static void source_checks(void)
 	check(dp && registers, "allocate isolated source stream registers");
 	if (dp && registers) {
 		dp->variant = &variant;
+		dp->clock_phases = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK) |
+				   BIT(QCOM_DP_CLOCK_STREAM0);
 		spinlock_init(&dp->event_lock);
 		dp->virtual_hpd = true;
 		dp->physical_lanes = 4;
@@ -364,6 +366,7 @@ static void source_checks(void)
 		      p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] == 0xa5 && !dp->mst_stream_configured,
 		      "restore prior stream registers after stop or training rollback");
 		dp->mst_only = false;
+		dp->clock_phases |= BIT(QCOM_DP_CLOCK_LINK) | BIT(QCOM_DP_CLOCK_STREAM0);
 		qcom_dp_source_link_config(dp);
 		check(p0[MMSS_DP_TIMING_ENGINE_EN / 4] == BIT(0) &&
 		      p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] == 0xa5 && !dp->mst_stream_configured,
@@ -378,6 +381,74 @@ static void source_checks(void)
 	}
 	free(registers);
 	free(dp);
+}
+
+static void gated_access_checks(void)
+{
+	struct gated_fixture {
+		qcom_dp dp;
+		uint32_t ahb[DP_AHB_MIN_SIZE / 4];
+		uint32_t aux[DP_AUX_MIN_SIZE / 4];
+		uint32_t link[DP_LINK_MIN_SIZE / 4];
+		uint32_t p0[DP_P0_MIN_SIZE / 4];
+	} *fixture = zalloc(sizeof(*fixture));
+	const qcom_dp_variant variant = { 0 };
+	qcom_dp *dp;
+	uint32_t control = DP_MAINLINK_ENABLE | DP_MAINLINK_FB_BOUNDARY;
+
+	check(fixture != NULL, "allocate isolated gated DP register banks");
+	if (!fixture)
+		return;
+	dp = &fixture->dp;
+	dp->clock_phases = BIT(QCOM_DP_CLOCK_CORE);
+	dp->trained = true;
+	dp->sink.configured = true;
+	qcom_dp_mainlink_disable(dp);
+	check(dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE) &&
+	      !dp->trained && !dp->sink.configured,
+	      "stop a cold link with unavailable LINK and pixel register banks");
+	dp->link_regs = (qcom_dp_region) {
+		.base = (uint8_t *)fixture->link, .length = sizeof(fixture->link),
+	};
+	dp->p0 = (qcom_dp_region) {
+		.base = (uint8_t *)fixture->p0, .length = sizeof(fixture->p0),
+	};
+	dp->clock_phases |= BIT(QCOM_DP_CLOCK_LINK) | BIT(QCOM_DP_CLOCK_STREAM0);
+	dp->mst_only = true;
+	fixture->link[REG_DP_MAINLINK_CTRL / 4] = control;
+	fixture->p0[MMSS_DP_TIMING_ENGINE_EN / 4] = BIT(0);
+	fixture->p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] = 0xa5;
+	qcom_dp_mst_stream_config(dp, true);
+	qcom_dp_mainlink_disable(dp);
+	check(fixture->link[REG_DP_MAINLINK_CTRL / 4] ==
+	      (control & ~DP_MAINLINK_ENABLE) &&
+	      fixture->p0[MMSS_DP_TIMING_ENGINE_EN / 4] == BIT(0) &&
+	      fixture->p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] == 0xa5 &&
+	      !dp->mst_stream_configured &&
+	      dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE),
+	      "restore live MST pixel state before retiring LINK clock ownership");
+	dp->link_regs.base = NULL;
+	dp->p0.base = NULL;
+	qcom_dp_mainlink_disable(dp);
+	check(dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE),
+	      "repeat link stop after LINK and pixel register banks become unavailable");
+	dp->variant = &variant;
+	dp->ahb = (qcom_dp_region) {
+		.base = (uint8_t *)fixture->ahb, .length = sizeof(fixture->ahb),
+	};
+	dp->aux_regs = (qcom_dp_region) {
+		.base = (uint8_t *)fixture->aux, .length = sizeof(fixture->aux),
+	};
+	spinlock_init(&dp->event_lock);
+	completion_init(&dp->event_ready, "dp-gated-events");
+	dp->events_initialized = true;
+	fixture->aux[REG_DP_HPD_INT_STATUS / 4] = DP_HPD_PLUG | DP_HPD_STATE_CONNECTED;
+	check(qcom_dp_irq(0, dp) &&
+	      fixture->aux[REG_DP_HPD_INT_ACK / 4] == DP_HPD_PLUG &&
+	      dp->event_physical == DP_HPD_PLUG && dp->connected &&
+	      dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE),
+	      "acknowledge and queue physical HPD with only CORE register access");
+	free(fixture);
 }
 
 struct phase_fixture;
@@ -666,6 +737,7 @@ static int mst_selftest(void)
 	passed = failed = 0;
 	graph_tests();
 	clock_phase_tests();
+	gated_access_checks();
 	codec_checks();
 	source_checks();
 	if (!fixture)
