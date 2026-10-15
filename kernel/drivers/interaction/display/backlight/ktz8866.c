@@ -45,27 +45,8 @@
 #define KTZ_DEFAULT_BRIGHTNESS     1500U
 #define KTZ_MAX_BRIGHTNESS         2047U
 
-typedef struct ktz8866_data ktz8866_data;
-struct ktz8866_data{
-	i2c_client*client;
-	device dev;
-	regulator*vddpos;
-	regulator*vddneg;
-	gpio_desc*enable_gpio;
-	backlight_device backlight;
-	char name[80];
-	of_node follower_node;
-	ktz8866_data*next;
-	unsigned brightness;
-	bool follower_mode;
-	bool has_follower;
-	bool vddpos_enabled;
-	bool vddneg_enabled;
-	bool gpio_requested;
-	bool backlight_registered;
-	bool listed;
-	bool configured;
-};
+#include "ktz8866-private.h"
+#include <limits.h>
 
 static mutex ktz8866_lock=mutex_initiator("ktz8866-registry");
 static ktz8866_data*ktz8866_devices;
@@ -144,10 +125,49 @@ static int ktz_configure(ktz8866_data*ktz){
 	return 0;
 }
 
-static ktz8866_data*ktz_find_locked(const of_node*node){
-	for(ktz8866_data*iter=ktz8866_devices;iter;iter=iter->next)
-		if(iter->listed&&ktz_node_equal(&iter->client->of_node,node))return iter;
+static ktz8866_data *ktz_find_locked(const of_node *node)
+{
+	for (ktz8866_data *iter = ktz8866_devices; iter; iter = iter->next)
+		if (iter->listed && !iter->retiring &&
+		    ktz_node_equal(&iter->client->of_node, node))
+			return iter;
 	return NULL;
+}
+
+int ktz8866_publish(ktz8866_data *ktz)
+{
+	ktz8866_data *follower = NULL;
+	int r;
+
+	if (!ktz || !ktz->client || !ktz->configured || ktz->retiring)
+		return EINVAL;
+	r = mutex_lock(&ktz8866_lock);
+	if (r)
+		return r;
+	if (ktz->listed || ktz_find_locked(&ktz->client->of_node)) {
+		r = EEXIST;
+		goto out;
+	}
+	if (ktz->has_follower) {
+		follower = ktz_find_locked(&ktz->follower_node);
+		if (!follower || !follower->follower_mode) {
+			r = EPROBE_DEFER;
+			goto out;
+		}
+		if (follower->users == UINT_MAX) {
+			r = EOVERFLOW;
+			goto out;
+		}
+		follower->users++;
+		ktz->follower = follower;
+	}
+	ktz->next = ktz8866_devices;
+	ktz8866_devices = ktz;
+	ktz->listed = true;
+	r = 0;
+out:
+	mutex_unlock(&ktz8866_lock);
+	return r;
 }
 
 static int ktz_program_one(ktz8866_data*ktz,unsigned previous,unsigned brightness){
@@ -185,8 +205,9 @@ static int ktz_set_pair_locked(ktz8866_data*ktz,unsigned brightness){
 	unsigned previous,follower_previous=0;
 	int r;
 	if(ktz->has_follower){
-		follower=ktz_find_locked(&ktz->follower_node);
-		if(!follower||!follower->follower_mode)return EPROBE_DEFER;
+		follower = ktz->follower;
+		if (!follower || !follower->listed || follower->retiring)
+			return EPROBE_DEFER;
 	}
 	previous=ktz->brightness;
 	if(follower)follower_previous=follower->brightness;
@@ -219,25 +240,106 @@ static int ktz_backlight_get(backlight_device*backlight,unsigned*brightness){
 	return 0;
 }
 
-static const backlight_ops ktz_backlight_ops={
+const backlight_ops ktz_backlight_ops = {
 	.set_brightness=ktz_backlight_set,
 	.get_brightness=ktz_backlight_get,
 };
 
-static void ktz_release(ktz8866_data*ktz){
-	if(!ktz)return;
-	if(ktz->gpio_requested)gpiod_free(ktz->enable_gpio);
-	if(ktz->enable_gpio)gpiod_put(ktz->enable_gpio);
-	ktz->enable_gpio=NULL;
-	ktz->gpio_requested=false;
-	if(ktz->vddneg_enabled)(void)regulator_disable(ktz->vddneg);
-	if(ktz->vddpos_enabled)(void)regulator_disable(ktz->vddpos);
-	ktz->vddneg_enabled=false;
-	ktz->vddpos_enabled=false;
-	regulator_put(ktz->vddneg);
-	regulator_put(ktz->vddpos);
-	ktz->vddneg=NULL;
-	ktz->vddpos=NULL;
+static int ktz_release(ktz8866_data *ktz)
+{
+	int r;
+
+	if (ktz->hw_enabled) {
+		r = gpiod_direction_output(ktz->enable_gpio, false);
+		if (r)
+			return r;
+		ktz->hw_enabled = false;
+	}
+	if (ktz->vddneg_enabled) {
+		r = regulator_disable(ktz->vddneg);
+		if (r)
+			return r;
+		ktz->vddneg_enabled = false;
+	}
+	if (ktz->vddpos_enabled) {
+		r = regulator_disable(ktz->vddpos);
+		if (r)
+			return r;
+		ktz->vddpos_enabled = false;
+	}
+	r = regulator_put_checked(ktz->vddneg);
+	if (r)
+		return r;
+	ktz->vddneg = NULL;
+	r = regulator_put_checked(ktz->vddpos);
+	if (r)
+		return r;
+	ktz->vddpos = NULL;
+	if (ktz->gpio_requested)
+		gpiod_free(ktz->enable_gpio);
+	gpiod_put(ktz->enable_gpio);
+	ktz->enable_gpio = NULL;
+	ktz->gpio_requested = false;
+	return 0;
+}
+
+int ktz8866_cleanup(ktz8866_data *ktz)
+{
+	ktz8866_data **at;
+	int r;
+
+	if (!ktz)
+		return EINVAL;
+	r = mutex_lock(&ktz8866_lock);
+	if (r)
+		return r;
+	if (ktz->users) {
+		mutex_unlock(&ktz8866_lock);
+		return EBUSY;
+	}
+	ktz->retiring = true;
+	mutex_unlock(&ktz8866_lock);
+	if (ktz->backlight_registered) {
+		r = backlight_device_unregister(&ktz->backlight);
+		if (r) {
+			if (!mutex_lock(&ktz8866_lock)) {
+				ktz->retiring = false;
+				mutex_unlock(&ktz8866_lock);
+			}
+			return r;
+		}
+		ktz->backlight_registered = false;
+	}
+	if (ktz->configured && !ktz->quiesced) {
+		r = mutex_lock(&ktz8866_lock);
+		if (r)
+			return r;
+		r = ktz->follower ? ktz_set_pair_locked(ktz, 0) : ktz_set_one(ktz, 0);
+		if (!r)
+			ktz->quiesced = true;
+		mutex_unlock(&ktz8866_lock);
+		if (r)
+			return r;
+	}
+	r = ktz_release(ktz);
+	if (r)
+		return r;
+	r = mutex_lock(&ktz8866_lock);
+	if (r)
+		return r;
+	if (ktz->follower) {
+		ktz->follower->users--;
+		ktz->follower = NULL;
+	}
+	for (at = &ktz8866_devices; *at && *at != ktz; at = &(*at)->next)
+		;
+	if (*at)
+		*at = ktz->next;
+	ktz->next = NULL;
+	ktz->listed = false;
+	ktz->configured = false;
+	mutex_unlock(&ktz8866_lock);
+	return 0;
 }
 
 static int ktz_parse_follower(ktz8866_data*ktz){
@@ -310,15 +412,13 @@ static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 	if(ktz->enable_gpio){
 		if((r=gpiod_request(ktz->enable_gpio,"ktz8866-enable"))!=0)goto fail;
 		ktz->gpio_requested=true;
+		ktz->hw_enabled = true;
 		if((r=gpiod_direction_output(ktz->enable_gpio,true))!=0)goto fail;
 	}
 	if((r=ktz_configure(ktz))!=0)goto fail;
-	if(ktz->has_follower){
-		if((r=mutex_lock(&ktz8866_lock))!=0)goto fail;
-		if(!ktz_find_locked(&ktz->follower_node))r=EPROBE_DEFER;
-		mutex_unlock(&ktz8866_lock);
-		if(r)goto fail;
-	}
+	r = ktz8866_publish(ktz);
+	if (r)
+		goto fail;
 	if(!ktz->follower_mode){
 		snprintf(
 			ktz->name,sizeof(ktz->name),"ktz8866-backlight-%d-%02x",
@@ -336,42 +436,33 @@ static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 		ktz->backlight_registered=true;
 	}
 	client->data=ktz;
-	if((r=mutex_lock(&ktz8866_lock))!=0)goto fail_bound;
-	ktz->next=ktz8866_devices;
-	ktz8866_devices=ktz;
-	ktz->listed=true;
-	mutex_unlock(&ktz8866_lock);
 	return 0;
-fail_bound:
-	client->data=NULL;
-	if(ktz->backlight_registered)
-		(void)backlight_device_unregister(&ktz->backlight);
-	ktz->backlight_registered=false;
 fail:
-	ktz_release(ktz);
+	{
+		int cleanup = ktz8866_cleanup(ktz);
+
+		if (cleanup) {
+			client->data = ktz;
+			dev_warn(&ktz->dev, "probe cleanup retained: %s", strerror(cleanup));
+			return 0;
+		}
+	}
 	free(ktz);
 	return r;
 }
 
-static int ktz_remove(i2c_client*client){
-	ktz8866_data*ktz=client?client->data:NULL;
-	ktz8866_data**at;
+static int ktz_remove(i2c_client *client)
+{
+	ktz8866_data *ktz = client ? client->data : NULL;
 	int r;
-	if(!ktz)return 0;
-	if((r=mutex_lock(&ktz8866_lock))!=0)return r;
-	if(ktz->follower_mode)(void)ktz_set_one(ktz,0);
-	else (void)ktz_set_pair_locked(ktz,0);
-	for(at=&ktz8866_devices;*at&&*at!=ktz;at=&(*at)->next);
-	if(*at)*at=ktz->next;
-	ktz->next=NULL;
-	ktz->listed=false;
-	mutex_unlock(&ktz8866_lock);
-	if(ktz->backlight_registered&&(r=backlight_device_unregister(&ktz->backlight))!=0)return r;
-	ktz->backlight_registered=false;
-	if(ktz->enable_gpio)(void)gpiod_direction_output(ktz->enable_gpio,false);
-	ktz_release(ktz);
-	client->data=NULL;
-	ktz->client=NULL;
+
+	if (!ktz)
+		return 0;
+	r = ktz8866_cleanup(ktz);
+	if (r)
+		return r;
+	client->data = NULL;
+	ktz->client = NULL;
 	free(ktz);
 	return 0;
 }
