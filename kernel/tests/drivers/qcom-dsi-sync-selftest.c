@@ -5,6 +5,7 @@
 #include <kernel/soc/dma.h>
 #include <kernel/tests/selftest.h>
 #include <kernel/time/timer.h>
+#include <stdio.h>
 
 struct sync_fixture {
 	qcom_dsi hosts[2];
