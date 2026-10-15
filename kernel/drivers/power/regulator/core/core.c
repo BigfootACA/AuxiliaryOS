@@ -281,7 +281,7 @@ int regulator_bulk_unregister(regulator_dev*const*rdevs,size_t count){
 			r=ENOENT;
 			break;
 		}
-		if(rdev->open_count||rdev->use_count||rdev->notifiers){
+		if (rdev->open_count || rdev->use_count || rdev->load_uA || rdev->notifiers) {
 			r=EBUSY;
 			break;
 		}
@@ -391,13 +391,31 @@ regulator*regulator_get_optional_from_node(device*consumer,const of_node*node,co
 	return get_common(consumer,node,id,true);
 }
 
-void regulator_put(regulator*reg){
-	if(!reg)return;
+int regulator_put_checked(regulator *reg)
+{
+	int r;
+
+	if (!reg)
+		return 0;
+	if (!reg->rdev)
+		return EINVAL;
+	if (reg->load_uA) {
+		r = regulator_set_load(reg, 0);
+		if (r)
+			return r;
+	}
 	spinlock_lock(&regulator_lock);
-	if(reg->rdev->open_count)reg->rdev->open_count--;
+	if (!reg->rdev->open_count) {
+		spinlock_unlock(&regulator_lock);
+		return EINVAL;
+	}
+	reg->rdev->open_count--;
 	spinlock_unlock(&regulator_lock);
 	free(reg);
+	return 0;
 }
+
+void regulator_put(regulator *reg) { (void)regulator_put_checked(reg); }
 
 int regulator_enable(regulator*reg){
 	regulator_dev*stack[REGULATOR_MAX_DEPTH];

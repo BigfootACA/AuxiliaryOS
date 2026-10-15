@@ -37,12 +37,14 @@ struct regulator_dev{
 	mutex lock;
 	unsigned use_count;
 	unsigned open_count;
+	int load_uA;
 	bool registered;
 };
 
 struct regulator{
 	regulator_dev*rdev;
 	device*consumer;
+	int load_uA;
 };
 
 extern int regulator_voltage_at(regulator_dev*rdev,unsigned selector);

@@ -121,6 +121,7 @@ extern regulator*regulator_get(struct device*consumer,const char*id);
 extern regulator*regulator_get_optional(struct device*consumer,const char*id);
 extern regulator*regulator_get_from_node(struct device*consumer,const union of_node*node,const char*id);
 extern regulator*regulator_get_optional_from_node(struct device*consumer,const union of_node*node,const char*id);
+extern int regulator_put_checked(regulator *reg);
 extern void regulator_put(regulator*reg);
 extern int regulator_enable(regulator*reg);
 extern int regulator_disable(regulator*reg);
