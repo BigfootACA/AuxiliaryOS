@@ -10,6 +10,7 @@
 #define RNDIS_RESPONSE_DEPTH 8U
 #define RNDIS_FRAME_SIZE 1514U
 #define RNDIS_BUFFER_SIZE 16384U
+#define RNDIS_TX_DEPTH 16U
 
 struct rndis_response {
 	size_t length;
@@ -27,6 +28,14 @@ struct rndis_protocol {
 	bool initialized;
 };
 
+struct rndis_state;
+struct rndis_tx_slot {
+	struct rndis_state *state;
+	usb_request *request;
+	uint8_t *buffer;
+	bool busy;
+};
+
 struct rndis_state {
 	usb_function *function;
 	net_device *netdev;
@@ -35,7 +44,8 @@ struct rndis_state {
 	struct rndis_protocol protocol;
 	usb_request *notify_request;
 	usb_request *out_request;
-	usb_request *in_request;
+	struct rndis_tx_slot tx[RNDIS_TX_DEPTH];
+	unsigned int tx_count;
 	usb_endpoint_descriptor notify_desc;
 	usb_endpoint_descriptor out_desc;
 	usb_endpoint_descriptor in_desc;
@@ -44,10 +54,8 @@ struct rndis_state {
 	uint8_t *command;
 	uint8_t *response;
 	uint8_t *out_buffer;
-	uint8_t *in_buffer;
 	unsigned int notifications;
 	bool notify_busy;
-	bool tx_busy;
 	bool configured;
 };
 

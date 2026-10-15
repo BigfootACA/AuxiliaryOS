@@ -116,15 +116,23 @@ static void rndis_out_complete(usb_ep *ep, usb_request *request)
 			state->out_request->allocated);
 }
 
-static void rndis_in_complete(usb_ep *ep, usb_request *request)
+static void rndis_tx_release(struct rndis_tx_slot *slot)
 {
-	struct rndis_state *state = request->context;
+	struct rndis_state *state = slot->state;
 	uintn_t flags = spinlock_lock_irqsave(&state->lock);
 
-	(void)ep;
-	state->tx_busy = false;
-	spinlock_unlock_irqrestore(&state->lock, flags);
+	if (slot->busy) {
+		slot->busy = false;
+		state->tx_count--;
+	}
 	(void)netdev_tx_wake(state->netdev);
+	spinlock_unlock_irqrestore(&state->lock, flags);
+}
+
+static void rndis_in_complete(usb_ep *ep, usb_request *request)
+{
+	(void)ep;
+	rndis_tx_release(request->context);
 }
 
 static struct rndis_state *rndis_net_state(net_device *dev)
@@ -155,6 +163,7 @@ static int rndis_xmit_locked(net_device *dev, const void *frame, size_t length)
 	uintn_t flags = spinlock_lock_irqsave(&state->lock);
 	uint32_t filter = state->protocol.filter;
 	const uint8_t *dest = frame;
+	struct rndis_tx_slot *slot = NULL;
 	size_t used;
 	int r;
 
@@ -183,29 +192,30 @@ static int rndis_xmit_locked(net_device *dev, const void *frame, size_t length)
 			return 0;
 		}
 	}
-	if (state->tx_busy) {
+	for (unsigned int i = 0; i < RNDIS_TX_DEPTH; i++) {
+		if (!state->tx[i].busy) {
+			slot = &state->tx[i];
+			break;
+		}
+	}
+	if (!slot) {
 		spinlock_unlock_irqrestore(&state->lock, flags);
 		return EAGAIN;
 	}
-	state->tx_busy = true;
+	slot->busy = true;
+	if (++state->tx_count == RNDIS_TX_DEPTH)
+		(void)netdev_tx_stop(dev);
 	spinlock_unlock_irqrestore(&state->lock, flags);
-	(void)netdev_tx_stop(dev);
-	r = rndis_packet_wrap(state->in_buffer,
-			      RNDIS_FRAME_SIZE + sizeof(rndis_data_header),
+	r = rndis_packet_wrap(slot->buffer, RNDIS_FRAME_SIZE + sizeof(rndis_data_header),
 			      frame, length, &used);
 	if (!r) {
-		state->in_request->buf = state->in_buffer;
-		state->in_request->length = used;
-		state->in_request->zero = true;
-		r = usb_ep_queue(state->function->endpoints[2],
-				 state->in_request);
+		slot->request->buf = slot->buffer;
+		slot->request->length = used;
+		slot->request->zero = true;
+		r = usb_ep_queue(state->function->endpoints[2], slot->request);
 	}
-	if (r) {
-		flags = spinlock_lock_irqsave(&state->lock);
-		state->tx_busy = false;
-		spinlock_unlock_irqrestore(&state->lock, flags);
-		(void)netdev_tx_wake(dev);
-	}
+	if (r)
+		rndis_tx_release(slot);
 	return r;
 }
 
@@ -301,9 +311,12 @@ static int rndis_disable_locked(struct rndis_state *state)
 	if (first)
 		return first;
 	flags = spinlock_lock_irqsave(&state->lock);
+	if (state->tx_count) {
+		spinlock_unlock_irqrestore(&state->lock, flags);
+		return EBUSY;
+	}
 	rndis_protocol_reset(&state->protocol);
 	state->notify_busy = false;
-	state->tx_busy = false;
 	state->notifications = 0;
 	spinlock_unlock_irqrestore(&state->lock, flags);
 	(void)netdev_tx_wake(state->netdev);
@@ -386,30 +399,37 @@ static int rndis_bind(usb_function *function)
 		return ENOMEM;
 	state->function = function;
 	/* Each DMA direction owns complete cache lines. */
-	state->io_buffer = memalign(PAGE_SIZE, 8 * PAGE_SIZE);
+	state->io_buffer = memalign(PAGE_SIZE, (7 + RNDIS_TX_DEPTH) * PAGE_SIZE);
 	if (!state->io_buffer)
 		goto fail;
-	memzero(state->io_buffer, 8 * PAGE_SIZE);
+	memzero(state->io_buffer, (7 + RNDIS_TX_DEPTH) * PAGE_SIZE);
 	state->notification = state->io_buffer;
 	state->command = state->io_buffer + PAGE_SIZE;
 	state->response = state->io_buffer + 2 * PAGE_SIZE;
 	state->out_buffer = state->io_buffer + 3 * PAGE_SIZE;
-	state->in_buffer = state->io_buffer + 7 * PAGE_SIZE;
 	spinlock_init(&state->lock);
 	mutex_init(&state->io_lock, "rndis-io");
 	memcpy(state->protocol.host_mac, host, sizeof(host));
 	state->notification[0] = 1;
 	state->notify_request = usb_ep_alloc_request(function->endpoints[0]);
 	state->out_request = usb_ep_alloc_request(function->endpoints[1]);
-	state->in_request = usb_ep_alloc_request(function->endpoints[2]);
-	if (!state->notify_request || !state->out_request || !state->in_request)
+	if (!state->notify_request || !state->out_request)
 		goto fail;
+	for (unsigned int i = 0; i < RNDIS_TX_DEPTH; i++) {
+		struct rndis_tx_slot *slot = &state->tx[i];
+
+		slot->state = state;
+		slot->buffer = state->io_buffer + (7 + i) * PAGE_SIZE;
+		slot->request = usb_ep_alloc_request(function->endpoints[2]);
+		if (!slot->request)
+			goto fail;
+		slot->request->complete = rndis_in_complete;
+		slot->request->context = slot;
+	}
 	state->notify_request->complete = rndis_notify_complete;
 	state->notify_request->context = state;
 	state->out_request->complete = rndis_out_complete;
 	state->out_request->context = state;
-	state->in_request->complete = rndis_in_complete;
-	state->in_request->context = state;
 	state->netdev = netdev_alloc(sizeof(state), "rndis%d", &rndis_net_ops);
 	if (!state->netdev)
 		goto fail;
@@ -432,8 +452,9 @@ fail:
 				    state->notify_request);
 	if (state->out_request)
 		usb_ep_free_request(function->endpoints[1], state->out_request);
-	if (state->in_request)
-		usb_ep_free_request(function->endpoints[2], state->in_request);
+	for (unsigned int i = 0; i < RNDIS_TX_DEPTH; i++)
+		if (state->tx[i].request)
+			usb_ep_free_request(function->endpoints[2], state->tx[i].request);
 	free(state->io_buffer);
 	free(state);
 	return r;
@@ -456,7 +477,8 @@ static void rndis_unbind(usb_function *function)
 	netdev_put(state->netdev);
 	usb_ep_free_request(function->endpoints[0], state->notify_request);
 	usb_ep_free_request(function->endpoints[1], state->out_request);
-	usb_ep_free_request(function->endpoints[2], state->in_request);
+	for (unsigned int i = 0; i < RNDIS_TX_DEPTH; i++)
+		usb_ep_free_request(function->endpoints[2], state->tx[i].request);
 	function->private = NULL;
 	free(state->io_buffer);
 	free(state);

@@ -7,6 +7,8 @@
 struct rndis_test_endpoint {
 	usb_ep ep;
 	usb_request *pending;
+	usb_request *requests[RNDIS_TX_DEPTH];
+	unsigned int count;
 	int queue_error;
 	int disable_error;
 };
@@ -20,15 +22,26 @@ static int rndis_test_enable(usb_ep *ep, const usb_endpoint_descriptor *desc,
 	return 0;
 }
 
+static usb_request *rndis_test_pop(struct rndis_test_endpoint *test)
+{
+	usb_request *request = test->pending;
+
+	if (request) {
+		test->count--;
+		memmove(test->requests, test->requests + 1, test->count * sizeof(request));
+		test->pending = test->count ? test->requests[0] : NULL;
+	}
+	return request;
+}
+
 static int rndis_test_disable(usb_ep *ep)
 {
 	struct rndis_test_endpoint *test = ep->driver_data;
-	usb_request *request = test->pending;
+	usb_request *request;
 
 	if (test->disable_error)
 		return test->disable_error;
-	test->pending = NULL;
-	if (request)
+	while ((request = rndis_test_pop(test)))
 		usb_gadget_giveback_request(ep, request, ESHUTDOWN, 0);
 	return 0;
 }
@@ -39,9 +52,11 @@ static int rndis_test_queue(usb_ep *ep, usb_request *request)
 
 	if (test->queue_error)
 		return test->queue_error;
-	if (test->pending)
-		return EBUSY;
-	test->pending = request;
+	if (test->count == RNDIS_TX_DEPTH)
+		return ENOSPC;
+	test->requests[test->count++] = request;
+	if (test->count == 1)
+		test->pending = request;
 	return 0;
 }
 
@@ -99,29 +114,45 @@ void test_usb_rndis_lifecycle(void)
 	memcpy(frame, state->protocol.host_mac, 6);
 	frame[6] = 2;
 	check(!netdev_set_up(state->netdev, true), "open the RNDIS network interface");
-	check(!netdev_xmit(state->netdev, frame, sizeof(frame)) && state->netdev->tx_stopped &&
-	      netdev_xmit(state->netdev, frame, sizeof(frame)) == EAGAIN,
-	      "apply native network backpressure while the RNDIS request is pending");
-	request = endpoints[2].pending;
-	endpoints[2].pending = NULL;
+	{
+		bool accepted = true;
+
+		for (unsigned int i = 0; i < RNDIS_TX_DEPTH; i++) {
+			frame[14] = i;
+			accepted &= !netdev_xmit(state->netdev, frame, sizeof(frame));
+		}
+		for (unsigned int i = 0; i < endpoints[2].count; i++) {
+			usb_request *queued = endpoints[2].requests[i];
+
+			accepted &= queued->length == sizeof(rndis_data_header) + sizeof(frame) &&
+				((uint8_t *)queued->buf)[sizeof(rndis_data_header) + 14] == i;
+		}
+		check(accepted && state->tx_count == RNDIS_TX_DEPTH &&
+		      endpoints[2].count == RNDIS_TX_DEPTH && state->netdev->tx_stopped &&
+		      netdev_xmit(state->netdev, frame, sizeof(frame)) == EAGAIN,
+		      "queue bounded RNDIS packets and stop producers only when all slots are owned");
+	}
+	request = rndis_test_pop(&endpoints[2]);
 	if (request)
 		usb_gadget_giveback_request(&endpoints[2].ep, request, 0, request->length);
-	check(request && !state->netdev->tx_stopped && !state->tx_busy,
-	      "wake network producers after the actual RNDIS completion callback");
+	check(request && !state->netdev->tx_stopped && state->tx_count == RNDIS_TX_DEPTH - 1,
+	      "wake network producers after a RNDIS completion releases a transmit slot");
+	while ((request = rndis_test_pop(&endpoints[2])))
+		usb_gadget_giveback_request(&endpoints[2].ep, request, 0, request->length);
 	endpoints[2].queue_error = EIO;
 	check(netdev_xmit(state->netdev, frame, sizeof(frame)) == EIO &&
-	      !state->netdev->tx_stopped && !state->tx_busy,
+	      !state->netdev->tx_stopped && !state->tx_count,
 	      "release transmit ownership after an injected endpoint queue failure");
 	endpoints[2].queue_error = 0;
 	check(!netdev_xmit(state->netdev, frame, sizeof(frame)),
 	      "retry RNDIS transmission after a recoverable queue failure");
 	endpoints[2].disable_error = EIO;
 	check(driver->set_configuration(&function, 0) == EIO &&
-	      endpoints[2].pending && state->in_request->allocated,
+	      endpoints[2].pending && state->tx[0].request->allocated,
 	      "retain live RNDIS request storage when endpoint disable fails");
 	endpoints[2].disable_error = 0;
 	check(!driver->set_configuration(&function, 0) && !endpoints[1].pending &&
-	      !endpoints[2].pending && !state->tx_busy &&
+	      !endpoints[2].pending && !state->tx_count &&
 	      netdev_xmit(state->netdev, frame, sizeof(frame)) == ENETDOWN,
 	      "retry checked disable and reject traffic after RNDIS disconnect");
  done:
