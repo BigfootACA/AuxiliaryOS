@@ -52,7 +52,17 @@ enum tc_stack_mode {
 	TC_STACK_GENERIC_PROBE_FAIL,
 	TC_STACK_GENERIC_QUIESCE,
 	TC_STACK_MULTI_INSTANCE,
+	TC_STACK_MSIGEN_DISPATCH,
+	TC_STACK_MSIGEN_RETAIN,
+	TC_STACK_MSIGEN_SUBDOMAIN,
+	TC_STACK_MSIGEN_ANONYMOUS,
 	TC_STACK_MODES,
+};
+
+struct tc_stack_msigen_irq {
+	struct tc_stack_test *test;
+	unsigned int irq, function, source, hits;
+	bool registered, handled, sticky;
 };
 
 struct tc_stack_config {
@@ -95,6 +105,10 @@ struct tc_stack_test {
 	bool stream_mapped, action_registered;
 	bool generic_registered;
 	unsigned int generic_probes[2], generic_quiesces[2], generic_removes[2];
+	struct tc_stack_msigen_irq msigen_source[2][TC956X_IRQ_COUNT];
+	irq_domain *msigen_domain[2], *msigen_child;
+	irq_chip msigen_child_chip;
+	unsigned int msigen_child_irq, msi_eois[4];
 };
 
 static inline bool tc_stack_generic_mode(enum tc_stack_mode mode)
@@ -110,6 +124,8 @@ int tc_stack_cleanup(struct tc_stack_test *test);
 int tc_stack_generic_register(struct tc_stack_test *test);
 int tc_stack_generic_unregister(struct tc_stack_test *test);
 int tc_stack_generic_test(struct tc_stack_test *test);
+int tc_stack_msigen_test(struct tc_stack_test *test, struct tc956x_resources resources[2]);
+int tc_stack_msigen_cleanup(struct tc_stack_test *test);
 uint32_t tc_stack_read(struct tc_stack_test *test, unsigned int function,
 		       unsigned int bar, uint32_t offset);
 void tc_stack_write(struct tc_stack_test *test, unsigned int function,

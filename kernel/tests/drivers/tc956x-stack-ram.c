@@ -302,6 +302,15 @@ static const struct pci_msi_ops tc_stack_msi_ops = {
 	.alloc_checked = tc_stack_msi_alloc, .free_checked = tc_stack_msi_free,
 };
 
+static void tc_stack_msi_eoi(irq_data *data, uint64_t token)
+{
+	struct tc_stack_test *test = data->chip_data;
+
+	(void)token;
+	if (data->hwirq < ARRAY_SIZE(test->msi_eois))
+		test->msi_eois[data->hwirq]++;
+}
+
 static int tc_stack_provider_probe(device *dev)
 {
 	struct tc_stack_private *private = dev->data;
@@ -317,6 +326,7 @@ static int tc_stack_provider_probe(device *dev)
 		return r;
 	test->provider_registered = true;
 	test->msi_chip.name = "tc956x-stack-ram-msi";
+	test->msi_chip.eoi = tc_stack_msi_eoi;
 	test->msi_domain = irq_domain_create("tc956x-stack-ram-msi", test->tree,
 					    test->provider_node, 4, &test->msi_chip,
 					    NULL, test, NULL, IRQ_DOMAIN_MSI);
@@ -525,6 +535,9 @@ static int tc_stack_tree(struct tc_stack_test *test)
 			(i ? test->mode == TC_STACK_FN1_DISABLED :
 			 test->mode == TC_STACK_FN0_DISABLED);
 
+		if (test->mode == TC_STACK_MSIGEN_ANONYMOUS)
+			break;
+
 		function = fdt_add_subnode(test->tree, host, name);
 		if (function < 0 || fdt_setprop(test->tree, function, "reg", reg, sizeof(reg)) ||
 		    fdt_setprop_string(test->tree, function, "compatible",
@@ -559,7 +572,8 @@ static int tc_stack_tree(struct tc_stack_test *test)
 		.fdt = &test->tree, .node = fdt_path_offset(test->tree, "/consumer"),
 	};
 	return test->host_node < 0 || test->provider_node < 0 ||
-		test->function_node[0] < 0 || test->function_node[1] < 0 ? EIO : 0;
+		(test->mode != TC_STACK_MSIGEN_ANONYMOUS &&
+		 (test->function_node[0] < 0 || test->function_node[1] < 0)) ? EIO : 0;
 }
 
 int tc_stack_prepare(struct tc_stack_test *test)
@@ -635,6 +649,10 @@ int tc_stack_prepare(struct tc_stack_test *test)
 		tc_stack_write(test, function, 1, 0x1008, 0x00040003);
 		tc_stack_write(test, function, 1, 0x1208, UINT32_MAX);
 		tc_stack_write(test, function, 1, 0x120c, UINT32_MAX);
+		if (test->mode >= TC_STACK_MSIGEN_DISPATCH || test->mode == TC_STACK_DOWNSTREAM)
+			for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source += 4)
+				tc_stack_write(test, function, 1, 0xf020 + function * 0x100 + source,
+					       0xa5e3c1ff);
 		/* BAR assignment remaps these private pages with device attributes. */
 		for (unsigned int bar = 0; bar < 2; bar++)
 			cache_wb_inv_data(test->bars[function][bar],
@@ -688,6 +706,9 @@ int tc_stack_cleanup(struct tc_stack_test *test)
 	test->msi_disable_error = 0;
 	test->msi_mask_error = 0;
 	test->msi_bad_readback = false;
+	r = tc_stack_msigen_cleanup(test);
+	if (r)
+		return r;
 	if (test->action_registered) {
 		r = irq_unregister_handler(test->msi_irq[0], tc_stack_irq, test);
 		if (r)

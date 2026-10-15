@@ -232,6 +232,7 @@ static int tc_hw_state(const struct tc956x_resources *resources)
 	uint16_t message;
 	uint32_t address_low, address_high = 0;
 	unsigned int pvm;
+	bool sources_ready;
 	int cap, r;
 
 	r = tc_hw_check(resources && resources->mac_id == 0 &&
@@ -243,6 +244,20 @@ static int tc_hw_state(const struct tc956x_resources *resources)
 			resources->dma_dev->dma_requester_id ==
 				(((uint32_t)pci->bus->number << 8) | pci->devfn),
 			"READY TC0 retains its distinct original PCI DMA requester");
+	if (r)
+		return r;
+	sources_ready = resources->msigen_domain && resources->msigen_domain->registered &&
+		!resources->msigen_domain->closing &&
+		(resources->msigen_domain->flags & IRQ_DOMAIN_CASCADE) &&
+		resources->msigen_domain->parent_irq == resources->msigen_irq &&
+		resources->msigen_domain->map_count == TC956X_IRQ_COUNT;
+	for (unsigned int source = 0; sources_ready && source < TC956X_IRQ_COUNT; source++) {
+		irq_data *data = irq_get_data(irq_find_mapping(resources->msigen_domain, source));
+
+		sources_ready = data && data->domain == resources->msigen_domain &&
+			data->hwirq == source && !data->parent_data;
+	}
+	r = tc_hw_check(sources_ready, "physical source domain retains all25 explicit mappings");
 	if (r)
 		return r;
 	tc_hw.dma_dev = resources->dma_dev;

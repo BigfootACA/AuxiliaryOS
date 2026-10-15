@@ -74,5 +74,6 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-command-selftest.c.
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-stack-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-stack-ram.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-stack-pci.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-stack-msigen.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dma-coherent-free-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/tc956x-hw-selftest.c.o

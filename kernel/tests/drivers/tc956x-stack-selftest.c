@@ -31,6 +31,7 @@ static const char *const tc_stack_modes[] = {
 	"pvm32", "pvm64", "pvm-mask-fail", "shared-devid",
 	"generic-probe-fail", "generic-quiesce",
 	"multi-instance",
+	"msigen-dispatch", "msigen-retain", "msigen-subdomain", "msigen-anonymous",
 };
 
 bool tc_stack_check(struct tc_stack_test *test, bool passed, const char *message)
@@ -81,6 +82,12 @@ static int tc_stack_resources(struct tc_stack_test *test, unsigned int index,
 		   irq_get_data(resources->msigen_irq) &&
 		   irq_get_data(resources->msigen_irq)->domain == test->msi_domain,
 		   "single MSI fallback owns an actual native IRQ-domain mapping");
+	tc_require(test, resources->msigen_domain && resources->msigen_domain->registered &&
+		   !resources->msigen_domain->closing &&
+		   resources->msigen_domain->map_count == TC956X_IRQ_COUNT &&
+		   resources->msigen_domain->parent_irq == resources->msigen_irq &&
+		   resources->msigen_domain->parent == test->msi_domain,
+		   "explicit source domain retains the checked parent MSI mapping");
 	memcpy(&msi, test->config[index].bytes + TC_STACK_MSI_CAP + 2, sizeof(msi));
 	if (msi & 0x100) {
 		uint32_t mask, pending;
@@ -503,13 +510,15 @@ static int tc_stack_policy(struct tc_stack_test *test)
 	for (unsigned int function = 0; function < 2; function++) {
 		pci_dev *pci = test->pci[function];
 		bool disabled = function ? disabled1 : disabled0;
+		bool anonymous = test->mode == TC_STACK_MSIGEN_ANONYMOUS;
 
 		tc_require(test, pci && pci->vendor == 0x1179 && pci->device == 0x0220 &&
 			   pci->bus->number == TC_STACK_BUS && pci->devfn == function &&
-			   pci->function_of_state == (disabled ? PCI_FUNCTION_OF_UNAVAILABLE :
+			   pci->function_of_state == (anonymous ? PCI_FUNCTION_OF_ABSENT :
+						      disabled ? PCI_FUNCTION_OF_UNAVAILABLE :
 							       PCI_FUNCTION_OF_AVAILABLE) &&
-			   pci->function_of_fdt == test->tree &&
-			   pci->function_of_node == test->function_node[function],
+			   pci->function_of_fdt == (anonymous ? NULL : test->tree) &&
+			   pci->function_of_node == (anonymous ? -1 : test->function_node[function]),
 			   "PCI enumeration retains enabled and disabled function OF policy");
 		for (unsigned int bar = 0; bar < 2; bar++) {
 			unsigned int index = bar ? 4 : 0;
@@ -523,8 +532,16 @@ static int tc_stack_policy(struct tc_stack_test *test)
 				   mm_virt_to_phys((uintn_t)resource->virt) == resource->cpu_addr,
 				   "BAR probing and host windows map private physical RAM");
 		}
-		test->owner[function] = device_find_by_node(test->tree,
+		if (anonymous) {
+			char id[64];
+
+			snprintf(id, sizeof(id), "pci-function-%04x:%02x:00.%u",
+				 pci->bus->domain->number, TC_STACK_BUS, function);
+			test->owner[function] = device_find_by_id(id);
+		} else {
+			test->owner[function] = device_find_by_node(test->tree,
 							 test->function_node[function]);
+		}
 		if (disabled)
 			tc_require(test, !test->owner[function] && !pci->driver &&
 				   !iommu_device_is_attached(pci_dma_device(pci)),
@@ -835,7 +852,8 @@ static int tc_stack_run(struct tc_stack_test *test)
 		   (tc_stack_read(test, 0, 1, 0x1004) & BIT(18)) &&
 		   !(tc_stack_read(test, 0, 1, 0x1008) & BIT(18)),
 		   "actual common code programs TAMAP and enables MSIGEN reset and clock state");
-	if (test->mode == TC_STACK_DOWNSTREAM || test->mode == TC_STACK_GPIO_DISABLED) {
+	if (test->mode == TC_STACK_DOWNSTREAM || test->mode == TC_STACK_GPIO_DISABLED ||
+	    test->mode == TC_STACK_MSIGEN_ANONYMOUS) {
 		device_snapshot *snapshot = device_snapshot_take();
 		pci_function_child *child = NULL;
 
@@ -857,7 +875,10 @@ static int tc_stack_run(struct tc_stack_test *test)
 		gpiod_put(pin);
 		pin = NULL;
 	}
-	if (test->mode == TC_STACK_MULTI_INSTANCE)
+	if (test->mode >= TC_STACK_MSIGEN_DISPATCH || test->mode == TC_STACK_DOWNSTREAM)
+		tc_require(test, !tc_stack_msigen_test(test, resources),
+			   "native MSIGEN source dispatch and retained cascade lifetimes");
+	else if (test->mode == TC_STACK_MULTI_INSTANCE)
 		tc_require(test, !tc_stack_multi_instance(test, chip),
 			   "two live instances preserve independent GPIO and cleanup");
 	else if (test->mode == TC_STACK_GPIO_LIFETIME)
@@ -903,6 +924,11 @@ out:
 	if (test->owner[1])
 		tc_stack_check(test, !regmap_lookup_by_device(test->owner[1]),
 			       "retired secondary has no registered function map");
+	for (unsigned int function = 0; function < 2; function++)
+		if (test->msigen_domain[function])
+			tc_stack_check(test, !test->msigen_domain[function]->registered &&
+				       !test->msigen_domain[function]->map_count,
+				       "all source mappings and cascade parent pins retire after retry");
 	for (unsigned int index = 0; index < 2; index++) {
 		uint16_t msi;
 
@@ -946,6 +972,9 @@ static int tc_stack_worker(void *context)
 		test->next = tc_stack_tests;
 		tc_stack_tests = test;
 		r = tc_stack_run(test);
+		if (mode >= TC_STACK_MSIGEN_DISPATCH)
+			log_info("TC956x source RAM mode %u: %u checks, %u failures, result %d",
+				 mode, test->checks, test->failures, r);
 		checks += test->checks;
 		failures += test->failures;
 		modes++;
