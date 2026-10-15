@@ -6,11 +6,30 @@
 #include<kernel/time/timer.h>
 #include<platform.h>
 
-static void tsleep(uint64_t val,uint64_t f){
-	uint64_t freq=MAX(timer_read_freq()/f,1);
-	uint64_t start=timer_read_tick();
-	uint64_t end=start+(val*freq);
-	while(end>timer_read_tick())
+static u64 delay_ticks(u64 val, u64 freq, u64 units)
+{
+	u64 ticks = val / units;
+	u64 remainder = val % units;
+	u64 tail, product;
+
+	if (freq && ticks > UINT64_MAX / freq)
+		return UINT64_MAX;
+	ticks *= freq;
+	/* Callers use units <= 1e9, so the remainder product fits in u64. */
+	product = remainder * (freq % units);
+	tail = remainder * (freq / units) + product / units;
+	tail += product % units != 0;
+	if (tail > UINT64_MAX - ticks)
+		return UINT64_MAX;
+	return ticks + tail;
+}
+
+static void tsleep(u64 val, u64 units)
+{
+	u64 ticks = delay_ticks(val, timer_read_freq(), units);
+	u64 start = timer_read_tick();
+
+	while ((u64)(timer_read_tick() - start) < ticks)
 		cpu_relax();
 }
 
