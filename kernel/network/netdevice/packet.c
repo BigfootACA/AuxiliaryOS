@@ -18,6 +18,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/time/timer.h>
+#include "tx-queue.h"
 
 static spinlock packet_lock=spinlock_initiator;
 static net_packet_handler*packet_handlers;
@@ -30,10 +31,10 @@ static bool netdev_offload_active(const net_packet_offload*offload){
 	);
 }
 
-static int netdev_offload_validate_locked(
-	const net_device*dev,size_t length,const net_packet_offload*offload,
-	size_t*segments
-){
+int netdev_offload_validate_locked(const net_device *dev, size_t length,
+				   const net_packet_offload *offload,
+				   size_t *segments)
+{
 	size_t payload;
 	uint64_t feature;
 	bool tso=false;
@@ -105,10 +106,11 @@ static int netdev_offload_validate_locked(
 	return 0;
 }
 
-static int netdev_xmit_common(
-	net_device*dev,uint16_t protocol,const void*packet,size_t length,
-	bool protocol_aware,const net_packet_offload*offload
-){
+static int netdev_xmit_common(net_device *dev, uint16_t protocol,
+			      const void *packet, size_t length,
+			      bool protocol_aware, const net_packet_offload *offload,
+			      bool active_queue)
+{
 	uintn_t tx_flags,dev_flags;
 	size_t packet_count=1;
 	uint64_t wire_bytes=length;
@@ -123,13 +125,13 @@ static int netdev_xmit_common(
 		r=ENODEV;
 		goto done;
 	}
-	if(!has_bit(dev->flags,NETDEV_F_UP)){
+	if (!active_queue && !has_bit(dev->flags, NETDEV_F_UP)) {
 		dev->stats.tx_dropped++;
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 		r=ENETDOWN;
 		goto done;
 	}
-	if(dev->tx_blocked){
+	if (!active_queue && dev->tx_blocked) {
 		dev->stats.tx_dropped++;
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 		r=EBUSY;
@@ -193,7 +195,7 @@ int netdev_xmit_ex(
 		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
 	}
 	for(;;){
-		r=netdev_xmit_common(dev,0,packet,length,false,NULL);
+		r = netdev_xmit_common(dev, 0, packet, length, false, NULL, false);
 		if(r!=EAGAIN&&r!=ENOSPC)return r;
 		if(nonblock)return SETERR(EAGAIN);
 		if(deadline){
@@ -220,7 +222,7 @@ int netdev_xmit_offload_ex(
 		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
 	}
 	for(;;){
-		r=netdev_xmit_common(dev,0,packet,length,false,offload);
+		r = netdev_xmit_common(dev, 0, packet, length, false, offload, false);
 		if(r!=EAGAIN&&r!=ENOSPC)return r;
 		if(nonblock)return SETERR(EAGAIN);
 		if(deadline){
@@ -250,7 +252,7 @@ int netdev_xmit_protocol_ex(
 		deadline=timeout_ms>UINT64_MAX-now?UINT64_MAX:now+timeout_ms;
 	}
 	for(;;){
-		r=netdev_xmit_common(dev,protocol,packet,length,true,NULL);
+		r = netdev_xmit_common(dev, protocol, packet, length, true, NULL, false);
 		if(r!=EAGAIN&&r!=ENOSPC)return r;
 		if(nonblock)return SETERR(EAGAIN);
 		if(deadline){
@@ -264,6 +266,15 @@ int netdev_xmit_protocol_ex(
 
 int netdev_xmit_protocol(net_device*dev,uint16_t protocol,const void*packet,size_t length){
 	return netdev_xmit_protocol_ex(dev,protocol,packet,length,true,0);
+}
+
+/* The queue runner already participates in the lifecycle activity drain. */
+int netdev_xmit_queued(net_device *dev, uint16_t protocol, const void *packet,
+		       size_t length, bool protocol_aware,
+		       const net_packet_offload *offload)
+{
+	return netdev_xmit_common(dev, protocol, packet, length, protocol_aware,
+				  offload, true);
 }
 
 int netdev_tx_stop(net_device*dev){
@@ -286,8 +297,10 @@ int netdev_tx_wake(net_device*dev){
 	flags=spinlock_lock_irqsave(&dev->lock);
 	wake=dev->tx_stopped;
 	dev->tx_stopped=false;
+	dev->tx_wake_generation++;
 	spinlock_unlock_irqrestore(&dev->lock,flags);
 	if(wake)(void)wait_queue_wake_all(&dev->tx_ready_wait);
+	netdev_tx_queue_kick(dev);
 	return 0;
 }
 

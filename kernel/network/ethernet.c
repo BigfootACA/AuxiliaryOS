@@ -63,7 +63,7 @@ int ethernet_xmit_from(
 	memcpy(header->source,info.dev_addr,ETH_ALEN);
 	header->protocol=htons(protocol);
 	if(length)memcpy(frame+ETH_HLEN,payload,length);
-	r=netdev_xmit(dev,frame,padded);
+	r = netdev_queue_xmit(dev, frame, padded);
 	if(!r){
 		net_packet_info packet_info={
 			.link_header=frame,

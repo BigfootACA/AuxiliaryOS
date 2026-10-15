@@ -19,6 +19,7 @@
 #include<stdio.h>
 #include<kernel/core/kernel.h>
 #include<kernel/net/netdevice.h>
+#include "tx-queue.h"
 
 static spinlock netdev_lock=spinlock_initiator;
 static net_device*netdev_list;
@@ -253,6 +254,7 @@ int netdev_unregister(net_device*dev){
 		tx_flags=spinlock_lock_irqsave(&dev->tx_lock);
 	}
 	spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+	netdev_tx_queue_purge(dev);
 	if(stop&&dev->ops->stop)r=dev->ops->stop(dev);
 	if(r<0)r=-r;
 	if(r){

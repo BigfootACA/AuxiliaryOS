@@ -16,6 +16,7 @@
 #include<string.h>
 #include<linux/if_ether.h>
 #include<kernel/net/netdevice.h>
+#include "tx-queue.h"
 
 static int netdev_callback_begin(net_device*dev){
 	uintn_t dev_flags,tx_flags;
@@ -39,6 +40,7 @@ static int netdev_callback_begin(net_device*dev){
 			dev->rx_blocked=false;
 			spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 			spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
+			netdev_tx_queue_kick(dev);
 			return r;
 		}
 	}
@@ -55,6 +57,7 @@ static void netdev_callback_end(net_device*dev){
 	dev->rx_blocked=false;
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	spinlock_unlock_irqrestore(&dev->tx_lock,flags);
+	netdev_tx_queue_kick(dev);
 }
 
 int netdev_set_up(net_device*dev,bool up){
@@ -93,6 +96,7 @@ int netdev_set_up(net_device*dev,bool up){
 			spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 			spinlock_unlock_irqrestore(&dev->tx_lock,tx_flags);
 			mutex_unlock(&dev->lifecycle_lock);
+			netdev_tx_queue_kick(dev);
 			return SETERR(r);
 		}
 	}
@@ -102,6 +106,7 @@ int netdev_set_up(net_device*dev,bool up){
 		dev->flags&=~(NETDEV_F_UP|NETDEV_F_RUNNING);
 		dev->stop_pending=true;
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
+		netdev_tx_queue_purge(dev);
 		if(dev->ops->stop&&(r=dev->ops->stop(dev))!=0){
 			if(r<0)r=-r;
 			dev_flags=spinlock_lock_irqsave(&dev->lock);
@@ -148,6 +153,7 @@ int netdev_set_up(net_device*dev,bool up){
 		spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	}
 	mutex_unlock(&dev->lifecycle_lock);
+	netdev_tx_queue_kick(dev);
 	if(r)return SETERR(r);
 	return 0;
 }
@@ -186,10 +192,16 @@ int netdev_set_link_settings(
 
 int netdev_set_mtu(net_device*dev,uint32_t mtu){
 	uintn_t flags;
+	bool changed;
 	int r=0;
 	if(unlikely(!dev||mtu==0))RET(EINVAL);
 	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
 	if((r=netdev_callback_begin(dev))!=0)goto out;
+	flags = spinlock_lock_irqsave(&dev->lock);
+	changed = dev->mtu != mtu;
+	spinlock_unlock_irqrestore(&dev->lock, flags);
+	if (changed)
+		netdev_tx_queue_purge(dev);
 	if(dev->ops->set_mtu&&(r=dev->ops->set_mtu(dev,mtu))!=0)goto unblock;
 	flags=spinlock_lock_irqsave(&dev->lock);
 	dev->mtu=mtu;
@@ -231,6 +243,7 @@ int netdev_set_features(net_device*dev,uint64_t features){
 		goto unblock;
 	}
 	if(features==current)goto unblock;
+	netdev_tx_queue_purge(dev);
 	if(dev->ops->set_features&&(r=dev->ops->set_features(dev,features))!=0)goto unblock;
 	flags=spinlock_lock_irqsave(&dev->lock);
 	dev->features=features;
@@ -373,6 +386,7 @@ int netdev_set_address(net_device*dev,const void*address,size_t length){
 	int r=0;
 	bool registered;
 	bool blocked=false;
+	bool changed;
 	uintn_t dev_flags;
 	if(unlikely(!dev||(!address&&length)||length>NETDEV_ADDR_LEN))RET(EINVAL);
 	if((r=mutex_lock(&dev->lifecycle_lock))!=0)return SETERR(r);
@@ -381,6 +395,12 @@ int netdev_set_address(net_device*dev,const void*address,size_t length){
 	spinlock_unlock_irqrestore(&dev->lock,dev_flags);
 	if(registered&&(r=netdev_callback_begin(dev))!=0)goto out;
 	blocked=registered;
+	dev_flags = spinlock_lock_irqsave(&dev->lock);
+	changed = dev->addr_len != length ||
+		  (length && memcmp(dev->dev_addr, address, length));
+	spinlock_unlock_irqrestore(&dev->lock, dev_flags);
+	if (blocked && changed)
+		netdev_tx_queue_purge(dev);
 	if(registered&&dev->ops->set_mac_address)r=dev->ops->set_mac_address(dev,address,length);
 	if(r)goto done;
 	dev_flags=spinlock_lock_irqsave(&dev->lock);

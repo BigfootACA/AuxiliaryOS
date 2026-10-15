@@ -178,6 +178,16 @@ struct net_device{
 	bool stop_pending;
 	unsigned tx_active;
 	unsigned rx_active;
+	/* Pending and reserved copies share the queue limits and lifecycle drain. */
+	list_queue tx_pending;
+	size_t tx_pending_packets;
+	size_t tx_pending_bytes;
+	uint64_t tx_wake_generation;
+	bool tx_queue_running;
+	/* Protected by the deferred transmit scheduler lock. */
+	net_device *tx_schedule_next;
+	uint64_t tx_retry_deadline;
+	bool tx_scheduled;
 };
 
 typedef void(*netdev_unregister_notify_fn)(net_device*dev);
@@ -310,6 +320,12 @@ extern int netdev_xmit_protocol_ex(
 extern int netdev_tx_stop(net_device*dev);
 extern int netdev_tx_wake(net_device*dev);
 extern int netdev_tx_wait(net_device*dev,uint64_t timeout_ms);
+/* Zero accepts a private copy; later device errors are accounted as drops. */
+extern int netdev_queue_xmit(net_device *dev, const void *packet, size_t length);
+extern int netdev_queue_xmit_protocol(net_device *dev, uint16_t protocol,
+				      const void *packet, size_t length);
+extern int netdev_queue_xmit_offload(net_device *dev, const void *packet,
+				     size_t length, const net_packet_offload *offload);
 extern void netdev_account_rx_error(net_device*dev);
 extern int netdev_receive(
 	net_device*dev,uint16_t protocol,const void*packet,size_t length
