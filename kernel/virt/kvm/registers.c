@@ -107,6 +107,8 @@ int kvm_one_reg(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write){
 	struct kvm_one_reg reg;
 	if(mm_copy_from_user(mm,&reg,address,sizeof(reg)))return EFAULT;
 	if((reg.id&KVM_REG_ARCH_MASK)!=KVM_REG_ARM64)return EINVAL;
+	int model=kvm_model_one_reg(cpu,mm,&reg,write);
+	if(model!=ENOENT)return model;
 	arm64_native_state state;
 	int error=virt_vcpu_get_state(cpu->core,&state,sizeof(state));
 	if(error)return error;
@@ -140,14 +142,13 @@ int kvm_one_reg(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write){
 }
 
 int kvm_reg_list(kvm_cpu*cpu,mm_struct*mm,uint64_t address){
-	(void)cpu;
 	uint64_t count;
 	if(mm_copy_from_user(mm,&count,address,sizeof(count)))return EFAULT;
-	uint64_t needed=KVM_REG_COUNT;
+	uint64_t needed=KVM_REG_COUNT+kvm_model_reg_count(cpu->owner);
 	if(mm_copy_to_user(mm,address,&needed,sizeof(needed)))return EFAULT;
 	if(count<needed)return E2BIG;
 	for(unsigned index=0;index<needed;index++){
-		uint64_t id=reg_id(index);
+		uint64_t id=index<KVM_REG_COUNT?reg_id(index):kvm_model_reg_id(cpu->owner,index-KVM_REG_COUNT);
 		if(address>UINTN_MAX-sizeof(count)-index*sizeof(id))return EFAULT;
 		if(mm_copy_to_user(mm,address+sizeof(count)+index*sizeof(id),&id,sizeof(id)))return EFAULT;
 	}
@@ -155,6 +156,7 @@ int kvm_reg_list(kvm_cpu*cpu,mm_struct*mm,uint64_t address){
 }
 
 void kvm_initial_state(kvm_cpu*cpu,arm64_native_state*state){
+	cpu->debug=(arm64_guest_debug){0};
 	memzero(state,sizeof(*state));
 	state->pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
 	state->sys[NATIVE_SCTLR]=UINT64_C(0x30d00800);
@@ -181,12 +183,19 @@ int kvm_cpu_init(kvm_cpu*cpu,mm_struct*mm,uint64_t address){
 }
 
 int kvm_sysreg_exit(kvm_cpu*cpu,arm64_native_state*state,uint64_t esr){
-	(void)cpu;
 	/* ESR SYS64 ISS uses its own field order, not the KVM one-reg encoding. */
 	unsigned op0=(esr>>20)&3,op1=(esr>>14)&7,crn=(esr>>10)&15,crm=(esr>>1)&15,op2=(esr>>17)&7;
 	uint64_t id=ARM64_SYS_REG(op0,op1,crn,crm,op2);
 	unsigned reg=(esr>>5)&31;
 	uint64_t operand=reg==31?0:state->x[reg];
+	int model=arm64_guest_debug_access(&cpu->debug,(uint16_t)id,&operand,!(esr&1),false);
+	if(model==ENOENT)model=arm64_guest_cpu_access(cpu->owner->model,state,(uint16_t)id,&operand,!(esr&1));
+	if(model!=ENOENT){
+		if(model)return model;
+		if((esr&1)&&reg!=31)state->x[reg]=operand;
+		state->pc+=4;
+		return 0;
+	}
 	if(cpu->owner->vgic&&arm_vgic_has_sysreg((uint16_t)id,false)){
 		int result=arm_vgic_sysreg(cpu->owner->vgic,cpu->id,(uint16_t)id,&operand,!(esr&1),false);
 		if(result)return result;

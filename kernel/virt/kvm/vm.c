@@ -15,6 +15,7 @@ void kvm_vm_unref(kvm_vm*vm){
 	if(!vm||__atomic_sub_fetch(&vm->refs,1,__ATOMIC_ACQ_REL))return;
 	for(unsigned id=0;id<ARM64_NATIVE_MAX_VCPUS;id++)kvm_destroy_cpu(vm->cpus[id]);
 	arm_vgic_destroy(vm->vgic);
+	arm64_guest_cpu_destroy(vm->model);
 	virt_user_memory_unref(vm->source);
 	virt_vm_unref(vm->core);
 	free(vm);
@@ -98,6 +99,8 @@ int kvm_create_vm(mm_struct*mm,uint64_t type,intn_t*result){
 	if(!vm)goto fail;
 	vm->refs=1;
 	vm->info=info;
+	vm->model=arm64_guest_cpu_create(bits,!!(info.features&VIRT_ENGINE_ARM_GIC_SYSREGS));
+	if(!vm->model)goto fail;
 	mutex_init(&vm->control,"kvm-vm");
 	spinlock_init(&vm->power_lock);
 	vm->timer_irqs[KVM_TIMER_PHYSICAL]=30;

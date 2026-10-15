@@ -196,6 +196,12 @@ int kvm_device_create(kvm_vm*vm,mm_struct*mm,uint64_t address,bool legacy){
 	result=kvm_config_begin(vm);
 	if(result)goto done;
 	frozen=true;
+	if(kind==ARM_VGIC_V3){
+		uint64_t pfr0;
+		result=arm64_guest_cpu_read(vm->model,GUEST_PFR0,&pfr0);
+		if(!result&&!((pfr0>>24)&15))result=EINVAL;
+		if(result)goto done;
+	}
 	for(unsigned id=0;id<ARRAY_SIZE(vm->cpus);id++)if(vm->cpus[id]&&vm->cpus[id]->ran)result=EINVAL;
 	if(result)goto done;
 	virt_memory_view*memory=virt_vm_memory(vm->core);

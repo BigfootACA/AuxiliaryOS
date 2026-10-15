@@ -5,6 +5,7 @@
 #include<linux/kvm.h>
 #include<arch/arm64/native-virt.h>
 #include<arch/arm64/virt-gic.h>
+#include<arch/arm64/virt-cpu.h>
 #include<kernel/virt/user-memory.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/pinned.h>
@@ -30,6 +31,7 @@ struct kvm_vm{
 	/* Firmware power transitions never take a target's execution mutex. */
 	spinlock power_lock;
 	arm_vgic*vgic;
+	arm64_guest_cpu*model;
 	unsigned active_runs;
 	bool device_updating;
 	unsigned timer_irqs[KVM_TIMER_COUNT];
@@ -75,6 +77,7 @@ struct kvm_cpu{
 	uint64_t reset_entry;
 	uint64_t reset_context;
 	uint64_t compat_spsr[4];
+	arm64_guest_debug debug;
 	kvm_pending_mmio pending;
 };
 
@@ -112,6 +115,9 @@ extern int kvm_mpidr_write(kvm_cpu*cpu,arm64_native_state*state,uint64_t value);
 extern int kvm_hypercall(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit,bool*userspace);
 extern int kvm_no_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
 extern int kvm_sysreg_exit(kvm_cpu*cpu,arm64_native_state*state,uint64_t esr);
+extern uint64_t kvm_model_reg_id(kvm_vm*vm,unsigned index);
+extern unsigned kvm_model_reg_count(kvm_vm*vm);
+extern int kvm_model_one_reg(kvm_cpu*cpu,mm_struct*mm,const struct kvm_one_reg*reg,bool write);
 extern const file_operations kvm_cpu_ops;
 
 #endif
