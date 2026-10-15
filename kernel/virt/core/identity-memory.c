@@ -186,6 +186,8 @@ int virt_identity_memory_refresh(virt_identity_memory*source){
 		if(!pages)pages=mm_user_pages_pin(source->notifier.mm,range->start,range->size,access);
 		if(!pages){
 			result=errno?:ENOMEM;
+			if (__atomic_load_n(&source->epoch, __ATOMIC_ACQUIRE) != epoch)
+				result = EAGAIN;
 			goto done;
 		}
 		virt_memory_slot slot={.address=range->start,.size=range->size,.access=range->access,.user_pages=pages};
