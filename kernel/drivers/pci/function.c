@@ -77,6 +77,11 @@ struct pci_function_child {
 static struct function_driver_record *function_drivers;
 static spinlock function_lock = spinlock_initiator;
 
+static bool child_role_valid(enum pci_function_role role)
+{
+	return role == PCI_FUNCTION_GPIO || role == PCI_FUNCTION_MAC;
+}
+
 static struct function_driver_record *find_driver(const pci_function_driver *drv)
 {
 	struct function_driver_record *record;
@@ -716,7 +721,7 @@ int pci_function_child_publish(pci_function_owner *owner,
 
 	if (out)
 		*out = NULL;
-	if (!owner || !drv || !out || drv->role != PCI_FUNCTION_GPIO ||
+	if (!owner || !drv || !out || !child_role_valid(drv->role) ||
 	    !drv->child_driver)
 		return EINVAL;
 	generic = drv->child_driver;
@@ -769,7 +774,9 @@ int pci_function_child_publish(pci_function_owner *owner,
 	}
 	if (init)
 		memcpy(child->dev->data, init, init_size);
-	snprintf(child->dev->id, sizeof(child->dev->id), "pci-gpio-%04x:%02x:%02x.%u",
+	snprintf(child->dev->id, sizeof(child->dev->id),
+		 "pci-%s-%04x:%02x:%02x.%u",
+		 drv->role == PCI_FUNCTION_MAC ? "mac" : "gpio",
 		 owner->pci->bus->domain->number, owner->pci->bus->number,
 		 PCI_SLOT(owner->pci->devfn), PCI_FUNC(owner->pci->devfn));
 	r = device_register(owner->dev, child->dev);
@@ -800,7 +807,8 @@ int pci_function_child_for_callback(device *dev,
 
 	if (out)
 		*out = NULL;
-	if (!dev || !drv || !out || role != PCI_FUNCTION_GPIO || drv->role != role)
+	if (!dev || !drv || !out || !child_role_valid(role) ||
+	    drv->role != role)
 		return EINVAL;
 	spinlock_lock(&function_lock);
 	child = find_child(dev);
@@ -838,7 +846,7 @@ int pci_function_child_get_ready(device *parent,
 	if (out)
 		*out = NULL;
 	if (!parent || !parent_driver || !child_driver || !out ||
-	    role != PCI_FUNCTION_GPIO || child_driver->role != role)
+	    !child_role_valid(role) || child_driver->role != role)
 		return EINVAL;
 	spinlock_lock(&function_lock);
 	owner = find_owner(parent);

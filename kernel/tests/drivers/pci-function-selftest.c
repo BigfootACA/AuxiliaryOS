@@ -32,6 +32,10 @@ enum function_test_mode {
 	FUNCTION_BAD_NODE,
 	FUNCTION_UNREGISTER_STOPPED,
 	FUNCTION_REMOVE_READY,
+	FUNCTION_MAC_READY,
+	FUNCTION_MAC_DEFER,
+	FUNCTION_MAC_RETAIN,
+	FUNCTION_MAC_REFERENCE,
 	FUNCTION_TEST_MODES,
 };
 
@@ -47,6 +51,10 @@ struct function_test_fixture {
 	unsigned int probes, removes, writes, checks, failures;
 	bool registered, host_probing, parent_deferred, owned;
 	int prepare_error, remove_error;
+	pci_function_child *children[2];
+	unsigned int child_probes[2], child_removes[2];
+	bool child_owned[2];
+	int child_probe_error, child_remove_error;
 };
 
 static struct function_test_fixture function_fixtures[FUNCTION_TEST_MODES];
@@ -244,6 +252,101 @@ struct function_test_private {
 
 static const struct pci_function_driver function_test_driver;
 
+struct function_test_child_data {
+	struct function_test_fixture *test;
+	enum pci_function_role role;
+};
+
+static const pci_function_child_driver function_mac_driver,
+	function_gpio_driver;
+
+static int function_child_prepare(device *dev)
+{
+	struct function_test_child_data *data = dev->data;
+	struct function_test_fixture *test = data->test;
+	bool mac = data->role == PCI_FUNCTION_MAC;
+	const pci_function_child_driver *descriptor =
+		mac ? &function_mac_driver : &function_gpio_driver;
+	pci_function_child *child = NULL, *wrong = NULL;
+	int r;
+
+	test->child_probes[mac]++;
+	r = pci_function_child_for_callback(dev, descriptor, data->role,
+					    &child);
+	function_check(
+		test,
+		!r && child &&
+			pci_function_dma_device(
+				pci_function_child_parent(child)) == test->dma,
+		"typed child callback borrows the original PCI DMA identity");
+	function_check(
+		test,
+		dev->parent == test->owner &&
+			test->owner->status == DEVICE_STARTED && !dev->res &&
+			!of_node_get_fdt(&dev->of),
+		"MAC and GPIO wait for owner readiness without duplicate firmware identity");
+	r = pci_function_child_for_callback(
+		dev, mac ? &function_gpio_driver : &function_mac_driver,
+		data->role, &wrong);
+	function_check(test, r == EINVAL && !wrong,
+		       "a foreign child role cannot expose callback state");
+	if (mac && test->mode == FUNCTION_MAC_DEFER && test->child_probe_error)
+		return test->child_probe_error;
+	test->child_owned[mac] = true;
+	if (mac && test->mode == FUNCTION_MAC_RETAIN) {
+		dev->remove_pending = true;
+		return EIO;
+	}
+	return 0;
+}
+
+static int function_child_release(device *dev)
+{
+	struct function_test_child_data *data = dev->data;
+	struct function_test_fixture *test = data->test;
+	bool mac = data->role == PCI_FUNCTION_MAC;
+	const pci_function_child_driver *descriptor =
+		mac ? &function_mac_driver : &function_gpio_driver;
+	pci_function_child *child = NULL;
+	int r = pci_function_child_for_callback(dev, descriptor, data->role,
+						&child);
+
+	function_check(
+		test, !r && child && !test->removes,
+		"child cleanup runs before the parent backend releases common resources");
+	test->child_removes[mac]++;
+	if (mac && test->child_remove_error)
+		return test->child_remove_error;
+	test->child_owned[mac] = false;
+	return r;
+}
+
+static const driver function_mac_child = {
+	.id = "pci-function-test-mac",
+	.type = DRIVER_GENERIC,
+	.data_size = sizeof(struct function_test_child_data),
+	.probe = function_child_prepare,
+	.remove = function_child_release,
+};
+
+static const driver function_gpio_child = {
+	.id = "pci-function-test-gpio",
+	.type = DRIVER_GENERIC,
+	.data_size = sizeof(struct function_test_child_data),
+	.probe = function_child_prepare,
+	.remove = function_child_release,
+};
+
+static const pci_function_child_driver function_mac_driver = {
+	.child_driver = &function_mac_child,
+	.role = PCI_FUNCTION_MAC,
+};
+
+static const pci_function_child_driver function_gpio_driver = {
+	.child_driver = &function_gpio_child,
+	.role = PCI_FUNCTION_GPIO,
+};
+
 static int function_test_prepare(device *owner)
 {
 	struct function_test_fixture *test = function_active;
@@ -278,6 +381,31 @@ static int function_test_prepare(device *owner)
 		test->owned = true;
 		owner->remove_pending = true;
 	}
+	if (test->mode >= FUNCTION_MAC_READY) {
+		struct function_test_child_data data = {
+			.test = test,
+			.role = PCI_FUNCTION_MAC,
+		};
+		pci_function_child *duplicate = NULL;
+
+		r = pci_function_child_publish(connection, &function_mac_driver,
+					       &data, sizeof(data),
+					       &test->children[1]);
+		if (r)
+			return r;
+		function_check(
+			test,
+			pci_function_child_publish(
+				connection, &function_mac_driver, &data,
+				sizeof(data), &duplicate) == EEXIST &&
+				!duplicate,
+			"one live MAC per function rejects duplicate role publication");
+		data.role = PCI_FUNCTION_GPIO;
+		return pci_function_child_publish(connection,
+						  &function_gpio_driver, &data,
+						  sizeof(data),
+						  &test->children[0]);
+	}
 	return test->prepare_error;
 }
 
@@ -291,6 +419,10 @@ static int function_test_release(device *owner)
 	if (!test || !state)
 		return EINVAL;
 	test->removes++;
+	if (test->mode >= FUNCTION_MAC_READY)
+		function_check(
+			test, !test->child_owned[0] && !test->child_owned[1],
+			"both child roles retire before parent resource cleanup");
 	state->removes++;
 	r = pci_function_for_callback(owner, &function_test_driver,
 				      PCI_FUNCTION_OWNER, &connection);
@@ -504,6 +636,87 @@ static void function_test_removed(struct function_test_fixture *test)
 		test->registered = false;
 }
 
+static void function_test_mac(struct function_test_fixture *test)
+{
+	device *mac = pci_function_child_device(test->children[1]);
+	device *gpio = pci_function_child_device(test->children[0]);
+	pci_function_child *reference = NULL, *denied = NULL;
+	device_snapshot *snapshot;
+	int r;
+
+	function_check(
+		test,
+		mac && gpio && mac != gpio &&
+			!strncmp(mac->id, "pci-mac-", 8) &&
+			!strncmp(gpio->id, "pci-gpio-", 9) &&
+			device_find_by_id(mac->id) == mac &&
+			device_find_by_id(gpio->id) == gpio,
+		"MAC and GPIO have distinct canonical IDs on the same function");
+	if (!mac || !gpio)
+		return;
+	if (test->mode == FUNCTION_MAC_DEFER) {
+		function_check(
+			test,
+			mac->status == DEVICE_DEFERRED &&
+				gpio->status == DEVICE_STARTED &&
+				!test->child_owned[1],
+			"a deferred MAC does not block independent GPIO activation");
+		test->child_probe_error = 0;
+		r = pci_function_probe_pending(&function_test_driver);
+		function_check(
+			test,
+			!r && mac->status == DEVICE_STARTED &&
+				test->child_probes[1] == 2 &&
+				test->child_probes[0] == 1,
+			"retry starts the same MAC child without reprobe of its GPIO sibling");
+	}
+	if (test->mode == FUNCTION_MAC_REFERENCE) {
+		snapshot = device_snapshot_take();
+		function_check(test, snapshot,
+			       "snapshot protects MAC ready lookup");
+		if (!snapshot)
+			return;
+		r = pci_function_child_get_ready(test->owner,
+						 &function_test_driver,
+						 &function_mac_driver,
+						 PCI_FUNCTION_MAC, &reference);
+		function_check(
+			test, !r && reference == test->children[1],
+			"ready lookup resolves the exact MAC descriptor and role");
+		device_snapshot_release(snapshot);
+		r = pci_unregister_host_bridge(&test->host);
+		function_check(
+			test,
+			r == EBUSY && !test->removes && test->child_owned[1],
+			"counted MAC reference retains parent and hardware cleanup admission");
+		r = pci_function_child_get_ready(test->owner,
+						 &function_test_driver,
+						 &function_mac_driver,
+						 PCI_FUNCTION_MAC, &denied);
+		function_check(test, r && !denied,
+			       "draining MAC refuses new ready references");
+		pci_function_child_put(reference);
+	} else {
+		test->child_remove_error = ETIMEDOUT;
+		r = pci_unregister_host_bridge(&test->host);
+		function_check(
+			test,
+			r == ETIMEDOUT && !test->removes &&
+				test->child_owned[1] && mac->remove_pending &&
+				pci_dma_device(test->endpoint) == test->dma,
+			"failed MAC stop retains its parent, DMA identity and original child");
+		test->child_remove_error = 0;
+	}
+	r = pci_unregister_host_bridge(&test->host);
+	function_check(
+		test,
+		!r && !test->child_owned[0] && !test->child_owned[1] &&
+			test->removes == 1 && test->child_removes[0] == 1,
+		"same-pointer MAC retry retires each GPIO sibling and parent exactly once");
+	if (!r)
+		test->registered = false;
+}
+
 static int function_test_run(enum function_test_mode mode)
 {
 	struct function_test_fixture *test = &function_fixtures[mode];
@@ -528,6 +741,7 @@ static int function_test_run(enum function_test_mode mode)
 	test->prepare_error = mode == FUNCTION_FAIL || mode == FUNCTION_RETAIN ? EIO :
 		mode == FUNCTION_DEFER ? EPROBE_DEFER : 0;
 	test->remove_error = 0;
+	test->child_probe_error = mode == FUNCTION_MAC_DEFER ? EPROBE_DEFER : 0;
 	if (mode == FUNCTION_EARLY || mode == FUNCTION_UNREGISTER_STOPPED) {
 		r = pci_function_driver_register(&function_test_driver);
 		if (r)
@@ -569,7 +783,9 @@ static int function_test_run(enum function_test_mode mode)
 		r = EIO;
 		goto out;
 	}
-	if (mode == FUNCTION_FAIL || mode == FUNCTION_RETAIN) {
+	if (mode >= FUNCTION_MAC_READY) {
+		function_test_mac(test);
+	} else if (mode == FUNCTION_FAIL || mode == FUNCTION_RETAIN) {
 		function_test_failed(test);
 	} else if (mode == FUNCTION_DEFER) {
 		function_check(test, test->owner->status == DEVICE_DEFERRED &&

@@ -13,6 +13,7 @@ typedef struct pci_function_child_driver pci_function_child_driver;
 enum pci_function_role {
 	PCI_FUNCTION_OWNER,
 	PCI_FUNCTION_GPIO,
+	PCI_FUNCTION_MAC,
 };
 
 /* Descriptors, ID tables and firmware trees must have static lifetime. */
