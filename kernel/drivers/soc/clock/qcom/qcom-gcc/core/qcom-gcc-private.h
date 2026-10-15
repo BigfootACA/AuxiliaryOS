@@ -112,6 +112,7 @@ extern bool qcom_is_rcg(uint8_t type);
 extern int qcom_branch_enable(clk_hw *hw);
 extern void qcom_branch_disable(clk_hw *hw);
 extern int qcom_branch_is_enabled(clk_hw *hw);
+extern int qcom_branch_is_quiesced(clk_hw *hw, bool *quiesced);
 extern uint64_t qcom_parent_rate(clk_hw *hw, uint64_t parent_rate);
 extern const qcom_gcc_rate *qcom_rcg_find_rate(qcom_gcc_clock *clock,uint64_t wanted);
 extern bool qcom_rcg_shared(qcom_gcc_clock *clock);

@@ -179,10 +179,14 @@ int device_opp_retry(device_opp *opp)
 
 static int clear(struct device_opp *opp)
 {
+	bool quiesced;
 	int r;
 
 	if (opp->active || opp->closing) {
-		if (clk_is_enabled(opp->clock))
+		r = clk_is_quiesced(opp->clock, &quiesced);
+		if (r)
+			return r;
+		if (!quiesced)
 			return EBUSY;
 		opp->closing = true;
 		for (unsigned int n = opp->domains; n; n--) {
@@ -204,6 +208,7 @@ int device_opp_set_rate(device_opp *opp, uint64_t rate)
 {
 	struct device_opp_entry *entry;
 	uint64_t previous;
+	bool quiesced;
 	int r, rollback;
 
 	if (!opp || rate > INT64_MAX)
@@ -217,9 +222,14 @@ int device_opp_set_rate(device_opp *opp, uint64_t rate)
 		r = clear(opp);
 		goto out;
 	}
-	if (!opp->active && clk_is_enabled(opp->clock)) {
-		r = EBUSY;
-		goto out;
+	if (!opp->active) {
+		r = clk_is_quiesced(opp->clock, &quiesced);
+		if (r)
+			goto out;
+		if (!quiesced) {
+			r = EBUSY;
+			goto out;
+		}
 	}
 	if (opp->clock->hw->ops && opp->clock->hw->ops->round_rate) {
 		int64_t rounded = clk_round_rate(opp->clock, rate);

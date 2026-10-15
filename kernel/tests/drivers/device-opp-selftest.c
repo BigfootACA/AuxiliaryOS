@@ -36,6 +36,10 @@ struct opp_fixture {
 	uint32_t domain_fail_level[2];
 	unsigned int domain_failures[2];
 	bool round_up;
+	bool gate_on[2];
+	bool always_on;
+	bool safe_parent;
+	int quiesce_error;
 };
 
 static void record(struct opp_fixture *test, unsigned int kind, uint64_t value)
@@ -102,10 +106,47 @@ static int opp_test_set_rate(clk_hw *hw, uint64_t rate, uint64_t parent_rate)
 	return 0;
 }
 
+static int opp_test_enable(clk_hw *hw)
+{
+	struct opp_fixture *test = hw->private;
+
+	test->gate_on[hw - test->clocks] = true;
+	test->safe_parent = false;
+	return 0;
+}
+
+static void opp_test_disable(clk_hw *hw)
+{
+	struct opp_fixture *test = hw->private;
+
+	test->gate_on[hw - test->clocks] = test->always_on;
+	test->safe_parent = true;
+}
+
+static int opp_test_enabled(clk_hw *hw)
+{
+	struct opp_fixture *test = hw->private;
+
+	return test->gate_on[hw - test->clocks];
+}
+
+static int opp_test_quiesced(clk_hw *hw, bool *quiesced)
+{
+	struct opp_fixture *test = hw->private;
+
+	*quiesced = !test->gate_on[hw - test->clocks] ||
+		    (test->always_on && test->safe_parent);
+	return test->quiesce_error;
+}
+
 static const clk_ops opp_test_clock_ops = {
 	.recalc_rate = opp_test_rate,
 	.round_rate = opp_test_round,
 	.set_rate = opp_test_set_rate,
+	.enable = opp_test_enable,
+	.disable = opp_test_disable,
+	.is_enabled = opp_test_enabled,
+	.is_quiesced = opp_test_quiesced,
 };
 
 static int property(fdt tree, const char *path, const char *name,
@@ -289,6 +330,7 @@ static int fixture_release(struct opp_fixture *test)
 	int r;
 
 	test->clock_failures = 0;
+	test->quiesce_error = 0;
 	test->domain_failures[0] = test->domain_failures[1] = 0;
 	if (test->gate) {
 		clk_disable_unprepare(test->gate);
@@ -484,6 +526,26 @@ static int device_opp_selftest(void)
 	check(!device_opp_retry(test->opps[0]) && !device_opp_put(&test->opps[0]) &&
 	      !test->opps[0] && !test->domains[0].performance_state,
 	      "retry completes only the unfinished vote removal before releasing owners");
+	test->always_on = true;
+	test->gate_on[0] = true;
+	test->safe_parent = true;
+	check(!device_opp_get(&test->consumers[0], NULL, &test->opps[0]) &&
+	      !device_opp_set_rate(test->opps[0], 75) && test->gate_on[0] &&
+	      test->domains[0].performance_state == 64,
+	      "claim an always-on branch only with a provider-proven safe parent");
+	test->safe_parent = false;
+	check(device_opp_put(&test->opps[0]) == EBUSY && test->opps[0] &&
+	      test->domains[0].performance_state == 64,
+	      "retain the owner when the always-on parent is no longer safe");
+	test->safe_parent = true;
+	test->quiesce_error = EREMOTEIO;
+	check(device_opp_put(&test->opps[0]) == EREMOTEIO && test->opps[0] &&
+	      test->domains[0].performance_state == 64,
+	      "ignore a true output paired with a failed provider proof");
+	test->quiesce_error = 0;
+	check(!device_opp_put(&test->opps[0]) && !test->opps[0] && test->gate_on[0] &&
+	      test->safe_parent && !test->domains[0].performance_state,
+	      "withdraw performance only after the always-on parent remains safely parked");
 	r = 0;
 out:
 	(void)device_opp_put(&duplicate);

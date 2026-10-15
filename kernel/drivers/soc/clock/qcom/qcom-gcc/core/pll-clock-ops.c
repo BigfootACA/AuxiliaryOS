@@ -326,6 +326,7 @@ static const clk_ops qcom_branch_ops={
 	.enable=qcom_branch_enable,
 	.disable=qcom_branch_disable,
 	.is_enabled=qcom_branch_is_enabled,
+	.is_quiesced = qcom_branch_is_quiesced,
 	.recalc_rate=qcom_parent_rate,
 };
 static int qcom_resolve_parent_hw(clk_hw *hw, unsigned int index, clk_hw **parent)

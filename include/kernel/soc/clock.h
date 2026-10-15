@@ -54,6 +54,7 @@ struct clk_ops{
 	int(*enable)(clk_hw*hw);
 	void(*disable)(clk_hw*hw);
 	int(*is_enabled)(clk_hw*hw);
+	int (*is_quiesced)(clk_hw *hw, bool *quiesced);
 	uint64_t(*recalc_rate)(clk_hw*hw,uint64_t parent_rate);
 	int64_t(*round_rate)(clk_hw*hw,uint64_t rate,uint64_t*parent_rate);
 	int(*set_rate)(clk_hw*hw,uint64_t rate,uint64_t parent_rate);
@@ -158,6 +159,10 @@ extern void clk_disable(clk*clock);
 extern int clk_prepare_enable(clk*clock);
 extern void clk_disable_unprepare(clk*clock);
 extern int clk_is_enabled(clk*clock);
+/* Zero means a valid result in *quiesced; errors leave it false.
+ * The caller serializes clock ownership and rate/gate changes.
+ */
+extern int clk_is_quiesced(clk *clock, bool *quiesced);
 extern uint64_t clk_get_rate(clk*clock);
 extern int64_t clk_round_rate(clk*clock,uint64_t rate);
 extern int clk_set_rate(clk*clock,uint64_t rate);

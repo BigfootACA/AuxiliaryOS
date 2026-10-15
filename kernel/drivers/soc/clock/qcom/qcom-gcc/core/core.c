@@ -360,6 +360,53 @@ bool qcom_rcg_shared(qcom_gcc_clock*clock){
 	       (clock->desc->flags & QCOM_CLK_RCG_SHARED);
 }
 
+int qcom_branch_is_quiesced(clk_hw *hw, bool *quiesced)
+{
+	qcom_gcc_clock *clock = qcom_clock(hw), *parent_clock;
+	clk_hw *parent;
+	uint32_t command, config;
+	int r;
+
+	if (!clock || !clock->desc || !quiesced)
+		return EINVAL;
+	*quiesced = false;
+	r = qcom_branch_is_enabled(hw);
+	if (r != 0 && r != 1)
+		return r > 1 ? r : EIO;
+	if (!r) {
+		*quiesced = true;
+		return 0;
+	}
+	if (!(clock->desc->flags & QCOM_CLK_NO_DISABLE))
+		return 0;
+	if (hw->num_parents != 1)
+		return ENOTSUP;
+	r = qcom_parent_get(clock, 0, &parent);
+	if (r)
+		return r;
+	if (!parent->ops || parent->ops->recalc_rate != qcom_rcg_recalc_rate)
+		return ENOTSUP;
+	if (parent->enable_count || parent->prepare_count || clk_hw_boot_protected(parent))
+		return 0;
+	parent_clock = qcom_clock(parent);
+	if (!qcom_rcg_shared(parent_clock))
+		return ENOTSUP;
+	if (!parent_clock->parked || !parent_clock->parked_valid)
+		return 0;
+	r = qcom_gcc_read(parent_clock->owner, parent_clock->desc->bank,
+			  parent_clock->desc->reg, &command);
+	if (r)
+		return r;
+	r = qcom_gcc_read(parent_clock->owner, parent_clock->desc->bank,
+			  parent_clock->desc->reg + QCOM_RCG_CFG_REG, &config);
+	if (r)
+		return r;
+	if (command & (QCOM_RCG_CMD_UPDATE | QCOM_RCG_CMD_ROOT_EN))
+		return 0;
+	*quiesced = config == ((uint32_t)parent_clock->desc->safe_src << 8);
+	return 0;
+}
+
 int qcom_rcg_is_enabled(clk_hw*hw){
 	qcom_gcc_clock*clock=qcom_clock(hw);
 	uint32_t command;
@@ -434,6 +481,7 @@ static int qcom_rcg_park(qcom_gcc_clock*clock){
 	if((r=qcom_gcc_read(clock->owner,desc->bank,desc->reg+QCOM_RCG_CFG_REG,&cfg)))return r;
 	clock->parked_cfg=cfg;
 	clock->parked_valid=true;
+	clock->parked = false;
 	if((r=qcom_rcg_commit_cfg(clock,(uint32_t)desc->safe_src<<8,true))==0)
 		clock->parked=true;
 	return r;

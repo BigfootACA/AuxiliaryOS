@@ -205,6 +205,38 @@ int clk_is_enabled(clk*clock){
 	return clock->hw->enable_count!=0;
 }
 
+int clk_is_quiesced(clk *clock, bool *quiesced)
+{
+	clk_hw *hw;
+	bool held, result = false;
+	int r;
+
+	if (quiesced)
+		*quiesced = false;
+	if (!clock || !clock->hw || !quiesced)
+		return EINVAL;
+	hw = clock->hw;
+	spinlock_lock(&clock_lock);
+	held = hw->enable_count || hw->prepare_count || clk_hw_boot_protected(hw);
+	spinlock_unlock(&clock_lock);
+	if (held)
+		return 0;
+	if (hw->ops && hw->ops->is_quiesced) {
+		r = hw->ops->is_quiesced(hw, &result);
+		if (r)
+			return r > 0 ? r : EIO;
+		*quiesced = result;
+		return 0;
+	}
+	if (!hw->ops || !hw->ops->is_enabled)
+		return ENOTSUP;
+	r = hw->ops->is_enabled(hw);
+	if (r != 0 && r != 1)
+		return r > 1 ? r : EIO;
+	*quiesced = r == 0;
+	return 0;
+}
+
 static uint64_t hw_get_rate(clk_hw*hw){
 	uint64_t parent_rate=0;
 	clk_hw*parent;
