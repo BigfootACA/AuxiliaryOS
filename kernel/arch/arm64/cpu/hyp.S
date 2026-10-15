@@ -16,8 +16,8 @@
 #include<kernel/core/kernel.h>
 #include<hyp.h>
 #include"hyp-scope.h"
+#include"hyp-vcpu.h"
 
-#define HYP_VECTOR_FRAME_SIZE    (HYP_CONTEXT_SIZE+HYP_SCOPE_SAVE_SIZE+0x10)
 #define HYP_ESR_EC_SHIFT         26
 #define HYP_ESR_EC_HVC64         0x16
 #define HYP_ESR_ISS_MASK         0xFFFF
@@ -121,6 +121,10 @@ END_ASM_FUNC(hyp_vector_entry)
 
 /* x0 = hyp_context*. Only our private HVC immediate enters the call table. */
 DECL_ASM_FUNC(hyp_vector_dispatch)
+	/* A guest's private HVC immediate is still a guest exit, never a host
+	 * service request. Test this before decoding any call ID or syndrome. */
+	mrs x1, tpidr_el2
+	tbnz x1, #NATIVE_VCPU_GUEST_ACTIVE_BIT, hyp_vcpu_exit
 	ldr x1, [x0, #HYP_CONTEXT_TYPE]
 	mov x2, #AARCH64_EXC_SYNC_AARCH64
 	cmp x1, x2
@@ -172,6 +176,9 @@ hyp_call_table:
 	b hyp_proc_call_stage2_at
 	b hyp_proc_call_scoped
 	b hyp_proc_call_stage1_at
+	b hyp_proc_call_tlbi_vmid
+	b hyp_proc_call_vcpu_run
+	b hyp_proc_call_timer_ack
 DECL_ASM_END(hyp_call_table)
 
 /* x0 = hyp_context*. */

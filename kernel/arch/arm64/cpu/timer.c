@@ -32,11 +32,30 @@
 #include<kernel/task/task.h>
 #include<kernel/time/clocksource.h>
 #include<kernel/time/clockevent.h>
+#include<arch/arm64/hyp-timer.h>
 
 #define TIMER_HZ 100
 #define ARM_TIMER_VIRT_INDEX 2
 
+typedef enum arm_timer_irq_index{
+	ARM_TIMER_IRQ_SECURE_PHYSICAL,
+	ARM_TIMER_IRQ_PHYSICAL,
+	ARM_TIMER_IRQ_VIRTUAL,
+	ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,
+}arm_timer_irq_index;
+
 static clocksource arm_clocksource;
+
+int arm64_hyp_timer_get_irq(unsigned*irq,irq_type*type){
+	if(!irq||!type)return EINVAL;
+	if(!irq_is_ready())return EPROBE_DEFER;
+	if(!fdt_address)return ENODEV;
+	int node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv8-timer");
+	if(node<0)node=fdt_node_offset_by_compatible(fdt_address,-1,"arm,armv7-timer");
+	if(node<0||!fdt_is_enabled(fdt_address,node))return ENODEV;
+	of_node timer={.fdt=&fdt_address,.node=node};
+	return of_irq_get(&timer,ARM_TIMER_IRQ_HYPERVISOR_PHYSICAL,irq,type);
+}
 
 static uint64_t arm_clocksource_read(clocksource*source){
 	(void)source;

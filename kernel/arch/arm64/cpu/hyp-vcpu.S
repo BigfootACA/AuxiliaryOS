@@ -1,0 +1,341 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* nVHE guest entry/exit. All writable state lives in the owned CPU context. */
+
+#include<asm.h>
+#include<defines.h>
+#include<errno.h>
+#include<kernel/core/asm.h>
+#include<hyp.h>
+#include"hyp-scope.h"
+#include"hyp-vcpu.h"
+
+#define GUEST_HCR ((1<<31)|(1<<35)|(1<<36)|(1<<37)|(1<<58)| \
+	(1<<26)|(1<<25)|(1<<24)|(1<<23)|(1<<22)|(1<<21)|(1<<20)|(1<<19)| \
+	(1<<18)|(1<<17)|(1<<16)|(1<<15)|(1<<14)|(1<<13)|(1<<10)|(1<<9)| \
+	(1<<5)|(1<<4)|(1<<3)|(1<<2)|(1<<1)|(1<<0))
+#define GUEST_CPTR ((1<<30)|(1<<20)|(1<<13)|(1<<12)|(1<<9)|(1<<8)|0xff)
+#define GUEST_MDCR ((1<<27)|(1<<19)|(1<<14)|(1<<11)|(1<<10)|(1<<9)|(1<<8)|(1<<6)|(1<<5))
+#define GUEST_ICH_HCR ((1<<14)|(1<<12)|(1<<11)|(1<<10))
+#define HCR_E2H_BIT 34
+#define CPTR_TFP_BIT 10
+#define CPTR_TZ_BIT 8
+#define ESR_EC_SHIFT 26
+#define ESR_EC_HVC64 0x16
+#define ESR_EC_SMC64 0x17
+#define ESR_EC_SYS64 0x18
+#define ESR_EC_WFX 0x01
+#define ESR_EC_DABT_LOW 0x24
+
+.section .hyp.text,"ax",@progbits
+
+.macro save_hyp reg, index
+	mrs x1, \reg
+	str x1, [x20, #NHYP_VALUE(\index)]
+.endm
+
+.macro load_hyp reg, index
+	ldr x1, [x20, #NHYP_VALUE(\index)]
+	msr \reg, x1
+.endm
+
+DECL_ASM_FUNC(hyp_proc_call_tlbi_vmid)
+	ldr x1, [x0, #HYP_CONTEXT_X(1)]
+	cbz x1, .Lvcpu_invalid
+	cmp x1, #255
+	b.hi .Lvcpu_invalid
+	mrs x2, vttbr_el2
+	lsl x1, x1, #48
+	msr vttbr_el2, x1
+	isb
+	dsb ishst
+	tlbi vmalls12e1is
+	dsb ish
+	isb
+	msr vttbr_el2, x2
+	isb
+	b hyp_proc_call_nop
+END_ASM_FUNC(hyp_proc_call_tlbi_vmid)
+
+DECL_ASM_FUNC(hyp_proc_call_timer_ack)
+	msr cnthp_ctl_el2, xzr
+	isb
+	b hyp_proc_call_nop
+END_ASM_FUNC(hyp_proc_call_timer_ack)
+
+DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
+	ldr x1, [x0, #HYP_CONTEXT_RESERVED]
+	tbz x1, #0, .Lvcpu_permission
+	mrs x1, hcr_el2
+	tbnz x1, #HCR_E2H_BIT, .Lvcpu_unsupported
+	ldr x20, [x0, #HYP_CONTEXT_X(1)]
+	add x2, x0, #HYP_CONTEXT_SIZE
+	ldr x1, [x2, #HYP_SCOPE_CONTEXT]
+	cmp x20, x1
+	b.ne .Lvcpu_invalid
+	ldr x1, [x2, #HYP_SCOPE_CONTEXT_SIZE]
+	cmp x1, #NATIVE_VCPU_SIZE
+	b.lo .Lvcpu_invalid
+	ldr x1, [x20, #NCTX_MAGIC]
+	ldr x2, =NATIVE_VCPU_MAGIC
+	cmp x1, x2
+	b.ne .Lvcpu_invalid
+	ldr x1, [x20, #NCTX_SIZE]
+	cmp x1, #NATIVE_VCPU_SIZE
+	b.ne .Lvcpu_invalid
+	ldr x1, [x20, #NCTX_VMID]
+	cbz x1, .Lvcpu_invalid
+	cmp x1, #255
+	b.hi .Lvcpu_invalid
+	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_PSTATE)]
+	and x1, x1, #31
+	cmp x1, #5
+	b.eq .Lvcpu_mode_ok
+	cmp x1, #4
+	b.eq .Lvcpu_mode_ok
+	cbnz x1, .Lvcpu_invalid
+.Lvcpu_mode_ok:
+	ldr x1, [x20, #NCTX_BUDGET]
+	cbz x1, .Lvcpu_invalid
+	mrs x2, cntfrq_el0
+	add x2, x2, #99
+	mov x3, #100
+	udiv x2, x2, x3
+	cmp x1, x2
+	b.hi .Lvcpu_invalid
+	mrs x21, id_aa64pfr0_el1
+	ubfx x1, x21, #16, #4
+	cmp x1, #15
+	b.eq .Lvcpu_unsupported
+	/* Until MPAM is owned by an engine, never expose its physical controls. */
+	ubfx x1, x21, #40, #4
+	cbnz x1, .Lvcpu_unsupported
+	mov x22, xzr
+	ubfx x1, x21, #32, #4
+	cbz x1, .Lvcpu_no_sve
+	orr x22, x22, #NFEAT_SVE
+.Lvcpu_no_sve:
+	mrs x23, id_aa64pfr1_el1
+	ubfx x1, x23, #16, #4
+	cbnz x1, .Lvcpu_unsupported
+	ubfx x1, x23, #24, #4
+	cbz x1, .Lvcpu_no_sme
+	/* Existing host SME is never discarded or silently converted. */
+	mrs x1, S3_3_C4_C2_2
+	cbnz x1, .Lvcpu_busy
+	orr x22, x22, #NFEAT_SME
+.Lvcpu_no_sme:
+	ubfx x1, x23, #8, #4
+	/* MTE1 supplies instructions only; the control/tag-fault bank needs MTE2. */
+	cmp x1, #2
+	b.lo .Lvcpu_no_mte
+	orr x22, x22, #NFEAT_MTE
+.Lvcpu_no_mte:
+	ubfx x1, x21, #56, #4
+	cmp x1, #2
+	b.hs .Lvcpu_scxt
+	ubfx x1, x23, #32, #4
+	cbz x1, .Lvcpu_no_scxt
+.Lvcpu_scxt:
+	orr x22, x22, #NFEAT_SCXT
+.Lvcpu_no_scxt:
+	mrs x1, id_aa64mmfr1_el1
+	ubfx x1, x1, #40, #4
+	cbz x1, .Lvcpu_no_hcx
+	orr x22, x22, #NFEAT_HCX
+.Lvcpu_no_hcx:
+	ubfx x1, x21, #24, #4
+	cbz x1, .Lvcpu_no_gicv3
+	mrs x1, ICC_SRE_EL2
+	tbz x1, #0, .Lvcpu_no_gicv3
+	orr x22, x22, #NFEAT_GICV3
+.Lvcpu_no_gicv3:
+	mrs x1, S3_0_C0_C4_2
+	ubfx x1, x1, #32, #4
+	cbz x1, .Lvcpu_no_fpmr
+	orr x22, x22, #NFEAT_FPMR
+.Lvcpu_no_fpmr:
+	/* Host profiling buffers must not follow a replaced EL1 translation.
+	 * This kernel exposes PMU counters, not active SPE/TRBE/BRBE streams. */
+	mrs x1, id_aa64dfr0_el1
+	ubfx x2, x1, #32, #4
+	cbz x2, .Lvcpu_no_spe_stream
+	mrs x2, S3_0_C9_C9_0
+	tst x2, #3
+	b.ne .Lvcpu_busy
+.Lvcpu_no_spe_stream:
+	ubfx x2, x1, #44, #4
+	cbz x2, .Lvcpu_no_trbe_stream
+	mrs x2, S3_0_C9_C11_0
+	tbnz x2, #0, .Lvcpu_busy
+.Lvcpu_no_trbe_stream:
+	ubfx x2, x1, #52, #4
+	cbz x2, .Lvcpu_no_brbe_stream
+	mrs x2, S2_1_C9_C0_0
+	tst x2, #3
+	b.ne .Lvcpu_busy
+.Lvcpu_no_brbe_stream:
+	str x22, [x20, #NCTX_FEATURES]
+	str xzr, [x20, #NCTX_EXIT]
+	save_hyp hcr_el2, NHYP_HCR
+	save_hyp cptr_el2, NHYP_CPTR
+	save_hyp mdcr_el2, NHYP_MDCR
+	save_hyp vttbr_el2, NHYP_VTTBR
+	save_hyp vtcr_el2, NHYP_VTCR
+	save_hyp cnthctl_el2, NHYP_CNTHCTL
+	save_hyp cntvoff_el2, NHYP_CNTVOFF
+	save_hyp vpidr_el2, NHYP_VPIDR
+	save_hyp vmpidr_el2, NHYP_VMPIDR
+	save_hyp cnthp_ctl_el2, NHYP_CNTHP_CTL
+	save_hyp cnthp_cval_el2, NHYP_CNTHP_CVAL
+	save_hyp sctlr_el2, NHYP_SCTLR
+	save_hyp tpidr_el2, NHYP_TPIDR
+	save_hyp hstr_el2, NHYP_HSTR
+	save_hyp mdscr_el1, NHYP_MDSCR
+	tst x22, #NFEAT_HCX
+	b.eq .Lvcpu_save_no_hcx
+	save_hyp S3_4_C1_C2_2, NHYP_HCRX
+.Lvcpu_save_no_hcx:
+	tst x22, #NFEAT_FPMR
+	b.eq .Lvcpu_save_no_fpmr
+	save_hyp S3_3_C4_C4_2, NHYP_FPMR
+.Lvcpu_save_no_fpmr:
+	tst x22, #NFEAT_GICV3
+	b.eq .Lvcpu_save_no_gic
+	save_hyp ICH_HCR_EL2, NHYP_ICH_HCR
+	save_hyp ICH_VMCR_EL2, NHYP_ICH_VMCR
+	save_hyp ICC_SRE_EL2, NHYP_ICC_SRE
+.Lvcpu_save_no_gic:
+	/* MTE system-register access at EL2 is UNDEFINED with SCTLR_EL2.ATA=0,
+	 * even while HCR_EL2.ATA permits the suspended EL1 host to use MTE. */
+	tst x22, #NFEAT_MTE
+	b.eq .Lvcpu_host_tag_access
+	ldr x1, [x20, #NHYP_VALUE(NHYP_SCTLR)]
+	orr x1, x1, #(1<<43)
+	msr sctlr_el2, x1
+	isb
+.Lvcpu_host_tag_access:
+	/* Save all host vectors before any lower-EL vector-length change. */
+	ldr x1, [x20, #NHYP_VALUE(NHYP_CPTR)]
+	bic x1, x1, #(1<<CPTR_TFP_BIT)
+	tst x22, #NFEAT_SVE
+	b.eq .Lvcpu_host_vector_access
+	bic x1, x1, #(1<<CPTR_TZ_BIT)
+.Lvcpu_host_vector_access:
+	tst x22, #NFEAT_SME
+	b.eq .Lvcpu_host_sme_access
+	bic x1, x1, #(1<<12)
+.Lvcpu_host_sme_access:
+	msr cptr_el2, x1
+	isb
+	add x0, x20, #NATIVE_VCPU_HOST
+	bl hyp_vcpu_save_fp
+	tst x22, #NFEAT_SVE
+	b.eq .Lvcpu_saved_vectors
+	mov x0, x20
+	bl hyp_vcpu_save_sve
+.Lvcpu_saved_vectors:
+	add x0, x20, #NATIVE_VCPU_HOST
+	mov x1, x22
+	bl hyp_vcpu_save_bank
+	bl hyp_vcpu_block_walks
+	msr cntp_ctl_el0, xzr
+	msr cntv_ctl_el0, xzr
+	msr mdscr_el1, xzr
+	ldr x1, =GUEST_MDCR
+	msr mdcr_el2, x1
+	mov x1, #0xffff
+	msr hstr_el2, x1
+	tst x22, #NFEAT_HCX
+	b.eq .Lvcpu_guest_no_hcx
+	msr S3_4_C1_C2_2, xzr
+.Lvcpu_guest_no_hcx:
+	tst x22, #NFEAT_FPMR
+	b.eq .Lvcpu_guest_no_fpmr
+	msr S3_3_C4_C4_2, xzr
+.Lvcpu_guest_no_fpmr:
+	tst x22, #NFEAT_GICV3
+	b.eq .Lvcpu_guest_no_gic
+	ldr x1, =GUEST_ICH_HCR
+	msr ICH_HCR_EL2, x1
+	msr ICH_VMCR_EL2, xzr
+	ldr x1, [x20, #NHYP_VALUE(NHYP_ICC_SRE)]
+	bic x1, x1, #8
+	msr ICC_SRE_EL2, x1
+.Lvcpu_guest_no_gic:
+	mov x1, #1
+	msr cnthctl_el2, x1
+	msr cntvoff_el2, xzr
+	mrs x1, midr_el1
+	msr vpidr_el2, x1
+	ldr x1, [x20, #NCTX_ID]
+	orr x1, x1, #(1<<31)
+	msr vmpidr_el2, x1
+	ldr x1, [x20, #NCTX_VTCR]
+	msr vtcr_el2, x1
+	ldr x1, [x20, #NCTX_ROOT]
+	ldr x2, [x20, #NCTX_VMID]
+	orr x1, x1, x2, lsl #48
+	msr vttbr_el2, x1
+	ldr x1, =GUEST_HCR
+	msr hcr_el2, x1
+	isb
+	add x0, x20, #NATIVE_VCPU_GUEST
+	mov x1, x22
+	bl hyp_vcpu_load_bank
+	add x0, x20, #NATIVE_VCPU_GUEST
+	bl hyp_vcpu_load_fp
+	/* TZ/TSM also gate EL2 accesses to the lower-EL vector-length registers.
+	 * Install guest traps only after restoring that bank at EL2. */
+	ldr x1, =GUEST_CPTR
+	msr cptr_el2, x1
+	isb
+	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_PC)]
+	msr elr_el2, x1
+	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_PSTATE)]
+	msr spsr_el2, x1
+	mrs x1, cntpct_el0
+	ldr x2, [x20, #NCTX_BUDGET]
+	add x1, x1, x2
+	msr cnthp_cval_el2, x1
+	mov x1, #1
+	msr cnthp_ctl_el2, x1
+	isb
+	/* The flag is inaccessible at EL1 and is checked before every host call. */
+	mrs x1, tpidr_el2
+	orr x1, x1, #(1<<NATIVE_VCPU_GUEST_ACTIVE_BIT)
+	msr tpidr_el2, x1
+	add x30, x20, #NATIVE_VCPU_GUEST
+	ldp x0, x1, [x30, #NBANK_X(0)]
+	ldp x2, x3, [x30, #NBANK_X(2)]
+	ldp x4, x5, [x30, #NBANK_X(4)]
+	ldp x6, x7, [x30, #NBANK_X(6)]
+	ldp x8, x9, [x30, #NBANK_X(8)]
+	ldp x10, x11, [x30, #NBANK_X(10)]
+	ldp x12, x13, [x30, #NBANK_X(12)]
+	ldp x14, x15, [x30, #NBANK_X(14)]
+	ldp x16, x17, [x30, #NBANK_X(16)]
+	ldp x18, x19, [x30, #NBANK_X(18)]
+	ldp x20, x21, [x30, #NBANK_X(20)]
+	ldp x22, x23, [x30, #NBANK_X(22)]
+	ldp x24, x25, [x30, #NBANK_X(24)]
+	ldp x26, x27, [x30, #NBANK_X(26)]
+	ldp x28, x29, [x30, #NBANK_X(28)]
+	ldr x30, [x30, #NBANK_X(30)]
+	eret
+.Lvcpu_permission:
+	mov x1, #EPERM
+	b .Lvcpu_error
+.Lvcpu_invalid:
+	mov x1, #EINVAL
+	b .Lvcpu_error
+.Lvcpu_unsupported:
+	mov x1, #ENOTSUP
+	b .Lvcpu_error
+.Lvcpu_busy:
+	mov x1, #EBUSY
+.Lvcpu_error:
+	str x1, [x0, #HYP_CONTEXT_X(0)]
+	stp xzr, xzr, [x0, #HYP_CONTEXT_X(1)]
+	stp xzr, xzr, [x0, #HYP_CONTEXT_X(3)]
+	b hyp_vector_exit
+END_ASM_FUNC(hyp_proc_call_vcpu_run)

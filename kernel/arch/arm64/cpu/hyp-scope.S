@@ -144,6 +144,8 @@ DECL_ASM_FUNC(hyp_proc_call_scoped)
 	b.eq .Lscope_dispatch
 	cmp x1, #HYP_CALL_ID_STAGE1_AT
 	b.eq .Lscope_dispatch
+	cmp x1, #HYP_CALL_ID_VCPU_RUN
+	b.eq .Lscope_dispatch
 	mov x1, #EPERM
 	b .Lscope_error
 .Lscope_dispatch:
