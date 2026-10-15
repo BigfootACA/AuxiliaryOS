@@ -13,12 +13,12 @@
 struct cleanup_follower {
 	display_panel_follower follower;
 	unsigned int starts, stops;
-	int stop_error;
+	int start_error, stop_error;
 };
 
 struct cleanup_fixture {
 	nt36532 panel;
-	device dev, hosts_dev[2];
+	device dev, hosts_dev[2], follower_dev[2];
 	display_mipi_dsi_host hosts[2];
 	regulator_desc supply_desc;
 	regulator_dev *supply;
@@ -145,7 +145,7 @@ static int follower_start(display_panel_follower *follower)
 	struct cleanup_follower *f = follower->private;
 
 	f->starts++;
-	return 0;
+	return f->start_error;
 }
 
 static int follower_stop(display_panel_follower *follower)
@@ -171,6 +171,17 @@ static int fixture_init(struct cleanup_fixture *f)
 	r = fdt_create_empty_tree(f->tree, sizeof(f->storage));
 	if (r)
 		return EIO;
+	if (fdt_setprop_u32(f->tree, 0, "phandle", 1))
+		return EIO;
+	for (unsigned int i = 0; i < ARRAY_SIZE(f->followers); i++) {
+		char name[24];
+		int node;
+
+		snprintf(name, sizeof(name), "follower%u", i);
+		node = fdt_add_subnode(f->tree, 0, name);
+		if (node < 0 || fdt_setprop_u32(f->tree, node, "panel", 1))
+			return EIO;
+	}
 	f->dev.of = (of_node) { .fdt = &f->tree, .node = 0 };
 	strlcpy(f->dev.id, "nt36532-cleanup-test", sizeof(f->dev.id));
 	f->supply_desc = (regulator_desc){
@@ -273,30 +284,66 @@ static void cleanup_cases(struct cleanup_fixture *f)
 	f->reset_error = 0;
 	check(!display_panel_unprepare(panel) && !f->supply_on && !panel->cleanup_pending,
 	      "retry asserts reset before releasing the retained supply");
-	for (unsigned int i = 0; i < ARRAY_SIZE(f->followers); i++) {
+	for (unsigned int index = ARRAY_SIZE(f->followers); index; index--) {
+		unsigned int i = index - 1;
 		struct cleanup_follower *follower = &f->followers[i];
+		char path[24];
 
-		follower->follower = (display_panel_follower){
-		    .panel = panel,
-		    .ops = &follower_ops,
-		    .private = follower,
+		snprintf(path, sizeof(path), "/follower%u", i);
+		f->follower_dev[i].of = (of_node) {
+			.fdt = &f->tree, .node = fdt_path_offset(f->tree, path),
 		};
+		follower->follower = (display_panel_follower) {
+			.dev = &f->follower_dev[i], .ops = &follower_ops, .private = follower,
+		};
+		r = display_panel_follower_register(&follower->follower);
+		if (r) {
+			check(false, "register the native follower notification fixture");
+			return;
+		}
 	}
-	f->followers[0].follower.next = &f->followers[1].follower;
-	panel->followers = &f->followers[0].follower;
 	check(!display_panel_prepare(panel) && f->followers[0].starts == 1 &&
-		  f->followers[1].starts == 1,
+		f->followers[1].starts == 1,
 	      "successful prepare acquires both follower stages once");
 	f->followers[1].stop_error = EIO;
-	check(display_panel_unprepare(panel) == EIO && panel->cleanup_pending &&
-		  !f->followers[0].follower.active && f->followers[1].follower.active &&
-		  f->supply_on,
-	      "a failed follower stop preserves later owners and the panel supply");
+	check(!display_panel_unprepare(panel) && !panel->cleanup_pending &&
+		!f->followers[0].follower.active && f->followers[1].follower.active &&
+		!f->supply_on &&
+		f->followers[1].follower.cleanup_error == EIO,
+	      "a follower notification error retains its owner while LCD power still turns off");
 	f->followers[1].stop_error = 0;
-	check(!display_panel_unprepare(panel) && !f->supply_on && !panel->cleanup_pending &&
-		  f->followers[0].stops == 1 && f->followers[1].stops == 2,
+	check(!display_panel_follower_unregister(&f->followers[1].follower) &&
+		!f->supply_on && !panel->cleanup_pending &&
+		f->followers[0].stops == 1 && f->followers[1].stops == 2,
 	      "follower cleanup retries skip the already retired supplier stage");
-	panel->followers = NULL;
+	f->followers[0].start_error = ENOENT;
+	check(!display_panel_prepare(panel) && panel->prepared && f->supply_on &&
+		!panel->cleanup_pending && f->followers[0].follower.prepare_error == ENOENT,
+	      "a missing follower firmware notification does not veto LCD preparation");
+	check(!display_panel_enable(panel) && panel->enabled,
+	      "LCD enable succeeds after a follower prepare notification error");
+	check(!display_panel_disable(panel) && !display_panel_unprepare(panel) &&
+		!f->supply_on && !f->followers[0].follower.active,
+	      "LCD teardown still notifies a follower whose prepare callback failed");
+	f->followers[0].start_error = 0;
+	f->followers[1].start_error = EIO;
+	check(!display_panel_prepare(panel) &&
+		!display_panel_follower_register(&f->followers[1].follower) &&
+		f->followers[1].follower.panel == panel &&
+		f->followers[1].follower.prepare_error == EIO && panel->prepared && f->supply_on,
+	      "late follower attachment reports its error without unwinding the active LCD");
+	f->followers[1].stop_error = EREMOTEIO;
+	check(display_panel_follower_unregister(&f->followers[1].follower) == EREMOTEIO &&
+		f->followers[1].follower.registered && f->followers[1].follower.active,
+	      "failed follower removal retains its registry and cleanup owner");
+	check(!display_panel_unprepare(panel) && !panel->prepared && !f->supply_on &&
+		!panel->cleanup_pending && f->followers[1].follower.registered &&
+		f->followers[1].follower.cleanup_error == EREMOTEIO,
+	      "a pending follower removal cannot prevent LCD reset and power cleanup");
+	f->followers[1].stop_error = 0;
+	check(!display_panel_follower_unregister(&f->followers[1].follower) &&
+		!display_panel_follower_unregister(&f->followers[0].follower) && !panel->followers,
+	      "follower removal retries retire notification owners without touching LCD power");
 }
 
 static int fixture_cleanup(struct cleanup_fixture *f)
@@ -306,14 +353,19 @@ static int fixture_cleanup(struct cleanup_fixture *f)
 
 	f->supply_error = f->reset_error = f->command_error = f->off_error = f->pps_error = 0;
 	for (unsigned int i = 0; i < ARRAY_SIZE(f->followers); i++)
-		f->followers[i].stop_error = 0;
+		f->followers[i].start_error = f->followers[i].stop_error = 0;
 	if (p->panel.registered) {
 		r = display_panel_disable(&p->panel);
 		if (!r)
 			r = display_panel_unprepare(&p->panel);
 		if (r)
 			return r;
-		p->panel.followers = NULL;
+		for (unsigned int i = 0; i < ARRAY_SIZE(f->followers); i++)
+			if (f->followers[i].follower.registered) {
+				r = display_panel_follower_unregister(&f->followers[i].follower);
+				if (r)
+					return r;
+			}
 		r = display_panel_unregister(&p->panel);
 		if (r)
 			return r;

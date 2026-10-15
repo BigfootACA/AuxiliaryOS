@@ -163,6 +163,9 @@ struct display_panel_follower{
 	display_panel_follower*next;
 	display_panel_follower*registry_next;
 	of_node panel_node;
+	/* Notification errors belong to the follower, not the panel supply. */
+	int prepare_error;
+	int cleanup_error;
 	bool registered;
 	bool active;
 	void*private;
