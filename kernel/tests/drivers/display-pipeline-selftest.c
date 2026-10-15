@@ -722,6 +722,45 @@ out:
 	return r;
 }
 
+struct link_update_test {
+	display_output *output;
+	unsigned int calls;
+	int error;
+};
+
+static int test_link_quiesced(void *private)
+{
+	struct link_update_test *test = private;
+
+	if (test->output->active || test->output->crtc->enabled ||
+	    test->output->encoder->enabled)
+		return EFAULT;
+	test->calls++;
+	return test->error;
+}
+
+static int test_link_updates(display_output *output)
+{
+	struct link_update_test test = { .output = output };
+	int error;
+
+	error = display_output_update_link(output, test_link_quiesced, &test);
+	if (error || test.calls != 1 || !output->active)
+		return EFAULT;
+	test.error = EIO;
+	if (display_output_update_link(output, test_link_quiesced, &test) != EIO ||
+	    output->active)
+		return EFAULT;
+	test.error = 0;
+	state.connector_status[1] = DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
+	error = display_output_update_link(output, test_link_quiesced, &test);
+	if (error || output->active)
+		return EFAULT;
+	state.connector_status[1] = DISPLAY_CONNECTOR_STATUS_CONNECTED;
+	error = display_output_update_link(output, test_link_quiesced, &test);
+	return error || !output->active || test.calls != 4 ? EFAULT : 0;
+}
+
 static int test_mode_commit(void){
 	display_output_info info;
 	display_output*held;
@@ -817,6 +856,7 @@ static int test_mode_commit(void){
 	CHKRET(display_output_detect(&test_output[1],&status));
 	CHKRET(display_output_set_timing(&test_output[1],0));
 	CHKRET(test_surface_commits());
+	CHKRET(test_link_updates(&test_output[1]));
 	CHKRET(display_output_disable(&test_output[1]));
 	CHKRET(display_output_unregister(&test_output[1]));
 	if(display_pipeline_output_count(&test_pipeline)||display_pipeline_output_generation(&test_pipeline)!=4)RET(EFAULT);

@@ -7,6 +7,9 @@ static int dp_release(qcom_dp*dp){
 	bool restore_irq=false;
 	int r;
 	if(!dp)return EINVAL;
+	r = qcom_dp_events_stop(dp);
+	if (r)
+		return r;
 	if(dp->output_initialized){
 		if((r=display_output_deinit(&dp->output))!=0)return r;
 		dp->output_initialized=false;
@@ -86,6 +89,10 @@ static int qcom_dp_probe(device*dev){
 	dp->dev=dev;
 	if((r=qcom_dp_map_resources(dp))!=0)goto fail;
 	if((r=qcom_dp_parse_lanes(dp))!=0)goto fail;
+	stage = "link event subscription";
+	r = qcom_dp_events_init(dp);
+	if (r)
+		goto fail;
 	stage = "clocks";
 	if((r=qcom_dp_get_clocks(dp))!=0)goto fail;
 	stage = "PHY lookup";
@@ -97,8 +104,12 @@ static int qcom_dp_probe(device*dev){
 	stage = "PHY mode";
 	if((r=phy_set_mode(dp->dp_phy,PHY_MODE_DP,dp->variant->edp?PHY_SUBMODE_EDP:PHY_SUBMODE_DP))!=0)goto fail;
 	stage = "PHY initialization";
-	if((r=phy_init(dp->dp_phy))!=0)goto fail;
-	dp->phy_initialized=true;
+	if (!dp->virtual_hpd || qcom_dp_events_connected(dp)) {
+		r = phy_init(dp->dp_phy);
+		if (r)
+			goto fail;
+		dp->phy_initialized = true;
+	}
 	mutex_init(&dp->aux_lock,"qcom-dp-aux");
 	qcom_dp_hardware_init(dp);
 	stage = "IRQ registration";
@@ -170,6 +181,10 @@ static int qcom_dp_probe(device*dev){
 	);
 	if(r)goto fail;
 	dp->output_initialized=true;
+	stage = "link event worker";
+	r = qcom_dp_events_start(dp);
+	if (r)
+		goto fail;
 	irq_enable(irq);
 	dp->irq_enabled=true;
 	dev_info(

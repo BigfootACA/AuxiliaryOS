@@ -269,6 +269,39 @@ int display_dp_mst_disable(struct display_dp_mst *mst)
 	return error;
 }
 
+void display_dp_mst_link_lost(struct display_dp_mst *mst)
+{
+	mutex_lock_uninterruptible(&mst->lock);
+	mst->enabled = false;
+	mst->discovered = false;
+	mst->slots_used = 0;
+	mst->vcpi_used = 0;
+	mst->root.port_count = 0;
+	mst->dirty = false;
+	mutex_unlock(&mst->lock);
+}
+
+int display_dp_mst_poll(struct display_dp_mst *mst, bool *changed)
+{
+	uint8_t status;
+	int error = 0;
+
+	if (!mst || !changed)
+		return EINVAL;
+	*changed = false;
+	mutex_lock_uninterruptible(&mst->lock);
+	if (mst->enabled) {
+		error = mst_read(mst, MST_SERVICE_IRQ, &status, 1);
+		if (!error && (status & MST_REQUEST_READY))
+			error = mst_up_request(mst);
+		if (!error && (status & MST_REPLY_READY))
+			error = mst_write_byte(mst, MST_SERVICE_IRQ, MST_REPLY_READY);
+		*changed = mst->dirty;
+	}
+	mutex_unlock(&mst->lock);
+	return error;
+}
+
 int display_dp_mst_discover(struct display_dp_mst *mst)
 {
 	struct display_dp_mst_message reply;

@@ -109,6 +109,9 @@ void display_dp_mst_init(struct display_dp_mst *mst, struct display_dp_aux *aux)
 int display_dp_mst_enable(struct display_dp_mst *mst);
 int display_dp_mst_disable(struct display_dp_mst *mst);
 int display_dp_mst_discover(struct display_dp_mst *mst);
+/* The source must already have stopped sending payloads before forgetting it. */
+void display_dp_mst_link_lost(struct display_dp_mst *mst);
+int display_dp_mst_poll(struct display_dp_mst *mst, bool *changed);
 int display_dp_mst_port_power(struct display_dp_mst *mst, uint8_t port,
 			      bool enabled);
 int display_dp_mst_read_edid(struct display_dp_mst *mst, uint8_t port,

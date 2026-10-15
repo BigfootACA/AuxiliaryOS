@@ -184,14 +184,21 @@ int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t ca
 	uint8_t data[128];
 	size_t count=0;
 	int r;
-	if(unlikely(!dp||!modes||!capacity))return EINVAL;
-	if(!dp->variant->edp&&!dp->connected)return ENODEV;
-	if(!dp->link_probed&&(r=qcom_dp_probe_sink(dp))!=0)return r;
+	if (unlikely(!dp || !modes || !capacity))
+		return -EINVAL;
+	dp->connected = qcom_dp_events_connected(dp);
+	if (!dp->variant->edp && !dp->connected)
+		return -ENODEV;
+	if (!dp->link_probed) {
+		r = qcom_dp_probe_sink(dp);
+		if (r)
+			return -r;
+	}
 	r = dp_edid_read_block(dp, 0, data);
 	if (r)
-		return dp->mst_only ? r : 0;
+		return dp->mst_only ? -r : 0;
 	if (!dp_edid_valid(data, true))
-		return dp->mst_only ? EBADMSG : 0;
+		return dp->mst_only ? -EBADMSG : 0;
 	unsigned index=0;
 	for(unsigned at=54;at+18U<=126U;at+=18U){
 		display_timing timing;
@@ -204,6 +211,8 @@ int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t ca
 		dp_parse_cta(data,modes,capacity,&count);
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;
+	if (dp->mst_only && !count)
+		return -ENOTSUP;
 	return (int)count;
 }
 
@@ -212,6 +221,11 @@ static display_connector_status dp_connector_detect(display_connector*connector)
 	uint32_t status;
 	if(!dp)return DISPLAY_CONNECTOR_STATUS_UNKNOWN;
 	if(dp->variant->edp)return DISPLAY_CONNECTOR_STATUS_CONNECTED;
+	if (dp->virtual_hpd) {
+		dp->connected = qcom_dp_events_connected(dp);
+		return dp->connected ? DISPLAY_CONNECTOR_STATUS_CONNECTED :
+			DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
+	}
 	status=qcom_dp_aux_read(dp,REG_DP_HPD_INT_STATUS);
 	dp->connected=(status&DP_HPD_STATE_MASK)==DP_HPD_STATE_CONNECTED;
 	return dp->connected?DISPLAY_CONNECTOR_STATUS_CONNECTED:DISPLAY_CONNECTOR_STATUS_DISCONNECTED;

@@ -290,6 +290,11 @@ static void codec_checks(void)
 
 static void source_checks(void)
 {
+	static const display_timing high_bandwidth = {
+		.clock_khz = 594000,
+		.hdisplay = 3840, .hsync_start = 4016, .hsync_end = 4104, .htotal = 4400,
+		.vdisplay = 2160, .vsync_start = 2168, .vsync_end = 2178, .vtotal = 2250,
+	};
 	qcom_dp *dp = zalloc(sizeof(*dp));
 	uint32_t *registers = zalloc(0x600);
 	uint32_t low, high, governor;
@@ -308,6 +313,25 @@ static void source_checks(void)
 	      "reject source allocations beyond the 63 payload slots");
 	check(dp && registers, "allocate isolated source stream registers");
 	if (dp && registers) {
+		spinlock_init(&dp->event_lock);
+		dp->virtual_hpd = true;
+		dp->physical_lanes = 4;
+		dp->source_max_rate_khz = 540000;
+		dp->event_state = (display_dp_event_snapshot) {
+			.available = true, .active = true, .hpd = true,
+			.lanes = 2, .link_generation = 1,
+		};
+		check(qcom_dp_events_connected(dp) && dp->source_lanes == 2 &&
+		      qcom_dp_mode_valid(dp, &high_bandwidth) == ERANGE,
+		      "apply a two-lane Type-C lease to actual DP mode candidates");
+		dp->event_state.lanes = 4;
+		check(qcom_dp_events_connected(dp) && dp->source_lanes == 4 &&
+		      !qcom_dp_mode_valid(dp, &high_bandwidth),
+		      "restore the DT lane ceiling when the Type-C lease returns four lanes");
+		dp->connected = true;
+		dp->event_state.available = false;
+		check(!qcom_dp_events_connected(dp),
+		      "withdraw virtual HPD even when the hardware HPD level remains high");
 		dp->mst_only = true;
 		dp->selected_rate_khz = 540000;
 		dp->selected_lanes = 4;

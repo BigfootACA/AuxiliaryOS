@@ -28,16 +28,18 @@ bool qcom_dp_irq(unsigned irq,void*arg){
 	events=hpd&DP_HPD_IRQS;
 	if(events){
 		qcom_dp_aux_write(dp,REG_DP_HPD_INT_ACK,events);
+		if (dp->virtual_hpd)
+			return true;
 		dp->connected=dp->variant->edp||(hpd&DP_HPD_STATE_MASK)==DP_HPD_STATE_CONNECTED;
 		dp->connector.status=dp->connected?DISPLAY_CONNECTOR_STATUS_CONNECTED:DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
 		/* MST sideband replies also raise HPD IRQ; they do not lose training. */
-		if (!dp->mst_only || (events & (DP_HPD_REPLUG | DP_HPD_UNPLUG)))
+		if (events & (DP_HPD_REPLUG | DP_HPD_UNPLUG))
 			dp->link_probed = false;
-		if ((events & (DP_HPD_REPLUG | DP_HPD_UNPLUG)) ||
-		    (!dp->mst_only && (events & DP_HPD_IRQ))) {
+		if (events & (DP_HPD_REPLUG | DP_HPD_UNPLUG)) {
 			dp->trained=false;
 			dp->sink.configured=false;
 		}
+		qcom_dp_events_irq(dp, events);
 		handled=true;
 	}
 	return handled;
@@ -138,8 +140,16 @@ int qcom_dp_get_clocks(qcom_dp*dp){
 		else if(name&&!strcmp(name,"ctrl_link_iface"))dp->link_iface_clock=dp->clocks[i];
 		else if(name&&(!strcmp(name,"stream_pixel")||!strcmp(name,"stream_0_pixel")))dp->pixel_clock=dp->clocks[i];
 	}
-	for(;done<dp->clock_count;done++)
-		if((r=clk_prepare_enable(dp->clocks[done]))!=0)goto fail;
+	for (; done < dp->clock_count; done++) {
+		clk_hw *hw = dp->clocks[done]->hw;
+
+		r = clk_prepare_enable(dp->clocks[done]);
+		if (r) {
+			dev_error(dp->dev, "DP clock %u (%s) enable failed: %s", done,
+				  hw && hw->name ? hw->name : "unnamed", strerror(r));
+			goto fail;
+		}
+	}
 	dp->clocks_on=true;
 	return 0;
 fail:

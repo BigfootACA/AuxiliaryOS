@@ -26,7 +26,9 @@
 #include<kernel/soc/phy.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/display-dp-mst.h>
+#include<kernel/interaction/display/display-dp-events.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/task.h>
 #include"../qcom-display.h"
 
 #define DP_MAX_CLOCKS                         8U
@@ -258,6 +260,18 @@ typedef struct qcom_dp{
 	bool mst_port_powered;
 	bool mst_source_programmed;
 	uint8_t mst_port;
+	display_dp_event_subscription *events;
+	display_dp_event_snapshot event_state;
+	spinlock event_lock;
+	completion event_ready;
+	task *event_worker;
+	uint64_t event_generation;
+	uint64_t event_irq_sequence;
+	unsigned int event_physical;
+	unsigned int physical_lanes;
+	bool events_initialized;
+	bool events_stopping;
+	bool virtual_hpd;
 }qcom_dp;
 
 extern const uint32_t qcom_dp_standard_rates[DP_STANDARD_RATE_COUNT];
@@ -296,6 +310,11 @@ extern int qcom_dp_mst_values(uint32_t clock_khz, uint32_t link_khz,
 			      unsigned int lanes, uint16_t pbn,
 			      unsigned int start, unsigned int slots,
 			      uint32_t *low, uint32_t *high, uint32_t *governor);
+extern int qcom_dp_events_init(qcom_dp *dp);
+extern int qcom_dp_events_start(qcom_dp *dp);
+extern int qcom_dp_events_stop(qcom_dp *dp);
+extern bool qcom_dp_events_connected(qcom_dp *dp);
+extern void qcom_dp_events_irq(qcom_dp *dp, unsigned int events);
 
 static inline uint32_t qcom_dp_region_read(const qcom_dp_region*region,unsigned reg){
 	return mmio_read32(region->base+reg);

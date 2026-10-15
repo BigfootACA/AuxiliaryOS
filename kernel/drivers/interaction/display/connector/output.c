@@ -347,6 +347,46 @@ out:
 	return r;
 }
 
+int display_output_update_link(display_output *output,
+			       int (*update)(void *private), void *private)
+{
+	const display_timing *mode;
+	display_connector_status status;
+	int error;
+
+	if (!output || !update)
+		return EINVAL;
+	error = mutex_lock(&output->commit_lock);
+	if (error)
+		return error;
+	if (!output->registered || output->unregistering ||
+	    output->current_mode >= output->mode_count) {
+		error = ENODEV;
+		goto out;
+	}
+	display_output_disable_locked(output);
+	error = update(private);
+	if (error)
+		goto out;
+	error = display_output_detect_locked(output, &status);
+	if (error || status == DISPLAY_CONNECTOR_STATUS_DISCONNECTED)
+		goto out;
+	mode = &output->timings[output->current_mode];
+	if (output->connector->ops && output->connector->ops->mode_valid)
+		error = output->connector->ops->mode_valid(output->connector, mode);
+	if (!error && output->encoder->ops && output->encoder->ops->mode_valid)
+		error = output->encoder->ops->mode_valid(output->encoder, mode);
+	if (!error && output->crtc->ops && output->crtc->ops->mode_valid)
+		error = output->crtc->ops->mode_valid(output->crtc, mode);
+	if (!error)
+		error = display_output_bridge_mode_valid(output->connector->bridge, mode);
+	if (!error)
+		error = display_output_enable_locked(output, output->current_mode);
+out:
+	mutex_unlock(&output->commit_lock);
+	return error;
+}
+
 static int display_pipeline_set_mode(device*dev,const display_mode*mode){
 	display_output*output=dev?dev->data:NULL;
 	if(unlikely(!output||!mode))RET(EINVAL);
