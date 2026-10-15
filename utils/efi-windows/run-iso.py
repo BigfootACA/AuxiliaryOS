@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Own one Windows ISO boot, its physical EBS observer and native command oracle."""
+import argparse
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+
+def stop(child, interrupt=False):
+    if child is None or child.poll() is not None:
+        return
+    child.send_signal(signal.SIGINT if interrupt else signal.SIGTERM)
+    try:
+        child.wait(timeout=15 if interrupt else 3)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait(timeout=3)
+
+
+def native_smp(directory):
+    data = json.loads((directory / 'native.json').read_text())
+    if len(data['cpus']) != 4:
+        raise RuntimeError('native debugger did not capture all four Windows CPUs')
+    high = False
+    for cpu in data['cpus']:
+        registers = cpu['registers']
+        if not int(registers.get('TTBR1_EL1', '0'), 16) or int(registers['cpsr'], 16) & 15 not in (0, 4, 5):
+            raise RuntimeError('a Windows CPU did not enter the native OS address space')
+        high |= int(registers['pc'], 16) >= 0xffff800000000000
+    if not high:
+        raise RuntimeError('no CPU was observed executing the native Windows kernel')
+
+
+def run():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('directory', type=Path)
+    parser.add_argument('--case', required=True)
+    parser.add_argument('--version', required=True)
+    parser.add_argument('--execution', choices=('el0', 'el1'), required=True)
+    parser.add_argument('--target-level', type=int, choices=(1, 2), required=True)
+    parser.add_argument('--timeout', type=int, default=7200)
+    parser.add_argument('--command-timeout', type=int, default=1800)
+    parser.add_argument('--boot-key-delay', type=float, default=5)
+    parser.add_argument('command', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    if args.timeout <= 0 or args.command_timeout <= 0 or args.boot_key_delay <= 0:
+        parser.error('observation intervals must be positive')
+    command = args.command[1:] if args.command[:1] == ['--'] else args.command
+    if not command:
+        parser.error('missing QEMU command')
+    directory = args.directory.resolve()
+    source = Path(__file__).resolve().parent
+    environment = dict(os.environ, EFI_WINDOWS_DIRECTORY=str(directory), EFI_WINDOWS_LEVEL=str(args.target_level))
+    children = []
+    streams = []
+    guest = console = debugger = commands = None
+
+    def start(arguments, filename, **options):
+        stream = (directory / filename).open('xb')
+        streams.append(stream)
+        child = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, **options)
+        children.append(child)
+        return child
+
+    def capture_native():
+        if guest is None or guest.poll() is not None or (directory / 'native.json').exists():
+            return
+        capture = start(
+            ['gdb', '-batch', '-nx', '-q', str(directory / 'kernel.elf'), '-ex', 'set pagination off',
+             '-ex', 'set confirm off', '-ex', f'target remote {directory / "gdb.sock"}',
+             '-ex', f'source {source / "handoff-gdb.py"}', '-ex', 'detach'],
+            'native-gdb.log', env=dict(environment, EFI_WINDOWS_CAPTURE_ONLY='1'),
+        )
+        try:
+            capture.wait(timeout=20)
+        finally:
+            stop(capture)
+
+    try:
+        guest = start(command, 'qemu.log')
+        deadline = time.monotonic() + args.timeout
+        ready = time.monotonic() + 10
+        while not all((directory / name).is_socket() for name in ('gdb.sock', 'qmp.sock', 'uart.sock')):
+            if guest.poll() is not None or time.monotonic() >= ready:
+                raise RuntimeError('QEMU did not create the owned diagnostic sockets')
+            time.sleep(.02)
+        console = start(
+            [sys.executable, str(source / 'catalog-console.py'), str(directory), '--stop-desktop',
+             '--execution', args.execution, '--observe-seconds', str(args.timeout), '--boot-key-delay', str(args.boot_key_delay)],
+            'controller.log',
+        )
+        debugger = start(
+            ['gdb', '-batch', '-nx', '-q', str(directory / 'kernel.elf'), '-ex', 'set pagination off',
+             '-ex', 'set confirm off', '-ex', f'target remote {directory / "gdb.sock"}',
+             '-ex', f'source {source / "handoff-gdb.py"}', '-ex', 'detach'],
+            'handoff-gdb.log', env=environment,
+        )
+        while True:
+            if (directory / 'handoff.json').exists():
+                debugger.wait(timeout=5)
+                handoff = json.loads((directory / 'handoff.json').read_text())
+                if debugger.returncode or handoff['level'] != args.target_level:
+                    raise RuntimeError('the physical EBS level was not verified')
+                break
+            if guest.poll() is not None or debugger.poll() is not None or console.poll() is not None:
+                raise RuntimeError('Windows EFI boot ended before verified physical EBS; see captured diagnostics')
+            if time.monotonic() >= deadline:
+                raise RuntimeError('the EFI observation interval ended before physical EBS')
+            time.sleep(.1)
+        stop(console)
+        print(f'OBSERVING: actual EFI {args.execution} returned physical EL{args.target_level}; native command oracle starting', flush=True)
+        commands = start(
+            [sys.executable, str(source / 'command-console.py'), str(directory), '--result-image', str(directory / 'result.img'),
+             '--case', args.case, '--version', args.version, '--cpus', '4', '--require-optical', '--snapshot',
+             '--timeout', str(args.command_timeout)],
+            'native-commands.log',
+        )
+        while commands.poll() is None:
+            if guest.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError('native Windows observation ended without command acceptance')
+            time.sleep(.1)
+        if commands.returncode:
+            raise RuntimeError('Windows did not publish fresh native command/optical/SMP proof')
+        capture_native()
+        native_smp(directory)
+        print(f'PASS: Windows {args.version}, actual {args.execution}->EL{args.target_level}, four native CPUs, USB and original ISO', flush=True)
+    finally:
+        stop(commands)
+        stop(console)
+        stop(debugger, interrupt=True)
+        try:
+            capture_native()
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            print('Diagnostic capture: ' + str(error), file=sys.stderr, flush=True)
+        for child in reversed(children):
+            stop(child)
+        for stream in streams:
+            stream.close()
+        print('CLEANED: owned QEMU, GDB, UART and command processes', flush=True)
+
+
+if __name__ == '__main__':
+    def cancelled(signum, _frame):
+        raise SystemExit(f'Windows ISO acceptance cancelled by signal {signum}')
+
+    signal.signal(signal.SIGTERM, cancelled)
+    signal.signal(signal.SIGHUP, cancelled)
+    try:
+        run()
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        raise SystemExit('INCOMPLETE: ' + str(error))
