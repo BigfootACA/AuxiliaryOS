@@ -261,6 +261,8 @@ void qmp_combo_usb_exit(phy*lane){
 static int qmp_combo_usb_power_on_locked(struct qmp_combo*qmp){
 	const struct qmp_phy_cfg*cfg;
 	int r;
+	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY)
+		return EBUSY;
 	cfg=qmp->cfg;
 	dev_verbose(qmp->dev,"QMP combo power on: register tables begin");
 #define WRITE_TABLE(_region,_table,_count,_mask) do{ \
@@ -356,6 +358,10 @@ void qmp_combo_dp_exit(phy*lane){
 static int qmp_combo_dp_power_on_locked(struct qmp_combo*qmp){
 	const struct qmp_phy_cfg*cfg;
 	int r;
+	if (!qmp->dp_lane_limit)
+		return ENODEV;
+	if (!qmp->dp_opts.lanes || qmp->dp_opts.lanes > qmp->dp_lane_limit)
+		return EINVAL;
 	cfg=qmp->cfg;
 	if((r=qmp_combo_dp_serdes_init(qmp))!=0)return r;
 	if((r=qmp_write_table(&qmp->dp_tx,cfg->dp_tx_tbl,(unsigned)cfg->dp_tx_tbl_num,1))!=0)return r;
@@ -396,6 +402,17 @@ int qmp_combo_dp_configure(phy*lane,const void*options){
 	for(unsigned i=0;i<opts->lanes;i++)
 		if(opts->voltage[i]>3||opts->pre[i]>3||opts->voltage[i]+opts->pre[i]>3)return EINVAL;
 	if((r=mutex_lock(&qmp->lock))!=0)return r;
+	if (!qmp->dp_lane_limit)
+		r = ENODEV;
+	else if (opts->lanes > qmp->dp_lane_limit)
+		r = EINVAL;
+	else if (qmp->dp_powered && (opts->lanes != qmp->dp_opts.lanes ||
+				     opts->link_rate != qmp->dp_opts.link_rate))
+		r = EBUSY;
+	if (r) {
+		mutex_unlock(&qmp->lock);
+		return r;
+	}
 	qmp->dp_opts=*opts;
 	if(qmp->dp_powered&&opts->set_voltages){
 		if(qmp->cfg->configure_dp_tx)qmp->cfg->configure_dp_tx(qmp);
@@ -438,7 +455,13 @@ static int qmp_combo_restore_active_locked(
 		qmp->cfg->dp_aux_init(qmp);
 	}
 	if(qmp->usb_lane.power_count&&qmp_combo_mode_has_usb(qmp->qmpphy_mode)&&(r=qmp_combo_usb_power_on_locked(qmp))!=0)goto fail;
-	if(qmp->dp_lane.power_count&&qmp_combo_mode_has_dp(qmp->qmpphy_mode)&&(r=qmp_combo_dp_power_on_locked(qmp))!=0)goto fail;
+	if (qmp->dp_lane.power_count &&
+	    qmp_combo_mode_has_dp(qmp->qmpphy_mode) && qmp->dp_opts.lanes &&
+	    qmp->dp_opts.lanes <= qmp->dp_lane_limit) {
+		r = qmp_combo_dp_power_on_locked(qmp);
+		if (r)
+			goto fail;
+	}
 	return 0;
 fail:
 	qmp_combo_force_common_off_locked(qmp);
@@ -451,17 +474,25 @@ int qmp_combo_reconfigure_locked(
 ){
 	unsigned users=qmp->common_users;
 	enum qmpphy_mode old_mode=qmp->qmpphy_mode;
+	unsigned int old_limit = qmp->dp_lane_limit;
+	unsigned int limit = mode == old_mode	     ? old_limit :
+			 mode == QMPPHY_MODE_DP_ONLY ? 4U :
+			 mode == QMPPHY_MODE_USB3DP  ? 2U :
+						       0;
 	bool old_reverse=qmp->reverse;
 	int r,restore;
 	if(old_reverse==reverse&&old_mode==mode)return 0;
 	if(!users){
 		qmp->reverse=reverse,qmp->qmpphy_mode=mode;
+		qmp->dp_lane_limit = limit;
 		return 0;
 	}
 	qmp_combo_force_common_off_locked(qmp);
 	qmp->reverse=reverse,qmp->qmpphy_mode=mode;
+	qmp->dp_lane_limit = limit;
 	if((r=qmp_combo_restore_active_locked(qmp,users))==0)return 0;
 	qmp->reverse=old_reverse,qmp->qmpphy_mode=old_mode;
+	qmp->dp_lane_limit = old_limit;
 	restore=qmp_combo_restore_active_locked(qmp,users);
 	if(restore)dev_err(qmp->dev,"failed to restore QMP combo PHY after Type-C switch error: %d",restore);
 	return r;
@@ -474,10 +505,16 @@ int qmp_combo_typec_switch_set(
 	struct qmp_combo*qmp=typec_switch_get_drvdata(sw);
 	int r;
 	if(unlikely(!qmp))return EINVAL;
-	if(orientation==TYPEC_ORIENTATION_NONE)return 0;
-	if(orientation!=TYPEC_ORIENTATION_NORMAL&&orientation!=TYPEC_ORIENTATION_REVERSE)return EINVAL;
+	if ((unsigned int)orientation > TYPEC_ORIENTATION_REVERSE)
+		return EINVAL;
 	if((r=mutex_lock(&qmp->lock))!=0)return r;
-	r=qmp_combo_reconfigure_locked(qmp,orientation==TYPEC_ORIENTATION_REVERSE,qmp->qmpphy_mode);
+	if (orientation == TYPEC_ORIENTATION_NONE)
+		r = qmp_combo_reconfigure_locked(qmp, qmp->reverse,
+						 QMPPHY_MODE_USB3_ONLY);
+	else
+		r = qmp_combo_reconfigure_locked(
+			qmp, orientation == TYPEC_ORIENTATION_REVERSE,
+			qmp->qmpphy_mode);
 	mutex_unlock(&qmp->lock);
 	return r;
 }

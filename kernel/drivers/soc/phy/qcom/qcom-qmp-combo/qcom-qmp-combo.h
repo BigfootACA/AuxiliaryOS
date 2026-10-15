@@ -225,6 +225,7 @@ struct qmp_combo{
 	mutex lock;
 	unsigned common_users;
 	enum qmpphy_mode qmpphy_mode;
+	unsigned int dp_lane_limit;
 	bool reverse;
 	phy_mode usb_mode;
 	phy_configure_opts_dp dp_opts;

@@ -8,18 +8,19 @@ static int qmp_combo_typec_mux_set(
 	const typec_mux_state*state
 ){
 	struct qmp_combo*qmp=typec_mux_get_drvdata(mux);
+	typec_dp_mode dp;
 	enum qmpphy_mode mode;
 	int r;
 	if(unlikely(!qmp||!state))return EINVAL;
-	if(state->svid==USB_TYPEC_DP_SID){
-		switch(state->mode){
-			case TYPEC_DP_STATE_C:
-			case TYPEC_DP_STATE_E:mode=QMPPHY_MODE_DP_ONLY;break;
-			case TYPEC_DP_STATE_D:
-			case TYPEC_DP_STATE_F:
-			default:mode=QMPPHY_MODE_USB3DP;break;
-		}
-	}else mode=QMPPHY_MODE_USB3_ONLY;
+	r = typec_dp_mode_decode(state, &dp);
+	if (r)
+		return r;
+	if (dp.active && (state->mode == TYPEC_DP_STATE_A ||
+			  state->mode == TYPEC_DP_STATE_B))
+		return EINVAL;
+	mode = dp.active ?
+		       (dp.usb3 ? QMPPHY_MODE_USB3DP : QMPPHY_MODE_DP_ONLY) :
+		       QMPPHY_MODE_USB3_ONLY;
 	if((r=mutex_lock(&qmp->lock))!=0)return r;
 	r=qmp_combo_reconfigure_locked(qmp,qmp->reverse,mode);
 	mutex_unlock(&qmp->lock);
@@ -184,27 +185,57 @@ static int qmp_combo_static_orientation(struct qmp_combo*qmp){
 		count=of_count_u32(&endpoint,"data-lanes");
 		if(count>0){
 			uint32_t first;
-			if(of_read_u32_index(&endpoint,"data-lanes",0,&first)<0)return EINVAL;
+			if (count != 1 && count != 2 && count != 4)
+				return EINVAL;
+			if (of_read_u32_index(&endpoint, "data-lanes", 0,
+					      &first) != 0)
+				return EINVAL;
 			if(first==0)dp_reverse=true,dp_known=true;
 			else if(first==3)dp_known=true;
 			else return EINVAL;
+			for (int i = 0; i < count; i++) {
+				uint32_t lane;
+
+				if (of_read_u32_index(&endpoint, "data-lanes",
+						      i, &lane) != 0 ||
+				    lane != (dp_reverse ? (unsigned int)i :
+							  3U - (unsigned int)i))
+					return EINVAL;
+			}
+			qmp->dp_lane_limit = (unsigned int)count;
 		}
 	}
 	if(!of_graph_get_endpoint_by_id(&qmp->dev->of,0,1,&endpoint)){
 		count=of_count_u32(&endpoint,"data-lanes");
 		if(count>0){
 			uint32_t first;
-			if(of_read_u32_index(&endpoint,"data-lanes",0,&first)<0)return EINVAL;
+			if (count != 2)
+				return EINVAL;
+			if (of_read_u32_index(&endpoint, "data-lanes", 0,
+					      &first) != 0)
+				return EINVAL;
 			if(first==2)usb_reverse=true,usb_known=true;
 			else if(first==1)usb_known=true;
 			else return EINVAL;
+			uint32_t second;
+
+			if (of_read_u32_index(&endpoint, "data-lanes", 1,
+					      &second) != 0 ||
+			    second != (usb_reverse ? 3U : 0U))
+				return EINVAL;
 		}
 	}
 	if(dp_known&&usb_known&&dp_reverse!=usb_reverse)return EINVAL;
+	if (dp_known && usb_known && qmp->dp_lane_limit > 2)
+		return EINVAL;
 	qmp->reverse=dp_known?dp_reverse:(usb_known?usb_reverse:false);
 	if(dp_known&&!usb_known)qmp->qmpphy_mode=QMPPHY_MODE_DP_ONLY;
 	else if(usb_known&&!dp_known)qmp->qmpphy_mode=QMPPHY_MODE_USB3_ONLY;
 	else qmp->qmpphy_mode=QMPPHY_MODE_USB3DP;
+	if (qmp->qmpphy_mode == QMPPHY_MODE_USB3_ONLY)
+		qmp->dp_lane_limit = 0;
+	else if (qmp->qmpphy_mode == QMPPHY_MODE_USB3DP)
+		qmp->dp_lane_limit = MIN(qmp->dp_lane_limit, 2U);
 	return 0;
 }
 
@@ -382,6 +413,7 @@ int qmp_combo_probe(device*dev){
 	dynamic=qmp_combo_property_present(qmp,"mode-switch")||
 		qmp_combo_property_present(qmp,"orientation-switch");
 	qmp->qmpphy_mode=QMPPHY_MODE_USB3DP,qmp->reverse=false;
+	qmp->dp_lane_limit = 2;
 	if(!dynamic&&(r=qmp_combo_static_orientation(qmp))!=0)return r;
 	if((r=qmp_combo_get_resources(qmp))!=0)goto fail_resources;
 	if((r=qmp_combo_register_clocks(qmp))!=0)goto fail_resources;

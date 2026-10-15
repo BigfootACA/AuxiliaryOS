@@ -29,6 +29,7 @@ typedef struct typec_retimer_dev typec_retimer_dev;
 typedef struct typec_retimer_desc typec_retimer_desc;
 typedef struct typec_mux_state typec_retimer_state;
 typedef struct typec_displayport_data typec_displayport_data;
+typedef struct typec_dp_mode typec_dp_mode;
 typedef struct typec_thunderbolt_data typec_thunderbolt_data;
 typedef struct typec_enter_usb_data typec_enter_usb_data;
 
@@ -81,6 +82,15 @@ enum typec_state{
 struct typec_displayport_data{
 	uint32_t status;
 	uint32_t conf;
+};
+
+struct typec_dp_mode {
+	unsigned int lanes;
+	uint8_t pin_assignment;
+	bool active;
+	bool usb3;
+	bool hpd;
+	bool irq;
 };
 
 struct typec_thunderbolt_data{
@@ -153,6 +163,9 @@ extern void typec_retimer_set_drvdata(typec_retimer_dev*retimer,void*data);
 extern void*typec_retimer_get_drvdata(typec_retimer_dev*retimer);
 
 extern const char*typec_orientation_string(typec_orientation orientation);
+/* Copies any DP data; the caller retains ownership of state->data. */
+extern int typec_dp_mode_decode(const typec_mux_state *state,
+				typec_dp_mode *mode);
 
 #ifdef __cplusplus
 }
