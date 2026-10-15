@@ -41,5 +41,11 @@ int main(void){
 		(unsigned long)KVM_SET_DEVICE_ATTR,(unsigned long)KVM_GET_DEVICE_ATTR,(unsigned long)KVM_HAS_DEVICE_ATTR,
 		KVM_DEV_TYPE_ARM_VGIC_V2,KVM_DEV_TYPE_ARM_VGIC_V3,KVM_DEV_ARM_VGIC_GRP_CPU_SYSREGS,KVM_ARM_VCPU_TIMER_CTRL
 	);
+	printf(
+		"%llx %llx %llx %llx %u %u\n",
+		(unsigned long long)KVM_REG_ARM_DEMUX,(unsigned long long)KVM_REG_ARM_DEMUX_ID_MASK,
+		(unsigned long long)KVM_REG_ARM_DEMUX_VAL_MASK,(unsigned long long)KVM_REG_ARM_DEMUX_ID_CCSIDR,
+		KVM_REG_ARM_DEMUX_ID_SHIFT,KVM_REG_ARM_DEMUX_VAL_SHIFT
+	);
 	return 0;
 }
