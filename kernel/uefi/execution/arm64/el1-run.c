@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"el1-private.h"
 #include<kernel/core/irq.h>
+#include<kernel/core/log.h>
 #include<kernel/task/handoff.h>
 #include<platform.h>
 #include<arch/arm64/smccc.h>
@@ -48,6 +49,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 			continue;
 		}
 		if(error){
+			log_warn("EFI EL1 Runtime %llu memory/state activation failed with errno %d",(unsigned long long)image->domain->id,error);
 			fault(image,context,"EL1 state or authorized memory activation failed");
 			return;
 		}
