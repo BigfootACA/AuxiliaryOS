@@ -1,0 +1,62 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef VIRT_KVM_PRIVATE_H
+#define VIRT_KVM_PRIVATE_H
+
+#include<linux/kvm.h>
+#include<arch/arm64/native-virt.h>
+#include<kernel/virt/user-memory.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/pinned.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/fd.h>
+#include<kernel/task/sync.h>
+
+typedef struct kvm_vm kvm_vm;
+typedef struct kvm_cpu kvm_cpu;
+
+struct kvm_vm{
+	unsigned refs;
+	virt_vm*core;
+	virt_user_memory*source;
+	virt_engine_info info;
+	mutex control;
+	uint64_t cpu_ids[ARM64_NATIVE_MAX_VCPUS/64];
+	kvm_cpu*cpus[ARM64_NATIVE_MAX_VCPUS];
+};
+
+typedef struct kvm_pending_mmio{
+	bool active;
+	bool write;
+	bool sign_extend;
+	bool wide;
+	unsigned size;
+	unsigned reg;
+}kvm_pending_mmio;
+
+struct kvm_cpu{
+	kvm_vm*owner;
+	unsigned id;
+	virt_vcpu*core;
+	mm_pinned_region*run_page;
+	mutex control;
+	bool initialized;
+	bool ran;
+	uint64_t compat_spsr[4];
+	kvm_pending_mmio pending;
+};
+
+extern kvm_vm*kvm_vm_ref(kvm_vm*vm);
+extern void kvm_vm_unref(kvm_vm*vm);
+extern int kvm_create_vm(mm_struct*mm,uint64_t type,intn_t*result);
+extern int kvm_create_cpu(kvm_vm*vm,unsigned id,intn_t*result);
+extern void kvm_destroy_cpu(kvm_cpu*cpu);
+extern int kvm_capability(const virt_engine_info*info,uint64_t capability,intn_t*result);
+extern int kvm_one_reg(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write);
+extern int kvm_reg_list(kvm_cpu*cpu,mm_struct*mm,uint64_t address);
+extern int kvm_cpu_init(kvm_cpu*cpu,mm_struct*mm,uint64_t address);
+extern int kvm_run_cpu(kvm_cpu*cpu);
+extern int kvm_no_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
+extern int kvm_sysreg_exit(kvm_cpu*cpu,arm64_native_state*state,uint64_t esr);
+extern const file_operations kvm_cpu_ops;
+
+#endif

@@ -1,0 +1,162 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"kvm-private.h"
+#include<kernel/task/signal.h>
+#include<kernel/task/task-api.h>
+#include<errno.h>
+#include<string.h>
+
+#define KVM_SLICE_US 1000
+#define KVM_ESR_EC_SHIFT 26
+#define KVM_ESR_DABT 0x24
+#define KVM_ESR_IABT 0x20
+#define KVM_ESR_ISV (UINT64_C(1)<<24)
+#define KVM_ESR_WRITE (UINT64_C(1)<<6)
+#define KVM_ESR_SIGN (UINT64_C(1)<<21)
+#define KVM_ESR_WIDE (UINT64_C(1)<<15)
+#define KVM_IPA_PAGE_MASK UINT64_C(0x000000fffffff0)
+
+static bool interrupted(struct kvm_run*run){
+	return __atomic_load_n(&run->immediate_exit,__ATOMIC_ACQUIRE)||signal_pending(task_current());
+}
+
+static int complete_mmio(kvm_cpu*cpu,struct kvm_run*run){
+	if(!cpu->pending.active)return 0;
+	arm64_native_state state;
+	int error=virt_vcpu_get_state(cpu->core,&state,sizeof(state));
+	if(error)return error;
+	const kvm_pending_mmio*pending=&cpu->pending;
+	if(!pending->write&&pending->reg!=31){
+		uint8_t bytes[8];
+		memcpy(bytes,run->mmio.data,sizeof(bytes));
+		uint64_t value=0;
+		for(unsigned byte=0;byte<pending->size;byte++)value|=(uint64_t)bytes[byte]<<(byte*8);
+		if(pending->sign_extend){
+			unsigned shift=64-pending->size*8;
+			value=(int64_t)(value<<shift)>>shift;
+		}
+		if(!pending->wide)value=(uint32_t)value;
+		state.x[pending->reg]=value;
+	}
+	state.pc+=4;
+	error=virt_vcpu_set_state(cpu->core,&state,sizeof(state));
+	if(!error)cpu->pending.active=false;
+	return error;
+}
+
+static void internal_exit(struct kvm_run*run,const virt_exit*exit){
+	run->exit_reason=KVM_EXIT_INTERNAL_ERROR;
+	memzero(&run->internal,sizeof(run->internal));
+	run->internal.suberror=KVM_INTERNAL_ERROR_UNEXPECTED_EXIT_REASON;
+	run->internal.ndata=4;
+	run->internal.data[0]=exit->reason;
+	run->internal.data[1]=exit->arm64.esr;
+	unsigned ec=exit->arm64.esr>>KVM_ESR_EC_SHIFT;
+	if(ec==KVM_ESR_DABT||ec==KVM_ESR_IABT){
+		run->internal.data[2]=exit->arm64.far;
+		run->internal.data[3]=exit->arm64.hpfar;
+	}
+}
+
+/* 0 is a userspace exit; EAGAIN means a registered RAM fault was resolved. */
+static int memory_exit(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit){
+	uint64_t esr=exit->arm64.esr;
+	unsigned ec=esr>>KVM_ESR_EC_SHIFT;
+	if(ec!=KVM_ESR_DABT&&ec!=KVM_ESR_IABT){
+		internal_exit(run,exit);
+		return 0;
+	}
+	arm64_native_state state;
+	int result=virt_vcpu_get_state(cpu->core,&state,sizeof(state));
+	if(result)return result;
+	uint64_t address=((exit->arm64.hpfar&KVM_IPA_PAGE_MASK)<<8)|(exit->arm64.far&(PAGE_SIZE-1));
+	/* HPFAR need not be updated for a permission fault. With guest S1 off,
+	 * FAR already names the exact IPA and avoids using a stale HPFAR. */
+	if(!(state.sys[NATIVE_SCTLR]&1))address=exit->arm64.far;
+	bool write=esr&KVM_ESR_WRITE;
+	unsigned size=1U<<((esr>>22)&3);
+	virt_user_region region;
+	int known=virt_user_memory_lookup(cpu->owner->source,address,&region);
+	if(!known&&(!write||(region.access&VIRT_MEMORY_WRITE))){
+		int result=virt_user_memory_refresh(cpu->owner->source);
+		if(result)return result;
+		virt_memory_view*view=virt_vm_memory(cpu->owner->core);
+		uintn_t physical;
+		result=virt_memory_translate(view,address,size,write?VIRT_MEMORY_WRITE:VIRT_MEMORY_READ,&physical);
+		virt_memory_view_unref(view);
+		return !result?EAGAIN:EFAULT;
+	}
+	if(known!=0&&known!=ENOENT)return known;
+	if((esr>>KVM_ESR_EC_SHIFT)!=KVM_ESR_DABT||!(esr&KVM_ESR_ISV)){
+		internal_exit(run,exit);
+		return 0;
+	}
+	unsigned reg=(esr>>16)&31;
+	cpu->pending=(kvm_pending_mmio){
+		.active=true,
+		.write=write,
+		.sign_extend=!!(esr&KVM_ESR_SIGN),
+		.wide=!!(esr&KVM_ESR_WIDE),
+		.size=size,
+		.reg=reg,
+	};
+	run->exit_reason=KVM_EXIT_MMIO;
+	run->mmio.phys_addr=address;
+	run->mmio.len=size;
+	run->mmio.is_write=write;
+	memzero(run->mmio.data,sizeof(run->mmio.data));
+	uint64_t value=reg==31?0:state.x[reg];
+	if(write)for(unsigned byte=0;byte<size;byte++)run->mmio.data[byte]=value>>(byte*8);
+	return 0;
+}
+
+int kvm_run_cpu(kvm_cpu*cpu){
+	struct kvm_run*run=mm_pinned_data(cpu->run_page);
+	int error=complete_mmio(cpu,run);
+	if(error)return error;
+	cpu->ran=true;
+	for(;;){
+		if(interrupted(run)){
+			run->exit_reason=KVM_EXIT_INTR;
+			return EINTR;
+		}
+		if(virt_vm_memory_revoked(cpu->owner->core)){
+			error=virt_user_memory_refresh(cpu->owner->source);
+			if(error==EAGAIN){
+				task_yield();
+				continue;
+			}
+			if(error)return error;
+		}
+		virt_exit exit={0};
+		error=virt_vcpu_run(cpu->core,KVM_SLICE_US,&exit);
+		if(error==EBUSY||error==EAGAIN){
+			task_yield();
+			continue;
+		}
+		if(error)return error;
+		switch(exit.reason){
+			case VIRT_EXIT_INTERRUPT:
+			case VIRT_EXIT_TIMESLICE:task_yield();break;
+			case VIRT_EXIT_MMIO:
+			case VIRT_EXIT_FAULT:
+				if(exit.memory_invalidated)break;
+				error=memory_exit(cpu,run,&exit);
+				if(error!=EAGAIN)return error;
+				break;
+			case VIRT_EXIT_SYSREG:{
+				arm64_native_state state;
+				error=virt_vcpu_get_state(cpu->core,&state,sizeof(state));
+				if(error)return error;
+				error=kvm_sysreg_exit(cpu,&state,exit.arm64.esr);
+				if(error){
+					internal_exit(run,&exit);
+					return 0;
+				}
+				if((error=virt_vcpu_set_state(cpu->core,&state,sizeof(state))))return error;
+				break;
+			}
+			default:internal_exit(run,&exit);return 0;
+		}
+	}
+}
