@@ -20,6 +20,7 @@ extern "C" {
 extern int device_opp_get(struct device *dev, const char *clock_name,
 			  struct device_opp **out);
 extern int device_opp_find_ceil(device_opp *opp, uint64_t rate, uint64_t *opp_hz);
+extern int device_opp_get_max_rate(device_opp *opp, uint64_t *rate);
 /* The ceil OPP supplies performance levels; the clock uses the requested rate,
  * rounded by its provider when supported. Zero drops votes after gating off.
  */

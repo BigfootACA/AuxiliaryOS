@@ -32,6 +32,14 @@ int device_opp_find_ceil(device_opp *opp, uint64_t rate, uint64_t *opp_hz)
 	return 0;
 }
 
+int device_opp_get_max_rate(device_opp *opp, uint64_t *rate)
+{
+	if (!opp || !rate || !opp->count)
+		return EINVAL;
+	*rate = opp->entries[opp->count - 1].rate;
+	return 0;
+}
+
 static void free_table(struct device_opp *opp)
 {
 	for (unsigned int i = 0; i < opp->domains; i++)

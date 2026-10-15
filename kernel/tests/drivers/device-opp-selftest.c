@@ -392,7 +392,9 @@ static int device_opp_selftest(void)
 	      "acquire independent consumer votes from a shared description");
 	check(device_opp_get(&test->consumers[0], NULL, &duplicate) == EBUSY && !duplicate,
 	      "reject competing owners of one controlled clock");
-	check(!device_opp_find_ceil(test->opps[0], 75, &ceiling) && ceiling == 100 &&
+	check(!device_opp_get_max_rate(test->opps[0], &ceiling) &&
+	      ceiling == UINT64_C(4294967297) &&
+	      !device_opp_find_ceil(test->opps[0], 75, &ceiling) && ceiling == 100 &&
 	      !device_opp_find_ceil(test->opps[0], 150, &ceiling) && ceiling == 200 &&
 	      !device_opp_find_ceil(test->opps[0], 201, &ceiling) &&
 	      ceiling == UINT64_C(4294967297) &&
