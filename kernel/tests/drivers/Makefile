@@ -92,3 +92,4 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dsi-width-selftest
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-scanout-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-metadata-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-command-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/device-opp-selftest.c.o
