@@ -762,6 +762,8 @@ void *dma_alloc_coherent(device *dev, size_t size, dma_addr_t *dma)
 	uncached = !coherent && dev && device_get_fdt_locked(dev) &&
 		(!dev->driver || dev->driver->type != DRIVER_DISPLAY);
 	if (uncached) {
+		/* Discard cache lines left by the previous cached owner. */
+		cache_wb_inv_data(backing, mapped_size);
 		alias = vmap_phys(physical, mapped_size, MEM_KERNEL, map_flags);
 		if (!alias && (uintn_t)backing != physical)
 			goto fail_backing;
@@ -822,6 +824,8 @@ static int dma_coherent_retire(dma_coherent_mapping *mapping)
 	}
 	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 	mem_barrier();
+	if (mapping->uncached)
+		cache_inv_data(mapping->backing, mapping->size);
 	if (mapping->cpu != mapping->backing)
 		vfree(mapping->cpu);
 	mm_mem_free(mapping->backing);

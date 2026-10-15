@@ -11,11 +11,13 @@
 #include <kernel/core/driver.h>
 #include <kernel/core/log.h>
 #include <kernel/mm/memory.h>
+#include <kernel/mm/cache.h>
 #include <kernel/soc/dma.h>
 #include <kernel/soc/iommu.h>
 #include <kernel/tests/selftest.h>
 
 #define COHERENT_TEST_PAGES 16U
+#define COHERENT_CACHE_SEEDS 128U
 
 struct coherent_test;
 struct coherent_page {
@@ -329,6 +331,70 @@ static int coherent_fixture(struct coherent_test *test)
 	return r ? r : driver_call_probe(dev);
 }
 
+static int coherent_cache_aliases(struct coherent_test *test)
+{
+	void *seeds[COHERENT_CACHE_SEEDS] = { 0 };
+	uint64_t physical[COHERENT_CACHE_SEEDS];
+	unsigned int reused = 0;
+	int r = EIO;
+
+	require(test, !dma_is_coherent(test->consumer_dev),
+		"cache transition fixture uses an actual noncoherent consumer");
+	for (unsigned int i = 0; i < ARRAY_SIZE(seeds); i++) {
+		seeds[i] = mm_mem_alloc_align(PAGE_SIZE, PAGE_SIZE);
+		require(test, seeds[i], "reserve prior cached page owners");
+		physical[i] = mm_virt_to_phys((uintptr_t)seeds[i]);
+		memset(seeds[i], 0x11, 128);
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(seeds); i++) {
+		mm_mem_free(seeds[i]);
+		seeds[i] = NULL;
+	}
+	test->size = PAGE_SIZE;
+	for (unsigned int i = 0; i < 8; i++) {
+		test->cpu = dma_alloc_coherent(test->consumer_dev, test->size,
+					       &test->dma);
+		require(test, test->cpu,
+			"allocate a native noncacheable coherent view");
+		uint64_t phys = iommu_iova_to_phys_device(test->consumer_dev,
+							  test->dma);
+		void *backing = (void *)mm_phys_to_virt(phys);
+
+		require(test,
+			phys != UINT64_MAX && backing && backing != test->cpu,
+			"actual translated RAM has separate cached and noncacheable views");
+		for (unsigned int j = 0; j < ARRAY_SIZE(physical); j++)
+			if (phys == physical[j]) {
+				reused++;
+				break;
+			}
+		memset(test->cpu, 0x66, test->size);
+		cache_wb_inv_data(backing, test->size);
+		bool intact = true;
+
+		for (unsigned int j = 0; j < test->size; j++)
+			if (((volatile uint8_t *)test->cpu)[j] != 0x66) {
+				intact = false;
+				break;
+			}
+		require(test, intact,
+			"prior cached lines cannot overwrite current noncacheable DMA bytes");
+		r = dma_free_coherent_checked(test->consumer_dev, test->size,
+					      test->cpu, test->dma);
+		require(test, !r,
+			"checked unmap completes before cache ownership returns");
+		test->cpu = NULL;
+	}
+	require(test, reused > 0,
+		"cache transition actually reuses a seeded prior-owner page");
+	log_info("DMA cache aliases: 8 transitions, %u seeded matches", reused);
+	r = 0;
+out:
+	for (unsigned int i = 0; i < ARRAY_SIZE(seeds); i++)
+		mm_mem_free(seeds[i]);
+	return r;
+}
+
 static int coherent_run(unsigned int mode)
 {
 	struct coherent_test *test = zalloc(sizeof(*test));
@@ -340,6 +406,7 @@ static int coherent_run(unsigned int mode)
 		return ENOMEM;
 	test->next = coherent_tests;
 	coherent_tests = test;
+	test->uncached = mode == 6;
 	if (mode == 5) {
 		test->peer = zalloc(sizeof(*test->peer));
 		if (!test->peer)
@@ -354,6 +421,10 @@ static int coherent_run(unsigned int mode)
 		iommu_device_is_attached(dev) && test->attaches == 1 && test->allocs == 1,
 		"actual generic lifecycle attached one positive-count RAM domain");
 	require(test, !dma_set_mask_and_coherent(dev, UINT64_MAX), "consumer DMA masks accepted");
+	if (mode == 6) {
+		r = coherent_cache_aliases(test);
+		goto out;
+	}
 	test->size = (mode == 2 ? 4 : mode == 3 ? 2 : 3) * PAGE_SIZE;
 	if (mode == 5) {
 		require(test, test->peer->provider_dev->status == DEVICE_STARTED &&
@@ -536,7 +607,7 @@ static int dma_coherent_free_selftest(void)
 	if (!__atomic_compare_exchange_n(&coherent_running, &expected, true, false,
 					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
 		return EBUSY;
-	for (unsigned int mode = 0; mode < 6; mode++) {
+	for (unsigned int mode = 0; mode < 7; mode++) {
 		r = coherent_run(mode);
 		if (r)
 			break;
