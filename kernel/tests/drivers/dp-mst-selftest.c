@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define TAG "dp-mst-test"
+#include <assert.h>
 #include <kernel/core/driver.h>
 #include <kernel/core/of.h>
 #include <kernel/interaction/display/display.h>
