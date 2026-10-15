@@ -305,6 +305,7 @@ static int hw_parent_cycle(clk_hw*hw,clk_hw*parent){
 
 int clk_set_parent(clk*clock,clk_hw*parent){
 	int r;
+	int unresolved = 0;
 	unsigned i;
 	clk_hw*hw,*old;
 	bool prepared,enabled;
@@ -312,8 +313,23 @@ int clk_set_parent(clk*clock,clk_hw*parent){
 	if (clk_hw_boot_protected(hw))
 		return EBUSY;
 	if(!hw->ops||!hw->ops->set_parent)RET(ENOTSUP);
-	for(i=0;i<hw->num_parents;i++)if(hw->parents[i]==parent)break;
-	if(i==hw->num_parents)RET(EINVAL);
+	if (!hw->parents)
+		RET(EINVAL);
+	for (i = 0; i < hw->num_parents; i++) {
+		if (!hw->parents[i] && hw->ops->resolve_parent) {
+			clk_hw *resolved = NULL;
+
+			r = hw->ops->resolve_parent(hw, i, &resolved);
+			if (!r)
+				hw->parents[i] = resolved;
+			else if (r == EPROBE_DEFER)
+				unresolved = r;
+		}
+		if (hw->parents[i] == parent)
+			break;
+	}
+	if (i == hw->num_parents)
+		return unresolved ? unresolved : EINVAL;
 	if((r=hw_parent_cycle(hw,parent))!=0)return r;
 	old=hw_parent(hw);
 	if(old==parent)return 0;

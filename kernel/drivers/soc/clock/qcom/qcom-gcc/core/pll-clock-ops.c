@@ -328,6 +328,11 @@ static const clk_ops qcom_branch_ops={
 	.is_enabled=qcom_branch_is_enabled,
 	.recalc_rate=qcom_parent_rate,
 };
+static int qcom_resolve_parent_hw(clk_hw *hw, unsigned int index, clk_hw **parent)
+{
+	return qcom_parent_get(qcom_clock(hw), index, parent);
+}
+
 static const clk_ops qcom_rcg_ops={
 	.enable=qcom_rcg_enable,
 	.disable=qcom_rcg_disable,
@@ -337,6 +342,7 @@ static const clk_ops qcom_rcg_ops={
 	.set_rate=qcom_rcg_set_rate,
 	.get_parent=qcom_rcg_get_parent,
 	.set_parent=qcom_rcg_set_parent,
+	.resolve_parent = qcom_resolve_parent_hw,
 };
 static const clk_ops qcom_rcg_gp_ops={
 	.enable=qcom_rcg_enable,
@@ -347,6 +353,7 @@ static const clk_ops qcom_rcg_gp_ops={
 	.set_rate=qcom_gp_set_rate,
 	.get_parent=qcom_rcg_get_parent,
 	.set_parent=qcom_rcg_set_parent,
+	.resolve_parent = qcom_resolve_parent_hw,
 };
 static const clk_ops qcom_rcg_byte_ops={
 	.enable=qcom_rcg_enable,
@@ -357,6 +364,7 @@ static const clk_ops qcom_rcg_byte_ops={
 	.set_rate=qcom_byte_set_rate,
 	.get_parent=qcom_rcg_get_parent,
 	.set_parent=qcom_rcg_set_parent,
+	.resolve_parent = qcom_resolve_parent_hw,
 };
 static const clk_ops qcom_rcg_pixel_ops={
 	.enable=qcom_rcg_enable,
@@ -367,6 +375,7 @@ static const clk_ops qcom_rcg_pixel_ops={
 	.set_rate=qcom_pixel_set_rate,
 	.get_parent=qcom_rcg_get_parent,
 	.set_parent=qcom_rcg_set_parent,
+	.resolve_parent = qcom_resolve_parent_hw,
 };
 static const clk_ops qcom_rcg_dp_ops={
 	.enable=qcom_rcg_enable,
@@ -377,6 +386,7 @@ static const clk_ops qcom_rcg_dp_ops={
 	.set_rate=qcom_dp_set_rate,
 	.get_parent=qcom_rcg_get_parent,
 	.set_parent=qcom_rcg_set_parent,
+	.resolve_parent = qcom_resolve_parent_hw,
 };
 static const clk_ops qcom_div_ops={
 	.get_parent = qcom_single_parent_get,
@@ -406,6 +416,7 @@ static const clk_ops qcom_mux_ops={
 	.set_rate=qcom_mux_set_rate,
 	.get_parent=qcom_mux_get_parent,
 	.set_parent=qcom_mux_set_parent,
+	.resolve_parent = qcom_resolve_parent_hw,
 };
 static const clk_ops qcom_fixed_div_ops={
 	.get_parent = qcom_single_parent_get,

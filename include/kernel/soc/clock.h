@@ -61,6 +61,7 @@ struct clk_ops{
 	int(*set_phase)(clk_hw*hw,int degrees);
 	unsigned(*get_parent)(clk_hw*hw);
 	int(*set_parent)(clk_hw*hw,unsigned index);
+	int (*resolve_parent)(clk_hw *hw, unsigned int index, clk_hw **parent);
 };
 
 struct clk_hw{

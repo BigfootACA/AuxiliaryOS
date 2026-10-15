@@ -52,8 +52,95 @@ static uint64_t clock_test_parent_rate(clk_hw*hw,uint64_t parent_rate){
 static const clk_ops clock_test_rate_ops={.recalc_rate=clock_test_recalc_rate,.set_rate=clock_test_set_rate};
 static const clk_ops clock_test_parent_ops={.recalc_rate=clock_test_parent_rate};
 
+struct clock_test_late_parent {
+	clk_hw hw;
+	clk_hw *parents[2];
+	clk_hw *published;
+	unsigned int selected;
+	unsigned int lookups;
+	bool fail_switch;
+};
+
+static unsigned int clock_test_late_get(clk_hw *hw)
+{
+	struct clock_test_late_parent *state = hw->private;
+
+	return state->selected;
+}
+
+static int clock_test_late_set(clk_hw *hw, unsigned int index)
+{
+	struct clock_test_late_parent *state = hw->private;
+
+	if (state->fail_switch)
+		return EIO;
+	state->selected = index;
+	return 0;
+}
+
+static int clock_test_late_resolve(clk_hw *hw, unsigned int index, clk_hw **parent)
+{
+	struct clock_test_late_parent *state = hw->private;
+
+	state->lookups++;
+	*parent = index == 1 ? state->published : state->parents[0];
+	return *parent ? 0 : EPROBE_DEFER;
+}
+
+static const clk_ops clock_test_late_ops = {
+	.get_parent = clock_test_late_get,
+	.set_parent = clock_test_late_set,
+	.resolve_parent = clock_test_late_resolve,
+};
+
+static int clock_late_parent_selftest(void)
+{
+	clk_fixed_rate first, second;
+	clk_hw *first_hw = clk_fixed_rate_init(&first, "test-late-first", 24000000);
+	clk_hw *second_hw = clk_fixed_rate_init(&second, "test-late-second", 48000000);
+	struct clock_test_late_parent state = {
+		.hw = {.ops = &clock_test_late_ops, .num_parents = 2},
+		.parents = {first_hw, NULL},
+	};
+	clk handle = {.hw = &state.hw};
+	unsigned int lookups;
+	int failed = 0;
+
+	state.hw.parents = state.parents;
+	state.hw.private = &state;
+#define check_late(c) do { \
+	if (!(c)) { \
+		failed++; \
+		log_error("failed: %s", #c); \
+	} \
+} while (0)
+	check_late(clk_set_parent(&handle, second_hw) == EPROBE_DEFER);
+	check_late(!state.selected && !state.parents[1]);
+	check_late(clk_prepare_enable(&handle) == 0);
+	check_late(first_hw->prepare_count == 1 && first_hw->enable_count == 1);
+	state.published = second_hw;
+	state.hw.boot_handoff_count = 1;
+	lookups = state.lookups;
+	check_late(clk_set_parent(&handle, second_hw) == EBUSY);
+	check_late(state.lookups == lookups && !state.selected);
+	state.hw.boot_handoff_count = 0;
+	state.fail_switch = true;
+	check_late(clk_set_parent(&handle, second_hw) == EIO);
+	check_late(!state.selected && !second_hw->prepare_count && !second_hw->enable_count);
+	check_late(first_hw->prepare_count == 1 && first_hw->enable_count == 1);
+	state.fail_switch = false;
+	check_late(clk_set_parent(&handle, second_hw) == 0);
+	check_late(state.selected == 1 && clk_get_parent(&handle) == second_hw);
+	check_late(!first_hw->prepare_count && !first_hw->enable_count);
+	check_late(second_hw->prepare_count == 1 && second_hw->enable_count == 1);
+	clk_disable_unprepare(&handle);
+	check_late(!second_hw->prepare_count && !second_hw->enable_count);
+#undef check_late
+	return failed;
+}
+
 static void clock_selftest(void){
-	int failed=0;
+	int failed = clock_late_parent_selftest();
 	uint32_t gate_reg=0,divider_reg=0,mux_reg=0,child_mux_reg=0;
 	clk_fixed_rate root,slow;
 	clk_fixed_factor factor;
