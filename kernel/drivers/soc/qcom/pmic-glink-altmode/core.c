@@ -138,36 +138,19 @@ out:
 	return r;
 }
 
-int pmic_altmode_set_safe(pmic_glink_altmode_port*port){
-	typec_mux_state state={
-		.svid=0,
-		.mode=TYPEC_STATE_SAFE,
-		.data=NULL,
-	};
-	display_dp_event event = {0};
-	int first=0,r;
-	if(!port||!port->active)return 0;
-	if((r=typec_switch_set(port->typec_switch,TYPEC_ORIENTATION_NONE))!=0)
-		first=r;
-	if((r=typec_mux_set(port->typec_mux,&state))!=0&&!first)first=r;
-	if((r=typec_retimer_set(port->typec_retimer,&state))!=0&&!first)first=r;
-	r = display_dp_event_publish(port->dp_events, &event);
-	if (r && !first)
-		first = r;
-	port->state_valid = false;
-	return first;
-}
-
-static int pmic_altmode_publish(pmic_glink_altmode_port *port,
-				const typec_mux_state *state,
-				typec_orientation orientation)
+static int pmic_altmode_display_state(const typec_mux_state *state,
+				      typec_orientation orientation,
+				      display_dp_event *event)
 {
 	typec_dp_mode dp = { 0 };
 	int r = typec_dp_mode_decode(state, &dp);
 
 	if (r && r != ENOTSUP)
 		return r;
-	display_dp_event event = {
+	if ((unsigned int)orientation > TYPEC_ORIENTATION_REVERSE ||
+	    (dp.active && orientation == TYPEC_ORIENTATION_NONE))
+		return EINVAL;
+	*event = (display_dp_event){
 		.orientation = orientation == TYPEC_ORIENTATION_NORMAL ?
 				       DISPLAY_DP_ORIENTATION_NORMAL :
 			       orientation == TYPEC_ORIENTATION_REVERSE ?
@@ -179,7 +162,158 @@ static int pmic_altmode_publish(pmic_glink_altmode_port *port,
 		.hpd = dp.hpd,
 		.irq = dp.irq,
 	};
-	return display_dp_event_publish(port->dp_events, &event);
+	return 0;
+}
+
+static int pmic_altmode_program_port(pmic_glink_altmode_port *port,
+				     const typec_mux_state *state,
+				     typec_orientation orientation)
+{
+	typec_mux_state safe = { .mode = TYPEC_STATE_SAFE };
+	int r;
+
+	r = typec_mux_set(port->typec_mux, &safe);
+	if (r)
+		return r;
+	r = typec_retimer_set(port->typec_retimer, &safe);
+	if (r)
+		return r;
+	r = typec_switch_set(port->typec_switch, orientation);
+	if (r)
+		return r;
+	r = typec_mux_set(port->typec_mux, state);
+	if (r)
+		return r;
+	return typec_retimer_set(port->typec_retimer, state);
+}
+
+int pmic_altmode_configure_port(qcom_pmic_glink_altmode *altmode,
+				pmic_glink_altmode_port *port,
+				const typec_mux_state *state,
+				typec_orientation orientation,
+				uint64_t generation)
+{
+	display_dp_event next, inactive = { 0 };
+	pmic_altmode_event current = { .generation = generation };
+	typec_mux_state safe = { .mode = TYPEC_STATE_SAFE };
+	uint64_t lease = 0;
+	bool changed;
+	int r;
+
+	if (!port || !port->active || !port->dp_events || !state ||
+	    (generation && !altmode))
+		return EINVAL;
+	r = pmic_altmode_display_state(state, orientation, &next);
+	if (r)
+		return r;
+	if (generation && !pmic_altmode_event_current(altmode, &current))
+		return ECANCELED;
+	changed = !port->state_valid || port->orientation != orientation ||
+		  port->svid != state->svid || port->mode != state->mode;
+	if (!changed) {
+		r = typec_mux_set(port->typec_mux, state);
+		if (!r)
+			r = typec_retimer_set(port->typec_retimer, state);
+		if (!r && generation &&
+		    !pmic_altmode_event_current(altmode, &current))
+			r = ECANCELED;
+		if (!r)
+			r = display_dp_event_publish(port->dp_events, &next);
+		if (r) {
+			(void)display_dp_event_publish(port->dp_events,
+						       &inactive);
+			port->state_valid = false;
+		}
+		return r;
+	}
+	r = display_dp_event_prepare(port->dp_events, PMIC_GLINK_DRAIN_TIMEOUT,
+				     &lease);
+	if (r) {
+		port->state_valid = false;
+		return r;
+	}
+	if (generation && !pmic_altmode_event_current(altmode, &current)) {
+		r = ECANCELED;
+		goto abort;
+	}
+	r = pmic_altmode_program_port(port, state, orientation);
+	if (!r && generation && !pmic_altmode_event_current(altmode, &current))
+		r = ECANCELED;
+	if (!r)
+		r = display_dp_event_commit(port->dp_events, lease, &next);
+	if (r) {
+		(void)pmic_altmode_program_port(port, &safe,
+						TYPEC_ORIENTATION_NONE);
+		goto abort;
+	}
+	port->orientation = orientation;
+	port->svid = state->svid;
+	port->mode = state->mode;
+	port->state_valid = true;
+	return 0;
+abort:
+	(void)display_dp_event_abort(port->dp_events, lease);
+	port->state_valid = false;
+	return r;
+}
+
+int pmic_altmode_set_safe(pmic_glink_altmode_port *port)
+{
+	typec_mux_state state = { .mode = TYPEC_STATE_SAFE };
+
+	if (!port || !port->active)
+		return 0;
+	return pmic_altmode_configure_port(NULL, port, &state,
+					   TYPEC_ORIENTATION_NONE, 0);
+}
+
+static void pmic_altmode_retry_port(pmic_glink_altmode_port *port,
+				    const pmic_altmode_event *event, int error)
+{
+	if ((error != EBUSY && error != EAGAIN && error != ETIMEDOUT &&
+	     error != ECANCELED) ||
+	    port->retry_count >= PMIC_GLINK_MAX_RETRIES)
+		return;
+	port->retry = event ? *event :
+			      (pmic_altmode_event){
+				      .type = PMIC_ALTMODE_EVENT_STATE
+			      };
+	memzero(&port->retry.node, sizeof(port->retry.node));
+	port->retry_count++;
+	port->retry_pending = true;
+}
+
+static bool pmic_altmode_retries_pending(qcom_pmic_glink_altmode *altmode)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(altmode->ports); i++)
+		if (altmode->ports[i].retry_pending)
+			return true;
+	return false;
+}
+
+static void pmic_altmode_safe_ports(qcom_pmic_glink_altmode *altmode,
+				    bool restart)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(altmode->ports); i++) {
+		pmic_glink_altmode_port *port = &altmode->ports[i];
+		int r;
+
+		if (restart) {
+			port->retry_pending = false;
+			port->retry_count = 0;
+		}
+		if (port->retry_pending)
+			continue;
+		if (!restart && port->retry_count >= PMIC_GLINK_MAX_RETRIES)
+			continue;
+		r = pmic_altmode_set_safe(port);
+		if (r) {
+			dev_warn(altmode->dev,
+				 "failed to drain altmode port %u: %s",
+				 port->index, strerror(r));
+			pmic_altmode_retry_port(port, NULL, r);
+		}
+	}
 }
 
 static int pmic_altmode_enable_notifications(qcom_pmic_glink_altmode*altmode){
@@ -294,56 +428,37 @@ static int pmic_altmode_apply(qcom_pmic_glink_altmode*altmode,const pmic_altmode
 		};
 		if(event->mux_ctrl!=MUX_CTRL_STATE_NO_CONN&&!first)first=ENOTSUP;
 	}
-	if (first)
-		goto fail;
-	if (!port->state_valid || port->orientation != event->orientation ||
-	    port->svid != state.svid || port->mode != state.mode) {
+	if (first) {
 		r = pmic_altmode_set_safe(port);
-		if (r) {
-			first = r;
-			goto fail;
-		}
+		return r ?: first;
 	}
-	first = typec_switch_set(port->typec_switch, event->orientation);
-	if (first)
-		goto fail;
-	first = typec_mux_set(port->typec_mux, &state);
-	if (first)
-		goto fail;
-	first = typec_retimer_set(port->typec_retimer, &state);
-	if (first)
-		goto fail;
-	if (!pmic_altmode_event_current(altmode, event)) {
-		first = ECANCELED;
-		goto fail;
-	}
-	first = pmic_altmode_publish(port, &state, event->orientation);
-	if (first)
-		goto fail;
-	port->orientation = event->orientation;
-	port->svid = state.svid;
-	port->mode = state.mode;
-	port->state_valid = true;
-	return 0;
-fail:
-	(void)pmic_altmode_set_safe(port);
-	return first;
+	return pmic_altmode_configure_port(
+		altmode, port, &state, event->orientation, event->generation);
 }
 
 int pmic_altmode_worker(void*argument){
 	qcom_pmic_glink_altmode*altmode=argument;
 	for(;;){
 		pmic_altmode_event*event;
+		bool retry_due = false;
 		int r;
 		do{
-			r=wait_for_completion(&altmode->event_available);
+			if (pmic_altmode_retries_pending(altmode))
+				r = wait_for_completion_timeout(
+					&altmode->event_available,
+					PMIC_GLINK_RETRY_DELAY);
+			else
+				r = wait_for_completion(
+					&altmode->event_available);
 		}while(r==EINTR);
+		if (r == ETIMEDOUT) {
+			retry_due = true;
+			r = 0;
+		}
 		if(r&&r!=ENOTSUP)break;
 		if (__atomic_exchange_n(&altmode->resync, false,
 					__ATOMIC_ACQ_REL)) {
-			for (unsigned int i = 0; i < ARRAY_SIZE(altmode->ports);
-			     i++)
-				(void)pmic_altmode_set_safe(&altmode->ports[i]);
+			pmic_altmode_safe_ports(altmode, true);
 		}
 		while((event=pmic_altmode_dequeue(altmode))){
 			if(__atomic_load_n(&altmode->stopping,__ATOMIC_ACQUIRE)){
@@ -352,19 +467,20 @@ int pmic_altmode_worker(void*argument){
 			}
 			if(event->type==PMIC_ALTMODE_EVENT_STATE){
 				if(event->online&&pmic_altmode_online(altmode)){
-					for (unsigned int i = 0;
-					     i < ARRAY_SIZE(altmode->ports);
-					     i++)
-						(void)pmic_altmode_set_safe(
-							&altmode->ports[i]);
+					pmic_altmode_safe_ports(altmode, true);
 					r=pmic_altmode_enable_notifications(altmode);
 					if(r)dev_warn(altmode->dev,"failed to enable altmode notifications: %s",strerror(r));
 				}else if(!event->online&&!pmic_altmode_online(altmode)){
-					for(unsigned i=0;i<ARRAY_SIZE(altmode->ports);i++)
-						(void)pmic_altmode_set_safe(&altmode->ports[i]);
+					pmic_altmode_safe_ports(altmode, true);
 				}
 			}else if(pmic_altmode_event_current(altmode,event)){
+				pmic_glink_altmode_port *port =
+					&altmode->ports[event->port];
+
+				port->retry_pending = false;
+				port->retry_count = 0;
 				r=pmic_altmode_apply(altmode,event);
+				pmic_altmode_retry_port(port, event, r);
 				if(r&&r!=ENOTSUP)dev_warn(altmode->dev,"failed to apply altmode state on port %u: %s",event->port,strerror(r));
 				r=pmic_altmode_request(altmode,ALTMODE_PAN_ACK,event->port);
 				if(r)dev_warn(altmode->dev,"failed to acknowledge altmode port %u: %s",event->port,strerror(r));
@@ -372,13 +488,37 @@ int pmic_altmode_worker(void*argument){
 			free(event);
 		}
 		if(__atomic_load_n(&altmode->stopping,__ATOMIC_ACQUIRE))break;
+		if (retry_due) {
+			for (unsigned int i = 0; i < ARRAY_SIZE(altmode->ports);
+			     i++) {
+				pmic_glink_altmode_port *port =
+					&altmode->ports[i];
+				pmic_altmode_event retry = port->retry;
+
+				if (!port->retry_pending)
+					continue;
+				port->retry_pending = false;
+				if (retry.type == PMIC_ALTMODE_EVENT_STATE)
+					r = pmic_altmode_set_safe(port);
+				else if (pmic_altmode_event_current(altmode,
+								    &retry))
+					r = pmic_altmode_apply(altmode, &retry);
+				else
+					continue;
+				pmic_altmode_retry_port(port, &retry, r);
+				if (r)
+					dev_warn(
+						altmode->dev,
+						"altmode port %u retry failed: %s",
+						port->index, strerror(r));
+			}
+		}
 		if (__atomic_load_n(&altmode->resync, __ATOMIC_ACQUIRE)) {
 			complete(&altmode->event_available);
 			continue;
 		}
 		if(!pmic_altmode_online(altmode)){
-			for(unsigned i=0;i<ARRAY_SIZE(altmode->ports);i++)
-				(void)pmic_altmode_set_safe(&altmode->ports[i]);
+			pmic_altmode_safe_ports(altmode, false);
 		}else if((r=pmic_altmode_enable_notifications(altmode))!=0)
 			dev_warn(altmode->dev,"failed to enable altmode notifications: %s",strerror(r));
 	}

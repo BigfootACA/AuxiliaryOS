@@ -4,6 +4,7 @@ include $(TOPDIR)/kernel/tests/task/efi-firmware-selftest/Makefile
 include $(TOPDIR)/kernel/tests/task/acpi-generation-selftest/Makefile
 target-kernel-tests-task += $(O)/kernel/tests/task/display-dp-events-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/typec-dp-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/typec-dp-lease-selftest.c.o
 target-kernel-tests-task += $(target-kernel-tests-task-efi-firmware)
 target-kernel-tests-task += $(O)/kernel/tests/task/exec-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o

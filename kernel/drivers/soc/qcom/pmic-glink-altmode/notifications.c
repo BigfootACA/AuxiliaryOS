@@ -180,7 +180,13 @@ int qcom_pmic_glink_altmode_unregister(qcom_pmic_glink_altmode*altmode){
 		if((r=qcom_pmic_glink_client_unregister(altmode->client))!=0)return r;
 		altmode->client=NULL;
 	}
-	for(unsigned i=0;i<ARRAY_SIZE(altmode->ports);i++)(void)pmic_altmode_set_safe(&altmode->ports[i]);
+	for (unsigned int i = 0; i < ARRAY_SIZE(altmode->ports); i++) {
+		r = pmic_altmode_set_safe(&altmode->ports[i]);
+		if (r == ECANCELED)
+			r = pmic_altmode_set_safe(&altmode->ports[i]);
+		if (r)
+			return r;
+	}
 	while((event=pmic_altmode_dequeue(altmode)))free(event);
 	pmic_altmode_put_ports(altmode);
 	free(altmode);

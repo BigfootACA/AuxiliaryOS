@@ -27,6 +27,9 @@
 #define PMIC_GLINK_MAX_PORTS       3U
 #define PMIC_GLINK_MAX_EVENTS      64U
 #define PMIC_GLINK_REQUEST_TIMEOUT 5000U
+#define PMIC_GLINK_DRAIN_TIMEOUT 5000U
+#define PMIC_GLINK_RETRY_DELAY 250U
+#define PMIC_GLINK_MAX_RETRIES 3U
 
 #define USBC_SC8180X_NOTIFY_IND 0x13U
 #define USBC_CMD_WRITE_REQ      0x15U
@@ -57,20 +60,6 @@
 #define SC8280XP_ROUNDED_CABLE_MASK BIT(6)
 #define SC8280XP_POWER_LIMITED_MASK BIT(7)
 
-typedef struct pmic_glink_altmode_port{
-	of_node node;
-	typec_switch*typec_switch;
-	typec_mux*typec_mux;
-	typec_retimer*typec_retimer;
-	display_dp_event_source *dp_events;
-	typec_orientation orientation;
-	uint16_t svid;
-	unsigned long mode;
-	unsigned index;
-	bool active;
-	bool state_valid;
-}pmic_glink_altmode_port;
-
 typedef enum pmic_altmode_event_type{
 	PMIC_ALTMODE_EVENT_STATE,
 	PMIC_ALTMODE_EVENT_NOTIFY,
@@ -94,6 +83,23 @@ typedef struct pmic_altmode_event{
 	bool power_limited;
 	uint64_t generation;
 }pmic_altmode_event;
+
+typedef struct pmic_glink_altmode_port {
+	of_node node;
+	typec_switch *typec_switch;
+	typec_mux *typec_mux;
+	typec_retimer *typec_retimer;
+	display_dp_event_source *dp_events;
+	typec_orientation orientation;
+	uint16_t svid;
+	unsigned long mode;
+	pmic_altmode_event retry;
+	unsigned int retry_count;
+	unsigned int index;
+	bool active;
+	bool state_valid;
+	bool retry_pending;
+} pmic_glink_altmode_port;
 
 struct qcom_pmic_glink_altmode{
 	device*dev;
@@ -144,6 +150,11 @@ extern bool pmic_altmode_stamp_event(qcom_pmic_glink_altmode*altmode,pmic_altmod
 extern int pmic_altmode_queue(qcom_pmic_glink_altmode*altmode,const pmic_altmode_event*event);
 extern pmic_altmode_event*pmic_altmode_dequeue(qcom_pmic_glink_altmode*altmode);
 extern int pmic_altmode_set_safe(pmic_glink_altmode_port*port);
+extern int pmic_altmode_configure_port(qcom_pmic_glink_altmode *altmode,
+				       pmic_glink_altmode_port *port,
+				       const typec_mux_state *state,
+				       typec_orientation orientation,
+				       uint64_t generation);
 extern int pmic_altmode_worker(void*argument);
 extern typec_orientation pmic_altmode_orientation(uint8_t orientation);
 extern void pmic_altmode_sc8180x_notify(qcom_pmic_glink_altmode*altmode,const void*data,size_t length);
