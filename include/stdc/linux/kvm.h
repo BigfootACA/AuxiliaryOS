@@ -36,6 +36,22 @@ struct kvm_reg_list{
 	__u64 reg[];
 };
 
+struct kvm_mp_state{
+	__u32 mp_state;
+};
+
+#define KVM_MP_STATE_RUNNABLE 0
+#define KVM_MP_STATE_UNINITIALIZED 1
+#define KVM_MP_STATE_INIT_RECEIVED 2
+#define KVM_MP_STATE_HALTED 3
+#define KVM_MP_STATE_SIPI_RECEIVED 4
+#define KVM_MP_STATE_STOPPED 5
+#define KVM_MP_STATE_CHECK_STOP 6
+#define KVM_MP_STATE_OPERATING 7
+#define KVM_MP_STATE_LOAD 8
+#define KVM_MP_STATE_AP_RESET_HOLD 9
+#define KVM_MP_STATE_SUSPENDED 10
+
 struct kvm_run{
 	__u8 request_interrupt_window;
 	__u8 immediate_exit;
@@ -84,6 +100,8 @@ struct kvm_run{
 #define KVM_RUN _IO(KVMIO,0x80)
 #define KVM_GET_REGS _IOR(KVMIO,0x81,struct kvm_regs)
 #define KVM_SET_REGS _IOW(KVMIO,0x82,struct kvm_regs)
+#define KVM_GET_MP_STATE _IOR(KVMIO,0x98,struct kvm_mp_state)
+#define KVM_SET_MP_STATE _IOW(KVMIO,0x99,struct kvm_mp_state)
 #define KVM_GET_ONE_REG _IOW(KVMIO,0xab,struct kvm_one_reg)
 #define KVM_SET_ONE_REG _IOW(KVMIO,0xac,struct kvm_one_reg)
 #define KVM_ARM_VCPU_INIT _IOW(KVMIO,0xae,struct kvm_vcpu_init)
@@ -104,6 +122,7 @@ struct kvm_run{
 #define KVM_CAP_MAX_VCPU_ID 128
 #define KVM_CAP_IMMEDIATE_EXIT 136
 #define KVM_CAP_ARM_VM_IPA_SIZE 165
+#define KVM_CAP_SYSTEM_EVENT_DATA 215
 
 #define KVM_EXIT_UNKNOWN 0
 #define KVM_EXIT_EXCEPTION 1
@@ -116,6 +135,11 @@ struct kvm_run{
 #define KVM_EXIT_INTERNAL_ERROR 17
 #define KVM_EXIT_SYSTEM_EVENT 24
 #define KVM_EXIT_ARM_NISV 28
+#define KVM_SYSTEM_EVENT_SHUTDOWN 1
+#define KVM_SYSTEM_EVENT_RESET 2
+#define KVM_SYSTEM_EVENT_CRASH 3
+#define KVM_SYSTEM_EVENT_WAKEUP 4
+#define KVM_SYSTEM_EVENT_SUSPEND 5
 #define KVM_INTERNAL_ERROR_EMULATION 1
 #define KVM_INTERNAL_ERROR_UNEXPECTED_EXIT_REASON 4
 

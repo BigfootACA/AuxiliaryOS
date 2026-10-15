@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Compile once against installed Linux, once against the repository UAPI. */
 #include<linux/kvm.h>
+#include<linux/psci.h>
 #include<stddef.h>
 extern int printf(const char*format,...);
 
@@ -22,6 +23,12 @@ int main(void){
 		(unsigned long long)KVM_REG_ARM_TIMER_CTL,(unsigned long long)KVM_REG_ARM_TIMER_CVAL,
 		(unsigned long long)KVM_REG_ARM_TIMER_CNT,(size_t)KVM_REG_ARM_CORE_REG(regs.pc),
 		(size_t)KVM_REG_ARM_CORE_REG(fp_regs.fpcr)
+	);
+	printf(
+		"%zu %lx %lx %u %u %u %x %x %x\n",
+		sizeof(struct kvm_mp_state),(unsigned long)KVM_GET_MP_STATE,(unsigned long)KVM_SET_MP_STATE,
+		KVM_MP_STATE_RUNNABLE,KVM_MP_STATE_STOPPED,KVM_MP_STATE_SUSPENDED,
+		PSCI_0_2_FN64_CPU_ON,PSCI_0_2_FN_AFFINITY_INFO,KVM_PSCI_FN_CPU_ON
 	);
 	return 0;
 }

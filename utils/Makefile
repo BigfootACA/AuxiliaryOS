@@ -28,6 +28,6 @@ $(O)/utils/kvm-abi-linux: $(TOPDIR)/utils/kvm-abi.c
 	$(HOSTCC) -std=gnu23 -Wall -Wextra -Werror $< -o $@
 
 $(O)/utils/kvm-abi-repo: $(TOPDIR)/utils/kvm-abi.c $(TOPDIR)/include/stdc/linux/kvm.h \
-	$(TOPDIR)/include/arch/arm64/asm/kvm.h $(TOPDIR)/include/arch/arm64/asm/ptrace.h
+	$(TOPDIR)/include/arch/arm64/asm/kvm.h $(TOPDIR)/include/arch/arm64/asm/ptrace.h $(TOPDIR)/include/stdc/linux/psci.h
 	@mkdir -p $(dir $@)
 	$(HOSTCC) -std=gnu23 -Wall -Wextra -Werror -I$(TOPDIR)/include/stdc -I$(TOPDIR)/include/arch/arm64 -I$(TOPDIR)/include $< -o $@
