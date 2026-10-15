@@ -55,7 +55,7 @@ run_case(){
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$dtb" -pidfile "$pidfile" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
-		-append 'loglevel=6 driver_selftest=virt-memory,virt-stage2 kernel_only_test' \
+		-append 'loglevel=6 driver_selftest=virt-memory,virt-stage2,virt-hyp-space kernel_only_test' \
 		-serial "file:$log" -qmp "unix:$qmp,server=on,wait=off" \
 		-gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	local child=$! startup=$((SECONDS+10))
@@ -74,7 +74,7 @@ run_case(){
 			tail -n 55 "$log"
 			return 1
 		fi
-		if [ -f "$log" ]&&grep -aEq 'ARM64 Stage-2 self test done: [1-9][0-9]* passed, 0 failed' "$log";then break;fi
+		if [ -f "$log" ]&&grep -aq 'kernel-only tests finished, powering off' "$log";then break;fi
 		if [ "$SECONDS" -ge "$deadline" ];then
 			capture_failure "$debugger" "$LOGDIR/$name-failure.gdb.log"
 			printf 'FAIL: %s did not complete; logs retained in %s\n' "$name" "$LOGDIR" >&2
@@ -94,13 +94,14 @@ run_case(){
 	grep -aEq 'virt memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 Stage-2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	if [ "$virtualization" = on ];then
+		grep -aEq 'EL2 private space self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'ARM64 Stage-2 hardware checks complete' "$log"
 		grep -aq 'ARM64 Stage-2 width 40 hardware checks complete' "$log"
 		if [ "$cpu" = neoverse-n1 ];then grep -aq 'ARM64 Stage-2 width 48 hardware checks complete' "$log";fi
 		if grep -aq 'Stage-2 hardware probe unavailable' "$log";then return 1;fi
 	fi
 	printf 'PASS: %s (4 CPUs, %s, virtualization=%s)\n' "$name" "$accel" "$virtualization"
-	grep -aE 'virt memory self test done:|ARM64 Stage-2 self test done:|Stage-2 hardware checks complete' "$log"
+	grep -aE 'virt memory self test done:|ARM64 Stage-2 self test done:|Stage-2 hardware checks complete|EL2 private space self test done:' "$log"
 }
 
 acceleration="$(bash utils/qemu-accel.sh "$QEMU")"
