@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../../drivers/interaction/display/qcom/dpu/internal.h"
+#include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
 #include<kernel/tests/selftest.h>
 #include<stdlib.h>
 
@@ -52,6 +53,46 @@ static void dpu_selftest_check(bool condition,const char*message,int*passed,int*
 	}
 }
 
+static void dpu_graph_selftest(int *passed, int *failed)
+{
+	static const struct {
+		const qcom_dpu_variant *variant;
+		qcom_dpu_intf_type type;
+		unsigned int port;
+		uint32_t intf_id;
+	} routes[] = {
+		{&dpu_v12_0_sm8750, QCOM_DPU_INTF_DP, 2, 0},
+		{&dpu_v12_0_sm8750, QCOM_DPU_INTF_DSI, 0, 1},
+		{&dpu_v12_0_sm8750, QCOM_DPU_INTF_DSI, 1, 2},
+		{&dpu_v9_0_sm8550, QCOM_DPU_INTF_DP, 2, 0},
+		{&dpu_v10_0_sm8650, QCOM_DPU_INTF_DSI, 1, 2},
+		{&dpu_v6_2_sc7180, QCOM_DPU_INTF_DP, 2, 0},
+		{&dpu_v7_2_sc7280, QCOM_DPU_INTF_DP, 3, 5},
+		{&dpu_v9_2_x1e80100, QCOM_DPU_INTF_DP, 5, 5},
+		{&dpu_v9_2_x1e80100, QCOM_DPU_INTF_DP, 4, 6},
+		{&dpu_v4_0_sdm845, QCOM_DPU_INTF_DSI, 2, 2},
+	};
+	uint32_t intf_id;
+	int r;
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(routes); i++) {
+		intf_id = UINT32_MAX;
+		r = dpu_intf_for_graph_port(routes[i].variant, routes[i].type,
+					    routes[i].port, &intf_id);
+		dpu_selftest_check(!r && intf_id == routes[i].intf_id,
+				   "route graph port to catalog hardware interface",
+				   passed, failed);
+	}
+	r = dpu_intf_for_graph_port(&dpu_v12_0_sm8750,
+				    QCOM_DPU_INTF_DP, 0, &intf_id);
+	dpu_selftest_check(r == ENODEV, "reject mismatched graph interface type",
+			   passed, failed);
+	r = dpu_intf_for_graph_port(&dpu_v7_2_sc7280,
+				    QCOM_DPU_INTF_DSI, 1, &intf_id);
+	dpu_selftest_check(r == ENODEV, "reject absent graph interface",
+			   passed, failed);
+}
+
 static int qcom_dpu_command_selftest(void){
 	static const display_timing mode={
 		.clock_khz=245822,
@@ -73,6 +114,7 @@ static int qcom_dpu_command_selftest(void){
 	int failed=0;
 	int r;
 	if(unlikely(!registers))return ENOMEM;
+	dpu_graph_selftest(&passed, &failed);
 	dpu.base=registers;
 	dpu.variant=&dpu_command_test_variant;
 	dpu.vsync_rate=19200000U;

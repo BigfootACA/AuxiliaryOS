@@ -14,6 +14,7 @@ const qcom_dpu_variant dpu_v6_2_sc7180={
 	.sspp_id={DPU_SSPP_DMA0,DPU_SSPP_DMA1},
 	.intf={0x6a000,0x6a800},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI},
+	.intf_ports = (const uint8_t[]){2, 0},
 	.maximum_offset=0x6a8ac,
 };
 
@@ -31,6 +32,7 @@ const qcom_dpu_variant dpu_v7_2_sc7280={
 	.intf={0x34000,0x35000,0,0,0,0x39000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_UNUSED,
 		DPU_INTF_UNUSED,DPU_INTF_UNUSED,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 0xff, 0xff, 0xff, 3},
 	.maximum_offset=0x47028,
 };
 
@@ -49,6 +51,7 @@ const qcom_dpu_variant dpu_v5_1_sc8180x={
 	.intf={0x6a000,0x6a800,0x6b000,0x6b800,0x6c000,0x6c800},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,
 		DPU_INTF_DP,DPU_INTF_DP,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 0xff, 3, 4},
 	.maximum_offset=0x6c8ac,
 };
 
@@ -68,5 +71,6 @@ const qcom_dpu_variant dpu_v8_0_sc8280xp={
 		0x3a000,0x3b000,0x3c000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP,
 		DPU_INTF_DP,DPU_INTF_DP,DPU_INTF_DP,DPU_INTF_DP,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2, 3, 5, 4, 4, 3},
 	.maximum_offset=0x49028,
 };

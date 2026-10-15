@@ -111,6 +111,7 @@ const qcom_dpu_variant dpu_v5_0_sm8150={
 		DPU_SSPP_VIG0,DPU_SSPP_VIG1},
 	.intf={0x6a000,0x6a800,0x6b000,0x6b800},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2},
 	.maximum_offset=0x6b8ac,
 };
 
@@ -128,6 +129,7 @@ const qcom_dpu_variant dpu_v6_0_sm8250={
 		DPU_SSPP_VIG0,DPU_SSPP_VIG1},
 	.intf={0x6a000,0x6a800,0x6b000,0x6b800},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2},
 	.maximum_offset=0x6b8ac,
 };
 
@@ -145,6 +147,7 @@ const qcom_dpu_variant dpu_v7_0_sm8350={
 		DPU_SSPP_VIG0,DPU_SSPP_VIG1},
 	.intf={0x34000,0x35000,0x36000,0x37000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2},
 	.maximum_offset=0x49028,
 };
 
@@ -162,6 +165,7 @@ const qcom_dpu_variant dpu_v8_1_sm8450={
 		DPU_SSPP_VIG0,DPU_SSPP_VIG1},
 	.intf={0x34000,0x35000,0x36000,0x37000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2},
 	.maximum_offset=0x49028,
 };
 
@@ -179,6 +183,7 @@ const qcom_dpu_variant dpu_v9_0_sm8550={
 		DPU_SSPP_VIG0,DPU_SSPP_VIG1},
 	.intf={0x34000,0x35000,0x36000,0x37000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2},
 	.maximum_offset=0x49028,
 };
 
@@ -196,6 +201,7 @@ const qcom_dpu_variant dpu_v10_0_sm8650={
 		DPU_SSPP_VIG0,DPU_SSPP_VIG1},
 	.intf={0x34000,0x35000,0x36000,0x37000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2},
 	.maximum_offset=0x49028,
 };
 
@@ -218,6 +224,7 @@ const qcom_dpu_variant dpu_v12_0_sm8750={
 	.dsc_count=8,
 	.intf={0x34000,0x35000,0x36000,0x37000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2},
 	.maximum_offset=0x83f90,
 	.split_display=true,
 };

@@ -279,10 +279,31 @@ out:
 	return r;
 }
 
+int dpu_intf_for_graph_port(
+	const qcom_dpu_variant *variant, qcom_dpu_intf_type type,
+	unsigned int port, uint32_t *intf_id
+)
+{
+	if (!variant || !intf_id || type == QCOM_DPU_INTF_NONE)
+		return EINVAL;
+	for (unsigned int i = 0; i < variant->intf_count; i++) {
+		unsigned int graph_port = variant->intf_ports ? variant->intf_ports[i] : i;
+
+		if (graph_port != port || !variant->intf[i] ||
+		    variant->intf_type[i] != (uint8_t)type)
+			continue;
+		*intf_id = i;
+		return 0;
+	}
+	return ENODEV;
+}
+
 static int dpu_graph_intf_id(
-	qcom_dpu*dpu,of_node*output,unsigned input_port,uint32_t*intf_id
+	qcom_dpu *dpu, of_node *output, unsigned int input_port,
+	qcom_dpu_intf_type type, uint32_t *intf_id
 ){
 	of_node endpoint,remote,parent;
+	uint32_t graph_port;
 	fdt tree;
 	int port,r;
 	if(unlikely(!dpu||!output||!intf_id))return EINVAL;
@@ -292,7 +313,9 @@ static int dpu_graph_intf_id(
 	if(of_node_get_fdt(&parent)!=of_node_get_fdt(&dpu->dev->of)||parent.node!=dpu->dev->of.node)return ENODEV;
 	tree=of_node_get_fdt(&remote);
 	port=fdt_parent_offset(tree,remote.node);
-	return port<0||fdt_getprop_u32(tree,port,"reg",0,intf_id)<0?ENOENT:0;
+	if (port < 0 || fdt_getprop_u32(tree, port, "reg", 0, &graph_port) < 0)
+		return ENOENT;
+	return dpu_intf_for_graph_port(dpu->variant, type, graph_port, intf_id);
 }
 
 int qcom_dpu_bind_output_graph(
@@ -301,7 +324,9 @@ int qcom_dpu_bind_output_graph(
 	uint32_t intf_id;
 	int r;
 	if(unlikely(!dpu||!dev))return EINVAL;
-	if((r=dpu_graph_intf_id(dpu,&dev->of,input_port,&intf_id))!=0)return r;
+	r = dpu_graph_intf_id(dpu, &dev->of, input_port, type, &intf_id);
+	if (r)
+		return r;
 	return qcom_dpu_bind_output(dpu,dev,type,intf_id,encoder,plane,crtc);
 }
 
@@ -312,8 +337,12 @@ int qcom_dpu_bind_bonded_output_graph(
 	uint32_t primary_intf,secondary_intf;
 	int r;
 	if(unlikely(!dpu||!dev||!secondary))return EINVAL;
-	if((r=dpu_graph_intf_id(dpu,&dev->of,input_port,&primary_intf))!=0)return r;
-	if((r=dpu_graph_intf_id(dpu,secondary,input_port,&secondary_intf))!=0)return r;
+	r = dpu_graph_intf_id(dpu, &dev->of, input_port, type, &primary_intf);
+	if (r)
+		return r;
+	r = dpu_graph_intf_id(dpu, secondary, input_port, type, &secondary_intf);
+	if (r)
+		return r;
 	return qcom_dpu_bind_bonded_output(
 		dpu,dev,type,primary_intf,secondary_intf,encoder,plane,crtc
 	);

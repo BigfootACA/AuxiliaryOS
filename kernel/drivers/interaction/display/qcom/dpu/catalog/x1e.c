@@ -17,5 +17,6 @@ const qcom_dpu_variant dpu_v9_2_x1e80100={
 		0x3a000,0x3b000,0x3c000},
 	.intf_type={DPU_INTF_DP,DPU_INTF_DSI,DPU_INTF_DSI,DPU_INTF_DP,
 		DPU_INTF_DP,DPU_INTF_DP,DPU_INTF_DP,DPU_INTF_DP,DPU_INTF_DP},
+	.intf_ports = (const uint8_t[]){2, 0, 1, 2, 3, 5, 4, 4, 3},
 	.maximum_offset=0x49028,
 };

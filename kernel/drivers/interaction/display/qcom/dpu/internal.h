@@ -225,6 +225,10 @@ extern void dpu_block_write(qcom_dpu*dpu,uint32_t base,unsigned reg,uint32_t val
 extern uint32_t dpu_size(uint32_t width,uint32_t height);
 extern unsigned dpu_dsc_id(qcom_dpu_pipe*pipe);
 extern unsigned dpu_dsc_initial_lines(const display_dsc_config*config);
+extern int dpu_intf_for_graph_port(
+	const qcom_dpu_variant *variant, qcom_dpu_intf_type type,
+	unsigned int port, uint32_t *intf_id
+);
 extern uint32_t dpu_ctl_top_config(unsigned intf_id,bool video);
 extern int dpu_command_tearcheck_values(const display_timing*mode,uint64_t vsync_rate,qcom_dpu_tearcheck*values);
 extern void dpu_dsc_enable(qcom_dpu_pipe*pipe);
