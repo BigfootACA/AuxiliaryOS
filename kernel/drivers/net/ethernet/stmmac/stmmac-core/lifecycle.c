@@ -14,6 +14,22 @@ static int stmmac_mdio_write(mii_bus*bus,int addr,int reg,uint16_t value){
 	return -ENODEV;
 }
 
+static int stmmac_mdio_read_c45(mii_bus *bus, int addr, int devad,
+			       uint16_t reg)
+{
+	stmmac_priv *priv = bus->private;
+
+	return priv->hw->mdio_read_c45(priv, addr, devad, reg);
+}
+
+static int stmmac_mdio_write_c45(mii_bus *bus, int addr, int devad,
+				uint16_t reg, uint16_t value)
+{
+	stmmac_priv *priv = bus->private;
+
+	return priv->hw->mdio_write_c45(priv, addr, devad, reg, value);
+}
+
 static bool stmmac_find_mdio_node(of_node *firmware, of_node *out)
 {
 	fdt tree;
@@ -117,6 +133,8 @@ static int stmmac_validate(const stmmac_platform_data *plat,
 	    (!plat->ops->stop && !plat->ops->quiesce) || !plat->ops->kick_tx ||
 	    (!plat->ops->irq_status && !plat->ops->irq_status_masked) ||
 	    !plat->ops->set_mac || !plat->ops->set_filter)
+		return EINVAL;
+	if (!!plat->ops->mdio_read_c45 != !!plat->ops->mdio_write_c45)
 		return EINVAL;
 	if ((!platform && (!plat->ops->quiesce || !plat->ops->start_checked)) ||
 	    (resources->irq_count > 1 && !plat->ops->irq_status_masked))
@@ -284,6 +302,10 @@ static int stmmac_probe_common(device *dev, const stmmac_platform_data *plat,
 		priv->mdiobus->private = priv;
 		priv->mdiobus->read = stmmac_mdio_read;
 		priv->mdiobus->write = stmmac_mdio_write;
+		if (priv->hw->mdio_read_c45) {
+			priv->mdiobus->read_c45 = stmmac_mdio_read_c45;
+			priv->mdiobus->write_c45 = stmmac_mdio_write_c45;
+		}
 		strlcpy(priv->mdiobus->name, "stmmac MDIO",
 			sizeof(priv->mdiobus->name));
 		snprintf(priv->mdiobus->id, sizeof(priv->mdiobus->id),

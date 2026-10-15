@@ -109,6 +109,12 @@ struct stmmac_irq_context {
 	bool claimed;
 };
 
+struct stmmac_dma_config {
+	uint32_t tx_fifo_size, rx_fifo_size;
+	unsigned int pbl, rx_write_requests;
+	bool pblx8;
+};
+
 struct stmmac_hw_ops{
 	const char*name;
 	bool descriptor_v4;
@@ -131,6 +137,10 @@ struct stmmac_hw_ops{
 	void(*set_link)(stmmac_priv*priv,int speed,int duplex);
 	int(*mdio_read)(stmmac_priv*priv,int addr,int reg);
 	int(*mdio_write)(stmmac_priv*priv,int addr,int reg,uint16_t value);
+	int (*mdio_read_c45)(stmmac_priv *priv, int addr, int devad,
+			     uint16_t reg);
+	int (*mdio_write_c45)(stmmac_priv *priv, int addr, int devad,
+			      uint16_t reg, uint16_t value);
 };
 
 struct stmmac_platform_data{
@@ -140,6 +150,8 @@ struct stmmac_platform_data{
 	int(*teardown)(stmmac_priv*priv);
 	void(*cleanup)(stmmac_priv*priv);
 	void*private;
+	const struct stmmac_dma_config *dma_config;
+	uint64_t csr_clock_rate;
 };
 
 struct stmmac_priv{
@@ -201,6 +213,7 @@ extern int stmmac_remove(device*dev);
 extern const stmmac_hw_ops stmmac_dwmac1000_ops;
 extern const stmmac_hw_ops stmmac_dwmac4_ops;
 extern const stmmac_hw_ops stmmac_sun8i_ops;
+extern const stmmac_hw_ops stmmac_dwxgmac2_ops;
 extern const struct stmmac_desc_ops stmmac_legacy_desc_ops;
 extern const struct stmmac_desc_ops stmmac_v4_desc_ops;
 extern const struct stmmac_desc_ops stmmac_xgmac_desc_ops;
