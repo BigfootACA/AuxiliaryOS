@@ -208,7 +208,6 @@ static bool mdss_irq_cascade(unsigned irq,void*arg){
 	qcom_mdss*mdss=arg;
 	uint32_t pending;
 	unsigned int trace;
-	bool pending_seen;
 	if(unlikely(!mdss||!mdss->domain))return false;
 	trace = qcom_display_irq_trace_begin(&mdss->irq_trace_count);
 	if (trace)
@@ -218,7 +217,6 @@ static bool mdss_irq_cascade(unsigned irq,void*arg){
 	if (trace)
 		dev_info(mdss->dev, "mdss-irq %u parent=%#x enabled=%#x", trace, pending,
 			 __atomic_load_n(&mdss->enabled_irqs, __ATOMIC_ACQUIRE));
-	pending_seen=pending!=0;
 	while(pending){
 		unsigned bit=(unsigned)__builtin_ctz(pending);
 		pending&=pending-1U;
@@ -229,8 +227,9 @@ static bool mdss_irq_cascade(unsigned irq,void*arg){
 			dev_info(mdss->dev, "mdss-irq %u child=%u end", trace, bit);
 	}
 	if (trace)
-		dev_info(mdss->dev, "mdss-irq %u return handled=%u", trace, pending_seen);
-	return pending_seen;
+		dev_info(mdss->dev, "mdss-irq %u return handled=1", trace);
+	/* Claim the dedicated parent even when child status has already cleared. */
+	return true;
 }
 
 static int mdss_get_clocks(qcom_mdss*mdss){
