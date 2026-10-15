@@ -63,6 +63,20 @@ static int dio36600_reset(struct dio36600 *dio, bool asserted)
 	return dio->reset ? gpiod_direction_output(dio->reset, asserted) : 0;
 }
 
+int dio36600_acquire_reset(struct dio36600 *dio)
+{
+	int r;
+
+	dio->reset = gpiod_get_optional(dio->dev, "reset", 0);
+	if (!dio->reset)
+		return errno == ENODEV ? 0 : errno;
+	r = gpiod_request(dio->reset, "dio36600-reset");
+	if (r)
+		return r;
+	dio->reset_requested = true;
+	return dio36600_reset(dio, true);
+}
+
 static int dio36600_disable(struct dio36600 *dio)
 {
 	int r;
@@ -197,20 +211,9 @@ static int dio36600_probe(struct device *dev)
 			goto fail;
 		}
 	}
-	dio->reset = gpiod_get_optional(dev, "reset", 0);
-	if (!dio->reset && errno) {
-		r = errno;
+	r = dio36600_acquire_reset(dio);
+	if (r)
 		goto fail;
-	}
-	if (dio->reset) {
-		r = gpiod_request(dio->reset, "dio36600-reset");
-		if (r)
-			goto fail;
-		dio->reset_requested = true;
-		r = dio36600_reset(dio, true);
-		if (r)
-			goto fail;
-	}
 	dio->map = regmap_init(dev, &dio36600_bus, dio, &dio36600_regmap_config);
 	if (!dio->map) {
 		r = errno ? errno : ENOMEM;

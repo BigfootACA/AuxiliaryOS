@@ -48,6 +48,7 @@ struct dio36600 {
 	bool reset_requested;
 };
 
+int dio36600_acquire_reset(struct dio36600 *dio);
 int dio36600_parse_tuning(struct dio36600 *dio);
 int dio36600_configure(struct dio36600 *dio);
 int dio36600_validate_id(struct dio36600 *dio);

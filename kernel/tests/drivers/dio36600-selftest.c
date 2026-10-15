@@ -95,6 +95,9 @@ static int dio36600_selftest(void)
 	r = fdt_create_empty_tree(fixture->tree, sizeof(fixture->storage));
 	if (r)
 		goto out;
+	check(!dio36600_acquire_reset(&fixture->dio) && !fixture->dio.reset &&
+	      !fixture->dio.reset_requested,
+	      "native optional GPIO absence permits a repeater without a reset line");
 	fixture->dio.map = regmap_init(&fixture->dev, &ram_bus, fixture, &config);
 	if (!fixture->dio.map) {
 		r = errno ? errno : ENOMEM;
