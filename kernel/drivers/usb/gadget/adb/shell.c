@@ -73,7 +73,7 @@ int adb_shell_service(adb_session *s)
 	if (*command)
 		argv[2] = command;
 	else
-		argv[1] = "-i";
+		argv[1] = NULL;
 	in = malloc(ADB_MAX_PAYLOAD);
 	out = malloc(2053);
 	if (!in || !out) {
