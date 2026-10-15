@@ -269,6 +269,7 @@ typedef struct qcom_dp{
 	uint64_t event_irq_sequence;
 	uint64_t event_lease_id;
 	unsigned int event_physical;
+	unsigned int event_retries;
 	unsigned int physical_lanes;
 	bool events_initialized;
 	bool events_stopping;

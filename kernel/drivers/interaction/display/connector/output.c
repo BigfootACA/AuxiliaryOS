@@ -267,6 +267,8 @@ int display_output_quiesce_checked(display_output *output)
 		return r;
 	if (!output->registered || output->unregistering)
 		r = ENODEV;
+	else if (output->link_updating)
+		r = EBUSY;
 	else
 		r = display_output_stop_locked(output, true);
 	mutex_unlock(&output->commit_lock);
@@ -372,7 +374,8 @@ int display_output_set_timing(display_output*output,size_t index){
 	if(unlikely(!output))RET(EINVAL);
 	CHKRET(mutex_lock(&output->commit_lock));
 	invalid=!output->pipeline||!output->crtc||!output->encoder||!output->connector||
-		!output->registered||output->unregistering||index>=output->mode_count;
+		!output->registered || output->unregistering || output->link_updating ||
+		index >= output->mode_count;
 	if(unlikely(invalid)){
 		r=ENODEV;
 		goto out;
@@ -433,8 +436,7 @@ int display_output_update_link(display_output *output,
 	error = mutex_lock(&output->commit_lock);
 	if (error)
 		return error;
-	if (!output->registered || output->unregistering ||
-	    output->current_mode >= output->mode_count) {
+	if (!output->registered || output->unregistering || output->link_updating) {
 		error = ENODEV;
 		goto out;
 	}
@@ -447,6 +449,8 @@ int display_output_update_link(display_output *output,
 	error = display_output_detect_locked(output, &status);
 	if (error || status == DISPLAY_CONNECTOR_STATUS_DISCONNECTED)
 		goto out;
+	if (!output->mode_count)
+		goto out;
 	mode = &output->timings[output->current_mode];
 	if (output->connector->ops && output->connector->ops->mode_valid)
 		error = output->connector->ops->mode_valid(output->connector, mode);
@@ -458,6 +462,198 @@ int display_output_update_link(display_output *output,
 		error = display_output_bridge_mode_valid(output->connector->bridge, mode);
 	if (!error)
 		error = display_output_enable_locked(output, output->current_mode);
+out:
+	mutex_unlock(&output->commit_lock);
+	return error;
+}
+
+struct display_link_modes {
+	display_timing *timings;
+	display_mode *modes;
+	void *scanout;
+	dma_addr_t dma;
+	size_t size;
+	size_t count;
+	size_t selected;
+};
+
+static void display_link_modes_free(device *dev, struct display_link_modes *modes)
+{
+	if (modes->scanout)
+		dma_free_coherent(dev, modes->size, modes->scanout, modes->dma);
+	free(modes->timings);
+	free(modes->modes);
+	memzero(modes, sizeof(*modes));
+	modes->dma = UINT64_MAX;
+}
+
+static bool display_link_timing_equal(display_timing a, display_timing b)
+{
+	a.id = b.id = 0;
+	a.flags &= ~DISPLAY_TIMING_PREFERRED;
+	b.flags &= ~DISPLAY_TIMING_PREFERRED;
+	return !memcmp(&a, &b, sizeof(a));
+}
+
+static int display_link_mode_valid(display_output *output,
+				   const display_timing *timing)
+{
+	int r = display_output_timing_check(timing);
+
+	if (!r && output->connector->ops && output->connector->ops->mode_valid)
+		r = output->connector->ops->mode_valid(output->connector, timing);
+	if (!r && output->encoder->ops && output->encoder->ops->mode_valid)
+		r = output->encoder->ops->mode_valid(output->encoder, timing);
+	if (!r && output->crtc->ops && output->crtc->ops->mode_valid)
+		r = output->crtc->ops->mode_valid(output->crtc, timing);
+	if (!r)
+		r = display_output_bridge_mode_valid(output->connector->bridge, timing);
+	return r;
+}
+
+static int display_link_modes_read(display_output *output,
+				   const display_timing *retained,
+				   struct display_link_modes *modes)
+{
+	size_t count, required;
+	bool preferred = false, matched = false;
+	int r;
+
+	r = display_output_detect_timings(output->connector, &modes->timings, &count);
+	if (r)
+		return r;
+	if (!count)
+		return ENODATA;
+	if (count > SIZE_MAX / sizeof(*modes->modes))
+		return EOVERFLOW;
+	modes->modes = zalloc(count * sizeof(*modes->modes));
+	if (!modes->modes)
+		return ENOMEM;
+	for (size_t i = 0; i < count; i++) {
+		display_timing timing = modes->timings[i];
+		display_mode *mode = &modes->modes[modes->count];
+		uint64_t refresh;
+
+		if (display_link_mode_valid(output, &timing))
+			continue;
+		refresh = (uint64_t)timing.clock_khz * 1000000 /
+			((uint64_t)timing.htotal * timing.vtotal);
+		if (timing.flags & DISPLAY_TIMING_INTERLACE)
+			refresh *= 2;
+		*mode = (display_mode) {
+			.id = (uint32_t)modes->count,
+			.width = timing.hdisplay,
+			.height = timing.vdisplay,
+			.stride = (size_t)timing.hdisplay * 4,
+			.refresh_millihz = (uint32_t)MIN(refresh, UINT32_MAX),
+			.format = FORMAT_BGRA8888,
+			.flags = timing.flags & DISPLAY_TIMING_PREFERRED ?
+				DISPLAY_MODE_PREFERRED : 0,
+		};
+		r = display_mode_required_size(mode, &required);
+		if (r)
+			return r;
+		mode->buffer_length = required;
+		modes->size = MAX(modes->size, required);
+		if (retained && display_link_timing_equal(timing, *retained)) {
+			modes->selected = modes->count;
+			matched = true;
+		} else if (!matched && !preferred &&
+			   (timing.flags & DISPLAY_TIMING_PREFERRED)) {
+			modes->selected = modes->count;
+			preferred = true;
+		}
+		timing.id = mode->id;
+		modes->timings[modes->count++] = timing;
+	}
+	if (!modes->count)
+		return ENOTSUP;
+	modes->scanout = dma_alloc_coherent(output->dev, modes->size, &modes->dma);
+	return modes->scanout ? 0 : (errno ? errno : ENOMEM);
+}
+
+int display_output_refresh_link(display_output *output,
+				int (*update)(void *private), void *private)
+{
+	struct display_link_modes next = { .dma = UINT64_MAX }, old;
+	display_timing retained, *previous = NULL;
+	display_connector_status status = DISPLAY_CONNECTOR_STATUS_UNKNOWN;
+	bool old_owned;
+	device *dev;
+	int error, link_error;
+
+	if (!output || !update)
+		return EINVAL;
+	error = mutex_lock(&output->commit_lock);
+	if (error)
+		return error;
+	if (!output->registered || output->unregistering || output->link_updating) {
+		error = EBUSY;
+		goto out;
+	}
+	error = display_output_disable_locked(output);
+	if (error)
+		goto out;
+	output->link_updating = true;
+	dev = output->dev;
+	if (output->current_mode < output->mode_count) {
+		retained = output->timings[output->current_mode];
+		previous = &retained;
+	}
+	link_error = update(private);
+	if (!link_error)
+		link_error = display_output_detect_locked(output, &status);
+	if (!link_error && status != DISPLAY_CONNECTOR_STATUS_DISCONNECTED)
+		link_error = display_link_modes_read(output, previous, &next);
+	if (link_error)
+		display_link_modes_free(dev, &next);
+	mutex_unlock(&output->commit_lock);
+	/* Client removal may enter display operations, so hold no commit lock. */
+	if (output->display.registered) {
+		error = display_device_unregister(&output->display);
+		if (error) {
+			display_link_modes_free(dev, &next);
+			(void)mutex_lock_uninterruptible(&output->commit_lock);
+			output->link_updating = false;
+			goto out;
+		}
+	}
+	(void)mutex_lock_uninterruptible(&output->commit_lock);
+	old = (struct display_link_modes) {
+		.timings = output->timings, .modes = output->modes,
+		.scanout = output->scanout, .dma = output->scanout_dma,
+		.size = output->scanout_size,
+	};
+	old_owned = output->owns_modes;
+	output->timings = next.timings;
+	output->modes = next.modes;
+	output->mode_count = next.count;
+	output->current_mode = next.selected;
+	output->scanout = next.scanout;
+	output->scanout_dma = next.dma;
+	output->scanout_size = next.size;
+	output->owns_modes = true;
+	output->generation++;
+	error = next.count ? display_output_enable_locked(output, next.selected) : 0;
+	mutex_unlock(&output->commit_lock);
+	if (!old_owned) {
+		old.timings = NULL;
+		old.modes = NULL;
+	}
+	display_link_modes_free(dev, &old);
+	if (!error && next.count)
+		error = display_device_init(&output->display, dev, next.scanout,
+					    next.size, next.modes, next.count, next.selected);
+	(void)mutex_lock_uninterruptible(&output->commit_lock);
+	if (error) {
+		int stop = display_output_disable_locked(output);
+
+		if (stop)
+			error = stop;
+	}
+	output->link_updating = false;
+	if (!error)
+		error = link_error;
 out:
 	mutex_unlock(&output->commit_lock);
 	return error;
@@ -652,6 +848,13 @@ int display_output_init(
 	invalid=!output||!dev||dev->data!=output||!pipeline||!pipeline->initialized||
 		!plane||!crtc||!encoder||!connector||output->pipeline||output->registered;
 	if(unlikely(invalid))RET(EINVAL);
+	if (connector->ops && connector->ops->detect)
+		connector->status = connector->ops->detect(connector);
+	if (connector->status == DISPLAY_CONNECTOR_STATUS_DISCONNECTED) {
+		modes = NULL;
+		mode_count = 0;
+		goto initialize;
+	}
 	if(connector->ops&&connector->ops->get_modes){
 		if((r=display_output_detect_timings(connector,&detected,&detected_count))!=0)return r;
 		if(detected_count){
@@ -673,16 +876,22 @@ int display_output_init(
 		free(owned_timings);
 		RET(ENOMEM);
 	}
+initialize:
 	output->pipeline=pipeline,output->dev=dev,output->plane=plane,output->crtc=crtc;
 	output->encoder=encoder,output->connector=connector;
 	output->timings=owned_timings,output->modes=owned_modes;
 	output->scanout_dma=UINT64_MAX;
+	output->scanout = NULL;
+	output->stop_error = 0;
+	output->link_updating = false;
 	output->active=false,output->hardware_composed=false;
 	output->registered=false,output->unregistering=false,output->route_owned=false,output->owns_modes=true;
 	atomic_set(&output->references,0);
 	mutex_init(&output->commit_lock,"pipeline-output-commit");
 	for(size_t i=0;i<mode_count;i++){
 		if((r=display_output_timing_check(&owned_timings[i]))!=0)goto fail_uninitialized;
+		if (display_link_mode_valid(output, &owned_timings[i]))
+			continue;
 		if(unlikely(owned_timings[i].hdisplay>SIZE_MAX/4U)){
 			r=EOVERFLOW;
 			goto fail_uninitialized;
@@ -712,16 +921,24 @@ int display_output_init(
 			preferred=count;
 			preferred_found=true;
 		}
+		owned_timings[count] = owned_timings[i];
 		count++;
+	}
+	if (mode_count && !count) {
+		r = ENOTSUP;
+		goto fail_uninitialized;
 	}
 	output->mode_count=count,output->scanout_size=max_size;
 	output->current_mode=preferred;
+	if (!count)
+		goto route;
 	output->scanout=dma_alloc_coherent(dev,max_size,&output->scanout_dma);
 	if(unlikely(!output->scanout)){
 		r=errno?:ENOMEM;
 		dev_error(dev,"failed to allocate %zu-byte coherent scanout: %s",max_size,strerror(r));
 		goto fail_uninitialized;
 	}
+route:
 	r=display_pipeline_route_add(plane,crtc,encoder);
 	if(r!=0&&r!=EEXIST)goto fail_dma;
 	route_added=r==0,output->route_owned=route_added;
@@ -744,15 +961,20 @@ int display_output_init(
 		r=display_output_set_timing(output,preferred);
 		if(r)goto fail_output;
 	}
-	r=display_device_init(&output->display,dev,output->scanout,max_size,output->modes,count,preferred);
-	if(r)goto fail_output;
+	if (count) {
+		r = display_device_init(&output->display, dev, output->scanout,
+					max_size, output->modes, count, preferred);
+		if (r)
+			goto fail_output;
+	}
 	return 0;
 fail_output:
 	(void)display_output_deinit(output);
 	return r;
 fail_dma:
 	if(route_added)(void)display_pipeline_route_remove(plane,crtc,encoder);
-	dma_free_coherent(dev,max_size,output->scanout,output->scanout_dma);
+	if (output->scanout)
+		dma_free_coherent(dev, max_size, output->scanout, output->scanout_dma);
 	output->scanout=NULL,output->scanout_dma=UINT64_MAX;
 	if(bridge_attached_here){
 		display_bridge*bridge=connector->bridge;

@@ -22,9 +22,17 @@ static int display_output_validate_locked(display_output*output){
 	int r;
 	invalid=!pipeline->initialized||!output->dev||output->dev->data!=output||
 		!output->plane||!output->crtc||!output->encoder||!output->connector||
-		!output->timings||!output->modes||!output->mode_count||
-		output->current_mode>=output->mode_count||output->registered;
+		output->registered;
 	if(unlikely(invalid))RET(EINVAL);
+	if (output->mode_count) {
+		if (!output->timings || !output->modes ||
+		    output->current_mode >= output->mode_count)
+			return EINVAL;
+	} else if (output->timings || output->modes || output->current_mode ||
+		   output->active || output->scanout ||
+		   output->connector->status != DISPLAY_CONNECTOR_STATUS_DISCONNECTED) {
+		return EINVAL;
+	}
 	for(size_t i=0;i<output->mode_count;i++){
 		if((r=display_output_timing_check(&output->timings[i]))!=0)return r;
 		if((r=display_mode_required_size(&output->modes[i],&required))!=0)return r;
@@ -109,7 +117,7 @@ int display_output_unregister_locked(display_output*output){
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	for(index=0;index<pipeline->output_count&&pipeline->outputs[index]!=output;index++);
 	if(!output->registered||index==pipeline->output_count)r=ENOENT;
-	else if (output->active || output->hardware_composed ||
+	else if (output->link_updating || output->active || output->hardware_composed ||
 		 (output->crtc && output->crtc->enabled) ||
 		 (output->encoder && output->encoder->enabled) ||
 		 output->display.registered)
@@ -147,7 +155,9 @@ int display_output_begin_unregister_locked(display_output*output){
 	flags=spinlock_lock_irqsave(&pipeline->lock);
 	for(index=0;index<pipeline->output_count&&pipeline->outputs[index]!=output;index++);
 	if(!output->registered||index==pipeline->output_count)r=ENOENT;
-	else if(output->unregistering||atomic_read(&output->references)!=1)r=EBUSY;
+	else if (output->unregistering || output->link_updating ||
+		 atomic_read(&output->references) != 1)
+		r = EBUSY;
 	else output->unregistering=true;
 	spinlock_unlock_irqrestore(&pipeline->lock,flags);
 	return r;
@@ -222,12 +232,16 @@ int display_output_get_info(display_output*output,display_output_info*info){
 	int r=0;
 	if(unlikely(!output||!info))RET(EINVAL);
 	CHKRET(mutex_lock(&output->commit_lock));
-	if(unlikely(!output->registered||!output->pipeline||output->current_mode>=output->mode_count))r=ENODEV;
+	if (unlikely(!output->registered || !output->pipeline ||
+	    (output->mode_count && output->current_mode >= output->mode_count)))
+		r = ENODEV;
 	else *info=(display_output_info){
 		.dev=output->dev,
 		.name=output->connector->name,
-		.timing=output->timings[output->current_mode],
-		.mode=output->modes[output->current_mode],
+		.timing = output->mode_count ? output->timings[output->current_mode] :
+			(display_timing) { 0 },
+		.mode = output->mode_count ? output->modes[output->current_mode] :
+			(display_mode) { 0 },
 		.index=output->index,
 		.mode_count=output->mode_count,
 		.current_mode=output->current_mode,
@@ -337,7 +351,8 @@ int display_bridge_attach_output(display_output*output,display_bridge*bridge){
 	if((r=display_bridge_register(pipeline,bridge))!=0)return r;
 	if((r=mutex_lock(&output->commit_lock))!=0)goto fail_registered;
 	if(unlikely(
-		!output->registered||output->unregistering||output->pipeline!=pipeline||
+		!output->registered || output->unregistering || output->link_updating ||
+		output->pipeline != pipeline ||
 		!output->connector||!output->encoder||output->current_mode>=output->mode_count
 	)){
 		r=ENODEV;
@@ -391,7 +406,8 @@ int display_bridge_detach_output(display_output*output,display_bridge*bridge){
 	if(unlikely(!output||!bridge||!(pipeline=output->pipeline)))RET(EINVAL);
 	CHKRET(mutex_lock(&output->commit_lock));
 	if(unlikely(
-		!output->registered||output->unregistering||output->pipeline!=pipeline||
+		!output->registered || output->unregistering || output->link_updating ||
+		output->pipeline != pipeline ||
 		!output->connector||!output->encoder||bridge->pipeline!=pipeline||
 		bridge->encoder!=output->encoder||output->current_mode>=output->mode_count
 	)){

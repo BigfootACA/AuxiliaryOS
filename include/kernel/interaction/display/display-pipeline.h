@@ -262,6 +262,7 @@ struct display_output{
 	uint64_t generation;
 	bool registered;
 	bool unregistering;
+	bool link_updating;
 	bool active;
 	bool hardware_composed;
 	bool route_owned;
@@ -320,6 +321,9 @@ extern void display_crtc_handle_vblank(display_crtc*crtc);
 extern uint64_t display_crtc_vblank_count(const display_crtc*crtc);
 /* Stop old scanout before changing link constraints under commit_lock. */
 extern int display_output_update_link(display_output *output,
+				      int (*update)(void *private), void *private);
+/* Rebuild modes and clients from the current connector after stopping scanout. */
+extern int display_output_refresh_link(display_output *output,
 				      int (*update)(void *private), void *private);
 extern int display_bridge_attach(
 	display_encoder*encoder,display_bridge*bridge

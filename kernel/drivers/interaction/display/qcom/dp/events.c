@@ -104,10 +104,7 @@ static int dp_event_release_link(void *private)
 static int dp_event_update_link(void *private)
 {
 	qcom_dp *dp = private;
-	display_timing *modes;
-	const display_timing *current;
-	unsigned int i;
-	int error, count;
+	int error;
 
 	error = dp_event_release_link(dp);
 	if (error)
@@ -118,27 +115,7 @@ static int dp_event_update_link(void *private)
 	if (error)
 		return error;
 	dp->phy_initialized = true;
-	error = qcom_dp_probe_sink(dp);
-	if (error)
-		return error;
-	modes = zalloc(32 * sizeof(*modes));
-	if (!modes)
-		return ENOMEM;
-	count = qcom_dp_get_modes(&dp->connector, modes, 32);
-	current = &dp->output.timings[dp->output.current_mode];
-	error = count < 0 ? -count : ENOTSUP;
-	for (i = 0; count > 0 && i < MIN((unsigned int)count, 32U); i++) {
-		if (modes[i].clock_khz == current->clock_khz &&
-		    modes[i].hdisplay == current->hdisplay &&
-		    modes[i].vdisplay == current->vdisplay &&
-		    modes[i].htotal == current->htotal &&
-		    modes[i].vtotal == current->vtotal) {
-			error = 0;
-			break;
-		}
-	}
-	free(modes);
-	return error;
+	return qcom_dp_probe_sink(dp);
 }
 
 static int dp_event_worker(void *private)
@@ -168,6 +145,9 @@ static int dp_event_worker(void *private)
 		spinlock_unlock_irqrestore(&dp->event_lock, flags);
 		changed = dp->virtual_hpd ? state.link_generation != dp->event_generation :
 			!!(physical & (DP_HPD_PLUG | DP_HPD_REPLUG | DP_HPD_UNPLUG));
+		if (changed)
+			dp->event_retries = 0;
+		changed |= dp->event_retries != 0;
 		irq = dp->virtual_hpd ? state.irq_sequence != dp->event_irq_sequence :
 			!!(physical & DP_HPD_IRQ);
 		dp->event_generation = state.link_generation;
@@ -202,7 +182,7 @@ static int dp_event_worker(void *private)
 				changed = ((status[lane / 2] >> ((lane & 1) * 4)) & 7) != 7;
 		}
 		if (changed) {
-			error = display_output_update_link(&dp->output, dp_event_update_link, dp);
+			error = display_output_refresh_link(&dp->output, dp_event_update_link, dp);
 			if (!error && dp->connected) {
 				display_mode mode;
 				size_t index;
@@ -218,6 +198,13 @@ static int dp_event_worker(void *private)
 			}
 			if (error)
 				dev_warn(dp->dev, "DP link update failed: %s", strerror(error));
+			if ((error == EBUSY || error == EAGAIN) && dp->event_retries < 3) {
+				dp->event_retries++;
+				task_msleep(250);
+				complete(&dp->event_ready);
+			} else {
+				dp->event_retries = 0;
+			}
 		}
 	}
 }
@@ -231,6 +218,7 @@ int qcom_dp_events_init(qcom_dp *dp)
 	completion_init(&dp->event_ready, "dp-link-events");
 	memzero(&dp->event_state, sizeof(dp->event_state));
 	dp->event_physical = 0;
+	dp->event_retries = 0;
 	dp->event_generation = 0;
 	dp->event_irq_sequence = 0;
 	dp->event_lease_id = 0;

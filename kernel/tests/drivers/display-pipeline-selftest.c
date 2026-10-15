@@ -19,6 +19,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 #include<kernel/interaction/display/display.h>
+#include <kernel/interaction/display/display-endpoint.h>
 
 #define DISPLAY_PIPELINE_GROWTH_COUNT 40U
 #define DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT 12U
@@ -811,6 +812,126 @@ out:
 	return error;
 }
 
+static display_timing hotplug_timings[2];
+static size_t hotplug_count;
+static unsigned int hotplug_reads;
+static int hotplug_error;
+static uint32_t hotplug_max_width;
+
+static int hotplug_mode_valid(display_connector *connector,
+			      const display_timing *mode)
+{
+	(void)connector;
+	return hotplug_max_width && mode->hdisplay > hotplug_max_width ? ERANGE : 0;
+}
+
+static int hotplug_get_modes(display_connector *connector,
+			     display_timing *modes, size_t capacity)
+{
+	(void)connector;
+	hotplug_reads++;
+	if (hotplug_error)
+		return -hotplug_error;
+	memcpy(modes, hotplug_timings,
+	       MIN(capacity, hotplug_count) * sizeof(*modes));
+	return (int)hotplug_count;
+}
+
+static const display_connector_ops hotplug_connector_ops = {
+	.detect = connector_detect,
+	.get_modes = hotplug_get_modes,
+	.mode_valid = hotplug_mode_valid,
+};
+
+static int test_mode_catalogues(display_output *output)
+{
+	struct link_update_test test = { .output = output };
+	display_endpoint *old_endpoint = NULL;
+	display_record record;
+	display_mode mode;
+	int error = EFAULT;
+
+	output->connector->ops = &hotplug_connector_ops;
+	hotplug_error = 0;
+	hotplug_max_width = 0;
+	hotplug_timings[0] = test_timings[1];
+	hotplug_timings[0].flags |= DISPLAY_TIMING_PREFERRED;
+	hotplug_timings[1] = test_timings[0];
+	hotplug_timings[1].flags &= ~DISPLAY_TIMING_PREFERRED;
+	hotplug_count = 2;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
+	    output->mode_count != 2 || output->current_mode != 1 ||
+	    !output->active || !output->display.registered ||
+	    display_mode_current(output->dev, NULL, &mode) || mode.width != 4)
+		goto out;
+	old_endpoint = display_endpoint_ref(output->display.endpoint);
+	if (!old_endpoint)
+		goto out;
+	hotplug_max_width = 2;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
+	    output->mode_count != 1 || output->current_mode ||
+	    display_mode_current(output->dev, NULL, &mode) || mode.width != 2 ||
+	    display_endpoint_record_get(old_endpoint, &record) || record.connected)
+		goto out;
+	hotplug_count = 1;
+	hotplug_error = EBADMSG;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) != EBADMSG ||
+	    output->active || output->display.registered || output->mode_count ||
+	    output->scanout)
+		goto out;
+	hotplug_error = 0;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
+	    !output->active || !output->display.registered || output->mode_count != 1)
+		goto out;
+	state.connector_status[1] = DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
+	    output->active || output->display.registered || output->mode_count ||
+	    output->scanout)
+		goto out;
+	error = 0;
+out:
+	if (old_endpoint)
+		display_endpoint_put(old_endpoint);
+	output->connector->ops = &connector_ops;
+	return error;
+}
+
+static int test_dormant_output(void)
+{
+	device master = { .id = "pipeline-dormant-master" };
+	device dev = { .id = "pipeline-dormant-output",
+		.driver = &pipeline_test_display_driver.driver };
+	display_pipeline pipeline = { 0 };
+	display_plane plane = { .dev = &dev, .ops = &plane_ops };
+	display_crtc crtc = { .dev = &dev, .ops = &crtc_ops, .primary = &plane };
+	display_encoder encoder = { .dev = &dev, .ops = &encoder_ops };
+	display_connector_status status = DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
+	display_connector connector = { .dev = &dev, .ops = &hotplug_connector_ops,
+		.encoder = &encoder, .private = &status };
+	display_output output = { 0 };
+	display_output_info info;
+	unsigned int reads = hotplug_reads;
+
+	dev.data = &output;
+	CHKRET(display_pipeline_init(&pipeline, &master, "pipeline-dormant"));
+	CHKRET(display_plane_register(&pipeline, &plane));
+	CHKRET(display_crtc_register(&pipeline, &crtc));
+	CHKRET(display_encoder_register(&pipeline, &encoder));
+	CHKRET(display_connector_register(&pipeline, &connector));
+	CHKRET(display_output_init(&output, &dev, &pipeline, &plane, &crtc,
+				  &encoder, &connector, NULL, 0));
+	CHKRET(display_output_get_info(&output, &info));
+	if (info.mode_count || info.active || output.scanout ||
+	    output.display.registered || hotplug_reads != reads)
+		return EFAULT;
+	CHKRET(display_output_deinit(&output));
+	CHKRET(display_connector_unregister(&connector));
+	CHKRET(display_encoder_unregister(&encoder));
+	CHKRET(display_crtc_unregister(&crtc));
+	CHKRET(display_plane_unregister(&plane));
+	return display_pipeline_deinit(&pipeline);
+}
+
 static int test_link_updates(display_output *output)
 {
 	struct link_update_test test = { .output = output };
@@ -930,6 +1051,7 @@ static int test_mode_commit(void){
 	CHKRET(test_surface_commits());
 	CHKRET(test_link_updates(&test_output[1]));
 	CHKRET(test_checked_stops(&test_output[1]));
+	CHKRET(test_mode_catalogues(&test_output[1]));
 	CHKRET(display_output_disable(&test_output[1]));
 	CHKRET(display_output_unregister(&test_output[1]));
 	if(display_pipeline_output_count(&test_pipeline)||display_pipeline_output_generation(&test_pipeline)!=4)RET(EFAULT);
@@ -995,6 +1117,8 @@ static int display_pipeline_selftest(void)
 		r = test_mode_commit();
 	if (!r)
 		r = test_links();
+	if (!r)
+		r = test_dormant_output();
 	if (r)
 		goto fail;
 	log_info("Display pipeline self test passed");
