@@ -27,6 +27,7 @@
 #include"network-selftest-private.h"
 
 typedef struct netdev_test_state{
+	net_device *dev;
 	unsigned opened;
 	unsigned stopped;
 	unsigned transmitted;
@@ -79,7 +80,12 @@ static int netdev_test_receive(
 	const void*packet,size_t length,const net_packet_info*info,void*private
 ){
 	netdev_test_state*state=private;
-	(void)dev;(void)protocol;(void)packet;(void)length;(void)info;
+	(void)protocol;
+	(void)packet;
+	(void)length;
+	(void)info;
+	if (dev != state->dev)
+		return ENOPROTOOPT;
 	state->received++;
 	return 0;
 }
@@ -120,6 +126,7 @@ int network_selftest_netdevice(void){
 	check(dev&&duplicate,"allocate network interfaces");
 	if(dev&&duplicate){
 		state=netdev_priv(dev);
+		state->dev = dev;
 		dev->type=ARPHRD_ETHER;
 		dev->addr_len=ETH_ALEN;
 		memcpy(dev->dev_addr,(uint8_t[]){0x02,0,0,0,0,0x41},ETH_ALEN);

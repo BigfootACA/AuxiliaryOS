@@ -137,6 +137,7 @@ static int network_selftest_udp_multicast(void){
 	};
 	struct ip_mreq request={
 		.imr_multiaddr={.s_addr=htonl(0xef010101U)},
+		.imr_interface = { .s_addr = htonl(INADDR_LOOPBACK) },
 	};
 	struct{
 		struct iphdr ip;
