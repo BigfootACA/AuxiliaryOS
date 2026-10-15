@@ -373,7 +373,10 @@ int qcom_dpu_unbind_output(qcom_dpu*dpu,device*dev,display_encoder*encoder){
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		return ENOENT;
 	}
-	if(pipe->mode_on||pipe->active_dma!=UINT64_MAX||(pipe->split_peer&&pipe->split_peer->mode_on)){
+	if (pipe->mode_on || pipe->frame_pending || pipe->staged_valid ||
+	    pipe->scanout_cleanup_pending ||
+	    pipe->scanout[0].cpu || pipe->scanout[1].cpu ||
+	    (pipe->split_peer && pipe->split_peer->mode_on)) {
 		spinlock_unlock_irqrestore(&pipeline->lock,flags);
 		return EBUSY;
 	}
@@ -433,6 +436,18 @@ fail:
 static int dpu_release(qcom_dpu*dpu){
 	int r;
 	if(!dpu)return EINVAL;
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		qcom_dpu_pipe *pipe = &dpu->pipes[i];
+
+		if (pipe->mode_on || pipe->frame_pending)
+			return EBUSY;
+		if (!pipe->scanout[0].cpu && !pipe->scanout[1].cpu &&
+		    !pipe->scanout_cleanup_pending)
+			continue;
+		r = dpu_scanout_release(pipe);
+		if (r)
+			return r;
+	}
 	for(unsigned i=dpu->variant->pipe_count;i;i--){
 		qcom_dpu_pipe*pipe=&dpu->pipes[i-1U];
 		if(pipe->crtc_registered){
@@ -449,14 +464,6 @@ static int dpu_release(qcom_dpu*dpu){
 			return r;
 		dpu->irq_registered=false;
 	}
-	for(unsigned i=0;i<dpu->variant->pipe_count;i++)
-		if(dpu->pipes[i].active_dma!=UINT64_MAX){
-			dma_unmap_single(
-				dpu->dev,dpu->pipes[i].active_dma,dpu->pipes[i].active_size,DMA_TO_DEVICE
-			);
-			dpu->pipes[i].active_dma=UINT64_MAX;
-			dpu->pipes[i].active_size=0;
-		}
 	if(dpu->clocks_on)for(unsigned i=dpu->clock_count;i;i--)
 		clk_disable_unprepare(dpu->clocks[i-1]);
 	dpu->clocks_on=false;
@@ -474,6 +481,10 @@ static int dpu_start(
 	int r;
 	if(unlikely(!dpu||!dev||!mdss||!variant||length<variant->maximum_offset||irq>=IRQ_COUNT))return EINVAL;
 	dpu->dev=dev,dpu->mdss=mdss,dpu->variant=variant,dpu->base=(uint8_t*)base;
+	spinlock_init(&dpu->irq_lock);
+	r = dma_set_mask_and_coherent(dev, UINT32_MAX);
+	if (r)
+		return r;
 	if(acquire_clocks&&(r=dpu_enable_clocks(dpu))!=0)goto fail;
 	if((r=qcom_mdss_register_dpu(dpu->mdss,dpu))!=0)goto fail;
 	pipeline=qcom_mdss_pipeline(dpu->mdss);

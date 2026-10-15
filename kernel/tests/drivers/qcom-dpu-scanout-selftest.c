@@ -1,0 +1,398 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+/* Real coherent allocations with RAM latch/IRQ events from a kernel task. */
+#define TAG "qcom-dpu-scanout-test"
+#include "../../drivers/interaction/display/qcom/dpu/catalog/catalog.h"
+#include "../../drivers/interaction/display/qcom/dpu/internal.h"
+#include <kernel/tests/selftest.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+struct scanout_fixture {
+	qcom_dpu dpu;
+	device dev;
+	uint8_t *registers;
+	task *worker;
+	bool stop_worker;
+	bool observed_owned;
+	unsigned int injected;
+	dma_addr_t alias;
+	size_t alias_size;
+};
+
+static struct scanout_fixture *retained;
+static unsigned int passed, failed;
+static const display_timing mode = {
+	.clock_khz = 1000,
+	.hdisplay = 8,
+	.hsync_start = 10,
+	.hsync_end = 11,
+	.htotal = 12,
+	.vdisplay = 4,
+	.vsync_start = 5,
+	.vsync_end = 6,
+	.vtotal = 8,
+};
+
+static void check(bool good, const char *message)
+{
+	if (good)
+		passed++;
+	else {
+		failed++;
+		log_error("FAIL: %s", message);
+	}
+}
+
+static void clear_flush(struct scanout_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0];
+
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_FLUSH, 0);
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_START, 0);
+	if (pipe->split_peer) {
+		dpu_block_write(dpu, dpu->variant->ctl[1], CTL_FLUSH, 0);
+		dpu_block_write(dpu, dpu->variant->ctl[1], CTL_START, 0);
+	}
+}
+
+static void inject_irq(struct scanout_fixture *fixture, bool read_pointer)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0];
+	uint32_t mask = pipe->video_mode ? BIT(dpu_vsync_bit(pipe->intf_id))
+			: read_pointer	 ? BIT(12)
+					 : BIT(8);
+
+	if (pipe->split_peer && !pipe->single_intf_split)
+		mask |= BIT(dpu_vsync_bit(pipe->split_peer->intf_id));
+	dpu_write(dpu, DPU_TOP_INTR_STATUS, mask);
+	(void)dpu_irq_handler(0, dpu);
+	/* RAM does not implement the interrupt controller's W1C side effect. */
+	dpu_write(dpu, DPU_TOP_INTR_STATUS, 0);
+}
+
+static int latch_worker(void *arg)
+{
+	struct scanout_fixture *fixture = arg;
+	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[0];
+	uint64_t deadline = timer_read_milliseconds() + 2000;
+
+	while (!__atomic_load_n(&fixture->stop_worker, __ATOMIC_ACQUIRE)) {
+		if (pipe->frame_pending) {
+			for (unsigned int i = 0; i < ARRAY_SIZE(pipe->scanout); i++) {
+				struct qcom_dpu_scanout *slot = &pipe->scanout[i];
+
+				if (slot->cpu && dma_is_coherent_allocation(&fixture->dev,
+									    slot->dma, slot->size))
+					fixture->observed_owned = true;
+			}
+			clear_flush(fixture);
+			fixture->injected++;
+			inject_irq(fixture, false);
+		}
+		if (timer_read_milliseconds() >= deadline)
+			return ETIMEDOUT;
+		task_msleep(1);
+	}
+	return 0;
+}
+
+static int start_worker(struct scanout_fixture *fixture)
+{
+	int r;
+
+	fixture->stop_worker = false;
+	fixture->observed_owned = false;
+	fixture->injected = 0;
+	fixture->worker = task_create_kernel_ex("dpu-ram-latch", latch_worker, fixture,
+						TASK_PRIORITY_DEFAULT, false);
+	if (!fixture->worker)
+		return ENOMEM;
+	r = task_start(fixture->worker);
+	if (r) {
+		task_free(fixture->worker);
+		fixture->worker = NULL;
+	}
+	return r;
+}
+
+static int join_worker(struct scanout_fixture *fixture)
+{
+	int result, r;
+
+	__atomic_store_n(&fixture->stop_worker, true, __ATOMIC_RELEASE);
+	r = task_join(fixture->worker, &result);
+	if (!r)
+		fixture->worker = NULL;
+	return r ? r : result;
+}
+
+static int stage_pattern(struct scanout_fixture *fixture, uint8_t pattern, color_format format,
+			 size_t stride)
+{
+	qcom_dpu_pipe *pipe = &fixture->dpu.pipes[0];
+	size_t size = stride * 3;
+	void *source = malloc(size);
+	display_layer_view layer = {
+		.info = {
+			.state = { .visible = true, .opacity = 255, .x = 1 },
+			.width = 5, .height = 3, .stride = stride, .buffer_size = size,
+			.format = format,
+		},
+		.buffer = source,
+	};
+	int r;
+
+	if (!source)
+		return ENOMEM;
+	memset(source, pattern, size);
+	r = dpu_plane_ops.commit(&pipe->plane, &pipe->crtc, &mode, &layer, 1);
+	memset(source, 0x9c, size);
+	free(source);
+	return r;
+}
+
+static int video_test(struct scanout_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0], *peer = &dpu->pipes[1];
+	void *first, *second;
+	dma_addr_t dma_first, dma_second;
+	int r;
+
+	pipe->split_peer = peer;
+	peer->split_owner = pipe;
+	peer->bound = peer->video_mode = true;
+	peer->intf_id = 2;
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	check(!r && pipe->mode_on && peer->mode_on, "enable two native video interfaces");
+	if (r)
+		return r;
+	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	check(!r && !pipe->mode_on && !peer->mode_on,
+	      "an initial mode without a submitted DMA stops without invented frame events");
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	if (r)
+		return r;
+	r = stage_pattern(fixture, 0x11, FORMAT_BGRA8888, 24);
+	first = pipe->scanout[0].cpu;
+	dma_first = pipe->scanout[0].dma;
+	check(!r && first && pipe->staged_slot == 1 && !pipe->frame_pending && !pipe->active_slot &&
+		  ((uint8_t *)first)[0] == 0x11 && ((uint8_t *)first)[71] == 0x11 &&
+		  pipe->scanout[0].size == 72 &&
+		  dma_is_coherent_allocation(&fixture->dev, dma_first, 72),
+	      "copy validated stride rows into owned coherent storage before caller free");
+	check(dpu_read(dpu, dpu->variant->sspp[0] + SSPP_SRC0_ADDR) == dma_first &&
+		  dpu_read(dpu, dpu->variant->sspp[1] + SSPP_SRC0_ADDR) == dma_first &&
+		  !dpu_read(dpu, dpu->variant->sspp[0] + SSPP_SRC_XY) &&
+		  dpu_read(dpu, dpu->variant->sspp[1] + SSPP_SRC_XY) == 3 &&
+		  dpu_read(dpu, dpu->variant->sspp[0] + SSPP_SRC_YSTRIDE0) == 24,
+	      "preserve odd-width source stride and horizontal tile offsets on both SSPPs");
+	inject_irq(fixture, false);
+	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	clear_flush(fixture);
+	check(!r && stage_pattern(fixture, 0x22, FORMAT_BGRA8888, 24) == ETIMEDOUT &&
+		  pipe->frame_pending && pipe->pending_slot == 1 && !pipe->scanout[1].cpu &&
+		  pipe->scanout[0].cpu == first && ((uint8_t *)first)[0] == 0x11,
+	      "a pre-submit vblank cannot retire a new DMA or permit payload reuse");
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_FLUSH, 1);
+	dpu_block_write(dpu, dpu->variant->ctl[1], CTL_FLUSH, 1);
+	inject_irq(fixture, false);
+	r = stage_pattern(fixture, 0x22, FORMAT_BGRA8888, 24);
+	check(r == ETIMEDOUT && pipe->frame_pending && !pipe->scanout[1].cpu &&
+		  pipe->scanout[0].cpu == first,
+	      "fresh vblank without CTL flush acknowledgment retains the pending allocation");
+	clear_flush(fixture);
+	r = stage_pattern(fixture, 0x22, FORMAT_BGRA8888, 24);
+	second = pipe->scanout[1].cpu;
+	dma_second = pipe->scanout[1].dma;
+	check(!r && pipe->active_slot == 1 && pipe->staged_slot == 2 && second && first != second &&
+		  dma_first != dma_second && ((uint8_t *)second)[0] == 0x22 &&
+		  ((uint8_t *)first)[0] == 0x11,
+	      "the next frame uses the inactive slot while the previous fetched copy stays owned");
+	if (r)
+		return r;
+	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	check(!r && dpu_plane_ops.disable_checked(&pipe->plane, &pipe->crtc) == EBUSY &&
+		  pipe->scanout[0].cpu == first && pipe->scanout[1].cpu == second,
+	      "plane retirement cannot free active or pending hardware scanout storage");
+	clear_flush(fixture);
+	inject_irq(fixture, false);
+	r = stage_pattern(fixture, 0x33, FORMAT_RGB565, 12);
+	check(!r && pipe->active_slot == 2 && pipe->staged_slot == 1 &&
+		  pipe->scanout[0].cpu == first && pipe->scanout[1].cpu == second &&
+		  ((uint8_t *)first)[0] == 0x33 && ((uint8_t *)second)[0] == 0x22 &&
+		  dpu_read(dpu, dpu->variant->sspp[0] + SSPP_SRC0_ADDR) == dma_first &&
+		  dpu_read(dpu, dpu->variant->sspp[1] + SSPP_SRC_YSTRIDE0) == 12,
+	      "reuse the retired odd/even slot with a different native packed pixel format");
+	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	check(r == ETIMEDOUT && pipe->mode_on && peer->mode_on && pipe->stop_pending &&
+		  pipe->frame_pending && pipe->scanout[0].cpu == first &&
+		  pipe->scanout[1].cpu == second &&
+		  dpu_read(dpu, dpu->variant->intf[1] + INTF_TIMING_ENGINE_EN) == 1,
+	      "a route-off timeout retains timing, both coherent slots and retry state");
+	clear_flush(fixture);
+	inject_irq(fixture, false);
+	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	check(r == ETIMEDOUT && pipe->stop_pending && pipe->mode_on,
+	      "one fresh video boundary is insufficient to prove the routed-off fetch is drained");
+	r = start_worker(fixture);
+	if (r)
+		return r;
+	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	check(!r && !pipe->mode_on && !peer->mode_on && !pipe->frame_pending &&
+		  !pipe->stop_pending && fixture->observed_owned && fixture->injected &&
+		  !dpu_read(dpu, dpu->variant->intf[1] + INTF_TIMING_ENGINE_EN) &&
+		  !dpu_read(dpu, dpu->variant->intf[2] + INTF_TIMING_ENGINE_EN),
+	      "a scheduler-injected second fresh boundary completes the exact retained stop");
+	if (join_worker(fixture))
+		return EIO;
+	fixture->alias_size = pipe->scanout[1].size;
+	fixture->alias = dma_map_single(&fixture->dev, second, fixture->alias_size, DMA_TO_DEVICE);
+	if (fixture->alias == UINT64_MAX)
+		return errno ?: EIO;
+	r = dpu_plane_ops.disable_checked(&pipe->plane, &pipe->crtc);
+	check(r == EBUSY && !pipe->scanout[0].cpu && pipe->scanout[1].cpu == second &&
+		  pipe->scanout[1].dma == dma_second &&
+		  pipe->scanout[1].size == fixture->alias_size,
+	      "a real DMA alias blocks free and retains only the exact unfinished allocation");
+	dma_unmap_single(&fixture->dev, fixture->alias, fixture->alias_size, DMA_TO_DEVICE);
+	fixture->alias = UINT64_MAX;
+	r = dpu_plane_ops.disable_checked(&pipe->plane, &pipe->crtc);
+	check(!r && !pipe->scanout[0].cpu && !pipe->scanout[1].cpu && !pipe->active_slot &&
+		  pipe->active_dma == UINT64_MAX &&
+		  !dma_is_coherent_allocation(&fixture->dev, dma_second, 72),
+	      "plane cleanup retries the remaining owner after checked CRTC stop succeeds");
+	return r;
+}
+
+static int command_test(struct scanout_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0], *unsupported = &dpu->pipes[4];
+	int r;
+
+	unsupported->bound = true;
+	unsupported->video_mode = false;
+	r = dpu_crtc_ops.atomic_enable(&unsupported->crtc, &mode);
+	check(r == ENOTSUP && !unsupported->mode_on,
+	      "a command pipe without a supported done interrupt cannot report success");
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	if (r)
+		return r;
+	r = stage_pattern(fixture, 0x44, FORMAT_BGRA8888, 24);
+	if (r)
+		return r;
+	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	if (r)
+		return r;
+	clear_flush(fixture);
+	inject_irq(fixture, true);
+	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	check(r == ETIMEDOUT && pipe->frame_pending && pipe->scanout[0].cpu,
+	      "read-pointer vblank cannot substitute for command DMA pingpong completion");
+	inject_irq(fixture, false);
+	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	check(!r && !pipe->frame_pending && pipe->active_slot == 1,
+	      "legacy command PP done and cleared START/FLUSH retire the submitted frame");
+	r = start_worker(fixture);
+	if (r)
+		return r;
+	r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	check(!r && !pipe->mode_on && !pipe->frame_pending && fixture->observed_owned &&
+		  fixture->injected && !dpu_read(dpu, dpu->variant->pingpong[0] + PP_TEAR_CHECK_EN),
+	      "checked command stop waits for real task-injected PP done before TE teardown");
+	if (join_worker(fixture))
+		return EIO;
+	r = dpu_plane_ops.disable_checked(&pipe->plane, &pipe->crtc);
+	check(!r && !pipe->scanout[0].cpu && !pipe->scanout[1].cpu,
+	      "command scanout ownership retires only after the checked stop");
+	return r;
+}
+
+static int run_case(bool video)
+{
+	struct scanout_fixture *fixture = zalloc(sizeof(*fixture));
+	qcom_dpu *dpu;
+	int r, cleanup;
+
+	if (!fixture)
+		return ENOMEM;
+	fixture->alias = UINT64_MAX;
+	dpu = &fixture->dpu;
+	dpu->dev = &fixture->dev;
+	dpu->variant = video ? &dpu_v12_0_sm8750 : &dpu_v4_0_sdm845;
+	dpu->vsync_rate = 19200000;
+	fixture->registers = zalloc(dpu->variant->maximum_offset + 4);
+	if (!fixture->registers) {
+		free(fixture);
+		return ENOMEM;
+	}
+	dpu->base = fixture->registers;
+	spinlock_init(&dpu->irq_lock);
+	snprintf(fixture->dev.id, sizeof(fixture->dev.id), "dpu-owned-%u", video);
+	r = dma_set_mask_and_coherent(&fixture->dev, UINT32_MAX);
+	if (r)
+		goto out;
+	for (unsigned int i = 0; i < QCOM_DPU_MAX_PIPES; i++) {
+		qcom_dpu_pipe *pipe = &dpu->pipes[i];
+
+		pipe->dpu = dpu;
+		pipe->plane.private = pipe;
+		pipe->crtc.private = pipe;
+		pipe->active_dma = UINT64_MAX;
+		spinlock_init(&pipe->frame_lock);
+		completion_init(&pipe->frame_done, "dpu-owned-frame");
+	}
+	dpu->pipes[0].bound = true;
+	dpu->pipes[0].video_mode = video;
+	dpu->pipes[0].intf_id = video ? 1 : 2;
+	r = video ? video_test(fixture) : command_test(fixture);
+out:
+	if (fixture->worker) {
+		cleanup = join_worker(fixture);
+		if (cleanup)
+			goto keep;
+	}
+	if (fixture->alias != UINT64_MAX) {
+		dma_unmap_single(&fixture->dev, fixture->alias, fixture->alias_size, DMA_TO_DEVICE);
+		fixture->alias = UINT64_MAX;
+	}
+	if (dpu->pipes[0].mode_on) {
+		cleanup = start_worker(fixture);
+		if (cleanup)
+			goto keep;
+		cleanup = dpu_crtc_ops.atomic_disable_checked(&dpu->pipes[0].crtc);
+		if (join_worker(fixture) && !cleanup)
+			cleanup = EIO;
+		if (cleanup)
+			goto keep;
+	}
+	cleanup = dpu_scanout_release(&dpu->pipes[0]);
+	if (cleanup)
+		goto keep;
+	free(fixture->registers);
+	free(fixture);
+	return r;
+keep:
+	retained = fixture;
+	return cleanup;
+}
+
+static int qcom_dpu_scanout_selftest(void)
+{
+	int r;
+
+	if (retained)
+		return EBUSY;
+	passed = failed = 0;
+	r = run_case(true);
+	if (!r)
+		r = run_case(false);
+	log_info("Qualcomm DPU scanout self test done: %u passed, %u failed", passed, failed);
+	return r ? r : (failed ? EIO : 0);
+}
+
+REGISTER_DRIVER_SELFTEST(qcom_dpu_scanout, "qcom-dpu-scanout", "Qualcomm owned scanout retirement",
+			 qcom_dpu_scanout_selftest, SELFTEST_DEFAULT);

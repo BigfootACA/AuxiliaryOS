@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Qualcomm DPU plane, CRTC and interrupt operations. */
 
-#include"internal.h"
-#include"../format.h"
+#include "../format.h"
+#include "internal.h"
 
 static uint32_t dpu_sspp_active_bit(unsigned id){
 	switch(id){
@@ -65,37 +65,63 @@ static unsigned dpu_pipe_vsync_bit(qcom_dpu_pipe*pipe){
 	return dpu_vsync_bit(pipe->intf_id);
 }
 
-static unsigned dpu_pipe_done_bit(qcom_dpu_pipe*pipe){
-	unsigned index=(unsigned)(pipe-pipe->dpu->pipes);
-	return pipe->dpu->variant->core_major<5U&&index<4U?8U+index:UINT32_MAX;
+static unsigned int dpu_pipe_done_bit(qcom_dpu_pipe *pipe)
+{
+	unsigned int index = (unsigned int)(pipe - pipe->dpu->pipes);
+
+	return index < 4 ? 8 + index : UINT32_MAX;
 }
 
-static int dpu_wait_for_frame(qcom_dpu_pipe*pipe){
-	uintn_t flags;
-	bool pending;
-	int r;
-	flags=spinlock_lock_irqsave(&pipe->frame_lock);
-	pending=pipe->frame_pending;
-	spinlock_unlock_irqrestore(&pipe->frame_lock,flags);
-	if(!pending)return 0;
-	do{
-		r=wait_for_completion_timeout(&pipe->frame_done,DPU_COMMIT_TIMEOUT_MS);
-	}while(r==EINTR);
-	if(r){
-		flags=spinlock_lock_irqsave(&pipe->frame_lock);
-		pipe->frame_pending=false;
-		spinlock_unlock_irqrestore(&pipe->frame_lock,flags);
-		dev_warn(pipe->dpu->dev,"DPU pipe %u frame completion failed: %s",(unsigned)(pipe-pipe->dpu->pipes),strerror(r));
+static bool dpu_frame_latched(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	qcom_dpu_pipe *part = pipe;
+
+	for (unsigned int i = 0; part; i++) {
+		unsigned int index = (unsigned int)(part - dpu->pipes);
+		unsigned int ctl = part->single_intf_split && part->split_owner
+				       ? (unsigned int)(part->split_owner - dpu->pipes)
+				       : index;
+
+		if (dpu_read(dpu, dpu->variant->ctl[ctl] + CTL_FLUSH))
+			return false;
+		if (!part->video_mode && (dpu_read(dpu, dpu->variant->ctl[ctl] + CTL_START) & 1))
+			return false;
+		if (part->frame_events - pipe->frame_start[i] < pipe->frame_required)
+			return false;
+		part = !i && !pipe->single_intf_split ? pipe->split_peer : NULL;
 	}
-	return r;
+	return true;
 }
 
-static void dpu_arm_frame_done(qcom_dpu_pipe*pipe){
-	uintn_t flags;
-	completion_reinit(&pipe->frame_done);
-	flags=spinlock_lock_irqsave(&pipe->frame_lock);
-	pipe->frame_pending=true;
-	spinlock_unlock_irqrestore(&pipe->frame_lock,flags);
+static int dpu_wait_for_frame(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	uint64_t deadline = timer_read_milliseconds() + DPU_COMMIT_TIMEOUT_MS;
+
+	for (;;) {
+		uintn_t flags = spinlock_lock_irqsave(&dpu->irq_lock);
+		bool pending = pipe->frame_pending;
+
+		if (pending && dpu_frame_latched(pipe)) {
+			if (!pipe->stop_pending) {
+				pipe->active_slot = pipe->pending_slot;
+				pipe->active_dma = pipe->active_slot
+						       ? pipe->scanout[pipe->active_slot - 1].dma
+						       : UINT64_MAX;
+				pipe->active_size = pipe->pending_size;
+			}
+			pipe->pending_slot = 0;
+			pipe->pending_size = 0;
+			pipe->frame_pending = pending = false;
+		}
+		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+		if (!pending)
+			return 0;
+		if (timer_read_milliseconds() >= deadline)
+			return ETIMEDOUT;
+		(void)wait_for_completion_timeout(&pipe->frame_done, 1);
+	}
 }
 
 static void dpu_ctl_route_dma(qcom_dpu_pipe*pipe,bool enable){
@@ -136,24 +162,37 @@ static void dpu_ctl_route_dma(qcom_dpu_pipe*pipe,bool enable){
 	if(v->core_major>=7)dpu_block_write(dpu,ctl,CTL_FETCH_PIPE_ACTIVE,enable?dpu_sspp_active_bit(sspp):0);
 }
 
-static int dpu_plane_check(display_plane*plane,display_crtc*crtc,const display_timing*mode,const display_layer_view*layers,size_t count){
-	qcom_dpu_pipe*pipe=plane?plane->private:NULL;
-	bool invalid;
-	if(unlikely(!pipe||!crtc||crtc!=&pipe->crtc||!mode||(!layers&&count)))
+static int dpu_plane_check(display_plane *plane, display_crtc *crtc, const display_timing *mode,
+			   const display_layer_view *layers, size_t count)
+{
+	qcom_dpu_pipe *pipe = plane ? plane->private : NULL;
+	const display_layer_view *layer;
+	qcom_mdp_format format;
+	size_t size;
+
+	if (!pipe || !crtc || crtc != &pipe->crtc || !mode || (!layers && count))
 		return EINVAL;
-	if(!pipe->bound||count>1||mode->hdisplay>DPU_MAX_WIDTH||mode->vdisplay>DPU_MAX_HEIGHT)return ENOTSUP;
-	if(pipe->split_peer&&((mode->hdisplay|mode->hsync_start|mode->hsync_end|mode->htotal)&1U))return ERANGE;
-	if(!count)return 0;
-	if(!layers[0].info.state.visible||!layers[0].info.state.opacity)return 0;
-	invalid=!layers[0].buffer||!layers[0].info.width||!layers[0].info.height;
-	invalid|=qcom_mdp_format_from_color(layers[0].info.format,NULL)!=0;
-	invalid|=layers[0].info.width>DPU_MAX_WIDTH||layers[0].info.height>DPU_MAX_HEIGHT;
-	invalid|=!layers[0].info.stride||layers[0].info.stride>UINT16_MAX;
-	invalid|=layers[0].info.buffer_size<layers[0].info.stride*layers[0].info.height;
-	invalid|=layers[0].info.state.x<0||layers[0].info.state.y<0;
-	invalid|=(uint64_t)layers[0].info.state.x+layers[0].info.width>mode->hdisplay;
-	invalid|=(uint64_t)layers[0].info.state.y+layers[0].info.height>mode->vdisplay;
-	if(invalid)return ENOTSUP;
+	if (!pipe->bound || count > 1 || mode->hdisplay > DPU_MAX_WIDTH ||
+	    mode->vdisplay > DPU_MAX_HEIGHT)
+		return ENOTSUP;
+	if (pipe->split_peer &&
+	    ((mode->hdisplay | mode->hsync_start | mode->hsync_end | mode->htotal) & 1))
+		return ERANGE;
+	if (!count || !layers[0].info.state.visible || !layers[0].info.state.opacity)
+		return 0;
+	layer = &layers[0];
+	if (!layer->buffer || !layer->info.width || !layer->info.height ||
+	    qcom_mdp_format_from_color(layer->info.format, &format) ||
+	    layer->info.width > DPU_MAX_WIDTH || layer->info.height > DPU_MAX_HEIGHT ||
+	    !layer->info.stride || layer->info.stride > UINT16_MAX ||
+	    layer->info.width * format.bytes > layer->info.stride ||
+	    layer->info.height > SIZE_MAX / layer->info.stride)
+		return ENOTSUP;
+	size = layer->info.stride * layer->info.height;
+	if (layer->info.buffer_size < size || layer->info.state.x < 0 || layer->info.state.y < 0 ||
+	    (uint64_t)layer->info.state.x + layer->info.width > mode->hdisplay ||
+	    (uint64_t)layer->info.state.y + layer->info.height > mode->vdisplay)
+		return ENOTSUP;
 	return 0;
 }
 
@@ -272,6 +311,42 @@ static void dpu_kickoff_bound_pipes(qcom_dpu_pipe*pipe){
 	}
 }
 
+static int dpu_submit_frame(qcom_dpu_pipe *pipe, bool stop)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	qcom_dpu_pipe *part = pipe;
+	uint32_t mask = 0;
+	uintn_t flags;
+
+	for (unsigned int i = 0; part; i++) {
+		unsigned int bit =
+		    part->video_mode ? dpu_pipe_vsync_bit(part) : dpu_pipe_done_bit(part);
+
+		if (bit >= 32)
+			return ENOTSUP;
+		mask |= BIT(bit);
+		part = !i && !pipe->single_intf_split ? pipe->split_peer : NULL;
+	}
+	flags = spinlock_lock_irqsave(&dpu->irq_lock);
+	dpu_write(dpu, DPU_TOP_INTR_CLEAR, mask);
+	completion_reinit(&pipe->frame_done);
+	pipe->frame_start[0] = pipe->frame_events;
+	if (pipe->split_peer)
+		pipe->frame_start[1] = pipe->split_peer->frame_events;
+	pipe->frame_required = stop && pipe->video_mode ? 2 : 1;
+	pipe->pending_slot = stop ? 0 : pipe->staged_slot;
+	pipe->pending_size = stop ? 0 : pipe->staged_size;
+	pipe->frame_pending = true;
+	pipe->stop_pending = stop;
+	pipe->staged_valid = false;
+	mem_barrier();
+	dpu_flush_bound_pipes(pipe);
+	mem_barrier();
+	dpu_kickoff_bound_pipes(pipe);
+	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	return 0;
+}
+
 static void dpu_log_commit_state(qcom_dpu_pipe*pipe){
 	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
 	const qcom_dpu_variant*v=dpu?dpu->variant:NULL;
@@ -299,72 +374,95 @@ static void dpu_log_commit_state(qcom_dpu_pipe*pipe){
 	pipe->commit_logged=true;
 }
 
-static int dpu_plane_commit(display_plane*plane,display_crtc*crtc,const display_timing*mode,const display_layer_view*layers,size_t count){
-	qcom_dpu_pipe*pipe=plane?plane->private:NULL;
-	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
-	dma_addr_t dma=UINT64_MAX;
+static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const display_timing *mode,
+			    const display_layer_view *layers, size_t count)
+{
+	qcom_dpu_pipe *pipe = plane ? plane->private : NULL;
+	const display_layer_view *layer = NULL;
+	dma_addr_t dma = UINT64_MAX;
 	uint32_t tile_width;
 	int r;
-	if((r=dpu_plane_check(plane,crtc,mode,layers,count))!=0)return r;
-	if((r=dpu_wait_for_frame(pipe))!=0)return r;
-	if(count&&layers[0].info.state.visible){
-		dma=dma_map_single(dpu->dev,(void*)layers[0].buffer,layers[0].info.buffer_size,DMA_TO_DEVICE);
-		if(dma==UINT64_MAX)return errno?:EIO;
-		if(dma>UINT32_MAX){
-			dma_unmap_single(dpu->dev,dma,layers[0].info.buffer_size,DMA_TO_DEVICE);
-			return ENOTSUP;
-		}
+
+	r = dpu_plane_check(plane, crtc, mode, layers, count);
+	if (r)
+		return r;
+	if (!pipe->mode_on)
+		return ENODEV;
+	r = dpu_wait_for_frame(pipe);
+	if (r)
+		return r;
+	if (pipe->stop_pending)
+		return EBUSY;
+	if (count && layers[0].info.state.visible && layers[0].info.state.opacity) {
+		layer = &layers[0];
+		r = dpu_scanout_stage(pipe, layer);
+		if (r)
+			return r;
+		dma = pipe->scanout[pipe->staged_slot - 1].dma;
+	} else {
+		pipe->staged_slot = 0;
+		pipe->staged_size = 0;
+		pipe->staged_valid = true;
 	}
-	if(pipe->active_dma!=UINT64_MAX)
-		dma_unmap_single(dpu->dev,pipe->active_dma,pipe->active_size,DMA_TO_DEVICE);
-	tile_width=pipe->split_peer?mode->hdisplay/2U:mode->hdisplay;
-	dpu_program_tile(pipe,mode,count?&layers[0]:NULL,dma,0,tile_width);
-	if(pipe->split_peer)dpu_program_tile(pipe->split_peer,mode,count?&layers[0]:NULL,dma,tile_width,tile_width);
-	dpu_flush_bound_pipes(pipe);
-	pipe->active_dma=dma;
-	pipe->active_size=dma==UINT64_MAX?0:layers[0].info.buffer_size;
+	tile_width = pipe->split_peer ? mode->hdisplay / 2 : mode->hdisplay;
+	dpu_program_tile(pipe, mode, layer, dma, 0, tile_width);
+	if (pipe->split_peer)
+		dpu_program_tile(pipe->split_peer, mode, layer, dma, tile_width, tile_width);
 	return 0;
 }
 
-static void dpu_plane_disable(display_plane*plane,display_crtc*crtc){
-	qcom_dpu_pipe*pipe=plane?plane->private:NULL;
-	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
-	(void)crtc;
-	if(!dpu)return;
-	if(dpu_wait_for_frame(pipe)!=0)return;
-	dpu_ctl_route_dma(pipe,false);
-	if(pipe->split_peer){
-		dpu_ctl_route_dma(pipe->split_peer,false);
-	}
-	dpu_flush_bound_pipes(pipe);
-	dpu_kickoff_bound_pipes(pipe);
-	if(pipe->active_dma!=UINT64_MAX)dma_unmap_single(
-		dpu->dev,pipe->active_dma,pipe->active_size,DMA_TO_DEVICE
-	);
-	pipe->active_dma=UINT64_MAX,pipe->active_size=0;
+static int dpu_plane_disable_checked(display_plane *plane, display_crtc *crtc)
+{
+	qcom_dpu_pipe *pipe = plane ? plane->private : NULL;
+
+	if (!pipe || crtc != &pipe->crtc)
+		return EINVAL;
+	return dpu_scanout_release(pipe);
 }
 
-const display_plane_ops dpu_plane_ops={
-	.check=dpu_plane_check,
-	.commit=dpu_plane_commit,
-	.disable=dpu_plane_disable,
+static void dpu_plane_disable(display_plane *plane, display_crtc *crtc)
+{
+	(void)dpu_plane_disable_checked(plane, crtc);
+}
+
+const display_plane_ops dpu_plane_ops = {
+	.check = dpu_plane_check,
+	.commit = dpu_plane_commit,
+	.disable = dpu_plane_disable,
+	.disable_checked = dpu_plane_disable_checked,
 };
 
-static int dpu_crtc_mode_valid(display_crtc*crtc,const display_timing*mode){
-	qcom_dpu_pipe*pipe=crtc?crtc->private:NULL;
+static int dpu_crtc_mode_valid(display_crtc *crtc, const display_timing *mode)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
 	bool invalid;
-	if(unlikely(!pipe||!pipe->bound||!mode))return ERANGE;
-	invalid=mode->clock_khz<1000U||!mode->hdisplay||!mode->vdisplay;
-	invalid|=mode->hdisplay>DPU_MAX_WIDTH||mode->vdisplay>DPU_MAX_HEIGHT||mode->hsync_start<mode->hdisplay;
-	invalid|=mode->hsync_end<mode->hsync_start||mode->htotal<mode->hsync_end;
-	invalid|=mode->vsync_start<mode->vdisplay||mode->vsync_end<mode->vsync_start||mode->vtotal<mode->vsync_end;
-	if(unlikely(invalid))return ERANGE;
-	if(pipe->split_peer&&((mode->hdisplay|mode->hsync_start|mode->hsync_end|mode->htotal)&1U))return ERANGE;
-	if(pipe->dsc_configured){
-		uint32_t interfaces=pipe->split_peer&&!pipe->single_intf_split?2U:1U;
-		invalid=pipe->dsc.pic_width!=mode->hdisplay||pipe->dsc.pic_height!=mode->vdisplay;
-		invalid|=(uint32_t)pipe->dsc.slice_width*pipe->dsc.slice_count*interfaces!=mode->hdisplay;
-		if(invalid)return ERANGE;
+
+	if (unlikely(!pipe || !pipe->bound || !mode))
+		return ERANGE;
+	/* Modern command mode also needs interface TE programming. */
+	if (!pipe->video_mode &&
+	    (pipe->dpu->variant->core_major >= 5 || dpu_pipe_done_bit(pipe) >= 32))
+		return ENOTSUP;
+	invalid = mode->clock_khz < 1000U || !mode->hdisplay || !mode->vdisplay;
+	invalid |= mode->hdisplay > DPU_MAX_WIDTH || mode->vdisplay > DPU_MAX_HEIGHT ||
+		   mode->hsync_start < mode->hdisplay;
+	invalid |= mode->hsync_end < mode->hsync_start || mode->htotal < mode->hsync_end;
+	invalid |= mode->vsync_start < mode->vdisplay || mode->vsync_end < mode->vsync_start ||
+		   mode->vtotal < mode->vsync_end;
+	if (unlikely(invalid))
+		return ERANGE;
+	if (pipe->split_peer &&
+	    ((mode->hdisplay | mode->hsync_start | mode->hsync_end | mode->htotal) & 1U))
+		return ERANGE;
+	if (pipe->dsc_configured) {
+		uint32_t interfaces = pipe->split_peer && !pipe->single_intf_split ? 2U : 1U;
+
+		invalid =
+		    pipe->dsc.pic_width != mode->hdisplay || pipe->dsc.pic_height != mode->vdisplay;
+		invalid |= (uint32_t)pipe->dsc.slice_width * pipe->dsc.slice_count * interfaces !=
+			   mode->hdisplay;
+		if (invalid)
+			return ERANGE;
 	}
 	return 0;
 }
@@ -528,90 +626,179 @@ static void dpu_disable_pipe(qcom_dpu_pipe*pipe,bool program_interface){
 	pipe->mode_on=false;
 }
 
-static int dpu_crtc_enable(display_crtc*crtc,const display_timing*mode){
-	qcom_dpu_pipe*pipe=crtc?crtc->private:NULL;
-	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
-	unsigned done,vsync;
+static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	qcom_dpu *dpu = pipe ? pipe->dpu : NULL;
+	qcom_dpu_pipe *part;
+	uint32_t mask = 0;
+	uintn_t flags;
 	int r;
-	if((r=dpu_crtc_mode_valid(crtc,mode))!=0)return r;
-	if(pipe->split_peer&&!pipe->single_intf_split)dpu_setup_split(pipe,true);
-	if(pipe->split_peer&&pipe->single_intf_split)dpu_setup_pingpong_split(pipe,true);
-	if((r=dpu_enable_pipe(pipe,mode,true,true))!=0)goto fail_split;
-	if(pipe->split_peer&&(r=dpu_enable_pipe(pipe->split_peer,mode,false,!pipe->single_intf_split))!=0)goto fail_primary;
-	done=dpu_pipe_done_bit(pipe);
-	if(done<32)dpu_write(dpu,DPU_TOP_INTR_EN,dpu_read(dpu,DPU_TOP_INTR_EN)|BIT(done));
-	vsync=dpu_pipe_vsync_bit(pipe);
-	if(vsync<32)dpu_write(dpu,DPU_TOP_INTR_EN,dpu_read(dpu,DPU_TOP_INTR_EN)|BIT(vsync));
+
+	r = dpu_crtc_mode_valid(crtc, mode);
+	if (r)
+		return r;
+	if (pipe->mode_on || pipe->frame_pending || pipe->stop_pending)
+		return EBUSY;
+	if (pipe->split_peer && !pipe->single_intf_split)
+		dpu_setup_split(pipe, true);
+	if (pipe->split_peer && pipe->single_intf_split)
+		dpu_setup_pingpong_split(pipe, true);
+	r = dpu_enable_pipe(pipe, mode, true, true);
+	if (r)
+		goto fail_split;
+	if (pipe->split_peer) {
+		r = dpu_enable_pipe(pipe->split_peer, mode, false, !pipe->single_intf_split);
+		if (r)
+			goto fail_primary;
+	}
+	part = pipe;
+	for (unsigned int i = 0; part; i++) {
+		unsigned int done = dpu_pipe_done_bit(part);
+		unsigned int vsync = dpu_pipe_vsync_bit(part);
+
+		if (!part->video_mode && done < 32)
+			mask |= BIT(done);
+		if (vsync < 32)
+			mask |= BIT(vsync);
+		part = !i && !pipe->single_intf_split ? pipe->split_peer : NULL;
+	}
+	flags = spinlock_lock_irqsave(&dpu->irq_lock);
+	dpu_write(dpu, DPU_TOP_INTR_CLEAR, mask);
+	dpu_write(dpu, DPU_TOP_INTR_EN, dpu_read(dpu, DPU_TOP_INTR_EN) | mask);
+	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
 	return 0;
 fail_primary:
-	dpu_disable_pipe(pipe,true);
+	dpu_disable_pipe(pipe, true);
 fail_split:
-	if(pipe->split_peer&&pipe->single_intf_split)dpu_setup_pingpong_split(pipe,false);
-	if(pipe->split_peer&&!pipe->single_intf_split)dpu_setup_split(pipe,false);
+	if (pipe->split_peer && pipe->single_intf_split)
+		dpu_setup_pingpong_split(pipe, false);
+	if (pipe->split_peer && !pipe->single_intf_split)
+		dpu_setup_split(pipe, false);
 	return r;
 }
 
-static void dpu_crtc_disable(display_crtc*crtc){
-	qcom_dpu_pipe*pipe=crtc?crtc->private:NULL;
-	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
-	unsigned done,vsync;
-	if(!dpu||!pipe->bound)return;
-	if(dpu_wait_for_frame(pipe)!=0)return;
-	if(pipe->split_peer)dpu_disable_pipe(pipe->split_peer,!pipe->single_intf_split);
-	dpu_disable_pipe(pipe,true);
-	done=dpu_pipe_done_bit(pipe);
-	if(done<32)dpu_write(dpu,DPU_TOP_INTR_EN,dpu_read(dpu,DPU_TOP_INTR_EN)&~BIT(done));
-	vsync=dpu_pipe_vsync_bit(pipe);
-	if(vsync<32)dpu_write(dpu,DPU_TOP_INTR_EN,dpu_read(dpu,DPU_TOP_INTR_EN)&~BIT(vsync));
-	if(pipe->split_peer&&pipe->single_intf_split)dpu_setup_pingpong_split(pipe,false);
-	if(pipe->split_peer&&!pipe->single_intf_split)dpu_setup_split(pipe,false);
-}
-
-static int dpu_crtc_flush(display_crtc*crtc){
-	qcom_dpu_pipe*pipe=crtc?crtc->private:NULL;
-	qcom_dpu*dpu=pipe?pipe->dpu:NULL;
+static int dpu_crtc_disable_checked(display_crtc *crtc)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	qcom_dpu *dpu = pipe ? pipe->dpu : NULL;
+	qcom_dpu_pipe *part;
+	uint32_t mask = 0;
+	uintn_t flags;
 	int r;
-	if(unlikely(!dpu||!pipe->bound||!pipe->mode_on))return ENODEV;
-	if((r=dpu_wait_for_frame(pipe))!=0)return r;
-	if(dpu_pipe_done_bit(pipe)<32)dpu_arm_frame_done(pipe);
-	dpu_kickoff_bound_pipes(pipe);
-	dpu_log_commit_state(pipe);
+
+	if (!dpu || !pipe->bound || pipe->split_owner)
+		return EINVAL;
+	if (!pipe->mode_on && (!pipe->split_peer || !pipe->split_peer->mode_on))
+		return pipe->frame_pending ? EBUSY : 0;
+	r = dpu_wait_for_frame(pipe);
+	if (r)
+		return r;
+	if (!pipe->stop_pending && pipe->active_slot) {
+		dpu_ctl_route_dma(pipe, false);
+		if (pipe->split_peer)
+			dpu_ctl_route_dma(pipe->split_peer, false);
+		r = dpu_submit_frame(pipe, true);
+		if (r)
+			return r;
+		r = dpu_wait_for_frame(pipe);
+		if (r)
+			return r;
+	}
+	if (pipe->split_peer)
+		dpu_disable_pipe(pipe->split_peer, !pipe->single_intf_split);
+	dpu_disable_pipe(pipe, true);
+	part = pipe;
+	for (unsigned int i = 0; part; i++) {
+		unsigned int done = dpu_pipe_done_bit(part);
+		unsigned int vsync = dpu_pipe_vsync_bit(part);
+
+		if (done < 32)
+			mask |= BIT(done);
+		if (vsync < 32)
+			mask |= BIT(vsync);
+		part = !i && !pipe->single_intf_split ? pipe->split_peer : NULL;
+	}
+	flags = spinlock_lock_irqsave(&dpu->irq_lock);
+	dpu_write(dpu, DPU_TOP_INTR_EN, dpu_read(dpu, DPU_TOP_INTR_EN) & ~mask);
+	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	if (pipe->split_peer && pipe->single_intf_split)
+		dpu_setup_pingpong_split(pipe, false);
+	if (pipe->split_peer && !pipe->single_intf_split)
+		dpu_setup_split(pipe, false);
+	pipe->stop_pending = false;
+	pipe->staged_valid = false;
 	return 0;
 }
 
-const display_crtc_ops dpu_crtc_ops={
-	.mode_valid=dpu_crtc_mode_valid,
-	.atomic_enable=dpu_crtc_enable,
-	.atomic_disable=dpu_crtc_disable,
-	.atomic_flush=dpu_crtc_flush,
+static void dpu_crtc_disable(display_crtc *crtc)
+{
+	(void)dpu_crtc_disable_checked(crtc);
+}
+
+static int dpu_crtc_flush(display_crtc *crtc)
+{
+	qcom_dpu_pipe *pipe = crtc ? crtc->private : NULL;
+	int r;
+
+	if (!pipe || !pipe->bound || !pipe->mode_on)
+		return ENODEV;
+	if (pipe->stop_pending)
+		return EBUSY;
+	r = dpu_wait_for_frame(pipe);
+	if (r || !pipe->staged_valid)
+		return r;
+	if (!pipe->active_slot && !pipe->staged_slot) {
+		pipe->staged_valid = false;
+		return 0;
+	}
+	r = dpu_submit_frame(pipe, false);
+	if (!r)
+		dpu_log_commit_state(pipe);
+	return r;
+}
+
+const display_crtc_ops dpu_crtc_ops = {
+	.mode_valid = dpu_crtc_mode_valid,
+	.atomic_enable = dpu_crtc_enable,
+	.atomic_disable = dpu_crtc_disable,
+	.atomic_disable_checked = dpu_crtc_disable_checked,
+	.atomic_flush = dpu_crtc_flush,
 };
 
-bool dpu_irq_handler(unsigned irq,void*arg){
-	qcom_dpu*dpu=arg;
+bool dpu_irq_handler(unsigned int irq, void *arg)
+{
+	qcom_dpu *dpu = arg;
 	uint32_t status;
-	bool handled=false;
+	uintn_t flags;
+
 	(void)irq;
-	if(unlikely(!dpu))return false;
-	status=dpu_read(dpu,DPU_TOP_INTR_STATUS)&dpu_read(dpu,DPU_TOP_INTR_EN);
-	if(status)dpu_write(dpu,DPU_TOP_INTR_CLEAR,status);
-	for(unsigned i=0;i<dpu->variant->pipe_count;i++){
-		qcom_dpu_pipe*pipe=&dpu->pipes[i];
-		unsigned bit,done;
-		bool signal=false;
-		uintn_t flags;
-		if(!pipe->bound||!pipe->mode_on)continue;
-		done=dpu_pipe_done_bit(pipe);
-		if(done<32&&(status&BIT(done))){
-			flags=spinlock_lock_irqsave(&pipe->frame_lock);
-			if(pipe->frame_pending)pipe->frame_pending=false,signal=true;
-			spinlock_unlock_irqrestore(&pipe->frame_lock,flags);
-			if(signal)complete(&pipe->frame_done);
-			handled=true;
+	if (!dpu)
+		return false;
+	flags = spinlock_lock_irqsave(&dpu->irq_lock);
+	status = dpu_read(dpu, DPU_TOP_INTR_STATUS) & dpu_read(dpu, DPU_TOP_INTR_EN);
+	if (status)
+		dpu_write(dpu, DPU_TOP_INTR_CLEAR, status);
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		qcom_dpu_pipe *pipe = &dpu->pipes[i];
+		qcom_dpu_pipe *owner = pipe->split_owner ?: pipe;
+		unsigned int vsync, done;
+		bool frame;
+
+		if (!pipe->bound || !pipe->mode_on)
+			continue;
+		vsync = dpu_pipe_vsync_bit(pipe);
+		done = dpu_pipe_done_bit(pipe);
+		frame = pipe->video_mode ? vsync < 32 && (status & BIT(vsync))
+					 : done < 32 && (status & BIT(done));
+		if (frame) {
+			pipe->frame_events++;
+			if (owner->frame_pending)
+				complete(&owner->frame_done);
 		}
-		bit=dpu_pipe_vsync_bit(pipe);
-		if(bit<32&&(status&BIT(bit))){
-			display_crtc_handle_vblank(&pipe->crtc),handled=true;
-		}
+		if (vsync < 32 && (status & BIT(vsync)) && !pipe->split_owner)
+			display_crtc_handle_vblank(&pipe->crtc);
 	}
-	return handled||status!=0;
+	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	return status != 0;
 }

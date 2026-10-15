@@ -22,6 +22,7 @@
 #include<kernel/interaction/display/display.h>
 #include<kernel/soc/dma.h>
 #include<kernel/core/irq.h>
+#include<kernel/time/timer.h>
 #include"catalog-types.h"
 
 #define DPU_TOP_INTR_EN             0x010U
@@ -163,6 +164,12 @@
 #define DPU_MAX_WIDTH               8192U
 #define DPU_MAX_HEIGHT              8192U
 
+struct qcom_dpu_scanout {
+	void *cpu;
+	dma_addr_t dma;
+	size_t size;
+};
+
 typedef struct qcom_dpu_pipe{
 	struct qcom_dpu*dpu;
 	struct qcom_dpu_pipe*split_peer;
@@ -175,6 +182,15 @@ typedef struct qcom_dpu_pipe{
 	completion frame_done;
 	dma_addr_t active_dma;
 	size_t active_size;
+	struct qcom_dpu_scanout scanout[2];
+	unsigned int active_slot;
+	unsigned int staged_slot;
+	unsigned int pending_slot;
+	size_t staged_size;
+	size_t pending_size;
+	uint64_t frame_events;
+	uint64_t frame_start[2];
+	unsigned int frame_required;
 	display_dsc_config dsc;
 	unsigned intf_id;
 	qcom_dpu_intf_type intf_type;
@@ -186,6 +202,9 @@ typedef struct qcom_dpu_pipe{
 	bool dsc_hw_on;
 	bool single_intf_split;
 	bool frame_pending;
+	bool staged_valid;
+	bool scanout_cleanup_pending;
+	bool stop_pending;
 	bool commit_logged;
 	bool plane_registered;
 	bool crtc_registered;
@@ -211,6 +230,7 @@ struct qcom_dpu{
 	unsigned clock_count;
 	unsigned irq;
 	uint64_t vsync_rate;
+	spinlock irq_lock;
 	bool irq_registered;
 	bool clocks_on;
 };
@@ -238,5 +258,7 @@ extern void dpu_lm_v12_route(qcom_dpu_pipe*pipe,bool enable);
 extern uint32_t dpu_sspp_flush_bit(unsigned id);
 extern unsigned dpu_vsync_bit(unsigned intf);
 extern bool dpu_irq_handler(unsigned irq,void*arg);
+extern int dpu_scanout_stage(qcom_dpu_pipe *pipe, const display_layer_view *layer);
+extern int dpu_scanout_release(qcom_dpu_pipe *pipe);
 
 #endif
