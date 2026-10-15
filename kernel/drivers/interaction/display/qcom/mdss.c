@@ -118,6 +118,11 @@ display_pipeline*qcom_mdss_pipeline(qcom_mdss*mdss){
 	return mdss?&mdss->pipeline:NULL;
 }
 
+device *qcom_mdss_device(qcom_mdss *mdss)
+{
+	return mdss ? mdss->dev : NULL;
+}
+
 qcom_dpu*qcom_dpu_from_mdss(qcom_mdss*mdss){
 	return mdss?mdss->dpu:NULL;
 }

@@ -5,6 +5,23 @@
 #include"internal.h"
 #include"catalog/catalog.h"
 #include<stdlib.h>
+#include <kernel/soc/iommu.h>
+
+int dpu_configure_dma(qcom_dpu *dpu, device *mdss_dev)
+{
+	device *owner;
+	int r;
+
+	if (!dpu || !dpu->dev)
+		return EINVAL;
+	owner = dpu->dev;
+	if (!iommu_device_is_attached(owner) && iommu_device_is_attached(mdss_dev))
+		owner = mdss_dev;
+	r = dma_set_mask_and_coherent(owner, UINT32_MAX);
+	if (!r)
+		dpu->dma_dev = owner;
+	return r;
+}
 
 int qcom_dpu_bind_output(
 	qcom_dpu*dpu,device*dev,qcom_dpu_intf_type type,unsigned intf_id,display_encoder*encoder,display_plane**plane,display_crtc**crtc
@@ -517,7 +534,7 @@ static int dpu_start(
 	if(unlikely(!dpu||!dev||!mdss||!variant||length<variant->maximum_offset||irq>=IRQ_COUNT))return EINVAL;
 	dpu->dev=dev,dpu->mdss=mdss,dpu->variant=variant,dpu->base=(uint8_t*)base;
 	spinlock_init(&dpu->irq_lock);
-	r = dma_set_mask_and_coherent(dev, UINT32_MAX);
+	r = dpu_configure_dma(dpu, qcom_mdss_device(mdss));
 	if (r)
 		return r;
 	if(acquire_clocks&&(r=dpu_enable_clocks(dpu))!=0)goto fail;

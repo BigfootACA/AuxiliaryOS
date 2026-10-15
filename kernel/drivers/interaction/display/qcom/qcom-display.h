@@ -56,6 +56,7 @@ typedef enum qcom_dpu_intf_type{
 }qcom_dpu_intf_type;
 
 extern qcom_mdss*qcom_mdss_from_child(device*dev);
+extern device *qcom_mdss_device(qcom_mdss *mdss);
 extern display_pipeline*qcom_mdss_pipeline(qcom_mdss*mdss);
 extern int qcom_mdss_set_bus_vote(qcom_mdss*mdss,bool active);
 extern int qcom_mdss_register_dpu(qcom_mdss*mdss,qcom_dpu*dpu);

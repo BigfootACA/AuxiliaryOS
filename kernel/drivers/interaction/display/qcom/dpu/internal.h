@@ -240,6 +240,7 @@ typedef struct qcom_dpu_tearcheck{
 
 struct qcom_dpu{
 	device*dev;
+	device *dma_dev;
 	qcom_mdss*mdss;
 	const qcom_dpu_variant*variant;
 	uint8_t*base;
@@ -253,6 +254,13 @@ struct qcom_dpu{
 	bool irq_registered;
 	bool clocks_on;
 };
+
+static inline device *dpu_dma_device(qcom_dpu *dpu)
+{
+	return dpu->dma_dev ?: dpu->dev;
+}
+
+extern int dpu_configure_dma(qcom_dpu *dpu, device *mdss_dev);
 
 extern const char*const dpu_plane_names[QCOM_DPU_MAX_PIPES];
 extern const char*const dpu_crtc_names[QCOM_DPU_MAX_PIPES];
