@@ -32,6 +32,12 @@ struct stmmac_test {
 	stmmac_hw_ops hw;
 	stmmac_platform_data platform;
 	struct stmmac_desc_ops invalid_descs;
+	const struct stmmac_desc_ops *base_descs;
+	struct stmmac_desc_ops trace_descs;
+	uint32_t published, readback, decoded_before, decoded_after;
+	unsigned int published_index, decoded_index;
+	struct stmmac_rx_status decoded;
+	bool producer_active;
 	net_packet_handler handler;
 	uint8_t expected_rx[STMMAC_BUFFER_SIZE];
 	size_t expected_length;

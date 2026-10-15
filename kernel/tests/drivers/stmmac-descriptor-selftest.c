@@ -2,6 +2,22 @@
 #define TAG "stmmac-descriptor-test"
 #include "stmmac-resource-selftest.h"
 
+static struct stmmac_test *descriptor_active;
+
+static void descriptor_rx_status(const stmmac_desc *desc,
+				 struct stmmac_rx_status *status)
+{
+	struct stmmac_test *test = descriptor_active;
+	stmmac_priv *priv = test->mac_dev->data;
+	const uint32_t *word = test->mode == 14 ? &desc->des0 : &desc->des3;
+
+	test->decoded_index = desc - priv->rx_desc;
+	test->decoded_before = le32toh(__atomic_load_n(word, __ATOMIC_RELAXED));
+	test->base_descs->rx_status(desc, status);
+	test->decoded_after = le32toh(__atomic_load_n(word, __ATOMIC_RELAXED));
+	test->decoded = *status;
+}
+
 static void descriptor_rx_tail(stmmac_priv *priv, dma_addr_t tail)
 {
 	net_packet_handler *handler = priv->glue;
@@ -24,8 +40,14 @@ void stmmac_test_descriptor_configure(struct stmmac_test *test)
 		if (test->mode == 19)
 			test->hw.dma_64bit = false;
 	}
-	if (test->mode >= 14 && test->mode <= 16)
+	if (test->mode >= 14 && test->mode <= 16) {
 		test->hw.kick_rx = descriptor_rx_tail;
+		test->base_descs = test->hw.descs;
+		test->trace_descs = *test->base_descs;
+		test->trace_descs.rx_status = descriptor_rx_status;
+		test->hw.descs = &test->trace_descs;
+		descriptor_active = test;
+	}
 }
 
 int stmmac_test_descriptor_invalid(struct stmmac_test *test,
@@ -110,6 +132,9 @@ static bool descriptor_rx(struct stmmac_test *test, unsigned int raw_length,
 		value |= BIT(15);
 	if (context)
 		value |= BIT(30);
+	test->published = value;
+	test->published_index = index;
+	test->producer_active = priv->rx_active;
 	test->expected_length = raw_length == 1518 ? 1514 : 60;
 	for (unsigned int i = 0; i < sizeof(test->expected_rx); i++)
 		test->expected_rx[i] = i ^ 0x6d;
@@ -118,6 +143,9 @@ static bool descriptor_rx(struct stmmac_test *test, unsigned int raw_length,
 	       ETH_ALEN);
 	test->expected_rx[12] = 0x88;
 	test->expected_rx[13] = 0xb5;
+	uint32_t sequence = htobe32(kicks + 1);
+
+	memcpy(test->expected_rx + ETH_HLEN, &sequence, sizeof(sequence));
 	memcpy(priv->rx_buf[index].cpu, test->expected_rx,
 	       test->expected_length + ETH_FCS_LEN);
 	if (!legacy) {
@@ -128,6 +156,8 @@ static bool descriptor_rx(struct stmmac_test *test, unsigned int raw_length,
 	__atomic_thread_fence(__ATOMIC_RELEASE);
 	__atomic_store_n(legacy ? &desc->des0 : &desc->des3, htole32(value),
 			 __ATOMIC_RELEASE);
+	test->readback = le32toh(__atomic_load_n(
+		legacy ? &desc->des0 : &desc->des3, __ATOMIC_RELAXED));
 	spinlock_unlock_irqrestore(&priv->state_lock, flags);
 	test->pending = STMMAC_IRQ_RX;
 	if (!irq_dispatch_domain(test->interrupts, 0, 0))
@@ -180,10 +210,34 @@ static bool descriptor_rx(struct stmmac_test *test, unsigned int raw_length,
 		      priv->netdev->stats.rx_dropped ==
 			      drops + (!delivered && !context);
 	spinlock_unlock_irqrestore(&priv->netdev->lock, stats);
-	return rearmed && address_ok && counters_ok &&
-	       !__atomic_load_n(&test->rx_bad, __ATOMIC_ACQUIRE) &&
-	       __atomic_load_n(&test->received, __ATOMIC_ACQUIRE) ==
-		       received + delivered;
+	flags = spinlock_lock_irqsave(&priv->state_lock);
+	uint32_t before = test->decoded_before, after = test->decoded_after;
+	struct stmmac_rx_status decoded = test->decoded;
+	unsigned int cur = priv->rx_cur;
+	bool coherent_status =
+		test->published == test->readback && !test->producer_active &&
+		test->decoded_index == index && before == test->published &&
+		after == test->published;
+	spinlock_unlock_irqrestore(&priv->state_lock, flags);
+	bool success = rearmed && address_ok && counters_ok &&
+		       coherent_status &&
+		       !__atomic_load_n(&test->rx_bad, __ATOMIC_ACQUIRE) &&
+		       __atomic_load_n(&test->received, __ATOMIC_ACQUIRE) ==
+			       received + delivered;
+	if (!success) {
+		log_error(
+			"RX trace mode%u index%u cur%u active%u rearmed%u addr%u stats%u status%u",
+			test->mode, index, cur, test->producer_active, rearmed,
+			address_ok, counters_ok, coherent_status);
+		log_error(
+			"RX WB sent %#x read %#x decoded %#x/%#x length %u flags %#x received %u/%u bad%u",
+			test->published, test->readback, before, after,
+			(unsigned int)decoded.length, decoded.flags,
+			__atomic_load_n(&test->received, __ATOMIC_ACQUIRE),
+			received + delivered,
+			__atomic_load_n(&test->rx_bad, __ATOMIC_ACQUIRE));
+	}
+	return success;
 }
 
 static bool descriptor_tx(struct stmmac_test *test)
@@ -282,7 +336,8 @@ int stmmac_test_descriptors(struct stmmac_test *test)
 	};
 	priv->glue = &test->handler;
 	mac_require(
-		priv->descs == expected &&
+		priv->descs == &test->trace_descs &&
+			test->base_descs == expected &&
 			!net_packet_handler_register(&test->handler),
 		"explicit descriptor format drives a native packet consumer");
 	mac_require(
@@ -305,7 +360,7 @@ int stmmac_test_descriptors(struct stmmac_test *test)
 	mac_require(
 		bounded,
 		"allocation and descriptor capacities bound RX and TX independently of MTU");
-	for (unsigned int i = 0; i < STMMAC_RX_RING_SIZE + 1; i++)
+	for (unsigned int i = 0; i < 4 * STMMAC_RX_RING_SIZE + 1; i++)
 		mac_require(
 			descriptor_rx(test, 64, true, true, false, false, true),
 			"native RX worker receives bytes and rearms encoded descriptors across wrap");
