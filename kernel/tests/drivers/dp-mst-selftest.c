@@ -461,7 +461,7 @@ static void clock_phase_tests(void)
 	if (!fixture)
 		return;
 	dp = &fixture->dp;
-	fixture->dev.id = "dp-phase-fixture";
+	strlcpy(fixture->dev.id, "dp-phase-fixture", sizeof(fixture->dev.id));
 	dp->dev = &fixture->dev;
 	dp->link_regs = (qcom_dp_region) {
 		.base = (uint8_t *)fixture->link, .length = sizeof(fixture->link),
