@@ -226,6 +226,7 @@ static void dp_mainlink_enable(qcom_dp*dp){
 
 void qcom_dp_mainlink_disable(qcom_dp*dp){
 	qcom_dp_link_write(dp,REG_DP_MAINLINK_CTRL,qcom_dp_link_read(dp,REG_DP_MAINLINK_CTRL)&~DP_MAINLINK_ENABLE);
+	qcom_dp_mst_stream_config(dp, false);
 }
 
 static int dp_sink_link_config(qcom_dp*dp){
@@ -267,6 +268,7 @@ void qcom_dp_source_link_config(qcom_dp*dp){
 	if(dp->variant->wide_bus)intf|=DP_INTF_CONFIG_DATABUS_WIDEN;
 	else intf&=~DP_INTF_CONFIG_DATABUS_WIDEN;
 	qcom_dp_region_write(&dp->p0,MMSS_DP_INTF_CONFIG,intf);
+	qcom_dp_mst_stream_config(dp, true);
 }
 
 int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){

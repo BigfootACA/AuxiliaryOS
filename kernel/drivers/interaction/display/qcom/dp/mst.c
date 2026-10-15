@@ -137,6 +137,32 @@ int qcom_dp_mst_source(qcom_dp *dp, const display_timing *mode)
 	return 0;
 }
 
+void qcom_dp_mst_stream_config(qcom_dp *dp, bool enabled)
+{
+	uint32_t timing;
+
+	if (enabled) {
+		if (!dp->mst_only || dp->mst_stream_configured)
+			return;
+		timing = qcom_dp_region_read(&dp->p0, MMSS_DP_TIMING_ENGINE_EN);
+		dp->mst_timing_previous = timing & DP_TIMING_ENGINE_MST;
+		dp->mst_fifo_previous = qcom_dp_region_read(&dp->p0,
+							    MMSS_DP_ASYNC_FIFO_CONFIG);
+		qcom_dp_region_write(&dp->p0, MMSS_DP_ASYNC_FIFO_CONFIG, 1);
+		qcom_dp_region_write(&dp->p0, MMSS_DP_TIMING_ENGINE_EN,
+				     timing | DP_TIMING_ENGINE_MST);
+		dp->mst_stream_configured = true;
+	} else if (dp->mst_stream_configured) {
+		timing = qcom_dp_region_read(&dp->p0, MMSS_DP_TIMING_ENGINE_EN);
+		qcom_dp_region_write(&dp->p0, MMSS_DP_TIMING_ENGINE_EN,
+				     (timing & ~DP_TIMING_ENGINE_MST) | dp->mst_timing_previous);
+		qcom_dp_region_write(&dp->p0, MMSS_DP_ASYNC_FIFO_CONFIG,
+				     dp->mst_fifo_previous);
+		dp->mst_stream_configured = false;
+	}
+	mem_barrier();
+}
+
 static int mst_source_act(qcom_dp *dp)
 {
 	unsigned int retry;

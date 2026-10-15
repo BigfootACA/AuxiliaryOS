@@ -297,6 +297,8 @@ static void source_checks(void)
 	};
 	qcom_dp *dp = zalloc(sizeof(*dp));
 	uint32_t *registers = zalloc(0x600);
+	uint32_t p0[DP_P0_MIN_SIZE / 4] = { 0 };
+	const qcom_dp_variant variant = { .wide_bus = true };
 	uint32_t low, high, governor;
 	display_timing mode = { .clock_khz = 148500 };
 
@@ -313,6 +315,7 @@ static void source_checks(void)
 	      "reject source allocations beyond the 63 payload slots");
 	check(dp && registers, "allocate isolated source stream registers");
 	if (dp && registers) {
+		dp->variant = &variant;
 		spinlock_init(&dp->event_lock);
 		dp->virtual_hpd = true;
 		dp->physical_lanes = 4;
@@ -341,6 +344,26 @@ static void source_checks(void)
 		dp->link_regs = (qcom_dp_region) {
 			.base = (uint8_t *)registers, .length = 0x600,
 		};
+		dp->p0 = (qcom_dp_region) {
+			.base = (uint8_t *)p0, .length = sizeof(p0),
+		};
+		p0[MMSS_DP_TIMING_ENGINE_EN / 4] = BIT(0);
+		p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] = 0xa5;
+		qcom_dp_source_link_config(dp);
+		qcom_dp_source_link_config(dp);
+		check(p0[MMSS_DP_TIMING_ENGINE_EN / 4] == (BIT(0) | DP_TIMING_ENGINE_MST) &&
+		      p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] == 1 && dp->mst_stream_configured,
+		      "enable the selected MST stream timing and asynchronous FIFO");
+		qcom_dp_mainlink_disable(dp);
+		check(p0[MMSS_DP_TIMING_ENGINE_EN / 4] == BIT(0) &&
+		      p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] == 0xa5 && !dp->mst_stream_configured,
+		      "restore prior stream registers after stop or training rollback");
+		dp->mst_only = false;
+		qcom_dp_source_link_config(dp);
+		check(p0[MMSS_DP_TIMING_ENGINE_EN / 4] == BIT(0) &&
+		      p0[MMSS_DP_ASYNC_FIFO_CONFIG / 4] == 0xa5 && !dp->mst_stream_configured,
+		      "leave SST timing and asynchronous FIFO registers unchanged");
+		dp->mst_only = true;
 		check(!qcom_dp_mst_source(dp, &mode) && dp->mst_source_programmed &&
 		      registers[REG_DP_MST_SLOTS_LOW / 4] == 0x3fff &&
 		      !registers[REG_DP_MST_SLOTS_HIGH / 4] &&

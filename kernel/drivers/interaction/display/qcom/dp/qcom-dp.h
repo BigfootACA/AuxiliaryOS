@@ -156,8 +156,10 @@
 #define REG_DP_TU                             0x04cU
 
 #define MMSS_DP_TIMING_ENGINE_EN              0x010U
+#define DP_TIMING_ENGINE_MST                   BIT(8)
 #define MMSS_DP_INTF_CONFIG                   0x014U
 #define DP_INTF_CONFIG_DATABUS_WIDEN          BIT(4)
+#define MMSS_DP_ASYNC_FIFO_CONFIG              0x088U
 
 #define DP_DPCD_LINK_BW_SET                   0x100U
 #define DP_DPCD_LANE_COUNT_SET                0x101U
@@ -259,6 +261,9 @@ typedef struct qcom_dp{
 	bool mst_only;
 	bool mst_port_powered;
 	bool mst_source_programmed;
+	bool mst_stream_configured;
+	uint32_t mst_fifo_previous;
+	uint32_t mst_timing_previous;
 	uint8_t mst_port;
 	display_dp_event_subscription *events;
 	display_dp_event_snapshot event_state;
@@ -306,6 +311,7 @@ extern void qcom_dp_hardware_init(qcom_dp*dp);
 extern int qcom_dp_mst_probe(qcom_dp *dp);
 extern int qcom_dp_mst_prepare(qcom_dp *dp, const display_timing *mode);
 extern int qcom_dp_mst_source(qcom_dp *dp, const display_timing *mode);
+extern void qcom_dp_mst_stream_config(qcom_dp *dp, bool enabled);
 extern int qcom_dp_mst_activate(qcom_dp *dp);
 extern int qcom_dp_mst_release_payload(qcom_dp *dp);
 extern int qcom_dp_mst_shutdown(qcom_dp *dp);
