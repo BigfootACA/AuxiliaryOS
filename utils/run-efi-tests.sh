@@ -89,6 +89,7 @@ summary_pattern+='|EFI IFR storage self test done:'
 summary_pattern+='|EFI firmware volume self test done:'
 summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
+summary_pattern+='|EFI identity table self test done:'
 summary_pattern+='|ARM64 upper mapping self test done:'
 summary_pattern+='|xHCI address context self test done:'
 summary_pattern+='|ARM64 memory instruction self test done:'
@@ -99,6 +100,7 @@ summary_pattern+='|pinned range self test done:'
 summary_pattern+='|pinned cache self test done:'
 summary_pattern+='|virt memory self test done:|Virtual GIC self test done:|ARM64 Stage-2 self test done:'
 summary_pattern+='|EL2 private space self test done:'
+summary_pattern+='|virt identity memory self test done:'
 summary_pattern+='|EFI arena self test done:'
 summary_pattern+='|EFI address metadata self test done:'
 summary_pattern+='|EFI conventional memory self test done:'
@@ -494,6 +496,7 @@ run_case(){
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 CPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI identity table self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI ARM64 native self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI cached privilege instructions retained before TLBI and replaced after TLBI' "$log"
@@ -570,11 +573,13 @@ selectors+=',efi-ifr-storage'
 selectors+=',efi-firmware'
 selectors+=',efi-cache'
 selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
+selectors+=',efi-identity'
 selectors+=',efi-alias'
 selectors+=',arm64-thread-cpu,efi-arm64-exceptions'
 selectors+=',arm64-virtual-pmu,efi-arm64-pmu'
 selectors+=',pinned-range,pinned-cache'
 selectors+=',virt-memory,virt-stage2,virt-vgic'
+selectors+=',virt-identity'
 selectors+=',virt-hyp-space'
 selectors+=',efi-arena,efi-address-metadata,efi-conventional'
 selectors+=',fat-read-cache'
@@ -760,6 +765,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI ARM64 CPU self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI identity table self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI ARM64 native self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI native alias self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI logical EL1 MMU and ownership probe passed' "$LOGDIR/uefi.log"

@@ -18,6 +18,7 @@ struct virt_identity_memory{
 	virt_vm*vm;
 	mm_notifier notifier;
 	mutex control;
+	virt_memory_view*snapshot;
 	uint64_t epoch;
 	bool dead;
 };
@@ -71,6 +72,7 @@ void virt_identity_memory_destroy(virt_identity_memory*source){
 		if(result)task_yield();
 	}while(result==EINTR);
 	mm_notifier_unregister(&source->notifier);
+	virt_memory_view_unref(source->snapshot);
 	virt_vm_unref(source->vm);
 	free(source);
 }
@@ -109,6 +111,19 @@ static int replace(virt_memory_view**view,unsigned id,const virt_memory_slot*slo
 	virt_memory_view_unref(*view);
 	*view=next;
 	return 0;
+}
+
+static mm_user_pages*reuse_pages(virt_identity_memory*source,virt_memory_view*old,const identity_range*range){
+	/* Only our last committed view proves pin origin. An external publisher
+	 * with matching addresses must not substitute frames from a different MM. */
+	if(old!=source->snapshot)return NULL;
+	for(unsigned id=0;id<virt_memory_view_slot_count(old);id++){
+		virt_memory_slot slot;
+		if(virt_memory_view_slot(old,id,&slot))continue;
+		if(slot.address!=range->start||slot.size!=range->size||slot.access!=range->access||slot.offset)continue;
+		if(slot.user_pages&&mm_user_pages_valid(slot.user_pages))return mm_user_pages_ref(slot.user_pages);
+	}
+	return NULL;
 }
 
 int virt_identity_memory_refresh(virt_identity_memory*source){
@@ -152,7 +167,8 @@ int virt_identity_memory_refresh(virt_identity_memory*source){
 		identity_range*range=&ranges[id];
 		unsigned access=MM_PIN_READ;
 		if(range->access&VIRT_MEMORY_WRITE)access|=MM_PIN_WRITE;
-		mm_user_pages*pages=mm_user_pages_pin(source->notifier.mm,range->start,range->size,access);
+		mm_user_pages*pages=reuse_pages(source,old,range);
+		if(!pages)pages=mm_user_pages_pin(source->notifier.mm,range->start,range->size,access);
 		if(!pages){
 			result=errno?:ENOMEM;
 			goto done;
@@ -167,6 +183,11 @@ int virt_identity_memory_refresh(virt_identity_memory*source){
 		goto done;
 	}
 	result=virt_vm_replace_memory(source->vm,old,next);
+	if(!result){
+		virt_memory_view*previous=source->snapshot;
+		source->snapshot=virt_memory_view_ref(next);
+		virt_memory_view_unref(previous);
+	}
 done:
 	virt_memory_view_unref(next);
 	virt_memory_view_unref(old);
