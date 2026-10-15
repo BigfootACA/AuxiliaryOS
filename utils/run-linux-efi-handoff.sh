@@ -69,9 +69,9 @@ cp "$BUILD_DIR/kernel.elf" "$LOGDIR/kernel.elf"
 diagnostics=(--execution "$EFI_EXECUTION" --timeout "${HANDOFF_TIMEOUT:-$default_timeout}"
 	--diagnostics "$LOGDIR" --kernel-elf "$LOGDIR/kernel.elf")
 if [ "$DEVICE_TOPOLOGY" = minimal ];then diagnostics+=(--minimal);fi
-if [ "$virtualization" = on ];then
-	diagnostics+=(--target-level 2 --gdb-socket "$LOGDIR/gdb.sock")
-fi
+target_level=1
+if [ "$virtualization" = on ];then target_level=2;fi
+diagnostics+=(--target-level "$target_level" --gdb-socket "$LOGDIR/gdb.sock")
 boot_commandline='loglevel=6'
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
 	boot_commandline+=' efi_trace'
@@ -122,7 +122,7 @@ if [ "$HANDOFF_MODE" = acpi ];then
 	dtb="$esp/dtb.dtb"
 fi
 if [ "${QEMU_WAIT_GDB:-0}" = 1 ];then machine+=(-S);fi
-if [ "$virtualization" = on ];then machine+=(-S);fi
+machine+=(-S)
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$dtb" "$dtb" 2>"$LOGDIR/dtc.log"
 if [ "$HANDOFF_MODE" != acpi ];then boot+=(-dtb "$dtb");fi

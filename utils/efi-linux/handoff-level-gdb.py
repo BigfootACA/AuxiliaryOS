@@ -56,7 +56,7 @@ class Preparation(gdb.Breakpoint):
         self.level = level
         self.continuation = None
         # Stop at the actual AAPCS64 entry, before x0 can be reused by a prologue.
-        super().__init__('*kexec_arm64_enter', internal=True)
+        super().__init__('*kexec_arm64_enter', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
 
     def stop(self):
         self.enabled = False
