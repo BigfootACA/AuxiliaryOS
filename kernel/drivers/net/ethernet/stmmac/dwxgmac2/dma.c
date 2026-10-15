@@ -68,7 +68,7 @@ int dwxgmac_dma_init(stmmac_priv *priv)
 	if (width == 3)
 		return ENODEV;
 	mask = (UINT64_C(1) << (width == 0 ? 32 : width == 1 ? 40 : 48)) - 1;
-	if (!pbl || pbl > 32 || requests > 3)
+	if (!pbl || pbl > 32 || (pbl & (pbl - 1)) || requests > 3)
 		return EINVAL;
 	r = dwxgmac_fifo(config ? config->tx_fifo_size : 0,
 			 (feature >> 6) & 31U, &tx_fifo);

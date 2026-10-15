@@ -171,7 +171,7 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 		*xgmac_register(test, XGMAC_DMA_MODE) = 0;
 		require(!ops->quiesce(priv), "simulated reset completion permits idle stop");
 	} else if (mode == 4) {
-		for (unsigned int i = 0; i < 12; i++) {
+		for (unsigned int i = 0; i < 13; i++) {
 			xgmac_seed(test);
 			if (i == 0)
 				test->config.pbl = 0;
@@ -197,6 +197,8 @@ static int xgmac_run(unsigned int mode, unsigned int *checks)
 				priv->rx_desc_hw = UINT64_MAX;
 			if (i == 11)
 				*xgmac_register(test, XGMAC_HW_FEATURE1) = UINT32_MAX;
+			if (i == 12)
+				test->config.pbl = 3;
 			*xgmac_register(test, XGMAC_DMA_INT_ENABLE) = 0x11223344;
 			require(ops->init(priv) != 0 &&
 				*xgmac_register(test, XGMAC_DMA_INT_ENABLE) == 0x11223344 &&
