@@ -38,7 +38,7 @@ void schedule(void){
 				uint64_t used=runtime>hog_runtime?runtime-hog_runtime:0;
 				if(used>=elapsed-elapsed/4U&&hog_logs<24U){
 					hog_logs++;
-					log_warn(
+					log_verbose(
 						"sched-hog: pid=%d tgid=%d %s",
 						(int)prev->pid,(int)prev->tgid,prev->name?prev->name:"?"
 					);
