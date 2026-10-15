@@ -24,6 +24,10 @@ $(O)/utils/efi-fixtures/el1-vector-fault.c.o: $(TOPDIR)/utils/efi-fixtures/el1-b
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_EL1_BRIDGE_KIND=BRIDGE_VECTOR_FAULT -c $< -o $@
 
+$(O)/utils/efi-fixtures/el1-large-memory.c.o: $(TOPDIR)/utils/efi-fixtures/el1-large-memory.c $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/watchdog-probe.c.o: $(TOPDIR)/utils/efi-fixtures/watchdog-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@

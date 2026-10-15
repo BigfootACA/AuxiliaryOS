@@ -12,10 +12,21 @@ esac
 QEMU="${QEMU:-$BUILD_DIR/qemu-at-build/qemu-system-aarch64}"
 KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
 KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
+EFI_EL1_SUITE="${EFI_EL1_SUITE:-core}"
+case "$EFI_EL1_SUITE" in
+	core)selector=efi-el1;summary='EFI EL1 self test done:';memory=256M;default_timeout=180;;
+	large)selector=efi-el1-large;summary='EFI EL1 large memory self test done:';memory=4G;default_timeout=600;;
+	*)echo 'EFI_EL1_SUITE must be core or large' >&2;exit 2;;
+esac
+EFI_EL1_TIMEOUT="${EFI_EL1_TIMEOUT:-$default_timeout}"
+case "$EFI_EL1_TIMEOUT" in
+	''|*[!0-9]*)echo 'EFI_EL1_TIMEOUT must be a positive integer' >&2;exit 2;;
+esac
+if [ "$EFI_EL1_TIMEOUT" -le 0 ];then echo 'EFI_EL1_TIMEOUT must be a positive integer' >&2;exit 2;fi
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-el1.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 printf 'EFI EL1 logs: %s\n' "$LOGDIR"
-fixtures=(el1-bridge el1-spin el1-readonly-fault el1-foreign-fault el1-vector-fault probe runtime callback)
+fixtures=(el1-bridge el1-spin el1-readonly-fault el1-foreign-fault el1-vector-fault el1-large-memory probe runtime callback)
 if [ "${PREBUILT:-0}" != 1 ];then
 	mkdir -p "$BUILD_DIR/compiler-tmp"
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:8])))')"
@@ -37,15 +48,15 @@ chmod 755 "$LOGDIR/root/efi/HelloWorld.efi"
 run_case(){
 	local name="$1" cpu="$2" cpus="$3"
 	local serial="$LOGDIR/$name.log" pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp" debugger="$LOGDIR/$name.gdb"
-	local machine=(-machine virt,virtualization=on,gic-version=3,its=off -accel tcg -cpu "$cpu" -smp "$cpus" -m 256M
+	local machine=(-machine virt,virtualization=on,gic-version=3,its=off -accel tcg -cpu "$cpu" -smp "$cpus" -m "$memory"
 		-display none -monitor none -nic none -no-reboot -no-shutdown)
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/$name.dtb" >"$LOGDIR/$name-dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$LOGDIR/$name.dtb" "$LOGDIR/$name.dtb" 2>"$LOGDIR/$name-dtc.log"
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$LOGDIR/$name.dtb" -kernel "$KERNEL_IMAGE" -initrd "$LOGDIR/initramfs.cpio" \
-		-append 'loglevel=6 driver_selftest=efi-el1 kernel_only_test' -serial "file:$serial" -pidfile "$pidfile" \
+		-append "loglevel=6 driver_selftest=$selector kernel_only_test" -serial "file:$serial" -pidfile "$pidfile" \
 		-qmp "unix:$qmp,server=on,wait=off" -gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
-	local child=$! deadline=$((SECONDS+180))
+	local child=$! deadline=$((SECONDS+EFI_EL1_TIMEOUT))
 	qemu_test_register_child "$child"
 	while kill -0 "$child" 2>/dev/null;do
 		if [ -f "$serial" ];then
@@ -55,7 +66,7 @@ run_case(){
 		if [ "$SECONDS" -ge "$deadline" ];then break;fi
 		sleep 0.1
 	done
-	if ! grep -aEq 'EFI EL1 self test done: [1-9][0-9]* passed, 0 failed' "$serial";then
+	if ! grep -aEq "$summary [1-9][0-9]* passed, 0 failed" "$serial";then
 		timeout -s KILL 10s gdb -batch -nx -q "$KERNEL_ELF" -ex 'set pagination off' \
 			-ex "target remote $debugger" -ex 'info threads' -ex 'thread apply all bt' \
 			-ex 'p/x last_crash' -ex detach >"$LOGDIR/$name-failure.gdb.log" 2>&1 || true
@@ -64,14 +75,51 @@ run_case(){
 	fi
 	python3 utils/qemu-test-cleanup.py --guest "$pidfile" "$qmp"
 	wait "$child"
-	grep -aq 'EFI_EL1_BRIDGE_PASS' "$serial"
-	grep -aq 'EFI_EL1_SPIN_READY' "$serial"
+	if [ "$EFI_EL1_SUITE" = core ];then
+		grep -aq 'EFI_EL1_BRIDGE_PASS' "$serial"
+		grep -aq 'EFI_EL1_SPIN_READY' "$serial"
+	else grep -aq 'EFI_EL1_LARGE_MEMORY_PASS' "$serial";fi
 	grep -aq 'kernel-only tests finished, powering off' "$serial"
 	if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$serial";then return 1;fi
-	printf 'PASS: actual EFI EL1 services, callbacks and isolation (%s, %s CPUs)\n' "$cpu" "$cpus"
-	grep -aE 'EFI EL1 self test done:' "$serial"
+	printf 'PASS: actual EFI EL1 %s suite (%s, %s CPUs)\n' "$EFI_EL1_SUITE" "$cpu" "$cpus"
+	grep -aE "$summary" "$serial"
 }
 
+run_skip_case(){
+	local name="$1" initrd="$2" serial="$LOGDIR/$1.log" pidfile="$LOGDIR/$1.pid" qmp="$LOGDIR/$1.qmp"
+	local machine=(-machine virt,virtualization=off,gic-version=3,its=off -accel tcg -cpu cortex-a53 -smp 1 -m 256M
+		-display none -monitor none -nic none -no-reboot -no-shutdown)
+	"$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/$name.dtb" >"$LOGDIR/$name-dtb.log" 2>&1
+	dtc -I dtb -O dtb -o "$LOGDIR/$name.dtb" "$LOGDIR/$name.dtb" 2>"$LOGDIR/$name-dtc.log"
+	qemu_test_register_guest "$pidfile" "$qmp"
+	"$QEMU" "${machine[@]}" -dtb "$LOGDIR/$name.dtb" -kernel "$KERNEL_IMAGE" -initrd "$initrd" \
+		-append 'loglevel=6 driver_selftest=efi-el1-large kernel_only_test' -serial "file:$serial" -pidfile "$pidfile" \
+		-qmp "unix:$qmp,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
+	local child=$! deadline=$((SECONDS+60))
+	qemu_test_register_child "$child"
+	while kill -0 "$child" 2>/dev/null;do
+		if grep -aEq 'FAIL:|PANIC|kernel-only tests finished, powering off' "$serial" 2>/dev/null;then break;fi
+		if [ "$SECONDS" -ge "$deadline" ];then break;fi
+		sleep .1
+	done
+	if ! grep -aq 'actual large EFI EL1 memory activation skipped:' "$serial";then
+		tail -n 40 "$serial"
+		return 1
+	fi
+	grep -aq 'kernel-only tests finished, powering off' "$serial"
+	if grep -aEq 'FAIL:|PANIC|Unexpected kernel behavior' "$serial";then return 1;fi
+	python3 utils/qemu-test-cleanup.py --guest "$pidfile" "$qmp"
+	wait "$child"
+	printf 'PASS: large EL1 selector skips %s without a false failure\n' "$name"
+}
+
+if [ "$EFI_EL1_SUITE" = large ];then
+	run_case armv9-large cortex-a710 4
+	(cd "$LOGDIR/root" && find . ! -path './efi/el1-large-memory.efi' -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/missing.cpio")
+	run_skip_case missing-fixture "$LOGDIR/missing.cpio"
+	run_skip_case unavailable-el2 "$LOGDIR/initramfs.cpio"
+	exit
+fi
 run_case armv8-smp1 cortex-a53 1
 run_case armv8-smp4 cortex-a53 4
 run_case armv9-smp4 cortex-a710 4
