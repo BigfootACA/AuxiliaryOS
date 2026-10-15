@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"linux-private.h"
+#include<kernel/core/kexec-arm64.h>
 
 typedef struct user_source{
 	mm_struct*mm;
@@ -47,6 +48,7 @@ int kexec_linux_build_segments(mm_struct*mm,uintn_t entry,size_t count,uintn_t s
 	kexec_linux_image*image=zalloc(sizeof(*image));
 	if(!image)return ENOMEM;
 	kexec_target target={.kind=KEXEC_ENTRY_ARM64_RAW,.level=KEXEC_LEVEL_EL1,.pc=entry};
+	if((error=kexec_arm64_preferred_level(&target.level)))goto fail;
 	image->plan=kexec_plan_create(&target);
 	if(!image->plan){
 		error=errno?:ENOMEM;

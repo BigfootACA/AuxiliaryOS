@@ -4,6 +4,7 @@
 #include<kernel/core/sections.h>
 #include<libfdt.h>
 #include<boot-fdt/boot-fdt.h>
+#include<kernel/core/kexec-arm64.h>
 
 int kexec_linux_build_file(
 	mm_struct*mm,int kernel_fd,int initrd_fd,size_t commandline_length,uintn_t commandline_address,uintn_t flags,kexec_linux_image**out
@@ -75,6 +76,7 @@ int kexec_linux_build_file(
 	size_t image_size;
 	error=kexec_arm64_image_target(&header,kernel_length,layout.kernel,layout.dtb,&target,&image_size);
 	if(error)goto done;
+	if((error=kexec_arm64_preferred_level(&target.level)))goto done;
 	image=zalloc(sizeof(*image));
 	if(!image){
 		error=ENOMEM;

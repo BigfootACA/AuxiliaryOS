@@ -78,7 +78,7 @@ static void commit(kexec_plan*plan,void*context){
 
 const kexec_backend_ops kexec_linux_backend={
 	.name="linux-arm64-native",
-	.capabilities=KEXEC_BACKEND_ARM64_IMAGE|KEXEC_BACKEND_ARM64_RAW|KEXEC_BACKEND_EL1|KEXEC_BACKEND_STOP_CPUS|
+	.capabilities=KEXEC_BACKEND_ARM64_IMAGE|KEXEC_BACKEND_ARM64_RAW|KEXEC_BACKEND_EL1|KEXEC_BACKEND_EL2|KEXEC_BACKEND_STOP_CPUS|
 		KEXEC_BACKEND_STOP_DMA|KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
 	.prepare=prepare,
 	.quiesce=quiesce,
