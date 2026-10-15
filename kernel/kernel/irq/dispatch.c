@@ -74,6 +74,10 @@ void irq_enable(unsigned irq){
 	if(unlikely(!irq_number_valid(irq)||!irq_is_ready()||!(data=irq_get_data(irq))||data->allocating))return;
 	if (!irq_domain_admits(data->domain))
 		return;
+	if (data->chip && data->chip->set_enabled_checked) {
+		(void)irq_set_enabled_checked(irq, true);
+		return;
+	}
 	irqs[irq].enabled=true;
 	if(data->chip&&data->chip->enable)data->chip->enable(data);
 }
@@ -81,6 +85,11 @@ void irq_enable(unsigned irq){
 void irq_disable(unsigned irq){
 	irq_data*data;
 	if(unlikely(!irq_number_valid(irq)))return;
+	data = irq_get_data(irq);
+	if (data && data->chip && data->chip->set_enabled_checked) {
+		(void)irq_set_enabled_checked(irq, false);
+		return;
+	}
 	irqs[irq].enabled=false;
 	if((data=irq_get_data(irq))&&data->chip&&data->chip->disable)
 		data->chip->disable(data);
@@ -106,6 +115,25 @@ int irq_set_irqchip_state(unsigned irq,irqchip_irq_state which,bool state){
 	int result=data->chip->set_state(data,which,state);
 	irq_restore(flags);
 	return result;
+}
+
+int irq_set_enabled_checked(unsigned int irq, bool enabled)
+{
+	irq_data *data;
+	int r;
+
+	if (!irq_number_valid(irq) || !irq_is_ready())
+		return EINVAL;
+	data = irq_get_data(irq);
+	if (!data || (enabled && (data->allocating || !irq_domain_admits(data->domain))))
+		return ENXIO;
+	if (!data->chip || !data->chip->set_enabled_checked)
+		return ENOTSUP;
+	irqs[irq].enabled = enabled;
+	r = data->chip->set_enabled_checked(data, enabled);
+	if (r && enabled)
+		irqs[irq].enabled = false;
+	return r < 0 ? -r : r;
 }
 
 int irq_set_type(unsigned irq,irq_type type){

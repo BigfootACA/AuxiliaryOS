@@ -35,19 +35,23 @@ static int tc956x_msigen_wait(struct tc956x_msigen *msigen, unsigned int polls)
 	return ETIMEDOUT;
 }
 
-static void tc956x_msigen_mask(irq_data *data, bool enable)
+static int tc956x_msigen_mask(irq_data *data, bool enable)
 {
 	struct tc956x_msigen *msigen = data->chip_data;
 	uint32_t value;
 	uintn_t flags;
+	int r = 0;
 
 	if (data->hwirq >= TC956X_IRQ_COUNT || !(MSI_SOURCES & BIT(data->hwirq)))
-		return;
+		return EINVAL;
 	flags = spinlock_lock_irqsave(&msigen->lock);
-	if (enable && (msigen->closing || msigen->error))
+	if (enable && (msigen->closing || msigen->error)) {
+		r = msigen->error ? msigen->error : EBUSY;
 		goto out;
+	}
 	if (tc956x_msigen_wait(msigen, MSI_IRQ_POLLS)) {
 		__atomic_store_n(&msigen->error, ETIMEDOUT, __ATOMIC_RELEASE);
+		r = ETIMEDOUT;
 		goto out;
 	}
 	value = mmio_read32(msigen->base + MSI_OUT_EN);
@@ -56,20 +60,27 @@ static void tc956x_msigen_mask(irq_data *data, bool enable)
 	else
 		value &= ~BIT(data->hwirq);
 	mmio_write32(msigen->base + MSI_OUT_EN, value);
-	if (mmio_read32(msigen->base + MSI_OUT_EN) != value)
+	if (mmio_read32(msigen->base + MSI_OUT_EN) != value) {
 		__atomic_store_n(&msigen->error, EIO, __ATOMIC_RELEASE);
+		r = EIO;
+	}
 out:
 	spinlock_unlock_irqrestore(&msigen->lock, flags);
+	if (r && msigen->domain) {
+		(void)irq_domain_close(msigen->domain);
+		irq_disable(msigen->parent_irq);
+	}
+	return r;
 }
 
 static void tc956x_msigen_enable(irq_data *data)
 {
-	tc956x_msigen_mask(data, true);
+	(void)tc956x_msigen_mask(data, true);
 }
 
 static void tc956x_msigen_disable(irq_data *data)
 {
-	tc956x_msigen_mask(data, false);
+	(void)tc956x_msigen_mask(data, false);
 }
 
 static int tc956x_msigen_type(irq_data *data, irq_type type)
@@ -181,6 +192,7 @@ int tc956x_msigen_initialize(struct tc956x_function *function)
 		.name = "tc956x-msigen",
 		.enable = tc956x_msigen_enable,
 		.disable = tc956x_msigen_disable,
+		.set_enabled_checked = tc956x_msigen_mask,
 		.set_type = tc956x_msigen_type,
 	};
 	r = tc956x_msigen_quiesce(msigen);

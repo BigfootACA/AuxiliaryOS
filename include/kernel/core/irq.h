@@ -101,6 +101,7 @@ struct irq_chip{
 	void(*disable)(irq_data*data);
 	int(*get_state)(irq_data*data,irqchip_irq_state which,bool*state);
 	int(*set_state)(irq_data*data,irqchip_irq_state which,bool state);
+	int (*set_enabled_checked)(irq_data *data, bool enabled);
 	#if defined(HAVE_irq_type)
 	int(*set_type)(irq_data*data,irq_type type);
 	#endif
@@ -189,6 +190,7 @@ extern void irq_disable(unsigned irq);
  * and interrupt-handler registration are unaffected. */
 extern int irq_get_irqchip_state(unsigned irq,irqchip_irq_state which,bool*state);
 extern int irq_set_irqchip_state(unsigned irq,irqchip_irq_state which,bool state);
+extern int irq_set_enabled_checked(unsigned int irq, bool enabled);
 #if defined(HAVE_irq_type)
 extern int irq_set_type(unsigned irq,irq_type type);
 #endif
