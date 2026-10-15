@@ -194,8 +194,11 @@ static bool mdss_irq_cascade(unsigned irq,void*arg){
 }
 
 static int mdss_get_clocks(qcom_mdss*mdss){
-	int count=of_count_string(&mdss->dev->of,"clock-names");
-	if(count<0)return count==-FDT_ERR_NOTFOUND?0:EINVAL;
+	int count = of_count_phandle_with_args(
+		&mdss->dev->of, "clocks", "#clock-cells"
+	);
+	if (count < 0)
+		return count == -ENOENT ? 0 : -count;
 	if((unsigned)count>ARRAY_SIZE(mdss->clocks))return E2BIG;
 	for(int i=0;i<count;i++){
 		mdss->clocks[i]=clk_get_index(mdss->dev,(unsigned)i);
@@ -210,6 +213,9 @@ static int mdss_get_paths(qcom_mdss*mdss){
 		&mdss->dev->of,"interconnects","#interconnect-cells"
 	);
 	if(count<0)return count==-ENOENT?0:-count;
+	if (count % 2)
+		return EINVAL;
+	count /= 2;
 	if((unsigned)count>ARRAY_SIZE(mdss->paths))return E2BIG;
 	for(int i=0;i<count;i++){
 		mdss->paths[i]=icc_get_index(mdss->dev,(unsigned)i);
