@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <kernel/mm/mmio.h>
+#include <platform.h>
 #include "tc956x-private.h"
 
 #define MSI_OUT_EN 0x00U
@@ -18,8 +19,21 @@
 #define MSI_MASK_CLR 0x0cU
 #define MSI_INT_STS 0x10U
 #define MSI_ROUTE 0x20U
-#define MSI_WINDOW 0x40U
-#define MSI_SOURCES ((UINT32_C(1) << TC956X_IRQ_COUNT) - 1)
+#define MSI_EVENT 0x68U
+#define MSI_WINDOW 0x6cU
+#define MSI_SOURCES TC956X_IRQ_VALID_MASK
+#define MSI_IRQ_POLLS 256U
+#define MSI_STOP_POLLS 10000U
+
+static int tc956x_msigen_wait(struct tc956x_msigen *msigen, unsigned int polls)
+{
+	while (polls--) {
+		if (!(mmio_read32(msigen->base + MSI_EVENT) & BIT(0)))
+			return 0;
+		cpu_relax();
+	}
+	return ETIMEDOUT;
+}
 
 static void tc956x_msigen_mask(irq_data *data, bool enable)
 {
@@ -27,11 +41,15 @@ static void tc956x_msigen_mask(irq_data *data, bool enable)
 	uint32_t value;
 	uintn_t flags;
 
-	if (data->hwirq >= TC956X_IRQ_COUNT)
+	if (data->hwirq >= TC956X_IRQ_COUNT || !(MSI_SOURCES & BIT(data->hwirq)))
 		return;
 	flags = spinlock_lock_irqsave(&msigen->lock);
 	if (enable && (msigen->closing || msigen->error))
 		goto out;
+	if (tc956x_msigen_wait(msigen, MSI_IRQ_POLLS)) {
+		__atomic_store_n(&msigen->error, ETIMEDOUT, __ATOMIC_RELEASE);
+		goto out;
+	}
 	value = mmio_read32(msigen->base + MSI_OUT_EN);
 	if (enable)
 		value |= BIT(data->hwirq);
@@ -39,7 +57,7 @@ static void tc956x_msigen_mask(irq_data *data, bool enable)
 		value &= ~BIT(data->hwirq);
 	mmio_write32(msigen->base + MSI_OUT_EN, value);
 	if (mmio_read32(msigen->base + MSI_OUT_EN) != value)
-		msigen->error = EIO;
+		__atomic_store_n(&msigen->error, EIO, __ATOMIC_RELEASE);
 out:
 	spinlock_unlock_irqrestore(&msigen->lock, flags);
 }
@@ -68,6 +86,8 @@ static int tc956x_msigen_map(irq_domain *domain, irq_data *data)
 
 	if (msigen->closing)
 		r = EBUSY;
+	else if (!(MSI_SOURCES & BIT(data->hwirq)))
+		r = EINVAL;
 	else if (data->type != IRQ_TYPE_NONE && data->type != IRQ_TYPE_LEVEL_HIGH)
 		r = EINVAL;
 	spinlock_unlock_irqrestore(&msigen->lock, flags);
@@ -81,11 +101,20 @@ static bool tc956x_msigen_handler(unsigned int irq, void *context)
 	struct tc956x_msigen *msigen = context;
 	uint32_t pending;
 	uintn_t flags;
+	int r;
 
 	(void)irq;
 	flags = spinlock_lock_irqsave(&msigen->lock);
 	if (msigen->closing) {
 		spinlock_unlock_irqrestore(&msigen->lock, flags);
+		return true;
+	}
+	r = tc956x_msigen_wait(msigen, MSI_IRQ_POLLS);
+	if (r) {
+		__atomic_store_n(&msigen->error, r, __ATOMIC_RELEASE);
+		spinlock_unlock_irqrestore(&msigen->lock, flags);
+		(void)irq_domain_close(msigen->domain);
+		irq_disable(msigen->parent_irq);
 		return true;
 	}
 	pending = mmio_read32(msigen->base + MSI_INT_STS) &
@@ -94,9 +123,20 @@ static bool tc956x_msigen_handler(unsigned int irq, void *context)
 	for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source++)
 		if (pending & BIT(source))
 			(void)irq_dispatch_domain(msigen->domain, source, 0);
-	/* The flag is per MSI vector; a remaining level regenerates vector zero. */
-	mmio_write32(msigen->base + MSI_MASK_CLR, BIT(0));
-	(void)mmio_read32(msigen->base + MSI_OUT_EN);
+	flags = spinlock_lock_irqsave(&msigen->lock);
+	r = tc956x_msigen_wait(msigen, MSI_IRQ_POLLS);
+	if (!r && !msigen->closing) {
+		/* A remaining level regenerates this vector after its ACK. */
+		mmio_write32(msigen->base + MSI_MASK_CLR, BIT(0));
+		(void)mmio_read32(msigen->base + MSI_OUT_EN);
+	}
+	if (r)
+		__atomic_store_n(&msigen->error, r, __ATOMIC_RELEASE);
+	spinlock_unlock_irqrestore(&msigen->lock, flags);
+	if (r) {
+		(void)irq_domain_close(msigen->domain);
+		irq_disable(msigen->parent_irq);
+	}
 	/* Vector zero also carries endpoint events with no MSIGEN source. */
 	return true;
 }
@@ -104,14 +144,22 @@ static bool tc956x_msigen_handler(unsigned int irq, void *context)
 static int tc956x_msigen_quiesce(void *context)
 {
 	struct tc956x_msigen *msigen = context;
-	uintn_t flags = spinlock_lock_irqsave(&msigen->lock);
-	int r = 0;
+	uintn_t flags;
+	int r;
 
+	r = tc956x_msigen_wait(msigen, MSI_STOP_POLLS);
+	if (r)
+		return r;
+	flags = spinlock_lock_irqsave(&msigen->lock);
+	r = tc956x_msigen_wait(msigen, MSI_IRQ_POLLS);
+	if (r)
+		goto out;
 	mmio_write32(msigen->base + MSI_OUT_EN, 0);
 	if (mmio_read32(msigen->base + MSI_OUT_EN))
 		r = EIO;
 	else
 		mmio_write32(msigen->base + MSI_MASK_SET, UINT32_MAX);
+out:
 	spinlock_unlock_irqrestore(&msigen->lock, flags);
 	return r;
 }
@@ -140,9 +188,14 @@ int tc956x_msigen_initialize(struct tc956x_function *function)
 		return r;
 	/* All valid sources use the checked single-vector MSI allocation. */
 	for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source += 4) {
-		uint32_t mask = source + 4 <= TC956X_IRQ_COUNT ? 0x1f1f1f1f : 0x1f;
+		uint32_t mask = 0;
 		uint32_t reg = MSI_ROUTE + source;
-		uint32_t value = mmio_read32(msigen->base + reg) & ~mask;
+		uint32_t value;
+
+		for (unsigned int lane = 0; lane < 4 && source + lane < TC956X_IRQ_COUNT; lane++)
+			if (MSI_SOURCES & BIT(source + lane))
+				mask |= 0x1fU << (lane * 8);
+		value = mmio_read32(msigen->base + reg) & ~mask;
 
 		mmio_write32(msigen->base + reg, value);
 		if (mmio_read32(msigen->base + reg) & mask)
@@ -155,6 +208,8 @@ int tc956x_msigen_initialize(struct tc956x_function *function)
 		return errno ? errno : ENOMEM;
 	resources->msigen_domain = msigen->domain;
 	for (unsigned int source = 0; source < TC956X_IRQ_COUNT; source++) {
+		if (!(MSI_SOURCES & BIT(source)))
+			continue;
 		r = irq_domain_create_mapping(msigen->domain, source, IRQ_TYPE_LEVEL_HIGH,
 					      &msigen->irq[source]);
 		if (r)

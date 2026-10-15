@@ -280,11 +280,6 @@ static int tc956x_release(struct tc956x_function *function)
 	}
 	if (dma_device_has_mappings(dma))
 		return EBUSY;
-	if (function->command_owned) {
-		r = pci_clear_master_checked(pci);
-		if (r)
-			return r;
-	}
 	if (function->msigen_owned) {
 		r = tc956x_msigen_remove(function);
 		if (!r)
@@ -292,6 +287,11 @@ static int tc956x_release(struct tc956x_function *function)
 		if (r)
 			return r;
 		function->msigen_owned = false;
+	}
+	if (function->command_owned) {
+		r = pci_clear_master_checked(pci);
+		if (r)
+			return r;
 	}
 	if (function->msi_owned) {
 		r = pci_free_irq_vectors_checked(pci);
@@ -421,7 +421,7 @@ static int tc956x_acquire(struct tc956x_function *function)
 	if (r)
 		return r;
 	function->msi_owned = true;
-	r = pci_alloc_msi_checked(pci);
+	r = pci_alloc_msi_aligned_checked(pci, 32);
 	if (r)
 		return r;
 	if (pci->irq_mode != PCI_IRQ_MSI || pci->msi_vectors != 1 || pci->msi_pending)
@@ -661,6 +661,13 @@ int tc956x_reset_clock_set(tc956x_function *function, bool reset,
 	if (!function || !function->users)
 		return EINVAL;
 	return tc956x_clock_set(function->chip, reset, reg0, set, bit);
+}
+
+int tc956x_irq_status(const tc956x_function *function)
+{
+	if (!function || !function->users)
+		return EINVAL;
+	return __atomic_load_n(&function->msigen.error, __ATOMIC_ACQUIRE);
 }
 
 static void tc956x_register(void)

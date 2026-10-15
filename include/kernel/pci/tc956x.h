@@ -12,10 +12,12 @@ typedef struct tc956x_function tc956x_function;
 struct gpio_regmap;
 
 #define TC956X_GPIO_BASE 0x1200U
-#define TC956X_SFR_MIN_SIZE 0xf140U
+#define TC956X_SFR_MIN_SIZE 0xf16cU
 #define TC956X_BRIDGE_MIN_SIZE 0x880U
 #define TC956X_SLV00_SRC_ADDR 0x0000001000000000ULL
 #define TC956X_DMA_MASK 0x0000000fffffffffULL
+#define TC956X_IRQ_VALID_MASK UINT32_C(0x013fffff)
+#define TC956X_IRQ_SOURCES 23U
 
 /* Exact typed child data; gpio is private state owned by the GPIO driver. */
 struct tc956x_gpio_data {
@@ -85,5 +87,6 @@ int tc956x_sfr_window(const tc956x_function *function, uint32_t offset,
 		       size_t length, void **out);
 int tc956x_reset_clock_set(tc956x_function *function, bool reset,
 			    bool reg0, bool set, uint8_t bit);
+int tc956x_irq_status(const tc956x_function *function);
 
 #endif
