@@ -4,6 +4,22 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
 
+$(O)/utils/efi-fixtures/el1-bridge.c.o: $(TOPDIR)/utils/efi-fixtures/el1-bridge.c $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/el1-spin.c.o: $(TOPDIR)/utils/efi-fixtures/el1-bridge.c $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_EL1_BRIDGE_KIND=BRIDGE_SPIN -c $< -o $@
+
+$(O)/utils/efi-fixtures/el1-readonly-fault.c.o: $(TOPDIR)/utils/efi-fixtures/el1-bridge.c $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_EL1_BRIDGE_KIND=BRIDGE_READONLY_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/el1-foreign-fault.c.o: $(TOPDIR)/utils/efi-fixtures/el1-bridge.c $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_EL1_BRIDGE_KIND=BRIDGE_FOREIGN_FAULT -c $< -o $@
+
 $(O)/utils/efi-fixtures/watchdog-probe.c.o: $(TOPDIR)/utils/efi-fixtures/watchdog-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
