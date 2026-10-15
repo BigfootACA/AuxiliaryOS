@@ -601,7 +601,7 @@ static void end_settling(struct transfer_fixture *fixture, bool classic)
 	dwc3_gadget *g = &fixture->gadget;
 	dwc3_ep *ep = prepare(fixture, USB_ENDPOINT_XFER_BULK, true, 0, false, false);
 	uint64_t start, elapsed, frequency = timer_read_freq();
-	uint64_t settling = MAX(frequency / 1000000, UINT64_C(1)) * 1000;
+	uint64_t settling = frequency / 1000 + !!(frequency % 1000);
 	int r;
 
 	g->snpsid = classic ? 0x5533300aU : 0x33313130U;
