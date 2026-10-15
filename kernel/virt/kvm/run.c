@@ -153,6 +153,16 @@ int kvm_run_cpu(kvm_cpu*cpu){
 				if(error!=EAGAIN)return error;
 				break;
 			case VIRT_EXIT_SYSREG:{
+				uint64_t timeout;
+				error=kvm_timer_poll(cpu,&timeout);
+				if(error)return error;
+				/* A trapped timer write has not executed yet. Report an
+				 * expired old level before that write can clear it; its PC
+				 * remains unchanged and the instruction safely traps again. */
+				if(cpu->timer_levels!=cpu->timer_notified){
+					run->exit_reason=KVM_EXIT_INTR;
+					return EINTR;
+				}
 				arm64_native_state state;
 				error=virt_vcpu_get_state(cpu->core,&state,sizeof(state));
 				if(error)return error;

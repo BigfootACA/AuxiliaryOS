@@ -54,6 +54,7 @@ static int vm_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*r
 			if(value>=vm->info.max_vcpus)return EINVAL;
 			return kvm_create_cpu(vm,value,result);
 		case KVM_CHECK_EXTENSION:return kvm_capability(&vm->info,value,result);
+		case KVM_IRQ_LINE:return kvm_irq_line(vm,mm,value);
 		case KVM_SET_USER_MEMORY_REGION:{
 			int error=mutex_lock(&vm->control);
 			if(error)return error;

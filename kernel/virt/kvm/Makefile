@@ -5,3 +5,5 @@ target-kernel-virt-kvm += $(O)/kernel/virt/kvm/registers.c.o
 target-kernel-virt-kvm += $(O)/kernel/virt/kvm/run.c.o
 target-kernel-virt-kvm += $(O)/kernel/virt/kvm/power.c.o
 target-kernel-virt-kvm += $(O)/kernel/virt/kvm/psci.c.o
+target-kernel-virt-kvm += $(O)/kernel/virt/kvm/interrupt.c.o
+target-kernel-virt-kvm += $(O)/kernel/virt/kvm/timer.c.o

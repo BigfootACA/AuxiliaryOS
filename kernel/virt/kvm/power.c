@@ -31,6 +31,7 @@ int kvm_mp_state(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write){
 	uintn_t flags=spinlock_lock_irqsave(&cpu->owner->power_lock);
 	if(write){
 		cpu->power=(kvm_cpu_power)state.mp_state;
+		if(cpu->power==KVM_POWER_SUSPENDED&&cpu->interrupt_lines)cpu->power=KVM_POWER_RUNNABLE;
 		cpu->waiting=false;
 		wait_queue_wake_all(&cpu->wake);
 	}else state.mp_state=cpu->power;
@@ -66,17 +67,24 @@ int kvm_cpu_prepare(kvm_cpu*cpu,struct kvm_run*run){
 	for(;;){
 		int error=kvm_apply_reset(cpu);
 		if(error)return error;
+		uint64_t timeout;
+		error=kvm_timer_poll(cpu,&timeout);
+		if(error)return error;
 		uintn_t flags=spinlock_lock_irqsave(&cpu->owner->power_lock);
 		if(__atomic_load_n(&run->immediate_exit,__ATOMIC_ACQUIRE)||signal_pending(task_current()))error=EINTR;
 		else if(cpu->reset_pending){
 			spinlock_unlock_irqrestore(&cpu->owner->power_lock,flags);
 			continue;
+		}else if(cpu->timer_levels!=cpu->timer_notified){
+			error=EINTR;
 		}else if(cpu->power!=KVM_POWER_RUNNABLE||cpu->waiting){
 			/* Like Linux, immediate_exit does not itself kick a sleeping
 			 * vCPU. Signals and real power/interrupt events wake this queue. */
-			error=wait_queue_wait_guarded_irqsave(&cpu->wake,&cpu->owner->power_lock,&flags);
+			if(timeout!=UINT64_MAX)
+				error=wait_queue_wait_guarded_irqsave_timeout(&cpu->wake,&cpu->owner->power_lock,&flags,timeout);
+			else error=wait_queue_wait_guarded_irqsave(&cpu->wake,&cpu->owner->power_lock,&flags);
 			spinlock_unlock_irqrestore(&cpu->owner->power_lock,flags);
-			if(error)return error;
+			if(error&&error!=ETIMEDOUT)return error;
 			continue;
 		}
 		spinlock_unlock_irqrestore(&cpu->owner->power_lock,flags);
@@ -93,6 +101,6 @@ bool kvm_cpu_runnable(kvm_cpu*cpu){
 
 void kvm_cpu_wait(kvm_cpu*cpu){
 	uintn_t flags=spinlock_lock_irqsave(&cpu->owner->power_lock);
-	cpu->waiting=true;
+	cpu->waiting=!cpu->interrupt_lines;
 	spinlock_unlock_irqrestore(&cpu->owner->power_lock,flags);
 }

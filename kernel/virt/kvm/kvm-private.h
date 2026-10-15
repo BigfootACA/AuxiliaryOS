@@ -14,6 +14,12 @@
 typedef struct kvm_vm kvm_vm;
 typedef struct kvm_cpu kvm_cpu;
 
+typedef enum kvm_timer_kind{
+	KVM_TIMER_PHYSICAL,
+	KVM_TIMER_VIRTUAL,
+	KVM_TIMER_COUNT,
+}kvm_timer_kind;
+
 struct kvm_vm{
 	unsigned refs;
 	virt_vm*core;
@@ -22,6 +28,7 @@ struct kvm_vm{
 	mutex control;
 	/* Firmware power transitions never take a target's execution mutex. */
 	spinlock power_lock;
+	uint64_t timer_offsets[KVM_TIMER_COUNT];
 	uint64_t cpu_ids[ARM64_NATIVE_MAX_VCPUS/64];
 	kvm_cpu*cpus[ARM64_NATIVE_MAX_VCPUS];
 };
@@ -50,6 +57,9 @@ struct kvm_cpu{
 	bool initialized;
 	bool ran;
 	uint32_t features;
+	unsigned interrupt_lines;
+	uint64_t timer_levels;
+	uint64_t timer_notified;
 	kvm_cpu_power power;
 	wait_queue wake;
 	bool waiting;
@@ -78,6 +88,11 @@ extern int kvm_apply_reset(kvm_cpu*cpu);
 extern int kvm_cpu_prepare(kvm_cpu*cpu,struct kvm_run*run);
 extern bool kvm_cpu_runnable(kvm_cpu*cpu);
 extern void kvm_cpu_wait(kvm_cpu*cpu);
+extern int kvm_irq_line(kvm_vm*vm,mm_struct*mm,uint64_t address);
+extern bool kvm_timer_is_reg(uint64_t id);
+extern int kvm_timer_access(kvm_cpu*cpu,arm64_native_state*state,uint64_t id,uint64_t*value,bool write,bool uapi);
+extern int kvm_timer_poll(kvm_cpu*cpu,uint64_t*timeout_ms);
+extern int kvm_timer_publish(kvm_cpu*cpu);
 extern int kvm_hypercall(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit,bool*userspace);
 extern int kvm_no_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
 extern int kvm_sysreg_exit(kvm_cpu*cpu,arm64_native_state*state,uint64_t esr);

@@ -34,7 +34,12 @@ static int cpu_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*
 		case KVM_GET_REG_LIST:error=kvm_reg_list(cpu,mm,value);break;
 		case KVM_GET_MP_STATE:error=kvm_mp_state(cpu,mm,value,false);break;
 		case KVM_SET_MP_STATE:error=kvm_mp_state(cpu,mm,value,true);break;
-		case KVM_RUN:error=value?EINVAL:kvm_run_cpu(cpu);break;
+		case KVM_RUN:{
+			error=value?EINVAL:kvm_run_cpu(cpu);
+			int sampled=kvm_timer_publish(cpu);
+			if(!error)error=sampled;
+			break;
+		}
 		default:error=EINVAL;break;
 	}
 	mutex_unlock(&cpu->control);

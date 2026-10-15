@@ -36,21 +36,22 @@ static const bank_register sysregs[]={
 	{ARM64_SYS_REG(3,3,13,0,3),NATIVE_TPIDRRO},
 	{ARM64_SYS_REG(3,0,13,0,4),NATIVE_TPIDR1},
 	{ARM64_SYS_REG(3,0,14,1,0),NATIVE_CNTKCTL},
-	{KVM_REG_ARM_PTIMER_CTL,NATIVE_CNTP_CTL},
-	{KVM_REG_ARM_PTIMER_CVAL,NATIVE_CNTP_CVAL},
-	{KVM_REG_ARM_TIMER_CTL,NATIVE_CNTV_CTL},
-	{KVM_REG_ARM_TIMER_CVAL,NATIVE_CNTV_CVAL},
 	{ARM64_SYS_REG(3,0,2,0,0),NATIVE_TTBR0},
 	{ARM64_SYS_REG(3,0,2,0,1),NATIVE_TTBR1},
 	{ARM64_SYS_REG(3,0,2,0,2),NATIVE_TCR},
 	{ARM64_SYS_REG(3,0,1,0,0),NATIVE_SCTLR},
 };
 
+static const uint64_t timer_regs[]={
+	KVM_REG_ARM_PTIMER_CTL,KVM_REG_ARM_PTIMER_CVAL,KVM_REG_ARM_PTIMER_CNT,
+	KVM_REG_ARM_TIMER_CTL,KVM_REG_ARM_TIMER_CVAL,KVM_REG_ARM_TIMER_CNT,
+};
+
 #define CORE64(_field) (KVM_REG_ARM64|KVM_REG_SIZE_U64|KVM_REG_ARM_CORE|KVM_REG_ARM_CORE_REG(_field))
 #define CORE32(_field) (KVM_REG_ARM64|KVM_REG_SIZE_U32|KVM_REG_ARM_CORE|KVM_REG_ARM_CORE_REG(_field))
 #define CORE128(_field) (KVM_REG_ARM64|KVM_REG_SIZE_U128|KVM_REG_ARM_CORE|KVM_REG_ARM_CORE_REG(_field))
 #define KVM_CORE_REG_COUNT (31+3+2+KVM_NR_SPSR+32+2)
-#define KVM_REG_COUNT (KVM_CORE_REG_COUNT+ARRAY_SIZE(sysregs))
+#define KVM_REG_COUNT (KVM_CORE_REG_COUNT+ARRAY_SIZE(sysregs)+ARRAY_SIZE(timer_regs))
 
 static uint64_t reg_id(unsigned index){
 	if(index<31)return CORE64(regs.regs[index]);
@@ -70,7 +71,9 @@ static uint64_t reg_id(unsigned index){
 	index-=32;
 	if(index==0)return CORE32(fp_regs.fpsr);
 	if(index==1)return CORE32(fp_regs.fpcr);
-	return sysregs[index-2].id;
+	index-=2;
+	if(index<ARRAY_SIZE(sysregs))return sysregs[index].id;
+	return timer_regs[index-ARRAY_SIZE(sysregs)];
 }
 
 static void*reg_address(kvm_cpu*cpu,arm64_native_state*state,uint64_t id,size_t*size){
@@ -106,6 +109,14 @@ int kvm_one_reg(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write){
 	arm64_native_state state;
 	int error=virt_vcpu_get_state(cpu->core,&state,sizeof(state));
 	if(error)return error;
+	if(kvm_timer_is_reg(reg.id)){
+		uint64_t value=0;
+		if(write&&mm_copy_from_user(mm,&value,reg.addr,sizeof(value)))return EFAULT;
+		error=kvm_timer_access(cpu,&state,reg.id,&value,write,true);
+		if(error)return error;
+		if(write)return virt_vcpu_set_state(cpu->core,&state,sizeof(state));
+		return mm_copy_to_user(mm,reg.addr,&value,sizeof(value))?EFAULT:0;
+	}
 	size_t size;
 	void*location=reg_address(cpu,&state,reg.id,&size);
 	if(!location)return (reg.id&KVM_REG_ARM_COPROC_MASK)==KVM_REG_ARM_CORE?EINVAL:ENOENT;
@@ -168,9 +179,16 @@ int kvm_sysreg_exit(kvm_cpu*cpu,arm64_native_state*state,uint64_t esr){
 	unsigned op0=(esr>>20)&3,op1=(esr>>14)&7,crn=(esr>>10)&15,crm=(esr>>1)&15,op2=(esr>>17)&7;
 	uint64_t id=ARM64_SYS_REG(op0,op1,crn,crm,op2);
 	unsigned reg=(esr>>5)&31;
+	uint64_t operand=reg==31?0:state->x[reg];
+	int timer=kvm_timer_access(cpu,state,id,&operand,!(esr&1),false);
+	if(timer!=ENOENT){
+		if(timer)return timer;
+		if((esr&1)&&reg!=31)state->x[reg]=operand;
+		state->pc+=4;
+		return 0;
+	}
 	for(unsigned index=0;index<ARRAY_SIZE(sysregs);index++){
 		uint64_t hardware=sysregs[index].id;
-		if(sysregs[index].bank==NATIVE_CNTV_CVAL)hardware=ARM64_SYS_REG(3,3,14,3,2);
 		if(hardware!=id)continue;
 		uint64_t*value=&state->sys[sysregs[index].bank];
 		if(esr&1){

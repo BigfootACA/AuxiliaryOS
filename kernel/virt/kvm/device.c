@@ -32,6 +32,8 @@ int kvm_capability(const virt_engine_info*info,uint64_t capability,intn_t*result
 			*result=MIN(*result,info->max_vcpus);
 			break;
 		case KVM_CAP_ARM_VM_IPA_SIZE: *result=info->max_ipa_bits;break;
+		case KVM_CAP_ARM_USER_IRQ:
+		case KVM_CAP_ARM_IRQ_LINE_LAYOUT_2:*result=!!(info->features&VIRT_ENGINE_CPU_IRQ_LINES);break;
 		default:break;
 	}
 	return 0;

@@ -111,7 +111,7 @@ int kvm_hypercall(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit,bool*users
 		case KVM_PSCI_SUSPEND32:
 		case KVM_PSCI_SUSPEND64:
 			/* Like Linux, emulate power-down as state-preserving standby. */
-			cpu->waiting=true;
+			cpu->waiting=!cpu->interrupt_lines;
 			result=PSCI_RET_SUCCESS;
 			break;
 		case KVM_PSCI_AFFINITY32:
