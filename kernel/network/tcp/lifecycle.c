@@ -2,6 +2,7 @@
 #include<sys/ioctl.h>
 #include<kernel/mm/vma.h>
 
+/* The caller holds send_lock across the data flush and FIN queueing. */
 int tcp_send_fin(tcp_endpoint*endpoint){
 	tcp_tx_segment*fin;
 	inet_flow flow;
@@ -29,6 +30,24 @@ int tcp_send_fin(tcp_endpoint*endpoint){
 	if(endpoint->released&&!endpoint->state_deadline){
 		endpoint->state_deadline=timer_read_milliseconds()+TCP_ORPHAN_FIN_MS;
 		wait_queue_wake(&tcp_timer_wait);
+	}
+	/* FIN must follow data held by Nagle or corking. */
+	if (endpoint->notsent_bytes) {
+		spinlock_unlock(&endpoint->lock);
+		output_error = tcp_flush_corked_locked(endpoint);
+		if (output_error)
+			return SETERR(output_error);
+		spinlock_lock(&endpoint->lock);
+		if (endpoint->closed || endpoint->fin_sent) {
+			spinlock_unlock(&endpoint->lock);
+			return 0;
+		}
+		if (endpoint->notsent_bytes) {
+			endpoint->fin_retry_deadline = timer_read_milliseconds() + TCP_RETRY_SCAN_MS;
+			spinlock_unlock(&endpoint->lock);
+			wait_queue_wake(&tcp_timer_wait);
+			return 0;
+		}
 	}
 	if(!tcp_send_window_allows_locked(endpoint,1)){
 		if(!endpoint->retransmit.head)tcp_persist_start_locked(endpoint);
