@@ -10,8 +10,27 @@ int kvm_irq_line(kvm_vm*vm,mm_struct*mm,uint64_t address){
 	unsigned id=(request.irq>>KVM_ARM_IRQ_VCPU_SHIFT)&KVM_ARM_IRQ_VCPU_MASK;
 	id+=((request.irq>>KVM_ARM_IRQ_VCPU2_SHIFT)&KVM_ARM_IRQ_VCPU2_MASK)*(KVM_ARM_IRQ_VCPU_MASK+1U);
 	unsigned line=(request.irq>>KVM_ARM_IRQ_NUM_SHIFT)&KVM_ARM_IRQ_NUM_MASK;
-	if(type==KVM_ARM_IRQ_TYPE_SPI||type==KVM_ARM_IRQ_TYPE_PPI)return ENXIO;
-	if(type!=KVM_ARM_IRQ_TYPE_CPU||line>KVM_ARM_IRQ_CPU_FIQ||id>=ARRAY_SIZE(vm->cpus))return EINVAL;
+	int locked=mutex_lock(&vm->control);
+	if(locked)return locked;
+	if(vm->vgic){
+		int result=EINVAL;
+		if(type==KVM_ARM_IRQ_TYPE_CPU)result=ENXIO;
+		else if(type==KVM_ARM_IRQ_TYPE_SPI&&line>=32)result=arm_vgic_set_level(vm->vgic,0,line,!!request.level);
+		else if(type==KVM_ARM_IRQ_TYPE_PPI&&line>=16&&line<32){
+			if(line==vm->timer_irqs[KVM_TIMER_PHYSICAL]||line==vm->timer_irqs[KVM_TIMER_VIRTUAL])result=EINVAL;
+			else result=arm_vgic_set_level(vm->vgic,id,line,!!request.level);
+		}
+		mutex_unlock(&vm->control);
+		return result;
+	}
+	if(type==KVM_ARM_IRQ_TYPE_SPI||type==KVM_ARM_IRQ_TYPE_PPI){
+		mutex_unlock(&vm->control);
+		return ENXIO;
+	}
+	if(type!=KVM_ARM_IRQ_TYPE_CPU||line>KVM_ARM_IRQ_CPU_FIQ||id>=ARRAY_SIZE(vm->cpus)){
+		mutex_unlock(&vm->control);
+		return EINVAL;
+	}
 	uintn_t flags=spinlock_lock_irqsave(&vm->power_lock);
 	kvm_cpu*cpu=vm->cpus[id];
 	int error=EINVAL;
@@ -28,5 +47,6 @@ int kvm_irq_line(kvm_vm*vm,mm_struct*mm,uint64_t address){
 	}else cpu->interrupt_lines&=~mask;
 done:
 	spinlock_unlock_irqrestore(&vm->power_lock,flags);
+	mutex_unlock(&vm->control);
 	return error;
 }

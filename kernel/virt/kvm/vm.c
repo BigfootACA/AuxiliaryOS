@@ -14,6 +14,7 @@ kvm_vm*kvm_vm_ref(kvm_vm*vm){
 void kvm_vm_unref(kvm_vm*vm){
 	if(!vm||__atomic_sub_fetch(&vm->refs,1,__ATOMIC_ACQ_REL))return;
 	for(unsigned id=0;id<ARM64_NATIVE_MAX_VCPUS;id++)kvm_destroy_cpu(vm->cpus[id]);
+	arm_vgic_destroy(vm->vgic);
 	virt_user_memory_unref(vm->source);
 	virt_vm_unref(vm->core);
 	free(vm);
@@ -34,6 +35,7 @@ static int memory_region(kvm_vm*vm,mm_struct*mm,uint64_t address){
 	int checked=virt_user_memory_get_slot(vm->source,region.slot,&old);
 	if(checked)return checked;
 	if(old.size&&region.memory_size&&old.size!=region.memory_size)return EINVAL;
+	if(region.memory_size&&kvm_vgic_memory_conflict(vm,region.guest_phys_addr,region.memory_size))return EINVAL;
 	virt_user_region source={
 		.guest=region.guest_phys_addr,
 		.user=region.userspace_addr,
@@ -55,6 +57,10 @@ static int vm_ioctl(file*fo,uint64_t action,uint64_t value,mm_struct*mm,intn_t*r
 			return kvm_create_cpu(vm,value,result);
 		case KVM_CHECK_EXTENSION:return kvm_capability(&vm->info,value,result);
 		case KVM_IRQ_LINE:return kvm_irq_line(vm,mm,value);
+		case KVM_CREATE_DEVICE:return kvm_device_create(vm,mm,value,false);
+		case KVM_CREATE_IRQCHIP:
+			if(value)return EINVAL;
+			return kvm_device_create(vm,mm,0,true);
 		case KVM_SET_USER_MEMORY_REGION:{
 			int error=mutex_lock(&vm->control);
 			if(error)return error;
@@ -94,6 +100,8 @@ int kvm_create_vm(mm_struct*mm,uint64_t type,intn_t*result){
 	vm->info=info;
 	mutex_init(&vm->control,"kvm-vm");
 	spinlock_init(&vm->power_lock);
+	vm->timer_irqs[KVM_TIMER_PHYSICAL]=30;
+	vm->timer_irqs[KVM_TIMER_VIRTUAL]=27;
 	vm->core=virt_vm_create(info.kind,bits);
 	if(!vm->core){
 		error=errno?:ENOMEM;

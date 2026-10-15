@@ -15,6 +15,16 @@
 #define KVM_ESR_WIDE (UINT64_C(1)<<15)
 #define KVM_IPA_PAGE_MASK UINT64_C(0x000000fffffff0)
 
+static uint64_t bus_value(uint64_t value,unsigned size,bool big_endian){
+	if(!big_endian)return value;
+	switch(size){
+		case 2:return __builtin_bswap16((uint16_t)value);
+		case 4:return __builtin_bswap32((uint32_t)value);
+		case 8:return __builtin_bswap64(value);
+		default:return value&255;
+	}
+}
+
 static int complete_mmio(kvm_cpu*cpu,struct kvm_run*run){
 	if(!cpu->pending.active)return 0;
 	arm64_native_state state;
@@ -26,6 +36,7 @@ static int complete_mmio(kvm_cpu*cpu,struct kvm_run*run){
 		memcpy(bytes,run->mmio.data,sizeof(bytes));
 		uint64_t value=0;
 		for(unsigned byte=0;byte<pending->size;byte++)value|=(uint64_t)bytes[byte]<<(byte*8);
+		value=bus_value(value,pending->size,pending->big_endian);
 		if(pending->sign_extend){
 			unsigned shift=64-pending->size*8;
 			value=(int64_t)(value<<shift)>>shift;
@@ -70,6 +81,26 @@ static int memory_exit(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit){
 	if(!(state.sys[NATIVE_SCTLR]&1))address=exit->arm64.far;
 	bool write=esr&KVM_ESR_WRITE;
 	unsigned size=1U<<((esr>>22)&3);
+	bool wide=!!(esr&KVM_ESR_WIDE),sign=!!(esr&KVM_ESR_SIGN);
+	bool big_endian=state.sys[NATIVE_SCTLR]&(UINT64_C(1)<<((state.pstate&31)==ARM64_NATIVE_PSTATE_EL0?24:25));
+	unsigned reg=(esr>>16)&31;
+	if(cpu->owner->vgic&&ec==KVM_ESR_DABT&&(esr&KVM_ESR_ISV)){
+		uint64_t value=bus_value(reg==31?0:state.x[reg],size,big_endian);
+		int handled=arm_vgic_mmio(cpu->owner->vgic,cpu->id,address,size,&value,write);
+		if(handled!=ENOENT){
+			if(handled)return handled;
+			if(!write&&reg!=31){
+				value=bus_value(value,size,big_endian);
+				unsigned shift=64-size*8;
+				value=(value<<shift)>>shift;
+				if(sign)value=(int64_t)(value<<shift)>>shift;
+				state.x[reg]=wide?value:(uint32_t)value;
+			}
+			state.pc+=4;
+			handled=virt_vcpu_set_state(cpu->core,&state,sizeof(state));
+			return handled?:EAGAIN;
+		}
+	}
 	virt_user_region region;
 	int known=virt_user_memory_lookup(cpu->owner->source,address,&region);
 	if(!known&&(!write||(region.access&VIRT_MEMORY_WRITE))){
@@ -86,7 +117,6 @@ static int memory_exit(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit){
 		internal_exit(run,exit);
 		return 0;
 	}
-	unsigned reg=(esr>>16)&31;
 	cpu->pending=(kvm_pending_mmio){
 		.active=true,
 		.write=write,
@@ -94,13 +124,14 @@ static int memory_exit(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit){
 		.wide=!!(esr&KVM_ESR_WIDE),
 		.size=size,
 		.reg=reg,
+		.big_endian=big_endian,
 	};
 	run->exit_reason=KVM_EXIT_MMIO;
 	run->mmio.phys_addr=address;
 	run->mmio.len=size;
 	run->mmio.is_write=write;
 	memzero(run->mmio.data,sizeof(run->mmio.data));
-	uint64_t value=reg==31?0:state.x[reg];
+	uint64_t value=bus_value(reg==31?0:state.x[reg],size,big_endian);
 	if(write)for(unsigned byte=0;byte<size;byte++)run->mmio.data[byte]=value>>(byte*8);
 	return 0;
 }
@@ -159,7 +190,7 @@ int kvm_run_cpu(kvm_cpu*cpu){
 				/* A trapped timer write has not executed yet. Report an
 				 * expired old level before that write can clear it; its PC
 				 * remains unchanged and the instruction safely traps again. */
-				if(cpu->timer_levels!=cpu->timer_notified){
+				if(!cpu->owner->vgic&&cpu->timer_levels!=cpu->timer_notified){
 					run->exit_reason=KVM_EXIT_INTR;
 					return EINTR;
 				}

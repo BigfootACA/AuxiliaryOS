@@ -52,7 +52,7 @@ int kvm_apply_reset(kvm_cpu*cpu){
 	spinlock_unlock_irqrestore(&cpu->owner->power_lock,flags);
 	if(!reset)return 0;
 	arm64_native_state state;
-	kvm_initial_state(&state);
+	kvm_initial_state(cpu,&state);
 	state.pc=entry;
 	state.x[0]=context;
 	if(be)state.sys[NATIVE_SCTLR]|=UINT64_C(1)<<25;
@@ -75,7 +75,7 @@ int kvm_cpu_prepare(kvm_cpu*cpu,struct kvm_run*run){
 		else if(cpu->reset_pending){
 			spinlock_unlock_irqrestore(&cpu->owner->power_lock,flags);
 			continue;
-		}else if(cpu->timer_levels!=cpu->timer_notified){
+		}else if(!cpu->owner->vgic&&cpu->timer_levels!=cpu->timer_notified){
 			error=EINTR;
 		}else if(cpu->power!=KVM_POWER_RUNNABLE||cpu->waiting){
 			/* Like Linux, immediate_exit does not itself kick a sleeping

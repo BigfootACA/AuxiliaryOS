@@ -7,3 +7,5 @@ target-kernel-virt-kvm += $(O)/kernel/virt/kvm/power.c.o
 target-kernel-virt-kvm += $(O)/kernel/virt/kvm/psci.c.o
 target-kernel-virt-kvm += $(O)/kernel/virt/kvm/interrupt.c.o
 target-kernel-virt-kvm += $(O)/kernel/virt/kvm/timer.c.o
+target-kernel-virt-kvm += $(O)/kernel/virt/kvm/vgic.c.o
+target-kernel-virt-kvm += $(O)/kernel/virt/kvm/device-control.c.o

@@ -4,6 +4,7 @@
 
 #include<linux/kvm.h>
 #include<arch/arm64/native-virt.h>
+#include<arch/arm64/virt-gic.h>
 #include<kernel/virt/user-memory.h>
 #include<kernel/mm/vma.h>
 #include<kernel/mm/pinned.h>
@@ -28,6 +29,10 @@ struct kvm_vm{
 	mutex control;
 	/* Firmware power transitions never take a target's execution mutex. */
 	spinlock power_lock;
+	arm_vgic*vgic;
+	unsigned active_runs;
+	bool device_updating;
+	unsigned timer_irqs[KVM_TIMER_COUNT];
 	uint64_t timer_offsets[KVM_TIMER_COUNT];
 	uint64_t cpu_ids[ARM64_NATIVE_MAX_VCPUS/64];
 	kvm_cpu*cpus[ARM64_NATIVE_MAX_VCPUS];
@@ -38,6 +43,7 @@ typedef struct kvm_pending_mmio{
 	bool write;
 	bool sign_extend;
 	bool wide;
+	bool big_endian;
 	unsigned size;
 	unsigned reg;
 }kvm_pending_mmio;
@@ -51,6 +57,7 @@ typedef enum kvm_cpu_power{
 struct kvm_cpu{
 	kvm_vm*owner;
 	unsigned id;
+	uint64_t mpidr;
 	virt_vcpu*core;
 	mm_pinned_region*run_page;
 	mutex control;
@@ -81,7 +88,7 @@ extern int kvm_one_reg(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write);
 extern int kvm_reg_list(kvm_cpu*cpu,mm_struct*mm,uint64_t address);
 extern int kvm_cpu_init(kvm_cpu*cpu,mm_struct*mm,uint64_t address);
 extern int kvm_run_cpu(kvm_cpu*cpu);
-extern void kvm_initial_state(arm64_native_state*state);
+extern void kvm_initial_state(kvm_cpu*cpu,arm64_native_state*state);
 extern void kvm_power_init(kvm_cpu*cpu,uint32_t features);
 extern int kvm_mp_state(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write);
 extern int kvm_apply_reset(kvm_cpu*cpu);
@@ -93,6 +100,15 @@ extern bool kvm_timer_is_reg(uint64_t id);
 extern int kvm_timer_access(kvm_cpu*cpu,arm64_native_state*state,uint64_t id,uint64_t*value,bool write,bool uapi);
 extern int kvm_timer_poll(kvm_cpu*cpu,uint64_t*timeout_ms);
 extern int kvm_timer_publish(kvm_cpu*cpu);
+extern int kvm_device_create(kvm_vm*vm,mm_struct*mm,uint64_t address,bool legacy);
+extern int kvm_cpu_device_attr(kvm_cpu*cpu,mm_struct*mm,uint64_t action,uint64_t address);
+extern int kvm_vgic_prepare(kvm_vm*vm);
+extern int kvm_vgic_validate_memory(kvm_vm*vm);
+extern bool kvm_vgic_memory_conflict(kvm_vm*vm,uint64_t start,uint64_t size);
+extern int kvm_config_begin(kvm_vm*vm);
+extern void kvm_config_end(kvm_vm*vm);
+extern int kvm_vgic_output(void*owner,unsigned id,bool irq,bool fiq);
+extern int kvm_mpidr_write(kvm_cpu*cpu,arm64_native_state*state,uint64_t value);
 extern int kvm_hypercall(kvm_cpu*cpu,struct kvm_run*run,const virt_exit*exit,bool*userspace);
 extern int kvm_no_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags);
 extern int kvm_sysreg_exit(kvm_cpu*cpu,arm64_native_state*state,uint64_t esr);

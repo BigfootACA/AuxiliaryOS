@@ -40,6 +40,7 @@ static const bank_register sysregs[]={
 	{ARM64_SYS_REG(3,0,2,0,1),NATIVE_TTBR1},
 	{ARM64_SYS_REG(3,0,2,0,2),NATIVE_TCR},
 	{ARM64_SYS_REG(3,0,1,0,0),NATIVE_SCTLR},
+	{ARM64_SYS_REG(3,0,0,0,5),NATIVE_MPIDR},
 };
 
 static const uint64_t timer_regs[]={
@@ -123,6 +124,11 @@ int kvm_one_reg(kvm_cpu*cpu,mm_struct*mm,uint64_t address,bool write){
 	if(write){
 		uint8_t value[16];
 		if(mm_copy_from_user(mm,value,reg.addr,size))return EFAULT;
+		if(reg.id==ARM64_SYS_REG(3,0,0,0,5)){
+			uint64_t mpidr;
+			memcpy(&mpidr,value,sizeof(mpidr));
+			return kvm_mpidr_write(cpu,&state,mpidr);
+		}
 		uint64_t compat[ARRAY_SIZE(cpu->compat_spsr)];
 		memcpy(compat,cpu->compat_spsr,sizeof(compat));
 		memcpy(location,value,size);
@@ -148,10 +154,11 @@ int kvm_reg_list(kvm_cpu*cpu,mm_struct*mm,uint64_t address){
 	return 0;
 }
 
-void kvm_initial_state(arm64_native_state*state){
+void kvm_initial_state(kvm_cpu*cpu,arm64_native_state*state){
 	memzero(state,sizeof(*state));
 	state->pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
 	state->sys[NATIVE_SCTLR]=UINT64_C(0x30d00800);
+	state->sys[NATIVE_MPIDR]=cpu->mpidr;
 }
 
 int kvm_cpu_init(kvm_cpu*cpu,mm_struct*mm,uint64_t address){
@@ -163,7 +170,7 @@ int kvm_cpu_init(kvm_cpu*cpu,mm_struct*mm,uint64_t address){
 	for(unsigned index=1;index<ARRAY_SIZE(init.features);index++)if(init.features[index])return ENOENT;
 	if(cpu->initialized&&cpu->features!=init.features[0])return EINVAL;
 	arm64_native_state state;
-	kvm_initial_state(&state);
+	kvm_initial_state(cpu,&state);
 	int result=virt_vcpu_set_state(cpu->core,&state,sizeof(state));
 	if(!result){
 		kvm_power_init(cpu,init.features[0]);
@@ -180,6 +187,13 @@ int kvm_sysreg_exit(kvm_cpu*cpu,arm64_native_state*state,uint64_t esr){
 	uint64_t id=ARM64_SYS_REG(op0,op1,crn,crm,op2);
 	unsigned reg=(esr>>5)&31;
 	uint64_t operand=reg==31?0:state->x[reg];
+	if(cpu->owner->vgic&&arm_vgic_has_sysreg((uint16_t)id,false)){
+		int result=arm_vgic_sysreg(cpu->owner->vgic,cpu->id,(uint16_t)id,&operand,!(esr&1),false);
+		if(result)return result;
+		if((esr&1)&&reg!=31)state->x[reg]=operand;
+		state->pc+=4;
+		return 0;
+	}
 	int timer=kvm_timer_access(cpu,state,id,&operand,!(esr&1),false);
 	if(timer!=ENOENT){
 		if(timer)return timer;

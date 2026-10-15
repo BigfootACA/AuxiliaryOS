@@ -29,8 +29,14 @@ static int64_t cpu_on(kvm_cpu*source,const arm64_native_state*state,bool legacy)
 	uint64_t affinity=state->x[1];
 	if(affinity&~PSCI_MPIDR_MASK)return PSCI_RET_INVALID_PARAMS;
 	kvm_vm*vm=source->owner;
-	if(affinity>=ARRAY_SIZE(vm->cpus))return PSCI_RET_INVALID_PARAMS;
-	kvm_cpu*target=vm->cpus[affinity];
+	kvm_cpu*target=NULL;
+	for(unsigned id=0;id<ARRAY_SIZE(vm->cpus);id++){
+		kvm_cpu*candidate=vm->cpus[id];
+		if(candidate&&(candidate->mpidr&PSCI_MPIDR_MASK)==affinity){
+			target=candidate;
+			break;
+		}
+	}
 	if(!target||!target->initialized)return PSCI_RET_INVALID_PARAMS;
 	if(target->power!=KVM_POWER_STOPPED)return legacy?PSCI_RET_INVALID_PARAMS:PSCI_RET_ALREADY_ON;
 	if(state->x[2]&3)return PSCI_RET_INVALID_ADDRESS;
@@ -56,7 +62,7 @@ static int64_t affinity_info(kvm_cpu*source,uint64_t affinity,uint64_t level){
 	bool found=false;
 	for(unsigned id=0;id<ARRAY_SIZE(source->owner->cpus);id++){
 		kvm_cpu*target=source->owner->cpus[id];
-		if(!target||!target->initialized||(id&mask)!=(affinity&mask))continue;
+		if(!target||!target->initialized||(target->mpidr&mask)!=(affinity&mask))continue;
 		found=true;
 		if(target->power!=KVM_POWER_STOPPED)return PSCI_0_2_AFFINITY_LEVEL_ON;
 	}

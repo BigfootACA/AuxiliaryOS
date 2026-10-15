@@ -123,6 +123,18 @@ static int sample(kvm_cpu*cpu,uint64_t*timeout_ms,bool install){
 			ms=(delta/frequency)*1000+((delta%frequency)*1000+frequency-1)/frequency;
 		*timeout_ms=MIN(*timeout_ms,MAX(ms,UINT64_C(1)));
 	}
+	if(cpu->owner->vgic){
+		int result=arm_vgic_set_level(
+			cpu->owner->vgic,cpu->id,cpu->owner->timer_irqs[KVM_TIMER_PHYSICAL],
+			!!(cpu->timer_levels&KVM_ARM_DEV_EL1_PTIMER)
+		);
+		if(result)return result;
+		result=arm_vgic_set_level(
+			cpu->owner->vgic,cpu->id,cpu->owner->timer_irqs[KVM_TIMER_VIRTUAL],
+			!!(cpu->timer_levels&KVM_ARM_DEV_EL1_VTIMER)
+		);
+		if(result)return result;
+	}
 	return 0;
 }
 
