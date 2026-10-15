@@ -4,6 +4,7 @@
 #include <kernel/core/kernel.h>
 #include <kernel/core/initdata.h>
 #include <kernel/core/log.h>
+#include <kernel/task/handoff.h>
 #include <kernel/time/timer.h>
 #include "tx-queue.h"
 
@@ -236,7 +237,10 @@ static int queue_worker(void *argument)
 	(void)argument;
 	for (;;) {
 		net_device *dev;
-		uintn_t flags = spinlock_lock_irqsave(&schedule_lock);
+		uintn_t flags;
+
+		sched_handoff_checkpoint();
+		flags = spinlock_lock_irqsave(&schedule_lock);
 
 		for (;;) {
 			uint64_t now = timer_read_milliseconds(), next = UINT64_MAX;
@@ -251,12 +255,8 @@ static int queue_worker(void *argument)
 				(void)schedule_remove_locked(dev);
 				break;
 			}
-			if (next == UINT64_MAX)
-				(void)wait_queue_wait_guarded_irqsave(&schedule_wait,
-					&schedule_lock, &flags);
-			else
-				(void)wait_queue_wait_guarded_irqsave_timeout(&schedule_wait,
-					&schedule_lock, &flags, next > now ? next - now : 1);
+			(void)sched_handoff_wait(&schedule_wait, &schedule_lock, &flags,
+					next == UINT64_MAX ? 0 : (next > now ? next - now : 1));
 		}
 		spinlock_unlock_irqrestore(&schedule_lock, flags);
 		if (queue_claim(dev))
