@@ -44,7 +44,7 @@ static void node_free(tmpfs_node*n){
 	hashmap_free(&n->by_name);
 	if(n->pages){
 		for(i=0;i<n->page_slots;i++)
-			if(n->pages[i])free_page(n->pages[i]);
+			if(n->pages[i]&&page_ref_dec(n->pages[i])==0)free_page(n->pages[i]);
 		free(n->pages);
 	}
 	if(n->target)free(n->target);
@@ -176,8 +176,13 @@ static int ensure_slots(tmpfs_node*n,size_t index){
 	if(index<n->page_slots)return 0;
 	// grow generously, a file that grows once usually grows again
 	want=n->page_slots?n->page_slots*2:8;
-	while(want<=index)want*=2;
-	if(unlikely(!(np=zalloc(want*sizeof(page*)))))RET(ENOMEM);
+	while(want<=index){
+		if(want>SIZE_MAX/2/sizeof(page*))RET(ENOMEM);
+		want*=2;
+	}
+	if(want>SIZE_MAX/sizeof(page*))RET(ENOMEM);
+	if(unlikely(!(np=mm_slab_alloc_flags(want*sizeof(page*),0))))RET(ENOMEM);
+	memzero(np,want*sizeof(page*));
 	for(i=0;i<n->page_slots;i++)np[i]=n->pages[i];
 	if(n->pages)free(n->pages);
 	n->pages=np;
@@ -192,7 +197,8 @@ page*tmpfs_node_page(tmpfs_node*n,size_t off,bool create){
 	if(index<n->page_slots&&n->pages[index])return n->pages[index];
 	if(!create)return NULL;
 	if(unlikely(ensure_slots(n,index)!=0))return NULL;
-	if(unlikely(!(p=alloc_page())))return NULL;
+	/* file_map can be entered with a VMA spinlock and always holds sb->lock. */
+	if(unlikely(!(p=alloc_pages_flags(0,0))))return NULL;
 	// a fresh page must read as zeroes, it is a hole being filled in
 	memzero(page_to_virt(p),PAGE_SIZE);
 	n->pages[index]=p;
@@ -205,7 +211,7 @@ void tmpfs_node_truncate(tmpfs_super*sb,tmpfs_node*n,size_t size){
 	first=round_up(size,PAGE_SIZE)/PAGE_SIZE;
 	for(i=first;i<n->page_slots;i++){
 		if(!n->pages[i])continue;
-		free_page(n->pages[i]);
+		if(page_ref_dec(n->pages[i])==0)free_page(n->pages[i]);
 		n->pages[i]=NULL;
 	}
 	// zero the tail of the last surviving page so a regrow reads as zeroes

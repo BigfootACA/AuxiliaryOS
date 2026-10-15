@@ -1,4 +1,5 @@
 #include"tmpfs-private.h"
+#include<kernel/mm/vma.h>
 
 static int tmpfs_close(file*fo){
 	tmpfs_node*n;
@@ -84,6 +85,11 @@ static int tmpfs_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	return 0;
 }
 
+static bool same_tmpfs_mapping(const file*mapped,const void*data){
+	const file*source=data;
+	return mapped&&source&&mapped->fs==source->fs&&mapped->userdata==source->userdata;
+}
+
 static int tmpfs_truncate(file*fo,size_t size){
 	tmpfs_node*n;
 	tmpfs_super*sb=tmpfs_file_super(fo);
@@ -91,9 +97,15 @@ static int tmpfs_truncate(file*fo,size_t size){
 	if(unlikely(!sb||!(n=tmpfs_file_node(fo))))RET(EBADF);
 	if(unlikely(n->type!=FILE_NORMAL))RET(EISDIR);
 	spinlock_lock(&sb->lock);
+	size_t old_size=n->size;
 	tmpfs_node_truncate(sb,n,size);
 	tmpfs_node_touch(n,TMPFS_TIME_MODIFY);
 	spinlock_unlock(&sb->lock);
+	if(size<old_size){
+		(void)mm_invalidate_file_mappings(same_tmpfs_mapping,fo);
+		uint64_t boundary=round_up((uint64_t)size,(uint64_t)PAGE_SIZE);
+		(void)mm_invalidate_private_file_mappings_after(same_tmpfs_mapping,fo,boundary);
+	}
 	return 0;
 }
 
