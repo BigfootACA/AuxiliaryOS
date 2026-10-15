@@ -268,9 +268,9 @@ static int qcom_dsi_downstream_binding_selftest(void){
 		r==0&&transfer.count==3&&transfer.channel[0]==0&&transfer.channel[1]==0&&transfer.channel[2]==0&&
 		transfer.type[0]==0x15&&transfer.type[1]==0x05&&transfer.type[2]==MIPI_DSI_PICTURE_PARAMETER_SET&&
 		transfer.length[0]==2&&transfer.length[1]==1&&transfer.length[2]==128&&transfer.first[0]==0x11&&transfer.second[0]==0&&
-		transfer.first[1]==0x29&&transfer.first[2]==0x11&&transfer.flags[0]==MIPI_DSI_MSG_USE_LPM&&
-		transfer.flags[1]==MIPI_DSI_MSG_USE_LPM&&transfer.flags[2]==MIPI_DSI_MSG_USE_LPM,
-		"send active NT35597 panel-on commands followed by the LP DSC PPS"
+		transfer.first[1] == 0x29 && transfer.first[2] == 0x11 && !transfer.flags[0] &&
+		!transfer.flags[1] && transfer.flags[2] == MIPI_DSI_MSG_USE_LPM,
+		"send HS NT35597 panel-on commands followed by the LP DSC PPS"
 	);
 	r=dsi_downstream_panel_disable(d);
 	check(
