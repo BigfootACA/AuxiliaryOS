@@ -1,0 +1,277 @@
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include <errno.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <kernel/fs/filesystem.h>
+#include <kernel/fs/pipe.h>
+#include <kernel/task/exec.h>
+#include <kernel/task/signal.h>
+#include <kernel/tty/tty.h>
+#include "adb.h"
+
+static int adb_shell_output(adb_session *s, bool v2, uint8_t channel,
+			    uint8_t *buffer, size_t length)
+{
+	uint32_t wire = usb_cpu_to_le32(length);
+
+	if (!v2)
+		return adb_stream_write(s, buffer + 5, length);
+	buffer[0] = channel;
+	memcpy(buffer + 1, &wire, sizeof(wire));
+	return adb_stream_write(s, buffer, length + 5);
+}
+
+int adb_shell_service(adb_session *s)
+{
+	char *command = strchr(s->destination, ':');
+	char *argv[] = { "/bin/sh", "-c", NULL, NULL };
+	char *envp[] = { "PATH=/bin:/sbin:/usr/bin:/usr/sbin", "HOME=/",
+			 "TERM=xterm", NULL };
+	file *input = NULL, *output = NULL, *error = NULL;
+	file *child_in = NULL, *child_out = NULL, *child_err = NULL;
+	task *child = NULL;
+	uint8_t *in = NULL, *out = NULL, header[5];
+	size_t pending = 0, position = 0, header_used = 0, remaining = 0, used,
+	       got;
+	char window[64];
+	size_t window_used = 0;
+	bool v2 = false, pty, stdout_done = false, stderr_done = false;
+	uint8_t channel = 0;
+	int r = ENOTSUP, code = 1;
+
+	if (!command)
+		return ENOTSUP;
+	if (!strncmp(s->destination, "shell", 5) &&
+	    (s->destination[5] == ':' || s->destination[5] == ',')) {
+		char options[128];
+		size_t length = command - s->destination - 5;
+		char *save = NULL, *option;
+
+		if (length >= sizeof(options))
+			return E2BIG;
+		memcpy(options, s->destination + 5, length);
+		options[length] = 0;
+		pty = !command[1];
+		for (option = strtok_r(options, ",", &save); option;
+		     option = strtok_r(NULL, ",", &save)) {
+			if (!strcmp(option, "v2"))
+				v2 = true;
+			else if (!strcmp(option, "pty"))
+				pty = true;
+			else if (!strcmp(option, "raw"))
+				pty = false;
+			else if (strncmp(option, "TERM=", 5))
+				return ENOTSUP;
+		}
+	} else if (!strncmp(s->destination, "exec:", 5)) {
+		pty = false;
+	} else {
+		return ENOTSUP;
+	}
+	command++;
+	if (*command)
+		argv[2] = command;
+	else
+		argv[1] = "-i";
+	in = malloc(ADB_MAX_PAYLOAD);
+	out = malloc(2053);
+	if (!in || !out) {
+		r = ENOMEM;
+		goto done;
+	}
+	if (pty) {
+		r = pty_open_pair(&input, &child_in, false);
+		if (r)
+			goto done;
+		output = file_ref(input);
+		child_out = file_ref(child_in);
+		child_err = file_ref(child_in);
+	} else {
+		r = pipe_create(&child_in, &input, FILE_NONBLOCK);
+		if (r)
+			goto done;
+		child_in->flags &= ~FILE_NONBLOCK;
+		r = pipe_create(&output, &child_out, FILE_NONBLOCK);
+		if (r)
+			goto done;
+		child_out->flags &= ~FILE_NONBLOCK;
+		if (v2) {
+			r = pipe_create(&error, &child_err, FILE_NONBLOCK);
+			if (r)
+				goto done;
+			child_err->flags &= ~FILE_NONBLOCK;
+		} else {
+			child_err = file_ref(child_out);
+		}
+	}
+	child = user_task_create_args("adb-shell", "/bin/sh", argv, envp);
+	if (!child) {
+		r = errno ?: ENOMEM;
+		goto done;
+	}
+	r = user_task_set_stdio(child, child_in, child_out, child_err);
+	if (!r && child->sid != child->pid)
+		r = task_set_sid(child);
+	if (!r && pty)
+		r = pty_bind_session(child_in, child->sid, child->pgid);
+	if (!r)
+		r = task_start(child);
+	if (r) {
+		(void)user_task_discard(child);
+		child = NULL;
+		goto done;
+	}
+	file_unref(child_in);
+	file_unref(child_out);
+	file_unref(child_err);
+	child_in = child_out = child_err = NULL;
+	stderr_done = !error;
+	while (!adb_session_stopped(s) && !(stdout_done && stderr_done)) {
+		bool progress = false;
+
+		if (!pending && input) {
+			if (v2 && !remaining) {
+				r = adb_stream_read(s, header + header_used,
+						    5 - header_used, &got,
+						    false);
+				if (!r) {
+					header_used += got;
+					progress = true;
+				}
+				if (header_used == 5) {
+					channel = header[0];
+					remaining = usb_get_le32(header + 1);
+					header_used = 0;
+					if ((channel != 0 && channel != 4 &&
+					     channel != 5) ||
+					    remaining > 65536 ||
+					    (channel == 4 && remaining)) {
+						r = EPROTO;
+						goto done;
+					}
+					if (channel == 4) {
+						if (pty) {
+							in[0] = 4;
+							pending = 1;
+							position = 0;
+						} else {
+							file_unref(input);
+							input = NULL;
+						}
+					}
+				}
+			}
+			if (!pending && input && (!v2 || remaining)) {
+				r = adb_stream_read(
+					s, in,
+					v2 ? MIN((size_t)ADB_MAX_PAYLOAD,
+						 remaining) :
+					     ADB_MAX_PAYLOAD,
+					&got, false);
+				if (!r) {
+					pending = got;
+					position = 0;
+					progress = true;
+					if (v2)
+						remaining -= got;
+				}
+			}
+		}
+		if (pending && v2 && channel == 5) {
+			if (pending >= sizeof(window) - window_used) {
+				r = EPROTO;
+				goto done;
+			}
+			memcpy(window + window_used, in + position, pending);
+			window_used += pending;
+			pending = 0;
+			if (!remaining) {
+				char *separator, *end;
+				unsigned long rows, columns;
+
+				window[window_used] = 0;
+				rows = strtoul(window, &separator, 10);
+				if (*separator == 'x') {
+					columns = strtoul(separator + 1, &end,
+							  10);
+					if (pty && end != separator + 1 &&
+					    rows <= UINT16_MAX &&
+					    columns <= UINT16_MAX)
+						(void)pty_set_window(
+							input, rows, columns);
+				}
+				window_used = 0;
+			}
+		}
+		if (pending && input) {
+			r = file_write(input, in + position, pending, &used);
+			if (r && r != EAGAIN && r != EINTR) {
+				file_unref(input);
+				input = NULL;
+				pending = 0;
+			} else if (!r) {
+				position += used;
+				pending -= used;
+				progress |= used != 0;
+			}
+		}
+		for (unsigned int i = 0; i < 2; i++) {
+			file *source = i ? error : output;
+			bool *finished = i ? &stderr_done : &stdout_done;
+
+			if (!source || *finished)
+				continue;
+			r = file_read(source, out + 5, 2048, &got);
+			if (!r && got) {
+				r = adb_shell_output(s, v2, i ? 2 : 1, out,
+						     got);
+				if (r)
+					goto done;
+				progress = true;
+			} else if ((!r && !got) || (pty && r == EIO)) {
+				*finished = true;
+			} else if (r != EAGAIN && r != EINTR) {
+				goto done;
+			}
+		}
+		if (!progress)
+			task_msleep(2);
+	}
+	r = adb_session_stopped(s) ? ESHUTDOWN : 0;
+	while (child && !r) {
+		bool exited;
+
+		sched_lock_acquire();
+		exited = child->state == TASK_ZOMBIE ||
+			 child->state == TASK_DEAD;
+		sched_lock_release();
+		if (exited)
+			break;
+		if (adb_session_stopped(s))
+			r = ESHUTDOWN;
+		else
+			task_msleep(2);
+	}
+done:
+	file_unref(input);
+	file_unref(output);
+	file_unref(error);
+	file_unref(child_in);
+	file_unref(child_out);
+	file_unref(child_err);
+	if (child) {
+		if (r) {
+			(void)signal_send_pgrp(child->pgid, SIGKILL);
+			(void)signal_send(child, SIGKILL, SI_KERNEL, 0);
+		}
+		(void)task_join(child, &code);
+	}
+	if (v2 && !r) {
+		out[5] = code;
+		r = adb_shell_output(s, true, 3, out, 1);
+	}
+	free(in);
+	free(out);
+	return r;
+}

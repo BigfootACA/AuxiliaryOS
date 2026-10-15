@@ -1,3 +1,7 @@
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/descriptors.c.o
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/protocol.c.o
 target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/driver.c.o
+target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/shell.c.o
+target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/sync.c.o
+target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/auth.c.o
+target-kernel-drivers-usb-gadget-adb += $(O)/kernel/drivers/usb/gadget/adb/rsa.c.o

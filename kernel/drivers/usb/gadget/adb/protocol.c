@@ -1,228 +1,308 @@
-/* SPDX-License-Identifier: LGPL-3.0-or-later */
+// SPDX-License-Identifier: LGPL-3.0-or-later
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+#include "adb.h"
 
-#define TAG "usb-adb"
-#include<defines.h>
-#include<errno.h>
-#include<stddef.h>
-#include<stdint.h>
-#include<stdbool.h>
-#include<stdio.h>
-#include<string.h>
-#include<config.h>
-#include<kernel/core/log.h>
-#include"adb.h"
+static adb_session *adb_find_session(adb_state *state, uint32_t local,
+				     uint32_t remote)
+{
+	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
+		adb_session *s = &state->sessions[i];
 
-static adb_session*adb_find_session(adb_state*state,uint32_t local_id,uint32_t remote_id){
-	if(!state||!local_id||!remote_id)return NULL;
-	for(unsigned index=0;index<ARRAY_SIZE(state->sessions);index++){
-		adb_session*session=&state->sessions[index];
-		if(session->active&&session->local_id==local_id&&session->remote_id==remote_id)return session;
+		if (s->active && s->local_id == local && s->remote_id == remote)
+			return s;
 	}
 	return NULL;
 }
 
-static adb_session*adb_allocate_session(adb_state*state,uint32_t remote_id){
-	if(!state||!remote_id)return NULL;
-	for(unsigned index=0;index<ARRAY_SIZE(state->sessions);index++){
-		adb_session*session=&state->sessions[index];
-		if(session->active)continue;
-		memzero(session,sizeof(*session));
-		session->active=true;
-		session->remote_id=remote_id;
-		session->local_id=state->next_local_id++;
-		if(!state->next_local_id)state->next_local_id=1;
-		return session;
-	}
-	return NULL;
-}
-
-static void adb_release_session(adb_session*session){
-	if(session)memzero(session,sizeof(*session));
-}
-
-static int adb_send_connection(adb_state*state){
-	static const char banner[]=
+static int adb_send_connection(adb_state *state)
+{
+	static const char banner[] =
 		"device::ro.product.name=AuxiliaryOS;ro.product.model=AuxiliaryOS;"
-		"ro.product.device=sdm845;features=;";
-	return adb_queue_message(
-		state,ADB_COMMAND_CNXN,ADB_PROTOCOL_VERSION,ADB_MAX_PAYLOAD,
-		banner,sizeof(banner)
-	);
-}
+		"ro.product.device=auxiliary;features=shell_v2;";
+	int r = adb_queue_message(state, ADB_COMMAND_CNXN, ADB_PROTOCOL_VERSION,
+				  ADB_MAX_PAYLOAD, banner, sizeof(banner));
 
-static int adb_send_stream(
-	adb_state*state,adb_session*session,uint32_t command,
-	const void*payload,size_t payload_length
-){
-	if(unlikely(!state||!session||!session->active))return EINVAL;
-	return adb_queue_message(
-		state,command,session->local_id,session->remote_id,
-		payload,payload_length
-	);
-}
-
-static size_t adb_trim_command(char*command,size_t length){
-	while(length&&(command[length-1U]=='\0'||command[length-1U]=='\r'||command[length-1U]=='\n'))length--;
-	command[length]='\0';
-	return length;
-}
-
-static int adb_execute_command(
-	adb_state*state,const void*payload,size_t payload_length,
-	size_t*output_length,bool*exit_shell
-){
-	char*command;
-	char*output;
-	size_t output_size;
-	size_t length;
-	int written;
-	if(unlikely(!state||!output_length||!exit_shell))return EINVAL;
-	command=state->command_buffer;
-	output=(char*)state->command_output;
-	output_size=sizeof(state->command_output);
-	length=MIN(payload_length,sizeof(state->command_buffer)-1U);
-	memcpy(command,payload,length);
-	length=adb_trim_command(command,length);
-	*exit_shell=false;
-	if(!length)written=snprintf(output,output_size,"auxiliary# ");
-	else if(!strcmp(command,"help"))written=snprintf(
-		output,output_size,
-		"commands: help, uname -a, id, getprop ro.product.device, echo, exit\n"
-	);
-	else if(!strcmp(command,"uname -a"))written=snprintf(
-		output,output_size,"AuxiliaryOS auxiliary %s aarch64\n",CONFIG_VERSION
-	);
-	else if(!strcmp(command,"id"))written=snprintf(
-		output,output_size,"uid=0(root) gid=0(root) groups=0(root)\n"
-	);
-	else if(!strcmp(command,"getprop ro.product.device"))written=snprintf(output,output_size,"sdm845\n");
-	else if(!strncmp(command,"echo ",5))written=snprintf(output,output_size,"%s\n",command+5);
-	else if(!strcmp(command,"echo"))written=snprintf(output,output_size,"\n");
-	else if(!strcmp(command,"exit")){
-		*exit_shell=true;
-		written=0;
-	}else written=snprintf(output,output_size,"sh: %s: not found\n",command);
-	if(written<0)return EIO;
-	*output_length=MIN((size_t)written,output_size-1U);
-	return 0;
-}
-
-static int adb_send_command_output(
-	adb_state*state,adb_session*session,
-	const void*command,size_t command_length,bool close_after_output
-){
-	size_t output_length;
-	bool exit_shell;
-	int r;
-	if((r=adb_execute_command(
-		state,command,command_length,&output_length,&exit_shell
-	))!=0)return r;
-	if(exit_shell){
-		r=adb_send_stream(state,session,ADB_COMMAND_CLSE,NULL,0);
-		adb_release_session(session);
-		return r;
-	}
-	if(!output_length){
-		if(!close_after_output)return 0;
-		r=adb_send_stream(state,session,ADB_COMMAND_CLSE,NULL,0);
-		adb_release_session(session);
-		return r;
-	}
-	if((r=adb_send_stream(state,session,ADB_COMMAND_WRTE,state->command_output,output_length))!=0)return r;
-	session->waiting_ack=true;
-	session->close_after_ack=close_after_output;
-	return 0;
-}
-
-static int adb_handle_open(
-	adb_state*state,uint32_t remote_id,
-	const void*payload,size_t payload_length
-){
-	char destination[ADB_COMMAND_BUFFER_SIZE];
-	adb_session*session;
-	size_t length=MIN(payload_length,sizeof(destination)-1U);
-	int r;
-	if(!remote_id)return EPROTO;
-	memcpy(destination,payload,length);
-	destination[length]='\0';
-	length=adb_trim_command(destination,length);
-	if(!(session=adb_allocate_session(state,remote_id)))return adb_queue_message(state,ADB_COMMAND_CLSE,0,remote_id,NULL,0);
-	if(strncmp(destination,"shell:",6)){
-		r=adb_send_stream(state,session,ADB_COMMAND_CLSE,NULL,0);
-		adb_release_session(session);
-		return r;
-	}
-	session->interactive=length==6U;
-	if((r=adb_send_stream(state,session,ADB_COMMAND_OKAY,NULL,0))!=0){
-		adb_release_session(session);
-		return r;
-	}
-	return adb_send_command_output(
-		state,session,destination+6,length-6U,
-		!session->interactive
-	);
-}
-
-static int adb_handle_okay(adb_state*state,uint32_t remote_id,uint32_t local_id){
-	adb_session*session=adb_find_session(state,local_id,remote_id);
-	int r;
-	if(!session)return ENOENT;
-	if(!session->waiting_ack)return 0;
-	session->waiting_ack=false;
-	if(!session->close_after_ack)return 0;
-	r=adb_send_stream(state,session,ADB_COMMAND_CLSE,NULL,0);
-	adb_release_session(session);
+	if (!r)
+		state->connected = true;
 	return r;
 }
 
-static int adb_handle_write(
-	adb_state*state,uint32_t remote_id,uint32_t local_id,
-	const void*payload,size_t payload_length
-){
-	adb_session*session=adb_find_session(state,local_id,remote_id);
-	int r;
-	if(!session)return adb_queue_message(state,ADB_COMMAND_CLSE,local_id,remote_id,NULL,0);
-	if((r=adb_send_stream(state,session,ADB_COMMAND_OKAY,NULL,0))!=0)return r;
-	if(!session->interactive||!payload_length)return 0;
-	return adb_send_command_output(state,session,payload,payload_length,false);
+bool adb_session_stopped(adb_session *s)
+{
+	adb_state *state = s->state;
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	bool stopped = s->stopped || !state->configured ||
+		       state->transport_error;
+
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	return stopped;
 }
 
-static int adb_handle_close(adb_state*state,uint32_t remote_id,uint32_t local_id){
-	adb_session*session=adb_find_session(state,local_id,remote_id);
-	int r;
-	if(!session)return 0;
-	r=adb_send_stream(state,session,ADB_COMMAND_CLSE,NULL,0);
-	adb_release_session(session);
+static int adb_session_wait(adb_session *s, uintn_t *flags)
+{
+	adb_state *state = s->state;
+
+	if (s->stopped || !state->configured || state->transport_error)
+		return ESHUTDOWN;
+	return wait_queue_wait_guarded_irqsave(&state->changed, &state->tx_lock,
+					       flags);
+}
+
+int adb_stream_read(adb_session *s, void *data, size_t capacity, size_t *used,
+		    bool wait)
+{
+	adb_state *state = s->state;
+	uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+	bool acknowledge = false;
+	int r = 0;
+
+	*used = 0;
+	while (!s->received && !s->stopped && state->configured &&
+	       !state->transport_error) {
+		if (!wait) {
+			r = EAGAIN;
+			goto out;
+		}
+		r = adb_session_wait(s, &flags);
+		if (r)
+			goto out;
+	}
+	if (s->stopped || !state->configured || state->transport_error) {
+		r = ESHUTDOWN;
+		goto out;
+	}
+	*used = MIN(capacity, s->received - s->consumed);
+	memcpy(data, s->input + s->consumed, *used);
+	s->consumed += *used;
+	if (s->consumed == s->received) {
+		s->received = s->consumed = 0;
+		acknowledge = true;
+	}
+out:
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	if (acknowledge)
+		r = adb_queue_message(state, ADB_COMMAND_OKAY, s->local_id,
+				      s->remote_id, NULL, 0);
 	return r;
 }
 
-int adb_protocol_receive(
-	adb_state*state,const adb_message*message,
-	const void*payload,size_t payload_length
-){
-	uint32_t command,arg0,arg1;
-	if(unlikely(!state||!message||(!payload&&payload_length)))return EINVAL;
-	command=usb_get_le32(&message->command);
-	arg0=usb_get_le32(&message->arg0);
-	arg1=usb_get_le32(&message->arg1);
-	switch(command){
-		case ADB_COMMAND_CNXN:
-			adb_protocol_reset(state);
+int adb_stream_write(adb_session *s, const void *buffer, size_t length)
+{
+	adb_state *state = s->state;
+	const uint8_t *data = buffer;
+	uintn_t flags;
+	size_t chunk;
+	int r;
+
+	while (length) {
+		chunk = MIN(length, (size_t)state->peer_payload);
+		flags = spinlock_lock_irqsave(&state->tx_lock);
+		if (s->stopped || !state->configured ||
+		    state->transport_error) {
+			spinlock_unlock_irqrestore(&state->tx_lock, flags);
+			return ESHUTDOWN;
+		}
+		s->waiting_ack = true;
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		r = adb_queue_message(state, ADB_COMMAND_WRTE, s->local_id,
+				      s->remote_id, data, chunk);
+		if (r)
+			return r;
+		flags = spinlock_lock_irqsave(&state->tx_lock);
+		while (s->waiting_ack) {
+			r = adb_session_wait(s, &flags);
+			if (r) {
+				spinlock_unlock_irqrestore(&state->tx_lock,
+							   flags);
+				return r;
+			}
+		}
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		data += chunk;
+		length -= chunk;
+	}
+	return 0;
+}
+
+static void adb_session_stop(adb_session *s)
+{
+	adb_state *state = s->state;
+	uintn_t flags;
+
+	if (!state)
+		return;
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	s->stopped = true;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	wait_queue_wake_all(&state->changed);
+	if (s->worker) {
+		(void)task_join(s->worker, NULL);
+		s->worker = NULL;
+	}
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	s->active = false;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+}
+
+void adb_sessions_stop(adb_state *state)
+{
+	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++)
+		adb_session_stop(&state->sessions[i]);
+}
+
+void adb_protocol_reset(adb_state *state)
+{
+	state->connected = false;
+	state->challenge_pending = false;
+	adb_sessions_stop(state);
+	if (!state->next_local_id)
+		state->next_local_id = 1;
+}
+
+static int adb_handle_open(adb_state *state, uint32_t remote,
+			   const void *payload, size_t length)
+{
+	adb_session *s = NULL;
+	int r;
+
+	if (!remote || !length || length > ADB_DESTINATION_SIZE ||
+	    ((const char *)payload)[length - 1] ||
+	    memchr(payload, 0, length - 1))
+		return EPROTO;
+	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
+		adb_session *candidate = &state->sessions[i];
+		uintn_t flags = spinlock_lock_irqsave(&state->tx_lock);
+		bool available = !candidate->active || candidate->finished;
+
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		if (available) {
+			adb_session_stop(candidate);
+			s = candidate;
+			break;
+		}
+	}
+	if (!s)
+		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
+					 NULL, 0);
+	memzero(s, sizeof(*s));
+	s->state = state;
+	s->remote_id = remote;
+	s->local_id = state->next_local_id++;
+	if (!state->next_local_id)
+		state->next_local_id = 1;
+	s->active = true;
+	memcpy(s->destination, payload, length);
+	s->worker = task_create_kernel_ex("adbd-service", adb_service_worker, s,
+					  TASK_PRIORITY_DEFAULT, false);
+	if (!s->worker) {
+		s->active = false;
+		return adb_queue_message(state, ADB_COMMAND_CLSE, 0, remote,
+					 NULL, 0);
+	}
+	r = adb_queue_message(state, ADB_COMMAND_OKAY, s->local_id, remote,
+			      NULL, 0);
+	if (!r)
+		r = task_start(s->worker);
+	if (r) {
+		task_free(s->worker);
+		s->worker = NULL;
+		s->active = false;
+	}
+	return r;
+}
+
+int adb_protocol_receive(adb_state *state, const adb_message *message,
+			 const void *payload, size_t length)
+{
+	uint32_t command = usb_get_le32(&message->command);
+	uint32_t remote = usb_get_le32(&message->arg0);
+	uint32_t local = usb_get_le32(&message->arg1);
+	adb_session *s;
+	uintn_t flags;
+	int r = 0;
+
+	if (command == ADB_COMMAND_CNXN) {
+		adb_protocol_reset(state);
+		if (remote < 0x01000000 || !local)
+			return EPROTO;
+		state->peer_version = MIN(remote, ADB_PROTOCOL_VERSION);
+		state->peer_payload = MIN(local, ADB_MAX_PAYLOAD);
+		return state->no_auth ? adb_send_connection(state) :
+					adb_auth_challenge(state);
+	}
+	if (command == ADB_COMMAND_AUTH && !state->connected) {
+		if (remote == 2 && state->challenge_pending &&
+		    adb_auth_verify(state->token, payload, length)) {
+			state->challenge_pending = false;
 			return adb_send_connection(state);
-		case ADB_COMMAND_AUTH:return adb_send_connection(state);
-		case ADB_COMMAND_OPEN:return adb_handle_open(state,arg0,payload,payload_length);
-		case ADB_COMMAND_OKAY:return adb_handle_okay(state,arg0,arg1);
-		case ADB_COMMAND_WRTE:return adb_handle_write(state,arg0,arg1,payload,payload_length);
-		case ADB_COMMAND_CLSE:return adb_handle_close(state,arg0,arg1);
-		case ADB_COMMAND_SYNC:return 0;
-		default:
-			log_warn("unsupported ADB command 0x%08x",command);
-			return ENOTSUP;
+		}
+		/* Public-key offers require authorization outside the USB transport. */
+		return remote == 2 ? adb_auth_challenge(state) : EACCES;
 	}
+	if (!state->connected)
+		return EACCES;
+	if (command == ADB_COMMAND_OPEN)
+		return adb_handle_open(state, remote, payload, length);
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	s = adb_find_session(state, local, remote);
+	if (!s) {
+		spinlock_unlock_irqrestore(&state->tx_lock, flags);
+		return command == ADB_COMMAND_CLSE ?
+			       0 :
+			       adb_queue_message(state, ADB_COMMAND_CLSE, local,
+						 remote, NULL, 0);
+	}
+	switch (command) {
+	case ADB_COMMAND_OKAY:
+		s->waiting_ack = false;
+		break;
+	case ADB_COMMAND_CLSE:
+		s->stopped = true;
+		break;
+	case ADB_COMMAND_WRTE:
+		if (s->received || length > sizeof(s->input)) {
+			r = EPROTO;
+			break;
+		}
+		if (length) {
+			memcpy(s->input, payload, length);
+			s->received = length;
+			s->consumed = 0;
+		}
+		break;
+	default:
+		r = ENOTSUP;
+		break;
+	}
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	wait_queue_wake_all(&state->changed);
+	if (!r && command == ADB_COMMAND_CLSE)
+		return adb_queue_message(state, ADB_COMMAND_CLSE, local, remote,
+					 NULL, 0);
+	if (!r && command == ADB_COMMAND_WRTE && !length)
+		return adb_queue_message(state, ADB_COMMAND_OKAY, local, remote,
+					 NULL, 0);
+	return r;
 }
 
-void adb_protocol_reset(adb_state*state){
-	if(!state)return;
-	memzero(state->sessions,sizeof(state->sessions));
-	state->next_local_id=1;
+int adb_service_worker(void *argument)
+{
+	adb_session *s = argument;
+	adb_state *state = s->state;
+	uintn_t flags;
+	int r;
+
+	if (!strcmp(s->destination, "sync:"))
+		r = adb_sync_service(s);
+	else
+		r = adb_shell_service(s);
+	if (!adb_session_stopped(s))
+		(void)adb_queue_message(state, ADB_COMMAND_CLSE, s->local_id,
+					s->remote_id, NULL, 0);
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	s->finished = true;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	return r;
 }
