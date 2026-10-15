@@ -1,0 +1,6 @@
+ifeq ($(ARCH),arm64)
+target-user-kvm-test += $(O)/user/kvm-test/main.c.o
+target-user-kvm-test += $(O)/user/kvm-test/guest.S.o
+$(O)/user/kvm-test.elf: $(target-user-kvm-test)
+target-user += $(O)/user/kvm-test.stripped.elf
+endif

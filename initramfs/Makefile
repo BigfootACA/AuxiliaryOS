@@ -6,6 +6,7 @@
 INITRAMFS_DIR := $(O)/initramfs.dir
 ifeq ($(ARCH),arm64)
 initramfs-kexec-deps := $(O)/user/kexec-test.stripped.elf
+initramfs-kexec-deps += $(O)/user/kvm-test.stripped.elf
 endif
 initramfs-deps := \
 	$(initramfs-kexec-deps) \
@@ -58,6 +59,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/efi.stripped.elf $(INITRAMFS_DIR)/bin/efi
 	@cp $(O)/user/ktools.stripped.elf $(INITRAMFS_DIR)/bin/ktools
 	@if [ "$(ARCH)" = arm64 ];then cp $(O)/user/kexec-test.stripped.elf $(INITRAMFS_DIR)/bin/kexec-test;fi
+	@if [ "$(ARCH)" = arm64 ];then cp $(O)/user/kvm-test.stripped.elf $(INITRAMFS_DIR)/bin/kvm-test;fi
 	@cp $(O)/user/perf.stripped.elf $(INITRAMFS_DIR)/bin/perf
 	@cp $(O)/user/nettools.stripped.elf $(INITRAMFS_DIR)/bin/nettools
 	@cp $(O)/user/iperf3.stripped.elf $(INITRAMFS_DIR)/bin/iperf3
