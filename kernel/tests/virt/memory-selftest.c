@@ -229,11 +229,48 @@ done:
 	mm_pinned_unref(backing);
 }
 
+static void resize_test(void){
+	virt_memory*memory=virt_memory_create(32);
+	mm_pinned_region*backing=mm_pinned_alloc(0);
+	virt_memory_view*old=NULL,*grown=NULL,*mapped=NULL,*removed=NULL,*shrunk=NULL;
+	if(!check(memory&&backing,"prepare dynamically sized internal memory snapshots"))goto done;
+	old=virt_memory_acquire(memory);
+	unsigned slots=VIRT_MEMORY_SLOT_COUNT+17;
+	grown=virt_memory_view_resize(old,slots);
+	if(!check(grown&&virt_memory_view_slot_count(grown)==slots,"grow a private view beyond the default KVM slot count"))goto done;
+	check(virt_memory_view_slot_count(old)==VIRT_MEMORY_SLOT_COUNT,"growth never changes the original snapshot or published ABI size");
+	virt_memory_slot slot={.address=0x800000,.size=PAGE_SIZE,.access=VIRT_MEMORY_READ,.backing=backing};
+	mapped=virt_memory_view_replace(grown,slots-1,&slot);
+	if(!check(mapped!=NULL,"install real backing in a dynamically added slot"))goto done;
+	uintn_t physical=0;
+	check(
+		!virt_memory_translate(mapped,slot.address,1,VIRT_MEMORY_READ,&physical)&&physical==mm_pinned_phys(backing),
+		"translation traverses high numbered slots and retains exact backing"
+	);
+	check(virt_memory_translate(mapped,slot.address,1,VIRT_MEMORY_WRITE,&physical)==EACCES,"high slots preserve read-only permissions");
+	check(virt_memory_translate(grown,slot.address,1,VIRT_MEMORY_READ,&physical)==EFAULT,"adding a high slot preserves old readers");
+	check(!virt_memory_view_resize(mapped,VIRT_MEMORY_SLOT_COUNT)&&errno==EBUSY,"shrinking cannot silently drop a live high slot");
+	check(!virt_memory_view_resize(mapped,0)&&errno==EINVAL,"reject an empty snapshot capacity");
+	removed=virt_memory_view_replace(mapped,slots-1,NULL);
+	shrunk=virt_memory_view_resize(removed,VIRT_MEMORY_SLOT_COUNT);
+	check(shrunk&&virt_memory_view_slot_count(shrunk)==VIRT_MEMORY_SLOT_COUNT,"shrink empty tail slots without losing memory ownership");
+	check(!virt_memory_translate(mapped,slot.address,1,VIRT_MEMORY_READ,&physical),"shrink/removal cannot release a retained reader's RAM");
+done:
+	virt_memory_view_unref(shrunk);
+	virt_memory_view_unref(removed);
+	virt_memory_view_unref(mapped);
+	virt_memory_view_unref(grown);
+	virt_memory_view_unref(old);
+	mm_pinned_unref(backing);
+	virt_memory_unref(memory);
+}
+
 static int memory_selftest(void){
 	passed=failed=0;
 	lifetime_test();
 	concurrent_test();
 	preparation_test();
+	resize_test();
 	log_info("virt memory self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

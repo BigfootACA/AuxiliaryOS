@@ -9,6 +9,7 @@
 #include<kernel/mm/pinned.h>
 #include<kernel/mm/user-pages.h>
 
+/* Default initial snapshot size and the current KVM UAPI slot limit. */
 #define VIRT_MEMORY_SLOT_COUNT 64
 #define VIRT_MEMORY_MIN_IPA_BITS 32
 #define VIRT_MEMORY_MAX_IPA_BITS 52
@@ -48,11 +49,15 @@ extern virt_memory_view*virt_memory_view_ref(virt_memory_view*view);
 extern void virt_memory_view_unref(virt_memory_view*view);
 extern uint64_t virt_memory_view_generation(const virt_memory_view*view);
 extern unsigned virt_memory_view_ipa_bits(const virt_memory_view*view);
+extern unsigned virt_memory_view_slot_count(const virt_memory_view*view);
 extern int virt_memory_view_slot(const virt_memory_view*view,unsigned id,virt_memory_slot*slot);
 /* Prepare a new owned snapshot without publishing it. NULL removes a slot.
  * The caller can install hardware translations before publishing the view. */
 extern virt_memory_view*virt_memory_view_replace(const virt_memory_view*view,unsigned id,const virt_memory_slot*slot);
 extern virt_memory_view*virt_memory_view_clone(const virt_memory_view*view);
+/* Internal producers may grow snapshots beyond the default/UAPI slot count.
+ * Shrinking cannot discard live backing; old snapshots and rights stay intact. */
+extern virt_memory_view*virt_memory_view_resize(const virt_memory_view*view,unsigned slots);
 extern int virt_memory_translate(const virt_memory_view*view,uint64_t address,size_t size,unsigned access,uintn_t*physical);
 extern bool virt_memory_view_valid(const virt_memory_view*view);
 /* Raw owned frames remain available for cache retirement after revocation. */
