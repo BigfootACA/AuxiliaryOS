@@ -5,4 +5,5 @@ target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-hyp-space-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-native-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-native-fixture.S.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-core-selftest.c.o
+target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-user-memory-selftest.c.o
 endif

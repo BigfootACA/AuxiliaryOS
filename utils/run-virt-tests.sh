@@ -47,6 +47,8 @@ run_case(){
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
 	local pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp"
 	local debugger="$LOGDIR/$name.gdb"
+	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core'
+	commandline+=',virt-user-memory kernel_only_test'
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	if ! "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1;then
@@ -57,7 +59,7 @@ run_case(){
 	qemu_test_register_guest "$pidfile" "$qmp"
 	"$QEMU" "${machine[@]}" -dtb "$dtb" -pidfile "$pidfile" \
 		-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
-		-append 'loglevel=6 driver_selftest=virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core kernel_only_test' \
+		-append "$commandline" \
 		-serial "file:$log" -qmp "unix:$qmp,server=on,wait=off" \
 		-gdb "unix:$debugger,server=on,wait=off" >"$LOGDIR/$name-qemu.log" 2>&1 &
 	local child=$! startup=$((SECONDS+10))
@@ -94,11 +96,13 @@ run_case(){
 	fi
 	if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$log";then return 1;fi
 	grep -aEq 'virt memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'user page pin self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 Stage-2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	if [ "$virtualization" = on ];then
 		grep -aEq 'EL2 private space self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'ARM64 native vCPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'virt core self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'virt user memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'ARM64 Stage-2 hardware checks complete' "$log"
 		grep -aq 'ARM64 Stage-2 width 40 hardware checks complete' "$log"
 		if [ "$cpu" = neoverse-n1 ];then grep -aq 'ARM64 Stage-2 width 48 hardware checks complete' "$log";fi
@@ -107,6 +111,7 @@ run_case(){
 	printf 'PASS: %s (4 CPUs, %s, virtualization=%s)\n' "$name" "$accel" "$virtualization"
 	grep -aE 'virt memory self test done:|ARM64 Stage-2 self test done:|EL2 private space self test done:|ARM64 native vCPU self test done:' "$log"
 	grep -aE 'virt core self test done:|generic VM lifecycle.*skipped:' "$log"
+	grep -aE 'user page pin self test done:|virt user memory self test done:|ordinary VMM RAM.*skipped:' "$log"
 }
 
 acceleration="$(bash utils/qemu-accel.sh "$QEMU")"
