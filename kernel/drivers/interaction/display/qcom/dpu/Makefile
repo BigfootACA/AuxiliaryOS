@@ -4,6 +4,7 @@ target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/intera
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/bus.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/pipeline.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/scanout.c.o
+target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/fetch.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/perf-calc.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/perf.c.o
 target-kernel-drivers-interaction-display-qcom-dpu += $(O)/kernel/drivers/interaction/display/qcom/dpu/interrupts.c.o

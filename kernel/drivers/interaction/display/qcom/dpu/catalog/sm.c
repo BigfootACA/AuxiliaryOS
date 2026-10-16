@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"catalog.h"
 #include "../perf.h"
+#include "../fetch.h"
 
 static const struct dpu_perf_cfg sm8750_perf = {
 	.bandwidth_margin = 120,
@@ -219,6 +220,7 @@ const qcom_dpu_variant dpu_v10_0_sm8650={
 const qcom_dpu_variant dpu_v12_0_sm8750={
 	.perf = &sm8750_perf,
 	.name="SM8750",
+	.fetch = &dpu_fetch_sm8750,
 	.core_major=12,
 	.core_minor=0,
 	.pipe_count=6,

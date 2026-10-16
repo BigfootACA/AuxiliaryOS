@@ -518,6 +518,9 @@ static int dpu_release(qcom_dpu*dpu){
 		if (r)
 			return r;
 	}
+	r = dpu_fetch_release(dpu);
+	if (r)
+		return r;
 	r = dpu_perf_release(dpu);
 	if (r)
 		return r;
@@ -565,6 +568,9 @@ static int dpu_start(
 	if (r)
 		return r;
 	if(acquire_clocks&&(r=dpu_enable_clocks(dpu))!=0)goto fail;
+	r = dpu_fetch_probe(dpu);
+	if (r)
+		goto fail;
 	if((r=qcom_mdss_register_dpu(dpu->mdss,dpu))!=0)goto fail;
 	pipeline=qcom_mdss_pipeline(dpu->mdss);
 	for(unsigned i=0;i<dpu->variant->pipe_count;i++){

@@ -24,6 +24,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/time/timer.h>
 #include"catalog-types.h"
+#include "fetch.h"
 #include "perf.h"
 struct qcom_dpu_perf;
 struct qcom_mdss_bus;
@@ -257,6 +258,7 @@ struct qcom_dpu{
 	clk*clocks[QCOM_DISPLAY_MAX_CLOCKS];
 	qcom_dpu_pipe pipes[QCOM_DPU_MAX_PIPES];
 	struct qcom_dpu_perf *perf;
+	struct qcom_dpu_fetch *fetch;
 	unsigned clock_count;
 	unsigned int clocks_enabled;
 	unsigned irq;
@@ -266,6 +268,7 @@ struct qcom_dpu{
 	bool irq_registered;
 	bool clocks_on;
 	bool perf_required;
+	bool fetch_required;
 };
 
 static inline device *dpu_dma_device(qcom_dpu *dpu)

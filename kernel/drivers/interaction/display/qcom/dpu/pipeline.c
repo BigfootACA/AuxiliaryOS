@@ -411,6 +411,13 @@ static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const disp
 	r = dpu_perf_prepare(pipe, mode, layer);
 	if (r)
 		return r;
+	r = dpu_fetch_prepare(pipe);
+	if (!r && pipe->split_peer)
+		r = dpu_fetch_prepare(pipe->split_peer);
+	if (r) {
+		pipe->staged_valid = false;
+		return r;
+	}
 	tile_width = pipe->split_peer ? mode->hdisplay / 2 : mode->hdisplay;
 	dpu_program_tile(pipe, mode, layer, dma, 0, tile_width);
 	if (pipe->split_peer)
@@ -751,6 +758,11 @@ static int dpu_crtc_enable(display_crtc *crtc, const display_timing *mode)
 	r = dpu_perf_prepare(pipe, mode, NULL);
 	if (r)
 		return r;
+	r = dpu_fetch_prepare(pipe);
+	if (!r && pipe->split_peer)
+		r = dpu_fetch_prepare(pipe->split_peer);
+	if (r)
+		goto fail_perf;
 	if (pipe->split_peer && !pipe->single_intf_split)
 		dpu_setup_split(pipe, true);
 	if (pipe->split_peer && pipe->single_intf_split)
@@ -775,6 +787,7 @@ fail_split:
 		dpu_setup_pingpong_split(pipe, false);
 	if (pipe->split_peer && !pipe->single_intf_split)
 		dpu_setup_split(pipe, false);
+fail_perf:
 	{
 		int cleanup = dpu_perf_stop(pipe);
 

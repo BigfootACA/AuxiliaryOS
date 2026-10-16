@@ -8,3 +8,4 @@ target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/driver
 target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/x1e.c.o
 target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/matches.c.o
 target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/irq-data.c.o
+target-kernel-drivers-interaction-display-qcom-dpu-catalog += $(O)/kernel/drivers/interaction/display/qcom/dpu/catalog/fetch-data.c.o
