@@ -111,6 +111,13 @@ build-options-value := \
 	CFLAGS=$(default-cflags)|CXXFLAGS=$(default-cxxflags)| \
 	CCFLAGS=$(default-ccflags)|INCS=$(default-incs)
 
+build-version-stamp := $(O)/.build-version
+
+$(build-version-stamp): .FORCE
+	@mkdir -p $(@D)
+	@git describe --tags --always >$@.new 2>/dev/null || printf '%s\n' trunk >$@.new
+	@if [ -f $@ ]&&cmp -s $@.new $@;then rm -f $@.new;else mv -f $@.new $@;fi
+
 $(build-options-stamp): .FORCE
 	@mkdir -p $(@D)
 	@printf '%s\n' '$(build-options-value)' > $@.new
@@ -174,7 +181,8 @@ $(O)/%.dtb: %.dts
 	echo "  DTC     $${DST}";\
 	dtc -I dts -O dtb -o $@ $@.tmp
 
-$(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh $(O)/utils/print-folder $(build-options-stamp)
+$(O)/include/config.h: $(TOPDIR)/utils/gen-config-h.sh \
+	$(O)/utils/print-folder $(build-options-stamp) $(build-version-stamp)
 	@DIR=$$(dirname $@);mkdir -p $${DIR}
 	@DST=$$(realpath --relative-to=$(O) $@);\
 	echo "  GEN     $${DST}";\
