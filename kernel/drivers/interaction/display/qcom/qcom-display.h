@@ -82,6 +82,10 @@ extern int qcom_dpu_bind_output_topology(
 extern int qcom_dpu_bind_output_graph(
 	qcom_dpu*dpu,device*dev,unsigned input_port,qcom_dpu_intf_type type,display_encoder*encoder,display_plane**plane,display_crtc**crtc
 );
+extern int qcom_dpu_bind_output_graph_stream(qcom_dpu *dpu, device *dev, of_node *controller,
+					     unsigned int input_port, qcom_dpu_intf_type type,
+					     unsigned int stream, display_encoder *encoder,
+					     display_plane **plane, display_crtc **crtc);
 extern int qcom_dpu_bind_bonded_output_graph(
 	qcom_dpu*dpu,device*dev,of_node*secondary,unsigned input_port,qcom_dpu_intf_type type,display_encoder*encoder,display_plane**plane,display_crtc**crtc
 );

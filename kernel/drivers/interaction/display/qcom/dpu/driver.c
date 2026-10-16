@@ -338,9 +338,10 @@ out:
 	return r;
 }
 
+/* MST streams use the later interfaces wired to the same controller port. */
 int dpu_intf_for_graph_port(
 	const qcom_dpu_variant *variant, qcom_dpu_intf_type type,
-	unsigned int port, uint32_t *intf_id
+	unsigned int port, unsigned int stream, uint32_t *intf_id
 )
 {
 	if (!variant || !intf_id || type == QCOM_DPU_INTF_NONE)
@@ -351,6 +352,8 @@ int dpu_intf_for_graph_port(
 		if (graph_port != port || !variant->intf[i] ||
 		    variant->intf_type[i] != (uint8_t)type)
 			continue;
+		if (stream--)
+			continue;
 		*intf_id = i;
 		return 0;
 	}
@@ -359,7 +362,7 @@ int dpu_intf_for_graph_port(
 
 static int dpu_graph_intf_id(
 	qcom_dpu *dpu, of_node *output, unsigned int input_port,
-	qcom_dpu_intf_type type, uint32_t *intf_id
+	qcom_dpu_intf_type type, unsigned int stream, uint32_t *intf_id
 ){
 	of_node endpoint,remote,parent;
 	uint32_t graph_port;
@@ -374,7 +377,7 @@ static int dpu_graph_intf_id(
 	port=fdt_parent_offset(tree,remote.node);
 	if (port < 0 || fdt_getprop_u32(tree, port, "reg", 0, &graph_port) < 0)
 		return ENOENT;
-	return dpu_intf_for_graph_port(dpu->variant, type, graph_port, intf_id);
+	return dpu_intf_for_graph_port(dpu->variant, type, graph_port, stream, intf_id);
 }
 
 int qcom_dpu_bind_output_graph(
@@ -383,10 +386,26 @@ int qcom_dpu_bind_output_graph(
 	uint32_t intf_id;
 	int r;
 	if(unlikely(!dpu||!dev))return EINVAL;
-	r = dpu_graph_intf_id(dpu, &dev->of, input_port, type, &intf_id);
+	r = dpu_graph_intf_id(dpu, &dev->of, input_port, type, 0, &intf_id);
 	if (r)
 		return r;
 	return qcom_dpu_bind_output(dpu,dev,type,intf_id,encoder,plane,crtc);
+}
+
+int qcom_dpu_bind_output_graph_stream(qcom_dpu *dpu, device *dev, of_node *controller,
+				      unsigned int input_port, qcom_dpu_intf_type type,
+				      unsigned int stream, display_encoder *encoder,
+				      display_plane **plane, display_crtc **crtc)
+{
+	uint32_t intf_id;
+	int r;
+
+	if (unlikely(!dpu || !dev || !controller))
+		return EINVAL;
+	r = dpu_graph_intf_id(dpu, controller, input_port, type, stream, &intf_id);
+	if (r)
+		return r;
+	return qcom_dpu_bind_output(dpu, dev, type, intf_id, encoder, plane, crtc);
 }
 
 int qcom_dpu_bind_bonded_output_graph(
@@ -396,10 +415,10 @@ int qcom_dpu_bind_bonded_output_graph(
 	uint32_t primary_intf,secondary_intf;
 	int r;
 	if(unlikely(!dpu||!dev||!secondary))return EINVAL;
-	r = dpu_graph_intf_id(dpu, &dev->of, input_port, type, &primary_intf);
+	r = dpu_graph_intf_id(dpu, &dev->of, input_port, type, 0, &primary_intf);
 	if (r)
 		return r;
-	r = dpu_graph_intf_id(dpu, secondary, input_port, type, &secondary_intf);
+	r = dpu_graph_intf_id(dpu, secondary, input_port, type, 0, &secondary_intf);
 	if (r)
 		return r;
 	return qcom_dpu_bind_bonded_output(
