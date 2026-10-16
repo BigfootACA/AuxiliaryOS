@@ -823,6 +823,7 @@ static size_t hotplug_count;
 static unsigned int hotplug_reads;
 static int hotplug_error;
 static uint32_t hotplug_max_width;
+static bool hotplug_disconnect_read;
 
 static int hotplug_mode_valid(display_connector *connector,
 			      const display_timing *mode)
@@ -834,8 +835,10 @@ static int hotplug_mode_valid(display_connector *connector,
 static int hotplug_get_modes(display_connector *connector,
 			     display_timing *modes, size_t capacity)
 {
-	(void)connector;
 	hotplug_reads++;
+	if (hotplug_disconnect_read && connector->private)
+		*(display_connector_status *)connector->private =
+			DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
 	if (hotplug_error)
 		return -hotplug_error;
 	memcpy(modes, hotplug_timings,
@@ -856,6 +859,7 @@ static int test_mode_catalogues(display_output *output)
 	display_record record;
 	display_mode mode;
 	uint32_t height;
+	bool require_modes = output->connector->require_modes;
 	int error = EFAULT;
 
 	output->connector->ops = &hotplug_connector_ops;
@@ -908,6 +912,25 @@ static int test_mode_catalogues(display_output *output)
 	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
 	    !output->active || !output->display.registered || output->mode_count != 1)
 		goto out;
+	hotplug_count = 0;
+	hotplug_max_width = 0;
+	output->connector->require_modes = false;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
+	    !output->active || !output->display.registered || !output->mode_count ||
+	    display_mode_current(output->dev, NULL, &mode) ||
+	    mode.width != 1024 || mode.height != 768)
+		goto out;
+	output->connector->require_modes = true;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) != ENODATA ||
+	    output->active || output->display.registered || output->mode_count)
+		goto out;
+	output->connector->require_modes = false;
+	hotplug_disconnect_read = true;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
+	    output->active || output->display.registered || output->mode_count ||
+	    output->connector->status != DISPLAY_CONNECTOR_STATUS_DISCONNECTED)
+		goto out;
+	hotplug_disconnect_read = false;
 	state.connector_status[1] = DISPLAY_CONNECTOR_STATUS_DISCONNECTED;
 	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
 	    output->active || output->display.registered || output->mode_count ||
@@ -917,6 +940,8 @@ static int test_mode_catalogues(display_output *output)
 out:
 	if (old_endpoint)
 		display_endpoint_put(old_endpoint);
+	hotplug_disconnect_read = false;
+	output->connector->require_modes = require_modes;
 	output->connector->ops = &connector_ops;
 	return error;
 }

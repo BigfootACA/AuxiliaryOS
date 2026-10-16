@@ -516,14 +516,30 @@ static int display_link_modes_read(display_output *output,
 				   struct display_link_modes *modes)
 {
 	size_t count, required;
+	display_connector_status status;
 	bool preferred = false, matched = false;
 	int r;
 
 	r = display_output_detect_timings(output->connector, &modes->timings, &count);
 	if (r)
 		return r;
-	if (!count)
-		return ENODATA;
+	r = display_output_detect_locked(output, &status);
+	if (r)
+		return r;
+	if (status == DISPLAY_CONNECTOR_STATUS_DISCONNECTED) {
+		free(modes->timings);
+		modes->timings = NULL;
+		return 0;
+	}
+	if (!count) {
+		if (output->connector->require_modes)
+			return ENODATA;
+		count = display_default_timing_count;
+		r = display_output_copy_timings(display_default_timings, count,
+						&modes->timings);
+		if (r)
+			return r;
+	}
 	if (count > SIZE_MAX / sizeof(*modes->modes))
 		return EOVERFLOW;
 	modes->modes = zalloc(count * sizeof(*modes->modes));
