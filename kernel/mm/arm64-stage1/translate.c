@@ -27,14 +27,17 @@ static int leaf_permissions(
 	const arm64_stage1_state*state,const arm64_stage1_context*context,uint64_t descriptor,
 	uint64_t restrictions,arm64_stage1_access access,arm64_stage1_translation*translation
 ){
+	bool el2=state->regime==ARM64_STAGE1_REGIME_EL2;
 	bool el0=!!(descriptor&(UINT64_C(1)<<6))&&!(restrictions&STAGE1_TABLE_NO_EL0);
 	bool read_only=!!((descriptor&(UINT64_C(1)<<7))||(restrictions&STAGE1_TABLE_RO));
-	bool use_el0=context->level==ARM64_STAGE1_EL0||(!(access&ARM64_STAGE1_EXECUTE)&&context->unprivileged&&!context->uao);
+	bool use_el0=!el2&&(context->level==ARM64_STAGE1_EL0||(!(access&ARM64_STAGE1_EXECUTE)&&context->unprivileged&&!context->uao));
 	bool readable=!use_el0||el0;
 	bool pan=!context->address_translate&&context->level==ARM64_STAGE1_EL1&&context->pan&&!use_el0&&el0;
 	bool pxn=!!((descriptor&STAGE1_DESC_PXN)||(restrictions&STAGE1_TABLE_PXN));
 	bool uxn=!!((descriptor&STAGE1_DESC_UXN)||(restrictions&STAGE1_TABLE_UXN));
-	bool no_execute=context->level==ARM64_STAGE1_EL0?uxn:(pxn||(el0&&!read_only));
+	/* DDI0487M.c: ordinary EL2 uses XN[54]/XNTable[60], with neither
+	 * privileged/user execute separation nor the EL1 writable-user rule. */
+	bool no_execute=el2||context->level==ARM64_STAGE1_EL0?uxn:(pxn||(el0&&!read_only));
 	if((state->registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_WXN)&&!read_only)no_execute=true;
 	translation->permissions=0;
 	if(readable&&!pan)translation->permissions|=ARM64_STAGE1_READ;
@@ -51,7 +54,9 @@ int arm64_stage1_translate(
 	arm64_stage1_translation*translation
 ){
 	if(!state||!ops||(!ops->read&&!ops->read_authorized)||!ops->authorize||!translation||!context||!size||
-		!access||(access&~ARM64_STAGE1_ACCESS_MASK)||(unsigned)context->level>ARM64_STAGE1_EL1)return EINVAL;
+		!access||(access&~ARM64_STAGE1_ACCESS_MASK)||(unsigned)context->level>ARM64_STAGE1_EL2)return EINVAL;
+	if((unsigned)state->regime>ARM64_STAGE1_REGIME_EL2)return EINVAL;
+	if((state->regime==ARM64_STAGE1_REGIME_EL2)!=(context->level==ARM64_STAGE1_EL2))return EINVAL;
 	memset(translation,0,sizeof(*translation));
 	if(!(state->registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M)){
 		translation->physical=address;

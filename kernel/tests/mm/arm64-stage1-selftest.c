@@ -17,6 +17,9 @@
 #define TEST_TABLE_RO (UINT64_C(1)<<62)
 #define TEST_TABLE_NO_USER (UINT64_C(1)<<61)
 #define TEST_TABLE_PXN (UINT64_C(1)<<59)
+#define TEST_TABLE_XN (UINT64_C(1)<<60)
+#define TEST_DESC_PXN (UINT64_C(1)<<53)
+#define TEST_DESC_XN (UINT64_C(1)<<54)
 
 typedef struct translation_fixture{
 	uint8_t*memory;
@@ -300,6 +303,97 @@ static void upper_and_block_tests(void){
 	}
 }
 
+static void el2_tests(void){
+	const unsigned shifts[]={12,14,16};
+	const arm64_stage1_context context={.level=ARM64_STAGE1_EL2};
+	for(unsigned i=0;i<ARRAY_SIZE(shifts);i++){
+		translation_fixture f;
+		if(!fixture(&f,shifts[i],UINT64_C(0x12340000))){
+			check(false,"allocate ordinary EL2 translation fixture");
+			continue;
+		}
+		f.state.regime=ARM64_STAGE1_REGIME_EL2;
+		uint64_t granule=shifts[i]==12?0:shifts[i]==14?2:1;
+		uint64_t tcr=ARM64_STAGE1_TCR_EL2_RES1|(shifts[i]==14?17U:16U)|(granule<<14)|
+			(UINT64_C(5)<<ARM64_STAGE1_TCR_EL2_PS_SHIFT);
+		check(!arm64_stage1_register_write(&f.state,ARM64_STAGE1_TCR,tcr),"accept EL2 TCR without interpreting PS/RES1 as T1SZ/EPD1");
+		arm64_stage1_translation result;
+		check(
+			!translate(&f,f.virtual+7,ARM64_STAGE1_READ,context,&result)&&result.physical==f.data+7,
+			"ordinary EL2 walks each supported granule using its single TTBR0"
+		);
+		check(
+			translate(&f,f.virtual|UINT64_C(0xffff000000000000),ARM64_STAGE1_READ,context,&result)==EFAULT,
+			"ordinary EL2 never falls through to an EL1-style upper TTBR1 range"
+		);
+		uint64_t value=0;
+		check(
+			arm64_stage1_register_read(&f.state,ARM64_STAGE1_TTBR1,&value)==EINVAL&&
+			arm64_stage1_register_write(&f.state,ARM64_STAGE1_TTBR1,f.data)==EINVAL,"ordinary EL2 has no TTBR1 register bank"
+		);
+		check(
+			translate(&f,f.virtual,ARM64_STAGE1_READ,(arm64_stage1_context){.level=ARM64_STAGE1_EL1},&result)==EINVAL,
+			"reject an EL1 access context applied to an ordinary EL2 translation bank"
+		);
+		*f.leaf|=TEST_DESC_USER|TEST_DESC_PXN;
+		*f.parent|=TEST_TABLE_NO_USER|TEST_TABLE_PXN;
+		check(!translate(&f,f.virtual,ARM64_STAGE1_EXECUTE,context,&result),"EL2 ignores EL1-only user and privileged-XN descriptor fields");
+		*f.leaf|=TEST_DESC_XN;
+		check(
+			translate(&f,f.virtual,ARM64_STAGE1_EXECUTE,context,&result)==EFAULT&&result.fault_status==ARM64_STAGE1_PERMISSION+3,
+			"EL2 leaf XN uses descriptor bit54 instead of PXN bit53"
+		);
+		*f.leaf&=~TEST_DESC_XN;
+		*f.parent|=TEST_TABLE_XN;
+		check(translate(&f,f.virtual,ARM64_STAGE1_EXECUTE,context,&result)==EFAULT,"EL2 hierarchical XN blocks execution");
+		f.state.registers[ARM64_STAGE1_TCR]|=ARM64_STAGE1_TCR_EL2_HPD;
+		check(!translate(&f,f.virtual,ARM64_STAGE1_EXECUTE,context,&result),"EL2 HPD bit24 disables hierarchical XN");
+		f.state.registers[ARM64_STAGE1_TCR]&=~ARM64_STAGE1_TCR_EL2_HPD;
+		*f.parent&=~TEST_TABLE_XN;
+		*f.parent|=TEST_TABLE_RO;
+		check(translate(&f,f.virtual,ARM64_STAGE1_WRITE,context,&result)==EFAULT,"EL2 hierarchical read-only applies to data writes");
+		*f.parent&=~TEST_TABLE_RO;
+		*f.leaf|=TEST_DESC_RO;
+		check(translate(&f,f.virtual,ARM64_STAGE1_WRITE,context,&result)==EFAULT,"EL2 leaf AP2 rejects writes");
+		*f.leaf&=~TEST_DESC_RO;
+		f.state.registers[ARM64_STAGE1_SCTLR]|=ARM64_STAGE1_SCTLR_WXN;
+		check(translate(&f,f.virtual,ARM64_STAGE1_EXECUTE,context,&result)==EFAULT,"EL2 WXN rejects writable instruction pages");
+		f.state.registers[ARM64_STAGE1_SCTLR]&=~ARM64_STAGE1_SCTLR_WXN;
+		uint64_t tagged=f.virtual|UINT64_C(0xab00000000000000);
+		check(translate(&f,tagged,ARM64_STAGE1_READ,context,&result)==EFAULT,"EL2 rejects tags before TBI is enabled");
+		f.state.registers[ARM64_STAGE1_TCR]|=ARM64_STAGE1_TCR_EL2_TBI|ARM64_STAGE1_TCR_EL2_TBID;
+		check(!translate(&f,tagged,ARM64_STAGE1_READ,context,&result),"EL2 TBI bit20 removes data tags");
+		check(translate(&f,tagged,ARM64_STAGE1_EXECUTE,context,&result)==EFAULT,"EL2 TBID bit29 keeps instruction tags significant");
+		f.state.registers[ARM64_STAGE1_TCR]&=~ARM64_STAGE1_TCR_EL2_TBID;
+		check(!translate(&f,tagged,ARM64_STAGE1_EXECUTE,context,&result),"EL2 TBI also removes instruction tags without TBID");
+		f.denied=f.data;
+		check(translate(&f,f.virtual,ARM64_STAGE1_READ,context,&result)==EFAULT,"EL2 descriptors cannot grant unowned physical memory");
+		f.denied=TEST_PHYSICAL_BASE;
+		check(
+			translate(&f,f.virtual,ARM64_STAGE1_READ,context,&result)==EFAULT&&result.table_walk_fault,
+			"EL2 rejects unowned table backing before reading descriptors"
+		);
+		f.denied=0;
+		*f.leaf&=~TEST_DESC_AF;
+		check(
+			!arm64_stage1_address_translate(&f.state,&physical_ops,&f,f.virtual,ARM64_STAGE1_READ,ARM64_STAGE1_EL2)&&
+			(f.state.registers[ARM64_STAGE1_PAR]&1),"AT S1E2 records an access-flag fault in PAR"
+		);
+		uint64_t original=f.state.registers[ARM64_STAGE1_TCR],generation=f.state.generation;
+		const uint64_t unsupported[]={ARM64_STAGE1_TCR_EL2_HA,ARM64_STAGE1_TCR_EL2_HD,ARM64_STAGE1_TCR_EL2_DS};
+		for(unsigned j=0;j<ARRAY_SIZE(unsupported);j++)check(
+			arm64_stage1_register_write(&f.state,ARM64_STAGE1_TCR,original|unsupported[j])==ENOTSUP&&
+			f.state.registers[ARM64_STAGE1_TCR]==original&&f.state.generation==generation,
+			"reject unimplemented EL2 hardware AF/dirty updates and LPA2 without partial changes"
+		);
+		f.state.registers[ARM64_STAGE1_SCTLR]=0;
+		check(!translate(&f,f.data,ARM64_STAGE1_READ,context,&result)&&result.identity,"EL2 MMU-off uses authorized physical identity");
+		f.denied=f.data;
+		check(translate(&f,f.data,ARM64_STAGE1_READ,context,&result)==EFAULT,"EL2 MMU-off still enforces physical ownership");
+		free(f.memory);
+	}
+}
+
 static int selftest(void){
 	passed=failed=0;
 	granule_tests();
@@ -307,6 +401,7 @@ static int selftest(void){
 	ownership_tests();
 	authorized_read_tests();
 	upper_and_block_tests();
+	el2_tests();
 #if defined(__aarch64__)
 	check(!arm64_memory_selftest(),"generic ARM64 data instruction execution regression");
 #endif

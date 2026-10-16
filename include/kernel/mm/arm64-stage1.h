@@ -27,7 +27,14 @@ typedef enum arm64_stage1_access{
 typedef enum arm64_stage1_level{
 	ARM64_STAGE1_EL0,
 	ARM64_STAGE1_EL1,
+	ARM64_STAGE1_EL2,
 }arm64_stage1_level;
+
+typedef enum arm64_stage1_regime{
+	ARM64_STAGE1_REGIME_EL1_EL0,
+	/* Ordinary EL2, HCR_EL2.E2H=0; VHE uses the EL1-style two-range format. */
+	ARM64_STAGE1_REGIME_EL2,
+}arm64_stage1_regime;
 
 typedef enum arm64_stage1_fault_class{
 	ARM64_STAGE1_ADDRESS_SIZE=0x00,
@@ -58,6 +65,14 @@ typedef enum arm64_stage1_fault_class{
 #define ARM64_STAGE1_TCR_TBID0 (UINT64_C(1)<<51)
 #define ARM64_STAGE1_TCR_TBID1 (UINT64_C(1)<<52)
 #define ARM64_STAGE1_TCR_DS (UINT64_C(1)<<59)
+#define ARM64_STAGE1_TCR_EL2_RES1 ((UINT64_C(1)<<31)|(UINT64_C(1)<<23))
+#define ARM64_STAGE1_TCR_EL2_PS_SHIFT 16U
+#define ARM64_STAGE1_TCR_EL2_TBI (UINT64_C(1)<<20)
+#define ARM64_STAGE1_TCR_EL2_HA (UINT64_C(1)<<21)
+#define ARM64_STAGE1_TCR_EL2_HD (UINT64_C(1)<<22)
+#define ARM64_STAGE1_TCR_EL2_HPD (UINT64_C(1)<<24)
+#define ARM64_STAGE1_TCR_EL2_TBID (UINT64_C(1)<<29)
+#define ARM64_STAGE1_TCR_EL2_DS (UINT64_C(1)<<32)
 #define ARM64_STAGE1_PA_MASK UINT64_C(0x0000ffffffffffff)
 
 typedef struct arm64_stage1_context{
@@ -71,6 +86,8 @@ typedef struct arm64_stage1_context{
 typedef struct arm64_stage1_state{
 	uint64_t registers[ARM64_STAGE1_REGISTER_COUNT];
 	uint64_t generation;
+	/* Select once after init, before writing this regime's register bank. */
+	arm64_stage1_regime regime;
 }arm64_stage1_state;
 
 typedef struct arm64_stage1_physical_ops{
