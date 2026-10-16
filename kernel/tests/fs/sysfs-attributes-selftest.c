@@ -43,6 +43,70 @@ static int read(void*context,uint64_t offset,void*buffer,size_t length,size_t*do
 	return 0;
 }
 
+static size_t count_entry(const char *path, const char *wanted)
+{
+	file *directory = NULL;
+	size_t found = 0;
+
+	if (file_open(NULL, &directory, path, FILE_READ | FILE_DIR))
+		return SIZE_MAX;
+	for (size_t index = 0; index < 256; index++) {
+		char name[FILE_NAME_MAX];
+
+		if (file_readdir(directory, index, name, sizeof(name)))
+			break;
+		found += !strcmp(name, wanted);
+	}
+	file_unref(directory);
+	return found;
+}
+
+static void nested_checks(void)
+{
+	attribute_context first_context = { 0 }, second_context = { 0 };
+	sysfs_attribute first = {
+		.path = "/class/selftest-dev/device/attr", .context = &first_context,
+		.read = read, .get_size = size,
+	};
+	sysfs_attribute second = {
+		.path = "/class/selftest-dev/other", .context = &second_context,
+		.read = read, .get_size = size,
+	};
+	sysfs_attribute clash = second;
+	file *opened = NULL;
+	char buffer[16] = { 0 };
+	size_t copied = 0;
+
+	first_context.attribute = &first;
+	second_context.attribute = &second;
+	if (!check(!sysfs_register_attribute(&first) && !sysfs_register_attribute(&second),
+		   "publish attributes below implicit subdirectories"))
+		goto out;
+	clash.path = "/class/selftest-dev/other/value";
+	check(sysfs_register_attribute(&clash) == ENOTDIR,
+	      "an attribute file cannot also become an implicit directory");
+	clash.path = "/class/selftest-dev/device";
+	check(sysfs_register_attribute(&clash) == ENOTDIR,
+	      "an implicit directory cannot also become an attribute file");
+	check(count_entry("/sys/class", "selftest-dev") == 1 &&
+	      count_entry("/sys/class/selftest-dev", "device") == 1 &&
+	      count_entry("/sys/class/selftest-dev", "other") == 1,
+	      "list each implicit subdirectory once beside sibling files");
+	if (check(!file_open(NULL, &opened, "/sys/class/selftest-dev/device/attr", FILE_READ),
+		  "open a nested attribute through implicit directories"))
+		check(!file_read(opened, buffer, 6, &copied) && copied == 6 &&
+		      !memcmp(buffer, "sysfs-", 6), "read a nested attribute's callback bytes");
+	if (opened)
+		file_unref(opened), opened = NULL;
+out:
+	(void)sysfs_unregister_attribute(&first);
+	(void)sysfs_unregister_attribute(&second);
+	check(file_open(NULL, &opened, "/sys/class/selftest-dev", FILE_READ | FILE_DIR) == ENOENT &&
+	      !opened, "implicit directories vanish with their last attribute");
+	if (opened)
+		file_unref(opened);
+}
+
 static int selftest(void){
 	passed=failed=0;
 	attribute_context context={0};
@@ -54,8 +118,9 @@ static int selftest(void){
 	registered=true;
 	check(sysfs_register_attribute(&attribute)==EEXIST,"duplicate publication cannot replace an owner");
 	sysfs_attribute invalid=attribute;
-	invalid.path="/kernel/not-a-directory/value";
-	check(sysfs_register_attribute(&invalid)==ENOENT,"unknown parent directories cannot create hidden attributes");
+	invalid.path = "/not-a-directory/value";
+	check(sysfs_register_attribute(&invalid) == ENOENT,
+	      "unknown top-level directories cannot create hidden attributes");
 	invalid.path="//invalid";
 	check(sysfs_register_attribute(&invalid)==EINVAL,"attribute paths are canonical filesystem paths");
 	invalid.path="/kernel/invalid-mode";
@@ -96,6 +161,7 @@ static int selftest(void){
 	if(!check(!sysfs_unregister_attribute(&attribute),"the owner can unregister after the last close"))goto done;
 	registered=false;
 	check(file_open(NULL,&opened,"/sys/kernel/selftest_attr",FILE_READ)==ENOENT&&!opened,"unregistration removes future lookup visibility");
+	nested_checks();
 done:
 	if(directory)file_unref(directory);
 	if(alias)file_unref(alias);

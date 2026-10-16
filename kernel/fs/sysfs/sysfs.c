@@ -60,12 +60,40 @@ int sysfs_register_attribute(const sysfs_attribute*attribute){
 	if(sysfs_node_by_path(path))return EEXIST;
 	char*parent=strdup(path);
 	if(!parent)return ENOMEM;
-	size_t prefix=(size_t)(slash-path);
-	parent[prefix?:1]=0;
-	const sysfs_node*directory=sysfs_node_by_path(parent);
+	const sysfs_node *directory = NULL;
+	/* Missing intermediate directories exist implicitly below a static one. */
+	for (char *cut = strrchr(parent, '/'); cut && !directory; cut = strrchr(parent, '/')) {
+		parent[cut == parent ? 1 : (size_t)(cut - parent)] = 0;
+		directory = sysfs_node_by_path(parent);
+		if (cut == parent)
+			break;
+	}
 	free(parent);
 	if(!directory||directory->type!=FILE_FOLDER)return ENOENT;
+	/* Top-level directories are fixed; only their subtrees may grow. */
+	if (directory == sysfs_nodes && strchr(path + 1, '/'))
+		return ENOENT;
 	return sysfs_attribute_publish(attribute);
+}
+
+/* Dynamic directory nodes are heap copies outside the static table. */
+struct sysfs_dynamic_node {
+	sysfs_node node;
+	char path[];
+};
+
+static bool sysfs_static_node(const sysfs_node *node)
+{
+	return node >= sysfs_nodes && node < sysfs_nodes + ARRAYLEN(sysfs_nodes);
+}
+
+static uint64_t sysfs_path_ino(const char *path)
+{
+	uint64_t hash = 0xcbf29ce484222325ULL;
+
+	while (*path)
+		hash = (hash ^ (uint8_t)*path++) * 0x100000001b3ULL;
+	return hash | (1ULL << 63);
 }
 
 static bool sysfs_is_direct_child(const char*parent,const char*child){
@@ -108,6 +136,32 @@ static int sysfs_mount(filesystem*fs,file*root){
 	return 0;
 }
 
+static int sysfs_open_dynamic(file *parent, file **out, const char *name, const char *path)
+{
+	size_t length = strlen(path) + 1;
+	struct sysfs_dynamic_node *dynamic = malloc(sizeof(*dynamic) + length);
+	file *fo;
+
+	if (!dynamic)
+		return ENOMEM;
+	memcpy(dynamic->path, path, length);
+	dynamic->node = (sysfs_node) {
+		.path = dynamic->path, .type = FILE_FOLDER, .mode = SYSFS_DIR_MODE,
+	};
+	fo = file_new_child(parent, name, FILE_FOLDER);
+	if (!fo) {
+		free(dynamic);
+		return ENOMEM;
+	}
+	fo->userdata = &dynamic->node;
+	fo->private = NULL;
+	fo->type = FILE_FOLDER;
+	fo->mode = SYSFS_DIR_MODE;
+	fo->ino = sysfs_path_ino(path);
+	*out = fo;
+	return 0;
+}
+
 static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 	const sysfs_node*parent_node,*node;
 	sysfs_attribute_entry*attribute=NULL;
@@ -119,7 +173,14 @@ static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 	if(unlikely(parent_node->type!=FILE_FOLDER))RET(ENOTDIR);
 	CHKRET(sysfs_build_path(parent_node,name,path,sizeof(path)));
 	node=sysfs_node_by_path(path);
-	if(!node)CHKRET(sysfs_attribute_acquire(path,&attribute));
+	if (!node) {
+		int error = sysfs_attribute_acquire(path, &attribute);
+
+		if (error == ENOENT && sysfs_attribute_directory(path))
+			return sysfs_open_dynamic(parent, out, name, path);
+		if (error)
+			return error;
+	}
 	fo=file_new_child(parent,name,node?node->type:FILE_NORMAL);
 	if(!fo){
 		sysfs_attribute_release(attribute);
@@ -141,6 +202,8 @@ static int sysfs_open(file*parent,file**out,const char*name,file_flag flag){
 static int sysfs_close(file*fo){
 	if(unlikely(!fo))RET(EINVAL);
 	sysfs_attribute_release(fo->private);
+	if (fo->userdata && !sysfs_static_node(fo->userdata))
+		free(container_of(fo->userdata, struct sysfs_dynamic_node, node));
 	fo->private=NULL;
 	fo->userdata=NULL;
 	return 0;

@@ -19,6 +19,16 @@ struct sysfs_attribute_entry{
 static spinlock attributes_lock=spinlock_initiator;
 static sysfs_attribute_entry*attributes;
 
+/* True when @path names a directory that contains @child somewhere below it. */
+static bool sysfs_path_below(const char *path, const char *child)
+{
+	size_t length = strlen(path);
+
+	if (length == 1 && path[0] == '/')
+		return child[0] == '/' && child[1];
+	return !strncmp(child, path, length) && child[length] == '/' && child[length + 1];
+}
+
 int sysfs_attribute_publish(const sysfs_attribute*attribute){
 	sysfs_attribute_entry*entry=zalloc(sizeof(*entry));
 	if(!entry)return ENOMEM;
@@ -26,8 +36,16 @@ int sysfs_attribute_publish(const sysfs_attribute*attribute){
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=0;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
-		if(at->attribute==attribute||!strcmp(at->attribute->path,attribute->path)){
+		const char *path = at->attribute->path;
+
+		if (at->attribute == attribute || !strcmp(path, attribute->path)) {
 			error=EEXIST;
+			break;
+		}
+		/* A file cannot also be an implicit directory. */
+		if (sysfs_path_below(path, attribute->path) ||
+		    sysfs_path_below(attribute->path, path)) {
+			error = ENOTDIR;
 			break;
 		}
 	}
@@ -88,19 +106,64 @@ const sysfs_attribute*sysfs_attribute_value(const sysfs_attribute_entry*entry){
 	return entry?entry->attribute:NULL;
 }
 
+/* First path component of @path below @parent, or NULL when not below it. */
+static const char *sysfs_child_name(const char *parent, const char *path, size_t *length)
+{
+	size_t prefix = strlen(parent);
+	bool root = prefix == 1 && parent[0] == '/';
+	const char *child, *end;
+
+	if (!sysfs_path_below(parent, path))
+		return NULL;
+	child = path + prefix + (root ? 0 : 1);
+	end = strchr(child, '/');
+	*length = end ? (size_t)(end - child) : strlen(child);
+	return child;
+}
+
+bool sysfs_attribute_directory(const char *path)
+{
+	bool found = false;
+	uintn_t flags;
+
+	if (!path)
+		return false;
+	flags = spinlock_lock_irqsave(&attributes_lock);
+	for (sysfs_attribute_entry *at = attributes; at && !found; at = at->next)
+		found = sysfs_path_below(path, at->attribute->path);
+	spinlock_unlock_irqrestore(&attributes_lock, flags);
+	return found;
+}
+
 int sysfs_attribute_child(const char*parent,size_t index,char*name,size_t size){
 	if(!parent||!name||!size)return EINVAL;
-	size_t length=strlen(parent);
-	bool root=length==1&&parent[0]=='/';
 	uintn_t flags=spinlock_lock_irqsave(&attributes_lock);
 	int error=ENOENT;
 	for(sysfs_attribute_entry*at=attributes;at;at=at->next){
-		const char*path=at->attribute->path;
-		if(strncmp(path,parent,length)||(!root&&path[length]!='/'))continue;
-		const char*child=path+length+(root?0:1);
-		if(!*child||strchr(child,'/'))continue;
-		if(index--)continue;
-		error=strlcpy(name,child,size)>=size?ENAMETOOLONG:0;
+		size_t length, other_length;
+		const char *child = sysfs_child_name(parent, at->attribute->path, &length);
+		bool duplicate = false;
+
+		if (!child)
+			continue;
+		/* Several files may share one implicit subdirectory; list it once. */
+		for (sysfs_attribute_entry *before = attributes; before != at && !duplicate;
+		     before = before->next) {
+			const char *other = sysfs_child_name(parent, before->attribute->path,
+							     &other_length);
+
+			duplicate = other && other_length == length &&
+				    !strncmp(other, child, length);
+		}
+		if (duplicate || index--)
+			continue;
+		if (length >= size) {
+			error = ENAMETOOLONG;
+			break;
+		}
+		memcpy(name, child, length);
+		name[length] = 0;
+		error = 0;
 		break;
 	}
 	spinlock_unlock_irqrestore(&attributes_lock,flags);
