@@ -1,5 +1,6 @@
 #define TAG "gic-v3"
 #include"gic-v3-internal.h"
+#include<kernel/core/kexec.h>
 
 static uint64_t gicv3_read_iar(void){
 	uint64_t value;
@@ -293,6 +294,14 @@ static int gic_v3_lpi_init_cpu(gic_v3*gic){
 	mmio_write64((uint8_t*)rdist+GICR_PROPBASER,prop);
 	mmio_write64((uint8_t*)rdist+GICR_PENDBASER,pend);
 	mem_barrier();
+	/* Like Linux, keep tables of LPIs that cannot be disabled across handoff. */
+	if(!(mmio_read32((uint8_t*)rdist+GICR_CTLR)&GICR_CTLR_CES)){
+		uint64_t prop_size=round_up(BIT(gic->lpi_id_bits),GIC_LPI_TABLE_ALIGN);
+		uint64_t pend_size=round_up(BIT(gic->lpi_id_bits)/8,GIC_LPI_TABLE_ALIGN);
+		int error=kexec_reserve_physical(gic->lpi_props_dma,prop_size);
+		if(!error)error=kexec_reserve_physical(gic->lpi_pending_dma[index],pend_size);
+		if(error)return error;
+	}
 	mmio_write32((uint8_t*)rdist+GICR_CTLR,mmio_read32((uint8_t*)rdist+GICR_CTLR)|GICR_CTLR_ENABLE_LPIS);
 	return gic_v3_wait_rdist(rdist,GICR_CTLR,GICR_CTLR_RWP,false);
 }

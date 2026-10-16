@@ -32,6 +32,27 @@ int gic_v3_retirement_drain(const gic_v3_retirement*context){
 	return 0;
 }
 
+/* Like Linux, make any resident vPE non-resident before its tables go away. */
+static int retire_vpe(void*base)
+{
+	void *vlpi = (uint8_t *)base + GICR_VLPI_BASE;
+	uint64_t pending = mmio_read64((uint8_t *)vlpi + GICR_VPENDBASER);
+
+	if (!(pending & GICR_VPENDBASER_VALID))
+		return 0;
+	mmio_write64((uint8_t *)vlpi + GICR_VPENDBASER, pending & ~GICR_VPENDBASER_VALID);
+	mem_barrier();
+	for (unsigned int i = 0; i < GIC_RETIRE_POLL_LIMIT; i++) {
+		if (!(mmio_read64((uint8_t *)vlpi + GICR_VPENDBASER) & GICR_VPENDBASER_DIRTY)) {
+			mmio_write64((uint8_t *)vlpi + GICR_VPENDBASER, 0);
+			mmio_write64((uint8_t *)vlpi + GICR_VPROPBASER, 0);
+			return 0;
+		}
+		mem_barrier();
+	}
+	return EAGAIN;
+}
+
 int gic_v3_retirement_stop_memory(gic_v3_retirement*context){
 	if(!context||context->memory_stopped)return EINVAL;
 	int error=gic_v3_retirement_drain(context);
@@ -51,10 +72,22 @@ int gic_v3_retirement_stop_memory(gic_v3_retirement*context){
 	}
 	for(unsigned i=0;i<context->redistributor_count;i++){
 		void*base=context->redistributors[i];
+		if(context->virtual_lpis[i]&&(error=retire_vpe(base)))return error;
 		uint32_t value=mmio_read32((uint8_t*)base+GICR_CTLR);
 		mmio_write32((uint8_t*)base+GICR_CTLR,value&~GICR_CTLR_ENABLE_LPIS);
 		mem_barrier();
-		if((error=wait32(base,GICR_CTLR,GICR_CTLR_RWP|GICR_CTLR_ENABLE_LPIS,0)))return error;
+		if((error=wait32(base,GICR_CTLR,GICR_CTLR_RWP,0)))return error;
+		/*
+		 * Without CES EnableLPIs stays set. The ITS is off, so no new LPIs
+		 * arrive; the tables stay live and must have been reserved for the
+		 * next OS, which may reuse them as Linux does.
+		 */
+		if(mmio_read32((uint8_t*)base+GICR_CTLR)&GICR_CTLR_ENABLE_LPIS){
+			uint64_t property=mmio_read64((uint8_t*)base+GICR_PROPBASER)&UINT64_C(0x000ffffffffff000);
+			uint64_t pending=mmio_read64((uint8_t*)base+GICR_PENDBASER)&UINT64_C(0x000fffffffff0000);
+			if(!kexec_physical_reserved(property)||!kexec_physical_reserved(pending))return EOPNOTSUPP;
+			continue;
+		}
 		mmio_write64((uint8_t*)base+GICR_PROPBASER,0);
 		mmio_write64((uint8_t*)base+GICR_PENDBASER,0);
 	}

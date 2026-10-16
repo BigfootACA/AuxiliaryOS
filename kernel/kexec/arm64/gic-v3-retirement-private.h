@@ -6,6 +6,7 @@
 #include<libfdt.h>
 #include<kernel/core/driver.h>
 #include<kernel/core/device-handoff.h>
+#include<kernel/core/kexec.h>
 #include<kernel/core/irq-retirement.h>
 #include<kernel/core/irq.h>
 #include<kernel/mm/mmio.h>
@@ -38,6 +39,7 @@ typedef struct gic_v3_retirement{
 	unsigned its_count;
 	bool memory_stopped;
 	void*redistributors[GIC_RETIRE_REDIST_LIMIT];
+	bool virtual_lpis[GIC_RETIRE_REDIST_LIMIT];
 	void*its_bases[GIC_RETIRE_ITS_LIMIT];
 	device*its_devices[GIC_RETIRE_ITS_LIMIT];
 }gic_v3_retirement;

@@ -13,9 +13,10 @@ static int redist_frames(gic_v3_retirement*context,gic_v3*gic){
 		while(offset+GICR_FRAME_SIZE<=region->length){
 			void*base=(void*)(uintn_t)(region->base+offset);
 			uint64_t typer=mmio_read64((uint8_t*)base+GICR_TYPER);
-			/* Virtual PE table DMA requires a separate virtualization retirement. */
-			if(typer&GICR_TYPER_VLPIS)return ENOTSUP;
 			if(context->redistributor_count==GIC_RETIRE_REDIST_LIMIT)return E2BIG;
+			/* GICv4 frames are retired with any resident vPE; see stop_memory. */
+			if((typer&GICR_TYPER_VLPIS)&&region->length-offset<GICR_VLPI_FRAME_SIZE)return ERANGE;
+			context->virtual_lpis[context->redistributor_count]=!!(typer&GICR_TYPER_VLPIS);
 			context->redistributors[context->redistributor_count++]=base;
 			if(typer&GICR_TYPER_LAST)break;
 			uint64_t stride=gic->redist_stride?:GICR_FRAME_SIZE;

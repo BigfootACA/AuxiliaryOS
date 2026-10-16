@@ -59,10 +59,16 @@
 #define GICR_WAKER_SLEEP       BIT(1)
 #define GICR_WAKER_ASLEEP      BIT(2)
 #define GICR_CTLR_ENABLE_LPIS  BIT(0)
+#define GICR_CTLR_CES          BIT(1)
 #define GICR_CTLR_RWP          BIT(3)
 #define GICR_SGI_BASE          0x10000U
 #define GICR_FRAME_SIZE        0x20000U
 #define GICR_VLPI_FRAME_SIZE   0x40000U
+#define GICR_VLPI_BASE         0x20000U
+#define GICR_VPROPBASER        0x0070U
+#define GICR_VPENDBASER        0x0078U
+#define GICR_VPENDBASER_VALID  (1ULL<<63)
+#define GICR_VPENDBASER_DIRTY  (1ULL<<60)
 
 #define GICR_BASER_SHAREABLE   (1ULL<<10)
 #define GICR_BASER_CACHEABLE   (7ULL<<7)
