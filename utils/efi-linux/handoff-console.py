@@ -92,8 +92,11 @@ def run():
                     returned = re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=0x[0-9a-f]+ valid=\d+ exit=-?\d+(?=\r?\n)", output)
                     if returned:
                         failure = "Linux EFI returned before the required handoff: " + returned[0].decode()
+                        if observer is not None:
+                            observer.close()
+                            observer = None
                         if args.diagnostics:
-                            capture_handoff(args.diagnostics)
+                            capture_handoff(args.diagnostics, args.kernel_elf)
                         send("poweroff -f\n")
                         state = "failed"
                     elif b"EFI Linux shell ready" in output:

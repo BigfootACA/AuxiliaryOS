@@ -65,16 +65,16 @@ for artifact in kernel.kern initramfs.cpio linux-efi-build/arch/arm64/boot/Image
 done
 LOGDIR="$(mktemp -d "$BUILD_DIR/linux-efi-handoff.XXXXXX")"
 printf 'EFI Linux handoff logs: %s\n' "$LOGDIR"
-diagnostics=(--execution "$EFI_EXECUTION" --timeout "${HANDOFF_TIMEOUT:-$default_timeout}")
+cp "$BUILD_DIR/kernel.elf" "$LOGDIR/kernel.elf"
+diagnostics=(--execution "$EFI_EXECUTION" --timeout "${HANDOFF_TIMEOUT:-$default_timeout}"
+	--diagnostics "$LOGDIR" --kernel-elf "$LOGDIR/kernel.elf")
 if [ "$DEVICE_TOPOLOGY" = minimal ];then diagnostics+=(--minimal);fi
 if [ "$virtualization" = on ];then
-	diagnostics+=(--target-level 2 --kernel-elf "$BUILD_DIR/kernel.elf" --gdb-socket "$LOGDIR/gdb.sock")
+	diagnostics+=(--target-level 2 --gdb-socket "$LOGDIR/gdb.sock")
 fi
 boot_commandline='loglevel=6'
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
-	cp "$BUILD_DIR/kernel.elf" "$LOGDIR/kernel.elf"
 	boot_commandline+=' efi_trace'
-	diagnostics+=(--diagnostics "$LOGDIR")
 fi
 mkdir -p "$LOGDIR/initramfs/efi"
 (cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
