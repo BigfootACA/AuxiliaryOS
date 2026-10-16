@@ -5,6 +5,7 @@
  */
 
 #include "dma-private.h"
+#include <kernel/mm/page.h>
 
 spinlock dma_devices_lock=spinlock_initiator;
 dma_device*dma_devices;
@@ -201,6 +202,18 @@ static uint64_t dma_streaming_mask(device*dev){
 
 static uint64_t dma_coherent_mask(device*dev){
 	return dev&&dev->coherent_dma_mask?dev->coherent_dma_mask:UINT64_MAX;
+}
+
+size_t dma_max_coherent_size(device *dev)
+{
+	uint64_t mask = dma_coherent_mask(dev);
+	size_t size = (size_t)PAGE_SIZE << (MAX_ORDER - 1);
+
+	if (mask < PAGE_SIZE - 1)
+		return 0;
+	while (size - 1 > mask)
+		size >>= 1;
+	return size;
 }
 
 int dma_set_mask(device*dev,uint64_t mask){

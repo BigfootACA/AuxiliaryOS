@@ -553,6 +553,8 @@ static int display_link_modes_read(display_output *output,
 		r = display_mode_required_size(mode, &required);
 		if (r)
 			return r;
+		if (required > dma_max_coherent_size(output->dev))
+			continue;
 		mode->buffer_length = required;
 		modes->size = MAX(modes->size, required);
 		if (retained && display_link_timing_equal(timing, *retained)) {
@@ -569,7 +571,12 @@ static int display_link_modes_read(display_output *output,
 	if (!modes->count)
 		return ENOTSUP;
 	modes->scanout = dma_alloc_coherent(output->dev, modes->size, &modes->dma);
-	return modes->scanout ? 0 : (errno ? errno : ENOMEM);
+	if (modes->scanout)
+		return 0;
+	r = errno ?: ENOMEM;
+	dev_error(output->dev, "failed to allocate %zu-byte coherent scanout: %s",
+		  modes->size, strerror(r));
+	return r;
 }
 
 int display_output_refresh_link(display_output *output,
@@ -925,6 +932,8 @@ initialize:
 		};
 		if((r=display_mode_required_size(&owned_modes[count],&required))!=0)
 			goto fail_uninitialized;
+		if (required > dma_max_coherent_size(dev))
+			continue;
 		owned_modes[count].buffer_length=required;
 		if(required>max_size)max_size=required;
 		if(!preferred_found&&(owned_timings[i].flags&DISPLAY_TIMING_PREFERRED)){

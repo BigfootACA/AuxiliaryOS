@@ -85,6 +85,8 @@ extern bool dma_is_coherent(device*dev);
 extern int dma_set_mask(device*dev,uint64_t mask);
 extern int dma_set_coherent_mask(device*dev,uint64_t mask);
 extern int dma_set_mask_and_coherent(device*dev,uint64_t mask);
+/* Upper bound for the current coherent backing allocator and device mask. */
+extern size_t dma_max_coherent_size(device *dev);
 extern void*dma_alloc_coherent(device*dev,size_t size,dma_addr_t*dma);
 /* Failed retirement retains the exact allocation for a checked retry. */
 extern int dma_free_coherent_checked(device *dev, size_t size, void *cpu, dma_addr_t dma);

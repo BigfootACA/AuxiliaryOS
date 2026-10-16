@@ -20,6 +20,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/interaction/display/display.h>
 #include <kernel/interaction/display/display-endpoint.h>
+#include <kernel/soc/dma.h>
 
 #define DISPLAY_PIPELINE_GROWTH_COUNT 40U
 #define DISPLAY_PIPELINE_BRIDGE_CHAIN_COUNT 12U
@@ -854,6 +855,7 @@ static int test_mode_catalogues(display_output *output)
 	display_endpoint *old_endpoint = NULL;
 	display_record record;
 	display_mode mode;
+	uint32_t height;
 	int error = EFAULT;
 
 	output->connector->ops = &hotplug_connector_ops;
@@ -868,6 +870,24 @@ static int test_mode_catalogues(display_output *output)
 	    output->mode_count != 2 || output->current_mode != 1 ||
 	    !output->active || !output->display.registered ||
 	    display_mode_current(output->dev, NULL, &mode) || mode.width != 4)
+		goto out;
+	height = dma_max_coherent_size(output->dev) / (4096U * 4U) + 1U;
+	hotplug_timings[0] = (display_timing) {
+		.clock_khz = 148500, .hdisplay = 4096,
+		.hsync_start = 4100, .hsync_end = 4108, .htotal = 4120,
+		.vdisplay = height, .vsync_start = height + 1,
+		.vsync_end = height + 2, .vtotal = height + 3,
+		.flags = DISPLAY_TIMING_PREFERRED,
+	};
+	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
+	    output->mode_count != 1 || !output->active || !output->display.registered ||
+	    display_mode_current(output->dev, NULL, &mode) || mode.width != 4 ||
+	    output->scanout_size > dma_max_coherent_size(output->dev))
+		goto out;
+	hotplug_timings[0] = test_timings[1];
+	hotplug_timings[0].flags |= DISPLAY_TIMING_PREFERRED;
+	if (display_output_refresh_link(output, test_link_quiesced, &test) ||
+	    output->mode_count != 2 || !output->active)
 		goto out;
 	old_endpoint = display_endpoint_ref(output->display.endpoint);
 	if (!old_endpoint)
