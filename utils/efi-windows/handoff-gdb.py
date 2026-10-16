@@ -4,8 +4,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import gdb
+
+sys.path.insert(0, str(Path(globals().get('__file__', 'utils/efi-windows/handoff-gdb.py')).resolve().parent))
+from native_state import collect_native_state, NativeStateError
 
 
 directory = Path(os.environ['EFI_WINDOWS_DIRECTORY'])
@@ -212,6 +216,30 @@ def guest_exception_snapshot(image):
     return {'read_errors': errors, 'missing': 'no retained cpu_context in fault callers'}
 
 
+def windows_state():
+    selected = gdb.selected_thread()
+    errors = []
+
+    def read(address, size):
+        try:
+            return bytes(gdb.selected_inferior().read_memory(address, size))
+        except gdb.error as error:
+            raise OSError(str(error)) from error
+
+    try:
+        for thread in gdb.selected_inferior().threads():
+            thread.switch()
+            try:
+                state = collect_native_state(read, word('VBAR_EL1'))
+                state['observed_thread'] = thread.num
+                return state
+            except (gdb.error, NativeStateError, OSError, ValueError) as error:
+                errors.append(str(error))
+    finally:
+        selected.switch()
+    return {'read_errors': errors}
+
+
 def capture(label, image=None):
     data = {'label': label, 'cpus': []}
     data['allocator'] = allocator_snapshot()
@@ -247,6 +275,8 @@ def capture(label, image=None):
     selected.switch()
     if label in ('interrupted', 'native', 'kernel-panic'):
         data['efi_threads'] = efi_threads()
+    if label == 'native':
+        data['windows_state'] = windows_state()
     if image is not None:
         data['domain'] = int(image['domain']['id'])
         data['logical_cpu'] = str(image['arm64_cpu'])
