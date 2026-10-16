@@ -67,17 +67,20 @@ def observe(directory, timeout, initial_delay=0, interval=.1, hold=.5):
     started = time.monotonic()
     deadline = started + timeout
     running_since = None
+    initial_complete = False
     previous = None
     while time.monotonic() < deadline:
         if not qmp_command(directory, 'query-status')['running']:
-            running_since = None
+            if not initial_complete:
+                running_since = None
             time.sleep(interval)
             continue
         if running_since is None:
             running_since = time.monotonic()
-        if time.monotonic() - running_since < initial_delay:
+        if not initial_complete and time.monotonic() - running_since < initial_delay:
             time.sleep(interval)
             continue
+        initial_complete = True
         qmp_command(directory, 'screendump', {'filename': str(current)})
         contents = current.read_bytes()
         digest = hashlib.sha256(contents).hexdigest()

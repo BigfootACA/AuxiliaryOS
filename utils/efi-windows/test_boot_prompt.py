@@ -133,6 +133,12 @@ class PromptTest(unittest.TestCase):
         prompt.observe(self.directory, 2, initial_delay=.25)
         self.assertGreaterEqual(self.events[0][0], .5)
 
+    def test_late_debugger_pause_does_not_repeat_completed_startup_delay(self):
+        self.statuses = [True, True, True, True, False, True]
+        prompt.observe(self.directory, 2, initial_delay=.25)
+        self.assertLess(self.events[0][0], .7)
+        self.assertEqual([down for _, down in self.events], [True, False])
+
     def test_unacknowledged_press_still_attempts_key_up(self):
         self.ocr = ['Press any key to boot from CD or DVD.']
         self.fail_down = True
