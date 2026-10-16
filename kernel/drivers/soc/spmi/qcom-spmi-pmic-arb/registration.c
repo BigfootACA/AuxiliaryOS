@@ -3,6 +3,41 @@
 
 #define TAG "qcom-spmi-arb"
 #include "qcom-spmi-pmic-arb.h"
+#include<kernel/soc/qcom/spmi-pmic-arb.h>
+
+#define PMIC_ARB_IDENTITY_LIMIT 4U
+
+/* What probed arbiters read, for describing them without touching hardware. */
+static spinlock identity_lock=spinlock_initiator;
+static struct{
+	uint64_t core;
+	uint32_t version;
+	uint32_t features;
+}identities[PMIC_ARB_IDENTITY_LIMIT];
+
+static void pmic_arb_record_identity(const pmic_arb*arb){
+	uintn_t flags=spinlock_lock_irqsave(&identity_lock);
+	for(unsigned i=0;i<PMIC_ARB_IDENTITY_LIMIT;i++)if(!identities[i].core||identities[i].core==arb->core_phys){
+		identities[i].core=arb->core_phys;
+		identities[i].version=arb->version;
+		identities[i].features=arb->features;
+		break;
+	}
+	spinlock_unlock_irqrestore(&identity_lock,flags);
+}
+
+int qcom_spmi_pmic_arb_identity(uint64_t core,uint32_t*version,uint32_t*features){
+	int error=ENOENT;
+	uintn_t flags=spinlock_lock_irqsave(&identity_lock);
+	for(unsigned i=0;i<PMIC_ARB_IDENTITY_LIMIT;i++)if(core&&identities[i].core==core){
+		*version=identities[i].version;
+		*features=identities[i].features;
+		error=0;
+		break;
+	}
+	spinlock_unlock_irqrestore(&identity_lock,flags);
+	return error;
+}
 
 static device_mem*pmic_arb_nth_resource(device*dev,unsigned index){
 	device_mem*resource=dev?dev->res:NULL;
@@ -130,6 +165,11 @@ static int pmic_arb_get_core_resources(pmic_arb*arb){
 	arb->core=pmic_arb_map_resource(arb->dev,&arb->dev->of,"core",&arb->core_size);
 	if(!arb->core||arb->core_size<8)return ENODEV;
 	uint32_t version=arb_read(arb->core,PMIC_ARB_VERSION);
+	for(device_mem*resource=arb->dev->res;resource;resource=resource->next)
+		if((uint8_t*)(uintptr_t)resource->base==arb->core)arb->core_phys=resource->real;
+	arb->version=version;
+	arb->features=arb_read(arb->core,PMIC_ARB_FEATURES);
+	pmic_arb_record_identity(arb);
 	dev_info(arb->dev,"SPMI arbiter: core %#"FMT_H64"/%zu version %#x",
 		(uint64_t)(uintptr_t)arb->core,arb->core_size,version);
 	if(version<PMIC_ARB_VERSION_V2_MIN)arb->revision=PMIC_ARB_V1;

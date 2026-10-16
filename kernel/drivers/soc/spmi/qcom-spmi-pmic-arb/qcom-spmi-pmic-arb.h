@@ -142,6 +142,9 @@ struct pmic_arb{
 	size_t wr_size;
 	size_t apid_map_size;
 	enum pmic_arb_revision revision;
+	uint64_t core_phys;
+	uint32_t version;
+	uint32_t features;
 	uint8_t channel;
 	uint8_t ee;
 	uint16_t max_periphs;
