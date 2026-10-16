@@ -20,6 +20,7 @@
 #include<kernel/task/poll.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
+#include <kernel/fs/sysfs.h>
 #include<kernel/mm/vma.h>
 #include<kernel/usb/usb.h>
 #include"hid.h"
@@ -48,6 +49,12 @@ struct hidraw_device{
 	char path[64];
 	bool connected;
 	bool registered;
+	/* Linux-compatible sysfs copies of the report descriptor. */
+	uint8_t *descriptor;
+	size_t descriptor_length;
+	sysfs_attribute descriptor_files[2];
+	char descriptor_paths[2][96];
+	bool descriptor_published[2];
 };
 
 struct hidraw_client{
@@ -453,6 +460,79 @@ static const file_operations hidraw_ops={
 	.poll=hidraw_poll,
 };
 
+static int hidraw_descriptor_size(void *context, size_t *size)
+{
+	hidraw_device *device = context;
+
+	*size = device->descriptor_length;
+	return 0;
+}
+
+static int hidraw_descriptor_read(void *context, uint64_t offset, void *buffer, size_t size,
+				  size_t *done)
+{
+	hidraw_device *device = context;
+
+	*done = 0;
+	if (offset >= device->descriptor_length)
+		return 0;
+	*done = MIN(size, device->descriptor_length - (size_t)offset);
+	memcpy(buffer, device->descriptor + offset, *done);
+	return 0;
+}
+
+static void hidraw_publish_descriptor(hidraw_device *device, hid_device *hid)
+{
+	static unsigned int sequence;
+	usb_device *udev = hid->interface->udev;
+	unsigned int id = __atomic_fetch_add(&sequence, 1, __ATOMIC_RELAXED) & 0xffffU;
+
+	if (!hid->report_descriptor || !hid->report_descriptor_length)
+		return;
+	device->descriptor = malloc(hid->report_descriptor_length);
+	if (!device->descriptor)
+		return;
+	memcpy(device->descriptor, hid->report_descriptor, hid->report_descriptor_length);
+	device->descriptor_length = hid->report_descriptor_length;
+	snprintf(device->descriptor_paths[0], sizeof(device->descriptor_paths[0]),
+		 "/class/hidraw/%s/device/report_descriptor", device->path);
+	/* Bus 0003 is BUS_USB, matching Linux HID device names. */
+	snprintf(device->descriptor_paths[1], sizeof(device->descriptor_paths[1]),
+		 "/bus/hid/devices/0003:%04X:%04X.%04X/report_descriptor",
+		 usb_get_le16(&udev->descriptor.idVendor),
+		 usb_get_le16(&udev->descriptor.idProduct), id);
+	for (unsigned int i = 0; i < ARRAY_SIZE(device->descriptor_files); i++) {
+		int r;
+
+		device->descriptor_files[i] = (sysfs_attribute) {
+			.path = device->descriptor_paths[i], .mode = 0444, .context = device,
+			.read = hidraw_descriptor_read, .get_size = hidraw_descriptor_size,
+		};
+		r = sysfs_register_attribute(&device->descriptor_files[i]);
+		device->descriptor_published[i] = !r;
+		if (r)
+			log_warn("%s: publish %s failed: %s", hid->name,
+				 device->descriptor_paths[i], strerror(r));
+	}
+}
+
+static void hidraw_retire_descriptor(hidraw_device *device)
+{
+	for (unsigned int i = 0; i < ARRAY_SIZE(device->descriptor_files); i++) {
+		int r;
+
+		if (!device->descriptor_published[i])
+			continue;
+		/* Open sysfs readers pin the attribute; wait for them like devfs. */
+		while ((r = sysfs_unregister_attribute(&device->descriptor_files[i])) == EBUSY)
+			task_yield();
+		device->descriptor_published[i] = false;
+	}
+	free(device->descriptor);
+	device->descriptor = NULL;
+	device->descriptor_length = 0;
+}
+
 int hidraw_connect(hid_device*hid){
 	hidraw_device*device;
 	int r=ENOSPC;
@@ -484,6 +564,7 @@ int hidraw_connect(hid_device*hid){
 	}
 	device->registered=true;
 	hid->hidraw=device;
+	hidraw_publish_descriptor(device, hid);
 	return 0;
 }
 
@@ -492,6 +573,7 @@ void hidraw_disconnect(hid_device*hid){
 	bool release=false;
 	int r;
 	if(!device)return;
+	hidraw_retire_descriptor(device);
 	if(mutex_lock_uninterruptible(&device->io_lock)!=0)return;
 	spinlock_lock(&device->lock);
 	device->connected=false,device->hid=NULL;
