@@ -201,12 +201,43 @@ class Panic(gdb.Breakpoint):
         return True
 
 
+class FunctionStacks(gdb.Breakpoint):
+    """Capture a few real callers using the already owned debugger."""
+    def __init__(self, name):
+        self.name = name
+        self.hits = 0
+        super().__init__(f'*{address(name):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+
+    def stop(self):
+        self.hits += 1
+        with (directory / f'function-stack-{self.hits}.txt').open('x') as output:
+            output.write(self.name + '\n')
+            try:
+                owner = gdb.parse_and_eval('((cpu*)$TPIDR_EL1)->task')
+                output.write(f'Task {int(owner["pid"])} {owner["name"].string()}\n')
+            except (gdb.error, TypeError, ValueError) as error:
+                output.write('Task lookup: ' + str(error) + '\n')
+            output.write(gdb.execute('bt 24', to_string=True))
+        if self.hits >= 8:
+            self.enabled = False
+        return False
+
+
+class FunctionMarker(gdb.Breakpoint):
+    def stop(self):
+        self.enabled = False
+        self.sampling = FunctionStacks(os.environ['EFI_WINDOWS_STACK_FUNCTION'])
+        return False
+
+
 if os.environ.get('EFI_WINDOWS_CAPTURE_ONLY') == '1':
     capture('native')
 else:
     preparation = Preparation('*kexec_arm64_enter', internal=True)
     abort = Abort('*efi_execution_abort', internal=True)
     panic = Panic(f'*{address("panic"):#x}', internal=True)
+    if os.environ.get('EFI_WINDOWS_STACK_FUNCTION'):
+        function_marker = FunctionMarker(f'*{address("efi_el1_run"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     gdb.execute('continue')
     if not any((directory / name).exists() for name in ('handoff.json', 'efi-abort.json', 'kernel-panic.json', 'wrong-level.json', 'wrong-plan.json')):
         capture('interrupted')
