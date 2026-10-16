@@ -8,6 +8,11 @@
 typedef unsigned long compare_word __attribute__((__may_alias__));
 typedef int(*comparison)(const void*left,const void*right,size_t size);
 
+typedef enum cache_target{
+	CACHE_TO_POU,
+	CACHE_TO_POC,
+}cache_target;
+
 extern int efi_compare_block(const void*left,const void*right,size_t size);
 
 __attribute__((target("general-regs-only")))
@@ -150,6 +155,12 @@ static efi_status measure_register(efi_system_table*system){
 	uint64_t ticks=counter()-start;
 	__asm__ volatile("mrs %0,sctlr_el1":"=r"(after));
 	if(after!=original)return EFI_COMPROMISED_DATA;
+	/* The fresh firmware regime has no upper root. Exercise an actual XZR
+	 * source without changing any active translation or requesting memory. */
+	__asm__ volatile("mrs %0,ttbr1_el1":"=r"(after));
+	if(after)return EFI_COMPROMISED_DATA;
+	__asm__ volatile("msr ttbr1_el1,xzr; isb; mrs %0,ttbr1_el1":"=r"(after)::"memory");
+	if(after)return EFI_COMPROMISED_DATA;
 	return print_result(system,L"sctlr-write",ticks,COMPARE_TRANSITION_ITERATIONS);
 }
 
@@ -165,6 +176,23 @@ static efi_status measure_service(efi_system_table*system){
 	}
 	uint64_t ticks=counter()-start;
 	return print_result(system,L"crc-service",ticks,COMPARE_TRANSITION_ITERATIONS);
+}
+
+static void clean_line(const uint8_t*data,cache_target target){
+	if(target==CACHE_TO_POC)__asm__ volatile("dc cvac,%0"::"r"(data):"memory");
+	else __asm__ volatile("dc cvau,%0"::"r"(data):"memory");
+}
+
+static efi_status measure_cache(efi_system_table*system,const uint8_t*data,cache_target target){
+	clean_line(data,target);
+	__asm__ volatile("dsb ish":::"memory");
+	uint64_t start=counter();
+	for(unsigned iteration=0;iteration<COMPARE_TRANSITION_ITERATIONS;iteration++)
+		clean_line(data,target);
+	__asm__ volatile("dsb ish":::"memory");
+	uint64_t ticks=counter()-start;
+	if(data[0]!=0x5a||data[COMPARE_BENCH_BYTES-1]!=0x5a)return EFI_COMPROMISED_DATA;
+	return print_result(system,target==CACHE_TO_POC?L"dc-cvac":L"dc-cvau",ticks,COMPARE_TRANSITION_ITERATIONS);
 }
 
 efi_status efi_entry(efi_handle image,efi_system_table*system){
@@ -187,6 +215,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(status==EFI_SUCCESS)status=measure(system,L"block",efi_compare_block,left,right);
 	if(status==EFI_SUCCESS)status=measure(system,L"scalar",scalar_compare,left,right);
 	if(status==EFI_SUCCESS)status=measure_register(system);
+	if(status==EFI_SUCCESS)status=measure_cache(system,left,CACHE_TO_POU);
+	if(status==EFI_SUCCESS)status=measure_cache(system,left,CACHE_TO_POC);
 	if(status==EFI_SUCCESS)status=measure_service(system);
 done:
 	if(raw_right){
