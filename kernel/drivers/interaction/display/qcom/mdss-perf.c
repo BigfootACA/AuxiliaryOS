@@ -30,6 +30,10 @@ struct qcom_mdss_bus {
 	uint32_t register_peak;
 	uint32_t bootstrap_peak;
 	bool register_on;
+	bool applied;
+	bool applied_register;
+	uint64_t applied_average;
+	uint32_t applied_peak;
 	struct qcom_mdss_vote *votes;
 	struct qcom_mdss_vote *retiring;
 };
@@ -113,12 +117,21 @@ static int bus_apply(struct qcom_mdss_bus *bus)
 
 	if (r)
 		return r;
+	/* Like Linux, only send changed votes; each one is a blocking RPMh round. */
+	if (bus->applied && bus->applied_average == average && bus->applied_peak == peak &&
+	    bus->applied_register == bus->register_on)
+		return 0;
+	bus->applied = false;
 	for (unsigned int i = 0; i < bus->count; i++) {
 		r = icc_set_bw(bus->paths[i], bus->memory[i] ? (uint32_t)average : 0,
 			       bus->memory[i] ? peak : (bus->register_on ? bus->register_peak : 0));
 		if (r)
 			return r;
 	}
+	bus->applied = true;
+	bus->applied_average = average;
+	bus->applied_peak = peak;
+	bus->applied_register = bus->register_on;
 	return 0;
 }
 
