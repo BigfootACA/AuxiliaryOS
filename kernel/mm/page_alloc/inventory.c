@@ -104,9 +104,16 @@ void mm_inventory_user_mapping(uintn_t physical,size_t size,bool executable,bool
 
 void mm_inventory_page_uses_locked(uintn_t physical,mm_physical_use*uses,size_t count){
 	if(!uses||physical%PAGE_SIZE)return;
-	for(size_t i=0;i<count;i++){
-		page*p=mm_pfn_to_page_any((physical>>PAGE_SIZE_BITS)+i);
-		uses[i]=classify(p,p?p->user_mappings:0,p?p->user_executable_mappings:0,p?p->kernel_executable_mappings:0);
+	uintn_t pfn=physical>>PAGE_SIZE_BITS;
+	for(size_t at=0;at<count;){
+		page*first;
+		size_t span=mm_pfn_to_page_span_any(pfn,count-at,&first);
+		for(size_t i=0;i<span;i++){
+			page*p=first?first+i:NULL;
+			uses[at+i]=classify(p,p?p->user_mappings:0,p?p->user_executable_mappings:0,p?p->kernel_executable_mappings:0);
+		}
+		at+=span;
+		pfn+=span;
 	}
 }
 

@@ -23,6 +23,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/acpi-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/acpi-arm-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-configuration-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/mm-inventory-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/mm-pfn-span-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/physical-map-reserve-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-memory-map-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-map-capture-selftest.c.o

@@ -16,6 +16,7 @@
 
 #define MM_ALLOC_RECLAIM_RETRIES 1
 #define MM_ALLOC_OOM_RETRIES 1
+#define MM_HOTPLUG_CHUNK_PAGES 1024U
 
 struct page_fault_report{
 	const char*what;
@@ -37,6 +38,14 @@ extern struct mm_page_watermarks page_watermarks;
 
 extern void update_watermarks_locked(void);
 extern page*mm_pfn_to_page_any(uintn_t pfn);
+struct mm_page_hotplug;
+/* Metadata stays allocated after unregister. Geometry alone does not grant
+ * visibility or make an offline physical range usable by the allocator. */
+extern size_t mm_page_hotplug_metadata_span(const struct mm_page_hotplug*range,size_t index,size_t limit,page**first);
+/* Same visibility as the scalar any lookup. Returns a nonzero bounded span
+ * for nonzero limit/output, including holes with *first=NULL. Callers retain
+ * the allocator/classification locks while consuming metadata. */
+extern size_t mm_pfn_to_page_span_any(uintn_t pfn,size_t limit,page**first);
 extern page*find_buddy(page*p,unsigned order);
 extern bool page_is_free_locked(page*p);
 extern void mark_free_block_locked(page*p,unsigned order);

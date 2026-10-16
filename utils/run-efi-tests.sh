@@ -50,6 +50,7 @@ fatal_pattern+='|firmware memory map changed across the boot handoff'
 failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* failed"
 summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|EFI variable|EFI event|firmware tables|EFI configuration'
 summary_pattern+='|physical inventory|EFI memory map) self test done:'
+summary_pattern+='|PFN metadata span self test done:'
 summary_pattern+='|EFI notification self test done:'
 summary_pattern+='|EFI RTC self test done:'
 summary_pattern+='|EFI watchdog self test done:'
@@ -421,6 +422,7 @@ run_case(){
 	fi
 	grep -aEq 'EFI configuration self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'PFN metadata span self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'pinned cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'virt memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 Stage-2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -536,7 +538,8 @@ run_case(){
 	grep -aE "$summary_pattern" "$log"
 }
 
-selectors='cmdline,exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,acpi-generation,acpi-arm,efi-config,mm-inventory,efi-map,efi-path-protocol'
+selectors='cmdline,exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,acpi-generation,acpi-arm,efi-config,mm-inventory'
+selectors+=',mm-pfn-span,efi-map,efi-path-protocol'
 selectors+=',efi-management,efi-variable,efi-event'
 selectors+=',efi-notify'
 selectors+=',efi-rtc'
@@ -696,6 +699,7 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 		grep -aq 'kexec actual Linux Image header accepted:' "$LOGDIR/uefi.log"
 	fi
 	grep -aEq 'physical inventory self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'PFN metadata span self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI memory map self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI path protocol self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

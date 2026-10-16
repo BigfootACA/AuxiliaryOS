@@ -22,7 +22,6 @@
 #include<kernel/mm/inventory.h>
 
 #define MM_HOTPLUG_MAX_RANGES 1024U
-#define MM_HOTPLUG_CHUNK_PAGES 1024U
 #define MM_HOTPLUG_MAX_CHUNKS 4096U
 #define MM_HOTPLUG_METADATA_MAX (UL(64)*1024U*1024U)
 
@@ -55,7 +54,7 @@ static uint32_t hotplug_next_section_id;
 static size_t hotplug_metadata_bytes;
 static spinlock hotplug_lock=spinlock_initiator;
 
-static page*hotplug_page(mm_page_hotplug*range,size_t index){
+static page*hotplug_page(const mm_page_hotplug*range,size_t index){
 	return range->chunks[index/MM_HOTPLUG_CHUNK_PAGES]+index%MM_HOTPLUG_CHUNK_PAGES;
 }
 
@@ -87,6 +86,41 @@ page*mm_pfn_to_page(uintn_t pfn){
 
 page*mm_pfn_to_page_any(uintn_t pfn){
 	return hotplug_lookup_pfn(pfn,true);
+}
+
+size_t mm_page_hotplug_metadata_span(const mm_page_hotplug*range,size_t index,size_t limit,page**first){
+	if(!first)return 0;
+	*first=NULL;
+	if(!range||!limit||index>=range->page_count)return 0;
+	size_t remaining=MM_HOTPLUG_CHUNK_PAGES-index%MM_HOTPLUG_CHUNK_PAGES;
+	*first=hotplug_page(range,index);
+	return MIN(limit,MIN(remaining,range->page_count-index));
+}
+
+size_t mm_pfn_to_page_span_any(uintn_t pfn,size_t limit,page**first){
+	if(!first)return 0;
+	*first=NULL;
+	if(!limit)return 0;
+	if(limit-1>UINTN_MAX-pfn)limit=UINTN_MAX-pfn+1;
+	if(mem_map&&pfn>=mem_map_start_pfn&&pfn<mem_map_end_pfn){
+		*first=mem_map+(pfn-mem_map_start_pfn);
+		return MIN(limit,mem_map_end_pfn-pfn);
+	}
+	size_t hole=limit;
+	if(mem_map&&pfn<mem_map_start_pfn)hole=MIN(hole,mem_map_start_pfn-pfn);
+	unsigned count=__atomic_load_n(&hotplug_section_count,__ATOMIC_ACQUIRE);
+	for(unsigned i=0;i<count;i++){
+		mm_page_section*section=&hotplug_sections[i];
+		uint8_t state=__atomic_load_n(&section->state,__ATOMIC_ACQUIRE);
+		if(state!=MM_PAGE_SECTION_ONLINE&&state!=MM_PAGE_SECTION_ONLINING)continue;
+		if(pfn<section->start_pfn){
+			hole=MIN(hole,section->start_pfn-pfn);
+			continue;
+		}
+		size_t index=pfn-section->start_pfn;
+		if(index<section->range.page_count)return mm_page_hotplug_metadata_span(&section->range,index,limit,first);
+	}
+	return hole;
 }
 
 static bool hotplug_reserve_section_ids(size_t count,uint32_t*first){
