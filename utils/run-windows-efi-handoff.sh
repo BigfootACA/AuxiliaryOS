@@ -12,6 +12,12 @@ case "$EFI_EXECUTION" in
 	el1)virtualization=on;target_level=2;default_accel=tcg;;
 	*)echo 'EFI_EXECUTION must be el0 or el1' >&2;exit 2;;
 esac
+virtualization="${QEMU_VIRTUALIZATION:-$virtualization}"
+case "$virtualization" in
+	on)target_level=2;default_accel=tcg;;
+	off)target_level=1;default_accel=kvm;;
+	*)echo 'QEMU_VIRTUALIZATION must be on or off' >&2;exit 2;;
+esac
 QEMU="${QEMU:-qemu-system-aarch64}"
 QEMU_ACCEL="${QEMU_ACCEL:-$default_accel}"
 case "$QEMU_ACCEL" in

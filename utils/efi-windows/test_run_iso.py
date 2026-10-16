@@ -30,6 +30,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         self.command_duration = 7
         self.command_budget = 10
         self.cancel_native = False
+        self.target_level = 1
 
     def sleep(self, duration):
         self.now += duration
@@ -41,7 +42,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         if name == 'handoff-gdb.log':
             # Verified EBS arrives with only one second of its budget left.
             self.now = 4
-            (self.directory / 'handoff.json').write_text(json.dumps({'level': 1}))
+            (self.directory / 'handoff.json').write_text(json.dumps({'level': self.target_level}))
         if name == 'native-gdb.log':
             (self.directory / 'native.json').write_text('{}')
 
@@ -74,7 +75,7 @@ class PhaseDeadlineTest(unittest.TestCase):
     def invoke(self):
         arguments = [
             'run-iso.py', '--case', 'fresh-case', '--version', '10.0', '--execution', 'el0',
-            '--target-level', '1', '--timeout', '5', '--command-timeout', str(self.command_budget),
+            '--target-level', str(self.target_level), '--timeout', '5', '--command-timeout', str(self.command_budget),
             str(self.directory), '--', 'qemu-system-aarch64',
         ]
         with contextlib.ExitStack() as stack:
@@ -100,6 +101,13 @@ class PhaseDeadlineTest(unittest.TestCase):
         self.assertFalse(self.native_checks)
         self.assertLess(self.now, 8)
         self.assertEqual(self.started.count('native-storage.log'), 1)
+        self.assertTrue(all(child.poll() is not None for child in self.children))
+
+    def test_software_execution_can_return_verified_physical_el2(self):
+        self.target_level = 2
+        self.invoke()
+        self.assertGreaterEqual(self.native_checks[0], 11)
+        self.assertNotIn('native-storage.log', self.started)
         self.assertTrue(all(child.poll() is not None for child in self.children))
 
     def test_cancellation_reaps_children_without_sending_more_diagnostic_input(self):

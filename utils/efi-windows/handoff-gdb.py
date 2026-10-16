@@ -188,6 +188,30 @@ def efi_threads():
     return {'threads': [], 'read_errors': errors}
 
 
+def guest_exception_snapshot(image):
+    """Read the exception frame retained by the stopped fault caller."""
+    frame = gdb.newest_frame()
+    errors = []
+    for _ in range(20):
+        if frame is None:
+            break
+        try:
+            context = frame.read_var('context')
+            if int(context['arch']) == int(gdb.parse_and_eval('ARCH_ARM64')):
+                cpu = context['arm64']
+                data = {key: hex(int(cpu[key])) for key in ('sp', 'elr', 'spsr', 'esr', 'far')}
+                data['registers'] = [hex(int(cpu['gregs'][index])) for index in range(31)]
+                try:
+                    data['instruction'] = hex(read_map_word(image, int(cpu['elr'])) & 0xffffffff)
+                except (gdb.error, TypeError, ValueError) as error:
+                    data['instruction_error'] = str(error)
+                return data
+        except (gdb.error, TypeError, ValueError) as error:
+            errors.append(str(error))
+        frame = frame.older()
+    return {'read_errors': errors, 'missing': 'no retained cpu_context in fault callers'}
+
+
 def capture(label, image=None):
     data = {'label': label, 'cpus': []}
     data['allocator'] = allocator_snapshot()
@@ -226,6 +250,8 @@ def capture(label, image=None):
     if image is not None:
         data['domain'] = int(image['domain']['id'])
         data['logical_cpu'] = str(image['arm64_cpu'])
+        if label == 'efi-abort':
+            data['guest_exception'] = guest_exception_snapshot(image)
         if int(image['el1']):
             data['native_cpu'] = str(image['el1']['state'])
     save(label + '.json', data)
@@ -314,6 +340,8 @@ class FunctionMarker(gdb.Breakpoint):
 
 def read_map_word(image, virtual):
     state = image['arm64_translation_state']
+    if str(image['arm64_cpu']['level']) == 'ARM64_EMULATED_LEVEL_EL2':
+        state = image['arm64_el2_translation_state']
     if int(state) and not bool(state['native_active']):
         node = image['domain']['mm']['areas']
         offset = int(gdb.parse_and_eval('(size_t)&((vm_area*)0)->node'))
