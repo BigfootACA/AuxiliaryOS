@@ -32,6 +32,21 @@ $(O)/utils/efi-fixtures/map-walk-bench.c.o: $(TOPDIR)/utils/efi-fixtures/map-wal
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/compare-bench.c.o: $(TOPDIR)/utils/efi-fixtures/compare-bench.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/compare-block.c.o: $(TOPDIR)/libc/memory/memcmp.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -D__memcmp_fallback=efi_compare_block -c $< -o $@
+
+efi-compare-bench-objects := $(O)/utils/efi-fixtures/compare-bench.c.o $(O)/utils/efi-fixtures/compare-block.c.o
+
+$(O)/utils/efi-fixtures/compare-bench.elf: $(efi-compare-bench-objects) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/watchdog-probe.c.o: $(TOPDIR)/utils/efi-fixtures/watchdog-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
