@@ -44,6 +44,9 @@ extern efi_file_protocol*uefi_loader_get_root(void);
  * outlive exit_boot_services. Returns NULL on any failure.
  */
 extern void*uefi_loader_read_file(efi_system_table*st,const char*path,size_t*size);
+/* Opens a file on the loader's volume, or else on the first volume that has it. */
+extern efi_status uefi_loader_open_file(efi_system_table *st, char16 *path,
+					efi_file_protocol **root, efi_file_protocol **file);
 // load the initramfs and point the device tree at it
 extern bool uefi_loader_load_initrd(efi_system_table*st,fdt fdt);
 extern void efi_jump_kernel(void);

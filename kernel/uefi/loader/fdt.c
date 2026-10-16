@@ -45,7 +45,7 @@ static fdt fdt_from_cfg_table(efi_system_table*st){
 }
 
 /*
- * Load a device tree from a file on the volume the loader came from.
+ * Load a device tree from a file on the loader's volume, or any other volume.
  *
  * Firmware is not obliged to publish one: the EDK2 build shipped for QEMU's
  * virt machine describes the hardware with ACPI and installs no FDT
@@ -54,7 +54,8 @@ static fdt fdt_from_cfg_table(efi_system_table*st){
  * and failing both a file next to the loader is tried, which is what makes an
  * ESP built by hand boot without anyone having to set load options.
  */
-static fdt fdt_from_file(const char*want){
+static fdt fdt_from_file(efi_system_table *st, const char *want)
+{
 	int r;
 	fdt fdt=NULL;
 	char16*fp=NULL;
@@ -68,11 +69,9 @@ static fdt fdt_from_file(const char*want){
 	strlcpy(buff,want,sizeof(buff));
 	if(unlikely(path_resolve(path,sizeof(path),'\\',buff)<=0))
 		EDONE(log_warn("bad dtb path: %s",buff));
-	if(unlikely(!(root=uefi_loader_get_root())))
-		EDONE(log_warn("no root to loading dtb"));
 	if(unlikely(!(fp=astr2ustra(path))))
 		EDONE(log_warn("convert path failed"));
-	status=root->open(root,&file,fp,EFI_FILE_MODE_READ,0);
+	status = uefi_loader_open_file(st, fp, &root, &file);
 	if(unlikely(efi_error(status)))
 		EDONE(log_warn("open %s failed: %s",path,efi_strerr));
 	status=efi_out_of_resources;
@@ -120,13 +119,17 @@ static fdt find_fdt(efi_system_table*st){
 	char want[1024];
 	// an explicit dtb= on the command line beats anything else
 	if(cmdline_get_value(want,sizeof(want),"dtb")){
-		if((fdt=fdt_from_file(want)))return fdt;
+		fdt = fdt_from_file(st, want);
+		if (fdt)
+			return fdt;
 		// asked for by name and not usable, do not quietly use another
 		log_warn("the requested device tree could not be loaded");
 		return NULL;
 	}
 	if((fdt=fdt_from_cfg_table(st)))return fdt;
-	if((fdt=fdt_from_file(FDT_DEFAULT_PATH)))return fdt;
+	fdt = fdt_from_file(st, FDT_DEFAULT_PATH);
+	if (fdt)
+		return fdt;
 	return NULL;
 }
 

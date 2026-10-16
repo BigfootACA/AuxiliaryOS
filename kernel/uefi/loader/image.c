@@ -83,6 +83,56 @@ efi_file_protocol*uefi_loader_get_root(void){
 	return file;
 }
 
+/* An image loaded over the network has no volume; try every other one. */
+static efi_status open_on_any_volume(efi_system_table *st, char16 *path,
+				     efi_file_protocol **root, efi_file_protocol **file)
+{
+	efi_boot_services *bs = st->boot_services;
+	efi_handle *handles = NULL;
+	efi_status status;
+	uintn_t count = 0;
+
+	status = bs->locate_handle_buffer(search_by_protocol, &gEfiSimpleFileSystemProtocolGuid,
+					  NULL, &count, &handles);
+	if (efi_error(status) || !handles)
+		return efi_error(status) ? status : efi_not_found;
+	status = efi_not_found;
+	for (uintn_t i = 0; i < count; i++) {
+		efi_simple_file_system_protocol *volume = NULL;
+
+		if (efi_error(bs->handle_proto(handles[i], &gEfiSimpleFileSystemProtocolGuid,
+					       (void **)&volume)) || !volume || volume == fs)
+			continue;
+		*root = NULL;
+		if (efi_error(volume->open_volume(volume, root)) || !*root)
+			continue;
+		status = (*root)->open(*root, file, path, EFI_FILE_MODE_READ, 0);
+		if (!efi_error(status))
+			break;
+		(*root)->close(*root);
+		*root = NULL;
+	}
+	bs->free_pool(handles);
+	return status;
+}
+
+efi_status uefi_loader_open_file(efi_system_table *st, char16 *path,
+				 efi_file_protocol **root, efi_file_protocol **file)
+{
+	efi_status status;
+
+	*file = NULL;
+	*root = uefi_loader_get_root();
+	if (*root) {
+		status = (*root)->open(*root, file, path, EFI_FILE_MODE_READ, 0);
+		if (!efi_error(status))
+			return status;
+		(*root)->close(*root);
+		*root = NULL;
+	}
+	return open_on_any_volume(st, path, root, file);
+}
+
 void*uefi_loader_read_file(efi_system_table*st,const char*want,size_t*size){
 	char16*fp=NULL;
 	bool ret=false;
@@ -98,11 +148,9 @@ void*uefi_loader_read_file(efi_system_table*st,const char*want,size_t*size){
 	strlcpy(buff,want,sizeof(buff));
 	if(unlikely(path_resolve(path,sizeof(path),'\\',buff)<=0))
 		EDONE(log_warn("bad path: %s",buff));
-	if(unlikely(!(root=uefi_loader_get_root())))
-		EDONE(log_debug("no volume to read %s from",path));
 	if(unlikely(!(fp=astr2ustra(path))))
 		EDONE(log_warn("convert path failed"));
-	status=root->open(root,&file,fp,EFI_FILE_MODE_READ,0);
+	status = uefi_loader_open_file(st, fp, &root, &file);
 	if(unlikely(efi_error(status)))
 		EDONE(log_debug("open %s failed: %s",path,efi_strerr));
 	status=efi_out_of_resources;
