@@ -1,0 +1,807 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* Platform extension plug-in (PEP0) and the processor aggregator (AGR0). */
+
+#include"pcie.h"
+#include<stdarg.h>
+#include<stdio.h>
+
+#define PEP_DEVICE_NAME "PEP0"
+#define PEP_HID "QCOMF100"
+#define PEP_CID "PNP0D80"
+#define PEP_STA_PRESENT 0x0f
+
+#define PEP_RSC_COMPATIBLE "qcom,rpmh-rsc"
+#define PEP_RSC_LABEL "apps_rsc"
+#define PEP_PPP_REGULATORS "-rpmh-regulators"
+#define PEP_IPCC_COMPATIBLE "qcom,ipcc"
+#define PEP_TSENS_COMPATIBLE "qcom,tsens-v2"
+#define PEP_BWMON_COMPATIBLE "qcom,sdm845-bwmon"
+
+#define PEP_CORE_TOPOLOGY "CORE_TOPOLOGY"
+#define PEP_CPU_MAX_FREQUENCY "max-frequency-khz"
+#define PEP_DCVS_CAP_METHOD "PGDS"
+#define PEP_KHZ_PER_MHZ 1000
+
+#define PEP_OEM_RESOURCE_LIST "DMPO"
+#define PEP_OEM_RESOURCE_METHOD "OPMD"
+
+#define PEP_VREG_TYPE_LDO 1
+#define PEP_VREG_TYPE_SMPS 2
+#define PEP_VREG_TYPE_CXO_BUFFER 6
+#define PEP_VREG_MODE_RET 3
+#define PEP_VREG_MODE_LPM 4
+#define PEP_VREG_MODE_HPM 7
+#define PEP_DT_VREG_MODE_RET 0
+#define PEP_DT_VREG_MODE_LPM 1
+#define PEP_BOARD_MAX_SUPPLIES 6
+#define PEP_RPMH_CLOCKS "rpmh-clk"
+#define PEP_DT_RF_CLK1 6
+#define PEP_DT_RF_CLK3_A 11
+#define PEP_NAME_MAX 48
+
+#define PEP_AGGREGATOR_NAME "AGR0"
+#define PEP_AGGREGATOR_PATH "\\_SB.AGR0"
+#define PEP_AGGREGATOR_PUR_PATH "\\_SB.AGR0._PUR"
+#define PEP_AGGREGATOR_HID "ACPI000C"
+#define PEP_PUR_REVISION 1
+#define PEP_PUR_IDLE_INDEX 1
+#define PEP_PUR_NOTIFY 0x80
+#define PEP_OST_STATUS_ARG 2
+#define PEP_ROST_NAME "ROST"
+#define PEP_ROST_PATH "\\_SB.PEP0.ROST"
+#define PEP_NPUR_NAME "NPUR"
+
+static const char*const pep_tsens_interrupts[]={"uplow","critical"};
+
+typedef struct pep_ppp_bank{
+	const char*node;
+	const char*kind;
+	char pmic;
+	uint32_t count;
+	uint32_t contiguous;
+}pep_ppp_bank;
+
+/*
+ * The PEP accepts a regulator only by a name from its PPPResourceName table
+ * and finds the rail's cmd-db address from the PPRR range the name falls in,
+ * counting from the bank's first entry. So these are the banks it both names
+ * and maps, each with the highest index its table carries; PMIC ids are the
+ * tree's qcom,pmic-id.
+ */
+static const pep_ppp_bank pep_ppp_banks[]={
+	{"smps","SMPS",'a',20,20},
+	{"smps","SMPS",'b',10,10},
+	{"smps","SMPS",'c',10,10},
+	{"smps","SMPS",'e',10,10},
+	{"ldo","LDO",'a',35,35},
+	{"ldo","LDO",'b',28,4},
+	{"ldo","LDO",'c',18,18},
+	{"ldo","LDO",'e',18,18},
+	{"bob","BUCK_BOOST",'b',1,1},
+	{"bob","BUCK_BOOST",'c',1,1},
+	{"smps","SMPS",'d',20,20},
+	{"smps","SMPS",'f',20,20},
+	{"smps","SMPS",'g',10,10},
+	{"smps","SMPS",'i',10,10},
+	{"ldo","LDO",'d',30,30},
+	{"ldo","LDO",'f',30,30},
+	{"ldo","LDO",'g',8,8},
+	{"ldo","LDO",'i',8,8},
+};
+
+typedef struct pep_board_device{
+	const char*compatible;
+	const char*path;
+	const char*method;
+	const char*stnd;
+	const char*const*supplies;
+	size_t supply_count;
+}pep_board_device;
+
+static const char*const pep_nanosic_supplies[]={"dvdd-supply","vdd-supply"};
+static const char*const pep_novatek_supplies[]={"vddio-supply"};
+static const char*const pep_fingerprint_supplies[]={"vdd-supply"};
+static const char*const pep_wcn_supplies[]={
+	"vddaon-supply",
+	"vdddig-supply",
+	"vddio-supply",
+	"vddio1p2-supply",
+	"vddrfa1p2-supply",
+	"vddrfa1p8-supply",
+};
+
+#define PEP_PCIE_METHOD "QPMX"
+#define PEP_PCIE_STND "XMPQ"
+#define PEP_PCIE_WLAN_ENABLE "wlan-enable-gpios"
+#define PEP_PCIE_SETTLE_MS 1
+#define PEP_PCIE_POWER_UP_MS 50
+#define PEP_PCIE_CLOCK_ENABLE 1
+#define PEP_PCIE_CLOCK_SET_FREQ 8
+#define PEP_PCIE_FREQ_MATCH_EXACT 3
+#define PEP_PCIE_ICB_TYPE 3
+#define PEP_PCIE_DDR_BANDWIDTH (400ULL<<20)
+#define PEP_TLMM_OUTPUT 1
+#define PEP_TLMM_PULL_DOWN 1
+#define PEP_TLMM_8MA 3
+
+static const char*const pep_pcie_footswitches[]={
+	"gcc_pcie_0_gdsc",
+	"gcc_pcie_0_phy_gdsc",
+};
+
+static const char*const pep_pcie_clocks[]={
+	"tcsr_pcie_0_clkref_en",
+	"gcc_pcie_0_aux_clk",
+	"gcc_pcie_0_cfg_ahb_clk",
+	"gcc_pcie_0_mstr_axi_clk",
+	"gcc_pcie_0_phy_rchng_clk",
+	"gcc_pcie_0_pipe_clk",
+	"gcc_pcie_0_slv_axi_clk",
+	"gcc_pcie_0_slv_q2a_axi_clk",
+	"gcc_aggre_noc_pcie_axi_clk",
+	"gcc_ddrss_pcie_sf_qtb_clk",
+	"gcc_cnoc_pcie_sf_axi_clk",
+	"gcc_cfg_noc_pcie_anoc_ahb_clk",
+};
+
+static const struct{
+	const char*name;
+	uint64_t frequency;
+}pep_pcie_frequencies[]={
+	{"gcc_pcie_0_aux_clk",19200000},
+	{"gcc_pcie_0_phy_rchng_clk",100000000},
+};
+
+static const pep_board_device pep_board_devices[]={
+	{"nanosic,803",DSDT_NANOSIC_PATH,"KPMX","XMPK",pep_nanosic_supplies,ARRAY_SIZE(pep_nanosic_supplies)},
+	{"novatek,nt36532",DSDT_NOVATEK_PATH,"TPMX","XMPT",pep_novatek_supplies,ARRAY_SIZE(pep_novatek_supplies)},
+	{"xiaomi,xiaomi-fp",DSDT_FINGERPRINT_PATH,"FPMX","XMPF",pep_fingerprint_supplies,ARRAY_SIZE(pep_fingerprint_supplies)},
+	{"qcom,wcn7860-pmu",DSDT_BLUETOOTH_PATH,"BPMX","XMPB",pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies)},
+	{"qcom,wcn7850-pmu",DSDT_BLUETOOTH_PATH,"BPMX","XMPB",pep_wcn_supplies,ARRAY_SIZE(pep_wcn_supplies)},
+};
+
+static char pep_upper(char pmic){
+	return (char)(pmic-'a'+'A');
+}
+
+/*
+ * The PEP creates its WDF interrupts in a fixed order and WDF hands them the
+ * _CRS interrupts in that order, so this is a contract with its InitHardware:
+ * first the AMC-completion interrupt of the RSC DRV the application processor
+ * votes through. An rpmh-rsc node has one interrupt per DRV, so qcom,drv-id
+ * is the index.
+ */
+static void pep_add_rsc_interrupt(aml_bytes*resources,const void*fdt){
+	uint64_t drv;
+	uint32_t gsi;
+	for(int node=fdt_node_offset_by_compatible(fdt,-1,PEP_RSC_COMPATIBLE);node>=0;
+		node=fdt_node_offset_by_compatible(fdt,node,PEP_RSC_COMPATIBLE)){
+		const char*label=fdt_getprop(fdt,node,"label",NULL);
+		if(!label||strcmp(label,PEP_RSC_LABEL))continue;
+		if(acpi_dt_get_integer(fdt,node,"qcom,drv-id",&drv)||acpi_dt_get_interrupt(fdt,node,(size_t)drv,&gsi,NULL)){
+			acpi_dt_error("%s has no interrupt for its DRV",PEP_RSC_LABEL);
+			return;
+		}
+		aml_gen_rd_interrupt(resources,AML_RD_INT_CONSUMER,&gsi,1);
+		acpi_dt_info("%s DRV%u completion is GSIV %u",PEP_RSC_LABEL,(unsigned)drv,gsi);
+		return;
+	}
+	acpi_dt_error("no %s node",PEP_RSC_LABEL);
+}
+
+static void pep_add_named_interrupt(aml_bytes*resources,const void*fdt,int node,const char*name){
+	uint32_t gsi;
+	int index=fdt_stringlist_search(fdt,node,"interrupt-names",name);
+	if(index<0||acpi_dt_get_interrupt(fdt,node,(size_t)index,&gsi,NULL)){
+		acpi_dt_error("%s has no %s interrupt",fdt_get_name(fdt,node,NULL),name);
+		return;
+	}
+	aml_gen_rd_interrupt(resources,AML_RD_INT_CONSUMER,&gsi,1);
+	acpi_dt_info("%s %s is GSIV %u",fdt_get_name(fdt,node,NULL),name,gsi);
+}
+
+static void pep_add_tsens_interrupts(aml_bytes*resources,const void*fdt){
+	for(int node=fdt_node_offset_by_compatible(fdt,-1,PEP_TSENS_COMPATIBLE);node>=0;
+		node=fdt_node_offset_by_compatible(fdt,node,PEP_TSENS_COMPATIBLE))
+		for(size_t i=0;i<ARRAY_SIZE(pep_tsens_interrupts);i++)pep_add_named_interrupt(resources,fdt,node,pep_tsens_interrupts[i]);
+}
+
+static void pep_add_bwmon_interrupt(aml_bytes*resources,const void*fdt){
+	uint32_t gsi;
+	int node=fdt_node_offset_by_compatible(fdt,-1,PEP_BWMON_COMPATIBLE);
+	if(node<0)return;
+	if(acpi_dt_get_interrupt(fdt,node,0,&gsi,NULL)){
+		acpi_dt_error("%s has no interrupt",fdt_get_name(fdt,node,NULL));
+		return;
+	}
+	aml_gen_rd_interrupt(resources,AML_RD_INT_CONSUMER,&gsi,1);
+	acpi_dt_info("%s is GSIV %u",fdt_get_name(fdt,node,NULL),gsi);
+}
+
+static uint32_t pep_ppp_index(const char*name,const char*prefix){
+	uint32_t value=0;
+	size_t length=strlen(prefix);
+	if(!name||strncmp(name,prefix,length))return 0;
+	for(name+=length;*name>='0'&&*name<='9';name++)value=value*10+(uint32_t)(*name-'0');
+	return *name?0:value;
+}
+
+/* One string, or a package holding only it when @wrap. */
+__attribute__((format(printf,3,4)))
+static void pep_add_string(aml_bytes*elements,bool wrap,const char*format,...){
+	aml_bytes value,package;
+	char name[PEP_NAME_MAX];
+	va_list arguments;
+	va_start(arguments,format);
+	vsnprintf(name,sizeof(name),format,arguments);
+	va_end(arguments);
+	aml_bytes_init(&value);
+	aml_gen_string(&value,name);
+	if(wrap){
+		aml_bytes_init(&package);
+		aml_gen_package(&package,1,&value);
+		aml_bytes_append_bytes(elements,&package);
+		aml_bytes_free(&package);
+	}else aml_bytes_append_bytes(elements,&value);
+	aml_bytes_free(&value);
+}
+
+static void pep_add_method_package(aml_bytes*device,const char*method,size_t count,const aml_bytes*elements){
+	aml_bytes package,body;
+	aml_bytes_init(&package);
+	aml_gen_package(&package,count,elements);
+	aml_bytes_init(&body);
+	aml_gen_return(&body,&package);
+	aml_gen_method(device,method,0,false,&body);
+	aml_bytes_free(&body);
+	aml_bytes_free(&package);
+}
+
+static uint32_t pep_rf_clock(const void*fdt,int node){
+	int length;
+	const uint32_t*clocks=fdt_getprop(fdt,node,"clocks",&length);
+	if(!clocks||length<(int)(2*sizeof(uint32_t)))return 0;
+	int controller=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(clocks[0]));
+	if(controller<0||!acpi_dt_compatible_contains(fdt,controller,PEP_RPMH_CLOCKS))return 0;
+	uint32_t id=fdt32_to_cpu(clocks[1]);
+	if(id<PEP_DT_RF_CLK1||id>PEP_DT_RF_CLK3_A)return 0;
+	return (id-PEP_DT_RF_CLK1)/2+1;
+}
+
+/*
+ * PPPM lists every RPMh regulator the tree describes that the PEP can name,
+ * one single-string package each. PPRR gives, per bank used, the range name
+ * and its first and last ids as three flat strings; the first is always entry
+ * 1, since the PEP counts the cmd-db index from it. The PEP refuses an empty
+ * package for either method.
+ */
+static void pep_add_ppp(aml_bytes*device,const void*fdt){
+	aml_bytes resources,ranges;
+	uint32_t highest[ARRAY_SIZE(pep_ppp_banks)]={0};
+	size_t resource_count=0,range_count=0;
+	int length,child;
+	aml_bytes_init(&resources);
+	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL)){
+		if(!acpi_dt_compatible_contains(fdt,node,PEP_PPP_REGULATORS)||!acpi_dt_is_enabled(fdt,node))continue;
+		const char*pmic=fdt_getprop(fdt,node,"qcom,pmic-id",&length);
+		if(!pmic||length!=2)continue;
+		fdt_for_each_subnode(child,fdt,node){
+			for(size_t bank=0;bank<ARRAY_SIZE(pep_ppp_banks);bank++){
+				const pep_ppp_bank*entry=&pep_ppp_banks[bank];
+				if(entry->pmic!=pmic[0])continue;
+				uint32_t index=pep_ppp_index(fdt_get_name(fdt,child,NULL),entry->node);
+				if(!index||index>entry->count)continue;
+				pep_add_string(&resources,true,"PPP_RESOURCE_ID_%s%u_%c",entry->kind,index,pep_upper(pmic[0]));
+				if(index>highest[bank])highest[bank]=index;
+				resource_count++;
+			}
+		}
+	}
+	aml_bytes_init(&ranges);
+	for(size_t bank=0;bank<ARRAY_SIZE(pep_ppp_banks);bank++){
+		const pep_ppp_bank*entry=&pep_ppp_banks[bank];
+		if(!highest[bank])continue;
+		uint32_t last=highest[bank]<entry->contiguous?highest[bank]:entry->contiguous;
+		pep_add_string(&ranges,false,"PPP_RESOURCE_RANGE_INFO_%s_%c",entry->kind,pep_upper(entry->pmic));
+		pep_add_string(&ranges,false,"PPP_RESOURCE_ID_%s%u_%c",entry->kind,1U,pep_upper(entry->pmic));
+		pep_add_string(&ranges,false,"PPP_RESOURCE_ID_%s%u_%c",entry->kind,last,pep_upper(entry->pmic));
+		range_count+=3;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(pep_board_devices);i++){
+		int node=acpi_dt_find_compatible(fdt,pep_board_devices[i].compatible);
+		if(node<0||!acpi_dt_is_enabled(fdt,node))continue;
+		uint32_t clock=pep_rf_clock(fdt,node);
+		if(!clock)continue;
+		pep_add_string(&resources,true,"PPP_RESOURCE_ID_CXO_BUFFERS_RFCLK%u_A",clock);
+		resource_count++;
+		pep_add_string(&ranges,false,"PPP_RESOURCE_RANGE_INFO_CXO_BUFFERS_A");
+		pep_add_string(&ranges,false,"PPP_RESOURCE_ID_CXO_BUFFERS_BBCLK1_A");
+		pep_add_string(&ranges,false,"PPP_RESOURCE_ID_CXO_BUFFERS_DIVCLK3_A");
+		range_count+=3;
+		break;
+	}
+	if(resource_count){
+		pep_add_method_package(device,"PPPM",resource_count,&resources);
+		pep_add_method_package(device,"PPRR",range_count,&ranges);
+	}
+	acpi_dt_info("%u PPP resources in %u ranges",(unsigned)resource_count,(unsigned)(range_count/3));
+	aml_bytes_free(&ranges);
+	aml_bytes_free(&resources);
+}
+
+/*
+ * The PEP recognises its own device by comparing the first ID Windows reports
+ * against PEPH, so PEPH spells that ID out in full rather than repeat _HID.
+ */
+static void pep_add_hid(aml_bytes*device){
+	aml_bytes value,package,body;
+	char id[32];
+	snprintf(id,sizeof(id),"ACPI\\VEN_%.4s&DEV_%s",PEP_HID,&PEP_HID[4]);
+	aml_bytes_init(&value);
+	aml_gen_string(&value,id);
+	aml_bytes_init(&package);
+	aml_gen_package(&package,1,&value);
+	aml_bytes_init(&body);
+	aml_gen_return(&body,&package);
+	aml_gen_method(device,"PEPH",0,false,&body);
+	aml_bytes_free(&body);
+	aml_bytes_free(&package);
+	aml_bytes_free(&value);
+}
+
+static void pep_add_core_topology(aml_bytes*device,const acpi_dt_topology*topology){
+	aml_bytes elements;
+	if(!topology->cluster_count)return;
+	aml_bytes_init(&elements);
+	aml_gen_string(&elements,PEP_CORE_TOPOLOGY);
+	for(size_t i=0;i<topology->cluster_count;i++)aml_gen_integer(&elements,topology->clusters[i].core_count);
+	pep_add_method_package(device,"CTPM",topology->cluster_count+1,&elements);
+	aml_bytes_free(&elements);
+	acpi_dt_info("%u clusters",(unsigned)topology->cluster_count);
+}
+
+static void pep_add_frequency_caps(aml_bytes*device,const void*fdt,const acpi_dt_topology*topology){
+	aml_bytes caps,package;
+	uint64_t khz;
+	size_t capped=0;
+	aml_bytes_init(&caps);
+	for(size_t core=0;core<topology->core_count;core++){
+		if(acpi_dt_get_integer(fdt,topology->cores[core].node,PEP_CPU_MAX_FREQUENCY,&khz))khz=0;
+		if(khz){
+			capped++;
+			acpi_dt_info("cpu %u capped at %u MHz",(unsigned)core,(unsigned)(khz/PEP_KHZ_PER_MHZ));
+		}
+		aml_gen_integer(&caps,khz/PEP_KHZ_PER_MHZ);
+	}
+	if(capped){
+		aml_bytes_init(&package);
+		aml_gen_package(&package,topology->core_count,&caps);
+		pep_add_method_package(device,PEP_DCVS_CAP_METHOD,1,&package);
+		aml_bytes_free(&package);
+	}
+	aml_bytes_free(&caps);
+	acpi_dt_info("%u of %u cores capped",(unsigned)capped,(unsigned)topology->core_count);
+}
+
+static uint32_t pep_vreg_mode(const void*fdt,int regulator){
+	uint64_t mode;
+	if(acpi_dt_get_integer(fdt,regulator,"regulator-initial-mode",&mode))return PEP_VREG_MODE_HPM;
+	switch(mode){
+		case PEP_DT_VREG_MODE_RET:return PEP_VREG_MODE_RET;
+		case PEP_DT_VREG_MODE_LPM:return PEP_VREG_MODE_LPM;
+		default:return PEP_VREG_MODE_HPM;
+	}
+}
+
+/* ("KEYWORD", Package(count){fields}) appended as one package. */
+static void pep_add_resource(aml_bytes*elements,const char*keyword,size_t count,const aml_bytes*fields){
+	aml_bytes inner,pair;
+	aml_bytes_init(&inner);
+	aml_gen_package(&inner,count,fields);
+	aml_bytes_init(&pair);
+	aml_gen_string(&pair,keyword);
+	aml_bytes_append_bytes(&pair,&inner);
+	aml_bytes_free(&inner);
+	aml_gen_package(elements,2,&pair);
+	aml_bytes_free(&pair);
+}
+
+static bool pep_add_vreg_vote(aml_bytes*elements,const void*fdt,int regulator,bool enable){
+	aml_bytes fields;
+	char name[PEP_NAME_MAX];
+	uint64_t microvolt;
+	int length;
+	int parent=acpi_dt_parent(fdt,regulator);
+	if(parent<0||!acpi_dt_compatible_contains(fdt,parent,PEP_PPP_REGULATORS))return false;
+	const char*pmic=fdt_getprop(fdt,parent,"qcom,pmic-id",&length);
+	if(!pmic||length!=2)return false;
+	if(acpi_dt_get_integer(fdt,regulator,"regulator-min-microvolt",&microvolt))return false;
+	for(size_t bank=0;bank<ARRAY_SIZE(pep_ppp_banks);bank++){
+		const pep_ppp_bank*entry=&pep_ppp_banks[bank];
+		if(entry->pmic!=pmic[0])continue;
+		bool smps=!strcmp(entry->node,"smps");
+		if(!smps&&strcmp(entry->node,"ldo"))continue;
+		uint32_t index=pep_ppp_index(fdt_get_name(fdt,regulator,NULL),entry->node);
+		if(!index||index>entry->count)continue;
+		snprintf(name,sizeof(name),"PPP_RESOURCE_ID_%s%u_%c",entry->kind,index,pep_upper(pmic[0]));
+		aml_bytes_init(&fields);
+		aml_gen_string(&fields,name);
+		aml_gen_integer(&fields,smps?PEP_VREG_TYPE_SMPS:PEP_VREG_TYPE_LDO);
+		aml_gen_integer(&fields,microvolt);
+		aml_gen_integer(&fields,enable?1:0);
+		aml_gen_integer(&fields,pep_vreg_mode(fdt,regulator));
+		aml_gen_integer(&fields,0);
+		pep_add_resource(elements,"PMICVREGVOTE",6,&fields);
+		aml_bytes_free(&fields);
+		return true;
+	}
+	return false;
+}
+
+static void pep_add_clock_vote(aml_bytes*elements,uint32_t clock,bool enable){
+	aml_bytes fields;
+	char name[PEP_NAME_MAX];
+	snprintf(name,sizeof(name),"PPP_RESOURCE_ID_CXO_BUFFERS_RFCLK%u_A",clock);
+	aml_bytes_init(&fields);
+	aml_gen_string(&fields,name);
+	aml_gen_integer(&fields,PEP_VREG_TYPE_CXO_BUFFER);
+	aml_gen_integer(&fields,enable?1:0);
+	pep_add_resource(elements,"PMICVREGVOTE",3,&fields);
+	aml_bytes_free(&fields);
+}
+
+static bool pep_is_supply(const char*name){
+	size_t length=strlen(name);
+	return length>=7&&!strcmp(name+length-7,"-supply");
+}
+
+static bool pep_supply_shared(const void*fdt,int supply,int consumer){
+	const char*name;
+	int property,length;
+	uint32_t phandle=fdt_get_phandle(fdt,supply);
+	if(!phandle)return false;
+	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL)){
+		if(node==consumer||!acpi_dt_is_enabled(fdt,node))continue;
+		fdt_for_each_property_offset(property,fdt,node){
+			const uint32_t*value=fdt_getprop_by_offset(fdt,property,&name,&length);
+			if(!value||!name||length!=(int)sizeof(uint32_t)||!pep_is_supply(name))continue;
+			if(fdt32_to_cpu(value[0])==phandle)return true;
+		}
+	}
+	return false;
+}
+
+/* Package(5){"DEVICE",path,Package(3){"COMPONENT",0,Package(2){"FSTATE",0}},on,off} */
+static void pep_add_device_entry(
+	aml_bytes*device,const char*method,const char*path,const aml_bytes*on,size_t on_count,
+	const aml_bytes*off,size_t off_count
+){
+	aml_bytes fields,component,entry;
+	aml_bytes_init(&fields);
+	aml_gen_string(&fields,"FSTATE");
+	aml_gen_integer(&fields,0);
+	aml_bytes_init(&component);
+	aml_gen_string(&component,"COMPONENT");
+	aml_gen_integer(&component,0);
+	aml_gen_package(&component,2,&fields);
+	aml_bytes_free(&fields);
+	aml_bytes_init(&fields);
+	aml_gen_string(&fields,"DEVICE");
+	aml_gen_string(&fields,path);
+	aml_gen_package(&fields,3,&component);
+	aml_gen_package(&fields,2+on_count,on);
+	aml_gen_package(&fields,2+off_count,off);
+	aml_bytes_free(&component);
+	aml_bytes_init(&entry);
+	aml_gen_package(&entry,5,&fields);
+	aml_bytes_free(&fields);
+	pep_add_method_package(device,method,1,&entry);
+	aml_bytes_free(&entry);
+}
+
+static void pep_dstate(aml_bytes*elements,uint64_t state){
+	aml_bytes_init(elements);
+	aml_gen_string(elements,"DSTATE");
+	aml_gen_integer(elements,state);
+}
+
+static bool pep_add_board_device(aml_bytes*device,const void*fdt,const pep_board_device*board){
+	aml_bytes on,off;
+	int supplies[PEP_BOARD_MAX_SUPPLIES];
+	size_t on_count=0,off_count=0;
+	int node=acpi_dt_find_compatible(fdt,board->compatible);
+	if(node<0||!acpi_dt_is_enabled(fdt,node)||board->supply_count>PEP_BOARD_MAX_SUPPLIES)return false;
+	for(size_t i=0;i<board->supply_count;i++){
+		const uint32_t*phandle=fdt_getprop(fdt,node,board->supplies[i],NULL);
+		supplies[i]=phandle?acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(phandle[0])):-1;
+		if(supplies[i]<0){
+			acpi_dt_warn("%s has no %s",board->compatible,board->supplies[i]);
+			return false;
+		}
+	}
+	pep_dstate(&on,0);
+	pep_dstate(&off,3);
+	for(size_t i=0;i<board->supply_count;i++){
+		if(!pep_add_vreg_vote(&on,fdt,supplies[i],true)){
+			acpi_dt_warn("%s supply %s is not a PEP-nameable LDO",board->compatible,board->supplies[i]);
+			aml_bytes_free(&on);
+			aml_bytes_free(&off);
+			return false;
+		}
+		on_count++;
+	}
+	uint32_t clock=pep_rf_clock(fdt,node);
+	if(clock){
+		pep_add_clock_vote(&on,clock,true);
+		on_count++;
+		pep_add_clock_vote(&off,clock,false);
+		off_count++;
+	}
+	/* Off in reverse; a rail another consumer shares stays on in D3. */
+	for(size_t i=board->supply_count;i>0;i--){
+		if(fdt_getprop(fdt,supplies[i-1],"regulator-always-on",NULL))continue;
+		if(pep_supply_shared(fdt,supplies[i-1],node)){
+			acpi_dt_info(
+				"%s keeps %s on in D3, another consumer shares it",
+				board->compatible,fdt_get_name(fdt,supplies[i-1],NULL)
+			);
+			continue;
+		}
+		if(pep_add_vreg_vote(&off,fdt,supplies[i-1],false))off_count++;
+	}
+	pep_add_device_entry(device,board->method,board->path,&on,on_count,&off,off_count);
+	aml_bytes_free(&on);
+	aml_bytes_free(&off);
+	acpi_dt_info("%s powers %s with %u supplies",board->method,board->path,(unsigned)on_count);
+	return true;
+}
+
+static void pep_add_delay(aml_bytes*elements,uint64_t milliseconds){
+	aml_bytes fields;
+	aml_bytes_init(&fields);
+	aml_gen_integer(&fields,milliseconds);
+	pep_add_resource(elements,"DELAY",1,&fields);
+	aml_bytes_free(&fields);
+}
+
+static void pep_add_named_setting(aml_bytes*elements,const char*keyword,const char*name,uint64_t action){
+	aml_bytes fields;
+	aml_bytes_init(&fields);
+	aml_gen_string(&fields,name);
+	aml_gen_integer(&fields,action);
+	pep_add_resource(elements,keyword,2,&fields);
+	aml_bytes_free(&fields);
+}
+
+static void pep_add_bus_vote(aml_bytes*elements,const char*master,const char*slave,uint64_t instantaneous,uint64_t average){
+	aml_bytes fields;
+	aml_bytes_init(&fields);
+	aml_gen_integer(&fields,PEP_PCIE_ICB_TYPE);
+	aml_gen_string(&fields,master);
+	aml_gen_string(&fields,slave);
+	aml_gen_integer(&fields,instantaneous);
+	aml_gen_integer(&fields,average);
+	pep_add_resource(elements,"BUSARB",5,&fields);
+	aml_bytes_free(&fields);
+}
+
+static bool pep_add_tlmm_output(aml_bytes*elements,const void*fdt,int node,const char*property){
+	aml_bytes fields;
+	int length;
+	const uint32_t*cells=fdt_getprop(fdt,node,property,&length);
+	if(!cells||length<(int)(3*sizeof(uint32_t)))return false;
+	int controller=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(cells[0]));
+	if(controller<0||!acpi_dt_compatible_contains(fdt,controller,"-tlmm"))return false;
+	aml_bytes_init(&fields);
+	aml_gen_integer(&fields,fdt32_to_cpu(cells[1]));
+	aml_gen_integer(&fields,(fdt32_to_cpu(cells[2])&1)?0:1);
+	aml_gen_integer(&fields,0);
+	aml_gen_integer(&fields,PEP_TLMM_OUTPUT);
+	aml_gen_integer(&fields,PEP_TLMM_PULL_DOWN);
+	aml_gen_integer(&fields,PEP_TLMM_8MA);
+	pep_add_resource(elements,"TLMMGPIO",6,&fields);
+	aml_bytes_free(&fields);
+	return true;
+}
+
+static size_t pep_add_node_supplies(aml_bytes*elements,const void*fdt,int node){
+	const char*name;
+	int property,length;
+	size_t count=0;
+	fdt_for_each_property_offset(property,fdt,node){
+		const uint32_t*value=fdt_getprop_by_offset(fdt,property,&name,&length);
+		if(!value||!name||length!=(int)sizeof(uint32_t)||!pep_is_supply(name))continue;
+		int regulator=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(value[0]));
+		if(regulator>=0&&pep_add_vreg_vote(elements,fdt,regulator,true))count++;
+		else acpi_dt_warn("%s %s is not a PEP-nameable regulator",fdt_get_name(fdt,node,NULL),name);
+	}
+	return count;
+}
+
+static bool pep_add_pcie_device(aml_bytes*device,const void*fdt){
+	aml_bytes on,off,fields;
+	size_t on_count=0;
+	int phy=-1,length;
+	int bridge=pcie_qcppx_bridge(fdt);
+	if(bridge<0)return false;
+	const uint32_t*phys=fdt_getprop(fdt,bridge,"phys",&length);
+	if(phys&&length>=(int)sizeof(uint32_t))phy=acpi_dt_node_by_phandle(fdt,fdt32_to_cpu(phys[0]));
+	int pmu=pcie_wcn_pmu(fdt);
+	pep_dstate(&on,0);
+	if(phy>=0)on_count+=pep_add_node_supplies(&on,fdt,phy);
+	if(pmu>=0){
+		on_count+=pep_add_node_supplies(&on,fdt,pmu);
+		uint32_t clock=pep_rf_clock(fdt,pmu);
+		if(clock){
+			pep_add_clock_vote(&on,clock,true);
+			on_count++;
+		}
+		pep_add_delay(&on,PEP_PCIE_SETTLE_MS);
+		on_count++;
+		if(pep_add_tlmm_output(&on,fdt,pmu,PEP_PCIE_WLAN_ENABLE)){
+			on_count++;
+			pep_add_delay(&on,PEP_PCIE_POWER_UP_MS);
+			on_count++;
+		}
+	}
+	for(size_t i=0;i<ARRAY_SIZE(pep_pcie_footswitches);i++){
+		pep_add_named_setting(&on,"FOOTSWITCH",pep_pcie_footswitches[i],1);
+		on_count++;
+	}
+	pep_add_bus_vote(&on,"ICBID_MASTER_PCIE_0","ICBID_SLAVE_EBI1",PEP_PCIE_DDR_BANDWIDTH,PEP_PCIE_DDR_BANDWIDTH);
+	on_count++;
+	for(size_t i=0;i<ARRAY_SIZE(pep_pcie_clocks);i++){
+		pep_add_named_setting(&on,"CLOCK",pep_pcie_clocks[i],PEP_PCIE_CLOCK_ENABLE);
+		on_count++;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(pep_pcie_frequencies);i++){
+		aml_bytes_init(&fields);
+		aml_gen_string(&fields,pep_pcie_frequencies[i].name);
+		aml_gen_integer(&fields,PEP_PCIE_CLOCK_SET_FREQ);
+		aml_gen_integer(&fields,pep_pcie_frequencies[i].frequency);
+		aml_gen_integer(&fields,PEP_PCIE_FREQ_MATCH_EXACT);
+		pep_add_resource(&on,"CLOCK",4,&fields);
+		aml_bytes_free(&fields);
+		on_count++;
+	}
+	pep_dstate(&off,3);
+	pep_add_device_entry(device,PEP_PCIE_METHOD,PCIE_QPPX_PATH,&on,on_count,&off,0);
+	aml_bytes_free(&on);
+	aml_bytes_free(&off);
+	acpi_dt_info("%s powers %s with %u resources",PEP_PCIE_METHOD,PCIE_QPPX_PATH,(unsigned)on_count);
+	return true;
+}
+
+static void pep_add_standard_resources(aml_bytes*device,const void*fdt){
+	aml_bytes names,empty;
+	size_t count=1;
+	aml_bytes_init(&names);
+	aml_gen_string(&names,PEP_OEM_RESOURCE_LIST);
+	for(size_t i=0;i<ARRAY_SIZE(pep_board_devices);i++){
+		if(!pep_add_board_device(device,fdt,&pep_board_devices[i]))continue;
+		aml_gen_string(&names,pep_board_devices[i].stnd);
+		count++;
+	}
+	if(pep_add_pcie_device(device,fdt)){
+		aml_gen_string(&names,PEP_PCIE_STND);
+		count++;
+	}
+	pep_add_method_package(device,"STND",count,&names);
+	aml_bytes_free(&names);
+	aml_bytes_init(&empty);
+	pep_add_method_package(device,PEP_OEM_RESOURCE_METHOD,0,&empty);
+	aml_bytes_free(&empty);
+}
+
+/* NPUR(idle) stores the idle count in AGR0._PUR and notifies AGR0. */
+static void pep_add_core_parking(aml_bytes*device){
+	aml_bytes body,store,arg,pur,slot,index,null,object,value;
+	aml_gen_name_integer(device,PEP_ROST_NAME,0);
+	aml_bytes_init(&arg);
+	aml_gen_arg(&arg,0);
+	aml_bytes_init(&pur);
+	aml_gen_name_string(&pur,PEP_AGGREGATOR_PUR_PATH);
+	aml_bytes_init(&slot);
+	aml_gen_integer(&slot,PEP_PUR_IDLE_INDEX);
+	aml_bytes_init(&null);
+	aml_bytes_append_byte(&null,0);
+	aml_bytes_init(&index);
+	aml_gen_index(&index,&pur,&slot,&null);
+	aml_bytes_init(&body);
+	aml_bytes_init(&store);
+	aml_gen_store(&store,&arg,&index);
+	aml_bytes_append_bytes(&body,&store);
+	aml_bytes_init(&object);
+	aml_gen_name_string(&object,PEP_AGGREGATOR_PATH);
+	aml_bytes_init(&value);
+	aml_gen_integer(&value,PEP_PUR_NOTIFY);
+	aml_gen_notify(&body,&object,&value);
+	aml_gen_method(device,PEP_NPUR_NAME,1,false,&body);
+	aml_bytes_free(&value);
+	aml_bytes_free(&object);
+	aml_bytes_free(&store);
+	aml_bytes_free(&body);
+	aml_bytes_free(&index);
+	aml_bytes_free(&null);
+	aml_bytes_free(&slot);
+	aml_bytes_free(&pur);
+	aml_bytes_free(&arg);
+}
+
+static void pep_add_processor_aggregator(aml_bytes*scope){
+	aml_bytes device,elements,package,body,status,target;
+	aml_bytes_init(&device);
+	aml_gen_name_string8(&device,"_HID",PEP_AGGREGATOR_HID);
+	aml_bytes_init(&elements);
+	aml_gen_integer(&elements,PEP_PUR_REVISION);
+	aml_gen_integer(&elements,0);
+	aml_bytes_init(&package);
+	aml_gen_package(&package,2,&elements);
+	aml_gen_name_bytes(&device,"_PUR",&package);
+	aml_bytes_init(&status);
+	aml_gen_arg(&status,PEP_OST_STATUS_ARG);
+	aml_bytes_init(&target);
+	aml_gen_name_string(&target,PEP_ROST_PATH);
+	aml_bytes_init(&body);
+	aml_gen_store(&body,&status,&target);
+	aml_gen_method(&device,"_OST",3,false,&body);
+	aml_gen_device(scope,PEP_AGGREGATOR_NAME,&device);
+	aml_bytes_free(&body);
+	aml_bytes_free(&target);
+	aml_bytes_free(&status);
+	aml_bytes_free(&package);
+	aml_bytes_free(&elements);
+	aml_bytes_free(&device);
+	acpi_dt_info("%s is %s",PEP_AGGREGATOR_NAME,PEP_AGGREGATOR_HID);
+}
+
+static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
+	aml_bytes device,resources;
+	const void*fdt=context->fdt;
+	if(!context->topology.core_count)return;
+	/* Runs before the PCIe provider, and pep_add_pcie_device() asks for QPPX. */
+	pcie_firmware_probe(context);
+	aml_bytes_init(&device);
+	aml_gen_name_string8(&device,"_HID",PEP_HID);
+	aml_gen_name_string8(&device,"_CID",PEP_CID);
+	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
+	aml_gen_name_integer(&device,"_UID",0);
+	aml_gen_name_integer(&device,"_STA",PEP_STA_PRESENT);
+	aml_bytes_init(&resources);
+	pep_add_rsc_interrupt(&resources,fdt);
+	pep_add_tsens_interrupts(&resources,fdt);
+	pep_add_bwmon_interrupt(&resources,fdt);
+	if(resources.size)aml_gen_current_resources(&device,&resources);
+	aml_bytes_free(&resources);
+	pep_add_hid(&device);
+	pep_add_ppp(&device,fdt);
+	pep_add_core_topology(&device,&context->topology);
+	pep_add_frequency_caps(&device,fdt,&context->topology);
+	pep_add_standard_resources(&device,fdt);
+	pep_add_core_parking(&device);
+	aml_gen_device(scope,PEP_DEVICE_NAME,&device);
+	aml_bytes_free(&device);
+	pep_add_processor_aggregator(scope);
+	acpi_dt_info("%s is %s",PEP_DEVICE_NAME,PEP_HID);
+}
+
+/* The IPCC is published later in the walk, so its dependency goes in a scope. */
+static void pep_end(aml_bytes*scope,acpi_dt_context*context,size_t claimed){
+	aml_bytes body;
+	if(!context->topology.core_count)return;
+	int node=fdt_node_offset_by_compatible(context->fdt,-1,PEP_IPCC_COMPATIBLE);
+	if(node<0)return;
+	const char*path=acpi_namespace_lookup(&context->namespace,node);
+	if(!path)return;
+	aml_bytes_init(&body);
+	dsdt_add_dependency(&body,path);
+	aml_gen_scope(scope,PEP_DEVICE_NAME,&body);
+	aml_bytes_free(&body);
+	acpi_dt_info("%s depends on %s",PEP_DEVICE_NAME,path);
+}
+
+const acpi_dt_driver acpi_dt_driver_pep={
+	.name="PEP",
+	.begin=pep_begin,
+	.end=pep_end,
+};

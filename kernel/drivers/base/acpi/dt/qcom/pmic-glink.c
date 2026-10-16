@@ -1,0 +1,405 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* PMIC glink (PMGK), battery manager (PMBM), and charger-managed fuel gauges with UCSI. */
+
+#include"../acpi-dt.h"
+#include<stdio.h>
+
+#define PMGK_DEVICE_NAME "PMGK"
+#define PMGK_HID "QCOMF189"
+#define PMGK_STA 0x0b
+#define PMGK_LINK_NAME "LKUP"
+#define PMGK_LINK_PATH "\\_SB.PMGK.LKUP"
+#define PMGK_PORT_METHOD "GEPT"
+#define PMGK_LINK_METHOD "LKST"
+#define PMBM_DEVICE_NAME "PMBM"
+#define PMBM_HID "QCOMF18A"
+#define PMBM_PATH "\\_SB.PMBM"
+#define PMBM_LOADED_NAME "BMLD"
+#define PMBM_LOADED_PATH "\\_SB.BMLD"
+#define PMBM_DEPENDENCY "\\_SB.PMGK"
+#define PMBM_STA_PRESENT 0x0f
+#define PMBM_STA_ABSENT 0x00
+#define ACPI_DEVICE_CHECK 0x01
+#define AML_NULL_NAME 0x00
+
+/* A charger-managed variant: the gauges and charge pump sit on the I2C buses. */
+#define MCA_COMPATIBLE "xiaomi,mca-pmic-glink"
+#define MCA_GAUGE_COMPATIBLE "ti,bq27z561"
+#define MCA_PUMP_COMPATIBLE "southchip,sc8541"
+#define MCA_MAX_GAUGES 2
+#define MCA_DEFAULT_SPEED 100000
+#define PMGK_MAX_DEPS 8
+#define GAUGE_HID "CLFN0007"
+#define GAUGE_DEVICE_PREFIX "BAT"
+#define GAUGE_STA 0x1f
+
+#define UCSI_DEVICE_NAME "UCSI"
+#define UCSI_PATH "\\_SB.UCSI"
+#define UCSI_LOADED_NAME "UCLD"
+#define UCSI_LOADED_PATH "\\_SB.UCLD"
+#define UCSI_HID "USBC000"
+#define UCSI_CID "PNP0CA0"
+#define UCSI_CONNECTOR_NAME "UCN0"
+#define UCSI_DSM_UUID "6f8398c2-7ca4-11e4-ad36-631042b5008f"
+#define UCSI_DEPENDENCY "\\_SB.PMGK"
+#define UCSI_MAILBOX_REGION "USBC"
+#define UCSI_MAILBOX_SIZE 0x30
+#define UCSI_TRANSFER_SIZE 0x32
+#define UCSI_ABD_PORT 0x03
+#define UCSI_ABD_REGION "\\_SB.ABD.ROP1"
+#define UCSI_ABD_CONTROLLER "\\_SB.ABD"
+#define UCSI_ABD_FIELD "UCSI"
+#define UCSI_ABD_PATH "\\_SB.PMGK.UCSI"
+#define UCSI_PMGK_BUFFER "UBUF"
+#define UCSI_DEVICE_BUFFER "BUFF"
+#define UCSI_NOTIFY_METHOD "USBN"
+#define UCSI_WRITE_METHOD "OPMW"
+#define UCSI_READ_METHOD "OPMR"
+
+static const struct{
+	const char*name;
+	uint32_t bit;
+	uint32_t bits;
+}ucsi_buffer_fields[]={
+	{"BSTA",0,8},
+	{"BSIZ",8,8},
+	{"BVER",16,16},
+	{"BCCI",48,32},
+	{"BCTL",80,64},
+	{"BMGI",144,128},
+	{"BMGO",272,128},
+};
+
+static const aml_field_unit ucsi_mailbox[]={
+	{"VERS",16},
+	{"RESV",16},
+	{"CCI_",32},
+	{"CTRL",64},
+	{"MSGI",128},
+	{"MSGO",128},
+};
+
+static const uint8_t ucsi_dsm_functions[]={0x0f};
+
+/* Present once the link is up or the device was seen before. */
+static void pmic_glink_add_link_gated_status(aml_bytes*device,const char*loaded_path){
+	aml_bytes body,then,link,loaded,null,either,one,predicate,present,absent;
+	aml_bytes_init(&body);
+	aml_bytes_init(&then);
+	aml_bytes_init(&link);
+	aml_bytes_init(&loaded);
+	aml_bytes_init(&null);
+	aml_bytes_init(&either);
+	aml_bytes_init(&one);
+	aml_bytes_init(&predicate);
+	aml_bytes_init(&present);
+	aml_bytes_init(&absent);
+	aml_gen_name_ref(&link,PMGK_LINK_PATH);
+	aml_gen_name_ref(&loaded,loaded_path);
+	aml_bytes_append_byte(&null,AML_NULL_NAME);
+	aml_gen_integer(&one,1);
+	aml_gen_integer(&present,PMBM_STA_PRESENT);
+	aml_gen_integer(&absent,PMBM_STA_ABSENT);
+	aml_gen_or(&either,&link,&loaded,&null);
+	aml_gen_equal(&predicate,&either,&one);
+	aml_gen_store(&then,&one,&loaded);
+	aml_gen_return(&then,&present);
+	aml_gen_if_else(&body,&predicate,&then,NULL);
+	aml_gen_return(&body,&absent);
+	aml_gen_method(device,"_STA",0,false,&body);
+	aml_bytes_free(&absent);
+	aml_bytes_free(&present);
+	aml_bytes_free(&predicate);
+	aml_bytes_free(&one);
+	aml_bytes_free(&either);
+	aml_bytes_free(&null);
+	aml_bytes_free(&loaded);
+	aml_bytes_free(&link);
+	aml_bytes_free(&then);
+	aml_bytes_free(&body);
+}
+
+static void ucsi_store_name(aml_bytes*body,const char*source,const char*target){
+	aml_bytes from,to;
+	aml_bytes_init(&from);
+	aml_gen_name_ref(&from,source);
+	aml_bytes_init(&to);
+	aml_gen_name_ref(&to,target);
+	aml_gen_store(body,&from,&to);
+	aml_bytes_free(&to);
+	aml_bytes_free(&from);
+}
+
+static void ucsi_add_transfer_buffer(aml_bytes*device,const char*name){
+	aml_bytes value,source;
+	aml_bytes_init(&value);
+	aml_gen_sized_buffer(&value,UCSI_TRANSFER_SIZE);
+	aml_gen_name_bytes(device,name,&value);
+	aml_bytes_free(&value);
+	for(size_t i=0;i<ARRAY_SIZE(ucsi_buffer_fields);i++){
+		aml_bytes_init(&source);
+		aml_gen_name_ref(&source,name);
+		aml_gen_create_field(device,&source,ucsi_buffer_fields[i].bit,ucsi_buffer_fields[i].bits,ucsi_buffer_fields[i].name);
+		aml_bytes_free(&source);
+	}
+}
+
+/* The PMGK side of UCSI: the charger's mailbox over the ABD I2C region. */
+static void ucsi_add_pmic_glink_part(aml_bytes*device){
+	aml_bytes connection,body,object,value;
+	aml_bytes_init(&connection);
+	aml_gen_rd_i2c(&connection,UCSI_ABD_PORT,0,UCSI_ABD_CONTROLLER);
+	aml_gen_connection_field(
+		device,UCSI_ABD_REGION,AML_FIELD_ACCESS_BUFFER,&connection,
+		AML_FIELD_ACCESS_BUFFER,AML_FIELD_ATTRIB_RAW_BYTES,UCSI_MAILBOX_SIZE,
+		UCSI_ABD_FIELD,UCSI_MAILBOX_SIZE*8
+	);
+	aml_bytes_free(&connection);
+	ucsi_add_transfer_buffer(device,UCSI_PMGK_BUFFER);
+	aml_bytes_init(&body);
+	ucsi_store_name(&body,UCSI_ABD_FIELD,UCSI_PMGK_BUFFER);
+	ucsi_store_name(&body,"BVER",UCSI_PATH ".VERS");
+	ucsi_store_name(&body,"BMGI",UCSI_PATH ".MSGI");
+	ucsi_store_name(&body,"BCCI",UCSI_PATH ".CCI_");
+	aml_bytes_init(&object);
+	aml_gen_name_ref(&object,UCSI_PATH);
+	aml_bytes_init(&value);
+	aml_gen_arg(&value,0);
+	aml_gen_notify(&body,&object,&value);
+	aml_bytes_free(&value);
+	aml_bytes_free(&object);
+	aml_bytes_init(&value);
+	aml_gen_integer(&value,0);
+	aml_gen_return(&body,&value);
+	aml_bytes_free(&value);
+	aml_gen_method(device,UCSI_NOTIFY_METHOD,1,false,&body);
+	aml_bytes_free(&body);
+}
+
+static void ucsi_add_transfer_method(aml_bytes*device,const char*name,bool write){
+	aml_bytes body,value;
+	aml_bytes_init(&body);
+	if(write){
+		ucsi_store_name(&body,"CTRL","BCTL");
+		ucsi_store_name(&body,"MSGO","BMGO");
+		ucsi_store_name(&body,UCSI_DEVICE_BUFFER,UCSI_ABD_PATH);
+	}else{
+		ucsi_store_name(&body,UCSI_ABD_PATH,UCSI_DEVICE_BUFFER);
+		ucsi_store_name(&body,"BVER","VERS");
+		ucsi_store_name(&body,"BCCI","CCI_");
+		ucsi_store_name(&body,"BMGI","MSGI");
+	}
+	aml_bytes_init(&value);
+	aml_gen_integer(&value,0);
+	aml_gen_return(&body,&value);
+	aml_bytes_free(&value);
+	aml_gen_method(device,name,0,false,&body);
+	aml_bytes_free(&body);
+}
+
+static void ucsi_add(aml_bytes*scope,acpi_dt_context*context){
+	static const aml_dsm_function functions[]={
+		{.function=0,.kind=AML_DSM_RETURN_BUFFER,.bytes=ucsi_dsm_functions,.size=sizeof(ucsi_dsm_functions)},
+		{.function=1,.kind=AML_DSM_RETURN_METHOD,.method=UCSI_WRITE_METHOD},
+		{.function=2,.kind=AML_DSM_RETURN_METHOD,.method=UCSI_READ_METHOD},
+		{.function=3,.kind=AML_DSM_RETURN_INTEGER,.value=0},
+		{.function=4,.kind=AML_DSM_RETURN_INTEGER,.value=1},
+	};
+	aml_bytes device,connector,resources;
+	uint64_t mailbox;
+	int error=context->services.reserve_page?context->services.reserve_page(context->services.context,&mailbox):ENOSYS;
+	if(!error&&mailbox>UINT32_MAX)error=ERANGE;
+	if(error){
+		acpi_dt_warn("no mailbox page for %s: %d",UCSI_DEVICE_NAME,error);
+		return;
+	}
+	aml_bytes_init(&device);
+	aml_gen_name_string8(&device,"_HID",UCSI_HID);
+	aml_gen_name_string8(&device,"_CID",UCSI_CID);
+	aml_gen_name_integer(&device,"_UID",0);
+	dsdt_add_dependency(&device,UCSI_DEPENDENCY);
+	pmic_glink_add_link_gated_status(&device,UCSI_LOADED_PATH);
+	aml_bytes_init(&connector);
+	aml_gen_name_integer(&connector,"_ADR",0);
+	usb_add_port_capabilities(&connector);
+	aml_gen_device(&device,UCSI_CONNECTOR_NAME,&connector);
+	aml_bytes_free(&connector);
+	aml_bytes_init(&resources);
+	aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)mailbox,UCSI_MAILBOX_SIZE);
+	aml_gen_current_resources(&device,&resources);
+	aml_bytes_free(&resources);
+	aml_gen_operation_region(&device,UCSI_MAILBOX_REGION,0,mailbox,UCSI_MAILBOX_SIZE);
+	aml_gen_field_units(&device,UCSI_MAILBOX_REGION,AML_FIELD_ACCESS_BYTE|AML_FIELD_LOCK,ucsi_mailbox,ARRAY_SIZE(ucsi_mailbox));
+	ucsi_add_transfer_buffer(&device,UCSI_DEVICE_BUFFER);
+	ucsi_add_transfer_method(&device,UCSI_WRITE_METHOD,true);
+	ucsi_add_transfer_method(&device,UCSI_READ_METHOD,false);
+	aml_gen_dsm(&device,UCSI_DSM_UUID,functions,ARRAY_SIZE(functions));
+	aml_gen_name_integer(scope,UCSI_LOADED_NAME,0);
+	aml_gen_device(scope,UCSI_DEVICE_NAME,&device);
+	aml_bytes_free(&device);
+	acpi_dt_info("%s is %s, mailbox 0x%llx",UCSI_DEVICE_NAME,UCSI_HID,(unsigned long long)mailbox);
+}
+
+static const uint8_t pmgk_ports[]={0x03,0x04,0x06};
+
+static const char*const pmgk_dependencies[]={"\\_SB.GLNK","\\_SB.ABD"};
+
+static bool pmic_glink_add_i2c_device(aml_bytes*resources,acpi_dt_context*context,int node,const char**dependencies,size_t*count){
+	uint64_t address,speed;
+	size_t i;
+	int bus=acpi_dt_parent(context->fdt,node);
+	const char*path=acpi_namespace_lookup(&context->namespace,bus);
+	if(!path||acpi_dt_get_integer(context->fdt,node,"reg",&address)||address>UINT16_MAX)return false;
+	if(acpi_dt_get_integer(context->fdt,bus,"clock-frequency",&speed)||!speed||speed>UINT32_MAX)speed=MCA_DEFAULT_SPEED;
+	aml_gen_rd_i2c(resources,(uint16_t)address,(uint32_t)speed,path);
+	for(i=0;i<*count;i++)if(!strcmp(dependencies[i],path))break;
+	if(i==*count&&*count<PMGK_MAX_DEPS)dependencies[(*count)++]=path;
+	acpi_dt_info("%s 0x%llx on %s",fdt_get_name(context->fdt,node,NULL),(unsigned long long)address,path);
+	return true;
+}
+
+/* The gauge sharing the pump's bus is the primary one. */
+static size_t pmic_glink_find_gauges(acpi_dt_context*context,int*gauges,int*pump){
+	size_t gauge_count=0;
+	*pump=acpi_dt_find_compatible(context->fdt,MCA_PUMP_COMPATIBLE);
+	if(*pump>=0&&!acpi_dt_is_enabled(context->fdt,*pump))*pump=-1;
+	for(
+		int node=fdt_node_offset_by_compatible(context->fdt,-1,MCA_GAUGE_COMPATIBLE);node>=0&&gauge_count<MCA_MAX_GAUGES;
+		node=fdt_node_offset_by_compatible(context->fdt,node,MCA_GAUGE_COMPATIBLE)
+	)if(acpi_dt_is_enabled(context->fdt,node))gauges[gauge_count++]=node;
+	if(gauge_count>1&&*pump>=0&&acpi_dt_parent(context->fdt,gauges[1])==acpi_dt_parent(context->fdt,*pump)){
+		int swap=gauges[0];
+		gauges[0]=gauges[1];
+		gauges[1]=swap;
+	}
+	return gauge_count;
+}
+
+static void pmic_glink_add_gauges(aml_bytes*scope,acpi_dt_context*context){
+	int gauges[MCA_MAX_GAUGES],pump;
+	const char*dependencies[PMGK_MAX_DEPS];
+	aml_bytes device,resources;
+	char name[5];
+	size_t gauge_count=pmic_glink_find_gauges(context,gauges,&pump);
+	for(size_t i=0;i<gauge_count;i++){
+		size_t count=0;
+		aml_bytes_init(&resources);
+		if(!pmic_glink_add_i2c_device(&resources,context,gauges[i],dependencies,&count)){
+			aml_bytes_free(&resources);
+			continue;
+		}
+		snprintf(name,sizeof(name),"%s%u",GAUGE_DEVICE_PREFIX,(unsigned)i);
+		aml_bytes_init(&device);
+		aml_gen_name_string8(&device,"_HID",GAUGE_HID);
+		aml_gen_name_integer(&device,"_UID",i);
+		aml_gen_name_integer(&device,"_STA",GAUGE_STA);
+		dsdt_add_dependencies(&device,dependencies,count);
+		aml_gen_current_resources(&device,&resources);
+		dsdt_add_tree_path(&device,context->fdt,gauges[i]);
+		aml_gen_device(scope,name,&device);
+		acpi_dt_info("%s is %s for %s",name,GAUGE_HID,fdt_get_name(context->fdt,gauges[i],NULL));
+		aml_bytes_free(&device);
+		aml_bytes_free(&resources);
+	}
+}
+
+static bool pmic_glink_add_mca_resources(aml_bytes*resources,acpi_dt_context*context,const char**dependencies,size_t*count){
+	int gauges[MCA_MAX_GAUGES],pump;
+	if(!pmic_glink_find_gauges(context,gauges,&pump))return false;
+	if(pump>=0&&!pmic_glink_add_i2c_device(resources,context,pump,dependencies,count))
+		acpi_dt_warn("%s is not on a published bus",fdt_get_name(context->fdt,pump,NULL));
+	return true;
+}
+
+static void pmic_glink_add_ports(aml_bytes*device){
+	aml_bytes body,value;
+	aml_bytes_init(&body);
+	aml_bytes_init(&value);
+	aml_gen_buffer(&value,pmgk_ports,sizeof(pmgk_ports));
+	aml_gen_return(&body,&value);
+	aml_gen_method(device,PMGK_PORT_METHOD,0,false,&body);
+	aml_bytes_free(&value);
+	aml_bytes_free(&body);
+}
+
+static void pmic_glink_add_link_state(aml_bytes*device,const char*waiter){
+	aml_bytes body,arg,link,battery,check,zero;
+	aml_bytes_init(&body);
+	aml_bytes_init(&arg);
+	aml_bytes_init(&link);
+	aml_bytes_init(&battery);
+	aml_bytes_init(&check);
+	aml_bytes_init(&zero);
+	aml_gen_arg(&arg,0);
+	aml_gen_name_ref(&link,PMGK_LINK_PATH);
+	aml_gen_name_ref(&battery,waiter);
+	aml_gen_integer(&check,ACPI_DEVICE_CHECK);
+	aml_gen_integer(&zero,0);
+	aml_gen_store(&body,&arg,&link);
+	aml_gen_notify(&body,&battery,&check);
+	aml_gen_return(&body,&zero);
+	aml_gen_method(device,PMGK_LINK_METHOD,1,false,&body);
+	aml_bytes_free(&zero);
+	aml_bytes_free(&check);
+	aml_bytes_free(&battery);
+	aml_bytes_free(&link);
+	aml_bytes_free(&arg);
+	aml_bytes_free(&body);
+}
+
+static void pmic_glink_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
+	aml_bytes device,resources;
+	const char*dependencies[PMGK_MAX_DEPS];
+	size_t count;
+	bool gauges=false;
+	if(index)return;
+	for(count=0;count<ARRAY_SIZE(pmgk_dependencies);count++)dependencies[count]=pmgk_dependencies[count];
+	aml_bytes_init(&resources);
+	if(acpi_dt_is_compatible(context->fdt,node,MCA_COMPATIBLE)){
+		gauges=pmic_glink_add_mca_resources(&resources,context,dependencies,&count);
+		if(!gauges)acpi_dt_warn("%s has no published fuel gauge; charging stays with firmware",fdt_get_name(context->fdt,node,NULL));
+	}
+	aml_bytes_init(&device);
+	aml_gen_name_string8(&device,"_HID",PMGK_HID);
+	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
+	aml_gen_name_integer(&device,"_UID",0);
+	aml_gen_name_integer(&device,"_STA",PMGK_STA);
+	aml_gen_name_integer(&device,PMGK_LINK_NAME,0);
+	dsdt_add_dependencies(&device,dependencies,count);
+	if(resources.size)aml_gen_current_resources(&device,&resources);
+	aml_bytes_free(&resources);
+	pmic_glink_add_ports(&device);
+	pmic_glink_add_link_state(&device,gauges?UCSI_PATH:PMBM_PATH);
+	if(gauges)ucsi_add_pmic_glink_part(&device);
+	dsdt_add_tree_compatible_id(&device);
+	dsdt_add_tree_path(&device,context->fdt,node);
+	aml_gen_device(scope,PMGK_DEVICE_NAME,&device);
+	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,PMGK_DEVICE_NAME);
+	aml_bytes_free(&device);
+	aml_gen_name_integer(scope,PMBM_LOADED_NAME,0);
+	aml_bytes_init(&device);
+	aml_gen_name_string8(&device,"_HID",PMBM_HID);
+	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
+	aml_gen_name_integer(&device,"_UID",0);
+	dsdt_add_dependency(&device,PMBM_DEPENDENCY);
+	if(gauges)aml_gen_name_integer(&device,"_STA",PMBM_STA_ABSENT);
+	else pmic_glink_add_link_gated_status(&device,PMBM_LOADED_PATH);
+	aml_gen_device(scope,PMBM_DEVICE_NAME,&device);
+	aml_bytes_free(&device);
+	if(gauges){
+		pmic_glink_add_gauges(scope,context);
+		ucsi_add(scope,context);
+	}
+	acpi_dt_info(
+		"%s is %s, %s is %s (%s)",PMGK_DEVICE_NAME,PMGK_HID,PMBM_DEVICE_NAME,PMBM_HID,
+		fdt_get_name(context->fdt,node,NULL)
+	);
+}
+
+static const char*const pmic_glink_compatible[]={"qcom,pmic-glink",NULL};
+
+const acpi_dt_driver acpi_dt_driver_pmic_glink={
+	.name="PMIC glink",
+	.compatible=pmic_glink_compatible,
+	.add=pmic_glink_add,
+};

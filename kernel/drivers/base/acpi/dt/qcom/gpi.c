@@ -1,0 +1,83 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/* QUP GPI DMA engines (QGPI). */
+
+#include"../acpi-dt.h"
+
+#define GPI_HID "QCOMF185"
+#define GPI_GSI_OFFSET 0x4000U
+#define GPI_GSI_SIZE 0x50000U
+#define GPI_MAX_INTERFACES 12
+
+/* The QGPI _UID names a hardware QUP block, not an index of enabled nodes. */
+bool gpi_block_number(const void*fdt,int node,size_t*block){
+	uint64_t base;
+	if(!acpi_dt_compatible_contains(fdt,0,"sm8750")||!acpi_dt_is_compatible(fdt,node,"qcom,sm8750-gpi-dma")||
+		acpi_dt_get_reg(fdt,node,0,&base,NULL))return false;
+	switch(base){
+		case 0x00a00000:*block=1;return true;
+		case 0x00800000:*block=2;return true;
+		default:
+			acpi_dt_warn("unknown SM8750 GPI block at 0x%llx",(unsigned long long)base);
+			return false;
+	}
+}
+
+static void gpi_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){
+	aml_bytes device,resources;
+	uint64_t base,size,channels,mask;
+	size_t block;
+	char name[5];
+	const void*fdt=context->fdt;
+	if(!gpi_block_number(fdt,node,&block)||acpi_dt_get_reg(fdt,node,0,&base,&size))return;
+	if(
+		acpi_dt_get_integer(fdt,node,"dma-channels",&channels)||acpi_dt_get_integer(fdt,node,"dma-channel-mask",&mask)||
+		!channels||channels>GPI_MAX_INTERFACES||!mask||mask>=(1ULL<<channels)||
+		acpi_dt_interrupt_count(fdt,node)!=channels||size<GPI_GSI_OFFSET+GPI_GSI_SIZE
+	){
+		acpi_dt_warn("incomplete GPI resources for %s",fdt_get_name(fdt,node,NULL));
+		return;
+	}
+	if(!dsdt_device_name(name,"QGP","GP",block))return;
+	aml_bytes_init(&resources);
+	/* Linux maps the QUP window; the QGPI contract starts at its GSI block. */
+	aml_gen_rd_memory32_fixed(&resources,true,(uint32_t)base+GPI_GSI_OFFSET,GPI_GSI_SIZE);
+	for(size_t slot=0;slot<channels;slot++){
+		uint32_t gsi,flags;
+		if(!(mask&(1ULL<<slot)))continue;
+		if(acpi_dt_get_interrupt(fdt,node,slot,&gsi,&flags)){
+			aml_bytes_free(&resources);
+			return;
+		}
+		aml_gen_rd_interrupt(
+			&resources,AML_RD_INT_CONSUMER|
+			(flags&(ACPI_DT_IRQ_EDGE_RISING|ACPI_DT_IRQ_EDGE_FALLING)?AML_RD_INT_EDGE:0)|
+			(flags&(ACPI_DT_IRQ_EDGE_FALLING|ACPI_DT_IRQ_LEVEL_LOW)?AML_RD_INT_ACTIVE_LOW:0),&gsi,1
+		);
+	}
+	aml_bytes_init(&device);
+	aml_gen_name_string8(&device,"_HID",GPI_HID);
+	aml_gen_alias(&device,"\\_SB.PSUB","_SUB");
+	aml_gen_name_integer(&device,"_UID",block);
+	aml_gen_name_integer(&device,"_STA",0x0f);
+	dsdt_add_coherency(&device,fdt,node);
+	dsdt_add_dependency(&device,"\\_SB.PEP0");
+	/* Only APPS-owned GPIIs; GPCC/GPMK keep their hardware IDs. */
+	aml_gen_name_integer(&device,"GPCC",channels);
+	aml_gen_name_integer(&device,"GPMK",mask);
+	aml_gen_current_resources(&device,&resources);
+	dsdt_add_tree_compatible_id(&device);
+	dsdt_add_device_properties(&device,fdt,node);
+	dsdt_add_tree_path(&device,fdt,node);
+	aml_gen_device(scope,name,&device);
+	acpi_namespace_record(&context->namespace,node,DSDT_SYSTEM_BUS,name);
+	aml_bytes_free(&device);
+	aml_bytes_free(&resources);
+}
+
+static const char*const gpi_compatible[]={"qcom,sm8750-gpi-dma",NULL};
+
+const acpi_dt_driver acpi_dt_driver_gpi={
+	.name="GPI",
+	.compatible=gpi_compatible,
+	.add=gpi_add,
+};
