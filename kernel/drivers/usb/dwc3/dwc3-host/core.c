@@ -240,6 +240,21 @@ static int dwc3_reset_for_role(dwc3_host*host,usb_role role){
 	return 0;
 }
 
+static int dwc3_host_handoff_stop(device*dev){
+	dwc3_host*host=dev->data;
+	if(unlikely(!host||!host->base))return ENODEV;
+	return dwc3_handoff_halt(host->base,host->length);
+}
+
+/* The gadget participant already halts xHCI when it shares the DMA device. */
+static int dwc3_host_handoff_register(dwc3_host*host){
+	int r;
+	if(host->gadget&&dwc3_gadget_dma_device(host->gadget)==host->dev)return 0;
+	r=device_dma_handoff_register(&host->handoff,host->dev,dwc3_host_handoff_stop);
+	if(r)memzero(&host->handoff,sizeof(host->handoff));
+	return r;
+}
+
 static int dwc3_start_host(dwc3_host*host){
 	int cleanup,r;
 	if(unlikely(!host||!host->dev||!host->base))RET(EINVAL);
@@ -256,6 +271,10 @@ static int dwc3_start_host(dwc3_host*host){
 		return r;
 	}
 	host->xhci_active=true;
+	if((r=dwc3_host_handoff_register(host))!=0){
+		if(xhci_controller_destroy(&host->xhci)==0)host->xhci_active=false;
+		return r;
+	}
 	r=usb_rescan_hcd(&host->xhci.hcd);
 	if(r&&r!=ENODEV)dev_warn(host->dev,"initial xHCI scan failed: %s",strerror(r));
 	return 0;
@@ -265,7 +284,11 @@ static int dwc3_stop_host(dwc3_host*host){
 	int r;
 	if(unlikely(!host))RET(EINVAL);
 	if(!host->xhci_active)return 0;
-	if((r=xhci_controller_destroy(&host->xhci))!=0)return r;
+	if(host->handoff.dev&&(r=device_dma_handoff_unregister(&host->handoff))!=0)return r;
+	if((r=xhci_controller_destroy(&host->xhci))!=0){
+		(void)dwc3_host_handoff_register(host);
+		return r;
+	}
 	host->xhci_active=false;
 	return 0;
 }

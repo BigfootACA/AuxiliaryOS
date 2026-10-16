@@ -29,6 +29,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/usb/usb.h>
+#include<kernel/soc/dma-handoff.h>
 #include<platform.h>
 #include"../../host/xhci.h"
 #include"../dwc3-qcom.h"
@@ -82,6 +83,7 @@
 
 typedef struct dwc3_host{
 	xhci_controller xhci;
+	device_dma_handoff handoff;
 	usb_hcd_resources resources;
 	qcom_dwc3_interconnect interconnect;
 	usb_role_switch*role_switch;

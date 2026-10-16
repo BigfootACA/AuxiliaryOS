@@ -25,6 +25,7 @@
 #include<kernel/core/of.h>
 #include<kernel/core/irq.h>
 #include<kernel/soc/dma.h>
+#include<kernel/soc/dma-handoff.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 #include<kernel/usb/usb.h>
@@ -61,6 +62,9 @@
 #define DWC3_DEPCMDPAR0(n)                (DWC3_DEP_BASE(n)+0x08U)
 #define DWC3_DEPCMD(n)                    (DWC3_DEP_BASE(n)+0x0cU)
 
+#define DWC3_GCTL_PRTCAP(v)               (((v)>>12)&3U)
+#define DWC3_GCTL_PRTCAP_HOST             1U
+#define DWC3_GCTL_PRTCAP_DEVICE           2U
 #define DWC3_GSNPSID_MASK                 0xffff0000U
 #define DWC3_GHWPARAMS0_MODE_MASK         0x3U
 #define DWC3_GHWPARAMS0_MODE_GADGET       0U
@@ -321,6 +325,8 @@ struct dwc3_ep{
 struct dwc3_gadget{
 	device*dev;
 	device*dma_dev;
+	device_dma_handoff handoff;
+	struct dwc3_gadget*handoff_next;
 	uint8_t*base;
 	size_t length;
 	usb_gadget gadget;
@@ -466,5 +472,7 @@ extern uint32_t dwc3_event_enable_mask(const dwc3_gadget*g);
 extern void dwc3_program_dcfg_locked(dwc3_gadget*g);
 extern int dwc3_configure_endpoints_locked(dwc3_gadget*g);
 extern void dwc3_free_resources(dwc3_gadget*g);
+extern int dwc3_gadget_handoff_register(dwc3_gadget*g);
+extern int dwc3_gadget_handoff_unregister(dwc3_gadget*g);
 
 #endif

@@ -6,3 +6,4 @@ target-kernel-drivers-usb-dwc3-dwc3-gadget += $(O)/kernel/drivers/usb/dwc3/dwc3-
 target-kernel-drivers-usb-dwc3-dwc3-gadget += $(O)/kernel/drivers/usb/dwc3/dwc3-gadget/events.c.o
 target-kernel-drivers-usb-dwc3-dwc3-gadget += $(O)/kernel/drivers/usb/dwc3/dwc3-gadget/gadget.c.o
 target-kernel-drivers-usb-dwc3-dwc3-gadget += $(O)/kernel/drivers/usb/dwc3/dwc3-gadget/controller.c.o
+target-kernel-drivers-usb-dwc3-dwc3-gadget += $(O)/kernel/drivers/usb/dwc3/dwc3-gadget/handoff.c.o

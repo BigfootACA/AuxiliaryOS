@@ -474,6 +474,7 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 		r=EFAULT;
 		goto fail;
 	}
+	if((r=dwc3_gadget_handoff_register(g))!=0)goto fail;
 	g->gadget.ops=&dwc3_gadget_ops;
 	g->gadget.controller_data=g;
 	g->gadget.max_speed=dwc3_parse_maximum_speed(g);
@@ -492,8 +493,11 @@ dwc3_gadget*dwc3_gadget_create(device*dev,void*base,size_t length){
 	);
 	return g;
 fail:
-	dwc3_free_resources(g);
-	free(g);
+	/* A participant that cannot be dropped still covers these buffers. */
+	if(dwc3_gadget_handoff_unregister(g)==0){
+		dwc3_free_resources(g);
+		free(g);
+	}
 	errno=r;
 	return NULL;
 }

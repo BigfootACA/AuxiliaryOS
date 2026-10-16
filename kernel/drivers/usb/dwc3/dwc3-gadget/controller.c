@@ -215,7 +215,9 @@ int dwc3_gadget_destroy(dwc3_gadget*g){
 	}
 	g->destroying=true;
 	spinlock_unlock_irqrestore(&g->lock,flags);
-	if((r=usb_del_gadget_udc(&g->gadget))!=0){
+	/* The controller is halted; buffers stay until freed below. */
+	if((r=dwc3_gadget_handoff_unregister(g))!=0||(r=usb_del_gadget_udc(&g->gadget))!=0){
+		if(!g->handoff.dev)(void)dwc3_gadget_handoff_register(g);
 		flags=spinlock_lock_irqsave(&g->lock);
 		g->destroying=false;
 		spinlock_unlock_irqrestore(&g->lock,flags);
