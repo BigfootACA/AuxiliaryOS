@@ -18,6 +18,7 @@ target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdss-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dpu-dma-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/dp-mst-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dp-diagnostic-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-dp-retraining-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mdt-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/qcom-mss-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/input-selftest.c.o

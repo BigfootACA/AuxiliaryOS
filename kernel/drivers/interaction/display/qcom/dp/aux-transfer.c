@@ -64,7 +64,7 @@ static int qcom_dp_aux_transfer(display_dp_aux*aux,uint8_t request,uint32_t addr
 	uint8_t*bytes=buffer;
 	uint8_t header[4];
 	uint32_t control;
-	uint32_t status;
+	uint32_t status = 0;
 	bool native=!!(request&DISPLAY_DP_AUX_NATIVE_WRITE);
 	bool read=!!(request&DISPLAY_DP_AUX_I2C_READ);
 	unsigned retries=0;
@@ -94,6 +94,7 @@ retry:
 	__atomic_store_n(&dp->aux_status,0,__ATOMIC_RELEASE);
 	__atomic_store_n(&dp->aux_busy,true,__ATOMIC_RELEASE);
 	qcom_dp_aux_write(dp,REG_DP_AUX_TRANS_CTRL,control);
+	status = 0;
 	r=qcom_dp_aux_wait(dp,&status);
 	__atomic_store_n(&dp->aux_busy,false,__ATOMIC_RELEASE);
 	qcom_dp_aux_write(dp,REG_DP_AUX_TRANS_CTRL,qcom_dp_aux_read(dp,REG_DP_AUX_TRANS_CTRL)&~DP_AUX_TRANS_GO);
@@ -103,6 +104,9 @@ retry:
 		goto retry;
 	}
 	if(r){
+		if (dp->diagnostics)
+			dev_info(dp->dev, "DP AUX request %#x at %#x size %zu: %s, status %#x",
+				 request, address, size, strerror(r), status);
 		qcom_dp_aux_reset(dp);
 		goto out;
 	}

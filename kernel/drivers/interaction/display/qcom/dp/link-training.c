@@ -107,6 +107,7 @@ static int dp_program_levels(qcom_dp*dp,unsigned voltage[4],unsigned pre[4]){
 
 static int dp_set_source_pattern(qcom_dp*dp,uint8_t pattern){
 	uint32_t state;
+	uint32_t status = 0;
 	switch(pattern){
 		case DP_TRAIN_PATTERN_DISABLE:
 			state=0;
@@ -130,9 +131,14 @@ static int dp_set_source_pattern(qcom_dp*dp,uint8_t pattern){
 	if(!state)return 0;
 	uint32_t ready=state<<DP_MAINLINK_READY_TRAIN_SHIFT;
 	for(unsigned timeout=10000;timeout;timeout--){
-		if(qcom_dp_link_read(dp,REG_DP_MAINLINK_READY)&ready)return 0;
+		status = qcom_dp_link_read(dp, REG_DP_MAINLINK_READY);
+		if (status & ready)
+			return 0;
 		usleep(1);
 	}
+	if (dp->diagnostics)
+		dev_info(dp->dev, "DP source pattern %u timeout: ready %#x, expected %#x",
+			 pattern, status, ready);
 	return ETIMEDOUT;
 }
 
@@ -199,9 +205,44 @@ static int dp_train_channel_eq(qcom_dp*dp){
 static int dp_train_link(qcom_dp*dp){
 	int r=dp_train_clock_recovery(dp);
 	int clear;
-	if(!r)r=dp_train_channel_eq(dp);
+	const char *stage = "clock recovery";
+
+	if (!r) {
+		stage = "channel equalization";
+		r = dp_train_channel_eq(dp);
+	}
+	if (r && dp->diagnostics)
+		dev_info(dp->dev, "DP training %s failed: %s", stage, strerror(r));
 	clear=dp_set_training_pattern(dp,DP_TRAIN_PATTERN_DISABLE);
+	if (clear && dp->diagnostics)
+		dev_info(dp->dev, "DP training pattern cleanup failed: %s", strerror(clear));
 	return r?:clear;
+}
+
+static int dp_reset_training_controller(qcom_dp *dp)
+{
+	uint32_t phases = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK);
+	uint32_t reset;
+
+	if ((dp->clock_phases & phases) != phases)
+		return EAGAIN;
+	if (!dp->ahb.base || dp->ahb.length < REG_DP_SW_RESET + sizeof(uint32_t))
+		return ERANGE;
+	/* MAINLINK_CTRL reset alone cannot retire the previous PUSH_IDLE state. */
+	reset = qcom_dp_ahb_read(dp, REG_DP_SW_RESET);
+	qcom_dp_ahb_write(dp, REG_DP_SW_RESET, reset | DP_SW_RESET);
+	usleep(1000);
+	qcom_dp_ahb_write(dp, REG_DP_SW_RESET, reset & ~DP_SW_RESET);
+	return 0;
+}
+
+static int dp_training_error(qcom_dp *dp, const char *stage, int error)
+{
+	if (error && dp->diagnostics)
+		dev_info(dp->dev, "DP training stage %s failed: %s, clocks %#x, PHY %u/%u",
+			 stage, strerror(error), dp->clock_phases,
+			 dp->phy_initialized, dp->phy_powered);
+	return error;
 }
 
 static int dp_set_controller_clocks(qcom_dp*dp,uint32_t rate_khz){
@@ -303,20 +344,25 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 		.set_rate=true,
 		.set_lanes=true,
 	};
+	const char *stage = "controller clocks";
 	int r;
 	r = qcom_dp_mainlink_disable(dp);
 	if (r)
-		return r;
+		return dp_training_error(dp, "link cleanup", r);
 	dp->selected_rate_khz=rate_khz;
 	dp->selected_lanes=lanes;
 	if (dp->phy_powered) {
 		r = phy_power_off_checked(dp->dp_phy);
 		if (r)
-			return r;
+			return dp_training_error(dp, "PHY power off", r);
 		dp->phy_powered = false;
 	}
-	if((r=phy_configure(dp->dp_phy,&options))!=0)return r;
-	if((r=phy_power_on(dp->dp_phy))!=0)return r;
+	r = phy_configure(dp->dp_phy, &options);
+	if (r)
+		return dp_training_error(dp, "PHY configuration", r);
+	r = phy_power_on(dp->dp_phy);
+	if (r)
+		return dp_training_error(dp, "PHY power on", r);
 	dp->phy_powered=true;
 	r = dp_set_controller_clocks(dp, rate_khz);
 	if (!r)
@@ -324,25 +370,37 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 	if (r)
 		goto fail;
 	qcom_dp_mainlink_enable(dp);
+	stage = "controller reset";
+	r = dp_reset_training_controller(dp);
+	if (r)
+		goto fail;
 	qcom_dp_source_link_config(dp);
-	if((r=dp_sink_link_config(dp))!=0||(r=dp_train_link(dp))!=0)goto fail;
+	stage = "sink configuration";
+	r = dp_sink_link_config(dp);
+	if (r)
+		goto fail;
+	stage = "link training";
+	r = dp_train_link(dp);
+	if (r)
+		goto fail;
 	dp->sink.current_rate_khz=rate_khz;
 	dp->sink.current_lanes=lanes;
 	dp->sink.configured=true;
 	dp->trained=true;
 	return 0;
 fail:
+	dp_training_error(dp, stage, r);
 	{
 		int cleanup = qcom_dp_mainlink_disable(dp);
 
 		if (cleanup)
-			return cleanup;
+			return dp_training_error(dp, "failed link cleanup", cleanup);
 	}
 	if (dp->phy_powered) {
 		int cleanup = phy_power_off_checked(dp->dp_phy);
 
 		if (cleanup)
-			return cleanup;
+			return dp_training_error(dp, "failed PHY cleanup", cleanup);
 		dp->phy_powered = false;
 	}
 	dp->trained=false;
