@@ -95,22 +95,30 @@ int dma_handoff_check_coverage(bool(*covered)(device*dev,void*context),void*cont
 	if(!covered)return EINVAL;
 	int error=0;
 	uintn_t flags=spinlock_lock_irqsave(&dma_coherent_lock);
+	device*owner=NULL;
 	for(dma_coherent_mapping*m=dma_coherent_mappings;m;m=m->next){
 		if(m->dev&&!covered(m->dev,context)){
+			owner=m->dev;
 			error=ENOTSUP;
 			break;
 		}
 	}
 	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
-	if(error)return error;
+	if(error){
+		log_warn("DMA owner %s has no handoff participant", owner->id);
+		return error;
+	}
 	flags=spinlock_lock_irqsave(&dma_iommu_lock);
 	for(dma_iommu_page*p=dma_iommu_pages;p;p=p->next){
 		if(p->dev&&!covered(p->dev,context)){
+			owner=p->dev;
 			error=ENOTSUP;
 			break;
 		}
 	}
 	spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
+	if(error)
+		log_warn("IOMMU DMA owner %s has no handoff participant", owner->id);
 	return error;
 }
 

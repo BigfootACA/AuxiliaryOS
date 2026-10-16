@@ -165,6 +165,24 @@ bool iommu_device_is_attached(device*consumer){
 	return found;
 }
 
+device *iommu_device_provider(device *consumer)
+{
+	iommu_attachment *attachment;
+	device *provider = NULL;
+	uintn_t flags;
+
+	if (!consumer)
+		return NULL;
+	flags = spinlock_lock_irqsave(&iommu_lock);
+	for (attachment = iommu_attachments; attachment; attachment = attachment->next)
+		if (attachment->consumer == consumer) {
+			provider = attachment->provider ? attachment->provider->dev : NULL;
+			break;
+		}
+	spinlock_unlock_irqrestore(&iommu_lock, flags);
+	return provider;
+}
+
 bool iommu_device_dma_direct(device*consumer){
 	iommu_attachment*attachment;
 	uintn_t flags;

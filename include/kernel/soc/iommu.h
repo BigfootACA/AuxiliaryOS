@@ -68,6 +68,8 @@ extern int iommu_provider_unregister(iommu_provider*provider);
 extern int iommu_attach_device(device*consumer);
 extern int iommu_detach_device(device*consumer);
 extern bool iommu_device_is_attached(device*consumer);
+/* The IOMMU device translating for a consumer, or NULL when it has none. */
+extern device*iommu_device_provider(device*consumer);
 extern bool iommu_device_dma_direct(device*consumer);
 extern int iommu_map_device(
 	device*consumer,uint64_t iova,uint64_t paddr,size_t size,unsigned prot

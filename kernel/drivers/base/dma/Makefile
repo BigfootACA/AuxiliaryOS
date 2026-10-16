@@ -1,4 +1,5 @@
 target-kernel-drivers-base-dma += $(O)/kernel/drivers/base/dma/core.c.o
 target-kernel-drivers-base-dma += $(O)/kernel/drivers/base/dma/engine.c.o
+target-kernel-drivers-base-dma += $(O)/kernel/drivers/base/dma/handoff.c.o
 $(O)/kernel/drivers/base/dma/builtin.a: $(target-kernel-drivers-base-dma)
 target-kernel-drivers-base += $(O)/kernel/drivers/base/dma/builtin.a
