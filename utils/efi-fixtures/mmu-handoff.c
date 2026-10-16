@@ -5,6 +5,17 @@
 #include<efi/protocols/graphics_output.h>
 #if defined(EFI_HANDOFF_HVC)
 #include"mmu-hvc.h"
+static volatile unsigned exit_notifications;
+static bool exit_notification_failed;
+
+static void efiapi exit_notification(efi_event event,void*context){
+	(void)event;
+	efi_system_table*system=context;
+	efi_time time={0};
+	exit_notifications++;
+	if(system->runtime_services->get_time(&time,NULL)!=EFI_SUCCESS||time.year<1900||system->boot_services->stall(0)!=EFI_SUCCESS)
+		exit_notification_failed=true;
+}
 #endif
 
 #define HANDOFF_UART_BASE UINT64_C(0x09000000)
@@ -261,6 +272,11 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		__asm__ volatile("msr hcr_el2,%0; isb"::"r"(routing):"memory");
 	}
 	efi_boot_services*boot=system->boot_services;
+#if defined(EFI_HANDOFF_HVC)
+	efi_event exit_event=NULL;
+	if(boot->create_event(EVT_SIGNAL_EXIT_BOOT_SERVICES,TPL_NOTIFY,exit_notification,system,&exit_event)!=EFI_SUCCESS)
+		return EFI_DEVICE_ERROR;
+#endif
 #if defined(EFI_HANDOFF_FRAMEBUFFER)
 	static const efi_guid graphics_guid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
 	efi_graphics_output_protocol*graphics=NULL;
@@ -363,6 +379,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	uart("EFI_ARM64_SWITCHED_CALL_PASS: firmware and loader contexts restored across EBS\r\n");
 #endif
 #if defined(EFI_HANDOFF_HVC)
+	if(exit_notifications!=1||exit_notification_failed){
+		uart("FAIL: ExitBootServices notification did not complete before native return\r\n");
+		return EFI_DEVICE_ERROR;
+	}
 	uart("EFI_ARM64_HVC_HANDOFF_PASS: physical HVC service returned after EBS\r\n");
 #endif
 	__asm__ volatile("mrs %0, CurrentEL":"=r"(level));

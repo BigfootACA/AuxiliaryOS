@@ -3,6 +3,37 @@
 import gdb
 
 
+class ServiceReturn(gdb.Breakpoint):
+    def __init__(self, pc, level):
+        self.level = level
+        super().__init__(f'*{pc:#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+        gdb.write(f'EFI_EBS_RETURN_GUARD_ARMED: PC={pc:#x}\n')
+
+    def stop(self):
+        if int(gdb.parse_and_eval('$x0')):
+            return False
+        mode = int(gdb.parse_and_eval('$cpsr')) & 15
+        if mode == (9 if self.level == 2 else 5):
+            return False
+        gdb.write(f'EFI_EBS_EARLY_SUCCESS: PC={int(gdb.parse_and_eval("$pc")):#x} mode={mode:#x}\n')
+        return True
+
+
+class ServiceEntry(gdb.Breakpoint):
+    def __init__(self, level):
+        self.level = level
+        self.returns = {}
+        super().__init__('*efi_service_boot_exit', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+
+    def stop(self):
+        context = gdb.parse_and_eval('(cpu_context*)$x2')['arm64']
+        if int(context['x1']):
+            pc = int(context['lr'])
+            if pc not in self.returns:
+                self.returns[pc] = ServiceReturn(pc, self.level)
+        return False
+
+
 class Continuation(gdb.Breakpoint):
     def __init__(self, target, level):
         self.target = target
@@ -49,9 +80,12 @@ class VerifyHandoff(gdb.Command):
 
     def invoke(self, argument, from_tty):
         del from_tty
-        if argument not in ('1', '2'):
-            raise gdb.GdbError('Usage: verify-handoff-level 1|2')
-        self.preparation = Preparation(int(argument))
+        fields = argument.split()
+        if not fields or fields[0] not in ('1', '2') or len(fields) > 2 or (len(fields) == 2 and fields[1] != 'service-return'):
+            raise gdb.GdbError('Usage: verify-handoff-level 1|2 [service-return]')
+        self.preparation = Preparation(int(fields[0]))
+        if len(fields) == 2:
+            self.service = ServiceEntry(int(fields[0]))
 
 
 VerifyHandoff()

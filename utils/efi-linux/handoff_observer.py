@@ -22,10 +22,11 @@ def capture_failure(guest, socket, elf, output):
 
 
 class HandoffObserver:
-    def __init__(self, guest, socket, elf, level, output):
+    def __init__(self, guest, socket, elf, level, output, require_service_return=False):
         self.process = None
         self.output = Path(output)
         self.level = level
+        self.require_service_return = require_service_return
         self.stream = None
         deadline = time.monotonic() + 10
         while not Path(socket).is_socket():
@@ -38,13 +39,18 @@ class HandoffObserver:
             self.process = subprocess.Popen(
                 ['gdb', '-batch', '-nx', '-q', str(elf), '-ex', 'set pagination off',
                  '-ex', 'set confirm off', '-ex', f'target remote {socket}',
-                 '-ex', f'source {script}', '-ex', f'verify-handoff-level {level}',
+                 '-ex', f'source {script}',
+                 '-ex', f'verify-handoff-level {level}' + (' service-return' if require_service_return else ''),
                  '-ex', 'continue', '-ex', 'detach'],
                 stdin=subprocess.DEVNULL, stdout=self.stream, stderr=subprocess.STDOUT,
             )
         except BaseException:
             self.stream.close()
             raise
+
+    def check_early_return(self):
+        if self.require_service_return and b'EFI_EBS_EARLY_SUCCESS:' in self.output.read_bytes():
+            raise RuntimeError(f'EFI returned success before physical handoff; see {self.output}')
 
     def check(self):
         try:
@@ -53,7 +59,10 @@ class HandoffObserver:
             raise RuntimeError('physical continuation observer did not finish') from error
         self.stream.flush()
         marker = f'PHY_HANDOFF_LEVEL_PASS: EL{self.level} '.encode()
-        if result or marker not in self.output.read_bytes():
+        data = self.output.read_bytes()
+        if self.require_service_return and (b'EFI_EBS_RETURN_GUARD_ARMED:' not in data or b'EFI_EBS_EARLY_SUCCESS:' in data):
+            raise RuntimeError(f'EFI service success was not guarded until physical handoff; see {self.output}')
+        if result or marker not in data:
             raise RuntimeError(f'physical EL{self.level} continuation was not verified; see {self.output}')
 
     def close(self):

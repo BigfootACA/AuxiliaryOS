@@ -65,9 +65,14 @@ def run():
         if args.gdb_socket:
             if not args.kernel_elf:
                 raise RuntimeError('physical-level verification requires the matching kernel ELF')
-            observer = HandoffObserver(process, args.gdb_socket, args.kernel_elf, args.target_level, args.log + '.level.log')
+            observer = HandoffObserver(
+                process, args.gdb_socket, args.kernel_elf, args.target_level,
+                args.log + '.level.log', require_service_return=args.hvc_boot_exit,
+            )
         with open(args.log, "wb", buffering=0) as log:
             while time.monotonic() < deadline:
+                if observer is not None:
+                    observer.check_early_return()
                 for key, _ in selector.select(timeout=0.1):
                     data = os.read(key.fd, 65536)
                     if data:
