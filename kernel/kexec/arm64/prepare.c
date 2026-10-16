@@ -134,7 +134,7 @@ int kexec_arm64_set_banks(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*el1,
 	uint64_t supported=KEXEC_ARM64_HCR_RW|KEXEC_ARM64_HCR_E2H|KEXEC_ARM64_HCR_TGE;
 	if((el2->hcr&~supported)||!(el2->hcr&KEXEC_ARM64_HCR_RW))return ENOTSUP;
 	bool vhe=!!(el2->hcr&KEXEC_ARM64_HCR_E2H);
-	if(vhe!=!!(el2->hcr&KEXEC_ARM64_HCR_TGE))return ENOTSUP;
+	if(vhe&&!(el2->hcr&KEXEC_ARM64_HCR_TGE))return ENOTSUP;
 	if(!vhe&&el2->ttbr1)return EINVAL;
 	if(vhe){
 		uint64_t features;

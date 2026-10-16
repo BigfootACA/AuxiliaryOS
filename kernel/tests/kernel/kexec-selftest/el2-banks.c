@@ -56,6 +56,13 @@ void kexec_test_el2_banks(void){
 	);
 	kexec_arm64_mmu saved_lower;
 	kexec_arm64_el2_registers saved_upper;
+	upper.hcr|=KEXEC_ARM64_HCR_TGE;
+	kexec_check(
+		!kexec_arm64_set_banks(&handoff,&lower,&upper)&&handoff.el2.hcr==upper.hcr,
+		"ordinary EL2 retains general-exception routing without requiring VHE aliases"
+	);
+	upper.hcr&=~KEXEC_ARM64_HCR_TGE;
+	(void)kexec_arm64_set_banks(&handoff,&lower,&upper);
 	memcpy(&saved_lower,&handoff.mmu,sizeof(saved_lower));
 	memcpy(&saved_upper,&handoff.el2,sizeof(saved_upper));
 	upper.hcr|=UINT64_C(1); /* Stage2 VM is not part of a physical handoff. */
