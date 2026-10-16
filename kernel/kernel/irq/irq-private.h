@@ -26,8 +26,15 @@ struct irq_desc{
 	struct irq_action*actions;
 	uint64_t count;
 	unsigned readers;
+	uint32_t window;
+	uint32_t unhandled;
 	bool enabled;
+	bool unhandled_reported;
 };
+
+/* Like Linux note_interrupt(): disable only lines that are almost never claimed. */
+#define IRQ_UNHANDLED_WINDOW 100000U
+#define IRQ_UNHANDLED_LIMIT 99900U
 
 extern struct irq_desc irqs[IRQ_COUNT];
 extern spinlock irq_action_lock;

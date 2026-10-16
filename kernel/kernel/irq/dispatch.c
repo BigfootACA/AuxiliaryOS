@@ -21,6 +21,31 @@
 #include<platform.h>
 #include"irq-private.h"
 
+/* Polling paths may consume status first, so isolated misses are normal. */
+static void irq_note_unhandled(struct irq_desc *d, unsigned int irq, uint64_t hwirq,
+			       bool handled)
+{
+	d->window++;
+	if (unlikely(!handled)) {
+		d->unhandled++;
+		if (!d->unhandled_reported) {
+			d->unhandled_reported = true;
+			spurious_reported = true;
+			log_warn("unclaimed irq %u (hwirq %" FMT_U64 ")", irq, hwirq);
+		}
+	}
+	if (likely(d->window < IRQ_UNHANDLED_WINDOW))
+		return;
+	if (d->unhandled > IRQ_UNHANDLED_LIMIT) {
+		log_warn("irq %u (hwirq %" FMT_U64 "): nobody cared, disabling it", irq, hwirq);
+		d->enabled = false;
+		if (d->data.chip && d->data.chip->disable)
+			d->data.chip->disable(&d->data);
+	}
+	d->window = 0;
+	d->unhandled = 0;
+}
+
 static void irq_synchronize(unsigned irq){
 	while(__atomic_load_n(&irqs[irq].readers,__ATOMIC_ACQUIRE))cpu_relax();
 }
@@ -200,15 +225,14 @@ bool irq_dispatch_domain(irq_domain*root,uint64_t hwirq,uint64_t token){
 			handled=true;
 		}
 	}
-	if(unlikely(!handled)){
+	if (unlikely(!handled))
 		irqs_spurious++;
-		if(!spurious_reported){
-			spurious_reported=true;
-			log_warn("unclaimed irq %u (hwirq %"FMT_U64"), masking it",irq,hwirq);
-		}
-		d->enabled=false;
-		if(d->data.chip&&d->data.chip->disable)
+	if (unlikely(!d->enabled)) {
+		/* A disabled line raced its mask; keep it masked without blaming it. */
+		if (!handled && d->data.chip && d->data.chip->disable)
 			d->data.chip->disable(&d->data);
+	} else {
+		irq_note_unhandled(d, irq, hwirq, handled);
 	}
 	if(likely(d->data.chip&&d->data.chip->eoi))d->data.chip->eoi(&d->data,token);
 	__atomic_sub_fetch(&irq_action_readers,1,__ATOMIC_RELEASE);
