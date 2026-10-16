@@ -270,6 +270,20 @@ int64_t clk_round_rate(clk*clock,uint64_t rate){
 	return (int64_t)clk_get_rate(clock);
 }
 
+/* Like Linux, do not touch running hardware that already has the rate. */
+static bool hw_rate_unchanged(clk_hw *hw, uint64_t rate, uint64_t parent_rate)
+{
+	uint64_t target = rate;
+
+	if (hw->ops && hw->ops->round_rate) {
+		int64_t rounded = hw->ops->round_rate(hw, rate, &parent_rate);
+
+		if (rounded > 0)
+			target = (uint64_t)rounded;
+	}
+	return target && hw_get_rate(hw) == target;
+}
+
 static int hw_set_rate(clk_hw*hw,uint64_t rate){
 	int r;
 	uint64_t parent_rate;
@@ -279,6 +293,8 @@ static int hw_set_rate(clk_hw*hw,uint64_t rate){
 		return EBUSY;
 	parent=hw_parent(hw);
 	parent_rate=hw_get_rate(parent);
+	if (hw_rate_unchanged(hw, rate, parent_rate))
+		return 0;
 	if(hw->flags&CLK_SET_RATE_PARENT){
 		uint64_t wanted=rate;
 		if(hw->ops&&hw->ops->round_rate){
