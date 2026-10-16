@@ -131,6 +131,19 @@ void kexec_test_resources(void){
 	}
 	kexec_check(snapshot&&zeros&&resident==3*PAGE_SIZE,"staging owns the snapshot and zeroes all BSS with exact resident accounting");
 	kexec_check(((uint8_t*)mm_pinned_data(destination))[0]==0xc3,"staging leaves the live destination unchanged");
+	const uint8_t*pending=kexec_plan_source(fixture.plan,base,sizeof(source),KEXEC_MEMORY_READ);
+	kexec_check(
+		pending&&pending[0]==0x5a&&pending!=(uint8_t*)mm_pinned_data(destination),
+		"source inspection reads the immutable staged bytes instead of the live physical destination"
+	);
+	kexec_check(
+		kexec_plan_source(fixture.plan,retained,PAGE_SIZE,KEXEC_MEMORY_READ)==mm_pinned_data(fixture.memory),
+		"source inspection borrows the real backing of a retained range"
+	);
+	kexec_check(
+		!kexec_plan_source(fixture.plan,base,sizeof(source),KEXEC_MEMORY_READ|KEXEC_MEMORY_EXECUTE)&&
+		!kexec_plan_source(fixture.plan,base+3*PAGE_SIZE,1,KEXEC_MEMORY_READ),"source inspection rejects missing permissions and unowned destinations"
+	);
 	kexec_check(kexec_plan_stage(fixture.plan,base+PAGE_SIZE,NULL,0,PAGE_SIZE,KEXEC_MEMORY_READ)==EEXIST,"reject overlapping staged targets");
 	kexec_check(
 		kexec_plan_preserve(fixture.plan,destination,0,PAGE_SIZE,KEXEC_MEMORY_READ)==EEXIST,

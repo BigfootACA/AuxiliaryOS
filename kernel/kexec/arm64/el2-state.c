@@ -79,8 +79,8 @@ int kexec_arm64_el2_format(const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_re
 }
 
 static int compatible_table(kexec_plan*plan,uint64_t physical,unsigned level,size_t*budget){
-	if(!kexec_plan_covered(plan,physical,PAGE_SIZE,KEXEC_MEMORY_READ))return EFAULT;
-	const uint64_t*table=(void*)mm_phys_to_virt(physical);
+	const uint64_t*table=kexec_plan_source(plan,physical,PAGE_SIZE,KEXEC_MEMORY_READ);
+	if(!table)return EFAULT;
 	for(unsigned index=0;index<PAGE_SIZE/sizeof(*table);index++){
 		if(!*budget)return E2BIG;
 		(*budget)--;

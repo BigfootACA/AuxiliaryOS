@@ -60,6 +60,26 @@ bool kexec_plan_covered(const kexec_plan*plan,uint64_t start,size_t size,uint32_
 	return true;
 }
 
+const void*kexec_plan_source(const kexec_plan*plan,uint64_t start,size_t size,uint32_t permissions){
+	if(!plan||!kexec_range_valid(start,size)||(permissions&KEXEC_MEMORY_READ)==0)return NULL;
+	/* Inspect the bytes that will actually exist after relocation, not the
+	 * current contents of a destination still owned by the former kernel. */
+	for(size_t i=0;i<plan->resource_count;i++){
+		const kexec_resource*r=plan->resources+i;
+		uint64_t first=mm_pinned_phys(r->memory)+r->offset;
+		if(start<first||start-first>=r->size||size>r->size-(start-first))continue;
+		if((r->permissions&permissions)!=permissions)return NULL;
+		return mm_pinned_data(r->memory)+r->offset+(size_t)(start-first);
+	}
+	for(size_t i=0;i<plan->segment_count;i++){
+		const kexec_staged_segment*s=plan->segments+i;
+		if(start<s->target||start-s->target>=s->size||size>s->size-(start-s->target))continue;
+		if((s->permissions&permissions)!=permissions)return NULL;
+		return mm_pinned_data(s->memory)+(size_t)(start-s->target);
+	}
+	return NULL;
+}
+
 int kexec_target_validate(const kexec_plan*plan){
 	const kexec_target*target=&plan->target;
 	if(target->translated&&target->kind!=KEXEC_ENTRY_ARM64_CONTINUATION)return EINVAL;

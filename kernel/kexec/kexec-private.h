@@ -57,6 +57,9 @@ struct kexec_plan{
 extern bool kexec_range_valid(uint64_t start,size_t size);
 extern bool kexec_ranges_overlap(uint64_t a,size_t a_size,uint64_t b,size_t b_size);
 extern bool kexec_plan_covered(const kexec_plan*plan,uint64_t start,size_t size,uint32_t permissions);
+/* Borrow one contiguous retained/staged source; caller serializes plan lifetime
+ * and mutation, as for covered(). Does not make a destination readable yet. */
+extern const void*kexec_plan_source(const kexec_plan*plan,uint64_t start,size_t size,uint32_t permissions);
 extern int kexec_target_validate(const kexec_plan*plan);
 extern int kexec_moves_build(kexec_plan*plan);
 extern mm_pinned_region*kexec_alloc_outside_targets(const kexec_plan*plan,unsigned order);
