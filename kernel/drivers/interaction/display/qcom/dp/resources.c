@@ -177,10 +177,17 @@ int qcom_dp_clock_phase_for_name(const char *name)
 	return -EINVAL;
 }
 
-void qcom_dp_disable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase)
+int qcom_dp_disable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase)
 {
+	int r;
+
 	if (!dp || (unsigned int)phase >= QCOM_DP_CLOCK_PHASE_COUNT)
-		return;
+		return EINVAL;
+	if (dp->tpg_active && (phase <= QCOM_DP_CLOCK_LINK || phase == QCOM_DP_CLOCK_STREAM0)) {
+		r = qcom_dp_tpg_stop(dp);
+		if (r)
+			return r;
+	}
 	for (unsigned int i = dp->clock_count; i > 0; i--) {
 		unsigned int index = i - 1;
 
@@ -190,6 +197,7 @@ void qcom_dp_disable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase)
 		dp->clock_enabled &= ~BIT(index);
 	}
 	dp->clock_phases &= ~BIT(phase);
+	return 0;
 }
 
 int qcom_dp_enable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase)
@@ -261,10 +269,17 @@ int qcom_dp_get_clocks(qcom_dp *dp)
 	return qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_CORE);
 }
 
-void qcom_dp_put_clocks(qcom_dp *dp)
+int qcom_dp_put_clocks(qcom_dp *dp)
 {
-	for (unsigned int phase = QCOM_DP_CLOCK_PHASE_COUNT; phase > 0; phase--)
-		qcom_dp_disable_clocks(dp, phase - 1);
+	int r;
+
+	if (!dp)
+		return EINVAL;
+	for (unsigned int phase = QCOM_DP_CLOCK_PHASE_COUNT; phase > 0; phase--) {
+		r = qcom_dp_disable_clocks(dp, phase - 1);
+		if (r)
+			return r;
+	}
 	for(unsigned i=0;i<dp->clock_count;i++){
 		clk_put(dp->clocks[i]);
 		dp->clocks[i]=NULL;
@@ -273,6 +288,7 @@ void qcom_dp_put_clocks(qcom_dp *dp)
 	dp->link_clock=NULL;
 	dp->link_iface_clock=NULL;
 	dp->pixel_clock=NULL;
+	return 0;
 }
 
 void qcom_dp_hardware_init(qcom_dp*dp){

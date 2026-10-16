@@ -233,17 +233,30 @@ void qcom_dp_mainlink_enable(qcom_dp *dp)
 	qcom_dp_link_write(dp,REG_DP_MAINLINK_CTRL,value|DP_MAINLINK_ENABLE|DP_MAINLINK_FB_BOUNDARY);
 }
 
-void qcom_dp_mainlink_disable(qcom_dp*dp){
+int qcom_dp_mainlink_disable(qcom_dp *dp)
+{
+	int r;
+
+	if (!dp)
+		return EINVAL;
+	r = qcom_dp_tpg_stop(dp);
+	if (r)
+		return r;
 	if (dp->clock_phases & BIT(QCOM_DP_CLOCK_LINK)) {
 		uint32_t control = qcom_dp_link_read(dp, REG_DP_MAINLINK_CTRL);
 
 		qcom_dp_link_write(dp, REG_DP_MAINLINK_CTRL, control & ~DP_MAINLINK_ENABLE);
 		qcom_dp_mst_stream_config(dp, false);
 	}
-	qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_STREAM0);
-	qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_LINK);
+	r = qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_STREAM0);
+	if (r)
+		return r;
+	r = qcom_dp_disable_clocks(dp, QCOM_DP_CLOCK_LINK);
+	if (r)
+		return r;
 	dp->trained = false;
 	dp->sink.configured = false;
+	return 0;
 }
 
 static int dp_sink_link_config(qcom_dp*dp){
@@ -282,8 +295,10 @@ void qcom_dp_source_link_config(qcom_dp*dp){
 	qcom_dp_link_write(dp,REG_DP_LOGICAL2PHYSICAL_LANE_MAPPING,mapping);
 	qcom_dp_link_write(dp,REG_DP_MISC1_MISC0,DP_MISC0_SYNCHRONOUS_CLK|DP_MISC0_BPC_8);
 	intf=qcom_dp_region_read(&dp->p0,MMSS_DP_INTF_CONFIG);
-	if(dp->variant->wide_bus)intf|=DP_INTF_CONFIG_DATABUS_WIDEN;
-	else intf&=~DP_INTF_CONFIG_DATABUS_WIDEN;
+	if (qcom_dp_pixels_per_clock(dp) == 2)
+		intf |= DP_INTF_CONFIG_DATABUS_WIDEN;
+	else
+		intf &= ~DP_INTF_CONFIG_DATABUS_WIDEN;
 	qcom_dp_region_write(&dp->p0,MMSS_DP_INTF_CONFIG,intf);
 }
 
@@ -296,9 +311,11 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 		.set_lanes=true,
 	};
 	int r;
+	r = qcom_dp_mainlink_disable(dp);
+	if (r)
+		return r;
 	dp->selected_rate_khz=rate_khz;
 	dp->selected_lanes=lanes;
-	qcom_dp_mainlink_disable(dp);
 	if (dp->phy_powered) {
 		r = phy_power_off_checked(dp->dp_phy);
 		if (r)
@@ -322,7 +339,12 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 	dp->trained=true;
 	return 0;
 fail:
-	qcom_dp_mainlink_disable(dp);
+	{
+		int cleanup = qcom_dp_mainlink_disable(dp);
+
+		if (cleanup)
+			return cleanup;
+	}
 	if (dp->phy_powered) {
 		int cleanup = phy_power_off_checked(dp->dp_phy);
 

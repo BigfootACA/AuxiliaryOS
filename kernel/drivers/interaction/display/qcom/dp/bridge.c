@@ -87,8 +87,13 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	uint64_t pixel_rate;
 	int r;
 	if(unlikely(!dp||!mode||!dp->trained||!dp->phy_powered))return EINVAL;
+	if (dp->tpg_active)
+		return EBUSY;
+	r = qcom_dp_tpg_check(dp, mode);
+	if (r)
+		return r;
 	pixel_rate=(uint64_t)mode->clock_khz*1000U;
-	if(dp->variant->wide_bus)pixel_rate/=2U;
+	pixel_rate /= qcom_dp_pixels_per_clock(dp);
 	if(dp->pixel_clock&&(r=clk_set_rate(dp->pixel_clock,pixel_rate))!=0)return r;
 	r = qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_STREAM0);
 	if (r)
@@ -108,6 +113,11 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 		if(qcom_dp_link_read(dp,REG_DP_MAINLINK_READY)&DP_MAINLINK_READY_VIDEO){
 			dp->streaming=true;
 			dp->sink.stream_enabled=true;
+			r = qcom_dp_tpg_start(dp, mode);
+			if (r) {
+				qcom_dp_bridge_disable(bridge);
+				return r;
+			}
 			return 0;
 		}
 		usleep(10);
@@ -122,7 +132,15 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 void qcom_dp_bridge_disable(display_bridge*bridge){
 	qcom_dp*dp=bridge?bridge->private:NULL;
 	int r;
-	if(!dp||!dp->streaming)return;
+	if (!dp)
+		return;
+	r = qcom_dp_tpg_stop(dp);
+	if (r) {
+		dev_warn(dp->dev, "DP checker cleanup failed: %s", strerror(r));
+		return;
+	}
+	if (!dp->streaming)
+		return;
 	r = qcom_dp_mst_release_payload(dp);
 	if (r)
 		dev_warn(dp->dev, "MST payload retirement failed: %s", strerror(r));
@@ -143,10 +161,19 @@ void qcom_dp_bridge_post_disable(display_bridge*bridge){
 	qcom_dp*dp=bridge?bridge->private:NULL;
 	int r;
 	if(!dp)return;
+	r = qcom_dp_tpg_stop(dp);
+	if (r) {
+		dev_warn(dp->dev, "DP checker cleanup failed: %s", strerror(r));
+		return;
+	}
 	r = qcom_dp_mst_release_payload(dp);
 	if (r)
 		dev_warn(dp->dev, "MST payload rollback failed: %s", strerror(r));
-	qcom_dp_mainlink_disable(dp);
+	r = qcom_dp_mainlink_disable(dp);
+	if (r) {
+		dev_warn(dp->dev, "DP link cleanup failed: %s", strerror(r));
+		return;
+	}
 	if (!dp->mst_only)
 		(void)qcom_dp_dpcd_write_byte(dp, DP_DPCD_SET_POWER, DP_SET_POWER_D3);
 	/* Keep AUX reachable until the retained MST branch ownership is released. */

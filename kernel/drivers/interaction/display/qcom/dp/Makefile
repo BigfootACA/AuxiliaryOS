@@ -2,6 +2,7 @@ target-kernel-drivers-interaction-display-qcom-dp += $(O)/kernel/drivers/interac
 target-kernel-drivers-interaction-display-qcom-dp += $(O)/kernel/drivers/interaction/display/qcom/dp/modes.c.o
 target-kernel-drivers-interaction-display-qcom-dp += $(O)/kernel/drivers/interaction/display/qcom/dp/link-training.c.o
 target-kernel-drivers-interaction-display-qcom-dp += $(O)/kernel/drivers/interaction/display/qcom/dp/video-stream.c.o
+target-kernel-drivers-interaction-display-qcom-dp += $(O)/kernel/drivers/interaction/display/qcom/dp/test-pattern.c.o
 target-kernel-drivers-interaction-display-qcom-dp += $(O)/kernel/drivers/interaction/display/qcom/dp/mst.c.o
 target-kernel-drivers-interaction-display-qcom-dp += $(O)/kernel/drivers/interaction/display/qcom/dp/events.c.o
 target-kernel-drivers-interaction-display-qcom-dp += $(O)/kernel/drivers/interaction/display/qcom/dp/bridge.c.o

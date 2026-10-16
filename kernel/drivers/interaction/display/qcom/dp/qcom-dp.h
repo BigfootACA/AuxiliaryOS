@@ -35,6 +35,7 @@
 #define DP_DEFAULT_MAX_RATE_KHZ               540000U
 #define DP_MAX_LINK_CANDIDATES                24U
 #define DP_STANDARD_RATE_COUNT                4U
+#define DP_TPG_REGISTER_COUNT                 19U
 #define DP_AHB_MIN_SIZE                       0x034U
 #define DP_AUX_MIN_SIZE                       0x0c0U
 #define DP_LINK_MIN_SIZE                      0x400U
@@ -157,10 +158,32 @@
 #define REG_DP_TU                             0x04cU
 #define REG_DP_COMPRESSION_MODE_CTRL          0x180U
 
+#define MMSS_DP_BIST_ENABLE                   0x000U
 #define MMSS_DP_TIMING_ENGINE_EN              0x010U
+#define DP_TIMING_ENGINE_ENABLE               BIT(0)
 #define DP_TIMING_ENGINE_MST                   BIT(8)
 #define MMSS_DP_INTF_CONFIG                   0x014U
 #define DP_INTF_CONFIG_DATABUS_WIDEN          BIT(4)
+#define MMSS_DP_INTF_HSYNC_CTL                0x018U
+#define MMSS_DP_INTF_VSYNC_PERIOD_F0          0x01cU
+#define MMSS_DP_INTF_VSYNC_PERIOD_F1          0x020U
+#define MMSS_DP_INTF_VSYNC_PULSE_WIDTH_F0     0x024U
+#define MMSS_DP_INTF_VSYNC_PULSE_WIDTH_F1     0x028U
+#define MMSS_DP_INTF_DISPLAY_V_START_F0       0x02cU
+#define MMSS_DP_INTF_DISPLAY_V_START_F1       0x030U
+#define MMSS_DP_INTF_DISPLAY_V_END_F0         0x034U
+#define MMSS_DP_INTF_DISPLAY_V_END_F1         0x038U
+#define MMSS_DP_INTF_ACTIVE_V_START_F0        0x03cU
+#define MMSS_DP_INTF_ACTIVE_V_START_F1        0x040U
+#define MMSS_DP_INTF_ACTIVE_V_END_F0          0x044U
+#define MMSS_DP_INTF_ACTIVE_V_END_F1          0x048U
+#define MMSS_DP_INTF_DISPLAY_HCTL             0x04cU
+#define MMSS_DP_INTF_ACTIVE_HCTL              0x050U
+#define MMSS_DP_INTF_POLARITY_CTL             0x058U
+#define MMSS_DP_TPG_MAIN_CONTROL              0x060U
+#define MMSS_DP_TPG_VIDEO_CONFIG              0x064U
+#define DP_TPG_CHECKERED_RECT_PATTERN         BIT(8)
+#define DP_TPG_VIDEO_RGB8                     (BIT(2) | BIT(0))
 #define MMSS_DP_DSC_DTO                       0x07cU
 #define MMSS_DP_DSC_DTO_COUNT                 0x084U
 #define MMSS_DP_ASYNC_FIFO_CONFIG              0x088U
@@ -279,6 +302,11 @@ typedef struct qcom_dp{
 	bool mst_port_powered;
 	bool mst_source_programmed;
 	bool mst_stream_configured;
+	bool test_pattern;
+	bool tpg_active;
+	uint8_t pixels_per_clock;
+	uint32_t tpg_timing_previous;
+	uint32_t tpg_previous[DP_TPG_REGISTER_COUNT];
 	uint32_t mst_fifo_previous;
 	uint32_t mst_timing_previous;
 	uint8_t mst_port;
@@ -314,7 +342,7 @@ extern bool qcom_dp_sink_rate_supported(const qcom_dp*dp,uint32_t rate);
 extern bool qcom_dp_mode_fits(uint32_t clock_khz,uint32_t rate_khz,unsigned lanes);
 extern int qcom_dp_mode_valid(qcom_dp*dp,const display_timing*mode);
 extern int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes);
-extern void qcom_dp_mainlink_disable(qcom_dp*dp);
+extern int qcom_dp_mainlink_disable(qcom_dp *dp);
 extern void qcom_dp_mainlink_enable(qcom_dp *dp);
 extern void qcom_dp_source_link_config(qcom_dp*dp);
 extern int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode);
@@ -327,8 +355,15 @@ extern int qcom_dp_get_clocks(qcom_dp*dp);
 /* Returns a clock phase or a negative error for an unsupported name. */
 extern int qcom_dp_clock_phase_for_name(const char *name);
 extern int qcom_dp_enable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase);
-extern void qcom_dp_disable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase);
-extern void qcom_dp_put_clocks(qcom_dp*dp);
+extern int qcom_dp_disable_clocks(qcom_dp *dp, enum qcom_dp_clock_phase phase);
+extern int qcom_dp_put_clocks(qcom_dp *dp);
+extern int qcom_dp_diagnostic_configure(qcom_dp *dp, unsigned int width,
+				      unsigned int pattern);
+extern int qcom_dp_diagnostic_probe(qcom_dp *dp);
+extern unsigned int qcom_dp_pixels_per_clock(const qcom_dp *dp);
+extern int qcom_dp_tpg_check(qcom_dp *dp, const display_timing *mode);
+extern int qcom_dp_tpg_start(qcom_dp *dp, const display_timing *mode);
+extern int qcom_dp_tpg_stop(qcom_dp *dp);
 extern void qcom_dp_hardware_init(qcom_dp*dp);
 extern int qcom_dp_mst_probe(qcom_dp *dp);
 extern int qcom_dp_mst_prepare(qcom_dp *dp, const display_timing *mode);

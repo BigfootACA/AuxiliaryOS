@@ -10,6 +10,9 @@ static int dp_release(qcom_dp*dp){
 	r = qcom_dp_events_stop(dp);
 	if (r)
 		return r;
+	r = qcom_dp_tpg_stop(dp);
+	if (r)
+		return r;
 	if(dp->output_initialized){
 		if((r=display_output_deinit(&dp->output))!=0)return r;
 		dp->output_initialized=false;
@@ -71,7 +74,9 @@ static int dp_release(qcom_dp*dp){
 		phy_put(dp->dp_phy);
 		dp->dp_phy=NULL;
 	}
-	qcom_dp_put_clocks(dp);
+	r = qcom_dp_put_clocks(dp);
+	if (r)
+		return r;
 	dp->link_probed=false;
 	return 0;
 }
@@ -88,6 +93,12 @@ static int qcom_dp_probe(device*dev){
 	if(unlikely(!dev->of.match||!dev->of.match->data))return ENODEV;
 	dp=dev->data;
 	dp->variant=dev->of.match->data;
+	dp->dev = dev;
+	r = qcom_dp_diagnostic_probe(dp);
+	if (r) {
+		dev_error(dev, "DP diagnostic configuration failed: %s", strerror(r));
+		return r;
+	}
 	dp->mst_only = fdt_getprop(of_node_get_fdt(&dev->of), dev->of.node,
 				  "qcom,mst-only", NULL) != NULL;
 	dp->mdss=qcom_mdss_from_child(dev);
@@ -156,7 +167,7 @@ static int qcom_dp_probe(device*dev){
 	dp->dpu_bound=true;
 	stage = "DPU bus width";
 	r = qcom_dpu_configure_output_bus(dp->dpu, dev, &dp->encoder,
-					  dp->variant->wide_bus ? 2 : 1);
+					  qcom_dp_pixels_per_clock(dp));
 	if (r)
 		goto fail;
 	dp->bridge=(display_bridge){

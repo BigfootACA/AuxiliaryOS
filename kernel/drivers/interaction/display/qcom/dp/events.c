@@ -122,7 +122,9 @@ static int dp_event_release_link(void *private)
 	qcom_dp *dp = private;
 	int error;
 
-	qcom_dp_mainlink_disable(dp);
+	error = qcom_dp_mainlink_disable(dp);
+	if (error)
+		return error;
 	if (dp->phy_powered) {
 		error = phy_power_off_checked(dp->dp_phy);
 		if (error)
