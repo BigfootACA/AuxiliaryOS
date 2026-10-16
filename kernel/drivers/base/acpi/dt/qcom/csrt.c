@@ -60,7 +60,7 @@ static void check_sids(const acpi_dt_context*context,const socd_smmu*smmu,const 
 			if(width<1||i+width>=count)break;
 			if(fdt32_to_cpu(cells[i])!=dt->phandle)continue;
 			uint32_t sid=fdt32_to_cpu(cells[i+1]);
-			if(!sid_mapped(smmu,sid))acpi_dt_warn(
+			if(!sid_mapped(smmu,sid))acpi_dt_info(
 				"%s uses SID 0x%x, which the SOC data of %s does not map",
 				fdt_get_name(context->fdt,node,NULL),sid,fdt_get_name(context->fdt,dt->node,NULL)
 			);
