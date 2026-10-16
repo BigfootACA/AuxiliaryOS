@@ -1,0 +1,121 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include<efi/efi_spec.h>
+#include"el2-context.h"
+
+#define CONTEXT_PAGE_SIZE UINT64_C(4096)
+#define CONTEXT_VECTOR_STRIDE 128U
+#define CONTEXT_VECTOR_SLOTS 16U
+#define CONTEXT_TPIDR1 UINT64_C(0x13572468)
+#define CONTEXT_TPIDR2 UINT64_C(0x24681357)
+#define CONTEXT_HCR_TGE (UINT64_C(1)<<27)
+
+el2_context_observation efi_el2_observation;
+
+void*memcpy(void*destination,const void*source,size_t size){
+	volatile uint8_t*out=destination;
+	const uint8_t*in=source;
+	for(size_t i=0;i<size;i++)out[i]=in[i];
+	return destination;
+}
+
+void*memset(void*destination,int value,size_t size){
+	volatile uint8_t*out=destination;
+	for(size_t i=0;i<size;i++)out[i]=(uint8_t)value;
+	return destination;
+}
+
+static void synchronize_vectors(uint64_t address){
+	uint64_t ctr;
+	__asm__ volatile("mrs %0,ctr_el0":"=r"(ctr));
+	size_t data_line=(size_t)4<<((ctr>>16)&15U),instruction_line=(size_t)4<<(ctr&15U);
+	for(uint64_t at=address;at<address+CONTEXT_PAGE_SIZE;at+=data_line)__asm__ volatile("dc cvau,%0"::"r"(at):"memory");
+	__asm__ volatile("dsb ish":::"memory");
+	for(uint64_t at=address;at<address+CONTEXT_PAGE_SIZE;at+=instruction_line)__asm__ volatile("ic ivau,%0"::"r"(at):"memory");
+	__asm__ volatile("dsb ish; isb":::"memory");
+}
+
+efi_status efi_entry(efi_handle image,efi_system_table*system){
+	if(!image||!system||!system->boot_services||!system->con_stdout)return EFI_INVALID_PARAMETER;
+	uint64_t level;
+	__asm__ volatile("mrs %0,CurrentEL":"=r"(level));
+	if(level!=EL2_CONTEXT_LEVEL_EL2)return EFI_UNSUPPORTED;
+	efi_boot_services*boot=system->boot_services;
+	efi_address vectors={0},stack={0},tables={0};
+	efi_status status=boot->alloc_pages(allocate_any_pages,efi_loader_code,1,&vectors);
+	if(status!=EFI_SUCCESS)return status;
+	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,2,&stack);
+	if(status!=EFI_SUCCESS)goto release;
+	status=boot->alloc_pages(allocate_any_pages,efi_loader_data,1,&tables);
+	if(status!=EFI_SUCCESS)goto release;
+	uint64_t root1,root2,control1,control2,tcr1,mair1,old_stack,old_vbar,old_tpidr1,old_tpidr2,old_spsr,old_elr;
+	__asm__ volatile("mrs %0,ttbr0_el1; mrs %1,ttbr0_el2; mrs %2,sctlr_el1; mrs %3,sctlr_el2"
+		:"=r"(root1),"=r"(root2),"=r"(control1),"=r"(control2));
+	__asm__ volatile("mrs %0,tcr_el1; mrs %1,mair_el1; mrs %2,sp_el1; mrs %3,vbar_el2"
+		:"=r"(tcr1),"=r"(mair1),"=r"(old_stack),"=r"(old_vbar));
+	__asm__ volatile("mrs %0,tpidr_el1; mrs %1,tpidr_el2; mrs %2,spsr_el2; mrs %3,elr_el2"
+		:"=r"(old_tpidr1),"=r"(old_tpidr2),"=r"(old_spsr),"=r"(old_elr));
+	if(!root1||!root2||root1==root2){
+		status=EFI_DEVICE_ERROR;
+		goto release;
+	}
+	memcpy(tables.ptr,(void*)(uintptr_t)root1,CONTEXT_PAGE_SIZE);
+	size_t template_size=efi_el2_vector_template_end-efi_el2_vector_template;
+	for(unsigned slot=0;slot<CONTEXT_VECTOR_SLOTS;slot++){
+		uint8_t*entry=(uint8_t*)vectors.ptr+slot*CONTEXT_VECTOR_STRIDE;
+		memcpy(entry,efi_el2_vector_template,template_size);
+		*(uint64_t*)(entry+EL2_CONTEXT_VECTOR_HANDLER_OFFSET)=(uintptr_t)efi_el2_context_handler;
+	}
+	synchronize_vectors(vectors.uintn);
+	uint64_t disabled=control1&~UINT64_C(1),lower_stack=stack.uintn+2*CONTEXT_PAGE_SIZE;
+	__asm__ volatile("msr sctlr_el1,%0; msr ttbr0_el1,xzr; isb"::"r"(disabled):"memory");
+	uint64_t unchanged_root,unchanged_control;
+	__asm__ volatile("mrs %0,ttbr0_el2; mrs %1,sctlr_el2":"=r"(unchanged_root),"=r"(unchanged_control));
+	bool independent=unchanged_root==root2&&unchanged_control==control2;
+	__asm__ volatile(
+		"msr ttbr0_el1,%0; msr tcr_el1,%1; msr mair_el1,%2; tlbi vmalle1; dsb sy; isb; msr sctlr_el1,%3; isb;"
+		"msr sp_el1,%4; msr vbar_el2,%5; msr tpidr_el1,%6; msr tpidr_el2,%7"
+		::"r"(tables.uintn),"r"(tcr1),"r"(mair1),"r"(control1),"r"(lower_stack),"r"(vectors.uintn),
+		"r"(CONTEXT_TPIDR1),"r"(CONTEXT_TPIDR2):"memory"
+	);
+	/* A broken EL1 root must be bypassed by AT while HCR.TGE is set,
+	 * without changing the stored SCTLR.M or the active EL2 root. */
+	uint64_t*lower_root=tables.ptr;
+	uint64_t entry=lower_root[0],old_hcr,observed_hcr,par_bypass,par_walk,stored_control;
+	lower_root[0]=0;
+	__asm__ volatile("dsb sy; tlbi vmalle1; dsb sy; isb; mrs %0,hcr_el2":"=r"(old_hcr)::"memory");
+	uint64_t routing=old_hcr|CONTEXT_HCR_TGE;
+	__asm__ volatile(
+		"msr hcr_el2,%3; isb; mrs %0,hcr_el2; at s1e1r,%4; isb; mrs %1,par_el1; mrs %2,sctlr_el1"
+		:"=&r"(observed_hcr),"=&r"(par_bypass),"=&r"(stored_control):"r"(routing),"r"(vectors.uintn):"memory"
+	);
+	__asm__ volatile(
+		"msr hcr_el2,%1; isb; at s1e1r,%2; isb; mrs %0,par_el1"
+		:"=r"(par_walk):"r"(old_hcr),"r"(vectors.uintn):"memory"
+	);
+	lower_root[0]=entry;
+	__asm__ volatile("dsb sy; tlbi vmalle1; dsb sy; isb":::"memory");
+	bool tge=observed_hcr==routing&&stored_control==control1&&!(par_bypass&1)&&(par_walk&1)&&
+		(par_bypass&UINT64_C(0x0000fffffffff000))==vectors.uintn;
+	efi_el2_context_enter();
+	uint64_t observed1,observed2;
+	__asm__ volatile("mrs %0,CurrentEL; mrs %1,tpidr_el1; mrs %2,tpidr_el2":"=r"(level),"=r"(observed1),"=r"(observed2));
+	bool restored=level==EL2_CONTEXT_LEVEL_EL2&&observed1==CONTEXT_TPIDR1&&observed2==CONTEXT_TPIDR2;
+	__asm__ volatile(
+		"msr sctlr_el1,%0; msr ttbr0_el1,%1; msr tcr_el1,%2; msr mair_el1,%3; tlbi vmalle1; dsb sy; isb;"
+		"msr sctlr_el1,%4; msr sp_el1,%5; msr vbar_el2,%6; isb"
+		::"r"(disabled),"r"(root1),"r"(tcr1),"r"(mair1),"r"(control1),"r"(old_stack),"r"(old_vbar):"memory"
+	);
+	__asm__ volatile(
+		"msr tpidr_el1,%0; msr tpidr_el2,%1; msr spsr_el2,%2; msr elr_el2,%3"
+		::"r"(old_tpidr1),"r"(old_tpidr2),"r"(old_spsr),"r"(old_elr):"memory"
+	);
+	if(!independent||!restored||!tge||efi_el2_observation.failed||efi_el2_observation.count!=EL2_CONTEXT_CALLS||
+		efi_el2_observation.level!=EL2_CONTEXT_LEVEL_EL1||efi_el2_observation.tpidr!=CONTEXT_TPIDR1)status=EFI_DEVICE_ERROR;
+	else status=system->con_stdout->output_string(system->con_stdout,L"EFI_EL2_BANKS_PASS: EL2/EL1 translation, stacks and repeated HVC returns\r\n");
+release:
+	if(tables.uintn)(void)boot->free_pages(tables,1);
+	if(stack.uintn)(void)boot->free_pages(stack,2);
+	if(vectors.uintn)(void)boot->free_pages(vectors,1);
+	return status;
+}

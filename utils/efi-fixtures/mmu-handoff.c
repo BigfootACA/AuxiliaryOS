@@ -14,10 +14,12 @@
 #define HANDOFF_TCR_TBI0 (UINT64_C(1)<<37)
 #define HANDOFF_HCR_E2H (UINT64_C(1)<<34)
 #define HANDOFF_HCR_VM UINT64_C(1)
+#define HANDOFF_HCR_TGE (UINT64_C(1)<<27)
 #define HANDOFF_TTBR_TEST_ASID (UINT64_C(1)<<48)
 #define HANDOFF_EL2_RES1 UINT64_C(0x30c50830)
 #define HANDOFF_EL2_TCR_RES1 ((UINT64_C(1)<<31)|(UINT64_C(1)<<23))
 #define HANDOFF_EL2_SCTLR_SHARED (UINT64_C(0x100f)|(UINT64_C(1)<<19))
+#define HANDOFF_EL1_RES1 UINT64_C(0x30d00800)
 
 typedef enum handoff_privilege{
 	HANDOFF_EL1=4,
@@ -52,6 +54,8 @@ typedef struct handoff_regime{
 	uint64_t mair;
 }handoff_regime;
 
+static bool firmware_el2;
+
 static uint64_t current_level(void){
 	uint64_t value;
 	__asm__ volatile("mrs %0,CurrentEL":"=r"(value));
@@ -73,7 +77,45 @@ static uint64_t sctlr_el2(uint64_t source){
 	return HANDOFF_EL2_RES1|(source&HANDOFF_EL2_SCTLR_SHARED);
 }
 
+static void read_pending(handoff_regime*regime){
+	if(firmware_el2&&current_level()==HANDOFF_EL2){
+		uint64_t tcr,control;
+		__asm__ volatile("mrs %0,ttbr0_el2; mrs %1,sctlr_el2; mrs %2,tcr_el2; mrs %3,mair_el2"
+			:"=r"(regime->lower),"=r"(control),"=r"(tcr),"=r"(regime->mair));
+		regime->upper=0;
+		regime->control=HANDOFF_EL1_RES1|HANDOFF_SCTLR_NO_AA32_EL0_RES1|(control&HANDOFF_EL2_SCTLR_SHARED);
+		regime->tcr=(tcr&UINT64_C(0xff3f))|(((tcr>>16)&7)<<32)|(((tcr>>20)&1)<<37)|
+			(UINT64_C(16)<<16)|(UINT64_C(1)<<23)|(UINT64_C(2)<<30);
+	}else{
+		__asm__ volatile(
+			"mrs %0,ttbr0_el1; mrs %1,ttbr1_el1; mrs %2,sctlr_el1; mrs %3,tcr_el1; mrs %4,mair_el1"
+			:"=r"(regime->lower),"=r"(regime->upper),"=r"(regime->control),"=r"(regime->tcr),"=r"(regime->mair)
+		);
+	}
+}
+
+static void write_pending(const handoff_regime*regime){
+	if(firmware_el2&&current_level()==HANDOFF_EL2){
+		uint64_t tcr=tcr_el2(regime->tcr),control=sctlr_el2(regime->control);
+		__asm__ volatile(
+			"msr ttbr0_el2,%0; msr ttbr0_el2,%0; msr tcr_el2,%1; msr mair_el2,%2;"
+			"tlbi alle2; dsb sy; isb; msr sctlr_el2,%3; isb"
+			::"r"(regime->lower),"r"(tcr),"r"(regime->mair),"r"(control):"memory"
+		);
+	}else{
+		__asm__ volatile(
+			"msr ttbr0_el1,%0; msr ttbr0_el1,%0; msr ttbr1_el1,%1; msr tcr_el1,%2; msr mair_el1,%3;"
+			"tlbi vmalle1; dsb sy; isb; msr sctlr_el1,%4; isb"
+			::"r"(regime->lower),"r"(regime->upper),"r"(regime->tcr),"r"(regime->mair),"r"(regime->control):"memory"
+		);
+	}
+}
+
 static void switch_regime(const handoff_regime*regime){
+	if(firmware_el2&&current_level()==HANDOFF_EL2){
+		write_pending(regime);
+		return;
+	}
 	__asm__ volatile(
 		"dsb sy; msr ttbr0_el1,%0; msr ttbr1_el1,%1; msr tcr_el1,%2; msr mair_el1,%3;"
 		"tlbi vmalle1; dsb sy; isb; msr sctlr_el1,%4; isb"
@@ -182,26 +224,36 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!image||!system||!system->boot_services||!system->runtime_services||!system->con_stdout)return EFI_INVALID_PARAMETER;
 	uint64_t root,control,tcr,mair,level;
 	__asm__ volatile("mrs %0, CurrentEL":"=r"(level));
-	__asm__ volatile("mrs %0, ttbr0_el1":"=r"(root));
-	__asm__ volatile("mrs %0, sctlr_el1":"=r"(control));
-	__asm__ volatile("mrs %0, tcr_el1":"=r"(tcr));
-	__asm__ volatile("mrs %0, mair_el1":"=r"(mair));
+	firmware_el2=level==HANDOFF_EL2;
+	handoff_regime initial;
+	read_pending(&initial);
+	root=initial.lower,control=initial.control,tcr=initial.tcr,mair=initial.mair;
 #if defined(EFI_HANDOFF_SWITCH_REGIMES)
-	uint64_t firmware_upper;
-	__asm__ volatile("mrs %0,ttbr1_el1":"=r"(firmware_upper));
 	const handoff_regime firmware={
 		.lower=root,
-		.upper=firmware_upper,
+		.upper=initial.upper,
 		.control=control,
 		.tcr=tcr,
 		.mair=mair,
 	};
 #endif
-	if(level!=4||!root||!(control&1))return EFI_DEVICE_ERROR;
+	if((level!=HANDOFF_EL1&&level!=HANDOFF_EL2)||!root||!(control&1))return EFI_DEVICE_ERROR;
 	if((control&HANDOFF_SCTLR_NO_AA32_EL0_RES1)!=HANDOFF_SCTLR_NO_AA32_EL0_RES1)return EFI_DEVICE_ERROR;
 	uint64_t cleared=control&~HANDOFF_SCTLR_NO_AA32_EL0_RES1,readback;
-	__asm__ volatile("msr sctlr_el1,%1; isb; mrs %0,sctlr_el1":"=r"(readback):"r"(cleared):"memory");
-	if(readback!=control)return EFI_DEVICE_ERROR;
+	if(!firmware_el2){
+		__asm__ volatile("msr sctlr_el1,%1; isb; mrs %0,sctlr_el1":"=r"(readback):"r"(cleared):"memory");
+		if(readback!=control)return EFI_DEVICE_ERROR;
+	}else{
+		uint64_t before;
+		__asm__ volatile("mrs %0,sctlr_el2":"=r"(before));
+		cleared=before&~HANDOFF_EL2_RES1;
+		__asm__ volatile("msr sctlr_el2,%1; isb; mrs %0,sctlr_el2":"=r"(readback):"r"(cleared):"memory");
+		if(readback!=before)return EFI_DEVICE_ERROR;
+		uint64_t routing;
+		__asm__ volatile("mrs %0,hcr_el2":"=r"(routing));
+		routing|=HANDOFF_HCR_TGE;
+		__asm__ volatile("msr hcr_el2,%0; isb"::"r"(routing):"memory");
+	}
 	efi_boot_services*boot=system->boot_services;
 #if defined(EFI_HANDOFF_FRAMEBUFFER)
 	static const efi_guid graphics_guid=EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
@@ -238,17 +290,12 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 #endif
 	/* Repeat writes deliberately: one warning belongs to the whole Runtime.
 	 * Readback and AT are simulated now; real CSR installation waits for EBS. */
-	__asm__ volatile(
-		"msr ttbr0_el1, %0; msr ttbr0_el1, %0; msr ttbr1_el1, xzr; msr tcr_el1, %1; msr mair_el1, %2;"
-		"tlbi vmalle1; dsb sy; isb; msr sctlr_el1, %3; isb"
-		::"r"(root),"r"(tcr),"r"(mair),"r"(control):"memory"
-	);
+	const handoff_regime configured={.lower=root,.upper=0,.control=control,.tcr=tcr,.mair=mair};
+	write_pending(&configured);
 	uint64_t actual_root,actual_upper,actual_control,actual_tcr,actual_mair;
-	__asm__ volatile("mrs %0, ttbr0_el1":"=r"(actual_root));
-	__asm__ volatile("mrs %0, ttbr1_el1":"=r"(actual_upper));
-	__asm__ volatile("mrs %0, sctlr_el1":"=r"(actual_control));
-	__asm__ volatile("mrs %0, tcr_el1":"=r"(actual_tcr));
-	__asm__ volatile("mrs %0, mair_el1":"=r"(actual_mair));
+	handoff_regime observed;
+	read_pending(&observed);
+	actual_root=observed.lower,actual_upper=observed.upper,actual_control=observed.control,actual_tcr=observed.tcr,actual_mair=observed.mair;
 	if(actual_root!=root||actual_upper||actual_control!=control||actual_tcr!=tcr||actual_mair!=mair)return EFI_DEVICE_ERROR;
 #if defined(EFI_HANDOFF_SWITCH_REGIMES)
 	const handoff_regime loader={
@@ -287,11 +334,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 #if defined(EFI_HANDOFF_SWITCH_REGIMES)
 		bool applied=true;
 		if(status==EFI_SUCCESS){
-			__asm__ volatile("mrs %0,ttbr0_el1":"=r"(actual_root));
-			__asm__ volatile("mrs %0,ttbr1_el1":"=r"(actual_upper));
-			__asm__ volatile("mrs %0,sctlr_el1":"=r"(actual_control));
-			__asm__ volatile("mrs %0,tcr_el1":"=r"(actual_tcr));
-			__asm__ volatile("mrs %0,mair_el1":"=r"(actual_mair));
+			read_pending(&observed);
+			actual_root=observed.lower,actual_upper=observed.upper,actual_control=observed.control,actual_tcr=observed.tcr,actual_mair=observed.mair;
 			applied=actual_root==firmware.lower&&actual_upper==firmware.upper&&actual_control==firmware.control&&
 				actual_tcr==firmware.tcr&&actual_mair==firmware.mair;
 		}
@@ -344,11 +388,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		uart("FAIL: EFI MMU handoff did not enter physical EL1 or EL2\r\n");
 		return EFI_DEVICE_ERROR;
 	}
-	__asm__ volatile("mrs %0, ttbr0_el1":"=r"(actual_root));
-	__asm__ volatile("mrs %0, ttbr1_el1":"=r"(actual_upper));
-	__asm__ volatile("mrs %0, sctlr_el1":"=r"(actual_control));
-	__asm__ volatile("mrs %0, tcr_el1":"=r"(actual_tcr));
-	__asm__ volatile("mrs %0, mair_el1":"=r"(actual_mair));
+	read_pending(&observed);
+	actual_root=observed.lower,actual_upper=observed.upper,actual_control=observed.control,actual_tcr=observed.tcr,actual_mair=observed.mair;
 	if(actual_root!=root||actual_upper||actual_control!=control||actual_tcr!=tcr||actual_mair!=mair){
 		uart("FAIL: EBS did not apply the exact pending MMU configuration\r\n");
 		return EFI_DEVICE_ERROR;
@@ -359,6 +400,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		__asm__ volatile("mrs %0,ttbr0_el2; mrs %1,sctlr_el2":"=r"(physical_root),"=r"(physical_control));
 		__asm__ volatile("mrs %0,tcr_el2; mrs %1,mair_el2":"=r"(physical_tcr),"=r"(physical_mair));
 		bool vhe=!!(hcr&HANDOFF_HCR_E2H);
+		if(firmware_el2&&!(hcr&HANDOFF_HCR_TGE)){
+			uart("FAIL: physical EL2 did not retain pending HCR.TGE\r\n");
+			return EFI_DEVICE_ERROR;
+		}
 		uint64_t wanted_root=root,wanted_control=control,wanted_tcr=tcr;
 		if(!vhe){
 			wanted_root&=HANDOFF_TABLE_ADDRESS;
@@ -411,6 +456,12 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(level==HANDOFF_EL2)uart("EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL2 saved TTBR0 and retained RS\r\n");
 	else uart("EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL1 saved TTBR0 and retained RS\r\n");
 	if(level==HANDOFF_EL2){
+		if(firmware_el2){
+			uint64_t routing;
+			__asm__ volatile("mrs %0,hcr_el2":"=r"(routing));
+			routing&=~HANDOFF_HCR_TGE;
+			__asm__ volatile("msr hcr_el2,%0; isb"::"r"(routing):"memory");
+		}
 		if(!enter_el1(&final)){
 			uart("FAIL: EL2 loader writes did not reach the EL1 register bank\r\n");
 			return EFI_DEVICE_ERROR;

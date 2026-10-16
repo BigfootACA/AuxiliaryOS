@@ -23,8 +23,11 @@ def run():
     parser.add_argument("--execution", choices=("el0", "el1"), default="el0")
     parser.add_argument("--target-level", type=int, choices=(1, 2), default=1)
     parser.add_argument("--gdb-socket")
+    parser.add_argument("--el2-context", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.el2_context and (args.execution != "el0" or args.target_level != 2):
+        parser.error("--el2-context requires software execution and physical EL2 handoff")
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     selector = selectors.DefaultSelector()
@@ -33,6 +36,8 @@ def run():
     phase = "login"
     deadline = time.monotonic() + 90
     observer = None
+    runtime_id = None
+    handoff_start = 0
 
     def send(text):
         process.stdin.write(text.encode())
@@ -64,10 +69,26 @@ def run():
                     pattern = rb"(?:^|\n)(\d+) generation=\d+ execution=" + args.execution.encode() + rb" state=live pages=4096 "
                     match = re.search(pattern, output)
                     if match:
+                        runtime_id = match[1].decode()
+                        if args.el2_context:
+                            send(f"efi run --runtime {runtime_id} /efi/El2Context.efi\n")
+                            phase = "context"
+                        else:
+                            fixture = "MmuHandoff.efi" if args.mmu == "on" else "MmuHandoffOff.efi"
+                            handoff_start = len(output)
+                            send(f"efi run --runtime {runtime_id} /efi/{fixture} {args.cpus}\n")
+                            phase = "handoff"
+                if phase == "context":
+                    pattern = rb"Runtime " + runtime_id.encode() + rb" generation \d+: EFI_STATUS=(0x[0-9a-fA-F]+)"
+                    returned = re.search(pattern, output)
+                    if returned:
+                        if int(returned[1], 16) or b"EFI_EL2_BANKS_PASS:" not in output:
+                            raise RuntimeError("logical EL2 context probe did not complete successfully")
                         fixture = "MmuHandoff.efi" if args.mmu == "on" else "MmuHandoffOff.efi"
-                        send(f"efi run --runtime {match[1].decode()} /efi/{fixture} {args.cpus}\n")
+                        handoff_start = len(output)
+                        send(f"efi run --runtime {runtime_id} /efi/{fixture} {args.cpus}\n")
                         phase = "handoff"
-                if phase == "handoff" and re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=", output):
+                if phase == "handoff" and re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=", output[handoff_start:]):
                     if args.diagnostics:
                         capture_handoff(args.diagnostics, args.kernel_elf)
                     raise RuntimeError("EFI MMU application returned before physical continuation")
@@ -80,6 +101,8 @@ def run():
             raise RuntimeError("missing actual MMU-on firmware continuation marker")
         if b"EFI_ARM64_PENDING_MMU_PASS: pre-EBS register readback" not in output:
             raise RuntimeError("missing simulated pending register verification")
+        if args.el2_context and b"EFI_EL2_BANKS_PASS:" not in output:
+            raise RuntimeError("missing repeated EL2/EL1 context switching proof")
         marker = f"EFI_ARM64_PENDING_MMU_{args.mmu.upper()}_PASS: real EL{args.target_level} registers match pending state".encode()
         if marker not in output:
             raise RuntimeError(f"missing real EL{args.target_level} pending-MMU restoration verification")
