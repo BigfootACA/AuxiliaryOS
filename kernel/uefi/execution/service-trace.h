@@ -36,6 +36,7 @@ typedef enum efi_service_trace_handoff_stage{
 	EFI_HANDOFF_TRACE_ARM_RUNTIME,
 	EFI_HANDOFF_TRACE_QUIESCE,
 	EFI_HANDOFF_TRACE_COMMIT,
+	EFI_HANDOFF_TRACE_VALIDATE_CALL,
 }efi_service_trace_handoff_stage;
 
 typedef struct efi_service_trace_record{
