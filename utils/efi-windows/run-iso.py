@@ -45,7 +45,7 @@ def run():
     parser.add_argument('--target-level', type=int, choices=(1, 2), required=True)
     parser.add_argument('--timeout', type=int, default=7200)
     parser.add_argument('--command-timeout', type=int, default=1800)
-    parser.add_argument('--boot-key-delay', type=float, default=5)
+    parser.add_argument('--boot-key-delay', type=float, default=5, help='Minimum continuous running seconds before observing the optical prompt')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.timeout <= 0 or args.command_timeout <= 0 or args.boot_key_delay <= 0:
@@ -58,7 +58,7 @@ def run():
     environment = dict(os.environ, EFI_WINDOWS_DIRECTORY=str(directory), EFI_WINDOWS_LEVEL=str(args.target_level))
     children = []
     streams = []
-    guest = console = debugger = commands = None
+    guest = console = debugger = commands = prompt = None
 
     def start(arguments, filename, **options):
         stream = (directory / filename).open('xb')
@@ -91,7 +91,7 @@ def run():
             time.sleep(.02)
         console = start(
             [sys.executable, str(source / 'catalog-console.py'), str(directory), '--stop-desktop',
-             '--execution', args.execution, '--observe-seconds', str(args.timeout), '--boot-key-delay', str(args.boot_key_delay)],
+             '--execution', args.execution, '--observe-seconds', str(args.timeout), '--no-boot-key'],
             'controller.log',
         )
         debugger = start(
@@ -99,6 +99,11 @@ def run():
              '-ex', 'set confirm off', '-ex', f'target remote {directory / "gdb.sock"}',
              '-ex', f'source {source / "handoff-gdb.py"}', '-ex', 'detach'],
             'handoff-gdb.log', env=environment,
+        )
+        prompt = start(
+            [sys.executable, str(source / 'boot-prompt.py'), str(directory), '--timeout', str(args.timeout),
+             '--initial-delay', str(args.boot_key_delay)],
+            'boot-prompt.log', env=dict(os.environ, OMP_THREAD_LIMIT='1'),
         )
         while True:
             if (directory / 'handoff.json').exists():
@@ -109,9 +114,12 @@ def run():
                 break
             if guest.poll() is not None or debugger.poll() is not None or console.poll() is not None:
                 raise RuntimeError('Windows EFI boot ended before verified physical EBS; see captured diagnostics')
+            if prompt.poll() not in (None, 0):
+                raise RuntimeError('original optical prompt control failed; see boot-prompt.log')
             if time.monotonic() >= deadline:
                 raise RuntimeError('the EFI observation interval ended before physical EBS')
             time.sleep(.1)
+        stop(prompt)
         stop(console)
         print(f'OBSERVING: actual EFI {args.execution} returned physical EL{args.target_level}; native command oracle starting', flush=True)
         commands = start(
@@ -131,6 +139,7 @@ def run():
         print(f'PASS: Windows {args.version}, actual {args.execution}->EL{args.target_level}, four native CPUs, USB and original ISO', flush=True)
     finally:
         stop(commands)
+        stop(prompt)
         stop(console)
         stop(debugger, interrupt=True)
         try:
@@ -141,7 +150,7 @@ def run():
             stop(child)
         for stream in streams:
             stream.close()
-        print('CLEANED: owned QEMU, GDB, UART and command processes', flush=True)
+        print('CLEANED: owned QEMU, GDB, UART, prompt and command processes', flush=True)
 
 
 if __name__ == '__main__':
