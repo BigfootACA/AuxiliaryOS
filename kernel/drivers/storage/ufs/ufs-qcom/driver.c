@@ -129,6 +129,19 @@ int qcom_ufs_start(qcom_ufs*q){
 	return 0;
 }
 
+/* Like ufshcd_hba_stop; in-flight work cannot finish with tasks frozen. */
+static int qcom_ufs_handoff_stop(device*dev){
+	qcom_ufs*q=dev->data;
+	if(unlikely(!q))return EINVAL;
+	if(!q->mmio_active)return 0;
+	if(q->mcq_inflight)return EBUSY;
+	if(!(qcom_ufs_read(q,UFS_REG_CAPABILITIES)&UFS_CAP_LEGACY_REMOVED)&&
+	   qcom_ufs_read(q,UFS_REG_UTRL_DOORBELL))return EBUSY;
+	if(qcom_ufs_read(q,UFS_REG_UTMRL_DOORBELL))return EBUSY;
+	/* Clears run-stop and HCE, polling HCE for up to 100 ms. */
+	return qcom_ufs_quiesce(q);
+}
+
 static int qcom_ufs_probe(device*dev){
 	qcom_ufs*q;
 	int probe_error;
@@ -168,6 +181,7 @@ static int qcom_ufs_probe(device*dev){
 		}
 	}
 	if((r=qcom_ufs_start(q))!=0)goto fail;
+	if((r=device_dma_handoff_register(&q->handoff,dev,qcom_ufs_handoff_stop))!=0)goto fail;
 	return 0;
 fail:
 	probe_error=r;
@@ -181,7 +195,9 @@ fail:
 
 static int qcom_ufs_remove(device*dev){
 	qcom_ufs*q=dev?dev->data:NULL;
+	int r;
 	if(unlikely(!q))return EINVAL;
+	if(q->handoff.dev&&(r=device_dma_handoff_unregister(&q->handoff))!=0)return r;
 	return qcom_ufs_release(q);
 }
 

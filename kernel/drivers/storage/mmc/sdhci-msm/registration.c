@@ -95,6 +95,34 @@ static int qcom_read_max_frequency(device *dev, uint32_t *frequency)
 	return 0;
 }
 
+static int qcom_remove(device *dev);
+
+/* Stops ADMA with the CMD and DATA line resets; a pending request is unsafe. */
+static int qcom_handoff_stop(device *dev)
+{
+	qcom_sdhci *sdhci=dev->data;
+	const uint8_t mask=SDHCI_RESET_CMD|SDHCI_RESET_DATA;
+	uint64_t deadline;
+	uintn_t flags;
+	if(!sdhci||!sdhci->base)return EINVAL;
+	flags=spinlock_lock_irqsave(&sdhci->lock);
+	if(sdhci->request){
+		spinlock_unlock_irqrestore(&sdhci->lock,flags);
+		return EBUSY;
+	}
+	qcom_write32(sdhci,SDHCI_SIGNAL_ENABLE,0);
+	qcom_write32(sdhci,SDHCI_INT_ENABLE,0);
+	spinlock_unlock_irqrestore(&sdhci->lock,flags);
+	qcom_write8(sdhci,SDHCI_SOFTWARE_RESET,mask);
+	deadline=timer_read_milliseconds()+QCOM_SDCC_HANDOFF_TIMEOUT_MS;
+	while(qcom_read8(sdhci,SDHCI_SOFTWARE_RESET)&mask){
+		if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+		cpu_relax();
+	}
+	qcom_write32(sdhci,SDHCI_INT_STATUS,UINT32_MAX);
+	return 0;
+}
+
 static int qcom_probe(device *dev)
 {
 	qcom_sdhci *sdhci;
@@ -215,6 +243,14 @@ static int qcom_probe(device *dev)
 	if((r=mmc_add_host(&sdhci->host)))goto fail;
 	irq_enable(sdhci->pwr_irq);
 	irq_enable(sdhci->hc_irq);
+	if((r=device_dma_handoff_register(&sdhci->handoff,dev,qcom_handoff_stop))){
+		int cleanup=qcom_remove(dev);
+		if(cleanup){
+			dev->remove_pending=true;
+			return cleanup;
+		}
+		return r;
+	}
 	dev_info(
 		dev,
 		"Qualcomm SDCC v%u.%02x at 0x%" FMT_H64 " (SDHCI %x, %s, %u-bit bus)",
@@ -236,6 +272,7 @@ static int qcom_remove(device *dev)
 	qcom_sdhci *sdhci;
 	int r;
 	if(!dev||!(sdhci=dev->data))return EINVAL;
+	if(sdhci->handoff.dev&&(r=device_dma_handoff_unregister(&sdhci->handoff)))return r;
 	if((r=mmc_remove_host(&sdhci->host)))return r;
 	qcom_write32(sdhci,SDHCI_SIGNAL_ENABLE,0);
 	qcom_write32(sdhci,SDHCI_INT_ENABLE,0);

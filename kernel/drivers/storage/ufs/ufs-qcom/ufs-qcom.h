@@ -26,6 +26,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/dma.h>
+#include<kernel/soc/dma-handoff.h>
 #include<kernel/connections/gpio.h>
 #include<kernel/connections/pinctrl.h>
 #include<kernel/soc/interconnect.h>
@@ -50,6 +51,7 @@
 #define UFS_REG_UTRL_RUN_STOP            0x60U
 #define UFS_REG_UTMRL_BASE_L             0x70U
 #define UFS_REG_UTMRL_BASE_H             0x74U
+#define UFS_REG_UTMRL_DOORBELL           0x78U
 #define UFS_REG_UTMRL_RUN_STOP           0x80U
 #define UFS_REG_UIC_COMMAND              0x90U
 #define UFS_REG_UIC_ARG1                 0x94U
@@ -337,6 +339,7 @@ typedef struct qcom_ufs{
 	scsi_host*host;
 	qcom_ice*ice;
 	blk_crypto_profile crypto_profile;
+	device_dma_handoff handoff;
 	uint32_t capabilities;
 	uint32_t hci_version;
 	uint32_t hw_version;

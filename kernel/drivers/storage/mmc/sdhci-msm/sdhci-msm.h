@@ -27,6 +27,7 @@
 #include <kernel/core/driver.h>
 #include <kernel/storage/mmc.h>
 #include <kernel/soc/dma.h>
+#include <kernel/soc/dma-handoff.h>
 #include <kernel/connections/gpio.h>
 #include <kernel/connections/pinctrl.h>
 #include <kernel/power/regulator.h>
@@ -144,6 +145,7 @@
 #define QCOM_SDCC_DEFAULT_MAX_CLOCK 200000000U
 #define QCOM_SDCC_TIMEOUT 1000000U
 #define QCOM_SDCC_POWER_TIMEOUT_MS 5000U
+#define QCOM_SDCC_HANDOFF_TIMEOUT_MS 100U
 #define QCOM_SDCC_ADMA_DESCS 256U
 #define QCOM_SDCC_ADMA_MAX 65536U
 #define QCOM_SDCC_ADMA_BOUNDARY (128U*1024U*1024U)
@@ -250,6 +252,7 @@ struct qcom_sdhci{
 	bool uses_tassadar_dll;
 	spinlock lock;
 	spinlock pwr_lock;
+	device_dma_handoff handoff;
 	mmc_host host;
 };
 
