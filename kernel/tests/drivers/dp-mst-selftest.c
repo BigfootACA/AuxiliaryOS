@@ -1117,3 +1117,89 @@ static int link_plan_selftest(void)
 
 REGISTER_DRIVER_SELFTEST(dp_link_plan, "dp-link-plan", "DisplayPort link training order",
 			 link_plan_selftest, SELFTEST_DEFAULT);
+
+static int pixel_gating_selftest(void)
+{
+	struct pixel_fixture {
+		qcom_dp dp;
+		uint32_t link[0x600 / 4], saved_link[0x600 / 4];
+		uint32_t p0[DP_P0_MIN_SIZE / 4], saved_p0[DP_P0_MIN_SIZE / 4];
+	} *f = zalloc(sizeof(*f));
+	const qcom_dp_variant variant = { .wide_bus = true };
+	const display_timing mode = {
+		.clock_khz = 148500,
+		.hdisplay = 1920, .hsync_start = 2008, .hsync_end = 2052, .htotal = 2200,
+		.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125,
+	};
+	const uint32_t phases = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK) |
+				BIT(QCOM_DP_CLOCK_STREAM0);
+	qcom_dp *dp;
+
+	passed = failed = 0;
+	check(f != NULL, "allocate isolated link and pixel clock domains");
+	if (!f)
+		return ENOMEM;
+	dp = &f->dp;
+	dp->variant = &variant;
+	dp->selected_rate_khz = 540000;
+	dp->selected_lanes = 4;
+	dp->clock_phases = phases & ~BIT(QCOM_DP_CLOCK_STREAM0);
+	dp->link_regs = (qcom_dp_region) {
+		.base = (uint8_t *)f->link, .length = sizeof(f->link),
+	};
+	dp->p0 = (qcom_dp_region) { .base = (uint8_t *)f->p0, .length = sizeof(f->p0) };
+	for (unsigned int i = 0; i < ARRAY_SIZE(f->p0); i++)
+		f->p0[i] = 0xa5000000 | i;
+	memcpy(f->saved_p0, f->p0, sizeof(f->p0));
+	for (unsigned int mst = 0; mst < 2; mst++) {
+		for (unsigned int width = 1; width <= 2; width++) {
+			dp->pixels_per_clock = width;
+			dp->mst_only = mst;
+			f->link[REG_DP_CONFIGURATION_CTRL / 4] = 0;
+			qcom_dp_source_link_config(dp);
+			check(f->link[REG_DP_CONFIGURATION_CTRL / 4] &&
+			      !memcmp(f->saved_p0, f->p0, sizeof(f->p0)),
+			      "SST and MST training configure LINK without touching gated P0");
+		}
+	}
+	dp->p0.base = NULL;
+	qcom_dp_source_link_config(dp);
+	check(f->link[REG_DP_CONFIGURATION_CTRL / 4] != 0,
+	      "link training remains possible with an unavailable pixel register bank");
+	dp->p0.base = (uint8_t *)f->p0;
+	memcpy(f->saved_link, f->link, sizeof(f->link));
+	for (unsigned int phase = 0; phase < 3; phase++) {
+		dp->clock_phases = phases & ~BIT(phase);
+		check(qcom_dp_program_stream(dp, &mode) == EAGAIN &&
+		      !memcmp(f->saved_p0, f->p0, sizeof(f->p0)) &&
+		      !memcmp(f->saved_link, f->link, sizeof(f->link)),
+		      "stream programming requires every owning clock phase before any MMIO");
+	}
+	dp->clock_phases = phases;
+	dp->mst_only = false;
+	for (unsigned int width = 1; width <= 2; width++) {
+		dp->pixels_per_clock = width;
+		f->p0[MMSS_DP_INTF_CONFIG / 4] = BIT(10) |
+			(width == 1 ? DP_INTF_CONFIG_DATABUS_WIDEN : 0);
+		check(!qcom_dp_program_stream(dp, &mode) &&
+		      f->p0[MMSS_DP_INTF_CONFIG / 4] ==
+			(BIT(10) | (width == 2 ? DP_INTF_CONFIG_DATABUS_WIDEN : 0)),
+		      "powered stream programming applies its width while preserving unrelated P0 bits");
+	}
+	dp->selected_rate_khz = 0;
+	memcpy(f->saved_p0, f->p0, sizeof(f->p0));
+	memcpy(f->saved_link, f->link, sizeof(f->link));
+	check(qcom_dp_program_stream(dp, &mode) == EINVAL &&
+	      !memcmp(f->saved_p0, f->p0, sizeof(f->p0)) &&
+	      !memcmp(f->saved_link, f->link, sizeof(f->link)),
+	      "reject an unselected link before division or MMIO");
+	check(qcom_dp_program_stream(NULL, &mode) == EINVAL &&
+	      qcom_dp_program_stream(dp, NULL) == EINVAL,
+	      "reject absent stream programming inputs");
+	free(f);
+	log_info("DP pixel gating self test: %u passed, %u failed", passed, failed);
+	return failed ? EIO : 0;
+}
+
+REGISTER_DRIVER_SELFTEST(dp_pixel_gating, "dp-pixel-gating", "DisplayPort pixel clock ownership",
+			 pixel_gating_selftest, SELFTEST_DEFAULT);

@@ -288,18 +288,11 @@ void qcom_dp_source_link_config(qcom_dp*dp){
 	uint32_t config=DP_CONFIG_SYNC_CLK|DP_CONFIG_STATIC_MN|DP_CONFIG_PROGRESSIVE|(2U<<DP_CONFIG_LSCLK_SHIFT)|
 		(1U<<DP_CONFIG_BPC_SHIFT)|((dp->selected_lanes-1U)<<DP_CONFIG_LANES_SHIFT);
 	uint32_t mapping=0;
-	uint32_t intf;
 	if(dp->sink.enhanced_framing)config|=DP_CONFIG_ENHANCED;
 	for(unsigned lane=0;lane<4U;lane++)mapping|=(uint32_t)(dp->lane_map[lane]&3U)<<(lane*2U);
 	qcom_dp_link_write(dp,REG_DP_CONFIGURATION_CTRL,config);
 	qcom_dp_link_write(dp,REG_DP_LOGICAL2PHYSICAL_LANE_MAPPING,mapping);
 	qcom_dp_link_write(dp,REG_DP_MISC1_MISC0,DP_MISC0_SYNCHRONOUS_CLK|DP_MISC0_BPC_8);
-	intf=qcom_dp_region_read(&dp->p0,MMSS_DP_INTF_CONFIG);
-	if (qcom_dp_pixels_per_clock(dp) == 2)
-		intf |= DP_INTF_CONFIG_DATABUS_WIDEN;
-	else
-		intf &= ~DP_INTF_CONFIG_DATABUS_WIDEN;
-	qcom_dp_region_write(&dp->p0,MMSS_DP_INTF_CONFIG,intf);
 }
 
 int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){

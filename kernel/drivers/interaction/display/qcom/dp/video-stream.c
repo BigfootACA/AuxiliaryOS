@@ -111,22 +111,40 @@ static int dp_calc_tu(qcom_dp*dp,const display_timing*mode,qcom_dp_tu*result){
 	return result->delay_start<=1023U?0:ERANGE;
 }
 
-int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode){
-	uint32_t total=(mode->vtotal<<16)|mode->htotal;
-	uint32_t start=((mode->vtotal-mode->vsync_start)<<16)|(mode->htotal-mode->hsync_start);
-	uint32_t width=((mode->vsync_end-mode->vsync_start)<<16)|(mode->hsync_end-mode->hsync_start);
-	uint32_t active=(mode->vdisplay<<16)|mode->hdisplay;
-	uint32_t nvid=32768U;
-	uint64_t mvid64=(uint64_t)mode->clock_khz*nvid;
-	uint32_t mvid=(uint32_t)((mvid64+dp->selected_rate_khz/2U)/dp->selected_rate_khz);
+int qcom_dp_program_stream(qcom_dp *dp, const display_timing *mode)
+{
+	const uint32_t phases = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK) |
+				BIT(QCOM_DP_CLOCK_STREAM0);
+	uint32_t total, start, width, active, mvid, intf;
+	uint32_t nvid = 32768;
+	uint64_t mvid64;
 	qcom_dp_tu tu;
 	int r;
+
+	if (!dp || !mode || !dp->variant || !dp->selected_rate_khz || !dp->selected_lanes)
+		return EINVAL;
+	if ((dp->clock_phases & phases) != phases)
+		return EAGAIN;
+	total = (mode->vtotal << 16) | mode->htotal;
+	start = ((mode->vtotal - mode->vsync_start) << 16) |
+		(mode->htotal - mode->hsync_start);
+	width = ((mode->vsync_end - mode->vsync_start) << 16) |
+		(mode->hsync_end - mode->hsync_start);
+	active = (mode->vdisplay << 16) | mode->hdisplay;
+	mvid64 = (uint64_t)mode->clock_khz * nvid;
+	mvid = (uint32_t)((mvid64 + dp->selected_rate_khz / 2) / dp->selected_rate_khz);
 	if(mode->flags&DISPLAY_TIMING_NHSYNC)width|=BIT(15);
 	if(mode->flags&DISPLAY_TIMING_NVSYNC)width|=BIT(31);
 	r = dp_calc_tu(dp, mode, &tu);
 	if (r)
 		return r;
 	qcom_dp_source_link_config(dp);
+	intf = qcom_dp_region_read(&dp->p0, MMSS_DP_INTF_CONFIG);
+	if (qcom_dp_pixels_per_clock(dp) == 2)
+		intf |= DP_INTF_CONFIG_DATABUS_WIDEN;
+	else
+		intf &= ~DP_INTF_CONFIG_DATABUS_WIDEN;
+	qcom_dp_region_write(&dp->p0, MMSS_DP_INTF_CONFIG, intf);
 	qcom_dp_mst_stream_config(dp, true);
 	qcom_dp_link_write(dp,REG_DP_TOTAL_HOR_VER,total);
 	qcom_dp_link_write(dp,REG_DP_START_HOR_VER_FROM_SYNC,start);
