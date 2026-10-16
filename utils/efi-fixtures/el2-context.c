@@ -14,10 +14,67 @@ el2_context_observation efi_el2_observation;
 static efi_boot_services*context_boot;
 static efi_handle context_image;
 static efi_status context_exit_status;
+static efi_event context_high_event;
+static bool context_services_ok=true;
+
+typedef enum context_callback_slot{
+	CONTEXT_CALLBACK_LOW,
+	CONTEXT_CALLBACK_HIGH,
+	CONTEXT_CALLBACK_TIMER,
+	CONTEXT_CALLBACK_COUNT,
+}context_callback_slot;
+
+static volatile unsigned context_callbacks[CONTEXT_CALLBACK_COUNT];
+
+static void efiapi context_notify(efi_event event,void*context){
+	(void)event;
+	volatile unsigned*count=context;
+	(*count)++;
+	void*pool=NULL;
+	if(context_boot->alloc_pool(efi_loader_data,17,&pool)!=EFI_SUCCESS||context_boot->free_pool(pool)!=EFI_SUCCESS)
+		context_services_ok=false;
+	if(count==&context_callbacks[CONTEXT_CALLBACK_LOW]){
+		if(context_boot->signal_event(context_high_event)!=EFI_SUCCESS||context_callbacks[CONTEXT_CALLBACK_HIGH]!=1)
+			context_services_ok=false;
+	}
+}
+
+static bool context_services(void){
+	efi_event low=NULL,timer=NULL;
+	bool valid=false;
+	uint64_t before,after;
+	__asm__ volatile("mrs %0,daif":"=r"(before));
+	if(context_boot->create_event(EVT_NOTIFY_SIGNAL,TPL_NOTIFY,context_notify,(void*)&context_callbacks[CONTEXT_CALLBACK_HIGH],&context_high_event))
+		goto done;
+	if(context_boot->create_event(EVT_NOTIFY_SIGNAL,TPL_CALLBACK,context_notify,(void*)&context_callbacks[CONTEXT_CALLBACK_LOW],&low))goto done;
+	if(context_boot->signal_event(low)!=EFI_SUCCESS||context_callbacks[CONTEXT_CALLBACK_LOW]!=1||context_callbacks[CONTEXT_CALLBACK_HIGH]!=1)
+		goto done;
+	if(context_boot->create_event(EVT_TIMER|EVT_NOTIFY_SIGNAL,TPL_CALLBACK,context_notify,(void*)&context_callbacks[CONTEXT_CALLBACK_TIMER],&timer))
+		goto done;
+	/* A raw masked guest loop must not dispatch a timer. The following
+	 * explicit firmware call must dispatch it without changing guest DAIF. */
+	if(context_boot->set_timer(timer,timer_relative,UINT64_C(10000000))!=EFI_SUCCESS)goto done;
+	uint64_t start,now,frequency;
+	__asm__ volatile("mrs %0,cntfrq_el0; mrs %1,cntvct_el0":"=r"(frequency),"=r"(start));
+	do{
+		__asm__ volatile("yield; mrs %0,cntvct_el0":"=r"(now)::"memory");
+	}while(now-start<frequency+frequency/8);
+	if(context_callbacks[CONTEXT_CALLBACK_TIMER])goto done;
+	if(context_boot->stall(0)!=EFI_SUCCESS||context_callbacks[CONTEXT_CALLBACK_TIMER]!=1)goto done;
+	valid=true;
+done:
+	if(timer)(void)context_boot->close_event(timer);
+	if(low)(void)context_boot->close_event(low);
+	if(context_high_event)(void)context_boot->close_event(context_high_event);
+	__asm__ volatile("mrs %0,daif":"=r"(after));
+	return valid&&context_services_ok&&before==after;
+}
 
 void efi_el2_context_service(void){
 	context_exit_status=context_boot->exit_boot_services(context_image,0);
 	if(context_exit_status!=EFI_INVALID_PARAMETER)efi_el2_observation.failed=1;
+	context_services_ok=context_services();
+	if(!context_services_ok)efi_el2_observation.failed=1;
 }
 
 void*memcpy(void*destination,const void*source,size_t size){
@@ -124,6 +181,9 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		(void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_BOOT_EXIT_REJECTED: EFI_UNSUPPORTED inside HVC\r\n");
 	else if(context_exit_status==EFI_INVALID_PARAMETER)
 		(void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_BOOT_EXIT_CONTEXT_PASS: invalid MapKey reached Boot Services\r\n");
+	if(context_services_ok)
+		(void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_CALLBACKS_PASS: nested services, TPL, masked timer and DAIF\r\n");
+	else (void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_CALLBACKS_REJECTED: synchronous firmware work was not completed\r\n");
 	if(!independent||!restored||!tge||efi_el2_observation.failed||efi_el2_observation.count!=EL2_CONTEXT_CALLS||
 		efi_el2_observation.level!=EL2_CONTEXT_LEVEL_EL1||efi_el2_observation.tpidr!=CONTEXT_TPIDR1)status=EFI_DEVICE_ERROR;
 	else status=system->con_stdout->output_string(system->con_stdout,L"EFI_EL2_BANKS_PASS: EL2/EL1 translation, stacks and repeated HVC returns\r\n");

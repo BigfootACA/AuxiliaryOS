@@ -148,6 +148,7 @@ typedef struct efi_execution{
 	bool returned;
 	bool terminating;
 	bool registered;
+	bool service_resume;
 	arm64_emulated_cpu arm64_cpu;
 	struct efi_arm64_cpu_state*arm64_translation_state;
 	struct efi_arm64_cpu_state*arm64_el2_translation_state;

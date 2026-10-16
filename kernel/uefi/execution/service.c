@@ -164,6 +164,7 @@ bool efi_execution_syscall(exec_binding*binding,task*owner,cpu_context*context){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	efi_service_trace_call call=efi_service_trace_enter(image,owner,context);
 	bool handled=dispatch_service(binding,owner,context);
+	if(handled)image->service_resume=true;
 	efi_service_trace_return(call,image,owner,context);
 	return handled;
 }

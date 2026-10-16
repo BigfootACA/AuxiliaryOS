@@ -44,7 +44,11 @@ void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*co
 	cpu_context_aarch64*cpu=&context->arm64;
 	for(;;){
 		if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);
-		if(image->arm64_cpu.exception_depth||(image->arm64_cpu.registers[ARM64_EMULATED_DAIF]&ARM64_EMULATED_IRQ_MASK))return;
+		/* An explicit firmware call must complete before returning its status.
+		 * Guest IRQ masking only defers unsolicited asynchronous work. */
+		bool service=image->service_resume||image->continuation.type!=EFI_EVENT_CONTINUE_NONE;
+		bool masked=image->arm64_cpu.exception_depth||(image->arm64_cpu.registers[ARM64_EMULATED_DAIF]&ARM64_EMULATED_IRQ_MASK);
+		if(!service&&masked)return;
 		if(image->continuation.type!=EFI_EVENT_CONTINUE_NONE){
 			efi_status status;
 			if(efi_service_event_continue(image,&status))cpu->x0=status;
@@ -92,10 +96,12 @@ void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*co
 				for(unsigned i=0;i<EFI_NOTIFICATION_ARGUMENT_MAX;i++)cpu->gregs[i]=notification.arguments[i];
 			cpu->elr=notification.function;
 			cpu->lr=efi_stub_address(image->domain,EFI_SVC_CALLBACK_RETURN);
+			image->service_resume=false;
 			return;
 		}
 		if(image->continuation.type==EFI_EVENT_CONTINUE_NONE){
 			if(!image->callback_depth)efi_event_dispatch_idle(image->domain,(uintn_t)image);
+			image->service_resume=false;
 			return;
 		}
 		/* A foreign thread may temporarily mask a queued CHECK notification. */
