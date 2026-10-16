@@ -78,6 +78,10 @@ static void*gic_v3_rdist_for_cpu(gic_v3*gic,unsigned index,uint64_t*phys){
 	return NULL;
 }
 
+bool gic_v3_cpu_redistributor(gic_v3*gic,unsigned index,uint64_t*phys){
+	return gic&&gic_v3_rdist_for_cpu(gic,index,phys)!=NULL;
+}
+
 void*gic_v3_current_rdist(gic_v3*gic,uint64_t*phys){
 	cpu*current=cpu_get_current();
 	if(current)

@@ -6,10 +6,24 @@
 #define ACPI_GICC_ONLINE_CAPABLE (1U<<3)
 #define ACPI_MSI_OVERRIDE 1U
 
+static uint64_t cpu_redistributor(const acpi_arm_generation*generation,uint32_t uid){
+	for(unsigned i=0;i<generation->objects->count;i++){
+		const acpi_object_description*object=&generation->objects->entries[i]->object;
+		if(object->kind==ACPI_OBJECT_GIC_REDIST&&object->uid==uid)return object->gic_redist.base;
+	}
+	return 0;
+}
+
 int acpi_arm_add_madt(acpi_arm_generation*generation){
 	const acpi_object_description*gic=generation->gic;
 	size_t size=8+sizeof(acpi_arm_gicd)+generation->cpus*sizeof(acpi_arm_gicc)+generation->msi_frames*sizeof(acpi_arm_msi_frame);
-	if(gic->gic.version!=ACPI_GIC_V2)size+=sizeof(acpi_arm_gicr);
+	/* ACPI wants either every GICC to name its frame or GICR ranges. */
+	bool per_cpu=gic->gic.version!=ACPI_GIC_V2;
+	for(unsigned i=0;per_cpu&&i<generation->objects->count;i++){
+		const acpi_object_description*object=&generation->objects->entries[i]->object;
+		if(object->kind==ACPI_OBJECT_CPU&&!cpu_redistributor(generation,object->uid))per_cpu=false;
+	}
+	if(gic->gic.version!=ACPI_GIC_V2&&!per_cpu)size+=sizeof(acpi_arm_gicr);
 	uint8_t*payload=zalloc(size);
 	if(!payload)return ENOMEM;
 	acpi_arm_gicd*dist=(void*)(payload+8);
@@ -29,6 +43,7 @@ int acpi_arm_add_madt(acpi_arm_generation*generation){
 			cpu->flags=object->cpu.enabled?ACPI_GICC_ENABLED:ACPI_GICC_ONLINE_CAPABLE;
 			cpu->mpidr=object->cpu.mpidr;
 			if(gic->gic.version==ACPI_GIC_V2)cpu->physical_base=gic->gic.cpu_interface;
+			else if(per_cpu)cpu->gicr=cpu_redistributor(generation,object->uid);
 			next+=sizeof(*cpu);
 		}else if(object->kind==ACPI_OBJECT_GIC_MSI){
 			acpi_arm_msi_frame*frame=(void*)next;
@@ -43,7 +58,7 @@ int acpi_arm_add_madt(acpi_arm_generation*generation){
 		}
 	}
 	int error=0;
-	if(gic->gic.version!=ACPI_GIC_V2){
+	if(gic->gic.version!=ACPI_GIC_V2&&!per_cpu){
 		acpi_arm_gicr*rdist=(void*)next;
 		if(gic->gic.redistributor_size>UINT32_MAX){
 			error=EOVERFLOW;

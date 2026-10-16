@@ -98,6 +98,8 @@ struct gic_v3{
 };
 
 extern void*gic_v3_current_rdist(gic_v3*gic,uint64_t*phys);
+/* The physical redistributor frame matching a CPU's affinity. */
+extern bool gic_v3_cpu_redistributor(gic_v3*gic,unsigned index,uint64_t*phys);
 extern uint64_t gic_v3_ack(irq_chip*chip);
 extern uint64_t gic_v3_hwirq(irq_chip*chip,uint64_t token);
 extern void gic_v3_eoi(irq_data*data,uint64_t token);

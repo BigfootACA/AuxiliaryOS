@@ -2,6 +2,23 @@
 
 #include"description-private.h"
 #include<kernel/mm/mmio.h>
+#include<kernel/soc/cpu.h>
+#include"../../soc/intc/gic-v3/gic-v3-internal.h"
+
+/*
+ * Like the GICC-based ACPI form, name each CPU's own frame: an OS walking a
+ * GICR range cannot know a stride wider than the architectural frame.
+ */
+static int describe_redistributors(device*dev,acpi_description_builder*builder){
+	for(unsigned i=0;i<ARRAY_SIZE(cpus_virt_map);i++){
+		acpi_object_description object={.kind=ACPI_OBJECT_GIC_REDIST,.uid=i};
+		acpi_object_token token;
+		if(!cpus_virt_map[i]||!gic_v3_cpu_redistributor(dev->data,i,&object.gic_redist.base))continue;
+		int error=acpi_description_add(builder,&object,&token);
+		if(error)return error;
+	}
+	return 0;
+}
 
 static bool primary_controller(const device*dev){
 	irq_domain*domain=irq_get_primary_domain();
@@ -38,7 +55,9 @@ static int describe_v2(device*dev,const acpi_description_context*context,acpi_de
 
 static int describe_v3(device*dev,const acpi_description_context*context,acpi_description_builder*builder){
 	(void)context;
-	return describe_gic(dev,builder,ACPI_GIC_V3);
+	int error=describe_gic(dev,builder,ACPI_GIC_V3);
+	if(!error&&primary_controller(dev))error=describe_redistributors(dev,builder);
+	return error;
 }
 
 static int describe_v2m(device*dev,const acpi_description_context*context,acpi_description_builder*builder){

@@ -36,6 +36,8 @@ typedef enum acpi_object_kind{
 	ACPI_OBJECT_PCI_ROUTE,
 	ACPI_OBJECT_FIRMWARE,
 	ACPI_OBJECT_GIC_MSI,
+	/* One GICv3 redistributor frame; the UID is its CPU's UID. */
+	ACPI_OBJECT_GIC_REDIST,
 	ACPI_OBJECT_KIND_COUNT,
 }acpi_object_kind;
 
@@ -90,6 +92,7 @@ typedef struct acpi_object_description{
 		struct{acpi_object_token parent;uint8_t slot;uint8_t pin;uint32_t gsi;}pci_route;
 		struct{acpi_psci_method psci;}firmware;
 		struct{uint64_t base;uint64_t size;uint16_t first;uint16_t count;}gic_msi;
+		struct{uint64_t base;}gic_redist;
 	};
 }acpi_object_description;
 
