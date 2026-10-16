@@ -33,6 +33,7 @@ static int shape(const acpi_object_description*object){
 			return 0;
 		case ACPI_OBJECT_GIC:
 			if(!span(object->gic.distributor,object->gic.distributor_size))return EINVAL;
+			if(object->gic.maintenance_gsi&&(object->gic.maintenance_gsi<16||object->gic.maintenance_gsi>=32))return EINVAL;
 			if(object->gic.version==ACPI_GIC_V2)
 				return span(object->gic.cpu_interface,object->gic.cpu_interface_size)?0:EINVAL;
 			if(object->gic.version!=ACPI_GIC_V3&&object->gic.version!=ACPI_GIC_V4)return EINVAL;
@@ -65,6 +66,7 @@ static int shape(const acpi_object_description*object){
 		case ACPI_OBJECT_GIC_REDIST:
 			/* Redistributor frames are 64 KiB aligned. */
 			return object->gic_redist.base&&!(object->gic_redist.base&0xffffU)?0:EINVAL;
+		case ACPI_OBJECT_PMU:return object->pmu.gsi>=16&&object->pmu.gsi<1020?0:EINVAL;
 		default:return EINVAL;
 	}
 }
@@ -114,6 +116,7 @@ int acpi_description_check_object(const acpi_description_builder*builder,acpi_ob
 			case ACPI_OBJECT_GIC_REDIST:
 				if(object->gic_redist.base==other->gic_redist.base)return EADDRINUSE;
 				break;
+			case ACPI_OBJECT_PMU:break;
 			default:return EEXIST;
 		}
 		if(object->uid==other->uid)return EEXIST;

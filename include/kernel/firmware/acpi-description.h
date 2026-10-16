@@ -38,6 +38,8 @@ typedef enum acpi_object_kind{
 	ACPI_OBJECT_GIC_MSI,
 	/* One GICv3 redistributor frame; the UID is its CPU's UID. */
 	ACPI_OBJECT_GIC_REDIST,
+	/* The PMU interrupt of one CPU; the UID is its CPU's UID. */
+	ACPI_OBJECT_PMU,
 	ACPI_OBJECT_KIND_COUNT,
 }acpi_object_kind;
 
@@ -75,6 +77,9 @@ typedef struct acpi_object_description{
 			uint64_t cpu_interface_size;
 			uint64_t redistributor;
 			uint64_t redistributor_size;
+			/* Virtual GIC maintenance PPI, zero when absent. */
+			uint32_t maintenance_gsi;
+			bool maintenance_edge;
 		}gic;
 		struct{uint32_t gsi[ACPI_TIMER_INDEX_COUNT];uint32_t flags[ACPI_TIMER_INDEX_COUNT];}timer;
 		struct{
@@ -93,6 +98,7 @@ typedef struct acpi_object_description{
 		struct{acpi_psci_method psci;}firmware;
 		struct{uint64_t base;uint64_t size;uint16_t first;uint16_t count;}gic_msi;
 		struct{uint64_t base;}gic_redist;
+		struct{uint32_t gsi;bool edge;}pmu;
 	};
 }acpi_object_description;
 

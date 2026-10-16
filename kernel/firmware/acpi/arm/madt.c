@@ -3,6 +3,8 @@
 #include"generate-private.h"
 
 #define ACPI_GICC_ENABLED 1U
+#define ACPI_GICC_PERFORMANCE_EDGE (1U<<1)
+#define ACPI_GICC_MAINTENANCE_EDGE (1U<<2)
 #define ACPI_GICC_ONLINE_CAPABLE (1U<<3)
 #define ACPI_MSI_OVERRIDE 1U
 
@@ -12,6 +14,14 @@ static uint64_t cpu_redistributor(const acpi_arm_generation*generation,uint32_t 
 		if(object->kind==ACPI_OBJECT_GIC_REDIST&&object->uid==uid)return object->gic_redist.base;
 	}
 	return 0;
+}
+
+static const acpi_object_description*cpu_pmu(const acpi_arm_generation*generation,uint32_t uid){
+	for(unsigned i=0;i<generation->objects->count;i++){
+		const acpi_object_description*object=&generation->objects->entries[i]->object;
+		if(object->kind==ACPI_OBJECT_PMU&&object->uid==uid)return object;
+	}
+	return NULL;
 }
 
 int acpi_arm_add_madt(acpi_arm_generation*generation){
@@ -44,6 +54,13 @@ int acpi_arm_add_madt(acpi_arm_generation*generation){
 			cpu->mpidr=object->cpu.mpidr;
 			if(gic->gic.version==ACPI_GIC_V2)cpu->physical_base=gic->gic.cpu_interface;
 			else if(per_cpu)cpu->gicr=cpu_redistributor(generation,object->uid);
+			const acpi_object_description*pmu=cpu_pmu(generation,object->uid);
+			if(pmu){
+				cpu->performance_gsi=pmu->pmu.gsi;
+				if(pmu->pmu.edge)cpu->flags|=ACPI_GICC_PERFORMANCE_EDGE;
+			}
+			cpu->maintenance_gsi=gic->gic.maintenance_gsi;
+			if(gic->gic.maintenance_edge)cpu->flags|=ACPI_GICC_MAINTENANCE_EDGE;
 			next+=sizeof(*cpu);
 		}else if(object->kind==ACPI_OBJECT_GIC_MSI){
 			acpi_arm_msi_frame*frame=(void*)next;

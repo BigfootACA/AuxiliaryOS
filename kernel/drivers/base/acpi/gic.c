@@ -44,6 +44,12 @@ static int describe_gic(device*dev,acpi_description_builder*builder,acpi_gic_ver
 	}
 	spinlock_unlock(&dev->lock);
 	if(!dist||!second)return ENODEV;
+	irq_type type;
+	int error=acpi_driver_gsi(&dev->of,0,&object.gic.maintenance_gsi,&type);
+	if(error==ENOENT)object.gic.maintenance_gsi=0;
+	else if(error)return error;
+	else if(object.gic.maintenance_gsi<16||object.gic.maintenance_gsi>=32)return EINVAL;
+	object.gic.maintenance_edge=type==IRQ_TYPE_EDGE_RISING||type==IRQ_TYPE_EDGE_FALLING;
 	acpi_object_token token;
 	return acpi_description_add(builder,&object,&token);
 }
