@@ -37,6 +37,7 @@ capture_failure(){
 	timeout -s KILL 10s "$GDB" -batch -nx -q "$BUILD_DIR/kernel.elf" \
 		-ex 'set pagination off' -ex "target remote $endpoint" -ex 'info threads' \
 		-ex 'thread apply all info registers pc sp x0 x1 x2 x9 x10 x11 x12 x13' \
+		-ex 'thread apply all info registers cpsr ESR_EL1 FAR_EL1 ELR_EL1 SCTLR_EL1 TCR_EL1 TTBR0_EL1 HCR_EL2' \
 		-ex 'thread apply all bt' -ex 'p/x last_crash' \
 		-ex 'x/gx &hyp_last_sequence' -ex 'p/x *(hyp_context*)&hyp_last_context' >"$output" 2>&1 || true
 }
@@ -48,7 +49,7 @@ run_case(){
 	local pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp"
 	local debugger="$LOGDIR/$name.gdb"
 	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
-	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation kernel_only_test'
+	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range kernel_only_test'
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	if ! "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1;then
@@ -104,6 +105,7 @@ run_case(){
 		grep -aEq 'EL2 private space self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'ARM64 native vCPU self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'ARM64 native cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'ARM64 cache range operand self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'ARM64 translation write self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'native cache execution CPUs: BSP0 AP[1-9][0-9]*' "$log"
 		grep -aEq 'virt core self test done: [1-9][0-9]* passed, 0 failed' "$log"

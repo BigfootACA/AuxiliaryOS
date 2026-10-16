@@ -15,6 +15,8 @@
 #include<kernel/mm/cache.h>
 #include<kernel/core/kernel.h>
 
+extern void arm64_cache_wb_inv_range(uintn_t first,uintn_t end,uintn_t line);
+
 typedef void(*line_op)(uintn_t);
 static void do_cache(void*start,uintn_t len,line_op op,uintn_t line){
 	uintn_t align=line-1,aligned,end=(uintn_t)start+len;
@@ -40,7 +42,9 @@ void cache_inv_data(void*addr,size_t len){
 
 void cache_wb_inv_data(void*addr,size_t len){
 	mem_barrier();
-	do_cache(addr,len,arm_clean_inv_data_cache_by_mva,arm_data_cache_line_length());
+	uintn_t line=arm_data_cache_line_length();
+	uintn_t first=(uintn_t)addr&~(line-1),end=(uintn_t)addr+len;
+	arm64_cache_wb_inv_range(first,end,line);
 }
 
 void cache_wb_data(void*addr,size_t len){
