@@ -181,6 +181,30 @@ static int polarity_tests(struct bus_fixture *fixture)
 	return 0;
 }
 
+static int config_tests(struct bus_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0];
+	uint32_t base = dpu->variant->intf[pipe->intf_id];
+	uint32_t active = INTF_CFG_ACTIVE_H_EN | INTF_CFG_ACTIVE_V_EN;
+	int r;
+
+	/* Firmware leaves BIT(23) set and Linux preserves it across modesets. */
+	dpu_block_write(dpu, base, INTF_CONFIG, BIT(23));
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	check(!r && dpu_read(dpu, base + INTF_CONFIG) == (BIT(23) | active),
+	      "interface timing keeps configuration fields it does not own");
+	if (!r)
+		r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	if (r)
+		return r;
+	dpu_block_write(dpu, base, INTF_CONFIG, 0);
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	check(!r && dpu_read(dpu, base + INTF_CONFIG) == active,
+	      "interface timing does not invent unowned configuration fields");
+	return r ? r : dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+}
+
 static int peer_tests(struct bus_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -300,6 +324,8 @@ static int qcom_dpu_bus_selftest(void)
 	r = timing_tests(fixture);
 	if (!r)
 		r = polarity_tests(fixture);
+	if (!r)
+		r = config_tests(fixture);
 	if (!r)
 		r = peer_tests(fixture);
 	for (unsigned int i = 0; i < 2; i++) {

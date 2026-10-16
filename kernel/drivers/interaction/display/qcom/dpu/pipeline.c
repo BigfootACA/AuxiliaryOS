@@ -518,7 +518,10 @@ static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
 	uint32_t vfront = m->vsync_start - m->vdisplay;
 	uint32_t hstart,hend,vstart,vend;
 	uint32_t active_vend;
-	uint32_t cfg=INTF_CFG_ACTIVE_H_EN|INTF_CFG_ACTIVE_V_EN;
+	/* Keep fields owned by earlier boot stages; only the active window is ours. */
+	uint32_t cfg = (dpu_read(dpu, base + INTF_CONFIG) &
+			~(INTF_CFG_ACTIVE_H_EN | INTF_CFG_ACTIVE_V_EN)) |
+		       INTF_CFG_ACTIVE_H_EN | INTF_CFG_ACTIVE_V_EN;
 	uint32_t cfg2=INTF_CFG2_DATA_HCTL_EN;
 	uint32_t polarity=0;
 	bool wide_bus = pipe->pixels_per_clock == 2 ||
