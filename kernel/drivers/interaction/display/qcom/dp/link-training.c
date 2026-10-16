@@ -346,6 +346,8 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 	};
 	const char *stage = "controller clocks";
 	int r;
+	if (qcom_dp_mst_retained(dp))
+		return EBUSY;
 	r = qcom_dp_mainlink_disable(dp);
 	if (r)
 		return dp_training_error(dp, "link cleanup", r);

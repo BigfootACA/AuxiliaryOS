@@ -54,6 +54,9 @@
 #define DP_SW_RESET                           BIT(0)
 #define REG_DP_INTR_STATUS                    0x020U
 #define REG_DP_INTR_STATUS2                   0x024U
+#define REG_DP_INTR_STATUS5                   0x034U
+#define DP_INTR_MST0_VCPF_SENT                 BIT(0)
+#define DP_MST_VCPF_IRQS                       (BIT(0) | BIT(3))
 
 #define DP_INTR_HPD                           BIT(0)
 #define DP_INTR_AUX_XFER_DONE                 BIT(3)
@@ -131,6 +134,7 @@
 #define DP_STATE_TPS4                         BIT(3)
 #define DP_STATE_SEND_VIDEO                   BIT(7)
 #define DP_STATE_PUSH_IDLE                    BIT(8)
+#define DP_STATE_MST0_PUSH_VCPF                BIT(12)
 #define REG_DP_CONFIGURATION_CTRL             0x008U
 #define DP_CONFIG_SYNC_CLK                    BIT(0)
 #define DP_CONFIG_STATIC_MN                   BIT(1)
@@ -313,6 +317,8 @@ typedef struct qcom_dp{
 	uint8_t pixels_per_clock;
 	uint32_t tpg_timing_previous;
 	uint32_t tpg_previous[DP_TPG_REGISTER_COUNT];
+	bool mst_drain_pending;
+	int mst_retire_error;
 	uint32_t mst_fifo_previous;
 	uint32_t mst_timing_previous;
 	uint8_t mst_port;
@@ -333,6 +339,12 @@ typedef struct qcom_dp{
 	bool events_quiescing;
 	bool virtual_hpd;
 }qcom_dp;
+
+static inline bool qcom_dp_mst_retained(const qcom_dp *dp)
+{
+	return dp->mst_only && (dp->payload.local || dp->payload.remote || dp->payload.retiring ||
+		dp->mst_source_programmed || dp->mst_drain_pending || dp->mst_retire_error);
+}
 
 extern const uint32_t qcom_dp_standard_rates[DP_STANDARD_RATE_COUNT];
 extern const display_dp_aux_ops qcom_dp_aux_ops;

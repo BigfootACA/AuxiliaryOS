@@ -28,7 +28,8 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 		return EINVAL;
 	if (!dp->variant->mst)
 		return ENOTSUP;
-	if (dp->link_regs.length < REG_DP_MST_ACT + sizeof(uint32_t))
+	if (dp->link_regs.length < REG_DP_MST_ACT + sizeof(uint32_t) ||
+	    dp->ahb.length < REG_DP_INTR_STATUS5 + sizeof(uint32_t))
 		return ERANGE;
 	if (dp->mst_port_powered)
 		return 0;
@@ -206,25 +207,78 @@ int qcom_dp_mst_activate(qcom_dp *dp)
 	return error;
 }
 
+static int mst_drain_stream(qcom_dp *dp)
+{
+	uint32_t masks;
+
+	if (!dp->mst_drain_pending && !dp->streaming && !dp->sink.stream_enabled)
+		return 0;
+	if (!(dp->clock_phases & BIT(QCOM_DP_CLOCK_LINK)) ||
+	    !(dp->clock_phases & BIT(QCOM_DP_CLOCK_CORE)) ||
+	    !(dp->clock_phases & BIT(QCOM_DP_CLOCK_STREAM0)))
+		return EAGAIN;
+	if (dp->ahb.length < REG_DP_INTR_STATUS5 + sizeof(uint32_t))
+		return ERANGE;
+	/* This completion is polled; preserve other streams' interrupt masks. */
+	masks = qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS5) &
+		(DP_MST_VCPF_IRQS << DP_INTR_MASK_SHIFT);
+	masks &= ~(DP_INTR_MST0_VCPF_SENT << DP_INTR_MASK_SHIFT);
+	qcom_dp_ahb_write(dp, REG_DP_INTR_STATUS5,
+			  masks | (DP_INTR_MST0_VCPF_SENT << DP_INTR_ACK_SHIFT));
+	qcom_dp_link_write(dp, REG_DP_STATE_CTRL, DP_STATE_MST0_PUSH_VCPF);
+	mem_barrier();
+	for (unsigned int retry = 0; retry < 100; retry++) {
+		if (qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS5) & DP_INTR_MST0_VCPF_SENT) {
+			qcom_dp_ahb_write(dp, REG_DP_INTR_STATUS5,
+				masks | (DP_INTR_MST0_VCPF_SENT << DP_INTR_ACK_SHIFT));
+			dp->mst_drain_pending = false;
+			dp->streaming = false;
+			dp->sink.stream_enabled = false;
+			return 0;
+		}
+		usleep(1000);
+	}
+	return ETIMEDOUT;
+}
+
 int qcom_dp_mst_release_payload(qcom_dp *dp)
 {
-	bool local = dp->payload.local;
+	uint32_t clocks = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK) |
+			  BIT(QCOM_DP_CLOCK_STREAM0);
 	int error;
 
-	if (!dp->mst_only || (!local && !dp->payload.remote &&
-			     !dp->mst_source_programmed))
+	if (!dp->mst_only)
 		return 0;
-	error = display_dp_mst_payload_release(&dp->mst, &dp->payload);
-	if (error || !dp->mst_source_programmed)
-		return error;
-	qcom_dp_link_write(dp, REG_DP_MST_SLOTS_LOW, 0);
-	qcom_dp_link_write(dp, REG_DP_MST_SLOTS_HIGH, 0);
-	qcom_dp_link_write(dp, REG_DP_MST_RATE_GOVERNOR, 0);
-	error = mst_source_act(dp);
-	if (!error)
-		error = display_dp_mst_wait_act(&dp->mst);
+	if (!dp->payload.local && !dp->payload.remote && !dp->payload.retiring &&
+	    !dp->mst_source_programmed && !dp->mst_drain_pending &&
+	    !dp->streaming && !dp->sink.stream_enabled) {
+		dp->mst_retire_error = 0;
+		return 0;
+	}
+	if (dp->mst_source_programmed && (dp->clock_phases & clocks) != clocks) {
+		error = EAGAIN;
+		goto out;
+	}
+	error = mst_drain_stream(dp);
+	if (error)
+		goto out;
+	error = display_dp_mst_payload_release_begin(&dp->mst, &dp->payload);
+	if (error)
+		goto out;
+	if (dp->mst_source_programmed) {
+		qcom_dp_link_write(dp, REG_DP_MST_SLOTS_LOW, 0);
+		qcom_dp_link_write(dp, REG_DP_MST_SLOTS_HIGH, 0);
+		qcom_dp_link_write(dp, REG_DP_MST_RATE_GOVERNOR, 0);
+		mem_barrier();
+		error = mst_source_act(dp);
+		if (!error)
+			error = display_dp_mst_wait_act(&dp->mst);
+	}
+	error = display_dp_mst_payload_release_complete(&dp->mst, &dp->payload, error);
 	if (!error)
 		dp->mst_source_programmed = false;
+out:
+	dp->mst_retire_error = error;
 	return error;
 }
 

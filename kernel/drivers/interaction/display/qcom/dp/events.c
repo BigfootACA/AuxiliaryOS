@@ -122,6 +122,11 @@ static int dp_event_release_link(void *private)
 	qcom_dp *dp = private;
 	int error;
 
+	if (dp->mst_only) {
+		error = qcom_dp_mst_release_payload(dp);
+		if (error && (dp->mst_drain_pending || dp->streaming || dp->sink.stream_enabled))
+			return error;
+	}
 	error = qcom_dp_mainlink_disable(dp);
 	if (error)
 		return error;
@@ -138,11 +143,16 @@ static int dp_event_release_link(void *private)
 		dp->phy_initialized = false;
 	}
 	if (dp->mst_only) {
-		display_dp_mst_link_lost(&dp->mst);
+		if (dp->aux_registered)
+			display_dp_mst_link_lost(&dp->mst);
 		memzero(&dp->payload, sizeof(dp->payload));
 		dp->mst_port_powered = false;
 		dp->mst_source_programmed = false;
+		dp->mst_drain_pending = false;
+		dp->mst_retire_error = 0;
 	}
+	dp->streaming = false;
+	dp->sink.stream_enabled = false;
 	dp->connected = qcom_dp_events_connected(dp);
 	dp->connector.status = dp->connected ? DISPLAY_CONNECTOR_STATUS_CONNECTED :
 		DISPLAY_CONNECTOR_STATUS_DISCONNECTED;

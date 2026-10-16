@@ -20,8 +20,12 @@ struct diagnostic_fixture {
 	uint32_t saved_p0[0x100 / 4];
 	uint32_t saved_link[0x600 / 4];
 	uint8_t *mdp;
+	task *worker;
+	bool stop, drain_armed, invalid;
+	uint8_t table_slots;
 };
 
+static struct diagnostic_fixture *diagnostic_retained;
 static unsigned int passed, failed;
 static const display_timing mode = {
 	.clock_khz = 148500,
@@ -50,6 +54,78 @@ static int pixel_set_rate(clk_hw *hw, uint64_t rate, uint64_t parent)
 }
 
 static const clk_ops pixel_ops = { .set_rate = pixel_set_rate };
+
+static int diagnostic_aux_transfer(display_dp_aux *aux, uint8_t request,
+				   uint32_t address, void *buffer, size_t length)
+{
+	struct diagnostic_fixture *f = aux->private;
+	uint8_t *data = buffer;
+
+	if (request == DISPLAY_DP_AUX_NATIVE_READ && address == 0x2c0 && length == 1) {
+		data[0] = 3;
+		return length;
+	}
+	if (request == DISPLAY_DP_AUX_NATIVE_WRITE) {
+		if ((address == 0x2c0 && length == 1 && data[0] == 1) ||
+		    (address == 0x111 && length == 1 && !data[0]))
+			return length;
+		if (address == 0x1c0 && length == 3 && data[0] == 1 && data[1] == 1 &&
+		    (!data[2] || data[2] == 54)) {
+			f->table_slots = data[2];
+			return length;
+		}
+	}
+	f->invalid = true;
+	return -EPROTO;
+}
+
+static const display_dp_aux_ops diagnostic_aux_ops = {
+	.transfer = diagnostic_aux_transfer,
+};
+
+static int diagnostic_worker(void *private)
+{
+	struct diagnostic_fixture *f = private;
+	uint32_t ack = DP_INTR_MST0_VCPF_SENT << DP_INTR_ACK_SHIFT;
+
+	while (!__atomic_load_n(&f->stop, __ATOMIC_ACQUIRE)) {
+		bool armed = __atomic_load_n(&f->drain_armed, __ATOMIC_ACQUIRE);
+		uint32_t state = __atomic_load_n(&f->link[REG_DP_STATE_CTRL / 4],
+						__ATOMIC_RELAXED);
+
+		if (__atomic_load_n(&f->ahb[REG_DP_INTR_STATUS5 / 4], __ATOMIC_RELAXED) & ack)
+			__atomic_and_fetch(&f->ahb[REG_DP_INTR_STATUS5 / 4],
+					   ~(ack | DP_INTR_MST0_VCPF_SENT), __ATOMIC_RELEASE);
+		if (armed && state == DP_STATE_MST0_PUSH_VCPF) {
+			__atomic_store_n(&f->drain_armed, false, __ATOMIC_RELEASE);
+			__atomic_or_fetch(&f->ahb[REG_DP_INTR_STATUS5 / 4],
+					  DP_INTR_MST0_VCPF_SENT, __ATOMIC_RELEASE);
+		}
+		if (__atomic_load_n(&f->link[REG_DP_MST_ACT / 4], __ATOMIC_RELAXED))
+			__atomic_store_n(&f->link[REG_DP_MST_ACT / 4], 0, __ATOMIC_RELEASE);
+		task_msleep(1);
+	}
+	return 0;
+}
+
+static int prepare_mst(struct diagnostic_fixture *f)
+{
+	qcom_dp *dp = &f->dp;
+
+	if (qcom_dp_mst_retained(dp) || dp->mst.slots_used || dp->mst.vcpi_used)
+		return EBUSY;
+	dp->mst.enabled = dp->mst.discovered = true;
+	dp->mst.root.port_count = 1;
+	dp->mst.root.ports[0] = (struct display_dp_mst_port) {
+		.number = 1, .peer_type = 4, .plugged = true, .available_pbn = 2520,
+	};
+	dp->payload = (struct display_dp_mst_payload) {
+		.vcpi = 1, .pbn = 532, .start_slot = 1, .slots = 54, .port = 1,
+	};
+	__atomic_store_n(&f->link[REG_DP_STATE_CTRL / 4], 0, __ATOMIC_RELAXED);
+	__atomic_store_n(&f->drain_armed, true, __ATOMIC_RELEASE);
+	return display_dp_mst_payload_prepare(&dp->mst, &dp->payload);
+}
 
 static void seed_registers(struct diagnostic_fixture *f)
 {
@@ -235,9 +311,9 @@ static int mst_and_failure_checks(struct diagnostic_fixture *f)
 	prepare_link(f);
 	dp->clock_phases |= BIT(QCOM_DP_CLOCK_STREAM0);
 	dp->mst_only = true;
-	dp->payload = (struct display_dp_mst_payload) {
-		.pbn = 532, .start_slot = 1, .slots = 54, .local = true,
-	};
+	r = prepare_mst(f);
+	if (r)
+		return r;
 	r = qcom_dp_program_stream(dp, &mode);
 	check(!r && f->dpu.pipes[0].pixels_per_clock == 1 &&
 	      f->pixel_rate == 148500000 && dp->mst_stream_configured &&
@@ -319,8 +395,11 @@ static int mst_and_failure_checks(struct diagnostic_fixture *f)
 	dp->p0.base = p0;
 	dp->link_regs.base = link;
 	dp->clock_phases |= BIT(QCOM_DP_CLOCK_STREAM0);
+	qcom_dp_bridge_ops.atomic_disable(&dp->bridge);
 	check(!qcom_dp_mainlink_disable(dp) && !dp->tpg_active &&
 	      !dp->mst_stream_configured && dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE) &&
+	      !qcom_dp_mst_retained(dp) && !dp->mst.slots_used && !dp->mst.vcpi_used &&
+	      !f->table_slots && !f->invalid &&
 	      f->p0[MMSS_DP_TIMING_ENGINE_EN / 4] == (BIT(9) | BIT(10)),
 	      "central cleanup retries restoration before retiring the MST timing context");
 	dp->p0.base = dp->link_regs.base = NULL;
@@ -361,9 +440,9 @@ static int wide_mst_checks(struct diagnostic_fixture *f)
 	prepare_link(f);
 	dp->clock_phases |= BIT(QCOM_DP_CLOCK_STREAM0);
 	dp->mst_only = true;
-	dp->payload = (struct display_dp_mst_payload) {
-		.pbn = 532, .start_slot = 1, .slots = 54, .local = true,
-	};
+	r = prepare_mst(f);
+	if (r)
+		return r;
 	r = clk_set_rate(dp->pixel_clock, 74250000);
 	if (r)
 		return r;
@@ -393,6 +472,8 @@ static int wide_mst_checks(struct diagnostic_fixture *f)
 	qcom_dp_bridge_ops.atomic_disable(&dp->bridge);
 	r = qcom_dp_mainlink_disable(dp);
 	check(!r && !dp->streaming && !dp->mst_stream_configured &&
+	      !qcom_dp_mst_retained(dp) && !dp->mst.slots_used && !dp->mst.vcpi_used &&
+	      !f->table_slots && !f->invalid &&
 	      dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE),
 	      "wide checker permits link clock retirement only after restoration");
 	return r;
@@ -402,8 +483,12 @@ static int diagnostic_selftest(void)
 {
 	struct diagnostic_fixture *f = zalloc(sizeof(*f));
 	qcom_dpu_pipe *pipe;
-	int r = ENOMEM;
+	int r = ENOMEM, cleanup = 0, worker_result, error;
 
+	if (diagnostic_retained) {
+		free(f);
+		return EBUSY;
+	}
 	if (!f)
 		return r;
 	f->mdp = zalloc(dpu_v12_0_sm8750.maximum_offset + 4);
@@ -435,6 +520,24 @@ static int diagnostic_selftest(void)
 	};
 	f->pixel = (clk) { .hw = &f->pixel_hw };
 	f->dp.pixel_clock = &f->pixel;
+	f->dp.aux = (display_dp_aux) {
+		.dev = &f->dev, .name = "dp-diagnostic-fixture",
+		.ops = &diagnostic_aux_ops, .private = f,
+	};
+	r = display_dp_aux_register(&f->dp.aux);
+	if (r)
+		goto out;
+	f->dp.aux_registered = true;
+	display_dp_mst_init(&f->dp.mst, &f->dp.aux);
+	f->worker = task_create_kernel_ex("dp-diagnostic-ram", diagnostic_worker, f,
+					 TASK_PRIORITY_DEFAULT, false);
+	r = f->worker ? task_start(f->worker) : ENOMEM;
+	if (r && f->worker) {
+		task_free(f->worker);
+		f->worker = NULL;
+	}
+	if (r)
+		goto out;
 	configuration_checks(f);
 	r = bridge_checks(f);
 	if (!r)
@@ -445,9 +548,30 @@ static int diagnostic_selftest(void)
 		dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 	log_info("DP diagnostic self test: %u passed, %u failed", passed, failed);
 out:
-	free(f->mdp);
-	free(f);
-	return r ?: (failed ? EIO : 0);
+	if (f->dp.aux_registered) {
+		cleanup = qcom_dp_tpg_stop(&f->dp);
+		if (!cleanup)
+			cleanup = qcom_dp_mst_release_payload(&f->dp);
+		if (!cleanup)
+			cleanup = display_dp_mst_disable(&f->dp.mst);
+	}
+	if (f->worker) {
+		__atomic_store_n(&f->stop, true, __ATOMIC_RELEASE);
+		error = task_join(f->worker, &worker_result);
+		if (!error)
+			f->worker = NULL;
+		if (!cleanup)
+			cleanup = error ?: worker_result;
+	}
+	if (!cleanup && f->dp.aux_registered)
+		cleanup = display_dp_aux_unregister(&f->dp.aux);
+	if (cleanup)
+		diagnostic_retained = f;
+	else {
+		free(f->mdp);
+		free(f);
+	}
+	return cleanup ?: r ?: (failed ? EIO : 0);
 }
 
 REGISTER_DRIVER_SELFTEST(qcom_dp_diagnostic, "qcom-dp-diagnostic",

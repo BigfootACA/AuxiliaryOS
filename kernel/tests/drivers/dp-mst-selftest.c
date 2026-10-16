@@ -995,6 +995,7 @@ static int mst_port_selftest(void)
 		dp->dev = &fixture->dev;
 		dp->mst_only = dp->aux_registered = true;
 		dp->mst_preferred_port = cases[i].requested;
+		dp->ahb.length = REG_DP_INTR_STATUS5 + sizeof(uint32_t);
 		dp->link_regs.length = REG_DP_MST_ACT + sizeof(uint32_t);
 		display_dp_mst_init(&dp->mst, &fixture->aux);
 		error = qcom_dp_mst_probe(dp);
@@ -1416,3 +1417,305 @@ out:
 
 REGISTER_DRIVER_SELFTEST(dp_mst_payload, "dp-mst-payload", "Checked MST payload reservations",
 			 payload_selftest, SELFTEST_DEFAULT);
+
+struct retire_fixture {
+	struct mst_fixture branch;
+	qcom_dp dp;
+	uint32_t ahb[0x40 / 4], link[0x600 / 4], p0[DP_P0_MIN_SIZE / 4];
+	device phy_dev;
+	phy lane, *lanes[1];
+	phy_provider provider;
+	task *worker;
+	bool stop, allow_drain, allow_act;
+	unsigned int power_offs, exits;
+	int phy_error, exit_error;
+};
+
+static struct retire_fixture *retire_retained;
+
+static int retire_power_off(phy *lane)
+{
+	struct retire_fixture *fixture = lane->private;
+
+	fixture->power_offs++;
+	return fixture->phy_error;
+}
+
+static int retire_phy_exit(phy *lane)
+{
+	struct retire_fixture *fixture = lane->private;
+
+	fixture->exits++;
+	return fixture->exit_error;
+}
+
+static const phy_ops retire_phy_ops = {
+	.power_off_checked = retire_power_off, .exit_checked = retire_phy_exit,
+};
+
+static int retire_worker(void *private)
+{
+	struct retire_fixture *fixture = private;
+	bool drained = false;
+
+	while (!__atomic_load_n(&fixture->stop, __ATOMIC_ACQUIRE)) {
+		uint32_t state = __atomic_load_n(&fixture->link[REG_DP_STATE_CTRL / 4],
+						__ATOMIC_RELAXED);
+
+		if (state != DP_STATE_MST0_PUSH_VCPF)
+			drained = false;
+		if (!drained && state == DP_STATE_MST0_PUSH_VCPF &&
+		    __atomic_load_n(&fixture->allow_drain, __ATOMIC_ACQUIRE)) {
+			__atomic_or_fetch(&fixture->ahb[REG_DP_INTR_STATUS5 / 4],
+					  DP_INTR_MST0_VCPF_SENT, __ATOMIC_RELEASE);
+			drained = true;
+		}
+		if (__atomic_load_n(&fixture->allow_act, __ATOMIC_ACQUIRE) &&
+		    __atomic_load_n(&fixture->link[REG_DP_MST_ACT / 4], __ATOMIC_RELAXED))
+			__atomic_store_n(&fixture->link[REG_DP_MST_ACT / 4], 0, __ATOMIC_RELEASE);
+		task_msleep(1);
+	}
+	return 0;
+}
+
+static int retire_selftest(void)
+{
+	static const qcom_dp_variant variant = { .mst = true };
+
+	static const display_timing mode = {
+		.clock_khz = 148500,
+		.hdisplay = 1920, .hsync_start = 2008, .hsync_end = 2052, .htotal = 2200,
+		.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125,
+	};
+	struct retire_fixture *fixture = zalloc(sizeof(*fixture));
+	qcom_dp *dp;
+	uint64_t slots, identifiers;
+	uint32_t phases;
+	bool aux_registered = false, mst_initialized = false, phy_registered = false;
+	int result = EIO, cleanup = 0, error, worker_result;
+
+#define require(condition, message) do { \
+	if (!check(condition, message)) \
+		goto out; \
+} while (0)
+	if (retire_retained) {
+		free(fixture);
+		return EBUSY;
+	}
+	if (!fixture)
+		return ENOMEM;
+	passed = failed = 0;
+	dp = &fixture->dp;
+	memcpy(fixture->branch.dev.id, "mst-retire-fixture", sizeof("mst-retire-fixture"));
+	fixture->branch.aux = (display_dp_aux) {
+		.dev = &fixture->branch.dev, .name = "mst-retire-fixture",
+		.ops = &fixture_ops, .private = &fixture->branch,
+	};
+	require(!display_dp_aux_register(&fixture->branch.aux),
+		"register the retirement AUX fixture");
+	aux_registered = true;
+	display_dp_mst_init(&dp->mst, &fixture->branch.aux);
+	mst_initialized = true;
+	dp->aux_registered = true;
+	dp->dev = &fixture->branch.dev;
+	dp->variant = &variant;
+	dp->mst_only = true;
+	dp->mst_port = 1;
+	dp->selected_rate_khz = 540000;
+	dp->selected_lanes = 4;
+	dp->connected = dp->trained = true;
+	dp->clock_phases = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK);
+	dp->bridge.private = dp;
+	dp->ahb = (qcom_dp_region) {
+		.base = (uint8_t *)fixture->ahb, .length = sizeof(fixture->ahb),
+	};
+	dp->link_regs = (qcom_dp_region) {
+		.base = (uint8_t *)fixture->link, .length = sizeof(fixture->link),
+	};
+	dp->p0 = (qcom_dp_region) {
+		.base = (uint8_t *)fixture->p0, .length = sizeof(fixture->p0),
+	};
+	fixture->phy_dev.status = DEVICE_STARTED;
+	fixture->lane = (phy) {
+		.dev = &fixture->phy_dev, .ops = &retire_phy_ops, .private = fixture,
+	};
+	fixture->lanes[0] = &fixture->lane;
+	fixture->provider = (phy_provider) {
+		.dev = &fixture->phy_dev, .phys = fixture->lanes, .count = 1,
+	};
+	require(!phy_provider_register(&fixture->provider), "register a checked RAM PHY provider");
+	phy_registered = true;
+	dp->dp_phy = &fixture->lane;
+	require(!phy_init(dp->dp_phy), "initialize the actual PHY lease");
+	dp->phy_initialized = true;
+	require(!phy_power_on(dp->dp_phy), "power the actual PHY lease");
+	dp->phy_powered = true;
+	completion_init(&dp->event_ready, "mst-retire-events");
+	spinlock_init(&dp->event_lock);
+	dp->events_initialized = true;
+	require(!display_dp_mst_enable(&dp->mst) && !display_dp_mst_discover(&dp->mst) &&
+		!display_dp_mst_port_power(&dp->mst, 1, true),
+		"discover and power the terminal branch port");
+	dp->mst_port_powered = true;
+	require(!qcom_dp_mst_prepare(dp, &mode), "prepare a real generic payload for the source");
+	fixture->worker = task_create_kernel_ex("mst-ram-retire", retire_worker, fixture,
+						TASK_PRIORITY_DEFAULT, false);
+	error = fixture->worker ? task_start(fixture->worker) : ENOMEM;
+	if (error && fixture->worker) {
+		task_free(fixture->worker);
+		fixture->worker = NULL;
+	}
+	require(!error, "start RAM VCPF and source ACT emulation");
+	fixture->ahb[REG_DP_INTR_STATUS5 / 4] = DP_MST_VCPF_IRQS << DP_INTR_MASK_SHIFT;
+	require(qcom_dp_bridge_ops.atomic_enable(&dp->bridge, &mode) == ETIMEDOUT &&
+		dp->mst_drain_pending && dp->mst_source_programmed && dp->payload.local &&
+		dp->mst_retire_error == ETIMEDOUT && !dp->streaming,
+		"activation failure retains a sent-video drain obligation before streaming was ready");
+	slots = dp->mst.slots_used;
+	identifiers = dp->mst.vcpi_used;
+	phases = dp->clock_phases;
+	require(qcom_dp_bridge_ops.atomic_pre_enable(&dp->bridge, &mode) == EBUSY &&
+		qcom_dp_try_link(dp, 540000, 4) == EBUSY && dp->clock_phases == phases,
+		"retained activation state blocks bridge retry and direct link retraining");
+	dp->clock_phases = BIT(QCOM_DP_CLOCK_CORE);
+	require(qcom_dp_mst_release_payload(dp) == EAGAIN && dp->payload.local &&
+		dp->mst.slots_used == slots,
+		"gated LINK state keeps the payload without MMIO retirement");
+	dp->clock_phases = phases;
+	dp->ahb.length = REG_DP_INTR_STATUS5;
+	require(qcom_dp_mst_release_payload(dp) == ERANGE && dp->mst_drain_pending,
+		"reject a short AHB resource before accessing the VCPF completion register");
+	dp->ahb.length = sizeof(fixture->ahb);
+	qcom_dp_bridge_disable(&dp->bridge);
+	qcom_dp_bridge_post_disable(&dp->bridge);
+	require(dp->mst_drain_pending && dp->payload.local && dp->mst_source_programmed &&
+		dp->mst.slots_used == slots && dp->mst.vcpi_used == identifiers &&
+		dp->clock_phases == phases && dp->phy_powered && !fixture->power_offs,
+		"both void bridge callbacks retain clocks PHY and slots after an unconfirmed drain");
+	require(qcom_dp_events_stop(dp) == ETIMEDOUT && dp->events_initialized &&
+		!dp->events_quiescing && dp->clock_phases == phases && !fixture->power_offs,
+		"event teardown cannot bypass a failed stream drain after void callbacks");
+	__atomic_store_n(&fixture->allow_drain, true, __ATOMIC_RELEASE);
+	require(qcom_dp_mst_release_payload(dp) == ETIMEDOUT && !dp->mst_drain_pending &&
+		dp->payload.local && dp->payload.retiring && dp->payload.sink_removed &&
+		dp->mst_source_programmed && dp->mst.slots_used == slots,
+		"confirmed VCPF still retains slots when the source ACT times out");
+	qcom_dp_bridge_post_disable(&dp->bridge);
+	require(dp->clock_phases == phases && dp->phy_powered && !fixture->power_offs &&
+		dp->payload.local,
+		"post-disable preserves hardware ownership after source ACT failure");
+	__atomic_store_n(&fixture->allow_act, true, __ATOMIC_RELEASE);
+	fixture->branch.fail_act = true;
+	require(qcom_dp_mst_release_payload(dp) == ETIMEDOUT && dp->payload.local &&
+		dp->mst_source_programmed && dp->mst.slots_used == slots,
+		"branch ACT confirmation failure retains the same source reservation");
+	fixture->branch.fail_act = false;
+	require(!qcom_dp_mst_release_payload(dp) && !dp->payload.local &&
+		!dp->mst.slots_used && !dp->mst.vcpi_used && !dp->mst_source_programmed &&
+		!dp->mst_retire_error && !dp->mst_drain_pending && dp->clock_phases == phases,
+		"successful source and branch ACT retry commits the retained retirement");
+	require(!(fixture->ahb[REG_DP_INTR_STATUS5 / 4] &
+		  (DP_INTR_MST0_VCPF_SENT << DP_INTR_MASK_SHIFT)) &&
+		(fixture->ahb[REG_DP_INTR_STATUS5 / 4] & (BIT(3) << DP_INTR_MASK_SHIFT)),
+		"poll only stream zero completion while preserving the other interrupt mask");
+	qcom_dp_bridge_post_disable(&dp->bridge);
+	require(dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE) && dp->phy_powered &&
+		!fixture->power_offs,
+		"release stream gates after retirement while MST AUX ownership remains");
+	require(!qcom_dp_mst_shutdown(dp), "shutdown the branch after checked payload retirement");
+	qcom_dp_bridge_post_disable(&dp->bridge);
+	require(!dp->phy_powered && fixture->power_offs == 1 && !fixture->lane.power_count,
+		"power off PHY only after the retained branch lifecycle is released");
+	require(!display_dp_mst_enable(&dp->mst) && !display_dp_mst_discover(&dp->mst) &&
+		!display_dp_mst_port_power(&dp->mst, 1, true) && !phy_power_on(dp->dp_phy),
+		"restart the source for a checked full-link recovery failure");
+	dp->mst_port_powered = true;
+	dp->phy_powered = dp->trained = dp->connected = true;
+	dp->clock_phases = phases;
+	fixture->link[REG_DP_MAINLINK_READY / 4] = DP_MAINLINK_READY_VIDEO;
+	require(!qcom_dp_mst_prepare(dp, &mode) &&
+		!qcom_dp_bridge_ops.atomic_enable(&dp->bridge, &mode),
+		"activate a stream through the actual source and branch ACT path");
+	fixture->branch.fail_act = true;
+	require(qcom_dp_mst_release_payload(dp) == ETIMEDOUT &&
+		!dp->mst_drain_pending && dp->payload.local,
+		"retain sink ambiguity after the active stream has drained");
+	slots = dp->mst.slots_used;
+	fixture->phy_error = EIO;
+	require(qcom_dp_events_stop(dp) == EIO && dp->phy_powered &&
+		fixture->lane.power_count == 1 && dp->payload.local &&
+		dp->mst.slots_used == slots && dp->events_initialized && !fixture->exits,
+		"failed checked PHY power-off cannot discard a drained but retained payload");
+	fixture->phy_error = 0;
+	fixture->branch.fail_act = false;
+	fixture->exit_error = EIO;
+	require(qcom_dp_events_stop(dp) == EIO && !dp->phy_powered &&
+		dp->phy_initialized && dp->payload.local && dp->mst.slots_used == slots &&
+		fixture->lane.init_count == 1 && fixture->exits == 1,
+		"failed checked PHY exit still retains the old source reservation");
+	fixture->exit_error = 0;
+	require(!qcom_dp_events_stop(dp) && !dp->phy_powered && !dp->phy_initialized &&
+		!dp->payload.local && !dp->mst.slots_used && !dp->mst.vcpi_used &&
+		fixture->power_offs == 3 && fixture->exits == 2,
+		"only successful checked full-link recovery forgets the old payload epoch");
+	require(!display_dp_mst_enable(&dp->mst) && !display_dp_mst_discover(&dp->mst) &&
+		!display_dp_mst_port_power(&dp->mst, 1, true),
+		"start a new branch epoch for an unprogrammed rollback");
+	dp->mst_port_powered = true;
+	require(!qcom_dp_mst_prepare(dp, &mode),
+		"reserve a payload without programming LINK hardware");
+	dp->link_regs.base = dp->p0.base = dp->ahb.base = NULL;
+	require(!qcom_dp_mst_release_payload(dp) && !dp->payload.local && !dp->mst.slots_used,
+		"unprogrammed rollback needs no gated LINK pixel or AHB access");
+	dp->link_regs.base = (uint8_t *)fixture->link;
+	dp->p0.base = (uint8_t *)fixture->p0;
+	dp->ahb.base = (uint8_t *)fixture->ahb;
+	require(!qcom_dp_mst_shutdown(dp) && !qcom_dp_events_stop(dp) && fixture->exits == 2,
+		"final checked event teardown exits the PHY after source ownership is gone");
+	result = 0;
+out:
+	fixture->branch.fail_act = false;
+	fixture->phy_error = 0;
+	fixture->exit_error = 0;
+	__atomic_store_n(&fixture->allow_drain, true, __ATOMIC_RELEASE);
+	__atomic_store_n(&fixture->allow_act, true, __ATOMIC_RELEASE);
+	dp->link_regs.base = (uint8_t *)fixture->link;
+	dp->p0.base = (uint8_t *)fixture->p0;
+	dp->ahb.base = (uint8_t *)fixture->ahb;
+	dp->ahb.length = sizeof(fixture->ahb);
+	if (mst_initialized)
+		cleanup = qcom_dp_mst_shutdown(dp);
+	if (!cleanup && dp->phy_powered) {
+		qcom_dp_bridge_post_disable(&dp->bridge);
+		if (dp->phy_powered)
+			cleanup = EBUSY;
+	}
+	if (!cleanup && dp->phy_initialized) {
+		cleanup = phy_exit_checked(dp->dp_phy);
+		if (!cleanup)
+			dp->phy_initialized = false;
+	}
+	if (fixture->worker) {
+		__atomic_store_n(&fixture->stop, true, __ATOMIC_RELEASE);
+		error = task_join(fixture->worker, &worker_result);
+		if (!error)
+			fixture->worker = NULL;
+		if (!cleanup)
+			cleanup = error ?: worker_result;
+	}
+	if (!cleanup && phy_registered)
+		cleanup = phy_provider_unregister(&fixture->provider);
+	if (!cleanup && aux_registered)
+		cleanup = display_dp_aux_unregister(&fixture->branch.aux);
+	check(!cleanup, "retire worker AUX and PHY without losing checked resource ownership");
+	if (cleanup)
+		retire_retained = fixture;
+	else
+		free(fixture);
+	log_info("DP MST source retirement self test done: %u passed, %u failed", passed, failed);
+	return cleanup ?: result ?: (failed ? EIO : 0);
+#undef require
+}
+
+REGISTER_DRIVER_SELFTEST(dp_mst_retire, "dp-mst-retire", "Checked QCOM MST stream retirement",
+			 retire_selftest, SELFTEST_DEFAULT);

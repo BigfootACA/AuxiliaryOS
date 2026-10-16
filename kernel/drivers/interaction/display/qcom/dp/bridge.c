@@ -72,6 +72,8 @@ static int dp_bridge_pre_enable(display_bridge*bridge,const display_timing*mode)
 	int r=ERANGE;
 	int last=ERANGE;
 	if(unlikely(!dp||!mode))return EINVAL;
+	if (qcom_dp_mst_retained(dp))
+		return EBUSY;
 	if(!dp->variant->edp&&!dp->connected)return ENODEV;
 	if(!dp->link_probed&&(r=qcom_dp_probe_sink(dp))!=0)return r;
 	if((r=qcom_dp_mode_valid(dp,mode))!=0)return r;
@@ -120,6 +122,8 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	if (r)
 		return r;
 	if((r=qcom_dp_program_stream(dp,mode))!=0)return r;
+	if (dp->mst_only)
+		dp->mst_drain_pending = true;
 	qcom_dp_link_write(dp,REG_DP_STATE_CTRL,DP_STATE_SEND_VIDEO);
 	r = qcom_dp_mst_activate(dp);
 	if (r) {
@@ -127,7 +131,8 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 
 		if (cleanup)
 			dev_warn(dp->dev, "MST activation rollback failed: %s", strerror(cleanup));
-		qcom_dp_link_write(dp, REG_DP_STATE_CTRL, DP_STATE_PUSH_IDLE);
+		if (!dp->mst_only)
+			qcom_dp_link_write(dp, REG_DP_STATE_CTRL, DP_STATE_PUSH_IDLE);
 		return r;
 	}
 	for(unsigned timeout=50000;timeout;timeout--){
@@ -146,7 +151,8 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	r = qcom_dp_mst_release_payload(dp);
 	if (r)
 		dev_warn(dp->dev, "MST video timeout rollback failed: %s", strerror(r));
-	qcom_dp_link_write(dp,REG_DP_STATE_CTRL,DP_STATE_PUSH_IDLE);
+	if (!dp->mst_only)
+		qcom_dp_link_write(dp, REG_DP_STATE_CTRL, DP_STATE_PUSH_IDLE);
 	return ETIMEDOUT;
 }
 
@@ -158,6 +164,12 @@ void qcom_dp_bridge_disable(display_bridge*bridge){
 	r = qcom_dp_tpg_stop(dp);
 	if (r) {
 		dev_warn(dp->dev, "DP checker cleanup failed: %s", strerror(r));
+		return;
+	}
+	if (dp->mst_only) {
+		r = qcom_dp_mst_release_payload(dp);
+		if (r)
+			dev_warn(dp->dev, "MST payload retirement failed: %s", strerror(r));
 		return;
 	}
 	if (!dp->streaming)
@@ -188,8 +200,10 @@ void qcom_dp_bridge_post_disable(display_bridge*bridge){
 		return;
 	}
 	r = qcom_dp_mst_release_payload(dp);
-	if (r)
+	if (r) {
 		dev_warn(dp->dev, "MST payload rollback failed: %s", strerror(r));
+		return;
+	}
 	r = qcom_dp_mainlink_disable(dp);
 	if (r) {
 		dev_warn(dp->dev, "DP link cleanup failed: %s", strerror(r));
