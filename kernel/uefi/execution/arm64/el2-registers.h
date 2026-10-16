@@ -1,0 +1,53 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef KERNEL_UEFI_ARM64_EL2_REGISTERS_H
+#define KERNEL_UEFI_ARM64_EL2_REGISTERS_H
+
+#include<stdint.h>
+#include<stdbool.h>
+#include<kernel/task/context.h>
+
+#define EFI_ARM64_SYSREG(op0,op1,crn,crm,op2) (((op0)<<14)|((op1)<<11)|((crn)<<7)|((crm)<<3)|(op2))
+
+typedef enum efi_arm64_el2_register{
+	EFI_ARM64_EL2_SCTLR=EFI_ARM64_SYSREG(3,4,1,0,0),
+	EFI_ARM64_EL2_TTBR0=EFI_ARM64_SYSREG(3,4,2,0,0),
+	EFI_ARM64_EL2_TCR=EFI_ARM64_SYSREG(3,4,2,0,2),
+	EFI_ARM64_EL2_MAIR=EFI_ARM64_SYSREG(3,4,10,2,0),
+	EFI_ARM64_EL2_VBAR=EFI_ARM64_SYSREG(3,4,12,0,0),
+	EFI_ARM64_EL2_TPIDR=EFI_ARM64_SYSREG(3,4,13,0,2),
+	EFI_ARM64_EL2_SPSR=EFI_ARM64_SYSREG(3,4,4,0,0),
+	EFI_ARM64_EL2_ELR=EFI_ARM64_SYSREG(3,4,4,0,1),
+	EFI_ARM64_EL2_ESR=EFI_ARM64_SYSREG(3,4,5,2,0),
+	EFI_ARM64_EL2_FAR=EFI_ARM64_SYSREG(3,4,6,0,0),
+	EFI_ARM64_EL2_HCR=EFI_ARM64_SYSREG(3,4,1,1,0),
+	EFI_ARM64_EL2_CPTR=EFI_ARM64_SYSREG(3,4,1,1,2),
+	EFI_ARM64_EL2_CNTHCTL=EFI_ARM64_SYSREG(3,4,14,1,0),
+	EFI_ARM64_EL2_CNTVOFF=EFI_ARM64_SYSREG(3,4,14,0,3),
+	EFI_ARM64_EL2_VTTBR=EFI_ARM64_SYSREG(3,4,2,1,0),
+	EFI_ARM64_EL2_VTCR=EFI_ARM64_SYSREG(3,4,2,1,2),
+	EFI_ARM64_EL2_MDCR=EFI_ARM64_SYSREG(3,4,1,1,1),
+	EFI_ARM64_EL2_HSTR=EFI_ARM64_SYSREG(3,4,1,1,3),
+	EFI_ARM64_EL2_HACR=EFI_ARM64_SYSREG(3,4,1,1,7),
+	EFI_ARM64_EL2_VPIDR=EFI_ARM64_SYSREG(3,4,0,0,0),
+	EFI_ARM64_EL2_VMPIDR=EFI_ARM64_SYSREG(3,4,0,0,5),
+	EFI_ARM64_SP_EL1=EFI_ARM64_SYSREG(3,4,4,1,0),
+}efi_arm64_el2_register;
+
+typedef enum efi_arm64_el2_baseline{
+	EFI_ARM64_EL2_CPTR_RES1=0x33ff,
+	EFI_ARM64_EL2_COUNTER_ACCESS=1U<<0,
+	EFI_ARM64_EL2_TIMER_ACCESS=1U<<1,
+	EFI_ARM64_MPIDR_RES1=1U<<31,
+}efi_arm64_el2_baseline;
+
+struct efi_execution;
+#if defined(HAVE_cpu_context_aarch64)
+extern int efi_arm64_el2_register_access(
+	struct efi_execution*image,cpu_context_aarch64*frame,
+	efi_arm64_el2_register reg,bool write,uint64_t*value
+);
+#endif
+extern uint64_t efi_arm64_boot_mpidr(void);
+
+#endif

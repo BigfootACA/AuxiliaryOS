@@ -53,7 +53,7 @@ static int preflight(
 		return EFAULT;
 	}
 	const arm64_stage1_context stage={
-		.level=ARM64_STAGE1_EL1,
+		.level=efi_arm64_translation_level(state),
 		.unprivileged=access->unprivileged,
 		.pan=!!(memory->frame->spsr&EFI_ARM64_PSTATE_PAN),
 		.uao=!!(memory->frame->spsr&EFI_ARM64_PSTATE_UAO),

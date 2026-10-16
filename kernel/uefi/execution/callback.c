@@ -41,12 +41,6 @@ void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*co
 	if(!owner||!context||context->arch!=ARCH_ARM64)return;
 	if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);
 	efi_boot_exit_check_layout(image);
-	int error=0;
-	if(image->domain->execution!=EFI_EXECUTION_EL1)error=efi_arm64_cpu_resume(image->domain);
-	/* Another CPU can retire the Runtime after the initial liveness check.
-	 * Cancellation is a sibling kill, not a new guest segmentation fault. */
-	if(error==ECANCELED)task_exit_signal(SIGKILL);
-	if(error)callback_fault(image,context->arm64.elr,"native translation activation failed");
 	cpu_context_aarch64*cpu=&context->arm64;
 	for(;;){
 		if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);
@@ -115,14 +109,24 @@ void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*co
 }
 
 void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
-#if defined(__aarch64__)
+#if defined(HAVE_cpu_context_aarch64)
 	efi_execution*image=container_of(binding,efi_execution,binding);
+#endif
+#if defined(__aarch64__)
 	if(image->domain->execution==EFI_EXECUTION_EL1){
 		efi_el1_run(image,owner,context);
 		return;
 	}
 #endif
 	efi_execution_prepare_resume(binding,owner,context);
+#if defined(HAVE_cpu_context_aarch64)
+	/* Continuations may restore another logical level. Select its execution
+	 * root after all frame changes, immediately before returning to EL0. */
+	if(!owner||!context||context->arch!=ARCH_ARM64)return;
+	int error=efi_arm64_cpu_resume_image(image);
+	if(error==ECANCELED)task_exit_signal(SIGKILL);
+	if(error)callback_fault(image,context->arm64.elr,"native translation activation failed");
+#endif
 }
 
 bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context){

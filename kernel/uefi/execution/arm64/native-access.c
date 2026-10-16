@@ -25,8 +25,8 @@ int efi_arm64_cpu_fetch_instruction(efi_execution*image,uint64_t address,uint32_
 		if(error!=ENOSYS)return error;
 		return mm_copy_from_executable(image->domain->mm,instruction,address,sizeof(*instruction));
 	}
-	efi_arm64_cpu_state*state=image->arm64_translation_state;
-	if(state->domain!=image->domain)return EINVAL;
+	efi_arm64_cpu_state*state=efi_arm64_cpu_image_state(image);
+	if(!state)return EINVAL;
 	/* The live binding retains this attachment. Pin the selected MM before
 	 * dropping the selector lock; revocation/protection and copying are
 	 * checked together under its VMA lock, without a logical translation. */
@@ -45,7 +45,7 @@ int efi_arm64_cpu_fetch_instruction(efi_execution*image,uint64_t address,uint32_
 
 int efi_arm64_cpu_memory_access(efi_execution*image,mm_struct*mm,const exec_memory_access*access){
 	if(!image||!access||mm!=image->domain->mm)return ENOSYS;
-	efi_arm64_cpu_state*state=image->arm64_translation_state;
+	efi_arm64_cpu_state*state=efi_arm64_cpu_image_state(image);
 	if(!state)return ENOSYS;
 	arm64_stage1_state regime;
 	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
@@ -56,7 +56,7 @@ int efi_arm64_cpu_memory_access(efi_execution*image,mm_struct*mm,const exec_memo
 	if(access->size&&access->address>UINTN_MAX-access->size)return EFAULT;
 	int error=0;
 	arm64_stage1_access permissions=(arm64_stage1_access)access->permissions;
-	const arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
+	const arm64_stage1_context context={.level=efi_arm64_translation_level(state)};
 	for(size_t done=0;done<access->size;){
 		arm64_stage1_translation translated={0};
 		error=arm64_stage1_translate(
@@ -93,7 +93,7 @@ bool efi_arm64_cpu_memory_fault(efi_execution*image,cpu_context*context){
 		address=frame->far;
 	}else return false;
 	efi_arm64_cpu_state*state;
-	int error=efi_arm64_cpu_begin(image->domain,&state);
+	int error=efi_arm64_cpu_begin_level(image->domain,efi_arm64_cpu_current_level(image),&state);
 	if(error)goto abort;
 	if(!state->native_active){
 		efi_arm64_cpu_end(state);
@@ -135,7 +135,7 @@ abort:
 bool efi_arm64_cpu_atomic_fault(efi_execution*image,cpu_context_aarch64*frame){
 	if(!image||!frame||frame->esr_data.EC!=ESR_EC_UNKNOWN)return false;
 	efi_arm64_cpu_state*state;
-	int error=efi_arm64_cpu_begin(image->domain,&state);
+	int error=efi_arm64_cpu_begin_level(image->domain,efi_arm64_cpu_current_level(image),&state);
 	if(!error){
 		/* v8.0 hosts decode LSE as Undefined before translating its operand.
 		 * Execute only recognized atomics here, with the same ownership and
@@ -151,9 +151,9 @@ bool efi_arm64_cpu_atomic_fault(efi_execution*image,cpu_context_aarch64*frame){
 	task_exit_signal(error==ENOMEM?SIGKILL:SIGSEGV);
 }
 
-int efi_arm64_cpu_resume(efi_domain*domain){
+static int resume_level(efi_domain*domain,arm64_stage1_level level){
 	efi_arm64_cpu_state*state;
-	int error=efi_arm64_cpu_begin(domain,&state);
+	int error=efi_arm64_cpu_begin_level(domain,level,&state);
 	if(error)return error;
 	if(state->native_error)error=state->native_error;
 	else{
@@ -166,13 +166,54 @@ int efi_arm64_cpu_resume(efi_domain*domain){
 	return error;
 }
 
+int efi_arm64_cpu_resume(efi_domain*domain){
+	return resume_level(domain,ARM64_STAGE1_EL1);
+}
+
+int efi_arm64_cpu_resume_image(efi_execution*image){
+	if(!efi_arm64_cpu_image_state(image))return EINVAL;
+	return resume_level(image->domain,efi_arm64_cpu_current_level(image));
+}
+
+int efi_arm64_cpu_probe_level(efi_execution*image,arm64_stage1_level level,uint64_t address,size_t size,uint32_t permissions){
+	if(!image||!image->domain||!size||address>UINT64_MAX-size)return EINVAL;
+	efi_arm64_cpu_state*bound=NULL;
+	if(level==ARM64_STAGE1_EL1)bound=image->arm64_translation_state;
+	else if(level==ARM64_STAGE1_EL2)bound=image->arm64_el2_translation_state;
+	if(!bound||bound->domain!=image->domain)return EINVAL;
+	efi_arm64_cpu_state*state;
+	int error=efi_arm64_cpu_begin_level(image->domain,level,&state);
+	if(error)return error;
+	const arm64_stage1_context context={.level=level};
+	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
+	operations.read_authorized=efi_arm64_table_read_locked;
+	for(size_t done=0;done<size;){
+		arm64_stage1_translation result;
+		error=arm64_stage1_translate(
+			&state->translation,&operations,state,address+done,size-done,
+			(arm64_stage1_access)permissions,&context,&result
+		);
+		if(error)break;
+		done+=result.span;
+	}
+	efi_arm64_cpu_end(state);
+	return error;
+}
+
 int efi_arm64_cpu_cache_pin(efi_domain*domain,uint64_t address,uint32_t permissions,mm_pinned_region**pin,uintn_t*physical){
+	return efi_arm64_cpu_cache_pin_level(domain,ARM64_STAGE1_EL1,address,permissions,pin,physical);
+}
+
+int efi_arm64_cpu_cache_pin_level(
+	efi_domain*domain,arm64_stage1_level level,uint64_t address,
+	uint32_t permissions,mm_pinned_region**pin,uintn_t*physical
+){
 	if(!pin||!physical)return EINVAL;
 	*pin=NULL;
 	efi_arm64_cpu_state*state;
-	int error=efi_arm64_cpu_begin(domain,&state);
+	int error=efi_arm64_cpu_begin_level(domain,level,&state);
 	if(error)return error;
-	const arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
+	const arm64_stage1_context context={.level=efi_arm64_translation_level(state)};
 	arm64_stage1_translation translated={0};
 	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
 	operations.read_authorized=efi_arm64_table_read_locked;

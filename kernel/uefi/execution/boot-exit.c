@@ -65,7 +65,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	if(!exit)return EFI_OUT_OF_RESOURCES;
 	exit->image=image;
 	int capture=continuation(cpu,&exit->target);
-	if(!capture)capture=efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,NULL);
+	if(!capture)capture=efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_CAPTURE_CONTEXT,capture?EFI_UNSUPPORTED:EFI_SUCCESS,capture,cpu->x1);
 	if(capture){
 		free(exit);
@@ -145,7 +145,7 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 		goto done;
 	}
 	if(continuation(cpu,&exit->target))goto done;
-	if(efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,NULL))goto done;
+	if(efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL))goto done;
 	if(kexec_plan_update_target(exit->plan,&exit->target))goto done;
 	exit->key=cpu->x1;
 	if(!exit->notifications_sent){
@@ -195,12 +195,11 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		*status=EFI_INVALID_PARAMETER;
 		return true;
 	}
-	int capture=efi_arm64_cpu_handoff(image->domain,&exit->target,&exit->mmu,kexec_arm64_memory(exit->architecture));
+	int capture=efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,kexec_arm64_memory(exit->architecture));
 	if(!capture){
-		exit->mmu.vbar=image->arm64_cpu.registers[ARM64_EMULATED_VBAR];
 		capture=kexec_plan_update_target(exit->plan,&exit->target);
 	}
-	if(!capture)capture=kexec_arm64_set_mmu(exit->architecture,&exit->mmu);
+	if(!capture)capture=efi_arm64_cpu_apply_handoff(image,exit->architecture,&exit->mmu);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_VALIDATE_CONTEXT,capture?EFI_UNSUPPORTED:EFI_SUCCESS,capture,exit->key);
 	if(capture){
 		efi_boot_exit_release(image);

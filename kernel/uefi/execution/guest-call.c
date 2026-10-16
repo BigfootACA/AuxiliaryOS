@@ -12,6 +12,7 @@ void efi_guest_save(efi_execution*image,task*owner,cpu_context*context,efi_guest
 #if defined(HAVE_cpu_context_aarch64)
 	frame->cpu=context->arm64;
 	frame->stack_selector=image->arm64_cpu.registers[ARM64_EMULATED_SPSEL];
+	frame->level=image->arm64_cpu.level;
 #else
 	(void)context;
 #endif
@@ -25,7 +26,12 @@ void efi_guest_save(efi_execution*image,task*owner,cpu_context*context,efi_guest
 void efi_guest_restore(efi_execution*image,task*owner,cpu_context*context,efi_guest_frame*frame){
 	free(image->continuation.handles);
 #if defined(HAVE_cpu_context_aarch64)
+	if(image->arm64_cpu.registers[ARM64_EMULATED_SPSEL]){
+		if(image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2)image->arm64_cpu.sp_el2=context->arm64.sp;
+		else image->arm64_cpu.sp_el1=context->arm64.sp;
+	}else image->arm64_cpu.registers[ARM64_EMULATED_SP_EL0]=context->arm64.sp;
 	context->arm64=frame->cpu;
+	image->arm64_cpu.level=frame->level;
 	image->arm64_cpu.registers[ARM64_EMULATED_SPSEL]=frame->stack_selector;
 	arm_write_tpidr(frame->tls);
 #else

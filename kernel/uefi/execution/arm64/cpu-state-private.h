@@ -42,6 +42,7 @@ typedef struct efi_arm64_table_chunk{
 typedef struct efi_arm64_cpu_state{
 	efi_domain_attachment attachment;
 	efi_domain*domain;
+	struct efi_arm64_cpu_state*warning_owner;
 	mutex lock;
 	spinlock translation_lock;
 	wait_queue translation_idle;
@@ -64,6 +65,13 @@ typedef struct efi_arm64_cpu_state{
 	bool mmu_pending;
 }efi_arm64_cpu_state;
 
+static inline arm64_stage1_level efi_arm64_translation_level(const efi_arm64_cpu_state*state){
+	return state->translation.regime==ARM64_STAGE1_REGIME_EL2?ARM64_STAGE1_EL2:ARM64_STAGE1_EL1;
+}
+
+/* Caller retains the Runtime lifecycle lock through use of the result. */
+extern efi_arm64_cpu_state*efi_arm64_cpu_find_level(efi_domain*domain,arm64_stage1_level level);
+extern efi_arm64_cpu_state*efi_arm64_cpu_image_state(struct efi_execution*image);
 /* Lifecycle/CPU locks serialize table ownership and index publication.
  * Grow allocates outside domain/VMA locks; allocate/pointer use owned pages. */
 extern int efi_arm64_table_grow(efi_arm64_cpu_state*state);
@@ -77,6 +85,7 @@ extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
 extern int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,size_t size);
 extern const arm64_stage1_physical_ops efi_arm64_physical_ops;
 extern int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state);
+extern int efi_arm64_cpu_begin_level(efi_domain*domain,arm64_stage1_level level,efi_arm64_cpu_state**state);
 extern void efi_arm64_cpu_end(efi_arm64_cpu_state*state);
 /* Acquire under cpu_begin's mutexes; release needs none of those mutexes.
  * Translation-register writers drain these leases before publishing changes. */

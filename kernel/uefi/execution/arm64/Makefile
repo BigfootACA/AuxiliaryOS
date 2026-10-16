@@ -3,6 +3,7 @@ target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el1-domai
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el1-state.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el1-run.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/cpu-state.c.o
+target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el2-registers.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/identity-tables.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/identity-index.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/physical-access.c.o

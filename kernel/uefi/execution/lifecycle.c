@@ -82,7 +82,8 @@ static int attach(exec_binding*binding,task*owner){
 	if(domain->state!=EFI_DOMAIN_LIVE||image->owner)r=ECANCELED;
 	else{
 #if defined(HAVE_cpu_context_aarch64)
-		arm64_emulated_cpu_init(&image->arm64_cpu);
+		r=efi_arm64_cpu_thread_init(image);
+		if(r)goto done;
 		uint64_t counter=arm_read_cntvct();
 		uint32_t frequency=(uint32_t)arm_read_cntfrq();
 		r=arm64_emulated_pmu_init(&image->arm64_pmu,counter,frequency,ARM64_EMULATED_PMU_CYCLE_HZ);

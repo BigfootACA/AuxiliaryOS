@@ -40,7 +40,7 @@ int efi_arm64_native_map_locked(
 	if(address<VIRT_USER_START)return EFAULT;
 	if(address>=VIRT_USER_END&&!arm64_mmu_upper_address(round_down(address,PAGE_SIZE),PAGE_SIZE))return ENOTSUP;
 	uintn_t page=round_down((uintn_t)address,PAGE_SIZE);
-	const arm64_stage1_context context={.level=ARM64_STAGE1_EL1};
+	const arm64_stage1_context context={.level=efi_arm64_translation_level(state)};
 	arm64_stage1_translation translation={0};
 	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
 	operations.read_authorized=efi_arm64_table_read_locked;

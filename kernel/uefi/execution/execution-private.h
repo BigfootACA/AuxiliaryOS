@@ -73,6 +73,7 @@ typedef struct efi_guest_frame{
 	efi_image_record*previous;
 	efi_event_continuation continuation;
 	uint64_t stack_selector;
+	arm64_emulated_level level;
 }efi_guest_frame;
 
 typedef struct efi_callback_frame{
@@ -149,6 +150,7 @@ typedef struct efi_execution{
 	bool registered;
 	arm64_emulated_cpu arm64_cpu;
 	struct efi_arm64_cpu_state*arm64_translation_state;
+	struct efi_arm64_cpu_state*arm64_el2_translation_state;
 	arm64_emulated_pmu arm64_pmu;
 	struct efi_boot_exit*boot_exit;
 	struct efi_el1_thread*el1;

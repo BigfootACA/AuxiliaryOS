@@ -8,7 +8,7 @@
 #include<reference/tcr.h>
 #include<reference/id_aa64mmfr0.h>
 
-static const char architecture_key;
+static const char architecture_keys[ARM64_STAGE1_EL2+1];
 
 static void memory_changed(efi_domain_attachment*attachment,efi_memory_change change){
 	if(change==EFI_MEMORY_MAPPING_ADDED)return;
@@ -27,49 +27,67 @@ static void release(efi_domain_attachment*attachment){
 	free(state);
 }
 
-static efi_arm64_cpu_state*find(efi_domain*domain){
-	efi_domain_attachment*attachment=efi_domain_attachment_find(domain,&architecture_key);
+efi_arm64_cpu_state*efi_arm64_cpu_find_level(efi_domain*domain,arm64_stage1_level level){
+	if(level!=ARM64_STAGE1_EL1&&level!=ARM64_STAGE1_EL2)return NULL;
+	efi_domain_attachment*attachment=efi_domain_attachment_find(domain,architecture_keys+level);
 	return attachment?container_of(attachment,efi_arm64_cpu_state,attachment):NULL;
+}
+
+arm64_stage1_level efi_arm64_cpu_current_level(const efi_execution*image){
+	if(image&&image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2)return ARM64_STAGE1_EL2;
+	return ARM64_STAGE1_EL1;
+}
+
+efi_arm64_cpu_state*efi_arm64_cpu_image_state(efi_execution*image){
+	if(!image||!image->domain)return NULL;
+	efi_arm64_cpu_state*state=image->arm64_translation_state;
+	if(efi_arm64_cpu_current_level(image)==ARM64_STAGE1_EL2)state=image->arm64_el2_translation_state;
+	if(!state||state->domain!=image->domain||efi_arm64_translation_level(state)!=efi_arm64_cpu_current_level(image))return NULL;
+	return state;
+}
+
+int efi_arm64_cpu_thread_init(efi_execution*image){
+	if(!image||!image->arm64_translation_state)return EINVAL;
+	arm64_emulated_level level=ARM64_EMULATED_LEVEL_EL1;
+	if(image->arm64_el2_translation_state)level=ARM64_EMULATED_LEVEL_EL2;
+	return arm64_emulated_cpu_init_level(&image->arm64_cpu,level);
 }
 
 int efi_arm64_cpu_bind(efi_execution*image){
 	if(!image||!image->domain)return EINVAL;
 	mutex_lock_uninterruptible(&image->domain->lifecycle_lock);
-	image->arm64_translation_state=find(image->domain);
+	image->arm64_translation_state=efi_arm64_cpu_find_level(image->domain,ARM64_STAGE1_EL1);
+	image->arm64_el2_translation_state=efi_arm64_cpu_find_level(image->domain,ARM64_STAGE1_EL2);
 	mutex_unlock(&image->domain->lifecycle_lock);
 	return image->arm64_translation_state?0:ENODEV;
 }
 
-int efi_arm64_cpu_prepare(efi_domain*domain){
-	if(!domain)return EINVAL;
-	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+static int prepare_level(efi_domain*domain,arm64_stage1_level level){
 	int error=0;
-	if(find(domain))goto done;
+	if(efi_arm64_cpu_find_level(domain,level))return 0;
 	efi_arm64_cpu_state*state=zalloc(sizeof(*state));
-	if(!state){
-		error=ENOMEM;
-		goto done;
-	}
+	if(!state)return ENOMEM;
 	state->domain=domain;
-	state->attachment.key=&architecture_key;
+	state->warning_owner=level==ARM64_STAGE1_EL1?state:efi_arm64_cpu_find_level(domain,ARM64_STAGE1_EL1);
+	state->attachment.key=architecture_keys+level;
 	state->attachment.release=release;
 	state->attachment.memory_changed=memory_changed;
 	mutex_init(&state->lock,"efi-arm64-cpu");
 	spinlock_init(&state->translation_lock);
 	state->translation_idle=(wait_queue)wait_queue_initiator("efi-arm64-translation");
 	arm64_stage1_init(&state->translation);
+	if(level==ARM64_STAGE1_EL2)state->translation.regime=ARM64_STAGE1_REGIME_EL2;
 	state->native_mm=mm_new();
 	if(!state->native_mm){
 		free(state);
-		error=ENOMEM;
-		goto done;
+		return ENOMEM;
 	}
 	state->native_upper=arm64_mmu_upper_create(state->native_mm->root);
 	if(!state->native_upper){
 		error=errno?:ENOMEM;
 		mm_unref(state->native_mm);
 		free(state);
-		goto done;
+		return error;
 	}
 	error=efi_arm64_table_refresh(state);
 	if(!error){
@@ -87,20 +105,40 @@ int efi_arm64_cpu_prepare(efi_domain*domain){
 		state->initial[ARM64_STAGE1_MAIR]=UINT64_C(0xff);
 		state->initial[ARM64_STAGE1_SCTLR]=ARM64_STAGE1_SCTLR_RES1|ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1|ARM64_STAGE1_SCTLR_M|
 			ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I|ARM64_STAGE1_SCTLR_SA;
+		if(level==ARM64_STAGE1_EL2){
+			uint64_t ps=bit_to_tcr_ps(MIN(arm_get_phy_addr_bits(),48));
+			state->initial[ARM64_STAGE1_TCR]=ARM64_STAGE1_TCR_EL2_RES1|16|(ps<<ARM64_STAGE1_TCR_EL2_PS_SHIFT)|(control.value&UINT64_C(0xff00));
+			state->initial[ARM64_STAGE1_SCTLR]=ARM64_STAGE1_SCTLR_EL2_RES1|ARM64_STAGE1_SCTLR_M|
+				ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I|ARM64_STAGE1_SCTLR_SA;
+		}
 		memcpy(state->translation.registers,state->initial,sizeof(state->initial));
 		efi_status status=efi_domain_attachment_install(domain,&state->attachment);
 		if(status!=EFI_SUCCESS)error=status==EFI_ABORTED?ECANCELED:EIO;
 	}
 	if(error)release(&state->attachment);
-done:
+	return error;
+}
+
+int efi_arm64_cpu_prepare(efi_domain*domain){
+	if(!domain)return EINVAL;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	int error=prepare_level(domain,ARM64_STAGE1_EL1);
+	kexec_execution_level physical=KEXEC_LEVEL_EL1;
+	if(!error&&domain->execution==EFI_EXECUTION_EL0&&!kexec_arm64_preferred_level(&physical)&&physical==KEXEC_LEVEL_EL2)
+		error=prepare_level(domain,ARM64_STAGE1_EL2);
 	mutex_unlock(&domain->lifecycle_lock);
 	return error;
 }
 
 int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state){
+	return efi_arm64_cpu_begin_level(domain,ARM64_STAGE1_EL1,state);
+}
+
+int efi_arm64_cpu_begin_level(efi_domain*domain,arm64_stage1_level level,efi_arm64_cpu_state**state){
 	if(!domain||!state)return EINVAL;
+	if(level!=ARM64_STAGE1_EL1&&level!=ARM64_STAGE1_EL2)return EINVAL;
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
-	*state=find(domain);
+	*state=efi_arm64_cpu_find_level(domain,level);
 	if(!*state){
 		mutex_unlock(&domain->lifecycle_lock);
 		return ENODEV;
@@ -156,8 +194,12 @@ static void drain_translation_runs(efi_arm64_cpu_state*state){
 }
 
 int efi_arm64_cpu_read(efi_domain*domain,arm64_stage1_register reg,uint64_t*value){
+	return efi_arm64_cpu_read_level(domain,ARM64_STAGE1_EL1,reg,value);
+}
+
+int efi_arm64_cpu_read_level(efi_domain*domain,arm64_stage1_level level,arm64_stage1_register reg,uint64_t*value){
 	efi_arm64_cpu_state*state;
-	int error=efi_arm64_cpu_begin(domain,&state);
+	int error=efi_arm64_cpu_begin_level(domain,level,&state);
 	if(error)return error;
 	error=arm64_stage1_register_read(&state->translation,reg,value);
 	efi_arm64_cpu_end(state);
@@ -181,22 +223,30 @@ static bool native_regime(const efi_arm64_cpu_state*state){
 }
 
 int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_stage1_register reg,uint64_t value){
+	return efi_arm64_cpu_write_level_frame(domain,ARM64_STAGE1_EL1,frame,reg,value);
+}
+
+int efi_arm64_cpu_write_level_frame(
+	efi_domain*domain,arm64_stage1_level level,cpu_context_aarch64*frame,
+	arm64_stage1_register reg,uint64_t value
+){
 	efi_arm64_cpu_state*state;
-	int error=efi_arm64_cpu_begin(domain,&state);
+	int error=efi_arm64_cpu_begin_level(domain,level,&state);
 	if(error)return error;
 	drain_translation_runs(state);
-	bool warn=(unsigned)reg<ARM64_STAGE1_PAR&&!state->mmu_warned;
-	if(warn)state->mmu_warned=true;
+	bool warn=(unsigned)reg<ARM64_STAGE1_PAR&&!state->warning_owner->mmu_warned;
+	if(warn)state->warning_owner->mmu_warned=true;
 	uint64_t id=domain->id;
 	/* The firmware PFR0 view advertises AArch64-only EL0. These reserved
 	 * fields read as one and ignore attempts to clear them before EBS too. */
-	if(reg==ARM64_STAGE1_SCTLR)value|=ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1;
+	if(reg==ARM64_STAGE1_SCTLR&&level==ARM64_STAGE1_EL1)value|=ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1;
+	if(reg==ARM64_STAGE1_SCTLR&&level==ARM64_STAGE1_EL2)value|=ARM64_STAGE1_SCTLR_EL2_RES1;
 	arm64_stage1_state candidate=state->translation;
 	if(reg>=ARM64_STAGE1_PAR)error=EINVAL;
 	else error=arm64_stage1_register_write(&candidate,reg,value);
 	if(!error&&(reg==ARM64_STAGE1_TTBR0||reg==ARM64_STAGE1_TTBR1)){
 		uint64_t root=value&ARM64_STAGE1_PA_MASK&~UINT64_C(1);
-		if(!root&&reg==ARM64_STAGE1_TTBR0)error=EFAULT;
+		if(!root&&reg==ARM64_STAGE1_TTBR0&&(candidate.registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M))error=EFAULT;
 		else if(root)error=efi_arm64_physical_ops.authorize(state,root,sizeof(uint64_t),ARM64_STAGE1_READ);
 	}
 	if(!error&&candidate.registers[reg]!=state->translation.registers[reg]){
@@ -230,11 +280,19 @@ int efi_arm64_cpu_translate(
 	efi_domain*domain,uint64_t address,arm64_stage1_access access,
 	arm64_stage1_level level,uint64_t*par
 ){
+	return efi_arm64_cpu_translate_level(domain,ARM64_STAGE1_EL1,address,access,level,false,par);
+}
+
+int efi_arm64_cpu_translate_level(
+	efi_domain*domain,arm64_stage1_level bank,uint64_t address,
+	arm64_stage1_access access,arm64_stage1_level level,bool mmu_disabled,uint64_t*par
+){
 	if(!par)return EINVAL;
 	efi_arm64_cpu_state*state;
-	int error=efi_arm64_cpu_begin(domain,&state);
+	int error=efi_arm64_cpu_begin_level(domain,bank,&state);
 	if(error)return error;
 	arm64_stage1_state translated=state->translation;
+	if(mmu_disabled)translated.registers[ARM64_STAGE1_SCTLR]&=~ARM64_STAGE1_SCTLR_M;
 	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
 	operations.read_authorized=efi_arm64_table_read_locked;
 	error=arm64_stage1_address_translate(&translated,&operations,state,address,access,level);
@@ -249,8 +307,12 @@ int efi_arm64_cpu_translate(
 }
 
 int efi_arm64_cpu_invalidate(efi_domain*domain){
+	return efi_arm64_cpu_invalidate_level(domain,ARM64_STAGE1_EL1);
+}
+
+int efi_arm64_cpu_invalidate_level(efi_domain*domain,arm64_stage1_level level){
 	efi_arm64_cpu_state*state;
-	int error=efi_arm64_cpu_begin(domain,&state);
+	int error=efi_arm64_cpu_begin_level(domain,level,&state);
 	if(error)return error;
 	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
 	arm64_stage1_invalidate(&state->translation);
@@ -260,12 +322,8 @@ int efi_arm64_cpu_invalidate(efi_domain*domain){
 	return error;
 }
 
-int efi_arm64_cpu_hold(efi_domain*domain,kexec_plan*plan){
-	if(!domain||!plan)return EINVAL;
-	mutex_lock_uninterruptible(&domain->lifecycle_lock);
-	efi_arm64_cpu_state*state=find(domain);
-	int error=ENODEV;
-	if(!state)goto done;
+static int hold_level(efi_arm64_cpu_state*state,kexec_plan*plan){
+	int error=0;
 	mutex_lock_uninterruptible(&state->lock);
 	if(state->sealed){
 		error=EBUSY;
@@ -291,7 +349,30 @@ int efi_arm64_cpu_hold(efi_domain*domain,kexec_plan*plan){
 	if(!error)state->sealed=true;
 unlock:
 	mutex_unlock(&state->lock);
-done:
+	return error;
+}
+
+int efi_arm64_cpu_hold(efi_domain*domain,kexec_plan*plan){
+	if(!domain||!plan)return EINVAL;
+	mutex_lock_uninterruptible(&domain->lifecycle_lock);
+	unsigned held=0;
+	int error=0;
+	for(arm64_stage1_level level=ARM64_STAGE1_EL1;level<=ARM64_STAGE1_EL2;level++){
+		efi_arm64_cpu_state*state=efi_arm64_cpu_find_level(domain,level);
+		if(!state){
+			if(level==ARM64_STAGE1_EL1)error=ENODEV;
+			break;
+		}
+		if((error=hold_level(state,plan)))break;
+		held|=1U<<level;
+	}
+	if(error)for(arm64_stage1_level level=ARM64_STAGE1_EL1;level<=ARM64_STAGE1_EL2;level++){
+		if(!(held&(1U<<level)))continue;
+		efi_arm64_cpu_state*state=efi_arm64_cpu_find_level(domain,level);
+		mutex_lock_uninterruptible(&state->lock);
+		state->sealed=false;
+		mutex_unlock(&state->lock);
+	}
 	mutex_unlock(&domain->lifecycle_lock);
 	return error;
 }
@@ -299,8 +380,9 @@ done:
 void efi_arm64_cpu_unseal(efi_domain*domain){
 	if(!domain)return;
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
-	efi_arm64_cpu_state*state=find(domain);
-	if(state){
+	for(arm64_stage1_level level=ARM64_STAGE1_EL1;level<=ARM64_STAGE1_EL2;level++){
+		efi_arm64_cpu_state*state=efi_arm64_cpu_find_level(domain,level);
+		if(!state)continue;
 		mutex_lock_uninterruptible(&state->lock);
 		state->sealed=false;
 		mutex_unlock(&state->lock);

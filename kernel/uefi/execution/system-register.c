@@ -5,16 +5,19 @@
 #include<platform.h>
 #include<reference/current_el.h>
 #include<reference/sctlr.h>
+#include<reference/tcr.h>
+#include<reference/id_aa64mmfr0.h>
 #include"arm64/cpu-state.h"
 #include"arm64/thread-state.h"
+#include"arm64/el2-registers.h"
 #include<arch/arm64/emulated-atomic.h>
 #include<arch/arm64/smccc.h>
 
-#define EFI_ARM64_SYSREG(op0,op1,crn,crm,op2) (((op0)<<14)|((op1)<<11)|((crn)<<7)|((crm)<<3)|(op2))
 #define EFI_ARM64_MRS_MASK UINT32_C(0xFFF00000)
 #define EFI_ARM64_MRS_OPCODE UINT32_C(0xD5300000)
 #define EFI_ARM64_MSR_OPCODE UINT32_C(0xD5100000)
 #define EFI_ARM64_CACHE_MASK UINT32_C(0xFFFFFFE0)
+#define EFI_ARM64_FIRMWARE_MASK UINT32_C(0xFFE0001F)
 #define EFI_ARM64_ISAR0_NATIVE_MASK UINT64_C(0x000ffffff0fffff0)
 #define EFI_ARM64_ISAR1_JSCVT_MASK (UINT64_C(15)<<12)
 #define EFI_ARM64_ISAR1_FCMA_MASK (UINT64_C(15)<<16)
@@ -43,7 +46,10 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_SPSEL=EFI_ARM64_SYSREG(3,0,4,2,0),
 	EFI_ARM64_CPACR=EFI_ARM64_SYSREG(3,0,1,0,2),
 	EFI_ARM64_MIDR=EFI_ARM64_SYSREG(3,0,0,0,0),
+	EFI_ARM64_MPIDR=EFI_ARM64_SYSREG(3,0,0,0,5),
 	EFI_ARM64_ID_PFR0=EFI_ARM64_SYSREG(3,0,0,4,0),
+	EFI_ARM64_ID_MMFR0=EFI_ARM64_SYSREG(3,0,0,7,0),
+	EFI_ARM64_ID_MMFR1=EFI_ARM64_SYSREG(3,0,0,7,1),
 	EFI_ARM64_ID_MMFR2=EFI_ARM64_SYSREG(3,0,0,7,2),
 	EFI_ARM64_ID_ISAR0=EFI_ARM64_SYSREG(3,0,0,6,0),
 	EFI_ARM64_ID_ISAR1=EFI_ARM64_SYSREG(3,0,0,6,1),
@@ -70,6 +76,7 @@ typedef enum efi_arm64_system_register{
 typedef enum efi_arm64_processor_feature{
 	EFI_ARM64_PFR0_EL0_AARCH64=1U<<0,
 	EFI_ARM64_PFR0_EL1_AARCH64=1U<<4,
+	EFI_ARM64_PFR0_EL2_AARCH64=1U<<8,
 	EFI_ARM64_PFR0_FP_MASK=15U<<16,
 	EFI_ARM64_PFR0_ADVSIMD_MASK=15U<<20,
 }efi_arm64_processor_feature;
@@ -99,6 +106,8 @@ typedef enum efi_arm64_translation_instruction{
 	EFI_ARM64_AT_S1E1W=0xD5087820,
 	EFI_ARM64_AT_S1E0R=0xD5087840,
 	EFI_ARM64_AT_S1E0W=0xD5087860,
+	EFI_ARM64_AT_S1E2R=0xD50C7800,
+	EFI_ARM64_AT_S1E2W=0xD50C7820,
 	EFI_ARM64_TLBI_VMALLE1=0xD5088700,
 	EFI_ARM64_TLBI_VAE1=0xD5088720,
 	EFI_ARM64_TLBI_ASIDE1=0xD5088740,
@@ -111,6 +120,16 @@ typedef enum efi_arm64_translation_instruction{
 	EFI_ARM64_TLBI_VAAE1IS=0xD5088360,
 	EFI_ARM64_TLBI_VALE1IS=0xD50883A0,
 	EFI_ARM64_TLBI_VAALE1IS=0xD50883E0,
+	EFI_ARM64_TLBI_ALLE2=0xD50C8700,
+	EFI_ARM64_TLBI_VAE2=0xD50C8720,
+	EFI_ARM64_TLBI_VALE2=0xD50C87A0,
+	EFI_ARM64_TLBI_ALLE2IS=0xD50C8300,
+	EFI_ARM64_TLBI_VAE2IS=0xD50C8320,
+	EFI_ARM64_TLBI_VALE2IS=0xD50C83A0,
+	EFI_ARM64_TLBI_ALLE1=0xD50C8780,
+	EFI_ARM64_TLBI_ALLE1IS=0xD50C8380,
+	EFI_ARM64_TLBI_VMALLS12E1=0xD50C87C0,
+	EFI_ARM64_TLBI_VMALLS12E1IS=0xD50C83C0,
 }efi_arm64_translation_instruction;
 
 #if defined(HAVE_cpu_context_aarch64)
@@ -165,22 +184,35 @@ static bool pmu_register(efi_arm64_system_register reg,arm64_emulated_pmu_regist
 static bool translation_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32_t instruction){
 	efi_arm64_translation_instruction operation=instruction&EFI_ARM64_CACHE_MASK;
 	arm64_stage1_level level;
+	arm64_stage1_level bank=ARM64_STAGE1_EL1;
 	arm64_stage1_access access;
 	switch(operation){
 		case EFI_ARM64_AT_S1E1R:level=ARM64_STAGE1_EL1,access=ARM64_STAGE1_READ;break;
 		case EFI_ARM64_AT_S1E1W:level=ARM64_STAGE1_EL1,access=ARM64_STAGE1_WRITE;break;
 		case EFI_ARM64_AT_S1E0R:level=ARM64_STAGE1_EL0,access=ARM64_STAGE1_READ;break;
 		case EFI_ARM64_AT_S1E0W:level=ARM64_STAGE1_EL0,access=ARM64_STAGE1_WRITE;break;
+		case EFI_ARM64_AT_S1E2R:bank=level=ARM64_STAGE1_EL2,access=ARM64_STAGE1_READ;break;
+		case EFI_ARM64_AT_S1E2W:bank=level=ARM64_STAGE1_EL2,access=ARM64_STAGE1_WRITE;break;
 		case EFI_ARM64_TLBI_VMALLE1:case EFI_ARM64_TLBI_VAE1:case EFI_ARM64_TLBI_ASIDE1:
 		case EFI_ARM64_TLBI_VAAE1:case EFI_ARM64_TLBI_VALE1:case EFI_ARM64_TLBI_VAALE1:
 		case EFI_ARM64_TLBI_VMALLE1IS:case EFI_ARM64_TLBI_VAE1IS:case EFI_ARM64_TLBI_ASIDE1IS:
 		case EFI_ARM64_TLBI_VAAE1IS:case EFI_ARM64_TLBI_VALE1IS:case EFI_ARM64_TLBI_VAALE1IS:
 			return efi_arm64_cpu_invalidate(image->domain)==0;
+		case EFI_ARM64_TLBI_ALLE2:case EFI_ARM64_TLBI_VAE2:case EFI_ARM64_TLBI_VALE2:
+		case EFI_ARM64_TLBI_ALLE2IS:case EFI_ARM64_TLBI_VAE2IS:case EFI_ARM64_TLBI_VALE2IS:
+			if(image->arm64_cpu.level!=ARM64_EMULATED_LEVEL_EL2)return false;
+			return efi_arm64_cpu_invalidate_level(image->domain,ARM64_STAGE1_EL2)==0;
+		case EFI_ARM64_TLBI_ALLE1:case EFI_ARM64_TLBI_ALLE1IS:
+		case EFI_ARM64_TLBI_VMALLS12E1:case EFI_ARM64_TLBI_VMALLS12E1IS:
+			if(image->arm64_cpu.level!=ARM64_EMULATED_LEVEL_EL2)return false;
+			return efi_arm64_cpu_invalidate(image->domain)==0;
 		default:return false;
 	}
+	if(bank==ARM64_STAGE1_EL2&&image->arm64_cpu.level!=ARM64_EMULATED_LEVEL_EL2)return false;
 	unsigned source=instruction&31U;
 	uint64_t address=source<ARRAY_SIZE(cpu->gregs)?cpu->gregs[source]:0;
-	return efi_arm64_cpu_translate(image->domain,address,access,level,&image->arm64_cpu.registers[ARM64_EMULATED_PAR])==0;
+	bool disabled=bank==ARM64_STAGE1_EL1&&(image->arm64_cpu.hcr&ARM64_EMULATED_HCR_TGE);
+	return efi_arm64_cpu_translate_level(image->domain,bank,address,access,level,disabled,&image->arm64_cpu.registers[ARM64_EMULATED_PAR])==0;
 }
 
 static bool cache_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32_t instruction){
@@ -205,7 +237,7 @@ static bool cache_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32
 	 * and other Runtimes' physical addresses cannot become cache operands. */
 	mm_pinned_region*pin=NULL;
 	uintn_t physical=0;
-	if(efi_arm64_cpu_cache_pin(image->domain,address,permissions,&pin,&physical))return false;
+	if(efi_arm64_cpu_cache_pin_level(image->domain,efi_arm64_cpu_current_level(image),address,permissions,&pin,&physical))return false;
 	uintn_t mapped=mm_phys_to_virt(physical);
 	switch(operation){
 		case EFI_ARM64_DC_CVAU:arm_clean_data_cache_to_pou_by_mva(mapped);break;
@@ -229,6 +261,9 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	if(context->arch!=ARCH_ARM64)return false;
 	if(cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS&&cpu->esr_data.EC!=ESR_EC_UNKNOWN)return false;
 	if(efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction))return false;
+	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&(instruction&EFI_ARM64_FIRMWARE_MASK)==EFI_ARM64_HVC&&
+		image->arm64_cpu.highest_level==ARM64_EMULATED_LEVEL_EL2)
+		return efi_arm64_hypercall(image,cpu,(uint16_t)(instruction>>5));
 	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&(instruction==EFI_ARM64_SMC||instruction==EFI_ARM64_HVC)){
 		/* EL0 has no secure-monitor/hypervisor conduit. Complete SMCCC #0
 		 * calls with its standard unsupported result instead of injecting an
@@ -253,14 +288,28 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	arm64_emulated_pmu_register pmu;
 	if(opcode==EFI_ARM64_MSR_OPCODE){
 		value=target<ARRAY_SIZE(cpu->gregs)?cpu->gregs[target]:0;
+		int error=efi_arm64_el2_register_access(image,cpu,(efi_arm64_el2_register)reg,true,&value);
+		if(error!=ENOSYS){
+			if(error)return false;
+			cpu->elr+=sizeof(instruction);
+			return true;
+		}
 		if(pmu_register(reg,&pmu)){
 			if(arm64_emulated_pmu_write(&image->arm64_pmu,pmu,arm_read_cntvct(),value))return false;
 		}else if(thread_register(reg,&thread)){
 			if(!efi_arm64_thread_write(image,cpu,thread,value))return false;
 		}
-		else if(!translation_register(reg,&translation)||efi_arm64_cpu_write_frame(image->domain,cpu,translation,value))return false;
+		else{
+			cpu_context_aarch64*active=efi_arm64_cpu_current_level(image)==ARM64_STAGE1_EL1?cpu:NULL;
+			if(!translation_register(reg,&translation)||efi_arm64_cpu_write_frame(image->domain,active,translation,value))return false;
+		}
 		cpu->elr+=sizeof(instruction);
 		return true;
+	}
+	int el2_error=efi_arm64_el2_register_access(image,cpu,(efi_arm64_el2_register)reg,false,&value);
+	if(el2_error!=ENOSYS){
+		if(el2_error)return false;
+		goto read;
 	}
 	if(pmu_register(reg,&pmu)){
 		if(arm64_emulated_pmu_read(&image->arm64_pmu,pmu,arm_read_cntvct(),&value))return false;
@@ -277,20 +326,29 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	switch(reg){
 		/* Firmware-visible state belongs to the Runtime; trapped MRS never
 		 * exposes the host privilege level or its private register state. */
-		case EFI_ARM64_CURRENT_EL:value=(uint64_t)CURR_EL1<<CURRENT_EL_BIT_OFF;break;
+		case EFI_ARM64_CURRENT_EL:
+			value=image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2?CURR_EL2:CURR_EL1;
+			value<<=CURRENT_EL_BIT_OFF;
+			break;
 		case EFI_ARM64_MIDR:value=arm_read_midr();break;
+		case EFI_ARM64_MPIDR:value=efi_arm64_boot_mpidr();break;
 		case EFI_ARM64_CNTFRQ:value=arm_read_cntfrq();break;
 		case EFI_ARM64_CNTPCT:value=arm_read_cntpct();break;
 		case EFI_ARM64_CNTVCT:value=arm_read_cntvct();break;
 		case EFI_ARM64_CTR:value=arm_read_cache_info();break;
 		case EFI_ARM64_ID_PFR0:
-			/* DDI0487M.c D24.2.92: scalar FP/NEON execute with saved native
-			 * state. Logical EL0/EL1 support AArch64 only; SVE, GIC and
-			 * higher-EL/private register state are not part of this transport. */
+			/* Scalar FP/NEON use saved native state. Only initialized AArch64
+			 * exception levels are exposed; optional vector/GIC state is hidden. */
 			__asm__ volatile("mrs %0,id_aa64pfr0_el1":"=r"(value));
 			value&=EFI_ARM64_PFR0_FP_MASK|EFI_ARM64_PFR0_ADVSIMD_MASK;
 			value|=EFI_ARM64_PFR0_EL0_AARCH64|EFI_ARM64_PFR0_EL1_AARCH64;
+			if(image->arm64_cpu.highest_level==ARM64_EMULATED_LEVEL_EL2)value|=EFI_ARM64_PFR0_EL2_AARCH64;
 			break;
+		case EFI_ARM64_ID_MMFR0:
+			value=bit_to_tcr_ps(MIN(arm_get_phy_addr_bits(),48));
+			value|=UINT64_C(1)<<20; /* 16KiB, alongside baseline4KiB/64KiB, without LPA2. */
+			break;
+		case EFI_ARM64_ID_MMFR1:value=0;break;
 		case EFI_ARM64_ID_ISAR0:
 			/* Crypto, CRC, atomics, RDM, dot-product and half-precision execute
 			 * natively. Do not advertise TME/RNG or unimplemented extensions. */
