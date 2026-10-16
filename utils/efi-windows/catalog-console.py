@@ -40,6 +40,7 @@ def run():
     parser.add_argument("--stop-desktop", action="store_true", help="Reduce desktop memory fragmentation for legacy CDboot")
     parser.add_argument("--observe-seconds", type=float, default=1200)
     parser.add_argument("--boot-key-delay", type=float, default=1, help="Continuous running seconds before pressing Return")
+    parser.add_argument("--no-boot-key", action="store_true", help="Run an EFI program without sending a boot-selection key")
     args = parser.parse_args()
     if args.observe_seconds <= 0 or args.boot_key_delay <= 0:
         parser.error("observation interval and boot key delay must be positive")
@@ -128,7 +129,7 @@ def run():
                     if args.stop_desktop:
                         send("killall -CONT desktop-session")
                     return 0 if valid and status == 0 else 1
-                if not pressed:
+                if not pressed and not args.no_boot_key:
                     running = qmp(directory, "query-status")["running"]
                     now = time.monotonic()
                     if not running:

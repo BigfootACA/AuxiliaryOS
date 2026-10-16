@@ -28,6 +28,10 @@ $(O)/utils/efi-fixtures/el1-large-memory.c.o: $(TOPDIR)/utils/efi-fixtures/el1-l
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/map-walk-bench.c.o: $(TOPDIR)/utils/efi-fixtures/map-walk-bench.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/watchdog-probe.c.o: $(TOPDIR)/utils/efi-fixtures/watchdog-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
