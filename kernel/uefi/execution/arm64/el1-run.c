@@ -41,9 +41,11 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		if(owner->need_resched)task_yield();
 		(void)signal_deliver(context);
 		efi_execution_prepare_resume(&image->binding,owner,context);
-		int error=efi_el1_export(image,owner,&context->arm64);
+		bool accelerate=!!(info.features&VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES);
+		int error=efi_el1_export(image,owner,&context->arm64,accelerate);
 		if(!error&&(first||virt_vm_memory_revoked(thread->domain->vm)))
 			error=virt_identity_memory_refresh(thread->domain->memory);
+		if(error)efi_el1_release_lease(thread);
 		if(error==EAGAIN||error==EBUSY){
 			task_yield();
 			continue;
@@ -55,7 +57,9 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		}
 		first=false;
 		virt_exit exit={0};
-		error=virt_vcpu_run(thread->vcpu,MIN(EFI_EL1_BUDGET_US,info.max_budget_us),&exit);
+		unsigned flags=thread->translation_lease?VIRT_RUN_UNCHANGED_TRANSLATION_WRITES:0;
+		error=virt_vcpu_run_flags(thread->vcpu,MIN(EFI_EL1_BUDGET_US,info.max_budget_us),flags,&exit);
+		efi_el1_release_lease(thread);
 		if(error==EAGAIN||error==EBUSY){
 			task_yield();
 			continue;

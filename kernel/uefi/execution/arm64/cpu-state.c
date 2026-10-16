@@ -55,6 +55,8 @@ int efi_arm64_cpu_prepare(efi_domain*domain){
 	state->attachment.release=release;
 	state->attachment.memory_changed=memory_changed;
 	mutex_init(&state->lock,"efi-arm64-cpu");
+	spinlock_init(&state->translation_lock);
+	state->translation_idle=(wait_queue)wait_queue_initiator("efi-arm64-translation");
 	arm64_stage1_init(&state->translation);
 	state->native_mm=mm_new();
 	if(!state->native_mm){
@@ -126,6 +128,33 @@ void efi_arm64_cpu_end(efi_arm64_cpu_state*state){
 	mutex_unlock(&state->domain->lifecycle_lock);
 }
 
+void efi_arm64_cpu_run_acquire_locked(efi_arm64_cpu_state*state){
+	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+	state->translation_runs++;
+	spinlock_unlock_irqrestore(&state->translation_lock,flags);
+}
+
+void efi_arm64_cpu_run_release(efi_arm64_cpu_state*state){
+	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+	if(!--state->translation_runs)wait_queue_wake_all(&state->translation_idle);
+	spinlock_unlock_irqrestore(&state->translation_lock,flags);
+}
+
+static void drain_translation_runs(efi_arm64_cpu_state*state){
+	/* cpu_begin's existing mutexes exclude new exports and other writers.
+	 * A returning native run drops its lease without acquiring any of them. */
+	uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
+	while(state->translation_runs){
+		int error=wait_queue_wait_guarded_irqsave(&state->translation_idle,&state->translation_lock,&flags);
+		if(error){
+			spinlock_unlock_irqrestore(&state->translation_lock,flags);
+			task_yield();
+			flags=spinlock_lock_irqsave(&state->translation_lock);
+		}
+	}
+	spinlock_unlock_irqrestore(&state->translation_lock,flags);
+}
+
 int efi_arm64_cpu_read(efi_domain*domain,arm64_stage1_register reg,uint64_t*value){
 	efi_arm64_cpu_state*state;
 	int error=efi_arm64_cpu_begin(domain,&state);
@@ -155,6 +184,7 @@ int efi_arm64_cpu_write_frame(efi_domain*domain,cpu_context_aarch64*frame,arm64_
 	efi_arm64_cpu_state*state;
 	int error=efi_arm64_cpu_begin(domain,&state);
 	if(error)return error;
+	drain_translation_runs(state);
 	bool warn=(unsigned)reg<ARM64_STAGE1_PAR&&!state->mmu_warned;
 	if(warn)state->mmu_warned=true;
 	uint64_t id=domain->id;

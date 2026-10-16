@@ -30,7 +30,13 @@ static const thread_register threads[]={
 	{ARM64_EMULATED_CPACR,NATIVE_CPACR},
 };
 
-int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context){
+void efi_el1_release_lease(efi_el1_thread*thread){
+	efi_arm64_cpu_state*state=thread->translation_lease;
+	thread->translation_lease=NULL;
+	if(state)efi_arm64_cpu_run_release(state);
+}
+
+int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bool accelerate){
 	efi_el1_thread*thread=image->el1;
 	arm64_native_state*state=&thread->state;
 	if(!thread->initialized){
@@ -43,6 +49,12 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context){
 	if(error)return error;
 	for(unsigned index=0;index<ARRAY_SIZE(translations);index++)
 		state->sys[translations[index].native]=shared->translation.registers[translations[index].firmware];
+	/* The first write must reach the ordinary handler and its once-only
+	 * warning. A lease keeps this exact shared snapshot stable during run. */
+	if(accelerate&&shared->mmu_warned&&shared->mmu_pending){
+		efi_arm64_cpu_run_acquire_locked(shared);
+		thread->translation_lease=shared;
+	}
 	efi_arm64_cpu_end(shared);
 	for(unsigned index=0;index<ARRAY_SIZE(threads);index++)
 		state->sys[threads[index].native]=image->arm64_cpu.registers[threads[index].firmware];
@@ -60,7 +72,9 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context){
 	else state->sp_el0=context->sp;
 	state->pstate=(context->spsr&ARM64_EMULATED_NZCV_MASK)|image->arm64_cpu.registers[ARM64_EMULATED_DAIF];
 	state->pstate|=stack?ARM64_NATIVE_PSTATE_EL1H:ARM64_NATIVE_PSTATE_EL1T;
-	return virt_vcpu_set_state(thread->vcpu,state,sizeof(*state));
+	error=virt_vcpu_set_state(thread->vcpu,state,sizeof(*state));
+	if(error)efi_el1_release_lease(thread);
+	return error;
 }
 
 void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,const virt_exit*exit){

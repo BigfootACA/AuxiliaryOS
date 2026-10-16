@@ -44,6 +44,8 @@ typedef struct efi_arm64_cpu_state{
 	efi_domain*domain;
 	mutex lock;
 	spinlock translation_lock;
+	wait_queue translation_idle;
+	unsigned translation_runs;
 	arm64_stage1_state translation;
 	uint64_t initial[ARM64_STAGE1_REGISTER_COUNT];
 	uint64_t mapping_generation;
@@ -76,6 +78,10 @@ extern int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,s
 extern const arm64_stage1_physical_ops efi_arm64_physical_ops;
 extern int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state);
 extern void efi_arm64_cpu_end(efi_arm64_cpu_state*state);
+/* Acquire under cpu_begin's mutexes; release needs none of those mutexes.
+ * Translation-register writers drain these leases before publishing changes. */
+extern void efi_arm64_cpu_run_acquire_locked(efi_arm64_cpu_state*state);
+extern void efi_arm64_cpu_run_release(efi_arm64_cpu_state*state);
 extern int efi_arm64_native_clear_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_native_invalidate_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_native_seed_locked(efi_arm64_cpu_state*state,const cpu_context_aarch64*frame);

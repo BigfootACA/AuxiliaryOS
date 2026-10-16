@@ -77,6 +77,7 @@ int efi_el1_bind(efi_execution*image){
 void efi_el1_release(efi_execution*image){
 	efi_el1_thread*thread=image?image->el1:NULL;
 	if(!thread)return;
+	efi_el1_release_lease(thread);
 	image->el1=NULL;
 	virt_vcpu_unref(thread->vcpu);
 	uintn_t flags=spinlock_lock_irqsave(&thread->domain->ids_lock);

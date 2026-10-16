@@ -22,9 +22,11 @@ typedef struct efi_el1_thread{
 	arm64_native_state state;
 	unsigned id;
 	bool initialized;
+	efi_arm64_cpu_state*translation_lease;
 }efi_el1_thread;
 
-extern int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context);
+extern int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bool accelerate);
 extern void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,const virt_exit*exit);
+extern void efi_el1_release_lease(efi_el1_thread*thread);
 
 #endif
