@@ -226,31 +226,43 @@ static bool range_contains(uint64_t base,size_t span,uint64_t at,size_t size){
 	return at-base<span&&size-1<span-(at-base);
 }
 
-static bool dma_coherent_cpu_range(device*dev,const void*cpu,size_t size){
-	dma_coherent_mapping*m;
+static bool dma_coherent_cpu_range(device *dev, const void *cpu, size_t size)
+{
+	dma_coherent_mapping *m;
 	uintn_t flags;
-	bool found=false;
-	if(!cpu||!size)return false;
-	flags=spinlock_lock_irqsave(&dma_coherent_lock);
-	for(m=dma_coherent_mappings;m;m=m->next)if(m->cpu_coherent&&m->dev==dev&&range_contains((uintn_t)m->cpu,m->size,(uintn_t)cpu,size)){
-		found=true;
+	bool found = false;
+
+	if (!cpu || !size)
+		return false;
+	flags = spinlock_lock_irqsave(&dma_coherent_lock);
+	for (m = dma_coherent_mappings; m; m = m->next) {
+		if (!m->cpu_coherent || m->dev != dev ||
+		    !range_contains((uintn_t)m->cpu, m->size, (uintn_t)cpu, size))
+			continue;
+		found = true;
 		break;
 	}
-	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
+	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 	return found;
 }
 
-static bool dma_coherent_dma_range(device*dev,dma_addr_t dma,size_t size){
-	dma_coherent_mapping*m;
+static bool dma_coherent_dma_range(device *dev, dma_addr_t dma, size_t size)
+{
+	dma_coherent_mapping *m;
 	uintn_t flags;
-	bool found=false;
-	if(!size)return false;
-	flags=spinlock_lock_irqsave(&dma_coherent_lock);
-	for(m=dma_coherent_mappings;m;m=m->next)if(m->cpu_coherent&&m->dev==dev&&range_contains(m->dma,m->size,dma,size)){
-		found=true;
+	bool found = false;
+
+	if (!size)
+		return false;
+	flags = spinlock_lock_irqsave(&dma_coherent_lock);
+	for (m = dma_coherent_mappings; m; m = m->next) {
+		if (!m->cpu_coherent || m->dev != dev ||
+		    !range_contains(m->dma, m->size, dma, size))
+			continue;
+		found = true;
 		break;
 	}
-	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
+	spinlock_unlock_irqrestore(&dma_coherent_lock, flags);
 	return found;
 }
 
