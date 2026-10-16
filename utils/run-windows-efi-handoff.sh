@@ -49,7 +49,7 @@ machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off" -a
 	-drive "file=$WINDOWS_ISO,format=raw,if=none,id=optical,media=cdrom,readonly=on"
 	-device usb-storage,bus=xhci.0,drive=optical
 	-drive "file=$LOGDIR/result.img,format=raw,if=none,id=proof,cache=writeback"
-	-device usb-storage,bus=xhci.0,drive=proof)
+	-device usb-storage,bus=xhci.0,drive=proof,removable=on)
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/dtb.dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"
 python3 utils/efi-windows/run-iso.py --case "$case_id" --version "$WINDOWS_VERSION" \
