@@ -7,6 +7,10 @@ static int dp_release(qcom_dp*dp){
 	bool restore_irq=false;
 	int r;
 	if(!dp)return EINVAL;
+	if(dp->dma_handoff_registered){
+		if((r=device_dma_handoff_unregister(&dp->handoff))!=0)return r;
+		dp->dma_handoff_registered=false;
+	}
 	r = qcom_dp_streams_unregister(dp);
 	if (r)
 		return r;
@@ -218,6 +222,9 @@ static int qcom_dp_probe(device*dev){
 		goto fail;
 	irq_enable(irq);
 	dp->irq_enabled=true;
+	stage = "DMA handoff";
+	if((r=device_dma_handoff_register(&dp->handoff,dev,NULL))!=0)goto fail;
+	dp->dma_handoff_registered=true;
 	dev_info(
 		dev,
 		"%s %s controller v%u.%u, %u lane%s",

@@ -131,6 +131,12 @@ static int stream_release(qcom_dp_stream *stream, qcom_dp_stream_output *data)
 	qcom_dp *dp = stream->dp;
 	int r;
 
+	if (stream->dma_handoff_registered) {
+		r = device_dma_handoff_unregister(&stream->handoff);
+		if (r)
+			return r;
+		stream->dma_handoff_registered = false;
+	}
 	if (stream->output_initialized) {
 		r = display_output_deinit(&data->output);
 		if (r)
@@ -238,6 +244,11 @@ static int stream_probe(device *dev)
 	if (r)
 		goto fail;
 	stream->output_initialized = true;
+	stage = "DMA handoff";
+	r = device_dma_handoff_register(&stream->handoff, dev, NULL);
+	if (r)
+		goto fail;
+	stream->dma_handoff_registered = true;
 	dev_info(dev, "%s: MST stream %u output", stream->name, stream->index);
 	return 0;
 fail:

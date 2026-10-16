@@ -23,6 +23,23 @@ int dpu_configure_dma(qcom_dpu *dpu, device *mdss_dev)
 	return r;
 }
 
+/* Scanout memory belongs to the MDSS device, or to the DPU when only it is attached. */
+static qcom_dpu *dpu_from_dma_owner(device *dev)
+{
+	qcom_dpu *dpu = dev->data;
+
+	if (dev->driver && !strcmp(dev->driver->id, "qcom-mdss"))
+		dpu = qcom_dpu_from_mdss(dev->data);
+	return dpu && dpu->dma_handoff_registered && dpu->handoff.dev == dev ? dpu : NULL;
+}
+
+static int dpu_dma_handoff_stop(device *dev)
+{
+	qcom_dpu *dpu = dpu_from_dma_owner(dev);
+
+	return dpu ? dpu_handoff_stop(dpu) : ENODEV;
+}
+
 int qcom_dpu_bind_output(
 	qcom_dpu*dpu,device*dev,qcom_dpu_intf_type type,unsigned intf_id,display_encoder*encoder,display_plane**plane,display_crtc**crtc
 ){
@@ -537,6 +554,13 @@ static int dpu_release(qcom_dpu*dpu){
 		if (r)
 			return r;
 	}
+	/* Scanout memory is gone, so the DMA owner needs no stop any more. */
+	if (dpu->dma_handoff_registered) {
+		r = device_dma_handoff_unregister(&dpu->handoff);
+		if (r)
+			return r;
+		dpu->dma_handoff_registered = false;
+	}
 	r = dpu_fetch_release(dpu);
 	if (r)
 		return r;
@@ -622,6 +646,11 @@ static int dpu_start(
 	dpu->irq=irq,dpu->irq_registered=true;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
 	irq_enable(irq);
+	/* The DMA owner is attached to its IOMMU by now and has no other participant. */
+	r = device_dma_handoff_register(&dpu->handoff, dpu_dma_device(dpu), dpu_dma_handoff_stop);
+	if (r)
+		goto fail;
+	dpu->dma_handoff_registered = true;
 	dev_info(
 		dev,"%s DPU core v%u.%u with %u scanout pipes",dpu->variant->name,
 		dpu->variant->core_major,dpu->variant->core_minor,dpu->variant->pipe_count

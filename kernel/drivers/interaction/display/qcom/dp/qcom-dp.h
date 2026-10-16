@@ -24,6 +24,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/phy.h>
+#include <kernel/soc/dma-handoff.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/display-dp-mst.h>
 #include<kernel/interaction/display/display-dp-events.h>
@@ -301,6 +302,8 @@ typedef struct qcom_dp_stream {
 	qcom_dp_region regs;
 	clk *pixel_clock;
 	struct display_dp_mst_payload payload;
+	/* Only the CPU touches the output canvases. */
+	device_dma_handoff handoff;
 	unsigned int index;
 	uint8_t mst_port;
 	uint8_t requested_port;
@@ -313,6 +316,7 @@ typedef struct qcom_dp_stream {
 	bool connector_registered;
 	bool dpu_bound;
 	bool output_initialized;
+	bool dma_handoff_registered;
 } qcom_dp_stream;
 
 /* Driver data of the child display device that owns an MST stream output. */
@@ -340,6 +344,8 @@ typedef struct qcom_dp{
 	clk*pixel_clock;
 	phy*dp_phy;
 	display_dp_aux aux;
+	/* Only the CPU touches the output canvas. */
+	device_dma_handoff handoff;
 	display_dp_link sink;
 	struct display_dp_mst mst;
 	struct display_dp_mst_payload payload;
@@ -370,6 +376,7 @@ typedef struct qcom_dp{
 	bool connector_registered;
 	bool output_initialized;
 	bool dpu_bound;
+	bool dma_handoff_registered;
 	bool link_probed;
 	bool trained;
 	bool streaming;

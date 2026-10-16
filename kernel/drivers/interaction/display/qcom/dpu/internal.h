@@ -21,6 +21,7 @@
 #include<kernel/soc/clock.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/soc/dma.h>
+#include <kernel/soc/dma-handoff.h>
 #include<kernel/core/irq.h>
 #include<kernel/time/timer.h>
 #include"catalog-types.h"
@@ -164,6 +165,8 @@ struct qcom_mdss_bus;
 #define INTF_ACTIVE_DATA_HCTL       0x068U
 #define INTF_PANEL_FORMAT           0x090U
 #define INTF_FRAME_LINE_COUNT_EN    0x0a8U
+#define INTF_FRAME_COUNT            0x0acU
+#define INTF_LINE_COUNT             0x0b0U
 #define INTF_MUX                    0x25cU
 #define INTF_WD_TIMER_CTL            0x230U
 #define INTF_WD_TIMER_CTL2           0x234U
@@ -262,6 +265,7 @@ struct qcom_dpu{
 	qcom_dpu_pipe pipes[QCOM_DPU_MAX_PIPES];
 	struct qcom_dpu_perf *perf;
 	struct qcom_dpu_fetch *fetch;
+	device_dma_handoff handoff;
 	unsigned clock_count;
 	unsigned int clocks_enabled;
 	unsigned irq;
@@ -269,6 +273,7 @@ struct qcom_dpu{
 	uint64_t vsync_rate;
 	spinlock irq_lock;
 	bool irq_registered;
+	bool dma_handoff_registered;
 	bool clocks_on;
 	bool perf_required;
 	bool fetch_required;
@@ -330,5 +335,6 @@ extern int dpu_perf_check(qcom_dpu_pipe *pipe, const display_timing *mode,
 extern int dpu_perf_prepare(qcom_dpu_pipe *pipe, const display_timing *mode,
 			     const display_layer_view *layer);
 extern int dpu_perf_stop(qcom_dpu_pipe *pipe);
+extern int dpu_handoff_stop(qcom_dpu *dpu);
 
 #endif

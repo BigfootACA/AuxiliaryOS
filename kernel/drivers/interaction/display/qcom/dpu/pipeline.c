@@ -897,6 +897,104 @@ const display_crtc_ops dpu_crtc_ops = {
 	.atomic_flush = dpu_crtc_flush,
 };
 
+#define DPU_HANDOFF_TIMEOUT_MS 50U
+#define DPU_HANDOFF_IDLE_MS    2U
+
+/* Handoff stop runs with tasks frozen: registers only, no locks or logging. */
+static void dpu_handoff_stop_pipe(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	const qcom_dpu_variant *v = dpu->variant;
+	qcom_dpu_pipe *peer = pipe->split_peer;
+	unsigned int index = (unsigned int)(pipe - dpu->pipes);
+
+	dpu_ctl_route_dma(pipe, false);
+	if (peer)
+		dpu_ctl_route_dma(peer, false);
+	if (peer && v->core_major < 5) {
+		dpu_block_write(dpu, v->ctl[index], CTL_FLUSH,
+				dpu_pipe_flush_mask(pipe) | dpu_pipe_flush_mask(peer));
+	} else {
+		dpu_block_write(dpu, v->ctl[index], CTL_FLUSH, dpu_pipe_flush_mask(pipe));
+		if (peer)
+			dpu_block_write(dpu, v->ctl[peer - dpu->pipes], CTL_FLUSH,
+					dpu_pipe_flush_mask(peer));
+	}
+	if (!pipe->video_mode)
+		return;
+	dpu_block_write(dpu, v->intf[pipe->intf_id], INTF_TIMING_ENGINE_EN, 0);
+	if (peer && !pipe->single_intf_split)
+		dpu_block_write(dpu, v->intf[peer->intf_id], INTF_TIMING_ENGINE_EN, 0);
+}
+
+/* True while an interface still scans out or a command-mode kick is pending. */
+static bool dpu_handoff_sample(qcom_dpu *dpu, uint32_t counts[QCOM_DPU_MAX_PIPES][2])
+{
+	const qcom_dpu_variant *v = dpu->variant;
+	bool changed = false;
+
+	for (unsigned int i = 0; i < v->pipe_count; i++) {
+		qcom_dpu_pipe *pipe = &dpu->pipes[i];
+		uint32_t base, frame, line;
+
+		if (!pipe->bound || !pipe->mode_on)
+			continue;
+		if (!pipe->video_mode) {
+			unsigned int ctl = pipe->single_intf_split && pipe->split_owner
+						   ? (unsigned int)(pipe->split_owner - dpu->pipes)
+						   : i;
+
+			if (dpu_read(dpu, v->ctl[ctl] + CTL_START) & 1)
+				changed = true;
+			continue;
+		}
+		base = v->intf[pipe->intf_id];
+		frame = dpu_read(dpu, base + INTF_FRAME_COUNT);
+		line = dpu_read(dpu, base + INTF_LINE_COUNT);
+		if (frame != counts[i][0] || line != counts[i][1])
+			changed = true;
+		counts[i][0] = frame;
+		counts[i][1] = line;
+	}
+	return changed;
+}
+
+/* Stops every scanout fetch and confirms the interfaces stopped counting. */
+int dpu_handoff_stop(qcom_dpu *dpu)
+{
+	uint32_t counts[QCOM_DPU_MAX_PIPES][2] = { 0 };
+	uint64_t now, idle, deadline;
+	bool active = false;
+
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
+		qcom_dpu_pipe *pipe = &dpu->pipes[i];
+
+		if (!pipe->bound || pipe->split_owner ||
+		    (!pipe->mode_on && (!pipe->split_peer || !pipe->split_peer->mode_on)))
+			continue;
+		dpu_handoff_stop_pipe(pipe);
+		active = true;
+	}
+	if (!active)
+		return 0;
+	(void)dpu_handoff_sample(dpu, counts);
+	idle = timer_read_milliseconds();
+	deadline = idle + DPU_HANDOFF_TIMEOUT_MS;
+	for (;;) {
+		bool changed = dpu_handoff_sample(dpu, counts);
+
+		now = timer_read_milliseconds();
+		/* Line counts move every few microseconds while a frame is scanned. */
+		if (changed)
+			idle = now;
+		else if (now - idle >= DPU_HANDOFF_IDLE_MS)
+			return 0;
+		if (now >= deadline)
+			return ETIMEDOUT;
+		cpu_relax();
+	}
+}
+
 bool dpu_irq_handler(unsigned int irq, void *arg)
 {
 	qcom_dpu *dpu = arg;
