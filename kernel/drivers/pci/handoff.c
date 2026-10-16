@@ -47,25 +47,38 @@ static int pci_prepare_handoff(device_handoff_participant*participant,void**prep
 	pci_dev**devices=calloc(PCI_HANDOFF_LIMIT,sizeof(*devices));
 	if(!devices)return ENOMEM;
 	size_t count=0;
-	int error=pci_handoff_snapshot(devices,PCI_HANDOFF_LIMIT,&count);
+	bool*generic=calloc(PCI_HANDOFF_LIMIT,sizeof(*generic));
+	int error=generic?pci_handoff_snapshot(devices,PCI_HANDOFF_LIMIT,&count):ENOMEM;
 	if(!error)for(size_t i=0;i<count;i++){
 		pci_dev*dev=devices[i];
 		uint16_t command;
 		if((error=pci_read_config_word(dev,PCI_COMMAND,&command)))break;
 		const pci_handoff_ops*ops=dev->driver?dev->driver->handoff:NULL;
-		if(!complete_ops(ops)&&(command&PCI_COMMAND_MASTER||dma_device_has_mappings(dev->dev))){
-			error=ENOTSUP;
-			break;
+		if(!complete_ops(ops)){
+			generic[i]=command&PCI_COMMAND_MASTER||dma_device_has_mappings(dev->dev);
+			continue;
 		}
-		if(!complete_ops(ops))continue;
 		pci_handoff_record*record=data->records+data->count++;
 		record->dev=dev;
 		record->ops=ops;
 	}
+	/*
+	 * Like Linux kexec, stop DMA of devices without driver handoff by clearing
+	 * Bus Master. The snapshot lists newer, downstream devices first, so bridges
+	 * stop forwarding only after their children.
+	 */
+	if(!error)for(size_t i=0;i<count;i++){
+		if(!generic[i])continue;
+		pci_handoff_record*record=data->records+data->count++;
+		record->dev=devices[i];
+		record->ops=NULL;
+	}
+	free(generic);
 	free(devices);
 	if(error)return error;
 	for(size_t i=0;i<data->count;i++){
 		pci_handoff_record*record=data->records+i;
+		if(!record->ops)continue;
 		record->prepare_started=true;
 		if((error=record->ops->prepare(record->dev,&record->prepared)))return error;
 	}
@@ -77,6 +90,7 @@ static int pci_drain_handoff(device_handoff_participant*participant,void*prepare
 	pci_handoff_snapshot_data*data=prepared;
 	for(size_t i=0;i<data->count;i++){
 		pci_handoff_record*record=data->records+i;
+		if(!record->ops)continue;
 		record->drain_started=true;
 		int error=record->ops->drain(record->dev,record->prepared);
 		if(error)return error;
@@ -130,7 +144,7 @@ static int pci_stop_handoff(device_handoff_participant*participant,void*prepared
 	pci_handoff_snapshot_data*data=prepared;
 	for(size_t i=0;i<data->count;i++){
 		pci_handoff_record*record=data->records+i;
-		int error=record->ops->stop(record->dev,record->prepared);
+		int error=record->ops?record->ops->stop(record->dev,record->prepared):0;
 		if(error)return error;
 		if((error=confirm_no_bus_master(record->dev)))return error;
 		__atomic_store_n(&record->dev->dev->dma_stopped,true,__ATOMIC_RELEASE);

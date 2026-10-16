@@ -237,6 +237,7 @@ static int qcom_dw_pcie_probe(device*dev){
 	pcie->host.scan_after_reset = true;
 	if((r=pci_register_host_bridge(&pcie->host))!=0)goto fail;
 	pcie->host_registered=true;
+	if((r=device_dma_handoff_register(&pcie->handoff,dev,NULL))!=0)goto fail;
 	dev_info(
 		dev,"Qualcomm DWC PCIe Gen%u x%u domain %u, buses %u-%u%s",
 		pcie->max_link_speed?:1U,pcie->num_lanes,pcie->host.domain.number,
@@ -259,6 +260,10 @@ static int qcom_dw_pcie_remove(device*dev){
 	qcom_pcie*pcie;
 	if(unlikely(!dev||!dev->data))return EINVAL;
 	pcie=dev->data;
+	if(pcie->handoff.dev){
+		int r=device_dma_handoff_unregister(&pcie->handoff);
+		if(r)return r;
+	}
 	return qcom_pcie_release(pcie);
 }
 

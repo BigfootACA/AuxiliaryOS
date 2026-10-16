@@ -6,6 +6,7 @@
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
+#include<kernel/soc/dma-handoff.h>
 #include<limits.h>
 #include<stdint.h>
 #include<stddef.h>
@@ -276,6 +277,8 @@ struct qcom_pcie{
 	uint64_t msi_gicm_address;
 	uint32_t msi_gicm_base;
 	void*msi_doorbell;
+	/* Endpoints write the doorbell; the PCI participant stops them. */
+	device_dma_handoff handoff;
 	dma_addr_t msi_doorbell_dma;
 	bool msi_controller_registered;
 	bool msi_gicm;
