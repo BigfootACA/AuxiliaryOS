@@ -402,6 +402,7 @@ extern int qcom_dp_events_start(qcom_dp *dp);
 extern int qcom_dp_events_stop(qcom_dp *dp);
 extern bool qcom_dp_events_connected(qcom_dp *dp);
 extern void qcom_dp_events_irq(qcom_dp *dp, unsigned int events);
+extern bool qcom_dp_events_physical_change(const qcom_dp *dp, unsigned int physical);
 
 static inline uint32_t qcom_dp_region_read(const qcom_dp_region*region,unsigned reg){
 	return mmio_read32(region->base+reg);

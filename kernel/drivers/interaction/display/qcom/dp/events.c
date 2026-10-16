@@ -179,6 +179,14 @@ static int dp_event_update_link(void *private)
 	return qcom_dp_probe_sink(dp);
 }
 
+bool qcom_dp_events_physical_change(const qcom_dp *dp, unsigned int physical)
+{
+	if (physical & (DP_HPD_REPLUG | DP_HPD_UNPLUG))
+		return true;
+	/* Like Linux, a PLUG for an already probed connection is a duplicate. */
+	return (physical & DP_HPD_PLUG) && !(dp->connected && dp->link_probed);
+}
+
 static int dp_event_worker(void *private)
 {
 	qcom_dp *dp = private;
@@ -205,7 +213,7 @@ static int dp_event_worker(void *private)
 		dp->event_physical = 0;
 		spinlock_unlock_irqrestore(&dp->event_lock, flags);
 		changed = dp->virtual_hpd ? state.link_generation != dp->event_generation :
-			!!(physical & (DP_HPD_PLUG | DP_HPD_REPLUG | DP_HPD_UNPLUG));
+			qcom_dp_events_physical_change(dp, physical);
 		if (changed)
 			dp->event_retries = 0;
 		changed |= dp->event_retries != 0;

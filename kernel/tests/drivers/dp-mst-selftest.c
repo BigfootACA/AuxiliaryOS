@@ -600,6 +600,17 @@ static void gated_access_checks(void)
 	      dp->event_physical == DP_HPD_PLUG && dp->connected &&
 	      dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE),
 	      "acknowledge and queue physical HPD with only CORE register access");
+	dp->link_probed = false;
+	check(qcom_dp_events_physical_change(dp, DP_HPD_PLUG),
+	      "a PLUG before sink discovery starts link setup");
+	dp->link_probed = true;
+	check(!qcom_dp_events_physical_change(dp, DP_HPD_PLUG) &&
+	      !qcom_dp_events_physical_change(dp, DP_HPD_PLUG | DP_HPD_IRQ),
+	      "a duplicate PLUG for a probed connection keeps the active link");
+	check(qcom_dp_events_physical_change(dp, DP_HPD_PLUG | DP_HPD_REPLUG) &&
+	      qcom_dp_events_physical_change(dp, DP_HPD_UNPLUG),
+	      "REPLUG and UNPLUG still rebuild the link");
+	dp->link_probed = false;
 	free(fixture);
 }
 
