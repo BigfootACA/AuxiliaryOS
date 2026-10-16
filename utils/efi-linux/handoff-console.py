@@ -12,6 +12,7 @@ import sys
 import time
 from handoff_diagnostics import capture_handoff
 from handoff_observer import HandoffObserver, capture_failure
+from shell_proof import ShellProof
 
 
 def run():
@@ -41,6 +42,9 @@ def run():
     deadline = time.monotonic() + args.timeout
     failure = None
     observer = None
+    proof = ShellProof()
+    shell_checks = []
+    shell_check = None
 
     def send(text):
         process.stdin.write(text.encode())
@@ -93,53 +97,68 @@ def run():
                         send("poweroff -f\n")
                         state = "failed"
                     elif b"EFI Linux shell ready" in output:
-                        checks = (
-                            "echo EFI-HANDOFF-COMMAND-BEGIN; uname -m; "
-                            "test -d /sys/firmware/efi && echo EFI-HANDOFF-EFI-PASS; "
-                            "grep -q '^processor' /proc/cpuinfo && echo EFI-HANDOFF-PROC-PASS; "
-                            "test \"$(grep -c '^processor' /proc/cpuinfo)\" -eq 4 && echo EFI-HANDOFF-SMP-PASS; "
-                        )
+                        shell_checks = [
+                            ("EFI-HANDOFF-COMMAND-BEGIN", None),
+                            ("aarch64", 'test "$(uname -m)" = aarch64'),
+                            ("EFI-HANDOFF-EFI-PASS", "test -d /sys/firmware/efi"),
+                            ("EFI-HANDOFF-PROC-PASS", "grep -q '^processor' /proc/cpuinfo"),
+                            ("EFI-HANDOFF-SMP-PASS", 'test "$(grep -c \'^processor\' /proc/cpuinfo)" -eq 4'),
+                        ]
                         if args.mode != "dt":
                             pci_device = "0000:00:00.0" if args.minimal else "0000:00:01.0"
-                            checks += (
+                            shell_checks.append((
+                                "EFI-HANDOFF-ACPI-PASS",
                                 "test -s /sys/firmware/acpi/tables/FACP && "
                                 "test -s /sys/firmware/acpi/tables/DSDT && "
                                 "test -s /sys/firmware/acpi/tables/APIC && "
                                 "test -s /sys/firmware/acpi/tables/GTDT && "
-                                "test -s /sys/firmware/acpi/tables/MCFG && echo EFI-HANDOFF-ACPI-PASS; "
+                                "test -s /sys/firmware/acpi/tables/MCFG",
+                            ))
+                            shell_checks.append((
+                                "EFI-HANDOFF-ACPI-DEVICES-PASS",
                                 "test -d /sys/class/tty/ttyAMA0 && "
-                                f"test -d /sys/bus/pci/devices/{pci_device} && echo EFI-HANDOFF-ACPI-DEVICES-PASS; "
-                            )
+                                f"test -d /sys/bus/pci/devices/{pci_device}",
+                            ))
                         if args.usb:
-                            checks += (
+                            shell_checks.append((
+                                "EFI-HANDOFF-USB-PASS",
                                 "for attempt in 1 2 3 4 5; do "
                                 "test -b /dev/sda && test -b /dev/sdb && break; sleep 1; done; "
                                 "mkdir -p /mnt/usb-a /mnt/usb-b; "
                                 "mount -t vfat /dev/sda /mnt/usb-a && "
                                 "grep -qx EFI-HANDOFF-USB-DISK /mnt/usb-a/marker.txt && "
                                 "mount -t vfat /dev/sdb /mnt/usb-b && "
-                                "grep -qx EFI-HANDOFF-USB-DISK /mnt/usb-b/marker.txt && echo EFI-HANDOFF-USB-PASS; "
-                            )
-                        send(checks + "echo EFI-HANDOFF-COMMAND-END; poweroff -f\n")
+                                "grep -qx EFI-HANDOFF-USB-DISK /mnt/usb-b/marker.txt",
+                            ))
+                        shell_checks.append(("EFI-HANDOFF-COMMAND-END", None))
                         state = "linux"
+                if state == "linux":
+                    if shell_check and proof.contains(output, shell_check + "-FAIL"):
+                        raise RuntimeError("Linux shell check failed: " + shell_check)
+                    if shell_check is None or proof.contains(output, shell_check):
+                        if shell_checks:
+                            shell_check, condition = shell_checks.pop(0)
+                            send(proof.check(shell_check, condition))
+                        else:
+                            send("poweroff -f\n")
+                            state = "shutdown"
                 if process.poll() is not None and not selector.get_map():
                     break
             else:
                 raise RuntimeError(f"EFI handoff deadline expired during {state}")
         if failure:
             raise RuntimeError(failure)
-        lines = output.replace(b"\r", b"").splitlines()
         if b"EFI Linux shell ready" not in output:
             raise RuntimeError("missing actual new-system shell output: EFI Linux shell ready")
         for marker in (
             b"EFI-HANDOFF-COMMAND-BEGIN", b"aarch64", b"EFI-HANDOFF-EFI-PASS",
             b"EFI-HANDOFF-PROC-PASS", b"EFI-HANDOFF-SMP-PASS", b"EFI-HANDOFF-COMMAND-END",
         ):
-            if marker not in lines:
+            if not proof.contains(output, marker.decode()):
                 raise RuntimeError(f"missing actual new-system shell output: {marker.decode()}")
         if args.mode != "dt":
             for marker in (b"EFI-HANDOFF-ACPI-PASS", b"EFI-HANDOFF-ACPI-DEVICES-PASS"):
-                if marker not in lines:
+                if not proof.contains(output, marker.decode()):
                     raise RuntimeError(f"missing actual ACPI acceptance: {marker.decode()}")
             inherited = re.search(rb"inherited ACPI source at 0x([0-9a-fA-F]+)", output)
             new_root = re.search(rb"ACPI: RSDP 0x([0-9a-fA-F]+)", output)
@@ -148,7 +167,7 @@ def run():
             if args.mode == "generated":
                 if inherited or not new_root or b"generated ARM ACPI source:" not in output:
                     raise RuntimeError("Linux did not receive ACPI generated from AuxiliaryOS platform resources")
-        if args.usb and b"EFI-HANDOFF-USB-PASS" not in lines:
+        if args.usb and not proof.contains(output, "EFI-HANDOFF-USB-PASS"):
             raise RuntimeError("Linux did not mount and read both actual USB storage devices after handoff")
         if process.returncode != 0:
             raise RuntimeError(f"QEMU returned {process.returncode}")
