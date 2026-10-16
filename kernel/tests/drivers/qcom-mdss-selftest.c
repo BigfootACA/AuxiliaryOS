@@ -21,6 +21,7 @@ struct mdss_child {
 	struct mdss_fixture *fixture;
 	unsigned int bit, hits;
 	bool registered;
+	bool consumed;
 };
 
 struct mdss_fixture {
@@ -73,6 +74,11 @@ static bool child_irq(unsigned int irq, void *private)
 	(void)irq;
 	child->hits++;
 	child->fixture->regs[MDSS_TEST_STATUS] &= ~BIT(child->bit);
+	/* Model a poller that already consumed the device status. */
+	if (child->consumed) {
+		child->consumed = false;
+		return false;
+	}
 	return true;
 }
 
@@ -203,6 +209,22 @@ static int mdss_cascade_case(const char *compatible)
 	require(irq_dispatch_domain(fixture->root, MDSS_TEST_PARENT, MDSS_TEST_PARENT) &&
 		fixture->child[1].hits == 2 && fixture->eois == 5 && !fixture->masks,
 		"service the next real child interrupt after empty parent deliveries");
+	fixture->child[0].consumed = true;
+	fixture->regs[MDSS_TEST_STATUS] = BIT(2);
+	require(irq_dispatch_domain(fixture->root, MDSS_TEST_PARENT, MDSS_TEST_PARENT) &&
+		fixture->child[0].hits == 2 && !fixture->masks,
+		"tolerate one child delivery whose status a poller already consumed");
+	fixture->regs[MDSS_TEST_STATUS] = BIT(2);
+	require(irq_dispatch_domain(fixture->root, MDSS_TEST_PARENT, MDSS_TEST_PARENT) &&
+		fixture->child[0].hits == 3 && !fixture->masks,
+		"keep delivering a child after an isolated unclaimed interrupt");
+	irq_disable(fixture->child_irq[0]);
+	fixture->regs[MDSS_TEST_STATUS] = BIT(2);
+	require(!irq_dispatch_domain(fixture->root, MDSS_TEST_PARENT, MDSS_TEST_PARENT) &&
+		fixture->child[0].hits == 3 && !fixture->masks,
+		"leave a masked child undispatched and report only the parent miss");
+	fixture->regs[MDSS_TEST_STATUS] = 0;
+	irq_enable(fixture->child_irq[0]);
 	before = fixture->masks;
 	require(!fixture_stop(fixture) && fixture->masks == before + 1 &&
 		!irq_domain_find(fixture->tree, fixture->dev.of.node),

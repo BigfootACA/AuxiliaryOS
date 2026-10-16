@@ -247,8 +247,9 @@ static const irq_domain_ops mdss_irq_domain_ops={
 
 static bool mdss_irq_cascade(unsigned irq,void*arg){
 	qcom_mdss*mdss=arg;
-	uint32_t pending;
+	uint32_t pending, masked;
 	unsigned int trace;
+	bool handled = false;
 	if(unlikely(!mdss||!mdss->domain))return false;
 	trace = qcom_display_irq_trace_begin(&mdss->irq_trace_count);
 	if (trace)
@@ -258,19 +259,27 @@ static bool mdss_irq_cascade(unsigned irq,void*arg){
 	if (trace)
 		dev_info(mdss->dev, "mdss-irq %u parent=%#x enabled=%#x", trace, pending,
 			 __atomic_load_n(&mdss->enabled_irqs, __ATOMIC_ACQUIRE));
+	/* MDSS cannot mask children in hardware; honour the software child mask. */
+	masked = pending & ~__atomic_load_n(&mdss->enabled_irqs, __ATOMIC_ACQUIRE);
+	pending &= ~masked;
 	while(pending){
 		unsigned bit=(unsigned)__builtin_ctz(pending);
 		pending&=pending-1U;
 		if (trace)
 			dev_info(mdss->dev, "mdss-irq %u child=%u begin", trace, bit);
-		(void)irq_dispatch_domain(mdss->domain,bit,bit);
+		handled |= irq_dispatch_domain(mdss->domain, bit, bit);
 		if (trace)
 			dev_info(mdss->dev, "mdss-irq %u child=%u end", trace, bit);
 	}
+	/*
+	 * Claim the dedicated parent when child status has already cleared, but
+	 * let the parent's storm accounting see sources only masked children hold.
+	 */
+	handled |= !masked;
 	if (trace)
-		dev_info(mdss->dev, "mdss-irq %u return handled=1", trace);
-	/* Claim the dedicated parent even when child status has already cleared. */
-	return true;
+		dev_info(mdss->dev, "mdss-irq %u return handled=%u masked=%#x", trace,
+			 handled, masked);
+	return handled;
 }
 
 static int mdss_get_clocks(qcom_mdss*mdss){
