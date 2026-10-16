@@ -69,6 +69,7 @@ typedef struct qcom_dpu_variant{
 	const struct dpu_irq *pingpong_done;
 	const struct dpu_irq *pingpong_rdptr;
 	const struct dpu_irq *intf_vsync;
+	const struct dpu_irq *intf_underrun;
 	const struct dpu_irq *intf_rdptr;
 	enum dpu_te_location te_location;
 	uint16_t te_sources;

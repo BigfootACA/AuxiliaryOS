@@ -72,6 +72,22 @@ struct dpu_irq dpu_vblank_irq(qcom_dpu_pipe *pipe)
 	return (struct dpu_irq) {0};
 }
 
+struct dpu_irq dpu_underrun_irq(qcom_dpu_pipe *pipe)
+{
+	const qcom_dpu_variant *variant = pipe->dpu->variant;
+	unsigned int bit;
+
+	if (!pipe->video_mode || pipe->intf_id >= variant->intf_count)
+		return (struct dpu_irq) {0};
+	if (variant->intf_underrun)
+		return variant->intf_underrun[pipe->intf_id];
+	if (variant->intf_vsync)
+		return (struct dpu_irq) {0};
+	/* Legacy TOP0 layout places each underrun just below its vsync. */
+	bit = dpu_vsync_bit(pipe->intf_id);
+	return bit && bit < 32 ? (struct dpu_irq) {DPU_IRQ_TOP0, bit - 1} : (struct dpu_irq) {0};
+}
+
 int dpu_irq_collect(qcom_dpu_pipe *pipe, bool frame_only, uint32_t masks[DPU_IRQ_BANK_COUNT])
 {
 	qcom_dpu_pipe *part = pipe;
@@ -79,6 +95,7 @@ int dpu_irq_collect(qcom_dpu_pipe *pipe, bool frame_only, uint32_t masks[DPU_IRQ
 	for (unsigned int i = 0; part; i++) {
 		struct dpu_irq frame = dpu_frame_irq(part);
 		struct dpu_irq vblank = dpu_vblank_irq(part);
+		struct dpu_irq underrun = dpu_underrun_irq(part);
 
 		if (!dpu_irq_valid(pipe->dpu, frame) ||
 		    (!frame_only && !dpu_irq_valid(pipe->dpu, vblank)))
@@ -86,6 +103,8 @@ int dpu_irq_collect(qcom_dpu_pipe *pipe, bool frame_only, uint32_t masks[DPU_IRQ
 		masks[frame.bank] |= BIT(frame.bit);
 		if (!frame_only)
 			masks[vblank.bank] |= BIT(vblank.bit);
+		if (!frame_only && dpu_irq_valid(pipe->dpu, underrun))
+			masks[underrun.bank] |= BIT(underrun.bit);
 		part = !i && !pipe->single_intf_split ? pipe->split_peer : NULL;
 	}
 	return 0;

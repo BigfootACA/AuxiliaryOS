@@ -257,6 +257,23 @@ static int video_test(struct scanout_fixture *fixture)
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
 	if (r)
 		return r;
+	{
+		struct dpu_irq first_underrun = dpu_underrun_irq(pipe);
+		struct dpu_irq peer_underrun = dpu_underrun_irq(peer);
+		uint64_t events = pipe->frame_events;
+
+		check(first_underrun.bank == DPU_IRQ_TOP0 && first_underrun.bit == 26 &&
+			      peer_underrun.bank == DPU_IRQ_TOP0 && peer_underrun.bit == 28 &&
+			      (dpu_read(dpu, DPU_TOP_INTR_EN) & (BIT(26) | BIT(28))) ==
+				      (BIT(26) | BIT(28)),
+		      "video interfaces enable the underrun beside each vsync");
+		dpu_write(dpu, DPU_TOP_INTR_STATUS, BIT(26) | BIT(28));
+		(void)dpu_irq_handler(0, dpu);
+		dpu_write(dpu, DPU_TOP_INTR_STATUS, 0);
+		check(pipe->underruns == 1 && peer->underruns == 1 &&
+			      pipe->frame_events == events,
+		      "underruns are counted per interface and are not frame events");
+	}
 	r = cdp_capability_tests(fixture);
 	if (r)
 		return r;

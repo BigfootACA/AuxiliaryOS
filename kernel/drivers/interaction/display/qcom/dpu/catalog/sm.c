@@ -249,6 +249,10 @@ const qcom_dpu_variant dpu_v12_0_sm8750={
 		{ DPU_IRQ_TOP0, 25 }, { DPU_IRQ_TOP0, 27 },
 		{ DPU_IRQ_TOP0, 29 }, { DPU_IRQ_TOP0, 31 },
 	},
+	.intf_underrun = (const struct dpu_irq[]) {
+		{ DPU_IRQ_TOP0, 24 }, { DPU_IRQ_TOP0, 26 },
+		{ DPU_IRQ_TOP0, 28 }, { DPU_IRQ_TOP0, 30 },
+	},
 	.intf_rdptr = (const struct dpu_irq[]) {
 		{ DPU_IRQ_NONE, 0 }, { DPU_IRQ_INTF1_TE, 2 },
 		{ DPU_IRQ_INTF2_TE, 2 }, { DPU_IRQ_NONE, 0 },

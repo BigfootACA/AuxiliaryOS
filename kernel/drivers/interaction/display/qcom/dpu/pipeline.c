@@ -881,6 +881,7 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 {
 	qcom_dpu *dpu = arg;
 	uint32_t status[DPU_IRQ_BANK_COUNT] = { 0 };
+	uint64_t underruns[QCOM_DPU_MAX_PIPES] = { 0 };
 	uintn_t flags;
 	unsigned int trace;
 	bool handled = false;
@@ -921,12 +922,15 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 		qcom_dpu_pipe *pipe = &dpu->pipes[i];
 		qcom_dpu_pipe *owner = pipe->split_owner ?: pipe;
-		struct dpu_irq frame, vblank;
+		struct dpu_irq frame, vblank, underrun;
 
 		if (!pipe->bound || !pipe->mode_on)
 			continue;
 		frame = dpu_frame_irq(pipe);
 		vblank = dpu_vblank_irq(pipe);
+		underrun = dpu_underrun_irq(pipe);
+		if (dpu_irq_valid(dpu, underrun) && (status[underrun.bank] & BIT(underrun.bit)))
+			underruns[i] = ++pipe->underruns;
 		if (dpu_irq_valid(dpu, frame) && (status[frame.bank] & BIT(frame.bit))) {
 			pipe->frame_events++;
 			if (owner->frame_pending)
@@ -937,6 +941,11 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 			display_crtc_handle_vblank(&pipe->crtc);
 	}
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
+	/* Underruns can repeat every frame; report counts at powers of two. */
+	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++)
+		if (underruns[i] && !(underruns[i] & (underruns[i] - 1)))
+			dev_warn(dpu->dev, "DPU pipe %u INTF%u underrun, count %" FMT_U64, i,
+				 dpu->pipes[i].intf_id, underruns[i]);
 	if (trace)
 		dev_info(dpu->dev, "dpu-irq %u return handled=%u", trace, handled);
 	return handled;

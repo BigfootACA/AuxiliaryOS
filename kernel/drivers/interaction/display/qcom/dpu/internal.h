@@ -216,6 +216,7 @@ typedef struct qcom_dpu_pipe{
 	size_t staged_size;
 	size_t pending_size;
 	uint64_t frame_events;
+	uint64_t underruns;
 	uint64_t frame_start[2];
 	unsigned int frame_required;
 	uint8_t te_source;
@@ -307,6 +308,7 @@ extern const struct dpu_irq_regs *dpu_irq_bank(qcom_dpu *dpu, unsigned int bank)
 extern bool dpu_irq_valid(qcom_dpu *dpu, struct dpu_irq irq);
 extern struct dpu_irq dpu_frame_irq(qcom_dpu_pipe *pipe);
 extern struct dpu_irq dpu_vblank_irq(qcom_dpu_pipe *pipe);
+extern struct dpu_irq dpu_underrun_irq(qcom_dpu_pipe *pipe);
 extern int dpu_irq_collect(qcom_dpu_pipe *pipe, bool frame_only,
 			   uint32_t masks[DPU_IRQ_BANK_COUNT]);
 extern void dpu_irq_clear(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT]);
