@@ -74,17 +74,21 @@ static bool checker_registers(const struct diagnostic_fixture *f)
 {
 	static const struct {
 		unsigned int offset;
-		uint32_t value;
+		uint32_t narrow, wide;
 	} words[] = {
-		{ 0x00, 1 }, { 0x18, 0x0898002c }, { 0x1c, 0x0025c3f8 },
-		{ 0x20, 0 }, { 0x24, 0x2af8 }, { 0x28, 0 }, { 0x2c, 0x16118 },
-		{ 0x30, 0 }, { 0x34, 0x25a13f }, { 0x38, 0 }, { 0x3c, 0 },
-		{ 0x40, 0 }, { 0x44, 0 }, { 0x48, 0 }, { 0x4c, 0x083f00c0 },
-		{ 0x50, 0 }, { 0x58, 0 }, { 0x60, 0x100 }, { 0x64, 5 },
+		{ 0x00, 1, 1 }, { 0x18, 0x0898002c, 0x04d8002c },
+		{ 0x1c, 0x0025c3f8, 0x00154938 }, { 0x20, 0, 0 },
+		{ 0x24, 0x2af8, 0x1838 }, { 0x28, 0, 0 },
+		{ 0x2c, 0x16118, 0xc758 }, { 0x30, 0, 0 },
+		{ 0x34, 0x25a13f, 0x15357f }, { 0x38, 0, 0 }, { 0x3c, 0, 0 },
+		{ 0x40, 0, 0 }, { 0x44, 0, 0 }, { 0x48, 0, 0 },
+		{ 0x4c, 0x083f00c0, 0x047f00c0 }, { 0x50, 0, 0 },
+		{ 0x58, 0, 0 }, { 0x60, 0x100, 0x100 }, { 0x64, 5, 5 },
 	};
 
 	for (unsigned int i = 0; i < ARRAY_SIZE(words); i++)
-		if (f->p0[words[i].offset / 4] != words[i].value)
+		if (f->p0[words[i].offset / 4] !=
+		    (qcom_dp_pixels_per_clock(&f->dp) == 2 ? words[i].wide : words[i].narrow))
 			return false;
 	return true;
 }
@@ -103,8 +107,9 @@ static void configuration_checks(struct diagnostic_fixture *f)
 	      "unsupported input widths cannot change cached configuration");
 	check(qcom_dp_diagnostic_configure(dp, 0, 2) == EINVAL && !dp->test_pattern,
 	      "reject unsupported pattern numbers instead of enabling a different pattern");
-	check(qcom_dp_diagnostic_configure(dp, 2, 1) == EINVAL,
-	      "reject an explicit wide input request conflicting with the checker");
+	check(!qcom_dp_diagnostic_configure(dp, 2, 1) &&
+	      qcom_dp_pixels_per_clock(dp) == 2 && dp->test_pattern,
+	      "accept an explicit wide checker without changing its requested input width");
 	check(!qcom_dp_diagnostic_configure(dp, 1, 0) &&
 	      qcom_dp_pixels_per_clock(dp) == 1 && !dp->test_pattern && f->variant.wide_bus,
 	      "narrow normal input preserves immutable match capabilities");
@@ -131,7 +136,9 @@ static int bridge_checks(struct diagnostic_fixture *f)
 {
 	static const struct {
 		unsigned int width, pattern, effective;
-	} cases[] = { { 0, 0, 2 }, { 1, 0, 1 }, { 0, 1, 1 }, { 1, 1, 1 }, { 2, 0, 2 } };
+	} cases[] = {
+		{ 0, 0, 2 }, { 1, 0, 1 }, { 0, 1, 1 }, { 1, 1, 1 }, { 2, 0, 2 }, { 2, 1, 2 },
+	};
 	qcom_dpu_pipe *pipe = &f->dpu.pipes[0];
 	qcom_dp *dp = &f->dp;
 	uint32_t base = f->dpu.variant->intf[0];
@@ -324,6 +331,73 @@ static int mst_and_failure_checks(struct diagnostic_fixture *f)
 	return 0;
 }
 
+static int wide_mst_checks(struct diagnostic_fixture *f)
+{
+	qcom_dp *dp = &f->dp;
+	display_timing bad = mode;
+	unsigned int requests = f->rate_sets;
+	int r;
+
+	r = qcom_dp_diagnostic_configure(dp, 2, 1);
+	check(!r && qcom_dp_pixels_per_clock(dp) == 2 && dp->test_pattern,
+	      "wide MST checker is an explicit static input configuration");
+	if (r)
+		return r;
+	seed_registers(f);
+	prepare_link(f);
+	bad.hdisplay--;
+	check(qcom_dp_bridge_ops.atomic_enable(&dp->bridge, &bad) == EINVAL &&
+	      qcom_dp_tpg_check(dp, &bad) == EINVAL && requests == f->rate_sets &&
+	      !memcmp(f->p0, f->saved_p0, sizeof(f->p0)),
+	      "odd wide active pixels are rejected before any pixel register or clock change");
+	bad = mode;
+	bad.htotal = UINT32_MAX;
+	check(qcom_dp_tpg_check(dp, &bad) == ERANGE,
+	      "wide horizontal timing cannot exceed its register field");
+	bad = mode;
+	bad.vtotal = UINT32_MAX;
+	check(qcom_dp_tpg_check(dp, &bad) == EOVERFLOW,
+	      "wide vertical timing products cannot wrap their register field");
+	prepare_link(f);
+	dp->clock_phases |= BIT(QCOM_DP_CLOCK_STREAM0);
+	dp->mst_only = true;
+	dp->payload = (struct display_dp_mst_payload) {
+		.pbn = 532, .start_slot = 1, .slots = 54, .local = true,
+	};
+	r = clk_set_rate(dp->pixel_clock, 74250000);
+	if (r)
+		return r;
+	r = qcom_dp_program_stream(dp, &mode);
+	check(!r && dp->mst_stream_configured &&
+	      f->p0[MMSS_DP_INTF_CONFIG / 4] & DP_INTF_CONFIG_DATABUS_WIDEN &&
+	      f->p0[MMSS_DP_TIMING_ENGINE_EN / 4] == (BIT(9) | BIT(8)),
+	      "wide MST stream establishes its normal timing context before checker start");
+	if (r)
+		return r;
+	memcpy(f->saved_p0, f->p0, sizeof(f->p0));
+	memcpy(f->saved_link, f->link, sizeof(f->link));
+	requests = f->rate_sets;
+	dp->streaming = true;
+	r = qcom_dp_tpg_start(dp, &mode);
+	check(!r && checker_registers(f) && dp->tpg_active &&
+	      f->p0[MMSS_DP_TIMING_ENGINE_EN / 4] == (BIT(9) | BIT(8) | BIT(0)) &&
+	      f->pixel_rate == 74250000 && requests == f->rate_sets &&
+	      !memcmp(f->saved_link, f->link, sizeof(f->link)),
+	      "wide MST checker retains MSA, payload, clocks and MST timing ownership");
+	if (r)
+		return r;
+	check(!qcom_dp_tpg_stop(dp) && !dp->tpg_active &&
+	      !memcmp(f->saved_p0, f->p0, sizeof(f->p0)),
+	      "wide checker restores all owned P0 state before source retirement");
+	f->ahb[REG_DP_INTR_STATUS2 / 4] = DP_INTR_IDLE_PATTERN_SENT;
+	qcom_dp_bridge_ops.atomic_disable(&dp->bridge);
+	r = qcom_dp_mainlink_disable(dp);
+	check(!r && !dp->streaming && !dp->mst_stream_configured &&
+	      dp->clock_phases == BIT(QCOM_DP_CLOCK_CORE),
+	      "wide checker permits link clock retirement only after restoration");
+	return r;
+}
+
 static int diagnostic_selftest(void)
 {
 	struct diagnostic_fixture *f = zalloc(sizeof(*f));
@@ -363,6 +437,8 @@ static int diagnostic_selftest(void)
 	f->dp.pixel_clock = &f->pixel;
 	configuration_checks(f);
 	r = bridge_checks(f);
+	if (!r)
+		r = wide_mst_checks(f);
 	if (!r)
 		r = mst_and_failure_checks(f);
 	if (pipe->mode_on)

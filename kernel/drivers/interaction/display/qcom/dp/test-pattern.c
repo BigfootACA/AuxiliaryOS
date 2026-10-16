@@ -37,14 +37,14 @@ unsigned int qcom_dp_pixels_per_clock(const qcom_dp *dp)
 
 int qcom_dp_diagnostic_configure(qcom_dp *dp, unsigned int width, unsigned int pattern)
 {
-	if (!dp || !dp->variant || width > 2 || pattern > 1 || (width == 2 && pattern))
+	if (!dp || !dp->variant || width > 2 || pattern > 1)
 		return EINVAL;
 	if (dp->dpu_bound || dp->streaming || dp->tpg_active ||
 	    (dp->clock_phases & BIT(QCOM_DP_CLOCK_STREAM0)))
 		return EBUSY;
 	if (width == 2 && !dp->variant->wide_bus)
 		return ENOTSUP;
-	dp->pixels_per_clock = pattern ? 1 : (width ?: (dp->variant->wide_bus ? 2 : 1));
+	dp->pixels_per_clock = width ?: (pattern ? 1 : (dp->variant->wide_bus ? 2 : 1));
 	dp->test_pattern = pattern;
 	return 0;
 }
@@ -106,9 +106,9 @@ static int tpg_access(qcom_dp *dp)
 	return 0;
 }
 
-static int tpg_timing(const display_timing *mode, uint32_t *values)
+static int tpg_timing(const display_timing *mode, unsigned int width, uint32_t *values)
 {
-	uint32_t hstart, hend, hfront, vsync;
+	uint32_t hstart, hend, hfront, htotal, vsync;
 	uint64_t period;
 
 	if (!mode || (mode->flags & DISPLAY_TIMING_INTERLACE) ||
@@ -117,23 +117,27 @@ static int tpg_timing(const display_timing *mode, uint32_t *values)
 	    mode->hsync_end > mode->htotal || mode->vdisplay > mode->vsync_start ||
 	    mode->vsync_start > mode->vsync_end || mode->vsync_end > mode->vtotal)
 		return EINVAL;
-	if (mode->htotal > UINT16_MAX)
+	if ((width != 1 && width != 2) || mode->hdisplay % width)
+		return EINVAL;
+	/* The wide TPG halves active pixels, retaining the full blanking interval. */
+	htotal = mode->htotal - mode->hdisplay + mode->hdisplay / width;
+	if (htotal > UINT16_MAX)
 		return ERANGE;
-	period = (uint64_t)mode->vtotal * mode->htotal;
+	period = (uint64_t)mode->vtotal * htotal;
 	if (period > UINT32_MAX)
 		return EOVERFLOW;
 	hfront = mode->hsync_start - mode->hdisplay;
 	hstart = mode->htotal - mode->hsync_start;
-	hend = mode->htotal - hfront - 1;
+	hend = htotal - hfront - 1;
 	vsync = mode->vsync_end - mode->vsync_start;
 	memset(values, 0, DP_TPG_REGISTER_COUNT * sizeof(*values));
 	values[0] = 1;
-	values[1] = (mode->htotal << 16) | (mode->hsync_end - mode->hsync_start);
+	values[1] = (htotal << 16) | (mode->hsync_end - mode->hsync_start);
 	values[2] = period;
-	values[4] = vsync * mode->htotal;
-	values[6] = (mode->vtotal - mode->vsync_start) * mode->htotal + hstart;
+	values[4] = vsync * htotal;
+	values[6] = (mode->vtotal - mode->vsync_start) * htotal + hstart;
 	values[8] = (mode->vtotal - (mode->vsync_start - mode->vdisplay)) *
-		    mode->htotal - 1 - hfront;
+		    htotal - 1 - hfront;
 	values[14] = (hend << 16) | hstart;
 	values[17] = DP_TPG_CHECKERED_RECT_PATTERN;
 	values[18] = DP_TPG_VIDEO_RGB8;
@@ -148,11 +152,9 @@ int qcom_dp_tpg_check(qcom_dp *dp, const display_timing *mode)
 		return EINVAL;
 	if (!dp->test_pattern)
 		return 0;
-	if (qcom_dp_pixels_per_clock(dp) != 1)
-		return EINVAL;
 	if (!dp->p0.base || dp->p0.length < MMSS_DP_TPG_VIDEO_CONFIG + sizeof(uint32_t))
 		return ERANGE;
-	return tpg_timing(mode, values);
+	return tpg_timing(mode, qcom_dp_pixels_per_clock(dp), values);
 }
 
 int qcom_dp_tpg_start(qcom_dp *dp, const display_timing *mode)
@@ -174,7 +176,7 @@ int qcom_dp_tpg_start(qcom_dp *dp, const display_timing *mode)
 		return EAGAIN;
 	if (dp->tpg_active)
 		return 0;
-	r = tpg_timing(mode, values);
+	r = tpg_timing(mode, qcom_dp_pixels_per_clock(dp), values);
 	if (r)
 		return r;
 	for (unsigned int i = 0; i < ARRAY_SIZE(tpg_registers); i++)
@@ -199,8 +201,9 @@ int qcom_dp_tpg_start(qcom_dp *dp, const display_timing *mode)
 			     timing | DP_TIMING_ENGINE_ENABLE);
 	mem_barrier();
 	if (dp->dev)
-		dev_info(dp->dev, "DP stream 0 checker: %ux%u, %u kHz, 1 pixel/clock",
-			 mode->hdisplay, mode->vdisplay, mode->clock_khz);
+		dev_info(dp->dev, "DP stream 0 checker: %ux%u, %u kHz, %u pixel/clock",
+			 mode->hdisplay, mode->vdisplay, mode->clock_khz,
+			 qcom_dp_pixels_per_clock(dp));
 	return 0;
 }
 
