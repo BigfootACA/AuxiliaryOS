@@ -542,8 +542,12 @@ static void dpu_program_timing(qcom_dpu_pipe*pipe,const display_timing*m){
 		vend -= hfront;
 		active_vend = vstart + m->vdisplay * hp - 1;
 	}
-	if(m->flags&DISPLAY_TIMING_PHSYNC)polarity|=BIT(0);
-	if(m->flags&DISPLAY_TIMING_PVSYNC)polarity|=BIT(1);
+	if (pipe->intf_type != QCOM_DPU_INTF_DSI) {
+		if (m->flags & DISPLAY_TIMING_NHSYNC)
+			polarity |= BIT(0);
+		if (m->flags & DISPLAY_TIMING_NVSYNC)
+			polarity |= BIT(1);
+	}
 	dpu_block_write(dpu,base,INTF_HSYNC_CTL,(hp<<16)|hsync);
 	dpu_block_write(dpu,base,INTF_VSYNC_PERIOD_F0,vp*hp);
 	dpu_block_write(dpu,base,INTF_VSYNC_PULSE_WIDTH_F0,vsync*hp);

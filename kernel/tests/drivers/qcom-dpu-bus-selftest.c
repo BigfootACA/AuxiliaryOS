@@ -140,6 +140,47 @@ static int timing_tests(struct bus_fixture *fixture)
 	return r ? r : dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 }
 
+static int polarity_tests(struct bus_fixture *fixture)
+{
+	static const struct {
+		qcom_dpu_intf_type type;
+		uint32_t flags, polarity;
+	} cases[] = {
+		{ QCOM_DPU_INTF_DP, DISPLAY_TIMING_PHSYNC | DISPLAY_TIMING_PVSYNC, 0 },
+		{ QCOM_DPU_INTF_DP, DISPLAY_TIMING_NHSYNC | DISPLAY_TIMING_NVSYNC, 3 },
+		{ QCOM_DPU_INTF_DP, DISPLAY_TIMING_NHSYNC | DISPLAY_TIMING_PVSYNC, 1 },
+		{ QCOM_DPU_INTF_DP, DISPLAY_TIMING_PHSYNC | DISPLAY_TIMING_NVSYNC, 2 },
+		{ QCOM_DPU_INTF_DSI, DISPLAY_TIMING_NHSYNC | DISPLAY_TIMING_NVSYNC, 0 },
+		{ QCOM_DPU_INTF_DSI, DISPLAY_TIMING_PHSYNC | DISPLAY_TIMING_PVSYNC, 0 },
+	};
+	qcom_dpu *dpu = &fixture->dpu;
+	qcom_dpu_pipe *pipe = &dpu->pipes[0];
+	int r;
+
+	for (size_t i = 0; i < ARRAY_SIZE(cases); i++) {
+		display_timing timing = mode;
+		uint32_t base;
+
+		pipe->intf_type = cases[i].type;
+		pipe->intf_id = 0;
+		if (cases[i].type == QCOM_DPU_INTF_DSI)
+			pipe->intf_id = 1;
+		base = dpu->variant->intf[pipe->intf_id];
+		timing.flags = cases[i].flags;
+		dpu_block_write(dpu, base, INTF_POLARITY_CTL, UINT32_MAX);
+		r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &timing);
+		check(!r && dpu_read(dpu, base + INTF_POLARITY_CTL) == cases[i].polarity,
+		      "DP uses active-low sync bits while DSI always uses active-high sync");
+		if (!r)
+			r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+		if (r)
+			return r;
+	}
+	pipe->intf_type = QCOM_DPU_INTF_DP;
+	pipe->intf_id = 0;
+	return 0;
+}
+
 static int peer_tests(struct bus_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -257,6 +298,8 @@ static int qcom_dpu_bus_selftest(void)
 		.base = (uint8_t *)fixture->p0, .length = sizeof(fixture->p0),
 	};
 	r = timing_tests(fixture);
+	if (!r)
+		r = polarity_tests(fixture);
 	if (!r)
 		r = peer_tests(fixture);
 	for (unsigned int i = 0; i < 2; i++) {
