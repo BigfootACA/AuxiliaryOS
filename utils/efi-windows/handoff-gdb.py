@@ -62,6 +62,60 @@ def traces():
         save(storage + '.json', {'count': count, 'records': rows})
 
 
+def scheduler_snapshot(owner):
+    data = {'address': hex(int(owner.address))}
+    try:
+        data.update({key: str(owner[key]) for key in ('state', 'queue_kind')})
+        data.update({key: int(owner[key]) for key in ('wake_at', 'switches', 'runtime_ms', 'run_started_ms')})
+        data.update({key: bool(owner[key]) for key in ('timed_queued', 'need_resched', 'handoff_frozen', 'handoff_waitable')})
+        data['oncpu'] = hex(int(owner['oncpu']))
+        waiting = owner['waiting']
+        if int(waiting):
+            name = waiting['name']
+            data['waiting'] = {
+                'address': hex(int(waiting)),
+                'name': name.string(length=128).split('\0', 1)[0] if int(name) else None,
+                'generation': int(waiting['generation']),
+            }
+        else:
+            data['waiting'] = None
+        if int(owner['oncpu']):
+            data['saved_stack_skipped'] = 'task owns a CPU; use its live CPU registers and backtrace'
+            return data
+        context = owner['ctx']
+        if int(context['arch']) != int(gdb.parse_and_eval('ARCH_ARM64')):
+            data['saved_stack_skipped'] = 'saved context is not ARM64'
+            return data
+        frame = context['arm64']
+        data['saved_registers'] = {key: hex(int(frame[key])) for key in ('sp', 'fp', 'lr', 'elr', 'spsr')}
+        low, length = int(owner['stack']), int(owner['stack_len'])
+        high = low + length
+        data['stack_range'] = [hex(low), hex(high)]
+        if not low or length < 16 or high > 1 << 64 or not low <= int(frame['sp']) < high:
+            data['saved_stack_skipped'] = 'invalid saved stack bounds or SP'
+            return data
+        pc, fp = int(frame['elr']), int(frame['fp'])
+        frames = data['saved_frames'] = []
+        frames.append({'pc': hex(pc), 'symbol': gdb.execute(f'info symbol {pc:#x}', to_string=True).strip()})
+        data['saved_stack_stop'] = 'frame limit'
+        for _ in range(23):
+            if fp & 15 or not low <= fp <= high - 16:
+                data['saved_stack_stop'] = 'frame pointer outside owned stack or unaligned'
+                break
+            pair = bytes(gdb.selected_inferior().read_memory(fp, 16))
+            following, link = int.from_bytes(pair[:8], 'little'), int.from_bytes(pair[8:], 'little')
+            if link:
+                pc = link - 4
+                frames.append({'pc': hex(pc), 'symbol': gdb.execute(f'info symbol {pc:#x}', to_string=True).strip()})
+            if following <= fp:
+                data['saved_stack_stop'] = 'end of monotonic frame chain'
+                break
+            fp = following
+    except (gdb.error, TypeError, ValueError) as error:
+        data['read_error'] = str(error)
+    return data
+
+
 def efi_threads():
     """Read stopped kernel objects; never call into the target or change state."""
     selected = gdb.selected_thread()
@@ -80,6 +134,7 @@ def efi_threads():
                 if int(binding) and int(binding['ops']) == address('efi_execution_ops'):
                     image = binding.cast(gdb.lookup_type('efi_execution').pointer()).dereference()
                     row = {'task': int(owner['pid']), 'domain': int(image['domain']['id']), 'logical_cpu': str(image['arm64_cpu'])}
+                    row['scheduler'] = scheduler_snapshot(owner)
                     shared = image['arm64_translation_state']
                     if int(shared):
                         row['shared_translation'] = str(shared['translation']['registers'])
