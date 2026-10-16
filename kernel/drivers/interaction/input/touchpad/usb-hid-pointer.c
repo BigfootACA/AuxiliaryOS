@@ -173,11 +173,67 @@ static int usb_hid_pointer_configure(usb_hid_pointer*pointer){
 	return input_set_capability(&pointer->input,EV_REL,REL_Y);
 }
 
+bool usb_hid_items_use_report_id(const uint8_t *item, size_t length)
+{
+	for (size_t at = 0; at < length;) {
+		uint8_t prefix = item[at];
+		size_t size = prefix & 3U;
+
+		if (prefix == 0xfeU) {
+			/* Long item: prefix, data size, tag, then data. */
+			if (length - at < 3U)
+				break;
+			at += 3U + item[at + 1];
+			continue;
+		}
+		if ((prefix & 0xfcU) == 0x84U)
+			return true;
+		at += 1U + (size == 3U ? 4U : size);
+	}
+	return false;
+}
+
+/*
+ * Composite devices may multiplex several pointers through Report IDs, which
+ * the fixed boot layout cannot describe; leave those to hid-generic.
+ */
+static bool usb_hid_pointer_numbered(usb_interface *interface)
+{
+	const uint8_t *hid;
+	size_t length = 0, actual = 0;
+	uint8_t *buffer;
+	bool numbered = false;
+
+	if (!interface->cur_altsetting)
+		return false;
+	hid = usb_find_extra_descriptor(interface->cur_altsetting, USB_DT_HID, 0, &length);
+	/* wDescriptorLength of the first class descriptor, which must be a report. */
+	if (!hid || length < 9U || hid[6] != USB_DT_REPORT)
+		return false;
+	length = usb_get_le16(&hid[7]);
+	if (!length || length > 4096U)
+		return false;
+	buffer = malloc(length);
+	if (!buffer)
+		return false;
+	if (!usb_control_msg(interface->udev, USB_DIR_IN | USB_TYPE_STANDARD | USB_RECIP_INTERFACE,
+			     USB_REQ_GET_DESCRIPTOR, (uint16_t)USB_DT_REPORT << 8,
+			     interface->number, buffer, length, &actual))
+		numbered = usb_hid_items_use_report_id(buffer, MIN(actual, length));
+	free(buffer);
+	return numbered;
+}
+
 static int usb_hid_pointer_probe(usb_interface*interface,usb_hid_pointer_kind kind){
 	usb_hid_pointer*pointer;
 	usb_device*udev;
 	int r;
 	if(unlikely(!interface||!(udev=interface->udev)))return EINVAL;
+	if (kind == USB_HID_BOOT_MOUSE && usb_hid_pointer_numbered(interface)) {
+		log_info("%s: input%u uses report IDs, leaving it to hid-generic", udev->name,
+			 interface->number);
+		return ENODEV;
+	}
 	if(unlikely(!(pointer=zalloc(sizeof(*pointer)))))return ENOMEM;
 	pointer->interface=interface,pointer->kind=kind;
 	if(!(pointer->endpoint=usb_hid_pointer_endpoint(interface))||pointer->endpoint->max_packet_size<(kind==USB_HID_QEMU_TABLET?6U:3U)){

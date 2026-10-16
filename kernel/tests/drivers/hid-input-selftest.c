@@ -172,6 +172,26 @@ static void hid_input_multitouch_test(void){
 	free(hid);
 }
 
+extern bool usb_hid_items_use_report_id(const uint8_t *item, size_t length);
+
+static void hid_input_report_id_test(void)
+{
+	/* Usage Page, Usage, Collection, Logical Maximum 0x0085 (data, not an ID), End. */
+	static const uint8_t boot[] = {
+		0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x26, 0x85, 0x00, 0xc0,
+	};
+	/* A long item whose payload contains 0x85, then a real Report ID 2. */
+	static const uint8_t numbered[] = { 0xfe, 0x02, 0x10, 0x85, 0x85, 0x85, 0x02, 0xc0 };
+	static const uint8_t long_only[] = { 0xfe, 0x02, 0x10, 0x85, 0x85, 0xc0 };
+
+	hid_input_check(!usb_hid_items_use_report_id(boot, sizeof(boot)),
+			"item data bytes equal to the Report ID prefix are not IDs");
+	hid_input_check(usb_hid_items_use_report_id(numbered, sizeof(numbered)),
+			"a Report ID after a long item is detected");
+	hid_input_check(!usb_hid_items_use_report_id(long_only, sizeof(long_only)),
+			"long item payloads are skipped as data");
+}
+
 static int hid_input_selftest(void){
 	hid_usage unknown={.hid=HID_UP_CONSUMER|0xffffU,.type=EV_KEY,.code=KEY_A,.mapped=true};
 	hid_usage ninth_button={.hid=HID_UP_BUTTON|9U,.type=EV_KEY,.code=KEY_A,.mapped=true};
@@ -283,6 +303,7 @@ static int hid_input_selftest(void){
 		"Consumer Control applications configure remote-control input"
 	);
 	hid_input_multitouch_test();
+	hid_input_report_id_test();
 	free(input);
 	return hid_input_failures?EIO:0;
 }
