@@ -39,5 +39,6 @@ extern el2_context_observation efi_el2_observation;
 extern void efi_el2_context_enter(void);
 extern const uint8_t efi_el2_vector_template[],efi_el2_vector_template_end[];
 extern void efi_el2_context_handler(void);
+extern void efi_el2_context_service(void);
 #endif
 #endif

@@ -27,6 +27,16 @@ case "$virtualization" in
 	*)echo 'QEMU_VIRTUALIZATION must be on or off' >&2;exit 2;;
 esac
 QEMU_ACCEL="${QEMU_ACCEL:-$default_accel}"
+handoff_context="${EFI_HANDOFF_CONTEXT:-direct}"
+case "$handoff_context" in
+	direct);;
+	hvc)
+		if [ "$EFI_EXECUTION" != el0 ]||[ "$virtualization" != on ];then
+			echo 'HVC handoff tests require software execution and physical EL2' >&2
+			exit 2
+		fi;;
+	*)echo 'EFI_HANDOFF_CONTEXT must be direct or hvc' >&2;exit 2;;
+esac
 case "$QEMU_ACCEL" in
 	kvm|tcg);;
 	*)echo 'QEMU_ACCEL must be kvm or tcg' >&2;exit 2;;
@@ -55,7 +65,8 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 	TMPDIR="$BUILD_DIR/compiler-tmp" flock "$BUILD_DIR/.agent-build.lock" \
 		make O="$BUILD_DIR" ARCH=arm64 LTO=1 -j"$BUILD_JOBS" \
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/mmu-handoff.efi" \
-		"$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$BUILD_DIR/utils/efi-fixtures/el2-context.efi" >"$LOGDIR/build.log" 2>&1
+		"$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$BUILD_DIR/utils/efi-fixtures/el2-context.efi" \
+		"$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff-off.efi" >"$LOGDIR/build.log" 2>&1
 fi
 boot_commandline='loglevel=6'
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
@@ -68,6 +79,11 @@ cp "$BUILD_DIR/utils/efi-fixtures/mmu-handoff.efi" "$LOGDIR/initramfs/efi/MmuHan
 cp "$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$LOGDIR/initramfs/efi/MmuHandoffOff.efi"
 chmod 755 "$LOGDIR/initramfs/efi/MmuHandoff.efi"
 chmod 755 "$LOGDIR/initramfs/efi/MmuHandoffOff.efi"
+if [ "$handoff_context" = hvc ];then
+	cp "$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff.efi" "$LOGDIR/initramfs/efi/MmuHvcHandoff.efi"
+	cp "$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff-off.efi" "$LOGDIR/initramfs/efi/MmuHvcHandoffOff.efi"
+	chmod 755 "$LOGDIR/initramfs/efi/"{MmuHvcHandoff,MmuHvcHandoffOff}.efi
+fi
 if [ "$EFI_EXECUTION" = el0 ]&&[ "$virtualization" = on ];then
 	cp "$BUILD_DIR/utils/efi-fixtures/el2-context.efi" "$LOGDIR/initramfs/efi/El2Context.efi"
 	chmod 755 "$LOGDIR/initramfs/efi/El2Context.efi"
@@ -81,6 +97,7 @@ for mmu in on off;do
 	case_dir="$LOGDIR/$case_name"
 	mkdir -p "$case_dir"
 	diagnostics=(--execution "$EFI_EXECUTION" --target-level "$target_level")
+	if [ "$handoff_context" = hvc ];then diagnostics+=(--hvc-boot-exit);fi
 	if [ "$EFI_EXECUTION" = el0 ]&&[ "$virtualization" = on ];then diagnostics+=(--el2-context);fi
 	if [ "$EFI_HANDOFF_TRACE" = 1 ];then diagnostics+=(--diagnostics "$case_dir" --kernel-elf "$LOGDIR/kernel.elf");fi
 	machine=(-machine "virt,virtualization=$virtualization,gic-version=$version" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 128M

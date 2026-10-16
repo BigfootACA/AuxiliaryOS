@@ -63,6 +63,11 @@ efi_el2_context_handler:
 	ldr x0,[x3,#EL2_CONTEXT_COUNT_OFFSET]
 	add x0,x0,#1
 	str x0,[x3,#EL2_CONTEXT_COUNT_OFFSET]
+	cmp x0,#1
+	b.ne .Lcontext_return
+	stp x29,x30,[sp,#-16]!
+	bl efi_el2_context_service
+	ldp x29,x30,[sp],#16
 	b .Lcontext_return
 .Lcontext_bad:
 	mov x0,#1

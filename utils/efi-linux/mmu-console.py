@@ -13,6 +13,19 @@ from handoff_diagnostics import capture_handoff
 from handoff_observer import HandoffObserver, capture_failure
 
 
+def context_result(output, runtime_id):
+    pattern = (
+        rb"Runtime " + runtime_id.encode() + rb" generation \d+: EFI_STATUS=(0x[0-9a-fA-F]+)"
+        rb" valid=(\d+) exit=(-?\d+)\r?\n"
+    )
+    returned = re.search(pattern, output)
+    if not returned:
+        return None
+    completed = (int(returned[1], 16), int(returned[2]), int(returned[3])) == (0, 1, 0)
+    markers = (b"EFI_EL2_BANKS_PASS:", b"EFI_HVC_BOOT_EXIT_CONTEXT_PASS:")
+    return completed and all(marker in output for marker in markers)
+
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True)
@@ -24,10 +37,15 @@ def run():
     parser.add_argument("--target-level", type=int, choices=(1, 2), default=1)
     parser.add_argument("--gdb-socket")
     parser.add_argument("--el2-context", action="store_true")
+    parser.add_argument("--hvc-boot-exit", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.el2_context and (args.execution != "el0" or args.target_level != 2):
         parser.error("--el2-context requires software execution and physical EL2 handoff")
+    if args.hvc_boot_exit and (args.execution != "el0" or args.target_level != 2):
+        parser.error("--hvc-boot-exit requires software execution and physical EL2 handoff")
+    stem = "MmuHvcHandoff" if args.hvc_boot_exit else "MmuHandoff"
+    fixture = stem + ("Off" if args.mmu == "off" else "") + ".efi"
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     selector = selectors.DefaultSelector()
@@ -74,21 +92,21 @@ def run():
                             send(f"efi run --runtime {runtime_id} /efi/El2Context.efi\n")
                             phase = "context"
                         else:
-                            fixture = "MmuHandoff.efi" if args.mmu == "on" else "MmuHandoffOff.efi"
                             handoff_start = len(output)
                             send(f"efi run --runtime {runtime_id} /efi/{fixture} {args.cpus}\n")
                             phase = "handoff"
                 if phase == "context":
-                    pattern = rb"Runtime " + runtime_id.encode() + rb" generation \d+: EFI_STATUS=(0x[0-9a-fA-F]+)"
-                    returned = re.search(pattern, output)
-                    if returned:
-                        if int(returned[1], 16) or b"EFI_EL2_BANKS_PASS:" not in output:
+                    completed = context_result(output, runtime_id)
+                    if completed is not None:
+                        if not completed:
                             raise RuntimeError("logical EL2 context probe did not complete successfully")
-                        fixture = "MmuHandoff.efi" if args.mmu == "on" else "MmuHandoffOff.efi"
                         handoff_start = len(output)
                         send(f"efi run --runtime {runtime_id} /efi/{fixture} {args.cpus}\n")
                         phase = "handoff"
                 if phase == "handoff" and re.search(rb"Runtime \d+ generation \d+: EFI_STATUS=", output[handoff_start:]):
+                    if observer is not None:
+                        observer.close()
+                        observer = None
                     if args.diagnostics:
                         capture_handoff(args.diagnostics, args.kernel_elf)
                     raise RuntimeError("EFI MMU application returned before physical continuation")
@@ -103,6 +121,8 @@ def run():
             raise RuntimeError("missing simulated pending register verification")
         if args.el2_context and b"EFI_EL2_BANKS_PASS:" not in output:
             raise RuntimeError("missing repeated EL2/EL1 context switching proof")
+        if args.hvc_boot_exit and b"EFI_ARM64_HVC_HANDOFF_PASS:" not in output:
+            raise RuntimeError("missing native HVC handler return after actual EBS")
         marker = f"EFI_ARM64_PENDING_MMU_{args.mmu.upper()}_PASS: real EL{args.target_level} registers match pending state".encode()
         if marker not in output:
             raise RuntimeError(f"missing real EL{args.target_level} pending-MMU restoration verification")

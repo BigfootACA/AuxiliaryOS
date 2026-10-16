@@ -3,6 +3,9 @@
 #include<efi/efi_spec.h>
 #include<efi/protocols/loaded_image.h>
 #include<efi/protocols/graphics_output.h>
+#if defined(EFI_HANDOFF_HVC)
+#include"mmu-hvc.h"
+#endif
 
 #define HANDOFF_UART_BASE UINT64_C(0x09000000)
 #define HANDOFF_PAGE_SIZE UINT64_C(4096)
@@ -225,6 +228,9 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	uint64_t root,control,tcr,mair,level;
 	__asm__ volatile("mrs %0, CurrentEL":"=r"(level));
 	firmware_el2=level==HANDOFF_EL2;
+#if defined(EFI_HANDOFF_HVC)
+	if(!firmware_el2)return EFI_UNSUPPORTED;
+#endif
 	handoff_regime initial;
 	read_pending(&initial);
 	root=initial.lower,control=initial.control,tcr=initial.tcr,mair=initial.mair;
@@ -330,7 +336,11 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 #if defined(EFI_HANDOFF_SWITCH_REGIMES)
 		switch_regime(&firmware);
 #endif
+#if defined(EFI_HANDOFF_HVC)
+		status=efi_mmu_hvc_exit(image,key,boot->exit_boot_services);
+#else
 		status=boot->exit_boot_services(image,key);
+#endif
 #if defined(EFI_HANDOFF_SWITCH_REGIMES)
 		bool applied=true;
 		if(status==EFI_SUCCESS){
@@ -351,6 +361,9 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(status!=EFI_SUCCESS)return status;
 #if defined(EFI_HANDOFF_SWITCH_REGIMES)
 	uart("EFI_ARM64_SWITCHED_CALL_PASS: firmware and loader contexts restored across EBS\r\n");
+#endif
+#if defined(EFI_HANDOFF_HVC)
+	uart("EFI_ARM64_HVC_HANDOFF_PASS: physical HVC service returned after EBS\r\n");
 #endif
 	__asm__ volatile("mrs %0, CurrentEL":"=r"(level));
 #if defined(EFI_HANDOFF_FRAMEBUFFER)

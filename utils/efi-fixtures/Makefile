@@ -151,6 +151,25 @@ $(O)/utils/efi-fixtures/mmu-handoff-off.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-ha
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_MMU_OFF -c $< -o $@
 
+$(O)/utils/efi-fixtures/mmu-hvc-handoff.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c $(TOPDIR)/utils/efi-fixtures/mmu-hvc.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_HVC -c $< -o $@
+
+$(O)/utils/efi-fixtures/mmu-hvc-handoff-off.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c $(TOPDIR)/utils/efi-fixtures/mmu-hvc.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_HVC -DEFI_HANDOFF_MMU_OFF -c $< -o $@
+
+$(O)/utils/efi-fixtures/mmu-hvc.S.o: $(TOPDIR)/utils/efi-fixtures/mmu-hvc.S $(TOPDIR)/utils/efi-fixtures/mmu-hvc.h
+	@mkdir -p $(@D)
+	$(CC) -D_ASM_FILE -ffreestanding -nostdlib -fno-pic -fno-pie -c $< -o $@
+
+efi-mmu-hvc-fixtures := $(O)/utils/efi-fixtures/mmu-hvc-handoff.elf $(O)/utils/efi-fixtures/mmu-hvc-handoff-off.elf
+$(efi-mmu-hvc-fixtures): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/mmu-hvc.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/framebuffer-handoff.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_HANDOFF_FRAMEBUFFER -c $< -o $@

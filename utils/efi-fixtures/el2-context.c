@@ -11,6 +11,14 @@
 #define CONTEXT_HCR_TGE (UINT64_C(1)<<27)
 
 el2_context_observation efi_el2_observation;
+static efi_boot_services*context_boot;
+static efi_handle context_image;
+static efi_status context_exit_status;
+
+void efi_el2_context_service(void){
+	context_exit_status=context_boot->exit_boot_services(context_image,0);
+	if(context_exit_status!=EFI_INVALID_PARAMETER)efi_el2_observation.failed=1;
+}
 
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
@@ -41,6 +49,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0,CurrentEL":"=r"(level));
 	if(level!=EL2_CONTEXT_LEVEL_EL2)return EFI_UNSUPPORTED;
 	efi_boot_services*boot=system->boot_services;
+	context_boot=boot;
+	context_image=image;
 	efi_address vectors={0},stack={0},tables={0};
 	efi_status status=boot->alloc_pages(allocate_any_pages,efi_loader_code,1,&vectors);
 	if(status!=EFI_SUCCESS)return status;
@@ -110,6 +120,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		"msr tpidr_el1,%0; msr tpidr_el2,%1; msr spsr_el2,%2; msr elr_el2,%3"
 		::"r"(old_tpidr1),"r"(old_tpidr2),"r"(old_spsr),"r"(old_elr):"memory"
 	);
+	if(context_exit_status==EFI_UNSUPPORTED)
+		(void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_BOOT_EXIT_REJECTED: EFI_UNSUPPORTED inside HVC\r\n");
+	else if(context_exit_status==EFI_INVALID_PARAMETER)
+		(void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_BOOT_EXIT_CONTEXT_PASS: invalid MapKey reached Boot Services\r\n");
 	if(!independent||!restored||!tge||efi_el2_observation.failed||efi_el2_observation.count!=EL2_CONTEXT_CALLS||
 		efi_el2_observation.level!=EL2_CONTEXT_LEVEL_EL1||efi_el2_observation.tpidr!=CONTEXT_TPIDR1)status=EFI_DEVICE_ERROR;
 	else status=system->con_stdout->output_string(system->con_stdout,L"EFI_EL2_BANKS_PASS: EL2/EL1 translation, stacks and repeated HVC returns\r\n");
