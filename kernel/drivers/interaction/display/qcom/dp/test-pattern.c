@@ -59,6 +59,7 @@ int qcom_dp_diagnostic_probe(qcom_dp *dp)
 	if (r)
 		return r;
 	dp->mst_preferred_port = requested_mst_port;
+	dp->diagnostics = requested_width || requested_pattern || requested_mst_port;
 	if (requested_mst_port)
 		dev_info(dp->dev, "MST terminal port requested: %u", requested_mst_port);
 

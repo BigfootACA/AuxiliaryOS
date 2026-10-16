@@ -1024,3 +1024,96 @@ out:
 
 REGISTER_DRIVER_SELFTEST(dp_mst_port, "dp-mst-port", "DisplayPort MST terminal selection",
 			 mst_port_selftest, SELFTEST_DEFAULT);
+
+static int link_plan_selftest(void)
+{
+	qcom_dp *dp = zalloc(sizeof(*dp));
+	struct qcom_dp_link_candidate candidates[DP_MAX_LINK_CANDIDATES] = { 0 };
+	display_timing mode = { .clock_khz = 148500 };
+	display_timing low = { .clock_khz = 65000 };
+	display_timing high = { .clock_khz = 600000 };
+	bool valid = true, unique = true;
+	size_t count;
+
+	passed = failed = 0;
+	if (!dp)
+		return ENOMEM;
+	dp->source_lanes = 2;
+	dp->source_max_rate_khz = 540000;
+	dp->sink.max_lanes = 4;
+	dp->sink.max_rate_khz = 540000;
+	count = qcom_dp_build_link_candidates(dp, &mode, candidates);
+	check(count == 3, "retain every legal 1080p training fallback");
+	check(count && candidates[0].lanes == 2 && candidates[0].rate == 540000,
+	      "start with the full two-lane contract and highest shared rate");
+	check(count > 1 && candidates[1].lanes == 2 && candidates[1].rate == 270000,
+	      "reduce rate before reducing the available lane count");
+	check(count > 2 && candidates[2].lanes == 1 && candidates[2].rate == 540000,
+	      "retain a reduced-lane fallback with sufficient bandwidth");
+	for (size_t i = 0; i < count; i++) {
+		valid &= candidates[i].lanes <= dp->source_lanes &&
+			 candidates[i].rate <= dp->source_max_rate_khz &&
+			 qcom_dp_mode_fits(mode.clock_khz, candidates[i].rate, candidates[i].lanes);
+		for (size_t j = 0; j < i; j++)
+			unique &= candidates[i].lanes != candidates[j].lanes ||
+				  candidates[i].rate != candidates[j].rate;
+	}
+	check(valid, "do not invent bandwidth or exceed the Type-C contract");
+	check(unique, "retain each link tuple only once");
+	count = qcom_dp_build_link_candidates(dp, &low, candidates);
+	check(count == 5 && candidates[0].lanes == 2 && candidates[0].rate == 540000,
+	      "keep the negotiated training ceiling for a lower pixel rate");
+	dp->source_lanes = 1;
+	count = qcom_dp_build_link_candidates(dp, &mode, candidates);
+	check(count == 1 && candidates[0].lanes == 1 && candidates[0].rate == 540000,
+	      "honor a one-lane source ceiling");
+	dp->source_lanes = 4;
+	dp->sink.max_lanes = 1;
+	count = qcom_dp_build_link_candidates(dp, &mode, candidates);
+	check(count == 1 && candidates[0].lanes == 1 && candidates[0].rate == 540000,
+	      "honor the sink lane ceiling independently of the source");
+	dp->sink.max_lanes = 4;
+	dp->source_lanes = 2;
+	dp->source_max_rate_khz = 270000;
+	count = qcom_dp_build_link_candidates(dp, &mode, candidates);
+	check(count == 1 && candidates[0].lanes == 2 && candidates[0].rate == 270000,
+	      "honor the source rate ceiling");
+	dp->source_lanes = 4;
+	dp->source_max_rate_khz = 540000;
+	dp->sink.max_rate_khz = 270000;
+	count = qcom_dp_build_link_candidates(dp, &mode, candidates);
+	check(count == 3 && candidates[0].lanes == 4 && candidates[0].rate == 270000 &&
+	      candidates[1].lanes == 4 && candidates[1].rate == 162000 &&
+	      candidates[2].lanes == 2 && candidates[2].rate == 270000,
+	      "preserve descending-rate fallbacks under a lower sink ceiling");
+	dp->source_lanes = 2;
+	dp->sink.max_rate_khz = 540000;
+	check(!qcom_dp_build_link_candidates(dp, &high, candidates),
+	      "reject a mode exceeding every available link tuple");
+	dp->source_max_rate_khz = 432000;
+	dp->sink.use_rate_table = true;
+	dp->sink.supported_rate_count = 4;
+	dp->sink.supported_rates_khz[0] = 216000;
+	dp->sink.supported_rates_khz[1] = 432000;
+	dp->sink.supported_rates_khz[2] = 432000;
+	dp->sink.supported_rates_khz[3] = 162000;
+	count = qcom_dp_build_link_candidates(dp, &mode, candidates);
+	check(count == 1 && candidates[0].lanes == 2 && candidates[0].rate == 432000,
+	      "use unsorted explicit rates without duplicating their tuples");
+	dp->sink.supported_rate_count = 1;
+	check(!qcom_dp_build_link_candidates(dp, &mode, candidates),
+	      "do not substitute standard rates for an explicit unsupported rate table");
+	dp->source_lanes = 0;
+	check(!qcom_dp_build_link_candidates(dp, &mode, candidates),
+	      "do not train without an available source lane");
+	check(!qcom_dp_build_link_candidates(NULL, &mode, candidates) &&
+	      !qcom_dp_build_link_candidates(dp, NULL, candidates) &&
+	      !qcom_dp_build_link_candidates(dp, &mode, NULL),
+	      "reject missing link planning inputs");
+	free(dp);
+	log_info("DP link plan self test: %u passed, %u failed", passed, failed);
+	return failed ? EIO : 0;
+}
+
+REGISTER_DRIVER_SELFTEST(dp_link_plan, "dp-link-plan", "DisplayPort link training order",
+			 link_plan_selftest, SELFTEST_DEFAULT);

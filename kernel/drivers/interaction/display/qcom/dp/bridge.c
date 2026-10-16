@@ -3,55 +3,71 @@
 #define TAG "qcom-dp"
 #include"qcom-dp.h"
 
-typedef struct qcom_dp_link_candidate{
-	uint32_t rate;
-	uint8_t lanes;
-}qcom_dp_link_candidate;
-
 static int dp_bridge_mode_valid(display_bridge*bridge,const display_timing*mode){
 	qcom_dp*dp=bridge?bridge->private:NULL;
 	return qcom_dp_mode_valid(dp,mode);
 }
 
-static size_t dp_build_link_candidates(
-	qcom_dp*dp,const display_timing*mode,qcom_dp_link_candidate candidates[DP_MAX_LINK_CANDIDATES]
-){
-	static const unsigned lane_counts[]={1U,2U,4U};
-	const uint32_t*rates=dp->sink.use_rate_table?dp->sink.supported_rates_khz:qcom_dp_standard_rates;
-	size_t rate_count=dp->sink.use_rate_table?dp->sink.supported_rate_count:DP_STANDARD_RATE_COUNT;
-	size_t count=0;
-	for(size_t l=0;l<ARRAY_SIZE(lane_counts);l++)for(size_t r=0;r<rate_count;r++){
-		bool duplicate=false;
-		if(
-			lane_counts[l]>dp->source_lanes||lane_counts[l]>dp->sink.max_lanes||
-			!qcom_dp_sink_rate_supported(dp,rates[r])||!qcom_dp_mode_fits(mode->clock_khz,rates[r],lane_counts[l])
-		)continue;
-		for(size_t i=0;i<count;i++)if(candidates[i].rate==rates[r]&&candidates[i].lanes==lane_counts[l]){
-			duplicate=true;
-			break;
+size_t qcom_dp_build_link_candidates(qcom_dp *dp, const display_timing *mode,
+		struct qcom_dp_link_candidate candidates[DP_MAX_LINK_CANDIDATES])
+{
+	static const unsigned int lane_counts[] = { 1, 2, 4 };
+	const uint32_t *rates;
+	size_t rate_count;
+	size_t count = 0;
+
+	if (!dp || !mode || !candidates)
+		return 0;
+	rates = dp->sink.use_rate_table ? dp->sink.supported_rates_khz : qcom_dp_standard_rates;
+	rate_count = dp->sink.use_rate_table ? dp->sink.supported_rate_count :
+		     DP_STANDARD_RATE_COUNT;
+	for (size_t l = 0; l < ARRAY_SIZE(lane_counts); l++) {
+		for (size_t r = 0; r < rate_count; r++) {
+			bool duplicate = false;
+
+			if (lane_counts[l] > dp->source_lanes ||
+			    lane_counts[l] > dp->sink.max_lanes ||
+			    !qcom_dp_sink_rate_supported(dp, rates[r]) ||
+			    !qcom_dp_mode_fits(mode->clock_khz, rates[r], lane_counts[l]))
+				continue;
+			for (size_t i = 0; i < count; i++) {
+				if (candidates[i].rate == rates[r] &&
+				    candidates[i].lanes == lane_counts[l]) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (duplicate)
+				continue;
+			if (unlikely(count >= DP_MAX_LINK_CANDIDATES))
+				return count;
+			candidates[count++] = (struct qcom_dp_link_candidate) {
+				.rate = rates[r], .lanes = lane_counts[l],
+			};
 		}
-		if(duplicate)continue;
-		if(unlikely(count>=DP_MAX_LINK_CANDIDATES))return count;
-		candidates[count++]=(qcom_dp_link_candidate){rates[r],(uint8_t)lane_counts[l]};
 	}
-	for(size_t i=1;i<count;i++){
-		qcom_dp_link_candidate candidate=candidates[i];
-		uint64_t bandwidth=(uint64_t)candidate.rate*candidate.lanes;
-		size_t at=i;
-		while(at){
-			uint64_t previous=(uint64_t)candidates[at-1U].rate*candidates[at-1U].lanes;
-			if(previous<bandwidth||(previous==bandwidth&&candidates[at-1U].rate<=candidate.rate))break;
-			candidates[at]=candidates[at-1U];
+	for (size_t i = 1; i < count; i++) {
+		struct qcom_dp_link_candidate candidate = candidates[i];
+		size_t at = i;
+
+		while (at) {
+			const struct qcom_dp_link_candidate *previous = &candidates[at - 1];
+
+			if (previous->lanes > candidate.lanes ||
+			    (previous->lanes == candidate.lanes &&
+			     previous->rate >= candidate.rate))
+				break;
+			candidates[at] = candidates[at - 1];
 			at--;
 		}
-		candidates[at]=candidate;
+		candidates[at] = candidate;
 	}
 	return count;
 }
 
 static int dp_bridge_pre_enable(display_bridge*bridge,const display_timing*mode){
 	qcom_dp*dp=bridge?bridge->private:NULL;
-	qcom_dp_link_candidate candidates[DP_MAX_LINK_CANDIDATES];
+	struct qcom_dp_link_candidate candidates[DP_MAX_LINK_CANDIDATES];
 	size_t candidate_count;
 	int r=ERANGE;
 	int last=ERANGE;
@@ -61,15 +77,20 @@ static int dp_bridge_pre_enable(display_bridge*bridge,const display_timing*mode)
 	if((r=qcom_dp_mode_valid(dp,mode))!=0)return r;
 	if(dp->sink.revision>=0x11U&&(r=qcom_dp_dpcd_write_byte(dp,DP_DPCD_SET_POWER,DP_SET_POWER_D0))!=0)return r;
 	usleep(1000);
-	candidate_count=dp_build_link_candidates(dp,mode,candidates);
+	candidate_count = qcom_dp_build_link_candidates(dp, mode, candidates);
 	for(size_t i=0;i<candidate_count;i++){
-		const qcom_dp_link_candidate*candidate=&candidates[i];
+		const struct qcom_dp_link_candidate *candidate = &candidates[i];
 		if(
 			candidate->lanes>dp->source_lanes||candidate->lanes>dp->sink.max_lanes||
 			!qcom_dp_sink_rate_supported(dp,candidate->rate)||
 			!qcom_dp_mode_fits(mode->clock_khz,candidate->rate,candidate->lanes)
 		)continue;
+		if (dp->diagnostics)
+			dev_info(dp->dev, "DP training: %u kHz, %u lanes",
+				 candidate->rate, candidate->lanes);
 		last=qcom_dp_try_link(dp,candidate->rate,candidate->lanes);
+		if (dp->diagnostics)
+			dev_info(dp->dev, "DP training result: %s", strerror(last));
 		if (!last) {
 			last = qcom_dp_mst_prepare(dp, mode);
 			if (!last)

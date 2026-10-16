@@ -234,6 +234,10 @@ static int dp_event_worker(void *private)
 		}
 		if (changed) {
 			error = display_output_refresh_link(&dp->output, dp_event_update_link, dp);
+			if (dp->diagnostics)
+				dev_info(dp->dev, "DP refresh: %s, connected %u, modes %zu, active %u",
+					 strerror(error), dp->connected, dp->output.mode_count,
+					 dp->output.active);
 			if (!error && dp->connected) {
 				display_mode mode;
 				size_t index;

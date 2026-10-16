@@ -234,6 +234,11 @@ typedef struct qcom_dp_region{
 	size_t length;
 }qcom_dp_region;
 
+struct qcom_dp_link_candidate {
+	uint32_t rate;
+	uint8_t lanes;
+};
+
 enum qcom_dp_clock_phase {
 	QCOM_DP_CLOCK_CORE,
 	QCOM_DP_CLOCK_LINK,
@@ -303,6 +308,7 @@ typedef struct qcom_dp{
 	bool mst_source_programmed;
 	bool mst_stream_configured;
 	bool test_pattern;
+	bool diagnostics;
 	bool tpg_active;
 	uint8_t pixels_per_clock;
 	uint32_t tpg_timing_previous;
@@ -342,6 +348,8 @@ extern int qcom_dp_dpcd_write_byte(qcom_dp*dp,uint32_t address,uint8_t value);
 extern bool qcom_dp_sink_rate_supported(const qcom_dp*dp,uint32_t rate);
 extern bool qcom_dp_mode_fits(uint32_t clock_khz,uint32_t rate_khz,unsigned lanes);
 extern int qcom_dp_mode_valid(qcom_dp*dp,const display_timing*mode);
+extern size_t qcom_dp_build_link_candidates(qcom_dp *dp, const display_timing *mode,
+		struct qcom_dp_link_candidate candidates[DP_MAX_LINK_CANDIDATES]);
 extern int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes);
 extern int qcom_dp_mainlink_disable(qcom_dp *dp);
 extern void qcom_dp_mainlink_enable(qcom_dp *dp);
