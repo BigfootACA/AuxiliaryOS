@@ -14,6 +14,7 @@ symbols = {}
 ARM64_DIRECT_MAP_BASE = 0xffff800000000000
 ARM64_PAGE_SHIFT = 12
 NATIVE_CONTEXT_MAGIC = 0x4158564350553031
+MEMORY_MAP_OBSERVATION_LIMIT = 12
 for line in subprocess.check_output(['nm', '--defined-only', gdb.current_progspace().filename], text=True).splitlines():
     fields = line.split()
     if len(fields) == 3:
@@ -175,6 +176,17 @@ def efi_threads():
 
 def capture(label, image=None):
     data = {'label': label, 'cpus': []}
+    snapshot = directory / (label + '.ppm')
+    try:
+        if snapshot.exists():
+            raise RuntimeError('refusing to overwrite the stopped framebuffer')
+        monitor_path = str(snapshot).replace('\\', '\\\\').replace('"', '\\"')
+        gdb.execute(f'monitor screendump "{monitor_path}"', to_string=True)
+        if not snapshot.is_file():
+            raise RuntimeError('the monitor did not create a stopped framebuffer')
+        data['framebuffer'] = snapshot.name
+    except (gdb.error, OSError, RuntimeError) as error:
+        data['framebuffer_error'] = str(error)
     selected = gdb.selected_thread()
     for thread in gdb.selected_inferior().threads():
         thread.switch()
@@ -285,6 +297,79 @@ class FunctionMarker(gdb.Breakpoint):
         return False
 
 
+def read_map_word(image, virtual):
+    state = image['arm64_translation_state']
+    if int(state) and not bool(state['native_active']):
+        node = image['domain']['mm']['areas']
+        offset = int(gdb.parse_and_eval('(size_t)&((vm_area*)0)->node'))
+        area_type = gdb.lookup_type('vm_area').pointer()
+        seen = set()
+        while int(node) and int(node) not in seen and len(seen) < 4096:
+            seen.add(int(node))
+            area = gdb.Value(int(node) - offset).cast(area_type).dereference()
+            start, end = int(area['start']), int(area['end'])
+            if start <= virtual < end and end - virtual >= 8 and int(area['pinned']) and int(area['offset']) >= 0:
+                pin = area['pinned'].cast(gdb.lookup_type('struct mm_pinned_region').pointer()).dereference()
+                if int(pin['range']):
+                    physical = int(pin['range']['start']) << ARM64_PAGE_SHIFT
+                else:
+                    physical = int(pin['pages']['pfn']) << ARM64_PAGE_SHIFT
+                if physical + int(area['offset']) == start:
+                    address = ARM64_DIRECT_MAP_BASE + virtual
+                    return int.from_bytes(bytes(gdb.selected_inferior().read_memory(address, 8)), 'little')
+            node = node['next']
+    return int.from_bytes(bytes(gdb.selected_inferior().read_memory(virtual, 8)), 'little')
+
+
+class MemoryMapResult(gdb.Breakpoint):
+    def __init__(self, pc, stack, image, record):
+        self.stack = stack
+        self.image = image
+        self.record = record
+        super().__init__(f'*{pc:#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+
+    def stop(self):
+        if word('sp') != self.stack:
+            return False
+        self.enabled = False
+        self.record['status'] = hex(word('x0'))
+        for name, address in self.record['outputs'].items():
+            try:
+                self.record[name] = read_map_word(self.image, address)
+            except (gdb.error, TypeError, ValueError) as error:
+                self.record[name + '_error'] = str(error)
+        with (directory / 'memory-map-observed.jsonl').open('a') as output:
+            output.write(json.dumps(self.record) + '\n')
+        return False
+
+
+class MemoryMapObserver(gdb.Breakpoint):
+    def __init__(self):
+        self.calls = 0
+        self.results = []
+        super().__init__(f'*{address("efi_service_memory_map"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+
+    def stop(self):
+        self.calls += 1
+        if self.calls >= MEMORY_MAP_OBSERVATION_LIMIT:
+            self.enabled = False
+        try:
+            image = gdb.Value(word('x0')).cast(gdb.lookup_type('efi_execution').pointer()).dereference()
+            arguments = gdb.Value(word('x1')).cast(gdb.lookup_type('uint64_t').pointer())
+            values = [int(arguments[index]) for index in range(5)]
+            size = read_map_word(image, values[0])
+            record = {
+                'call': self.calls, 'capacity': size, 'buffer': hex(values[1]),
+                'caller': hex(word('x30')),
+                'outputs': {'required': values[0], 'key': values[2], 'stride': values[3]},
+            }
+            self.results.append(MemoryMapResult(word('x30'), word('sp'), image, record))
+        except (gdb.error, TypeError, ValueError) as error:
+            with (directory / 'memory-map-observed.jsonl').open('a') as output:
+                output.write(json.dumps({'call': self.calls, 'read_error': str(error)}) + '\n')
+        return False
+
+
 if os.environ.get('EFI_WINDOWS_CAPTURE_ONLY') == '1':
     capture('native')
 else:
@@ -293,6 +378,8 @@ else:
     panic = Panic(f'*{address("panic"):#x}', internal=True)
     if os.environ.get('EFI_WINDOWS_STACK_FUNCTION'):
         function_marker = FunctionMarker(f'*{address("efi_el1_run"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+    if os.environ.get('EFI_WINDOWS_MAP_OBSERVE') == '1':
+        memory_map_observer = MemoryMapObserver()
     gdb.execute('continue')
     if not any((directory / name).exists() for name in ('handoff.json', 'efi-abort.json', 'kernel-panic.json', 'wrong-level.json', 'wrong-plan.json')):
         capture('interrupted')
