@@ -36,7 +36,8 @@ struct dma_coherent_mapping{
 	void*backing;
 	dma_addr_t dma;
 	size_t size;
-	bool uncached;
+	/* Both hardware-coherent RAM and uncached aliases need only ordering. */
+	bool cpu_coherent;
 	dma_coherent_mapping*next;
 };
 
@@ -146,7 +147,7 @@ static bool dma_coherent_cpu_range(device*dev,const void*cpu,size_t size){
 	bool found=false;
 	if(!cpu||!size)return false;
 	flags=spinlock_lock_irqsave(&dma_coherent_lock);
-	for(m=dma_coherent_mappings;m;m=m->next)if(m->uncached&&m->dev==dev&&range_contains((uintn_t)m->cpu,m->size,(uintn_t)cpu,size)){
+	for(m=dma_coherent_mappings;m;m=m->next)if(m->cpu_coherent&&m->dev==dev&&range_contains((uintn_t)m->cpu,m->size,(uintn_t)cpu,size)){
 		found=true;
 		break;
 	}
@@ -160,7 +161,7 @@ static bool dma_coherent_dma_range(device*dev,dma_addr_t dma,size_t size){
 	bool found=false;
 	if(!size)return false;
 	flags=spinlock_lock_irqsave(&dma_coherent_lock);
-	for(m=dma_coherent_mappings;m;m=m->next)if(m->uncached&&m->dev==dev&&range_contains(m->dma,m->size,dma,size)){
+	for(m=dma_coherent_mappings;m;m=m->next)if(m->cpu_coherent&&m->dev==dev&&range_contains(m->dma,m->size,dma,size)){
 		found=true;
 		break;
 	}
@@ -557,7 +558,8 @@ void*dma_alloc_coherent(device*dev,size_t size,dma_addr_t*dma){
 		mm_mem_free(backing);
 		return NULL;
 	}
-	m->dev=dev,m->cpu=cpu,m->backing=backing,m->dma=*dma,m->size=mapped_size,m->uncached=uncached&&alias;
+	m->dev=dev,m->cpu=cpu,m->backing=backing,m->dma=*dma,m->size=mapped_size;
+	m->cpu_coherent=coherent||(uncached&&alias);
 	flags=spinlock_lock_irqsave(&dma_coherent_lock);
 	m->next=dma_coherent_mappings,dma_coherent_mappings=m;
 	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
