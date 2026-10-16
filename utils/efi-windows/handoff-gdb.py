@@ -15,6 +15,7 @@ ARM64_DIRECT_MAP_BASE = 0xffff800000000000
 ARM64_PAGE_SHIFT = 12
 NATIVE_CONTEXT_MAGIC = 0x4158564350553031
 MEMORY_MAP_OBSERVATION_LIMIT = 12
+PAGE_ALLOCATION_OBSERVATION_LIMIT = 512
 for line in subprocess.check_output(['nm', '--defined-only', gdb.current_progspace().filename], text=True).splitlines():
     fields = line.split()
     if len(fields) == 3:
@@ -117,6 +118,16 @@ def scheduler_snapshot(owner):
     return data
 
 
+def allocator_snapshot():
+    result = {}
+    for name in ('free_pages_count', 'total_pages_count'):
+        try:
+            result[name] = int(gdb.Value(address(name)).cast(gdb.lookup_type('size_t').pointer()).dereference())
+        except (gdb.error, TypeError, ValueError) as error:
+            result[name + '_error'] = str(error)
+    return result
+
+
 def efi_threads():
     """Read stopped kernel objects; never call into the target or change state."""
     selected = gdb.selected_thread()
@@ -176,6 +187,7 @@ def efi_threads():
 
 def capture(label, image=None):
     data = {'label': label, 'cpus': []}
+    data['allocator'] = allocator_snapshot()
     snapshot = directory / (label + '.ppm')
     try:
         if snapshot.exists():
@@ -370,6 +382,56 @@ class MemoryMapObserver(gdb.Breakpoint):
         return False
 
 
+class PageAllocationResult(gdb.Breakpoint):
+    def __init__(self, pc, stack, pointer, record):
+        self.stack = stack
+        self.pointer = pointer
+        self.record = record
+        super().__init__(f'*{pc:#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+
+    def stop(self):
+        if word('sp') != self.stack:
+            return False
+        self.enabled = False
+        self.record['status'] = hex(word('x0'))
+        if word('x0'):
+            self.record['allocator'] = allocator_snapshot()
+        try:
+            self.record['result_address'] = int.from_bytes(bytes(gdb.selected_inferior().read_memory(self.pointer, 8)), 'little')
+        except (gdb.error, TypeError, ValueError) as error:
+            self.record['read_error'] = str(error)
+        with (directory / 'page-allocations-observed.jsonl').open('a') as output:
+            output.write(json.dumps(self.record) + '\n')
+        return False
+
+
+class PageAllocationObserver(gdb.Breakpoint):
+    def __init__(self):
+        self.calls = 0
+        self.results = []
+        super().__init__(f'*{address("efi_domain_allocate_pages"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+
+    def stop(self):
+        self.calls += 1
+        if self.calls >= PAGE_ALLOCATION_OBSERVATION_LIMIT:
+            self.enabled = False
+        record = {'call': self.calls}
+        try:
+            domain = gdb.Value(word('x0')).cast(gdb.lookup_type('efi_domain').pointer()).dereference()
+            pointer = word('x4')
+            requested = int.from_bytes(bytes(gdb.selected_inferior().read_memory(pointer, 8)), 'little')
+            record.update({
+                'domain': int(domain['id']), 'policy': word('x1'), 'memory_type': word('x2'),
+                'pages': word('x3'), 'requested_address': requested, 'caller': hex(word('x30')),
+            })
+            self.results.append(PageAllocationResult(word('x30'), word('sp'), pointer, record))
+        except (gdb.error, TypeError, ValueError) as error:
+            record['read_error'] = str(error)
+            with (directory / 'page-allocations-observed.jsonl').open('a') as output:
+                output.write(json.dumps(record) + '\n')
+        return False
+
+
 if os.environ.get('EFI_WINDOWS_CAPTURE_ONLY') == '1':
     capture('native')
 else:
@@ -380,6 +442,8 @@ else:
         function_marker = FunctionMarker(f'*{address("efi_el1_run"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     if os.environ.get('EFI_WINDOWS_MAP_OBSERVE') == '1':
         memory_map_observer = MemoryMapObserver()
+    if os.environ.get('EFI_WINDOWS_ALLOC_OBSERVE') == '1':
+        page_allocation_observer = PageAllocationObserver()
     gdb.execute('continue')
     if not any((directory / name).exists() for name in ('handoff.json', 'efi-abort.json', 'kernel-panic.json', 'wrong-level.json', 'wrong-plan.json')):
         capture('interrupted')
