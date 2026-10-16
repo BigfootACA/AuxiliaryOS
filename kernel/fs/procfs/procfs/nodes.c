@@ -11,6 +11,7 @@ static const proc_named_node root_entries[]={
 	{"cmdline",PROC_CMDLINE},
 	{"cpuinfo",PROC_CPUINFO},
 	{"filesystems",PROC_FILESYSTEMS},
+	{"interrupts", PROC_INTERRUPTS},
 	{"meminfo",PROC_MEMINFO},
 	{"mounts",PROC_MOUNTS_LINK},
 	{"self",PROC_SELF_LINK},

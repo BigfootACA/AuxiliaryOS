@@ -1,6 +1,26 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"procfs-private.h"
+#include <kernel/core/irq.h>
+#include <kernel/task/task-api.h>
+
+static int build_interrupts(text_buffer *b)
+{
+	unsigned int cursor = 0;
+	uint64_t ticks;
+	irq_stat st;
+
+	CHKRET(text_printf(b, "TICK:"));
+	for (size_t i = 0; sched_cpu_ticks(i, &ticks); i++)
+		CHKRET(text_printf(b, " %llu", (unsigned long long)ticks));
+	CHKRET(text_printf(b, "  scheduler ticks per CPU\n"));
+	while (irq_stat_next(&cursor, &st))
+		CHKRET(text_printf(b, "%4u: %10llu %-8s hw%-5llu %s\n", st.irq,
+				   (unsigned long long)st.count,
+				   st.enabled ? "enabled" : "disabled",
+				   (unsigned long long)st.hwirq, st.name ?: "(unnamed)"));
+	return 0;
+}
 
 static int build_text(text_buffer*b,const proc_node*n){
 	uint64_t ms;
@@ -13,6 +33,7 @@ static int build_text(text_buffer*b,const proc_node*n){
 			return text_append(b,"\n",1);
 		case PROC_CPUINFO:return build_cpuinfo(b);
 		case PROC_FILESYSTEMS:return build_filesystems(b);
+		case PROC_INTERRUPTS:return build_interrupts(b);
 		case PROC_MEMINFO:return build_meminfo(b);
 		case PROC_UPTIME:
 			ms=timer_read_milliseconds();

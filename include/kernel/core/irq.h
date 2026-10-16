@@ -199,6 +199,17 @@ extern int irq_set_affinity(unsigned irq,uint64_t cpu_mask);
 #endif
 
 extern void irq_dump(void);
+
+typedef struct irq_stat {
+	unsigned int irq;
+	uint64_t hwirq;
+	uint64_t count;
+	bool enabled;
+	const char *name;
+} irq_stat;
+
+/* Iterate IRQs with handlers; start with *cursor=0. */
+extern bool irq_stat_next(unsigned int *cursor, irq_stat *out);
 #endif
 
 #if defined(HAVE_uint64_t)

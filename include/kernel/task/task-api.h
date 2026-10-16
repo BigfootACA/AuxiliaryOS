@@ -77,6 +77,7 @@ extern void sched_lock_acquire(void);
 extern void sched_lock_release(void);
 extern size_t sched_runnable_count(void);
 extern void sched_dump(void);
+extern bool sched_cpu_ticks(size_t index, uint64_t *ticks);
 extern noreturn void sched_idle_loop(void);
 
 #if defined(HAVE_wait_queue)

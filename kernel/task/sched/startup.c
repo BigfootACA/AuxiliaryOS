@@ -23,6 +23,15 @@ void sched_dump(void){
 	sched_lock_release();
 }
 
+bool sched_cpu_ticks(size_t index, uint64_t *ticks)
+{
+	if (unlikely(!ticks) || index >= SCHED_MAX_CPUS ||
+	    !__atomic_load_n(&sched_cpus[index].owner, __ATOMIC_ACQUIRE))
+		return false;
+	*ticks = __atomic_load_n(&sched_cpus[index].ticks, __ATOMIC_RELAXED);
+	return true;
+}
+
 int sched_init_cpu(void){
 	char name[32];
 	cpu*c;

@@ -257,6 +257,29 @@ void irq_handle(cpu_context*ctx){
 	(void)irq_dispatch_domain(primary_domain,hwirq,token);
 }
 
+bool irq_stat_next(unsigned int *cursor, irq_stat *out)
+{
+	if (unlikely(!cursor || !out))
+		return false;
+	for (; *cursor < IRQ_COUNT; (*cursor)++) {
+		unsigned int i = *cursor;
+		struct irq_action *a = __atomic_load_n(&irqs[i].actions, __ATOMIC_ACQUIRE);
+
+		if (!a)
+			continue;
+		*out = (irq_stat) {
+			.irq = i,
+			.hwirq = irqs[i].data.hwirq,
+			.count = __atomic_load_n(&irqs[i].count, __ATOMIC_RELAXED),
+			.enabled = __atomic_load_n(&irqs[i].enabled, __ATOMIC_RELAXED),
+			.name = a->name,
+		};
+		(*cursor)++;
+		return true;
+	}
+	return false;
+}
+
 void irq_dump(void){
 	log_verb("%"FMT_U64" interrupts serviced, %"FMT_U64" spurious",irqs_total,irqs_spurious);
 	for(unsigned i=0;i<IRQ_COUNT;i++){
