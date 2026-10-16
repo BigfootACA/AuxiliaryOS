@@ -217,6 +217,8 @@ typedef struct qcom_dpu_pipe{
 	size_t pending_size;
 	uint64_t frame_events;
 	uint64_t underruns;
+	uint64_t frame_timeouts;
+	uint64_t perf_failures;
 	uint64_t frame_start[2];
 	unsigned int frame_required;
 	uint8_t te_source;

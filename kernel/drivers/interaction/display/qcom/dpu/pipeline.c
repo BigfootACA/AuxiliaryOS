@@ -106,8 +106,18 @@ static int dpu_wait_for_frame(qcom_dpu_pipe *pipe)
 		spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
 		if (!pending)
 			return 0;
-		if (timer_read_milliseconds() >= deadline)
+		if (timer_read_milliseconds() >= deadline) {
+			unsigned int index = (unsigned int)(pipe - dpu->pipes);
+			uint64_t count = ++pipe->frame_timeouts;
+
+			if (!(count & (count - 1)))
+				dev_warn(dpu->dev, "DPU pipe %u frame timeout, flush %#x, frames %"
+					 FMT_U64 "/%u, count %" FMT_U64, index,
+					 dpu_read(dpu, dpu->variant->ctl[index] + CTL_FLUSH),
+					 pipe->frame_events - pipe->frame_start[0],
+					 pipe->frame_required, count);
 			return ETIMEDOUT;
+		}
 		(void)wait_for_completion_timeout(&pipe->frame_done, 1);
 	}
 }
@@ -412,8 +422,15 @@ static int dpu_plane_commit(display_plane *plane, display_crtc *crtc, const disp
 		pipe->staged_valid = true;
 	}
 	r = dpu_perf_prepare(pipe, mode, layer);
-	if (r)
+	if (r) {
+		uint64_t count = ++pipe->perf_failures;
+
+		if (!(count & (count - 1)))
+			dev_warn(pipe->dpu->dev, "DPU pipe %u perf vote failed: %s, count %"
+				 FMT_U64, (unsigned int)(pipe - pipe->dpu->pipes), strerror(r),
+				 count);
 		return r;
+	}
 	r = dpu_fetch_prepare(pipe);
 	if (!r && pipe->split_peer)
 		r = dpu_fetch_prepare(pipe->split_peer);
