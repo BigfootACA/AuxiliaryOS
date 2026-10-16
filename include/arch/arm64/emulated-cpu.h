@@ -49,12 +49,15 @@ typedef enum arm64_emulated_level{
 #define ARM64_EMULATED_EXCEPTION_LIMIT 8U
 #define ARM64_EMULATED_REPEAT_LIMIT 8U
 #define ARM64_EMULATED_CPACR_FP_ENABLE (UINT64_C(3)<<20)
+#define ARM64_EMULATED_HCR_RW (UINT64_C(1)<<31)
+#define ARM64_EMULATED_HCR_TGE (UINT64_C(1)<<27)
 
 typedef struct arm64_emulated_cpu{
 	uint64_t registers[ARM64_EMULATED_REGISTER_COUNT];
 	uint64_t el2_registers[ARM64_EMULATED_BANKED_REGISTER_COUNT];
 	uint64_t sp_el1;
 	uint64_t sp_el2;
+	uint64_t hcr;
 	uint64_t fault_pc;
 	uint64_t fault_address;
 	uint64_t fault_syndrome;
@@ -68,6 +71,7 @@ typedef struct arm64_emulated_cpu{
 extern void arm64_emulated_cpu_init(arm64_emulated_cpu*cpu);
 extern int arm64_emulated_cpu_init_level(arm64_emulated_cpu*cpu,arm64_emulated_level level);
 extern arm64_emulated_mode arm64_emulated_cpu_mode(const arm64_emulated_cpu*cpu);
+extern int arm64_emulated_hcr_write(arm64_emulated_cpu*cpu,uint64_t value);
 #if defined(HAVE_cpu_context_aarch64)
 /* The caller owns this thread state and validates any changed guest PC/SP or
  * vector against its execution domain before publishing the candidate state. */

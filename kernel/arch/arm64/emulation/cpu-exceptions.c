@@ -80,6 +80,8 @@ int arm64_emulated_exception_return(arm64_emulated_cpu*cpu,cpu_context_aarch64*f
 	else if(mode==ARM64_EMULATED_EL2T||mode==ARM64_EMULATED_EL2H)level=ARM64_EMULATED_LEVEL_EL2;
 	else return ENOTSUP;
 	if(level>cpu->level)return ENOTSUP;
+	/* DDI0487M.c D24.2 HCR_EL2.TGE makes any return to EL1 illegal. */
+	if(level==ARM64_EMULATED_LEVEL_EL1&&(cpu->hcr&ARM64_EMULATED_HCR_TGE))return ENOTSUP;
 	int error=select_mode(cpu,frame,level,mode&1);
 	if(error)return error;
 	cpu->registers[ARM64_EMULATED_DAIF]=saved&ARM64_EMULATED_DAIF_MASK;

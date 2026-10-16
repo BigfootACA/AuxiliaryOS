@@ -12,8 +12,20 @@ int arm64_emulated_cpu_init_level(arm64_emulated_cpu*cpu,arm64_emulated_level le
 	if(!cpu||(level!=ARM64_EMULATED_LEVEL_EL1&&level!=ARM64_EMULATED_LEVEL_EL2))return EINVAL;
 	memset(cpu,0,sizeof(*cpu));
 	cpu->level=cpu->highest_level=level;
+	if(level==ARM64_EMULATED_LEVEL_EL2)cpu->hcr=ARM64_EMULATED_HCR_RW;
 	cpu->registers[ARM64_EMULATED_SPSEL]=1;
 	cpu->registers[ARM64_EMULATED_CPACR]=ARM64_EMULATED_CPACR_FP_ENABLE;
+	return 0;
+}
+
+int arm64_emulated_hcr_write(arm64_emulated_cpu*cpu,uint64_t value){
+	if(!cpu||!arm64_emulated_cpu_mode(cpu))return EINVAL;
+	if(cpu->level!=ARM64_EMULATED_LEVEL_EL2)return EPERM;
+	/* AArch32 EL1 is not advertised. Only ordinary EL2 general-exception
+	 * routing is implemented; Stage2, VHE and other trap controls are rejected. */
+	value|=ARM64_EMULATED_HCR_RW;
+	if(value&~(ARM64_EMULATED_HCR_RW|ARM64_EMULATED_HCR_TGE))return ENOTSUP;
+	cpu->hcr=value;
 	return 0;
 }
 

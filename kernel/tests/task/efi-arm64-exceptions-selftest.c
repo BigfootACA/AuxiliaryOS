@@ -75,6 +75,13 @@ static void el2_state_tests(void){
 		"an EL1-only CPU cannot acquire an unimplemented higher register bank"
 	);
 	arm64_emulated_cpu saved_cpu;
+	check(!arm64_emulated_hcr_write(&cpu,ARM64_EMULATED_HCR_TGE)&&
+		cpu.hcr==(ARM64_EMULATED_HCR_RW|ARM64_EMULATED_HCR_TGE),"EL2 TGE is retained and AArch64-only RW reads as one");
+	memcpy(&saved_cpu,&cpu,sizeof(cpu));
+	check(arm64_emulated_hcr_write(&cpu,UINT64_C(1))==ENOTSUP&&!memcmp(&cpu,&saved_cpu,sizeof(cpu)),
+		"unsupported Stage2 controls cannot partially replace HCR routing");
+	check(arm64_emulated_hcr_write(&other,0)==EPERM&&!other.hcr,"EL1-only callers cannot modify EL2 routing");
+	check(!arm64_emulated_hcr_write(&cpu,0)&&cpu.hcr==ARM64_EMULATED_HCR_RW,"EL2 can clear TGE without changing mandatory RW");
 	memcpy(&saved_cpu,&cpu,sizeof(cpu));
 	check(
 		arm64_emulated_cpu_init_level(&cpu,(arm64_emulated_level)3)==EINVAL&&!memcmp(&cpu,&saved_cpu,sizeof(cpu)),
@@ -135,6 +142,14 @@ static void el2_state_tests(void){
 	}
 	cpu.el2_registers[ARM64_EMULATED_SPSR]=UINT64_C(0x80000000)|ARM64_EMULATED_EL1H|ARM64_EMULATED_IRQ_MASK;
 	cpu.el2_registers[ARM64_EMULATED_ELR]=0x50000;
+	(void)arm64_emulated_hcr_write(&cpu,ARM64_EMULATED_HCR_TGE);
+	memcpy(&saved_cpu,&cpu,sizeof(cpu));
+	memcpy(&saved_frame,&frame,sizeof(frame));
+	check(
+		arm64_emulated_exception_return(&cpu,&frame)==ENOTSUP&&!memcmp(&cpu,&saved_cpu,sizeof(cpu))&&
+		!memcmp(&frame,&saved_frame,sizeof(frame)),"TGE rejects an EL1 return before changing any logical register or stack"
+	);
+	(void)arm64_emulated_hcr_write(&cpu,0);
 	check(
 		!arm64_emulated_exception_return(&cpu,&frame)&&frame.elr==0x50000&&frame.sp==0x80000&&cpu.sp_el2==0x90000&&
 		arm64_emulated_cpu_mode(&cpu)==ARM64_EMULATED_EL1H,
