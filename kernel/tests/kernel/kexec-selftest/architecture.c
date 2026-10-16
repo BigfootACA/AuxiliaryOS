@@ -96,14 +96,39 @@ static void el2_table_tests(kexec_plan*plan){
 	uint64_t*table=mm_pinned_data(memory);
 	kexec_arm64_mmu mmu={.apply=true,.sctlr=KEXEC_ARM64_SCTLR_MMU_ENABLE,.ttbr0=mm_pinned_phys(memory),.tcr=39};
 	kexec_check(kexec_arm64_el2_tables(plan,&mmu)==EFAULT,"refuse to read a table without a preserved ownership token");
+	kexec_arm64_el2_registers selected={.hcr=UINT64_MAX},before=selected;
+	kexec_check(
+		kexec_arm64_el2_select(plan,&mmu,true,&selected)==EFAULT&&!memcmp(&before,&selected,sizeof(before)),
+		"VHE availability cannot bypass missing table ownership or publish a partial regime"
+	);
 	if(kexec_check(
 		!kexec_plan_preserve(plan,memory,0,2*PAGE_SIZE,KEXEC_MEMORY_READ),
 		"preserve the actual table backing before validating descriptors"
 	)){
 		table[0]=UINT64_C(1)|(UINT64_C(1)<<53);
 		kexec_check(kexec_arm64_el2_tables(plan,&mmu)==ENOTSUP,"reject an EL1-only PXN policy instead of enabling EL2 execution");
+		kexec_check(
+			!kexec_arm64_el2_select(plan,&mmu,true,&selected)&&(selected.hcr&KEXEC_ARM64_HCR_E2H),
+			"retain VHE when distinct EL1 execution permissions require its descriptor interpretation"
+		);
 		table[0]|=UINT64_C(1)<<54;
 		kexec_check(!kexec_arm64_el2_tables(plan,&mmu),"matching privileged/unprivileged XN remains non-executable at EL2");
+		kexec_check(
+			!kexec_arm64_el2_select(plan,&mmu,true,&selected)&&selected.hcr==KEXEC_ARM64_HCR_RW&&
+			selected.ttbr0==mmu.ttbr0,
+			"a VHE-capable CPU keeps independent EL1 and EL2 banks for compatible single-range tables"
+		);
+		mmu.ttbr1=mmu.ttbr0;
+		before=selected;
+		kexec_check(
+			kexec_arm64_el2_select(plan,&mmu,false,&selected)==ENOTSUP&&!memcmp(&before,&selected,sizeof(before)),
+			"an active upper range remains rejected without VHE and leaves the accepted regime intact"
+		);
+		kexec_check(
+			!kexec_arm64_el2_select(plan,&mmu,true,&selected)&&(selected.hcr&KEXEC_ARM64_HCR_E2H)&&selected.tcr==mmu.tcr,
+			"a real active upper range still selects the two-range VHE regime"
+		);
+		mmu.ttbr1=0;
 		table[0]=mmu.ttbr0|UINT64_C(3)|(UINT64_C(1)<<59);
 		kexec_check(kexec_arm64_el2_tables(plan,&mmu)==ENOTSUP,"hierarchical execution permissions require compatible EL2 interpretation");
 		uint64_t*child=(void*)table+PAGE_SIZE;

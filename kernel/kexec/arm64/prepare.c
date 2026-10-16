@@ -112,8 +112,7 @@ int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu){
 		__asm__ volatile("mrs %0,id_aa64mmfr1_el1":"=r"(features));
 		bool vhe=!!((features>>8)&15);
 		kexec_arm64_el2_registers next;
-		int error=kexec_arm64_el2_format(mmu,vhe,&next);
-		if(!error&&!vhe)error=kexec_arm64_el2_tables(handoff->plan,mmu);
+		int error=kexec_arm64_el2_select(handoff->plan,mmu,vhe,&next);
 		if(error)return error;
 		handoff->el2=next;
 	}

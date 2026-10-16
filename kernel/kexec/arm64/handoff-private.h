@@ -104,6 +104,7 @@ static_assert(offsetof(kexec_arm64_control,el2.ttbr0)==KEXEC_ARM64_EL2_TTBR0_OFF
 extern bool kexec_arm64_owns_el2(void);
 extern int kexec_arm64_el2_format(const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_registers*out);
 extern int kexec_arm64_el2_tables(kexec_plan*plan,const kexec_arm64_mmu*mmu);
+extern int kexec_arm64_el2_select(kexec_plan*plan,const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_registers*out);
 
 extern const uint8_t kexec_arm64_trampoline_start[],kexec_arm64_trampoline_end[];
 extern noreturn void kexec_arm64_install(uint64_t root,uint64_t entry,uint64_t control);

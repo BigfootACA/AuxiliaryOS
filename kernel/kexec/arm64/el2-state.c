@@ -109,3 +109,17 @@ int kexec_arm64_el2_tables(kexec_plan*plan,const kexec_arm64_mmu*mmu){
 	size_t budget=EL2_TABLE_ENTRY_BUDGET;
 	return compatible_table(plan,mmu->ttbr0&TABLE_ADDRESS,level,&budget);
 }
+
+int kexec_arm64_el2_select(kexec_plan*plan,const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_registers*out){
+	if(!plan||!mmu||!out)return EINVAL;
+	kexec_arm64_el2_registers next;
+	/* Loaders configuring their EL1 bank at EL2 must not unexpectedly write
+	 * the VHE host aliases. Prefer ordinary EL2 whenever its table semantics
+	 * can represent the pending regime without changing access permissions. */
+	int error=kexec_arm64_el2_format(mmu,false,&next);
+	if(!error)error=kexec_arm64_el2_tables(plan,mmu);
+	if(error==ENOTSUP&&vhe)error=kexec_arm64_el2_format(mmu,true,&next);
+	if(error)return error;
+	*out=next;
+	return 0;
+}

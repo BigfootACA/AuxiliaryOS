@@ -83,6 +83,8 @@ def run():
         marker = f"EFI_ARM64_PENDING_MMU_{args.mmu.upper()}_PASS: real EL{args.target_level} registers match pending state".encode()
         if marker not in output:
             raise RuntimeError(f"missing real EL{args.target_level} pending-MMU restoration verification")
+        if args.target_level == 2 and b'EFI_ARM64_EL1_BANK_PASS: post-EBS EL2 to EL1 MSR and ERET' not in output:
+            raise RuntimeError('missing real post-EBS EL2 to EL1 register-bank and runtime-service verification')
         warning = b"MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff"
         if args.execution == 'el1':
             warning = b"guest MMU configuration remains isolated until physical handoff"

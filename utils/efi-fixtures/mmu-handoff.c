@@ -14,6 +14,7 @@
 #define HANDOFF_TCR_TBI0 (UINT64_C(1)<<37)
 #define HANDOFF_HCR_E2H (UINT64_C(1)<<34)
 #define HANDOFF_HCR_VM UINT64_C(1)
+#define HANDOFF_TTBR_TEST_ASID (UINT64_C(1)<<48)
 #define HANDOFF_EL2_RES1 UINT64_C(0x30c50830)
 #define HANDOFF_EL2_TCR_RES1 ((UINT64_C(1)<<31)|(UINT64_C(1)<<23))
 #define HANDOFF_EL2_SCTLR_SHARED (UINT64_C(0x100f)|(UINT64_C(1)<<19))
@@ -21,6 +22,7 @@
 typedef enum handoff_privilege{
 	HANDOFF_EL1=4,
 	HANDOFF_EL2=8,
+	HANDOFF_EL1H_MASKED=0x3c5,
 }handoff_privilege;
 
 typedef enum handoff_uart_register{
@@ -86,6 +88,30 @@ static void switch_regime(const handoff_regime*regime){
 			::"r"(root),"r"(control),"r"(regime->mair),"r"(sctlr):"memory"
 		);
 	}
+}
+
+static bool enter_el1(const handoff_regime*regime){
+	if(vhe_host())return false;
+	uint64_t physical_root,before_tcr,after_root,after_tcr;
+	uint64_t bank_root=regime->lower|HANDOFF_TTBR_TEST_ASID;
+	__asm__ volatile("mrs %0,ttbr0_el2; mrs %1,tcr_el2":"=r"(physical_root),"=r"(before_tcr));
+	/* Model an OS loader writing its future EL1 bank while still at EL2.
+	 * A VHE alias would leave EL1's old roots in place after the ERET. */
+	__asm__ volatile(
+		"msr ttbr0_el1,%0; msr ttbr1_el1,%1; msr tcr_el1,%2; msr mair_el1,%3; msr sctlr_el1,%4; isb"
+		::"r"(bank_root),"r"(regime->lower),"r"(regime->tcr),"r"(regime->mair),"r"(regime->control):"memory"
+	);
+	__asm__ volatile("mrs %0,ttbr0_el2; mrs %1,tcr_el2":"=r"(after_root),"=r"(after_tcr));
+	if(physical_root!=after_root||before_tcr!=after_tcr)return false;
+	__asm__ volatile(
+		"mov x9,sp; msr sp_el1,x9; adr x9,1f; msr elr_el2,x9; mov x9,%0; msr spsr_el2,x9; eret; 1:"
+		::"i"(HANDOFF_EL1H_MASKED):"x9","cc","memory"
+	);
+	uint64_t lower,upper;
+	__asm__ volatile("mrs %0,ttbr0_el1; mrs %1,ttbr1_el1":"=r"(lower),"=r"(upper));
+	if(current_level()!=HANDOFF_EL1||lower!=bank_root||upper!=regime->lower)return false;
+	__asm__ volatile("msr ttbr0_el1,%0; msr ttbr1_el1,xzr; tlbi vmalle1; dsb sy; isb"::"r"(regime->lower):"memory");
+	return true;
 }
 
 static bool cpu_off(unsigned index){
@@ -384,6 +410,17 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	}
 	if(level==HANDOFF_EL2)uart("EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL2 saved TTBR0 and retained RS\r\n");
 	else uart("EFI_ARM64_SHADOW_MMU_ON_PASS: physical EL1 saved TTBR0 and retained RS\r\n");
+	if(level==HANDOFF_EL2){
+		if(!enter_el1(&final)){
+			uart("FAIL: EL2 loader writes did not reach the EL1 register bank\r\n");
+			return EFI_DEVICE_ERROR;
+		}
+		if(system->runtime_services->get_time(&time,NULL)!=EFI_SUCCESS||time.year<1900){
+			uart("FAIL: retained RS after the actual EL2 to EL1 transition\r\n");
+			return EFI_DEVICE_ERROR;
+		}
+		uart("EFI_ARM64_EL1_BANK_PASS: post-EBS EL2 to EL1 MSR and ERET\r\n");
+	}
 	system->runtime_services->reset_system(RESET_SHUTDOWN,EFI_SUCCESS,0,NULL);
 	return EFI_DEVICE_ERROR;
 }
