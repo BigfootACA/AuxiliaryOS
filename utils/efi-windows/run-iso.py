@@ -43,8 +43,8 @@ def run():
     parser.add_argument('--version', required=True)
     parser.add_argument('--execution', choices=('el0', 'el1'), required=True)
     parser.add_argument('--target-level', type=int, choices=(1, 2), required=True)
-    parser.add_argument('--timeout', type=int, default=7200)
-    parser.add_argument('--command-timeout', type=int, default=1800)
+    parser.add_argument('--timeout', type=int, default=7200, help='Maximum seconds before verified physical EBS')
+    parser.add_argument('--command-timeout', type=int, default=1800, help='Maximum native command observation seconds after EBS')
     parser.add_argument('--boot-key-delay', type=float, default=5, help='Minimum continuous running seconds before observing the optical prompt')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -122,6 +122,7 @@ def run():
         stop(prompt)
         stop(console)
         print(f'OBSERVING: actual EFI {args.execution} returned physical EL{args.target_level}; native command oracle starting', flush=True)
+        deadline = time.monotonic() + args.command_timeout
         commands = start(
             [sys.executable, str(source / 'command-console.py'), str(directory), '--result-image', str(directory / 'result.img'),
              '--case', args.case, '--version', args.version, '--cpus', '4', '--require-optical', '--snapshot',

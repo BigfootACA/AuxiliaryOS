@@ -1,0 +1,99 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+"""Exercise phase deadlines and child cleanup without starting any processes."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location('windows_iso', Path(__file__).with_name('run-iso.py'))
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+class PhaseDeadlineTest(unittest.TestCase):
+    def setUp(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        output.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix='efi-owner-deadline-', dir=output)
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.now = 0.0
+        self.children = []
+        self.native_checks = []
+        self.command_duration = 7
+        self.command_budget = 10
+
+    def sleep(self, duration):
+        self.now += duration
+
+    def start(self, _arguments, **options):
+        owner = self
+        name = Path(options['stdout'].name).name
+        if name == 'handoff-gdb.log':
+            # Verified EBS arrives with only one second of its budget left.
+            self.now = 4
+            (self.directory / 'handoff.json').write_text(json.dumps({'level': 1}))
+        if name == 'native-gdb.log':
+            (self.directory / 'native.json').write_text('{}')
+
+        class Child:
+            def __init__(self):
+                self.returncode = 0 if name in ('handoff-gdb.log', 'native-gdb.log') else None
+                self.started = owner.now
+
+            def poll(self):
+                if name == 'native-commands.log' and owner.now - self.started >= owner.command_duration:
+                    self.returncode = 0
+                return self.returncode
+
+            def send_signal(self, number):
+                self.returncode = -number
+
+            def kill(self):
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        child = Child()
+        self.children.append(child)
+        return child
+
+    def invoke(self):
+        arguments = [
+            'run-iso.py', '--case', 'fresh-case', '--version', '10.0', '--execution', 'el0',
+            '--target-level', '1', '--timeout', '5', '--command-timeout', str(self.command_budget),
+            str(self.directory), '--', 'qemu-system-aarch64',
+        ]
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(runner.sys, 'argv', arguments))
+            stack.enter_context(patch.object(runner.subprocess, 'Popen', side_effect=self.start))
+            stack.enter_context(patch.object(runner.time, 'monotonic', side_effect=lambda: self.now))
+            stack.enter_context(patch.object(runner.time, 'sleep', side_effect=self.sleep))
+            stack.enter_context(patch.object(Path, 'is_socket', return_value=True))
+            stack.enter_context(patch.object(runner, 'native_smp', side_effect=lambda _: self.native_checks.append(self.now)))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            runner.run()
+
+    def test_late_ebs_does_not_consume_the_native_command_budget(self):
+        self.invoke()
+        self.assertGreaterEqual(self.native_checks[0], 11)
+        self.assertTrue(all(child.poll() is not None for child in self.children))
+
+    def test_native_phase_still_has_a_bound_and_reaps_every_child(self):
+        self.command_budget = 3
+        with self.assertRaisesRegex(RuntimeError, 'native Windows observation ended'):
+            self.invoke()
+        self.assertFalse(self.native_checks)
+        self.assertLess(self.now, 8)
+        self.assertTrue(all(child.poll() is not None for child in self.children))
+
+
+if __name__ == '__main__':
+    unittest.main()
