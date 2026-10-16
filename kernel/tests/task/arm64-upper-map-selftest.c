@@ -40,6 +40,49 @@ static bool hardware_address(uint64_t address,uintn_t physical,bool write){
 	return !(result&1)&&(result&UINT64_C(0x0000fffffffff000))==physical;
 }
 
+static void publication_tests(mm_struct*mm,arm64_mmu_upper_space*space,mm_pinned_region*backing){
+	const uint64_t addresses[]={UPPER_TEST_ADDRESS+2*PAGE_SIZE,UPPER_TEST_ADDRESS+(UINT64_C(1)<<21),UPPER_TEST_SECOND_SLOT};
+	bool results[ARRAY_SIZE(addresses)][3]={0};
+	uint64_t*data=mm_pinned_data(backing);
+	uint64_t original=data[0],neighbor=data[PAGE_SIZE/sizeof(*data)];
+	data[0]=37,data[PAGE_SIZE/sizeof(*data)]=83;
+	uintn_t physical=mm_pinned_phys(backing);
+	memory_map_flags rw={.num=MEM_FLAG_READABLE|MEM_FLAG_WRITABLE};
+	uintn_t flags=spinlock_lock_irqsave(&probe_lock);
+	ttbr_data lower=arm_read_ttbr0_el1(),upper=arm_read_ttbr1_el1();
+	tcr_data control=arm_read_tcr_el1();
+	arch_mmu_activate(mm->root);
+	for(unsigned i=0;i<ARRAY_SIZE(addresses);i++){
+		uint64_t address=addresses[i];
+		bool missing=translate(address,false)&1;
+		bool installed=!arm64_mmu_upper_map_page(space,address,physical,MEM_USER,rw);
+		results[i][0]=missing&&installed&&hardware_address(address,physical,true);
+		volatile uint64_t*alias=(void*)(uintn_t)address;
+		if(results[i][0]){
+			results[i][0]=*alias==data[0];
+			*alias=41;
+			results[i][0]&=data[0]==41;
+		}
+		if(!installed)continue;
+		results[i][1]=!arm64_mmu_upper_unmap_page(space,address)&&(translate(address,false)&1);
+		installed=!arm64_mmu_upper_map_page(space,address,physical+PAGE_SIZE,MEM_USER,rw);
+		results[i][2]=installed&&hardware_address(address,physical+PAGE_SIZE,true);
+		if(results[i][2])results[i][2]=*alias==83;
+		if(installed)(void)arm64_mmu_upper_unmap_page(space,address);
+	}
+	arm_write_ttbr0_el1(lower);
+	arm_write_ttbr1_el1(upper);
+	arm_write_tcr_el1(control);
+	arm_inv_tlb_el1();
+	spinlock_unlock_irqrestore(&probe_lock,flags);
+	data[0]=original,data[PAGE_SIZE/sizeof(*data)]=neighbor;
+	for(unsigned i=0;i<ARRAY_SIZE(addresses);i++){
+		check(results[i][0],"publish new leaf/table/root after a hardware fault and immediately load/store through the active root");
+		check(results[i][1],"retirement still removes the cached valid translation before releasing its tables");
+		check(results[i][2],"republishing the retired address reaches different backing without stale translations");
+	}
+}
+
 static void hardware_tests(mm_struct*first,mm_struct*second,mm_pinned_region*backing,bool shared){
 	bool results[8]={0};
 	uintn_t physical=mm_pinned_phys(backing);
@@ -182,6 +225,7 @@ static int selftest(void){
 			);
 		}
 	}
+	publication_tests(first,a,backing);
 	hardware_tests(first,second,backing,shared);
 	clear_tests(first,second,a,backing,shared);
 	check(arm64_mmu_upper_clear(NULL)==EINVAL,"reject clearing a missing private upper space");

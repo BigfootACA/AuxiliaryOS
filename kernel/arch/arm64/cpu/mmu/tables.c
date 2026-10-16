@@ -481,11 +481,15 @@ void mmu_item_set_next_tbl(
 	tmp.page=ADDR_TO_PAGE(phys);
 	// push the contents of the new table out, do not discard them
 	cache_wb_data(next,sizeof(mmu_table));
+	bool replaced=item->valid;
 	item->value=tmp.value;
 	if(!level)arm64_mmu_upper_slot_changed_locked(item);
 	mem_barrier();
 	cache_wb_data(item,sizeof(*item));
-	arm_inv_tlb_el1();
+	/* A new subtree has no valid cached translation to retire. Keep the
+	 * shared root publication workaround and all valid replacements. */
+	if(replaced||!level)arm_inv_tlb_el1();
+	else arm_ins_sync_barrier();
 }
 
 void mmu_item_set_block(
@@ -502,8 +506,12 @@ void mmu_item_set_block(
 		TABLE_DESC_BLOCK_L3:
 		TABLE_DESC_BLOCK;
 	tmp.page=ADDR_TO_PAGE(phys);
+	bool replaced=item->valid;
 	item->value=tmp.value;
 	mem_barrier();
 	cache_wb_data(item,sizeof(*item));
-	arm_inv_tlb_el1();
+	/* Cache cleaning completes the descriptor store before ISB discards
+	 * speculative invalid walks. Only an old valid entry needs TLBI. */
+	if(replaced)arm_inv_tlb_el1();
+	else arm_ins_sync_barrier();
 }
