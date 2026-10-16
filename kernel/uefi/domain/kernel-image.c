@@ -24,6 +24,13 @@ static const image_section image_sections[]={
 	{setupheap_start,setupheap_end,VM_READ|VM_WRITE|VM_EXEC},
 };
 
+bool efi_kernel_image_intersects(uintn_t first,size_t length){
+	uintn_t base=(uintn_t)image_phy_start,size=(uintn_t)kernel_end-(uintn_t)kernel_start;
+	if(!length||!size)return false;
+	if(first>=base)return first-base<size;
+	return length>base-first;
+}
+
 bool efi_kernel_image_page(uintn_t physical,efi_memory_type*type,uint32_t*prot){
 	uintn_t base=(uintn_t)image_phy_start,size=(uintn_t)kernel_end-(uintn_t)kernel_start;
 	if(!type||!prot||physical%PAGE_SIZE||physical<base||physical-base>=size)return false;

@@ -77,6 +77,7 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 		}
 		return;
 	}
+	bool image_range=efi_kernel_image_intersects(range->base,range->size);
 	for(uintn_t address=range->base;address<end;){
 		size_t count=0;
 		const efi_map_page_snapshot*pages=efi_map_capture_next(cursor,(end-address)/PAGE_SIZE,&count);
@@ -88,12 +89,24 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 			efi_memory_descriptor descriptor={0};
 			uintn_t physical=address+i*PAGE_SIZE;
 			const efi_map_page_snapshot*page=&pages[i];
+			if(!image_range&&range->type==MEM_HEAP&&page->use==MM_PHYSICAL_FREE&&!page->overlaid){
+				size_t run=1;
+				while(i+run<count&&pages[i+run].use==MM_PHYSICAL_FREE&&!pages[i+run].overlaid)run++;
+				descriptor.physical_start.uintn=physical;
+				descriptor.pages=run;
+				descriptor.type=efi_conventional_memory;
+				descriptor.attribute=EFI_MEMORY_WB;
+				append(builder,&descriptor);
+				if(builder->error)return;
+				i+=run-1;
+				continue;
+			}
 			descriptor.physical_start.uintn=physical;
 			descriptor.pages=1;
 			descriptor.attribute=EFI_MEMORY_WB;
 			uint32_t prot=page->prot;
 			efi_memory_type type=page->type;
-			bool image=efi_kernel_image_page(physical,&type,&prot);
+			bool image=image_range&&efi_kernel_image_page(physical,&type,&prot);
 			if(image||page->overlaid){
 				descriptor.type=type;
 				if(!(prot&VM_EXEC))descriptor.attribute|=EFI_MEMORY_XP;

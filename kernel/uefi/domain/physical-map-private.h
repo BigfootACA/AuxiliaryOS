@@ -45,5 +45,6 @@ extern void efi_inventory_capture_range(efi_domain*viewer,const memory_map*range
 /* Permanently reserved image pages use linker section permissions, not the
  * host's broader direct-map alias. This does not grant EL0 access or ownership. */
 extern bool efi_kernel_image_page(uintn_t physical,efi_memory_type*type,uint32_t*prot);
+extern bool efi_kernel_image_intersects(uintn_t first,size_t size);
 
 #endif

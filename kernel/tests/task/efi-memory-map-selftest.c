@@ -14,6 +14,7 @@
 #include<kernel/firmware/efi-domain.h>
 #include<kernel/tests/selftest.h>
 #include<mmu.h>
+#include"../../uefi/domain/physical-map-private.h"
 
 #define MAP_CAPACITY 4096U
 
@@ -30,6 +31,19 @@ static void check(bool success,const char*description){
 static const efi_memory_descriptor*covering(const efi_memory_descriptor*map,size_t count,uintn_t address){
 	for(size_t i=0;i<count;i++)if(address>=map[i].physical_start.uintn&&address-map[i].physical_start.uintn<map[i].pages*PAGE_SIZE)return &map[i];
 	return NULL;
+}
+
+static void image_boundaries(void){
+	uintn_t base=(uintn_t)image_phy_start,size=(uintn_t)kernel_end-(uintn_t)kernel_start;
+	check(efi_kernel_image_intersects(base,size),"the complete image intersects its physical span");
+	check(efi_kernel_image_intersects(base,1),"the first byte of the image cannot be skipped");
+	check(efi_kernel_image_intersects(base+size-1,1),"the final image byte cannot be skipped");
+	check(!efi_kernel_image_intersects(base,0),"an empty interval cannot claim image memory");
+	check(!efi_kernel_image_intersects(base+size,PAGE_SIZE),"a range beginning at the image end is disjoint");
+	if(base>=PAGE_SIZE){
+		check(!efi_kernel_image_intersects(base-PAGE_SIZE,PAGE_SIZE),"a range ending at the first image byte is disjoint");
+		check(efi_kernel_image_intersects(base-PAGE_SIZE,PAGE_SIZE+1),"a range crossing the image start retains the image override");
+	}
 }
 
 static bool read_map(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uintn_t*key){
@@ -84,6 +98,7 @@ static int efi_memory_map_selftest(void){
 	size_t count=0;
 	page*kernel=alloc_page();
 	passed=failed=0;
+	image_boundaries();
 	check(domain&&foreign&&map&&user&&kernel,"create physical memory map fixtures");
 	if(!domain||!foreign||!map||!user||!kernel)goto done;
 	check(!efi_domain_query(domain,&info)&&!efi_domain_query(foreign,&other),"query separate physical reservation pools");
