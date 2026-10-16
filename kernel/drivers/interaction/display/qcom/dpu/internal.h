@@ -174,7 +174,7 @@
 #define INTF_CFG2_DCE_DATA_COMPRESS BIT(12)
 
 #define DPU_BGRA8888_FORMAT         0x000237ffU
-#define DPU_BGRA8888_UNPACK         0x01000203U
+#define DPU_BGRA8888_UNPACK         0x03020001U
 #define DPU_PANEL_RGB888            0x0000213fU
 #define DPU_MAX_WIDTH               8192U
 #define DPU_MAX_HEIGHT              8192U
