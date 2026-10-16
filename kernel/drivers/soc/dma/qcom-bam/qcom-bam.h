@@ -27,6 +27,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/dma.h>
+#include<kernel/soc/dma-handoff.h>
 #include<platform.h>
 
 #define BAM_MAX_CHANNELS          31U
@@ -181,6 +182,7 @@ struct bam_device{
 	bool irq_registered;
 	spinlock hw_lock;
 	dma_device engine;
+	device_dma_handoff handoff;
 	bam_channel*channels;
 };
 

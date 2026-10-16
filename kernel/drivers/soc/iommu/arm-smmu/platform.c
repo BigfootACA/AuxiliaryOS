@@ -503,6 +503,12 @@ static void smmu_disable(arm_smmu_hw*hw){
 	hw->configured=false;
 }
 
+static int smmu_handoff_stop(device *dev)
+{
+	smmu_disable(dev->data);
+	return 0;
+}
+
 static int arm_smmu_probe(device*dev){
 	arm_smmu_hw*hw;
 	fdt tree;
@@ -538,6 +544,11 @@ static int arm_smmu_probe(device*dev){
 		.private=hw,
 	};
 	if((r=iommu_provider_register(&hw->provider))!=0)goto fail_irqs;
+	/* Consumers register after their IOMMU and stop before it at handoff. */
+	if((r=device_dma_handoff_register(&hw->handoff,dev,smmu_handoff_stop))!=0){
+		(void)iommu_provider_unregister(&hw->provider);
+		goto fail_irqs;
+	}
 	dev_info(
 		dev,"ARM SMMUv%u: %u context banks, %u stream groups",
 		hw->profile->version==ARM_SMMU_V2?2U:1U,hw->num_context_banks,hw->num_mapping_groups
@@ -566,6 +577,7 @@ static int arm_smmu_remove(device*dev){
 	int r;
 	if(unlikely(!dev||!(hw=dev->data)))return EINVAL;
 	if(qcom_tbu_smmu_busy(hw))return EBUSY;
+	if(hw->handoff.dev&&(r=device_dma_handoff_unregister(&hw->handoff))!=0)return r;
 	if(hw->provider.registered&&(r=iommu_provider_unregister(&hw->provider))!=0)return r;
 	/* A registered attachment owns the only domain; do not tear down an orphaned domain either. */
 	if(hw->shared_domain)return EBUSY;

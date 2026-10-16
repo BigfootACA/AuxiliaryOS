@@ -7,6 +7,7 @@
 #define _KERNEL_DRIVERS_SOC_FIRMWARE_QCOM_SCM_STATE_H
 
 #include<defines.h>
+#include<kernel/soc/dma-handoff.h>
 #include<assert.h>
 #include<stdint.h>
 #include<stddef.h>
@@ -44,6 +45,8 @@ typedef struct qcom_scm_state{
 	mutex bw_lock;
 	void*ext_pool;
 	dma_addr_t ext_pool_dma;
+	/* Firmware reads call buffers only during the synchronous SMC. */
+	device_dma_handoff handoff;
 	uint64_t ext_slots;
 	uint64_t shm_handle;
 	unsigned waitq_count;

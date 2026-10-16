@@ -190,6 +190,7 @@ static int qcom_scm_probe(device*dev){
 		scm->convention==QCOM_SCM_CONVENTION_ARM_64?"ARM64":scm->convention==QCOM_SCM_CONVENTION_ARM_32?"ARM32":"legacy",
 		scm->irq_registered?" with wait-queue IRQ":""
 	);
+	if((r=device_dma_handoff_register(&scm->handoff,dev,NULL))!=0)goto fail;
 	return 0;
 fail:
 	if(qcom_scm_cleanup(scm,false)!=0)dev->remove_pending=true;
@@ -201,6 +202,7 @@ static int qcom_scm_remove(device*dev){
 	bool reset_removed=false;
 	int register_r,r;
 	if(unlikely(!dev||!(scm=dev->data)))return EINVAL;
+	if(scm->handoff.dev&&(r=device_dma_handoff_unregister(&scm->handoff))!=0)return r;
 	(void)qcom_scm_set_download_mode(false);
 	if(scm->reset_registered){
 		if((r=reset_controller_unregister(&scm->reset))!=0)return r;

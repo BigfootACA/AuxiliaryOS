@@ -71,6 +71,23 @@ static int bam_read_configuration(bam_device*bam){
 	return 0;
 }
 
+/* Like Linux remove: stop our pipes, and the BAM itself when this EE owns it. */
+static int bam_handoff_stop(device *dev)
+{
+	bam_device *bam = dev->data;
+	uintn_t flags = spinlock_lock_irqsave(&bam->hw_lock);
+
+	for (unsigned int i = 0; i < bam->channel_count; i++) {
+		if (!bam->channels[i].configured)
+			continue;
+		bam_write(bam, i, BAM_P_CTRL, bam_read(bam, i, BAM_P_CTRL) & ~BAM_PIPE_EN);
+	}
+	if (!bam->controlled_remotely)
+		bam_write(bam, 0, BAM_CTRL, bam_read(bam, 0, BAM_CTRL) & ~BAM_EN);
+	spinlock_unlock_irqrestore(&bam->hw_lock, flags);
+	return 0;
+}
+
 static int bam_probe(device*dev){
 	bam_device*bam;
 	uint32_t value;
@@ -138,6 +155,7 @@ static int bam_probe(device*dev){
 		goto fail;
 	}
 	irq_enable(bam->irq);
+	if((r=device_dma_handoff_register(&bam->handoff,dev,bam_handoff_stop))!=0)goto fail;
 	dev_info(bam->dev,"BAM DMA: %u pipes, EE %u/%u",bam->channel_count,bam->ee,bam->num_ees);
 	return 0;
 fail:
@@ -149,6 +167,7 @@ static int bam_remove(device*dev){
 	bam_device*bam=dev?dev->data:NULL;
 	int r;
 	if(unlikely(!bam))return EINVAL;
+	if(bam->handoff.dev&&(r=device_dma_handoff_unregister(&bam->handoff))!=0)return r;
 	if(bam->engine.registered&&(r=dma_unregister_device(&bam->engine))!=0)return r;
 	bam_release(bam);
 	return 0;

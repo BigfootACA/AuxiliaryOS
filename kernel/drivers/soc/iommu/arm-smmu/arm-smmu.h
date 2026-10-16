@@ -13,6 +13,7 @@
 #include<list.h>
 #include<libfdt.h>
 #include<kernel/core/fdt.h>
+#include<kernel/soc/dma-handoff.h>
 #include<kernel/core/of.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/mmio.h>
@@ -192,6 +193,7 @@ typedef struct arm_smmu_domain{
 
 struct arm_smmu_hw{
 	device*dev;
+	device_dma_handoff handoff;
 	const arm_smmu_profile*profile;
 	uint8_t*base;
 	size_t size;
