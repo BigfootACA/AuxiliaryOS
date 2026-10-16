@@ -4,6 +4,7 @@
 #include"../../../kexec/arm64/handoff-private.h"
 #include<kernel/soc/cpu-power.h>
 #include<reference/sctlr.h>
+#include<kernel/mm/arm64-stage1.h>
 
 typedef struct architecture_fixture{
 	kexec_arm64_handoff*handoff;
@@ -140,6 +141,103 @@ static void el2_table_tests(kexec_plan*plan){
 	mm_pinned_unref(memory);
 }
 
+static uint64_t*map_test_page(mm_pinned_region*memory,unsigned*next,uint64_t address,uint64_t physical){
+	uint64_t base=mm_pinned_phys(memory);
+	uint64_t*table=mm_pinned_data(memory);
+	for(unsigned level=0;level<3;level++){
+		uint64_t*entry=table+((address>>(39-9*level))&511U);
+		if(!*entry){
+			if((size_t)*next*PAGE_SIZE>=mm_pinned_size(memory))return NULL;
+			*entry=(base+(size_t)(*next)++*PAGE_SIZE)|UINT64_C(3);
+		}
+		table=mm_pinned_data(memory)+(size_t)((*entry&UINT64_C(0x0000fffffffff000))-base);
+	}
+	uint64_t*leaf=table+((address>>12)&511U);
+	*leaf=physical|UINT64_C(3)|(UINT64_C(1)<<10)|(UINT64_C(3)<<8);
+	return leaf;
+}
+
+static void el2_translation_tests(void){
+	kexec_test_fixture fixture;
+	if(!kexec_check(kexec_fixture_create(&fixture),"create retained EL2 translation-validation resources"))return;
+	mm_pinned_region*tables=mm_pinned_alloc(3),*bridge=mm_pinned_alloc(KEXEC_ARM64_ORDER),*destination=mm_pinned_alloc(0);
+	if(!kexec_check(tables&&bridge&&destination,"allocate real page tables and an independent transition island"))goto done;
+	if(!kexec_check(
+		!kexec_plan_preserve(fixture.plan,tables,0,mm_pinned_size(tables),KEXEC_MEMORY_READ),
+		"retain every descriptor page before inspecting the future EL2 regime"
+	))goto done;
+	const kexec_target*target=kexec_plan_target(fixture.plan);
+	uint64_t pc=target->pc,sp=target->sp-PAGE_SIZE,island=mm_pinned_phys(bridge);
+	unsigned next=1;
+	uint64_t*code=map_test_page(tables,&next,pc,pc);
+	uint64_t*stack=map_test_page(tables,&next,sp,sp);
+	uint64_t*transition=map_test_page(tables,&next,island,island);
+	uint64_t*control=map_test_page(tables,&next,island+KEXEC_ARM64_DATA_OFFSET,island+KEXEC_ARM64_DATA_OFFSET);
+	if(!kexec_check(code&&stack&&transition&&control,"build independent executable, writable-stack and transition mappings"))goto done;
+	kexec_arm64_handoff handoff={.plan=fixture.plan,.memory=bridge};
+	kexec_arm64_mmu mmu={
+		.apply=true,
+		.sctlr=ARM64_STAGE1_SCTLR_RES1|ARM64_STAGE1_SCTLR_M,
+		.ttbr0=mm_pinned_phys(tables),
+		.tcr=16|ARM64_STAGE1_TCR_EPD1|(UINT64_C(5)<<32),
+		.mair=UINT64_C(0xff),
+	};
+	kexec_arm64_el2_registers selected;
+	if(!kexec_check(!kexec_arm64_el2_select(fixture.plan,&mmu,false,&selected),"select the real ordinary EL2 register format"))goto done;
+	kexec_check(!kexec_arm64_el2_validate(&handoff,&mmu,&selected),"validate PC, SP and both transition pages in the actual EL2 regime");
+	selected.tcr|=ARM64_STAGE1_TCR_EL2_HA;
+	kexec_check(
+		kexec_arm64_el2_validate(&handoff,&mmu,&selected)==ENOTSUP,
+		"EL2 validation rejects hardware descriptor updates that its software walk cannot reproduce"
+	);
+	selected.tcr&=~ARM64_STAGE1_TCR_EL2_HA;
+	*code|=UINT64_C(1)<<54;
+	kexec_check(kexec_arm64_el2_validate(&handoff,&mmu,&selected)==EFAULT,"EL2 validation refuses an execute-never continuation");
+	*code&=~(UINT64_C(1)<<54);
+	*stack|=UINT64_C(1)<<7;
+	kexec_check(kexec_arm64_el2_validate(&handoff,&mmu,&selected)==EFAULT,"EL2 validation refuses a read-only continuation stack");
+	*stack&=~(UINT64_C(1)<<7);
+	*transition|=UINT64_C(1)<<54;
+	kexec_check(kexec_arm64_el2_validate(&handoff,&mmu,&selected)==EFAULT,"EL2 validation refuses an unfetchable transition island");
+	*transition&=~(UINT64_C(1)<<54);
+	uint64_t saved=*control;
+	*control=0;
+	kexec_check(kexec_arm64_el2_validate(&handoff,&mmu,&selected)==EFAULT,"EL2 validation requires the final register-load record to remain readable");
+	*control=saved;
+	saved=*code;
+	*code=(*code&~UINT64_C(0x0000fffffffff000))|sp;
+	kexec_check(
+		kexec_arm64_el2_validate(&handoff,&mmu,&selected)==EFAULT,
+		"a valid executable mapping to different owned physical bytes cannot replace the checked continuation"
+	);
+	*code=saved|(UINT64_C(1)<<53);
+	kexec_check(!kexec_arm64_el2_validate(&handoff,&mmu,&selected),"ordinary EL2 validation ignores EL1-only PXN");
+	kexec_arm64_el2_registers vhe;
+	kexec_check(
+		!kexec_arm64_el2_format(&mmu,true,&vhe)&&kexec_arm64_el2_validate(&handoff,&mmu,&vhe)==EFAULT,
+		"VHE validation retains the EL1-style privileged execute permission"
+	);
+	*code=saved;
+	kexec_check(!kexec_arm64_el2_validate(&handoff,&mmu,&vhe),"the same identity mapping works in the VHE two-range regime");
+	uint64_t staged=mm_pinned_phys(destination);
+	if(kexec_check(
+		!kexec_plan_stage(fixture.plan,staged,mm_pinned_data(tables),PAGE_SIZE,PAGE_SIZE,KEXEC_MEMORY_READ),
+		"stage a future root at a physical destination with unrelated current contents"
+	)){
+		memset(mm_pinned_data(destination),0xff,PAGE_SIZE);
+		mmu.ttbr0=staged;
+		kexec_check(
+			!kexec_arm64_el2_select(fixture.plan,&mmu,false,&selected)&&!kexec_arm64_el2_validate(&handoff,&mmu,&selected),
+			"both compatibility selection and EL2 walks inspect relocated source tables rather than stale destination bytes"
+		);
+	}
+done:
+	mm_pinned_unref(destination);
+	mm_pinned_unref(bridge);
+	mm_pinned_unref(tables);
+	kexec_fixture_destroy(&fixture);
+}
+
 static void unavailable_control_test(void){
 	kexec_plan*blocked=zalloc(sizeof(*blocked));
 	if(!kexec_check(blocked!=NULL,"prepare exclusion ranges for the control allocation failure case"))return;
@@ -160,6 +258,7 @@ static void unavailable_control_test(void){
 
 void kexec_test_architecture(void){
 	el2_format_tests();
+	el2_translation_tests();
 	kexec_test_cpu_preparation();
 	unavailable_control_test();
 	kexec_test_fixture fixture;

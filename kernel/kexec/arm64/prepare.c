@@ -113,6 +113,7 @@ int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu){
 		bool vhe=!!((features>>8)&15);
 		kexec_arm64_el2_registers next;
 		int error=kexec_arm64_el2_select(handoff->plan,mmu,vhe,&next);
+		if(!error)error=kexec_arm64_el2_validate(handoff,mmu,&next);
 		if(error)return error;
 		handoff->el2=next;
 	}

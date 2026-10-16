@@ -105,6 +105,7 @@ extern bool kexec_arm64_owns_el2(void);
 extern int kexec_arm64_el2_format(const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_registers*out);
 extern int kexec_arm64_el2_tables(kexec_plan*plan,const kexec_arm64_mmu*mmu);
 extern int kexec_arm64_el2_select(kexec_plan*plan,const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_registers*out);
+extern int kexec_arm64_el2_validate(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu,const kexec_arm64_el2_registers*el2);
 
 extern const uint8_t kexec_arm64_trampoline_start[],kexec_arm64_trampoline_end[];
 extern noreturn void kexec_arm64_install(uint64_t root,uint64_t entry,uint64_t control);
