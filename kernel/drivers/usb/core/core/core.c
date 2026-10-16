@@ -64,11 +64,34 @@ unsigned usb_configuration_match_score(usb_device*udev){
 	return score;
 }
 
-static int usb_bind_interface_impl(usb_interface*interface){
+/* Specific drivers first, then fallbacks; @skip passes over declined ones. */
+static usb_driver *usb_match_driver_locked(usb_interface *interface, unsigned int skip,
+					   const usb_device_id **id)
+{
+	for (unsigned int pass = 0; pass < 2; pass++) {
+		for (usb_driver *driver = usb_drivers; driver; driver = driver->next) {
+			const usb_device_id *match;
+
+			if (!driver->registered || driver->unregistering ||
+			    driver->fallback != (pass == 1))
+				continue;
+			match = usb_match_id(interface, driver->id_table);
+			if (!match || skip--)
+				continue;
+			*id = match;
+			return driver;
+		}
+	}
+	return NULL;
+}
+
+static int usb_bind_interface_impl(usb_interface *interface, unsigned int skip, bool *tried)
+{
 	const usb_device_id*id=NULL;
 	usb_device*udev;
 	usb_driver*driver;
 	int r;
+	*tried = false;
 	spinlock_lock(&usb_lock);
 	if(
 		!interface||!(udev=interface->udev)||!interface->registered||
@@ -78,10 +101,7 @@ static int usb_bind_interface_impl(usb_interface*interface){
 		spinlock_unlock(&usb_lock);
 		return 0;
 	}
-	for(driver=usb_drivers;driver;driver=driver->next)
-		if(driver->registered&&!driver->unregistering&&!driver->fallback&&(id=usb_match_id(interface,driver->id_table)))break;
-	if(!driver)for(driver=usb_drivers;driver;driver=driver->next)
-		if(driver->registered&&!driver->unregistering&&driver->fallback&&(id=usb_match_id(interface,driver->id_table)))break;
+	driver = usb_match_driver_locked(interface, skip, &id);
 	if(!driver){
 		spinlock_unlock(&usb_lock);
 		return 0;
@@ -92,6 +112,7 @@ static int usb_bind_interface_impl(usb_interface*interface){
 	}
 	udev->users++;
 	interface->driver=driver,interface->id=id,interface->probing=true;
+	*tried = true;
 	spinlock_unlock(&usb_lock);
 	if(driver->probe)r=driver->probe(interface,id);
 	else r=0;
@@ -109,8 +130,14 @@ static int usb_bind_interface_impl(usb_interface*interface){
 
 int usb_bind_interface(usb_interface*interface){
 	int r=device_handoff_mutation_begin();
+	bool tried;
 	if(r)return SETERR(r);
-	r=usb_bind_interface_impl(interface);
+	/* Like Linux, ENODEV/ENXIO from probe means "not mine": try the next match. */
+	for (unsigned int skip = 0;; skip++) {
+		r = usb_bind_interface_impl(interface, skip, &tried);
+		if (!tried || (r != ENODEV && r != ENXIO))
+			break;
+	}
 	device_handoff_mutation_end();
 	return r;
 }
