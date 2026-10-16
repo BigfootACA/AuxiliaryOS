@@ -72,8 +72,12 @@ struct display_dp_mst_payload {
 	uint8_t start_slot;
 	uint8_t slots;
 	uint8_t port;
+	/* Keep slot/VCPI ownership until checked source retirement completes. */
 	bool local;
 	bool remote;
+	bool retiring;
+	bool sink_removed;
+	uint64_t generation;
 };
 
 struct display_dp_aux;
@@ -84,6 +88,7 @@ struct display_dp_mst {
 	struct display_dp_mst_branch root;
 	uint64_t slots_used;
 	uint64_t vcpi_used;
+	uint64_t generation;
 	uint8_t sequence;
 	bool enabled;
 	bool discovered;
@@ -116,11 +121,22 @@ int display_dp_mst_port_power(struct display_dp_mst *mst, uint8_t port,
 			      bool enabled);
 int display_dp_mst_read_edid(struct display_dp_mst *mst, uint8_t port,
 			     unsigned int block, uint8_t data[128]);
+/* Zero VCPI/start selects a free identifier/contiguous run under the MST lock. */
 int display_dp_mst_payload_prepare(struct display_dp_mst *mst,
 				   struct display_dp_mst_payload *payload);
 int display_dp_mst_wait_act(struct display_dp_mst *mst);
 int display_dp_mst_payload_complete(struct display_dp_mst *mst,
 				    struct display_dp_mst_payload *payload);
+/*
+ * Begin retains the reservation. Complete(0) certifies checked source/branch
+ * ACT and any required stream drain, or that no source was ever programmed.
+ */
+int display_dp_mst_payload_release_begin(struct display_dp_mst *mst,
+					struct display_dp_mst_payload *payload);
+int display_dp_mst_payload_release_complete(struct display_dp_mst *mst,
+					   struct display_dp_mst_payload *payload,
+					   int source_error);
+/* Compatibility rollback for payloads never programmed into a source. */
 int display_dp_mst_payload_release(struct display_dp_mst *mst,
 				   struct display_dp_mst_payload *payload);
 

@@ -26,10 +26,15 @@ struct mst_fixture {
 	unsigned int reads;
 	unsigned int allocations;
 	unsigned int removals;
+	unsigned int table_writes;
 	uint8_t sequence;
 	uint8_t local_slots;
 	bool enabled;
 	bool reject_allocation;
+	bool reject_removal;
+	bool fail_table_clear;
+	bool fail_table_prepare;
+	bool fail_act;
 	bool corrupt_reply;
 	bool invalid;
 	bool valid_edid;
@@ -42,7 +47,7 @@ struct mst_fixture {
 
 static unsigned int passed, failed;
 
-static void check(bool good, const char *message)
+static bool check(bool good, const char *message)
 {
 	if (good)
 		passed++;
@@ -50,6 +55,7 @@ static void check(bool good, const char *message)
 		failed++;
 		log_error("FAIL: %s", message);
 	}
+	return good;
 }
 
 static int fixture_chunk(struct mst_fixture *fixture)
@@ -151,15 +157,17 @@ static int fixture_reply(struct mst_fixture *fixture)
 		fixture->response_size = 131;
 		break;
 	case DISPLAY_DP_MST_ALLOCATE_PAYLOAD:
-		if (length != 6 || request[1] != 0x11 || request[2] != 1)
+		if (length != 6 || (request[1] != 0x11 && request[1] != 0x21) ||
+		    !request[2] || request[2] > 63)
 			return EPROTO;
-		if (fixture->reject_allocation && (request[3] || request[4])) {
+		if (((request[3] || request[4]) && fixture->reject_allocation) ||
+		    (!(request[3] || request[4]) && fixture->reject_removal)) {
 			reply[0] |= 0x80;
 			reply[17] = 4;
 			fixture->response_size = 19;
 			break;
 		}
-		reply[1] = 0x10;
+		reply[1] = request[1] & 0xf0;
 		memcpy(reply + 2, request + 2, 3);
 		if (request[3] || request[4])
 			fixture->allocations++;
@@ -186,9 +194,11 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 			data[0] = 1;
 		else if (address == 0x2003 && length == 1)
 			data[0] = fixture->response_size ? 0x10 : 0;
-		else if (address == 0x2c0 && length == 1)
+		else if (address == 0x2c0 && length == 1) {
+			if (fixture->fail_act)
+				return -ETIMEDOUT;
 			data[0] = 3;
-		else if (address >= 0x1400 && address + length <= 0x1430) {
+		} else if (address >= 0x1400 && address + length <= 0x1430) {
 			offset = address - 0x1400;
 			memzero(data, length);
 			if (offset < fixture->chunk_size) {
@@ -211,6 +221,9 @@ static int fixture_transfer(display_dp_aux *aux, uint8_t request,
 		if (data[0] != 1)
 			return -EPROTO;
 	} else if (address == 0x1c0 && length == 3) {
+		if (data[0] && (data[2] ? fixture->fail_table_prepare : fixture->fail_table_clear))
+			return -ETIMEDOUT;
+		fixture->table_writes++;
 		fixture->local_slots = data[0] ? data[2] : 0;
 	} else if (address == 0x2003 && length == 1 && data[0] == 0x10) {
 		fixture->response_offset += fixture->chunk_payload;
@@ -1203,3 +1216,203 @@ static int pixel_gating_selftest(void)
 
 REGISTER_DRIVER_SELFTEST(dp_pixel_gating, "dp-pixel-gating", "DisplayPort pixel clock ownership",
 			 pixel_gating_selftest, SELFTEST_DEFAULT);
+
+static struct mst_fixture *payload_retained;
+
+static int payload_selftest(void)
+{
+	struct mst_fixture *fixture = zalloc(sizeof(*fixture));
+	struct display_dp_mst_payload payload[4] = { 0 }, collision = { 0 };
+	struct display_dp_mst *mst;
+	uint64_t slots, identifiers;
+	unsigned int writes, removals;
+	bool registered = false, initialized = false;
+	int result = EIO, cleanup = 0, error;
+
+#define require(condition, message) do { \
+	if (!check(condition, message)) \
+		goto out; \
+} while (0)
+	if (payload_retained) {
+		free(fixture);
+		return EBUSY;
+	}
+	if (!fixture)
+		return ENOMEM;
+	passed = failed = 0;
+	mst = &fixture->mst;
+	fixture->aux = (display_dp_aux) {
+		.dev = &fixture->dev, .name = "mst-payload-fixture",
+		.ops = &fixture_ops, .private = fixture,
+	};
+	require(!display_dp_aux_register(&fixture->aux), "register the payload AUX fixture");
+	registered = true;
+	display_dp_mst_init(mst, &fixture->aux);
+	initialized = true;
+	require(!display_dp_mst_enable(mst) && !display_dp_mst_discover(mst),
+		"discover two terminal ports through the actual sideband protocol");
+	payload[0] = (struct display_dp_mst_payload) { .port = 1, .pbn = 100, .slots = 8 };
+	payload[1] = (struct display_dp_mst_payload) { .port = 2, .pbn = 100, .slots = 8 };
+	require(!display_dp_mst_payload_prepare(mst, &payload[0]) &&
+		!display_dp_mst_payload_complete(mst, &payload[0]) &&
+		payload[0].vcpi == 1 && payload[0].start_slot == 1,
+		"automatically admit the first payload without using header slot zero");
+	require(!display_dp_mst_payload_prepare(mst, &payload[1]) &&
+		!display_dp_mst_payload_complete(mst, &payload[1]) &&
+		payload[1].vcpi == 2 && payload[1].start_slot == 9,
+		"admit a peer with a unique VCPI and disjoint contiguous timeslots");
+	slots = mst->slots_used;
+	identifiers = mst->vcpi_used;
+	writes = fixture->table_writes;
+	collision = (struct display_dp_mst_payload) {
+		.port = 2, .pbn = 100, .slots = 4, .vcpi = 1, .start_slot = 17,
+	};
+	require(display_dp_mst_payload_prepare(mst, &collision) == EBUSY &&
+		!collision.local && fixture->table_writes == writes,
+		"reject a duplicate VCPI before changing any branch state");
+	collision.vcpi = 3;
+	collision.start_slot = 1;
+	require(display_dp_mst_payload_prepare(mst, &collision) == EBUSY &&
+		mst->slots_used == slots && mst->vcpi_used == identifiers,
+		"reject colliding slots without changing either live reservation");
+	require(display_dp_mst_disable(mst) == EBUSY && fixture->enabled,
+		"refuse manager disable while payload reservations remain");
+	fixture->reject_removal = true;
+	require(display_dp_mst_payload_release_begin(mst, &payload[0]) == EREMOTEIO &&
+		payload[0].retiring && payload[0].remote && payload[0].local &&
+		mst->slots_used == slots && mst->vcpi_used == identifiers,
+		"retain remote and local ownership when branch removal is rejected");
+	require(display_dp_mst_payload_complete(mst, &payload[0]) == EBUSY &&
+		display_dp_mst_payload_release_complete(mst, &payload[0], 0) == EBUSY,
+		"reject activation and premature completion of an unfinished retirement");
+	fixture->reject_removal = false;
+	fixture->fail_table_clear = true;
+	require(display_dp_mst_payload_release_begin(mst, &payload[0]) == ETIMEDOUT &&
+		!payload[0].remote && payload[0].local && !payload[0].sink_removed &&
+		mst->slots_used == slots && mst->vcpi_used == identifiers,
+		"retain the reservation after remote ACK but ambiguous sink-table removal");
+	fixture->fail_table_clear = false;
+	require(!display_dp_mst_payload_release_begin(mst, &payload[0]) &&
+		payload[0].local && payload[0].retiring && payload[0].sink_removed &&
+		mst->slots_used == slots && mst->vcpi_used == identifiers,
+		"staging sink removal does not release source timeslots or VCPI");
+	writes = fixture->table_writes;
+	removals = fixture->removals;
+	require(display_dp_mst_payload_release_complete(mst, &payload[0], ETIMEDOUT) ==
+		ETIMEDOUT && payload[0].local && mst->slots_used == slots &&
+		mst->vcpi_used == identifiers,
+		"retain reservations when source ACT or stream drain is not confirmed");
+	fixture->fail_act = true;
+	error = display_dp_mst_wait_act(mst);
+	require(error == ETIMEDOUT &&
+		display_dp_mst_payload_release_complete(mst, &payload[0], error) == error &&
+		mst->slots_used == slots && mst->vcpi_used == identifiers,
+		"retain source ownership when AUX cannot confirm branch ACT completion");
+	fixture->fail_act = false;
+	require(!display_dp_mst_payload_release_begin(mst, &payload[0]) &&
+		fixture->table_writes == writes && fixture->removals == removals,
+		"retry confirmed sink-removal stages without repeating branch changes");
+	payload[2] = (struct display_dp_mst_payload) { .port = 1, .pbn = 100, .slots = 8 };
+	require(!display_dp_mst_payload_prepare(mst, &payload[2]) &&
+		payload[2].vcpi == 3 && payload[2].start_slot == 17,
+		"a new payload cannot reuse an ambiguously retired source allocation");
+	require(!display_dp_mst_payload_release_complete(mst, &payload[0], 0) &&
+		!payload[0].local && !payload[0].retiring &&
+		(mst->vcpi_used & (UINT64_C(1) << payload[1].vcpi)) &&
+		(mst->vcpi_used & (UINT64_C(1) << payload[2].vcpi)),
+		"checked source confirmation releases only the retiring allocation");
+	payload[3] = (struct display_dp_mst_payload) { .port = 1, .pbn = 100, .slots = 8 };
+	require(!display_dp_mst_payload_prepare(mst, &payload[3]) &&
+		payload[3].vcpi == 1 && payload[3].start_slot == 1,
+		"reuse retired identifiers and slots only after checked completion");
+	for (unsigned int i = 1; i < ARRAY_SIZE(payload); i++)
+		require(!display_dp_mst_payload_release(mst, &payload[i]),
+			"roll back fixture payloads that were never programmed into a source");
+	for (unsigned int i = 0; i < 3; i++)
+		payload[i] = (struct display_dp_mst_payload) {
+			.port = i == 1 ? 2 : 1, .pbn = 100, .slots = 20,
+		};
+	require(!display_dp_mst_payload_prepare(mst, &payload[0]) &&
+		!display_dp_mst_payload_prepare(mst, &payload[1]) &&
+		!display_dp_mst_payload_prepare(mst, &payload[2]) &&
+		payload[0].start_slot == 1 && payload[1].start_slot == 21 &&
+		payload[2].start_slot == 41,
+		"fill the link with three independent contiguous reservations");
+	require(!display_dp_mst_payload_release(mst, &payload[1]),
+		"retire the middle unprogrammed reservation without moving its peers");
+	slots = mst->slots_used;
+	writes = fixture->table_writes;
+	payload[3] = (struct display_dp_mst_payload) { .port = 2, .pbn = 100, .slots = 21 };
+	require(display_dp_mst_payload_prepare(mst, &payload[3]) == ENOSPC &&
+		!payload[3].vcpi && !payload[3].start_slot && !payload[3].local &&
+		mst->slots_used == slots && fixture->table_writes == writes,
+		"reject a fragmented link with enough total slots but no contiguous run");
+	payload[3].slots = 20;
+	require(!display_dp_mst_payload_prepare(mst, &payload[3]) &&
+		payload[3].vcpi == 2 && payload[3].start_slot == 21 &&
+		payload[0].start_slot == 1 && payload[2].start_slot == 41,
+		"fill the middle hole while preserving both peer start slots");
+	require(!display_dp_mst_payload_release(mst, &payload[0]) &&
+		!display_dp_mst_payload_release(mst, &payload[2]) &&
+		!display_dp_mst_payload_release(mst, &payload[3]),
+		"return every contiguous allocation after source-free rollback");
+	payload[0] = (struct display_dp_mst_payload) { .port = 1, .pbn = 100, .slots = 8 };
+	fixture->fail_table_prepare = true;
+	require(display_dp_mst_payload_prepare(mst, &payload[0]) == ETIMEDOUT &&
+		payload[0].local && mst->slots_used && mst->vcpi_used &&
+		display_dp_mst_disable(mst) == EBUSY,
+		"retain an allocation whose initial sink-table write timed out");
+	fixture->fail_table_prepare = false;
+	require(!display_dp_mst_payload_release(mst, &payload[0]) &&
+		!mst->slots_used && !mst->vcpi_used,
+		"explicit unprogrammed rollback releases an ambiguous prepare");
+	payload[0] = (struct display_dp_mst_payload) { .port = 1, .pbn = 100, .slots = 8 };
+	require(!display_dp_mst_payload_prepare(mst, &payload[0]),
+		"reserve a payload before a confirmed physical link loss");
+	/* This fixture never programmed source hardware, so link loss is drained. */
+	display_dp_mst_link_lost(mst);
+	payload[1] = (struct display_dp_mst_payload) { .port = 2, .pbn = 100, .slots = 8 };
+	require(!display_dp_mst_enable(mst) && !display_dp_mst_discover(mst) &&
+		!display_dp_mst_payload_prepare(mst, &payload[1]) &&
+		payload[1].vcpi == payload[0].vcpi &&
+		payload[1].start_slot == payload[0].start_slot,
+		"a new drained link can reuse the old numerical allocation");
+	slots = mst->slots_used;
+	identifiers = mst->vcpi_used;
+	require(display_dp_mst_payload_release_begin(mst, &payload[0]) == ESTALE &&
+		display_dp_mst_payload_release_complete(mst, &payload[0], 0) == ESTALE &&
+		display_dp_mst_payload_complete(mst, &payload[0]) == ESTALE &&
+		mst->slots_used == slots && mst->vcpi_used == identifiers,
+		"stale payload operations cannot release a new link's reservations");
+	memzero(&payload[0], sizeof(payload[0]));
+	require(!display_dp_mst_payload_release(mst, &payload[1]) &&
+		!display_dp_mst_disable(mst) && !fixture->invalid,
+		"finish the second link without reservations or transport errors");
+	result = 0;
+out:
+	fixture->reject_removal = false;
+	fixture->fail_table_clear = false;
+	fixture->fail_table_prepare = false;
+	fixture->fail_act = false;
+	for (unsigned int i = 0; initialized && i < ARRAY_SIZE(payload); i++)
+		if (payload[i].generation == mst->generation) {
+			error = display_dp_mst_payload_release(mst, &payload[i]);
+			if (error && !cleanup)
+				cleanup = error;
+		}
+	if (registered && !cleanup)
+		cleanup = display_dp_mst_disable(mst);
+	if (registered && !cleanup)
+		cleanup = display_dp_aux_unregister(&fixture->aux);
+	check(!cleanup, "retire the payload fixture without remaining ownership");
+	if (cleanup)
+		payload_retained = fixture;
+	else
+		free(fixture);
+	log_info("DP MST payload self test done: %u passed, %u failed", passed, failed);
+	return cleanup ?: result ?: (failed ? EIO : 0);
+#undef require
+}
+
+REGISTER_DRIVER_SELFTEST(dp_mst_payload, "dp-mst-payload", "Checked MST payload reservations",
+			 payload_selftest, SELFTEST_DEFAULT);

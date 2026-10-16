@@ -209,6 +209,7 @@ void display_dp_mst_init(struct display_dp_mst *mst, struct display_dp_aux *aux)
 {
 	memzero(mst, sizeof(*mst));
 	mst->aux = aux;
+	mst->generation = 1;
 	mst->root.route.lct = 1;
 	mutex_init(&mst->lock, "dp-mst");
 }
@@ -255,6 +256,10 @@ int display_dp_mst_disable(struct display_dp_mst *mst)
 	if (!mst)
 		return EINVAL;
 	mutex_lock_uninterruptible(&mst->lock);
+	if (mst->slots_used || mst->vcpi_used) {
+		error = EBUSY;
+		goto out;
+	}
 	if (mst->enabled) {
 		error = mst_write_byte(mst, MST_CONTROL, 0);
 		if (!error) {
@@ -262,9 +267,11 @@ int display_dp_mst_disable(struct display_dp_mst *mst)
 			mst->discovered = false;
 			mst->slots_used = 0;
 			mst->vcpi_used = 0;
+			mst->generation++;
 			mst->root.port_count = 0;
 		}
 	}
+out:
 	mutex_unlock(&mst->lock);
 	return error;
 }
@@ -276,6 +283,7 @@ void display_dp_mst_link_lost(struct display_dp_mst *mst)
 	mst->discovered = false;
 	mst->slots_used = 0;
 	mst->vcpi_used = 0;
+	mst->generation++;
 	mst->root.port_count = 0;
 	mst->dirty = false;
 	mutex_unlock(&mst->lock);
@@ -439,24 +447,18 @@ static int mst_allocate_remote(struct display_dp_mst *mst,
 int display_dp_mst_payload_prepare(struct display_dp_mst *mst,
 				   struct display_dp_mst_payload *payload)
 {
-	uint64_t slots;
-	unsigned int i;
+	uint64_t slots = 0;
+	unsigned int i, vcpi, start;
 	int error = ENODEV;
 
-	if (!mst || !payload || !payload->vcpi || payload->vcpi > 63 ||
-	    !payload->start_slot || !payload->slots || payload->slots > 63 ||
-	    payload->start_slot + payload->slots > 64 || !payload->pbn ||
-	    payload->local || payload->remote)
+	if (!mst || !payload || payload->vcpi > 63 || payload->start_slot > 63 ||
+	    !payload->slots || payload->slots > 63 || !payload->pbn ||
+	    (payload->start_slot && payload->start_slot + payload->slots > 64) ||
+	    payload->local || payload->remote || payload->retiring || payload->sink_removed)
 		return EINVAL;
-	slots = ((UINT64_C(1) << payload->slots) - 1) << payload->start_slot;
 	mutex_lock_uninterruptible(&mst->lock);
 	if (!mst->enabled || !mst->discovered)
 		goto out;
-	if ((mst->slots_used & slots) ||
-	    (mst->vcpi_used & (UINT64_C(1) << payload->vcpi))) {
-		error = EBUSY;
-		goto out;
-	}
 	for (i = 0; i < mst->root.port_count; i++) {
 		struct display_dp_mst_port *port = &mst->root.ports[i];
 
@@ -469,6 +471,41 @@ int display_dp_mst_payload_prepare(struct display_dp_mst *mst,
 			error = ENOSPC;
 			break;
 		}
+		vcpi = payload->vcpi;
+		if (!vcpi)
+			for (vcpi = 1; vcpi < 64; vcpi++)
+				if (!(mst->vcpi_used & (UINT64_C(1) << vcpi)))
+					break;
+		if (vcpi == 64) {
+			error = ENOSPC;
+			break;
+		}
+		if (mst->vcpi_used & (UINT64_C(1) << vcpi)) {
+			error = EBUSY;
+			break;
+		}
+		start = payload->start_slot;
+		if (!start) {
+			for (start = 1; start + payload->slots <= 64; start++) {
+				slots = ((UINT64_C(1) << payload->slots) - 1) << start;
+				if (!(mst->slots_used & slots))
+					break;
+			}
+			if (start + payload->slots > 64) {
+				error = ENOSPC;
+				break;
+			}
+		} else {
+			slots = ((UINT64_C(1) << payload->slots) - 1) << start;
+		}
+		if (mst->slots_used & slots) {
+			error = EBUSY;
+			break;
+		}
+		payload->vcpi = vcpi;
+		payload->start_slot = start;
+		payload->generation = mst->generation;
+		payload->sink_removed = false;
 		mst->slots_used |= slots;
 		mst->vcpi_used |= UINT64_C(1) << payload->vcpi;
 		payload->local = true;
@@ -518,15 +555,95 @@ int display_dp_mst_payload_complete(struct display_dp_mst *mst,
 {
 	int error;
 
-	if (!mst || !payload || !payload->local || payload->remote)
+	if (!mst || !payload)
 		return EINVAL;
 	mutex_lock_uninterruptible(&mst->lock);
+	if (payload->generation != mst->generation) {
+		error = ESTALE;
+		goto out;
+	}
+	if (!payload->local || payload->remote || payload->retiring) {
+		error = payload->retiring ? EBUSY : EINVAL;
+		goto out;
+	}
 	error = mst_wait_act(mst);
 	if (!error) {
 		/* Preserve ownership when a timed out reply is ambiguous. */
 		payload->remote = true;
 		error = mst_allocate_remote(mst, payload, payload->pbn);
 	}
+out:
+	mutex_unlock(&mst->lock);
+	return error;
+}
+
+int display_dp_mst_payload_release_begin(struct display_dp_mst *mst,
+					struct display_dp_mst_payload *payload)
+{
+	int error = 0;
+
+	if (!mst || !payload)
+		return EINVAL;
+	mutex_lock_uninterruptible(&mst->lock);
+	if (!payload->local && !payload->remote && !payload->retiring)
+		goto out;
+	if (payload->generation != mst->generation) {
+		error = ESTALE;
+		goto out;
+	}
+	payload->retiring = true;
+	if (mst->enabled && payload->remote) {
+		error = mst_allocate_remote(mst, payload, 0);
+		if (error)
+			goto out;
+	}
+	payload->remote = false;
+	if (payload->local && !payload->sink_removed) {
+		if (mst->enabled) {
+			error = mst_table(mst, payload->vcpi, payload->start_slot, 0);
+			if (error)
+				goto out;
+		}
+		payload->sink_removed = true;
+	}
+	if (!payload->local)
+		payload->sink_removed = true;
+out:
+	mutex_unlock(&mst->lock);
+	return error;
+}
+
+int display_dp_mst_payload_release_complete(struct display_dp_mst *mst,
+					   struct display_dp_mst_payload *payload,
+					   int source_error)
+{
+	uint64_t slots;
+	int error = source_error;
+
+	if (!mst || !payload)
+		return EINVAL;
+	mutex_lock_uninterruptible(&mst->lock);
+	if (!payload->local && !payload->remote && !payload->retiring)
+		goto out;
+	if (payload->generation != mst->generation) {
+		error = ESTALE;
+		goto out;
+	}
+	if (source_error)
+		goto out;
+	if (!payload->retiring || !payload->sink_removed || payload->remote) {
+		error = EBUSY;
+		goto out;
+	}
+	if (payload->local) {
+		slots = ((UINT64_C(1) << payload->slots) - 1) << payload->start_slot;
+		mst->slots_used &= ~slots;
+		mst->vcpi_used &= ~(UINT64_C(1) << payload->vcpi);
+		payload->local = false;
+	}
+	payload->retiring = false;
+	payload->sink_removed = false;
+out:
 	mutex_unlock(&mst->lock);
 	return error;
 }
@@ -534,30 +651,7 @@ int display_dp_mst_payload_complete(struct display_dp_mst *mst,
 int display_dp_mst_payload_release(struct display_dp_mst *mst,
 				   struct display_dp_mst_payload *payload)
 {
-	uint64_t slots;
-	int error = 0;
+	int error = display_dp_mst_payload_release_begin(mst, payload);
 
-	if (!mst || !payload)
-		return EINVAL;
-	mutex_lock_uninterruptible(&mst->lock);
-	if (mst->enabled && payload->remote) {
-		error = mst_allocate_remote(mst, payload, 0);
-		if (error)
-			goto out;
-	}
-	payload->remote = false;
-	if (payload->local) {
-		if (mst->enabled) {
-			error = mst_table(mst, payload->vcpi, payload->start_slot, 0);
-			if (error)
-				goto out;
-		}
-		slots = ((UINT64_C(1) << payload->slots) - 1) << payload->start_slot;
-		mst->slots_used &= ~slots;
-		mst->vcpi_used &= ~(UINT64_C(1) << payload->vcpi);
-		payload->local = false;
-	}
-out:
-	mutex_unlock(&mst->lock);
-	return error;
+	return error ? error : display_dp_mst_payload_release_complete(mst, payload, 0);
 }
