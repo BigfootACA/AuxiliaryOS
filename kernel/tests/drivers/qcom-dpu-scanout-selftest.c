@@ -299,7 +299,13 @@ static int video_test(struct scanout_fixture *fixture)
 	check(!r && cdp_matches(dpu, 0, 9) && cdp_matches(dpu, 1, 9),
 	      "linear RGB enables supported DMA prefetch and clears stale metadata and tile modes");
 	inject_irq(fixture, false);
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_START, 0);
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_PREPARE, 0);
 	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
+	check(!r && dpu_read(dpu, dpu->variant->ctl[0] + CTL_FLUSH) &&
+		  !dpu_read(dpu, dpu->variant->ctl[0] + CTL_START) &&
+		  !dpu_read(dpu, dpu->variant->ctl[0] + CTL_PREPARE),
+	      "video mode latches flushes at vsync without CTL_START or CTL_PREPARE");
 	clear_flush(fixture);
 	check(!r && stage_pattern(fixture, 0x22, FORMAT_BGRA8888, 24) == ETIMEDOUT &&
 		  pipe->frame_pending && pipe->pending_slot == 1 && !pipe->scanout[1].cpu &&

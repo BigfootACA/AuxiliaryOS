@@ -310,6 +310,9 @@ static void dpu_flush_bound_pipes(qcom_dpu_pipe*pipe){
 static void dpu_kickoff_bound_pipes(qcom_dpu_pipe*pipe){
 	qcom_dpu*dpu=pipe->dpu;
 	unsigned index=(unsigned)(pipe-dpu->pipes);
+	/* Video mode latches a flush at vsync; START restarts the active path. */
+	if (pipe->video_mode)
+		return;
 	if(dpu->variant->core_major>=5)
 		dpu_block_write(dpu,dpu->variant->ctl[index],CTL_PREPARE,1);
 	dpu_block_write(dpu,dpu->variant->ctl[index],CTL_START,1);
