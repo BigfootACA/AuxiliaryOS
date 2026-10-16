@@ -132,6 +132,75 @@ done:
 	efi_domain_unref(domain);
 }
 
+static void exit_order_tests(void){
+	enum exit_test_event{EXIT_TEST_FIRST,EXIT_TEST_SECOND,EXIT_TEST_HIGH,EXIT_TEST_COUNT};
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	if(!domain){
+		check(false,"create a domain for exit-notification priority checks");
+		return;
+	}
+	const efi_tpl priorities[EXIT_TEST_COUNT]={TPL_CALLBACK,TPL_CALLBACK,TPL_NOTIFY};
+	uintn_t events[ARRAY_SIZE(priorities)]={0};
+	uintn_t owner=(uintn_t)&events,foreign=(uintn_t)&domain;
+	efi_event_notification current={0},nested={0};
+	efi_tpl active=0;
+	bool frozen=false;
+	for(unsigned i=0;i<ARRAY_SIZE(events);i++){
+		efi_status status=efi_event_create_ex(
+			domain,EVT_NOTIFY_SIGNAL,priorities[i],(uintn_t)exit_order_tests,0,&gEfiEventExitBootServicesGuid,&events[i]
+		);
+		if(status!=EFI_SUCCESS){
+			check(false,"create exit notifications with distinct priorities");
+			goto done;
+		}
+		efi_event_creator(domain,events[i],foreign);
+	}
+	spinlock_lock(&domain->event_lock);
+	domain->boot_exit_owner=owner;
+	spinlock_unlock(&domain->event_lock);
+	efi_event_tpl_change(domain,0,TPL_HIGH_LEVEL);
+	frozen=true;
+	efi_events_signal_group(domain,&gEfiEventExitBootServicesGuid);
+	check(
+		efi_event_take(domain,owner,&current)&&current.handle==events[EXIT_TEST_HIGH],
+		"exit owner dispatches the highest notification despite a frozen foreign TPL"
+	);
+	if(!current.event)goto done;
+	efi_event_tpl_change(domain,0,TPL_NOTIFY);
+	active=TPL_NOTIFY;
+	bool taken=efi_event_take(domain,owner,&nested);
+	check(!taken,"running exit notifications do not nest lower-priority callbacks");
+	if(nested.event)efi_event_complete(domain,nested.event),nested.event=NULL;
+	efi_event_complete(domain,current.event);
+	current.event=NULL;
+	efi_event_tpl_change(domain,active,0);
+	active=0;
+	check(efi_event_take(domain,owner,&current)&&current.tpl==TPL_CALLBACK,"the next exit notification starts after the previous one completes");
+	if(!current.event)goto done;
+	efi_event_tpl_change(domain,0,TPL_CALLBACK);
+	active=TPL_CALLBACK;
+	taken=efi_event_take(domain,owner,&nested);
+	check(!taken,"exit ownership does not permit same-TPL reentrancy");
+	if(nested.event)efi_event_complete(domain,nested.event),nested.event=NULL;
+	efi_event_tpl_change(domain,TPL_HIGH_LEVEL,0);
+	frozen=false;
+	check(!efi_event_signal(domain,events[EXIT_TEST_HIGH]),"queue a higher-priority notification during an exit callback");
+	check(efi_event_take(domain,owner,&nested)&&nested.tpl==TPL_NOTIFY,"higher-TPL notifications may still nest normally");
+	if(nested.event)efi_event_complete(domain,nested.event),nested.event=NULL;
+done:
+	if(nested.event)efi_event_complete(domain,nested.event);
+	if(current.event)efi_event_complete(domain,current.event);
+	if(active)efi_event_tpl_change(domain,active,0);
+	if(frozen)efi_event_tpl_change(domain,TPL_HIGH_LEVEL,0);
+	spinlock_lock(&domain->event_lock);
+	domain->boot_exit_owner=0;
+	spinlock_unlock(&domain->event_lock);
+	efi_event_dispatch_idle(domain,owner);
+	for(unsigned i=0;i<ARRAY_SIZE(events);i++)if(events[i])efi_event_close(domain,events[i]);
+	check(!efi_domain_destroy(domain),"release all exit notifications and dispatch ownership");
+	efi_domain_unref(domain);
+}
+
 static bool execute(const char*path,int expected_code,bool success){
 	task*child=user_task_create("efi-callback-test",path);
 	check(child!=NULL,"create a native EFI callback regression fixture");
@@ -195,6 +264,7 @@ static void fault_tests(void){
 static int efi_callback_selftest(void){
 	passed=failed=0;
 	backend_tests();
+	exit_order_tests();
 	execute("/efi/callback.efi",0,true);
 	fault_tests();
 	log_info("EFI callback self test done: %u passed, %u failed",passed,failed);

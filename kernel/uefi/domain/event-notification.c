@@ -70,7 +70,9 @@ static efi_domain_event*next_locked(efi_domain*domain,uintn_t owner){
 		bool application=event->one_shot&&event->abi!=EFI_NOTIFICATION_EVENT_CONTEXT&&event->tpl==TPL_APPLICATION;
 		bool exiting=owner==domain->boot_exit_owner&&event->grouped&&
 			!memcmp(&event->group,&gEfiEventExitBootServicesGuid,sizeof(event->group));
-		if(!exiting&&event->tpl<=threshold&&!(application&&threshold==TPL_APPLICATION&&!domain->callback_active))continue;
+		/* Exit ownership bypasses another frozen thread's TPL only between
+		 * callbacks. A running notification still obeys normal nesting order. */
+		if((!exiting||domain->callback_active)&&event->tpl<=threshold&&!(application&&threshold==TPL_APPLICATION&&!domain->callback_active))continue;
 		if(owner==domain->dispatcher_actor&&(!event->image_record||event->creator))continue;
 		if(event->image_record&&!efi_image_notifications_ready(event->image_record))continue;
 		if(event->creator&&event->creator!=owner&&!exiting)continue;
