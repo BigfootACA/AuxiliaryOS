@@ -16,6 +16,34 @@ static bool mst_edid_valid(const uint8_t data[128])
 	return !(sum & 0xff);
 }
 
+static void mst_assign_streams(qcom_dp *dp)
+{
+	uint32_t used = BIT(dp->mst_port);
+
+	for (unsigned int s = 0; s < QCOM_DP_MAX_STREAMS - 1; s++) {
+		qcom_dp_stream *stream = &dp->streams[s];
+
+		if (stream->port_powered || stream->payload.local || stream->payload.remote) {
+			used |= BIT(stream->mst_port);
+			continue;
+		}
+		stream->mst_port = 0;
+		for (unsigned int i = 0; i < dp->mst.root.port_count; i++) {
+			const struct display_dp_mst_port *port = &dp->mst.root.ports[i];
+
+			if (port->input || (port->peer_type != 3 && port->peer_type != 4) ||
+			    (!port->plugged && !port->legacy_plugged) ||
+			    (used & BIT(port->number)))
+				continue;
+			if (stream->requested_port && port->number != stream->requested_port)
+				continue;
+			stream->mst_port = port->number;
+			used |= BIT(port->number);
+			break;
+		}
+	}
+}
+
 int qcom_dp_mst_probe(qcom_dp *dp)
 {
 	uint8_t edid[128];
@@ -31,8 +59,10 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 	if (dp->link_regs.length < REG_DP_MST_ACT + sizeof(uint32_t) ||
 	    dp->ahb.length < REG_DP_INTR_STATUS5 + sizeof(uint32_t))
 		return ERANGE;
-	if (dp->mst_port_powered)
+	if (dp->mst_port_powered) {
+		mst_assign_streams(dp);
 		return 0;
+	}
 	error = display_dp_mst_enable(&dp->mst);
 	if (error)
 		return error;
@@ -66,6 +96,7 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 			dev_info(dp->dev, "MST branch: %u ports, selected port %u, PBN %u/%u",
 				 dp->mst.root.port_count, dp->mst_port,
 				 port->available_pbn, port->full_pbn);
+			mst_assign_streams(dp);
 			return 0;
 		}
 		error = display_dp_mst_port_power(&dp->mst, dp->mst_port, false);
@@ -143,8 +174,10 @@ int qcom_dp_mst_source(qcom_dp *dp, const display_timing *mode)
 		return error;
 	qcom_dp_link_write(dp, REG_DP_MST_SLOTS_LOW, low);
 	qcom_dp_link_write(dp, REG_DP_MST_SLOTS_HIGH, high);
-	qcom_dp_link_write(dp, REG_DP_MST_STREAM1_SLOTS_LOW, 0);
-	qcom_dp_link_write(dp, REG_DP_MST_STREAM1_SLOTS_HIGH, 0);
+	if (!dp->streams[0].source_programmed) {
+		qcom_dp_link_write(dp, REG_DP_MST_STREAM1_SLOTS_LOW, 0);
+		qcom_dp_link_write(dp, REG_DP_MST_STREAM1_SLOTS_HIGH, 0);
+	}
 	qcom_dp_link_write(dp, REG_DP_MST_RATE_GOVERNOR, governor);
 	mem_barrier();
 	dp->mst_source_programmed = true;
@@ -207,9 +240,34 @@ int qcom_dp_mst_activate(qcom_dp *dp)
 	return error;
 }
 
-static int mst_drain_stream(qcom_dp *dp)
+static int mst_push_vcpf(qcom_dp *dp, const struct qcom_dp_stream_layout *layout)
 {
 	uint32_t masks;
+
+	if (dp->ahb.length < REG_DP_INTR_STATUS5 + sizeof(uint32_t))
+		return ERANGE;
+	/* This completion is polled; preserve other streams' interrupt masks. */
+	masks = qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS5) &
+		(DP_MST_VCPF_IRQS << DP_INTR_MASK_SHIFT);
+	masks &= ~(layout->vcpf_sent << DP_INTR_MASK_SHIFT);
+	qcom_dp_ahb_write(dp, REG_DP_INTR_STATUS5,
+			  masks | (layout->vcpf_sent << DP_INTR_ACK_SHIFT));
+	qcom_dp_link_write(dp, REG_DP_STATE_CTRL, layout->vcpf_push);
+	mem_barrier();
+	for (unsigned int retry = 0; retry < 100; retry++) {
+		if (qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS5) & layout->vcpf_sent) {
+			qcom_dp_ahb_write(dp, REG_DP_INTR_STATUS5,
+				masks | (layout->vcpf_sent << DP_INTR_ACK_SHIFT));
+			return 0;
+		}
+		usleep(1000);
+	}
+	return ETIMEDOUT;
+}
+
+static int mst_drain_stream(qcom_dp *dp)
+{
+	int error;
 
 	if (!dp->mst_drain_pending && !dp->streaming && !dp->sink.stream_enabled)
 		return 0;
@@ -217,28 +275,13 @@ static int mst_drain_stream(qcom_dp *dp)
 	    !(dp->clock_phases & BIT(QCOM_DP_CLOCK_CORE)) ||
 	    !(dp->clock_phases & BIT(QCOM_DP_CLOCK_STREAM0)))
 		return EAGAIN;
-	if (dp->ahb.length < REG_DP_INTR_STATUS5 + sizeof(uint32_t))
-		return ERANGE;
-	/* This completion is polled; preserve other streams' interrupt masks. */
-	masks = qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS5) &
-		(DP_MST_VCPF_IRQS << DP_INTR_MASK_SHIFT);
-	masks &= ~(DP_INTR_MST0_VCPF_SENT << DP_INTR_MASK_SHIFT);
-	qcom_dp_ahb_write(dp, REG_DP_INTR_STATUS5,
-			  masks | (DP_INTR_MST0_VCPF_SENT << DP_INTR_ACK_SHIFT));
-	qcom_dp_link_write(dp, REG_DP_STATE_CTRL, DP_STATE_MST0_PUSH_VCPF);
-	mem_barrier();
-	for (unsigned int retry = 0; retry < 100; retry++) {
-		if (qcom_dp_ahb_read(dp, REG_DP_INTR_STATUS5) & DP_INTR_MST0_VCPF_SENT) {
-			qcom_dp_ahb_write(dp, REG_DP_INTR_STATUS5,
-				masks | (DP_INTR_MST0_VCPF_SENT << DP_INTR_ACK_SHIFT));
-			dp->mst_drain_pending = false;
-			dp->streaming = false;
-			dp->sink.stream_enabled = false;
-			return 0;
-		}
-		usleep(1000);
-	}
-	return ETIMEDOUT;
+	error = mst_push_vcpf(dp, qcom_dp_stream_layout(0));
+	if (error)
+		return error;
+	dp->mst_drain_pending = false;
+	dp->streaming = false;
+	dp->sink.stream_enabled = false;
+	return 0;
 }
 
 int qcom_dp_mst_release_payload(qcom_dp *dp)
@@ -249,6 +292,12 @@ int qcom_dp_mst_release_payload(qcom_dp *dp)
 
 	if (!dp->mst_only)
 		return 0;
+	/* Later streams share the link and retire first. */
+	for (unsigned int i = QCOM_DP_MAX_STREAMS - 1; i > 0; i--) {
+		error = qcom_dp_mst_stream_stop(dp, i);
+		if (error)
+			goto out;
+	}
 	if (!dp->payload.local && !dp->payload.remote && !dp->payload.retiring &&
 	    !dp->mst_source_programmed && !dp->mst_drain_pending &&
 	    !dp->streaming && !dp->sink.stream_enabled) {
@@ -298,4 +347,236 @@ int qcom_dp_mst_shutdown(qcom_dp *dp)
 		dp->mst_port_powered = false;
 	}
 	return display_dp_mst_disable(&dp->mst);
+}
+
+static int mst_stream_slots(qcom_dp *dp, unsigned int index, uint32_t clock_khz,
+			    const struct display_dp_mst_payload *payload)
+{
+	const struct qcom_dp_stream_layout *layout = qcom_dp_stream_layout(index);
+	uint32_t low = 0, high = 0, governor = 0;
+	int error;
+
+	if (payload) {
+		error = qcom_dp_mst_values(clock_khz, dp->selected_rate_khz,
+				dp->selected_lanes, payload->pbn,
+				payload->start_slot, payload->slots,
+				&low, &high, &governor);
+		if (error)
+			return error;
+	}
+	qcom_dp_link_write(dp, layout->slots_low, low);
+	qcom_dp_link_write(dp, layout->slots_high, high);
+	qcom_dp_link_write(dp, layout->rate_governor, governor);
+	mem_barrier();
+	return 0;
+}
+
+static void mst_stream_regs(qcom_dp *dp, unsigned int index, const display_timing *mode)
+{
+	const struct qcom_dp_stream_layout *layout = qcom_dp_stream_layout(index);
+	qcom_dp_region *regs = &dp->streams[index - 1].regs;
+	uint32_t value;
+
+	qcom_dp_link_write(dp, layout->configuration, qcom_dp_link_configuration(dp));
+	qcom_dp_stream_timing(dp, index, mode);
+	value = qcom_dp_region_read(regs, MMSS_DP_INTF_CONFIG);
+	if (qcom_dp_pixels_per_clock(dp) == 2)
+		value |= DP_INTF_CONFIG_DATABUS_WIDEN;
+	else
+		value &= ~DP_INTF_CONFIG_DATABUS_WIDEN;
+	qcom_dp_region_write(regs, MMSS_DP_INTF_CONFIG, value);
+	qcom_dp_region_write(regs, MMSS_DP_DSC_DTO_COUNT, 0);
+	qcom_dp_region_write(regs, MMSS_DP_DSC_DTO, 0);
+	qcom_dp_region_write(regs, MMSS_DP_ASYNC_FIFO_CONFIG, 1);
+	value = qcom_dp_region_read(regs, MMSS_DP_TIMING_ENGINE_EN);
+	qcom_dp_region_write(regs, MMSS_DP_TIMING_ENGINE_EN, value | DP_TIMING_ENGINE_MST);
+	mem_barrier();
+}
+
+static qcom_dp_stream *mst_stream(qcom_dp *dp, unsigned int index)
+{
+	if (!dp || !index || index >= QCOM_DP_MAX_STREAMS)
+		return NULL;
+	return &dp->streams[index - 1];
+}
+
+bool qcom_dp_mst_port_plugged(qcom_dp *dp, uint8_t port)
+{
+	bool plugged = false;
+
+	if (!port)
+		return false;
+	mutex_lock_uninterruptible(&dp->mst.lock);
+	if (dp->mst.enabled && dp->mst.discovered)
+		for (unsigned int i = 0; i < dp->mst.root.port_count; i++) {
+			const struct display_dp_mst_port *entry = &dp->mst.root.ports[i];
+
+			if (entry->number != port || entry->input)
+				continue;
+			plugged = (entry->peer_type == 3 || entry->peer_type == 4) &&
+				  (entry->plugged || entry->legacy_plugged);
+			break;
+		}
+	mutex_unlock(&dp->mst.lock);
+	return plugged;
+}
+
+/* The stream shares the link that stream 0 trained. */
+int qcom_dp_mst_stream_prepare(qcom_dp *dp, unsigned int index, const display_timing *mode)
+{
+	qcom_dp_stream *stream = mst_stream(dp, index);
+	uint64_t rate;
+	int error;
+
+	if (!stream || !mode)
+		return EINVAL;
+	if (!dp->mst_only || !dp->trained || !dp->streaming || !dp->payload.remote)
+		return EAGAIN;
+	if (!stream->mst_port || stream->mst_port == dp->mst_port)
+		return ENODEV;
+	if (!stream->regs.base || !stream->pixel_clock ||
+	    dp->link_regs.length < REG_DP1_COMPRESSION_MODE_CTRL + sizeof(uint32_t))
+		return ENODEV;
+	if (stream->payload.local || stream->payload.remote || stream->source_programmed)
+		return EBUSY;
+	if (!stream->port_powered) {
+		error = display_dp_mst_port_power(&dp->mst, stream->mst_port, true);
+		if (error)
+			return error;
+		stream->port_powered = true;
+	}
+	stream->payload = (struct display_dp_mst_payload) { .port = stream->mst_port };
+	error = display_dp_mst_bandwidth(mode->clock_khz, 24, dp->selected_rate_khz,
+			dp->selected_lanes, &stream->payload.pbn, &stream->payload.slots);
+	if (!error)
+		error = display_dp_mst_payload_prepare(&dp->mst, &stream->payload);
+	if (error)
+		return error;
+	/* Like Linux, clock the stream before the DPU starts its interface timing. */
+	rate = (uint64_t)mode->clock_khz * 1000U / qcom_dp_pixels_per_clock(dp);
+	error = clk_set_rate(stream->pixel_clock, rate);
+	if (!error)
+		error = qcom_dp_enable_clocks(dp, qcom_dp_stream_layout(index)->clock_phase);
+	return error;
+}
+
+int qcom_dp_mst_stream_enable(qcom_dp *dp, unsigned int index, const display_timing *mode)
+{
+	const struct qcom_dp_stream_layout *layout = qcom_dp_stream_layout(index);
+	qcom_dp_stream *stream = mst_stream(dp, index);
+	uint32_t values[DP_TPG_REGISTER_COUNT];
+	int error;
+
+	if (!stream || !mode)
+		return EINVAL;
+	if (!stream->payload.local || stream->payload.remote || stream->source_programmed)
+		return EINVAL;
+	if (stream->test_pattern) {
+		error = qcom_dp_tpg_timing(mode, qcom_dp_pixels_per_clock(dp), values);
+		if (error)
+			return error;
+	}
+	/* P registers are only accessible with this stream's pixel clock running. */
+	if (!(dp->clock_phases & BIT(layout->clock_phase)))
+		return EAGAIN;
+	mst_stream_regs(dp, index, mode);
+	if (stream->test_pattern)
+		qcom_dp_tpg_program(&stream->regs, values);
+	stream->source_programmed = true;
+	error = mst_stream_slots(dp, index, mode->clock_khz, &stream->payload);
+	if (error)
+		return error;
+	qcom_dp_link_write(dp, REG_DP_STATE_CTRL, DP_STATE_SEND_VIDEO);
+	error = mst_source_act(dp);
+	if (!error)
+		error = display_dp_mst_payload_complete(&dp->mst, &stream->payload);
+	if (error)
+		return error;
+	stream->streaming = true;
+	dev_info(dp->dev, "MST stream %u active%s: port %u, VCPI %u, slots %u+%u, PBN %u",
+		 index, stream->test_pattern ? " (checker)" : "", stream->payload.port,
+		 stream->payload.vcpi, stream->payload.start_slot, stream->payload.slots,
+		 stream->payload.pbn);
+	return 0;
+}
+
+int qcom_dp_mst_stream_retire(qcom_dp *dp, unsigned int index)
+{
+	const struct qcom_dp_stream_layout *layout = qcom_dp_stream_layout(index);
+	qcom_dp_stream *stream = mst_stream(dp, index);
+	int error = 0;
+
+	if (!stream)
+		return EINVAL;
+	if (stream->source_programmed) {
+		uint32_t clocks = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK) |
+				  BIT(layout->clock_phase);
+
+		if ((dp->clock_phases & clocks) != clocks)
+			return EAGAIN;
+		if (stream->streaming) {
+			error = mst_push_vcpf(dp, layout);
+			if (error)
+				return error;
+			stream->streaming = false;
+		}
+		qcom_dp_tpg_disable(&stream->regs);
+	}
+	if (stream->payload.local || stream->payload.remote || stream->payload.retiring) {
+		error = display_dp_mst_payload_release_begin(&dp->mst, &stream->payload);
+		if (error)
+			return error;
+		if (stream->source_programmed) {
+			error = mst_stream_slots(dp, index, 0, NULL);
+			if (!error)
+				error = mst_source_act(dp);
+			if (!error)
+				error = display_dp_mst_wait_act(&dp->mst);
+		}
+		error = display_dp_mst_payload_release_complete(&dp->mst, &stream->payload,
+								error);
+		if (error)
+			return error;
+	} else if (stream->source_programmed) {
+		mst_stream_slots(dp, index, 0, NULL);
+	}
+	stream->source_programmed = false;
+	return 0;
+}
+
+int qcom_dp_mst_stream_stop(qcom_dp *dp, unsigned int index)
+{
+	const struct qcom_dp_stream_layout *layout = qcom_dp_stream_layout(index);
+	qcom_dp_stream *stream = mst_stream(dp, index);
+	int error;
+
+	if (!stream)
+		return EINVAL;
+	error = qcom_dp_mst_stream_retire(dp, index);
+	if (error)
+		return error;
+	error = qcom_dp_disable_clocks(dp, layout->clock_phase);
+	if (error)
+		return error;
+	if (stream->port_powered && dp->mst.enabled) {
+		error = display_dp_mst_port_power(&dp->mst, stream->mst_port, false);
+		if (error)
+			return error;
+	}
+	stream->port_powered = false;
+	return 0;
+}
+
+/* The link is gone; sink-side payload state went with it. */
+void qcom_dp_mst_streams_lost(qcom_dp *dp)
+{
+	for (unsigned int i = 1; i < QCOM_DP_MAX_STREAMS; i++) {
+		qcom_dp_stream *stream = &dp->streams[i - 1];
+
+		(void)qcom_dp_disable_clocks(dp, qcom_dp_stream_layout(i)->clock_phase);
+		memzero(&stream->payload, sizeof(stream->payload));
+		stream->port_powered = false;
+		stream->source_programmed = false;
+		stream->streaming = false;
+	}
 }

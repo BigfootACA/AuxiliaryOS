@@ -325,11 +325,20 @@ static int dp_sink_link_config(qcom_dp*dp){
 	return 0;
 }
 
+uint32_t qcom_dp_link_configuration(const qcom_dp *dp)
+{
+	uint32_t config = DP_CONFIG_SYNC_CLK | DP_CONFIG_STATIC_MN | DP_CONFIG_PROGRESSIVE |
+			  (2U << DP_CONFIG_LSCLK_SHIFT) | (1U << DP_CONFIG_BPC_SHIFT) |
+			  ((dp->selected_lanes - 1U) << DP_CONFIG_LANES_SHIFT);
+
+	if (dp->sink.enhanced_framing)
+		config |= DP_CONFIG_ENHANCED;
+	return config;
+}
+
 void qcom_dp_source_link_config(qcom_dp*dp){
-	uint32_t config=DP_CONFIG_SYNC_CLK|DP_CONFIG_STATIC_MN|DP_CONFIG_PROGRESSIVE|(2U<<DP_CONFIG_LSCLK_SHIFT)|
-		(1U<<DP_CONFIG_BPC_SHIFT)|((dp->selected_lanes-1U)<<DP_CONFIG_LANES_SHIFT);
+	uint32_t config = qcom_dp_link_configuration(dp);
 	uint32_t mapping=0;
-	if(dp->sink.enhanced_framing)config|=DP_CONFIG_ENHANCED;
 	for(unsigned lane=0;lane<4U;lane++)mapping|=(uint32_t)(dp->lane_map[lane]&3U)<<(lane*2U);
 	qcom_dp_link_write(dp,REG_DP_CONFIGURATION_CTRL,config);
 	qcom_dp_link_write(dp,REG_DP_LOGICAL2PHYSICAL_LANE_MAPPING,mapping);

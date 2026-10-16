@@ -111,20 +111,55 @@ static int dp_calc_tu(qcom_dp*dp,const display_timing*mode,qcom_dp_tu*result){
 	return result->delay_start<=1023U?0:ERANGE;
 }
 
-int qcom_dp_program_stream(qcom_dp *dp, const display_timing *mode)
+static const struct qcom_dp_stream_layout stream_layouts[QCOM_DP_MAX_STREAMS] = {
+	{
+		.configuration = REG_DP_CONFIGURATION_CTRL,
+		.mvid = REG_DP_SOFTWARE_MVID,
+		.nvid = REG_DP_SOFTWARE_NVID,
+		.total = REG_DP_TOTAL_HOR_VER,
+		.start = REG_DP_START_HOR_VER_FROM_SYNC,
+		.width = REG_DP_HSYNC_VSYNC_WIDTH_POLARITY,
+		.active = REG_DP_ACTIVE_HOR_VER,
+		.misc = REG_DP_MISC1_MISC0,
+		.compression = REG_DP_COMPRESSION_MODE_CTRL,
+		.slots_low = REG_DP_MST_SLOTS_LOW,
+		.slots_high = REG_DP_MST_SLOTS_HIGH,
+		.rate_governor = REG_DP_MST_RATE_GOVERNOR,
+		.vcpf_push = DP_STATE_MST0_PUSH_VCPF,
+		.vcpf_sent = DP_INTR_MST0_VCPF_SENT,
+		.clock_phase = QCOM_DP_CLOCK_STREAM0,
+	},
+	{
+		.configuration = REG_DP1_CONFIGURATION_CTRL,
+		.mvid = REG_DP1_SOFTWARE_MVID,
+		.nvid = REG_DP1_SOFTWARE_NVID,
+		.total = REG_DP1_TOTAL_HOR_VER,
+		.start = REG_DP1_START_HOR_VER_FROM_SYNC,
+		.width = REG_DP1_HSYNC_VSYNC_WIDTH_POLARITY,
+		.active = REG_DP1_ACTIVE_HOR_VER,
+		.misc = REG_DP1_MISC1_MISC0,
+		.compression = REG_DP1_COMPRESSION_MODE_CTRL,
+		.slots_low = REG_DP_MST_STREAM1_SLOTS_LOW,
+		.slots_high = REG_DP_MST_STREAM1_SLOTS_HIGH,
+		.rate_governor = REG_DP_MST_STREAM1_RATE_GOVERNOR,
+		.vcpf_push = DP_STATE_MST1_PUSH_VCPF,
+		.vcpf_sent = DP_INTR_MST1_VCPF_SENT,
+		.clock_phase = QCOM_DP_CLOCK_STREAM1,
+	},
+};
+
+const struct qcom_dp_stream_layout *qcom_dp_stream_layout(unsigned int index)
 {
-	const uint32_t phases = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK) |
-				BIT(QCOM_DP_CLOCK_STREAM0);
-	uint32_t total, start, width, active, mvid, intf;
+	return index < QCOM_DP_MAX_STREAMS ? &stream_layouts[index] : NULL;
+}
+
+void qcom_dp_stream_timing(qcom_dp *dp, unsigned int index, const display_timing *mode)
+{
+	const struct qcom_dp_stream_layout *layout = qcom_dp_stream_layout(index);
+	uint32_t total, start, width, active, mvid;
 	uint32_t nvid = 32768;
 	uint64_t mvid64;
-	qcom_dp_tu tu;
-	int r;
 
-	if (!dp || !mode || !dp->variant || !dp->selected_rate_khz || !dp->selected_lanes)
-		return EINVAL;
-	if ((dp->clock_phases & phases) != phases)
-		return EAGAIN;
 	total = (mode->vtotal << 16) | mode->htotal;
 	start = ((mode->vtotal - mode->vsync_start) << 16) |
 		(mode->htotal - mode->hsync_start);
@@ -135,6 +170,28 @@ int qcom_dp_program_stream(qcom_dp *dp, const display_timing *mode)
 	mvid = (uint32_t)((mvid64 + dp->selected_rate_khz / 2) / dp->selected_rate_khz);
 	if(mode->flags&DISPLAY_TIMING_NHSYNC)width|=BIT(15);
 	if(mode->flags&DISPLAY_TIMING_NVSYNC)width|=BIT(31);
+	qcom_dp_link_write(dp, layout->total, total);
+	qcom_dp_link_write(dp, layout->start, start);
+	qcom_dp_link_write(dp, layout->width, width);
+	qcom_dp_link_write(dp, layout->active, active);
+	qcom_dp_link_write(dp, layout->mvid, mvid);
+	qcom_dp_link_write(dp, layout->nvid, nvid);
+	qcom_dp_link_write(dp, layout->misc, DP_MISC0_SYNCHRONOUS_CLK | DP_MISC0_BPC_8);
+	qcom_dp_link_write(dp, layout->compression, 0);
+}
+
+int qcom_dp_program_stream(qcom_dp *dp, const display_timing *mode)
+{
+	const uint32_t phases = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK) |
+				BIT(QCOM_DP_CLOCK_STREAM0);
+	uint32_t intf;
+	qcom_dp_tu tu;
+	int r;
+
+	if (!dp || !mode || !dp->variant || !dp->selected_rate_khz || !dp->selected_lanes)
+		return EINVAL;
+	if ((dp->clock_phases & phases) != phases)
+		return EAGAIN;
 	r = dp_calc_tu(dp, mode, &tu);
 	if (r)
 		return r;
@@ -146,15 +203,9 @@ int qcom_dp_program_stream(qcom_dp *dp, const display_timing *mode)
 		intf &= ~DP_INTF_CONFIG_DATABUS_WIDEN;
 	qcom_dp_region_write(&dp->p0, MMSS_DP_INTF_CONFIG, intf);
 	qcom_dp_mst_stream_config(dp, true);
-	qcom_dp_link_write(dp,REG_DP_TOTAL_HOR_VER,total);
-	qcom_dp_link_write(dp,REG_DP_START_HOR_VER_FROM_SYNC,start);
-	qcom_dp_link_write(dp,REG_DP_HSYNC_VSYNC_WIDTH_POLARITY,width);
-	qcom_dp_link_write(dp,REG_DP_ACTIVE_HOR_VER,active);
-	qcom_dp_link_write(dp,REG_DP_SOFTWARE_MVID,mvid);
-	qcom_dp_link_write(dp,REG_DP_SOFTWARE_NVID,nvid);
+	qcom_dp_stream_timing(dp, 0, mode);
 	qcom_dp_region_write(&dp->p0, MMSS_DP_DSC_DTO_COUNT, 0);
 	qcom_dp_region_write(&dp->p0, MMSS_DP_DSC_DTO, 0);
-	qcom_dp_link_write(dp, REG_DP_COMPRESSION_MODE_CTRL, 0);
 	qcom_dp_link_write(dp,REG_DP_VALID_BOUNDARY,tu.valid_boundary|((uint32_t)tu.delay_start<<16));
 	qcom_dp_link_write(dp,REG_DP_TU,tu.size_minus_one);
 	qcom_dp_link_write(

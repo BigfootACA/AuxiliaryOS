@@ -56,6 +56,7 @@
 #define REG_DP_INTR_STATUS2                   0x024U
 #define REG_DP_INTR_STATUS5                   0x034U
 #define DP_INTR_MST0_VCPF_SENT                 BIT(0)
+#define DP_INTR_MST1_VCPF_SENT                 BIT(3)
 #define DP_MST_VCPF_IRQS                       (BIT(0) | BIT(3))
 
 #define DP_INTR_HPD                           BIT(0)
@@ -126,6 +127,7 @@
 #define REG_DP_MST_STREAM1_SLOTS_LOW            0x40cU
 #define REG_DP_MST_STREAM1_SLOTS_HIGH           0x410U
 #define REG_DP_MST_RATE_GOVERNOR               0x4f8U
+#define REG_DP_MST_STREAM1_RATE_GOVERNOR       0x4fcU
 #define REG_DP_MST_ACT                         0x500U
 #define REG_DP_STATE_CTRL                     0x004U
 #define DP_STATE_TPS1                         BIT(0)
@@ -135,6 +137,7 @@
 #define DP_STATE_SEND_VIDEO                   BIT(7)
 #define DP_STATE_PUSH_IDLE                    BIT(8)
 #define DP_STATE_MST0_PUSH_VCPF                BIT(12)
+#define DP_STATE_MST1_PUSH_VCPF                BIT(14)
 #define REG_DP_CONFIGURATION_CTRL             0x008U
 #define DP_CONFIG_SYNC_CLK                    BIT(0)
 #define DP_CONFIG_STATIC_MN                   BIT(1)
@@ -161,6 +164,15 @@
 #define REG_DP_MAINLINK_LEVELS                0x044U
 #define REG_DP_TU                             0x04cU
 #define REG_DP_COMPRESSION_MODE_CTRL          0x180U
+#define REG_DP1_CONFIGURATION_CTRL            0x400U
+#define REG_DP1_SOFTWARE_MVID                 0x414U
+#define REG_DP1_SOFTWARE_NVID                 0x418U
+#define REG_DP1_TOTAL_HOR_VER                 0x41cU
+#define REG_DP1_START_HOR_VER_FROM_SYNC       0x420U
+#define REG_DP1_HSYNC_VSYNC_WIDTH_POLARITY    0x424U
+#define REG_DP1_ACTIVE_HOR_VER                0x428U
+#define REG_DP1_MISC1_MISC0                   0x42cU
+#define REG_DP1_COMPRESSION_MODE_CTRL         0x560U
 
 #define MMSS_DP_BIST_ENABLE                   0x000U
 #define MMSS_DP_TIMING_ENGINE_EN              0x010U
@@ -253,6 +265,62 @@ enum qcom_dp_clock_phase {
 	QCOM_DP_CLOCK_PHASE_COUNT,
 };
 
+#define QCOM_DP_MAX_STREAMS 2U
+
+/* Link-block registers and status bits owned by one MST stream. */
+struct qcom_dp_stream_layout {
+	uint16_t configuration;
+	uint16_t mvid;
+	uint16_t nvid;
+	uint16_t total;
+	uint16_t start;
+	uint16_t width;
+	uint16_t active;
+	uint16_t misc;
+	uint16_t compression;
+	uint16_t slots_low;
+	uint16_t slots_high;
+	uint16_t rate_governor;
+	uint32_t vcpf_push;
+	uint32_t vcpf_sent;
+	uint8_t clock_phase;
+};
+
+struct qcom_dp;
+
+/* MST streams after stream 0, which still keeps its fields in qcom_dp. */
+typedef struct qcom_dp_stream {
+	struct qcom_dp *dp;
+	device *dev;
+	char name[8];
+	display_encoder encoder;
+	display_bridge bridge;
+	display_connector connector;
+	display_plane *plane;
+	display_crtc *crtc;
+	qcom_dp_region regs;
+	clk *pixel_clock;
+	struct display_dp_mst_payload payload;
+	unsigned int index;
+	uint8_t mst_port;
+	uint8_t requested_port;
+	bool test_pattern;
+	bool port_powered;
+	bool source_programmed;
+	bool streaming;
+	bool encoder_registered;
+	bool bridge_registered;
+	bool connector_registered;
+	bool dpu_bound;
+	bool output_initialized;
+} qcom_dp_stream;
+
+/* Driver data of the child display device that owns an MST stream output. */
+typedef struct qcom_dp_stream_output {
+	display_output output;
+	qcom_dp_stream *stream;
+} qcom_dp_stream_output;
+
 typedef struct qcom_dp{
 	display_output output;
 	device*dev;
@@ -338,10 +406,18 @@ typedef struct qcom_dp{
 	bool events_stopping;
 	bool events_quiescing;
 	bool virtual_hpd;
+	qcom_dp_stream streams[QCOM_DP_MAX_STREAMS - 1];
 }qcom_dp;
 
 static inline bool qcom_dp_mst_retained(const qcom_dp *dp)
 {
+	for (unsigned int i = 0; i < QCOM_DP_MAX_STREAMS - 1; i++) {
+		const qcom_dp_stream *stream = &dp->streams[i];
+
+		if (stream->payload.local || stream->payload.remote ||
+		    stream->payload.retiring || stream->source_programmed)
+			return true;
+	}
 	return dp->mst_only && (dp->payload.local || dp->payload.remote || dp->payload.retiring ||
 		dp->mst_source_programmed || dp->mst_drain_pending || dp->mst_retire_error);
 }
@@ -393,6 +469,28 @@ extern void qcom_dp_mst_stream_config(qcom_dp *dp, bool enabled);
 extern int qcom_dp_mst_activate(qcom_dp *dp);
 extern int qcom_dp_mst_release_payload(qcom_dp *dp);
 extern int qcom_dp_mst_shutdown(qcom_dp *dp);
+extern const struct qcom_dp_stream_layout *qcom_dp_stream_layout(unsigned int index);
+extern uint32_t qcom_dp_link_configuration(const qcom_dp *dp);
+extern void qcom_dp_stream_timing(qcom_dp *dp, unsigned int index,
+				  const display_timing *mode);
+extern int qcom_dp_tpg_timing(const display_timing *mode, unsigned int width,
+			      uint32_t *values);
+extern void qcom_dp_tpg_program(qcom_dp_region *regs, const uint32_t *values);
+extern void qcom_dp_tpg_disable(qcom_dp_region *regs);
+extern int qcom_dp_mst_stream_prepare(qcom_dp *dp, unsigned int index,
+				      const display_timing *mode);
+extern int qcom_dp_mst_stream_enable(qcom_dp *dp, unsigned int index,
+				     const display_timing *mode);
+extern int qcom_dp_mst_stream_retire(qcom_dp *dp, unsigned int index);
+extern int qcom_dp_mst_stream_stop(qcom_dp *dp, unsigned int index);
+extern void qcom_dp_mst_streams_lost(qcom_dp *dp);
+extern bool qcom_dp_mst_port_plugged(qcom_dp *dp, uint8_t port);
+extern int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes,
+			      size_t capacity);
+extern int qcom_dp_streams_register(qcom_dp *dp);
+extern int qcom_dp_streams_unregister(qcom_dp *dp);
+extern void qcom_dp_streams_quiesce(qcom_dp *dp);
+extern void qcom_dp_streams_refresh(qcom_dp *dp);
 extern int qcom_dp_mst_values(uint32_t clock_khz, uint32_t link_khz,
 			      unsigned int lanes, uint16_t pbn,
 			      unsigned int start, unsigned int slots,

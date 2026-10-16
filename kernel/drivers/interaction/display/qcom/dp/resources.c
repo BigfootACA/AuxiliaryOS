@@ -83,6 +83,34 @@ static device_mem*dp_resource_index(device*dev,unsigned index){
 	return resource;
 }
 
+/* Mainline lists P1 after P0; downstream names it among PHY regions. */
+static int dp_map_stream_resources(qcom_dp *dp)
+{
+	static const char *const names[QCOM_DP_MAX_STREAMS - 1] = { "dp_p1" };
+	fdt tree = of_node_get_fdt(&dp->dev->of);
+	bool named = tree && fdt_getprop(tree, dp->dev->of.node, "reg-names", NULL);
+
+	for (unsigned int i = 0; i < QCOM_DP_MAX_STREAMS - 1; i++) {
+		device_mem *resource;
+		int index = 4 + (int)i;
+
+		if (named)
+			index = fdt_stringlist_search(tree, dp->dev->of.node, "reg-names",
+						      names[i]);
+		if (index < 0)
+			continue;
+		resource = dp_resource_index(dp->dev, (unsigned int)index);
+		if (!resource)
+			continue;
+		if (resource->length > SIZE_MAX || resource->length < DP_P0_MIN_SIZE)
+			return ERANGE;
+		dp->streams[i].regs = (qcom_dp_region) {
+			(uint8_t *)(uintptr_t)resource->base, (size_t)resource->length
+		};
+	}
+	return 0;
+}
+
 int qcom_dp_map_resources(qcom_dp*dp){
 	device_mem*resource[4];
 	for(unsigned i=0;i<4U;i++)resource[i]=dp_resource_index(dp->dev,i);
@@ -106,7 +134,7 @@ int qcom_dp_map_resources(qcom_dp*dp){
 		dp->ahb.length<DP_AHB_MIN_SIZE||dp->aux_regs.length<DP_AUX_MIN_SIZE||
 		dp->link_regs.length<DP_LINK_MIN_SIZE||dp->p0.length<DP_P0_MIN_SIZE
 	)return ERANGE;
-	return 0;
+	return dp_map_stream_resources(dp);
 }
 
 int qcom_dp_parse_lanes(qcom_dp*dp){
@@ -265,6 +293,8 @@ int qcom_dp_get_clocks(qcom_dp *dp)
 		else if (!strcmp(name, "stream_pixel") || !strcmp(name, "stream_0_pixel") ||
 			 !strcmp(name, "strm0_pixel_clk"))
 			dp->pixel_clock = dp->clocks[i];
+		else if (!strcmp(name, "stream_1_pixel") || !strcmp(name, "strm1_pixel_clk"))
+			dp->streams[0].pixel_clock = dp->clocks[i];
 	}
 	return qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_CORE);
 }
@@ -288,6 +318,8 @@ int qcom_dp_put_clocks(qcom_dp *dp)
 	dp->link_clock=NULL;
 	dp->link_iface_clock=NULL;
 	dp->pixel_clock=NULL;
+	for (unsigned int i = 0; i < QCOM_DP_MAX_STREAMS - 1; i++)
+		dp->streams[i].pixel_clock = NULL;
 	return 0;
 }
 

@@ -144,12 +144,14 @@ static void dp_parse_cta(const uint8_t data[128],display_timing*modes,size_t cap
 	}
 }
 
-static int dp_edid_read_block(qcom_dp*dp,unsigned block,uint8_t data[128]){
+static int dp_edid_read_block(qcom_dp *dp, uint8_t port, unsigned int block,
+			      uint8_t data[128])
+{
 	uint8_t segment=(uint8_t)(block/2U);
 	uint8_t base=(uint8_t)((block&1U)*128U);
 	int r;
 	if (dp->mst_only)
-		return display_dp_mst_read_edid(&dp->mst, dp->mst_port, block, data);
+		return display_dp_mst_read_edid(&dp->mst, port, block, data);
 	for(unsigned at=0;at<128U;at+=16U){
 		uint8_t offset=(uint8_t)(base+at);
 		uint8_t request=DISPLAY_DP_AUX_I2C_READ;
@@ -181,8 +183,6 @@ int qcom_dp_probe_sink(qcom_dp*dp){
 
 int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t capacity){
 	qcom_dp*dp=connector?connector->private:NULL;
-	uint8_t data[128];
-	size_t count=0;
 	int r;
 	if (unlikely(!dp || !modes || !capacity))
 		return -EINVAL;
@@ -197,7 +197,16 @@ int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t ca
 		if (r)
 			return -r;
 	}
-	r = dp_edid_read_block(dp, 0, data);
+	return qcom_dp_read_modes(dp, dp->mst_port, modes, capacity);
+}
+
+int qcom_dp_read_modes(qcom_dp *dp, uint8_t port, display_timing *modes, size_t capacity)
+{
+	uint8_t data[128];
+	size_t count = 0;
+	int r;
+
+	r = dp_edid_read_block(dp, port, 0, data);
 	if (r && dp->diagnostics)
 		dev_info(dp->dev, "DP EDID block 0: %s", strerror(r));
 	if (r)
@@ -212,7 +221,8 @@ int qcom_dp_get_modes(display_connector*connector,display_timing*modes,size_t ca
 	}
 	unsigned extensions=MIN((unsigned)data[126],8U);
 	for(unsigned block=1;block<=extensions;block++){
-		if(dp_edid_read_block(dp,block,data)!=0||!dp_edid_valid(data,false))continue;
+		if (dp_edid_read_block(dp, port, block, data) || !dp_edid_valid(data, false))
+			continue;
 		dp_parse_cta(data,modes,capacity,&count);
 	}
 	for(size_t i=0;i<count;i++)modes[i].id=(uint32_t)i;

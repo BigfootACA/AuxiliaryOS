@@ -7,6 +7,9 @@ static int dp_release(qcom_dp*dp){
 	bool restore_irq=false;
 	int r;
 	if(!dp)return EINVAL;
+	r = qcom_dp_streams_unregister(dp);
+	if (r)
+		return r;
 	r = qcom_dp_events_stop(dp);
 	if (r)
 		return r;
@@ -206,6 +209,9 @@ static int qcom_dp_probe(device*dev){
 	);
 	if(r)goto fail;
 	dp->output_initialized=true;
+	r = qcom_dp_streams_register(dp);
+	if (r)
+		dev_warn(dev, "MST stream outputs unavailable: %s", strerror(r));
 	stage = "link event worker";
 	r = qcom_dp_events_start(dp);
 	if (r)

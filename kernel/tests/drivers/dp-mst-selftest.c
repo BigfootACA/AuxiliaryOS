@@ -415,6 +415,35 @@ static void source_checks(void)
 		      !registers[REG_DP_MST_STREAM1_SLOTS_LOW / 4] &&
 		      registers[REG_DP_MST_RATE_GOVERNOR / 4] == 0x350000,
 		      "program the selected source stream without activating stream one");
+		qcom_dp_stream_timing(dp, 1, &mode);
+		check(registers[REG_DP1_TOTAL_HOR_VER / 4] == 0x04650898 &&
+		      registers[REG_DP1_START_HOR_VER_FROM_SYNC / 4] == 0x002900c0 &&
+		      registers[REG_DP1_HSYNC_VSYNC_WIDTH_POLARITY / 4] == 0x0005002c &&
+		      registers[REG_DP1_ACTIVE_HOR_VER / 4] == 0x04380780 &&
+		      registers[REG_DP1_MISC1_MISC0 / 4] == 0x21 &&
+		      registers[REG_DP_TOTAL_HOR_VER / 4] == 0x04650898,
+		      "program stream one timing into its own link registers");
+		registers[REG_DP_MST_STREAM1_SLOTS_LOW / 4] = 0x0fffc000;
+		dp->streams[0].source_programmed = true;
+		dp->payload.local = true;
+		check(!qcom_dp_mst_source(dp, &mode) &&
+		      registers[REG_DP_MST_STREAM1_SLOTS_LOW / 4] == 0x0fffc000,
+		      "keep stream one slots while reprogramming stream zero");
+		dp->streams[0].source_programmed = false;
+	}
+	{
+		const struct qcom_dp_stream_layout *layout = qcom_dp_stream_layout(1);
+
+		check(layout && layout->slots_low == 0x40c && layout->slots_high == 0x410 &&
+		      layout->rate_governor == 0x4fc && layout->configuration == 0x400 &&
+		      layout->vcpf_push == BIT(14) && layout->vcpf_sent == BIT(3) &&
+		      layout->clock_phase == QCOM_DP_CLOCK_STREAM1 &&
+		      !qcom_dp_stream_layout(QCOM_DP_MAX_STREAMS),
+		      "describe stream one link registers and VCPF bits");
+		check(!qcom_dp_mst_values(148500, 540000, 4, 532, 15, 14,
+					  &low, &high, &governor) &&
+		      low == 0x0fffc000 && !high && governor == 0x350000,
+		      "place stream one after stream zero in the source timeslots");
 	}
 	free(registers);
 	free(dp);

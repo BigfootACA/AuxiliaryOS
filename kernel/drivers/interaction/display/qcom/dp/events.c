@@ -146,6 +146,7 @@ static int dp_event_release_link(void *private)
 		if (dp->aux_registered)
 			display_dp_mst_link_lost(&dp->mst);
 		memzero(&dp->payload, sizeof(dp->payload));
+		qcom_dp_mst_streams_lost(dp);
 		dp->mst_port_powered = false;
 		dp->mst_source_programmed = false;
 		dp->mst_drain_pending = false;
@@ -225,6 +226,7 @@ static int dp_event_worker(void *private)
 			if (state.lease_id == dp->event_lease_id)
 				continue;
 			dp->event_lease_id = state.lease_id;
+			qcom_dp_streams_quiesce(dp);
 			error = display_output_quiesce_checked(&dp->output);
 			if (!error)
 				error = display_output_update_link(&dp->output,
@@ -251,6 +253,7 @@ static int dp_event_worker(void *private)
 				changed = ((status[lane / 2] >> ((lane & 1) * 4)) & 7) != 7;
 		}
 		if (changed) {
+			qcom_dp_streams_quiesce(dp);
 			error = display_output_refresh_link(&dp->output, dp_event_update_link, dp);
 			if (dp->diagnostics)
 				dev_info(dp->dev, "DP refresh: %s, connected %u, modes %zu, active %u",
@@ -271,6 +274,8 @@ static int dp_event_worker(void *private)
 			}
 			if (error)
 				dev_warn(dp->dev, "DP link update failed: %s", strerror(error));
+			else
+				qcom_dp_streams_refresh(dp);
 			if ((error == EBUSY || error == EAGAIN) && dp->event_retries < 3) {
 				dp->event_retries++;
 				task_msleep(250);
@@ -352,6 +357,7 @@ int qcom_dp_events_stop(qcom_dp *dp)
 	if (!dp->events_initialized)
 		return 0;
 	__atomic_store_n(&dp->events_quiescing, true, __ATOMIC_RELEASE);
+	qcom_dp_streams_quiesce(dp);
 	if (dp->output_initialized) {
 		error = display_output_quiesce_checked(&dp->output);
 		if (!error)
