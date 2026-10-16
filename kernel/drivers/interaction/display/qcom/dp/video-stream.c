@@ -134,6 +134,9 @@ int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode){
 	qcom_dp_link_write(dp,REG_DP_ACTIVE_HOR_VER,active);
 	qcom_dp_link_write(dp,REG_DP_SOFTWARE_MVID,mvid);
 	qcom_dp_link_write(dp,REG_DP_SOFTWARE_NVID,nvid);
+	qcom_dp_region_write(&dp->p0, MMSS_DP_DSC_DTO_COUNT, 0);
+	qcom_dp_region_write(&dp->p0, MMSS_DP_DSC_DTO, 0);
+	qcom_dp_link_write(dp, REG_DP_COMPRESSION_MODE_CTRL, 0);
 	qcom_dp_link_write(dp,REG_DP_VALID_BOUNDARY,tu.valid_boundary|((uint32_t)tu.delay_start<<16));
 	qcom_dp_link_write(dp,REG_DP_TU,tu.size_minus_one);
 	qcom_dp_link_write(

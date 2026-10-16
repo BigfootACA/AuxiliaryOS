@@ -154,11 +154,14 @@
 #define DP_MAINLINK_READY_VIDEO               BIT(0)
 #define DP_MAINLINK_READY_TRAIN_SHIFT         3U
 #define REG_DP_TU                             0x04cU
+#define REG_DP_COMPRESSION_MODE_CTRL          0x180U
 
 #define MMSS_DP_TIMING_ENGINE_EN              0x010U
 #define DP_TIMING_ENGINE_MST                   BIT(8)
 #define MMSS_DP_INTF_CONFIG                   0x014U
 #define DP_INTF_CONFIG_DATABUS_WIDEN          BIT(4)
+#define MMSS_DP_DSC_DTO                       0x07cU
+#define MMSS_DP_DSC_DTO_COUNT                 0x084U
 #define MMSS_DP_ASYNC_FIFO_CONFIG              0x088U
 
 #define DP_DPCD_LINK_BW_SET                   0x100U

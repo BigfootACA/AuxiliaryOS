@@ -424,17 +424,29 @@ static void stream_tu_checks(void)
 			.pbn = 532, .start_slot = 1, .slots = cases[c].slots, .local = true,
 		};
 		dp->mst_only = false;
+		p0[MMSS_DP_DSC_DTO_COUNT / 4] = 0x1234;
+		p0[MMSS_DP_DSC_DTO / 4] = BIT(1);
+		registers[REG_DP_COMPRESSION_MODE_CTRL / 4] = 0x1808001;
 		for (unsigned int i = 0; i < ARRAY_SIZE(offsets); i++)
 			registers[offsets[i] / 4] = cases[c].seed[i];
 		check(!qcom_dp_program_stream(dp, &mode), "program the real SST video path");
+		check(!p0[MMSS_DP_DSC_DTO_COUNT / 4] && !p0[MMSS_DP_DSC_DTO / 4] &&
+		      !registers[REG_DP_COMPRESSION_MODE_CTRL / 4],
+		      "uncompressed SST clears inherited DSC state and DTO ACK override");
 		for (unsigned int i = 0; i < ARRAY_SIZE(offsets); i++) {
 			sst[i] = registers[offsets[i] / 4];
 			check(sst[i] != cases[c].seed[i], "SST replaces each seeded TU register");
 		}
 		dp->mst_only = true;
+		p0[MMSS_DP_DSC_DTO_COUNT / 4] = 0x5678;
+		p0[MMSS_DP_DSC_DTO / 4] = 0x8030b;
+		registers[REG_DP_COMPRESSION_MODE_CTRL / 4] = 0x1808001;
 		for (unsigned int i = 0; i < ARRAY_SIZE(offsets); i++)
 			registers[offsets[i] / 4] = cases[c].seed[i];
 		check(!qcom_dp_program_stream(dp, &mode), "program the real MST0 video path");
+		check(!p0[MMSS_DP_DSC_DTO_COUNT / 4] && !p0[MMSS_DP_DSC_DTO / 4] &&
+		      !registers[REG_DP_COMPRESSION_MODE_CTRL / 4],
+		      "uncompressed MST0 clears inherited DSC ratio, enable and packetization");
 		for (unsigned int i = 0; i < ARRAY_SIZE(offsets); i++)
 			check(registers[offsets[i] / 4] != cases[c].seed[i] &&
 			      registers[offsets[i] / 4] == sst[i],
