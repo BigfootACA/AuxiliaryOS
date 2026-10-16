@@ -133,6 +133,34 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 	mov x2, #0x1005 /* M, C, I */
 	tst x1, x2
 	b.ne .Lprobe_fail
+#if defined(KEXEC_PROBE_EL2)
+	/* Ordinary EL2 retains a genuinely separate EL1 bank. Deliberately
+	 * different roots, attributes and vectors detect accidental aliasing. */
+	mrs x1, ttbr0_el1
+	ldr x2, [x19, #KEXEC_PROBE_EL1_ROOT_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	mrs x1, ttbr0_el2
+	ldr x2, [x19, #KEXEC_PROBE_EL2_ROOT_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	mrs x1, mair_el1
+	ldr x2, [x19, #KEXEC_PROBE_EL1_MAIR_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	mrs x1, mair_el2
+	ldr x2, [x19, #KEXEC_PROBE_EL2_MAIR_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	mrs x1, vbar_el1
+	ldr x2, [x19, #KEXEC_PROBE_EL1_VBAR_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+	mrs x1, vbar_el2
+	ldr x2, [x19, #KEXEC_PROBE_EL2_VBAR_OFFSET]
+	cmp x1, x2
+	b.ne .Lprobe_fail
+#endif
 	ldr x1, [x19, #KEXEC_PROBE_DATA_OFFSET]
 	mov x2, #0
 .Lprobe_payload:
@@ -415,6 +443,7 @@ DECL_ASM_FUNC(kexec_physical_probe_start)
 .Lprobe_success:
 #if defined(KEXEC_PROBE_EL2)
 	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL2 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
+	.ascii "independent EL1/EL2 bank snapshots verified, "
 #else
 	.ascii "KEXEC_ARM64_PHYSICAL_PASS: EL1 MMU/cache off, registers restored, relocation/BSS correct, CPU_OFF/CPU_ON verified, "
 #endif

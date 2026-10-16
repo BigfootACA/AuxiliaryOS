@@ -45,6 +45,7 @@ static int kexec_selftest(void){
 	kexec_test_image();
 #if defined(__aarch64__)
 	kexec_test_architecture();
+	kexec_test_el2_banks();
 #endif
 	log_info("kexec core self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

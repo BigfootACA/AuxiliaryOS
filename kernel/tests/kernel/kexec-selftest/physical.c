@@ -129,7 +129,7 @@ static void physical_commit(kexec_plan*plan,void*context){
 static const kexec_backend_ops physical_ops={
 	.name="physical-smp-test-only",
 	.capabilities=KEXEC_BACKEND_ARM64_CONTINUATION|KEXEC_BACKEND_EL1|KEXEC_BACKEND_EL2|KEXEC_BACKEND_STOP_CPUS|KEXEC_BACKEND_STOP_DMA|
-		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF,
+		KEXEC_BACKEND_STOP_TASKS|KEXEC_BACKEND_STOP_IRQS|KEXEC_BACKEND_MMU_OFF|KEXEC_BACKEND_ARM64_MMU,
 	.prepare=physical_prepare,
 	.quiesce=physical_quiesce,
 	.rollback=physical_rollback,
@@ -225,6 +225,7 @@ static int kexec_physical_selftest(void){
 	mm_pinned_region*payload=NULL,*destination=NULL,*translations=NULL;
 	kexec_plan*plan=NULL;
 	physical_backend_context backend={0};
+	uint64_t el1_tcr=0;
 	efi_retained_binding*runtime=NULL;
 	int error=ENOTSUP;
 	fdt tree=fdt_virt_address;
@@ -280,6 +281,7 @@ static int kexec_physical_selftest(void){
 		goto done;
 	}
 	if(physical_el2){
+		el1_tcr=probe->translation_tcr;
 		kexec_arm64_mmu logical={
 			.apply=true,
 			.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF|KEXEC_ARM64_SCTLR_MMU_ENABLE,
@@ -326,6 +328,32 @@ static int kexec_physical_selftest(void){
 	error=kexec_plan_preserve(plan,translations,0,mm_pinned_size(translations),KEXEC_MEMORY_READ|KEXEC_MEMORY_WRITE);
 	if(error)goto done;
 	if((error=kexec_plan_prepare(plan,&physical_ops,&backend)))goto done;
+	if(physical_el2){
+		kexec_arm64_mmu lower={
+			.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF,
+			.ttbr0=probe->translation_root,
+			.ttbr1=probe->translation_root,
+			.tcr=el1_tcr,
+			.mair=UINT64_C(0xff),
+			.vbar=base+2*PAGE_SIZE,
+			.apply=true,
+		};
+		kexec_arm64_el2_registers upper={
+			.hcr=KEXEC_ARM64_HCR_RW,
+			.sctlr=KEXEC_ARM64_SCTLR_EL2_MMU_OFF,
+			.tcr=probe->translation_tcr,
+			.mair=UINT64_C(0x44),
+			.vbar=base+3*PAGE_SIZE,
+		};
+		if(cmdline_lookup("kexec_physical_overlap")>=0)upper.vbar=0;
+		if((error=kexec_arm64_set_banks(backend.architecture,&lower,&upper)))goto done;
+		probe->el1_root=lower.ttbr0;
+		probe->el2_root=upper.ttbr0;
+		probe->el1_mair=lower.mair;
+		probe->el2_mair=upper.mair;
+		probe->el1_vbar=lower.vbar;
+		probe->el2_vbar=upper.vbar;
+	}
 	if((error=kexec_plan_quiesce(plan)))goto done;
 	log_info("entering physical continuation probe with retained registers, vectors and relocation data");
 	kexec_plan_commit(plan);

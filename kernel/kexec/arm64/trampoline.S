@@ -204,17 +204,16 @@ DECL_ASM_FUNC(kexec_arm64_trampoline_start)
 	msr cptr_el2, x2
 	mov x2, #(3<<10)
 	msr cnthctl_el2, x2
-	ldr x2, [x19, #KEXEC_ARM64_MMU_TTBR1_OFFSET]
+	ldr x2, [x19, #KEXEC_ARM64_EL2_TTBR1_OFFSET]
 	msr S3_4_C2_C0_1, x2 /* TTBR1_EL2, available with VHE. */
-	ldr x2, [x19, #KEXEC_ARM64_MMU_VBAR_OFFSET]
-	cbz x2, .Lel2_nonvhe
-	msr vbar_el2, x2
 .Lel2_nonvhe:
+	ldr x2, [x19, #KEXEC_ARM64_EL2_VBAR_OFFSET]
+	msr vbar_el2, x2
 	ldr x1, [x19, #KEXEC_ARM64_EL2_TTBR0_OFFSET]
 	msr ttbr0_el2, x1
 	ldr x1, [x19, #KEXEC_ARM64_EL2_TCR_OFFSET]
 	msr tcr_el2, x1
-	ldr x1, [x19, #KEXEC_ARM64_MMU_MAIR_OFFSET]
+	ldr x1, [x19, #KEXEC_ARM64_EL2_MAIR_OFFSET]
 	msr mair_el2, x1
 	isb
 	tlbi alle2

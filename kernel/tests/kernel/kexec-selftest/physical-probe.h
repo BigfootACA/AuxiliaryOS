@@ -39,6 +39,12 @@
 #define KEXEC_PROBE_IMAGE_FUNCTION_OFFSET (KEXEC_PROBE_EXPECTED_NOTIFY_HANDLE_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_RODATA_OFFSET (KEXEC_PROBE_IMAGE_FUNCTION_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_DATA_OFFSET (KEXEC_PROBE_IMAGE_RODATA_OFFSET+8)
+#define KEXEC_PROBE_EL1_ROOT_OFFSET (KEXEC_PROBE_IMAGE_DATA_OFFSET+8)
+#define KEXEC_PROBE_EL2_ROOT_OFFSET (KEXEC_PROBE_EL1_ROOT_OFFSET+8)
+#define KEXEC_PROBE_EL1_MAIR_OFFSET (KEXEC_PROBE_EL2_ROOT_OFFSET+8)
+#define KEXEC_PROBE_EL2_MAIR_OFFSET (KEXEC_PROBE_EL1_MAIR_OFFSET+8)
+#define KEXEC_PROBE_EL1_VBAR_OFFSET (KEXEC_PROBE_EL2_MAIR_OFFSET+8)
+#define KEXEC_PROBE_EL2_VBAR_OFFSET (KEXEC_PROBE_EL1_VBAR_OFFSET+8)
 #define KEXEC_PROBE_IMAGE_VALUE 0x5a719c04
 #define KEXEC_PROBE_RUNTIME_STUB_OFFSET 1024
 #define KEXEC_PROBE_RUNTIME_HOOK_OFFSET 1536
@@ -106,6 +112,12 @@ typedef struct kexec_physical_probe{
 	uint64_t image_function;
 	uint64_t image_rodata;
 	uint64_t image_data;
+	uint64_t el1_root;
+	uint64_t el2_root;
+	uint64_t el1_mair;
+	uint64_t el2_mair;
+	uint64_t el1_vbar;
+	uint64_t el2_vbar;
 }kexec_physical_probe;
 
 typedef struct kexec_runtime_notification{
@@ -136,6 +148,12 @@ static_assert(offsetof(kexec_physical_probe,expected_notify_handle)==KEXEC_PROBE
 static_assert(offsetof(kexec_physical_probe,image_function)==KEXEC_PROBE_IMAGE_FUNCTION_OFFSET,"retained kernel code ABI");
 static_assert(offsetof(kexec_physical_probe,image_rodata)==KEXEC_PROBE_IMAGE_RODATA_OFFSET,"retained kernel read-only data ABI");
 static_assert(offsetof(kexec_physical_probe,image_data)==KEXEC_PROBE_IMAGE_DATA_OFFSET,"retained kernel writable data ABI");
+static_assert(offsetof(kexec_physical_probe,el1_root)==KEXEC_PROBE_EL1_ROOT_OFFSET,"independent EL1 root ABI");
+static_assert(offsetof(kexec_physical_probe,el2_root)==KEXEC_PROBE_EL2_ROOT_OFFSET,"independent EL2 root ABI");
+static_assert(offsetof(kexec_physical_probe,el1_mair)==KEXEC_PROBE_EL1_MAIR_OFFSET,"independent EL1 MAIR ABI");
+static_assert(offsetof(kexec_physical_probe,el2_mair)==KEXEC_PROBE_EL2_MAIR_OFFSET,"independent EL2 MAIR ABI");
+static_assert(offsetof(kexec_physical_probe,el1_vbar)==KEXEC_PROBE_EL1_VBAR_OFFSET,"independent EL1 VBAR ABI");
+static_assert(offsetof(kexec_physical_probe,el2_vbar)==KEXEC_PROBE_EL2_VBAR_OFFSET,"independent EL2 VBAR ABI");
 static_assert(offsetof(kexec_runtime_notification,converter)==KEXEC_PROBE_NOTIFICATION_CONVERTER_OFFSET,"ConvertPointer entry ABI");
 static_assert(offsetof(kexec_runtime_notification,pointer)==KEXEC_PROBE_NOTIFICATION_POINTER_OFFSET,"ConvertPointer argument ABI");
 static_assert(offsetof(kexec_runtime_notification,calls)==KEXEC_PROBE_NOTIFICATION_CALLS_OFFSET,"virtual notification count ABI");

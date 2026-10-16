@@ -53,8 +53,8 @@ int kexec_arm64_el2_validate(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*m
 	if(!error)error=arm64_stage1_register_write(&state,ARM64_STAGE1_TCR,el2->tcr);
 	if(error)return error;
 	state.registers[ARM64_STAGE1_TTBR0]=el2->ttbr0;
-	state.registers[ARM64_STAGE1_TTBR1]=mmu->ttbr1;
-	state.registers[ARM64_STAGE1_MAIR]=mmu->mair;
+	state.registers[ARM64_STAGE1_TTBR1]=el2->ttbr1;
+	state.registers[ARM64_STAGE1_MAIR]=el2->mair;
 	const kexec_target*target=kexec_plan_target(handoff->plan);
 	uint64_t pc=target->translated?target->physical_pc:target->pc;
 	uint64_t sp=target->translated?target->physical_sp:target->sp;

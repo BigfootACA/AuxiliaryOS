@@ -31,6 +31,9 @@
 #define KEXEC_ARM64_EL2_SCTLR_OFFSET 3968
 #define KEXEC_ARM64_EL2_TCR_OFFSET 3976
 #define KEXEC_ARM64_EL2_TTBR0_OFFSET 3984
+#define KEXEC_ARM64_EL2_TTBR1_OFFSET 3992
+#define KEXEC_ARM64_EL2_MAIR_OFFSET 4000
+#define KEXEC_ARM64_EL2_VBAR_OFFSET 4008
 #define KEXEC_ARM64_SCTLR_MMU_OFF 0x30500800
 #define KEXEC_ARM64_SCTLR_EL2_MMU_OFF 0x30c50830
 #define KEXEC_ARM64_SCTLR_MMU_ENABLE (1<<0)
@@ -52,13 +55,6 @@
 #include<platform.h>
 #include<reference/current_el.h>
 #include<reference/tcr.h>
-
-typedef struct kexec_arm64_el2_registers{
-	uint64_t hcr;
-	uint64_t sctlr;
-	uint64_t tcr;
-	uint64_t ttbr0;
-}kexec_arm64_el2_registers;
 
 typedef struct kexec_arm64_control{
 	kexec_target target;
@@ -100,6 +96,9 @@ static_assert(offsetof(kexec_arm64_control,el2.hcr)==KEXEC_ARM64_EL2_HCR_OFFSET,
 static_assert(offsetof(kexec_arm64_control,el2.sctlr)==KEXEC_ARM64_EL2_SCTLR_OFFSET,"physical EL2 SCTLR ABI");
 static_assert(offsetof(kexec_arm64_control,el2.tcr)==KEXEC_ARM64_EL2_TCR_OFFSET,"physical EL2 TCR ABI");
 static_assert(offsetof(kexec_arm64_control,el2.ttbr0)==KEXEC_ARM64_EL2_TTBR0_OFFSET,"physical EL2 TTBR0 ABI");
+static_assert(offsetof(kexec_arm64_control,el2.ttbr1)==KEXEC_ARM64_EL2_TTBR1_OFFSET,"physical EL2 TTBR1 ABI");
+static_assert(offsetof(kexec_arm64_control,el2.mair)==KEXEC_ARM64_EL2_MAIR_OFFSET,"physical EL2 MAIR ABI");
+static_assert(offsetof(kexec_arm64_control,el2.vbar)==KEXEC_ARM64_EL2_VBAR_OFFSET,"physical EL2 VBAR ABI");
 
 extern bool kexec_arm64_owns_el2(void);
 extern int kexec_arm64_el2_format(const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_registers*out);

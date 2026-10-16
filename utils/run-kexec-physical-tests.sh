@@ -98,6 +98,9 @@ for attributes in original normalized;do
 	grep -aEq 'kexec core self test done: [1-9][0-9]* passed, 0 failed' "$case_dir/serial.log"
 	grep -aq 'KEXEC_ARM64_PHYSICAL_PASS:' "$case_dir/serial.log"
 	grep -aq "KEXEC_ARM64_PHYSICAL_PASS: ${KEXEC_TARGET_LEVEL^^} " "$case_dir/serial.log"
+	if [ "$KEXEC_TARGET_LEVEL" = el2 ];then
+		grep -aq 'independent EL1/EL2 bank snapshots verified' "$case_dir/serial.log"
+	fi
 	grep -aq "confirmed $((cpus-1)) secondary CPUs OFF through firmware" "$case_dir/serial.log"
 	grep -aq 'CPU_OFF/CPU_ON verified' "$case_dir/serial.log"
 	grep -aq 'retained RS verified' "$case_dir/serial.log"

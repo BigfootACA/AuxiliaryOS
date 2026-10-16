@@ -42,6 +42,7 @@ int kexec_arm64_el2_format(const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_re
 		.hcr=KEXEC_ARM64_HCR_RW,
 		.sctlr=KEXEC_ARM64_SCTLR_EL2_MMU_OFF,
 		.tcr=KEXEC_ARM64_TCR_EL2_RES1|16,
+		.mair=mmu->mair,
 	};
 	if(!mmu->apply){
 		*out=next;
@@ -56,6 +57,8 @@ int kexec_arm64_el2_format(const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_re
 		next.sctlr=mmu->sctlr;
 		next.tcr=mmu->tcr;
 		next.ttbr0=mmu->ttbr0;
+		next.ttbr1=mmu->ttbr1;
+		next.vbar=mmu->vbar;
 	}else{
 		next.tcr=KEXEC_ARM64_TCR_EL2_RES1;
 		uint64_t allowed=ARM64_STAGE1_SCTLR_RES1|ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1|EL1_SCTLR_SHARED;

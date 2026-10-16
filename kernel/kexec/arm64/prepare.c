@@ -2,6 +2,7 @@
 
 #define TAG "kexec-arm64"
 #include"handoff-private.h"
+#include<kernel/mm/arm64-stage1.h>
 
 static bool supported_environment(const kexec_target*target){
 	if(arm_read_current_el().EL!=CURR_EL1)return false;
@@ -78,6 +79,7 @@ int kexec_arm64_prepare(kexec_plan*plan,kexec_arm64_handoff**out){
 		kexec_arm64_release(handoff);
 		return EFAULT;
 	}
+	if(target->level==KEXEC_LEVEL_EL2)handoff->el2.vbar=mm_pinned_phys(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET;
 	kexec_arm64_control*control=mm_pinned_data(handoff->memory)+KEXEC_ARM64_DATA_OFFSET;
 	control->target=*target;
 	control->move_count=count;
@@ -115,9 +117,44 @@ int kexec_arm64_set_mmu(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*mmu){
 		int error=kexec_arm64_el2_select(handoff->plan,mmu,vhe,&next);
 		if(!error)error=kexec_arm64_el2_validate(handoff,mmu,&next);
 		if(error)return error;
+		if(!next.vbar)next.vbar=mm_pinned_phys(handoff->memory)+KEXEC_ARM64_VECTOR_OFFSET;
 		handoff->el2=next;
 	}
 	handoff->mmu=*mmu;
+	return 0;
+}
+
+int kexec_arm64_set_banks(kexec_arm64_handoff*handoff,const kexec_arm64_mmu*el1,const kexec_arm64_el2_registers*el2){
+	if(!handoff||!handoff->plan||!handoff->memory||!el1||!el2)return EINVAL;
+	if(kexec_plan_get_state(handoff->plan)!=KEXEC_PLAN_READY)return EBUSY;
+	const kexec_target*target=kexec_plan_target(handoff->plan);
+	if(target->level!=KEXEC_LEVEL_EL2||target->kind!=KEXEC_ENTRY_ARM64_CONTINUATION||!el1->apply)return EINVAL;
+	/* Only regimes whose routing and entry format this backend implements
+	 * may cross the last irreversible boundary. Do not retain old VM traps. */
+	uint64_t supported=KEXEC_ARM64_HCR_RW|KEXEC_ARM64_HCR_E2H|KEXEC_ARM64_HCR_TGE;
+	if((el2->hcr&~supported)||!(el2->hcr&KEXEC_ARM64_HCR_RW))return ENOTSUP;
+	bool vhe=!!(el2->hcr&KEXEC_ARM64_HCR_E2H);
+	if(vhe!=!!(el2->hcr&KEXEC_ARM64_HCR_TGE))return ENOTSUP;
+	if(!vhe&&el2->ttbr1)return EINVAL;
+	if(vhe){
+		uint64_t features;
+		__asm__ volatile("mrs %0,id_aa64mmfr1_el1":"=r"(features));
+		if(!((features>>8)&15))return ENOTSUP;
+	}
+	if((el1->vbar|el2->vbar)&UINT64_C(0x7ff))return EINVAL;
+	if(target->translated&&!(el2->sctlr&KEXEC_ARM64_SCTLR_MMU_ENABLE))return EINVAL;
+	arm64_stage1_state lower;
+	arm64_stage1_init(&lower);
+	int error=arm64_stage1_register_write(&lower,ARM64_STAGE1_SCTLR,el1->sctlr);
+	if(!error&&(el1->sctlr&KEXEC_ARM64_SCTLR_MMU_ENABLE))error=arm64_stage1_register_write(&lower,ARM64_STAGE1_TCR,el1->tcr);
+	arm64_stage1_state upper;
+	arm64_stage1_init(&upper);
+	if(!vhe)upper.regime=ARM64_STAGE1_REGIME_EL2;
+	if(!error)error=arm64_stage1_register_write(&upper,ARM64_STAGE1_SCTLR,el2->sctlr);
+	if(!error)error=kexec_arm64_el2_validate(handoff,el1,el2);
+	if(error)return error;
+	handoff->mmu=*el1;
+	handoff->el2=*el2;
 	return 0;
 }
 
