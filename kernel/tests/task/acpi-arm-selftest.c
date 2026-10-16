@@ -24,7 +24,7 @@ static int add(acpi_description_builder*builder,acpi_object_description object){
 	return acpi_description_add(builder,&object,&token);
 }
 
-static acpi_description_builder *fixture(bool version3, bool msi_frame)
+static acpi_description_builder *fixture(bool version3, bool msi_frame, bool per_cpu)
 {
 	const acpi_description_context context={.view=ACPI_RESOURCE_VIEW_PHYSICAL,.generation=7,.major=6,.minor=6};
 	acpi_description_builder*builder=acpi_description_create(&context);
@@ -68,6 +68,26 @@ static acpi_description_builder *fixture(bool version3, bool msi_frame)
 				.count = 64,
 			},
 		});
+	/* Per-CPU redistributors, PMU PPI and VGIC maintenance with SoC identity. */
+	for (unsigned i = 0; !error && per_cpu && i < 2; i++) {
+		error = add(builder, (acpi_object_description) {
+			.kind = ACPI_OBJECT_GIC_REDIST, .uid = i,
+			.gic_redist = { .base = 0x80a0000 + i * 0x40000 },
+		});
+		if (!error)
+			error = add(builder, (acpi_object_description) {
+				.kind = ACPI_OBJECT_PMU, .uid = i,
+				.pmu = { .gsi = 23 },
+			});
+	}
+	if (!error && per_cpu)
+		error = add(builder, (acpi_object_description) {
+			.kind = ACPI_OBJECT_MACHINE,
+			.machine = {
+				.oem_id = { 'Q', 'C', 'O', 'M', ' ', ' ' },
+				.oem_table_id = { 'S', 'M', '8', '7', '5', '0', ' ', ' ' },
+			},
+		});
 	if(!error)error=acpi_description_seal(builder);
 	if(error){
 		acpi_description_destroy(builder);
@@ -106,9 +126,9 @@ static void*find_table(acpi_region*regions,const char signature[4]){
 	return NULL;
 }
 
-static void generated_tests(bool version3, bool msi_frame)
+static void generated_tests(bool version3, bool msi_frame, bool per_cpu)
 {
-	acpi_description_builder *builder = fixture(version3, msi_frame);
+	acpi_description_builder *builder = fixture(version3, msi_frame, per_cpu);
 
 	check(builder!=NULL,"assemble a sealed typed ARM platform fixture");
 	if(!builder)return;
@@ -145,6 +165,9 @@ static void generated_tests(bool version3, bool msi_frame)
 		if(record[0]==ACPI_MADT_GICC){
 			acpi_arm_gicc*cpu=(void*)record;
 			check(cpu->uid==cpus&&cpu->mpidr==cpus&&cpu->flags==(cpus?8U:1U),"MADT preserves CPU UID, MPIDR and enabled/online-capable state");
+			check(cpu->gicr == (per_cpu ? 0x80a0000 + cpus * 0x40000 : 0) &&
+			      cpu->performance_gsi == (per_cpu ? 23U : 0U),
+			      "MADT GICC carries its own redistributor and PMU GSI");
 			cpus++;
 		} else if (record[0] == ACPI_MADT_MSI_FRAME) {
 			acpi_arm_msi_frame *frame = (void *)record;
@@ -161,8 +184,11 @@ static void generated_tests(bool version3, bool msi_frame)
 		}
 		at+=record[1];
 	}
+	check(madt && !memcmp(madt->oem_id, per_cpu ? "QCOM  " : "AUXOS ", 6) &&
+	      !memcmp(madt->oem_table_id, per_cpu ? "SM8750  " : "AUXOS   ", 8),
+	      "table headers carry the machine identity");
 	check(cpus == 2 && msi == (msi_frame ? 1U : 0U) &&
-	      redists == (version3 ? 1U : 0U),
+	      redists == (version3 && !per_cpu ? 1U : 0U),
 	      "emit the selected GIC's CPU, MSI and redistributor records");
 	acpi_header*dsdt=find_table(regions,"DSDT");
 	check(dsdt&&dsdt->length>sizeof(*dsdt),"build a structured CPU/UART/PCI namespace");
@@ -187,9 +213,10 @@ static void parser_tests(void){
 
 static int acpi_arm_selftest(void){
 	passed=failed=0;
-	generated_tests(false, true);
-	generated_tests(true, false);
-	generated_tests(true, true);
+	generated_tests(false, true, false);
+	generated_tests(true, false, false);
+	generated_tests(true, true, false);
+	generated_tests(true, false, true);
 	parser_tests();
 	log_info("ARM ACPI self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

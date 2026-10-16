@@ -17,6 +17,7 @@ typedef struct acpi_arm_generation{
 	const acpi_object_description*timer;
 	const acpi_object_description*firmware;
 	const acpi_object_description*console;
+	const acpi_object_description*machine;
 	unsigned cpus;
 	unsigned bridges;
 	unsigned msi_frames;

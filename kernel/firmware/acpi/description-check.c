@@ -67,6 +67,12 @@ static int shape(const acpi_object_description*object){
 			/* Redistributor frames are 64 KiB aligned. */
 			return object->gic_redist.base&&!(object->gic_redist.base&0xffffU)?0:EINVAL;
 		case ACPI_OBJECT_PMU:return object->pmu.gsi>=16&&object->pmu.gsi<1020?0:EINVAL;
+		case ACPI_OBJECT_MACHINE:
+			for(unsigned i=0;i<sizeof(object->machine.oem_id);i++)
+				if(object->machine.oem_id[i]<0x20||object->machine.oem_id[i]>0x7e)return EINVAL;
+			for(unsigned i=0;i<sizeof(object->machine.oem_table_id);i++)
+				if(object->machine.oem_table_id[i]<0x20||object->machine.oem_table_id[i]>0x7e)return EINVAL;
+			return 0;
 		default:return EINVAL;
 	}
 }

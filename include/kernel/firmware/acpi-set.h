@@ -28,6 +28,7 @@ typedef enum acpi_table_link{
 /* Builders own copies of all input bytes. Mutations/finish are serialized;
  * the caller must exclude destruction while another operation is running. */
 extern acpi_set_builder*acpi_set_create(const acpi_table_identity*identity);
+extern void acpi_set_default_identity(acpi_table_identity*identity);
 extern void acpi_set_destroy(acpi_set_builder*builder);
 /* Payload excludes the common description header; DSDT is a nested table. */
 extern int acpi_set_add_table(

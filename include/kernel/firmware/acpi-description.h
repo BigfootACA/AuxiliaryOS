@@ -40,6 +40,8 @@ typedef enum acpi_object_kind{
 	ACPI_OBJECT_GIC_REDIST,
 	/* The PMU interrupt of one CPU; the UID is its CPU's UID. */
 	ACPI_OBJECT_PMU,
+	/* Identity of the machine for table headers. */
+	ACPI_OBJECT_MACHINE,
 	ACPI_OBJECT_KIND_COUNT,
 }acpi_object_kind;
 
@@ -99,6 +101,7 @@ typedef struct acpi_object_description{
 		struct{uint64_t base;uint64_t size;uint16_t first;uint16_t count;}gic_msi;
 		struct{uint64_t base;}gic_redist;
 		struct{uint32_t gsi;bool edge;}pmu;
+		struct{char oem_id[6];char oem_table_id[8];}machine;
 	};
 }acpi_object_description;
 

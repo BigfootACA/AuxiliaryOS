@@ -10,6 +10,10 @@ static const acpi_table_identity default_identity={
 	.creator_revision=1,
 };
 
+void acpi_set_default_identity(acpi_table_identity*identity){
+	*identity=default_identity;
+}
+
 void acpi_set_header(acpi_header*header,const acpi_table_identity*identity,const char signature[4],uint8_t revision,size_t size){
 	memset(header,0,sizeof(*header));
 	memcpy(header->signature,signature,4);
