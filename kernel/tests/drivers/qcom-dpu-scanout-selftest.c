@@ -43,6 +43,49 @@ static void check(bool good, const char *message)
 	}
 }
 
+static void poison_source_regions(struct scanout_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+
+	for (unsigned int i = 0; i < 2; i++) {
+		uint32_t sspp = dpu->variant->sspp[i];
+
+		for (unsigned int component = 0; component < 3; component++)
+			for (unsigned int offset = 0; offset < 16; offset += 4)
+				dpu_block_write(dpu, sspp, 0x100 + component * 0x10 + offset,
+						UINT32_C(0x5a5aa5a5));
+		dpu_block_write(dpu, sspp, 0x170, 7);
+	}
+}
+
+static bool source_region_matches(qcom_dpu *dpu, unsigned int index,
+				  uint32_t width, uint32_t height)
+{
+	uint32_t sspp = dpu->variant->sspp[index];
+
+	for (unsigned int component = 0; component < 3; component++) {
+		uint32_t base = sspp + 0x100 + component * 0x10;
+
+		if (dpu_read(dpu, base) || dpu_read(dpu, base + 4) ||
+		    dpu_read(dpu, base + 8) != (height << 16 | width))
+			return false;
+	}
+	return true;
+}
+
+static bool solo_mode_matches(qcom_dpu *dpu, unsigned int index)
+{
+	uint32_t sspp = dpu->variant->sspp[index];
+
+	if (dpu_read(dpu, sspp + 0x170) ||
+	    dpu_read(dpu, sspp + 0x38) != BIT(31))
+		return false;
+	for (unsigned int component = 0; component < 3; component++)
+		if (dpu_read(dpu, sspp + 0x10c + component * 0x10) != UINT32_C(0x5a5aa5a5))
+			return false;
+	return true;
+}
+
 static void clear_flush(struct scanout_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -175,6 +218,7 @@ static int video_test(struct scanout_fixture *fixture)
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
 	if (r)
 		return r;
+	poison_source_regions(fixture);
 	r = stage_pattern(fixture, 0x11, FORMAT_BGRA8888, 24);
 	first = pipe->scanout[0].cpu;
 	dma_first = pipe->scanout[0].dma;
@@ -189,6 +233,10 @@ static int video_test(struct scanout_fixture *fixture)
 		  dpu_read(dpu, dpu->variant->sspp[1] + SSPP_SRC_XY) == 3 &&
 		  dpu_read(dpu, dpu->variant->sspp[0] + SSPP_SRC_YSTRIDE0) == 24,
 	      "preserve odd-width source stride and horizontal tile offsets on both SSPPs");
+	check(!r && source_region_matches(dpu, 0, 3, 3) && source_region_matches(dpu, 1, 2, 3),
+	      "override each RGB component with its clipped tile ROI and zero edge extension");
+	check(!r && solo_mode_matches(dpu, 0) && solo_mode_matches(dpu, 1),
+	      "clear stale multirect before enabling pixel override and preserve register gaps");
 	inject_irq(fixture, false);
 	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
 	clear_flush(fixture);
@@ -219,6 +267,7 @@ static int video_test(struct scanout_fixture *fixture)
 	      "plane retirement cannot free active or pending hardware scanout storage");
 	clear_flush(fixture);
 	inject_irq(fixture, false);
+	poison_source_regions(fixture);
 	r = stage_pattern(fixture, 0x33, FORMAT_RGB565, 12);
 	check(!r && pipe->active_slot == 2 && pipe->staged_slot == 1 &&
 		  pipe->scanout[0].cpu == first && pipe->scanout[1].cpu == second &&
@@ -226,6 +275,10 @@ static int video_test(struct scanout_fixture *fixture)
 		  dpu_read(dpu, dpu->variant->sspp[0] + SSPP_SRC0_ADDR) == dma_first &&
 		  dpu_read(dpu, dpu->variant->sspp[1] + SSPP_SRC_YSTRIDE0) == 12,
 	      "reuse the retired odd/even slot with a different native packed pixel format");
+	check(!r && source_region_matches(dpu, 0, 3, 3) && source_region_matches(dpu, 1, 2, 3),
+	      "a later packed format commit refreshes all component regions after stale state");
+	check(!r && solo_mode_matches(dpu, 0) && solo_mode_matches(dpu, 1),
+	      "every new single-rectangle commit disables stale multirect mode");
 	fixture->alias_size = pipe->scanout[0].size;
 	fixture->alias = dma_map_single(&fixture->dev, first, fixture->alias_size, DMA_TO_DEVICE);
 	if (fixture->alias == UINT64_MAX)

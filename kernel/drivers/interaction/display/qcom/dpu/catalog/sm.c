@@ -217,6 +217,9 @@ const qcom_dpu_variant dpu_v12_0_sm8750={
 	.lm_id={0,1,2,3,4,5},
 	.sspp_id={DPU_SSPP_DMA0,DPU_SSPP_DMA1,DPU_SSPP_DMA2,DPU_SSPP_DMA3,
 		DPU_SSPP_VIG0,DPU_SSPP_VIG1},
+	.multirect_sspp_mask = BIT(DPU_SSPP_DMA0) | BIT(DPU_SSPP_DMA1) |
+		BIT(DPU_SSPP_DMA2) | BIT(DPU_SSPP_DMA3) |
+		BIT(DPU_SSPP_VIG0) | BIT(DPU_SSPP_VIG1),
 	.pingpong={0x69000,0x6a000,0x6b000,0x6c000,0x6d000,0x6e000,
 		0x6f000,0x70000},
 	.pingpong_ids = (const uint8_t[]) { 0, 1, 2, 3, 4, 5 },

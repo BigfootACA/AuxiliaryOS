@@ -59,6 +59,7 @@ typedef struct qcom_dpu_variant{
 	uint32_t pingpong[QCOM_DPU_MAX_PIPES];
 	uint8_t lm_id[QCOM_DPU_MAX_PIPES];
 	uint8_t sspp_id[QCOM_DPU_MAX_PIPES];
+	uint32_t multirect_sspp_mask;
 	uint8_t intf_type[9];
 	const uint8_t *pingpong_ids;
 	const struct dpu_irq_regs *irq_banks;

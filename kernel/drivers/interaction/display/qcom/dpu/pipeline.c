@@ -184,6 +184,24 @@ static int dpu_plane_check(display_plane *plane, display_crtc *crtc, const displ
 	return 0;
 }
 
+static void dpu_program_source_region(qcom_dpu *dpu, unsigned int index,
+				      uint32_t width, uint32_t height)
+{
+	static const uint32_t components[] = {
+		SSPP_SW_PIX_EXT_C0_LR, SSPP_SW_PIX_EXT_C1C2_LR, SSPP_SW_PIX_EXT_C3_LR,
+	};
+	const qcom_dpu_variant *variant = dpu->variant;
+	uint32_t sspp = variant->sspp[index];
+
+	for (size_t i = 0; i < ARRAY_SIZE(components); i++) {
+		dpu_block_write(dpu, sspp, components[i], 0);
+		dpu_block_write(dpu, sspp, components[i] + 4, 0);
+		dpu_block_write(dpu, sspp, components[i] + 8, dpu_size(width, height));
+	}
+	if (variant->multirect_sspp_mask & BIT(variant->sspp_id[index]))
+		dpu_block_write(dpu, sspp, SSPP_MULTIRECT_OPMODE, 0);
+}
+
 static void dpu_program_tile(
 	qcom_dpu_pipe*pipe,const display_timing*mode,const display_layer_view*layer,dma_addr_t dma,uint32_t tile_start,uint32_t tile_width
 ){
@@ -222,6 +240,7 @@ static void dpu_program_tile(
 	dpu_block_write(dpu,v->sspp[index],SSPP_OUT_XY,((uint32_t)layer->info.state.y<<16)|output_x);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC0_ADDR,(uint32_t)dma);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_YSTRIDE0,(uint32_t)layer->info.stride);
+	dpu_program_source_region(dpu, index, width, (uint32_t)layer->info.height);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_FORMAT,mdp_fmt.src_format);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_UNPACK_PATTERN,mdp_fmt.unpack);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_OP_MODE,SSPP_OP_PE_OVERRIDE);

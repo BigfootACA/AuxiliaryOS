@@ -62,6 +62,8 @@ const qcom_dpu_variant dpu_v4_0_sdm845={
 	.lm={0x44000,0x45000,0x46000,0x49000},
 	.lm_id={0,1,2,5},
 	.sspp_id={DPU_SSPP_DMA0,DPU_SSPP_DMA1,DPU_SSPP_DMA2,DPU_SSPP_DMA3},
+	.multirect_sspp_mask = BIT(DPU_SSPP_DMA0) | BIT(DPU_SSPP_DMA1) |
+		BIT(DPU_SSPP_DMA2) | BIT(DPU_SSPP_DMA3),
 	.pingpong={0x70000,0x70800,0x71000,0x71800},
 	.irq_banks = dpu_irq_banks_legacy,
 	.pingpong_done = dpu_pp_done_legacy,
@@ -88,6 +90,8 @@ const qcom_dpu_variant dpu_v4_0_sdm845_downstream={
 	.lm={0x45000,0x46000,0x47000,0x4a000},
 	.lm_id={0,1,2,5},
 	.sspp_id={DPU_SSPP_DMA0,DPU_SSPP_DMA1,DPU_SSPP_DMA2,DPU_SSPP_DMA3},
+	.multirect_sspp_mask = BIT(DPU_SSPP_DMA0) | BIT(DPU_SSPP_DMA1) |
+		BIT(DPU_SSPP_DMA2) | BIT(DPU_SSPP_DMA3),
 	.pingpong={0x71000,0x71800,0x72000,0x72800},
 	.irq_banks = dpu_irq_banks_legacy,
 	.pingpong_done = dpu_pp_done_legacy,

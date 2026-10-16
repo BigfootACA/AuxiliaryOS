@@ -51,6 +51,10 @@
 #define SSPP_SRC_FORMAT             0x030U
 #define SSPP_SRC_UNPACK_PATTERN     0x034U
 #define SSPP_SRC_OP_MODE            0x038U
+#define SSPP_SW_PIX_EXT_C0_LR        0x100U
+#define SSPP_SW_PIX_EXT_C1C2_LR      0x110U
+#define SSPP_SW_PIX_EXT_C3_LR        0x120U
+#define SSPP_MULTIRECT_OPMODE        0x170U
 #define SSPP_OP_PE_OVERRIDE         BIT(31)
 
 #define LM_OP_MODE                  0x000U
