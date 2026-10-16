@@ -383,6 +383,69 @@ static void source_checks(void)
 	free(dp);
 }
 
+static void stream_tu_checks(void)
+{
+	static const struct {
+		uint32_t rate;
+		unsigned int lanes, slots;
+		uint32_t seed[3];
+	} cases[] = {
+		{ 540000, 4, 14, { 0xdeadbeef, 0xa5a5a5a5, 0x5a5a5a5a } },
+		{ 270000, 2, 54, { 0x20, 0, 0xa5a5a5a5 } },
+	};
+	static const uint32_t offsets[] = {
+		REG_DP_TU, REG_DP_VALID_BOUNDARY, REG_DP_VALID_BOUNDARY_2,
+	};
+	static const display_timing mode = {
+		.clock_khz = 148500,
+		.hdisplay = 1920, .hsync_start = 2008, .hsync_end = 2052, .htotal = 2200,
+		.vdisplay = 1080, .vsync_start = 1084, .vsync_end = 1089, .vtotal = 1125,
+	};
+	const qcom_dp_variant variant = { .wide_bus = true };
+	qcom_dp *dp = zalloc(sizeof(*dp));
+	uint32_t *registers = zalloc(0x600);
+	uint32_t p0[DP_P0_MIN_SIZE / 4] = { 0 };
+	uint32_t sst[ARRAY_SIZE(offsets)];
+
+	check(dp && registers, "allocate isolated TU stream programming registers");
+	if (!dp || !registers)
+		goto out;
+	dp->variant = &variant;
+	dp->clock_phases = BIT(QCOM_DP_CLOCK_CORE) | BIT(QCOM_DP_CLOCK_LINK) |
+			   BIT(QCOM_DP_CLOCK_STREAM0);
+	dp->link_regs = (qcom_dp_region) {
+		.base = (uint8_t *)registers, .length = 0x600,
+	};
+	dp->p0 = (qcom_dp_region) { .base = (uint8_t *)p0, .length = sizeof(p0) };
+	for (unsigned int c = 0; c < ARRAY_SIZE(cases); c++) {
+		dp->selected_rate_khz = cases[c].rate;
+		dp->selected_lanes = cases[c].lanes;
+		dp->payload = (struct display_dp_mst_payload) {
+			.pbn = 532, .start_slot = 1, .slots = cases[c].slots, .local = true,
+		};
+		dp->mst_only = false;
+		for (unsigned int i = 0; i < ARRAY_SIZE(offsets); i++)
+			registers[offsets[i] / 4] = cases[c].seed[i];
+		check(!qcom_dp_program_stream(dp, &mode), "program the real SST video path");
+		for (unsigned int i = 0; i < ARRAY_SIZE(offsets); i++) {
+			sst[i] = registers[offsets[i] / 4];
+			check(sst[i] != cases[c].seed[i], "SST replaces each seeded TU register");
+		}
+		dp->mst_only = true;
+		for (unsigned int i = 0; i < ARRAY_SIZE(offsets); i++)
+			registers[offsets[i] / 4] = cases[c].seed[i];
+		check(!qcom_dp_program_stream(dp, &mode), "program the real MST0 video path");
+		for (unsigned int i = 0; i < ARRAY_SIZE(offsets); i++)
+			check(registers[offsets[i] / 4] != cases[c].seed[i] &&
+			      registers[offsets[i] / 4] == sst[i],
+			      "MST0 replaces each seeded TU register with the same RGB stream value");
+		qcom_dp_mst_stream_config(dp, false);
+	}
+out:
+	free(registers);
+	free(dp);
+}
+
 static void gated_access_checks(void)
 {
 	struct gated_fixture {
@@ -740,6 +803,7 @@ static int mst_selftest(void)
 	gated_access_checks();
 	codec_checks();
 	source_checks();
+	stream_tu_checks();
 	if (!fixture)
 		return ENOMEM;
 	fixture->aux = (display_dp_aux) {

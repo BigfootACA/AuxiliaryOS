@@ -123,11 +123,9 @@ int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode){
 	int r;
 	if(mode->flags&DISPLAY_TIMING_NHSYNC)width|=BIT(15);
 	if(mode->flags&DISPLAY_TIMING_NVSYNC)width|=BIT(31);
-	if (!dp->mst_only) {
-		r = dp_calc_tu(dp, mode, &tu);
-		if (r)
-			return r;
-	}
+	r = dp_calc_tu(dp, mode, &tu);
+	if (r)
+		return r;
 	qcom_dp_source_link_config(dp);
 	qcom_dp_mst_stream_config(dp, true);
 	qcom_dp_link_write(dp,REG_DP_TOTAL_HOR_VER,total);
@@ -136,8 +134,6 @@ int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode){
 	qcom_dp_link_write(dp,REG_DP_ACTIVE_HOR_VER,active);
 	qcom_dp_link_write(dp,REG_DP_SOFTWARE_MVID,mvid);
 	qcom_dp_link_write(dp,REG_DP_SOFTWARE_NVID,nvid);
-	if (dp->mst_only)
-		return qcom_dp_mst_source(dp, mode);
 	qcom_dp_link_write(dp,REG_DP_VALID_BOUNDARY,tu.valid_boundary|((uint32_t)tu.delay_start<<16));
 	qcom_dp_link_write(dp,REG_DP_TU,tu.size_minus_one);
 	qcom_dp_link_write(
@@ -146,6 +142,8 @@ int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode){
 		((uint32_t)tu.valid_lower_boundary<<1)|((uint32_t)tu.upper_boundary_count<<16)|
 		((uint32_t)tu.lower_boundary_count<<20)|(tu.boundary_moderation?BIT(0):0)
 	);
+	if (dp->mst_only)
+		return qcom_dp_mst_source(dp, mode);
 	return 0;
 }
 
