@@ -436,7 +436,7 @@ static int dwc3_event_worker(void *argument)
 		int r;
 
 		do {
-			r = wait_for_completion(&g->event_ready);
+			r = wait_for_completion_handoff(&g->event_ready);
 		} while (r == EINTR);
 		if (r)
 			return r;

@@ -172,7 +172,7 @@ static int pm8941_irq_worker(void*arg){
 	for(;;){
 		int r;
 		do{
-			r=wait_for_completion(&pwrkey->irq_event);
+			r=wait_for_completion_handoff(&pwrkey->irq_event);
 		}while(r==EINTR);
 		if(__atomic_load_n(&pwrkey->irq_stopping,__ATOMIC_ACQUIRE))break;
 		if(r||!__atomic_exchange_n(&pwrkey->irq_pending,false,__ATOMIC_ACQ_REL))continue;

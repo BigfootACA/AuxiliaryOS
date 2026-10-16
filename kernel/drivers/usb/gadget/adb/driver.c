@@ -206,7 +206,7 @@ static int adb_daemon(void *argument)
 	int r;
 
 	while (state->configured && !state->transport_error) {
-		(void)wait_for_completion(&state->rx_ready);
+		(void)wait_for_completion_handoff(&state->rx_ready);
 		if (!state->configured || state->transport_error)
 			break;
 		if (state->out_request->status) {

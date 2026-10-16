@@ -1,4 +1,5 @@
 #include"sched-private.h"
+#include"handoff-private.h"
 
 void schedule(void){
 	cpu*c;
@@ -419,13 +420,24 @@ void task_msleep(uint64_t ms){
 		return;
 	}
 	sched_lock_acquire();
+	/* A machine handoff freezes timed sleepers at this boundary too. */
+	if(sched_handoff_requested_locked(t)){
+		sched_lock_release();
+		sched_handoff_checkpoint();
+		return;
+	}
 	// wake_at is also the "sleeping on time" flag, so never store zero
 	t->wake_at=timer_read_milliseconds()+ms;
 	if(unlikely(t->wake_at==0))t->wake_at=1;
 	t->state=TASK_SLEEP;
+	t->handoff_waitable=true;
 	sched_timed_add_locked(t);
 	sched_lock_release();
 	schedule();
+	sched_lock_acquire();
+	t->handoff_waitable=false;
+	sched_lock_release();
+	sched_handoff_checkpoint();
 }
 
 /*
@@ -459,11 +471,21 @@ int task_msleep_interruptible(uint64_t ms){
 			sched_lock_release();
 			RET(EINTR);
 		}
+		if(sched_handoff_requested_locked(t)){
+			sched_lock_release();
+			sched_handoff_checkpoint();
+			continue;
+		}
 		t->wake_at=deadline?:1;
 		t->state=TASK_SLEEP;
+		t->handoff_waitable=true;
 		sched_timed_add_locked(t);
 		sched_lock_release();
 		schedule();
+		sched_lock_acquire();
+		t->handoff_waitable=false;
+		sched_lock_release();
+		sched_handoff_checkpoint();
 		if(signal_pending(t))RET(EINTR);
 	}
 }
