@@ -383,6 +383,46 @@ static void source_checks(void)
 	free(dp);
 }
 
+static void mainlink_checks(void)
+{
+	static const struct {
+		unsigned int lanes;
+		uint32_t levels;
+	} cases[] = { { 1, 0xa0e }, { 2, 0xa08 }, { 4, 0xa05 } };
+	qcom_dp *dp = zalloc(sizeof(*dp));
+	uint32_t registers[0x504 / 4] = { 0 };
+
+	check(dp != NULL, "allocate isolated mainlink initialization state");
+	if (!dp)
+		return;
+	dp->clock_phases = BIT(QCOM_DP_CLOCK_LINK);
+	dp->link_regs = (qcom_dp_region) {
+		.base = (uint8_t *)registers, .length = sizeof(registers),
+	};
+	for (unsigned int mst = 0; mst < 2; mst++) {
+		dp->mst_only = mst;
+		for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+			uint32_t expected = DP_MAINLINK_ENABLE | DP_MAINLINK_FB_BOUNDARY |
+					    (mst ? DP_MAINLINK_MST : 0);
+
+			dp->selected_lanes = cases[i].lanes;
+			registers[REG_DP_MAINLINK_LEVELS / 4] = 0xa14;
+			registers[REG_DP_MAINLINK_CTRL / 4] = DP_MAINLINK_RESET | DP_MAINLINK_MST;
+			registers[REG_DP_STATE_CTRL / 4] = 0x12345678;
+			registers[REG_DP_MST_ACT / 4] = 0xa5a5;
+			qcom_dp_mainlink_enable(dp);
+			check(registers[REG_DP_MAINLINK_LEVELS / 4] == cases[i].levels,
+			      "real mainlink enable replaces the lane threshold and preserves levels");
+			check(registers[REG_DP_MAINLINK_CTRL / 4] == expected,
+			      "mainlink reset and enable retain the selected SST or MST mode");
+			check(registers[REG_DP_STATE_CTRL / 4] == 0x12345678 &&
+			      registers[REG_DP_MST_ACT / 4] == 0xa5a5,
+			      "mainlink initialization does not start video, training patterns or ACT");
+		}
+	}
+	free(dp);
+}
+
 static void stream_tu_checks(void)
 {
 	static const struct {
@@ -815,6 +855,7 @@ static int mst_selftest(void)
 	gated_access_checks();
 	codec_checks();
 	source_checks();
+	mainlink_checks();
 	stream_tu_checks();
 	if (!fixture)
 		return ENOMEM;

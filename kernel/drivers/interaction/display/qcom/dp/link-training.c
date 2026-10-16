@@ -211,8 +211,17 @@ static int dp_set_controller_clocks(qcom_dp*dp,uint32_t rate_khz){
 	return 0;
 }
 
-static void dp_mainlink_enable(qcom_dp*dp){
+void qcom_dp_mainlink_enable(qcom_dp *dp)
+{
 	uint32_t value=qcom_dp_link_read(dp,REG_DP_MAINLINK_CTRL);
+	uint32_t levels = qcom_dp_link_read(dp, REG_DP_MAINLINK_LEVELS);
+	uint32_t safe_to_exit = 14;
+
+	if (dp->selected_lanes == 2)
+		safe_to_exit = 8;
+	else if (dp->selected_lanes == 4)
+		safe_to_exit = 5;
+	qcom_dp_link_write(dp, REG_DP_MAINLINK_LEVELS, (levels & 0xfe0) | safe_to_exit);
 	if (dp->mst_only)
 		value |= DP_MAINLINK_MST;
 	else
@@ -304,7 +313,7 @@ int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes){
 		r = qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_LINK);
 	if (r)
 		goto fail;
-	dp_mainlink_enable(dp);
+	qcom_dp_mainlink_enable(dp);
 	qcom_dp_source_link_config(dp);
 	if((r=dp_sink_link_config(dp))!=0||(r=dp_train_link(dp))!=0)goto fail;
 	dp->sink.current_rate_khz=rate_khz;

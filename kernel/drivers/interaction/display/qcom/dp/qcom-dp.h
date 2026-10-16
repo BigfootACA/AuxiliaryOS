@@ -153,6 +153,7 @@
 #define REG_DP_MAINLINK_READY                 0x040U
 #define DP_MAINLINK_READY_VIDEO               BIT(0)
 #define DP_MAINLINK_READY_TRAIN_SHIFT         3U
+#define REG_DP_MAINLINK_LEVELS                0x044U
 #define REG_DP_TU                             0x04cU
 #define REG_DP_COMPRESSION_MODE_CTRL          0x180U
 
@@ -314,6 +315,7 @@ extern bool qcom_dp_mode_fits(uint32_t clock_khz,uint32_t rate_khz,unsigned lane
 extern int qcom_dp_mode_valid(qcom_dp*dp,const display_timing*mode);
 extern int qcom_dp_try_link(qcom_dp*dp,uint32_t rate_khz,unsigned lanes);
 extern void qcom_dp_mainlink_disable(qcom_dp*dp);
+extern void qcom_dp_mainlink_enable(qcom_dp *dp);
 extern void qcom_dp_source_link_config(qcom_dp*dp);
 extern int qcom_dp_program_stream(qcom_dp*dp,const display_timing*mode);
 extern void qcom_dp_bridge_disable(display_bridge*bridge);
