@@ -81,8 +81,10 @@ static int timing_tests(struct bus_fixture *fixture)
 	      "legacy interfaces reject unsupported widening without changing state");
 	dpu->variant = &dpu_v12_0_sm8750;
 	r = dpu_output_bus_configure(pipe, 2);
-	if (!r)
+	if (!r) {
+		dpu_block_write(dpu, dpu->variant->ctl[0], CTL_INTF_MASTER, UINT32_MAX);
 		r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	}
 	check(!r && dpu_read(dpu, 0x34000 + INTF_HSYNC_CTL) == ((1100U << 16) | 22) &&
 	      dpu_read(dpu, 0x34000 + INTF_DISPLAY_HCTL) == ((1099U << 16) | 140) &&
 	      dpu_read(dpu, 0x34000 + INTF_DISPLAY_DATA_HCTL) == ((1099U << 16) | 140) &&
@@ -93,6 +95,8 @@ static int timing_tests(struct bus_fixture *fixture)
 	      dpu_read(dpu, 0x34000 + INTF_CONFIG2) ==
 		(INTF_CFG2_DATABUS_WIDEN | INTF_CFG2_DATA_HCTL_EN),
 	      "wide 1080p shifts blanking to bottom right and uses 1100 interface cycles");
+	check(!r && !dpu_read(dpu, dpu->variant->ctl[0] + CTL_INTF_MASTER),
+	      "a solo video interface clears stale split-master state");
 	if (r)
 		return r;
 	check(dpu_output_bus_configure(pipe, 1) == EBUSY && pipe->pixels_per_clock == 2 &&
@@ -166,13 +170,35 @@ static int peer_tests(struct bus_fixture *fixture)
 	check(dpu_output_bus_configure(peer, 1) == EINVAL &&
 	      dpu_output_bus_configure(pipe, 3) == EINVAL,
 	      "reject secondary-owner and unsupported bus width requests");
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_INTF_MASTER, UINT32_MAX);
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
 	check(!r && dpu_read(dpu, 0x34000 + INTF_HSYNC_CTL) == ((1100U << 16) | 22),
 	      "two mixers feeding one wide interface do not halve its timing twice");
+	check(!r && !dpu_read(dpu, dpu->variant->ctl[0] + CTL_INTF_MASTER),
+	      "two mixers feeding one interface remain a solo interface role");
 	if (!r)
 		r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 	if (r)
 		return r;
+	pipe->single_intf_split = peer->single_intf_split = false;
+	pipe->intf_type = peer->intf_type = QCOM_DPU_INTF_DSI;
+	pipe->intf_id = 1;
+	peer->intf_id = 2;
+	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_INTF_MASTER, UINT32_MAX);
+	dpu_block_write(dpu, dpu->variant->ctl[1], CTL_INTF_MASTER, UINT32_MAX);
+	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
+	check(!r && dpu_read(dpu, dpu->variant->ctl[0] + CTL_INTF_MASTER) == BIT(1) &&
+	      !dpu_read(dpu, dpu->variant->ctl[1] + CTL_INTF_MASTER) &&
+	      dpu_read(dpu, dpu->variant->ctl[0] + CTL_INTF_ACTIVE) == BIT(1) &&
+	      dpu_read(dpu, dpu->variant->ctl[1] + CTL_INTF_ACTIVE) == BIT(2),
+	      "a bonded pair keeps only the primary interface as master and enables both routes");
+	if (!r)
+		r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
+	if (r)
+		return r;
+	pipe->single_intf_split = peer->single_intf_split = true;
+	pipe->intf_type = peer->intf_type = QCOM_DPU_INTF_DP;
+	pipe->intf_id = peer->intf_id = 0;
 	peer->bound = false;
 	check(dpu_output_bus_configure(pipe, 1) == EINVAL && pipe->pixels_per_clock == 2,
 	      "an incomplete peer binding cannot partially update the owner");

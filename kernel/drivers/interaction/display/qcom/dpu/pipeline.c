@@ -664,12 +664,14 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 		}
 		if (variant->core_major >= 5) {
 			uint32_t top = variant->core_major >= 7 ? 0xfU << 28 : 0;
+			bool intf_master = master && pipe->split_peer && !pipe->single_intf_split;
 
 			if (!pipe->video_mode)
 				top |= BIT(17);
 			dpu_block_write(dpu, ctl, CTL_TOP, top);
 			dpu_block_write(dpu, ctl, CTL_INTF_ACTIVE, BIT(pipe->intf_id));
-			dpu_block_write(dpu, ctl, CTL_INTF_MASTER, master ? BIT(pipe->intf_id) : 0);
+			dpu_block_write(dpu, ctl, CTL_INTF_MASTER,
+					intf_master ? BIT(pipe->intf_id) : 0);
 			if (!pipe->video_mode) {
 				uint32_t base = variant->intf[pipe->intf_id];
 				uint32_t cfg = dpu_read(dpu, base + INTF_CONFIG2);
