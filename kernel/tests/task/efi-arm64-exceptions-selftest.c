@@ -5,6 +5,7 @@
 #include<arch/arm64/emulated-cpu.h>
 #include<kernel/tests/selftest.h>
 #include<errno.h>
+#include<string.h>
 
 static unsigned passed,failed;
 
@@ -61,9 +62,126 @@ static void state_tests(void){
 	check(arm64_emulated_exception_enter(&first,&frame,0x02000000,0)==ELOOP,"stop a guest handler repeatedly returning to the same fault");
 }
 
+static void el2_state_tests(void){
+	arm64_emulated_cpu cpu,other;
+	cpu_context_aarch64 frame={.sp=0x90000,.elr=0x10000,.spsr=UINT64_C(0x40000000),.daif=ARM64_EMULATED_DAIF_MASK};
+	cpu_context_aarch64 saved_frame;
+	check(!arm64_emulated_cpu_init_level(&cpu,ARM64_EMULATED_LEVEL_EL2),"initialize a logical CPU with EL2 available");
+	check(arm64_emulated_cpu_mode(&cpu)==ARM64_EMULATED_EL2H,"initial EL2 uses its own active stack selector");
+	arm64_emulated_cpu_init(&other);
+	uint64_t value=UINT64_MAX;
+	check(
+		arm64_emulated_register_read_level(&other,&frame,ARM64_EMULATED_LEVEL_EL2,ARM64_EMULATED_TPIDR,&value)==ENOTSUP&&value==UINT64_MAX,
+		"an EL1-only CPU cannot acquire an unimplemented higher register bank"
+	);
+	arm64_emulated_cpu saved_cpu;
+	memcpy(&saved_cpu,&cpu,sizeof(cpu));
+	check(
+		arm64_emulated_cpu_init_level(&cpu,(arm64_emulated_level)3)==EINVAL&&!memcmp(&cpu,&saved_cpu,sizeof(cpu)),
+		"invalid initial privilege cannot partially reset a live logical CPU"
+	);
+	check(
+		!arm64_emulated_register_write(&cpu,&frame,ARM64_EMULATED_TPIDR,0x1111)&&
+		!arm64_emulated_register_write_level(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,ARM64_EMULATED_TPIDR,0x2222),
+		"EL2 may configure independent named EL1 and EL2 thread pointers"
+	);
+	check(
+		!arm64_emulated_register_read(&cpu,&frame,ARM64_EMULATED_TPIDR,&value)&&value==0x1111&&
+		!arm64_emulated_register_read_level(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,ARM64_EMULATED_TPIDR,&value)&&value==0x2222,
+		"named EL1 accesses never alias EL2 state merely because the caller is at EL2"
+	);
+	(void)arm64_emulated_cpu_init_level(&other,ARM64_EMULATED_LEVEL_EL2);
+	check(
+		!arm64_emulated_register_read_level(&other,&frame,ARM64_EMULATED_LEVEL_EL2,ARM64_EMULATED_TPIDR,&value)&&!value,
+		"different logical threads retain separate EL2 register banks"
+	);
+	check(
+		!arm64_emulated_register_write(&cpu,&frame,ARM64_EMULATED_VBAR,0x40000)&&
+		!arm64_emulated_register_write_level(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,ARM64_EMULATED_VBAR,0x20123)&&
+		cpu.el2_registers[ARM64_EMULATED_VBAR]==0x20000,
+		"EL1 and EL2 vectors retain independent aligned addresses"
+	);
+	check(
+		!arm64_emulated_stack_write(&cpu,&frame,ARM64_EMULATED_LEVEL_EL1,0x80000)&&frame.sp==0x90000&&
+		!arm64_emulated_stack_read(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,&value)&&value==0x90000,
+		"preparing a future EL1 stack does not replace the live EL2 stack"
+	);
+	(void)arm64_emulated_register_write(&cpu,&frame,ARM64_EMULATED_SP_EL0,0x70000);
+	(void)arm64_emulated_register_write(&cpu,&frame,ARM64_EMULATED_SPSEL,0);
+	check(arm64_emulated_cpu_mode(&cpu)==ARM64_EMULATED_EL2T&&frame.sp==0x70000,"EL2t selects the common SP_EL0 bank");
+	uint64_t vector=0;
+	check(!arm64_emulated_exception_vector(&cpu,&vector)&&vector==0x20000,"EL2t uses its own SP0 synchronous vector group");
+	check(
+		!arm64_emulated_exception_enter(&cpu,&frame,0x02000000,0)&&frame.sp==0x90000&&frame.elr==0x20000&&
+		(cpu.el2_registers[ARM64_EMULATED_SPSR]&ARM64_EMULATED_MODE_MASK)==ARM64_EMULATED_EL2T,
+		"same-level EL2 exception entry parks SP0 and saves the actual interrupted EL2 mode"
+	);
+	cpu.el2_registers[ARM64_EMULATED_ELR]+=4;
+	check(
+		!arm64_emulated_exception_return(&cpu,&frame)&&frame.elr==0x10004&&frame.sp==0x70000&&
+		arm64_emulated_cpu_mode(&cpu)==ARM64_EMULATED_EL2T&&!cpu.exception_depth,
+		"EL2 ERET restores its alternate stack and complete logical mode"
+	);
+	(void)arm64_emulated_register_write(&cpu,&frame,ARM64_EMULATED_SPSEL,1);
+	const arm64_emulated_mode invalid_aarch32_modes[]={ARM64_EMULATED_EL1H,ARM64_EMULATED_EL2H};
+	for(unsigned i=0;i<ARRAY_SIZE(invalid_aarch32_modes);i++){
+		cpu.el2_registers[ARM64_EMULATED_SPSR]=invalid_aarch32_modes[i]|ARM64_EMULATED_AARCH32;
+		memcpy(&saved_cpu,&cpu,sizeof(cpu));
+		memcpy(&saved_frame,&frame,sizeof(frame));
+		check(
+			arm64_emulated_exception_return(&cpu,&frame)==ENOTSUP&&!memcmp(&cpu,&saved_cpu,sizeof(cpu))&&
+			!memcmp(&frame,&saved_frame,sizeof(frame)),"AArch32 return state cannot be mistaken for an AArch64 lower or same-level mode"
+		);
+	}
+	cpu.el2_registers[ARM64_EMULATED_SPSR]=UINT64_C(0x80000000)|ARM64_EMULATED_EL1H|ARM64_EMULATED_IRQ_MASK;
+	cpu.el2_registers[ARM64_EMULATED_ELR]=0x50000;
+	check(
+		!arm64_emulated_exception_return(&cpu,&frame)&&frame.elr==0x50000&&frame.sp==0x80000&&cpu.sp_el2==0x90000&&
+		arm64_emulated_cpu_mode(&cpu)==ARM64_EMULATED_EL1H,
+		"EL2 ERET may lower to EL1 and retains the former EL2 stack for a later exception"
+	);
+	check(
+		(frame.spsr&ARM64_EMULATED_NZCV_MASK)==UINT64_C(0x80000000)&&!(frame.spsr&ARM64_EMULATED_MODE_MASK)&&
+		frame.daif==ARM64_EMULATED_DAIF_MASK&&cpu.registers[ARM64_EMULATED_DAIF]==ARM64_EMULATED_IRQ_MASK,
+		"logical cross-level ERET restores guest flags without promoting physical EL0 or changing host masks"
+	);
+	value=UINT64_MAX;
+	check(
+		arm64_emulated_register_read_level(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,ARM64_EMULATED_TPIDR,&value)==EPERM&&
+		value==UINT64_MAX&&arm64_emulated_stack_write(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,0xdead)==EPERM&&cpu.sp_el2==0x90000,
+		"a lowered EL1 caller cannot inspect or modify its retained EL2 state"
+	);
+	cpu.registers[ARM64_EMULATED_SPSR]=ARM64_EMULATED_EL2H;
+	memcpy(&saved_cpu,&cpu,sizeof(cpu));
+	memcpy(&saved_frame,&frame,sizeof(frame));
+	check(
+		arm64_emulated_exception_return(&cpu,&frame)==ENOTSUP&&!memcmp(&cpu,&saved_cpu,sizeof(cpu))&&
+		!memcmp(&frame,&saved_frame,sizeof(frame)),"EL1 ERET cannot raise privilege even when EL2 exists"
+	);
+	cpu.registers[ARM64_EMULATED_SPSR]=0x55;
+	check(
+		!arm64_emulated_exception_enter_level(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,0x9200000f,0x12345)&&
+		frame.elr==0x20400&&frame.sp==0x90000&&cpu.registers[ARM64_EMULATED_SPSR]==0x55&&
+		cpu.el2_registers[ARM64_EMULATED_ELR]==0x50000&&cpu.el2_registers[ARM64_EMULATED_FAR]==0x12345,
+		"an EL1 exception routed upward uses EL2's lower-A64 vector and preserves the EL1 exception bank"
+	);
+	check(
+		!arm64_emulated_exception_return(&cpu,&frame)&&frame.elr==0x50000&&frame.sp==0x80000,
+		"EL2 returns a routed exception to the original EL1 stack"
+	);
+	check(!arm64_emulated_exception_enter(&cpu,&frame,0x02000000,0)&&frame.elr==0x40200,"EL1 still uses its own SPx vectors");
+	check(
+		!arm64_emulated_exception_enter_level(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,0x9200000f,0x12345)&&cpu.exception_depth==2&&
+		!arm64_emulated_exception_return(&cpu,&frame)&&frame.elr==0x40200&&cpu.exception_depth==1&&
+		!arm64_emulated_exception_return(&cpu,&frame)&&frame.elr==0x50000&&frame.sp==0x80000&&!cpu.exception_depth,
+		"nested EL1 and EL2 handlers unwind through their independent saved return registers"
+	);
+}
+
 static int state_selftest(void){
 	passed=failed=0;
 	state_tests();
+	el2_state_tests();
 	log_info("ARM64 thread CPU self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }
