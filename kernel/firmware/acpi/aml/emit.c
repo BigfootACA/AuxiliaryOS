@@ -20,6 +20,7 @@ static int measure(const aml_node*node,size_t*size){
 		case AML_ROOT:*size=body;return 0;
 		case AML_INTEGER:*size=aml_integer_size(node->value);return 0;
 		case AML_REFERENCE:*size=names;return 0;
+		case AML_RAW:*size=node->payload_size;return 0;
 		case AML_STRING:*size=1+node->payload_size;return 0;
 		case AML_NAME:*size=1+names+body;return 0;
 		case AML_RETURN:*size=1+body;return 0;
@@ -44,6 +45,9 @@ static size_t emit_node(const aml_node*node,uint8_t*output){
 	switch(node->kind){
 		case AML_INTEGER:return aml_write_integer(output,node->value);
 		case AML_REFERENCE:return aml_write_name(output,(const char*)node->payload);
+		case AML_RAW:
+			memcpy(output,node->payload,node->payload_size);
+			return node->payload_size;
 		case AML_STRING:
 			*output++=AML_OP_STRING;
 			memcpy(output,node->payload,node->payload_size);

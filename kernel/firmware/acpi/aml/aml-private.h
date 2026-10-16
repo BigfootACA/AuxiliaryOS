@@ -10,7 +10,7 @@
 #include<string.h>
 #include<kernel/firmware/aml.h>
 
-#define AML_MEMORY_LIMIT (1024U*1024U)
+#define AML_MEMORY_LIMIT (4U*1024U*1024U)
 #define AML_NODE_LIMIT 4096U
 #define AML_DEPTH_LIMIT 64U
 #define AML_NAME_LIMIT 1024U
@@ -27,6 +27,7 @@ typedef enum aml_kind{
 	AML_BUFFER,
 	AML_PACKAGE,
 	AML_REFERENCE,
+	AML_RAW,
 }aml_kind;
 
 typedef enum aml_opcode{

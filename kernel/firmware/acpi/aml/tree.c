@@ -11,7 +11,7 @@ static bool accepts(const aml_node*parent,aml_kind kind){
 	switch(parent->kind){
 		case AML_ROOT:
 		case AML_SCOPE:
-		case AML_DEVICE:return kind==AML_SCOPE||kind==AML_DEVICE||kind==AML_NAME||kind==AML_METHOD;
+		case AML_DEVICE:return kind==AML_SCOPE||kind==AML_DEVICE||kind==AML_NAME||kind==AML_METHOD||kind==AML_RAW;
 		case AML_METHOD:return kind==AML_RETURN||kind==AML_NAME;
 		case AML_PACKAGE:return parent->children<UINT8_MAX&&expression(kind);
 		case AML_NAME:
@@ -142,4 +142,9 @@ aml_node*aml_package(aml_node*parent){
 
 aml_node*aml_reference(aml_node*parent,const char*name){
 	return named_node(parent,AML_REFERENCE,name);
+}
+
+aml_node*aml_raw(aml_node*parent,const void*data,size_t size){
+	if(!data||!size)EPRET(EINVAL);
+	return new_node(parent?parent->tree:NULL,parent,AML_RAW,data,size);
 }

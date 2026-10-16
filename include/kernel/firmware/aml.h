@@ -31,6 +31,9 @@ extern aml_node*aml_string(aml_node*parent,const char*value);
 extern aml_node*aml_buffer(aml_node*parent,const void*data,size_t size);
 extern aml_node*aml_package(aml_node*parent);
 extern aml_node*aml_reference(aml_node*parent,const char*name);
+/* Already encoded terms (a TermList) inside a scope or device. The bytes are
+ * copied; names they declare are not checked against the tree. */
+extern aml_node*aml_raw(aml_node*parent,const void*data,size_t size);
 /* NULL/short output reports the exact size with ENOSPC. Invalid trees and
  * failed size/alias checks never write any destination byte. */
 extern int aml_tree_emit(const aml_tree*tree,void*output,size_t*size);
