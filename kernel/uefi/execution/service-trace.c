@@ -106,6 +106,11 @@ void efi_service_trace_handoff(
 	efi_status status,int error,uint64_t key
 ){
 #if defined(HAVE_cpu_context_aarch64)
+	/* A refused ExitBootServices is otherwise only visible to a debugger. */
+	if(image&&status!=EFI_SUCCESS)
+		log_warn("EFI runtime %llu ExitBootServices stage %u failed: status %#llx, %s",
+			(unsigned long long)image->domain->id,(unsigned int)stage,
+			(unsigned long long)status,strerror(error));
 	if(!image)return;
 	task*owner=task_current();
 	efi_service_trace_record record={
@@ -135,6 +140,12 @@ void efi_service_trace_handoff_scheduler(efi_execution*image,sched_handoff*hando
 	if(!image||!handoff)return;
 	sched_handoff_info info={0};
 	if(sched_handoff_query(handoff,&info))return;
+	if (status != EFI_SUCCESS)
+		log_warn("EFI runtime %llu ExitBootServices could not freeze tasks: %s, task %d reason %u, %zu/%zu frozen, %zu/%zu CPUs parked",
+			 (unsigned long long)image->domain->id, strerror(error),
+			 (int)info.blocking_task, (unsigned int)info.blocking_reason, info.frozen,
+			 info.participants, info.parked_cpus, info.secondary_cpus);
+	if(!trace_enabled)return;
 	task*owner=task_current();
 	efi_service_trace_record record={
 		.domain=image->domain->id,

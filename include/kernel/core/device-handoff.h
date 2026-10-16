@@ -67,6 +67,8 @@ extern int device_handoff_cancel(device_handoff_plan*plan);
 extern int device_handoff_destroy(device_handoff_plan*plan);
 /* A stop failure is terminal; the caller must reset/finish, never resume host. */
 extern int device_handoff_stop(device_handoff_plan*plan);
+/* The participant whose stop failed, with its error, or NULL. */
+extern const char*device_handoff_stop_failure(device_handoff_plan*plan,int*error);
 extern device_handoff_state device_handoff_get_state(device_handoff_plan*plan);
 extern size_t device_handoff_count(device_handoff_plan*plan);
 /* Driver/bus lifecycle operations bracket their publication/removal callbacks.

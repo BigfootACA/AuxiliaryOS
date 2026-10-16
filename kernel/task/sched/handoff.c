@@ -130,6 +130,8 @@ int sched_handoff_freeze(sched_handoff*handoff,uint64_t timeout_ms){
 	int requested=sched_handoff_request_freeze(handoff);
 	if(requested)return requested;
 	uint64_t deadline=deadline_after(timeout_ms);
+	struct{pid_t pid;const char*name;const char*waiting;}unfrozen[24];
+	size_t unfrozen_count=0;
 	for(;;){
 		bool frozen=false;
 		int error=0;
@@ -141,6 +143,17 @@ int sched_handoff_freeze(sched_handoff*handoff,uint64_t timeout_ms){
 			frozen=sched_handoff_cpus_ready_locked(handoff);
 		}
 		if(!error&&!frozen&&timer_read_milliseconds()>=deadline){
+			/* Name every task that never reached a freeze point. */
+			list*l;
+			if((l=list_first(sched_tasks)))do{
+				container_val(t,l,task,all);
+				if(t==handoff->owner||t->is_idle||t->handoff_frozen||
+				   t->state==TASK_ZOMBIE||t->state==TASK_DEAD||unfrozen_count==ARRAY_SIZE(unfrozen))continue;
+				unfrozen[unfrozen_count].pid=t->pid;
+				unfrozen[unfrozen_count].name=t->name;
+				unfrozen[unfrozen_count].waiting=t->waiting?t->waiting->name:NULL;
+				unfrozen_count++;
+			}while((l=list_next(l)));
 			sched_handoff_capture_failure_locked(handoff);
 			sched_handoff_cancel_locked(handoff,ETIMEDOUT);
 			error=ETIMEDOUT;
@@ -148,6 +161,16 @@ int sched_handoff_freeze(sched_handoff*handoff,uint64_t timeout_ms){
 		sched_lock_release();
 		if(error){
 			cpu_send();
+			if(error==ETIMEDOUT){
+				const sched_handoff_failure*f=&sched_handoff_last_failure;
+				for(size_t i=0;i<unfrozen_count;i++)
+					log_warn("handoff freeze: task %d (%s) not frozen, waiting '%s'",(int)unfrozen[i].pid,
+						 unfrozen[i].name?:"?",unfrozen[i].waiting?:"");
+				log_warn("handoff freeze timed out on task %d: reason %u state %u queue %u waitable %u timed %u waiting '%s'",
+					 (int)f->blocking,(unsigned)f->reason,(unsigned)f->state,(unsigned)f->queue,
+					 f->waitable,f->timed,f->waiting);
+				for(unsigned i=0;i<f->frame_count;i++)log_warn("handoff freeze frame %u: %#lx",i,(unsigned long)f->frames[i]);
+			}
 			return error;
 		}
 		if(frozen)return 0;

@@ -42,7 +42,11 @@ device_handoff_plan*device_handoff_prepare(void){
 		device_handoff_record*record=plan->records+i;
 		record->preparation_started=true;
 		error=record->participant->ops->prepare(record->participant,&record->prepared);
-		if(error)break;
+		if(error){
+			log_warn("device handoff %s prepare failed: %s", record->participant->name,
+				 strerror(error));
+			break;
+		}
 	}
 	if(!error)error=dma_handoff_check_coverage(covered_dma_owner,plan);
 	if(error){
@@ -143,7 +147,12 @@ int device_handoff_stop(device_handoff_plan*plan){
 	for(size_t i=0;i<plan->count;i++){
 		device_handoff_record*record=plan->records+i;
 		error=record->participant->ops->stop(record->participant,record->prepared);
-		if(error)break;
+		if(error){
+			/* Stop failures are terminal; keep the culprit for the panic. */
+			plan->stop_failed=record->participant->name;
+			plan->stop_error=error;
+			break;
+		}
 	}
 	mutex_lock_uninterruptible(&plan->lock);
 	if(!error)__atomic_store_n(&plan->state,DEVICE_HANDOFF_STOPPED,__ATOMIC_RELEASE);
@@ -154,6 +163,11 @@ int device_handoff_stop(device_handoff_plan*plan){
 
 device_handoff_state device_handoff_get_state(device_handoff_plan*plan){
 	return plan?__atomic_load_n(&plan->state,__ATOMIC_ACQUIRE):DEVICE_HANDOFF_CANCELLED;
+}
+
+const char*device_handoff_stop_failure(device_handoff_plan*plan,int*error){
+	if(error)*error=plan?plan->stop_error:0;
+	return plan?plan->stop_failed:NULL;
 }
 
 size_t device_handoff_count(device_handoff_plan*plan){

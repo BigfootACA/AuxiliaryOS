@@ -26,6 +26,8 @@ struct device_handoff_plan{
 	bool operating;
 	bool claimed;
 	size_t count;
+	const char*stop_failed;
+	int stop_error;
 	device_handoff_record records[DEVICE_HANDOFF_PARTICIPANT_LIMIT];
 };
 

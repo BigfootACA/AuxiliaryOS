@@ -84,7 +84,11 @@ static void commit(kexec_plan*plan,void*context){
 	(void)plan;
 	efi_boot_exit*exit=context;
 	PANIC_IF(efi_providers_handoff_commit(exit->providers),"EFI handoff failed to commit retained device protocols");
-	PANIC_IF(device_handoff_stop(exit->devices),"EFI handoff failed to stop DMA producers");
+	if(device_handoff_stop(exit->devices)){
+		int error;
+		const char*failed=device_handoff_stop_failure(exit->devices,&error);
+		panic("EFI handoff failed to stop DMA producer %s: %d",failed?:"?",error);
+	}
 	PANIC_IF(sched_handoff_commit(exit->scheduler),"EFI handoff scheduler commit failed");
 	PANIC_IF(cpu_shutdown_execute(exit->cpus,1000),"EFI handoff could not confirm secondary CPU_OFF");
 	arm_disable_exceptions();
