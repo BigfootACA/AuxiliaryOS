@@ -14,8 +14,11 @@ symbols = {}
 ARM64_DIRECT_MAP_BASE = 0xffff800000000000
 ARM64_PAGE_SHIFT = 12
 NATIVE_CONTEXT_MAGIC = 0x4158564350553031
-MEMORY_MAP_OBSERVATION_LIMIT = 12
+MEMORY_MAP_OBSERVATION_LIMIT = 256
 PAGE_ALLOCATION_OBSERVATION_LIMIT = 512
+MAP_ALLOCATION_WINDOW_LIMIT = 16
+MAP_ALLOCATION_TOTAL_LIMIT = 128
+map_allocation_window = None
 for line in subprocess.check_output(['nm', '--defined-only', gdb.current_progspace().filename], text=True).splitlines():
     fields = line.split()
     if len(fields) == 3:
@@ -333,6 +336,37 @@ def read_map_word(image, virtual):
     return int.from_bytes(bytes(gdb.selected_inferior().read_memory(virtual, 8)), 'little')
 
 
+class MapAllocationWindow(gdb.Breakpoint):
+    """Sample real allocator callers between sizing and buffered map queries."""
+    def __init__(self):
+        self.calls = self.query = self.window_calls = 0
+        super().__init__(f'*{address("alloc_pages_limit_flags"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+        self.enabled = False
+
+    def begin(self, query):
+        self.query, self.window_calls = query, 0
+        self.enabled = self.calls < MAP_ALLOCATION_TOTAL_LIMIT
+
+    def stop(self):
+        self.calls += 1
+        self.window_calls += 1
+        record = {
+            'query': self.query, 'allocation': self.calls, 'order': word('x0'),
+            'flags': hex(word('x1')), 'maximum_pfn': hex(word('x2')),
+            'stack': gdb.execute('bt 16', to_string=True),
+        }
+        try:
+            owner = gdb.parse_and_eval('((cpu*)$TPIDR_EL1)->task')
+            record.update({'task': int(owner['pid']), 'name': owner['name'].string()})
+        except (gdb.error, TypeError, ValueError) as error:
+            record['task_error'] = str(error)
+        with (directory / 'map-window-allocations.jsonl').open('a') as output:
+            output.write(json.dumps(record) + '\n')
+        if self.window_calls >= MAP_ALLOCATION_WINDOW_LIMIT or self.calls >= MAP_ALLOCATION_TOTAL_LIMIT:
+            self.enabled = False
+        return False
+
+
 class MemoryMapResult(gdb.Breakpoint):
     def __init__(self, pc, stack, image, record):
         self.stack = stack
@@ -352,6 +386,8 @@ class MemoryMapResult(gdb.Breakpoint):
                 self.record[name + '_error'] = str(error)
         with (directory / 'memory-map-observed.jsonl').open('a') as output:
             output.write(json.dumps(self.record) + '\n')
+        if map_allocation_window is not None and self.record['buffer'] == '0x0':
+            map_allocation_window.begin(self.record['call'])
         return False
 
 
@@ -362,6 +398,8 @@ class MemoryMapObserver(gdb.Breakpoint):
         super().__init__(f'*{address("efi_service_memory_map"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
 
     def stop(self):
+        if map_allocation_window is not None:
+            map_allocation_window.enabled = False
         self.calls += 1
         if self.calls >= MEMORY_MAP_OBSERVATION_LIMIT:
             self.enabled = False
@@ -441,6 +479,8 @@ else:
     if os.environ.get('EFI_WINDOWS_STACK_FUNCTION'):
         function_marker = FunctionMarker(f'*{address("efi_el1_run"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     if os.environ.get('EFI_WINDOWS_MAP_OBSERVE') == '1':
+        if os.environ.get('EFI_WINDOWS_MAP_ALLOCATIONS') == '1':
+            map_allocation_window = MapAllocationWindow()
         memory_map_observer = MemoryMapObserver()
     if os.environ.get('EFI_WINDOWS_ALLOC_OBSERVE') == '1':
         page_allocation_observer = PageAllocationObserver()
