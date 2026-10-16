@@ -25,6 +25,7 @@
 #define NCTX_VECTOR 0x58
 #define NCTX_FEATURES 0x60
 #define NCTX_INTERRUPTS 0x68
+#define NCTX_RUN_FLAGS 0x70
 #define NCTX_HYP 0x100
 
 #define NBANK_X(_n) ((_n)*8)
@@ -72,6 +73,8 @@
 #define NFEAT_SCXT (1<<5)
 #define NFEAT_FPMR (1<<6)
 #define NFEAT_EMUL_PTIMER (1<<7)
+
+#define NRUN_UNCHANGED_TRANSLATION_WRITES (1<<0)
 
 /* Assembly-visible indexes, checked against the public state declaration. */
 #define NSYS_ACTLR 0
@@ -144,7 +147,8 @@ typedef struct native_vcpu_context{
 	uint64_t vector;
 	uint64_t features;
 	uint64_t interrupts;
-	uint64_t reserved_header[2];
+	uint64_t run_flags;
+	uint64_t reserved_header[1];
 	uint8_t reserved_hyp[0x80];
 	uint64_t hyp[32];
 	uint8_t reserved_guest[0x200];
@@ -171,6 +175,7 @@ NATIVE_OFFSET_CHECK(hpfar,NCTX_HPFAR);
 NATIVE_OFFSET_CHECK(vector,NCTX_VECTOR);
 NATIVE_OFFSET_CHECK(features,NCTX_FEATURES);
 NATIVE_OFFSET_CHECK(interrupts,NCTX_INTERRUPTS);
+NATIVE_OFFSET_CHECK(run_flags,NCTX_RUN_FLAGS);
 NATIVE_OFFSET_CHECK(hyp,NCTX_HYP);
 NATIVE_OFFSET_CHECK(guest,NATIVE_VCPU_GUEST);
 NATIVE_OFFSET_CHECK(host,NATIVE_VCPU_HOST);
@@ -190,5 +195,6 @@ static_assert(offsetof(arm64_native_state,fpsr)==NBANK_FPSR,"native FPSR offset"
 static_assert(offsetof(arm64_native_state,fpcr)==NBANK_FPCR,"native FPCR offset");
 static_assert(NATIVE_SYSREG_COUNT==35&&NATIVE_MPIDR==NSYS_MPIDR,"native sysreg indexes");
 static_assert(NATIVE_EXIT_INTERNAL==NEXIT_INTERNAL&&NATIVE_EXIT_TIMESLICE==NEXIT_TIMESLICE,"native exit indexes");
+static_assert(VIRT_RUN_UNCHANGED_TRANSLATION_WRITES==NRUN_UNCHANGED_TRANSLATION_WRITES,"native run policy");
 #endif
 #endif

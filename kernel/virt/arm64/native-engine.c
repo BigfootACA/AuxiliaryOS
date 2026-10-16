@@ -12,7 +12,7 @@ static int native_probe(virt_engine_info*info){
 	*info=(virt_engine_info){
 		.architecture=VIRT_ARCH_ARM64,
 		.features=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_SHARED_TRANSLATION|VIRT_ENGINE_REPLACE_MEMORY|
-			VIRT_ENGINE_FP_STATE|VIRT_ENGINE_INVALIDATE_MEMORY|VIRT_ENGINE_CPU_IRQ_LINES,
+			VIRT_ENGINE_FP_STATE|VIRT_ENGINE_INVALIDATE_MEMORY|VIRT_ENGINE_CPU_IRQ_LINES|VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES,
 		.max_vcpus=ARM64_NATIVE_MAX_VCPUS,
 		.min_ipa_bits=VIRT_MEMORY_MIN_IPA_BITS,
 		.max_ipa_bits=ipa_bits,
@@ -62,9 +62,9 @@ static int native_set_state(void*backend,const void*state){
 	return arm64_native_vcpu_set_state(backend,state);
 }
 
-static int native_run(void*backend,unsigned budget_us,virt_exit*exit){
+static int native_run_flags(void*backend,unsigned budget_us,unsigned flags,virt_exit*exit){
 	arm64_native_exit native;
-	int result=arm64_native_vcpu_run(backend,budget_us,&native);
+	int result=arm64_native_vcpu_run_flags(backend,budget_us,flags,&native);
 	if(result)return result;
 	switch(native.reason){
 		case NATIVE_EXIT_NONE: exit->reason=VIRT_EXIT_NONE;break;
@@ -88,6 +88,10 @@ static int native_run(void*backend,unsigned budget_us,virt_exit*exit){
 	return 0;
 }
 
+static int native_run(void*backend,unsigned budget_us,virt_exit*exit){
+	return native_run_flags(backend,budget_us,0,exit);
+}
+
 static void native_stop(void*backend){
 	arm64_native_vcpu_stop(backend);
 }
@@ -107,6 +111,7 @@ static const virt_engine_ops native_ops={
 	.get_state=native_get_state,
 	.set_state=native_set_state,
 	.run=native_run,
+	.run_flags=native_run_flags,
 	.stop=native_stop,
 	.set_interrupt=native_interrupt,
 };

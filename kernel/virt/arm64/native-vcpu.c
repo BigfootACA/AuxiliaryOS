@@ -322,7 +322,12 @@ static bool retire_cache_operand(arm64_native_vm*vm,const native_vcpu_context*co
 }
 
 int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native_exit*exit){
+	return arm64_native_vcpu_run_flags(vcpu,budget_us,0,exit);
+}
+
+int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsigned run_flags,arm64_native_exit*exit){
 	if(!vcpu||!exit||!budget_us||budget_us>ARM64_NATIVE_MAX_BUDGET_US)return EINVAL;
+	if(run_flags&~VIRT_RUN_UNCHANGED_TRANSLATION_WRITES)return EINVAL;
 	arm64_native_vcpu_ref(vcpu);
 	if(!take_cpu(vcpu)){
 		arm64_native_vcpu_unref(vcpu);
@@ -352,6 +357,7 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 	}
 	context->budget=MAX((frequency*budget_us+999999)/1000000,UINT64_C(1));
 	context->interrupts=__atomic_load_n(&vcpu->interrupt_lines,__ATOMIC_ACQUIRE);
+	context->run_flags=run_flags;
 	/* Cached guest accesses use the same coherent PA as their host backing.
 	 * Seed D/I coherency on the first entry and every memory-root replacement;
 	 * uncached execution and trapped maintenance retain full retirement. */

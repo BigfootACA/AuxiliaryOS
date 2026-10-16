@@ -106,6 +106,7 @@ extern void arm64_native_vcpu_unref(arm64_native_vcpu*vcpu);
 extern int arm64_native_vcpu_get_state(arm64_native_vcpu*vcpu,arm64_native_state*state);
 extern int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*state);
 extern int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native_exit*exit);
+extern int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsigned flags,arm64_native_exit*exit);
 extern void arm64_native_vcpu_stop(arm64_native_vcpu*vcpu);
 extern int arm64_native_vcpu_set_interrupt(arm64_native_vcpu*vcpu,virt_cpu_line line,bool asserted);
 

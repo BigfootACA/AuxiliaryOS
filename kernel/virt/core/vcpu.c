@@ -82,7 +82,13 @@ int virt_vcpu_set_state(virt_vcpu*vcpu,const void*state,size_t size){
 }
 
 int virt_vcpu_run(virt_vcpu*vcpu,unsigned budget_us,virt_exit*exit){
+	return virt_vcpu_run_flags(vcpu,budget_us,0,exit);
+}
+
+int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,virt_exit*exit){
 	if(!vcpu||!exit||!budget_us||budget_us>vcpu->vm->info.max_budget_us)return EINVAL;
+	if(run_flags&~VIRT_RUN_UNCHANGED_TRANSLATION_WRITES)return EINVAL;
+	if(run_flags&&(!(vcpu->vm->info.features&VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES)||!vcpu->vm->engine->ops->run_flags))return ENOTSUP;
 	virt_vcpu_ref(vcpu);
 	if(!take_cpu(vcpu)){
 		virt_vcpu_unref(vcpu);
@@ -100,7 +106,8 @@ int virt_vcpu_run(virt_vcpu*vcpu,unsigned budget_us,virt_exit*exit){
 	else vm->active++;
 	spinlock_unlock_irqrestore(&vm->lock,flags);
 	if(!result&&exit->reason!=VIRT_EXIT_CANCELLED){
-		result=vm->engine->ops->run(vcpu->backend,budget_us,exit);
+		if(run_flags)result=vm->engine->ops->run_flags(vcpu->backend,budget_us,run_flags,exit);
+		else result=vm->engine->ops->run(vcpu->backend,budget_us,exit);
 		if(__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE))exit->reason=VIRT_EXIT_CANCELLED;
 		flags=spinlock_lock_irqsave(&vm->lock);
 		exit->memory_invalidated=vm->revoked||vm->invalidating;

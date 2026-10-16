@@ -36,6 +36,10 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ubfx x2, x1, #26, #6
 	cmp x2, #EXIT_EC_SYS64
 	b.ne hyp_vcpu_exit
+	ubfx x2, x1, #20, #2
+	cmp x2, #3
+	b.eq .Lguest_unchanged_translation
+.Lguest_fast_maintenance_decode:
 	ubfx x1, x1, #0, #25
 	bic x1, x1, #(31<<5)
 	ldr x2, =((1<<20)|(1<<17)|(7<<10)|(6<<1))
@@ -75,6 +79,72 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	add x1, x1, #4
 	str x1, [sp, #HYP_CONTEXT_ELR]
 	b hyp_vector_exit
+
+.Lguest_unchanged_translation:
+	/* The frontend opts in per call while its shared model is stable.
+	 * Never consume reads, changed writes or an expired run deadline. */
+	tbnz x1, #0, hyp_vcpu_exit
+	add x2, sp, #HYP_VECTOR_FRAME_SIZE
+	add x2, x2, #HYP_CONTEXT_SIZE
+	ldr x2, [x2, #HYP_SCOPE_CONTEXT]
+	ldr x2, [x2, #NCTX_RUN_FLAGS]
+	tbz x2, #0, hyp_vcpu_exit
+	mrs x2, cnthp_ctl_el2
+	tbnz x2, #2, hyp_vcpu_exit
+	ubfx x2, x1, #5, #5
+	cmp x2, #31
+	b.eq .Lguest_unchanged_zero
+	ldr x2, [sp, x2, lsl #3]
+	b .Lguest_unchanged_operand
+.Lguest_unchanged_zero:
+	mov x2, xzr
+.Lguest_unchanged_operand:
+	ubfx x1, x1, #0, #25
+	bic x1, x1, #(31<<5)
+	ldr x3, =((3<<20)|(1<<10))
+	cmp x1, x3
+	b.ne .Lguest_unchanged_ttbr0
+	mrs x3, sctlr_el1
+	cmp x2, x3
+	b.ne hyp_vcpu_exit
+	msr sctlr_el1, x2
+	b .Lguest_fast_maintenance_complete
+.Lguest_unchanged_ttbr0:
+	ldr x3, =((3<<20)|(2<<10))
+	cmp x1, x3
+	b.ne .Lguest_unchanged_ttbr1
+	mrs x3, ttbr0_el1
+	cmp x2, x3
+	b.ne hyp_vcpu_exit
+	msr ttbr0_el1, x2
+	b .Lguest_fast_maintenance_complete
+.Lguest_unchanged_ttbr1:
+	ldr x3, =((3<<20)|(1<<17)|(2<<10))
+	cmp x1, x3
+	b.ne .Lguest_unchanged_tcr
+	mrs x3, ttbr1_el1
+	cmp x2, x3
+	b.ne hyp_vcpu_exit
+	msr ttbr1_el1, x2
+	b .Lguest_fast_maintenance_complete
+.Lguest_unchanged_tcr:
+	ldr x3, =((3<<20)|(2<<17)|(2<<10))
+	cmp x1, x3
+	b.ne .Lguest_unchanged_mair
+	mrs x3, tcr_el1
+	cmp x2, x3
+	b.ne hyp_vcpu_exit
+	msr tcr_el1, x2
+	b .Lguest_fast_maintenance_complete
+.Lguest_unchanged_mair:
+	ldr x3, =((3<<20)|(10<<10)|(2<<1))
+	cmp x1, x3
+	b.ne hyp_vcpu_exit
+	mrs x3, mair_el1
+	cmp x2, x3
+	b.ne hyp_vcpu_exit
+	msr mair_el1, x2
+	b .Lguest_fast_maintenance_complete
 END_ASM_FUNC(hyp_vcpu_trap)
 
 DECL_ASM_FUNC(hyp_vcpu_exit)
