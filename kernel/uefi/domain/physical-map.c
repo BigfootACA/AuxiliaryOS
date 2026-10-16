@@ -5,6 +5,7 @@
 #include<efi/efi_spec.h>
 #include<kernel/core/kernel.h>
 #include<kernel/mm/memory.h>
+#include<kernel/core/kexec.h>
 #include<kernel/firmware/efi-rt.h>
 
 typedef struct map_builder{
@@ -113,6 +114,8 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 				if(!(prot&VM_WRITE))descriptor.attribute|=EFI_MEMORY_RO;
 				if(!(prot&VM_READ))descriptor.attribute|=EFI_MEMORY_RP;
 				if(descriptor.type==efi_rs_code||descriptor.type==efi_rs_data)descriptor.attribute|=EFI_MEMORY_RUNTIME;
+			}else if(kexec_physical_reserved(physical)){
+				descriptor.type=efi_reserved_memory_type;
 			}else{
 				if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_FREE){
 					descriptor.type=efi_conventional_memory;

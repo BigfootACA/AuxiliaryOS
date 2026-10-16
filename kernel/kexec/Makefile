@@ -1,5 +1,6 @@
 target-kernel-kexec += $(O)/kernel/kexec/plan.c.o
 target-kernel-kexec += $(O)/kernel/kexec/resources.c.o
+target-kernel-kexec += $(O)/kernel/kexec/reserved.c.o
 target-kernel-kexec += $(O)/kernel/kexec/moves.c.o
 target-kernel-kexec += $(O)/kernel/kexec/transaction.c.o
 target-kernel-kexec += $(O)/kernel/kexec/arm64-image.c.o

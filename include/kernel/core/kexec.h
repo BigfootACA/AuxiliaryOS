@@ -98,6 +98,9 @@ extern kexec_plan*kexec_plan_create(const kexec_target*target);
 extern int kexec_plan_destroy(kexec_plan*plan);
 extern kexec_plan_state kexec_plan_get_state(const kexec_plan*plan);
 extern int kexec_plan_preserve(kexec_plan*plan,struct mm_pinned_region*memory,size_t offset,size_t size,uint32_t permissions);
+/* Memory that hardware keeps using after handoff; the next OS must not reuse it. */
+extern int kexec_reserve_physical(uint64_t base,uint64_t size);
+extern bool kexec_physical_reserved(uint64_t address);
 /* The caller's source is snapshotted immediately. Targets may replace old
  * kernel RAM, but must be disjoint from each other and retained resources. */
 extern int kexec_plan_stage(kexec_plan*plan,uint64_t destination,const void*data,size_t size,size_t memory_size,uint32_t permissions);
