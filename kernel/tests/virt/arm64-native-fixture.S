@@ -126,9 +126,15 @@ native_fixture_counter:
 native_fixture_end:
 
 .balign 16
-.global native_cache_probe_start,native_cache_probe_end,native_cache_patch
+.global native_cache_probe_start,native_cache_probe_end,native_cache_patch,native_cache_poc_only
 native_cache_probe_start:
 	mov x19, #17
+	str x19, [x0]
+native_cache_poc_only:
+	dc cvac, x0
+	dc civac, x0
+	dsb ish
+	ldr x19, [x0]
 	hvc #HYP_HVC_IMM
 	b .
 native_cache_probe_end:

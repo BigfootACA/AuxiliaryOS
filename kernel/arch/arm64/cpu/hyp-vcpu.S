@@ -9,8 +9,10 @@
 #include"hyp-scope.h"
 #include"hyp-vcpu.h"
 
+/* PoC-by-VA maintenance uses the installed guest S1/S2, as in KVM. Keep
+ * PoU/set-way interception and the existing host retirement guarantees. */
 #define GUEST_HCR ((1<<31)|(1<<35)|(1<<36)|(1<<37)|(1<<58)| \
-	(1<<26)|(1<<25)|(1<<24)|(1<<23)|(1<<22)|(1<<21)|(1<<20)|(1<<19)| \
+	(1<<26)|(1<<25)|(1<<24)|(1<<22)|(1<<21)|(1<<20)|(1<<19)| \
 	(1<<18)|(1<<17)|(1<<16)|(1<<15)|(1<<14)|(1<<13)|(1<<10)|(1<<9)| \
 	(1<<5)|(1<<4)|(1<<3)|(1<<2)|(1<<1)|(1<<0))
 #define GUEST_CPTR ((1<<30)|(1<<20)|(1<<13)|(1<<12)|(1<<9)|(1<<8)|0xff)
