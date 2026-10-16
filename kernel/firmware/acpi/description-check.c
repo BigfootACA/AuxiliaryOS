@@ -45,7 +45,7 @@ static int shape(const acpi_object_description*object){
 			}
 			return object->timer.gsi[ACPI_TIMER_VIRTUAL]?0:EINVAL;
 		case ACPI_OBJECT_UART:
-			if((unsigned)object->uart.type>ACPI_SERIAL_SBSA)return EINVAL;
+			if((unsigned)object->uart.type>ACPI_SERIAL_GENI)return EINVAL;
 			if(object->uart.width!=ACPI_SERIAL_8BIT&&object->uart.width!=ACPI_SERIAL_32BIT)return EINVAL;
 			return span(object->uart.base,object->uart.size)&&object->uart.gsi>=32?0:EINVAL;
 		case ACPI_OBJECT_PCI_ROOT:
@@ -72,6 +72,31 @@ static int shape(const acpi_object_description*object){
 				if(object->machine.oem_id[i]<0x20||object->machine.oem_id[i]>0x7e)return EINVAL;
 			for(unsigned i=0;i<sizeof(object->machine.oem_table_id);i++)
 				if(object->machine.oem_table_id[i]<0x20||object->machine.oem_table_id[i]>0x7e)return EINVAL;
+			return 0;
+		case ACPI_OBJECT_AML:return object->aml.data&&object->aml.size?0:EINVAL;
+		case ACPI_OBJECT_TABLE:
+			if(!object->table.data||!object->table.size)return EINVAL;
+			for(unsigned i=0;i<4;i++){
+				char c=object->table.signature[i];
+				if(!(c>='A'&&c<='Z')&&!(c>='0'&&c<='9'))return EINVAL;
+			}
+			/* Tables the generator builds itself cannot be replaced. */
+			if(
+				!memcmp(object->table.signature,"FACP",4)||!memcmp(object->table.signature,"APIC",4)||
+				!memcmp(object->table.signature,"DSDT",4)||!memcmp(object->table.signature,"XSDT",4)||
+				!memcmp(object->table.signature,"FACS",4)||!memcmp(object->table.signature,"GTDT",4)||
+				!memcmp(object->table.signature,"SPCR",4)||!memcmp(object->table.signature,"MCFG",4)
+			)return EINVAL;
+			return 0;
+		case ACPI_OBJECT_TIMER_BLOCK:
+			if(!object->timer_block.count||object->timer_block.count>ACPI_TIMER_BLOCK_FRAMES)return EINVAL;
+			if(!object->timer_block.control||object->timer_block.control==UINT64_MAX)return EINVAL;
+			for(unsigned i=0;i<object->timer_block.count;i++){
+				const acpi_timer_frame*frame=object->timer_block.frames+i;
+				if(frame->number>7||!frame->base||frame->gsi<32)return EINVAL;
+				if(frame->flags&~(ACPI_TIMER_INTERRUPT_EDGE|ACPI_TIMER_INTERRUPT_LOW))return EINVAL;
+				if(frame->virtual_flags&~(ACPI_TIMER_INTERRUPT_EDGE|ACPI_TIMER_INTERRUPT_LOW))return EINVAL;
+			}
 			return 0;
 		default:return EINVAL;
 	}
@@ -123,6 +148,12 @@ int acpi_description_check_object(const acpi_description_builder*builder,acpi_ob
 				if(object->gic_redist.base==other->gic_redist.base)return EADDRINUSE;
 				break;
 			case ACPI_OBJECT_PMU:break;
+			case ACPI_OBJECT_TABLE:
+				if(!memcmp(object->table.signature,other->table.signature,4))return EEXIST;
+				continue;
+			case ACPI_OBJECT_TIMER_BLOCK:
+				if(object->timer_block.control==other->timer_block.control)return EADDRINUSE;
+				break;
 			default:return EEXIST;
 		}
 		if(object->uid==other->uid)return EEXIST;

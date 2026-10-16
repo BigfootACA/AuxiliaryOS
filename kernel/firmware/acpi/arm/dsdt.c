@@ -22,6 +22,7 @@ int acpi_arm_aml_resources(aml_node*parent,acpi_resources*resources){
 }
 
 static int uart_device(aml_node*scope,const acpi_object_description*object){
+	if(object->uart.type==ACPI_SERIAL_GENI)return 0;
 	aml_node*dev=aml_device(scope,object->name);
 	if(!dev)return errno?:ENOMEM;
 	int error=acpi_arm_aml_string(dev,"_HID","ARMH0011");
@@ -56,10 +57,12 @@ int acpi_arm_add_dsdt(acpi_arm_generation*generation,acpi_table_token*token){
 	aml_node*scope=aml_scope(aml_tree_root(tree),"\\_SB_");
 	int error=scope?0:errno?:ENOMEM;
 	void*bytes=NULL;
+	if(!error&&generation->aml&&!aml_raw(scope,generation->aml->aml.data,generation->aml->aml.size))error=errno?:ENOMEM;
+	bool processors=generation->aml&&generation->aml->aml.processors;
 	for(unsigned i=0;!error&&i<generation->objects->count;i++){
 		const acpi_object_description*object=&generation->objects->entries[i]->object;
 		switch(object->kind){
-			case ACPI_OBJECT_CPU:error=cpu_device(scope,object);break;
+			case ACPI_OBJECT_CPU:if(!processors)error=cpu_device(scope,object);break;
 			case ACPI_OBJECT_UART:error=uart_device(scope,object);break;
 			case ACPI_OBJECT_PCI_ROOT:error=acpi_arm_dsdt_pci(generation,scope,object,i+1);break;
 			default:break;

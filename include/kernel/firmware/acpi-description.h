@@ -42,12 +42,19 @@ typedef enum acpi_object_kind{
 	ACPI_OBJECT_PMU,
 	/* Identity of the machine for table headers. */
 	ACPI_OBJECT_MACHINE,
+	/* Encoded AML terms placed in \_SB; the builder owns a copy. */
+	ACPI_OBJECT_AML,
+	/* A whole table body after its header; the builder owns a copy. */
+	ACPI_OBJECT_TABLE,
+	/* A memory-mapped generic timer block; the UID is its index. */
+	ACPI_OBJECT_TIMER_BLOCK,
 	ACPI_OBJECT_KIND_COUNT,
 }acpi_object_kind;
 
 typedef enum acpi_gic_version{ACPI_GIC_V2=2,ACPI_GIC_V3=3,ACPI_GIC_V4=4}acpi_gic_version;
 typedef enum acpi_psci_method{ACPI_PSCI_SMC,ACPI_PSCI_HVC}acpi_psci_method;
-typedef enum acpi_serial_type{ACPI_SERIAL_PL011,ACPI_SERIAL_SBSA}acpi_serial_type;
+/* GENI ports are described in the DSDT by their own provider. */
+typedef enum acpi_serial_type{ACPI_SERIAL_PL011,ACPI_SERIAL_SBSA,ACPI_SERIAL_GENI}acpi_serial_type;
 typedef enum acpi_serial_width{ACPI_SERIAL_8BIT=8,ACPI_SERIAL_32BIT=32}acpi_serial_width;
 typedef enum acpi_pci_window_type{ACPI_PCI_IO,ACPI_PCI_MEMORY,ACPI_PCI_PREFETCH}acpi_pci_window_type;
 typedef enum acpi_timer_index{
@@ -64,13 +71,28 @@ typedef enum acpi_timer_flags{
 	ACPI_TIMER_ALWAYS_ON=1U<<2,
 }acpi_timer_flags;
 
+#define ACPI_TIMER_BLOCK_FRAMES 8
+
+typedef struct acpi_timer_frame{
+	uint8_t number;
+	uint64_t base;
+	/* UINT64_MAX when the frame has no EL0 view. */
+	uint64_t el0_base;
+	uint32_t gsi;
+	uint32_t flags;
+	uint32_t virtual_gsi;
+	uint32_t virtual_flags;
+	bool always_on;
+}acpi_timer_frame;
+
 typedef struct acpi_object_description{
 	acpi_object_kind kind;
 	uint32_t uid;
 	/* One stable segment below _SB_; CPU/UART/PCI_ROOT introduce names. */
 	char name[5];
 	union{
-		struct{uint64_t mpidr;bool enabled;}cpu;
+		/* Lower efficiency classes are more efficient. */
+		struct{uint64_t mpidr;bool enabled;uint8_t efficiency;}cpu;
 		struct{
 			acpi_gic_version version;
 			uint64_t distributor;
@@ -101,7 +123,17 @@ typedef struct acpi_object_description{
 		struct{uint64_t base;uint64_t size;uint16_t first;uint16_t count;}gic_msi;
 		struct{uint64_t base;}gic_redist;
 		struct{uint32_t gsi;bool edge;}pmu;
-		struct{char oem_id[6];char oem_table_id[8];}machine;
+		struct{
+			char oem_id[6];
+			char oem_table_id[8];
+			uint32_t oem_revision;
+			uint8_t pm_profile;
+			/* Modern standby: S0 idle with FACS for the OS to read. */
+			bool low_power_idle;
+		}machine;
+		struct{const void*data;size_t size;bool processors;}aml;
+		struct{char signature[4];uint8_t revision;const void*data;size_t size;}table;
+		struct{uint64_t control;uint8_t count;acpi_timer_frame frames[ACPI_TIMER_BLOCK_FRAMES];}timer_block;
 	};
 }acpi_object_description;
 

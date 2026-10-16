@@ -16,6 +16,7 @@ static int discover(acpi_arm_generation*generation){
 			case ACPI_OBJECT_GIC_MSI:generation->msi_frames++;break;
 			case ACPI_OBJECT_UART:if(object->uart.console)generation->console=object;break;
 			case ACPI_OBJECT_MACHINE:generation->machine=object;break;
+			case ACPI_OBJECT_AML:generation->aml=object;break;
 			default:break;
 		}
 	}
@@ -35,6 +36,7 @@ acpi_snapshot*acpi_arm_generate(acpi_description_builder*builder){
 	if(generation.machine){
 		memcpy(identity.oem_id,generation.machine->machine.oem_id,sizeof(identity.oem_id));
 		memcpy(identity.oem_table_id,generation.machine->machine.oem_table_id,sizeof(identity.oem_table_id));
+		if(generation.machine->machine.oem_revision)identity.oem_revision=generation.machine->machine.oem_revision;
 	}
 	if(!(generation.tables=acpi_set_create(&identity))){
 		error=ENOMEM;
@@ -45,6 +47,7 @@ acpi_snapshot*acpi_arm_generate(acpi_description_builder*builder){
 	if((error=acpi_arm_add_fixed(&generation,dsdt)))goto done;
 	if((error=acpi_arm_add_madt(&generation)))goto done;
 	if((error=acpi_arm_add_mcfg(&generation)))goto done;
+	if((error=acpi_arm_add_tables(&generation)))goto done;
 	snapshot=acpi_set_finish(generation.tables);
 	if(!snapshot)error=errno?:EINVAL;
 done:

@@ -16,9 +16,37 @@ acpi_description_builder*acpi_description_create(const acpi_description_context*
 	return builder;
 }
 
+static const void**payload_of(acpi_object_description*object,size_t*size){
+	switch(object->kind){
+		case ACPI_OBJECT_AML:*size=object->aml.size;return &object->aml.data;
+		case ACPI_OBJECT_TABLE:*size=object->table.size;return &object->table.data;
+		default:return NULL;
+	}
+}
+
+static void free_payload(acpi_object_entry*entry){
+	size_t size;
+	const void**payload=entry->assigned?payload_of(&entry->object,&size):NULL;
+	if(payload)free((void*)*payload);
+}
+
+/* Variable-size objects keep their own copy, freed with the builder. */
+static int copy_payload(acpi_object_description*object){
+	size_t size;
+	const void**payload=payload_of(object,&size);
+	if(!payload)return 0;
+	void*copy=memdup(*payload,size);
+	if(!copy)return ENOMEM;
+	*payload=copy;
+	return 0;
+}
+
 void acpi_description_destroy(acpi_description_builder*builder){
 	if(!builder)return;
-	for(unsigned i=0;i<builder->count;i++)free(builder->entries[i]);
+	for(unsigned i=0;i<builder->count;i++){
+		free_payload(builder->entries[i]);
+		free(builder->entries[i]);
+	}
 	free(builder->entries);
 	free(builder);
 }
@@ -40,6 +68,10 @@ static int append_locked(acpi_description_builder*builder,const acpi_object_desc
 	if(!entry)return ENOMEM;
 	if(object){
 		entry->object=*object;
+		if((error=copy_payload(&entry->object))){
+			free(entry);
+			return error;
+		}
 		entry->assigned=true;
 	}
 	builder->entries[builder->count++]=entry;
@@ -70,8 +102,11 @@ int acpi_description_put(acpi_description_builder*builder,acpi_object_token toke
 	mutex_lock_uninterruptible(&builder->lock);
 	int error=token>builder->count?ENOENT:builder->sealed?EBUSY:0;
 	if(!error)error=acpi_description_check_object(builder,token,object);
+	acpi_object_description copy=*object;
+	if(!error)error=copy_payload(&copy);
 	if(!error){
-		builder->entries[token-1]->object=*object;
+		free_payload(builder->entries[token-1]);
+		builder->entries[token-1]->object=copy;
 		builder->entries[token-1]->assigned=true;
 	}
 	mutex_unlock(&builder->lock);
