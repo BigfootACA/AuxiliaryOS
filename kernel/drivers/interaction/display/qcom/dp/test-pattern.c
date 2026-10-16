@@ -4,7 +4,15 @@
 #include <kernel/core/cmdline.h>
 #include <platform.h>
 
-static uint32_t requested_width, requested_pattern;
+static uint32_t requested_width, requested_pattern, requested_mst_port;
+
+REGISTER_CMDLINE(qcom_dp_mst_port) {
+	.key = "qcom_dp_mst_port=",
+	.type = cmd_cb_unsigned,
+	.target.uint32 = &requested_mst_port,
+	.val_len = sizeof(requested_mst_port),
+	.max.uint32 = UINT32_MAX,
+};
 
 REGISTER_CMDLINE(qcom_dp_pixels_per_clock) {
 	.key = "qcom_dp_pixels_per_clock=",
@@ -43,12 +51,21 @@ int qcom_dp_diagnostic_configure(qcom_dp *dp, unsigned int width, unsigned int p
 
 int qcom_dp_diagnostic_probe(qcom_dp *dp)
 {
-	int r = qcom_dp_diagnostic_configure(dp, requested_width, requested_pattern);
+	int r;
 
-	if (!r && (requested_width || requested_pattern))
+	if (!dp || requested_mst_port > 15 || (requested_mst_port && !dp->mst_only))
+		return EINVAL;
+	r = qcom_dp_diagnostic_configure(dp, requested_width, requested_pattern);
+	if (r)
+		return r;
+	dp->mst_preferred_port = requested_mst_port;
+	if (requested_mst_port)
+		dev_info(dp->dev, "MST terminal port requested: %u", requested_mst_port);
+
+	if (requested_width || requested_pattern)
 		dev_info(dp->dev, "DP diagnostic: %u pixel/clock, checker %s",
 			 dp->pixels_per_clock, dp->test_pattern ? "enabled" : "disabled");
-	return r;
+	return 0;
 }
 
 static const unsigned int tpg_registers[] = {

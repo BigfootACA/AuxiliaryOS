@@ -32,6 +32,12 @@ struct mst_fixture {
 	bool reject_allocation;
 	bool corrupt_reply;
 	bool invalid;
+	bool valid_edid;
+	bool unplug_first;
+	uint8_t edid_port;
+	uint8_t powered_port;
+	unsigned int power_ups;
+	unsigned int power_downs;
 };
 
 static unsigned int passed, failed;
@@ -92,7 +98,7 @@ static int fixture_reply(struct mst_fixture *fixture)
 			uint8_t *port = reply + 20 + 20 * i;
 
 			port[0] = 0x40 | (i + 1);
-			port[1] = 0x60;
+			port[1] = fixture->unplug_first && !i ? 0 : 0x60;
 			port[2] = 0x12;
 			port[19] = 0x11;
 		}
@@ -110,19 +116,37 @@ static int fixture_reply(struct mst_fixture *fixture)
 	case DISPLAY_DP_MST_POWER_UP_PHY + 1:
 		if (length != 2)
 			return EPROTO;
+		if (request[0] == DISPLAY_DP_MST_POWER_UP_PHY) {
+			fixture->powered_port = request[1] >> 4;
+			fixture->power_ups++;
+		} else {
+			fixture->power_downs++;
+		}
 		reply[1] = request[1];
 		fixture->response_size = 2;
 		break;
 	case DISPLAY_DP_MST_REMOTE_I2C_READ:
-		if (length != 8 || request[1] != 0x11 ||
+		if (length != 8 || (request[1] != 0x11 && request[1] != 0x21) ||
 		    request[2] != 0x50 || request[3] != 1 ||
 		    request[4] || request[5] != 0x10 ||
 		    request[6] != 0x50 || request[7] != 128)
 			return EPROTO;
-		reply[1] = 1;
+		fixture->edid_port = request[1] >> 4;
+		reply[1] = fixture->edid_port;
 		reply[2] = 128;
 		for (i = 0; i < 128; i++)
 			reply[3 + i] = i ^ 0x5a;
+		if (fixture->valid_edid) {
+			unsigned int sum = 0;
+
+			memzero(reply + 3, 128);
+			memset(reply + 4, 0xff, 6);
+			reply[3 + 18] = 1;
+			reply[3 + 19] = 4;
+			for (i = 0; i < 127; i++)
+				sum += reply[3 + i];
+			reply[3 + 127] = -sum;
+		}
 		fixture->reads++;
 		fixture->response_size = 131;
 		break;
@@ -911,3 +935,92 @@ out:
 
 REGISTER_DRIVER_SELFTEST(dp_mst, "dp-mst", "DisplayPort MST sideband and payloads",
 			 mst_selftest, SELFTEST_DEFAULT);
+
+static int mst_port_selftest(void)
+{
+	static const qcom_dp_variant variant = { .mst = true };
+	static const struct {
+		uint8_t requested, selected;
+		bool unplugged, valid_edid;
+	} cases[] = {
+		{ .selected = 1, .valid_edid = true },
+		{ .requested = 2, .selected = 2, .valid_edid = true },
+		{ .requested = 3, .valid_edid = true },
+		{ .requested = 1, .unplugged = true, .valid_edid = true },
+		{ .requested = 2 },
+	};
+	struct mst_fixture *fixture = zalloc(sizeof(*fixture));
+	qcom_dp *dp = zalloc(sizeof(*dp));
+	int error = 0;
+
+	passed = failed = 0;
+	if (!fixture || !dp) {
+		error = ENOMEM;
+		goto out;
+	}
+	for (unsigned int i = 0; i < ARRAY_SIZE(cases); i++) {
+		bool read_edid = cases[i].selected || !cases[i].valid_edid;
+		unsigned int expected_port = 0;
+		bool selected;
+
+		if (read_edid)
+			expected_port = cases[i].requested ?: cases[i].selected;
+
+		memzero(fixture, sizeof(*fixture));
+		memzero(dp, sizeof(*dp));
+		fixture->valid_edid = cases[i].valid_edid;
+		fixture->unplug_first = cases[i].unplugged;
+		fixture->aux = (display_dp_aux) {
+			.dev = &fixture->dev, .name = "mst-port-fixture",
+			.ops = &fixture_ops, .private = fixture,
+		};
+		error = display_dp_aux_register(&fixture->aux);
+		check(!error, "register terminal selection AUX transport");
+		if (error)
+			goto out;
+		dp->variant = &variant;
+		dp->dev = &fixture->dev;
+		dp->mst_only = dp->aux_registered = true;
+		dp->mst_preferred_port = cases[i].requested;
+		dp->link_regs.length = REG_DP_MST_ACT + sizeof(uint32_t);
+		display_dp_mst_init(&dp->mst, &fixture->aux);
+		error = qcom_dp_mst_probe(dp);
+		selected = error == ENODEV && !dp->mst_port_powered;
+		if (cases[i].selected)
+			selected = !error && dp->mst_port == cases[i].selected;
+		check(selected,
+		      "probe the requested terminal without selecting another port");
+		check(fixture->reads == read_edid && fixture->edid_port == expected_port,
+		      "read EDID only from the admitted terminal");
+		check(fixture->power_ups == read_edid &&
+		      fixture->powered_port == expected_port &&
+		      fixture->power_downs == (read_edid && !cases[i].selected),
+		      "retain selected PHY power or roll back invalid EDID");
+		error = qcom_dp_mst_shutdown(dp);
+		check(!error && !dp->mst_port_powered && !fixture->enabled &&
+		      fixture->power_downs == fixture->power_ups,
+		      "shutdown releases all terminal PHY power and branch state");
+		if (error)
+			goto out;
+		error = display_dp_aux_unregister(&fixture->aux);
+		check(!error && !fixture->invalid, "retire a valid terminal selection exchange");
+		if (error)
+			goto out;
+		dp->aux_registered = false;
+	}
+	dp->mst_preferred_port = 16;
+	fixture->reads = fixture->power_ups = 0;
+	check(qcom_dp_mst_probe(dp) == EINVAL, "reject ports outside the sideband nibble");
+	check(!fixture->reads && !fixture->power_ups,
+	      "reject invalid terminal selection before touching AUX");
+out:
+	log_info("DP MST terminal self test: %u passed, %u failed", passed, failed);
+	if (dp && dp->aux_registered)
+		return error ?: EIO;
+	free(dp);
+	free(fixture);
+	return error ?: (failed ? EIO : 0);
+}
+
+REGISTER_DRIVER_SELFTEST(dp_mst_port, "dp-mst-port", "DisplayPort MST terminal selection",
+			 mst_port_selftest, SELFTEST_DEFAULT);

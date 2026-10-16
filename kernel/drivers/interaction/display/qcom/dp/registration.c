@@ -94,13 +94,13 @@ static int qcom_dp_probe(device*dev){
 	dp=dev->data;
 	dp->variant=dev->of.match->data;
 	dp->dev = dev;
+	dp->mst_only = fdt_getprop(of_node_get_fdt(&dev->of), dev->of.node,
+				  "qcom,mst-only", NULL) != NULL;
 	r = qcom_dp_diagnostic_probe(dp);
 	if (r) {
 		dev_error(dev, "DP diagnostic configuration failed: %s", strerror(r));
 		return r;
 	}
-	dp->mst_only = fdt_getprop(of_node_get_fdt(&dev->of), dev->of.node,
-				  "qcom,mst-only", NULL) != NULL;
 	dp->mdss=qcom_mdss_from_child(dev);
 	if(!dp->mdss)return EPROBE_DEFER;
 	dp->dpu=qcom_dpu_from_mdss(dp->mdss);

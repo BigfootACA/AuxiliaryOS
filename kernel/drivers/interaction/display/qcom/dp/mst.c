@@ -24,6 +24,8 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 
 	if (!dp->mst_only)
 		return 0;
+	if (dp->mst_preferred_port > 15)
+		return EINVAL;
 	if (!dp->variant->mst)
 		return ENOTSUP;
 	if (dp->link_regs.length < REG_DP_MST_ACT + sizeof(uint32_t))
@@ -36,12 +38,23 @@ int qcom_dp_mst_probe(qcom_dp *dp)
 	error = display_dp_mst_discover(&dp->mst);
 	if (error)
 		return error;
+	if (dp->mst_preferred_port)
+		for (i = 0; i < dp->mst.root.port_count; i++) {
+			const struct display_dp_mst_port *port = &dp->mst.root.ports[i];
+
+			dev_info(dp->dev, "MST port %u: input %u peer %u plugged %u/%u PBN %u/%u",
+				 port->number, port->input, port->peer_type,
+				 port->plugged, port->legacy_plugged,
+				 port->available_pbn, port->full_pbn);
+		}
 	for (i = 0; i < dp->mst.root.port_count; i++) {
 		const struct display_dp_mst_port *port = &dp->mst.root.ports[i];
 
 		/* This source currently drives one terminal port of the primary branch. */
 		if (port->input || (port->peer_type != 3 && port->peer_type != 4) ||
 		    (!port->plugged && !port->legacy_plugged))
+			continue;
+		if (dp->mst_preferred_port && port->number != dp->mst_preferred_port)
 			continue;
 		dp->mst_port = port->number;
 		dp->mst_port_powered = true;

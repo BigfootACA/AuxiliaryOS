@@ -310,6 +310,7 @@ typedef struct qcom_dp{
 	uint32_t mst_fifo_previous;
 	uint32_t mst_timing_previous;
 	uint8_t mst_port;
+	uint8_t mst_preferred_port;
 	display_dp_event_subscription *events;
 	display_dp_event_snapshot event_state;
 	spinlock event_lock;
