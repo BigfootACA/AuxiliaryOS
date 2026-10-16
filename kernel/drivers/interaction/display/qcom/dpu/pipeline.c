@@ -244,6 +244,9 @@ static void dpu_program_tile(
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_FORMAT,mdp_fmt.src_format);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_UNPACK_PATTERN,mdp_fmt.unpack);
 	dpu_block_write(dpu,v->sspp[index],SSPP_SRC_OP_MODE,SSPP_OP_PE_OVERRIDE);
+	if (v->cdp_sspp_mask & BIT(v->sspp_id[index]))
+		dpu_block_write(dpu, v->sspp[index], SSPP_CDP_CNTL,
+				SSPP_CDP_ENABLE | SSPP_CDP_PRELOAD_AHEAD_64);
 	dev_debug(
 		dpu->dev,
 		"DPU pipe %u tile sspp %#x lm %#x dma %#x size %#x stride %#x source %#x output %#x",

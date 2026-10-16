@@ -55,6 +55,9 @@ static void poison_source_regions(struct scanout_fixture *fixture)
 				dpu_block_write(dpu, sspp, 0x100 + component * 0x10 + offset,
 						UINT32_C(0x5a5aa5a5));
 		dpu_block_write(dpu, sspp, 0x170, 7);
+		dpu_block_write(dpu, sspp, 0x130, UINT32_C(0x5a5aa5a5));
+		dpu_block_write(dpu, sspp, 0x134, 0xf);
+		dpu_block_write(dpu, sspp, 0x138, UINT32_C(0x5a5aa5a5));
 	}
 }
 
@@ -84,6 +87,15 @@ static bool solo_mode_matches(qcom_dpu *dpu, unsigned int index)
 		if (dpu_read(dpu, sspp + 0x10c + component * 0x10) != UINT32_C(0x5a5aa5a5))
 			return false;
 	return true;
+}
+
+static bool cdp_matches(qcom_dpu *dpu, unsigned int index, uint32_t expected)
+{
+	uint32_t sspp = dpu->variant->sspp[index];
+
+	return dpu_read(dpu, sspp + 0x134) == expected &&
+		dpu_read(dpu, sspp + 0x130) == UINT32_C(0x5a5aa5a5) &&
+		dpu_read(dpu, sspp + 0x138) == UINT32_C(0x5a5aa5a5);
 }
 
 static void clear_flush(struct scanout_fixture *fixture)
@@ -196,6 +208,33 @@ static int stage_pattern(struct scanout_fixture *fixture, uint8_t pattern, color
 	return r;
 }
 
+static int cdp_capability_tests(struct scanout_fixture *fixture)
+{
+	qcom_dpu *dpu = &fixture->dpu;
+	const qcom_dpu_variant *catalog = dpu->variant;
+	qcom_dpu_variant variant = *catalog;
+	int r;
+
+	variant.cdp_sspp_mask = 0;
+	dpu->variant = &variant;
+	poison_source_regions(fixture);
+	r = stage_pattern(fixture, 0x11, FORMAT_BGRA8888, 24);
+	check(!r && cdp_matches(dpu, 0, 0xf) && cdp_matches(dpu, 1, 0xf),
+	      "a catalog without CDP capability leaves the existing fetch-control registers untouched");
+	if (r)
+		goto out;
+	variant = *catalog;
+	variant.sspp[0] = catalog->sspp[4];
+	variant.sspp_id[0] = DPU_SSPP_VIG0;
+	poison_source_regions(fixture);
+	r = stage_pattern(fixture, 0x11, FORMAT_BGRA8888, 24);
+	check(!r && cdp_matches(dpu, 0, 0xf) && cdp_matches(dpu, 1, 9),
+	      "DMA-only CDP match data excludes VIG while configuring the supported DMA peer");
+out:
+	dpu->variant = catalog;
+	return r;
+}
+
 static int video_test(struct scanout_fixture *fixture)
 {
 	qcom_dpu *dpu = &fixture->dpu;
@@ -218,6 +257,9 @@ static int video_test(struct scanout_fixture *fixture)
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
 	if (r)
 		return r;
+	r = cdp_capability_tests(fixture);
+	if (r)
+		return r;
 	poison_source_regions(fixture);
 	r = stage_pattern(fixture, 0x11, FORMAT_BGRA8888, 24);
 	first = pipe->scanout[0].cpu;
@@ -237,6 +279,8 @@ static int video_test(struct scanout_fixture *fixture)
 	      "override each RGB component with its clipped tile ROI and zero edge extension");
 	check(!r && solo_mode_matches(dpu, 0) && solo_mode_matches(dpu, 1),
 	      "clear stale multirect before enabling pixel override and preserve register gaps");
+	check(!r && cdp_matches(dpu, 0, 9) && cdp_matches(dpu, 1, 9),
+	      "linear RGB enables supported DMA prefetch and clears stale metadata and tile modes");
 	inject_irq(fixture, false);
 	r = dpu_crtc_ops.atomic_flush(&pipe->crtc);
 	clear_flush(fixture);
@@ -279,6 +323,8 @@ static int video_test(struct scanout_fixture *fixture)
 	      "a later packed format commit refreshes all component regions after stale state");
 	check(!r && solo_mode_matches(dpu, 0) && solo_mode_matches(dpu, 1),
 	      "every new single-rectangle commit disables stale multirect mode");
+	check(!r && cdp_matches(dpu, 0, 9) && cdp_matches(dpu, 1, 9),
+	      "each packed RGB commit restores linear prefetch without changing neighboring controls");
 	fixture->alias_size = pipe->scanout[0].size;
 	fixture->alias = dma_map_single(&fixture->dev, first, fixture->alias_size, DMA_TO_DEVICE);
 	if (fixture->alias == UINT64_MAX)

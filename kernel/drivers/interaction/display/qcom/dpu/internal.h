@@ -54,8 +54,11 @@
 #define SSPP_SW_PIX_EXT_C0_LR        0x100U
 #define SSPP_SW_PIX_EXT_C1C2_LR      0x110U
 #define SSPP_SW_PIX_EXT_C3_LR        0x120U
+#define SSPP_CDP_CNTL               0x134U
 #define SSPP_MULTIRECT_OPMODE        0x170U
 #define SSPP_OP_PE_OVERRIDE         BIT(31)
+#define SSPP_CDP_ENABLE             BIT(0)
+#define SSPP_CDP_PRELOAD_AHEAD_64    BIT(3)
 
 #define LM_OP_MODE                  0x000U
 #define LM_OUT_SIZE                 0x004U
