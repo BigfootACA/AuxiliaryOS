@@ -473,9 +473,9 @@ class PageAllocationObserver(gdb.Breakpoint):
 if os.environ.get('EFI_WINDOWS_CAPTURE_ONLY') == '1':
     capture('native')
 else:
-    preparation = Preparation('*kexec_arm64_enter', internal=True)
-    abort = Abort('*efi_execution_abort', internal=True)
-    panic = Panic(f'*{address("panic"):#x}', internal=True)
+    preparation = Preparation('*kexec_arm64_enter', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+    abort = Abort('*efi_execution_abort', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
+    panic = Panic(f'*{address("panic"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     if os.environ.get('EFI_WINDOWS_STACK_FUNCTION'):
         function_marker = FunctionMarker(f'*{address("efi_el1_run"):#x}', type=gdb.BP_HARDWARE_BREAKPOINT, internal=True)
     if os.environ.get('EFI_WINDOWS_MAP_OBSERVE') == '1':
