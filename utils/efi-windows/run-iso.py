@@ -59,6 +59,7 @@ def run():
     children = []
     streams = []
     guest = console = debugger = commands = prompt = None
+    handoff_verified = False
 
     def start(arguments, filename, **options):
         stream = (directory / filename).open('xb')
@@ -111,6 +112,7 @@ def run():
                 handoff = json.loads((directory / 'handoff.json').read_text())
                 if debugger.returncode or handoff['level'] != args.target_level:
                     raise RuntimeError('the physical EBS level was not verified')
+                handoff_verified = True
                 break
             if guest.poll() is not None or debugger.poll() is not None or console.poll() is not None:
                 raise RuntimeError('Windows EFI boot ended before verified physical EBS; see captured diagnostics')
@@ -138,6 +140,21 @@ def run():
         capture_native()
         native_smp(directory)
         print(f'PASS: Windows {args.version}, actual {args.execution}->EL{args.target_level}, four native CPUs, USB and original ISO', flush=True)
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        stop(commands)
+        if handoff_verified and guest is not None and guest.poll() is None:
+            storage = None
+            try:
+                storage = start(
+                    [sys.executable, str(source / 'native-storage.py'), str(directory)],
+                    'native-storage.log', env=dict(environment, OMP_THREAD_LIMIT='1'),
+                )
+                storage.wait(timeout=90)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+                print('Storage diagnostic: ' + str(error), file=sys.stderr, flush=True)
+            finally:
+                stop(storage)
+        raise
     finally:
         stop(commands)
         stop(prompt)

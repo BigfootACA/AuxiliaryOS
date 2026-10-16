@@ -25,9 +25,11 @@ class PhaseDeadlineTest(unittest.TestCase):
         self.directory = Path(temporary.name)
         self.now = 0.0
         self.children = []
+        self.started = []
         self.native_checks = []
         self.command_duration = 7
         self.command_budget = 10
+        self.cancel_native = False
 
     def sleep(self, duration):
         self.now += duration
@@ -35,6 +37,7 @@ class PhaseDeadlineTest(unittest.TestCase):
     def start(self, _arguments, **options):
         owner = self
         name = Path(options['stdout'].name).name
+        self.started.append(name)
         if name == 'handoff-gdb.log':
             # Verified EBS arrives with only one second of its budget left.
             self.now = 4
@@ -44,10 +47,13 @@ class PhaseDeadlineTest(unittest.TestCase):
 
         class Child:
             def __init__(self):
-                self.returncode = 0 if name in ('handoff-gdb.log', 'native-gdb.log') else None
+                self.returncode = 0 if name in ('handoff-gdb.log', 'native-gdb.log', 'native-storage.log') else None
                 self.started = owner.now
 
             def poll(self):
+                if name == 'native-commands.log' and owner.cancel_native:
+                    owner.cancel_native = False
+                    raise SystemExit('cancelled')
                 if name == 'native-commands.log' and owner.now - self.started >= owner.command_duration:
                     self.returncode = 0
                 return self.returncode
@@ -84,6 +90,7 @@ class PhaseDeadlineTest(unittest.TestCase):
     def test_late_ebs_does_not_consume_the_native_command_budget(self):
         self.invoke()
         self.assertGreaterEqual(self.native_checks[0], 11)
+        self.assertNotIn('native-storage.log', self.started)
         self.assertTrue(all(child.poll() is not None for child in self.children))
 
     def test_native_phase_still_has_a_bound_and_reaps_every_child(self):
@@ -92,6 +99,14 @@ class PhaseDeadlineTest(unittest.TestCase):
             self.invoke()
         self.assertFalse(self.native_checks)
         self.assertLess(self.now, 8)
+        self.assertEqual(self.started.count('native-storage.log'), 1)
+        self.assertTrue(all(child.poll() is not None for child in self.children))
+
+    def test_cancellation_reaps_children_without_sending_more_diagnostic_input(self):
+        self.cancel_native = True
+        with self.assertRaisesRegex(SystemExit, 'cancelled'):
+            self.invoke()
+        self.assertNotIn('native-storage.log', self.started)
         self.assertTrue(all(child.poll() is not None for child in self.children))
 
 
