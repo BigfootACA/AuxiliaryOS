@@ -6,6 +6,7 @@
 #include<kernel/tests/selftest.h>
 #include<errno.h>
 #include<string.h>
+#include<reference/esr.h>
 
 static unsigned passed,failed;
 
@@ -193,10 +194,69 @@ static void el2_state_tests(void){
 	);
 }
 
+static void exception_origin_tests(void){
+	arm64_emulated_cpu cpu;
+	(void)arm64_emulated_cpu_init_level(&cpu,ARM64_EMULATED_LEVEL_EL2);
+	cpu_context_aarch64 frame={.sp=0x90000,.elr=0x10000};
+	cpu.registers[ARM64_EMULATED_VBAR]=0x40000;
+	cpu.el2_registers[ARM64_EMULATED_VBAR]=0x20000;
+	cpu.el2_registers[ARM64_EMULATED_SPSR]=ARM64_EMULATED_EL1H;
+	cpu.el2_registers[ARM64_EMULATED_ELR]=frame.elr;
+	cpu.sp_el1=0x80000;
+	const uint64_t hvc=((uint64_t)ESR_EC_HVC_AARCH64<<26)|(UINT64_C(1)<<25);
+	const uint64_t fault=((uint64_t)ESR_EC_UNKNOWN<<26)|(UINT64_C(1)<<25);
+	check(
+		!arm64_emulated_exception_return(&cpu,&frame)&&arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),
+		"an ordinary lower-level firmware caller has no active fault context"
+	);
+	check(
+		!arm64_emulated_exception_enter(&cpu,&frame,fault,0)&&
+		!arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),
+		"an unresolved ordinary exception is distinct from a firmware hypercall"
+	);
+	check(
+		!arm64_emulated_exception_enter_level(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,hvc,0)&&
+		!arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),
+		"a hypercall nested inside an unresolved fault cannot conceal the outer fault"
+	);
+	check(
+		!arm64_emulated_exception_return(&cpu,&frame)&&!arm64_emulated_exception_return(&cpu,&frame)&&
+		arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),
+		"unwinding both frames restores an ordinary call context"
+	);
+	check(
+		!arm64_emulated_exception_enter_level(&cpu,&frame,ARM64_EMULATED_LEVEL_EL2,hvc,0)&&
+		arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),
+		"a normal lower-to-higher hypercall retains its trusted entry origin"
+	);
+	cpu.el2_registers[ARM64_EMULATED_ESR]=fault;
+	check(arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),"writing ESR does not erase a legitimate hypercall origin");
+	uint64_t saved_pc=cpu.el2_registers[ARM64_EMULATED_ELR],saved_status=cpu.el2_registers[ARM64_EMULATED_SPSR];
+	check(
+		!arm64_emulated_exception_enter(&cpu,&frame,fault,0)&&!arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),
+		"a new fault inside a firmware hypercall temporarily blocks normal-context services"
+	);
+	cpu.el2_registers[ARM64_EMULATED_ESR]=hvc;
+	check(!arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),"a guest-written HVC syndrome cannot forge an exception origin");
+	check(
+		!arm64_emulated_exception_return(&cpu,&frame)&&arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),
+		"returning from a recovered nested fault restores the outer hypercall origin"
+	);
+	cpu.el2_registers[ARM64_EMULATED_ELR]=saved_pc;
+	cpu.el2_registers[ARM64_EMULATED_SPSR]=saved_status;
+	check(!arm64_emulated_exception_return(&cpu,&frame)&&!cpu.exception_depth,"the final hypercall return releases its origin slot");
+	cpu.exception_depth=ARM64_EMULATED_EXCEPTION_LIMIT+1;
+	check(!arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_HYPERCALL),"invalid depths cannot index beyond the bounded origin stack");
+	check(arm64_emulated_exception_return(&cpu,&frame)==EINVAL,"return rejects a corrupt depth before accessing its origin slot");
+	check(!arm64_emulated_exception_only(NULL,ARM64_EMULATED_EXCEPTION_HYPERCALL),"a missing logical CPU has no valid service context");
+	check(!arm64_emulated_exception_only(&cpu,ARM64_EMULATED_EXCEPTION_KIND_COUNT),"an invalid origin selector cannot authorize a context");
+}
+
 static int state_selftest(void){
 	passed=failed=0;
 	state_tests();
 	el2_state_tests();
+	exception_origin_tests();
 	log_info("ARM64 thread CPU self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

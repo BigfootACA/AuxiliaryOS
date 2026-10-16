@@ -2,6 +2,14 @@
 
 #include<arch/arm64/emulated-cpu.h>
 #include<errno.h>
+#include<reference/esr.h>
+
+bool arm64_emulated_exception_only(const arm64_emulated_cpu*cpu,arm64_emulated_exception_kind kind){
+	if(!cpu||!arm64_emulated_cpu_mode(cpu)||(unsigned)kind>=ARM64_EMULATED_EXCEPTION_KIND_COUNT)return false;
+	if(cpu->exception_depth>ARM64_EMULATED_EXCEPTION_LIMIT)return false;
+	for(unsigned index=0;index<cpu->exception_depth;index++)if(cpu->exception_kinds[index]!=kind)return false;
+	return true;
+}
 
 int arm64_emulated_exception_vector(const arm64_emulated_cpu*cpu,uint64_t*vector){
 	if(!cpu)return EINVAL;
@@ -63,13 +71,16 @@ int arm64_emulated_exception_enter_level(
 	registers[ARM64_EMULATED_ESR]=syndrome;
 	registers[ARM64_EMULATED_FAR]=address;
 	cpu->registers[ARM64_EMULATED_DAIF]=ARM64_EMULATED_DAIF_MASK;
-	cpu->exception_depth++;
+	arm64_emulated_exception_kind kind=ARM64_EMULATED_EXCEPTION_FAULT;
+	if(level==ARM64_EMULATED_LEVEL_EL2&&((syndrome>>26)&63U)==ESR_EC_HVC_AARCH64)kind=ARM64_EMULATED_EXCEPTION_HYPERCALL;
+	cpu->exception_kinds[cpu->exception_depth++]=kind;
 	frame->elr=vector;
 	return 0;
 }
 
 int arm64_emulated_exception_return(arm64_emulated_cpu*cpu,cpu_context_aarch64*frame){
 	if(!cpu||!frame)return EINVAL;
+	if(cpu->exception_depth>ARM64_EMULATED_EXCEPTION_LIMIT)return EINVAL;
 	if(!arm64_emulated_cpu_mode(cpu))return EINVAL;
 	const uint64_t*registers=cpu->level==ARM64_EMULATED_LEVEL_EL2?cpu->el2_registers:cpu->registers;
 	uint64_t saved=registers[ARM64_EMULATED_SPSR],address=registers[ARM64_EMULATED_ELR];
@@ -87,6 +98,6 @@ int arm64_emulated_exception_return(arm64_emulated_cpu*cpu,cpu_context_aarch64*f
 	cpu->registers[ARM64_EMULATED_DAIF]=saved&ARM64_EMULATED_DAIF_MASK;
 	frame->spsr=(frame->spsr&~ARM64_EMULATED_NZCV_MASK)|(saved&ARM64_EMULATED_NZCV_MASK);
 	frame->elr=address;
-	if(cpu->exception_depth)cpu->exception_depth--;
+	if(cpu->exception_depth)cpu->exception_kinds[--cpu->exception_depth]=ARM64_EMULATED_EXCEPTION_FAULT;
 	return 0;
 }

@@ -37,6 +37,12 @@ typedef enum arm64_emulated_level{
 	ARM64_EMULATED_LEVEL_EL2=2,
 }arm64_emulated_level;
 
+typedef enum arm64_emulated_exception_kind{
+	ARM64_EMULATED_EXCEPTION_FAULT,
+	ARM64_EMULATED_EXCEPTION_HYPERCALL,
+	ARM64_EMULATED_EXCEPTION_KIND_COUNT,
+}arm64_emulated_exception_kind;
+
 #define ARM64_EMULATED_BANKED_REGISTER_COUNT (ARM64_EMULATED_FAR+1)
 #define ARM64_EMULATED_DAIF_MASK (UINT64_C(15)<<6)
 #define ARM64_EMULATED_IRQ_MASK (UINT64_C(1)<<7)
@@ -62,6 +68,7 @@ typedef struct arm64_emulated_cpu{
 	uint64_t fault_address;
 	uint64_t fault_syndrome;
 	unsigned exception_depth;
+	arm64_emulated_exception_kind exception_kinds[ARM64_EMULATED_EXCEPTION_LIMIT];
 	unsigned repeated_faults;
 	arm64_emulated_level level;
 	arm64_emulated_level highest_level;
@@ -71,6 +78,9 @@ typedef struct arm64_emulated_cpu{
 extern void arm64_emulated_cpu_init(arm64_emulated_cpu*cpu);
 extern int arm64_emulated_cpu_init_level(arm64_emulated_cpu*cpu,arm64_emulated_level level);
 extern arm64_emulated_mode arm64_emulated_cpu_mode(const arm64_emulated_cpu*cpu);
+/* True for an empty stack or a stack containing only the requested origin.
+ * Origins are private entry metadata, independent of guest-writable ESR. */
+extern bool arm64_emulated_exception_only(const arm64_emulated_cpu*cpu,arm64_emulated_exception_kind kind);
 extern int arm64_emulated_hcr_write(arm64_emulated_cpu*cpu,uint64_t value);
 #if defined(HAVE_cpu_context_aarch64)
 /* The caller owns this thread state and validates any changed guest PC/SP or
