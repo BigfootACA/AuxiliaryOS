@@ -78,5 +78,8 @@ extern void efi_service_trace_handoff(
 	efi_status status,int error,uint64_t key
 );
 extern void efi_service_trace_handoff_scheduler(struct efi_execution*image,sched_handoff*handoff,efi_status status,int error,uint64_t key);
+/* Critical checkpoints are retained even when ordinary service tracing is off.
+ * Return a consistent latest completed record without allocating or logging. */
+extern int efi_service_trace_latest_handoff(efi_service_trace_record*record);
 
 #endif

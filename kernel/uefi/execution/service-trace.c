@@ -106,7 +106,7 @@ void efi_service_trace_handoff(
 	efi_status status,int error,uint64_t key
 ){
 #if defined(HAVE_cpu_context_aarch64)
-	if(!trace_enabled||!image)return;
+	if(!image)return;
 	task*owner=task_current();
 	efi_service_trace_record record={
 		.domain=image->domain->id,
@@ -132,7 +132,7 @@ void efi_service_trace_handoff(
 
 void efi_service_trace_handoff_scheduler(efi_execution*image,sched_handoff*handoff,efi_status status,int error,uint64_t key){
 #if defined(HAVE_cpu_context_aarch64)
-	if(!trace_enabled||!image||!handoff)return;
+	if(!image||!handoff)return;
 	sched_handoff_info info={0};
 	if(sched_handoff_query(handoff,&info))return;
 	task*owner=task_current();
@@ -156,5 +156,21 @@ void efi_service_trace_handoff_scheduler(efi_execution*image,sched_handoff*hando
 	(void)status;
 	(void)error;
 	(void)key;
+#endif
+}
+
+int efi_service_trace_latest_handoff(efi_service_trace_record*record){
+	if(!record)return EINVAL;
+#if defined(HAVE_cpu_context_aarch64)
+	uintn_t flags=spinlock_lock_irqsave(&trace_lock);
+	int error=ENOENT;
+	if(handoff_trace_sequence){
+		*record=handoff_trace_records[(handoff_trace_sequence-1)%EFI_HANDOFF_TRACE_CAPACITY];
+		error=0;
+	}
+	spinlock_unlock_irqrestore(&trace_lock,flags);
+	return error;
+#else
+	return ENOTSUP;
 #endif
 }

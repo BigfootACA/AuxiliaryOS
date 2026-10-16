@@ -13,6 +13,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/task/handoff.h>
+#include"../../uefi/execution/service-trace.h"
 
 static unsigned passed,failed;
 
@@ -68,6 +69,15 @@ static int efi_execution_selftest(void){
 	if(!domain)return ENOMEM;
 	execute("/efi/probe.efi",0,EFI_SUCCESS);
 	execute("/efi/boot-exit-probe.efi",0,EFI_SUCCESS);
+#if defined(HAVE_cpu_context_aarch64)
+	efi_service_trace_record last={0};
+	check(
+		!efi_domain_query(domain,&before)&&!efi_service_trace_latest_handoff(&last)&&last.domain==before.id&&
+		last.phase==EFI_SERVICE_TRACE_HANDOFF&&last.handoff_stage==EFI_HANDOFF_TRACE_REQUEST_MAP&&
+		last.handoff_status==EFI_INVALID_PARAMETER&&!last.memory_map_key,
+		"real boot-exit failure survives later EFI service polling without requiring full tracing"
+	);
+#endif
 	execute("/efi/runtime.efi",0,EFI_SUCCESS);
 	execute("/efi/HelloWorld.efi",0,EFI_SUCCESS);
 	execute_from_shell();
