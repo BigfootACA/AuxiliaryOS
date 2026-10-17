@@ -36,11 +36,14 @@ typedef struct aux_efi_domain_info{
 	uint32_t execution;
 }aux_efi_domain_info;
 
+#define AUX_EFI_RESERVE_ALL UINT32_MAX
+
 typedef struct aux_efi_domain_request{
 	uint32_t version;
 	uint32_t execution;
 	uint32_t reserve_order;
-	/* MiB claimed up front; the memory map then offers only that. */
+	/* MiB claimed up front; the memory map then offers only that.
+	 * AUX_EFI_RESERVE_ALL claims all free RAM but a host margin. */
 	uint32_t reserve_mib;
 	uint64_t id;
 	uint64_t generation;

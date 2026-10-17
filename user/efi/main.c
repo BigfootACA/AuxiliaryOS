@@ -14,7 +14,7 @@
 
 static void help(void){
 	puts("Usage: efi list");
-	puts("       efi create [--pages PAGES] [--reserve MIB] [--execution auto|el0|el1]");
+	puts("       efi create [--pages PAGES] [--reserve MIB|all] [--execution auto|el0|el1]");
 	puts("       efi info ID");
 	puts("       efi destroy ID");
 	puts("       efi terminate ID");
@@ -22,6 +22,7 @@ static void help(void){
 	puts("\nManage EFI execution domains and run native EFI applications.");
 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
 	puts("  -m, --reserve MIB      claim MIB of RAM; the memory map offers only that");
+	puts("                         all claims free RAM above 4 GiB but a margin for the host");
 	puts("  -e, --execution LEVEL choose the execution level for a new Runtime");
 	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");
 	puts("  -h, --help             display this help and exit");
@@ -110,7 +111,8 @@ static int create(int fd,int argc,char**argv){
 			while((1ULL<<request.reserve_order)<pages)request.reserve_order++;
 		}else if(option=='m'){
 			uint64_t mib;
-			if(!number(optarg,&mib)||!mib||mib>UINT32_MAX){
+			if(!strcmp(optarg,"all"))mib=AUX_EFI_RESERVE_ALL;
+			else if(!number(optarg,&mib)||!mib||mib>=AUX_EFI_RESERVE_ALL){
 				errno=EINVAL;
 				return -1;
 			}

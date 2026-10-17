@@ -42,6 +42,11 @@ static inline size_t efi_domain_info_used_pages(const efi_domain_info*info){
 }
 
 extern efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level execution);
+/* Claims pages of RAM for the Runtime; EFI_DOMAIN_RESERVE_ALL claims all
+ * free RAM above 4 GiB but EFI_DOMAIN_HOST_MARGIN_PAGES the host keeps
+ * running on. */
+#define EFI_DOMAIN_RESERVE_ALL SIZE_MAX
+#define EFI_DOMAIN_HOST_MARGIN_PAGES (UINT64_C(512)*0x100000/PAGE_SIZE)
 extern int efi_domain_reserve(efi_domain*domain,size_t pages);
 extern efi_domain*efi_domain_default_get(void);
 extern efi_domain*efi_domain_find_get(uint64_t id);

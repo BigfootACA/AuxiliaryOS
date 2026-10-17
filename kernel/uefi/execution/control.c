@@ -76,7 +76,9 @@ static int domain_request(mm_struct*mm,uint64_t command,uintn_t address){
 		if((r=request_execution(request.execution,&execution)))return r;
 		domain=efi_domain_create(request.reserve_order,execution);
 		if(!domain)return errno?:ENOMEM;
-		if(request.reserve_mib&&(r=efi_domain_reserve(domain,(size_t)request.reserve_mib*(0x100000/PAGE_SIZE)))){
+		size_t reserve=request.reserve_mib==AUX_EFI_RESERVE_ALL?
+			EFI_DOMAIN_RESERVE_ALL:(size_t)request.reserve_mib*(0x100000/PAGE_SIZE);
+		if(request.reserve_mib&&(r=efi_domain_reserve(domain,reserve))){
 			(void)efi_domain_destroy(domain);
 			efi_domain_unref(domain);
 			return r;
