@@ -60,6 +60,7 @@ machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off" -a
 dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"
 python3 utils/efi-windows/run-iso.py --case "$case_id" --version "$WINDOWS_VERSION" \
 	--execution "$EFI_EXECUTION" --target-level "$target_level" \
+	--diagnostic-ram 0x40000000:0x100000000 \
 	--timeout "${WINDOWS_TIMEOUT:-7200}" --command-timeout "${WINDOWS_COMMAND_TIMEOUT:-1800}" \
 	--boot-key-delay "${WINDOWS_BOOT_KEY_DELAY:-$default_delay}" "$LOGDIR" -- \
 	"$QEMU" "${machine[@]}" -S -dtb "$LOGDIR/dtb.dtb" -kernel "$LOGDIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \

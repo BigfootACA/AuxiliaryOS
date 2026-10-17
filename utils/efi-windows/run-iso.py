@@ -11,6 +11,16 @@ import sys
 import time
 
 
+def diagnostic_ram(value):
+    try:
+        start, size = (int(part, 0) for part in value.split(':'))
+    except ValueError as error:
+        raise argparse.ArgumentTypeError('expected physical RAM START:SIZE integers') from error
+    if start < 0 or size <= 0 or start + size > 1 << 48 or (start | size) & 4095:
+        raise argparse.ArgumentTypeError('physical RAM must be page aligned and below 48 bits')
+    return start, start + size
+
+
 def stop(child, interrupt=False):
     if child is None or child.poll() is not None:
         return
@@ -46,6 +56,7 @@ def run():
     parser.add_argument('--timeout', type=int, default=7200, help='Maximum seconds before verified physical EBS')
     parser.add_argument('--command-timeout', type=int, default=1800, help='Maximum native command observation seconds after EBS')
     parser.add_argument('--boot-key-delay', type=float, default=5, help='Minimum continuous running seconds before observing the optical prompt')
+    parser.add_argument('--diagnostic-ram', action='append', type=diagnostic_ram, help='Actual physical RAM START:SIZE for read-only native diagnostics')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.timeout <= 0 or args.command_timeout <= 0 or args.boot_key_delay <= 0:
@@ -56,6 +67,10 @@ def run():
     directory = args.directory.resolve()
     source = Path(__file__).resolve().parent
     environment = dict(os.environ, EFI_WINDOWS_DIRECTORY=str(directory), EFI_WINDOWS_LEVEL=str(args.target_level))
+    if args.diagnostic_ram:
+        environment['EFI_WINDOWS_RAM_RANGES'] = json.dumps(args.diagnostic_ram)
+    else:
+        environment.pop('EFI_WINDOWS_RAM_RANGES', None)
     children = []
     streams = []
     guest = console = debugger = commands = prompt = None

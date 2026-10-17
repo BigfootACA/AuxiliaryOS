@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Exercise phase deadlines and child cleanup without starting any processes."""
 import contextlib
+import argparse
 import importlib.util
 import io
 import json
@@ -14,6 +15,16 @@ from unittest.mock import patch
 spec = importlib.util.spec_from_file_location('windows_iso', Path(__file__).with_name('run-iso.py'))
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
+
+
+class DiagnosticRamTest(unittest.TestCase):
+    def test_real_ram_is_parsed_as_an_explicit_half_open_range(self):
+        self.assertEqual(runner.diagnostic_ram('0x40000000:0x100000000'), (0x40000000, 0x140000000))
+
+    def test_invalid_ram_ranges_are_not_forwarded_to_the_observer(self):
+        for value in ('', '1', '1:2:3', 'a:1', '-4096:4096', '0:0', '1:4096', '0x1000000000000:4096'):
+            with self.subTest(value=value), self.assertRaises(argparse.ArgumentTypeError):
+                runner.diagnostic_ram(value)
 
 
 class PhaseDeadlineTest(unittest.TestCase):
