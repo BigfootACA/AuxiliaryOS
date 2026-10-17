@@ -105,6 +105,10 @@ int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t of
 			goto fail;
 		}
 	}while((l=list_next(l)));
+	if(cache_areas_overlap_locked(mm,address,end)){
+		r=EEXIST;
+		goto fail;
+	}
 	if((r=mm_notify_begin_locked(mm,&range,address,end,MM_INVALIDATE_POPULATE)))goto fail;
 	for(mapped=0;mapped<size;mapped+=PAGE_SIZE){
 		r=mmu_map_virt_to_phy(mm->root,address+mapped,physical+mapped,PAGE_SIZE,prot_to_type(prot),prot_to_flags(prot));

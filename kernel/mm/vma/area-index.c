@@ -12,6 +12,9 @@ vm_area*find_area_locked(mm_struct*mm,uintn_t addr){
 		}
 		return area;
 	}
+	/* Translation cache pages live in their own table, outside the index. */
+	vm_area*cached=find_cache_area_locked(mm,addr);
+	if(cached)return cached;
 	for(avl_node*node=mm->area_index.node;node;){
 		vm_area*area=container_of(node,vm_area,index);
 		if(addr<area->start)node=node->left;

@@ -42,6 +42,14 @@ extern memory_map_flags direct_file_map_flags(const vm_area*a,uint32_t prot);
 extern vm_area*find_area_locked(mm_struct*mm,uintn_t addr);
 extern void insert_area_locked(mm_struct*mm,vm_area*n);
 extern void remove_area_locked(mm_struct*mm,vm_area*area);
+/* Translation cache regions are single pages in mm->cache_areas, not in the
+ * sorted list. The caller grows the table first: inserting never allocates. */
+extern vm_area*find_cache_area_locked(mm_struct*mm,uintn_t address);
+extern void insert_cache_area_locked(mm_struct*mm,vm_area*area);
+extern bool cache_areas_need_room(mm_struct*mm);
+/* Swaps in a prepared bucket array of twice the size, returning the old one. */
+extern list**grow_cache_areas_locked(mm_struct*mm,list**fresh);
+extern bool cache_areas_overlap_locked(mm_struct*mm,uintn_t start,uintn_t end);
 extern int populate_shared_file_page_locked(mm_struct*mm,vm_area*a,uintn_t va);
 extern void*user_page_kaddr_locked(mm_struct*mm,vm_area*area,uintn_t address,bool write);
 extern bool mm_object_get(mm_struct*mm);

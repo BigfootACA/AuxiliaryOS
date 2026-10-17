@@ -24,6 +24,7 @@
 #include<sys/types.h>
 #include<list.h>
 #include<avltree.h>
+#include<hashmap.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/pinned.h>
@@ -116,6 +117,9 @@ struct mm_struct{
 	list*areas;
 	/* Ordered lookup and neighbor discovery; protected by lock. */
 	avl_root area_index;
+	/* Single-page translation cache regions, keyed by page and kept out of
+	 * the sorted list and its index: a derived cache may hold many thousands. */
+	hashmap cache_areas;
 	/* Pointer hints only, under lock; bounds/protection remain live. */
 	vm_area*lookup_areas[2];
 	spinlock lock;

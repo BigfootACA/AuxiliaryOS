@@ -140,6 +140,82 @@ static void free_area(mm_struct*mm,vm_area*a){
 	free(a);
 }
 
+#define CACHE_AREAS_INITIAL 64U
+
+static uint64_t cache_hash(uintn_t page){
+	return (uint64_t)(page>>PAGE_SIZE_BITS)*UINT64_C(0x9e3779b97f4a7c15);
+}
+
+vm_area*find_cache_area_locked(mm_struct*mm,uintn_t address){
+	if(!mm->cache_areas.count)return NULL;
+	uintn_t page=round_down(address,PAGE_SIZE);
+	for(list*l=hashmap_bucket(&mm->cache_areas,cache_hash(page));l;l=list_next(l)){
+		container_val(a,l,vm_area,node);
+		if(a->start==page)return a;
+	}
+	return NULL;
+}
+
+bool cache_areas_need_room(mm_struct*mm){
+	return !mm->cache_areas.nbuckets||mm->cache_areas.count>=mm->cache_areas.nbuckets*HASHMAP_LOAD;
+}
+
+list**grow_cache_areas_locked(mm_struct*mm,list**fresh){
+	list**old=mm->cache_areas.buckets;
+	size_t count=mm->cache_areas.nbuckets;
+	mm->cache_areas.buckets=fresh;
+	mm->cache_areas.nbuckets=count?count*2:CACHE_AREAS_INITIAL;
+	mm->cache_areas.count=0;
+	for(size_t i=0;i<count;i++)while(old[i]){
+		container_val(a,old[i],vm_area,node);
+		list_obj_strip(&old[i],&a->node);
+		hashmap_add(&mm->cache_areas,&a->node,cache_hash(a->start));
+	}
+	return old;
+}
+
+void insert_cache_area_locked(mm_struct*mm,vm_area*area){
+	hashmap_add(&mm->cache_areas,&area->node,cache_hash(area->start));
+}
+
+static void remove_cache_area_locked(mm_struct*mm,vm_area*area){
+	hashmap_del(&mm->cache_areas,&area->node,cache_hash(area->start));
+	free_area(mm,area);
+}
+
+bool cache_areas_overlap_locked(mm_struct*mm,uintn_t start,uintn_t end){
+	if(!mm->cache_areas.count)return false;
+	/* Probe the pages of a short range, or scan a smaller cache. */
+	if((end-start)/PAGE_SIZE<=mm->cache_areas.count){
+		for(uintn_t page=start;page<end;page+=PAGE_SIZE)if(find_cache_area_locked(mm,page))return true;
+		return false;
+	}
+	for(size_t i=0;i<mm->cache_areas.nbuckets;i++)for(list*l=mm->cache_areas.buckets[i];l;l=list_next(l)){
+		container_val(a,l,vm_area,node);
+		if(a->start>=start&&a->start<end)return true;
+	}
+	return false;
+}
+
+static void unmap_cache_areas_locked(mm_struct*mm,uintn_t start,uintn_t end){
+	if(!mm->cache_areas.count)return;
+	if((end-start)/PAGE_SIZE<=mm->cache_areas.count){
+		for(uintn_t page=start;page<end;page+=PAGE_SIZE){
+			vm_area*a=find_cache_area_locked(mm,page);
+			if(a)remove_cache_area_locked(mm,a);
+		}
+		return;
+	}
+	for(size_t i=0;i<mm->cache_areas.nbuckets;i++){
+		list*l=mm->cache_areas.buckets[i],*next;
+		for(;l;l=next){
+			next=list_next(l);
+			container_val(a,l,vm_area,node);
+			if(a->start>=start&&a->start<end)remove_cache_area_locked(mm,a);
+		}
+	}
+}
+
 void mm_unref(mm_struct*mm){
 	list*l,*n;
 	if(unlikely(!mm))return;
@@ -167,6 +243,9 @@ void mm_unref(mm_struct*mm){
 		remove_area_locked(mm,a);
 		free_area(mm,a);
 	}while((l=n));
+	unmap_cache_areas_locked(mm,VIRT_USER_START,VIRT_USER_END);
+	list**buckets=mm->cache_areas.buckets;
+	mm->cache_areas=hashmap_initiator;
 	mm_notify_end_locked(&range);
 	mmu_table*root=mm->root;
 	mm->root=NULL;
@@ -176,6 +255,7 @@ void mm_unref(mm_struct*mm){
 	* themselves. The hardware root level is architecture-defined.
 	*/
 	if(root)mmu_free_tbl_rec(root,MMU_ROOT_LEVEL);
+	free(buckets);
 	mm_swap_drop_mm(mm);
 	// a full flush, the address space this ASID described is gone
 	arm_inv_tlb_el1();
@@ -263,6 +343,7 @@ int mm_map_area(
 int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared){
 	list*l,*n;
 	vm_area*tail;
+	unmap_cache_areas_locked(mm,start,end);
 	if((l=list_first(mm->areas)))do{
 		n=list_next(l);
 		container_val(a,l,vm_area,node);
