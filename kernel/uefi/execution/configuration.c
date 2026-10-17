@@ -58,10 +58,20 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 		if(!source)continue;
 		size=firmware_table_size(source);
 		pages[format]=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+		/* The SMBIOS 2.x entry point holds a 32-bit table address. */
+		bool low=format==FIRMWARE_TABLE_SMBIOS2;
+		if(low)copies[format]=UINT32_MAX;
 		efi_status status=efi_allocate_locked(
-			domain,allocate_any_pages,efi_acpi_reclaim_memory,pages[format],
+			domain,low?allocate_max_address:allocate_any_pages,efi_acpi_reclaim_memory,pages[format],
 			EFI_ALLOCATION_OWNED,VM_READ|VM_WRITE,&copies[format]
 		);
+		if(status!=EFI_SUCCESS&&low){
+			/* A Runtime above 4 GiB still has the SMBIOS 3.0 entry point. */
+			copies[format]=0;
+			pages[format]=0;
+			firmware_table_unref(source);
+			continue;
+		}
 		if(status!=EFI_SUCCESS){
 			firmware_table_unref(source);
 			return ENOMEM;
