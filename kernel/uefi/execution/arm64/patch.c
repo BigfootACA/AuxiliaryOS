@@ -250,6 +250,17 @@ bool efi_arm64_patch_write_fault(efi_execution*image,cpu_context*context){
 	bool reverted=false;
 	if(!state||!__atomic_load_n(&state->patch_site_count,__ATOMIC_ACQUIRE))return false;
 	if(cpu->esr_data.EC!=ESR_EC_LOW_EL_DATA_ABRT||!cpu->esr_data.ISS.data_abrt.WnR)return false;
+	/* In the identity view only a read-only single-page region can be a
+	 * shadow: leave every other store to its own handler without taking
+	 * the CPU state locks another thread may hold while it waits for us. */
+	if(!__atomic_load_n(&state->native_active,__ATOMIC_ACQUIRE)){
+		mm_struct*mm=image->domain->mm;
+		spinlock_lock(&mm->lock);
+		vm_area*area=mm_find_area_locked(mm,cpu->far);
+		bool candidate=area&&!(area->prot&VM_WRITE)&&area->end-area->start==PAGE_SIZE;
+		spinlock_unlock(&mm->lock);
+		if(!candidate)return false;
+	}
 	if(efi_arm64_cpu_begin(image->domain,&state))return false;
 	uint64_t physical=cpu->far;
 	if(state->native_active){
