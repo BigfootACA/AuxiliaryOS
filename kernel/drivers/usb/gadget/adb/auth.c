@@ -11,9 +11,14 @@ int adb_auth_challenge(adb_state *state)
 	int r;
 
 	state->challenge_pending = false;
-	r = hwrng_read_random(state->token, sizeof(state->token), true);
-	if (r)
-		return r;
+	/* A reconnecting host may still sign the challenge the previous
+	 * connection left queued; keep it valid until a signature matches. */
+	if (!state->token_valid) {
+		r = hwrng_read_random(state->token, sizeof(state->token), true);
+		if (r)
+			return r;
+		state->token_valid = true;
+	}
 	r = adb_queue_message(state, ADB_COMMAND_AUTH, 1, 0, state->token,
 			      sizeof(state->token));
 	if (!r)

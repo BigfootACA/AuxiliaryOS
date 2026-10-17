@@ -92,9 +92,18 @@ struct adb_state {
 	bool configured;
 	bool connected;
 	bool challenge_pending;
+	bool token_valid;
 	bool transport_error;
 	bool no_auth;
+	/* After a protocol error only a CNXN header is accepted. */
+	bool resync;
+	/* The OUT request is owned by the controller until it completes. */
+	bool out_pending;
+	uint64_t out_completed_ms;
 };
+
+/* Receive-path stalls longer than this are logged with their cause. */
+#define ADB_STALL_MS 1000U
 typedef struct adb_state adb_state;
 
 static_assert(sizeof(adb_message) == 24, "ADB message size mismatch");

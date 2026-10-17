@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
+#define TAG "usb-adb"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <kernel/core/log.h>
+#include <kernel/time/timer.h>
 #include "adb.h"
 
 static adb_session *adb_find_session(adb_state *state, uint32_t local,
@@ -10,7 +13,8 @@ static adb_session *adb_find_session(adb_state *state, uint32_t local,
 	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++) {
 		adb_session *s = &state->sessions[i];
 
-		if (s->active && s->local_id == local && s->remote_id == remote)
+		if (s->active && !s->stopped && s->local_id == local &&
+		    s->remote_id == remote)
 			return s;
 	}
 	return NULL;
@@ -138,8 +142,15 @@ static void adb_session_stop(adb_session *s)
 	spinlock_unlock_irqrestore(&state->tx_lock, flags);
 	wait_queue_wake_all(&state->changed);
 	if (s->worker) {
+		uint64_t start = timer_read_milliseconds();
+
 		(void)task_join(s->worker, NULL);
 		s->worker = NULL;
+		if (timer_read_milliseconds() - start >= ADB_STALL_MS)
+			log_warn("ADB session %s waited %llu ms for its worker",
+				 s->destination,
+				 (unsigned long long)(timer_read_milliseconds() -
+						      start));
 	}
 	flags = spinlock_lock_irqsave(&state->tx_lock);
 	s->active = false;
@@ -152,11 +163,22 @@ void adb_sessions_stop(adb_state *state)
 		adb_session_stop(&state->sessions[i]);
 }
 
+/*
+ * Ends the host connection without waiting for session workers: a worker can
+ * outlive it, for example while its program ignores SIGKILL. Its slot is
+ * reused once it has finished.
+ */
 void adb_protocol_reset(adb_state *state)
 {
+	uintn_t flags;
+
 	state->connected = false;
 	state->challenge_pending = false;
-	adb_sessions_stop(state);
+	flags = spinlock_lock_irqsave(&state->tx_lock);
+	for (unsigned int i = 0; i < ADB_MAX_SESSIONS; i++)
+		state->sessions[i].stopped = true;
+	spinlock_unlock_irqrestore(&state->tx_lock, flags);
+	wait_queue_wake_all(&state->changed);
 	if (!state->next_local_id)
 		state->next_local_id = 1;
 }
@@ -236,6 +258,7 @@ int adb_protocol_receive(adb_state *state, const adb_message *message,
 		if (remote == 2 && state->challenge_pending &&
 		    adb_auth_verify(state->token, payload, length)) {
 			state->challenge_pending = false;
+			state->token_valid = false;
 			return adb_send_connection(state);
 		}
 		/* Public-key offers require authorization outside the USB transport. */
