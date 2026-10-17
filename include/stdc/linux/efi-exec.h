@@ -40,7 +40,8 @@ typedef struct aux_efi_domain_request{
 	uint32_t version;
 	uint32_t execution;
 	uint32_t reserve_order;
-	uint32_t reserved;
+	/* MiB claimed up front; the memory map then offers only that. */
+	uint32_t reserve_mib;
 	uint64_t id;
 	uint64_t generation;
 	aux_efi_domain_info info;

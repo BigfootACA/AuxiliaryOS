@@ -170,6 +170,8 @@ struct efi_domain{
 	size_t active;
 	bool registered;
 	bool inventoried;
+	/* Host free RAM is not offered: it can vanish before AllocateAddress. */
+	bool reserved_map;
 	uintn_t tables;
 	uintn_t stubs;
 	size_t configuration_count;

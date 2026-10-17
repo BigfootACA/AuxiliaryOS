@@ -69,12 +69,18 @@ static int domain_request(mm_struct*mm,uint64_t command,uintn_t address){
 	efi_domain*domain;
 	int r=0;
 	if(mm_copy_from_user(mm,&request,address,sizeof(request)))return EFAULT;
-	if(request.version!=AUX_EFI_CONTROL_VERSION||request.reserved)return EINVAL;
+	if(request.version!=AUX_EFI_CONTROL_VERSION)return EINVAL;
+	if(command!=AUX_EFI_CREATE&&request.reserve_mib)return EINVAL;
 	if(command==AUX_EFI_CREATE){
 		efi_execution_level execution;
 		if((r=request_execution(request.execution,&execution)))return r;
 		domain=efi_domain_create(request.reserve_order,execution);
 		if(!domain)return errno?:ENOMEM;
+		if(request.reserve_mib&&(r=efi_domain_reserve(domain,(size_t)request.reserve_mib*(0x100000/PAGE_SIZE)))){
+			(void)efi_domain_destroy(domain);
+			efi_domain_unref(domain);
+			return r;
+		}
 	}else{
 		domain=request_domain(request.id,request.generation);
 		if(!domain)return errno?:ENOENT;

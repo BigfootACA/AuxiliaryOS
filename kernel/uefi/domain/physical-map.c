@@ -14,6 +14,7 @@ typedef struct map_builder{
 	efi_memory_descriptor pending;
 	size_t count;
 	int error;
+	bool reserved;
 }map_builder;
 
 static void append(map_builder*builder,const efi_memory_descriptor*descriptor){
@@ -95,7 +96,7 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 				while(i+run<count&&pages[i+run].use==MM_PHYSICAL_FREE&&!pages[i+run].overlaid)run++;
 				descriptor.physical_start.uintn=physical;
 				descriptor.pages=run;
-				descriptor.type=efi_conventional_memory;
+				descriptor.type=builder->reserved?efi_bs_data:efi_conventional_memory;
 				descriptor.attribute=EFI_MEMORY_WB;
 				append(builder,&descriptor);
 				if(builder->error)return;
@@ -118,18 +119,14 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 				descriptor.type=efi_reserved_memory_type;
 			}else{
 				if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_FREE){
-					descriptor.type=efi_conventional_memory;
+					descriptor.type=builder->reserved?efi_bs_data:efi_conventional_memory;
 				}else if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_UNMANAGED){
 					descriptor.type=efi_reserved_memory_type;
-				}else if(range->type==MEM_HEAP&&page->use==MM_PHYSICAL_USER_CODE){
-					descriptor.type=efi_loader_code;
-				}else if(range->type==MEM_HEAP&&(page->use==MM_PHYSICAL_USER_DATA||page->use==MM_PHYSICAL_USER_DATA_KERNEL_CODE)){
-					descriptor.type=efi_loader_data;
-					if(page->use==MM_PHYSICAL_USER_DATA)descriptor.attribute|=EFI_MEMORY_XP;
 				}else{
-					bool executable=page->use==MM_PHYSICAL_KERNEL_CODE||page->kernel_executable;
-					descriptor.type=executable?efi_bs_code:efi_bs_data;
-					if(!executable)descriptor.attribute|=EFI_MEMORY_XP;
+					/* Host pages are all reclaimed at ExitBootServices. One
+					 * type keeps the map short: a boot library may hold only
+					 * a few hundred descriptors. */
+					descriptor.type=efi_bs_data;
 				}
 			}
 			append(builder,&descriptor);
@@ -165,7 +162,7 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			break;
 		}
 		/* Formatting and output may change memory. This map and key describe the locked capture. */
-		map_builder builder={.emit=emit,.data=data};
+		map_builder builder={.emit=emit,.data=data,.reserved=domain->reserved_map};
 		efi_map_capture_cursor cursor={.chunk=efi_map_snapshot_chunks};
 		for(size_t i=0;i<ranges&&!builder.error;i++)scan_range(&builder,&efi_map_snapshot_ranges[i],&cursor);
 		if(!builder.error&&builder.pending.pages){

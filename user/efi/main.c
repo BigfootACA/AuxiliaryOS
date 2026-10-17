@@ -14,13 +14,14 @@
 
 static void help(void){
 	puts("Usage: efi list");
-	puts("       efi create [--pages PAGES] [--execution auto|el0|el1]");
+	puts("       efi create [--pages PAGES] [--reserve MIB] [--execution auto|el0|el1]");
 	puts("       efi info ID");
 	puts("       efi destroy ID");
 	puts("       efi terminate ID");
 	puts("       efi run [--runtime ID] FILE [ARG...]");
 	puts("\nManage EFI execution domains and run native EFI applications.");
 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
+	puts("  -m, --reserve MIB      claim MIB of RAM; the memory map offers only that");
 	puts("  -e, --execution LEVEL choose the execution level for a new Runtime");
 	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");
 	puts("  -h, --help             display this help and exit");
@@ -86,6 +87,7 @@ static int list(int fd){
 static int create(int fd,int argc,char**argv){
 	static const struct option options[]={
 		{"pages",required_argument,NULL,'p'},
+		{"reserve",required_argument,NULL,'m'},
 		{"execution",required_argument,NULL,'e'},
 		{"help",no_argument,NULL,'h'},
 		{0,0,0,0},
@@ -93,7 +95,7 @@ static int create(int fd,int argc,char**argv){
 	aux_efi_domain_request request={.version=AUX_EFI_CONTROL_VERSION,.reserve_order=10};
 	int option;
 	optind=1;
-	while((option=getopt_long(argc,argv,"p:e:h",options,NULL))!=-1){
+	while((option=getopt_long(argc,argv,"p:m:e:h",options,NULL))!=-1){
 		if(option=='h'){
 			help();
 			return 0;
@@ -106,6 +108,13 @@ static int create(int fd,int argc,char**argv){
 			}
 			request.reserve_order=0;
 			while((1ULL<<request.reserve_order)<pages)request.reserve_order++;
+		}else if(option=='m'){
+			uint64_t mib;
+			if(!number(optarg,&mib)||!mib||mib>UINT32_MAX){
+				errno=EINVAL;
+				return -1;
+			}
+			request.reserve_mib=(uint32_t)mib;
 		}else if(option=='e'){
 			if(!strcmp(optarg,"auto"))request.execution=AUX_EFI_EXECUTION_AUTO;
 			else if(!strcmp(optarg,"el0"))request.execution=AUX_EFI_EXECUTION_EL0;

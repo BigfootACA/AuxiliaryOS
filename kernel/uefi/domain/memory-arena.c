@@ -126,6 +126,32 @@ fail:
 	return EFI_OUT_OF_RESOURCES;
 }
 
+int efi_domain_reserve(efi_domain*domain,size_t pages){
+	size_t chunk=EFI_ARENA_RESERVE_PAGES;
+	int r=0;
+	if(!domain||!pages)return EINVAL;
+	mutex_lock_uninterruptible(&domain->lock);
+	if(domain->state!=EFI_DOMAIN_LIVE)r=ECANCELED;
+	while(!r&&pages){
+		efi_arena_view view;
+		size_t want=MIN(chunk,pages);
+		if(efi_arena_grow_locked(domain,allocate_any_pages,want,0,&view)!=EFI_SUCCESS){
+			/* Fall back to smaller runs on fragmented memory. */
+			if(want<=EFI_ARENA_GROWTH_PAGES)r=ENOMEM;
+			else chunk=want/2;
+			continue;
+		}
+		view.extra->retained=true;
+		pages-=MIN(pages,view.pages);
+	}
+	if(!r){
+		domain->reserved_map=true;
+		domain->memory_generation++;
+	}
+	mutex_unlock(&domain->lock);
+	return r;
+}
+
 void efi_arenas_discard_empty_locked(efi_domain*domain){
 	list*next;
 	for(list*l=list_first(domain->arenas);l;l=next){

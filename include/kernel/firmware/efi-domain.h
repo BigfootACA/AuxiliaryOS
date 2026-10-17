@@ -42,6 +42,7 @@ static inline size_t efi_domain_info_used_pages(const efi_domain_info*info){
 }
 
 extern efi_domain*efi_domain_create(unsigned reserve_order,efi_execution_level execution);
+extern int efi_domain_reserve(efi_domain*domain,size_t pages);
 extern efi_domain*efi_domain_default_get(void);
 extern efi_domain*efi_domain_find_get(uint64_t id);
 extern efi_domain*efi_domain_ref(efi_domain*domain);

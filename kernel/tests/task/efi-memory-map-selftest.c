@@ -121,7 +121,7 @@ static int efi_memory_map_selftest(void){
 	entry=covering(map,count,other.physical_start);
 	check(entry&&entry->type==efi_reserved_memory_type,"another Runtime's free physical pool cannot be allocated by this Runtime");
 	entry=covering(map,count,page_to_phys(kernel));
-	check(entry&&entry->type==efi_bs_data&&(entry->attribute&EFI_MEMORY_XP),"ordinary host kernel allocation is BootServicesData");
+	check(entry&&entry->type==efi_bs_data,"ordinary host kernel allocation is BootServicesData");
 	check_image(map,count);
 	uintn_t image_page=(uintn_t)image_phy_start;
 	check(efi_domain_free_pages(domain,image_page,1)!=EFI_SUCCESS,"FreePages cannot release permanently owned kernel image backing");
@@ -134,13 +134,13 @@ static int efi_memory_map_selftest(void){
 	uintn_t physical=pte?ADDR_FROM_PAGE(pte->page):0;
 	if(read_map(domain,map,&count,&key)){
 		entry=covering(map,count,physical);
-		check(entry&&entry->type==efi_loader_code,"host user code overrides its kernel direct-map data alias");
+		check(entry&&entry->type==efi_bs_data,"host user code is BootServicesData");
 	}
 	check(!mm_protect_area(user,0x190000,PAGE_SIZE,VM_READ|VM_WRITE),"remove user executable permission");
 	previous=key;
 	if(read_map(domain,map,&count,&key)){
 		entry=covering(map,count,physical);
-		check(entry&&entry->type==efi_loader_data&&(entry->attribute&EFI_MEMORY_XP),"a non-executable host user page is LoaderData");
+		check(entry&&entry->type==efi_bs_data,"a non-executable host user page is BootServicesData");
 		check(key!=previous,"host mapping permission changes invalidate EFI MapKey");
 	}
 	check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_bs_code,1,&address)==EFI_SUCCESS,"allocate explicitly typed boot-service code");
