@@ -231,6 +231,9 @@ struct task{
 	 * trapped, with a different value in x0.
 	 */
 	cpu_context*trap_ctx;
+	/* The frame of the last entry from user mode, on this task's kernel
+	 * stack. Debug readers copy it; it is stale while user code runs. */
+	cpu_context*user_frame;
 	// tasks blocked in task_join waiting for this one to exit
 	wait_queue exited;
 	// set by the scheduler tick to ask for a reschedule

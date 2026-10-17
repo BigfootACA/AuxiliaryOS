@@ -492,3 +492,28 @@ void task_mm_reclaim_end(mm_struct*mm){
 	mm_unref(mm);
 	if(notify)sched_notify();
 }
+
+mm_struct*task_mm_get(pid_t pid){
+	task*t=task_find_get(pid);
+	mm_struct*mm=NULL;
+	if(!t)return NULL;
+	sched_lock_acquire();
+	if(t->mm&&!t->mm_releasing)mm=mm_ref(t->mm);
+	sched_lock_release();
+	task_put(t);
+	return mm;
+}
+
+int task_user_frame_copy(pid_t pid,cpu_context*out){
+	task*t=task_find_get(pid);
+	int r=ENODATA;
+	if(!t)return ENOENT;
+	sched_lock_acquire();
+	if(t->scope==TASK_USER&&t->user_frame&&t->state!=TASK_ZOMBIE&&t->state!=TASK_DEAD){
+		*out=*t->user_frame;
+		r=0;
+	}
+	sched_lock_release();
+	task_put(t);
+	return r;
+}

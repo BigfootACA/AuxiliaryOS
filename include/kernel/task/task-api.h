@@ -40,6 +40,9 @@ extern int task_info_get(pid_t pid,task_info_snapshot*out);
 extern int task_cmdline_copy(pid_t pid,char*out,size_t cap,size_t*needed);
 #endif
 extern struct mm_struct*task_mm_reclaim_begin(task*t);
+/* Debug access: a referenced address space and the last user-mode frame. */
+extern struct mm_struct*task_mm_get(pid_t pid);
+extern int task_user_frame_copy(pid_t pid,cpu_context*out);
 extern void task_mm_reclaim_end(struct mm_struct*mm);
 extern int task_set_oom_score_adj(task*t,int value);
 extern int task_get_oom_score_adj(task*t,int*out);

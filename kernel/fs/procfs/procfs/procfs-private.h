@@ -83,6 +83,8 @@ typedef enum proc_kind{
 	PROC_PID_MOUNTS,
 	PROC_PID_STAT,
 	PROC_PID_STATUS,
+	PROC_PID_REGS,
+	PROC_PID_MEM,
 }proc_kind;
 
 typedef struct proc_node{
@@ -115,6 +117,7 @@ extern int build_filesystems(text_buffer*b);
 extern int build_meminfo(text_buffer*b);
 extern int build_cpuinfo(text_buffer*b);
 extern int build_task_text(text_buffer*b,const proc_node*n);
+extern int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied);
 extern int build_pci_devices(text_buffer*b);
 extern int format_ipv4(char*buffer,size_t size,uint32_t address);
 extern int format_ipv6(char*buffer,size_t size,const struct in6_addr*address);

@@ -30,6 +30,11 @@ int proc_get_size(file*fo,size_t*size){
 		return 0;
 	}
 	if(kind_type(n->kind)==FILE_FOLDER)RET(EISDIR);
+	/* Offsets are user virtual addresses; there is no meaningful size. */
+	if(n->kind==PROC_PID_MEM){
+		*size=0;
+		return 0;
+	}
 	if(kind_type(n->kind)==FILE_SYMLINK){
 		CHKRET(proc_readlink(fo,target,sizeof(target),&used));
 		*size=used;

@@ -35,8 +35,10 @@ static const proc_named_node net_entries[]={
 static const proc_named_node pid_entries[]={
 	{"cmdline",PROC_PID_CMDLINE},
 	{"comm",PROC_PID_COMM},
+	{"mem",PROC_PID_MEM},
 	{"mountinfo",PROC_PID_MOUNTINFO},
 	{"mounts",PROC_PID_MOUNTS},
+	{"regs",PROC_PID_REGS},
 	{"stat",PROC_PID_STAT},
 	{"status",PROC_PID_STATUS},
 };
@@ -189,6 +191,7 @@ static mode_t kind_mode(proc_kind kind){
 	if(kind_type(kind)==FILE_FOLDER)return 0555;
 	if(kind_type(kind)==FILE_SYMLINK)return 0777;
 	if(kind==PROC_PCI_CONFIG)return 0644;
+	if(kind==PROC_PID_MEM||kind==PROC_PID_REGS)return 0400;
 	return 0444;
 }
 
@@ -333,7 +336,8 @@ static int proc_read(file*fo,void*buffer,size_t count,size_t*done){
 	if(n->kind==PROC_PCI_CONFIG){
 		if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
 		r=pci_user_config_read(dev,(size_t)fo->pos,buffer,count,&copy);
-	}else if(kind_type(n->kind)==FILE_FOLDER)r=EISDIR;
+	}else if(n->kind==PROC_PID_MEM)r=read_task_memory(n,fo->pos,buffer,count,&copy);
+	else if(kind_type(n->kind)==FILE_FOLDER)r=EISDIR;
 	else if(kind_type(n->kind)==FILE_SYMLINK)r=EINVAL;
 	else r=read_text(n,fo->pos,buffer,count,&copy);
 	if(r==0)fo->pos+=(off_t)copy;

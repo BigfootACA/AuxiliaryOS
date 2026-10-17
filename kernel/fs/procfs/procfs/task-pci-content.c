@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"procfs-private.h"
+#include<kernel/mm/vma.h>
+#include<kernel/task/task.h>
 
 static int build_task_cmdline(text_buffer*b,pid_t pid){
 	size_t needed=0,actual=0;
@@ -28,6 +30,42 @@ static char task_state_char(task_state state){
 		case TASK_NEW:return 'I';
 		default:return '?';
 	}
+}
+
+/* The registers saved when the task last entered the kernel from user mode. */
+static int build_task_registers(text_buffer*b,pid_t pid){
+	cpu_context ctx;
+	CHKRET(task_user_frame_copy(pid,&ctx));
+#if defined(HAVE_cpu_context_aarch64)
+	if(ctx.arch==ARCH_ARM64){
+		const cpu_context_aarch64*cpu=&ctx.arm64;
+		for(unsigned i=0;i<31;i++)
+			CHKRET(text_printf(b,"x%-2u %016llx%s",i,(unsigned long long)cpu->gregs[i],i%4==3?"\n":"  "));
+		return text_printf(
+			b,"\nsp  %016llx  pc  %016llx  pstate %08llx\nesr %016llx  far %016llx\n",
+			(unsigned long long)cpu->sp,(unsigned long long)cpu->elr,(unsigned long long)cpu->spsr,
+			(unsigned long long)cpu->esr,(unsigned long long)cpu->far
+		);
+	}
+#endif
+	RET(ENOTSUP);
+}
+
+int read_task_memory(const proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
+	mm_struct*mm;
+	size_t done=0;
+	*copied=0;
+	if(!(mm=task_mm_get(n->pid)))RET(ESRCH);
+	/* Copy page by page so a readable prefix is returned before a hole. */
+	while(done<count){
+		uintn_t address=(uintn_t)pos+done;
+		size_t chunk=MIN(count-done,PAGE_SIZE-(address&(PAGE_SIZE-1)));
+		if(mm_copy_from_user(mm,(uint8_t*)buffer+done,address,chunk))break;
+		done+=chunk;
+	}
+	mm_unref(mm);
+	*copied=done;
+	return done||!count?0:EIO;
 }
 
 int build_task_text(text_buffer*b,const proc_node*n){
@@ -79,6 +117,7 @@ int build_task_text(text_buffer*b,const proc_node*n){
 				(int)info.pgid,(int)info.sid
 			);
 			break;
+		case PROC_PID_REGS:r=build_task_registers(b,n->pid);break;
 		case PROC_PID_MOUNTS:r=build_mounts(b,false);break;
 		case PROC_PID_MOUNTINFO:r=build_mounts(b,true);break;
 		default:r=EISDIR;break;
