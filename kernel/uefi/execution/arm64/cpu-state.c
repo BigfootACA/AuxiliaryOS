@@ -29,6 +29,7 @@ static void release(efi_domain_attachment*attachment){
 	mm_unref(state->native_mm);
 	state->native_mm=NULL;
 	efi_arm64_patch_release_locked(state);
+	efi_arm64_serial_release_locked(state);
 	efi_arm64_table_release(state);
 	free(state);
 }

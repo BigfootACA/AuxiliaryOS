@@ -47,6 +47,8 @@ extern exec_fast_result efi_arm64_patch_trap(struct efi_execution*image,cpu_cont
 extern void efi_arm64_patch_unpatch(struct efi_execution*image,uint64_t pc,uint32_t*word);
 /* Reverts the patches of a code page the guest writes to. */
 extern bool efi_arm64_patch_write_fault(struct efi_execution*image,cpu_context*context);
+/* Emulates an access to the host serial port the loader drives directly. */
+extern bool efi_arm64_serial_fault(struct efi_execution*image,cpu_context*context);
 extern int efi_arm64_cpu_memory_access(struct efi_execution*image,struct mm_struct*mm,const exec_memory_access*access);
 extern int efi_arm64_cpu_translate(
 	efi_domain*domain,uint64_t address,arm64_stage1_access access,

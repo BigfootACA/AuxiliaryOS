@@ -41,6 +41,7 @@ typedef struct efi_arm64_table_chunk{
 
 typedef struct efi_arm64_patch_site efi_arm64_patch_site;
 typedef struct efi_arm64_patch_page efi_arm64_patch_page;
+typedef struct efi_serial_window efi_serial_window;
 
 typedef struct efi_arm64_cpu_state{
 	efi_domain_attachment attachment;
@@ -73,6 +74,8 @@ typedef struct efi_arm64_cpu_state{
 	efi_arm64_patch_page*patch_pages;
 	unsigned patch_page_count;
 	bool patch_full;
+	/* The host serial port the loader drives, emulated over its TTY. */
+	efi_serial_window*serial;
 }efi_arm64_cpu_state;
 
 /* Caller holds the lifecycle/CPU/domain mutexes used by cpu_begin/end. */
@@ -130,6 +133,7 @@ extern bool efi_arm64_patch_identity_locked(efi_arm64_cpu_state*state,const vm_a
 extern void efi_arm64_patch_release_locked(efi_arm64_cpu_state*state);
 /* domain->lock is held: reverts the patched pages handed out again. */
 extern void efi_arm64_patch_reused_locked(efi_arm64_cpu_state*state,uintn_t physical,size_t pages);
+extern void efi_arm64_serial_release_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_upper_map_locked(efi_arm64_cpu_state*state,uint64_t virtual,uint64_t physical,uint32_t permissions);
 extern int efi_arm64_upper_clear_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_upper_invalidate_locked(efi_arm64_cpu_state*state);

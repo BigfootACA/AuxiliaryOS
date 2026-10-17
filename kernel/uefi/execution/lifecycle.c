@@ -210,6 +210,7 @@ static bool memory_fault(exec_binding*binding,task*owner,cpu_context*context){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	efi_service_trace_count(image,EFI_TRACE_EVENT_MEMORY_FAULT,context,context->arm64.elr,0);
 	if(efi_arm64_patch_write_fault(image,context))return true;
+	if(efi_arm64_serial_fault(image,context))return true;
 	return efi_arm64_cpu_memory_fault(image,context);
 #else
 	(void)binding;
