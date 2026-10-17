@@ -7,6 +7,7 @@ ifeq ($(ARCH),arm64)
 target-user-ktools += $(O)/user/ktools/kexec-purgatory.S.o
 endif
 target-user-ktools += $(O)/user/ktools/block-common.c.o
+target-user-ktools += $(O)/user/ktools/losetup.c.o
 target-user-ktools += $(O)/user/ktools/lsblk.c.o
 target-user-ktools += $(O)/user/ktools/lsscsi.c.o
 target-user-ktools += $(O)/user/ktools/hexdump.c.o

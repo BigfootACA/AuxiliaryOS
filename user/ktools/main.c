@@ -30,6 +30,7 @@ static const ktool_applet applets[]={
 	{"i2cset",i2cset_main},
 	{"i2ctransfer",i2ctransfer_main},
 	{"kexec",kexec_main},
+	{"losetup",losetup_main},
 	{"lsblk",lsblk_main},
 	{"lsgpio",lsgpio_main},
 	{"lsmtd",lsmtd_main},

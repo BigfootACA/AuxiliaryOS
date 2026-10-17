@@ -6394,7 +6394,7 @@ static void test_ktools(void){
 	static const char script[]=
 		"applets1='eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
-		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec lsblk "
+		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart'; "
 		"applets2='pcilmr setpci usb-devices usbhid-dump usbreset'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/ktools-expected; "
@@ -6406,7 +6406,7 @@ static void test_ktools(void){
 		"printf 'ktools\\n' > /tmp/ktools-link-expected; "
 		"for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon "
 		"gpio-hammer gpio-watch gpiodetect gpioget gpioinfo gpiomon gpionotify "
-		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec lsblk "
+		"gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk "
 		"lsgpio lsmtd lspci lsscsi lsusb mmio mtd_debug mtdinfo mtdpart pcilmr "
 		"setpci usb-devices "
 		"usbhid-dump usbreset; do "

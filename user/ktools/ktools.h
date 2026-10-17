@@ -57,6 +57,7 @@ extern int i2cget_main(int argc,char**argv);
 extern int i2cset_main(int argc,char**argv);
 extern int i2ctransfer_main(int argc,char**argv);
 extern int kexec_main(int argc,char**argv);
+extern int losetup_main(int argc,char**argv);
 extern int lsblk_main(int argc,char**argv);
 extern int lsgpio_main(int argc,char**argv);
 extern int lsmtd_main(int argc,char**argv);

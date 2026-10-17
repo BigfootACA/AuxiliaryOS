@@ -85,7 +85,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 		ln -s nettools $(INITRAMFS_DIR)/bin/$$app; \
 	done
 	@for app in eeprog flash_erase flash_eraseall flashcp gpio-event-mon gpio-hammer gpio-watch gpiodetect gpioget gpioinfo \
-		gpiomon gpionotify gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec lsblk lsgpio lsmtd lspci lsscsi \
+		gpiomon gpionotify gpioset hexdump i2cdetect i2cdump i2cget i2cset i2ctransfer kexec losetup lsblk lsgpio lsmtd lspci lsscsi \
 		lsusb mmio mtd_debug mtdinfo mtdpart pcilmr setpci usb-devices usbhid-dump usbreset;do \
 		ln -s ktools $(INITRAMFS_DIR)/bin/$$app; \
 	done
