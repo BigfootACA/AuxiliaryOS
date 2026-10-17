@@ -64,6 +64,10 @@ typedef struct efi_service_trace_record{
 typedef struct efi_service_trace_call{
 	uint64_t sequence;
 	uint64_t pc;
+	uint64_t arguments[4];
+	uint64_t provider;
+	uint64_t method;
+	uint8_t guid[16];
 	efi_service_id service;
 }efi_service_trace_call;
 
@@ -73,6 +77,14 @@ typedef struct efi_service_trace_call{
 /* Optional fixed storage: observing a call never allocates, logs or changes
  * Runtime state. ENTER sequence doubles as the immutable matching call id. */
 extern efi_service_trace_call efi_service_trace_enter(struct efi_execution*image,struct task*owner,const cpu_context*context);
+extern void efi_service_trace_exception(struct efi_execution*image,const cpu_context*context);
+typedef enum efi_service_trace_event{
+	EFI_TRACE_EVENT_REGISTER,
+	EFI_TRACE_EVENT_MEMORY_FAULT,
+	EFI_TRACE_EVENT_COUNT,
+}efi_service_trace_event;
+/* Counts traps for the periodic activity summary. */
+extern void efi_service_trace_count(struct efi_execution*image,efi_service_trace_event event,const cpu_context*context,uint64_t pc,uint64_t ticks);
 extern void efi_service_trace_return(efi_service_trace_call call,struct efi_execution*image,struct task*owner,const cpu_context*context);
 extern void efi_service_trace_handoff(
 	struct efi_execution*image,efi_service_trace_handoff_stage stage,

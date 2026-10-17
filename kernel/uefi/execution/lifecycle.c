@@ -11,6 +11,7 @@
 #endif
 #if defined(HAVE_cpu_context_aarch64)
 #include"boot-exit-private.h"
+#include"service-trace.h"
 #endif
 
 void efi_execution_abort(efi_execution*image,uint64_t pc,const char*reason){
@@ -183,7 +184,12 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	(void)owner;
-	if(efi_execution_emulate_register(image,context))return true;
+	uint64_t pc=context->arm64.elr,start=arm_read_cntvct();
+	if(efi_execution_emulate_register(image,context)){
+		efi_service_trace_count(image,EFI_TRACE_EVENT_REGISTER,context,pc,arm_read_cntvct()-start);
+		return true;
+	}
+	efi_service_trace_exception(image,context);
 	if(efi_arm64_exception_route(image,&context->arm64))return true;
 	efi_execution_abort(image,context->arm64.elr,"unrecoverable EL0 exception");
 	task_exit_signal(SIGSEGV);
@@ -198,6 +204,7 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 static bool memory_fault(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	(void)owner;
+	efi_service_trace_count(container_of(binding,efi_execution,binding),EFI_TRACE_EVENT_MEMORY_FAULT,context,context->arm64.elr,0);
 	return efi_arm64_cpu_memory_fault(container_of(binding,efi_execution,binding),context);
 #else
 	(void)binding;
