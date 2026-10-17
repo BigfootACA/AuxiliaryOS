@@ -136,6 +136,20 @@ static void scan_range(map_builder*builder,const memory_map*range,efi_map_captur
 	}
 }
 
+/* A reserved map reports host pages as one type whatever the host does with
+ * them, so only Runtime page ownership and new handoff reservations change
+ * it. Host allocations between GetMemoryMap and ExitBootServices keep its key. */
+static uint64_t reserved_key(efi_domain*domain){
+	(void)domain;
+	return efi_inventory_generation()^(kexec_reserved_generation()<<48);
+}
+
+bool efi_domain_map_key_current(efi_domain*domain,uintn_t key){
+	if(!domain)return false;
+	if(domain->reserved_map)return key==reserved_key(domain);
+	return mm_inventory_snapshot_valid(key);
+}
+
 efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key){
 	efi_status status=EFI_OUT_OF_RESOURCES;
 	if(!domain||!count||!key)return EFI_INVALID_PARAMETER;
@@ -150,6 +164,7 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 			status=EFI_ABORTED;
 			break;
 		}
+		uint64_t stable=domain->reserved_map?reserved_key(domain):0;
 		if(!mm_inventory_capture_begin(&guard)){
 			task_yield();
 			continue;
@@ -157,6 +172,14 @@ efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit
 		int captured=efi_map_capture(domain,&ranges);
 		uint64_t version=guard.version;
 		mm_inventory_capture_end(&guard);
+		if(domain->reserved_map){
+			/* The key must name exactly the Runtime state this capture saw. */
+			if(!captured&&reserved_key(domain)!=stable){
+				task_yield();
+				continue;
+			}
+			version=stable;
+		}
 		if(captured){
 			status=captured==EINVAL?EFI_INVALID_PARAMETER:EFI_OUT_OF_RESOURCES;
 			break;

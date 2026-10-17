@@ -40,13 +40,13 @@ static int quiesce(kexec_plan*plan,void*context){
 	if(!error)error=device_handoff_drain(exit->devices);
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_DRAIN_DEVICES,error?EFI_DEVICE_ERROR:EFI_SUCCESS,error,exit->key);
 	if(error)return error;
-	uint64_t version;
-	if(!mm_inventory_read_begin(&version)||version!=exit->key)return ESTALE;
+	efi_domain*domain=exit->image->domain;
+	if(!efi_domain_map_key_current(domain,exit->key))return ESTALE;
 	uintn_t key;
 	efi_status status=efi_execution_retained_arm(exit->runtime,kexec_plan_target(plan)->level,&key);
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_ARM_RUNTIME,status,0,exit->key);
 	if(status!=EFI_SUCCESS)return EIO;
-	if(key!=exit->key||!mm_inventory_snapshot_valid(version))return ESTALE;
+	if(key!=exit->key||!efi_domain_map_key_current(domain,exit->key))return ESTALE;
 	return 0;
 }
 

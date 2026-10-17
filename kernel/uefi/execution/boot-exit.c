@@ -143,7 +143,7 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 		if(status==EFI_SUCCESS)status=EFI_INVALID_PARAMETER;
 		goto done;
 	}
-	if(!mm_inventory_snapshot_valid(cpu->x1))goto done;
+	if(!efi_domain_map_key_current(image->domain,cpu->x1))goto done;
 	efi_boot_exit*exit=image->boot_exit;
 	if(kexec_plan_get_state(exit->plan)!=KEXEC_PLAN_READY){
 		efi_boot_exit_release(image);
@@ -211,7 +211,7 @@ bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status){
 		*status=EFI_UNSUPPORTED;
 		return true;
 	}
-	if(!mm_inventory_snapshot_valid(exit->key)){
+	if(!efi_domain_map_key_current(image->domain,exit->key)){
 		efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_FINAL_MAP,EFI_INVALID_PARAMETER,ESTALE,exit->key);
 		*status=EFI_INVALID_PARAMETER;
 		return true;

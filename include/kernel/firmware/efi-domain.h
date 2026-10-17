@@ -68,6 +68,8 @@ extern efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,siz
 extern efi_status efi_domain_memory_snapshot(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uint64_t*generation);
 typedef int(*efi_memory_map_emit)(const efi_memory_descriptor*descriptor,size_t index,void*data);
 extern efi_status efi_domain_walk_memory_map(efi_domain*domain,efi_memory_map_emit emit,void*data,size_t*count,uintn_t*key);
+/* True while a MapKey from the walk above still describes the memory map. */
+extern bool efi_domain_map_key_current(efi_domain*domain,uintn_t key);
 extern efi_status efi_domain_get_memory_map(efi_domain*domain,efi_memory_descriptor*map,size_t*count,uintn_t*key);
 
 #endif

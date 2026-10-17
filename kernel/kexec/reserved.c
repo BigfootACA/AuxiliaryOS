@@ -13,6 +13,7 @@ static struct {
 	uint64_t size;
 } reserved[KEXEC_RESERVED_LIMIT];
 static size_t reserved_count;
+static uint64_t reserved_generation;
 
 int kexec_reserve_physical(uint64_t base, uint64_t size)
 {
@@ -32,9 +33,15 @@ int kexec_reserve_physical(uint64_t base, uint64_t size)
 	reserved[reserved_count].base = base;
 	reserved[reserved_count].size = size;
 	reserved_count++;
+	reserved_generation++;
 out:
 	spinlock_unlock_irqrestore(&reserved_lock, flags);
 	return error;
+}
+
+uint64_t kexec_reserved_generation(void)
+{
+	return __atomic_load_n(&reserved_generation, __ATOMIC_ACQUIRE);
 }
 
 bool kexec_physical_reserved(uint64_t address)

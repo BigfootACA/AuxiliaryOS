@@ -17,6 +17,7 @@
 #include"../../uefi/domain/physical-map-private.h"
 
 #define MAP_CAPACITY 4096U
+#define EFI_ARENA_TEST_PAGES 512U
 
 static unsigned passed,failed;
 
@@ -87,6 +88,42 @@ static void check_image(const efi_memory_descriptor*map,size_t count){
 			sections[i].description
 		);
 	}
+}
+
+/* A reserved map must not depend on what the host does with its own pages:
+ * loaders retry ExitBootServices only a few times. */
+static void reserved_map(efi_memory_descriptor*map){
+	efi_domain*domain=efi_domain_create(6,EFI_EXECUTION_EL0);
+	size_t count=0;
+	uintn_t key=0,address=0;
+	check(domain&&!efi_domain_reserve(domain,EFI_ARENA_TEST_PAGES),"create a Runtime with reserved RAM");
+	if(!domain)return;
+	page*host=alloc_page();
+	check(host!=NULL,"allocate a host page");
+	if(host&&read_map(domain,map,&count,&key)){
+		const efi_memory_descriptor*entry=covering(map,count,page_to_phys(host));
+		check(entry&&entry->type==efi_bs_data,"a reserved map reports a used host page as BootServicesData");
+		uintn_t physical=page_to_phys(host);
+		free_page(host);
+		host=NULL;
+		check(efi_domain_map_key_current(domain,key),"freeing a host page keeps a reserved MapKey");
+		page*other=alloc_page();
+		check(efi_domain_map_key_current(domain,key),"allocating a host page keeps a reserved MapKey");
+		uintn_t previous=key;
+		if(read_map(domain,map,&count,&key)){
+			entry=covering(map,count,physical);
+			check(entry&&entry->type==efi_bs_data,"a reserved map reports a free host page as BootServicesData");
+			check(key==previous,"host activity leaves the reserved map and its MapKey unchanged");
+		}
+		if(other)free_page(other);
+		check(efi_domain_allocate_pages(domain,allocate_any_pages,efi_loader_data,1,&address)==EFI_SUCCESS,
+			"allocate from the reserved RAM");
+		check(!efi_domain_map_key_current(domain,key),"a Runtime allocation invalidates a reserved MapKey");
+		if(address)(void)efi_domain_free_pages(domain,address,1);
+	}
+	if(host)free_page(host);
+	(void)efi_domain_destroy(domain);
+	efi_domain_unref(domain);
 }
 
 static int efi_memory_map_selftest(void){
@@ -170,6 +207,7 @@ static int efi_memory_map_selftest(void){
 	check(stable_query,"an unchanged whole-machine query preserves its exact MapKey without allocating scratch");
 	check(efi_domain_get_memory_map(domain,map,NULL,&key)==EFI_INVALID_PARAMETER,"reject a missing map size output");
 	check(efi_domain_get_memory_map(NULL,map,&count,&key)==EFI_INVALID_PARAMETER,"reject a missing EFI Runtime");
+	reserved_map(map);
 done:
 	free_page(kernel);
 	mm_unref(user);

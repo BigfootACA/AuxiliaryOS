@@ -8,6 +8,7 @@
 static spinlock inventory_lock=spinlock_initiator;
 REGISTER_MM_INVENTORY_LOCK(efi_domains,&inventory_lock);
 static list*inventory_domains;
+static uint64_t inventory_generation;
 
 void efi_inventory_lock(void){
 	mm_inventory_write_begin();
@@ -15,8 +16,14 @@ void efi_inventory_lock(void){
 }
 
 void efi_inventory_unlock(void){
+	/* Every Runtime page ownership change passes through here. */
+	__atomic_add_fetch(&inventory_generation,1,__ATOMIC_RELEASE);
 	spinlock_unlock(&inventory_lock);
 	mm_inventory_write_end();
+}
+
+uint64_t efi_inventory_generation(void){
+	return __atomic_load_n(&inventory_generation,__ATOMIC_ACQUIRE);
 }
 
 void efi_inventory_add(efi_domain*domain){

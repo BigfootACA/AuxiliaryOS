@@ -101,6 +101,8 @@ extern int kexec_plan_preserve(kexec_plan*plan,struct mm_pinned_region*memory,si
 /* Memory that hardware keeps using after handoff; the next OS must not reuse it. */
 extern int kexec_reserve_physical(uint64_t base,uint64_t size);
 extern bool kexec_physical_reserved(uint64_t address);
+/* Changes whenever a reservation is added. */
+extern uint64_t kexec_reserved_generation(void);
 /* The caller's source is snapshotted immediately. Targets may replace old
  * kernel RAM, but must be disjoint from each other and retained resources. */
 extern int kexec_plan_stage(kexec_plan*plan,uint64_t destination,const void*data,size_t size,size_t memory_size,uint32_t permissions);
