@@ -52,6 +52,15 @@ extern int tty_inventory_snapshot(tty_record*records,size_t capacity,size_t*writ
 extern uint64_t tty_inventory_generation(void);
 extern tty_endpoint*tty_endpoint_get_by_id(uint64_t id);
 extern tty_endpoint*tty_endpoint_get_for_file(struct file*file);
+/* A port's register window: its physical base and the backend's mapping. */
+typedef struct tty_mmio_window{
+	uint64_t physical;
+	void*registers;
+	uint64_t length;
+}tty_mmio_window;
+/* The endpoint whose port registers contain physical, and that window, so a
+ * second user can share the port through the TTY instead of the hardware. */
+extern tty_endpoint*tty_endpoint_get_by_mmio(uint64_t physical,tty_mmio_window*window);
 extern tty_endpoint*tty_endpoint_ref(tty_endpoint*endpoint);
 extern void tty_endpoint_put(tty_endpoint*endpoint);
 extern int tty_endpoint_record_get(tty_endpoint*endpoint,tty_record*record);

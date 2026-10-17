@@ -133,6 +133,41 @@ tty_endpoint*tty_endpoint_get_by_id(uint64_t id){
 	return found;
 }
 
+/* True when one of the backend's register windows contains physical. */
+static bool backend_window(tty_port*port,uint64_t physical,tty_mmio_window*window){
+	device*dev;
+	bool found=false;
+	if(tty_backend_enter(port,&dev))return false;
+	for(device_mem*res=dev->res;res&&!found;res=res->next){
+		if(physical<res->real||physical-res->real>=res->length)continue;
+		*window=(tty_mmio_window){.physical=res->real,.registers=(void*)(uintptr_t)res->base,.length=res->length};
+		found=true;
+	}
+	tty_backend_exit(port);
+	return found;
+}
+
+tty_endpoint*tty_endpoint_get_by_mmio(uint64_t physical,tty_mmio_window*window){
+	tty_endpoint*candidates[16];
+	size_t count=0;
+	list*entry;
+	spinlock_lock(&tty_ports_lock);
+	for(entry=list_first(tty_endpoints);entry&&count<ARRAY_SIZE(candidates);entry=list_next(entry)){
+		tty_endpoint*endpoint=container_of(entry,tty_endpoint,node);
+		if(!endpoint->published||endpoint->references==UINT_MAX)continue;
+		endpoint->references++;
+		candidates[count++]=endpoint;
+	}
+	spinlock_unlock(&tty_ports_lock);
+	/* Backends are entered outside the inventory lock. */
+	tty_endpoint*found=NULL;
+	for(size_t i=0;i<count;i++){
+		if(!found&&backend_window(candidates[i]->port,physical,window))found=candidates[i];
+		else tty_endpoint_put(candidates[i]);
+	}
+	return found;
+}
+
 tty_endpoint*tty_endpoint_get_for_file(file*fo){
 	tty_endpoint*found=NULL;
 	list*entry;
