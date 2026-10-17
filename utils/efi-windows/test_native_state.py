@@ -2,7 +2,7 @@
 import struct
 import unittest
 import uuid
-from native_state import collect_native_state, NativeStateError
+from native_state import collect_current_thread, collect_native_state, NativeStateError
 
 
 class NativeStateTest(unittest.TestCase):
@@ -76,6 +76,77 @@ class NativeStateTest(unittest.TestCase):
                     self.memory[self.process][0x5a8:0x5ae] = b'Bogus!'
                 with self.assertRaises(NativeStateError):
                     collect_native_state(self.read, self.base + 0x203000)
+
+
+class CurrentThreadTest(unittest.TestCase):
+    pcr = 0xffff800010000000
+    thread = 0xffff800020000000
+
+    def setUp(self):
+        fixture = NativeStateTest()
+        fixture.setUp()
+        self.memory, self.read, self.other = fixture.memory, fixture.read, fixture.other
+        self.state = collect_native_state(self.read, fixture.base + 0x203000)
+        pcr = bytearray(0x1000)
+        struct.pack_into('<Q', pcr, 0x988, self.thread)
+        thread = bytearray(0x400)
+        struct.pack_into('<Q', thread, 0xb0, self.other)
+        struct.pack_into('<Q', thread, 0x240, fixture.process)
+        struct.pack_into('<Q', thread, 0xe8, 0x2288000)
+        self.memory[self.pcr], self.memory[self.thread] = pcr, thread
+        self.idle = 0xffff800030000000
+        self.memory[fixture.base + 0x1007478] = bytearray(struct.pack('<Q', self.idle))
+        idle = bytearray(0x600)
+        idle[0x5a8:0x5ac] = b'Idle'
+        self.memory[self.idle] = idle
+
+    def test_matches_the_running_thread_to_the_validated_process(self):
+        state = collect_current_thread(self.read, self.state, self.pcr | 2, 0x2288000)
+        self.assertEqual(state['process'], {'address': hex(self.other), 'pid': 80, 'name': 'cmd.exe'})
+        self.assertEqual(state['thread'], hex(self.thread))
+        self.assertEqual(state['teb'], '0x2288000')
+
+    def test_rejects_false_pcr_unaligned_thread_and_unlisted_process(self):
+        with self.assertRaisesRegex(NativeStateError, 'PCR'):
+            collect_current_thread(self.read, self.state, 0x100000)
+        for target, offset, value in ((self.pcr, 0x988, self.thread + 1), (self.thread, 0xb0, 0)):
+            with self.subTest(offset=offset):
+                original = bytes(self.memory[target][offset:offset + 8])
+                struct.pack_into('<Q', self.memory[target], offset, value)
+                with self.assertRaises(NativeStateError):
+                    collect_current_thread(self.read, self.state, self.pcr)
+                self.memory[target][offset:offset + 8] = original
+
+    def test_el0_teb_must_match_the_running_context(self):
+        with self.assertRaisesRegex(NativeStateError, 'TEB'):
+            collect_current_thread(self.read, self.state, self.pcr, 0x2289000)
+
+    def test_idle_is_validated_through_its_own_exact_image_symbol(self):
+        struct.pack_into('<Q', self.memory[self.thread], 0xb0, self.idle)
+        struct.pack_into('<Q', self.memory[self.thread], 0xe8, 0)
+        state = collect_current_thread(self.read, self.state, self.pcr | 2)
+        self.assertEqual(state['process'], {'address': hex(self.idle), 'pid': 0, 'name': 'Idle'})
+        self.assertEqual(state['teb'], '0x0')
+        for offset, value in ((0x440, 8), (0x5a8, 0)):
+            original = bytes(self.memory[self.idle][offset:offset + 8])
+            struct.pack_into('<Q', self.memory[self.idle], offset, value)
+            with self.subTest(offset=offset), self.assertRaises(NativeStateError):
+                collect_current_thread(self.read, self.state, self.pcr)
+            self.memory[self.idle][offset:offset + 8] = original
+
+    def test_a_changed_process_identity_is_rejected(self):
+        struct.pack_into('<Q', self.memory[self.other], 0x440, 84)
+        with self.assertRaisesRegex(NativeStateError, 'PID'):
+            collect_current_thread(self.read, self.state, self.pcr)
+
+    def test_unknown_cpu_layout_never_reads_private_fields(self):
+        self.state['image']['age'] += 1
+
+        def forbidden(*_):
+            self.fail('unsupported CPU layout accessed guest memory')
+
+        with self.assertRaisesRegex(NativeStateError, 'symbol layout'):
+            collect_current_thread(forbidden, self.state, self.pcr)
 
 
 if __name__ == '__main__':

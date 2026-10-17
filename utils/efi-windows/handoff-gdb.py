@@ -9,7 +9,8 @@ import sys
 import gdb
 
 sys.path.insert(0, str(Path(globals().get('__file__', 'utils/efi-windows/handoff-gdb.py')).resolve().parent))
-from native_state import collect_native_state, NativeStateError
+from native_state import collect_current_thread, collect_native_state, NativeStateError
+from native_memory import lower_memory, stage1_memory, NativeMemoryError, PhysicalRamReader
 
 
 directory = Path(os.environ['EFI_WINDOWS_DIRECTORY'])
@@ -216,7 +217,7 @@ def guest_exception_snapshot(image):
     return {'read_errors': errors, 'missing': 'no retained cpu_context in fault callers'}
 
 
-def windows_state():
+def windows_state(cpus):
     selected = gdb.selected_thread()
     errors = []
 
@@ -232,12 +233,61 @@ def windows_state():
             try:
                 state = collect_native_state(read, word('VBAR_EL1'))
                 state['observed_thread'] = thread.num
+                registers = {name: word(name) for name in ('TTBR0_EL1', 'TTBR1_EL1', 'TCR_EL1')}
+                physical = None
+                try:
+                    physical = PhysicalRamReader(gdb.execute, json.loads(os.environ.get('EFI_WINDOWS_RAM_RANGES', '[]')))
+                except (NativeMemoryError, TypeError, ValueError):
+                    pass
+
+                def kernel_read(address, size):
+                    try:
+                        return read(address, size)
+                    except OSError:
+                        if physical is None:
+                            raise
+                        result = stage1_memory(physical, registers['TTBR0_EL1'], registers['TTBR1_EL1'],
+                                               registers['TCR_EL1'], address, size)
+                        return bytes.fromhex(result['bytes'])
+
+                for cpu in cpus:
+                    try:
+                        pcr = int(cpu['registers']['TPIDR_EL1'], 16)
+                        teb = int(cpu['registers']['x18'], 16) if not int(cpu['registers']['cpsr'], 16) & 15 else None
+                        cpu['current_thread'] = collect_current_thread(kernel_read, state, pcr, teb)
+                    except (gdb.error, NativeMemoryError, NativeStateError, OSError, ValueError, KeyError) as error:
+                        cpu['current_thread_error'] = str(error)
                 return state
             except (gdb.error, NativeStateError, OSError, ValueError) as error:
                 errors.append(str(error))
     finally:
         selected.switch()
     return {'read_errors': errors}
+
+
+def native_lower_memory(cpus):
+    try:
+        ranges = json.loads(os.environ.get('EFI_WINDOWS_RAM_RANGES', '[]'))
+        physical = PhysicalRamReader(gdb.execute, ranges)
+    except (NativeMemoryError, TypeError, ValueError) as error:
+        return {'read_error': str(error)}
+    for cpu in cpus:
+        registers = cpu['registers']
+        try:
+            if int(registers['cpsr'], 16) & 15:
+                continue
+            if not int(registers['SCTLR_EL1'], 16) & 1:
+                raise NativeMemoryError('native stage1 MMU is disabled')
+            ttbr, tcr = (int(registers[key], 16) for key in ('TTBR0_EL1', 'TCR_EL1'))
+            for source, name, alignment in (('pc', 'code', 64), ('sp', 'stack', 16), ('x10', 'operand_x10', 16)):
+                try:
+                    address = int(registers[source], 16) & -alignment
+                    cpu[name + '_memory'] = lower_memory(physical, ttbr, tcr, address, 128)
+                except (gdb.error, NativeMemoryError, ValueError, KeyError) as error:
+                    cpu[name + '_memory_error'] = str(error)
+        except (NativeMemoryError, ValueError, KeyError) as error:
+            cpu['lower_memory_error'] = str(error)
+    return {'physical_ram': ranges}
 
 
 def capture(label, image=None):
@@ -260,7 +310,7 @@ def capture(label, image=None):
         cpu = {'thread': thread.num, 'registers': {}}
         for name in (
             'pc', 'sp', 'cpsr', 'ELR_EL1', 'ESR_EL1', 'FAR_EL1', 'VBAR_EL1', 'SCTLR_EL1', 'TCR_EL1', 'TTBR0_EL1', 'TTBR1_EL1',
-            'ELR_EL2', 'ESR_EL2', 'FAR_EL2', 'HCR_EL2', 'ID_AA64ISAR0_EL1', 'ID_AA64ISAR1_EL1',
+            'ELR_EL2', 'ESR_EL2', 'FAR_EL2', 'HCR_EL2', 'ID_AA64ISAR0_EL1', 'ID_AA64ISAR1_EL1', 'TPIDR_EL1', 'x18', 'x10',
         ):
             try:
                 cpu['registers'][name] = hex(word(name))
@@ -276,7 +326,8 @@ def capture(label, image=None):
     if label in ('interrupted', 'native', 'kernel-panic'):
         data['efi_threads'] = efi_threads()
     if label == 'native':
-        data['windows_state'] = windows_state()
+        data['windows_state'] = windows_state(data['cpus'])
+        data['native_memory'] = native_lower_memory(data['cpus'])
     if image is not None:
         data['domain'] = int(image['domain']['id'])
         data['logical_cpu'] = str(image['arm64_cpu'])

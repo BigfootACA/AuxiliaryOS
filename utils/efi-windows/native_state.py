@@ -30,12 +30,21 @@ class ProcessLayout:
     pid: int
     name: int
     bugcheck_rva: int
+    pcr_prcb: int
+    prcb_thread: int
+    thread_process: int
+    thread_teb: int
+    idle_process_rva: int
 
 
 # Matching ARM64 19041/19045 public NT symbols and _EPROCESS type layout.
 # Never use these private offsets for an image with another CodeView identity.
 LAYOUTS = {
-    '7270b965-31b7-0be9-e87d-8aa1f9072813': ProcessLayout(1, 0xc16820, 0x448, 0x440, 0x5a8, 0xc2e520),
+    '7270b965-31b7-0be9-e87d-8aa1f9072813': ProcessLayout(
+        age=1, active_head_rva=0xc16820, links=0x448, pid=0x440, name=0x5a8, bugcheck_rva=0xc2e520,
+        pcr_prcb=0x980, prcb_thread=8, thread_process=0xb0, thread_teb=0xe8,
+        idle_process_rva=0x1007478,
+    ),
 }
 KERNEL_SEARCH_BYTES = 16 * 1024 * 1024
 IMAGE_ALIGNMENT = 64 * 1024
@@ -95,6 +104,42 @@ def pe_identity(read, base):
 
 def kernel_pointer(address):
     return address >= 0xffff800000000000 and address < 1 << 64 and not address & 7
+
+
+def collect_current_thread(read, state, tpidr, expected_teb=None):
+    image = state['image']
+    layout = LAYOUTS.get(image['guid'])
+    if layout is None or image['age'] != layout.age:
+        raise NativeStateError('no matching CPU symbol layout')
+    if not 0 <= tpidr < 1 << 64:
+        raise NativeStateError('invalid native TPIDR')
+    # The actual NT exception prologue masks the low 12 TPIDR bits before
+    # using x18 as PCR. PsGetCurrentProcess uses KTHREAD.ApcState.Process,
+    # including an attached process, rather than the owning Process field.
+    pcr = tpidr & -4096
+    if not kernel_pointer(pcr):
+        raise NativeStateError('invalid native PCR pointer')
+    thread = u64(read, pcr + layout.pcr_prcb + layout.prcb_thread)
+    if not kernel_pointer(thread):
+        raise NativeStateError('invalid current-thread pointer')
+    process = u64(read, thread + layout.thread_process)
+    identity = next((row for row in state['processes'] if row['address'] == hex(process)), None)
+    if identity is None:
+        if layout.idle_process_rva + 8 > image['size']:
+            raise NativeStateError('idle symbol exceeds the validated image')
+        idle = u64(read, int(image['base'], 16) + layout.idle_process_rva)
+        if process != idle or not kernel_pointer(idle) or u64(read, idle + layout.pid):
+            raise NativeStateError('current process is neither active nor the validated Idle process')
+        name = exact(read, idle + layout.name, 15).split(b'\0', 1)[0]
+        if name != b'Idle':
+            raise NativeStateError('Idle process name did not validate')
+        identity = {'address': hex(idle), 'pid': 0, 'name': 'Idle'}
+    if u64(read, process + layout.pid) != identity['pid']:
+        raise NativeStateError('current-process PID did not validate')
+    teb = u64(read, thread + layout.thread_teb)
+    if expected_teb is not None and teb != expected_teb:
+        raise NativeStateError('current-thread TEB does not match native EL0 x18')
+    return {'pcr': hex(pcr), 'thread': hex(thread), 'process': dict(identity), 'teb': hex(teb)}
 
 
 def collect_native_state(read, vbar):
