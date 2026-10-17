@@ -737,6 +737,7 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 		dpu_dsc_enable(pipe);
 	if (program_interface && pipe->video_mode)
 		dpu_block_write(dpu, variant->intf[pipe->intf_id], INTF_TIMING_ENGINE_EN, 1);
+	pipe->timing = *mode;
 	pipe->mode_on = true;
 	return 0;
 }
@@ -895,7 +896,103 @@ const display_crtc_ops dpu_crtc_ops = {
 	.atomic_disable = dpu_crtc_disable,
 	.atomic_disable_checked = dpu_crtc_disable_checked,
 	.atomic_flush = dpu_crtc_flush,
+	.handoff = &dpu_crtc_handoff_ops,
 };
+
+static const unsigned int dpu_handoff_sspp_regs[DPU_HANDOFF_SSPP_REGS] = {
+	SSPP_SRC_SIZE, SSPP_SRC_XY, SSPP_OUT_SIZE, SSPP_OUT_XY, SSPP_SRC0_ADDR,
+	SSPP_SRC_YSTRIDE0, SSPP_SRC_FORMAT, SSPP_SRC_UNPACK_PATTERN, SSPP_SRC_OP_MODE,
+	SSPP_SW_PIX_EXT_C0_LR, SSPP_SW_PIX_EXT_C0_LR + 4, SSPP_SW_PIX_EXT_C0_LR + 8,
+	SSPP_SW_PIX_EXT_C1C2_LR, SSPP_SW_PIX_EXT_C1C2_LR + 4, SSPP_SW_PIX_EXT_C1C2_LR + 8,
+	SSPP_SW_PIX_EXT_C3_LR, SSPP_SW_PIX_EXT_C3_LR + 4, SSPP_SW_PIX_EXT_C3_LR + 8,
+};
+
+static void dpu_handoff_save(qcom_dpu_pipe *pipe, uint32_t *regs)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	uint32_t sspp = dpu->variant->sspp[pipe - dpu->pipes];
+
+	for (unsigned int i = 0; i < DPU_HANDOFF_SSPP_REGS; i++)
+		regs[i] = dpu_read(dpu, sspp + dpu_handoff_sspp_regs[i]);
+}
+
+static void dpu_handoff_restore(qcom_dpu_pipe *pipe, const uint32_t *regs, bool routed)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	uint32_t sspp = dpu->variant->sspp[pipe - dpu->pipes];
+
+	for (unsigned int i = 0; i < DPU_HANDOFF_SSPP_REGS; i++)
+		dpu_block_write(dpu, sspp, dpu_handoff_sspp_regs[i], regs[i]);
+	dpu_ctl_route_dma(pipe, routed);
+}
+
+/* Latches the staged slot, so slot tracking matches the hardware again. */
+static int dpu_handoff_latch(qcom_dpu_pipe *pipe, unsigned int slot, size_t size)
+{
+	int r;
+
+	pipe->staged_slot = slot;
+	pipe->staged_size = size;
+	r = dpu_submit_frame(pipe, false);
+	return r ? r : dpu_wait_for_frame(pipe);
+}
+
+/* Scans a full-screen BGRA framebuffer at a DMA address equal to its PA. */
+int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
+		     qcom_dpu_handoff_saved *saved)
+{
+	const display_timing *mode = &pipe->timing;
+	display_layer_view layer = {
+		.info = {
+			.state = { .opacity = 255, .visible = true, .opaque = true },
+			.buffer_size = (size_t)stride * mode->vdisplay,
+			.width = mode->hdisplay,
+			.height = mode->vdisplay,
+			.stride = stride,
+			.format = FORMAT_BGRA8888,
+		},
+	};
+	uint32_t tile_width = pipe->split_peer ? mode->hdisplay / 2 : mode->hdisplay;
+	int r;
+
+	if (!pipe->mode_on || !pipe->video_mode)
+		return ENOTSUP;
+	r = dpu_wait_for_frame(pipe);
+	if (r)
+		return r;
+	if (pipe->stop_pending)
+		return EBUSY;
+	dpu_handoff_save(pipe, saved->sspp[0]);
+	if (pipe->split_peer)
+		dpu_handoff_save(pipe->split_peer, saved->sspp[1]);
+	saved->slot = pipe->active_slot;
+	saved->size = pipe->active_size;
+	dpu_program_tile(pipe, mode, &layer, address, 0, tile_width);
+	if (pipe->split_peer)
+		dpu_program_tile(pipe->split_peer, mode, &layer, address, tile_width, tile_width);
+	r = dpu_handoff_latch(pipe, 0, 0);
+	if (!r) {
+		pipe->handoff_bound = true;
+		return 0;
+	}
+	(void)dpu_handoff_unbind(pipe, saved);
+	return r;
+}
+
+int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved)
+{
+	int r = dpu_wait_for_frame(pipe);
+
+	if (r)
+		return r;
+	dpu_handoff_restore(pipe, saved->sspp[0], saved->slot != 0);
+	if (pipe->split_peer)
+		dpu_handoff_restore(pipe->split_peer, saved->sspp[1], saved->slot != 0);
+	r = dpu_handoff_latch(pipe, saved->slot, saved->size);
+	if (!r)
+		pipe->handoff_bound = false;
+	return r;
+}
 
 #define DPU_HANDOFF_TIMEOUT_MS 50U
 #define DPU_HANDOFF_IDLE_MS    2U
@@ -937,7 +1034,8 @@ static bool dpu_handoff_sample(qcom_dpu *dpu, uint32_t counts[QCOM_DPU_MAX_PIPES
 		qcom_dpu_pipe *pipe = &dpu->pipes[i];
 		uint32_t base, frame, line;
 
-		if (!pipe->bound || !pipe->mode_on)
+		if (!pipe->bound || !pipe->mode_on || pipe->handoff_bound ||
+		    (pipe->split_owner && pipe->split_owner->handoff_bound))
 			continue;
 		if (!pipe->video_mode) {
 			unsigned int ctl = pipe->single_intf_split && pipe->split_owner
@@ -969,7 +1067,7 @@ int dpu_handoff_stop(qcom_dpu *dpu)
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 		qcom_dpu_pipe *pipe = &dpu->pipes[i];
 
-		if (!pipe->bound || pipe->split_owner ||
+		if (!pipe->bound || pipe->split_owner || pipe->handoff_bound ||
 		    (!pipe->mode_on && (!pipe->split_peer || !pipe->split_peer->mode_on)))
 			continue;
 		dpu_handoff_stop_pipe(pipe);

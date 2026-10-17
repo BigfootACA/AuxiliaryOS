@@ -200,6 +200,15 @@ struct qcom_dpu_scanout {
 	bool retiring;
 };
 
+#define DPU_HANDOFF_SSPP_REGS 18U
+
+/* Scanout state a handoff rebinding replaces, restored on rollback. */
+typedef struct qcom_dpu_handoff_saved{
+	uint32_t sspp[2][DPU_HANDOFF_SSPP_REGS];
+	unsigned int slot;
+	size_t size;
+}qcom_dpu_handoff_saved;
+
 typedef struct qcom_dpu_pipe{
 	struct qcom_dpu*dpu;
 	struct qcom_dpu_pipe*split_peer;
@@ -208,6 +217,7 @@ typedef struct qcom_dpu_pipe{
 	display_crtc crtc;
 	display_encoder*encoder;
 	device*output_dev;
+	display_timing timing;
 	spinlock frame_lock;
 	completion frame_done;
 	dma_addr_t active_dma;
@@ -243,6 +253,8 @@ typedef struct qcom_dpu_pipe{
 	bool commit_logged;
 	bool plane_registered;
 	bool crtc_registered;
+	/* Scans a retained framebuffer; handoff stop leaves it running. */
+	bool handoff_bound;
 }qcom_dpu_pipe;
 
 typedef struct qcom_dpu_tearcheck{
@@ -290,6 +302,10 @@ extern const char*const dpu_plane_names[QCOM_DPU_MAX_PIPES];
 extern const char*const dpu_crtc_names[QCOM_DPU_MAX_PIPES];
 extern const display_plane_ops dpu_plane_ops;
 extern const display_crtc_ops dpu_crtc_ops;
+extern const display_crtc_handoff_ops dpu_crtc_handoff_ops;
+extern int dpu_handoff_bind(qcom_dpu_pipe *pipe, uint32_t address, uint32_t stride,
+			    qcom_dpu_handoff_saved *saved);
+extern int dpu_handoff_unbind(qcom_dpu_pipe *pipe, const qcom_dpu_handoff_saved *saved);
 extern uint32_t dpu_read(qcom_dpu*dpu,unsigned reg);
 extern void dpu_write(qcom_dpu*dpu,unsigned reg,uint32_t value);
 extern void dpu_block_write(qcom_dpu*dpu,uint32_t base,unsigned reg,uint32_t value);
