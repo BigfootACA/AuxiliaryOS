@@ -5,6 +5,7 @@ target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-r
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-raw-io.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/block-partition.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/eltorito.c.o
+target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/loop.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/ramdisk.c.o
 target-kernel-drivers-storage-block += $(O)/kernel/drivers/storage/block/virtio-block.c.o
 $(O)/kernel/drivers/storage/block/builtin.a: $(target-kernel-drivers-storage-block)
