@@ -39,6 +39,9 @@ typedef struct efi_arm64_table_chunk{
 	efi_arm64_table_page pages[EFI_ARM64_TABLE_CHUNK_PAGES];
 }efi_arm64_table_chunk;
 
+typedef struct efi_arm64_patch_site efi_arm64_patch_site;
+typedef struct efi_arm64_patch_page efi_arm64_patch_page;
+
 typedef struct efi_arm64_cpu_state{
 	efi_domain_attachment attachment;
 	efi_domain*domain;
@@ -64,6 +67,12 @@ typedef struct efi_arm64_cpu_state{
 	bool mmu_warned;
 	bool mmu_write_notified;
 	bool mmu_pending;
+	/* Patched instruction sites; read without locks by the fast trap. */
+	efi_arm64_patch_site*patch_sites;
+	unsigned patch_site_count;
+	efi_arm64_patch_page*patch_pages;
+	unsigned patch_page_count;
+	bool patch_full;
 }efi_arm64_cpu_state;
 
 /* Caller holds the lifecycle/CPU/domain mutexes used by cpu_begin/end. */
@@ -111,6 +120,16 @@ extern int efi_arm64_native_seed_locked(efi_arm64_cpu_state*state,const cpu_cont
 extern int efi_arm64_native_map_locked(efi_arm64_cpu_state*state,uint64_t address,arm64_stage1_access access,arm64_stage1_translation*fault);
 extern int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buffer,size_t size,bool write);
 extern int efi_arm64_physical_instruction(efi_arm64_cpu_state*state,uint64_t address,uint32_t*instruction);
+/* Under cpu_begin: the original backing of a patched code page for data
+ * access, and the shadow that host views map for execution. */
+extern mm_pinned_region*efi_arm64_patch_original(efi_arm64_cpu_state*state,uintn_t address,size_t*offset,uint32_t*prot);
+extern mm_pinned_region*efi_arm64_patch_shadow(efi_arm64_cpu_state*state,uintn_t page);
+/* True when area is a patched code page's shadow, which still stands for the
+ * identity mapping of its original page; prot receives the original access. */
+extern bool efi_arm64_patch_identity_locked(efi_arm64_cpu_state*state,const vm_area*area,uint32_t*prot);
+extern void efi_arm64_patch_release_locked(efi_arm64_cpu_state*state);
+/* domain->lock is held: reverts the patched pages handed out again. */
+extern void efi_arm64_patch_reused_locked(efi_arm64_cpu_state*state,uintn_t physical,size_t pages);
 extern int efi_arm64_upper_map_locked(efi_arm64_cpu_state*state,uint64_t virtual,uint64_t physical,uint32_t permissions);
 extern int efi_arm64_upper_clear_locked(efi_arm64_cpu_state*state);
 extern int efi_arm64_upper_invalidate_locked(efi_arm64_cpu_state*state);

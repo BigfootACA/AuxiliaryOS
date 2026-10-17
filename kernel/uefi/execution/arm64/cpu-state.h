@@ -39,6 +39,14 @@ extern int efi_arm64_cpu_cache_pin_level(
 	uint32_t permissions,mm_pinned_region**pin,uintn_t*physical
 );
 extern bool efi_arm64_cpu_memory_fault(struct efi_execution*image,cpu_context*context);
+/* Patches a successfully emulated trapped instruction at pc. */
+extern void efi_arm64_patch_note(struct efi_execution*image,uint64_t pc,uint32_t instruction);
+/* Emulates a patched site named by an SVC immediate. */
+extern exec_fast_result efi_arm64_patch_trap(struct efi_execution*image,cpu_context*context);
+/* Replaces a patched word fetched at pc with the instruction it stands for. */
+extern void efi_arm64_patch_unpatch(struct efi_execution*image,uint64_t pc,uint32_t*word);
+/* Reverts the patches of a code page the guest writes to. */
+extern bool efi_arm64_patch_write_fault(struct efi_execution*image,cpu_context*context);
 extern int efi_arm64_cpu_memory_access(struct efi_execution*image,struct mm_struct*mm,const exec_memory_access*access);
 extern int efi_arm64_cpu_translate(
 	efi_domain*domain,uint64_t address,arm64_stage1_access access,

@@ -5,6 +5,7 @@
 #include<arch/arm64/emulated-atomic.h>
 
 static vm_area*physical_area_locked(efi_arm64_cpu_state*state,uintn_t address,uint32_t wanted){
+	/* Patched code pages are remapped in the firmware view only; the physical view keeps the originals. */
 	vm_area*area=mm_find_area_locked(state->domain->physical_mm,address);
 	if(!area||!(area->flags&VM_PINNED)||!area->pinned||(area->prot&wanted)!=wanted)return NULL;
 	uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;

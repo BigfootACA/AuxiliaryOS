@@ -185,8 +185,10 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 	(void)owner;
 	uint64_t pc=context->arm64.elr,start=arm_read_cntvct();
-	if(efi_execution_emulate_register(image,context)){
+	uint32_t instruction=0;
+	if(efi_execution_emulate_trapped(image,context,&instruction)){
 		efi_service_trace_count(image,EFI_TRACE_EVENT_REGISTER,context,pc,arm_read_cntvct()-start);
+		efi_arm64_patch_note(image,pc,instruction);
 		return true;
 	}
 	efi_service_trace_exception(image,context);
@@ -205,8 +207,10 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 static bool memory_fault(exec_binding*binding,task*owner,cpu_context*context){
 #if defined(HAVE_cpu_context_aarch64)
 	(void)owner;
-	efi_service_trace_count(container_of(binding,efi_execution,binding),EFI_TRACE_EVENT_MEMORY_FAULT,context,context->arm64.elr,0);
-	return efi_arm64_cpu_memory_fault(container_of(binding,efi_execution,binding),context);
+	efi_execution*image=container_of(binding,efi_execution,binding);
+	efi_service_trace_count(image,EFI_TRACE_EVENT_MEMORY_FAULT,context,context->arm64.elr,0);
+	if(efi_arm64_patch_write_fault(image,context))return true;
+	return efi_arm64_cpu_memory_fault(image,context);
 #else
 	(void)binding;
 	(void)owner;
@@ -228,11 +232,24 @@ static int memory_access(exec_binding*binding,task*owner,mm_struct*mm,const exec
 #endif
 }
 
+static exec_fast_result fast_trap(exec_binding*binding,task*owner,cpu_context*context){
+#if defined(HAVE_cpu_context_aarch64)
+	(void)owner;
+	return efi_arm64_patch_trap(container_of(binding,efi_execution,binding),context);
+#else
+	(void)binding;
+	(void)owner;
+	(void)context;
+	return EXEC_FAST_NONE;
+#endif
+}
+
 const exec_binding_ops efi_execution_ops={
 	.attach=attach,
 	.release=release,
 	.syscall=efi_execution_syscall,
 	.fault=fault,
+	.fast_trap=fast_trap,
 	.resume=efi_execution_resume,
 	.memory_fault=memory_fault,
 	.memory_access=memory_access,

@@ -125,6 +125,7 @@ static uint64_t summary_last_pc[EFI_TRACE_EVENT_COUNT];
 static uint64_t summary_last_caller;
 static uint64_t summary_deadline;
 static uint32_t summary_instruction[32];
+static bool summary_patched[32];
 static uint64_t summary_instruction_count[32];
 static uint64_t summary_instruction_ticks[32];
 static uint64_t summary_at_min=UINT64_MAX,summary_at_max;
@@ -157,10 +158,11 @@ static void summary(void){
 		uint64_t count=__atomic_exchange_n(&summary_instruction_count[i],0,__ATOMIC_RELAXED);
 		uint64_t ticks=__atomic_exchange_n(&summary_instruction_ticks[i],0,__ATOMIC_RELAXED);
 		if(count)log_info(
-			"EFI trap %08x: %llu, %lluus",summary_instruction[i],
+			"EFI trap %08x%s: %llu, %lluus",summary_instruction[i],summary_patched[i]?" patched":"",
 			(unsigned long long)count,(unsigned long long)(ticks*1000000/frequency)
 		);
 		summary_instruction[i]=0;
+		summary_patched[i]=false;
 	}
 	if(used<sizeof(text)&&summary_at_max)used+=snprintf(
 		text+used,sizeof(text)-used," AT %#llx-%#llx",(unsigned long long)summary_at_min,(unsigned long long)summary_at_max
@@ -177,26 +179,45 @@ static void summary(void){
 }
 #endif
 
+#if defined(HAVE_cpu_context_aarch64)
+static void count_instruction(uint32_t instruction,bool patched,uint64_t x0,uint64_t ticks){
+	for(unsigned i=0;i<ARRAY_SIZE(summary_instruction);i++){
+		if(summary_instruction[i]&&(summary_instruction[i]!=instruction||summary_patched[i]!=patched))continue;
+		summary_instruction[i]=instruction;
+		summary_patched[i]=patched;
+		summary_instruction_count[i]++;
+		summary_instruction_ticks[i]+=ticks;
+		break;
+	}
+	if((instruction&0xffffffe0U)==0xd5087800U){
+		if(x0<summary_at_min)summary_at_min=x0;
+		if(x0>summary_at_max)summary_at_max=x0;
+	}
+}
+#endif
+
+void efi_service_trace_patched(const cpu_context*context,uint32_t instruction,uint64_t ticks){
+#if defined(HAVE_cpu_context_aarch64)
+	if(!trace_errors||!context||context->arch!=ARCH_ARM64)return;
+	__atomic_add_fetch(&summary_events[EFI_TRACE_EVENT_REGISTER],1,__ATOMIC_RELAXED);
+	summary_last_pc[EFI_TRACE_EVENT_REGISTER]=context->arm64.elr;
+	count_instruction(instruction,true,context->arm64.x0,ticks);
+	summary();
+#else
+	(void)context;
+	(void)instruction;
+	(void)ticks;
+#endif
+}
+
 void efi_service_trace_count(efi_execution*image,efi_service_trace_event event,const cpu_context*context,uint64_t pc,uint64_t ticks){
 #if defined(HAVE_cpu_context_aarch64)
 	if(!trace_errors||event>=EFI_TRACE_EVENT_COUNT||!context||context->arch!=ARCH_ARM64)return;
 	__atomic_add_fetch(&summary_events[event],1,__ATOMIC_RELAXED);
 	summary_last_pc[event]=context->arm64.elr;
 	uint32_t instruction=0;
-	if(event==EFI_TRACE_EVENT_REGISTER&&!efi_arm64_cpu_fetch_instruction(image,pc,&instruction)&&instruction){
-		for(unsigned i=0;i<ARRAY_SIZE(summary_instruction);i++){
-			if(summary_instruction[i]&&summary_instruction[i]!=instruction)continue;
-			summary_instruction[i]=instruction;
-			summary_instruction_count[i]++;
-			summary_instruction_ticks[i]+=ticks;
-			break;
-		}
-		uint64_t x0=context->arm64.x0;
-		if((instruction&0xffffffe0U)==0xd5087800U){
-			if(x0<summary_at_min)summary_at_min=x0;
-			if(x0>summary_at_max)summary_at_max=x0;
-		}
-	}
+	if(event==EFI_TRACE_EVENT_REGISTER&&!efi_arm64_cpu_fetch_instruction(image,pc,&instruction)&&instruction)
+		count_instruction(instruction,false,context->arm64.x0,ticks);
 	summary();
 #else
 	(void)image;

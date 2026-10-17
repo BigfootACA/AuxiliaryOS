@@ -79,6 +79,13 @@ static void report_emulated(efi_execution*image){
 	}
 }
 
+static void disassemble(uint64_t at,uint32_t word,char*text){
+	/* The second word stops the decoder's run-of-NOPs scan. */
+	uint32_t words[2]={word,~word};
+	text[0]=0;
+	disasm_at((uint64_t)(uintptr_t)words,at,text);
+}
+
 static void report_code(efi_execution*image,uint64_t pc){
 	if(pc%4){
 		log_error("  [misaligned PC]");
@@ -86,15 +93,25 @@ static void report_code(efi_execution*image,uint64_t pc){
 	}
 	uint64_t start=pc>=REPORT_CODE_BEFORE*4?pc-REPORT_CODE_BEFORE*4:0;
 	for(uint64_t at=start;at<=pc+REPORT_CODE_AFTER*4;at+=4){
-		/* The second word stops the decoder's run-of-NOPs scan. */
-		uint32_t words[2]={0,0};
-		char text[128]="[unreadable]";
-		if(!efi_arm64_cpu_fetch_instruction(image,at,&words[0])){
-			words[1]=~words[0];
-			text[0]=0;
-			disasm_at((uint64_t)(uintptr_t)words,at,text);
+		uint32_t fetched,original;
+		char text[128]="[unreadable]",patched[128];
+		if(efi_arm64_cpu_fetch_instruction(image,at,&fetched)){
+			log_error(" %c %016llx: %s",at==pc?'>':' ',(unsigned long long)at,text);
+			continue;
 		}
-		log_error(" %c %016llx: %08x  %s",at==pc?'>':' ',(unsigned long long)at,words[0],text);
+		/* A patched site shows the loader's instruction and what replaced it. */
+		original=fetched;
+		efi_arm64_patch_unpatch(image,at,&original);
+		disassemble(at,original,text);
+		if(original==fetched){
+			log_error(" %c %016llx: %08x  %s",at==pc?'>':' ',(unsigned long long)at,fetched,text);
+			continue;
+		}
+		disassemble(at,fetched,patched);
+		log_error(
+			" %c %016llx: %08x -> %08x  %s -> %s",
+			at==pc?'>':' ',(unsigned long long)at,original,fetched,text,patched
+		);
 	}
 }
 

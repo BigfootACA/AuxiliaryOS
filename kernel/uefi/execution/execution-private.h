@@ -191,6 +191,24 @@ extern bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_con
 extern bool efi_execution_emulate_register(efi_execution*image,cpu_context*context);
 /* Only the native engine supplies an authenticated system-register ISS. */
 extern bool efi_execution_emulate_native_register(efi_execution*image,cpu_context*context);
+/* As efi_execution_emulate_register, also returning the instruction word it fetched at ELR. */
+extern bool efi_execution_emulate_trapped(efi_execution*image,cpu_context*context,uint32_t*fetched);
+/* Emulates a known instruction at ELR; undefined selects the EL0 Undefined
+ * class, under which SMC, HVC and emulated atomics are recognised. */
+extern bool efi_execution_emulate_word(efi_execution*image,cpu_context*context,uint32_t instruction,bool undefined);
+/* How a patched copy of an emulated instruction returns to the guest. */
+typedef enum efi_patch_kind{
+	EFI_PATCH_NONE,
+	/* Rewritten in place to an equivalent unprivileged instruction. */
+	EFI_PATCH_CONSTANT,
+	/* Emulated and returned to immediately. */
+	EFI_PATCH_DIRECT,
+	/* Emulated, then the host translation view is reactivated. */
+	EFI_PATCH_RESUME,
+	/* Emulated, then the full return path delivers pending events. */
+	EFI_PATCH_EXIT,
+}efi_patch_kind;
+extern efi_patch_kind efi_execution_patch_kind(uint32_t instruction);
 extern void efi_execution_callbacks_release(efi_execution*image);
 extern void efi_execution_callbacks_unwind(efi_execution*image,unsigned depth);
 extern void efi_execution_images_release(efi_execution*image);

@@ -25,9 +25,14 @@ static int cache_page(efi_arm64_cpu_state*state,uintn_t virtual,uintn_t physical
 	if(virtual<VIRT_USER_START||virtual>=VIRT_USER_END||virtual%PAGE_SIZE||physical%PAGE_SIZE)return EFAULT;
 	size_t offset=0;
 	uint32_t source_prot=0;
-	mm_pinned_region*pin=efi_arm64_physical_pin(state,physical,&offset,&source_prot);
-	if(!pin)return EFAULT;
-	permissions&=source_prot;
+	/* Patched code executes from its shadow in every translation regime. */
+	mm_pinned_region*pin=efi_arm64_patch_shadow(state,physical);
+	if(pin)permissions&=~VM_WRITE;
+	else{
+		pin=efi_arm64_physical_pin(state,physical,&offset,&source_prot);
+		if(!pin)return EFAULT;
+		permissions&=source_prot;
+	}
 	int error=mm_map_pinned_cached_page(state->native_mm,virtual,pin,offset,permissions);
 	mm_pinned_unref(pin);
 	return error;

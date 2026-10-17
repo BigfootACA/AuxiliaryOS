@@ -49,6 +49,7 @@ void efi_allocation_publish_locked(
 		.length=pages,
 	};
 	efi_inventory_unlock();
+	efi_domain_memory_reused_locked(view->domain,mm_pinned_phys(view->memory)+first*PAGE_SIZE,pages);
 	*view->free_pages-=pages;
 	if(view->extra)view->extra->retained=true;
 	efi_domain_memory_changed_locked(view->domain,EFI_MEMORY_MAPPING_UPDATED);

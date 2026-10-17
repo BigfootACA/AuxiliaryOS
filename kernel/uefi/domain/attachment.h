@@ -21,6 +21,9 @@ typedef struct efi_domain_attachment{
 	void(*release)(struct efi_domain_attachment*attachment);
 	/* domain->lock is held; do not acquire lifecycle_lock or mutate attachments. */
 	void(*memory_changed)(struct efi_domain_attachment*attachment,efi_memory_change change);
+	/* As above; these pages were handed out again and get new contents
+	 * without passing through the guest. */
+	void(*memory_reused)(struct efi_domain_attachment*attachment,uintn_t physical,size_t pages);
 	unsigned pins;
 }efi_domain_attachment;
 

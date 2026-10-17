@@ -18,12 +18,17 @@ static void memory_changed(efi_domain_attachment*attachment,efi_memory_change ch
 	else (void)efi_arm64_native_clear_locked(state);
 }
 
+static void memory_reused(efi_domain_attachment*attachment,uintn_t physical,size_t pages){
+	efi_arm64_patch_reused_locked(container_of(attachment,efi_arm64_cpu_state,attachment),physical,pages);
+}
+
 static void release(efi_domain_attachment*attachment){
 	efi_arm64_cpu_state*state=container_of(attachment,efi_arm64_cpu_state,attachment);
 	(void)efi_arm64_native_clear_locked(state);
 	efi_arm64_upper_release_locked(state);
 	mm_unref(state->native_mm);
 	state->native_mm=NULL;
+	efi_arm64_patch_release_locked(state);
 	efi_arm64_table_release(state);
 	free(state);
 }
@@ -73,6 +78,7 @@ static int prepare_level(efi_domain*domain,arm64_stage1_level level){
 	state->attachment.key=architecture_keys+level;
 	state->attachment.release=release;
 	state->attachment.memory_changed=memory_changed;
+	state->attachment.memory_reused=memory_reused;
 	mutex_init(&state->lock,"efi-arm64-cpu");
 	spinlock_init(&state->translation_lock);
 	state->translation_idle=(wait_queue)wait_queue_initiator("efi-arm64-translation");

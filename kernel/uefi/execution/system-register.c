@@ -19,6 +19,11 @@
 #define EFI_ARM64_SYSTEM_OPCODE UINT32_C(0xD5000000)
 #define EFI_ARM64_CACHE_MASK UINT32_C(0xFFFFFFE0)
 #define EFI_ARM64_FIRMWARE_MASK UINT32_C(0xFFE0001F)
+/* MSR (immediate) to PSTATE fields: op1 bits 18:16 and op2 bits 7:5 select. */
+#define EFI_ARM64_PSTATE_MASK UINT32_C(0xFFF8F01F)
+#define EFI_ARM64_PSTATE_OPCODE UINT32_C(0xD500401F)
+#define EFI_ARM64_PSTATE_FIELD UINT32_C(0x000700E0)
+#define EFI_ARM64_PSTATE_DAIFSET UINT32_C(0x000300C0)
 #define EFI_ARM64_ISAR0_NATIVE_MASK UINT64_C(0x000ffffff0fffff0)
 #define EFI_ARM64_ISAR1_JSCVT_MASK (UINT64_C(15)<<12)
 #define EFI_ARM64_ISAR1_FCMA_MASK (UINT64_C(15)<<16)
@@ -256,11 +261,57 @@ static bool cache_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32
 }
 #endif
 
-static bool emulate_register(efi_execution*image,cpu_context*context,bool native){
+efi_patch_kind efi_execution_patch_kind(uint32_t instruction){
+#if defined(HAVE_cpu_context_aarch64)
+	uint32_t opcode=instruction&EFI_ARM64_MRS_MASK;
+	efi_arm64_system_register reg=(efi_arm64_system_register)((instruction>>5)&UINT16_MAX);
+	arm64_stage1_register translation;
+	if(instruction==EFI_ARM64_SMC)return EFI_PATCH_DIRECT;
+	/* Under an emulated EL2 an HVC is a hypercall that may change level. */
+	if((instruction&EFI_ARM64_FIRMWARE_MASK)==EFI_ARM64_HVC)return EFI_PATCH_EXIT;
+	if(opcode==EFI_ARM64_MRS_OPCODE)return reg==EFI_ARM64_CURRENT_EL?EFI_PATCH_CONSTANT:EFI_PATCH_DIRECT;
+	if(opcode==EFI_ARM64_MSR_OPCODE){
+		/* A new translation regime takes effect through the host view. */
+		if(translation_register(reg,&translation))return EFI_PATCH_RESUME;
+		/* Masks, stack selection and exception state steer the return path. */
+		switch(reg){
+			case EFI_ARM64_DAIF:case EFI_ARM64_SPSEL:case EFI_ARM64_SP_EL0:
+			case EFI_ARM64_ELR:case EFI_ARM64_SPSR:return EFI_PATCH_EXIT;
+			default:return EFI_PATCH_DIRECT;
+		}
+	}
+	switch(instruction&EFI_ARM64_CACHE_MASK){
+		case EFI_ARM64_AT_S1E1R:case EFI_ARM64_AT_S1E1W:case EFI_ARM64_AT_S1E0R:case EFI_ARM64_AT_S1E0W:
+		case EFI_ARM64_DC_CVAU:case EFI_ARM64_DC_CVAC:case EFI_ARM64_DC_CIVAC:
+		case EFI_ARM64_IC_IVAU:case EFI_ARM64_IC_IALLU:case EFI_ARM64_IC_IALLUIS:
+			return EFI_PATCH_DIRECT;
+		case EFI_ARM64_TLBI_VMALLE1:case EFI_ARM64_TLBI_VAE1:case EFI_ARM64_TLBI_ASIDE1:
+		case EFI_ARM64_TLBI_VAAE1:case EFI_ARM64_TLBI_VALE1:case EFI_ARM64_TLBI_VAALE1:
+		case EFI_ARM64_TLBI_VMALLE1IS:case EFI_ARM64_TLBI_VAE1IS:case EFI_ARM64_TLBI_ASIDE1IS:
+		case EFI_ARM64_TLBI_VAAE1IS:case EFI_ARM64_TLBI_VALE1IS:case EFI_ARM64_TLBI_VAALE1IS:
+			return EFI_PATCH_RESUME;
+		default:break;
+	}
+	/* MSR DAIFSet only masks; unmasking may deliver pending events. */
+	if((instruction&EFI_ARM64_PSTATE_MASK)==EFI_ARM64_PSTATE_OPCODE)
+		return (instruction&EFI_ARM64_PSTATE_FIELD)==EFI_ARM64_PSTATE_DAIFSET?EFI_PATCH_DIRECT:EFI_PATCH_EXIT;
+	/* Anything else, atomics in particular, is emulated from its own syndrome. */
+	return EFI_PATCH_NONE;
+#else
+	(void)instruction;
+	return EFI_PATCH_NONE;
+#endif
+}
+
+/*
+ * The trapped instruction: from the authenticated ISS of a native exit, else
+ * fetched at ELR. Exception returns finish here; everything else goes by its
+ * instruction word, which fetched receives.
+ */
+static bool emulate_register(efi_execution*image,cpu_context*context,bool native,uint32_t*fetched){
 #if defined(HAVE_cpu_context_aarch64)
 	cpu_context_aarch64*cpu=&context->arm64;
 	uint32_t instruction;
-	uint64_t value;
 	if(context->arch!=ARCH_ARM64)return false;
 	if(cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS&&cpu->esr_data.EC!=ESR_EC_UNKNOWN&&cpu->esr_data.EC!=ESR_EC_TRAP_ERET)return false;
 	if(native&&cpu->esr_data.EC==ESR_EC_TRAP_SYS_REG_INS){
@@ -273,11 +324,31 @@ static bool emulate_register(efi_execution*image,cpu_context*context,bool native
 			(((syndrome>>14)&7U)<<16)|(((syndrome>>10)&15U)<<12)|(((syndrome>>1)&15U)<<8)|
 			(((syndrome>>17)&7U)<<5)|((syndrome>>5)&31U);
 	}else if(efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction))return false;
+	if(fetched)*fetched=instruction;
 	if(cpu->esr_data.EC==ESR_EC_TRAP_ERET)return instruction==EFI_ARM64_ERET&&efi_arm64_exception_return(image,cpu);
-	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&(instruction&EFI_ARM64_FIRMWARE_MASK)==EFI_ARM64_HVC&&
+	return efi_execution_emulate_word(image,context,instruction,cpu->esr_data.EC==ESR_EC_UNKNOWN);
+#else
+	(void)image;
+	(void)context;
+	(void)native;
+	(void)fetched;
+	return false;
+#endif
+}
+
+bool efi_execution_emulate_trapped(efi_execution*image,cpu_context*context,uint32_t*fetched){
+	return emulate_register(image,context,false,fetched);
+}
+
+bool efi_execution_emulate_word(efi_execution*image,cpu_context*context,uint32_t instruction,bool undefined){
+#if defined(HAVE_cpu_context_aarch64)
+	cpu_context_aarch64*cpu=&context->arm64;
+	uint64_t value;
+	if(context->arch!=ARCH_ARM64)return false;
+	if(undefined&&(instruction&EFI_ARM64_FIRMWARE_MASK)==EFI_ARM64_HVC&&
 		image->arm64_cpu.highest_level==ARM64_EMULATED_LEVEL_EL2)
 		return efi_arm64_hypercall(image,cpu,(uint16_t)(instruction>>5));
-	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&(instruction==EFI_ARM64_SMC||instruction==EFI_ARM64_HVC)){
+	if(undefined&&(instruction==EFI_ARM64_SMC||instruction==EFI_ARM64_HVC)){
 		/* EL0 has no secure-monitor/hypervisor conduit. Complete SMCCC #0
 		 * calls with its standard unsupported result instead of injecting an
 		 * Undefined exception into firmware. Never forward guest arguments or
@@ -286,7 +357,7 @@ static bool emulate_register(efi_execution*image,cpu_context*context,bool native
 		cpu->elr+=sizeof(instruction);
 		return true;
 	}
-	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&arm64_atomic_instruction_candidate(instruction)&&efi_arm64_cpu_atomic_fault(image,cpu))return true;
+	if(undefined&&arm64_atomic_instruction_candidate(instruction)&&efi_arm64_cpu_atomic_fault(image,cpu))return true;
 	uint32_t opcode=instruction&EFI_ARM64_MRS_MASK;
 	if(opcode!=EFI_ARM64_MRS_OPCODE&&opcode!=EFI_ARM64_MSR_OPCODE){
 		if(efi_arm64_pstate_instruction(image,cpu,instruction))return true;
@@ -399,15 +470,16 @@ read:
 #else
 	(void)image;
 	(void)context;
-	(void)native;
+	(void)instruction;
+	(void)undefined;
 	return false;
 #endif
 }
 
 bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
-	return emulate_register(image,context,false);
+	return emulate_register(image,context,false,NULL);
 }
 
 bool efi_execution_emulate_native_register(efi_execution*image,cpu_context*context){
-	return emulate_register(image,context,true);
+	return emulate_register(image,context,true,NULL);
 }

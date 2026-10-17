@@ -11,6 +11,13 @@ void efi_domain_memory_changed_locked(efi_domain*domain,efi_memory_change change
 	}
 }
 
+void efi_domain_memory_reused_locked(efi_domain*domain,uintn_t physical,size_t pages){
+	for(list*l=list_first(domain->attachments);l;l=list_next(l)){
+		container_val(attachment,l,efi_domain_attachment,node);
+		if(attachment->memory_reused)attachment->memory_reused(attachment,physical,pages);
+	}
+}
+
 efi_domain_attachment*efi_domain_attachment_find(efi_domain*domain,const void*key){
 	if(!domain||!key)return NULL;
 	efi_domain_attachment*found=NULL;

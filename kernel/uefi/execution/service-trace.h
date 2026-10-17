@@ -85,6 +85,8 @@ typedef enum efi_service_trace_event{
 }efi_service_trace_event;
 /* Counts traps for the periodic activity summary. */
 extern void efi_service_trace_count(struct efi_execution*image,efi_service_trace_event event,const cpu_context*context,uint64_t pc,uint64_t ticks);
+/* Counts a patched site emulated on the fast trap path. */
+extern void efi_service_trace_patched(const cpu_context*context,uint32_t instruction,uint64_t ticks);
 extern void efi_service_trace_return(efi_service_trace_call call,struct efi_execution*image,struct task*owner,const cpu_context*context);
 extern void efi_service_trace_handoff(
 	struct efi_execution*image,efi_service_trace_handoff_stage stage,

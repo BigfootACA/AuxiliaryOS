@@ -3,21 +3,27 @@
 #include"cpu-state-private.h"
 
 typedef struct identity_cursor{
+	efi_arm64_cpu_state*state;
 	list*next;
 	vm_area*area;
+	uint32_t prot;
 }identity_cursor;
 
-static bool eligible(const vm_area*area){
-	if(area->end<=area->start||!(area->flags&VM_PINNED)||!area->pinned||!(area->prot&VM_READ)||area->offset<0)return false;
+/* Patched code pages map a shadow but keep their original identity view. */
+static bool eligible(efi_arm64_cpu_state*state,const vm_area*area,uint32_t*prot){
+	if(area->end<=area->start||!(area->flags&VM_PINNED)||!area->pinned||area->offset<0)return false;
+	if(efi_arm64_patch_identity_locked(state,area,prot))return true;
+	*prot=area->prot;
+	if(!(area->prot&VM_READ))return false;
 	uint64_t physical=mm_pinned_phys(area->pinned);
 	return physical<=UINT64_MAX-(uint64_t)area->offset&&physical+(uint64_t)area->offset==area->start;
 }
 
-static uint64_t leaf_value(const efi_arm64_cpu_state*state,const vm_area*area,uint64_t address){
+static uint64_t leaf_value(const efi_arm64_cpu_state*state,const vm_area*area,uint32_t prot,uint64_t address){
 	if(!area||area->start>address)return 0;
 	uint64_t value=address|EFI_ARM64_TABLE_VALID|EFI_ARM64_TABLE_NEXT|EFI_ARM64_TABLE_AF|EFI_ARM64_TABLE_ATTR;
-	if(!(area->prot&VM_WRITE))value|=EFI_ARM64_TABLE_RO;
-	if(!(area->prot&VM_EXEC)){
+	if(!(prot&VM_WRITE))value|=EFI_ARM64_TABLE_RO;
+	if(!(prot&VM_EXEC)){
 		value|=EFI_ARM64_TABLE_UXN;
 		if(state->translation.regime!=ARM64_STAGE1_REGIME_EL2)value|=EFI_ARM64_TABLE_PXN;
 	}
@@ -30,7 +36,7 @@ static vm_area*next_area(identity_cursor*cursor,uint64_t address){
 	while(cursor->next){
 		vm_area*area=container_of(cursor->next,vm_area,node);
 		cursor->next=list_next(cursor->next);
-		if(area->end>address&&eligible(area)){
+		if(area->end>address&&eligible(cursor->state,area,&cursor->prot)){
 			cursor->area=area;
 			return area;
 		}
@@ -62,7 +68,8 @@ static int missing_tables(efi_arm64_cpu_state*state,size_t*needed){
 	*needed=0;
 	for(list*node=list_first(state->domain->mm->areas);node;node=list_next(node)){
 		container_val(area,node,vm_area,node);
-		if(!eligible(area))continue;
+		uint32_t prot;
+		if(!eligible(state,area,&prot))continue;
 		for(unsigned level=1;level<=3;level++){
 			unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(4U-level);
 			uint64_t first=area->start>>shift,end=(area->end-1)>>shift;
@@ -105,7 +112,7 @@ static int sync_table(efi_arm64_cpu_state*state,uint64_t physical,unsigned level
 			int error=sync_table(state,descriptor&EFI_ARM64_TABLE_ADDRESS,level+1,address,cursor);
 			if(error)return error;
 		}else{
-			uint64_t value=leaf_value(state,area,address);
+			uint64_t value=leaf_value(state,area,cursor->prot,address);
 			if(value!=descriptor)__atomic_store_n(table+index,value,__ATOMIC_RELEASE);
 		}
 	}
@@ -147,7 +154,7 @@ int efi_arm64_table_refresh(efi_arm64_cpu_state*state){
 			}
 			continue;
 		}
-		identity_cursor cursor={.next=list_first(state->domain->mm->areas)};
+		identity_cursor cursor={.state=state,.next=list_first(state->domain->mm->areas)};
 		if(!error)error=sync_table(state,state->root,0,0,&cursor);
 		spinlock_unlock(&state->domain->mm->lock);
 		if(!error){
