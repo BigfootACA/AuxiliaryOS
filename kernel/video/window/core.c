@@ -476,7 +476,7 @@ static int window_create_internal(
 	compositor->updating=false;
 	*result=win;
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
-	log_info(
+	log_verb(
 		"window-create: id=%u vis=%d ignore=%d no-kbd-focus=%d opaque=%d %zux%zu @%lld,%lld z=%d",
 		id,config->visible?1:0,config->input_ignore?1:0,
 		config->keyboard_focus_ignore?1:0,state.opaque?1:0,
@@ -711,7 +711,7 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 		{
 			static unsigned moves;
 			if(__atomic_fetch_add(&moves,1,__ATOMIC_RELAXED)<8U)
-				log_info(
+				log_verb(
 					"overlay-move: layer=%lld,%lld content=%zux%zu info=%zux%zu -> %lld,%lld",
 					(long long)info.state.x,(long long)info.state.y,
 					win->content.width,win->content.height,info.width,info.height,
@@ -753,7 +753,7 @@ int window_move_deferred(window*win,int64_t x,int64_t y,bool defer){
 	{
 		static unsigned moves;
 		if(__atomic_fetch_add(&moves,1,__ATOMIC_RELAXED)<16U)
-			log_info(
+			log_verb(
 				"window-move: id=%u -> %lld,%lld",
 				win->id,(long long)x,(long long)y
 			);
@@ -824,7 +824,7 @@ int window_set_visible(window*win,bool visible){
 		return r;
 	}
 	if(!need_flush){
-		log_info("window-visible: id=%u vis=%d",win->id,visible?1:0);
+		log_verb("window-visible: id=%u vis=%d",win->id,visible?1:0);
 		return 0;
 	}
 	r=display_layer_get_info(win->layer,&info);
@@ -848,7 +848,7 @@ int window_set_visible(window*win,bool visible){
 		/* The state is committed and remains dirty for the next compose. */
 		return 0;
 	}
-	log_info("window-visible: id=%u vis=%d",win->id,visible?1:0);
+	log_verb("window-visible: id=%u vis=%d",win->id,visible?1:0);
 	return 0;
 }
 
@@ -939,7 +939,7 @@ static int window_restack(window*win,bool raise){
 	else{
 		static unsigned restacks;
 		if(__atomic_fetch_add(&restacks,1,__ATOMIC_RELAXED)<16U)
-			log_info("window-restack: id=%u raise=%d",win->id,raise?1:0);
+			log_verb("window-restack: id=%u raise=%d",win->id,raise?1:0);
 	}
 	return r;
 }

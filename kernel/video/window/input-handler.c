@@ -511,7 +511,7 @@ static void window_input_process_frame(window_input_frame*frame){
 	if(unlikely(!(target=window_input_acquire_target(frame->device,false)))){
 		static unsigned missed;
 		if(__atomic_fetch_add(&missed,1,__ATOMIC_RELAXED)<8U)
-			log_info("window-input: drop %s frame type=%u (no output)",
+			log_verb("window-input: drop %s frame type=%u (no output)",
 				frame->device->name?:"?",frame->events[0].type);
 		return;
 	}

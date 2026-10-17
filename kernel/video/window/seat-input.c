@@ -323,7 +323,7 @@ static void window_seat_pointer_button_locked(
 	{
 		static unsigned buttons;
 		if(__atomic_fetch_add(&buttons,1,__ATOMIC_RELAXED)<8U)
-			log_info(
+			log_verb(
 				"window-seat: button code=%u value=%d target=%u vis=%d z=%d local=%"FMT_64",%"FMT_64,
 				input->code,input->value,
 				target?target->config.id:0U,
@@ -449,7 +449,7 @@ static int window_seat_pointer_flush_locked(
 		static unsigned placed;
 		seat->pointer_placed=true;
 		if(__atomic_fetch_add(&placed,1,__ATOMIC_RELAXED)<8U)
-			log_info(
+			log_verb(
 				"window-seat: pointer %s -> %"FMT_64",%"FMT_64,
 				source->device->name?:"?",(int64_t)x,(int64_t)y
 			);

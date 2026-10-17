@@ -854,7 +854,7 @@ static int display_screen_flush(screen*scr,const area*dirty){
 			uint64_t ms=started&&timer_is_initialized()?timer_read_milliseconds()-started:0;
 			unsigned n=__atomic_fetch_add(&compose_calls,1,__ATOMIC_RELAXED)+1U;
 			if((n<=16U||ms>=8U||(n&63U)==0U)&&compose_logs<80U){
-				log_info(
+				log_verb(
 					"display-compose: %llu,%llu %llux%llu layers=%zu views=%zu ms=%llu n=%u r=%d",
 					(unsigned long long)composed.s.x,
 					(unsigned long long)composed.s.y,

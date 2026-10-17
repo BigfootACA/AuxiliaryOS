@@ -109,7 +109,7 @@ int window_present(window*win,const area*dirty){
 		uint64_t h=dirty->d.y>dirty->s.y?dirty->d.y-dirty->s.y:0;
 		if(presents<24U||w>64U||h>64U){
 			if(presents<40U)
-				log_info(
+				log_verb(
 					"window-present: id=%u ignore=%d %llux%llu dirty=%llu,%llu %llux%llu",
 					win->id,win->input_ignore?1:0,
 					(unsigned long long)scr->width,(unsigned long long)scr->height,
