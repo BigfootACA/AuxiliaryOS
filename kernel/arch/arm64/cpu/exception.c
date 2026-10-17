@@ -364,7 +364,32 @@ static void exception_exit_to_user(cpu_context*ctx){
 	signal_restore_deferred_mask(task_current());
 }
 
+bool arm64_trap_timing;
+static uint64_t trap_timing[4];
+
+/* Takes the user-mode trap totals: count, dispatch, return path, gap ticks. */
+void arm64_trap_timing_take(uint64_t out[4]){
+	for(unsigned i=0;i<4;i++)out[i]=__atomic_exchange_n(&trap_timing[i],0,__ATOMIC_RELAXED);
+}
+
+static void trap_timing_account(uint64_t start,uint64_t dispatched){
+	static uint64_t last_exit;
+	uint64_t end=arm_read_cntvct();
+	__atomic_add_fetch(&trap_timing[0],1,__ATOMIC_RELAXED);
+	__atomic_add_fetch(&trap_timing[1],dispatched-start,__ATOMIC_RELAXED);
+	__atomic_add_fetch(&trap_timing[2],end-dispatched,__ATOMIC_RELAXED);
+	/* Time spent outside trap_handler since the previous user trap returned:
+	 * the vector, the hardware exception and the user code in between. */
+	if(last_exit&&start>last_exit)__atomic_add_fetch(&trap_timing[3],start-last_exit,__ATOMIC_RELAXED);
+	last_exit=end;
+}
+
 void trap_handler(exception_type type,cpu_context*ctx){
+	/* Only tasks bound to a foreign executable format: blocking syscalls of
+	 * ordinary processes would swamp the per-trap average. */
+	task*timed_task=arm64_trap_timing&&(type&EXC_EL_MASK)==EXC_EL_LOW?task_current():NULL;
+	bool timed=timed_task&&timed_task->exec_binding&&(type&EXC_TYPE_MASK)==EXC_TYPE_SYNC;
+	uint64_t start=timed?arm_read_cntvct():0;
 	if((type&EXC_EL_MASK)==EXC_EL_LOW){
 		task*current=task_current();
 		if(current&&current->scope==TASK_USER){
@@ -374,6 +399,8 @@ void trap_handler(exception_type type,cpu_context*ctx){
 	}
 	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
 	trap_dispatch(type,ctx);
+	uint64_t dispatched=timed?arm_read_cntvct():0;
 	// everything below only applies on the way back out to user mode
 	if((type&EXC_EL_MASK)==EXC_EL_LOW)exception_exit_to_user(ctx);
+	if(timed)trap_timing_account(start,dispatched);
 }

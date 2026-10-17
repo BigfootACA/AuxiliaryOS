@@ -11,6 +11,11 @@
 #include"arm64/cpu-state.h"
 #endif
 
+#if defined(HAVE_cpu_context_aarch64)
+extern bool arm64_trap_timing;
+extern void arm64_trap_timing_take(uint64_t out[4]);
+#endif
+
 static bool trace_enabled;
 static bool trace_errors;
 
@@ -83,6 +88,7 @@ static efi_service_trace_record snapshot(efi_execution*image,task*owner,const cp
 efi_service_trace_call efi_service_trace_enter(efi_execution*image,task*owner,const cpu_context*context){
 	efi_service_trace_call call={0};
 #if defined(HAVE_cpu_context_aarch64)
+	if(trace_errors)arm64_trap_timing=true;
 	if(!(trace_enabled||trace_errors)||!image||!owner||!context||context->arch!=ARCH_ARM64)return call;
 	const cpu_context_aarch64*cpu=&context->arm64;
 	if((cpu->esr&UINT16_MAX)!=EFI_SVC_IMMEDIATE||cpu->x8>=EFI_SVC_COUNT)return call;
@@ -118,9 +124,9 @@ static uint64_t summary_events[EFI_TRACE_EVENT_COUNT];
 static uint64_t summary_last_pc[EFI_TRACE_EVENT_COUNT];
 static uint64_t summary_last_caller;
 static uint64_t summary_deadline;
-static uint32_t summary_instruction[8];
-static uint64_t summary_instruction_count[8];
-static uint64_t summary_instruction_ticks[8];
+static uint32_t summary_instruction[32];
+static uint64_t summary_instruction_count[32];
+static uint64_t summary_instruction_ticks[32];
 static uint64_t summary_at_min=UINT64_MAX,summary_at_max;
 
 /* Logs which services and traps a busy Runtime used since the last summary. */
@@ -136,14 +142,23 @@ static void summary(void){
 		uint64_t count=__atomic_exchange_n(&summary_calls[i],0,__ATOMIC_RELAXED);
 		if(count)used+=snprintf(text+used,sizeof(text)-used," %u:%llu",i,(unsigned long long)count);
 	}
+	uint64_t timing[4];
+	arm64_trap_timing_take(timing);
+	if(timing[0])log_info(
+		"EFI trap timing: %llu traps, per trap %lluns dispatch, %lluns return, %lluns outside",
+		(unsigned long long)timing[0],(unsigned long long)(timing[1]*1000000000/frequency/timing[0]),
+		(unsigned long long)(timing[2]*1000000000/frequency/timing[0]),
+		(unsigned long long)(timing[3]*1000000000/frequency/timing[0])
+	);
 	uint64_t registers=__atomic_exchange_n(&summary_events[EFI_TRACE_EVENT_REGISTER],0,__ATOMIC_RELAXED);
 	uint64_t faults=__atomic_exchange_n(&summary_events[EFI_TRACE_EVENT_MEMORY_FAULT],0,__ATOMIC_RELAXED);
-	for(unsigned i=0;i<ARRAY_SIZE(summary_instruction)&&used<sizeof(text);i++){
+	/* One line per trapped encoding keeps every kind visible. */
+	for(unsigned i=0;i<ARRAY_SIZE(summary_instruction);i++){
 		uint64_t count=__atomic_exchange_n(&summary_instruction_count[i],0,__ATOMIC_RELAXED);
 		uint64_t ticks=__atomic_exchange_n(&summary_instruction_ticks[i],0,__ATOMIC_RELAXED);
-		if(count)used+=snprintf(
-			text+used,sizeof(text)-used," [%08x:%llu/%llums]",summary_instruction[i],
-			(unsigned long long)count,(unsigned long long)(ticks*1000/frequency)
+		if(count)log_info(
+			"EFI trap %08x: %llu, %lluus",summary_instruction[i],
+			(unsigned long long)count,(unsigned long long)(ticks*1000000/frequency)
 		);
 		summary_instruction[i]=0;
 	}
@@ -198,7 +213,7 @@ void efi_service_trace_exception(efi_execution*image,const cpu_context*context){
 	const cpu_context_aarch64*cpu=&context->arm64;
 	uint32_t instruction=0;
 	(void)efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction);
-	log_info(
+	log_verb(
 		"EFI runtime %llu exception: ESR %#llx FAR %#llx PC %#llx LR %#llx instruction %#x",
 		(unsigned long long)image->domain->id,(unsigned long long)cpu->esr,
 		(unsigned long long)cpu->far,(unsigned long long)cpu->elr,
@@ -235,7 +250,7 @@ void efi_service_trace_return(efi_service_trace_call call,efi_execution*image,ta
 			);
 			break;
 		}
-		log_info(
+		log_verb(
 			"EFI runtime %llu service %u failed: status %#llx, arguments %#llx %#llx %#llx %#llx, caller %#llx%s",
 			(unsigned long long)record.domain,(unsigned int)call.service,(unsigned long long)record.arguments[0],
 			(unsigned long long)call.arguments[0],(unsigned long long)call.arguments[1],
