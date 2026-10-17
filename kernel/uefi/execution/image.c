@@ -40,6 +40,12 @@ static int fini(exec_loader*loader){
 	return 0;
 }
 
+/* Names the preparation step that failed; the caller only sees an errno. */
+static int prepare_step(const char*step,int error){
+	if(error)log_warn("EFI image preparation: %s failed: %s",step,strerror(error));
+	return error;
+}
+
 static int prepare(exec_loader*loader,const exec_request*request,exec_image*result){
 	pe_image*pe=loader->userdata;
 	pe_reader reader={.read=efi_image_file_read,.context=loader->file};
@@ -52,16 +58,16 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	image->tpl=TPL_APPLICATION;
 	image->domain=request->context?efi_domain_ref(request->context):efi_domain_default_get();
 	if(!image->domain)return errno?:ENOMEM;
-	if((r=efi_execution_tables_create(image->domain)))return r;
-	if((r=efi_providers_refresh(image->domain)))return r;
+	if((r=prepare_step("tables",efi_execution_tables_create(image->domain))))return r;
+	if((r=prepare_step("providers",efi_providers_refresh(image->domain))))return r;
 #if defined(__aarch64__)
-	if((r=efi_arm64_cpu_prepare(image->domain)))return r;
+	if((r=prepare_step("CPU state",efi_arm64_cpu_prepare(image->domain))))return r;
 #endif
 	result->mm=efi_domain_mm_get(image->domain);
 	if(!result->mm)return ECANCELED;
 	CHKRET(file_get_size(loader->file,&file_size));
 	reader.size=file_size;
-	if((r=efi_image_materialize(image->domain,&reader,pe,0,&image->root)))return r;
+	if((r=prepare_step("materialize",efi_image_materialize(image->domain,&reader,pe,0,&image->root))))return r;
 	efi_image_record*record=image->root;
 	efi_image_state_set(record,EFI_IMAGE_RUNNING);
 	image->current=record;
@@ -77,7 +83,10 @@ static int prepare(exec_loader*loader,const exec_request*request,exec_image*resu
 	r=efi_load_options(request->argv,&options,&options_size);
 	if(!r)r=efi_image_publish(record,path,path_size,options,options_size);
 	free(path),free(options);
-	if(r)return r;
+	if(r){
+		log_warn("EFI image publish failed: %s",strerror(r));
+		return r;
+	}
 	result->type=EXEC_EFI;
 	result->entry=record->entry;
 	result->stack=record->stack+EFI_IMAGE_STACK_PAGES*PAGE_SIZE;

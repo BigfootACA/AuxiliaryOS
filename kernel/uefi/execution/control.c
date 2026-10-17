@@ -184,6 +184,7 @@ static int run_request(mm_struct*mm,uintn_t address){
 	if(pin->exec_error)r=pin->exec_error;
 	else if(mm_copy_to_user(mm,address,request,sizeof(*request)))r=EFAULT;
 done:
+	if(r)log_warn("efi run %s: %s",request->path,strerror(r));
 	if(pin)task_put(pin);
 	efi_domain_unref(domain);
 	free(request);
