@@ -14,6 +14,8 @@ typedef struct display_handoff_frame{
 }display_handoff_frame;
 
 typedef struct display_handoff_ops{
+	/* Optional: whether the device can retain scanout in its current state. */
+	bool(*supported)(device*dev);
 	int(*prepare)(device*dev,const display_handoff_frame*frame,void**prepared);
 	/* Tasks have retired. Drain may rebind scanout and must be reversible. */
 	int(*drain)(device*dev,void*prepared);

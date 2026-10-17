@@ -26,6 +26,8 @@ typedef struct display_output display_output;
 typedef struct display_pipeline_route display_pipeline_route;
 typedef struct display_plane_ops display_plane_ops;
 typedef struct display_crtc_ops display_crtc_ops;
+typedef struct display_crtc_handoff_ops display_crtc_handoff_ops;
+struct display_handoff_frame;
 typedef struct display_encoder_ops display_encoder_ops;
 typedef struct display_connector_ops display_connector_ops;
 typedef struct display_bridge_ops display_bridge_ops;
@@ -100,6 +102,21 @@ struct display_crtc_ops{
 	/* Failure leaves ownership with the caller so stop can be retried. */
 	int (*atomic_disable_checked)(display_crtc *crtc);
 	int(*atomic_flush)(display_crtc*crtc);
+	/* Optional native scanout of a retained framebuffer at machine handoff. */
+	const display_crtc_handoff_ops*handoff;
+};
+
+/* Mirrors display_handoff_ops for the CRTC that drives an output. */
+struct display_crtc_handoff_ops{
+	bool(*supported)(display_crtc*crtc,const display_timing*timing);
+	int(*prepare)(
+		display_crtc*crtc,const display_timing*timing,
+		const struct display_handoff_frame*frame,void**prepared
+	);
+	int(*drain)(display_crtc*crtc,void*prepared);
+	int(*rollback)(display_crtc*crtc,void*prepared);
+	void(*release)(display_crtc*crtc,void*prepared);
+	int(*commit)(display_crtc*crtc,void*prepared);
 };
 
 struct display_encoder_ops{

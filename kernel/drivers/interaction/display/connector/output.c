@@ -13,6 +13,7 @@
 #include"output-private.h"
 #include"../core/bridge-chain.h"
 #include<kernel/core/log.h>
+#include<kernel/interaction/display/display-handoff.h>
 
 #define DISPLAY_OUTPUT_INITIAL_MODE_CAPACITY 16U
 
@@ -783,10 +784,94 @@ out:
 	return r;
 }
 
+typedef struct display_pipeline_handoff{
+	display_crtc*crtc;
+	void*prepared;
+}display_pipeline_handoff;
+
+static const display_crtc_handoff_ops*pipeline_handoff_ops(display_output*output){
+	const display_crtc_handoff_ops*ops;
+	if(!output||!output->crtc||!output->crtc->ops)return NULL;
+	ops=output->crtc->ops->handoff;
+	if(!ops||!ops->supported||!ops->prepare||!ops->drain)return NULL;
+	if(!ops->rollback||!ops->release||!ops->commit)return NULL;
+	return ops;
+}
+
+static bool display_pipeline_handoff_supported(device*dev){
+	display_output*output=dev?dev->data:NULL;
+	const display_crtc_handoff_ops*ops=pipeline_handoff_ops(output);
+	bool supported=false;
+	if(!ops)return false;
+	mutex_lock_uninterruptible(&output->commit_lock);
+	if(output->active&&!output->stop_error&&output->current_mode<output->mode_count){
+		const display_timing*timing=&output->timings[output->current_mode];
+		supported=ops->supported(output->crtc,timing);
+	}
+	mutex_unlock(&output->commit_lock);
+	return supported;
+}
+
+static int display_pipeline_handoff_prepare(device*dev,const display_handoff_frame*frame,void**prepared){
+	display_output*output=dev?dev->data:NULL;
+	const display_crtc_handoff_ops*ops=pipeline_handoff_ops(output);
+	display_pipeline_handoff*handoff;
+	int r;
+	*prepared=NULL;
+	if(!ops)return ENOTSUP;
+	if(!(handoff=zalloc(sizeof(*handoff))))return ENOMEM;
+	mutex_lock_uninterruptible(&output->commit_lock);
+	if(!output->active||output->stop_error||output->current_mode>=output->mode_count)r=ENODEV;
+	else{
+		const display_timing*timing=&output->timings[output->current_mode];
+		r=ops->prepare(output->crtc,timing,frame,&handoff->prepared);
+	}
+	mutex_unlock(&output->commit_lock);
+	handoff->crtc=output->crtc;
+	*prepared=handoff;
+	return r;
+}
+
+static int display_pipeline_handoff_drain(device*dev,void*prepared){
+	display_pipeline_handoff*handoff=prepared;
+	(void)dev;
+	return handoff->crtc->ops->handoff->drain(handoff->crtc,handoff->prepared);
+}
+
+static int display_pipeline_handoff_rollback(device*dev,void*prepared){
+	display_pipeline_handoff*handoff=prepared;
+	(void)dev;
+	return handoff->crtc->ops->handoff->rollback(handoff->crtc,handoff->prepared);
+}
+
+static void display_pipeline_handoff_release(device*dev,void*prepared){
+	display_pipeline_handoff*handoff=prepared;
+	(void)dev;
+	if(!handoff)return;
+	if(handoff->prepared)handoff->crtc->ops->handoff->release(handoff->crtc,handoff->prepared);
+	free(handoff);
+}
+
+static int display_pipeline_handoff_commit(device*dev,void*prepared){
+	display_pipeline_handoff*handoff=prepared;
+	(void)dev;
+	return handoff->crtc->ops->handoff->commit(handoff->crtc,handoff->prepared);
+}
+
+static const display_handoff_ops display_pipeline_handoff_ops={
+	.supported=display_pipeline_handoff_supported,
+	.prepare=display_pipeline_handoff_prepare,
+	.drain=display_pipeline_handoff_drain,
+	.rollback=display_pipeline_handoff_rollback,
+	.release=display_pipeline_handoff_release,
+	.commit=display_pipeline_handoff_commit,
+};
+
 const display_ops display_pipeline_ops={
 	.set_mode=display_pipeline_set_mode,
 	.compose=display_pipeline_compose,
 	.flush=display_pipeline_flush,
+	.handoff=&display_pipeline_handoff_ops,
 };
 
 int display_output_deinit(display_output*output){

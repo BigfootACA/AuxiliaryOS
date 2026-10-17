@@ -30,7 +30,8 @@ bool display_endpoint_handoff_supported(display_endpoint*endpoint){
 	display_access access;
 	if(display_endpoint_access_begin(endpoint,&access))return false;
 	display_driver*driver=(display_driver*)access.device->driver;
-	bool supported=driver&&driver->ops&&complete_ops(driver->ops->handoff);
+	const display_handoff_ops*ops=driver&&driver->ops?driver->ops->handoff:NULL;
+	bool supported=complete_ops(ops)&&(!ops->supported||ops->supported(access.device));
 	display_endpoint_access_end(&access);
 	return supported;
 }
