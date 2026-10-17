@@ -398,6 +398,19 @@ void trap_handler(exception_type type,cpu_context*ctx){
 		}
 	}
 	if(unlikely(!ctx||ctx->arch!=ARCH_ARM64))return;
+	if((type&EXC_EL_MASK)==EXC_EL_LOW&&(type&EXC_TYPE_MASK)==EXC_TYPE_SYNC){
+		task*current=task_current();
+		exec_fast_result fast=exec_task_fast_trap(current,ctx);
+		if(fast!=EXEC_FAST_NONE){
+			uint64_t handled=timed?arm_read_cntvct():0;
+			/* Interrupts still reach the full return path, so a busy
+			 * task keeps being scheduled, signalled and frozen. */
+			if(fast==EXEC_FAST_EXIT||current->need_resched||signal_pending(current))
+				exception_exit_to_user(ctx);
+			if(timed)trap_timing_account(start,handled);
+			return;
+		}
+	}
 	trap_dispatch(type,ctx);
 	uint64_t dispatched=timed?arm_read_cntvct():0;
 	// everything below only applies on the way back out to user mode

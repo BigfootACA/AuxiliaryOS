@@ -42,6 +42,12 @@ bool exec_task_fault(task*owner,cpu_context*context){
 	return false;
 }
 
+exec_fast_result exec_task_fast_trap(task*owner,cpu_context*context){
+	exec_binding*binding=owner?owner->exec_binding:NULL;
+	if(binding&&binding->ops->fast_trap)return binding->ops->fast_trap(binding,owner,context);
+	return EXEC_FAST_NONE;
+}
+
 bool exec_task_memory_fault(task*owner,cpu_context*context){
 	exec_binding*binding=owner?owner->exec_binding:NULL;
 	if(binding&&binding->ops->memory_fault)return binding->ops->memory_fault(binding,owner,context);
