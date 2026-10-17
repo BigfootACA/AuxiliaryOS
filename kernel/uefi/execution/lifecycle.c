@@ -191,6 +191,7 @@ static bool fault(exec_binding*binding,task*owner,cpu_context*context){
 	}
 	efi_service_trace_exception(image,context);
 	if(efi_arm64_exception_route(image,&context->arm64))return true;
+	efi_execution_report(image,context,"unrecoverable EL0 exception");
 	efi_execution_abort(image,context->arm64.elr,"unrecoverable EL0 exception");
 	task_exit_signal(SIGSEGV);
 #else

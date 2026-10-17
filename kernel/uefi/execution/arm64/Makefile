@@ -9,6 +9,7 @@ target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el2-regis
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/identity-tables.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/identity-index.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/physical-access.c.o
+target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/report.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/native-mapping.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/upper-mapping.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/native-access.c.o

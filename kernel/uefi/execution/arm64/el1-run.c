@@ -10,6 +10,7 @@
 #define EFI_EL1_BUDGET_US 10000U
 
 static void fault(efi_execution*image,cpu_context*context,const char*reason){
+	efi_execution_report(image,context,reason);
 	efi_execution_abort(image,context->arm64.elr,reason);
 	task_exit_signal(SIGSEGV);
 }

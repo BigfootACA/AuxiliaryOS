@@ -42,13 +42,14 @@ case 13: if(m==0) t="?\0?\0TPIDR_EL0\0TPIDRRO_EL0\0"; break;case 14: switch(m) {
 uint64_t disasm_dbm(int k, int j, int i) {int e=(k<<6)|(~j&0x3F),l=6;uint64_t m,r;while(l>=0 && !(e&(1<<l))){l--;}if(l<1)return -1;e=1<<l;l=e-1;j&=l;i&=l;if(j==l)return -1;m=~0UL>>(64-(j+1));m=(m>>i)|(m<<(e-i));r=m;i=e;while(i<64){r|=(m<<i);i+=e;}return r;}
 
 /*** public API ***/
-uint64_t disasm(uint64_t addr, char *str)
+/* Decodes the word at addr as if it were located at pc. */
+uint64_t disasm_at(uint64_t addr, uint64_t pc, char *str)
 {
     uint32_t i=0;
     uint16_t op=0, om=0, j=0;
     uint8_t t=0, s=0, n=0, k=0, m=0, c=0, p=0, a=0, d=0, b=0, q=0, z=0, o=0;
     uint32_t ic32, ic32_20, ic32_15, ic32_16, ic32_5, ic32_8, ic32_22, ic32_13, ic32_14, ic32_9, ic32_10, ic32_21, ic32_4, ic32_12, ic32_24, ic32_11, ic32_18, ic32_27, ic32_28, ic32_29, ic32_25, ic32_26, ic32_23, ic32_30, ic32_19, ic32_31;
-    uint64_t iaddr=addr;
+    uint64_t iaddr=pc;
     char *names=NULL,*olds=str;
     char *pstate="?\0?\0?\0uao\0pan\0spsel\0daifs\0daifc\0";
     char *conds="eq\0ne\0cs\0cc\0mi\0pl\0vs\0vc\0hi\0ls\0ge\0lt\0gt\0le\0al\0nv\0";
@@ -2131,7 +2132,11 @@ uint64_t disasm(uint64_t addr, char *str)
     return addr+4;
 }
 
+uint64_t disasm(uint64_t addr, char *str)
+{
+    return disasm_at(addr, addr, str);
+}
+
 #ifdef __cplusplus
 }
 #endif
-
