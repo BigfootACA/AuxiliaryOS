@@ -1,5 +1,21 @@
 #include "unix-private.h"
 #include<kernel/time/timer.h>
+#include<kernel/task/handoff.h>
+
+/* No packet is selected while idle. Release receive serialization before
+ * acknowledging freeze, then reacquire it outside the endpoint spinlock.
+ * On error both locks are released; on success both are held for rechecking. */
+static int unix_receive_wait(unix_endpoint*endpoint,uint64_t deadline){
+	uint64_t now=timer_read_milliseconds();
+	int error=deadline&&now>=deadline?EAGAIN:0;
+	mutex_unlock(&endpoint->receive_lock);
+	if(!error)error=sched_handoff_wait(&endpoint->read_wait,&endpoint->lock,NULL,deadline?deadline-now:0);
+	spinlock_unlock(&endpoint->lock);
+	if(error)return error==ETIMEDOUT?EAGAIN:error;
+	if((error=mutex_lock_handoff(&endpoint->receive_lock)))return error;
+	spinlock_lock(&endpoint->lock);
+	return 0;
+}
 
 static int unix_enqueue(
 	unix_endpoint*destination,unix_packet*packet,bool nonblock,
@@ -25,12 +41,12 @@ static int unix_enqueue(
 			if(deadline){
 				uint64_t now=timer_read_milliseconds();
 				if(now>=deadline)r=ETIMEDOUT;
-				else r=wait_queue_wait_guarded_timeout(
-					&destination->write_wait,&destination->lock,deadline-now
+				else r=sched_handoff_wait(
+					&destination->write_wait,&destination->lock,NULL,deadline-now
 				);
 				if(r==ETIMEDOUT)r=EAGAIN;
-			}else r=wait_queue_wait_guarded(
-				&destination->write_wait,&destination->lock
+			}else r=sched_handoff_wait(
+				&destination->write_wait,&destination->lock,NULL,0
 			);
 			if(r)goto done;
 		}
@@ -243,7 +259,7 @@ static int unix_recv_packet(
 	bool peek=has_bit(message->flags,MSG_PEEK);
 	bool free_packet=false;
 	if(received)*received=0;
-	if(unlikely((r=mutex_lock(&endpoint->receive_lock))!=0))return r;
+	if(unlikely((r=mutex_lock_handoff(&endpoint->receive_lock))!=0))return r;
 	spinlock_lock(&endpoint->lock);
 	while(!(l=endpoint->receive.head)){
 		if(
@@ -255,17 +271,7 @@ static int unix_recv_packet(
 			r=EAGAIN;
 			goto empty;
 		}
-		if(deadline){
-			uint64_t now=timer_read_milliseconds();
-			if(now>=deadline)r=ETIMEDOUT;
-			else r=wait_queue_wait_guarded_timeout(
-				&endpoint->read_wait,&endpoint->lock,deadline-now
-			);
-			if(r==ETIMEDOUT)r=EAGAIN;
-		}else r=wait_queue_wait_guarded(
-			&endpoint->read_wait,&endpoint->lock
-		);
-		if(r)goto empty;
+		if((r=unix_receive_wait(endpoint,deadline)))return SETERR(r);
 	}
 	container_val(found,l,unix_packet,node);
 	packet=found;
@@ -318,7 +324,7 @@ static int unix_recv_stream(
 	bool waitall=has_bit(message->flags,MSG_WAITALL);
 	if(received)*received=0;
 	if(!message->length)return 0;
-	if(unlikely((r=mutex_lock(&endpoint->receive_lock))!=0))return r;
+	if(unlikely((r=mutex_lock_handoff(&endpoint->receive_lock))!=0))return r;
 	while(done<message->length){
 		spinlock_lock(&endpoint->lock);
 		while(!(l=endpoint->receive.head)){
@@ -330,17 +336,7 @@ static int unix_recv_stream(
 				r=EAGAIN;
 				goto eof;
 			}
-			if(deadline){
-				uint64_t now=timer_read_milliseconds();
-				if(now>=deadline)r=ETIMEDOUT;
-				else r=wait_queue_wait_guarded_timeout(
-					&endpoint->read_wait,&endpoint->lock,deadline-now
-				);
-				if(r==ETIMEDOUT)r=EAGAIN;
-			}else r=wait_queue_wait_guarded(
-				&endpoint->read_wait,&endpoint->lock
-			);
-			if(r)goto eof;
+			if((r=unix_receive_wait(endpoint,deadline)))goto out_unlocked;
 		}
 		container_val(found,l,unix_packet,node);
 		packet=found;
@@ -375,7 +371,7 @@ static int unix_recv_stream(
 		if(packet->offset==packet->length){
 			mutex_unlock(&endpoint->receive_lock);
 			unix_packet_free(packet);
-			mutex_lock_uninterruptible(&endpoint->receive_lock);
+			if((r=mutex_lock_handoff(&endpoint->receive_lock)))goto out_unlocked;
 		}
 		if(!waitall){
 			spinlock_lock(&endpoint->lock);
@@ -391,6 +387,7 @@ static int unix_recv_stream(
 	spinlock_unlock(&endpoint->lock);
 	out:
 	mutex_unlock(&endpoint->receive_lock);
+	out_unlocked:
 	if(received)*received=done;
 	if(done)return 0;
 	if(r)return SETERR(r);

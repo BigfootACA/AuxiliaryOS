@@ -208,6 +208,8 @@ static int handoff_selftest(void){
 	freeze_test();
 	handoff_stopped_test();
 	owner_exit_test();
+	handoff_mutex_test();
+	handoff_unix_test();
 	log_info("scheduler handoff self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;
 }

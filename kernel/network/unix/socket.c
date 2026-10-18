@@ -1,5 +1,6 @@
 #include "unix-private.h"
 #include<kernel/time/timer.h>
+#include<kernel/task/handoff.h>
 
 static int unix_release(socket*sock){
 	unix_endpoint*endpoint=sock?sock->private:NULL;
@@ -127,8 +128,8 @@ static int unix_connect_connection(
 			r=EAGAIN;
 			goto unlock_listener;
 		}
-		if((r=wait_queue_wait_guarded(
-			&listener->write_wait,&listener->lock
+		if((r=sched_handoff_wait(
+			&listener->write_wait,&listener->lock,NULL,0
 		))!=0)goto unlock_listener;
 	}
 	if(listener->closed||!listener->listening){
@@ -290,12 +291,12 @@ static int unix_accept(
 		if(deadline){
 			uint64_t now=timer_read_milliseconds();
 			if(now>=deadline)r=ETIMEDOUT;
-			else r=wait_queue_wait_guarded_timeout(
-				&listener->accept_wait,&listener->lock,deadline-now
+			else r=sched_handoff_wait(
+				&listener->accept_wait,&listener->lock,NULL,deadline-now
 			);
 			if(r==ETIMEDOUT)r=EAGAIN;
-		}else r=wait_queue_wait_guarded(
-			&listener->accept_wait,&listener->lock
+		}else r=sched_handoff_wait(
+			&listener->accept_wait,&listener->lock,NULL,0
 		);
 		if(r)goto done;
 	}
@@ -396,7 +397,7 @@ static int unix_shutdown(socket*sock,int how){
 	if(unlikely(!endpoint))RET(EINVAL);
 	if(unlikely(!(peer=unix_peer_get(endpoint))))RET(ENOTCONN);
 	if(how==SHUT_RD||how==SHUT_RDWR){
-		if((r=mutex_lock(&endpoint->receive_lock))!=0)goto done;
+		if((r=mutex_lock_handoff(&endpoint->receive_lock))!=0)goto done;
 		spinlock_lock(&endpoint->lock);
 		endpoint->read_shutdown=true;
 		packets=endpoint->receive;

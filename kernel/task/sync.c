@@ -74,6 +74,22 @@ int mutex_lock_uninterruptible(mutex*m){
 	return 0;
 }
 
+int mutex_lock_handoff(mutex*m){
+	if(unlikely(!m))return EINVAL;
+	sched_handoff_checkpoint();
+	spinlock_lock(&m->lock);
+	while(m->held){
+		int error=sched_handoff_wait(&m->wait,&m->lock,NULL,0);
+		if(error){
+			spinlock_unlock(&m->lock);
+			return error;
+		}
+	}
+	m->held=true;
+	spinlock_unlock(&m->lock);
+	return 0;
+}
+
 void mutex_unlock(mutex*m){
 	if(unlikely(!m))return;
 	spinlock_lock(&m->lock);

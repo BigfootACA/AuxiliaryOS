@@ -39,6 +39,9 @@ struct completion{
 extern void mutex_init(mutex*m,const char*name);
 extern int mutex_trylock(mutex*m);
 extern int mutex_lock(mutex*m);
+/* Explicit lock-free boundary; the caller must hold no other locks.
+ * Freezing leaves mutex ownership unchanged until acquisition resumes. */
+extern int mutex_lock_handoff(mutex*m);
 extern int mutex_lock_uninterruptible(mutex*m);
 extern void mutex_unlock(mutex*m);
 extern bool mutex_is_locked(mutex*m);
