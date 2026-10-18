@@ -11,10 +11,21 @@ import subprocess
 import time
 
 
+def counter_result(output, label):
+    pattern = (
+        rb"(?:^|\n)" + re.escape(label) + rb" ticks=0x([0-9a-fA-F]{16})"
+        rb" frequency=0x([0-9a-fA-F]{16})\r?\n"
+    )
+    match = re.search(pattern, output)
+    if match is None:
+        return None
+    return tuple(int(value, 16) for value in match.groups())
+
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--kind", choices=("upper-memory", "firmware-walk", "upper-tlbi", "upper-index", "lower-index"), default="upper-memory")
+    parser.add_argument("--kind", choices=("upper-memory", "firmware-walk", "upper-tlbi", "upper-index", "lower-index", "upper-sparse"), default="upper-memory")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     firmware = args.kind == "firmware-walk"
@@ -24,6 +35,7 @@ def run():
         "upper-tlbi": ("UpperTlbiBench", b"EFI_UPPER_TLBI_BENCH", b" rounds=16 pages=128", "16 actual TLBI rounds over 128 upper pages"),
         "upper-index": ("UpperIndexBench", b"EFI_UPPER_INDEX_BENCH", b" pages=4096 rounds=2", "4096 upper data/code aliases with TLBI and reverse remapping"),
         "lower-index": ("LowerIndexBench", b"EFI_LOWER_INDEX_BENCH", b" pages=8192 rounds=3", "8192 lower data/code aliases, forward/reverse/permuted faults"),
+        "upper-sparse": ("UpperSparseBench", b"EFI_UPPER_EMPTY_BENCH", b" rounds=256 branches=512", "256 empty TLBIs over 512 retained upper branches"),
     }[args.kind]
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -71,19 +83,27 @@ def run():
                     break
             else:
                 raise RuntimeError("benchmark deadline expired during " + phase)
-        match = re.search(label + rb" ticks=0x([0-9a-f]+) frequency=0x([0-9a-f]+)", output)
+        sample = counter_result(output, label)
         workload = label + expected in output
-        if not match or not workload or phase != "shutdown" or process.returncode != 0:
+        if sample is None or not workload or phase != "shutdown" or process.returncode != 0:
             raise RuntimeError("missing completed real EFI upper-memory benchmark")
-        ticks, frequency = (int(value, 16) for value in match.groups())
+        ticks, frequency = sample
         if not ticks or not frequency:
             raise RuntimeError("invalid architecture-counter sample")
         print(f"PASS: {description}: {ticks / frequency * 1000:.3f} ms; {ticks} ticks at {frequency} Hz")
+        if args.kind == "upper-sparse":
+            hot = counter_result(output, b"EFI_UPPER_HOT_BENCH")
+            if hot is None or b"EFI_UPPER_HOT_BENCH rounds=256 branches=512" not in output:
+                raise RuntimeError("missing sparse upper mapping/TLBI workload")
+            hot_ticks, hot_frequency = hot
+            if not hot_ticks or hot_frequency != frequency:
+                raise RuntimeError("invalid sparse mapping architecture-counter sample")
+            print(f"PASS: 256 single-leaf repopulations and TLBIs over 512 retained branches: {hot_ticks / hot_frequency * 1000:.3f} ms")
         if firmware:
-            cache = re.search(rb"EFI_FIRMWARE_CACHE_BENCH ticks=0x([0-9a-f]+) frequency=0x([0-9a-f]+)", output)
-            if not cache or b"EFI_FIRMWARE_CACHE_BENCH pairs=8192 pages=512" not in output:
+            cache = counter_result(output, b"EFI_FIRMWARE_CACHE_BENCH")
+            if cache is None or b"EFI_FIRMWARE_CACHE_BENCH pairs=8192 pages=512" not in output:
                 raise RuntimeError("missing actual cache maintenance workload")
-            cache_ticks, cache_frequency = (int(value, 16) for value in cache.groups())
+            cache_ticks, cache_frequency = cache
             if not cache_ticks or not cache_frequency:
                 raise RuntimeError("invalid cache architecture-counter sample")
             print(f"PASS: 8192 firmware DC/IC pairs, 512 pages: {cache_ticks / cache_frequency * 1000:.3f} ms")

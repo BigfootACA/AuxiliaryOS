@@ -11,10 +11,12 @@ BUILD_JOBS="${BUILD_JOBS:-8}"
 case "$BUILD_JOBS" in [1-8]);; *)echo 'BUILD_JOBS must be between 1 and 8' >&2;exit 2;;esac
 QEMU="${QEMU:-qemu-system-aarch64}"
 ALIAS_INDEX_KIND="${ALIAS_INDEX_KIND:-upper}"
+benchmark_kind="$ALIAS_INDEX_KIND-index"
 case "$ALIAS_INDEX_KIND" in
 	upper)fixture_name=native-alias-index-probe;guest_name=UpperIndexBench;;
 	lower)fixture_name=lower-index-probe;guest_name=LowerIndexBench;;
-	*)echo 'ALIAS_INDEX_KIND must be upper or lower' >&2;exit 2;;
+	sparse)fixture_name=upper-sparse-bench;guest_name=UpperSparseBench;benchmark_kind=upper-sparse;;
+	*)echo 'ALIAS_INDEX_KIND must be upper, lower or sparse' >&2;exit 2;;
 esac
 QEMU_ACCEL="${QEMU_ACCEL:-kvm}"
 case "$QEMU_ACCEL" in
@@ -51,7 +53,7 @@ machine=(-machine virt,virtualization=off,gic-version=2 -accel "$QEMU_ACCEL" -cp
 "$QEMU" "${machine[@]}" -machine "dumpdtb=$LOGDIR/dtb.dtb" >"$LOGDIR/dtb.log" 2>&1
 dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"
 qemu_test_register_guest "$LOGDIR/qemu.pid" "$LOGDIR/qmp.sock"
-python3 utils/efi-linux/upper-memory-bench-console.py --kind "$ALIAS_INDEX_KIND-index" --log "$LOGDIR/serial.log" -- \
+python3 utils/efi-linux/upper-memory-bench-console.py --kind "$benchmark_kind" --log "$LOGDIR/serial.log" -- \
 	"$QEMU" "${machine[@]}" -pidfile "$LOGDIR/qemu.pid" -dtb "$LOGDIR/dtb.dtb" -kernel "$kernel" \
 	-initrd "$LOGDIR/initramfs.cpio" -append loglevel=6 -serial stdio \
 	-qmp "unix:$LOGDIR/qmp.sock,server=on,wait=off" -gdb "unix:$LOGDIR/gdb.sock,server=on,wait=off" &

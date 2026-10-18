@@ -13,6 +13,7 @@ typedef enum alias_probe_kind{
 	ALIAS_PROBE_BENCHMARK,
 	ALIAS_PROBE_TLBI_BENCHMARK,
 	ALIAS_PROBE_INDEX_STRESS,
+	ALIAS_PROBE_SPARSE_INVALIDATION_BENCHMARK,
 }alias_probe_kind;
 
 typedef enum alias_descriptor_bits{
@@ -28,6 +29,13 @@ typedef enum alias_descriptor_bits{
 	ALIAS_INSTRUCTION_RET=0xD65F03C0,
 }alias_descriptor_bits;
 
+typedef enum alias_leaf_slot{
+	ALIAS_LEAF_FIRST_DATA,
+	ALIAS_LEAF_SECOND_DATA,
+	ALIAS_LEAF_CODE,
+	ALIAS_LEAF_SPARSE,
+}alias_leaf_slot;
+
 #define ALIAS_VIRTUAL_BASE UINT64_C(0x100000000)
 #define ALIAS_UPPER_BASE UINT64_C(0xfffff00000000000)
 #define ALIAS_TCR_EPD1 (UINT64_C(1)<<23)
@@ -39,10 +47,15 @@ typedef enum alias_descriptor_bits{
 #define ALIAS_TLBI_PAGES 128U
 #define ALIAS_TLBI_ROUNDS 16U
 #define ALIAS_INDEX_PAGES 4096U
+#define ALIAS_SPARSE_BRANCHES 512U
+#define ALIAS_SPARSE_ROUNDS 256U
+#define ALIAS_SPARSE_STRIDE (UINT64_C(512)*ALIAS_PAGE_SIZE)
 #ifndef EFI_ALIAS_PROBE_KIND
 #define EFI_ALIAS_PROBE_KIND ALIAS_PROBE_SUCCESS
 #endif
-#define ALIAS_TABLE_PAGES (ALIAS_TABLE_BASE_PAGES+(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_INDEX_STRESS?ALIAS_INDEX_PAGES/512U:0U))
+#define ALIAS_INDEX_TABLE_PAGES (EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_INDEX_STRESS?ALIAS_INDEX_PAGES/512U:0U)
+#define ALIAS_SPARSE_TABLE_PAGES (EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_SPARSE_INVALIDATION_BENCHMARK?ALIAS_SPARSE_BRANCHES-1U:0U)
+#define ALIAS_TABLE_PAGES (ALIAS_TABLE_BASE_PAGES+ALIAS_INDEX_TABLE_PAGES+ALIAS_SPARSE_TABLE_PAGES)
 
 void*memcpy(void*destination,const void*source,size_t size){
 	volatile uint8_t*out=destination;
@@ -209,6 +222,46 @@ static efi_status index_stress(efi_system_table*system,efi_address tables,efi_ad
 	return system->con_stdout->output_string(system->con_stdout,text);
 }
 
+static volatile uint64_t*sparse_alias(unsigned branch){
+	return (void*)(uintn_t)(ALIAS_UPPER_BASE+branch*ALIAS_SPARSE_STRIDE+ALIAS_LEAF_SPARSE*ALIAS_PAGE_SIZE);
+}
+
+static efi_status sparse_invalidation_benchmark(efi_system_table*system,uint64_t*physical){
+	for(unsigned branch=0;branch<ALIAS_SPARSE_BRANCHES;branch++)*sparse_alias(branch)=branch+1;
+	invalidate();
+	uint64_t begin,end,empty_ticks,frequency;
+	__asm__ volatile("isb; mrs %0,cntvct_el0":"=r"(begin)::"memory");
+	for(unsigned round=0;round<ALIAS_SPARSE_ROUNDS;round++)invalidate();
+	__asm__ volatile("isb; mrs %0,cntvct_el0":"=r"(end)::"memory");
+	empty_ticks=end-begin;
+	if(*sparse_alias(0)!=ALIAS_SPARSE_BRANCHES||*sparse_alias(ALIAS_SPARSE_BRANCHES-1)!=ALIAS_SPARSE_BRANCHES)return EFI_DEVICE_ERROR;
+	invalidate();
+	__asm__ volatile("isb; mrs %0,cntvct_el0":"=r"(begin)::"memory");
+	for(unsigned round=0;round<ALIAS_SPARSE_ROUNDS;round++){
+		unsigned branch=(round*73U)&(ALIAS_SPARSE_BRANCHES-1U);
+		*sparse_alias(branch)=round+1;
+		if(physical[ALIAS_PAGE_SIZE/sizeof(*physical)]!=round+1)return EFI_DEVICE_ERROR;
+		invalidate();
+	}
+	__asm__ volatile("isb; mrs %0,cntvct_el0; mrs %1,cntfrq_el0":"=r"(end),"=r"(frequency)::"memory");
+	uint64_t hot_ticks=end-begin;
+	if(physical[ALIAS_PAGE_SIZE/sizeof(*physical)]!=ALIAS_SPARSE_ROUNDS)return EFI_DEVICE_ERROR;
+	physical[ALIAS_PAGE_SIZE/sizeof(*physical)]=UINT64_C(0xfedcba9876543210);
+	char16 message[512],*out=message;
+	out=append_text(out,L"EFI_UPPER_EMPTY_BENCH ticks=0x");
+	out=append_hex(out,empty_ticks);
+	out=append_text(out,L" frequency=0x");
+	out=append_hex(out,frequency);
+	out=append_text(out,L"\r\nEFI_UPPER_EMPTY_BENCH rounds=256 branches=512\r\n");
+	out=append_text(out,L"EFI_UPPER_HOT_BENCH ticks=0x");
+	out=append_hex(out,hot_ticks);
+	out=append_text(out,L" frequency=0x");
+	out=append_hex(out,frequency);
+	out=append_text(out,L"\r\nEFI_UPPER_HOT_BENCH rounds=256 branches=512\r\n");
+	*out=0;
+	return system->con_stdout->output_string(system->con_stdout,message);
+}
+
 efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!image||!system||!system->boot_services)return EFI_INVALID_PARAMETER;
 	efi_boot_services*boot=system->boot_services;
@@ -263,6 +316,13 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 			if(!(page%17U))entry=code.uintn|leaf|ALIAS_DESCRIPTOR_READ_ONLY;
 			*index_leaf(tables,page)=entry;
 		}
+	}
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_SPARSE_INVALIDATION_BENCHMARK)for(unsigned branch=0;branch<ALIAS_SPARSE_BRANCHES;branch++){
+		size_t page=branch?ALIAS_TABLE_BASE_PAGES+branch-1:ALIAS_TABLE_BASE_PAGES-1;
+		uint64_t address=tables.uintn+page*ALIAS_PAGE_SIZE;
+		upper_level2[branch]=address|ALIAS_DESCRIPTOR_VALID|ALIAS_DESCRIPTOR_TABLE;
+		volatile uint64_t*branch_table=(void*)(uintn_t)address;
+		branch_table[ALIAS_LEAF_SPARSE]=(data.uintn+ALIAS_PAGE_SIZE)|leaf|ALIAS_DESCRIPTOR_PXN|ALIAS_DESCRIPTOR_UXN;
 	}
 	uint64_t*physical=(void*)data.uintn;
 	physical[0]=UINT64_C(0x123456789abcdef0);
@@ -339,6 +399,10 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	}
 	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_INDEX_STRESS){
 		status=index_stress(system,tables,data,leaf,physical);
+		if(status!=EFI_SUCCESS)return status;
+	}
+	if(EFI_ALIAS_PROBE_KIND==ALIAS_PROBE_SPARSE_INVALIDATION_BENCHMARK){
+		status=sparse_invalidation_benchmark(system,physical);
 		if(status!=EFI_SUCCESS)return status;
 	}
 	*alias=UINT64_C(0x1122334455667788);
