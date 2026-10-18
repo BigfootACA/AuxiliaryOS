@@ -2,16 +2,29 @@
 
 #include"mmu-private.h"
 #include<arch/arm64/mmu-upper.h>
+#include<avltree.h>
 
 #define UPPER_KERNEL_NO_EL0 (UINT64_C(1)<<61)
 #define UPPER_ROOT_ENTRIES 512U
 #define UPPER_ROOT_INDEX_SHIFT 39U
+#define UPPER_BRANCH_SHIFT (PAGE_SIZE_BITS+9U)
+#define UPPER_WORD_BITS 64U
+
+typedef struct upper_branch{
+	avl_node index;
+	list pending;
+	uint64_t prefix;
+	uint64_t pages[UPPER_ROOT_ENTRIES/UPPER_WORD_BITS];
+	bool queued;
+}upper_branch;
 
 struct arm64_mmu_upper_space{
 	arm64_mmu_upper_space*next;
 	mmu_table*lower;
 	mmu_table*root;
 	uint64_t owned[UPPER_ROOT_ENTRIES/64];
+	avl_root branches;
+	list_queue pending;
 };
 
 static arm64_mmu_upper_space*upper_spaces;
@@ -30,6 +43,57 @@ static unsigned root_index(uint64_t address){
 static bool kernel_index(unsigned index){
 	return index==root_index(VIRT_KERNEL_START)||index==root_index(VIRT_VMALLOC_START)||
 		(index>=root_index(VIRT_MEMORY_START)&&index<=root_index(VIRT_MEMORY_END-1));
+}
+
+/* Mapping preflight can fail after reserving metadata. These bits are a
+ * conservative set of possible leaves, never a claim that a PTE is valid.
+ * The mapping lock covers lookup, publication, invalidation and reuse. */
+static upper_branch*find_branch_locked(arm64_mmu_upper_space*space,uint64_t prefix){
+	avl_node**link=&space->branches.node,*parent=NULL;
+	while(*link){
+		parent=*link;
+		upper_branch*branch=container_of(parent,upper_branch,index);
+		if(prefix==branch->prefix)return branch;
+		link=prefix<branch->prefix?&parent->left:&parent->right;
+	}
+	upper_branch*branch=mm_slab_alloc_flags(sizeof(*branch),0);
+	if(!branch)return NULL;
+	memzero(branch,sizeof(*branch));
+	branch->prefix=prefix;
+	avl_insert(&space->branches,&branch->index,parent,link);
+	return branch;
+}
+
+static int mark_pages_locked(arm64_mmu_upper_space*space,uint64_t address,size_t size){
+	uint64_t last_address=address+size-1;
+	uint64_t first=address>>UPPER_BRANCH_SHIFT,last=last_address>>UPPER_BRANCH_SHIFT;
+	for(uint64_t key=first;;key++){
+		upper_branch*branch=find_branch_locked(space,key<<UPPER_BRANCH_SHIFT);
+		if(!branch)return ENOMEM;
+		unsigned low=key==first?(address>>PAGE_SIZE_BITS)&(UPPER_ROOT_ENTRIES-1):0;
+		unsigned high=key==last?(last_address>>PAGE_SIZE_BITS)&(UPPER_ROOT_ENTRIES-1):UPPER_ROOT_ENTRIES-1;
+		for(unsigned word=low/UPPER_WORD_BITS;word<=high/UPPER_WORD_BITS;word++){
+			unsigned begin=word==low/UPPER_WORD_BITS?low%UPPER_WORD_BITS:0;
+			unsigned end=word==high/UPPER_WORD_BITS?high%UPPER_WORD_BITS:UPPER_WORD_BITS-1;
+			uint64_t mask=end==UPPER_WORD_BITS-1?UINT64_MAX:(UINT64_C(1)<<(end+1))-1;
+			branch->pages[word]|=mask&(UINT64_MAX<<begin);
+		}
+		if(!branch->queued){
+			list_queue_push(&space->pending,&branch->pending);
+			branch->queued=true;
+		}
+		if(key==last)break;
+	}
+	return 0;
+}
+
+static void release_branches_locked(arm64_mmu_upper_space*space){
+	space->pending=(list_queue)list_queue_initiator;
+	while(space->branches.node){
+		upper_branch*branch=container_of(space->branches.node,upper_branch,index);
+		avl_erase(&space->branches,&branch->index);
+		mm_slab_free(branch);
+	}
 }
 
 bool arm64_mmu_upper_address(uint64_t address,size_t size){
@@ -119,6 +183,8 @@ int arm64_mmu_upper_mapping_check_locked(mmu_table*root,uint64_t address,size_t 
 		uint8_t level=0;
 		table_desc*entry=mmu_lookup_map_in(root,address,&level);
 		if(entry&&entry->valid)return EEXIST;
+		int error=mark_pages_locked(space,address,size);
+		if(error)return error;
 		for(unsigned index=first;index<=last;index++)space->owned[index/64]|=UINT64_C(1)<<(index%64);
 		return 0;
 	}
@@ -184,20 +250,38 @@ static void clear_owned_locked(arm64_mmu_upper_space*space){
 		arm64_mmu_free_retired_subtree(old,MMU_ROOT_LEVEL);
 		space->owned[index/64]&=~bit;
 	}
+	release_branches_locked(space);
 	mm_inventory_update_end();
 }
 
-static bool invalidate_table_locked(mmu_table*table,unsigned level){
-	bool changed=false;
-	for(unsigned index=0;index<ARRAY_SIZE(table->entry);index++){
+static bool invalidate_branch_locked(arm64_mmu_upper_space*space,upper_branch*branch){
+	unsigned root_slot=root_index(branch->prefix);
+	/* A cancelled map can leave marks after its reservation was released.
+	 * Kernel publication may since have filled that shared root slot. */
+	if(!(space->owned[root_slot/64]&(UINT64_C(1)<<(root_slot%64))))return false;
+	mmu_table*table=space->root;
+	for(unsigned level=MMU_ROOT_LEVEL;level<3;level++){
+		unsigned shift=PAGE_SIZE_BITS+9U*(3U-level);
+		unsigned index=(branch->prefix>>shift)&(UPPER_ROOT_ENTRIES-1);
 		table_desc*entry=table->entry+index;
-		if(!entry->valid)continue;
-		if(level<3&&entry->type==TABLE_DESC_TABLE){
-			mmu_table*child=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(entry->page));
-			changed|=invalidate_table_locked(child,level+1);
-		}else{
-			if(level==3)mmu_clear_page_leaf_deferred(entry);
-			else mmu_free_item_rec(entry,level);
+		if(!entry->valid)return false;
+		if(entry->type!=TABLE_DESC_TABLE){
+			mmu_free_item_rec(entry,level);
+			return true;
+		}
+		table=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(entry->page));
+	}
+	/* Ordinary unmap can free or replace tables. Resolve their current
+	 * addresses above instead of retaining pointers into old table backing. */
+	bool changed=false;
+	for(unsigned word=0;word<ARRAY_SIZE(branch->pages);word++){
+		uint64_t bits=branch->pages[word];
+		while(bits){
+			unsigned bit=__builtin_ctzll(bits);
+			bits&=bits-1;
+			table_desc*entry=table->entry+word*UPPER_WORD_BITS+bit;
+			if(!entry->valid)continue;
+			mmu_clear_page_leaf_deferred(entry);
 			changed=true;
 		}
 	}
@@ -209,12 +293,12 @@ int arm64_mmu_upper_invalidate(arm64_mmu_upper_space*space){
 	uintn_t flags=spinlock_lock_irqsave(&arm64_kernel_mapping_lock);
 	mm_inventory_update_begin();
 	bool changed=false;
-	for(unsigned index=0;index<UPPER_ROOT_ENTRIES;index++){
-		if(!(space->owned[index/64]&(UINT64_C(1)<<(index%64))))continue;
-		table_desc*entry=space->root->entry+index;
-		if(!entry->valid)continue;
-		mmu_table*child=(void*)mm_phys_to_virt(ADDR_FROM_PAGE(entry->page));
-		changed|=invalidate_table_locked(child,MMU_ROOT_LEVEL+1);
+	list*node;
+	while((node=list_queue_pop(&space->pending))){
+		upper_branch*branch=container_of(node,upper_branch,pending);
+		changed|=invalidate_branch_locked(space,branch);
+		memzero(branch->pages,sizeof(branch->pages));
+		branch->queued=false;
 	}
 	if(changed)arm_inv_tlb_el1();
 	mm_inventory_update_end();

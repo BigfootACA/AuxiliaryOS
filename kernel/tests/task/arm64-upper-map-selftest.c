@@ -13,6 +13,7 @@
 #include<reference/tcr.h>
 #include<reference/sctlr.h>
 #include<errno.h>
+#include"../../arch/arm64/cpu/mmu/mmu-private.h"
 
 #define UPPER_TEST_ADDRESS UINT64_C(0xfffff00000000000)
 #define KERNEL_TEST_ADDRESS UINT64_C(0xffff010000000000)
@@ -175,6 +176,133 @@ static void clear_tests(
 	);
 }
 
+static bool restore_leaves(mm_struct*mm,arm64_mmu_upper_space*space,mm_pinned_region*backing){
+	memory_map_flags rw={.num=MEM_FLAG_READABLE|MEM_FLAG_WRITABLE},ro={.num=MEM_FLAG_READABLE};
+	mmu_table*root=arm64_mmu_upper_root_for(mm->root);
+	uintn_t physical=mm_pinned_phys(backing);
+	uint8_t level=0;
+	if(!mmu_lookup_map_in(root,UPPER_TEST_ADDRESS,&level)){
+		if(arm64_mmu_upper_map_page(space,UPPER_TEST_ADDRESS,physical,MEM_USER,rw))return false;
+	}
+	if(!mmu_lookup_map_in(root,UPPER_TEST_ADDRESS+PAGE_SIZE,&level)){
+		if(arm64_mmu_upper_map_page(space,UPPER_TEST_ADDRESS+PAGE_SIZE,physical+PAGE_SIZE,MEM_USER,ro))return false;
+	}
+	return true;
+}
+
+static void tracking_tests(mm_struct*first,mm_struct*second,arm64_mmu_upper_space*space,mm_pinned_region*backing){
+	const uint64_t branch_size=UINT64_C(1)<<21;
+	const uint64_t direct=UPPER_TEST_ADDRESS+2*branch_size+5*PAGE_SIZE;
+	const uint64_t word_boundary=UPPER_TEST_ADDRESS+4*branch_size+63*PAGE_SIZE;
+	const uint64_t table_boundary=UPPER_TEST_ADDRESS+8*branch_size-PAGE_SIZE;
+	const uint64_t last=UINT64_MAX-PAGE_SIZE+1;
+	const uint64_t cancelled=UPPER_TEST_SECOND_SLOT+(UINT64_C(1)<<39);
+	mmu_table*root=arm64_mmu_upper_root_for(first->root),*kernel=arm64_mmu_kernel_root();
+	memory_map_flags rw={.num=MEM_FLAG_READABLE|MEM_FLAG_WRITABLE};
+	uintn_t physical=mm_pinned_phys(backing);
+	bool published=false;
+	bool installed=!mmu_map_virt_to_phy(root,direct,physical,PAGE_SIZE,MEM_USER,rw)&&
+		!mmu_map_virt_to_phy(root,word_boundary,physical,2*PAGE_SIZE,MEM_USER,rw)&&
+		!mmu_map_virt_to_phy(root,table_boundary,physical,2*PAGE_SIZE,MEM_USER,rw)&&
+		!arm64_mmu_upper_map_page(space,last,physical,MEM_USER,rw);
+	if(!check(installed,"generic and wrapper maps cover bitmap words, table boundaries and the final canonical page"))goto done;
+	check(!mmu_unmap_virt(root,direct,PAGE_SIZE),"ordinary unmap can free a recorded branch before cache invalidation");
+	check(arm64_mmu_upper_map_page(space,direct,physical+1,MEM_USER,rw)==EFAULT,"invalid mapping inputs preserve the other pending leaves");
+	unsigned slot=(cancelled>>39)&511U;
+	if(!check(!kernel->entry[slot].valid&&!root->entry[slot].valid,"cancelled reservation test starts with empty root slots"))goto done;
+	uintn_t irq_flags=spinlock_lock_irqsave(&arm64_kernel_mapping_lock);
+	int reserved=arm64_mmu_upper_mapping_check_locked(root,cancelled,PAGE_SIZE);
+	spinlock_unlock_irqrestore(&arm64_kernel_mapping_lock,irq_flags);
+	if(!check(!reserved,"reserve generic mapping metadata without publishing descriptors"))goto done;
+	check(arm64_mmu_upper_unmap_page(space,cancelled)==EFAULT,"failed-map cleanup releases an empty root reservation");
+	published=!mmu_map_virt_to_phy(kernel,cancelled,physical,PAGE_SIZE,MEM_HEAP,rw);
+	if(!check(published,"kernel publication may reuse a cancelled private reservation"))goto done;
+	bool results[7]={0};
+	uintn_t flags=spinlock_lock_irqsave(&probe_lock);
+	ttbr_data lower=arm_read_ttbr0_el1(),upper=arm_read_ttbr1_el1();
+	tcr_data control=arm_read_tcr_el1();
+	arch_mmu_activate(first->root);
+	results[0]=hardware_address(word_boundary,physical,true)&&hardware_address(word_boundary+PAGE_SIZE,physical+PAGE_SIZE,true)&&
+		hardware_address(table_boundary,physical,true)&&hardware_address(table_boundary+PAGE_SIZE,physical+PAGE_SIZE,true)&&
+		hardware_address(last,physical,true)&&(translate(direct,false)&1);
+	results[1]=!arm64_mmu_upper_invalidate(space)&&(translate(word_boundary,false)&1)&&(translate(word_boundary+PAGE_SIZE,false)&1)&&
+		(translate(table_boundary,false)&1)&&(translate(table_boundary+PAGE_SIZE,false)&1)&&(translate(last,false)&1);
+	uint8_t level=0;
+	results[2]=mmu_lookup_map_in(root,cancelled,&level)&&mmu_lookup_map_in(kernel,cancelled,&level)&&(translate(cancelled,false)&1);
+	results[3]=!arm64_mmu_upper_invalidate(space)&&(translate(last,false)&1);
+	results[4]=!arm64_mmu_upper_map_page(space,word_boundary,physical+PAGE_SIZE,MEM_USER,rw)&&
+		hardware_address(word_boundary,physical+PAGE_SIZE,true);
+	results[5]=!arm64_mmu_upper_invalidate(space)&&(translate(word_boundary,false)&1);
+	arch_mmu_activate(second->root);
+	results[6]=hardware_address(UPPER_TEST_ADDRESS,physical+PAGE_SIZE,true);
+	arm_write_ttbr0_el1(lower);
+	arm_write_ttbr1_el1(upper);
+	arm_write_tcr_el1(control);
+	arm_inv_tlb_el1();
+	spinlock_unlock_irqrestore(&probe_lock,flags);
+	const char*descriptions[]={
+		"all pending boundary mappings reach their actual physical backing",
+		"invalidation retires every generic and wrapper leaf through actual hardware translations",
+		"stale reservation marks cannot retire a later shared kernel subtree",
+		"repeated empty invalidation leaves retired upper translations inaccessible",
+		"repopulating a retained branch reaches new backing",
+		"a reused pending record is retired by the next invalidation",
+		"invalidating one private space preserves the other root's mappings",
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(results);i++)check(results[i],descriptions[i]);
+	bool owned=mmu_map_virt_to_phy(kernel,UPPER_TEST_ADDRESS,physical,PAGE_SIZE,MEM_HEAP,rw)==EBUSY;
+	check(owned,"invalidating leaves retains private ownership of their table slots");
+done:
+	if(published){
+		bool removed=!mmu_unmap_virt(kernel,cancelled,PAGE_SIZE);
+		check(removed,"remove the temporary shared kernel mapping");
+		if(removed){
+			int error=arm64_mmu_upper_map_page(space,cancelled,physical+PAGE_SIZE,MEM_USER,rw);
+			check(!error,"reuse a stale reservation record for a new private mapping");
+		}
+	}
+	(void)arm64_mmu_upper_invalidate(space);
+	check(restore_leaves(first,space,backing),"restore ordinary private leaves after tracking tests");
+}
+
+static void block_tracking_test(mm_struct*first,arm64_mmu_upper_space*space,mm_pinned_region*ordinary){
+	mm_pinned_region*backing=mm_pinned_alloc(9);
+	if(!check(backing!=NULL,"prepare aligned physical RAM for a generic block mapping"))return;
+	const uint64_t address=UPPER_TEST_ADDRESS+(UINT64_C(1)<<30);
+	uintn_t physical=mm_pinned_phys(backing);
+	memory_map_flags rw={.num=MEM_FLAG_READABLE|MEM_FLAG_WRITABLE};
+	mmu_table*root=arm64_mmu_upper_root_for(first->root);
+	bool mapped=!mmu_map_virt_to_phy(root,address,physical,mm_pinned_size(backing),MEM_USER,rw);
+	if(check(mapped,"map a real aligned block through the generic upper-root API")){
+		bool results[4]={0};
+		uint8_t level=0;
+		table_desc*entry=mmu_lookup_map_in(root,address,&level);
+		check(entry&&level==2,"the generic map installed a block rather than individual page leaves");
+		uintn_t flags=spinlock_lock_irqsave(&probe_lock);
+		ttbr_data lower=arm_read_ttbr0_el1(),upper=arm_read_ttbr1_el1();
+		tcr_data control=arm_read_tcr_el1();
+		arch_mmu_activate(first->root);
+		results[0]=hardware_address(address,physical,true)&&hardware_address(address+2*PAGE_SIZE,physical+2*PAGE_SIZE,true);
+		results[1]=!mmu_unmap_virt(root,address+PAGE_SIZE,PAGE_SIZE)&&(translate(address+PAGE_SIZE,false)&1)&&
+			hardware_address(address,physical,true)&&hardware_address(address+2*PAGE_SIZE,physical+2*PAGE_SIZE,true);
+		results[2]=!arm64_mmu_upper_invalidate(space)&&(translate(address,false)&1)&&(translate(address+2*PAGE_SIZE,false)&1);
+		bool replaced=!mmu_map_virt_to_phy(root,address,physical,mm_pinned_size(backing),MEM_USER,rw);
+		results[3]=replaced&&hardware_address(address,physical,true)&&!arm64_mmu_upper_invalidate(space)&&(translate(address,false)&1);
+		arm_write_ttbr0_el1(lower);
+		arm_write_ttbr1_el1(upper);
+		arm_write_tcr_el1(control);
+		arm_inv_tlb_el1();
+		spinlock_unlock_irqrestore(&probe_lock,flags);
+		check(results[0],"hardware resolves the original block mapping");
+		check(results[1],"partial ordinary unmap can split a recorded block and preserve its neighbors");
+		check(results[2],"invalidation retires the surviving split block leaves");
+		check(results[3],"retirement also handles a block that replaced an emptied page table");
+	}
+	(void)arm64_mmu_upper_clear(space);
+	check(restore_leaves(first,space,ordinary),"restore private mappings after block retirement");
+	mm_pinned_unref(backing);
+}
+
 static int selftest(void){
 	passed=failed=0;
 	mm_struct*first=mm_new(),*second=mm_new();
@@ -228,6 +356,8 @@ static int selftest(void){
 	publication_tests(first,a,backing);
 	hardware_tests(first,second,backing,shared);
 	clear_tests(first,second,a,backing,shared);
+	tracking_tests(first,second,a,backing);
+	block_tracking_test(first,a,backing);
 	check(arm64_mmu_upper_clear(NULL)==EINVAL,"reject clearing a missing private upper space");
 	if(shared){
 		check(!mmu_unmap_virt(kernel,KERNEL_TEST_ADDRESS,PAGE_SIZE),"remove the dynamically published kernel mapping");
