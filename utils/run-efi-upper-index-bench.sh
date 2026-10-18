@@ -32,15 +32,17 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 		"$BUILD_DIR/kernel.kern" "$BUILD_DIR/initramfs.cpio" "$BUILD_DIR/utils/efi-fixtures/$fixture_name.efi"
 fi
 kernel="${BENCH_KERNEL:-$BUILD_DIR/kernel.kern}"
+archive="${BENCH_INITRAMFS:-$BUILD_DIR/initramfs.cpio}"
 fixture="$BUILD_DIR/utils/efi-fixtures/$fixture_name.efi"
 test -s "$kernel"
+test -s "$archive"
 test -s "$fixture"
 LOGDIR="$(mktemp -d "$BUILD_DIR/efi-upper-index.XXXXXX")"
 source utils/qemu-test-cleanup.sh
 printf 'EFI %s alias benchmark: %s\n' "$ALIAS_INDEX_KIND" "$LOGDIR"
-sha256sum "$kernel" "$fixture" "$BUILD_DIR/initramfs.cpio" >"$LOGDIR/artifacts.sha256"
+sha256sum "$kernel" "$fixture" "$archive" >"$LOGDIR/artifacts.sha256"
 mkdir -p "$LOGDIR/initramfs/efi"
-(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$BUILD_DIR/initramfs.cpio")
+(cd "$LOGDIR/initramfs" && cpio -idmu --quiet <"$archive")
 cp "$fixture" "$LOGDIR/initramfs/efi/$guest_name.efi"
 chmod 755 "$LOGDIR/initramfs/efi/$guest_name.efi"
 (cd "$LOGDIR/initramfs" && find . -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/initramfs.cpio")
