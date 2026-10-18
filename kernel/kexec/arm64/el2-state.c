@@ -81,10 +81,10 @@ int kexec_arm64_el2_format(const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_re
 	return 0;
 }
 
-static int compatible_table(kexec_plan*plan,uint64_t physical,unsigned level,size_t*budget){
-	const uint64_t*table=kexec_plan_source(plan,physical,PAGE_SIZE,KEXEC_MEMORY_READ);
+static int compatible_table(kexec_plan*plan,uint64_t physical,unsigned level,unsigned entries,size_t*budget){
+	const uint64_t*table=kexec_plan_source(plan,physical,entries*sizeof(*table),KEXEC_MEMORY_READ);
 	if(!table)return EFAULT;
-	for(unsigned index=0;index<PAGE_SIZE/sizeof(*table);index++){
+	for(unsigned index=0;index<entries;index++){
 		if(!*budget)return E2BIG;
 		(*budget)--;
 		uint64_t entry=__atomic_load_n(table+index,__ATOMIC_ACQUIRE);
@@ -93,7 +93,7 @@ static int compatible_table(kexec_plan*plan,uint64_t physical,unsigned level,siz
 			/* Non-VHE EL2 uses XNTable where EL1 distinguishes privileged
 			 * and unprivileged execution. Never silently change that policy. */
 			if(!!(entry&TABLE_PXN)!=!!(entry&TABLE_UXN))return ENOTSUP;
-			int error=compatible_table(plan,entry&TABLE_ADDRESS,level+1,budget);
+			int error=compatible_table(plan,entry&TABLE_ADDRESS,level+1,PAGE_SIZE/sizeof(*table),budget);
 			if(error)return error;
 		}else{
 			if(!level||(level==3&&!(entry&TABLE_NEXT)))return EINVAL;
@@ -109,8 +109,13 @@ int kexec_arm64_el2_tables(kexec_plan*plan,const kexec_arm64_mmu*mmu){
 	unsigned bits=64-(mmu->tcr&63U);
 	if(bits<25||bits>48)return ENOTSUP;
 	unsigned level=4-(bits-12+8)/9;
+	unsigned entries=1U<<(bits-12-9*(3-level));
+	uint64_t alignment=(uint64_t)entries*sizeof(uint64_t);
+	/* The initial table can occupy an aligned fraction of a page. Preserve
+	 * its meaningful subpage address and inspect only its active entries. */
+	uint64_t root=mmu->ttbr0&ARM64_STAGE1_PA_MASK&~(alignment-1);
 	size_t budget=EL2_TABLE_ENTRY_BUDGET;
-	return compatible_table(plan,mmu->ttbr0&TABLE_ADDRESS,level,&budget);
+	return compatible_table(plan,root,level,entries,&budget);
 }
 
 int kexec_arm64_el2_select(kexec_plan*plan,const kexec_arm64_mmu*mmu,bool vhe,kexec_arm64_el2_registers*out){

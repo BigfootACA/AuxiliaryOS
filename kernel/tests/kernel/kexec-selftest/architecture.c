@@ -258,6 +258,7 @@ static void unavailable_control_test(void){
 
 void kexec_test_architecture(void){
 	el2_format_tests();
+	kexec_test_el2_roots();
 	el2_translation_tests();
 	kexec_test_cpu_preparation();
 	unavailable_control_test();
