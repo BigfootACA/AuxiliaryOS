@@ -29,14 +29,16 @@ class NativeStateTest(unittest.TestCase):
         header[0x5000:0x5000 + len(codeview)] = codeview
         self.memory[self.base] = header
         head = self.base + 0xc16820
-        self.memory[head] = bytearray(struct.pack('<QQ', self.process + 0x448, self.other + 0x448))
+        # Original ARM64 NT getters use PID+3f8, list+400 and name+560.
+        # Assert object addresses too: a biased base can preserve PID/name.
+        self.memory[head] = bytearray(struct.pack('<QQ', self.process + 0x400, self.other + 0x400))
         for address, pid, name, following, previous in (
-            (self.process, 4, b'System', self.other + 0x448, head),
-            (self.other, 80, b'cmd.exe', head, self.process + 0x448),
+            (self.process, 4, b'System', self.other + 0x400, head),
+            (self.other, 80, b'cmd.exe', head, self.process + 0x400),
         ):
             record = bytearray(0x600)
-            struct.pack_into('<QQQ', record, 0x440, pid, following, previous)
-            record[0x5a8:0x5a8 + len(name)] = name
+            struct.pack_into('<QQQ', record, 0x3f8, pid, following, previous)
+            record[0x560:0x560 + len(name)] = name
             self.memory[address] = record
         self.memory[self.base + 0xc2e520] = bytearray(40)
 
@@ -50,6 +52,7 @@ class NativeStateTest(unittest.TestCase):
         state = collect_native_state(self.read, self.base + 0x203000)
         self.assertEqual(state['image']['base'], hex(self.base))
         self.assertEqual([(row['pid'], row['name']) for row in state['processes']], [(4, 'System'), (80, 'cmd.exe')])
+        self.assertEqual([row['address'] for row in state['processes']], [hex(self.process), hex(self.other)])
         self.assertEqual(state['bugcheck'], ['0x0'] * 5)
 
     def test_unknown_guid_or_age_never_uses_private_offsets(self):
@@ -62,7 +65,7 @@ class NativeStateTest(unittest.TestCase):
                 self.memory[self.base][offset] = original
 
     def test_corrupt_links_are_rejected(self):
-        struct.pack_into('<Q', self.memory[self.other], 0x450, 0)
+        struct.pack_into('<Q', self.memory[self.other], 0x408, 0)
         with self.assertRaisesRegex(NativeStateError, 'backlink'):
             collect_native_state(self.read, self.base + 0x203000)
 
@@ -71,9 +74,9 @@ class NativeStateTest(unittest.TestCase):
             with self.subTest(corrupt=corrupt):
                 self.setUp()
                 if corrupt == 'cycle':
-                    struct.pack_into('<Q', self.memory[self.other], 0x448, self.other + 0x448)
+                    struct.pack_into('<Q', self.memory[self.other], 0x400, self.other + 0x400)
                 else:
-                    self.memory[self.process][0x5a8:0x5ae] = b'Bogus!'
+                    self.memory[self.process][0x560:0x566] = b'Bogus!'
                 with self.assertRaises(NativeStateError):
                     collect_native_state(self.read, self.base + 0x203000)
 
@@ -97,7 +100,7 @@ class CurrentThreadTest(unittest.TestCase):
         self.idle = 0xffff800030000000
         self.memory[fixture.base + 0x1007478] = bytearray(struct.pack('<Q', self.idle))
         idle = bytearray(0x600)
-        idle[0x5a8:0x5ac] = b'Idle'
+        idle[0x560:0x564] = b'Idle'
         self.memory[self.idle] = idle
 
     def test_matches_the_running_thread_to_the_validated_process(self):
@@ -118,8 +121,32 @@ class CurrentThreadTest(unittest.TestCase):
                 self.memory[target][offset:offset + 8] = original
 
     def test_el0_teb_must_match_the_running_context(self):
+        observed = {}
         with self.assertRaisesRegex(NativeStateError, 'TEB'):
-            collect_current_thread(self.read, self.state, self.pcr, 0x2289000)
+            collect_current_thread(self.read, self.state, self.pcr, 0x2289000, observed)
+        self.assertEqual(observed['teb'], '0x2288000')
+
+    def test_rejected_process_retains_raw_pointers_without_claiming_an_identity(self):
+        unknown = self.thread + 0x2000
+        struct.pack_into('<Q', self.memory[self.thread], 0xb0, unknown)
+        observed = {}
+        with self.assertRaisesRegex(NativeStateError, 'neither active'):
+            collect_current_thread(self.read, self.state, self.pcr, observed=observed)
+        self.assertEqual(observed, {
+            'pcr': hex(self.pcr), 'thread': hex(self.thread), 'process': hex(unknown),
+            'process_field': hex(self.thread + 0xb0),
+            'teb': '0x2288000',
+            'idle_symbol': hex(int(self.state['image']['base'], 16) + 0x1007478),
+            'idle_process': hex(self.idle),
+        })
+
+    def test_inaccessible_thread_retains_only_the_pointers_read_before_failure(self):
+        unmapped = self.thread + 0x1000
+        struct.pack_into('<Q', self.memory[self.pcr], 0x988, unmapped)
+        observed = {}
+        with self.assertRaises(OSError):
+            collect_current_thread(self.read, self.state, self.pcr, observed=observed)
+        self.assertEqual(observed, {'pcr': hex(self.pcr), 'thread': hex(unmapped)})
 
     def test_idle_is_validated_through_its_own_exact_image_symbol(self):
         struct.pack_into('<Q', self.memory[self.thread], 0xb0, self.idle)
@@ -127,7 +154,7 @@ class CurrentThreadTest(unittest.TestCase):
         state = collect_current_thread(self.read, self.state, self.pcr | 2)
         self.assertEqual(state['process'], {'address': hex(self.idle), 'pid': 0, 'name': 'Idle'})
         self.assertEqual(state['teb'], '0x0')
-        for offset, value in ((0x440, 8), (0x5a8, 0)):
+        for offset, value in ((0x3f8, 8), (0x560, 0)):
             original = bytes(self.memory[self.idle][offset:offset + 8])
             struct.pack_into('<Q', self.memory[self.idle], offset, value)
             with self.subTest(offset=offset), self.assertRaises(NativeStateError):
@@ -135,18 +162,20 @@ class CurrentThreadTest(unittest.TestCase):
             self.memory[self.idle][offset:offset + 8] = original
 
     def test_a_changed_process_identity_is_rejected(self):
-        struct.pack_into('<Q', self.memory[self.other], 0x440, 84)
+        struct.pack_into('<Q', self.memory[self.other], 0x3f8, 84)
         with self.assertRaisesRegex(NativeStateError, 'PID'):
             collect_current_thread(self.read, self.state, self.pcr)
 
     def test_unknown_cpu_layout_never_reads_private_fields(self):
         self.state['image']['age'] += 1
+        observed = {}
 
         def forbidden(*_):
             self.fail('unsupported CPU layout accessed guest memory')
 
         with self.assertRaisesRegex(NativeStateError, 'symbol layout'):
-            collect_current_thread(forbidden, self.state, self.pcr)
+            collect_current_thread(forbidden, self.state, self.pcr, observed=observed)
+        self.assertEqual(observed, {})
 
 
 if __name__ == '__main__':

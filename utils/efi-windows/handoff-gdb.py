@@ -233,28 +233,34 @@ def windows_state(cpus):
             try:
                 state = collect_native_state(read, word('VBAR_EL1'))
                 state['observed_thread'] = thread.num
-                registers = {name: word(name) for name in ('TTBR0_EL1', 'TTBR1_EL1', 'TCR_EL1')}
                 physical = None
                 try:
                     physical = PhysicalRamReader(gdb.execute, json.loads(os.environ.get('EFI_WINDOWS_RAM_RANGES', '[]')))
                 except (NativeMemoryError, TypeError, ValueError):
                     pass
 
-                def kernel_read(address, size):
-                    try:
-                        return read(address, size)
-                    except OSError:
-                        if physical is None:
-                            raise
-                        result = stage1_memory(physical, registers['TTBR0_EL1'], registers['TTBR1_EL1'],
-                                               registers['TCR_EL1'], address, size)
-                        return bytes.fromhex(result['bytes'])
-
+                threads = {entry.num: entry for entry in gdb.selected_inferior().threads()}
                 for cpu in cpus:
+                    observed = cpu['current_thread_observed'] = {}
                     try:
+                        threads[cpu['thread']].switch()
+                        registers = cpu['registers']
+
+                        def kernel_read(address, size):
+                            try:
+                                return read(address, size)
+                            except OSError:
+                                if physical is None:
+                                    raise
+                                result = stage1_memory(
+                                    physical, int(registers['TTBR0_EL1'], 16), int(registers['TTBR1_EL1'], 16),
+                                    int(registers['TCR_EL1'], 16), address, size,
+                                )
+                                return bytes.fromhex(result['bytes'])
+
                         pcr = int(cpu['registers']['TPIDR_EL1'], 16)
                         teb = int(cpu['registers']['x18'], 16) if not int(cpu['registers']['cpsr'], 16) & 15 else None
-                        cpu['current_thread'] = collect_current_thread(kernel_read, state, pcr, teb)
+                        cpu['current_thread'] = collect_current_thread(kernel_read, state, pcr, teb, observed)
                     except (gdb.error, NativeMemoryError, NativeStateError, OSError, ValueError, KeyError) as error:
                         cpu['current_thread_error'] = str(error)
                 return state
@@ -310,8 +316,9 @@ def capture(label, image=None):
         cpu = {'thread': thread.num, 'registers': {}}
         for name in (
             'pc', 'sp', 'cpsr', 'ELR_EL1', 'ESR_EL1', 'FAR_EL1', 'VBAR_EL1', 'SCTLR_EL1', 'TCR_EL1', 'TTBR0_EL1', 'TTBR1_EL1',
-            'ELR_EL2', 'ESR_EL2', 'FAR_EL2', 'HCR_EL2', 'ID_AA64ISAR0_EL1', 'ID_AA64ISAR1_EL1', 'TPIDR_EL1', 'x18', 'x10',
-        ):
+            'ELR_EL2', 'ESR_EL2', 'FAR_EL2', 'HCR_EL2', 'ID_AA64ISAR0_EL1', 'ID_AA64ISAR1_EL1', 'TPIDR_EL1',
+            'MAIR_EL1', 'MDSCR_EL1', 'MDCR_EL2', 'CPTR_EL2', 'CNTHCTL_EL2', 'CNTKCTL_EL1',
+        ) + tuple(f'x{index}' for index in range(31)):
             try:
                 cpu['registers'][name] = hex(word(name))
             except (gdb.error, TypeError, ValueError):
