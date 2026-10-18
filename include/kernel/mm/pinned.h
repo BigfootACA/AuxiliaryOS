@@ -6,6 +6,7 @@
 #include<defines.h>
 #include<stdint.h>
 #include<stddef.h>
+#include<stdbool.h>
 
 typedef struct mm_pinned_region mm_pinned_region;
 struct mm_struct;
@@ -28,5 +29,11 @@ extern int mm_unmap_pinned(struct mm_struct*mm,uintn_t address,size_t size);
 /* Validate complete populated pinned coverage and reserve boundary splits
  * before changing permissions. Failure preserves backing and old rights. */
 extern int mm_protect_pinned(struct mm_struct*mm,uintn_t address,size_t size,uint32_t prot);
+/* Masked updates preserve each VMA's other rights. ENOTSUP rejects rights
+ * that this pinned mapping backend cannot enforce without readable access.
+ * Optional changed is false on failure and on a fully validated no-op. */
+extern int mm_update_pinned_protection(struct mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_t clear,bool*changed);
+/* Byte ranges may be unaligned. EXDEV means the covered rights differ. */
+extern int mm_get_pinned_protection(struct mm_struct*mm,uintn_t address,size_t size,uint32_t*prot);
 
 #endif

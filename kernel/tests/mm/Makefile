@@ -9,5 +9,6 @@ target-kernel-tests-mm += $(O)/kernel/tests/mm/arm64-atomic-instructions.S.o
 endif
 target-kernel-tests-mm += $(O)/kernel/tests/mm/pinned-range-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/pinned-cache-selftest.c.o
+target-kernel-tests-mm += $(O)/kernel/tests/mm/pinned-protection-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/range-compaction-selftest.c.o
 target-kernel-tests-mm += $(O)/kernel/tests/mm/user-pages-selftest.c.o

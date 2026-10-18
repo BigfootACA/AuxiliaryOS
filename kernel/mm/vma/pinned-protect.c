@@ -45,20 +45,26 @@ static void merge(mm_struct*mm){
 	}
 }
 
-int mm_protect_pinned(mm_struct*mm,uintn_t address,size_t size,uint32_t prot){
+static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_t clear,bool masked,bool*result){
 	vm_area*prepared[2]={0};
 	uintn_t cursor=address,end;
 	int error=0;
 	unsigned splits=0;
 	bool changed=false;
 	mm_invalidation range={0};
-	if(!mm||!size||(address|size)%PAGE_SIZE||size>UINTN_MAX-address||prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
+	if(result)*result=false;
+	if(!mm||!size||(address|size)%PAGE_SIZE||size>UINTN_MAX-address||(set|clear)&~(VM_READ|VM_WRITE|VM_EXEC)||set&clear)return EINVAL;
 	end=address+size;
 	spinlock_lock(&mm->lock);
 	while(cursor<end){
 		vm_area*area=mm_find_area_locked(mm,cursor);
 		if(!area||!area->pinned||!(area->flags&VM_PINNED)||area->flags&VM_PINNED_CACHE){
 			error=ENOENT;
+			goto done;
+		}
+		uint32_t prot=(area->prot|set)&~clear;
+		if(masked&&!(prot&VM_READ)&&(prot&(VM_WRITE|VM_EXEC))){
+			error=ENOTSUP;
 			goto done;
 		}
 		for(uintn_t va=cursor;va<MIN(end,area->end);va+=PAGE_SIZE){
@@ -96,7 +102,7 @@ int mm_protect_pinned(mm_struct*mm,uintn_t address,size_t size,uint32_t prot){
 	for(list*l=&first->node;l;l=list_next(l)){
 		vm_area*area=container_of(l,vm_area,node);
 		if(area->start>=end)break;
-		if((error=remap(mm,area,end,prot)))break;
+		if((error=remap(mm,area,end,(area->prot|set)&~clear)))break;
 	}
 	if(error){
 		for(list*l=&first->node;l;l=list_next(l)){
@@ -107,12 +113,46 @@ int mm_protect_pinned(mm_struct*mm,uintn_t address,size_t size,uint32_t prot){
 	}else for(list*l=&first->node;l;l=list_next(l)){
 		vm_area*area=container_of(l,vm_area,node);
 		if(area->start>=end)break;
-		area->prot=prot;
+		area->prot=(area->prot|set)&~clear;
 	}
 	merge(mm);
+	if(!error&&result)*result=true;
 done:
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&mm->lock);
 	for(unsigned i=0;i<ARRAY_SIZE(prepared);i++)free(prepared[i]);
+	return error;
+}
+
+int mm_protect_pinned(mm_struct*mm,uintn_t address,size_t size,uint32_t prot){
+	if(prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
+	return protect(mm,address,size,prot,(VM_READ|VM_WRITE|VM_EXEC)&~prot,false,NULL);
+}
+
+int mm_update_pinned_protection(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_t clear,bool*changed){
+	return protect(mm,address,size,set,clear,true,changed);
+}
+
+int mm_get_pinned_protection(mm_struct*mm,uintn_t address,size_t size,uint32_t*prot){
+	if(!mm||!size||!prot||size>UINTN_MAX-address)return EINVAL;
+	uintn_t end=address+size,cursor=address;
+	uint32_t rights=0;
+	int error=0;
+	bool found=false,mixed=false;
+	spinlock_lock(&mm->lock);
+	while(cursor<end){
+		vm_area*area=mm_find_area_locked(mm,cursor);
+		if(!area||!area->pinned||!(area->flags&VM_PINNED)||area->flags&VM_PINNED_CACHE){
+			error=ENOENT;
+			break;
+		}
+		if(found&&rights!=area->prot)mixed=true;
+		rights=area->prot;
+		found=true;
+		cursor=MIN(end,area->end);
+	}
+	if(!error&&mixed)error=EXDEV;
+	if(!error)*prot=rights;
+	spinlock_unlock(&mm->lock);
 	return error;
 }
