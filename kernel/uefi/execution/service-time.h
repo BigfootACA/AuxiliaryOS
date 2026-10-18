@@ -11,6 +11,6 @@
 struct efi_execution;
 
 extern efi_status efi_service_time(struct efi_execution*image,efi_service_id service,const uint64_t*args);
-extern void efi_service_time_snapshot(efi_clock_snapshot*snapshot);
+extern void efi_service_time_snapshot(efi_clock_snapshot*snapshot,efi_clock_counter source);
 
 #endif

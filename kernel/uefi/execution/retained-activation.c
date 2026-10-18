@@ -96,14 +96,15 @@ static efi_status capture_events(efi_retained_binding*binding){
 	return status;
 }
 
-efi_status efi_execution_retained_arm(efi_retained_binding*binding,uintn_t*key){
-	if(!binding||!key)return EFI_INVALID_PARAMETER;
+efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_execution_level level,uintn_t*key){
+	if(!binding||!key||(level!=KEXEC_LEVEL_EL1&&level!=KEXEC_LEVEL_EL2))return EFI_INVALID_PARAMETER;
 	efi_domain*domain=binding->domain;
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
 	efi_status status=EFI_NOT_READY;
 	if(binding->phase==EFI_RETAINED_BINDING_ACTIVE||!binding->held)goto done;
 	efi_retained_state*state=binding->runtime->state;
-	status=efi_retained_refresh(binding->runtime,domain);
+	efi_clock_counter source=level==KEXEC_LEVEL_EL2?EFI_CLOCK_PHYSICAL_COUNTER:EFI_CLOCK_VIRTUAL_COUNTER;
+	status=efi_retained_refresh(binding->runtime,domain,source);
 	if(status!=EFI_SUCCESS)goto done;
 	state->memory_count=0;
 	binding->map_overflow=false;

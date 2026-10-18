@@ -29,7 +29,6 @@ static int prepare(kexec_plan*plan,void*context){
 }
 
 static int quiesce(kexec_plan*plan,void*context){
-	(void)plan;
 	efi_boot_exit*exit=context;
 	int error=0;
 	if(!exit->tasks_frozen){
@@ -44,7 +43,7 @@ static int quiesce(kexec_plan*plan,void*context){
 	uint64_t version;
 	if(!mm_inventory_read_begin(&version)||version!=exit->key)return ESTALE;
 	uintn_t key;
-	efi_status status=efi_execution_retained_arm(exit->runtime,&key);
+	efi_status status=efi_execution_retained_arm(exit->runtime,kexec_plan_target(plan)->level,&key);
 	efi_service_trace_handoff(exit->image,EFI_HANDOFF_TRACE_ARM_RUNTIME,status,0,exit->key);
 	if(status!=EFI_SUCCESS)return EIO;
 	if(key!=exit->key||!mm_inventory_snapshot_valid(version))return ESTALE;

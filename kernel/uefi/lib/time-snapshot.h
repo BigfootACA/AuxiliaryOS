@@ -5,12 +5,14 @@
 
 #include<efi/efi_spec.h>
 #include<time.h>
+#include"time-counter.h"
 
 typedef struct efi_clock_snapshot{
 	timespec utc;
 	uint64_t counter;
 	uint64_t counter_mask;
 	uint32_t frequency;
+	efi_clock_counter counter_source;
 	int16_t timezone;
 	uint8_t daylight;
 	bool valid;

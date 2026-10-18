@@ -143,6 +143,17 @@ $(O)/utils/efi-fixtures/native-alias-upper-free.c.o: $(TOPDIR)/utils/efi-fixture
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_UPPER_RELEASED_BACKING -c $< -o $@
 
+efi-mmu-handoff-stems := mmu-handoff mmu-handoff-off mmu-hvc-handoff mmu-hvc-handoff-off \
+	framebuffer-handoff framebuffer-handoff-off framebuffer-switch-handoff framebuffer-switch-handoff-off
+efi-mmu-handoff-objects := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .c.o,$(efi-mmu-handoff-stems)))
+efi-mmu-handoff-images := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .elf,$(efi-mmu-handoff-stems)))
+$(efi-mmu-handoff-objects): $(TOPDIR)/utils/efi-fixtures/mmu-clock.h
+$(efi-mmu-handoff-images): $(O)/utils/efi-fixtures/mmu-clock.c.o
+
+$(O)/utils/efi-fixtures/mmu-clock.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-clock.c $(TOPDIR)/utils/efi-fixtures/mmu-clock.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/mmu-handoff.c.o: $(TOPDIR)/utils/efi-fixtures/mmu-handoff.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
@@ -889,10 +900,10 @@ $(O)/utils/efi-fixtures/input-probe.elf: $(efi-input-probe-objects) $(EDK2_DIR)/
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
 $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
-	+$(CC) -flto=jobserver -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
 		-Wl,-u,memcpy,-u,memset \
 		-Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
-		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $< -o $@
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
 $(O)/utils/efi-fixtures/%.efi: $(O)/utils/efi-fixtures/%.elf
 	$(EFI_GENFW) -e UEFI_APPLICATION -o $@ $<

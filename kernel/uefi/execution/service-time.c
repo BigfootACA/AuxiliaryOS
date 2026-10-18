@@ -18,18 +18,30 @@ static efi_status rtc_status(int status){
 	return EFI_DEVICE_ERROR;
 }
 
-void efi_service_time_snapshot(efi_clock_snapshot*snapshot){
+void efi_service_time_snapshot(efi_clock_snapshot*snapshot,efi_clock_counter source){
 	if(!snapshot)return;
 	memzero(snapshot,sizeof(*snapshot));
 	snapshot->status=EFI_UNSUPPORTED;
+	snapshot->counter_source=source;
+	if(!efi_clock_counter_valid(source)){
+		snapshot->status=EFI_INVALID_PARAMETER;
+		return;
+	}
 #if defined(__aarch64__)
 	mutex_lock_uninterruptible(&time_lock);
 	uint64_t before,after,frequency;
-	__asm__ __volatile__("isb\nmrs %0,cntvct_el0":"=r"(before)::"memory");
+	if(!efi_clock_counter_read(source,&before)){
+		mutex_unlock(&time_lock);
+		return;
+	}
 	int status=rtc_read_time(&snapshot->utc);
-	__asm__ __volatile__("isb\nmrs %0,cntvct_el0\nmrs %1,cntfrq_el0":"=r"(after),"=r"(frequency)::"memory");
-	snapshot->counter=before+(after-before)/2;
-	snapshot->counter_mask=UINT64_MAX;
+	if(!efi_clock_counter_read(source,&after)){
+		mutex_unlock(&time_lock);
+		return;
+	}
+	__asm__ __volatile__("mrs %0,cntfrq_el0":"=r"(frequency));
+	snapshot->counter=efi_clock_counter_midpoint(before,after);
+	snapshot->counter_mask=EFI_ARM64_COUNTER_MASK;
 	snapshot->frequency=(uint32_t)frequency;
 	snapshot->timezone=time_timezone;
 	snapshot->daylight=time_daylight;

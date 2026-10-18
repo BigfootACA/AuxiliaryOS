@@ -20,8 +20,9 @@ efi_status efi_retained_now(const efi_retained_clock*clock,uint64_t counter,efi_
 
 efi_status efi_retained_get_time(efi_retained_state*state,efi_time*value,efi_time_capabilities*caps){
 	if(!value)return EFI_INVALID_PARAMETER;
+	if(!state->clock.valid)return efi_retained_now(&state->clock,0,value);
 	uint64_t counter;
-	__asm__ __volatile__("isb\nmrs %0,cntvct_el0":"=r"(counter)::"memory");
+	if(!efi_clock_counter_read(state->clock.counter_source,&counter))return EFI_DEVICE_ERROR;
 	efi_status status=efi_retained_now(&state->clock,counter,value);
 	if(status==EFI_SUCCESS&&caps)*caps=state->clock.capabilities;
 	return status;

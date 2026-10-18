@@ -65,7 +65,15 @@ static int binding_selftest(void){
 		efi_domain_walk_memory_map(domain,check_descriptor,&map,&count,&key)==EFI_SUCCESS&&map.found==BITMASK(3),
 		"the true physical memory map exports RX code, writable executable thunks and non-executable state"
 	);
-	check(efi_execution_retained_arm(binding,&key)==EFI_SUCCESS,"capture real tables and retained variables without replacing live service entries");
+	check(
+		efi_execution_retained_arm(binding,(kexec_execution_level)0,&key)==EFI_INVALID_PARAMETER,
+		"an invalid destination level cannot arm or mutate retained service state"
+	);
+	check(
+		efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_SUCCESS,
+		"capture real tables and retained variables without replacing live service entries"
+	);
+	check(binding->runtime->state->clock.counter_source==EFI_CLOCK_VIRTUAL_COUNTER,"EL1 handoff retains its existing virtual counter domain");
 	check(
 		!mm_copy_from_user(domain->mm,after,original_stub,sizeof(after))&&!memcmp(instructions,after,sizeof(after)),
 		"preparing and arming leave cached live SVC entry instructions intact"
@@ -78,9 +86,9 @@ static int binding_selftest(void){
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
 	efi_get_time saved=tables->runtime.get_time;
 	tables->runtime.get_time=(void*)UINT64_C(0xdeadbeef);
-	check(efi_execution_retained_arm(binding,&key)==EFI_NO_MAPPING,"reject a caller-patched function outside retained executable memory");
+	check(efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_NO_MAPPING,"reject a caller-patched function outside retained executable memory");
 	tables->runtime.get_time=saved;
-	check(efi_execution_retained_arm(binding,&key)==EFI_SUCCESS,"a corrected public table can reuse its existing prepared resources");
+	check(efi_execution_retained_arm(binding,KEXEC_LEVEL_EL1,&key)==EFI_SUCCESS,"a corrected public table can reuse its existing prepared resources");
 	mm=mm_ref(domain->mm);
 done:
 	if(binding)efi_execution_retained_release(binding);

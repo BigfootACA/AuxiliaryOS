@@ -65,8 +65,18 @@ static bool test_monotonic(efi_retained_runtime*runtime){
 	return joined;
 }
 
+static void test_counter_midpoint(void){
+	check(efi_clock_counter_midpoint(100,104)==102,"RTC sampling uses the midpoint of an ordinary counter interval");
+	check(efi_clock_counter_midpoint(EFI_ARM64_COUNTER_MASK-1,2)==0,"a counter wrap during RTC sampling retains the correct midpoint");
+	check(
+		efi_clock_counter_midpoint(EFI_ARM64_COUNTER_MASK-4,EFI_ARM64_COUNTER_MASK-2)==EFI_ARM64_COUNTER_MASK-3,
+		"sampling near the wrap preserves the full low56-bit counter value"
+	);
+}
+
 static int retained_selftest(void){
 	passed=failed=0;
+	test_counter_midpoint();
 	efi_domain*domain=efi_domain_create(5,EFI_EXECUTION_EL0);
 	efi_retained_runtime*runtime=efi_retained_create();
 	if(!check(domain&&runtime,"load a separately linked runtime image into owned executable memory"))goto done;
@@ -75,7 +85,12 @@ static int retained_selftest(void){
 	uint32_t value=UINT32_C(0x713a9825),attributes=EFI_VARIABLE_BOOTSERVICE_ACCESS|EFI_VARIABLE_RUNTIME_ACCESS;
 	check(efi_variable_set(domain,runtime_name,&guid,attributes,sizeof(value),&value)==EFI_SUCCESS,"create a real Runtime-accessible variable");
 	check(efi_variable_set(domain,boot_name,&guid,EFI_VARIABLE_BOOTSERVICE_ACCESS,sizeof(value),&value)==EFI_SUCCESS,"create a Boot-only variable");
-	check(efi_retained_refresh(runtime,domain)==EFI_SUCCESS,"snapshot actual variables and RTC into independent state");
+	check(
+		efi_retained_refresh(runtime,domain,(efi_clock_counter)UINT_MAX)==EFI_INVALID_PARAMETER&&!runtime->state->variable_bytes,
+		"an invalid counter source leaves the prepared variable snapshot intact"
+	);
+	check(efi_retained_refresh(runtime,domain,EFI_CLOCK_VIRTUAL_COUNTER)==EFI_SUCCESS,"snapshot actual variables and RTC into independent state");
+	check(runtime->state->clock.counter_mask==EFI_ARM64_COUNTER_MASK,"RTC snapshots use the architectural minimum counter wrap domain");
 	uint32_t counter=0;
 	check(efi_retained_invoke(runtime,EFI_RETAINED_HIGH_MONOTONIC,(uintn_t)&counter,0,0,0,0)==EFI_UNSUPPORTED,"prepared runtime does not replace live services");
 	runtime->state->phase=EFI_RETAINED_PHYSICAL;
@@ -114,6 +129,15 @@ static int retained_selftest(void){
 		"copied code reads time from an actual RTC and counter snapshot"
 	);
 	check(efi_retained_invoke(runtime,EFI_RETAINED_SET_TIME,(uintn_t)&time,0,0,0,0)==EFI_WRITE_PROTECTED,"RTC writes are protected");
+	efi_time saved=time;
+	runtime->state->clock.counter_source=(efi_clock_counter)UINT_MAX;
+	check(
+		efi_retained_invoke(
+			runtime,EFI_RETAINED_GET_TIME,(uintn_t)&time,0,0,0,0
+		)==EFI_DEVICE_ERROR&&!memcmp(&time,&saved,sizeof(time)),
+		"an invalid retained counter source reports an error without partial time output"
+	);
+	runtime->state->clock.counter_source=EFI_CLOCK_VIRTUAL_COUNTER;
 	check(efi_retained_invoke(runtime,EFI_RETAINED_SET_VIRTUAL_MAP,0,0,0,0,0)==EFI_INVALID_PARAMETER,"invalid virtual maps do not advance runtime state");
 	if(!test_monotonic(runtime))runtime=NULL;
 done:

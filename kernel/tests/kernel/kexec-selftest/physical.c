@@ -68,7 +68,6 @@ static int physical_prepare(kexec_plan*plan,void*context){
 }
 
 static int physical_quiesce(kexec_plan*plan,void*context){
-	(void)plan;
 	physical_backend_context*backend=context;
 	int error=sched_handoff_begin(backend->scheduler,1000);
 	if(error)return error;
@@ -77,7 +76,7 @@ static int physical_quiesce(kexec_plan*plan,void*context){
 	uint64_t before;
 	uintn_t key;
 	if(!mm_inventory_read_begin(&before))return EBUSY;
-	if(efi_execution_retained_arm(backend->runtime,&key)!=EFI_SUCCESS)return EIO;
+	if(efi_execution_retained_arm(backend->runtime,kexec_plan_target(plan)->level,&key)!=EFI_SUCCESS)return EIO;
 	if(key!=before||!mm_inventory_snapshot_valid(before))return EBUSY;
 	efi_retained_state*state=backend->runtime->runtime->state;
 	if(state->memory_count!=backend->probe->runtime_count)return EBUSY;
@@ -189,7 +188,7 @@ static efi_retained_binding*prepare_physical_runtime(kexec_physical_probe*probe,
 	probe->set_virtual_map=functions[EFI_RETAINED_SET_VIRTUAL_MAP];
 	probe->variable_size=sizeof(value);
 	uintn_t key;
-	if(efi_execution_retained_arm(binding,&key)!=EFI_SUCCESS||state->memory_count>ARRAY_SIZE(probe->runtime_map))goto fail;
+	if(efi_execution_retained_arm(binding,kexec_plan_target(plan)->level,&key)!=EFI_SUCCESS||state->memory_count>ARRAY_SIZE(probe->runtime_map))goto fail;
 	probe->runtime_count=state->memory_count;
 	memcpy(probe->runtime_map,state->memory,state->memory_count*sizeof(*state->memory));
 	const uintn_t image_addresses[]={

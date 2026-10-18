@@ -3,6 +3,7 @@
 #include<efi/efi_spec.h>
 #include<efi/protocols/loaded_image.h>
 #include<efi/protocols/graphics_output.h>
+#include"mmu-clock.h"
 #if defined(EFI_HANDOFF_HVC)
 #include"mmu-hvc.h"
 static volatile unsigned exit_notifications;
@@ -495,15 +496,21 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 			routing&=~HANDOFF_HCR_TGE;
 			__asm__ volatile("msr hcr_el2,%0; isb"::"r"(routing):"memory");
 		}
+		efi_handoff_clock_probe clock;
+		if(!efi_handoff_clock_start(system->runtime_services,&clock)){
+			uart("FAIL: retained clock offset probe could not start at EL2\r\n");
+			return EFI_DEVICE_ERROR;
+		}
 		if(!enter_el1(&final)){
 			uart("FAIL: EL2 loader writes did not reach the EL1 register bank\r\n");
 			return EFI_DEVICE_ERROR;
 		}
-		if(system->runtime_services->get_time(&time,NULL)!=EFI_SUCCESS||time.year<1900){
-			uart("FAIL: retained RS after the actual EL2 to EL1 transition\r\n");
+		if(!efi_handoff_clock_verify(system->runtime_services,&clock)){
+			uart("FAIL: retained RTC changed after CNTVOFF and the actual EL2 to EL1 transition\r\n");
 			return EFI_DEVICE_ERROR;
 		}
 		uart("EFI_ARM64_EL1_BANK_PASS: post-EBS EL2 to EL1 MSR and ERET\r\n");
+		uart("EFI_ARM64_RUNTIME_CLOCK_OFFSET_PASS: RTC survives native CNTVOFF changes\r\n");
 	}
 	system->runtime_services->reset_system(RESET_SHUTDOWN,EFI_SUCCESS,0,NULL);
 	return EFI_DEVICE_ERROR;

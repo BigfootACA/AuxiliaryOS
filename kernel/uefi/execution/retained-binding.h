@@ -16,7 +16,7 @@ extern efi_status efi_execution_retained_prepare(efi_domain*domain);
 extern efi_status efi_execution_retained_hold(efi_domain*domain,kexec_plan*plan,efi_retained_binding**binding);
 /* Arm consumes only preallocated resources. Capture after competing writers
  * have stopped; the EBS owner must compare this key with the caller's MapKey. */
-extern efi_status efi_execution_retained_arm(efi_retained_binding*binding,uintn_t*key);
+extern efi_status efi_execution_retained_arm(efi_retained_binding*binding,kexec_execution_level level,uintn_t*key);
 extern void efi_execution_retained_cancel(efi_retained_binding*binding);
 extern void efi_execution_retained_release(efi_retained_binding*binding);
 /* Allocation-free and lock-free. Only the committing machine handoff owner

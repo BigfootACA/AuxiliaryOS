@@ -133,6 +133,8 @@ def run():
             raise RuntimeError(f"missing real EL{args.target_level} pending-MMU restoration verification")
         if args.target_level == 2 and b'EFI_ARM64_EL1_BANK_PASS: post-EBS EL2 to EL1 MSR and ERET' not in output:
             raise RuntimeError('missing real post-EBS EL2 to EL1 register-bank and runtime-service verification')
+        if args.target_level == 2 and b'EFI_ARM64_RUNTIME_CLOCK_OFFSET_PASS:' not in output:
+            raise RuntimeError('missing retained RTC verification after native CNTVOFF changes')
         warning = b"MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff"
         if args.execution == 'el1':
             warning = b"guest MMU configuration remains isolated until physical handoff"
