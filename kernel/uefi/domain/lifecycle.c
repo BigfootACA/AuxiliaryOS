@@ -13,6 +13,7 @@
 #include"physical-map-private.h"
 #include"memory-region.h"
 #include"memory-arena.h"
+#include"memory-views.h"
 #include"attachment.h"
 #include"../execution/virtual.h"
 
@@ -40,6 +41,7 @@ void efi_domain_unref(efi_domain*domain){
 	efi_variables_clear(domain);
 	efi_events_clear(domain);
 	mm_unref(domain->mm);
+	mm_unref(domain->physical_mm);
 	efi_arenas_clear(domain);
 	mm_pinned_unref(domain->memory);
 	free(domain->records);
@@ -76,8 +78,9 @@ static efi_domain*create_domain(unsigned reserve_order,efi_execution_level execu
 	domain->dispatcher_wait=(wait_queue)wait_queue_initiator("efi-dispatcher-exit");
 	if(!(domain->records=zalloc(domain->pages*sizeof(*domain->records))))goto fail;
 	if(!(domain->mm=mm_new()))goto fail;
+	if(!(domain->physical_mm=mm_new()))goto fail;
 	if(!(domain->memory=mm_pinned_alloc(reserve_order)))goto fail;
-	if(mm_map_pinned(domain->mm,mm_pinned_phys(domain->memory),domain->memory,0,mm_pinned_size(domain->memory),VM_READ|VM_WRITE|VM_EXEC))goto fail;
+	if(efi_domain_map_views(domain,domain->memory,EFI_PRIVATE_RAM_ACCESS))goto fail;
 	efi_inventory_add(domain);
 	spinlock_lock(&registry_lock);
 	domain->id=is_default?1:next_id++;
@@ -197,7 +200,7 @@ int efi_domain_destroy(efi_domain*domain){
 		goto done;
 	}
 	/* Revoke primary mappings even when an external mm reference survives. */
-	r=mm_unmap_area(domain->mm,mm_pinned_phys(domain->memory),mm_pinned_size(domain->memory));
+	r=efi_domain_unmap_views(domain,domain->memory);
 	if(r){
 		__atomic_store_n(&domain->state,previous,__ATOMIC_RELEASE);
 		goto done;

@@ -76,8 +76,12 @@ efi_status efi_entry(efi_handle handle,efi_system_table*system){
 	__asm__ volatile("mrs %0,sctlr_el1":"=r"(original));
 	uint64_t uncached=original&~(uint64_t)(EFI_EL1_SCTLR_M|EFI_EL1_SCTLR_C|EFI_EL1_SCTLR_I);
 	if(EFI_EL1_BRIDGE_KIND==BRIDGE_READONLY_FAULT){
+		volatile uint32_t*firmware=(void*)(uintptr_t)system->con_stdout->output_string;
 		__asm__ volatile("msr sctlr_el1,%0; isb"::"r"(uncached):"memory");
-		*(volatile uint32_t*)(uintptr_t)efi_entry=UINT32_C(0xd503201f);
+		/* Kernel-provided firmware code keeps its maximum ownership rights
+		 * even with guest S1 off. Use console RX code: GetMemoryMap prepares
+		 * the core service stubs for the eventual retained-runtime patch. */
+		*firmware=UINT32_C(0xd503201f);
 		return EFI_COMPROMISED_DATA;
 	}
 	if(EFI_EL1_BRIDGE_KIND==BRIDGE_FOREIGN_FAULT){

@@ -2,6 +2,7 @@
 
 #include"domain-private.h"
 #include"memory-arena.h"
+#include"memory-views.h"
 #include<kernel/mm/memory.h>
 
 bool efi_allocation_type_valid(efi_memory_type type){
@@ -85,7 +86,7 @@ efi_status efi_allocate_locked(
 		}
 	}
 	physical=mm_pinned_phys(view.memory)+first*PAGE_SIZE;
-	r=mm_protect_pinned(domain->mm,physical,pages*PAGE_SIZE,prot);
+	r=efi_domain_protect_views(domain,physical,pages,source,prot);
 	if(r){
 		efi_arenas_discard_empty_locked(domain);
 		return EFI_OUT_OF_RESOURCES;
@@ -161,7 +162,7 @@ static efi_status release_locked(efi_domain*domain,uintn_t address,size_t pages,
 	/* FreePages changes allocation ownership, not the existence of RAM.
 	 * Keep conventional physical contents and identity access until Runtime
 	 * destruction; firmware/loader table cleanup may still walk that storage. */
-	if((r=mm_protect_pinned(domain->mm,address,pages*PAGE_SIZE,VM_READ|VM_WRITE|VM_EXEC)))return EFI_OUT_OF_RESOURCES;
+	if((r=efi_domain_protect_views(domain,address,pages,EFI_ALLOCATION_FREE,EFI_PRIVATE_RAM_ACCESS)))return EFI_OUT_OF_RESOURCES;
 	for(uintn_t cursor=address;cursor<end;){
 		(void)efi_arena_find_locked(domain,cursor,&view);
 		uintn_t base=mm_pinned_phys(view.memory),next=MIN(end,base+view.pages*PAGE_SIZE);
@@ -275,7 +276,7 @@ efi_status efi_domain_protect_owned(efi_domain*domain,uintn_t address,size_t pag
 			goto done;
 		}
 	}
-	if(mm_protect_pinned(domain->mm,address,pages*PAGE_SIZE,prot)){
+	if(efi_domain_protect_owned_views(&view,first,pages,prot)){
 		status=EFI_OUT_OF_RESOURCES;
 		goto done;
 	}

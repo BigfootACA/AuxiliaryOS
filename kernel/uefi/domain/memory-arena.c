@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"memory-arena.h"
+#include"memory-views.h"
 #include<kernel/mm/pinned-range.h>
 #include<kernel/mm/memory.h>
 
@@ -107,7 +108,7 @@ efi_status efi_arena_grow_locked(efi_domain*domain,efi_allocate_type allocation,
 		arena->chunks[i]=page_to_virt(record_page);
 		memzero(arena->chunks[i],PAGE_SIZE);
 	}
-	if(mm_map_pinned(domain->mm,mm_pinned_phys(memory),memory,0,mm_pinned_size(memory),VM_READ|VM_WRITE|VM_EXEC))goto fail;
+	if(efi_domain_map_views(domain,memory,EFI_PRIVATE_RAM_ACCESS))goto fail;
 	efi_inventory_lock();
 	list*l=list_first(domain->arenas);
 	uintn_t physical=mm_pinned_phys(arena->memory);
@@ -131,7 +132,7 @@ void efi_arenas_discard_empty_locked(efi_domain*domain){
 		next=list_next(l);
 		container_val(arena,l,efi_memory_arena,node);
 		if(arena->retained||arena->free_pages!=arena->pages)continue;
-		(void)mm_unmap_area(domain->mm,mm_pinned_phys(arena->memory),mm_pinned_size(arena->memory));
+		if(efi_domain_unmap_views(domain,arena->memory))continue;
 		efi_inventory_lock();
 		list_obj_strip(&domain->arenas,&arena->node);
 		efi_inventory_unlock();
@@ -144,7 +145,7 @@ void efi_arenas_discard_empty_locked(efi_domain*domain){
 int efi_arenas_revoke_locked(efi_domain*domain){
 	while(domain->arenas){
 		container_val(arena,list_first(domain->arenas),efi_memory_arena,node);
-		int r=mm_unmap_area(domain->mm,mm_pinned_phys(arena->memory),mm_pinned_size(arena->memory));
+		int r=efi_domain_unmap_views(domain,arena->memory);
 		if(r)return r;
 		efi_inventory_lock();
 		list_obj_strip(&domain->arenas,&arena->node);

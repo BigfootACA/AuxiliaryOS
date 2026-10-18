@@ -7,11 +7,13 @@
 #include"cpu-state-private.h"
 #include<kernel/virt/identity-memory.h>
 #include<arch/arm64/native-virt.h>
+#include<kernel/mm/notifier.h>
 
 typedef struct efi_el1_domain{
 	efi_domain_attachment attachment;
 	virt_vm*vm;
 	virt_identity_memory*memory;
+	mm_notifier firmware_mappings;
 	spinlock ids_lock;
 	uint64_t ids[ARM64_NATIVE_MAX_VCPUS/64];
 }efi_el1_domain;

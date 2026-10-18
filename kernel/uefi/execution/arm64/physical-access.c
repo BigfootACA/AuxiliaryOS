@@ -5,7 +5,7 @@
 #include<arch/arm64/emulated-atomic.h>
 
 static vm_area*physical_area_locked(efi_arm64_cpu_state*state,uintn_t address,uint32_t wanted){
-	vm_area*area=mm_find_area_locked(state->domain->mm,address);
+	vm_area*area=mm_find_area_locked(state->domain->physical_mm,address);
 	if(!area||!(area->flags&VM_PINNED)||!area->pinned||(area->prot&wanted)!=wanted)return NULL;
 	uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
 	return physical==address?area:NULL;
@@ -20,14 +20,14 @@ static int authorize(void*context,uint64_t address,size_t size,arm64_stage1_acce
 	if(access&ARM64_STAGE1_WRITE)wanted|=VM_WRITE;
 	if(access&ARM64_STAGE1_EXECUTE)wanted|=VM_EXEC;
 	int error=EFAULT;
-	spinlock_lock(&state->domain->mm->lock);
+	spinlock_lock(&state->domain->physical_mm->lock);
 	while(cursor<end){
 		vm_area*area=physical_area_locked(state,cursor,wanted);
 		if(!area)break;
 		cursor=MIN(end,area->end);
 	}
 	if(cursor==end)error=0;
-	spinlock_unlock(&state->domain->mm->lock);
+	spinlock_unlock(&state->domain->physical_mm->lock);
 	return error;
 }
 
@@ -76,10 +76,10 @@ static int copy_physical(
 	 * the execution binding's virtual-address user-copy hook. */
 	for(size_t done=0;done<size;){
 		uintn_t cursor=(uintn_t)address+done;
-		spinlock_lock(&state->domain->mm->lock);
+		spinlock_lock(&state->domain->physical_mm->lock);
 		vm_area*area=physical_area_locked(state,cursor,wanted);
 		if(!area){
-			spinlock_unlock(&state->domain->mm->lock);
+			spinlock_unlock(&state->domain->physical_mm->lock);
 			return EFAULT;
 		}
 		size_t chunk=MIN(size-done,(size_t)(area->end-cursor));
@@ -91,7 +91,7 @@ static int copy_physical(
 			copy_bytes((uint8_t*)physical+at,(uint8_t*)buffer+done+at,cursor+at,lane,write);
 			at+=lane;
 		}else copy_bytes(physical,(uint8_t*)buffer+done,cursor,chunk,write);
-		spinlock_unlock(&state->domain->mm->lock);
+		spinlock_unlock(&state->domain->physical_mm->lock);
 		done+=chunk;
 	}
 	return 0;
@@ -104,13 +104,13 @@ int efi_arm64_physical_copy(efi_arm64_cpu_state*state,uint64_t address,void*buff
 int efi_arm64_physical_instruction(efi_arm64_cpu_state*state,uint64_t address,uint32_t*instruction){
 	if(!state||!instruction||(address&3U)||address>UINTN_MAX-sizeof(*instruction))return EFAULT;
 	int error=EFAULT;
-	spinlock_lock(&state->domain->mm->lock);
+	spinlock_lock(&state->domain->physical_mm->lock);
 	vm_area*area=physical_area_locked(state,address,VM_READ|VM_EXEC);
 	if(area&&sizeof(*instruction)<=area->end-address){
 		*instruction=__atomic_load_n((uint32_t*)mm_phys_to_virt(address),__ATOMIC_ACQUIRE);
 		error=0;
 	}
-	spinlock_unlock(&state->domain->mm->lock);
+	spinlock_unlock(&state->domain->physical_mm->lock);
 	return error;
 }
 
@@ -120,12 +120,12 @@ int efi_arm64_physical_compare_exchange(
 	if(!state||!expected||!desired||!exchanged||!size||(size&(size-1))||size>16)return EINVAL;
 	if(address>UINTN_MAX||size>UINTN_MAX-address||(address&(size-1)))return EFAULT;
 	int error=EFAULT;
-	spinlock_lock(&state->domain->mm->lock);
+	spinlock_lock(&state->domain->physical_mm->lock);
 	vm_area*area=physical_area_locked(state,(uintn_t)address,VM_READ|VM_WRITE);
 	if(area&&size<=area->end-address){
 		error=arm64_atomic_compare_exchange((void*)mm_phys_to_virt((uintn_t)address),size,expected,desired,exchanged);
 	}
-	spinlock_unlock(&state->domain->mm->lock);
+	spinlock_unlock(&state->domain->physical_mm->lock);
 	return error;
 }
 
@@ -139,8 +139,8 @@ int efi_arm64_physical_elements(
 
 mm_pinned_region*efi_arm64_physical_pin(efi_arm64_cpu_state*state,uintn_t address,size_t*offset,uint32_t*prot){
 	mm_pinned_region*pin=NULL;
-	spinlock_lock(&state->domain->mm->lock);
-	vm_area*area=mm_find_area_locked(state->domain->mm,address);
+	spinlock_lock(&state->domain->physical_mm->lock);
+	vm_area*area=mm_find_area_locked(state->domain->physical_mm,address);
 	if(area&&(area->flags&VM_PINNED)&&area->pinned&&PAGE_SIZE<=area->end-address){
 		size_t backing=area->offset+address-area->start;
 		if(mm_pinned_phys(area->pinned)+backing==address){
@@ -149,7 +149,7 @@ mm_pinned_region*efi_arm64_physical_pin(efi_arm64_cpu_state*state,uintn_t addres
 			*prot=area->prot;
 		}
 	}
-	spinlock_unlock(&state->domain->mm->lock);
+	spinlock_unlock(&state->domain->physical_mm->lock);
 	return pin;
 }
 

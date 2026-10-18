@@ -2,6 +2,7 @@
 
 #include"domain-private.h"
 #include"memory-region.h"
+#include"memory-views.h"
 #include<kernel/mm/page.h>
 
 efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi_memory_type type,uint32_t prot,efi_memory_region**out){
@@ -16,7 +17,7 @@ efi_status efi_domain_adopt_region(efi_domain*domain,mm_pinned_region*memory,efi
 	mutex_lock_uninterruptible(&domain->lock);
 	efi_status status=EFI_ABORTED;
 	if(domain->state==EFI_DOMAIN_LIVE){
-		int r=mm_map_pinned(domain->mm,mm_pinned_phys(region->memory),region->memory,0,mm_pinned_size(region->memory),prot);
+		int r=efi_domain_map_views(domain,region->memory,prot);
 		status=r?EFI_OUT_OF_RESOURCES:EFI_SUCCESS;
 		if(!r){
 			efi_inventory_lock();
@@ -54,7 +55,7 @@ efi_status efi_domain_release_region(efi_domain*domain,efi_memory_region*region)
 	for(list*l=list_first(domain->regions);l;l=list_next(l))if(l==&region->node)found=true;
 	efi_status status=EFI_NOT_FOUND;
 	if(found){
-		int r=mm_unmap_pinned(domain->mm,mm_pinned_phys(region->memory),mm_pinned_size(region->memory));
+		int r=efi_domain_unmap_views(domain,region->memory);
 		status=r?EFI_OUT_OF_RESOURCES:EFI_SUCCESS;
 		if(!r){
 			efi_inventory_lock();

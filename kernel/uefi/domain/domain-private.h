@@ -151,6 +151,8 @@ struct efi_domain{
 	size_t protocol_notification_count;
 	uint64_t protocol_sequence;
 	mm_struct*mm;
+	/* Ownership authority, separate from firmware execution permissions. */
+	mm_struct*physical_mm;
 	mm_pinned_region*memory;
 	list*arenas;
 	uint64_t arena_generation;

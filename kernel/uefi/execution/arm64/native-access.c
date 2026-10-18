@@ -35,7 +35,9 @@ int efi_arm64_cpu_fetch_instruction(efi_execution*image,uint64_t address,uint32_
 		spinlock_unlock_irqrestore(&state->translation_lock,flags);
 		return efi_arm64_upper_fetch(state,address,instruction);
 	}
-	mm_struct*view=mm_ref(state->native_active?state->native_mm:image->domain->mm);
+	mm_struct*base=image->domain->mm;
+	if(!(state->translation.registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M))base=image->domain->physical_mm;
+	mm_struct*view=mm_ref(state->native_active?state->native_mm:base);
 	spinlock_unlock_irqrestore(&state->translation_lock,flags);
 	if(!view)return ECANCELED;
 	int error=mm_copy_from_executable(view,instruction,(uintn_t)address,sizeof(*instruction));
@@ -52,7 +54,7 @@ int efi_arm64_cpu_memory_access(efi_execution*image,mm_struct*mm,const exec_memo
 	bool active=state->native_active;
 	regime=state->translation;
 	spinlock_unlock_irqrestore(&state->translation_lock,flags);
-	if(!active)return ENOSYS;
+	if(!active&&(regime.registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M))return ENOSYS;
 	if(access->size&&access->address>UINTN_MAX-access->size)return EFAULT;
 	int error=0;
 	arm64_stage1_access permissions=(arm64_stage1_access)access->permissions;
@@ -157,7 +159,9 @@ static int resume_level(efi_domain*domain,arm64_stage1_level level){
 	if(error)return error;
 	if(state->native_error)error=state->native_error;
 	else{
-		mm_struct*view=state->native_active?state->native_mm:domain->mm;
+		mm_struct*base=domain->mm;
+		if(!(state->translation.registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M))base=domain->physical_mm;
+		mm_struct*view=state->native_active?state->native_mm:base;
 		uintn_t root=mm_virt_to_phys((uintn_t)view->root);
 		mmu_table*upper=arm64_mmu_upper_root_for(view->root);
 		if((arm_read_ttbr0_el1().BADDR<<1)!=root||arm_get_mmu_table_el1(1)!=upper||arm_read_tcr_el1().r.l.EPD0)mm_activate(view);

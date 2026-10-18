@@ -3,8 +3,27 @@
 
 static const char el1_key;
 
+static int firmware_start(mm_notifier*subscription,const mm_invalidation*range){
+	(void)range;
+	efi_el1_domain*domain=subscription->private;
+	/* Firmware S1 updates retire old translations even when maximum RAM
+	 * ownership is unchanged. Republish the same backing before reentry. */
+	int error=virt_vm_invalidate_start(domain->vm);
+	if(error)virt_vm_invalidate_end(domain->vm);
+	return error;
+}
+
+static void firmware_end(mm_notifier*subscription,const mm_invalidation*range){
+	(void)range;
+	efi_el1_domain*domain=subscription->private;
+	virt_vm_invalidate_end(domain->vm);
+}
+
+static const mm_notifier_ops firmware_ops={.start=firmware_start,.end=firmware_end};
+
 static void release_domain(efi_domain_attachment*attachment){
 	efi_el1_domain*domain=container_of(attachment,efi_el1_domain,attachment);
+	mm_notifier_unregister(&domain->firmware_mappings);
 	virt_identity_memory_destroy(domain->memory);
 	virt_vm_unref(domain->vm);
 	free(domain);
@@ -23,11 +42,18 @@ static efi_el1_domain*prepare_domain(efi_domain*owner){
 		error=errno?:ENOTSUP;
 		goto fail;
 	}
-	domain->memory=virt_identity_memory_create(owner->mm,domain->vm);
+	domain->memory=virt_identity_memory_create(owner->physical_mm,domain->vm);
 	if(!domain->memory){
 		error=errno?:ENOMEM;
 		goto fail;
 	}
+	domain->firmware_mappings=(mm_notifier){
+		.ops=&firmware_ops,
+		.private=domain,
+		.start=VIRT_USER_START,
+		.end=VIRT_USER_END,
+	};
+	if((error=mm_notifier_register(owner->mm,&domain->firmware_mappings)))goto fail;
 	spinlock_init(&domain->ids_lock);
 	domain->attachment=(efi_domain_attachment){.key=&el1_key,.release=release_domain};
 	if(efi_domain_attachment_install(owner,&domain->attachment)!=EFI_SUCCESS){
