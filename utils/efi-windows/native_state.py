@@ -47,6 +47,15 @@ LAYOUTS = {
         pcr_prcb=0x980, prcb_thread=8, thread_process=0xb0, thread_teb=0xe8,
         idle_process_rva=0x1007478,
     ),
+    # Original V4 ARM64 28000.1450 ntoskrnl RSDS age1; public symbol-server
+    # PDB has the same GUID (its stripped container reports age6). Its type
+    # records and original PsGetProcessId/ImageFileName/NextProcess accessors
+    # independently agree on these EPROCESS offsets, unlike 19041's layout.
+    '519f2d94-e56b-2d1b-0904-11bb997fe5af': ProcessLayout(
+        age=1, active_head_rva=0xf7e1c0, links=0x1c8, pid=0x1c0, name=0x328, bugcheck_rva=0xf9a880,
+        pcr_prcb=0x980, prcb_thread=8, thread_process=0xb0, thread_teb=0xe8,
+        idle_process_rva=0x100dcc8,
+    ),
 }
 KERNEL_SEARCH_BYTES = 16 * 1024 * 1024
 IMAGE_ALIGNMENT = 64 * 1024
@@ -167,12 +176,18 @@ def collect_native_state(read, vbar):
             candidate = pe_identity(read, anchor - distance)
         except (OSError, NativeStateError, UnicodeError):
             continue
+        if not candidate['base'] <= vbar < candidate['base'] + candidate['size']:
+            continue
         selected = LAYOUTS.get(candidate['guid'])
-        if selected and candidate['age'] == selected.age:
-            image, layout = candidate, selected
-            break
+        if selected is None or candidate['age'] != selected.age:
+            raise NativeStateError(
+                f"unsupported NT CodeView identity {candidate['guid']} age {candidate['age']} "
+                f"at {candidate['base']:#x}; private fields were not read"
+            )
+        image, layout = candidate, selected
+        break
     if image is None:
-        raise NativeStateError('no supported NT CodeView identity within the bounded VBAR window')
+        raise NativeStateError('no mapped NT CodeView identity within the bounded VBAR window')
     if max(layout.active_head_rva + 16, layout.bugcheck_rva + 40) > image['size']:
         raise NativeStateError('symbol layout exceeds the validated image')
     head = image['base'] + layout.active_head_rva

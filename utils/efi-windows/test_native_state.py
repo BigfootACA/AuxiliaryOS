@@ -60,9 +60,14 @@ class NativeStateTest(unittest.TestCase):
             with self.subTest(offset=offset):
                 original = self.memory[self.base][offset]
                 self.memory[self.base][offset] ^= 1
-                with self.assertRaisesRegex(NativeStateError, 'CodeView identity'):
+                with self.assertRaisesRegex(NativeStateError, 'unsupported NT CodeView identity.*age.*private fields were not read'):
                     collect_native_state(self.read, self.base + 0x203000)
                 self.memory[self.base][offset] = original
+
+    def test_absent_image_is_distinct_from_an_unsupported_identity(self):
+        self.memory[self.base][:2] = b'XX'
+        with self.assertRaisesRegex(NativeStateError, 'no mapped NT CodeView identity'):
+            collect_native_state(self.read, self.base + 0x203000)
 
     def test_corrupt_links_are_rejected(self):
         struct.pack_into('<Q', self.memory[self.other], 0x408, 0)
@@ -176,6 +181,60 @@ class CurrentThreadTest(unittest.TestCase):
         with self.assertRaisesRegex(NativeStateError, 'symbol layout'):
             collect_current_thread(forbidden, self.state, self.pcr, observed=observed)
         self.assertEqual(observed, {})
+
+
+class ModernNativeStateTest(unittest.TestCase):
+    def setUp(self):
+        fixture = NativeStateTest()
+        fixture.setUp()
+        self.read, self.memory = fixture.read, fixture.memory
+        self.base, self.process, self.other = fixture.base, fixture.process, fixture.other
+        header = self.memory[self.base]
+        header[0x5004:0x5014] = uuid.UUID('519f2d94-e56b-2d1b-0904-11bb997fe5af').bytes_le
+        head = self.base + 0xf7e1c0
+        self.memory[head] = bytearray(struct.pack('<QQ', self.process + 0x1c8, self.other + 0x1c8))
+        for address, pid, name, following, previous in (
+            (self.process, 4, b'System', self.other + 0x1c8, head),
+            (self.other, 80, b'cmd.exe', head, self.process + 0x1c8),
+        ):
+            record = bytearray(0x600)
+            struct.pack_into('<QQQ', record, 0x1c0, pid, following, previous)
+            record[0x328:0x328 + len(name)] = name
+            self.memory[address] = record
+        del self.memory[self.base + 0xc16820]
+        del self.memory[self.base + 0xc2e520]
+        self.memory[self.base + 0xf9a880] = bytearray(40)
+
+    def test_original_v4_identity_uses_its_distinct_object_offsets(self):
+        state = collect_native_state(self.read, self.base + 0x203000)
+        self.assertEqual(state['image']['guid'], '519f2d94-e56b-2d1b-0904-11bb997fe5af')
+        self.assertEqual(state['image']['age'], 1)
+        self.assertEqual(state['processes'], [
+            {'address': hex(self.process), 'pid': 4, 'name': 'System'},
+            {'address': hex(self.other), 'pid': 80, 'name': 'cmd.exe'},
+        ])
+        self.assertEqual(state['bugcheck'], ['0x0'] * 5)
+
+    def test_public_pdb_container_age_is_not_the_mapped_image_age(self):
+        struct.pack_into('<I', self.memory[self.base], 0x5014, 6)
+        with self.assertRaisesRegex(NativeStateError, 'unsupported.*519f2d94.*age 6'):
+            collect_native_state(self.read, self.base + 0x203000)
+
+    def test_modern_thread_and_idle_use_the_exact_images_symbol(self):
+        state = collect_native_state(self.read, self.base + 0x203000)
+        pcr, thread, idle = 0xffff800010000000, 0xffff800020000000, 0xffff800030000000
+        self.memory[pcr + 0x988] = bytearray(struct.pack('<Q', thread))
+        self.memory[thread + 0xb0] = bytearray(struct.pack('<Q', self.other))
+        self.memory[thread + 0xe8] = bytearray(struct.pack('<Q', 0x2288000))
+        running = collect_current_thread(self.read, state, pcr | 3, 0x2288000)
+        self.assertEqual(running['process']['address'], hex(self.other))
+        self.memory[thread + 0xb0] = bytearray(struct.pack('<Q', idle))
+        self.memory[self.base + 0x100dcc8] = bytearray(struct.pack('<Q', idle))
+        record = bytearray(0x600)
+        record[0x328:0x32c] = b'Idle'
+        self.memory[idle] = record
+        running = collect_current_thread(self.read, state, pcr | 3)
+        self.assertEqual(running['process'], {'address': hex(idle), 'pid': 0, 'name': 'Idle'})
 
 
 if __name__ == '__main__':
