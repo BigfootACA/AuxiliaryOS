@@ -69,6 +69,7 @@ summary_pattern+='|EFI discovery self test done:'
 summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|EFI serial self test done:'
 summary_pattern+='|EFI RNG self test done:'
+summary_pattern+='|Crypto hash self test done:|EFI service binding self test done:|EFI Hash2 self test done:'
 summary_pattern+='|EFI input self test done:|input stream self test done:|input self test done:|evdev self test done:'
 summary_pattern+='|EFI provider ABI self test done:'
 summary_pattern+='|display endpoint self test done:'
@@ -133,6 +134,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/discovery-producer.efi" "$BUILD_D
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/rng-probe.efi" "$BUILD_DIR/utils/efi-fixtures/rng-absent.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/input-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/gop-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/edid-probe.efi" "$BUILD_DIR/utils/efi-fixtures/edid-unload.efi")
@@ -198,6 +200,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/console-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/serial-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{rng-probe,rng-absent}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{rng-probe,rng-absent}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/hash2-probe.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/input-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/gop-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{edid-probe,edid-unload}.efi "$LOGDIR/initramfs/efi/"
@@ -324,6 +328,7 @@ run_case(){
 	if [ "$checks" = xhci ];then memory=4G;fi
 	local virtualization=off
 	if [ "$checks" = rng ]&&[ "${EFI_RNG_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
+	if [ "$checks" = hash2 ]&&[ "${EFI_HASH2_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
 	if [ "$checks" != rng ]||[ "${EFI_RNG_NO_SOURCE:-0}" != 1 ];then machine+=(-device virtio-rng-pci);fi
@@ -355,6 +360,16 @@ run_case(){
 		return 1
 	fi
 	grep -aq 'Powering off' "$log"
+	if [ "$checks" = hash2 ];then
+		grep -aEq 'Crypto hash self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI service binding self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI Hash2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI Hash2 standard ABI and service binding probe passed' "$log"
+		if [ "${EFI_HASH2_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI Hash2 native execution: el1' "$log";fi
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'Crypto hash self test done:|EFI service binding self test done:|EFI Hash2.*(passed|self test done:|native execution:)' "$log"
+		return
+	fi
 	if [ "$checks" = rng ];then
 		grep -aEq 'EFI RNG self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		if [ "${EFI_RNG_NO_SOURCE:-0}" = 1 ];then
@@ -448,6 +463,9 @@ run_case(){
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI variable self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI RNG self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'Crypto hash self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI service binding self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI Hash2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI event self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI notification self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI RTC self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -573,6 +591,7 @@ selectors+=',efi-discovery'
 selectors+=',efi-console,tty-stream'
 selectors+=',efi-serial'
 selectors+=',efi-rng'
+selectors+=',crypto-hash,efi-service-binding,efi-hash2'
 selectors+=',input,input-stream,evdev,efi-input'
 selectors+=',efi-provider-abi'
 selectors+=',display-endpoint'
@@ -614,6 +633,11 @@ selectors+=',kexec-native-core,boot-fdt,sysfs-attributes,file-read-guard'
 if [ "${#selectors}" -ge 2048 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2
+fi
+if [ "${EFI_HASH2_ONLY:-0}" = 1 ];then
+	run_case hash2-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=crypto-hash,efi-service-binding,efi-hash2 kernel_only_test" hash2
+	run_case hash2-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=crypto-hash,efi-service-binding,efi-hash2 kernel_only_test" hash2
+	exit
 fi
 if [ "${EFI_RNG_ONLY:-0}" = 1 ];then
 	run_case rng-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-rng kernel_only_test" rng

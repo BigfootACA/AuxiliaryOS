@@ -764,6 +764,16 @@ $(O)/utils/efi-fixtures/rng-probe.c.o: $(TOPDIR)/utils/efi-fixtures/rng-probe.c 
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/hash2-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hash2-probe.c $(TOPDIR)/include/efi/protocols/hash2.h \
+	$(TOPDIR)/include/efi/protocols/service_binding.h $(TOPDIR)/kernel/tests/fixtures/hash-vectors.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/hash2-probe.elf: $(O)/utils/efi-fixtures/hash2-probe.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/rng-absent.c.o: $(TOPDIR)/utils/efi-fixtures/rng-probe.c $(TOPDIR)/include/efi/protocols/rng.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_RNG_EXPECT_ABSENT -c $< -o $@
