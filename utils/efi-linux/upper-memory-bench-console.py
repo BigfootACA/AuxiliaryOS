@@ -14,7 +14,7 @@ import time
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--kind", choices=("upper-memory", "firmware-walk", "upper-tlbi", "upper-index"), default="upper-memory")
+    parser.add_argument("--kind", choices=("upper-memory", "firmware-walk", "upper-tlbi", "upper-index", "lower-index"), default="upper-memory")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     firmware = args.kind == "firmware-walk"
@@ -23,6 +23,7 @@ def run():
         "firmware-walk": ("FirmwareWalkBench", b"EFI_FIRMWARE_WALK_BENCH", b" queries=8192 pages=512", "8192 firmware AT queries, 512 pages"),
         "upper-tlbi": ("UpperTlbiBench", b"EFI_UPPER_TLBI_BENCH", b" rounds=16 pages=128", "16 actual TLBI rounds over 128 upper pages"),
         "upper-index": ("UpperIndexBench", b"EFI_UPPER_INDEX_BENCH", b" pages=4096 rounds=2", "4096 upper data/code aliases with TLBI and reverse remapping"),
+        "lower-index": ("LowerIndexBench", b"EFI_LOWER_INDEX_BENCH", b" pages=8192 rounds=3", "8192 lower data/code aliases, forward/reverse/permuted faults"),
     }[args.kind]
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

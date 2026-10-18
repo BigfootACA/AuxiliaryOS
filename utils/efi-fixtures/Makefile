@@ -115,6 +115,10 @@ $(O)/utils/efi-fixtures/native-alias-index-probe.c.o: $(TOPDIR)/utils/efi-fixtur
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_ALIAS_PROBE_KIND=ALIAS_PROBE_INDEX_STRESS -c $< -o $@
 
+$(O)/utils/efi-fixtures/lower-index-probe.c.o: $(TOPDIR)/utils/efi-fixtures/lower-index-probe.c
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
 $(O)/utils/efi-fixtures/firmware-walk-bench.c.o: $(TOPDIR)/utils/efi-fixtures/firmware-walk-bench.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
