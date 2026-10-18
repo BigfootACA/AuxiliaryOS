@@ -74,8 +74,8 @@ class CommandConsoleTest(unittest.TestCase):
         self.connection.close.assert_called_once()
 
     def test_readiness_cancellation_closes_qmp_without_publishing_result(self):
-        self.console.launch.side_effect = SystemExit('cancelled')
-        with self.assertRaises(SystemExit):
+        self.console.launch.side_effect = lambda *_: command.cancelled(command.signal.SIGTERM, None)
+        with self.assertRaisesRegex(SystemExit, 'cancelled by signal'):
             self.invoke()
         self.assertFalse(list(self.directory.glob('windows-command-*.txt')))
         self.connection.close.assert_called_once()

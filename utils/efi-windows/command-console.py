@@ -5,6 +5,7 @@
 import argparse
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import time
 import uuid
@@ -12,6 +13,10 @@ import uuid
 from keyboard import EfiInputQmp, type_text
 from native_console import ConsoleNotReady, NativeConsole
 from verify_result import validate_result
+
+
+def cancelled(signum, _frame):
+    raise SystemExit(f'native command observation cancelled by signal {signum}')
 
 
 def run():
@@ -92,6 +97,8 @@ def run():
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, cancelled)
+    signal.signal(signal.SIGHUP, cancelled)
     try:
         run()
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
