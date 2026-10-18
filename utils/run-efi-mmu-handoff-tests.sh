@@ -14,6 +14,8 @@ case "$BUILD_JOBS" in
 	*)echo 'BUILD_JOBS must be between1 and8' >&2;exit 2;;
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
+KERNEL_IMAGE="${KERNEL_IMAGE:-$BUILD_DIR/kernel.kern}"
+KERNEL_ELF="${KERNEL_ELF:-$BUILD_DIR/kernel.elf}"
 EFI_EXECUTION="${EFI_EXECUTION:-el0}"
 case "$EFI_EXECUTION" in
 	el0)virtualization=off;;
@@ -68,9 +70,9 @@ if [ "${SKIP_BUILD:-0}" != 1 ];then
 		"$BUILD_DIR/utils/efi-fixtures/mmu-handoff-off.efi" "$BUILD_DIR/utils/efi-fixtures/el2-context.efi" \
 		"$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-hvc-handoff-off.efi" >"$LOGDIR/build.log" 2>&1
 fi
+cp --reflink=auto "$KERNEL_ELF" "$LOGDIR/kernel.elf"
 boot_commandline='loglevel=6'
 if [ "$EFI_HANDOFF_TRACE" = 1 ];then
-	cp "$BUILD_DIR/kernel.elf" "$LOGDIR/kernel.elf"
 	boot_commandline+=' efi_trace'
 fi
 mkdir -p "$LOGDIR/initramfs/efi"
@@ -96,21 +98,20 @@ for mmu in on off;do
 	if [ -n "$EFI_HANDOFF_CASE" ]&&[ "$EFI_HANDOFF_CASE" != "$case_name" ];then continue;fi
 	case_dir="$LOGDIR/$case_name"
 	mkdir -p "$case_dir"
-	diagnostics=(--execution "$EFI_EXECUTION" --target-level "$target_level")
+	diagnostics=(--execution "$EFI_EXECUTION" --target-level "$target_level" --diagnostics "$case_dir" --kernel-elf "$LOGDIR/kernel.elf")
 	if [ "$handoff_context" = hvc ];then diagnostics+=(--hvc-boot-exit);fi
 	if [ "$EFI_EXECUTION" = el0 ]&&[ "$virtualization" = on ];then diagnostics+=(--el2-context);fi
-	if [ "$EFI_HANDOFF_TRACE" = 1 ];then diagnostics+=(--diagnostics "$case_dir" --kernel-elf "$LOGDIR/kernel.elf");fi
 	machine=(-machine "virt,virtualization=$virtualization,gic-version=$version" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU" -smp "$cpus" -m 128M
 		-display none -monitor none -no-reboot -nic none)
 	if [ "$DEVICE_TOPOLOGY" = virtio ];then machine+=(-device virtio-rng-pci -device virtio-gpu-pci,xres=320,yres=240);fi
 	if [ "$virtualization" = on ];then
 		machine+=(-S)
-		diagnostics+=(--gdb-socket "$case_dir/gdb.sock" --kernel-elf "$BUILD_DIR/kernel.elf")
+		diagnostics+=(--gdb-socket "$case_dir/gdb.sock")
 	fi
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$case_dir/dtb.dtb" >"$case_dir/dtb.log" 2>&1
 	dtc -I dtb -O dtb -o "$case_dir/dtb.dtb" "$case_dir/dtb.dtb" 2>"$case_dir/dtc.log"
 	python3 utils/efi-linux/mmu-console.py --log "$case_dir/serial.log" --cpus "$cpus" --mmu "$mmu" "${diagnostics[@]}" -- \
-		"$QEMU" "${machine[@]}" -dtb "$case_dir/dtb.dtb" -kernel "$BUILD_DIR/kernel.kern" -initrd "$LOGDIR/initramfs.cpio" \
+		"$QEMU" "${machine[@]}" -dtb "$case_dir/dtb.dtb" -kernel "$KERNEL_IMAGE" -initrd "$LOGDIR/initramfs.cpio" \
 		-append "$boot_commandline" -serial stdio -gdb "unix:$case_dir/gdb.sock,server=on,wait=off"
 	grep -aq "EFI_ARM64_CPUS_OFF_PASS: $((cpus-1))" "$case_dir/serial.log"
 	printf 'PASS: pending MMU %s, GIC%s and%s vCPUs\n' "$mmu" "$version" "$cpus"
