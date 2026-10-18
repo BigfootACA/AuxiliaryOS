@@ -33,6 +33,13 @@ static hwrng_device*hwrng_devices;
 static wait_queue hwrng_available=wait_queue_initiator("hwrng-available");
 static kernel_crng crng={.lock=mutex_initiator("crng")};
 
+static void hwrng_changed(void){
+	FOREACH_INITDATA(INITDATA_HWRNG_OBSERVER,item){
+		hwrng_observer observer=item.data->value;
+		if(observer)observer();
+	}
+}
+
 static hwrng_device*hwrng_best_locked(void){
 	hwrng_device*best=NULL;
 	for(hwrng_device*it=hwrng_devices;it;it=it->next)
@@ -55,6 +62,7 @@ int hwrng_register(hwrng_device*rng){
 	rng->next=hwrng_devices,hwrng_devices=rng,rng->registered=true;
 	spinlock_unlock(&hwrng_lock);
 	wait_queue_wake_all(&hwrng_available);
+	hwrng_changed();
 	return 0;
 }
 
@@ -78,6 +86,7 @@ int hwrng_unregister(hwrng_device*rng){
 		(void)wait_queue_wait_guarded(&rng->idle,&hwrng_lock);
 	}
 	spinlock_unlock(&hwrng_lock);
+	hwrng_changed();
 	return 0;
 }
 
@@ -108,6 +117,44 @@ int hwrng_read(hwrng_device*rng,void*buffer,size_t length){
 	}
 	mutex_unlock(&rng->lock);
 	return r;
+}
+
+static int hwrng_read_selected(hwrng_device*rng,void*buffer,size_t length,bool nonblock){
+	if(!nonblock)return hwrng_read(rng,buffer,length);
+	if(!rng->ops->read_nonblock||mutex_trylock(&rng->lock))return EAGAIN;
+	size_t actual=0;
+	int r=rng->ops->read_nonblock(rng,buffer,length,&actual);
+	if(!r&&actual>length)r=EIO;
+	else if(!r&&actual!=length)r=EAGAIN;
+	mutex_unlock(&rng->lock);
+	return r;
+}
+
+static int hwrng_reader_put(hwrng_device*rng,int error){
+	spinlock_lock(&hwrng_lock);
+	if(error==EINVAL&&!rng->registered)error=ENODEV;
+	assert(rng->readers>0);
+	rng->readers--;
+	/* The last reader must finish touching the embedded wait queue before
+	 * unregister can observe zero readers and release the device storage. */
+	if(!rng->readers)wait_queue_wake_all(&rng->idle);
+	spinlock_unlock(&hwrng_lock);
+	return error;
+}
+
+int hwrng_read_raw(void*buffer,size_t length,bool nonblock){
+	if(!buffer&&length)RET(EINVAL);
+	if(!length)return 0;
+	spinlock_lock(&hwrng_lock);
+	hwrng_device*rng=hwrng_best_locked();
+	if(!rng){
+		spinlock_unlock(&hwrng_lock);
+		RET(EAGAIN);
+	}
+	rng->readers++;
+	spinlock_unlock(&hwrng_lock);
+	int r=hwrng_read_selected(rng,buffer,length,nonblock);
+	return hwrng_reader_put(rng,r);
 }
 
 static uint32_t crng_load32(const uint8_t*value){
@@ -200,8 +247,6 @@ static void crng_rekey_locked(kernel_crng*generator){
 
 static int hwrng_read_best(void*buffer,size_t length,bool nonblock){
 	hwrng_device*rng;
-	bool idle;
-	size_t actual=0;
 	int r;
 	spinlock_lock(&hwrng_lock);
 	while(!(rng=hwrng_best_locked())){
@@ -217,17 +262,8 @@ static int hwrng_read_best(void*buffer,size_t length,bool nonblock){
 	}
 	rng->readers++;
 	spinlock_unlock(&hwrng_lock);
-	if(nonblock&&rng->ops->read_nonblock){
-		r=rng->ops->read_nonblock(rng,buffer,length,&actual);
-		if(!r&&actual!=length)r=EAGAIN;
-	}else r=hwrng_read(rng,buffer,length);
-	spinlock_lock(&hwrng_lock);
-	assert(rng->readers>0);
-	rng->readers--;
-	idle=rng->readers==0;
-	spinlock_unlock(&hwrng_lock);
-	if(idle)wait_queue_wake_all(&rng->idle);
-	return r;
+	r=hwrng_read_selected(rng,buffer,length,nonblock);
+	return hwrng_reader_put(rng,r);
 }
 
 bool hwrng_random_ready(void){

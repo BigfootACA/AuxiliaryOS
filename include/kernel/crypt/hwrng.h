@@ -10,6 +10,7 @@
 #include<stdbool.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/initdata.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 
@@ -41,5 +42,15 @@ extern hwrng_device*hwrng_get(const char*name);
 extern int hwrng_read(hwrng_device*rng,void*buffer,size_t length);
 extern int hwrng_read_random(void*buffer,size_t length,bool nonblock);
 extern bool hwrng_random_ready(void);
+/* Exact entropy-source bytes, without the kernel DRBG. Pins the selected
+ * device until IO completes; no source returns EAGAIN instead of waiting for
+ * registration. Nonblocking IO never waits for the device mutex or invokes
+ * a blocking-only backend; short source output is reported as EAGAIN. */
+extern int hwrng_read_raw(void*buffer,size_t length,bool nonblock);
+
+typedef void(*hwrng_observer)(void);
+/* Task-context notification after inventory publication and outside locks. */
+#define REGISTER_HWRNG_OBSERVER(_name,_callback) \
+	INITDATA(hwrng_observer_##_name,INITDATA_HWRNG_OBSERVER,_callback)
 
 #endif
