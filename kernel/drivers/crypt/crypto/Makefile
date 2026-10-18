@@ -1,6 +1,7 @@
 include $(TOPDIR)/kernel/drivers/crypt/crypto/qcom-qce/Makefile
 include $(TOPDIR)/kernel/drivers/crypt/crypto/sun8i-ce/Makefile
 include $(TOPDIR)/kernel/drivers/crypt/crypto/rockchip-rk3288/Makefile
+include $(TOPDIR)/kernel/drivers/crypt/crypto/hash/Makefile
 
 target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/core.c.o
 target-kernel-drivers-crypt-crypto += $(O)/kernel/drivers/crypt/crypto/virtio-crypto.c.o
