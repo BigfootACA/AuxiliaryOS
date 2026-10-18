@@ -70,6 +70,8 @@ summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|EFI serial self test done:'
 summary_pattern+='|EFI RNG self test done:'
 summary_pattern+='|Crypto hash self test done:|EFI service binding self test done:|EFI Hash2 self test done:'
+summary_pattern+='|Pinned protection self test done:|EFI memory attribute self test done:'
+summary_pattern+='|Pinned views self test done:'
 summary_pattern+='|EFI input self test done:|input stream self test done:|input self test done:|evdev self test done:'
 summary_pattern+='|EFI provider ABI self test done:'
 summary_pattern+='|display endpoint self test done:'
@@ -135,6 +137,11 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/rng-probe.efi" "$BUILD_DIR/utils/efi-fixtures/rng-absent.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-probe.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-ro-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-nx-fault.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-rp-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-context.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-context-ro-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-context-fw-fault.efi" "$BUILD_DIR/utils/efi-fixtures/memory-attribute-context-foreign-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/memory-attribute-image-ro-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/input-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/gop-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/edid-probe.efi" "$BUILD_DIR/utils/efi-fixtures/edid-unload.efi")
@@ -202,6 +209,12 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{rng-probe,rng-absent}.efi "$LOGDIR/initramfs
 chmod 755 "$LOGDIR/initramfs/efi/"{rng-probe,rng-absent}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/hash2-probe.efi" "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/hash2-probe.efi"
+cp "$BUILD_DIR/utils/efi-fixtures/"memory-attribute-{probe,ro-fault,nx-fault,rp-fault}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"memory-attribute-{probe,ro-fault,nx-fault,rp-fault}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"memory-attribute-context{,-ro-fault,-fw-fault,-foreign-fault}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/memory-attribute-image-ro-fault.efi" "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"memory-attribute-context{,-ro-fault,-fw-fault,-foreign-fault}.efi
+chmod 755 "$LOGDIR/initramfs/efi/memory-attribute-image-ro-fault.efi"
 cp "$BUILD_DIR/utils/efi-fixtures/input-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/gop-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{edid-probe,edid-unload}.efi "$LOGDIR/initramfs/efi/"
@@ -329,6 +342,7 @@ run_case(){
 	local virtualization=off
 	if [ "$checks" = rng ]&&[ "${EFI_RNG_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = hash2 ]&&[ "${EFI_HASH2_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
+	if [ "$checks" = memory_attribute ]&&[ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
 	if [ "$checks" != rng ]||[ "${EFI_RNG_NO_SOURCE:-0}" != 1 ];then machine+=(-device virtio-rng-pci);fi
@@ -360,6 +374,17 @@ run_case(){
 		return 1
 	fi
 	grep -aq 'Powering off' "$log"
+	if [ "$checks" = memory_attribute ];then
+		grep -aEq 'Pinned protection self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'Pinned views self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI memory attribute self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI memory attribute permissions and native ABI probe passed' "$log"
+		grep -aq 'EFI firmware attributes and caller-owned MMU context probe passed' "$log"
+		if [ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI memory attribute native execution: el1' "$log";fi
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'Pinned (protection|views) self test done:|EFI (memory attribute|firmware attributes).*(passed|self test done:|native execution:)' "$log"
+		return
+	fi
 	if [ "$checks" = hash2 ];then
 		grep -aEq 'Crypto hash self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'EFI service binding self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -466,6 +491,9 @@ run_case(){
 	grep -aEq 'Crypto hash self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI service binding self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI Hash2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'Pinned protection self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'Pinned views self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI memory attribute self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI event self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI notification self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI RTC self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -592,6 +620,7 @@ selectors+=',efi-console,tty-stream'
 selectors+=',efi-serial'
 selectors+=',efi-rng'
 selectors+=',crypto-hash,efi-service-binding,efi-hash2'
+selectors+=',pinned-protection,pinned-views,efi-memory-attribute'
 selectors+=',input,input-stream,evdev,efi-input'
 selectors+=',efi-provider-abi'
 selectors+=',display-endpoint'
@@ -633,6 +662,12 @@ selectors+=',kexec-native-core,boot-fdt,sysfs-attributes,file-read-guard'
 if [ "${#selectors}" -ge 2048 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2
+fi
+if [ "${EFI_MEMORY_ATTRIBUTE_ONLY:-0}" = 1 ];then
+	permission_tests='pinned-protection,pinned-views,efi-memory-attribute'
+	run_case memory-attribute-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$permission_tests kernel_only_test" memory_attribute
+	run_case memory-attribute-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$permission_tests kernel_only_test" memory_attribute
+	exit
 fi
 if [ "${EFI_HASH2_ONLY:-0}" = 1 ];then
 	run_case hash2-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=crypto-hash,efi-service-binding,efi-hash2 kernel_only_test" hash2

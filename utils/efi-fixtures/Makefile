@@ -774,6 +774,68 @@ $(O)/utils/efi-fixtures/hash2-probe.elf: $(O)/utils/efi-fixtures/hash2-probe.c.o
 		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
 		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
 
+$(O)/utils/efi-fixtures/memory-attribute-probe.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-probe.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/memory-attribute-ro-fault.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-probe.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_MEMORY_PROBE_MODE=MEMORY_PROBE_RO_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/memory-attribute-nx-fault.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-probe.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_MEMORY_PROBE_MODE=MEMORY_PROBE_NX_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/memory-attribute-rp-fault.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-probe.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_MEMORY_PROBE_MODE=MEMORY_PROBE_RP_FAULT -c $< -o $@
+
+efi-memory-attribute-fixtures := $(addprefix $(O)/utils/efi-fixtures/,memory-attribute-probe.elf \
+	memory-attribute-ro-fault.elf memory-attribute-nx-fault.elf memory-attribute-rp-fault.elf)
+
+$(efi-memory-attribute-fixtures): %.elf: %.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
+$(O)/utils/efi-fixtures/memory-attribute-context.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-context.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/memory-attribute-context-ro-fault.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-context.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_MEMORY_CONTEXT_MODE=MEMORY_CONTEXT_RESTORED_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/memory-attribute-context-fw-fault.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-context.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_MEMORY_CONTEXT_MODE=MEMORY_CONTEXT_FIRMWARE_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/memory-attribute-context-foreign-fault.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-context.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_MEMORY_CONTEXT_MODE=MEMORY_CONTEXT_FOREIGN_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/memory-attribute-image-ro-fault.c.o: $(TOPDIR)/utils/efi-fixtures/memory-attribute-context.c \
+	$(TOPDIR)/include/efi/protocols/memory_attribute.h $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_MEMORY_CONTEXT_MODE=MEMORY_CONTEXT_IMAGE_FAULT -c $< -o $@
+
+efi-memory-context-fixtures := $(addprefix $(O)/utils/efi-fixtures/,memory-attribute-context.elf \
+	memory-attribute-context-ro-fault.elf memory-attribute-context-fw-fault.elf \
+	memory-attribute-context-foreign-fault.elf memory-attribute-image-ro-fault.elf)
+
+$(efi-memory-context-fixtures): %.elf: %.c.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/rng-absent.c.o: $(TOPDIR)/utils/efi-fixtures/rng-probe.c $(TOPDIR)/include/efi/protocols/rng.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -DEFI_RNG_EXPECT_ABSENT -c $< -o $@

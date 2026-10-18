@@ -27,6 +27,7 @@
 	_(gEfiDiskInfoUfsInterfaceGuid) \
 	_(gEfiDiskInfoSdMmcInterfaceGuid) \
 	_(gEfiTimestampProtocolGuid) \
+	_(gEfiMemoryAttributeProtocolGuid) \
 	_(gEfiSerialIoProtocolGuid) \
 	_(gEfiSerialTerminalDeviceTypeGuid) \
 	_(gEfiLoadedImageProtocolGuid) \

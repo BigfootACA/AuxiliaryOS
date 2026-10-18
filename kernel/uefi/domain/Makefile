@@ -1,5 +1,6 @@
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/lifecycle.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory.c.o
+target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-attributes.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-views.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-arena.c.o
 target-kernel-uefi-domain += $(O)/kernel/uefi/domain/memory-span.c.o

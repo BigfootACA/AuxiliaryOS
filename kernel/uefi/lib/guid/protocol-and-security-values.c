@@ -23,6 +23,7 @@
 #include<efi/protocols/hii_image.h>
 #include<efi/protocols/hii_string.h>
 #include<efi/protocols/loaded_image.h>
+#include<efi/protocols/memory_attribute.h>
 #include<efi/protocols/pci_io.h>
 #include<efi/protocols/serial_io.h>
 #include<efi/protocols/simple_filesystem.h>
@@ -59,6 +60,7 @@ const efi_guid gEfiDiskInfoNvmeInterfaceGuid                       =EFI_DISK_INF
 const efi_guid gEfiDiskInfoUfsInterfaceGuid                        =EFI_DISK_INFO_UFS_INTERFACE_GUID;
 const efi_guid gEfiDiskInfoSdMmcInterfaceGuid                      =EFI_DISK_INFO_SD_MMC_INTERFACE_GUID;
 const efi_guid gEfiTimestampProtocolGuid                           =EFI_TIMESTAMP_PROTOCOL_GUID;
+const efi_guid gEfiMemoryAttributeProtocolGuid                     =EFI_MEMORY_ATTRIBUTE_PROTOCOL_GUID;
 const efi_guid gEfiSerialIoProtocolGuid                            =EFI_SERIAL_IO_PROTOCOL_GUID;
 const efi_guid gEfiSerialTerminalDeviceTypeGuid                    =EFI_SERIAL_TERMINAL_DEVICE_TYPE_GUID;
 const efi_guid gEfiLoadedImageProtocolGuid                         =EFI_LOADED_IMAGE_PROTOCOL_GUID;
