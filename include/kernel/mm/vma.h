@@ -23,6 +23,7 @@
 #include<stdbool.h>
 #include<sys/types.h>
 #include<list.h>
+#include<avltree.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/pinned.h>
@@ -88,6 +89,7 @@ struct mm_notifier;
 #if defined(HAVE_list)&&defined(HAVE_uintn_t)&&defined(HAVE_off_t)&&defined(HAVE_file)
 struct vm_area{
 	list node;
+	avl_node index;
 	// page aligned, end is exclusive
 	uintn_t start;
 	uintn_t end;
@@ -112,6 +114,8 @@ struct mm_struct{
 	struct mmu_table*root;
 	// regions, kept sorted by start address
 	list*areas;
+	/* Ordered lookup and neighbor discovery; protected by lock. */
+	avl_root area_index;
 	/* Pointer hints only, under lock; bounds/protection remain live. */
 	vm_area*lookup_areas[2];
 	spinlock lock;

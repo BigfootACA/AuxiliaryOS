@@ -41,6 +41,7 @@ extern mem_type prot_to_type(uint32_t prot);
 extern memory_map_flags direct_file_map_flags(const vm_area*a,uint32_t prot);
 extern vm_area*find_area_locked(mm_struct*mm,uintn_t addr);
 extern void insert_area_locked(mm_struct*mm,vm_area*n);
+extern void remove_area_locked(mm_struct*mm,vm_area*area);
 extern int populate_shared_file_page_locked(mm_struct*mm,vm_area*a,uintn_t va);
 extern void*user_page_kaddr_locked(mm_struct*mm,vm_area*area,uintn_t address,bool write);
 extern bool mm_object_get(mm_struct*mm);

@@ -164,7 +164,7 @@ void mm_unref(mm_struct*mm){
 	if((l=list_first(mm->areas)))do{
 		n=list_next(l);
 		container_val(a,l,vm_area,node);
-		list_obj_strip(&mm->areas,&a->node);
+		remove_area_locked(mm,a);
 		free_area(mm,a);
 	}while((l=n));
 	mm_notify_end_locked(&range);
@@ -190,56 +190,6 @@ void mm_activate(mm_struct*mm){
 
 void mm_deactivate(void){
 	arch_mmu_deactivate();
-}
-
-// the region covering addr, mm->lock must be held
-vm_area*find_area_locked(mm_struct*mm,uintn_t addr){
-	list*l;
-	for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++){
-		vm_area*a=mm->lookup_areas[i];
-		if(!a||addr<a->start||addr>=a->end)continue;
-		if(i){
-			mm->lookup_areas[1]=mm->lookup_areas[0];
-			mm->lookup_areas[0]=a;
-		}
-		return a;
-	}
-	if((l=list_first(mm->areas)))do{
-		container_val(a,l,vm_area,node);
-		if(addr<a->start)return NULL;
-		if(addr>=a->end)continue;
-		mm->lookup_areas[1]=mm->lookup_areas[0];
-		mm->lookup_areas[0]=a;
-		return a;
-	}while((l=list_next(l)));
-	return NULL;
-}
-
-vm_area*mm_find_area_locked(mm_struct*mm,uintn_t addr){
-	if(!mm)return NULL;
-	return find_area_locked(mm,addr);
-}
-
-vm_area*mm_find_area(mm_struct*mm,uintn_t addr){
-	vm_area*a;
-	if(unlikely(!mm))return NULL;
-	spinlock_lock(&mm->lock);
-	a=find_area_locked(mm,addr);
-	spinlock_unlock(&mm->lock);
-	return a;
-}
-
-// keep the list sorted by start address, mm->lock must be held
-void insert_area_locked(mm_struct*mm,vm_area*n){
-	list*l;
-	if((l=list_first(mm->areas)))do{
-		container_val(a,l,vm_area,node);
-		if(a->start<n->start)continue;
-		list_insert(&a->node,&n->node);
-		if(mm->areas==&a->node)mm->areas=&n->node;
-		return;
-	}while((l=list_next(l)));
-	list_obj_add(&mm->areas,&n->node);
 }
 
 uintn_t find_free_area_locked(mm_struct*mm,uintn_t hint,size_t len){
@@ -321,7 +271,7 @@ int unmap_areas_locked(mm_struct*mm,uintn_t start,uintn_t end,vm_area**prepared)
 		if(a->start>=end)continue;
 		if(a->start>=start&&a->end<=end){
 			// entirely inside the range, drop it
-			list_obj_strip(&mm->areas,&a->node);
+			remove_area_locked(mm,a);
 			free_area(mm,a);
 			continue;
 		}

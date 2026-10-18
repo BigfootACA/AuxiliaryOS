@@ -51,6 +51,7 @@ failure_pattern="$fatal_pattern|self test done: [0-9]+ passed, [1-9][0-9]* faile
 summary_pattern='(exec|PE|pinned memory|EFI domain|EFI execution|EFI variable|EFI event|firmware tables|EFI configuration'
 summary_pattern+='|physical inventory|EFI memory map) self test done:'
 summary_pattern+='|PFN metadata span self test done:'
+summary_pattern+='|AVL tree self test done:|VMA index self test done:'
 summary_pattern+='|EFI notification self test done:'
 summary_pattern+='|EFI RTC self test done:'
 summary_pattern+='|EFI watchdog self test done:'
@@ -603,6 +604,7 @@ run_case(){
 }
 
 selectors='cmdline,exec,pe,pinned,efi-domain,efi-execution,firmware-tables,acpi,acpi-generation,acpi-arm,efi-config,mm-inventory'
+selectors+=',avltree,vma-index'
 selectors+=',mm-pfn-span,efi-map,efi-path-protocol'
 selectors+=',efi-management,efi-variable,efi-event'
 selectors+=',efi-notify'

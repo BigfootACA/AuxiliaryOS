@@ -37,9 +37,8 @@ void mm_pinned_merge_locked(mm_struct*mm){
 			node=next;
 			continue;
 		}
-		for(unsigned i=0;i<ARRAY_SIZE(mm->lookup_areas);i++)if(mm->lookup_areas[i]==tail)mm->lookup_areas[i]=NULL;
 		area->end=tail->end;
-		list_obj_strip(&mm->areas,&tail->node);
+		remove_area_locked(mm,tail);
 		mm_pinned_unref(tail->pinned);
 		free(tail);
 	}
