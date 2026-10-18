@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include"vma-private.h"
+#include"pinned-protect-private.h"
 
-static void split(mm_struct*mm,vm_area*area,uintn_t boundary,vm_area*tail){
+void mm_pinned_split_locked(mm_struct*mm,vm_area*area,uintn_t boundary,vm_area*tail){
 	*tail=*area;
 	tail->node=(list){0};
 	tail->start=boundary;
@@ -13,7 +13,7 @@ static void split(mm_struct*mm,vm_area*area,uintn_t boundary,vm_area*tail){
 	insert_area_locked(mm,tail);
 }
 
-static int remap(mm_struct*mm,vm_area*area,uintn_t end,uint32_t prot){
+int mm_pinned_remap_locked(mm_struct*mm,vm_area*area,uintn_t end,uint32_t prot){
 	for(uintn_t address=area->start;address<MIN(end,area->end);address+=PAGE_SIZE){
 		uintn_t physical=mm_pinned_phys(area->pinned)+area->offset+address-area->start;
 		int error=mmu_map_virt_to_phy(mm->root,address,physical,PAGE_SIZE,prot_to_type(prot),prot_to_flags(prot));
@@ -23,7 +23,7 @@ static int remap(mm_struct*mm,vm_area*area,uintn_t end,uint32_t prot){
 	return 0;
 }
 
-static void merge(mm_struct*mm){
+void mm_pinned_merge_locked(mm_struct*mm){
 	for(list*node=list_first(mm->areas);node;){
 		vm_area*area=container_of(node,vm_area,node);
 		list*next=list_next(node);
@@ -90,32 +90,32 @@ static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_
 	unsigned used=0;
 	vm_area*first=mm_find_area_locked(mm,address);
 	if(first->start<address){
-		split(mm,first,address,prepared[used]);
+		mm_pinned_split_locked(mm,first,address,prepared[used]);
 		first=prepared[used];
 		prepared[used++]=NULL;
 	}
 	vm_area*last=mm_find_area_locked(mm,end-1);
 	if(last->end>end){
-		split(mm,last,end,prepared[used]);
+		mm_pinned_split_locked(mm,last,end,prepared[used]);
 		prepared[used++]=NULL;
 	}
 	for(list*l=&first->node;l;l=list_next(l)){
 		vm_area*area=container_of(l,vm_area,node);
 		if(area->start>=end)break;
-		if((error=remap(mm,area,end,(area->prot|set)&~clear)))break;
+		if((error=mm_pinned_remap_locked(mm,area,end,(area->prot|set)&~clear)))break;
 	}
 	if(error){
 		for(list*l=&first->node;l;l=list_next(l)){
 			vm_area*area=container_of(l,vm_area,node);
 			if(area->start>=end)break;
-			(void)remap(mm,area,end,area->prot);
+			(void)mm_pinned_remap_locked(mm,area,end,area->prot);
 		}
 	}else for(list*l=&first->node;l;l=list_next(l)){
 		vm_area*area=container_of(l,vm_area,node);
 		if(area->start>=end)break;
 		area->prot=(area->prot|set)&~clear;
 	}
-	merge(mm);
+	mm_pinned_merge_locked(mm);
 	if(!error&&result)*result=true;
 done:
 	mm_notify_end_locked(&range);
