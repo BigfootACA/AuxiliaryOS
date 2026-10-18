@@ -1,6 +1,7 @@
 target-kernel-uefi-protocols += $(O)/kernel/uefi/protocols/registry.c.o
 target-kernel-uefi-protocols += $(O)/kernel/uefi/protocols/open.c.o
 target-kernel-uefi-protocols += $(O)/kernel/uefi/protocols/multiple.c.o
+target-kernel-uefi-protocols += $(O)/kernel/uefi/protocols/children.c.o
 target-kernel-uefi-protocols += $(O)/kernel/uefi/protocols/device-path.c.o
 target-kernel-uefi-protocols += $(O)/kernel/uefi/protocols/controller.c.o
 target-kernel-uefi-protocols += $(O)/kernel/uefi/protocols/mutation.c.o

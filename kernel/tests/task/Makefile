@@ -48,6 +48,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-conventional-selftest.c.o
 endif
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-callback-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-protocol-open-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-service-binding-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-protocol-capacity-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-image-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-controller-selftest.c.o
