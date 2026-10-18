@@ -44,6 +44,7 @@
 	_(gEfiRngAlgorithmSp80090Ctr256Guid) \
 	_(gEfiRngAlgorithmX9313DesGuid) \
 	_(gEfiRngAlgorithmX931AesGuid) \
+	_(gEfiRngAlgorithmRaw) \
 	_(gEfiCapsuleReportGuid) \
 	_(gEfiSystemResourceTableGuid) \
 	_(gEfiRegexSyntaxTypePosixExtendedGuid) \

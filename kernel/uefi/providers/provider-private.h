@@ -13,6 +13,7 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_INPUT,
 	EFI_PROVIDER_DISPLAY,
 	EFI_PROVIDER_HII_DATABASE,
+	EFI_PROVIDER_RNG,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 

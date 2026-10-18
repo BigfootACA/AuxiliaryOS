@@ -7,6 +7,7 @@
 #include<kernel/task/handoff.h>
 #include<kernel/fs/mount-generation.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/crypt/hwrng.h>
 
 #define EFI_PROVIDER_DISCOVERY_RETRY_MS 100U
 
@@ -58,6 +59,7 @@ static void blocks_changed(uint64_t generation){
 
 REGISTER_MOUNT_OBSERVER(efi_provider_discovery_changed);
 REGISTER_BLOCK_OBSERVER(efi_providers,blocks_changed);
+REGISTER_HWRNG_OBSERVER(efi_providers,efi_provider_discovery_changed);
 
 static bool retryable(int error){
 	switch(error){

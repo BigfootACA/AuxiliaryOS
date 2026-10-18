@@ -68,6 +68,7 @@ summary_pattern+='|EFI dispatcher self test done:'
 summary_pattern+='|EFI discovery self test done:'
 summary_pattern+='|EFI console self test done:|tty stream self test done:'
 summary_pattern+='|EFI serial self test done:'
+summary_pattern+='|EFI RNG self test done:'
 summary_pattern+='|EFI input self test done:|input stream self test done:|input self test done:|evdev self test done:'
 summary_pattern+='|EFI provider ABI self test done:'
 summary_pattern+='|display endpoint self test done:'
@@ -131,6 +132,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/dispatch-fault-producer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/discovery-producer.efi" "$BUILD_DIR/utils/efi-fixtures/discovery-consumer.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/console-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/serial-probe.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/rng-probe.efi" "$BUILD_DIR/utils/efi-fixtures/rng-absent.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/input-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/gop-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/edid-probe.efi" "$BUILD_DIR/utils/efi-fixtures/edid-unload.efi")
@@ -194,6 +196,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{dispatch-driver,dispatch-producer,dispatch-c
 cp "$BUILD_DIR/utils/efi-fixtures/"{discovery-driver,discovery-producer,discovery-consumer}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/console-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/serial-probe.efi" "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{rng-probe,rng-absent}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{rng-probe,rng-absent}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/input-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/gop-probe.efi" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{edid-probe,edid-unload}.efi "$LOGDIR/initramfs/efi/"
@@ -318,9 +322,12 @@ run_case(){
 	local qmp="$LOGDIR/$name-qmp.sock" pidfile="$LOGDIR/$name.pid"
 	local memory=256M
 	if [ "$checks" = xhci ];then memory=4G;fi
-	local machine=(-machine "virt,virtualization=off,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
-		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot -device virtio-rng-pci
-		-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
+	local virtualization=off
+	if [ "$checks" = rng ]&&[ "${EFI_RNG_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
+	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
+		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
+	if [ "$checks" != rng ]||[ "${EFI_RNG_NO_SOURCE:-0}" != 1 ];then machine+=(-device virtio-rng-pci);fi
+	machine+=(-device virtio-keyboard-pci,id=efi_keyboard -device virtio-mouse-pci,id=efi_mouse -device virtio-tablet-pci,id=efi_tablet
 		-device virtio-gpu-pci,xres=320,yres=240)
 	if [ "$checks" = xhci ];then machine+=(-device qemu-xhci -device usb-kbd -device usb-tablet);fi
 	"$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1
@@ -348,6 +355,16 @@ run_case(){
 		return 1
 	fi
 	grep -aq 'Powering off' "$log"
+	if [ "$checks" = rng ];then
+		grep -aEq 'EFI RNG self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		if [ "${EFI_RNG_NO_SOURCE:-0}" = 1 ];then
+			grep -aq 'EFI RNG absent-source probe passed' "$log"
+		else grep -aq 'EFI RNG raw-source and standard ABI probe passed' "$log";fi
+		if [ "${EFI_RNG_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI RNG native execution: el1' "$log";fi
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI RNG.*(passed|self test done:|native execution:)' "$log"
+		return
+	fi
 	if [ "$checks" = atomic ];then
 		grep -aEq 'ARM64 atomic instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
@@ -430,6 +447,7 @@ run_case(){
 	grep -aEq 'EFI path protocol self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI management self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI variable self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI RNG self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI event self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI notification self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI RTC self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -554,6 +572,7 @@ selectors+=',efi-dispatcher'
 selectors+=',efi-discovery'
 selectors+=',efi-console,tty-stream'
 selectors+=',efi-serial'
+selectors+=',efi-rng'
 selectors+=',input,input-stream,evdev,efi-input'
 selectors+=',efi-provider-abi'
 selectors+=',display-endpoint'
@@ -595,6 +614,11 @@ selectors+=',kexec-native-core,boot-fdt,sysfs-attributes,file-read-guard'
 if [ "${#selectors}" -ge 2048 ];then
 	echo 'EFI selftest selector list exceeds the kernel command-line value capacity' >&2
 	exit 2
+fi
+if [ "${EFI_RNG_ONLY:-0}" = 1 ];then
+	run_case rng-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-rng kernel_only_test" rng
+	run_case rng-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-rng kernel_only_test" rng
+	exit
 fi
 if [ "${EFI_CPU_ONLY:-0}" = 1 ];then
 	run_case cpu-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-arm64-cpu,efi-arm64-native,efi-arm64-exceptions kernel_only_test" cpu
