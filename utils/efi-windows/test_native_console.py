@@ -88,8 +88,12 @@ class NativeConsoleTest(unittest.TestCase):
 
     def test_run_title_is_a_separate_line_and_supports_chinese_spacing(self):
         self.assertTrue(console.run_dialog('运 行\nOpen:'))
+        self.assertTrue(console.run_dialog('回 运 行\nOpen:'))
+        self.assertTrue(console.run_dialog('[] Run\nOpen:'))
         self.assertTrue(console.run_dialog('Run\nOpen:'))
         self.assertFalse(console.run_dialog('C:\\>run a command'))
+        self.assertFalse(console.run_dialog('C:\\>run'))
+        self.assertFalse(console.run_dialog('a command named Run'))
 
 
 class NativeOcrTest(unittest.TestCase):

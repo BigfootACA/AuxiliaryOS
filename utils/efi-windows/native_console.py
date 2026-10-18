@@ -19,7 +19,10 @@ def compact(text):
 
 
 def run_dialog(text):
-    return any(compact(line) in ('run', '运行') for line in text.splitlines())
+    # OCR can group the small application icon with the title. Restrict
+    # that prefix to icon-like glyphs rather than accepting arbitrary text
+    # ending in "run" (for example a command line in another window).
+    return any(re.fullmatch(r'[□口回囗日▣\[\]|]*(?:run|运行)', compact(line)) for line in text.splitlines())
 
 
 class NativeConsole:
@@ -54,7 +57,7 @@ class NativeConsole:
         ):
             result = subprocess.run(
                 arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                timeout=min(10, self.remaining(deadline)), env=dict(os.environ, OMP_THREAD_LIMIT='1'),
+                timeout=min(30, self.remaining(deadline)), env=dict(os.environ, OMP_THREAD_LIMIT='1'),
             )
             if result.returncode:
                 raise RuntimeError('native console OCR failed: ' + result.stderr.strip()[:160])
