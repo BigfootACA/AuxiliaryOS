@@ -9,7 +9,8 @@ import subprocess
 import time
 import uuid
 
-from keyboard import EfiInputQmp, send_key, type_text
+from keyboard import EfiInputQmp, type_text
+from native_console import ConsoleNotReady, NativeConsole
 from verify_result import validate_result
 
 
@@ -38,6 +39,7 @@ def run():
     destination = directory / ("windows-command-" + token + ".txt")
     qmp = EfiInputQmp(str(directory / "qmp.sock"))
     command = "for %d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %d:\\EFITEST.CMD call %d:\\EFITEST.CMD " + token
+    console = NativeConsole(qmp, directory)
     deadline = time.monotonic() + args.timeout
     next_attempt = 0
     attempts = 0
@@ -70,16 +72,19 @@ def run():
                     print(f"RESULT: {destination}", flush=True)
                     return
             if time.monotonic() >= next_attempt:
-                if attempts or not args.resume_console:
-                    send_key(qmp, ["meta_l", "r"])
-                    time.sleep(2)
-                    send_key(qmp, ["ctrl", "a"])
-                    type_text(qmp, "cmd", enter=True)
-                    time.sleep(5)
-                type_text(qmp, command, enter=True)
                 attempts += 1
+                try:
+                    if attempts == 1 and args.resume_console:
+                        type_text(qmp, command, enter=True)
+                    else:
+                        console.launch('%SystemRoot%\\System32\\cmd.exe /d /c ' + command,
+                                       min(deadline, time.monotonic() + 120), 'native-input')
+                except (ConsoleNotReady, subprocess.TimeoutExpired) as error:
+                    last_error = str(error)
+                    print(f'WAITING: native command attempt {attempts}: {error}', flush=True)
+                else:
+                    print(f"SUBMITTED: native command attempt {attempts}; FAT acceptance pending", flush=True)
                 next_attempt = time.monotonic() + 30
-                print(f"DELIVERED: native command attempt {attempts}", flush=True)
             time.sleep(0.25)
         raise RuntimeError("observation ended without fresh Windows acceptance: " + last_error)
     finally:

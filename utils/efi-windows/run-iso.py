@@ -164,7 +164,7 @@ def run():
                     [sys.executable, str(source / 'native-storage.py'), str(directory)],
                     'native-storage.log', env=dict(environment, OMP_THREAD_LIMIT='1'),
                 )
-                storage.wait(timeout=90)
+                storage.wait(timeout=180)
             except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
                 print('Storage diagnostic: ' + str(error), file=sys.stderr, flush=True)
             finally:

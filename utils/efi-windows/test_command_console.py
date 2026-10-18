@@ -1,0 +1,92 @@
+# SPDX-License-Identifier: LGPL-3.0-or-later
+import contextlib
+import importlib.util
+import io
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+import test_command_result as results
+
+
+spec = importlib.util.spec_from_file_location('command_console', Path(__file__).with_name('command-console.py'))
+command = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(command)
+
+
+class CommandConsoleTest(unittest.TestCase):
+    def setUp(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        temporary = tempfile.TemporaryDirectory(prefix='native-command-', dir=output)
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name).resolve()
+        self.image = self.directory / 'result.img'
+        self.image.touch()
+        self.now = 0
+        self.addCleanup(patch.stopall)
+        self.connection = patch.object(command, 'EfiInputQmp').start().return_value
+        self.connection.command.return_value = {'running': True}
+        self.console = patch.object(command, 'NativeConsole').start().return_value
+        patch.object(command.time, 'monotonic', side_effect=lambda: self.now).start()
+        patch.object(command.time, 'sleep', side_effect=self.sleep).start()
+        patch.object(command.uuid, 'uuid4', return_value=Mock(hex=results.CommandResultTest.invocation)).start()
+        self.copy = patch.object(command.subprocess, 'run').start()
+        self.copy.return_value = subprocess.CompletedProcess([], 1, b'', b'no result')
+        arguments = [
+            'command-console.py', str(self.directory), '--result-image', str(self.image),
+            '--case', results.CommandResultTest.case, '--version', results.CommandResultTest.version,
+            '--mcopy', 'mcopy', '--timeout', '5', '--require-optical',
+        ]
+        patch.object(sys, 'argv', arguments).start()
+
+    def sleep(self, duration):
+        self.now += duration
+
+    def invoke(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            command.run()
+
+    def test_complete_command_is_submitted_but_only_fresh_fat_result_is_acceptance(self):
+        stale = results.CommandResultTest.result.replace(results.CommandResultTest.invocation.encode(), b'old-run')
+        self.copy.side_effect = (
+            subprocess.CompletedProcess([], 0, stale, b''),
+            subprocess.CompletedProcess([], 0, results.CommandResultTest.result, b''),
+        )
+        self.invoke()
+        submitted, deadline, _ = self.console.launch.call_args.args
+        self.assertTrue(submitted.startswith('%SystemRoot%\\System32\\cmd.exe /d /c for %d'))
+        self.assertTrue(submitted.endswith(results.CommandResultTest.invocation))
+        self.assertLessEqual(len(submitted), 259)
+        self.assertEqual(deadline, 5)
+        result = self.directory / ('windows-command-' + results.CommandResultTest.invocation + '.txt')
+        self.assertEqual(result.read_bytes(), results.CommandResultTest.result)
+        self.connection.close.assert_called_once()
+
+    def test_missing_visible_readiness_never_becomes_acceptance(self):
+        self.console.launch.side_effect = command.ConsoleNotReady('no visible keyboard acknowledgement')
+        with self.assertRaisesRegex(RuntimeError, 'no visible keyboard acknowledgement'):
+            self.invoke()
+        self.assertFalse(list(self.directory.glob('windows-command-*.txt')))
+        self.connection.close.assert_called_once()
+
+    def test_readiness_cancellation_closes_qmp_without_publishing_result(self):
+        self.console.launch.side_effect = SystemExit('cancelled')
+        with self.assertRaises(SystemExit):
+            self.invoke()
+        self.assertFalse(list(self.directory.glob('windows-command-*.txt')))
+        self.connection.close.assert_called_once()
+
+    def test_stopped_guest_sends_no_input(self):
+        self.connection.command.return_value = {'running': False}
+        with self.assertRaisesRegex(RuntimeError, 'guest stopped'):
+            self.invoke()
+        self.console.launch.assert_not_called()
+        self.connection.close.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()

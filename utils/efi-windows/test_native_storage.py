@@ -2,7 +2,6 @@
 import importlib.util
 import os
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -41,22 +40,28 @@ class NativeStorageTest(unittest.TestCase):
 
         self.addCleanup(patch.stopall)
         patch.object(storage, 'EfiInputQmp', Connection).start()
-        patch.object(storage, 'send_key', side_effect=lambda _, codes: self.sent.append(codes)).start()
-        patch.object(storage, 'type_text', side_effect=lambda _, text, **_kw: self.sent.append(text)).start()
-        patch.object(storage.time, 'sleep').start()
-        patch.object(storage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'C: EFIPROOF\n', '')).start()
+        self.console = patch.object(storage, 'NativeConsole').start().return_value
+        self.console.launch.side_effect = lambda text, *_: self.sent.append(text)
+        self.console.wait.side_effect = self.observation
 
-    def test_observation_retains_readonly_query_output_and_closes_qmp_before_ocr(self):
-        def recognize(*_args, **_kwargs):
-            self.assertTrue(self.closed)
-            return subprocess.CompletedProcess([], 0, 'C: EFIPROOF\n', '')
+    def observation(self, predicate, stem, _deadline):
+        name = stem.removeprefix('native-storage-')
+        marker = 'EFISTORAGE' + name.upper() + 'COMPLETE'
+        self.assertFalse(predicate(self.sent[-1]))
+        self.assertTrue(predicate('C: EFIPROOF\n' + marker))
+        (self.directory / (stem + '.ppm')).write_bytes(b'framebuffer fixture')
+        return 'C: EFIPROOF\n' + marker
 
-        storage.subprocess.run.side_effect = recognize
+    def test_observation_retains_verified_query_output_and_closes_qmp(self):
         storage.observe(self.directory)
-        self.assertEqual(self.sent, [['meta_l', 'r'], ['ctrl', 'a']] + [command for _, command in storage.STORAGE_QUERIES])
+        self.assertEqual(len(self.sent), 3)
+        for command, (_, query) in zip(self.sent, storage.STORAGE_QUERIES):
+            self.assertTrue(command.startswith('%SystemRoot%\\System32\\cmd.exe /d /k ' + query + ' && echo '))
+            self.assertIn('^', command)
         for name, _ in storage.STORAGE_QUERIES:
             self.assertTrue((self.directory / f'native-storage-{name}.ppm').exists())
         self.assertEqual((self.directory / 'native-storage.txt').read_text().count('C: EFIPROOF\n'), 3)
+        self.assertTrue(self.closed)
 
     def test_paused_guest_sends_no_input(self):
         self.running = False
@@ -72,11 +77,18 @@ class NativeStorageTest(unittest.TestCase):
         self.assertFalse(self.sent)
 
     def test_failed_input_releases_the_connection_without_claiming_a_capture(self):
-        storage.type_text.side_effect = RuntimeError('input failed')
+        self.console.launch.side_effect = RuntimeError('input failed')
         with self.assertRaisesRegex(RuntimeError, 'input failed'):
             storage.observe(self.directory)
         self.assertTrue(self.closed)
         self.assertFalse((self.directory / 'native-storage-logical.ppm').exists())
+
+    def test_unexecuted_query_is_incomplete_and_does_not_claim_output(self):
+        self.console.wait.side_effect = RuntimeError('no command output')
+        with self.assertRaisesRegex(RuntimeError, 'no command output'):
+            storage.observe(self.directory)
+        self.assertEqual((self.directory / 'native-storage.txt').read_text(), '')
+        self.assertTrue(self.closed)
 
 
 if __name__ == '__main__':

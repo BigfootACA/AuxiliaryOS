@@ -7,44 +7,45 @@ import signal
 import subprocess
 import time
 
-from keyboard import EfiInputQmp, send_key, type_text
+from keyboard import EfiInputQmp
+from native_console import NativeConsole, compact
 
 
 STORAGE_QUERIES = (
-    ('logical', 'cmd /k wmic logicaldisk get deviceid,drivetype,volumename'),
-    ('physical', 'cls & wmic diskdrive get model,size,status'),
-    ('mounts', 'cls & mountvol'),
+    ('logical', 'wmic logicaldisk get deviceid,drivetype,volumename'),
+    ('physical', 'wmic diskdrive get model,size,status'),
+    ('mounts', 'mountvol'),
 )
 
 
-def observe(directory):
+def observe(directory, timeout=150):
     snapshots = [directory / f'native-storage-{name}.ppm' for name, _ in STORAGE_QUERIES]
     text = directory / 'native-storage.txt'
     if text.exists() or any(snapshot.exists() for snapshot in snapshots):
         raise FileExistsError('refusing to overwrite native storage evidence')
     connection = EfiInputQmp(str(directory / 'qmp.sock'))
+    console = NativeConsole(connection, directory)
+    deadline = time.monotonic() + timeout
     try:
         if not connection.command('query-status')['running']:
             raise RuntimeError('native guest is paused; no diagnostic input sent')
-        send_key(connection, ['meta_l', 'r'])
-        time.sleep(2)
-        send_key(connection, ['ctrl', 'a'])
-        for (_, command), snapshot in zip(STORAGE_QUERIES, snapshots):
-            type_text(connection, command, enter=True)
-            time.sleep(8)
-            connection.command('screendump', {'filename': str(snapshot)})
+        with text.open('x') as output:
+            for name, query in STORAGE_QUERIES:
+                marker = 'EFISTORAGE' + name.upper() + 'COMPLETE'
+                echo = marker[:10] + '^' + marker[10:]
+                command = '%SystemRoot%\\System32\\cmd.exe /d /k ' + query + ' && echo ' + echo
+                console.launch(command, deadline, 'native-storage-input')
+                # An echoed command line is not evidence that a query ran.
+                # The success marker must occupy its own output line.
+                observed = console.wait(
+                    lambda data: any(compact(line) == marker.lower() for line in data.splitlines()),
+                    'native-storage-' + name, deadline,
+                )
+                output.write(name + '\n' + observed + '\n')
+                output.flush()
+                print('CAPTURED: verified native ' + name + ' query output', flush=True)
     finally:
         connection.close()
-    print('CAPTURED: native logical disks, physical disks and mount points', flush=True)
-    with text.open('x') as output:
-        for (name, _), snapshot in zip(STORAGE_QUERIES, snapshots):
-            result = subprocess.run(
-                ['tesseract', str(snapshot), 'stdout', '--psm', '6'],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=10,
-            )
-            output.write(name + '\n' + result.stdout)
-            if result.returncode:
-                raise RuntimeError('native storage OCR failed: ' + result.stderr.strip()[:160])
 
 
 if __name__ == '__main__':
