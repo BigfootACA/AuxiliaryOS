@@ -289,7 +289,8 @@ debug_guest(){
 	local name="$1" reason="${2:-failure}"
 	timeout -s KILL 10s gdb -batch -nx -q "$BUILD_DIR/kernel.elf" \
 		-ex 'set pagination off' -ex "target remote $LOGDIR/$name-gdb.sock" \
-		-ex 'info threads' -ex 'thread apply all bt' -ex 'p/x last_crash' -ex detach \
+		-ex 'info threads' -ex 'thread apply all bt' -ex 'p/x last_crash' \
+		-ex "source $TOPDIR/utils/gdb-tasks.py" -ex 'kernel-tasks' -ex detach \
 		>"$LOGDIR/$name-$reason.gdb.log" 2>&1 || true
 }
 
