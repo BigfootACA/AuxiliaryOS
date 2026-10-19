@@ -212,7 +212,9 @@ static void display_changed(uint64_t generation){
 REGISTER_DISPLAY_OBSERVER(efi_display,display_changed);
 
 static void protocol_changed(efi_domain*domain,const efi_guid*guid){
-	if(!guid||!memcmp(guid,&gEfiEdidOverrideProtocolGuid,sizeof(*guid)))efi_provider_discovery_schedule(domain);
+	if(guid&&memcmp(guid,&gEfiEdidOverrideProtocolGuid,sizeof(*guid)))return;
+	efi_display_override_changed();
+	efi_provider_discovery_schedule(domain);
 }
 
 REGISTER_EFI_PROTOCOL_OBSERVER(efi_display,protocol_changed);

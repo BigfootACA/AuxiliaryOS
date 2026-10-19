@@ -32,6 +32,8 @@ typedef struct efi_el1_thread{
 	bool context_assistance;
 	bool lower_assistance;
 	bool lower_unchanged_writes;
+	/* Runs on CPU0 at EL1 itself: no virtual machine, domain or vCPU. */
+	bool native;
 	efi_arm64_cpu_state*translation_lease;
 	efi_arm64_cpu_state*lower_translation_lease;
 }efi_el1_thread;
@@ -40,5 +42,17 @@ extern int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*con
 extern void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,const virt_exit*exit);
 extern void efi_el1_release_lease(efi_el1_thread*thread);
 extern int efi_el1_export_translation(efi_execution*image,bool accelerate);
+/* Runs the exported state on CPU0 until the firmware leaves through one of
+ * its firmware context's exceptions, then stores the state it left with. */
+extern int efi_native_run(efi_execution*image,task*owner,virt_exit*exit);
+/* Installs the firmware context's page pair into the Runtime once. */
+extern int efi_native_prepare(efi_domain*domain);
+
+typedef struct efi_native_serial efi_native_serial;
+/* NULL with errno ENOENT when there is no console to lend. */
+extern efi_native_serial*efi_native_serial_create(efi_domain*domain);
+extern void efi_native_serial_destroy(efi_native_serial*serial);
+/* Brackets each firmware run on its CPU. */
+extern void efi_native_serial_running(efi_native_serial*serial,bool running);
 
 #endif

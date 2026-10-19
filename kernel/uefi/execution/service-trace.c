@@ -157,7 +157,7 @@ static void summary(void){
 	for(unsigned i=0;i<ARRAY_SIZE(summary_instruction);i++){
 		uint64_t count=__atomic_exchange_n(&summary_instruction_count[i],0,__ATOMIC_RELAXED);
 		uint64_t ticks=__atomic_exchange_n(&summary_instruction_ticks[i],0,__ATOMIC_RELAXED);
-		if(count)log_info(
+		if(count)log_verb(
 			"EFI trap %08x%s: %llu, %lluus",summary_instruction[i],summary_patched[i]?" patched":"",
 			(unsigned long long)count,(unsigned long long)(ticks*1000000/frequency)
 		);
@@ -170,7 +170,7 @@ static void summary(void){
 	summary_at_min=UINT64_MAX;
 	summary_at_max=0;
 	if(!used&&!registers&&!faults)return;
-	log_info(
+	log_verb(
 		"EFI activity: services%s; caller %#llx; register traps %llu at %#llx; memory faults %llu at %#llx",
 		used?text:" none",(unsigned long long)summary_last_caller,
 		(unsigned long long)registers,(unsigned long long)summary_last_pc[EFI_TRACE_EVENT_REGISTER],
@@ -298,11 +298,19 @@ void efi_service_trace_handoff(
 	efi_status status,int error,uint64_t key
 ){
 #if defined(HAVE_cpu_context_aarch64)
-	/* A refused ExitBootServices is otherwise only visible to a debugger. */
-	if(image&&status!=EFI_SUCCESS)
-		log_warn("EFI runtime %llu ExitBootServices stage %u failed: status %#llx, %s",
-			(unsigned long long)image->domain->id,(unsigned int)stage,
-			(unsigned long long)status,strerror(error));
+	/* A refused ExitBootServices is otherwise only visible to a debugger. A
+	 * map request refused without an error is the protocol itself: the loader
+	 * fetches a fresh map and calls again. */
+	if(image&&status!=EFI_SUCCESS&&(error||stage!=EFI_HANDOFF_TRACE_REQUEST_MAP)){
+		if(error)
+			log_warn("EFI runtime %llu ExitBootServices stage %u failed: status %#llx, %s",
+				(unsigned long long)image->domain->id,(unsigned int)stage,
+				(unsigned long long)status,strerror(error));
+		else
+			log_warn("EFI runtime %llu ExitBootServices stage %u failed: status %#llx",
+				(unsigned long long)image->domain->id,(unsigned int)stage,
+				(unsigned long long)status);
+	}
 	if(!image)return;
 	task*owner=task_current();
 	efi_service_trace_record record={

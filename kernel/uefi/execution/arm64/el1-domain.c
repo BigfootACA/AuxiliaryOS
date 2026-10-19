@@ -68,9 +68,20 @@ fail:
 
 int efi_el1_bind(efi_execution*image){
 	if(!image||!image->domain)return EINVAL;
-	if(image->domain->execution!=EFI_EXECUTION_EL1)return 0;
+	if(!efi_execution_el1(image->domain->execution))return 0;
 	efi_el1_thread*thread=zalloc(sizeof(*thread));
 	if(!thread)return ENOMEM;
+	if(image->domain->execution==EFI_EXECUTION_NATIVE){
+		/* Before the first export, which maps it into the identity tables. */
+		int error=efi_native_prepare(image->domain);
+		if(error){
+			free(thread);
+			return error;
+		}
+		thread->native=true;
+		image->el1=thread;
+		return 0;
+	}
 	mutex_lock_uninterruptible(&image->domain->lifecycle_lock);
 	thread->domain=prepare_domain(image->domain);
 	int error=thread->domain?0:(errno?:ENOMEM);
@@ -105,6 +116,10 @@ void efi_el1_release(efi_execution*image){
 	if(!thread)return;
 	efi_el1_release_lease(thread);
 	image->el1=NULL;
+	if(thread->native){
+		free(thread);
+		return;
+	}
 	virt_vcpu_unref(thread->vcpu);
 	uintn_t flags=spinlock_lock_irqsave(&thread->domain->ids_lock);
 	thread->domain->ids[thread->id/64]&=~(UINT64_C(1)<<(thread->id%64));

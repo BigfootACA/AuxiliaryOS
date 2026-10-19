@@ -40,6 +40,8 @@ typedef struct sched_handoff_info{
 
 /* -1 releases a binding. CPU indices refer to the permanent CPU registry. */
 extern int task_bind_cpu(task*t,int index);
+/* An exclusive CPU runs only the tasks bound to it. */
+extern int sched_cpu_set_exclusive(int index,bool exclusive);
 extern int task_get_cpu_binding(task*t,int*index);
 /* Same ownership rules as task_join. The caller must hold no other locks. */
 extern int task_join_handoff(task*t,int*code);

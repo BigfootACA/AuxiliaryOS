@@ -30,6 +30,25 @@ static uint64_t leaf_value(const efi_arm64_cpu_state*state,const vm_area*area,ui
 	return value;
 }
 
+/* A whole 2 MiB inside one identity area maps as a block: a domain of
+ * gigabytes otherwise has a million leaves to revisit on every change. */
+#define BLOCK_LEVEL 2U
+#define BLOCK_SHIFT (EFI_ARM64_TABLE_PAGE_SHIFT+9U)
+
+static bool covers(const vm_area*area,uint64_t address,unsigned shift){
+	return area&&area->start<=address&&area->end-address>=(UINT64_C(1)<<shift);
+}
+
+static bool device_overlaps(const efi_arm64_cpu_state*state,uint64_t address,unsigned shift){
+	return state->device_size&&state->device_base<address+(UINT64_C(1)<<shift)&&
+		address<state->device_base+state->device_size;
+}
+
+static uint64_t device_leaf(uint64_t address){
+	return address|EFI_ARM64_TABLE_VALID|EFI_ARM64_TABLE_NEXT|EFI_ARM64_TABLE_AF|EFI_ARM64_TABLE_DEVICE|
+		EFI_ARM64_TABLE_PXN|EFI_ARM64_TABLE_UXN;
+}
+
 static vm_area*next_area(identity_cursor*cursor,uint64_t address){
 	if(cursor->area&&cursor->area->end>address)return cursor->area;
 	cursor->area=NULL;
@@ -53,7 +72,8 @@ static int table_exists(efi_arm64_cpu_state*state,uint64_t address,unsigned targ
 		unsigned index=(address>>shift)&(EFI_ARM64_TABLE_ENTRIES-1);
 		uint64_t entry=__atomic_load_n(table+index,__ATOMIC_ACQUIRE);
 		if(!(entry&EFI_ARM64_TABLE_VALID))return 0;
-		if(!(entry&EFI_ARM64_TABLE_NEXT))return EFAULT;
+		/* A block is replaced by a table once partly unmapped. */
+		if(!(entry&EFI_ARM64_TABLE_NEXT))return level==BLOCK_LEVEL?0:EFAULT;
 		table=efi_arm64_table_pointer(state,entry&EFI_ARM64_TABLE_ADDRESS);
 		if(!table)return EFAULT;
 	}
@@ -76,6 +96,7 @@ static int missing_tables(efi_arm64_cpu_state*state,size_t*needed){
 			if(last[level-1]!=UINT64_MAX&&first<=last[level-1])first=last[level-1]+1;
 			for(uint64_t key=first;key<=end;key++){
 				bool exists;
+				if(level==BLOCK_LEVEL+1&&covers(area,key<<shift,shift))continue;
 				int error=table_exists(state,key<<shift,level,&exists);
 				if(error)return error;
 				if(!exists){
@@ -84,6 +105,17 @@ static int missing_tables(efi_arm64_cpu_state*state,size_t*needed){
 				}
 			}
 			last[level-1]=end;
+		}
+	}
+	/* The device window's branches, possibly counted twice: a spare page. */
+	for(unsigned level=1;state->device_size&&level<=3;level++){
+		unsigned shift=EFI_ARM64_TABLE_PAGE_SHIFT+9U*(4U-level);
+		uint64_t first=state->device_base>>shift,end=(state->device_base+state->device_size-1)>>shift;
+		for(uint64_t key=first;key<=end;key++){
+			bool exists;
+			int error=table_exists(state,key<<shift,level,&exists);
+			if(error)return error;
+			if(!exists)(*needed)++;
 		}
 	}
 	return 0;
@@ -99,9 +131,30 @@ static int sync_table(efi_arm64_cpu_state*state,uint64_t physical,unsigned level
 		uint64_t address=prefix|((uint64_t)index<<shift);
 		vm_area*area=next_area(cursor,address);
 		uint64_t descriptor=__atomic_load_n(table+index,__ATOMIC_ACQUIRE);
+		bool table_entry=(descriptor&EFI_ARM64_TABLE_VALID)&&(descriptor&EFI_ARM64_TABLE_NEXT);
+		bool device=device_overlaps(state,address,shift);
+		if(level==BLOCK_LEVEL&&!table_entry){
+			if(covers(area,address,shift)&&!device){
+				uint64_t value=leaf_value(state,area,cursor->prot,address)&~EFI_ARM64_TABLE_NEXT;
+				if(value!=descriptor)__atomic_store_n(table+index,value,__ATOMIC_RELEASE);
+				continue;
+			}
+			if((!area||area->start>=address+(UINT64_C(1)<<shift))&&!device){
+				if(descriptor)__atomic_store_n(table+index,0,__ATOMIC_RELEASE);
+				continue;
+			}
+			/* Partly mapped: fill a fresh table before it replaces any block. */
+			uint64_t child=efi_arm64_table_allocate(state);
+			if(!child)return ENOSPC;
+			int error=sync_table(state,child,level+1,address,cursor);
+			if(error)return error;
+			mem_barrier();
+			__atomic_store_n(table+index,child|EFI_ARM64_TABLE_VALID|EFI_ARM64_TABLE_NEXT,__ATOMIC_RELEASE);
+			continue;
+		}
 		if(level<3){
 			if(!(descriptor&EFI_ARM64_TABLE_VALID)){
-				if(!area||area->start>=address+(UINT64_C(1)<<shift))continue;
+				if((!area||area->start>=address+(UINT64_C(1)<<shift))&&!device)continue;
 				uint64_t child=efi_arm64_table_allocate(state);
 				if(!child)return ENOSPC;
 				mem_barrier();
@@ -112,7 +165,7 @@ static int sync_table(efi_arm64_cpu_state*state,uint64_t physical,unsigned level
 			int error=sync_table(state,descriptor&EFI_ARM64_TABLE_ADDRESS,level+1,address,cursor);
 			if(error)return error;
 		}else{
-			uint64_t value=leaf_value(state,area,cursor->prot,address);
+			uint64_t value=device?device_leaf(address):leaf_value(state,area,cursor->prot,address);
 			if(value!=descriptor)__atomic_store_n(table+index,value,__ATOMIC_RELEASE);
 		}
 	}

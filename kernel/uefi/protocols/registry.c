@@ -65,9 +65,25 @@ bool efi_protocol_live(efi_domain*domain){
 	return __atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)==EFI_DOMAIN_LIVE;
 }
 
+static list**bucket(efi_domain*domain,uintn_t handle){
+	/* Handles are page-aligned Runtime addresses. */
+	uintn_t key=handle>>12;
+	return &domain->protocol_buckets[(key^(key>>6)^(key>>12))&(EFI_PROTOCOL_BUCKETS-1)];
+}
+
+void efi_protocol_link_locked(efi_domain*domain,efi_protocol_entry*entry){
+	list_obj_add(&domain->protocols,&entry->node);
+	list_obj_add(bucket(domain,entry->handle),&entry->bucket_node);
+}
+
+void efi_protocol_unlink_locked(efi_domain*domain,efi_protocol_entry*entry){
+	list_obj_strip(&domain->protocols,&entry->node);
+	list_obj_strip(bucket(domain,entry->handle),&entry->bucket_node);
+}
+
 efi_protocol_entry*efi_protocol_find_locked(efi_domain*domain,uintn_t handle,const efi_guid*guid){
-	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
-		container_val(entry,l,efi_protocol_entry,node);
+	for(list*l=list_first(*bucket(domain,handle));l;l=list_next(l)){
+		efi_protocol_entry*entry=container_of(l,efi_protocol_entry,bucket_node);
 		if(entry->handle==handle&&(!guid||!memcmp(&entry->guid,guid,sizeof(*guid))))return entry;
 	}
 	return NULL;
@@ -78,8 +94,8 @@ bool efi_protocol_has_handle_locked(efi_domain*domain,uintn_t handle){
 }
 
 void efi_protocol_touch_handle_locked(efi_domain*domain,uintn_t handle,uint64_t sequence){
-	for(list*l=list_first(domain->protocols);l;l=list_next(l)){
-		container_val(entry,l,efi_protocol_entry,node);
+	for(list*l=list_first(*bucket(domain,handle));l;l=list_next(l)){
+		efi_protocol_entry*entry=container_of(l,efi_protocol_entry,bucket_node);
 		if(entry->handle==handle)entry->handle_sequence=sequence;
 	}
 }
@@ -125,8 +141,8 @@ efi_status efi_protocol_lookup(efi_domain*domain,uintn_t handle,const efi_guid*g
 		status=EFI_ABORTED;
 		goto done;
 	}
-	if((l=list_first(domain->protocols)))do{
-		container_val(entry,l,efi_protocol_entry,node);
+	if((l=list_first(*bucket(domain,handle))))do{
+		efi_protocol_entry*entry=container_of(l,efi_protocol_entry,bucket_node);
 		if(entry->handle!=handle)continue;
 		status=EFI_UNSUPPORTED;
 		if(!memcmp(&entry->guid,guid,sizeof(*guid))){
@@ -198,7 +214,7 @@ void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 		next=list_next(l);
 		container_val(entry,l,efi_protocol_entry,node);
 		if(handle&&entry->handle!=handle)continue;
-		list_obj_strip(&domain->protocols,&entry->node);
+		efi_protocol_unlink_locked(domain,entry);
 		domain->protocol_count--;
 		domain->protocol_path_bytes-=entry->path_size;
 		efi_protocol_open_clear_locked(domain,entry);

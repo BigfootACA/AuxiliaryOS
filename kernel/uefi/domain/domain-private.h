@@ -23,6 +23,7 @@
 #include"attachment.h"
 
 #define EFI_EVENT_LIMIT 128U
+#define EFI_PROTOCOL_BUCKETS 64U
 
 typedef enum efi_allocation_source{
 	EFI_ALLOCATION_FREE,
@@ -123,6 +124,8 @@ struct efi_domain{
 	list*controller_waiters;
 	wait_queue controller_wait;
 	list*protocols;
+	/* The same entries by handle: loaders open and close per handle. */
+	list*protocol_buckets[EFI_PROTOCOL_BUCKETS];
 	list*variables;
 	list*events;
 	list*event_notifications;
@@ -172,6 +175,11 @@ struct efi_domain{
 	bool inventoried;
 	/* Host free RAM is not offered: it can vanish before AllocateAddress. */
 	bool reserved_map;
+	/* The last reserved map under efi_map_snapshot_lock, valid while its
+	 * key is current: host activity never changes a reserved map. */
+	efi_memory_descriptor*map_cache;
+	size_t map_cache_count;
+	uint64_t map_cache_key;
 	uintn_t tables;
 	uintn_t stubs;
 	size_t configuration_count;

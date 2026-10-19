@@ -70,7 +70,8 @@ static int tty_read(file*fo,void*buff,size_t len,size_t*reads){
 	task*cur=task_current();
 	if(unlikely(!fo||!buff||!reads||!port))RET(EINVAL);
 	*reads=0;
-	if(unlikely(tty_start_receiver(port)!=0))RET(errno?:EIO);
+	/* An output-only console (a screen) blocks like a Linux tty that never gets input. */
+	if(port->input_capable&&unlikely(tty_start_receiver(port)!=0))RET(errno?:EIO);
 	spinlock_lock(&port->lock);
 	if(port->foreground&&cur&&cur->pgid!=port->foreground){
 		pid_t pgid=cur->pgid;

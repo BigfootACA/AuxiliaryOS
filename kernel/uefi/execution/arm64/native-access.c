@@ -13,7 +13,7 @@
 int efi_arm64_cpu_fetch_instruction(efi_execution*image,uint64_t address,uint32_t*instruction){
 	if(!image||!image->domain||!instruction||!image->arm64_translation_state)return EINVAL;
 	if(address>UINTN_MAX||(address&3U))return EFAULT;
-	if(image->domain->execution==EFI_EXECUTION_EL1){
+	if(efi_execution_el1(image->domain->execution)){
 		exec_memory_access access={
 			.operation=EXEC_MEMORY_READ,
 			.address=address,

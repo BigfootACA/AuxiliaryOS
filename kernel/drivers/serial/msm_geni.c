@@ -17,6 +17,7 @@
 #include<kernel/tty/serial.h>
 #include<platform.h>
 #include"msm-geni-private.h"
+#include<stdlib.h>
 #define SE_UART_TX_TRANS_CFG    0x25cU
 #define SE_UART_TX_WORD_LEN     0x268U
 #define SE_UART_TX_STOP_BIT_LEN 0x26cU
@@ -226,6 +227,71 @@ static bool geni_output_next(
 	}else (*offset)++;
 	return true;
 }
+#define GENI_HELD_BYTES (64U*1024U)
+
+static void geni_hold(geni_port*port,const uint8_t*str,size_t len,uint32_t flags){
+	size_t offset=0;
+	bool pending_lf=false;
+	uint8_t character;
+	while(geni_output_next(str,len,&offset,flags,&pending_lf,&character)){
+		if(port->held&&port->held_length<GENI_HELD_BYTES)port->held[port->held_length++]=character;
+		else port->held_dropped++;
+	}
+}
+
+static const unsigned geni_clock_registers[]={GENI_SER_M_CLK_CFG,GENI_SER_S_CLK_CFG,SE_GENI_CLK_SEL};
+
+static ssize_t geni_write(device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags);
+
+/* Firmware drives the port natively and may reprogram any of it. */
+static int geni_lend(device*dev,bool lent){
+	geni_port*port;
+	uint8_t*held=NULL;
+	size_t length=0,dropped=0;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!dev||!(port=dev->data)||!port->se.base))return EINVAL;
+	if(lent&&!(held=malloc(GENI_HELD_BYTES)))return ENOMEM;
+	spinlock_lock(&dev->tx_lock);
+	if(port->lent==lent){
+		r=lent?EBUSY:0;
+		goto unlock;
+	}
+	if(lent){
+		/* Both engines idle and no SE interrupt for the next owner. */
+		(void)geni_cancel_tx(port);
+		for(size_t i=0;i<ARRAY_SIZE(geni_clock_registers);i++)
+			port->lent_clock[i]=mmio_read32(port->se.base+geni_clock_registers[i]);
+		flags=spinlock_lock_irqsave(&port->rx_lock);
+		msm_geni_uart_irq_quiesce(port);
+		(void)msm_geni_uart_abort_rx(port);
+		port->held=held,held=NULL;
+		port->held_length=port->held_dropped=0;
+		port->lent=true;
+		/* Not yet running: output still goes straight out. */
+		port->borrower_active=false;
+		spinlock_unlock_irqrestore(&port->rx_lock,flags);
+		if(port->irq_armed)irq_disable(port->irq);
+		goto unlock;
+	}
+	for(size_t i=0;i<ARRAY_SIZE(geni_clock_registers);i++)
+		mmio_write32(port->se.base+geni_clock_registers[i],port->lent_clock[i]);
+	r=geni_setup(port);
+	flags=spinlock_lock_irqsave(&port->rx_lock);
+	port->lent=false;
+	spinlock_unlock_irqrestore(&port->rx_lock,flags);
+	msm_geni_uart_rx_events_enable(port);
+	if(port->irq_armed)irq_enable(port->irq);
+	held=port->held,length=port->held_length,dropped=port->held_dropped;
+	port->held=NULL;
+	if(!r&&length)(void)geni_write(dev,false,held,length,0);
+unlock:
+	spinlock_unlock(&dev->tx_lock);
+	if(dropped)dev_warn(dev,"%zu bytes of output dropped while lent to firmware",dropped);
+	free(held);
+	return r;
+}
+
 int msm_geni_uart_prepare_runtime(device*dev,geni_port*port){
 	bool claimed;
 	int r;
@@ -248,15 +314,45 @@ static ssize_t geni_write_error(int error){
 	errno=error;
 	return -error;
 }
+static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len,uint32_t flags);
+
 static ssize_t geni_write(device*dev,bool nonblock,uint8_t*str,size_t len,uint32_t flags){
-	uint32_t word=0;
 	geni_port*port;
+	(void)nonblock;
+	if(unlikely(!dev||!(port=dev->data)||!port->se.base||!str||!len))return geni_write_error(EINVAL);
+	if(port->lent&&port->borrower_active){
+		geni_hold(port,str,len,flags);
+		errno=0;
+		return len;
+	}
+	/* Like firmware's own console on a lent port: wait for the borrower's
+	 * last command rather than cancel it, and leave its configuration. */
+	if(port->lent&&!geni_poll_bit(port,SE_GENI_STATUS,M_GENI_CMD_ACTIVE,false))return geni_write_error(EBUSY);
+	return geni_transmit(port,str,len,flags);
+}
+
+static int geni_lent_active(device*dev,bool active){
+	geni_port*port;
+	int r=0;
+	if(unlikely(!dev||!(port=dev->data)||!port->se.base))return EINVAL;
+	spinlock_lock(&dev->tx_lock);
+	if(!port->lent)r=EINVAL;
+	else if(!active&&port->held_length){
+		if(geni_poll_bit(port,SE_GENI_STATUS,M_GENI_CMD_ACTIVE,false)&&
+			geni_transmit(port,port->held,port->held_length,0)>=0)port->held_length=0;
+		else r=EBUSY;
+	}
+	if(port->lent)port->borrower_active=active;
+	spinlock_unlock(&dev->tx_lock);
+	return r;
+}
+
+static ssize_t geni_transmit(geni_port*port,uint8_t*str,size_t len,uint32_t flags){
+	uint32_t word=0;
 	size_t offset=0,wire_length=len;
 	unsigned bytes,capacity,used,word_bytes=0;
 	bool pending_lf=false;
 	uint8_t character;
-	(void)nonblock;
-	if(unlikely(!dev||!(port=dev->data)||!port->se.base||!str||!len))return geni_write_error(EINVAL);
 	if(
 		__atomic_load_n(&port->runtime_setup,__ATOMIC_ACQUIRE)&&
 		!port->early_configured
@@ -365,6 +461,8 @@ static serial_driver msm_geni_console={
 	.putc=geni_putc,
 	.getc=msm_geni_uart_getc,
 	.write=geni_write,
+	.lend=geni_lend,
+	.lent_active=geni_lent_active,
 	.rx_wait=msm_geni_uart_rx_wait,
 	.rx_event_wait=msm_geni_uart_rx_event_wait,
 	.rx_event_cancel=msm_geni_uart_rx_event_cancel,
@@ -384,6 +482,8 @@ static serial_driver msm_geni_uart={
 	.putc=geni_putc,
 	.getc=msm_geni_uart_getc,
 	.write=geni_write,
+	.lend=geni_lend,
+	.lent_active=geni_lent_active,
 	.rx_wait=msm_geni_uart_rx_wait,
 	.rx_event_wait=msm_geni_uart_rx_event_wait,
 	.rx_event_cancel=msm_geni_uart_rx_event_cancel,

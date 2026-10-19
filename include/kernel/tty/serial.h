@@ -23,6 +23,13 @@ typedef int(*serial_get_configuration)(device*dev,serial_configuration*configura
 typedef int(*serial_set_configuration)(device*dev,const serial_configuration*requested,serial_configuration*actual);
 typedef int(*serial_get_control)(device*dev,uint32_t*control);
 typedef int(*serial_set_control)(device*dev,uint32_t control);
+/* Hands the registers to another owner, or takes them back and reprograms
+ * them; output written meanwhile is held and sent on return. */
+typedef int(*serial_lend)(device*dev,bool lent);
+/* While lent: whether the borrower may be driving the port. When it cannot,
+ * output goes out as firmware's own console would, without reprogramming or
+ * cancelling; while it can, output is held. */
+typedef int(*serial_lent_active)(device*dev,bool active);
 
 #define SERIAL_WRITE_ONLCR BIT(0)
 
@@ -51,6 +58,8 @@ struct serial_driver{
 	serial_set_configuration set_configuration;
 	serial_get_control get_control;
 	serial_set_control set_control;
+	serial_lend lend;
+	serial_lent_active lent_active;
 };
 #endif
 #endif

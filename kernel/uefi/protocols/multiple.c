@@ -80,7 +80,7 @@ efi_status efi_protocol_install_many(
 		entries[i]->handle=token;
 		entries[i]->owned_handle=allocated&&i==0;
 		entries[i]->sequence=++domain->protocol_sequence;
-		list_obj_add(&domain->protocols,&entries[i]->node);
+		efi_protocol_link_locked(domain,entries[i]);
 		entries[i]=NULL;
 	}
 	domain->protocol_count+=count;
@@ -130,7 +130,7 @@ efi_status efi_protocol_uninstall_many(efi_domain*domain,uintn_t handle,const ef
 	}
 	for(size_t i=0;i<count;i++){
 		efi_protocol_open_clear_locked(domain,entries[i]);
-		list_obj_strip(&domain->protocols,&entries[i]->node);
+		efi_protocol_unlink_locked(domain,entries[i]);
 		domain->protocol_count--;
 		domain->protocol_path_bytes-=entries[i]->path_size;
 		owned|=entries[i]->owned_handle;

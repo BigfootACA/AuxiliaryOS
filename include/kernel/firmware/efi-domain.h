@@ -14,8 +14,19 @@ struct mm_struct;
 typedef enum efi_execution_level{
 	EFI_EXECUTION_AUTO,
 	EFI_EXECUTION_EL0,
+	/* A virtual CPU under the kernel's own EL2. */
 	EFI_EXECUTION_EL1,
+	/* The firmware runs natively at EL1 on CPU0, sharing the kernel's
+	 * exception level: it owns that CPU's MMU and vectors, and enters the
+	 * kernel through its firmware context's exceptions. Trusted code only. */
+	EFI_EXECUTION_NATIVE,
 }efi_execution_level;
+
+/* Both run firmware at EL1 with its own system registers and stubs that
+ * leave through an exception instead of an EL0 trap. */
+static inline bool efi_execution_el1(efi_execution_level level){
+	return level==EFI_EXECUTION_EL1||level==EFI_EXECUTION_NATIVE;
+}
 
 typedef enum efi_domain_state{
 	EFI_DOMAIN_LIVE,

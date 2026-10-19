@@ -133,7 +133,7 @@ static efi_status transfer(efi_domain*domain,efi_file_object*object,bool write,u
 		return EFI_SUCCESS;
 	}
 	if(position<0||requested>(uint64_t)INT64_MAX-(uint64_t)position)return EFI_INVALID_PARAMETER;
-	const size_t batch=write?PAGE_SIZE:64U*1024U;
+	const size_t batch=write?PAGE_SIZE:1024U*1024U;
 	void*chunk=malloc(MIN(requested,batch));
 	if(!chunk)return EFI_OUT_OF_RESOURCES;
 	uintn_t completed=0;

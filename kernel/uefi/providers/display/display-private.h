@@ -81,6 +81,9 @@ typedef struct efi_display_state{
 	uintn_t stubs;
 	uintn_t override_backing;
 	uintn_t override_handle;
+	/* The override change count at which no EDID override protocol existed. */
+	uint64_t override_absent;
+	bool override_absent_valid;
 	uint64_t generation;
 	spinlock worker_lock;
 	wait_queue worker_wait;
@@ -105,6 +108,7 @@ extern void efi_display_edid_destroy(efi_display_state*state);
 extern void efi_display_edid_device_destroy(efi_display_state*state,efi_display_device*device);
 extern int efi_display_override_poll(efi_display_state*state,efi_display_device*device);
 extern void efi_display_override_cancel(efi_display_state*state,efi_display_device*device);
+extern void efi_display_override_changed(void);
 extern const efi_provider_handoff_ops efi_display_handoff_ops;
 
 #endif

@@ -180,7 +180,7 @@ bool efi_arm64_serial_fault(efi_execution*image,cpu_context*context){
 	efi_arm64_cpu_state*state;
 	bool handled=false;
 	uint32_t instruction;
-	if(cpu->esr_data.EC!=ESR_EC_LOW_EL_DATA_ABRT||image->domain->execution==EFI_EXECUTION_EL1)return false;
+	if(cpu->esr_data.EC!=ESR_EC_LOW_EL_DATA_ABRT||efi_execution_el1(image->domain->execution))return false;
 	if(efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction))return false;
 	if(efi_arm64_cpu_begin(image->domain,&state))return false;
 	uint64_t physical=cpu->far;

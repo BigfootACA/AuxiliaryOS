@@ -24,6 +24,8 @@ typedef struct sched_cpu{
 	uintn_t lock_irq_flags;
 	bool handoff_parked;
 	size_t bound_ready;
+	/* Runs only tasks bound to it. */
+	bool exclusive;
 }sched_cpu;
 
 extern list_queue sched_ready[SCHED_PRIORITY_COUNT];
@@ -32,6 +34,7 @@ extern size_t sched_ready_count;
 extern size_t sched_unbound_ready;
 extern size_t sched_idle_count;
 extern uint64_t sched_idle_mask;
+extern uint64_t sched_exclusive_mask;
 extern bool sched_idle_dispatching;
 extern bool sched_ipi_ready;
 extern list_queue sched_timed;

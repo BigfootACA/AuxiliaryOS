@@ -155,6 +155,8 @@ typedef struct efi_execution{
 	arm64_emulated_pmu arm64_pmu;
 	struct efi_boot_exit*boot_exit;
 	struct efi_el1_thread*el1;
+	/* The loader calling ExitBootServices has had its kernel errata patch. */
+	bool nt_errata;
 }efi_execution;
 
 extern const exec_binding_ops efi_execution_ops;
@@ -180,6 +182,8 @@ extern efi_status efi_service_protocol_install(efi_execution*image,const uint64_
 extern efi_status efi_service_protocol_multiple(efi_execution*image,efi_service_id service,cpu_context*context);
 extern efi_status efi_service_protocol_path(efi_execution*image,const uint64_t*args);
 extern int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages);
+/* The register address of the published SPCR console; ENOENT without one. */
+extern int efi_configuration_console(efi_domain*domain,uint64_t*address);
 extern int efi_image_hii_prepare(efi_image_record*record,const pe_image*image);
 extern bool efi_hii_package_list_valid(const void*data,size_t capacity,size_t*size);
 extern efi_status efi_service_configuration(efi_execution*image,const uint64_t*args);

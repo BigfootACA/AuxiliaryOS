@@ -57,6 +57,14 @@ typedef struct geni_port{
 	bool irq_armed;
 	int runtime_error;
 	int irq_error;
+	/* Lent to firmware: no RX or reconfiguration; output is held back while
+	 * the borrower is active, sent politely while it is stopped. */
+	bool lent;
+	bool borrower_active;
+	uint8_t*held;
+	size_t held_length;
+	size_t held_dropped;
+	uint32_t lent_clock[3];
 }geni_port;
 
 extern int msm_geni_uart_prepare_runtime(device*dev,geni_port*port);

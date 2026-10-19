@@ -83,13 +83,29 @@ static void request_complete(efi_domain*domain,void*data,efi_status status){
 
 static const efi_notification_call_ops request_ops={.validate=request_valid,.complete=request_complete,.release=request_release};
 
+/* EDID override protocols installed, reinstalled or removed in any Runtime. */
+static uint64_t override_changes;
+
+void efi_display_override_changed(void){
+	__atomic_add_fetch(&override_changes,1,__ATOMIC_ACQ_REL);
+}
+
 static int select_source(efi_display_state*state,efi_protocol_view*source,uintn_t*function,efi_image_record**image){
 	*source=(efi_protocol_view){0};
 	*function=0;
 	*image=NULL;
+	/* Each service call refreshes every display; without an override protocol
+	 * that refresh must not scan the whole registry again until one changes. */
+	uint64_t changes=__atomic_load_n(&override_changes,__ATOMIC_ACQUIRE);
+	if(state->override_absent_valid&&state->override_absent==changes)return 0;
 	size_t count=0;
 	efi_status status=efi_protocol_views(state->domain,&gEfiEdidOverrideProtocolGuid,NULL,0,&count);
-	if(status==EFI_SUCCESS)return 0;
+	if(status==EFI_SUCCESS){
+		state->override_absent=changes;
+		state->override_absent_valid=true;
+		return 0;
+	}
+	state->override_absent_valid=false;
 	if(status!=EFI_BUFFER_TOO_SMALL)return ECANCELED;
 	if(count>EFI_PROTOCOL_LIMIT)return EOVERFLOW;
 	efi_protocol_view*views=calloc(count,sizeof(*views));

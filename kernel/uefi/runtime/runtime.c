@@ -23,11 +23,11 @@ efi_runtime efi_rt;
 static void efi_show_ver(void){
 	char*buff;
 	uintn_t virt;
-	log_info(
+	log_verb(
 		"UEFI system table: 0x%"FMT_HN" (0x%"FMT_HN")",
 		mm_virt_to_phys((uintn_t)efi_rt.st),(uintn_t)efi_rt.st
 	);
-	log_info(
+	log_verb(
 		"UEFI runtime services: 0x%"FMT_HN" (0x%"FMT_HN")",
 		mm_virt_to_phys((uintn_t)efi_rt.rt),(uintn_t)efi_rt.rt
 	);

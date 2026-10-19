@@ -14,7 +14,7 @@
 
 static void help(void){
 	puts("Usage: efi list");
-	puts("       efi create [--pages PAGES] [--reserve MIB|all] [--execution auto|el0|el1]");
+	puts("       efi create [--pages PAGES] [--reserve MIB|all] [--execution auto|el0|el1|native]");
 	puts("       efi info ID");
 	puts("       efi destroy ID");
 	puts("       efi terminate ID");
@@ -23,7 +23,8 @@ static void help(void){
 	puts("\n  -p, --pages PAGES      reserve this many pages, rounded to a power of two");
 	puts("  -m, --reserve MIB      claim MIB of RAM; the memory map offers only that");
 	puts("                         all claims free RAM above 4 GiB but a margin for the host");
-	puts("  -e, --execution LEVEL choose the execution level for a new Runtime");
+	puts("  -e, --execution LEVEL choose the execution level for a new Runtime;");
+	puts("                         native runs trusted firmware at EL1 on CPU0");
 	puts("  -r, --runtime ID       select the Runtime for run (default: 1)");
 	puts("  -h, --help             display this help and exit");
 	puts("\nRun options precede FILE. Remaining arguments become UTF-16 LoadOptions.");
@@ -54,6 +55,7 @@ static const char*execution_name(aux_efi_execution_level execution){
 		case AUX_EFI_EXECUTION_AUTO:return "auto";
 		case AUX_EFI_EXECUTION_EL0:return "el0";
 		case AUX_EFI_EXECUTION_EL1:return "el1";
+		case AUX_EFI_EXECUTION_NATIVE:return "native";
 		default:return "unknown";
 	}
 }
@@ -121,6 +123,7 @@ static int create(int fd,int argc,char**argv){
 			if(!strcmp(optarg,"auto"))request.execution=AUX_EFI_EXECUTION_AUTO;
 			else if(!strcmp(optarg,"el0"))request.execution=AUX_EFI_EXECUTION_EL0;
 			else if(!strcmp(optarg,"el1"))request.execution=AUX_EFI_EXECUTION_EL1;
+			else if(!strcmp(optarg,"native"))request.execution=AUX_EFI_EXECUTION_NATIVE;
 			else{
 				errno=EINVAL;
 				return -1;

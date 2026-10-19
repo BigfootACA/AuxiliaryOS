@@ -35,6 +35,7 @@ static aux_efi_execution_level control_execution(efi_execution_level execution){
 		case EFI_EXECUTION_AUTO:return AUX_EFI_EXECUTION_AUTO;
 		case EFI_EXECUTION_EL0:return AUX_EFI_EXECUTION_EL0;
 		case EFI_EXECUTION_EL1:return AUX_EFI_EXECUTION_EL1;
+		case EFI_EXECUTION_NATIVE:return AUX_EFI_EXECUTION_NATIVE;
 		default:return AUX_EFI_EXECUTION_UNKNOWN;
 	}
 }
@@ -44,6 +45,7 @@ static int request_execution(uint32_t value,efi_execution_level*execution){
 		case AUX_EFI_EXECUTION_AUTO:*execution=EFI_EXECUTION_AUTO;break;
 		case AUX_EFI_EXECUTION_EL0:*execution=EFI_EXECUTION_EL0;break;
 		case AUX_EFI_EXECUTION_EL1:*execution=EFI_EXECUTION_EL1;break;
+		case AUX_EFI_EXECUTION_NATIVE:*execution=EFI_EXECUTION_NATIVE;break;
 		default:return EINVAL;
 	}
 	return 0;

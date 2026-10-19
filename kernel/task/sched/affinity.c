@@ -36,8 +36,27 @@ int task_get_cpu_binding(task*t,int*index){
 	return 0;
 }
 
+int sched_cpu_set_exclusive(int index,bool exclusive){
+	if(index<0||index>=(int)SCHED_MAX_CPUS||index>=64)return EINVAL;
+	cpu*target=cpus_virt_map[index];
+	if(!target||target->status!=CPU_RUNNING)return ENODEV;
+	sched_lock_acquire();
+	sched_cpu*sc=sched_cpu_get(target);
+	sc->exclusive=exclusive;
+	if(exclusive)__atomic_fetch_or(&sched_exclusive_mask,ULL(1)<<index,__ATOMIC_RELEASE);
+	else __atomic_fetch_and(&sched_exclusive_mask,~(ULL(1)<<index),__ATOMIC_RELEASE);
+	/* Move an unbound task off at its next return to user space. */
+	task*running=target->task;
+	if(exclusive&&running&&!running->is_idle&&!running->bound_cpu)running->need_resched=true;
+	sched_lock_release();
+	if(exclusive)(void)irq_send_ipi(SCHED_WAKE_SGI,ULL(1)<<index);
+	else cpu_send();
+	return 0;
+}
+
 bool sched_handoff_eligible_locked(task*t,cpu*c){
 	if(t->bound_cpu&&t->bound_cpu!=c)return false;
+	if(!t->bound_cpu&&!t->is_idle&&c&&sched_cpu_get(c)->exclusive)return false;
 	if(t->handoff_frozen)return false;
 	sched_handoff*handoff=sched_active_handoff;
 	if(handoff&&handoff->state>=SCHED_HANDOFF_FROZEN&&t!=handoff->owner&&!t->is_idle)return false;
@@ -50,7 +69,7 @@ bool sched_handoff_start_allowed_locked(void){
 
 bool sched_cpu_has_ready_work(cpu*c){
 	if(__atomic_load_n(&sched_ready_count,__ATOMIC_ACQUIRE)==0)return false;
-	if(__atomic_load_n(&sched_unbound_ready,__ATOMIC_ACQUIRE)>0)return true;
 	sched_cpu*sc=sched_cpu_get(c);
+	if(__atomic_load_n(&sched_unbound_ready,__ATOMIC_ACQUIRE)>0&&!(sc&&sc->exclusive))return true;
 	return sc&&__atomic_load_n(&sc->bound_ready,__ATOMIC_ACQUIRE)>0;
 }

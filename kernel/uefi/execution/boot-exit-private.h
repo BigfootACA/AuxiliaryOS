@@ -28,6 +28,8 @@ typedef struct efi_boot_exit{
 	efi_memory_region*bridge;
 	uintn_t key;
 	uint64_t arena_generation;
+	/* When the loader's ExitBootServices began this handoff, in milliseconds. */
+	uint64_t started;
 	bool notifications_sent;
 	bool tasks_frozen;
 	bool architecture_held;
@@ -37,6 +39,11 @@ extern const kexec_backend_ops efi_boot_exit_backend;
 extern void efi_boot_exit_release(efi_execution*image);
 extern void efi_boot_exit_check_layout(efi_execution*image);
 extern bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context);
+#if defined(__aarch64__)
+/* Once per image: if caller is in a Windows loader, patch the kernel errata
+ * this platform needs into it. See arm64/nt-errata.c. */
+extern void efi_nt_errata_patch(efi_execution*image,uint64_t caller);
+#endif
 extern bool efi_service_boot_exit_continue(efi_execution*image,efi_status*status);
 
 #endif

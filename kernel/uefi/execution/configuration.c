@@ -47,6 +47,38 @@ done:
 	return error;
 }
 
+/* ACPI 6.6 table 5.22: the SPCR base address GAS starts at byte 40. */
+#define SPCR_BASE_ADDRESS (40U+4U)
+
+int efi_configuration_console(efi_domain*domain,uint64_t*address){
+	int error=ENOENT;
+	mutex_lock_uninterruptible(&domain->lock);
+	const efi_execution_tables*tables=domain->tables?(void*)mm_phys_to_virt(domain->tables):NULL;
+	for(size_t i=0;tables&&i<domain->configuration_count;i++){
+		if(memcmp(&tables->configuration[i].guid,&acpi_guid,sizeof(acpi_guid)))continue;
+		const acpi_rsdp*rsdp=(void*)mm_phys_to_virt((uintn_t)tables->configuration[i].table);
+		if(memcmp(rsdp->signature,"RSD PTR ",8)||rsdp->revision<2||!rsdp->xsdt)break;
+		const acpi_header*xsdt=(void*)mm_phys_to_virt(rsdp->xsdt);
+		size_t count=xsdt->length>sizeof(*xsdt)?(xsdt->length-sizeof(*xsdt))/sizeof(uint64_t):0;
+		for(size_t j=0;j<count;j++){
+			uint64_t entry;
+			memcpy(&entry,(const uint8_t*)(xsdt+1)+j*sizeof(entry),sizeof(entry));
+			const acpi_header*table=(void*)mm_phys_to_virt(entry);
+			if(memcmp(table->signature,"SPCR",4))continue;
+			if(table->length<SPCR_BASE_ADDRESS+sizeof(uint64_t)){
+				error=EINVAL;
+				break;
+			}
+			memcpy(address,(const uint8_t*)table+SPCR_BASE_ADDRESS,sizeof(*address));
+			error=0;
+			break;
+		}
+		break;
+	}
+	mutex_unlock(&domain->lock);
+	return error;
+}
+
 int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tables,uintn_t physical,uintn_t*copies,size_t*pages){
 	size_t count=0;
 	efi_configuration_table entries[FIRMWARE_TABLE_FORMAT_COUNT+1]={0};

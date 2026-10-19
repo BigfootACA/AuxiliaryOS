@@ -66,6 +66,11 @@ extern void tty_endpoint_put(tty_endpoint*endpoint);
 extern int tty_endpoint_record_get(tty_endpoint*endpoint,tty_record*record);
 extern int tty_endpoint_write(tty_endpoint*endpoint,bool nonblock,const void*data,size_t bytes,size_t*written);
 extern int tty_endpoint_drain(tty_endpoint*endpoint);
+/* Lends the port hardware to firmware until reclaimed; ENOTSUP if the
+ * backing driver cannot step aside. */
+extern int tty_endpoint_lend(tty_endpoint*endpoint,bool lent);
+/* Whether the borrower of a lent port may run; output is held only then. */
+extern int tty_endpoint_lent_active(tty_endpoint*endpoint,bool active);
 extern int tty_endpoint_get_configuration(tty_endpoint*endpoint,serial_configuration*configuration);
 extern int tty_endpoint_set_configuration(tty_endpoint*endpoint,const serial_configuration*requested,serial_configuration*actual);
 extern int tty_endpoint_get_control(tty_endpoint*endpoint,uint32_t*control);

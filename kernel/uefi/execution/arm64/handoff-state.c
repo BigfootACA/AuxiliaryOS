@@ -65,7 +65,8 @@ int efi_arm64_cpu_handoff_level(
 	memzero(mmu,sizeof(*mmu));
 	target->translated=false;
 	target->physical_pc=target->physical_sp=0;
-	if(!state->mmu_pending&&level==ARM64_STAGE1_EL1)goto done;
+	/* ExitBootServices returns in the regime it was called in: firmware's own
+	 * identity tables unless the loader replaced them, never a host default. */
 	snapshot(state,mmu);
 	target->translated=!!(mmu->sctlr&ARM64_STAGE1_SCTLR_M);
 	error=translated_address(state,target->pc,ARM64_STAGE1_READ|ARM64_STAGE1_EXECUTE,&target->physical_pc);
@@ -84,7 +85,6 @@ int efi_arm64_cpu_handoff_level(
 			if(!error&&physical!=address)error=ENOTSUP;
 		}
 	}
-done:
 	efi_arm64_cpu_end(state);
 	return error;
 }

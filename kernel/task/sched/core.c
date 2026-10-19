@@ -43,6 +43,7 @@ size_t sched_ready_count=0;
 size_t sched_unbound_ready=0;
 size_t sched_idle_count=0;
 uint64_t sched_idle_mask=0;
+uint64_t sched_exclusive_mask=0;
 bool sched_idle_dispatching=false;
 bool sched_ipi_ready=false;
 
@@ -136,8 +137,10 @@ void sched_notify(void){
 	if(__atomic_load_n(&sched_idle_count,__ATOMIC_ACQUIRE)==0)return;
 	if(__atomic_load_n(&sched_ipi_ready,__ATOMIC_ACQUIRE))for(;;){
 		mask=__atomic_load_n(&sched_idle_mask,__ATOMIC_ACQUIRE);
-		if(__atomic_load_n(&sched_unbound_ready,__ATOMIC_ACQUIRE)==0){
-			uint64_t eligible=0;
+		uint64_t exclusive=__atomic_load_n(&sched_exclusive_mask,__ATOMIC_ACQUIRE);
+		if(__atomic_load_n(&sched_unbound_ready,__ATOMIC_ACQUIRE)==0||(mask&exclusive)){
+			/* Bound work picks its CPU; unbound work any shared one. */
+			uint64_t eligible=__atomic_load_n(&sched_unbound_ready,__ATOMIC_ACQUIRE)?mask&~exclusive:0;
 			for(uint64_t pending=mask;pending;pending&=pending-1){
 				unsigned index=__builtin_ctzll(pending);
 				if(__atomic_load_n(&sched_cpus[index].bound_ready,__ATOMIC_ACQUIRE)>0)eligible|=ULL(1)<<index;

@@ -25,7 +25,8 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 	efi_el1_thread*thread=image->el1;
 	arm64_native_state*state=&thread->state;
 	if(!thread->initialized){
-		int error=virt_vcpu_get_state(thread->vcpu,state,sizeof(*state));
+		/* Native state starts empty: every register below is set here. */
+		int error=thread->native?0:virt_vcpu_get_state(thread->vcpu,state,sizeof(*state));
 		if(error)return error;
 		thread->initialized=true;
 	}
@@ -61,8 +62,9 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 	state->pstate=(context->spsr&ARM64_EMULATED_NZCV_MASK)|image->arm64_cpu.registers[ARM64_EMULATED_DAIF];
 	state->pstate|=stack?ARM64_NATIVE_PSTATE_EL1H:ARM64_NATIVE_PSTATE_EL1T;
 	thread->exception_pending=false;
-	error=virt_vcpu_set_state(thread->vcpu,state,sizeof(*state));
-	if(!error&&nv&&thread->context_assistance){
+	/* Native firmware takes the exported state straight from the thread. */
+	error=thread->native?0:virt_vcpu_set_state(thread->vcpu,state,sizeof(*state));
+	if(!error&&!thread->native&&nv&&thread->context_assistance){
 		thread->nv_context=(arm64_native_nv_context){
 			.hcr=image->arm64_cpu.hcr,
 			.sp_el1=image->arm64_cpu.sp_el1,

@@ -25,6 +25,7 @@ typedef struct efi_protocol_open_entry{
 
 typedef struct efi_protocol_entry{
 	list node;
+	list bucket_node;
 	uintn_t handle;
 	efi_guid guid;
 	uintn_t interface;
@@ -42,6 +43,9 @@ extern bool efi_protocol_live(efi_domain*domain);
 extern bool efi_protocol_has_handle_locked(efi_domain*domain,uintn_t handle);
 extern void efi_protocol_touch_handle_locked(efi_domain*domain,uintn_t handle,uint64_t sequence);
 extern efi_protocol_entry*efi_protocol_find_locked(efi_domain*domain,uintn_t handle,const efi_guid*guid);
+/* Every entry on domain->protocols is also on its handle's bucket. */
+extern void efi_protocol_link_locked(efi_domain*domain,efi_protocol_entry*entry);
+extern void efi_protocol_unlink_locked(efi_domain*domain,efi_protocol_entry*entry);
 extern efi_status efi_protocol_entry_new(efi_domain*domain,const efi_protocol_binding*pair,efi_protocol_entry**entry);
 extern void efi_protocol_entry_free(efi_protocol_entry*entry);
 extern void efi_protocol_signal_locked(efi_domain*domain,const efi_guid*guid);

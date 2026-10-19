@@ -81,6 +81,34 @@ int tty_endpoint_drain(tty_endpoint*endpoint){
 	return r;
 }
 
+int tty_endpoint_lend(tty_endpoint*endpoint,bool lent){
+	device*backend;
+	serial_lend lend;
+	int r;
+	if(!endpoint)RET(EINVAL);
+	if((r=tty_backend_enter(endpoint->port,&backend)))return r;
+	spinlock_lock(&backend->lock);
+	lend=((serial_driver*)backend->driver)->lend;
+	spinlock_unlock(&backend->lock);
+	r=lend?lend(backend,lent):ENOTSUP;
+	tty_backend_exit(endpoint->port);
+	return r;
+}
+
+int tty_endpoint_lent_active(tty_endpoint*endpoint,bool active){
+	device*backend;
+	serial_lent_active set;
+	int r;
+	if(!endpoint)RET(EINVAL);
+	if((r=tty_backend_enter(endpoint->port,&backend)))return r;
+	spinlock_lock(&backend->lock);
+	set=((serial_driver*)backend->driver)->lent_active;
+	spinlock_unlock(&backend->lock);
+	r=set?set(backend,active):ENOTSUP;
+	tty_backend_exit(endpoint->port);
+	return r;
+}
+
 void tty_rx_publish_locked(tty_port*port,uint8_t byte){
 	list*entry;
 	for(entry=list_first(port->subscribers);entry;entry=list_next(entry)){

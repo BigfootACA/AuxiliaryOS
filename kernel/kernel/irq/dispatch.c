@@ -184,6 +184,18 @@ int irq_set_affinity(unsigned irq,uint64_t cpu_mask){
 	return data->chip->set_affinity(data,cpu_mask);
 }
 
+unsigned irq_route_all(uint64_t cpu_mask){
+	unsigned moved=0;
+	if(!cpu_mask)return 0;
+	for(unsigned irq=0;irq<IRQ_COUNT;irq++){
+		irq_data*data=irq_get_data(irq);
+		if(!data||data->allocating||(data->flags&IRQ_DATA_PER_CPU))continue;
+		if(!data->chip||!data->chip->set_affinity)continue;
+		if(!data->chip->set_affinity(data,cpu_mask))moved++;
+	}
+	return moved;
+}
+
 uint64_t irq_count(void){
 	return irqs_total;
 }

@@ -60,6 +60,20 @@ int efi_arm64_cpu_thread_init(efi_execution*image){
 	return arm64_emulated_cpu_init_level(&image->arm64_cpu,level);
 }
 
+int efi_arm64_cpu_map_device_locked(efi_domain*domain,uint64_t base,uint64_t size){
+	efi_arm64_cpu_state*state=efi_arm64_cpu_find_level(domain,ARM64_STAGE1_EL1);
+	if(!state)return ENODEV;
+	mutex_lock_uninterruptible(&state->lock);
+	uint64_t offset=base&(PAGE_SIZE-1);
+	state->device_base=base-offset;
+	state->device_size=size?round_up(size+offset,PAGE_SIZE):0;
+	/* Rebuild on the next refresh whatever the memory generation. */
+	state->mapping_generation=~__atomic_load_n(&domain->memory_generation,__ATOMIC_ACQUIRE);
+	int error=efi_arm64_table_refresh(state);
+	mutex_unlock(&state->lock);
+	return error;
+}
+
 int efi_arm64_cpu_bind(efi_execution*image){
 	if(!image||!image->domain)return EINVAL;
 	mutex_lock_uninterruptible(&image->domain->lifecycle_lock);
@@ -264,7 +278,7 @@ int efi_arm64_cpu_write_level_frame(
 		else if(root)error=efi_arm64_physical_ops.authorize(state,root,sizeof(uint64_t),ARM64_STAGE1_READ);
 	}
 	if(!error&&candidate.registers[reg]!=state->translation.registers[reg]){
-		if(domain->execution!=EFI_EXECUTION_EL1)error=efi_arm64_native_seed_locked(state,frame);
+		if(!efi_execution_el1(domain->execution))error=efi_arm64_native_seed_locked(state,frame);
 		if(!error){
 			uintn_t flags=spinlock_lock_irqsave(&state->translation_lock);
 			state->translation=candidate;
@@ -277,7 +291,7 @@ int efi_arm64_cpu_write_level_frame(
 	if(!error)state->mmu_pending=true;
 	efi_arm64_cpu_end(state);
 	if(warn){
-		if(domain->execution==EFI_EXECUTION_EL1)
+		if(efi_execution_el1(domain->execution))
 			log_warn("EFI Runtime %llu: guest MMU configuration remains isolated until physical handoff",id);
 		else log_warn(
 			"EFI Runtime %llu: MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff",id

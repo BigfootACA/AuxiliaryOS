@@ -47,6 +47,7 @@ static bool msm_geni_uart_drain_rx_locked(geni_port*port,bool*received){
 }
 
 static bool msm_geni_uart_service_rx_locked(geni_port*port,bool*wake){
+	if(port->lent)return false;
 	uint32_t master=mmio_read32(port->se.base+SE_GENI_M_IRQ_STATUS)&MSM_GENI_M_RX_STATUS;
 	uint32_t secondary=mmio_read32(port->se.base+SE_GENI_S_IRQ_STATUS)&MSM_GENI_S_RX_IRQS;
 	uint32_t engine=mmio_read32(port->se.base+SE_GENI_STATUS);
@@ -78,7 +79,7 @@ static void msm_geni_uart_irq_mask(geni_port*port,bool enable){
 }
 
 static void msm_geni_uart_rx_events_enable_locked(geni_port*port){
-	if(port->rx_events_enabled)return;
+	if(port->rx_events_enabled||port->lent)return;
 	msm_geni_uart_irq_mask(port,true);
 	port->rx_events_enabled=true;
 }

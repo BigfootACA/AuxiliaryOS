@@ -87,6 +87,9 @@ static bool at_root(file*root,file*f){
 static int lookup_name(file*parent,const char*name,file_flag flags,file**out){
 	int r=file_lookup(parent,out,name,flags);
 	if(r!=ENOENT)return r;
+	/* Scanning by index rereads the directory per entry: tens of
+	 * milliseconds for every name a loader merely probes for. */
+	if(parent->fs&&parent->fs->drv&&parent->fs->drv->case_insensitive)return r;
 	char entry[FILE_NAME_MAX],match[FILE_NAME_MAX]={0};
 	for(size_t index=0;;index++){
 		r=file_readdir(parent,index,entry,sizeof(entry));

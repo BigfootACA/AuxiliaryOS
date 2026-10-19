@@ -3,6 +3,7 @@
 #include"boot-exit-private.h"
 #include"retained-binding-private.h"
 #include<kernel/mm/inventory.h>
+#include<kernel/time/timer.h>
 #include"arm64/cpu-state.h"
 #include"service-trace.h"
 
@@ -64,6 +65,7 @@ static efi_status prepare_exit(efi_execution*image,const cpu_context_aarch64*cpu
 	efi_boot_exit*exit=zalloc(sizeof(*exit));
 	if(!exit)return EFI_OUT_OF_RESOURCES;
 	exit->image=image;
+	exit->started=timer_read_milliseconds();
 	int capture=continuation(cpu,&exit->target);
 	if(!capture)capture=efi_arm64_cpu_capture(image,&exit->target,&exit->mmu,NULL);
 	efi_service_trace_handoff(image,EFI_HANDOFF_TRACE_CAPTURE_CONTEXT,capture?EFI_UNSUPPORTED:EFI_SUCCESS,capture,cpu->x1);
@@ -123,6 +125,10 @@ bool efi_service_boot_exit(efi_execution*image,task*owner,cpu_context*context){
 	bool valid=record!=NULL;
 	efi_image_unref(record);
 	if(!valid||!cpu->x1)goto done;
+#if defined(__aarch64__)
+	/* The service stub returns to the loader's own caller through x30. */
+	efi_nt_errata_patch(image,cpu->x30);
+#endif
 	if(image->boot_exit){
 		mutex_lock_uninterruptible(&image->domain->lock);
 		bool changed=image->boot_exit->arena_generation!=image->domain->arena_generation;

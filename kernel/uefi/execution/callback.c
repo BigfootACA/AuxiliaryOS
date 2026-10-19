@@ -119,7 +119,7 @@ void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*context){
 	efi_execution*image=container_of(binding,efi_execution,binding);
 #endif
 #if defined(__aarch64__)
-	if(image->domain->execution==EFI_EXECUTION_EL1){
+	if(efi_execution_el1(image->domain->execution)){
 		efi_el1_run(image,owner,context);
 		return;
 	}

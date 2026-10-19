@@ -24,6 +24,8 @@
 #define EFI_ARM64_TABLE_PXN (UINT64_C(1)<<53)
 #define EFI_ARM64_TABLE_UXN (UINT64_C(1)<<54)
 #define EFI_ARM64_TABLE_ATTR (UINT64_C(3)<<8)
+/* MAIR attribute 1 of the firmware registers is 0x00, Device-nGnRnE. */
+#define EFI_ARM64_TABLE_DEVICE (UINT64_C(1)<<2)
 
 typedef struct efi_arm64_table_page{
 	list node;
@@ -76,6 +78,10 @@ typedef struct efi_arm64_cpu_state{
 	bool patch_full;
 	/* The host serial port the loader drives, emulated over its TTY. */
 	efi_serial_window*serial;
+	/* Registers firmware drives itself, identity-mapped as Device memory
+	 * like UEFI's own map: a native loader's console. */
+	uint64_t device_base;
+	uint64_t device_size;
 }efi_arm64_cpu_state;
 
 /* Caller holds the lifecycle/CPU/domain mutexes used by cpu_begin/end. */
@@ -97,6 +103,9 @@ extern uint64_t efi_arm64_table_allocate(efi_arm64_cpu_state*state);
 extern uint64_t*efi_arm64_table_pointer(efi_arm64_cpu_state*state,uint64_t address);
 extern void efi_arm64_table_release(efi_arm64_cpu_state*state);
 extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
+/* Under lifecycle_lock: maps [base,base+size) identity as Device memory for
+ * firmware; size 0 removes it. */
+extern int efi_arm64_cpu_map_device_locked(efi_domain*domain,uint64_t base,uint64_t size);
 /* The caller retains lifecycle, CPU and domain locks as in cpu_begin/end.
  * Only immutable object-owned table chunks use their retained backing;
  * every other descriptor still needs current physical VMA authorization. */

@@ -12,17 +12,26 @@ typedef struct efi_display_handoff{
 }efi_display_handoff;
 
 static int prepare(efi_domain*domain,void*data,void**out){
-	(void)domain;
 	efi_display_state*state=data;
 	efi_display_handoff*handoff=zalloc(sizeof(*handoff));
 	if(!handoff)return ENOMEM;
 	*out=handoff;
 	int error=0;
+	unsigned stopped=0;
+	display_record boot={0};
 	mutex_lock_uninterruptible(&state->devices_lock);
+	/* A UEFI-booted OS inherits one boot display: the first GOP its loader
+	 * finds. Any other scanout would read memory that OS owns and maps for
+	 * no one, so the host's handoff stops it. */
 	for(list*l=list_first(state->devices);l&&!error;l=list_next(l)){
 		container_val(device,l,efi_display_device,node);
 		if(!device->present||!device->surface||!device->native_framebuffer)continue;
+		if(handoff->displays){
+			stopped++;
+			continue;
+		}
 		mutex_lock_uninterruptible(&device->lock);
+		(void)display_endpoint_record_get(device->endpoint,&boot);
 		efi_display_handoff_record*record=zalloc(sizeof(*record));
 		if(!record)error=ENOMEM;
 		else{
@@ -40,6 +49,10 @@ static int prepare(efi_domain*domain,void*data,void**out){
 		mutex_unlock(&device->lock);
 	}
 	mutex_unlock(&state->devices_lock);
+	if(!error&&handoff->displays)log_info(
+		"EFI Runtime %"FMT_U64" handoff: boot display %s, %u other display%s disabled",
+		domain->id,boot.device_id[0]?boot.device_id:"(unnamed)",stopped,stopped==1?"":"s"
+	);
 	return error;
 }
 

@@ -166,7 +166,7 @@ static uint32_t replacement(const efi_arm64_patch_site*site,unsigned index){
 void efi_arm64_patch_unpatch(efi_execution*image,uint64_t pc,uint32_t*word){
 	efi_arm64_cpu_state*state;
 	uint64_t physical;
-	if(image->domain->execution==EFI_EXECUTION_EL1||efi_arm64_cpu_begin(image->domain,&state))return;
+	if(efi_execution_el1(image->domain->execution)||efi_arm64_cpu_begin(image->domain,&state))return;
 	unsigned count=__atomic_load_n(&state->patch_site_count,__ATOMIC_ACQUIRE);
 	if(count&&!code_physical(state,pc,&physical))for(unsigned i=0;i<count;i++){
 		const efi_arm64_patch_site*site=&state->patch_sites[i];
@@ -181,7 +181,7 @@ void efi_arm64_patch_note(efi_execution*image,uint64_t pc,uint32_t instruction){
 	efi_patch_kind kind=efi_execution_patch_kind(instruction);
 	efi_arm64_cpu_state*state;
 	uint64_t physical;
-	if(kind==EFI_PATCH_NONE||image->domain->execution==EFI_EXECUTION_EL1||(pc&3U))return;
+	if(kind==EFI_PATCH_NONE||efi_execution_el1(image->domain->execution)||(pc&3U))return;
 	if(efi_arm64_cpu_begin(image->domain,&state))return;
 	if(state->patch_full||state->sealed||code_physical(state,pc,&physical))goto done;
 	if(!state->patch_sites){

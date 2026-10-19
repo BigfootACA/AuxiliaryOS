@@ -22,6 +22,7 @@ typedef enum aux_efi_execution_level{
 	AUX_EFI_EXECUTION_AUTO=0,
 	AUX_EFI_EXECUTION_EL0=1,
 	AUX_EFI_EXECUTION_EL1=2,
+	AUX_EFI_EXECUTION_NATIVE=3,
 	AUX_EFI_EXECUTION_UNKNOWN=UINT32_MAX,
 }aux_efi_execution_level;
 

@@ -29,8 +29,8 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		fault(image,context,"invalid EL1 execution binding");
 		return;
 	}
-	virt_engine_info info;
-	if(virt_vm_get_info(thread->domain->vm,&info)){
+	virt_engine_info info={0};
+	if(!thread->native&&virt_vm_get_info(thread->domain->vm,&info)){
 		fault(image,context,"unavailable EL1 execution engine");
 		return;
 	}
@@ -47,7 +47,8 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		efi_execution_prepare_resume(&image->binding,owner,context);
 		bool accelerate=!!(info.features&VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES);
 		int error=efi_el1_export(image,owner,&context->arm64,accelerate);
-		if(!error&&(first||virt_vm_memory_revoked(thread->domain->vm)))
+		/* Native firmware walks the Runtime's own identity tables. */
+		if(!error&&!thread->native&&(first||virt_vm_memory_revoked(thread->domain->vm)))
 			error=virt_identity_memory_refresh(thread->domain->memory);
 		if(error)efi_el1_release_lease(thread);
 		if(error&&(error==ECANCELED||!efi_event_live(image->domain)))
@@ -64,7 +65,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		first=false;
 		virt_exit exit={0};
 		unsigned flags=thread->translation_lease?VIRT_RUN_UNCHANGED_TRANSLATION_WRITES:0;
-		if(image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2){
+		if(!thread->native&&image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2){
 			flags=VIRT_RUN_ARM64_NV_EL2;
 			if(thread->context_assistance)flags|=VIRT_RUN_ARM64_NV_CONTEXT;
 			if(thread->lower_translation_lease){
@@ -81,14 +82,16 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 			if(thread->translation_lease&&thread->unchanged_writes&&(info.features&VIRT_ENGINE_ARM64_NV_SCTLR_WRITES))
 				flags|=VIRT_RUN_ARM64_NV_SCTLR_WRITES;
 		}
-		error=virt_vcpu_run_flags(thread->vcpu,MIN(EFI_EL1_BUDGET_US,info.max_budget_us),flags,&exit);
+		/* Native firmware runs on CPU0 itself and stores the state it left with. */
+		if(thread->native)error=efi_native_run(image,owner,&exit);
+		else error=virt_vcpu_run_flags(thread->vcpu,MIN(EFI_EL1_BUDGET_US,info.max_budget_us),flags,&exit);
 		efi_el1_release_lease(thread);
 		if(error==EAGAIN||error==EBUSY){
 			task_yield();
 			continue;
 		}
-		if(!error)error=virt_vcpu_get_state(thread->vcpu,&thread->state,sizeof(thread->state));
-		if(!error&&(flags&VIRT_RUN_ARM64_NV_CONTEXT))
+		if(!error&&!thread->native)error=virt_vcpu_get_state(thread->vcpu,&thread->state,sizeof(thread->state));
+		if(!error&&!thread->native&&(flags&VIRT_RUN_ARM64_NV_CONTEXT))
 			error=virt_vcpu_get_state_group(thread->vcpu,VIRT_STATE_GROUP_ARM64_NV_CONTEXT,&thread->nv_context,sizeof(thread->nv_context));
 		if(error){
 			fault(image,context,"EL1 execution engine failed");

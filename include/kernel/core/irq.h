@@ -196,6 +196,8 @@ extern int irq_set_type(unsigned irq,irq_type type);
 #endif
 #if defined(HAVE_uint64_t)
 extern int irq_set_affinity(unsigned irq,uint64_t cpu_mask);
+/* Routes every interrupt that is not per-CPU to cpu_mask; returns how many. */
+extern unsigned irq_route_all(uint64_t cpu_mask);
 #endif
 
 extern void irq_dump(void);

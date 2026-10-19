@@ -44,6 +44,7 @@ void efi_domain_unref(efi_domain*domain){
 	mm_unref(domain->physical_mm);
 	efi_arenas_clear(domain);
 	mm_pinned_unref(domain->memory);
+	free(domain->map_cache);
 	free(domain->records);
 	free(domain);
 }
