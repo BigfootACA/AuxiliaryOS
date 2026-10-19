@@ -114,7 +114,15 @@ static int run_guest(arm64_native_vcpu*vcpu,arm64_native_exit*exit){
 }
 
 static bool run_for(native_fixture*fixture,arm64_native_exit_reason reason,arm64_native_exit*exit){
-	int result=run_guest(fixture->vcpu,exit);
+	/* TCG can be descheduled after arming the deadline but before ERET.
+	 * A timer IRQ then validly returns an unconsumed guest instruction.
+	 * Resume that saved state with a fixed retry bound; actual deadline
+	 * tests still observe and assert the first TIMESLICE exit. */
+	int result=ETIMEDOUT;
+	for(unsigned attempt=0;attempt<64;attempt++){
+		result=run_guest(fixture->vcpu,exit);
+		if(result||exit->reason!=NATIVE_EXIT_TIMESLICE||reason==NATIVE_EXIT_TIMESLICE)break;
+	}
 	if(result||exit->reason!=reason){
 		log_error(
 			"guest result %d exit %u expected %u ESR 0x%llx FAR 0x%llx",result,exit->reason,reason,
