@@ -14,6 +14,7 @@ target-user-gui += $(O)/user/gui/theme.c.o
 target-user-gui += $(O)/user/gui/style.c.o
 target-user-gui += $(O)/user/gui/style-draw.c.o
 target-user-gui += $(O)/user/gui/icon-client.c.o
+target-user-gui += $(O)/user/gui/image-client.c.o
 # icon-client talks to the manager, so the archive carries the client with it.
 target-user-gui += $(O)/user/gui/wm-client.c.o
 target-user-gui += $(O)/user/gui/control.c.o
@@ -41,8 +42,10 @@ target-user-gui-lvgl += $(O)/user/gui/activity.c.o
 target-user-gui-lvgl += $(O)/user/gui/theme.c.o
 target-user-gui-lvgl += $(O)/user/gui/style.c.o
 target-user-gui-lvgl += $(O)/user/gui/image.c.o
+target-user-gui-lvgl += $(O)/user/gui/image-raster.c.o
 target-user-gui-lvgl += $(target-libs-nanosvg)
 target-user-gui-lvgl += $(O)/user/gui/wm-client.c.o
+target-user-gui-lvgl += $(O)/user/gui/image-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-app-host.c.o
 target-user-gui-lvgl += $(O)/user/gui/shell-prefs.c.o
 target-user-gui-lvgl += $(O)/user/gui/i18n.c.o
@@ -54,6 +57,11 @@ target-user-gui-lvgl += $(O)/user/gui/window-client.c.o
 target-user-gui-lvgl += $(O)/user/gui/geometry.c.o
 target-user-gui-lvgl += $(O)/user/gui/scroll-input.c.o
 target-flags-user-gui-image.c.o += -I$(TOPDIR)/libs/nanosvg/src
+# stb_image is third-party code; its own style is not held to the project's warnings.
+# The GIF loader keeps its 32 KiB LZW table on the stack (thread default 256 KiB),
+# so like FreeType's smooth.c it is built outside LTO with a matching stack bound.
+target-flags-user-gui-image-raster.c.o += -I$(TOPDIR)/libs/stb -Wno-unused-function -Wno-cast-qual -Wno-sign-compare
+target-flags-user-gui-image-raster.c.o += -fno-lto -Werror=stack-usage=40960
 target-flags-user-gui += -fPIC
 target-flags-user-gui-lvgl-window.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \

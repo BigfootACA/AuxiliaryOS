@@ -37,6 +37,8 @@ typedef struct settings_ctx{
 	uint32_t viewport_height;
 	uint32_t window_id;
 	unsigned output;
+	/* Density the output reports, 0 when unknown; shown and stepped from when dpi is automatic. */
+	uint32_t output_dpi;
 	bool focused;
 	bool ime_visible;
 	bool viewport_pending;
@@ -149,11 +151,16 @@ static void settings_set_language(void*user){
 	settings_show_home();
 }
 
+/* The density in use: an automatic dpi resolves to the output's report. */
+static uint32_t settings_effective_dpi(void){
+	return shell_prefs_resolve_dpi(settings_main.prefs.dpi,settings_main.output_dpi);
+}
+
 static void settings_dpi_dec(void*user){
 	shell_prefs previous=settings_main.prefs;
 	(void)user;
 	settings_main.prefs.dpi=settings_preferences_step_dpi(
-		settings_main.prefs.dpi,false
+		settings_effective_dpi(),false
 	);
 	if(settings_main.prefs.dpi==previous.dpi){
 		settings_show_home();
@@ -167,7 +174,7 @@ static void settings_dpi_inc(void*user){
 	shell_prefs previous=settings_main.prefs;
 	(void)user;
 	settings_main.prefs.dpi=settings_preferences_step_dpi(
-		settings_main.prefs.dpi,true
+		settings_effective_dpi(),true
 	);
 	if(settings_main.prefs.dpi==previous.dpi){
 		settings_show_home();
@@ -580,9 +587,15 @@ static void settings_page_display(void*user){
 		NULL,gui_i18n_tr("Mode: Mobile"),settings_set_mode,
 		(void*)(uintptr_t)SHELL_PREFS_MODE_MOBILE
 	);
-	snprintf(dpi_text,sizeof(dpi_text),"DPI %u (-)",(unsigned)settings_main.prefs.dpi);
+	snprintf(
+		dpi_text,sizeof(dpi_text),"DPI %u%s (-)",(unsigned)settings_effective_dpi(),
+		settings_main.prefs.dpi==SHELL_PREFS_DPI_AUTO?" auto":""
+	);
 	settings_add_button(NULL,dpi_text,settings_dpi_dec,NULL);
-	snprintf(dpi_text,sizeof(dpi_text),"DPI %u (+)",(unsigned)settings_main.prefs.dpi);
+	snprintf(
+		dpi_text,sizeof(dpi_text),"DPI %u%s (+)",(unsigned)settings_effective_dpi(),
+		settings_main.prefs.dpi==SHELL_PREFS_DPI_AUTO?" auto":""
+	);
 	settings_add_button(NULL,dpi_text,settings_dpi_inc,NULL);
 	settings_add_button(
 		NULL,gui_i18n_tr("Configure cutout"),settings_edit_cutout,NULL
@@ -1004,7 +1017,7 @@ static void settings_show_home(void){
 		line,sizeof(line),"%s (%s, dpi %u)",
 		gui_i18n_tr("Display"),
 		shell_prefs_mode_name(settings_main.prefs.mode),
-		(unsigned)settings_main.prefs.dpi
+		(unsigned)settings_effective_dpi()
 	);
 	settings_add_button(NULL,line,settings_page_display,NULL);
 	snprintf(
@@ -1120,6 +1133,7 @@ int main(int argc,char**argv){
 		sizeof(settings_main.socket_path)
 	)<0){fprintf(stderr,"settings: socket path: %s\n",strerror(errno));return 2;}
 	settings_main.output=host.output;
+	if(gui_window_output_dpi(host.output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
 	rc=aux_lv_app_run(&host);
 	if(settings_main.ime_visible){
 		(void)gui_wm_client_ime_hide(settings_main.socket_path);

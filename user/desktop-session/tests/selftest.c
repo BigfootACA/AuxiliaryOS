@@ -157,9 +157,11 @@ static void mark_exit(pid_t pid,int status){
 	}
 }
 
+/* Fixtures leave imaged out so each test sees only the per-display services; test_image_daemon covers it. */
 static void reset_options(desktop_session_options*value){
 	desktop_session_options_destroy(value);
 	desktop_session_options_init(value);
+	value->no_images=true;
 }
 
 static int add_fixture_display(
@@ -354,8 +356,9 @@ static void test_options(void){
 static void test_argv_and_optional_service(void){
 	check(start_session(false,false,false)==0&&mock.spawn_count==7,
 		"session starts per-display services and one notification daemon");
+	/* Without --dpi the manager and shell follow the density each display reports. */
 	check(!strcmp(mock.paths[0],"/bin/window-manager")&&
-		mock.argument_counts[0]==11&&!strcmp(mock.arguments[0][0],"/bin/window-manager")&&
+		mock.argument_counts[0]==9&&!strcmp(mock.arguments[0][0],"/bin/window-manager")&&
 		!strcmp(mock.arguments[0][1],"--display")&&!strcmp(mock.arguments[0][2],"02")&&
 		!strcmp(mock.arguments[0][3],"--socket")&&
 		!strcmp(mock.arguments[0][4],"/tmp/wm.sock"),
@@ -369,7 +372,7 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.arguments[2][1],"--display")&&!strcmp(mock.arguments[2][2],"02"),
 		"primary assistive service claims its display accessibility owner");
 	check(!strcmp(mock.paths[3],"/bin/desktop-shell")&&
-		mock.argument_counts[3]==17&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
+		mock.argument_counts[3]==15&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
 		!strcmp(mock.arguments[3][1],"--display")&&!strcmp(mock.arguments[3][2],"02")&&
 		!strcmp(mock.arguments[3][3],"--socket")&&
 		!strcmp(mock.arguments[3][4],"/tmp/wm.sock")&&
@@ -385,7 +388,7 @@ static void test_argv_and_optional_service(void){
 		!strcmp(mock.paths[5],"/bin/assistive")&&
 		!strcmp(mock.arguments[5][2],"7")&&
 		!strcmp(mock.paths[6],"/bin/desktop-shell")&&
-		mock.argument_counts[6]==15&&
+		mock.argument_counts[6]==13&&
 		!strcmp(mock.arguments[6][2],"7")&&
 		!strcmp(mock.arguments[6][4],"/tmp/wm.sock.7")&&
 		!strcmp(mock.arguments[6][5],"--session-pid")&&
@@ -407,7 +410,7 @@ static void test_argv_and_optional_service(void){
 		check(desktop_session_init(&session,&bound,&mock_process,&mock_clock,&mock)==0&&
 			desktop_session_start(&session)==0&&mock.spawn_count==4&&
 			!strcmp(mock.paths[0],"/bin/window-manager")&&
-			mock.argument_counts[1]==13&&mock.argument_counts[3]==15&&
+			mock.argument_counts[1]==11&&mock.argument_counts[3]==13&&
 			!strcmp(mock.arguments[2][2],"49")&&
 			!strcmp(mock.arguments[2][4],"/tmp/wm.sock.49")&&
 			!strcmp(mock.arguments[3][5],"--input-display")&&
@@ -457,10 +460,35 @@ static void test_argv_and_optional_service(void){
 	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
 		desktop_session_start(&session)==0&&
 		mock.spawn_count==SESSION_MANY_DISPLAYS*2U&&
-		mock.argument_counts[1]==14U+2U*SESSION_MANY_INPUTS&&
-		mock.argument_counts[SESSION_MANY_DISPLAYS*2U-1U]==14U&&
+		mock.argument_counts[1]==12U+2U*SESSION_MANY_INPUTS&&
+		mock.argument_counts[SESSION_MANY_DISPLAYS*2U-1U]==12U&&
 		!strcmp(mock.arguments[SESSION_MANY_DISPLAYS*2U-1U][4],"/tmp/wm.sock.31"),
 		"only the primary display receives the dynamically sized unbound input vector");
+	stop_session();
+}
+
+static void test_image_daemon(void){
+	char*with[]={(char*)"desktop-session",(char*)"--display","0",NULL};
+	char*without[]={(char*)"desktop-session",(char*)"--display","0",(char*)"--no-image-daemon",NULL};
+	reset_options(&options);
+	check(desktop_session_options_parse(3,with,&options)==0&&!options.no_images,
+		"the session starts imaged by default");
+	check(desktop_session_options_parse(4,without,&options)==0&&options.no_images,
+		"--no-image-daemon leaves imaged out");
+	reset_options(&options);
+	options.no_images=false,options.no_notifications=true,options.no_assistive=true;
+	check(add_fixture_display(&options,"0",0)==0&&add_fixture_display(&options,"1",1)==0,
+		"image daemon fixture allocates its displays");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==5&&
+		!strcmp(mock.paths[0],"/bin/imaged")&&mock.argument_counts[0]==1&&
+		!strcmp(mock.arguments[0][0],"/bin/imaged")&&
+		!strcmp(mock.paths[1],"/bin/window-manager")&&
+		!strcmp(mock.paths[2],"/bin/desktop-shell")&&
+		!strcmp(mock.paths[3],"/bin/window-manager")&&
+		!strcmp(mock.paths[4],"/bin/desktop-shell"),
+		"one imaged starts before every display's manager and shell");
 	stop_session();
 }
 
@@ -541,6 +569,7 @@ int main(void){
 	test_options();
 	failures+=desktop_session_output_selftest();
 	test_argv_and_optional_service();
+	test_image_daemon();
 	test_restart_limit();
 	test_signals_and_once();
 	desktop_session_destroy(&session);

@@ -4,6 +4,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
+#include<gui/style.h>
 #include<gui/theme.h>
 #include<errno.h>
 #include<signal.h>
@@ -156,6 +157,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	gui_window_client*client;
 	lv_obj_t*screen;
 	uint64_t rendered_generation;
+	uint32_t dpi,output_dpi=0;
 	int result=1;
 	if(!host||!host->title||!host->width||!host->height||!host->build){
 		errno=EINVAL;
@@ -167,13 +169,19 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	gui_i18n_init_from_prefs(&prefs);
+	dpi=host->dpi?host->dpi:prefs.dpi;
+	/* An automatic dpi follows the density the target output reports. */
+	if(gui_window_output_dpi(host->output,&output_dpi)<0)output_dpi=0;
+	gui_style_set_output_dpi(output_dpi);
+	dpi=shell_prefs_resolve_dpi(dpi,output_dpi);
+	shell_prefs_set_ui_dpi(dpi);
 	create=(struct aux_lv_window_create){
 		.output=host->output,
 		.x=host->x,
 		.y=host->y,
 		.width=host->width,
 		.height=host->height,
-		.dpi=host->dpi?host->dpi:prefs.dpi,
+		.dpi=dpi,
 		.title=gui_i18n_tr(host->title),
 		.decorated=true,
 		.disable_cursor=true,

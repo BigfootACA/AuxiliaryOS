@@ -66,16 +66,22 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,options->nav);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--dpi");
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,options->dpi);
-		if(count==SIZE_MAX)return SIZE_MAX;
+		/* Without --dpi each program follows the density its display reports. */
+		if(options->dpi[0]){
+			count=session_add_arg(arguments,capacity,count,"--dpi");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->dpi);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		if(options->cutout[0]){
 			count=session_add_arg(arguments,capacity,count,"--cutout");
 			if(count==SIZE_MAX)return SIZE_MAX;
 			count=session_add_arg(arguments,capacity,count,options->cutout);
 			if(count==SIZE_MAX)return SIZE_MAX;
 		}
+	}else if(service->id==DESKTOP_SESSION_SERVICE_IMAGES){
+		count=session_add_arg(arguments,capacity,count,"/bin/imaged");
+		if(count==SIZE_MAX)return SIZE_MAX;
 	}else if(service->id==DESKTOP_SESSION_SERVICE_NOTIFICATIONS){
 		count=session_add_arg(arguments,capacity,count,"/bin/notificationd");
 		if(count==SIZE_MAX)return SIZE_MAX;
@@ -131,10 +137,13 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,options->nav);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--dpi");
-		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,options->dpi);
-		if(count==SIZE_MAX)return SIZE_MAX;
+		/* Without --dpi each program follows the density its display reports. */
+		if(options->dpi[0]){
+			count=session_add_arg(arguments,capacity,count,"--dpi");
+			if(count==SIZE_MAX)return SIZE_MAX;
+			count=session_add_arg(arguments,capacity,count,options->dpi);
+			if(count==SIZE_MAX)return SIZE_MAX;
+		}
 		if(options->cutout[0]){
 			count=session_add_arg(arguments,capacity,count,"--cutout");
 			if(count==SIZE_MAX)return SIZE_MAX;
@@ -275,7 +284,7 @@ int desktop_session_init(
 	const desktop_session_process_ops*process,
 	const desktop_session_clock_ops*clock,void*opaque
 ){
-	size_t displays,per_display;
+	size_t displays,per_display,shared;
 	int saved;
 	if(!session||!options||!session_options_valid(options)||!process||!clock||
 		!process->spawn||!process->wait||
@@ -298,14 +307,19 @@ int desktop_session_init(
 	}
 	displays=options->display_count;
 	per_display=2U+(options->no_assistive?0U:1U);
-	if(displays>(SIZE_MAX-(options->no_notifications?0U:1U))/per_display){
+	shared=(options->no_notifications?0U:1U)+(options->no_images?0U:1U);
+	if(displays>(SIZE_MAX-shared)/per_display){
 		errno=EOVERFLOW;
 		return -1;
 	}
-	session->service_capacity=displays*per_display+(options->no_notifications?0U:1U);
+	session->service_capacity=displays*per_display+shared;
 	if(!(session->services=calloc(
 		session->service_capacity,sizeof(*session->services)
 	)))return -1;
+	/* imaged comes first so the managers and shells find it when they draw their first icons. */
+	if(!options->no_images&&session_add_service(
+		session,DESKTOP_SESSION_SERVICE_IMAGES,0,"imaged","/bin/imaged"
+	)<0)goto fail;
 	for(size_t index=0;index<displays;index++){
 		if(session_add_service(
 			session,DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,index,

@@ -66,6 +66,8 @@ struct gui_style{
  */
 extern void gui_style_attach_fonts(gui_style*style);
 extern void gui_style_init(gui_style*style,uint32_t width);
+/* Density of the output this process draws on; an automatic prefs dpi resolves to it. */
+extern void gui_style_set_output_dpi(uint32_t dpi);
 /* Same, for callers that already own a palette. */
 extern void gui_style_init_theme(
 	gui_style*style,const gui_theme*theme,uint32_t dpi,uint32_t width

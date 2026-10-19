@@ -31,6 +31,8 @@ enum desktop_session_service_id{
 	DESKTOP_SESSION_SERVICE_NOTIFICATIONS,
 	DESKTOP_SESSION_SERVICE_ASSISTIVE,
 	DESKTOP_SESSION_SERVICE_SHELL,
+	/* One imaged for the whole session; it decodes and caches every image drawn. */
+	DESKTOP_SESSION_SERVICE_IMAGES,
 	DESKTOP_SESSION_SERVICE_TYPE_COUNT,
 };
 
@@ -61,6 +63,7 @@ struct desktop_session_options{
 	bool once;
 	bool no_notifications;
 	bool no_assistive;
+	bool no_images;
 };
 
 struct desktop_session_process_ops{

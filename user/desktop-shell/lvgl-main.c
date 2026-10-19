@@ -20,12 +20,14 @@
 #include"task-preview.h"
 #include<gui/activity.h>
 #include<gui/font.h>
+#include<gui/style.h>
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
 #include<gui/i18n.h>
 #include<gui/image.h>
+#include<gui/image-client.h>
 #include<gui/wm-client.h>
 #include<sys/mman.h>
 #include<errno.h>
@@ -46,36 +48,43 @@
 
 #define SHELL_INITIAL_DESKTOPS 4U
 #define SHELL_SHADE_NOTIFS DESKTOP_SHELL_NOTIFICATION_CAPACITY
+/*
+ * Desktop chrome sizes are given at SHELL_PREFS_DPI_DEFAULT and follow the
+ * process ui dpi through shell_prefs_px(). Bases passed to shell_prefs_scale()
+ * at their use stay plain numbers so they are scaled once.
+ */
+/* A layout length at SHELL_PREFS_DPI_DEFAULT, in LVGL coordinates for the ui dpi. */
+#define SHELL_PX(value) ((int32_t)shell_prefs_px(value))
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
-#define SHELL_PANEL_CLOCK_WIDTH 80U
-#define SHELL_PANEL_COMPACT_RIGHT_RESERVE 80U
-#define SHELL_PANEL_SESSION_WIDTH 56U
-#define SHELL_PANEL_SESSION_LEFT_GAP 8U
+#define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(80U)
+#define SHELL_PANEL_COMPACT_RIGHT_RESERVE shell_prefs_px(80U)
+#define SHELL_PANEL_SESSION_WIDTH shell_prefs_px(56U)
+#define SHELL_PANEL_SESSION_LEFT_GAP shell_prefs_px(8U)
 #define SHELL_LAUNCHER_TITLE "Apps Launcher"
-#define SHELL_LAUNCHER_WIDTH 400U
-#define SHELL_LAUNCHER_HEIGHT 384U
-#define SHELL_LAUNCHER_X 8
-#define SHELL_LAUNCHER_PAD 8
+#define SHELL_LAUNCHER_WIDTH shell_prefs_px(400U)
+#define SHELL_LAUNCHER_HEIGHT shell_prefs_px(384U)
+#define SHELL_LAUNCHER_X ((int32_t)shell_prefs_px(8U))
+#define SHELL_LAUNCHER_PAD ((int32_t)shell_prefs_px(8U))
 #define SHELL_LAUNCHER_FOOTER_HEIGHT 32U
 #define SHELL_LAUNCHER_PAGE_BUTTON_WIDTH 40U
 #define SHELL_LAUNCHER_SEARCH_HEIGHT 36U
 #define SHELL_LAUNCHER_TILE_HEIGHT 72U
 #define SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT 56U
-#define SHELL_LAUNCHER_ICON_SIZE 32U
+#define SHELL_LAUNCHER_ICON_SIZE shell_prefs_px(32U)
 #define SHELL_GESTURE_EDGE 24
 #define SHELL_GESTURE_BACK 64
 #define SHELL_GESTURE_HOME 80
 #define SHELL_GESTURE_TASKS 140
-#define SHELL_TASK_MIN_WIDTH 96U
-#define SHELL_TASK_MAX_WIDTH 160U
-#define SHELL_TASK_GAP 4U
-#define SHELL_TASK_PAGE_WIDTH 28U
-#define SHELL_TASK_PREVIEW_MAX_WIDTH 256U
-#define SHELL_TASK_PREVIEW_MAX_HEIGHT 144U
-#define SHELL_SHORTCUT_ICON_SIZE 36U
-#define SHELL_SHORTCUT_IMAGE_SIZE 24U
-#define SHELL_DOCK_PADDING_X 10U
-#define SHELL_DOCK_PADDING_Y 6U
+#define SHELL_TASK_MIN_WIDTH shell_prefs_px(96U)
+#define SHELL_TASK_MAX_WIDTH shell_prefs_px(160U)
+#define SHELL_TASK_GAP shell_prefs_px(4U)
+#define SHELL_TASK_PAGE_WIDTH shell_prefs_px(28U)
+#define SHELL_TASK_PREVIEW_MAX_WIDTH shell_prefs_px(256U)
+#define SHELL_TASK_PREVIEW_MAX_HEIGHT shell_prefs_px(144U)
+#define SHELL_SHORTCUT_ICON_SIZE shell_prefs_px(36U)
+#define SHELL_SHORTCUT_IMAGE_SIZE shell_prefs_px(24U)
+#define SHELL_DOCK_PADDING_X shell_prefs_px(10U)
+#define SHELL_DOCK_PADDING_Y shell_prefs_px(6U)
 #define SHELL_ACTIVITY_RETRY_MS 1000U
 #define SHELL_WORKAREA_RETRY_MS 250U
 #define SHELL_DOCK_POLL_MS 200U
@@ -130,7 +139,7 @@ typedef struct shell_notification_action_target{
  * process that shows the same icon therefore reads the same pages.
  */
 #define SHELL_ICON_CACHE_ENTRIES 32U
-#define SHELL_TASK_ICON_SIZE 18U
+#define SHELL_TASK_ICON_SIZE shell_prefs_px(18U)
 
 typedef struct shell_icon_slot{
 	char name[WM_ICON_NAME_MAX];
@@ -148,6 +157,10 @@ typedef struct shell_state{
 	aux_lv_window*window;
 	aux_lv_window*launcher_window;
 	shell_prefs prefs;
+	/* Density the output reports, 0 when unknown. */
+	uint32_t output_dpi;
+	/* prefs.dpi was resolved from the output; save writes it back as automatic. */
+	bool dpi_auto;
 	uint32_t status_h;
 	uint32_t nav_h;
 	shell_lock lock;
@@ -381,13 +394,14 @@ static uint32_t shell_launcher_window_height(const shell_state*state){
 	available=state->height-SHELL_PANEL_HEIGHT-SHELL_LAUNCHER_PAD;
 	width=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
 	padding=SHELL_LAUNCHER_PAD;
-	gap=8U;
-	search_height=SHELL_LAUNCHER_SEARCH_HEIGHT;
-	columns=width>=240U?2U:1U;
+	/* Same density-scaled sizes the launcher content is laid out with. */
+	gap=shell_prefs_scale(8U,state->prefs.dpi);
+	search_height=shell_prefs_scale(SHELL_LAUNCHER_SEARCH_HEIGHT,state->prefs.dpi);
+	columns=width>=shell_prefs_px(240U)?2U:1U;
 	count=state->apps.count?:1U;
 	rows=count/columns+(count%columns!=0);
 	content_height=(uint64_t)padding+search_height+gap+
-		(uint64_t)rows*SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT+
+		(uint64_t)rows*shell_prefs_scale(SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT,state->prefs.dpi)+
 		(uint64_t)(rows-1U)*gap+padding;
 	height=content_height>UINT32_MAX?UINT32_MAX:(uint32_t)content_height;
 	if(height>SHELL_LAUNCHER_HEIGHT)height=SHELL_LAUNCHER_HEIGHT;
@@ -615,9 +629,9 @@ static gui_rect shell_panel_session_rect(uint32_t width){
 		width<layout.right_reserve)return (gui_rect){0};
 	return (gui_rect){
 		.x=(int32_t)(width-layout.right_reserve+SHELL_PANEL_SESSION_LEFT_GAP),
-		.y=6,
+		.y=SHELL_PX(6U),
 		.width=SHELL_PANEL_SESSION_WIDTH,
-		.height=28,
+		.height=shell_prefs_px(28U),
 	};
 }
 
@@ -764,11 +778,11 @@ static void shell_style_desktop_top_button(
 	lv_obj_set_style_text_color(button,theme->foreground,0);
 	lv_obj_set_style_text_color(button,theme->accent_text,LV_STATE_CHECKED);
 	lv_obj_set_style_border_width(button,0,0);
-	lv_obj_set_style_radius(button,6,0);
+	lv_obj_set_style_radius(button,SHELL_PX(6U),0);
 	lv_obj_set_style_shadow_width(button,0,0);
 	lv_obj_set_style_outline_color(button,theme->accent,LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_outline_width(button,2,LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_outline_pad(button,1,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_width(button,SHELL_PX(2U),LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_pad(button,SHELL_PX(1U),LV_STATE_FOCUS_KEY);
 	if(active)lv_obj_add_state(button,LV_STATE_CHECKED);
 	else lv_obj_remove_state(button,LV_STATE_CHECKED);
 	shell_harden_chrome(button);
@@ -778,12 +792,12 @@ static lv_obj_t*shell_create_desktop_top_button(
 	lv_obj_t*parent,const shell_theme*theme,const char*text,uint32_t width,
 	bool active,const lv_image_dsc_t*icon
 ){
-	int32_t inset=icon?(int32_t)SHELL_TASK_ICON_SIZE+4:0;
+	int32_t inset=icon?(int32_t)SHELL_TASK_ICON_SIZE+SHELL_PX(4U):0;
 	lv_obj_t*button,*label;
 	if(!parent||!theme||!width)return NULL;
 	button=lv_button_create(parent);
 	if(!button)return NULL;
-	lv_obj_set_size(button,(int32_t)width,30);
+	lv_obj_set_size(button,(int32_t)width,SHELL_PX(30U));
 	shell_style_desktop_top_button(button,theme,active);
 	if(icon){
 		/* The window's own icon sits ahead of its title, as in the titlebar. */
@@ -794,7 +808,7 @@ static lv_obj_t*shell_create_desktop_top_button(
 				image,(int32_t)SHELL_TASK_ICON_SIZE,
 				(int32_t)SHELL_TASK_ICON_SIZE
 			);
-			lv_obj_align(image,LV_ALIGN_LEFT_MID,4,0);
+			lv_obj_align(image,LV_ALIGN_LEFT_MID,SHELL_PX(4U),0);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 			lv_obj_add_flag(image,LV_OBJ_FLAG_EVENT_BUBBLE);
 		}else inset=0;
@@ -805,7 +819,7 @@ static lv_obj_t*shell_create_desktop_top_button(
 		return NULL;
 	}
 	aux_lv_label_setup_ttf(
-		label,aux_lv_font_small(),(int32_t)width-8-inset,text
+		label,aux_lv_font_small(),(int32_t)width-SHELL_PX(8U)-inset,text
 	);
 	lv_obj_set_style_text_color(
 		label,active?theme->accent_text:theme->foreground,0
@@ -1341,6 +1355,7 @@ static const lv_image_dsc_t*shell_pool_icon(
 ){
 	struct wm_icon_info info;
 	shell_icon_slot*slot;
+	gui_image_view shared;
 	void*pixels;
 	int fd=-1;
 	if(!state||!name||!name[0])return NULL;
@@ -1355,10 +1370,22 @@ static const lv_image_dsc_t*shell_pool_icon(
 	memset(slot,0,sizeof(*slot));
 	strlcpy(slot->name,name,sizeof(slot->name));
 	slot->size=size;
-	if(gui_wm_client_icon(state->socket_path,name,size,&info,&fd)<0)return NULL;
-	pixels=mmap(NULL,(size_t)info.bytes,PROT_READ,MAP_SHARED,fd,0);
-	(void)close(fd);
-	if(pixels==MAP_FAILED)return NULL;
+	/* imaged's shared segment first; the manager's pool only when imaged is not running. */
+	if(gui_image_client_attach(NULL,IMAGED_REQUEST_ICON,name,size,&shared)==0){
+		pixels=(void*)shared.pixels;
+		info=(struct wm_icon_info){
+			.width=shared.width,
+			.height=shared.height,
+			.stride=(uint32_t)shared.stride,
+			.format=WM_ICON_FORMAT_ARGB8888,
+			.bytes=shared.bytes,
+		};
+	}else{
+		if(gui_wm_client_icon(state->socket_path,name,size,&info,&fd)<0)return NULL;
+		pixels=mmap(NULL,(size_t)info.bytes,PROT_READ,MAP_SHARED,fd,0);
+		(void)close(fd);
+		if(pixels==MAP_FAILED)return NULL;
+	}
 	slot->pixels=pixels;
 	slot->bytes=(size_t)info.bytes;
 	slot->descriptor=(lv_image_dsc_t){
@@ -2777,6 +2804,20 @@ static void shell_toggle_qs(lv_event_t*event){
 	(void)shell_present_blit(shell_main.window);
 }
 
+/* Call on freshly loaded prefs: automatic dpi follows the output, an explicit one is kept. */
+static void shell_resolve_dpi(shell_state*state){
+	state->dpi_auto=state->prefs.dpi==SHELL_PREFS_DPI_AUTO;
+	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
+}
+
+/* Save without turning a resolved automatic dpi into a fixed setting. */
+static int shell_save_prefs(const shell_state*state){
+	shell_prefs stored=state->prefs;
+	if(state->dpi_auto)stored.dpi=SHELL_PREFS_DPI_AUTO;
+	return shell_prefs_save(&stored,NULL);
+}
+
 static void shell_cycle_theme(lv_event_t*event){
 	shell_mobile_view view;
 	size_t depth;
@@ -2785,7 +2826,7 @@ static void shell_cycle_theme(lv_event_t*event){
 		shell_main.prefs.theme=SHELL_PREFS_THEME_DARK;
 	else shell_main.prefs.theme=SHELL_PREFS_THEME_LIGHT;
 	shell_sync_from_prefs(&shell_main);
-	(void)shell_prefs_save(&shell_main.prefs,NULL);
+	(void)shell_save_prefs(&shell_main);
 	(void)gui_wm_client_reload_prefs(shell_main.socket_path);
 	view=shell_main.mobile_view;
 	depth=shell_main.mobile_history.count;
@@ -3149,8 +3190,8 @@ static lv_obj_t*shell_create_icon_tile(
 	);
 	lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
 	lv_obj_set_style_border_color(tile,state->theme.border,0);
-	lv_obj_set_style_border_width(tile,1,0);
-	lv_obj_set_style_radius(tile,8,0);
+	lv_obj_set_style_border_width(tile,SHELL_PX(1U),0);
+	lv_obj_set_style_radius(tile,SHELL_PX(8U),0);
 	lv_obj_set_style_shadow_width(tile,0,0);
 	lv_obj_set_style_pad_all(tile,0,0);
 	lv_obj_clear_flag(tile,LV_OBJ_FLAG_CLICKABLE);
@@ -3977,13 +4018,13 @@ static lv_obj_t*shell_create_desktop_shortcut_widget(
 	lv_obj_set_style_bg_color(button,state->theme.accent,LV_STATE_PRESSED);
 	lv_obj_set_style_bg_opa(button,LV_OPA_30,LV_STATE_PRESSED);
 	lv_obj_set_style_border_width(button,0,0);
-	lv_obj_set_style_radius(button,8,0);
+	lv_obj_set_style_radius(button,SHELL_PX(8U),0);
 	lv_obj_set_style_shadow_width(button,0,0);
 	lv_obj_set_style_outline_color(button,state->theme.accent,LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_outline_width(button,2,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_width(button,SHELL_PX(2U),LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_outline_pad(button,0,LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_pad_all(button,2,0);
-	lv_obj_set_style_pad_row(button,1,0);
+	lv_obj_set_style_pad_all(button,SHELL_PX(2U),0);
+	lv_obj_set_style_pad_row(button,SHELL_PX(1U),0);
 	lv_obj_set_flex_flow(button,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_flex_align(
 		button,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
@@ -4000,10 +4041,10 @@ static lv_obj_t*shell_create_desktop_shortcut_widget(
 	}
 	label=lv_label_create(button);
 	aux_lv_label_setup_ttf(
-		label,aux_lv_font_small(),width>4U?(int32_t)width-4:1,app->name
+		label,aux_lv_font_small(),(int32_t)width>SHELL_PX(4U)?(int32_t)width-SHELL_PX(4U):1,app->name
 	);
 	lv_label_set_long_mode(label,LV_LABEL_LONG_WRAP);
-	lv_obj_set_height(label,compact?30:34);
+	lv_obj_set_height(label,compact?SHELL_PX(30U):SHELL_PX(34U));
 	lv_obj_set_style_text_color(label,state->theme.foreground,0);
 	lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 	lv_obj_clear_flag(label,LV_OBJ_FLAG_CLICKABLE);
@@ -4079,11 +4120,9 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		lv_obj_set_style_bg_opa(dock,LV_OPA_90,0);
 		lv_obj_set_style_border_color(dock,state->theme.border,0);
 		lv_obj_set_style_border_width(dock,1,0);
-		lv_obj_set_style_radius(dock,8,0);
-		lv_obj_set_style_shadow_color(dock,lv_color_black(),0);
-		lv_obj_set_style_shadow_width(dock,8,0);
-		lv_obj_set_style_shadow_opa(dock,LV_OPA_30,0);
-		lv_obj_set_style_shadow_offset_y(dock,3,0);
+		lv_obj_set_style_radius(dock,SHELL_PX(8U),0);
+		/* Flat dock: no drop shadow. */
+		lv_obj_set_style_shadow_width(dock,0,0);
 	}else{
 		lv_obj_set_pos(dock,0,0);
 		lv_obj_set_size(
@@ -4175,26 +4214,24 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_align(top,LV_ALIGN_TOP_LEFT,0,0);
 	shell_style_panel(top);
 	lv_obj_set_style_border_color(top,state->theme.border,0);
-	lv_obj_set_style_border_width(top,1,0);
+	lv_obj_set_style_border_width(top,SHELL_PX(1U),0);
 	lv_obj_set_style_border_side(top,LV_BORDER_SIDE_BOTTOM,0);
-	lv_obj_set_style_shadow_color(top,lv_color_black(),0);
-	lv_obj_set_style_shadow_width(top,4,0);
-	lv_obj_set_style_shadow_opa(top,LV_OPA_10,0);
-	lv_obj_set_style_shadow_offset_y(top,2,0);
+	/* Flat chrome: a hairline separates the bar, no drop shadow. */
+	lv_obj_set_style_shadow_width(top,0,0);
 	shell_harden_chrome(top);
 	lv_obj_set_flex_flow(top,LV_FLEX_FLOW_ROW);
 	lv_obj_set_flex_align(
 		top,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
 	);
-	lv_obj_set_style_pad_all(top,4,0);
-	lv_obj_set_style_pad_column(top,6,0);
+	lv_obj_set_style_pad_all(top,SHELL_PX(4U),0);
+	lv_obj_set_style_pad_column(top,SHELL_PX(6U),0);
 	state->desktop_top=top;
 	state->desktop_workspace=NULL;
 	state->desktop_dock=NULL;
 	state->desktop_session=NULL;
 	state->desktop_clock_box=NULL;
 	apps_btn=lv_button_create(top);
-	lv_obj_set_size(apps_btn,80,30);
+	lv_obj_set_size(apps_btn,SHELL_PX(80U),SHELL_PX(30U));
 	shell_style_desktop_top_button(apps_btn,&state->theme,false);
 	shell_harden_chrome(apps_btn);
 	lv_obj_remove_flag(apps_btn,LV_OBJ_FLAG_CLICK_FOCUSABLE);
@@ -4202,12 +4239,12 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_set_flex_align(
 		apps_btn,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
 	);
-	lv_obj_set_style_pad_column(apps_btn,4,0);
+	lv_obj_set_style_pad_column(apps_btn,SHELL_PX(4U),0);
 	{
 		lv_obj_t*apps_icon=lv_label_create(apps_btn);
 		lv_obj_t*apps_label=lv_label_create(apps_btn);
-		aux_lv_label_setup_ttf(apps_icon,aux_lv_font_small(),16,LV_SYMBOL_LIST);
-		aux_lv_label_setup_ttf(apps_label,aux_lv_font_normal(),48,gui_i18n_tr("Apps"));
+		aux_lv_label_setup_ttf(apps_icon,aux_lv_font_small(),SHELL_PX(16U),LV_SYMBOL_LIST);
+		aux_lv_label_setup_ttf(apps_label,aux_lv_font_normal(),SHELL_PX(48U),gui_i18n_tr("Apps"));
 	}
 	lv_obj_add_event_cb(apps_btn,shell_toggle_launcher,LV_EVENT_CLICKED,NULL);
 	state->desktop_apps=apps_btn;
@@ -4222,16 +4259,16 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_set_flex_align(
 		state->task_bar,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
 	);
-	lv_obj_set_style_pad_left(state->task_bar,6,0);
-	lv_obj_set_style_pad_column(state->task_bar,4,0);
+	lv_obj_set_style_pad_left(state->task_bar,SHELL_PX(6U),0);
+	lv_obj_set_style_pad_column(state->task_bar,SHELL_PX(4U),0);
 	shell_harden_chrome(state->task_bar);
 	session=lv_button_create(top);
 	if(session){
-		lv_obj_set_size(session,(int32_t)SHELL_PANEL_SESSION_WIDTH,30);
+		lv_obj_set_size(session,(int32_t)SHELL_PANEL_SESSION_WIDTH,SHELL_PX(30U));
 		shell_style_desktop_top_button(session,&state->theme,false);
 		{
 			lv_obj_t*label=lv_label_create(session);
-			aux_lv_label_setup_ttf(label,aux_lv_font_normal(),32,LV_SYMBOL_POWER);
+			aux_lv_label_setup_ttf(label,aux_lv_font_normal(),SHELL_PX(32U),LV_SYMBOL_POWER);
 			lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 			lv_obj_center(label);
 		}
@@ -4240,12 +4277,12 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	state->desktop_session=session;
 	clock_box=lv_obj_create(top);
 	if(clock_box){
-		lv_obj_set_size(clock_box,(int32_t)SHELL_PANEL_CLOCK_WIDTH,30);
+		lv_obj_set_size(clock_box,(int32_t)SHELL_PANEL_CLOCK_WIDTH,SHELL_PX(30U));
 		lv_obj_set_style_bg_color(clock_box,state->theme.surface_alt,0);
 		lv_obj_set_style_bg_opa(clock_box,LV_OPA_70,0);
 		lv_obj_set_style_border_color(clock_box,state->theme.border,0);
-		lv_obj_set_style_border_width(clock_box,1,0);
-		lv_obj_set_style_radius(clock_box,6,0);
+		lv_obj_set_style_border_width(clock_box,SHELL_PX(1U),0);
+		lv_obj_set_style_radius(clock_box,SHELL_PX(6U),0);
 		lv_obj_set_style_shadow_width(clock_box,0,0);
 		lv_obj_set_style_pad_all(clock_box,0,0);
 		shell_harden_chrome(clock_box);
@@ -5214,6 +5251,9 @@ static int shell_open(shell_state*state){
 		goto fail_saved;
 	}
 	(void)gui_window_client_close(&probe);
+	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
+	gui_style_set_output_dpi(state->output_dpi);
+	shell_resolve_dpi(state);
 	options=(struct aux_lv_window_create){
 		.output=state->output,
 		.x=0,
@@ -5301,14 +5341,19 @@ static void shell_check_prefs_reload(shell_state*state){
 	shell_prefs fresh;
 	shell_mobile_view view;
 	size_t depth;
-	bool shade_open;
+	bool shade_open,fresh_auto;
 	shell_prefs_init(&fresh);
 	if(shell_prefs_load(&fresh,NULL)<0)return;
-	if(!shell_prefs_ui_changed(&state->prefs,&fresh))return;
+	fresh_auto=fresh.dpi==SHELL_PREFS_DPI_AUTO;
+	/* Compare densities as used, so an automatic dpi does not read as a change. */
+	fresh.dpi=shell_prefs_resolve_dpi(fresh.dpi,state->output_dpi);
+	if(fresh_auto==state->dpi_auto&&!shell_prefs_ui_changed(&state->prefs,&fresh))return;
 	view=state->mobile_view;
 	depth=state->mobile_history.count;
 	shade_open=state->shade_open;
 	state->prefs=fresh;
+	state->dpi_auto=fresh_auto;
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	shell_sync_from_prefs(state);
 	(void)gui_i18n_set_locale(state->prefs.language);
 	(void)gui_wm_client_reload_prefs(state->socket_path);

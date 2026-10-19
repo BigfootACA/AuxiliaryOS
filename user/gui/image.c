@@ -14,7 +14,7 @@
 
 #define GUI_IMAGE_CACHE_ENTRIES 48U
 #define GUI_IMAGE_CACHE_IDLE_MS 5000U
-#define GUI_IMAGE_FILE_MAX (2U*1024U*1024U)
+#define GUI_IMAGE_FILE_MAX (32U*1024U*1024U)
 
 static gui_image*gui_image_cache[GUI_IMAGE_CACHE_ENTRIES];
 static unsigned long gui_image_hits,gui_image_misses,gui_image_failures;
@@ -96,8 +96,8 @@ int gui_image_decode(
 	memset(image,0,sizeof(*image));
 	if(type&&!strcasecmp(type,"svg"))
 		return gui_image_decode_svg(data,length,size,image);
-	errno=ENOTSUP;
-	return -1;
+	/* Raster formats are recognised by their content, whatever the name says. */
+	return gui_image_decode_raster(data,length,size,image);
 }
 
 static int gui_image_read_file(const char*path,void**data,size_t*length){
@@ -140,8 +140,9 @@ int gui_image_load(const char*path,uint32_t size,gui_image*image){
 	size_t length=0;
 	int result;
 	if(!path||!image){errno=EINVAL;return -1;}
-	if(!(type=strrchr(path,'.'))||strchr(type,'/')){errno=EINVAL;return -1;}
-	type++;
+	/* Without an extension the content decides; raster formats carry magic bytes. */
+	if((type=strrchr(path,'.'))&&!strchr(type,'/'))type++;
+	else type=NULL;
 	if(gui_image_read_file(path,&data,&length)<0)return -1;
 	result=gui_image_decode(data,length,type,size,image);
 	free(data);

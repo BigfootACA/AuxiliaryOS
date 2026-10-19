@@ -18,7 +18,11 @@ extern "C"{
 #endif
 
 #define GUI_IMAGE_KEY_MAX 160U
-#define GUI_IMAGE_MAX_SIZE 512U
+/* Longest side either decoder produces; matches what imaged serves. */
+#define GUI_IMAGE_MAX_SIZE 4096U
+/* Raster sources larger than this are refused before any pixel is decoded. */
+#define GUI_IMAGE_RASTER_MAX_DIMENSION 8192
+#define GUI_IMAGE_RASTER_PIXEL_LIMIT (16U*1024U*1024U)
 #define GUI_ICON_THEME_ROOT "/usr/share/icons/auxiliaryos"
 
 typedef struct gui_image gui_image;
@@ -41,6 +45,12 @@ extern int gui_image_decode(
 );
 extern int gui_image_load(const char*path,uint32_t size,gui_image*image);
 extern void gui_image_destroy(gui_image*image);
+/*
+ * Raster formats recognised by content (PNG, JPEG, BMP, GIF, TGA, PSD, PNM).
+ * The bitmap is fitted inside size x size, or kept native when size is 0.
+ */
+extern bool gui_image_raster_supported(const void*data,size_t length);
+extern int gui_image_decode_raster(const void*data,size_t length,uint32_t size,gui_image*image);
 
 /*
  * The cache holds decoded images by path and size. gui_image_get() hands back

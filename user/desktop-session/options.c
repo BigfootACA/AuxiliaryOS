@@ -27,7 +27,7 @@ void desktop_session_options_init(desktop_session_options*options){
 	memcpy(options->mode,"auto",sizeof("auto"));
 	memcpy(options->theme,"dark",sizeof("dark"));
 	memcpy(options->nav,"buttons",sizeof("buttons"));
-	memcpy(options->dpi,"130",sizeof("130"));
+	/* No dpi by default: each display's shell and manager use the density it reports. */
 }
 
 void desktop_session_options_destroy(desktop_session_options*options){
@@ -51,10 +51,11 @@ void desktop_session_options_usage(const char*name){
 		"  -m, --mode MODE           auto, desktop, or mobile\n"
 		"  -t, --theme THEME         dark, light, or high-contrast\n"
 		"      --nav MODE            buttons or gestures\n"
-		"      --dpi N               LVGL display DPI\n"
+		"      --dpi N               LVGL display DPI (default: reported by each display)\n"
 		"      --cutout X,Y,W,H      punch-hole cutout rectangle\n"
 		"  -n, --no-notifications    do not start notificationd\n"
 		"      --no-assistive        do not start assistive\n"
+		"      --no-image-daemon     do not start imaged; programs decode their own images\n"
 		"      --once                stop after the desktop shell exits\n"
 		"  -h, --help                display this help and exit\n"
 		"      --                    end option processing\n",
@@ -170,6 +171,7 @@ int desktop_session_options_parse(
 		desktop_session_opt_once=256,
 		desktop_session_opt_no_notifications,
 		desktop_session_opt_no_assistive,
+		desktop_session_opt_no_images,
 		desktop_session_opt_input_display,
 		desktop_session_opt_nav,
 		desktop_session_opt_dpi,
@@ -186,6 +188,7 @@ int desktop_session_options_parse(
 		{"cutout",required_argument,NULL,desktop_session_opt_cutout},
 		{"no-notifications",no_argument,NULL,'n'},
 		{"no-assistive",no_argument,NULL,desktop_session_opt_no_assistive},
+		{"no-image-daemon",no_argument,NULL,desktop_session_opt_no_images},
 		{"once",no_argument,NULL,desktop_session_opt_once},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
@@ -215,6 +218,7 @@ int desktop_session_options_parse(
 			break;
 		case 'n':options->no_notifications=true;break;
 		case desktop_session_opt_no_assistive:options->no_assistive=true;break;
+		case desktop_session_opt_no_images:options->no_images=true;break;
 		case desktop_session_opt_once:options->once=true;break;
 		case 'h':return 1;
 		default:errno=EINVAL;return -1;

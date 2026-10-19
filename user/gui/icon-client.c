@@ -1,16 +1,19 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/icon-client.h>
+#include<gui/image-client.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<string.h>
 #include<sys/mman.h>
+#include<sys/shm.h>
 #include<unistd.h>
 
 /*
- * A client's view of the window manager's icon pool. The pixels are mapped
- * read-only and shared with every other process that asked for the same icon,
- * so an application pays one mapping and no decoding for an icon it draws.
+ * A client's view of the session's shared icons. imaged's segment is attached
+ * read-only, or, without imaged, the window manager's pool is mapped; either
+ * way every process that shows the same icon reads the same pages, so an
+ * application pays one mapping and no decoding for an icon it draws.
  */
 
 #define GUI_ICON_CLIENT_ENTRIES 16U
@@ -21,6 +24,7 @@ typedef struct gui_icon_client_slot{
 	gui_icon_view view;
 	size_t bytes;
 	bool resolved;
+	bool shared_segment;
 }gui_icon_client_slot;
 
 static gui_icon_client_slot gui_icon_client_slots[GUI_ICON_CLIENT_ENTRIES];
@@ -31,6 +35,7 @@ int gui_icon_client_get(
 ){
 	struct wm_icon_info info;
 	gui_icon_client_slot*slot;
+	gui_image_view shared;
 	void*pixels;
 	int fd=-1;
 	if(!name||!name[0]||!view||strlen(name)>=WM_ICON_NAME_MAX){
@@ -50,6 +55,19 @@ int gui_icon_client_get(
 	memset(slot,0,sizeof(*slot));
 	strlcpy(slot->name,name,sizeof(slot->name));
 	slot->size=size;
+	if(gui_image_client_attach(NULL,IMAGED_REQUEST_ICON,name,size,&shared)==0){
+		slot->bytes=shared.bytes;
+		slot->view=(gui_icon_view){
+			.width=shared.width,
+			.height=shared.height,
+			.stride=shared.stride,
+			.pixels=shared.pixels,
+		};
+		slot->shared_segment=true;
+		slot->resolved=true;
+		*view=slot->view;
+		return 0;
+	}
 	/* A failure is remembered too, so a missing icon is asked for only once. */
 	if(gui_wm_client_icon(socket_path,name,size,&info,&fd)<0)return -1;
 	pixels=mmap(NULL,(size_t)info.bytes,PROT_READ,MAP_SHARED,fd,0);
@@ -70,7 +88,9 @@ int gui_icon_client_get(
 void gui_icon_client_release(void){
 	for(size_t index=0;index<gui_icon_client_count;index++){
 		gui_icon_client_slot*slot=&gui_icon_client_slots[index];
-		if(slot->resolved&&slot->view.pixels)
+		if(slot->resolved&&slot->view.pixels&&slot->shared_segment)
+			(void)shmdt(slot->view.pixels);
+		else if(slot->resolved&&slot->view.pixels)
 			(void)munmap((void*)slot->view.pixels,slot->bytes);
 		memset(slot,0,sizeof(*slot));
 	}

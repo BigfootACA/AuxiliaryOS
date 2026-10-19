@@ -11,6 +11,10 @@
 #define SHELL_PREFS_FORMAT_VERSION 1U
 #define SHELL_PREFS_PATH_MAX 4096U
 #define SHELL_PREFS_DPI_DEFAULT 130U
+/* A stored dpi of 0 follows the density the output reports. */
+#define SHELL_PREFS_DPI_AUTO 0U
+#define SHELL_PREFS_DPI_MIN 72U
+#define SHELL_PREFS_DPI_MAX 480U
 #define SHELL_PREFS_PIN_HASH_MAX 64U
 #define SHELL_PREFS_LANGUAGE_MAX 16U
 
@@ -59,6 +63,16 @@ extern void shell_prefs_init(shell_prefs*prefs);
 extern int shell_prefs_load(shell_prefs*prefs,const char*path);
 extern int shell_prefs_save(const shell_prefs*prefs,const char*path);
 extern uint32_t shell_prefs_scale(uint32_t base_px,uint32_t dpi);
+/* The configured dpi, else the output's reported density clamped to the allowed range, else the default. */
+extern uint32_t shell_prefs_resolve_dpi(uint32_t configured,uint32_t detected);
+/*
+ * Process-wide density for fixed-size desktop chrome (panels, title bars,
+ * borders). Set it once the output's dpi is resolved; shell_prefs_px()
+ * scales a size given at SHELL_PREFS_DPI_DEFAULT to it.
+ */
+extern void shell_prefs_set_ui_dpi(uint32_t dpi);
+extern uint32_t shell_prefs_ui_dpi(void);
+extern uint32_t shell_prefs_px(uint32_t base_px);
 extern bool shell_prefs_mode_is_mobile(
 	shell_prefs_mode mode,uint32_t width,uint32_t height
 );

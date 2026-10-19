@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Reading icons out of the window manager's shared pool. The manager decodes
- * each icon once; a client maps the result read-only and draws from it.
+ * Reading shared icons. imaged decodes each icon once and a client attaches
+ * the result read-only; without imaged the window manager's pool is mapped.
  */
 
 #ifndef AUXILIARYOS_GUI_ICON_CLIENT_H

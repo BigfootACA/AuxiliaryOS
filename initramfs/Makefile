@@ -28,6 +28,7 @@ initramfs-deps := \
 	$(O)/user/desktop-session.stripped.elf \
 	$(O)/user/notificationd.stripped.elf \
 	$(O)/user/notify-send.stripped.elf \
+	$(O)/user/imaged.stripped.elf \
 	$(O)/user/assistive.stripped.elf \
 	$(O)/user/terminal.stripped.elf \
 	$(O)/user/settings.stripped.elf \
@@ -74,6 +75,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/desktop-session.stripped.elf $(INITRAMFS_DIR)/bin/desktop-session
 	@cp $(O)/user/notificationd.stripped.elf $(INITRAMFS_DIR)/bin/notificationd
 	@cp $(O)/user/notify-send.stripped.elf $(INITRAMFS_DIR)/bin/notify-send
+	@cp $(O)/user/imaged.stripped.elf $(INITRAMFS_DIR)/bin/imaged
 	@cp $(O)/user/assistive.stripped.elf $(INITRAMFS_DIR)/bin/assistive
 	@cp $(O)/user/terminal.stripped.elf $(INITRAMFS_DIR)/bin/terminal
 	@cp $(O)/user/settings.stripped.elf $(INITRAMFS_DIR)/bin/settings

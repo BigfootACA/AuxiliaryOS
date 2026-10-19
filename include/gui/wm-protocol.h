@@ -5,13 +5,18 @@
 
 #include<stdint.h>
 #include<sys/window.h>
+#include<gui/shell-prefs.h>
 
 #define WM_SOCKET_DEFAULT "/tmp/wm.sock"
-#define WM_TITLEBAR_HEIGHT 34U
-#define WM_BORDER_WIDTH 2U
+/* Desktop chrome sizes at SHELL_PREFS_DPI_DEFAULT, scaled to the process ui dpi. */
+#define WM_TITLEBAR_HEIGHT_BASE 34U
+#define WM_TITLEBAR_HEIGHT shell_prefs_px(WM_TITLEBAR_HEIGHT_BASE)
+#define WM_BORDER_WIDTH_BASE 2U
+#define WM_BORDER_WIDTH shell_prefs_px(WM_BORDER_WIDTH_BASE)
 #define WM_BORDER_FOCUSED_ARGB UINT32_C(0xff539bd1)
 #define WM_BORDER_INACTIVE_ARGB UINT32_C(0xff49505a)
-#define WM_DESKTOP_PANEL_HEIGHT 40U
+#define WM_DESKTOP_PANEL_HEIGHT_BASE 40U
+#define WM_DESKTOP_PANEL_HEIGHT shell_prefs_px(WM_DESKTOP_PANEL_HEIGHT_BASE)
 #define WM_MOBILE_STATUS_HEIGHT_BASE 32U
 #define WM_MOBILE_NAV_HEIGHT_BASE 48U
 #define WM_MOBILE_STATUS_HEIGHT WM_MOBILE_STATUS_HEIGHT_BASE

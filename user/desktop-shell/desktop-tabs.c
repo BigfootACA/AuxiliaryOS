@@ -1,15 +1,17 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"desktop-tabs.h"
+#include<gui/shell-prefs.h>
 
-#define DESKTOP_SHELL_TAB_START_X 88U
-#define DESKTOP_SHELL_TAB_RIGHT_RESERVE_COMPACT 80U
-#define DESKTOP_SHELL_TAB_RIGHT_RESERVE_SESSION 144U
-#define DESKTOP_SHELL_TAB_SESSION_MIN_WIDTH 480U
-#define DESKTOP_SHELL_TAB_WIDTH 32U
-#define DESKTOP_SHELL_TAB_STRIDE 36U
-#define DESKTOP_SHELL_TAB_PAGE_WIDTH 24U
-#define DESKTOP_SHELL_TAB_PAGE_GAP 4U
+/* Sizes at SHELL_PREFS_DPI_DEFAULT, scaled to the process ui dpi. */
+#define DESKTOP_SHELL_TAB_START_X shell_prefs_px(88U)
+#define DESKTOP_SHELL_TAB_RIGHT_RESERVE_COMPACT shell_prefs_px(80U)
+#define DESKTOP_SHELL_TAB_RIGHT_RESERVE_SESSION shell_prefs_px(144U)
+#define DESKTOP_SHELL_TAB_SESSION_MIN_WIDTH shell_prefs_px(480U)
+#define DESKTOP_SHELL_TAB_WIDTH shell_prefs_px(32U)
+#define DESKTOP_SHELL_TAB_STRIDE shell_prefs_px(36U)
+#define DESKTOP_SHELL_TAB_PAGE_WIDTH shell_prefs_px(24U)
+#define DESKTOP_SHELL_TAB_PAGE_GAP shell_prefs_px(4U)
 #define DESKTOP_SHELL_TAB_MAX_VISIBLE 8U
 
 desktop_shell_tab_layout desktop_shell_tab_layout_make(

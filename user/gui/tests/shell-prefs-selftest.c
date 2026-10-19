@@ -34,8 +34,19 @@ static void test_defaults_and_round_trip(const char*path){
 	shell_prefs first,second;
 	shell_prefs_init(&first);
 	check(first.mode==SHELL_PREFS_MODE_AUTO&&first.theme==SHELL_PREFS_THEME_DARK&&
-		first.nav==SHELL_PREFS_NAV_BUTTONS&&first.dpi==SHELL_PREFS_DPI_DEFAULT,
+		first.nav==SHELL_PREFS_NAV_BUTTONS&&first.dpi==SHELL_PREFS_DPI_AUTO,
 		"defaults are stable");
+	check(shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,0)==SHELL_PREFS_DPI_DEFAULT&&
+		shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,340)==340&&
+		shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,600)==SHELL_PREFS_DPI_MAX&&
+		shell_prefs_resolve_dpi(SHELL_PREFS_DPI_AUTO,40)==SHELL_PREFS_DPI_MIN&&
+		shell_prefs_resolve_dpi(200,340)==200,
+		"configured dpi wins, otherwise the output density is clamped");
+	check(shell_prefs_px(34)==34&&shell_prefs_ui_dpi()==SHELL_PREFS_DPI_DEFAULT,
+		"chrome keeps base sizes until a density is set");
+	shell_prefs_set_ui_dpi(SHELL_PREFS_DPI_DEFAULT*2U);
+	check(shell_prefs_px(34)==68&&shell_prefs_px(2)==4,"chrome scales with the ui dpi");
+	shell_prefs_set_ui_dpi(0);
 	first.mode=SHELL_PREFS_MODE_MOBILE;
 	first.theme=SHELL_PREFS_THEME_HIGH_CONTRAST;
 	first.nav=SHELL_PREFS_NAV_GESTURES;

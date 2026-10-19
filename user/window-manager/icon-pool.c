@@ -2,17 +2,19 @@
 
 #include"wm-private.h"
 #include<gui/image.h>
+#include<gui/image-client.h>
 #include<errno.h>
-#include<fcntl.h>
-#include<stdio.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/mman.h>
 
 /*
- * One decoded copy of each icon, held as an unlinked file the manager keeps a
- * descriptor to. Clients receive a duplicate of that descriptor and map it
- * read-only, so every window that shows the same icon reads the same pages
- * instead of decoding its own copy.
+ * The manager's view of every icon it draws. imaged decodes the icon and the
+ * manager attaches imaged's shared segment, so its titlebars read the same
+ * pages as the shell and the applications. Without imaged it decodes locally.
+ *
+ * Clients that still ask the manager (WM_MSG_ICON) receive a memfd copy,
+ * made the first time one of them asks for that icon.
  */
 
 /* One pool per manager process, kept out of wm_state so it stays stack sized. */
@@ -29,18 +31,11 @@ static wm_icon_entry*wm_icon_find(
 	return NULL;
 }
 
-static int wm_icon_store(const gui_image*image,uint64_t*bytes){
-	char path[64];
-	const uint8_t*data=(const uint8_t*)image->pixels;
-	size_t total=image->stride*image->height,written=0;
+static int wm_icon_store(const void*pixels,size_t total){
+	const uint8_t*data=pixels;
+	size_t written=0;
 	int fd;
-	(void)snprintf(
-		path,sizeof(path),"/tmp/.wm-icon-%u-%u",(unsigned)getpid(),
-		(unsigned)image->width
-	);
-	if((fd=open(path,O_RDWR|O_CREAT|O_TRUNC|O_CLOEXEC,0600))<0)return -1;
-	/* The name is dropped immediately: the descriptor keeps the pages alive. */
-	(void)unlink(path);
+	if((fd=memfd_create("wm-icon",MFD_CLOEXEC))<0)return -1;
 	while(written<total){
 		ssize_t got=write(fd,data+written,total-written);
 		if(got<0&&errno==EINTR)continue;
@@ -52,76 +47,78 @@ static int wm_icon_store(const gui_image*image,uint64_t*bytes){
 		}
 		written+=(size_t)got;
 	}
-	*bytes=total;
 	return fd;
+}
+
+static wm_icon_entry*wm_icon_load(const char*name,uint32_t size){
+	wm_icon_pool*pool=&wm_icons;
+	wm_icon_entry*entry;
+	const uint32_t*pixels;
+	uint32_t width,height;
+	size_t stride,bytes;
+	if((entry=wm_icon_find(pool,name,size)))return entry;
+	if(pool->count>=WM_ICON_POOL_ENTRIES){errno=ENOSPC;return NULL;}
+	entry=&pool->entries[pool->count];
+	memset(entry,0,sizeof(*entry));
+	entry->fd=-1;
+	if(gui_image_client_attach(NULL,IMAGED_REQUEST_ICON,name,size,&entry->view)==0){
+		pixels=entry->view.pixels;
+		width=entry->view.width,height=entry->view.height;
+		stride=entry->view.stride,bytes=entry->view.bytes;
+	}else if((entry->image=gui_icon_get(name,size))){
+		pixels=entry->image->pixels;
+		width=entry->image->width,height=entry->image->height;
+		stride=entry->image->stride,bytes=entry->image->stride*entry->image->height;
+	}else return NULL;
+	strlcpy(entry->name,name,sizeof(entry->name));
+	entry->size=size;
+	entry->info=(struct wm_icon_info){
+		.width=width,
+		.height=height,
+		.stride=(uint32_t)stride,
+		.format=WM_ICON_FORMAT_ARGB8888,
+		.bytes=bytes,
+	};
+	entry->descriptor=(lv_image_dsc_t){
+		.header={
+			.magic=LV_IMAGE_HEADER_MAGIC,
+			.cf=LV_COLOR_FORMAT_ARGB8888,
+			.flags=0,
+			.w=width,
+			.h=height,
+			.stride=(uint32_t)stride,
+			.reserved_2=0,
+		},
+		.data_size=(uint32_t)bytes,
+		.data=(const uint8_t*)pixels,
+	};
+	pool->count++;
+	return entry;
 }
 
 int wm_icon_pool_get(
 	const char*name,uint32_t size,struct wm_icon_info*info,int*fd
 ){
-	wm_icon_pool*pool=&wm_icons;
 	wm_icon_entry*entry;
-	gui_image*image;
-	uint64_t bytes=0;
-	int stored;
 	if(!name||!name[0]||!info||!fd||strlen(name)>=WM_ICON_NAME_MAX){
 		errno=EINVAL;
 		return -1;
 	}
 	if(!size)size=WM_ICON_DEFAULT_SIZE;
 	if(size>WM_ICON_MAX_SIZE){errno=E2BIG;return -1;}
-	if((entry=wm_icon_find(pool,name,size))){
-		*info=entry->info;
-		*fd=entry->fd;
-		return 0;
-	}
-	if(pool->count>=WM_ICON_POOL_ENTRIES){errno=ENOSPC;return -1;}
-	if(!(image=gui_icon_get(name,size)))return -1;
-	stored=wm_icon_store(image,&bytes);
-	if(stored<0){
-		int saved=errno;
-		gui_image_put(image);
-		errno=saved;
+	if(!(entry=wm_icon_load(name,size)))return -1;
+	if(entry->fd<0&&(entry->fd=wm_icon_store(entry->descriptor.data,(size_t)entry->info.bytes))<0)
 		return -1;
-	}
-	entry=&pool->entries[pool->count++];
-	memset(entry,0,sizeof(*entry));
-	strlcpy(entry->name,name,sizeof(entry->name));
-	entry->size=size;
-	entry->fd=stored;
-	entry->info=(struct wm_icon_info){
-		.width=image->width,
-		.height=image->height,
-		.stride=(uint32_t)image->stride,
-		.format=WM_ICON_FORMAT_ARGB8888,
-		.bytes=bytes,
-	};
-	entry->image=image;
-	entry->descriptor=(lv_image_dsc_t){
-		.header={
-			.magic=LV_IMAGE_HEADER_MAGIC,
-			.cf=LV_COLOR_FORMAT_ARGB8888,
-			.flags=0,
-			.w=(uint32_t)image->width,
-			.h=(uint32_t)image->height,
-			.stride=(uint32_t)image->stride,
-			.reserved_2=0,
-		},
-		.data_size=(uint32_t)bytes,
-		.data=(const uint8_t*)image->pixels,
-	};
 	*info=entry->info;
 	*fd=entry->fd;
 	return 0;
 }
 
 const lv_image_dsc_t*wm_icon_pool_descriptor(const char*name,uint32_t size){
-	struct wm_icon_info info;
 	wm_icon_entry*entry;
-	int fd;
-	if(!name)return NULL;
+	if(!name||!name[0]||strlen(name)>=WM_ICON_NAME_MAX)return NULL;
 	if(!size)size=WM_ICON_DEFAULT_SIZE;
-	if(wm_icon_pool_get(name,size,&info,&fd)<0)return NULL;
-	entry=wm_icon_find(&wm_icons,name,size);
+	if(size>WM_ICON_MAX_SIZE)return NULL;
+	entry=wm_icon_load(name,size);
 	return entry?&entry->descriptor:NULL;
 }

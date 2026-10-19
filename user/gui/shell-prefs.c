@@ -19,9 +19,32 @@ void shell_prefs_init(shell_prefs*prefs){
 	prefs->theme=SHELL_PREFS_THEME_DARK;
 	prefs->nav=SHELL_PREFS_NAV_BUTTONS;
 	prefs->wallpaper=SHELL_PREFS_WALLPAPER_AUTO;
-	prefs->dpi=SHELL_PREFS_DPI_DEFAULT;
+	/* 0 follows the density the output reports; see shell_prefs_resolve_dpi(). */
+	prefs->dpi=SHELL_PREFS_DPI_AUTO;
 	prefs->idle_lock_sec=60;
 	memcpy(prefs->language,GUI_I18N_DEFAULT_LOCALE,strlen(GUI_I18N_DEFAULT_LOCALE)+1);
+}
+
+/* Density this process draws its fixed-size chrome at; 0 keeps the 130 dpi base sizes. */
+static uint32_t shell_prefs_ui_dpi_value;
+
+void shell_prefs_set_ui_dpi(uint32_t dpi){
+	shell_prefs_ui_dpi_value=dpi;
+}
+
+uint32_t shell_prefs_ui_dpi(void){
+	return shell_prefs_ui_dpi_value?:SHELL_PREFS_DPI_DEFAULT;
+}
+
+uint32_t shell_prefs_px(uint32_t base_px){
+	return shell_prefs_scale(base_px,shell_prefs_ui_dpi_value);
+}
+
+uint32_t shell_prefs_resolve_dpi(uint32_t configured,uint32_t detected){
+	if(configured)return configured;
+	if(!detected)return SHELL_PREFS_DPI_DEFAULT;
+	if(detected<SHELL_PREFS_DPI_MIN)return SHELL_PREFS_DPI_MIN;
+	return detected>SHELL_PREFS_DPI_MAX?SHELL_PREFS_DPI_MAX:detected;
 }
 
 uint32_t shell_prefs_scale(uint32_t base_px,uint32_t dpi){
@@ -225,7 +248,8 @@ static int shell_prefs_set_kv(
 	if(!strcmp(key,"nav"))return shell_prefs_parse_nav(value,&prefs->nav);
 	if(!strcmp(key,"wallpaper"))return shell_prefs_parse_wallpaper(value,&prefs->wallpaper);
 	if(!strcmp(key,"dpi")){
-		if(shell_prefs_parse_unsigned(value,480,&number)<0||number<72){errno=EINVAL;return -1;}
+		if(shell_prefs_parse_unsigned(value,SHELL_PREFS_DPI_MAX,&number)<0||
+			(number!=SHELL_PREFS_DPI_AUTO&&number<SHELL_PREFS_DPI_MIN)){errno=EINVAL;return -1;}
 		prefs->dpi=(uint32_t)number;
 		return 0;
 	}
@@ -321,7 +345,7 @@ static int shell_prefs_validate(const shell_prefs*prefs){
 		prefs->theme>SHELL_PREFS_THEME_HIGH_CONTRAST||
 		prefs->nav>SHELL_PREFS_NAV_GESTURES||
 		prefs->wallpaper>SHELL_PREFS_WALLPAPER_SOLID||
-		prefs->dpi<72||prefs->dpi>480||
+		(prefs->dpi!=SHELL_PREFS_DPI_AUTO&&(prefs->dpi<SHELL_PREFS_DPI_MIN||prefs->dpi>SHELL_PREFS_DPI_MAX))||
 		strnlen(prefs->lock_pin_hash,sizeof(prefs->lock_pin_hash))>=sizeof(prefs->lock_pin_hash)||
 		strnlen(prefs->language,sizeof(prefs->language))>=sizeof(prefs->language)){
 		errno=EINVAL;

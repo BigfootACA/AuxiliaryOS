@@ -134,6 +134,29 @@ int gui_window_client_get_caps(
 	return 0;
 }
 
+int gui_window_caps_dpi(const struct window_ioctl_caps*caps,uint32_t*dpi){
+	if(!caps||!dpi){errno=EINVAL;return -1;}
+	if(!(caps->features&WINDOW_FEATURE_PHYSICAL_SIZE)||!caps->dpi_x||!caps->dpi_y){errno=ENODATA;return -1;}
+	/* One density for both axes: square pixels differ only by rounding. */
+	*dpi=(caps->dpi_x+caps->dpi_y+1U)/2U;
+	return 0;
+}
+
+int gui_window_output_dpi(unsigned output,uint32_t*dpi){
+	gui_window_client client;
+	struct window_ioctl_caps caps;
+	int r,saved;
+	if(!dpi){errno=EINVAL;return -1;}
+	gui_window_client_init(&client);
+	if(gui_window_client_open(&client,output,false)<0)return -1;
+	r=gui_window_client_get_caps(&client,&caps);
+	if(!r)r=gui_window_caps_dpi(&caps,dpi);
+	saved=errno;
+	(void)gui_window_client_close(&client);
+	errno=saved;
+	return r;
+}
+
 int gui_window_client_open_path(
 	gui_window_client*client,const char*path,bool nonblocking
 ){

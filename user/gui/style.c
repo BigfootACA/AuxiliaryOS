@@ -61,13 +61,19 @@ void gui_style_init_theme(
 	style->theme.control_height=style->control;
 }
 
+static uint32_t gui_style_output_dpi;
+
+void gui_style_set_output_dpi(uint32_t dpi){
+	gui_style_output_dpi=dpi;
+}
+
 void gui_style_init(gui_style*style,uint32_t width){
 	shell_prefs prefs;
 	gui_theme theme;
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
 	gui_theme_select(&theme,prefs.theme);
-	gui_style_init_theme(style,&theme,prefs.dpi,width);
+	gui_style_init_theme(style,&theme,shell_prefs_resolve_dpi(prefs.dpi,gui_style_output_dpi),width);
 }
 
 bool gui_style_sync(gui_style*style,uint32_t width){
@@ -77,7 +83,7 @@ bool gui_style_sync(gui_style*style,uint32_t width){
 	shell_prefs_init(&prefs);
 	if(shell_prefs_load(&prefs,NULL)<0)return false;
 	compact=width&&width<GUI_STYLE_COMPACT_WIDTH;
-	if(prefs.theme==style->theme.kind&&(prefs.dpi?:SHELL_PREFS_DPI_DEFAULT)==style->dpi&&
+	if(prefs.theme==style->theme.kind&&shell_prefs_resolve_dpi(prefs.dpi,gui_style_output_dpi)==style->dpi&&
 		compact==style->compact)return false;
 	gui_style_init(style,width);
 	return true;

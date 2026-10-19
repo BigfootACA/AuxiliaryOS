@@ -208,7 +208,8 @@ static void test_activity_tracking(void){
 		.flags=WINDOW_EVENT_GLOBAL,
 		.input={.timestamp_ms=100,.input_value=0},
 	};
-	check(sizeof(struct wm_activity_info)==16,
+	/* version, size, timestamp, then the launcher request counter and its padding. */
+	check(sizeof(struct wm_activity_info)==24,
 		"activity status keeps a fixed versioned IPC payload");
 	check(sizeof(struct wm_snapshot_info)==64,
 		"window snapshots keep a fixed versioned IPC payload");

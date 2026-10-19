@@ -4,6 +4,7 @@
 #define AUXILIARYOS_USER_WINDOW_MANAGER_PRIVATE_H
 
 #include<gui/image.h>
+#include<gui/image-client.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<gui/wm-protocol.h>
@@ -17,28 +18,29 @@
 #define WM_INITIAL_IPC_CAPACITY 8U
 #define WM_IPC_LISTEN_BACKLOG 128
 #define WM_DOUBLE_CLICK_MS 400U
-#define WM_EDGE_SNAP_THRESHOLD 16U
-#define WM_MIN_VISIBLE_TITLEBAR_WIDTH 64U
-#define WM_MIN_CLIENT_WIDTH 96U
-#define WM_MIN_CLIENT_HEIGHT 64U
+/* Pixel sizes below are given at SHELL_PREFS_DPI_DEFAULT and follow the ui dpi. */
+#define WM_EDGE_SNAP_THRESHOLD shell_prefs_px(16U)
+#define WM_MIN_VISIBLE_TITLEBAR_WIDTH shell_prefs_px(64U)
+#define WM_MIN_CLIENT_WIDTH shell_prefs_px(96U)
+#define WM_MIN_CLIENT_HEIGHT shell_prefs_px(64U)
 /* Desktops the manager will consider for a switching shortcut. */
 /* How close to the bottom edge counts as asking for the launcher. */
 #define WM_BOTTOM_EDGE_REVEAL 2
 #define WM_DESKTOP_LIST_MAX 16U
 #define WM_ICON_POOL_ENTRIES 24U
-#define WM_ICON_DEFAULT_SIZE 16U
+#define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
 #define WM_ICON_MAX_SIZE 128U
-#define WM_TITLEBAR_RADIUS 7U
-#define WM_RESIZE_HIT_WIDTH 20U
-#define WM_TITLEBAR_RESIZE_HIT_HEIGHT 5U
-#define WM_RESIZE_PREVIEW_LINE_WIDTH 2U
+#define WM_TITLEBAR_RADIUS shell_prefs_px(7U)
+#define WM_RESIZE_HIT_WIDTH shell_prefs_px(20U)
+#define WM_TITLEBAR_RESIZE_HIT_HEIGHT shell_prefs_px(5U)
+#define WM_RESIZE_PREVIEW_LINE_WIDTH shell_prefs_px(2U)
 #define WM_APPS_LAUNCHER_TITLE "Apps Launcher"
 #define WM_RESIZE_PREVIEW_TITLE "Resize Preview"
 #define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
 #define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
 #define WM_TITLEBAR_CAP_HEIGHT (WM_TITLEBAR_RADIUS*2U)
 #define WM_DEFAULT_WORKAREA_TOP_INSET WM_DESKTOP_PANEL_HEIGHT
-#define WM_DEFAULT_WORKAREA_BOTTOM_INSET 104U
+#define WM_DEFAULT_WORKAREA_BOTTOM_INSET shell_prefs_px(104U)
 
 typedef struct wm_frame wm_frame;
 typedef struct wm_state wm_state;
@@ -133,7 +135,10 @@ struct wm_icon_entry{
 	char name[WM_ICON_NAME_MAX];
 	uint32_t size;
 	struct wm_icon_info info;
+	/* memfd copy for WM_MSG_ICON clients, made only when one asks; -1 until then. */
 	int fd;
+	/* Pixels come from imaged's shared segment, or from a local decode without it. */
+	gui_image_view view;
 	gui_image*image;
 	lv_image_dsc_t descriptor;
 };
@@ -152,6 +157,8 @@ struct wm_state{
 	uint64_t last_activity_ms;
 	uint32_t output_width;
 	uint32_t output_height;
+	/* Density the output reports, 0 when unknown; resolves an automatic prefs.dpi. */
+	uint32_t output_dpi;
 	shell_prefs prefs;
 	uint32_t status_h;
 	uint32_t nav_h;

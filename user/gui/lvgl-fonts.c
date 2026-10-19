@@ -2,6 +2,7 @@
 
 #include<gui/lvgl-fonts.h>
 #include<gui/font.h>
+#include<gui/shell-prefs.h>
 #include<errno.h>
 #include<misc/lv_fs_private.h>
 #include<themes/lv_theme_private.h>
@@ -59,6 +60,8 @@ int aux_lv_fonts_init(void){
 		return -1;
 	}
 	for(unsigned index=0;index<AUX_LV_FONT_FACE_COUNT;index++){
+		/* The faces are vector outlines: size them for the process ui dpi. */
+		uint32_t size=shell_prefs_px(aux_lv_font_sizes[index]);
 		lv_fs_path_ex_t path;
 		lv_fs_make_path_from_buffer(
 			&path,LV_FS_MEMFS_LETTER,aux_lv_font_liberation_sans_ttf,
@@ -66,13 +69,13 @@ int aux_lv_fonts_init(void){
 		);
 		aux_lv_faces[index].primary=lv_freetype_font_create(
 			(const char*)&path,LV_FREETYPE_FONT_RENDER_MODE_BITMAP,
-			aux_lv_font_sizes[index],LV_FREETYPE_FONT_STYLE_NORMAL
+			size,LV_FREETYPE_FONT_STYLE_NORMAL
 		);
 		aux_lv_faces[index].cjk=aux_lv_font_create(
-			aux_lv_font_cjk_ttf,aux_lv_font_cjk_ttf_end,aux_lv_font_sizes[index]
+			aux_lv_font_cjk_ttf,aux_lv_font_cjk_ttf_end,size
 		);
 		aux_lv_faces[index].icons=aux_lv_font_create(
-			aux_lv_font_icons_ttf,aux_lv_font_icons_ttf_end,aux_lv_font_sizes[index]
+			aux_lv_font_icons_ttf,aux_lv_font_icons_ttf_end,size
 		);
 		if(!aux_lv_faces[index].primary||!aux_lv_faces[index].cjk||
 			!aux_lv_faces[index].icons)goto fail;

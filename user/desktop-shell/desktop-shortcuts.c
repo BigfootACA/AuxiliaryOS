@@ -2,20 +2,22 @@
 
 #include"desktop-shortcuts.h"
 #include<stdbool.h>
+#include<gui/shell-prefs.h>
 
-#define DESKTOP_SHORTCUT_PADDING 16U
-#define DESKTOP_SHORTCUT_TILE_WIDTH 96U
-#define DESKTOP_SHORTCUT_TILE_HEIGHT 92U
-#define DESKTOP_SHORTCUT_GAP 12U
-#define DESKTOP_SHORTCUT_DOCK_TILE_WIDTH 88U
-#define DESKTOP_SHORTCUT_DOCK_TILE_HEIGHT 74U
-#define DESKTOP_SHORTCUT_DOCK_GAP 8U
-#define DESKTOP_SHORTCUT_DOCK_BOTTOM_GAP 20U
-#define DESKTOP_SHORTCUT_DOCK_WORKAREA_TOP_GAP 10U
-#define DESKTOP_SHORTCUT_FOOTER_GAP 8U
-#define DESKTOP_SHORTCUT_FOOTER_HEIGHT 32U
-#define DESKTOP_SHORTCUT_CONTROL_WIDTH 40U
-#define DESKTOP_SHORTCUT_INDICATOR_WIDTH 96U
+/* Sizes at SHELL_PREFS_DPI_DEFAULT, scaled to the process ui dpi. */
+#define DESKTOP_SHORTCUT_PADDING shell_prefs_px(16U)
+#define DESKTOP_SHORTCUT_TILE_WIDTH shell_prefs_px(96U)
+#define DESKTOP_SHORTCUT_TILE_HEIGHT shell_prefs_px(92U)
+#define DESKTOP_SHORTCUT_GAP shell_prefs_px(12U)
+#define DESKTOP_SHORTCUT_DOCK_TILE_WIDTH shell_prefs_px(88U)
+#define DESKTOP_SHORTCUT_DOCK_TILE_HEIGHT shell_prefs_px(74U)
+#define DESKTOP_SHORTCUT_DOCK_GAP shell_prefs_px(8U)
+#define DESKTOP_SHORTCUT_DOCK_BOTTOM_GAP shell_prefs_px(20U)
+#define DESKTOP_SHORTCUT_DOCK_WORKAREA_TOP_GAP shell_prefs_px(10U)
+#define DESKTOP_SHORTCUT_FOOTER_GAP shell_prefs_px(8U)
+#define DESKTOP_SHORTCUT_FOOTER_HEIGHT shell_prefs_px(32U)
+#define DESKTOP_SHORTCUT_CONTROL_WIDTH shell_prefs_px(40U)
+#define DESKTOP_SHORTCUT_INDICATOR_WIDTH shell_prefs_px(96U)
 
 static uint32_t desktop_shortcut_min(uint32_t first,uint32_t second){
 	return first<second?first:second;

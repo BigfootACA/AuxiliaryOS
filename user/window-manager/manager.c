@@ -3,6 +3,7 @@
 #include"wm-private.h"
 #include<gui/activity.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/style.h>
 #include<gui/theme.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -16,10 +17,10 @@
 #include<time.h>
 #include<unistd.h>
 
-#define WM_CHROME_BUTTON_WIDTH 28U
-#define WM_CHROME_BUTTON_HEIGHT 26U
-#define WM_CHROME_BUTTON_STEP 30
-#define WM_CHROME_TITLE_RESERVE 104U
+#define WM_CHROME_BUTTON_WIDTH shell_prefs_px(28U)
+#define WM_CHROME_BUTTON_HEIGHT shell_prefs_px(26U)
+#define WM_CHROME_BUTTON_STEP ((int32_t)shell_prefs_px(30U))
+#define WM_CHROME_TITLE_RESERVE shell_prefs_px(104U)
 
 static uint64_t wm_now_ms(void);
 static void wm_sleep_ms(int milliseconds);
@@ -378,6 +379,8 @@ static void wm_recompute_layout(wm_state*state){
 int wm_state_reload_prefs(wm_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	if(shell_prefs_load(&state->prefs,NULL)<0&&errno!=ENOENT)return -1;
+	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	gui_theme_select(&wm_chrome_theme,state->prefs.theme);
 	wm_chrome_theme_ready=true;
 	wm_recompute_layout(state);
@@ -1993,65 +1996,47 @@ static void wm_ipc_drop(wm_state*state,size_t index){
 	state->ipc_count--;
 }
 
-#define WM_CURSOR_WIDTH 12U
-#define WM_CURSOR_HEIGHT 18U
+/*
+ * Flat vector pointer: a dark arrow with a light outline, rasterised for the
+ * ui dpi so it stays sharp at any density. The tip sits at the top left.
+ */
+#define WM_CURSOR_BASE_HEIGHT 22U
 #define WM_CURSOR_TITLE "Pointer Cursor"
 
-static uint8_t wm_cursor_map[WM_CURSOR_WIDTH*WM_CURSOR_HEIGHT*4U];
+static const char wm_cursor_svg[]=
+	"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"30\" viewBox=\"0 0 20 30\">"
+	"<path d=\"M1.5 1.5V24.2L7.4 18.7L11.3 27.6L15.2 25.9L11.3 17.2H19Z\" "
+	"fill=\"#1f2328\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linejoin=\"round\"/>"
+	"</svg>";
+
+/* The arrow tip at (1.5,1.5) of the 20-unit-wide view box is the hotspot. */
+#define WM_CURSOR_HOTSPOT_TENTHS 15U
+#define WM_CURSOR_VIEW_TENTHS 200U
+
+static gui_image wm_cursor_image;
 static lv_image_dsc_t wm_cursor_dsc;
+static int64_t wm_cursor_hotspot;
 static bool wm_cursor_bitmap_ready;
 
-static void wm_cursor_prepare_bitmap(void){
-	static const char mask[]=
-		"#..........."
-		"##.........."
-		"#*#........."
-		"#**#........"
-		"#***#......."
-		"#****#......"
-		"#*****#....."
-		"#******#...."
-		"#*******#..."
-		"#********#.."
-		"#******#...."
-		"#***##*#...."
-		"#**#..#*#..."
-		"#*#...#*#..."
-		"##.....#*#.."
-		"#......#*#.."
-		"........##.."
-		"............";
-	if(wm_cursor_bitmap_ready)return;
-	for(unsigned index=0;index<WM_CURSOR_WIDTH*WM_CURSOR_HEIGHT;index++){
-		uint8_t*pixel=&wm_cursor_map[index*4U];
-		char cell=mask[index];
-		if(cell=='#'){
-			pixel[0]=0x00;
-			pixel[1]=0x00;
-			pixel[2]=0x00;
-			pixel[3]=0xff;
-		}else if(cell=='*'){
-			pixel[0]=0xff;
-			pixel[1]=0xff;
-			pixel[2]=0xff;
-			pixel[3]=0xff;
-		}else{
-			pixel[0]=0x00;
-			pixel[1]=0x00;
-			pixel[2]=0x00;
-			pixel[3]=0x00;
-		}
-	}
+static int wm_cursor_prepare_bitmap(void){
+	if(wm_cursor_bitmap_ready)return 0;
+	if(gui_image_decode(
+		wm_cursor_svg,sizeof(wm_cursor_svg)-1U,"svg",shell_prefs_px(WM_CURSOR_BASE_HEIGHT),
+		&wm_cursor_image
+	)<0)return -1;
 	wm_cursor_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;
 	wm_cursor_dsc.header.cf=LV_COLOR_FORMAT_ARGB8888;
 	wm_cursor_dsc.header.flags=0;
-	wm_cursor_dsc.header.w=WM_CURSOR_WIDTH;
-	wm_cursor_dsc.header.h=WM_CURSOR_HEIGHT;
-	wm_cursor_dsc.header.stride=WM_CURSOR_WIDTH*4U;
+	wm_cursor_dsc.header.w=wm_cursor_image.width;
+	wm_cursor_dsc.header.h=wm_cursor_image.height;
+	wm_cursor_dsc.header.stride=(uint32_t)wm_cursor_image.stride;
 	wm_cursor_dsc.header.reserved_2=0;
-	wm_cursor_dsc.data_size=sizeof(wm_cursor_map);
-	wm_cursor_dsc.data=wm_cursor_map;
+	wm_cursor_dsc.data_size=(uint32_t)wm_cursor_image.size;
+	wm_cursor_dsc.data=(const uint8_t*)wm_cursor_image.pixels;
+	wm_cursor_hotspot=(int64_t)((wm_cursor_image.width*WM_CURSOR_HOTSPOT_TENTHS+
+		WM_CURSOR_VIEW_TENTHS/2U)/WM_CURSOR_VIEW_TENTHS);
 	wm_cursor_bitmap_ready=true;
+	return 0;
 }
 
 static int wm_cursor_open(wm_state*state){
@@ -2059,17 +2044,17 @@ static int wm_cursor_open(wm_state*state){
 	lv_obj_t*screen,*image;
 	int64_t x=0,y=0;
 	if(!state||state->cursor_window)return 0;
-	wm_cursor_prepare_bitmap();
-	if(state->output_width>WM_CURSOR_WIDTH)
-		x=(int64_t)((state->output_width-WM_CURSOR_WIDTH)/2U);
-	if(state->output_height>WM_CURSOR_HEIGHT)
-		y=(int64_t)((state->output_height-WM_CURSOR_HEIGHT)/2U);
+	if(wm_cursor_prepare_bitmap()<0)return -1;
+	if(state->output_width>wm_cursor_dsc.header.w)
+		x=(int64_t)((state->output_width-wm_cursor_dsc.header.w)/2U);
+	if(state->output_height>wm_cursor_dsc.header.h)
+		y=(int64_t)((state->output_height-wm_cursor_dsc.header.h)/2U);
 	options=(struct aux_lv_window_create){
 		.output=state->output,
 		.x=x,
 		.y=y,
-		.width=WM_CURSOR_WIDTH,
-		.height=WM_CURSOR_HEIGHT,
+		.width=wm_cursor_dsc.header.w,
+		.height=wm_cursor_dsc.header.h,
 		.title=WM_CURSOR_TITLE,
 		.decorated=false,
 		.disable_keypad=true,
@@ -2147,7 +2132,7 @@ static void wm_cursor_move(wm_state*state,int64_t x,int64_t y){
 	else if(y>max_y)y=max_y;
 	if(state->cursor_ready&&state->cursor_x==x&&state->cursor_y==y)return;
 	if(gui_window_client_manager_move(
-		&state->manager,state->cursor_id,x,y,++state->cookie
+		&state->manager,state->cursor_id,x-wm_cursor_hotspot,y-wm_cursor_hotspot,++state->cookie
 	)<0)return;
 	state->cursor_x=x;
 	state->cursor_y=y;
@@ -2187,9 +2172,13 @@ int wm_state_open(
 	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
 	state->output_width=caps.width;
 	state->output_height=caps.height;
+	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
+	gui_style_set_output_dpi(state->output_dpi);
 	state->last_activity_ms=wm_now_ms();
 	shell_prefs_init(&state->prefs);
 	(void)shell_prefs_load(&state->prefs,NULL);
+	state->prefs.dpi=shell_prefs_resolve_dpi(state->prefs.dpi,state->output_dpi);
+	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	wm_recompute_layout(state);
 	if(gui_window_client_manager_claim(&state->manager,&manager)<0)goto fail;
 	state->manager_generation=manager.generation;
