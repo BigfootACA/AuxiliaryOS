@@ -250,13 +250,14 @@ static int peer_tests(struct bus_fixture *fixture)
 	pipe->intf_id = 1;
 	peer->intf_id = 2;
 	dpu_block_write(dpu, dpu->variant->ctl[0], CTL_INTF_MASTER, UINT32_MAX);
-	dpu_block_write(dpu, dpu->variant->ctl[1], CTL_INTF_MASTER, UINT32_MAX);
+	dpu_block_write(dpu, dpu->variant->ctl[1], CTL_INTF_ACTIVE, 0);
+	dpu_block_write(dpu, dpu->variant->ctl[1], CTL_INTF_MASTER, 0);
 	r = dpu_crtc_ops.atomic_enable(&pipe->crtc, &mode);
 	check(!r && dpu_read(dpu, dpu->variant->ctl[0] + CTL_INTF_MASTER) == BIT(1) &&
+	      dpu_read(dpu, dpu->variant->ctl[0] + CTL_INTF_ACTIVE) == (BIT(1) | BIT(2)) &&
 	      !dpu_read(dpu, dpu->variant->ctl[1] + CTL_INTF_MASTER) &&
-	      dpu_read(dpu, dpu->variant->ctl[0] + CTL_INTF_ACTIVE) == BIT(1) &&
-	      dpu_read(dpu, dpu->variant->ctl[1] + CTL_INTF_ACTIVE) == BIT(2),
-	      "a bonded pair keeps only the primary interface as master and enables both routes");
+	      !dpu_read(dpu, dpu->variant->ctl[1] + CTL_INTF_ACTIVE),
+	      "a bonded pair drives both interfaces from the owner CTL with the primary as master");
 	if (!r)
 		r = dpu_crtc_ops.atomic_disable_checked(&pipe->crtc);
 	if (r)

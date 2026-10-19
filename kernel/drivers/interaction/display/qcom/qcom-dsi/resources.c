@@ -238,7 +238,7 @@ int dsi_release_resources(qcom_dsi *d)
 	if (r)
 		return r;
 	if (d->tx_buffer) {
-		r = dma_free_coherent_checked(d->dev, DSI_TX_BUFFER_SIZE, d->tx_buffer, d->tx_dma);
+		r = dma_free_coherent_checked(d->dma_dev ?: d->dev, DSI_TX_BUFFER_SIZE, d->tx_buffer, d->tx_dma);
 		if (r)
 			return r;
 		d->tx_buffer = NULL;

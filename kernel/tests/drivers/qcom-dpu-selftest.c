@@ -166,6 +166,158 @@ static void dpu_modern_dsc_selftest(uint8_t *registers, int *passed, int *failed
 	free(dpu);
 }
 
+/*
+ * Xiaomi Pad 8 Pro: two DSI interfaces, each fed by its own encoder with two
+ * 800x24 slices of a 3200x2136 10 bpc/8 bpp DSC 1.1 picture. The NT36532 DDIC
+ * register 0x91 carries the decoder's own model: scale increment 671, scale
+ * decrement 11 and first-line BPG 1158, which the encoders must match.
+ */
+static int dpu_piano_dsc(display_dsc_config *dsc)
+{
+	static const uint16_t thresholds[] = {
+		896, 1792, 2688, 3584, 4480, 5376, 6272, 6720, 7168, 7616, 7744, 7872, 8000, 8064,
+	};
+	static const int8_t ranges[][3] = {
+		{ 0, 8, 2 }, { 4, 8, 0 }, { 5, 9, 0 }, { 5, 10, -2 }, { 7, 11, -4 },
+		{ 7, 11, -6 }, { 7, 11, -8 }, { 7, 12, -8 }, { 7, 13, -8 }, { 7, 14, -10 },
+		{ 9, 15, -10 }, { 9, 16, -12 }, { 9, 17, -12 }, { 11, 17, -12 }, { 17, 19, -12 },
+	};
+
+	*dsc = (display_dsc_config) {
+		.dsc_version_major = 1, .dsc_version_minor = 1, .line_buf_depth = 11,
+		.bits_per_component = 10, .slice_count = 2, .slice_width = 800, .slice_height = 24,
+		.pic_width = 3200, .pic_height = 2136, .bits_per_pixel = 8U << 4,
+		.convert_rgb = true, .block_pred_enable = true,
+		.rc_tgt_offset_high = 3, .rc_tgt_offset_low = 3, .rc_edge_factor = 6,
+		.rc_quant_incr_limit0 = 15, .rc_quant_incr_limit1 = 15,
+		.initial_xmit_delay = 512, .first_line_bpg_offset = 13, .initial_offset = 6144,
+		.rc_model_size = 8192, .flatness_min_qp = 7, .flatness_max_qp = 16,
+		.initial_scale_value = 32, .mux_word_size = 48,
+	};
+	for (unsigned int i = 0; i < ARRAY_SIZE(thresholds); i++)
+		dsc->rc_buf_thresh[i] = thresholds[i] >> 6;
+	for (unsigned int i = 0; i < ARRAY_SIZE(ranges); i++)
+		dsc->rc_range_params[i] = (display_dsc_rc_range) {
+			.range_min_qp = (uint8_t)ranges[i][0],
+			.range_max_qp = (uint8_t)ranges[i][1],
+			.range_bpg_offset = (uint8_t)ranges[i][2] & 0x3fU,
+		};
+	return display_dsc_compute_rc_parameters(dsc);
+}
+
+static void dpu_piano_dsc_selftest(uint8_t *registers, int *passed, int *failed)
+{
+	static const uint32_t encoders[] = { 0x80100, 0x80200 };
+	static const uint32_t controls[] = { 0x80f04, 0x80f84 };
+	qcom_dpu *dpu = zalloc(sizeof(*dpu));
+	display_dsc_config dsc;
+	bool good = true;
+
+	if (!dpu) {
+		dpu_selftest_check(false, "allocate piano DSC fixture", passed, failed);
+		return;
+	}
+	dpu_selftest_check(!dpu_piano_dsc(&dsc) && dsc.slice_chunk_size == 800,
+			   "piano DSC model computes 800 byte slice chunks", passed, failed);
+	memzero(registers, DPU_TEST_REG_SIZE);
+	dpu->base = registers;
+	dpu->variant = &dpu_v12_0_sm8750;
+	for (unsigned int i = 0; i < 2; i++) {
+		dpu->pipes[i].dpu = dpu;
+		dpu->pipes[i].dsc = dsc;
+		dpu->pipes[i].dsc_video = true;
+	}
+	dpu->pipes[0].split_peer = &dpu->pipes[1];
+	dpu->pipes[1].split_owner = &dpu->pipes[0];
+	dpu_dsc_enable(&dpu->pipes[0]);
+	dpu_dsc_enable(&dpu->pipes[1]);
+	dpu_selftest_check(dpu_read(dpu, 0x80000) == (BIT(0) | (2U << 7)),
+			   "piano encoders split the panel without merging slices", passed, failed);
+	for (unsigned int i = 0; i < ARRAY_SIZE(encoders); i++) {
+		uint32_t enc = encoders[i];
+
+		good &= dpu_read(dpu, enc + DSC_ENC_DF_CTRL) == (2U | BIT(9) | (599U << 18));
+		good &= dpu_read(dpu, enc + DSC_MAIN_CONF) == 0x101202daU;
+		good &= dpu_read(dpu, enc + DSC_PICTURE_SIZE) == ((2136U << 16) | 3200U);
+		good &= dpu_read(dpu, enc + DSC_SLICE_SIZE) == ((24U << 16) | 800U);
+		good &= dpu_read(dpu, enc + DSC_RC_SCALE_INC_DEC) == ((11U << 16) | 671U);
+		good &= (dpu_read(dpu, enc + DSC_RC_OFFSETS_2) & 0xffffU) == 1158U;
+		good &= dpu_read(dpu, controls[i]) == (BIT(0) | BIT(12));
+	}
+	dpu_selftest_check(good, "piano encoders match the NT36532 decoder rate model", passed, failed);
+	dpu_dsc_disable(&dpu->pipes[1]);
+	dpu_dsc_disable(&dpu->pipes[0]);
+	free(dpu);
+}
+
+/*
+ * Xiaomi Pad 8 Pro scans out through INTF1 and INTF2. Linux drives the pair
+ * from one CTL with INTF1 as master and requests the split flush.
+ */
+static void dpu_piano_ctl_selftest(uint8_t *registers, int *passed, int *failed)
+{
+	static const display_timing mode = {
+		.clock_khz = 969645,
+		.hdisplay = 3200, .hsync_start = 3434, .hsync_end = 3466, .htotal = 3498,
+		.vdisplay = 2136, .vsync_start = 2204, .vsync_end = 2206, .vtotal = 2310,
+		.flags = DISPLAY_TIMING_NHSYNC | DISPLAY_TIMING_NVSYNC,
+	};
+	qcom_dpu *dpu = zalloc(sizeof(*dpu));
+	const qcom_dpu_variant *v = &dpu_v12_0_sm8750;
+	uint32_t compressed = INTF_CFG2_DATABUS_WIDEN | INTF_CFG2_DCE_DATA_COMPRESS;
+	display_dsc_config dsc;
+	bool good = true;
+	int r;
+
+	if (!dpu || dpu_piano_dsc(&dsc)) {
+		dpu_selftest_check(false, "prepare piano CTL fixture", passed, failed);
+		free(dpu);
+		return;
+	}
+	memzero(registers, DPU_TEST_REG_SIZE);
+	dpu->base = registers;
+	dpu->variant = v;
+	for (unsigned int i = 0; i < 2; i++) {
+		qcom_dpu_pipe *pipe = &dpu->pipes[i];
+
+		pipe->dpu = dpu;
+		pipe->bound = true;
+		pipe->intf_id = 1 + i;
+		pipe->intf_type = QCOM_DPU_INTF_DSI;
+		pipe->video_mode = true;
+		pipe->dsc = dsc;
+		pipe->dsc_configured = true;
+		pipe->dsc_video = true;
+	}
+	dpu->pipes[0].split_peer = &dpu->pipes[1];
+	dpu->pipes[1].split_owner = &dpu->pipes[0];
+	dpu->pipes[0].crtc.private = &dpu->pipes[0];
+	r = dpu_crtc_ops.atomic_enable(&dpu->pipes[0].crtc, &mode);
+	dpu_selftest_check(r == 0, "enable the piano bonded video CRTC", passed, failed);
+	dpu_selftest_check(dpu_read(dpu, v->ctl[0] + CTL_INTF_ACTIVE) == (BIT(1) | BIT(2)) &&
+			   dpu_read(dpu, v->ctl[0] + CTL_INTF_MASTER) == BIT(1) &&
+			   dpu_read(dpu, v->ctl[0] + CTL_DSC_ACTIVE) == (BIT(0) | BIT(1)) &&
+			   !dpu_read(dpu, v->ctl[1] + CTL_INTF_ACTIVE) &&
+			   !dpu_read(dpu, v->ctl[1] + CTL_DSC_ACTIVE),
+			   "piano drives both interfaces and encoders from CTL0", passed, failed);
+	dpu_selftest_check(dpu_read(dpu, DPU_TOP_SSPP_SPARE) == 1 &&
+			   dpu_read(dpu, DPU_TOP_SPLIT_ENABLE) == 1,
+			   "piano requests the single split flush", passed, failed);
+	for (unsigned int i = 1; i <= 2; i++) {
+		good &= dpu_read(dpu, v->intf[i] + INTF_HSYNC_CTL) == ((576U << 16) | 16U);
+		good &= (dpu_read(dpu, v->intf[i] + INTF_CONFIG2) & compressed) == compressed;
+		good &= dpu_read(dpu, v->intf[i] + INTF_TIMING_ENGINE_EN) == 1;
+	}
+	dpu_selftest_check(good, "piano interfaces run 576 cycle compressed lines", passed, failed);
+	dpu_crtc_ops.atomic_disable(&dpu->pipes[0].crtc);
+	dpu_selftest_check(!dpu_read(dpu, v->ctl[0] + CTL_INTF_ACTIVE) &&
+			   !dpu_read(dpu, v->ctl[0] + CTL_INTF_MASTER) &&
+			   !dpu_read(dpu, v->ctl[0] + CTL_DSC_ACTIVE) &&
+			   !dpu_read(dpu, DPU_TOP_SPLIT_ENABLE),
+			   "piano disable releases the shared CTL and split", passed, failed);
+	free(dpu);
+}
+
 static int qcom_dpu_command_selftest(void)
 {
 	static const display_timing mode = {
@@ -317,6 +469,8 @@ static int qcom_dpu_command_selftest(void)
 				   dpu_read(dpu, DPU_TOP_PPB0_CTL) == 0,
 			   "disable PPB0 split routing", &passed, &failed);
 	dpu_modern_dsc_selftest(registers, &passed, &failed);
+	dpu_piano_dsc_selftest(registers, &passed, &failed);
+	dpu_piano_ctl_selftest(registers, &passed, &failed);
 	free(registers);
 	free(dpu);
 	log_info("=== Qualcomm DPU self test: %d passed, %d failed ===", passed,

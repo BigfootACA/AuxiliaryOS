@@ -178,6 +178,12 @@ static void phy_test(struct link_fixture *fixture)
 	check(!r && source->powered && source->pll_on && !sink->pll_on &&
 		  fixture->common[0][0x1b0 / 4] == 7 && fixture->common[0][0x3c / 4] == 1,
 	      "the v7.2 source enables ATB output and starts the single seeded RAM PLL");
+	/* Linux v7.2 values for a 1.2 GHz VCO: 31.25 x 2 x 19.2 MHz, below 1.3 GHz and 1.557 GHz. */
+	check(source->vco_rate == 1200000000 && fixture->pll[0][0xe0 / 4] == 31 &&
+		  !fixture->pll[0][0xe4 / 4] && !fixture->pll[0][0xe8 / 4] &&
+		  fixture->pll[0][0xec / 4] == 1 && fixture->pll[0][0x248 / 4] == 0xa0 &&
+		  fixture->pll[0][0x240 / 4] == 0x08 && fixture->pll[0][0x258 / 4] == 0x01,
+	      "the v7.2 source programs the Linux divider, inverter and VCO bands");
 	check((fixture->common[1][0x14 / 4] & (3U << 2)) == BIT(2) &&
 		  (fixture->common[0][0x14 / 4] & BIT(5)) &&
 		  (fixture->common[1][0x14 / 4] & BIT(5)) &&

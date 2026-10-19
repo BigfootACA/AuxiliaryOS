@@ -73,11 +73,16 @@ static int ktz_write(ktz8866_data*ktz,uint8_t reg,uint8_t value){
 }
 
 static int ktz_update(ktz8866_data*ktz,uint8_t reg,uint8_t mask,uint8_t value){
-	uint8_t current;
+	uint8_t current,next;
 	int r;
 	if((r=ktz_read(ktz,reg,&current))!=0)return r;
-	current=(uint8_t)((current&~mask)|(value&mask));
-	return ktz_write(ktz,reg,current);
+	next=(uint8_t)((current&~mask)|(value&mask));
+	/* Rewriting a live bias or enable register restarts its ramp under a running panel. */
+	return next==current?0:ktz_write(ktz,reg,next);
+}
+
+static int ktz_write_changed(ktz8866_data*ktz,uint8_t reg,uint8_t value){
+	return ktz_update(ktz,reg,0xffU,value);
 }
 
 static unsigned ktz_ilog2(unsigned value){
@@ -93,14 +98,15 @@ static int ktz_configure(ktz8866_data*ktz){
 	if(of_read_u32(&ktz->client->of_node,"current-num-sinks",&value)!=0)
 		value=6;
 	if(value<1||value>6)return EINVAL;
-	if((r=ktz_write(ktz,KTZ_BL_ENABLE,(uint8_t)(BIT(value)-1U)))!=0)
+	/* Only the sink bits: the module enable bit belongs to the brightness state. */
+	if((r=ktz_update(ktz,KTZ_BL_ENABLE,(uint8_t)(BIT(6)-1U),(uint8_t)(BIT(value)-1U)))!=0)
 		return r;
 	if(!of_read_u32(
 		&ktz->client->of_node,"kinetic,current-ramp-delay-ms",&value
 	)){
 		if(!value||value>640||(value<=128&&(value&(value-1U)))||(value>128&&(value<192||value%64U)))return EINVAL;
 		value=value<=128?ktz_ilog2(value):5U+value/64U;
-		r=ktz_write(
+		r=ktz_write_changed(
 			ktz,KTZ_BL_CFG2,
 			(uint8_t)(BIT(7)|(value<<3)|KTZ_PWM_HYSTERESIS)
 		);
@@ -111,12 +117,20 @@ static int ktz_configure(ktz8866_data*ktz){
 	)){
 		if(value>16384||(value&&(value&(value-1U))))return EINVAL;
 		value=value?ktz_ilog2(value)+1U:0;
-		r=ktz_write(
+		r=ktz_write_changed(
 			ktz,KTZ_BL_DIMMING,(uint8_t)((value<<4)|value)
 		);
 		if(r)return r;
 	}
-	if(ktz_property_present(&ktz->client->of_node,"kinetic,enable-lcd-bias")&&(r=ktz_write(ktz,KTZ_LCD_BIAS_CFG1,KTZ_LCD_BIAS_ENABLE))!=0)return r;
+	if(ktz_property_present(&ktz->client->of_node,"kinetic,enable-lcd-bias")&&(r=ktz_write_changed(ktz,KTZ_LCD_BIAS_CFG1,KTZ_LCD_BIAS_ENABLE))!=0)return r;
+	/* Start from the brightness firmware left running instead of overriding it. */
+	{
+		uint8_t enable,lsb,msb;
+		if((r=ktz_read(ktz,KTZ_BL_ENABLE,&enable))!=0)return r;
+		if((r=ktz_read(ktz,KTZ_BL_BRT_LSB,&lsb))!=0)return r;
+		if((r=ktz_read(ktz,KTZ_BL_BRT_MSB,&msb))!=0)return r;
+		ktz->brightness=(enable&KTZ_BL_MODULE_ENABLE)?(((unsigned)msb<<3)|(lsb&7U)):0;
+	}
 	ktz->configured=true;
 	dev_info(
 		&ktz->dev,"KTZ8866 device 0x%02x configured%s",
@@ -356,6 +370,18 @@ static int ktz_parse_follower(ktz8866_data*ktz){
 	return 0;
 }
 
+/* Defer before touching the chip: a failed probe drops HWEN and blanks a live boot display. */
+static int ktz_follower_ready(ktz8866_data*ktz){
+	ktz8866_data*follower;
+	int r;
+	if(!ktz->has_follower)return 0;
+	if((r=mutex_lock(&ktz8866_lock))!=0)return r;
+	follower=ktz_find_locked(&ktz->follower_node);
+	r=follower&&follower->follower_mode?0:EPROBE_DEFER;
+	mutex_unlock(&ktz8866_lock);
+	return r;
+}
+
 static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 	ktz8866_data*ktz;
 	int r;
@@ -382,6 +408,7 @@ static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 		goto fail;
 	}
 	if((r=ktz_parse_follower(ktz))!=0)goto fail;
+	if((r=ktz_follower_ready(ktz))!=0)goto fail;
 	if((r=pinctrl_apply_default(&ktz->dev))!=0&&r!=ENOENT)goto fail;
 	errno=0;
 	ktz->vddpos=regulator_get(&ktz->dev,"vddpos");
@@ -429,11 +456,14 @@ static int ktz_probe(i2c_client*client,const i2c_device_id*id){
 			.dev=&ktz->dev,
 			.ops=&ktz_backlight_ops,
 			.private=ktz,
-			.brightness=KTZ_DEFAULT_BRIGHTNESS,
+			.brightness=ktz->brightness?:KTZ_DEFAULT_BRIGHTNESS,
 			.max_brightness=KTZ_MAX_BRIGHTNESS,
 		};
 		if((r=backlight_device_register(&ktz->backlight))!=0)goto fail;
 		ktz->backlight_registered=true;
+		/* A firmware-lit backlight keeps its level; otherwise light it at the default as Linux does. */
+		if(!ktz->brightness&&(r=backlight_enable(&ktz->backlight))!=0)
+			dev_warn(&ktz->dev,"initial backlight enable failed: %s",strerror(r));
 	}
 	client->data=ktz;
 	return 0;

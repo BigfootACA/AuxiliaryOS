@@ -52,6 +52,8 @@ struct iommu_ops{
 	size_t(*unmap)(iommu_domain*domain,uint64_t iova,size_t size);
 	uint64_t(*iova_to_phys)(iommu_domain*domain,uint64_t iova);
 	void(*flush_all)(iommu_domain*domain);
+	/* Hardware only: the consumer's streams as firmware left them. */
+	int(*handoff_release)(iommu_domain*domain,device*consumer);
 };
 
 struct iommu_provider{
@@ -67,6 +69,10 @@ extern int iommu_provider_register(iommu_provider*provider);
 extern int iommu_provider_unregister(iommu_provider*provider);
 extern int iommu_attach_device(device*consumer);
 extern int iommu_detach_device(device*consumer);
+/* For a machine being handed to its next owner, after the consumer's DMA
+ * has stopped: its streams return to the firmware's state, whatever is
+ * still mapped. No host bookkeeping changes. */
+extern int iommu_handoff_release(device*consumer);
 extern bool iommu_device_is_attached(device*consumer);
 /* The IOMMU device translating for a consumer, or NULL when it has none. */
 extern device*iommu_device_provider(device*consumer);

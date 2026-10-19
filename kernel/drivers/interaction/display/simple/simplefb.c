@@ -178,20 +178,40 @@ static int simplefb_enable_clocks(device*dev,simplefb_device*fb){
 	if(unlikely(!(fb->clocks=zalloc((size_t)count*sizeof(*fb->clocks)))))
 		RET(ENOMEM);
 	for(int i=0;i<count;i++){
-		if(!(fb->clocks[i]=clk_get_index(dev,(unsigned)i))){
+		if(!(fb->clocks[fb->clock_count]=clk_get_index(dev,(unsigned)i))){
 			r=errno?:ENODEV;
-			goto fail;
-		}
-		if((r=clk_prepare_enable(fb->clocks[i]))!=0){
-			clk_put(fb->clocks[i]);
-			fb->clocks[i]=NULL;
-			goto fail;
+			if(r==EPROBE_DEFER)goto fail;
+			dev_warn(dev,"clock %d unavailable: %s",i,strerror(r));
+			continue;
 		}
 		fb->clock_count++;
 	}
+	/*
+	 * As Linux simplefb_clocks_enable(): a clock that cannot be enabled
+	 * (an orphan whose provider is gone) is dropped on its own; the ones
+	 * already keeping the firmware scanout alive stay on.
+	 */
+	for(size_t i=0;i<fb->clock_count;){
+		if((r=clk_prepare_enable(fb->clocks[i]))==0){
+			i++;
+			continue;
+		}
+		dev_warn(
+			dev,"enable clock %s failed: %s",
+			fb->clocks[i]->hw&&fb->clocks[i]->hw->name?fb->clocks[i]->hw->name:"?",strerror(r)
+		);
+		clk_put(fb->clocks[i]);
+		fb->clock_count--;
+		memmove(&fb->clocks[i],&fb->clocks[i+1],(fb->clock_count-i)*sizeof(*fb->clocks));
+		fb->clocks[fb->clock_count]=NULL;
+	}
 	return 0;
 fail:
-	simplefb_disable_clocks(fb);
+	/* Nothing is enabled yet: only drop the references. */
+	for(size_t i=0;i<fb->clock_count;i++)clk_put(fb->clocks[i]);
+	free(fb->clocks);
+	fb->clocks=NULL;
+	fb->clock_count=0;
 	return r;
 }
 
@@ -231,6 +251,8 @@ static int simplefb_probe(device*dev){
 	uint32_t width,height,stride;
 	size_t bits,bytes,min_stride,required;
 	if(unlikely(!dev||!dev->driver||!(fb=dev->data)))RET(EINVAL);
+	/* The native display driver owns (and has reset) the scanout hardware. */
+	if(display_firmware_framebuffers_retired())return ENODEV;
 	variant=dev->of.match?dev->of.match->data:NULL;
 	CHKRET(simplefb_validate_variant(dev,variant));
 	CHKRET(simplefb_get_memory(dev,fb));
@@ -272,8 +294,15 @@ static int simplefb_probe(device*dev){
 	fb->mode.buffer_length=required;
 	if(required>fb->memory->length)
 		e_dev_err(ENOSPC,dev,"framebuffer region too small");
-	CHKRET(simplefb_enable_clocks(dev,fb));
-	if((r=simplefb_enable_regulators(dev,fb))!=0)goto fail_clocks;
+	/* A boot console runs on the firmware's display state until providers exist. */
+	if((r=simplefb_enable_clocks(dev,fb))!=0){
+		if(!dev->features.early)return r;
+		dev_warn(dev,"clocks unavailable, keeping firmware state: %s",strerror(r));
+	}
+	if((r=simplefb_enable_regulators(dev,fb))!=0){
+		if(!dev->features.early)goto fail_clocks;
+		dev_warn(dev,"regulators unavailable, keeping firmware state: %s",strerror(r));
+	}
 	dev_info(
 		dev,"Simple framebuffer %"FMT_U32"x%"FMT_U32" %s at 0x%"FMT_H64" (0x%"FMT_HN")",
 		width,height,format,fb->memory->real,(uintn_t)fb->memory->base

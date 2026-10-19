@@ -11,6 +11,10 @@
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
 #include<kernel/soc/dma.h>
+#include<kernel/task/task.h>
+#include<kernel/soc/iommu.h>
+
+#define DSI_PANEL_WAIT_MS 5000U
 
 static int dsi_unregister_locked(qcom_dsi *d)
 {
@@ -111,6 +115,8 @@ static int dsi_unregister_components(qcom_dsi *d)
 	return r;
 }
 
+static int dsi_output_start(qcom_dsi*d);
+
 static int qcom_dsi_probe(device *dev)
 {
 	qcom_dsi *d;
@@ -130,6 +136,15 @@ static int qcom_dsi_probe(device *dev)
 		return ENODEV;
 	d->dev = dev;
 	if((r=dma_set_mask_and_coherent(dev,UINT32_MAX))!=0)return r;
+	/*
+	 * Linux allocates the command buffer in the MDSS address space: the
+	 * controller's DMA is translated with MDSS stream IDs, as the DPU's is.
+	 */
+	d->dma_dev=dev;
+	if(!iommu_device_is_attached(dev)&&dev->parent&&iommu_device_is_attached(dev->parent)){
+		d->dma_dev=dev->parent;
+		if((r=dma_set_mask_and_coherent(d->dma_dev,UINT32_MAX))!=0)return r;
+	}
 	d->raw_base=(uint8_t*)(uintptr_t)resource->base;
 	d->raw_length=(size_t)resource->length;
 	d->tx_dma=UINT64_MAX;
@@ -155,7 +170,7 @@ static int qcom_dsi_probe(device *dev)
 	}
 	if((r=dsi_acquire_resources(d))!=0)goto fail_resources;
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail_resources;
-	d->tx_buffer=dma_alloc_coherent(dev,DSI_TX_BUFFER_SIZE,&d->tx_dma);
+	d->tx_buffer=dma_alloc_coherent(d->dma_dev,DSI_TX_BUFFER_SIZE,&d->tx_dma);
 	if(!d->tx_buffer){
 		r=ENOMEM;
 		goto fail_resources;
@@ -244,41 +259,20 @@ static int qcom_dsi_probe(device *dev)
 	};
 	if((r=display_connector_register(d->pipeline,&d->connector))!=0)goto fail_components;
 	d->connector_registered=true;
-	r=display_output_init(
-		&d->output,
-		dev,
-		d->pipeline,
-		d->plane,
-		d->crtc,
-		&d->encoder,
-		&d->connector,
-		NULL,
-		0
-	);
-	if(r)goto fail_components;
-	d->output_initialized=true;
-	{
-		screen*output=display_get_screen(dev);
-		if(!output)r=ENODEV;
-		else{
-			r=screen_flush(output);
-			display_put_screen(output);
-		}
+	/*
+	 * A bonded master's panel is its own child node, so it can only probe
+	 * once this host is started. As Linux binds the DSI component when the
+	 * panel attaches, the output then starts from dsi_output_kick().
+	 */
+	if(d->bonded&&!dsi_find_panel(d)){
+		d->output_pending=true;
+		dev_info(
+			dev,"%s DSI%u bonded master host, version 0x%08x, IRQ %u, waiting for the panel",
+			d->variant->name,(unsigned)((resource->base>>13)&1U),d->hw_version,irq
+		);
+		return 0;
 	}
-	if(r!=0){
-		dev_warn(dev,"initial display flush failed: %s",strerror(r));
-		goto fail_components;
-	}
-	dev_info(
-		dev,
-		"%s DSI%u %s%s host, version 0x%08x, IRQ %u",
-		d->variant->name,
-		(unsigned)((resource->base>>13)&1U),
-		d->is_6g?"6G":"v2",
-		d->bonded?" bonded master":"",
-		d->hw_version,
-		irq
-	);
+	if((r=dsi_output_start(d))!=0)goto fail_components;
 	return 0;
 fail_components:
 	cleanup=dsi_unregister_components(d);
@@ -291,6 +285,89 @@ fail_resources:
 	if (cleanup)
 		dev->remove_pending = true;
 	return cleanup ? cleanup : r;
+}
+
+static int dsi_output_start(qcom_dsi*d){
+	device*dev=d->dev;
+	display_panel*panel;
+	screen*output;
+	int r;
+	/* The panel attaches after the connector exists; it alone knows the active area. */
+	if((panel=dsi_find_panel(d))!=NULL){
+		d->connector.width_mm=panel->width_mm;
+		d->connector.height_mm=panel->height_mm;
+	}
+	r=display_output_init(
+		&d->output,
+		dev,
+		d->pipeline,
+		d->plane,
+		d->crtc,
+		&d->encoder,
+		&d->connector,
+		NULL,
+		0
+	);
+	if(r)return r;
+	d->output_initialized=true;
+	if(!(output=display_get_screen(dev)))r=ENODEV;
+	else{
+		r=screen_flush(output);
+		display_put_screen(output);
+	}
+	if(r!=0){
+		dev_warn(dev,"initial display flush failed: %s",strerror(r));
+		return r;
+	}
+	dev_info(
+		dev,
+		"%s DSI%u %s%s host, version 0x%08x, IRQ %u",
+		d->variant->name,
+		(unsigned)((dev->res->base>>13)&1U),
+		d->is_6g?"6G":"v2",
+		d->bonded?" bonded master":"",
+		d->hw_version,
+		d->irq
+	);
+	return 0;
+}
+
+static int dsi_output_worker(void*arg){
+	qcom_dsi*d=arg;
+	qcom_dsi*peer=NULL;
+	int r=ETIMEDOUT;
+	/* The panel registers right after attaching both hosts. */
+	for(unsigned waited=0;waited<DSI_PANEL_WAIT_MS;waited+=10U){
+		if(__atomic_load_n(&d->retiring,__ATOMIC_ACQUIRE)){
+			r=ENODEV;
+			break;
+		}
+		if(dsi_find_panel(d)&&!dsi_resolve_bond(d,&peer)&&peer->attached){
+			r=0;
+			break;
+		}
+		task_msleep(10);
+	}
+	if(!r)r=dsi_output_start(d);
+	if(r)dev_warn(d->dev,"panel output start failed: %s",strerror(r));
+	else d->output_pending=false;
+	d->output_worker=false;
+	return r;
+}
+
+void dsi_output_kick(qcom_dsi*d){
+	task*worker;
+	if(!d||!d->output_pending||d->output_worker)return;
+	d->output_worker=true;
+	if(!(worker=task_create_kernel("qcom-dsi-output",dsi_output_worker,d))){
+		dev_warn(d->dev,"panel output task creation failed: %s",strerr);
+		d->output_worker=false;
+		return;
+	}
+	if(task_start(worker)!=0){
+		task_free(worker);
+		d->output_worker=false;
+	}
 }
 
 static int qcom_dsi_remove(device*dev){

@@ -241,11 +241,15 @@ typedef struct qcom_dpu_pipe{
 	uint8_t pixels_per_clock;
 	bool bound;
 	bool mode_on;
+	/* Video timing is programmed but starts after the first flush. */
+	bool timing_engine_pending;
 	bool video_mode;
 	bool dsc_configured;
 	bool dsc_video;
 	bool dsc_hw_on;
 	bool single_intf_split;
+	/* This pipe's SSPP and mixer are staged in its CTL. */
+	bool dma_routed;
 	bool frame_pending;
 	bool staged_valid;
 	bool scanout_cleanup_pending;
@@ -311,6 +315,7 @@ extern void dpu_write(qcom_dpu*dpu,unsigned reg,uint32_t value);
 extern void dpu_block_write(qcom_dpu*dpu,uint32_t base,unsigned reg,uint32_t value);
 extern uint32_t dpu_size(uint32_t width,uint32_t height);
 extern unsigned dpu_dsc_id(qcom_dpu_pipe*pipe);
+extern unsigned int dpu_pipe_ctl_index(const qcom_dpu_pipe *pipe);
 extern unsigned dpu_dsc_initial_lines(const display_dsc_config*config);
 extern int dpu_intf_for_graph_port(
 	const qcom_dpu_variant *variant, qcom_dpu_intf_type type,

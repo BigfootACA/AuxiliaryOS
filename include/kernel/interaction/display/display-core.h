@@ -180,6 +180,9 @@ struct display_device{
 	size_t layer_count;
 	uint64_t next_layer_sequence;
 	uint32_t next_layer_id;
+	/* Physical size of the output in millimetres, 0 when unknown. */
+	uint32_t width_mm;
+	uint32_t height_mm;
 	bool registered;
 	bool unregistering;
 	bool layers_managed;
@@ -195,6 +198,19 @@ extern int display_device_init(
 	const display_mode*modes,size_t mode_count,size_t current_mode
 );
 extern int display_device_unregister(display_device*display);
+/*
+ * Record the physical size, 0 marking an unknown dimension. Set it before
+ * display_device_init(), which keeps it and publishes the device with it.
+ */
+extern void display_device_set_physical_size(display_device*display,uint32_t width_mm,uint32_t height_mm);
+/* Physical size in millimetres; ENODATA when the output does not report it. */
+extern int display_get_physical_size(device*dev,uint32_t*width_mm,uint32_t*height_mm);
+/* Pixel density of the current mode along each axis, rounded to whole dots per inch. */
+extern int display_get_dpi(device*dev,uint32_t*dpi_x,uint32_t*dpi_y);
+/* Remove firmware framebuffers before a native driver takes over the scanout hardware. */
+extern int display_remove_firmware_framebuffers(device*native);
+/* True once a native driver has retired the firmware framebuffers; none may probe again. */
+extern bool display_firmware_framebuffers_retired(void);
 /* Acquire the current logical output screen. Call display_put_screen() when done. */
 extern screen*display_get_screen(device*dev);
 extern void display_put_screen(screen*scr);

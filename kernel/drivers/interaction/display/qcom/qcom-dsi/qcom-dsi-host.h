@@ -134,9 +134,15 @@
 #define DSI_IRQ_ERROR                  BIT(24)
 #define DSI_IRQ_MASK_ERROR             BIT(25)
 
+#define DSI_CMD_DMA_BROADCAST          BIT(31)
+#define DSI_CMD_DMA_BROADCAST_MASTER   BIT(30)
 #define DSI_CMD_DMA_FROM_FRAMEBUFFER   BIT(28)
 #define DSI_CMD_DMA_LOW_POWER          BIT(26)
 #define DSI_DMA_FIFO_READ_WATERMARK_15_16 0x30U
+#define DSI_DMA_FIFO_NO_WATERMARKS     (BIT(20) | BIT(16))
+#define DSI_VBIF_CTRL                  0x1c8U
+#define DSI_VBIF_CTRL_PRIORITY         7U
+#define DSI_6G_VERSION_2_8             0x20080000U
 #define DSI_TRIG_DMA_SW                4U
 #define DSI_TRIG_MDP_NONE              0U
 #define DSI_TRIG_BLOCK_DMA_IN_FRAME    BIT(12)
@@ -152,6 +158,8 @@
 #define DSI_DLN0_PHY_ERROR_MASK        0x00011111U
 #define DSI_FIFO_ERROR_MASK            0xcccc4489U
 #define DSI_FIFO_FATAL_ERROR_MASK      0x44444489U
+/* VIDEO_MDP over/underflow and the HS lane FIFOs fed by the video stream. */
+#define DSI_FIFO_VIDEO_PATH_MASK       0xcccc0009U
 #define DSI_CLK_ERROR_MASK             BIT(16)
 #define DSI_STATUS_ERROR_MASK          BIT(31)
 
@@ -310,6 +318,10 @@ typedef struct qcom_dsi{
 	bool connector_registered;
 	bool dpu_bound;
 	bool output_initialized;
+	bool output_pending;
+	bool output_worker;
+	/* Owner of the command buffer: the command DMA issues MDSS stream IDs. */
+	device*dma_dev;
 	bool downstream;
 	bool downstream_active;
 	bool downstream_panel_valid;
@@ -319,6 +331,8 @@ typedef struct qcom_dsi{
 	bool downstream_panel_prepared;
 	bool downstream_panel_enabled;
 	bool transfer_poll_reported;
+	bool video_fifo_reported;
+	uint32_t video_fifo_status;
 }qcom_dsi;
 
 extern const display_mipi_dsi_host_ops qcom_dsi_host_ops;
@@ -347,6 +361,7 @@ extern unsigned dsi_command_format(uint32_t format);
 extern bool dsi_wide_bus_enabled(const qcom_dsi *d);
 extern int dsi_calculate_rates(qcom_dsi*d,const display_timing*mode);
 
+extern void dsi_output_kick(qcom_dsi*d);
 extern int dsi_acquire_resources(qcom_dsi*d);
 extern int dsi_release_resources(qcom_dsi *d);
 extern int dsi_downstream_resolve(qcom_dsi*d);

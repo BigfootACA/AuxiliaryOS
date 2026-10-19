@@ -400,6 +400,8 @@ static int qcom_mdss_probe(device*dev){
 		goto fail;
 	}
 	if(mdss->reset){
+		/* The reset stops any firmware scanout; drop the boot framebuffer that relies on it. */
+		if((r=display_remove_firmware_framebuffers(dev))!=0)goto fail;
 		if((r=reset_control_assert(mdss->reset))!=0)goto fail;
 		usleep(20000);
 		if((r=reset_control_deassert(mdss->reset))!=0)goto fail;

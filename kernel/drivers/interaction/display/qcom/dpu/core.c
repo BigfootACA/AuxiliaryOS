@@ -185,7 +185,7 @@ void dpu_dsc_enable(qcom_dpu_pipe*pipe){
 	const display_dsc_config*c=&pipe->dsc;
 	const qcom_dpu_variant*v=dpu->variant;
 	unsigned index=(unsigned)(pipe-dpu->pipes),id=dpu_dsc_id(pipe);
-	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
+	unsigned ctl_index=dpu_pipe_ctl_index(pipe);
 	unsigned int active_slices = c->slice_count, initial_lines;
 	uint32_t bpp = c->bits_per_pixel;
 	uint32_t bank=dpu_dsc_bank(pipe),enc=dpu_dsc_encoder(pipe);
@@ -265,7 +265,7 @@ void dpu_dsc_disable(qcom_dpu_pipe*pipe){
 	qcom_dpu*dpu=pipe->dpu;
 	const qcom_dpu_variant*v=dpu->variant;
 	unsigned index=(unsigned)(pipe-dpu->pipes),id=dpu_dsc_id(pipe);
-	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
+	unsigned ctl_index=dpu_pipe_ctl_index(pipe);
 	uint32_t enc=dpu_dsc_encoder(pipe),control=dpu_dsc_control(pipe);
 	if(!pipe->dsc_hw_on)return;
 	if(dpu->variant->core_major<5U){
@@ -300,17 +300,16 @@ static uint32_t dpu_lm_v12_source(unsigned sspp){
 	return LM_SRC_SEL_RESET_V12&0xffU;
 }
 
+/*
+ * Each mixer blends only its own pipe, as the legacy CTL_LAYER route does. Both
+ * pipes in one stage would be a source split, which needs the right mixer flag
+ * (LM_OP_MODE bit 31) and pair-wide SSPP_OUT_XY; with both pipes at x=0 the
+ * mixers underran on every frame.
+ */
 static uint32_t dpu_lm_v12_source_select(qcom_dpu_pipe*pipe){
 	qcom_dpu*dpu=pipe->dpu;
-	qcom_dpu_pipe*first=pipe->split_owner?:pipe;
-	qcom_dpu_pipe*second=first->split_peer;
-	unsigned first_index=(unsigned)(first-dpu->pipes);
-	uint32_t value=dpu_lm_v12_source(dpu->variant->sspp_id[first_index]);
-	if(second){
-		unsigned second_index=(unsigned)(second-dpu->pipes);
-		value|=dpu_lm_v12_source(dpu->variant->sspp_id[second_index])<<8;
-	}else value|=LM_SRC_SEL_RESET_V12<<8;
-	return value;
+	unsigned index=(unsigned)(pipe-dpu->pipes);
+	return dpu_lm_v12_source(dpu->variant->sspp_id[index])|(LM_SRC_SEL_RESET_V12<<8);
 }
 
 void dpu_lm_v12_route(qcom_dpu_pipe*pipe,bool enable){

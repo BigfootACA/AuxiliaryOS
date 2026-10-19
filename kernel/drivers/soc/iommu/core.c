@@ -183,6 +183,20 @@ device *iommu_device_provider(device *consumer)
 	return provider;
 }
 
+int iommu_handoff_release(device*consumer){
+	iommu_attachment**attachments=NULL;
+	size_t count=0;
+	int r;
+	if(unlikely(!consumer))return EINVAL;
+	if((r=iommu_attachment_snapshot_get(consumer,&attachments,&count))!=0)return r;
+	for(size_t i=0;i<count&&!r;i++){
+		const iommu_ops*ops=attachments[i]->provider->ops;
+		r=ops->handoff_release?ops->handoff_release(attachments[i]->domain,consumer):ENOTSUP;
+	}
+	iommu_attachment_snapshot_put(attachments,count);
+	return r;
+}
+
 bool iommu_device_dma_direct(device*consumer){
 	iommu_attachment*attachment;
 	uintn_t flags;
@@ -274,6 +288,63 @@ fail:
 	return r;
 }
 
+static uint64_t read_cells(const fdt32_t*cells,int count){
+	uint64_t value=0;
+	for(int i=0;i<count;i++)value=(value<<32)|fdt32_to_cpu(cells[i]);
+	return value;
+}
+
+/*
+ * As Linux of_iommu_get_resv_regions(): a memory-region whose
+ * iommu-addresses names this consumer at its own physical address is a
+ * direct mapping, such as the scanout the firmware left running. It has to
+ * be in the page table before the stream is switched to the domain.
+ */
+static int map_direct_regions(device*consumer,iommu_provider*provider,iommu_domain*domain){
+	of_phandle_args args;
+	uint32_t self;
+	fdt tree;
+	int regions;
+	if(domain->dma_direct)return 0;
+	tree=of_node_get_fdt(&consumer->of);
+	if(!tree||consumer->of.node<0)return 0;
+	if(!(self=fdt_get_phandle(tree,consumer->of.node)))return 0;
+	if((regions=of_count_u32(&consumer->of,"memory-region"))<=0)return 0;
+	for(int index=0;index<regions;index++){
+		const fdt32_t*prop;
+		uint64_t base,size;
+		int parent,address_cells,size_cells,stride,len;
+		fdt region;
+		if(of_parse_phandle_with_fixed_args(&consumer->of,"memory-region",0,index,&args)!=0)continue;
+		region=of_node_get_fdt(&args.node);
+		if(!region||!(prop=fdt_getprop(region,args.node.node,"iommu-addresses",&len)))continue;
+		/* Without a physical range the region only reserves IOVA, which IOVA == PA already does. */
+		if(!of_get_reg(&args.node,0,&base,&size))continue;
+		if((parent=fdt_parent_offset(region,args.node.node))<0)return EINVAL;
+		address_cells=fdt_address_cells(region,parent);
+		size_cells=fdt_size_cells(region,parent);
+		if(address_cells<1||address_cells>2||size_cells<1||size_cells>2)return EINVAL;
+		stride=1+address_cells+size_cells;
+		if(len<=0||len%(stride*(int)sizeof(*prop)))return EINVAL;
+		for(int off=0;off<len/(int)sizeof(*prop);off+=stride){
+			uint64_t iova=read_cells(&prop[off+1],address_cells);
+			uint64_t length=read_cells(&prop[off+1+address_cells],size_cells);
+			int r;
+			if(fdt32_to_cpu(prop[off])!=self||!length)continue;
+			if(iova!=base||length>size||(iova&(PAGE_SIZE-1))){
+				dev_warn(consumer,"IOMMU region %#"FMT_H64"+%#"FMT_H64" is not a direct mapping, ignored",iova,length);
+				continue;
+			}
+			length=round_up(length,PAGE_SIZE);
+			r=provider->ops->map(domain,iova,iova,(size_t)length,IOMMU_READ|IOMMU_WRITE);
+			/* A shared domain may already hold the same direct range. */
+			if(r&&r!=EEXIST)return r;
+			dev_info(consumer,"IOMMU direct mapping %#"FMT_H64"+%#"FMT_H64,iova,length);
+		}
+	}
+	return 0;
+}
+
 static int attach_provider_group(
 	device*consumer,parsed_iommu*parsed,unsigned count,unsigned first,
 	iommu_attachment**attached
@@ -303,7 +374,12 @@ static int attach_provider_group(
 	}
 	domain->provider=provider;
 	if(!domain->aperture_end)domain->aperture_end=UINT64_MAX;
+	if((r=map_direct_regions(consumer,provider,domain))!=0){
+		provider->ops->domain_free(domain);
+		goto fail;
+	}
 	r=provider->ops->attach_dev(domain,consumer,attachment->specs,n);
+	if(!r&&provider->ops->flush_all)provider->ops->flush_all(domain);
 	if(r){
 		attach_error=r;
 		cleanup=provider->ops->detach_dev(domain,consumer);

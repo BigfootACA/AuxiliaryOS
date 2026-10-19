@@ -314,6 +314,8 @@ static int truly_nt35597_probe(device*dev){
 	ctx->panel=(display_panel){
 		.dev=dev,
 		.ops=&nt35597_panel_ops,
+		.width_mm=ctx->config->width_mm,
+		.height_mm=ctx->config->height_mm,
 		.private=ctx,
 	};
 	if((r=display_panel_register(&ctx->panel))!=0)goto fail;

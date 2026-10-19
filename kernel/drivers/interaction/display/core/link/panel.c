@@ -8,6 +8,7 @@
 #include<errno.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<kernel/core/of.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/display/backlight.h>
 
@@ -81,6 +82,12 @@ int display_panel_register(display_panel*panel){
 	display_panel*it;
 	backlight_device*backlight;
 	if(unlikely(!panel||!panel->dev||!panel->ops))RET(EINVAL);
+	/* As Linux panel-common: width-mm/height-mm describe the active area. */
+	if(!panel->width_mm||!panel->height_mm){
+		uint32_t width=0,height=0;
+		if(!of_read_u32(&panel->dev->of,"width-mm",&width)&&!of_read_u32(&panel->dev->of,"height-mm",&height))
+			panel->width_mm=width,panel->height_mm=height;
+	}
 	errno=0;
 	backlight=backlight_get_by_phandle(panel->dev,"backlight");
 	if(!backlight&&errno!=ENOENT)RET(errno?:EPROBE_DEFER);

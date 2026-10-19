@@ -325,6 +325,8 @@ static void dsi_program_controller(qcom_dsi*d,const display_timing*m){
 	dsi_write(d,DSI_DMA_FIFO_CTRL,DSI_DMA_FIFO_READ_WATERMARK_15_16);
 	value=DSI_TRIG_TE|(d->dma_trigger&7U)|(DSI_TRIG_MDP_NONE<<4)|(d->channel<<8);
 	if(!d->downstream&&d->is_6g&&d->hw_version>=DSI_6G_VERSION_1_2)value|=DSI_TRIG_BLOCK_DMA_IN_FRAME;
+	/* From controller 2.9 the vendor SM8750 driver sets bit 13 here instead of bit 12. */
+	if(d->hw_version>=0x20090000U)value=(value&~BIT(12))|BIT(13);
 	dsi_write(d,DSI_TRIG_CTRL,value);
 	dsi_write(d,DSI_CLKOUT_TIMING_CTRL,((uint32_t)d->phy_timing.clk_post<<8)|d->phy_timing.clk_pre);
 	if(d->is_6g&&d->hw_version>0x10000000U&&d->phy_timing.clk_pre_inc_by_2)dsi_write(d,DSI_T_CLK_PRE_EXTEND,1);
@@ -393,6 +395,27 @@ static int dsi_prepare_phy(qcom_dsi *d, qcom_dsi *peer, const display_timing *mo
 		.pll_peer = peer ? peer->dsi_phy : NULL,
 	};
 	return phy_configure(d->dsi_phy, &config);
+}
+
+/*
+ * As Linux msm_dsi_host_reset_phy(): reset the PHY through its controller
+ * before enabling it, so a cold PHY starts from its reset state.
+ */
+static int dsi_reset_phy(qcom_dsi *d)
+{
+	clk *iface = dsi_find_clock(d, "iface");
+	int r = iface ? clk_prepare_enable(iface) : 0;
+
+	if (r)
+		return r;
+	dsi_write(d, DSI_PHY_RESET, BIT(0));
+	mem_barrier();
+	usleep(1000);
+	dsi_write(d, DSI_PHY_RESET, 0);
+	usleep(100);
+	if (iface)
+		clk_disable_unprepare(iface);
+	return 0;
 }
 
 static int dsi_enable_phy(qcom_dsi *d)
@@ -493,6 +516,8 @@ static int dsi_power_on_locked(qcom_dsi *d, const display_timing *mode)
 		return r;
 	r = dsi_prepare_phy(d, NULL, mode, QCOM_DSI_PHY_STANDALONE);
 	if (!r)
+		r = dsi_reset_phy(d);
+	if (!r)
 		r = dsi_enable_phy(d);
 	if (!r)
 		r = dsi_enable_controller(d, mode);
@@ -543,6 +568,11 @@ static int dsi_power_on_pair_locked(qcom_dsi *d, qcom_dsi *peer, const display_t
 	r = dsi_prepare_phy(source, sink, mode, QCOM_DSI_PHY_MASTER);
 	if (!r)
 		r = dsi_prepare_phy(sink, source, mode, QCOM_DSI_PHY_SLAVE);
+	/* Linux resets both PHYs before either is enabled or its PLL is touched. */
+	if (!r)
+		r = dsi_reset_phy(source);
+	if (!r)
+		r = dsi_reset_phy(sink);
 	if (!r)
 		r = dsi_enable_phy(sink);
 	if (!r)

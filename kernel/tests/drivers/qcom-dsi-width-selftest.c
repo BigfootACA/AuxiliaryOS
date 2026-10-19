@@ -298,6 +298,46 @@ static void width_bonded(struct width_fixture *f)
 	      "bonded CPHY requests use 16-bit byte units and seven symbols per byte");
 }
 
+/*
+ * Xiaomi Pad 8 Pro: NT36532 3200x2136 at 120 Hz over two bonded 4-lane DSI 2.9
+ * links, RGB101010 video, DSC 1.1 10 bpc/8 bpp with two 800x24 slices per link.
+ * Linux dsi_host.c derives a 427 cycle compressed active width per link and
+ * 1.1975 Gbps per lane; its floor rounding gives 159667101/149687907 Hz, one
+ * and two Hz below the rounded-up requests here.
+ */
+static void width_piano(struct width_fixture *f)
+{
+	qcom_dsi *d = &f->host;
+	bool rates;
+
+	width_configure(f, 10, true);
+	d->bonded = true;
+	d->hw_version = 0x20090000U;
+	d->phy_timing.byte_intf_clk_div_2 = true;
+	d->timing = (display_timing) {
+		.clock_khz = 969645,
+		.hdisplay = 3200, .hsync_start = 3434, .hsync_end = 3466, .htotal = 3498,
+		.vdisplay = 2136, .vsync_start = 2204, .vsync_end = 2206, .vtotal = 2310,
+	};
+	f->dsc = (display_dsc_config) {
+		.slice_width = 800, .slice_height = 24, .slice_count = 2,
+		.slice_chunk_size = 800, .bits_per_component = 10, .bits_per_pixel = 128,
+		.pic_width = 3200, .pic_height = 2136,
+	};
+	dsi_reprogram_controller(d);
+	check(dsi_read(d, DSI_ACTIVE_H) == ((459U << 16) | 32U) &&
+		dsi_read(d, DSI_ACTIVE_V) == ((2242U << 16) | 106U) &&
+		dsi_read(d, DSI_TOTAL) == ((2309U << 16) | 575U) &&
+		dsi_read(d, DSI_ACTIVE_HSYNC) == (16U << 16) &&
+		dsi_read(d, DSI_ACTIVE_VSYNC_VPOS) == (2U << 16),
+	      "piano link timing uses 427 compressed active cycles of a 576 cycle line");
+	check(dsi_read(d, DSI_VIDEO_COMPRESSION_CTRL) == 0x03200b51U &&
+		(dsi_read(d, DSI_VID_CFG0) & DSI_VID_DATABUS_WIDEN),
+	      "piano link sends two 800 byte packets per line on a widened bus");
+	rates = width_request_rates(f, 159667102, 149687909, 1197503272, 598751632, 74843954);
+	check(rates, "piano link clocks run each lane at 1.1975 Gbps");
+}
+
 static int qcom_dsi_width_selftest(void)
 {
 	struct width_fixture *f;
@@ -314,6 +354,7 @@ static int qcom_dsi_width_selftest(void)
 		width_matrix(f);
 		width_transitions(f);
 		width_bonded(f);
+		width_piano(f);
 	}
 	for (unsigned int i = 0; i < f->host.clock_count; i++)
 		clk_put(f->host.clocks[i]);

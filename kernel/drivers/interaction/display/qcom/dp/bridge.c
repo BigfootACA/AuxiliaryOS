@@ -65,6 +65,26 @@ size_t qcom_dp_build_link_candidates(qcom_dp *dp, const display_timing *mode,
 	return count;
 }
 
+/*
+ * The CRTC starts its interface timing engine between bridge pre_enable and
+ * enable, and a timing engine started without its pixel clock never finishes
+ * its first frame. Clock the first stream here, as MST streams already are.
+ * The rate is set after link training, because the clock divides the PHY link
+ * rate that training selects.
+ */
+static int dp_bridge_clock_stream(qcom_dp *dp, const display_timing *mode)
+{
+	uint64_t rate = (uint64_t)mode->clock_khz * 1000U / qcom_dp_pixels_per_clock(dp);
+	int r;
+
+	if (dp->pixel_clock) {
+		r = clk_set_rate(dp->pixel_clock, rate);
+		if (r)
+			return r;
+	}
+	return qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_STREAM0);
+}
+
 static int dp_bridge_pre_enable(display_bridge*bridge,const display_timing*mode){
 	qcom_dp*dp=bridge?bridge->private:NULL;
 	struct qcom_dp_link_candidate candidates[DP_MAX_LINK_CANDIDATES];
@@ -96,7 +116,7 @@ static int dp_bridge_pre_enable(display_bridge*bridge,const display_timing*mode)
 		if (!last) {
 			last = qcom_dp_mst_prepare(dp, mode);
 			if (!last)
-				return 0;
+				return dp_bridge_clock_stream(dp, mode);
 			r = qcom_dp_mst_release_payload(dp);
 			if (r)
 				return r;
@@ -107,7 +127,6 @@ static int dp_bridge_pre_enable(display_bridge*bridge,const display_timing*mode)
 
 static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	qcom_dp*dp=bridge?bridge->private:NULL;
-	uint64_t pixel_rate;
 	int r;
 	if(unlikely(!dp||!mode||!dp->trained||!dp->phy_powered))return EINVAL;
 	if (dp->tpg_active)
@@ -115,10 +134,7 @@ static int dp_bridge_enable(display_bridge*bridge,const display_timing*mode){
 	r = qcom_dp_tpg_check(dp, mode);
 	if (r)
 		return r;
-	pixel_rate=(uint64_t)mode->clock_khz*1000U;
-	pixel_rate /= qcom_dp_pixels_per_clock(dp);
-	if(dp->pixel_clock&&(r=clk_set_rate(dp->pixel_clock,pixel_rate))!=0)return r;
-	r = qcom_dp_enable_clocks(dp, QCOM_DP_CLOCK_STREAM0);
+	r = dp_bridge_clock_stream(dp, mode);
 	if (r)
 		return r;
 	if((r=qcom_dp_program_stream(dp,mode))!=0)return r;

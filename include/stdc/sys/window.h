@@ -53,6 +53,7 @@ enum window_pixel_format{
 #define WINDOW_FEATURE_MANAGER_SNAPSHOT UINT32_C(0x00002000)
 #define WINDOW_FEATURE_NO_KEYBOARD_FOCUS UINT32_C(0x00004000)
 #define WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS UINT32_C(0x00008000)
+#define WINDOW_FEATURE_PHYSICAL_SIZE UINT32_C(0x00010000)
 
 #define WINDOW_CREATE_VISIBLE           UINT32_C(0x00000001)
 #define WINDOW_CREATE_NO_INPUT          UINT32_C(0x00000002)
@@ -214,7 +215,12 @@ struct window_ioctl_caps{
 	__u32 preferred_format;
 	__u32 reserved0;
 	__aligned_u64 output_generation;
-	__u64 reserved[3];
+	/* Valid with WINDOW_FEATURE_PHYSICAL_SIZE: active area and pixel density. */
+	__u32 width_mm;
+	__u32 height_mm;
+	__u32 dpi_x;
+	__u32 dpi_y;
+	__u64 reserved[1];
 };
 
 struct window_ioctl_create{

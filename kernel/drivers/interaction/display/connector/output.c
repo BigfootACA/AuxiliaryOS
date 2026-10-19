@@ -665,9 +665,12 @@ int display_output_refresh_link(display_output *output,
 		old.modes = NULL;
 	}
 	display_link_modes_free(dev, &old);
-	if (!error && next.count)
+	if (!error && next.count) {
+		display_device_set_physical_size(&output->display, output->connector->width_mm,
+						 output->connector->height_mm);
 		error = display_device_init(&output->display, dev, next.scanout,
 					    next.size, next.modes, next.count, next.selected);
+	}
 	(void)mutex_lock_uninterruptible(&output->commit_lock);
 	if (error) {
 		int stop = display_output_disable_locked(output);
@@ -1082,6 +1085,8 @@ route:
 		if(r)goto fail_output;
 	}
 	if (count) {
+		display_device_set_physical_size(&output->display, connector->width_mm,
+						 connector->height_mm);
 		r = display_device_init(&output->display, dev, output->scanout,
 					max_size, output->modes, count, preferred);
 		if (r)

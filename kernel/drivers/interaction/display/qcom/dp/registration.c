@@ -88,6 +88,22 @@ static int dp_release(qcom_dp*dp){
 	return 0;
 }
 
+/*
+ * The next OS connects the MDSS interrupt before it programs this controller:
+ * leave it no event enabled or latched. Tasks are frozen, so registers only.
+ */
+static int qcom_dp_handoff_stop(device*dev){
+	qcom_dp*dp=dev?dev->data:NULL;
+	if(!dp||!dp->irq_enabled)return 0;
+	qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS,DP_AUX_IRQS<<DP_INTR_ACK_SHIFT);
+	qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS2,DP_STREAM_IRQS<<DP_INTR_ACK_SHIFT);
+	if(dp->ahb.length>=REG_DP_INTR_STATUS5+sizeof(uint32_t))
+		qcom_dp_ahb_write(dp,REG_DP_INTR_STATUS5,DP_MST_VCPF_IRQS<<DP_INTR_ACK_SHIFT);
+	qcom_dp_aux_write(dp,REG_DP_HPD_INT_MASK,0);
+	qcom_dp_aux_write(dp,REG_DP_HPD_INT_ACK,DP_HPD_IRQS);
+	return 0;
+}
+
 static int qcom_dp_probe(device*dev){
 	qcom_dp*dp;
 	display_pipeline*pipeline;
@@ -223,7 +239,7 @@ static int qcom_dp_probe(device*dev){
 	irq_enable(irq);
 	dp->irq_enabled=true;
 	stage = "DMA handoff";
-	if((r=device_dma_handoff_register(&dp->handoff,dev,NULL))!=0)goto fail;
+	if((r=device_dma_handoff_register(&dp->handoff,dev,qcom_dp_handoff_stop))!=0)goto fail;
 	dp->dma_handoff_registered=true;
 	dev_info(
 		dev,
@@ -237,7 +253,9 @@ static int qcom_dp_probe(device*dev){
 	);
 	return 0;
 fail:
-	dev_error(dev, "DP %s failed: %s", stage, strerror(r));
+	/* A deferral is retried once its supplier probes; it is not a failure. */
+	if (r != EPROBE_DEFER)
+		dev_error(dev, "DP %s failed: %s", stage, strerror(r));
 	{
 		int cleanup=dp_release(dp);
 		if(cleanup){

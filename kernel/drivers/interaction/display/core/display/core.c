@@ -99,6 +99,41 @@ display_device*display_from_device(device*dev){
 	return display;
 }
 
+void display_device_set_physical_size(display_device*display,uint32_t width_mm,uint32_t height_mm){
+	if(unlikely(!display))return;
+	/* A single known dimension cannot give a density for both axes. */
+	if(!width_mm||!height_mm)width_mm=height_mm=0;
+	__atomic_store_n(&display->width_mm,width_mm,__ATOMIC_RELAXED);
+	__atomic_store_n(&display->height_mm,height_mm,__ATOMIC_RELAXED);
+}
+
+int display_get_physical_size(device*dev,uint32_t*width_mm,uint32_t*height_mm){
+	display_device*display=display_from_device(dev);
+	uint32_t width,height;
+	if(unlikely(!display||!width_mm||!height_mm))RET(EINVAL);
+	width=__atomic_load_n(&display->width_mm,__ATOMIC_RELAXED);
+	height=__atomic_load_n(&display->height_mm,__ATOMIC_RELAXED);
+	if(!width||!height)RET(ENODATA);
+	*width_mm=width,*height_mm=height;
+	return 0;
+}
+
+int display_get_dpi(device*dev,uint32_t*dpi_x,uint32_t*dpi_y){
+	display_mode mode;
+	uint32_t width_mm,height_mm;
+	uint64_t x,y;
+	if(unlikely(!dpi_x||!dpi_y))RET(EINVAL);
+	CHKRET(display_get_physical_size(dev,&width_mm,&height_mm));
+	CHKRET(display_mode_current(dev,NULL,&mode));
+	if(unlikely(mode.width>UINT32_MAX||mode.height>UINT32_MAX))RET(EOVERFLOW);
+	/* dpi = pixels * 25.4 / mm, rounded to the nearest integer. */
+	x=((uint64_t)mode.width*254U+(uint64_t)width_mm*5U)/((uint64_t)width_mm*10U);
+	y=((uint64_t)mode.height*254U+(uint64_t)height_mm*5U)/((uint64_t)height_mm*10U);
+	if(unlikely(!x||!y||x>UINT32_MAX||y>UINT32_MAX))RET(ERANGE);
+	*dpi_x=(uint32_t)x,*dpi_y=(uint32_t)y;
+	return 0;
+}
+
 display_layer*display_layer_valid(display_layer*layer){
 	if(unlikely(!layer||!layer->registered||!layer->display||
 		!layer->display->registered||layer->display->unregistering||
@@ -878,6 +913,7 @@ int display_device_init(
 	const display_mode*modes,size_t mode_count,size_t current_mode
 ){
 	size_t i,j,required;
+	uint32_t width_mm,height_mm;
 	bool invalid;
 	int r;
 	invalid=!display||!dev||!buffer||!buffer_length||!modes||!mode_count||current_mode>=mode_count;
@@ -888,7 +924,11 @@ int display_device_init(
 		if(unlikely(required>buffer_length))RET(ENOSPC);
 		for(j=0;j<i;j++)if(unlikely(modes[j].id==modes[i].id))RET(EEXIST);
 	}
+	/* Clients open the device as soon as it is published, so its size must already be there. */
+	width_mm=display->width_mm,height_mm=display->height_mm;
 	memzero(display,sizeof(*display));
+	display->width_mm=width_mm,display->height_mm=height_mm;
+	if(width_mm)dev_info(dev,"physical size %"FMT_U32"x%"FMT_U32" mm",width_mm,height_mm);
 	r=screen_init(
 		&display->screen,buffer,buffer_length,
 		modes[current_mode].width,modes[current_mode].height,
@@ -1003,4 +1043,44 @@ size_t display_mode_count(device*dev){
 	if(display->registered)count=display->mode_count;
 	spinlock_unlock_irqrestore(&display->screen.lock,flags);
 	return count;
+}
+
+static bool firmware_framebuffers_retired;
+
+bool display_firmware_framebuffers_retired(void){
+	return __atomic_load_n(&firmware_framebuffers_retired,__ATOMIC_ACQUIRE);
+}
+
+int display_remove_firmware_framebuffers(device*native){
+	device*dev;
+	int r;
+	if(unlikely(!native))return EINVAL;
+	/*
+	 * As Linux sysfb_disable(): the native driver is about to reset the
+	 * scanout, so a firmware framebuffer device that has not probed yet must
+	 * not bind afterwards and take the display clocks back.
+	 */
+	__atomic_store_n(&firmware_framebuffers_retired,true,__ATOMIC_RELEASE);
+	while((dev=device_find_by_driver_id("simplefb"))&&dev->status==DEVICE_STARTED){
+		dev_info(native,"removing firmware framebuffer %s",dev->id);
+		/* Like Linux aperture removal unbinding fbcon, the console on top goes first. */
+		for(;;){
+			list_ext*first;
+			device*child=NULL;
+			spinlock_lock(&dev->lock);
+			if((first=list_first_ext(dev->children)))child=LIST_DATA(first,device*);
+			spinlock_unlock(&dev->lock);
+			if(!child)break;
+			dev_info(native,"removing %s on firmware framebuffer %s",child->id,dev->id);
+			if((r=device_unregister(child))!=0){
+				dev_warn(native,"%s removal failed: %s",child->id,strerror(r));
+				return r;
+			}
+		}
+		if((r=device_unregister(dev))!=0){
+			dev_warn(native,"firmware framebuffer %s removal failed: %s",dev->id,strerror(r));
+			return r;
+		}
+	}
+	return 0;
 }

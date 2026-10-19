@@ -182,6 +182,62 @@ static void dsi_phy_disable_pll_10nm_bias(qcom_dsi_phy *d)
 	usleep(1);
 }
 
+/* Same bands and comparisons as Linux dsi_pll_calc_dec_frac() for each 7nm PHY revision. */
+static uint32_t dsi_phy_7nm_clock_inverters(const qcom_dsi_phy *d)
+{
+	static const struct {
+		uint64_t below;
+		uint8_t value;
+	} v7_2[] = {
+		{ 163000000ULL, 0xa0 }, { 175000000ULL, 0x20 }, { 325000000ULL, 0xa0 },
+		{ 350000000ULL, 0x20 }, { 650000000ULL, 0xa0 }, { 700000000ULL, 0x20 },
+		{ 1300000000ULL, 0xa0 }, { 2500000000ULL, 0x20 }, { 4000000000ULL, 0x00 },
+	};
+	uint32_t quirks = d->variant->quirks;
+	uint64_t rate = d->vco_rate;
+
+	if (quirks & DSI_PHY_QUIRK_V4_0)
+		return 0x28;
+	if (quirks & DSI_PHY_QUIRK_V7_2) {
+		for (unsigned int i = 0; i < ARRAY_SIZE(v7_2); i++)
+			if (rate < v7_2[i].below)
+				return v7_2[i].value;
+		return 0x40;
+	}
+	if (quirks & DSI_PHY_QUIRK_V5_2)
+		return rate <= 1300000000ULL ? 0xa0 : rate <= 2500000000ULL ? 0x20 :
+		       rate <= 4000000000ULL ? 0x00 : 0x40;
+	if (quirks & DSI_PHY_QUIRK_V4_1)
+		return rate <= 1000000000ULL ? 0xa0 : rate <= 2500000000ULL ? 0x20 :
+		       rate <= 3020000000ULL ? 0x00 : 0x40;
+	return rate <= 1000000000ULL ? 0xa0 : rate <= 2500000000ULL ? 0x20 :
+	       rate <= 3500000000ULL ? 0x00 : 0x40;
+}
+
+/* Same per-revision selection as Linux dsi_pll_config_hzindep_reg(). */
+static uint32_t dsi_phy_7nm_vco_config(const qcom_dsi_phy *d)
+{
+	uint32_t quirks = d->variant->quirks;
+	uint64_t rate = d->vco_rate;
+	uint32_t value = 0;
+
+	if (quirks & DSI_PHY_QUIRK_V4_1) {
+		if (rate < 1520000000ULL)
+			value = 0x08;
+		else if (rate < 2990000000ULL)
+			value = 0x01;
+	}
+	if (quirks & (DSI_PHY_QUIRK_V4_2 | DSI_PHY_QUIRK_V4_3)) {
+		if (rate < 1520000000ULL)
+			value = 0x08;
+		else if (rate >= 2990000000ULL)
+			value = 0x01;
+	}
+	if (quirks & (DSI_PHY_QUIRK_V5_2 | DSI_PHY_QUIRK_V7_2))
+		value = rate < 1557000000ULL ? 0x08 : 0x01;
+	return value;
+}
+
 static int dsi_phy_program_pll_modern(qcom_dsi_phy *d)
 {
 	qcom_dsi_phy *peer = d->config.usecase == QCOM_DSI_PHY_MASTER ? dsi_phy_pll_peer(d) : NULL;
@@ -201,17 +257,7 @@ static int dsi_phy_program_pll_modern(qcom_dsi_phy *d)
 	dec = (uint32_t)(scaled >> 18);
 	frac = (uint32_t)(scaled & BITMASK(18));
 	if (v7) {
-		if (d->variant->quirks & DSI_PHY_QUIRK_V4_0)
-			inverters = 0x28;
-		else if (d->variant->quirks & (DSI_PHY_QUIRK_V5_2 | DSI_PHY_QUIRK_V7_2))
-			inverters = d->vco_rate <= 1300000000ULL   ? 0xa0
-				    : d->vco_rate <= 2500000000ULL ? 0x20
-				    : d->vco_rate <= 4000000000ULL ? 0
-								   : 0x40;
-		else
-			inverters = d->vco_rate <= 1000000000ULL   ? 0xa0
-				    : d->vco_rate <= 2500000000ULL ? 0x20
-								   : 0;
+		inverters = dsi_phy_7nm_clock_inverters(d);
 		pll_write(d, 0xbc, 0x12);
 		pll_write(d, 0xe0, dec);
 		pll_write(d, 0xe4, frac & 0xff);
@@ -221,9 +267,9 @@ static int dsi_phy_program_pll_modern(qcom_dsi_phy *d)
 		pll_write(d, 0x194, 0x06);
 		pll_write(d, 0x250, d->cphy ? 0 : 0x10);
 		pll_write(d, 0x248, inverters);
-		pll_write(d, 0x258, d->vco_rate >= 3100000000ULL ? 3 : 1);
-		pll_write(d, 0x240,
-			  d->vco_rate < 1520000000ULL ? 8 : (d->vco_rate < 2990000000ULL ? 1 : 0));
+		pll_write(d, 0x258,
+			  !(d->variant->quirks & DSI_PHY_QUIRK_V4_0) && d->vco_rate >= 3100000000ULL ? 3 : 1);
+		pll_write(d, 0x240, dsi_phy_7nm_vco_config(d));
 		pll_write(d, 0x04, 0x03);
 		pll_write(d, 0x10, 0);
 		pll_write(d, 0x20, 0);
@@ -241,8 +287,12 @@ static int dsi_phy_program_pll_modern(qcom_dsi_phy *d)
 		pll_write(d, 0x190, 0x80);
 		pll_write(d, 0x90, 0x2f);
 		pll_write(d, 0x94, (d->variant->quirks & DSI_PHY_QUIRK_V4_0) ? 0x22 : 0x3f);
-		if (!(d->variant->quirks & DSI_PHY_QUIRK_V4_0))
+		if (!(d->variant->quirks & DSI_PHY_QUIRK_V4_0)) {
 			pll_write(d, 0x260, 0x22);
+			/* As Linux dsi_pll_config_hzindep_reg(), the slave PLL gets it too. */
+			if (peer)
+				pll_write(peer, 0x260, 0x22);
+		}
 		pll_write(d, 0x154, 0);
 	} else {
 		if (d->variant->downstream_pll_provider)
@@ -319,6 +369,12 @@ static int dsi_phy_program_pll_modern(qcom_dsi_phy *d)
 	dsi_phy_global_clock(d, true);
 	if (peer)
 		dsi_phy_global_clock(peer, true);
+	/* As Linux dsi_pll_7nm_vco_prepare(), release the clock return buffer on both PHYs. */
+	if (v7) {
+		phy_write(d, 0x1c, 1);
+		if (peer)
+			phy_write(peer, 0x1c, 1);
+	}
 	d->pll_on = true;
 	return 0;
 }

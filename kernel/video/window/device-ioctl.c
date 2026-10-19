@@ -429,6 +429,10 @@ int window_device_ioctl(
 					WINDOW_FORMAT_BIT(WINDOW_FORMAT_ABGR8888)|
 					WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888)|
 					WINDOW_FORMAT_BIT(WINDOW_FORMAT_RGBA8888);
+				if(!display_get_physical_size(opened->device->display,&caps.width_mm,&caps.height_mm)&&
+					!display_get_dpi(opened->device->display,&caps.dpi_x,&caps.dpi_y))
+					caps.features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+				else caps.width_mm=caps.height_mm=caps.dpi_x=caps.dpi_y=0;
 				if(window_uapi_copy_to(mm,value,&caps,sizeof(caps))!=0)r=EFAULT;
 			}
 			display_put_screen(output);

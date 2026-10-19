@@ -52,6 +52,18 @@ static bool dsi_nonfatal_fifo_event(const qcom_dsi_error_snapshot*error){
 		!(error->fifo&DSI_FIFO_FATAL_ERROR_MASK)&&!error->clock&&!error->status;
 }
 
+/*
+ * As Linux dsi_fifo_status(): while video streams, the MDP and HS lane FIFO
+ * flags belong to the video path. They are cleared and reported, but a
+ * command's result follows its own DMA completion.
+ */
+static void dsi_command_view(qcom_dsi*d,const qcom_dsi_error_snapshot*error,qcom_dsi_error_snapshot*command){
+	*command=*error;
+	if(!d->streaming||!(error->fifo&DSI_FIFO_VIDEO_PATH_MASK))return;
+	command->fifo&=~DSI_FIFO_VIDEO_PATH_MASK;
+	__atomic_store_n(&d->video_fifo_status,error->fifo,__ATOMIC_RELAXED);
+}
+
 static void dsi_capture_errors(qcom_dsi*d,uint32_t intr,qcom_dsi_error_snapshot*error){
 	*error=(qcom_dsi_error_snapshot){
 		.intr=intr,
@@ -87,11 +99,18 @@ static void dsi_clear_pending_errors(qcom_dsi*d){
 }
 
 static int dsi_check_command_errors(qcom_dsi*d){
-	qcom_dsi_error_snapshot error;
+	qcom_dsi_error_snapshot error,command;
 	uint32_t intr=dsi_read(d,DSI_INTR_CTRL);
 	uintn_t flags;
 	dsi_capture_errors(d,intr,&error);
-	if(!dsi_error_present(&error))return 0;
+	dsi_command_view(d,&error,&command);
+	if(!dsi_error_present(&command)){
+		if(error.fifo!=command.fifo){
+			dsi_clear_errors(d,&error);
+			if(intr&DSI_IRQ_ERROR)dsi_write(d,DSI_INTR_CTRL,intr);
+		}
+		return 0;
+	}
 	flags=spinlock_lock_irqsave(&d->irq_lock);
 	d->transfer_error=error;
 	spinlock_unlock_irqrestore(&d->irq_lock,flags);
@@ -156,7 +175,7 @@ static void dsi_trace_command(qcom_dsi*d,unsigned sequence,const char*stage,cons
 	uint32_t word=0;
 	if(sequence>8U)return;
 	if(packet)memcpy(&word,packet,sizeof(word));
-	dev_info(
+	dev_debug(
 		d->dev,
 		"command %u %s: packet %02x %02x %02x %02x word %#x result %d CTRL %#x STATUS0 %#x FIFO %#x IRQ %#x TIMEOUT %#x "
 		"TRIG_CTRL %#x TRIG_DMA %#x LANE_STATUS %#x LANE_CTRL %#x",
@@ -185,9 +204,17 @@ bool dsi_irq_handler(unsigned irq,void*arg){
 		return true;
 	}
 	if(status&DSI_IRQ_ERROR){
+		qcom_dsi_error_snapshot command;
 		dsi_capture_errors(d,status,&error);
-		failed=dsi_error_present(&error);
-		completed=dsi_nonfatal_fifo_event(&error);
+		dsi_command_view(d,&error,&command);
+		failed=dsi_error_present(&command);
+		completed=dsi_nonfatal_fifo_event(&command);
+		/*
+		 * As Linux dsi_error(): a video-path FIFO error stays asserted
+		 * while it persists, so mask the error line instead of taking
+		 * it again at line rate. The next command re-arms it.
+		 */
+		if(!failed&&!completed&&error.fifo!=command.fifo)status&=~DSI_IRQ_MASK_ERROR;
 	}
 	if(status&DSI_IRQ_ERROR)dsi_clear_errors(d,&error);
 	dsi_write(d,DSI_INTR_CTRL,status);
@@ -213,9 +240,11 @@ static bool dsi_command_status(qcom_dsi*d,int*result){
 	status=dsi_read(d,DSI_INTR_CTRL);
 	if(!(status&(DSI_IRQ_CMD_DMA_DONE|DSI_IRQ_ERROR)))return false;
 	if(status&DSI_IRQ_ERROR){
+		qcom_dsi_error_snapshot command;
 		dsi_capture_errors(d,status,&error);
-		failed=dsi_error_present(&error);
-		completed=dsi_nonfatal_fifo_event(&error);
+		dsi_command_view(d,&error,&command);
+		failed=dsi_error_present(&command);
+		completed=dsi_nonfatal_fifo_event(&command);
 	}
 	if(status&DSI_IRQ_ERROR)dsi_clear_errors(d,&error);
 	dsi_write(d,DSI_INTR_CTRL,status);
@@ -458,7 +487,7 @@ static int dsi_packet_prepare(struct dsi_packet *packet, qcom_dsi *d, uint8_t ch
 				     read, &dma_size);
 	if (r)
 		return r;
-	dma_sync_single_for_device(d->dev, d->tx_dma, dma_size, DMA_TO_DEVICE);
+	dma_sync_single_for_device(d->dma_dev ?: d->dev, d->tx_dma, dma_size, DMA_TO_DEVICE);
 	if (read && d->is_6g && d->hw_version >= DSI_6G_VERSION_1_1) {
 		dsi_write(d, DSI_RDBK_DATA_CTRL, DSI_RDBK_CLEAR);
 		mem_barrier();
@@ -486,7 +515,17 @@ static int dsi_packet_prepare(struct dsi_packet *packet, qcom_dsi *d, uint8_t ch
 	else
 		dma_ctrl &= ~DSI_CMD_DMA_LOW_POWER;
 	dsi_write(d, DSI_CMD_DMA_CTRL, dma_ctrl);
-	dsi_write(d, DSI_DMA_FIFO_CTRL, DSI_DMA_FIFO_READ_WATERMARK_15_16);
+	if (d->is_6g && d->hw_version >= DSI_6G_VERSION_2_8) {
+		/*
+		 * As the vendor dsi_ctrl_hw_cmn_kickoff_command(): v2.8+
+		 * fetches with both FIFO watermarks off and VBIF priority 7
+		 * (shipped SM8750 driver reads back 0x110000 and 7).
+		 */
+		dsi_write(d, DSI_DMA_FIFO_CTRL, dsi_read(d, DSI_DMA_FIFO_CTRL) | DSI_DMA_FIFO_NO_WATERMARKS);
+		dsi_write(d, DSI_VBIF_CTRL, dsi_read(d, DSI_VBIF_CTRL) | DSI_VBIF_CTRL_PRIORITY);
+	} else {
+		dsi_write(d, DSI_DMA_FIFO_CTRL, DSI_DMA_FIFO_READ_WATERMARK_15_16);
+	}
 	dsi_write(d, DSI_TEST_PATTERN_GEN_CTRL, 0);
 	dsi_write(d, DSI_DMA_BASE, (uint32_t)d->tx_dma);
 	dsi_write(d, DSI_DMA_LEN, (uint32_t)dma_size);
@@ -513,6 +552,11 @@ static int dsi_packet_finish(struct dsi_packet *packet)
 	if (polled && !d->transfer_poll_reported) {
 		dev_info(d->dev, "command DMA completion uses hardware-status polling fallback");
 		d->transfer_poll_reported = true;
+	}
+	if (!d->video_fifo_reported && __atomic_load_n(&d->video_fifo_status, __ATOMIC_RELAXED)) {
+		dev_warn(d->dev, "video FIFO errors while streaming: FIFO_STATUS %#x",
+			 __atomic_load_n(&d->video_fifo_status, __ATOMIC_RELAXED));
+		d->video_fifo_reported = true;
 	}
 	if (!r) {
 		r = dsi_wait_idle(d, DSI_TRANSFER_IDLE_TIMEOUT_US);
@@ -561,12 +605,20 @@ static int dsi_submit_pair(qcom_dsi *first, qcom_dsi *trigger, uint8_t channel, 
 		dsi_packet_restore(&packets[0]);
 		return r;
 	}
-	/* Each controller uses its own DMA mapping, staged before either trigger. */
+	/*
+	 * As the vendor dsi_display_broadcast_cmd() programs it (read back from
+	 * the shipped driver: DSI0 0xd4000000, DSI1 0x94000000), the first
+	 * controller fetches the command and broadcasts it to both links. The
+	 * second link never fetches on its own: triggering it alone stalls.
+	 */
+	dsi_write(trigger, DSI_CMD_DMA_CTRL, dsi_read(trigger, DSI_CMD_DMA_CTRL) | DSI_CMD_DMA_BROADCAST);
+	dsi_write(first, DSI_CMD_DMA_CTRL,
+		  dsi_read(first, DSI_CMD_DMA_CTRL) | DSI_CMD_DMA_BROADCAST | DSI_CMD_DMA_BROADCAST_MASTER);
 	dsi_trace_command(first, packets[0].sequence, "pre-trigger", first->tx_buffer, 0);
-	dsi_trace_command(trigger, packets[1].sequence, "pre-trigger", trigger->tx_buffer, 0);
+	/* As dsi_display_broadcast_cmd(): the listening link is triggered before the master. */
 	mem_barrier();
-	dsi_packet_trigger(&packets[0]);
 	dsi_packet_trigger(&packets[1]);
+	dsi_packet_trigger(&packets[0]);
 	mem_barrier();
 	r = dsi_packet_finish(&packets[0]);
 	other = dsi_packet_finish(&packets[1]);
@@ -685,6 +737,7 @@ static int qcom_dsi_host_attach_locked(display_mipi_dsi_host *host, unsigned int
 	d->format = format;
 	d->mode_flags = mode_flags;
 	d->attached = true;
+	dsi_output_kick(d);
 	return 0;
 }
 

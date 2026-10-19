@@ -394,37 +394,56 @@ static bool dma_iommu_unmap_page(device*dev,uint64_t iova){
 	return unmapped;
 }
 
+/* Every IOMMU unmap ends with a full TLB flush, too costly to pay for each page
+ * of a framebuffer: the device's pages go a contiguous IOVA run at a time. */
 int dma_shutdown_unmap(device*dev){
 	if(!dev||!__atomic_load_n(&dev->dma_stopped,__ATOMIC_ACQUIRE))return EPERM;
 	for(;;){
-		dma_iommu_page*page=NULL;
+		dma_iommu_page*first=NULL,*last=NULL;
+		size_t count=0;
 		uintn_t flags=spinlock_lock_irqsave(&dma_iommu_lock);
 		for(dma_iommu_page*p=dma_iommu_pages;p;p=p->next)if(p->dev==dev){
-			page=p;
+			first=p;
 			break;
 		}
-		if(!page){
+		if(!first){
 			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 			return 0;
 		}
-		if(page->changing){
+		if(first->changing){
 			spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 			return EBUSY;
 		}
-		page->changing=true;
-		uint64_t iova=page->iova;
+		/* A mapping links its pages next to each other, in either IOVA order. */
+		uint64_t low=first->iova,high=first->iova;
+		for(dma_iommu_page*p=first;p&&p->dev==dev&&!p->changing;p=p->next){
+			if(p!=first&&p->iova!=low-PAGE_SIZE&&p->iova!=high+PAGE_SIZE)break;
+			low=MIN(low,p->iova);
+			high=MAX(high,p->iova);
+			p->changing=true;
+			last=p;
+			count++;
+		}
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-		bool removed=iommu_unmap_device(dev,iova,PAGE_SIZE)==PAGE_SIZE;
+		size_t size=count*PAGE_SIZE;
+		bool removed=iommu_unmap_device(dev,low,size)==size;
+		/* Claimed pages stay adjacent: new links only ever go to the head. */
 		flags=spinlock_lock_irqsave(&dma_iommu_lock);
-		dma_iommu_page**at=dma_iommu_find_locked(dev,iova);
-		if(*at!=page)removed=false;
-		if(*at==page){
-			if(removed)*at=page->next;
-			else page->changing=false;
+		dma_iommu_page**at=&dma_iommu_pages;
+		while(*at!=first)at=&(*at)->next;
+		if(removed)*at=last->next;
+		else for(dma_iommu_page*p=first;;p=p->next){
+			p->changing=false;
+			if(p==last)break;
 		}
 		spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
 		if(!removed)return EIO;
-		dma_iommu_page_free(page);
+		for(dma_iommu_page*p=first,*next;;p=next){
+			bool end=p==last;
+			next=p->next;
+			dma_iommu_page_free(p);
+			if(end)break;
+		}
 	}
 }
 

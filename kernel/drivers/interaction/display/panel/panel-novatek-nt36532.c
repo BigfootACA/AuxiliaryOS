@@ -446,6 +446,9 @@ static int nt36532_probe(device*dev){
 	ctx->panel=(display_panel){
 		.dev=dev,
 		.ops=&nt36532_panel_ops,
+		/* Both lcd-id variants share the active area of Linux panel-novatek-nt36532. */
+		.width_mm=239,
+		.height_mm=159,
 		.private=ctx,
 	};
 	if((r=display_panel_register(&ctx->panel))!=0)goto fail;

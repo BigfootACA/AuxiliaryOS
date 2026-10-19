@@ -165,7 +165,9 @@ static int fbdev_fill_var(fbdev*fb,struct fb_var_screeninfo*var){
 	var->yres=var->yres_virtual=(__u32)fb->height;
 	var->bits_per_pixel=(__u32)bits;
 	var->activate=FB_ACTIVATE_NOW;
-	var->height=var->width=UINT32_MAX;
+	/* Linux reports the active area in millimetres and -1 when it is unknown. */
+	if(display_get_physical_size(fb->display,&var->width,&var->height)!=0)
+		var->height=var->width=UINT32_MAX;
 	var->vmode=FB_VMODE_NONINTERLACED;
 	CHKRET(fbdev_fill_bitfields(fb->format,var));
 	/* fbdev is an opaque background plane even when storage has an X byte. */

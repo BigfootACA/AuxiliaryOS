@@ -36,6 +36,20 @@ uint32_t dpu_ctl_top_config(unsigned intf_id,bool video){
 	return value;
 }
 
+/*
+ * From DPU 5 on, Linux drives a CRTC through one CTL: a bonded second
+ * interface is staged, flushed and started by its owner's CTL, as the second
+ * mixer of a single-interface split always is.
+ */
+unsigned int dpu_pipe_ctl_index(const qcom_dpu_pipe *pipe)
+{
+	const qcom_dpu *dpu = pipe->dpu;
+
+	if (pipe->split_owner && (pipe->single_intf_split || dpu->variant->core_major >= 5))
+		return (unsigned int)(pipe->split_owner - dpu->pipes);
+	return (unsigned int)(pipe - dpu->pipes);
+}
+
 int dpu_command_tearcheck_values(const display_timing*mode,uint64_t vsync_rate,qcom_dpu_tearcheck*values){
 	uint64_t pixels;
 	uint64_t refresh;
@@ -66,10 +80,7 @@ static bool dpu_frame_latched(qcom_dpu_pipe *pipe)
 	qcom_dpu_pipe *part = pipe;
 
 	for (unsigned int i = 0; part; i++) {
-		unsigned int index = (unsigned int)(part - dpu->pipes);
-		unsigned int ctl = part->single_intf_split && part->split_owner
-				       ? (unsigned int)(part->split_owner - dpu->pipes)
-				       : index;
+		unsigned int ctl = dpu_pipe_ctl_index(part);
 
 		if (dpu_read(dpu, dpu->variant->ctl[ctl] + CTL_FLUSH))
 			return false;
@@ -113,7 +124,7 @@ static int dpu_wait_for_frame(qcom_dpu_pipe *pipe)
 			if (!(count & (count - 1)))
 				dev_warn(dpu->dev, "DPU pipe %u frame timeout, flush %#x, frames %"
 					 FMT_U64 "/%u, count %" FMT_U64, index,
-					 dpu_read(dpu, dpu->variant->ctl[index] + CTL_FLUSH),
+					 dpu_read(dpu, dpu->variant->ctl[dpu_pipe_ctl_index(pipe)] + CTL_FLUSH),
 					 pipe->frame_events - pipe->frame_start[0],
 					 pipe->frame_required, count);
 			return ETIMEDOUT;
@@ -122,19 +133,41 @@ static int dpu_wait_for_frame(qcom_dpu_pipe *pipe)
 	}
 }
 
+/* Pipes and mixers of every routed pipe staged in this pipe's CTL. */
+static void dpu_ctl_active_sets(qcom_dpu_pipe *pipe, uint32_t *pipes, uint32_t *layers)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	const qcom_dpu_variant *v = dpu->variant;
+	qcom_dpu_pipe *owner = pipe->split_owner ? pipe->split_owner : pipe;
+	qcom_dpu_pipe *parts[] = { owner, owner->split_peer };
+	unsigned int ctl_index = dpu_pipe_ctl_index(pipe);
+
+	*pipes = *layers = 0;
+	for (unsigned int i = 0; i < ARRAY_SIZE(parts); i++) {
+		unsigned int index;
+
+		if (!parts[i] || !parts[i]->dma_routed || dpu_pipe_ctl_index(parts[i]) != ctl_index)
+			continue;
+		index = (unsigned int)(parts[i] - dpu->pipes);
+		*pipes |= dpu_sspp_active_bit(v->sspp_id[index]);
+		*layers |= BIT(v->lm_id[index]);
+	}
+}
+
 static void dpu_ctl_route_dma(qcom_dpu_pipe*pipe,bool enable){
 	qcom_dpu*dpu=pipe->dpu;
 	const qcom_dpu_variant*v=dpu->variant;
 	unsigned index=(unsigned)(pipe-dpu->pipes);
-	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
-	uint32_t ctl=v->ctl[ctl_index],cfg=BIT(24);
+	uint32_t ctl=v->ctl[dpu_pipe_ctl_index(pipe)],cfg=BIT(24);
 	unsigned lm=v->lm_id[index],sspp=v->sspp_id[index];
+	uint32_t pipes,layers;
+	pipe->dma_routed=enable;
+	dpu_ctl_active_sets(pipe,&pipes,&layers);
 	if(v->core_major>=12){
-		uint32_t active=enable?dpu_sspp_active_bit(sspp):0;
 		dpu_lm_v12_route(pipe,enable);
-		dpu_block_write(dpu,ctl,CTL_FETCH_PIPE_ACTIVE,active);
-		dpu_block_write(dpu,ctl,CTL_PIPE_ACTIVE,active);
-		dpu_block_write(dpu,ctl,CTL_LAYER_ACTIVE,enable?BIT(lm):0);
+		dpu_block_write(dpu,ctl,CTL_FETCH_PIPE_ACTIVE,pipes);
+		dpu_block_write(dpu,ctl,CTL_PIPE_ACTIVE,pipes);
+		dpu_block_write(dpu,ctl,CTL_LAYER_ACTIVE,layers);
 		return;
 	}
 	dpu_block_write(dpu,ctl,CTL_LAYER_EXT_BASE+lm*4U,0);
@@ -157,7 +190,7 @@ static void dpu_ctl_route_dma(qcom_dpu_pipe*pipe,bool enable){
 		}
 	}
 	dpu_block_write(dpu,ctl,dpu_ctl_layer_offset(lm),cfg);
-	if(v->core_major>=7)dpu_block_write(dpu,ctl,CTL_FETCH_PIPE_ACTIVE,enable?dpu_sspp_active_bit(sspp):0);
+	if(v->core_major>=7)dpu_block_write(dpu,ctl,CTL_FETCH_PIPE_ACTIVE,pipes);
 }
 
 static int dpu_plane_check(display_plane *plane, display_crtc *crtc, const display_timing *mode,
@@ -279,42 +312,62 @@ static void dpu_program_tile(
 	dpu_ctl_route_dma(pipe,true);
 }
 
-static uint32_t dpu_pipe_flush_mask(qcom_dpu_pipe*pipe){
-	qcom_dpu*dpu=pipe->dpu;
-	const qcom_dpu_variant*v=dpu->variant;
-	unsigned index=(unsigned)(pipe-dpu->pipes);
-	uint32_t flush=dpu_sspp_flush_bit(v->sspp_id[index])|
-		dpu_lm_flush_bit(v->lm_id[index])|CTL_FLUSH_MASK_CTL;
-	if(pipe->dsc_hw_on&&v->core_major>=5U){
-		dpu_block_write(dpu,v->ctl[index],CTL_DSC_FLUSH,BIT(dpu_dsc_id(pipe)));
-		flush|=CTL_FLUSH_DSC_GROUP;
+/* CTL flush bits of one pipe; its DSC and interface sub-flush bits accumulate in @dsc/@intf. */
+static uint32_t dpu_pipe_flush_bits(qcom_dpu_pipe *pipe, uint32_t *dsc, uint32_t *intf)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	const qcom_dpu_variant *v = dpu->variant;
+	unsigned int index = (unsigned int)(pipe - dpu->pipes);
+	uint32_t flush = dpu_sspp_flush_bit(v->sspp_id[index]) | dpu_lm_flush_bit(v->lm_id[index]) |
+			 CTL_FLUSH_MASK_CTL;
+
+	if (pipe->dsc_hw_on && v->core_major >= 5U) {
+		*dsc |= BIT(dpu_dsc_id(pipe));
+		flush |= CTL_FLUSH_DSC_GROUP;
 	}
-	if(v->core_major>=5){
-		dpu_block_write(dpu,v->ctl[index],CTL_INTF_FLUSH,BIT(pipe->intf_id));
-		flush|=CTL_FLUSH_INTF_GROUP;
-	}else if(pipe->intf_id<4)flush|=BIT(31U-pipe->intf_id);
+	if (v->core_major >= 5) {
+		*intf |= BIT(pipe->intf_id);
+		flush |= CTL_FLUSH_INTF_GROUP;
+	} else if (pipe->intf_id < 4) {
+		flush |= BIT(31U - pipe->intf_id);
+	}
 	return flush;
 }
 
-static void dpu_flush_pipe(qcom_dpu_pipe*pipe){
-	qcom_dpu*dpu=pipe->dpu;
-	unsigned index=(unsigned)(pipe-dpu->pipes);
-	uint32_t mask=dpu_pipe_flush_mask(pipe);
-	dpu_block_write(dpu,dpu->variant->ctl[index],CTL_FLUSH,mask);
-	dev_debug(dpu->dev,"DPU pipe %u CTL %#x FLUSH %#x",index,dpu->variant->ctl[index],mask);
+/* Registers only: the handoff stop also flushes while tasks are frozen. */
+static void dpu_flush_ctl(qcom_dpu_pipe *pipe, uint32_t flush, uint32_t dsc, uint32_t intf)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	uint32_t ctl = dpu->variant->ctl[dpu_pipe_ctl_index(pipe)];
+
+	if (dsc)
+		dpu_block_write(dpu, ctl, CTL_DSC_FLUSH, dsc);
+	if (intf)
+		dpu_block_write(dpu, ctl, CTL_INTF_FLUSH, intf);
+	dpu_block_write(dpu, ctl, CTL_FLUSH, flush);
 }
 
-static void dpu_flush_bound_pipes(qcom_dpu_pipe*pipe){
-	qcom_dpu*dpu=pipe->dpu;
-	unsigned index=(unsigned)(pipe-dpu->pipes);
-	if(pipe->split_peer&&dpu->variant->core_major<5){
-		uint32_t flush=dpu_pipe_flush_mask(pipe)|
-			dpu_pipe_flush_mask(pipe->split_peer);
-		dpu_block_write(dpu,dpu->variant->ctl[index],CTL_FLUSH,flush);
-		return;
+/*
+ * A shared CTL latches both halves with one write, and so does the legacy
+ * split flush through the owner's CTL; separate CTLs latch their own half.
+ */
+static void dpu_flush_bound_pipes(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	qcom_dpu_pipe *peer = pipe->split_peer;
+	uint32_t dsc = 0, intf = 0, flush = dpu_pipe_flush_bits(pipe, &dsc, &intf);
+
+	if (peer && (dpu->variant->core_major < 5 ||
+		     dpu_pipe_ctl_index(peer) == dpu_pipe_ctl_index(pipe))) {
+		flush |= dpu_pipe_flush_bits(peer, &dsc, &intf);
+		peer = NULL;
 	}
-	dpu_flush_pipe(pipe);
-	if(pipe->split_peer)dpu_flush_pipe(pipe->split_peer);
+	dpu_flush_ctl(pipe, flush, dsc, intf);
+	if (peer) {
+		dsc = intf = 0;
+		flush = dpu_pipe_flush_bits(peer, &dsc, &intf);
+		dpu_flush_ctl(peer, flush, dsc, intf);
+	}
 }
 
 static void dpu_kickoff_bound_pipes(qcom_dpu_pipe*pipe){
@@ -327,11 +380,25 @@ static void dpu_kickoff_bound_pipes(qcom_dpu_pipe*pipe){
 		dpu_block_write(dpu,dpu->variant->ctl[index],CTL_PREPARE,1);
 	dpu_block_write(dpu,dpu->variant->ctl[index],CTL_START,1);
 	dev_debug(dpu->dev,"DPU pipe %u CTL %#x START",index,dpu->variant->ctl[index]);
-	if(pipe->split_peer&&dpu->variant->core_major>=5){
+	if(pipe->split_peer&&dpu->variant->core_major>=5&&dpu_pipe_ctl_index(pipe->split_peer)!=index){
 		unsigned peer=(unsigned)(pipe->split_peer-dpu->pipes);
 		dpu_block_write(dpu,dpu->variant->ctl[peer],CTL_PREPARE,1);
 		dpu_block_write(dpu,dpu->variant->ctl[peer],CTL_START,1);
 		dev_debug(dpu->dev,"DPU pipe %u CTL %#x START",peer,dpu->variant->ctl[peer]);
+	}
+}
+
+/* Both halves of a bonded output start back to back after the flush that latched them. */
+static void dpu_start_pending_timing(qcom_dpu_pipe *pipe)
+{
+	qcom_dpu *dpu = pipe->dpu;
+	qcom_dpu_pipe *halves[] = { pipe, pipe->split_peer };
+
+	for (unsigned int i = 0; i < ARRAY_SIZE(halves); i++) {
+		if (!halves[i] || !halves[i]->timing_engine_pending)
+			continue;
+		dpu_block_write(dpu, dpu->variant->intf[halves[i]->intf_id], INTF_TIMING_ENGINE_EN, 1);
+		halves[i]->timing_engine_pending = false;
 	}
 }
 
@@ -359,6 +426,8 @@ static int dpu_submit_frame(qcom_dpu_pipe *pipe, bool stop)
 	mem_barrier();
 	dpu_flush_bound_pipes(pipe);
 	mem_barrier();
+	if (!stop)
+		dpu_start_pending_timing(pipe);
 	dpu_kickoff_bound_pipes(pipe);
 	spinlock_unlock_irqrestore(&dpu->irq_lock, flags);
 	return 0;
@@ -373,14 +442,14 @@ static void dpu_log_commit_state(qcom_dpu_pipe*pipe){
 	index=(unsigned)(pipe-dpu->pipes);
 	if(index>=v->pipe_count)return;
 	ctl=v->ctl[index],sspp=v->sspp[index],lm=v->lm[index];
-	dev_info(
+	dev_verb(
 		dpu->dev,
 		"DPU commit pipe %u sspp %#x addr %#x size %#x stride %#x format %#x unpack %#x",
 		index,sspp,dpu_read(dpu,sspp+SSPP_SRC0_ADDR),dpu_read(dpu,sspp+SSPP_SRC_SIZE),
 		dpu_read(dpu,sspp+SSPP_SRC_YSTRIDE0),dpu_read(dpu,sspp+SSPP_SRC_FORMAT),
 		dpu_read(dpu,sspp+SSPP_SRC_UNPACK_PATTERN)
 	);
-	dev_info(
+	dev_verb(
 		dpu->dev,
 		"DPU commit pipe %u lm %#x out %#x op %#x ctl %#x top %#x layer %#x flush %#x start %#x intr %#x/%#x",
 		index,lm,dpu_read(dpu,lm+LM_OUT_SIZE),dpu_read(dpu,lm+LM_OP_MODE),ctl,
@@ -616,7 +685,8 @@ static void dpu_setup_split(qcom_dpu_pipe*pipe,bool enable){
 		if(pipe->intf_id==2U)lower=BIT(4),upper=BIT(8);
 		else lower=BIT(8),upper=BIT(4);
 	}
-	dpu_write(dpu,DPU_TOP_SSPP_SPARE,enable&&dpu->variant->core_major<5?1U:0U);
+	/* Linux requests the single split flush for every bonded video pair. */
+	dpu_write(dpu,DPU_TOP_SSPP_SPARE,enable&&(dpu->variant->core_major<5||pipe->video_mode)?1U:0U);
 	dpu_write(dpu,DPU_TOP_SPLIT_LOWER_CTRL,lower);
 	dpu_write(dpu,DPU_TOP_SPLIT_UPPER_CTRL,upper);
 	dpu_write(dpu,DPU_TOP_SPLIT_ENABLE,enable?1U:0U);
@@ -686,8 +756,7 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 	qcom_dpu *dpu = pipe->dpu;
 	const qcom_dpu_variant *variant = dpu->variant;
 	unsigned int index = (unsigned int)(pipe - dpu->pipes);
-	unsigned int ctl_index = pipe->single_intf_split && pipe->split_owner ?
-		(unsigned int)(pipe->split_owner - dpu->pipes) : index;
+	unsigned int ctl_index = dpu_pipe_ctl_index(pipe);
 	uint32_t ctl = variant->ctl[ctl_index];
 	int r;
 
@@ -710,10 +779,16 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 
 			if (!pipe->video_mode)
 				top |= BIT(17);
-			dpu_block_write(dpu, ctl, CTL_TOP, top);
-			dpu_block_write(dpu, ctl, CTL_INTF_ACTIVE, BIT(pipe->intf_id));
-			dpu_block_write(dpu, ctl, CTL_INTF_MASTER,
-					intf_master ? BIT(pipe->intf_id) : 0);
+			if (ctl_index != index) {
+				/* The owner already set the mode and master; add this interface. */
+				dpu_block_write(dpu, ctl, CTL_INTF_ACTIVE,
+						dpu_read(dpu, ctl + CTL_INTF_ACTIVE) | BIT(pipe->intf_id));
+			} else {
+				dpu_block_write(dpu, ctl, CTL_TOP, top);
+				dpu_block_write(dpu, ctl, CTL_INTF_ACTIVE, BIT(pipe->intf_id));
+				dpu_block_write(dpu, ctl, CTL_INTF_MASTER,
+						intf_master ? BIT(pipe->intf_id) : 0);
+			}
 			if (!pipe->video_mode) {
 				uint32_t base = variant->intf[pipe->intf_id];
 				uint32_t cfg = dpu_read(dpu, base + INTF_CONFIG2);
@@ -735,8 +810,13 @@ static int dpu_enable_pipe(qcom_dpu_pipe *pipe, const display_timing *mode,
 	}
 	if (pipe->dsc_configured)
 		dpu_dsc_enable(pipe);
+	/*
+	 * As Linux dpu_encoder_phys_vid_handle_post_kickoff(): video timing
+	 * starts only after the first CTL flush, so the bridge and panel enable
+	 * commands reach the panel before the interface streams pixels.
+	 */
 	if (program_interface && pipe->video_mode)
-		dpu_block_write(dpu, variant->intf[pipe->intf_id], INTF_TIMING_ENGINE_EN, 1);
+		pipe->timing_engine_pending = true;
 	pipe->timing = *mode;
 	pipe->mode_on = true;
 	return 0;
@@ -746,8 +826,10 @@ static void dpu_disable_pipe(qcom_dpu_pipe*pipe,bool program_interface){
 	qcom_dpu*dpu=pipe->dpu;
 	const qcom_dpu_variant*v=dpu->variant;
 	unsigned index=(unsigned)(pipe-dpu->pipes);
-	unsigned ctl_index=pipe->single_intf_split&&pipe->split_owner?(unsigned)(pipe->split_owner-dpu->pipes):index;
+	unsigned ctl_index=dpu_pipe_ctl_index(pipe);
+	uint32_t ctl=v->ctl[ctl_index];
 	if(program_interface){
+		pipe->timing_engine_pending=false;
 		if(pipe->video_mode)dpu_block_write(dpu,v->intf[pipe->intf_id],INTF_TIMING_ENGINE_EN,0);
 		else
 			dpu_te_disable(pipe);
@@ -755,10 +837,12 @@ static void dpu_disable_pipe(qcom_dpu_pipe*pipe,bool program_interface){
 	}
 	dpu_dsc_disable(pipe);
 	if(program_interface){
-		if(v->core_major>=5){
-			dpu_block_write(dpu,v->ctl[ctl_index],CTL_INTF_ACTIVE,0);
-			dpu_block_write(dpu,v->ctl[ctl_index],CTL_INTF_MASTER,0);
-		}else dpu_block_write(dpu,v->ctl[ctl_index],CTL_TOP,0);
+		if(v->core_major>=5&&ctl_index!=index){
+			dpu_block_write(dpu,ctl,CTL_INTF_ACTIVE,dpu_read(dpu,ctl+CTL_INTF_ACTIVE)&~BIT(pipe->intf_id));
+		}else if(v->core_major>=5){
+			dpu_block_write(dpu,ctl,CTL_INTF_ACTIVE,0);
+			dpu_block_write(dpu,ctl,CTL_INTF_MASTER,0);
+		}else dpu_block_write(dpu,ctl,CTL_TOP,0);
 	}
 	pipe->mode_on=false;
 }
@@ -1003,20 +1087,11 @@ static void dpu_handoff_stop_pipe(qcom_dpu_pipe *pipe)
 	qcom_dpu *dpu = pipe->dpu;
 	const qcom_dpu_variant *v = dpu->variant;
 	qcom_dpu_pipe *peer = pipe->split_peer;
-	unsigned int index = (unsigned int)(pipe - dpu->pipes);
 
 	dpu_ctl_route_dma(pipe, false);
 	if (peer)
 		dpu_ctl_route_dma(peer, false);
-	if (peer && v->core_major < 5) {
-		dpu_block_write(dpu, v->ctl[index], CTL_FLUSH,
-				dpu_pipe_flush_mask(pipe) | dpu_pipe_flush_mask(peer));
-	} else {
-		dpu_block_write(dpu, v->ctl[index], CTL_FLUSH, dpu_pipe_flush_mask(pipe));
-		if (peer)
-			dpu_block_write(dpu, v->ctl[peer - dpu->pipes], CTL_FLUSH,
-					dpu_pipe_flush_mask(peer));
-	}
+	dpu_flush_bound_pipes(pipe);
 	if (!pipe->video_mode)
 		return;
 	dpu_block_write(dpu, v->intf[pipe->intf_id], INTF_TIMING_ENGINE_EN, 0);
@@ -1038,9 +1113,7 @@ static bool dpu_handoff_sample(qcom_dpu *dpu, uint32_t counts[QCOM_DPU_MAX_PIPES
 		    (pipe->split_owner && pipe->split_owner->handoff_bound))
 			continue;
 		if (!pipe->video_mode) {
-			unsigned int ctl = pipe->single_intf_split && pipe->split_owner
-						   ? (unsigned int)(pipe->split_owner - dpu->pipes)
-						   : i;
+			unsigned int ctl = dpu_pipe_ctl_index(pipe);
 
 			if (dpu_read(dpu, v->ctl[ctl] + CTL_START) & 1)
 				changed = true;
@@ -1058,7 +1131,7 @@ static bool dpu_handoff_sample(qcom_dpu *dpu, uint32_t counts[QCOM_DPU_MAX_PIPES
 }
 
 /* Stops every scanout fetch and confirms the interfaces stopped counting. */
-int dpu_handoff_stop(qcom_dpu *dpu)
+static int dpu_handoff_drain(qcom_dpu *dpu)
 {
 	uint32_t counts[QCOM_DPU_MAX_PIPES][2] = { 0 };
 	uint64_t now, idle, deadline;
@@ -1091,6 +1164,25 @@ int dpu_handoff_stop(qcom_dpu *dpu)
 			return ETIMEDOUT;
 		cpu_relax();
 	}
+}
+
+/*
+ * The next OS connects the MDSS interrupt before it programs the DPU, so
+ * nothing may stay enabled or latched once scanout has stopped.
+ */
+int dpu_handoff_stop(qcom_dpu *dpu)
+{
+	int r = dpu_handoff_drain(dpu);
+
+	for (unsigned int bank = 1; bank < DPU_IRQ_BANK_COUNT; bank++) {
+		const struct dpu_irq_regs *regs = dpu_irq_bank(dpu, bank);
+
+		if (!regs)
+			continue;
+		dpu_write(dpu, regs->enable, 0);
+		dpu_write(dpu, regs->clear, UINT32_MAX);
+	}
+	return r;
 }
 
 bool dpu_irq_handler(unsigned int irq, void *arg)

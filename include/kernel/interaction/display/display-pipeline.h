@@ -195,6 +195,9 @@ struct display_connector{
 	display_encoder*encoder;
 	display_bridge*bridge;
 	unsigned index;
+	/* Physical size of the attached sink in millimetres, 0 when unknown. */
+	uint32_t width_mm;
+	uint32_t height_mm;
 	void*private;
 };
 
