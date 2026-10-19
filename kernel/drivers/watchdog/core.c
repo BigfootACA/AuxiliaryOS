@@ -4,6 +4,7 @@
 #include<stddef.h>
 #include<string.h>
 #include<kernel/core/log.h>
+#include<kernel/core/panic.h>
 #include<kernel/soc/watchdog.h>
 #include<kernel/task/task-api.h>
 
@@ -30,8 +31,14 @@ static int watchdog_supervisor(void*arg){
 		goto done;
 	}
 	log_info("watchdog %s: supervisor active",wd->name?:"(unnamed)");
+	/*
+	 * A panic freezes only the CPU that panicked; this task could keep
+	 * running elsewhere. Stopping the pings lets the watchdog reset a
+	 * kernel whose panic reboot did not complete.
+	 */
 	while(__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE)&&
-		!__atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE)){
+		!__atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE)&&
+		!kern_panic_in_progress()){
 		if((r=watchdog_ping(wd))!=0){
 			if(__atomic_load_n(&wd->registered,__ATOMIC_ACQUIRE)&&
 				!__atomic_load_n(&wd->supervisor_stop,__ATOMIC_ACQUIRE))

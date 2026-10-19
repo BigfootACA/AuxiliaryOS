@@ -24,7 +24,10 @@
 #include<kernel/core/reboot.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/driver.h>
+#include<kernel/core/panic.h>
+#include<kernel/time/timer.h>
 #include<kernel/tty/serial.h>
+#include<platform.h>
 
 struct reboot_notifier{
 	uint64_t priority;
@@ -36,10 +39,18 @@ static list_ext*reboot_notify=NULL;
 static spinlock reboot_lock=spinlock_initiator;
 static uint64_t reboot_exec=0;
 
+/* After a panic the scheduler may be gone and interrupts masked: wait on the counter. */
+static void reboot_spin_delay(unsigned seconds){
+	uint64_t start=timer_read_milliseconds();
+	if(!timer_read_freq())return;
+	while(timer_read_milliseconds()-start<(uint64_t)seconds*1000U)cpu_relax();
+}
+
 int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	list_ext*l,*f;
 	uint64_t cp,np=0;
 	kern_reboot_notify_data d;
+	bool panicking=kern_panic_in_progress();
 	if(unlikely((arg==NULL)==(len>0)))RET(EINVAL);
 	if(unlikely(reboot_exec))RET(EBUSY);
 	reboot_exec=1;
@@ -60,7 +71,14 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	log_flush_sync();
 	serial_drain_all();
 	d.mode=mode,d.arg=arg,d.len=len;
-	spinlock_lock(&reboot_lock);
+	/* A panic inside a notifier registration must not deadlock its own reboot. */
+	if(panicking){
+		if(spinlock_trylock(&reboot_lock)!=0){
+			log_emerg("reboot notifiers are locked, waiting for the watchdog");
+			kernel_running=false;
+			cpu_freeze();
+		}
+	}else spinlock_lock(&reboot_lock);
 	if((f=list_first_ext(reboot_notify)))do{
 		cp=np,l=f;
 		do{
@@ -76,7 +94,9 @@ int kern_reboot_with(kern_reboot_mode mode,const void*arg,size_t len){
 	spinlock_unlock(&reboot_lock);
 	kernel_running=false;
 	if(mode==REBOOT_HALT)cpu_freeze();
-	sleep(5);
+	if(panicking)reboot_spin_delay(5);
+	else sleep(5);
+	/* A panicked kernel no longer feeds the watchdog, which resets the SoC from here. */
 	log_emerg("Reboot call failed");
 	cpu_freeze();
 	RET(0);

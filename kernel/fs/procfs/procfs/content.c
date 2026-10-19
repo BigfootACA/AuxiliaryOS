@@ -2,6 +2,8 @@
 
 #include"procfs-private.h"
 #include <kernel/core/irq.h>
+#include <kernel/core/log.h>
+#include <kernel/core/reboot.h>
 #include <kernel/task/task-api.h>
 
 static int build_interrupts(text_buffer *b)
@@ -40,6 +42,8 @@ static int build_text(text_buffer*b,const proc_node*n){
 			return text_printf(b,"%llu.%02llu 0.00\n",(unsigned long long)(ms/1000),(unsigned long long)((ms%1000)/10));
 		case PROC_VERSION:
 			return text_printf(b,"AuxiliaryOS version %s (%s) #1 %s\n",CONFIG_VERSION,CONFIG_BUILD_FQDN,CONFIG_BUILD_DATE);
+		/* Write-only, as on Linux; reading it yields nothing. */
+		case PROC_SYSRQ_TRIGGER:return 0;
 		case PROC_PCI_DEVICES:return build_pci_devices(b);
 		case PROC_NET_DEV:return build_net_dev(b);
 		case PROC_NET_ROUTE:return build_net_route(b);
@@ -96,4 +100,18 @@ int read_text(proc_node*n,off_t pos,void*buffer,size_t count,size_t*copied){
 	}
 	mutex_unlock(&n->text_lock);
 	return r;
+}
+
+int proc_sysrq_trigger(char key){
+	switch(key){
+		case 'c':
+			log_emerg("sysrq: trigger a crash");
+			panic("sysrq triggered crash");
+		case 'b':
+			log_emerg("sysrq: resetting");
+			return kern_reboot(REBOOT_REBOOT_COLD);
+		default:
+			log_info("sysrq: ignoring key '%c'",key);
+			return 0;
+	}
 }

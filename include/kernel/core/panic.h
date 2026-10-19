@@ -2,6 +2,7 @@
 #ifndef _KERNEL_PANIC_H
 #define _KERNEL_PANIC_H
 
+#include<stdbool.h>
 #include<stdint.h>
 
 #define KERN_PANIC_EVENT_PANICKED     (1U<<0)
@@ -12,5 +13,7 @@ typedef void(*kern_panic_notify)(void*data,unsigned event);
 extern int kern_panic_notify_register(kern_panic_notify func,void*data);
 extern int kern_panic_notify_unregister(kern_panic_notify func,void*data);
 extern void kern_panic_notify_all(unsigned event);
+/* True from the moment any CPU enters panic; it never clears. */
+extern bool kern_panic_in_progress(void);
 
 #endif

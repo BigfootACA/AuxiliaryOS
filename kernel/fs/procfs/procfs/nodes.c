@@ -15,6 +15,7 @@ static const proc_named_node root_entries[]={
 	{"meminfo",PROC_MEMINFO},
 	{"mounts",PROC_MOUNTS_LINK},
 	{"self",PROC_SELF_LINK},
+	{"sysrq-trigger",PROC_SYSRQ_TRIGGER},
 	{"uptime",PROC_UPTIME},
 	{"version",PROC_VERSION},
 };
@@ -191,6 +192,7 @@ static mode_t kind_mode(proc_kind kind){
 	if(kind_type(kind)==FILE_FOLDER)return 0555;
 	if(kind_type(kind)==FILE_SYMLINK)return 0777;
 	if(kind==PROC_PCI_CONFIG)return 0644;
+	if(kind==PROC_SYSRQ_TRIGGER)return 0200;
 	if(kind==PROC_PID_MEM||kind==PROC_PID_REGS)return 0400;
 	return 0444;
 }
@@ -352,6 +354,10 @@ static int proc_write(file*fo,const void*buffer,size_t count,size_t*done){
 	int r;
 	if(unlikely(!fo||!buffer||!done||(n=fo->userdata)==NULL))RET(EINVAL);
 	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(n->kind==PROC_SYSRQ_TRIGGER){
+		*done=count;
+		return count?proc_sysrq_trigger(*(const char*)buffer):0;
+	}
 	if(unlikely(n->kind!=PROC_PCI_CONFIG))
 		RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 	if(unlikely(!(dev=find_pci_device(n->domain,n->bus,n->devfn))))RET(ENODEV);
@@ -359,6 +365,18 @@ static int proc_write(file*fo,const void*buffer,size_t count,size_t*done){
 	if(r==0)fo->pos+=(off_t)wrote;
 	*done=wrote;
 	return r;
+}
+
+/*
+ * Shell redirection opens with O_TRUNC. As on Linux, a writable proc file
+ * has no length to cut, so the request is accepted and ignored.
+ */
+static int proc_truncate(file*fo,size_t size){
+	proc_node*n;
+	(void)size;
+	if(unlikely(!fo||(n=fo->userdata)==NULL))RET(EINVAL);
+	if(n->kind==PROC_SYSRQ_TRIGGER||n->kind==PROC_PCI_CONFIG)return 0;
+	RET(kind_type(n->kind)==FILE_FOLDER?EISDIR:EPERM);
 }
 
 static int proc_ioctl(
@@ -467,6 +485,7 @@ fs_driver proc_driver={
 	.fs_close=proc_close,
 	.fs_read=proc_read,
 	.fs_write=proc_write,
+	.fs_truncate=proc_truncate,
 	.fs_ioctl=proc_ioctl,
 	.fs_readdir=proc_readdir,
 	.fs_check_pos=proc_check_pos,
