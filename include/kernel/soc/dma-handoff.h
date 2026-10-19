@@ -27,6 +27,10 @@ extern int device_dma_handoff_register(device_dma_handoff *handoff, struct devic
 extern int device_dma_handoff_register_after(device_dma_handoff *handoff, struct device *dev,
 					     int (*stop)(struct device *dev),
 					     device_dma_handoff *supplier);
+/* For an IOMMU: stops after every DMA producer, including those that do not
+ * name it as a supplier, so its stop sees which of them stopped mastering. */
+extern int device_dma_handoff_register_translator(device_dma_handoff *handoff, struct device *dev,
+						  int (*stop)(struct device *dev));
 extern int device_dma_handoff_unregister(device_dma_handoff *handoff);
 
 #endif

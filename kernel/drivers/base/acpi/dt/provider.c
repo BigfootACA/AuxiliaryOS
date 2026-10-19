@@ -13,6 +13,7 @@
 #include<kernel/core/sections.h>
 #include<kernel/mm/memory.h>
 #include<kernel/mm/page.h>
+#include<kernel/pci/pci.h>
 #include<kernel/soc/qcom/smem.h>
 #include<kernel/soc/qcom/spmi-pmic-arb.h>
 #include<kernel/task/sync.h>
@@ -41,6 +42,95 @@ static int chip_version(void*context,uint32_t*version){
 	const uint8_t*socinfo=qcom_smem_is_available()?qcom_smem_get(SMEM_HOST_ANY,SMEM_HW_SW_BUILD_ID,&size):NULL;
 	if(!socinfo||size<SOCINFO_VERSION_OFFSET+sizeof(*version))return ENOENT;
 	memcpy(version,socinfo+SOCINFO_VERSION_OFFSET,sizeof(*version));
+	return 0;
+}
+
+/* socinfo v0.12 added the chip family after the PMIC array offset. */
+#define SOCINFO_FORMAT_FAMILY 12U
+#define SOCINFO_FAMILY_OFFSET 108
+
+static int chip_family(void*context,uint32_t*family){
+	(void)context;
+	size_t size=0;
+	uint32_t format;
+	const uint8_t*socinfo=qcom_smem_is_available()?qcom_smem_get(SMEM_HOST_ANY,SMEM_HW_SW_BUILD_ID,&size):NULL;
+	if(!socinfo||size<SOCINFO_FAMILY_OFFSET+sizeof(*family))return ENOENT;
+	memcpy(&format,socinfo,sizeof(format));
+	if(format<SOCINFO_FORMAT_FAMILY)return ENOENT;
+	memcpy(family,socinfo+SOCINFO_FAMILY_OFFSET,sizeof(*family));
+	return 0;
+}
+
+/*
+ * The boot device XBL records in the shared IMEM cookie. Firmware copies it
+ * into SharedImemBootCfgVal, a boot-services-only variable gone by now.
+ */
+#define SHARED_IMEM_SM8750 UINT64_C(0x14680000)
+#define SHARED_IMEM_MAGIC 0xC1F8DB40U
+#define SHARED_IMEM_VERSION 4U
+#define SHARED_IMEM_VERSION_OFFSET 4
+#define SHARED_IMEM_BOOT_DEVICE_OFFSET 80
+
+static int boot_device(void*context,uint32_t*flash){
+	(void)context;
+	if(fdt_node_check_compatible(fdt_virt_address,0,"qcom,sm8750"))return ENOENT;
+	uintn_t virt=mm_map_kernel_phy_mem(SHARED_IMEM_SM8750,PAGE_SIZE,MEM_MMIO,(memory_map_flags){.num=MEM_FLAG_RO});
+	if(!virt)return ENOMEM;
+	const volatile uint32_t*cookie=(const volatile uint32_t*)virt;
+	int error=ENOENT;
+	if(cookie[0]==SHARED_IMEM_MAGIC&&cookie[SHARED_IMEM_VERSION_OFFSET/4]>=SHARED_IMEM_VERSION){
+		*flash=cookie[SHARED_IMEM_BOOT_DEVICE_OFFSET/4];
+		error=0;
+	}
+	mm_unmap_virt(virt,PAGE_SIZE);
+	return error;
+}
+
+/*
+ * The first identity-mapped window with exactly @flags; non-prefetchable
+ * memory must sit below 4 GiB, as the firmware protocol's MemBase does.
+ */
+static void pcie_window(const pci_root_description*root,uint32_t flags,uint64_t*base,uint64_t*size){
+	const uint32_t kinds=PCI_RESOURCE_IO|PCI_RESOURCE_MEM|PCI_RESOURCE_PREFETCH;
+	for(unsigned i=0;i<root->window_count;i++){
+		const struct pci_window*window=&root->windows[i];
+		if((window->flags&kinds)!=flags||window->cpu_start!=window->bus_start)continue;
+		if(!(flags&PCI_RESOURCE_PREFETCH)&&window->cpu_start+window->size>UINT64_C(0x100000000))continue;
+		*base=window->cpu_start;
+		*size=window->size;
+		return;
+	}
+}
+
+/*
+ * Root bridges as the PCIe controller drivers configured them, in tree
+ * order: what the firmware PCIe protocol answers on a UEFI boot.
+ */
+static int pcie_bridges(void*context,acpi_dt_pcie_root*bridges,size_t capacity,size_t*count){
+	pci_root_description roots[ACPI_PCIE_MAX];
+	size_t total;
+	(void)context;
+	int error=pci_describe_roots(roots,ARRAY_SIZE(roots),&total);
+	if(error&&error!=ENOSPC)return error;
+	total=MIN(total,ARRAY_SIZE(roots));
+	if(!total)return ENOENT;
+	for(size_t i=1;i<total;i++)for(size_t j=i;j>0&&roots[j-1].of_node>roots[j].of_node;j--){
+		pci_root_description swap=roots[j];
+		roots[j]=roots[j-1];
+		roots[j-1]=swap;
+	}
+	*count=MIN(total,capacity);
+	for(size_t i=0;i<*count;i++){
+		acpi_dt_pcie_root*bridge=&bridges[i];
+		memset(bridge,0,sizeof(*bridge));
+		bridge->segment=roots[i].segment;
+		/* The protocol reports the window as bus 0 would see it. */
+		bridge->ecam=roots[i].ecam?roots[i].ecam-((uint64_t)roots[i].bus_start<<20):0;
+		bridge->first_bus=roots[i].bus_start;
+		bridge->bus_count=(uint32_t)roots[i].bus_end-roots[i].bus_start+1;
+		pcie_window(&roots[i],PCI_RESOURCE_MEM,&bridge->memory_base,&bridge->memory_size);
+		pcie_window(&roots[i],PCI_RESOURCE_MEM|PCI_RESOURCE_PREFETCH,&bridge->prefetch_base,&bridge->prefetch_size);
+	}
 	return 0;
 }
 
@@ -106,6 +196,20 @@ static int describe_timer_blocks(const void*fdt,acpi_description_builder*builder
 	return 0;
 }
 
+/*
+ * Qualcomm's AcpiTablesDxe marks the generic timer always-on and publishes no
+ * GT Block: Windows idles through the PEP, never through a memory-mapped timer.
+ */
+static int qualcomm_timer(acpi_description_builder*builder){
+	acpi_object_description object;
+	acpi_object_token token;
+	int error=acpi_description_find(builder,ACPI_OBJECT_TIMER,0,&token);
+	if(error)return error==ENOENT?0:error;
+	if((error=acpi_description_get(builder,token,&object)))return error;
+	for(unsigned i=0;i<ACPI_TIMER_INDEX_COUNT;i++)if(object.timer.gsi[i])object.timer.flags[i]|=ACPI_TIMER_ALWAYS_ON;
+	return acpi_description_put(builder,token,&object);
+}
+
 static int describe_console(acpi_dt_context*context,acpi_description_builder*builder){
 	acpi_dt_line line;
 	if(!context->has_console||!context->console.has_interrupt)return 0;
@@ -119,6 +223,29 @@ static int describe_console(acpi_dt_context*context,acpi_description_builder*bui
 	if(acpi_dt_parse_line(context->console.options,&line))object.uart.baud=line.baud;
 	acpi_object_token token;
 	return acpi_description_add(builder,&object,&token);
+}
+
+/* Host bridges with an ECAM window; the AML holds their devices, these feed MCFG. */
+static int describe_pcie_roots(const acpi_dt_context*context,acpi_description_builder*builder){
+	for(size_t i=0;i<context->pcie.count;i++){
+		const acpi_dt_pcie_bridge*bridge=&context->pcie.entries[i];
+		if(!bridge->ecam)continue;
+		acpi_object_description object={.kind=ACPI_OBJECT_PCI_ROOT,.uid=bridge->segment};
+		if(!dsdt_device_name(object.name,"PCI","PC",bridge->segment))continue;
+		object.pci_root.segment=(uint16_t)bridge->segment;
+		object.pci_root.first_bus=(uint8_t)bridge->first_bus;
+		object.pci_root.last_bus=(uint8_t)bridge->last_bus;
+		object.pci_root.ecam=bridge->ecam+((uint64_t)bridge->first_bus<<20);
+		object.pci_root.size=((uint64_t)bridge->last_bus-bridge->first_bus+1)<<20;
+		object.pci_root.coherent=bridge->coherent;
+		object.pci_root.described=true;
+		acpi_object_token token;
+		int error=acpi_description_add(builder,&object,&token);
+		/* A host driver that describes its own bridge already feeds MCFG. */
+		if(error==EEXIST||error==EADDRINUSE)continue;
+		if(error)return error;
+	}
+	return 0;
 }
 
 static int add_table(acpi_description_builder*builder,acpi_dt_context*context,int(*build)(acpi_dt_context*,acpi_dt_table*)){
@@ -140,8 +267,11 @@ static int collect(const acpi_description_context*description,acpi_description_b
 	static const acpi_dt_services services={
 		.socinfo=socinfo_address,
 		.chip_version=chip_version,
+		.chip_family=chip_family,
+		.boot_device=boot_device,
 		.spmi_arbiter=spmi_arbiter,
 		.reserve_page=reserve_page,
+		.pcie_bridges=pcie_bridges,
 	};
 	acpi_dt_context context;
 	if(description->view!=ACPI_RESOURCE_VIEW_PHYSICAL||!fdt_virt_address)return 0;
@@ -160,13 +290,15 @@ static int collect(const acpi_description_context*description,acpi_description_b
 		object.aml.processors=context.topology.core_count!=0;
 		acpi_object_token token;
 		error=acpi_description_add(builder,&object,&token);
+		if(!error)error=describe_pcie_roots(&context,builder);
 	}
 	if(!error)error=add_table(builder,&context,acpi_dt_build_iort);
 	if(!error)error=add_table(builder,&context,acpi_dt_build_pptt);
 	if(!error)error=add_table(builder,&context,acpi_dt_build_dbg2);
 	if(!error)error=add_table(builder,&context,acpi_dt_build_csrt);
 	if(!error)error=describe_console(&context,builder);
-	if(!error)error=describe_timer_blocks(fdt_virt_address,builder);
+	if(!error&&acpi_dt_compatible_contains(fdt_virt_address,0,"qcom,"))error=qualcomm_timer(builder);
+	else if(!error)error=describe_timer_blocks(fdt_virt_address,builder);
 	acpi_dt_context_destroy(&context);
 	mutex_unlock(&provider_lock);
 	return error;

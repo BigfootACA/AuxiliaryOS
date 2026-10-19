@@ -54,3 +54,25 @@ bool kexec_physical_reserved(uint64_t address)
 	spinlock_unlock_irqrestore(&reserved_lock, flags);
 	return found;
 }
+
+uint64_t kexec_physical_reserved_extent(uint64_t address, uint64_t limit, bool *covered)
+{
+	bool found = false;
+	uint64_t extent = limit;
+	uintn_t flags = spinlock_lock_irqsave(&reserved_lock);
+
+	/* Overlapping reservations only shorten the extent, never misreport it. */
+	for (size_t i = 0; i < reserved_count; i++) {
+		uint64_t offset = address - reserved[i].base;
+
+		if (address >= reserved[i].base && offset < reserved[i].size) {
+			found = true;
+			extent = MIN(extent, reserved[i].size - offset);
+		} else if (reserved[i].base > address) {
+			extent = MIN(extent, reserved[i].base - address);
+		}
+	}
+	spinlock_unlock_irqrestore(&reserved_lock, flags);
+	*covered = found;
+	return extent;
+}

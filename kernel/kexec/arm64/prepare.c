@@ -171,6 +171,15 @@ noreturn void kexec_arm64_enter(kexec_arm64_handoff*handoff){
 		control->mmu.sctlr=KEXEC_ARM64_SCTLR_MMU_OFF;
 		__asm__ volatile("mrs %0,mair_el1":"=r"(control->mmu.mair));
 	}
+	/* The last word before the machine changes hands. */
+	log_info("entering EL%u at %#llx",(unsigned)control->target.level,
+		(unsigned long long)(control->target.translated?control->target.physical_pc:control->target.pc));
+	log_verb(
+		"entry pc %#llx sp %#llx sctlr %#llx ttbr0 %#llx tcr %#llx vbar %#llx, %zu retained resources, %zu staged segments",
+		(unsigned long long)control->target.pc,(unsigned long long)control->target.sp,
+		(unsigned long long)control->mmu.sctlr,(unsigned long long)control->mmu.ttbr0,
+		(unsigned long long)control->mmu.tcr,(unsigned long long)control->mmu.vbar,plan->resource_count,plan->segment_count
+	);
 	/* Other CPUs and DMA have stopped before commit. Clean retained and staged
 	 * data to PoC while virtual access and its normal cache attributes remain. */
 	for(size_t i=0;i<plan->resource_count;i++){

@@ -52,7 +52,19 @@ static int dma_handoff_stop(device_handoff_participant *participant, void *prepa
 			return error;
 	}
 	__atomic_store_n(&handoff->dev->dma_stopped, true, __ATOMIC_RELEASE);
-	return dma_shutdown_unmap(handoff->dev);
+	error = dma_shutdown_unmap(handoff->dev);
+	if (error || !iommu_device_is_attached(handoff->dev))
+		return error;
+	/*
+	 * The next owner programs this device with physical addresses: give its
+	 * streams the untranslated context a booted OS inherits rather than keep
+	 * a translated context whose tables are now empty.
+	 */
+	error = iommu_handoff_release(handoff->dev);
+	if (error)
+		dev_warn(handoff->dev, "cannot hand SMMU streams over untranslated: %s",
+			 strerror(error));
+	return 0;
 }
 
 static bool dma_handoff_owns_dma(device_handoff_participant *participant, void *prepared,
@@ -81,8 +93,8 @@ static device_dma_handoff *find_locked(device *dev)
 	return NULL;
 }
 
-int device_dma_handoff_register_after(device_dma_handoff *handoff, device *dev,
-				      int (*stop)(device *dev), device_dma_handoff *supplier)
+static int register_phase(device_dma_handoff *handoff, device *dev, int (*stop)(device *dev),
+			  device_dma_handoff *supplier, device_handoff_phase phase)
 {
 	device_dma_handoff *iommu;
 	device *provider;
@@ -101,7 +113,7 @@ int device_dma_handoff_register_after(device_dma_handoff *handoff, device *dev,
 			.ops = &dma_handoff_ops,
 			.context = handoff,
 			.suppliers = handoff->suppliers,
-			.phase = DEVICE_HANDOFF_PRODUCER,
+			.phase = phase,
 		},
 		.dev = dev,
 		.stop = stop,
@@ -126,10 +138,22 @@ int device_dma_handoff_register_after(device_dma_handoff *handoff, device *dev,
 	return error;
 }
 
+int device_dma_handoff_register_after(device_dma_handoff *handoff, device *dev,
+				      int (*stop)(device *dev), device_dma_handoff *supplier)
+{
+	return register_phase(handoff, dev, stop, supplier, DEVICE_HANDOFF_PRODUCER);
+}
+
 int device_dma_handoff_register(device_dma_handoff *handoff, device *dev,
 				int (*stop)(device *dev))
 {
-	return device_dma_handoff_register_after(handoff, dev, stop, NULL);
+	return register_phase(handoff, dev, stop, NULL, DEVICE_HANDOFF_PRODUCER);
+}
+
+int device_dma_handoff_register_translator(device_dma_handoff *handoff, device *dev,
+					   int (*stop)(device *dev))
+{
+	return register_phase(handoff, dev, stop, NULL, DEVICE_HANDOFF_IOMMU);
 }
 
 int device_dma_handoff_unregister(device_dma_handoff *handoff)

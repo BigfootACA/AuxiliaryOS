@@ -187,6 +187,24 @@ static int tc956x_tamap_configure(struct tc956x_chip *chip)
 	return tc956x_tamap_write(chip, 0, 0, (TC956X_TAMAP_SIZE << 1) | TC956X_ATR_IMPL);
 }
 
+/* The next OS's driver starts from the chip's power-on clocks and resets. */
+static int tc956x_chip_power_on_state(struct tc956x_chip *chip)
+{
+	int r = regmap_write(chip->reset_clock, TC956X_CLKCTRL0, TC956X_CLKCTRL0_POWER_ON);
+
+	if (!r)
+		r = regmap_write(chip->reset_clock, TC956X_CLKCTRL1, TC956X_CLKCTRL1_POWER_ON);
+	if (!r)
+		r = regmap_write(chip->reset_clock, TC956X_RSTCTRL0, TC956X_RSTCTRL0_POWER_ON);
+	if (!r)
+		r = regmap_write(chip->reset_clock, TC956X_RSTCTRL1, TC956X_RSTCTRL1_POWER_ON);
+	if (!r) {
+		chip->common_dirty = false;
+		chip->msigen_live = false;
+	}
+	return r;
+}
+
 static int tc956x_chip_initialize(struct tc956x_function *function)
 {
 	struct tc956x_chip *chip = function->chip;
@@ -587,9 +605,70 @@ static const struct pci_device_id tc956x_ids[] = {
 	{0},
 };
 
+static int tc956x_handoff_prepare(pci_dev *pci, void **prepared)
+{
+	struct tc956x_function *function;
+
+	spinlock_lock(&tc956x_lock);
+	for (function = tc956x_functions; function; function = function->next)
+		if (function->pci == pci && function->state == TC956X_READY)
+			break;
+	spinlock_unlock(&tc956x_lock);
+	*prepared = function;
+	return 0;
+}
+
+static int tc956x_handoff_drain(pci_dev *pci, void *prepared)
+{
+	(void)pci;
+	(void)prepared;
+	return 0;
+}
+
+static void tc956x_handoff_keep(pci_dev *pci, void *prepared)
+{
+	(void)pci;
+	(void)prepared;
+}
+
+/*
+ * This driver gates the MCU and Ethernet clocks it does not use, a state
+ * the next OS's driver does not start from. Once the interrupt generator is
+ * silent, the primary function puts the chip's clocks and resets in their
+ * power-on state, which a bus reset does not, then resets both functions
+ * through the bus above them.
+ */
+static int tc956x_handoff_stop(pci_dev *pci, void *prepared)
+{
+	struct tc956x_function *function = prepared;
+	unsigned int progress = 0;
+	int r;
+
+	if (!function)
+		return 0;
+	if (function->msigen_owned) {
+		r = tc956x_msigen_quiet(function, &progress);
+		if (r)
+			return r;
+	}
+	if (function->resources.mac_id)
+		return 0;
+	r = tc956x_chip_power_on_state(function->chip);
+	return r ? r : pci_handoff_reset_bus(pci->bus->self);
+}
+
+static const pci_handoff_ops tc956x_handoff_ops = {
+	.prepare = tc956x_handoff_prepare,
+	.drain = tc956x_handoff_drain,
+	.rollback = tc956x_handoff_keep,
+	.release = tc956x_handoff_keep,
+	.stop = tc956x_handoff_stop,
+};
+
 const pci_function_driver tc956x_function_driver = {
 	.owner_driver = &tc956x_owner_driver,
 	.id_table = tc956x_ids,
+	.handoff = &tc956x_handoff_ops,
 };
 
 int tc956x_function_get_ready(device *dev, tc956x_function **out)

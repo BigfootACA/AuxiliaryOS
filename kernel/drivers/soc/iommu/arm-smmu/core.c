@@ -544,6 +544,59 @@ int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot
 	return 0;
 }
 
+/*
+ * A stream the next OS inherits: matched, and translating through a context
+ * bank of its own whose translation is off, so the master keeps physical
+ * addresses and the OS's SMMU driver finds an owned stream rather than a
+ * bare bypass. A coherent master's transactions stay cacheable.
+ */
+int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent){
+	arm_smmu_stream*stream;
+	uint32_t cb,gr1,sctlr,s2cr;
+	unsigned context;
+	int r;
+	if(unlikely(!hw||slot>=hw->num_mapping_groups))return EINVAL;
+	stream=&hw->streams[slot];
+	if(!stream->valid||stream->handed_over)return 0;
+	stream->handed_over=true;
+	if(stream->firmware){
+		smmu_write(hw,SMMU_GR0_S2CR(slot),stream->saved_s2cr);
+		return 0;
+	}
+	/* Without a free bank, physical addresses through a plain bypass. */
+	if((r=smmu_allocate_context(hw,&context))!=0){
+		smmu_write_default_s2cr(hw,slot,true);
+		return r;
+	}
+	cb=smmu_context_base(hw,context);
+	gr1=smmu_gr1_base(hw);
+	smmu_write(hw,cb+SMMU_CB_SCTLR,0);
+	smmu_write(hw,gr1+SMMU_GR1_CBA2R(context),SMMU_CBA2R_VA64);
+	smmu_write(hw,gr1+SMMU_GR1_CBAR(context),SMMU_CBAR_TYPE_S1_TRANS_S2_BYPASS);
+	smmu_write(hw,cb+SMMU_CB_FSR,UINT32_MAX);
+	sctlr=SMMU_SCTLR_CFCFG|SMMU_SCTLR_CFIE|SMMU_SCTLR_CFRE;
+	if(coherent)sctlr|=SMMU_SCTLR_WACFG_WA|SMMU_SCTLR_RACFG_RA|SMMU_SCTLR_SHCFG_ISH|SMMU_SCTLR_MTCFG|SMMU_SCTLR_MEMATTR_WB;
+	smmu_write(hw,cb+SMMU_CB_SCTLR,sctlr);
+	s2cr=context|smmu_s2cr_shareability(hw);
+	if(hw->extended_ids)s2cr|=SMMU_S2CR_EXIDVALID;
+	smmu_write(hw,SMMU_GR0_S2CR(slot),s2cr);
+	hw->handoff_streams++;
+	if(coherent)hw->handoff_coherent++;
+	return 0;
+}
+
+/* A stream whose consumer no longer masters leaves no mapping behind. */
+void smmu_unmap_stream(arm_smmu_hw*hw,unsigned slot){
+	arm_smmu_stream*stream;
+	if(unlikely(!hw||slot>=hw->num_mapping_groups))return;
+	stream=&hw->streams[slot];
+	if(!stream->valid||stream->handed_over)return;
+	stream->handed_over=true;
+	smmu_write_bypass(hw,slot);
+	if(hw->stream_match)smmu_write(hw,SMMU_GR0_SMR(slot),0);
+	hw->handoff_unmapped++;
+}
+
 void smmu_put_stream(arm_smmu_hw*hw,unsigned slot){
 	arm_smmu_stream*stream;
 	if(unlikely(!hw||slot>=hw->num_mapping_groups))return;

@@ -511,6 +511,7 @@ int pci_function_driver_register(const pci_function_driver *drv)
 		.probe = function_pci_probe,
 		.quiesce = function_pci_quiesce,
 		.remove = function_pci_remove,
+		.handoff = drv->handoff,
 	};
 	spinlock_lock(&function_lock);
 	if (find_driver(drv)) {

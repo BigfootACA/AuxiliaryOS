@@ -189,6 +189,7 @@ static int pci_ecam_probe(device*dev){
 	if(domain>UINT16_MAX)RET(ERANGE);
 	ecam->host.dev=dev,ecam->host.sysdata=ecam;
 	ecam->host.cfg_size=ecam->mode->config_size;
+	if(ecam->mode==&pci_ecam_mode)ecam->host.ecam=dev->res->real;
 	ecam->host.domain.number=domain;
 	ecam->host.ops.read=ecam_read,ecam->host.ops.write=ecam_write;
 	ecam->host.of_fdt=tree,ecam->host.of_node=dev->of.node;

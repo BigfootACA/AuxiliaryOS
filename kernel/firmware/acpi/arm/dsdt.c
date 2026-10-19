@@ -64,7 +64,7 @@ int acpi_arm_add_dsdt(acpi_arm_generation*generation,acpi_table_token*token){
 		switch(object->kind){
 			case ACPI_OBJECT_CPU:if(!processors)error=cpu_device(scope,object);break;
 			case ACPI_OBJECT_UART:error=uart_device(scope,object);break;
-			case ACPI_OBJECT_PCI_ROOT:error=acpi_arm_dsdt_pci(generation,scope,object,i+1);break;
+			case ACPI_OBJECT_PCI_ROOT:if(!object->pci_root.described)error=acpi_arm_dsdt_pci(generation,scope,object,i+1);break;
 			default:break;
 		}
 	}

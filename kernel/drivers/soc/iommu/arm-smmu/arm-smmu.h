@@ -100,6 +100,12 @@
 #define SMMU_SCTLR_CFIE           BIT(6)
 #define SMMU_SCTLR_CFRE           BIT(5)
 #define SMMU_SCTLR_SHCFG_NSH      (3U<<22)
+/* Attributes for a coherent master's transactions while M is clear. */
+#define SMMU_SCTLR_WACFG_WA       (2U<<26)
+#define SMMU_SCTLR_RACFG_RA       (2U<<24)
+#define SMMU_SCTLR_SHCFG_ISH      (2U<<22)
+#define SMMU_SCTLR_MTCFG          BIT(20)
+#define SMMU_SCTLR_MEMATTR_WB     (0xfU<<16)
 #define SMMU_SCTLR_AFE            BIT(2)
 #define SMMU_SCTLR_TRE            BIT(1)
 #define SMMU_SCTLR_M              BIT(0)
@@ -158,6 +164,8 @@ typedef struct arm_smmu_stream{
 	bool valid;
 	bool firmware;
 	bool direct;
+	/* Already given the context the next OS inherits. */
+	bool handed_over;
 	uint8_t context_bank;
 }arm_smmu_stream;
 
@@ -228,6 +236,11 @@ struct arm_smmu_hw{
 	unsigned irqs[SMMU_MAX_IRQS];
 	unsigned irq_count;
 	bool context_owned[SMMU_MAX_CONTEXTS];
+	/* Streams given an untranslated context at handoff, and how many of them coherent. */
+	unsigned handoff_streams;
+	unsigned handoff_coherent;
+	/* Streams of consumers that stopped mastering, left without a mapping. */
+	unsigned handoff_unmapped;
 	bool context_active[SMMU_MAX_CONTEXTS];
 	bool context_direct[SMMU_MAX_CONTEXTS];
 	iommu_provider provider;
@@ -268,5 +281,8 @@ extern unsigned int smmu_preserve_firmware_streams(arm_smmu_hw *hw);
 extern int smmu_find_handoff_context(arm_smmu_hw*hw,const iommu_fwspec*specs,unsigned count);
 extern int smmu_get_stream(arm_smmu_domain*domain,const iommu_fwspec*spec,unsigned*slot);
 extern void smmu_put_stream(arm_smmu_hw*hw,unsigned slot);
+/* Writes the stream as firmware left it; the host record is kept. */
+extern int smmu_firmware_stream(arm_smmu_hw*hw,unsigned slot,bool coherent);
+extern void smmu_unmap_stream(arm_smmu_hw*hw,unsigned slot);
 
 #endif

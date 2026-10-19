@@ -269,8 +269,10 @@ static void pcie_resolve(const acpi_dt_context*context,acpi_dt_pcie*pcie){
 	size_t count=pcie_firmware_bridges(context,roots);
 	for(size_t i=0;i<pcie->count;i++){
 		acpi_dt_pcie_bridge*bridge=&pcie->entries[i];
-		pcie_bridge_from_tree(fdt,i,bridge);
+		/* The tree is only the fallback: its warnings would misreport a
+		 * bridge whose owner describes it. */
 		if(count!=pcie->count){
+			pcie_bridge_from_tree(fdt,i,bridge);
 			acpi_dt_warn(
 				"%s described from the tree: firmware offers %u root bridges, the tree has %u.  "
 				"Segment %u, ECAM 0x%llx, buses %u..%u are the tree's answers, and an OS that finds no "

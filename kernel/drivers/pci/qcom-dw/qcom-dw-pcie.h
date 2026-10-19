@@ -75,16 +75,40 @@
 #define PARF_DBI_BASE_ADDR_V2_HI 0x354U
 #define PARF_SLV_ADDR_SPACE_SIZE_V2 0x358U
 #define PARF_SLV_ADDR_SPACE_SIZE_V2_HI 0x35cU
+#define PARF_BLOCK_SLV_AXI_WR_BASE 0x360U
+#define PARF_BLOCK_SLV_AXI_WR_BASE_HI 0x364U
+#define PARF_BLOCK_SLV_AXI_WR_LIMIT 0x368U
+#define PARF_BLOCK_SLV_AXI_WR_LIMIT_HI 0x36cU
+#define PARF_BLOCK_SLV_AXI_RD_BASE 0x370U
+#define PARF_BLOCK_SLV_AXI_RD_BASE_HI 0x374U
+#define PARF_BLOCK_SLV_AXI_RD_LIMIT 0x378U
+#define PARF_BLOCK_SLV_AXI_RD_LIMIT_HI 0x37cU
+#define PARF_ECAM_BASE 0x380U
+#define PARF_ECAM_BASE_HI 0x384U
+#define PARF_BLOCK_SLV_AXI_WR_BASE_2 0x398U
+#define PARF_BLOCK_SLV_AXI_WR_BASE_2_HI 0x39cU
+#define PARF_BLOCK_SLV_AXI_WR_LIMIT_2 0x3a0U
+#define PARF_BLOCK_SLV_AXI_WR_LIMIT_2_HI 0x3a4U
+#define PARF_BLOCK_SLV_AXI_RD_BASE_2 0x3a8U
+#define PARF_BLOCK_SLV_AXI_RD_BASE_2_HI 0x3acU
+#define PARF_BLOCK_SLV_AXI_RD_LIMIT_2 0x3b0U
+#define PARF_BLOCK_SLV_AXI_RD_LIMIT_2_HI 0x3b4U
+#define PARF_SLAVE_AXI_ERROR_REPORT 0x3c4U
 #define PARF_NO_SNOOP_OVERRIDE 0x3d4U
 #define PARF_ATU_BASE_ADDR 0x634U
 #define PARF_ATU_BASE_ADDR_HI 0x638U
+#define PARF_DMA_BASE_ADDR 0x64cU
+#define PARF_DMA_BASE_ADDR_HI 0x650U
 #define PARF_DEVICE_TYPE 0x1000U
 
 #define ELBI_SYS_CTRL 0x004U
 #define AXI_MSTR_RESP_COMP_CTRL0 0x818U
 #define AXI_MSTR_RESP_COMP_CTRL1 0x81cU
 
+#define ECAM_BLOCKER_EN_RANGE2 BIT(30)
 #define MAC_PHY_POWERDOWN_IN_P2_D_MUX_EN BIT(29)
+#define ECAM_BLOCKER_EN BIT(26)
+#define AXI_SLAVE_ERROR_CRS_BRESP_EN BIT(14)
 #define MST_WAKEUP_EN BIT(13)
 #define SLV_WAKEUP_EN BIT(12)
 #define MSTR_ACLK_CGC_DIS BIT(10)
@@ -109,6 +133,15 @@
 #define BDF_TO_SID_BYPASS BIT(0)
 #define ELBI_SYS_CTRL_LT_ENABLE BIT(0)
 #define SLV_ADDR_SPACE_SZ 0x80000000U
+/* The ECAM layout Qualcomm's boot firmware uses: a 2 TiB slave space, the eDMA
+ * block moved out of it, and ECAM then iATU at the start of the 64-bit window. */
+#define ECAM_SLV_ADDR_SPACE_SZ_HI 0x200U
+#define ECAM_DMA_BASE_NONE UINT32_MAX
+#define ECAM_WINDOW_ALIGN 0x10000000ULL
+#define ECAM_WINDOW_RESERVED 0x20000000ULL
+#define ECAM_BUS_SIZE 0x100000ULL
+#define ECAM_DEVICE_SIZE 0x8000ULL
+#define ECAM_FUNCTION_SIZE 0x1000ULL
 #define DOWNSTREAM_SLV_ADDR_SPACE_SZ 0x01000000U
 #define DOWNSTREAM_SYS_CTRL 0x365eU
 #define DOWNSTREAM_PHY_READY BIT(6)
@@ -126,6 +159,10 @@
 #define PCIE_MSI_INTR_ENABLE(bank) (0x828U+(bank)*12U)
 #define PCIE_MSI_INTR_MASK(bank) (0x82cU+(bank)*12U)
 #define PCIE_MSI_INTR_STATUS(bank) (0x830U+(bank)*12U)
+#define PCIE_AMBA_ERROR_RESPONSE_DEFAULT 0x8d0U
+#define PCIE_AMBA_ERROR_RESPONSE_CRS_MASK (3U<<3)
+/* The CRS response the boot firmware selects. */
+#define PCIE_AMBA_ERROR_RESPONSE_CRS_FIRMWARE (2U<<3)
 #define PCIE_MISC_CONTROL_1 0x8bcU
 #define PCIE_DBI_RO_WR_EN BIT(0)
 #define PCIE_VERSION_NUMBER 0x8f8U
@@ -152,6 +189,7 @@
 #define PCIE_ATU_UPPER_TARGET 0x018U
 #define PCIE_ATU_UPPER_LIMIT 0x020U
 #define PCIE_ATU_INCREASE_REGION_SIZE BIT(13)
+#define PCIE_ATU_CFG_SHIFT_MODE BIT(28)
 #define PCIE_ATU_ENABLE BIT(31)
 #define PCIE_ATU_TYPE_MEM 0U
 #define PCIE_ATU_TYPE_IO 2U
@@ -196,6 +234,8 @@ typedef struct qcom_pcie_cfg{
 	bool config_sid;
 	bool firmware_managed;
 	bool downstream_binding;
+	/* Builds the boot firmware's ECAM layout so the next OS can enumerate. */
+	bool ecam_window;
 }qcom_pcie_cfg;
 
 typedef struct qcom_pcie qcom_pcie;
@@ -240,6 +280,12 @@ struct qcom_pcie{
 	size_t atu_size;
 	size_t config_size;
 	size_t mhi_size;
+	/* Physical DBI and iATU bases written to PARF. */
+	uint64_t dbi_phys;
+	uint64_t atu_phys;
+	/* The ECAM layout's own mappings; zero when the device tree's are used. */
+	uintn_t ecam_mapping;
+	uintn_t atu_mapping;
 	clk*clocks[QCOM_PCIE_MAX_CLOCKS];
 	uint64_t clock_rates[QCOM_PCIE_MAX_CLOCKS];
 	reset_control*resets[QCOM_PCIE_MAX_RESETS];
@@ -299,6 +345,8 @@ struct qcom_pcie{
 	bool atu_upper_limit;
 	bool atu_cleanup_needed;
 	bool native_ecam;
+	/* This driver built the ECAM layout: iATU regions 0 and 1 shift config. */
+	bool ecam_layout;
 	bool resources_enabled;
 	bool ltssm_enabled;
 	bool host_registered;
@@ -323,6 +371,7 @@ extern int qcom_pcie_detect_iatu(qcom_pcie*pcie);
 extern int qcom_pcie_program_atu(qcom_pcie*pcie,unsigned region,uint32_t type,uint64_t cpu,uint64_t target,uint64_t size);
 extern int qcom_pcie_program_window(qcom_pcie*pcie,unsigned region,const struct pci_window*window);
 extern int qcom_pcie_program_windows(qcom_pcie*pcie);
+extern int qcom_pcie_block_ecam(qcom_pcie*pcie,bool link_up);
 extern void qcom_pcie_disable_iatu(qcom_pcie*pcie);
 extern unsigned qcom_pcie_find_capability(qcom_pcie*pcie,uint8_t id);
 extern int qcom_pcie_setup_root(qcom_pcie*pcie);

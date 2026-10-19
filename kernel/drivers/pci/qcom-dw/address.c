@@ -243,7 +243,9 @@ int qcom_pcie_detect_iatu(qcom_pcie*pcie){
 	return 0;
 }
 
-int qcom_pcie_program_atu(qcom_pcie*pcie,unsigned region,uint32_t type,uint64_t cpu,uint64_t target,uint64_t size){
+static int qcom_pcie_program_atu_mode(
+	qcom_pcie*pcie,unsigned region,uint32_t type,uint64_t cpu,uint64_t target,uint64_t size,uint32_t mode
+){
 	uint64_t limit;
 	uint32_t control=type;
 	if(region>=pcie->atu_region_count||!size||cpu>UINT64_MAX-(size-1))return EINVAL;
@@ -262,12 +264,64 @@ int qcom_pcie_program_atu(qcom_pcie*pcie,unsigned region,uint32_t type,uint64_t 
 	qcom_pcie_atu_write(pcie,region,PCIE_ATU_LOWER_TARGET,(uint32_t)target);
 	qcom_pcie_atu_write(pcie,region,PCIE_ATU_UPPER_TARGET,(uint32_t)(target>>32));
 	qcom_pcie_atu_write(pcie,region,PCIE_ATU_REGION_CTRL1,control);
-	qcom_pcie_atu_write(pcie,region,PCIE_ATU_REGION_CTRL2,PCIE_ATU_ENABLE);
+	qcom_pcie_atu_write(pcie,region,PCIE_ATU_REGION_CTRL2,PCIE_ATU_ENABLE|mode);
 	for(unsigned i=0;i<5;i++){
 		if(qcom_pcie_atu_read(pcie,region,PCIE_ATU_REGION_CTRL2)&PCIE_ATU_ENABLE)return 0;
 		usleep(9);
 	}
 	return ETIMEDOUT;
+}
+
+int qcom_pcie_program_atu(qcom_pcie*pcie,unsigned region,uint32_t type,uint64_t cpu,uint64_t target,uint64_t size){
+	return qcom_pcie_program_atu_mode(pcie,region,type,cpu,target,size,0);
+}
+
+/*
+ * Config shift mode takes bus, device and function from the ECAM offset. As in
+ * the boot firmware, region 0 sends Type 0 requests to the bus below the root
+ * port and region 1 Type 1 requests to every bus behind that one.
+ */
+static int qcom_pcie_program_ecam(qcom_pcie*pcie){
+	uint64_t buses=(uint64_t)pcie->host.bus_end-pcie->host.bus_start+1U;
+	uint64_t ecam=pcie->host.ecam;
+	int r;
+	if(buses<2)return 0;
+	r=qcom_pcie_program_atu_mode(pcie,0,PCIE_ATU_TYPE_CFG0,ecam+ECAM_BUS_SIZE,0,ECAM_BUS_SIZE,PCIE_ATU_CFG_SHIFT_MODE);
+	if(r||buses<3)return r;
+	return qcom_pcie_program_atu_mode(
+		pcie,1,PCIE_ATU_TYPE_CFG1,ecam+2U*ECAM_BUS_SIZE,0,(buses-2U)*ECAM_BUS_SIZE,PCIE_ATU_CFG_SHIFT_MODE
+	);
+}
+
+static int qcom_pcie_parf_write64(qcom_pcie*pcie,unsigned reg,uint64_t value){
+	int r=qcom_pcie_parf_write(pcie,reg,(uint32_t)value);
+	return r?r:qcom_pcie_parf_write(pcie,reg+4U,(uint32_t)(value>>32));
+}
+
+/*
+ * Only the root port answers on the root bus, and only device 0 below it; an
+ * ECAM read anywhere else would reach the link as a request no device decodes.
+ * The blockers answer those reads with all ones instead. Without a link the
+ * whole ECAM past the root port is blocked, as the boot firmware does.
+ */
+int qcom_pcie_block_ecam(qcom_pcie*pcie,bool link_up){
+	uint64_t ecam=pcie->host.ecam;
+	uint64_t first=ecam+ECAM_FUNCTION_SIZE;
+	uint64_t last=link_up?ecam+ECAM_BUS_SIZE-1U:ecam+pcie->config_size-1U;
+	uint64_t below=ecam+ECAM_BUS_SIZE+ECAM_DEVICE_SIZE;
+	uint64_t below_last=ecam+2U*ECAM_BUS_SIZE-1U;
+	int r;
+	if(!pcie->ecam_layout)return 0;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_ECAM_BASE,ecam))!=0)return r;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_BLOCK_SLV_AXI_WR_BASE,first))!=0)return r;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_BLOCK_SLV_AXI_RD_BASE,first))!=0)return r;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_BLOCK_SLV_AXI_WR_LIMIT,last))!=0)return r;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_BLOCK_SLV_AXI_RD_LIMIT,last))!=0)return r;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_BLOCK_SLV_AXI_WR_BASE_2,below))!=0)return r;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_BLOCK_SLV_AXI_RD_BASE_2,below))!=0)return r;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_BLOCK_SLV_AXI_WR_LIMIT_2,below_last))!=0)return r;
+	if((r=qcom_pcie_parf_write64(pcie,PARF_BLOCK_SLV_AXI_RD_LIMIT_2,below_last))!=0)return r;
+	return qcom_pcie_parf_update(pcie,PARF_SYS_CTRL,0,ECAM_BLOCKER_EN|(link_up?ECAM_BLOCKER_EN_RANGE2:0));
 }
 
 int qcom_pcie_program_window(qcom_pcie*pcie,unsigned region,const struct pci_window*window){
@@ -276,8 +330,9 @@ int qcom_pcie_program_window(qcom_pcie*pcie,unsigned region,const struct pci_win
 }
 
 int qcom_pcie_program_windows(qcom_pcie*pcie){
-	unsigned region=pcie->native_ecam?0U:1U;
+	unsigned region=pcie->ecam_layout?2U:pcie->native_ecam?0U:1U;
 	int r;
+	if(pcie->ecam_layout&&(r=qcom_pcie_program_ecam(pcie))!=0)return r;
 	for(unsigned i=0;i<pcie->host.window_count;i++){
 		const struct pci_window*window=&pcie->host.windows[i];
 		uint64_t cpu;

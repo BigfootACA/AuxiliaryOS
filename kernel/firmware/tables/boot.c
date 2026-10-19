@@ -61,7 +61,7 @@ void firmware_tables_preserve_boot(void){
 		if(length>64||firmware_checksum(entry,length)||!payload||payload>FIRMWARE_TABLE_MAX_SIZE-64||address>UINTN_MAX-payload)continue;
 		if(preserve_range("firmware-smbios-entry",entry_physical,length))continue;
 		if(!preserve_range("firmware-smbios-data",address,payload))
-			log_info("preserved SMBIOS%u source payload at 0x%"FMT_H64,version3?3:2,address);
+			log_verb("preserved SMBIOS%u source payload at 0x%"FMT_H64,version3?3:2,address);
 	}
 }
 

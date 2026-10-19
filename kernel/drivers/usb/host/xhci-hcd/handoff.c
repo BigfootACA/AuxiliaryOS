@@ -74,6 +74,17 @@ int xhci_handoff_stop(void*prepared,uint64_t timeout_ms){
 	int error=readers_idle(xhci,timeout_ms);
 	if(error)return error;
 	mmio_write32(xhci->op+4,XHCI_STS_IRQ_MASK);
+	/* Halted is not reset: DCBAAP, the rings and the ports still describe this
+	 * host. HCRST returns the controller to the state xHCI defines for an OS. */
+	mmio_write32(xhci->op,mmio_read32(xhci->op)|XHCI_CMD_RESET);
+	start=timer_read_milliseconds();
+	for(;;){
+		uint32_t control=mmio_read32(xhci->op),status=mmio_read32(xhci->op+4);
+		if(control==UINT32_MAX||status==UINT32_MAX)return ENODEV;
+		if(!(control&XHCI_CMD_RESET)&&!(status&XHCI_STS_CNR))break;
+		if(timer_read_milliseconds()-start>=timeout_ms)return ETIMEDOUT;
+		cpu_relax();
+	}
 	xhci->running=false;
 	xhci->dma_quiesced=true;
 	/* DCBAA, command/event rings, scratchpads and endpoint contexts stay

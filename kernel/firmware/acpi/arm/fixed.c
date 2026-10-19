@@ -140,7 +140,8 @@ int acpi_arm_add_fixed(acpi_arm_generation*generation,acpi_table_token dsdt){
 	}
 	fadt.arm_boot_arch=ACPI_FADT_PSCI_COMPLIANT;
 	if(generation->firmware->firmware.psci==ACPI_PSCI_HVC)fadt.arm_boot_arch|=ACPI_FADT_PSCI_HVC;
-	fadt.minor=6;
+	/* As Qualcomm's AcpiTablesDxe publishes it; Linux needs only 5.1. */
+	fadt.minor=0;
 	acpi_table_token token;
 	int error=acpi_set_add_table(
 		generation->tables,"FACP",6,(uint8_t*)&fadt+sizeof(acpi_header),sizeof(fadt)-sizeof(acpi_header),&token

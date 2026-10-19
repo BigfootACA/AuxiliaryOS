@@ -2,6 +2,7 @@
 /* Qualcomm DesignWare PCIe link lifecycle and platform registration. */
 
 #include "qcom-dw-pcie.h"
+#include <kernel/mm/memory.h>
 
 static int qcom_pcie_set_perst(qcom_pcie*pcie,bool asserted){
 	int r;
@@ -152,6 +153,20 @@ static int qcom_pcie_release(qcom_pcie *pcie)
 		pcie->clocks[pcie->clock_count] = NULL;
 	}
 	qcom_pcie_interconnect_release(pcie);
+	if (pcie->atu_mapping) {
+		r = mm_unmap_virt(pcie->atu_mapping, pcie->atu_size);
+		if (r)
+			return r;
+		pcie->atu_mapping = 0;
+		pcie->atu = NULL;
+	}
+	if (pcie->ecam_mapping) {
+		r = mm_unmap_virt(pcie->ecam_mapping, pcie->config_size);
+		if (r)
+			return r;
+		pcie->ecam_mapping = 0;
+		pcie->config = pcie->dbi = pcie->elbi = NULL;
+	}
 	return 0;
 }
 
@@ -234,6 +249,7 @@ static int qcom_dw_pcie_probe(device*dev){
 	if((r=qcom_pcie_start_link(pcie))!=0)dev_warn(dev,"PCIe link did not come up; registering an empty host");
 	else if((r=qcom_pcie_interconnect_update(pcie))!=0)
 		dev_warn(dev,"failed to update PCIe interconnect vote: %s",strerror(r));
+	if((r=qcom_pcie_block_ecam(pcie,qcom_pcie_link_up(pcie)))!=0)goto fail;
 	pcie->host.scan_after_reset = true;
 	if((r=pci_register_host_bridge(&pcie->host))!=0)goto fail;
 	pcie->host_registered=true;
@@ -269,6 +285,7 @@ static int qcom_dw_pcie_remove(device*dev){
 
 static const qcom_pcie_cfg qcom_cfg_1_0_0={.ip=QCOM_PCIE_1_0_0};
 static const qcom_pcie_cfg qcom_cfg_1_9_0={.ip=QCOM_PCIE_1_9_0,.config_sid=true};
+static const qcom_pcie_cfg qcom_cfg_1_9_0_ecam={.ip=QCOM_PCIE_1_9_0,.override_no_snoop=true,.config_sid=true,.ecam_window=true};
 static const qcom_pcie_cfg qcom_cfg_1_21_0={.ip=QCOM_PCIE_1_21_0,.no_l0s=true,.override_no_snoop=true};
 static const qcom_pcie_cfg qcom_cfg_1_34_0={.ip=QCOM_PCIE_1_34_0,.override_no_snoop=true,.config_sid=true};
 static const qcom_pcie_cfg qcom_cfg_2_1_0={.ip=QCOM_PCIE_2_1_0};
@@ -308,7 +325,7 @@ static const of_match qcom_dw_pcie_of_match[]={
 	{"qcom,pcie-sm8450-pcie0",&qcom_cfg_1_9_0},
 	{"qcom,pcie-sm8450-pcie1",&qcom_cfg_1_9_0},
 	{"qcom,pcie-sm8550",&qcom_cfg_1_9_0},
-	{"qcom,pcie-sm8750",&qcom_cfg_1_9_0},
+	{"qcom,pcie-sm8750",&qcom_cfg_1_9_0_ecam},
 	{"qcom,pcie-x1e80100",&qcom_cfg_1_21_0},
 	{NULL,NULL},
 };

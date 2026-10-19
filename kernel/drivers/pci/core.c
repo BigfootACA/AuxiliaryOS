@@ -45,6 +45,30 @@ int pci_handoff_snapshot(pci_dev**out,size_t capacity,size_t*count){
 	return total>capacity?ENOSPC:0;
 }
 
+int pci_describe_roots(pci_root_description*roots,size_t capacity,size_t*count){
+	if(!count||(capacity&&!roots))return EINVAL;
+	spinlock_lock(&pci_lock);
+	size_t total=0;
+	for(pci_host_bridge*at=hosts;at;at=at->domain.next?at->domain.next->host:NULL){
+		if(total<capacity){
+			pci_root_description*root=&roots[total];
+			memzero(root,sizeof(*root));
+			root->segment=at->domain.number;
+			root->bus_start=at->bus_start;
+			root->bus_end=at->bus_end;
+			root->ecam=at->ecam;
+			root->window_count=MIN(at->window_count,(unsigned)PCI_MAX_WINDOWS);
+			memcpy(root->windows,at->windows,root->window_count*sizeof(*root->windows));
+			root->of_fdt=at->of_fdt;
+			root->of_node=at->of_node;
+		}
+		total++;
+	}
+	spinlock_unlock(&pci_lock);
+	*count=total;
+	return total>capacity?ENOSPC:0;
+}
+
 bool pci_host_registration_pending(pci_host_bridge *host)
 {
 	pci_host_bridge *at;

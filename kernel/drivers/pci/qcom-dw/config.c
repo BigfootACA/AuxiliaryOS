@@ -161,7 +161,9 @@ static int qcom_pcie_config_validate(qcom_pcie*pcie,uint8_t bus,uint8_t devfn,un
 	if(bus<pcie->host.bus_start||bus>pcie->host.bus_end||where>=4096U||size>4096U-where)return EINVAL;
 	if((size!=1&&size!=2&&size!=4)||(where&(size-1U)))return EINVAL;
 	if(!pcie->cfg->firmware_managed&&bus==pcie->host.bus_start)return devfn?ENODEV:0;
-	if(!pcie->native_ecam&&!qcom_pcie_link_up(pcie))return ENODEV;
+	if((!pcie->native_ecam||pcie->ecam_layout)&&!qcom_pcie_link_up(pcie))return ENODEV;
+	/* The link below the root port carries one device; the rest is blocked. */
+	if(pcie->ecam_layout&&bus==pcie->host.bus_start+1U&&PCI_SLOT(devfn))return ENODEV;
 	return 0;
 }
 

@@ -2,6 +2,7 @@
 #include"arm-smmu.h"
 #include <kernel/core/boot-trace.h>
 #include"../qcom-tbu.h"
+#include<kernel/soc/dma.h>
 
 static const arm_smmu_profile profile_v1 = {
 	.version = ARM_SMMU_V1, .s2cr_shcfg = true,
@@ -153,6 +154,28 @@ fail:
 	return r;
 }
 
+static int smmu_handoff_release(iommu_domain*core,device*consumer){
+	arm_smmu_domain*domain=core?core->private:NULL;
+	arm_smmu_attachment*attachment;
+	arm_smmu_hw*hw;
+	int r;
+	if(!domain||(hw=domain->hw)==NULL||!consumer)return EINVAL;
+	if(unlikely((r=smmu_lock(hw))!=0))return r;
+	for(attachment=hw->attachments;attachment&&attachment->consumer!=consumer;attachment=attachment->next);
+	if(!attachment){
+		mutex_unlock(&hw->lock);
+		return ENOENT;
+	}
+	bool coherent=dma_is_coherent(consumer);
+	for(unsigned index=0;index<attachment->count;index++){
+		int error=smmu_firmware_stream(hw,attachment->slots[index],coherent);
+		if(error)dev_warn(hw->dev,"%s keeps a plain bypass: %s",consumer->id,strerror(error));
+	}
+	r=smmu_global_flush(hw);
+	mutex_unlock(&hw->lock);
+	return r;
+}
+
 static int smmu_detach(iommu_domain*core,device*consumer){
 	arm_smmu_domain*domain=core?core->private:NULL;
 	arm_smmu_attachment**at,*attachment;
@@ -261,6 +284,7 @@ static const iommu_ops smmu_ops={
 	.domain_free=smmu_domain_free,
 	.attach_dev=smmu_attach,
 	.detach_dev=smmu_detach,
+	.handoff_release=smmu_handoff_release,
 	.map=smmu_map,
 	.unmap=smmu_unmap,
 	.iova_to_phys=smmu_iova_to_phys,
@@ -505,7 +529,39 @@ static void smmu_disable(arm_smmu_hw*hw){
 
 static int smmu_handoff_stop(device *dev)
 {
-	smmu_disable(dev->data);
+	arm_smmu_hw *hw = dev->data;
+
+	/*
+	 * Every producer has stopped before this. A consumer that no longer
+	 * masters, such as a PCI function with bus mastering cleared, gets its
+	 * stream back as before it attached: no mapping, for the next OS to
+	 * make its own. One that may still master, such as QUP, translates
+	 * through host tables the next OS will reuse, so it gets the context a
+	 * handed-over stream gets.
+	 */
+	for (arm_smmu_attachment *attachment = hw->attachments; attachment; attachment = attachment->next) {
+		bool coherent = dma_is_coherent(attachment->consumer);
+		bool stopped = __atomic_load_n(&attachment->consumer->dma_stopped, __ATOMIC_ACQUIRE);
+
+		for (unsigned int index = 0; index < attachment->count; index++) {
+			int error;
+
+			if (stopped) {
+				smmu_unmap_stream(hw, attachment->slots[index]);
+				continue;
+			}
+			error = smmu_firmware_stream(hw, attachment->slots[index], coherent);
+
+			if (error)
+				dev_warn(hw->dev, "%s keeps a plain bypass: %s", attachment->consumer->id,
+					 strerror(error));
+		}
+	}
+	(void)smmu_global_flush(hw);
+	if (hw->handoff_streams || hw->handoff_unmapped)
+		dev_info(hw->dev, "handoff: %u streams in bypass contexts, %u coherent, %u unmapped",
+			 hw->handoff_streams, hw->handoff_coherent, hw->handoff_unmapped);
+	smmu_disable(hw);
 	return 0;
 }
 
@@ -545,7 +601,7 @@ static int arm_smmu_probe(device*dev){
 	};
 	if((r=iommu_provider_register(&hw->provider))!=0)goto fail_irqs;
 	/* Consumers register after their IOMMU and stop before it at handoff. */
-	if((r=device_dma_handoff_register(&hw->handoff,dev,smmu_handoff_stop))!=0){
+	if((r=device_dma_handoff_register_translator(&hw->handoff,dev,smmu_handoff_stop))!=0){
 		(void)iommu_provider_unregister(&hw->provider);
 		goto fail_irqs;
 	}

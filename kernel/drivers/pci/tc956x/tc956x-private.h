@@ -15,6 +15,15 @@
 #define TC956X_RSTCTRL0 0x1008
 #define TC956X_CLKCTRL1 0x100c
 #define TC956X_RSTCTRL1 0x1010
+/*
+ * Reset and clock control as the chip leaves power-on reset, read from it
+ * before any write: the MCU clocked but held in reset, MSIGEN gated and in
+ * reset. A secondary bus reset does not reach these registers.
+ */
+#define TC956X_CLKCTRL0_POWER_ON 0x00003201U
+#define TC956X_RSTCTRL0_POWER_ON 0xc0050091U
+#define TC956X_CLKCTRL1_POWER_ON 0x00000000U
+#define TC956X_RSTCTRL1_POWER_ON 0xc0000080U
 #define TC956X_TAMAP 0x800
 #define TC956X_TAMAP_COUNT 4
 #define TC956X_TAMAP_STRIDE 0x20

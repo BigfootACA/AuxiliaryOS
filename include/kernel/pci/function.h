@@ -20,6 +20,8 @@ enum pci_function_role {
 struct pci_function_driver {
 	const driver *owner_driver;
 	const struct pci_device_id *id_table;
+	/* Returns the function to the state the next OS expects; optional. */
+	const pci_handoff_ops *handoff;
 };
 
 struct pci_function_child_driver {

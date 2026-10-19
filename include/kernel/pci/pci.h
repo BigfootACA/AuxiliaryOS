@@ -57,6 +57,8 @@ union of_node;
 #define PCI_COMMAND_MASTER         0x0004
 #define PCI_COMMAND_INTX_DISABLE   0x0400
 #define PCI_STATUS_CAP_LIST        0x0010
+#define PCI_BRIDGE_CONTROL         0x3e
+#define PCI_BRIDGE_CTL_BUS_RESET   0x0040
 #define PCI_HEADER_TYPE_MASK       0x7f
 #define PCI_HEADER_TYPE_MULTI      0x80
 #define PCI_HEADER_TYPE_NORMAL     0x00
@@ -237,6 +239,9 @@ struct pci_host_bridge{
 	uint8_t bus_end;
 	uint8_t next_bus;
 	uint16_t cfg_size;
+	/* Physical standard ECAM base for bus_start, or 0 when configuration
+	 * space is reached some other way. */
+	uint64_t ecam;
 	/* Host performed a conventional reset before the next scan attempt. */
 	bool scan_after_reset;
 	/* Initial devices must not bind before host setup completes. */
@@ -268,8 +273,22 @@ struct pci_msi_ops{
 	int (*free_checked)(void *data, unsigned int irq);
 };
 
+/* A registered root bridge as its driver configured the controller. */
+typedef struct pci_root_description{
+	uint16_t segment;
+	uint8_t bus_start;
+	uint8_t bus_end;
+	uint64_t ecam;
+	struct pci_window windows[PCI_MAX_WINDOWS];
+	unsigned window_count;
+	const void*of_fdt;
+	int of_node;
+}pci_root_description;
+
 extern int pci_register_host_bridge(pci_host_bridge*host);
 extern int pci_unregister_host_bridge(pci_host_bridge*host);
+/* Up to @capacity registered root bridges; ENOSPC if more exist. */
+extern int pci_describe_roots(pci_root_description*roots,size_t capacity,size_t*count);
 extern int pci_register_driver(pci_driver*driver);
 extern int pci_try_unregister_driver(pci_driver*driver);
 extern void pci_unregister_driver(pci_driver*driver);
@@ -291,6 +310,9 @@ extern int pci_read_config_dword(pci_dev*dev,unsigned where,uint32_t*value);
 extern int pci_write_config_byte(pci_dev*dev,unsigned where,uint8_t value);
 extern int pci_write_config_word(pci_dev*dev,unsigned where,uint16_t value);
 extern int pci_write_config_dword(pci_dev*dev,unsigned where,uint32_t value);
+/* Handoff stop only: resets the endpoints below bridge and gives them back
+ * this host's BARs with memory decoding on and bus mastering off. */
+extern int pci_handoff_reset_bus(pci_dev*bridge);
 extern int pci_find_capability(pci_dev*dev,uint8_t capability);
 extern int pci_find_next_capability(
 	pci_dev*dev,uint8_t capability,unsigned start

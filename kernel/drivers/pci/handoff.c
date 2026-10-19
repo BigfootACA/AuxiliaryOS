@@ -139,6 +139,92 @@ static int confirm_no_bus_master(pci_dev*dev){
 	}
 }
 
+#define PCI_RESET_HOLD_MS 2U
+#define PCI_RESET_LINK_TIMEOUT_MS 1000U
+/* PCIe r6.0 6.6.1: no configuration request until 100 ms after the link is up. */
+#define PCI_RESET_SETTLE_MS 100U
+#define PCI_RESET_READY_TIMEOUT_MS 1000U
+
+/* Handoff stop runs with tasks frozen: no sleeping here. */
+static void busy_wait(uint64_t milliseconds){
+	uint64_t deadline=timer_read_milliseconds()+milliseconds;
+	while(timer_read_milliseconds()<deadline)cpu_relax();
+}
+
+static int wait_link(pci_dev*bridge){
+	uint32_t capabilities;
+	uint16_t status;
+	int error;
+	if(!bridge->pcie_cap)return 0;
+	if((error=pci_read_config_dword(bridge,bridge->pcie_cap+PCI_EXP_LNKCAP,&capabilities)))return error;
+	if(!(capabilities&PCI_EXP_LNKCAP_DLLLARC))return 0;
+	uint64_t deadline=timer_read_milliseconds()+PCI_RESET_LINK_TIMEOUT_MS;
+	for(;;){
+		if((error=pci_read_config_word(bridge,bridge->pcie_cap+PCI_EXP_LNKSTA,&status)))return error;
+		if(status&PCI_EXP_LNKSTA_DLLLA)return 0;
+		if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+		cpu_relax();
+	}
+}
+
+/* A reset function decodes nothing: give it this host's assignment again. */
+static int restart_function(pci_dev*dev){
+	uint64_t deadline=timer_read_milliseconds()+PCI_RESET_READY_TIMEOUT_MS;
+	uint16_t vendor,command=0;
+	int error;
+	for(;;){
+		if((error=pci_read_config_word(dev,PCI_VENDOR_ID,&vendor)))return error;
+		if(vendor==dev->vendor)break;
+		if(timer_read_milliseconds()>=deadline)return ETIMEDOUT;
+		cpu_relax();
+	}
+	for(unsigned bar=0;bar<PCI_NUM_BARS;bar++){
+		struct pci_resource*res=&dev->resource[bar];
+		unsigned where=PCI_BASE_ADDRESS_0+bar*4;
+		uint32_t type;
+		if(!res->assigned||!res->size)continue;
+		if((error=pci_read_config_dword(dev,where,&type)))return error;
+		type&=res->flags&PCI_RESOURCE_IO?3U:15U;
+		if((error=pci_write_config_dword(dev,where,(uint32_t)res->bus_addr|type)))return error;
+		if(res->flags&PCI_RESOURCE_MEM64){
+			if((error=pci_write_config_dword(dev,where+4,(uint32_t)(res->bus_addr>>32))))return error;
+			bar++;
+		}
+		command|=res->flags&PCI_RESOURCE_IO?PCI_COMMAND_IO:PCI_COMMAND_MEMORY;
+	}
+	return pci_write_config_word(dev,PCI_COMMAND,command);
+}
+
+/*
+ * A driver that changed a device beyond what the next OS's driver can start
+ * from resets it: a secondary bus reset returns every function below the
+ * bridge to its power-on state, whatever this host or firmware left there.
+ */
+int pci_handoff_reset_bus(pci_dev*bridge){
+	pci_bus*child=NULL;
+	uint16_t control;
+	int error;
+	if(!bridge||(bridge->header_type&PCI_HEADER_TYPE_MASK)!=PCI_HEADER_TYPE_BRIDGE)return EINVAL;
+	/* The device handoff holds enumeration off, so the topology is stable. */
+	for(pci_bus*bus=bridge->bus->domain->buses;bus;bus=bus->next)if(bus->self==bridge){
+		child=bus;
+		break;
+	}
+	if(!child)return ENODEV;
+	/* Bridges below would lose their bus numbers and windows as well. */
+	for(pci_dev*dev=child->devices;dev;dev=dev->next)
+		if((dev->header_type&PCI_HEADER_TYPE_MASK)!=PCI_HEADER_TYPE_NORMAL)return EOPNOTSUPP;
+	if((error=pci_read_config_word(bridge,PCI_BRIDGE_CONTROL,&control)))return error;
+	if((error=pci_write_config_word(bridge,PCI_BRIDGE_CONTROL,control|PCI_BRIDGE_CTL_BUS_RESET)))return error;
+	busy_wait(PCI_RESET_HOLD_MS);
+	if((error=pci_write_config_word(bridge,PCI_BRIDGE_CONTROL,control&~PCI_BRIDGE_CTL_BUS_RESET)))return error;
+	if((error=wait_link(bridge)))return error;
+	busy_wait(PCI_RESET_SETTLE_MS);
+	for(pci_dev*dev=child->devices;dev;dev=dev->next)
+		if((error=restart_function(dev)))return error;
+	return 0;
+}
+
 static int pci_stop_handoff(device_handoff_participant*participant,void*prepared){
 	(void)participant;
 	pci_handoff_snapshot_data*data=prepared;

@@ -24,6 +24,8 @@ typedef enum device_handoff_state{
 
 typedef enum device_handoff_phase{
 	DEVICE_HANDOFF_PRODUCER,
+	/* After every producer, whether or not it declared the IOMMU it uses. */
+	DEVICE_HANDOFF_IOMMU,
 	DEVICE_HANDOFF_INTERRUPT_TRANSLATOR,
 }device_handoff_phase;
 

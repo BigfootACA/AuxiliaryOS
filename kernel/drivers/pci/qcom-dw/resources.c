@@ -2,6 +2,52 @@
 /* Qualcomm DesignWare PCIe resources and IP-revision initialization. */
 
 #include "qcom-dw-pcie.h"
+#include <kernel/mm/memory.h>
+
+/*
+ * Qualcomm's boot firmware moves DBI to the start of the 64-bit window, where
+ * it is the root bus's ECAM, and the iATU 256 MiB after it. An OS booted from
+ * that firmware finds only this standard ECAM, never the device tree's 1 MiB
+ * translated config window, so the same layout is built here.
+ */
+static int qcom_pcie_place_ecam(qcom_pcie*pcie,uint64_t ecam_size){
+	memory_map_flags flags={.num=MEM_FLAG_RW};
+	struct pci_window*window=NULL;
+	size_t elbi=0;
+	if(!pcie->atu_res||ecam_size>ECAM_WINDOW_ALIGN)return ENODEV;
+	if(pcie->elbi_res){
+		elbi=(size_t)(pcie->elbi_res->real-pcie->dbi_res->real);
+		if(pcie->elbi_res->real<pcie->dbi_res->real||elbi>ECAM_FUNCTION_SIZE||pcie->elbi_size>ECAM_FUNCTION_SIZE-elbi)return ENODEV;
+	}
+	for(unsigned i=0;i<pcie->host.window_count;i++){
+		struct pci_window*candidate=&pcie->host.windows[i];
+		if(!(candidate->flags&PCI_RESOURCE_MEM)||candidate->cpu_start!=candidate->bus_start)continue;
+		if(candidate->cpu_start%ECAM_WINDOW_ALIGN||candidate->size<=ECAM_WINDOW_RESERVED)continue;
+		window=candidate;
+		break;
+	}
+	if(!window||window->cpu_start>UINTN_MAX-ECAM_WINDOW_RESERVED)return ENODEV;
+	uint64_t ecam=window->cpu_start;
+	pcie->ecam_mapping=mm_map_kernel_phy_mem((uintn_t)ecam,(size_t)ecam_size,MEM_MMIO,flags);
+	if(!pcie->ecam_mapping)return errno?:ENOMEM;
+	pcie->config=(uint8_t*)pcie->ecam_mapping;
+	pcie->config_size=(size_t)ecam_size;
+	pcie->atu_mapping=mm_map_kernel_phy_mem((uintn_t)(ecam+ECAM_WINDOW_ALIGN),pcie->atu_size,MEM_MMIO,flags);
+	if(!pcie->atu_mapping)return errno?:ENOMEM;
+	pcie->atu=(uint8_t*)pcie->atu_mapping;
+	pcie->dbi=pcie->config;
+	pcie->dbi_size=ECAM_FUNCTION_SIZE;
+	if(pcie->elbi_res)pcie->elbi=pcie->dbi+elbi;
+	pcie->dbi_phys=ecam;
+	pcie->atu_phys=ecam+ECAM_WINDOW_ALIGN;
+	window->cpu_start+=ECAM_WINDOW_RESERVED;
+	window->bus_start+=ECAM_WINDOW_RESERVED;
+	window->size-=ECAM_WINDOW_RESERVED;
+	pcie->ecam_layout=true;
+	pcie->native_ecam=true;
+	pcie->host.ecam=ecam;
+	return 0;
+}
 
 int qcom_pcie_map_resources(qcom_pcie*pcie){
 	uint64_t bus_count;
@@ -54,8 +100,12 @@ int qcom_pcie_map_resources(qcom_pcie*pcie){
 	if(pcie->config_size<4096U||pcie->dbi_size<PCI_CFG_SPACE_SIZE)return EFAULT;
 	bus_count=(uint64_t)pcie->host.bus_end-pcie->host.bus_start+1U;
 	required=bus_count<<20;
+	pcie->dbi_phys=pcie->dbi_res?pcie->dbi_res->real:0;
+	pcie->atu_phys=pcie->atu_res?pcie->atu_res->real:0;
+	if(pcie->cfg->ecam_window&&pcie->config_size<required)return qcom_pcie_place_ecam(pcie,required);
 	pcie->native_ecam=pcie->config_size>=required;
 	if(pcie->cfg->firmware_managed&&!pcie->native_ecam)return EINVAL;
+	pcie->host.ecam=pcie->native_ecam?pcie->config_res->real:0;
 	return 0;
 }
 
@@ -196,7 +246,7 @@ static int qcom_pcie_enable_supplies(qcom_pcie*pcie){
 }
 
 static int qcom_pcie_configure_dbi_base(qcom_pcie*pcie,bool version2){
-	uint64_t dbi=pcie->dbi_res->real;
+	uint64_t dbi=pcie->dbi_phys;
 	int r;
 	if(!version2){
 		if((r=qcom_pcie_parf_write(pcie,PARF_DBI_BASE_ADDR,(uint32_t)dbi))!=0)return r;
@@ -205,11 +255,17 @@ static int qcom_pcie_configure_dbi_base(qcom_pcie*pcie,bool version2){
 	if((r=qcom_pcie_parf_write(pcie,PARF_DBI_BASE_ADDR_V2,(uint32_t)dbi))!=0)return r;
 	if((r=qcom_pcie_parf_write(pcie,PARF_DBI_BASE_ADDR_V2_HI,(uint32_t)(dbi>>32)))!=0)return r;
 	if(pcie->atu_res){
-		if((r=qcom_pcie_parf_write(pcie,PARF_ATU_BASE_ADDR,(uint32_t)pcie->atu_res->real))!=0)return r;
-		if((r=qcom_pcie_parf_write(pcie,PARF_ATU_BASE_ADDR_HI,(uint32_t)(pcie->atu_res->real>>32)))!=0)return r;
+		if((r=qcom_pcie_parf_write(pcie,PARF_ATU_BASE_ADDR,(uint32_t)pcie->atu_phys))!=0)return r;
+		if((r=qcom_pcie_parf_write(pcie,PARF_ATU_BASE_ADDR_HI,(uint32_t)(pcie->atu_phys>>32)))!=0)return r;
+	}
+	if(pcie->ecam_layout){
+		if((r=qcom_pcie_parf_write(pcie,PARF_DMA_BASE_ADDR,ECAM_DMA_BASE_NONE))!=0)return r;
+		if((r=qcom_pcie_parf_write(pcie,PARF_DMA_BASE_ADDR_HI,ECAM_DMA_BASE_NONE))!=0)return r;
 	}
 	if((r=qcom_pcie_parf_write(pcie,PARF_SLV_ADDR_SPACE_SIZE_V2,0))!=0)return r;
-	return qcom_pcie_parf_write(pcie,PARF_SLV_ADDR_SPACE_SIZE_V2_HI,SLV_ADDR_SPACE_SZ);
+	return qcom_pcie_parf_write(
+		pcie,PARF_SLV_ADDR_SPACE_SIZE_V2_HI,pcie->ecam_layout?ECAM_SLV_ADDR_SPACE_SZ_HI:SLV_ADDR_SPACE_SZ
+	);
 }
 
 static int qcom_pcie_init_2_7_0(qcom_pcie*pcie){
@@ -289,6 +345,29 @@ int qcom_pcie_power_phys(qcom_pcie*pcie){
 	return 0;
 }
 
+/*
+ * What the boot firmware leaves for the OS it boots, beyond the ECAM layout:
+ * inbound writes are never halted, and a device still answering CRS after a
+ * reset gets a completion, not an AXI error the CPU takes as an abort.
+ */
+static int qcom_pcie_firmware_settings(qcom_pcie*pcie){
+	unsigned capability=qcom_pcie_find_capability(pcie,PCI_CAP_ID_EXP);
+	uint32_t value;
+	int r;
+	if(!capability)return ENODEV;
+	if((r=qcom_pcie_parf_write(pcie,PARF_AXI_MSTR_WR_ADDR_HALT_V2,0))!=0)return r;
+	if((r=qcom_pcie_parf_update(pcie,PARF_SLAVE_AXI_ERROR_REPORT,AXI_SLAVE_ERROR_CRS_BRESP_EN,0))!=0)return r;
+	value=qcom_pcie_dbi_read32(pcie,PCIE_AMBA_ERROR_RESPONSE_DEFAULT);
+	value=(value&~PCIE_AMBA_ERROR_RESPONSE_CRS_MASK)|PCIE_AMBA_ERROR_RESPONSE_CRS_FIRMWARE;
+	qcom_pcie_dbi_write32(pcie,PCIE_AMBA_ERROR_RESPONSE_DEFAULT,value);
+	qcom_pcie_dbi_ro_write(pcie,true);
+	value=qcom_pcie_dbi_read32(pcie,capability+PCI_EXP_RTCTL);
+	value|=PCI_EXP_RTCTL_RRS_SVE|((uint32_t)PCI_EXP_RTCAP_RRS_SV<<16);
+	qcom_pcie_dbi_write32(pcie,capability+PCI_EXP_RTCTL,value);
+	qcom_pcie_dbi_ro_write(pcie,false);
+	return 0;
+}
+
 int qcom_pcie_post_init(qcom_pcie*pcie){
 	unsigned capability;
 	uint32_t value;
@@ -343,6 +422,7 @@ int qcom_pcie_post_init(qcom_pcie*pcie){
 			break;
 		default:break;
 	}
+	if(pcie->ecam_layout&&(r=qcom_pcie_firmware_settings(pcie))!=0)return r;
 	if(pcie->cfg->override_no_snoop)
 		if((r=qcom_pcie_parf_write(pcie,PARF_NO_SNOOP_OVERRIDE,WR_NO_SNOOP_OVERRIDE_EN|RD_NO_SNOOP_OVERRIDE_EN))!=0)return r;
 	capability=qcom_pcie_find_capability(pcie,PCI_CAP_ID_EXP);

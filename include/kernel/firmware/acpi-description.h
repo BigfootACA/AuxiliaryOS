@@ -116,7 +116,8 @@ typedef struct acpi_object_description{
 			uint32_t clock;
 			bool console;
 		}uart;
-		struct{uint64_t ecam;uint64_t size;uint16_t segment;uint8_t first_bus;uint8_t last_bus;bool coherent;}pci_root;
+		/* described: a provider's AML holds the device; this root only feeds MCFG. */
+		struct{uint64_t ecam;uint64_t size;uint16_t segment;uint8_t first_bus;uint8_t last_bus;bool coherent;bool described;}pci_root;
 		struct{acpi_object_token parent;acpi_pci_window_type type;uint64_t bus;uint64_t cpu;uint64_t size;}pci_window;
 		struct{acpi_object_token parent;uint8_t slot;uint8_t pin;uint32_t gsi;}pci_route;
 		struct{acpi_psci_method psci;}firmware;
