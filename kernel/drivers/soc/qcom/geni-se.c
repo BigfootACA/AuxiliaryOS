@@ -25,6 +25,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/soc/clock.h>
 #include<kernel/soc/qcom/geni-se.h>
+#include<kernel/firmware/firmware.h>
 #include<platform.h>
 
 #define DEFAULT_IO_OUTPUT_CTRL_MSK GENI_GENMASK(6,0)
@@ -451,4 +452,142 @@ void geni_se_rx_dma_unprep(geni_se*se,dma_addr_t address,size_t length){
 	if(!se||!se->dev||address==UINT64_MAX||!length)return;
 	dma_dev=se->dev->parent?:se->dev;
 	dma_unmap_single(dma_dev,address,length,DMA_FROM_DEVICE);
+}
+
+/* QUP firmware segments: ELF32 program headers with Qualcomm MI_PBT flags. */
+#define SE_FW_PT_LOAD          1U
+#define MI_PBT_PAGE_MODE(x)    (((x)>>20)&1U)
+#define MI_PBT_ACCESS_TYPE(x)  (((x)>>21)&7U)
+#define MI_PBT_SEGMENT_TYPE(x) (((x)>>24)&7U)
+#define MI_PBT_HASH_SEGMENT    2U
+#define MI_PBT_NOTUSED_SEGMENT 3U
+#define MI_PBT_SHARED_SEGMENT  4U
+#define SE_FW_M_IRQ_EN         0x33c0007eU
+#define SE_FW_S_IRQ_EN         0x03001e36U
+#define SE_FW_DMA_TX_IRQ_EN    0x0000000dU
+#define SE_FW_DMA_RX_IRQ_EN    0x0000001dU
+
+typedef struct se_fw_hdr{
+	uint32_t magic;
+	uint32_t version;
+	uint32_t core_version;
+	uint16_t serial_protocol;
+	uint16_t fw_version;
+	uint16_t cfg_version;
+	uint16_t fw_size_in_items;
+	uint16_t fw_offset;
+	uint16_t cfg_size_in_items;
+	uint16_t cfg_idx_offset;
+	uint16_t cfg_val_offset;
+}se_fw_hdr;
+
+static uint32_t se_fw_le32(const uint8_t*data,size_t offset){
+	uint32_t value;
+	memcpy(&value,data+offset,sizeof(value));
+	return value;
+}
+
+/* Find the protocol segment, as Linux geni_find_protocol_fw() does. */
+static const uint8_t*geni_se_find_firmware(geni_se*se,const firmware*fw,uint32_t protocol,se_fw_hdr*hdr){
+	uint32_t phoff,phentsize,phnum;
+	if(fw->size<52||memcmp(fw->data,"\177ELF",4)||fw->data[4]!=1)return NULL;
+	phoff=se_fw_le32(fw->data,28);
+	phentsize=se_fw_le32(fw->data,40)>>16;
+	phnum=se_fw_le32(fw->data,44)&0xffffU;
+	if(phnum<2||phentsize<32||phoff>fw->size||(uint64_t)phnum*phentsize>fw->size-phoff)return NULL;
+	for(uint32_t i=0;i<phnum;i++){
+		const uint8_t*ph=fw->data+phoff+(size_t)i*phentsize;
+		uint32_t type=se_fw_le32(ph,0),offset=se_fw_le32(ph,4),filesz=se_fw_le32(ph,16);
+		uint32_t memsz=se_fw_le32(ph,20),flags=se_fw_le32(ph,24);
+		uint32_t items,fw_end,idx_end,val_end;
+		if((uint64_t)offset+filesz>fw->size)return NULL;
+		if(type!=SE_FW_PT_LOAD||!memsz||filesz<sizeof(*hdr))continue;
+		if(MI_PBT_PAGE_MODE(flags)||MI_PBT_SEGMENT_TYPE(flags)==MI_PBT_HASH_SEGMENT||
+		   MI_PBT_ACCESS_TYPE(flags)==MI_PBT_NOTUSED_SEGMENT||MI_PBT_ACCESS_TYPE(flags)==MI_PBT_SHARED_SEGMENT)continue;
+		memcpy(hdr,fw->data+offset,sizeof(*hdr));
+		if(hdr->magic!=SE_FW_MAGIC||hdr->version!=1||hdr->serial_protocol!=protocol)continue;
+		/* Linux rounds an odd image up to whole RAM pairs. */
+		items=(hdr->fw_size_in_items+1U)&~1U;
+		fw_end=hdr->fw_offset+items*4U;
+		idx_end=hdr->cfg_idx_offset+hdr->cfg_size_in_items;
+		val_end=hdr->cfg_val_offset+hdr->cfg_size_in_items*4U;
+		if(items>=SE_FW_MAX_RAM_ITEMS||fw_end>filesz||idx_end>filesz||val_end>filesz){
+			dev_warn(se->dev,"QUP firmware segment %u is truncated or too large",i);
+			continue;
+		}
+		hdr->fw_size_in_items=(uint16_t)items;
+		return fw->data+offset;
+	}
+	return NULL;
+}
+
+/* Load protocol firmware into a serial engine the boot firmware left empty (Linux geni_load_se_fw()). */
+int geni_se_load_firmware(geni_se*se,uint32_t protocol,geni_se_xfer_mode mode){
+	const firmware*fw=NULL;
+	const uint8_t*segment;
+	se_fw_hdr hdr;
+	char*name;
+	int r;
+	if(unlikely(!se||!se->dev||!se->base||!se->wrapper||!se->wrapper->dev||!se->wrapper->base))return EINVAL;
+	if(!(name=of_read_string(&se->wrapper->dev->of,"firmware-name",NULL))){
+		dev_warn(se->dev,"serial engine has no protocol firmware and the wrapper names none");
+		return ENOTSUP;
+	}
+	r=request_firmware(&fw,name,se->dev);
+	if(r){
+		/* The initramfs is unpacked after the first probe pass. */
+		if(r==ENOENT)r=EPROBE_DEFER;
+		else dev_warn(se->dev,"request QUP firmware %s failed: %s",name,strerror(r));
+		free(name);
+		return r;
+	}
+	free(name);
+	if(!(segment=geni_se_find_firmware(se,fw,protocol,&hdr))){
+		dev_warn(se->dev,"QUP firmware has no protocol %u image",protocol);
+		release_firmware(fw);
+		return ENOENT;
+	}
+	if((r=geni_se_resources_on(se))!=0){
+		release_firmware(fw);
+		return r;
+	}
+	mmio_write32(se->wrapper->base+QUPV3_COMMON_CFG,mmio_read32(se->wrapper->base+QUPV3_COMMON_CFG)|FAST_SWITCH_TO_HIGH_DISABLE);
+	mmio_write32(se->wrapper->base+QUPV3_SE_AHB_M_CFG,mmio_read32(se->wrapper->base+QUPV3_SE_AHB_M_CFG)|AHB_M_CLK_CGC_ON);
+	mmio_write32(se->wrapper->base+QUPV3_COMMON_CGC_CTRL,mmio_read32(se->wrapper->base+QUPV3_COMMON_CGC_CTRL)|COMMON_CSR_SLV_CLK_CGC_ON);
+	geni_write(se,GENI_OUTPUT_CTRL,0);
+	geni_update(se,SE_GENI_CGC_CTRL,PROG_RAM_SCLK_OFF|PROG_RAM_HCLK_OFF,PROG_RAM_SCLK_OFF|PROG_RAM_HCLK_OFF);
+	geni_write(se,SE_GENI_CLK_CTRL,0);
+	geni_update(se,SE_GENI_CGC_CTRL,PROG_RAM_SCLK_OFF|PROG_RAM_HCLK_OFF,0);
+	geni_update(
+		se,SE_DMA_GENERAL_CFG,
+		AHB_SEC_SLV_CLK_CGC_ON|DMA_AHB_SLV_CLK_CGC_ON|DMA_TX_CLK_CGC_ON|DMA_RX_CLK_CGC_ON,
+		AHB_SEC_SLV_CLK_CGC_ON|DMA_AHB_SLV_CLK_CGC_ON|DMA_TX_CLK_CGC_ON|DMA_RX_CLK_CGC_ON
+	);
+	geni_write(se,SE_GENI_CGC_CTRL,DEFAULT_CGC_EN);
+	geni_write(se,SE_GENI_INIT_CFG_REVISION,hdr.cfg_version);
+	geni_write(se,SE_GENI_S_INIT_CFG_REVISION,hdr.cfg_version);
+	for(unsigned i=0;i<hdr.cfg_size_in_items;i++)
+		geni_write(se,SE_GENI_CFG_REG0+segment[hdr.cfg_idx_offset+i]*4U,se_fw_le32(segment,hdr.cfg_val_offset+i*4U));
+	geni_write(se,SE_GENI_RX_RFR_WATERMARK_REG,geni_se_get_rx_fifo_depth(se)-2U);
+	geni_update(se,GENI_OUTPUT_CTRL,DEFAULT_IO_OUTPUT_CTRL_MSK,DEFAULT_IO_OUTPUT_CTRL_MSK);
+	if((r=geni_se_select_mode(se,mode))==0){
+		geni_write(se,SE_GENI_M_IRQ_EN,SE_FW_M_IRQ_EN);
+		geni_write(se,SE_GENI_S_IRQ_EN,SE_FW_S_IRQ_EN);
+		geni_write(se,SE_DMA_TX_IRQ_EN_SET,SE_FW_DMA_TX_IRQ_EN);
+		geni_write(se,SE_DMA_RX_IRQ_EN_SET,SE_FW_DMA_RX_IRQ_EN);
+		geni_write(se,SE_GENI_FW_REVISION,((uint32_t)protocol<<8)|(hdr.fw_version&0xffU));
+		geni_write(se,SE_GENI_S_FW_REVISION,((uint32_t)protocol<<8)|(hdr.fw_version&0xffU));
+		for(unsigned i=0;i<hdr.fw_size_in_items;i++)
+			geni_write(se,SE_GENI_CFG_RAMN+i*4U,se_fw_le32(segment,hdr.fw_offset+i*4U));
+		geni_write(se,GENI_FORCE_DEFAULT_REG,1);
+		geni_update(se,SE_GENI_CGC_CTRL,PROG_RAM_SCLK_OFF|PROG_RAM_HCLK_OFF,PROG_RAM_SCLK_OFF|PROG_RAM_HCLK_OFF);
+		geni_update(se,SE_GENI_CLK_CTRL,SER_CLK_SEL,SER_CLK_SEL);
+		geni_update(se,SE_GENI_CGC_CTRL,PROG_RAM_SCLK_OFF|PROG_RAM_HCLK_OFF,0);
+		geni_update(se,SE_DMA_IF_EN,DMA_IF_EN,DMA_IF_EN);
+		geni_update(se,SE_FIFO_IF_DISABLE,FIFO_IF_DISABLE,mode==GENI_SE_FIFO?0:FIFO_IF_DISABLE);
+		dev_info(se->dev,"loaded QUP protocol %u firmware 0x%x (%u words)",protocol,hdr.fw_version,hdr.fw_size_in_items);
+	}
+	(void)geni_se_resources_off(se);
+	release_firmware(fw);
+	return r;
 }

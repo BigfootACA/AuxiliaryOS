@@ -58,6 +58,35 @@ typedef struct geni_se{
 
 /* Common QUPv3 wrapper registers. */
 #define QUPV3_HW_VER_REG             0x004U
+#define QUPV3_SE_AHB_M_CFG           0x118U
+#define QUPV3_COMMON_CFG             0x120U
+#define QUPV3_COMMON_CGC_CTRL        0x21cU
+
+/* Serial-engine firmware load registers and bits, as in Linux qcom-geni-se.c. */
+#define SE_GENI_INIT_CFG_REVISION    0x000U
+#define SE_GENI_S_INIT_CFG_REVISION  0x004U
+#define SE_GENI_CFG_REG0             0x100U
+#define SE_GENI_FW_REVISION          0x1000U
+#define SE_GENI_S_FW_REVISION        0x1004U
+#define SE_GENI_CFG_RAMN             0x1010U
+#define SE_GENI_CLK_CTRL             0x2000U
+#define SE_DMA_IF_EN                 0x2004U
+#define SE_FIFO_IF_DISABLE           0x2008U
+#define FAST_SWITCH_TO_HIGH_DISABLE  BIT(0)
+#define AHB_M_CLK_CGC_ON             BIT(0)
+#define COMMON_CSR_SLV_CLK_CGC_ON    BIT(0)
+#define PROG_RAM_HCLK_OFF            BIT(8)
+#define PROG_RAM_SCLK_OFF            BIT(9)
+#define DEFAULT_CGC_EN               GENI_GENMASK(6,0)
+#define DEFAULT_IO_OUTPUT_CTRL_MSK   GENI_GENMASK(6,0)
+#define DMA_RX_CLK_CGC_ON            BIT(0)
+#define DMA_TX_CLK_CGC_ON            BIT(1)
+#define DMA_AHB_SLV_CLK_CGC_ON       BIT(2)
+#define AHB_SEC_SLV_CLK_CGC_ON       BIT(3)
+#define SER_CLK_SEL                  BIT(0)
+#define DMA_IF_EN                    BIT(0)
+#define SE_FW_MAGIC                  0x57464553U
+#define SE_FW_MAX_RAM_ITEMS          455U
 
 /* Common serial-engine registers. */
 #define GENI_FORCE_DEFAULT_REG       0x020U
@@ -251,6 +280,7 @@ typedef struct geni_se{
 
 extern uint32_t geni_se_get_qup_hw_version(geni_se*se);
 extern uint32_t geni_se_read_proto(geni_se*se);
+extern int geni_se_load_firmware(geni_se*se,uint32_t protocol,geni_se_xfer_mode mode);
 extern unsigned geni_se_get_tx_fifo_depth(geni_se*se);
 extern unsigned geni_se_get_tx_fifo_width(geni_se*se);
 extern unsigned geni_se_get_rx_fifo_depth(geni_se*se);

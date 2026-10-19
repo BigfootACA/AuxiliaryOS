@@ -349,16 +349,25 @@ static void gpi_event_ring_deinit(gpi_instance*instance){
 	gpi_ring_free(instance->gpi,&instance->event_ring);
 }
 
-static int gpi_channel_start(gpi_channel*channel,bool paused){
-	gpi_instance*instance=channel->instance;
+/*
+ * As Linux gpi_ch_init(), a channel only starts once its pair is allocated:
+ * the hardware never completes START for a lone TX or RX channel.
+ */
+static int gpi_channels_start(gpi_instance*instance,bool paused){
 	int r;
-	if((r=gpi_channel_command(instance,channel,GPI_CH_CMD_ALLOCATE,GPI_STATE_ALLOCATED,false))!=0)return r;
-	gpi_program_channel(channel);
+	for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
+		gpi_channel*channel=&instance->channels[chid];
+		if(instance->channel_state[chid]!=GPI_STATE_NOT_ALLOCATED)continue;
+		if((r=gpi_channel_command(instance,channel,GPI_CH_CMD_ALLOCATE,GPI_STATE_ALLOCATED,false))!=0)return r;
+		gpi_program_channel(channel);
+	}
 	if(paused)return 0;
-	if((r=gpi_channel_command(instance,channel,GPI_CH_CMD_START,GPI_STATE_STARTED,false))==0)return 0;
-	(void)gpi_channel_command(instance,channel,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false);
-	(void)gpi_channel_command(instance,channel,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false);
-	return r;
+	for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
+		gpi_channel*channel=&instance->channels[chid];
+		if(instance->channel_state[chid]==GPI_STATE_STARTED)continue;
+		if((r=gpi_channel_command(instance,channel,GPI_CH_CMD_START,GPI_STATE_STARTED,false))!=0)return r;
+	}
+	return 0;
 }
 
 void gpi_purge_channel(gpi_channel*channel,bool error){
@@ -409,16 +418,20 @@ int gpi_alloc_chan(dma_chan*chan){
 		r=EINVAL;
 		goto fail_ring;
 	}
+	/* The pair is set up together once both channels have their rings. */
+	if(!instance->channels[0].resources||!instance->channels[1].resources)goto out;
 	paused=previous==GPI_SW_PAUSED;
 	event_created=!instance->event_ring.configured;
 	if(event_created&&(r=gpi_event_ring_init(instance))!=0)goto fail_ring;
-	if((r=gpi_channel_start(channel,paused))!=0)goto fail_hardware;
+	if((r=gpi_channels_start(instance,paused))!=0)goto fail_hardware;
 	instance->state=paused?GPI_SW_PAUSED:GPI_SW_ACTIVE;
 	goto out;
 	fail_hardware:
-	if(instance->channel_state[channel->chid]!=GPI_STATE_NOT_ALLOCATED){
-		(void)gpi_channel_command(instance,channel,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false);
-		(void)gpi_channel_command(instance,channel,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false);
+	for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
+		gpi_channel*pair=&instance->channels[chid];
+		if(instance->channel_state[chid]==GPI_STATE_NOT_ALLOCATED)continue;
+		(void)gpi_channel_command(instance,pair,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false);
+		(void)gpi_channel_command(instance,pair,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false);
 	}
 	if(event_created)gpi_event_ring_deinit(instance);
 	instance->state=gpi_has_resources(instance)?previous:GPI_SW_DISABLED;

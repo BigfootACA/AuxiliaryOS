@@ -68,7 +68,7 @@ static bool client_matches(i2c_driver*drv,i2c_client*client,const i2c_device_id*
 	return *of||*id;
 }
 
-int i2c_bind_client(i2c_client*client){
+static int bind_client_once(i2c_client*client){
 	int r;
 	i2c_driver*drv;
 	const of_match*of;
@@ -97,6 +97,7 @@ int i2c_bind_client(i2c_client*client){
 		else r=0;
 		spinlock_lock(&i2c_lock);
 		client->probing=false;
+		client->deferred=r==EPROBE_DEFER;
 		if(r||!drv->registered){
 			client->driver=NULL;
 			client->id=NULL;
@@ -105,6 +106,48 @@ int i2c_bind_client(i2c_client*client){
 		spinlock_unlock(&i2c_lock);
 		return r;
 	}
+}
+
+/*
+ * As Linux retries deferred probes after any successful bind, a client that
+ * waited on a sibling (a backlight on its follower) is retried here.
+ */
+static void retry_deferred_clients(void){
+	static bool retrying,again;
+	i2c_client*client;
+	bool progress;
+	spinlock_lock(&i2c_lock);
+	if(retrying){
+		again=true;
+		spinlock_unlock(&i2c_lock);
+		return;
+	}
+	retrying=true;
+	spinlock_unlock(&i2c_lock);
+	do{
+		progress=false;
+		spinlock_lock(&i2c_lock);
+		again=false;
+		spinlock_unlock(&i2c_lock);
+		for(client=clients;client;client=client->next){
+			if(!__atomic_load_n(&client->deferred,__ATOMIC_ACQUIRE))continue;
+			if(!bind_client_once(client)&&client->driver)progress=true;
+		}
+		spinlock_lock(&i2c_lock);
+		progress|=again;
+		if(!progress)retrying=false;
+		spinlock_unlock(&i2c_lock);
+	}while(progress);
+}
+
+int i2c_bind_client(i2c_client*client){
+	int r=bind_client_once(client);
+	bool bound;
+	spinlock_lock(&i2c_lock);
+	bound=!r&&client->driver;
+	spinlock_unlock(&i2c_lock);
+	if(bound)retry_deferred_clients();
+	return r;
 }
 
 static int unbind_client(i2c_client*client){

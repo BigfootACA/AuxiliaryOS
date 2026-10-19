@@ -104,10 +104,12 @@ static int geni_wrapper_probe(device*dev){
 		}
 		wrapper->num_clocks++;
 	}
-	dev_info(
-		dev,"QUPv3 GENI wrapper at 0x%"FMT_H64" (version %#x)",
-		dev->res->real,mmio_read32(wrapper->base+QUPV3_HW_VER_REG)
-	);
+	/*
+	 * Wrapper registers need the QUP core clock, which only an active serial
+	 * engine holds; a previous kernel may have released it, so as in Linux
+	 * the wrapper probe does not touch the hardware.
+	 */
+	dev_info(dev,"QUPv3 GENI wrapper at 0x%"FMT_H64,dev->res->real);
 	return 0;
 	fail:
 	geni_wrapper_release(wrapper);

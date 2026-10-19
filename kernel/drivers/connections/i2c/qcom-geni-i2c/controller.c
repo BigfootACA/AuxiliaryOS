@@ -239,6 +239,15 @@ static int geni_i2c_probe(device*dev){
 	if((r=geni_i2c_select_timing(d))!=0)goto fail;
 	geni_i2c_program_timing(d);
 	proto=geni_se_read_proto(&d->se);
+	if(proto==GENI_SE_INVALID_PROTO){
+		/* Boot firmware left this engine empty; load the I2C image as Linux does. */
+		r=geni_se_load_firmware(
+			&d->se,GENI_SE_I2C,
+			geni_i2c_has_property(d,"qcom,enable-gsi-dma")?GENI_GPI_DMA:GENI_SE_FIFO
+		);
+		if(r)goto fail;
+		proto=geni_se_read_proto(&d->se);
+	}
 	if(proto!=GENI_SE_I2C){
 		dev_error(dev,"serial engine protocol is %u, expected I2C",proto);
 		r=proto==GENI_SE_INVALID_PROTO?ENOTSUP:ENXIO;

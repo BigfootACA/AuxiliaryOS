@@ -85,14 +85,17 @@ int geni_i2c_select_timing(geni_i2c*d){
 	if(r&&r!=-FDT_ERR_NOTFOUND)return EINVAL;
 	if(!r)bus_hz=configured;
 	if(!bus_hz)return EINVAL;
+	/* A DFS source cannot be set; SE_GENI_CLK_SEL picks its level, as in Linux. */
 	r = clk_set_rate(d->se.clock, 19200000U);
-	if (r)
+	if (r && r != ENOTSUP) {
+		if (r != EPROBE_DEFER)
+			dev_warn(d->dev, "set serial engine clock to 19.2 MHz failed: %s", strerror(r));
 		return r;
+	}
 	source=clk_get_rate(d->se.clock);
 	if(!source)return EPROBE_DEFER;
-	if(source==32000000U)table=geni_i2c_32mhz;
-	else if(source==19200000U)table=geni_i2c_19p2mhz;
-	else return ENOTSUP;
+	/* Like Linux geni_i2c_clk_map_idx(): only a 32 MHz source uses its own table. */
+	table=source==32000000U?geni_i2c_32mhz:geni_i2c_19p2mhz;
 	for(unsigned i=0;i<ARRAYLEN(geni_i2c_19p2mhz);i++)if(table[i].bus_hz==bus_hz){
 		d->timing=&table[i];
 		return 0;

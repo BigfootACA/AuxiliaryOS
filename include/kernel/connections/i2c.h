@@ -96,6 +96,7 @@ struct i2c_client{
 	bool registered;
 	bool probing;
 	bool allocated;
+	bool deferred;
 };
 #define HAVE_i2c_client
 

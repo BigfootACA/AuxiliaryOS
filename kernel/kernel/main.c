@@ -305,6 +305,9 @@ void kernel_main(void){
 	PANIC_IF(tty_init()!=0,"initialize tty devices failed: %s",strerr);
 	PANIC_IF(devtmpfs_init()!=0,"mount devtmpfs failed: %s",strerr);
 
+	// retry devices that deferred on firmware only the initramfs provides
+	device_probe_all();
+
 	// create the idle task of this cpu and allow task switching
 	PANIC_IF(sched_init_cpu()!=0,"Initialize scheduler failed: %s",strerr);
 	sched_start();
