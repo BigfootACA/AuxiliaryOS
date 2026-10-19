@@ -209,7 +209,12 @@ header_func int mm_add_phy_mem_simple(
 	if(name)strlcpy(item.name,name,sizeof(item.name));
 	item.type=type,item.flags.num=flags;
 	item.base=round_down(base,PAGE_SIZE);
-	item.size=round_up(size,PAGE_SIZE);
+	/*
+	 * Cover the page holding the last byte. Rounding the size alone loses it
+	 * when base is not page aligned, as with an initrd a bootloader placed
+	 * at 0x...800. A range that wraps gets size 0, which is rejected.
+	 */
+	item.size=size>UINT64_MAX-base?0:round_up(base+size,PAGE_SIZE)-item.base;
 	return mm_add_phy_mem(&item);
 }
 

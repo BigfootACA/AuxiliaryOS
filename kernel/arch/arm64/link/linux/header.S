@@ -141,10 +141,15 @@ DECL_ASM_FUNC(linux_post_entry)
 	cmp x0, x7
 	bge boot_failed
 
-	// dtb ptr must align to page size
-	ldr x6, =PAGE_SIZE-1
-	and x5, x0, x6
-	cbnz x5, boot_failed
+	/*
+	 * The arm64 boot protocol only promises an 8-byte aligned dtb. ABL
+	 * stacks the dtb under an initrd it aligns to 0x800, so a page-size
+	 * check stopped the boot before any output whenever the initrd size
+	 * moved the dtb off a page boundary. kernel_check_fdt() maps the
+	 * enclosing pages, so any 8-byte aligned address works.
+	 */
+	tst x0, #7
+	b.ne boot_failed
 
 	// save dtb ptr
 	adr x5, fdt_phy_address
