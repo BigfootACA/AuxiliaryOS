@@ -45,12 +45,14 @@ capture_failure(){
 run_case(){
 	local name="$1" accel="$2" cpu="$3" virtualization="$4"
 	local tagged_memory="${5:-off}"
+	local secure="${6:-off}"
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
 	local pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp"
 	local debugger="$LOGDIR/$name.gdb"
 	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
 	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range,virt-nested kernel_only_test'
-	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
+	if [ "$secure" = on ];then commandline='loglevel=6 driver_selftest=virt-nv-fault-guard kernel_only_test';fi
+	local machine=(-machine "virt,virtualization=$virtualization,secure=$secure,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	if ! "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1;then
 		cat "$LOGDIR/$name-dtb.log"
@@ -96,6 +98,12 @@ run_case(){
 		return 1
 	fi
 	if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$log";then return 1;fi
+	if [ "$secure" = on ];then
+		grep -aEq 'ARM64 virtual EL2 fault guard self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'NV_FAULT_BANK_UNAVAILABLE:' "$log"
+		printf 'PASS: %s (EL3 permission guard, 4 CPUs)\n' "$name"
+		return
+	fi
 	grep -aEq 'virt memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'Virtual GIC self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 CPU model self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -112,7 +120,10 @@ run_case(){
 		grep -aEq 'virt user memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'virt identity memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'ARM64 virtual EL2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
-		if [[ "$cpu" = max* ]];then grep -aq 'NV_EL2_EXECUTION_PASS:' "$log";fi
+		if [[ "$cpu" = max* ]];then
+			grep -aq 'NV_EL2_EXECUTION_PASS:' "$log"
+			grep -aq 'NV_FAULT_BANK_PASS: BSP0 AP[1-9]' "$log"
+		fi
 		grep -aq 'ARM64 Stage-2 hardware checks complete' "$log"
 		grep -aq 'ARM64 Stage-2 width 40 hardware checks complete' "$log"
 		if [ "$cpu" = neoverse-n1 ];then grep -aq 'ARM64 Stage-2 width 48 hardware checks complete' "$log";fi
@@ -132,3 +143,4 @@ run_case monitor-tcg tcg cortex-a710 on
 run_case monitor-mte-tcg tcg cortex-a710 on on
 run_case monitor-wide-tcg tcg neoverse-n1 on
 run_case monitor-nv-tcg tcg max,sve=off,sme=off on
+run_case monitor-nv-secure-tcg tcg max,sve=off,sme=off on off on

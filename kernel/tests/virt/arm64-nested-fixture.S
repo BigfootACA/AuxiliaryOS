@@ -8,6 +8,8 @@
 .global native_nested_read_el2,native_nested_write_el2,native_nested_read_lower
 .global native_nested_read_stack,native_nested_translate,native_nested_tlbi,native_nested_eret
 .global native_nested_load,native_nested_spin,native_nested_vectors
+.global native_nested_read_esr,native_nested_write_esr,native_nested_read_far,native_nested_write_far
+.global native_nested_read_esr2,native_nested_write_esr2,native_nested_read_far2,native_nested_write_far2
 
 native_nested_start:
 native_nested_probe:
@@ -29,6 +31,38 @@ native_nested_read_lower:
 	b .
 native_nested_read_stack:
 	mrs x10, sp_el1
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_read_esr:
+	mrs x10, esr_el1
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_write_esr:
+	msr esr_el1, x11
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_read_far:
+	mrs x10, far_el1
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_write_far:
+	msr far_el1, x11
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_read_esr2:
+	mrs x10, esr_el2
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_write_esr2:
+	msr esr_el2, x11
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_read_far2:
+	mrs x10, far_el2
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_write_far2:
+	msr far_el2, x11
 	hvc #HYP_HVC_IMM
 	b .
 native_nested_translate:

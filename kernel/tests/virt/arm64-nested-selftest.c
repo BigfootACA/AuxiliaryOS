@@ -24,6 +24,9 @@
 #define NV_UXN (UINT64_C(1)<<54)
 #define NV_USER (UINT64_C(1)<<6)
 #define NV_PAN (UINT64_C(1)<<NV_TEST_PAN_BIT)
+#define NV_FAULT_POLICY (VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_FAULT_TRAPS)
+#define NV_ACTIVE_ESR UINT64_C(0x96000007)
+#define NV_ACTIVE_FAR UINT64_C(0x10246800)
 
 enum nested_test_constant{
 	NV_UNKNOWN_FLAG=1U<<31,
@@ -32,11 +35,14 @@ enum nested_test_constant{
 	NV_INSTRUCTION_ABORT_CURRENT=0x21,
 	NV_DATA_ABORT_LOWER=0x24,
 	NV_DATA_ABORT_CURRENT=0x25,
+	NV_PFR0_EL3_SHIFT=12,
 };
 
 extern char native_nested_start[],native_nested_end[],native_nested_probe[],native_nested_vectors[];
 extern char native_nested_read_el2[],native_nested_write_el2[],native_nested_read_lower[],native_nested_read_stack[];
 extern char native_nested_translate[],native_nested_tlbi[],native_nested_eret[],native_nested_load[],native_nested_spin[];
+extern char native_nested_read_esr[],native_nested_write_esr[],native_nested_read_far[],native_nested_write_far[];
+extern char native_nested_read_esr2[],native_nested_write_esr2[],native_nested_read_far2[],native_nested_write_far2[];
 
 typedef struct nested_fixture{
 	virt_vm*vm;
@@ -47,7 +53,7 @@ typedef struct nested_fixture{
 }nested_fixture;
 
 typedef struct nested_host{
-	uint64_t current_el,ttbr0,ttbr1,tcr,sctlr,vbar,par,cpacr,tpidr,daif;
+	uint64_t current_el,ttbr0,ttbr1,tcr,sctlr,vbar,par,cpacr,tpidr,daif,esr,far;
 	hyp_info hyp;
 }nested_host;
 
@@ -68,6 +74,7 @@ static void host_bank(nested_host*host){
 		"=r"(host->current_el),"=r"(host->ttbr0),"=r"(host->ttbr1),"=r"(host->tcr),"=r"(host->sctlr));
 	__asm__ volatile("mrs %0,vbar_el1; mrs %1,par_el1; mrs %2,cpacr_el1; mrs %3,tpidr_el1; mrs %4,daif":
 		"=r"(host->vbar),"=r"(host->par),"=r"(host->cpacr),"=r"(host->tpidr),"=r"(host->daif));
+	__asm__ volatile("mrs %0,esr_el1; mrs %1,far_el1":"=r"(host->esr),"=r"(host->far));
 	(void)hyp_get_info(&host->hyp);
 }
 
@@ -232,15 +239,20 @@ typedef struct nested_worker{
 	nested_fixture*fixture;
 	unsigned policy,cpu;
 	uint64_t value;
+	bool fault_traps;
 }nested_worker;
 
 static int run_worker(void*argument){
 	nested_worker*worker=argument;
 	virt_exit exit={0};
 	worker->cpu=cpu_get_current()->index;
-	int result=execute(worker->fixture,native_nested_probe,worker->policy,0,&exit);
+	const char*entry=worker->fault_traps?native_nested_read_esr:native_nested_probe;
+	int result=execute(worker->fixture,entry,worker->policy,0,&exit);
 	worker->value=worker->fixture->actual.x[9];
-	if(!result&&exit.reason!=VIRT_EXIT_HVC)result=EIO;
+	if(worker->fault_traps){
+		worker->value=exit.arm64.esr;
+		if(!result&&(exit.reason!=VIRT_EXIT_SYSREG||worker->fixture->actual.pc!=address(entry)))result=EIO;
+	}else if(!result&&exit.reason!=VIRT_EXIT_HVC)result=EIO;
 	return result;
 }
 
@@ -271,6 +283,108 @@ static void migration_tests(nested_fixture*f){
 	log_info("NV_EL2_EXECUTION_PASS: BSP0 AP%u",peer);
 }
 
+static void fault_bank_tests(nested_fixture*f,bool supported){
+	virt_exit exit={0};
+	check(
+		virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,VIRT_RUN_ARM64_NV_FAULT_TRAPS,&exit)==EINVAL,
+		"fault-bank traps require the virtual EL2 execution policy"
+	);
+	f->initial.sys[NATIVE_ESR]=NV_ACTIVE_ESR;
+	f->initial.sys[NATIVE_FAR]=NV_ACTIVE_FAR;
+	check(!virt_vcpu_set_state(f->vcpu,&f->initial,sizeof(f->initial)),"install an independent active fault bank");
+	if(!supported){
+		nested_host before={0},after={0};
+		uintn_t flags=irq_save();
+		host_bank(&before);
+		int result=virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,NV_FAULT_POLICY,&exit);
+		host_bank(&after);
+		irq_restore(flags);
+		check(result==ENOTSUP,"unavailable FGT refuses fault-bank entry");
+		check(!memcmp(&before,&after,sizeof(before)),"unsupported fault traps leave the host bank unchanged");
+		check(
+			!virt_vcpu_get_state(f->vcpu,&f->actual,sizeof(f->actual))&&!memcmp(&f->actual,&f->initial,sizeof(f->initial)),
+			"unsupported fault traps leave the complete guest unchanged"
+		);
+		log_info("NV_FAULT_BANK_UNAVAILABLE: no supported FGT policy without an unrepresented EL3 grant");
+		return;
+	}
+	const struct{
+		const char*entry;
+		unsigned op1,crn,crm,rt,direction;
+	}controls[]={
+		{native_nested_read_esr,0,5,2,10,1},
+		{native_nested_write_esr,0,5,2,11,0},
+		{native_nested_read_far,0,6,0,10,1},
+		{native_nested_write_far,0,6,0,11,0},
+		{native_nested_read_esr2,4,5,2,10,1},
+		{native_nested_write_esr2,4,5,2,11,0},
+		{native_nested_read_far2,4,6,0,10,1},
+		{native_nested_write_far2,4,6,0,11,0},
+	};
+	for(unsigned index=0;index<ARRAY_SIZE(controls);index++){
+		nested_host before={0},after={0};
+		uintn_t flags=irq_save();
+		host_bank(&before);
+		int result=execute(f,controls[index].entry,NV_FAULT_POLICY,0,&exit);
+		host_bank(&after);
+		irq_restore(flags);
+		uint64_t expected=(UINT64_C(3)<<20)|(controls[index].op1<<14)|(controls[index].crn<<10)|
+			(controls[index].crm<<1)|(controls[index].rt<<5)|controls[index].direction;
+		check(
+			!result&&exit.reason==VIRT_EXIT_SYSREG&&((exit.arm64.esr>>26)&63)==NV_SYSREG_CLASS&&
+			(exit.arm64.esr&UINT64_C(0x1ffffff))==expected&&f->actual.pc==address(controls[index].entry),
+			"upper and lower fault accesses exit separately at the original PC with the exact syndrome"
+		);
+		check(
+			f->actual.x[10]==f->initial.x[10]&&f->actual.x[11]==f->initial.x[11]&&
+			f->actual.sys[NATIVE_ESR]==NV_ACTIVE_ESR&&f->actual.sys[NATIVE_FAR]==NV_ACTIVE_FAR,
+			"traps preserve operands and the independent active virtual EL2 fault bank"
+		);
+		check(!memcmp(&before,&after,sizeof(before)),"fault-bank execution restores host controls and fault registers");
+		if(result||exit.reason!=VIRT_EXIT_SYSREG)continue;
+		uint64_t lower=UINT64_C(0x454c314641554c54);
+		if(controls[index].direction)f->actual.x[10]=lower;
+		else lower=f->actual.x[11];
+		f->actual.pc+=sizeof(uint32_t);
+		check(!virt_vcpu_set_state(f->vcpu,&f->actual,sizeof(f->actual)),"publish a client-owned fault-register emulation");
+		result=run(f,NV_FAULT_POLICY,&exit);
+		check(
+			!result&&exit.reason==VIRT_EXIT_HVC&&f->actual.sys[NATIVE_ESR]==NV_ACTIVE_ESR&&
+			f->actual.sys[NATIVE_FAR]==NV_ACTIVE_FAR&&(controls[index].direction?f->actual.x[10]:f->actual.x[11])==lower,
+			"resume real guest execution without aliasing the client's emulated fault bank"
+		);
+	}
+	for(unsigned index=0;index<2;index++){
+		unsigned policy=index?VIRT_RUN_ARM64_NV_EL2:0;
+		int result=execute(f,native_nested_read_esr,policy,0,&exit);
+		check(!result&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[10]==NV_ACTIVE_ESR,"fault traps do not leak into either ordinary entry policy");
+	}
+	int result=execute(f,native_nested_spin,NV_FAULT_POLICY,0,&exit);
+	check(!result&&exit.reason==VIRT_EXIT_TIMESLICE,"fault traps retain the masked-IRQ deadline");
+	unsigned peer=0;
+	for(unsigned id=1;id<ARRAY_SIZE(cpus_virt_map);id++)if(cpus_virt_map[id]&&cpus_virt_map[id]->status==CPU_RUNNING){
+		peer=id;
+		break;
+	}
+	for(unsigned iteration=0;iteration<4;iteration++){
+		unsigned cpu=(iteration&1)?peer:0;
+		nested_worker worker={.fixture=f,.policy=NV_FAULT_POLICY,.fault_traps=true};
+		task*child=task_create_kernel_ex("virt-fault-bank",run_worker,&worker,TASK_PRIORITY_DEFAULT,false);
+		if(!check(child!=NULL,"create a bounded fault-bank migration worker"))return;
+		result=task_bind_cpu(child,cpu);
+		if(!result)result=task_start(child);
+		if(result){
+			task_free(child);
+			check(false,"start a fault-bank worker on the requested PE");
+			return;
+		}
+		int status=-1;
+		result=task_join(child,&status);
+		check(!result&&!status&&worker.cpu==cpu&&((worker.value>>26)&63)==NV_SYSREG_CLASS,"fault traps follow a vCPU across BSP and AP entries");
+	}
+	log_info("NV_FAULT_BANK_PASS: BSP0 AP%u",peer);
+}
+
 static int nested_selftest(void){
 	virt_engine_info info;
 	int error=virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info);
@@ -281,6 +395,8 @@ static int nested_selftest(void){
 	if(!check(!setup(f),"create a real cached-S1 nested execution fixture"))goto done;
 	bool supported=!!(info.features&VIRT_ENGINE_ARM64_NV_EL2);
 	check(supported==arm64_native_has_nv_el2(),"provider capability requires the monitor policy and actual CPU NV control set");
+	bool fault_traps=!!(info.features&VIRT_ENGINE_ARM64_NV_FAULT_TRAPS);
+	check(fault_traps==arm64_native_has_nv_fault_traps(),"fault traps require monitor support, actual FGT and usable controls");
 	virt_exit exit={0};
 	check(virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,NV_UNKNOWN_FLAG,&exit)==EINVAL,"reject unknown run policies");
 	check(
@@ -303,6 +419,7 @@ static int nested_selftest(void){
 		);
 		check(!execute(f,native_nested_probe,0,0,&exit)&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[9]==4,"ordinary EL1 remains available after refusal");
 		log_info("NV_EL2_UNAVAILABLE: current environment has no supported software-trap NV control set");
+		fault_bank_tests(f,fault_traps);
 		goto done;
 	}
 	f->initial.pstate=ARM64_NATIVE_PSTATE_EL0;
@@ -311,6 +428,7 @@ static int nested_selftest(void){
 	control_tests(f);
 	permission_tests(f);
 	migration_tests(f);
+	fault_bank_tests(f,fault_traps);
 done:
 	virt_vcpu_unref(f->vcpu);
 	virt_vm_unref(f->vm);
@@ -321,3 +439,25 @@ done:
 }
 
 REGISTER_DRIVER_SELFTEST(virt_nested,"virt-nested","actual virtual EL2 traps, permissions and host restoration",nested_selftest,SELFTEST_ALLOW_ENOTSUP);
+
+static int fault_guard_selftest(void){
+	virt_engine_info info;
+	int error=virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info);
+	if(error)return error;
+	passed=failed=0;
+	uint64_t pfr0;
+	__asm__ volatile("mrs %0,id_aa64pfr0_el1":"=r"(pfr0));
+	if(!((pfr0>>NV_PFR0_EL3_SHIFT)&15))return ENOTSUP;
+	check(!(info.features&VIRT_ENGINE_ARM64_NV_FAULT_TRAPS),"an unrepresented EL3 grant cannot advertise fault-bank traps");
+	nested_fixture*f=zalloc(sizeof(*f));
+	if(!f)return ENOMEM;
+	if(check(!setup(f),"create a real guest for the secure-control guard"))fault_bank_tests(f,false);
+	virt_vcpu_unref(f->vcpu);
+	virt_vm_unref(f->vm);
+	mm_pinned_unref(f->ram);
+	free(f);
+	log_info("ARM64 virtual EL2 fault guard self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(virt_fault_guard,"virt-nv-fault-guard","EL3 permission guard before optional FGT access",fault_guard_selftest,SELFTEST_ALLOW_ENOTSUP);
