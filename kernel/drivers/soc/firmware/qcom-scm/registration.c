@@ -21,6 +21,7 @@
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<smccc.h>
+#include<kernel/soc/watchdog.h>
 
 int qcom_scm_get_clocks(qcom_scm_state*scm){
 	static const char*const names[]={"core","iface","bus"};
@@ -191,6 +192,9 @@ static int qcom_scm_probe(device*dev){
 		scm->irq_registered?" with wait-queue IRQ":""
 	);
 	if((r=device_dma_handoff_register(&scm->handoff,dev,NULL))!=0)goto fail;
+	/* As Linux qcom_scm_probe(): the hypervisor watchdog has no DT node of its own. */
+	if(!fallback&&(r=gunyah_watchdog_register(dev))!=0&&r!=ENODEV)
+		dev_warning(dev,"Gunyah watchdog unavailable: %s",strerror(r));
 	return 0;
 fail:
 	if(qcom_scm_cleanup(scm,false)!=0)dev->remove_pending=true;

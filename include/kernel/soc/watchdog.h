@@ -50,5 +50,7 @@ extern int watchdog_stop(watchdog_device*wd);
 extern int watchdog_ping(watchdog_device*wd);
 extern int watchdog_set_timeout(watchdog_device*wd,uint32_t seconds);
 extern int watchdog_get_timeleft(watchdog_device*wd,uint32_t*seconds);
+/* Gunyah hypervisor watchdog behind SMCCC; ENODEV when the hypervisor lacks it. */
+extern int gunyah_watchdog_register(device*dev);
 
 #endif
