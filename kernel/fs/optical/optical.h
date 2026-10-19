@@ -72,6 +72,14 @@ struct optical_node{
 	void*read_cache;
 	uint64_t cache_offset;
 	size_t cache_valid;
+	/*
+	 * Data that is not a list of extents, such as compressed files: read
+	 * fills exactly length bytes at offset, both already inside size.
+	 * release frees private when the last reference goes.
+	 */
+	int(*read)(optical_node*node,uint64_t offset,void*data,size_t length);
+	void(*release)(optical_node*node);
+	void*private;
 };
 
 header_func uint16_t optical_le16(const void*data){

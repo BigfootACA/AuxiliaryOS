@@ -23,6 +23,7 @@ optical_node*optical_node_get(optical_node*node){
 
 void optical_node_put(optical_node*node){
 	if(!node||__atomic_sub_fetch(&node->refs,1,__ATOMIC_ACQ_REL))return;
+	if(node->release)node->release(node);
 	free(node->extents);
 	free(node->inline_data);
 	free(node->link);
@@ -55,6 +56,11 @@ int optical_node_read(optical_node*node,uint64_t offset,void*data,size_t length,
 	int error=optical_check_media(node->super);
 	if(error||offset>=node->size||!length)return error;
 	length=(size_t)MIN((uint64_t)length,node->size-offset);
+	if(node->read&&!node->inline_data){
+		if((error=node->read(node,offset,data,length)))return error;
+		*done=length;
+		return optical_check_media(node->super);
+	}
 	if(node->inline_data){
 		if(offset>node->inline_size||length>node->inline_size-offset)return EIO;
 		memcpy(data,node->inline_data+(size_t)offset,length);
