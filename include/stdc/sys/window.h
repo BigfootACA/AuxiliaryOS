@@ -92,6 +92,11 @@ enum window_pixel_format{
 #define WINDOW_EVENT_ACCESSIBILITY_CHANGED 0x44U
 #define WINDOW_EVENT_ACCESSIBILITY_ACTION  0x45U
 
+/* Keyboard lock state the seat keeps for all windows (window_event_input.locks). */
+#define WINDOW_LOCK_CAPS   UINT32_C(0x00000001)
+#define WINDOW_LOCK_NUM    UINT32_C(0x00000002)
+#define WINDOW_LOCK_SCROLL UINT32_C(0x00000004)
+
 #define WINDOW_EVENT_OVERFLOW   UINT32_C(0x00000001)
 #define WINDOW_EVENT_HAS_SOURCE UINT32_C(0x00000002)
 #define WINDOW_EVENT_HAS_TARGET UINT32_C(0x00000004)
@@ -553,6 +558,8 @@ struct window_event_input{
 	__u16 input_type;
 	__u16 input_code;
 	__s32 input_value;
+	/* WINDOW_LOCK_* in force for the seat when the event was made. */
+	__u32 locks;
 	__aligned_u64 target_frame;
 	__aligned_u64 seat_serial;
 };

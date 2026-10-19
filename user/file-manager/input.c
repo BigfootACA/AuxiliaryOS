@@ -179,7 +179,7 @@ static int file_manager_input_key(
 		manager->alt_pressed=value!=0;
 		return 0;
 	case KEY_CAPSLOCK:
-		if(value==1)manager->caps_lock=!manager->caps_lock;
+		/* The seat's lock state, set with every key event, already reflects this key. */
 		return 0;
 	}
 	if(manager->prompt.visible)return file_manager_prompt_key(manager,code,value);
@@ -672,6 +672,7 @@ int gui_file_manager_handle_window_event(
 	case WINDOW_EVENT_KEYBOARD_FOCUS_IN:return 0;
 	case WINDOW_EVENT_KEYBOARD_KEY:
 		if(!file_manager_input_type_is(input,EV_KEY))return 0;
+		manager->caps_lock=!!(input->locks&WINDOW_LOCK_CAPS);
 		return file_manager_input_key(
 			manager,input->input_code,input->input_value,width,height
 		);

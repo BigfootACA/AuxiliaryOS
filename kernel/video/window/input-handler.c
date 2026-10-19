@@ -23,6 +23,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/seat.h>
+#include<sys/window.h>
 #include"device-private.h"
 #include"seat-private.h"
 
@@ -779,6 +780,36 @@ static input_handler window_input_handler={
 	.disconnect=window_input_disconnect,
 	.event=window_input_event,
 };
+
+#define WINDOW_INPUT_LED_DEVICES 16U
+
+void window_input_set_leds(uint32_t locks){
+	static const struct{
+		unsigned code;
+		uint32_t lock;
+	}leds[]={
+		{LED_CAPSL,WINDOW_LOCK_CAPS},
+		{LED_NUML,WINDOW_LOCK_NUM},
+		{LED_SCROLLL,WINDOW_LOCK_SCROLL},
+	};
+	input_dev*devices[WINDOW_INPUT_LED_DEVICES];
+	size_t count=0;
+	uintn_t flags=spinlock_lock_irqsave(&window_input_lock);
+	for(size_t index=0;index<window_input_source_capacity&&count<ARRAY_SIZE(devices);index++){
+		window_input_source*source=&window_input_sources[index];
+		if(source->used&&input_test_capability(source->device,EV_LED,LED_CAPSL)&&input_device_get(source->device)==0)
+			devices[count++]=source->device;
+	}
+	spinlock_unlock_irqrestore(&window_input_lock,flags);
+	/* Outside the lock: a keyboard may sleep in its LED output (an I2C command). */
+	for(size_t index=0;index<count;index++){
+		for(size_t led=0;led<ARRAY_SIZE(leds);led++)
+			if(input_test_capability(devices[index],EV_LED,leds[led].code))
+				input_inject_event(devices[index],&window_input_handler,EV_LED,leds[led].code,!!(locks&leds[led].lock));
+		input_inject_event(devices[index],&window_input_handler,EV_SYN,SYN_REPORT,0);
+		input_device_put(devices[index]);
+	}
+}
 
 static void window_input_init(void){
 	int r;

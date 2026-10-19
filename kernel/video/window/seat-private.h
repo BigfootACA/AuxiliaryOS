@@ -138,6 +138,10 @@ struct window_seat{
 	unsigned event_tail;
 	unsigned event_count;
 	uint64_t next_serial;
+	/* WINDOW_LOCK_*, toggled by lock keys from any keyboard of the seat. */
+	uint32_t locks;
+	/* The keyboard LEDs still have to show locks; done outside the compositor lock. */
+	bool leds_pending;
 	bool keyboard_focus_valid;
 	bool pointer_focus_valid;
 	bool pointer_grab_valid;

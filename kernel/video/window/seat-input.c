@@ -20,8 +20,10 @@
 #include<kernel/interaction/input/input.h>
 #include<kernel/video/screen.h>
 #include<kernel/video/seat.h>
+#include<sys/window.h>
 #include"window-private.h"
 #include"seat-private.h"
+#include"device-private.h"
 
 static int64_t window_seat_add_saturated(int64_t value,int64_t increment){
 	if(increment>0&&value>INT64_MAX-increment)return INT64_MAX;
@@ -229,6 +231,10 @@ static void window_seat_touch_flush_locked(
 	window_seat*seat,window_seat_source*source,
 	window_seat_batch*batch
 ){
+	/* The lowest touch that went down or moved in this frame drags the pointer along. */
+	bool follow=false;
+	int64_t follow_x=0,follow_y=0;
+	input_event_data follow_change={0};
 	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
 		window_seat_touch*touch=&source->touches[slot];
 		window_hit_info hit;
@@ -254,6 +260,11 @@ static void window_seat_touch_flush_locked(
 			}
 		}else if(touch->active&&touch->delivered&&touch->position_changed)
 			window_seat_touch_event_locked(seat,source,touch,slot,WINDOW_SEAT_EVENT_TOUCH_MOTION,batch);
+		if(!follow&&touch->active&&touch->delivered&&(touch->down_pending||touch->position_changed)){
+			follow=true;
+			follow_x=touch->global_x,follow_y=touch->global_y;
+			follow_change=touch->change;
+		}
 		if(touch->up_pending){
 			if(touch->delivered){
 				window_seat_touch_event_locked(seat,source,touch,slot,WINDOW_SEAT_EVENT_TOUCH_UP,batch);
@@ -270,6 +281,10 @@ static void window_seat_touch_flush_locked(
 		touch->down_pending=false;
 		touch->up_pending=false;
 		touch->position_changed=false;
+	}
+	if(follow){
+		seat->pointer_placed=true;
+		window_seat_pointer_update_locked(seat,follow_x,follow_y,source->device,&follow_change,true,batch);
 	}
 }
 
@@ -545,6 +560,17 @@ static void window_seat_keyboard_key_locked(
 	const input_event_data*input,window_seat_batch*batch
 ){
 	window_seat_event event;
+	uint32_t lock=0;
+	/* Lock keys belong to the seat, so every window and every keyboard LED agree. */
+	if(input->value==1){
+		if(input->code==KEY_CAPSLOCK)lock=WINDOW_LOCK_CAPS;
+		else if(input->code==KEY_NUMLOCK)lock=WINDOW_LOCK_NUM;
+		else if(input->code==KEY_SCROLLLOCK)lock=WINDOW_LOCK_SCROLL;
+	}
+	if(lock){
+		seat->locks^=lock;
+		seat->leds_pending=true;
+	}
 	event=window_seat_event_create(seat,WINDOW_SEAT_EVENT_KEYBOARD_KEY,source,input);
 	if(seat->keyboard_focus_valid)
 		window_seat_fill_target(&event,&seat->keyboard_focus_info,seat->pointer_x,seat->pointer_y,0);
@@ -703,6 +729,8 @@ int window_seat_route_input(
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	window_seat_batch batch={.seat=seat};
 	window_seat_source*source;
+	uint32_t locks=0;
+	bool leds=false;
 	uintn_t flags;
 	int r=0;
 	if(unlikely(!compositor||!device||!input||input->type>EV_MAX))RET(EINVAL);
@@ -729,8 +757,13 @@ int window_seat_route_input(
 		}
 	}
 	window_seat_batch_arm_locked(seat,&batch);
+	if(seat->leds_pending){
+		leds=true,locks=seat->locks;
+		seat->leds_pending=false;
+	}
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	window_seat_dispatch(seat,&batch);
+	if(leds)window_input_set_leds(locks);
 	if(!r&&batch.overflow)r=EOVERFLOW;
 	return r;
 }

@@ -49,6 +49,9 @@ extern "C"{
 #define KEY_RIGHTSHIFT 54
 #define KEY_LEFTALT    56
 #define KEY_SPACE      57
+#define KEY_CAPSLOCK   58
+#define KEY_NUMLOCK    69
+#define KEY_SCROLLLOCK 70
 #define KEY_KPMINUS    74
 #define KEY_KPPLUS     78
 #define KEY_RIGHTCTRL  97

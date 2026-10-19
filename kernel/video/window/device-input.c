@@ -51,6 +51,7 @@ static struct window_event window_device_translate_input(const window_seat_event
 			.input_type=source->input.type,
 			.input_code=source->input.code,
 			.input_value=source->input.value,
+			.locks=source->locks,
 			.target_frame=source->target.frame,
 			.seat_serial=source->serial,
 		},

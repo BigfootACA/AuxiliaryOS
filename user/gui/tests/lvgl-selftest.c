@@ -127,10 +127,13 @@ static void mock_input_event(const struct window_event*event){
 }
 
 static void dispatch_window_key(aux_lv_window*window,uint16_t code,int32_t value){
+	/* As the kernel seat does: Caps Lock presses toggle the lock state every key carries. */
+	static uint32_t locks;
+	if(code==KEY_CAPSLOCK&&value==1)locks^=WINDOW_LOCK_CAPS;
 	mock_input_event(&(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.input={.input_code=code,.input_value=value},
+		.input={.input_code=code,.input_value=value,.locks=locks},
 	});
 	check(aux_lv_window_dispatch_input(window)==0&&!mock.event_pending,
 		"LVGL dispatch accepts a keyboard event");

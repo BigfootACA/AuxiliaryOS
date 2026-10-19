@@ -34,6 +34,9 @@
 
 _Static_assert(sizeof(struct window_event)==128,"window event ABI");
 _Static_assert(sizeof(struct window_event_input)==96,"window input event ABI");
+/* locks took the padding before target_frame; every other field kept its offset. */
+_Static_assert(offsetof(struct window_event_input,locks)==76,"window input event lock state");
+_Static_assert(offsetof(struct window_event_input,target_frame)==80,"window input event ABI");
 _Static_assert(sizeof(struct window_event_manager)==96,"window manager event ABI");
 
 bool window_file_mapping_matches(const file*fo,const void*data){

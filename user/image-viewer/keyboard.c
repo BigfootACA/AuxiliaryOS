@@ -109,6 +109,8 @@ int image_viewer_handle_key(
 	bool pressed=input->input_value!=0;
 	int result;
 	if(input->input_value<0||input->input_value>2){errno=EINVAL;return -1;}
+	/* The seat keeps Caps Lock for every window. */
+	viewer->caps_lock=!!(input->locks&WINDOW_LOCK_CAPS);
 	if(pressed){
 		viewer->last_tap_time=0;
 		viewer->last_tap_x=0,viewer->last_tap_y=0;
@@ -118,7 +120,7 @@ int image_viewer_handle_key(
 	case KEY_LEFTSHIFT:case KEY_RIGHTSHIFT:viewer->shift_pressed=pressed;return 0;
 	case KEY_LEFTCTRL:case KEY_RIGHTCTRL:viewer->control_pressed=pressed;return 0;
 	case KEY_LEFTALT:case KEY_RIGHTALT:viewer->alt_pressed=pressed;return 0;
-	case KEY_CAPSLOCK:if(input->input_value==1)viewer->caps_lock=!viewer->caps_lock;return 0;
+	case KEY_CAPSLOCK:return 0;
 	default:break;
 	}
 	if(viewer->open_dialog){

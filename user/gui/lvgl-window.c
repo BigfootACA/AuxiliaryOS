@@ -938,6 +938,9 @@ static int aux_lv_dispatch_input_event(
 		aux_lv_keyboard_reset(window);
 	}
 	if(event->type==WINDOW_EVENT_KEYBOARD_KEY){
+		/* The seat keeps Caps Lock for every window; its own key only changes that state. */
+		window->caps_lock=!!(event->input.locks&WINDOW_LOCK_CAPS);
+		if(event->input.input_code==KEY_CAPSLOCK)return 0;
 		aux_lv_window_inject_key(
 			window,event->input.input_code,event->input.input_value
 		);

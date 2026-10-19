@@ -51,6 +51,8 @@ struct window_seat_event{
 	int64_t local_y;
 	uint32_t region;
 	uint32_t slot;
+	/* WINDOW_LOCK_* of the seat when the event was made. */
+	uint32_t locks;
 	bool has_source;
 	bool has_target;
 };

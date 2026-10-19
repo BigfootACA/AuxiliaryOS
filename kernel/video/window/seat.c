@@ -76,6 +76,7 @@ window_seat_event window_seat_event_create(
 		.global_x=seat->pointer_x,
 		.global_y=seat->pointer_y,
 		.slot=UINT32_MAX,
+		.locks=seat->locks,
 	};
 	if(source){
 		event.source_id=source->id;
