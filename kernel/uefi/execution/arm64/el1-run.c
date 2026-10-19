@@ -120,7 +120,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 				break;
 			case VIRT_EXIT_SYSREG:
 			case VIRT_EXIT_ERET:
-				if(efi_execution_emulate_register(image,context))break;
+				if(efi_execution_emulate_native_register(image,context))break;
 				fault(image,context,"unsupported EL1 system register or instruction");
 				return;
 			case VIRT_EXIT_WFI:

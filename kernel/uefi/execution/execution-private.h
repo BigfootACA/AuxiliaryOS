@@ -186,6 +186,8 @@ extern void efi_execution_resume(exec_binding*binding,task*owner,cpu_context*con
 extern void efi_execution_prepare_resume(exec_binding*binding,task*owner,cpu_context*context);
 extern bool efi_execution_callback_return(efi_execution*image,task*owner,cpu_context*context);
 extern bool efi_execution_emulate_register(efi_execution*image,cpu_context*context);
+/* Only the native engine supplies an authenticated system-register ISS. */
+extern bool efi_execution_emulate_native_register(efi_execution*image,cpu_context*context);
 extern void efi_execution_callbacks_release(efi_execution*image);
 extern void efi_execution_callbacks_unwind(efi_execution*image,unsigned depth);
 extern void efi_execution_images_release(efi_execution*image);

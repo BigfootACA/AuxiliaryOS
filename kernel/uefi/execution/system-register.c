@@ -16,6 +16,7 @@
 #define EFI_ARM64_MRS_MASK UINT32_C(0xFFF00000)
 #define EFI_ARM64_MRS_OPCODE UINT32_C(0xD5300000)
 #define EFI_ARM64_MSR_OPCODE UINT32_C(0xD5100000)
+#define EFI_ARM64_SYSTEM_OPCODE UINT32_C(0xD5000000)
 #define EFI_ARM64_CACHE_MASK UINT32_C(0xFFFFFFE0)
 #define EFI_ARM64_FIRMWARE_MASK UINT32_C(0xFFE0001F)
 #define EFI_ARM64_ISAR0_NATIVE_MASK UINT64_C(0x000ffffff0fffff0)
@@ -255,14 +256,23 @@ static bool cache_instruction(efi_execution*image,cpu_context_aarch64*cpu,uint32
 }
 #endif
 
-bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
+static bool emulate_register(efi_execution*image,cpu_context*context,bool native){
 #if defined(HAVE_cpu_context_aarch64)
 	cpu_context_aarch64*cpu=&context->arm64;
 	uint32_t instruction;
 	uint64_t value;
 	if(context->arch!=ARCH_ARM64)return false;
 	if(cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS&&cpu->esr_data.EC!=ESR_EC_UNKNOWN&&cpu->esr_data.EC!=ESR_EC_TRAP_ERET)return false;
-	if(efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction))return false;
+	if(native&&cpu->esr_data.EC==ESR_EC_TRAP_SYS_REG_INS){
+		/* The native exit authenticates the executed instruction. Its ISS
+		 * remains authoritative when writable code changes after the trap;
+		 * rewalking customer tables here is both redundant and racy. */
+		uint64_t syndrome=cpu->esr;
+		if(syndrome>>32||!(syndrome&(UINT32_C(1)<<25))||(syndrome&(UINT32_C(7)<<22)))return false;
+		instruction=EFI_ARM64_SYSTEM_OPCODE|((syndrome&1U)<<21)|(((syndrome>>20)&3U)<<19)|
+			(((syndrome>>14)&7U)<<16)|(((syndrome>>10)&15U)<<12)|(((syndrome>>1)&15U)<<8)|
+			(((syndrome>>17)&7U)<<5)|((syndrome>>5)&31U);
+	}else if(efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction))return false;
 	if(cpu->esr_data.EC==ESR_EC_TRAP_ERET)return instruction==EFI_ARM64_ERET&&efi_arm64_exception_return(image,cpu);
 	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&(instruction&EFI_ARM64_FIRMWARE_MASK)==EFI_ARM64_HVC&&
 		image->arm64_cpu.highest_level==ARM64_EMULATED_LEVEL_EL2)
@@ -389,6 +399,15 @@ read:
 #else
 	(void)image;
 	(void)context;
+	(void)native;
 	return false;
 #endif
+}
+
+bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
+	return emulate_register(image,context,false);
+}
+
+bool efi_execution_emulate_native_register(efi_execution*image,cpu_context*context){
+	return emulate_register(image,context,true);
 }

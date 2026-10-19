@@ -3,8 +3,10 @@
 #include"efi-arm64-cpu-features.h"
 #include"../../uefi/execution/execution-private.h"
 #include<platform.h>
+#include<stdlib.h>
 
 typedef enum feature_register_instruction{
+	FEATURE_REGISTER_UDF=0,
 	FEATURE_REGISTER_MIDR_READ_X10=0xd538000a,
 	FEATURE_REGISTER_MIDR_READ_XZR=0xd538001f,
 	FEATURE_REGISTER_MIDR_WRITE_X10=0xd518000a,
@@ -34,6 +36,8 @@ typedef enum feature_register_syndrome{
 	FEATURE_DFR0_SYSREG_READ_X8=0x6230010b,
 	FEATURE_DFR0_SYSREG_READ_XZR=0x623003eb,
 	FEATURE_DFR0_SYSREG_WRITE_X8=0x6230010a,
+	FEATURE_TPIDR_SYSREG_WRITE_X13=0x623835a0,
+	FEATURE_TPIDR_SYSREG_WRITE_XZR=0x623837e0,
 }feature_register_syndrome;
 
 typedef enum processor_feature_mode{
@@ -245,10 +249,78 @@ static cdecl_attr(noinline) void debug_feature_tests(efi_execution*image,uintn_t
 	image->arm64_cpu.highest_level=saved_highest;
 }
 
+static cdecl_attr(noinline) void native_syndrome_tests(efi_execution*image,uintn_t code,efi_arm64_feature_check check){
+	cpu_context*frames=zalloc(3*sizeof(*frames));
+	if(!check(frames!=NULL,"allocate owned native syndrome comparison frames"))return;
+	cpu_context*reference=&frames[0],*context=&frames[1];
+	cpu_context_aarch64*before=&frames[2].arm64;
+	uint32_t instruction=FEATURE_REGISTER_PFR0_READ_X13;
+	if(!check(!mm_copy_to_user(image->domain->mm,code,&instruction,sizeof(instruction)),"install the native syndrome reference instruction"))goto done;
+	reference->arch=ARCH_ARM64;
+	reference->arm64.elr=code;
+	reference->arm64.x13=UINT64_MAX;
+	reference->arm64.esr=FEATURE_PFR0_SYSREG_READ_X13;
+	if(!check(efi_execution_emulate_register(image,reference),"read the reference PFR0 view through executable instruction fetching"))goto done;
+	instruction=FEATURE_REGISTER_UDF; /* Writable code may change after a genuine trap. */
+	bool replaced=!mm_copy_to_user(image->domain->mm,code,&instruction,sizeof(instruction));
+	if(!check(replaced,"replace instruction bytes after a simulated native trap"))goto done;
+	*context=*reference;
+	context->arm64.elr=code;
+	context->arm64.x13=UINT64_MAX;
+	check(
+		efi_execution_emulate_native_register(image,context)&&!memcmp(&context->arm64,&reference->arm64,sizeof(reference->arm64)),
+		"native emulation uses the executed MRS syndrome rather than changed instruction bytes"
+	);
+	context->arm64.elr=code;
+	context->arm64.esr=FEATURE_PFR0_SYSREG_READ_XZR;
+	*before=context->arm64;
+	before->elr+=4;
+	check(
+		efi_execution_emulate_native_register(image,context)&&!memcmp(&context->arm64,before,sizeof(*before)),
+		"the native XZR destination preserves every register and advances exactly one instruction"
+	);
+	const uint64_t invalid[]={
+		FEATURE_PFR0_SYSREG_WRITE_X13,
+		FEATURE_PFR0_SYSREG_READ_X13&~(UINT64_C(1)<<25),
+		FEATURE_PFR0_SYSREG_READ_X13|(UINT64_C(1)<<22),
+		FEATURE_PFR0_SYSREG_READ_X13|(UINT64_C(1)<<32),
+		FEATURE_REGISTER_UNDEFINED,
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(invalid);i++){
+		context->arm64.elr=code;
+		context->arm64.esr=invalid[i];
+		*before=context->arm64;
+		check(
+			!efi_execution_emulate_native_register(image,context)&&!memcmp(&context->arm64,before,sizeof(*before)),
+			"readonly writes, invalid native syndromes and Undefined UDF never change the guest frame"
+		);
+	}
+	arm64_emulated_cpu saved=image->arm64_cpu;
+	arm64_emulated_cpu_init(&image->arm64_cpu);
+	context->arm64.elr=code;
+	context->arm64.esr=FEATURE_TPIDR_SYSREG_WRITE_X13;
+	context->arm64.x13=UINT64_C(0x123456789abcdef0);
+	check(
+		efi_execution_emulate_native_register(image,context)&&context->arm64.elr==code+4&&
+		image->arm64_cpu.registers[ARM64_EMULATED_TPIDR]==context->arm64.x13,
+		"native MSR decoding preserves Op0, Op1, CRn, CRm, Op2 and the source register"
+	);
+	context->arm64.elr=code;
+	context->arm64.esr=FEATURE_TPIDR_SYSREG_WRITE_XZR;
+	check(
+		efi_execution_emulate_native_register(image,context)&&context->arm64.elr==code+4&&!image->arm64_cpu.registers[ARM64_EMULATED_TPIDR],
+		"the native XZR source writes zero without reading outside the general register array"
+	);
+	image->arm64_cpu=saved;
+done:
+	free(frames);
+}
+
 void efi_arm64_cpu_features_test(efi_execution*image,uintn_t code,efi_arm64_feature_check check){
 	feature_register_tests(image,code,check);
 	identity_register_tests(image,code,check);
 	processor_feature_tests(image,code,check);
 	memory_feature_tests(image,code,check);
 	debug_feature_tests(image,code,check);
+	native_syndrome_tests(image,code,check);
 }
