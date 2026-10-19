@@ -377,6 +377,7 @@ int window_seat_get_state(window_seat*seat,window_seat_state*state){
 		.active_touches=seat->active_touches,
 		.input_count=seat->input_count,
 		.pointer_placed=seat->pointer_placed,
+		.pointer_visible=seat->pointer_visible,
 	};
 	spinlock_unlock_irqrestore(&compositor->lock,flags);
 	return r;
@@ -489,6 +490,8 @@ int window_seat_route_pointer_position(
 					x=MIN(x,(int64_t)MIN(info.width-1,(size_t)INT64_MAX));
 					y=MIN(y,(int64_t)MIN(info.height-1,(size_t)INT64_MAX));
 					seat->pointer_placed=true;
+					/* A device moved it; a position set by the manager keeps the cursor as it was. */
+					if(source)seat->pointer_visible=true;
 					window_seat_pointer_update_locked(seat,x,y,source,input,motion,&batch);
 				}
 			}

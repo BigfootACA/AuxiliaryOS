@@ -146,6 +146,8 @@ struct window_seat{
 	bool pointer_focus_valid;
 	bool pointer_grab_valid;
 	bool pointer_placed;
+	/* A pointing device, not touch, moved the pointer last. */
+	bool pointer_visible;
 	bool dispatching;
 	bool stopping;
 	bool registered;

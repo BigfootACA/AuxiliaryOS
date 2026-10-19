@@ -190,6 +190,8 @@ struct wm_state{
 	int64_t cursor_x;
 	int64_t cursor_y;
 	bool cursor_ready;
+	/* Shown only while a pointing device, not touch, moves the pointer. */
+	bool cursor_shown;
 	bool cursor_restack_pending;
 	bool launcher_restack_pending;
 	uint64_t cursor_restack_ms;

@@ -105,6 +105,8 @@ enum window_pixel_format{
 
 #define WINDOW_MANAGER_CLAIMED UINT32_C(0x00000001)
 #define WINDOW_MANAGER_POINTER UINT32_C(0x00000002)
+/* A pointing device moved the pointer last; touch moves it without a cursor. */
+#define WINDOW_MANAGER_POINTER_VISIBLE UINT32_C(0x00000004)
 
 #define WINDOW_QUERY_BY_ID UINT32_C(0x00000001)
 

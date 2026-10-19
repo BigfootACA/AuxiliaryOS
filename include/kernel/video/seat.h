@@ -67,6 +67,7 @@ struct window_seat_state{
 	unsigned active_touches;
 	unsigned input_count;
 	bool pointer_placed;
+	bool pointer_visible;
 };
 
 /*

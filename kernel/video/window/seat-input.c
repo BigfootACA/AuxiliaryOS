@@ -284,6 +284,7 @@ static void window_seat_touch_flush_locked(
 	}
 	if(follow){
 		seat->pointer_placed=true;
+		seat->pointer_visible=false;
 		window_seat_pointer_update_locked(seat,follow_x,follow_y,source->device,&follow_change,true,batch);
 	}
 }
@@ -463,6 +464,7 @@ static int window_seat_pointer_flush_locked(
 	if(source->pointer_changed){
 		static unsigned placed;
 		seat->pointer_placed=true;
+		seat->pointer_visible=true;
 		if(__atomic_fetch_add(&placed,1,__ATOMIC_RELAXED)<8U)
 			log_verb(
 				"window-seat: pointer %s -> %"FMT_64",%"FMT_64,

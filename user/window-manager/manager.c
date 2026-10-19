@@ -2089,6 +2089,8 @@ static int wm_cursor_open(wm_state*state){
 		}
 	}
 	(void)aux_lv_window_present_full(state->cursor_window);
+	if(wm_manager_set_visible(state,state->cursor_id,false)<0)return -1;
+	state->cursor_shown=false;
 	state->cursor_ready=true;
 	state->cursor_x=x;
 	state->cursor_y=y;
@@ -2141,6 +2143,7 @@ static void wm_cursor_move(wm_state*state,int64_t x,int64_t y){
 
 static void wm_cursor_sync(wm_state*state){
 	struct window_ioctl_manager status;
+	bool shown;
 	if(!state||!state->cursor_window||!state->cursor_id)return;
 	if(state->cursor_restack_pending&&wm_restack_cursor(state)==0&&
 		!state->cursor_restack_pending)
@@ -2148,6 +2151,9 @@ static void wm_cursor_sync(wm_state*state){
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return;
 	if(!(status.flags&WINDOW_MANAGER_POINTER))return;
 	wm_cursor_move(state,status.pointer_x,status.pointer_y);
+	shown=(status.flags&WINDOW_MANAGER_POINTER_VISIBLE)!=0;
+	if(shown!=state->cursor_shown&&wm_manager_set_visible(state,state->cursor_id,shown)==0)
+		state->cursor_shown=shown;
 }
 
 int wm_state_open(

@@ -96,6 +96,7 @@ static void window_manager_fill_status(
 		status->pointer_x=seat.pointer_x;
 		status->pointer_y=seat.pointer_y;
 		if(seat.pointer_placed)status->flags|=WINDOW_MANAGER_POINTER;
+		if(seat.pointer_visible)status->flags|=WINDOW_MANAGER_POINTER_VISIBLE;
 	}
 }
 
