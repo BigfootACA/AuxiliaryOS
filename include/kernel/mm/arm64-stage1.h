@@ -45,6 +45,7 @@ typedef enum arm64_stage1_fault_class{
 }arm64_stage1_fault_class;
 
 #define ARM64_STAGE1_SCTLR_M (UINT64_C(1)<<0)
+#define ARM64_STAGE1_SCTLR_A (UINT64_C(1)<<1)
 #define ARM64_STAGE1_SCTLR_C (UINT64_C(1)<<2)
 #define ARM64_STAGE1_SCTLR_SA (UINT64_C(1)<<3)
 #define ARM64_STAGE1_SCTLR_ITD (UINT64_C(1)<<7)
@@ -91,6 +92,13 @@ typedef struct arm64_stage1_state{
 	arm64_stage1_regime regime;
 }arm64_stage1_state;
 
+/* Effective physical EL1 controls for NV=1/NV1=1/NV2=0. These retain
+ * ordinary EL2 descriptor permissions under hardware NV; they are not an
+ * EL1 software-walker state and never replace the canonical virtual bank. */
+typedef struct arm64_stage1_nv_registers{
+	uint64_t sctlr,ttbr0,ttbr1,tcr,mair;
+}arm64_stage1_nv_registers;
+
 typedef struct arm64_stage1_physical_ops{
 	int(*read)(void*context,uint64_t address,void*data,size_t size);
 	/* Legacy table reads and all final translated accesses use this check.
@@ -125,6 +133,8 @@ extern void arm64_stage1_init(arm64_stage1_state*state);
 extern int arm64_stage1_register_read(const arm64_stage1_state*state,arm64_stage1_register reg,uint64_t*value);
 extern int arm64_stage1_register_write(arm64_stage1_state*state,arm64_stage1_register reg,uint64_t value);
 extern void arm64_stage1_invalidate(arm64_stage1_state*state);
+/* Ordinary non-VHE EL2 only. Errors leave the destination unchanged. */
+extern int arm64_stage1_export_nv(const arm64_stage1_state*state,arm64_stage1_nv_registers*registers);
 extern int arm64_stage1_translate(
 	const arm64_stage1_state*state,const arm64_stage1_physical_ops*ops,void*physical,
 	uint64_t address,size_t size,arm64_stage1_access access,const arm64_stage1_context*context,
