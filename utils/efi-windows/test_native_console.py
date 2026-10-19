@@ -33,7 +33,7 @@ class NativeConsoleTest(unittest.TestCase):
         expected = [['esc'], ['meta_l', 'r'], ['ctrl', 'a']] + encode('efiinputabcdefabcdef')
         samples = iter(('desktop', '运 行\n', '运行\nefiinputabc', '运行\nefiinputabcdefabcdef'))
 
-        def recognize(_stem, _deadline):
+        def recognize(_stem, _deadline, **_options):
             value = next(samples)
             if value.endswith('abcdefabcdef'):
                 self.assertEqual(self.sent, expected)
@@ -89,6 +89,8 @@ class NativeConsoleTest(unittest.TestCase):
     def test_run_title_is_a_separate_line_and_supports_chinese_spacing(self):
         self.assertTrue(console.run_dialog('运 行\nOpen:'))
         self.assertTrue(console.run_dialog('回 运 行\nOpen:'))
+        self.assertTrue(console.run_dialog('要 运 行\nOpen:'))
+        self.assertTrue(console.run_dialog('回 运 行 X\nOpen:'))
         self.assertTrue(console.run_dialog('[] Run\nOpen:'))
         self.assertTrue(console.run_dialog('Run\nOpen:'))
         self.assertFalse(console.run_dialog('C:\\>run a command'))
@@ -97,6 +99,23 @@ class NativeConsoleTest(unittest.TestCase):
 
 
 class NativeOcrTest(unittest.TestCase):
+    def test_window_geometry_excludes_dark_background_borders_and_edit_lines(self):
+        report = (
+            '  0: 800x600+0+0 436.6,280.7 354777 gray(0)\n'
+            '  25: 420x223+16+325 224.5,436.1 86910 gray(255)\n'
+            '  9: 784x510+8+27 498.2,107.1 31635 gray(255)\n'
+            '  152: 318x21+80+425 238.5,435.0 6678 gray(255)\n'
+        )
+        self.assertEqual(console.panel_geometry(report), '420x223+16+325')
+        self.assertEqual(console.edit_geometry(report, '420x223+16+325'), '318x21+80+425')
+        self.assertEqual(console.panel_geometry(report.replace('gray(255)', 'gray(100%)')), '420x223+16+325')
+        self.assertIsNone(console.panel_geometry('  0: 800x600+0+0 0,0 480000 gray(0)'))
+
+    def test_the_smaller_solid_window_is_selected_above_another_light_window(self):
+        report = ('  1: 700x400+20+10 350,200 250000 gray(255)\n'
+                  '  2: 420x223+300+150 510,261 86910 gray(255)\n')
+        self.assertEqual(console.panel_geometry(report), '420x223+300+150')
+
     def test_bordered_edit_text_and_title_come_from_the_same_frame(self):
         output = Path(os.environ.get('O', 'build-agent2'))
         with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
