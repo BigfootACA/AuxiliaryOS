@@ -23,7 +23,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/phy.h>
-#include<kernel/core/regmap.h>
+#include<kernel/soc/spmi.h>
 #include<kernel/power/regulator.h>
 #include<platform.h>
 
@@ -55,7 +55,7 @@ typedef struct qcom_eusb2_cfg{
 
 typedef struct qcom_eusb2_repeater{
 	device*dev;
-	regmap*map;
+	spmi_device spmi;
 	const qcom_eusb2_cfg*cfg;
 	regulator*supplies[2];
 	uint32_t base;
@@ -134,16 +134,20 @@ static int qcom_eusb2_enable_supplies(qcom_eusb2_repeater*rptr){
 }
 
 static int qcom_eusb2_write(qcom_eusb2_repeater*rptr,uint32_t reg,uint8_t value){
-	if(reg>UINT32_MAX-rptr->base)return EOVERFLOW;
-	return regmap_write(rptr->map,rptr->base+reg,value);
+	if(reg>UINT16_MAX-rptr->base)return EOVERFLOW;
+	return spmi_write(&rptr->spmi,(uint16_t)(rptr->base+reg),&value,1);
 }
 
 static int qcom_eusb2_read(
 	qcom_eusb2_repeater*rptr,uint32_t reg,
 	uint32_t*value
 ){
-	if(reg>UINT32_MAX-rptr->base)return EOVERFLOW;
-	return regmap_read(rptr->map,rptr->base+reg,value);
+	uint8_t byte=0;
+	int r;
+	if(reg>UINT16_MAX-rptr->base)return EOVERFLOW;
+	if((r=spmi_read(&rptr->spmi,(uint16_t)(rptr->base+reg),&byte,1))!=0)return r;
+	*value=byte;
+	return 0;
 }
 
 static int qcom_eusb2_read_tuning(qcom_eusb2_repeater*rptr){
@@ -248,8 +252,9 @@ static int qcom_eusb2_probe(device*dev){
 	if(rptr->cfg->supply_count>ARRAY_SIZE(rptr->supplies))return EOVERFLOW;
 	rptr->dev=dev;
 	if((r=of_read_u32(&dev->of,"reg",&rptr->base))!=0)return r;
-	rptr->map=regmap_lookup_by_device(dev->parent);
-	if(!rptr->map)return EPROBE_DEFER;
+	if(rptr->base>UINT16_MAX)return EINVAL;
+	/* The SPMI PMIC node exports no regmap; its children address the bus directly. */
+	if((r=spmi_device_init(dev,&rptr->spmi))!=0)return r;
 	for(unsigned i=0;i<rptr->cfg->supply_count;i++){
 		rptr->supplies[i]=regulator_get(dev,rptr->cfg->supplies[i]);
 		if(!rptr->supplies[i]){
