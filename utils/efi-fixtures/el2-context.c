@@ -105,6 +105,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	uint64_t level;
 	__asm__ volatile("mrs %0,CurrentEL":"=r"(level));
 	if(level!=EL2_CONTEXT_LEVEL_EL2)return EFI_UNSUPPORTED;
+	uint64_t debug_identity;
+	__asm__ volatile("mrs %0,id_aa64dfr0_el1":"=r"(debug_identity));
 	efi_boot_services*boot=system->boot_services;
 	context_boot=boot;
 	context_image=image;
@@ -185,7 +187,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 		(void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_CALLBACKS_PASS: nested services, TPL, masked timer and DAIF\r\n");
 	else (void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_CALLBACKS_REJECTED: synchronous firmware work was not completed\r\n");
 	if(!independent||!restored||!tge||efi_el2_observation.failed||efi_el2_observation.count!=EL2_CONTEXT_CALLS||
-		efi_el2_observation.level!=EL2_CONTEXT_LEVEL_EL1||efi_el2_observation.tpidr!=CONTEXT_TPIDR1)status=EFI_DEVICE_ERROR;
+		efi_el2_observation.level!=EL2_CONTEXT_LEVEL_EL1||efi_el2_observation.tpidr!=CONTEXT_TPIDR1||
+		efi_el2_observation.dfr0_low!=debug_identity||efi_el2_observation.dfr0_high!=debug_identity)status=EFI_DEVICE_ERROR;
 	else status=system->con_stdout->output_string(system->con_stdout,L"EFI_EL2_BANKS_PASS: EL2/EL1 translation, stacks and repeated HVC returns\r\n");
 release:
 	if(tables.uintn)(void)boot->free_pages(tables,1);

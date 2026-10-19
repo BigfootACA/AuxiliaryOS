@@ -48,6 +48,7 @@ typedef enum efi_arm64_system_register{
 	EFI_ARM64_MIDR=EFI_ARM64_SYSREG(3,0,0,0,0),
 	EFI_ARM64_MPIDR=EFI_ARM64_SYSREG(3,0,0,0,5),
 	EFI_ARM64_ID_PFR0=EFI_ARM64_SYSREG(3,0,0,4,0),
+	EFI_ARM64_ID_DFR0=EFI_ARM64_SYSREG(3,0,0,5,0),
 	EFI_ARM64_ID_MMFR0=EFI_ARM64_SYSREG(3,0,0,7,0),
 	EFI_ARM64_ID_MMFR1=EFI_ARM64_SYSREG(3,0,0,7,1),
 	EFI_ARM64_ID_MMFR2=EFI_ARM64_SYSREG(3,0,0,7,2),
@@ -336,6 +337,11 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 		case EFI_ARM64_CNTPCT:value=arm_read_cntpct();break;
 		case EFI_ARM64_CNTVCT:value=arm_read_cntvct();break;
 		case EFI_ARM64_CTR:value=arm_read_cache_info();break;
+		case EFI_ARM64_ID_DFR0:
+			/* Read-only processor identification does not access or alter host
+			 * debug controls. Preserve it across logical EL2/EL1 transitions. */
+			__asm__ volatile("mrs %0,id_aa64dfr0_el1":"=r"(value));
+			break;
 		case EFI_ARM64_ID_PFR0:
 			/* Scalar FP/NEON use saved native state. Only initialized AArch64
 			 * exception levels are exposed; optional vector/GIC state is hidden. */

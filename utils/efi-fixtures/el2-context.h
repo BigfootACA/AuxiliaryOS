@@ -14,6 +14,8 @@
 #define EL2_CONTEXT_TPIDR_OFFSET 16
 #define EL2_CONTEXT_FAILED_OFFSET 24
 #define EL2_CONTEXT_RETURN_OFFSET 32
+#define EL2_CONTEXT_DFR0_LOW_OFFSET 40
+#define EL2_CONTEXT_DFR0_HIGH_OFFSET 48
 #define EL2_CONTEXT_VECTOR_HANDLER_OFFSET 16
 
 #ifndef _ASM_FILE
@@ -31,10 +33,14 @@ typedef struct el2_context_observation{
 	uint64_t tpidr;
 	uint64_t failed;
 	uint64_t return_address;
+	uint64_t dfr0_low;
+	uint64_t dfr0_high;
 }el2_context_observation;
 
 static_assert(offsetof(el2_context_observation,count)==EL2_CONTEXT_COUNT_OFFSET,"EL2 context count ABI");
 static_assert(offsetof(el2_context_observation,return_address)==EL2_CONTEXT_RETURN_OFFSET,"EL2 context return ABI");
+static_assert(offsetof(el2_context_observation,dfr0_low)==EL2_CONTEXT_DFR0_LOW_OFFSET,"EL1 debug identity ABI");
+static_assert(offsetof(el2_context_observation,dfr0_high)==EL2_CONTEXT_DFR0_HIGH_OFFSET,"EL2 debug identity ABI");
 extern el2_context_observation efi_el2_observation;
 extern void efi_el2_context_enter(void);
 extern const uint8_t efi_el2_vector_template[],efi_el2_vector_template_end[];

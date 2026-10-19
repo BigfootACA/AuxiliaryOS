@@ -26,6 +26,8 @@ efi_el2_context_enter:
 	str x0,[x3,#EL2_CONTEXT_LEVEL_OFFSET]
 	mrs x0,tpidr_el1
 	str x0,[x3,#EL2_CONTEXT_TPIDR_OFFSET]
+	mrs x0,id_aa64dfr0_el1
+	str x0,[x3,#EL2_CONTEXT_DFR0_LOW_OFFSET]
 	mov x19,#EL2_CONTEXT_CALLS
 .Lcontext_loop:
 	hvc #EL2_CONTEXT_HVC_STEP
@@ -34,6 +36,8 @@ efi_el2_context_enter:
 	hvc #EL2_CONTEXT_HVC_FINISH
 	brk #0
 .Lcontext_resume:
+	mrs x0,id_aa64dfr0_el1
+	str x0,[x3,#EL2_CONTEXT_DFR0_HIGH_OFFSET]
 	ldp x21,x22,[sp,#16]
 	ldp x23,x24,[sp,#32]
 	ldp x25,x26,[sp,#48]

@@ -17,6 +17,9 @@ typedef enum feature_register_instruction{
 	FEATURE_REGISTER_MMFR2_READ_X8=0xd5380748,
 	FEATURE_REGISTER_MMFR2_READ_XZR=0xd538075f,
 	FEATURE_REGISTER_MMFR2_WRITE_X8=0xd5180748,
+	FEATURE_REGISTER_DFR0_READ_X8=0xd5380508,
+	FEATURE_REGISTER_DFR0_READ_XZR=0xd538051f,
+	FEATURE_REGISTER_DFR0_WRITE_X8=0xd5180508,
 }feature_register_instruction;
 
 typedef enum feature_register_syndrome{
@@ -28,6 +31,9 @@ typedef enum feature_register_syndrome{
 	FEATURE_MMFR2_SYSREG_READ_X8=0x6234010f,
 	FEATURE_MMFR2_SYSREG_READ_XZR=0x623403ef,
 	FEATURE_MMFR2_SYSREG_WRITE_X8=0x6234010e,
+	FEATURE_DFR0_SYSREG_READ_X8=0x6230010b,
+	FEATURE_DFR0_SYSREG_READ_XZR=0x623003eb,
+	FEATURE_DFR0_SYSREG_WRITE_X8=0x6230010a,
 }feature_register_syndrome;
 
 typedef enum processor_feature_mode{
@@ -199,9 +205,50 @@ static cdecl_attr(noinline) void memory_feature_tests(efi_execution*image,uintn_
 	}
 }
 
+static cdecl_attr(noinline) void debug_feature_tests(efi_execution*image,uintn_t code,efi_arm64_feature_check check){
+	const uint32_t instructions[]={FEATURE_REGISTER_DFR0_READ_X8,FEATURE_REGISTER_DFR0_READ_XZR,FEATURE_REGISTER_DFR0_WRITE_X8};
+	if(!check(
+		!mm_copy_to_user(image->domain->mm,code,instructions,sizeof(instructions)),
+		"install original Winload DFR0 read plus XZR and readonly-write probes"
+	))return;
+	uint64_t host;
+	__asm__ volatile("mrs %0,id_aa64dfr0_el1":"=r"(host));
+	arm64_emulated_level saved_level=image->arm64_cpu.level,saved_highest=image->arm64_cpu.highest_level;
+	image->arm64_cpu.level=ARM64_EMULATED_LEVEL_EL1;
+	const arm64_emulated_level highest[]={ARM64_EMULATED_LEVEL_EL1,ARM64_EMULATED_LEVEL_EL2};
+	const feature_register_syndrome causes[]={FEATURE_REGISTER_UNDEFINED,FEATURE_DFR0_SYSREG_READ_X8};
+	for(unsigned level=0;level<ARRAY_SIZE(highest);level++){
+		image->arm64_cpu.highest_level=highest[level];
+		for(unsigned cause=0;cause<ARRAY_SIZE(causes);cause++){
+			cpu_context context={.arch=ARCH_ARM64,.arm64={.elr=code,.x7=17,.x8=UINT64_MAX,.x9=29,.esr=causes[cause]}};
+			if(!check(
+				efi_execution_emulate_register(image,&context)&&context.arm64.elr==code+4&&context.arm64.x8==host&&
+				context.arm64.x7==17&&context.arm64.x9==29,
+				"DFR0 reports hardware identity at EL1, including EL1 entered from an initialized EL2"
+			))continue;
+			context.arm64.esr=cause?FEATURE_DFR0_SYSREG_READ_XZR:FEATURE_REGISTER_UNDEFINED;
+			cpu_context_aarch64 before=context.arm64;
+			before.elr+=4;
+			check(
+				efi_execution_emulate_register(image,&context)&&!memcmp(&context.arm64,&before,sizeof(before)),
+				"DFR0 XZR read changes only the instruction PC through either ID-access trap path"
+			);
+			context.arm64.esr=cause?FEATURE_DFR0_SYSREG_WRITE_X8:FEATURE_REGISTER_UNDEFINED;
+			before=context.arm64;
+			check(
+				!efi_execution_emulate_register(image,&context)&&!memcmp(&context.arm64,&before,sizeof(before)),
+				"DFR0 writes remain rejected without changing any caller register or its PC"
+			);
+		}
+	}
+	image->arm64_cpu.level=saved_level;
+	image->arm64_cpu.highest_level=saved_highest;
+}
+
 void efi_arm64_cpu_features_test(efi_execution*image,uintn_t code,efi_arm64_feature_check check){
 	feature_register_tests(image,code,check);
 	identity_register_tests(image,code,check);
 	processor_feature_tests(image,code,check);
 	memory_feature_tests(image,code,check);
+	debug_feature_tests(image,code,check);
 }
