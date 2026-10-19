@@ -28,6 +28,8 @@
 #include<sys/stat.h>
 #include<sys/statfs.h>
 #include<sys/wait.h>
+#include<sys/mman.h>
+#include<sys/shm.h>
 #include<termios.h>
 #include<pty.h>
 #include<time.h>
@@ -3170,6 +3172,138 @@ static void test_mremap(void){
 	q[4*PAGE-1]=0x77;
 	check(q[4*PAGE-1]==0x77,"the grown part is usable");
 	check(syscall(SYS_MUNMAP,(uintn_t)q,4*PAGE)==0,"munmap the remapped region");
+}
+
+/* Receive one SCM_RIGHTS descriptor sent by send_fd_message(). */
+static int receive_one_fd(int socket_fd){
+	union{
+		struct cmsghdr align;
+		uint8_t data[CMSG_SPACE(sizeof(int))];
+	}control;
+	char payload=0;
+	struct iovec iov={.iov_base=&payload,.iov_len=1};
+	struct msghdr message={.msg_iov=&iov,.msg_iovlen=1};
+	struct cmsghdr*cmsg;
+	int fd=-1;
+	memzero(&control,sizeof(control));
+	message.msg_control=control.data;
+	message.msg_controllen=sizeof(control.data);
+	if(recvmsg(socket_fd,&message,MSG_CMSG_CLOEXEC)!=1)return -1;
+	for(cmsg=CMSG_FIRSTHDR(&message);cmsg;cmsg=CMSG_NXTHDR(&message,cmsg))
+		if(cmsg->cmsg_level==SOL_SOCKET&&cmsg->cmsg_type==SCM_RIGHTS)
+			memcpy(&fd,CMSG_DATA(cmsg),sizeof(fd));
+	return fd;
+}
+
+static void test_memfd(void){
+	struct stat st;
+	unsigned char*p=MAP_FAILED,*q=MAP_FAILED,*r=MAP_FAILED;
+	char buffer[8]={0};
+	int fd,passed=-1,pair[2]={-1,-1},status=0;
+	pid_t child;
+	errno=0;
+	check(memfd_create("ktest",0x100U)<0&&errno==EINVAL,"memfd_create rejects unknown flags");
+	fd=memfd_create("ktest",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+	check(fd>=0,"memfd_create returns a descriptor");
+	if(fd<0)return;
+	check(syscall(SYS_FCNTL,fd,F_GETFD,0,0,0,0)==FD_CLOEXEC,"MFD_CLOEXEC marks the descriptor");
+	check(fstat(fd,&st)==0&&st.st_size==0&&S_ISREG(st.st_mode),"a new memfd is an empty regular file");
+	check(ftruncate(fd,2*PAGE)==0&&fstat(fd,&st)==0&&st.st_size==2*PAGE,"ftruncate sizes a memfd");
+	check(write(fd,"memfd",5)==5,"write stores into a memfd");
+	p=mmap(NULL,2*PAGE,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
+	check(p!=MAP_FAILED,"mmap maps a memfd shared");
+	if(p==MAP_FAILED)goto done;
+	check(!memcmp(p,"memfd",5)&&p[PAGE]==0,"the mapping shows written data and zeroed holes");
+	p[PAGE]=0x5a;
+	check(lseek(fd,PAGE,SEEK_SET)==PAGE&&read(fd,buffer,1)==1&&buffer[0]==0x5a,
+		"read sees a store made through the mapping");
+	q=mmap(NULL,2*PAGE,PROT_READ,MAP_SHARED,fd,0);
+	check(q!=MAP_FAILED&&q!=p&&q[PAGE]==0x5a,"a second mapping shares the same pages");
+	child=fork();
+	if(child==0){
+		p[1]='X';
+		_exit(0);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&p[1]=='X',
+		"a forked child writes through the shared mapping");
+	check(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0&&send_fd_message(pair[0],&fd,1,'m')==1,
+		"send a memfd over SCM_RIGHTS");
+	passed=pair[1]>=0?receive_one_fd(pair[1]):-1;
+	check(passed>=0,"receive a memfd over SCM_RIGHTS");
+	if(passed>=0){
+		r=mmap(NULL,2*PAGE,PROT_READ,MAP_SHARED,passed,0);
+		check(r!=MAP_FAILED&&r[0]=='m'&&r[1]=='X'&&r[PAGE]==0x5a,
+			"a received memfd maps the sender's pages");
+	}
+	check(ftruncate(fd,PAGE)==0&&fstat(fd,&st)==0&&st.st_size==PAGE&&p[0]=='m',
+		"shrinking keeps the pages below the new end");
+	done:
+	if(r!=MAP_FAILED)munmap(r,2*PAGE);
+	if(q!=MAP_FAILED)munmap(q,2*PAGE);
+	if(p!=MAP_FAILED)munmap(p,2*PAGE);
+	if(passed>=0)close(passed);
+	if(pair[0]>=0)close(pair[0]);
+	if(pair[1]>=0)close(pair[1]);
+	close(fd);
+}
+
+static void test_sysv_shm(void){
+	struct shmid_ds ds;
+	unsigned char*a=(void*)-1,*b=(void*)-1;
+	int id,keyed,status=0;
+	key_t key;
+	pid_t child;
+	id=shmget(IPC_PRIVATE,3*PAGE-100,IPC_CREAT|0600);
+	check(id>=0,"shmget creates a private segment");
+	if(id<0)return;
+	a=shmat(id,NULL,0);
+	b=shmat(id,NULL,SHM_RDONLY);
+	check(a!=(void*)-1&&b!=(void*)-1&&a!=b,"shmat attaches a segment twice");
+	if(a==(void*)-1||b==(void*)-1)goto remove;
+	check(((uintptr_t)a%PAGE)==0&&a[3*PAGE-1]==0,"an attachment is page aligned, rounded up and zeroed");
+	a[0]=7;
+	check(b[0]==7,"both attachments share the same memory");
+	check(shmctl(id,IPC_STAT,&ds)==0&&ds.shm_segsz==3*PAGE-100&&ds.shm_nattch==2&&
+		ds.shm_cpid==getpid()&&(ds.shm_perm.mode&0777)==0600,
+		"IPC_STAT reports size, attachments, creator and mode");
+	child=fork();
+	if(child==0){
+		unsigned char*c=shmat(id,NULL,0);
+		if(c==(void*)-1)_exit(1);
+		c[1]=9;
+		_exit(shmdt(c)==0?0:2);
+	}
+	check(child>0&&waitpid(child,&status,0)==child&&WIFEXITED(status)&&WEXITSTATUS(status)==0&&a[1]==9,
+		"a child attaches by id and its store is visible");
+	check(shmctl(id,IPC_STAT,&ds)==0&&ds.shm_nattch==2,"a detached child no longer counts as attached");
+	remove:
+	check(shmctl(id,IPC_RMID,NULL)==0,"IPC_RMID removes the segment id");
+	errno=0;
+	check(shmctl(id,IPC_STAT,&ds)<0&&errno==EINVAL,"a removed id is no longer found");
+	errno=0;
+	check(shmat(id,NULL,0)==(void*)-1&&errno==EINVAL,"a removed id cannot be attached");
+	if(a!=(void*)-1){
+		check(a[0]==7&&a[1]==9,"attachments keep their memory after IPC_RMID");
+		check(shmdt(a)==0,"shmdt detaches a writable attachment");
+		errno=0;
+		check(shmdt(a)<0&&errno==EINVAL,"shmdt rejects an address that is no longer attached");
+	}
+	if(b!=(void*)-1)check(shmdt(b)==0,"shmdt detaches a read-only attachment");
+	key=ftok("/init",'K');
+	check(key!=-1,"ftok derives a key from a path");
+	keyed=shmget(key,PAGE,IPC_CREAT|IPC_EXCL|0600);
+	check(keyed>=0,"shmget creates a keyed segment");
+	if(keyed<0)return;
+	errno=0;
+	check(shmget(key,PAGE,IPC_CREAT|IPC_EXCL|0600)<0&&errno==EEXIST,"IPC_EXCL refuses an existing key");
+	check(shmget(key,PAGE,0)==keyed,"a key finds its segment");
+	errno=0;
+	check(shmget(key,2*PAGE,0)<0&&errno==EINVAL,"a larger size than the segment is refused");
+	check(shmctl(keyed,IPC_RMID,NULL)==0,"remove the keyed segment");
+	errno=0;
+	check(shmget(key,PAGE,0)<0&&errno==ENOENT,"a removed key is gone");
+	check(shmget(key,PAGE,IPC_CREAT|0600)!=keyed,"a reused slot gets a fresh id");
+	if((keyed=shmget(key,PAGE,0))>=0)(void)shmctl(keyed,IPC_RMID,NULL);
 }
 
 static void test_fork(void){
@@ -10128,6 +10262,14 @@ int main(int argc,char**argv){
 	}
 	if(argc==2&&!strcmp(argv[1],"--fork-stress"))
 		return run_fork_stress();
+	if(argc==2&&!strcmp(argv[1],"--shared-memory")){
+		printf("ktest: shared memory regression is running\n");
+		test_mmap();
+		test_memfd();
+		test_sysv_shm();
+		printf("ktest: %d passed, %d failed\n",passed,failed);
+		return failed==0?0:1;
+	}
 	if(argc==2&&!strcmp(argv[1],"--network")){
 		printf("ktest: network regression is running\n");
 		test_socket_abi();
@@ -10195,6 +10337,8 @@ int main(int argc,char**argv){
 	test_heap();
 	test_mmap();
 	test_mremap();
+	test_memfd();
+	test_sysv_shm();
 	test_mprotect();
 	test_patterns();
 	test_fd();

@@ -11,6 +11,13 @@
 #define SYS_mremap 216
 #define SYS_mprotect 226
 #define SYS_mmap 222
+#define SYS_memfd_create 279
+
+int memfd_create(const char*name,unsigned int flags){
+	intn_t result=syscall(SYS_memfd_create,(uintn_t)name,(uintn_t)flags);
+	if(result<0){errno=(int)-result;return -1;}
+	return (int)result;
+}
 
 void*mmap(
 	void*address,size_t length,int protection,int flags,int fd,off_t offset

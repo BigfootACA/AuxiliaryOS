@@ -119,6 +119,11 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_wait4        260
 #define SYS_clock_adjtime 266
 #define SYS_getrandom     278
+#define SYS_memfd_create  279
+#define SYS_shmget        194
+#define SYS_shmctl        195
+#define SYS_shmat         196
+#define SYS_shmdt         197
 #define SYS_kexec_file_load 294
 #define SYS_clock_gettime64 403
 #define SYS_clock_settime64 404

@@ -1,0 +1,249 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Shared memory objects behind memfd and System V segments. The object is a
+ * sparse page array owned by one anonymous file: duplicated descriptors,
+ * forked children, SCM_RIGHTS transfers and attached segments all share that
+ * file, so the object lives exactly as long as the file. Pages are created on
+ * first write or first writable fault and read as zeroes until then.
+ */
+
+#define TAG "shmem"
+#include<errno.h>
+#include<defines.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/stat.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/mm/memory.h>
+#include<kernel/mm/page.h>
+#include<kernel/mm/shmem.h>
+#include<kernel/mm/vma.h>
+
+typedef struct shmem_object{
+	/* Taken inside a VMA lock on the fault path, so nothing below may sleep. */
+	spinlock lock;
+	size_t size;
+	page**pages;
+	size_t page_slots;
+}shmem_object;
+
+static const file_operations shmem_file_ops;
+
+static shmem_object*shmem_file_object(const file*fo){
+	if(unlikely(!fo||fo->ops!=&shmem_file_ops))return NULL;
+	return fo->private;
+}
+
+bool shmem_file_is(const file*fo){
+	return shmem_file_object(fo)!=NULL;
+}
+
+/* Grow the page array so index is addressable. The object lock is held. */
+static int shmem_ensure_slots(shmem_object*object,size_t index){
+	size_t want;
+	page**pages;
+	if(index<object->page_slots)return 0;
+	want=object->page_slots?object->page_slots*2U:8U;
+	while(want<=index){
+		if(want>SIZE_MAX/2U/sizeof(page*))RET(ENOMEM);
+		want*=2U;
+	}
+	if(unlikely(!(pages=mm_slab_alloc_flags(want*sizeof(page*),0))))RET(ENOMEM);
+	memzero(pages,want*sizeof(page*));
+	if(object->pages){
+		memcpy(pages,object->pages,object->page_slots*sizeof(page*));
+		free(object->pages);
+	}
+	object->pages=pages;
+	object->page_slots=want;
+	return 0;
+}
+
+/* The page holding byte offset, created when asked. The object lock is held. */
+static page*shmem_page(shmem_object*object,size_t offset,bool create){
+	size_t index=offset/PAGE_SIZE;
+	page*p;
+	if(index<object->page_slots&&object->pages[index])return object->pages[index];
+	if(!create)return NULL;
+	if(unlikely(shmem_ensure_slots(object,index)!=0))return NULL;
+	if(unlikely(!(p=alloc_pages_flags(0,0))))return NULL;
+	memzero(page_to_virt(p),PAGE_SIZE);
+	object->pages[index]=p;
+	return p;
+}
+
+/* Drop the object's reference to every page past size. The object lock is held. */
+static void shmem_drop_tail(shmem_object*object,size_t size){
+	size_t first=round_up(size,PAGE_SIZE)/PAGE_SIZE;
+	for(size_t index=first;index<object->page_slots;index++){
+		page*p=object->pages[index];
+		if(!p)continue;
+		object->pages[index]=NULL;
+		if(page_ref_dec(p)==0)free_page(p);
+	}
+	/* A regrown object must read zeroes where the old tail was. */
+	if(size%PAGE_SIZE&&size/PAGE_SIZE<object->page_slots){
+		page*p=object->pages[size/PAGE_SIZE];
+		if(p)memzero(page_to_virt(p)+(size%PAGE_SIZE),PAGE_SIZE-(size%PAGE_SIZE));
+	}
+}
+
+static int shmem_close(file*fo){
+	shmem_object*object=shmem_file_object(fo);
+	if(!object)return 0;
+	fo->private=NULL;
+	spinlock_lock(&object->lock);
+	shmem_drop_tail(object,0);
+	spinlock_unlock(&object->lock);
+	free(object->pages);
+	free(object);
+	return 0;
+}
+
+static int shmem_read(file*fo,void*buffer,size_t to_read,size_t*reads){
+	shmem_object*object=shmem_file_object(fo);
+	size_t offset,left,done=0;
+	if(unlikely(!object||!buffer||!reads))RET(EINVAL);
+	if(unlikely(fo->pos<0))RET(EINVAL);
+	spinlock_lock(&object->lock);
+	offset=(size_t)fo->pos;
+	left=offset<object->size?MIN(to_read,object->size-offset):0;
+	while(left>0){
+		size_t chunk=MIN(left,PAGE_SIZE-(offset%PAGE_SIZE));
+		page*p=shmem_page(object,offset,false);
+		if(p)memcpy((uint8_t*)buffer+done,(uint8_t*)page_to_virt(p)+(offset%PAGE_SIZE),chunk);
+		else memzero((uint8_t*)buffer+done,chunk);
+		offset+=chunk,done+=chunk,left-=chunk;
+	}
+	spinlock_unlock(&object->lock);
+	fo->pos+=(off_t)done;
+	*reads=done;
+	return 0;
+}
+
+static int shmem_write(file*fo,const void*buffer,size_t to_write,size_t*writes){
+	shmem_object*object=shmem_file_object(fo);
+	size_t offset,left,done=0;
+	if(unlikely(!object||!buffer||!writes))RET(EINVAL);
+	if(unlikely(fo->pos<0))RET(EINVAL);
+	if(unlikely((size_t)fo->pos>SHMEM_SIZE_MAX||to_write>SHMEM_SIZE_MAX-(size_t)fo->pos))RET(EFBIG);
+	spinlock_lock(&object->lock);
+	offset=(size_t)fo->pos;
+	left=to_write;
+	while(left>0){
+		size_t chunk=MIN(left,PAGE_SIZE-(offset%PAGE_SIZE));
+		page*p=shmem_page(object,offset,true);
+		if(unlikely(!p)){
+			if(done)break;
+			spinlock_unlock(&object->lock);
+			RET(ENOSPC);
+		}
+		memcpy((uint8_t*)page_to_virt(p)+(offset%PAGE_SIZE),(const uint8_t*)buffer+done,chunk);
+		offset+=chunk,done+=chunk,left-=chunk;
+	}
+	if(offset>object->size)object->size=offset;
+	spinlock_unlock(&object->lock);
+	fo->pos+=(off_t)done;
+	*writes=done;
+	return 0;
+}
+
+static bool shmem_same_mapping(const file*mapped,const void*data){
+	return mapped&&mapped==data;
+}
+
+static int shmem_truncate(file*fo,size_t size){
+	shmem_object*object=shmem_file_object(fo);
+	size_t old;
+	if(unlikely(!object))RET(EBADF);
+	if(unlikely(size>SHMEM_SIZE_MAX))RET(EFBIG);
+	spinlock_lock(&object->lock);
+	old=object->size;
+	shmem_drop_tail(object,size);
+	object->size=size;
+	spinlock_unlock(&object->lock);
+	/* Pages cut off must leave every address space, as for a regular file. */
+	if(size<old){
+		(void)mm_invalidate_file_mappings(shmem_same_mapping,fo);
+		(void)mm_invalidate_private_file_mappings_after(
+			shmem_same_mapping,fo,round_up((uint64_t)size,(uint64_t)PAGE_SIZE)
+		);
+	}
+	return 0;
+}
+
+/* One page at a time, like tmpfs: the fault path maps a single page per call. */
+static int shmem_map(file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag){
+	shmem_object*object=shmem_file_object(fo);
+	page*p;
+	if(unlikely(!object||!address))RET(EINVAL);
+	if(unlikely(offset<0||length==0))RET(EINVAL);
+	if(unlikely(((size_t)offset%PAGE_SIZE)+length>PAGE_SIZE))RET(ENOTSUP);
+	spinlock_lock(&object->lock);
+	if(unlikely((size_t)offset>=object->size||length>object->size-(size_t)offset)){
+		spinlock_unlock(&object->lock);
+		RET(EINVAL);
+	}
+	/* A read fault creates the page too, so later writers share it. */
+	p=shmem_page(object,(size_t)offset,true);
+	spinlock_unlock(&object->lock);
+	(void)flag;
+	if(unlikely(!p))RET(ENOMEM);
+	*address=(uintptr_t)page_to_virt(p)+((size_t)offset%PAGE_SIZE);
+	return 0;
+}
+
+static int shmem_get_size(file*fo,size_t*size){
+	shmem_object*object=shmem_file_object(fo);
+	if(unlikely(!object||!size))RET(EINVAL);
+	spinlock_lock(&object->lock);
+	*size=object->size;
+	spinlock_unlock(&object->lock);
+	return 0;
+}
+
+static int shmem_set_pos(file*fo,off_t pos){
+	if(unlikely(!fo||pos<0))RET(EINVAL);
+	fo->pos=pos;
+	return 0;
+}
+
+static int shmem_get_pos(file*fo,off_t*pos){
+	if(unlikely(!fo||!pos))RET(EINVAL);
+	*pos=fo->pos;
+	return 0;
+}
+
+static const file_operations shmem_file_ops={
+	.close=shmem_close,
+	.read=shmem_read,
+	.write=shmem_write,
+	.map=shmem_map,
+	.truncate=shmem_truncate,
+	.set_pos=shmem_set_pos,
+	.get_pos=shmem_get_pos,
+	.get_size=shmem_get_size,
+};
+
+int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
+	shmem_object*object;
+	file*fo;
+	if(unlikely(!out))RET(EINVAL);
+	if(unlikely(size>SHMEM_SIZE_MAX))RET(EINVAL);
+	if(unlikely(!(object=zalloc(sizeof(*object)))))RET(ENOMEM);
+	spinlock_init(&object->lock);
+	object->size=size;
+	if(unlikely(!(fo=file_new()))){
+		free(object);
+		RET(ENOMEM);
+	}
+	fo->ops=&shmem_file_ops;
+	fo->private=object;
+	fo->type=FILE_NORMAL;
+	fo->mode=S_IRUSR|S_IWUSR;
+	fo->flags=flags;
+	strlcpy(fo->name,name?name:"shmem",sizeof(fo->name));
+	*out=fo;
+	return 0;
+}

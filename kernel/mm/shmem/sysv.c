@@ -1,0 +1,350 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * System V shared memory: shmget, shmat, shmdt and shmctl with the Linux
+ * arm64 ABI. Each segment owns one shmem file; an attachment is a shared
+ * mapping of that file, so it holds a file reference of its own and keeps the
+ * memory after IPC_RMID until it is detached, exactly as Linux does. The
+ * attach count is the file's reference count minus the segment's own.
+ *
+ * Segment ids carry a sequence number above the slot index so that an id
+ * from a removed segment never names the segment that reuses its slot.
+ */
+
+#include<errno.h>
+#include<defines.h>
+#include<string.h>
+#include"../../task/task.h"
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/mm/shmem.h>
+#include<kernel/mm/vma.h>
+#include<kernel/task/syscall.h>
+#include<kernel/time/timer.h>
+
+#define IPC_PRIVATE 0
+#define IPC_CREAT 01000U
+#define IPC_EXCL 02000U
+#define IPC_RMID 0
+#define IPC_SET 1
+#define IPC_STAT 2
+#define IPC_INFO 3
+#define IPC_64 0x100
+#define SHM_LOCK 11
+#define SHM_UNLOCK 12
+#define SHM_STAT 13
+#define SHM_INFO 14
+#define SHM_STAT_ANY 15
+#define SHM_RDONLY 010000U
+#define SHM_RND 020000U
+#define SHM_REMAP 040000U
+#define SHM_EXEC 0100000U
+
+/* 16-bit sequence times this stays below INT32_MAX, so every id is positive. */
+#define SHM_SEGMENTS_MAX 1024U
+#define SHM_NAME_PREFIX "SYSV"
+
+/* struct ipc64_perm and struct shmid64_ds from the asm-generic Linux ABI. */
+typedef struct shm_ipc_perm{
+	int32_t key;
+	uint32_t uid;
+	uint32_t gid;
+	uint32_t cuid;
+	uint32_t cgid;
+	uint32_t mode;
+	uint16_t seq;
+	uint16_t pad;
+	uint64_t unused[2];
+}shm_ipc_perm;
+
+typedef struct shm_ds{
+	shm_ipc_perm perm;
+	uint64_t segsz;
+	int64_t atime;
+	int64_t dtime;
+	int64_t ctime;
+	int32_t cpid;
+	int32_t lpid;
+	uint64_t nattch;
+	uint64_t unused[2];
+}shm_ds;
+
+typedef struct shm_segment{
+	int32_t key;
+	uint32_t mode;
+	size_t size;
+	file*fo;
+	pid_t cpid;
+	pid_t lpid;
+	int64_t atime;
+	int64_t dtime;
+	int64_t ctime;
+}shm_segment;
+
+static spinlock shm_lock=spinlock_initiator;
+static shm_segment*shm_table[SHM_SEGMENTS_MAX];
+static uint16_t shm_sequence[SHM_SEGMENTS_MAX];
+
+static int64_t shm_now(void){
+	timespec now;
+	if(kernel_clock_gettime(CLOCK_REALTIME,&now)!=0)return 0;
+	return (int64_t)now.tv_sec;
+}
+
+static pid_t shm_pid(void){
+	task*current=task_current();
+	return current?current->tgid:0;
+}
+
+static int shm_id(size_t index){
+	return (int)(shm_sequence[index]*SHM_SEGMENTS_MAX+index);
+}
+
+/* The segment an id names, or NULL. shm_lock is held. */
+static shm_segment*shm_find_id_locked(intn_t id,size_t*slot){
+	size_t index;
+	if(id<0||(uintn_t)id>INT32_MAX)return NULL;
+	index=(size_t)id%SHM_SEGMENTS_MAX;
+	if(!shm_table[index]||(size_t)id/SHM_SEGMENTS_MAX!=shm_sequence[index])return NULL;
+	if(slot)*slot=index;
+	return shm_table[index];
+}
+
+/* Attachments are the file's references beyond the one the segment holds. */
+static uint64_t shm_attached(const shm_segment*segment){
+	int references=__atomic_load_n(&segment->fo->refcnt,__ATOMIC_RELAXED);
+	return references>1?(uint64_t)(references-1):0U;
+}
+
+static intn_t sys_shmget(uintn_t key_value,uintn_t size,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5){
+	int32_t key=(int32_t)key_value;
+	shm_segment*segment=NULL;
+	char name[FILE_NAME_MAX];
+	size_t free_slot=SHM_SEGMENTS_MAX;
+	int r;
+	(void)a3;(void)a4;(void)a5;
+	if(key!=IPC_PRIVATE){
+		spinlock_lock(&shm_lock);
+		for(size_t index=0;index<SHM_SEGMENTS_MAX;index++){
+			shm_segment*existing=shm_table[index];
+			if(!existing||existing->key!=key)continue;
+			if((flags&IPC_CREAT)&&(flags&IPC_EXCL)){
+				spinlock_unlock(&shm_lock);
+				return -EEXIST;
+			}
+			if(size>existing->size){
+				spinlock_unlock(&shm_lock);
+				return -EINVAL;
+			}
+			r=shm_id(index);
+			spinlock_unlock(&shm_lock);
+			return r;
+		}
+		spinlock_unlock(&shm_lock);
+		if(!(flags&IPC_CREAT))return -ENOENT;
+	}
+	if(size==0||size>SHMEM_SIZE_MAX)return -EINVAL;
+	if(!(segment=zalloc(sizeof(*segment))))return -ENOMEM;
+	(void)snprintf(name,sizeof(name),SHM_NAME_PREFIX "%08x",(unsigned)key);
+	if((r=shmem_file_create(name,round_up(size,PAGE_SIZE),FILE_READ|FILE_WRITE,&segment->fo))!=0){
+		free(segment);
+		return -r;
+	}
+	segment->key=key;
+	segment->mode=(uint32_t)(flags&0777U);
+	segment->size=size;
+	segment->cpid=shm_pid();
+	segment->ctime=shm_now();
+	spinlock_lock(&shm_lock);
+	for(size_t index=0;index<SHM_SEGMENTS_MAX;index++){
+		/* Another caller may have created the key while the file was built. */
+		if(key!=IPC_PRIVATE&&shm_table[index]&&shm_table[index]->key==key){
+			spinlock_unlock(&shm_lock);
+			file_unref(segment->fo);
+			free(segment);
+			return (flags&IPC_EXCL)?-EEXIST:-EAGAIN;
+		}
+		if(!shm_table[index]&&free_slot==SHM_SEGMENTS_MAX)free_slot=index;
+	}
+	if(free_slot==SHM_SEGMENTS_MAX){
+		spinlock_unlock(&shm_lock);
+		file_unref(segment->fo);
+		free(segment);
+		return -ENOSPC;
+	}
+	shm_table[free_slot]=segment;
+	r=shm_id(free_slot);
+	spinlock_unlock(&shm_lock);
+	return r;
+}
+
+static intn_t sys_shmat(uintn_t id,uintn_t address,uintn_t flags,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*current=task_current();
+	shm_segment*segment;
+	uint32_t prot=VM_READ;
+	size_t length;
+	file*fo;
+	int r;
+	(void)a3;(void)a4;(void)a5;
+	if(!current||!current->mm)return -ENOMEM;
+	if(flags&SHM_RND)address=round_down(address,PAGE_SIZE);
+	if(address%PAGE_SIZE)return -EINVAL;
+	if(!(flags&SHM_RDONLY))prot|=VM_WRITE;
+	if(flags&SHM_EXEC)prot|=VM_EXEC;
+	spinlock_lock(&shm_lock);
+	if(!(segment=shm_find_id_locked((intn_t)id,NULL))){
+		spinlock_unlock(&shm_lock);
+		return -EINVAL;
+	}
+	fo=file_ref(segment->fo);
+	length=round_up(segment->size,PAGE_SIZE);
+	segment->atime=shm_now();
+	segment->lpid=shm_pid();
+	spinlock_unlock(&shm_lock);
+	if(!address){
+		if(!(address=mm_find_free_area(current->mm,0,length))){
+			file_unref(fo);
+			return -ENOMEM;
+		}
+	}else if(!(flags&SHM_REMAP)&&mm_find_free_area(current->mm,address,length)!=address){
+		/* Without SHM_REMAP an attach never replaces an existing mapping. */
+		file_unref(fo);
+		return -EINVAL;
+	}
+	r=mm_map_area(current->mm,address,length,prot,VM_SHARED|VM_FIXED,fo,0);
+	file_unref(fo);
+	if(r!=0)return -r;
+	return (intn_t)address;
+}
+
+static bool shm_attachment(const vm_area*area){
+	return area&&area->backing&&shmem_file_is(area->backing)&&
+		!strncmp(area->backing->name,SHM_NAME_PREFIX,sizeof(SHM_NAME_PREFIX)-1U);
+}
+
+static intn_t sys_shmdt(uintn_t address,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*current=task_current();
+	mm_struct*mm;
+	vm_area*area;
+	file*fo;
+	uintn_t end;
+	int r;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!current||!(mm=current->mm))return -ENOMEM;
+	if(address%PAGE_SIZE)return -EINVAL;
+	spinlock_lock(&mm->lock);
+	area=mm_find_area_locked(mm,address);
+	if(!shm_attachment(area)||area->start!=address||area->offset!=0){
+		spinlock_unlock(&mm->lock);
+		return -EINVAL;
+	}
+	fo=area->backing;
+	end=area->end;
+	/* mprotect may have split the attachment; take every adjacent piece of it. */
+	while((area=mm_find_area_locked(mm,end))&&area->start==end&&area->backing==fo&&
+		area->offset==(off_t)(end-address))end=area->end;
+	fo=file_ref(fo);
+	spinlock_unlock(&mm->lock);
+	r=mm_unmap_area(mm,address,end-address);
+	spinlock_lock(&shm_lock);
+	for(size_t index=0;index<SHM_SEGMENTS_MAX;index++){
+		if(!shm_table[index]||shm_table[index]->fo!=fo)continue;
+		shm_table[index]->dtime=shm_now();
+		shm_table[index]->lpid=shm_pid();
+		break;
+	}
+	spinlock_unlock(&shm_lock);
+	file_unref(fo);
+	return r?-r:0;
+}
+
+static void shm_fill(const shm_segment*segment,size_t index,shm_ds*ds){
+	memzero(ds,sizeof(*ds));
+	ds->perm.key=segment->key;
+	ds->perm.mode=segment->mode;
+	ds->perm.seq=shm_sequence[index];
+	ds->segsz=segment->size;
+	ds->atime=segment->atime;
+	ds->dtime=segment->dtime;
+	ds->ctime=segment->ctime;
+	ds->cpid=segment->cpid;
+	ds->lpid=segment->lpid;
+	ds->nattch=shm_attached(segment);
+}
+
+static intn_t sys_shmctl(uintn_t id,uintn_t command,uintn_t buffer,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*current=task_current();
+	shm_segment*segment;
+	size_t index;
+	shm_ds ds;
+	file*fo;
+	int r;
+	(void)a3;(void)a4;(void)a5;
+	if(!current||!current->mm)return -ENOMEM;
+	command&=~(uintn_t)IPC_64;
+	switch(command){
+	case IPC_STAT:
+	case SHM_STAT:
+	case SHM_STAT_ANY:
+		if(!buffer)return -EFAULT;
+		spinlock_lock(&shm_lock);
+		/* SHM_STAT takes a slot index and answers with that slot's id. */
+		if(command!=IPC_STAT){
+			if(id>=SHM_SEGMENTS_MAX||!shm_table[id]){
+				spinlock_unlock(&shm_lock);
+				return -EINVAL;
+			}
+			index=id;
+			segment=shm_table[index];
+		}else if(!(segment=shm_find_id_locked((intn_t)id,&index))){
+			spinlock_unlock(&shm_lock);
+			return -EINVAL;
+		}
+		shm_fill(segment,index,&ds);
+		r=command==IPC_STAT?0:shm_id(index);
+		spinlock_unlock(&shm_lock);
+		if(mm_copy_to_user(current->mm,buffer,&ds,sizeof(ds))!=0)return -EFAULT;
+		return r;
+	case IPC_SET:
+		if(!buffer)return -EFAULT;
+		if(mm_copy_from_user(current->mm,&ds,buffer,sizeof(ds))!=0)return -EFAULT;
+		spinlock_lock(&shm_lock);
+		if(!(segment=shm_find_id_locked((intn_t)id,NULL))){
+			spinlock_unlock(&shm_lock);
+			return -EINVAL;
+		}
+		segment->mode=(segment->mode&~0777U)|(ds.perm.mode&0777U);
+		segment->ctime=shm_now();
+		spinlock_unlock(&shm_lock);
+		return 0;
+	case IPC_RMID:
+		spinlock_lock(&shm_lock);
+		if(!(segment=shm_find_id_locked((intn_t)id,&index))){
+			spinlock_unlock(&shm_lock);
+			return -EINVAL;
+		}
+		shm_table[index]=NULL;
+		shm_sequence[index]++;
+		spinlock_unlock(&shm_lock);
+		/* Attachments keep their own file references and so their memory. */
+		fo=segment->fo;
+		free(segment);
+		file_unref(fo);
+		return 0;
+	case SHM_LOCK:
+	case SHM_UNLOCK:
+		/* Nothing here is ever swapped, so every segment is already resident. */
+		spinlock_lock(&shm_lock);
+		segment=shm_find_id_locked((intn_t)id,NULL);
+		spinlock_unlock(&shm_lock);
+		return segment?0:-EINVAL;
+	default:
+		return -EINVAL;
+	}
+}
+
+REGISTER_SYSCALL(shmget,SYS_shmget,"shmget",sys_shmget);
+REGISTER_SYSCALL(shmat,SYS_shmat,"shmat",sys_shmat);
+REGISTER_SYSCALL(shmdt,SYS_shmdt,"shmdt",sys_shmdt);
+REGISTER_SYSCALL(shmctl,SYS_shmctl,"shmctl",sys_shmctl);

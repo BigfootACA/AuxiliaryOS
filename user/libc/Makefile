@@ -26,6 +26,7 @@ target-user-libc-so += $(O)/user/libc/poll.c.o
 target-user-libc-so += $(O)/user/libc/select.c.o
 target-user-libc-so += $(O)/user/libc/epoll.c.o
 target-user-libc-so += $(O)/user/libc/mman.c.o
+target-user-libc-so += $(O)/user/libc/ipc.c.o
 target-user-libc-so += $(O)/user/libc/system.c.o
 target-user-libc-so += $(O)/user/libc/kexec.c.o
 target-user-libc-so += $(O)/user/libc/convert.c.o
