@@ -72,6 +72,7 @@ static void context_release(void*domain){
 
 static void native_test(efi_block_fixture*fixture,efi_domain*domain){
 	if(!efi_block_test_check(!efi_block_fixture_markers_install(fixture,domain),"publish only isolated device markers for the native probe"))return;
+	uint64_t started=timer_read_milliseconds();
 	char*argv[]={"/efi/block-probe.efi",NULL};
 	task*child=user_task_create_format_args("efi-block-probe",argv[0],argv,NULL,"efi-arm64",efi_domain_ref(domain),context_release);
 	if(efi_block_test_check(child!=NULL,"prepare the native BlockIo/2 and DiskIo/2 contract")){
@@ -86,6 +87,7 @@ static void native_test(efi_block_fixture*fixture,efi_domain*domain){
 		);
 		task_put(pin);
 	}
+	log_info("EFI block native probe elapsed: %llu ms",(unsigned long long)(timer_read_milliseconds()-started));
 	efi_block_test_check(efi_block_test_idle(domain),"native token completion leaves no media worker or disk pin");
 	efi_block_test_check(!efi_block_fixture_markers_remove(fixture,domain),"remove marker protocols and their private page");
 }
@@ -102,12 +104,16 @@ static void ownership_test(efi_block_fixture*fixture,efi_domain*domain){
 	))goto done;
 	if(!efi_block_test_check(!efi_domain_allocate_owned(other,efi_bs_data,1,VM_READ|VM_WRITE,&scratch),"allocate the foreign-view output"))goto done;
 	uint64_t args[8]={first.block,first.media.media_id,8,512,scratch};
-	efi_block_test_check(efi_block_test_invoke(other,EFI_BLOCK_READ,args)==EFI_INVALID_PARAMETER,"foreign media This never selects another Runtime's device");
+	efi_block_test_check(
+		efi_block_test_invoke(other,EFI_BLOCK_READ,args)==EFI_INVALID_PARAMETER,"foreign media This never selects another Runtime's device"
+	);
 	args[0]=second.disk2,args[1]=second.media.media_id,args[3]=1,args[4]=1,args[5]=scratch;
 	efi_block_test_check(efi_block_test_invoke(other,EFI_DISK_READ_EX,args)==EFI_INVALID_PARAMETER,"malformed tokens are rejected before hardware access");
 	fixture->backends[EFI_BLOCK_FIXTURE_512].notify_on_reset=true;
 	args[0]=first.block,args[1]=1;
-	efi_block_test_check(!efi_block_test_invoke(domain,EFI_BLOCK_RESET,args),"synchronous reset can notify inventory without recursing into its hardware queue");
+	efi_block_test_check(
+		!efi_block_test_invoke(domain,EFI_BLOCK_RESET,args),"synchronous reset can notify inventory without recursing into its hardware queue"
+	);
 	fixture->backends[EFI_BLOCK_FIXTURE_512].notify_on_reset=false;
 	efi_media_test_interfaces after;
 	efi_block_test_check(

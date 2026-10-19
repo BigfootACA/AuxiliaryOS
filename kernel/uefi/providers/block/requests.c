@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"block-private.h"
+#include<kernel/time/timer.h>
+#include<errno.h>
 
 void efi_block_request_put(efi_block_request*request){
 	if(!request||__atomic_sub_fetch(&request->refs,1,__ATOMIC_ACQ_REL))return;
@@ -41,13 +43,30 @@ static void finish_request(efi_block_state*state,efi_block_request*request,efi_s
 	spinlock_unlock(&state->queue_lock);
 }
 
+static bool wait_request(efi_block_state*state){
+	uint64_t deadline=timer_read_milliseconds()+EFI_BLOCK_WORKER_IDLE_MS;
+	while(!state->queue&&!state->stopping){
+		uint64_t now=timer_read_milliseconds();
+		if(now>=deadline)break;
+		int error=wait_queue_wait_guarded_timeout(&state->changed,&state->queue_lock,deadline-now);
+		if(error&&error!=ETIMEDOUT){
+			spinlock_unlock(&state->queue_lock);
+			task_yield();
+			spinlock_lock(&state->queue_lock);
+		}
+	}
+	return state->queue!=NULL;
+}
+
 static int request_worker(void*data){
 	efi_block_state*state=data;
 	efi_domain*domain=state->domain;
 	for(;;){
 		spinlock_lock(&state->queue_lock);
-		list*node=list_first(state->queue);
-		if(!node){
+		/* Keep the FIFO worker across sequential calls without an unbounded
+		 * domain reference. The same guarded wait handles enqueue and stop;
+		 * cancellation/destruction need not wait for the idle deadline. */
+		if(!state->queue&&!wait_request(state)){
 			state->worker_present=false;
 			wait_queue_wake_all(&state->changed);
 			spinlock_unlock(&state->queue_lock);
@@ -55,9 +74,11 @@ static int request_worker(void*data){
 			efi_domain_unref(domain);
 			return 0;
 		}
+		list*node=list_first(state->queue);
 		efi_block_request*request=container_of(node,efi_block_request,queue_node);
 		list_obj_strip(&state->queue,&request->queue_node);
 		request->state=EFI_MEDIA_RUNNING;
+		if(state->stopping)__atomic_store_n(&request->cancelled,true,__ATOMIC_RELEASE);
 		spinlock_unlock(&state->queue_lock);
 		efi_status status=efi_block_transfer(request);
 		finish_request(state,request,status);
@@ -86,6 +107,7 @@ efi_status efi_block_submit(efi_block_state*state,efi_block_request*request,bool
 		list_obj_add(&state->requests,&request->node);
 		list_obj_add(&state->queue,&request->queue_node);
 		state->request_count++;
+		wait_queue_wake_all(&state->changed);
 	}
 	spinlock_unlock(&state->queue_lock);
 	if(start){
@@ -157,6 +179,7 @@ void efi_block_quiesce(efi_domain*domain,void*data){
 	efi_block_state*state=data;
 	spinlock_lock(&state->queue_lock);
 	state->stopping=true;
+	wait_queue_wake_all(&state->changed);
 	spinlock_unlock(&state->queue_lock);
 	efi_block_cancel(state,NULL,true);
 	spinlock_lock(&state->queue_lock);

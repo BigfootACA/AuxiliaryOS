@@ -12,6 +12,7 @@
 
 #define EFI_BLOCK_DEVICE_LIMIT 256U
 #define EFI_BLOCK_REQUEST_LIMIT 64U
+#define EFI_BLOCK_WORKER_IDLE_MS 250U
 
 typedef enum efi_block_method{
 	EFI_BLOCK_RESET,

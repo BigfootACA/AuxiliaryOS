@@ -12,11 +12,13 @@ typedef struct media_control_call{
 	bool destroy;
 	bool started;
 	bool finished;
+	completion*gate;
 }media_control_call;
 
 static int control_worker(void*data){
 	media_control_call*call=data;
 	__atomic_store_n(&call->started,true,__ATOMIC_RELEASE);
+	if(call->gate)while(wait_for_completion(call->gate))task_yield();
 	if(call->destroy)call->destroy_status=efi_domain_destroy(call->domain);
 	else call->status=efi_block_test_invoke(call->domain,call->method,call->args);
 	__atomic_store_n(&call->finished,true,__ATOMIC_RELEASE);
@@ -55,7 +57,9 @@ static void cancellation_test(efi_block_fixture*fixture,efi_domain*domain,bool r
 	size_t size=large?300U*1024U:512U,pages=large?(size+3*PAGE_SIZE)/PAGE_SIZE:4;
 	unsigned block=large?4096U:512U;
 	if(!efi_block_test_check(efi_block_test_interfaces(domain,fixture->disks[slot]->registry_id,&interfaces),"describe cancellation target"))return;
-	if(!efi_block_test_check(!efi_domain_allocate_owned(domain,efi_bs_data,pages,VM_READ|VM_WRITE,&scratch),"allocate queued I/O buffers and tokens"))return;
+	if(!efi_block_test_check(
+		!efi_domain_allocate_owned(domain,efi_bs_data,pages,VM_READ|VM_WRITE,&scratch),"allocate queued I/O buffers and tokens"
+	))return;
 	if(efi_event_create(domain,0,0,0,0,&first_event)||efi_event_create(domain,0,0,0,0,&second_event))goto done;
 	efi_block_fixture_counters before={0},after={0};
 	(void)efi_block_fixture_counts(fixture,slot,&before);
@@ -92,7 +96,9 @@ release:
 			efi_block_test_wait_status(domain,first,EFI_ABORTED)&&efi_block_test_wait_status(domain,second,EFI_ABORTED),
 			"both in-flight and queued tokens complete with EFI_ABORTED"
 		);
-		efi_block_test_check(!efi_event_check(domain,first_event)&&!efi_event_check(domain,second_event),"each aborted request signals its original event");
+		efi_block_test_check(
+			!efi_event_check(domain,first_event)&&!efi_event_check(domain,second_event),"each aborted request signals its original event"
+		);
 		efi_block_test_check(
 			efi_event_check(domain,first_event)==EFI_NOT_READY&&efi_event_check(domain,second_event)==EFI_NOT_READY,
 			"aborted tokens are signaled exactly once"
@@ -206,7 +212,9 @@ static void cross_runtime_rmw(efi_block_fixture*fixture,efi_domain*domain){
 	efi_block_test_check(!efi_block_test_invoke(domain,EFI_DISK_WRITE_EX,args),"queue the first Runtime's partial-block raw write");
 	if(!efi_block_test_wait_gate(fixture,BLOCK_PARENT_512))goto done;
 	args[0]=second.disk2,args[1]=second.media.media_id,args[2]=8*512+2,args[3]=memory_b,args[5]=memory_b+128;
-	efi_block_test_check(!efi_block_test_invoke(other,EFI_DISK_WRITE_EX,args),"a second Runtime queues an adjacent-byte write without false permanent protection");
+	efi_block_test_check(
+		!efi_block_test_invoke(other,EFI_DISK_WRITE_EX,args),"a second Runtime queues an adjacent-byte write without false permanent protection"
+	);
 	efi_block_test_check(efi_event_check(other,event_b)==EFI_NOT_READY,"the second raw RMW waits for the first Runtime's ancestor guard");
 	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
 	efi_block_test_check(
@@ -229,6 +237,87 @@ done:
 	}
 }
 
+static void worker_reuse_test(efi_block_fixture*fixture){
+	enum{PRODUCERS=8,TOKEN_STRIDE=32};
+	efi_domain*domain=efi_domain_create(9,EFI_EXECUTION_EL0);
+	efi_media_test_interfaces interfaces;
+	uintn_t scratch=0,events[PRODUCERS]={0};
+	task*threads[PRODUCERS]={0};
+	media_control_call calls[PRODUCERS]={0};
+	completion gate;
+	completion_init(&gate,"efi-media-producers");
+	if(!efi_block_test_check(domain&&!efi_execution_tables_create(domain),"create an independent worker-reuse Runtime"))goto done;
+	if(!efi_block_test_check(
+		efi_block_test_interfaces(domain,fixture->disks[BLOCK_PARENT_512]->registry_id,&interfaces)&&
+		!efi_domain_allocate_owned(domain,efi_bs_data,3,VM_READ|VM_WRITE,&scratch),
+		"allocate real FIFO buffers and completion tokens"
+	))goto done;
+	if(!efi_block_test_check(!efi_block_fixture_gate_arm(fixture,BLOCK_PARENT_512,BIO_READ),"hold the first FIFO read in its actual driver"))goto done;
+	efi_block_fixture_counters before={0},held={0};
+	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&before);
+	for(unsigned i=0;i<PRODUCERS;i++){
+		if(efi_event_create(domain,0,0,0,0,&events[i]))break;
+		calls[i]=(media_control_call){.domain=domain,.method=EFI_BLOCK_READ_EX,.gate=&gate};
+		calls[i].args[0]=interfaces.block2;
+		calls[i].args[1]=interfaces.media.media_id;
+		calls[i].args[2]=8;
+		calls[i].args[3]=write_token(domain,scratch+i*TOKEN_STRIDE,events[i]);
+		calls[i].args[4]=512;
+		calls[i].args[5]=scratch+PAGE_SIZE+i*512;
+		threads[i]=task_create_kernel_ex("efi-media-producer",control_worker,&calls[i],TASK_PRIORITY_DEFAULT,false);
+		if(!threads[i])break;
+		if(task_start(threads[i])){
+			task_free(threads[i]);
+			threads[i]=NULL;
+			break;
+		}
+	}
+	complete_all(&gate);
+	bool submitted=true;
+	for(unsigned i=0;i<PRODUCERS;i++){
+		int code=-1;
+		if(!threads[i]||task_join(threads[i],&code)||code||calls[i].status)submitted=false;
+		threads[i]=NULL;
+	}
+	efi_block_test_check(submitted,"parallel protocol callers enqueue every token while the driver remains blocked");
+	efi_block_test_check(efi_block_test_wait_gate(fixture,BLOCK_PARENT_512),"one FIFO worker reaches the blocked first read");
+	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&held);
+	efi_block_test_check(held.reads==before.reads,"later accepted reads cannot overtake the blocked FIFO head");
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	for(unsigned i=0;i<PRODUCERS;i++)if(events[i]){
+		efi_block_test_check(efi_block_test_wait_status(domain,scratch+i*TOKEN_STRIDE,EFI_SUCCESS),"each parallel request publishes completion");
+		efi_block_test_check(!efi_event_check(domain,events[i]),"each completed request signals its own retained event");
+	}
+	(void)efi_block_fixture_counts(fixture,BLOCK_PARENT_512,&held);
+	efi_block_test_check(held.reads==before.reads+PRODUCERS,"every accepted FIFO read reaches the physical driver exactly once");
+	/* A completed burst retains a sleeping consumer, with no request or
+	 * disk pins, instead of creating another task for the next call. */
+	task_msleep(EFI_BLOCK_WORKER_IDLE_MS/4);
+	efi_block_state*state=efi_provider_state(domain,EFI_PROVIDER_BLOCK);
+	spinlock_lock(&state->queue_lock);
+	bool warm=state->worker_present&&!state->request_count&&!state->queue;
+	spinlock_unlock(&state->queue_lock);
+	efi_block_test_check(warm,"a drained FIFO retains its bounded idle worker without pending requests");
+	uint64_t args[8]={interfaces.block,interfaces.media.media_id,8,512,scratch+PAGE_SIZE};
+	efi_block_test_check(!efi_block_test_invoke(domain,EFI_BLOCK_READ,args),"a new synchronous request wakes the retained worker");
+	efi_block_test_check(efi_block_test_idle(domain),"idle expiry releases the worker and its private Runtime reference");
+	efi_block_test_check(!efi_block_test_invoke(domain,EFI_BLOCK_READ,args),"a later burst creates a new worker after idle expiry");
+	efi_domain_info info={0};
+	efi_block_test_check(!efi_domain_destroy(domain),"destruction wakes and drains a warm idle worker");
+	efi_block_test_check(
+		!efi_domain_query(domain,&info)&&info.state==EFI_DOMAIN_DEAD&&info.free_pages==info.pages,
+		"warm-worker shutdown reclaims all Runtime protocol and token pages"
+	);
+done:
+	complete_all(&gate);
+	efi_block_fixture_gate_release(fixture,BLOCK_PARENT_512);
+	for(unsigned i=0;i<PRODUCERS;i++)if(threads[i])(void)task_join(threads[i],NULL);
+	if(domain){
+		(void)efi_domain_destroy(domain);
+		efi_domain_unref(domain);
+	}
+}
+
 void efi_block_async_tests(efi_block_fixture*fixture,efi_domain*domain){
 	cross_runtime_rmw(fixture,domain);
 	cancellation_test(fixture,domain,false,false);
@@ -236,4 +325,5 @@ void efi_block_async_tests(efi_block_fixture*fixture,efi_domain*domain){
 	cancellation_test(fixture,domain,false,true);
 	event_lifetime_test(fixture,domain);
 	teardown_test(fixture);
+	worker_reuse_test(fixture);
 }
