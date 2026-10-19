@@ -49,7 +49,7 @@ run_case(){
 	local pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp"
 	local debugger="$LOGDIR/$name.gdb"
 	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
-	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range kernel_only_test'
+	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range,virt-nested kernel_only_test'
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
 	if ! "$QEMU" "${machine[@]}" -machine "dumpdtb=$dtb" >"$LOGDIR/$name-dtb.log" 2>&1;then
@@ -111,6 +111,8 @@ run_case(){
 		grep -aEq 'virt core self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'virt user memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'virt identity memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'ARM64 virtual EL2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		if [[ "$cpu" = max* ]];then grep -aq 'NV_EL2_EXECUTION_PASS:' "$log";fi
 		grep -aq 'ARM64 Stage-2 hardware checks complete' "$log"
 		grep -aq 'ARM64 Stage-2 width 40 hardware checks complete' "$log"
 		if [ "$cpu" = neoverse-n1 ];then grep -aq 'ARM64 Stage-2 width 48 hardware checks complete' "$log";fi
@@ -129,3 +131,4 @@ run_case monitor-v8-tcg tcg cortex-a53 on
 run_case monitor-tcg tcg cortex-a710 on
 run_case monitor-mte-tcg tcg cortex-a710 on on
 run_case monitor-wide-tcg tcg neoverse-n1 on
+run_case monitor-nv-tcg tcg max,sve=off,sme=off on

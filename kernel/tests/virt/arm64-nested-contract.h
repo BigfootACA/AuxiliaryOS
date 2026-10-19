@@ -1,0 +1,9 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#ifndef TESTS_VIRT_ARM64_NESTED_CONTRACT_H
+#define TESTS_VIRT_ARM64_NESTED_CONTRACT_H
+
+#define NV_TEST_FAULT_MARKER 0x4e56
+#define NV_TEST_BUDGET_US 1000
+#define NV_TEST_PAN_BIT 22
+
+#endif

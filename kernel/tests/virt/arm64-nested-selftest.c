@@ -1,0 +1,323 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#define TAG "virt-nested-test"
+#include"arm64-nested-contract.h"
+#include<arch/arm64/native-virt.h>
+#include<arch/arm64/hyp.h>
+#include<kernel/virt/vm.h>
+#include<kernel/core/irq.h>
+#include<kernel/core/log.h>
+#include<kernel/mm/memory.h>
+#include<kernel/soc/cpu.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/handoff.h>
+#include<kernel/tests/selftest.h>
+#include<kernel/time/timer.h>
+#include<errno.h>
+#include<stdlib.h>
+#include<string.h>
+
+#define NV_RAM UINT64_C(0x10000000)
+#define NV_ORDER 3U
+#define NV_SIZE ((size_t)PAGE_SIZE<<NV_ORDER)
+#define NV_SCTLR UINT64_C(0x30d01805)
+#define NV_PAGE UINT64_C(0x703)
+#define NV_UXN (UINT64_C(1)<<54)
+#define NV_USER (UINT64_C(1)<<6)
+#define NV_PAN (UINT64_C(1)<<NV_TEST_PAN_BIT)
+
+enum nested_test_constant{
+	NV_UNKNOWN_FLAG=1U<<31,
+	NV_SYSREG_CLASS=0x18,
+	NV_ERET_CLASS=0x1a,
+	NV_INSTRUCTION_ABORT_CURRENT=0x21,
+	NV_DATA_ABORT_LOWER=0x24,
+	NV_DATA_ABORT_CURRENT=0x25,
+};
+
+extern char native_nested_start[],native_nested_end[],native_nested_probe[],native_nested_vectors[];
+extern char native_nested_read_el2[],native_nested_write_el2[],native_nested_read_lower[],native_nested_read_stack[];
+extern char native_nested_translate[],native_nested_tlbi[],native_nested_eret[],native_nested_load[],native_nested_spin[];
+
+typedef struct nested_fixture{
+	virt_vm*vm;
+	virt_vcpu*vcpu;
+	mm_pinned_region*ram;
+	arm64_native_state initial;
+	arm64_native_state actual;
+}nested_fixture;
+
+typedef struct nested_host{
+	uint64_t current_el,ttbr0,ttbr1,tcr,sctlr,vbar,par,cpacr,tpidr,daif;
+	hyp_info hyp;
+}nested_host;
+
+static unsigned passed,failed;
+
+static bool check(bool success,const char*description){
+	if(success)passed++;
+	else failed++,log_error("FAIL: %s",description);
+	return success;
+}
+
+static uint64_t address(const char*entry){
+	return NV_RAM+(entry-native_nested_start);
+}
+
+static void host_bank(nested_host*host){
+	__asm__ volatile("mrs %0,CurrentEL; mrs %1,ttbr0_el1; mrs %2,ttbr1_el1; mrs %3,tcr_el1; mrs %4,sctlr_el1":
+		"=r"(host->current_el),"=r"(host->ttbr0),"=r"(host->ttbr1),"=r"(host->tcr),"=r"(host->sctlr));
+	__asm__ volatile("mrs %0,vbar_el1; mrs %1,par_el1; mrs %2,cpacr_el1; mrs %3,tpidr_el1; mrs %4,daif":
+		"=r"(host->vbar),"=r"(host->par),"=r"(host->cpacr),"=r"(host->tpidr),"=r"(host->daif));
+	(void)hyp_get_info(&host->hyp);
+}
+
+static int run(nested_fixture*f,unsigned policy,virt_exit*exit){
+	for(unsigned attempt=0;attempt<64;attempt++){
+		int result=virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,policy,exit);
+		if(result)return result;
+		if(exit->reason!=VIRT_EXIT_INTERRUPT)return virt_vcpu_get_state(f->vcpu,&f->actual,sizeof(f->actual));
+	}
+	return ETIMEDOUT;
+}
+
+static int execute(nested_fixture*f,const char*entry,unsigned policy,uint64_t pstate,virt_exit*exit){
+	f->initial.pc=address(entry);
+	f->initial.pstate=ARM64_NATIVE_PSTATE_EL1H|UINT64_C(0x3c0)|pstate;
+	int result=virt_vcpu_set_state(f->vcpu,&f->initial,sizeof(f->initial));
+	if(result)return result;
+	return run(f,policy,exit);
+}
+
+static int setup(nested_fixture*f){
+	f->ram=mm_pinned_alloc(NV_ORDER);
+	f->vm=virt_vm_create(VIRT_ENGINE_ARM64_NVHE,32);
+	if(!f->ram||!f->vm)return errno?:ENOMEM;
+	f->vcpu=virt_vcpu_create(f->vm,0);
+	if(!f->vcpu)return errno?:ENOMEM;
+	void*data=mm_pinned_data(f->ram);
+	size_t code=native_nested_end-native_nested_start;
+	if(code>2*PAGE_SIZE||address(native_nested_vectors)!=NV_RAM+PAGE_SIZE)return EINVAL;
+	memcpy(data,native_nested_start,code);
+	uint64_t*root=data+5*PAGE_SIZE,*middle=data+6*PAGE_SIZE,*leaf=data+7*PAGE_SIZE;
+	root[0]=(NV_RAM+6*PAGE_SIZE)|3;
+	middle[(NV_RAM>>21)&511]=(NV_RAM+7*PAGE_SIZE)|3;
+	for(unsigned index=0;index<NV_SIZE/PAGE_SIZE+1;index++)leaf[index]=(NV_RAM+index*PAGE_SIZE)|NV_PAGE;
+	*(uint64_t*)(data+2*PAGE_SIZE)=UINT64_C(0x73636f7065644e56);
+	virt_memory_slot slot={.address=NV_RAM,.size=NV_SIZE,.access=VIRT_MEMORY_READ|VIRT_MEMORY_WRITE|VIRT_MEMORY_EXECUTE,.backing=f->ram};
+	int result=virt_vm_update_slot(f->vm,0,&slot);
+	if(result)return result;
+	f->initial=(arm64_native_state){
+		.pc=address(native_nested_probe),
+		.sp_el1=NV_RAM+5*PAGE_SIZE,
+		.pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0,
+	};
+	f->initial.sys[NATIVE_SCTLR]=NV_SCTLR;
+	f->initial.sys[NATIVE_TCR]=32|(UINT64_C(1)<<23);
+	f->initial.sys[NATIVE_TTBR0]=NV_RAM+5*PAGE_SIZE;
+	f->initial.sys[NATIVE_MAIR]=0xff;
+	f->initial.sys[NATIVE_CPACR]=UINT64_C(3)<<20;
+	f->initial.sys[NATIVE_VBAR]=address(native_nested_vectors);
+	f->initial.sys[NATIVE_ELR]=address(native_nested_probe);
+	f->initial.sys[NATIVE_SPSR]=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
+	f->initial.sys[NATIVE_MPIDR]=UINT64_C(1)<<31;
+	f->initial.x[0]=NV_RAM+2*PAGE_SIZE;
+	f->initial.x[10]=UINT64_C(0x1020304050607080);
+	f->initial.x[11]=UINT64_C(0x1122334455667788);
+	return 0;
+}
+
+static void control_tests(nested_fixture*f){
+	virt_exit exit={0};
+	nested_host before={0},after={0};
+	uintn_t flags=irq_save();
+	host_bank(&before);
+	int result=execute(f,native_nested_probe,VIRT_RUN_ARM64_NV_EL2,0,&exit);
+	host_bank(&after);
+	irq_restore(flags);
+	check(!result&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[9]==8,"hardware NV makes physical EL1 report architectural EL2");
+	check((f->actual.pstate&31)==ARM64_NATIVE_PSTATE_EL1H,"the physical state ABI remains EL1 after an NV exit");
+	check(f->actual.q[8][0]==UINT64_C(0x5a5a5a5a5a5a5a5a),"NV execution retains the guest SIMD bank");
+	check(!memcmp(&before,&after,sizeof(before))&&after.current_el==4,"the complete sampled host bank and EL2 controls are restored");
+	const struct{
+		const char*entry;
+		unsigned op0,op1,crn,crm,op2,rt,direction;
+	}controls[]={
+		{native_nested_read_el2,3,4,1,0,0,10,1},
+		{native_nested_write_el2,3,4,1,1,0,11,0},
+		{native_nested_read_lower,3,0,12,0,0,10,1},
+		{native_nested_read_stack,3,4,4,1,0,10,1},
+		{native_nested_translate,1,0,7,8,0,0,0},
+		{native_nested_tlbi,1,4,8,3,0,31,0},
+	};
+	for(unsigned index=0;index<ARRAY_SIZE(controls);index++){
+		result=execute(f,controls[index].entry,VIRT_RUN_ARM64_NV_EL2,0,&exit);
+		uint64_t expected=(controls[index].op0<<20)|(controls[index].op1<<14)|(controls[index].crn<<10)|
+			(controls[index].crm<<1)|(controls[index].op2<<17)|(controls[index].rt<<5)|controls[index].direction;
+		bool valid=!result&&exit.reason==VIRT_EXIT_SYSREG&&((exit.arm64.esr>>26)&63)==NV_SYSREG_CLASS&&
+			(exit.arm64.esr&UINT64_C(0x1ffffff))==expected&&f->actual.pc==address(controls[index].entry);
+		if(!check(valid,"virtual controls and maintenance exit with their exact original PC and syndrome"))log_error(
+			"NV control %u: errno %d exit %u PC 0x%llx ESR 0x%llx expected ISS 0x%llx",
+			index,result,(unsigned)exit.reason,
+			(unsigned long long)f->actual.pc,
+			(unsigned long long)exit.arm64.esr,
+			(unsigned long long)expected
+		);
+		check(f->actual.x[10]==f->initial.x[10]&&f->actual.x[11]==f->initial.x[11],"trapped register operands are not consumed or fabricated");
+	}
+	result=execute(f,native_nested_read_el2,VIRT_RUN_ARM64_NV_EL2,0,&exit);
+	if(check(!result&&exit.reason==VIRT_EXIT_SYSREG,"return a virtual register read to its owning client")){
+		uint64_t emulated=UINT64_C(0x454c32434f4e5458);
+		f->actual.x[10]=emulated;
+		f->actual.pc+=sizeof(uint32_t);
+		check(!virt_vcpu_set_state(f->vcpu,&f->actual,sizeof(f->actual)),"the client publishes its own virtual register result");
+		result=run(f,VIRT_RUN_ARM64_NV_EL2,&exit);
+		check(!result&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[10]==emulated,"real guest execution resumes after client emulation");
+	}
+	result=execute(f,native_nested_eret,VIRT_RUN_ARM64_NV_EL2,0,&exit);
+	check(
+		!result&&exit.reason==VIRT_EXIT_ERET&&((exit.arm64.esr>>26)&63)==NV_ERET_CLASS&&f->actual.pc==address(native_nested_eret),
+		"ERET exits before changing the virtual exception level"
+	);
+	f->initial.x[0]=NV_RAM+NV_SIZE;
+	result=execute(f,native_nested_load,VIRT_RUN_ARM64_NV_EL2,0,&exit);
+	check(
+		!result&&(exit.reason==VIRT_EXIT_MMIO||exit.reason==VIRT_EXIT_FAULT)&&((exit.arm64.esr>>26)&63)==NV_DATA_ABORT_LOWER,
+		"NV never grants access to unowned Stage-2 backing"
+	);
+	f->initial.x[0]=NV_RAM+2*PAGE_SIZE;
+	uint64_t start=timer_read_milliseconds();
+	result=execute(f,native_nested_spin,VIRT_RUN_ARM64_NV_EL2,0,&exit);
+	check(
+		!result&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&timer_read_milliseconds()-start<1000,
+		"the EL2 deadline preempts a virtual EL2 loop with every guest DAIF mask set"
+	);
+}
+
+static void permission_tests(nested_fixture*f){
+	uint64_t*leaf=mm_pinned_data(f->ram)+7*PAGE_SIZE;
+	virt_memory_view*view=virt_vm_memory(f->vm);
+	leaf[0]=NV_RAM|NV_PAGE|NV_UXN;
+	if(!check(!virt_vm_rearm_memory(f->vm,view),"publish a shared root with the normal EL1 UXN bit set"))goto done;
+	virt_exit exit={0};
+	for(unsigned iteration=0;iteration<4;iteration++){
+		unsigned policy=(iteration&1)?VIRT_RUN_ARM64_NV_EL2:0;
+		int result=execute(f,native_nested_probe,policy,0,&exit);
+		bool valid=!result&&exit.reason==VIRT_EXIT_HVC;
+		if(policy)valid=valid&&f->actual.x[24]==NV_TEST_FAULT_MARKER&&f->actual.x[23]==NV_RAM&&
+			((f->actual.x[22]>>26)&63)==NV_INSTRUCTION_ABORT_CURRENT;
+		else valid=valid&&f->actual.x[9]==4&&f->actual.x[24]!=NV_TEST_FAULT_MARKER;
+		check(valid,"the same root and VMID enforce bit54 under NV and normal EL1 without stale execute permission");
+	}
+	leaf[0]=NV_RAM|NV_PAGE;
+	leaf[2]=(NV_RAM+2*PAGE_SIZE)|NV_PAGE|NV_USER;
+	if(!check(!virt_vm_rearm_memory(f->vm,view),"publish an EL0-accessible data page for effective PAN tests"))goto done;
+	uint64_t mmfr1;
+	__asm__ volatile("mrs %0,id_aa64mmfr1_el1":"=r"(mmfr1));
+	if((mmfr1>>20)&15)for(unsigned iteration=0;iteration<4;iteration++){
+		unsigned policy=(iteration&1)?VIRT_RUN_ARM64_NV_EL2:0;
+		int result=execute(f,native_nested_load,policy,NV_PAN,&exit);
+		bool valid=!result&&exit.reason==VIRT_EXIT_HVC;
+		if(policy)valid=valid&&f->actual.x[11]==UINT64_C(0x73636f7065644e56)&&f->actual.x[9]==8;
+		else valid=valid&&f->actual.x[24]==NV_TEST_FAULT_MARKER&&f->actual.x[23]==NV_RAM+2*PAGE_SIZE&&
+			((f->actual.x[22]>>26)&63)==NV_DATA_ABORT_CURRENT;
+		check(valid,"NV ignores the user AP bit and effective PAN while ordinary EL1 retains PAN protection");
+	}
+	leaf[2]=(NV_RAM+2*PAGE_SIZE)|NV_PAGE;
+	check(!virt_vm_rearm_memory(f->vm,view),"restore the original privileged data mapping");
+done:
+	virt_memory_view_unref(view);
+}
+
+typedef struct nested_worker{
+	nested_fixture*fixture;
+	unsigned policy,cpu;
+	uint64_t value;
+}nested_worker;
+
+static int run_worker(void*argument){
+	nested_worker*worker=argument;
+	virt_exit exit={0};
+	worker->cpu=cpu_get_current()->index;
+	int result=execute(worker->fixture,native_nested_probe,worker->policy,0,&exit);
+	worker->value=worker->fixture->actual.x[9];
+	if(!result&&exit.reason!=VIRT_EXIT_HVC)result=EIO;
+	return result;
+}
+
+static void migration_tests(nested_fixture*f){
+	unsigned peer=0;
+	for(unsigned id=1;id<ARRAY_SIZE(cpus_virt_map);id++)if(cpus_virt_map[id]&&cpus_virt_map[id]->status==CPU_RUNNING){
+		peer=id;
+		break;
+	}
+	for(unsigned iteration=0;iteration<8;iteration++){
+		unsigned cpu=(iteration&1)?peer:0,policy=(iteration&2)?0:VIRT_RUN_ARM64_NV_EL2;
+		nested_worker worker={.fixture=f,.policy=policy};
+		task*child=task_create_kernel_ex("virt-nested",run_worker,&worker,TASK_PRIORITY_DEFAULT,false);
+		if(!check(child!=NULL,"create a bounded virtual EL2 migration worker"))return;
+		int result=task_bind_cpu(child,cpu);
+		if(!result)result=task_start(child);
+		if(result){
+			task_free(child);
+			check(false,"start the worker on its selected PE");
+			return;
+		}
+		int status=-1;
+		check(
+			!task_join(child,&status)&&!status&&worker.cpu==cpu&&worker.value==(policy?8:4),
+			"BSP and AP execute alternating policies without leaking virtual CurrentEL"
+		);
+	}
+	log_info("NV_EL2_EXECUTION_PASS: BSP0 AP%u",peer);
+}
+
+static int nested_selftest(void){
+	virt_engine_info info;
+	int error=virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info);
+	if(error)return error;
+	passed=failed=0;
+	nested_fixture*f=zalloc(sizeof(*f));
+	if(!f)return ENOMEM;
+	if(!check(!setup(f),"create a real cached-S1 nested execution fixture"))goto done;
+	bool supported=!!(info.features&VIRT_ENGINE_ARM64_NV_EL2);
+	check(supported==arm64_native_has_nv_el2(),"provider capability requires the monitor policy and actual CPU NV control set");
+	virt_exit exit={0};
+	check(virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,NV_UNKNOWN_FLAG,&exit)==EINVAL,"reject unknown run policies");
+	check(
+		virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_UNCHANGED_TRANSLATION_WRITES,&exit)==EINVAL,
+		"virtual EL2 cannot bypass its control model through unchanged-write acceleration"
+	);
+	if(!supported){
+		check(!virt_vcpu_set_state(f->vcpu,&f->initial,sizeof(f->initial)),"install a complete guest before unsupported-policy validation");
+		nested_host before={0},after={0};
+		uintn_t flags=irq_save();
+		host_bank(&before);
+		int result=virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,VIRT_RUN_ARM64_NV_EL2,&exit);
+		host_bank(&after);
+		irq_restore(flags);
+		check(result==ENOTSUP,"unsupported hardware refuses NV before entry");
+		check(!memcmp(&before,&after,sizeof(before)),"unsupported NV leaves the host register bank intact");
+		check(
+			!virt_vcpu_get_state(f->vcpu,&f->actual,sizeof(f->actual))&&!memcmp(&f->initial,&f->actual,sizeof(f->actual)),
+			"unsupported NV preserves every guest register"
+		);
+		check(!execute(f,native_nested_probe,0,0,&exit)&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[9]==4,"ordinary EL1 remains available after refusal");
+		log_info("NV_EL2_UNAVAILABLE: current environment has no supported software-trap NV control set");
+		goto done;
+	}
+	f->initial.pstate=ARM64_NATIVE_PSTATE_EL0;
+	check(!virt_vcpu_set_state(f->vcpu,&f->initial,sizeof(f->initial)),"prepare an EL0 state for policy validation");
+	check(virt_vcpu_run_flags(f->vcpu,NV_TEST_BUDGET_US,VIRT_RUN_ARM64_NV_EL2,&exit)==EINVAL,"the virtual EL2 policy rejects a physical EL0 entry");
+	control_tests(f);
+	permission_tests(f);
+	migration_tests(f);
+done:
+	virt_vcpu_unref(f->vcpu);
+	virt_vm_unref(f->vm);
+	mm_pinned_unref(f->ram);
+	free(f);
+	log_info("ARM64 virtual EL2 self test done: %u passed, %u failed",passed,failed);
+	return failed?EIO:0;
+}
+
+REGISTER_DRIVER_SELFTEST(virt_nested,"virt-nested","actual virtual EL2 traps, permissions and host restoration",nested_selftest,SELFTEST_ALLOW_ENOTSUP);
