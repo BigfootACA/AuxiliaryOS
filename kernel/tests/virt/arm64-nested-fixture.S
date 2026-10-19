@@ -10,6 +10,7 @@
 .global native_nested_load,native_nested_spin,native_nested_vectors
 .global native_nested_read_esr,native_nested_write_esr,native_nested_read_far,native_nested_write_far
 .global native_nested_read_esr2,native_nested_write_esr2,native_nested_read_far2,native_nested_write_far2
+.global native_nested_lower_sctlr,native_nested_lower_ttbr,native_nested_lower_tcr,native_nested_lower_mair
 
 native_nested_start:
 native_nested_probe:
@@ -31,6 +32,22 @@ native_nested_read_lower:
 	b .
 native_nested_read_stack:
 	mrs x10, sp_el1
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_lower_sctlr:
+	mrs x10,sctlr_el1
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_lower_ttbr:
+	mrs x10,ttbr0_el1
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_lower_tcr:
+	mrs x10,tcr_el1
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_lower_mair:
+	mrs x10,mair_el1
 	hvc #HYP_HVC_IMM
 	b .
 native_nested_read_esr:
@@ -93,8 +110,6 @@ native_nested_vectors:
 	.space 124
 .endr
 .Lnested_fault:
-	mrs x22, esr_el1
-	mrs x23, far_el1
 	mov x24, #NV_TEST_FAULT_MARKER
 	hvc #HYP_HVC_IMM
 	b .

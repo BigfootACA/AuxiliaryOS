@@ -43,6 +43,7 @@ extern char native_nested_read_el2[],native_nested_write_el2[],native_nested_rea
 extern char native_nested_translate[],native_nested_tlbi[],native_nested_eret[],native_nested_load[],native_nested_spin[];
 extern char native_nested_read_esr[],native_nested_write_esr[],native_nested_read_far[],native_nested_write_far[];
 extern char native_nested_read_esr2[],native_nested_write_esr2[],native_nested_read_far2[],native_nested_write_far2[];
+extern char native_nested_lower_sctlr[],native_nested_lower_ttbr[],native_nested_lower_tcr[],native_nested_lower_mair[];
 
 typedef struct nested_fixture{
 	virt_vm*vm;
@@ -153,6 +154,10 @@ static void control_tests(nested_fixture*f){
 		{native_nested_write_el2,3,4,1,1,0,11,0},
 		{native_nested_read_lower,3,0,12,0,0,10,1},
 		{native_nested_read_stack,3,4,4,1,0,10,1},
+		{native_nested_lower_sctlr,3,0,1,0,0,10,1},
+		{native_nested_lower_ttbr,3,0,2,0,0,10,1},
+		{native_nested_lower_tcr,3,0,2,0,2,10,1},
+		{native_nested_lower_mair,3,0,10,2,0,10,1},
 		{native_nested_translate,1,0,7,8,0,0,0},
 		{native_nested_tlbi,1,4,8,3,0,31,0},
 	};
@@ -210,8 +215,8 @@ static void permission_tests(nested_fixture*f){
 		unsigned policy=(iteration&1)?VIRT_RUN_ARM64_NV_EL2:0;
 		int result=execute(f,native_nested_probe,policy,0,&exit);
 		bool valid=!result&&exit.reason==VIRT_EXIT_HVC;
-		if(policy)valid=valid&&f->actual.x[24]==NV_TEST_FAULT_MARKER&&f->actual.x[23]==NV_RAM&&
-			((f->actual.x[22]>>26)&63)==NV_INSTRUCTION_ABORT_CURRENT;
+		if(policy)valid=valid&&f->actual.x[24]==NV_TEST_FAULT_MARKER&&f->actual.sys[NATIVE_FAR]==NV_RAM&&
+			((f->actual.sys[NATIVE_ESR]>>26)&63)==NV_INSTRUCTION_ABORT_CURRENT;
 		else valid=valid&&f->actual.x[9]==4&&f->actual.x[24]!=NV_TEST_FAULT_MARKER;
 		check(valid,"the same root and VMID enforce bit54 under NV and normal EL1 without stale execute permission");
 	}
@@ -225,8 +230,8 @@ static void permission_tests(nested_fixture*f){
 		int result=execute(f,native_nested_load,policy,NV_PAN,&exit);
 		bool valid=!result&&exit.reason==VIRT_EXIT_HVC;
 		if(policy)valid=valid&&f->actual.x[11]==UINT64_C(0x73636f7065644e56)&&f->actual.x[9]==8;
-		else valid=valid&&f->actual.x[24]==NV_TEST_FAULT_MARKER&&f->actual.x[23]==NV_RAM+2*PAGE_SIZE&&
-			((f->actual.x[22]>>26)&63)==NV_DATA_ABORT_CURRENT;
+		else valid=valid&&f->actual.x[24]==NV_TEST_FAULT_MARKER&&f->actual.sys[NATIVE_FAR]==NV_RAM+2*PAGE_SIZE&&
+			((f->actual.sys[NATIVE_ESR]>>26)&63)==NV_DATA_ABORT_CURRENT;
 		check(valid,"NV ignores the user AP bit and effective PAN while ordinary EL1 retains PAN protection");
 	}
 	leaf[2]=(NV_RAM+2*PAGE_SIZE)|NV_PAGE;
@@ -357,7 +362,8 @@ static void fault_bank_tests(nested_fixture*f,bool supported){
 	for(unsigned index=0;index<2;index++){
 		unsigned policy=index?VIRT_RUN_ARM64_NV_EL2:0;
 		int result=execute(f,native_nested_read_esr,policy,0,&exit);
-		check(!result&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[10]==NV_ACTIVE_ESR,"fault traps do not leak into either ordinary entry policy");
+		if(policy)check(!result&&exit.reason==VIRT_EXIT_SYSREG,"NV translation controls retain their own lower fault-read traps");
+		else check(!result&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[10]==NV_ACTIVE_ESR,"optional fault traps do not leak into ordinary EL1");
 	}
 	int result=execute(f,native_nested_spin,NV_FAULT_POLICY,0,&exit);
 	check(!result&&exit.reason==VIRT_EXIT_TIMESLICE,"fault traps retain the masked-IRQ deadline");

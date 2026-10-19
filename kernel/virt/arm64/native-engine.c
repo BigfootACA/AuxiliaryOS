@@ -20,8 +20,12 @@ static int native_probe(virt_engine_info*info){
 		.state_size=sizeof(arm64_native_state),
 	};
 	hyp_info hyp;
-	if(!hyp_get_info(&hyp)&&(hyp.features&HYP_FEATURE_GIC_TRAPS))info->features|=VIRT_ENGINE_ARM_GIC_SYSREGS;
-	if(arm64_native_has_nv_el2())info->features|=VIRT_ENGINE_ARM64_NV_EL2;
+	bool monitor=!hyp_get_info(&hyp);
+	if(monitor&&(hyp.features&HYP_FEATURE_GIC_TRAPS))info->features|=VIRT_ENGINE_ARM_GIC_SYSREGS;
+	if(arm64_native_has_nv_el2()){
+		info->features|=VIRT_ENGINE_ARM64_NV_EL2;
+		if(monitor&&(hyp.features&HYP_FEATURE_NV_TRANSLATION_READS))info->features|=VIRT_ENGINE_ARM64_NV_TRANSLATION_READS;
+	}
 	if(arm64_native_has_nv_fault_traps())info->features|=VIRT_ENGINE_ARM64_NV_FAULT_TRAPS;
 	return 0;
 }

@@ -29,6 +29,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES=1U<<7,
 	VIRT_ENGINE_ARM64_NV_EL2=1U<<8,
 	VIRT_ENGINE_ARM64_NV_FAULT_TRAPS=1U<<9,
+	VIRT_ENGINE_ARM64_NV_TRANSLATION_READS=1U<<10,
 }virt_engine_feature;
 
 typedef enum virt_run_flag{
@@ -39,7 +40,8 @@ typedef enum virt_run_flag{
 	/* ARM64 NV=1/NV1=1/AT=1, NV2=0: physical EL1 reports EL2 and uses
 	 * non-VHE EL2 descriptor permissions. The state bank still describes
 	 * the effective physical EL1 registers. The client handles virtual
-	 * system/ERET exits; do not combine with unchanged-translation writes. */
+	 * system/ERET exits, including lower translation-register reads when
+	 * NV_TRANSLATION_READS is advertised. Do not combine with unchanged writes. */
 	VIRT_RUN_ARM64_NV_EL2=1U<<1,
 	/* With NV_EL2, separately trap MRS/MSR of lower ESR_EL1/FAR_EL1.
 	 * Physical NATIVE_ESR/FAR then hold the active virtual EL2 fault bank;

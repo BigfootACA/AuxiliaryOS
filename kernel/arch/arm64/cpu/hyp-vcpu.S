@@ -24,6 +24,7 @@
 #define HCR_NV_BIT 42
 #define HCR_NV1_BIT 43
 #define HCR_AT_BIT 44
+#define HCR_TRVM_BIT 30
 #define CPTR_TFP_BIT 10
 #define CPTR_TZ_BIT 8
 #define ESR_EC_SHIFT 26
@@ -352,6 +353,9 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	orr x1, x1, #(1<<HCR_NV_BIT)
 	orr x1, x1, #(1<<HCR_NV1_BIT)
 	orr x1, x1, #(1<<HCR_AT_BIT)
+	/* Lower SCTLR/TTBR/TCR/MAIR reads belong to the client's EL1 bank,
+	 * never the effective physical EL1 controls for its virtual EL2. */
+	orr x1, x1, #(1<<HCR_TRVM_BIT)
 .Lvcpu_hcr_ready:
 	msr hcr_el2, x1
 	isb
