@@ -63,6 +63,8 @@
 #define NHYP_HSTR 18
 #define NHYP_FPMR 19
 #define NHYP_MDSCR 20
+#define NHYP_HFGRTR 21
+#define NHYP_HFGWTR 22
 #define NHYP_VALUE(_n) (NCTX_HYP+(_n)*8)
 
 #define NFEAT_SVE (1<<0)
@@ -73,14 +75,24 @@
 #define NFEAT_SCXT (1<<5)
 #define NFEAT_FPMR (1<<6)
 #define NFEAT_EMUL_PTIMER (1<<7)
+#define NFEAT_NV_FAULT_TRAPS (1<<8)
 
 #define NRUN_UNCHANGED_TRANSLATION_WRITES (1<<0)
 #define NRUN_NV_EL2 (1<<1)
 #define NRUN_NV_EL2_BIT 1
-#define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2)
+#define NRUN_NV_FAULT_TRAPS (1<<2)
+#define NRUN_NV_FAULT_TRAPS_BIT 2
+#define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2|NRUN_NV_FAULT_TRAPS)
 #define NID_MMFR2_NV_SHIFT 24
 #define NID_MMFR2_NV_BASE 1
 #define NID_MMFR2_NV2 2
+#define NID_MMFR0_FGT_SHIFT 56
+#define NID_MMFR0_FGT_BASE 1
+#define NID_MMFR0_FGT2 2
+#define NID_PFR0_EL3_SHIFT 12
+#define NFGT_ESR (1<<16)
+#define NFGT_FAR (1<<17)
+#define NFGT_FAULTS (NFGT_ESR|NFGT_FAR)
 
 /* Assembly-visible indexes, checked against the public state declaration. */
 #define NSYS_ACTLR 0
@@ -205,5 +217,6 @@ static_assert(NATIVE_EXIT_INTERNAL==NEXIT_INTERNAL&&NATIVE_EXIT_TIMESLICE==NEXIT
 static_assert(NATIVE_EXIT_ERET==NEXIT_ERET,"native ERET exit index");
 static_assert(VIRT_RUN_UNCHANGED_TRANSLATION_WRITES==NRUN_UNCHANGED_TRANSLATION_WRITES,"native run policy");
 static_assert(VIRT_RUN_ARM64_NV_EL2==NRUN_NV_EL2,"native virtual EL2 policy");
+static_assert(VIRT_RUN_ARM64_NV_FAULT_TRAPS==NRUN_NV_FAULT_TRAPS,"native virtual EL2 fault traps");
 #endif
 #endif

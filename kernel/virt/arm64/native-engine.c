@@ -22,6 +22,7 @@ static int native_probe(virt_engine_info*info){
 	hyp_info hyp;
 	if(!hyp_get_info(&hyp)&&(hyp.features&HYP_FEATURE_GIC_TRAPS))info->features|=VIRT_ENGINE_ARM_GIC_SYSREGS;
 	if(arm64_native_has_nv_el2())info->features|=VIRT_ENGINE_ARM64_NV_EL2;
+	if(arm64_native_has_nv_fault_traps())info->features|=VIRT_ENGINE_ARM64_NV_FAULT_TRAPS;
 	return 0;
 }
 

@@ -28,6 +28,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_ARM_GIC_SYSREGS=1U<<6,
 	VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES=1U<<7,
 	VIRT_ENGINE_ARM64_NV_EL2=1U<<8,
+	VIRT_ENGINE_ARM64_NV_FAULT_TRAPS=1U<<9,
 }virt_engine_feature;
 
 typedef enum virt_run_flag{
@@ -40,6 +41,10 @@ typedef enum virt_run_flag{
 	 * the effective physical EL1 registers. The client handles virtual
 	 * system/ERET exits; do not combine with unchanged-translation writes. */
 	VIRT_RUN_ARM64_NV_EL2=1U<<1,
+	/* With NV_EL2, separately trap MRS/MSR of lower ESR_EL1/FAR_EL1.
+	 * Physical NATIVE_ESR/FAR then hold the active virtual EL2 fault bank;
+	 * the client owns and emulates accesses to the lower EL1 bank. */
+	VIRT_RUN_ARM64_NV_FAULT_TRAPS=1U<<2,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{

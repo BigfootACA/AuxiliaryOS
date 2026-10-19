@@ -104,6 +104,9 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	ldr x2, [x20, #NCTX_RUN_FLAGS]
 	bic x3, x2, #NRUN_ALL
 	cbnz x3, .Lvcpu_invalid
+	tbz x2, #NRUN_NV_FAULT_TRAPS_BIT, .Lvcpu_nv_policy
+	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_invalid
+.Lvcpu_nv_policy:
 	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_nv_ready
 	/* NV leaves the physical state ABI at EL1. Never let this policy
 	 * operate on EL0 or consume virtual EL1 writes via the fast path. */
@@ -116,6 +119,20 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	cmp x1, #NID_MMFR2_NV2
 	b.ne .Lvcpu_unsupported
 .Lvcpu_nv_ready:
+	/* A CPU feature bit does not prove SCR_EL3.FGTEn permits access. Until
+	 * a secure grant is represented, accept the fault-bank policy only on
+	 * systems without EL3, before touching any optional FGT register. */
+	tbz x2, #NRUN_NV_FAULT_TRAPS_BIT, .Lvcpu_fault_traps_ready
+	mrs x1, id_aa64pfr0_el1
+	ubfx x1, x1, #NID_PFR0_EL3_SHIFT, #4
+	cbnz x1, .Lvcpu_unsupported
+	mrs x1, id_aa64mmfr0_el1
+	ubfx x1, x1, #NID_MMFR0_FGT_SHIFT, #4
+	cmp x1, #NID_MMFR0_FGT_BASE
+	b.eq .Lvcpu_fault_traps_ready
+	cmp x1, #NID_MMFR0_FGT2
+	b.ne .Lvcpu_unsupported
+.Lvcpu_fault_traps_ready:
 	ldr x1, [x20, #NCTX_BUDGET]
 	cbz x1, .Lvcpu_invalid
 	mrs x2, cntfrq_el0
@@ -132,6 +149,10 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	ubfx x1, x21, #40, #4
 	cbnz x1, .Lvcpu_unsupported
 	mov x22, xzr
+	ldr x1, [x20, #NCTX_RUN_FLAGS]
+	tbz x1, #NRUN_NV_FAULT_TRAPS_BIT, .Lvcpu_no_fault_traps
+	orr x22, x22, #NFEAT_NV_FAULT_TRAPS
+.Lvcpu_no_fault_traps:
 	ubfx x1, x21, #32, #4
 	cbz x1, .Lvcpu_no_sve
 	orr x22, x22, #NFEAT_SVE
@@ -213,6 +234,11 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	save_hyp tpidr_el2, NHYP_TPIDR
 	save_hyp hstr_el2, NHYP_HSTR
 	save_hyp mdscr_el1, NHYP_MDSCR
+	tst x22, #NFEAT_NV_FAULT_TRAPS
+	b.eq .Lvcpu_save_no_fault_traps
+	save_hyp S3_4_C1_C1_4, NHYP_HFGRTR
+	save_hyp S3_4_C1_C1_5, NHYP_HFGWTR
+.Lvcpu_save_no_fault_traps:
 	tst x22, #NFEAT_HCX
 	b.eq .Lvcpu_save_no_hcx
 	save_hyp S3_4_C1_C2_2, NHYP_HCRX
@@ -267,6 +293,15 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	msr mdcr_el2, x1
 	mov x1, #0xffff
 	msr hstr_el2, x1
+	tst x22, #NFEAT_NV_FAULT_TRAPS
+	b.eq .Lvcpu_guest_no_fault_traps
+	ldr x1, [x20, #NHYP_VALUE(NHYP_HFGRTR)]
+	orr x1, x1, #NFGT_FAULTS
+	msr S3_4_C1_C1_4, x1
+	ldr x1, [x20, #NHYP_VALUE(NHYP_HFGWTR)]
+	orr x1, x1, #NFGT_FAULTS
+	msr S3_4_C1_C1_5, x1
+.Lvcpu_guest_no_fault_traps:
 	tst x22, #NFEAT_HCX
 	b.eq .Lvcpu_guest_no_hcx
 	msr S3_4_C1_C2_2, xzr

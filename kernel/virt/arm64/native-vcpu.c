@@ -46,6 +46,17 @@ bool arm64_native_has_nv_el2(void){
 	return nv==NATIVE_NV_BASE||nv==NATIVE_NV2;
 }
 
+bool arm64_native_has_nv_fault_traps(void){
+	hyp_info info;
+	if(!arm64_native_has_nv_el2()||hyp_get_info(&info)||!(info.features&HYP_FEATURE_NV_FAULT_TRAPS))return false;
+	uint64_t mmfr0,pfr0;
+	__asm__ volatile("mrs %0,id_aa64mmfr0_el1; mrs %1,id_aa64pfr0_el1":"=r"(mmfr0),"=r"(pfr0));
+	unsigned fgt=(mmfr0>>NID_MMFR0_FGT_SHIFT)&15;
+	/* Do not access FGT controls if an unrepresented EL3 permission can
+	 * make those accesses trap or become UNDEFINED (DDI0487M.c D24). */
+	return !((pfr0>>NID_PFR0_EL3_SHIFT)&15)&&(fgt==NID_MMFR0_FGT_BASE||fgt==NID_MMFR0_FGT2);
+}
+
 static spinlock vmid_lock=spinlock_initiator;
 static uint64_t vmids[NATIVE_VMID_COUNT/64]={1};
 static mutex timer_lock=mutex_initiator("native-hyp-timer");
@@ -343,7 +354,9 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	if(!vcpu||!exit||!budget_us||budget_us>ARM64_NATIVE_MAX_BUDGET_US)return EINVAL;
 	if(run_flags&~NRUN_ALL)return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&(run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&!arm64_native_has_nv_el2())return ENOTSUP;
+	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!arm64_native_has_nv_fault_traps())return ENOTSUP;
 	arm64_native_vcpu_ref(vcpu);
 	if(!take_cpu(vcpu)){
 		arm64_native_vcpu_unref(vcpu);

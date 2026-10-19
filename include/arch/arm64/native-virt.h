@@ -100,6 +100,9 @@ extern int arm64_native_probe(unsigned*ipa_bits);
  * with matching support in its installed monitor interface.
  * This does not advertise complete nested KVM or virtual EL2 banks. */
 extern bool arm64_native_has_nv_el2(void);
+/* FGT fault-bank traps need a usable secure-firmware grant as well as CPU
+ * support. Currently advertised only when EL3 is absent. */
+extern bool arm64_native_has_nv_fault_traps(void);
 /* EBUSY leaves the existing view intact while any native entry is active. */
 extern int arm64_native_vm_replace_memory(arm64_native_vm*vm,virt_memory_view*memory);
 extern int arm64_native_vm_invalidate(arm64_native_vm*vm);
