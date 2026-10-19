@@ -11,6 +11,7 @@
  */
 
 #include"fs.h"
+#include<kernel/core/board-serial.h>
 #include<kernel/storage/block.h>
 
 typedef struct file_url_entry file_url_entry;
@@ -69,7 +70,8 @@ static int file_url_block_device(
 	if(selector_length==6U&&!memcmp(selector,"kernel",6U))disk=blk_disk_get_by_name(name);
 	else if(selector_length==9U&&!memcmp(selector,"partlabel",9U))disk=blk_disk_get_by_partlabel(name);
 	else RET(ENOTSUP);
-	if(unlikely(!disk))RET(ENOENT);
+	/* ENXIO, not ENOENT: the device is missing (perhaps not probed yet), not a file on it. */
+	if(unlikely(!disk))RET(ENXIO);
 	*out=disk;
 	return 0;
 }
@@ -203,6 +205,44 @@ int file_url_umount(filesystem*fs){
 	return 0;
 }
 
+#define FILE_URL_PARTLABEL "block:partlabel:"
+
+/*
+ * An A/B partition named without its slot ("block:partlabel:modem" when only
+ * modem_a and modem_b exist) means the boot slot's copy, androidboot.slot_suffix
+ * or "_a" without one. A file the boot slot's copy lacks, or a copy that does
+ * not mount, is looked for in the other slot's. The first failure is reported.
+ */
+static int file_url_open_slotted(
+	file**out,fs_driver*driver,const char*device,size_t device_length,
+	const char*path,file_flag flag,mode_t mode
+){
+	const char*boot=board_slot_suffix();
+	const char*slots[2];
+	int first=ENXIO;
+	bool tried=false;
+	if(!boot[0])boot="_a";
+	slots[0]=boot;
+	slots[1]=strcmp(boot,"_a")?"_a":"_b";
+	for(unsigned index=0;index<2U;index++){
+		char label[FILE_PATH_MAX];
+		gendisk*disk;
+		file*root=NULL;
+		int written=snprintf(label,sizeof(label),"%.*s%s",(int)device_length,device,slots[index]);
+		int r;
+		if(written<0||(size_t)written>=sizeof(label))RET(ENAMETOOLONG);
+		if((r=file_url_block_device(&disk,label,(size_t)written))!=0)continue;
+		if((r=file_url_get_root(&root,driver,disk,label,(size_t)written))==0){
+			r=file_open_mode(root,out,path[0]?path:".",flag,mode);
+			file_unref(root);
+			if(!r)return 0;
+		}
+		if(!tried)first=r;
+		tried=true;
+	}
+	return first;
+}
+
 int file_url_open_mode(
 	file**out,const char*url,file_flag flag,mode_t mode
 ){
@@ -229,10 +269,14 @@ int file_url_open_mode(
 	path=device_end+1U;
 	if(unlikely(!(driver=fs_driver_lookup(scheme))))RET(ENODEV);
 	if(unlikely(!driver->requires_device||!driver->fs_mount))RET(ENOTSUP);
-	if(unlikely((r=file_url_block_device(&disk,device,device_length))!=0))return r;
-	if(unlikely((r=file_url_get_root(&root,driver,disk,device,device_length))!=0))return r;
 	/* Joined paths such as "vfat://[d]//image" stay inside the volume. */
 	while(*path=='/')path++;
+	r=file_url_block_device(&disk,device,device_length);
+	if(r==ENXIO&&device_length>=sizeof(FILE_URL_PARTLABEL)-1U&&
+		!memcmp(device,FILE_URL_PARTLABEL,sizeof(FILE_URL_PARTLABEL)-1U))
+		return file_url_open_slotted(out,driver,device,device_length,path,flag,mode);
+	if(unlikely(r!=0))return r;
+	if(unlikely((r=file_url_get_root(&root,driver,disk,device,device_length))!=0))return r;
 	r=file_open_mode(root,out,path[0]?path:".",flag,mode);
 	file_unref(root);
 	return r;

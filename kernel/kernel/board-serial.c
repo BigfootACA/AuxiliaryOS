@@ -18,12 +18,25 @@ static char board_serial_cmdline[CMDLINE_VALUE_MAX];
 static char board_serial_proposed[BOARD_SERIAL_MAX];
 static spinlock board_serial_lock=spinlock_initiator;
 
+static char board_slot[16];
+
 REGISTER_CMDLINE(androidboot_serialno){
 	.key="androidboot.serialno=",
 	.type=cmd_cb_str,
 	.target.ptr=board_serial_cmdline,
 	.val_len=sizeof(board_serial_cmdline),
 };
+
+REGISTER_CMDLINE(androidboot_slot_suffix){
+	.key="androidboot.slot_suffix=",
+	.type=cmd_cb_str,
+	.target.ptr=board_slot,
+	.val_len=sizeof(board_slot),
+};
+
+const char*board_slot_suffix(void){
+	return board_slot;
+}
 
 /* adb matches serials byte for byte, so only printable, space-free ASCII is kept. */
 static bool board_serial_valid(const char*serial){

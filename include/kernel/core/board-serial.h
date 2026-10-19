@@ -23,4 +23,7 @@ extern void board_serial_propose(const char*source,const char*serial);
  */
 extern const char*board_serial(void);
 
+/* androidboot.slot_suffix ("_a", "_b"), or "" when the bootloader passed none. */
+extern const char*board_slot_suffix(void);
+
 #endif
