@@ -17,14 +17,30 @@
 #include "novatek-nt36532.h"
 
 static int nvt_start(nvt_ts*ts){
+	const char*step;
 	int r;
 	if(__atomic_load_n(&ts->running,__ATOMIC_ACQUIRE))return 0;
 	CHKRET(mutex_lock(&ts->lock));
-	if((r=nvt_check_chip_id(ts))==0)r=nvt_detect_cascade(ts);
-	if(!r)r=nvt_fw_load(ts);
-	if(!r)r=nvt_get_fw_info(ts);
+	step="chip id";
+	r=nvt_check_chip_id(ts);
+	if(!r){
+		step="cascade detection";
+		r=nvt_detect_cascade(ts);
+	}
+	if(!r){
+		step="firmware download";
+		r=nvt_fw_load(ts);
+	}
+	if(!r){
+		step="firmware info";
+		r=nvt_get_fw_info(ts);
+	}
 	mutex_unlock(&ts->lock);
-	if(r)return r;
+	/* The panel follower keeps the error to itself; say here why touch stays off. */
+	if(r){
+		dev_err(&ts->dev,"start failed at %s: %s",step,strerror(r));
+		return r;
+	}
 	ts->baseline_valid=false;
 	memzero(ts->contacts,sizeof(ts->contacts));
 	__atomic_store_n(&ts->running,true,__ATOMIC_RELEASE);
@@ -199,6 +215,9 @@ static int nvt_cleanup(nvt_ts*ts){
 		regulator_put(ts->supplies[i]);
 		ts->supplies[i]=NULL;
 	}
+	release_firmware(ts->fw);
+	ts->fw=NULL;
+	ts->fw_name=NULL;
 	for(unsigned i=0;i<ARRAY_SIZE(ts->fw_names);i++){
 		free((void*)ts->fw_names[i]);
 		ts->fw_names[i]=NULL;
@@ -231,6 +250,7 @@ static int nvt_probe(spi_device*spi,const spi_device_id*id){
 	completion_init(&ts->irq_event,"nt36532-irq");
 	if((r=nvt_alloc_buffers(ts))!=0)goto fail;
 	if((r=nvt_get_firmware_names(ts))!=0)goto fail;
+	if((r=nvt_fw_request(ts))!=0)goto fail;
 	if((r=nvt_enable_supplies(ts))!=0)goto fail;
 	ts->input=(input_dev){
 		.name="Novatek NT36532 Touchscreen",

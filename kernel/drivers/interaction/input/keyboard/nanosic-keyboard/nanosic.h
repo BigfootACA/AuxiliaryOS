@@ -56,6 +56,8 @@
 #define NANOSIC_FW_IMAGE_OFF 0x7fc0U
 #define NANOSIC_FW_HDR_LEN 64U
 #define NANOSIC_FW_HDR_IMAGE_SIZE 48U
+/* Time the ROM loader needs to take the image after START (measured: under 300 ms). */
+#define NANOSIC_BOOT_START_SETTLE_MS 300U
 
 #define NANOSIC_FRAME_LEN 68U
 #define NANOSIC_FRAME_MAGIC 0x57
@@ -177,7 +179,8 @@ extern const uint8_t nanosic_report_len[NANOSIC_ID_MAX-NANOSIC_ID_MIN+1];
 extern uint16_t nanosic_get_le16(const uint8_t*p);
 extern int nanosic_read_locked(nanosic*nano,uint8_t channel,uint8_t*buf,uint16_t len);
 extern int nanosic_send_cmd(nanosic*nano,uint8_t device_id,uint8_t command,const uint8_t*args,uint8_t nargs);
-extern int nanosic_boot_firmware(nanosic*nano);
+extern int nanosic_request_firmware(nanosic*nano,const firmware**fw);
+extern int nanosic_boot_firmware(nanosic*nano,const firmware*fw);
 extern int nanosic_start_data_irq(nanosic*nano);
 extern int nanosic_start_wake_irq(nanosic*nano);
 extern int nanosic_stop_irqs(nanosic*nano);

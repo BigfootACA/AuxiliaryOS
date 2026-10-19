@@ -10,7 +10,9 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/firmware/firmware.h>
+#include<kernel/fs/filesystem.h>
 #include "novatek-nt36532.h"
+#include<stdio.h>
 
 #define NVT_G_ILM_CHECKSUM_ADDR     0x1fb500U
 #define NVT_G_DLM_CHECKSUM_ADDR     0x1fb504U
@@ -268,10 +270,31 @@ static int nvt_fw_strap_index(nvt_ts*ts,unsigned*index){
 	return r;
 }
 
-int nvt_fw_load(nvt_ts*ts){
-	const firmware*fw=NULL;
-	nvt_fw_image*image=NULL;
-	uint8_t*buffer=NULL;
+/* Android keeps the images in the odm partition's firmware directory. */
+#define NVT_FW_PARTITION_DIR "erofs://[block:partlabel:odm]/firmware"
+
+/*
+ * Novatek's Android driver names an image novatek_<chip>_<project>_fw_<panel>.bin
+ * where firmware-name says <chip>-<project>-<panel>.bin; anything else keeps its name.
+ */
+static void nvt_fw_android_name(const char*name,char*out,size_t capacity){
+	const char*base=strrchr(name,'/'),*first,*last,*extension;
+	int written=-1;
+	base=base?base+1:name;
+	first=strchr(base,'-');
+	last=strrchr(base,'-');
+	extension=strrchr(base,'.');
+	if(first&&last!=first&&extension&&extension>last)
+		written=snprintf(
+			out,capacity,"novatek_%.*s_%.*s_fw_%.*s%s",
+			(int)(first-base),base,(int)(last-first-1),first+1,(int)(extension-last-1),last+1,extension
+		);
+	if(written<0||(size_t)written>=capacity)strlcpy(out,base,capacity);
+}
+
+/* A missing image defers the probe: the partition holding it may not be scanned yet. */
+int nvt_fw_request(nvt_ts*ts){
+	char android[FILE_NAME_MAX];
 	const char*name;
 	unsigned index;
 	int r;
@@ -281,10 +304,27 @@ int nvt_fw_load(nvt_ts*ts){
 		if((r=nvt_fw_strap_index(ts,&index))!=0)return r;
 		name=ts->fw_names[index];
 	}
-	if((r=request_firmware(&fw,name,&ts->dev))!=0){
+	r=request_firmware(&ts->fw,name,&ts->dev);
+	if(firmware_missing(r)){
+		nvt_fw_android_name(name,android,sizeof(android));
+		r=request_firmware_in(&ts->fw,NVT_FW_PARTITION_DIR,android,&ts->dev);
+	}
+	if(firmware_missing(r))return EPROBE_DEFER;
+	if(r){
 		dev_err(&ts->dev,"failed to request %s: %s",name,strerror(r));
 		return r;
 	}
+	ts->fw_name=name;
+	return 0;
+}
+
+int nvt_fw_load(nvt_ts*ts){
+	const firmware*fw=ts->fw;
+	nvt_fw_image*image=NULL;
+	uint8_t*buffer=NULL;
+	const char*name=ts->fw_name;
+	int r;
+	if(!fw)return 0;
 	image=malloc(sizeof(*image));
 	buffer=malloc(NVT_FW_XFER_LEN+1U);
 	if(!image||!buffer){
@@ -309,6 +349,5 @@ int nvt_fw_load(nvt_ts*ts){
 out:
 	free(buffer);
 	free(image);
-	release_firmware(fw);
 	return r;
 }

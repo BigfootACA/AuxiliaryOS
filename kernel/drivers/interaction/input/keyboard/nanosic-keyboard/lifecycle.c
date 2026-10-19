@@ -329,6 +329,7 @@ static int nanosic_release(nanosic*nano){
 }
 
 static int nanosic_probe(i2c_client*client,const i2c_device_id*id){
+	const firmware*fw=NULL;
 	nanosic*nano;
 	uint8_t arg=1;
 	int r;
@@ -347,9 +348,14 @@ static int nanosic_probe(i2c_client*client,const i2c_device_id*id){
 	mutex_init(&nano->state_lock,"nanosic-state");
 	spinlock_init(&nano->irq_lock);
 	nano->irq_wait=(wait_queue)wait_queue_initiator("nanosic-irq");
+	/* Before power-up, so waiting for the firmware's partition costs no power cycles. */
+	if((r=nanosic_request_firmware(nano,&fw))!=0)goto fail;
 	if((r=nanosic_get_resources(nano))!=0)goto fail;
 	if((r=nanosic_power_on(nano))!=0)goto fail;
-	if((r=nanosic_boot_firmware(nano))!=0)goto fail;
+	r=nanosic_boot_firmware(nano,fw);
+	release_firmware(fw);
+	fw=NULL;
+	if(r)goto fail;
 	task_msleep(200);
 	if((r=nanosic_register_inputs(nano))!=0)goto fail;
 	if((r=nanosic_register_leds(nano))!=0)goto fail;
@@ -369,6 +375,7 @@ static int nanosic_probe(i2c_client*client,const i2c_device_id*id){
 	dev_info(&nano->dev,"Nanosic 803 keyboard MCU ready");
 	return 0;
 fail:
+	release_firmware(fw);
 	{
 		int cleanup=nanosic_release(nano);
 		if(cleanup){

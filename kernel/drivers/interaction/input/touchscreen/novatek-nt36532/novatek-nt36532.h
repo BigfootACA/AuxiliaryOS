@@ -8,6 +8,7 @@
 #include<stdint.h>
 #include<kernel/connections/spi.h>
 #include<kernel/core/driver.h>
+#include<kernel/firmware/firmware.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/interaction/input/input.h>
 #include<kernel/power/regulator.h>
@@ -65,6 +66,9 @@ typedef struct nvt_ts{
 	regulator*supplies[2];
 	const char*fw_names[2];
 	unsigned fw_count;
+	/* Requested at probe and downloaded to SRAM on every power-up. */
+	const firmware*fw;
+	const char*fw_name;
 	unsigned supplies_enabled;
 	uint32_t event_buf;
 	unsigned cols;
@@ -105,6 +109,7 @@ extern int nvt_detect_cascade(nvt_ts*ts);
 extern int nvt_check_chip_id(nvt_ts*ts);
 extern int nvt_get_fw_info(nvt_ts*ts);
 extern int nvt_read_raw_frame(nvt_ts*ts,size_t count);
+extern int nvt_fw_request(nvt_ts*ts);
 extern int nvt_fw_load(nvt_ts*ts);
 extern int nvt_process_frame(nvt_ts*ts);
 

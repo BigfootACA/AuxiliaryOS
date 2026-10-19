@@ -253,38 +253,75 @@ static int nanosic_load_image_locked(nanosic*nano,const uint8_t*image,size_t len
 		dev_err(&nano->dev,"firmware image size %u does not match payload %zu",body_size,length-NANOSIC_FW_HDR_LEN);
 		return EINVAL;
 	}
-	if((r=nanosic_boot_sync_locked(nano))!=0)return r;
-	if((r=nanosic_boot_write_header_locked(nano,image))!=0)return r;
-	if((r=nanosic_boot_sync_locked(nano))!=0)return r;
+	/*
+	 * The status byte read between steps is only flow control: the vendor
+	 * never examines it, and the ROM loader may not answer it at all.
+	 */
+	(void)nanosic_boot_sync_locked(nano);
+	if((r=nanosic_boot_write_header_locked(nano,image))!=0){
+		dev_err(&nano->dev,"image header rejected: %s",strerror(r));
+		return r;
+	}
+	(void)nanosic_boot_sync_locked(nano);
 	if((r=nanosic_boot_write_body_locked(nano,image+NANOSIC_FW_HDR_LEN,body_size))!=0)return r;
 	opcode=NANOSIC_BOOT_START;
-	if((r=nanosic_boot_write_locked(nano,&opcode,1))!=0)return r;
-	if((r=nanosic_boot_sync_locked(nano))!=0)return r;
+	if((r=nanosic_boot_write_locked(nano,&opcode,1))!=0){
+		dev_err(&nano->dev,"image start rejected: %s",strerror(r));
+		return r;
+	}
+	/*
+	 * The ROM loader takes the image after START and does not answer until
+	 * it is done: a status read 3 ms later never completes, one 300 ms later
+	 * returns at once. RUN sent while it is still busy is lost, and the
+	 * application never starts.
+	 */
+	task_msleep(NANOSIC_BOOT_START_SETTLE_MS);
+	(void)nanosic_boot_sync_locked(nano);
 	opcode=NANOSIC_BOOT_RUN;
-	if((r=nanosic_boot_write_locked(nano,&opcode,1))!=0)return r;
+	if((r=nanosic_boot_write_locked(nano,&opcode,1))!=0){
+		dev_err(&nano->dev,"image run rejected: %s",strerror(r));
+		return r;
+	}
 	dev_dbg(&nano->dev,"loaded %u bytes of RAM firmware",body_size);
 	return 0;
 }
 
-int nanosic_boot_firmware(nanosic*nano){
-	const firmware*fw=NULL;
-	uint8_t id=0;
+/* Where Android keeps the image under the same base name. */
+static const char*const nanosic_fw_partition_dirs[]={
+	"erofs://[block:partlabel:odm]/firmware",
+	"erofs://[block:partlabel:vendor]/firmware",
+};
+
+/* A missing image defers the probe: the partition holding it may not be scanned yet. */
+int nanosic_request_firmware(nanosic*nano,const firmware**fw){
+	int r=request_firmware(fw,NANOSIC_FW_NAME,&nano->dev);
+	for(unsigned i=0;firmware_missing(r)&&i<ARRAY_SIZE(nanosic_fw_partition_dirs);i++)
+		r=request_firmware_in(fw,nanosic_fw_partition_dirs[i],NANOSIC_FW_NAME,&nano->dev);
+	if(firmware_missing(r))return EPROBE_DEFER;
+	if(r)dev_err(&nano->dev,"cannot load %s: %s",NANOSIC_FW_NAME,strerror(r));
+	else if((*fw)->size<=NANOSIC_FW_IMAGE_OFF+NANOSIC_FW_HDR_LEN){
+		dev_err(&nano->dev,"%s is too small (%zu bytes)",NANOSIC_FW_NAME,(*fw)->size);
+		release_firmware(*fw);
+		*fw=NULL;
+		r=EINVAL;
+	}
+	return r;
+}
+
+int nanosic_boot_firmware(nanosic*nano,const firmware*fw){
+	uint8_t opcode,id=0;
 	int r;
-	if((r=request_firmware(&fw,NANOSIC_FW_NAME,&nano->dev))!=0){
-		dev_err(&nano->dev,"cannot load %s: %s",NANOSIC_FW_NAME,strerror(r));
-		return r;
-	}
-	if(fw->size<=NANOSIC_FW_IMAGE_OFF+NANOSIC_FW_HDR_LEN){
-		dev_err(&nano->dev,"%s is too small (%zu bytes)",NANOSIC_FW_NAME,fw->size);
-		r=EINVAL;goto out;
-	}
-	if((r=mutex_lock(&nano->io_lock))!=0)goto out;
-	r=nanosic_boot_cmd_read_locked(nano,NANOSIC_BOOT_READ_ID,&id);
-	if(!r&&id!=NANOSIC_BOOT_ID)r=ENODEV;
-	if(r)dev_err(&nano->dev,"bad ROM loader response%s",id==NANOSIC_BOOT_ID?"":" or boot id");
-	else r=nanosic_load_image_locked(nano,fw->data+NANOSIC_FW_IMAGE_OFF,fw->size-NANOSIC_FW_IMAGE_OFF);
+	if((r=mutex_lock(&nano->io_lock))!=0)return r;
+	/* A freshly reset MCU answers the boot id query; otherwise its ROM loader is not listening. */
+	opcode=NANOSIC_BOOT_READ_ID;
+	if((r=nanosic_boot_write_locked(nano,&opcode,1))!=0)
+		dev_err(&nano->dev,"boot id query not accepted: %s",strerror(r));
+	else if((r=nanosic_read_locked(nano,NANOSIC_CHAN_BOOT,&id,1))!=0)
+		dev_err(&nano->dev,"no answer to the boot id query: %s",strerror(r));
+	else if(id!=NANOSIC_BOOT_ID){
+		dev_err(&nano->dev,"bad boot id 0x%02x, expected 0x%02x",id,NANOSIC_BOOT_ID);
+		r=ENODEV;
+	}else r=nanosic_load_image_locked(nano,fw->data+NANOSIC_FW_IMAGE_OFF,fw->size-NANOSIC_FW_IMAGE_OFF);
 	mutex_unlock(&nano->io_lock);
-out:
-	release_firmware(fw);
 	return r;
 }
