@@ -140,7 +140,7 @@ static int mss_load_modem(qcom_mss*mss){
 	qcom_mss_load_progress progress={.mss=mss};
 	uint64_t span;
 	int status,r;
-	if((r=request_firmware(&fw,mss->modem_firmware,mss->dev))!=0)return r;
+	if((r=remoteproc_request_firmware(&mss->rproc,&fw,mss->modem_firmware,"modem.mdt"))!=0)return r;
 	if((r=qcom_mdt_get_info(fw,&progress.info))!=0)goto out;
 	span=progress.info.maximum-progress.info.minimum;
 	if(unlikely(!span||span>mss->mpss_size)){

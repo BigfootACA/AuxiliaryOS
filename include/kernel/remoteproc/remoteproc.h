@@ -15,6 +15,7 @@
 #include<stdint.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/firmware/firmware.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
 
@@ -60,6 +61,14 @@ struct remoteproc{
 	const remoteproc_ops*ops;
 	const char*name;
 	const char*firmware_name;
+	/*
+	 * A directory, possibly a filesystem URL, to search when a firmware is
+	 * not in the default firmware paths, and the main image's name there:
+	 * the driver's built-in name, which a firmware-name property does not
+	 * change. Both are set by the driver after init.
+	 */
+	const char*firmware_fallback;
+	const char*firmware_fallback_name;
 	void*private;
 	mutex operation_lock;
 	spinlock state_lock;
@@ -79,6 +88,12 @@ extern int remoteproc_init(
 	const char*firmware_name,void*private,bool auto_boot
 );
 extern int remoteproc_register(remoteproc*rproc);
+/*
+ * request_firmware() of name through the default paths, then, for a missing
+ * image, fallback_name (name when NULL) by base name in firmware_fallback,
+ * and for foo.mbn also foo.mdt, the split form Android partitions ship.
+ */
+extern int remoteproc_request_firmware(remoteproc*rproc,const firmware**fw,const char*name,const char*fallback_name);
 extern int remoteproc_unregister(remoteproc*rproc);
 extern int remoteproc_boot(remoteproc*rproc);
 extern int remoteproc_shutdown(remoteproc*rproc);

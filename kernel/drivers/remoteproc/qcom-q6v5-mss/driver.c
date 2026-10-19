@@ -99,6 +99,8 @@ static int mss_probe(device*dev){
 	if((r=mss_init_resets(mss))!=0)goto fail;
 	mss->mba_perm=hlos,mss->mpss_perm=hlos,mss->metadata_perm=hlos;
 	if((r=remoteproc_init(&mss->rproc,dev,dev->id,&mss_ops,mss->mba_firmware,mss,true))!=0)goto fail;
+	mss->rproc.firmware_fallback=QCOM_FIRMWARE_PARTITION_DIR;
+	mss->rproc.firmware_fallback_name=mss->desc->mba_firmware;
 	if((r=qcom_glink_remoteproc_init(
 		&mss->rproc,&mss->glink,"modem"
 	))!=0)goto fail;

@@ -459,7 +459,7 @@ int qcom_pas_load(remoteproc*rproc,const firmware*fw){
 	if(pas->desc->lite_dtb_pas_id)
 		(void)qcom_scm_pas_shutdown(pas->desc->lite_dtb_pas_id);
 	if(!pas->desc->dtb_pas_id)return 0;
-	if((r=request_firmware(&dtb,pas->dtb_firmware_name,pas->dev))!=0){
+	if((r=remoteproc_request_firmware(&pas->rproc,&dtb,pas->dtb_firmware_name,pas->desc->dtb_firmware_name))!=0){
 		dev_err(pas->dev,"PAS DTB firmware %s load failed: %s",pas->dtb_firmware_name,strerror(r));
 		goto fail;
 	}

@@ -17,6 +17,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
 #include<kernel/firmware/firmware.h>
+#include<kernel/fs/filesystem.h>
 #include<kernel/remoteproc/remoteproc.h>
 #include<kernel/task/task.h>
 
@@ -115,6 +116,27 @@ static void remoteproc_unprepare_subdevices(remoteproc*rproc){
 	}
 }
 
+int remoteproc_request_firmware(remoteproc*rproc,const firmware**fw,const char*name,const char*fallback_name){
+	char alternative[FILE_NAME_MAX];
+	const char*base;
+	size_t length;
+	int r;
+	if(unlikely(!rproc||!fw||!name||!name[0]))return EINVAL;
+	r=request_firmware(fw,name,rproc->dev);
+	if(!firmware_missing(r)||!rproc->firmware_fallback)return r;
+	/* Firmware partitions keep every image in one directory, by base name. */
+	if(!fallback_name||!fallback_name[0])fallback_name=name;
+	base=strrchr(fallback_name,'/');
+	base=base?base+1:fallback_name;
+	if(!firmware_missing(r=request_firmware_in(fw,rproc->firmware_fallback,base,rproc->dev)))return r;
+	length=strlen(base);
+	if(length<=4U||length>=sizeof(alternative)||strcmp(base+length-4U,".mbn"))return r;
+	/* The MDT loader then reads the .bNN segments from the same directory. */
+	memcpy(alternative,base,length-4U);
+	memcpy(alternative+length-4U,".mdt",sizeof(".mdt"));
+	return request_firmware_in(fw,rproc->firmware_fallback,alternative,rproc->dev);
+}
+
 int remoteproc_init(remoteproc*rproc,device*dev,const char*name,const remoteproc_ops*ops,const char*firmware_name,void*private,bool auto_boot){
 	if(unlikely(!rproc||!dev||!name||!name[0]||!ops||!ops->load||!ops->start||!ops->stop||!firmware_name||!firmware_name[0]))
 		return EINVAL;
@@ -147,7 +169,7 @@ int remoteproc_boot(remoteproc*rproc){
 		goto out;
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_LOADING,0);
-	if((r=request_firmware(&fw,rproc->firmware_name,rproc->dev))!=0){
+	if((r=remoteproc_request_firmware(rproc,&fw,rproc->firmware_name,rproc->firmware_fallback_name))!=0){
 		dev_error(
 			rproc->dev,
 			"remoteproc %s firmware request failed: %s",

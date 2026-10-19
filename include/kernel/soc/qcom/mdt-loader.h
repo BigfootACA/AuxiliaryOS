@@ -11,6 +11,13 @@
 #include<stddef.h>
 #include<stdint.h>
 
+/*
+ * Where Qualcomm boot firmware keeps the subsystem images: the image
+ * directory of the FAT modem (NON-HLOS) partition. Without a slot suffix the
+ * boot slot's copy is used, falling back to the other slot's.
+ */
+#define QCOM_FIRMWARE_PARTITION_DIR "vfat://[block:partlabel:modem]/image"
+
 #define QCOM_MDT_TYPE_MASK   (7U<<24)
 #define QCOM_MDT_TYPE_HASH   (2U<<24)
 #define QCOM_MDT_RELOCATABLE BIT(27)

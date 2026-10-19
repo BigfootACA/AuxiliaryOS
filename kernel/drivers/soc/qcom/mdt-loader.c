@@ -120,6 +120,8 @@ static int mdt_load_split(
 	char name[QCOM_MDT_NAME_MAX];
 	int r;
 	if(unlikely(!destination||!expected))return EINVAL;
+	/* Segments follow the header file found, which a fallback may have renamed. */
+	if(reference&&reference->name)firmware_name=reference->name;
 	if((r=mdt_segment_name(firmware_name,segment,name,sizeof(name)))!=0)return r;
 	r=request_firmware_into_buf_relative(reference,&part,name,dev,destination,expected);
 	if(!r&&unlikely(part->size!=expected))r=EINVAL;

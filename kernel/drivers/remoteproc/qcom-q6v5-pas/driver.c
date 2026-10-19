@@ -188,6 +188,8 @@ static int qcom_pas_probe(device*dev){
 	}
 	r=remoteproc_init(&pas->rproc,dev,desc->sysmon_name?:dev->id,&qcom_pas_ops,pas->firmware_name,pas,desc->auto_boot);
 	if(r)goto fail;
+	pas->rproc.firmware_fallback=QCOM_FIRMWARE_PARTITION_DIR;
+	pas->rproc.firmware_fallback_name=desc->firmware_name;
 	if((r=qcom_glink_remoteproc_init(
 		&pas->rproc,&pas->glink,desc->ssr_name
 	))!=0)goto fail;

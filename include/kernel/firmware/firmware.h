@@ -10,6 +10,8 @@
 
 #include<defines.h>
 #include<assert.h>
+#include<errno.h>
+#include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
 
@@ -21,10 +23,25 @@ typedef struct firmware{
 	size_t size;
 	void*allocation;
 	file*source;
+	/* The path actually opened, which may differ from the requested name. */
+	char*name;
 }firmware;
 
 /* Relative names are resolved below /lib/firmware and /usr/lib/firmware. */
 extern int request_firmware(const firmware**out,const char*name,device*dev);
+/*
+ * name's base name inside directory, a location the driver knows about such
+ * as the firmware directory of a filesystem URL on a firmware partition.
+ */
+extern int request_firmware_in(const firmware**out,const char*directory,const char*name,device*dev);
+
+/*
+ * The image is not there: no such file, or no such device yet. Drivers map
+ * this to EPROBE_DEFER when storage may still appear.
+ */
+header_func bool firmware_missing(int error){
+	return error==ENOENT||error==ENOTDIR||error==ENXIO||error==ENODEV;
+}
 extern int request_firmware_into_buf(
 	const firmware**out,const char*name,device*dev,void*buffer,size_t capacity
 );
