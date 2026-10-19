@@ -24,6 +24,8 @@ extern "C"{
 #define SCHAR_MIN          (-128)
 #define SCHAR_MAX          0x7f
 #define SHORT_MIN          (-32767-1)
+#define SHRT_MIN           SHORT_MIN
+#define SHRT_MAX           SHORT_MAX
 #define INT_MIN            (-2147483647-1)
 #define LONG_LONG_MIN      (-LL(9223372036854775807)-1)
 #define SHORT_MAX          0x7fff

@@ -15,6 +15,9 @@
 int atoi(const char*s){return (int)strtol(s,NULL,10);}
 long atol(const char*s){return strtol(s,NULL,10);}
 long long atoll(const char*s){return strtoll(s,NULL,10);}
+int abs(int value){return value<0?-value:value;}
+long labs(long value){return value<0?-value:value;}
+long long llabs(long long value){return value<0?-value:value;}
 
 static int keyword(const char*text,const char*word,const char**end){
 	const char*at=text;
