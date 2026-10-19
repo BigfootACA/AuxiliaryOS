@@ -32,6 +32,8 @@
 #define QCOM_ICC_BUCKET_WAKE 1U
 #define QCOM_ICC_BUCKET_SLEEP 2U
 #define QCOM_ICC_NUM_BUCKETS 3U
+/* Boot-time vote in kBps, matching the INT_MAX initial bandwidth used by Linux. */
+#define QCOM_ICC_BOOT_BW 0x7fffffffULL
 
 #define QCOM_ICC_TAG_AMC BIT(QCOM_ICC_BUCKET_AMC)
 #define QCOM_ICC_TAG_WAKE BIT(QCOM_ICC_BUCKET_WAKE)
@@ -75,6 +77,8 @@ struct qcom_icc_node{
 	qcom_icc_bcm*bcms[QCOM_ICC_MAX_BCM_PER_NODE];
 	size_t num_bcms;
 	const qcom_icc_qosbox*qosbox;
+	/* Bandwidth stays at the maximum until a consumer requests this node, as with Linux sync_state. */
+	bool boot_hold;
 	qcom_icc_node*link_nodes[];
 };
 

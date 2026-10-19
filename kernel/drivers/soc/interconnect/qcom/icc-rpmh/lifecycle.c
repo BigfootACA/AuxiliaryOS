@@ -19,6 +19,11 @@ static int qcom_initial_commit(qcom_icc_provider*qp){
 	int r;
 	if(!qp->desc->num_bcms)return 0;
 	if(!(bcms=zalloc(qp->desc->num_bcms*sizeof(*bcms))))return ENOMEM;
+	/*
+	 * Like Linux keeping INT_MAX on every node until sync_state, the first
+	 * vote holds the firmware's paths (a live boot display) instead of 0.
+	 */
+	qcom_aggregate_all();
 	for(size_t i=0;i<qp->desc->num_bcms;i++){
 		qcom_icc_bcm*bcm=qp->desc->bcms[i];
 		if(!bcm)continue;
@@ -59,6 +64,8 @@ int qcom_icc_rpmh_probe(device*dev){
 	qp->next=qcom_providers;
 	qcom_providers=qp;
 	qp->registered=true;
+	for(size_t i=0;i<desc->num_nodes;i++)
+		if(desc->nodes[i])desc->nodes[i]->boot_hold=true;
 	r=icc_provider_register(&qp->provider);
 	if(r){
 		qcom_providers=qp->next;

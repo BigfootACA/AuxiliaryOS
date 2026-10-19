@@ -280,13 +280,17 @@ static qcom_icc_request*qcom_request_find(const icc_path*cookie,qcom_icc_request
 	return *at;
 }
 
-static void qcom_aggregate_all(void){
+void qcom_aggregate_all(void){
 	for(qcom_icc_provider*qp=qcom_providers;qp;qp=qp->next)
 		for(size_t i=0;i<qp->desc->num_nodes;i++){
 			qcom_icc_node*node=qp->desc->nodes[i];
 			if(node){
 				memzero(node->sum_avg,sizeof(node->sum_avg));
 				memzero(node->max_peak,sizeof(node->max_peak));
+				/* Firmware may still be using the path, e.g. a boot display. */
+				if(node->boot_hold)
+					for(unsigned bucket=0;bucket<QCOM_ICC_NUM_BUCKETS;bucket++)
+						node->sum_avg[bucket]=node->max_peak[bucket]=QCOM_ICC_BOOT_BW;
 			}
 		}
 	for(qcom_icc_request*request=qcom_requests;request;request=request->next)
@@ -426,6 +430,8 @@ int qcom_provider_set(
 	request->average=average;
 	request->peak=peak;
 	request->tag=tag;
+	if(average||peak)
+		for(size_t i=0;i<request->num_nodes;i++)request->nodes[i]->boot_hold=false;
 	if(!average&&!peak){
 		if(!link)request=qcom_request_find(cookie,&link);
 		if(link&&*link==request)*link=request->next;

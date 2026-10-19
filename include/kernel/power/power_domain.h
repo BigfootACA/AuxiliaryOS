@@ -46,6 +46,7 @@ struct power_domain{
 	unsigned int flags;
 	unsigned int parents_held;
 	bool parents_pinned;
+	bool boot_hold;
 };
 
 typedef power_domain*(*power_domain_xlate_fn)(
@@ -92,6 +93,7 @@ extern int power_domain_set_performance_state(
 );
 extern int power_domain_attach_all(device*consumer);
 extern int power_domain_detach_all(device *consumer);
+extern void power_domain_boot_handoff_complete(device *consumer);
 
 #ifdef __cplusplus
 }

@@ -111,6 +111,13 @@ int power_domain_provider_register(power_domain_provider*provider){
 			return r;
 		}
 	}
+	/* Firmware-enabled domains may carry live hardware such as a boot display. */
+	for (i = 0; i < provider->num_domains; i++) {
+		power_domain *domain = provider->domains[i];
+
+		if (domain && domain->powered && !domain->use_count)
+			domain->boot_hold = true;
+	}
 	provider->next=power_domain_providers;
 	power_domain_providers=provider;
 	provider->registered=true;
@@ -323,6 +330,9 @@ static int domain_off_locked(power_domain *domain, power_domain **stack,
 		return 0;
 	if (domain->flags & POWER_DOMAIN_ALWAYS_ON)
 		return 0;
+	/* A deferred or failed probe must not cut power the firmware left on. */
+	if (domain->boot_hold)
+		return 0;
 	if (domain->ops && domain->ops->power_off) {
 		r = domain->ops->power_off(domain);
 		if (r) {
@@ -444,8 +454,23 @@ int power_domain_power_on(power_domain_handle*handle){
 	(void)mutex_lock_uninterruptible(&power_domain_lock);
 	r=domain_on_locked(handle->domain,stack,0);
 	if(!r)handle->enable_count++;
+	if(!r&&handle->consumer&&handle->consumer->status==DEVICE_STARTED)
+		handle->domain->boot_hold=false;
 	mutex_unlock(&power_domain_lock);
 	return r;
+}
+
+void power_domain_boot_handoff_complete(device *consumer)
+{
+	power_domain_handle *handle;
+
+	if (!consumer)
+		return;
+	(void)mutex_lock_uninterruptible(&power_domain_lock);
+	for (handle = power_domain_handles; handle; handle = handle->next)
+		if (handle->consumer == consumer && handle->domain && handle->enable_count)
+			handle->domain->boot_hold = false;
+	mutex_unlock(&power_domain_lock);
 }
 
 int power_domain_power_off(power_domain_handle*handle){

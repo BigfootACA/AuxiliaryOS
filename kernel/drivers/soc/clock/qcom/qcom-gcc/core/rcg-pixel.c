@@ -312,9 +312,15 @@ int qcom_rcg_set_rate(clk_hw*hw,uint64_t wanted,uint64_t parent_rate){
 		if((r=qcom_rcg_parent_target(rate,&desired))!=0)return r;
 		target_handle=(clk){.hw=target_parent};
 		old_rate=clk_get_rate(&target_handle);
+		/*
+		 * A fixed PLL cannot follow the table rate exactly (its alpha value
+		 * rounds), so as in Linux the divider is programmed from the rate
+		 * the parent already runs at.
+		 */
 		if(old_rate!=desired){
-			if((r=clk_set_rate(&target_handle,desired))!=0)return r;
-			rate_changed=true;
+			r=clk_set_rate(&target_handle,desired);
+			if(r&&r!=ENOTSUP)return r;
+			rate_changed=!r;
 		}
 	}
 	if(target_index!=old_index){

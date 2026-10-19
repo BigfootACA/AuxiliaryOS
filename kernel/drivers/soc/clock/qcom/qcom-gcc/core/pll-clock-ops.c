@@ -208,8 +208,14 @@ static int qcom_pll_latch_rate(qcom_gcc_clock*clock){
 static int qcom_pll_apply_rate(qcom_gcc_clock*clock,bool enabled){
 	uint32_t lock_mask,mode;
 	int r;
-	if(!enabled)return 0;
 	if(clock->desc->shift==QCOM_PLL_TYPE_TAYCAN_ELU||clock->desc->shift==QCOM_PLL_TYPE_LUCID_5LPE){
+		/*
+		 * As in Linux, latch L and alpha even while the output is off. A PLL
+		 * already out of reset runs from its last latched input once enabled,
+		 * which after a bootloader shutdown is not the programmed rate.
+		 */
+		if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg,&mode))!=0)return r;
+		if(!enabled&&!(mode&QCOM_PLL_RESET_N))return 0;
 		if((r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,QCOM_PLL_5LPE_LATCH_INPUT,QCOM_PLL_5LPE_LATCH_INPUT))!=0)return r;
 		usleep(1);
 		if((r=qcom_gcc_read(clock->owner,clock->desc->bank,clock->desc->reg,&mode))!=0||!(mode&QCOM_PLL_5LPE_LATCH_ACK)){
@@ -217,10 +223,11 @@ static int qcom_pll_apply_rate(qcom_gcc_clock*clock,bool enabled){
 			return r?r:EIO;
 		}
 		if((r=qcom_gcc_update(clock->owner,clock->desc->bank,clock->desc->reg,QCOM_PLL_5LPE_LATCH_INPUT,0))!=0)return r;
-		if((r=qcom_pll_wait(clock,QCOM_PLL_LOCK_DET,true))!=0)return r;
+		if(enabled&&(r=qcom_pll_wait(clock,QCOM_PLL_LOCK_DET,true))!=0)return r;
 		usleep(100);
 		return 0;
 	}
+	if(!enabled)return 0;
 	if(clock->desc->shift!=QCOM_PLL_TYPE_ZONDA)return qcom_pll_latch_rate(clock);
 	usleep(5);
 	if((r=qcom_pll_lock_mask(clock,&lock_mask))!=0)return r;

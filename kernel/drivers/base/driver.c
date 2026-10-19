@@ -239,11 +239,16 @@ static int driver_call_probe_unlocked(device*dev){
 	device_retranslate_locked(dev);
 	dev_verbose(dev,"probe resources translated");
 	if((r=power_domain_attach_all(dev))!=0){
-		if (dev->remove_pending)
-			dev->remove_detach_only = true;
-		dev->status = !dev->remove_pending && r == EPROBE_DEFER ?
-			DEVICE_DEFERRED : DEVICE_FAILED;
-		return r;
+		/* Boot consoles run before domain providers exist; firmware keeps them on. */
+		if (dev->features.early && !dev->remove_pending) {
+			dev_warn(dev, "power domains unavailable, keeping firmware state: %s", strerror(r));
+		} else {
+			if (dev->remove_pending)
+				dev->remove_detach_only = true;
+			dev->status = !dev->remove_pending && r == EPROBE_DEFER ?
+				DEVICE_DEFERRED : DEVICE_FAILED;
+			return r;
+		}
 	}
 	dev_verbose(dev,"probe power domains ready");
 	if((r=iommu_attach_device(dev))!=0){
@@ -275,6 +280,7 @@ static int driver_call_probe_unlocked(device*dev){
 	if(likely(r==0)){
 		dev->status=DEVICE_STARTED;
 		dev->remove_pending=false;
+		power_domain_boot_handoff_complete(dev);
 	}
 	else if(r==EPROBE_DEFER){
 		int detach = driver_detach_resources(dev);
