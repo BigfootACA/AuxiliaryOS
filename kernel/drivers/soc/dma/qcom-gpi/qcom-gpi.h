@@ -221,6 +221,8 @@ struct gpi_instance{
 	volatile bool command_is_event;
 	volatile bool command_ignore;
 	volatile bool command_observed;
+	/* A command poll cleared a raised cause whose interrupt may still arrive. */
+	bool irq_consumed;
 	volatile uint8_t command_chid;
 	volatile uint8_t command_opcode;
 	volatile uint8_t command_expected;

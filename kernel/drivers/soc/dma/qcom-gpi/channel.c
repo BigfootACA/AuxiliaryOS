@@ -158,6 +158,7 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 		}
 		if(source&BIT(channel->chid)){
 			gpi_write(gpi,GPI_CH_IRQ_CLEAR(instance->id),BIT(channel->chid));
+			if(instance->interrupts_configured)__atomic_store_n(&instance->irq_consumed,true,__ATOMIC_RELEASE);
 			if(opcode==GPI_CH_CMD_DEALLOCATE)
 				instance->channel_state[channel->chid]=GPI_STATE_NOT_ALLOCATED;
 			if(ignore_state||opcode==GPI_CH_CMD_DEALLOCATE||state==expected){
@@ -212,6 +213,7 @@ static int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expect
 		}
 		if(source&BIT(0)){
 			gpi_write(gpi,GPI_EV_IRQ_CLEAR(instance->id),BIT(0));
+			if(instance->interrupts_configured)__atomic_store_n(&instance->irq_consumed,true,__ATOMIC_RELEASE);
 			if(opcode==GPI_EV_CMD_DEALLOCATE)
 				instance->event_state=GPI_STATE_NOT_ALLOCATED;
 			if(opcode==GPI_EV_CMD_DEALLOCATE||state==expected){

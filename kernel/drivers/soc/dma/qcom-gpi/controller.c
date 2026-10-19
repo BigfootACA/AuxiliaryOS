@@ -125,7 +125,11 @@ bool gpi_irq(unsigned irq,void*arg){
 	if(!gpi||instance->state<GPI_SW_PREPARE)return false;
 	for(unsigned loops=0;loops<32U;loops++){
 		type=gpi_read(gpi,GPI_IRQ_TYPE(instance->id));
-		if(!type)break;
+		if(!type){
+			/* Before the scheduler runs, commands poll; their interrupt arrives once IRQs open. */
+			if(!loops&&__atomic_exchange_n(&instance->irq_consumed,false,__ATOMIC_ACQ_REL))handled=true;
+			break;
+		}
 		if(type&GPI_IRQ_GLOBAL){
 			uint32_t status=gpi_read(gpi,GPI_GLOBAL_IRQ_STATUS(instance->id));
 			gpi_write(gpi,GPI_GLOBAL_IRQ_CLEAR(instance->id),status);
@@ -183,6 +187,8 @@ bool gpi_irq(unsigned irq,void*arg){
 			break;
 		}
 	}
+	/* Serviced causes include any a poll left behind; nothing stays owed. */
+	if(handled)__atomic_store_n(&instance->irq_consumed,false,__ATOMIC_RELEASE);
 	return handled;
 }
 
