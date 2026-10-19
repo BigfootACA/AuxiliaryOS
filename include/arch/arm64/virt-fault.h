@@ -4,6 +4,9 @@
 
 #include<arch/arm64/native-virt.h>
 
+/* Privileged READ/PAR-preserving resolution using effective physical EL1
+ * registers. Also valid for active NV1 VA maintenance: READ ignores the
+ * AP user bit, XN separation and PAN. The caller authorizes final backing. */
 extern int arm64_guest_virtual_ipa(const arm64_native_state*state,const virt_memory_view*memory,uint64_t address,uint64_t*ipa);
 extern int arm64_guest_fault_ipa(
 	const arm64_native_state*state,const virt_memory_view*memory,

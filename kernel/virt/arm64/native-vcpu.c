@@ -445,10 +445,12 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	}
 	if(!guest_cached(&context->guest))retire_guest_cache(vcpu->vm,instructions);
 	else if(cache_exit(context)){
-		/* Virtual EL1 maintenance need not name the effective virtual EL2
-		 * S1 bank. Retire owned RAM conservatively and leave emulation to
-		 * the client rather than resolving through the wrong bank. */
-		if((run_flags&VIRT_RUN_ARM64_NV_EL2)||!retire_cache_operand(vcpu->vm,context))retire_guest_cache(vcpu->vm,instructions);
+		/* VA maintenance uses the active physical EL1 control vector under
+		 * NV too. Privileged READ translation with PAN ignored is equivalent
+		 * for NV1 permissions: AP[1]/XN/user separation cannot deny that read.
+		 * Resolve owned backing; global or unresolved operations keep the
+		 * complete retirement fallback. Named lower AT remains a client exit. */
+		if(!retire_cache_operand(vcpu->vm,context))retire_guest_cache(vcpu->vm,instructions);
 	}
 	if(!result){
 		exit->reason=context->exit;

@@ -3,6 +3,7 @@
 #include"arm64-nested-contract.h"
 #include<arch/arm64/native-virt.h>
 #include<arch/arm64/hyp.h>
+#include<arch/arm64/virt-fault.h>
 #include<kernel/virt/vm.h>
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
@@ -44,6 +45,7 @@ extern char native_nested_translate[],native_nested_tlbi[],native_nested_eret[],
 extern char native_nested_read_esr[],native_nested_write_esr[],native_nested_read_far[],native_nested_write_far[];
 extern char native_nested_read_esr2[],native_nested_write_esr2[],native_nested_read_far2[],native_nested_write_far2[];
 extern char native_nested_lower_sctlr[],native_nested_lower_ttbr[],native_nested_lower_tcr[],native_nested_lower_mair[];
+extern char native_nested_cache[];
 
 typedef struct nested_fixture{
 	virt_vm*vm;
@@ -391,6 +393,58 @@ static void fault_bank_tests(nested_fixture*f,bool supported){
 	log_info("NV_FAULT_BANK_PASS: BSP0 AP%u",peer);
 }
 
+static void cache_operand_tests(nested_fixture*f){
+	uint64_t*middle=mm_pinned_data(f->ram)+6*PAGE_SIZE;
+	uint64_t*leaf=mm_pinned_data(f->ram)+7*PAGE_SIZE;
+	uint64_t alias=NV_RAM+(UINT64_C(1)<<21),ipa=0;
+	middle[(alias>>21)&511]=(NV_RAM+7*PAGE_SIZE)|3;
+	leaf[2]|=NV_USER|(UINT64_C(1)<<53)|NV_UXN;
+	virt_memory_view*view=virt_vm_memory(f->vm);
+	if(!check(!virt_vm_rearm_memory(f->vm,view),"publish an active NV alias with both normal EL1 XN bits and user AP set"))goto done;
+	arm64_native_state original=f->initial;
+	f->initial.x[0]=alias+2*PAGE_SIZE;
+	f->initial.sys[NATIVE_PAR]=UINT64_C(0x1234567890abcdef);
+	check(
+		!arm64_guest_virtual_ipa(&f->initial,view,f->initial.x[0],&ipa)&&ipa==NV_RAM+2*PAGE_SIZE&&
+		f->initial.sys[NATIVE_PAR]==UINT64_C(0x1234567890abcdef),
+		"effective EL1 READ resolves the active NV alias without changing PAR or imposing XN/user execute rules"
+	);
+	virt_exit exit={0};
+	int result=execute(f,native_nested_cache,VIRT_RUN_ARM64_NV_EL2,NV_PAN,&exit);
+	for(unsigned operation=0;operation<2;operation++){
+		if(!check(
+			!result&&exit.reason==VIRT_EXIT_SYSREG&&f->actual.pc==address(native_nested_cache)+operation*sizeof(uint32_t),
+			"real NV PoU data/instruction maintenance returns its unchanged active VA operand"
+		))break;
+		check(f->actual.x[0]==alias+2*PAGE_SIZE,"cache retirement never consumes or rewrites the caller's VA");
+		f->actual.pc+=sizeof(uint32_t);
+		check(!virt_vcpu_set_state(f->vcpu,&f->actual,sizeof(f->actual)),"resume after client-owned maintenance completion");
+		result=run(f,VIRT_RUN_ARM64_NV_EL2,&exit);
+	}
+	check(
+		!result&&exit.reason==VIRT_EXIT_HVC&&f->actual.x[11]==UINT64_C(0x73636f7065644e56),
+		"cached NV execution observes its owned alias after maintenance"
+	);
+	leaf[2]=(NV_RAM+NV_SIZE)|NV_PAGE;
+	check(!virt_vm_rearm_memory(f->vm,view),"point only the guest S1 alias at unowned Stage2 backing");
+	result=execute(f,native_nested_cache,VIRT_RUN_ARM64_NV_EL2,0,&exit);
+	if(check(!result&&exit.reason==VIRT_EXIT_SYSREG,"unowned NV maintenance still returns its original instruction to the client")){
+		f->actual.pc+=2*sizeof(uint32_t);
+		check(!virt_vcpu_set_state(f->vcpu,&f->actual,sizeof(f->actual)),"skip the client's two maintenance operations before an actual denied read");
+		result=run(f,VIRT_RUN_ARM64_NV_EL2,&exit);
+		check(
+			!result&&(exit.reason==VIRT_EXIT_MMIO||exit.reason==VIRT_EXIT_FAULT)&&((exit.arm64.esr>>26)&63)==NV_DATA_ABORT_LOWER,
+			"NV operand retirement never creates ownership for an unowned cache target"
+		);
+	}
+	f->initial=original;
+	leaf[2]=(NV_RAM+2*PAGE_SIZE)|NV_PAGE;
+	middle[(alias>>21)&511]=0;
+	check(!virt_vm_rearm_memory(f->vm,view),"restore the original NV mapping after cache operand coverage");
+done:
+	virt_memory_view_unref(view);
+}
+
 static int nested_selftest(void){
 	virt_engine_info info;
 	int error=virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info);
@@ -435,6 +489,7 @@ static int nested_selftest(void){
 	permission_tests(f);
 	migration_tests(f);
 	fault_bank_tests(f,fault_traps);
+	cache_operand_tests(f);
 done:
 	virt_vcpu_unref(f->vcpu);
 	virt_vm_unref(f->vm);

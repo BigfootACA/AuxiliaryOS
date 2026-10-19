@@ -11,6 +11,7 @@
 .global native_nested_read_esr,native_nested_write_esr,native_nested_read_far,native_nested_write_far
 .global native_nested_read_esr2,native_nested_write_esr2,native_nested_read_far2,native_nested_write_far2
 .global native_nested_lower_sctlr,native_nested_lower_ttbr,native_nested_lower_tcr,native_nested_lower_mair
+.global native_nested_cache
 
 native_nested_start:
 native_nested_probe:
@@ -92,6 +93,12 @@ native_nested_tlbi:
 	b .
 native_nested_eret:
 	eret
+	hvc #HYP_HVC_IMM
+	b .
+native_nested_cache:
+	dc cvau,x0
+	ic ivau,x0
+	ldr x11,[x0]
 	hvc #HYP_HVC_IMM
 	b .
 native_nested_load:
