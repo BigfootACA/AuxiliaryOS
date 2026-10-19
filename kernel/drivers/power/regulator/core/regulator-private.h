@@ -39,6 +39,12 @@ struct regulator_dev{
 	unsigned open_count;
 	int load_uA;
 	bool registered;
+	/*
+	 * Published as on (boot-on/always-on) while its supply was not yet
+	 * registered: firmware left it running, but this processor still owes
+	 * the rail its enable and voltage request.
+	 */
+	bool enable_deferred;
 };
 
 struct regulator{

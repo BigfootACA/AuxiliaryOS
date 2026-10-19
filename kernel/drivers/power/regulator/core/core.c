@@ -132,6 +132,26 @@ static int regulator_disable_rdev_internal(regulator_dev*rdev,regulator_dev**sta
 	return r;
 }
 
+static int enable_rdev(regulator_dev*rdev,regulator_dev**stack,unsigned depth);
+
+/* Send the enable a rail published while its supply was missing still owes (see enable_deferred). */
+static int finish_deferred_enable(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
+	const regulator_ops*ops=rdev->desc->ops;
+	int r;
+	if(!__atomic_load_n(&rdev->enable_deferred,__ATOMIC_ACQUIRE))return 0;
+	if((r=resolve_parent(rdev)))return r;
+	/* The reference the published enable holds on its supply. */
+	if(rdev->supply&&(r=enable_rdev(rdev->supply,stack,depth+1)))return r;
+	mutex_lock(&rdev->lock);
+	if(rdev->enable_deferred){
+		r=ops&&ops->enable?ops->enable(rdev):0;
+		if(!r)rdev->enable_deferred=false;
+	}else r=EALREADY;
+	mutex_unlock(&rdev->lock);
+	if(r&&rdev->supply)regulator_disable_rdev_internal(rdev->supply,stack,depth+1);
+	return r==EALREADY?0:r;
+}
+
 static int enable_rdev(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
 	const regulator_ops*ops;
 	unsigned i;
@@ -140,6 +160,7 @@ static int enable_rdev(regulator_dev*rdev,regulator_dev**stack,unsigned depth){
 	for(i=0;i<depth;i++)if(stack[i]==rdev)return ELOOP;
 	stack[depth]=rdev;
 	if((r=resolve_parent(rdev)))return r;
+	if((r=finish_deferred_enable(rdev,stack,depth))!=0)return r;
 	mutex_lock(&rdev->lock);
 	if(rdev->use_count){
 		rdev->use_count++;
@@ -181,6 +202,55 @@ static void read_constraints(regulator_dev*rdev,const regulator_config*config){
 		rdev->constraints.always_on=true;
 	if(of_count_u8(&rdev->of_node,"regulator-boot-on")>=0)
 		rdev->constraints.boot_on=true;
+}
+
+/*
+ * As Linux machine_constraints_voltage(): a rail whose device tree pins min
+ * and max to one voltage gets it at registration (apply_uV), and a rail
+ * whose voltage cannot be read back or lies outside its range is brought to
+ * the lowest voltage inside it. Without this a voter such as an RPMh LDO or
+ * BOB is enabled by its consumer with no voltage request from this processor.
+ */
+static int apply_voltage_constraints(regulator_dev*rdev){
+	const regulator_ops*ops=rdev->desc->ops;
+	const uint32_t min_uV=rdev->constraints.min_uV,max_uV=rdev->constraints.max_uV;
+	int selector=-1,best_uV=-1,current_selector,current_uV,r;
+	if(!min_uV||!max_uV||!ops||!ops->set_voltage_sel)return 0;
+	for(unsigned i=0;i<rdev->desc->n_voltages;i++){
+		int uV=regulator_voltage_at(rdev,i);
+		if(uV<(int)min_uV||uV>(int)max_uV)continue;
+		if(best_uV<0||uV<best_uV)best_uV=uV,selector=(int)i;
+	}
+	if(selector<0)return EINVAL;
+	mutex_lock(&rdev->lock);
+	current_selector=ops->get_voltage_sel?ops->get_voltage_sel(rdev):-1;
+	current_uV=current_selector>=0?regulator_voltage_at(rdev,(unsigned)current_selector):-1;
+	if(current_selector==selector||(min_uV!=max_uV&&current_uV>=(int)min_uV&&current_uV<=(int)max_uV))r=0;
+	else r=ops->set_voltage_sel(rdev,(unsigned)selector);
+	mutex_unlock(&rdev->lock);
+	return r;
+}
+
+/* A newly registered rail may be the supply a published rail was waiting for. */
+static void retry_deferred_enables(void){
+	regulator_dev*pending[64];
+	size_t count=0;
+	list_ext*l;
+	spinlock_lock(&regulator_lock);
+	if((l=list_first_ext(regulators)))do{
+		LIST_DATA_DECLARE(rdev,l,regulator_dev*);
+		if(rdev&&rdev->registered&&__atomic_load_n(&rdev->enable_deferred,__ATOMIC_ACQUIRE)&&count<ARRAY_SIZE(pending))
+			pending[count++]=rdev;
+	}while((l=list_next_ext(l)));
+	spinlock_unlock(&regulator_lock);
+	for(size_t i=0;i<count;i++){
+		regulator_dev*stack[REGULATOR_MAX_DEPTH];
+		int r;
+		memzero(stack,sizeof(stack));
+		stack[0]=pending[i];
+		if((r=finish_deferred_enable(pending[i],stack,0))!=0&&r!=EPROBE_DEFER)
+			dev_warn(pending[i]->dev,"%s: deferred enable failed: %s",pending[i]->name,strerror(r));
+	}
 }
 
 regulator_dev*regulator_register(const regulator_desc*desc,const regulator_config*config){
@@ -231,6 +301,11 @@ regulator_dev*regulator_register(const regulator_desc*desc,const regulator_confi
 		regulator_unregister(rdev);
 		EPRET(r);
 	}
+	/* The rail stays usable at whatever voltage firmware left it. */
+	if((r=apply_voltage_constraints(rdev))!=0)dev_warn(
+		rdev->dev,"%s: cannot apply %u-%u uV: %s",rdev->name,
+		rdev->constraints.min_uV,rdev->constraints.max_uV,strerror(r)
+	);
 	if(rdev->constraints.boot_on||rdev->constraints.always_on){
 		memzero(stack,sizeof(stack));
 		if((r=enable_rdev(rdev,stack,0))){
@@ -238,11 +313,13 @@ regulator_dev*regulator_register(const regulator_desc*desc,const regulator_confi
 			 * Bus children are not platform devices and therefore do not
 			 * participate in the platform deferred-probe loop.  Firmware has
 			 * already left boot/always-on rails enabled, so publish the rail
-			 * while its input provider is still coming up.  The next consumer
-			 * operation resolves and enables the parent before touching it.
+			 * while its input provider is still coming up.  Its own enable
+			 * and voltage request follow once the supply registers, or at
+			 * the next consumer enable, whichever comes first.
 			 */
 			if(r==EPROBE_DEFER){
 				rdev->use_count=1;
+				__atomic_store_n(&rdev->enable_deferred,true,__ATOMIC_RELEASE);
 				errno=0;
 				return rdev;
 			}
@@ -250,6 +327,7 @@ regulator_dev*regulator_register(const regulator_desc*desc,const regulator_confi
 			EPRET(r);
 		}
 	}
+	retry_deferred_enables();
 	errno=0;
 	return rdev;
 }
