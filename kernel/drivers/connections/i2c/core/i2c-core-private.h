@@ -19,6 +19,7 @@
 #include <kernel/task/task.h>
 #include <kernel/task/sync.h>
 #include <kernel/time/timer.h>
+#include <kernel/core/initdata.h>
 #include <kernel/core/driver.h>
 #include <kernel/connections/i2c.h>
 #include "../i2c-internal.h"

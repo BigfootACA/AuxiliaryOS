@@ -23,6 +23,7 @@
 #include<list.h>
 #include<hashmap.h>
 #include<kernel/core/fdt.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/log.h>
 #include<kernel/core/of.h>
 #include<kernel/core/spinlock.h>
@@ -500,10 +501,20 @@ static void device_report_not_started(void){
 	free(devices);
 }
 
+static size_t retry_deferred_buses(void){
+	size_t bound=0;
+	FOREACH_INITDATA(INITDATA_DEFERRED_RETRY,item){
+		device_deferred_retry retry=(device_deferred_retry)item.data->value;
+		if(retry)bound+=retry();
+	}
+	return bound;
+}
+
 size_t device_probe_all_locked(void){
 	device**devices=NULL;
 	size_t total=0;
 	size_t cnt=0;
+	size_t bound;
 	bool cont=false;
 	log_verbose("starting all devices");
 	do{
@@ -516,6 +527,8 @@ size_t device_probe_all_locked(void){
 			if(dev->status!=DEVICE_STOPPED&&dev->status!=DEVICE_DEFERRED)continue;
 			if(probe_one(dev))cont=true,cnt++;
 		}
+		/* Bus clients deferred on what this pass brought up (storage, suppliers). */
+		if((bound=retry_deferred_buses()))cont=true,cnt+=bound;
 	}while(cont);
 	free(devices);
 	log_info("started %zu devices",cnt);

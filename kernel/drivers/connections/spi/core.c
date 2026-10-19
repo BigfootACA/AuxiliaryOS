@@ -24,6 +24,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/connections/spi.h>
 
@@ -86,6 +87,7 @@ static int bind_device(spi_device*spi){
 	else r=0;
 	spinlock_lock(&spi_lock);
 	spi->probing=false;
+	spi->deferred=r==EPROBE_DEFER;
 	if(r||!driver->registered){
 		spi->driver=NULL;
 		spi->id=NULL;
@@ -94,6 +96,18 @@ static int bind_device(spi_device*spi){
 	spinlock_unlock(&spi_lock);
 	return r;
 }
+
+static size_t retry_deferred_devices(void){
+	size_t bound=0;
+	for(spi_device*spi=devices;spi;spi=spi->next){
+		if(!__atomic_load_n(&spi->deferred,__ATOMIC_ACQUIRE))continue;
+		if(!bind_device(spi)&&spi->driver)bound++;
+	}
+	return bound;
+}
+
+/* Devices deferred on what a later probe brings up, such as the storage holding their firmware. */
+REGISTER_DEFERRED_RETRY(spi,retry_deferred_devices);
 
 static int unbind_device(spi_device*spi){
 	spi_device*it;

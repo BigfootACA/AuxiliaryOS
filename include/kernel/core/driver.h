@@ -408,6 +408,16 @@ extern void dev_printf(const device*dev,log_level level,const char*fmt,...) cdec
 #endif
 #if defined(INITDATA)&&defined(HAVE_initdata_type)
 #define REGISTER_DRIVER(_driver) INITDATA(driver_##_driver,INITDATA_DRIVER,&_driver)
+
+/*
+ * Buses that bind their own devices (I2C clients, SPI devices) retry the
+ * deferred ones from here: device_probe_all() calls every hook after each
+ * pass, as Linux retries deferred probes after a bind, so a client waiting
+ * on storage or a supplier probes once it appears. A hook returns how many
+ * devices it bound.
+ */
+typedef size_t(*device_deferred_retry)(void);
+#define REGISTER_DEFERRED_RETRY(_name,_callback) INITDATA(deferred_retry_##_name,INITDATA_DEFERRED_RETRY,_callback)
 #endif
 #ifdef __cplusplus
 }

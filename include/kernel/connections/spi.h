@@ -184,6 +184,8 @@ struct spi_device{
 	bool registered;
 	bool probing;
 	bool allocated;
+	/* The last probe returned EPROBE_DEFER; retried after device probe passes. */
+	bool deferred;
 };
 
 typedef int(*spi_probe_fn)(spi_device*spi,const spi_device_id*id);
