@@ -206,6 +206,8 @@ struct gendisk{
 	bool removable;
 	bool no_media;
 	bool write_caching;
+	/* A whole disk whose content is never a partition table, such as dm-N. */
+	bool no_partition_scan;
 	blk_partition_info partition;
 	request_queue*queue;
 	const block_device_operations*ops;

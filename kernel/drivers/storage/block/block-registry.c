@@ -62,7 +62,8 @@ static gendisk*get_matching(blk_registry_match match,const char*text,uint64_t va
 		bool matches=false;
 		switch(match){
 			case BLK_REGISTRY_NAME:matches=!strcmp(disk->name,text);break;
-			case BLK_REGISTRY_PART_LABEL:matches=disk->parent&&!strcmp(disk->part_label,text);break;
+			/* Partitions and labelled whole disks such as dm-N; an unlabelled disk never matches. */
+			case BLK_REGISTRY_PART_LABEL:matches=!strcmp(disk->part_label,text);break;
 			case BLK_REGISTRY_ID:matches=disk->registry_id==value;break;
 			case BLK_REGISTRY_DEV:matches=disk->dev==(dev_t)value;break;
 		}

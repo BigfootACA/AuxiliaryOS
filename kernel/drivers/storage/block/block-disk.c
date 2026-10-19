@@ -180,7 +180,7 @@ int add_disk(gendisk*d){
 	 * has no valid partition table. Partitions call add_disk() recursively,
 	 * and their parent pointer keeps them out of the parser.
 	 */
-	if(r==0&&!d->parent){
+	if(r==0&&!d->parent&&!d->no_partition_scan){
 		partition_result=blk_parse_partitions(d);
 		if(partition_result!=0&&partition_result!=ENOENT)
 			log_debug("%s: partition scan failed: %s",d->name,strerror(partition_result));

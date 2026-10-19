@@ -12,6 +12,7 @@
 #include<stdio.h>
 #include<kernel/storage/block.h>
 #include<kernel/storage/block-registry.h>
+#include<kernel/storage/device-mapper.h>
 #include"block-partition-private.h"
 
 #define GPT_HEADER_MIN_SIZE 92U
@@ -127,6 +128,8 @@ int blk_partition_add(gendisk*d,unsigned index,sector_t start,sector_t count,con
 		free(p);
 		return r;
 	}
+	/* Android dynamic partitions live inside "super"; map them as dm devices. */
+	if(label&&!strcmp(label,"super"))(void)dm_android_super_scan(p);
 	return 0;
 }
 

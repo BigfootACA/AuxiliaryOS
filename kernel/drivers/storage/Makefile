@@ -1,5 +1,6 @@
 include $(TOPDIR)/kernel/drivers/storage/ata/Makefile
 include $(TOPDIR)/kernel/drivers/storage/block/Makefile
+include $(TOPDIR)/kernel/drivers/storage/dm/Makefile
 include $(TOPDIR)/kernel/drivers/storage/eeprom/Makefile
 include $(TOPDIR)/kernel/drivers/storage/mmc/Makefile
 include $(TOPDIR)/kernel/drivers/storage/mtd/Makefile
