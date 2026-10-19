@@ -55,6 +55,8 @@ struct arm64_stage2{
 	virt_memory_view*view;
 	stage2_page*pages;
 	uint64_t*root;
+	uint64_t*saved_root;
+	bool revoked;
 	uint64_t control;
 	uint64_t physical_limit;
 };
@@ -164,6 +166,7 @@ void arm64_stage2_unref(arm64_stage2*stage2){
 		free(table);
 	}
 	virt_memory_view_unref(stage2->view);
+	free(stage2->saved_root);
 	free(stage2);
 }
 
@@ -180,6 +183,11 @@ arm64_stage2*arm64_stage2_create(virt_memory_view*view){
 	stage2->first_level=first_level(ipa_bits);
 	unsigned root_order=stage2->first_level==1&&ipa_bits>S2_LEVEL_ONE_IPA_BITS?ipa_bits-S2_LEVEL_ONE_IPA_BITS:0;
 	stage2->root_entries=S2_TABLE_ENTRIES<<root_order;
+	stage2->saved_root=malloc(stage2->root_entries*sizeof(*stage2->saved_root));
+	if(!stage2->saved_root){
+		result=ENOMEM;
+		goto fail;
+	}
 	if(!(stage2->root=allocate_table(stage2,root_order))){
 		result=errno?:ENOMEM;
 		goto fail;
@@ -213,8 +221,22 @@ fail:
 }
 
 void arm64_stage2_revoke(arm64_stage2*stage2){
+	if(stage2->revoked)return;
+	memcpy(stage2->saved_root,stage2->root,stage2->root_entries*sizeof(*stage2->root));
+	stage2->revoked=true;
 	for(unsigned index=0;index<stage2->root_entries;index++)__atomic_store_n(&stage2->root[index],0,__ATOMIC_RELEASE);
 	cache_wb_data(stage2->root,(size_t)stage2->root_entries*sizeof(uint64_t));
+}
+
+int arm64_stage2_restore(arm64_stage2*stage2){
+	if(!stage2)return EINVAL;
+	if(!virt_memory_view_valid(stage2->view))return EAGAIN;
+	if(!stage2->revoked)return 0;
+	for(unsigned index=0;index<stage2->root_entries;index++)
+		__atomic_store_n(&stage2->root[index],stage2->saved_root[index],__ATOMIC_RELEASE);
+	cache_wb_data(stage2->root,(size_t)stage2->root_entries*sizeof(uint64_t));
+	stage2->revoked=false;
+	return 0;
 }
 
 uint64_t arm64_stage2_root(const arm64_stage2*stage2){

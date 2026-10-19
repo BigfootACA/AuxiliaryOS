@@ -5,10 +5,32 @@
 #include"../../arch/arm64/cpu/hyp-vcpu.h"
 #include<errno.h>
 
+static int rearm_memory_locked(arm64_native_vm*vm){
+	int result;
+	if(vm->active)result=EBUSY;
+	else if(!(result=arm64_stage2_restore(vm->stage2))){
+		result=arm64_native_flush_vmid(vm->vmid);
+		if(result){
+			arm64_stage2_revoke(vm->stage2);
+			vm->revoked=true;
+		}else{
+			vm->revoked=false;
+			for(unsigned id=0;id<ARM64_NATIVE_MAX_VCPUS;id++)if(vm->vcpus[id])
+				__atomic_store_n(&vm->vcpus[id]->cache_ready,false,__ATOMIC_RELEASE);
+		}
+	}
+	return result;
+}
+
 int arm64_native_vm_replace_memory(arm64_native_vm*vm,virt_memory_view*memory){
 	if(!vm||!memory)return EINVAL;
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);
 	uint64_t epoch=vm->invalidate_epoch;
+	if(vm->memory==memory){
+		int result=rearm_memory_locked(vm);
+		spinlock_unlock_irqrestore(&vm->lock,flags);
+		return result;
+	}
 	spinlock_unlock_irqrestore(&vm->lock,flags);
 	arm64_stage2*next=arm64_stage2_create(memory);
 	if(!next)return errno?:ENOMEM;

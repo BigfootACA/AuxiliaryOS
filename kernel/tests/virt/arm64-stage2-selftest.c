@@ -32,6 +32,25 @@ static bool hardware_fault(arm64_stage2*stage2,uint64_t address,bool write){
 	return !arm64_stage2_probe(stage2,address,write,&par)&&(par&1);
 }
 
+static void rearm_test(arm64_stage2*stage2,uint64_t address,uintn_t expected){
+	uint64_t root=arm64_stage2_root(stage2);
+	uintn_t physical=0;
+	arm64_stage2_revoke(stage2);
+	arm64_stage2_revoke(stage2);
+	check(arm64_stage2_lookup(stage2,address,VIRT_MEMORY_READ,&physical)==EFAULT,"nested root retirement keeps every mapping inaccessible");
+	if(hyp_is_available())check(hardware_fault(stage2,address,false),"retired root faults in the physical EL2 walker");
+	check(!arm64_stage2_restore(stage2)&&arm64_stage2_root(stage2)==root,"rearm retains the original physical root and all child tables");
+	check(
+		!arm64_stage2_lookup(stage2,address,VIRT_MEMORY_READ,&physical)&&physical==expected,
+		"rearmed root restores the exact original backing after repeated revocation"
+	);
+	check(arm64_stage2_lookup(stage2,address,VIRT_MEMORY_WRITE,&physical)==EACCES,"rearm preserves the original read-only permission");
+	if(hyp_is_available()){
+		check(hardware_address(stage2,address,expected,false),"hardware reaches the same backing through a rearmed root");
+		check(hardware_fault(stage2,address,true),"hardware cannot recover old write rights by rearming");
+	}
+}
+
 static void hardware_tests(arm64_stage2*first,arm64_stage2*second,uintn_t physical){
 	if(!hyp_is_available()){
 		log_info("ARM64 Stage-2 hardware probe unavailable on this CPU");
@@ -114,6 +133,7 @@ static void width_case(mm_pinned_region*backing,unsigned bits){
 		check(hardware_address(stage2,last,mm_pinned_phys(backing)+PAGE_SIZE,false),"real Stage-2 walker reaches the final root entry");
 		log_info("ARM64 Stage-2 width %u hardware checks complete",bits);
 	}
+	rearm_test(stage2,high,mm_pinned_phys(backing));
 done:
 	arm64_stage2_unref(stage2);
 	virt_memory_view_unref(view);
@@ -203,6 +223,7 @@ static int stage2_selftest(void){
 		"old hardware root retains the original physical target"
 	);
 	hardware_tests(first,second,mm_pinned_phys(backing));
+	rearm_test(first,TEST_IPA,mm_pinned_phys(backing));
 	static const unsigned widths[]={40,42,43,44,48};
 	for(unsigned index=0;index<ARRAY_SIZE(widths);index++)width_case(backing,widths[index]);
 	virt_memory_unref(memory);
