@@ -132,6 +132,21 @@ int64_t qcom_div_round_rate(clk_hw*hw,uint64_t wanted,uint64_t*parent_rate){
 	divisor=((value>>clock->desc->shift)&qcom_mask(clock->desc->width))+1U;
 	if(!(hw->flags&CLK_SET_RATE_PARENT))return *parent_rate/divisor>INT64_MAX?-ERANGE:(int64_t)(*parent_rate/divisor);
 	if(wanted>UINT64_MAX/divisor)return -ERANGE;
+	/*
+	 * As Linux divider_ro_determine_rate(): the fixed divisor passes the
+	 * request up, and the parent (a DFS RCG for QUP serial engines) decides
+	 * which rate it can actually make.
+	 */
+	{
+		clk_hw*parent=NULL;
+		uint64_t source,rounded;
+		if(qcom_parent_get(clock,0,&parent)==0&&parent){
+			if((r=qcom_hw_round_rate(parent,wanted*divisor,&source))!=0)return -r;
+			rounded=(source+divisor-1U)/divisor;
+			*parent_rate=source;
+			return rounded>INT64_MAX?-ERANGE:(int64_t)rounded;
+		}
+	}
 	*parent_rate=wanted*divisor;
 	return wanted>INT64_MAX?-ERANGE:(int64_t)wanted;
 }
