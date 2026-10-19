@@ -33,10 +33,14 @@ struct vconsole{
 	font*f;
 	char buffer[64];
 	size_t buff_len;
+	uint16_t scale;
+	void*glyph;
+	size_t glyph_size;
 };
 
 extern int vconsole_init(vconsole*con,screen*scr,font*f);
 extern int vconsole_sync_screen(vconsole*con);
+extern int vconsole_set_scale(vconsole*con,uint16_t scale);
 extern int vconsole_update(vconsole*con);
 extern int vconsole_scroll(vconsole*con);
 extern int vconsole_add_char(vconsole*con,uint64_t ch);

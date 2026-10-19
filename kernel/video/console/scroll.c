@@ -23,6 +23,8 @@ int vconsole_scroll(vconsole*con){
 		case SCROLL_MOVE:{
 			if(con->rows_cnt>con->cur_row)break;
 			size_t row=con->cur_row-con->rows_cnt+1;
+			/* Each move rewrites the whole framebuffer, so scroll a quarter screen at once. */
+			row=MAX(row,con->rows_cnt/4);
 			uint64_t sw=info.width;
 			uint64_t sh=info.height;
 			uint64_t ms;
@@ -37,7 +39,7 @@ int vconsole_scroll(vconsole*con){
 			area fill={{0,sh-ms},{sw,sh}};
 			if(unlikely((r=screen_move_block(con->screen,&src,&dest))!=0))return r;
 			if(unlikely((r=screen_fill_block(con->screen,&fill,color_black))!=0))return r;
-			con->cur_row=con->rows_cnt-1;
+			con->cur_row-=row;
 		}break;
 		case SCROLL_CLEAR:
 			if(con->cur_row<con->rows_cnt)break;

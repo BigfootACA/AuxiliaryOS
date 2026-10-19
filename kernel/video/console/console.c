@@ -7,6 +7,7 @@
 #include<errno.h>
 #include<stdint.h>
 #include<string.h>
+#include<stdlib.h>
 #include<stdbool.h>
 #include<kernel/video/area.h>
 #include<kernel/video/color.h>
@@ -21,29 +22,49 @@ int vconsole_init(vconsole*con,screen*scr,font*f){
 	return vconsole_sync_screen(con);
 }
 
-int vconsole_sync_screen(vconsole*con){
+static int vconsole_apply_geometry(vconsole*con,screen_info*info){
 	int r;
 	uint16_t cw=0,ch=0;
-	screen_info info;
-	if(unlikely(!con||!con->screen))RET(EINVAL);
-	if((r=screen_get_info(con->screen,&info))!=0)return r;
-	if(con->screen_generation==info.generation)RET(0);
+	uint64_t scale=con->scale?con->scale:1;
 	/* A few low-level tests use geometry-only consoles without a font. */
 	if(!con->f){
-		con->screen_generation=info.generation;
+		con->screen_generation=info->generation;
 		RET(0);
 	}
 	if((r=font_direct_get_size(con->f,'#',&cw,&ch))!=0)return r;
 	if(unlikely(!cw||!ch))RET(EILSEQ);
-	if(unlikely(cw>=info.width||ch>=info.height))RET(ENOSPC);
-	con->char_width=cw,con->char_height=ch;
-	con->cols_cnt=info.width/con->char_width;
-	con->rows_cnt=info.height/con->char_height;
+	if(unlikely(cw*scale>=info->width||ch*scale>=info->height))RET(ENOSPC);
+	con->char_width=cw*scale,con->char_height=ch*scale;
+	con->cols_cnt=info->width/con->char_width;
+	con->rows_cnt=info->height/con->char_height;
 	if(unlikely(con->cols_cnt<10||con->rows_cnt<5))RET(ENOSPC);
 	if(con->cur_col>=con->cols_cnt)con->cur_col=con->cols_cnt-1;
 	if(con->cur_row>=con->rows_cnt)con->cur_row=con->rows_cnt-1;
-	con->screen_generation=info.generation;
+	con->screen_generation=info->generation;
 	RET(0);
+}
+
+int vconsole_set_scale(vconsole*con,uint16_t scale){
+	int r;
+	uint16_t old;
+	screen_info info;
+	if(unlikely(!con||!con->screen||!scale))RET(EINVAL);
+	if((r=screen_get_info(con->screen,&info))!=0)return r;
+	old=con->scale,con->scale=scale;
+	if((r=vconsole_apply_geometry(con,&info))!=0){
+		con->scale=old;
+		(void)vconsole_apply_geometry(con,&info);
+	}
+	return r;
+}
+
+int vconsole_sync_screen(vconsole*con){
+	int r;
+	screen_info info;
+	if(unlikely(!con||!con->screen))RET(EINVAL);
+	if((r=screen_get_info(con->screen,&info))!=0)return r;
+	if(con->screen_generation==info.generation)RET(0);
+	return vconsole_apply_geometry(con,&info);
 }
 
 uint64_t vconsole_get_row_pos_y(vconsole*con,uint64_t row){
@@ -84,20 +105,48 @@ int vconsole_update(vconsole*con){
 	return vconsole_scroll(con);
 }
 
+static int vconsole_draw_scaled(vconsole*con,point*p,uint64_t ch){
+	int r;
+	screen_info info;
+	void*bitmap=NULL;
+	uint16_t w=0,h=0;
+	size_t bpp,size,sw,sh;
+	uint8_t*src,*dst;
+	size_t scale=con->scale;
+	if((r=screen_get_info(con->screen,&info))!=0)return r;
+	if((r=font_get_bitmap(con->f,ch,&w,&h,info.format,&bitmap))!=0)return r;
+	bpp=color_format_bits(info.format)/8;
+	if(unlikely(!bpp||!bitmap))RET(EINVAL);
+	sw=(size_t)w*scale,sh=(size_t)h*scale,size=sw*sh*bpp;
+	if(size>con->glyph_size){
+		void*grown=realloc(con->glyph,size);
+		if(unlikely(!grown))RET(ENOMEM);
+		con->glyph=grown,con->glyph_size=size;
+	}
+	src=bitmap,dst=con->glyph;
+	for(size_t y=0;y<sh;y++)
+		for(size_t x=0;x<sw;x++)
+			memcpy(dst+(y*sw+x)*bpp,src+((y/scale)*w+x/scale)*bpp,bpp);
+	return screen_draw_image(con->screen,p,info.format,con->glyph,sw,sh,NULL);
+}
+
 int vconsole_add_char(vconsole*con,uint64_t ch){
 	int r;
 	point p;
 	uint16_t w=0,h=0;
+	uint64_t scale;
 	if(unlikely(!con||!con->f||!con->screen))RET(EINVAL);
 	r=font_direct_get_size(con->f,ch,&w,&h);
 	if(unlikely(r!=0))return r;
 	if(unlikely(w<=0||h<=0))RET(EILSEQ);
 	if(unlikely((r=vconsole_update(con))!=0))return r;
+	scale=con->scale?con->scale:1;
 	p.x=con->cur_col*con->char_width;
 	p.y=con->cur_row*con->char_height;
-	r=screen_draw_char(con->screen,&p,con->f,ch);
+	if(scale>1)r=vconsole_draw_scaled(con,&p,ch);
+	else r=screen_draw_char(con->screen,&p,con->f,ch);
 	if(unlikely(r!=0))return r;
-	con->cur_col+=MAX(1,((uint64_t)w+con->char_width-1)/con->char_width);
+	con->cur_col+=MAX(1,((uint64_t)w*scale+con->char_width-1)/con->char_width);
 	return vconsole_update(con);
 }
 

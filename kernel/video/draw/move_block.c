@@ -13,6 +13,8 @@
 #include<kernel/video/color.h>
 #include<kernel/video/screen.h>
 
+#define MOVE_BLOCK_LOCK_ROWS 16U
+
 int screen_move_block(screen*scr,area*input_src,area*input_dest){
 	int r=0;
 	uint64_t sw;
@@ -28,6 +30,7 @@ int screen_move_block(screen*scr,area*input_src,area*input_dest){
 	area dest;
 	area dirty;
 	uintn_t flags;
+	uint64_t generation;
 	if(unlikely(!scr||!input_src||!input_dest))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&scr->lock);
 	if(unlikely(scr->changing||scr->flushing)){
@@ -72,19 +75,21 @@ int screen_move_block(screen*scr,area*input_src,area*input_dest){
 		goto done;
 	}
 	line=copy_width*bp;
-	if(dest.s.y>src.s.y){
-		for(y=copy_height;y>0;y--){
-			size_t row=y-1;
-			size_t soff=((row+src.s.y)*scr->stride)+(src.s.x*bp);
-			size_t doff=((row+dest.s.y)*scr->stride)+(dest.s.x*bp);
-			memmove((uint8_t*)scr->buffer+doff,(uint8_t*)scr->buffer+soff,line);
+	generation=scr->generation;
+	for(y=0;y<copy_height;y++){
+		size_t row=dest.s.y>src.s.y?copy_height-1-y:y;
+		size_t soff=((row+src.s.y)*scr->stride)+(src.s.x*bp);
+		size_t doff=((row+dest.s.y)*scr->stride)+(dest.s.x*bp);
+		/* Uncached framebuffers copy slowly; never mask interrupts for a whole screen. */
+		if(y&&!(y%MOVE_BLOCK_LOCK_ROWS)){
+			spinlock_unlock_irqrestore(&scr->lock,flags);
+			flags=spinlock_lock_irqsave(&scr->lock);
+			if(unlikely(scr->changing||scr->flushing||scr->generation!=generation)){
+				r=EBUSY;
+				goto done;
+			}
 		}
-	}else{
-		for(y=0;y<copy_height;y++){
-			size_t soff=((y+src.s.y)*scr->stride)+(src.s.x*bp);
-			size_t doff=((y+dest.s.y)*scr->stride)+(dest.s.x*bp);
-			memmove((uint8_t*)scr->buffer+doff,(uint8_t*)scr->buffer+soff,line);
-		}
+		memmove((uint8_t*)scr->buffer+doff,(uint8_t*)scr->buffer+soff,line);
 	}
 	dirty=(area){dest.s,{dest.s.x+copy_width,dest.s.y+copy_height}};
 	r=screen_mark_dirty_locked(scr,&dirty);

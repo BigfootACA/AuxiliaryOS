@@ -13,7 +13,9 @@
 #include<stdint.h>
 #include<errno.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<libfdt.h>
+#include<kernel/core/cmdline.h>
 #include<kernel/core/fdt.h>
 #include<kernel/core/of.h>
 #include<kernel/core/log.h>
@@ -51,10 +53,23 @@ static int screen_vconsole_putc(device*dev,bool nonblock,uint8_t c){
 	return 1;
 }
 
+static uint32_t vconsole_scale;
+
+REGISTER_EARLY_CMDLINE(vconsole_scale){
+	.key="vconsole_scale=",
+	.type=cmd_cb_unsigned,
+	.target.ptr=&vconsole_scale,
+	.val_len=sizeof(vconsole_scale),
+	.min.uint32=1,
+	.max.uint32=8,
+};
+
 static int screen_vconsole_probe(device*dev){
 	int r;
 	device*p;
 	screen*scr;
+	screen_info info;
+	uint16_t scale;
 	struct screen_vconsole*con;
 	if(unlikely(!dev||!dev->driver||!(con=dev->data)))RET(EINVAL);
 	if(unlikely(!(p=dev->parent)||!p->driver))RET(EINVAL);
@@ -69,6 +84,12 @@ static int screen_vconsole_probe(device*dev){
 		con->con.screen=NULL;
 		return r;
 	}
+	if((r=screen_get_info(scr,&info))==0){
+		/* Keep text legible on high-density panels: one step per 1000 lines. */
+		scale=(uint16_t)(vconsole_scale?vconsole_scale:MAX(1U,info.height/1000U));
+		if(scale>1&&(r=vconsole_set_scale(&con->con,scale))!=0)
+			dev_warn(dev,"vconsole scale %u unavailable: %s",scale,strerror(r));
+	}
 	dev_info(
 		dev,"vconsole initialized with %"FMT_U64"x%"FMT_U64,
 		con->con.cols_cnt,con->con.rows_cnt
@@ -78,11 +99,16 @@ static int screen_vconsole_probe(device*dev){
 
 static int screen_vconsole_remove(device*dev){
 	struct screen_vconsole*con=dev?dev->data:NULL;
+	int r;
 	if(!con)return EINVAL;
+	/* The log flush callback draws on the screen released below. */
+	if((r=serial_logger_unregister(dev))!=0&&r!=ENOENT)return r;
 	if(con->con.screen){
 		display_put_screen(con->con.screen);
 		con->con.screen=NULL;
 	}
+	free(con->con.glyph);
+	con->con.glyph=NULL,con->con.glyph_size=0;
 	return 0;
 }
 
