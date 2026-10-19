@@ -43,6 +43,16 @@ static int identity_memory_selftest(void){
 	if(!check(source&&!virt_identity_memory_refresh(source),"install the first complete identity snapshot"))goto done;
 	a=virt_vm_memory(vm);
 	if(!check(find_slot(a,start,NULL,&initial),"capture the real initial pin"))goto done;
+	bool reused=true;
+	for(unsigned iteration=0;iteration<32;iteration++){
+		if(virt_vm_invalidate_start(vm))reused=false;
+		virt_vm_invalidate_end(vm);
+		if(virt_identity_memory_refresh(source))reused=false;
+		virt_memory_view*current_view=virt_vm_memory(vm);
+		if(current_view!=a||virt_vm_memory_revoked(vm))reused=false;
+		virt_memory_view_unref(current_view);
+	}
+	check(reused,"firmware-only retirement reuses the exact immutable view without generation or pin churn");
 	if(!check(
 		!mm_map_pinned(mm,peer,second,0,PAGE_SIZE,VM_READ|VM_WRITE)&&!virt_identity_memory_refresh(source),
 		"add another mapping through the normal invalidation transaction"
@@ -54,12 +64,19 @@ static int identity_memory_selftest(void){
 		"rebuild after an actual source permission change"
 	))goto done;
 	c=virt_vm_memory(vm);
+	check(virt_vm_rearm_memory(vm,b)==EAGAIN,"a retired source view cannot replace the current permission snapshot");
 	check(
 		!mm_user_pages_valid(initial.user_pages)&&find_slot(c,start,NULL,&protected)&&protected.user_pages!=initial.user_pages,
 		"invalidated pins are replaced while retained old readers keep ownership"
 	);
 	uintn_t physical=0;
 	check(virt_memory_translate(c,start,1,VIRT_MEMORY_WRITE,&physical)==EACCES,"replacement enforces the new read-only permission");
+	if(!check(!mm_protect_pinned(mm,start,PAGE_SIZE,VM_READ|VM_WRITE),"invalidate the current source pin before an explicit rearm"))goto done;
+	check(virt_vm_rearm_memory(vm,c)==EAGAIN&&virt_vm_memory_revoked(vm),"invalidated current pins remain closed instead of restoring stale rights");
+	if(!check(
+		!mm_protect_pinned(mm,start,PAGE_SIZE,VM_READ)&&!virt_identity_memory_refresh(source),
+		"fresh source pins restore only the requested read rights"
+	))goto done;
 	virt_memory_slot stable={0};
 	if(!check(find_slot(c,peer,NULL,&stable),"capture the unaffected peer pin"))goto done;
 	if(!check(!mm_unmap_pinned(mm,start,PAGE_SIZE)&&!virt_identity_memory_refresh(source),"remove a source mapping and rebuild"))goto done;

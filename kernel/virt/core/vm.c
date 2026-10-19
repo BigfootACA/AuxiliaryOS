@@ -111,6 +111,16 @@ int virt_vm_replace_memory(virt_vm*vm,virt_memory_view*expected,virt_memory_view
 	return result;
 }
 
+int virt_vm_rearm_memory(virt_vm*vm,virt_memory_view*expected){
+	if(!vm||!expected)return EINVAL;
+	int result=mutex_lock(&vm->control);
+	if(result)return result;
+	if(vm->memory!=expected)result=EAGAIN;
+	else result=install_memory_locked(vm,expected);
+	mutex_unlock(&vm->control);
+	return result;
+}
+
 int virt_vm_invalidate_start(virt_vm*vm){
 	if(!vm)return EINVAL;
 	uintn_t flags=spinlock_lock_irqsave(&vm->lock);

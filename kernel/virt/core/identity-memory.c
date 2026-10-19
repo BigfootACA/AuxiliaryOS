@@ -19,6 +19,7 @@ struct virt_identity_memory{
 	mm_notifier notifier;
 	mutex control;
 	virt_memory_view*snapshot;
+	uint64_t snapshot_epoch;
 	uint64_t epoch;
 	bool dead;
 };
@@ -126,6 +127,15 @@ static mm_user_pages*reuse_pages(virt_identity_memory*source,virt_memory_view*ol
 	return NULL;
 }
 
+static int validate_publication(virt_identity_memory*source,uint64_t epoch){
+	if(__atomic_load_n(&source->epoch,__ATOMIC_ACQUIRE)==epoch)return 0;
+	/* An added VMA need not invalidate any old pin. If it raced publication,
+	 * keep entry closed until a snapshot including that mapping is installed. */
+	int result=virt_vm_invalidate_start(source->vm);
+	virt_vm_invalidate_end(source->vm);
+	return result?:EAGAIN;
+}
+
 int virt_identity_memory_refresh(virt_identity_memory*source){
 	if(!source)return EINVAL;
 	int result=mutex_lock(&source->control);
@@ -134,7 +144,12 @@ int virt_identity_memory_refresh(virt_identity_memory*source){
 	virt_memory_view*old=virt_vm_memory(source->vm),*next=NULL;
 	unsigned count=0;
 	unsigned capacity=virt_memory_view_slot_count(old);
-	uint64_t epoch=0;
+	uint64_t epoch=__atomic_load_n(&source->epoch,__ATOMIC_ACQUIRE);
+	if(old==source->snapshot&&epoch==source->snapshot_epoch&&virt_memory_view_valid(old)){
+		result=virt_vm_rearm_memory(source->vm,old);
+		if(!result)result=validate_publication(source,epoch);
+		goto done;
+	}
 	for(;;){
 		if(!capacity||capacity>SIZE_MAX/sizeof(*ranges)){
 			result=EOVERFLOW;
@@ -183,9 +198,11 @@ int virt_identity_memory_refresh(virt_identity_memory*source){
 		goto done;
 	}
 	result=virt_vm_replace_memory(source->vm,old,next);
+	if(!result)result=validate_publication(source,epoch);
 	if(!result){
 		virt_memory_view*previous=source->snapshot;
 		source->snapshot=virt_memory_view_ref(next);
+		source->snapshot_epoch=epoch;
 		virt_memory_view_unref(previous);
 	}
 done:

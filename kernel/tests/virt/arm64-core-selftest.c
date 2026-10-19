@@ -111,8 +111,16 @@ static void memory_tests(core_fixture*f){
 	check(f->state.x[12]==35&&f->state.q[8][0]==UINT64_C(0x5a5a5a5a5a5a5a5a),"generic register operations preserve GPR and SIMD banks");
 	virt_memory_view*old=virt_vm_memory(f->vm);
 	uint64_t before=virt_memory_view_generation(old);
+	check(!virt_vm_invalidate_start(f->vm)&&!virt_vm_invalidate_start(f->vm),"nest two admission and hardware root retirement transactions");
+	check(virt_vm_rearm_memory(f->vm,old)==EAGAIN,"rearm cannot reopen memory while an invalidation is active");
+	virt_vm_invalidate_end(f->vm);
+	check(virt_vm_rearm_memory(f->vm,old)==EAGAIN,"ending one nested invalidation does not restore admission");
+	virt_vm_invalidate_end(f->vm);
+	check(!virt_vm_rearm_memory(f->vm,old)&&generation(f->vm)==before,"explicit rearm preserves the immutable memory generation");
+	check(run_for(f,native_fixture_basic,VIRT_EXIT_HVC,0,35)&&original[1]==42,"the existing vCPU executes against restored hardware tables");
 	virt_memory_slot data={.address=CORE_DATA,.size=PAGE_SIZE,.access=VIRT_MEMORY_READ|VIRT_MEMORY_WRITE,.backing=f->replacement};
 	check(!virt_vm_update_slot(f->vm,1,&data)&&generation(f->vm)==before+1,"replace live data backing and publish exactly one new generation");
+	check(virt_vm_rearm_memory(f->vm,old)==EAGAIN,"stale immutable view cannot reopen different physical backing");
 	check(run_for(f,native_fixture_basic,VIRT_EXIT_HVC,0,73)&&replacement[0]==4&&replacement[1]==80,"existing vCPU executes against new physical backing");
 	check(original[1]==42,"replaced root never writes to the retired guest data page");
 	uintn_t physical=0;
@@ -201,7 +209,10 @@ static void quiescence_test(core_fixture*f){
 	check(generation(f->vm)==before+1,"quiescent update publishes one complete generation");
 	for(unsigned i=0;i<ARRAY_SIZE(children);i++)if(children[i]){
 		int result=-1;
-		check(!task_join(children[i],&result)&&!result&&workers[i].exit.reason==VIRT_EXIT_TIMESLICE,"masked generic guest returns and joins after its deadline");
+		check(
+			!task_join(children[i],&result)&&!result&&workers[i].exit.reason==VIRT_EXIT_TIMESLICE,
+			"masked generic guest returns and joins after its deadline"
+		);
 		check(workers[i].exit.memory_generation==before,"in-flight exit identifies the generation it actually executed");
 	}
 	if(children[0]&&children[1])check(workers[0].cpu!=workers[1].cpu,"shared-root generic vCPUs execute on different host PEs");
@@ -240,6 +251,9 @@ static void lifetime_test(core_fixture*f){
 	check(!virt_vm_stop(borrowed),"VM stop cancels every member vCPU");
 	check(!virt_vcpu_run(f->vcpu,CORE_BUDGET,&exit)&&exit.reason==VIRT_EXIT_CANCELLED,"terminal VM stop prevents further execution");
 	check(virt_vm_update_slot(borrowed,1,NULL)==ESHUTDOWN,"stopped VM cannot publish another memory root");
+	virt_memory_view*stopped=virt_vm_memory(borrowed);
+	check(virt_vm_rearm_memory(borrowed,stopped)==ESHUTDOWN,"rearming retained memory cannot restart a terminal VM");
+	virt_memory_view_unref(stopped);
 	check(virt_vcpu_set_state(f->vcpu,&f->state,sizeof(f->state))==ESHUTDOWN,"individual register reset cannot restart a stopped VM");
 	check(!virt_vcpu_get_state(f->vcpu,&f->state,sizeof(f->state)),"vCPU ownership survives release of the creator's VM reference");
 	check(!virt_vcpu_run(f->vcpu,CORE_BUDGET,&exit)&&exit.reason==VIRT_EXIT_CANCELLED,"surviving vCPU still observes the VM's terminal state");
