@@ -268,9 +268,26 @@ int adb_sync_service(adb_session *s)
 		if (r)
 			break;
 		path[length] = 0;
-		if (path[0] != '/' || memchr(path, 0, length)) {
+		if (memchr(path, 0, length)) {
 			r = EINVAL;
 			break;
+		}
+		/*
+		 * Filesystem URLs such as "vfat://[block:partlabel:modem]/x" are
+		 * paths too. The host aborts on anything but a STAT reply to STAT,
+		 * so an unusable path stats as missing rather than failing.
+		 */
+		if (path[0] != '/' && !file_path_is_url(path)) {
+			if (id != SYNC_STAT) {
+				r = EINVAL;
+				break;
+			}
+			uint32_t words[4] = { usb_cpu_to_le32(SYNC_STAT), 0, 0, 0 };
+
+			r = adb_stream_write(s, words, sizeof(words));
+			if (r)
+				break;
+			continue;
 		}
 		switch (id) {
 		case SYNC_STAT:
