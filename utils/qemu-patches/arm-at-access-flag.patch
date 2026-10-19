@@ -1,0 +1,51 @@
+From 31b8d287b7fe59d135b836cacaaa364efe598ec0 Mon Sep 17 00:00:00 2001
+From: Zenghui Yu <zenghui.yu@linux.dev>
+Date: Mon, 30 Mar 2026 16:18:06 +0100
+Subject: [PATCH] target/arm: Don't skip access flag fault for AccessType_AT
+
+Backport of QEMU commit 31b8d287b7fe59d135b836cacaaa364efe598ec0 to
+v10.2.0. Address translation must report AF=0 when HA is disabled. Keep
+the debugger's intentional exception and optional AT AF updates unchanged.
+
+Upstream: https://github.com/qemu/qemu/commit/31b8d287b7fe59d135b836cacaaa364efe598ec0
+Fixes: efebeec13d07 ("target/arm: Skip AF and DB updates for AccessType_AT")
+Signed-off-by: Zenghui Yu <zenghui.yu@linux.dev>
+Reviewed-by: Peter Maydell <peter.maydell@linaro.org>
+Signed-off-by: Peter Maydell <peter.maydell@linaro.org>
+
+diff --git a/target/arm/ptw.c b/target/arm/ptw.c
+--- a/target/arm/ptw.c
++++ b/target/arm/ptw.c
+@@ -2118,6 +2118,14 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
+     descaddr &= ~(hwaddr)(page_size - 1);
+     descaddr |= (address & (page_size - 1));
+
++    if (likely(!ptw->in_debug)) {
++        /* Check descriptor AF bit */
++        if (!(descriptor & (1 << 10)) && !param.ha) {
++            fi->type = ARMFault_AccessFlag;
++            goto do_fault;
++        }
++    }
++
+     /*
+      * For AccessType_AT, DB is not updated (AArch64.SetDirtyFlag),
+      * and it is IMPLEMENTATION DEFINED whether AF is updated
+@@ -2127,15 +2135,9 @@ static bool get_phys_addr_lpae(CPUARMState *env, S1Translate *ptw,
+         /*
+          * Access flag.
+          * If HA is enabled, prepare to update the descriptor below.
+-         * Otherwise, pass the access fault on to software.
+          */
+-        if (!(descriptor & (1 << 10))) {
+-            if (param.ha) {
+-                new_descriptor |= 1 << 10; /* AF */
+-            } else {
+-                fi->type = ARMFault_AccessFlag;
+-                goto do_fault;
+-            }
++        if (!(descriptor & (1 << 10)) && param.ha) {
++            new_descriptor |= 1 << 10; /* AF */
+         }
+
+         /*
