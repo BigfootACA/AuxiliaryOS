@@ -104,10 +104,17 @@ static void pdc_set_enabled_locked(qcom_pdc*pdc,unsigned pin,bool enabled){
 	}
 }
 
+/*
+ * qcom,pdc-ranges name GIC SPI numbers, while GIC hwirqs count SPIs from
+ * IRQ_SPI_BASE; parent hwirqs are converted at every boundary.
+ */
 static pdc_pin_region*pdc_find_parent_region(qcom_pdc*pdc,uint64_t hwirq){
+	uint64_t spi;
+	if(hwirq<IRQ_SPI_BASE)return NULL;
+	spi=hwirq-IRQ_SPI_BASE;
 	for(unsigned i=0;i<pdc->region_count;i++){
 		pdc_pin_region*region=&pdc->regions[i];
-		if(hwirq>=region->parent_base&&hwirq<(uint64_t)region->parent_base+region->count)return region;
+		if(spi>=region->parent_base&&spi<(uint64_t)region->parent_base+region->count)return region;
 	}
 	return NULL;
 }
@@ -121,7 +128,7 @@ static int pdc_hwirq_to_pin(qcom_pdc*pdc,uint64_t hwirq,uint32_t*pin){
 	}
 	region=pdc->parent_hwirq_binding?pdc_find_parent_region(pdc,hwirq):NULL;
 	if(!region)return ENOENT;
-	*pin=region->pin_base+(uint32_t)(hwirq-region->parent_base);
+	*pin=region->pin_base+(uint32_t)(hwirq-IRQ_SPI_BASE-region->parent_base);
 	return 0;
 }
 
@@ -243,7 +250,7 @@ static int pdc_map(irq_domain*domain,irq_data*data){
 		if(data->hwirq>=pdc->pin_count)return EINVAL;
 		region=pdc_find_region(pdc,data->hwirq);
 		if(!region)return ENOENT;
-		parent_hwirq=(uint64_t)region->parent_base+data->hwirq-region->pin_base;
+		parent_hwirq=IRQ_SPI_BASE+(uint64_t)region->parent_base+data->hwirq-region->pin_base;
 	}else{
 		parent_hwirq=data->hwirq;
 		region=pdc_find_parent_region(pdc,parent_hwirq);
