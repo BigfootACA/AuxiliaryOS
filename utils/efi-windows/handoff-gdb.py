@@ -10,6 +10,7 @@ import gdb
 
 sys.path.insert(0, str(Path(globals().get('__file__', 'utils/efi-windows/handoff-gdb.py')).resolve().parent))
 from native_state import collect_current_thread, collect_native_state, NativeStateError
+from native_threads import collect_process_threads
 from native_memory import lower_memory, stage1_memory, NativeMemoryError, PhysicalRamReader
 
 
@@ -233,6 +234,7 @@ def windows_state(cpus):
             try:
                 state = collect_native_state(read, word('VBAR_EL1'))
                 state['observed_thread'] = thread.num
+                state['process_threads'] = collect_process_threads(read, state)
                 physical = None
                 try:
                     physical = PhysicalRamReader(gdb.execute, json.loads(os.environ.get('EFI_WINDOWS_RAM_RANGES', '[]')))
