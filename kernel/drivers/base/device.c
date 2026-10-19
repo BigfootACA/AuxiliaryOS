@@ -493,7 +493,8 @@ static void device_report_not_started(void){
 	devices=device_snapshot(&total);
 	for(size_t i=0;i<total;i++){
 		device*dev=devices[i];
-		if(!dev||!dev->driver||dev->status==DEVICE_STARTED)continue;
+		/* A deferred device is still waiting for a supplier, not a fault worth a line. */
+		if(!dev||!dev->driver||dev->status==DEVICE_STARTED||dev->status==DEVICE_DEFERRED)continue;
 		log_info("not started %s (%s): %s",dev->id,dev->driver->id,device_status_name(dev->status));
 	}
 	free(devices);

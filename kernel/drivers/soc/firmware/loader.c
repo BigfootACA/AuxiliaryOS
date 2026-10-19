@@ -164,6 +164,12 @@ static int firmware_open_relative(file**out,const firmware*reference,const char*
 	return firmware_open(out,name);
 }
 
+/* Every load is announced, so a missing image is visible before its consumer reports it. */
+static void firmware_log_loading(device*dev,const char*name){
+	if(dev)dev_info(dev,"loading firmware %s",name?:"(null)");
+	else log_info("loading firmware %s",name?:"(null)");
+}
+
 int request_firmware(const firmware**out,const char*name,device*dev){
 	firmware*fw=NULL;
 	file*fo=NULL;
@@ -172,6 +178,7 @@ int request_firmware(const firmware**out,const char*name,device*dev){
 	int r;
 	if(unlikely(!out))return EINVAL;
 	*out=NULL;
+	firmware_log_loading(dev,name);
 	if((r=firmware_open(&fo,name))!=0)goto fail;
 	if(unlikely((r=file_read_all(fo,&data,&size))!=0))goto fail;
 	if(unlikely(!(fw=zalloc(sizeof(*fw))))){
@@ -199,6 +206,7 @@ static int request_firmware_into_buf_common(
 	int r;
 	if(unlikely(!out||!buffer||!capacity))return EINVAL;
 	*out=NULL;
+	firmware_log_loading(dev,name);
 	if((r=firmware_open_relative(&fo,reference,name))!=0)goto fail;
 	if(unlikely((r=file_get_size(fo,&size))!=0))goto fail;
 	if(unlikely(!size)){

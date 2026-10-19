@@ -56,13 +56,14 @@ static int scsi_scan_test_unit_ready(scsi_device*d){
 	return r;
 }
 
+/* INQUIRY text is space padded, though some devices (UFS among them) pad with
+ * NUL; neither the padding nor any other unprintable byte belongs in a name. */
 static void inquiry_string(char*out,size_t out_size,const uint8_t*in,size_t length){
-	size_t start=0,end=length,n;
-	while(start<length&&in[start]==' ')start++;
-	while(end>start&&in[end-1]==' ')end--;
-	n=MIN(end-start,out_size-1);
-	for(size_t i=0;i<n;i++)out[i]=in[start+i]>=0x20&&in[start+i]<0x7f?
-		(char)in[start+i]:'?';
+	size_t start=0,end=length,n=0;
+	while(start<length&&(in[start]==' '||!in[start]))start++;
+	while(end>start&&(in[end-1]==' '||!in[end-1]))end--;
+	for(size_t i=start;i<end&&n<out_size-1;i++)
+		if(in[i]>=0x20&&in[i]<0x7f)out[n++]=(char)in[i];
 	out[n]=0;
 }
 

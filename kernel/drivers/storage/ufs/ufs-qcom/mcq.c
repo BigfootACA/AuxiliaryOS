@@ -390,7 +390,7 @@ int qcom_ufs_setup_mcq(qcom_ufs *q)
 				 q->mcq_sq_dma, q->mcq_cq_dma);
 	}
 	if (q->dev)
-		dev_info(q->dev,
+		dev_verb(q->dev,
 			 "MCQ CAP %#x MCQCAP %#x depth %u HCI %#" FMT_H64
 			 " config %#x SQD %#x CQD %#x",
 			 q->capabilities, q->mcq_capabilities, q->mcq_depth, q->physical,

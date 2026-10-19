@@ -129,13 +129,13 @@ int qcom_ufs_icc_init(qcom_ufs*q){
 	errno=0,q->icc_ddr=icc_get(q->dev,"ufs-ddr");
 	if(!q->icc_ddr){
 		r=errno?:ENODEV;
-		dev_err(q->dev,"failed to acquire UFS-DDR interconnect: %s",strerror(r));
+		if(r!=EPROBE_DEFER)dev_err(q->dev,"failed to acquire UFS-DDR interconnect: %s",strerror(r));
 		return r;
 	}
 	errno=0,q->icc_cpu=icc_get(q->dev,"cpu-ufs");
 	if(!q->icc_cpu){
 		r=errno?:ENODEV;
-		dev_err(q->dev,"failed to acquire CPU-UFS interconnect: %s",strerror(r));
+		if(r!=EPROBE_DEFER)dev_err(q->dev,"failed to acquire CPU-UFS interconnect: %s",strerror(r));
 		goto fail;
 	}
 	if((r=qcom_ufs_icc_set_bw(q,max.mem,max.cfg))!=0){

@@ -417,7 +417,7 @@ static int tpdm_probe(device*dev){
 	spinlock_lock(&tpdm_registry_lock);
 	tpdm->registered=true,tpdm->next=tpdm_registry,tpdm_registry=tpdm;
 	spinlock_unlock(&tpdm_registry_lock);
-	dev_info(dev,"TPDM datasets %#x, DSB %u-bit, CMB %u-bit",tpdm->datasets,tpdm->dsb_element_bits,tpdm->cmb_element_bits);
+	dev_verb(dev,"TPDM datasets %#x, DSB %u-bit, CMB %u-bit",tpdm->datasets,tpdm->dsb_element_bits,tpdm->cmb_element_bits);
 	return 0;
 
 	fail:

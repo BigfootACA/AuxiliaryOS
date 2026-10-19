@@ -22,7 +22,7 @@ typedef enum log_level{
 #define LOG_FEATURE_SHOW_STACK 0x00000004 // show stack backtrace every log line
 #define LOG_FEATURE_FAST_FLUSH 0x00000008 // flush output every line
 #define LOG_FEATURE_REFLUSH    0x00000010 // write old log to new backend
-#define LOG_MAX_USAGE (64U*1024U)
+#define LOG_MAX_USAGE (128U*1024U)
 
 // the longest single line the buffer will hold, including the header it grows
 #define LOG_LINE_MAX (16U*1024U)

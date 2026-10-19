@@ -260,7 +260,7 @@ static int tpda_probe(device*dev){
 	spinlock_lock(&tpda_registry_lock);
 	tpda->registered=true,tpda->next=tpda_registry,tpda_registry=tpda;
 	spinlock_unlock(&tpda_registry_lock);
-	dev_info(dev,"TPDA trace ID %#x",tpda->atid);
+	dev_verb(dev,"TPDA trace ID %#x",tpda->atid);
 	return 0;
 
 	fail:

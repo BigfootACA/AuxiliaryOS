@@ -104,7 +104,7 @@ static int pmic_arb_bus_init(pmic_arb*arb,of_node*node,unsigned id){
 	bus->intr=pmic_arb_map_resource(arb->dev,node,"intr",&bus->intr_size);
 	bus->cnfg=pmic_arb_map_resource(arb->dev,node,"cnfg",&bus->cnfg_size);
 	if(!bus->intr||!bus->cnfg)return ENODEV;
-	dev_info(arb->dev,"SPMI bus %u: intr %#"FMT_H64"/%zu cnfg %#"FMT_H64"/%zu",id,
+	dev_verb(arb->dev,"SPMI bus %u: intr %#"FMT_H64"/%zu cnfg %#"FMT_H64"/%zu",id,
 		(uint64_t)(uintptr_t)bus->intr,bus->intr_size,
 		(uint64_t)(uintptr_t)bus->cnfg,bus->cnfg_size);
 	if(arb->revision==PMIC_ARB_V8){
@@ -170,7 +170,7 @@ static int pmic_arb_get_core_resources(pmic_arb*arb){
 	arb->version=version;
 	arb->features=arb_read(arb->core,PMIC_ARB_FEATURES);
 	pmic_arb_record_identity(arb);
-	dev_info(arb->dev,"SPMI arbiter: core %#"FMT_H64"/%zu version %#x",
+	dev_verb(arb->dev,"SPMI arbiter: core %#"FMT_H64"/%zu version %#x",
 		(uint64_t)(uintptr_t)arb->core,arb->core_size,version);
 	if(version<PMIC_ARB_VERSION_V2_MIN)arb->revision=PMIC_ARB_V1;
 	else if(version<PMIC_ARB_VERSION_V3_MIN)arb->revision=PMIC_ARB_V2;
