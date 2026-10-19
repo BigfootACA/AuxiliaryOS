@@ -24,6 +24,7 @@ typedef struct efi_el1_thread{
 	arm64_native_state state;
 	unsigned id;
 	bool initialized;
+	bool exception_pending;
 	efi_arm64_cpu_state*translation_lease;
 }efi_el1_thread;
 

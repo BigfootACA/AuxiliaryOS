@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"el1-private.h"
+#include"thread-state.h"
 #include<kernel/core/irq.h>
 #include<kernel/core/log.h>
 #include<kernel/task/handoff.h>
@@ -58,6 +59,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		first=false;
 		virt_exit exit={0};
 		unsigned flags=thread->translation_lease?VIRT_RUN_UNCHANGED_TRANSLATION_WRITES:0;
+		if(image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2)flags=VIRT_RUN_ARM64_NV_EL2;
 		error=virt_vcpu_run_flags(thread->vcpu,MIN(EFI_EL1_BUDGET_US,info.max_budget_us),flags,&exit);
 		efi_el1_release_lease(thread);
 		if(error==EAGAIN||error==EBUSY){
@@ -69,8 +71,20 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 			return;
 		}
 		efi_el1_import(image,owner,&context->arm64,&exit);
-		if(exit.memory_invalidated)continue;
 		if(!efi_event_live(image->domain))task_exit_signal(SIGKILL);
+		if(thread->exception_pending){
+			arm64_native_state*state=&thread->state;
+			bool adopted=efi_arm64_exception_adopt(
+				image,&context->arm64,state->sys[NATIVE_ELR],state->sys[NATIVE_SPSR],state->sys[NATIVE_ESR],state->sys[NATIVE_FAR]
+			);
+			if(!adopted){
+				fault(image,context,"unavailable virtual EL2 exception vector or invalid exception state");
+				return;
+			}
+		}
+		/* Retain a just-captured hardware bank even when memory revocation
+		 * requires retrying the handler's current instruction on a new view. */
+		if(exit.memory_invalidated)continue;
 		if((exit.reason==VIRT_EXIT_INTERRUPT||exit.reason==VIRT_EXIT_TIMESLICE)&&missing_exception_vector(image)){
 			fault(image,context,"unavailable EL1 exception vector");
 			return;
@@ -80,6 +94,15 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 				if((exit.arm64.esr&UINT16_MAX)==EFI_SVC_IMMEDIATE){
 					(void)efi_execution_syscall(&image->binding,owner,context);
 					break;
+				}
+				if(image->arm64_cpu.highest_level==ARM64_EMULATED_LEVEL_EL2){
+					/* Native HVC already advanced PC; the shared emulation
+					 * helper accepts the original instruction address. */
+					context->arm64.elr-=sizeof(uint32_t);
+					if(efi_arm64_hypercall(image,&context->arm64,(uint16_t)exit.arm64.esr))break;
+					context->arm64.elr+=sizeof(uint32_t);
+					fault(image,context,"unavailable virtual EL2 hypercall vector or stack");
+					return;
 				}
 				if(exit.arm64.esr&UINT16_MAX){
 					fault(image,context,"unsupported EL1 hypercall immediate");
@@ -96,6 +119,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 				context->arm64.elr+=sizeof(uint32_t);
 				break;
 			case VIRT_EXIT_SYSREG:
+			case VIRT_EXIT_ERET:
 				if(efi_execution_emulate_register(image,context))break;
 				fault(image,context,"unsupported EL1 system register or instruction");
 				return;

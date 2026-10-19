@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 #include"el1-private.h"
+#include"el2-registers.h"
 
 typedef struct translation_register{
 	arm64_stage1_register firmware;
@@ -19,13 +20,16 @@ typedef struct thread_register{
 	arm64_native_sysreg native;
 }thread_register;
 
-static const thread_register threads[]={
+static const thread_register banked[]={
 	{ARM64_EMULATED_VBAR,NATIVE_VBAR},
-	{ARM64_EMULATED_TPIDR,NATIVE_TPIDR1},
 	{ARM64_EMULATED_SPSR,NATIVE_SPSR},
 	{ARM64_EMULATED_ELR,NATIVE_ELR},
 	{ARM64_EMULATED_ESR,NATIVE_ESR},
 	{ARM64_EMULATED_FAR,NATIVE_FAR},
+};
+
+static const thread_register common[]={
+	{ARM64_EMULATED_TPIDR,NATIVE_TPIDR1},
 	{ARM64_EMULATED_PAR,NATIVE_PAR},
 	{ARM64_EMULATED_CPACR,NATIVE_CPACR},
 };
@@ -45,19 +49,40 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 		thread->initialized=true;
 	}
 	efi_arm64_cpu_state*shared;
-	int error=efi_arm64_cpu_begin(image->domain,&shared);
+	arm64_stage1_level level=efi_arm64_cpu_current_level(image);
+	bool nv=level==ARM64_STAGE1_EL2;
+	int error=efi_arm64_cpu_begin_level(image->domain,level,&shared);
 	if(error)return error;
-	for(unsigned index=0;index<ARRAY_SIZE(translations);index++)
+	if(nv){
+		arm64_stage1_nv_registers effective;
+		error=arm64_stage1_export_nv(&shared->translation,&effective);
+		if(!error){
+			state->sys[NATIVE_SCTLR]=effective.sctlr;
+			state->sys[NATIVE_TCR]=effective.tcr;
+			state->sys[NATIVE_TTBR0]=effective.ttbr0;
+			state->sys[NATIVE_TTBR1]=effective.ttbr1;
+			state->sys[NATIVE_MAIR]=effective.mair;
+		}
+	}else for(unsigned index=0;index<ARRAY_SIZE(translations);index++)
 		state->sys[translations[index].native]=shared->translation.registers[translations[index].firmware];
-	/* The first write must reach the ordinary handler and its once-only
-	 * warning. A lease keeps this exact shared snapshot stable during run. */
-	if(accelerate&&shared->mmu_warned&&shared->mmu_pending){
+	/* NV conversion and optional EL1 acceleration both need a stable shared
+	 * snapshot. Writers drain the lease after the bounded entry returns;
+	 * every first write still reaches its ordinary once-only warning. */
+	if(!error&&(nv||(accelerate&&shared->mmu_warned&&shared->mmu_pending))){
 		efi_arm64_cpu_run_acquire_locked(shared);
 		thread->translation_lease=shared;
 	}
 	efi_arm64_cpu_end(shared);
-	for(unsigned index=0;index<ARRAY_SIZE(threads);index++)
-		state->sys[threads[index].native]=image->arm64_cpu.registers[threads[index].firmware];
+	if(error)return error;
+	/* NV1 leaves same-level exception state at physical EL1. A zero saved
+	 * mode distinguishes that fresh hardware bank from client-owned writes
+	 * at the first exit after a real S1 exception. Firmware executes its
+	 * installed vector; the frontend adopts the bank before emulating it. */
+	for(unsigned index=0;index<ARRAY_SIZE(banked);index++)
+		state->sys[banked[index].native]=nv?0:image->arm64_cpu.registers[banked[index].firmware];
+	if(nv)state->sys[NATIVE_VBAR]=image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR];
+	for(unsigned index=0;index<ARRAY_SIZE(common);index++)
+		state->sys[common[index].native]=image->arm64_cpu.registers[common[index].firmware];
 	memcpy(state->x,context->gregs,sizeof(state->x));
 	static_assert(sizeof(state->q)==sizeof(context->vregs));
 	memcpy(state->q,context->vregs,sizeof(state->q));
@@ -65,36 +90,53 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 	state->fpsr=context->fpsr;
 	state->pc=context->elr;
 	state->sys[NATIVE_TPIDR0]=owner->user_tls;
+	/* EFI threads share the firmware BSP identity, including images which
+	 * can initiate a whole-machine handoff. Internal vCPU slot numbers are
+	 * not firmware processor affinities or the physical kexec destination. */
+	state->sys[NATIVE_MPIDR]=efi_arm64_boot_mpidr();
 	state->sp_el0=image->arm64_cpu.registers[ARM64_EMULATED_SP_EL0];
-	state->sp_el1=image->arm64_cpu.sp_el1;
+	state->sp_el1=nv?image->arm64_cpu.sp_el2:image->arm64_cpu.sp_el1;
 	bool stack=image->arm64_cpu.registers[ARM64_EMULATED_SPSEL]!=0;
 	if(stack)state->sp_el1=context->sp;
 	else state->sp_el0=context->sp;
 	state->pstate=(context->spsr&ARM64_EMULATED_NZCV_MASK)|image->arm64_cpu.registers[ARM64_EMULATED_DAIF];
 	state->pstate|=stack?ARM64_NATIVE_PSTATE_EL1H:ARM64_NATIVE_PSTATE_EL1T;
+	thread->exception_pending=false;
 	error=virt_vcpu_set_state(thread->vcpu,state,sizeof(*state));
 	if(error)efi_el1_release_lease(thread);
 	return error;
 }
 
+static bool pending_exception(const arm64_native_state*state){
+	unsigned mode=state->sys[NATIVE_SPSR]&ARM64_EMULATED_MODE_MASK;
+	return mode==ARM64_NATIVE_PSTATE_EL1H||mode==ARM64_NATIVE_PSTATE_EL1T;
+}
+
 void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,const virt_exit*exit){
 	arm64_native_state*state=&image->el1->state;
+	bool nv=efi_arm64_cpu_current_level(image)==ARM64_STAGE1_EL2;
+	bool pending=nv&&pending_exception(state);
+	image->el1->exception_pending=pending;
+	uint64_t pstate=state->pstate;
 	memcpy(context->gregs,state->x,sizeof(state->x));
 	memcpy(context->vregs,state->q,sizeof(state->q));
 	context->fpcr=state->fpcr;
 	context->fpsr=state->fpsr;
 	context->elr=state->pc;
 	/* This is a service/callback frame, never a host ERET to guest EL1. */
-	context->spsr=state->pstate&ARM64_EMULATED_NZCV_MASK;
+	context->spsr=pstate&ARM64_EMULATED_NZCV_MASK;
 	context->esr=exit->arm64.esr;
 	context->far=exit->arm64.far;
-	for(unsigned index=0;index<ARRAY_SIZE(threads);index++)
-		image->arm64_cpu.registers[threads[index].firmware]=state->sys[threads[index].native];
-	bool stack=(state->pstate&ARM64_EMULATED_MODE_MASK)==ARM64_NATIVE_PSTATE_EL1H;
+	if(!nv)for(unsigned index=0;index<ARRAY_SIZE(banked);index++)
+		image->arm64_cpu.registers[banked[index].firmware]=state->sys[banked[index].native];
+	for(unsigned index=0;index<ARRAY_SIZE(common);index++)
+		image->arm64_cpu.registers[common[index].firmware]=state->sys[common[index].native];
+	bool stack=(pstate&ARM64_EMULATED_MODE_MASK)==ARM64_NATIVE_PSTATE_EL1H;
 	image->arm64_cpu.registers[ARM64_EMULATED_SPSEL]=stack;
 	image->arm64_cpu.registers[ARM64_EMULATED_SP_EL0]=state->sp_el0;
-	image->arm64_cpu.sp_el1=state->sp_el1;
-	image->arm64_cpu.registers[ARM64_EMULATED_DAIF]=state->pstate&ARM64_EMULATED_DAIF_MASK;
+	if(nv)image->arm64_cpu.sp_el2=state->sp_el1;
+	else image->arm64_cpu.sp_el1=state->sp_el1;
+	image->arm64_cpu.registers[ARM64_EMULATED_DAIF]=pstate&ARM64_EMULATED_DAIF_MASK;
 	context->sp=stack?state->sp_el1:state->sp_el0;
 	owner->user_tls=state->sys[NATIVE_TPIDR0];
 }

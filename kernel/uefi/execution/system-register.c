@@ -100,6 +100,7 @@ typedef enum efi_arm64_cache_instruction{
 typedef enum efi_arm64_firmware_instruction{
 	EFI_ARM64_SMC=0xD4000003,
 	EFI_ARM64_HVC=0xD4000002,
+	EFI_ARM64_ERET=0xD69F03E0,
 }efi_arm64_firmware_instruction;
 
 typedef enum efi_arm64_translation_instruction{
@@ -260,8 +261,9 @@ bool efi_execution_emulate_register(efi_execution*image,cpu_context*context){
 	uint32_t instruction;
 	uint64_t value;
 	if(context->arch!=ARCH_ARM64)return false;
-	if(cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS&&cpu->esr_data.EC!=ESR_EC_UNKNOWN)return false;
+	if(cpu->esr_data.EC!=ESR_EC_TRAP_SYS_REG_INS&&cpu->esr_data.EC!=ESR_EC_UNKNOWN&&cpu->esr_data.EC!=ESR_EC_TRAP_ERET)return false;
 	if(efi_arm64_cpu_fetch_instruction(image,cpu->elr,&instruction))return false;
+	if(cpu->esr_data.EC==ESR_EC_TRAP_ERET)return instruction==EFI_ARM64_ERET&&efi_arm64_exception_return(image,cpu);
 	if(cpu->esr_data.EC==ESR_EC_UNKNOWN&&(instruction&EFI_ARM64_FIRMWARE_MASK)==EFI_ARM64_HVC&&
 		image->arm64_cpu.highest_level==ARM64_EMULATED_LEVEL_EL2)
 		return efi_arm64_hypercall(image,cpu,(uint16_t)(instruction>>5));

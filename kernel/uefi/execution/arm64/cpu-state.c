@@ -4,6 +4,7 @@
 #include"../execution-private.h"
 #include<kernel/core/kexec.h>
 #include<kernel/core/log.h>
+#include<kernel/virt/engine.h>
 #include<reference/current_el.h>
 #include<reference/tcr.h>
 #include<reference/id_aa64mmfr0.h>
@@ -124,7 +125,13 @@ int efi_arm64_cpu_prepare(efi_domain*domain){
 	mutex_lock_uninterruptible(&domain->lifecycle_lock);
 	int error=prepare_level(domain,ARM64_STAGE1_EL1);
 	kexec_execution_level physical=KEXEC_LEVEL_EL1;
-	if(!error&&domain->execution==EFI_EXECUTION_EL0&&!kexec_arm64_preferred_level(&physical)&&physical==KEXEC_LEVEL_EL2)
+	bool upper=domain->execution==EFI_EXECUTION_EL0;
+	if(domain->execution==EFI_EXECUTION_EL1){
+		virt_engine_info info;
+		unsigned required=VIRT_ENGINE_ARM64_NV_EL2|VIRT_ENGINE_ARM64_NV_TRANSLATION_READS;
+		upper=!virt_engine_query(VIRT_ENGINE_AUTO,&info)&&(info.features&required)==required;
+	}
+	if(!error&&upper&&!kexec_arm64_preferred_level(&physical)&&physical==KEXEC_LEVEL_EL2)
 		error=prepare_level(domain,ARM64_STAGE1_EL2);
 	mutex_unlock(&domain->lifecycle_lock);
 	return error;

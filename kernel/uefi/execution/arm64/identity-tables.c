@@ -13,11 +13,14 @@ static bool eligible(const vm_area*area){
 	return physical<=UINT64_MAX-(uint64_t)area->offset&&physical+(uint64_t)area->offset==area->start;
 }
 
-static uint64_t leaf_value(const vm_area*area,uint64_t address){
+static uint64_t leaf_value(const efi_arm64_cpu_state*state,const vm_area*area,uint64_t address){
 	if(!area||area->start>address)return 0;
 	uint64_t value=address|EFI_ARM64_TABLE_VALID|EFI_ARM64_TABLE_NEXT|EFI_ARM64_TABLE_AF|EFI_ARM64_TABLE_ATTR;
 	if(!(area->prot&VM_WRITE))value|=EFI_ARM64_TABLE_RO;
-	if(!(area->prot&VM_EXEC))value|=EFI_ARM64_TABLE_PXN|EFI_ARM64_TABLE_UXN;
+	if(!(area->prot&VM_EXEC)){
+		value|=EFI_ARM64_TABLE_UXN;
+		if(state->translation.regime!=ARM64_STAGE1_REGIME_EL2)value|=EFI_ARM64_TABLE_PXN;
+	}
 	return value;
 }
 
@@ -102,7 +105,7 @@ static int sync_table(efi_arm64_cpu_state*state,uint64_t physical,unsigned level
 			int error=sync_table(state,descriptor&EFI_ARM64_TABLE_ADDRESS,level+1,address,cursor);
 			if(error)return error;
 		}else{
-			uint64_t value=leaf_value(area,address);
+			uint64_t value=leaf_value(state,area,address);
 			if(value!=descriptor)__atomic_store_n(table+index,value,__ATOMIC_RELEASE);
 		}
 	}

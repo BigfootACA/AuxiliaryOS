@@ -116,6 +116,38 @@ bool efi_arm64_exception_return(efi_execution*image,cpu_context_aarch64*frame){
 	return true;
 }
 
+bool efi_arm64_exception_adopt(
+	efi_execution*image,const cpu_context_aarch64*frame,
+	uint64_t pc,uint64_t saved,uint64_t syndrome,uint64_t address
+){
+	arm64_emulated_cpu candidate=image->arm64_cpu;
+	if(candidate.level!=ARM64_EMULATED_LEVEL_EL2)return false;
+	unsigned mode=saved&ARM64_EMULATED_MODE_MASK;
+	if(mode!=ARM64_EMULATED_EL1H&&mode!=ARM64_EMULATED_EL1T)return false;
+	/* NV1=1/NV2=0 saves the physical mode in SPSR_EL1. Feed its original
+	 * selector/NZCV/DAIF to the common model at logical EL2, which records
+	 * the correct virtual EL2t/EL2h return mode and recursion metadata. */
+	candidate.registers[ARM64_EMULATED_SPSEL]=mode&1;
+	candidate.registers[ARM64_EMULATED_DAIF]=saved&ARM64_EMULATED_DAIF_MASK;
+	cpu_context_aarch64 origin=*frame;
+	origin.elr=pc;
+	origin.spsr=saved&ARM64_EMULATED_NZCV_MASK;
+	origin.sp=(mode&1)?candidate.sp_el2:candidate.registers[ARM64_EMULATED_SP_EL0];
+	uint64_t vector;
+	if(arm64_emulated_exception_vector(&candidate,&vector)||!guest_range(image,candidate.level,vector,4,VM_READ|VM_EXEC))return false;
+	if(arm64_emulated_exception_enter(&candidate,&origin,syndrome,address))return false;
+	/* The hardware already entered the handler and may have run its
+	 * prologue. Keep those exact live stacks/PSTATE, not the synthetic
+	 * entry frame used only to record the architectural exception bank. */
+	candidate.sp_el1=image->arm64_cpu.sp_el1;
+	candidate.sp_el2=image->arm64_cpu.sp_el2;
+	candidate.registers[ARM64_EMULATED_SP_EL0]=image->arm64_cpu.registers[ARM64_EMULATED_SP_EL0];
+	candidate.registers[ARM64_EMULATED_SPSEL]=image->arm64_cpu.registers[ARM64_EMULATED_SPSEL];
+	candidate.registers[ARM64_EMULATED_DAIF]=image->arm64_cpu.registers[ARM64_EMULATED_DAIF];
+	image->arm64_cpu=candidate;
+	return true;
+}
+
 bool efi_arm64_pstate_instruction(efi_execution*image,cpu_context_aarch64*frame,uint32_t instruction){
 	if(instruction==EFI_ARM64_ERET)return efi_arm64_exception_return(image,frame);
 	efi_arm64_pstate_opcode operation=instruction&EFI_ARM64_PSTATE_IMMEDIATE_MASK;
