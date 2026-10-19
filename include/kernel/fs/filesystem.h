@@ -153,6 +153,8 @@ struct fs_driver{
 	uint64_t sign;
 	/* Device-backed formats omit Linux's "nodev" /proc/filesystems prefix. */
 	bool requires_device;
+	/* fs_open already matches names regardless of case. */
+	bool case_insensitive;
 	/* Identify media without acquiring a filesystem claim or writing it. */
 	int(*fs_probe)(void*source,bool*match);
 	/*

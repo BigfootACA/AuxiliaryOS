@@ -310,6 +310,8 @@ extern void blk_disk_put(gendisk*disk);
 extern int add_disk(gendisk*disk);
 /* Unpublish a disk and its partitions. EBUSY is retryable after users drain. */
 extern int del_disk(gendisk*disk);
+/* kernel/fs/core/url.c: drop the filesystems URL access keeps mounted on disk. */
+extern void file_url_forget_disk(gendisk*disk);
 extern int blk_disk_enter_io(gendisk*disk);
 extern void blk_disk_exit_io(gendisk*disk);
 extern int blk_parse_partitions(gendisk*disk);

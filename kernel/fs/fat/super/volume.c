@@ -108,6 +108,8 @@ int fat_raw_read(fat_super*sb,uint64_t off,void*data,size_t len){
 
 int fat_raw_write(fat_super*sb,uint64_t off,const void*data,size_t len){
 	if(unlikely(sb&&sb->read_only))RET(EROFS);
+	/* Directory slots and table entries are both written here; the window may hold either. */
+	if(sb)sb->dir_window_valid=false;
 	return raw_io(sb,off,(void*)data,len,true);
 }
 
@@ -145,6 +147,7 @@ int fat_entry_set(fat_super*sb,uint32_t cluster,uint32_t value){
 	int r;
 	if(unlikely(!sb||cluster>sb->max_cluster))RET(EINVAL);
 	if(unlikely(sb->read_only))RET(EROFS);
+	sb->chains++;
 	rel=entry_offset(sb,cluster);
 	len=sb->kind==FAT_KIND_32?4:2;
 	for(copy=0;copy<sb->fat_count;copy++){

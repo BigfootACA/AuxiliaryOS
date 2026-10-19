@@ -192,6 +192,8 @@ int del_disk(gendisk*d){
 	bool unpublish=false;
 	int first_error=0,r=0;
 	if(unlikely(!d))RET(EINVAL);
+	/* A volume URL access left mounted holds a claim; removal ends it. */
+	file_url_forget_disk(d);
 	spinlock_lock(&d->lifetime_lock);
 	if(d->remove_active){
 		spinlock_unlock(&d->lifetime_lock);

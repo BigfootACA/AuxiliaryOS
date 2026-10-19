@@ -12,18 +12,43 @@ static uint32_t dir_id(fat_node*dir){
 	return dir->start;
 }
 
+/*
+ * A scan asks for consecutive slots, so the walk resumes where the previous
+ * one stopped instead of following the chain from the first cluster for
+ * every slot. Any table write moves sb->chains and drops the cursor.
+ */
 static int dir_cluster_at(fat_node*dir,uint32_t ordinal,uint32_t*out){
 	fat_super*sb=dir->sb;
-	uint32_t cur=dir->start,next;
+	uint32_t cur=dir->start,at=0,next;
 	int r;
 	if(unlikely(!fat_cluster_valid(sb,cur)))RET(EIO);
-	while(ordinal--){
+	if(dir->dir_start==dir->start&&dir->dir_chains==sb->chains&&
+		fat_cluster_valid(sb,dir->dir_cluster)&&dir->dir_ordinal<=ordinal)
+		cur=dir->dir_cluster,at=dir->dir_ordinal;
+	for(;at<ordinal;at++){
 		if(unlikely((r=fat_entry_get(sb,cur,&next))!=0))RET(r);
 		if(fat_value_eoc(sb,next))RET(ENOENT);
 		if(fat_value_bad(sb,next)||fat_value_reserved(sb,next)||!fat_cluster_valid(sb,next))RET(EIO);
 		cur=next;
 	}
+	dir->dir_start=dir->start,dir->dir_chains=sb->chains;
+	dir->dir_ordinal=at,dir->dir_cluster=cur;
 	*out=cur;
+	return 0;
+}
+
+/* One cluster-sized read serves every slot inside it. */
+static int dir_window_read(fat_super*sb,uint64_t off,uint8_t raw[32]){
+	size_t window=(size_t)sb->bytes_per_sector*sb->sectors_per_cluster;
+	uint64_t base=off/window*window;
+	int r;
+	if(!sb->dir_window&&!(sb->dir_window=malloc(window)))return fat_raw_read(sb,off,raw,FAT_DIRENT_SIZE);
+	if(!sb->dir_window_valid||sb->dir_window_offset!=base){
+		sb->dir_window_valid=false;
+		if((r=fat_raw_read(sb,base,sb->dir_window,window))!=0)return fat_raw_read(sb,off,raw,FAT_DIRENT_SIZE);
+		sb->dir_window_offset=base,sb->dir_window_valid=true;
+	}
+	memcpy(raw,sb->dir_window+(off-base),FAT_DIRENT_SIZE);
 	return 0;
 }
 
@@ -41,7 +66,7 @@ int fat_dir_slot_read(fat_super*sb,fat_node*dir,uint32_t index,uint8_t raw[32]){
 		if(unlikely((r=dir_cluster_at(dir,index/per,&cluster))!=0))RET(r);
 		off=fat_cluster_offset(sb,cluster)+(uint64_t)(index%per)*FAT_DIRENT_SIZE;
 	}
-	return fat_raw_read(sb,off,raw,FAT_DIRENT_SIZE);
+	return dir_window_read(sb,off,raw);
 }
 
 int fat_dir_slot_write(fat_super*sb,fat_node*dir,uint32_t index,const uint8_t raw[32]){

@@ -4,10 +4,28 @@
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
  * Direct filesystem URL access without a mount-table entry
+ *
+ * The first access to scheme://[device]/ mounts that device anonymously; the
+ * mount then stays until it is explicitly unmounted (umount on the URL), so
+ * every later path, stat and readdir reuses it instead of mounting again.
  */
 
 #include"fs.h"
 #include<kernel/storage/block.h>
+
+typedef struct file_url_entry file_url_entry;
+
+struct file_url_entry{
+	file_url_entry*next;
+	fs_driver*driver;
+	/* The disk identity; the reference itself is owned by the filesystem. */
+	gendisk*disk;
+	filesystem*fs;
+	file*root;
+};
+
+static spinlock file_url_lock=spinlock_initiator;
+static file_url_entry*file_url_entries;
 
 static bool file_url_scheme_char(char value){
 	return
@@ -96,6 +114,95 @@ static int file_url_mount(
 	return 0;
 }
 
+/* The cached root for driver on disk, with a reference for the caller. file_url_lock is held. */
+static file*file_url_find_locked(fs_driver*driver,gendisk*disk){
+	for(file_url_entry*entry=file_url_entries;entry;entry=entry->next)
+		if(entry->driver==driver&&entry->disk==disk)return file_ref(entry->root);
+	return NULL;
+}
+
+/*
+ * Mount once and keep it: the entry holds the filesystem and its root. Two
+ * first accesses racing each other keep whichever mount was recorded first.
+ */
+static int file_url_get_root(
+	file**out,fs_driver*driver,gendisk*disk,const char*device,size_t device_length
+){
+	file_url_entry*entry;
+	filesystem*fs=NULL;
+	file*root=NULL;
+	int r;
+	spinlock_lock(&file_url_lock);
+	*out=file_url_find_locked(driver,disk);
+	spinlock_unlock(&file_url_lock);
+	if(*out){
+		blk_disk_put(disk);
+		return 0;
+	}
+	if(unlikely(!(entry=zalloc(sizeof(*entry))))){
+		blk_disk_put(disk);
+		RET(ENOMEM);
+	}
+	/* The filesystem takes over the disk reference, also when mounting fails. */
+	if(unlikely((r=file_url_mount(&fs,&root,driver,disk,device,device_length))!=0)){
+		free(entry);
+		return r;
+	}
+	entry->driver=driver,entry->disk=disk,entry->fs=fs,entry->root=root;
+	spinlock_lock(&file_url_lock);
+	if((*out=file_url_find_locked(driver,disk))){
+		spinlock_unlock(&file_url_lock);
+		file_unref(root);
+		filesystem_unref(fs);
+		free(entry);
+		return 0;
+	}
+	entry->next=file_url_entries;
+	file_url_entries=entry;
+	*out=file_ref(root);
+	spinlock_unlock(&file_url_lock);
+	log_debug("mounted %s volume %s on first URL access",driver->name,fs->source_name);
+	return 0;
+}
+
+/* A disk being removed takes its URL mounts with it; open files still keep theirs. */
+void file_url_forget_disk(gendisk*disk){
+	file_url_entry*entry;
+	for(;;){
+		file_url_entry**at;
+		spinlock_lock(&file_url_lock);
+		for(at=&file_url_entries;*at;at=&(*at)->next)if((*at)->disk==disk)break;
+		if(!(entry=*at)){
+			spinlock_unlock(&file_url_lock);
+			return;
+		}
+		*at=entry->next;
+		spinlock_unlock(&file_url_lock);
+		file_unref(entry->root);
+		filesystem_unref(entry->fs);
+		free(entry);
+	}
+}
+
+int file_url_umount(filesystem*fs){
+	file_url_entry**at,*entry;
+	if(unlikely(!fs))RET(EINVAL);
+	spinlock_lock(&file_url_lock);
+	for(at=&file_url_entries;*at;at=&(*at)->next)if((*at)->fs==fs)break;
+	if(!(entry=*at)){
+		spinlock_unlock(&file_url_lock);
+		RET(EINVAL);
+	}
+	*at=entry->next;
+	spinlock_unlock(&file_url_lock);
+	/* Open files keep the filesystem alive; it goes away with the last of them. */
+	if(fs->drv&&fs->drv->fs_sync)(void)fs->drv->fs_sync(fs);
+	file_unref(entry->root);
+	filesystem_unref(entry->fs);
+	free(entry);
+	return 0;
+}
+
 int file_url_open_mode(
 	file**out,const char*url,file_flag flag,mode_t mode
 ){
@@ -104,7 +211,6 @@ int file_url_open_mode(
 	char scheme[FILE_NAME_MAX];
 	fs_driver*driver;
 	gendisk*disk;
-	filesystem*fs=NULL;
 	file*root=NULL;
 	int r;
 	if(unlikely(!out||!url))RET(EINVAL);
@@ -124,10 +230,10 @@ int file_url_open_mode(
 	if(unlikely(!(driver=fs_driver_lookup(scheme))))RET(ENODEV);
 	if(unlikely(!driver->requires_device||!driver->fs_mount))RET(ENOTSUP);
 	if(unlikely((r=file_url_block_device(&disk,device,device_length))!=0))return r;
-	r=file_url_mount(&fs,&root,driver,disk,device,device_length);
-	if(unlikely(r!=0))return r;
-	r=file_open_mode(root,out,path[1]?path+1U:".",flag,mode);
+	if(unlikely((r=file_url_get_root(&root,driver,disk,device,device_length))!=0))return r;
+	/* Joined paths such as "vfat://[d]//image" stay inside the volume. */
+	while(*path=='/')path++;
+	r=file_open_mode(root,out,path[0]?path:".",flag,mode);
 	file_unref(root);
-	filesystem_unref(fs);
 	return r;
 }

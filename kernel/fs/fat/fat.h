@@ -67,10 +67,17 @@ struct fat_node{
 	uint32_t dir_index;
 	uint8_t lfn_count;
 	uint64_t ino;
-	/* Only read-only mounts retain a cluster cursor across file operations. */
+	/* A cluster cursor across file operations, valid while read_start and
+	 * read_chains still match the node and its volume. */
 	uint32_t read_start;
 	uint32_t read_index;
 	uint32_t read_cluster;
+	uint64_t read_chains;
+	/* The same kind of cursor for directory slot lookups. */
+	uint32_t dir_start;
+	uint32_t dir_ordinal;
+	uint32_t dir_cluster;
+	uint64_t dir_chains;
 };
 
 struct fat_super{
@@ -105,9 +112,18 @@ struct fat_super{
 	uint64_t next_ino;
 	fat_node*nodes;
 	fat_node*root;
+	/* Counts table writes: any of them may move a node's chain. */
+	uint64_t chains;
 	uint64_t read_table_offset;
 	size_t read_table_valid;
 	uint8_t read_table[BLOCK_SECTOR_SIZE];
+	/*
+	 * The last directory cluster read, so a directory scan reads each cluster
+	 * once instead of once per 32-byte slot. Any write invalidates it.
+	 */
+	uint8_t*dir_window;
+	uint64_t dir_window_offset;
+	bool dir_window_valid;
 };
 
 struct fat_dirent{

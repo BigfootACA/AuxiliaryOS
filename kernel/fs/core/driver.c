@@ -429,6 +429,11 @@ static int filesystem_umount_ex(file*at,bool replace_root){
 	int r;
 	if(unlikely(!at))RET(EINVAL);
 	if(unlikely(!file_get_path(at,path,sizeof(path))))RET(EINVAL);
+	/* A URL mount has no mount point: unmounting its root ends it. */
+	if(at->fs&&at->fs->anonymous&&!replace_root){
+		if(unlikely(strcmp(path,"/")))RET(EINVAL);
+		return file_url_umount(at->fs);
+	}
 	/* The global root object has no replacement to reveal after detachment. */
 	if(unlikely(!strcmp(path,"/")&&!replace_root))RET(EBUSY);
 	spinlock_lock(&mount_lock);

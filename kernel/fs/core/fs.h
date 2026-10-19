@@ -55,5 +55,7 @@ extern void file_write_access_drop(file*fo);
 extern int file_url_open_mode(
 	file**out,const char*url,file_flag flag,mode_t mode
 );
+/* Drop a filesystem kept mounted by URL access; EINVAL when fs is not one. */
+extern int file_url_umount(filesystem*fs);
 
 #endif

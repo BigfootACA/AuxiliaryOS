@@ -153,6 +153,7 @@ int fat_mount_cb(filesystem*fs,file*root){
 	return 0;
 fail:
 	fat_release_claim(sb,fs);
+	free(sb->dir_window);
 	free(sb);
 	return r;
 }
@@ -181,6 +182,7 @@ static int fat_umount_cb(filesystem*fs){
 	}
 	mutex_unlock(&sb->lock);
 	fat_release_claim(sb,fs);
+	free(sb->dir_window);
 	free(sb);
 	return r;
 }

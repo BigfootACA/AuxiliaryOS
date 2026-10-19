@@ -18,11 +18,49 @@ static int file_cluster(fat_node*node,uint32_t ordinal,uint32_t*cluster){
 	return r;
 }
 
+/* The cluster after current; a broken chain makes the volume read-only. */
+static int next_cluster(fat_super*sb,uint32_t current,uint32_t*next){
+	int r=fat_entry_get(sb,current,next);
+	if(r)return r;
+	if(unlikely(fat_value_eoc(sb,*next)||fat_value_bad(sb,*next)||fat_value_reserved(sb,*next)||!fat_cluster_valid(sb,*next))){
+		sb->read_only=true;
+		RET(EIO);
+	}
+	return 0;
+}
+
+/* Each table entry is a disk read: continue from the node's cursor rather
+ * than walking the chain from its start on every call. */
+static int seek_cluster(fat_node*node,uint32_t ordinal,uint32_t*cluster){
+	fat_super*sb=node->sb;
+	if(node->read_start!=node->start||!node->read_cluster||ordinal<node->read_index||node->read_chains!=sb->chains){
+		node->read_start=node->start;
+		node->read_cluster=node->start;
+		node->read_index=0;
+		node->read_chains=sb->chains;
+	}
+	while(node->read_index<ordinal){
+		uint32_t next;
+		if(unlikely(node->read_index>=sb->data_clusters)){
+			sb->read_only=true;
+			RET(ELOOP);
+		}
+		int r=next_cluster(sb,node->read_cluster,&next);
+		if(r)return r;
+		node->read_cluster=next;
+		node->read_index++;
+	}
+	*cluster=node->read_cluster;
+	return 0;
+}
+
+#define FAT_WRITABLE_BATCH_BYTES (128U*1024U)
+
 int fat_file_read(file*fo,void*buff,size_t len,size_t*done){
 	fat_node*node=fat_file_node(fo);
 	fat_super*sb=fat_file_super(fo);
-	size_t bytes,off,left,chunk,total=0;
-	uint32_t cluster,next,walked=1;
+	size_t bytes,off,left,total=0;
+	uint32_t cluster,ordinal;
 	int r=0;
 	if(unlikely(!fo||!buff||!done||!node||!sb||fo->pos<0))RET(EINVAL);
 	*done=0;
@@ -38,24 +76,31 @@ int fat_file_read(file*fo,void*buff,size_t len,size_t*done){
 		sb->read_only=true;
 		goto out;
 	}
-	if(unlikely((r=file_cluster(node,(uint32_t)(off/bytes),&cluster))!=0))goto out;
+	ordinal=(uint32_t)(off/bytes);
+	if(unlikely((r=seek_cluster(node,ordinal,&cluster))!=0))goto out;
 	while(left){
-		chunk=MIN(left,bytes-(off%bytes));
-		if(unlikely((r=fat_raw_read(sb,fat_cluster_offset(sb,cluster)+off%bytes,(uint8_t*)buff+total,chunk))!=0))break;
-		off+=chunk,total+=chunk,left-=chunk;
+		/* One disk read spans physically contiguous clusters. */
+		size_t count=MIN(left,bytes-(off%bytes));
+		uint32_t last=cluster,next=0;
+		while(count<left&&count<FAT_WRITABLE_BATCH_BYTES){
+			if(unlikely(ordinal>=sb->data_clusters)){
+				sb->read_only=true;
+				r=ELOOP;
+				break;
+			}
+			if((r=next_cluster(sb,last,&next)))break;
+			if(next!=last+1)break;
+			last=next,next=0,ordinal++;
+			node->read_cluster=last,node->read_index=ordinal;
+			count+=MIN(left-count,bytes);
+		}
+		if(r)break;
+		if(unlikely((r=fat_raw_read(sb,fat_cluster_offset(sb,cluster)+off%bytes,(uint8_t*)buff+total,count))!=0))break;
+		off+=count,total+=count,left-=count;
 		if(!left)break;
-		if(unlikely(++walked>sb->data_clusters)){
-			r=ELOOP;
-			sb->read_only=true;
-			break;
-		}
-		if(unlikely((r=fat_entry_get(sb,cluster,&next))!=0))break;
-		if(unlikely(fat_value_eoc(sb,next)||fat_value_bad(sb,next)||fat_value_reserved(sb,next)||!fat_cluster_valid(sb,next))){
-			r=EIO;
-			sb->read_only=true;
-			break;
-		}
-		cluster=next;
+		if(!next&&(r=next_cluster(sb,last,&next)))break;
+		cluster=next,ordinal++;
+		node->read_cluster=cluster,node->read_index=ordinal;
 	}
 	fo->pos+=(off_t)total;
 	*done=total;
