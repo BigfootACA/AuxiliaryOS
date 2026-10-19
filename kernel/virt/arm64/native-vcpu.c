@@ -32,6 +32,20 @@ typedef enum native_timer_level{
 	NATIVE_LEVEL_PHYSICAL=1U<<1,
 }native_timer_level;
 
+typedef enum native_nv_encoding{
+	NATIVE_NV_BASE=NID_MMFR2_NV_BASE,
+	NATIVE_NV2=NID_MMFR2_NV2,
+}native_nv_encoding;
+
+bool arm64_native_has_nv_el2(void){
+	hyp_info info;
+	if(hyp_get_info(&info)||!(info.features&HYP_FEATURE_NV_EL2))return false;
+	uint64_t mmfr2;
+	__asm__ volatile("mrs %0,id_aa64mmfr2_el1":"=r"(mmfr2));
+	native_nv_encoding nv=(mmfr2>>NID_MMFR2_NV_SHIFT)&15;
+	return nv==NATIVE_NV_BASE||nv==NATIVE_NV2;
+}
+
 static spinlock vmid_lock=spinlock_initiator;
 static uint64_t vmids[NATIVE_VMID_COUNT/64]={1};
 static mutex timer_lock=mutex_initiator("native-hyp-timer");
@@ -327,7 +341,9 @@ int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native
 
 int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsigned run_flags,arm64_native_exit*exit){
 	if(!vcpu||!exit||!budget_us||budget_us>ARM64_NATIVE_MAX_BUDGET_US)return EINVAL;
-	if(run_flags&~VIRT_RUN_UNCHANGED_TRANSLATION_WRITES)return EINVAL;
+	if(run_flags&~NRUN_ALL)return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&(run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&!arm64_native_has_nv_el2())return ENOTSUP;
 	arm64_native_vcpu_ref(vcpu);
 	if(!take_cpu(vcpu)){
 		arm64_native_vcpu_unref(vcpu);
@@ -349,6 +365,10 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		goto done;
 	}
 	native_vcpu_context*context=mm_pinned_data(vcpu->context);
+	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&(context->guest.pstate&31)==ARM64_NATIVE_PSTATE_EL0){
+		result=EINVAL;
+		goto done;
+	}
 	uint64_t frequency;
 	__asm__ volatile("mrs %0,cntfrq_el0":"=r"(frequency));
 	if(!frequency){
@@ -411,7 +431,12 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		if(kind==GUEST_CACHE_INSTRUCTION_VA||kind==GUEST_CACHE_INSTRUCTION_ALL)instructions=true;
 	}
 	if(!guest_cached(&context->guest))retire_guest_cache(vcpu->vm,instructions);
-	else if(cache_exit(context)&&!retire_cache_operand(vcpu->vm,context))retire_guest_cache(vcpu->vm,instructions);
+	else if(cache_exit(context)){
+		/* Virtual EL1 maintenance need not name the effective virtual EL2
+		 * S1 bank. Retire owned RAM conservatively and leave emulation to
+		 * the client rather than resolving through the wrong bank. */
+		if((run_flags&VIRT_RUN_ARM64_NV_EL2)||!retire_cache_operand(vcpu->vm,context))retire_guest_cache(vcpu->vm,instructions);
+	}
 	if(!result){
 		exit->reason=context->exit;
 		exit->esr=context->esr;

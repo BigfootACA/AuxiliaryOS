@@ -21,6 +21,7 @@ static int native_probe(virt_engine_info*info){
 	};
 	hyp_info hyp;
 	if(!hyp_get_info(&hyp)&&(hyp.features&HYP_FEATURE_GIC_TRAPS))info->features|=VIRT_ENGINE_ARM_GIC_SYSREGS;
+	if(arm64_native_has_nv_el2())info->features|=VIRT_ENGINE_ARM64_NV_EL2;
 	return 0;
 }
 
@@ -79,6 +80,7 @@ static int native_run_flags(void*backend,unsigned budget_us,unsigned flags,virt_
 		case NATIVE_EXIT_FAULT: exit->reason=VIRT_EXIT_FAULT;break;
 		case NATIVE_EXIT_CANCELLED: exit->reason=VIRT_EXIT_CANCELLED;break;
 		case NATIVE_EXIT_INTERNAL: exit->reason=VIRT_EXIT_INTERNAL;break;
+		case NATIVE_EXIT_ERET: exit->reason=VIRT_EXIT_ERET;break;
 		default: exit->reason=VIRT_EXIT_INTERNAL;break;
 	}
 	exit->arm64.esr=native.esr;

@@ -27,6 +27,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_CPU_IRQ_LINES=1U<<5,
 	VIRT_ENGINE_ARM_GIC_SYSREGS=1U<<6,
 	VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES=1U<<7,
+	VIRT_ENGINE_ARM64_NV_EL2=1U<<8,
 }virt_engine_feature;
 
 typedef enum virt_run_flag{
@@ -34,6 +35,11 @@ typedef enum virt_run_flag{
 	 * architectural MSR effects. Changed writes still exit. The caller must
 	 * keep any frontend-shared translation model stable until run returns. */
 	VIRT_RUN_UNCHANGED_TRANSLATION_WRITES=1U<<0,
+	/* ARM64 NV=1/NV1=1/AT=1, NV2=0: physical EL1 reports EL2 and uses
+	 * non-VHE EL2 descriptor permissions. The state bank still describes
+	 * the effective physical EL1 registers. The client handles virtual
+	 * system/ERET exits; do not combine with unchanged-translation writes. */
+	VIRT_RUN_ARM64_NV_EL2=1U<<1,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{
@@ -54,6 +60,7 @@ typedef enum virt_exit_reason{
 	VIRT_EXIT_FAULT,
 	VIRT_EXIT_CANCELLED,
 	VIRT_EXIT_INTERNAL,
+	VIRT_EXIT_ERET,
 }virt_exit_reason;
 
 typedef struct virt_exit{

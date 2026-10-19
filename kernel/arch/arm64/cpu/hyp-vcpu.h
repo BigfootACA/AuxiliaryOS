@@ -75,6 +75,12 @@
 #define NFEAT_EMUL_PTIMER (1<<7)
 
 #define NRUN_UNCHANGED_TRANSLATION_WRITES (1<<0)
+#define NRUN_NV_EL2 (1<<1)
+#define NRUN_NV_EL2_BIT 1
+#define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2)
+#define NID_MMFR2_NV_SHIFT 24
+#define NID_MMFR2_NV_BASE 1
+#define NID_MMFR2_NV2 2
 
 /* Assembly-visible indexes, checked against the public state declaration. */
 #define NSYS_ACTLR 0
@@ -125,6 +131,7 @@
 #define NEXIT_FAULT 9
 #define NEXIT_CANCELLED 10
 #define NEXIT_INTERNAL 11
+#define NEXIT_ERET 12
 
 #ifndef _ASM_FILE
 #include<assert.h>
@@ -195,6 +202,8 @@ static_assert(offsetof(arm64_native_state,fpsr)==NBANK_FPSR,"native FPSR offset"
 static_assert(offsetof(arm64_native_state,fpcr)==NBANK_FPCR,"native FPCR offset");
 static_assert(NATIVE_SYSREG_COUNT==35&&NATIVE_MPIDR==NSYS_MPIDR,"native sysreg indexes");
 static_assert(NATIVE_EXIT_INTERNAL==NEXIT_INTERNAL&&NATIVE_EXIT_TIMESLICE==NEXIT_TIMESLICE,"native exit indexes");
+static_assert(NATIVE_EXIT_ERET==NEXIT_ERET,"native ERET exit index");
 static_assert(VIRT_RUN_UNCHANGED_TRANSLATION_WRITES==NRUN_UNCHANGED_TRANSLATION_WRITES,"native run policy");
+static_assert(VIRT_RUN_ARM64_NV_EL2==NRUN_NV_EL2,"native virtual EL2 policy");
 #endif
 #endif

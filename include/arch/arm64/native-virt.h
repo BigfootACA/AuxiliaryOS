@@ -66,6 +66,7 @@ typedef enum arm64_native_exit_reason{
 	NATIVE_EXIT_FAULT,
 	NATIVE_EXIT_CANCELLED,
 	NATIVE_EXIT_INTERNAL,
+	NATIVE_EXIT_ERET,
 }arm64_native_exit_reason;
 
 typedef struct arm64_native_state{
@@ -95,6 +96,10 @@ typedef struct arm64_native_exit{
  * view; no EFI services or user-facing KVM capabilities are implied. */
 extern arm64_native_vm*arm64_native_vm_create(virt_memory_view*memory);
 extern int arm64_native_probe(unsigned*ipa_bits);
+/* Software-trapped FEAT_NV/NV2 control set on the actual current PE,
+ * with matching support in its installed monitor interface.
+ * This does not advertise complete nested KVM or virtual EL2 banks. */
+extern bool arm64_native_has_nv_el2(void);
 /* EBUSY leaves the existing view intact while any native entry is active. */
 extern int arm64_native_vm_replace_memory(arm64_native_vm*vm,virt_memory_view*memory);
 extern int arm64_native_vm_invalidate(arm64_native_vm*vm);

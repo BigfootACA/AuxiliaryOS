@@ -11,6 +11,7 @@
 #define EXIT_EC_HVC64 0x16
 #define EXIT_EC_SMC64 0x17
 #define EXIT_EC_SYS64 0x18
+#define EXIT_EC_ERET64 0x1a
 #define EXIT_EC_WFX 0x01
 #define EXIT_EC_DABT_LOW 0x24
 
@@ -36,6 +37,13 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ubfx x2, x1, #26, #6
 	cmp x2, #EXIT_EC_SYS64
 	b.ne hyp_vcpu_exit
+	/* A virtual EL2 instruction can refer to its separate virtual EL1
+	 * bank. Its maintenance and control operations belong to the VMM. */
+	add x2, sp, #HYP_VECTOR_FRAME_SIZE
+	add x2, x2, #HYP_CONTEXT_SIZE
+	ldr x2, [x2, #HYP_SCOPE_CONTEXT]
+	ldr x2, [x2, #NCTX_RUN_FLAGS]
+	tbnz x2, #NRUN_NV_EL2_BIT, hyp_vcpu_exit
 	ubfx x2, x1, #20, #2
 	cmp x2, #3
 	b.eq .Lguest_unchanged_translation
@@ -200,6 +208,8 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	/* HCR.TTLB traps EL1 invalidations. Execute a safe superset while the
 	 * guest VTTBR/VMID and translation regime are still installed. */
 	mov x25, #0
+	ldr x1, [x20, #NCTX_RUN_FLAGS]
+	tbnz x1, #NRUN_NV_EL2_BIT, .Lguest_maintenance_done
 	ldr x1, [x20, #NCTX_ESR]
 	ldr x2, [x20, #NCTX_VECTOR]
 	and x3, x2, #AARCH64_EXC_EL_MASK
@@ -268,6 +278,16 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	/* Guest SCTLR/TCR have been captured; now prevent any residual guest
 	 * walk from observing a partially restored host translation regime. */
 	bl hyp_vcpu_block_walks
+	/* Do not leave NV-derived entries for a later ordinary EL1 run on
+	 * this PE or another PE sharing the VMID. The guest root is still
+	 * selected; the suspended host's translations are not invalidated. */
+	ldr x1, [x20, #NCTX_RUN_FLAGS]
+	tbz x1, #NRUN_NV_EL2_BIT, .Lguest_nv_flushed
+	dsb ishst
+	tlbi vmalls12e1is
+	dsb ish
+	isb
+.Lguest_nv_flushed:
 	msr cntp_ctl_el0, xzr
 	msr cntv_ctl_el0, xzr
 	restore_hyp hcr_el2, NHYP_HCR
@@ -346,6 +366,8 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	b.eq .Lguest_smc
 	cmp x2, #EXIT_EC_SYS64
 	b.eq .Lguest_sysreg
+	cmp x2, #EXIT_EC_ERET64
+	b.eq .Lguest_eret
 	cmp x2, #EXIT_EC_WFX
 	b.eq .Lguest_wfx
 	cmp x2, #EXIT_EC_DABT_LOW
@@ -363,6 +385,9 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	b .Lguest_result
 .Lguest_sysreg:
 	mov x1, #NEXIT_SYSREG
+	b .Lguest_result
+.Lguest_eret:
+	mov x1, #NEXIT_ERET
 	b .Lguest_result
 .Lguest_wfx:
 	and x1, x1, #1

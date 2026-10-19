@@ -21,6 +21,9 @@
 #define HCR_E2H_BIT 34
 #define HCR_VIRQ_BIT 7
 #define HCR_VFIQ_BIT 6
+#define HCR_NV_BIT 42
+#define HCR_NV1_BIT 43
+#define HCR_AT_BIT 44
 #define CPTR_TFP_BIT 10
 #define CPTR_TZ_BIT 8
 #define ESR_EC_SHIFT 26
@@ -98,6 +101,21 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	b.eq .Lvcpu_mode_ok
 	cbnz x1, .Lvcpu_invalid
 .Lvcpu_mode_ok:
+	ldr x2, [x20, #NCTX_RUN_FLAGS]
+	bic x3, x2, #NRUN_ALL
+	cbnz x3, .Lvcpu_invalid
+	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_nv_ready
+	/* NV leaves the physical state ABI at EL1. Never let this policy
+	 * operate on EL0 or consume virtual EL1 writes via the fast path. */
+	cbz x1, .Lvcpu_invalid
+	tbnz x2, #0, .Lvcpu_invalid
+	mrs x1, id_aa64mmfr2_el1
+	ubfx x1, x1, #NID_MMFR2_NV_SHIFT, #4
+	cmp x1, #NID_MMFR2_NV_BASE
+	b.eq .Lvcpu_nv_ready
+	cmp x1, #NID_MMFR2_NV2
+	b.ne .Lvcpu_unsupported
+.Lvcpu_nv_ready:
 	ldr x1, [x20, #NCTX_BUDGET]
 	cbz x1, .Lvcpu_invalid
 	mrs x2, cntfrq_el0
@@ -294,8 +312,24 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	tbz x2, #1, .Lvcpu_no_vfiq
 	orr x1, x1, #(1<<HCR_VFIQ_BIT)
 .Lvcpu_no_vfiq:
+	ldr x2, [x20, #NCTX_RUN_FLAGS]
+	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_hcr_ready
+	orr x1, x1, #(1<<HCR_NV_BIT)
+	orr x1, x1, #(1<<HCR_NV1_BIT)
+	orr x1, x1, #(1<<HCR_AT_BIT)
+.Lvcpu_hcr_ready:
 	msr hcr_el2, x1
 	isb
+	/* NV/NV1 permission interpretations may be cached. Retire only this
+	 * guest VMID while all EL1 walks remain blocked, including migration
+	 * onto a PE which last ran a different interpretation of this root. */
+	ldr x2, [x20, #NCTX_RUN_FLAGS]
+	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_nv_flushed
+	dsb ishst
+	tlbi vmalls12e1is
+	dsb ish
+	isb
+.Lvcpu_nv_flushed:
 	add x0, x20, #NATIVE_VCPU_GUEST
 	mov x1, x22
 	orr x1, x1, #NFEAT_EMUL_PTIMER
