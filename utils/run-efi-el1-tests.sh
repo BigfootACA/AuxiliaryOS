@@ -17,7 +17,8 @@ EFI_EL1_SUITE="${EFI_EL1_SUITE:-core}"
 case "$EFI_EL1_SUITE" in
 	core)selector=efi-el1,efi-identity,efi-translation-lease;summary='EFI EL1 self test done:';memory=256M;default_timeout=180;;
 	large)selector=efi-el1-large;summary='EFI EL1 large memory self test done:';memory=4G;default_timeout=600;;
-	*)echo 'EFI_EL1_SUITE must be core or large' >&2;exit 2;;
+	nv)selector=arm64-stage1-nv,efi-nv;summary='EFI native EL2 self test done:';memory=256M;default_timeout=180;;
+	*)echo 'EFI_EL1_SUITE must be core, large or nv' >&2;exit 2;;
 esac
 EFI_EL1_TIMEOUT="${EFI_EL1_TIMEOUT:-$default_timeout}"
 case "$EFI_EL1_TIMEOUT" in
@@ -28,6 +29,7 @@ LOGDIR="$(mktemp -d "$BUILD_DIR/efi-el1.XXXXXX")"
 source "$TOPDIR/utils/qemu-test-cleanup.sh"
 printf 'EFI EL1 logs: %s\n' "$LOGDIR"
 fixtures=(el1-bridge el1-spin el1-readonly-fault el1-foreign-fault el1-vector-fault el1-large-memory probe runtime callback)
+if [ "$EFI_EL1_SUITE" = nv ];then fixtures+=(nv-fault nv-spin nv-readonly nv-vector nv-foreign el2-context);fi
 if [ "${PREBUILT:-0}" != 1 ];then
 	mkdir -p "$BUILD_DIR/compiler-tmp"
 	build_cpu_set="$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:8])))')"
@@ -81,7 +83,14 @@ run_case(){
 		grep -aq 'EFI_EL1_SPIN_READY' "$serial"
 		grep -aEq 'EFI identity table self test done: [1-9][0-9]* passed, 0 failed' "$serial"
 		grep -aEq 'EFI translation lease self test done: [1-9][0-9]* passed, 0 failed' "$serial"
-	else grep -aq 'EFI_EL1_LARGE_MEMORY_PASS' "$serial";fi
+	elif [ "$EFI_EL1_SUITE" = large ];then grep -aq 'EFI_EL1_LARGE_MEMORY_PASS' "$serial"
+	else
+		grep -aEq 'ARM64 Stage1 NV registers self test done: [1-9][0-9]* passed, 0 failed' "$serial"
+		grep -aq 'EFI_NV_FAULT_BANK_PASS:' "$serial"
+		grep -aq 'EFI_EL2_BANKS_PASS:' "$serial"
+		grep -aq 'EFI_HVC_CALLBACKS_PASS:' "$serial"
+		grep -aq 'EFI_HVC_BOOT_EXIT_CONTEXT_PASS:' "$serial"
+	fi
 	grep -aq 'kernel-only tests finished, powering off' "$serial"
 	if grep -aEq 'PANIC|FAIL:|Unexpected kernel behavior|Alloc mmu table failed' "$serial";then return 1;fi
 	printf 'PASS: actual EFI EL1 %s suite (%s, %s CPUs)\n' "$EFI_EL1_SUITE" "$cpu" "$cpus"
@@ -117,6 +126,11 @@ run_skip_case(){
 	printf 'PASS: large EL1 selector skips %s without a false failure\n' "$name"
 }
 
+if [ "$EFI_EL1_SUITE" = nv ];then
+	run_case native-nv-smp1 max,sve=off,sme=off 1
+	run_case native-nv-smp4 max,sve=off,sme=off 4
+	exit
+fi
 if [ "$EFI_EL1_SUITE" = large ];then
 	run_case armv9-large cortex-a710 4
 	(cd "$LOGDIR/root" && find . ! -path './efi/el1-large-memory.efi' -print0 | cpio --null -o --format=newc --quiet >"$LOGDIR/missing.cpio")

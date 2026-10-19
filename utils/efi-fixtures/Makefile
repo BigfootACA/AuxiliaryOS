@@ -4,6 +4,39 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
 
+$(O)/utils/efi-fixtures/nv-fault.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/nv-spin.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_NV_FIXTURE_KIND=NV_FIXTURE_SPIN -c $< -o $@
+
+$(O)/utils/efi-fixtures/nv-readonly.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_NV_FIXTURE_KIND=NV_FIXTURE_READONLY -c $< -o $@
+
+$(O)/utils/efi-fixtures/nv-vector.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_NV_FIXTURE_KIND=NV_FIXTURE_VECTOR -c $< -o $@
+
+$(O)/utils/efi-fixtures/nv-foreign.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_NV_FIXTURE_KIND=NV_FIXTURE_FOREIGN -c $< -o $@
+
+$(O)/utils/efi-fixtures/nv-fault.S.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.S $(TOPDIR)/utils/efi-fixtures/nv-fault.h
+	@mkdir -p $(@D)
+	$(CC) -D_ASM_FILE -ffreestanding -nostdlib -fno-pic -fno-pie -c $< -o $@
+
+efi-nv-fixture-names := nv-fault nv-spin nv-readonly nv-vector nv-foreign
+$(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .c.o,$(efi-nv-fixture-names))): $(TOPDIR)/utils/efi-fixtures/el1-contract.h
+efi-nv-fixture-targets := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .elf,$(efi-nv-fixture-names)))
+$(efi-nv-fixture-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/nv-fault.S.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/el2-context.c.o: $(TOPDIR)/utils/efi-fixtures/el2-context.c $(TOPDIR)/utils/efi-fixtures/el2-context.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
