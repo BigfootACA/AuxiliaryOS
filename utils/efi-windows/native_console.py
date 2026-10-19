@@ -51,9 +51,11 @@ class NativeConsole:
         snapshot = self.directory / (stem + '.ppm')
         enlarged = self.directory / (stem + '.png')
         self.connection.command('screendump', {'filename': str(snapshot)})
+        observed = []
         for arguments in (
             ['magick', str(snapshot), '-resize', '300%', str(enlarged)],
             ['tesseract', str(enlarged), 'stdout', '-l', 'chi_sim+eng', '--psm', '11'],
+            ['tesseract', str(enlarged), 'stdout', '-l', 'eng+chi_sim', '--psm', '6'],
         ):
             result = subprocess.run(
                 arguments, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -61,8 +63,13 @@ class NativeConsole:
             )
             if result.returncode:
                 raise RuntimeError('native console OCR failed: ' + result.stderr.strip()[:160])
-        (self.directory / (stem + '.txt')).write_text(result.stdout)
-        return result.stdout
+            if arguments[0] == 'tesseract':
+                observed.append(result.stdout)
+        # Sparse layout finds the title, while block layout retains text
+        # inside bordered edit controls. Both observe the same framebuffer.
+        text = '\n'.join(observed)
+        (self.directory / (stem + '.txt')).write_text(text)
+        return text
 
     def wait(self, predicate, stem, deadline):
         while True:

@@ -97,6 +97,25 @@ class NativeConsoleTest(unittest.TestCase):
 
 
 class NativeOcrTest(unittest.TestCase):
+    def test_bordered_edit_text_and_title_come_from_the_same_frame(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
+            connection = Mock()
+            connection.command.return_value = {'running': True}
+            helper = console.NativeConsole(connection, name)
+            replies = [Mock(returncode=0, stdout=text) for text in ('', '回 运 行\n', '打开 (O): |efiinput6056cb9a6a23|\n')]
+            with patch.object(console.subprocess, 'run', side_effect=replies) as run:
+                text = helper.recognize('test', console.time.monotonic() + 60)
+            self.assertTrue(console.run_dialog(text))
+            self.assertIn('efiinput6056cb9a6a23', console.compact(text))
+            commands = [call.args[0] for call in run.call_args_list]
+            self.assertEqual(commands[1][-1], '11')
+            self.assertEqual(commands[2][-1], '6')
+            self.assertEqual(commands[1][1], commands[2][1])
+            self.assertEqual((Path(name) / 'test.txt').read_text(), text)
+            snapshots = [call for call in connection.command.call_args_list if call.args[0] == 'screendump']
+            self.assertEqual(len(snapshots), 1)
+
     def test_ocr_failure_is_bounded_and_not_accepted_as_readiness(self):
         output = Path(os.environ.get('O', 'build-agent2'))
         with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
