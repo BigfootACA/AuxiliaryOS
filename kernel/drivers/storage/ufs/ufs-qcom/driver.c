@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include"ufs-qcom.h"
+#include<kernel/core/board-serial.h>
 
 static int qcom_ufs_get_core_reset(qcom_ufs*q){
 	int r;
@@ -103,10 +104,13 @@ static int qcom_ufs_scan_reported_luns(scsi_host*host,uint32_t lun_mask){
 }
 
 int qcom_ufs_start(qcom_ufs*q){
+	char serial[BOARD_SERIAL_MAX];
 	uint32_t lun_mask;
 	int r;
 	if(unlikely(!q||!q->dev||!q->cfg||!q->base))return EINVAL;
 	if((r=qcom_ufs_hw_init(q))!=0)return r;
+	/* The device answers queries once fDeviceInit completes; the serial is optional. */
+	if(qcom_ufs_board_serial(q,serial,sizeof(serial))==0)board_serial_propose(q->dev->id,serial);
 	q->host=scsi_host_alloc(&qcom_ufs_scsi_template,0);
 	if(!q->host)return errno?:ENOMEM;
 	q->host->hostdata=q;

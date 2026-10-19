@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 #include"ufs-qcom.h"
+#include<crc.h>
+#include<stdio.h>
 
 static int qcom_ufs_dme_get(qcom_ufs*q,uint32_t attr,bool peer,uint32_t*out){
 	return qcom_ufs_uic(q,peer?UFS_UIC_DME_PEER_GET:UFS_UIC_DME_GET,ufs_uic_mib(attr),0,0,out);
@@ -291,6 +293,60 @@ static int qcom_ufs_query_flag(qcom_ufs*q,uint8_t opcode,bool*value){
 	}
 	qcom_ufs_log_transfer_failure(q,stage,r);
 	return r;
+}
+
+/* READ DESCRIPTOR query; the descriptor arrives in the response's data segment. */
+static int qcom_ufs_read_descriptor(
+	qcom_ufs*q,uint8_t idn,uint8_t index,uint8_t*out,size_t capacity,size_t*length
+){
+	size_t received;
+	int r=EIO;
+	for(unsigned attempt=0;attempt<QCOM_UFS_QUERY_RETRIES;attempt++){
+		if (q->mcq_inflight)
+			return EBUSY;
+		memzero(q->request,QCOM_UFS_UPIU_SIZE);
+		q->request[0]=UFS_UPIU_QUERY_REQ;
+		q->request[5]=UFS_QUERY_FUNC_READ;
+		q->request[12]=UFS_QUERY_READ_DESC;
+		q->request[13]=idn;
+		q->request[14]=index;
+		q->request[19]=UFS_DESC_MAX_SIZE;
+		r=qcom_ufs_issue(q,UFS_UTP_CMD_DEVICE_MANAGEMENT,UFS_UTP_DIR_NONE,0,NULL,NULL);
+		if(!r&&((q->response[0]&UFS_UPIU_TRANSACTION_MASK)!=UFS_UPIU_QUERY_RSP||q->response[3]||q->response[6]))
+			r=EPROTO;
+		if(!r){
+			received=(size_t)q->response[10]<<8|q->response[11];
+			if(received>UFS_DESC_MAX_SIZE)received=UFS_DESC_MAX_SIZE;
+			if(received>capacity)received=capacity;
+			memcpy(out,q->response+UFS_QUERY_DATA_OFFSET,received);
+			*length=received;
+			return 0;
+		}
+		if (q->mcq_inflight)
+			break;
+		if(attempt+1U<QCOM_UFS_QUERY_RETRIES)usleep(100);
+	}
+	return r;
+}
+
+/*
+ * As ABL's BoardSerialNum() for a UFS root device: the CRC32 of the device's
+ * serial-number string descriptor, in lower-case hex.
+ */
+int qcom_ufs_board_serial(qcom_ufs*q,char*serial,size_t capacity){
+	uint8_t descriptor[UFS_DESC_MAX_SIZE];
+	size_t length=0;
+	uint8_t index;
+	int r;
+	if(unlikely(!q||!serial||capacity<9U))return EINVAL;
+	if((r=qcom_ufs_read_descriptor(q,UFS_DESC_IDN_DEVICE,0,descriptor,sizeof(descriptor),&length))!=0)return r;
+	if(length<=UFS_DEVICE_DESC_SERIAL_INDEX||descriptor[0]<=UFS_DEVICE_DESC_SERIAL_INDEX)return EPROTO;
+	index=descriptor[UFS_DEVICE_DESC_SERIAL_INDEX];
+	if((r=qcom_ufs_read_descriptor(q,UFS_DESC_IDN_STRING,index,descriptor,sizeof(descriptor),&length))!=0)return r;
+	if(length<2U||descriptor[1]!=UFS_DESC_IDN_STRING||descriptor[0]<2U||descriptor[0]>length)return EPROTO;
+	/* ABL's CardInfo serial is the descriptor body: the UTF-16BE text without bLength and the IDN. */
+	(void)snprintf(serial,capacity,"%x",crc32(descriptor+2,descriptor[0]-2U));
+	return 0;
 }
 
 static int qcom_ufs_device_init(qcom_ufs*q){

@@ -1,0 +1,55 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Device serial number shared by the USB gadget and anything else that needs
+ * to identify this board the way its bootloader does.
+ */
+
+#define TAG "board-serial"
+#include<defines.h>
+#include<stdbool.h>
+#include<string.h>
+#include<kernel/core/board-serial.h>
+#include<kernel/core/cmdline.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+
+static char board_serial_cmdline[CMDLINE_VALUE_MAX];
+static char board_serial_proposed[BOARD_SERIAL_MAX];
+static spinlock board_serial_lock=spinlock_initiator;
+
+REGISTER_CMDLINE(androidboot_serialno){
+	.key="androidboot.serialno=",
+	.type=cmd_cb_str,
+	.target.ptr=board_serial_cmdline,
+	.val_len=sizeof(board_serial_cmdline),
+};
+
+/* adb matches serials byte for byte, so only printable, space-free ASCII is kept. */
+static bool board_serial_valid(const char*serial){
+	size_t length;
+	if(!serial)return false;
+	length=strnlen(serial,BOARD_SERIAL_MAX);
+	if(!length||length>=BOARD_SERIAL_MAX)return false;
+	for(size_t index=0;index<length;index++)
+		if(serial[index]<0x21||serial[index]>0x7e)return false;
+	return true;
+}
+
+void board_serial_propose(const char*source,const char*serial){
+	bool taken=false;
+	if(!board_serial_valid(serial))return;
+	spinlock_lock(&board_serial_lock);
+	if(!board_serial_proposed[0]){
+		strlcpy(board_serial_proposed,serial,sizeof(board_serial_proposed));
+		taken=true;
+	}
+	spinlock_unlock(&board_serial_lock);
+	if(taken)log_info("serial number %s from %s",serial,source?:"unknown");
+}
+
+const char*board_serial(void){
+	if(board_serial_valid(board_serial_cmdline))return board_serial_cmdline;
+	if(board_serial_proposed[0])return board_serial_proposed;
+	return NULL;
+}

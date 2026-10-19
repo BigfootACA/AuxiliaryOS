@@ -163,6 +163,12 @@ static inline uint32_t ufs_uic_mib(uint32_t attribute){
 #define UFS_QUERY_READ_FLAG              0x05U
 #define UFS_QUERY_SET_FLAG               0x06U
 #define UFS_QUERY_FDEVICEINIT            0x01U
+#define UFS_QUERY_READ_DESC              0x01U
+#define UFS_DESC_IDN_DEVICE              0x00U
+#define UFS_DESC_IDN_STRING              0x05U
+#define UFS_DEVICE_DESC_SERIAL_INDEX     0x16U
+#define UFS_QUERY_DATA_OFFSET            32U
+#define UFS_DESC_MAX_SIZE                255U
 #define UFS_SCSI_STATUS_GOOD             0x00U
 #define UFS_SCSI_STATUS_CHECK_CONDITION  0x02U
 #define UFS_UPIU_REPORT_LUNS_WLUN        0x81U
@@ -435,6 +441,8 @@ extern int qcom_ufs_prepare_utrd(
 );
 extern int qcom_ufs_prepare_query_flag(uint8_t request[QCOM_UFS_UPIU_SIZE],uint8_t opcode);
 extern int qcom_ufs_parse_query_flag(const uint8_t response[QCOM_UFS_UPIU_SIZE],uint8_t opcode,bool*value);
+/* The serial ABL reports for this UFS device: CRC32 of its serial string descriptor, in hex. */
+extern int qcom_ufs_board_serial(qcom_ufs*q,char*serial,size_t capacity);
 extern int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd);
 extern int qcom_ufs_parse_report_luns(const uint8_t*data,size_t received,unsigned max_lun,uint32_t*lun_mask);
 extern int qcom_ufs_report_luns(qcom_ufs*q,uint32_t*lun_mask);

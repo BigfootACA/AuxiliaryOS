@@ -7,6 +7,9 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<string.h>
+#include<libfdt.h>
+#include<kernel/core/board-serial.h>
+#include<kernel/core/sections.h>
 #include<kernel/usb/usb.h>
 #include"composite.h"
 
@@ -193,6 +196,40 @@ static int composite_configuration(
 	return 0;
 }
 
+#define COMPOSITE_SERIAL_DEFAULT "00000001"
+#define COMPOSITE_SERIAL_INDEX 3U
+
+static bool composite_serial_valid(const char*serial,size_t length){
+	if(!length||length>=BOARD_SERIAL_MAX)return false;
+	for(size_t index=0;index<length;index++)
+		if(serial[index]<0x21||serial[index]>0x7e)return false;
+	return true;
+}
+
+/*
+ * The board serial as ABL derives it, so adb and fastboot report the same
+ * number; then the device tree's serial-number; then a fixed default. It is
+ * resolved at every request: storage that probes after the first enumeration
+ * still names the device on the next one.
+ */
+static const char*composite_serial(void){
+	static char serial[BOARD_SERIAL_MAX];
+	const char*value;
+	int node,length=0;
+	if((value=board_serial()))return value;
+	if(fdt_address&&(node=fdt_path_offset(fdt_address,"/"))>=0&&
+		(value=fdt_getprop(fdt_address,node,"serial-number",&length))!=NULL){
+		/* The property is a string, so its length counts the terminator. */
+		if(length>0&&!value[length-1])length--;
+		if(composite_serial_valid(value,(size_t)length)){
+			memcpy(serial,value,(size_t)length);
+			serial[length]=0;
+			return serial;
+		}
+	}
+	return COMPOSITE_SERIAL_DEFAULT;
+}
+
 static int composite_string(
 	uint8_t index,uint16_t language,void*buffer,size_t capacity,size_t*length
 ){
@@ -200,7 +237,7 @@ static int composite_string(
 		NULL,
 		"AuxiliaryOS",
 		"AuxiliaryOS Composite Gadget",
-		"00000001",
+		NULL,
 		"Composite configuration",
 		"020000000001",
 		"020000000003",
@@ -213,7 +250,9 @@ static int composite_string(
 		static const uint8_t languages[]={4,USB_DT_STRING,0x09,0x04};
 		return composite_copy(languages,sizeof(languages),buffer,capacity,length);
 	}
-	if(language!=0x0409||index>=ARRAY_SIZE(strings)||(string=strings[index])==NULL)return EINVAL;
+	if(language!=0x0409||index>=ARRAY_SIZE(strings))return EINVAL;
+	string=index==COMPOSITE_SERIAL_INDEX?composite_serial():strings[index];
+	if(!string)return EINVAL;
 	string_length=strlen(string);
 	total=2U+string_length*2U;
 	if(total>UINT8_MAX||total>capacity)return ENOSPC;
