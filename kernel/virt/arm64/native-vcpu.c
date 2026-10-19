@@ -324,16 +324,8 @@ static bool guest_cached(const arm64_native_state*state){
 	return (state->sys[NATIVE_SCTLR]&(NATIVE_SCTLR_M|NATIVE_SCTLR_C))==(NATIVE_SCTLR_M|NATIVE_SCTLR_C);
 }
 
-static bool cache_exit(const native_vcpu_context*context){
-	if(context->exit!=NATIVE_EXIT_SYSREG)return false;
+static bool retire_cache_operand(arm64_native_vm*vm,const native_vcpu_context*context,arm64_guest_cache_kind kind){
 	uint64_t esr=context->esr;
-	return !(esr&1)&&((esr>>20)&3)==1&&((esr>>10)&15)==7;
-}
-
-static bool retire_cache_operand(arm64_native_vm*vm,const native_vcpu_context*context){
-	uint64_t esr=context->esr;
-	unsigned op0=(esr>>20)&3,op1=(esr>>14)&7,crn=(esr>>10)&15,crm=(esr>>1)&15,op2=(esr>>17)&7;
-	arm64_guest_cache_kind kind=arm64_guest_cache_classify(ARM64_CPU_SYSREG(op0,op1,crn,crm,op2));
 	if(kind!=GUEST_CACHE_DATA_VA&&kind!=GUEST_CACHE_INSTRUCTION_VA)return false;
 	unsigned reg=(esr>>5)&31;
 	uint64_t address=reg==31?0:context->guest.x[reg],ipa;
@@ -437,20 +429,16 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	}
 	irq_restore(flags);
 	instructions=!!(context->guest.sys[NATIVE_SCTLR]&NATIVE_SCTLR_I);
-	if(cache_exit(context)){
-		uint64_t esr=context->esr;
-		uint16_t reg=ARM64_CPU_SYSREG((esr>>20)&3,(esr>>14)&7,(esr>>10)&15,(esr>>1)&15,(esr>>17)&7);
-		arm64_guest_cache_kind kind=arm64_guest_cache_classify(reg);
-		if(kind==GUEST_CACHE_INSTRUCTION_VA||kind==GUEST_CACHE_INSTRUCTION_ALL)instructions=true;
-	}
+	arm64_guest_cache_kind maintenance=arm64_guest_exit_cache_kind((arm64_native_exit_reason)context->exit,context->esr);
+	if(maintenance==GUEST_CACHE_INSTRUCTION_VA||maintenance==GUEST_CACHE_INSTRUCTION_ALL)instructions=true;
 	if(!guest_cached(&context->guest))retire_guest_cache(vcpu->vm,instructions);
-	else if(cache_exit(context)){
+	else if(maintenance!=GUEST_CACHE_NONE){
 		/* VA maintenance uses the active physical EL1 control vector under
 		 * NV too. Privileged READ translation with PAN ignored is equivalent
 		 * for NV1 permissions: AP[1]/XN/user separation cannot deny that read.
 		 * Resolve owned backing; global or unresolved operations keep the
 		 * complete retirement fallback. Named lower AT remains a client exit. */
-		if(!retire_cache_operand(vcpu->vm,context))retire_guest_cache(vcpu->vm,instructions);
+		if(!retire_cache_operand(vcpu->vm,context,maintenance))retire_guest_cache(vcpu->vm,instructions);
 	}
 	if(!result){
 		exit->reason=context->exit;

@@ -75,6 +75,35 @@ done:
 	arm64_guest_cpu_destroy(other);
 }
 
+static void cache_exit_kinds(void){
+	/* Actual AArch64 EC=0x18/IL=1 ISS encodings, including the observed
+	 * Windows AT S1E2R,X0 syndrome. Cache effects depend on the operation,
+	 * not on its sharing the CRn=7 system-instruction space. */
+	static const struct{
+		uint64_t esr;
+		arm64_guest_cache_kind kind;
+	}operations[]={
+		{UINT64_C(0x62111c10),GUEST_CACHE_NONE}, /* AT S1E2R */
+		{UINT64_C(0x62131c10),GUEST_CACHE_NONE}, /* AT S1E2W */
+		{UINT64_C(0x62101c10),GUEST_CACHE_NONE}, /* AT S1E1R */
+		{UINT64_C(0x62121c10),GUEST_CACHE_NONE}, /* AT S1E1W */
+		{UINT64_C(0x62141c10),GUEST_CACHE_NONE}, /* AT S1E0R */
+		{UINT64_C(0x62161c10),GUEST_CACHE_NONE}, /* AT S1E0W */
+		{UINT64_C(0x6212dc16),GUEST_CACHE_DATA_VA}, /* DC CVAU */
+		{UINT64_C(0x6212dc0a),GUEST_CACHE_INSTRUCTION_VA}, /* IC IVAU */
+		{UINT64_C(0x62141c0c),GUEST_CACHE_DATA_ALL}, /* DC ISW */
+		{UINT64_C(0x62101c0a),GUEST_CACHE_INSTRUCTION_ALL}, /* IC IALLU */
+	};
+	for(unsigned i=0;i<ARRAY_SIZE(operations);i++)check(
+		arm64_guest_exit_cache_kind(NATIVE_EXIT_SYSREG,operations[i].esr)==operations[i].kind,
+		"cache exit classification distinguishes address translation from actual VA/global/setway maintenance"
+	);
+	check(arm64_guest_exit_cache_kind(NATIVE_EXIT_INTERRUPT,UINT64_C(0x6212dc16))==GUEST_CACHE_NONE,"an IRQ cannot inherit stale cache effects");
+	check(arm64_guest_exit_cache_kind(NATIVE_EXIT_HVC,UINT64_C(0x6212dc16))==GUEST_CACHE_NONE,"an HVC cannot inherit stale cache effects");
+	check(arm64_guest_exit_cache_kind(NATIVE_EXIT_SYSREG,UINT64_C(0x6212dc17))==GUEST_CACHE_NONE,"a system-register read is not cache maintenance");
+	check(arm64_guest_exit_cache_kind(NATIVE_EXIT_SYSREG,UINT64_C(0x0212dc16))==GUEST_CACHE_NONE,"an unknown-instruction syndrome is not maintenance");
+}
+
 static void fault_address(void){
 	virt_memory*memory=virt_memory_create(40);
 	mm_pinned_region*backing=mm_pinned_alloc(2);
@@ -139,6 +168,7 @@ static void debug_controls(void){
 static int run_test(void){
 	passed=failed=0;
 	cpu_model();
+	cache_exit_kinds();
 	fault_address();
 	debug_controls();
 	log_info("ARM64 CPU model self test done: %u passed, %u failed",passed,failed);

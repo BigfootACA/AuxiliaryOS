@@ -75,5 +75,8 @@ extern int arm64_guest_cpu_cache(arm64_guest_cpu*model,unsigned selector,uint32_
 extern int arm64_guest_cpu_access(arm64_guest_cpu*model,arm64_native_state*state,uint16_t reg,uint64_t*value,bool write);
 extern int arm64_guest_debug_access(arm64_guest_debug*state,uint16_t reg,uint64_t*value,bool write,bool migration);
 extern arm64_guest_cache_kind arm64_guest_cache_classify(uint16_t reg);
+/* Decode only actual trapped cache writes. Address translation, register
+ * reads and stale syndromes on non-system exits have no cache effect. */
+extern arm64_guest_cache_kind arm64_guest_exit_cache_kind(arm64_native_exit_reason reason,uint64_t esr);
 
 #endif

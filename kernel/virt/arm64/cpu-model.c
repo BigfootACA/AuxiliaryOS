@@ -4,6 +4,7 @@
 #include<arch/arm64/virt-cpu.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/core/irq.h>
+#include<reference/esr.h>
 #include<errno.h>
 #include<stdlib.h>
 
@@ -189,6 +190,12 @@ arm64_guest_cache_kind arm64_guest_cache_classify(uint16_t reg){
 			return GUEST_CACHE_INSTRUCTION_ALL;
 		default:return GUEST_CACHE_NONE;
 	}
+}
+
+arm64_guest_cache_kind arm64_guest_exit_cache_kind(arm64_native_exit_reason reason,uint64_t esr){
+	if(reason!=NATIVE_EXIT_SYSREG||(esr&1)||((esr>>26)&63U)!=ESR_EC_TRAP_SYS_REG_INS)return GUEST_CACHE_NONE;
+	uint16_t reg=ARM64_CPU_SYSREG((esr>>20)&3,(esr>>14)&7,(esr>>10)&15,(esr>>1)&15,(esr>>17)&7);
+	return arm64_guest_cache_classify(reg);
 }
 
 int arm64_guest_cpu_access(arm64_guest_cpu*model,arm64_native_state*state,uint16_t reg,uint64_t*value,bool write){
