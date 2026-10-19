@@ -30,6 +30,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_ARM64_NV_EL2=1U<<8,
 	VIRT_ENGINE_ARM64_NV_FAULT_TRAPS=1U<<9,
 	VIRT_ENGINE_ARM64_NV_TRANSLATION_READS=1U<<10,
+	VIRT_ENGINE_ARM64_NV_AT=1U<<11,
 }virt_engine_feature;
 
 typedef enum virt_run_flag{
@@ -47,6 +48,11 @@ typedef enum virt_run_flag{
 	 * Physical NATIVE_ESR/FAR then hold the active virtual EL2 fault bank;
 	 * the client owns and emulates accesses to the lower EL1 bank. */
 	VIRT_RUN_ARM64_NV_FAULT_TRAPS=1U<<2,
+	/* With NV_EL2, complete S1E2R/W internally only after both the active
+	 * S1 walk and a matching S1+S2 permission check succeed. PAR reports
+	 * the S1 IPA, never host backing. Faults and lower-bank AT still exit.
+	 * Budget expiry leaves the pending instruction for the next run. */
+	VIRT_RUN_ARM64_NV_AT=1U<<3,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{

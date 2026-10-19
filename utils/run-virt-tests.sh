@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Owned virt memory, real EL2 translations and actual EL1 vCPU execution.
-# QEMU 10.2.0 needs qemu-patches/arm-at-failed-walk.patch; QEMU can name a fixed binary.
+# QEMU 10.2.0 needs qemu-patches/arm-at-{failed-walk,access-flag}.patch; QEMU can name a fixed binary.
 
 set -euo pipefail
 
@@ -14,6 +14,12 @@ case "$BUILD_DIR" in
 esac
 QEMU="${QEMU:-qemu-system-aarch64}"
 GDB="${GDB:-gdb}"
+VIRT_TEST_CASE="${VIRT_TEST_CASE:-}"
+case "$VIRT_TEST_CASE" in
+	''|host-kvm|monitor-v8-tcg|monitor-tcg|monitor-mte-tcg|monitor-wide-tcg|monitor-nv-tcg|monitor-nv-secure-tcg);;
+	*)echo 'VIRT_TEST_CASE must name a registered CPU profile' >&2;exit 2;;
+esac
+case_executed=0
 mkdir -p "$BUILD_DIR/compiler-tmp"
 export TMPDIR="$BUILD_DIR/compiler-tmp"
 LOGDIR="$(mktemp -d "$BUILD_DIR/virt-tests.XXXXXX")"
@@ -44,13 +50,15 @@ capture_failure(){
 
 run_case(){
 	local name="$1" accel="$2" cpu="$3" virtualization="$4"
+	if [ -n "$VIRT_TEST_CASE" ]&&[ "$VIRT_TEST_CASE" != "$name" ];then return;fi
+	case_executed=1
 	local tagged_memory="${5:-off}"
 	local secure="${6:-off}"
 	local dtb="$LOGDIR/$name.dtb" log="$LOGDIR/$name.log"
 	local pidfile="$LOGDIR/$name.pid" qmp="$LOGDIR/$name.qmp"
 	local debugger="$LOGDIR/$name.gdb"
 	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
-	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range,virt-nested kernel_only_test'
+	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range,virt-nested,virt-nv-at kernel_only_test'
 	if [ "$secure" = on ];then commandline='loglevel=6 driver_selftest=virt-nv-fault-guard kernel_only_test';fi
 	local machine=(-machine "virt,virtualization=$virtualization,secure=$secure,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
 		-smp 4 -m 256M -display none -monitor none -nic none -no-reboot -no-shutdown)
@@ -121,6 +129,7 @@ run_case(){
 		grep -aEq 'virt identity memory self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'ARM64 virtual EL2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		if [[ "$cpu" = max* ]];then
+			grep -aEq 'ARM64 NV address translation self test done: [1-9][0-9]* passed, 0 failed' "$log"
 			grep -aq 'NV_EL2_EXECUTION_PASS:' "$log"
 			grep -aq 'NV_FAULT_BANK_PASS: BSP0 AP[1-9]' "$log"
 		fi
@@ -144,3 +153,4 @@ run_case monitor-mte-tcg tcg cortex-a710 on on
 run_case monitor-wide-tcg tcg neoverse-n1 on
 run_case monitor-nv-tcg tcg max,sve=off,sme=off on
 run_case monitor-nv-secure-tcg tcg max,sve=off,sme=off on off on
+if [ "$case_executed" != 1 ];then echo 'Selected CPU profile could not run' >&2;exit 1;fi

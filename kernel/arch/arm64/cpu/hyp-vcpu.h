@@ -82,7 +82,10 @@
 #define NRUN_NV_EL2_BIT 1
 #define NRUN_NV_FAULT_TRAPS (1<<2)
 #define NRUN_NV_FAULT_TRAPS_BIT 2
-#define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2|NRUN_NV_FAULT_TRAPS)
+#define NRUN_NV_AT (1<<3)
+#define NRUN_NV_AT_BIT 3
+#define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2|NRUN_NV_FAULT_TRAPS|NRUN_NV_AT)
+#define NATIVE_AT_EL2_ISS ((1<<20)|(4<<14)|(7<<10)|(8<<1))
 #define NID_MMFR2_NV_SHIFT 24
 #define NID_MMFR2_NV_BASE 1
 #define NID_MMFR2_NV2 2
@@ -218,5 +221,6 @@ static_assert(NATIVE_EXIT_ERET==NEXIT_ERET,"native ERET exit index");
 static_assert(VIRT_RUN_UNCHANGED_TRANSLATION_WRITES==NRUN_UNCHANGED_TRANSLATION_WRITES,"native run policy");
 static_assert(VIRT_RUN_ARM64_NV_EL2==NRUN_NV_EL2,"native virtual EL2 policy");
 static_assert(VIRT_RUN_ARM64_NV_FAULT_TRAPS==NRUN_NV_FAULT_TRAPS,"native virtual EL2 fault traps");
+static_assert(VIRT_RUN_ARM64_NV_AT==NRUN_NV_AT,"native virtual EL2 address translation");
 #endif
 #endif
