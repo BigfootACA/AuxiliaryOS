@@ -18,6 +18,11 @@ typedef enum pe_directory_index{
 	PE_DIRECTORY_DELAY_IMPORT=13,
 }pe_directory_index;
 
+typedef enum pe_image_format{
+	PE_IMAGE_PE,
+	PE_IMAGE_TE,
+}pe_image_format;
+
 typedef struct pe_reader{
 	int(*read)(void*context,uint64_t offset,void*buffer,size_t size);
 	void*context;
@@ -32,6 +37,9 @@ typedef struct pe_image{
 	uint32_t alignment;
 	uint16_t subsystem;
 	uint16_t section_count;
+	pe_image_format format;
+	/* TE section offsets are normalized, but relocation blocks retain PE RVAs. */
+	uint32_t rva_bias;
 	bool relocations_stripped;
 	pe_data_dir relocations;
 	pe_data_dir resources;

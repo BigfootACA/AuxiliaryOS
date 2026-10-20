@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<kernel/task/pe-load.h>
+#include<te.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -30,6 +31,8 @@ static int walk_relocations(const pe_image*image,const uint8_t*table,void*backin
 			if((relocation>>12)==PE_REL_ABSOLUTE)continue;
 			if((relocation>>12)!=PE_REL_DIR64)return ENOEXEC;
 			target=(uint64_t)block.virtual_address+(relocation&0xFFF);
+			if(target<image->rva_bias)return ENOEXEC;
+			target-=image->rva_bias;
 			if(!section_range(image,target,sizeof(value),false))return ENOEXEC;
 			if(backing){
 				memcpy(&value,(uint8_t*)backing+target,sizeof(value));
@@ -48,7 +51,10 @@ int pe_image_load(const pe_reader*reader,const pe_image*image,void*backing,size_
 	uint64_t delta;
 	if(!reader||!reader->read||!image||!image->sections||!backing)return EINVAL;
 	if(capacity<image->size)return E2BIG;
-	if(address>UINT64_MAX-image->size||address%image->alignment)return EINVAL;
+	if(!image->alignment||address>UINT64_MAX-image->size)return EINVAL;
+	uint64_t offset=image->format==PE_IMAGE_TE?image->preferred_base%image->alignment:0;
+	if(address%image->alignment!=offset)return EINVAL;
+	if(image->format==PE_IMAGE_TE&&address<image->rva_bias)return EINVAL;
 	delta=address-image->preferred_base;
 	/* A relocation-free image may be position independent; stripped is distinct. */
 	if(delta&&image->relocations_stripped)return ENOEXEC;
@@ -71,6 +77,10 @@ int pe_image_load(const pe_reader*reader,const pe_image*image,void*backing,size_
 		/* Validate every record before applying any address fixup. */
 		if((r=walk_relocations(image,table,NULL,delta)))goto done;
 		r=walk_relocations(image,table,backing,delta);
+	}
+	if(!r&&image->format==PE_IMAGE_TE){
+		uint64_t base=address-image->rva_bias;
+		memcpy((uint8_t*)backing+offsetof(te_image_header,image_base),&base,sizeof(base));
 	}
 done:
 	free(table);
