@@ -23,17 +23,22 @@ typedef struct efi_el1_thread{
 	virt_vcpu*vcpu;
 	arm64_native_state state;
 	arm64_native_nv_context nv_context;
+	arm64_native_nv_lower lower;
 	unsigned id;
 	bool initialized;
 	bool exception_pending;
 	bool unchanged_writes;
 	bool restore_vbar;
 	bool context_assistance;
+	bool lower_assistance;
+	bool lower_unchanged_writes;
 	efi_arm64_cpu_state*translation_lease;
+	efi_arm64_cpu_state*lower_translation_lease;
 }efi_el1_thread;
 
 extern int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bool accelerate);
 extern void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,const virt_exit*exit);
 extern void efi_el1_release_lease(efi_el1_thread*thread);
+extern int efi_el1_export_translation(efi_execution*image,bool accelerate);
 
 #endif

@@ -34,6 +34,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		return;
 	}
 	thread->context_assistance=!!(info.features&VIRT_ENGINE_ARM64_NV_CONTEXT);
+	thread->lower_assistance=!!(info.features&VIRT_ENGINE_ARM64_NV_LOWER_CONTROLS);
 	/* No spinlock or service/provider lock spans a native entry. The
 	 * native primitive masks only its unsafe register transition window. */
 	arm_enable_irq();
@@ -63,6 +64,10 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		if(image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2){
 			flags=VIRT_RUN_ARM64_NV_EL2;
 			if(thread->context_assistance)flags|=VIRT_RUN_ARM64_NV_CONTEXT;
+			if(thread->lower_translation_lease){
+				flags|=VIRT_RUN_ARM64_NV_LOWER_CONTROLS;
+				if(thread->lower_unchanged_writes)flags|=VIRT_RUN_ARM64_NV_LOWER_WRITES;
+			}
 			if(info.features&VIRT_ENGINE_ARM64_NV_AT)flags|=VIRT_RUN_ARM64_NV_AT;
 			if((flags&VIRT_RUN_ARM64_NV_AT)&&(info.features&VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS))
 				flags|=VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS;

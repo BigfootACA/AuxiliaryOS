@@ -1,6 +1,7 @@
 ifeq ($(ARCH),arm64)
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el1-domain.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el1-state.c.o
+target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el1-translation.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/el1-run.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/cpu-state.c.o
 target-kernel-uefi-execution-arm64 += $(O)/kernel/uefi/execution/arm64/cpu-run-pair.c.o

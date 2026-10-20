@@ -2,19 +2,6 @@
 #include"el1-private.h"
 #include"el2-registers.h"
 
-typedef struct translation_register{
-	arm64_stage1_register firmware;
-	arm64_native_sysreg native;
-}translation_register;
-
-static const translation_register translations[]={
-	{ARM64_STAGE1_SCTLR,NATIVE_SCTLR},
-	{ARM64_STAGE1_TCR,NATIVE_TCR},
-	{ARM64_STAGE1_TTBR0,NATIVE_TTBR0},
-	{ARM64_STAGE1_TTBR1,NATIVE_TTBR1},
-	{ARM64_STAGE1_MAIR,NATIVE_MAIR},
-};
-
 typedef struct thread_register{
 	arm64_emulated_register firmware;
 	arm64_native_sysreg native;
@@ -34,14 +21,6 @@ static const thread_register common[]={
 	{ARM64_EMULATED_CPACR,NATIVE_CPACR},
 };
 
-void efi_el1_release_lease(efi_el1_thread*thread){
-	efi_arm64_cpu_state*state=thread->translation_lease;
-	thread->translation_lease=NULL;
-	thread->unchanged_writes=false;
-	thread->restore_vbar=false;
-	if(state)efi_arm64_cpu_run_release(state);
-}
-
 int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bool accelerate){
 	efi_el1_thread*thread=image->el1;
 	arm64_native_state*state=&thread->state;
@@ -50,34 +29,8 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 		if(error)return error;
 		thread->initialized=true;
 	}
-	efi_arm64_cpu_state*shared;
-	arm64_stage1_level level=efi_arm64_cpu_current_level(image);
-	bool nv=level==ARM64_STAGE1_EL2;
-	int error=efi_arm64_cpu_begin_level(image->domain,level,&shared);
-	if(error)return error;
-	if(nv){
-		arm64_stage1_nv_registers effective;
-		error=arm64_stage1_export_nv(&shared->translation,&effective);
-		if(!error){
-			state->sys[NATIVE_SCTLR]=effective.sctlr;
-			state->sys[NATIVE_TCR]=effective.tcr;
-			state->sys[NATIVE_TTBR0]=effective.ttbr0;
-			state->sys[NATIVE_TTBR1]=effective.ttbr1;
-			state->sys[NATIVE_MAIR]=effective.mair;
-		}
-	}else for(unsigned index=0;index<ARRAY_SIZE(translations);index++)
-		state->sys[translations[index].native]=shared->translation.registers[translations[index].firmware];
-	/* NV conversion and optional EL1 acceleration both need a stable shared
-	 * snapshot. Writers drain the lease after the bounded entry returns;
-	 * every first write still reaches its ordinary once-only warning. */
-	bool notified=efi_arm64_cpu_unchanged_writes_allowed(shared);
-	if(!error&&(nv||(accelerate&&notified))){
-		efi_arm64_cpu_run_acquire_locked(shared);
-		thread->translation_lease=shared;
-		thread->unchanged_writes=notified;
-		if(nv)thread->restore_vbar=efi_arm64_cpu_vector_restore_allowed_locked(shared,image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR]);
-	}
-	efi_arm64_cpu_end(shared);
+	bool nv=efi_arm64_cpu_current_level(image)==ARM64_STAGE1_EL2;
+	int error=efi_el1_export_translation(image,accelerate);
 	if(error)return error;
 	/* NV1 leaves same-level exception state at physical EL1. A zero saved
 	 * mode distinguishes that fresh hardware bank from client-owned writes

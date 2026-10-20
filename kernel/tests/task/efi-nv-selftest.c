@@ -175,6 +175,48 @@ done:
 	mm_unref(mm);
 }
 
+static void lower_policy_test(efi_execution*image,task*owner,cpu_context_aarch64*frame){
+	efi_el1_thread*thread=image->el1;
+	efi_domain*domain=image->domain;
+	efi_memory_region*root_region=NULL;
+	uint64_t original=0,mair=0;
+	thread->lower_assistance=true;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export both banks before the first lower control write"))goto done;
+	check(
+		thread->translation_lease&&thread->lower_translation_lease&&!thread->lower_unchanged_writes,
+		"a lower read snapshot cannot skip its pending-state or mandatory notification requirements"
+	);
+	efi_el1_release_lease(thread);
+	if(!check(
+		!efi_arm64_cpu_read(domain,ARM64_STAGE1_MAIR,&mair)&&!efi_arm64_cpu_read(domain,ARM64_STAGE1_TTBR0,&original)&&
+		!efi_arm64_cpu_write(domain,ARM64_STAGE1_MAIR,mair),"publish a normal lower write after the shared warning"
+	))goto done;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export a notified lower bank with authorized roots"))goto done;
+	check(thread->lower_unchanged_writes&&thread->lower.mair==mair,"only the retained lower lease authorizes identical shared writes");
+	efi_el1_release_lease(thread);
+	check(!thread->lower_translation_lease&&!thread->lower_unchanged_writes,"returning a native entry revokes the entire lower grant");
+	if(!check(
+		efi_domain_allocate_region(domain,efi_loader_data,PAGE_SIZE,VM_READ|VM_WRITE,&root_region)==EFI_SUCCESS,
+		"allocate independently revocable lower table backing"
+	))goto done;
+	uint64_t temporary=mm_pinned_phys(root_region->memory);
+	if(!check(!efi_arm64_cpu_write(domain,ARM64_STAGE1_TTBR0,temporary),"install an owned inactive lower root through normal validation"))goto done;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export the still-authorized temporary lower root"))goto done;
+	check(thread->lower_unchanged_writes&&thread->lower.ttbr0==temporary,"current root ownership permits the leased identical write");
+	efi_el1_release_lease(thread);
+	if(!check(efi_domain_release_region(domain,root_region)==EFI_SUCCESS,"revoke the actual temporary physical root mapping"))goto done;
+	root_region=NULL;
+	if(!check(!efi_el1_export(image,owner,frame,true),"capture an inactive lower bank after its root was revoked"))goto done;
+	check(
+		thread->lower_translation_lease&&thread->lower.ttbr0==temporary&&!thread->lower_unchanged_writes,
+		"revoked roots preserve read semantics but cannot borrow a prior write authorization"
+	);
+done:
+	efi_el1_release_lease(thread);
+	if(original)(void)efi_arm64_cpu_write(domain,ARM64_STAGE1_TTBR0,original);
+	if(root_region)(void)efi_domain_release_region(domain,root_region);
+}
+
 static bool export_policy_test(efi_domain*domain){
 	efi_execution*image=zalloc(sizeof(*image));
 	cpu_context_aarch64*frame=zalloc(sizeof(*frame));
@@ -201,6 +243,7 @@ static bool export_policy_test(efi_domain*domain){
 	efi_el1_release_lease(image->el1);
 	check(!image->el1->translation_lease&&!image->el1->unchanged_writes,"completed native runs revoke their per-run write permission");
 	vector_policy_test(image,owner,frame);
+	lower_policy_test(image,owner,frame);
 	valid=true;
 done:
 	if(image)efi_el1_release(image);
