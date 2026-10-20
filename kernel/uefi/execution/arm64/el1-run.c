@@ -62,6 +62,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		if(image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2){
 			flags=VIRT_RUN_ARM64_NV_EL2;
 			if(info.features&VIRT_ENGINE_ARM64_NV_AT)flags|=VIRT_RUN_ARM64_NV_AT;
+			if(info.features&VIRT_ENGINE_ARM64_NV_REGISTERS)flags|=VIRT_RUN_ARM64_NV_REGISTERS;
 		}
 		error=virt_vcpu_run_flags(thread->vcpu,MIN(EFI_EL1_BUDGET_US,info.max_budget_us),flags,&exit);
 		efi_el1_release_lease(thread);

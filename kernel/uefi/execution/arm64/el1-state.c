@@ -83,6 +83,7 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 	if(nv)state->sys[NATIVE_VBAR]=image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR];
 	for(unsigned index=0;index<ARRAY_SIZE(common);index++)
 		state->sys[common[index].native]=image->arm64_cpu.registers[common[index].firmware];
+	state->tpidr_el2=image->arm64_cpu.el2_registers[ARM64_EMULATED_TPIDR];
 	memcpy(state->x,context->gregs,sizeof(state->x));
 	static_assert(sizeof(state->q)==sizeof(context->vregs));
 	memcpy(state->q,context->vregs,sizeof(state->q));
@@ -131,6 +132,7 @@ void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,c
 		image->arm64_cpu.registers[banked[index].firmware]=state->sys[banked[index].native];
 	for(unsigned index=0;index<ARRAY_SIZE(common);index++)
 		image->arm64_cpu.registers[common[index].firmware]=state->sys[common[index].native];
+	image->arm64_cpu.el2_registers[ARM64_EMULATED_TPIDR]=state->tpidr_el2;
 	bool stack=(pstate&ARM64_EMULATED_MODE_MASK)==ARM64_NATIVE_PSTATE_EL1H;
 	image->arm64_cpu.registers[ARM64_EMULATED_SPSEL]=stack;
 	image->arm64_cpu.registers[ARM64_EMULATED_SP_EL0]=state->sp_el0;
