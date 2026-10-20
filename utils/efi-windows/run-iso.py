@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 
+from owner_progress import OwnerProgress
+
 
 def diagnostic_ram(value):
     try:
@@ -72,15 +74,20 @@ def run():
     else:
         environment.pop('EFI_WINDOWS_RAM_RANGES', None)
     children = []
+    owned = {}
     streams = []
     guest = console = debugger = commands = prompt = None
     handoff_verified = False
+    outcome = 'interrupted'
+    progress = OwnerProgress(directory)
+    deadline = time.monotonic() + args.timeout
 
     def start(arguments, filename, **options):
         stream = (directory / filename).open('xb')
         streams.append(stream)
         child = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, **options)
         children.append(child)
+        owned[filename] = child
         return child
 
     def capture_native():
@@ -100,6 +107,7 @@ def run():
     try:
         guest = start(command, 'qemu.log')
         deadline = time.monotonic() + args.timeout
+        progress.record('starting', deadline, owned, force=True)
         ready = time.monotonic() + 10
         while not all((directory / name).is_socket() for name in ('gdb.sock', 'qmp.sock', 'uart.sock')):
             if guest.poll() is not None or time.monotonic() >= ready:
@@ -121,7 +129,9 @@ def run():
              '--initial-delay', str(args.boot_key_delay)],
             'boot-prompt.log', env=dict(os.environ, OMP_THREAD_LIMIT='1'),
         )
+        progress.record('pre-ebs', deadline, owned, force=True)
         while True:
+            progress.record('pre-ebs', deadline, owned)
             if (directory / 'handoff.json').exists():
                 debugger.wait(timeout=5)
                 handoff = json.loads((directory / 'handoff.json').read_text())
@@ -146,7 +156,9 @@ def run():
              '--timeout', str(args.command_timeout)],
             'native-commands.log',
         )
+        progress.record('native', deadline, owned, force=True)
         while commands.poll() is None:
+            progress.record('native', deadline, owned)
             if guest.poll() is not None or time.monotonic() >= deadline:
                 raise RuntimeError('native Windows observation ended without command acceptance')
             time.sleep(.1)
@@ -154,8 +166,10 @@ def run():
             raise RuntimeError('Windows did not publish fresh native command/optical/SMP proof')
         capture_native()
         native_smp(directory)
+        outcome = 'passed'
         print(f'PASS: Windows {args.version}, actual {args.execution}->EL{args.target_level}, four native CPUs, USB and original ISO', flush=True)
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
+        outcome = 'failed'
         stop(commands)
         if handoff_verified and guest is not None and guest.poll() is None:
             storage = None
@@ -171,6 +185,7 @@ def run():
                 stop(storage)
         raise
     finally:
+        progress.record('cleaning', deadline, owned, force=True, outcome=outcome)
         stop(commands)
         stop(prompt)
         stop(console)
@@ -183,6 +198,8 @@ def run():
             stop(child)
         for stream in streams:
             stream.close()
+        progress.record('cleaned', deadline, owned, force=True, outcome=outcome)
+        progress.close()
         print('CLEANED: owned QEMU, GDB, UART, prompt and command processes', flush=True)
 
 

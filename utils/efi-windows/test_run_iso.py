@@ -104,6 +104,9 @@ class PhaseDeadlineTest(unittest.TestCase):
         self.assertGreaterEqual(self.native_checks[0], 11)
         self.assertNotIn('native-storage.log', self.started)
         self.assertTrue(all(child.poll() is not None for child in self.children))
+        rows = [json.loads(row) for row in (self.directory / 'owner-progress.jsonl').read_text().splitlines()]
+        self.assertEqual(rows[-1]['phase'], 'cleaned')
+        self.assertEqual(rows[-1]['outcome'], 'passed')
 
     def test_native_phase_still_has_a_bound_and_reaps_every_child(self):
         self.command_budget = 3
@@ -127,6 +130,9 @@ class PhaseDeadlineTest(unittest.TestCase):
             self.invoke()
         self.assertNotIn('native-storage.log', self.started)
         self.assertTrue(all(child.poll() is not None for child in self.children))
+        rows = [json.loads(row) for row in (self.directory / 'owner-progress.jsonl').read_text().splitlines()]
+        self.assertEqual(rows[-1]['phase'], 'cleaned')
+        self.assertEqual(rows[-1]['outcome'], 'interrupted')
 
 
 if __name__ == '__main__':
