@@ -193,7 +193,8 @@ efi_status efi_firmware_volume_publish(efi_domain*domain,const void*bytes,size_t
 	efi_status status=EFI_OUT_OF_RESOURCES;
 	bool linked=false;
 	if(state->count>=EFI_FV_VOLUME_LIMIT||size>EFI_FV_BYTES_LIMIT-state->bytes)goto done;
-	if(parent&&!efi_fv_device_live(state,efi_fv_device_find(state,parent))){
+	uintn_t parent_interface=0;
+	if(parent&&efi_protocol_lookup(domain,parent,&gEfiFirmwareVolume2ProtocolGuid,&parent_interface)!=EFI_SUCCESS){
 		status=EFI_NOT_FOUND;
 		goto done;
 	}
