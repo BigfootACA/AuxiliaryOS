@@ -30,6 +30,7 @@ static int native_probe(virt_engine_info*info){
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_SCTLR_WRITES))info->features|=VIRT_ENGINE_ARM64_NV_SCTLR_WRITES;
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_ZERO_VBAR))info->features|=VIRT_ENGINE_ARM64_NV_ZERO_VBAR;
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_RESTORE_VBAR))info->features|=VIRT_ENGINE_ARM64_NV_RESTORE_VBAR;
+		if(monitor&&(hyp.features&HYP_FEATURE_NV_CONTEXT))info->features|=VIRT_ENGINE_ARM64_NV_CONTEXT;
 		unsigned fault_support=HYP_FEATURE_FIXUPS|HYP_FEATURE_NV_AT_TRANSLATION_FAULTS;
 		if(monitor&&(hyp.features&fault_support)==fault_support)info->features|=VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS;
 	}
@@ -102,6 +103,14 @@ static int native_run_flags(void*backend,unsigned budget_us,unsigned flags,virt_
 	return 0;
 }
 
+static int native_get_state_group(void*backend,virt_state_group group,void*state,size_t size){
+	return arm64_native_vcpu_get_state_group(backend,group,state,size);
+}
+
+static int native_set_state_group(void*backend,virt_state_group group,const void*state,size_t size){
+	return arm64_native_vcpu_set_state_group(backend,group,state,size);
+}
+
 static int native_run(void*backend,unsigned budget_us,virt_exit*exit){
 	return native_run_flags(backend,budget_us,0,exit);
 }
@@ -124,6 +133,8 @@ static const virt_engine_ops native_ops={
 	.destroy_vcpu=native_destroy_vcpu,
 	.get_state=native_get_state,
 	.set_state=native_set_state,
+	.get_state_group=native_get_state_group,
+	.set_state_group=native_set_state_group,
 	.run=native_run,
 	.run_flags=native_run_flags,
 	.stop=native_stop,

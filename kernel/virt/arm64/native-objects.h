@@ -38,4 +38,9 @@ struct arm64_native_vcpu{
 
 extern int arm64_native_flush_vmid(unsigned id);
 
+static inline bool arm64_native_claim_cpu(arm64_native_vcpu*vcpu){
+	unsigned expected=0;
+	return __atomic_compare_exchange_n(&vcpu->busy,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
+}
+
 #endif

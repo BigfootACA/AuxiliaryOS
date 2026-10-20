@@ -9,6 +9,7 @@ target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-exit.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-at.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-registers.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-context.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-bank.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-vcpu-fp.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp.c.o

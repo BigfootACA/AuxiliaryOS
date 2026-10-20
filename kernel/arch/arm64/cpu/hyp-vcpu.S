@@ -105,6 +105,14 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	ldr x2, [x20, #NCTX_RUN_FLAGS]
 	bic x3, x2, #NRUN_ALL
 	cbnz x3, .Lvcpu_invalid
+	tbz x2, #NRUN_NV_CONTEXT_BIT, .Lvcpu_context_ready
+	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_invalid
+	ldr x3, [x20, #NCTX_NV_HCR]
+	tbz x3, #31, .Lvcpu_invalid
+	ldr x4, =NATIVE_NV_HCR_ALLOWED
+	bic x3, x3, x4
+	cbnz x3, .Lvcpu_invalid
+.Lvcpu_context_ready:
 	tbz x2, #NRUN_NV_AT_TRANSLATION_FAULTS_BIT, .Lvcpu_vector_restore_policy
 	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_invalid
 	tbz x2, #NRUN_NV_AT_BIT, .Lvcpu_invalid

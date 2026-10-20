@@ -45,6 +45,8 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ldr x2, [x2, #NCTX_RUN_FLAGS]
 	tbz x2, #NRUN_NV_EL2_BIT, .Lguest_normal_controls
 	mov x6, x2
+	bl hyp_vcpu_emulate_context
+	cbnz w0, .Lguest_fast_maintenance_complete
 	tst x6, #(NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES|NRUN_NV_ZERO_VBAR|NRUN_NV_RESTORE_VBAR)
 	b.eq .Lguest_nv_at
 	bl hyp_vcpu_emulate_register

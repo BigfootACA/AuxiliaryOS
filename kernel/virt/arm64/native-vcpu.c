@@ -19,7 +19,6 @@
 #include"native-objects.h"
 
 #define NATIVE_VMID_COUNT 256
-#define NATIVE_PSTATE_ALLOWED (UINT64_C(0xf0000000)|UINT64_C(0x03f03fcf))
 #define NATIVE_INITIAL_SCTLR UINT64_C(0x30d00800)
 #define NATIVE_INITIAL_CPACR (UINT64_C(3)<<20)
 #define NATIVE_SCTLR_M (UINT64_C(1)<<0)
@@ -228,6 +227,7 @@ arm64_native_vcpu*arm64_native_vcpu_create(arm64_native_vm*vm,unsigned id){
 	context->size=NATIVE_VCPU_SIZE;
 	context->vmid=vm->vmid;
 	context->id=id;
+	context->nv.hcr=ARM64_NV_CONTEXT_HCR_RW;
 	context->guest.pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
 	context->guest.sys[NATIVE_SCTLR]=NATIVE_INITIAL_SCTLR;
 	context->guest.sys[NATIVE_CPACR]=NATIVE_INITIAL_CPACR;
@@ -238,40 +238,6 @@ arm64_native_vcpu*arm64_native_vcpu_create(arm64_native_vm*vm,unsigned id){
 	vm->vcpus[id]=vcpu;
 	spinlock_unlock_irqrestore(&vm->lock,flags);
 	return vcpu;
-}
-
-static bool take_cpu(arm64_native_vcpu*vcpu){
-	unsigned expected=0;
-	return __atomic_compare_exchange_n(&vcpu->busy,&expected,1,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED);
-}
-
-int arm64_native_vcpu_get_state(arm64_native_vcpu*vcpu,arm64_native_state*state){
-	if(!vcpu||!state)return EINVAL;
-	if(!take_cpu(vcpu))return EBUSY;
-	native_vcpu_context*context=mm_pinned_data(vcpu->context);
-	memcpy(state,&context->guest,sizeof(*state));
-	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
-	return 0;
-}
-
-int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*state){
-	if(!vcpu||!state)return EINVAL;
-	unsigned mode=state->pstate&31;
-	if(mode!=ARM64_NATIVE_PSTATE_EL0&&mode!=ARM64_NATIVE_PSTATE_EL1T&&mode!=ARM64_NATIVE_PSTATE_EL1H)return EINVAL;
-	if((state->pstate&~NATIVE_PSTATE_ALLOWED)||(state->pc&3))return EINVAL;
-	if(state->sys[NATIVE_MPIDR]&~UINT64_C(0xffc1ffffff))return EINVAL;
-	if(!take_cpu(vcpu))return EBUSY;
-	native_vcpu_context*context=mm_pinned_data(vcpu->context);
-	/* Frontends apply trapped SCTLR writes between runs. Seed coherency
-	 * when M/C/I change, including enabling I after uncached code writes. */
-	uint64_t cache_controls=NATIVE_SCTLR_M|NATIVE_SCTLR_C|NATIVE_SCTLR_I;
-	if((context->guest.sys[NATIVE_SCTLR]^state->sys[NATIVE_SCTLR])&cache_controls)
-		__atomic_store_n(&vcpu->cache_ready,false,__ATOMIC_RELEASE);
-	memcpy(&context->guest,state,sizeof(*state));
-	context->guest.sys[NATIVE_MPIDR]|=UINT64_C(1)<<31;
-	__atomic_store_n(&vcpu->stopped,false,__ATOMIC_RELEASE);
-	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
-	return 0;
 }
 
 static void retire_range(uintn_t physical,size_t size,bool instructions){
@@ -352,12 +318,13 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	if((run_flags&VIRT_RUN_ARM64_NV_SCTLR_WRITES)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_ZERO_VBAR)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_RESTORE_VBAR)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_CONTEXT)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	unsigned fault_required=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_AT;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS)&&(run_flags&fault_required)!=fault_required)return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&!arm64_native_has_nv_el2())return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!arm64_native_has_nv_fault_traps())return ENOTSUP;
 	unsigned assisted=VIRT_RUN_ARM64_NV_AT|VIRT_RUN_ARM64_NV_REGISTERS|VIRT_RUN_ARM64_NV_SCTLR_WRITES|
-		VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR|VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS;
+		VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR|VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS|VIRT_RUN_ARM64_NV_CONTEXT;
 	if(run_flags&assisted){
 		hyp_info info;
 		if(hyp_get_info(&info))return ENOTSUP;
@@ -366,11 +333,12 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		if((run_flags&VIRT_RUN_ARM64_NV_SCTLR_WRITES)&&!(info.features&HYP_FEATURE_NV_SCTLR_WRITES))return ENOTSUP;
 		if((run_flags&VIRT_RUN_ARM64_NV_ZERO_VBAR)&&!(info.features&HYP_FEATURE_NV_ZERO_VBAR))return ENOTSUP;
 		if((run_flags&VIRT_RUN_ARM64_NV_RESTORE_VBAR)&&!(info.features&HYP_FEATURE_NV_RESTORE_VBAR))return ENOTSUP;
+		if((run_flags&VIRT_RUN_ARM64_NV_CONTEXT)&&!(info.features&HYP_FEATURE_NV_CONTEXT))return ENOTSUP;
 		unsigned fault_support=HYP_FEATURE_FIXUPS|HYP_FEATURE_NV_AT_TRANSLATION_FAULTS;
 		if((run_flags&VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS)&&(info.features&fault_support)!=fault_support)return ENOTSUP;
 	}
 	arm64_native_vcpu_ref(vcpu);
-	if(!take_cpu(vcpu)){
+	if(!arm64_native_claim_cpu(vcpu)){
 		arm64_native_vcpu_unref(vcpu);
 		return EBUSY;
 	}

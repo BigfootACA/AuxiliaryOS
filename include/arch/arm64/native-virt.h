@@ -4,6 +4,7 @@
 #define ARCH_ARM64_NATIVE_VIRT_H
 
 #include<kernel/virt/engine.h>
+#include<arch/arm64/native-context.h>
 
 typedef struct arm64_native_vm arm64_native_vm;
 typedef struct arm64_native_vcpu arm64_native_vcpu;
@@ -118,6 +119,8 @@ extern arm64_native_vcpu*arm64_native_vcpu_ref(arm64_native_vcpu*vcpu);
 extern void arm64_native_vcpu_unref(arm64_native_vcpu*vcpu);
 extern int arm64_native_vcpu_get_state(arm64_native_vcpu*vcpu,arm64_native_state*state);
 extern int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*state);
+extern int arm64_native_vcpu_get_state_group(arm64_native_vcpu*vcpu,virt_state_group group,void*state,size_t size);
+extern int arm64_native_vcpu_set_state_group(arm64_native_vcpu*vcpu,virt_state_group group,const void*state,size_t size);
 extern int arm64_native_vcpu_run(arm64_native_vcpu*vcpu,unsigned budget_us,arm64_native_exit*exit);
 extern int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsigned flags,arm64_native_exit*exit);
 extern void arm64_native_vcpu_stop(arm64_native_vcpu*vcpu);
