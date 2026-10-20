@@ -19,6 +19,14 @@ def cancelled(signum, _frame):
     raise SystemExit(f'native command observation cancelled by signal {signum}')
 
 
+def run_candidates(invocation, scan):
+    # Short batch paths leave time for real keyboard input when the desktop
+    # appears late. Drive letters are probes, never acceptance evidence; the
+    # original exhaustive scan remains the fallback if none of them works.
+    paths = [drive + ':\\EFITEST.CMD ' + invocation for drive in ('C', 'D', 'E')]
+    return paths + ['%SystemRoot%\\System32\\cmd.exe /d /c ' + scan]
+
+
 def run():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path, help="Running Windows VM's QMP socket directory")
@@ -44,10 +52,12 @@ def run():
     destination = directory / ("windows-command-" + token + ".txt")
     qmp = EfiInputQmp(str(directory / "qmp.sock"))
     command = "for %d in (C D E F G H I J K L M N O P Q R S T U V W Y Z) do if exist %d:\\EFITEST.CMD call %d:\\EFITEST.CMD " + token
+    candidates = run_candidates(token, command)
     console = NativeConsole(qmp, directory)
     deadline = time.monotonic() + args.timeout
     next_attempt = 0
     attempts = 0
+    submissions = 0
     next_snapshot = 0
     snapshot = directory / ("windows-command-" + token + ".ppm")
     last_error = "the guest has not published a result"
@@ -82,14 +92,17 @@ def run():
                     if attempts == 1 and args.resume_console:
                         type_text(qmp, command, enter=True)
                     else:
-                        console.launch('%SystemRoot%\\System32\\cmd.exe /d /c ' + command,
+                        console.launch(candidates[min(submissions, len(candidates) - 1)],
                                        min(deadline, time.monotonic() + 120), 'native-input')
                 except (ConsoleNotReady, subprocess.TimeoutExpired) as error:
                     last_error = str(error)
                     print(f'WAITING: native command attempt {attempts}: {error}', flush=True)
+                    next_attempt = time.monotonic() + 1
                 else:
+                    submissions += 1
+                    last_error = 'the guest has not published the current invocation after command submission'
                     print(f"SUBMITTED: native command attempt {attempts}; FAT acceptance pending", flush=True)
-                next_attempt = time.monotonic() + 30
+                    next_attempt = time.monotonic() + 30
             time.sleep(0.25)
         raise RuntimeError("observation ended without fresh Windows acceptance: " + last_error)
     finally:

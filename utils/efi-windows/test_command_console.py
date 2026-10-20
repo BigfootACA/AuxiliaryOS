@@ -58,13 +58,49 @@ class CommandConsoleTest(unittest.TestCase):
         )
         self.invoke()
         submitted, deadline, _ = self.console.launch.call_args.args
-        self.assertTrue(submitted.startswith('%SystemRoot%\\System32\\cmd.exe /d /c for %d'))
+        self.assertTrue(submitted.startswith('C:\\EFITEST.CMD '))
         self.assertTrue(submitted.endswith(results.CommandResultTest.invocation))
         self.assertLessEqual(len(submitted), 259)
         self.assertEqual(deadline, 5)
         result = self.directory / ('windows-command-' + results.CommandResultTest.invocation + '.txt')
         self.assertEqual(result.read_bytes(), results.CommandResultTest.result)
         self.connection.close.assert_called_once()
+
+    def test_failed_readiness_retries_the_same_short_path_promptly(self):
+        self.console.launch.side_effect = (command.ConsoleNotReady('not ready yet'), None)
+
+        def copy(*_args, **_options):
+            if self.console.launch.call_count >= 2:
+                return subprocess.CompletedProcess([], 0, results.CommandResultTest.result, b'')
+            return subprocess.CompletedProcess([], 1, b'', b'no result')
+
+        self.copy.side_effect = copy
+        self.invoke()
+        submitted = [call.args[0] for call in self.console.launch.call_args_list]
+        self.assertEqual(len(submitted), 2)
+        self.assertEqual(submitted[0], submitted[1])
+        self.assertTrue(submitted[0].startswith('C:\\EFITEST.CMD '))
+        self.assertLess(self.now, 5)
+
+    def test_submitted_probes_advance_then_keep_the_exhaustive_scan(self):
+        sys.argv[sys.argv.index('--timeout') + 1] = '150'
+
+        def copy(*_args, **_options):
+            if self.console.launch.call_count >= 5:
+                return subprocess.CompletedProcess([], 0, results.CommandResultTest.result, b'')
+            return subprocess.CompletedProcess([], 1, b'', b'no result')
+
+        self.copy.side_effect = copy
+        self.invoke()
+        submitted = [call.args[0] for call in self.console.launch.call_args_list]
+        for value, drive in zip(submitted[:3], 'CDE'):
+            self.assertEqual(value, drive + ':\\EFITEST.CMD ' + results.CommandResultTest.invocation)
+            self.assertLess(len(value), 60)
+        self.assertEqual(submitted[3], submitted[4])
+        self.assertTrue(submitted[3].startswith('%SystemRoot%\\System32\\cmd.exe /d /c for %d in (C D E F'))
+        self.assertIn('W Y Z)', submitted[3])
+        self.assertTrue(submitted[3].endswith(results.CommandResultTest.invocation))
+        self.assertLessEqual(len(submitted[3]), 259)
 
     def test_missing_visible_readiness_never_becomes_acceptance(self):
         self.console.launch.side_effect = command.ConsoleNotReady('no visible keyboard acknowledgement')
