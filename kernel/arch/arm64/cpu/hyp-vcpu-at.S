@@ -12,7 +12,8 @@
  * Scratch x0-x5/LR are already retained in the enclosing vector frame.
  * Linux KVM __kvm_at_s1e2 uses S1E1 under NV/NV1 for the same S1 regime.
  * The additional S12 walk denies final unowned/readonly backing without
- * publishing its host PA. Every failed walk remains the client's exit. */
+ * publishing its host PA. A separately negotiated policy can complete only
+ * local translation faults; all S2, PTW and other failures still exit. */
 DECL_ASM_FUNC(hyp_vcpu_emulate_at)
 	tbz x1, #25, .Lat_unhandled
 	lsr x2, x1, #32
@@ -48,7 +49,7 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_at)
 .Lat_s1_result:
 	isb
 	mrs x4, par_el1
-	tbnz x4, #0, .Lat_restore
+	tbnz x4, #0, .Lat_s1_fault
 	cbnz x5, .Lat_s12_write
 .Lat_s12_read_insn:
 	at s12e1r, x2
@@ -60,6 +61,24 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_at)
 	isb
 	mrs x1, par_el1
 	tbnz x1, #0, .Lat_restore
+	msr par_el1, x4
+	mov w0, #1
+	ret
+.Lat_s1_fault:
+	tbz x6, #NRUN_NV_AT_TRANSLATION_FAULTS_BIT, .Lat_restore
+	/* S/PTW, newer defined fault fields and reserved low fields must all
+	 * be clear. Implementation-defined high fields are normalized away.
+	 * A local translation failure performs no final data access, so there
+	 * is no successful S1 output which needs an S2 ownership check. */
+	ldr x0, =NATIVE_PAR_UNSUPPORTED_FAULT_FIELDS
+	tst x4, x0
+	b.ne .Lat_restore
+	ubfx x0, x4, #1, #6
+	and x0, x0, #0x3c
+	cmp x0, #NATIVE_PAR_TRANSLATION_CLASS
+	b.ne .Lat_restore
+	and x4, x4, #0x7f
+	orr x4, x4, #0x800
 	msr par_el1, x4
 	mov w0, #1
 	ret

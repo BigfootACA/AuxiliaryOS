@@ -35,6 +35,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_ARM64_NV_SCTLR_WRITES=1U<<13,
 	VIRT_ENGINE_ARM64_NV_ZERO_VBAR=1U<<14,
 	VIRT_ENGINE_ARM64_NV_RESTORE_VBAR=1U<<15,
+	VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS=1U<<16,
 }virt_engine_feature;
 
 typedef enum virt_run_flag{
@@ -82,6 +83,11 @@ typedef enum virt_run_flag{
 	 * so a proof predating that publication cannot authorize restoration.
 	 * Reads, zero writes and different vectors retain their own policies. */
 	VIRT_RUN_ARM64_NV_RESTORE_VBAR=1U<<7,
+	/* Requires NV_EL2 and NV_AT. Complete only hardware S1 translation
+	 * faults at levels0..3 (FST4..7, S=0, PTW=0), reporting normalized
+	 * PAR F/FST/RES1. Other faults keep their existing client exit and PAR.
+	 * The independent deadline still leaves an unstarted AT unconsumed. */
+	VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS=1U<<8,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{

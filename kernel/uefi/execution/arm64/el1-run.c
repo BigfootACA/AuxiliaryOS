@@ -62,6 +62,8 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		if(image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2){
 			flags=VIRT_RUN_ARM64_NV_EL2;
 			if(info.features&VIRT_ENGINE_ARM64_NV_AT)flags|=VIRT_RUN_ARM64_NV_AT;
+			if((flags&VIRT_RUN_ARM64_NV_AT)&&(info.features&VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS))
+				flags|=VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS;
 			if(info.features&VIRT_ENGINE_ARM64_NV_REGISTERS)flags|=VIRT_RUN_ARM64_NV_REGISTERS;
 			if(info.features&VIRT_ENGINE_ARM64_NV_ZERO_VBAR)flags|=VIRT_RUN_ARM64_NV_ZERO_VBAR;
 			if(thread->translation_lease&&thread->restore_vbar&&(info.features&VIRT_ENGINE_ARM64_NV_RESTORE_VBAR))

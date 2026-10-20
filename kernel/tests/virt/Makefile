@@ -13,6 +13,7 @@ target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-translation-fixture.S.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-nested-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-nested-fixture.S.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-nv-at-selftest.c.o
+target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-nv-at-fault-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-nv-at-fixture.S.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-nv-register-selftest.c.o
 target-kernel-tests-virt += $(O)/kernel/tests/virt/arm64-nv-register-fixture.S.o
