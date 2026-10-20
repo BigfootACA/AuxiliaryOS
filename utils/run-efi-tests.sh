@@ -94,6 +94,7 @@ summary_pattern+='|EFI ConfigRouting self test done:'
 summary_pattern+='|EFI IFR storage self test done:'
 summary_pattern+='|EFI firmware volume self test done:'
 summary_pattern+='|EFI FV2 self test done:'
+summary_pattern+='|EFI extraction self test done:'
 summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
 summary_pattern+='|EFI identity table self test done:'
@@ -163,6 +164,9 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/config-routing-route-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-sample.fv")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv2-probe.efi" "$BUILD_DIR/utils/efi-fixtures/fv2-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-extract.fv" "$BUILD_DIR/utils/efi-fixtures/codec-tiano.bin")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-probe.efi" "$BUILD_DIR/utils/efi-fixtures/extraction-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-removed.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi")
@@ -235,6 +239,9 @@ cp "$BUILD_DIR/utils/efi-fixtures/ifr-variable-probe.efi" "$LOGDIR/initramfs/efi
 cp "$BUILD_DIR/utils/efi-fixtures/fv-sample.fv" "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{fv2-probe,fv2-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{fv2-probe,fv2-fault}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"{extraction-probe,extraction-fault,extraction-removed}.efi "$LOGDIR/initramfs/efi/"
+cp "$BUILD_DIR/utils/efi-fixtures/"{codec-reference.bin,codec-uefi.bin,fv-extract.fv} "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{extraction-probe,extraction-fault,extraction-removed}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{cache-probe,cache-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{mmu-probe,mmu-fault}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi" "$LOGDIR/initramfs/efi/"
@@ -349,6 +356,7 @@ run_case(){
 	if [ "$checks" = rng ]&&[ "${EFI_RNG_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = hash2 ]&&[ "${EFI_HASH2_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = fv2 ]&&[ "${EFI_FV2_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
+	if [ "$checks" = extraction ]&&[ "${EFI_EXTRACTION_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = memory_attribute ]&&[ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
@@ -390,6 +398,15 @@ run_case(){
 		if [ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI memory attribute native execution: el1' "$log";fi
 		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
 		grep -aE 'Pinned (protection|views) self test done:|EFI (memory attribute|firmware attributes).*(passed|self test done:|native execution:)' "$log"
+		return
+	fi
+	if [ "$checks" = extraction ];then
+		grep -aEq 'EFI extraction self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI extraction protocols and resident callbacks passed' "$log"
+		grep -aq 'EFI extraction concurrent volume removal passed' "$log"
+		if [ "${EFI_EXTRACTION_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI extraction native execution: el1' "$log";fi
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI extraction.*(passed|self test done:|native execution:)' "$log"
 		return
 	fi
 	if [ "$checks" = fv2 ];then
@@ -575,6 +592,9 @@ run_case(){
 	grep -aq 'EFI firmware volume extracted application passed' "$log"
 	grep -aEq 'EFI FV2 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI FV2 standard protocol and image-source probe passed' "$log"
+	grep -aEq 'EFI extraction self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI extraction protocols and resident callbacks passed' "$log"
+	grep -aq 'EFI extraction concurrent volume removal passed' "$log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -660,6 +680,7 @@ selectors+=',efi-config-routing'
 selectors+=',efi-ifr-storage'
 selectors+=',efi-firmware'
 selectors+=',efi-fv2'
+selectors+=',efi-extraction'
 selectors+=',efi-cache'
 selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
 selectors+=',efi-identity'
@@ -686,6 +707,11 @@ if [ "${EFI_MEMORY_ATTRIBUTE_ONLY:-0}" = 1 ];then
 	permission_tests='pinned-protection,pinned-views,efi-memory-attribute'
 	run_case memory-attribute-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$permission_tests kernel_only_test" memory_attribute
 	run_case memory-attribute-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=$permission_tests kernel_only_test" memory_attribute
+	exit
+fi
+if [ "${EFI_EXTRACTION_ONLY:-0}" = 1 ];then
+	run_case extraction-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-extraction kernel_only_test" extraction
+	run_case extraction-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-extraction kernel_only_test" extraction
 	exit
 fi
 if [ "${EFI_FV2_ONLY:-0}" = 1 ];then
@@ -874,6 +900,9 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI firmware volume extracted application passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI FV2 self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI FV2 standard protocol and image-source probe passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI extraction self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI extraction protocols and resident callbacks passed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI extraction concurrent volume removal passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
