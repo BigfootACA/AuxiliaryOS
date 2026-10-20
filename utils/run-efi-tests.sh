@@ -97,6 +97,7 @@ summary_pattern+='|EFI FV2 self test done:'
 summary_pattern+='|EFI extraction self test done:'
 summary_pattern+='|EFI DXE self test done:'
 summary_pattern+='|TE self test done:|EFI TE self test done:'
+summary_pattern+='|EFI Metronome self test done:'
 summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
 summary_pattern+='|EFI identity table self test done:'
@@ -171,6 +172,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-probe.efi" "$BUILD_DIR
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-removed.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dxe-probe.efi" "$BUILD_DIR/utils/efi-fixtures/dxe-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/te-native.te" "$BUILD_DIR/utils/efi-fixtures/te-parent.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/metronome-probe.efi" "$BUILD_DIR/utils/efi-fixtures/metronome-hold.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi")
@@ -209,6 +211,8 @@ cp "$BUILD_DIR/utils/efi-fixtures/"{dxe-probe,dxe-fault}.efi "$LOGDIR/initramfs/
 chmod 755 "$LOGDIR/initramfs/efi/"{dxe-probe,dxe-fault}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{te-native.te,te-parent.efi} "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{te-native.te,te-parent.efi}
+cp "$BUILD_DIR/utils/efi-fixtures/"{metronome-probe,metronome-hold}.efi "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{metronome-probe,metronome-hold}.efi
 cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi
@@ -367,6 +371,7 @@ run_case(){
 	if [ "$checks" = extraction ]&&[ "${EFI_EXTRACTION_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = dxe ]&&[ "${EFI_DXE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = te ]&&[ "${EFI_TE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
+	if [ "$checks" = metronome ]&&[ "${EFI_METRONOME_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = memory_attribute ]&&[ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
@@ -399,6 +404,27 @@ run_case(){
 		return 1
 	fi
 	grep -aq 'Powering off' "$log"
+	if [ "$checks" = handoff ];then
+		grep -aEq 'scheduler handoff self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'scheduler handoff self test done:' "$log"
+		return
+	fi
+	if [ "$checks" = execution ];then
+		grep -aEq 'EFI execution self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI boot exit validation and cancellation probe passed' "$log"
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI execution self test done:' "$log"
+		return
+	fi
+	if [ "$checks" = metronome ];then
+		grep -aEq 'EFI Metronome self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI Metronome calibrated waits and mutable methods passed' "$log"
+		if [ "${EFI_METRONOME_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI Metronome native execution: el1' "$log";fi
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE 'EFI (Metronome|Stall).*' "$log"
+		return
+	fi
 	if [ "$checks" = te ];then
 		grep -aEq 'TE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aEq 'EFI TE self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -630,6 +656,8 @@ run_case(){
 	grep -aEq 'TE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'EFI TE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI TE buffer LoadImage and StartImage passed' "$log"
+	grep -aEq 'EFI Metronome self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI Metronome calibrated waits and mutable methods passed' "$log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -718,6 +746,7 @@ selectors+=',efi-fv2'
 selectors+=',efi-extraction'
 selectors+=',efi-dxe'
 selectors+=',te,efi-te'
+selectors+=',efi-metronome'
 selectors+=',efi-cache'
 selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
 selectors+=',efi-identity'
@@ -759,6 +788,21 @@ fi
 if [ "${EFI_TE_ONLY:-0}" = 1 ];then
 	run_case te-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=pe,te,efi-te,efi-dxe kernel_only_test" te
 	run_case te-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=pe,te,efi-te,efi-dxe kernel_only_test" te
+	exit
+fi
+if [ "${EFI_METRONOME_ONLY:-0}" = 1 ];then
+	run_case metronome-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-metronome kernel_only_test" metronome
+	run_case metronome-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-metronome kernel_only_test" metronome
+	exit
+fi
+if [ "${EFI_EXECUTION_ONLY:-0}" = 1 ];then
+	run_case execution-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-execution kernel_only_test" execution
+	run_case execution-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-execution kernel_only_test" execution
+	exit
+fi
+if [ "${EFI_HANDOFF_ONLY:-0}" = 1 ];then
+	run_case handoff-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=sched-handoff handoff_scheduler_test kernel_only_test" handoff
+	run_case handoff-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=sched-handoff handoff_scheduler_test kernel_only_test" handoff
 	exit
 fi
 if [ "${EFI_FV2_ONLY:-0}" = 1 ];then
@@ -955,6 +999,8 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aEq 'TE self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI TE self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI TE buffer LoadImage and StartImage passed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI Metronome self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI Metronome calibrated waits and mutable methods passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

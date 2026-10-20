@@ -7,6 +7,14 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 include $(TOPDIR)/utils/efi-fixtures/dxe/Makefile
 include $(TOPDIR)/utils/efi-fixtures/te/Makefile
 
+$(O)/utils/efi-fixtures/metronome-probe.c.o: $(TOPDIR)/utils/efi-fixtures/metronome-probe.c $(TOPDIR)/utils/efi-fixtures/metronome-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/metronome-hold.c.o: $(TOPDIR)/utils/efi-fixtures/metronome-probe.c $(TOPDIR)/utils/efi-fixtures/metronome-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_METRONOME_HOLD -c $< -o $@
+
 $(O)/utils/efi-fixtures/nv-fault.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
