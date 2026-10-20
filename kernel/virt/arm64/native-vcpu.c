@@ -371,6 +371,7 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		return EBUSY;
 	}
 	int result=0;
+	bool entered=false;
 	uintn_t active_flags=spinlock_lock_irqsave(&vcpu->vm->lock);
 	if(vcpu->vm->revoked){
 		spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
@@ -379,6 +380,7 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		return EAGAIN;
 	}
 	vcpu->vm->active++;
+	bool restore_ready=vcpu->vector_restore_ready;
 	spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
 	memzero(exit,sizeof(*exit));
 	if(__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE)){
@@ -399,6 +401,10 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	context->budget=MAX((frequency*budget_us+999999)/1000000,UINT64_C(1));
 	context->interrupts=__atomic_load_n(&vcpu->interrupt_lines,__ATOMIC_ACQUIRE);
 	context->run_flags=run_flags;
+	/* An earlier frontend proof cannot authorize a newly published memory
+	 * view. Give the client one ordinary exit to recheck it after publication;
+	 * active++ now prevents any further view replacement through this run. */
+	if(!restore_ready)context->run_flags&=~NRUN_NV_RESTORE_VBAR;
 	/* Cached guest accesses use the same coherent PA as their host backing.
 	 * Seed D/I coherency on the first entry and every memory-root replacement;
 	 * uncached execution and trapped maintenance retain full retirement. */
@@ -436,6 +442,7 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		call.req.arg[0]=mm_pinned_phys(vcpu->context);
 		result=arm64_hyp_space_call(vcpu->space,&call);
 		if(!result&&call.res.error)result=call.res.error;
+		entered=!result;
 	}
 	/* The RPC has restored CNTV_CTL/CVAL and CNTVOFF before unmasking the
 	 * host clockevent PPI. Never change its global descriptor enable bit. */
@@ -466,6 +473,7 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	}
 done:
 	active_flags=spinlock_lock_irqsave(&vcpu->vm->lock);
+	if(entered&&!result&&!vcpu->vm->revoked)vcpu->vector_restore_ready=true;
 	vcpu->vm->active--;
 	spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);

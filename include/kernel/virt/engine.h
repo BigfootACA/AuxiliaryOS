@@ -78,6 +78,8 @@ typedef enum virt_run_flag{
 	 * The caller authorizes the full vector RX range and guarantees that its
 	 * S1 descriptors, control snapshot and physical access remain stable for
 	 * the entire run. Authorization expires on return, including interrupts.
+	 * After memory publication the first entry retains ordinary client exits
+	 * so a proof predating that publication cannot authorize restoration.
 	 * Reads, zero writes and different vectors retain their own policies. */
 	VIRT_RUN_ARM64_NV_RESTORE_VBAR=1U<<7,
 }virt_run_flag;

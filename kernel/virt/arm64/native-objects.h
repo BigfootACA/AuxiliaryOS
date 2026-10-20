@@ -29,6 +29,8 @@ struct arm64_native_vcpu{
 	unsigned timer_levels;
 	bool stopped;
 	bool cache_ready;
+	/* VM.lock guards eligibility for grants checked before memory publication. */
+	bool vector_restore_ready;
 	arm64_native_vm*vm;
 	mm_pinned_region*context;
 	arm64_hyp_space*space;

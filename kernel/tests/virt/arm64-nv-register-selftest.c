@@ -303,6 +303,27 @@ static void isolation_cases(register_fixture*f){
 	virt_vcpu_unref(other);
 }
 
+static int publication_restore(register_fixture*f,bool replace,unsigned policy,virt_exit*exit){
+	for(unsigned attempt=0;attempt<64;attempt++){
+		virt_memory_view*view=virt_vm_memory(f->vm);
+		if(!view)return EFAULT;
+		int error;
+		if(replace){
+			virt_memory_slot slot;
+			error=virt_memory_view_slot(view,0,&slot);
+			if(!error)error=virt_vm_update_slot(f->vm,0,&slot);
+		}else error=virt_vm_rearm_memory(f->vm,view);
+		virt_memory_view_unref(view);
+		if(error)return error;
+		f->initial.pc=address(native_nv_restore_vbar);
+		if((error=virt_vcpu_set_state(f->vcpu,&f->initial,sizeof(f->initial))))return error;
+		if((error=virt_vcpu_run_flags(f->vcpu,REGISTER_BUDGET_US,policy,exit)))return error;
+		if(exit->reason==VIRT_EXIT_INTERRUPT||exit->reason==VIRT_EXIT_TIMESLICE)continue;
+		return virt_vcpu_get_state(f->vcpu,&f->actual,sizeof(f->actual));
+	}
+	return ETIMEDOUT;
+}
+
 static void restore_vbar_cases(register_fixture*f){
 	unsigned restore=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR;
 	unsigned zero=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_ZERO_VBAR;
@@ -352,6 +373,16 @@ static void restore_vbar_cases(register_fixture*f){
 		(!f->actual.sys[NATIVE_VBAR]||f->actual.sys[NATIVE_VBAR]==vector),
 		"a masked clear/restore loop retains the independent deadline and only its two authorized vectors"
 	);
+	unsigned complete=restore|VIRT_RUN_ARM64_NV_REGISTERS;
+	for(unsigned replacement=0;replacement<2;replacement++){
+		error=publication_restore(f,replacement!=0,complete,&exit);
+		check(
+			!error&&exit.reason==VIRT_EXIT_SYSREG&&f->actual.pc==address(native_nv_restore_vbar)+4&&!f->actual.sys[NATIVE_VBAR],
+			"rearmed and replaced memory each force fresh client validation before a vector restore grant can take effect"
+		);
+		if(completed_policy(f,native_nv_restore_vbar,complete))
+			check(f->actual.sys[NATIVE_VBAR]==vector,"a newly checked grant works after the first exit with the current memory view");
+	}
 	f->initial.x[0]=operand;
 }
 
