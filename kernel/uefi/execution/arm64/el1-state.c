@@ -133,6 +133,9 @@ void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,c
 	context->far=exit->arm64.far;
 	if(!nv)for(unsigned index=0;index<ARRAY_SIZE(banked);index++)
 		image->arm64_cpu.registers[banked[index].firmware]=state->sys[banked[index].native];
+	/* Native zero-vector assistance changes the active physical EL1 mirror,
+	 * while the logical lower VBAR remains in its separate private bank. */
+	if(nv)image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR]=state->sys[NATIVE_VBAR];
 	for(unsigned index=0;index<ARRAY_SIZE(common);index++)
 		image->arm64_cpu.registers[common[index].firmware]=state->sys[common[index].native];
 	image->arm64_cpu.el2_registers[ARM64_EMULATED_TPIDR]=state->tpidr_el2;

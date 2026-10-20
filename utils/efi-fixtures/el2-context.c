@@ -166,6 +166,16 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("dsb sy; tlbi vmalle1; dsb sy; isb":::"memory");
 	bool tge=observed_hcr==routing&&stored_control==control1&&!(par_bypass&1)&&(par_walk&1)&&
 		(par_bypass&UINT64_C(0x0000fffffffff000))==vectors.uintn;
+	/* A real firmware call must retain the native clear in the logical bank.
+	 * Otherwise the next native export silently reinstalls the old vector. */
+	uint64_t lower_vector;
+	__asm__ volatile("mrs %0,vbar_el1":"=r"(lower_vector));
+	__asm__ volatile("msr vbar_el1,%0; msr vbar_el2,xzr; isb"::"r"(vectors.uintn):"memory");
+	bool zero_vector=boot->stall(0)==EFI_SUCCESS;
+	uint64_t cleared_vector,retained_lower;
+	__asm__ volatile("mrs %0,vbar_el2; mrs %1,vbar_el1":"=r"(cleared_vector),"=r"(retained_lower));
+	__asm__ volatile("msr vbar_el1,%0; msr vbar_el2,%1; isb"::"r"(lower_vector),"r"(vectors.uintn):"memory");
+	zero_vector=zero_vector&&!cleared_vector&&retained_lower==vectors.uintn;
 	efi_el2_context_enter();
 	uint64_t observed1,observed2;
 	__asm__ volatile("mrs %0,CurrentEL; mrs %1,tpidr_el1; mrs %2,tpidr_el2":"=r"(level),"=r"(observed1),"=r"(observed2));
@@ -186,7 +196,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(context_services_ok)
 		(void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_CALLBACKS_PASS: nested services, TPL, masked timer and DAIF\r\n");
 	else (void)system->con_stdout->output_string(system->con_stdout,L"EFI_HVC_CALLBACKS_REJECTED: synchronous firmware work was not completed\r\n");
-	if(!independent||!restored||!tge||efi_el2_observation.failed||efi_el2_observation.count!=EL2_CONTEXT_CALLS||
+	if(!independent||!restored||!tge||!zero_vector||efi_el2_observation.failed||efi_el2_observation.count!=EL2_CONTEXT_CALLS||
 		efi_el2_observation.level!=EL2_CONTEXT_LEVEL_EL1||efi_el2_observation.tpidr!=CONTEXT_TPIDR1||
 		efi_el2_observation.dfr0_low!=debug_identity||efi_el2_observation.dfr0_high!=debug_identity)status=EFI_DEVICE_ERROR;
 	else status=system->con_stdout->output_string(system->con_stdout,L"EFI_EL2_BANKS_PASS: EL2/EL1 translation, stacks and repeated HVC returns\r\n");

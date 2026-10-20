@@ -63,6 +63,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 			flags=VIRT_RUN_ARM64_NV_EL2;
 			if(info.features&VIRT_ENGINE_ARM64_NV_AT)flags|=VIRT_RUN_ARM64_NV_AT;
 			if(info.features&VIRT_ENGINE_ARM64_NV_REGISTERS)flags|=VIRT_RUN_ARM64_NV_REGISTERS;
+			if(info.features&VIRT_ENGINE_ARM64_NV_ZERO_VBAR)flags|=VIRT_RUN_ARM64_NV_ZERO_VBAR;
 			if(thread->translation_lease&&thread->unchanged_writes&&(info.features&VIRT_ENGINE_ARM64_NV_SCTLR_WRITES))
 				flags|=VIRT_RUN_ARM64_NV_SCTLR_WRITES;
 		}
