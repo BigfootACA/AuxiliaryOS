@@ -43,6 +43,7 @@ extern char native_nv_read_tpidr[],native_nv_write_tpidr[],native_nv_read_tpidr_
 extern char native_nv_read_tpidr_xzr[],native_nv_write_tpidr_xzr[],native_nv_read_vbar_xzr[],native_nv_write_vbar_xzr[];
 extern char native_nv_read_sctlr_xzr[],native_nv_read_lower_tpidr[],native_nv_read_lower_vbar[],native_nv_register_loop[];
 extern char native_nv_write_sctlr_xzr[],native_nv_sctlr_write_loop[],native_nv_write_lower_sctlr[];
+extern char native_nv_zero_vbar_loop[],native_nv_write_lower_vbar[];
 static unsigned passed,failed;
 
 static bool check(bool success,const char*message){
@@ -246,6 +247,36 @@ static void control_cases(register_fixture*f){
 	check(!controls(f,ARM64_STAGE1_SCTLR_EL2_RES1|ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I),"restore cached controls");
 }
 
+static void zero_vbar_cases(register_fixture*f){
+	unsigned zero_only=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_ZERO_VBAR;
+	unsigned combined=REGISTER_POLICY|VIRT_RUN_ARM64_NV_ZERO_VBAR;
+	uint64_t operand=f->initial.x[0],vector=f->initial.sys[NATIVE_VBAR];
+	virt_exit exit={0};
+	check(virt_vcpu_run_flags(f->vcpu,REGISTER_BUDGET_US,VIRT_RUN_ARM64_NV_ZERO_VBAR,&exit)==EINVAL,"zero-vector assistance requires NV");
+	f->initial.x[0]=0;
+	unhandled(f,native_nv_write_vbar,REGISTER_POLICY);
+	if(completed_policy(f,native_nv_write_vbar,zero_only))
+		check(!f->actual.sys[NATIVE_VBAR]&&!f->actual.x[0],"the explicit zero policy clears an installed vector without changing its operand");
+	f->initial.x[0]=0x123;
+	if(completed_policy(f,native_nv_write_vbar,zero_only))
+		check(!f->actual.sys[NATIVE_VBAR]&&f->actual.x[0]==0x123,"ignored low vector bits normalize to zero and leave their source intact");
+	if(completed_policy(f,native_nv_write_vbar_xzr,combined))
+		check(!f->actual.sys[NATIVE_VBAR],"XZR clears the virtual EL2 vector with both register policies enabled");
+	f->initial.x[0]=vector+PAGE_SIZE;
+	unhandled(f,native_nv_write_vbar,combined);
+	f->initial.x[0]=vector;
+	unhandled(f,native_nv_write_vbar,zero_only);
+	unhandled(f,native_nv_read_vbar,zero_only);
+	unhandled(f,native_nv_write_lower_vbar,combined);
+	unhandled(f,native_nv_write_tpidr,zero_only);
+	unhandled(f,native_nv_read_sctlr,zero_only);
+	uint64_t start=timer_read_milliseconds();
+	int error=execute(f,native_nv_zero_vbar_loop,zero_only,VIRT_EXIT_TIMESLICE,&exit);
+	check(!error&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&!f->actual.sys[NATIVE_VBAR]&&
+		timer_read_milliseconds()-start<1000,"masked zero-vector loops retain independent preemption without enabling other register policies");
+	f->initial.x[0]=operand;
+}
+
 static void isolation_cases(register_fixture*f){
 	virt_vcpu*other=virt_vcpu_create(f->vm,1);
 	if(!check(other!=NULL,"allocate another vCPU sharing the same VM"))return;
@@ -271,9 +302,12 @@ static int selftest(void){
 	if(!check(f!=NULL,"allocate owned native register fixture"))return ENOMEM;
 	if(check(!setup(f),"create shared S1 tables, readonly code and private vCPU banks")){
 		hyp_info before={0},after={0};
+		uint64_t vector_before,vector_after;
+		__asm__ volatile("mrs %0,vbar_el1":"=r"(vector_before));
 		(void)hyp_get_info(&before);
 		scalar_cases(f);
 		control_cases(f);
+		zero_vbar_cases(f);
 		isolation_cases(f);
 		virt_exit exit={0};
 		uint64_t start=timer_read_milliseconds();
@@ -282,6 +316,8 @@ static int selftest(void){
 		check(bounded,"masked control loops retain the deadline");
 		(void)hyp_get_info(&after);
 		check(!memcmp(&before,&after,sizeof(before)),"monitor controls remain intact after private register execution");
+		__asm__ volatile("mrs %0,vbar_el1":"=r"(vector_after));
+		check(vector_before==vector_after,"clearing a guest vector never clears the host exception vector");
 	}
 	virt_vcpu_unref(f->vcpu);
 	virt_vm_unref(f->vm);

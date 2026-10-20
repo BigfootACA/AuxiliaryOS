@@ -28,6 +28,7 @@ static int native_probe(virt_engine_info*info){
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_AT))info->features|=VIRT_ENGINE_ARM64_NV_AT;
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_REGISTERS))info->features|=VIRT_ENGINE_ARM64_NV_REGISTERS;
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_SCTLR_WRITES))info->features|=VIRT_ENGINE_ARM64_NV_SCTLR_WRITES;
+		if(monitor&&(hyp.features&HYP_FEATURE_NV_ZERO_VBAR))info->features|=VIRT_ENGINE_ARM64_NV_ZERO_VBAR;
 	}
 	if(arm64_native_has_nv_fault_traps())info->features|=VIRT_ENGINE_ARM64_NV_FAULT_TRAPS;
 	return 0;

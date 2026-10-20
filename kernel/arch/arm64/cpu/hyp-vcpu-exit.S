@@ -45,7 +45,7 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ldr x2, [x2, #NCTX_RUN_FLAGS]
 	tbz x2, #NRUN_NV_EL2_BIT, .Lguest_normal_controls
 	mov x6, x2
-	tst x6, #(NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES)
+	tst x6, #(NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES|NRUN_NV_ZERO_VBAR)
 	b.eq .Lguest_nv_at
 	bl hyp_vcpu_emulate_register
 	cbnz w0, .Lguest_fast_maintenance_complete
@@ -418,9 +418,14 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	b.eq .Lguest_assisted_deadline
 .Lguest_register_deadline:
 	tbnz x4, #NRUN_NV_REGISTERS_BIT, .Lguest_register_read_deadline
-	tbz x4, #NRUN_NV_SCTLR_WRITES_BIT, .Lguest_result
 	tbnz x2, #0, .Lguest_result
+	tbz x4, #NRUN_NV_SCTLR_WRITES_BIT, .Lguest_zero_vector_deadline
 	ldr x3, =NATIVE_NV_SCTLR_ISS
+	cmp x2, x3
+	b.eq .Lguest_assisted_deadline
+.Lguest_zero_vector_deadline:
+	tbz x4, #NRUN_NV_ZERO_VBAR_BIT, .Lguest_result
+	ldr x3, =NATIVE_NV_VBAR_ISS
 	cmp x2, x3
 	b.eq .Lguest_assisted_deadline
 	b .Lguest_result

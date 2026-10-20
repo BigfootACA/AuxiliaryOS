@@ -88,13 +88,14 @@ int virt_vcpu_run(virt_vcpu*vcpu,unsigned budget_us,virt_exit*exit){
 int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,virt_exit*exit){
 	if(!vcpu||!exit||!budget_us||budget_us>vcpu->vm->info.max_budget_us)return EINVAL;
 	unsigned known=VIRT_RUN_UNCHANGED_TRANSLATION_WRITES|VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_FAULT_TRAPS|
-		VIRT_RUN_ARM64_NV_AT|VIRT_RUN_ARM64_NV_REGISTERS|VIRT_RUN_ARM64_NV_SCTLR_WRITES;
+		VIRT_RUN_ARM64_NV_AT|VIRT_RUN_ARM64_NV_REGISTERS|VIRT_RUN_ARM64_NV_SCTLR_WRITES|VIRT_RUN_ARM64_NV_ZERO_VBAR;
 	if(run_flags&~known)return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&(run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_REGISTERS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_SCTLR_WRITES)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_ZERO_VBAR)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if(run_flags&&!vcpu->vm->engine->ops->run_flags)return ENOTSUP;
 	if((run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES)&&!(vcpu->vm->info.features&VIRT_ENGINE_UNCHANGED_TRANSLATION_WRITES))return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_EL2))return ENOTSUP;
@@ -102,6 +103,7 @@ int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,vir
 	if((run_flags&VIRT_RUN_ARM64_NV_AT)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_AT))return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_REGISTERS)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_REGISTERS))return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_SCTLR_WRITES)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_SCTLR_WRITES))return ENOTSUP;
+	if((run_flags&VIRT_RUN_ARM64_NV_ZERO_VBAR)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_ZERO_VBAR))return ENOTSUP;
 	virt_vcpu_ref(vcpu);
 	if(!take_cpu(vcpu)){
 		virt_vcpu_unref(vcpu);

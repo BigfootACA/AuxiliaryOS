@@ -10,7 +10,8 @@
 /* x1=immutable ESR; guest integer frame at SP. Return w0=1 on completion.
  * x0-x5/LR are scratch; x1 and the caller's x6 policy remain available.
  * The effective S1 control vector is leased by the opting-in client.
- * No physical EL2 register, shared MMU model or changed vector is written. */
+ * No physical EL2 register or shared MMU model is written. Nonzero changed
+ * vectors still exit; canonical zero needs its own explicit run policy. */
 DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	mov x0, x30
 	tbz x1, #25, .Lregister_unhandled
@@ -24,10 +25,10 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	ldr x3, =NATIVE_NV_SCTLR_ISS
 	cmp x2, x3
 	b.eq .Lregister_sctlr
-	tbz x6, #NRUN_NV_REGISTERS_BIT, .Lregister_unhandled
 	ldr x3, =NATIVE_NV_VBAR_ISS
 	cmp x2, x3
 	b.eq .Lregister_vbar
+	tbz x6, #NRUN_NV_REGISTERS_BIT, .Lregister_unhandled
 	ldr x3, =NATIVE_NV_TPIDR_ISS
 	cmp x2, x3
 	b.ne .Lregister_unhandled
@@ -43,14 +44,20 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	b .Lregister_done
 .Lregister_vbar:
 	tbz x1, #0, .Lregister_vbar_write
+	tbz x6, #NRUN_NV_REGISTERS_BIT, .Lregister_unhandled
 	mrs x3, vbar_el1
 	b .Lregister_read
 .Lregister_vbar_write:
 	bl .Lregister_operand
 	bic x3, x3, #0x7ff
+	cbnz x3, .Lregister_vbar_identical
+	tbnz x6, #NRUN_NV_ZERO_VBAR_BIT, .Lregister_vbar_commit
+.Lregister_vbar_identical:
+	tbz x6, #NRUN_NV_REGISTERS_BIT, .Lregister_unhandled
 	mrs x4, vbar_el1
 	cmp x3, x4
 	b.ne .Lregister_unhandled
+.Lregister_vbar_commit:
 	msr vbar_el1, x3
 	b .Lregister_done
 .Lregister_sctlr:
