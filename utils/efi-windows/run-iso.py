@@ -11,6 +11,7 @@ import sys
 import time
 
 from owner_progress import OwnerProgress
+from owned_process import start as start_owned, stop
 
 
 def diagnostic_ram(value):
@@ -21,17 +22,6 @@ def diagnostic_ram(value):
     if start < 0 or size <= 0 or start + size > 1 << 48 or (start | size) & 4095:
         raise argparse.ArgumentTypeError('physical RAM must be page aligned and below 48 bits')
     return start, start + size
-
-
-def stop(child, interrupt=False):
-    if child is None or child.poll() is not None:
-        return
-    child.send_signal(signal.SIGINT if interrupt else signal.SIGTERM)
-    try:
-        child.wait(timeout=15 if interrupt else 3)
-    except subprocess.TimeoutExpired:
-        child.kill()
-        child.wait(timeout=3)
 
 
 def native_smp(directory):
@@ -85,7 +75,7 @@ def run():
     def start(arguments, filename, **options):
         stream = (directory / filename).open('xb')
         streams.append(stream)
-        child = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, **options)
+        child = start_owned(arguments, stdin=subprocess.DEVNULL, stdout=stream, stderr=subprocess.STDOUT, **options)
         children.append(child)
         owned[filename] = child
         return child

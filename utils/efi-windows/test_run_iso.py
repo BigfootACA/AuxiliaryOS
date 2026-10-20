@@ -11,6 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import owned_process
+
 
 spec = importlib.util.spec_from_file_location('windows_iso', Path(__file__).with_name('run-iso.py'))
 runner = importlib.util.module_from_spec(spec)
@@ -37,6 +39,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         self.now = 0.0
         self.children = []
         self.started = []
+        self.spawn_options = []
         self.native_checks = []
         self.command_duration = 7
         self.command_budget = 10
@@ -50,6 +53,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         owner = self
         name = Path(options['stdout'].name).name
         self.started.append(name)
+        self.spawn_options.append(options)
         if name == 'handoff-gdb.log':
             # Verified EBS arrives with only one second of its budget left.
             self.now = 4
@@ -59,6 +63,7 @@ class PhaseDeadlineTest(unittest.TestCase):
 
         class Child:
             def __init__(self):
+                self.pid = 10000 + len(owner.children)
                 self.returncode = 0 if name in ('handoff-gdb.log', 'native-gdb.log', 'native-storage.log') else None
                 self.started = owner.now
 
@@ -83,6 +88,11 @@ class PhaseDeadlineTest(unittest.TestCase):
         self.children.append(child)
         return child
 
+    def signal_group(self, group, number):
+        child = next(child for child in self.children if child.pid == group)
+        if child.returncode is None:
+            child.send_signal(number)
+
     def invoke(self):
         arguments = [
             'run-iso.py', '--case', 'fresh-case', '--version', '10.0', '--execution', 'el0',
@@ -92,6 +102,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(runner.sys, 'argv', arguments))
             stack.enter_context(patch.object(runner.subprocess, 'Popen', side_effect=self.start))
+            stack.enter_context(patch.object(owned_process.os, 'killpg', side_effect=self.signal_group))
             stack.enter_context(patch.object(runner.time, 'monotonic', side_effect=lambda: self.now))
             stack.enter_context(patch.object(runner.time, 'sleep', side_effect=self.sleep))
             stack.enter_context(patch.object(Path, 'is_socket', return_value=True))
@@ -107,6 +118,7 @@ class PhaseDeadlineTest(unittest.TestCase):
         rows = [json.loads(row) for row in (self.directory / 'owner-progress.jsonl').read_text().splitlines()]
         self.assertEqual(rows[-1]['phase'], 'cleaned')
         self.assertEqual(rows[-1]['outcome'], 'passed')
+        self.assertTrue(all(options.get('start_new_session') for options in self.spawn_options))
 
     def test_native_phase_still_has_a_bound_and_reaps_every_child(self):
         self.command_budget = 3
