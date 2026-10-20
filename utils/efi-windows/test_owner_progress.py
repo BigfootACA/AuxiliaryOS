@@ -54,6 +54,25 @@ class OwnerProgressTest(unittest.TestCase):
             query.assert_not_called()
         self.assertEqual(self.rows()[-1]['remaining'], 0)
 
+    def test_live_native_console_keeps_exclusive_ownership_of_qmp(self):
+        self.children['native-commands.log'] = types.SimpleNamespace(pid=124, poll=lambda: None)
+        with patch.object(self.progress, 'observe_qmp') as query:
+            self.assertTrue(self.progress.record('native', 1800, self.children, force=True))
+            query.assert_not_called()
+        row, = self.rows()
+        self.assertEqual(row['phase'], 'native')
+        self.assertEqual(row['remaining'], 1800)
+        self.assertEqual(row['children']['native-commands.log'], {'pid': 124, 'returncode': None})
+        self.assertEqual(row['qmp'], {'skipped': 'native command controller owns this monitor'})
+
+    def test_exited_native_console_releases_qmp_for_read_only_observation(self):
+        self.children['native-commands.log'] = types.SimpleNamespace(pid=124, poll=lambda: 0)
+        with patch.object(self.progress, 'observe_qmp', return_value={'status': 'running'}) as query:
+            self.assertTrue(self.progress.record('native', 1800, self.children, force=True))
+            query.assert_called_once_with()
+        row, = self.rows()
+        self.assertEqual(row['qmp'], {'status': 'running'})
+
     def test_final_process_return_codes_are_kept_without_querying_a_dead_guest(self):
         self.children['qemu.log'] = types.SimpleNamespace(pid=123, poll=lambda: -15)
         with patch.object(self.progress, 'observe_qmp') as query:
