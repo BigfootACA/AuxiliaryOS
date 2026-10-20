@@ -12,11 +12,13 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<errno.h>
+#include<reference/esr.h>
 
 #define HYP_ENABLED_MASK (UINT64_C(1)|(UINT64_C(1)<<2)|(UINT64_C(1)<<12))
 #define PAR_ADDRESS_MASK UINT64_C(0x0000fffffffff000)
 
 extern char hyp_vector_table[];
+extern char _hyp_rodata_start[];
 extern hyp_context hyp_last_context;
 
 static unsigned passed,failed;
@@ -34,6 +36,15 @@ static bool at(arm64_hyp_space*space,uint64_t address,bool write,uint64_t physic
 	if(arm64_hyp_space_call(space,&data)||data.res.error)return false;
 	if(fault)return !!(data.res.arg0&1);
 	return !(data.res.arg0&1)&&(data.res.arg0&PAR_ADDRESS_MASK)==physical;
+}
+
+static bool guarded_read(arm64_hyp_space*space,uint64_t address,uint64_t expected,bool fault){
+	hyp_call_data call={.req={.id=HYP_CALL_GUARDED_READ}};
+	call.req.arg[0]=address;
+	if(arm64_hyp_space_call(space,&call))return false;
+	if(!fault)return !call.res.error&&call.res.arg0==expected&&!call.res.arg1&&!call.res.arg2&&!call.res.arg3;
+	return call.res.error==EFAULT&&!call.res.arg0&&((call.res.arg1>>26)&63)==ESR_EC_CUR_EL_DATA_ABRT&&
+		call.res.arg2==address&&!call.res.arg3;
 }
 
 static void raw_rejection(arm64_hyp_space*space,uint64_t mailbox,uint64_t context,size_t size,int expected){
@@ -74,6 +85,7 @@ static int concurrent_worker(void*argument){
 		hyp_call_data info={.req={.id=HYP_CALL_INFO}};
 		if(arm64_hyp_space_call(worker->space,&info)||info.res.error||(info.res.arg3&HYP_ENABLED_MASK)!=HYP_ENABLED_MASK)result=EIO;
 		if(!at(worker->space,worker->own,false,worker->own,false)||!at(worker->space,worker->foreign,false,0,true))result=EFAULT;
+		if(!guarded_read(worker->space,worker->foreign,0,true))result=EFAULT;
 		if(result)break;
 	}
 	irq_restore(flags);
@@ -120,6 +132,7 @@ static int hyp_space_selftest(void){
 	uint64_t code=mm_virt_to_phys((uintn_t)hyp_vector_table);
 	uint64_t host=mm_virt_to_phys((uintn_t)check),host_data=mm_virt_to_phys((uintn_t)&passed);
 	uint64_t data=mm_virt_to_phys((uintn_t)&hyp_last_context);
+	uint64_t rodata=mm_virt_to_phys((uintn_t)_hyp_rodata_start);
 	check(
 		!arm64_hyp_space_lookup(space,code,VIRT_MEMORY_READ|VIRT_MEMORY_EXECUTE,&physical)&&physical==code,
 		"monitor code is readable and executable in its own translation regime"
@@ -128,10 +141,16 @@ static int hyp_space_selftest(void){
 	check(!arm64_hyp_space_lookup(space,own,VIRT_MEMORY_READ|VIRT_MEMORY_WRITE,&physical)&&physical==own,"owned context is readable and writable");
 	check(arm64_hyp_space_lookup(space,own,VIRT_MEMORY_EXECUTE,&physical)==EACCES,"owned context is execute-never");
 	check(arm64_hyp_space_lookup(space,data,VIRT_MEMORY_EXECUTE,&physical)==EACCES,"monitor stacks and data are execute-never");
+	check(!arm64_hyp_space_lookup(space,rodata,VIRT_MEMORY_READ,&physical)&&physical==rodata,"exception tables are readable in the private space");
+	check(arm64_hyp_space_lookup(space,rodata,VIRT_MEMORY_WRITE,&physical)==EACCES,"exception tables are immutable");
+	check(arm64_hyp_space_lookup(space,rodata,VIRT_MEMORY_EXECUTE,&physical)==EACCES,"exception tables are execute-never");
 	check(arm64_hyp_space_lookup(space,host,VIRT_MEMORY_READ,&physical)==EFAULT,"ordinary host text is absent");
 	check(arm64_hyp_space_lookup(space,host_data,VIRT_MEMORY_READ,&physical)==EFAULT,"ordinary host data is absent");
 	check(arm64_hyp_space_lookup(space,unowned,VIRT_MEMORY_READ,&physical)==EFAULT,"foreign pinned memory is absent");
-	check(arm64_hyp_space_lookup(space,arm64_hyp_space_root(space),VIRT_MEMORY_READ,&physical)==EFAULT,"EL2 tables are not exposed through their own mappings");
+	check(
+		arm64_hyp_space_lookup(space,arm64_hyp_space_root(space),VIRT_MEMORY_READ,&physical)==EFAULT,
+		"private EL2 translation tables are not exposed through their own mappings"
+	);
 	hyp_info before={0},after={0};
 	check(!hyp_get_info(&before)&&!(before.sctlr&1),"legacy host monitor initially has its original MMU state");
 	hyp_call_data info={.req={.id=HYP_CALL_INFO}};
@@ -145,6 +164,22 @@ static int hyp_space_selftest(void){
 	check(at(space,data,false,data,false)&&at(space,data,true,data,false),"actual EL2 AT permits dedicated monitor data");
 	check(at(space,host,false,0,true)&&at(space,host_data,true,0,true),"actual EL2 AT denies ordinary host text/data");
 	check(at(space,unowned,false,0,true)&&at(space,arm64_hyp_space_root(space),true,0,true),"actual EL2 AT denies foreign backing and its own table pages");
+	*(uint64_t*)mm_pinned_data(context)=UINT64_C(0x123456789abcdef0);
+	check(guarded_read(space,own,UINT64_C(0x123456789abcdef0),false),"a guarded EL2 load reads its actual owned backing");
+	check(
+		guarded_read(space,unowned,0,true)&&guarded_read(space,host,0,true)&&guarded_read(space,0,0,true),
+		"actual EL2 Data Aborts on foreign, host and zero addresses recover without losing the surrounding scope"
+	);
+	check(
+		at(space,rodata,false,rodata,false)&&at(space,rodata,true,0,true),
+		"actual EL2 translation permits exception-table reads and denies writes"
+	);
+	hyp_call_data unaligned={.req={.id=HYP_CALL_GUARDED_READ}};
+	unaligned.req.arg[0]=own+1;
+	check(!arm64_hyp_space_call(space,&unaligned)&&unaligned.res.error==EINVAL,"guarded word reads reject misaligned input");
+	hyp_call_data unscoped={.req={.id=HYP_CALL_GUARDED_READ}};
+	unscoped.req.arg[0]=host;
+	check(hyp_call(&unscoped)&&unscoped.res.error==EPERM,"guarded reads cannot expose physical memory outside a private scope");
 	for(unsigned i=0;i<16;i++){
 		hyp_call_data call={.req={.id=i%2?HYP_CALL_INFO:HYP_CALL_NOP}};
 		bool success=!arm64_hyp_space_call(space,&call)&&!call.res.error;
@@ -177,9 +212,15 @@ static int hyp_space_selftest(void){
 			call.req.arg[0]=arm64_stage2_root(stage2);
 			call.req.arg[1]=arm64_stage2_control(stage2);
 			call.req.arg[2]=slot.address;
-			check(!arm64_hyp_space_call(space,&call)&&!call.res.error&&!(call.res.arg0&1),"Stage-2 translations execute under the private EL2 Stage-1 root");
+			check(
+				!arm64_hyp_space_call(space,&call)&&!call.res.error&&!(call.res.arg0&1),
+				"Stage-2 translations execute under the private EL2 Stage-1 root"
+			);
 			call.req.arg[3]=1;
-			check(!arm64_hyp_space_call(space,&call)&&!call.res.error&&(call.res.arg0&1),"a Stage-2 permission fault leaves the private EL2 root intact");
+			check(
+				!arm64_hyp_space_call(space,&call)&&!call.res.error&&(call.res.arg0&1),
+				"a Stage-2 permission fault leaves the private EL2 root intact"
+			);
 		}
 	}
 	concurrent_test(space,context,foreign);

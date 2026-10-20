@@ -166,6 +166,20 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	b .Lguest_fast_maintenance_complete
 END_ASM_FUNC(hyp_vcpu_trap)
 
+/* A registered EL2 helper fault resumed at its own recovery continuation.
+ * SP is once again the intact original guest frame. Tag an internal error,
+ * preserve the guest instruction and restore its physical trap bank for
+ * diagnostics before the ordinary host-bank restoration below. */
+DECL_ASM_FUNC(hyp_vcpu_helper_abort)
+	mov x1, #AARCH64_EXC_SYNC_SPX
+	str x1, [sp, #HYP_CONTEXT_TYPE]
+	ldr x1, [sp, #HYP_CONTEXT_ELR]
+	msr elr_el2, x1
+	ldr x1, [sp, #HYP_CONTEXT_ESR]
+	msr esr_el2, x1
+	b hyp_vcpu_exit
+END_ASM_FUNC(hyp_vcpu_helper_abort)
+
 DECL_ASM_FUNC(hyp_vcpu_exit)
 	mov x21, sp
 	add x22, x21, #HYP_VECTOR_FRAME_SIZE

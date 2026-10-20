@@ -33,6 +33,7 @@
 #define HYP_PS_48 5
 
 extern char _hyp_text_start[],_hyp_text_end[];
+extern char _hyp_rodata_start[],_hyp_rodata_end[];
 extern char _hyp_data_start[],_hyp_data_end[];
 
 typedef enum hyp_granule_support{
@@ -107,12 +108,14 @@ static unsigned index_for(uint64_t address,unsigned level){
 	return (address>>(PAGE_SIZE_BITS+HYP_INDEX_BITS*(3-level)))&(HYP_TABLE_ENTRIES-1);
 }
 
-static int map_range(arm64_hyp_space*space,uint64_t physical,size_t size,bool code){
+static int map_range(arm64_hyp_space*space,uint64_t physical,size_t size,unsigned access){
 	if(!size||(physical|size)%PAGE_SIZE||physical>=space->limit||size>space->limit-physical)return EINVAL;
+	if(!(access&VIRT_MEMORY_READ)||(access&~(VIRT_MEMORY_READ|VIRT_MEMORY_WRITE|VIRT_MEMORY_EXECUTE)))return EINVAL;
+	if((access&VIRT_MEMORY_WRITE)&&(access&VIRT_MEMORY_EXECUTE))return EINVAL;
 	uint64_t attributes=HYP_PAGE_VALID|HYP_PAGE_SHARED|HYP_PAGE_AF;
 	if(!space->vhe)attributes|=HYP_PAGE_AP_NHOST;
-	if(code){
-		attributes|=HYP_PAGE_RO;
+	if(!(access&VIRT_MEMORY_WRITE))attributes|=HYP_PAGE_RO;
+	if(access&VIRT_MEMORY_EXECUTE){
 		if(space->vhe)attributes|=HYP_PAGE_XN;
 	}else{
 		attributes|=HYP_PAGE_XN;
@@ -136,12 +139,12 @@ static int map_range(arm64_hyp_space*space,uint64_t physical,size_t size,bool co
 	return 0;
 }
 
-static int map_image_range(arm64_hyp_space*space,const char*begin,const char*end,bool code){
+static int map_image_range(arm64_hyp_space*space,const char*begin,const char*end,unsigned access){
 	if((uintn_t)end<=(uintn_t)begin||((uintn_t)begin|(uintn_t)end)%PAGE_SIZE)return EINVAL;
 	uint64_t physical=mm_virt_to_phys((uintn_t)begin);
 	size_t size=(uintn_t)end-(uintn_t)begin;
 	if(physical==UINTN_MAX||mm_virt_to_phys((uintn_t)end-PAGE_SIZE)!=physical+size-PAGE_SIZE)return EFAULT;
-	return map_range(space,physical,size,code);
+	return map_range(space,physical,size,access);
 }
 
 arm64_hyp_space*arm64_hyp_space_ref(arm64_hyp_space*space){
@@ -181,10 +184,11 @@ arm64_hyp_space*arm64_hyp_space_create(mm_pinned_region*context){
 		result=errno?:ENOMEM;
 		goto fail;
 	}
-	if((result=map_image_range(space,_hyp_text_start,_hyp_text_end,true)))goto fail;
-	if((result=map_image_range(space,_hyp_data_start,_hyp_data_end,false)))goto fail;
-	if((result=map_range(space,mm_pinned_phys(space->mailbox),PAGE_SIZE,false)))goto fail;
-	if(context&&(result=map_range(space,mm_pinned_phys(context),mm_pinned_size(context),false)))goto fail;
+	if((result=map_image_range(space,_hyp_text_start,_hyp_text_end,VIRT_MEMORY_READ|VIRT_MEMORY_EXECUTE)))goto fail;
+	if((result=map_image_range(space,_hyp_rodata_start,_hyp_rodata_end,VIRT_MEMORY_READ)))goto fail;
+	if((result=map_image_range(space,_hyp_data_start,_hyp_data_end,VIRT_MEMORY_READ|VIRT_MEMORY_WRITE)))goto fail;
+	if((result=map_range(space,mm_pinned_phys(space->mailbox),PAGE_SIZE,VIRT_MEMORY_READ|VIRT_MEMORY_WRITE)))goto fail;
+	if(context&&(result=map_range(space,mm_pinned_phys(context),mm_pinned_size(context),VIRT_MEMORY_READ|VIRT_MEMORY_WRITE)))goto fail;
 	for(hyp_table_page*node=space->pages;node;node=node->next)cache_wb_data(page_to_virt(node->backing),PAGE_SIZE);
 	return space;
 fail:

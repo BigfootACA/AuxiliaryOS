@@ -3,6 +3,7 @@
 #include<limits.h>
 #include<kernel/core/asm.h>
 #include<kernel/core/kernel.h>
+#include"../../cpu/hyp-fixup.h"
 
 OUTPUT_ARCH(aarch64)
 ENTRY(kernel_entry)
@@ -23,7 +24,17 @@ SECTIONS {
 		. = ALIGN(0x1000);
 		_hyp_text_end = .;
 	)
-	DECL_SECTION_ALIGN(.rodata,rodata,0x1000,KEEP(*(.rodata .rodata.*)))
+	DECL_SECTION_ALIGN(
+		.rodata,rodata,0x1000,
+		_hyp_rodata_start = .;
+		__hyp_ex_table_start = .;
+		KEEP(*(.hyp.ex_table))
+		__hyp_ex_table_end = .;
+		ASSERT(((__hyp_ex_table_end-__hyp_ex_table_start)%HYP_FIXUP_ENTRY_SIZE)==0,"invalid EL2 exception table");
+		. = ALIGN(0x1000);
+		_hyp_rodata_end = .;
+		KEEP(*(.rodata .rodata.*))
+	)
 	DECL_SECTION_ALIGN(.data,data,0x1000,KEEP(*(.data .data.*)))
 	DECL_SECTION_ALIGN(
 		.bss,bss,0x1000,

@@ -10,7 +10,7 @@ typedef struct arm64_hyp_space arm64_hyp_space;
 
 /* Each space owns a command page and retains an optional pinned CPU context
  * of at most HYP_SCOPE_CONTEXT_MAX bytes. EL2 maps only these owned pages and
- * its dedicated monitor text/data/stacks, at VA=PA with WB coherency and W^X.
+ * its dedicated monitor text, RO/NX tables and data/stacks, at VA=PA with WB coherency and W^X.
  * Tables are immutable and are never themselves mapped into EL2. */
 extern arm64_hyp_space*arm64_hyp_space_create(mm_pinned_region*context);
 extern arm64_hyp_space*arm64_hyp_space_ref(arm64_hyp_space*space);

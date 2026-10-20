@@ -1,5 +1,6 @@
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/vectors.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp.S.o
+target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-fixup.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-init.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-state.S.o
 target-kernel-arch-arm64-cpu += $(O)/kernel/arch/arm64/cpu/hyp-stage2.S.o

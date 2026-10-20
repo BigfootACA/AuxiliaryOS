@@ -4,6 +4,7 @@
 #include<kernel/core/asm.h>
 #include<hyp.h>
 #include"hyp-vcpu.h"
+#include"hyp-fixup.h"
 
 .section .hyp.text,"ax",@progbits
 
@@ -38,18 +39,22 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_at)
 .Lat_operand:
 	mrs x3, par_el1
 	cbnz x5, .Lat_s1_write
+.Lat_s1_read_insn:
 	at s1e1r, x2
 	b .Lat_s1_result
 .Lat_s1_write:
+.Lat_s1_write_insn:
 	at s1e1w, x2
 .Lat_s1_result:
 	isb
 	mrs x4, par_el1
 	tbnz x4, #0, .Lat_restore
 	cbnz x5, .Lat_s12_write
+.Lat_s12_read_insn:
 	at s12e1r, x2
 	b .Lat_s12_result
 .Lat_s12_write:
+.Lat_s12_write_insn:
 	at s12e1w, x2
 .Lat_s12_result:
 	isb
@@ -63,6 +68,13 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_at)
 .Lat_unhandled:
 	mov w0, wzr
 	ret
+.Lat_abort:
+	msr par_el1, x3
+	b hyp_vcpu_helper_abort
+HYP_EXCEPTION_FIXUP(.Lat_s1_read_insn,.Lat_abort)
+HYP_EXCEPTION_FIXUP(.Lat_s1_write_insn,.Lat_abort)
+HYP_EXCEPTION_FIXUP(.Lat_s12_read_insn,.Lat_abort)
+HYP_EXCEPTION_FIXUP(.Lat_s12_write_insn,.Lat_abort)
 END_ASM_FUNC(hyp_vcpu_emulate_at)
 
 .section .note.GNU-stack,"",@progbits

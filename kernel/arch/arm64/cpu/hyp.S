@@ -121,6 +121,19 @@ END_ASM_FUNC(hyp_vector_entry)
 
 /* x0 = hyp_context*. Only our private HVC immediate enters the call table. */
 DECL_ASM_FUNC(hyp_vector_dispatch)
+	/* A synchronous fault inside the monitor has a nested current-EL
+	 * frame. Recover it before consulting guest-active state; never pass
+	 * that frame to the lower-EL native exit's scope-layout decoder. */
+	ldr x1, [x0, #HYP_CONTEXT_TYPE]
+	and x1, x1, #AARCH64_EXC_EL_MASK
+	mov x2, #AARCH64_EXC_EL_CUR
+	cmp x1, x2
+	b.ne .Lhyp_from_lower
+	bl hyp_exception_fixup
+	cbnz w0, hyp_vector_exit
+	mov x0, sp
+	b .Lhyp_unexpected
+.Lhyp_from_lower:
 	/* A guest's private HVC immediate is still a guest exit, never a host
 	 * service request. Test this before decoding any call ID or syndrome. */
 	mrs x1, tpidr_el2
@@ -179,6 +192,7 @@ hyp_call_table:
 	b hyp_proc_call_tlbi_vmid
 	b hyp_proc_call_vcpu_run
 	b hyp_proc_call_timer_ack
+	b hyp_proc_call_guarded_read
 DECL_ASM_END(hyp_call_table)
 
 /* x0 = hyp_context*. */
