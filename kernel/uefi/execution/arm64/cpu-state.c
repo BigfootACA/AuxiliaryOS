@@ -275,6 +275,12 @@ int efi_arm64_cpu_write_level_frame(
 		else log_warn(
 			"EFI Runtime %llu: MMU configuration before ExitBootServices is emulated; hardware activation is deferred until handoff",id
 		);
+		/* Publish eligibility only after the complete synchronous warning.
+		 * Concurrent writers may set pending, but cannot publish this flag. */
+		if(!efi_arm64_cpu_begin_level(domain,level,&state)){
+			state->warning_owner->mmu_write_notified=true;
+			efi_arm64_cpu_end(state);
+		}
 	}
 	return error;
 }

@@ -63,6 +63,8 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 			flags=VIRT_RUN_ARM64_NV_EL2;
 			if(info.features&VIRT_ENGINE_ARM64_NV_AT)flags|=VIRT_RUN_ARM64_NV_AT;
 			if(info.features&VIRT_ENGINE_ARM64_NV_REGISTERS)flags|=VIRT_RUN_ARM64_NV_REGISTERS;
+			if(thread->translation_lease&&thread->unchanged_writes&&(info.features&VIRT_ENGINE_ARM64_NV_SCTLR_WRITES))
+				flags|=VIRT_RUN_ARM64_NV_SCTLR_WRITES;
 		}
 		error=virt_vcpu_run_flags(thread->vcpu,MIN(EFI_EL1_BUDGET_US,info.max_budget_us),flags,&exit);
 		efi_el1_release_lease(thread);

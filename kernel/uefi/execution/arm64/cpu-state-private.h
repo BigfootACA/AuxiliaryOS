@@ -62,8 +62,14 @@ typedef struct efi_arm64_cpu_state{
 	int native_error;
 	bool sealed;
 	bool mmu_warned;
+	bool mmu_write_notified;
 	bool mmu_pending;
 }efi_arm64_cpu_state;
+
+/* Caller holds the lifecycle/CPU/domain mutexes used by cpu_begin/end. */
+static inline bool efi_arm64_cpu_unchanged_writes_allowed(const efi_arm64_cpu_state*state){
+	return state&&state->warning_owner&&state->warning_owner->mmu_warned&&state->warning_owner->mmu_write_notified&&state->mmu_pending;
+}
 
 static inline arm64_stage1_level efi_arm64_translation_level(const efi_arm64_cpu_state*state){
 	return state->translation.regime==ARM64_STAGE1_REGIME_EL2?ARM64_STAGE1_EL2:ARM64_STAGE1_EL1;

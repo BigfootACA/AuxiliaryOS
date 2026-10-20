@@ -70,7 +70,13 @@ static int translation_lease_selftest(void){
 	unsigned leases=0;
 	translation_worker write={.domain=domain},read={.domain=domain,.reader=true};
 	if(!check(!efi_arm64_cpu_prepare(domain)&&!efi_arm64_cpu_begin(domain,&state),"prepare an independent Runtime translation model"))goto done;
-	check(!state->mmu_warned&&!state->mmu_pending,"a fresh Runtime has not consumed its mandatory first-write notification");
+	check(!state->mmu_warned&&!state->mmu_write_notified&&!state->mmu_pending&&
+		!efi_arm64_cpu_unchanged_writes_allowed(state),"a fresh Runtime has not consumed its mandatory first-write notification");
+	state->mmu_warned=true;
+	state->mmu_pending=true;
+	check(!efi_arm64_cpu_unchanged_writes_allowed(state),"a pending write cannot accelerate before its warning is logged");
+	state->mmu_warned=false;
+	state->mmu_pending=false;
 	uint64_t original=state->translation.registers[ARM64_STAGE1_MAIR];
 	write.value=original^UINT64_C(0x100);
 	efi_arm64_cpu_run_acquire_locked(state);
@@ -90,7 +96,8 @@ static int translation_lease_selftest(void){
 	bool retained=state->translation_runs==1&&state->translation.registers[ARM64_STAGE1_MAIR]==original;
 	spinlock_unlock_irqrestore(&state->translation_lock,flags);
 	check(
-		retained&&!__atomic_load_n(&write.done,__ATOMIC_ACQUIRE)&&!__atomic_load_n(&read.done,__ATOMIC_ACQUIRE),
+		retained&&!state->mmu_write_notified&&!__atomic_load_n(&write.done,__ATOMIC_ACQUIRE)&&
+		!__atomic_load_n(&read.done,__ATOMIC_ACQUIRE),
 		"one remaining run keeps the complete shared bank stable and both workers blocked"
 	);
 done:
@@ -103,7 +110,9 @@ done:
 	if(reader)check(!task_join(reader,&result)&&!result&&read.value==write.value,"the later reader observes the newly published register bank");
 	if(state&&writer){
 		if(check(!efi_arm64_cpu_begin(domain,&state),"reacquire the drained translation model")){
-			check(!state->translation_runs&&state->mmu_warned&&state->mmu_pending,"all leases drain while the normal warning and pending-EBS state remain set");
+			check(!state->translation_runs&&state->mmu_warned&&state->mmu_write_notified&&state->mmu_pending&&
+				efi_arm64_cpu_unchanged_writes_allowed(state),
+				"the warning is published before leased unchanged-write assistance becomes eligible");
 			efi_arm64_cpu_end(state);
 		}
 		check(efi_arm64_cpu_write(domain,ARM64_STAGE1_TTBR0,0)==EFAULT,"drained writers still enforce root ownership and validity");

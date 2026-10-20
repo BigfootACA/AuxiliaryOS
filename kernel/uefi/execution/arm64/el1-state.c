@@ -37,6 +37,7 @@ static const thread_register common[]={
 void efi_el1_release_lease(efi_el1_thread*thread){
 	efi_arm64_cpu_state*state=thread->translation_lease;
 	thread->translation_lease=NULL;
+	thread->unchanged_writes=false;
 	if(state)efi_arm64_cpu_run_release(state);
 }
 
@@ -68,9 +69,11 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 	/* NV conversion and optional EL1 acceleration both need a stable shared
 	 * snapshot. Writers drain the lease after the bounded entry returns;
 	 * every first write still reaches its ordinary once-only warning. */
-	if(!error&&(nv||(accelerate&&shared->mmu_warned&&shared->mmu_pending))){
+	bool notified=efi_arm64_cpu_unchanged_writes_allowed(shared);
+	if(!error&&(nv||(accelerate&&notified))){
 		efi_arm64_cpu_run_acquire_locked(shared);
 		thread->translation_lease=shared;
+		thread->unchanged_writes=notified;
 	}
 	efi_arm64_cpu_end(shared);
 	if(error)return error;

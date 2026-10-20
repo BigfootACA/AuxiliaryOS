@@ -12,6 +12,8 @@
 #include<kernel/time/timer.h>
 #include<kernel/mm/vma.h>
 #include<kernel/fs/filesystem.h>
+#include<kernel/soc/cpu.h>
+#include"../../uefi/execution/arm64/el1-private.h"
 #include"../../../utils/efi-fixtures/el1-contract.h"
 #include"../../../utils/efi-fixtures/nv-fault.h"
 #include<errno.h>
@@ -87,6 +89,39 @@ done:
 	efi_domain_unref(foreign);
 }
 
+static bool export_policy_test(efi_domain*domain){
+	efi_execution*image=zalloc(sizeof(*image));
+	cpu_context_aarch64*frame=zalloc(sizeof(*frame));
+	bool valid=false;
+	if(!check(image&&frame,"allocate an actual native EFI export fixture"))goto done;
+	image->domain=domain;
+	if(!check(
+		!efi_arm64_cpu_prepare(domain)&&!efi_arm64_cpu_bind(image)&&!efi_arm64_cpu_thread_init(image)&&!efi_el1_bind(image),
+		"bind real per-thread state to the fresh virtual EL2 Runtime"
+	))goto done;
+	task*owner=cpu_get_current()->task;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export the initial leased native EL2 bank"))goto done;
+	check(image->el1->translation_lease&&!image->el1->unchanged_writes,
+		"initial native execution retains its lease without skipping the first MMU warning");
+	efi_el1_release_lease(image->el1);
+	check(!image->el1->translation_lease&&!image->el1->unchanged_writes,"releasing the lease clears write eligibility");
+	uint64_t control;
+	if(!check(!efi_arm64_cpu_read_level(domain,ARM64_STAGE1_EL2,ARM64_STAGE1_SCTLR,&control),"read canonical Runtime SCTLR"))goto done;
+	if(!check(!efi_arm64_cpu_write_level_frame(domain,ARM64_STAGE1_EL2,NULL,ARM64_STAGE1_SCTLR,control),
+		"the first actual canonical write follows the normal synchronous warning path"))goto done;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export state after the normal write returned"))goto done;
+	check(image->el1->translation_lease&&image->el1->unchanged_writes,
+		"post-warning native export enables unchanged writes only with the retained shared lease");
+	efi_el1_release_lease(image->el1);
+	check(!image->el1->translation_lease&&!image->el1->unchanged_writes,"completed native runs revoke their per-run write permission");
+	valid=true;
+done:
+	if(image)efi_el1_release(image);
+	free(frame);
+	free(image);
+	return valid;
+}
+
 static int efi_nv_selftest(void){
 	virt_engine_info engine;
 	unsigned required=VIRT_ENGINE_ARM64_NV_EL2|VIRT_ENGINE_ARM64_NV_TRANSLATION_READS;
@@ -97,6 +132,7 @@ static int efi_nv_selftest(void){
 	passed=failed=0;
 	efi_domain*domain=efi_domain_create(8,EFI_EXECUTION_EL1);
 	if(!domain)return errno?:ENOMEM;
+	if(!export_policy_test(domain))goto done;
 	const char*paths[]={
 		"/efi/HelloWorld.efi","/efi/probe.efi","/efi/runtime.efi","/efi/callback.efi",
 		"/efi/nv-fault.efi","/efi/el2-context.efi",
