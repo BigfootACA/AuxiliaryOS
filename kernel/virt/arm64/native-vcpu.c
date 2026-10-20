@@ -348,11 +348,14 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&(run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_REGISTERS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&!arm64_native_has_nv_el2())return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!arm64_native_has_nv_fault_traps())return ENOTSUP;
-	if(run_flags&VIRT_RUN_ARM64_NV_AT){
+	if(run_flags&(VIRT_RUN_ARM64_NV_AT|VIRT_RUN_ARM64_NV_REGISTERS)){
 		hyp_info info;
-		if(hyp_get_info(&info)||!(info.features&HYP_FEATURE_NV_AT))return ENOTSUP;
+		if(hyp_get_info(&info))return ENOTSUP;
+		if((run_flags&VIRT_RUN_ARM64_NV_AT)&&!(info.features&HYP_FEATURE_NV_AT))return ENOTSUP;
+		if((run_flags&VIRT_RUN_ARM64_NV_REGISTERS)&&!(info.features&HYP_FEATURE_NV_REGISTERS))return ENOTSUP;
 	}
 	arm64_native_vcpu_ref(vcpu);
 	if(!take_cpu(vcpu)){

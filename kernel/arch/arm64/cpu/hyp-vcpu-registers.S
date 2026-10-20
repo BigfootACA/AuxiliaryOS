@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+#include<asm.h>
+#include<kernel/core/asm.h>
+#include<hyp.h>
+#include"hyp-scope.h"
+#include"hyp-vcpu.h"
+
+.section .hyp.text,"ax",@progbits
+
+/* x1=immutable ESR; guest integer frame at SP. Return w0=1 on completion.
+ * x0-x5/LR are scratch; x1 and the caller's x6 policy remain available.
+ * The effective S1 control vector is leased by the opting-in client.
+ * No physical EL2 register, shared MMU model or changed vector is written. */
+DECL_ASM_FUNC(hyp_vcpu_emulate_register)
+	mov x0, x30
+	tbz x1, #25, .Lregister_unhandled
+	lsr x2, x1, #32
+	cbnz x2, .Lregister_unhandled
+	mrs x2, cnthp_ctl_el2
+	tbnz x2, #2, .Lregister_unhandled
+	ubfx x2, x1, #0, #25
+	bic x2, x2, #(31<<5)
+	bic x2, x2, #1
+	ldr x3, =NATIVE_NV_SCTLR_ISS
+	cmp x2, x3
+	b.eq .Lregister_sctlr
+	ldr x3, =NATIVE_NV_VBAR_ISS
+	cmp x2, x3
+	b.eq .Lregister_vbar
+	ldr x3, =NATIVE_NV_TPIDR_ISS
+	cmp x2, x3
+	b.ne .Lregister_unhandled
+	add x5, sp, #HYP_VECTOR_FRAME_SIZE
+	add x5, x5, #HYP_CONTEXT_SIZE
+	ldr x5, [x5, #HYP_SCOPE_CONTEXT]
+	tbz x1, #0, .Lregister_tpidr_write
+	ldr x3, [x5, #(NATIVE_VCPU_GUEST+NBANK_TPIDR_EL2)]
+	b .Lregister_read
+.Lregister_tpidr_write:
+	bl .Lregister_operand
+	str x3, [x5, #(NATIVE_VCPU_GUEST+NBANK_TPIDR_EL2)]
+	b .Lregister_done
+.Lregister_vbar:
+	tbz x1, #0, .Lregister_vbar_write
+	mrs x3, vbar_el1
+	b .Lregister_read
+.Lregister_vbar_write:
+	bl .Lregister_operand
+	bic x3, x3, #0x7ff
+	mrs x4, vbar_el1
+	cmp x3, x4
+	b.ne .Lregister_unhandled
+	msr vbar_el1, x3
+	b .Lregister_done
+.Lregister_sctlr:
+	/* Every write reaches its client, including first-write warnings.
+	 * Inverse conversion is exact only for the common supported vector. */
+	tbz x1, #0, .Lregister_unhandled
+	mrs x2, sctlr_el1
+	ldr x4, =NATIVE_NV_SCTLR_COMMON
+	and x3, x2, x4
+	bic x2, x2, x4
+	ldr x4, =NATIVE_NV_SCTLR_EL1_RES1
+	cmp x2, x4
+	b.ne .Lregister_unhandled
+	ldr x4, =NATIVE_NV_SCTLR_EL2_RES1
+	orr x3, x3, x4
+.Lregister_read:
+	ubfx x4, x1, #5, #5
+	cmp x4, #31
+	b.eq .Lregister_done
+	str x3, [sp, x4, lsl #3]
+.Lregister_done:
+	mov x30, x0
+	mov w0, #1
+	ret
+.Lregister_unhandled:
+	mov x30, x0
+	mov w0, wzr
+	ret
+.Lregister_operand:
+	/* The outer return address remains in x0 across this local leaf. */
+	ubfx x4, x1, #5, #5
+	cmp x4, #31
+	b.eq .Lregister_zero
+	ldr x3, [sp, x4, lsl #3]
+	ret
+.Lregister_zero:
+	mov x3, xzr
+	ret
+END_ASM_FUNC(hyp_vcpu_emulate_register)
+
+.section .note.GNU-stack,"",@progbits

@@ -77,7 +77,12 @@ typedef struct arm64_native_state{
 	uint64_t pstate;
 	uint64_t sys[NATIVE_SYSREG_COUNT];
 	uint64_t cntvoff;
-	uint64_t reserved_align;
+	union{
+		uint64_t reserved_align;
+		/* Private virtual EL2 bank when NV_REGISTERS is enabled. The old
+		 * alignment slot and complete native state layout stay unchanged. */
+		uint64_t tpidr_el2;
+	};
 	uint64_t q[32][2];
 	uint32_t fpsr;
 	uint32_t fpcr;

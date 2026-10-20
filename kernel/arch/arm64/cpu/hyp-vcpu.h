@@ -37,6 +37,7 @@
 #define NBANK_SYSREG(_n) (NBANK_SYS+(_n)*8)
 #define NBANK_Q 0x240
 #define NBANK_CNTVOFF 0x230
+#define NBANK_TPIDR_EL2 0x238
 #define NBANK_CNTPOFF 0x448
 #define NBANK_FPSR 0x440
 #define NBANK_FPCR 0x444
@@ -84,8 +85,16 @@
 #define NRUN_NV_FAULT_TRAPS_BIT 2
 #define NRUN_NV_AT (1<<3)
 #define NRUN_NV_AT_BIT 3
-#define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2|NRUN_NV_FAULT_TRAPS|NRUN_NV_AT)
+#define NRUN_NV_REGISTERS (1<<4)
+#define NRUN_NV_REGISTERS_BIT 4
+#define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2|NRUN_NV_FAULT_TRAPS|NRUN_NV_AT|NRUN_NV_REGISTERS)
 #define NATIVE_AT_EL2_ISS ((1<<20)|(4<<14)|(7<<10)|(8<<1))
+#define NATIVE_NV_SCTLR_ISS ((3<<20)|(4<<14)|(1<<10))
+#define NATIVE_NV_VBAR_ISS ((3<<20)|(4<<14)|(12<<10))
+#define NATIVE_NV_TPIDR_ISS ((3<<20)|(4<<14)|(13<<10)|(2<<17))
+#define NATIVE_NV_SCTLR_COMMON 0x8100f
+#define NATIVE_NV_SCTLR_EL1_RES1 0x30d00980
+#define NATIVE_NV_SCTLR_EL2_RES1 0x30c50830
 #define NID_MMFR2_NV_SHIFT 24
 #define NID_MMFR2_NV_BASE 1
 #define NID_MMFR2_NV2 2
@@ -153,6 +162,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<arch/arm64/native-virt.h>
+#include<kernel/mm/arm64-stage1.h>
 
 typedef struct native_vcpu_context{
 	uint64_t magic;
@@ -212,6 +222,7 @@ static_assert(offsetof(arm64_native_state,pstate)==NBANK_PSTATE,"native PSTATE o
 static_assert(offsetof(arm64_native_state,sys)==NBANK_SYS,"native sysreg offset");
 static_assert(offsetof(arm64_native_state,q)==NBANK_Q,"native SIMD offset");
 static_assert(offsetof(arm64_native_state,cntvoff)==NBANK_CNTVOFF,"native virtual counter offset");
+static_assert(offsetof(arm64_native_state,tpidr_el2)==NBANK_TPIDR_EL2,"native virtual EL2 thread register offset");
 static_assert(offsetof(arm64_native_state,cntpoff)==NBANK_CNTPOFF,"native physical counter offset");
 static_assert(offsetof(arm64_native_state,fpsr)==NBANK_FPSR,"native FPSR offset");
 static_assert(offsetof(arm64_native_state,fpcr)==NBANK_FPCR,"native FPCR offset");
@@ -222,5 +233,14 @@ static_assert(VIRT_RUN_UNCHANGED_TRANSLATION_WRITES==NRUN_UNCHANGED_TRANSLATION_
 static_assert(VIRT_RUN_ARM64_NV_EL2==NRUN_NV_EL2,"native virtual EL2 policy");
 static_assert(VIRT_RUN_ARM64_NV_FAULT_TRAPS==NRUN_NV_FAULT_TRAPS,"native virtual EL2 fault traps");
 static_assert(VIRT_RUN_ARM64_NV_AT==NRUN_NV_AT,"native virtual EL2 address translation");
+static_assert(VIRT_RUN_ARM64_NV_REGISTERS==NRUN_NV_REGISTERS,"native virtual EL2 register assistance");
+static_assert(
+	NATIVE_NV_SCTLR_COMMON==(ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_A|ARM64_STAGE1_SCTLR_C|
+		ARM64_STAGE1_SCTLR_SA|ARM64_STAGE1_SCTLR_I|ARM64_STAGE1_SCTLR_WXN),"NV SCTLR common fields"
+);
+static_assert(
+	NATIVE_NV_SCTLR_EL1_RES1==(ARM64_STAGE1_SCTLR_RES1|ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1),"NV physical SCTLR fixed fields"
+);
+static_assert(NATIVE_NV_SCTLR_EL2_RES1==ARM64_STAGE1_SCTLR_EL2_RES1,"NV canonical SCTLR fixed fields");
 #endif
 #endif

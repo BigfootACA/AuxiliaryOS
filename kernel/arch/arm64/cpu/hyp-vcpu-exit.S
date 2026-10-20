@@ -44,7 +44,12 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ldr x2, [x2, #HYP_SCOPE_CONTEXT]
 	ldr x2, [x2, #NCTX_RUN_FLAGS]
 	tbz x2, #NRUN_NV_EL2_BIT, .Lguest_normal_controls
-	tbz x2, #NRUN_NV_AT_BIT, hyp_vcpu_exit
+	mov x6, x2
+	tbz x6, #NRUN_NV_REGISTERS_BIT, .Lguest_nv_at
+	bl hyp_vcpu_emulate_register
+	cbnz w0, .Lguest_fast_maintenance_complete
+.Lguest_nv_at:
+	tbz x6, #NRUN_NV_AT_BIT, hyp_vcpu_exit
 	bl hyp_vcpu_emulate_at
 	cbz w0, hyp_vcpu_exit
 	b .Lguest_fast_maintenance_complete
@@ -395,22 +400,34 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	b .Lguest_result
 .Lguest_sysreg:
 	mov x1, #NEXIT_SYSREG
-	/* A synchronous AT trap can win arbitration just as its independent
-	 * deadline expires. Keep the instruction unconsumed for the next run;
-	 * unrelated system instructions retain their ordinary client exit. */
+	/* A synchronous assisted trap can win arbitration at the independent
+	 * deadline. Preserve its unconsumed PC for the next run. */
 	tbz x24, #2, .Lguest_result
-	ldr x2, [x20, #NCTX_RUN_FLAGS]
-	tbz x2, #NRUN_NV_AT_BIT, .Lguest_result
+	ldr x4, [x20, #NCTX_RUN_FLAGS]
 	ldr x2, [x20, #NCTX_ESR]
 	tbz x2, #25, .Lguest_result
 	lsr x3, x2, #32
 	cbnz x3, .Lguest_result
 	ubfx x2, x2, #0, #25
 	bic x2, x2, #(31<<5)
-	bic x2, x2, #(1<<17)
-	ldr x3, =NATIVE_AT_EL2_ISS
+	tbz x4, #NRUN_NV_AT_BIT, .Lguest_register_deadline
+	bic x3, x2, #(1<<17)
+	ldr x5, =NATIVE_AT_EL2_ISS
+	cmp x3, x5
+	b.eq .Lguest_assisted_deadline
+.Lguest_register_deadline:
+	tbz x4, #NRUN_NV_REGISTERS_BIT, .Lguest_result
+	bic x2, x2, #1
+	ldr x3, =NATIVE_NV_SCTLR_ISS
+	cmp x2, x3
+	b.eq .Lguest_assisted_deadline
+	ldr x3, =NATIVE_NV_VBAR_ISS
+	cmp x2, x3
+	b.eq .Lguest_assisted_deadline
+	ldr x3, =NATIVE_NV_TPIDR_ISS
 	cmp x2, x3
 	b.ne .Lguest_result
+.Lguest_assisted_deadline:
 	mov x1, #NEXIT_TIMESLICE
 	b .Lguest_result
 .Lguest_eret:
