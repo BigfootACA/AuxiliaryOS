@@ -45,8 +45,25 @@ static efi_status select_protocol(efi_image_source_operation*operation,const efi
 
 static bool unchanged(efi_image_source_operation*operation){
 	efi_protocol_view current;
-	return efi_protocol_view_get(operation->domain,operation->source.handle,&operation->protocol,&current)==EFI_SUCCESS&&
-		current.interface==operation->source.interface&&current.sequence==operation->source.sequence;
+	if(efi_protocol_view_get(operation->domain,operation->source.handle,&operation->protocol,&current)!=EFI_SUCCESS||
+		current.interface!=operation->source.interface||current.sequence!=operation->source.sequence)return false;
+	if(operation->kind==EFI_IMAGE_SOURCE_FIRMWARE_VOLUME){
+		uintn_t handle=0;
+		size_t matched=0;
+		if(efi_protocol_locate_path(operation->domain,&operation->protocol,operation->path,operation->path_size,&handle,&matched)!=EFI_SUCCESS||
+			handle!=current.handle||matched!=operation->matched)return false;
+		uintn_t interface=0;
+		void*path=NULL;
+		size_t size=0;
+		if(efi_protocol_lookup(operation->domain,current.handle,&gEfiDevicePathProtocolGuid,&interface)!=EFI_SUCCESS||
+			efi_protocol_read_path(operation->domain,interface,&path,&size)!=EFI_SUCCESS)return false;
+		/* LocateDevicePath intentionally uses the registry's saved namespace.
+		 * A writable interface may have changed without a reinstall callback. */
+		bool matches=size==matched+sizeof(efi_device_path_protocol)&&!memcmp(path,operation->path,matched);
+		free(path);
+		if(!matches)return false;
+	}
+	return true;
 }
 
 efi_status efi_image_source_call(
@@ -84,7 +101,7 @@ static efi_status begin_loadfile(efi_execution*image,task*owner,cpu_context*cont
 
 static efi_status fallback(efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation){
 	efi_status status=EFI_NOT_FOUND;
-	if(operation->kind==EFI_IMAGE_SOURCE_FILESYSTEM&&!operation->boot_policy)
+	if((operation->kind==EFI_IMAGE_SOURCE_FILESYSTEM||operation->kind==EFI_IMAGE_SOURCE_FIRMWARE_VOLUME)&&!operation->boot_policy)
 		status=select_protocol(operation,&gEfiLoadFile2ProtocolGuid,EFI_IMAGE_SOURCE_LOAD_FILE2);
 	if(status!=EFI_SUCCESS&&operation->kind!=EFI_IMAGE_SOURCE_LOAD_FILE)
 		status=select_protocol(operation,&gEfiLoadFileProtocolGuid,EFI_IMAGE_SOURCE_LOAD_FILE);
@@ -97,38 +114,46 @@ static efi_status fallback(efi_execution*image,task*owner,cpu_context*context,ef
 	return begin_loadfile(image,owner,context,operation);
 }
 
-void efi_image_source_finish(efi_execution*image,cpu_context*context,efi_image_source_operation*operation,efi_status status){
+void efi_image_source_finish_bytes(
+	efi_execution*image,cpu_context*context,efi_image_source_operation*operation,efi_status status,const void*bytes,size_t size
+){
 #if defined(HAVE_cpu_context_aarch64)
 	if(status==EFI_SUCCESS&&!unchanged(operation))status=EFI_MEDIA_CHANGED;
 	if(status==EFI_SUCCESS){
 		if(!efi_protocol_handle_valid(operation->domain,operation->parent->metadata))status=EFI_INVALID_PARAMETER;
-		else{
-			void*bytes=malloc(operation->size);
-			if(!bytes)status=EFI_OUT_OF_RESOURCES;
-			else{
-				uintn_t address=mm_pinned_phys(operation->buffer->memory);
-				if(mm_copy_from_user(operation->domain->mm,bytes,address,operation->size))status=EFI_INVALID_PARAMETER;
-				else status=efi_image_load_bytes(
-					operation->domain,operation->parent->metadata,operation->path,operation->path_size,bytes,operation->size,
-					operation->source.handle,operation->matched,operation->output
-				);
-				free(bytes);
-			}
-		}
+		else status=efi_image_load_bytes(
+			operation->domain,operation->parent->metadata,operation->path,operation->path_size,bytes,size,
+			operation->source.handle,operation->matched,operation->output
+		);
 	}
 	context->arm64.x0=status;
 #else
 	(void)image;
 	(void)context;
 	(void)status;
+	(void)bytes;
+	(void)size;
 #endif
 	(void)image;
 	efi_image_source_release(operation);
 }
 
+void efi_image_source_finish(efi_execution*image,cpu_context*context,efi_image_source_operation*operation,efi_status status){
+	void*bytes=NULL;
+	size_t size=operation->size;
+	if(status==EFI_SUCCESS){
+		if(!operation->buffer||!size)status=EFI_LOAD_ERROR;
+		else if(!(bytes=malloc(size)))status=EFI_OUT_OF_RESOURCES;
+		else if(mm_copy_from_user(operation->domain->mm,bytes,mm_pinned_phys(operation->buffer->memory),size))status=EFI_INVALID_PARAMETER;
+	}
+	efi_image_source_finish_bytes(image,context,operation,status,bytes,size);
+	free(bytes);
+}
+
 void efi_image_source_advance(efi_execution*image,task*owner,cpu_context*context,void*data,efi_status status){
 	efi_image_source_operation*operation=data;
 	if(operation->kind==EFI_IMAGE_SOURCE_FILESYSTEM)efi_image_source_filesystem(image,owner,context,operation,status);
+	else if(operation->kind==EFI_IMAGE_SOURCE_FIRMWARE_VOLUME)efi_image_source_fv(image,owner,context,operation,status);
 	else efi_image_source_loadfile(image,owner,context,operation,status);
 }
 
@@ -183,7 +208,8 @@ bool efi_service_image_load(efi_execution*image,task*owner,cpu_context*context){
 	}
 	status=EFI_NOT_FOUND;
 	if(!operation->path)goto done;
-	status=select_protocol(operation,&gEfiSimpleFileSystemProtocolGuid,EFI_IMAGE_SOURCE_FILESYSTEM);
+	status=select_protocol(operation,&gEfiFirmwareVolume2ProtocolGuid,EFI_IMAGE_SOURCE_FIRMWARE_VOLUME);
+	if(status!=EFI_SUCCESS)status=select_protocol(operation,&gEfiSimpleFileSystemProtocolGuid,EFI_IMAGE_SOURCE_FILESYSTEM);
 	if(status!=EFI_SUCCESS){
 		/* FilePath-only paths are an additional VFS bootstrap namespace. */
 		efi_device_path_protocol first;
@@ -193,7 +219,9 @@ bool efi_service_image_load(efi_execution*image,task*owner,cpu_context*context){
 			size_t size=0,matched=0;
 			uintn_t device=0;
 			status=efi_provider_image_source(domain,operation->path,operation->path_size,true,&bytes,&size,&device,&matched);
-			if(status==EFI_SUCCESS)status=efi_image_load_bytes(domain,args[1],operation->path,operation->path_size,bytes,size,device,matched,args[5]);
+			if(status==EFI_SUCCESS)status=efi_image_load_bytes(
+				domain,args[1],operation->path,operation->path_size,bytes,size,device,matched,args[5]
+			);
 			free(bytes);
 			goto done;
 		}
@@ -204,6 +232,11 @@ bool efi_service_image_load(efi_execution*image,task*owner,cpu_context*context){
 	memcpy((void*)mm_phys_to_virt(operation->argument_path),operation->path,operation->path_size);
 	status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&operation->parameters);
 	if(status!=EFI_SUCCESS)goto done;
+	if(operation->kind==EFI_IMAGE_SOURCE_FIRMWARE_VOLUME){
+		status=efi_image_source_fv_begin(image,owner,context,operation);
+		if(status==EFI_SUCCESS)return true;
+		goto done;
+	}
 	if(operation->source.interface){
 		status=efi_image_source_filesystem_prepare(operation);
 		if(status!=EFI_SUCCESS){

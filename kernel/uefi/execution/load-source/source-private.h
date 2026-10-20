@@ -6,6 +6,7 @@
 #include"../execution-private.h"
 #include"../../domain/memory-region.h"
 #include<efi/protocols/load_file.h>
+#include<efi/protocols/firmware_volume2.h>
 #include<efi/protocols/simple_filesystem.h>
 #include<efi/guids/file_info.h>
 
@@ -17,6 +18,7 @@ typedef enum efi_image_source_kind{
 	EFI_IMAGE_SOURCE_FILESYSTEM,
 	EFI_IMAGE_SOURCE_LOAD_FILE2,
 	EFI_IMAGE_SOURCE_LOAD_FILE,
+	EFI_IMAGE_SOURCE_FIRMWARE_VOLUME,
 }efi_image_source_kind;
 
 typedef enum efi_image_source_phase{
@@ -28,6 +30,7 @@ typedef enum efi_image_source_phase{
 	EFI_SOURCE_CLOSE_ROOT,
 	EFI_SOURCE_QUERY_LOAD_FILE,
 	EFI_SOURCE_READ_LOAD_FILE,
+	EFI_SOURCE_READ_FV_SECTION,
 }efi_image_source_phase;
 
 typedef struct efi_image_source_parameters{
@@ -35,6 +38,7 @@ typedef struct efi_image_source_parameters{
 	uintn_t file;
 	uintn_t size;
 	efi_guid info_guid;
+	uint32_t authentication;
 }efi_image_source_parameters;
 
 typedef struct efi_image_source_operation{
@@ -69,6 +73,9 @@ typedef struct efi_image_source_operation{
 extern const efi_guest_call_ops efi_image_source_ops;
 extern void efi_image_source_release(void*data);
 extern void efi_image_source_finish(efi_execution*image,cpu_context*context,efi_image_source_operation*operation,efi_status status);
+extern void efi_image_source_finish_bytes(
+	efi_execution*image,cpu_context*context,efi_image_source_operation*operation,efi_status status,const void*bytes,size_t size
+);
 extern efi_status efi_image_source_call(
 	efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation,
 	uintn_t function,const uintn_t*args,unsigned count
@@ -78,6 +85,8 @@ extern efi_status efi_image_source_filesystem_prepare(efi_image_source_operation
 extern void efi_image_source_filesystem_begin(efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation);
 extern void efi_image_source_filesystem(efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation,efi_status status);
 extern void efi_image_source_loadfile(efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation,efi_status status);
+extern efi_status efi_image_source_fv_begin(efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation);
+extern void efi_image_source_fv(efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation,efi_status status);
 extern efi_status efi_image_source_region(efi_image_source_operation*operation,efi_memory_region**region,size_t size);
 extern void efi_image_source_fallback(
 	efi_execution*image,task*owner,cpu_context*context,efi_image_source_operation*operation,efi_status status
