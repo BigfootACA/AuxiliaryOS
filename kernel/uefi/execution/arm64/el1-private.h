@@ -22,11 +22,13 @@ typedef struct efi_el1_thread{
 	efi_el1_domain*domain;
 	virt_vcpu*vcpu;
 	arm64_native_state state;
+	arm64_native_nv_context nv_context;
 	unsigned id;
 	bool initialized;
 	bool exception_pending;
 	bool unchanged_writes;
 	bool restore_vbar;
+	bool context_assistance;
 	efi_arm64_cpu_state*translation_lease;
 }efi_el1_thread;
 

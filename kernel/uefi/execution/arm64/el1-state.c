@@ -109,6 +109,17 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 	state->pstate|=stack?ARM64_NATIVE_PSTATE_EL1H:ARM64_NATIVE_PSTATE_EL1T;
 	thread->exception_pending=false;
 	error=virt_vcpu_set_state(thread->vcpu,state,sizeof(*state));
+	if(!error&&nv&&thread->context_assistance){
+		thread->nv_context=(arm64_native_nv_context){
+			.hcr=image->arm64_cpu.hcr,
+			.sp_el1=image->arm64_cpu.sp_el1,
+			.elr=image->arm64_cpu.el2_registers[ARM64_EMULATED_ELR],
+			.spsr=image->arm64_cpu.el2_registers[ARM64_EMULATED_SPSR],
+			.esr=image->arm64_cpu.el2_registers[ARM64_EMULATED_ESR],
+			.far=image->arm64_cpu.el2_registers[ARM64_EMULATED_FAR],
+		};
+		error=virt_vcpu_set_state_group(thread->vcpu,VIRT_STATE_GROUP_ARM64_NV_CONTEXT,&thread->nv_context,sizeof(thread->nv_context));
+	}
 	if(error)efi_el1_release_lease(thread);
 	return error;
 }
@@ -122,6 +133,17 @@ void efi_el1_import(efi_execution*image,task*owner,cpu_context_aarch64*context,c
 	arm64_native_state*state=&image->el1->state;
 	bool nv=efi_arm64_cpu_current_level(image)==ARM64_STAGE1_EL2;
 	bool pending=nv&&pending_exception(state);
+	/* Import private shadows first. A pending hardware bank is then adopted
+	 * by the ordinary exception path, before interpreting its current trap. */
+	if(nv&&image->el1->context_assistance){
+		const arm64_native_nv_context*bank=&image->el1->nv_context;
+		image->arm64_cpu.hcr=bank->hcr;
+		image->arm64_cpu.sp_el1=bank->sp_el1;
+		image->arm64_cpu.el2_registers[ARM64_EMULATED_ELR]=bank->elr;
+		image->arm64_cpu.el2_registers[ARM64_EMULATED_SPSR]=bank->spsr;
+		image->arm64_cpu.el2_registers[ARM64_EMULATED_ESR]=bank->esr;
+		image->arm64_cpu.el2_registers[ARM64_EMULATED_FAR]=bank->far;
+	}
 	image->el1->exception_pending=pending;
 	uint64_t pstate=state->pstate;
 	memcpy(context->gregs,state->x,sizeof(state->x));

@@ -33,6 +33,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		fault(image,context,"unavailable EL1 execution engine");
 		return;
 	}
+	thread->context_assistance=!!(info.features&VIRT_ENGINE_ARM64_NV_CONTEXT);
 	/* No spinlock or service/provider lock spans a native entry. The
 	 * native primitive masks only its unsafe register transition window. */
 	arm_enable_irq();
@@ -61,6 +62,7 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 		unsigned flags=thread->translation_lease?VIRT_RUN_UNCHANGED_TRANSLATION_WRITES:0;
 		if(image->arm64_cpu.level==ARM64_EMULATED_LEVEL_EL2){
 			flags=VIRT_RUN_ARM64_NV_EL2;
+			if(thread->context_assistance)flags|=VIRT_RUN_ARM64_NV_CONTEXT;
 			if(info.features&VIRT_ENGINE_ARM64_NV_AT)flags|=VIRT_RUN_ARM64_NV_AT;
 			if((flags&VIRT_RUN_ARM64_NV_AT)&&(info.features&VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS))
 				flags|=VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS;
@@ -77,7 +79,10 @@ void efi_el1_run(efi_execution*image,task*owner,cpu_context*context){
 			task_yield();
 			continue;
 		}
-		if(error||virt_vcpu_get_state(thread->vcpu,&thread->state,sizeof(thread->state))){
+		if(!error)error=virt_vcpu_get_state(thread->vcpu,&thread->state,sizeof(thread->state));
+		if(!error&&(flags&VIRT_RUN_ARM64_NV_CONTEXT))
+			error=virt_vcpu_get_state_group(thread->vcpu,VIRT_STATE_GROUP_ARM64_NV_CONTEXT,&thread->nv_context,sizeof(thread->nv_context));
+		if(error){
 			fault(image,context,"EL1 execution engine failed");
 			return;
 		}
