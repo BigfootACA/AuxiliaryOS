@@ -44,6 +44,7 @@ extern char native_nv_read_tpidr_xzr[],native_nv_write_tpidr_xzr[],native_nv_rea
 extern char native_nv_read_sctlr_xzr[],native_nv_read_lower_tpidr[],native_nv_read_lower_vbar[],native_nv_register_loop[];
 extern char native_nv_write_sctlr_xzr[],native_nv_sctlr_write_loop[],native_nv_write_lower_sctlr[];
 extern char native_nv_zero_vbar_loop[],native_nv_write_lower_vbar[];
+extern char native_nv_restore_vbar[],native_nv_restore_vbar_loop[];
 static unsigned passed,failed;
 
 static bool check(bool success,const char*message){
@@ -113,8 +114,18 @@ static int execute(register_fixture*f,const char*entry,unsigned policy,virt_exit
 	for(unsigned attempt=0;attempt<64;attempt++){
 		error=virt_vcpu_run_flags(f->vcpu,REGISTER_BUDGET_US,policy,exit);
 		if(error)return error;
-		if(exit->reason==VIRT_EXIT_INTERRUPT)continue;
-		if(exit->reason==VIRT_EXIT_TIMESLICE&&expected!=VIRT_EXIT_TIMESLICE)continue;
+		bool preempted=exit->reason==VIRT_EXIT_INTERRUPT||
+			(exit->reason==VIRT_EXIT_TIMESLICE&&expected!=VIRT_EXIT_TIMESLICE);
+		if(preempted){
+			/* Entry-vector grants expire on every exit. Retry these short
+			 * isolated cases from their authorized initial state, rather
+			 * than accidentally testing a new entry whose VBAR is zero. */
+			if(entry==native_nv_restore_vbar||entry==native_nv_restore_vbar_loop){
+				error=virt_vcpu_set_state(f->vcpu,&f->initial,sizeof(f->initial));
+				if(error)return error;
+			}
+			continue;
+		}
 		return virt_vcpu_get_state(f->vcpu,&f->actual,sizeof(f->actual));
 	}
 	return ETIMEDOUT;
@@ -292,6 +303,58 @@ static void isolation_cases(register_fixture*f){
 	virt_vcpu_unref(other);
 }
 
+static void restore_vbar_cases(register_fixture*f){
+	unsigned restore=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR;
+	unsigned zero=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_ZERO_VBAR;
+	uint64_t vector=f->initial.sys[NATIVE_VBAR],operand=f->initial.x[0];
+	virt_exit exit={0};
+	check(
+		virt_vcpu_run_flags(f->vcpu,REGISTER_BUDGET_US,VIRT_RUN_ARM64_NV_RESTORE_VBAR,&exit)==EINVAL,
+		"entry-vector restoration requires NV at the generic virt boundary"
+	);
+	f->initial.x[0]=vector|0x123;
+	int error=execute(f,native_nv_restore_vbar,zero,VIRT_EXIT_SYSREG,&exit);
+	check(
+		!error&&exit.reason==VIRT_EXIT_SYSREG&&f->actual.pc==address(native_nv_restore_vbar)+4&&!f->actual.sys[NATIVE_VBAR],
+		"without a restore grant nonzero reinstallation still exits after the zero write"
+	);
+	if(completed_policy(f,native_nv_restore_vbar,restore|VIRT_RUN_ARM64_NV_REGISTERS))
+		check(
+			f->actual.sys[NATIVE_VBAR]==vector&&f->actual.x[10]==vector&&f->actual.x[0]==(vector|0x123),
+			"a single entry authorizes restoring exactly its original canonical vector and preserves the source"
+		);
+	/* The MRS following the two writes remains a client exit without the
+	 * independent read policy, proving the new flag grants writes only. */
+	error=execute(f,native_nv_restore_vbar,restore,VIRT_EXIT_SYSREG,&exit);
+	check(
+		!error&&exit.reason==VIRT_EXIT_SYSREG&&f->actual.pc==address(native_nv_restore_vbar)+8&&f->actual.sys[NATIVE_VBAR]==vector,
+		"vector restore assistance does not authorize register reads"
+	);
+	f->initial.x[0]=vector+PAGE_SIZE;
+	error=execute(f,native_nv_restore_vbar,restore,VIRT_EXIT_SYSREG,&exit);
+	check(
+		!error&&exit.reason==VIRT_EXIT_SYSREG&&f->actual.pc==address(native_nv_restore_vbar)+4&&!f->actual.sys[NATIVE_VBAR],
+		"a different nonzero vector never borrows the entry-vector grant"
+	);
+	f->initial.x[0]=vector;
+	f->initial.sys[NATIVE_VBAR]=0;
+	unhandled(f,native_nv_write_vbar,restore);
+	check(!f->actual.sys[NATIVE_VBAR],"a later zero-vector entry cannot retain the preceding run's nonzero grant");
+	f->initial.sys[NATIVE_VBAR]=vector;
+	unsigned restore_only=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_RESTORE_VBAR;
+	unhandled(f,native_nv_write_vbar_xzr,restore_only);
+	unhandled(f,native_nv_write_lower_vbar,restore|VIRT_RUN_ARM64_NV_REGISTERS);
+	unhandled(f,native_nv_read_lower_vbar,restore|VIRT_RUN_ARM64_NV_REGISTERS);
+	uint64_t start=timer_read_milliseconds();
+	error=execute(f,native_nv_restore_vbar_loop,restore,VIRT_EXIT_TIMESLICE,&exit);
+	check(
+		!error&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&timer_read_milliseconds()-start<1000&&
+		(!f->actual.sys[NATIVE_VBAR]||f->actual.sys[NATIVE_VBAR]==vector),
+		"a masked clear/restore loop retains the independent deadline and only its two authorized vectors"
+	);
+	f->initial.x[0]=operand;
+}
+
 static int selftest(void){
 	virt_engine_info info;
 	int error=virt_engine_query(VIRT_ENGINE_ARM64_NVHE,&info);
@@ -308,6 +371,7 @@ static int selftest(void){
 		scalar_cases(f);
 		control_cases(f);
 		zero_vbar_cases(f);
+		restore_vbar_cases(f);
 		isolation_cases(f);
 		virt_exit exit={0};
 		uint64_t start=timer_read_milliseconds();

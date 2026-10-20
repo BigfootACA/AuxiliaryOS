@@ -26,6 +26,7 @@
 #define NCTX_FEATURES 0x60
 #define NCTX_INTERRUPTS 0x68
 #define NCTX_RUN_FLAGS 0x70
+#define NCTX_VBAR_RESTORE 0x78
 #define NCTX_HYP 0x100
 
 #define NBANK_X(_n) ((_n)*8)
@@ -91,8 +92,10 @@
 #define NRUN_NV_SCTLR_WRITES_BIT 5
 #define NRUN_NV_ZERO_VBAR (1<<6)
 #define NRUN_NV_ZERO_VBAR_BIT 6
+#define NRUN_NV_RESTORE_VBAR (1<<7)
+#define NRUN_NV_RESTORE_VBAR_BIT 7
 #define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2|NRUN_NV_FAULT_TRAPS|NRUN_NV_AT| \
-	NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES|NRUN_NV_ZERO_VBAR)
+	NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES|NRUN_NV_ZERO_VBAR|NRUN_NV_RESTORE_VBAR)
 #define NATIVE_AT_EL2_ISS ((1<<20)|(4<<14)|(7<<10)|(8<<1))
 #define NATIVE_NV_SCTLR_ISS ((3<<20)|(4<<14)|(1<<10))
 #define NATIVE_NV_VBAR_ISS ((3<<20)|(4<<14)|(12<<10))
@@ -185,7 +188,7 @@ typedef struct native_vcpu_context{
 	uint64_t features;
 	uint64_t interrupts;
 	uint64_t run_flags;
-	uint64_t reserved_header[1];
+	uint64_t vbar_restore;
 	uint8_t reserved_hyp[0x80];
 	uint64_t hyp[32];
 	uint8_t reserved_guest[0x200];
@@ -213,6 +216,7 @@ NATIVE_OFFSET_CHECK(vector,NCTX_VECTOR);
 NATIVE_OFFSET_CHECK(features,NCTX_FEATURES);
 NATIVE_OFFSET_CHECK(interrupts,NCTX_INTERRUPTS);
 NATIVE_OFFSET_CHECK(run_flags,NCTX_RUN_FLAGS);
+NATIVE_OFFSET_CHECK(vbar_restore,NCTX_VBAR_RESTORE);
 NATIVE_OFFSET_CHECK(hyp,NCTX_HYP);
 NATIVE_OFFSET_CHECK(guest,NATIVE_VCPU_GUEST);
 NATIVE_OFFSET_CHECK(host,NATIVE_VCPU_HOST);
@@ -241,6 +245,7 @@ static_assert(VIRT_RUN_ARM64_NV_AT==NRUN_NV_AT,"native virtual EL2 address trans
 static_assert(VIRT_RUN_ARM64_NV_REGISTERS==NRUN_NV_REGISTERS,"native virtual EL2 register assistance");
 static_assert(VIRT_RUN_ARM64_NV_SCTLR_WRITES==NRUN_NV_SCTLR_WRITES,"native virtual EL2 unchanged SCTLR writes");
 static_assert(VIRT_RUN_ARM64_NV_ZERO_VBAR==NRUN_NV_ZERO_VBAR,"native virtual EL2 zero vector writes");
+static_assert(VIRT_RUN_ARM64_NV_RESTORE_VBAR==NRUN_NV_RESTORE_VBAR,"native virtual EL2 leased vector restoration");
 static_assert(
 	NATIVE_NV_SCTLR_COMMON==(ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_A|ARM64_STAGE1_SCTLR_C|
 		ARM64_STAGE1_SCTLR_SA|ARM64_STAGE1_SCTLR_I|ARM64_STAGE1_SCTLR_WXN),"NV SCTLR common fields"

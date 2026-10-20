@@ -80,9 +80,10 @@ class ExitReportTest(unittest.TestCase):
                  'native_nv_read_lower_vbar', 'native_nv_write_lower_sctlr')
         syndromes = (0x62353401, 0x62353401, 0x62303000, 0x62303001, 0x62300400)
         addresses = {name: 0x18000000 + index * 12 for index, name in enumerate(names)}
-        rows = ''.join(f'B\t0\t0x2121\t{esr:#x}\t{addresses[name]:#x}\t1\t{int(index >= 2)}\n'
+        counts = ((1, 0), (1, 0), (2, 2), (2, 2), (1, 1))
+        rows = ''.join(f'B\t0\t0x2121\t{esr:#x}\t{addresses[name]:#x}\t{counts[index][0]}\t{counts[index][1]}\n'
                        for index, (name, esr) in enumerate(zip(names, syndromes)))
-        profile = report.parse_profile(capture(rows, traps=5, full=3), DIGEST)
+        profile = report.parse_profile(capture(rows, traps=7, full=5), DIGEST)
         report.calibrate(profile, addresses)
         key = next(iter(profile[2]))
         profile[2][key] = (1, 1)

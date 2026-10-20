@@ -105,6 +105,9 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	ldr x2, [x20, #NCTX_RUN_FLAGS]
 	bic x3, x2, #NRUN_ALL
 	cbnz x3, .Lvcpu_invalid
+	tbz x2, #NRUN_NV_RESTORE_VBAR_BIT, .Lvcpu_zero_vector_policy
+	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_invalid
+.Lvcpu_zero_vector_policy:
 	tbz x2, #NRUN_NV_ZERO_VBAR_BIT, .Lvcpu_sctlr_policy
 	tbz x2, #NRUN_NV_EL2_BIT, .Lvcpu_invalid
 .Lvcpu_sctlr_policy:
@@ -132,6 +135,11 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	cmp x1, #NID_MMFR2_NV2
 	b.ne .Lvcpu_unsupported
 .Lvcpu_nv_ready:
+	/* The client's vector grant is scoped to this entry. Neither a zero
+	 * write nor a prior run can enlarge or retain the granted address. */
+	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_SYSREG(NSYS_VBAR))]
+	bic x1, x1, #0x7ff
+	str x1, [x20, #NCTX_VBAR_RESTORE]
 	/* A CPU feature bit does not prove SCR_EL3.FGTEn permits access. Until
 	 * a secure grant is represented, accept the fault-bank policy only on
 	 * systems without EL3, before touching any optional FGT register. */

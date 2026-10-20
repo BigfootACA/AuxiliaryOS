@@ -11,7 +11,8 @@
  * x0-x5/LR are scratch; x1 and the caller's x6 policy remain available.
  * The effective S1 control vector is leased by the opting-in client.
  * No physical EL2 register or shared MMU model is written. Nonzero changed
- * vectors still exit; canonical zero needs its own explicit run policy. */
+ * vectors still exit unless restoring the separately leased entry vector;
+ * canonical zero needs its own explicit run policy. */
 DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	mov x0, x30
 	tbz x1, #25, .Lregister_unhandled
@@ -53,6 +54,15 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	cbnz x3, .Lregister_vbar_identical
 	tbnz x6, #NRUN_NV_ZERO_VBAR_BIT, .Lregister_vbar_commit
 .Lregister_vbar_identical:
+	tbz x6, #NRUN_NV_RESTORE_VBAR_BIT, .Lregister_vbar_current
+	cbz x3, .Lregister_vbar_current
+	add x5, sp, #HYP_VECTOR_FRAME_SIZE
+	add x5, x5, #HYP_CONTEXT_SIZE
+	ldr x5, [x5, #HYP_SCOPE_CONTEXT]
+	ldr x4, [x5, #NCTX_VBAR_RESTORE]
+	cmp x3, x4
+	b.eq .Lregister_vbar_commit
+.Lregister_vbar_current:
 	tbz x6, #NRUN_NV_REGISTERS_BIT, .Lregister_unhandled
 	mrs x4, vbar_el1
 	cmp x3, x4

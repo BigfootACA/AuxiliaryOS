@@ -11,6 +11,7 @@
 .global native_nv_read_lower_tpidr,native_nv_read_lower_vbar,native_nv_register_loop
 .global native_nv_write_sctlr_xzr,native_nv_sctlr_write_loop,native_nv_write_lower_sctlr
 .global native_nv_zero_vbar_loop,native_nv_write_lower_vbar
+.global native_nv_restore_vbar,native_nv_restore_vbar_loop
 native_nv_register_start:
 native_nv_read_sctlr:
 	mrs x10, sctlr_el2
@@ -93,6 +94,17 @@ native_nv_zero_vbar_loop:
 	msr vbar_el2, xzr
 	add x20, x20, #1
 	b native_nv_zero_vbar_loop
+native_nv_restore_vbar:
+	msr vbar_el2, xzr
+	msr vbar_el2, x0
+	mrs x10, vbar_el2
+	hvc #HYP_HVC_IMM
+	b .
+native_nv_restore_vbar_loop:
+	msr vbar_el2, xzr
+	msr vbar_el2, x0
+	add x20, x20, #1
+	b native_nv_restore_vbar_loop
 native_nv_register_end:
 
 .section .note.GNU-stack,"",@progbits

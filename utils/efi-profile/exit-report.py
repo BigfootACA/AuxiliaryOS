@@ -112,20 +112,20 @@ def calibrate(profile, addresses):
     if metadata['stopped'] != '0':
         raise ValueError('calibration must not include a physical handoff')
     expected = {
-        'native_nv_read_tpidr_x0': (0, (3, 4, 13, 0, 2, 1)),
-        'native_nv_read_tpidr_xzr': (0, (3, 4, 13, 0, 2, 1)),
-        'native_nv_write_lower_vbar': (1, (3, 0, 12, 0, 0, 0)),
-        'native_nv_read_lower_vbar': (1, (3, 0, 12, 0, 0, 1)),
-        'native_nv_write_lower_sctlr': (1, (3, 0, 1, 0, 0, 0)),
+        'native_nv_read_tpidr_x0': (1, 0, (3, 4, 13, 0, 2, 1)),
+        'native_nv_read_tpidr_xzr': (1, 0, (3, 4, 13, 0, 2, 1)),
+        'native_nv_write_lower_vbar': (2, 2, (3, 0, 12, 0, 0, 0)),
+        'native_nv_read_lower_vbar': (2, 2, (3, 0, 12, 0, 0, 1)),
+        'native_nv_write_lower_sctlr': (1, 1, (3, 0, 1, 0, 0, 0)),
     }
-    for name, (full, fields) in expected.items():
+    for name, (traps, full, fields) in expected.items():
         pc = addresses[name]
         op0, op1, crn, crm, op2, read = fields
         esr = (SYS64 << 26) | (1 << 25) | (op0 << 20) | (op1 << 14) | (crn << 10) | (crm << 1) | (op2 << 17) | read
         rows = [(key, counts) for key, counts in buckets.items() if key[1] == SYNC and key[3] == pc]
-        if len(rows) != 1 or rows[0][0][2] != esr or rows[0][1] != (1, full):
+        if len(rows) != 1 or rows[0][0][2] != esr or rows[0][1] != (traps, full):
             raise ValueError('wrong actual trap/full-exit count or syndrome: ' + name)
-    print('CALIBRATION PASS: two TPIDR reads trap without full exits; three lower-bank operations each trap and exit once')
+    print('CALIBRATION PASS: TPIDR reads1/0 each; lower VBAR write2/2, VBAR read2/2, SCTLR write1/1 (traps/full exits)')
 
 
 def report(profile, limit):

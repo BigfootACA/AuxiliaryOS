@@ -34,6 +34,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_ARM64_NV_REGISTERS=1U<<12,
 	VIRT_ENGINE_ARM64_NV_SCTLR_WRITES=1U<<13,
 	VIRT_ENGINE_ARM64_NV_ZERO_VBAR=1U<<14,
+	VIRT_ENGINE_ARM64_NV_RESTORE_VBAR=1U<<15,
 }virt_engine_feature;
 
 typedef enum virt_run_flag{
@@ -72,6 +73,13 @@ typedef enum virt_run_flag{
 	 * imports the resulting NATIVE_VBAR into its logical EL2 bank after run.
 	 * This does not authorize reads, lower-bank access or other registers. */
 	VIRT_RUN_ARM64_NV_ZERO_VBAR=1U<<6,
+	/* With NV_EL2, restore only the canonical nonzero NATIVE_VBAR installed
+	 * at this run's entry, even after a separately authorized zero write.
+	 * The caller authorizes the full vector RX range and guarantees that its
+	 * S1 descriptors, control snapshot and physical access remain stable for
+	 * the entire run. Authorization expires on return, including interrupts.
+	 * Reads, zero writes and different vectors retain their own policies. */
+	VIRT_RUN_ARM64_NV_RESTORE_VBAR=1U<<7,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{
