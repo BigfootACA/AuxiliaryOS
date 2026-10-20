@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(globals().get('__file__', 'utils/efi-windows/handoff
 from native_state import collect_current_thread, collect_native_state, NativeStateError
 from native_threads import collect_process_threads
 from native_memory import lower_memory, stage1_memory, NativeMemoryError, PhysicalRamReader
+from stopped_context import read_stopped_context
 
 
 directory = Path(os.environ['EFI_WINDOWS_DIRECTORY'])
@@ -55,22 +56,30 @@ def save(name, data):
     pending.rename(destination)
 
 
+def trace_snapshot(storage, counter, capacity):
+    count = int(gdb.Value(address(counter)).cast(gdb.lookup_type('uint64_t').pointer()).dereference())
+    records = gdb.Value(address(storage)).cast(gdb.lookup_type('efi_service_trace_record').pointer())
+    rows = []
+    for index in range(max(0, count - capacity), count):
+        record = records[index % capacity]
+        row = {key: int(record[key]) for key in (
+            'sequence', 'call', 'domain', 'task', 'image', 'pc', 'lr', 'handoff_status',
+            'handoff_error', 'memory_map_key', 'inventory_version', 'blocking_task',
+        )}
+        row.update({key: str(record[key]) for key in ('service', 'phase', 'handoff_stage', 'blocking_reason')})
+        first, last = record['arguments'].type.range()
+        row['arguments'] = [int(record['arguments'][index]) for index in range(first, last + 1)]
+        rows.append(row)
+    return {'count': count, 'records': rows}
+
+
 def traces():
     for storage, counter, capacity in (('trace_records', 'trace_sequence', 1024), ('handoff_trace_records', 'handoff_trace_sequence', 128)):
-        count = int(gdb.Value(address(counter)).cast(gdb.lookup_type('uint64_t').pointer()).dereference())
-        records = gdb.Value(address(storage)).cast(gdb.lookup_type('efi_service_trace_record').pointer())
-        rows = []
-        for index in range(max(0, count - capacity), count):
-            record = records[index % capacity]
-            row = {key: int(record[key]) for key in (
-                'sequence', 'call', 'domain', 'task', 'image', 'pc', 'lr', 'handoff_status',
-                'handoff_error', 'memory_map_key', 'inventory_version', 'blocking_task',
-            )}
-            row.update({key: str(record[key]) for key in ('service', 'phase', 'handoff_stage', 'blocking_reason')})
-            first, last = record['arguments'].type.range()
-            row['arguments'] = [int(record['arguments'][index]) for index in range(first, last + 1)]
-            rows.append(row)
-        save(storage + '.json', {'count': count, 'records': rows})
+        try:
+            data = read_stopped_context(gdb, lambda: trace_snapshot(storage, counter, capacity))
+        except (gdb.error, gdb.GdbError, TypeError, ValueError) as error:
+            data = {'read_error': str(error)}
+        save(storage + '.json', data)
 
 
 def scheduler_snapshot(owner):
@@ -131,8 +140,10 @@ def allocator_snapshot():
     result = {}
     for name in ('free_pages_count', 'total_pages_count'):
         try:
-            result[name] = int(gdb.Value(address(name)).cast(gdb.lookup_type('size_t').pointer()).dereference())
-        except (gdb.error, TypeError, ValueError) as error:
+            result[name] = read_stopped_context(
+                gdb, lambda: int(gdb.Value(address(name)).cast(gdb.lookup_type('size_t').pointer()).dereference())
+            )
+        except (gdb.error, gdb.GdbError, TypeError, ValueError) as error:
             result[name + '_error'] = str(error)
     return result
 
