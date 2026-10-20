@@ -112,7 +112,8 @@ int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,vir
 	if(!vcpu||!exit||!budget_us||budget_us>vcpu->vm->info.max_budget_us)return EINVAL;
 	unsigned known=VIRT_RUN_UNCHANGED_TRANSLATION_WRITES|VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_FAULT_TRAPS|
 		VIRT_RUN_ARM64_NV_AT|VIRT_RUN_ARM64_NV_REGISTERS|VIRT_RUN_ARM64_NV_SCTLR_WRITES|
-		VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR|VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS|VIRT_RUN_ARM64_NV_CONTEXT;
+		VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR|VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS|
+		VIRT_RUN_ARM64_NV_CONTEXT|VIRT_RUN_ARM64_NV_LOWER_CONTROLS|VIRT_RUN_ARM64_NV_LOWER_WRITES;
 	if(run_flags&~known)return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&(run_flags&VIRT_RUN_UNCHANGED_TRANSLATION_WRITES))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
@@ -122,6 +123,8 @@ int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,vir
 	if((run_flags&VIRT_RUN_ARM64_NV_ZERO_VBAR)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_RESTORE_VBAR)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_CONTEXT)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_LOWER_CONTROLS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_LOWER_WRITES)&&!(run_flags&VIRT_RUN_ARM64_NV_LOWER_CONTROLS))return EINVAL;
 	unsigned fault_required=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_AT;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS)&&(run_flags&fault_required)!=fault_required)return EINVAL;
 	if(run_flags&&!vcpu->vm->engine->ops->run_flags)return ENOTSUP;
@@ -134,6 +137,8 @@ int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned run_flags,vir
 	if((run_flags&VIRT_RUN_ARM64_NV_ZERO_VBAR)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_ZERO_VBAR))return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_RESTORE_VBAR)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_RESTORE_VBAR))return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_CONTEXT)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_CONTEXT))return ENOTSUP;
+	unsigned lower=VIRT_RUN_ARM64_NV_LOWER_CONTROLS|VIRT_RUN_ARM64_NV_LOWER_WRITES;
+	if((run_flags&lower)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_LOWER_CONTROLS))return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS)&&!(vcpu->vm->info.features&VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS))return ENOTSUP;
 	virt_vcpu_ref(vcpu);
 	if(!take_cpu(vcpu)){

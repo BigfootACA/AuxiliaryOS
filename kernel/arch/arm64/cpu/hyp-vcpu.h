@@ -39,6 +39,13 @@
 #define NCTX_NV_SPSR (NCTX_NV_CONTEXT+0x18)
 #define NCTX_NV_ESR (NCTX_NV_CONTEXT+0x20)
 #define NCTX_NV_FAR (NCTX_NV_CONTEXT+0x28)
+#define NCTX_NV_LOWER 0x230
+#define NCTX_LOWER_SCTLR (NCTX_NV_LOWER+0x00)
+#define NCTX_LOWER_TTBR0 (NCTX_NV_LOWER+0x08)
+#define NCTX_LOWER_TTBR1 (NCTX_NV_LOWER+0x10)
+#define NCTX_LOWER_TCR (NCTX_NV_LOWER+0x18)
+#define NCTX_LOWER_MAIR (NCTX_NV_LOWER+0x20)
+#define NATIVE_LOWER_SCTLR_RES1 0x180
 #define NATIVE_NV_HCR_RW 0x80000000
 #define NATIVE_NV_HCR_TGE 0x08000000
 #define NATIVE_NV_HCR_ALLOWED (NATIVE_NV_HCR_RW|NATIVE_NV_HCR_TGE)
@@ -112,8 +119,13 @@
 #define NRUN_NV_AT_TRANSLATION_FAULTS_BIT 8
 #define NRUN_NV_CONTEXT (1<<9)
 #define NRUN_NV_CONTEXT_BIT 9
+#define NRUN_NV_LOWER_CONTROLS (1<<10)
+#define NRUN_NV_LOWER_CONTROLS_BIT 10
+#define NRUN_NV_LOWER_WRITES (1<<11)
+#define NRUN_NV_LOWER_WRITES_BIT 11
 #define NRUN_ALL (NRUN_UNCHANGED_TRANSLATION_WRITES|NRUN_NV_EL2|NRUN_NV_FAULT_TRAPS|NRUN_NV_AT| \
-	NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES|NRUN_NV_ZERO_VBAR|NRUN_NV_RESTORE_VBAR|NRUN_NV_AT_TRANSLATION_FAULTS|NRUN_NV_CONTEXT)
+	NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES|NRUN_NV_ZERO_VBAR|NRUN_NV_RESTORE_VBAR|NRUN_NV_AT_TRANSLATION_FAULTS| \
+	NRUN_NV_CONTEXT|NRUN_NV_LOWER_CONTROLS|NRUN_NV_LOWER_WRITES)
 #define NATIVE_AT_EL2_ISS ((1<<20)|(4<<14)|(7<<10)|(8<<1))
 #define NATIVE_PAR_TRANSLATION_CLASS 4
 #define NATIVE_PAR_UNSUPPORTED_FAULT_FIELDS 0x0000fffffffff780
@@ -219,7 +231,8 @@ typedef struct native_vcpu_context{
 	uint8_t reserved_hyp[0x78];
 	uint64_t hyp[32];
 	arm64_native_nv_context nv;
-	uint8_t reserved_guest[0x200-sizeof(arm64_native_nv_context)];
+	arm64_native_nv_lower lower;
+	uint8_t reserved_guest[0x200-sizeof(arm64_native_nv_context)-sizeof(arm64_native_nv_lower)];
 	arm64_native_state guest;
 	uint8_t reserved_host[NATIVE_VCPU_HOST-NATIVE_VCPU_GUEST-NBANK_SIZE];
 	arm64_native_state host;
@@ -254,6 +267,12 @@ NATIVE_OFFSET_CHECK(nv.elr,NCTX_NV_ELR);
 NATIVE_OFFSET_CHECK(nv.spsr,NCTX_NV_SPSR);
 NATIVE_OFFSET_CHECK(nv.esr,NCTX_NV_ESR);
 NATIVE_OFFSET_CHECK(nv.far,NCTX_NV_FAR);
+NATIVE_OFFSET_CHECK(lower,NCTX_NV_LOWER);
+NATIVE_OFFSET_CHECK(lower.sctlr,NCTX_LOWER_SCTLR);
+NATIVE_OFFSET_CHECK(lower.ttbr0,NCTX_LOWER_TTBR0);
+NATIVE_OFFSET_CHECK(lower.ttbr1,NCTX_LOWER_TTBR1);
+NATIVE_OFFSET_CHECK(lower.tcr,NCTX_LOWER_TCR);
+NATIVE_OFFSET_CHECK(lower.mair,NCTX_LOWER_MAIR);
 NATIVE_OFFSET_CHECK(guest,NATIVE_VCPU_GUEST);
 NATIVE_OFFSET_CHECK(host,NATIVE_VCPU_HOST);
 NATIVE_OFFSET_CHECK(host_sve,NATIVE_VCPU_HOST_SVE);
@@ -286,6 +305,10 @@ static_assert(VIRT_RUN_ARM64_NV_ZERO_VBAR==NRUN_NV_ZERO_VBAR,"native virtual EL2
 static_assert(VIRT_RUN_ARM64_NV_RESTORE_VBAR==NRUN_NV_RESTORE_VBAR,"native virtual EL2 leased vector restoration");
 static_assert(VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS==NRUN_NV_AT_TRANSLATION_FAULTS,"native local S1 translation faults");
 static_assert(VIRT_RUN_ARM64_NV_CONTEXT==NRUN_NV_CONTEXT,"native private NV context policy");
+static_assert(VIRT_RUN_ARM64_NV_LOWER_CONTROLS==NRUN_NV_LOWER_CONTROLS,"native inactive lower snapshot policy");
+static_assert(VIRT_RUN_ARM64_NV_LOWER_WRITES==NRUN_NV_LOWER_WRITES,"native inactive lower write policy");
+static_assert(NATIVE_LOWER_SCTLR_RES1==ARM64_STAGE1_SCTLR_NO_AA32_EL0_RES1,"inactive AArch64 SCTLR normalization");
+static_assert(sizeof(arm64_native_nv_lower)==0x28,"native optional lower snapshot layout");
 static_assert(ARM64_NV_CONTEXT_HCR_RW==NATIVE_NV_HCR_RW&&ARM64_NV_CONTEXT_HCR_TGE==NATIVE_NV_HCR_TGE,"native private HCR bits");
 static_assert(sizeof(arm64_native_nv_context)==0x30,"native optional NV context layout");
 static_assert(

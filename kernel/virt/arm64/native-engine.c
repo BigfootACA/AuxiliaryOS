@@ -31,6 +31,7 @@ static int native_probe(virt_engine_info*info){
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_ZERO_VBAR))info->features|=VIRT_ENGINE_ARM64_NV_ZERO_VBAR;
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_RESTORE_VBAR))info->features|=VIRT_ENGINE_ARM64_NV_RESTORE_VBAR;
 		if(monitor&&(hyp.features&HYP_FEATURE_NV_CONTEXT))info->features|=VIRT_ENGINE_ARM64_NV_CONTEXT;
+		if(monitor&&(hyp.features&HYP_FEATURE_NV_LOWER_CONTROLS))info->features|=VIRT_ENGINE_ARM64_NV_LOWER_CONTROLS;
 		unsigned fault_support=HYP_FEATURE_FIXUPS|HYP_FEATURE_NV_AT_TRANSLATION_FAULTS;
 		if(monitor&&(hyp.features&fault_support)==fault_support)info->features|=VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS;
 	}

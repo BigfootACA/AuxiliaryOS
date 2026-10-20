@@ -45,6 +45,10 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ldr x2, [x2, #NCTX_RUN_FLAGS]
 	tbz x2, #NRUN_NV_EL2_BIT, .Lguest_normal_controls
 	mov x6, x2
+	bl hyp_vcpu_emulate_lower
+	cmp w0, #NASSIST_EXPIRED
+	b.eq .Lguest_assist_expired
+	cbnz w0, .Lguest_fast_maintenance_complete
 	bl hyp_vcpu_emulate_context
 	cmp w0, #NASSIST_EXPIRED
 	b.eq .Lguest_assist_expired

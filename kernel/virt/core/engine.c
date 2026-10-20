@@ -32,7 +32,7 @@ const virt_engine*virt_engine_select(virt_engine_kind kind,unsigned ipa_bits,vir
 			continue;
 		}
 		if(
-			(candidate.features&VIRT_ENGINE_ARM64_NV_CONTEXT)&&
+			(candidate.features&(VIRT_ENGINE_ARM64_NV_CONTEXT|VIRT_ENGINE_ARM64_NV_LOWER_CONTROLS))&&
 			(!engine->ops->run_flags||!engine->ops->get_state_group||!engine->ops->set_state_group)
 		){
 			error=EPROTO;

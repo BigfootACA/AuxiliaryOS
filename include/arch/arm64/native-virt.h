@@ -5,6 +5,7 @@
 
 #include<kernel/virt/engine.h>
 #include<arch/arm64/native-context.h>
+#include<arch/arm64/native-lower.h>
 
 typedef struct arm64_native_vm arm64_native_vm;
 typedef struct arm64_native_vcpu arm64_native_vcpu;

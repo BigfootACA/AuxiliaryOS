@@ -228,6 +228,8 @@ arm64_native_vcpu*arm64_native_vcpu_create(arm64_native_vm*vm,unsigned id){
 	context->vmid=vm->vmid;
 	context->id=id;
 	context->nv.hcr=ARM64_NV_CONTEXT_HCR_RW;
+	context->lower.sctlr=NATIVE_LOWER_SCTLR_RES1;
+	context->lower.tcr=ARM64_STAGE1_TCR_EPD0|ARM64_STAGE1_TCR_EPD1;
 	context->guest.pstate=ARM64_NATIVE_PSTATE_EL1H|0x3c0;
 	context->guest.sys[NATIVE_SCTLR]=NATIVE_INITIAL_SCTLR;
 	context->guest.sys[NATIVE_CPACR]=NATIVE_INITIAL_CPACR;
@@ -319,12 +321,15 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	if((run_flags&VIRT_RUN_ARM64_NV_ZERO_VBAR)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_RESTORE_VBAR)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_CONTEXT)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_LOWER_CONTROLS)&&!(run_flags&VIRT_RUN_ARM64_NV_EL2))return EINVAL;
+	if((run_flags&VIRT_RUN_ARM64_NV_LOWER_WRITES)&&!(run_flags&VIRT_RUN_ARM64_NV_LOWER_CONTROLS))return EINVAL;
 	unsigned fault_required=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_AT;
 	if((run_flags&VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS)&&(run_flags&fault_required)!=fault_required)return EINVAL;
 	if((run_flags&VIRT_RUN_ARM64_NV_EL2)&&!arm64_native_has_nv_el2())return ENOTSUP;
 	if((run_flags&VIRT_RUN_ARM64_NV_FAULT_TRAPS)&&!arm64_native_has_nv_fault_traps())return ENOTSUP;
 	unsigned assisted=VIRT_RUN_ARM64_NV_AT|VIRT_RUN_ARM64_NV_REGISTERS|VIRT_RUN_ARM64_NV_SCTLR_WRITES|
-		VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR|VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS|VIRT_RUN_ARM64_NV_CONTEXT;
+		VIRT_RUN_ARM64_NV_ZERO_VBAR|VIRT_RUN_ARM64_NV_RESTORE_VBAR|VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS|
+		VIRT_RUN_ARM64_NV_CONTEXT|VIRT_RUN_ARM64_NV_LOWER_CONTROLS|VIRT_RUN_ARM64_NV_LOWER_WRITES;
 	if(run_flags&assisted){
 		hyp_info info;
 		if(hyp_get_info(&info))return ENOTSUP;
@@ -334,6 +339,8 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		if((run_flags&VIRT_RUN_ARM64_NV_ZERO_VBAR)&&!(info.features&HYP_FEATURE_NV_ZERO_VBAR))return ENOTSUP;
 		if((run_flags&VIRT_RUN_ARM64_NV_RESTORE_VBAR)&&!(info.features&HYP_FEATURE_NV_RESTORE_VBAR))return ENOTSUP;
 		if((run_flags&VIRT_RUN_ARM64_NV_CONTEXT)&&!(info.features&HYP_FEATURE_NV_CONTEXT))return ENOTSUP;
+		unsigned lower=VIRT_RUN_ARM64_NV_LOWER_CONTROLS|VIRT_RUN_ARM64_NV_LOWER_WRITES;
+		if((run_flags&lower)&&!(info.features&HYP_FEATURE_NV_LOWER_CONTROLS))return ENOTSUP;
 		unsigned fault_support=HYP_FEATURE_FIXUPS|HYP_FEATURE_NV_AT_TRANSLATION_FAULTS;
 		if((run_flags&VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS)&&(info.features&fault_support)!=fault_support)return ENOTSUP;
 	}
@@ -352,7 +359,7 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 		return EAGAIN;
 	}
 	vcpu->vm->active++;
-	bool restore_ready=vcpu->vector_restore_ready;
+	bool entry_ready=vcpu->memory_entry_ready;
 	spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
 	memzero(exit,sizeof(*exit));
 	if(__atomic_load_n(&vcpu->stopped,__ATOMIC_ACQUIRE)){
@@ -376,7 +383,7 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	/* An earlier frontend proof cannot authorize a newly published memory
 	 * view. Give the client one ordinary exit to recheck it after publication;
 	 * active++ now prevents any further view replacement through this run. */
-	if(!restore_ready)context->run_flags&=~NRUN_NV_RESTORE_VBAR;
+	if(!entry_ready)context->run_flags&=~(NRUN_NV_RESTORE_VBAR|NRUN_NV_LOWER_WRITES);
 	/* Cached guest accesses use the same coherent PA as their host backing.
 	 * Seed D/I coherency on the first entry and every memory-root replacement;
 	 * uncached execution and trapped maintenance retain full retirement. */
@@ -445,7 +452,7 @@ int arm64_native_vcpu_run_flags(arm64_native_vcpu*vcpu,unsigned budget_us,unsign
 	}
 done:
 	active_flags=spinlock_lock_irqsave(&vcpu->vm->lock);
-	if(entered&&!result&&!vcpu->vm->revoked)vcpu->vector_restore_ready=true;
+	if(entered&&!result&&!vcpu->vm->revoked)vcpu->memory_entry_ready=true;
 	vcpu->vm->active--;
 	spinlock_unlock_irqrestore(&vcpu->vm->lock,active_flags);
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);

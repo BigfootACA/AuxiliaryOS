@@ -35,11 +35,25 @@ int arm64_native_vcpu_set_state(arm64_native_vcpu*vcpu,const arm64_native_state*
 }
 
 static int supported_group(virt_state_group group,size_t size){
-	if(group!=VIRT_STATE_GROUP_ARM64_NV_CONTEXT)return ENOTSUP;
-	if(size!=sizeof(arm64_native_nv_context))return EINVAL;
+	unsigned feature;
+	size_t expected;
+	switch(group){
+		case VIRT_STATE_GROUP_ARM64_NV_CONTEXT:feature=HYP_FEATURE_NV_CONTEXT;expected=sizeof(arm64_native_nv_context);break;
+		case VIRT_STATE_GROUP_ARM64_NV_LOWER:feature=HYP_FEATURE_NV_LOWER_CONTROLS;expected=sizeof(arm64_native_nv_lower);break;
+		default:return ENOTSUP;
+	}
+	if(size!=expected)return EINVAL;
 	hyp_info info;
-	if(!arm64_native_has_nv_el2()||hyp_get_info(&info)||!(info.features&HYP_FEATURE_NV_CONTEXT))return ENOTSUP;
+	if(!arm64_native_has_nv_el2()||hyp_get_info(&info)||!(info.features&feature))return ENOTSUP;
 	return 0;
+}
+
+static int validate_lower(const arm64_native_nv_lower*lower){
+	if((lower->sctlr&NATIVE_LOWER_SCTLR_RES1)!=NATIVE_LOWER_SCTLR_RES1)return EINVAL;
+	arm64_stage1_state model={.regime=ARM64_STAGE1_REGIME_EL1_EL0};
+	int error=arm64_stage1_register_write(&model,ARM64_STAGE1_SCTLR,lower->sctlr);
+	if(!error)error=arm64_stage1_register_write(&model,ARM64_STAGE1_TCR,lower->tcr);
+	return error;
 }
 
 int arm64_native_vcpu_get_state_group(arm64_native_vcpu*vcpu,virt_state_group group,void*state,size_t size){
@@ -48,7 +62,8 @@ int arm64_native_vcpu_get_state_group(arm64_native_vcpu*vcpu,virt_state_group gr
 	if(result)return result;
 	if(!arm64_native_claim_cpu(vcpu))return EBUSY;
 	native_vcpu_context*context=mm_pinned_data(vcpu->context);
-	memcpy(state,&context->nv,sizeof(context->nv));
+	if(group==VIRT_STATE_GROUP_ARM64_NV_CONTEXT)memcpy(state,&context->nv,sizeof(context->nv));
+	else memcpy(state,&context->lower,sizeof(context->lower));
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
 	return 0;
 }
@@ -57,12 +72,15 @@ int arm64_native_vcpu_set_state_group(arm64_native_vcpu*vcpu,virt_state_group gr
 	if(!vcpu||!state)return EINVAL;
 	int result=supported_group(group,size);
 	if(result)return result;
-	const arm64_native_nv_context*nv=state;
-	uint64_t allowed=ARM64_NV_CONTEXT_HCR_RW|ARM64_NV_CONTEXT_HCR_TGE;
-	if(!(nv->hcr&ARM64_NV_CONTEXT_HCR_RW)||(nv->hcr&~allowed))return EINVAL;
+	if(group==VIRT_STATE_GROUP_ARM64_NV_CONTEXT){
+		const arm64_native_nv_context*nv=state;
+		uint64_t allowed=ARM64_NV_CONTEXT_HCR_RW|ARM64_NV_CONTEXT_HCR_TGE;
+		if(!(nv->hcr&ARM64_NV_CONTEXT_HCR_RW)||(nv->hcr&~allowed))return EINVAL;
+	}else if((result=validate_lower(state)))return result;
 	if(!arm64_native_claim_cpu(vcpu))return EBUSY;
 	native_vcpu_context*context=mm_pinned_data(vcpu->context);
-	memcpy(&context->nv,nv,sizeof(context->nv));
+	if(group==VIRT_STATE_GROUP_ARM64_NV_CONTEXT)memcpy(&context->nv,state,sizeof(context->nv));
+	else memcpy(&context->lower,state,sizeof(context->lower));
 	__atomic_store_n(&vcpu->busy,0,__ATOMIC_RELEASE);
 	return 0;
 }

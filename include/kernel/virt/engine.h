@@ -37,12 +37,14 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_ARM64_NV_RESTORE_VBAR=1U<<15,
 	VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS=1U<<16,
 	VIRT_ENGINE_ARM64_NV_CONTEXT=1U<<17,
+	VIRT_ENGINE_ARM64_NV_LOWER_CONTROLS=1U<<18,
 }virt_engine_feature;
 
 /* Optional architecture groups supplement, rather than resize, the base
  * register ABI. Unknown groups return ENOTSUP; sizes must match exactly. */
 typedef enum virt_state_group{
 	VIRT_STATE_GROUP_ARM64_NV_CONTEXT=1,
+	VIRT_STATE_GROUP_ARM64_NV_LOWER=2,
 }virt_state_group;
 
 typedef enum virt_run_flag{
@@ -101,6 +103,16 @@ typedef enum virt_run_flag{
 	 * Actual hardware exceptions exit before shadow-bank access. Shared
 	 * translation, vector changes and ERET/HVC retain normal client exits. */
 	VIRT_RUN_ARM64_NV_CONTEXT=1U<<9,
+	/* Requires NV_EL2 and a leased inactive lower snapshot. Read its five
+	 * EL1 controls without exposing the active physical virtualEL2 bank.
+	 * Pending hardware exceptions and deadline expiry retain full exits. */
+	VIRT_RUN_ARM64_NV_LOWER_CONTROLS=1U<<10,
+	/* Requires NV_LOWER_CONTROLS plus prior first-write notification and
+	 * current TTBR authorization. Complete only identical logical writes;
+	 * SCTLR normalizes the AArch64-only ITD/SED fields. No physical MSR is
+	 * performed on the active virtualEL2 controls. A memory publication
+	 * revokes this grant until the client has an ordinary exit to recheck. */
+	VIRT_RUN_ARM64_NV_LOWER_WRITES=1U<<11,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{

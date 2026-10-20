@@ -59,7 +59,7 @@ run_case(){
 	local debugger="$LOGDIR/$name.gdb"
 	local commandline='loglevel=6 driver_selftest=user-pages,virt-memory,virt-stage2,virt-hyp-space,virt-native,virt-core,virt-vgic'
 	commandline+=',virt-user-memory,virt-cpu,virt-identity,virt-native-cache,virt-translation,virt-cache-range,virt-nested,virt-nv-at'
-	commandline+=',virt-nv-register,virt-nv-at-fault,virt-nv-context kernel_only_test'
+	commandline+=',virt-nv-register,virt-nv-at-fault,virt-nv-context,virt-nv-lower kernel_only_test'
 	if [ "$secure" = on ];then commandline='loglevel=6 driver_selftest=virt-nv-fault-guard kernel_only_test';fi
 	if [ "$name" = monitor-nv-tcg ];then commandline+=' virt_at_external_abort_test=1';fi
 	local machine=(-machine "virt,virtualization=$virtualization,secure=$secure,gic-version=3,its=off,mte=$tagged_memory" -accel "$accel" -cpu "$cpu"
@@ -134,6 +134,7 @@ run_case(){
 			grep -aEq 'ARM64 NV address translation self test done: [1-9][0-9]* passed, 0 failed' "$log"
 			grep -aEq 'ARM64 NV register self test done: [1-9][0-9]* passed, 0 failed' "$log"
 			grep -aEq 'ARM64 NV context self test done: [1-9][0-9]* passed, 0 failed' "$log"
+			grep -aEq 'ARM64 NV lower control self test done: [1-9][0-9]* passed, 0 failed' "$log"
 			grep -aEq 'ARM64 NV translation fault self test done: [1-9][0-9]* passed, 0 failed' "$log"
 			grep -aq 'NV_AT_EXTERNAL_ABORT_PASS:' "$log"
 			grep -aq 'NV_EL2_EXECUTION_PASS:' "$log"
