@@ -150,8 +150,80 @@ static void depth_test(void){
 	);
 }
 
+static efi_status nested_auth(
+	void*context,const efi_guid*guid,const void*bytes,size_t size,void**output,size_t*length,uint32_t*authentication
+){
+	(void)context;
+	(void)guid;
+	uint32_t value=size>32?EFI_AUTH_STATUS_NOT_TESTED:EFI_AUTH_STATUS_IMAGE_SIGNED;
+	*authentication=value|(value<<EFI_AUTH_STATUS_LOCAL_SHIFT);
+	return copy_decompress(NULL,(const uint8_t*)bytes+24,size-24,size-24,output,length);
+}
+
+static const uint8_t borrowed_stream[]={8,0,0,EFI_SECTION_RAW,9,8,7,6};
+static unsigned borrowed_releases;
+
+static efi_status borrow(void*context,const void*data,size_t size,size_t expected,void**output,size_t*length){
+	(void)context;
+	(void)data;
+	(void)size;
+	(void)expected;
+	*output=(void*)borrowed_stream;
+	*length=sizeof(borrowed_stream);
+	return EFI_SUCCESS;
+}
+
+static void release_borrowed(void*context,void*data){
+	(void)context;
+	if(data==borrowed_stream)borrowed_releases++;
+}
+
+static void authentication_test(void){
+	uint8_t stream[56]={0};
+	uint16_t offset=24,flags=EFI_GUID_SECTION_PROCESSING_REQUIRED|EFI_GUID_SECTION_AUTH_STATUS_VALID;
+	for(unsigned at=0;at<=24;at+=24){
+		stream[at]=sizeof(stream)-at;
+		stream[at+3]=EFI_SECTION_GUID_DEFINED;
+		memcpy(stream+at+4,&efi_firmware_fixture_guid,sizeof(efi_guid));
+		memcpy(stream+at+20,&offset,sizeof(offset));
+		memcpy(stream+at+22,&flags,sizeof(flags));
+	}
+	memcpy(stream+48,borrowed_stream,sizeof(borrowed_stream));
+	efi_fv_section section={0};
+	const efi_fv_extract_ops ops={.guided=nested_auth};
+	efi_status status=find(stream,sizeof(stream),EFI_SECTION_RAW,0,&ops,&section);
+	uint32_t expected=EFI_AUTH_STATUS_NOT_TESTED|EFI_AUTH_STATUS_IMAGE_SIGNED|
+		(EFI_AUTH_STATUS_IMAGE_SIGNED<<EFI_AUTH_STATUS_LOCAL_SHIFT);
+	efi_firmware_check(status==EFI_SUCCESS&&section.authentication==expected,"nested authentication inherits aggregate bits while replacing local status");
+	efi_fv_section_free(&section);
+	flags=EFI_GUID_SECTION_PROCESSING_REQUIRED;
+	memcpy(stream+46,&flags,sizeof(flags));
+	status=find(stream,sizeof(stream),EFI_SECTION_RAW,0,&ops,&section);
+	expected=EFI_AUTH_STATUS_NOT_TESTED|(EFI_AUTH_STATUS_NOT_TESTED<<EFI_AUTH_STATUS_LOCAL_SHIFT);
+	efi_firmware_check(
+		status==EFI_SUCCESS&&section.authentication==expected,"non-authenticating child preserves the parent's complete authentication state"
+	);
+	efi_fv_section_free(&section);
+	uint8_t optional[32];
+	memcpy(optional,stream+24,sizeof(optional));
+	flags=EFI_GUID_SECTION_AUTH_STATUS_VALID;
+	memcpy(optional+22,&flags,sizeof(flags));
+	status=find(optional,sizeof(optional),EFI_SECTION_RAW,0,NULL,&section);
+	efi_firmware_check(status==EFI_SUCCESS&&section.authentication==(EFI_AUTH_STATUS_IMAGE_SIGNED|EFI_AUTH_STATUS_NOT_TESTED),
+		"optional unknown authentication is marked not tested rather than bypassed as verified");
+	efi_fv_section_free(&section);
+	uint8_t compression[]={9,0,0,EFI_SECTION_COMPRESSION,8,0,0,0,EFI_SECTION_STANDARD_COMPRESSION};
+	const efi_fv_extract_ops borrowed={.decompress=borrow,.release=release_borrowed};
+	borrowed_releases=0;
+	status=find(compression,sizeof(compression),EFI_SECTION_RAW,0,&borrowed,&section);
+	efi_firmware_check(status==EFI_SUCCESS&&section.size==4&&((uint8_t*)section.data)[0]==9&&borrowed_releases==1,
+		"borrowed decoder bytes use the explicit release contract and the final section remains an owned copy");
+	efi_fv_section_free(&section);
+}
+
 void efi_firmware_section_tests(void){
 	simple_test();
 	encapsulation_test();
 	depth_test();
+	authentication_test();
 }

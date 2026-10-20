@@ -20,6 +20,11 @@ void efi_fv_section_free(efi_fv_section*section){
 
 static efi_status sections_walk(section_search*search,const uint8_t*bytes,size_t size,unsigned depth,uint32_t authentication);
 
+static void release_decoded(section_search*search,void*data){
+	if(search->ops&&search->ops->release)search->ops->release(search->context,data);
+	else free(data);
+}
+
 static efi_status encapsulated(
 	section_search*search,const uint8_t*bytes,size_t size,size_t fixed,efi_section_type type,unsigned depth,uint32_t authentication
 ){
@@ -54,12 +59,17 @@ static efi_status encapsulated(
 		memcpy(&flags,data+sizeof(guid)+sizeof(offset),sizeof(flags));
 		if(offset<fixed+sizeof(guid)+2*sizeof(uint16_t)||offset>size)return EFI_VOLUME_CORRUPTED;
 		if(flags&~(EFI_GUID_SECTION_PROCESSING_REQUIRED|EFI_GUID_SECTION_AUTH_STATUS_VALID))return EFI_VOLUME_CORRUPTED;
-		if(!(flags&(EFI_GUID_SECTION_PROCESSING_REQUIRED|EFI_GUID_SECTION_AUTH_STATUS_VALID)))
-			return sections_walk(search,bytes+offset,size-offset,depth+1,authentication);
-		if(!search->ops||!search->ops->guided)return EFI_PROTOCOL_ERROR;
 		uint32_t extracted_authentication=0;
-		status=search->ops->guided(search->context,&guid,bytes,size,&decoded,&output_size,&extracted_authentication);
-		if(flags&EFI_GUID_SECTION_AUTH_STATUS_VALID)authentication|=extracted_authentication;
+		status=EFI_NOT_FOUND;
+		if(search->ops&&search->ops->guided)
+			status=search->ops->guided(search->context,&guid,bytes,size,&decoded,&output_size,&extracted_authentication);
+		if(status==EFI_NOT_FOUND||status==EFI_UNSUPPORTED){
+			release_decoded(search,decoded);
+			if(flags&EFI_GUID_SECTION_PROCESSING_REQUIRED)return EFI_PROTOCOL_ERROR;
+			if(flags&EFI_GUID_SECTION_AUTH_STATUS_VALID)authentication|=EFI_AUTH_STATUS_IMAGE_SIGNED|EFI_AUTH_STATUS_NOT_TESTED;
+			return sections_walk(search,bytes+offset,size-offset,depth+1,authentication);
+		}
+		if(flags&EFI_GUID_SECTION_AUTH_STATUS_VALID)authentication=extracted_authentication|(authentication&EFI_AUTH_STATUS_ALL);
 	}
 	if(status==EFI_SUCCESS){
 		if(!decoded||output_size>EFI_FV_BYTES_LIMIT-search->decoded)status=EFI_OUT_OF_RESOURCES;
@@ -68,7 +78,7 @@ static efi_status encapsulated(
 			status=sections_walk(search,decoded,output_size,depth+1,authentication);
 		}
 	}
-	free(decoded);
+	release_decoded(search,decoded);
 	return status;
 }
 

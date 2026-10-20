@@ -92,6 +92,17 @@ typedef enum efi_guid_section_flag{
 	EFI_GUID_SECTION_AUTH_STATUS_VALID=0x02,
 }efi_guid_section_flag;
 
+typedef enum efi_section_authentication{
+	EFI_AUTH_STATUS_PLATFORM_OVERRIDE=0x01,
+	EFI_AUTH_STATUS_IMAGE_SIGNED=0x02,
+	EFI_AUTH_STATUS_NOT_TESTED=0x04,
+	EFI_AUTH_STATUS_TEST_FAILED=0x08,
+	EFI_AUTH_STATUS_ALL=0x0f,
+	EFI_AUTH_STATUS_LOCAL_MASK=0x000f0000,
+}efi_section_authentication;
+
+#define EFI_AUTH_STATUS_LOCAL_SHIFT 16U
+
 typedef enum efi_dependency_opcode{
 	EFI_DEP_BEFORE,
 	EFI_DEP_AFTER,

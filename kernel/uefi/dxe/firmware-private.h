@@ -44,11 +44,12 @@ typedef struct efi_fv_section{
 	uint32_t authentication;
 }efi_fv_section;
 
-/* Extractors return malloc-owned bytes. A successful result is always freed by
- * the section walker, including malformed output and failed nested searches. */
+/* Outputs default to malloc ownership. A release callback can instead retain
+ * immutable extraction-cache bytes across a suspended/replayed section walk. */
 typedef struct efi_fv_extract_ops{
 	efi_status(*decompress)(void*context,const void*data,size_t size,size_t expected,void**out,size_t*length);
 	efi_status(*guided)(void*context,const efi_guid*guid,const void*section,size_t size,void**out,size_t*length,uint32_t*authentication);
+	void(*release)(void*context,void*data);
 }efi_fv_extract_ops;
 
 typedef enum efi_dependency_kind{
