@@ -5,6 +5,7 @@
 
 #include"../domain/domain-private.h"
 #include<kernel/core/initdata.h>
+#include<limits.h>
 
 typedef enum efi_provider_type{
 	EFI_PROVIDER_FILESYSTEM,
@@ -18,6 +19,8 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_MEMORY_ATTRIBUTE,
 	EFI_PROVIDER_FIRMWARE_VOLUME,
 	EFI_PROVIDER_DECOMPRESS,
+	EFI_PROVIDER_DXE,
+	EFI_PROVIDER_SECURITY,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
@@ -25,6 +28,8 @@ typedef enum efi_provider_dependency{
 	EFI_PROVIDER_DEPEND_BLOCK=1U<<EFI_PROVIDER_BLOCK,
 	EFI_PROVIDER_DEPEND_CONSOLE=1U<<EFI_PROVIDER_CONSOLE,
 	EFI_PROVIDER_DEPEND_DECOMPRESS=1U<<EFI_PROVIDER_DECOMPRESS,
+	EFI_PROVIDER_DEPEND_FIRMWARE_VOLUME=1U<<EFI_PROVIDER_FIRMWARE_VOLUME,
+	EFI_PROVIDER_DEPEND_SECURITY=1U<<EFI_PROVIDER_SECURITY,
 }efi_provider_dependency;
 
 typedef enum efi_provider_refresh_kind{
@@ -40,6 +45,8 @@ typedef enum efi_provider_argument_abi{
 	EFI_PROVIDER_REGISTER_ARGUMENTS=8,
 	EFI_PROVIDER_ARGUMENTS_MAX=16,
 	EFI_PROVIDER_STACK_ALIGNMENT=16,
+	/* Zero keeps its unsupported meaning; this sentinel accepts no inputs. */
+	EFI_PROVIDER_NO_ARGUMENTS=UINT_MAX,
 }efi_provider_argument_abi;
 
 struct file;

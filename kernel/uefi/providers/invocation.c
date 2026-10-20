@@ -28,6 +28,10 @@ efi_status efi_provider_invoke(efi_domain*domain,uint64_t type,uint64_t method,c
 static efi_status capture(efi_domain*domain,efi_provider_instance*instance,unsigned method,const uint64_t*registers,uintn_t stack,uint64_t*args){
 	unsigned count=0;
 	if(instance->ops->argument_count)count=instance->ops->argument_count(method);
+	if(count==EFI_PROVIDER_NO_ARGUMENTS){
+		memzero(args,EFI_PROVIDER_ARGUMENTS_MAX*sizeof(*args));
+		return EFI_SUCCESS;
+	}
 	if(!count||count>EFI_PROVIDER_ARGUMENTS_MAX)return EFI_UNSUPPORTED;
 	return efi_provider_capture_arguments(domain->mm,count,registers,stack,args);
 }

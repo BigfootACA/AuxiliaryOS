@@ -91,24 +91,23 @@ int efi_configuration_populate_locked(efi_domain*domain,efi_execution_tables*tab
 	return 0;
 }
 
-efi_status efi_service_configuration(efi_execution*image,const uint64_t*args){
-	efi_domain*domain=image->domain;
-	efi_guid guid;
+efi_status efi_configuration_install(efi_domain*domain,const efi_guid*input,uintn_t address){
+	if(!domain||!input)return EFI_INVALID_PARAMETER;
+	efi_guid guid=*input;
 	size_t index;
 	uint8_t byte;
 	efi_status status=EFI_SUCCESS;
-	if(mm_copy_from_user(domain->mm,&guid,args[0],sizeof(guid)))return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->lock);
 	if(domain->state!=EFI_DOMAIN_LIVE){
 		status=EFI_ABORTED;
 		goto done;
 	}
-	if(args[1]&&mm_copy_from_user(domain->mm,&byte,args[1],sizeof(byte))){
+	if(address&&mm_copy_from_user(domain->mm,&byte,address,sizeof(byte))){
 		status=EFI_INVALID_PARAMETER;
 		goto done;
 	}
 	for(index=0;index<domain->configuration_count;index++)if(!memcmp(&guid,&domain->configuration_guids[index],sizeof(guid)))break;
-	if(!args[1]){
+	if(!address){
 		if(index==domain->configuration_count){
 			status=EFI_NOT_FOUND;
 			goto done;
@@ -127,7 +126,7 @@ efi_status efi_service_configuration(efi_execution*image,const uint64_t*args){
 			domain->configuration_count++;
 		}
 		domain->configuration_guids[index]=guid;
-		domain->configuration_addresses[index]=args[1];
+		domain->configuration_addresses[index]=address;
 	}
 	/* The writable table is a published view, never the authority for objects. */
 	efi_execution_tables*tables=(void*)mm_phys_to_virt(domain->tables);
@@ -147,4 +146,10 @@ done:
 	mutex_unlock(&domain->lock);
 	if(status==EFI_SUCCESS)efi_events_signal_group(domain,&guid);
 	return status;
+}
+
+efi_status efi_service_configuration(efi_execution*image,const uint64_t*args){
+	efi_guid guid;
+	if(args[1]>UINTN_MAX||mm_copy_from_user(image->domain->mm,&guid,args[0],sizeof(guid)))return EFI_INVALID_PARAMETER;
+	return efi_configuration_install(image->domain,&guid,args[1]);
 }
