@@ -36,7 +36,14 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_ARM64_NV_ZERO_VBAR=1U<<14,
 	VIRT_ENGINE_ARM64_NV_RESTORE_VBAR=1U<<15,
 	VIRT_ENGINE_ARM64_NV_AT_TRANSLATION_FAULTS=1U<<16,
+	VIRT_ENGINE_ARM64_NV_CONTEXT=1U<<17,
 }virt_engine_feature;
+
+/* Optional architecture groups supplement, rather than resize, the base
+ * register ABI. Unknown groups return ENOTSUP; sizes must match exactly. */
+typedef enum virt_state_group{
+	VIRT_STATE_GROUP_ARM64_NV_CONTEXT=1,
+}virt_state_group;
 
 typedef enum virt_run_flag{
 	/* Complete identical translation writes internally, including their real
@@ -88,6 +95,12 @@ typedef enum virt_run_flag{
 	 * PAR F/FST/RES1. Other faults keep their existing client exit and PAR.
 	 * The independent deadline still leaves an unstarted AT unconsumed. */
 	VIRT_RUN_ARM64_NV_AT_TRANSLATION_FAULTS=1U<<8,
+	/* Requires NV_EL2. Use the independently installed private NV context
+	 * for HCR_EL2, ELR/SPSR/ESR/FAR_EL2 and inactive lower SP_EL1 accesses.
+	 * HCR accepts only RW/TGE and never writes the physical monitor HCR.
+	 * Actual hardware exceptions exit before shadow-bank access. Shared
+	 * translation, vector changes and ERET/HVC retain normal client exits. */
+	VIRT_RUN_ARM64_NV_CONTEXT=1U<<9,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{
@@ -155,6 +168,8 @@ typedef struct virt_engine_ops{
 	void(*destroy_vcpu)(void*backend);
 	int(*get_state)(void*backend,void*state);
 	int(*set_state)(void*backend,const void*state);
+	int(*get_state_group)(void*backend,virt_state_group group,void*state,size_t size);
+	int(*set_state_group)(void*backend,virt_state_group group,const void*state,size_t size);
 	int(*run)(void*backend,unsigned budget_us,virt_exit*exit);
 	int(*run_flags)(void*backend,unsigned budget_us,unsigned flags,virt_exit*exit);
 	void(*stop)(void*backend);

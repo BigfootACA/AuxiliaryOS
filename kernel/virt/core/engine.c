@@ -31,6 +31,13 @@ const virt_engine*virt_engine_select(virt_engine_kind kind,unsigned ipa_bits,vir
 			error=EPROTO;
 			continue;
 		}
+		if(
+			(candidate.features&VIRT_ENGINE_ARM64_NV_CONTEXT)&&
+			(!engine->ops->run_flags||!engine->ops->get_state_group||!engine->ops->set_state_group)
+		){
+			error=EPROTO;
+			continue;
+		}
 		unsigned required=VIRT_ENGINE_BOUNDED_RUN|VIRT_ENGINE_REPLACE_MEMORY;
 		if(!candidate.max_vcpus||!candidate.state_size||!candidate.max_budget_us||(candidate.features&required)!=required){
 			error=EPROTO;

@@ -36,6 +36,10 @@ extern virt_vcpu*virt_vcpu_ref(virt_vcpu*vcpu);
 extern void virt_vcpu_unref(virt_vcpu*vcpu);
 extern int virt_vcpu_get_state(virt_vcpu*vcpu,void*state,size_t size);
 extern int virt_vcpu_set_state(virt_vcpu*vcpu,const void*state,size_t size);
+/* Groups are serialized against all other state access and run. Setting a
+ * group does not clear cancellation or modify the base register bank. */
+extern int virt_vcpu_get_state_group(virt_vcpu*vcpu,virt_state_group group,void*state,size_t size);
+extern int virt_vcpu_set_state_group(virt_vcpu*vcpu,virt_state_group group,const void*state,size_t size);
 extern int virt_vcpu_run(virt_vcpu*vcpu,unsigned budget_us,virt_exit*exit);
 /* Flags apply only to this call; an unsupported policy returns ENOTSUP. */
 extern int virt_vcpu_run_flags(virt_vcpu*vcpu,unsigned budget_us,unsigned flags,virt_exit*exit);
