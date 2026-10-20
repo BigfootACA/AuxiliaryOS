@@ -6,7 +6,7 @@
 #include"../domain/domain-private.h"
 #include<kernel/task/pe-load.h>
 
-#define EFI_IMAGE_LIMIT 64U
+#define EFI_IMAGE_LIMIT 512U
 #define EFI_IMAGE_CALL_DEPTH 8U
 #define EFI_IMAGE_STACK_PAGES 32U
 

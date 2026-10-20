@@ -200,15 +200,18 @@ done:
 
 static void allocation_failure_tests(file*f,const pe_image*pe){
 	efi_domain*domain=efi_domain_create(7,EFI_EXECUTION_EL0);
-	efi_image_record*images[EFI_IMAGE_LIMIT+1]={0};
+	efi_image_record**images=NULL;
 	efi_domain_info before={0},after={0};
 	size_t count=0;
 	bool exhausted=false;
 	check(domain!=NULL,"create a bounded Runtime for image allocation failures");
 	if(!domain)return;
+	images=zalloc((EFI_IMAGE_LIMIT+1)*sizeof(*images));
+	check(images!=NULL,"allocate bounded image-failure bookkeeping outside the kernel stack");
+	if(!images)goto done;
 	efi_execution_tables_create(domain);
 	efi_domain_query(domain,&before);
-	for(;count<ARRAY_SIZE(images);count++){
+	for(;count<=EFI_IMAGE_LIMIT;count++){
 		int r=load_fixture(domain,f,pe,&images[count]);
 		if(r){
 			exhausted=r==ENOMEM;
@@ -223,6 +226,8 @@ static void allocation_failure_tests(file*f,const pe_image*pe){
 		!efi_domain_query(domain,&after)&&efi_domain_info_used_pages(&after)==efi_domain_info_used_pages(&before),
 		"partial image construction releases every physical allocation"
 	);
+done:
+	free(images);
 	efi_domain_destroy(domain);
 	efi_domain_unref(domain);
 }
