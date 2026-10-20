@@ -17,7 +17,7 @@ EFI_EL1_SUITE="${EFI_EL1_SUITE:-core}"
 case "$EFI_EL1_SUITE" in
 	core)selector=efi-el1,efi-identity,efi-translation-lease;summary='EFI EL1 self test done:';memory=256M;default_timeout=180;;
 	large)selector=efi-el1-large;summary='EFI EL1 large memory self test done:';memory=4G;default_timeout=600;;
-	nv)selector=arm64-stage1-nv,efi-nv;summary='EFI native EL2 self test done:';memory=256M;default_timeout=180;;
+	nv)selector=arm64-stage1-nv,efi-nv,efi-translation-lease;summary='EFI native EL2 self test done:';memory=256M;default_timeout=180;;
 	*)echo 'EFI_EL1_SUITE must be core, large or nv' >&2;exit 2;;
 esac
 EFI_EL1_TIMEOUT="${EFI_EL1_TIMEOUT:-$default_timeout}"

@@ -97,6 +97,10 @@ extern const arm64_stage1_physical_ops efi_arm64_physical_ops;
 extern int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state);
 extern int efi_arm64_cpu_begin_level(efi_domain*domain,arm64_stage1_level level,efi_arm64_cpu_state**state);
 extern void efi_arm64_cpu_end(efi_arm64_cpu_state*state);
+/* One lifecycle transaction; lower-before-upper CPU lock order, then domain.
+ * Acquire both run leases before end_pair, never separately after end. */
+extern int efi_arm64_cpu_begin_pair(efi_domain*domain,efi_arm64_cpu_state**lower,efi_arm64_cpu_state**upper);
+extern void efi_arm64_cpu_end_pair(efi_arm64_cpu_state*lower,efi_arm64_cpu_state*upper);
 /* Acquire under cpu_begin's mutexes; release needs none of those mutexes.
  * Translation-register writers drain these leases before publishing changes. */
 extern void efi_arm64_cpu_run_acquire_locked(efi_arm64_cpu_state*state);
