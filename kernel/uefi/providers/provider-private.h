@@ -21,6 +21,7 @@ typedef enum efi_provider_type{
 	EFI_PROVIDER_DECOMPRESS,
 	EFI_PROVIDER_DXE,
 	EFI_PROVIDER_SECURITY,
+	EFI_PROVIDER_METRONOME,
 	EFI_PROVIDER_COUNT,
 }efi_provider_type;
 
