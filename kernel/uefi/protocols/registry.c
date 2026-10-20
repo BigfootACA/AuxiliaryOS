@@ -215,10 +215,10 @@ void efi_protocol_remove_handle(efi_domain*domain,uintn_t handle){
 	if(removed)efi_protocol_observers_notify(domain,NULL);
 }
 
-efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*interface){
+efi_status efi_protocol_view_first(efi_domain*domain,const efi_guid*guid,efi_protocol_view*view){
 	efi_status status=EFI_NOT_FOUND;
 	list*l;
-	if(!domain||!guid||!interface)return EFI_INVALID_PARAMETER;
+	if(!domain||!guid||!view)return EFI_INVALID_PARAMETER;
 	mutex_lock_uninterruptible(&domain->protocol_lock);
 	if(__atomic_load_n(&domain->state,__ATOMIC_ACQUIRE)!=EFI_DOMAIN_LIVE){
 		status=EFI_ABORTED;
@@ -227,12 +227,20 @@ efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*inte
 	if((l=list_first(domain->protocols)))do{
 		container_val(entry,l,efi_protocol_entry,node);
 		if(memcmp(&entry->guid,guid,sizeof(*guid)))continue;
-		*interface=entry->interface;
+		*view=(efi_protocol_view){entry->handle,entry->interface,entry->sequence};
 		status=EFI_SUCCESS;
 		break;
 	}while((l=list_next(l)));
 done:
 	mutex_unlock(&domain->protocol_lock);
+	return status;
+}
+
+efi_status efi_protocol_first(efi_domain*domain,const efi_guid*guid,uintn_t*interface){
+	if(!interface)return EFI_INVALID_PARAMETER;
+	efi_protocol_view view;
+	efi_status status=efi_protocol_view_first(domain,guid,&view);
+	if(status==EFI_SUCCESS)*interface=view.interface;
 	return status;
 }
 

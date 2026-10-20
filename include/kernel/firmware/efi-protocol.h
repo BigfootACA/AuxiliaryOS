@@ -29,6 +29,8 @@ typedef void(*efi_protocol_observer)(efi_domain*domain,const efi_guid*guid);
 
 extern efi_status efi_protocol_views(efi_domain*domain,const efi_guid*guid,efi_protocol_view*views,size_t capacity,size_t*count);
 extern efi_status efi_protocol_view_get(efi_domain*domain,uintn_t handle,const efi_guid*guid,efi_protocol_view*view);
+/* Same selection order as LocateProtocol, with identity captured atomically. */
+extern efi_status efi_protocol_view_first(efi_domain*domain,const efi_guid*guid,efi_protocol_view*view);
 typedef enum efi_controller_relation{
 	EFI_CONTROLLER_DRIVERS,
 	EFI_CONTROLLER_CHILDREN,

@@ -23,12 +23,23 @@ static void bindings(const efi_fv_device*device,efi_protocol_binding*pairs){
 	pairs[1]=(efi_protocol_binding){gEfiDevicePathProtocolGuid,device->backing+EFI_FV_PATH_OFFSET};
 }
 
+efi_fv_snapshot*efi_fv_snapshot_ref(efi_fv_snapshot*snapshot){
+	if(snapshot)snapshot->references++;
+	return snapshot;
+}
+
+void efi_fv_snapshot_put(efi_fv_snapshot*snapshot){
+	if(!snapshot||--snapshot->references)return;
+	snapshot->owner->bytes-=snapshot->charged;
+	efi_fv_view_free(&snapshot->view);
+	free(snapshot);
+}
+
 static void release_contents(efi_fv_state*state,efi_fv_device*device){
-	efi_fv_view_free(&device->view);
 	if(device->memory)(void)efi_domain_release_region(state->domain,device->memory);
 	device->memory=NULL;
-	state->bytes-=device->charged;
-	device->charged=0;
+	efi_fv_snapshot_put(device->snapshot);
+	device->snapshot=NULL;
 }
 
 static void destroy(efi_domain*domain,void*data){
@@ -107,18 +118,31 @@ static efi_status invoke(efi_domain*domain,void*data,unsigned method,const uint6
 	}
 }
 
+static efi_status begin(efi_provider_call*call,efi_domain*domain,void*data,unsigned method,const uint64_t*args){
+	if(method!=EFI_FV_READ_SECTION)return invoke(domain,data,method,args);
+	efi_fv_state*state=data;
+	if(args[0]>UINTN_MAX)return EFI_INVALID_PARAMETER;
+	efi_fv_device*device=efi_fv_device_find(state,args[0]);
+	if(!device)return EFI_INVALID_PARAMETER;
+	if(!efi_fv_device_live(state,device))return EFI_NO_MEDIA;
+	return efi_fv_extract_begin(call,state,device,args);
+}
+
 static const efi_provider_ops firmware_volume_provider={
 	.type=EFI_PROVIDER_FIRMWARE_VOLUME,
+	.dependencies=EFI_PROVIDER_DEPEND_DECOMPRESS,
 	.create=create,
 	.destroy=destroy,
 	.argument_count=argument_count,
 	.invoke=invoke,
+	.begin=begin,
 };
 
 REGISTER_EFI_PROVIDER(firmware_volume_provider);
 
 static efi_status prepare_interface(efi_fv_state*state,efi_fv_device*device){
 	efi_domain*domain=state->domain;
+	const efi_fv_view*view=&device->snapshot->view;
 	efi_status status=EFI_SUCCESS;
 	if(!state->stubs)status=efi_provider_stubs_create(domain,EFI_PROVIDER_FIRMWARE_VOLUME,EFI_FV_METHOD_COUNT,&state->stubs);
 	if(status==EFI_SUCCESS)status=efi_domain_allocate_owned(domain,efi_bs_data,1,VM_READ|VM_WRITE,&device->backing);
@@ -140,18 +164,18 @@ static efi_status prepare_interface(efi_fv_state*state,efi_fv_device*device){
 		.header={HARDWARE_DEVICE_PATH,HW_MEMMAP_DP,sizeof(memory)},
 		.type=efi_bs_data,
 		.starting={.uintn=source},
-		.ending={.uintn=source+device->view.size-1},
+		.ending={.uintn=source+view->size-1},
 	};
 	media_fw_vol_device_path volume={
 		.header={MEDIA_DEVICE_PATH,MEDIA_PIWG_FW_VOL_DP,sizeof(volume)},
-		.fv_name=device->view.name,
+		.fv_name=view->name,
 	};
 	efi_device_path_protocol end={DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(end)};
 	uintn_t path=device->backing+EFI_FV_PATH_OFFSET;
 	if(mm_copy_to_user(domain->mm,device->backing,&protocol,sizeof(protocol))||
 		mm_copy_to_user(domain->mm,path,&memory,sizeof(memory)))return EFI_INVALID_PARAMETER;
 	path+=sizeof(memory);
-	if(device->view.named){
+	if(view->named){
 		if(mm_copy_to_user(domain->mm,path,&volume,sizeof(volume)))return EFI_INVALID_PARAMETER;
 		path+=sizeof(volume);
 	}
@@ -174,16 +198,20 @@ efi_status efi_firmware_volume_publish(efi_domain*domain,const void*bytes,size_t
 		goto done;
 	}
 	if(!(device=zalloc(sizeof(*device))))goto done;
-	status=efi_fv_view_create(bytes,size,&device->view);
+	if(!(device->snapshot=zalloc(sizeof(*device->snapshot))))goto done;
+	device->snapshot->owner=state;
+	device->snapshot->references=1;
+	efi_fv_view*view=&device->snapshot->view;
+	status=efi_fv_view_create(bytes,size,view);
 	if(status!=EFI_SUCCESS)goto done;
-	device->charged=size;
+	device->snapshot->charged=size;
 	state->bytes+=size;
 	device->parent=parent;
-	status=efi_domain_allocate_region(domain,efi_bs_data,device->view.size,VM_READ,&device->memory);
+	status=efi_domain_allocate_region(domain,efi_bs_data,view->size,VM_READ,&device->memory);
 	if(status!=EFI_SUCCESS)goto done;
 	uintn_t source=mm_pinned_phys(device->memory->memory);
-	memcpy((void*)mm_phys_to_virt(source),device->view.bytes,device->view.size);
-	unsigned alignment=MIN((unsigned)((device->view.attributes&EFI_FVB_ALIGNMENT)>>16),(unsigned)__builtin_ctzll(source));
+	memcpy((void*)mm_phys_to_virt(source),view->bytes,view->size);
+	unsigned alignment=MIN((unsigned)((view->attributes&EFI_FVB_ALIGNMENT)>>16),(unsigned)__builtin_ctzll(source));
 	device->attributes=EFI_FV2_READ_DISABLE_CAP|EFI_FV2_READ_ENABLE_CAP|EFI_FV2_READ_STATUS|
 		EFI_FV2_WRITE_DISABLE_CAP|EFI_FV2_LOCK_CAP|((uint64_t)alignment<<16);
 	status=prepare_interface(state,device);
