@@ -263,10 +263,14 @@ static void lifecycle_cases(context_fixture*f){
 	virt_exit exit={0};
 	uint64_t start=timer_read_milliseconds();
 	int error=execute(f,address(native_nv_context_loop),CONTEXT_POLICY,VIRT_EXIT_TIMESLICE,&exit);
-	check(
-		!error&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&timer_read_milliseconds()-start<1000,
-		"masked private-bank loops retain independent preemption"
+	uint64_t elapsed=timer_read_milliseconds()-start;
+	bool bounded=!error&&exit.reason==VIRT_EXIT_TIMESLICE&&f->actual.x[20]>0&&elapsed<1000;
+	if(!bounded)log_error(
+		"NV_CONTEXT_DEADLINE: errno%d exit%u PC0x%llx iterations%llu elapsed%llu PSTATE0x%llx",
+		error,exit.reason,(unsigned long long)f->actual.pc,(unsigned long long)f->actual.x[20],
+		(unsigned long long)elapsed,(unsigned long long)f->actual.pstate
 	);
+	check(bounded,"masked private-bank loops retain independent preemption");
 	virt_vcpu_stop(f->vcpu);
 	check(!set_group(f,&f->expected),"stopped vCPU context remains writable without rearming execution");
 	error=virt_vcpu_run_flags(f->vcpu,CONTEXT_BUDGET_US,CONTEXT_POLICY,&exit);

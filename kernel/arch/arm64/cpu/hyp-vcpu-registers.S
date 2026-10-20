@@ -7,7 +7,7 @@
 
 .section .hyp.text,"ax",@progbits
 
-/* x1=immutable ESR; guest integer frame at SP. Return w0=1 on completion.
+/* x1=immutable ESR; guest integer frame at SP. Return native_assist_result.
  * x0-x5/LR are scratch; x1 and the caller's x6 policy remain available.
  * The effective S1 control vector is leased by the opting-in client.
  * No physical EL2 register or shared MMU model is written. Nonzero changed
@@ -18,8 +18,6 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	tbz x1, #25, .Lregister_unhandled
 	lsr x2, x1, #32
 	cbnz x2, .Lregister_unhandled
-	mrs x2, cnthp_ctl_el2
-	tbnz x2, #2, .Lregister_unhandled
 	ubfx x2, x1, #0, #25
 	bic x2, x2, #(31<<5)
 	bic x2, x2, #1
@@ -41,6 +39,8 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	b .Lregister_read
 .Lregister_tpidr_write:
 	bl .Lregister_operand
+	mrs x4, cnthp_ctl_el2
+	tbnz x4, #2, .Lregister_expired
 	str x3, [x5, #(NATIVE_VCPU_GUEST+NBANK_TPIDR_EL2)]
 	b .Lregister_done
 .Lregister_vbar:
@@ -68,6 +68,8 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	cmp x3, x4
 	b.ne .Lregister_unhandled
 .Lregister_vbar_commit:
+	mrs x4, cnthp_ctl_el2
+	tbnz x4, #2, .Lregister_expired
 	msr vbar_el1, x3
 	b .Lregister_done
 .Lregister_sctlr:
@@ -99,20 +101,28 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	b.ne .Lregister_unhandled
 	/* Preserve the architectural write even when the complete vector is
 	 * unchanged. No shared client register or physical EL2 bank is changed. */
+	mrs x4, cnthp_ctl_el2
+	tbnz x4, #2, .Lregister_expired
 	msr sctlr_el1, x5
 	b .Lregister_done
 .Lregister_read:
+	mrs x4, cnthp_ctl_el2
+	tbnz x4, #2, .Lregister_expired
 	ubfx x4, x1, #5, #5
 	cmp x4, #31
 	b.eq .Lregister_done
 	str x3, [sp, x4, lsl #3]
 .Lregister_done:
 	mov x30, x0
-	mov w0, #1
+	mov w0, #NASSIST_COMPLETED
 	ret
 .Lregister_unhandled:
 	mov x30, x0
 	mov w0, wzr
+	ret
+.Lregister_expired:
+	mov x30, x0
+	mov w0, #NASSIST_EXPIRED
 	ret
 .Lregister_operand:
 	/* The outer return address remains in x0 across this local leaf. */

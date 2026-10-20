@@ -8,7 +8,7 @@
 
 .section .hyp.text,"ax",@progbits
 
-/* x1=ESR. Return w0=1 only after completing an authorized S1E2R/W.
+/* x1=ESR. Return native_assist_result; COMPLETED only after authorized AT.
  * Scratch x0-x5/LR are already retained in the enclosing vector frame.
  * Linux KVM __kvm_at_s1e2 uses S1E1 under NV/NV1 for the same S1 regime.
  * The additional S12 walk denies final unowned/readonly backing without
@@ -28,7 +28,7 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_at)
 	tbz x2, #0, .Lat_unhandled
 	tbz x2, #2, .Lat_unhandled
 	mrs x2, cnthp_ctl_el2
-	tbnz x2, #2, .Lat_unhandled
+	tbnz x2, #2, .Lat_expired
 	and x5, x1, #(1<<17)
 	ubfx x2, x1, #5, #5
 	cmp x2, #31
@@ -62,7 +62,7 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_at)
 	mrs x1, par_el1
 	tbnz x1, #0, .Lat_restore
 	msr par_el1, x4
-	mov w0, #1
+	mov w0, #NASSIST_COMPLETED
 	ret
 .Lat_s1_fault:
 	tbz x6, #NRUN_NV_AT_TRANSLATION_FAULTS_BIT, .Lat_restore
@@ -80,12 +80,15 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_at)
 	and x4, x4, #0x7f
 	orr x4, x4, #0x800
 	msr par_el1, x4
-	mov w0, #1
+	mov w0, #NASSIST_COMPLETED
 	ret
 .Lat_restore:
 	msr par_el1, x3
 .Lat_unhandled:
 	mov w0, wzr
+	ret
+.Lat_expired:
+	mov w0, #NASSIST_EXPIRED
 	ret
 .Lat_abort:
 	msr par_el1, x3

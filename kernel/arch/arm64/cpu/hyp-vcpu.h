@@ -27,6 +27,10 @@
 #define NCTX_INTERRUPTS 0x68
 #define NCTX_RUN_FLAGS 0x70
 #define NCTX_VBAR_RESTORE 0x78
+#define NCTX_ASSIST_DEADLINE 0x80
+#define NASSIST_UNHANDLED 0
+#define NASSIST_COMPLETED 1
+#define NASSIST_EXPIRED 2
 #define NCTX_HYP 0x100
 #define NCTX_NV_CONTEXT 0x200
 #define NCTX_NV_HCR (NCTX_NV_CONTEXT+0x00)
@@ -188,6 +192,12 @@
 #include<arch/arm64/native-virt.h>
 #include<kernel/mm/arm64-stage1.h>
 
+typedef enum native_assist_result{
+	NATIVE_ASSIST_UNHANDLED,
+	NATIVE_ASSIST_COMPLETED,
+	NATIVE_ASSIST_EXPIRED,
+}native_assist_result;
+
 typedef struct native_vcpu_context{
 	uint64_t magic;
 	uint64_t size;
@@ -205,7 +215,8 @@ typedef struct native_vcpu_context{
 	uint64_t interrupts;
 	uint64_t run_flags;
 	uint64_t vbar_restore;
-	uint8_t reserved_hyp[0x80];
+	uint64_t assisted_deadline;
+	uint8_t reserved_hyp[0x78];
 	uint64_t hyp[32];
 	arm64_native_nv_context nv;
 	uint8_t reserved_guest[0x200-sizeof(arm64_native_nv_context)];
@@ -234,6 +245,7 @@ NATIVE_OFFSET_CHECK(features,NCTX_FEATURES);
 NATIVE_OFFSET_CHECK(interrupts,NCTX_INTERRUPTS);
 NATIVE_OFFSET_CHECK(run_flags,NCTX_RUN_FLAGS);
 NATIVE_OFFSET_CHECK(vbar_restore,NCTX_VBAR_RESTORE);
+NATIVE_OFFSET_CHECK(assisted_deadline,NCTX_ASSIST_DEADLINE);
 NATIVE_OFFSET_CHECK(hyp,NCTX_HYP);
 NATIVE_OFFSET_CHECK(nv,NCTX_NV_CONTEXT);
 NATIVE_OFFSET_CHECK(nv.hcr,NCTX_NV_HCR);
@@ -247,6 +259,8 @@ NATIVE_OFFSET_CHECK(host,NATIVE_VCPU_HOST);
 NATIVE_OFFSET_CHECK(host_sve,NATIVE_VCPU_HOST_SVE);
 #undef NATIVE_OFFSET_CHECK
 static_assert(sizeof(native_vcpu_context)==NATIVE_VCPU_SIZE,"native context size");
+static_assert(NATIVE_ASSIST_UNHANDLED==NASSIST_UNHANDLED&&NATIVE_ASSIST_COMPLETED==NASSIST_COMPLETED,"native assistance result ABI");
+static_assert(NATIVE_ASSIST_EXPIRED==NASSIST_EXPIRED,"native expired assistance result ABI");
 static_assert(sizeof(arm64_native_state)==NBANK_SIZE,"native bank size");
 static_assert(offsetof(arm64_native_state,sp_el0)==NBANK_SP0,"native SP0 offset");
 static_assert(offsetof(arm64_native_state,sp_el1)==NBANK_SP1,"native SP1 offset");

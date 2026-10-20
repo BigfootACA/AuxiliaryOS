@@ -147,6 +147,7 @@ DECL_ASM_FUNC(hyp_proc_call_vcpu_run)
 	cmp x1, #NID_MMFR2_NV2
 	b.ne .Lvcpu_unsupported
 .Lvcpu_nv_ready:
+	str xzr, [x20, #NCTX_ASSIST_DEADLINE]
 	/* The client's vector grant is scoped to this entry. Neither a zero
 	 * write nor a prior run can enlarge or retain the granted address. */
 	ldr x1, [x20, #(NATIVE_VCPU_GUEST+NBANK_SYSREG(NSYS_VBAR))]

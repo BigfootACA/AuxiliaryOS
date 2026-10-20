@@ -14,7 +14,7 @@
 
 .section .hyp.text,"ax",@progbits
 
-/* x1=ESR, x6=policy. Same scratch/return contract as register assistance.
+/* x1=ESR, x6=policy; w0=native_assist_result. Same scratch contract as registers.
  * Neither physical HCR nor the effective EL1/active virtualEL2 SP is written.
  * A real NV same-level fault must reach frontend adoption before any shadow
  * read/write, even if its vector prologue already ran ordinary instructions. */
@@ -24,8 +24,6 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_context)
 	tbz x1, #25, .Lcontext_unhandled
 	lsr x2, x1, #32
 	cbnz x2, .Lcontext_unhandled
-	mrs x2, cnthp_ctl_el2
-	tbnz x2, #2, .Lcontext_unhandled
 	mrs x2, spsr_el1
 	and x2, x2, #31
 	cmp x2, #4
@@ -60,6 +58,8 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_context)
 	mov x4, #NCTX_NV_FAR
 	b.ne .Lcontext_unhandled
 .Lcontext_select:
+	mrs x2, cnthp_ctl_el2
+	tbnz x2, #2, .Lcontext_expired
 	add x5, sp, #HYP_VECTOR_FRAME_SIZE
 	add x5, x5, #HYP_CONTEXT_SIZE
 	ldr x5, [x5, #HYP_SCOPE_CONTEXT]
@@ -88,11 +88,15 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_context)
 	str x3, [x5]
 .Lcontext_done:
 	mov x30, x0
-	mov w0, #1
+	mov w0, #NASSIST_COMPLETED
 	ret
 .Lcontext_unhandled:
 	mov x30, x0
 	mov w0, wzr
+	ret
+.Lcontext_expired:
+	mov x30, x0
+	mov w0, #NASSIST_EXPIRED
 	ret
 END_ASM_FUNC(hyp_vcpu_emulate_context)
 

@@ -46,15 +46,21 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	tbz x2, #NRUN_NV_EL2_BIT, .Lguest_normal_controls
 	mov x6, x2
 	bl hyp_vcpu_emulate_context
+	cmp w0, #NASSIST_EXPIRED
+	b.eq .Lguest_assist_expired
 	cbnz w0, .Lguest_fast_maintenance_complete
 	tst x6, #(NRUN_NV_REGISTERS|NRUN_NV_SCTLR_WRITES|NRUN_NV_ZERO_VBAR|NRUN_NV_RESTORE_VBAR)
 	b.eq .Lguest_nv_at
 	bl hyp_vcpu_emulate_register
+	cmp w0, #NASSIST_EXPIRED
+	b.eq .Lguest_assist_expired
 	cbnz w0, .Lguest_fast_maintenance_complete
 .Lguest_nv_at:
 	tbz x6, #NRUN_NV_AT_BIT, hyp_vcpu_exit
 	bl hyp_vcpu_emulate_at
 	cbz w0, hyp_vcpu_exit
+	cmp w0, #NASSIST_EXPIRED
+	b.eq .Lguest_assist_expired
 	b .Lguest_fast_maintenance_complete
 .Lguest_normal_controls:
 	ubfx x2, x1, #20, #2
@@ -71,7 +77,7 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	tst x1, x2
 	b.ne hyp_vcpu_exit
 	mrs x1, cnthp_ctl_el2
-	tbnz x1, #2, hyp_vcpu_exit
+	tbnz x1, #2, .Lguest_assist_expired
 	dsb sy
 	b .Lguest_fast_maintenance_complete
 .Lguest_fast_tlbi_decode:
@@ -90,7 +96,7 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	b.ne hyp_vcpu_exit
 .Lguest_fast_tlbi:
 	mrs x1, cnthp_ctl_el2
-	tbnz x1, #2, hyp_vcpu_exit
+	tbnz x1, #2, .Lguest_assist_expired
 	dsb ishst
 	tlbi vmalle1is
 	dsb ish
@@ -100,6 +106,16 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	add x1, x1, #4
 	str x1, [sp, #HYP_CONTEXT_ELR]
 	b hyp_vector_exit
+
+.Lguest_assist_expired:
+	/* Only a helper which recognized its permitted operation can select
+	 * this disposition. Full exit consumes neither it nor maintenance. */
+	add x2, sp, #HYP_VECTOR_FRAME_SIZE
+	add x2, x2, #HYP_CONTEXT_SIZE
+	ldr x2, [x2, #HYP_SCOPE_CONTEXT]
+	mov x1, #1
+	str x1, [x2, #NCTX_ASSIST_DEADLINE]
+	b hyp_vcpu_exit
 
 .Lguest_unchanged_translation:
 	/* The frontend opts in per call while its shared model is stable.
@@ -111,7 +127,7 @@ DECL_ASM_FUNC(hyp_vcpu_trap)
 	ldr x2, [x2, #NCTX_RUN_FLAGS]
 	tbz x2, #0, hyp_vcpu_exit
 	mrs x2, cnthp_ctl_el2
-	tbnz x2, #2, hyp_vcpu_exit
+	tbnz x2, #2, .Lguest_assist_expired
 	ubfx x2, x1, #5, #5
 	cmp x2, #31
 	b.eq .Lguest_unchanged_zero
@@ -235,6 +251,8 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	/* HCR.TTLB traps EL1 invalidations. Execute a safe superset while the
 	 * guest VTTBR/VMID and translation regime are still installed. */
 	mov x25, #0
+	ldr x1, [x20, #NCTX_ASSIST_DEADLINE]
+	cbnz x1, .Lguest_maintenance_done
 	ldr x1, [x20, #NCTX_RUN_FLAGS]
 	tbnz x1, #NRUN_NV_EL2_BIT, .Lguest_maintenance_done
 	ldr x1, [x20, #NCTX_ESR]
@@ -417,46 +435,10 @@ DECL_ASM_FUNC(hyp_vcpu_exit)
 	b .Lguest_result
 .Lguest_sysreg:
 	mov x1, #NEXIT_SYSREG
-	/* A synchronous assisted trap can win arbitration at the independent
-	 * deadline. Preserve its unconsumed PC for the next run. */
-	tbz x24, #2, .Lguest_result
-	ldr x4, [x20, #NCTX_RUN_FLAGS]
-	ldr x2, [x20, #NCTX_ESR]
-	tbz x2, #25, .Lguest_result
-	lsr x3, x2, #32
-	cbnz x3, .Lguest_result
-	ubfx x2, x2, #0, #25
-	bic x2, x2, #(31<<5)
-	tbz x4, #NRUN_NV_AT_BIT, .Lguest_register_deadline
-	bic x3, x2, #(1<<17)
-	ldr x5, =NATIVE_AT_EL2_ISS
-	cmp x3, x5
-	b.eq .Lguest_assisted_deadline
-.Lguest_register_deadline:
-	tbnz x4, #NRUN_NV_REGISTERS_BIT, .Lguest_register_read_deadline
-	tbnz x2, #0, .Lguest_result
-	tbz x4, #NRUN_NV_SCTLR_WRITES_BIT, .Lguest_zero_vector_deadline
-	ldr x3, =NATIVE_NV_SCTLR_ISS
-	cmp x2, x3
-	b.eq .Lguest_assisted_deadline
-.Lguest_zero_vector_deadline:
-	tbz x4, #NRUN_NV_ZERO_VBAR_BIT, .Lguest_result
-	ldr x3, =NATIVE_NV_VBAR_ISS
-	cmp x2, x3
-	b.eq .Lguest_assisted_deadline
-	b .Lguest_result
-.Lguest_register_read_deadline:
-	bic x2, x2, #1
-	ldr x3, =NATIVE_NV_SCTLR_ISS
-	cmp x2, x3
-	b.eq .Lguest_assisted_deadline
-	ldr x3, =NATIVE_NV_VBAR_ISS
-	cmp x2, x3
-	b.eq .Lguest_assisted_deadline
-	ldr x3, =NATIVE_NV_TPIDR_ISS
-	cmp x2, x3
-	b.ne .Lguest_result
-.Lguest_assisted_deadline:
+	/* The helper's explicit disposition survives full host restoration.
+	 * No separate opcode whitelist or change to legacy exits is needed. */
+	ldr x2, [x20, #NCTX_ASSIST_DEADLINE]
+	cbz x2, .Lguest_result
 	mov x1, #NEXIT_TIMESLICE
 	b .Lguest_result
 .Lguest_eret:
