@@ -63,7 +63,7 @@ efi_status efi_domain_get_memory_attributes(efi_domain*domain,uint64_t address,u
 efi_status efi_domain_update_memory_attributes(
 	efi_domain*domain,uint64_t address,uint64_t size,uint64_t attributes,efi_memory_attribute_change change
 ){
-	if(!domain||(change!=EFI_MEMORY_ATTRIBUTE_SET&&change!=EFI_MEMORY_ATTRIBUTE_CLEAR))return EFI_INVALID_PARAMETER;
+	if(!domain||change>EFI_MEMORY_ATTRIBUTE_REPLACE)return EFI_INVALID_PARAMETER;
 	if(attributes&~(EFI_MEMORY_RO|EFI_MEMORY_RP|EFI_MEMORY_XP))return EFI_INVALID_PARAMETER;
 	efi_status status=range_valid(address,size);
 	if(status!=EFI_SUCCESS)return status;
@@ -80,6 +80,7 @@ efi_status efi_domain_update_memory_attributes(
 	if((status=owned_range_locked(domain,address,size,true))!=EFI_SUCCESS)goto done;
 	bool changed=false;
 	uint32_t set=change==EFI_MEMORY_ATTRIBUTE_CLEAR?mask:0,clear=change==EFI_MEMORY_ATTRIBUTE_SET?mask:0;
+	if(change==EFI_MEMORY_ATTRIBUTE_REPLACE)set=(VM_READ|VM_WRITE|VM_EXEC)&~mask,clear=mask;
 	/* Capture cannot observe new page permissions with old EFI inventory. */
 	mm_inventory_update_begin();
 	int error=mm_update_pinned_protection(domain->mm,address,size,set,clear,&changed);
