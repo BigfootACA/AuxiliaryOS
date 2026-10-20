@@ -4,6 +4,7 @@
 #include"execution-private.h"
 #include"../providers/provider-private.h"
 #include"service-trace.h"
+#include"service-delay.h"
 #if defined(HAVE_cpu_context_aarch64)
 #include"boot-exit-private.h"
 #endif
@@ -145,8 +146,7 @@ static bool dispatch_service(exec_binding*binding,task*owner,cpu_context*context
 			status=efi_service_console(image,service,cpu->gregs);
 			break;
 		case EFI_SVC_STALL:
-			task_msleep(cpu->x0/1000+(cpu->x0%1000!=0));
-			status=EFI_SUCCESS;
+			status=efi_service_stall(image->domain,owner,cpu->x0);
 			break;
 		default:break;
 	}
