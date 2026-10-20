@@ -19,9 +19,10 @@ efi_status efi_image_source_fv_begin(efi_execution*image,task*owner,cpu_context*
 	parameters->file=0;
 	parameters->size=0;
 	parameters->authentication=0;
-	operation->phase=EFI_SOURCE_READ_FV_SECTION;
+	efi_section_type type=operation->phase==EFI_SOURCE_READ_TE_SECTION?EFI_SECTION_TE:EFI_SECTION_PE32;
+	operation->phase=type==EFI_SECTION_TE?EFI_SOURCE_READ_TE_SECTION:EFI_SOURCE_READ_FV_SECTION;
 	uintn_t args[]={
-		operation->source.interface,operation->parameters+offsetof(efi_image_source_parameters,info_guid),EFI_SECTION_PE32,0,
+		operation->source.interface,operation->parameters+offsetof(efi_image_source_parameters,info_guid),type,0,
 		operation->parameters+offsetof(efi_image_source_parameters,file),operation->parameters+offsetof(efi_image_source_parameters,size),
 		operation->parameters+offsetof(efi_image_source_parameters,authentication),
 	};
@@ -47,11 +48,17 @@ void efi_image_source_fv(efi_execution*image,task*owner,cpu_context*context,efi_
 	/* The method transfers ownership only of an actual AllocatePool result.
 	 * Invalid foreign/object pointers never reach the page-release helpers. */
 	if(parameters.file)(void)efi_domain_consume_pool(domain,parameters.file,NULL,0);
+	((efi_image_source_parameters*)mm_phys_to_virt(operation->parameters))->file=0;
 	if(status==EFI_SUCCESS){
 		efi_image_source_finish_bytes(image,context,operation,status,bytes,parameters.size);
 		free(bytes);
 		return;
 	}
 	free(bytes);
+	if(status==EFI_NOT_FOUND&&operation->phase==EFI_SOURCE_READ_FV_SECTION){
+		operation->phase=EFI_SOURCE_READ_TE_SECTION;
+		status=efi_image_source_fv_begin(image,owner,context,operation);
+		if(status==EFI_SUCCESS)return;
+	}
 	efi_image_source_fallback(image,owner,context,operation,status);
 }

@@ -31,6 +31,7 @@ typedef enum efi_image_source_phase{
 	EFI_SOURCE_QUERY_LOAD_FILE,
 	EFI_SOURCE_READ_LOAD_FILE,
 	EFI_SOURCE_READ_FV_SECTION,
+	EFI_SOURCE_READ_TE_SECTION,
 }efi_image_source_phase;
 
 typedef struct efi_image_source_parameters{
