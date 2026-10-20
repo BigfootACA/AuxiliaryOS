@@ -23,7 +23,9 @@ def run_candidates(invocation, scan):
     # Short batch paths leave time for real keyboard input when the desktop
     # appears late. Drive letters are probes, never acceptance evidence; the
     # original exhaustive scan remains the fallback if none of them works.
-    paths = [drive + ':\\EFITEST.CMD ' + invocation for drive in ('C', 'D', 'E')]
+    # The interpreter handles a missing batch path without a ShellExecute
+    # error dialog; /d also keeps unrelated AutoRun commands out of probes.
+    paths = ['%ComSpec% /d /c ' + drive + ':\\EFITEST.CMD ' + invocation for drive in ('C', 'D', 'E')]
     return paths + ['%SystemRoot%\\System32\\cmd.exe /d /c ' + scan]
 
 

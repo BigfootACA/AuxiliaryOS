@@ -58,7 +58,7 @@ class CommandConsoleTest(unittest.TestCase):
         )
         self.invoke()
         submitted, deadline, _ = self.console.launch.call_args.args
-        self.assertTrue(submitted.startswith('C:\\EFITEST.CMD '))
+        self.assertTrue(submitted.startswith('%ComSpec% /d /c C:\\EFITEST.CMD '))
         self.assertTrue(submitted.endswith(results.CommandResultTest.invocation))
         self.assertLessEqual(len(submitted), 259)
         self.assertEqual(deadline, 5)
@@ -79,7 +79,7 @@ class CommandConsoleTest(unittest.TestCase):
         submitted = [call.args[0] for call in self.console.launch.call_args_list]
         self.assertEqual(len(submitted), 2)
         self.assertEqual(submitted[0], submitted[1])
-        self.assertTrue(submitted[0].startswith('C:\\EFITEST.CMD '))
+        self.assertTrue(submitted[0].startswith('%ComSpec% /d /c C:\\EFITEST.CMD '))
         self.assertLess(self.now, 5)
 
     def test_submitted_probes_advance_then_keep_the_exhaustive_scan(self):
@@ -94,13 +94,19 @@ class CommandConsoleTest(unittest.TestCase):
         self.invoke()
         submitted = [call.args[0] for call in self.console.launch.call_args_list]
         for value, drive in zip(submitted[:3], 'CDE'):
-            self.assertEqual(value, drive + ':\\EFITEST.CMD ' + results.CommandResultTest.invocation)
-            self.assertLess(len(value), 60)
+            self.assertEqual(value, '%ComSpec% /d /c ' + drive + ':\\EFITEST.CMD ' + results.CommandResultTest.invocation)
+            self.assertLess(len(value), 75)
         self.assertEqual(submitted[3], submitted[4])
         self.assertTrue(submitted[3].startswith('%SystemRoot%\\System32\\cmd.exe /d /c for %d in (C D E F'))
         self.assertIn('W Y Z)', submitted[3])
         self.assertTrue(submitted[3].endswith(results.CommandResultTest.invocation))
         self.assertLessEqual(len(submitted[3]), 259)
+        prefix = '%SystemRoot%\\System32\\cmd.exe /d /c '
+        scan = submitted[3].removeprefix(prefix).replace(results.CommandResultTest.invocation, 'f' * 32)
+        complete_ids = command.run_candidates('f' * 32, scan)
+        self.assertTrue(all(len(value) < 75 and value.startswith('%ComSpec% /d /c ') for value in complete_ids[:3]))
+        self.assertEqual(complete_ids[-1], prefix + scan)
+        self.assertTrue(all(len(value) <= 259 and value.endswith('f' * 32) for value in complete_ids))
 
     def test_missing_visible_readiness_never_becomes_acceptance(self):
         self.console.launch.side_effect = command.ConsoleNotReady('no visible keyboard acknowledgement')

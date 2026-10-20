@@ -87,17 +87,19 @@ class NativeConsole:
         for chord in encode(text):
             self.key(chord, deadline)
 
-    def recognize(self, stem, deadline, panel=False):
+    def recognize(self, stem, deadline, panel=False, expected_panel=None):
+        if expected_panel is not None and not panel:
+            raise ValueError('a required panel needs panel observation')
         self.remaining(deadline)
         snapshot = self.directory / (stem + '.ppm')
         enlarged = self.directory / (stem + '.png')
         self.connection.command('screendump', {'filename': str(snapshot)})
         digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
-        key = (stem, panel, digest)
+        key = (stem, panel, expected_panel, digest)
         metadata = {
             'captured_at': time.time(), 'image': snapshot.name, 'processed': enlarged.name,
             'frame_sha256': digest, 'panel': panel, 'geometry': None,
-            'ocr_complete': False, 'ocr_cached': False,
+            'expected_panel': expected_panel, 'ocr_complete': False, 'ocr_cached': False, 'ocr_skipped': None,
         }
         record = self.directory / (stem + '.frame.json')
         if self.ocr_cache is not None and self.ocr_cache[0] == key:
@@ -130,6 +132,14 @@ class NativeConsole:
                 crop = ['-crop', geometry, '+repage']
             metadata['geometry'] = geometry
             record.write_text(json.dumps(metadata, indent=2) + '\n')
+            if expected_panel is not None and geometry != expected_panel:
+                # Only a dialog previously observed as a solid light panel
+                # enables this negative shortcut. It cannot acknowledge input.
+                # Dark/unclassified dialogs still use the complete OCR path.
+                metadata['ocr_skipped'] = 'confirmed dialog panel changed or absent'
+                record.write_text(json.dumps(metadata, indent=2) + '\n')
+                (self.directory / (stem + '.txt')).write_text('')
+                return ''
         observed = []
         commands = [
             ['magick', str(snapshot)] + crop + ['-resize', '300%', str(enlarged)],
@@ -161,10 +171,10 @@ class NativeConsole:
         record.write_text(json.dumps(metadata, indent=2) + '\n')
         return text
 
-    def wait(self, predicate, stem, deadline, panel=False, retry=None):
+    def wait(self, predicate, stem, deadline, panel=False, retry=None, expected_panel=None):
         next_retry = time.monotonic() + RUN_REOPEN_SECONDS
         while True:
-            text = self.recognize(stem, deadline, panel=panel)
+            text = self.recognize(stem, deadline, panel=panel, expected_panel=expected_panel)
             if predicate(text):
                 return text
             if retry is not None and time.monotonic() >= next_retry:
@@ -173,7 +183,8 @@ class NativeConsole:
             time.sleep(min(.5, self.remaining(deadline)))
 
     def request_run(self, deadline):
-        self.key(['esc'], deadline)
+        # Startup may currently own a file-copy dialog. Request the shell's
+        # Run window without cancelling or dismissing that operation.
         self.key(['meta_l', 'r'], deadline)
         print(f'REQUESTED: native Run dialog at {time.monotonic():.3f}', flush=True)
 
@@ -185,7 +196,10 @@ class NativeConsole:
         encode(command)
         while True:
             self.request_run(deadline)
+            # OCR can finish after the requested window has appeared.
+            # Reassert its hotkey without closing a newly rendered dialog.
             self.wait(run_dialog, stem + '-dialog', deadline, panel=True, retry=lambda: self.request_run(deadline))
+            expected_panel = self.ocr_cache[2] if self.ocr_cache is not None else None
             marker = 'efiinput' + uuid.uuid4().hex[:12]
             print(f'CHECKING: native keyboard marker {marker} at {time.monotonic():.3f}', flush=True)
             self.key(['ctrl', 'a'], deadline)
@@ -203,7 +217,7 @@ class NativeConsole:
                 return marker in compact(text)
 
             try:
-                self.wait(acknowledged, stem + '-ready', deadline, panel=True)
+                self.wait(acknowledged, stem + '-ready', deadline, panel=True, expected_panel=expected_panel)
             except InputWindowChanged as error:
                 # Startup applications can steal the foreground between the
                 # title observation and marker input. A new window needs its

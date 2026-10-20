@@ -31,7 +31,7 @@ class NativeConsoleTest(unittest.TestCase):
         self.sleep(interval)
 
     def test_delayed_dialog_and_visible_marker_precede_any_command_input(self):
-        expected = [['esc'], ['meta_l', 'r'], ['ctrl', 'a']] + encode('efiinputabcdefabcdef')
+        expected = [['meta_l', 'r'], ['ctrl', 'a']] + encode('efiinputabcdefabcdef')
         samples = iter(('desktop', '运 行\n', '运行\nefiinputabc', '运行\nefiinputabcdefabcdef'))
 
         def recognize(_stem, _deadline, **_options):
@@ -48,7 +48,7 @@ class NativeConsoleTest(unittest.TestCase):
         with patch.object(self.console, 'recognize', return_value='cmd.exe\nC:\\>efiinputabcdefabcdef'):
             with self.assertRaises(console.ConsoleNotReady):
                 self.console.launch('cmd /c echo tested', 3, 'test')
-        self.assertEqual(self.sent, [['esc'], ['meta_l', 'r']])
+        self.assertEqual(self.sent, [['meta_l', 'r']])
 
     def test_lost_first_hotkey_is_retried_before_marker_or_command_input(self):
         def recognize(_stem, _deadline, **_options):
@@ -62,17 +62,41 @@ class NativeConsoleTest(unittest.TestCase):
 
         with patch.object(self.console, 'recognize', side_effect=recognize):
             self.console.launch('cmd', 30, 'test')
-        expected = [['esc'], ['meta_l', 'r']] * 2
+        expected = [['meta_l', 'r'], ['meta_l', 'r']]
         expected += [['ctrl', 'a']] + encode('efiinputabcdefabcdef')
         expected += [['ctrl', 'a']] + encode('cmd') + [['ret']]
         self.assertEqual(self.sent, expected)
+
+    def test_delayed_ocr_retry_does_not_close_a_newly_visible_dialog(self):
+        appeared = False
+        initial = True
+
+        def send(_connection, codes, interval):
+            if appeared:
+                self.assertNotEqual(codes, ['esc'], 'a stale absent-window frame cannot close the current popup')
+            self.send(_connection, codes, interval)
+
+        def recognize(_stem, _deadline, **_options):
+            nonlocal appeared, initial
+            if initial:
+                initial = False
+                self.sleep(6)
+                appeared = True
+                return 'desktop'
+            return 'Run\nefiinputabcdefabcdef'
+
+        with patch.object(console, 'send_key', side_effect=send), patch.object(self.console, 'recognize', side_effect=recognize):
+            self.console.launch('cmd', 30, 'test')
+        self.assertEqual(self.sent[:2], [['meta_l', 'r'], ['meta_l', 'r']])
+        self.assertEqual(self.sent.count(['esc']), 0)
+        self.assertEqual(self.sent.count(['ret']), 1)
 
     def test_reopening_an_unready_window_is_bounded_and_never_types_into_it(self):
         with patch.object(self.console, 'recognize', return_value='desktop'):
             with self.assertRaises(console.ConsoleNotReady):
                 self.console.launch('cmd', 12, 'test')
         self.assertGreaterEqual(self.sent.count(['meta_l', 'r']), 2)
-        self.assertTrue(all(key in (['esc'], ['meta_l', 'r']) for key in self.sent))
+        self.assertTrue(all(key == ['meta_l', 'r'] for key in self.sent))
         self.assertLessEqual(self.now, 12)
 
     def test_pause_before_reopen_prevents_more_keyboard_input(self):
@@ -84,7 +108,7 @@ class NativeConsoleTest(unittest.TestCase):
         with patch.object(self.console, 'recognize', side_effect=recognize):
             with self.assertRaisesRegex(RuntimeError, 'paused'):
                 self.console.launch('cmd', 30, 'test')
-        self.assertEqual(self.sent, [['esc'], ['meta_l', 'r']])
+        self.assertEqual(self.sent, [['meta_l', 'r']])
 
     def test_missing_or_mistyped_marker_never_submits(self):
         with patch.object(self.console, 'recognize', return_value='运行\nefiinputabc'):
@@ -117,7 +141,7 @@ class NativeConsoleTest(unittest.TestCase):
         self.assertEqual(list(samples), [], 'the fresh marker must be observed, not only typed')
         expected = []
         for marker in ('efiinput111111111111', 'efiinput222222222222'):
-            expected += [['esc'], ['meta_l', 'r'], ['ctrl', 'a']] + encode(marker)
+            expected += [['meta_l', 'r'], ['ctrl', 'a']] + encode(marker)
         expected += [['ctrl', 'a']] + encode('cmd /c echo tested') + [['ret']]
         self.assertEqual(self.sent, expected)
 
@@ -136,6 +160,7 @@ class NativeConsoleTest(unittest.TestCase):
             with self.assertRaises(console.ConsoleNotReady):
                 self.console.launch('cmd /c echo tested', 20, 'test')
         self.assertGreaterEqual(self.sent.count(['meta_l', 'r']), 2)
+        self.assertNotIn(['esc'], self.sent)
         self.assertNotIn(['ret'], self.sent)
         self.assertNotIn(['slash'], self.sent)
 
@@ -315,6 +340,54 @@ class NativeOcrTest(unittest.TestCase):
                 connection.frame = original
                 self.assertTrue(console.run_dialog(helper.recognize('partial', deadline)))
             self.assertEqual(run.call_count, 7)
+
+    def test_missing_confirmed_panel_cannot_acknowledge_or_cache_input(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
+            helper = console.NativeConsole(self.connection(), name)
+            result = Mock(returncode=0, stdout='  0: 800x600+0+0 0,0 480000 gray(0)', stderr='')
+            with patch.object(console.subprocess, 'run', return_value=result) as run:
+                deadline = console.time.monotonic() + 60
+                self.assertEqual(helper.recognize('lost', deadline, panel=True, expected_panel='420x223+16+325'), '')
+                self.assertEqual(helper.recognize('lost', deadline, panel=True, expected_panel='420x223+16+325'), '')
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue(all(call.args[0][0] == 'magick' for call in run.call_args_list))
+            metadata = json.loads((Path(name) / 'lost.frame.json').read_text())
+            self.assertEqual(metadata['ocr_skipped'], 'confirmed dialog panel changed or absent')
+            self.assertFalse(metadata['ocr_complete'])
+            self.assertFalse(metadata['ocr_cached'])
+            self.assertEqual((Path(name) / 'lost.txt').read_text(), '')
+
+    def test_unclassified_dialog_still_uses_full_ocr_on_the_same_frame(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
+            helper = console.NativeConsole(self.connection(), name)
+            dark = Mock(returncode=0, stdout='  0: 800x600+0+0 0,0 480000 gray(0)', stderr='')
+            replies = [dark, dark] + [Mock(returncode=0, stdout=value) for value in ('', 'Run', 'Open: marker')]
+            with patch.object(console.subprocess, 'run', side_effect=replies) as run:
+                deadline = console.time.monotonic() + 60
+                self.assertFalse(console.run_dialog(helper.recognize('mode', deadline, panel=True, expected_panel='420x223+16+325')))
+                self.assertTrue(console.run_dialog(helper.recognize('mode', deadline, panel=True)))
+            self.assertEqual(run.call_count, 5)
+            metadata = json.loads((Path(name) / 'mode.frame.json').read_text())
+            self.assertTrue(metadata['ocr_complete'])
+            self.assertIsNone(metadata['expected_panel'])
+            self.assertIsNone(metadata['ocr_skipped'])
+
+    def test_another_light_window_cannot_replace_the_confirmed_panel(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
+            helper = console.NativeConsole(self.connection(), name)
+            report = '  9: 438x188+19+35 237.5,128.5 82275 gray(255)\n'
+            result = Mock(returncode=0, stdout=report, stderr='')
+            with patch.object(console.subprocess, 'run', return_value=result) as run:
+                text = helper.recognize('copy-dialog', console.time.monotonic() + 60, panel=True, expected_panel='420x223+16+325')
+            self.assertEqual(text, '')
+            self.assertEqual(run.call_count, 1)
+            metadata = json.loads((Path(name) / 'copy-dialog.frame.json').read_text())
+            self.assertEqual(metadata['geometry'], '438x188+19+35')
+            self.assertEqual(metadata['expected_panel'], '420x223+16+325')
+            self.assertFalse(metadata['ocr_complete'])
 
 
 if __name__ == '__main__':
