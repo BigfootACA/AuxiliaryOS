@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
 """Observe native keyboard readiness before launching a complete Run command."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +14,14 @@ from keyboard import encode, send_key
 
 class ConsoleNotReady(RuntimeError):
     pass
+
+
+class InputWindowChanged(ConsoleNotReady):
+    pass
+
+
+RUN_REOPEN_SECONDS = 5
+LOST_WINDOW_SAMPLES = 2
 
 
 def compact(text):
@@ -59,6 +69,7 @@ class NativeConsole:
     def __init__(self, connection, directory):
         self.connection = connection
         self.directory = Path(directory)
+        self.ocr_cache = None
 
     def remaining(self, deadline):
         remaining = deadline - time.monotonic()
@@ -81,8 +92,27 @@ class NativeConsole:
         snapshot = self.directory / (stem + '.ppm')
         enlarged = self.directory / (stem + '.png')
         self.connection.command('screendump', {'filename': str(snapshot)})
+        digest = hashlib.sha256(snapshot.read_bytes()).hexdigest()
+        key = (stem, panel, digest)
+        metadata = {
+            'captured_at': time.time(), 'image': snapshot.name, 'processed': enlarged.name,
+            'frame_sha256': digest, 'panel': panel, 'geometry': None,
+            'ocr_complete': False, 'ocr_cached': False,
+        }
+        record = self.directory / (stem + '.frame.json')
+        if self.ocr_cache is not None and self.ocr_cache[0] == key:
+            _, text, geometry = self.ocr_cache
+            metadata.update(geometry=geometry, ocr_complete=True, ocr_cached=True)
+            record.write_text(json.dumps(metadata, indent=2) + '\n')
+            (self.directory / (stem + '.txt')).write_text(text)
+            return text
+        # A failed conversion must not leave an older cache entry pointing
+        # at a PNG that the incomplete attempt may already have replaced.
+        self.ocr_cache = None
+        record.write_text(json.dumps(metadata, indent=2) + '\n')
         crop = []
         edit = None
+        geometry = None
         if panel:
             result = subprocess.run(
                 ['magick', str(snapshot), '-colorspace', 'gray', '-threshold', '90%',
@@ -98,6 +128,8 @@ class NativeConsole:
             edit = edit_geometry(report, geometry)
             if geometry:
                 crop = ['-crop', geometry, '+repage']
+            metadata['geometry'] = geometry
+            record.write_text(json.dumps(metadata, indent=2) + '\n')
         observed = []
         commands = [
             ['magick', str(snapshot)] + crop + ['-resize', '300%', str(enlarged)],
@@ -124,14 +156,26 @@ class NativeConsole:
         # inside bordered edit controls. Both observe the same framebuffer.
         text = '\n'.join(observed)
         (self.directory / (stem + '.txt')).write_text(text)
+        self.ocr_cache = (key, text, geometry)
+        metadata['ocr_complete'] = True
+        record.write_text(json.dumps(metadata, indent=2) + '\n')
         return text
 
-    def wait(self, predicate, stem, deadline, panel=False):
+    def wait(self, predicate, stem, deadline, panel=False, retry=None):
+        next_retry = time.monotonic() + RUN_REOPEN_SECONDS
         while True:
             text = self.recognize(stem, deadline, panel=panel)
             if predicate(text):
                 return text
+            if retry is not None and time.monotonic() >= next_retry:
+                retry()
+                next_retry = time.monotonic() + RUN_REOPEN_SECONDS
             time.sleep(min(.5, self.remaining(deadline)))
+
+    def request_run(self, deadline):
+        self.key(['esc'], deadline)
+        self.key(['meta_l', 'r'], deadline)
+        print(f'REQUESTED: native Run dialog at {time.monotonic():.3f}', flush=True)
 
     def launch(self, command, deadline, stem):
         # ShellExecute's Run edit control has a bounded command line. Do not
@@ -139,13 +183,34 @@ class NativeConsole:
         if not command or len(command) > 259 or any(char in command for char in '\r\n\t'):
             raise ValueError('Run command must contain 1..259 characters on one line')
         encode(command)
-        self.key(['esc'], deadline)
-        self.key(['meta_l', 'r'], deadline)
-        self.wait(run_dialog, stem + '-dialog', deadline, panel=True)
-        marker = 'efiinput' + uuid.uuid4().hex[:12]
-        self.key(['ctrl', 'a'], deadline)
-        self.type(marker, deadline)
-        self.wait(lambda text: run_dialog(text) and marker in compact(text), stem + '-ready', deadline, panel=True)
+        while True:
+            self.request_run(deadline)
+            self.wait(run_dialog, stem + '-dialog', deadline, panel=True, retry=lambda: self.request_run(deadline))
+            marker = 'efiinput' + uuid.uuid4().hex[:12]
+            print(f'CHECKING: native keyboard marker {marker} at {time.monotonic():.3f}', flush=True)
+            self.key(['ctrl', 'a'], deadline)
+            self.type(marker, deadline)
+            missing = 0
+
+            def acknowledged(text):
+                nonlocal missing
+                if not run_dialog(text):
+                    missing += 1
+                    if missing >= LOST_WINDOW_SAMPLES:
+                        raise InputWindowChanged('Run window disappeared before keyboard acknowledgement')
+                    return False
+                missing = 0
+                return marker in compact(text)
+
+            try:
+                self.wait(acknowledged, stem + '-ready', deadline, panel=True)
+            except InputWindowChanged as error:
+                # Startup applications can steal the foreground between the
+                # title observation and marker input. A new window needs its
+                # own fresh marker; never submit into the previous target.
+                print(f'RETRYING: {error}; reopening with a fresh marker', flush=True)
+                continue
+            break
         self.key(['ctrl', 'a'], deadline)
         self.type(command, deadline)
         self.key(['ret'], deadline)

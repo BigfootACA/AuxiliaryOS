@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: LGPL-3.0-or-later
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -49,10 +50,92 @@ class NativeConsoleTest(unittest.TestCase):
                 self.console.launch('cmd /c echo tested', 3, 'test')
         self.assertEqual(self.sent, [['esc'], ['meta_l', 'r']])
 
+    def test_lost_first_hotkey_is_retried_before_marker_or_command_input(self):
+        def recognize(_stem, _deadline, **_options):
+            if self.sent.count(['meta_l', 'r']) < 2:
+                self.assertNotIn(['ret'], self.sent)
+                self.assertNotIn(['ctrl', 'a'], self.sent)
+                return 'desktop'
+            if ['ctrl', 'a'] not in self.sent:
+                return 'Run'
+            return 'Run\nefiinputabcdefabcdef'
+
+        with patch.object(self.console, 'recognize', side_effect=recognize):
+            self.console.launch('cmd', 30, 'test')
+        expected = [['esc'], ['meta_l', 'r']] * 2
+        expected += [['ctrl', 'a']] + encode('efiinputabcdefabcdef')
+        expected += [['ctrl', 'a']] + encode('cmd') + [['ret']]
+        self.assertEqual(self.sent, expected)
+
+    def test_reopening_an_unready_window_is_bounded_and_never_types_into_it(self):
+        with patch.object(self.console, 'recognize', return_value='desktop'):
+            with self.assertRaises(console.ConsoleNotReady):
+                self.console.launch('cmd', 12, 'test')
+        self.assertGreaterEqual(self.sent.count(['meta_l', 'r']), 2)
+        self.assertTrue(all(key in (['esc'], ['meta_l', 'r']) for key in self.sent))
+        self.assertLessEqual(self.now, 12)
+
+    def test_pause_before_reopen_prevents_more_keyboard_input(self):
+        def recognize(_stem, _deadline, **_options):
+            if self.now >= 5:
+                self.connection.command.return_value = {'running': False}
+            return 'desktop'
+
+        with patch.object(self.console, 'recognize', side_effect=recognize):
+            with self.assertRaisesRegex(RuntimeError, 'paused'):
+                self.console.launch('cmd', 30, 'test')
+        self.assertEqual(self.sent, [['esc'], ['meta_l', 'r']])
+
     def test_missing_or_mistyped_marker_never_submits(self):
         with patch.object(self.console, 'recognize', return_value='运行\nefiinputabc'):
             with self.assertRaises(console.ConsoleNotReady):
                 self.console.launch('cmd /c echo tested', 10, 'test')
+        self.assertNotIn(['ret'], self.sent)
+        self.assertNotIn(['slash'], self.sent)
+
+    def test_marker_wait_never_reopens_a_dialog_that_was_already_confirmed(self):
+        with patch.object(self.console, 'recognize', return_value='Run\nwrong-marker'):
+            with self.assertRaises(console.ConsoleNotReady):
+                self.console.launch('cmd', 20, 'test')
+        self.assertEqual(self.sent.count(['meta_l', 'r']), 1)
+        self.assertNotIn(['ret'], self.sent)
+
+    def test_stolen_window_restarts_with_a_fresh_marker_before_any_submission(self):
+        samples = iter((
+            'Run', 'cmd.exe\nX:\\imdisk.cmd', 'cmd.exe\nX:\\imdisk.cmd',
+            'Run\nefiinput111111111111', 'Run\nefiinput111111111111', 'Run\nefiinput222222222222',
+        ))
+
+        def recognize(_stem, _deadline, **_options):
+            self.assertNotIn(['ret'], self.sent)
+            self.assertNotIn(['slash'], self.sent)
+            return next(samples)
+
+        identities = (Mock(hex='111111111111aaaa'), Mock(hex='222222222222bbbb'))
+        with patch.object(console.uuid, 'uuid4', side_effect=identities), patch.object(self.console, 'recognize', side_effect=recognize):
+            self.console.launch('cmd /c echo tested', 60, 'test')
+        self.assertEqual(list(samples), [], 'the fresh marker must be observed, not only typed')
+        expected = []
+        for marker in ('efiinput111111111111', 'efiinput222222222222'):
+            expected += [['esc'], ['meta_l', 'r'], ['ctrl', 'a']] + encode(marker)
+        expected += [['ctrl', 'a']] + encode('cmd /c echo tested') + [['ret']]
+        self.assertEqual(self.sent, expected)
+
+    def test_one_missing_title_sample_does_not_discard_a_valid_marker(self):
+        samples = iter(('Run', 'redrawing', 'Run\nefiinputabcdefabcdef'))
+        with patch.object(self.console, 'recognize', side_effect=lambda *_args, **_options: next(samples)):
+            self.console.launch('cmd', 30, 'test')
+        self.assertEqual(self.sent.count(['meta_l', 'r']), 1)
+        self.assertEqual(self.sent.count(['ret']), 1)
+
+    def test_repeated_foreground_changes_never_submit_a_command(self):
+        def recognize(stem, _deadline, **_options):
+            return 'Run' if stem.endswith('-dialog') else 'X:\\imdisk.cmd'
+
+        with patch.object(self.console, 'recognize', side_effect=recognize):
+            with self.assertRaises(console.ConsoleNotReady):
+                self.console.launch('cmd /c echo tested', 20, 'test')
+        self.assertGreaterEqual(self.sent.count(['meta_l', 'r']), 2)
         self.assertNotIn(['ret'], self.sent)
         self.assertNotIn(['slash'], self.sent)
 
@@ -99,6 +182,22 @@ class NativeConsoleTest(unittest.TestCase):
 
 
 class NativeOcrTest(unittest.TestCase):
+    @staticmethod
+    def connection():
+        connection = Mock()
+        connection.frame = b'complete native framebuffer'
+
+        def command(name, arguments=None):
+            if name == 'query-status':
+                return {'running': True}
+            if name == 'screendump':
+                Path(arguments['filename']).write_bytes(connection.frame)
+                return {}
+            raise AssertionError('unexpected QMP command ' + name)
+
+        connection.command.side_effect = command
+        return connection
+
     def test_window_geometry_excludes_dark_background_borders_and_edit_lines(self):
         report = (
             '  0: 800x600+0+0 436.6,280.7 354777 gray(0)\n'
@@ -119,8 +218,7 @@ class NativeOcrTest(unittest.TestCase):
     def test_bordered_edit_text_and_title_come_from_the_same_frame(self):
         output = Path(os.environ.get('O', 'build-agent2'))
         with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
-            connection = Mock()
-            connection.command.return_value = {'running': True}
+            connection = self.connection()
             helper = console.NativeConsole(connection, name)
             replies = [Mock(returncode=0, stdout=text) for text in ('', '回 运 行\n', '打开 (O): |efiinput6056cb9a6a23|\n')]
             with patch.object(console.subprocess, 'run', side_effect=replies) as run:
@@ -138,8 +236,7 @@ class NativeOcrTest(unittest.TestCase):
     def test_ocr_failure_is_bounded_and_not_accepted_as_readiness(self):
         output = Path(os.environ.get('O', 'build-agent2'))
         with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
-            connection = Mock()
-            connection.command.return_value = {'running': True}
+            connection = self.connection()
             helper = console.NativeConsole(connection, name)
             result = Mock(returncode=1, stderr='OCR failed')
             with patch.object(console.subprocess, 'run', return_value=result) as run:
@@ -148,6 +245,76 @@ class NativeOcrTest(unittest.TestCase):
             self.assertLessEqual(run.call_args.kwargs['timeout'], 2)
             self.assertEqual(run.call_args.kwargs['env']['OMP_THREAD_LIMIT'], '1')
             self.assertFalse((Path(name) / 'test.txt').exists())
+
+    def test_identical_frames_reuse_only_their_complete_ocr(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
+            connection = self.connection()
+            helper = console.NativeConsole(connection, name)
+            replies = [Mock(returncode=0, stdout=value) for value in ('', 'Run\n', 'Open: marker')]
+            with patch.object(console.subprocess, 'run', side_effect=replies) as run:
+                deadline = console.time.monotonic() + 60
+                first = helper.recognize('same', deadline)
+                second = helper.recognize('same', deadline)
+            self.assertEqual(first, second)
+            self.assertEqual(run.call_count, 3)
+            captures = [call for call in connection.command.call_args_list if call.args[0] == 'screendump']
+            self.assertEqual(len(captures), 2)
+            metadata = json.loads((Path(name) / 'same.frame.json').read_text())
+            self.assertTrue(metadata['ocr_complete'])
+            self.assertTrue(metadata['ocr_cached'])
+            self.assertEqual(metadata['image'], 'same.ppm')
+            self.assertEqual(len(metadata['frame_sha256']), 64)
+
+    def test_changed_frame_does_not_retain_a_previous_run_title(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
+            connection = self.connection()
+            helper = console.NativeConsole(connection, name)
+            replies = [Mock(returncode=0, stdout=value) for value in ('', 'Run', '', '', 'desktop', '')]
+            with patch.object(console.subprocess, 'run', side_effect=replies) as run:
+                deadline = console.time.monotonic() + 60
+                self.assertTrue(console.run_dialog(helper.recognize('change', deadline)))
+                connection.frame = b'another native framebuffer'
+                self.assertFalse(console.run_dialog(helper.recognize('change', deadline)))
+            self.assertEqual(run.call_count, 6)
+            metadata = json.loads((Path(name) / 'change.frame.json').read_text())
+            self.assertFalse(metadata['ocr_cached'])
+            self.assertTrue(metadata['ocr_complete'])
+
+    def test_panel_mode_and_stem_each_require_their_own_analysis(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
+            helper = console.NativeConsole(self.connection(), name)
+            result = Mock(returncode=0, stdout='Run', stderr='')
+            with patch.object(console.subprocess, 'run', return_value=result) as run:
+                deadline = console.time.monotonic() + 60
+                helper.recognize('one', deadline)
+                self.assertEqual(run.call_count, 3)
+                helper.recognize('one', deadline, panel=True)
+                self.assertEqual(run.call_count, 7)
+                helper.recognize('two', deadline, panel=True)
+                self.assertEqual(run.call_count, 11)
+
+    def test_partial_ocr_failure_invalidates_a_previous_cached_frame(self):
+        output = Path(os.environ.get('O', 'build-agent2'))
+        with tempfile.TemporaryDirectory(prefix='native-ocr-', dir=output) as name:
+            connection = self.connection()
+            helper = console.NativeConsole(connection, name)
+            good = [Mock(returncode=0, stdout=value) for value in ('', 'Run', '')]
+            failure = Mock(returncode=1, stderr='conversion failed')
+            with patch.object(console.subprocess, 'run', side_effect=good + [failure] + good) as run:
+                deadline = console.time.monotonic() + 60
+                helper.recognize('partial', deadline)
+                original = connection.frame
+                connection.frame = b'changed frame with failed conversion'
+                with self.assertRaisesRegex(RuntimeError, 'conversion failed'):
+                    helper.recognize('partial', deadline)
+                metadata = json.loads((Path(name) / 'partial.frame.json').read_text())
+                self.assertFalse(metadata['ocr_complete'])
+                connection.frame = original
+                self.assertTrue(console.run_dialog(helper.recognize('partial', deadline)))
+            self.assertEqual(run.call_count, 7)
 
 
 if __name__ == '__main__':
