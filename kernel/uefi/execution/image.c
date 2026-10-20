@@ -2,6 +2,7 @@
 
 #include"execution-private.h"
 #include"../providers/provider-private.h"
+#include<te.h>
 #if defined(__aarch64__)
 #include"arm64/cpu-state.h"
 #endif
@@ -11,9 +12,9 @@ static int probe(file*f){
 	size_t size;
 	if(sizeof(uintn_t)!=8)return ENOEXEC;
 	CHKRET(file_get_size(f,&size));
-	if(size<64)return ENOEXEC;
+	if(size<sizeof(te_image_header))return ENOEXEC;
 	CHKRET(file_pread(f,0,magic,sizeof(magic)));
-	return magic[0]=='M'&&magic[1]=='Z'?0:ENOEXEC;
+	return (magic[0]=='M'&&magic[1]=='Z')||(magic[0]=='V'&&magic[1]=='Z')?0:ENOEXEC;
 }
 
 static int load_header(exec_loader*loader){

@@ -28,10 +28,12 @@ int efi_image_materialize(efi_domain*domain,const pe_reader*reader,const pe_imag
 	record->domain=domain;
 	record->parent=parent;
 	record->subsystem=(pe_subsystem)pe->subsystem;
-	record->pages=round_up((uint64_t)pe->size+MAX(pe->alignment,PAGE_SIZE)-PAGE_SIZE,PAGE_SIZE)/PAGE_SIZE;
+	size_t alignment=MAX(pe->alignment,PAGE_SIZE);
+	size_t offset=pe->format==PE_IMAGE_TE?pe->preferred_base%alignment:0;
+	record->pages=round_up((uint64_t)pe->size+alignment-PAGE_SIZE+offset,PAGE_SIZE)/PAGE_SIZE;
 	efi_status status=efi_domain_allocate_image(domain,code,record->pages,&record->allocation);
 	if(status!=EFI_SUCCESS)return ENOMEM;
-	record->base=round_up(record->allocation,MAX(pe->alignment,PAGE_SIZE));
+	record->base=round_up(record->allocation,alignment)+offset;
 	record->entry=record->base+pe->entry;
 	if((r=pe_image_load(reader,pe,(void*)mm_phys_to_virt(record->base),pe->size,record->base)))return r;
 	if((r=efi_image_hii_prepare(record,pe)))return r;
