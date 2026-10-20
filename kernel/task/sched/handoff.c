@@ -5,6 +5,7 @@
 sched_handoff*sched_active_handoff;
 bool sched_handoff_active;
 uint64_t sched_handoff_migration_deadline;
+uint64_t sched_handoff_generation;
 
 bool sched_handoff_pending(void){
 	return __atomic_load_n(&sched_handoff_active,__ATOMIC_ACQUIRE);
@@ -30,7 +31,8 @@ sched_handoff*sched_handoff_prepare(void){
 }
 
 void sched_handoff_cancel_locked(sched_handoff*handoff,int error){
-	if(sched_active_handoff==handoff){
+	bool active=sched_active_handoff==handoff;
+	if(active){
 		list*l;
 		sched_active_handoff=NULL;
 		__atomic_store_n(&sched_handoff_active,false,__ATOMIC_RELEASE);
@@ -47,6 +49,7 @@ void sched_handoff_cancel_locked(sched_handoff*handoff,int error){
 	}
 	handoff->state=SCHED_HANDOFF_CANCELLED;
 	handoff->error=error;
+	if(active)__atomic_add_fetch(&sched_handoff_generation,1,__ATOMIC_RELEASE);
 }
 
 void sched_handoff_tick(void){
@@ -218,7 +221,10 @@ int sched_handoff_stop_cpus(sched_handoff*handoff){
 	if(task_current()!=handoff->owner)return EPERM;
 	sched_lock_acquire();
 	int error=sched_active_handoff!=handoff||handoff->state!=SCHED_HANDOFF_COMMITTED||!handoff->cpu_stop?EBUSY:0;
-	if(!error)handoff->stop_requested=true;
+	if(!error){
+		handoff->stop_requested=true;
+		__atomic_add_fetch(&sched_handoff_generation,1,__ATOMIC_RELEASE);
+	}
 	sched_lock_release();
 	if(!error)cpu_send();
 	return error;

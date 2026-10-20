@@ -118,6 +118,7 @@ void sched_handoff_idle_checkpoint(void){
 		sc->handoff_parked=true;
 		sched_cpu_stop_callback stop=handoff->stop_requested?handoff->cpu_stop:NULL;
 		void*stop_context=handoff->cpu_stop_context;
+		uint64_t generation=__atomic_load_n(&sched_handoff_generation,__ATOMIC_RELAXED);
 		sched_lock_release();
 		if(stop){
 			arm_disable_exceptions();
@@ -125,9 +126,11 @@ void sched_handoff_idle_checkpoint(void){
 			/* A returned CPU_OFF call is irreversible failure; stay parked. */
 			cpu_freeze();
 		}
-		/* IRQ handlers may complete; no scheduler/reaper work starts here.
-		 * Rollback uses SEV, so a wake just before WFE cannot be lost. */
+		/* Spurious IRQ/IPI/exclusive-monitor events must not send every parked
+		 * CPU back into sched_lock. The global generation outlives cancelled
+		 * tokens; rollback/CPU_OFF publish it before SEV, preserving wakeups
+		 * even when the token is freed before this CPU gets to run again. */
 		arm_enable_irq();
-		cpu_wait();
+		while(__atomic_load_n(&sched_handoff_generation,__ATOMIC_ACQUIRE)==generation)cpu_wait();
 	}
 }

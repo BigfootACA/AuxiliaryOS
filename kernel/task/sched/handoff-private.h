@@ -25,6 +25,8 @@ struct sched_handoff{
 extern sched_handoff*sched_active_handoff;
 extern bool sched_handoff_active;
 extern uint64_t sched_handoff_migration_deadline;
+/* Global lifetime-independent wake generation; written under sched_lock. */
+extern uint64_t sched_handoff_generation;
 extern void sched_handoff_cancel_locked(sched_handoff*handoff,int error);
 extern bool sched_handoff_tasks_ready_locked(sched_handoff*handoff);
 extern bool sched_handoff_cpus_ready_locked(sched_handoff*handoff);
