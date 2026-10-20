@@ -110,6 +110,31 @@ $(O)/utils/efi-fixtures/fv-child.c.o: $(TOPDIR)/utils/efi-fixtures/fv-child.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
 
+$(O)/utils/efi-fixtures/fv2-hook.c.o: $(TOPDIR)/utils/efi-fixtures/fv2-hook.c $(TOPDIR)/utils/efi-fixtures/fv2-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/fv2-probe.c.o: $(TOPDIR)/utils/efi-fixtures/fv2-probe.c $(TOPDIR)/utils/efi-fixtures/fv2-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/fv2-fault.c.o: $(TOPDIR)/utils/efi-fixtures/fv2-probe.c $(TOPDIR)/utils/efi-fixtures/fv2-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_FV2_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/fv2-hook.efi: $(O)/utils/efi-fixtures/fv2-hook.elf
+	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/fv2-hook.bin.o: $(O)/utils/efi-fixtures/fv2-hook.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
+
+efi-fv2-fixture-targets := $(O)/utils/efi-fixtures/fv2-probe.elf $(O)/utils/efi-fixtures/fv2-fault.elf
+$(efi-fv2-fixture-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/fv2-hook.bin.o $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 $(O)/utils/efi-fixtures/cache-probe.c.o: $(TOPDIR)/utils/efi-fixtures/cache-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
