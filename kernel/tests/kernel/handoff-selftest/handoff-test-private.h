@@ -46,5 +46,6 @@ extern void handoff_migration_timeout_test(void);
 extern void handoff_stopped_test(void);
 extern void handoff_mutex_test(void);
 extern void handoff_unix_test(void);
+extern void handoff_park_test(void);
 
 #endif
