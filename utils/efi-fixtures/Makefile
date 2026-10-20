@@ -328,6 +328,29 @@ $(O)/utils/efi-fixtures/fv-sample.fv: $(O)/utils/efi-fixtures/fv-child.ffs
 	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFv -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
 		--FvNameGuid d29e730c-cf34-44fb-9c79-1090e6927576 -F FALSE -f $< -o $@
 
+$(O)/utils/efi-fixtures/codec-reference.bin: $(O)/utils/efi-fixtures/fv-sample.fv
+	cp $< $@
+
+$(O)/utils/efi-fixtures/codec-uefi.bin: $(O)/utils/efi-fixtures/codec-reference.bin
+	$(EDK2_DIR)/BaseTools/Source/C/bin/TianoCompress -e --uefi $< -o $@
+
+$(O)/utils/efi-fixtures/codec-tiano.bin: $(O)/utils/efi-fixtures/codec-reference.bin
+	$(EDK2_DIR)/BaseTools/Source/C/bin/TianoCompress -e $< -o $@
+
+uefi-decompress-host-flags := -std=gnu23 -O1 -g -flto -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
+uefi-decompress-host-objects := $(addprefix $(O)/utils/efi-fixtures/host-,$(addsuffix .c.o,bitstream huffman decode))
+$(O)/utils/efi-fixtures/decompress-host-test.c.o: $(TOPDIR)/utils/efi-fixtures/decompress-host-test.c $(TOPDIR)/include/uefi-decompress.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(uefi-decompress-host-flags) -I$(TOPDIR)/include -c $< -o $@
+
+$(uefi-decompress-host-objects): $(O)/utils/efi-fixtures/host-%.c.o: $(TOPDIR)/libs/uefi-decompress/%.c \
+	$(TOPDIR)/libs/uefi-decompress/decompress-private.h $(TOPDIR)/include/uefi-decompress.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(uefi-decompress-host-flags) -I$(TOPDIR)/include -c $< -o $@
+
+$(O)/utils/efi-fixtures/decompress-host-test: $(O)/utils/efi-fixtures/decompress-host-test.c.o $(uefi-decompress-host-objects)
+	+$(HOSTCC) -flto=jobserver -fsanitize=address,undefined $^ -o $@
+
 $(O)/utils/efi-fixtures/hii-database-probe.c.o: $(TOPDIR)/utils/efi-fixtures/hii-database-probe.c
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
