@@ -9,6 +9,7 @@
 .global native_nv_read_tpidr_xzr,native_nv_write_tpidr_xzr
 .global native_nv_read_vbar_xzr,native_nv_write_vbar_xzr,native_nv_read_sctlr_xzr
 .global native_nv_read_lower_tpidr,native_nv_read_lower_vbar,native_nv_register_loop
+.global native_nv_write_sctlr_xzr,native_nv_sctlr_write_loop,native_nv_write_lower_sctlr
 native_nv_register_start:
 native_nv_read_sctlr:
 	mrs x10, sctlr_el2
@@ -16,6 +17,14 @@ native_nv_read_sctlr:
 	b .
 native_nv_write_sctlr:
 	msr sctlr_el2, x0
+	hvc #HYP_HVC_IMM
+	b .
+native_nv_write_sctlr_xzr:
+	msr sctlr_el2, xzr
+	hvc #HYP_HVC_IMM
+	b .
+native_nv_write_lower_sctlr:
+	msr sctlr_el1, x0
 	hvc #HYP_HVC_IMM
 	b .
 native_nv_read_vbar:
@@ -70,6 +79,11 @@ native_nv_register_loop:
 	mrs x10, tpidr_el2
 	add x20, x20, #1
 	b native_nv_register_loop
+native_nv_sctlr_write_loop:
+	mrs x10, sctlr_el2
+	msr sctlr_el2, x10
+	add x20, x20, #1
+	b native_nv_sctlr_write_loop
 native_nv_register_end:
 
 .section .note.GNU-stack,"",@progbits

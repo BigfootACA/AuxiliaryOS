@@ -18,6 +18,7 @@
 #define REGISTER_TPIDR UINT64_C(0xfedcba9876543210)
 #define REGISTER_LOWER UINT64_C(0x2143658701234567)
 #define REGISTER_POLICY (VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_REGISTERS)
+#define SCTLR_WRITE_POLICY (REGISTER_POLICY|VIRT_RUN_ARM64_NV_SCTLR_WRITES)
 
 typedef enum register_fixture_constant{
 	REGISTER_ORDER=3,
@@ -41,6 +42,7 @@ extern char native_nv_read_sctlr[],native_nv_write_sctlr[],native_nv_read_vbar[]
 extern char native_nv_read_tpidr[],native_nv_write_tpidr[],native_nv_read_tpidr_x0[];
 extern char native_nv_read_tpidr_xzr[],native_nv_write_tpidr_xzr[],native_nv_read_vbar_xzr[],native_nv_write_vbar_xzr[];
 extern char native_nv_read_sctlr_xzr[],native_nv_read_lower_tpidr[],native_nv_read_lower_vbar[],native_nv_register_loop[];
+extern char native_nv_write_sctlr_xzr[],native_nv_sctlr_write_loop[],native_nv_write_lower_sctlr[];
 static unsigned passed,failed;
 
 static bool check(bool success,const char*message){
@@ -117,9 +119,9 @@ static int execute(register_fixture*f,const char*entry,unsigned policy,virt_exit
 	return ETIMEDOUT;
 }
 
-static bool completed(register_fixture*f,const char*entry){
+static bool completed_policy(register_fixture*f,const char*entry,unsigned policy){
 	virt_exit exit={0};
-	int error=execute(f,entry,REGISTER_POLICY,VIRT_EXIT_HVC,&exit);
+	int error=execute(f,entry,policy,VIRT_EXIT_HVC,&exit);
 	bool valid=!error&&exit.reason==VIRT_EXIT_HVC;
 	if(!check(valid,"opted-in register execution reaches its real HVC continuation")){
 		log_error(
@@ -128,6 +130,10 @@ static bool completed(register_fixture*f,const char*entry){
 		);
 	}
 	return valid;
+}
+
+static bool completed(register_fixture*f,const char*entry){
+	return completed_policy(f,entry,REGISTER_POLICY);
 }
 
 static void unhandled(register_fixture*f,const char*entry,unsigned policy){
@@ -141,9 +147,55 @@ static void unhandled(register_fixture*f,const char*entry,unsigned policy){
 	);
 }
 
+static void sctlr_write_cases(register_fixture*f){
+	virt_exit exit={0};
+	uint64_t original=f->initial.sys[NATIVE_SCTLR];
+	uint64_t canonical=ARM64_STAGE1_SCTLR_EL2_RES1|ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I;
+	check(
+		virt_vcpu_run_flags(f->vcpu,REGISTER_BUDGET_US,VIRT_RUN_ARM64_NV_SCTLR_WRITES,&exit)==EINVAL,
+		"unchanged SCTLR writes require virtual EL2"
+	);
+	f->initial.x[0]=canonical;
+	unhandled(f,native_nv_write_sctlr,REGISTER_POLICY);
+	unsigned writes_only=VIRT_RUN_ARM64_NV_EL2|VIRT_RUN_ARM64_NV_SCTLR_WRITES;
+	if(completed_policy(f,native_nv_write_sctlr,writes_only))
+		check(f->actual.sys[NATIVE_SCTLR]==original&&f->actual.x[0]==canonical,"write assistance does not require read assistance");
+	unhandled(f,native_nv_read_sctlr,writes_only);
+	unhandled(f,native_nv_write_tpidr,writes_only);
+	unhandled(f,native_nv_write_lower_sctlr,SCTLR_WRITE_POLICY);
+	if(completed_policy(f,native_nv_write_sctlr,SCTLR_WRITE_POLICY))
+		check(f->actual.sys[NATIVE_SCTLR]==original&&f->actual.x[0]==canonical,
+			"separate opt-in executes a canonical same-value SCTLR write and preserves its operand");
+	f->initial.x[0]=canonical^ARM64_STAGE1_SCTLR_C;
+	unhandled(f,native_nv_write_sctlr,SCTLR_WRITE_POLICY);
+	f->initial.x[0]=canonical|(UINT64_C(1)<<27);
+	unhandled(f,native_nv_write_sctlr,SCTLR_WRITE_POLICY);
+	f->initial.x[0]=canonical;
+	unhandled(f,native_nv_write_sctlr_xzr,SCTLR_WRITE_POLICY);
+	check(f->actual.sys[NATIVE_SCTLR]==original,"XZR zero write remains an architectural change and exits");
+	f->initial.sys[NATIVE_SCTLR]|=UINT64_C(1)<<14;
+	f->initial.x[0]=canonical;
+	unhandled(f,native_nv_write_sctlr,SCTLR_WRITE_POLICY);
+	f->initial.sys[NATIVE_SCTLR]=original;
+	check(!controls(f,ARM64_STAGE1_SCTLR_EL2_RES1|ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I),
+		"restore canonical SCTLR before the masked deadline test");
+	f->initial.x[0]=canonical;
+	uint64_t start=timer_read_milliseconds();
+	int error=execute(f,native_nv_sctlr_write_loop,SCTLR_WRITE_POLICY,VIRT_EXIT_TIMESLICE,&exit);
+	check(
+		!error&&exit.reason==VIRT_EXIT_TIMESLICE&&timer_read_milliseconds()-start<1000&&
+		f->actual.x[20]>0&&(f->actual.pstate&UINT64_C(0x3c0))==UINT64_C(0x3c0),
+		"masked loops of unchanged SCTLR writes retain the independent deadline"
+	);
+}
+
 static void scalar_cases(register_fixture*f){
 	virt_exit exit={0};
 	check(virt_vcpu_run_flags(f->vcpu,REGISTER_BUDGET_US,VIRT_RUN_ARM64_NV_REGISTERS,&exit)==EINVAL,"register assistance requires NV");
+	check(
+		virt_vcpu_run_flags(f->vcpu,REGISTER_BUDGET_US,VIRT_RUN_ARM64_NV_SCTLR_WRITES,&exit)==EINVAL,
+		"unchanged SCTLR write assistance requires NV"
+	);
 	unhandled(f,native_nv_read_sctlr,VIRT_RUN_ARM64_NV_EL2);
 	unhandled(f,native_nv_read_vbar,VIRT_RUN_ARM64_NV_EL2);
 	unhandled(f,native_nv_write_tpidr,VIRT_RUN_ARM64_NV_EL2);
@@ -170,6 +222,7 @@ static void scalar_cases(register_fixture*f){
 	f->initial.sys[NATIVE_SCTLR]|=UINT64_C(1)<<14;
 	unhandled(f,native_nv_read_sctlr,REGISTER_POLICY);
 	f->initial.sys[NATIVE_SCTLR]=physical;
+	sctlr_write_cases(f);
 }
 
 static void control_cases(register_fixture*f){
@@ -180,6 +233,15 @@ static void control_cases(register_fixture*f){
 		for(unsigned i=0;i<ARRAY_SIZE(fields);i++)if(bits&(1U<<i))canonical|=fields[i];
 		if(!check(!controls(f,canonical),"construct each supported canonical SCTLR through the common converter"))break;
 		if(completed(f,native_nv_read_sctlr))check(f->actual.x[10]==canonical,"hardware control reads preserve all canonical EL2 bits");
+		f->initial.x[0]=canonical;
+		if(completed_policy(f,native_nv_write_sctlr,SCTLR_WRITE_POLICY))
+			check(f->actual.sys[NATIVE_SCTLR]==f->initial.sys[NATIVE_SCTLR]&&f->actual.x[0]==canonical,
+				"unchanged writes retain every supported effective SCTLR vector and operand");
+		f->initial.x[0]=canonical&~ARM64_STAGE1_SCTLR_EL2_RES1;
+		if(completed_policy(f,native_nv_write_sctlr,SCTLR_WRITE_POLICY))
+			check(f->actual.sys[NATIVE_SCTLR]==f->initial.sys[NATIVE_SCTLR],"ignored RES1 clearing preserves the same effective control");
+		if(!bits&&completed_policy(f,native_nv_write_sctlr_xzr,SCTLR_WRITE_POLICY))
+			check(f->actual.sys[NATIVE_SCTLR]==f->initial.sys[NATIVE_SCTLR],"XZR writes the unchanged all-RES1 canonical control");
 	}
 	check(!controls(f,ARM64_STAGE1_SCTLR_EL2_RES1|ARM64_STAGE1_SCTLR_M|ARM64_STAGE1_SCTLR_C|ARM64_STAGE1_SCTLR_I),"restore cached controls");
 }

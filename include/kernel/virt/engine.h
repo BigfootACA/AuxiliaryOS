@@ -32,6 +32,7 @@ typedef enum virt_engine_feature{
 	VIRT_ENGINE_ARM64_NV_TRANSLATION_READS=1U<<10,
 	VIRT_ENGINE_ARM64_NV_AT=1U<<11,
 	VIRT_ENGINE_ARM64_NV_REGISTERS=1U<<12,
+	VIRT_ENGINE_ARM64_NV_SCTLR_WRITES=1U<<13,
 }virt_engine_feature;
 
 typedef enum virt_run_flag{
@@ -59,6 +60,12 @@ typedef enum virt_run_flag{
 	 * reads/identical writes and keep TPIDR_EL2 in state.tpidr_el2. Changed
 	 * VBAR and every SCTLR write still exit for client validation. */
 	VIRT_RUN_ARM64_NV_REGISTERS=1U<<4,
+	/* With NV_EL2, normalize canonical SCTLR_EL2 RES1 fields and complete
+	 * only exact unchanged writes, including the effective physical MSR.
+	 * The caller retains a stable shared control snapshot and must perform
+	 * any required first-write notification before opting in. Other writes
+	 * still exit. Independent of NV_REGISTERS read/thread assistance. */
+	VIRT_RUN_ARM64_NV_SCTLR_WRITES=1U<<5,
 }virt_run_flag;
 
 typedef enum virt_cpu_line{

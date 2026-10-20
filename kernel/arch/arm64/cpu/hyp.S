@@ -192,7 +192,8 @@ END_ASM_FUNC(hyp_proc_call_nop)
 DECL_ASM_FUNC(hyp_proc_call_info)
 	str xzr, [x0, #HYP_CONTEXT_X(0)]
 	mov x1, #HYP_ABI_VERSION
-	mov x2, #HYP_FEATURES
+	movz x2, #(HYP_FEATURES&0xffff)
+	movk x2, #((HYP_FEATURES>>16)&0xffff),lsl #16
 	mrs x3, id_aa64pfr0_el1
 	ubfx x3, x3, #24, #4
 	cbz x3, .Lhyp_info_no_gic

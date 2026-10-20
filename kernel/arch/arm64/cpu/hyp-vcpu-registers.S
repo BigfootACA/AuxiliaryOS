@@ -24,6 +24,7 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	ldr x3, =NATIVE_NV_SCTLR_ISS
 	cmp x2, x3
 	b.eq .Lregister_sctlr
+	tbz x6, #NRUN_NV_REGISTERS_BIT, .Lregister_unhandled
 	ldr x3, =NATIVE_NV_VBAR_ISS
 	cmp x2, x3
 	b.eq .Lregister_vbar
@@ -53,10 +54,17 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	msr vbar_el1, x3
 	b .Lregister_done
 .Lregister_sctlr:
-	/* Every write reaches its client, including first-write warnings.
-	 * Inverse conversion is exact only for the common supported vector. */
-	tbz x1, #0, .Lregister_unhandled
+	/* Read/thread assistance alone never authorizes a write. The separate
+	 * write policy requires a leased snapshot and prior client notification. */
+	tbz x1, #0, .Lregister_sctlr_write_policy
+	tbz x6, #NRUN_NV_REGISTERS_BIT, .Lregister_unhandled
+	b .Lregister_sctlr_convert
+.Lregister_sctlr_write_policy:
+	tbz x6, #NRUN_NV_SCTLR_WRITES_BIT, .Lregister_unhandled
+.Lregister_sctlr_convert:
+	/* Inverse conversion is exact only for the common supported vector. */
 	mrs x2, sctlr_el1
+	mov x5, x2
 	ldr x4, =NATIVE_NV_SCTLR_COMMON
 	and x3, x2, x4
 	bic x2, x2, x4
@@ -65,6 +73,17 @@ DECL_ASM_FUNC(hyp_vcpu_emulate_register)
 	b.ne .Lregister_unhandled
 	ldr x4, =NATIVE_NV_SCTLR_EL2_RES1
 	orr x3, x3, x4
+	tbnz x1, #0, .Lregister_read
+	mov x2, x3
+	bl .Lregister_operand
+	ldr x4, =NATIVE_NV_SCTLR_EL2_RES1
+	orr x3, x3, x4
+	cmp x3, x2
+	b.ne .Lregister_unhandled
+	/* Preserve the architectural write even when the complete vector is
+	 * unchanged. No shared client register or physical EL2 bank is changed. */
+	msr sctlr_el1, x5
+	b .Lregister_done
 .Lregister_read:
 	ubfx x4, x1, #5, #5
 	cmp x4, #31
