@@ -337,6 +337,74 @@ $(O)/utils/efi-fixtures/codec-uefi.bin: $(O)/utils/efi-fixtures/codec-reference.
 $(O)/utils/efi-fixtures/codec-tiano.bin: $(O)/utils/efi-fixtures/codec-reference.bin
 	$(EDK2_DIR)/BaseTools/Source/C/bin/TianoCompress -e $< -o $@
 
+$(O)/utils/efi-fixtures/extract-standard.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_COMPRESSION -c PI_STD -o $@ $<
+
+$(O)/utils/efi-fixtures/extract-crc.sec: $(O)/utils/efi-fixtures/extract-standard.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_GUID_DEFINED -o $@ $< $<
+
+$(O)/utils/efi-fixtures/extract-tiano.bin: $(O)/utils/efi-fixtures/fv-child.pe32.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/TianoCompress -e $< -o $@
+
+$(O)/utils/efi-fixtures/extract-tiano.sec: $(O)/utils/efi-fixtures/extract-tiano.bin
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_GUID_DEFINED -g a31280ad-481e-41b6-95e8-127f4c984779 \
+		-r PROCESSING_REQUIRED -o $@ $<
+
+$(O)/utils/efi-fixtures/extract-custom.sec: $(O)/utils/efi-fixtures/fv-child.pe32.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_GUID_DEFINED -g 9396acbc-ef4f-40d4-a43a-d0c7a3ddb5e1 \
+		-r PROCESSING_REQUIRED -r AUTH_STATUS_VALID -o $@ $<
+
+$(O)/utils/efi-fixtures/extract-standard.ffs: $(O)/utils/efi-fixtures/extract-standard.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec11 -s -i $< -o $@
+
+$(O)/utils/efi-fixtures/extract-crc.ffs: $(O)/utils/efi-fixtures/extract-crc.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec12 -s -i $< -o $@
+
+$(O)/utils/efi-fixtures/extract-tiano.ffs: $(O)/utils/efi-fixtures/extract-tiano.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec13 -s -i $< -o $@
+
+$(O)/utils/efi-fixtures/extract-custom.ffs: $(O)/utils/efi-fixtures/extract-custom.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_APPLICATION -g 2b85345a-79bd-46b4-80ca-50404fd7ec14 -s -i $< -o $@
+
+efi-extract-ffs := $(addprefix $(O)/utils/efi-fixtures/extract-,$(addsuffix .ffs,standard crc tiano custom))
+$(O)/utils/efi-fixtures/fv-extract.fv: $(efi-extract-ffs)
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFv -b 0x1000 -n 16 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
+		--FvNameGuid 7eb5a8b2-4432-49b7-a283-9bbf9f4720be -F FALSE $(foreach f,$^,-f $(f)) -o $@
+
+$(O)/utils/efi-fixtures/extraction-driver.c.o: $(TOPDIR)/utils/efi-fixtures/extraction-driver.c $(TOPDIR)/utils/efi-fixtures/extraction-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/extraction-probe.c.o: $(TOPDIR)/utils/efi-fixtures/extraction-probe.c $(TOPDIR)/utils/efi-fixtures/extraction-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -c $< -o $@
+
+$(O)/utils/efi-fixtures/extraction-fault.c.o: $(TOPDIR)/utils/efi-fixtures/extraction-probe.c $(TOPDIR)/utils/efi-fixtures/extraction-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_EXTRACTION_FAULT -c $< -o $@
+
+$(O)/utils/efi-fixtures/extraction-removed.c.o: $(TOPDIR)/utils/efi-fixtures/extraction-probe.c $(TOPDIR)/utils/efi-fixtures/extraction-contract.h
+	@mkdir -p $(@D)
+	$(CC) $(efi-fixture-flags) -DEFI_EXTRACTION_REMOVE -c $< -o $@
+
+$(O)/utils/efi-fixtures/extraction-driver.efi: $(O)/utils/efi-fixtures/extraction-driver.elf
+	$(EFI_GENFW) -e UEFI_DRIVER -o $@ $<
+
+$(O)/utils/efi-fixtures/extraction-driver.bin.o: $(O)/utils/efi-fixtures/extraction-driver.efi
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
+
+efi-extract-blob-names := codec-reference.bin codec-uefi.bin extract-crc.sec
+efi-extract-blob-targets := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .o,$(efi-extract-blob-names)))
+$(efi-extract-blob-targets): $(O)/utils/efi-fixtures/%.o: $(O)/utils/efi-fixtures/%
+	cd $(@D) && $(OBJCOPY) -I binary -O elf64-littleaarch64 -B aarch64 $(notdir $<) $(notdir $@)
+
+efi-extract-native-targets := $(addprefix $(O)/utils/efi-fixtures/,$(addsuffix .elf,extraction-probe extraction-fault extraction-removed))
+$(efi-extract-native-targets): $(O)/utils/efi-fixtures/%.elf: $(O)/utils/efi-fixtures/%.c.o \
+	$(O)/utils/efi-fixtures/extraction-driver.bin.o $(efi-extract-blob-targets) $(EDK2_DIR)/BaseTools/Scripts/GccBase.lds
+	+$(CC) -flto=jobserver -ffixed-x18 -nostdlib -no-pie -Wl,-n,--gc-sections,--no-undefined,--entry=efi_entry,--emit-relocs \
+		-Wl,-u,memcpy,-u,memset -Wl,--build-id=none -Wl,--defsym=PECOFF_HEADER_SIZE=0x228 -Wl,-z,common-page-size=4096 \
+		-Wl,-T,$(EDK2_DIR)/BaseTools/Scripts/GccBase.lds $(filter %.o,$^) -o $@
+
 uefi-decompress-host-flags := -std=gnu23 -O1 -g -flto -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer
 uefi-decompress-host-objects := $(addprefix $(O)/utils/efi-fixtures/host-,$(addsuffix .c.o,bitstream huffman decode))
 $(O)/utils/efi-fixtures/decompress-host-test.c.o: $(TOPDIR)/utils/efi-fixtures/decompress-host-test.c $(TOPDIR)/include/uefi-decompress.h
