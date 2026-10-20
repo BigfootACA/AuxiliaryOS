@@ -70,6 +70,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-edid-consumer-selftest.c.
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-load-source-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-fv2-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-extraction-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-dxe-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-resource-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-database-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-hii-string-selftest.c.o

@@ -4,6 +4,8 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -ffixed-x18 \
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
 
+include $(TOPDIR)/utils/efi-fixtures/dxe/Makefile
+
 $(O)/utils/efi-fixtures/nv-fault.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
 	@mkdir -p $(@D)
 	$(CC) $(efi-fixture-flags) -c $< -o $@
