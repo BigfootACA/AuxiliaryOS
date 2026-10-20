@@ -179,6 +179,25 @@ int efi_arm64_cpu_resume_image(efi_execution*image){
 	return resume_level(image->domain,efi_arm64_cpu_current_level(image));
 }
 
+bool efi_arm64_cpu_vector_restore_allowed_locked(efi_arm64_cpu_state*state,uint64_t vector){
+	if(!state||!vector||(vector&(ARM64_EMULATED_VECTOR_ALIGNMENT-1))||
+		vector>UINT64_MAX-ARM64_EMULATED_VECTOR_ALIGNMENT||state->translation.regime!=ARM64_STAGE1_REGIME_EL2)return false;
+	if(!(state->translation.registers[ARM64_STAGE1_SCTLR]&ARM64_STAGE1_SCTLR_M))return false;
+	const arm64_stage1_context context={.level=ARM64_STAGE1_EL2};
+	arm64_stage1_physical_ops operations=efi_arm64_physical_ops;
+	operations.read_authorized=efi_arm64_table_read_immutable_locked;
+	for(size_t done=0;done<ARM64_EMULATED_VECTOR_ALIGNMENT;){
+		arm64_stage1_translation result;
+		int error=arm64_stage1_translate(
+			&state->translation,&operations,state,vector+done,ARM64_EMULATED_VECTOR_ALIGNMENT-done,
+			ARM64_STAGE1_READ|ARM64_STAGE1_EXECUTE,&context,&result
+		);
+		if(error)return false;
+		done+=result.span;
+	}
+	return true;
+}
+
 int efi_arm64_cpu_probe_level(efi_execution*image,arm64_stage1_level level,uint64_t address,size_t size,uint32_t permissions){
 	if(!image||!image->domain||!size||address>UINT64_MAX-size)return EINVAL;
 	efi_arm64_cpu_state*bound=NULL;

@@ -38,6 +38,7 @@ void efi_el1_release_lease(efi_el1_thread*thread){
 	efi_arm64_cpu_state*state=thread->translation_lease;
 	thread->translation_lease=NULL;
 	thread->unchanged_writes=false;
+	thread->restore_vbar=false;
 	if(state)efi_arm64_cpu_run_release(state);
 }
 
@@ -74,6 +75,7 @@ int efi_el1_export(efi_execution*image,task*owner,cpu_context_aarch64*context,bo
 		efi_arm64_cpu_run_acquire_locked(shared);
 		thread->translation_lease=shared;
 		thread->unchanged_writes=notified;
+		if(nv)thread->restore_vbar=efi_arm64_cpu_vector_restore_allowed_locked(shared,image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR]);
 	}
 	efi_arm64_cpu_end(shared);
 	if(error)return error;

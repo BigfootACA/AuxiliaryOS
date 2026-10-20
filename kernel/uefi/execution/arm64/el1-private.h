@@ -26,6 +26,7 @@ typedef struct efi_el1_thread{
 	bool initialized;
 	bool exception_pending;
 	bool unchanged_writes;
+	bool restore_vbar;
 	efi_arm64_cpu_state*translation_lease;
 }efi_el1_thread;
 

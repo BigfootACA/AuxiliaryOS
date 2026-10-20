@@ -89,6 +89,10 @@ extern int efi_arm64_table_refresh(efi_arm64_cpu_state*state);
  * Only immutable object-owned table chunks use their retained backing;
  * every other descriptor still needs current physical VMA authorization. */
 extern int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,size_t size);
+/* Reject every guest-owned table, even when its current contents are valid.
+ * The caller holds cpu_begin locks and retains a run lease through use. */
+extern int efi_arm64_table_read_immutable_locked(void*context,uint64_t address,void*data,size_t size);
+extern bool efi_arm64_cpu_vector_restore_allowed_locked(efi_arm64_cpu_state*state,uint64_t vector);
 extern const arm64_stage1_physical_ops efi_arm64_physical_ops;
 extern int efi_arm64_cpu_begin(efi_domain*domain,efi_arm64_cpu_state**state);
 extern int efi_arm64_cpu_begin_level(efi_domain*domain,arm64_stage1_level level,efi_arm64_cpu_state**state);

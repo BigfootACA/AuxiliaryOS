@@ -90,7 +90,7 @@ uint64_t efi_arm64_table_allocate(efi_arm64_cpu_state*state){
 	return 0;
 }
 
-int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,size_t size){
+int efi_arm64_table_read_immutable_locked(void*context,uint64_t address,void*data,size_t size){
 	efi_arm64_cpu_state*state=context;
 	if(!state||!data||!size)return EFAULT;
 	if(size==sizeof(uint64_t)&&!(address&(sizeof(uint64_t)-1))){
@@ -104,6 +104,12 @@ int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,size_t s
 			return 0;
 		}
 	}
+	return EFAULT;
+}
+
+int efi_arm64_table_read_locked(void*context,uint64_t address,void*data,size_t size){
+	if(!context||!data||!size)return EFAULT;
+	if(!efi_arm64_table_read_immutable_locked(context,address,data,size))return 0;
 	return efi_arm64_physical_ops.read_authorized(context,address,data,size);
 }
 

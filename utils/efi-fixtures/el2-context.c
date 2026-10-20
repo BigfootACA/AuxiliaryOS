@@ -176,6 +176,12 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	__asm__ volatile("mrs %0,vbar_el2; mrs %1,vbar_el1":"=r"(cleared_vector),"=r"(retained_lower));
 	__asm__ volatile("msr vbar_el1,%0; msr vbar_el2,%1; isb"::"r"(lower_vector),"r"(vectors.uintn):"memory");
 	zero_vector=zero_vector&&!cleared_vector&&retained_lower==vectors.uintn;
+	uint64_t iterations=128,restored_vector;
+	__asm__ volatile(
+		"1: msr vbar_el2,xzr; msr vbar_el2,%2; subs %0,%0,#1; b.ne 1b; mrs %1,vbar_el2"
+		:"+&r"(iterations),"=r"(restored_vector):"r"(vectors.uintn):"cc","memory"
+	);
+	zero_vector=zero_vector&&restored_vector==vectors.uintn;
 	efi_el2_context_enter();
 	uint64_t observed1,observed2;
 	__asm__ volatile("mrs %0,CurrentEL; mrs %1,tpidr_el1; mrs %2,tpidr_el2":"=r"(level),"=r"(observed1),"=r"(observed2));

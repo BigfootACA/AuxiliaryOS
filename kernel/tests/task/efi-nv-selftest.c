@@ -11,6 +11,7 @@
 #include<kernel/tests/selftest.h>
 #include<kernel/time/timer.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/memory.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/soc/cpu.h>
 #include"../../uefi/execution/arm64/el1-private.h"
@@ -89,6 +90,91 @@ done:
 	efi_domain_unref(foreign);
 }
 
+static void vector_policy_test(efi_execution*image,task*owner,cpu_context_aarch64*frame){
+	efi_domain*domain=image->domain;
+	uintn_t vector=0,mutable=0;
+	efi_memory_region*region=NULL;
+	uint64_t original=0;
+	mm_struct*mm=NULL;
+	if(!check(
+		efi_domain_allocate_owned(domain,efi_loader_code,1,VM_READ|VM_EXEC,&vector)==EFI_SUCCESS,
+		"allocate a complete RX vector page for the native restore grant"
+	))goto done;
+	image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR]=vector;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export a vector using the immutable firmware S1 tables"))goto done;
+	check(
+		image->el1->translation_lease&&image->el1->restore_vbar,
+		"only a full RX walk through immutable table backing grants entry-vector restoration"
+	);
+	efi_el1_release_lease(image->el1);
+	check(!image->el1->restore_vbar,"the vector grant is revoked together with each completed native lease");
+	efi_arm64_cpu_state*state;
+	if(!check(!efi_arm64_cpu_begin_level(domain,ARM64_STAGE1_EL2,&state),"inspect the actual immutable vector path"))goto done;
+	check(
+		!efi_arm64_cpu_vector_restore_allowed_locked(state,vector+1)&&!efi_arm64_cpu_vector_restore_allowed_locked(state,0),
+		"misaligned and absent vectors cannot obtain a restore grant"
+	);
+	original=state->translation.registers[ARM64_STAGE1_TTBR0];
+	efi_arm64_cpu_end(state);
+	if(!check(
+		efi_domain_allocate_owned(domain,efi_loader_data,1,VM_READ|VM_WRITE,&mutable)==EFI_SUCCESS,
+		"allocate a separate guest-owned root clone"
+	))goto done;
+	mm=efi_domain_mm_get(domain);
+	if(!check(mm&&!mm_copy_to_user(mm,mutable,(void*)mm_phys_to_virt(original),PAGE_SIZE),"clone the valid root without changing its leaves"))goto done;
+	if(!check(
+		!efi_arm64_cpu_write_level_frame(domain,ARM64_STAGE1_EL2,NULL,ARM64_STAGE1_TTBR0,mutable),
+		"install the valid guest-controlled S1 root through the ordinary MMU path"
+	))goto done;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export the still-executable vector under a mutable root"))goto done;
+	check(!image->el1->restore_vbar,"valid guest-owned table contents never substitute for immutable table ownership");
+	efi_el1_release_lease(image->el1);
+	check(
+		!efi_arm64_cpu_probe_level(image,ARM64_STAGE1_EL2,vector,2048,VM_READ|VM_EXEC),
+		"the ordinary vector check still accepts valid guest-controlled mappings"
+	);
+	if(!check(
+		!efi_arm64_cpu_write_level_frame(domain,ARM64_STAGE1_EL2,NULL,ARM64_STAGE1_TTBR0,original),
+		"restore the host-owned root before testing protection invalidation"
+	))goto done;
+	if(!check(
+		efi_domain_protect_owned(domain,vector,1,efi_loader_code,VM_READ)==EFI_SUCCESS,
+		"revoke vector execute access through the actual ownership API"
+	))goto done;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export after vector permission revocation"))goto done;
+	check(!image->el1->restore_vbar,"RX authorization is repeated after permission changes and refuses NX vectors");
+	efi_el1_release_lease(image->el1);
+	if(!check(efi_domain_free_owned(domain,vector,1)==EFI_SUCCESS,"release the original vector allocation"))goto done;
+	vector=0;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export after the vector allocation was freed"))goto done;
+	uint64_t freed_vector=image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR];
+	check(
+		image->el1->restore_vbar&&!efi_arm64_cpu_probe_level(image,ARM64_STAGE1_EL2,freed_vector,2048,VM_READ|VM_EXEC),
+		"returning pages to private conventional RAM reevaluates its restored RWX access instead of retaining stale NX"
+	);
+	efi_el1_release_lease(image->el1);
+	if(!check(
+		efi_domain_allocate_region(domain,efi_loader_code,PAGE_SIZE,VM_READ|VM_EXEC,&region)==EFI_SUCCESS,
+		"allocate an independently revocable vector mapping"
+	))goto done;
+	image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR]=mm_pinned_phys(region->memory);
+	if(!check(!efi_el1_export(image,owner,frame,true),"export the independently mapped RX vector"))goto done;
+	check(image->el1->restore_vbar,"the complete object-owned vector is authorized before revocation");
+	efi_el1_release_lease(image->el1);
+	if(!check(efi_domain_release_region(domain,region)==EFI_SUCCESS,"remove the vector's actual physical mapping"))goto done;
+	region=NULL;
+	if(!check(!efi_el1_export(image,owner,frame,true),"export after removing the actual vector mapping"))goto done;
+	check(!image->el1->restore_vbar,"mapping revocation prevents a stale vector grant at the next native entry");
+done:
+	efi_el1_release_lease(image->el1);
+	image->arm64_cpu.el2_registers[ARM64_EMULATED_VBAR]=0;
+	if(original)(void)efi_arm64_cpu_write_level_frame(domain,ARM64_STAGE1_EL2,NULL,ARM64_STAGE1_TTBR0,original);
+	if(mutable)(void)efi_domain_free_owned(domain,mutable,1);
+	if(vector)(void)efi_domain_free_owned(domain,vector,1);
+	if(region)(void)efi_domain_release_region(domain,region);
+	mm_unref(mm);
+}
+
 static bool export_policy_test(efi_domain*domain){
 	efi_execution*image=zalloc(sizeof(*image));
 	cpu_context_aarch64*frame=zalloc(sizeof(*frame));
@@ -114,6 +200,7 @@ static bool export_policy_test(efi_domain*domain){
 		"post-warning native export enables unchanged writes only with the retained shared lease");
 	efi_el1_release_lease(image->el1);
 	check(!image->el1->translation_lease&&!image->el1->unchanged_writes,"completed native runs revoke their per-run write permission");
+	vector_policy_test(image,owner,frame);
 	valid=true;
 done:
 	if(image)efi_el1_release(image);
