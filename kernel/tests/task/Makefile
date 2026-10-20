@@ -5,6 +5,8 @@ include $(TOPDIR)/kernel/tests/task/acpi-generation-selftest/Makefile
 target-kernel-tests-task += $(target-kernel-tests-task-efi-firmware)
 target-kernel-tests-task += $(O)/kernel/tests/task/exec-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/te-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/efi-te-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-resource-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pinned-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o
