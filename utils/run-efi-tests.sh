@@ -96,6 +96,7 @@ summary_pattern+='|EFI firmware volume self test done:'
 summary_pattern+='|EFI FV2 self test done:'
 summary_pattern+='|EFI extraction self test done:'
 summary_pattern+='|EFI DXE self test done:'
+summary_pattern+='|TE self test done:|EFI TE self test done:'
 summary_pattern+='|EFI cache self test done:'
 summary_pattern+='|ARM64 stage1 self test done:|EFI ARM64 CPU self test done:|EFI ARM64 native self test done:'
 summary_pattern+='|EFI identity table self test done:'
@@ -169,6 +170,7 @@ build_targets+=("$BUILD_DIR/utils/efi-fixtures/fv-extract.fv" "$BUILD_DIR/utils/
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-probe.efi" "$BUILD_DIR/utils/efi-fixtures/extraction-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/extraction-removed.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/dxe-probe.efi" "$BUILD_DIR/utils/efi-fixtures/dxe-fault.efi")
+build_targets+=("$BUILD_DIR/utils/efi-fixtures/te-native.te" "$BUILD_DIR/utils/efi-fixtures/te-parent.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cache-probe.efi" "$BUILD_DIR/utils/efi-fixtures/cache-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/mmu-probe.efi" "$BUILD_DIR/utils/efi-fixtures/mmu-fault.efi")
 build_targets+=("$BUILD_DIR/utils/efi-fixtures/cached-register-probe.efi")
@@ -205,6 +207,8 @@ mkdir -p "$LOGDIR/initramfs"
 mkdir -p "$LOGDIR/initramfs/efi"
 cp "$BUILD_DIR/utils/efi-fixtures/"{dxe-probe,dxe-fault}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{dxe-probe,dxe-fault}.efi
+cp "$BUILD_DIR/utils/efi-fixtures/"{te-native.te,te-parent.efi} "$LOGDIR/initramfs/efi/"
+chmod 755 "$LOGDIR/initramfs/efi/"{te-native.te,te-parent.efi}
 cp "$BUILD_DIR/utils/efi-fixtures/"{probe,error,fault,hold,args,runtime,rtc,callback,callback-fault,protocol}.efi "$LOGDIR/initramfs/efi/"
 cp "$BUILD_DIR/utils/efi-fixtures/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi "$LOGDIR/initramfs/efi/"
 chmod 755 "$LOGDIR/initramfs/efi/"{watchdog-probe,watchdog-cancel,watchdog-bad-data}.efi
@@ -362,6 +366,7 @@ run_case(){
 	if [ "$checks" = fv2 ]&&[ "${EFI_FV2_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = extraction ]&&[ "${EFI_EXTRACTION_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = dxe ]&&[ "${EFI_DXE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
+	if [ "$checks" = te ]&&[ "${EFI_TE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	if [ "$checks" = memory_attribute ]&&[ "${EFI_MEMORY_ATTRIBUTE_NATIVE_EL1:-0}" = 1 ];then virtualization=on;fi
 	local machine=(-machine "virt,virtualization=$virtualization,gic-version=$GIC_VERSION" -accel "$QEMU_ACCEL" -cpu "$QEMU_CPU"
 		-smp "$cpus" -m "$memory" -display none -monitor none -no-reboot)
@@ -394,6 +399,18 @@ run_case(){
 		return 1
 	fi
 	grep -aq 'Powering off' "$log"
+	if [ "$checks" = te ];then
+		grep -aEq 'TE self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI TE self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aEq 'EFI DXE self test done: [1-9][0-9]* passed, 0 failed' "$log"
+		grep -aq 'EFI TE native relocation and page geometry passed' "$log"
+		grep -aq 'EFI TE buffer LoadImage and StartImage passed' "$log"
+		grep -aq 'EFI DXE Services, GCD and real dependency dispatch passed' "$log"
+		if [ "${EFI_TE_NATIVE_EL1:-0}" = 1 ];then grep -aq 'EFI TE native execution: el1' "$log";fi
+		printf 'PASS: %s (%s, %s vCPUs)\n' "$name" "$QEMU_ACCEL" "$cpus"
+		grep -aE '(TE|EFI DXE).*(passed|self test done:|native execution:)' "$log"
+		return
+	fi
 	if [ "$checks" = dxe ];then
 		grep -aEq 'EFI DXE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 		grep -aq 'EFI DXE Services, GCD and real dependency dispatch passed' "$log"
@@ -610,6 +627,9 @@ run_case(){
 	grep -aq 'EFI extraction concurrent volume removal passed' "$log"
 	grep -aEq 'EFI DXE self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aq 'EFI DXE Services, GCD and real dependency dispatch passed' "$log"
+	grep -aEq 'TE self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aEq 'EFI TE self test done: [1-9][0-9]* passed, 0 failed' "$log"
+	grep -aq 'EFI TE buffer LoadImage and StartImage passed' "$log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$log"
@@ -697,6 +717,7 @@ selectors+=',efi-firmware'
 selectors+=',efi-fv2'
 selectors+=',efi-extraction'
 selectors+=',efi-dxe'
+selectors+=',te,efi-te'
 selectors+=',efi-cache'
 selectors+=',arm64-stage1,efi-arm64-cpu,efi-arm64-native'
 selectors+=',efi-identity'
@@ -733,6 +754,11 @@ fi
 if [ "${EFI_DXE_ONLY:-0}" = 1 ];then
 	run_case dxe-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-dxe kernel_only_test" dxe
 	run_case dxe-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=efi-dxe kernel_only_test" dxe
+	exit
+fi
+if [ "${EFI_TE_ONLY:-0}" = 1 ];then
+	run_case te-smp1 1 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=pe,te,efi-te,efi-dxe kernel_only_test" te
+	run_case te-smp4 4 "loglevel=$EFI_TEST_LOGLEVEL driver_selftest=pe,te,efi-te,efi-dxe kernel_only_test" te
 	exit
 fi
 if [ "${EFI_FV2_ONLY:-0}" = 1 ];then
@@ -926,6 +952,9 @@ if [ "${SKIP_UEFI:-0}" != 1 ]&&[ -f "$UEFI_CODE" ]&&[ -f "$UEFI_VARS" ];then
 	grep -aq 'EFI extraction concurrent volume removal passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI DXE self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aq 'EFI DXE Services, GCD and real dependency dispatch passed' "$LOGDIR/uefi.log"
+	grep -aEq 'TE self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aEq 'EFI TE self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
+	grep -aq 'EFI TE buffer LoadImage and StartImage passed' "$LOGDIR/uefi.log"
 	grep -aEq 'EFI cache self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 stage1 self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"
 	grep -aEq 'ARM64 memory instruction self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/uefi.log"

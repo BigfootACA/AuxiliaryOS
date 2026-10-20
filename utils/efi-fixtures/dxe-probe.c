@@ -71,6 +71,33 @@ static void efiapi notification(efi_event event,void*context){
 	state->notifications++;
 }
 
+static bool te_source(efi_handle image,efi_handle volume){
+	const efi_guid path_guid=EFI_DEVICE_PATH_PROTOCOL_GUID;
+	const efi_device_path_protocol*source=NULL;
+	efi_boot_services*boot=table->boot_services;
+	if(boot->handle_proto(volume,&path_guid,(void**)&source)!=EFI_SUCCESS)return false;
+	uint8_t path[256];
+	size_t used=0;
+	while(source->type!=DEVICE_PATH_TYPE_END){
+		if(source->length<sizeof(*source)||used+source->length>128)return false;
+		memcpy(path+used,source,source->length);
+		used+=source->length;
+		source=(const void*)((const uint8_t*)source+source->length);
+	}
+	media_fw_vol_filepath_device_path file={
+		.header={MEDIA_DEVICE_PATH,MEDIA_PIWG_FW_FILE_DP,sizeof(file)},
+		.fv_file_name=DXE_FILE_GUID(DXE_TE),
+	};
+	memcpy(path+used,&file,sizeof(file));
+	efi_device_path_protocol end={DEVICE_PATH_TYPE_END,DEVICE_PATH_SUB_TYPE_END,sizeof(end)};
+	memcpy(path+used+sizeof(file),&end,sizeof(end));
+	efi_handle child=NULL;
+	if(!check(boot->load_image(false,image,(void*)path,NULL,0,&child)==EFI_SUCCESS&&child,
+		L"FvFile LoadImage falls back from absent PE32 to actual TE section"))return false;
+	if(!check(boot->start_image(child,NULL,NULL)==EFI_SUCCESS,L"FV-sourced TE driver executes actual relocated code and writable data"))return false;
+	return check(boot->unload_image(child)==EFI_SUCCESS,L"unload the independently loaded TE driver");
+}
+
 static bool gcd(efi_handle owner){
 	efi_dxe_services*services=control.services;
 	efi_boot_services*boot=table->boot_services;
@@ -142,7 +169,8 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!check(control.validation_status==EFI_SUCCESS&&control.recursive_status==EFI_ALREADY_STARTED,L"real image ownership and recursive dispatch protection"))
 		return EFI_COMPROMISED_DATA;
 	if(!check(position(DXE_APRIORI)==0&&position(DXE_BEFORE)<position(DXE_PROVIDER)&&position(DXE_PROVIDER)<position(DXE_AFTER)&&
-		position(DXE_PROVIDER)<position(DXE_CONSUMER)&&position(DXE_CHILD)!=UINT32_MAX,L"apriori, BEFORE/AFTER, protocol dependency and nested FV"))
+		position(DXE_PROVIDER)<position(DXE_CONSUMER)&&position(DXE_CHILD)!=UINT32_MAX&&position(DXE_TE)!=UINT32_MAX,
+		L"apriori, BEFORE/AFTER, protocol dependency, nested FV and TE dispatch"))
 		return EFI_COMPROMISED_DATA;
 	if(!check(position(DXE_SOR)==UINT32_MAX&&position(DXE_BARRIER)==UINT32_MAX&&position(DXE_DENIED)==UINT32_MAX&&
 		position(DXE_FAILURE)!=UINT32_MAX&&control.denied_calls==1&&control.notifications,L"SOR, architectural barrier, security denial and PI event"))
@@ -158,6 +186,7 @@ efi_status efi_entry(efi_handle image,efi_system_table*system){
 	if(!check(control.services->dispatch()==EFI_SUCCESS&&position(DXE_SOR)!=UINT32_MAX&&position(DXE_DENIED)!=UINT32_MAX&&
 		control.denied_calls==1&&control.count==count+2,L"scheduled and trusted drivers execute exactly once without reauthentication"))return EFI_DEVICE_ERROR;
 	if(!check(control.services->dispatch()==EFI_NOT_FOUND,L"stable dispatch finishes with EFI_NOT_FOUND"))return EFI_DEVICE_ERROR;
+	if(!te_source(image,volume))return EFI_LOAD_ERROR;
 	security->file_authentication_state=original;
 	(void)boot->close_event(event);
 	(void)boot->uninstall_proto_interface(image,&control_guid,&control);

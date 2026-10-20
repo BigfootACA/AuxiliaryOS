@@ -130,7 +130,7 @@ static void native(bool fault){
 			else if(driver->state==EFI_DXE_WAITING)waiting++;
 			else if(driver->state==EFI_DXE_FAILED)failed_count++;
 		}
-		check(started==9&&waiting==1&&failed_count==1,"private driver states retain success, architecture barrier and failed entry");
+		check(started==10&&waiting==1&&failed_count==1,"private driver states retain PE/TE success, architecture barrier and failed entry");
 	}
 done:
 	destroy_domain(domain);

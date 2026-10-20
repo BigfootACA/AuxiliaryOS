@@ -24,6 +24,7 @@ typedef enum dxe_fixture_driver{
 	DXE_FAILURE,
 	DXE_CHILD,
 	DXE_APRIORI,
+	DXE_TE=12,
 }dxe_fixture_driver;
 
 typedef struct dxe_fixture_control{

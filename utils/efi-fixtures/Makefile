@@ -5,6 +5,7 @@ efi-fixture-flags := -std=gnu23 -ffreestanding -fshort-wchar -nostdinc -flto -O2
 	-I$(TOPDIR)/include -I$(TOPDIR)/include/stdc -Wall -Wextra -Werror
 
 include $(TOPDIR)/utils/efi-fixtures/dxe/Makefile
+include $(TOPDIR)/utils/efi-fixtures/te/Makefile
 
 $(O)/utils/efi-fixtures/nv-fault.c.o: $(TOPDIR)/utils/efi-fixtures/nv-fault.c $(TOPDIR)/utils/efi-fixtures/nv-fault.h
 	@mkdir -p $(@D)

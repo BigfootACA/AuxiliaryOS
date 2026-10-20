@@ -18,6 +18,16 @@ $(efi-dxe-dir)/dxe-driver.efi: $(efi-dxe-dir)/dxe-driver.elf
 $(efi-dxe-dir)/dxe-driver.pe32.sec: $(efi-dxe-dir)/dxe-driver.efi
 	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_PE32 -o $@ $<
 
+$(efi-dxe-dir)/dxe-driver.te: $(efi-dxe-dir)/dxe-driver.efi
+	$(EFI_GENFW) -t -o $@ $<
+
+$(efi-dxe-dir)/dxe-driver.te.sec: $(efi-dxe-dir)/dxe-driver.te
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenSec -s EFI_SECTION_TE -o $@ $<
+
+$(efi-dxe-dir)/dxe-te.ffs: $(efi-dxe-dir)/dxe-driver.te.sec $(efi-dxe-dir)/dxe-te.depex.sec
+	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_DRIVER -g 53a1de00-1111-2222-3344-55667788990c -s \
+		-i $(word 1,$^) -i $(word 2,$^) -o $@
+
 $(efi-dxe-dir)/dxe-%.depex.bin: dxe-depex = \006\010
 $(efi-dxe-dir)/dxe-consumer.depex.bin: dxe-depex = \002\170\126\064\022\021\021\042\042\063\104\125\146\167\210\231\252\010
 $(efi-dxe-dir)/dxe-before.depex.bin: dxe-depex = \000\000\336\241\123\021\021\042\042\063\104\125\146\167\210\231\003\010
@@ -69,7 +79,7 @@ $(efi-dxe-dir)/dxe-apriori-list.sec: $(efi-dxe-dir)/dxe-apriori-list.bin
 $(efi-dxe-dir)/dxe-apriori-list.ffs: $(efi-dxe-dir)/dxe-apriori-list.sec
 	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFfs -t EFI_FV_FILETYPE_FREEFORM -g fc510ee7-ffdc-11d4-bd41-0080c73c8881 -s -i $< -o $@
 
-efi-dxe-files := consumer before provider after sor barrier denied failure apriori nested apriori-list
+efi-dxe-files := consumer before provider after sor barrier denied failure apriori nested apriori-list te
 $(efi-dxe-dir)/dxe-root.fv: $(addprefix $(efi-dxe-dir)/dxe-,$(addsuffix .ffs,$(efi-dxe-files)))
 	$(EDK2_DIR)/BaseTools/Source/C/bin/GenFv -b 0x1000 -n 64 -g 8c8ce578-8a3d-4f1c-9935-896185c32dd3 \
 		--FvNameGuid e27de531-5ab3-483d-8ba0-c28984734877 -F FALSE $(foreach f,$^,-f $(f)) -o $@
