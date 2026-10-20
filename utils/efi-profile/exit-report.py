@@ -13,7 +13,7 @@ SYS64, SYS_RT = 0x18, 31 << 5
 
 
 def parse_profile(text, digest):
-    metadata, summaries, buckets = {}, {}, {}
+    metadata, summaries, buckets, at_faults = {}, {}, {}, {}
     for line in text.splitlines():
         if line.startswith('# '):
             if '\t' in line:
@@ -42,10 +42,24 @@ def parse_profile(text, digest):
             if (vector != SYNC and esr) or ((esr >> 26) & 63 == SYS64 and esr & SYS_RT):
                 raise ValueError('stale asynchronous syndrome or unmasked SYS64 Rt')
             buckets[key] = traps, full
+        elif fields[0] == 'A' and len(fields) == 7:
+            cpu, stage = int(fields[1]), fields[2]
+            fst, second, walk, count = map(int, fields[3:])
+            key = cpu, stage, fst, second, walk
+            if key in at_faults or cpu < 0 or stage not in ('S1', 'S12') or not 0 <= fst < 64:
+                raise ValueError('duplicate or invalid AT fault bucket')
+            if second not in (0, 1) or walk not in (0, 1) or (walk and not second) or count <= 0:
+                raise ValueError('invalid AT S/PTW fields or fault count')
+            at_faults[key] = count
         else:
             raise ValueError('malformed exit profile row')
-    if metadata.get('format') != 'arm64-exit-v1' or metadata.get('elf_sha256') != digest:
+    if metadata.get('format') not in ('arm64-exit-v1', 'arm64-exit-v2') or metadata.get('elf_sha256') != digest:
         raise ValueError('profile format or reference ELF does not match')
+    if metadata['format'] == 'arm64-exit-v2':
+        if metadata.get('at_fault_scope') != 'hardware AT results before client policy':
+            raise ValueError('missing authenticated AT observation scope')
+    elif at_faults:
+        raise ValueError('legacy profile cannot contain AT fault observations')
     if metadata.get('scope') != 'authenticated native EL2 exits':
         raise ValueError('profile does not establish the native exit scope')
     for key in ('measured', 'stopped', 'invalid'):
@@ -65,15 +79,25 @@ def parse_profile(text, digest):
             raise ValueError('buckets do not account for the CPU totals')
         if full_overflow > trap_overflow or errors or trap_overflow or full_overflow:
             raise ValueError('read errors or bucket overflow: capture is incomplete')
+    at_totals = Counter()
+    for (cpu, _, _, _, _), count in at_faults.items():
+        if cpu not in summaries:
+            raise ValueError('AT fault has no CPU summary')
+        at_totals[cpu] += count
+    for cpu, faults in at_totals.items():
+        attempts = sum(counts[0] for (owner, vector, esr, _), counts in buckets.items()
+                       if owner == cpu and vector == SYNC and esr & ~(1 << 17) == 0x62111c10)
+        if faults > attempts:
+            raise ValueError('AT fault counts exceed actual AT instruction traps')
     if metadata['measured'] == '0':
-        if buckets or metadata['stopped'] != '0':
+        if buckets or at_faults or metadata['stopped'] != '0':
             raise ValueError('unmarked profile contains observations')
         return None
     if metadata['invalid'] != '0':
         raise ValueError('observer marked the capture invalid')
     if not buckets:
         raise ValueError('no native traps were measured')
-    return metadata, summaries, buckets
+    return metadata, summaries, buckets, at_faults
 
 
 def operation(vector, esr):
@@ -108,7 +132,7 @@ def fixture_addresses(elf):
 
 
 def calibrate(profile, addresses):
-    metadata, _, buckets = profile
+    metadata, _, buckets, at_faults = profile
     if metadata['stopped'] != '0':
         raise ValueError('calibration must not include a physical handoff')
     expected = {
@@ -125,11 +149,18 @@ def calibrate(profile, addresses):
         rows = [(key, counts) for key, counts in buckets.items() if key[1] == SYNC and key[3] == pc]
         if len(rows) != 1 or rows[0][0][2] != esr or rows[0][1] != (traps, full):
             raise ValueError('wrong actual trap/full-exit count or syndrome: ' + name)
+    expected_faults = {
+        (0, 'S1', 15, 0, 0): 1, (0, 'S1', 11, 0, 0): 1, (0, 'S1', 7, 0, 0): 1,
+        (0, 'S1', 7, 1, 1): 1, (0, 'S12', 15, 1, 0): 1, (0, 'S12', 7, 1, 0): 1,
+    }
+    if metadata['format'] != 'arm64-exit-v2' or at_faults != expected_faults:
+        raise ValueError('wrong actual S1/S2 final/table-walk AT fault classification')
     print('CALIBRATION PASS: TPIDR reads1/0 each; lower VBAR write2/2, VBAR read2/2, SCTLR write1/1 (traps/full exits)')
+    print('AT CALIBRATION PASS: three local S1 faults, one S2 table-walk fault and two final S12 faults')
 
 
 def report(profile, limit):
-    metadata, summaries, buckets = profile
+    metadata, summaries, buckets, at_faults = profile
     traps = sum(row[0] for row in summaries.values())
     full = sum(row[1] for row in summaries.values())
     print(f'Unit: actual native EL2 traps/full exits; {traps} traps, {full} full exits; not wall time or cycles')
@@ -145,6 +176,13 @@ def report(profile, limit):
         print(f'{name}\t{count}\t{exits}\t{100 * exits / max(full, 1):.3f}%')
     for (pc, name), (count, exits) in sorted(sites.items(), key=lambda row: (-row[1][1], row[0]))[:limit]:
         print(f'site\t0x{pc:x}\t{name}\t{count}\t{exits}')
+    faults = Counter()
+    for (_, stage, fst, second, walk), count in at_faults.items():
+        faults[stage, fst, second, walk] += count
+    if metadata['format'] == 'arm64-exit-v2':
+        print('AT faults: actual hardware results before client policy; distinct from full-exit counts')
+        for (stage, fst, second, walk), count in faults.most_common():
+            print(f'AT_FAULT\t{stage}\tFST=0x{fst:x}\tS={second}\tPTW={walk}\t{count}')
 
 
 def run():

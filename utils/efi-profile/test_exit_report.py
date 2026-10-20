@@ -10,9 +10,10 @@ spec.loader.exec_module(report)
 DIGEST = '0' * 64
 
 
-def capture(rows, traps=1, full=1, *, measured=1, invalid=0, overflow=0, errors=0):
+def capture(rows, traps=1, full=1, *, measured=1, invalid=0, overflow=0, errors=0, version=1):
+    scope = '# at_fault_scope\thardware AT results before client policy\n' if version == 2 else ''
     return (
-        '# format\tarm64-exit-v1\n# elf_sha256\t' + DIGEST + '\n# scope\tauthenticated native EL2 exits\n'
+        f'# format\tarm64-exit-v{version}\n# elf_sha256\t' + DIGEST + '\n# scope\tauthenticated native EL2 exits\n' + scope +
         f'# measured\t{measured}\n# stopped\t0\n# invalid\t{invalid}\n# cpus\t1\n'
         f'S\t0\t{traps}\t{full}\t{overflow}\t0\t{errors}\n' + rows
     )
@@ -75,6 +76,27 @@ class ExitReportTest(unittest.TestCase):
             with self.subTest(row=row), self.assertRaises(ValueError):
                 report.parse_profile(capture(row), DIGEST)
 
+    def test_at_faults_distinguish_local_s1_s2_table_walk_and_s2_final(self):
+        row = 'B\t0\t0x2121\t0x62111c10\t0x40000000\t3\t3\n'
+        faults = 'A\t0\tS1\t7\t0\t0\t1\nA\t0\tS1\t7\t1\t1\t1\nA\t0\tS12\t15\t1\t0\t1\n'
+        profile = report.parse_profile(capture(row + faults, traps=3, full=3, version=2), DIGEST)
+        self.assertEqual(profile[3], {(0, 'S1', 7, 0, 0): 1, (0, 'S1', 7, 1, 1): 1, (0, 'S12', 15, 1, 0): 1})
+        with self.assertRaisesRegex(ValueError, 'legacy'):
+            report.parse_profile(capture(row + faults, traps=3, full=3), DIGEST)
+
+    def test_at_faults_reject_impossible_fields_missing_scope_and_excess_counts(self):
+        row = 'B\t0\t0x2121\t0x62111c10\t0x40000000\t1\t1\n'
+        for fault in (
+            'A\t0\tS1\t7\t0\t1\t1\n', 'A\t0\tS1\t64\t0\t0\t1\n',
+            'A\t0\tS1\t7\t0\t0\t2\n', 'A\t0\tS1\t7\t0\t0\t0\n',
+            'A\t1\tS1\t7\t0\t0\t1\n', 'A\t0\tBAD\t7\t0\t0\t1\n',
+        ):
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                report.parse_profile(capture(row + fault, version=2), DIGEST)
+        text = capture(row, version=2).replace('# at_fault_scope\thardware AT results before client policy\n', '')
+        with self.assertRaisesRegex(ValueError, 'scope'):
+            report.parse_profile(text, DIGEST)
+
     def test_calibration_distinguishes_known_fast_and_slow_paths(self):
         names = ('native_nv_read_tpidr_x0', 'native_nv_read_tpidr_xzr', 'native_nv_write_lower_vbar',
                  'native_nv_read_lower_vbar', 'native_nv_write_lower_sctlr')
@@ -83,7 +105,12 @@ class ExitReportTest(unittest.TestCase):
         counts = ((1, 0), (1, 0), (2, 2), (2, 2), (1, 1))
         rows = ''.join(f'B\t0\t0x2121\t{esr:#x}\t{addresses[name]:#x}\t{counts[index][0]}\t{counts[index][1]}\n'
                        for index, (name, esr) in enumerate(zip(names, syndromes)))
-        profile = report.parse_profile(capture(rows, traps=7, full=5), DIGEST)
+        rows += 'B\t0\t0x2121\t0x62111c10\t0x10000000\t6\t6\n'
+        rows += ''.join(f'A\t0\t{stage}\t{fst}\t{second}\t{walk}\t1\n' for stage, fst, second, walk in (
+            ('S1', 15, 0, 0), ('S1', 11, 0, 0), ('S1', 7, 0, 0),
+            ('S1', 7, 1, 1), ('S12', 15, 1, 0), ('S12', 7, 1, 0),
+        ))
+        profile = report.parse_profile(capture(rows, traps=13, full=11, version=2), DIGEST)
         report.calibrate(profile, addresses)
         key = next(iter(profile[2]))
         profile[2][key] = (1, 1)

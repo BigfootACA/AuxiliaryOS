@@ -20,7 +20,7 @@ dtc -I dtb -O dtb -o "$LOGDIR/dtb.dtb" "$LOGDIR/dtb.dtb" 2>"$LOGDIR/dtc.log"
 qemu_test_register_guest "$LOGDIR/qemu.pid" "$LOGDIR/qmp.sock"
 bash utils/efi-profile/exit-qemu.sh "${machine[@]}" -dtb "$LOGDIR/dtb.dtb" \
 	-kernel "$BUILD_DIR/kernel.kern" -initrd "$BUILD_DIR/initramfs.cpio" \
-	-append 'loglevel=6 driver_selftest=virt-nv-register kernel_only_test' \
+	-append 'loglevel=6 driver_selftest=virt-nv-at,virt-nv-register kernel_only_test' \
 	-pidfile "$LOGDIR/qemu.pid" -qmp "unix:$LOGDIR/qmp.sock,server=on,wait=off" \
 	-serial "file:$LOGDIR/serial.log" >"$LOGDIR/qemu.log" 2>&1 &
 child=$!
@@ -37,4 +37,5 @@ done
 python3 utils/qemu-test-cleanup.py --guest "$LOGDIR/qemu.pid" "$LOGDIR/qmp.sock"
 wait "$child"
 grep -aEq 'ARM64 NV register self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/serial.log"
+grep -aEq 'ARM64 NV address translation self test done: [1-9][0-9]* passed, 0 failed' "$LOGDIR/serial.log"
 python3 utils/efi-profile/exit-report.py "$LOGDIR" --elf "$BUILD_DIR/kernel.elf" --calibrate
