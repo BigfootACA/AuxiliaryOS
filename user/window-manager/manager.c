@@ -537,8 +537,14 @@ static void wm_frame_drag_event(lv_event_t*event){
 	if(code!=LV_EVENT_PRESSED&&code!=LV_EVENT_PRESSING&&
 		code!=LV_EVENT_RELEASED)return;
 	aux_lv_window_get_pointer(frame->window,&lx,&ly,NULL);
-	gx=frame->client_x+(int64_t)lx;
-	gy=frame->client_y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET+(int64_t)ly;
+	/*
+	 * The drag moves this window, so events already queued carry positions
+	 * local to where it was; adding them to the new origin made it jump.
+	 */
+	if(!aux_lv_window_get_global_pointer(frame->window,&gx,&gy)){
+		gx=frame->client_x+(int64_t)lx;
+		gy=frame->client_y-(int64_t)WM_TITLEBAR_CLIENT_OFFSET+(int64_t)ly;
+	}
 	if(code==LV_EVENT_RELEASED){
 		if(frame->resizing){
 			(void)wm_border_resize_update(state,UINT32_MAX,gx,gy);

@@ -54,6 +54,8 @@ struct aux_lv_window{
 	uint32_t height;
 	int32_t pointer_x;
 	int32_t pointer_y;
+	int64_t pointer_global_x;
+	int64_t pointer_global_y;
 	int32_t click_x;
 	int32_t click_y;
 	int32_t press_x;
@@ -62,6 +64,9 @@ struct aux_lv_window{
 	uint32_t touch_slot;
 	bool pointer_pressed;
 	bool pointer_active;
+	bool pointer_global;
+	bool coalescing;
+	bool motion_pending;
 	bool click_pending;
 	uint32_t last_key;
 	uint16_t last_key_code;
@@ -87,6 +92,7 @@ static uint32_t aux_lv_millis;
 static int aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
 );
+static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames);
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed);
 static void aux_lv_sync_keypad(aux_lv_window*window);
 
@@ -403,13 +409,24 @@ fail:
 	return -1;
 }
 
+/*
+ * The local position is computed when the event is queued, against wherever
+ * the window was then; the global one stays valid after the window moves.
+ */
+static void aux_lv_take_event_pointer(aux_lv_window*window,const struct window_event*event){
+	window->pointer_x=(int32_t)event->input.local_x;
+	window->pointer_y=(int32_t)event->input.local_y;
+	window->pointer_global_x=event->input.global_x;
+	window->pointer_global_y=event->input.global_y;
+	window->pointer_global=true;
+}
+
 static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*event){
 	switch(event->type){
 	case WINDOW_EVENT_POINTER_MOTION:
 	case WINDOW_EVENT_POINTER_ENTER:
 		if(window->press_kind==AUX_LV_PRESS_TOUCH)return 0;
-		window->pointer_x=(int32_t)event->input.local_x;
-		window->pointer_y=(int32_t)event->input.local_y;
+		aux_lv_take_event_pointer(window,event);
 		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_POINTER_LEAVE:
@@ -418,8 +435,7 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 		break;
 	case WINDOW_EVENT_POINTER_BUTTON:
 		if(window->press_kind==AUX_LV_PRESS_TOUCH)return 0;
-		window->pointer_x=(int32_t)event->input.local_x;
-		window->pointer_y=(int32_t)event->input.local_y;
+		aux_lv_take_event_pointer(window,event);
 		window->pointer_active=true;
 		if(event->input.input_code==BTN_LEFT||event->input.input_code==BTN_TOUCH){
 			bool down=event->input.input_value!=0;
@@ -441,8 +457,7 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 			event->input.input_code!=REL_WHEEL_HI_RES&&
 			event->input.input_code!=REL_HWHEEL&&
 			event->input.input_code!=REL_HWHEEL_HI_RES)return 0;
-		window->pointer_x=(int32_t)event->input.local_x;
-		window->pointer_y=(int32_t)event->input.local_y;
+		aux_lv_take_event_pointer(window,event);
 		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_POINTER_CANCEL:
@@ -453,8 +468,7 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 		if(window->press_kind!=AUX_LV_PRESS_NONE)return 0;
 		window->press_kind=AUX_LV_PRESS_TOUCH;
 		window->touch_slot=event->input.slot;
-		window->pointer_x=(int32_t)event->input.local_x;
-		window->pointer_y=(int32_t)event->input.local_y;
+		aux_lv_take_event_pointer(window,event);
 		window->pointer_pressed=true;
 		window->pointer_active=true;
 		aux_lv_press_begin(window);
@@ -462,16 +476,14 @@ static int aux_lv_handle_event(aux_lv_window*window,const struct window_event*ev
 	case WINDOW_EVENT_TOUCH_MOTION:
 		if(window->press_kind!=AUX_LV_PRESS_TOUCH||
 			window->touch_slot!=event->input.slot)return 0;
-		window->pointer_x=(int32_t)event->input.local_x;
-		window->pointer_y=(int32_t)event->input.local_y;
+		aux_lv_take_event_pointer(window,event);
 		window->pointer_active=true;
 		break;
 	case WINDOW_EVENT_TOUCH_UP:
 	case WINDOW_EVENT_TOUCH_CANCEL:
 		if(window->press_kind!=AUX_LV_PRESS_TOUCH||
 			window->touch_slot!=event->input.slot)return 0;
-		window->pointer_x=(int32_t)event->input.local_x;
-		window->pointer_y=(int32_t)event->input.local_y;
+		aux_lv_take_event_pointer(window,event);
 		if(window->pointer_pressed&&event->type==WINDOW_EVENT_TOUCH_UP)
 			aux_lv_press_release(window);
 		window->press_kind=AUX_LV_PRESS_NONE;
@@ -746,6 +758,7 @@ void aux_lv_window_inject_pointer(
 	else if((uint32_t)y>=window->height)y=(int32_t)window->height-1;
 	window->pointer_x=x;
 	window->pointer_y=y;
+	window->pointer_global=false;
 	window->press_kind=pressed?AUX_LV_PRESS_POINTER:AUX_LV_PRESS_NONE;
 	window->pointer_pressed=pressed;
 	window->pointer_active=true;
@@ -845,6 +858,15 @@ void aux_lv_window_get_pointer(
 	if(pressed)*pressed=window&&window->pointer_pressed;
 }
 
+bool aux_lv_window_get_global_pointer(
+	const aux_lv_window*window,int64_t*x,int64_t*y
+){
+	if(!window||!window->pointer_global)return false;
+	if(x)*x=window->pointer_global_x;
+	if(y)*y=window->pointer_global_y;
+	return true;
+}
+
 bool aux_lv_window_take_click(aux_lv_window*window,int32_t*x,int32_t*y){
 	if(!window||!window->click_pending)return false;
 	if(x)*x=window->click_x;
@@ -878,19 +900,9 @@ void aux_lv_window_skip_flush_ioctl(aux_lv_window*window,bool skip){
 }
 
 int aux_lv_window_dispatch(aux_lv_window*window){
-	struct window_event event;
-	int ready;
-	unsigned drained=0;
-
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
-	while((ready=gui_window_client_next_event(&window->client,&event))>0){
-		if(aux_lv_dispatch_input_event(window,&event)<0)return -1;
-		if(!window->alive)break;
-		if(++drained>=128U)break;
-	}
-	if(ready<0&&errno!=EAGAIN)return -1;
-	return 0;
+	return aux_lv_dispatch_queued(window,false);
 }
 
 static int aux_lv_ms_since(const struct timespec*then,const struct timespec*now){
@@ -927,12 +939,37 @@ static void aux_lv_sync_keypad(aux_lv_window*window){
 	if(window&&window->keypad)lv_indev_read(window->keypad);
 }
 
+static bool aux_lv_event_is_motion(uint32_t type){
+	return type==WINDOW_EVENT_POINTER_MOTION||type==WINDOW_EVENT_TOUCH_MOTION;
+}
+
+/*
+ * Moving a window queues it a configure; when a drag handler moves its own
+ * window, one lands between every pair of motions. Only a new buffer has to
+ * be seen in order with the pointer.
+ */
+static bool aux_lv_event_keeps_motion(
+	const aux_lv_window*window,const struct window_event*event
+){
+	if(aux_lv_event_is_motion(event->type))return true;
+	return event->type==WINDOW_EVENT_CONFIGURE&&
+		!gui_window_client_event_replaces_buffer(&window->client,event);
+}
+
+static void aux_lv_flush_motion(aux_lv_window*window){
+	if(!window->motion_pending)return;
+	window->motion_pending=false;
+	if(window->alive&&window->pointer)aux_lv_sync_pointer(window,window->pointer_pressed);
+}
+
 static int aux_lv_dispatch_input_event(
 	aux_lv_window*window,const struct window_event*event
 ){
 	bool down,cancel;
 	int handled;
 	if(!window||!event){errno=EINVAL;return -1;}
+	/* A held-back motion reaches LVGL before anything queued after it. */
+	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
 	if(window->event_observer)
 		window->event_observer(window->event_opaque,window,event);
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
@@ -968,6 +1005,10 @@ static int aux_lv_dispatch_input_event(
 		return 0;
 	}
 	if(window->pointer&&aux_lv_event_needs_indev_sync(event->type)){
+		if(window->coalescing&&aux_lv_event_is_motion(event->type)){
+			window->motion_pending=true;
+			return 0;
+		}
 		down=window->pointer_pressed;
 		if(event->type==WINDOW_EVENT_POINTER_BUTTON||event->type==WINDOW_EVENT_TOUCH_DOWN){
 			aux_lv_sync_pointer(window,false);
@@ -984,6 +1025,37 @@ static int aux_lv_dispatch_window_event(aux_lv_window*window,const struct window
 	if(!window->pointer&&!window->keypad)return 0;
 	aux_lv_tick(1);
 	aux_lv_timer_handler();
+	return 0;
+}
+
+/*
+ * Consecutive motion collapses into one indev read: every read can run a drag
+ * handler that moves windows, and replaying each queued position one by one
+ * fell seconds behind the finger and starved the rest of the caller's loop.
+ */
+static int aux_lv_dispatch_queued(aux_lv_window*window,bool skip_frames){
+	struct window_event event;
+	int ready,r=0,saved;
+	unsigned drained=0,skipped=0;
+
+	window->coalescing=true;
+	while((ready=gui_window_client_next_event(&window->client,&event))>0){
+		if(skip_frames&&event.type==WINDOW_EVENT_FRAME){
+			if(++skipped>=128U)break;
+			continue;
+		}
+		if((r=aux_lv_dispatch_input_event(window,&event))<0)break;
+		if(!window->alive)break;
+		if(++drained>=128U)break;
+	}
+	window->coalescing=false;
+	if(r<0)return -1;
+	saved=errno;
+	aux_lv_flush_motion(window);
+	if(ready<0&&saved!=EAGAIN){
+		errno=saved;
+		return -1;
+	}
 	return 0;
 }
 
@@ -1006,23 +1078,9 @@ static int aux_lv_drain_window_events(aux_lv_window*window){
 }
 
 int aux_lv_window_dispatch_input(aux_lv_window*window){
-	struct window_event event;
-	int ready;
-	unsigned drained=0,skipped=0;
-
 	if(!window||!window->alive){errno=EINVAL;return -1;}
 	if(window->client.mapping_stale&&aux_lv_reconfigure(window)<0)return -1;
-	while((ready=gui_window_client_next_event(&window->client,&event))>0){
-		if(event.type==WINDOW_EVENT_FRAME){
-			if(++skipped>=128U)break;
-			continue;
-		}
-		if(aux_lv_dispatch_input_event(window,&event)<0)return -1;
-		if(!window->alive)break;
-		if(++drained>=128U)break;
-	}
-	if(ready<0&&errno!=EAGAIN)return -1;
-	return 0;
+	return aux_lv_dispatch_queued(window,true);
 }
 
 int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){

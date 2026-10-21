@@ -70,6 +70,10 @@ extern void aux_lv_window_inject_key(aux_lv_window*window,uint16_t code,int32_t 
 extern void aux_lv_window_get_pointer(
 	const aux_lv_window*window,int32_t*x,int32_t*y,bool*pressed
 );
+/* The screen position of the last input event; false when it was injected. */
+extern bool aux_lv_window_get_global_pointer(
+	const aux_lv_window*window,int64_t*x,int64_t*y
+);
 extern bool aux_lv_window_take_click(aux_lv_window*window,int32_t*x,int32_t*y);
 
 #ifdef __cplusplus
