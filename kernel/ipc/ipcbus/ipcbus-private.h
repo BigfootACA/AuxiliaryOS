@@ -135,12 +135,12 @@ typedef struct ipcbus_desc{
 }ipcbus_desc;
 
 /*
- * Message space, one bit per 64 byte unit, taken next fit from where the
- * last message went: in the usual case the search is a word or two. Space
- * comes back in any order the receiver releases it, so one message held
- * for a long time costs only its own space. The bookkeeping is all here,
- * none of it in the pool, which the receiver can read and which the
- * kernel therefore never reads back.
+ * Message space, one bit per 64 byte unit, taken first fit: the search
+ * steps over whole runs of free or taken units, so in the usual case it is
+ * a word or two. Space comes back in any order the receiver releases it,
+ * so one message held for a long time costs only its own space. The
+ * bookkeeping is all here, none of it in the pool, which the receiver can
+ * read and which the kernel therefore never reads back.
  */
 typedef struct ipcbus_pool{
 	mm_pinned_region*region;
@@ -149,7 +149,6 @@ typedef struct ipcbus_pool{
 	uint32_t used;
 	uint64_t*map;
 	uint32_t units;
-	uint32_t cursor;
 	ipcbus_desc*desc;
 	uint32_t ndesc;
 	uint32_t dused;

@@ -73,42 +73,33 @@ uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles){
 	return (uint32_t)round_up(size,IPCBUS_ALIGN);
 }
 
-static bool unit_taken(const ipcbus_pool*pool,uint32_t unit){
-	return pool->map[unit/64]&(UINT64_C(1)<<(unit%64));
-}
-
 /*
- * The first run of n free units starting in [from, to), skipping whole
- * words that are full and taking whole words that are empty; -1 if none.
+ * The first run of n free units starting in [from, to); -1 if none. It
+ * steps from one change between free and taken to the next, a count of
+ * trailing zeros or ones at a time, so its cost is the number of runs it
+ * passes, not the number of units.
  */
 static int64_t find_run(const ipcbus_pool*pool,uint32_t from,uint32_t to,uint32_t n){
 	uint32_t at=from,start=from,run=0;
-	while(at<to&&to-start>=n){
-		uint64_t word=pool->map[at/64];
-		if(!(at%64)&&word==UINT64_MAX){
+	while(at<to){
+		uint32_t bit=at%64,len;
+		uint64_t word=pool->map[at/64]>>bit;
+		if(word&1){
+			// taken: skip to the next free unit, which starts a new run
+			len=~word?(uint32_t)__builtin_ctzll(~word):64-bit;
+			at+=MIN(len,64-bit);
 			run=0;
-			at+=64;
 			start=at;
 			continue;
 		}
-		if(!(at%64)&&!word){
-			if(!run)start=at;
-			run+=64;
-			at+=64;
-			if(run>=n)return start;
-			continue;
-		}
-		if(unit_taken(pool,at)){
-			run=0;
-			start=++at;
-			continue;
-		}
+		// free: as far as the next taken unit, or the end of this word
+		len=word?(uint32_t)__builtin_ctzll(word):64-bit;
+		len=MIN(len,64-bit);
 		if(!run)start=at;
-		at++;
-		if(++run>=n)return start;
+		run+=len;
+		at+=len;
+		if(run>=n)return start+n<=to?(int64_t)start:-1;
 	}
-	// a word taken whole may run past the end of the pool
-	if(run>=n&&start+n<=to)return start;
 	return -1;
 }
 
@@ -129,10 +120,13 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	int64_t at;
 	if(!size||size%UNIT||size>pool->size/2)return NULL;
 	if(pool->dused==pool->ndesc||pool->used+size>pool->size)return NULL;
-	// next fit from where the last one went, then from the start
-	if((at=find_run(pool,pool->cursor,pool->units,n))<0&&(at=find_run(pool,0,pool->units,n))<0)return NULL;
+	/*
+	 * First fit from the start: while the receiver keeps up, messages
+	 * keep landing in the same few cache-warm lines instead of walking
+	 * the whole pool.
+	 */
+	if((at=find_run(pool,0,pool->units,n))<0)return NULL;
 	mark(pool,(uint32_t)at,n,true);
-	pool->cursor=(uint32_t)at+n==pool->units?0:(uint32_t)at+n;
 	pool->used+=size;
 	d=&pool->desc[pool->free_desc[pool->ndesc-1-pool->dused]];
 	pool->dused++;
