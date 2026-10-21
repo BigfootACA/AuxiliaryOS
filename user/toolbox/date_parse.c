@@ -33,7 +33,8 @@ static int64_t days_from_civil(int year,unsigned month,unsigned day){
 	return (int64_t)era*146097+(int64_t)doe-719468;
 }
 
-static int build_time(const date_fields*f,timespec*result){
+/* Fields name a wall-clock time: UTC with -u, else the local zone's. */
+static int build_time(const date_fields*f,bool utc,timespec*result){
 	int64_t days;
 	if(f->year<0||f->year>9999||f->month<1||f->month>12||
 	   f->day<1||f->day>month_days(f->year,f->month)||
@@ -43,6 +44,15 @@ static int build_time(const date_fields*f,timespec*result){
 	result->tv_sec=days*86400+(int64_t)f->hour*3600+
 		(int64_t)f->minute*60+f->second;
 	result->tv_nsec=0;
+	if(!utc){
+		struct tm local={
+			.tm_year=f->year-1900,.tm_mon=f->month-1,.tm_mday=f->day,
+			.tm_hour=f->hour,.tm_min=f->minute,.tm_sec=f->second,.tm_isdst=-1,
+		};
+		time_t value=mktime(&local);
+		if(value==(time_t)-1&&errno)return errno;
+		result->tv_sec=value;
+	}
 	RET(0);
 }
 
@@ -69,10 +79,10 @@ static bool parse_hms(const char*text,date_fields*f){
 	return *at==0;
 }
 
-static int current_fields(const timespec*now,date_fields*f){
+static int current_fields(const timespec*now,bool utc,date_fields*f){
 	struct tm tm;
 	if(!now)RET(EAGAIN);
-	if(!gmtime_r(&now->tv_sec,&tm))return errno?:EINVAL;
+	if(!(utc?gmtime_r(&now->tv_sec,&tm):localtime_r(&now->tv_sec,&tm)))return errno?:EINVAL;
 	f->year=tm.tm_year+1900;
 	f->month=tm.tm_mon+1;
 	f->day=tm.tm_mday;
@@ -80,7 +90,7 @@ static int current_fields(const timespec*now,date_fields*f){
 	RET(0);
 }
 
-static int parse_known(const char*text,const timespec*now,timespec*result){
+static int parse_known(const char*text,const timespec*now,bool utc,timespec*result){
 	const char*at=text;
 	date_fields f={0};
 	size_t len=strlen(text);
@@ -119,7 +129,7 @@ static int parse_known(const char*text,const timespec*now,timespec*result){
 			if(*at!=' '&&*at!='T')RET(EINVAL);
 			if(!parse_hms(at+1,&f))RET(EINVAL);
 		}
-		return build_time(&f,result);
+		return build_time(&f,utc,result);
 	}
 	at=text;
 	if(len>=11&&text[4]=='.'&&text[7]=='.'&&text[10]=='-'){
@@ -127,24 +137,24 @@ static int parse_known(const char*text,const timespec*now,timespec*result){
 		   !digits(&at,2,&f.month)||*at++!='.'||
 		   !digits(&at,2,&f.day)||*at++!='-'||
 		   !parse_hms(at,&f))RET(EINVAL);
-		return build_time(&f,result);
+		return build_time(&f,utc,result);
 	}
 	if((len==5||len==8)&&text[2]==':'){
-		int r=current_fields(now,&f);
+		int r=current_fields(now,utc,&f);
 		if(r!=0)return r;
 		if(!parse_hms(text,&f))RET(EINVAL);
-		return build_time(&f,result);
+		return build_time(&f,utc,result);
 	}
 	RET(EINVAL);
 }
 
 static int parse_formatted(
-	const char*text,const char*format,const timespec*now,timespec*result
+	const char*text,const char*format,const timespec*now,bool utc,timespec*result
 ){
 	const char*in=text,*fmt=format;
 	date_fields f={.year=1970,.month=1,.day=1};
 	if(now){
-		int r=current_fields(now,&f);
+		int r=current_fields(now,utc,&f);
 		if(r!=0)return r;
 	}
 	while(*fmt){
@@ -170,13 +180,13 @@ static int parse_formatted(
 		}
 	}
 	if(*in)RET(EINVAL);
-	return build_time(&f,result);
+	return build_time(&f,utc,result);
 }
 
 int date_parse_time(
-	const char*text,const char*format,const timespec*now,timespec*result
+	const char*text,const char*format,const timespec*now,bool utc,timespec*result
 ){
 	if(unlikely(!text||!*text||!result))RET(EINVAL);
-	if(format)return parse_formatted(text,format,now,result);
-	return parse_known(text,now,result);
+	if(format)return parse_formatted(text,format,now,utc,result);
+	return parse_known(text,now,utc,result);
 }

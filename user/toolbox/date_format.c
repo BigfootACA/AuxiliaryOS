@@ -209,11 +209,21 @@ static void format_into(
 			case 'X':format_into(out,"%H:%M:%S",time,stamp);break;
 			case 'y':append_number(out,(time->tm_year+1900)%100,field_width(no_pad,width,2),pad);break;
 			case 'Y':append_year(out,time->tm_year+1900,no_pad?0:width,pad,plus,4);break;
-			case 'z':
-				append(out,colons==0?"+0000":colons==1?"+00:00":
-					colons==2?"+00:00:00":"+00");
+			case 'z':{
+				long offset=time->tm_gmtoff<0?-time->tm_gmtoff:time->tm_gmtoff;
+				long hours=offset/3600,minutes=offset%3600/60,seconds=offset%60;
+				char zone[16];
+				char sign=time->tm_gmtoff<0?'-':'+';
+				/* %:::z keeps only the fields that are needed. */
+				if(colons==0)snprintf(zone,sizeof(zone),"%c%02ld%02ld",sign,hours,minutes);
+				else if(colons==1)snprintf(zone,sizeof(zone),"%c%02ld:%02ld",sign,hours,minutes);
+				else if(colons==2||seconds)snprintf(zone,sizeof(zone),"%c%02ld:%02ld:%02ld",sign,hours,minutes,seconds);
+				else if(minutes)snprintf(zone,sizeof(zone),"%c%02ld:%02ld",sign,hours,minutes);
+				else snprintf(zone,sizeof(zone),"%c%02ld",sign,hours);
+				append(out,zone);
 				break;
-			case 'Z':append_text(out,"UTC",upper,swap,width,pad_set?pad:' ',no_pad);break;
+			}
+			case 'Z':append_text(out,time->tm_zone?:"UTC",upper,swap,width,pad_set?pad:' ',no_pad);break;
 			default:out->error=EINVAL;break;
 		}
 	}

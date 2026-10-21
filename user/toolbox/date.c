@@ -46,10 +46,10 @@ static int output_date(
 		if(stat(reference,&st)<0){perror_msg(reference);return 1;}
 		stamp.tv_sec=st.st_mtime;stamp.tv_nsec=(int64_t)st.st_mtime_nsec;
 	}else if(date_text){
-		result=date_parse_time(date_text,parse_format,NULL,&stamp);
+		result=date_parse_time(date_text,parse_format,NULL,utc,&stamp);
 		if(result==EAGAIN){
 			if(clock_gettime(CLOCK_REALTIME,&now)<0){perror_msg(NULL);return 1;}
-			result=date_parse_time(date_text,parse_format,&now,&stamp);
+			result=date_parse_time(date_text,parse_format,&now,utc,&stamp);
 		}
 		if(result!=0){error_msg("invalid date '%s'",date_text);return 1;}
 		if(set&&clock_settime(CLOCK_REALTIME,&stamp)<0){perror_msg("cannot set date");return 1;}
