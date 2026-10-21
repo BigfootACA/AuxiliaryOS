@@ -457,6 +457,8 @@ static void test_property(void){
 	data=value_int(1,&len);
 	if(!check(!ipcbus_kproperty_create(PATH,"Prop",0,data,len,NULL,NULL,&p),"create a property"))return;
 	check(ipcbus_kproperty_create(PATH,"Prop",0,data,len,NULL,NULL,&q)==EEXIST,"a second property of one name is refused");
+	check(ipcbus_kproperty_create(PATH,"Kept",IPCBUS_PROP_PERSISTENT,data,len,NULL,NULL,&q)==EINVAL,
+		"a kernel property never outlives its owner, it is the kernel");
 	check(prop_is(1),"anyone reads its value");
 	check(ipcbus_kproperty_get(PATH,"Prop",buf,0,&len,NULL)==EMSGSIZE&&len==8,"a short buffer gets EMSGSIZE and the size needed");
 	if(!check(!ipcbus_kconn_create(0,&c),"create a connection to watch with"))goto out;

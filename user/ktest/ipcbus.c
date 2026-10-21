@@ -267,7 +267,10 @@ static bool serve_properties(int bus){
 	ipcbus_value*one=ipcbus_value_int(1),*locked=ipcbus_value_string("locked"),*zero=ipcbus_value_int(0);
 	bool good=ipcbus_create_property(bus,PATH,"Open",0,one,on_open,NULL)>=0&&
 		(prop_locked=ipcbus_create_property(bus,PATH,"Locked",IPCBUS_PROP_READONLY,locked,NULL,NULL))>=0&&
-		ipcbus_create_property(bus,PATH,"Reviewed",IPCBUS_PROP_REVIEW,zero,on_reviewed,NULL)>=0;
+		ipcbus_create_property(bus,PATH,"Reviewed",IPCBUS_PROP_REVIEW,zero,on_reviewed,NULL)>=0&&
+		// these outlive the server
+		ipcbus_create_property(bus,PATH,"Keep",IPCBUS_PROP_PERSISTENT,one,on_open,NULL)>=0&&
+		ipcbus_create_property(bus,PATH,"KeepReviewed",IPCBUS_PROP_PERSISTENT|IPCBUS_PROP_REVIEW,zero,on_reviewed,NULL)>=0;
 	ipcbus_value_free(one);
 	ipcbus_value_free(locked);
 	ipcbus_value_free(zero);
@@ -946,6 +949,77 @@ static void test_shared_names(void){
 	ipcbus_destroy(caller);
 }
 
+/* ------------------------------------------------------ persistent properties */
+
+static unsigned keep_hangups,keep_changes;
+
+static void on_keep(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_HANGUP)keep_hangups++;
+	if(msg->type==IPCBUS_MSG_CHANGED)keep_changes++;
+}
+
+// what List says of the owner of a name under PATH: its pid, -1 when it is not listed
+static int64_t listed_owner(int bus,const char*name,int64_t*uid,int64_t*id){
+	ipcbus_result res={0};
+	int64_t pid=-1;
+	if(!ipcbus_list(bus,PATH,&res)){
+		ipcbus_view one=listed(res.value,name);
+		if(one.at&&ipcbus_view_int(ipcbus_view_get(one,"pid"),&pid)){
+			ipcbus_view_int(ipcbus_view_get(one,"uid"),uid);
+			ipcbus_view_int(ipcbus_view_get(one,"bus"),id);
+		}
+	}
+	ipcbus_result_release(bus,&res);
+	return pid;
+}
+
+// whether a property is there, and holds want
+static bool holds(int bus,const char*name,int64_t want){
+	ipcbus_result res={0};
+	int64_t i;
+	bool good=!ipcbus_read_property(bus,PATH,name,&res)&&ipcbus_view_int(res.value,&i)&&i==want;
+	ipcbus_result_release(bus,&res);
+	return good;
+}
+
+static bool gone(int bus,const char*name){
+	ipcbus_result res={0};
+	errno=0;
+	return ipcbus_read_property(bus,PATH,name,&res)<0&&errno==ENOENT;
+}
+
+// after the server that made Keep and KeepReviewed is gone
+static void test_orphans(int bus,int watch){
+	ipcbus_value*v;
+	int64_t uid=-1,id=-1;
+	int prop;
+	for(int i=0;i<20;i++)ipcbus_poll(bus,5);
+	check(!keep_hangups&&holds(bus,"Keep",1),"a persistent property outlives its owner, its watcher told nothing");
+	check(listed_owner(bus,"Keep",&uid,&id)==0&&!uid&&!id,"the kernel owns it now");
+	keep_changes=0;
+	check(!write_int(bus,"Keep",5)&&poll_count(bus,&keep_changes,1,2000),"anyone still writes it, and its watcher hears it");
+	errno=0;
+	check(write_int(bus,"KeepReviewed",6)<0&&errno==ECONNRESET,"but nobody is left to review a write");
+	v=ipcbus_value_int(999);
+	prop=ipcbus_create_property(bus,PATH,"Keep",0,v,NULL,NULL);
+	ipcbus_value_free(v);
+	check(prop>=0&&read_int(bus,"Keep",5,getpid())&&listed_owner(bus,"Keep",&uid,&id)==getpid()&&(uint64_t)id==ipcbus_bus_id(bus),
+		"making it again takes it over from the kernel, value and all");
+	keep_hangups=0;
+	ipcbus_close(prop);
+	for(int i=0;i<20&&!keep_hangups;i++)ipcbus_poll(bus,5);
+	check(keep_hangups==1&&gone(bus,"Keep"),"one taken over without the flag goes with its owner");
+	// and the other one, taken over to be rid of it
+	v=ipcbus_value_int(0);
+	prop=ipcbus_create_property(bus,PATH,"KeepReviewed",IPCBUS_PROP_PERSISTENT,v,NULL,NULL);
+	ipcbus_value_free(v);
+	check(prop>=0&&!ipcbus_property_set_flags(prop,0),"clearing the flag of one taken over");
+	ipcbus_close(prop);
+	check(gone(bus,"KeepReviewed"),"rids the bus of it");
+	ipcbus_close(watch);
+}
+
 /* ------------------------------------------------------------- activation */
 
 #define ACT "/ktest/act"
@@ -1103,7 +1177,7 @@ static void test_self_call(void){
 }
 
 void test_ipcbus(void){
-	int bus,status=0,sub;
+	int bus,status=0,sub,keep;
 	ipcbus_result res={0};
 	pid_t child;
 	printf("ktest: ipcbus\n");
@@ -1130,6 +1204,7 @@ void test_ipcbus(void){
 	test_activation(bus);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
+	keep=ipcbus_watch_property(bus,PATH,"Keep",on_keep,NULL);
 	errno=0;
 	if(ipcbus_call_method(bus,PATH,"Die",NULL,&res)>=0)errno=0;
 	if(errno!=ECONNRESET)printf("  the call to a dying server ended with: %s\n",strerror(errno));
@@ -1142,5 +1217,6 @@ void test_ipcbus(void){
 	for(uint64_t end=ms()+2000;(!watch_hangups||!method_hangups)&&ms()<end;)ipcbus_poll(bus,100);
 	check(watch_hangups==1,"a watcher hears its property go");
 	check(method_hangups==1,"and a method's watcher hears it go");
+	if(keep>=0)test_orphans(bus,keep);
 	ipcbus_destroy(bus);
 }

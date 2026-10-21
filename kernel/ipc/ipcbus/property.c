@@ -19,11 +19,15 @@
  *
  * Values carry no descriptors: the kernel would have to hold them for as
  * long as the value lives, and give each reader its own.
+ *
+ * A persistent property outlives its owner's handle: the kernel owns it
+ * then, an orphan nobody is told of writes to or can review them, until
+ * someone makes it again and takes it over with its value.
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
 
-#define PROP_FLAGS (IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW)
+#define PROP_FLAGS (IPCBUS_PROP_READONLY|IPCBUS_PROP_REVIEW|IPCBUS_PROP_PERSISTENT)
 
 unsigned ipcbus_alive_properties;
 unsigned ipcbus_alive_values;
@@ -143,8 +147,8 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	ipcbus_msg msg;
 	int r;
 	*out=NULL;
-	// a kernel owner reviews through its handler, and needs one to
-	if(flags&~PROP_FLAGS||(!conn&&!fn&&(flags&IPCBUS_PROP_REVIEW))){
+	// a kernel owner reviews through its handler, and needs one to; it never goes away unasked
+	if(flags&~PROP_FLAGS||(!conn&&!fn&&(flags&IPCBUS_PROP_REVIEW))||(!conn&&(flags&IPCBUS_PROP_PERSISTENT))){
 		ipcbus_pvalue_put(value);
 		return EINVAL;
 	}
@@ -175,6 +179,22 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	if(prop->review)prop->review->call_type=IPCBUS_MSG_SET;
 	(void)mutex_lock_uninterruptible(&e->wlock);
 	spinlock_lock(&e->lock);
+	if(e->prop&&e->prop->orphaned){
+		ipcbus_property*old=e->prop;
+		// taken over: its value, version and description go on, watchers hear nothing
+		prop->value=old->value;
+		old->value=NULL;
+		prop->desc=old->desc;
+		old->desc=NULL;
+		e->prop=prop;
+		spinlock_unlock(&e->lock);
+		mutex_unlock(&e->wlock);
+		ipcbus_pvalue_put(value);
+		ipcbus_property_put(old);
+		prop->bus=bus?file_ref(bus):NULL;
+		*out=prop;
+		return 0;
+	}
 	if(e->prop){
 		spinlock_unlock(&e->lock);
 		mutex_unlock(&e->wlock);
@@ -232,9 +252,55 @@ void ipcbus_property_destroy(ipcbus_property*prop){
 	ipcbus_property_put(prop);
 }
 
+void ipcbus_property_release(ipcbus_property*prop){
+	ipcbus_entry*e=prop->entry;
+	ipcbus_method*review=NULL;
+	ipcbus_sub*owner_sub=NULL;
+	ipcbus_conn*conn=NULL;
+	bool keep;
+	// no write is half way through telling the owner while it goes
+	(void)mutex_lock_uninterruptible(&e->wlock);
+	spinlock_lock(&e->lock);
+	if((keep=e->prop==prop&&prop->conn&&(prop->flags&IPCBUS_PROP_PERSISTENT))){
+		prop->orphaned=true;
+		// the kernel owns it from now on
+		prop->owner=(ipcbus_sender){0};
+		review=prop->review;
+		prop->review=NULL;
+		owner_sub=prop->owner_sub;
+		prop->owner_sub=NULL;
+		conn=prop->conn;
+		prop->conn=NULL;
+	}
+	spinlock_unlock(&e->lock);
+	mutex_unlock(&e->wlock);
+	if(!keep){
+		ipcbus_property_destroy(prop);
+		return;
+	}
+	// reviews on their way fail, and nothing more reaches the owner's bus
+	if(review)ipcbus_method_destroy(review);
+	if(owner_sub)ipcbus_sub_destroy(owner_sub);
+	ipcbus_conn_put(conn);
+	if(prop->bus){
+		file_unref(prop->bus);
+		prop->bus=NULL;
+	}
+	// the handle's reference keeps the orphan now, until it is taken over
+}
+
+bool ipcbus_property_owned_by(ipcbus_property*prop,ipcbus_conn*conn){
+	bool owner;
+	spinlock_lock(&prop->entry->lock);
+	owner=!prop->orphaned&&prop->conn==conn;
+	spinlock_unlock(&prop->entry->lock);
+	return owner;
+}
+
 int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags){
 	if(flags&~PROP_FLAGS)return EINVAL;
 	if((flags&IPCBUS_PROP_REVIEW)&&!prop->review)return EINVAL;
+	if((flags&IPCBUS_PROP_PERSISTENT)&&!prop->conn)return EINVAL;
 	spinlock_lock(&prop->entry->lock);
 	prop->flags=flags;
 	spinlock_unlock(&prop->entry->lock);
@@ -402,6 +468,8 @@ int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,ip
 	spinlock_lock(&e->lock);
 	if(e->prop!=prop)r=ENOENT;
 	else if(prop->flags&IPCBUS_PROP_READONLY)r=EACCES;
+	// nobody is left to review it
+	else if((prop->flags&IPCBUS_PROP_REVIEW)&&prop->orphaned)r=ECONNRESET;
 	else if(prop->flags&IPCBUS_PROP_REVIEW)m=ipcbus_method_get(prop->review);
 	spinlock_unlock(&e->lock);
 	if(r){

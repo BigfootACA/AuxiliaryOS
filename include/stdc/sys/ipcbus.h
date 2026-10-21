@@ -241,6 +241,16 @@ struct ipcbus_reg_args{
 #define IPCBUS_PROP_READONLY 0x1U
 // a write by anyone else is the owner's to accept, as an IPCBUS_MSG_SET
 #define IPCBUS_PROP_REVIEW   0x2U
+/*
+ * The property outlives its owner: once the owner's handle closes, when
+ * its process ends say, the property stays with its value, version and
+ * watchers, who hear nothing of it, and the kernel owns it. Nobody is
+ * told of writes or reviews them any more: a reviewed write fails with
+ * ECONNRESET, others are as before. Whoever makes it again takes it over
+ * from the kernel, value and all, the value it was made with going
+ * unused. To be rid of it, take it over, clear this flag and close it.
+ */
+#define IPCBUS_PROP_PERSISTENT 0x4U
 
 // ipcbus_property: make one, with its first value
 struct ipcbus_property_args{

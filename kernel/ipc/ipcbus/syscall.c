@@ -41,7 +41,7 @@ static int method_close(file*fo){
 static int property_close(file*fo){
 	ipcbus_property*prop=fo->private;
 	fo->private=NULL;
-	if(prop)ipcbus_property_destroy(prop);
+	if(prop)ipcbus_property_release(prop);
 	return 0;
 }
 
@@ -324,7 +324,7 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 		if(!(r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))
 			r=ipcbus_property_lookup(path,name,&prop,NULL);
 		// the owner's own bus writes as the owner
-		owner=prop&&prop->conn==conn;
+		owner=prop&&ipcbus_property_owned_by(prop,conn);
 	}else r=EBADF;
 	if(r){
 		file_unref(fo);

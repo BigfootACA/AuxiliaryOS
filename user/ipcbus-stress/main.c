@@ -1082,8 +1082,27 @@ static void pair_make(int bus,int*pair,uint8_t*buf,uint64_t n){
 	}
 }
 
-static void run_propowner(void){
+// open, read only or reviewed, and now and then outliving its owner
+static uint32_t prop_mode(void){
 	static const uint32_t modes[]={0,IPCBUS_PROP_READONLY,IPCBUS_PROP_REVIEW};
+	return modes[below(&rng,3)]|(below(&rng,2)?IPCBUS_PROP_PERSISTENT:0);
+}
+
+/*
+ * The owner's property, made, or taken over from the kernel when the one
+ * killed before this left it persistent: never EEXIST, as that one was
+ * reaped before this started.
+ */
+static int prop_make(int bus,const char*name,ipcbus_writer*w,uint8_t*buf,uint64_t*n){
+	int prop;
+	prop_value(w,buf,(*n)++);
+	if((prop=ipcbus_create_property_writer(bus,PROP_PATH,name,prop_mode(),w,on_owned,NULL))<0)
+		fail("ipcbus_create_property",errno,0);
+	count(prop_remade,1);
+	return prop;
+}
+
+static void run_propowner(void){
 	uint8_t*buf=malloc(PROP_DATA_MAX);
 	int bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MAX),prop=-1,pair[2]={-1,-1};
 	ipcbus_writer w;
@@ -1093,15 +1112,11 @@ static void run_propowner(void){
 	if(bus<0)fail("ipcbus_create",errno,0);
 	prop_name(name,sizeof(name),my_index);
 	ipcbus_writer_init(&w,NULL,0);
+	// whatever the last one left behind is this one's at once, even past the deadline
+	prop=prop_make(bus,name,&w,buf,&n);
 	while(!over()){
 		uint32_t r;
-		if(prop<0){
-			prop_value(&w,buf,n++);
-			// the one killed before this was reaped, its property with it
-			if((prop=ipcbus_create_property_writer(bus,PROP_PATH,name,modes[below(&rng,3)],&w,on_owned,NULL))<0)
-				fail("ipcbus_create_property",errno,0);
-			count(prop_remade,1);
-		}
+		if(prop<0)prop=prop_make(bus,name,&w,buf,&n);
 		if(ipcbus_poll(bus,(int)below(&rng,6))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);
 		r=below(&rng,16);
 		if(r<6){
@@ -1109,7 +1124,7 @@ static void run_propowner(void){
 			if(ipcbus_property_set_writer(prop,&w)<0)fail("ipcbus_property_set",errno,0);
 			count(prop_owner_writes,1);
 		}else if(r==6){
-			if(ipcbus_property_set_flags(prop,modes[below(&rng,3)])<0)fail("ipcbus_property_set_flags",errno,0);
+			if(ipcbus_property_set_flags(prop,prop_mode())<0)fail("ipcbus_property_set_flags",errno,0);
 		}else if(r==7){
 			ipcbus_close(prop);
 			prop=-1;
@@ -1122,6 +1137,9 @@ static void run_propowner(void){
 			pair[0]=pair[1]=-1;
 		}
 	}
+	// nothing left behind at the end: one closed persistent is taken back first
+	if(prop<0)prop=prop_make(bus,name,&w,buf,&n);
+	if(ipcbus_property_set_flags(prop,0)<0)fail("ipcbus_property_set_flags",errno,0);
 	ipcbus_writer_fini(&w);
 	ipcbus_destroy(bus);
 	free(buf);

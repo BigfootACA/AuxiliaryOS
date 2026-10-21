@@ -424,6 +424,11 @@ struct ipcbus_property{
 	// under entry->lock: IPCBUS_PROP_*, and the value
 	uint32_t flags;
 	ipcbus_pvalue*value;
+	/*
+	 * Under entry->lock: a persistent property whose owner went, with no
+	 * owner_sub, review or conn, kept by its own reference until taken over.
+	 */
+	bool orphaned;
 	// where the owner hears of writes by others; on no subscriber list
 	ipcbus_sub*owner_sub;
 	/*
@@ -657,6 +662,10 @@ extern int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus
 extern void ipcbus_pvalue_msg(const ipcbus_pvalue*v,ipcbus_msg*msg);
 extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
 extern void ipcbus_property_destroy(ipcbus_property*prop);
+// the owner's handle closed: a persistent property is orphaned, any other destroyed
+extern void ipcbus_property_release(ipcbus_property*prop);
+// whether a bus is the property's owner, as opposed to anyone else
+extern bool ipcbus_property_owned_by(ipcbus_property*prop,ipcbus_conn*conn);
 extern ipcbus_property*ipcbus_property_get(ipcbus_property*prop);
 extern void ipcbus_property_put(ipcbus_property*prop);
 extern int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags);
