@@ -81,6 +81,9 @@ static task*task_alloc(void){
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
 	t->umask=TASK_UMASK_DEFAULT;
+	// unlimited, but for descriptors, which the table bounds
+	for(size_t i=0;i<TASK_RLIMITS;i++)t->rlimits[i]=(struct task_rlimit){UINT64_MAX,UINT64_MAX};
+	t->rlimits[TASK_RLIMIT_NOFILE]=(struct task_rlimit){FD_MAX,FD_MAX};
 	t->exited=wait_queue_initiator("task-exit");
 	t->wait_entries=list_queue_initiator;
 	t->wait_entry=wait_queue_entry_initiator;

@@ -27,6 +27,11 @@ extern long long strtoll(const char*,char**,int);
 extern unsigned long strtoul(const char*str,char**end,int base);
 extern unsigned long long strtoull(const char*str,char**end,int base);
 extern char*getenv(const char*name);
+// putenv keeps string itself in the environment; setenv copies
+extern int setenv(const char*name,const char*value,int overwrite);
+extern int unsetenv(const char*name);
+extern int putenv(char*string);
+extern int clearenv(void);
 #ifdef USER
 extern int mkstemp(char*template);
 extern int mkostemp(char*template,int flags);

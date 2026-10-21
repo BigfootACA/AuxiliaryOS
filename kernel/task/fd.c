@@ -162,6 +162,13 @@ static fd_table*current_files(void){
 	return t?t->files:NULL;
 }
 
+// how many descriptors the current task may have: its RLIMIT_NOFILE, the table at most
+static int fd_limit(void){
+	task*t=task_current();
+	uint64_t limit=t?t->rlimits[TASK_RLIMIT_NOFILE].cur:FD_MAX;
+	return limit<FD_MAX?(int)limit:FD_MAX;
+}
+
 file*fd_get(int fd){
 	file*f;
 	fd_table*t;
@@ -199,15 +206,15 @@ fd_entry*fd_get_entry(int fd){
 }
 
 int fd_install(file*f,int from,uint32_t flags){
-	int i;
+	int i,limit=fd_limit();
 	fd_table*t;
 	if(unlikely(!f))return -EINVAL;
 	if(unlikely(from<0))return -EINVAL;
 	if(unlikely(!(t=current_files())))return -EBADF;
 	spinlock_lock(&t->lock);
-	for(i=from;i<FD_MAX;i++)
+	for(i=from;i<limit;i++)
 		if(!t->fds[i].f&&!t->fds[i].reserved)break;
-	if(unlikely(i>=FD_MAX)){
+	if(unlikely(i>=limit)){
 		spinlock_unlock(&t->lock);
 		return -EMFILE;
 	}
@@ -221,14 +228,14 @@ int fd_install(file*f,int from,uint32_t flags){
 }
 
 int fd_reserve(int from){
-	int i;
+	int i,limit=fd_limit();
 	fd_table*t;
 	if(unlikely(from<0))return -EINVAL;
 	if(unlikely(!(t=current_files())))return -EBADF;
 	spinlock_lock(&t->lock);
-	for(i=from;i<FD_MAX;i++)
+	for(i=from;i<limit;i++)
 		if(!t->fds[i].f&&!t->fds[i].reserved)break;
-	if(unlikely(i>=FD_MAX)){
+	if(unlikely(i>=limit)){
 		spinlock_unlock(&t->lock);
 		return -EMFILE;
 	}

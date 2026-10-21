@@ -443,6 +443,20 @@ void list_queue_push_head(list_queue*q,list*item){
 	q->count++;
 }
 
+void list_queue_insert_before(list_queue*q,list*at,list*item){
+	if(unlikely(!q||!item))return;
+	if(!at){
+		list_queue_push(q,item);
+		return;
+	}
+	item->next=at;
+	item->prev=at->prev;
+	if(at->prev)at->prev->next=item;
+	else q->head=item;
+	at->prev=item;
+	q->count++;
+}
+
 list*list_queue_pop(list_queue*q){
 	list*item;
 	if(unlikely(!q)||!(item=q->head))return NULL;

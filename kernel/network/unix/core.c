@@ -126,7 +126,15 @@ wait_queue unix_rights_gc_wait=
 
 struct ucred unix_current_credentials(void){
 	task*t=task_current();
-	return (struct ucred){.pid=t?(int32_t)task_get_pid(t):0,.uid=0,.gid=0};
+	// the effective ids, which SO_PEERCRED reports on Linux too
+	return (struct ucred){.pid=t?(int32_t)task_get_pid(t):0,.uid=t?t->euid:0,.gid=t?t->egid:0};
+}
+
+bool unix_credentials_claimable(const struct ucred*c){
+	task*t=task_current();
+	if(!t||!t->euid)return true;
+	return (c->uid==t->uid||c->uid==t->euid||c->uid==t->suid)&&
+		(c->gid==t->gid||c->gid==t->egid||c->gid==t->sgid);
 }
 
 void unix_address_unnamed(socket_address*address){

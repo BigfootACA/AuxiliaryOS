@@ -206,25 +206,19 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 	task*target;
 	intn_t who=(intn_t)pid;
 	(void)a2;(void)a3;(void)a4;(void)a5;
+	task*cur=task_current();
 	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
 	if(who==0){
-		task*cur=task_current();
 		if(!cur)return -ESRCH;
-		r=signal_send_pgrp(cur->pgid,(int)sig);
-		return r==0?0:-r;
+		return -signal_kill_many(cur->pgid,(int)sig,cur);
 	}
-	if(who<0){
-		if(who==-1)return -ENOTSUP;
-		r=signal_send_pgrp((pid_t)-who,(int)sig);
-		return r==0?0:-r;
-	}
+	// -1 is everyone but init and the caller, the way shutdown ends what is left
+	if(who<0)return -signal_kill_many(who==-1?0:(pid_t)-who,(int)sig,cur);
 	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
 	// signal 0 is the existence check, and must post nothing
-	if(sig==0){
-		task_put(target);
-		return 0;
-	}
-	r=signal_send(target,(int)sig,SI_USER,0);
+	if(!signal_may_send(cur,target,(int)sig))r=EPERM;
+	else if(sig==0)r=0;
+	else r=signal_send(target,(int)sig,SI_USER,0);
 	task_put(target);
 	return r==0?0:-r;
 }
@@ -235,7 +229,8 @@ static intn_t sys_tkill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
 	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
-	if(sig==0)r=0;
+	if(!signal_may_send(task_current(),target,(int)sig))r=EPERM;
+	else if(sig==0)r=0;
 	else r=signal_send(target,(int)sig,SI_USER,0);
 	task_put(target);
 	return r==0?0:-r;
@@ -249,6 +244,7 @@ static intn_t sys_tgkill(uintn_t tgid,uintn_t pid,uintn_t sig,uintn_t a3,uintn_t
 		return -EINVAL;
 	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
 	if(target->tgid!=(pid_t)tgid)r=ESRCH;
+	else if(!signal_may_send(task_current(),target,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
 	else r=signal_send(target,(int)sig,SI_USER,0);
 	task_put(target);

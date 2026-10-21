@@ -17,6 +17,7 @@ target-user-libc-so += $(O)/user/libc/pty.c.o
 target-user-libc-so += $(O)/user/libc/pthread.c.o
 target-user-libc-so += $(O)/user/libc/fs.c.o
 target-user-libc-so += $(O)/user/libc/perm.c.o
+target-user-libc-so += $(O)/user/libc/events.c.o
 target-user-libc-so += $(O)/user/libc/socket.c.o
 target-user-libc-so += $(O)/user/libc/inet.c.o
 target-user-libc-so += $(O)/user/libc/resolver.c.o

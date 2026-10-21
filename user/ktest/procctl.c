@@ -1,0 +1,269 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * What a service manager needs of the kernel: eventfd, timerfd and
+ * signalfd, prctl's subreaper, parent death signal, name and no new
+ * privileges, resource limits, who may signal whom, init that cannot be
+ * killed, orphans handed to their reaper, and peer credentials of AF_UNIX.
+ */
+#include<defines.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<poll.h>
+#include<signal.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<time.h>
+#include<unistd.h>
+#include<sys/eventfd.h>
+#include<sys/prctl.h>
+#include<sys/resource.h>
+#include<sys/signalfd.h>
+#include<sys/socket.h>
+#include<sys/timerfd.h>
+#include<sys/un.h>
+#include<sys/wait.h>
+
+extern void ktest_check(bool ok,const char*what);
+#define check ktest_check
+
+static uint64_t now_ms(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
+}
+
+static void sleep_ms(unsigned ms){
+	struct timespec ts={.tv_sec=ms/1000,.tv_nsec=(int64_t)(ms%1000)*1000000};
+	while(nanosleep(&ts,&ts)<0&&errno==EINTR);
+}
+
+static bool readable(int fd,int timeout_ms){
+	struct pollfd p={.fd=fd,.events=POLLIN};
+	return poll(&p,1,timeout_ms)==1&&(p.revents&POLLIN);
+}
+
+// a child running fn: its exit status, or -1
+static int in_child(int(*fn)(void)){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid)_exit(fn());
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+static void test_eventfd(void){
+	eventfd_t v=0;
+	int fd=eventfd(3,EFD_CLOEXEC|EFD_NONBLOCK),sem;
+	check(fd>=0&&readable(fd,0),"an eventfd made with a count is readable");
+	check(!eventfd_write(fd,4)&&!eventfd_read(fd,&v)&&v==7,"a read takes all of the count");
+	check(eventfd_read(fd,&v)<0&&errno==EAGAIN&&!readable(fd,0),"and then there is nothing to read");
+	close(fd);
+	sem=eventfd(2,EFD_SEMAPHORE|EFD_NONBLOCK);
+	check(sem>=0&&!eventfd_read(sem,&v)&&v==1&&!eventfd_read(sem,&v)&&v==1&&eventfd_read(sem,&v)<0,
+		"a semaphore one is taken one at a time");
+	close(sem);
+}
+
+static void test_timerfd(void){
+	struct itimerspec spec={.it_value={0,50000000}},left;
+	uint64_t start=now_ms(),count=0;
+	int fd=timerfd_create(CLOCK_MONOTONIC,TFD_CLOEXEC);
+	check(fd>=0&&!timerfd_settime(fd,0,&spec,NULL),"a timer is set");
+	check(!timerfd_gettime(fd,&left)&&left.it_value.tv_sec==0&&left.it_value.tv_nsec>0,"and says what is left");
+	check(read(fd,&count,sizeof(count))==sizeof(count)&&count==1&&now_ms()-start>=45,"a read waits for it to expire");
+	spec=(struct itimerspec){.it_interval={0,20000000},.it_value={0,20000000}};
+	timerfd_settime(fd,0,&spec,NULL);
+	sleep_ms(110);
+	check(read(fd,&count,sizeof(count))==sizeof(count)&&count>=4,"a periodic one counts every expiry");
+	start=now_ms();
+	check(readable(fd,500)&&now_ms()-start<200,"and wakes a poll when it next expires");
+	spec=(struct itimerspec){0};
+	timerfd_settime(fd,0,&spec,NULL);
+	check(!readable(fd,60),"a disarmed one never does, and forgets what had expired");
+	close(fd);
+}
+
+static int child_exit(void){
+	return 7;
+}
+
+static void test_signalfd(void){
+	struct signalfd_siginfo info;
+	sigset_t mask,old;
+	pid_t child;
+	int fd;
+	sigemptyset(&mask);
+	sigaddset(&mask,SIGUSR1);
+	sigaddset(&mask,SIGCHLD);
+	sigprocmask(SIG_BLOCK,&mask,&old);
+	fd=signalfd(-1,&mask,SFD_CLOEXEC);
+	check(fd>=0&&!readable(fd,0),"a signalfd with nothing pending");
+	kill(getpid(),SIGUSR1);
+	check(readable(fd,500)&&read(fd,&info,sizeof(info))==sizeof(info)&&info.ssi_signo==SIGUSR1&&info.ssi_pid==(uint32_t)getpid(),
+		"reads a blocked signal and who sent it");
+	child=fork();
+	if(!child)_exit(child_exit());
+	check(readable(fd,2000)&&read(fd,&info,sizeof(info))==sizeof(info)&&info.ssi_signo==SIGCHLD&&info.ssi_pid==(uint32_t)child,
+		"and a child ending, which SIGCHLD left default would not have kept");
+	waitpid(child,NULL,0);
+	close(fd);
+	sigprocmask(SIG_SETMASK,&old,NULL);
+}
+
+// a subreaper's grandchild, orphaned: whose it is, told through a pipe
+static int subreaper(void){
+	int fds[2],status;
+	pid_t mid,orphan=0,ppid=0;
+	if(prctl(PR_SET_CHILD_SUBREAPER,1)||pipe(fds))return 1;
+	{
+		int on=0;
+		if(prctl(PR_GET_CHILD_SUBREAPER,&on)||on!=1)return 2;
+	}
+	mid=fork();
+	if(!mid){
+		pid_t leaf=fork();
+		if(!leaf){
+			// until its parent is gone, then say who it has instead
+			while(getppid()==mid)sleep_ms(5);
+			ppid=getppid();
+			(void)write(fds[1],&ppid,sizeof(ppid));
+			_exit(3);
+		}
+		_exit(0);
+	}
+	if(waitpid(mid,&status,0)!=mid)return 3;
+	if(read(fds[0],&ppid,sizeof(ppid))!=sizeof(ppid)||ppid!=getpid())return 4;
+	orphan=waitpid(-1,&status,0);
+	if(orphan<=0||!WIFEXITED(status)||WEXITSTATUS(status)!=3)return 5;
+	return 0;
+}
+
+// a grandchild that asked for SIGKILL when its parent ends gets it, as the reaper sees
+static int pdeath(void){
+	int status,fds[2];
+	pid_t mid;
+	char c;
+	if(prctl(PR_SET_CHILD_SUBREAPER,1)||pipe(fds))return 1;
+	mid=fork();
+	if(!mid){
+		if(!fork()){
+			if(prctl(PR_SET_PDEATHSIG,SIGKILL))_exit(9);
+			(void)write(fds[1],"r",1);
+			for(;;)sleep_ms(100);
+		}
+		if(read(fds[0],&c,1)!=1)_exit(8);
+		_exit(0);
+	}
+	if(waitpid(mid,&status,0)!=mid||!WIFEXITED(status)||WEXITSTATUS(status))return 2;
+	if(waitpid(-1,&status,0)<=0||!WIFSIGNALED(status)||WTERMSIG(status)!=SIGKILL)return 3;
+	return 0;
+}
+
+// without a subreaper an orphan goes to init
+static int orphan_to_init(void){
+	int fds[2];
+	pid_t ppid=0;
+	if(pipe(fds))return 1;
+	if(!fork()){
+		pid_t mid=getpid();
+		if(!fork()){
+			while(getppid()==mid)sleep_ms(5);
+			ppid=getppid();
+			(void)write(fds[1],&ppid,sizeof(ppid));
+			_exit(0);
+		}
+		_exit(0);
+	}
+	if(read(fds[0],&ppid,sizeof(ppid))!=sizeof(ppid))return 2;
+	return ppid==1?0:3;
+}
+
+static int no_new_privs_inherited(void){
+	return prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)==1?0:3;
+}
+
+static int no_new_privs(void){
+	if(prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=0)return 1;
+	if(prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)||prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1)return 2;
+	return in_child(no_new_privs_inherited);
+}
+
+static int limits(void){
+	struct rlimit l;
+	int fd,count=0;
+	if(getrlimit(RLIMIT_NOFILE,&l)||l.rlim_cur!=512||l.rlim_max!=512)return 1;
+	l.rlim_cur=8;
+	if(setrlimit(RLIMIT_NOFILE,&l))return 2;
+	while((fd=open("/dev/null",O_RDONLY))>=0)count++;
+	if(errno!=EMFILE||count>8)return 3;
+	if(getrlimit(RLIMIT_CORE,&l)||l.rlim_cur!=RLIM_INFINITY)return 4;
+	l.rlim_cur=l.rlim_max=0;
+	if(setrlimit(RLIMIT_CORE,&l)||setuid(1000))return 5;
+	// a user other than root lowers a hard limit but cannot raise it again
+	l.rlim_cur=l.rlim_max=10;
+	if(setrlimit(RLIMIT_CORE,&l)>=0||errno!=EPERM)return 6;
+	return 0;
+}
+
+static pid_t root_pid;
+
+// a user other than root may not signal root's processes
+static int stranger_kill(void){
+	if(setuid(1000))return 1;
+	if(kill(root_pid,0)>=0||errno!=EPERM)return 2;
+	if(kill(root_pid,SIGTERM)>=0||errno!=EPERM)return 3;
+	if(kill(-1,0)>=0||errno!=EPERM)return 4;
+	return kill(getpid(),0)?5:0;
+}
+
+static int peer_uid(void){
+	struct sockaddr_un addr={.sun_family=AF_UNIX};
+	socklen_t len=sizeof(struct ucred);
+	struct ucred cred={0};
+	int srv,conn,status;
+	pid_t child;
+	memcpy(addr.sun_path,"\0ktest-peercred",15);
+	if((srv=socket(AF_UNIX,SOCK_STREAM,0))<0)return 1;
+	if(bind(srv,(struct sockaddr*)&addr,offsetof(struct sockaddr_un,sun_path)+15)||listen(srv,1))return 2;
+	child=fork();
+	if(!child){
+		int c;
+		if(setgid(1001)||setuid(1000))_exit(1);
+		c=socket(AF_UNIX,SOCK_STREAM,0);
+		if(connect(c,(struct sockaddr*)&addr,offsetof(struct sockaddr_un,sun_path)+15))_exit(2);
+		sleep_ms(200);
+		_exit(0);
+	}
+	if((conn=accept(srv,NULL,NULL))<0)return 3;
+	if(getsockopt(conn,SOL_SOCKET,SO_PEERCRED,&cred,&len))return 4;
+	waitpid(child,&status,0);
+	return cred.uid==1000&&cred.gid==1001&&cred.pid==child?0:5;
+}
+
+static void report(int r,const char*what){
+	if(r)printf("  %s: failed at %d\n",what,r);
+	check(!r,what);
+}
+
+void test_procctl(void){
+	char name[16]={0};
+	printf("ktest: process control\n");
+	test_eventfd();
+	test_timerfd();
+	test_signalfd();
+	check(!prctl(PR_SET_NAME,"ktest-renamed")&&!prctl(PR_GET_NAME,name)&&!strcmp(name,"ktest-renamed"),"a process renames itself");
+	prctl(PR_SET_NAME,"ktest");
+	report(in_child(subreaper),"a subreaper takes in the orphans below it");
+	report(in_child(pdeath),"a process hears of its parent ending");
+	report(in_child(orphan_to_init),"an orphan goes to init otherwise");
+	report(in_child(no_new_privs),"no new privileges is set for good, and inherited");
+	report(in_child(limits),"resource limits are kept, and the descriptor one holds");
+	root_pid=getpid();
+	report(in_child(stranger_kill),"a user may not signal another's processes");
+	check(!kill(1,SIGKILL)&&!kill(1,SIGSTOP)&&!kill(1,0),"init takes no SIGKILL or SIGSTOP, and lives on");
+	report(in_child(peer_uid),"AF_UNIX peers are who they are");
+}

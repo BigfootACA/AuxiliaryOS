@@ -25,6 +25,9 @@ typedef int clockid_t;
 #define CLOCK_PROCESS_CPUTIME_ID 2
 #define CLOCK_THREAD_CPUTIME_ID  3
 #define CLOCK_BOOTTIME  7
+// timerfd: the realtime and boot clocks, with no suspend to wake from here
+#define CLOCK_REALTIME_ALARM 8
+#define CLOCK_BOOTTIME_ALARM 9
 
 /* POSIX specifies one million clock ticks per second. */
 #define CLOCKS_PER_SEC ((clock_t)1000000)

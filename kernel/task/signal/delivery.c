@@ -106,6 +106,8 @@ bool signal_deliver(cpu_context*ctx){
 		s->blocked=oldmask;
 		spinlock_unlock(&s->lock);
 		if(signal_default_is_ignore(sig))return true;
+		// sent to init while it had it blocked: init has no default action
+		if(t->tgid==1&&info.si_code==SI_USER)return true;
 		if(sig==SIGSTOP||sig==SIGTSTP||sig==SIGTTIN||sig==SIGTTOU){
 			task_stop_current(sig);
 			/* A signal may have arrived while this task was stopped. */

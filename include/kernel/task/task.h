@@ -97,6 +97,9 @@ struct task_info_snapshot{
 #define TASK_NGROUPS 32
 // the umask every task starts with, as Linux's first process has
 #define TASK_UMASK_DEFAULT 0022
+// resource limits, numbered as Linux's RLIMIT_*
+#define TASK_RLIMITS 16
+#define TASK_RLIMIT_NOFILE 7
 
 // Linux-compatible OOM adjustment range; the minimum disables selection
 #define OOM_SCORE_ADJ_MIN (-1000)
@@ -256,6 +259,20 @@ struct task{
 	bool detached;
 	// told to die because another thread of its process ended it
 	bool group_killed;
+	/*
+	 * PR_SET_CHILD_SUBREAPER: orphans below this process are handed to it
+	 * rather than to init. Kept by fork's child as Linux does not, cleared.
+	 */
+	bool child_subreaper;
+	// PR_SET_PDEATHSIG: the signal sent when the parent process ends, 0 for none
+	int pdeath_signal;
+	// PR_SET_NO_NEW_PRIVS: exec never grants ids, kept across fork and exec
+	bool no_new_privs;
+	// getrlimit and setrlimit, kept across fork and exec, RLIM_INFINITY unlimited
+	struct task_rlimit{
+		uint64_t cur;
+		uint64_t max;
+	}rlimits[TASK_RLIMITS];
 	/*
 	 * Credentials as Linux has them, each thread its own: real, effective
 	 * and saved user and group ids, and supplementary groups. fork and

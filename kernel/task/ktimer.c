@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Kernel timers, see <kernel/task/ktimer.h>
+ *
+ * One kernel task keeps the armed timers in deadline order and sleeps
+ * until the first is due, or until an earlier one is armed. A timer's
+ * function runs with the lock dropped; cancelling one waits for its
+ * function, so its owner may free it once cancelled.
+ */
+#define TAG "ktimer"
+#include<defines.h>
+#include<errno.h>
+#include<kernel/core/log.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/task-api.h>
+#include<kernel/task/ktimer.h>
+
+static spinlock ktimer_lock=spinlock_initiator;
+// armed timers, soonest first
+static list_queue ktimer_queue=list_queue_initiator;
+static wait_queue ktimer_wait=wait_queue_initiator("ktimer");
+// the timer whose function runs now, and those waiting for it to end
+static ktimer*ktimer_running;
+static wait_queue ktimer_done=wait_queue_initiator("ktimer-done");
+
+static void unlink_locked(ktimer*timer){
+	if(!timer->armed)return;
+	list_queue_remove(&ktimer_queue,&timer->node);
+	timer->armed=false;
+}
+
+void ktimer_arm(ktimer*timer,uint64_t due){
+	list*l;
+	bool first;
+	spinlock_lock(&ktimer_lock);
+	unlink_locked(timer);
+	timer->due=due;
+	for(l=ktimer_queue.head;l;l=list_next(l))
+		if(container_of(l,ktimer,node)->due>due)break;
+	list_queue_insert_before(&ktimer_queue,l,&timer->node);
+	timer->armed=true;
+	first=ktimer_queue.head==&timer->node;
+	spinlock_unlock(&ktimer_lock);
+	// the task sleeps until the old first one, an earlier one has to wake it
+	if(first)wait_queue_wake_all(&ktimer_wait);
+}
+
+void ktimer_cancel(ktimer*timer){
+	spinlock_lock(&ktimer_lock);
+	unlink_locked(timer);
+	while(ktimer_running==timer)(void)wait_queue_wait_guarded(&ktimer_done,&ktimer_lock);
+	spinlock_unlock(&ktimer_lock);
+}
+
+static int ktimer_task(void*arg){
+	(void)arg;
+	spinlock_lock(&ktimer_lock);
+	for(;;){
+		ktimer*timer=ktimer_queue.head?container_of(ktimer_queue.head,ktimer,node):NULL;
+		uint64_t now=timer_read_milliseconds();
+		if(!timer){
+			(void)wait_queue_wait_guarded(&ktimer_wait,&ktimer_lock);
+			continue;
+		}
+		if(timer->due>now){
+			(void)wait_queue_wait_guarded_timeout(&ktimer_wait,&ktimer_lock,timer->due-now);
+			continue;
+		}
+		unlink_locked(timer);
+		ktimer_running=timer;
+		spinlock_unlock(&ktimer_lock);
+		timer->fn(timer);
+		spinlock_lock(&ktimer_lock);
+		ktimer_running=NULL;
+		wait_queue_wake_all(&ktimer_done);
+	}
+	return 0;
+}
+
+static void ktimer_init(void){
+	task*t=task_create_kernel("ktimer",ktimer_task,NULL);
+	if(!t||task_start(t)){
+		log_error("cannot start the kernel timer task");
+		if(t)task_free(t);
+	}
+}
+
+REGISTER_TASK_INIT(ktimer_init);

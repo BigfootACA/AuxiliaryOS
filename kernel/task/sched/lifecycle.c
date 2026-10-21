@@ -3,8 +3,38 @@
 #include<kernel/task/handoff.h>
 #include"handoff-private.h"
 
+// the process leader of tgid, a live one, sched_lock held
+static task*live_leader_locked(pid_t tgid){
+	list*l;
+	if(tgid<=0)return NULL;
+	if((l=list_first(sched_tasks)))do{
+		container_val(c,l,task,all);
+		if(c->pid!=tgid||c->tgid!=tgid)continue;
+		return c->state==TASK_ZOMBIE||c->state==TASK_DEAD?NULL:c;
+	}while((l=list_next(l)));
+	return NULL;
+}
+
+/*
+ * Who the orphans of t go to, sched_lock held: the nearest ancestor that
+ * asked to be their subreaper, else init; 0 when there is no init to take
+ * them, and then the kernel reaps them itself.
+ */
+static pid_t orphan_heir_locked(task*t){
+	task*up;
+	unsigned depth=0;
+	for(pid_t p=t->ppid;p>1&&depth<64;p=up->ppid,depth++){
+		if(!(up=live_leader_locked(p)))break;
+		if(up->child_subreaper)return up->tgid;
+	}
+	return t->tgid!=1&&live_leader_locked(1)?1:0;
+}
+
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
+	pid_t heirs[32];
+	task*deaths[32];
+	size_t nheirs=0,ndeaths=0;
 	task*parent;
 	mm_struct*mm;
 	fd_table*files;
@@ -74,16 +104,39 @@ static noreturn void task_exit_common(int code,int sig){
 	t->state=TASK_ZOMBIE;
 	__atomic_add_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 	if(t->pid==t->tgid){
-		/* PID 1 does not issue wait4, so orphaned processes become reapable.
-		 * A kernel thread stays joinable: its owner joins it, not its creator. */
+		/*
+		 * Orphans go to the nearest subreaper or init, which waits for them
+		 * as for its own children; with neither the kernel reaps them. A
+		 * kernel thread stays joinable: its owner joins it, not its creator.
+		 */
+		pid_t heir=orphan_heir_locked(t);
 		if((l=list_first(sched_tasks)))do{
 			container_val(c,l,task,all);
-			if(c->ppid!=t->tgid)continue;
-			c->ppid=1;
-			if(c->signals)c->detached=true;
+			if(c->ppid!=t->tgid||c->tgid==t->tgid)continue;
+			if(!c->signals){
+				c->ppid=1;
+				continue;
+			}
+			c->ppid=heir;
+			if(!heir){
+				c->detached=true;
+				continue;
+			}
+			// one that ended already has to be told of to its new parent
+			if(c->pid==c->tgid&&c->state==TASK_ZOMBIE&&nheirs<ARRAY_SIZE(heirs))heirs[nheirs++]=heir;
+			// and one that asked to hear of its parent ending hears of it
+			else if(c->pdeath_signal&&ndeaths<ARRAY_SIZE(deaths)&&task_get(c))deaths[ndeaths++]=c;
 		}while((l=list_next(l)));
 	}
 	sched_lock_release();
+	for(size_t i=0;i<ndeaths;i++){
+		(void)signal_send(deaths[i],deaths[i]->pdeath_signal,SI_KERNEL,0);
+		task_put(deaths[i]);
+	}
+	for(size_t i=0;i<nheirs;i++)if((parent=task_find_get(heirs[i]))){
+		signal_send(parent,SIGCHLD,SI_USER,0);
+		task_put(parent);
+	}
 	if(t->pid==t->tgid&&(parent=task_find_get(t->ppid))){
 		signal_send(parent,SIGCHLD,SI_USER,0);
 		task_put(parent);

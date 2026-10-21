@@ -41,6 +41,17 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_umask        166
 #define SYS_faccessat2   439
 #define SYS_fchmodat2    452
+#define SYS_getrlimit    163
+#define SYS_setrlimit    164
+#define SYS_prctl        167
+#define SYS_prlimit64    261
+#define SYS_eventfd2     19
+#define SYS_signalfd4    74
+#define SYS_timerfd_create  85
+#define SYS_timerfd_settime 86
+#define SYS_timerfd_gettime 87
+#define SYS_timerfd_gettime64 410
+#define SYS_timerfd_settime64 411
 #define SYS_dup          23
 #define SYS_dup3         24
 #define SYS_fcntl        25

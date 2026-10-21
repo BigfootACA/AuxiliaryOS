@@ -279,6 +279,7 @@ extern void test_ipcbus(void);
 extern void test_threads(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
+extern void test_procctl(void);
 
 static bool test_monotonic_milliseconds(uint64_t*milliseconds){
 	struct{int64_t sec,nsec;}now;
@@ -10455,6 +10456,7 @@ int main(int argc,char**argv){
 	test_threads();
 	test_creds();
 	test_fsperm();
+	test_procctl();
 	test_signal_registers();
 	test_signal_mask();
 	test_signal_exec();

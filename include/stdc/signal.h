@@ -40,6 +40,14 @@ typedef int sig_atomic_t;
 #define SIG_DFL ((void(*)(int))0)
 #define SIG_IGN ((void(*)(int))1)
 #define SIG_ERR ((void(*)(int))-1)
+// sigaction flags as Linux numbers them; only SA_RESETHAND and SA_NODEFER are honoured
+#define SA_NOCLDSTOP 0x00000001
+#define SA_NOCLDWAIT 0x00000002
+#define SA_SIGINFO   0x00000004
+#define SA_ONSTACK   0x08000000
+#define SA_RESTART   0x10000000
+#define SA_NODEFER   0x40000000
+#define SA_RESETHAND 0x80000000
 #define SIG_BLOCK 0
 #define SIG_UNBLOCK 1
 #define SIG_SETMASK 2
@@ -70,5 +78,8 @@ extern int sigemptyset(sigset_t*set);
 extern int sigfillset(sigset_t*set);
 extern int sigaddset(sigset_t*set,int sig);
 extern int sigdelset(sigset_t*set,int sig);
+extern int sigismember(const sigset_t*set,int sig);
+extern int sigsuspend(const sigset_t*mask);
+extern int raise(int sig);
 extern char*strsignal(int sig);
 #endif

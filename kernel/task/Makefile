@@ -7,6 +7,9 @@ include $(TOPDIR)/kernel/task/user/Makefile
 target-kernel-task += $(target-kernel-task-user)
 target-kernel-task += $(O)/kernel/task/fd.c.o
 target-kernel-task += $(O)/kernel/task/perm.c.o
+target-kernel-task += $(O)/kernel/task/ktimer.c.o
+include $(TOPDIR)/kernel/task/syscall_event/Makefile
+target-kernel-task += $(target-kernel-task-syscall_event)
 include $(TOPDIR)/kernel/task/signal/Makefile
 target-kernel-task += $(target-kernel-task-signal)
 include $(TOPDIR)/kernel/task/syscall_file/Makefile

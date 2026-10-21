@@ -1,0 +1,193 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * prctl and resource limits
+ *
+ * prctl knows what a service manager asks of it: being the subreaper of
+ * what it starts, a signal when the parent ends, giving up gaining
+ * privileges through exec, and the process's name. Resource limits are
+ * kept for every one of Linux's, and the descriptor one is enforced.
+ */
+#include<defines.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<errno.h>
+#include<string.h>
+#include<stdlib.h>
+#include"../task.h"
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+#include<kernel/task/signal.h>
+#include<kernel/mm/vma.h>
+
+#define PR_SET_PDEATHSIG        1
+#define PR_GET_PDEATHSIG        2
+#define PR_GET_DUMPABLE         3
+#define PR_SET_DUMPABLE         4
+#define PR_SET_NAME            15
+#define PR_GET_NAME            16
+#define PR_SET_CHILD_SUBREAPER 36
+#define PR_GET_CHILD_SUBREAPER 37
+#define PR_SET_NO_NEW_PRIVS    38
+#define PR_GET_NO_NEW_PRIVS    39
+
+// what Linux keeps of a name: 15 characters
+#define TASK_COMM_LEN 16
+
+static task*current_user(void){
+	task*t=task_current();
+	return t&&t->mm?t:NULL;
+}
+
+// the process leader of t, whose process-wide settings these are, referenced
+static task*leader_of(task*t){
+	return t->pid==t->tgid?task_get(t):task_find_get(t->tgid);
+}
+
+static intn_t put_int(task*t,uintn_t addr,int value){
+	return mm_copy_to_user(t->mm,addr,&value,sizeof(value))?-EFAULT:0;
+}
+
+static intn_t set_name(task*t,uintn_t addr){
+	char name[TASK_COMM_LEN],*copy,*old;
+	size_t len;
+	int r;
+	if((r=mm_copy_str_from_user(t->mm,name,addr,sizeof(name)))&&r!=ENAMETOOLONG)return -r;
+	name[sizeof(name)-1]=0;
+	len=strlen(name);
+	if(!(copy=malloc(len+1)))return -ENOMEM;
+	memcpy(copy,name,len+1);
+	sched_lock_acquire();
+	old=t->name;
+	t->name=copy;
+	sched_lock_release();
+	free(old);
+	return 0;
+}
+
+static intn_t get_name(task*t,uintn_t addr){
+	char name[TASK_COMM_LEN]={0};
+	sched_lock_acquire();
+	if(t->name)strlcpy(name,t->name,sizeof(name));
+	sched_lock_release();
+	return mm_copy_to_user(t->mm,addr,name,sizeof(name))?-EFAULT:0;
+}
+
+static intn_t sys_prctl(uintn_t option,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user(),*leader;
+	intn_t r=0;
+	(void)a5;
+	if(!t)return -ESRCH;
+	switch(option){
+		case PR_SET_PDEATHSIG:
+			if(a1>NSIG)return -EINVAL;
+			t->pdeath_signal=(int)a1;
+			return 0;
+		case PR_GET_PDEATHSIG:return put_int(t,a1,t->pdeath_signal);
+		case PR_GET_DUMPABLE:return 1;
+		case PR_SET_DUMPABLE:return a1>1?-EINVAL:0;
+		case PR_SET_NAME:return set_name(t,a1);
+		case PR_GET_NAME:return get_name(t,a1);
+		case PR_SET_CHILD_SUBREAPER:
+		case PR_GET_CHILD_SUBREAPER:
+			// the process's, whichever of its threads asks
+			if(!(leader=leader_of(t)))return -ESRCH;
+			if(option==PR_SET_CHILD_SUBREAPER)leader->child_subreaper=a1!=0;
+			else r=put_int(t,a1,leader->child_subreaper);
+			task_put(leader);
+			return r;
+		case PR_SET_NO_NEW_PRIVS:
+			// it can only ever be set
+			if(a1!=1||a2||a3||a4)return -EINVAL;
+			t->no_new_privs=true;
+			return 0;
+		case PR_GET_NO_NEW_PRIVS:
+			if(a1||a2||a3||a4)return -EINVAL;
+			return t->no_new_privs;
+		default:return -EINVAL;
+	}
+}
+
+struct user_rlimit64{
+	uint64_t cur;
+	uint64_t max;
+};
+
+// the native getrlimit and setrlimit form, RLIM_INFINITY being all ones of its width
+struct user_rlimit{
+	uintn_t cur;
+	uintn_t max;
+};
+
+static uint64_t from_native(uintn_t v){
+	return v==(uintn_t)-1?UINT64_MAX:(uint64_t)v;
+}
+
+static uintn_t to_native(uint64_t v){
+	return v>(uint64_t)(uintn_t)-1?(uintn_t)-1:(uintn_t)v;
+}
+
+/*
+ * Read or change a limit of target: raising the hard one takes root, and
+ * the soft one goes no higher than the hard one. The descriptor table
+ * bounds the descriptor limit.
+ */
+static int do_prlimit(task*target,unsigned resource,const struct user_rlimit64*in,struct user_rlimit64*out){
+	task*cur=task_current();
+	struct task_rlimit*l;
+	if(resource>=TASK_RLIMITS)return EINVAL;
+	l=&target->rlimits[resource];
+	if(out)*out=(struct user_rlimit64){l->cur,l->max};
+	if(!in)return 0;
+	if(in->cur>in->max)return EINVAL;
+	if(in->max>l->max&&cur&&cur->euid)return EPERM;
+	if(resource==TASK_RLIMIT_NOFILE&&in->max>FD_MAX&&in->max!=UINT64_MAX)return EPERM;
+	*l=(struct task_rlimit){in->cur,in->max};
+	return 0;
+}
+
+static intn_t sys_prlimit64(uintn_t pid,uintn_t resource,uintn_t new_limit,uintn_t old_limit,uintn_t a4,uintn_t a5){
+	struct user_rlimit64 in,out;
+	task*t=current_user(),*target;
+	int r;
+	(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	if(new_limit&&mm_copy_from_user(t->mm,&in,new_limit,sizeof(in)))return -EFAULT;
+	if(!pid)target=task_get(t);
+	else if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
+	// another process's, only as one could signal it
+	if(target!=t&&!signal_may_send(t,target,0))r=EPERM;
+	else r=do_prlimit(target,(unsigned)resource,new_limit?&in:NULL,&out);
+	task_put(target);
+	if(r)return -r;
+	if(old_limit&&mm_copy_to_user(t->mm,old_limit,&out,sizeof(out)))return -EFAULT;
+	return 0;
+}
+
+static intn_t sys_getrlimit(uintn_t resource,uintn_t limit,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	struct user_rlimit64 out;
+	struct user_rlimit native;
+	task*t=current_user();
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	if((r=do_prlimit(t,(unsigned)resource,NULL,&out)))return -r;
+	native=(struct user_rlimit){to_native(out.cur),to_native(out.max)};
+	return mm_copy_to_user(t->mm,limit,&native,sizeof(native))?-EFAULT:0;
+}
+
+static intn_t sys_setrlimit(uintn_t resource,uintn_t limit,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	struct user_rlimit native;
+	struct user_rlimit64 in;
+	task*t=current_user();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	if(mm_copy_from_user(t->mm,&native,limit,sizeof(native)))return -EFAULT;
+	in=(struct user_rlimit64){from_native(native.cur),from_native(native.max)};
+	return -do_prlimit(t,(unsigned)resource,&in,NULL);
+}
+
+REGISTER_SYSCALL(prctl,SYS_prctl,"prctl",sys_prctl);
+REGISTER_SYSCALL(prlimit64,SYS_prlimit64,"prlimit64",sys_prlimit64);
+REGISTER_SYSCALL(getrlimit,SYS_getrlimit,"getrlimit",sys_getrlimit);
+REGISTER_SYSCALL(setrlimit,SYS_setrlimit,"setrlimit",sys_setrlimit);

@@ -124,6 +124,8 @@ extern bool unix_rights_gc_pending;
 extern wait_queue unix_rights_gc_wait;
 
 extern struct ucred unix_current_credentials(void);
+// whether the current task may send SCM_CREDENTIALS saying c
+extern bool unix_credentials_claimable(const struct ucred*c);
 extern void unix_address_unnamed(socket_address*address);
 extern int unix_address_parse(
 	const socket_address*address,bool allow_unspec,unix_name*name

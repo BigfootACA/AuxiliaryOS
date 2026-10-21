@@ -172,7 +172,10 @@ int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_
  * its filesystem is mounted nosuid.
  */
 static void exec_image_set_ids(file*f,exec_image*image){
+	task*t=task_current();
 	file_perm perm;
+	// nor for a process that gave up gaining privileges
+	if(t&&t->no_new_privs)return;
 	if((f->fs&&(f->fs->mount_flags&MS_NOSUID))||file_get_perm(f,&perm))return;
 	if((image->set_uid=perm.mode&S_ISUID))image->uid=perm.uid;
 	// without group execute, the bit marks mandatory locking instead

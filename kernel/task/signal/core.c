@@ -41,6 +41,13 @@ static void signal_handlers_unref(signal_handlers*h){
 	if(release)free(h);
 }
 
+/*
+ * Every signalfd reader and poller, whichever task's signals it reads: one
+ * queue that lives for good, so no poll entry outlives what it waits on.
+ * Signals are few, and each woken reader looks at its own task.
+ */
+wait_queue signal_readers=wait_queue_initiator("signalfd");
+
 signal_state*signal_state_new(void){
 	signal_state*s;
 	if(unlikely(!(s=zalloc(sizeof(signal_state)))))EPRET(ENOMEM);
@@ -210,6 +217,13 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	* their action back to the default on the way in rather than checking
 	* for them at every point that consults the table.
 	*/
+	/*
+	 * Init cannot be stopped or killed from userspace: as on Linux, a
+	 * signal sent to it is only kept when it has a handler for it or has it
+	 * blocked, which is how it reads signals through a signalfd. A fault of
+	 * its own still kills it.
+	 */
+	if(t->tgid==1&&code==SI_USER&&(sig==SIGKILL||sig==SIGSTOP))return 0;
 	spinlock_lock(&s->handlers->lock);
 	if(sig==SIGKILL||sig==SIGSTOP){
 		s->handlers->action[sig-1].handler=SIG_DFL;
@@ -218,12 +232,18 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	spinlock_unlock(&s->handlers->lock);
 	spinlock_lock(&s->lock);
 	if(sig==SIGKILL||sig==SIGSTOP)s->blocked&=~sigmask(sig);
+	if(t->tgid==1&&code==SI_USER&&disposition==SIG_DFL&&!(s->blocked&sigmask(sig))){
+		spinlock_unlock(&s->lock);
+		return 0;
+	}
 	/*
-	* Ignored signals are discarded rather than left pending. In
-	* particular, the default-ignored SIGCHLD must not interrupt a blocking
-	* syscall merely because a waitable child changed state.
+	* Ignored signals are discarded rather than left pending, unless they
+	* are blocked: the handler may change before they are unblocked, and a
+	* signalfd reads them blocked. In particular, the default-ignored
+	* SIGCHLD must not interrupt a blocking syscall merely because a
+	* waitable child changed state.
 	*/
-	if(disposition==SIG_IGN||(disposition==SIG_DFL&&signal_default_is_ignore(sig))){
+	if((disposition==SIG_IGN||(disposition==SIG_DFL&&signal_default_is_ignore(sig)))&&!(s->blocked&sigmask(sig))){
 		s->pending&=~sigmask(sig);
 		spinlock_unlock(&s->lock);
 		return 0;
@@ -244,6 +264,8 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	// only an unblocked signal is worth interrupting a sleep for
 	wake=(s->pending&~s->blocked)!=0;
 	spinlock_unlock(&s->lock);
+	// a blocked one is what a signalfd waits for
+	wait_queue_wake_all(&signal_readers);
 	/* SIGKILL must also release a task stopped by SIGSTOP. */
 	if(wake)signal_wake_up(t,sig==SIGKILL);
 	return 0;
@@ -273,6 +295,50 @@ int signal_send_pgrp(int pgid,int sig){
 		else last=r;
 	}
 	return sent?0:last;
+}
+
+bool signal_may_send(const task*sender,const task*t,int sig){
+	if(!sender||!sender->euid)return true;
+	if(sender->euid==t->uid||sender->euid==t->suid||sender->uid==t->uid||sender->uid==t->suid)return true;
+	// a session's processes may always wake each other
+	return sig==SIGCONT&&sender->sid==t->sid;
+}
+
+int signal_kill_many(pid_t pgid,int sig,task*sender){
+	size_t n=0,cap=0,i;
+	pid_t*pids=NULL;
+	int sent=0,denied=0;
+	list*l;
+	if(unlikely(sig<0||sig>NSIG))RET(EINVAL);
+	// count, then collect into room for that many, which may since have grown
+	for(;;){
+		size_t want=0;
+		sched_lock_acquire();
+		if((l=list_first(sched_tasks)))do{
+			container_val(t,l,task,all);
+			if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||!t->signals)continue;
+			if(pgid>0?t->pgid!=pgid:(t->tgid==1||(sender&&t->tgid==sender->tgid)))continue;
+			if(want<cap)pids[want]=t->pid;
+			want++;
+		}while((l=list_next(l)));
+		sched_lock_release();
+		if(want<=cap){
+			n=want;
+			break;
+		}
+		free(pids);
+		cap=want+16;
+		if(!(pids=malloc(cap*sizeof(*pids))))RET(ENOMEM);
+	}
+	for(i=0;i<n;i++){
+		task*t=task_find_get(pids[i]);
+		if(!t)continue;
+		if(!signal_may_send(sender,t,sig))denied++;
+		else if(!sig||!signal_send(t,sig,SI_USER,0))sent++;
+		task_put(t);
+	}
+	free(pids);
+	return sent?0:denied?EPERM:ESRCH;
 }
 
 int signal_raise(int sig,int code,uint64_t addr){

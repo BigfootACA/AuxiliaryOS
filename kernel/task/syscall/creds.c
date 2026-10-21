@@ -39,6 +39,8 @@ void task_creds_copy(task*child,const task*parent){
 	child->ngroups=parent->ngroups;
 	memcpy(child->groups,parent->groups,sizeof(child->groups));
 	child->umask=parent->umask;
+	child->no_new_privs=parent->no_new_privs;
+	memcpy(child->rlimits,parent->rlimits,sizeof(child->rlimits));
 }
 
 bool task_in_group(const task*t,gid_t gid){

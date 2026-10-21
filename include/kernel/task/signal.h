@@ -191,6 +191,24 @@ extern int signal_send(struct task*t,int sig,int code,uint64_t addr);
 // send to every live process in a process group, returning a positive errno
 extern int signal_send_pgrp(int pgid,int sig);
 
+#if defined(HAVE_wait_queue)
+// kernel/task/signal/core.c: woken whenever a signal is posted to anyone, for signalfd
+extern wait_queue signal_readers;
+#endif
+
+/*
+ * Whether sender may signal t, as POSIX says: root, a process of the same
+ * real or effective user as t's real or saved one, or SIGCONT in its session.
+ */
+extern bool signal_may_send(const struct task*sender,const struct task*t,int sig);
+
+/*
+ * kill(2) for groups: every process in pgid, or with pgid 0 every one but
+ * init and sender's, that sender may signal. 0 when one got it, EPERM when
+ * none could, ESRCH when there was none.
+ */
+extern int signal_kill_many(pid_t pgid,int sig,struct task*sender);
+
 /*
  * kernel/task/signal.c: post a signal to the current task from a fault. The
  * caller has already decided the fault is the process's fault.

@@ -38,10 +38,11 @@ static pid_t spawn(const char*path,char*const argv[]){
 	return child;
 }
 
+// wait for child, reaping the orphans handed to init on the way
 static int wait_child(pid_t child){
 	int status;
 	pid_t pid;
-	do pid=waitpid(child,&status,0);while(pid<0&&errno==EINTR);
+	do pid=waitpid(-1,&status,0);while((pid<0&&errno==EINTR)||(pid>0&&pid!=child));
 	if(pid<0){
 		printf("init: waitpid: %s\n",strerror(errno));
 		return 1;

@@ -471,6 +471,12 @@ int sigdelset(sigset_t*set,int sig){
 	sigset_set_value(set,sigset_value(set)&~(1ULL<<(sig-1)));
 	return 0;
 }
+int sigismember(const sigset_t*set,int sig){
+	if(!set||sig<1||sig>64){errno=EINVAL;return -1;}
+	return (sigset_value(set)>>(sig-1))&1;
+}
+int sigsuspend(const sigset_t*mask){ return (int)sysret(syscall(SYS_sigsuspend,(uintn_t)mask,8)); }
+int raise(int sig){ return kill(getpid(),sig); }
 
 int nanosleep(const struct timespec*request,struct timespec*remaining){
 	return (int)sysret(syscall(

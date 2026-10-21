@@ -80,7 +80,8 @@ int unix_control_import(const socket_message*message,file***files_out,size_t*cou
 					r=EFAULT;
 					goto fail;
 				}
-				if(unlikely((credentials.pid&&credentials.pid!=unix_current_credentials().pid)||credentials.uid||credentials.gid)){
+				// a sender may only claim ids it has, root any
+				if(unlikely((credentials.pid&&credentials.pid!=unix_current_credentials().pid)||!unix_credentials_claimable(&credentials))){
 					r=EPERM;
 					goto fail;
 				}
