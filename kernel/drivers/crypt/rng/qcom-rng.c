@@ -76,12 +76,17 @@ static int qcom_rng_wait(qcom_rng*rng){
 	return ETIMEDOUT;
 }
 
-static int qcom_rng_read(
-	hwrng_device*core,void*buffer,size_t maximum,size_t*actual
+/*
+ * A blocking read polls for each word, a bounded amount at a time. A
+ * nonblocking one takes only the words already waiting, as many as asked
+ * for, and leaves a short read for the caller to retry.
+ */
+static int qcom_rng_read_common(
+	hwrng_device*core,void*buffer,size_t maximum,size_t*actual,bool wait
 ){
 	qcom_rng*rng=core->private;
 	uint8_t*out=buffer;
-	size_t count=MIN(maximum,(size_t)QCOM_RNG_MAX_READ),done=0;
+	size_t count=wait?MIN(maximum,(size_t)QCOM_RNG_MAX_READ):maximum,done=0;
 	int r;
 	if(unlikely(!rng||!buffer||!actual||!maximum))return EINVAL;
 	*actual=0;
@@ -89,7 +94,9 @@ static int qcom_rng_read(
 	while(done<count){
 		uint32_t value;
 		size_t bytes;
-		if((r=qcom_rng_wait(rng))!=0)break;
+		if(wait){
+			if((r=qcom_rng_wait(rng))!=0)break;
+		}else if(!(mmio_read32(rng->base+PRNG_STATUS)&PRNG_STATUS_DATA_AVAIL))break;
 		value=mmio_read32(rng->base+PRNG_DATA_OUT);
 		if(!value){
 			r=EIO;
@@ -103,7 +110,18 @@ static int qcom_rng_read(
 	return r;
 }
 
-static const hwrng_ops qcom_rng_ops={.read=qcom_rng_read};
+static int qcom_rng_read(hwrng_device*core,void*buffer,size_t maximum,size_t*actual){
+	return qcom_rng_read_common(core,buffer,maximum,actual,true);
+}
+
+static int qcom_rng_read_nonblock(hwrng_device*core,void*buffer,size_t maximum,size_t*actual){
+	return qcom_rng_read_common(core,buffer,maximum,actual,false);
+}
+
+static const hwrng_ops qcom_rng_ops={
+	.read=qcom_rng_read,
+	.read_nonblock=qcom_rng_read_nonblock,
+};
 
 static int qcom_rng_initialize(qcom_rng*rng){
 	uint32_t value;
