@@ -125,10 +125,11 @@ static int subreaper(void){
 	}
 	mid=fork();
 	if(!mid){
-		pid_t leaf=fork();
+		// mid is 0 in here: the parent the leaf waits to lose is this one
+		pid_t me=getpid(),leaf=fork();
 		if(!leaf){
 			// until its parent is gone, then say who it has instead
-			while(getppid()==mid)sleep_ms(5);
+			while(getppid()==me)sleep_ms(5);
 			ppid=getppid();
 			(void)write(fds[1],&ppid,sizeof(ppid));
 			_exit(3);
