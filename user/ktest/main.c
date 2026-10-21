@@ -3108,6 +3108,87 @@ static void test_system_control_abi(void){
 	}
 }
 
+#define CHURN_SLOTS 4096
+#define CHURN_ROUNDS 200000
+#define CHURN_MANY 100000
+
+static uint64_t ms_now(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
+}
+
+static uint32_t churn_rand(uint32_t*s){
+	*s^=*s<<13;
+	*s^=*s>>17;
+	*s^=*s<<5;
+	return *s;
+}
+
+/*
+ * Allocations of every size and alignment made, grown and freed at
+ * random, each filled with a byte of its own and checked before it goes,
+ * so a chunk handed out twice or a neighbour written over shows; then a
+ * hundred thousand small ones, which have to take no longer than a heap
+ * that looks at only a few blocks for each.
+ */
+static void test_heap_churn(void){
+	static uint8_t*slot[CHURN_SLOTS];
+	static size_t len[CHURN_SLOTS];
+	static void*many[CHURN_MANY];
+	uint32_t seed=12345;
+	bool ok=true;
+	uint64_t start;
+	for(int round=0;round<CHURN_ROUNDS&&ok;round++){
+		uint32_t r=churn_rand(&seed),i=r%CHURN_SLOTS;
+		if(slot[i]){
+			for(size_t k=0;k<len[i]&&ok;k++)ok=slot[i][k]==(uint8_t)i;
+			if(r&0x10000){
+				// grown or shrunk, what it held kept
+				size_t n=(churn_rand(&seed)%(r&0x20000?300000:2048))+1;
+				uint8_t*p=realloc(slot[i],n);
+				if(!p){
+					ok=false;
+					break;
+				}
+				for(size_t k=0;k<(n<len[i]?n:len[i])&&ok;k++)ok=p[k]==(uint8_t)i;
+				memset(p,(int)i,n);
+				slot[i]=p;
+				len[i]=n;
+			}else{
+				free(slot[i]);
+				slot[i]=NULL;
+			}
+		}else{
+			size_t n=(churn_rand(&seed)%((r&0x30000)==0x30000?400000:1500))+1;
+			if(r&0x40000){
+				size_t align=(size_t)32<<(churn_rand(&seed)%8);
+				slot[i]=memalign(align,n);
+				ok=slot[i]&&!((uintptr_t)slot[i]%align);
+			}else{
+				slot[i]=malloc(n);
+				ok=slot[i]&&!((uintptr_t)slot[i]%16);
+			}
+			if(!ok)break;
+			memset(slot[i],(int)i,n);
+			len[i]=n;
+		}
+	}
+	for(int i=0;i<CHURN_SLOTS;i++){
+		for(size_t k=0;k<len[i]&&slot[i]&&ok;k++)ok=slot[i][k]==(uint8_t)i;
+		free(slot[i]);
+		slot[i]=NULL;
+	}
+	check(ok,"allocations made, grown and freed at random keep what they hold");
+	start=ms_now();
+	for(int i=0;i<CHURN_MANY&&ok;i++)ok=(many[i]=malloc(24+(i%5)*16))!=NULL;
+	for(int i=0;i<CHURN_MANY;i+=2)free(many[i]);
+	for(int i=0;i<CHURN_MANY;i+=2)ok=ok&&(many[i]=malloc(40))!=NULL;
+	for(int i=0;i<CHURN_MANY;i++)free(many[i]);
+	printf("  a hundred thousand small allocations took %llu ms\n",(unsigned long long)(ms_now()-start));
+	check(ok&&ms_now()-start<2000,"a hundred thousand small allocations take no time to speak of");
+}
+
 static void test_heap(void){
 	char*a,*b,*c;
 	int i;
@@ -3143,6 +3224,7 @@ static void test_heap(void){
 		free(c);
 	}
 	check(i==64,"repeated memalign and free does not leak");
+	test_heap_churn();
 }
 
 static void test_mmap(void){
