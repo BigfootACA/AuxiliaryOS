@@ -25,6 +25,8 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/dma.h>
+#include<kernel/soc/dma-handoff.h>
+#include<kernel/core/kexec.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/devtmpfs.h>
 #include<kernel/task/poll.h>
@@ -49,8 +51,10 @@ typedef struct qsee_log_data{
 	dma_addr_t dma;
 	size_t size;
 	uint64_t bridge_handle;
+	device_dma_handoff handoff;
 	mutex lock;
 	unsigned open_count;
+	bool dma_handoff_registered;
 	bool published;
 	bool available;
 	bool secure_registered;
@@ -191,6 +195,10 @@ static int qsee_log_free_probe_resources(qsee_log_data*log){
 	log->available=false;
 	mutex_unlock(&log->lock);
 	if((r=qsee_log_unpublish(log))!=0)return r;
+	if(log->dma_handoff_registered){
+		if((r=device_dma_handoff_unregister(&log->handoff))!=0)return r;
+		log->dma_handoff_registered=false;
+	}
 	if(log->bridge_handle){
 		if((r=qcom_scm_shm_bridge_delete(log->bridge_handle))!=0)return r;
 		log->bridge_handle=0;
@@ -227,6 +235,14 @@ static int qsee_log_probe(device*dev){
 	if((r=devfs_register("qsee-log",FILE_CHAR,makedev(QSEE_LOG_CHAR_MAJOR,0),S_IRUSR,&qsee_log_fops,log))!=0)
 		goto fail;
 	log->published=true;
+	/*
+	 * Once registered, QSEE writes the buffer for as long as it runs, also
+	 * after this OS hands the machine over: the next one must not reuse it.
+	 * Both happen first, since the registration itself cannot be undone.
+	 */
+	if((r=kexec_reserve_physical(log->dma,log->size))!=0)goto fail;
+	if((r=device_dma_handoff_register(&log->handoff,dev,NULL))!=0)goto fail;
+	log->dma_handoff_registered=true;
 	if((r=qcom_scm_qseecom_register_log_buf(log->dma,log->size))!=0)
 		goto fail;
 	mutex_lock(&log->lock);
