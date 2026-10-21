@@ -92,7 +92,7 @@ int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,siz
 	if(address<VIRT_USER_START||address>=VIRT_USER_END||size>VIRT_USER_END-address)return EINVAL;
 	if(prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
 	if(flags&~VM_NOWRITE)return EINVAL;
-	if((flags&VM_NOWRITE)&&(prot&(VM_WRITE|VM_EXEC)))return EACCES;
+	if((flags&VM_NOWRITE)&&(prot&VM_WRITE))return EACCES;
 	end=address+size;
 	physical=mm_pinned_phys(region)+offset;
 	/* Also callable under another mm's lock by mm_clone; never reclaim. */
