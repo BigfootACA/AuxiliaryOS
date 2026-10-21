@@ -70,13 +70,106 @@ const char*unit_result_name(unit_result result){
 	}
 }
 
+/* ------------------------------------------------------------------ index */
+
+/*
+ * Units by name, open addressed, and each unit's dependencies as arrays
+ * of units, so that finding one, or whom one waits on, does not walk
+ * every unit and every dependency there is. Built when first needed after
+ * units or dependencies changed; between, nothing frees a unit, so a walk
+ * over a unit's links is never pulled from under it.
+ */
+static unit**by_name;
+static size_t by_name_cap;
+static bool index_dirty=true;
+
+void unit_index_invalidate(void){
+	index_dirty=true;
+}
+
+static size_t name_hash(const char*s){
+	size_t h=5381;
+	while(*s)h=h*33^(unsigned char)*s++;
+	return h;
+}
+
+static unit*find_built(const char*name){
+	if(!by_name_cap)return NULL;
+	for(size_t i=name_hash(name)&(by_name_cap-1);by_name[i];i=(i+1)&(by_name_cap-1))
+		if(!strcmp(by_name[i]->name,name))return by_name[i];
+	return NULL;
+}
+
+static bool link_add(unit*u,int kind,int dir,unit*other){
+	if(u->links[kind][dir].n==u->links[kind][dir].cap){
+		size_t cap=u->links[kind][dir].cap?u->links[kind][dir].cap*2:4;
+		unit**v=realloc(u->links[kind][dir].v,cap*sizeof(*v));
+		if(!v)return false;
+		u->links[kind][dir].v=v;
+		u->links[kind][dir].cap=cap;
+	}
+	u->links[kind][dir].v[u->links[kind][dir].n++]=other;
+	return true;
+}
+
+static void unit_links_free(unit*u){
+	for(int k=0;k<DEP_KINDS;k++)for(int d=0;d<2;d++){
+		free(u->links[k][d].v);
+		u->links[k][d].v=NULL;
+		u->links[k][d].n=u->links[k][d].cap=0;
+	}
+}
+
+// false when out of memory, the index then left to be built again next time
+static bool index_build(void){
+	size_t cap=16;
+	unit**table;
+	while(cap<units.count*2)cap*=2;
+	if(!(table=calloc(cap,sizeof(*table))))return false;
+	free(by_name);
+	by_name=table;
+	by_name_cap=cap;
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		size_t i=name_hash(u->name)&(cap-1);
+		while(by_name[i])i=(i+1)&(cap-1);
+		by_name[i]=u;
+		// what is kept is the arrays, emptied
+		for(int k=0;k<DEP_KINDS;k++)for(int d=0;d<2;d++)u->links[k][d].n=0;
+		u->missing=NULL;
+	}
+	for(list*l=deps.head;l;l=list_next(l)){
+		dep*d=container_of(l,dep,node);
+		unit*from=find_built(d->from),*to;
+		if(!from)continue;
+		if(!(to=find_built(d->to))){
+			if(d->kind==DEP_REQUIRES&&!from->missing)from->missing=d->to;
+			continue;
+		}
+		if(from==to)continue;
+		if(!link_add(from,d->kind,0,to)||!link_add(to,d->kind,1,from))return false;
+	}
+	index_dirty=false;
+	return true;
+}
+
+static void index_ensure(void){
+	if(index_dirty&&!index_build())mgr_log(LOG_ERR,"out of memory for the index of units");
+}
+
 unit*unit_find(const char*name){
+	index_ensure();
+	if(!index_dirty)return find_built(name);
+	// no index for want of memory: the long way
 	for(list*l=units.head;l;l=list_next(l)){
 		unit*u=container_of(l,unit,node);
 		if(!strcmp(u->name,name))return u;
 	}
 	return NULL;
 }
+
+// whom u names in deps of kind, or with reverse who names it, as an array and its length
+#define LINKS(u,kind,reverse) (index_ensure(),(u)->links[kind][(reverse)?1:0])
 
 bool unit_active(const unit*u){
 	return u->status==STAT_RUNNING||u->status==STAT_STARTED;
@@ -87,19 +180,15 @@ bool unit_inactive(const unit*u){
 }
 
 size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t cap){
-	size_t n=0;
-	for(list*l=deps.head;l;l=list_next(l)){
-		dep*d=container_of(l,dep,node);
-		unit*other;
-		if(d->kind!=kind||strcmp(reverse?d->to:d->from,u->name))continue;
-		if(!(other=unit_find(reverse?d->from:d->to))||other==u)continue;
-		if(n<cap)out[n]=other;
-		n++;
-	}
+	size_t n=LINKS(u,kind,reverse).n;
+	for(size_t i=0;i<n&&i<cap;i++)out[i]=LINKS(u,kind,reverse).v[i];
 	return n;
 }
 
-#define DEPS_MAX 256
+// for each unit other that u names in deps of kind, or that names u with reverse
+#define FOR_LINKS(other,u,kind,reverse) \
+	for(size_t _i=0,_n=LINKS(u,kind,reverse).n;_i<_n;_i++) \
+		for(unit*other=(u)->links[kind][(reverse)?1:0].v[_i];other;other=NULL)
 
 void unit_set_reason(unit*u,const char*fmt,...){
 	char buf[256];
@@ -144,8 +233,6 @@ static void unit_timers(unit*u){
 static void mark_start(unit*u,unsigned depth);
 
 static void mark_stop(unit*u,unsigned flags,unsigned depth){
-	unit*others[DEPS_MAX];
-	size_t n;
 	if(depth>64)return;
 	// waiting to start, a restart has nothing to stop and goes on waiting
 	if((flags&FLAG_RESTART)&&u->status==STAT_START_WAITING)return;
@@ -174,13 +261,10 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth){
 		default:return;
 	}
 	// what requires it goes down first, and comes back with it on a restart
-	n=unit_deps(u,DEP_REQUIRES,true,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++)mark_stop(others[i],flags,depth+1);
+	FOR_LINKS(other,u,DEP_REQUIRES,true)mark_stop(other,flags,depth+1);
 }
 
 static void mark_start(unit*u,unsigned depth){
-	unit*others[DEPS_MAX];
-	size_t n;
 	if(depth>64)return;
 	u->wanted=true;
 	if(u->status==STAT_STOP_WAITING||u->status==STAT_STOPPING){
@@ -197,15 +281,11 @@ static void mark_start(unit*u,unsigned depth){
 	free(u->reason);
 	u->reason=NULL;
 	set_status(u,STAT_START_WAITING);
-	n=unit_deps(u,DEP_REQUIRES,false,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++)mark_start(others[i],depth+1);
-	n=unit_deps(u,DEP_WANTS,false,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++)mark_start(others[i],depth+1);
+	FOR_LINKS(other,u,DEP_REQUIRES,false)mark_start(other,depth+1);
+	FOR_LINKS(other,u,DEP_WANTS,false)mark_start(other,depth+1);
 	// a conflict goes, whichever of the two names the other
-	n=unit_deps(u,DEP_CONFLICTS,false,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++)mark_stop(others[i],0,depth+1);
-	n=unit_deps(u,DEP_CONFLICTS,true,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++)mark_stop(others[i],0,depth+1);
+	FOR_LINKS(other,u,DEP_CONFLICTS,false)mark_stop(other,0,depth+1);
+	FOR_LINKS(other,u,DEP_CONFLICTS,true)mark_stop(other,0,depth+1);
 }
 
 int unit_start(unit*u){
@@ -308,31 +388,97 @@ static int required_state(unit*t){
 }
 
 /*
- * Whether from, waiting in status, waits on to through what it requires
- * or comes after, starting, or what requires it or comes after it,
- * stopping: when to waits on from as well, neither ever would move.
+ * Units that wait on each other, through what they require or come after
+ * when starting, or what requires them or comes after them when stopping,
+ * would never move. Once a pass over the units moves none, the rings
+ * among those waiting are found, as the strongly connected components of
+ * who waits on whom, and one more pass lets each unit in a ring go on
+ * without waiting for the others in it. Nothing else waits less.
  */
-static unsigned visit_mark;
+static bool breaking;
+static unsigned ring_ids;
 
-static bool waits_on(unit*from,unit*to,unit_status status,unsigned depth){
-	if(from==to)return true;
-	if(depth>64||from->status!=status||from->visit==visit_mark)return false;
-	from->visit=visit_mark;
-	for(list*l=deps.head;l;l=list_next(l)){
-		dep*d=container_of(l,dep,node);
-		bool starting=status==STAT_START_WAITING;
-		unit*o;
-		if(d->kind!=DEP_REQUIRES&&d->kind!=DEP_AFTER)continue;
-		if(strcmp(starting?d->from:d->to,from->name))continue;
-		if((o=unit_find(starting?d->to:d->from))&&waits_on(o,to,status,depth+1))return true;
-	}
-	return false;
+// the units u, waiting in s, waits on: what it requires and comes after, starting, or the reverse
+static size_t waits_count(const unit*u,unit_status s){
+	int dir=s==STAT_START_WAITING?0:1;
+	return u->links[DEP_REQUIRES][dir].n+u->links[DEP_AFTER][dir].n;
 }
 
-// u, waiting in its status, need not wait on other, which waits on u
-static bool cycle(unit*u,unit*other){
-	visit_mark++;
-	if(!waits_on(other,u,u->status,0))return false;
+static unit*waits_at(const unit*u,unit_status s,size_t i){
+	int dir=s==STAT_START_WAITING?0:1;
+	size_t n=u->links[DEP_REQUIRES][dir].n;
+	return i<n?u->links[DEP_REQUIRES][dir].v[i]:u->links[DEP_AFTER][dir].v[i-n];
+}
+
+// Tarjan's, without recursion: every unit waiting in s gets its ring, 0 for none; true when there is one
+static bool find_rings(unit_status s){
+	size_t n=units.count,sp=0,cp=0;
+	unit**stack=malloc(n*sizeof(*stack)),**call=malloc(n*sizeof(*call));
+	size_t*at=malloc(n*sizeof(*at));
+	unsigned index=0;
+	bool any=false;
+	index_ensure();
+	if(!stack||!call||!at||index_dirty){
+		free(stack);
+		free(call);
+		free(at);
+		return false;
+	}
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		if(u->status!=s)continue;
+		u->scc=u->scc_index=u->scc_low=0;
+		u->scc_on=false;
+	}
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*root=container_of(l,unit,node);
+		if(root->status!=s||root->scc_index)continue;
+		root->scc_index=root->scc_low=++index;
+		root->scc_on=true;
+		stack[sp++]=root;
+		call[cp]=root;
+		at[cp++]=0;
+		while(cp){
+			unit*v=call[cp-1];
+			if(at[cp-1]<waits_count(v,s)){
+				unit*w=waits_at(v,s,at[cp-1]++);
+				if(w->status!=s)continue;
+				if(!w->scc_index){
+					w->scc_index=w->scc_low=++index;
+					w->scc_on=true;
+					stack[sp++]=w;
+					call[cp]=w;
+					at[cp++]=0;
+				}else if(w->scc_on&&w->scc_index<v->scc_low)v->scc_low=w->scc_index;
+				continue;
+			}
+			// all v waits on seen: back to who waits on v
+			if(--cp&&v->scc_low<call[cp-1]->scc_low)call[cp-1]->scc_low=v->scc_low;
+			if(v->scc_low==v->scc_index){
+				unsigned id=++ring_ids?:++ring_ids;
+				size_t size=0;
+				unit*w;
+				do{
+					w=stack[--sp];
+					w->scc_on=false;
+					w->scc=id;
+					size++;
+				}while(w!=v);
+				// one alone waits in no ring
+				if(size==1)v->scc=0;
+				else any=true;
+			}
+		}
+	}
+	free(stack);
+	free(call);
+	free(at);
+	return any;
+}
+
+// u need not wait on other, which waits on it in a ring, in a pass letting rings go
+static bool ring_goes(const unit*u,const unit*other){
+	if(!breaking||!u->scc||u->scc!=other->scc)return false;
 	mgr_log(LOG_WARN,"%s and %s wait on each other: %s goes on without",u->name,other->name,u->name);
 	return true;
 }
@@ -343,35 +489,26 @@ static bool stopping(const unit*u){
 
 // true when it moved
 static bool try_start(unit*u){
-	unit*others[DEPS_MAX];
-	size_t n;
-	for(list*l=deps.head;l;l=list_next(l)){
-		dep*d=container_of(l,dep,node);
-		if(d->kind==DEP_REQUIRES&&!strcmp(d->from,u->name)&&!unit_find(d->to)){
-			unit_set_reason(u,"requires %s, which there is not",d->to);
-			unit_set_stopped(u,RES_FAILED,NULL);
-			return true;
-		}
+	index_ensure();
+	if(u->missing){
+		unit_set_reason(u,"requires %s, which there is not",u->missing);
+		unit_set_stopped(u,RES_FAILED,NULL);
+		return true;
 	}
-	n=unit_deps(u,DEP_REQUIRES,false,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++){
-		int s=required_state(others[i]);
+	FOR_LINKS(other,u,DEP_REQUIRES,false){
+		int s=required_state(other);
 		if(s<0){
-			unit_set_reason(u,"requires %s, which %s",others[i]->name,
-				others[i]->result==RES_FAILED?"failed":"is not up");
+			unit_set_reason(u,"requires %s, which %s",other->name,other->result==RES_FAILED?"failed":"is not up");
 			unit_set_stopped(u,RES_FAILED,NULL);
 			return true;
 		}
-		if(!s&&!cycle(u,others[i]))return false;
+		if(!s&&!(other->status==STAT_START_WAITING&&ring_goes(u,other)))return false;
 	}
-	n=unit_deps(u,DEP_AFTER,false,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++)
-		if(others[i]->status==STAT_STARTING||(others[i]->status==STAT_START_WAITING&&!cycle(u,others[i])))return false;
+	FOR_LINKS(other,u,DEP_AFTER,false)
+		if(other->status==STAT_STARTING||(other->status==STAT_START_WAITING&&!ring_goes(u,other)))return false;
 	// what it conflicts with is all the way down first, whichever names the other
-	for(int reverse=0;reverse<2;reverse++){
-		n=unit_deps(u,DEP_CONFLICTS,reverse,others,DEPS_MAX);
-		for(size_t i=0;i<n&&i<DEPS_MAX;i++)if(stopping(others[i]))return false;
-	}
+	FOR_LINKS(other,u,DEP_CONFLICTS,false)if(stopping(other))return false;
+	FOR_LINKS(other,u,DEP_CONFLICTS,true)if(stopping(other))return false;
 	if(!conditions_hold(u)){
 		if(u->condition_retry){
 			if(!u->condition_timer.armed)timer_arm_in(&u->condition_timer,u->condition_retry);
@@ -394,14 +531,11 @@ static bool try_start(unit*u){
 }
 
 static bool try_stop(unit*u){
-	unit*others[DEPS_MAX];
-	size_t n;
 	// what requires it, or was started after it, stops before it
-	for(int kind=0;kind<2;kind++){
-		n=unit_deps(u,kind?DEP_AFTER:DEP_REQUIRES,true,others,DEPS_MAX);
-		for(size_t i=0;i<n&&i<DEPS_MAX;i++)
-			if(others[i]->status==STAT_STOPPING||(others[i]->status==STAT_STOP_WAITING&&!cycle(u,others[i])))return false;
-	}
+	FOR_LINKS(other,u,DEP_REQUIRES,true)
+		if(other->status==STAT_STOPPING||(other->status==STAT_STOP_WAITING&&!ring_goes(u,other)))return false;
+	FOR_LINKS(other,u,DEP_AFTER,true)
+		if(other->status==STAT_STOPPING||(other->status==STAT_STOP_WAITING&&!ring_goes(u,other)))return false;
 	timer_cancel(&u->timeout_timer);
 	set_status(u,STAT_STOPPING);
 	if(u->ops->stop)u->ops->stop(u);
@@ -410,6 +544,22 @@ static bool try_stop(unit*u){
 }
 
 static bool dispatching,again;
+
+// every unit looked at once: again is set when one moved
+static void dispatch_pass(void){
+	for(list*l=units.head,*next;l;l=next){
+		unit*u=container_of(l,unit,node);
+		next=list_next(l);
+		if(u->status==STAT_START_WAITING&&try_start(u))again=true;
+		else if(u->status==STAT_STOP_WAITING&&try_stop(u))again=true;
+		// down without going through unit_set_stopped, as one stopped while it waited to start
+		else if(u->status==STAT_STOPPED&&!u->wanted&&!u->restarting&&(!u->loaded||u->pending)){
+			if(u->loaded)unit_apply_pending(u);
+			else forget(u);
+			again=true;
+		}
+	}
+}
 
 void unit_dispatch(void){
 	// re-entered from a unit's start or stop: the running pass goes round again
@@ -420,17 +570,12 @@ void unit_dispatch(void){
 	dispatching=true;
 	do{
 		again=false;
-		for(list*l=units.head,*next;l;l=next){
-			unit*u=container_of(l,unit,node);
-			next=list_next(l);
-			if(u->status==STAT_START_WAITING&&try_start(u))again=true;
-			else if(u->status==STAT_STOP_WAITING&&try_stop(u))again=true;
-			// down without going through unit_set_stopped, as one stopped while it waited to start
-			else if(u->status==STAT_STOPPED&&!u->wanted&&!u->restarting&&(!u->loaded||u->pending)){
-				if(u->loaded)unit_apply_pending(u);
-				else forget(u);
-				again=true;
-			}
+		dispatch_pass();
+		// stuck: units waiting in rings go on without each other, once
+		if(!again&&(find_rings(STAT_START_WAITING)|find_rings(STAT_STOP_WAITING))){
+			breaking=true;
+			dispatch_pass();
+			breaking=false;
 		}
 	}while(again);
 	dispatching=false;
@@ -475,9 +620,7 @@ static bool restart_due(unit*u,unit_result result){
 
 
 void unit_set_stopped(unit*u,unit_result result,const char*reason){
-	unit*others[DEPS_MAX];
 	bool failing=u->failing,again_start=u->restart_after_stop;
-	size_t n;
 	if(u->status==STAT_STOPPED&&result==RES_NONE)return;
 	timer_cancel(&u->timeout_timer);
 	if(reason)unit_set_reason(u,"%s",reason);
@@ -504,9 +647,8 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 		 * ended well by itself, as a timer with no time left, leaves them
 		 * be; a stop asked for took them down with it already.
 		 */
-		n=u->result==RES_FAILED?unit_deps(u,DEP_REQUIRES,true,others,DEPS_MAX):0;
-		for(size_t i=0;i<n&&i<DEPS_MAX;i++)
-			if(others[i]->status==STAT_STARTING||unit_active(others[i]))mark_stop(others[i],0,0);
+		if(u->result==RES_FAILED)FOR_LINKS(other,u,DEP_REQUIRES,true)
+			if(other->status==STAT_STARTING||unit_active(other))mark_stop(other,0,0);
 	}
 	if(!u->loaded){
 		forget(u);
@@ -572,6 +714,7 @@ void unit_free(unit*u){
 	timer_cancel(&u->condition_timer);
 	free_definition(u);
 	if(u->pending)unit_free(u->pending);
+	unit_links_free(u);
 	free(u->reason);
 	free(u->name);
 	free(u);
@@ -580,6 +723,8 @@ void unit_free(unit*u){
 static void forget(unit*u){
 	mgr_log(LOG_INFO,"%s: gone from the unit files",u->name);
 	list_queue_remove(&units,&u->node);
+	// others' links name it still
+	unit_index_invalidate();
 	unit_free(u);
 	unit_dispatch();
 }

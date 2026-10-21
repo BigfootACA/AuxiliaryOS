@@ -380,6 +380,49 @@ static void test_second_review(void){
 		"user -1 is no user, rather than one that leaves it root");
 }
 
+#define SCALE_UNITS 1000
+
+// many units, each after the one before and all wanted by one: how long they take to start
+static void test_scale(void){
+	char path[128],text[256];
+	uint64_t start,took;
+	bool ok=true;
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	for(int i=0;i<SCALE_UNITS&&ok;i++){
+		if(i)snprintf(text,sizeof(text),"name: test-scale-%d\ntype: group\nafter: [test-scale-%d]\nwanted-by: [test-scale]\n",i,i-1);
+		else snprintf(text,sizeof(text),"name: test-scale-0\ntype: group\nwanted-by: [test-scale]\n");
+		snprintf(path,sizeof(path),"/run/esysmgr/units/test-scale-%d.yaml",i);
+		write_file(path,text);
+		ok=file_size(path)>0;
+	}
+	write_file("/run/esysmgr/units/test-scale.yaml","name: test-scale\ntype: group\n");
+	start=now_ms();
+	check(ok&&!call("DaemonReload",NULL),"a thousand units more are read");
+	printf("  reading them took %llu ms\n",(unsigned long long)(now_ms()-start));
+	start=now_ms();
+	ok=!call("Start","test-scale");
+	snprintf(text,sizeof(text),"test-scale-%d",SCALE_UNITS-1);
+	ok=ok&&reaches(text,"started",60000)&&reaches("test-scale","started",1000);
+	took=now_ms()-start;
+	printf("  starting them in order took %llu ms\n",(unsigned long long)took);
+	check(ok&&took<10000,"and started one after another in good time");
+	start=now_ms();
+	for(int i=0;i<SCALE_UNITS;i++){
+		char name[32];
+		snprintf(name,sizeof(name),"test-scale-%d",i);
+		call("Stop",name);
+	}
+	ok=reaches(text,"stopped",60000);
+	printf("  stopping them took %llu ms\n",(unsigned long long)(now_ms()-start));
+	for(int i=0;i<SCALE_UNITS;i++){
+		snprintf(path,sizeof(path),"/run/esysmgr/units/test-scale-%d.yaml",i);
+		unlink(path);
+	}
+	unlink("/run/esysmgr/units/test-scale.yaml");
+	check(ok&&!call("DaemonReload",NULL),"and go again");
+}
+
 static void test_cycle(void){
 	check(!call("Start","test-cycle-a")&&reaches("test-cycle-a","running",3000)&&reaches("test-cycle-b","running",100),
 		"units that wait on each other to start start all the same");
@@ -418,6 +461,7 @@ void test_esysmgr(void){
 	test_restart_takes_reload();
 	test_cycle();
 	test_second_review();
+	test_scale();
 	test_esysctl();
 	ipcbus_destroy(bus);
 }

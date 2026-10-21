@@ -171,7 +171,9 @@ static void print_value(ipcbus_view v,unsigned depth){
 		case IPCBUS_TYPE_MAP:
 			n=ipcbus_view_count(v);
 			for(size_t k=0;k<n&&depth<8;k++){
-				printf("%s%s=",k?" ":"",ipcbus_view_key_at(v,k,NULL));
+				const char*key=ipcbus_view_key_at(v,k,NULL);
+				// an answer is the manager's, but a malformed one prints, it does not crash
+				printf("%s%s=",k?" ":"",key?key:"?");
 				print_value(ipcbus_view_at(v,k),depth+1);
 			}
 			break;

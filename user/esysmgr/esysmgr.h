@@ -255,8 +255,16 @@ struct unit{
 	unit*pending;
 	// seen in the latest load
 	bool loaded;
-	// for unit.c, looking for units that wait on each other
-	unsigned visit;
+	/*
+	 * unit.c's index, built again whenever units or dependencies change:
+	 * whom it names in dependencies of each kind, [0], and who names it,
+	 * [1]; a unit it requires that there is not; and, while units wait on
+	 * each other, which of them it waits in a ring with.
+	 */
+	struct{unit**v;size_t n,cap;}links[DEP_KINDS][2];
+	const char*missing;
+	unsigned scc,scc_index,scc_low;
+	bool scc_on;
 	void*data;
 };
 
@@ -298,6 +306,8 @@ extern void unit_init(unit*u);
 extern void unit_apply_pending(unit*u);
 // whom a unit names in its deps of a kind, or who names it
 extern size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t cap);
+// units or dependencies were added or taken away: the index is built again when next used
+extern void unit_index_invalidate(void);
 // a unit changed status: to whoever listens
 extern void (*unit_on_change)(unit*u);
 

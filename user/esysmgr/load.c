@@ -532,6 +532,12 @@ static void commit(loading*ld){
 			unit_free(u);
 		}
 	}
+	/*
+	 * Only now: until here the index is the old one, which still finds
+	 * every unit there was by name, while built again for each unit added
+	 * it would be built a thousand times for a thousand.
+	 */
+	unit_index_invalidate();
 }
 
 int load_units(char*error,size_t len,bool keep_going){
