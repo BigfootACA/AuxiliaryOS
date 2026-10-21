@@ -82,6 +82,8 @@ typedef struct ipcbus_result{
 	// ipcbus_read_property: the value's version and who wrote it, 0 for the kernel
 	uint64_t version;
 	pid_t pid;
+	// IPCBUS_MSGF_ERROR for an error answer, see ipcbus_error_name
+	uint32_t flags;
 	// in: 0 waits IPCBUS_DEFAULT_TIMEOUT_MS, less than 0 waits forever
 	int timeout_ms;
 	// where the answer and its descriptors are kept
@@ -154,6 +156,18 @@ extern int ipcbus_monitor(int bus,const char*prefix,ipcbus_event_cb cb,void*user
 extern int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata);
 extern int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer);
 extern int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w);
+/*
+ * An error answer: a dotted name for what went wrong, such as
+ * "org.example.Error.NotFound", and a message for people, which may be
+ * NULL. The status is still the caller's to read, a negative errno say.
+ */
+extern int ipcbus_reply_error(ipcbus_call*call,int32_t status,const char*name,const char*message);
+/*
+ * The error name an answer carries, given the flags it came with (a
+ * result's or a message's), and its message if asked; NULL for an answer
+ * that is not an error.
+ */
+extern const char*ipcbus_error_name(ipcbus_view value,uint32_t flags,const char**message);
 // keep a call past its callback; the pointer returned is what to answer
 extern ipcbus_call*ipcbus_defer(ipcbus_call*call);
 // the id of a call, which ipcbus_sys_reply also takes

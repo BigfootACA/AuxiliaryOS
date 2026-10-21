@@ -370,7 +370,14 @@ static void test_pool(void){
 	ipcbus_kconn_destroy(c);
 }
 
+static int fails(ipcbus_kcall*call,void*priv){
+	(void)priv;
+	if(ipcbus_kcall_reply_error(call,"org.auxiliaryos.Test.Error.Nope","not today"))return -EIO;
+	return -ENOENT;
+}
+
 static void test_kmethod(void){
+	ipcbus_kmethod*f=NULL;
 	ipcbus_kmethod*m=NULL;
 	unsigned calls=0;
 	uint64_t reply[8];
@@ -390,6 +397,17 @@ static void test_kmethod(void){
 	ipcbus_kmethod_destroy(m);
 	check(ipcbus_kconn_call(NULL,PATH,"Echo",data,len,reply,sizeof(reply),&reply_len,&status,0)==ENOENT,
 		"a destroyed method is gone");
+	if(check(!ipcbus_kmethod_create(PATH,"Fails",fails,NULL,&f),"create a method that fails")){
+		uint64_t answer[32];
+		ipcbus_view root;
+		check(!ipcbus_kconn_call(NULL,PATH,"Fails",NULL,0,answer,sizeof(answer),&reply_len,&status,0)&&status==-ENOENT&&
+			(root=ipcbus_view_root(answer,reply_len,NULL)).at&&!ipcbus_error_check(answer,reply_len)&&
+			is_string(ipcbus_view_get(root,"error"),"org.auxiliaryos.Test.Error.Nope")&&
+			is_string(ipcbus_view_get(root,"message"),"not today"),"an error answer names what went wrong");
+		ipcbus_kmethod_destroy(f);
+	}
+	data=value_string("not an error",&len);
+	check(ipcbus_error_check(data,len)==EINVAL,"an error answer has to be shaped as one");
 }
 
 static unsigned reviews;

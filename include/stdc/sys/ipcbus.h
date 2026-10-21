@@ -100,6 +100,8 @@ enum ipcbus_object{
 #define IPCBUS_MSGF_FDS_TRUNC 0x1
 // a monitor's copy of a message that went to someone else
 #define IPCBUS_MSGF_MONITOR   0x2
+// an answer that is an error, see IPCBUS_REPLY_ERROR
+#define IPCBUS_MSGF_ERROR     0x4
 
 /*
  * What the kernel writes at the start of each message in the pool. The
@@ -284,7 +286,18 @@ struct ipcbus_call_args{
 	 * the last answer that came in the pool; 0 for none.
 	 */
 	uint32_t release;
+	// written back: IPCBUS_MSGF_ERROR for an error answer
+	uint32_t reply_flags;
+	uint32_t reserved;
 };
+
+/*
+ * An error answer: its value is a MAP {"error": STRING, "message": STRING}
+ * naming what went wrong, in a dotted name such as
+ * "org.example.Error.NotFound", and saying it for people, the message
+ * being optional. The caller sees it with IPCBUS_MSGF_ERROR.
+ */
+#define IPCBUS_REPLY_ERROR 0x1U
 
 struct ipcbus_reply_args{
 	uint64_t call_id;
@@ -294,6 +307,7 @@ struct ipcbus_reply_args{
 	uint32_t len;
 	uint32_t nfds;
 	int32_t status;
+	// IPCBUS_REPLY_ERROR
 	uint32_t flags;
 };
 

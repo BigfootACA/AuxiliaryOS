@@ -162,6 +162,28 @@ static int32_t srv_shm(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud
 	return status;
 }
 
+#define TEST_ERROR "org.auxiliaryos.Test.Error.Missing"
+
+static int32_t srv_fail(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)msg;(void)ud;
+	ipcbus_reply_error(call,-ENOENT,TEST_ERROR,"nothing here");
+	return 0;
+}
+
+// an error answer that is not shaped as one, which the kernel refuses
+static int32_t srv_bad_fail(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	uint64_t value=IPCBUS_TYPE_NULL;
+	struct ipcbus_reply_args a={
+		.call_id=ipcbus_call_id(call),
+		.data=(uintptr_t)&value,
+		.len=sizeof(value),
+		.status=-1,
+		.flags=IPCBUS_REPLY_ERROR,
+	};
+	(void)msg;(void)ud;
+	return ipcbus_sys_reply(bus,&a)<0&&errno==EINVAL?0:-1;
+}
+
 static int32_t srv_die(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	(void)bus;(void)call;(void)msg;(void)ud;
 	_exit(0);
@@ -239,6 +261,7 @@ static int serve(void){
 		{"Echo",srv_echo},{"Creds",srv_creds},{"Big",srv_big},{"Silent",srv_silent},
 		{"Later",srv_later},{"Kick",srv_kick},{"Fd",srv_fd},{"Shm",srv_shm},{"Die",srv_die},
 		{"Seen",srv_seen},{"Bump",srv_bump},{"Unlock",srv_unlock},
+		{"Fail",srv_fail},{"BadFail",srv_bad_fail},
 	};
 	int bus=ipcbus_create();
 	if(bus<0)return 1;
@@ -769,6 +792,33 @@ static void test_watching(int bus){
 	ipcbus_close(mon);
 }
 
+static bool async_error_right;
+
+static void on_fail_done(int bus,int async,const ipcbus_message*msg,void*ud){
+	const char*name,*message;
+	(void)bus;(void)async;(void)ud;
+	async_error_right=msg->status==-ENOENT&&(name=ipcbus_error_name(msg->value,msg->flags,&message))&&
+		!strcmp(name,TEST_ERROR)&&message&&!strcmp(message,"nothing here");
+	done=true;
+}
+
+static void test_errors(int bus){
+	ipcbus_result res={0};
+	const char*name,*message;
+	check(!ipcbus_call_method(bus,PATH,"Fail",NULL,&res)&&res.status==-ENOENT&&
+		(name=ipcbus_error_name(res.value,res.flags,&message))&&!strcmp(name,TEST_ERROR)&&message&&!strcmp(message,"nothing here"),
+		"an error answer names what went wrong and says it");
+	ipcbus_result_release(bus,&res);
+	res=(ipcbus_result){0};
+	check(!ipcbus_call_method(bus,PATH,"Echo",NULL,&res)&&!ipcbus_error_name(res.value,res.flags,NULL),"another answer is no error");
+	ipcbus_result_release(bus,&res);
+	done=false;
+	check(ipcbus_call_method_async(bus,PATH,"Fail",NULL,on_fail_done,NULL)>=0&&poll_until(bus,&done,2000)&&async_error_right,
+		"and so does one to an asynchronous call");
+	errno=0;
+	check(ipcbus_call_method(bus,PATH,"BadFail",NULL,NULL)<0&&errno==EBADMSG,"an error answer not shaped as one is refused");
+}
+
 static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
@@ -799,6 +849,7 @@ void test_ipcbus(void){
 	if(ready)test_properties(bus,child);
 	if(ready)test_watching(bus);
 	if(ready)test_listing(bus,child);
+	if(ready)test_errors(bus);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;

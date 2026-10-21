@@ -357,6 +357,8 @@ struct ipcbus_pending{
 	int error;
 	int32_t status;
 	uint32_t reply_len;
+	// IPCBUS_MSGF_ERROR for an error answer
+	uint32_t reply_flags;
 	/*
 	 * Where a synchronous answer goes: staged here, or a kernel caller's
 	 * buffer, up to reply_cap; anything longer to the caller's pool.
@@ -476,6 +478,8 @@ struct ipcbus_kcall{
 	uint64_t cookie;
 	size_t reply_len;
 	bool replied;
+	// IPCBUS_MSGF_ERROR for an error answer
+	uint32_t reply_flags;
 	// a kernel property's review: the value being written, the request's own bytes
 	ipcbus_pvalue*value;
 	// the method's name, for monitors
@@ -551,6 +555,8 @@ extern ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e);
 extern void ipcbus_entry_put(ipcbus_entry*e);
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
+// whether a checked value is an error answer's, {"error": STRING, "message": STRING}
+extern int ipcbus_error_check(const void*data,size_t len);
 // whether e's path is prefix, of len bytes, or below it
 extern bool ipcbus_path_under(const ipcbus_entry*e,const char*prefix,size_t len);
 /*

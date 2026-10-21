@@ -418,10 +418,23 @@ static int caller_error(int r){
 	return r;
 }
 
+/*
+ * Check an answer where it landed, and that an error answer is shaped as
+ * one; on success files holds what the check took, which an error answer
+ * of the wrong shape gives back.
+ */
+static int prepare_answer(uint8_t*at,const ipcbus_msg*msg,file**files){
+	int r=ipcbus_prepare(at,msg->data.len,msg->files,msg->nfiles,files);
+	if(r||!(msg->flags&IPCBUS_MSGF_ERROR))return r;
+	if((r=ipcbus_error_check(at,msg->data.len)))ipcbus_files_put(files,msg->nfiles);
+	return r;
+}
+
 // a monitor's copy of an answer, read from where it landed and was checked
 static void monitor_answer(const ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,const void*payload){
 	ipcbus_msg copy={
 		.type=IPCBUS_MSG_REPLY,
+		.flags=msg->flags&IPCBUS_MSGF_ERROR,
 		.call_id=p->id,
 		.status=status,
 		.who=msg->who,
@@ -477,7 +490,7 @@ static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*
 		if((r=spill_answer(caller,&spill,&d,error))||!d)return r;
 		at=ipcbus_conn_payload(caller,d);
 	}
-	if(!r)r=ipcbus_prepare(at,len,msg->files,msg->nfiles,files);
+	if(!r)r=prepare_answer(at,msg,files);
 	if(d){
 		if(r)ipcbus_conn_drop(caller,d);
 		else p->spill=d;
@@ -486,6 +499,7 @@ static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*
 		*error=caller_error(r);
 		return r;
 	}
+	p->reply_flags=msg->flags&IPCBUS_MSGF_ERROR;
 	monitor_answer(p,status,msg,at);
 	if(!msg->nfiles)return 0;
 	// a kernel caller has no table to take them into
@@ -517,7 +531,7 @@ static int answer_async(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int
 	spinlock_unlock(&caller->lock);
 	if(cancelled)return 0;
 	if((r=spill_answer(caller,&reply,&d,error))||!d)return r;
-	if(!(r=ipcbus_prepare(ipcbus_conn_payload(caller,d),reply.data.len,msg->files,msg->nfiles,files))){
+	if(!(r=prepare_answer(ipcbus_conn_payload(caller,d),msg,files))){
 		if(ipcbus_conn_attach(caller,d,files,msg->nfiles))*error=ENOMEM;
 		ipcbus_files_put(files,msg->nfiles);
 		monitor_answer(p,status,msg,ipcbus_conn_payload(caller,d));

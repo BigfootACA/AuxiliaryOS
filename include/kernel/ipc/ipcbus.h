@@ -86,6 +86,8 @@ extern int ipcbus_kproperty_describe(ipcbus_kproperty*prop,const void*data,size_
 // for a handler: the request, checked, the caller, and the answer
 extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
 extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
+// an error answer, see IPCBUS_REPLY_ERROR; message may be NULL
+extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
 
 // a receive queue and pool for kernel code; pool_size as for ipcbus_create

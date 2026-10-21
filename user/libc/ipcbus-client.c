@@ -523,7 +523,7 @@ static bool fold_reply(const struct ipcbus_reply_args*a,int bus){
 	return true;
 }
 
-static int reply_payload(ipcbus_call*call,int32_t status,const payload*p){
+static int reply_payload(ipcbus_call*call,int32_t status,const payload*p,uint32_t flags){
 	struct ipcbus_reply_args a={
 		.call_id=call->id,
 		.data=(uintptr_t)p->data,
@@ -531,6 +531,7 @@ static int reply_payload(ipcbus_call*call,int32_t status,const payload*p){
 		.fds=(uintptr_t)p->fds,
 		.nfds=p->nfds,
 		.status=status,
+		.flags=flags,
 	};
 	int r=0;
 	if(call->heap||!fold_reply(&a,call->bus))r=ipcbus_sys_reply(call->bus,&a);
@@ -547,7 +548,7 @@ int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer){
 		return -1;
 	}
 	if(from_tree(lib,answer,&p))return -1;
-	return reply_payload(call,status,&p);
+	return reply_payload(call,status,&p,0);
 }
 
 int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w){
@@ -557,7 +558,35 @@ int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w){
 		return -1;
 	}
 	if(from_writer(w,&p))return -1;
-	return reply_payload(call,status,&p);
+	return reply_payload(call,status,&p,0);
+}
+
+int ipcbus_reply_error(ipcbus_call*call,int32_t status,const char*name,const char*message){
+	ipcbus_lib*lib;
+	payload p;
+	if(!call||call->answered||!name||!*name||!(lib=find_bus(call->bus))){
+		errno=EINVAL;
+		return -1;
+	}
+	ipcbus_writer_reset(&lib->scratch);
+	ipcbus_write_map_begin(&lib->scratch);
+	ipcbus_write_key(&lib->scratch,"error");
+	ipcbus_write_string(&lib->scratch,name);
+	if(message){
+		ipcbus_write_key(&lib->scratch,"message");
+		ipcbus_write_string(&lib->scratch,message);
+	}
+	ipcbus_write_map_end(&lib->scratch);
+	if(from_writer(&lib->scratch,&p))return -1;
+	return reply_payload(call,status,&p,IPCBUS_REPLY_ERROR);
+}
+
+const char*ipcbus_error_name(ipcbus_view value,uint32_t flags,const char**message){
+	const char*name;
+	if(message)*message=NULL;
+	if(!(flags&IPCBUS_MSGF_ERROR)||!(name=ipcbus_view_string(ipcbus_view_get(value,"error"),NULL)))return NULL;
+	if(message)*message=ipcbus_view_string(ipcbus_view_get(value,"message"),NULL);
+	return name;
 }
 
 ipcbus_call*ipcbus_defer(ipcbus_call*call){
@@ -603,6 +632,7 @@ static int call_payload(ipcbus_lib*lib,const char*path,const char*name,const pay
 	int r;
 	res->value=(ipcbus_view){0};
 	res->status=0;
+	res->flags=0;
 	res->handle=0;
 	res->fds=(ipcbus_fdset){.fds=res->fd_numbers};
 	if(path&&name&&calls_itself(lib,path,name)){
@@ -619,6 +649,7 @@ static int call_payload(ipcbus_lib*lib,const char*path,const char*name,const pay
 	a.timeout_ms=res->timeout_ms?(res->timeout_ms<0?0:res->timeout_ms):lib->timeout_ms;
 	if((r=ipcbus_sys_call(lib->fd,&a))<0)return -1;
 	res->status=a.status;
+	res->flags=a.reply_flags;
 	res->fds.count=a.reply_nfds;
 	if(a.reply_off!=IPCBUS_OFF_NONE){
 		const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+a.reply_off);
@@ -781,6 +812,7 @@ int ipcbus_read_property(int bus,const char*path,const char*name,ipcbus_result*r
 	}
 	result->value=(ipcbus_view){0};
 	result->status=0;
+	result->flags=0;
 	result->handle=0;
 	result->fds=(ipcbus_fdset){.fds=result->fd_numbers};
 	a.data=(uintptr_t)result->space;

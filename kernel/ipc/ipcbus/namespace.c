@@ -210,6 +210,16 @@ size_t ipcbus_entry_count(void){
 	return count;
 }
 
+int ipcbus_error_check(const void*data,size_t len){
+	ipcbus_view root=ipcbus_view_root(data,len,NULL),message;
+	size_t namelen=0;
+	if(ipcbus_view_type(root)!=IPCBUS_TYPE_MAP)return EINVAL;
+	if(!ipcbus_view_string(ipcbus_view_get(root,"error"),&namelen)||!namelen)return EINVAL;
+	message=ipcbus_view_get(root,"message");
+	if(message.at&&!ipcbus_view_string(message,NULL))return EINVAL;
+	return 0;
+}
+
 bool ipcbus_path_under(const ipcbus_entry*e,const char*prefix,size_t len){
 	size_t plen=(size_t)(e->name-e->key)-1;
 	if(len==1)return true;

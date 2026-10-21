@@ -398,6 +398,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcb
 	kernel_request_done(stack,req);
 	a->reply_len=(uint32_t)kc.reply_len;
 	a->status=status;
+	a->reply_flags=kc.reply_flags;
 	if(kc.spill){
 		// known only once the handler returned, after it answered
 		((struct ipcbus_msg_hdr*)(conn->pool.base+kc.spill->off))->status=status;
@@ -473,6 +474,7 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 	if(!r||r==EMSGSIZE){
 		a->reply_len=p->reply_len;
 		a->status=p->status;
+		a->reply_flags=p->reply_flags;
 	}
 	if(!r){
 		int32_t fds[IPCBUS_MAX_FDS];
@@ -523,6 +525,7 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	a.reply_off=IPCBUS_OFF_NONE;
 	a.reply_handle=0;
 	a.reply_nfds=0;
+	a.reply_flags=0;
 	if(!(r=ipcbus_call_lookup(path,name,&m))){
 		r=m->fn?call_kernel(conn,m,mm,&a):call_user(conn,m,mm,&a);
 		ipcbus_method_put(m);
@@ -593,11 +596,12 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 static int do_reply(ipcbus_conn*conn,mm_struct*mm,const struct ipcbus_reply_args*a){
 	file*files[IPCBUS_MAX_FDS];
 	int r;
-	if(a->flags||a->nfds>IPCBUS_MAX_FDS)return EINVAL;
+	if(a->flags&~IPCBUS_REPLY_ERROR||a->nfds>IPCBUS_MAX_FDS)return EINVAL;
 	if(a->len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
 	if(a->len&&!a->data)return EFAULT;
 	if((r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files)))return r;
 	ipcbus_msg msg={
+		.flags=(a->flags&IPCBUS_REPLY_ERROR)?IPCBUS_MSGF_ERROR:0,
 		.data={.mm=mm,.uaddr=(uintn_t)a->data,.len=a->len},
 		.files=files,
 		.nfiles=(uint16_t)a->nfds,

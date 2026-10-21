@@ -146,15 +146,42 @@ ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call){
  * the answer in its pool, as from any other method; a kernel caller gets
  * EMSGSIZE and the size it would have needed.
  */
+static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t flags);
+
 int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len){
+	return kcall_answer(call,buf,len,0);
+}
+
+int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r;
+	if(!name||!*name)return EINVAL;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"error");
+	ipcbus_write_string(&w,name);
+	if(message){
+		ipcbus_write_key(&w,"message");
+		ipcbus_write_string(&w,message);
+	}
+	ipcbus_write_map_end(&w);
+	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=kcall_answer(call,data,len,IPCBUS_MSGF_ERROR);
+	ipcbus_writer_fini(&w);
+	return r;
+}
+
+static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t flags){
 	int r=0;
 	if(call->replied)return EALREADY;
 	if(len&&!buf)return EINVAL;
 	if((r=ipcbus_value_check(buf,len,NULL)))return r;
 	if(call->about){
-		ipcbus_msg msg={.type=IPCBUS_MSG_REPLY,.data={.len=len}};
+		ipcbus_msg msg={.type=IPCBUS_MSG_REPLY,.flags=flags,.data={.len=len}};
 		ipcbus_monitor(call->about,&msg,buf);
 	}
+	call->reply_flags=flags;
 	call->reply_len=len;
 	if(len<=call->cap&&!call->to_pool){
 		if(call->kreply)memcpy(call->kreply,buf,len);
@@ -162,6 +189,7 @@ int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len){
 	}else if(call->caller&&!call->caller->kernel){
 		ipcbus_msg msg={
 			.type=IPCBUS_MSG_REPLY,
+			.flags=flags,
 			.cookie=call->cookie,
 			.data={.kptr=buf,.len=len},
 		};
