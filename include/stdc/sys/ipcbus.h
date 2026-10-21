@@ -28,8 +28,8 @@
 // both include the terminating NUL
 #define IPCBUS_PATH_MAX 256
 #define IPCBUS_NAME_MAX 64
-// descriptors passed with one message
-#define IPCBUS_MAX_FDS 8
+// descriptors passed with one message, FD and SHM values together
+#define IPCBUS_MAX_FDS 16
 
 // receive pool size, a power of two; 0 asks for the default
 #define IPCBUS_POOL_MIN     0x10000U
@@ -41,6 +41,8 @@
 #define IPCBUS_ALIGN 64U
 // ipcbus_recv_ent.off of a record that has no data in the pool
 #define IPCBUS_OFF_NONE 0xFFFFFFFFU
+// a synchronous answer up to this long comes back in the call's own buffer
+#define IPCBUS_REPLY_INLINE 512U
 
 // descriptor flags for every call that returns one, and for passed fds
 #define IPCBUS_CLOEXEC O_CLOEXEC
@@ -160,7 +162,11 @@ struct ipcbus_call_args{
 	uint32_t reply_off;
 	uint32_t reply_handle;
 	uint32_t reply_nfds;
-	uint32_t reserved;
+	/*
+	 * In: a handle of this bus's pool given back before the call, such as
+	 * the last answer that came in the pool; 0 for none.
+	 */
+	uint32_t release;
 };
 
 struct ipcbus_reply_args{

@@ -2,6 +2,7 @@ target-libc-extend += $(O)/libc/extend/avltree.c.o
 target-libc-extend += $(O)/libc/extend/hex2str.c.o
 target-libc-extend += $(O)/libc/extend/hexlen.c.o
 target-libc-extend += $(O)/libc/extend/hashmap.c.o
+target-libc-extend += $(O)/libc/extend/ipcbus-value.c.o
 target-libc-extend += $(O)/libc/extend/list.c.o
 target-libc-extend += $(O)/libc/extend/path.c.o
 target-libc-extend += $(O)/libc/extend/readable.c.o
