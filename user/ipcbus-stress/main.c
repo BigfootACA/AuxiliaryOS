@@ -25,6 +25,8 @@
  *               message checked for the name it is about
  *   sharer      one method name wanted by several, replacing each other
  *               and waiting in line for it, which clients call
+ *   activator   starts methods under /stress/act when they are called,
+ *               closes them again, and cannot start one of them
  *
  * Every answer and event is checked. What may fail is only what a server
  * dying or being slow explains, ENOENT, ECONNRESET, ETIMEDOUT and the like,
@@ -73,11 +75,11 @@
 #define NAMES_PATH "/stress/names"
 #define PROP_PATH "/stress/prop"
 
-typedef enum role{R_SERVER,R_MTSERVER,R_CLIENT,R_MTCLIENT,R_PUBLISHER,R_SUBSCRIBER,R_NAMER,R_PROPOWNER,R_PROPCLIENT,R_WATCHER,R_SHARER,ROLES}role;
-static const char*const role_names[ROLES]={"server","mtserver","client","mtclient","publisher","subscriber","namer","propowner","propclient","watcher","sharer"};
+typedef enum role{R_SERVER,R_MTSERVER,R_CLIENT,R_MTCLIENT,R_PUBLISHER,R_SUBSCRIBER,R_NAMER,R_PROPOWNER,R_PROPCLIENT,R_WATCHER,R_SHARER,R_ACTIVATOR,ROLES}role;
+static const char*const role_names[ROLES]={"server","mtserver","client","mtclient","publisher","subscriber","namer","propowner","propclient","watcher","sharer","activator"};
 // how many of each, the ones that only use names the others made times the scale given
-static const unsigned role_count[ROLES]={SERVERS,1,CLIENTS,MTCLIENTS,PUBLISHERS,SUBSCRIBERS,NAMERS,PROP_OWNERS,PROP_CLIENTS,2,3};
-static const bool role_scales[ROLES]={false,false,true,true,false,true,true,false,true,false,false};
+static const unsigned role_count[ROLES]={SERVERS,1,CLIENTS,MTCLIENTS,PUBLISHERS,SUBSCRIBERS,NAMERS,PROP_OWNERS,PROP_CLIENTS,2,3,1};
+static const bool role_scales[ROLES]={false,false,true,true,false,true,true,false,true,false,false,false};
 
 /*
  * Errors that servers dying and coming back, or being slow, explain, and
@@ -96,6 +98,7 @@ typedef struct counters{
 	uint64_t prop_batches,prop_pairs_read;
 	uint64_t watched_names,watched_events,watched_changes,monitored;
 	uint64_t shared_calls,name_changes;
+	uint64_t activations,activated_calls;
 	uint64_t errors[E_COUNT];
 	uint64_t fails;
 }counters;
@@ -569,6 +572,19 @@ static void client_shared(void){
 	count(shared_calls,1);
 }
 
+// a method that may have to be started first, or cannot be
+static void client_activated(void){
+	ipcbus_result res={.timeout_ms=CALL_TIMEOUT};
+	size_t size=client_size();
+	uint64_t seed=encode_blob(size);
+	char name[16];
+	snprintf(name,sizeof(name),"Svc%u",below(&rng,5));
+	if(sync_call("/stress/act",name,&res))return;
+	if(!same_blob(res.value,size,seed))fail("a started method's answer differs",0,(long)size);
+	ipcbus_result_release(cl_bus,&res);
+	count(activated_calls,1);
+}
+
 // to a server that may be dying, or to the kernel
 static void client_oneway(void){
 	uint32_t server=below(&rng,SERVERS+2);
@@ -652,7 +668,8 @@ static void run_client(void){
 		else if(r<84)client_fd();
 		else if(r<94)client_shm();
 		else if(r<96)client_oneway();
-		else if(r<99)client_shared();
+		else if(r<98)client_shared();
+		else if(r<99)client_activated();
 		else{
 			ipcbus_destroy(cl_bus);
 			cl_bus=new_bus();
@@ -1323,6 +1340,48 @@ static void run_sharer(void){
 	ipcbus_destroy(bus);
 }
 
+/* ------------------------------------------------------------ activator */
+
+#define ACT_PATH "/stress/act"
+// Svc0 to Svc3 can be started, Svc4 cannot
+#define ACT_METHODS 4
+
+static int act_methods[ACT_METHODS+1];
+
+static void on_activate(int bus,int sub,const ipcbus_message*msg,void*ud){
+	unsigned k;
+	(void)ud;
+	if(msg->type==IPCBUS_MSG_LOST)return;
+	if(msg->type!=IPCBUS_MSG_ACTIVATE||!msg->name||strncmp(msg->name,"Svc",3))fail("an activation of nothing",0,msg->type);
+	k=(unsigned)atoi(msg->name+3);
+	count(activations,1);
+	if(k>=ACT_METHODS){
+		if(ipcbus_activation_failed(sub,msg->path,msg->name,EDOM)<0&&errno!=ENOENT)fail("ipcbus_activation_failed",errno,0);
+		return;
+	}
+	// asked again for one already started, by callers that came in between
+	if(act_methods[k]>=0)return;
+	if((act_methods[k]=ipcbus_create_method(bus,ACT_PATH,msg->name,srv_echo,NULL))<0)fail("start a method",errno,(long)k);
+}
+
+static void run_activator(void){
+	int bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MAX);
+	if(bus<0)fail("ipcbus_create",errno,0);
+	for(unsigned i=0;i<=ACT_METHODS;i++)act_methods[i]=-1;
+	// the one killed before this was reaped, its activator with it
+	if(ipcbus_activator(bus,ACT_PATH,on_activate,NULL)<0)fail("ipcbus_activator",errno,0);
+	while(!over()){
+		unsigned k=below(&rng,ACT_METHODS);
+		if(ipcbus_poll(bus,(int)below(&rng,20))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);
+		// gone again, for the next call to start
+		if(act_methods[k]>=0&&!below(&rng,32)){
+			ipcbus_close(act_methods[k]);
+			act_methods[k]=-1;
+		}
+	}
+	ipcbus_destroy(bus);
+}
+
 /* ----------------------------------------------------------- controller */
 
 typedef struct child{
@@ -1364,6 +1423,7 @@ static pid_t spawn(child*c){
 		case R_PROPCLIENT:run_propclient();break;
 		case R_WATCHER:run_watcher();break;
 		case R_SHARER:run_sharer();break;
+		case R_ACTIVATOR:run_activator();break;
 		default:break;
 	}
 	fflush(stdout);
@@ -1453,6 +1513,8 @@ static void summary(unsigned seconds){
 		(unsigned long long)c.watched_changes,(unsigned long long)c.monitored);
 	printf("ipcbus stress: shared name calls %llu passed on %llu times\n",
 		(unsigned long long)c.shared_calls,(unsigned long long)c.name_changes);
+	printf("ipcbus stress: activations %llu calls to what was started %llu\n",
+		(unsigned long long)c.activations,(unsigned long long)c.activated_calls);
 	printf("ipcbus stress: expected errors:");
 	for(int i=0;i<E_COUNT;i++)printf(" %s %llu",expected_names[i],(unsigned long long)c.errors[i]);
 	printf("\n");

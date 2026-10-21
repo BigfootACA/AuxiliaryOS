@@ -97,6 +97,8 @@ enum ipcbus_msg_type{
 	// to a method made with IPCBUS_REG_QUEUE and its kin: the name is its own now, or no longer
 	IPCBUS_MSG_NAME_ACQUIRED = 9,
 	IPCBUS_MSG_NAME_LOST     = 10,
+	// to an activator: start whatever serves the method named in the header
+	IPCBUS_MSG_ACTIVATE      = 11,
 };
 
 // what kind of object a name is, as ipcbus_msg_hdr.kind and listings say
@@ -199,6 +201,16 @@ struct ipcbus_recv_ent{
 #define IPCBUS_REG_PREFIX   0x4U
 #define IPCBUS_REG_NAMES    0x8U
 #define IPCBUS_REG_MONITOR  0x10U
+/*
+ * The activator of a prefix, one for each, taking what monitoring takes:
+ * a call to a method under it that nobody serves sends it an
+ * IPCBUS_MSG_ACTIVATE naming the method, and waits until someone serves
+ * it, for the call's timeout or IPCBUS_ACTIVATE_TIMEOUT_MS at most; the
+ * longest prefix with an activator decides. One that cannot start what
+ * was asked for says so with IPCBUS_CTL_ACTIVATE_FAILED.
+ */
+#define IPCBUS_REG_ACTIVATOR 0x100U
+#define IPCBUS_ACTIVATE_TIMEOUT_MS 25000
 
 /*
  * ipcbus_method, how it shares its name with others wanting it, as D-Bus
@@ -293,6 +305,8 @@ struct ipcbus_send_args{
  * waiting for answers, only in its pool: ENOBUFS when that is full.
  */
 #define IPCBUS_CALL_NOREPLY 0x1U
+// a call that fails with ENOENT when nobody serves the method, instead of having it started
+#define IPCBUS_CALL_NO_ACTIVATE 0x2U
 
 struct ipcbus_call_args{
 	uint64_t path;
@@ -419,6 +433,16 @@ struct ipcbus_prop_many_args{
 #define IPCBUS_CTL_DESCRIBE 3
 // on a method: 1 when the name is its own, 0 while it waits for it or lost it
 #define IPCBUS_CTL_METHOD_OWNER 4
+// on an activator: what it was asked to start cannot be, and the callers waiting fail with error
+#define IPCBUS_CTL_ACTIVATE_FAILED 5
+
+struct ipcbus_activate_failed{
+	uint64_t path;
+	uint64_t name;
+	// a positive errno
+	int32_t error;
+	uint32_t reserved;
+};
 
 struct ipcbus_describe_args{
 	uint64_t data;

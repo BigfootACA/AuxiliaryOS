@@ -144,8 +144,9 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	if(mode==IPCBUS_SUB_NAME)r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name);
 	else r=ipcbus_copy_path(mm,(uintn_t)a.path,path);
 	if(r)return -r;
-	// names made are the policy's to allow, and so is watching everything
-	if(kind!=REG_SUBSCRIBE?!ipcbus_policy_allows(path):mode==IPCBUS_SUB_MONITOR&&!ipcbus_policy_may_monitor(path))
+	// names made are the policy's to allow, and so are watching everything and starting services
+	if(kind!=REG_SUBSCRIBE?!ipcbus_policy_allows(path):
+		(mode==IPCBUS_SUB_MONITOR||mode==IPCBUS_SUB_ACTIVATOR)&&!ipcbus_policy_may_monitor(path))
 		return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	switch(kind){
@@ -374,6 +375,13 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	return -r;
 }
 
+// the method a call goes to, started by its activator when nobody serves it and the caller lets it be
+static int find_method(const char*path,const char*name,uint32_t flags,int timeout_ms,ipcbus_method**m){
+	int r=ipcbus_call_lookup(path,name,m);
+	if(r==ENOENT&&!(flags&IPCBUS_CALL_NO_ACTIVATE))r=ipcbus_activate(path,name,timeout_ms,m);
+	return r;
+}
+
 // a client that only calls gives its answers' space back through its calls
 static void call_release(ipcbus_conn*conn,const struct ipcbus_call_args*a){
 	size_t count;
@@ -583,7 +591,7 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
-	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NOREPLY,path,name))||(a.reply_cap&&!a.reply&&(r=EFAULT))||
+	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NOREPLY|IPCBUS_CALL_NO_ACTIVATE,path,name))||(a.reply_cap&&!a.reply&&(r=EFAULT))||
 		(a.reply_fds_cap>IPCBUS_MAX_FDS&&(r=EINVAL))){
 		file_unref(bus);
 		return -r;
@@ -594,7 +602,7 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	a.reply_handle=0;
 	a.reply_nfds=0;
 	a.reply_flags=0;
-	if(!(r=ipcbus_call_lookup(path,name,&m))){
+	if(!(r=find_method(path,name,a.flags,a.timeout_ms,&m))){
 		if(a.flags&IPCBUS_CALL_NOREPLY)r=call_oneway(conn,m,mm,&a);
 		else r=m->fn?call_kernel(conn,m,mm,&a):call_user(conn,m,mm,&a);
 		ipcbus_method_put(m);
@@ -621,7 +629,8 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
-	if((r=call_check(mm,&a,IPCBUS_CLOEXEC,path,name))||(r=ipcbus_call_lookup(path,name,&m))){
+	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NO_ACTIVATE,path,name))||
+		(r=find_method(path,name,a.flags,a.timeout_ms,&m))){
 		file_unref(bus);
 		return -r;
 	}
@@ -791,6 +800,19 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if(op==IPCBUS_CTL_DESCRIBE)return -describe(mm,(int)(intn_t)fd,uarg);
+	if(op==IPCBUS_CTL_ACTIVATE_FAILED){
+		char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+		struct ipcbus_activate_failed f;
+		file*fo;
+		if((r=mm_copy_from_user(mm,&f,uarg,sizeof(f))))return -r;
+		if(f.reserved||f.error<=0)return -EINVAL;
+		if((r=ipcbus_copy_names(mm,(uintn_t)f.path,(uintn_t)f.name,path,name)))return -r;
+		if(!(fo=fd_get((int)(intn_t)fd)))return -EBADF;
+		if(fo->ops!=&ipcbus_sub_ops||!fo->private)r=EBADF;
+		else r=ipcbus_activation_failed(fo->private,path,name,f.error);
+		file_unref(fo);
+		return -r;
+	}
 	if(op==IPCBUS_CTL_METHOD_OWNER){
 		file*fo=fd_get((int)(intn_t)fd);
 		intn_t owns;

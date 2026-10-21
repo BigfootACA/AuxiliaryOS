@@ -55,7 +55,7 @@ int ipcbus_copy_path(mm_struct*mm,uintn_t upath,char*path){
 }
 
 int ipcbus_sub_flags(uint32_t flags,uint8_t*mode,uint8_t*kind){
-	uint32_t prefix=flags&(IPCBUS_REG_PREFIX|IPCBUS_REG_NAMES|IPCBUS_REG_MONITOR);
+	uint32_t prefix=flags&(IPCBUS_REG_PREFIX|IPCBUS_REG_NAMES|IPCBUS_REG_MONITOR|IPCBUS_REG_ACTIVATOR);
 	uint32_t object=flags&(IPCBUS_REG_PROPERTY|IPCBUS_REG_METHOD);
 	if(flags&~(prefix|object))return EINVAL;
 	// one of each at most, and only events and changes come by kind under a prefix
@@ -65,7 +65,8 @@ int ipcbus_sub_flags(uint32_t flags,uint8_t*mode,uint8_t*kind){
 	*kind=object==IPCBUS_REG_PROPERTY?IPCBUS_KIND_PROPERTY:object==IPCBUS_REG_METHOD?IPCBUS_KIND_METHOD:IPCBUS_KIND_CHANNEL;
 	*mode=prefix==IPCBUS_REG_PREFIX?IPCBUS_SUB_PREFIX:
 		prefix==IPCBUS_REG_NAMES?IPCBUS_SUB_NAMES:
-		prefix==IPCBUS_REG_MONITOR?IPCBUS_SUB_MONITOR:IPCBUS_SUB_NAME;
+		prefix==IPCBUS_REG_MONITOR?IPCBUS_SUB_MONITOR:
+		prefix==IPCBUS_REG_ACTIVATOR?IPCBUS_SUB_ACTIVATOR:IPCBUS_SUB_NAME;
 	return 0;
 }
 
@@ -169,6 +170,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 			fresh->lock=(spinlock)spinlock_initiator;
 			mutex_init(&fresh->wlock,"ipcbus-property");
 			fresh->waiting=list_queue_initiator;
+			fresh->appear=wait_queue_initiator("ipcbus-activate");
 			fresh->subs=list_queue_initiator;
 			continue;
 		}

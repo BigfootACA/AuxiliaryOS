@@ -429,6 +429,15 @@ int ipcbus_monitor(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata){
 	return subscribe_flags(bus,prefix,NULL,IPCBUS_REG_MONITOR,cb,userdata);
 }
 
+int ipcbus_activator(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata){
+	return subscribe_flags(bus,prefix,NULL,IPCBUS_REG_ACTIVATOR,cb,userdata);
+}
+
+int ipcbus_activation_failed(int activator,const char*path,const char*name,int error){
+	struct ipcbus_activate_failed f={.path=(uintptr_t)path,.name=(uintptr_t)name,.error=error};
+	return ipcbus_sys_ctl(activator,IPCBUS_CTL_ACTIVATE_FAILED,&f)<0?-1:0;
+}
+
 int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata){
 	return ipcbus_create_method_ex(bus,path,name,0,cb,userdata);
 }

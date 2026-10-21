@@ -218,6 +218,16 @@ struct ipcbus_entry{
 	ipcbus_property*prop;
 	// methods waiting for m's name, the next to have it first
 	list_queue waiting;
+	/*
+	 * A method being started by an activator: callers wait on appear for
+	 * it, and an activator that cannot start it leaves why in
+	 * activate_error. Under lock.
+	 */
+	bool activating;
+	int activate_error;
+	// counts failures, so a caller knows one came while it waited
+	uint32_t activate_gen;
+	wait_queue appear;
 	list_queue subs;
 	// a channel's last event, a property's last version
 	uint64_t seq;
@@ -266,6 +276,8 @@ enum ipcbus_sub_mode{
 	IPCBUS_SUB_NAMES,
 	// a copy of everything under prefix
 	IPCBUS_SUB_MONITOR,
+	// asked to start methods under prefix nobody serves
+	IPCBUS_SUB_ACTIVATOR,
 };
 
 struct ipcbus_sub{
@@ -608,6 +620,16 @@ extern int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8
 extern void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up);
 // a copy of a call or answer about e, whose payload is in kernel memory, for every monitor of it
 extern void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload);
+/*
+ * Have a method nobody serves started by the activator over it, and wait
+ * for it up to timeout_ms: the method, referenced, or ENOENT when there is
+ * no activator, ETIMEDOUT, EINTR, or what the activator said went wrong.
+ */
+extern int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method**out);
+// the activator sub could not start path's name: the callers waiting for it fail with error
+extern int ipcbus_activation_failed(ipcbus_sub*sub,const char*path,const char*name,int error);
+// a method came, entry->lock held: callers waiting for it to be started go on
+extern void ipcbus_entry_appeared_locked(ipcbus_entry*e);
 // a subscription of conn to e on no list, which only ipcbus_entry_send's extra reaches
 extern ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie);
 extern void ipcbus_sub_destroy(ipcbus_sub*sub);

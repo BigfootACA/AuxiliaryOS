@@ -25,8 +25,13 @@ unsigned ipcbus_alive_subs;
 // subscriptions to prefixes, under ipcbus_prefix_lock, which comes after entry->lock
 static spinlock ipcbus_prefix_lock=spinlock_initiator;
 static list_queue ipcbus_prefixes=list_queue_initiator;
-// how many of them get what is sent, how many monitor, how many watch names
-static unsigned prefix_senders,prefix_monitors,prefix_names;
+// how many of them get what is sent, how many monitor, how many watch names, how many activate
+static unsigned prefix_senders,prefix_monitors,prefix_names,prefix_activators;
+
+// what counts a subscription to a prefix goes into
+static unsigned*prefix_count(uint8_t mode){
+	return mode==IPCBUS_SUB_NAMES?&prefix_names:mode==IPCBUS_SUB_ACTIVATOR?&prefix_activators:&prefix_senders;
+}
 
 ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub){
 	if(sub)__atomic_add_fetch(&sub->refs,1,__ATOMIC_RELAXED);
@@ -235,10 +240,18 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 	sub->mode=mode;
 	sub->kind=kind;
 	spinlock_lock(&ipcbus_prefix_lock);
+	// a prefix has one activator
+	if(mode==IPCBUS_SUB_ACTIVATOR)for(list*l=ipcbus_prefixes.head;l;l=list_next(l)){
+		ipcbus_sub*at=container_of(l,ipcbus_sub,pnode);
+		if(at->mode==IPCBUS_SUB_ACTIVATOR&&!strcmp(at->prefix,prefix)){
+			spinlock_unlock(&ipcbus_prefix_lock);
+			ipcbus_sub_put(sub);
+			return EEXIST;
+		}
+	}
 	list_queue_push(&ipcbus_prefixes,&sub->pnode);
 	sub->plinked=true;
-	if(mode==IPCBUS_SUB_NAMES)prefix_names++;
-	else prefix_senders++;
+	(*prefix_count(mode))++;
 	if(mode==IPCBUS_SUB_MONITOR)prefix_monitors++;
 	spinlock_unlock(&ipcbus_prefix_lock);
 	*out=sub;
@@ -262,8 +275,7 @@ void ipcbus_sub_destroy(ipcbus_sub*sub){
 		if(sub->plinked){
 			list_queue_remove(&ipcbus_prefixes,&sub->pnode);
 			sub->plinked=false;
-			if(sub->mode==IPCBUS_SUB_NAMES)prefix_names--;
-			else prefix_senders--;
+			(*prefix_count(sub->mode))--;
 			if(sub->mode==IPCBUS_SUB_MONITOR)prefix_monitors--;
 		}
 		spinlock_unlock(&ipcbus_prefix_lock);
@@ -415,6 +427,89 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 
 int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg){
 	return ipcbus_entry_send(ch->entry,msg,IPCBUS_SEND_SUBS|IPCBUS_SEND_STAMP,NULL);
+}
+
+/*
+ * Ask the activator over e to start it, e->lock held: false when there is
+ * none. The longest prefix with an activator decides.
+ */
+static bool ask_activator_locked(ipcbus_entry*e){
+	ipcbus_sub*best=NULL;
+	spinlock_lock(&ipcbus_prefix_lock);
+	for(list*l=ipcbus_prefixes.head;l;l=list_next(l)){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
+		if(sub->mode==IPCBUS_SUB_ACTIVATOR&&under(sub,e)&&(!best||sub->prefix_len>best->prefix_len))best=sub;
+	}
+	if(best)name_notice_locked(best,e,IPCBUS_MSG_ACTIVATE);
+	spinlock_unlock(&ipcbus_prefix_lock);
+	return best!=NULL;
+}
+
+int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method**out){
+	uint64_t deadline,now;
+	ipcbus_entry*e;
+	uint32_t gen;
+	int r=0;
+	*out=NULL;
+	if(!__atomic_load_n(&prefix_activators,__ATOMIC_RELAXED))return ENOENT;
+	if(timeout_ms<=0||timeout_ms>IPCBUS_ACTIVATE_TIMEOUT_MS)timeout_ms=IPCBUS_ACTIVATE_TIMEOUT_MS;
+	deadline=timer_read_milliseconds()+(uint64_t)timeout_ms;
+	// the name is held while it is waited for, whether or not anyone has it
+	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e)))return r;
+	spinlock_lock(&e->lock);
+	gen=e->activate_gen;
+	while(!r&&!e->m){
+		// a failure reported while this caller waited is its answer
+		if(e->activate_gen!=gen){
+			r=e->activate_error;
+			break;
+		}
+		// one request for all the callers waiting for one method
+		if(!e->activating){
+			if(!ask_activator_locked(e)){
+				r=ENOENT;
+				break;
+			}
+			e->activating=true;
+		}
+		if((now=timer_read_milliseconds())>=deadline){
+			// whoever calls next asks again
+			e->activating=false;
+			r=ETIMEDOUT;
+			break;
+		}
+		if(wait_queue_wait_guarded_timeout(&e->appear,&e->lock,deadline-now)==EINTR)r=EINTR;
+	}
+	if(!r)*out=ipcbus_method_get(e->m);
+	spinlock_unlock(&e->lock);
+	ipcbus_entry_put(e);
+	return r;
+}
+
+void ipcbus_entry_appeared_locked(ipcbus_entry*e){
+	if(!e->activating)return;
+	e->activating=false;
+	wait_queue_wake_all(&e->appear);
+}
+
+int ipcbus_activation_failed(ipcbus_sub*sub,const char*path,const char*name,int error){
+	ipcbus_entry*e;
+	int r;
+	if(sub->mode!=IPCBUS_SUB_ACTIVATOR||error<=0)return EINVAL;
+	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,false,&e)))return r;
+	if(!under(sub,e))r=EINVAL;
+	else{
+		spinlock_lock(&e->lock);
+		if(e->activating){
+			e->activating=false;
+			e->activate_error=error;
+			e->activate_gen++;
+			wait_queue_wake_all(&e->appear);
+		}else r=ENOENT;
+		spinlock_unlock(&e->lock);
+	}
+	ipcbus_entry_put(e);
+	return r;
 }
 
 void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload){

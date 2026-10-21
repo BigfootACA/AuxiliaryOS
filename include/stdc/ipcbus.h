@@ -162,6 +162,14 @@ extern int ipcbus_subscribe_prefix(int bus,const char*prefix,ipcbus_event_cb cb,
 extern int ipcbus_watch_properties(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
 extern int ipcbus_watch_names(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
 extern int ipcbus_monitor(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
+/*
+ * The activator of a prefix: its callback hears IPCBUS_MSG_ACTIVATE with
+ * the path and name of a method someone called and nobody serves, which
+ * it starts; callers wait for it. One it cannot start it reports, and the
+ * callers fail with error.
+ */
+extern int ipcbus_activator(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
+extern int ipcbus_activation_failed(int activator,const char*path,const char*name,int error);
 
 extern int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata);
 /*

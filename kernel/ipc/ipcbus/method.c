@@ -79,6 +79,7 @@ static void take_name_locked(ipcbus_entry*e,ipcbus_method*m){
 	e->m=m;
 	name_notice_locked(m,IPCBUS_NAME_ACQUIRED);
 	ipcbus_entry_changed_locked(e,true);
+	ipcbus_entry_appeared_locked(e);
 }
 
 bool ipcbus_method_owns(ipcbus_method*m){

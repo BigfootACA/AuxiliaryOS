@@ -13,6 +13,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<signal.h>
 #include<time.h>
 #include<unistd.h>
 #include<sys/mman.h>
@@ -945,6 +946,67 @@ static void test_shared_names(void){
 	ipcbus_destroy(caller);
 }
 
+/* ------------------------------------------------------------- activation */
+
+#define ACT "/ktest/act"
+
+// starts Svc when asked, cannot start Broken, and leaves anything else unanswered
+static void on_activate(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)ud;
+	if(msg->type!=IPCBUS_MSG_ACTIVATE||!msg->name)return;
+	if(!strcmp(msg->name,"Svc"))ipcbus_create_method(bus,ACT,"Svc",srv_echo,NULL);
+	else if(!strcmp(msg->name,"Broken"))ipcbus_activation_failed(sub,msg->path,msg->name,ENOEXEC);
+}
+
+static int activator(void){
+	int bus=ipcbus_create();
+	if(bus<0||ipcbus_activator(bus,ACT,on_activate,NULL)<0)return 1;
+	if(ipcbus_create_channel(bus,ACT,"Ready")<0)return 2;
+	for(;;)if(ipcbus_poll(bus,-1)<0&&errno!=EINTR)return 3;
+}
+
+static void test_activation(int bus){
+	ipcbus_result res={0};
+	ipcbus_value*v;
+	pid_t pid;
+	int sub,status;
+	bool up;
+	ready=false;
+	if((pid=fork())==0)_exit(activator());
+	sub=ipcbus_subscribe(bus,ACT,"Ready",on_ready,NULL);
+	up=pid>0&&sub>=0&&poll_until(bus,&ready,5000);
+	check(up,"an activator comes up");
+	if(!up)goto out;
+	v=ipcbus_value_string("woken");
+	check(!ipcbus_call_method(bus,ACT,"Svc",v,&res)&&is_string(res.value,"woken"),
+		"a call to a method nobody serves has it started, and is answered");
+	ipcbus_result_release(bus,&res);
+	res=(ipcbus_result){0};
+	check(!ipcbus_call_method(bus,ACT,"Svc",v,&res)&&is_string(res.value,"woken"),"and the next goes straight to it");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(v);
+	errno=0;
+	check(ipcbus_call_method(bus,ACT,"Broken",NULL,NULL)<0&&errno==ENOEXEC,"one that cannot be started fails with the activator's errno");
+	res=(ipcbus_result){.timeout_ms=200};
+	errno=0;
+	check(ipcbus_call_method(bus,ACT,"Never",NULL,&res)<0&&errno==ETIMEDOUT,"one nobody starts times out");
+	{
+		struct ipcbus_call_args a={.path=(uintptr_t)ACT,.name=(uintptr_t)"Other",.flags=IPCBUS_CALL_NO_ACTIVATE};
+		errno=0;
+		check(ipcbus_sys_call(bus,&a)<0&&errno==ENOENT,"a call that will not have it started fails at once");
+	}
+	errno=0;
+	check(ipcbus_call_method(bus,"/ktest/inactive","X",NULL,NULL)<0&&errno==ENOENT,"with no activator over a name it fails at once");
+	errno=0;
+	check(ipcbus_activator(bus,ACT,on_activate,NULL)<0&&errno==EEXIST,"a prefix has one activator");
+	out:
+	if(pid>0){
+		kill(pid,SIGKILL);
+		waitpid(pid,&status,0);
+	}
+	if(sub>=0)ipcbus_close(sub);
+}
+
 /* ----------------------------------------------------------------- policy */
 
 #define OWNED "/ktest/owned"
@@ -1065,6 +1127,7 @@ void test_ipcbus(void){
 	test_property_many(bus);
 	test_policy(bus);
 	test_shared_names();
+	test_activation(bus);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;
