@@ -190,6 +190,8 @@ typedef struct unit_ops{
 	void(*stop)(unit*u);
 	// reload in place, ENOTSUP when it cannot
 	int(*reload)(unit*u);
+	// restart in place, ENOTSUP when it has no way to, which is then a stop and a start
+	int(*restart)(unit*u);
 	// what status shows besides the common fields, as key and value pairs
 	void(*describe)(unit*u,void*writer);
 	void(*free)(unit*u);
@@ -282,6 +284,8 @@ extern bool unit_inactive(const unit*u);
 extern int unit_start(unit*u);
 extern int unit_stop(unit*u);
 extern int unit_restart(unit*u);
+// a stop and a start, whatever restart action it has, with what requires it going down and back too
+extern int unit_cycle(unit*u);
 // for a shutdown: every unit but the actions
 extern void unit_stop_all(void);
 /*
@@ -366,7 +370,6 @@ extern void cgroup_close(cgroup_watch*cg);
 extern const char*cgroup_path(const cgroup_watch*cg);
 extern bool cgroup_populated(cgroup_watch*cg);
 extern size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap);
-extern int cgroup_signal(cgroup_watch*cg,int sig);
 extern int cgroup_kill_all(cgroup_watch*cg);
 
 // main.c

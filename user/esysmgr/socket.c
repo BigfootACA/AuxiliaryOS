@@ -456,7 +456,18 @@ static int sock_start(unit*u){
 
 static void sock_stop(unit*u){
 	sock*s=SOCK(u);
+	unit*svc=service_of(s);
 	timer_cancel(&s->check);
+	/*
+	 * A service handed what this listens on goes with it: its listeners are
+	 * taken away, a path of them unlinked, and one started again would
+	 * listen where the service no longer does, or not at all. One that was
+	 * given only a connection it accepted keeps it. A restart of this one
+	 * takes it, and what requires it, down and back up again, by when this
+	 * listens anew, as its going down waits on its processes and this
+	 * comes back at once.
+	 */
+	if(!s->accept&&svc&&!service_idle(svc))(void)(u->restart_after_stop?unit_cycle(svc):unit_stop(svc));
 	sock_close(s);
 	unit_set_stopped(u,RES_SUCCESS,NULL);
 }

@@ -1,0 +1,10 @@
+name: test-ticked-user
+type: service
+description: Requires test-ticked, which test-ticker runs again and again, and stays up all the while
+requires:
+  - test-ticked
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000

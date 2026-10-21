@@ -510,24 +510,30 @@ static void commit(loading*ld){
 		}
 		u->loaded=true;
 		if(u->type!=fresh->type){
-			if(!unit_inactive(u)||u->wanted||u->restarting){
+			if(!unit_inactive(u)){
 				mgr_log(LOG_WARN,"%s: became a %s, which it will be once it is down and loaded again",
 					u->name,unit_type_name(fresh->type));
 				unit_free(fresh);
+				// nor what an earlier reload staged, which the files no longer say
+				unit_free(u->pending);
+				u->pending=NULL;
 				continue;
 			}
 			u->type=fresh->type;
 		}
 		if(u->pending)unit_free(u->pending);
 		u->pending=fresh;
-		// down: the new form at once; up: once it goes down
-		if(unit_inactive(u)&&!u->restarting)unit_apply_pending(u);
+		/*
+		 * Down: the new form at once, a restart that is due as well, as the
+		 * restart is the unit's and not its definition's; up: once it goes down.
+		 */
+		if(unit_inactive(u))unit_apply_pending(u);
 	}
-	// gone from the files: at once if down, else when it goes down
+	// gone from the files: at once if down, a restart due given up, else when it goes down
 	for(l=units.head;l;){
 		unit*u=container_of(l,unit,node);
 		l=list_next(l);
-		if(!u->loaded&&unit_inactive(u)&&!u->restarting&&!u->wanted){
+		if(!u->loaded&&unit_inactive(u)&&(u->restarting||!u->wanted)){
 			list_queue_remove(&units,&u->node);
 			unit_free(u);
 		}

@@ -449,13 +449,14 @@ void bus_unit_changed(unit*u){
 	if(!activations.head)return;
 	if(unit_active(u))activations_done(u->name);
 	/*
-	 * Down having failed, or having been skipped, it will not serve what
-	 * it was started for, nor stopped with nobody wanting it any more, as
-	 * one stopped before it began. Down otherwise may be on its way up
-	 * again, as in a restart: its callers wait for it, at worst until their
-	 * timeout.
+	 * Down and not on its way back, it will not serve what it was started
+	 * for: failed or skipped, or stopped with nobody wanting it any more,
+	 * as one stopped before it began. On its way back, to be started again
+	 * for a start asked for while it stopped, or by its restart policy,
+	 * its callers wait for it, at worst until their timeout.
 	 */
-	else if(u->status==STAT_STOPPED&&(u->result==RES_FAILED||u->result==RES_SKIPPED||(!u->wanted&&!u->restarting)))
+	else if(u->status==STAT_STOPPED&&!u->restarting&&!u->restart_after_stop&&
+		(u->result==RES_FAILED||u->result==RES_SKIPPED||!u->wanted))
 		activations_fail(u->name,ECONNREFUSED);
 }
 

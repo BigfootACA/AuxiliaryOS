@@ -30,6 +30,8 @@
  * end is the service's. Every process of a service is in its own control
  * group, so stopping it, which is stop or else stop-sig to all of them,
  * then kill-sig once its stopping timeout passes, leaves nothing behind.
+ * reload and restart run beside what is up, which stays up: a restart
+ * asked for of one with no restart action is a stop and a start.
  */
 #include<errno.h>
 #include<fcntl.h>
@@ -127,6 +129,10 @@ typedef struct service{
 	char log_buf[512];
 	size_t log_len;
 	mgr_timer kill_timer;
+	// while what is left is told to go, telling what forked as it was, once each
+	mgr_timer term_timer;
+	pid_t*told;
+	size_t ntold,told_cap;
 }service;
 
 #define SVC(u) ((service*)(u)->data)
@@ -142,6 +148,10 @@ static void action_free(svc_action*a){
 static void service_free(unit*u){
 	service*s=SVC(u);
 	if(!s)return;
+	// down by now, its timers cancelled when it stopped; never left to fire on what is freed
+	timer_cancel(&s->kill_timer);
+	timer_cancel(&s->term_timer);
+	free(s->told);
 	for(int i=0;i<ST_COUNT;i++)action_free(s->actions[i]);
 	free(s->console_path);
 	strv_free(s->environ);
@@ -535,6 +545,8 @@ static int spawn(unit*u,int stage,bool main){
 		close(err[1]);
 		goto out;
 	}
+	// read until there is no more, by init, which never waits on it; the service's end blocks as it should
+	if(ready[0]>=0)(void)fcntl(ready[0],F_SETFL,O_NONBLOCK);
 	if((pid=fork())<0){
 		e=errno;
 	}else if(!pid){
@@ -631,30 +643,39 @@ static void fail_start(unit*u){
 	stop_continue(u);
 }
 
+/*
+ * What came down the startup pipe so far, all there is of it now: 1 when
+ * it said OK, -1 when it said something else or closed it, 0 for more.
+ */
+static int ready_read(service*s){
+	for(;;){
+		ssize_t n=read(s->ready_fd,s->ready_buf+s->ready_len,sizeof(s->ready_buf)-1-s->ready_len);
+		if(n<0&&errno==EINTR)continue;
+		if(n<0&&errno==EAGAIN)return 0;
+		if(n<=0)return -1;
+		s->ready_len+=(size_t)n;
+		s->ready_buf[s->ready_len]=0;
+		if(strstr(s->ready_buf,"OK\n"))return 1;
+		if(s->ready_len>=sizeof(s->ready_buf)-1)return -1;
+	}
+}
+
 static void on_ready(void*ctx,uint32_t ev){
 	unit*u=ctx;
 	service*s=SVC(u);
-	ssize_t n=read(s->ready_fd,s->ready_buf+s->ready_len,sizeof(s->ready_buf)-1-s->ready_len);
+	int said=ready_read(s);
 	(void)ev;
-	if(n>0){
-		s->ready_len+=(size_t)n;
-		s->ready_buf[s->ready_len]=0;
-		if(!strstr(s->ready_buf,"OK\n")){
-			if(s->ready_len>=sizeof(s->ready_buf)-1){
-				unit_set_reason(u,"it said it was ready with something else than OK");
-				close_ready(s);
-				fail_start(u);
-			}
-			return;
-		}
-		close_ready(s);
-		if(u->status==STAT_STARTING)start_done(u);
+	if(!said)return;
+	close_ready(s);
+	// what it says while being stopped changes nothing of how it stops
+	if(u->status!=STAT_STARTING)return;
+	if(said>0){
+		start_done(u);
 		return;
 	}
-	if(n<0&&errno==EINTR)return;
-	unit_set_reason(u,"it closed its startup pipe without saying it was ready");
-	close_ready(s);
-	if(u->status==STAT_STARTING)fail_start(u);
+	unit_set_reason(u,s->ready_len?"it said it was ready with something else than OK":
+		"it closed its startup pipe without saying it was ready");
+	fail_start(u);
 }
 
 static void on_log(void*ctx,uint32_t ev){
@@ -751,21 +772,81 @@ static bool stop_stage(unit*u,int stage){
 	return true;
 }
 
+static bool anything_left(service*s);
+
+// how often what is left is told again while it is stopped
+#define TERM_AGAIN_MS 250
+
+static bool told(service*s,pid_t pid){
+	for(size_t i=0;i<s->ntold;i++)if(s->told[i]==pid)return true;
+	return false;
+}
+
+// sig to pid unless it was told before, which it is then remembered as; false when there is no room to
+static bool tell(service*s,pid_t pid,int sig){
+	if(told(s,pid))return true;
+	if(s->ntold==s->told_cap){
+		size_t cap=s->told_cap?s->told_cap*2:16;
+		pid_t*more=realloc(s->told,cap*sizeof(*more));
+		// told again next time, which is better than never
+		if(!more)return false;
+		s->told=more;
+		s->told_cap=cap;
+	}
+	s->told[s->ntold++]=pid;
+	(void)kill(pid,sig);
+	// a stopped process wakes to take a terminating signal
+	if(sig!=SIGKILL&&sig!=SIGCONT)(void)kill(pid,SIGCONT);
+	return true;
+}
+
+// sig to each process in its group not told before
+static void signal_new(service*s,int sig){
+	static pid_t pids[4096];
+	size_t n=cgroup_pids(s->cg,pids,sizeof(pids)/sizeof(*pids));
+	for(size_t i=0;i<n&&tell(s,pids[i],sig);i++);
+}
+
 /*
  * Whatever is left of it: told to go, and killed if it does not by the
- * deadline set the first time. Told again whenever stopping is looked at
- * with something left, as when the main process ended: one forked while
- * the first signal went round was not among those it went to.
+ * deadline set the first time. Looked at again whenever stopping is with
+ * something left, as when the main process ended, and every so often until
+ * it is gone: one forked while a signal went round was not among those it
+ * went to, and its forking may tell init of nothing. Each process is told
+ * once, as a second stop-sig means hurry up to some, and to all of them an
+ * interruption of what they do to stop well.
  */
 static void terminate(unit*u){
 	service*s=SVC(u);
 	int sig=s->actions[ST_START]->stop_sig;
-	if(s->cg)(void)cgroup_signal(s->cg,sig);
-	else if(s->main_pid>0)(void)kill(-s->main_pid,sig);
 	if(!s->stop_sent){
 		s->stop_sent=true;
+		s->ntold=0;
+		// without a group, its main process's group, once
+		if(!s->cg&&s->main_pid>0)(void)kill(-s->main_pid,sig);
+		// one just started may not be in its group yet
+		else if(s->main_pid>0)(void)tell(s,s->main_pid,sig);
 		stop_deadline(u);
 	}
+	if(s->cg)signal_new(s,sig);
+	if(!s->term_timer.armed)timer_arm_in(&s->term_timer,TERM_AGAIN_MS);
+}
+
+static void stop_continue(unit*u);
+
+static void term_fire(mgr_timer*t){
+	unit*u=t->ctx;
+	service*s=SVC(u);
+	// only while stopping, with nothing else to wait for
+	if(!s->stopping||s->stage_pid>0)return;
+	// all gone, which it may see before the group's events say so: stopping goes on from here
+	if(!anything_left(s)){
+		stop_continue(u);
+		return;
+	}
+	// what forked since it was told to stop is told too; what stop-post left was killed already
+	if(s->stop_sent&&s->stage<ST_STOP_POST)terminate(u);
+	else timer_arm_in(&s->term_timer,TERM_AGAIN_MS);
 }
 
 static bool anything_left(service*s){
@@ -812,6 +893,14 @@ static void stop_continue(unit*u){
 			if(stop_stage(u,ST_STOP_POST))return;
 			/* fall through */
 		default:
+			// what stop-post left behind goes too, and the group is empty when it is stopped
+			if(s->cg&&cgroup_populated(s->cg)){
+				(void)cgroup_kill_all(s->cg);
+				if(!s->kill_timer.armed)stop_deadline(u);
+				// looked at again, should the group's events not tell of it going
+				if(!s->term_timer.armed)timer_arm_in(&s->term_timer,TERM_AGAIN_MS);
+				return;
+			}
 			stop_finish(u);
 	}
 }
@@ -820,6 +909,7 @@ static void stop_finish(unit*u){
 	service*s=SVC(u);
 	unit_result result=s->outcome?:RES_SUCCESS;
 	timer_cancel(&s->kill_timer);
+	timer_cancel(&s->term_timer);
 	close_ready(s);
 	close_log(u,s);
 	cgroup_close(s->cg);
@@ -869,8 +959,11 @@ static void main_exited(unit*u,int status){
 			s->outcome=ok?RES_SUCCESS:RES_FAILED;
 			// its end is the service's: the rest goes with it
 			s->stopping=true;
-			// still waiting for it to say it was ready: it never was
-			if(u->status==STAT_STARTING){
+			/*
+			 * Still waiting for it to say it was ready: it never was, unless
+			 * it said so just before it ended and this is heard first.
+			 */
+			if(u->status==STAT_STARTING&&!(s->ready_fd>=0&&ready_read(s)>0)){
 				u->failing=true;
 				if(ok)unit_set_reason(u,"it ended before it was ready");
 			}
@@ -879,7 +972,14 @@ static void main_exited(unit*u,int status){
 			break;
 		case MODE_DAEMON:
 		case MODE_ONCE:
-			if(u->status!=STAT_STARTING)break;
+			/*
+			 * Waiting to be stopped meanwhile: it is not started on, but what
+			 * it did is there to undo, so stop still runs.
+			 */
+			if(u->status!=STAT_STARTING){
+				if(ok)s->up=true;
+				break;
+			}
 			if(!ok){
 				unit_set_reason(u,"start %s",how);
 				fail_start(u);
@@ -908,9 +1008,14 @@ static void stage_exited(unit*u,int status){
 	if(s->stopping){
 		if(!ok&&stage>=ST_STOP_PRE)mgr_log(LOG_WARN,"%s: %s %s",u->name,stage_names[stage],how);
 		timer_cancel(&s->kill_timer);
-		// stop-post is the last of it
-		if(stage==ST_STOP_POST)stop_finish(u);
-		else stop_continue(u);
+		// on from where it is: after stop-post, only what it left behind
+		stop_continue(u);
+		return;
+	}
+	// waiting to be stopped meanwhile: nothing more is started, but what got done is undone by stop
+	if(u->status!=STAT_STARTING){
+		if(ok&&stage==ST_START_POST)s->up=true;
+		s->stage=ST_NONE;
 		return;
 	}
 	if(!ok){
@@ -943,6 +1048,8 @@ static int service_start(unit*u){
 	s->stage=ST_NONE;
 	s->kill_timer.fn=kill_fire;
 	s->kill_timer.ctx=u;
+	s->term_timer.fn=term_fire;
+	s->term_timer.ctx=u;
 	if(!(s->cg=cgroup_open(u->name,on_empty,u)))mgr_log(LOG_WARN,"%s: runs without a control group",u->name);
 	// what an earlier run left behind does not belong to this one
 	else if(cgroup_populated(s->cg))(void)cgroup_kill_all(s->cg);
@@ -977,6 +1084,14 @@ static int service_reload(unit*u){
 	return spawn(u,ST_RELOAD,false);
 }
 
+// its restart action, run as a reload is, while it stays up; without one, a stop and a start
+static int service_restart(unit*u){
+	service*s=SVC(u);
+	if(!s->actions[ST_RESTART])return ENOTSUP;
+	if(s->stage_pid>0)return EBUSY;
+	return spawn(u,ST_RESTART,false);
+}
+
 static void service_describe(unit*u,void*writer){
 	ipcbus_writer*w=writer;
 	service*s=SVC(u);
@@ -1003,6 +1118,7 @@ const unit_ops service_ops={
 	.start=service_start,
 	.stop=service_stop,
 	.reload=service_reload,
+	.restart=service_restart,
 	.describe=service_describe,
 	.free=service_free,
 };

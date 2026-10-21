@@ -33,6 +33,8 @@ void(*unit_on_change)(unit*u);
 
 // set while a stop is part of a restart, so it is followed by a start
 #define FLAG_RESTART 0x1
+// the unit alone, not what requires it: a run-once service run again leaves those be
+#define FLAG_ALONE 0x2
 
 static const char*const type_names[UNIT_TYPES]={
 	[UNIT_GROUP]="group",[UNIT_ACTION]="action",[UNIT_SERVICE]="service",
@@ -249,11 +251,17 @@ static void mark_start(unit*u,unsigned depth);
 static void mark_stop(unit*u,unsigned flags,unsigned depth){
 	if(depth>64)return;
 	// waiting to start, a restart has nothing to stop and goes on waiting
-	if((flags&FLAG_RESTART)&&u->status==STAT_START_WAITING)return;
+	/*
+	 * Waiting to start, or down, a restart has nothing to stop: it goes on
+	 * waiting, or comes back as its restart policy already has it coming.
+	 */
+	if((flags&FLAG_RESTART)&&(u->status==STAT_START_WAITING||u->status==STAT_STOPPED))return;
 	if(!(flags&FLAG_RESTART))u->wanted=false;
 	if(u->restarting){
 		u->restarting=false;
 		timer_cancel(&u->restart_timer);
+		// down and no longer coming back: who waits for it to serve hears so now
+		if(u->status==STAT_STOPPED&&unit_on_change)unit_on_change(u);
 	}
 	switch(u->status){
 		case STAT_START_WAITING:
@@ -271,11 +279,17 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth){
 		case STAT_STOPPING:
 			// a stop asked for while it stops anyway is no restart; a restart is one
 			u->restart_after_stop=(flags&FLAG_RESTART)!=0;
-			return;
+			/*
+			 * A stop still takes down what requires it: run again by itself,
+			 * it stopped without them, and they cannot stay up once it is
+			 * down for good.
+			 */
+			if(flags&FLAG_RESTART)return;
+			break;
 		default:return;
 	}
-	// what requires it goes down first, and comes back with it on a restart
-	FOR_LINKS(other,u,DEP_REQUIRES,true)mark_stop(other,flags,depth+1);
+	// what requires it goes down first, and comes back with it on a restart, unless it alone is run again
+	if(!(flags&FLAG_ALONE))FOR_LINKS(other,u,DEP_REQUIRES,true)mark_stop(other,flags,depth+1);
 }
 
 static void mark_start(unit*u,unsigned depth){
@@ -328,8 +342,12 @@ int unit_activate(unit*u,bool*started){
 			go=false;
 			break;
 		case STAT_STARTED:
-			// a run-once service that ran runs again; a group up stays up
-			if((go=u->type==UNIT_SERVICE))r=unit_restart(u);
+			// a run-once service that ran runs again, by itself; a group up stays up
+			if((go=u->type==UNIT_SERVICE)){
+				u->wanted=true;
+				mark_stop(u,FLAG_RESTART|FLAG_ALONE,0);
+				unit_dispatch();
+			}
 			break;
 		default:
 			r=unit_start(u);
@@ -350,6 +368,20 @@ void unit_stop_all(void){
 int unit_restart(unit*u){
 	if(!u)return ENOENT;
 	if(unit_inactive(u)||u->status==STAT_START_WAITING)return unit_start(u);
+	/*
+	 * One that says how it restarts, up, does that, staying up: unless a
+	 * reload has a new form for it, which only a start puts in place, or it
+	 * is gone from the files, or the system is going down.
+	 */
+	if(unit_active(u)&&u->ops->restart&&u->loaded&&!u->pending&&!shutting_down()){
+		int r=u->ops->restart(u);
+		if(r!=ENOTSUP)return r;
+	}
+	return unit_cycle(u);
+}
+
+int unit_cycle(unit*u){
+	if(!u)return ENOENT;
 	u->wanted=true;
 	mark_stop(u,FLAG_RESTART,0);
 	unit_dispatch();
@@ -651,28 +683,37 @@ static bool restart_due(unit*u,unit_result result){
 
 
 void unit_set_stopped(unit*u,unit_result result,const char*reason){
-	bool failing=u->failing,again_start=u->restart_after_stop;
+	bool failing=u->failing,again_start=u->restart_after_stop,restart;
 	if(u->status==STAT_STOPPED&&result==RES_NONE)return;
 	timer_cancel(&u->timeout_timer);
 	if(reason)unit_set_reason(u,"%s",reason);
 	u->failing=false;
-	u->restart_after_stop=false;
 	u->result=failing?RES_FAILED:result;
+	/*
+	 * Whether it comes back is settled before anyone hears it is down, so
+	 * that one waiting for it to serve, as a bus activation, sees it is
+	 * on its way back rather than gone: restart_after_stop for a start
+	 * asked for meanwhile, restarting for its restart policy.
+	 */
+	again_start=again_start&&u->loaded&&!shutting_down();
+	restart=!again_start&&u->wanted&&u->loaded&&!shutting_down()&&restart_due(u,u->result);
+	u->restart_after_stop=again_start;
+	u->restarting=restart;
+	// and that, coming back by neither, it is no longer wanted
+	if(!again_start&&!restart)u->wanted=false;
 	set_status(u,STAT_STOPPED);
 	if(u->result==RES_FAILED)mgr_log(LOG_WARN,"%s: failed%s%s",u->name,u->reason?": ":"",u->reason?:"");
 	else mgr_log(LOG_INFO,"%s: stopped",u->name);
+	u->restart_after_stop=false;
 	// a reload kept its new form for when it is down: whatever comes next is in it
 	if(u->loaded&&u->pending)unit_apply_pending(u);
-	if(again_start&&u->loaded&&!shutting_down()){
+	if(again_start){
 		mark_start(u,0);
 		unit_dispatch();
 		return;
 	}
-	if(u->wanted&&u->loaded&&!shutting_down()&&restart_due(u,u->result)){
-		u->restarting=true;
-		timer_arm_in(&u->restart_timer,u->restart_delay);
-	}else{
-		u->wanted=false;
+	if(restart)timer_arm_in(&u->restart_timer,u->restart_delay);
+	else{
 		/*
 		 * What requires it cannot go on without it once it failed. One that
 		 * ended well by itself, as a timer with no time left, leaves them

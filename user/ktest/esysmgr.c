@@ -81,6 +81,23 @@ static void get_field(const char*name,const char*field,char*out,size_t len){
 	ipcbus_value_free(args);
 }
 
+// a file of a unit's control group, on one line, for a message
+static void cgroup_file(const char*name,const char*file,char*out,size_t len){
+	char path[320];
+	ssize_t n;
+	int fd;
+	snprintf(path,sizeof(path),"/sys/fs/cgroup/esysmgr/%s/%s",name,file);
+	out[0]=0;
+	if((fd=open(path,O_RDONLY|O_CLOEXEC))<0){
+		snprintf(out,len,"(%s)",strerror(errno));
+		return;
+	}
+	n=read(fd,out,len-1);
+	close(fd);
+	out[n>0?n:0]=0;
+	for(char*c=out;*c;c++)if(*c=='\n')*c=' ';
+}
+
 // whether a unit reaches status within timeout_ms
 static bool reaches(const char*name,const char*status,int timeout_ms){
 	char got[32];
@@ -88,9 +105,15 @@ static bool reaches(const char*name,const char*status,int timeout_ms){
 		get_field(name,"status",got,sizeof(got));
 		if(!strcmp(got,status))return true;
 		if(now_ms()>=end){
-			char reason[160];
+			char reason[160],main[32],pids[32],events[64],procs[128];
 			get_field(name,"reason",reason,sizeof(reason));
+			get_field(name,"main-pid",main,sizeof(main));
+			get_field(name,"pids",pids,sizeof(pids));
+			cgroup_file(name,"cgroup.events",events,sizeof(events));
+			cgroup_file(name,"cgroup.procs",procs,sizeof(procs));
 			printf("  %s is %s, not %s%s%s\n",name,got,status,reason[0]?": ":"",reason);
+			// what is left of it, to tell a service still stopping from a group that did not empty
+			printf("  main-pid %s, %s pids, cgroup.events %s, cgroup.procs %s\n",main[0]?main:"-",pids[0]?pids:"0",events,procs);
 			return false;
 		}
 		sleep_ms(20);
@@ -392,6 +415,31 @@ static long init_rss(void){
 }
 
 // reading the unit files again and again leaves init no bigger: what one reload takes, the next gives back
+static void test_third_review(void){
+	pid_t pid,after;
+	// a run-once service run again by its timer leaves what requires it running
+	check(!call("Start","test-ticked-user")&&reaches("test-ticked-user","running",2000),"a service that requires a run-once one");
+	pid=main_pid("test-ticked-user");
+	unlink("/run/test-ticked");
+	call("Start","test-ticker");
+	for(uint64_t end=now_ms()+3000;file_size("/run/test-ticked")<6&&now_ms()<end;)sleep_ms(50);
+	call("Stop","test-ticker");
+	after=main_pid("test-ticked-user");
+	check(file_size("/run/test-ticked")>=6&&pid>0&&after==pid&&reaches("test-ticked-user","running",100),
+		"is not restarted each time that one is run again");
+	call("Stop","test-ticked-user");
+	reaches("test-ticked-user","stopped",3000);
+	// a restart action, where there is one, is the restart
+	unlink("/run/test-restartable");
+	call("Start","test-restartable");
+	reaches("test-restartable","running",2000);
+	pid=main_pid("test-restartable");
+	check(!call("Restart","test-restartable")&&appears("/run/test-restartable",2000)&&main_pid("test-restartable")==pid&&
+		reaches("test-restartable","running",100),"a service that says how it restarts restarts so, staying up");
+	call("Stop","test-restartable");
+	reaches("test-restartable","stopped",3000);
+}
+
 static void test_reload_leak(void){
 	long settled,after;
 	bool ok=true;
@@ -491,6 +539,7 @@ void test_esysmgr(void){
 	test_restart_takes_reload();
 	test_cycle();
 	test_second_review();
+	test_third_review();
 	test_reload_leak();
 	test_scale();
 	test_esysctl();

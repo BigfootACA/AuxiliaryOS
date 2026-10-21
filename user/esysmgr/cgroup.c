@@ -7,7 +7,6 @@
  */
 #include<errno.h>
 #include<fcntl.h>
-#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -19,20 +18,26 @@
 // a group's path and the name of a file in it, a unit's name being 255 at most
 #define CGROUP_PATH_MAX 512
 
+/*
+ * cgroup.events twice over: a read takes what it says as seen by the
+ * handle it is read through, so a change looked at through the one the
+ * loop waits on would never wake it. Asking what it says now goes through
+ * probe instead.
+ */
 struct cgroup_watch{
 	char path[CGROUP_PATH_MAX];
-	int events;
+	int events,probe;
 	watch*w;
 	bool populated;
 	cgroup_empty_fn empty;
 	void*ctx;
 };
 
-// what cgroup.events says now
-static bool read_populated(cgroup_watch*cg){
+// what cgroup.events says now, read through fd
+static bool read_populated(cgroup_watch*cg,int fd){
 	char buf[64];
 	ssize_t n;
-	if(lseek(cg->events,0,SEEK_SET)<0||(n=read(cg->events,buf,sizeof(buf)-1))<0)return cg->populated;
+	if(lseek(fd,0,SEEK_SET)<0||(n=read(fd,buf,sizeof(buf)-1))<0)return cg->populated;
 	buf[n]=0;
 	return strstr(buf,"populated 1")!=NULL;
 }
@@ -41,7 +46,7 @@ static void on_events(void*ctx,uint32_t ev){
 	cgroup_watch*cg=ctx;
 	bool was=cg->populated;
 	(void)ev;
-	cg->populated=read_populated(cg);
+	cg->populated=read_populated(cg,cg->events);
 	if(was&&!cg->populated&&cg->empty)cg->empty(cg->ctx);
 }
 
@@ -62,9 +67,14 @@ cgroup_watch*cgroup_open(const char*name,cgroup_empty_fn empty,void*ctx){
 		free(cg);
 		return NULL;
 	}
+	if((cg->probe=open(events,O_RDONLY|O_CLOEXEC))<0){
+		close(cg->events);
+		free(cg);
+		return NULL;
+	}
 	cg->empty=empty;
 	cg->ctx=ctx;
-	cg->populated=read_populated(cg);
+	cg->populated=read_populated(cg,cg->events);
 	cg->w=watch_fd(cg->events,EPOLLPRI|EPOLLERR,on_events,cg);
 	return cg;
 }
@@ -73,6 +83,7 @@ void cgroup_close(cgroup_watch*cg){
 	if(!cg)return;
 	unwatch(cg->w);
 	close(cg->events);
+	close(cg->probe);
 	// a group something is still in stays, and is used again next time
 	(void)rmdir(cg->path);
 	free(cg);
@@ -82,10 +93,14 @@ const char*cgroup_path(const cgroup_watch*cg){
 	return cg?cg->path:NULL;
 }
 
+/*
+ * What cgroup.events says now, leaving alone what on_events last saw and
+ * what the loop waits on: had a look in between taken the change from
+ * populated to empty for its own, on_events would never see it, and nobody
+ * would hear the group is empty.
+ */
 bool cgroup_populated(cgroup_watch*cg){
-	if(!cg)return false;
-	cg->populated=read_populated(cg);
-	return cg->populated;
+	return cg&&read_populated(cg,cg->probe);
 }
 
 size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
@@ -102,28 +117,6 @@ size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
 	}
 	free(text);
 	return n;
-}
-
-int cgroup_signal(cgroup_watch*cg,int sig){
-	char path[CGROUP_PATH_MAX+32],*text,*at,*end;
-	size_t n=0;
-	if(!cg)return ESRCH;
-	snprintf(path,sizeof(path),"%s/cgroup.procs",cg->path);
-	if(!(text=read_text(path,NULL)))return errno;
-	// every one of them, however many
-	for(at=text;*at;at=end){
-		long pid=strtol(at,&end,10);
-		if(end==at)break;
-		if(pid>0){
-			(void)kill((pid_t)pid,sig);
-			// a stopped process wakes to take a terminating signal
-			if(sig!=SIGKILL&&sig!=SIGCONT)(void)kill((pid_t)pid,SIGCONT);
-			n++;
-		}
-		while(*end=='\n')end++;
-	}
-	free(text);
-	return n?0:ESRCH;
 }
 
 int cgroup_kill_all(cgroup_watch*cg){

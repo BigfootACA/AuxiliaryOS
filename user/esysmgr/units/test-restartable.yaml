@@ -1,0 +1,10 @@
+name: test-restartable
+type: service
+description: Says how it restarts, which it does in place
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000
+    restart:
+      execute: [/bin/sh, -c, "echo x >> /run/test-restartable"]
