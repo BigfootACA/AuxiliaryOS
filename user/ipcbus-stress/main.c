@@ -15,6 +15,11 @@
  *   subscriber  subscriptions churned, events checked for content and order
  *   namer       four threads creating and closing names, and calling
  *               methods nobody answers
+ *   propowner   properties made and closed again, their flags changed,
+ *               written by their owner, writes by others reviewed
+ *   propclient  properties read, written and watched; values checked, a
+ *               watcher's versions only going up, and reads never going
+ *               back while a watch keeps the name
  *
  * Every answer and event is checked. What may fail is only what a server
  * dying or being slow explains, ENOENT, ECONNRESET, ETIMEDOUT and the like,
@@ -46,6 +51,8 @@
 #define PUBLISHERS 2
 #define SUBSCRIBERS 4
 #define NAMERS 2
+#define PROP_OWNERS 2
+#define PROP_CLIENTS 4
 #define THREADS 4
 #define MAX_SIZE 65536
 #define BATCH 32
@@ -59,30 +66,35 @@
 #define MT_PATH "/stress/mt"
 #define CH_PATH "/stress/ch"
 #define NAMES_PATH "/stress/names"
+#define PROP_PATH "/stress/prop"
 
-typedef enum role{R_SERVER,R_MTSERVER,R_CLIENT,R_MTCLIENT,R_PUBLISHER,R_SUBSCRIBER,R_NAMER,ROLES}role;
-static const char*const role_names[ROLES]={"server","mtserver","client","mtclient","publisher","subscriber","namer"};
+typedef enum role{R_SERVER,R_MTSERVER,R_CLIENT,R_MTCLIENT,R_PUBLISHER,R_SUBSCRIBER,R_NAMER,R_PROPOWNER,R_PROPCLIENT,ROLES}role;
+static const char*const role_names[ROLES]={"server","mtserver","client","mtclient","publisher","subscriber","namer","propowner","propclient"};
 // how many of each, the ones that only use names the others made times the scale given
-static const unsigned role_count[ROLES]={SERVERS,1,CLIENTS,MTCLIENTS,PUBLISHERS,SUBSCRIBERS,NAMERS};
-static const bool role_scales[ROLES]={false,false,true,true,false,true,true};
+static const unsigned role_count[ROLES]={SERVERS,1,CLIENTS,MTCLIENTS,PUBLISHERS,SUBSCRIBERS,NAMERS,PROP_OWNERS,PROP_CLIENTS};
+static const bool role_scales[ROLES]={false,false,true,true,false,true,true,false,true};
 
-// errors that servers dying and coming back, or being slow, explain
-enum{E_NOENT,E_CONNRESET,E_TIMEDOUT,E_NOBUFS,E_EXIST,E_TOOMANYREFS,E_COUNT};
-static const int expected_errnos[E_COUNT]={ENOENT,ECONNRESET,ETIMEDOUT,ENOBUFS,EEXIST,ETOOMANYREFS};
-static const char*const expected_names[E_COUNT]={"ENOENT","ECONNRESET","ETIMEDOUT","ENOBUFS","EEXIST","ETOOMANYREFS"};
+/*
+ * Errors that servers dying and coming back, or being slow, explain, and
+ * those property owners give: read only, and refused on review.
+ */
+enum{E_NOENT,E_CONNRESET,E_TIMEDOUT,E_NOBUFS,E_EXIST,E_TOOMANYREFS,E_ACCES,E_DOM,E_AGAIN,E_COUNT};
+static const int expected_errnos[E_COUNT]={ENOENT,ECONNRESET,ETIMEDOUT,ENOBUFS,EEXIST,ETOOMANYREFS,EACCES,EDOM,EAGAIN};
+static const char*const expected_names[E_COUNT]={"ENOENT","ECONNRESET","ETIMEDOUT","ENOBUFS","EEXIST","ETOOMANYREFS","EACCES","EDOM","EAGAIN"};
 
 // counted by every process, in memory they all share
 typedef struct counters{
 	uint64_t calls,async,cancelled,kernel,fdpass,shm,deferred;
 	uint64_t sends,events,lost,hangups;
 	uint64_t names,resubscribed,rebuilt;
+	uint64_t prop_reads,prop_writes,prop_owner_writes,prop_changes,prop_reviews,prop_remade;
 	uint64_t errors[E_COUNT];
 	uint64_t fails;
 }counters;
 
 // what /kernel/ipcbus Stats tells, in the order it is printed
-#define STATS 6
-static const char*const stat_names[STATS]={"entries","conns","calls","subs","files","windows"};
+#define STATS 8
+static const char*const stat_names[STATS]={"entries","conns","calls","subs","files","windows","properties","values"};
 
 static counters*shared;
 static uint64_t deadline;
@@ -936,6 +948,162 @@ static void run_namer(void){
 	close(b.fd);
 }
 
+/* ----------------------------------------------------------- properties */
+
+#define PROP_DATA_MAX 4096
+
+// {"w": the writer's pid, "n": its count, "data": a BLOB made from both}
+static void prop_value(ipcbus_writer*w,uint8_t*buf,uint64_t n){
+	size_t len=below(&rng,PROP_DATA_MAX+1);
+	pid_t self=getpid();
+	fill(buf,len,event_seed((uint64_t)self,n));
+	ipcbus_writer_reset(w);
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"w");
+	ipcbus_write_int(w,self);
+	ipcbus_write_key(w,"n");
+	ipcbus_write_int(w,(int64_t)n);
+	ipcbus_write_key(w,"data");
+	ipcbus_write_blob(w,buf,len);
+	ipcbus_write_map_end(w);
+}
+
+static bool prop_value_ok(ipcbus_view v,int64_t*n){
+	const uint8_t*data;
+	int64_t w;
+	size_t len;
+	return ipcbus_view_int(ipcbus_view_get(v,"w"),&w)&&ipcbus_view_int(ipcbus_view_get(v,"n"),n)&&
+		(data=ipcbus_view_blob(ipcbus_view_get(v,"data"),&len))&&matches(data,len,event_seed((uint64_t)w,(uint64_t)*n));
+}
+
+static void prop_name(char*buf,size_t size,uint32_t owner){
+	snprintf(buf,size,"P%u",owner);
+}
+
+// writes by others: checked, and on review an odd count refused
+static int32_t on_owned(int bus,int prop,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	int64_t n;
+	(void)bus;(void)prop;(void)ud;
+	if(msg->type!=IPCBUS_MSG_CHANGED&&msg->type!=IPCBUS_MSG_SET)return 0;
+	if(!prop_value_ok(msg->value,&n))fail("a write to my property differs",0,msg->type);
+	if(!call){
+		count(prop_changes,1);
+		return 0;
+	}
+	count(prop_reviews,1);
+	return n%2?-EDOM:0;
+}
+
+static void run_propowner(void){
+	static const uint32_t modes[]={0,IPCBUS_PROP_READONLY,IPCBUS_PROP_REVIEW};
+	uint8_t*buf=malloc(PROP_DATA_MAX);
+	int bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MAX),prop=-1;
+	ipcbus_writer w;
+	uint64_t n=0;
+	char name[16];
+	if(!buf)fail("malloc",ENOMEM,0);
+	if(bus<0)fail("ipcbus_create",errno,0);
+	prop_name(name,sizeof(name),my_index);
+	ipcbus_writer_init(&w,NULL,0);
+	while(!over()){
+		uint32_t r;
+		if(prop<0){
+			prop_value(&w,buf,n++);
+			// the one killed before this was reaped, its property with it
+			if((prop=ipcbus_create_property_writer(bus,PROP_PATH,name,modes[below(&rng,3)],&w,on_owned,NULL))<0)
+				fail("ipcbus_create_property",errno,0);
+			count(prop_remade,1);
+		}
+		if(ipcbus_poll(bus,(int)below(&rng,6))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);
+		r=below(&rng,16);
+		if(r<6){
+			prop_value(&w,buf,n++);
+			if(ipcbus_property_set_writer(prop,&w)<0)fail("ipcbus_property_set",errno,0);
+			count(prop_owner_writes,1);
+		}else if(r==6){
+			if(ipcbus_property_set_flags(prop,modes[below(&rng,3)])<0)fail("ipcbus_property_set_flags",errno,0);
+		}else if(r==7){
+			ipcbus_close(prop);
+			prop=-1;
+		}
+	}
+	ipcbus_writer_fini(&w);
+	ipcbus_destroy(bus);
+	free(buf);
+}
+
+// one watch, and what reading the property it keeps may no longer go below
+typedef struct prop_watch{
+	int fd;
+	uint64_t version;
+	uint64_t read_floor;
+}prop_watch;
+
+static prop_watch watches[PROP_OWNERS];
+
+static void on_prop_watch(int bus,int sub,const ipcbus_message*msg,void*ud){
+	prop_watch*pw=ud;
+	int64_t n;
+	(void)bus;
+	if(sub!=pw->fd)fail("a change for another watch",0,sub);
+	if(msg->type!=IPCBUS_MSG_CHANGED)return;
+	if(!prop_value_ok(msg->value,&n))fail("a watched value differs",0,(long)msg->seq);
+	if(msg->seq<=pw->version)fail("a watch went back a version",0,(long)msg->seq);
+	pw->version=msg->seq;
+	count(prop_changes,1);
+}
+
+static void run_propclient(void){
+	unsigned fds=open_fds();
+	uint8_t*buf=malloc(PROP_DATA_MAX);
+	int bus=new_bus();
+	ipcbus_writer w;
+	uint64_t n=0;
+	char name[16];
+	if(!buf)fail("malloc",ENOMEM,0);
+	ipcbus_writer_init(&w,NULL,0);
+	for(unsigned i=0;i<PROP_OWNERS;i++)watches[i].fd=-1;
+	while(!over()){
+		uint32_t owner=below(&rng,PROP_OWNERS),r=below(&rng,10);
+		prop_watch*pw=&watches[owner];
+		prop_name(name,sizeof(name),owner);
+		if(r<4){
+			ipcbus_result res={0};
+			int64_t k;
+			if(ipcbus_read_property(bus,PROP_PATH,name,&res)<0){
+				expect_error("ipcbus_read_property",errno);
+				continue;
+			}
+			if(!prop_value_ok(res.value,&k))fail("a property read differs",0,(long)res.version);
+			// the watch keeps the name, and with it the versions
+			if(pw->fd>=0){
+				if(res.version<pw->read_floor)fail("a read went back a version",0,(long)res.version);
+				pw->read_floor=res.version;
+			}
+			ipcbus_result_release(bus,&res);
+			count(prop_reads,1);
+		}else if(r<7){
+			prop_value(&w,buf,n++);
+			// some short enough to give up on a review on its way
+			ipcbus_set_timeout(bus,below(&rng,8)?CALL_TIMEOUT:1+(int)below(&rng,3));
+			if(ipcbus_write_property_writer(bus,PROP_PATH,name,&w)<0)expect_error("ipcbus_write_property",errno);
+			else count(prop_writes,1);
+		}else if(r==7){
+			if(pw->fd>=0){
+				ipcbus_close(pw->fd);
+				pw->fd=-1;
+			}else{
+				*pw=(prop_watch){0};
+				if((pw->fd=ipcbus_watch_property(bus,PROP_PATH,name,on_prop_watch,pw))<0)fail("ipcbus_watch_property",errno,0);
+			}
+		}else if(ipcbus_poll(bus,(int)below(&rng,6))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);
+	}
+	ipcbus_writer_fini(&w);
+	ipcbus_destroy(bus);
+	free(buf);
+	if(open_fds()!=fds)fail("descriptors left open",0,(long)open_fds()-(long)fds);
+}
+
 /* ----------------------------------------------------------- controller */
 
 typedef struct child{
@@ -973,6 +1141,8 @@ static pid_t spawn(child*c){
 		case R_PUBLISHER:run_publisher();break;
 		case R_SUBSCRIBER:run_subscriber();break;
 		case R_NAMER:run_namer();break;
+		case R_PROPOWNER:run_propowner();break;
+		case R_PROPCLIENT:run_propclient();break;
 		default:break;
 	}
 	fflush(stdout);
@@ -1052,6 +1222,9 @@ static void summary(unsigned seconds){
 		(unsigned long long)c.sends,(unsigned long long)c.events,(unsigned long long)c.lost,
 		(unsigned long long)c.hangups,(unsigned long long)c.names,(unsigned long long)c.resubscribed,
 		(unsigned long long)c.rebuilt);
+	printf("ipcbus stress: properties read %llu written %llu by owners %llu changes seen %llu reviewed %llu made %llu\n",
+		(unsigned long long)c.prop_reads,(unsigned long long)c.prop_writes,(unsigned long long)c.prop_owner_writes,
+		(unsigned long long)c.prop_changes,(unsigned long long)c.prop_reviews,(unsigned long long)c.prop_remade);
 	printf("ipcbus stress: expected errors:");
 	for(int i=0;i<E_COUNT;i++)printf(" %s %llu",expected_names[i],(unsigned long long)c.errors[i]);
 	printf("\n");
