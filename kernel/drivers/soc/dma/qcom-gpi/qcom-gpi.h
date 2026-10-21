@@ -31,6 +31,7 @@
 #include<kernel/core/initdata.h>
 #include<kernel/core/driver.h>
 #include<kernel/soc/dma.h>
+#include<kernel/soc/dma-handoff.h>
 #include<kernel/soc/qcom/gpi_dma.h>
 #include<platform.h>
 
@@ -244,7 +245,9 @@ struct gpi_device{
 	uint32_t instance_mask;
 	gpi_instance*instances;
 	dma_device engine;
+	device_dma_handoff handoff;
 	bool downstream;
+	bool dma_handoff_registered;
 };
 
 typedef struct gpi_variant{

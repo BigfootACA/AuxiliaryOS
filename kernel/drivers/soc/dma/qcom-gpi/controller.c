@@ -252,8 +252,37 @@ static const dma_device_ops gpi_ops={
 	.tx_status=gpi_tx_status,
 };
 
+/*
+ * Halt every started channel so the engine touches no ring once the machine
+ * is handed over. Interrupts may no longer arrive here, so with the line off
+ * each command completes by polling the channel state.
+ */
+static int gpi_handoff_stop(device*dev){
+	gpi_device*gpi=dev?dev->data:NULL;
+	int error=0;
+	if(!gpi||!gpi->instances)return 0;
+	for(unsigned i=0;i<gpi->max_instances;i++){
+		gpi_instance*instance=&gpi->instances[i];
+		if(!instance->enabled)continue;
+		if(instance->irq_line_enabled){
+			irq_disable(instance->irq);
+			instance->irq_line_enabled=false;
+		}
+		for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
+			int r;
+			if(instance->channel_state[chid]!=GPI_STATE_STARTED)continue;
+			r=gpi_channel_command(instance,&instance->channels[chid],GPI_CH_CMD_STOP,GPI_STATE_STOPPED,false);
+			if(r&&!error)error=r;
+		}
+		gpi_disable_interrupts(instance);
+	}
+	return error;
+}
+
 static void gpi_release(gpi_device*gpi){
 	if(!gpi)return;
+	if(gpi->dma_handoff_registered&&!device_dma_handoff_unregister(&gpi->handoff))
+		gpi->dma_handoff_registered=false;
 	if(gpi->engine.registered)(void)dma_unregister_device(&gpi->engine);
 	if(gpi->instances)for(unsigned i=0;i<gpi->max_instances;i++){
 		gpi_instance*instance=&gpi->instances[i];
@@ -372,6 +401,8 @@ static int gpi_probe(device*dev){
 		.of_xlate=gpi_xlate,
 	};
 	if((r=dma_register_device(&gpi->engine))!=0)goto fail;
+	if((r=device_dma_handoff_register(&gpi->handoff,dev,gpi_handoff_stop))!=0)goto fail;
+	gpi->dma_handoff_registered=true;
 	dev_info(dev,"GPI DMA: %u GPII, mask %#x, EE offset %#x",gpi->max_instances,gpi->instance_mask,gpi->ee_offset);
 	return 0;
 	fail:
@@ -383,6 +414,10 @@ static int gpi_remove(device*dev){
 	gpi_device*gpi=dev?dev->data:NULL;
 	int r;
 	if(unlikely(!gpi))return EINVAL;
+	if(gpi->dma_handoff_registered){
+		if((r=device_dma_handoff_unregister(&gpi->handoff))!=0)return r;
+		gpi->dma_handoff_registered=false;
+	}
 	if(gpi->engine.registered&&(r=dma_unregister_device(&gpi->engine))!=0)return r;
 	gpi_release(gpi);
 	return 0;
