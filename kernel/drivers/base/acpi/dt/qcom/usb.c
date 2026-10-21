@@ -364,7 +364,11 @@ static void usb_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t inde
 	aml_bytes_init(&function_interrupts);
 	usb_add_role_interrupts(&host_interrupts,context->fdt,node,false);
 	usb_add_role_interrupts(&function_interrupts,context->fdt,node,true);
-	bool role_switch=fdt_getprop(context->fdt,node,"usb-role-switch",NULL)!=NULL;
+	int length;
+	const char*mode=fdt_getprop(context->fdt,node,"dr_mode",&length);
+	/* A peripheral-only controller has no host role an xHCI driver may start. */
+	bool peripheral=mode&&length==(int)sizeof("peripheral")&&!memcmp(mode,"peripheral",sizeof("peripheral"));
+	bool role_switch=peripheral||fdt_getprop(context->fdt,node,"usb-role-switch",NULL)!=NULL;
 	aml_bytes_init(&device);
 	if(role_switch){
 		aml_gen_name_string8(&device,"_HID",USB_ROLE_SWITCH_HID);
