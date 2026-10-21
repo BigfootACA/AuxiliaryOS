@@ -111,7 +111,8 @@ static const virtio_transport_ops test_ops={
 static int virtio_selftest(void){
 	struct test_transport t={0};
 	virtio_queue*vq;
-	virtio_sg sg[2];
+	// zeroed: an entry not marked dma_mapped is mapped by the queue itself
+	virtio_sg sg[2]={0};
 	uint8_t out[16],in[32];
 	uint32_t len=0;
 	void*cookie=(void*)0x1234;
