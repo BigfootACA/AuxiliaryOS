@@ -62,8 +62,8 @@ int mutex_lock_uninterruptible(mutex*m){
 	if(unlikely(!m))return EINVAL;
 	spinlock_lock(&m->lock);
 	while(m->held){
-		r=wait_queue_wait_guarded(&m->wait,&m->lock);
-		if(r){
+		// ENOTSUP before the scheduler runs: nobody else can hold it then for long
+		if((r=wait_queue_wait_guarded_uninterruptible(&m->wait,&m->lock))){
 			spinlock_unlock(&m->lock);
 			task_yield();
 			spinlock_lock(&m->lock);

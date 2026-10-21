@@ -101,6 +101,7 @@ extern void wait_queue_cancel_prepared(void);
 extern int wait_queue_sleep_prepared(void);
 #if defined(HAVE_spinlock)
 extern int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard);
+extern int wait_queue_wait_guarded_uninterruptible(wait_queue*wq,spinlock*guard);
 extern int wait_queue_wait_guarded_timeout(
 	wait_queue*wq,spinlock*guard,uint64_t ms
 );

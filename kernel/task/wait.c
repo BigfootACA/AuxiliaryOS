@@ -301,6 +301,28 @@ int wait_queue_wait_guarded(wait_queue*wq,spinlock*guard){
 	return 0;
 }
 
+/*
+ * As wait_queue_wait_guarded, deaf to signals: for a short wait that must
+ * not end before its condition does, which a pending signal would
+ * otherwise turn into a spin. A wake up still ends it, so the caller looks
+ * at its condition again.
+ */
+int wait_queue_wait_guarded_uninterruptible(wait_queue*wq,spinlock*guard){
+	task*t;
+	if(unlikely(!wq||!guard))RET(EINVAL);
+	if(unlikely(!sched_is_enabled()))RET(ENOTSUP);
+	if(unlikely(!(t=task_current())))RET(ESRCH);
+	if(unlikely(t->is_idle))RET(EPERM);
+	sched_lock_acquire();
+	wait_queue_add_locked(wq,t);
+	t->state=TASK_UNINTERRUPT;
+	sched_lock_release();
+	spinlock_unlock(guard);
+	schedule();
+	spinlock_lock(guard);
+	return 0;
+}
+
 int wait_queue_wait_guarded_timeout(
 	wait_queue*wq,spinlock*guard,uint64_t ms
 ){
