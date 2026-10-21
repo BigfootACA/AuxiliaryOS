@@ -268,15 +268,44 @@ int mm_copy_to_user(mm_struct*mm,uintn_t dst,const void*src,size_t len){
 }
 
 /*
- * Copy a NUL terminated string out of user space, one byte at a time so that
- * a string running up to the end of a region is not treated as a fault.
+ * Copy a NUL terminated string out of user space. It is read a page at a
+ * time and never past the page holding its NUL, so a string running up to
+ * the end of a region is not treated as a fault. A task whose memory is
+ * reached through its exec binding still goes a byte at a time.
  */
 int mm_copy_str_from_user(mm_struct*mm,char*dst,uintn_t src,size_t len){
-	size_t i;
+	size_t done=0;
 	if(unlikely(!mm||!dst||len==0))RET(EINVAL);
-	for(i=0;i<len;i++){
-		if(unlikely(mm_copy_from_user(mm,dst+i,src+i,1)!=0))RET(EFAULT);
-		if(!dst[i])return 0;
+	if(exec_task_memory_delegated(task_current())){
+		for(size_t i=0;i<len;i++){
+			if(unlikely(mm_copy_from_user(mm,dst+i,src+i,1)!=0))RET(EFAULT);
+			if(!dst[i])return 0;
+		}
+		dst[len-1]=0;
+		RET(ENAMETOOLONG);
+	}
+	while(done<len){
+		uintn_t at=src+done;
+		size_t chunk=MIN(len-done,PAGE_SIZE-at%PAGE_SIZE),n;
+		const char*from,*nul;
+		vm_area*a;
+		void*k;
+		if(unlikely(at<src||at<VIRT_USER_START||at>=VIRT_USER_END))RET(EFAULT);
+		spinlock_lock(&mm->lock);
+		a=find_area_locked(mm,at);
+		if(unlikely(!a||!has_bit(a->prot,VM_READ)))k=NULL;
+		else k=user_page_kaddr_locked(mm,a,at,false);
+		if(unlikely(!k)){
+			spinlock_unlock(&mm->lock);
+			RET(EFAULT);
+		}
+		from=(const char*)k+at%PAGE_SIZE;
+		nul=memchr(from,0,chunk);
+		n=nul?(size_t)(nul-from)+1:chunk;
+		memcpy(dst+done,from,n);
+		spinlock_unlock(&mm->lock);
+		if(nul)return 0;
+		done+=n;
 	}
 	dst[len-1]=0;
 	RET(ENAMETOOLONG);

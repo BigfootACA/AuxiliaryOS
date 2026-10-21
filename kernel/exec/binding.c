@@ -54,6 +54,11 @@ bool exec_task_memory_fault(task*owner,cpu_context*context){
 	return false;
 }
 
+bool exec_task_memory_delegated(task*owner){
+	exec_binding*binding=owner?owner->exec_binding:NULL;
+	return binding&&binding->ops->memory_access;
+}
+
 int exec_task_memory_access(task*owner,struct mm_struct*mm,const exec_memory_access*access){
 	exec_binding*binding=owner?owner->exec_binding:NULL;
 	if(binding&&binding->ops->memory_access)return binding->ops->memory_access(binding,owner,mm,access);

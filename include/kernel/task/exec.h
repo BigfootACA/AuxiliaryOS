@@ -141,6 +141,8 @@ extern exec_fast_result exec_task_fast_trap(struct task*owner,struct cpu_context
 extern bool exec_task_memory_fault(struct task*owner,struct cpu_context*context);
 /* ENOSYS leaves ordinary user addressing to MM. Any other result is final. */
 extern int exec_task_memory_access(struct task*owner,struct mm_struct*mm,const exec_memory_access*access);
+/* Whether exec_task_memory_access would hand the owner's accesses to its binding. */
+extern bool exec_task_memory_delegated(struct task*owner);
 extern void exec_task_resume(struct task*owner,struct cpu_context*context);
 
 #if defined(INITDATA)&&defined(HAVE_exec_loader_handler)
