@@ -1,0 +1,143 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"bootmenu-ui.h"
+#include<gui/i18n.h>
+#include<gui/shell-prefs.h>
+#include<gui/style.h>
+#include<gui/window-client.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<getopt.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+
+/* Lives in tmpfs, so the menu greets each boot once, not each session restart. */
+#define BOOTMENU_SHOWN_MARKER "/tmp/.bootmenu-shown"
+
+static void bootmenu_usage(const char*name){
+	printf(
+		"Usage: %s [OPTION]...\n"
+		"Choose what to boot: AuxiliaryOS itself, or an entry found on the disks.\n\n"
+		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"  -s, --startup        the boot-time menu: count down, and only once per boot\n"
+		"  -t, --timeout=SEC    seconds before the default entry boots with --startup\n"
+		"                       (default: %d, negative waits)\n"
+		"  -D, --default=ID     entry selected at first (default: %s)\n"
+		"  -l, --list           print the entries found and exit\n"
+		"  -h, --help           display this help and exit\n",
+		name,BOOTMENU_DEFAULT_TIMEOUT,BOOTMENU_ID_AUXILIARYOS
+	);
+}
+
+static int bootmenu_parse_int(const char*text,int minimum,int maximum,int*result){
+	char*end;
+	long value;
+	if(!text||!text[0])return -1;
+	errno=0;
+	value=strtol(text,&end,10);
+	if(errno||*end||value<minimum||value>maximum)return -1;
+	*result=(int)value;
+	return 0;
+}
+
+static int bootmenu_parse_display(const char*text,unsigned*result){
+	char*end;
+	unsigned long value;
+	if(!text||!text[0]||text[0]=='-')return -1;
+	errno=0;
+	value=strtoul(text,&end,10);
+	if(errno||*end||value>WINDOW_OUTPUT_INDEX_MAX)return -1;
+	*result=(unsigned)value;
+	return 0;
+}
+
+static int bootmenu_print(void){
+	bootmenu_list list={0};
+	if(bootmenu_scan(&list)<0){
+		fprintf(stderr,"bootmenu: %s\n",strerror(errno));
+		return 1;
+	}
+	for(size_t index=0;index<list.count;index++){
+		const bootmenu_entry*entry=&list.entries[index];
+		printf("%s\t%s\t%s\t%s",entry->backend,entry->id,entry->title,entry->path);
+		for(size_t at=0;at<entry->arguments_size;at+=strlen(entry->arguments+at)+1U)
+			printf(" %s",entry->arguments+at);
+		putchar('\n');
+	}
+	bootmenu_list_clear(&list);
+	return 0;
+}
+
+/* True when this boot already showed the menu; otherwise records that it has. */
+static bool bootmenu_already_shown(void){
+	int fd=open(BOOTMENU_SHOWN_MARKER,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0644);
+	if(fd<0)return errno==EEXIST;
+	close(fd);
+	return false;
+}
+
+int main(int argc,char**argv){
+	static const struct option options[]={
+		{"display",required_argument,NULL,'d'},
+		{"startup",no_argument,NULL,'s'},
+		{"timeout",required_argument,NULL,'t'},
+		{"default",required_argument,NULL,'D'},
+		{"list",no_argument,NULL,'l'},
+		{"help",no_argument,NULL,'h'},
+		{0,0,0,0},
+	};
+	bootmenu_ui ui={
+		.timeout=BOOTMENU_DEFAULT_TIMEOUT,
+		.default_id=BOOTMENU_ID_AUXILIARYOS,
+	};
+	struct window_ioctl_caps caps;
+	shell_prefs prefs;
+	uint32_t output_dpi=0;
+	bool startup=false;
+	unsigned display=0;
+	int option,r;
+	while((option=getopt_long(argc,argv,"d:st:D:lh",options,NULL))!=-1){
+		switch(option){
+			case 'd':
+				if(bootmenu_parse_display(optarg,&display)<0)goto usage;
+				break;
+			case 's':startup=true;break;
+			case 't':
+				if(bootmenu_parse_int(optarg,-1,3600,&ui.timeout)<0)goto usage;
+				break;
+			case 'D':ui.default_id=optarg;break;
+			case 'l':return bootmenu_print();
+			case 'h':
+				bootmenu_usage(argv[0]);
+				return 0;
+			default:goto usage;
+		}
+	}
+	if(optind!=argc)goto usage;
+	if(startup&&bootmenu_already_shown())return 0;
+	if(!startup)ui.timeout=-1;
+	setvbuf(stderr,NULL,_IONBF,0);
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	gui_i18n_init_from_prefs(&prefs);
+	if(gui_window_output_caps(display,&caps)<0||!caps.width||!caps.height){
+		fprintf(stderr,"bootmenu: /dev/window%u: %s\n",display,strerror(errno?errno:ENODEV));
+		return 1;
+	}
+	if(gui_window_output_dpi(display,&output_dpi)<0)output_dpi=0;
+	gui_style_set_output_dpi(output_dpi);
+	ui.output=display;
+	ui.width=caps.width,ui.height=caps.height;
+	ui.dpi=shell_prefs_resolve_dpi(prefs.dpi,output_dpi);
+	ui.theme=prefs.theme;
+	shell_prefs_set_ui_dpi(ui.dpi);
+	r=bootmenu_ui_run(&ui);
+	if(r<0)fprintf(stderr,"bootmenu: %s\n",strerror(errno));
+	bootmenu_ui_destroy(&ui);
+	return r<0?1:0;
+usage:
+	bootmenu_usage(argv[0]);
+	return 2;
+}

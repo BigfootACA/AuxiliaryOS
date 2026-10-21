@@ -159,6 +159,16 @@ static const gui_i18n_message gui_i18n_catalog[]={
 	{"AuxiliaryOS terminal (LVGL)","AuxiliaryOS terminal (LVGL)","AuxiliaryOS 终端 (LVGL)"},
 	{"Full PTY session remains available via /bin/sh.","Full PTY session remains available via /bin/sh.",
 		"完整 PTY 会话仍可通过 /bin/sh 使用。"},
+	{"Boot Menu","Boot Menu","启动菜单"},
+	{"Boot","Boot","启动"},
+	{"Enter AuxiliaryOS","Enter AuxiliaryOS","进入 AuxiliaryOS"},
+	{"Continue to the desktop","Continue to the desktop","继续进入桌面"},
+	{"Auto boot in %d seconds: %s","Auto boot in %d seconds: %s","%d 秒后自动启动：%s"},
+	{"Starting %s...","Starting %s...","正在启动 %s..."},
+	{"Cannot start %s: %s","Cannot start %s: %s","无法启动 %s：%s"},
+	{"Cannot start %s","Cannot start %s","无法启动 %s"},
+	{"%s returned","%s returned","%s 已返回"},
+	{"%s returned an error","%s returned an error","%s 返回错误"},
 };
 
 const gui_i18n_message*gui_i18n_catalog_entries=gui_i18n_catalog;

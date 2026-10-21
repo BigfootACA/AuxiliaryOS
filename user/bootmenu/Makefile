@@ -1,0 +1,29 @@
+target-user-bootmenu-core += $(O)/user/bootmenu/entry.c.o
+target-user-bootmenu-core += $(O)/user/bootmenu/volume.c.o
+target-user-bootmenu-core += $(O)/user/bootmenu/scan.c.o
+target-user-bootmenu-core += $(O)/user/bootmenu/backend-bls.c.o
+target-user-bootmenu-core += $(O)/user/bootmenu/backend-uefi.c.o
+target-user-bootmenu-core += $(O)/user/bootmenu/boot.c.o
+
+target-flags-user-bootmenu += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+
+target-user-bootmenu += $(O)/user/bootmenu/main.c.o
+target-user-bootmenu += $(O)/user/bootmenu/ui.c.o
+target-user-bootmenu += $(target-user-bootmenu-core)
+target-user-bootmenu += $(O)/user/libgui.so
+target-user-bootmenu += $(O)/user/liblvgl.so
+
+$(O)/user/bootmenu.elf: $(target-user-bootmenu)
+target-user += $(O)/user/bootmenu.stripped.elf
+
+target-user-bootmenu-selftest += $(O)/user/bootmenu/tests/selftest.c.o
+target-user-bootmenu-selftest += $(target-user-bootmenu-core)
+
+$(O)/user/bootmenu-selftest.elf: $(target-user-bootmenu-selftest)
+
+bootmenu-selftest: $(O)/user/bootmenu-selftest.elf
+.PHONY: bootmenu-selftest

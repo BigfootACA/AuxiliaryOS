@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef USER_BOOTMENU_PRIVATE_H
+#define USER_BOOTMENU_PRIVATE_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<linux/efi-exec.h>
+
+#define BOOTMENU_ID_AUXILIARYOS "auxiliaryos"
+#define BOOTMENU_DEFAULT_TIMEOUT 10
+#define BOOTMENU_DEVICE_MAX 32U
+#define BOOTMENU_TEXT_MAX 128U
+#define BOOTMENU_FILE_LIMIT (64U*1024U)
+
+/* The removable-media file name UEFI looks for on this architecture. */
+#if defined(__aarch64__)
+#define BOOTMENU_EFI_ARCH "aa64"
+#define BOOTMENU_EFI_DEFAULT "/EFI/BOOT/BOOTAA64.EFI"
+#elif defined(__x86_64__)
+#define BOOTMENU_EFI_ARCH "x64"
+#define BOOTMENU_EFI_DEFAULT "/EFI/BOOT/BOOTX64.EFI"
+#elif defined(__riscv)&&__riscv_xlen==64
+#define BOOTMENU_EFI_ARCH "riscv64"
+#define BOOTMENU_EFI_DEFAULT "/EFI/BOOT/BOOTRISCV64.EFI"
+#else
+#error "unsupported UEFI architecture"
+#endif
+
+typedef enum bootmenu_volume_role{
+	BOOTMENU_VOLUME_OTHER,
+	BOOTMENU_VOLUME_ESP,
+	BOOTMENU_VOLUME_XBOOTLDR,
+}bootmenu_volume_role;
+
+/* A FAT filesystem one of the backends may find boot files on. */
+typedef struct bootmenu_volume{
+	char device[BOOTMENU_DEVICE_MAX];
+	char label[BOOTMENU_TEXT_MAX];
+	/* Opened without a mount, so the EFI image gets the partition's own device path. */
+	char root[BOOTMENU_DEVICE_MAX+32U];
+	bootmenu_volume_role role;
+}bootmenu_volume;
+
+typedef enum bootmenu_action{
+	BOOTMENU_ACTION_CONTINUE,
+	BOOTMENU_ACTION_EFI,
+}bootmenu_action;
+
+typedef struct bootmenu_entry{
+	char id[BOOTMENU_TEXT_MAX];
+	char title[BOOTMENU_TEXT_MAX];
+	char detail[BOOTMENU_TEXT_MAX*2U];
+	const char*backend;
+	bootmenu_action action;
+	/* Boot Loader Specification ordering. */
+	char sort_key[64];
+	char machine_id[40];
+	char version[64];
+	bool bad;
+	char path[AUX_EFI_PATH_MAX];
+	/* NUL-separated LoadOptions words, as /dev/efi takes them. */
+	char arguments[AUX_EFI_ARGUMENT_BYTES];
+	size_t arguments_size;
+}bootmenu_entry;
+
+typedef struct bootmenu_list{
+	bootmenu_entry*entries;
+	size_t count;
+	size_t capacity;
+}bootmenu_list;
+
+typedef struct bootmenu_backend{
+	const char*name;
+	int(*scan)(const bootmenu_volume*volumes,size_t count,bootmenu_list*list);
+}bootmenu_backend;
+
+/* Keys of one Type #1 entry file; repeated keys are joined or counted. */
+typedef struct bootmenu_bls_conf{
+	char title[BOOTMENU_TEXT_MAX];
+	char version[64];
+	char machine_id[40];
+	char sort_key[64];
+	char architecture[16];
+	char linux_path[256];
+	char efi_path[256];
+	char initrd[4][256];
+	size_t initrd_count;
+	char options[1024];
+	bool devicetree;
+}bootmenu_bls_conf;
+
+typedef struct bootmenu_os_release{
+	char pretty_name[BOOTMENU_TEXT_MAX];
+	char name[64];
+	char id[64];
+	char version_id[64];
+	char image_id[64];
+	char image_version[64];
+}bootmenu_os_release;
+
+extern const bootmenu_backend bootmenu_backend_bls;
+extern const bootmenu_backend bootmenu_backend_uefi;
+
+extern bootmenu_entry*bootmenu_list_add(bootmenu_list*list);
+extern void bootmenu_list_clear(bootmenu_list*list);
+extern int bootmenu_entry_add_argument(bootmenu_entry*entry,const char*argument);
+extern int bootmenu_entry_add_words(bootmenu_entry*entry,const char*words);
+extern int bootmenu_version_compare(const char*first,const char*second);
+extern void bootmenu_sort_bls(bootmenu_entry*entries,size_t count);
+extern void bootmenu_strip_boot_counter(char*name,bool*bad);
+
+extern int bootmenu_guid_parse(const char*text,uint8_t guid[16]);
+extern int bootmenu_scan_volumes(bootmenu_volume**volumes,size_t*count);
+extern int bootmenu_volume_path(const bootmenu_volume*volume,const char*path,char*out,size_t size);
+extern bool bootmenu_volume_has_file(const bootmenu_volume*volume,const char*path);
+extern int bootmenu_read_file(const char*path,char**data,size_t*length);
+extern int bootmenu_list_directory(
+	const char*path,int(*visit)(const char*name,void*opaque),void*opaque
+);
+
+extern int bootmenu_bls_parse_conf(const char*text,size_t length,bootmenu_bls_conf*conf);
+extern int bootmenu_os_release_parse(const char*text,size_t length,bootmenu_os_release*release);
+/* Finds a section from the PE headers at the start of a file; offset is within the file. */
+extern int bootmenu_pe_section(
+	const uint8_t*headers,size_t size,const char*name,size_t*offset,size_t*length
+);
+
+extern int bootmenu_scan(bootmenu_list*list);
+extern int bootmenu_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
+
+#endif

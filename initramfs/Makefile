@@ -33,6 +33,7 @@ initramfs-deps := \
 	$(O)/user/assistive.stripped.elf \
 	$(O)/user/terminal.stripped.elf \
 	$(O)/user/settings.stripped.elf \
+	$(O)/user/bootmenu.stripped.elf \
 	$(O)/user/system-monitor.stripped.elf \
 	$(O)/user/sh.stripped.elf \
 	$(O)/user/toolbox.stripped.elf \
@@ -81,6 +82,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/assistive.stripped.elf $(INITRAMFS_DIR)/bin/assistive
 	@cp $(O)/user/terminal.stripped.elf $(INITRAMFS_DIR)/bin/terminal
 	@cp $(O)/user/settings.stripped.elf $(INITRAMFS_DIR)/bin/settings
+	@cp $(O)/user/bootmenu.stripped.elf $(INITRAMFS_DIR)/bin/bootmenu
 	@cp $(O)/user/system-monitor.stripped.elf $(INITRAMFS_DIR)/bin/system-monitor
 	@cp $(TOPDIR)/libs/mbedtls/cacert.pem \
 		$(INITRAMFS_DIR)/etc/ssl/certs/ca-certificates.crt
