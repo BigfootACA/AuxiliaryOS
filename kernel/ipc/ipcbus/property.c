@@ -60,7 +60,7 @@ int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus_pvalue
 	return 0;
 }
 
-static void value_msg(const ipcbus_pvalue*v,ipcbus_msg*msg){
+void ipcbus_pvalue_msg(const ipcbus_pvalue*v,ipcbus_msg*msg){
 	*msg=(ipcbus_msg){
 		.type=IPCBUS_MSG_CHANGED,
 		.seq=v->version,
@@ -70,24 +70,9 @@ static void value_msg(const ipcbus_pvalue*v,ipcbus_msg*msg){
 }
 
 int ipcbus_pvalue_spill(ipcbus_conn*conn,const ipcbus_pvalue*value,ipcbus_desc**out){
-	list_queue trash=list_queue_initiator;
-	ipcbus_desc*d;
 	ipcbus_msg msg;
-	int r;
-	*out=NULL;
-	value_msg(value,&msg);
-	spinlock_lock(&conn->lock);
-	r=ipcbus_conn_reserve_locked(conn,&msg,&d);
-	spinlock_unlock(&conn->lock);
-	if(r)return r;
-	r=ipcbus_conn_fill(conn,d,&msg,value->data);
-	spinlock_lock(&conn->lock);
-	if(r)ipcbus_conn_discard_locked(conn,d,&trash);
-	else d->state=IPCBUS_DESC_HELD;
-	spinlock_unlock(&conn->lock);
-	ipcbus_conn_flush(conn,&trash);
-	if(!r)*out=d;
-	return r;
+	ipcbus_pvalue_msg(value,&msg);
+	return ipcbus_conn_spill(conn,&msg,value->data,out);
 }
 
 ipcbus_property*ipcbus_property_get(ipcbus_property*prop){
@@ -130,7 +115,7 @@ static int store(ipcbus_property*prop,ipcbus_pvalue*value,bool tell_owner,uint64
 	prop->value=value;
 	spinlock_unlock(&e->lock);
 	if(version)*version=value->version;
-	value_msg(value,&msg);
+	ipcbus_pvalue_msg(value,&msg);
 	(void)ipcbus_entry_send(e,&msg,IPCBUS_SEND_SUBS,tell_owner?prop->owner_sub:NULL);
 	mutex_unlock(&e->wlock);
 	ipcbus_pvalue_put(old);
@@ -138,14 +123,15 @@ static int store(ipcbus_property*prop,ipcbus_pvalue*value,bool tell_owner,uint64
 }
 
 /*
- * A kernel owner's review, run as its method: the request is the value
- * being written, a pvalue's data, so the value itself is where it lives.
+ * A kernel owner's review, run as its method so destroying the property
+ * waits for it. Only a write reaches it, with the value it writes.
  */
 static int review_kernel(ipcbus_kcall*kc,void*priv){
 	ipcbus_property*prop=priv;
-	ipcbus_pvalue*value=container_of((uint64_t*)(uintptr_t)kc->req,ipcbus_pvalue,data);
-	int r=prop->fn(prop,ipcbus_view_root(kc->req,kc->req_len,NULL),kc->who.pid,prop->priv);
-	if(r)return r;
+	ipcbus_pvalue*value=kc->value;
+	int r;
+	if(!value)return -EINVAL;
+	if((r=prop->fn(prop,ipcbus_view_root(value->data,value->len,NULL),value->who.pid,prop->priv)))return r;
 	if((r=store(prop,ipcbus_pvalue_get(value),false,NULL)))return -r;
 	return 0;
 }
@@ -200,7 +186,7 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	ipcbus_entry_report_locked(e,IPCBUS_SUBCTL_UP);
 	spinlock_unlock(&e->lock);
 	// after the UP, which is queued already
-	value_msg(value,&msg);
+	ipcbus_pvalue_msg(value,&msg);
 	(void)ipcbus_entry_send(e,&msg,IPCBUS_SEND_SUBS,NULL);
 	mutex_unlock(&e->wlock);
 	prop->bus=bus?file_ref(bus):NULL;
@@ -281,13 +267,13 @@ static int review(ipcbus_method*m,ipcbus_pvalue*value,ipcbus_conn*caller,int tim
 	ipcbus_msg msg;
 	int r;
 	if(m->fn){
-		ipcbus_kcall kc={.req=(const uint8_t*)value->data,.req_len=value->len,.who=value->who};
+		ipcbus_kcall kc={.req=(const uint8_t*)value->data,.req_len=value->len,.who=value->who,.value=value};
 		return ipcbus_kmethod_invoke(m,&kc,status);
 	}
 	if(!(p=ipcbus_pending_new(caller,m,false)))return ENOMEM;
 	// the answer is a status only
 	p->reply_cap=0;
-	value_msg(value,&msg);
+	ipcbus_pvalue_msg(value,&msg);
 	if(!(r=ipcbus_call_start(p,&msg)))r=ipcbus_call_wait(p,timeout_ms);
 	// an answer that came with a value anyway still answered
 	if(!r||r==EMSGSIZE){

@@ -201,10 +201,45 @@ int ipcbus_conn_commit(ipcbus_conn*conn,ipcbus_desc*d,int error){
 	else{
 		d->state=IPCBUS_DESC_QUEUED;
 		ipcbus_conn_queue_locked(conn,&d->q);
+		// a change reported from now on goes behind it
+		if(d->sub)d->sub->sent++;
 	}
 	spinlock_unlock(&conn->lock);
 	ipcbus_conn_flush(conn,&trash);
 	return error;
+}
+
+void ipcbus_conn_drop(ipcbus_conn*conn,ipcbus_desc*d){
+	list_queue trash=list_queue_initiator;
+	spinlock_lock(&conn->lock);
+	ipcbus_conn_discard_locked(conn,d,&trash);
+	spinlock_unlock(&conn->lock);
+	ipcbus_conn_flush(conn,&trash);
+}
+
+int ipcbus_conn_spill(ipcbus_conn*conn,const ipcbus_msg*msg,const void*copy,ipcbus_desc**out){
+	ipcbus_desc*d;
+	int r;
+	*out=NULL;
+	spinlock_lock(&conn->lock);
+	r=ipcbus_conn_reserve_locked(conn,msg,&d);
+	spinlock_unlock(&conn->lock);
+	if(r)return r;
+	if((r=ipcbus_conn_fill(conn,d,msg,copy))){
+		ipcbus_conn_drop(conn,d);
+		return r;
+	}
+	*out=d;
+	return 0;
+}
+
+uint32_t ipcbus_conn_give(ipcbus_conn*conn,ipcbus_desc*d){
+	uint32_t handle;
+	spinlock_lock(&conn->lock);
+	d->state=IPCBUS_DESC_HELD;
+	handle=ipcbus_pool_handle(&conn->pool,d);
+	spinlock_unlock(&conn->lock);
+	return handle;
 }
 
 void ipcbus_conn_shutdown(ipcbus_conn*conn){
@@ -246,17 +281,18 @@ static void emit(struct ipcbus_recv_ent*ent,uint32_t type,uint64_t cookie,int64_
 }
 
 /*
- * A subscription's record says what changed since it was last read, one
- * entry at a time: the count of lost events first, then the channel going
- * and coming in the order it did. True while there is more to say.
+ * A subscription's record says what changed since the messages before it,
+ * one entry at a time: the count of lost events first, then the object
+ * going and coming in the order it did. True while there is more to say.
  */
-static bool emit_sub(ipcbus_sub*sub,struct ipcbus_recv_ent*ent){
-	uint8_t bits=sub->ctl_bits,both=IPCBUS_SUBCTL_HANGUP|IPCBUS_SUBCTL_UP;
+static bool emit_sub(ipcbus_subctl*c,struct ipcbus_recv_ent*ent){
+	ipcbus_sub*sub=c->sub;
+	uint8_t bits=c->bits,both=IPCBUS_SUBCTL_HANGUP|IPCBUS_SUBCTL_UP;
 	if(bits&IPCBUS_SUBCTL_LOST){
 		emit(ent,IPCBUS_MSG_LOST,sub->cookie,(int64_t)sub->lost);
 		sub->lost=0;
 		bits&=~IPCBUS_SUBCTL_LOST;
-	}else if((bits&both)==both&&sub->up_last){
+	}else if((bits&both)==both&&c->up_last){
 		emit(ent,IPCBUS_MSG_HANGUP,sub->cookie,0);
 		bits&=~IPCBUS_SUBCTL_HANGUP;
 	}else if(bits&IPCBUS_SUBCTL_UP){
@@ -266,7 +302,7 @@ static bool emit_sub(ipcbus_sub*sub,struct ipcbus_recv_ent*ent){
 		emit(ent,IPCBUS_MSG_HANGUP,sub->cookie,0);
 		bits&=~IPCBUS_SUBCTL_HANGUP;
 	}
-	sub->ctl_bits=bits;
+	c->bits=bits;
 	return bits!=0;
 }
 
@@ -310,7 +346,8 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 	if(cap>IPCBUS_RECV_BATCH)cap=IPCBUS_RECV_BATCH;
 	spinlock_lock(&conn->lock);
 	release_locked(conn,release,nrelease,&bad);
-	if(!cap){
+	// a handle that was not ours to release fails the receive, the rest went back
+	if(bad||!cap){
 		spinlock_unlock(&conn->lock);
 		return bad?EINVAL:0;
 	}
@@ -322,9 +359,9 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 	while(n<cap&&(l=conn->queue.head)){
 		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
 		if(q->kind==IPCBUS_Q_SUB){
-			ipcbus_sub*sub=container_of(q,ipcbus_sub,ctl);
+			ipcbus_subctl*c=container_of(q,ipcbus_subctl,q);
 			// it stays at the head until it has said everything
-			if(sub->ctl_bits&&emit_sub(sub,&ents[n++]))continue;
+			if(c->bits&&emit_sub(c,&ents[n++]))continue;
 			list_queue_pop(&conn->queue);
 			q->queued=false;
 			continue;

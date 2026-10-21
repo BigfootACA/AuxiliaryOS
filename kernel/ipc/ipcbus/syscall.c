@@ -249,11 +249,14 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
-	if(a.flags)return -EINVAL;
-	if(a.len&&!a.data)return -EFAULT;
-	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	// given back whatever becomes of the read
 	if(a.release)(void)ipcbus_conn_recv(conn,&a.release,1,NULL,0,0,0,&count);
+	if((a.flags&&(r=EINVAL))||(a.len&&!a.data&&(r=EFAULT))||
+		(r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name))){
+		file_unref(bus);
+		return -r;
+	}
 	memzero((uint8_t*)&a+offsetof(struct ipcbus_prop_args,version),sizeof(a)-offsetof(struct ipcbus_prop_args,version));
 	a.off=IPCBUS_OFF_NONE;
 	if(!(r=ipcbus_property_lookup(path,name,NULL,&value))){
@@ -268,10 +271,8 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 			ipcbus_desc*d;
 			// too long for the buffer, so into the pool, as an answer would
 			if(!(r=ipcbus_pvalue_spill(conn,value,&d))){
-				spinlock_lock(&conn->lock);
 				a.off=d->off;
-				a.handle=ipcbus_pool_handle(&conn->pool,d);
-				spinlock_unlock(&conn->lock);
+				a.handle=ipcbus_conn_give(conn,d);
 			}
 		}
 		ipcbus_pvalue_put(value);
@@ -331,10 +332,11 @@ static void call_release(ipcbus_conn*conn,const struct ipcbus_call_args*a){
 	if(a->release)(void)ipcbus_conn_recv(conn,&a->release,1,NULL,0,0,0,&count);
 }
 
-// the arguments shared by both kinds of call
-static int call_args(mm_struct*mm,uintn_t uargs,struct ipcbus_call_args*a,char*path,char*name){
-	int r;
-	if((r=mm_copy_from_user(mm,a,uargs,sizeof(*a))))return r;
+/*
+ * The arguments shared by both kinds of call, checked once what they give
+ * back has gone back: a release is never lost to a call that fails.
+ */
+static int call_check(mm_struct*mm,const struct ipcbus_call_args*a,char*path,char*name){
 	if(a->flags&~(uint32_t)IPCBUS_CLOEXEC||a->nfds>IPCBUS_MAX_FDS)return EINVAL;
 	if(a->len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
 	if(a->len&&!a->data)return EFAULT;
@@ -390,10 +392,8 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcb
 	if(kc.spill){
 		// known only once the handler returned, after it answered
 		((struct ipcbus_msg_hdr*)(conn->pool.base+kc.spill->off))->status=status;
-		spinlock_lock(&conn->lock);
 		a->reply_off=kc.spill->off;
-		a->reply_handle=ipcbus_pool_handle(&conn->pool,kc.spill);
-		spinlock_unlock(&conn->lock);
+		a->reply_handle=ipcbus_conn_give(conn,kc.spill);
 	}else if(!r&&kc.reply_len>kc.cap)r=EMSGSIZE;
 	return r;
 }
@@ -472,17 +472,20 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 			r=mm_copy_to_user(mm,(uintn_t)a->reply,p->inline_buf,p->reply_len);
 		if(p->spill){
 			// the answer's space is the caller's to release now
-			spinlock_lock(&conn->lock);
 			a->reply_off=p->spill->off;
-			a->reply_handle=ipcbus_pool_handle(&conn->pool,p->spill);
+			a->reply_handle=ipcbus_conn_give(conn,p->spill);
 			p->spill=NULL;
-			spinlock_unlock(&conn->lock);
 		}
-		a->reply_nfds=(uint32_t)ipcbus_files_install(p->files,want,a->flags,fds);
-		ipcbus_files_put(p->files+want,p->nfiles-want);
-		p->nfiles=0;
-		if(!r&&a->reply_nfds&&(r=mm_copy_to_user(mm,(uintn_t)a->reply_fds,fds,a->reply_nfds*sizeof(fds[0]))))
-			for(size_t i=0;i<a->reply_nfds;i++)fd_close(fds[i]);
+		// descriptors only with an answer that arrived, else the call drops them
+		if(!r){
+			a->reply_nfds=(uint32_t)ipcbus_files_install(p->files,want,a->flags,fds);
+			ipcbus_files_put(p->files+want,p->nfiles-want);
+			p->nfiles=0;
+			if(a->reply_nfds&&(r=mm_copy_to_user(mm,(uintn_t)a->reply_fds,fds,a->reply_nfds*sizeof(fds[0])))){
+				for(size_t i=0;i<a->reply_nfds;i++)fd_close(fds[i]);
+				a->reply_nfds=0;
+			}
+		}
 	}
 	ipcbus_pending_put(p);
 	return r;
@@ -498,11 +501,14 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	int r,w;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
-	if((r=call_args(mm,uargs,&a,path,name)))return -r;
-	if(a.reply_cap&&!a.reply)return -EFAULT;
-	if(a.reply_fds_cap>IPCBUS_MAX_FDS)return -EINVAL;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
+	if((r=call_check(mm,&a,path,name))||(a.reply_cap&&!a.reply&&(r=EFAULT))||
+		(a.reply_fds_cap>IPCBUS_MAX_FDS&&(r=EINVAL))){
+		file_unref(bus);
+		return -r;
+	}
 	a.reply_len=0;
 	a.status=0;
 	a.reply_off=IPCBUS_OFF_NONE;
@@ -531,10 +537,10 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
-	if((r=call_args(mm,uargs,&a,path,name)))return -r;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
-	if((r=ipcbus_call_lookup(path,name,&m))){
+	if((r=call_check(mm,&a,path,name))||(r=ipcbus_call_lookup(path,name,&m))){
 		file_unref(bus);
 		return -r;
 	}
@@ -644,9 +650,12 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 		done+=n;
 	}
 	cap=MIN((size_t)a.ents_cap,(size_t)IPCBUS_RECV_BATCH);
-	// the inline handles go back under the same lock the receive takes
-	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count);
-	if(!cap){
+	/*
+	 * The inline handles go back under the same lock the receive takes; one
+	 * of the others that could not means nothing is received.
+	 */
+	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,bad?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count);
+	if(bad||!cap){
 		file_unref(bus);
 		return bad||r==EINVAL?-EINVAL:0;
 	}

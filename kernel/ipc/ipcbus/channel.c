@@ -31,13 +31,29 @@ void ipcbus_sub_put(ipcbus_sub*sub){
 	__atomic_sub_fetch(&ipcbus_alive_subs,1,__ATOMIC_RELAXED);
 }
 
-// queue the subscription's record if it is not queued yet, conn->lock held
+/*
+ * Note a change in a record of the subscription's, conn->lock held: the
+ * one queued last if nothing was queued for it since, else one at the end,
+ * so the change never overtakes what was sent before it.
+ */
 static void sub_report_locked(ipcbus_sub*sub,uint8_t bit){
-	if(sub->dead||sub->conn->closed)return;
-	sub->ctl_bits|=bit;
-	if(bit==IPCBUS_SUBCTL_UP)sub->up_last=true;
-	else if(bit==IPCBUS_SUBCTL_HANGUP)sub->up_last=false;
-	if(!sub->ctl.queued)ipcbus_conn_queue_locked(sub->conn,&sub->ctl);
+	ipcbus_conn*conn=sub->conn;
+	ipcbus_subctl*c=&sub->ctl[sub->last],*other=&sub->ctl[sub->last^1];
+	if(sub->dead||conn->closed)return;
+	if(c->q.queued&&c->mark!=sub->sent){
+		if(!other->q.queued){
+			sub->last^=1;
+			c=other;
+		}else{
+			list_queue_remove(&conn->queue,&c->q.node);
+			c->q.queued=false;
+		}
+	}
+	c->bits|=bit;
+	if(bit==IPCBUS_SUBCTL_UP)c->up_last=true;
+	else if(bit==IPCBUS_SUBCTL_HANGUP)c->up_last=false;
+	c->mark=sub->sent;
+	if(!c->q.queued)ipcbus_conn_queue_locked(conn,&c->q);
 }
 
 static void sub_report(ipcbus_sub*sub,uint8_t bit){
@@ -104,7 +120,10 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	sub->entry=ipcbus_entry_ref(e);
 	sub->conn=ipcbus_conn_get(conn);
 	sub->cookie=cookie;
-	sub->ctl.kind=IPCBUS_Q_SUB;
+	for(unsigned i=0;i<2;i++){
+		sub->ctl[i].q.kind=IPCBUS_Q_SUB;
+		sub->ctl[i].sub=sub;
+	}
 	return sub;
 }
 
@@ -135,12 +154,8 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	if(e->prop)first=ipcbus_pvalue_get(e->prop->value);
 	spinlock_unlock(&e->lock);
 	if(first){
-		ipcbus_msg msg={
-			.type=IPCBUS_MSG_CHANGED,
-			.seq=first->version,
-			.who=first->who,
-			.data={.kptr=first->data,.len=first->len},
-		};
+		ipcbus_msg msg;
+		ipcbus_pvalue_msg(first,&msg);
 		(void)ipcbus_entry_send(e,&msg,0,sub);
 		ipcbus_pvalue_put(first);
 	}
@@ -173,8 +188,10 @@ void ipcbus_sub_destroy(ipcbus_sub*sub){
 		}
 		l=next;
 	}
-	ipcbus_conn_discard_ctl_locked(conn,&sub->ctl,&trash);
-	sub->ctl_bits=0;
+	for(unsigned i=0;i<2;i++){
+		ipcbus_conn_discard_ctl_locked(conn,&sub->ctl[i].q,&trash);
+		sub->ctl[i].bits=0;
+	}
 	spinlock_unlock(&conn->lock);
 	ipcbus_conn_flush(conn,&trash);
 	ipcbus_sub_put(sub);

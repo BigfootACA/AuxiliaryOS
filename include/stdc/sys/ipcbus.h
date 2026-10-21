@@ -264,7 +264,9 @@ struct ipcbus_reply_args{
  * A server's loop is one call: answer the last call, give back what it is
  * done with and wait for more, all from this one structure. An answer the
  * caller no longer waits for is dropped silently; any other failure to
- * answer fails the call before anything is received.
+ * answer fails the call before anything is received. A handle that is not
+ * one to release, never received or released already, fails it with
+ * EINVAL once every other handle has gone back, and nothing is received.
  */
 struct ipcbus_recv_args{
 	// uint32_t[nrelease] handles of messages done with

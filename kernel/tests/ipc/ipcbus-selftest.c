@@ -503,6 +503,64 @@ static void test_property(void){
 	check(ipcbus_alive_properties==properties&&ipcbus_alive_values==values,"every property and value is freed");
 }
 
+// a change reported to an unread subscriber never overtakes what was sent before it
+static void test_order(void){
+	struct ipcbus_recv_ent e[8];
+	ipcbus_kproperty*p=NULL;
+	ipcbus_kchannel*ch=NULL;
+	ipcbus_ksub*s=NULL,*w=NULL;
+	ipcbus_kconn*c=NULL;
+	const void*data;
+	size_t len,n=0;
+	int r;
+	if(!check(!ipcbus_kconn_create(0,&c),"create a connection that reads late"))return;
+	check(!ipcbus_kconn_watch(c,PATH,"Order",1,&w),"watch a property before it exists");
+	data=value_int(1,&len);
+	check(!ipcbus_kproperty_create(PATH,"Order",0,data,len,NULL,NULL,&p),"create it");
+	data=value_int(2,&len);
+	check(!ipcbus_kproperty_set(p,data,len),"write it");
+	ipcbus_kproperty_destroy(p);
+	r=ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
+	check(!r&&n==4&&e[0].type==IPCBUS_MSG_UP&&changed_is(c,&e[1],1,NULL)&&changed_is(c,&e[2],2,NULL)&&
+		e[3].type==IPCBUS_MSG_HANGUP,"a watcher reading late sees UP, both values, then HANGUP");
+	release_all(c,e,n);
+	check(!ipcbus_kconn_subscribe(c,PATH,"Order",2,&s),"subscribe to a channel before it exists");
+	if(!check(!ipcbus_kchannel_create(PATH,"Order",&ch),"create it"))goto out;
+	data=value_int(1,&len);
+	ipcbus_kchannel_send(ch,data,len);
+	ipcbus_kchannel_destroy(ch);
+	ch=NULL;
+	if(!check(!ipcbus_kchannel_create(PATH,"Order",&ch),"create it again"))goto out;
+	data=value_int(2,&len);
+	ipcbus_kchannel_send(ch,data,len);
+	r=ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
+	check(!r&&n==5&&e[0].type==IPCBUS_MSG_UP&&e[1].type==IPCBUS_MSG_EVENT&&e[2].type==IPCBUS_MSG_HANGUP&&
+		e[3].type==IPCBUS_MSG_UP&&e[4].type==IPCBUS_MSG_EVENT,"a subscriber reading late sees each event in its channel's life");
+	release_all(c,e,n);
+	data=value_int(3,&len);
+	ipcbus_kchannel_send(ch,data,len);
+	if(!ipcbus_kconn_recv(c,NULL,0,e,8,0,&n)&&n==1){
+		uint32_t release[2]={e[0].handle^0x10000U,e[0].handle},held;
+		struct ipcbus_info info;
+		// one held, one the same size queued
+		ipcbus_conn_info(c,&info);
+		held=info.pool_used;
+		ipcbus_kchannel_send(ch,data,len);
+		check(ipcbus_kconn_recv(c,release,2,e,8,0,&n)==EINVAL&&!n,"a handle not to release fails the receive");
+		ipcbus_conn_info(c,&info);
+		check(held&&info.pool_used==held&&info.queued==1,"the good one went back, and nothing was received");
+		r=ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
+		release_all(c,e,n);
+		ipcbus_conn_info(c,&info);
+		check(!info.pool_used,"the pool is empty again");
+	}
+	out:
+	if(ch)ipcbus_kchannel_destroy(ch);
+	if(s)ipcbus_ksub_destroy(s);
+	if(w)ipcbus_ksub_destroy(w);
+	ipcbus_kconn_destroy(c);
+}
+
 // a kernel task answering a method through a bus queue
 struct server{
 	ipcbus_conn*conn;
@@ -653,6 +711,7 @@ static int ipcbus_selftest(void){
 	test_pool();
 	test_kmethod();
 	test_property();
+	test_order();
 	test_queued();
 	ipcbus_writer_fini(&tw);
 	check(ipcbus_entry_count()==names,"every name taken is released");

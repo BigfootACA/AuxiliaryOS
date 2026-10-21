@@ -214,10 +214,21 @@ struct ipcbus_channel{
 	file*bus;
 };
 
-// sub->ctl_bits: what the subscription's control record has to report
+// ipcbus_subctl.bits: what a subscription's control record has to report
 #define IPCBUS_SUBCTL_LOST   0x1
 #define IPCBUS_SUBCTL_HANGUP 0x2
 #define IPCBUS_SUBCTL_UP     0x4
+
+// a record in a subscriber's queue of what changed, under conn->lock
+typedef struct ipcbus_subctl{
+	ipcbus_qnode q;
+	ipcbus_sub*sub;
+	uint8_t bits;
+	// HANGUP and UP both pending: which came last
+	bool up_last;
+	// the subscription's sent when it last took a change
+	uint64_t mark;
+}ipcbus_subctl;
 
 struct ipcbus_sub{
 	unsigned refs;
@@ -232,10 +243,17 @@ struct ipcbus_sub{
 	bool dead;
 	unsigned queued;
 	uint64_t lost;
-	ipcbus_qnode ctl;
-	uint8_t ctl_bits;
-	// HANGUP and UP both pending: which came last
-	bool up_last;
+	// messages ever queued for it, which tells what a record is behind
+	uint64_t sent;
+	/*
+	 * Two records, so that a change reported once messages have been
+	 * queued behind the first goes behind them too; last is the one queued
+	 * most recently. A third change with messages behind both moves the
+	 * later one to the end, which keeps every change after the messages
+	 * sent before it.
+	 */
+	ipcbus_subctl ctl[2];
+	uint8_t last;
 };
 
 struct ipcbus_method{
@@ -417,6 +435,8 @@ struct ipcbus_kcall{
 	uint64_t cookie;
 	size_t reply_len;
 	bool replied;
+	// a kernel property's review: the value being written, the request's own bytes
+	ipcbus_pvalue*value;
 };
 
 /*
@@ -461,6 +481,16 @@ extern void ipcbus_conn_discard_locked(ipcbus_conn*conn,ipcbus_desc*d,list_queue
 extern void ipcbus_conn_discard_ctl_locked(ipcbus_conn*conn,ipcbus_qnode*q,list_queue*trash);
 extern void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash);
 extern int ipcbus_conn_commit(ipcbus_conn*conn,ipcbus_desc*d,int error);
+/*
+ * A message put straight in conn's pool for one that has not received it,
+ * an answer or a property's value: reserved and written, but still the
+ * kernel's (FILL), so the receiver cannot release it by handle until
+ * ipcbus_conn_give hands it over and says its handle. Until then
+ * ipcbus_conn_drop undoes it, and nothing else may.
+ */
+extern int ipcbus_conn_spill(ipcbus_conn*conn,const ipcbus_msg*msg,const void*copy,ipcbus_desc**out);
+extern uint32_t ipcbus_conn_give(ipcbus_conn*conn,ipcbus_desc*d);
+extern void ipcbus_conn_drop(ipcbus_conn*conn,ipcbus_desc*d);
 extern int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count);
 extern int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info);
 
@@ -502,6 +532,8 @@ extern ipcbus_pvalue*ipcbus_pvalue_get(ipcbus_pvalue*v);
 extern void ipcbus_pvalue_put(ipcbus_pvalue*v);
 // a value read from src, checked, written by who
 extern int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus_pvalue**out);
+// the CHANGED message that carries a value
+extern void ipcbus_pvalue_msg(const ipcbus_pvalue*v,ipcbus_msg*msg);
 extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
 extern void ipcbus_property_destroy(ipcbus_property*prop);
 extern ipcbus_property*ipcbus_property_get(ipcbus_property*prop);

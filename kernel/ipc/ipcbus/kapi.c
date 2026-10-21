@@ -127,29 +127,13 @@ int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len){
 		if(call->kreply)memcpy(call->kreply,buf,len);
 		else if(len&&(r=mm_copy_to_user(call->mm,call->ureply,buf,len)))return r;
 	}else if(call->caller&&!call->caller->kernel){
-		list_queue trash=list_queue_initiator;
-		ipcbus_conn*caller=call->caller;
 		ipcbus_msg msg={
 			.type=IPCBUS_MSG_REPLY,
 			.cookie=call->cookie,
 			.data={.kptr=buf,.len=len},
 		};
-		ipcbus_desc*d=NULL;
-		spinlock_lock(&caller->lock);
-		r=ipcbus_conn_reserve_locked(caller,&msg,&d);
-		spinlock_unlock(&caller->lock);
 		// EMSGSIZE when the pool could never hold it, ENOBUFS while it is full
-		if(r)return r;
-		r=ipcbus_conn_fill(caller,d,&msg,buf);
-		spinlock_lock(&caller->lock);
-		if(r)ipcbus_conn_discard_locked(caller,d,&trash);
-		else{
-			d->state=IPCBUS_DESC_HELD;
-			call->spill=d;
-		}
-		spinlock_unlock(&caller->lock);
-		ipcbus_conn_flush(caller,&trash);
-		if(r)return r;
+		if((r=ipcbus_conn_spill(call->caller,&msg,buf,&call->spill)))return r;
 	}else return EMSGSIZE;
 	call->replied=true;
 	return 0;

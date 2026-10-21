@@ -229,16 +229,9 @@ static void server_forget(ipcbus_pending*p){
 	if(put)ipcbus_pending_put(p);
 }
 
-/*
- * The caller walks away: a waiting call is withdrawn, and an answer that
- * already arrived, or arrives later, is thrown away.
- */
-void ipcbus_call_abandon(ipcbus_pending*p){
+// the rest of walking away, once the state says so: waiting is whether it was withdrawn
+static void call_leave(ipcbus_pending*p,bool waiting){
 	list_queue trash=list_queue_initiator;
-	bool waiting;
-	spinlock_lock(&p->lock);
-	if((waiting=p->state==IPCBUS_PEND_WAITING))p->state=IPCBUS_PEND_ABANDONED;
-	spinlock_unlock(&p->lock);
 	if(waiting)server_forget(p);
 	if(!p->async||!p->caller)return;
 	spinlock_lock(&p->caller->lock);
@@ -248,6 +241,18 @@ void ipcbus_call_abandon(ipcbus_pending*p){
 	ipcbus_conn_discard_ctl_locked(p->caller,&p->ctl,&trash);
 	spinlock_unlock(&p->caller->lock);
 	ipcbus_conn_flush(p->caller,&trash);
+}
+
+/*
+ * The caller walks away: a waiting call is withdrawn, and an answer that
+ * already arrived, or arrives later, is thrown away.
+ */
+void ipcbus_call_abandon(ipcbus_pending*p){
+	bool waiting;
+	spinlock_lock(&p->lock);
+	if((waiting=p->state==IPCBUS_PEND_WAITING))p->state=IPCBUS_PEND_ABANDONED;
+	spinlock_unlock(&p->lock);
+	call_leave(p,waiting);
 }
 
 // mark a claimed call DONE and hand the outcome to whoever waits for it
@@ -359,9 +364,15 @@ int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms){
 	spinlock_lock(&p->lock);
 	while(p->state!=IPCBUS_PEND_DONE){
 		if(p->state==IPCBUS_PEND_WAITING){
+			/*
+			 * Given up on under the same lock the state was seen under: a
+			 * server claiming it a moment later finds it abandoned, and one
+			 * that already did is waited for below.
+			 */
 			if(r){
+				p->state=IPCBUS_PEND_ABANDONED;
 				spinlock_unlock(&p->lock);
-				ipcbus_call_abandon(p);
+				call_leave(p,true);
 				return r;
 			}
 			if(timeout_ms>0){
@@ -397,12 +408,27 @@ static int caller_error(int r){
 }
 
 /*
+ * An answer into the caller's pool. Reading the server's own memory can
+ * fault, which is the server's failure, returned; the pool being too small
+ * (EMSGSIZE) or full for now (ENOBUFS) is only the caller's, in *error.
+ */
+static int spill_answer(ipcbus_conn*caller,const ipcbus_msg*msg,ipcbus_desc**d,int*error){
+	int r=ipcbus_conn_spill(caller,msg,NULL,d);
+	if(r==EFAULT){
+		*error=caller_error(r);
+		return r;
+	}
+	*error=r;
+	return 0;
+}
+
+/*
  * A synchronous answer, from the server's context. A short one is staged
  * in the call, or written into a kernel caller's buffer, a longer one
- * goes to the caller's pool; it is checked where it lands either way.
+ * goes to the caller's pool, where it stays the kernel's until the caller
+ * is handed it; it is checked where it lands either way.
  */
 static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*error){
-	list_queue trash=list_queue_initiator;
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_conn*caller=p->caller;
 	size_t len=msg->data.len;
@@ -425,27 +451,13 @@ static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*
 		// a synchronous answer's descriptors go back with the call itself
 		spill.nfiles=0;
 		spill.files=NULL;
-		spinlock_lock(&caller->lock);
-		r=ipcbus_conn_reserve_locked(caller,&spill,&d);
-		spinlock_unlock(&caller->lock);
-		// EMSGSIZE when the pool could never hold it, ENOBUFS while it is full
-		if(r){
-			*error=r;
-			return 0;
-		}
-		r=ipcbus_conn_fill(caller,d,&spill,NULL);
+		if((r=spill_answer(caller,&spill,&d,error))||!d)return r;
 		at=ipcbus_conn_payload(caller,d);
 	}
 	if(!r)r=ipcbus_prepare(at,len,msg->files,msg->nfiles,files);
 	if(d){
-		spinlock_lock(&caller->lock);
-		if(r)ipcbus_conn_discard_locked(caller,d,&trash);
-		else{
-			d->state=IPCBUS_DESC_HELD;
-			p->spill=d;
-		}
-		spinlock_unlock(&caller->lock);
-		ipcbus_conn_flush(caller,&trash);
+		if(r)ipcbus_conn_drop(caller,d);
+		else p->spill=d;
 	}
 	if(r){
 		*error=caller_error(r);
@@ -468,17 +480,20 @@ static int answer_async(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int
 	ipcbus_conn*caller=p->caller;
 	ipcbus_msg reply=*msg;
 	ipcbus_desc*d=NULL;
+	bool cancelled;
 	int r;
+	*error=0;
 	reply.type=IPCBUS_MSG_REPLY;
 	reply.cookie=p->cookie;
 	reply.call_id=p->id;
 	reply.status=status;
+	// one cancelled after this is dropped when it is finished
 	spinlock_lock(&caller->lock);
-	*error=p->cancelled?0:ipcbus_conn_reserve_locked(caller,&reply,&d);
+	cancelled=p->cancelled;
 	spinlock_unlock(&caller->lock);
-	if(!d)return 0;
-	if(!(r=ipcbus_conn_fill(caller,d,&reply,NULL))&&
-		!(r=ipcbus_prepare(ipcbus_conn_payload(caller,d),reply.data.len,msg->files,msg->nfiles,files))){
+	if(cancelled)return 0;
+	if((r=spill_answer(caller,&reply,&d,error))||!d)return r;
+	if(!(r=ipcbus_prepare(ipcbus_conn_payload(caller,d),reply.data.len,msg->files,msg->nfiles,files))){
 		if(ipcbus_conn_attach(caller,d,files,msg->nfiles))*error=ENOMEM;
 		ipcbus_files_put(files,msg->nfiles);
 	}

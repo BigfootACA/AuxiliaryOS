@@ -452,6 +452,18 @@ static void test_kernel_method(int bus){
 		(data=ipcbus_view_blob(res.value,&len))&&len==sizeof(blob)&&!memcmp(data,blob,len),
 		"an answer longer than the call's buffer comes in the pool");
 	ipcbus_result_release(bus,&res);
+	res=(ipcbus_result){0};
+	if(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&res.handle){
+		struct ipcbus_call_args a={.path=(uintptr_t)"bad path",.name=(uintptr_t)"Ping",.release=res.handle};
+		struct ipcbus_info before={0},after={0};
+		ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&before);
+		errno=0;
+		check(ipcbus_sys_call(bus,&a)<0&&errno==EINVAL&&!ipcbus_sys_ctl(bus,IPCBUS_CTL_INFO,&after)&&
+			after.pool_used<before.pool_used,"a call that fails its checks still gives back what it was to release");
+		// given back already
+		res.handle=0;
+	}
+	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(v);
 	done=false;
 	v=ipcbus_value_string("async");
