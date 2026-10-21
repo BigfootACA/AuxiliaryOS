@@ -72,6 +72,19 @@
 #define SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT 56U
 #define SHELL_LAUNCHER_ICON_SIZE shell_prefs_px(32U)
 #define SHELL_LAUNCHER_IMAGE_SIZE shell_prefs_px(22U)
+/* Mobile home screen, at SHELL_PREFS_DPI_DEFAULT: icons over the wallpaper as Android and iOS lay them out. */
+#define SHELL_MOBILE_ICON_SIZE 56U
+#define SHELL_MOBILE_ICON_IMAGE_SIZE 34U
+#define SHELL_MOBILE_ICON_RADIUS 15U
+#define SHELL_MOBILE_CELL_WIDTH 76U
+#define SHELL_MOBILE_CELL_HEIGHT 96U
+#define SHELL_MOBILE_EDGE 16U
+#define SHELL_MOBILE_SEARCH_HEIGHT 44U
+#define SHELL_MOBILE_PAGER_HEIGHT 28U
+#define SHELL_MOBILE_DOCK_SLOTS 4U
+#define SHELL_MOBILE_DOCK_RADIUS 28U
+#define SHELL_MOBILE_NAV_BUTTON_WIDTH 72U
+#define SHELL_GESTURE_PAGE 48
 #define SHELL_GESTURE_EDGE 24
 #define SHELL_GESTURE_BACK 64
 #define SHELL_GESTURE_HOME 80
@@ -196,6 +209,8 @@ typedef struct shell_state{
 	lv_obj_t*mobile_workspace;
 	lv_obj_t*mobile_app_label;
 	lv_obj_t*mobile_app_grid;
+	/* Favourite applications under the grid; its buttons carry app indices as the grid's do. */
+	lv_obj_t*mobile_dock;
 	lv_obj_t*mobile_app_previous;
 	lv_obj_t*mobile_app_page;
 	lv_obj_t*mobile_app_next;
@@ -1712,6 +1727,7 @@ static void shell_refresh_mobile_workspace(shell_state*state);
 static void shell_refresh_desktop_launcher(shell_state*state);
 static void shell_clear_children(lv_obj_t*obj);
 static void shell_refresh_mobile_nav(shell_state*state);
+static lv_color_t shell_mobile_overlay_color(const shell_state*state);
 static void shell_set_shade_open(shell_state*state,bool open);
 static void shell_refresh_shade(shell_state*state);
 static void shell_refresh_status_bar(shell_state*state);
@@ -2670,29 +2686,47 @@ static void shell_search_defocus(lv_event_t*event){
 	(void)gui_wm_client_ime_hide(shell_main.socket_path);
 }
 
-static lv_obj_t*shell_create_nav_button(
-	lv_obj_t*parent,const char*label_text,lv_event_cb_t cb,bool active
-){
+typedef enum shell_nav_glyph{
+	SHELL_NAV_GLYPH_BACK,
+	SHELL_NAV_GLYPH_HOME,
+	SHELL_NAV_GLYPH_TASKS,
+}shell_nav_glyph;
+
+/*
+ * Android's three keys: a back arrow, a ring for home and a rounded square
+ * for recents, drawn bare on the bar with a round highlight while pressed.
+ */
+static lv_obj_t*shell_create_nav_button(lv_obj_t*parent,shell_nav_glyph glyph,lv_event_cb_t cb){
+	uint32_t dpi=shell_main.prefs.dpi;
 	lv_obj_t*btn=lv_button_create(parent);
-	lv_obj_t*icon=lv_label_create(btn);
-	lv_obj_set_flex_grow(btn,1);
-	lv_obj_set_height(btn,LV_PCT(100));
-	lv_obj_set_style_radius(btn,8,0);
+	lv_obj_t*mark;
+	int32_t width=(int32_t)shell_prefs_scale(SHELL_MOBILE_NAV_BUTTON_WIDTH,dpi);
+	lv_obj_set_size(btn,width,LV_PCT(100));
+	lv_obj_set_style_radius(btn,LV_RADIUS_CIRCLE,0);
 	lv_obj_set_style_border_width(btn,0,0);
 	lv_obj_set_style_shadow_width(btn,0,0);
 	lv_obj_set_style_pad_all(btn,0,0);
-	lv_obj_set_style_bg_opa(btn,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_opa(btn,LV_OPA_TRANSP,0);
+	lv_obj_set_style_bg_color(btn,lv_color_white(),LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(btn,LV_OPA_20,LV_STATE_PRESSED);
 	shell_harden_chrome(btn);
-	aux_lv_label_setup_ttf(icon,aux_lv_font_normal(),48,label_text?label_text:"");
-	lv_obj_center(icon);
-	lv_obj_add_event_cb(btn,cb,LV_EVENT_CLICKED,NULL);
-	if(active){
-		lv_obj_set_style_bg_color(btn,shell_main.theme.accent,0);
-		lv_obj_set_style_text_color(icon,shell_main.theme.accent_text,0);
+	if(glyph==SHELL_NAV_GLYPH_BACK){
+		mark=lv_label_create(btn);
+		aux_lv_label_setup_ttf(mark,aux_lv_font_large(),0,LV_SYMBOL_LEFT);
 	}else{
-		lv_obj_set_style_bg_color(btn,shell_main.theme.surface,0);
-		lv_obj_set_style_text_color(icon,shell_main.theme.foreground,0);
+		int32_t size=(int32_t)shell_prefs_scale(glyph==SHELL_NAV_GLYPH_HOME?18U:15U,dpi);
+		mark=lv_obj_create(btn);
+		lv_obj_set_size(mark,size,size);
+		lv_obj_set_style_bg_opa(mark,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(mark,(int32_t)shell_prefs_scale(2U,dpi),0);
+		lv_obj_set_style_radius(
+			mark,glyph==SHELL_NAV_GLYPH_HOME?LV_RADIUS_CIRCLE:(int32_t)shell_prefs_scale(3U,dpi),0
+		);
+		lv_obj_set_style_pad_all(mark,0,0);
+		lv_obj_clear_flag(mark,LV_OBJ_FLAG_CLICKABLE);
 	}
+	lv_obj_center(mark);
+	lv_obj_add_event_cb(btn,cb,LV_EVENT_CLICKED,NULL);
 	return btn;
 }
 
@@ -2888,6 +2922,7 @@ static void shell_clear_notifs(lv_event_t*event){
 
 static void shell_refresh_shade(shell_state*state){
 	lv_obj_t*row,*btn,*label,*list,*handle;
+	uint32_t dpi=state->prefs.dpi;
 	if(!state->mobile_shade)return;
 	memset(state->shade_quick,0,sizeof(state->shade_quick));
 	memset(state->shade_notification_cards,0,sizeof(state->shade_notification_cards));
@@ -2898,9 +2933,9 @@ static void shell_refresh_shade(shell_state*state){
 	state->shade_session=NULL;
 	shell_clear_children(state->mobile_shade);
 	handle=lv_obj_create(state->mobile_shade);
-	lv_obj_set_size(handle,48,4);
+	lv_obj_set_size(handle,(int32_t)shell_prefs_scale(36U,dpi),(int32_t)shell_prefs_scale(4U,dpi));
 	lv_obj_set_style_bg_color(handle,state->theme.muted,0);
-	lv_obj_set_style_radius(handle,2,0);
+	lv_obj_set_style_radius(handle,LV_RADIUS_CIRCLE,0);
 	lv_obj_set_style_border_width(handle,0,0);
 	lv_obj_set_style_pad_all(handle,0,0);
 	lv_obj_align(handle,LV_ALIGN_TOP_MID,0,0);
@@ -2909,57 +2944,77 @@ static void shell_refresh_shade(shell_state*state){
 	lv_obj_set_height(row,LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(row,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(row,0,0);
+	lv_obj_set_style_pad_all(row,0,0);
 	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_column(row,6,0);
+	lv_obj_set_style_pad_column(row,(int32_t)shell_prefs_scale(10U,dpi),0);
 	{
+		/* Quick settings tiles: a glyph over its name, lit in the accent while on. */
 		static const char*labels[]={"WiFi","Bluetooth","Mute","Theme"};
+		static const char*symbols[]={LV_SYMBOL_WIFI,LV_SYMBOL_BLUETOOTH,LV_SYMBOL_MUTE,LV_SYMBOL_IMAGE};
 		static const uintptr_t ids[]={0,1,2,3};
-		bool on[]={state->qs_wifi,state->qs_bt,state->qs_mute,false};
+		bool on[]={state->qs_wifi,state->qs_bt,state->qs_mute,state->prefs.theme==SHELL_PREFS_THEME_LIGHT};
 		for(size_t index=0;index<4;index++){
+			lv_obj_t*glyph;
+			const char*name=index==3?(state->prefs.theme==SHELL_PREFS_THEME_LIGHT?"Light":"Dark"):labels[index];
+			lv_color_t ink=on[index]?state->theme.accent_text:state->theme.foreground;
 			btn=lv_button_create(row);
 			state->shade_quick[index]=btn;
-			label=lv_label_create(btn);
 			lv_obj_set_flex_grow(btn,1);
+			lv_obj_set_height(btn,(int32_t)shell_prefs_scale(72U,dpi));
+			lv_obj_set_style_radius(btn,(int32_t)shell_prefs_scale(20U,dpi),0);
+			lv_obj_set_style_border_width(btn,0,0);
+			lv_obj_set_style_shadow_width(btn,0,0);
+			lv_obj_set_style_pad_all(btn,(int32_t)shell_prefs_scale(6U,dpi),0);
+			lv_obj_set_style_bg_color(btn,on[index]?state->theme.accent:state->theme.surface_alt,0);
+			lv_obj_set_style_bg_opa(btn,LV_OPA_COVER,0);
+			lv_obj_set_flex_flow(btn,LV_FLEX_FLOW_COLUMN);
+			lv_obj_set_flex_align(btn,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+			lv_obj_set_style_pad_row(btn,(int32_t)shell_prefs_scale(4U,dpi),0);
 			shell_harden_chrome(btn);
-			if(index==3){
-				lv_label_set_text(
-					label,
-					state->prefs.theme==SHELL_PREFS_THEME_LIGHT?
-						gui_i18n_tr("Light"):gui_i18n_tr("Dark")
-				);
-				lv_obj_add_event_cb(btn,shell_cycle_theme,LV_EVENT_CLICKED,NULL);
-				if(state->prefs.theme==SHELL_PREFS_THEME_LIGHT){
-					lv_obj_set_style_bg_color(btn,state->theme.accent,0);
-					lv_obj_set_style_text_color(label,state->theme.accent_text,0);
-				}
-			}else{
-				lv_label_set_text(label,gui_i18n_tr(labels[index]));
-				if(on[index]){
-					lv_obj_set_style_bg_color(btn,state->theme.accent,0);
-					lv_obj_set_style_text_color(label,state->theme.accent_text,0);
-				}
-				lv_obj_add_event_cb(
-					btn,shell_toggle_qs,LV_EVENT_CLICKED,(void*)ids[index]
-				);
-			}
-			lv_obj_center(label);
+			glyph=lv_label_create(btn);
+			aux_lv_label_setup_ttf(glyph,aux_lv_font_large(),0,symbols[index]);
+			lv_obj_set_style_text_color(glyph,ink,0);
+			label=lv_label_create(btn);
+			aux_lv_label_setup_ttf(label,aux_lv_font_small(),0,gui_i18n_tr(name));
+			lv_obj_set_style_text_color(label,ink,0);
+			if(index==3)lv_obj_add_event_cb(btn,shell_cycle_theme,LV_EVENT_CLICKED,NULL);
+			else lv_obj_add_event_cb(btn,shell_toggle_qs,LV_EVENT_CLICKED,(void*)ids[index]);
 		}
 	}
-	btn=lv_button_create(state->mobile_shade);
-	label=lv_label_create(btn);
-	lv_label_set_text(label,gui_i18n_tr("Power"));
-	lv_obj_center(label);
-	lv_obj_set_width(btn,LV_PCT(100));
-	lv_obj_add_event_cb(btn,shell_show_session_menu_event,LV_EVENT_CLICKED,NULL);
-	state->shade_session=btn;
-	btn=lv_button_create(state->mobile_shade);
-	label=lv_label_create(btn);
-	lv_label_set_text(label,gui_i18n_tr("Clear notifications"));
-	lv_obj_center(label);
-	lv_obj_set_width(btn,LV_PCT(100));
-	lv_obj_add_event_cb(btn,shell_clear_notifs,LV_EVENT_CLICKED,NULL);
-	if(!state->notifications.count)lv_obj_add_state(btn,LV_STATE_DISABLED);
-	state->shade_clear=btn;
+	{
+		/* Power and clear share a row of pills under the tiles. */
+		lv_obj_t*actions=lv_obj_create(state->mobile_shade);
+		lv_obj_t*pills[2];
+		lv_obj_set_width(actions,LV_PCT(100));
+		lv_obj_set_height(actions,LV_SIZE_CONTENT);
+		lv_obj_set_style_bg_opa(actions,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(actions,0,0);
+		lv_obj_set_style_pad_all(actions,0,0);
+		lv_obj_set_flex_flow(actions,LV_FLEX_FLOW_ROW);
+		lv_obj_set_style_pad_column(actions,(int32_t)shell_prefs_scale(10U,dpi),0);
+		pills[0]=btn=lv_button_create(actions);
+		label=lv_label_create(btn);
+		lv_label_set_text(label,LV_SYMBOL_POWER);
+		lv_obj_add_event_cb(btn,shell_show_session_menu_event,LV_EVENT_CLICKED,NULL);
+		state->shade_session=btn;
+		pills[1]=btn=lv_button_create(actions);
+		label=lv_label_create(btn);
+		lv_label_set_text(label,gui_i18n_tr("Clear notifications"));
+		lv_obj_set_flex_grow(btn,1);
+		lv_obj_add_event_cb(btn,shell_clear_notifs,LV_EVENT_CLICKED,NULL);
+		if(!state->notifications.count)lv_obj_add_state(btn,LV_STATE_DISABLED);
+		state->shade_clear=btn;
+		for(size_t index=0;index<ARRAY_SIZE(pills);index++){
+			lv_obj_set_height(pills[index],(int32_t)shell_prefs_scale(44U,dpi));
+			if(!index)lv_obj_set_width(pills[index],(int32_t)shell_prefs_scale(56U,dpi));
+			lv_obj_set_style_radius(pills[index],LV_RADIUS_CIRCLE,0);
+			lv_obj_set_style_border_width(pills[index],0,0);
+			lv_obj_set_style_shadow_width(pills[index],0,0);
+			lv_obj_set_style_bg_color(pills[index],state->theme.surface_alt,0);
+			lv_obj_set_style_text_color(pills[index],state->theme.foreground,0);
+			lv_obj_center(lv_obj_get_child(pills[index],0));
+		}
+	}
 	list=lv_obj_create(state->mobile_shade);
 	lv_obj_set_width(list,LV_PCT(100));
 	lv_obj_set_flex_grow(list,1);
@@ -2982,8 +3037,9 @@ static void shell_refresh_shade(shell_state*state){
 		lv_obj_set_height(card,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_color(card,state->theme.surface_alt,0);
 		lv_obj_set_style_border_width(card,0,0);
-		lv_obj_set_style_pad_all(card,8,0);
-		lv_obj_set_style_pad_row(card,4,0);
+		lv_obj_set_style_radius(card,(int32_t)shell_prefs_scale(18U,dpi),0);
+		lv_obj_set_style_pad_all(card,(int32_t)shell_prefs_scale(12U,dpi),0);
+		lv_obj_set_style_pad_row(card,(int32_t)shell_prefs_scale(4U,dpi),0);
 		lv_obj_set_flex_flow(card,LV_FLEX_FLOW_COLUMN);
 		default_action=notification_default_action(
 			state->notifications.items[index].actions,
@@ -3009,7 +3065,7 @@ static void shell_refresh_shade(shell_state*state){
 		lv_obj_set_style_bg_opa(header,LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_width(header,0,0);
 		lv_obj_set_style_pad_all(header,0,0);
-		lv_obj_set_style_pad_column(header,6,0);
+		lv_obj_set_style_pad_column(header,(int32_t)shell_prefs_scale(8U,dpi),0);
 		lv_obj_set_flex_flow(header,LV_FLEX_FLOW_ROW);
 		lv_obj_set_flex_align(
 			header,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
@@ -3017,7 +3073,7 @@ static void shell_refresh_shade(shell_state*state){
 		if(icon){
 			lv_obj_t*image=lv_image_create(header);
 			lv_image_set_src(image,icon);
-			lv_obj_set_size(image,24,24);
+			lv_obj_set_size(image,(int32_t)shell_prefs_scale(24U,dpi),(int32_t)shell_prefs_scale(24U,dpi));
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 		}
 		title=lv_label_create(header);
@@ -3029,10 +3085,15 @@ static void shell_refresh_shade(shell_state*state){
 		state->shade_notification_closes[index]=close;
 		{
 			lv_obj_t*x=lv_label_create(close);
-			lv_label_set_text(x,"X");
+			lv_label_set_text(x,LV_SYMBOL_CLOSE);
+			lv_obj_set_style_text_color(x,state->theme.muted,0);
 			lv_obj_center(x);
 		}
-		lv_obj_set_size(close,28,28);
+		lv_obj_set_size(close,(int32_t)shell_prefs_scale(32U,dpi),(int32_t)shell_prefs_scale(32U,dpi));
+		lv_obj_set_style_radius(close,LV_RADIUS_CIRCLE,0);
+		lv_obj_set_style_bg_opa(close,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(close,0,0);
+		lv_obj_set_style_shadow_width(close,0,0);
 		lv_obj_add_event_cb(
 			close,shell_dismiss_notif,LV_EVENT_CLICKED,(void*)(uintptr_t)index
 		);
@@ -3143,9 +3204,10 @@ static void shell_gesture_event(lv_event_t*event){
 	lv_event_code_t code=lv_event_get_code(event);
 	lv_indev_t*indev;
 	lv_point_t point;
-	int32_t dx,dy,edge;
+	int32_t dx,dy,edge,page;
+	bool gestures=shell_main.prefs.nav==SHELL_PREFS_NAV_GESTURES;
+	bool from_edge;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
-	if(shell_main.prefs.nav!=SHELL_PREFS_NAV_GESTURES)return;
 	if(shell_main.shade_open||shell_main.shade_dragging)return;
 	indev=lv_indev_active();
 	edge=(int32_t)shell_prefs_scale(SHELL_GESTURE_EDGE,shell_main.prefs.dpi);
@@ -3164,6 +3226,16 @@ static void shell_gesture_event(lv_event_t*event){
 	lv_indev_get_point(indev,&point);
 	dx=point.x-shell_main.press_x;
 	dy=point.y-shell_main.press_y;
+	from_edge=shell_main.press_x<=edge||shell_main.press_x>=(int32_t)shell_main.width-edge;
+	/* A sideways swipe across the home screen turns its page; gesture navigation keeps the edges for back. */
+	page=(int32_t)shell_prefs_scale(SHELL_GESTURE_PAGE,shell_main.prefs.dpi);
+	if(shell_main.mobile_view==SHELL_MOBILE_HOME&&!(gestures&&from_edge)&&
+		(dx>page||dx<-page)&&(dx>0?dx:-dx)>(dy>0?dy:-dy)*2){
+		if(dx<0)shell_launcher_next(NULL);
+		else shell_launcher_previous(NULL);
+		return;
+	}
+	if(!gestures)return;
 	if(shell_main.press_x<=edge||
 		shell_main.press_x>=(int32_t)shell_main.width-edge){
 		int32_t need=(int32_t)shell_prefs_scale(SHELL_GESTURE_BACK,shell_main.prefs.dpi);
@@ -3237,55 +3309,159 @@ static lv_obj_t*shell_create_icon_tile(
 	return tile;
 }
 
+/* A clear container for laying out shell chrome over the wallpaper. */
+static lv_obj_t*shell_create_mobile_layer(lv_obj_t*parent){
+	lv_obj_t*layer=lv_obj_create(parent);
+	lv_obj_set_style_bg_opa(layer,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(layer,0,0);
+	lv_obj_set_style_radius(layer,0,0);
+	lv_obj_set_style_pad_all(layer,0,0);
+	/* No theme gap between cells: the cell widths already divide the row. */
+	lv_obj_set_style_pad_row(layer,0,0);
+	lv_obj_set_style_pad_column(layer,0,0);
+	lv_obj_add_flag(layer,LV_OBJ_FLAG_EVENT_BUBBLE);
+	shell_harden_chrome(layer);
+	return layer;
+}
+
+/*
+ * One application as a phone lays it out: a rounded icon over its name with
+ * nothing behind either, only a soft highlight while it is pressed.
+ */
+static lv_obj_t*shell_create_mobile_app(
+	shell_state*state,lv_obj_t*parent,size_t app_index,uint32_t width,uint32_t height,bool caption
+){
+	uint32_t dpi=state->prefs.dpi;
+	const desktop_shell_launcher_app*app=&state->apps.items[app_index];
+	int32_t inset=(int32_t)shell_prefs_scale(4U,dpi);
+	lv_obj_t*button=lv_button_create(parent),*tile;
+	lv_obj_set_size(button,(int32_t)width,(int32_t)height);
+	lv_obj_set_style_bg_color(button,lv_color_white(),0);
+	lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
+	lv_obj_set_style_bg_opa(button,LV_OPA_20,LV_STATE_PRESSED);
+	lv_obj_set_style_radius(button,(int32_t)shell_prefs_scale(SHELL_MOBILE_ICON_RADIUS+4U,dpi),0);
+	lv_obj_set_style_border_width(button,0,0);
+	lv_obj_set_style_shadow_width(button,0,0);
+	lv_obj_set_style_pad_all(button,inset,0);
+	lv_obj_set_style_pad_row(button,(int32_t)shell_prefs_scale(6U,dpi),0);
+	lv_obj_set_flex_flow(button,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(button,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_user_data(button,(void*)(uintptr_t)(app_index+1U));
+	/* A swipe that starts on an icon still turns the page. */
+	lv_obj_add_flag(button,LV_OBJ_FLAG_EVENT_BUBBLE);
+	shell_harden_chrome(button);
+	tile=shell_create_icon_tile(
+		state,button,app->program,shell_prefs_scale(SHELL_MOBILE_ICON_SIZE,dpi),
+		shell_prefs_scale(SHELL_MOBILE_ICON_IMAGE_SIZE,dpi)
+	);
+	if(tile){
+		lv_obj_set_style_radius(tile,(int32_t)shell_prefs_scale(SHELL_MOBILE_ICON_RADIUS,dpi),0);
+		lv_obj_set_style_border_width(tile,0,0);
+	}
+	if(caption){
+		lv_obj_t*label=lv_label_create(button);
+		aux_lv_label_setup_ttf(label,aux_lv_font_small(),(int32_t)width-inset*2,gui_i18n_tr(app->name));
+		/* One line ending in an ellipsis, as phones caption icons; a wrapped name would lift its icon. */
+		lv_obj_set_height(label,lv_font_get_line_height(aux_lv_font_small()));
+		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
+		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
+		lv_obj_set_style_text_color(label,shell_mobile_overlay_color(state),0);
+	}
+	lv_obj_add_event_cb(button,shell_launch,LV_EVENT_CLICKED,(void*)app->program);
+	return button;
+}
+
+/* Page dots between two quiet arrows, which keep a keyboard and accessibility way through the pages. */
+static void shell_build_mobile_pager(
+	shell_state*state,const desktop_shell_launcher_page*page,int32_t y,uint32_t width,uint32_t height
+){
+	uint32_t dpi=state->prefs.dpi;
+	lv_color_t ink=shell_mobile_overlay_color(state);
+	lv_obj_t*footer=shell_create_mobile_layer(state->mobile_workspace),*dots;
+	lv_obj_t*arrows[2];
+	int32_t dot=(int32_t)shell_prefs_scale(7U,dpi);
+	lv_obj_set_size(footer,(int32_t)width,(int32_t)height);
+	lv_obj_align(footer,LV_ALIGN_TOP_MID,0,y);
+	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(footer,(int32_t)shell_prefs_scale(12U,dpi),0);
+	arrows[0]=shell_create_launcher_page_button(footer,LV_SYMBOL_LEFT,shell_launcher_previous,page->page>0,height);
+	dots=shell_create_mobile_layer(footer);
+	lv_obj_set_size(dots,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(dots,LV_FLEX_FLOW_ROW);
+	lv_obj_set_style_pad_column(dots,(int32_t)shell_prefs_scale(8U,dpi),0);
+	for(size_t index=0;index<page->page_count;index++){
+		lv_obj_t*mark=lv_obj_create(dots);
+		lv_obj_set_size(mark,dot,dot);
+		lv_obj_set_style_radius(mark,LV_RADIUS_CIRCLE,0);
+		lv_obj_set_style_border_width(mark,0,0);
+		lv_obj_set_style_bg_color(mark,ink,0);
+		lv_obj_set_style_bg_opa(mark,index==page->page?LV_OPA_COVER:LV_OPA_40,0);
+		lv_obj_clear_flag(mark,LV_OBJ_FLAG_CLICKABLE);
+	}
+	arrows[1]=shell_create_launcher_page_button(
+		footer,LV_SYMBOL_RIGHT,shell_launcher_next,page->page+1U<page->page_count,height
+	);
+	for(size_t index=0;index<ARRAY_SIZE(arrows);index++){
+		lv_obj_set_style_bg_opa(arrows[index],LV_OPA_TRANSP,0);
+		lv_obj_set_style_radius(arrows[index],LV_RADIUS_CIRCLE,0);
+		lv_obj_set_style_text_color(lv_obj_get_child(arrows[index],0),ink,0);
+		lv_obj_set_style_text_opa(lv_obj_get_child(arrows[index],0),LV_OPA_30,LV_STATE_DISABLED);
+	}
+	state->mobile_app_previous=arrows[0];
+	state->mobile_app_page=dots;
+	state->mobile_app_next=arrows[1];
+}
+
+/*
+ * The home screen as Android and iOS draw it: a search pill, a page of icons
+ * straight on the wallpaper, and a frosted dock of favourites at the bottom.
+ * A search shows every match in the grid and puts the dock away.
+ */
 static void shell_build_mobile_home(shell_state*state){
-	desktop_shell_launcher_page page;
-	uint32_t columns=state->width>=720?4:state->width>=420?3:2;
-	uint32_t gap=shell_prefs_scale(8,state->prefs.dpi);
-	uint32_t search_h=shell_prefs_scale(40,state->prefs.dpi);
-	uint32_t pad=shell_prefs_scale(8,state->prefs.dpi);
+	uint32_t dpi=state->prefs.dpi;
+	uint32_t edge=shell_prefs_scale(SHELL_MOBILE_EDGE,dpi);
+	uint32_t search_h=shell_prefs_scale(SHELL_MOBILE_SEARCH_HEIGHT,dpi);
+	uint32_t pager_h=shell_prefs_scale(SHELL_MOBILE_PAGER_HEIGHT,dpi);
+	uint32_t cell_h=shell_prefs_scale(SHELL_MOBILE_CELL_HEIGHT,dpi);
 	uint32_t workspace_h=state->height>state->status_h+state->nav_h?
 		state->height-state->status_h-state->nav_h:1U;
-	uint32_t inner_h=workspace_h>pad*2U?workspace_h-pad*2U:workspace_h;
-	/* Workspace already has pad_all; size tiles from the inner content width. */
-	uint32_t avail=state->width>pad*2?state->width-pad*2:state->width;
-	uint32_t cell=(avail>gap*(columns-1))?
-		(avail-gap*(columns-1))/columns:avail/columns;
-	uint32_t tile_h=shell_prefs_scale(72,state->prefs.dpi);
-	uint32_t footer_h=shell_prefs_scale(SHELL_LAUNCHER_FOOTER_HEIGHT,state->prefs.dpi);
-	uint32_t grid_space;
-	uint64_t grid_height;
-	size_t rows;
+	uint32_t avail=state->width>edge*2U?state->width-edge*2U:state->width;
+	uint32_t columns=avail/shell_prefs_scale(SHELL_MOBILE_CELL_WIDTH,dpi);
+	uint32_t cell_w,dock_h=0,grid_top,grid_bottom,grid_space;
+	bool searching=state->search_query_length>0;
+	size_t dock_count,grid_count=0,rows;
+	size_t*grid_apps;
+	desktop_shell_launcher_page page;
+	lv_color_t ink=shell_mobile_overlay_color(state);
 	lv_obj_t*grid,*search;
 	state->mobile_app_grid=NULL;
+	state->mobile_dock=NULL;
 	state->mobile_app_previous=NULL;
 	state->mobile_app_page=NULL;
 	state->mobile_app_next=NULL;
 	state->mobile_task_grid=NULL;
-	if(!cell)cell=1;
-	if(tile_h<48)tile_h=48;
-	if(footer_h<28)footer_h=28;
-	grid_space=inner_h>search_h+gap?inner_h-search_h-gap:0;
-	page=shell_launcher_paginate(
-		state->apps.filtered_count,state->launcher_page,columns,grid_space,
-		gap,tile_h,footer_h,&rows
-	);
-	state->launcher_page=page.page;
-	state->launcher_layout=(shell_launcher_layout){.page=page};
-	grid_height=(uint64_t)rows*tile_h+(rows?rows-1U:0U)*gap;
-	if(grid_height>INT32_MAX)grid_height=INT32_MAX;
+	if(columns<3U)columns=3U;
+	if(columns>6U)columns=6U;
+	cell_w=avail/columns?:1U;
 	shell_clear_children(state->mobile_workspace);
-	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
-	lv_obj_clear_flag(state->mobile_workspace,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_set_scrollbar_mode(state->mobile_workspace,LV_SCROLLBAR_MODE_OFF);
+	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 	search=lv_textarea_create(state->mobile_workspace);
-	lv_obj_set_width(search,LV_PCT(100));
-	lv_obj_set_height(search,(int32_t)search_h);
-	lv_obj_align(search,LV_ALIGN_TOP_MID,0,0);
+	lv_obj_set_size(search,(int32_t)avail,(int32_t)search_h);
+	lv_obj_align(search,LV_ALIGN_TOP_MID,0,(int32_t)(edge/2U));
 	lv_textarea_set_one_line(search,true);
-	lv_obj_set_style_border_width(search,1,0);
-	lv_obj_set_style_pad_hor(search,10,0);
-	lv_obj_set_style_pad_ver(search,6,0);
-	lv_obj_set_style_radius(search,8,0);
+	lv_obj_set_style_radius(search,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_border_width(search,0,0);
+	lv_obj_set_style_bg_color(
+		search,state->prefs.theme==SHELL_PREFS_THEME_LIGHT?lv_color_white():lv_color_black(),0
+	);
+	lv_obj_set_style_bg_opa(search,state->prefs.theme==SHELL_PREFS_THEME_LIGHT?LV_OPA_80:LV_OPA_40,0);
+	lv_obj_set_style_pad_hor(search,(int32_t)shell_prefs_scale(20U,dpi),0);
+	lv_obj_set_style_pad_ver(search,(int32_t)(search_h>shell_prefs_scale(20U,dpi)?
+		(search_h-shell_prefs_scale(20U,dpi))/2U:0U),0);
+	lv_obj_set_style_text_color(search,ink,0);
+	lv_obj_set_style_text_color(search,ink,LV_PART_TEXTAREA_PLACEHOLDER);
+	lv_obj_set_style_text_opa(search,LV_OPA_60,LV_PART_TEXTAREA_PLACEHOLDER);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),0);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),LV_PART_TEXTAREA_PLACEHOLDER);
 	lv_obj_set_scrollbar_mode(search,LV_SCROLLBAR_MODE_OFF);
@@ -3297,90 +3473,47 @@ static void shell_build_mobile_home(shell_state*state){
 	lv_obj_add_event_cb(search,shell_search_focus,LV_EVENT_FOCUSED,NULL);
 	lv_obj_add_event_cb(search,shell_search_defocus,LV_EVENT_DEFOCUSED,NULL);
 	state->search_field=search;
-	grid=lv_obj_create(state->mobile_workspace);
-	lv_obj_set_width(grid,LV_PCT(100));
-	lv_obj_set_height(grid,(int32_t)grid_height);
-	lv_obj_align(grid,LV_ALIGN_TOP_MID,0,(int32_t)(search_h+gap));
-	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(grid,0,0);
-	lv_obj_set_style_pad_all(grid,0,0);
-	lv_obj_set_style_pad_row(grid,(int32_t)gap,0);
-	lv_obj_set_style_pad_column(grid,(int32_t)gap,0);
-	lv_obj_clear_flag(grid,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_set_scrollbar_mode(grid,LV_SCROLLBAR_MODE_OFF);
+	dock_count=searching?0:MIN(MIN((size_t)SHELL_MOBILE_DOCK_SLOTS,(size_t)columns),state->apps.filtered_count);
+	if(dock_count){
+		lv_obj_t*dock=shell_create_mobile_layer(state->mobile_workspace);
+		uint32_t slot_w=avail/SHELL_MOBILE_DOCK_SLOTS;
+		dock_h=shell_prefs_scale(SHELL_MOBILE_ICON_SIZE+24U,dpi);
+		lv_obj_set_size(dock,(int32_t)avail,(int32_t)dock_h);
+		lv_obj_align(dock,LV_ALIGN_BOTTOM_MID,0,-(int32_t)(edge/2U));
+		lv_obj_set_style_radius(dock,(int32_t)shell_prefs_scale(SHELL_MOBILE_DOCK_RADIUS,dpi),0);
+		lv_obj_set_style_bg_color(dock,lv_color_white(),0);
+		lv_obj_set_style_bg_opa(dock,state->prefs.theme==SHELL_PREFS_THEME_LIGHT?LV_OPA_50:LV_OPA_20,0);
+		lv_obj_set_flex_flow(dock,LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_align(dock,LV_FLEX_ALIGN_SPACE_EVENLY,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+		for(size_t slot=0;slot<dock_count;slot++)
+			(void)shell_create_mobile_app(state,dock,state->apps.filtered[slot],slot_w,dock_h,false);
+		state->mobile_dock=dock;
+	}
+	grid_apps=calloc(state->apps.filtered_count?:1U,sizeof(*grid_apps));
+	for(size_t index=dock_count;grid_apps&&index<state->apps.filtered_count;index++)
+		grid_apps[grid_count++]=state->apps.filtered[index];
+	grid_top=edge/2U+search_h+edge;
+	grid_bottom=workspace_h>dock_h+edge?workspace_h-dock_h-edge:workspace_h;
+	grid_space=grid_bottom>grid_top?grid_bottom-grid_top:0;
+	page=shell_launcher_paginate(grid_count,state->launcher_page,columns,grid_space,0,cell_h,pager_h,&rows);
+	state->launcher_page=page.page;
+	state->launcher_layout=(shell_launcher_layout){.page=page};
+	grid=shell_create_mobile_layer(state->mobile_workspace);
+	lv_obj_set_size(grid,(int32_t)avail,(int32_t)MIN((uint64_t)rows*cell_h,(uint64_t)INT32_MAX));
+	lv_obj_align(grid,LV_ALIGN_TOP_MID,0,(int32_t)grid_top);
 	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW_WRAP);
-	lv_obj_set_flex_align(
-		grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START
-	);
+	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START);
 	state->mobile_app_grid=grid;
-	for(size_t slot=0;slot<page.shown;slot++){
-		size_t app_index=state->apps.filtered[page.first+slot];
-		lv_obj_t*app_btn=lv_button_create(grid);
-		lv_obj_t*caption;
-		int32_t label_w=(int32_t)(cell>12?cell-12:cell);
-		lv_obj_set_size(app_btn,(int32_t)cell,(int32_t)tile_h);
-		lv_obj_set_style_min_width(app_btn,(int32_t)cell,0);
-		lv_obj_set_style_max_width(app_btn,(int32_t)cell,0);
-		lv_obj_set_style_clip_corner(app_btn,false,0);
-		lv_obj_set_style_radius(app_btn,10,0);
-		lv_obj_set_style_border_width(app_btn,0,0);
-		lv_obj_set_style_shadow_width(app_btn,0,0);
-		lv_obj_set_style_pad_all(app_btn,4,0);
-		lv_obj_set_style_pad_row(app_btn,2,0);
-		lv_obj_set_flex_flow(app_btn,LV_FLEX_FLOW_COLUMN);
-		lv_obj_set_flex_align(
-			app_btn,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
-		);
-		lv_obj_set_style_bg_opa(app_btn,LV_OPA_COVER,0);
-		lv_obj_set_style_bg_color(app_btn,state->theme.surface_alt,0);
-		lv_obj_set_user_data(app_btn,(void*)(uintptr_t)(app_index+1U));
-		shell_harden_chrome(app_btn);
-		(void)shell_create_icon_tile(
-			state,app_btn,state->apps.items[app_index].program,
-			SHELL_SHORTCUT_ICON_SIZE,SHELL_SHORTCUT_IMAGE_SIZE
-		);
-		caption=lv_label_create(app_btn);
-		aux_lv_label_setup_ttf(
-			caption,aux_lv_font_small(),label_w,gui_i18n_tr(state->apps.items[app_index].name)
-		);
-		lv_obj_set_style_text_align(caption,LV_TEXT_ALIGN_CENTER,0);
-		lv_obj_set_style_text_color(caption,lv_color_hex(0xffffff),0);
-		lv_obj_add_event_cb(
-			app_btn,shell_launch,LV_EVENT_CLICKED,(void*)state->apps.items[app_index].program
-		);
-	}
-	if(page.paged){
-		char page_text[48];
-		uint32_t label_width=avail>footer_h*2U?avail-footer_h*2U:avail;
-		lv_obj_t*footer=lv_obj_create(state->mobile_workspace);
-		lv_obj_t*previous,*indicator,*next;
-		lv_obj_set_size(footer,LV_PCT(100),(int32_t)footer_h);
-		lv_obj_align(footer,LV_ALIGN_BOTTOM_MID,0,0);
-		lv_obj_set_style_bg_opa(footer,LV_OPA_TRANSP,0);
-		lv_obj_set_style_border_width(footer,0,0);
-		lv_obj_set_style_pad_all(footer,0,0);
-		shell_harden_chrome(footer);
-		previous=shell_create_launcher_page_button(
-			footer,LV_SYMBOL_LEFT,shell_launcher_previous,page.page>0,footer_h
-		);
-		state->mobile_app_previous=previous;
-		lv_obj_align(previous,LV_ALIGN_LEFT_MID,0,0);
-		next=shell_create_launcher_page_button(
-			footer,LV_SYMBOL_RIGHT,shell_launcher_next,page.page+1U<page.page_count,footer_h
-		);
-		state->mobile_app_next=next;
-		lv_obj_align(next,LV_ALIGN_RIGHT_MID,0,0);
-		(void)snprintf(page_text,sizeof(page_text),"%zu / %zu",page.page+1U,page.page_count);
-		indicator=lv_label_create(footer);
-		state->mobile_app_page=indicator;
-		aux_lv_label_setup_ttf(indicator,aux_lv_font_normal(),(int32_t)label_width,page_text);
-		lv_obj_set_style_text_color(indicator,state->theme.foreground,0);
-		lv_obj_set_style_text_align(indicator,LV_TEXT_ALIGN_CENTER,0);
-		lv_obj_center(indicator);
-	}
+	for(size_t slot=0;grid_apps&&slot<page.shown;slot++)
+		(void)shell_create_mobile_app(state,grid,grid_apps[page.first+slot],cell_w,cell_h,true);
+	free(grid_apps);
+	if(page.paged)shell_build_mobile_pager(
+		state,&page,(int32_t)(grid_bottom>pager_h?grid_bottom-pager_h:0),avail,pager_h
+	);
 	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->mobile_workspace);
-		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),200,gui_i18n_tr("No applications"));
+		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),0,gui_i18n_tr("No applications"));
+		lv_obj_set_style_text_color(empty,ink,0);
 		lv_obj_align(empty,LV_ALIGN_CENTER,0,0);
 	}
 }
@@ -3632,7 +3765,10 @@ static void shell_build_mobile_tasks(shell_state*state){
 	state->mobile_app_next=NULL;
 	state->mobile_task_grid=NULL;
 	shell_clear_children(state->mobile_workspace);
-	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_COVER,0);
+	state->mobile_dock=NULL;
+	/* Recents dim the wallpaper behind the cards rather than hiding it. */
+	lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_40,0);
 	if(shell_list_windows(state->socket_path,&windows,&count)<0)count=0;
 	/* The manager enumerates shell-owned surfaces as well as applications.
 	 * Keep system chrome out of the task switcher so it cannot be activated
@@ -3650,9 +3786,9 @@ static void shell_build_mobile_tasks(shell_state*state){
 	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
-	lv_obj_set_style_pad_all(grid,(int32_t)shell_prefs_scale(8,state->prefs.dpi),0);
+	lv_obj_set_style_pad_all(grid,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE,state->prefs.dpi),0);
 	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(grid,(int32_t)shell_prefs_scale(8,state->prefs.dpi),0);
+	lv_obj_set_style_pad_row(grid,(int32_t)shell_prefs_scale(14,state->prefs.dpi),0);
 	state->mobile_task_grid=grid;
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
@@ -3681,13 +3817,15 @@ static void shell_build_mobile_tasks(shell_state*state){
 			task_row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,
 			LV_FLEX_ALIGN_CENTER
 		);
-		lv_obj_set_style_pad_column(task_row,6,0);
+		lv_obj_set_style_pad_column(task_row,(int32_t)shell_prefs_scale(10,state->prefs.dpi),0);
 		lv_obj_set_flex_grow(card,1);
 		lv_obj_set_height(card,LV_PCT(100));
 		lv_obj_set_style_bg_color(card,state->theme.surface_alt,0);
+		lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
 		lv_obj_set_style_border_width(card,0,0);
-		lv_obj_set_style_radius(card,8,0);
-		lv_obj_set_style_pad_all(card,8,0);
+		lv_obj_set_style_radius(card,(int32_t)shell_prefs_scale(20,state->prefs.dpi),0);
+		lv_obj_set_style_pad_all(card,(int32_t)shell_prefs_scale(12,state->prefs.dpi),0);
+		lv_obj_set_style_text_color(card,state->theme.foreground,0);
 		lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_set_user_data(card,(void*)(uintptr_t)windows[index].id);
 		lv_obj_set_size(preview_box,LV_PCT(100),(int32_t)preview_max_height);
@@ -3695,7 +3833,8 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_style_bg_color(preview_box,state->theme.surface,0);
 		lv_obj_set_style_bg_opa(preview_box,LV_OPA_COVER,0);
 		lv_obj_set_style_border_width(preview_box,0,0);
-		lv_obj_set_style_radius(preview_box,4,0);
+		lv_obj_set_style_radius(preview_box,(int32_t)shell_prefs_scale(12,state->prefs.dpi),0);
+		lv_obj_set_style_clip_corner(preview_box,true,0);
 		lv_obj_set_style_pad_all(preview_box,0,0);
 		shell_harden_chrome(preview_box);
 		lv_obj_remove_flag(preview_box,LV_OBJ_FLAG_CLICKABLE);
@@ -3707,7 +3846,9 @@ static void shell_build_mobile_tasks(shell_state*state){
 		);
 		lv_obj_set_width(title,LV_PCT(100));
 		lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
-		lv_obj_align(title,LV_ALIGN_BOTTOM_LEFT,0,-18);
+		lv_obj_set_style_text_font(title,aux_lv_font_normal(),0);
+		lv_obj_set_style_text_font(subtitle,aux_lv_font_small(),0);
+		lv_obj_align(title,LV_ALIGN_BOTTOM_LEFT,0,-(int32_t)shell_prefs_scale(18,state->prefs.dpi));
 		snprintf(
 			size_text,sizeof(size_text),"%ux%u",
 			(unsigned)windows[index].width,(unsigned)windows[index].height
@@ -3727,12 +3868,17 @@ static void shell_build_mobile_tasks(shell_state*state){
 		{
 			int32_t close_size=(int32_t)shell_prefs_scale(40,state->prefs.dpi);
 			lv_obj_set_size(close,close_size,close_size);
-			lv_obj_set_style_radius(close,close_size/2,0);
+			lv_obj_set_style_radius(close,LV_RADIUS_CIRCLE,0);
+			lv_obj_set_style_bg_color(close,lv_color_black(),0);
+			lv_obj_set_style_bg_opa(close,LV_OPA_50,0);
+			lv_obj_set_style_border_width(close,0,0);
+			lv_obj_set_style_shadow_width(close,0,0);
+			lv_obj_set_style_text_color(close,lv_color_white(),0);
 		}
 		lv_obj_set_user_data(close,(void*)(uintptr_t)windows[index].id);
 		{
 			lv_obj_t*x=lv_label_create(close);
-			lv_label_set_text(x,"X");
+			lv_label_set_text(x,LV_SYMBOL_CLOSE);
 			lv_obj_center(x);
 		}
 		lv_obj_add_event_cb(
@@ -3772,23 +3918,39 @@ static void shell_build_mobile_app(shell_state*state){
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 }
 
+/* Text and marks drawn straight on the wallpaper: dark on a light theme's, light elsewhere. */
+static lv_color_t shell_mobile_overlay_color(const shell_state*state){
+	if(state->prefs.theme==SHELL_PREFS_THEME_HIGH_CONTRAST)return state->theme.foreground;
+	if(state->prefs.theme==SHELL_PREFS_THEME_LIGHT)return lv_color_hex(0x1c1c1e);
+	return lv_color_white();
+}
+
+/*
+ * Over home and recents the bars are clear so the wallpaper runs edge to edge;
+ * behind an application they take the theme's surface, as a phone's do.
+ */
 static void shell_refresh_mobile_nav(shell_state*state){
-	lv_obj_t*child;
-	size_t index=0;
+	bool solid=state->mobile_view==SHELL_MOBILE_APP;
+	lv_color_t ink=solid?state->theme.foreground:shell_mobile_overlay_color(state);
+	lv_obj_t*bars[]={state->mobile_status,state->mobile_nav};
+	for(size_t bar=0;bar<ARRAY_SIZE(bars);bar++){
+		if(!bars[bar])continue;
+		lv_obj_set_style_bg_color(bars[bar],state->theme.surface,0);
+		lv_obj_set_style_bg_opa(bars[bar],solid?LV_OPA_COVER:LV_OPA_TRANSP,0);
+	}
+	if(state->clock_label)lv_obj_set_style_text_color(state->clock_label,ink,0);
+	if(state->status_icons)lv_obj_set_style_text_color(state->status_icons,ink,0);
 	if(!state->mobile_nav)return;
-	if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES)return;
-	while((child=lv_obj_get_child(state->mobile_nav,(int32_t)index))){
-		lv_obj_t*text=lv_obj_get_child(child,0);
-		bool active=(index==1&&state->mobile_view==SHELL_MOBILE_HOME)||
-			(index==2&&state->mobile_view==SHELL_MOBILE_TASKS);
-		if(active){
-			lv_obj_set_style_bg_color(child,state->theme.accent,0);
-			if(text)lv_obj_set_style_text_color(text,state->theme.accent_text,0);
-		}else{
-			lv_obj_set_style_bg_color(child,state->theme.surface,0);
-			if(text)lv_obj_set_style_text_color(text,state->theme.foreground,0);
+	for(uint32_t index=0;index<lv_obj_get_child_count(state->mobile_nav);index++){
+		lv_obj_t*child=lv_obj_get_child(state->mobile_nav,(int32_t)index);
+		lv_obj_t*mark=child?lv_obj_get_child(child,0):NULL;
+		/* The gesture pill is the bar's only child and has no mark of its own. */
+		if(!mark){
+			if(child)lv_obj_set_style_bg_color(child,ink,0);
+			continue;
 		}
-		index++;
+		lv_obj_set_style_text_color(mark,ink,0);
+		lv_obj_set_style_border_color(mark,ink,0);
 	}
 }
 
@@ -3871,55 +4033,63 @@ static bool shell_update_clock(shell_state*state){
 	return true;
 }
 
-static void shell_layout_status_chrome(shell_state*state,lv_obj_t*brand){
-	bool cutout=state->prefs.cutout_w&&state->prefs.cutout_h;
-	bool cutout_right=false;
-	int32_t pad=(int32_t)shell_prefs_scale(8,state->prefs.dpi);
-	if(cutout){
+/*
+ * The clock leads on the left and the status icons trail on the right, as on
+ * a phone; a cutout on the left half swaps them so the clock clears it.
+ */
+static void shell_build_status_chrome(shell_state*state){
+	uint32_t dpi=state->prefs.dpi;
+	lv_obj_t*bar=state->mobile_status,*trail;
+	bool cutout_left=false;
+	if(state->prefs.cutout_w&&state->prefs.cutout_h){
 		int32_t center=state->prefs.cutout_x+(int32_t)(state->prefs.cutout_w/2);
-		cutout_right=center>=(int32_t)(state->width/2);
+		cutout_left=center<(int32_t)(state->width/2);
 	}
-	if(cutout&&cutout_right){
-		lv_obj_align(state->clock_label,LV_ALIGN_LEFT_MID,pad,0);
-		lv_obj_align(brand,LV_ALIGN_RIGHT_MID,-pad,0);
-		lv_obj_align(state->status_icons,LV_ALIGN_LEFT_MID,pad+56,0);
-		lv_obj_align(state->notif_badge,LV_ALIGN_RIGHT_MID,-(pad+56),0);
-	}else if(cutout){
-		lv_obj_align(state->clock_label,LV_ALIGN_RIGHT_MID,-pad,0);
-		lv_obj_align(brand,LV_ALIGN_LEFT_MID,pad,0);
-		lv_obj_align(state->status_icons,LV_ALIGN_LEFT_MID,pad+56,0);
-		lv_obj_align(state->notif_badge,LV_ALIGN_RIGHT_MID,-(pad+56),0);
-	}else{
-		lv_obj_align(brand,LV_ALIGN_LEFT_MID,pad,0);
-		lv_obj_align(state->status_icons,LV_ALIGN_LEFT_MID,pad+56,0);
-		lv_obj_align(state->notif_badge,LV_ALIGN_RIGHT_MID,-(pad+64),0);
-		lv_obj_align(state->clock_label,LV_ALIGN_RIGHT_MID,-pad,0);
-	}
+	lv_obj_set_style_pad_hor(bar,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE+4U,dpi),0);
+	lv_obj_set_style_pad_ver(bar,0,0);
+	lv_obj_set_flex_flow(bar,cutout_left?LV_FLEX_FLOW_ROW_REVERSE:LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(bar,LV_FLEX_ALIGN_SPACE_BETWEEN,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	state->clock_label=lv_label_create(bar);
+	aux_lv_label_setup_ttf(state->clock_label,aux_lv_font_normal(),0,"--:--");
+	trail=lv_obj_create(bar);
+	lv_obj_set_size(trail,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
+	lv_obj_set_style_bg_opa(trail,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(trail,0,0);
+	lv_obj_set_style_pad_all(trail,0,0);
+	lv_obj_set_style_pad_column(trail,(int32_t)shell_prefs_scale(6U,dpi),0);
+	lv_obj_set_flex_flow(trail,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(trail,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_clear_flag(trail,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_flag(trail,LV_OBJ_FLAG_EVENT_BUBBLE);
+	state->notif_badge=lv_label_create(trail);
+	aux_lv_label_setup_ttf(state->notif_badge,aux_lv_font_small(),0,"");
+	lv_obj_set_style_bg_color(state->notif_badge,state->theme.accent,0);
+	lv_obj_set_style_bg_opa(state->notif_badge,LV_OPA_COVER,0);
+	lv_obj_set_style_text_color(state->notif_badge,state->theme.accent_text,0);
+	lv_obj_set_style_radius(state->notif_badge,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_pad_hor(state->notif_badge,(int32_t)shell_prefs_scale(6U,dpi),0);
+	state->status_icons=lv_label_create(trail);
+	aux_lv_label_setup_ttf(state->status_icons,aux_lv_font_small(),0,"");
 }
 
 static void shell_build_mobile_nav_buttons(shell_state*state){
 	if(!state->mobile_nav||state->prefs.nav==SHELL_PREFS_NAV_GESTURES)return;
 	shell_clear_children(state->mobile_nav);
 	lv_obj_set_flex_flow(state->mobile_nav,LV_FLEX_FLOW_ROW);
-	lv_obj_set_style_pad_all(
-		state->mobile_nav,(int32_t)shell_prefs_scale(4,state->prefs.dpi),0
+	lv_obj_set_flex_align(
+		state->mobile_nav,LV_FLEX_ALIGN_SPACE_EVENLY,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER
 	);
-	shell_create_nav_button(state->mobile_nav,gui_i18n_tr("Back"),shell_nav_back,false);
-	shell_create_nav_button(
-		state->mobile_nav,gui_i18n_tr("Home"),shell_nav_home,
-		state->mobile_view==SHELL_MOBILE_HOME
-	);
-	shell_create_nav_button(
-		state->mobile_nav,gui_i18n_tr("Tasks"),shell_nav_tasks,
-		state->mobile_view==SHELL_MOBILE_TASKS
-	);
+	lv_obj_set_style_pad_all(state->mobile_nav,0,0);
+	/* Back, home, recents: the order accessibility reads the bar in. */
+	shell_create_nav_button(state->mobile_nav,SHELL_NAV_GLYPH_BACK,shell_nav_back);
+	shell_create_nav_button(state->mobile_nav,SHELL_NAV_GLYPH_HOME,shell_nav_home);
+	shell_create_nav_button(state->mobile_nav,SHELL_NAV_GLYPH_TASKS,shell_nav_tasks);
 	shell_refresh_mobile_nav(state);
 }
 
 static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	uint32_t workspace_y;
 	uint32_t workspace_h,shade_height,shade_limit;
-	lv_obj_t*brand;
 	shell_update_safe_area(state);
 	workspace_y=state->status_h;
 	workspace_h=state->height>state->status_h+state->nav_h?
@@ -3938,18 +4108,8 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_set_style_pad_all(state->mobile_status,0,0);
 	lv_obj_add_flag(state->mobile_status,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(state->mobile_status,shell_status_event,LV_EVENT_ALL,NULL);
-	brand=lv_label_create(state->mobile_status);
-	aux_lv_label_setup_ttf(brand,aux_lv_font_normal(),48,"Aux");
-	state->status_icons=lv_label_create(state->mobile_status);
-	aux_lv_label_setup_ttf(state->status_icons,aux_lv_font_small(),80,"");
-	lv_obj_set_style_text_color(state->status_icons,state->theme.muted,0);
-	state->notif_badge=lv_label_create(state->mobile_status);
-	aux_lv_label_setup_ttf(state->notif_badge,aux_lv_font_small(),32,"");
-	lv_obj_set_style_text_color(state->notif_badge,state->theme.accent,0);
-	state->clock_label=lv_label_create(state->mobile_status);
-	aux_lv_label_setup_ttf(state->clock_label,aux_lv_font_normal(),64,"--:--");
+	shell_build_status_chrome(state);
 	shell_harden_chrome(state->mobile_status);
-	shell_layout_status_chrome(state,brand);
 	state->mobile_nav=lv_obj_create(screen);
 	lv_obj_set_size(state->mobile_nav,(int32_t)state->width,(int32_t)state->nav_h);
 	lv_obj_align(state->mobile_nav,LV_ALIGN_BOTTOM_LEFT,0,0);
@@ -3959,25 +4119,27 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_add_event_cb(state->mobile_nav,shell_gesture_event,LV_EVENT_ALL,NULL);
 	shell_harden_chrome(state->mobile_nav);
 	if(state->prefs.nav==SHELL_PREFS_NAV_GESTURES){
+		/* The home indicator: a short rounded bar, as iOS and gesture Android draw it. */
 		lv_obj_t*indicator=lv_obj_create(state->mobile_nav);
 		lv_obj_set_size(
 			indicator,
-			(int32_t)shell_prefs_scale(96,state->prefs.dpi),
-			(int32_t)shell_prefs_scale(4,state->prefs.dpi)
+			(int32_t)shell_prefs_scale(120,state->prefs.dpi),
+			(int32_t)shell_prefs_scale(5,state->prefs.dpi)
 		);
-		lv_obj_set_style_bg_color(indicator,state->theme.muted,0);
-		lv_obj_set_style_radius(indicator,2,0);
+		lv_obj_set_style_bg_opa(indicator,LV_OPA_COVER,0);
+		lv_obj_set_style_radius(indicator,LV_RADIUS_CIRCLE,0);
 		lv_obj_set_style_border_width(indicator,0,0);
+		lv_obj_clear_flag(indicator,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_center(indicator);
 	}else shell_build_mobile_nav_buttons(state);
 	state->mobile_workspace=lv_obj_create(screen);
 	lv_obj_set_size(state->mobile_workspace,(int32_t)state->width,(int32_t)workspace_h);
 	lv_obj_align(state->mobile_workspace,LV_ALIGN_TOP_LEFT,0,(int32_t)workspace_y);
 	lv_obj_set_style_bg_color(state->mobile_workspace,state->theme.background,0);
+	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(state->mobile_workspace,0,0);
-	lv_obj_set_style_pad_all(
-		state->mobile_workspace,(int32_t)shell_prefs_scale(8,state->prefs.dpi),0
-	);
+	lv_obj_set_style_radius(state->mobile_workspace,0,0);
+	lv_obj_set_style_pad_all(state->mobile_workspace,0,0);
 	lv_obj_clear_flag(state->mobile_workspace,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_scrollbar_mode(state->mobile_workspace,LV_SCROLLBAR_MODE_OFF);
 	lv_obj_add_flag(state->mobile_workspace,LV_OBJ_FLAG_CLICKABLE);
@@ -3989,11 +4151,14 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	);
 	lv_obj_align(state->mobile_shade,LV_ALIGN_TOP_LEFT,0,-(int32_t)state->shade_height);
 	lv_obj_set_style_bg_color(state->mobile_shade,state->theme.surface,0);
-	lv_obj_set_style_bg_opa(state->mobile_shade,LV_OPA_COVER,0);
+	/* Nearly opaque: the home screen must not read through the tiles. */
+	lv_obj_set_style_bg_opa(state->mobile_shade,(lv_opa_t)245,0);
 	lv_obj_set_style_border_width(state->mobile_shade,0,0);
-	lv_obj_set_style_pad_all(state->mobile_shade,10,0);
+	lv_obj_set_style_radius(state->mobile_shade,(int32_t)shell_prefs_scale(28,state->prefs.dpi),0);
+	lv_obj_set_style_pad_all(state->mobile_shade,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE,state->prefs.dpi),0);
 	lv_obj_set_flex_flow(state->mobile_shade,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(state->mobile_shade,8,0);
+	lv_obj_set_style_pad_row(state->mobile_shade,(int32_t)shell_prefs_scale(12,state->prefs.dpi),0);
+	lv_obj_set_style_text_color(state->mobile_shade,state->theme.foreground,0);
 	lv_obj_add_flag(state->mobile_shade,LV_OBJ_FLAG_HIDDEN);
 	shell_filter_apps(state);
 	shell_refresh_mobile_workspace(state);
@@ -4930,11 +5095,17 @@ static int shell_publish_mobile_workspace_accessibility(shell_state*state){
 			GUI_ACCESSIBILITY_ACTION_FOCUS,
 			DESKTOP_SHELL_PRODUCTION_COMMAND_FOCUS_SEARCH,0
 		)<0)return -1;
-		if(state->mobile_app_grid)for(size_t slot=0;;slot++){
-			lv_obj_t*button=lv_obj_get_child(state->mobile_app_grid,(int32_t)slot);
+		/* The page of icons, then the dock; an application sits in one of them only. */
+		for(size_t slot=0,container=0;container<2U;slot++){
+			lv_obj_t*list=container?state->mobile_dock:state->mobile_app_grid;
+			lv_obj_t*button=list?lv_obj_get_child(list,(int32_t)slot):NULL;
 			uintptr_t stored;
 			size_t index;
-			if(!button)break;
+			if(!button){
+				container++;
+				slot=SIZE_MAX;
+				continue;
+			}
 			stored=(uintptr_t)lv_obj_get_user_data(button);
 			if(!stored)continue;
 			index=(size_t)(stored-1U);
