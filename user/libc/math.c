@@ -204,18 +204,22 @@ float acosf(float x){
 
 double acos(double x){ return (double)acosf((float)x); }
 
+static void qsort_swap(unsigned char*first,unsigned char*second,size_t size){
+	while(size--){
+		unsigned char value=*first;
+		*first++=*second;
+		*second++=value;
+	}
+}
+
+/*
+ * A stable insertion sort that swaps neighbours, so elements of any size
+ * sort; one larger than a fixed scratch buffer used to be left unsorted.
+ */
 void qsort(void*base,size_t nmemb,size_t size,int(*compar)(const void*,const void*)){
 	unsigned char*bytes=(unsigned char*)base;
-	unsigned char tmp[64];
-	size_t i,j,k;
-	if(!base||!compar||size==0||size>sizeof(tmp))return;
-	for(i=1;i<nmemb;i++){
-		for(k=0;k<size;k++)tmp[k]=bytes[i*size+k];
-		j=i;
-		while(j>0&&compar(bytes+(j-1)*size,tmp)>0){
-			for(k=0;k<size;k++)bytes[j*size+k]=bytes[(j-1)*size+k];
-			j--;
-		}
-		for(k=0;k<size;k++)bytes[j*size+k]=tmp[k];
-	}
+	if(!base||!compar||size==0)return;
+	for(size_t i=1;i<nmemb;i++)
+		for(size_t j=i;j>0&&compar(bytes+(j-1)*size,bytes+j*size)>0;j--)
+			qsort_swap(bytes+(j-1)*size,bytes+j*size,size);
 }
