@@ -312,8 +312,8 @@ static bool emit_sub(ipcbus_subctl*c,struct ipcbus_recv_ent*ent){
 	ipcbus_sub*sub=c->sub;
 	uint8_t bits=c->bits,both=IPCBUS_SUBCTL_HANGUP|IPCBUS_SUBCTL_UP;
 	if(bits&IPCBUS_SUBCTL_LOST){
-		emit(ent,IPCBUS_MSG_LOST,sub->cookie,(int64_t)sub->lost);
-		sub->lost=0;
+		emit(ent,IPCBUS_MSG_LOST,sub->cookie,(int64_t)c->lost);
+		c->lost=0;
 		bits&=~IPCBUS_SUBCTL_LOST;
 	}else if((bits&both)==both&&c->up_last){
 		emit(ent,IPCBUS_MSG_HANGUP,sub->cookie,0);

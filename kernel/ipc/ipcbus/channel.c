@@ -62,10 +62,10 @@ void ipcbus_sub_put(ipcbus_sub*sub){
  * one queued last if nothing was queued for it since, else one at the end,
  * so the change never overtakes what was sent before it.
  */
-static void sub_report_locked(ipcbus_sub*sub,uint8_t bit){
+static ipcbus_subctl*sub_report_locked(ipcbus_sub*sub,uint8_t bit){
 	ipcbus_conn*conn=sub->conn;
 	ipcbus_subctl*c=&sub->ctl[sub->last],*other=&sub->ctl[sub->last^1];
-	if(sub->dead||conn->closed)return;
+	if(sub->dead||conn->closed)return NULL;
 	if(c->q.queued&&c->mark!=sub->sent){
 		if(!other->q.queued){
 			sub->last^=1;
@@ -80,17 +80,19 @@ static void sub_report_locked(ipcbus_sub*sub,uint8_t bit){
 	else if(bit==IPCBUS_SUBCTL_HANGUP)c->up_last=false;
 	c->mark=sub->sent;
 	if(!c->q.queued)ipcbus_conn_queue_locked(conn,&c->q);
+	return c;
 }
 
 static void sub_report(ipcbus_sub*sub,uint8_t bit){
 	spinlock_lock(&sub->conn->lock);
-	sub_report_locked(sub,bit);
+	(void)sub_report_locked(sub,bit);
 	spinlock_unlock(&sub->conn->lock);
 }
 
+// counted on the record that tells of it, which a record moved to the end takes along
 static void sub_lose_locked(ipcbus_sub*sub){
-	sub->lost++;
-	sub_report_locked(sub,IPCBUS_SUBCTL_LOST);
+	ipcbus_subctl*c=sub_report_locked(sub,IPCBUS_SUBCTL_LOST);
+	if(c)c->lost++;
 }
 
 void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit){
@@ -580,8 +582,8 @@ int ipcbus_activation_failed(ipcbus_sub*sub,const char*path,const char*name,int 
 	ipcbus_entry*e;
 	bool asked;
 	int r;
-	// an errno, as callers are told it
-	if(sub->mode!=IPCBUS_SUB_ACTIVATOR||error<=0||error>=4096)return EINVAL;
+	// an errno, as callers are told it, never one of the kernel's own restart codes from 512 on
+	if(sub->mode!=IPCBUS_SUB_ACTIVATOR||error<=0||error>=512)return EINVAL;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,false,&e)))return r;
 	// only the activator that would be asked, not another whose prefix covers the name too
 	spinlock_lock(&ipcbus_prefix_lock);

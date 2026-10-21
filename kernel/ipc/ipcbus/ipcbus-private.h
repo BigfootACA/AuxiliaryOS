@@ -302,6 +302,8 @@ typedef struct ipcbus_subctl{
 	bool up_last;
 	// the subscription's sent when it last took a change
 	uint64_t mark;
+	// events lost since the messages before this record, which it reports
+	uint64_t lost;
 }ipcbus_subctl;
 
 // what a subscription is to
@@ -341,7 +343,6 @@ struct ipcbus_sub{
 	// under conn->lock
 	bool dead;
 	unsigned queued;
-	uint64_t lost;
 	// messages ever queued for it, which tells what a record is behind
 	uint64_t sent;
 	/*
