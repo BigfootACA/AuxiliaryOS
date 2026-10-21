@@ -875,6 +875,76 @@ static void test_property_many(int bus){
 	ipcbus_close(props[1]);
 }
 
+/* ------------------------------------------------------------ shared names */
+
+static unsigned acquired[4],name_lost[4];
+
+// answers with which method it is, 1 to 3, and counts its name's comings and goings
+static int32_t sharer(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	unsigned who=(unsigned)(uintptr_t)ud;
+	(void)bus;
+	if(!call){
+		if(msg->type==IPCBUS_MSG_NAME_ACQUIRED)acquired[who]++;
+		if(msg->type==IPCBUS_MSG_NAME_LOST)name_lost[who]++;
+		return 0;
+	}
+	return (int32_t)who;
+}
+
+static int32_t answered_by;
+static bool answered;
+
+static void on_shared(int bus,int async,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)async;(void)ud;
+	answered_by=msg->error?-msg->error:msg->status;
+	answered=true;
+}
+
+// a call to Shared from caller, while every bus that may serve it is polled
+static int32_t call_shared(int caller,const int*buses,unsigned n){
+	answered=false;
+	if(ipcbus_call_method_async(caller,PATH "/shared","Shared",NULL,on_shared,NULL)<0)return -errno;
+	for(unsigned tries=0;tries<200&&!answered;tries++){
+		ipcbus_poll(caller,0);
+		for(unsigned i=0;i<n;i++)ipcbus_poll(buses[i],0);
+		ipcbus_poll(caller,5);
+	}
+	return answered?answered_by:-ETIMEDOUT;
+}
+
+static void poll_all(const int*buses,unsigned n){
+	for(unsigned i=0;i<n;i++)while(ipcbus_poll(buses[i],0)>0);
+}
+
+static void test_shared_names(void){
+	int caller=ipcbus_create(),b[4]={-1,ipcbus_create(),ipcbus_create(),ipcbus_create()},m[4]={-1,-1,-1,-1};
+	const int*servers=b+1;
+	m[1]=ipcbus_create_method_ex(b[1],PATH "/shared","Shared",IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_QUEUE,sharer,(void*)1);
+	poll_all(servers,3);
+	check(m[1]>=0&&acquired[1]==1&&ipcbus_method_owns(m[1])==1,"a method sharing its name hears it is its own");
+	errno=0;
+	check(ipcbus_create_method(b[2],PATH "/shared","Shared",sharer,(void*)2)<0&&errno==EEXIST,"one that does not wait is refused");
+	m[2]=ipcbus_create_method_ex(b[2],PATH "/shared","Shared",IPCBUS_REG_QUEUE,sharer,(void*)2);
+	check(m[2]>=0&&ipcbus_method_owns(m[2])==0&&call_shared(caller,servers,3)==1,"one that waits is queued, and the owner serves");
+	m[3]=ipcbus_create_method_ex(b[3],PATH "/shared","Shared",IPCBUS_REG_REPLACE,sharer,(void*)3);
+	poll_all(servers,3);
+	check(m[3]>=0&&name_lost[1]==1&&acquired[3]==1&&ipcbus_method_owns(m[1])==0&&call_shared(caller,servers,3)==3,
+		"one that replaces takes it from an owner that allows it, who is told");
+	ipcbus_close(m[3]);
+	poll_all(servers,3);
+	check(acquired[1]==2&&!acquired[2]&&call_shared(caller,servers,3)==1,"the one replaced, having asked to wait, is next");
+	ipcbus_close(m[1]);
+	poll_all(servers,3);
+	check(acquired[2]==1&&call_shared(caller,servers,3)==2,"then the one queued first");
+	errno=0;
+	check(ipcbus_create_method_ex(b[3],PATH "/shared","Shared",IPCBUS_REG_REPLACE,sharer,(void*)3)<0&&errno==EEXIST,
+		"an owner that does not allow it is not replaced");
+	ipcbus_close(m[2]);
+	check(call_shared(caller,servers,3)==-ENOENT,"and once all are gone, nobody serves it");
+	for(unsigned i=1;i<4;i++)ipcbus_destroy(b[i]);
+	ipcbus_destroy(caller);
+}
+
 /* ----------------------------------------------------------------- policy */
 
 #define OWNED "/ktest/owned"
@@ -994,6 +1064,7 @@ void test_ipcbus(void){
 	if(ready)test_oneway(bus);
 	test_property_many(bus);
 	test_policy(bus);
+	test_shared_names();
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;

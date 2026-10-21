@@ -51,14 +51,51 @@ ipcbus_method*ipcbus_method_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,
 	m->priv=priv;
 	m->klock=(spinlock)spinlock_initiator;
 	m->idle=wait_queue_initiator("ipcbus-kmethod");
+	m->nctl.kind=IPCBUS_Q_NAME;
 	return m;
 }
 
-int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+#define NAME_FLAGS (IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE)
+
+/*
+ * Tell a method's bus it got or lost its name, entry->lock held: one record
+ * per method, saying what changed since it was read. Only methods made
+ * with one of NAME_FLAGS hear of it.
+ */
+static void name_notice_locked(ipcbus_method*m,uint8_t bit){
+	ipcbus_conn*conn=m->conn;
+	if(!(m->flags&NAME_FLAGS)||!conn)return;
+	spinlock_lock(&conn->lock);
+	if(!m->dead&&!conn->closed){
+		m->nbits|=bit;
+		m->acquired_last=bit==IPCBUS_NAME_ACQUIRED;
+		if(!m->nctl.queued)ipcbus_conn_queue_locked(conn,&m->nctl);
+	}
+	spinlock_unlock(&conn->lock);
+}
+
+// the name goes to m, entry->lock held; e->m is NULL or was taken over
+static void take_name_locked(ipcbus_entry*e,ipcbus_method*m){
+	e->m=m;
+	name_notice_locked(m,IPCBUS_NAME_ACQUIRED);
+	ipcbus_entry_changed_locked(e,true);
+}
+
+bool ipcbus_method_owns(ipcbus_method*m){
+	bool owns;
+	spinlock_lock(&m->entry->lock);
+	owns=m->entry->m==m;
+	spinlock_unlock(&m->entry->lock);
+	return owns;
+}
+
+int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	ipcbus_method*m;
 	ipcbus_entry*e;
 	int r;
 	*out=NULL;
+	// kernel methods neither queue nor give way
+	if(flags&~NAME_FLAGS||(flags&&(fn||!conn)))return EINVAL;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e)))return r;
 	if(!(m=ipcbus_method_new(conn,e,cookie,fn,priv))){
 		ipcbus_entry_put(e);
@@ -66,16 +103,32 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	}
 	// the method holds its own reference now
 	ipcbus_entry_put(e);
-	spinlock_lock(&e->lock);
-	if(e->m){
-		spinlock_unlock(&e->lock);
-		ipcbus_method_put(m);
-		return EEXIST;
-	}
+	m->flags=flags;
 	m->bus=bus?file_ref(bus):NULL;
 	if(conn)ipcbus_sender_current(&m->owner,conn);
-	e->m=m;
-	ipcbus_entry_changed_locked(e,true);
+	spinlock_lock(&e->lock);
+	if(e->m){
+		ipcbus_method*old=e->m;
+		if((flags&IPCBUS_REG_REPLACE)&&(old->flags&IPCBUS_REG_ALLOW_REPLACE)){
+			// taken over: one that would rather wait is next in line
+			if(old->flags&IPCBUS_REG_QUEUE){
+				list_queue_push_head(&e->waiting,&old->wnode);
+				old->waiting=true;
+			}
+			name_notice_locked(old,IPCBUS_NAME_LOST);
+		}else if(flags&IPCBUS_REG_QUEUE){
+			list_queue_push(&e->waiting,&m->wnode);
+			m->waiting=true;
+			spinlock_unlock(&e->lock);
+			*out=m;
+			return 0;
+		}else{
+			spinlock_unlock(&e->lock);
+			ipcbus_method_put(m);
+			return EEXIST;
+		}
+	}
+	take_name_locked(e,m);
 	spinlock_unlock(&e->lock);
 	*out=m;
 	return 0;
@@ -84,13 +137,31 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 void ipcbus_method_destroy(ipcbus_method*m){
 	list_queue trash=list_queue_initiator,failed=list_queue_initiator;
 	ipcbus_conn*conn=m->conn;
+	ipcbus_entry*e=m->entry;
 	list*l;
-	spinlock_lock(&m->entry->lock);
-	if(m->entry->m==m){
-		m->entry->m=NULL;
-		ipcbus_entry_changed_locked(m->entry,false);
+	spinlock_lock(&e->lock);
+	if(m->waiting){
+		list_queue_remove(&e->waiting,&m->wnode);
+		m->waiting=false;
 	}
-	spinlock_unlock(&m->entry->lock);
+	if(e->m==m){
+		// the next in line has it now, or nobody does
+		if((l=list_queue_pop(&e->waiting))){
+			ipcbus_method*next=container_of(l,ipcbus_method,wnode);
+			next->waiting=false;
+			take_name_locked(e,next);
+		}else{
+			e->m=NULL;
+			ipcbus_entry_changed_locked(e,false);
+		}
+	}
+	spinlock_unlock(&e->lock);
+	if(conn){
+		spinlock_lock(&conn->lock);
+		ipcbus_conn_discard_ctl_locked(conn,&m->nctl,&trash);
+		m->nbits=0;
+		spinlock_unlock(&conn->lock);
+	}
 	if(m->fn){
 		// the handler's data may go once this returns
 		spinlock_lock(&m->klock);

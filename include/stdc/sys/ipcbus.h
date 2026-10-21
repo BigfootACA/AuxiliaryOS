@@ -94,6 +94,9 @@ enum ipcbus_msg_type{
 	 * than 0 refuses.
 	 */
 	IPCBUS_MSG_SET    = 8,
+	// to a method made with IPCBUS_REG_QUEUE and its kin: the name is its own now, or no longer
+	IPCBUS_MSG_NAME_ACQUIRED = 9,
+	IPCBUS_MSG_NAME_LOST     = 10,
 };
 
 // what kind of object a name is, as ipcbus_msg_hdr.kind and listings say
@@ -196,6 +199,20 @@ struct ipcbus_recv_ent{
 #define IPCBUS_REG_PREFIX   0x4U
 #define IPCBUS_REG_NAMES    0x8U
 #define IPCBUS_REG_MONITOR  0x10U
+
+/*
+ * ipcbus_method, how it shares its name with others wanting it, as D-Bus
+ * names do. ALLOW_REPLACE lets someone asking with REPLACE take the name
+ * over; QUEUE waits for a name that is taken instead of failing with
+ * EEXIST. The method that has the name serves new calls, and one that
+ * loses it still answers what it already had. A method made with any of
+ * these hears IPCBUS_MSG_NAME_ACQUIRED when the name is its own, at once
+ * if it is, and IPCBUS_MSG_NAME_LOST when it is taken over; one taken
+ * over that asked to QUEUE goes to the head of the queue.
+ */
+#define IPCBUS_REG_ALLOW_REPLACE 0x20U
+#define IPCBUS_REG_REPLACE       0x40U
+#define IPCBUS_REG_QUEUE         0x80U
 
 // ipcbus_channel, ipcbus_subscribe, ipcbus_method
 struct ipcbus_reg_args{
@@ -400,6 +417,8 @@ struct ipcbus_prop_many_args{
  * /kernel/ipcbus List shows with it; len 0 takes it away.
  */
 #define IPCBUS_CTL_DESCRIBE 3
+// on a method: 1 when the name is its own, 0 while it waits for it or lost it
+#define IPCBUS_CTL_METHOD_OWNER 4
 
 struct ipcbus_describe_args{
 	uint64_t data;

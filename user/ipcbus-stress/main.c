@@ -23,6 +23,8 @@
  *   watcher     names watched, events and changes taken by prefix, and
  *               everything monitored, all opened and closed again; each
  *               message checked for the name it is about
+ *   sharer      one method name wanted by several, replacing each other
+ *               and waiting in line for it, which clients call
  *
  * Every answer and event is checked. What may fail is only what a server
  * dying or being slow explains, ENOENT, ECONNRESET, ETIMEDOUT and the like,
@@ -71,11 +73,11 @@
 #define NAMES_PATH "/stress/names"
 #define PROP_PATH "/stress/prop"
 
-typedef enum role{R_SERVER,R_MTSERVER,R_CLIENT,R_MTCLIENT,R_PUBLISHER,R_SUBSCRIBER,R_NAMER,R_PROPOWNER,R_PROPCLIENT,R_WATCHER,ROLES}role;
-static const char*const role_names[ROLES]={"server","mtserver","client","mtclient","publisher","subscriber","namer","propowner","propclient","watcher"};
+typedef enum role{R_SERVER,R_MTSERVER,R_CLIENT,R_MTCLIENT,R_PUBLISHER,R_SUBSCRIBER,R_NAMER,R_PROPOWNER,R_PROPCLIENT,R_WATCHER,R_SHARER,ROLES}role;
+static const char*const role_names[ROLES]={"server","mtserver","client","mtclient","publisher","subscriber","namer","propowner","propclient","watcher","sharer"};
 // how many of each, the ones that only use names the others made times the scale given
-static const unsigned role_count[ROLES]={SERVERS,1,CLIENTS,MTCLIENTS,PUBLISHERS,SUBSCRIBERS,NAMERS,PROP_OWNERS,PROP_CLIENTS,2};
-static const bool role_scales[ROLES]={false,false,true,true,false,true,true,false,true,false};
+static const unsigned role_count[ROLES]={SERVERS,1,CLIENTS,MTCLIENTS,PUBLISHERS,SUBSCRIBERS,NAMERS,PROP_OWNERS,PROP_CLIENTS,2,3};
+static const bool role_scales[ROLES]={false,false,true,true,false,true,true,false,true,false,false};
 
 /*
  * Errors that servers dying and coming back, or being slow, explain, and
@@ -93,6 +95,7 @@ typedef struct counters{
 	uint64_t prop_reads,prop_writes,prop_owner_writes,prop_changes,prop_reviews,prop_remade;
 	uint64_t prop_batches,prop_pairs_read;
 	uint64_t watched_names,watched_events,watched_changes,monitored;
+	uint64_t shared_calls,name_changes;
 	uint64_t errors[E_COUNT];
 	uint64_t fails;
 }counters;
@@ -555,6 +558,17 @@ static void client_shm(void){
 	count(shm,1);
 }
 
+// whoever has the shared name answers, as an echo
+static void client_shared(void){
+	ipcbus_result res={.timeout_ms=CALL_TIMEOUT};
+	size_t size=client_size();
+	uint64_t seed=encode_blob(size);
+	if(sync_call("/stress/shared","Svc",&res))return;
+	if(!same_blob(res.value,size,seed))fail("shared name's answer differs",0,(long)size);
+	ipcbus_result_release(cl_bus,&res);
+	count(shared_calls,1);
+}
+
 // to a server that may be dying, or to the kernel
 static void client_oneway(void){
 	uint32_t server=below(&rng,SERVERS+2);
@@ -636,8 +650,9 @@ static void run_client(void){
 		else if(r<66)client_kernel();
 		else if(r<74)client_defer();
 		else if(r<84)client_fd();
-		else if(r<96)client_shm();
-		else if(r<99)client_oneway();
+		else if(r<94)client_shm();
+		else if(r<96)client_oneway();
+		else if(r<99)client_shared();
 		else{
 			ipcbus_destroy(cl_bus);
 			cl_bus=new_bus();
@@ -1260,6 +1275,54 @@ static void run_watcher(void){
 	if(open_fds()!=fds)fail("descriptors left open",0,(long)open_fds()-(long)fds);
 }
 
+/* --------------------------------------------------------------- sharers */
+
+#define SHARED_PATH "/stress/shared"
+
+static unsigned share_acquired,share_lost;
+
+// echoes, and keeps count of the name coming and going
+static int32_t on_share(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)ud;
+	if(!call){
+		if(msg->type==IPCBUS_MSG_NAME_ACQUIRED)share_acquired++;
+		else if(msg->type==IPCBUS_MSG_NAME_LOST)share_lost++;
+		else fail("a method's notice of no kind",0,msg->type);
+		count(name_changes,1);
+		return 0;
+	}
+	return srv_echo(bus,call,msg,NULL);
+}
+
+static void run_sharer(void){
+	static const uint32_t ways[]={
+		IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_QUEUE,
+		IPCBUS_REG_REPLACE|IPCBUS_REG_ALLOW_REPLACE,
+		IPCBUS_REG_QUEUE,
+		IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE,
+	};
+	int bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MAX),m=-1;
+	if(bus<0)fail("ipcbus_create",errno,0);
+	while(!over()){
+		if(m<0){
+			uint32_t way=ways[below(&rng,4)];
+			if((m=ipcbus_create_method_ex(bus,SHARED_PATH,"Svc",way,on_share,NULL))<0){
+				// a name taken by one that does not give way, and we would not wait
+				if(errno!=EEXIST||(way&IPCBUS_REG_QUEUE))fail("ipcbus_create_method_ex",errno,(long)way);
+				count(errors[E_EXIST],1);
+			}
+		}
+		if(ipcbus_poll(bus,(int)below(&rng,20))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);
+		if(m>=0&&!below(&rng,16)){
+			int owns=ipcbus_method_owns(m);
+			if(owns<0)fail("ipcbus_method_owns",errno,0);
+			ipcbus_close(m);
+			m=-1;
+		}
+	}
+	ipcbus_destroy(bus);
+}
+
 /* ----------------------------------------------------------- controller */
 
 typedef struct child{
@@ -1300,6 +1363,7 @@ static pid_t spawn(child*c){
 		case R_PROPOWNER:run_propowner();break;
 		case R_PROPCLIENT:run_propclient();break;
 		case R_WATCHER:run_watcher();break;
+		case R_SHARER:run_sharer();break;
 		default:break;
 	}
 	fflush(stdout);
@@ -1387,6 +1451,8 @@ static void summary(unsigned seconds){
 	printf("ipcbus stress: watched names %llu events %llu changes %llu monitored %llu\n",
 		(unsigned long long)c.watched_names,(unsigned long long)c.watched_events,
 		(unsigned long long)c.watched_changes,(unsigned long long)c.monitored);
+	printf("ipcbus stress: shared name calls %llu passed on %llu times\n",
+		(unsigned long long)c.shared_calls,(unsigned long long)c.name_changes);
 	printf("ipcbus stress: expected errors:");
 	for(int i=0;i<E_COUNT;i++)printf(" %s %llu",expected_names[i],(unsigned long long)c.errors[i]);
 	printf("\n");

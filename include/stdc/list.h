@@ -164,6 +164,8 @@ extern int list_obj_strip(list**lst,list*item);
  * is actually good for.
  */
 extern void list_queue_push(list_queue*q,list*item);
+// to the front, to come out next
+extern void list_queue_push_head(list_queue*q,list*item);
 extern list*list_queue_pop(list_queue*q);
 extern void list_queue_remove(list_queue*q,list*item);
 #if defined(HAVE_bool)

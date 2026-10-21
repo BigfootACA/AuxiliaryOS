@@ -120,6 +120,8 @@ enum ipcbus_qkind{
 	IPCBUS_Q_DESC,
 	IPCBUS_Q_SUB,
 	IPCBUS_Q_REPLY,
+	// a method's record of getting or losing its name
+	IPCBUS_Q_NAME,
 };
 
 typedef struct ipcbus_qnode{
@@ -214,6 +216,8 @@ struct ipcbus_entry{
 	ipcbus_channel*ch;
 	ipcbus_method*m;
 	ipcbus_property*prop;
+	// methods waiting for m's name, the next to have it first
+	list_queue waiting;
 	list_queue subs;
 	// a channel's last event, a property's last version
 	uint64_t seq;
@@ -231,6 +235,10 @@ struct ipcbus_channel{
 	ipcbus_sender owner;
 	ipcbus_pvalue*desc;
 };
+
+// ipcbus_method.nbits: what a method's record of its name has to report
+#define IPCBUS_NAME_ACQUIRED 0x1
+#define IPCBUS_NAME_LOST     0x2
 
 // ipcbus_subctl.bits: what a subscription's control record has to report
 #define IPCBUS_SUBCTL_LOST   0x1
@@ -307,6 +315,14 @@ struct ipcbus_method{
 	// who made it, 0 for the kernel, and what it says it is, under entry->lock
 	ipcbus_sender owner;
 	ipcbus_pvalue*desc;
+	// IPCBUS_REG_ALLOW_REPLACE, REPLACE and QUEUE; under entry->lock, on its waiting list
+	uint32_t flags;
+	list wnode;
+	bool waiting;
+	// under conn->lock: getting and losing its name, to tell its bus
+	ipcbus_qnode nctl;
+	uint8_t nbits;
+	bool acquired_last;
 	// a user method: set under conn->lock once no new call may queue
 	bool dead;
 	// a kernel method
@@ -645,7 +661,10 @@ extern int ipcbus_property_read_path(const char*path,ipcbus_writer*w,int*count);
 extern int ipcbus_pvalue_spill(ipcbus_conn*conn,const ipcbus_pvalue*value,ipcbus_desc**out);
 
 // method.c
-extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
+// flags are IPCBUS_REG_ALLOW_REPLACE, REPLACE and QUEUE, for a bus's method
+extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
+// whether a method has its name, rather than waiting for it or having lost it
+extern bool ipcbus_method_owns(ipcbus_method*m);
 // one in no namespace, for e, which only whoever holds it can call
 extern ipcbus_method*ipcbus_method_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv);
 extern void ipcbus_method_destroy(ipcbus_method*m);

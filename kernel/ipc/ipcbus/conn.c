@@ -320,6 +320,15 @@ static bool emit_sub(ipcbus_subctl*c,struct ipcbus_recv_ent*ent){
 	return bits!=0;
 }
 
+// a method's record of its name, one entry at a time, in the order things happened
+static bool emit_name(ipcbus_method*m,struct ipcbus_recv_ent*ent){
+	uint8_t bits=m->nbits,both=IPCBUS_NAME_ACQUIRED|IPCBUS_NAME_LOST;
+	uint8_t bit=(bits&both)==both?(m->acquired_last?IPCBUS_NAME_LOST:IPCBUS_NAME_ACQUIRED):bits;
+	emit(ent,bit==IPCBUS_NAME_ACQUIRED?IPCBUS_MSG_NAME_ACQUIRED:IPCBUS_MSG_NAME_LOST,m->cookie,0);
+	m->nbits=bits&~bit;
+	return m->nbits!=0;
+}
+
 static void release_locked(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,size_t*bad){
 	for(size_t i=0;i<nrelease;i++){
 		ipcbus_desc*d=ipcbus_pool_find_locked(&conn->pool,release[i]);
@@ -376,6 +385,13 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 			ipcbus_subctl*c=container_of(q,ipcbus_subctl,q);
 			// it stays at the head until it has said everything
 			if(c->bits&&emit_sub(c,&ents[n++]))continue;
+			list_queue_pop(&conn->queue);
+			q->queued=false;
+			continue;
+		}
+		if(q->kind==IPCBUS_Q_NAME){
+			ipcbus_method*m=container_of(q,ipcbus_method,nctl);
+			if(m->nbits&&emit_name(m,&ents[n++]))continue;
 			list_queue_pop(&conn->queue);
 			q->queued=false;
 			continue;

@@ -122,6 +122,9 @@ typedef enum reg_kind{
 	REG_METHOD,
 }reg_kind;
 
+// how a method shares its name
+#define METHOD_FLAGS (IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE)
+
 static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
 	struct ipcbus_reg_args a;
@@ -135,7 +138,7 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(a.reserved)return -EINVAL;
 	if(kind==REG_SUBSCRIBE)r=ipcbus_sub_flags(a.flags&~(uint32_t)IPCBUS_CLOEXEC,&mode,&what);
-	else if(a.flags&~(uint32_t)IPCBUS_CLOEXEC)r=EINVAL;
+	else if(a.flags&~(uint32_t)(IPCBUS_CLOEXEC|(kind==REG_METHOD?METHOD_FLAGS:0)))r=EINVAL;
 	if(r)return -r;
 	// one to a prefix names no object
 	if(mode==IPCBUS_SUB_NAME)r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name);
@@ -159,7 +162,7 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 		}break;
 		default:{
 			ipcbus_method*m;
-			if(!(r=ipcbus_method_create(conn,bus,path,name,a.cookie,NULL,NULL,&m)))
+			if(!(r=ipcbus_method_create(conn,bus,path,name,a.cookie,a.flags&METHOD_FLAGS,NULL,NULL,&m)))
 				fd=publish(&ipcbus_method_ops,m,"anon_inode:[ipcbus-method]",a.flags);
 		}break;
 	}
@@ -788,6 +791,14 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if(op==IPCBUS_CTL_DESCRIBE)return -describe(mm,(int)(intn_t)fd,uarg);
+	if(op==IPCBUS_CTL_METHOD_OWNER){
+		file*fo=fd_get((int)(intn_t)fd);
+		intn_t owns;
+		if(!fo)return -EBADF;
+		owns=fo->ops==&ipcbus_method_ops&&fo->private?ipcbus_method_owns(fo->private):-EBADF;
+		file_unref(fo);
+		return owns;
+	}
 	if(op==IPCBUS_CTL_PROPERTY_FLAGS){
 		file*fo=fd_get((int)(intn_t)fd);
 		uint32_t flags;

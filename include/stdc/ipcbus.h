@@ -164,6 +164,15 @@ extern int ipcbus_watch_names(int bus,const char*prefix,ipcbus_event_cb cb,void*
 extern int ipcbus_monitor(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
 
 extern int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata);
+/*
+ * With IPCBUS_REG_ALLOW_REPLACE, REPLACE and QUEUE, a method that shares
+ * its name as D-Bus names are shared. Its callback then also hears
+ * IPCBUS_MSG_NAME_ACQUIRED and NAME_LOST, with call NULL. A method
+ * waiting in the queue gets no calls until the name is its own;
+ * ipcbus_method_owns says whether it is: 1, 0, or -1 and errno.
+ */
+extern int ipcbus_create_method_ex(int bus,const char*path,const char*name,uint32_t flags,ipcbus_method_cb cb,void*userdata);
+extern int ipcbus_method_owns(int method);
 extern int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer);
 extern int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w);
 /*

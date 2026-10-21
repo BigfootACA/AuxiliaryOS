@@ -430,11 +430,19 @@ int ipcbus_monitor(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata){
 }
 
 int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata){
+	return ipcbus_create_method_ex(bus,path,name,0,cb,userdata);
+}
+
+int ipcbus_create_method_ex(int bus,const char*path,const char*name,uint32_t flags,ipcbus_method_cb cb,void*userdata){
 	if(!cb){
 		errno=EINVAL;
 		return -1;
 	}
-	return do_register(bus,path,name,REC_METHOD,0,(void*)cb,userdata);
+	return do_register(bus,path,name,REC_METHOD,flags,(void*)cb,userdata);
+}
+
+int ipcbus_method_owns(int method){
+	return ipcbus_sys_ctl(method,IPCBUS_CTL_METHOD_OWNER,NULL);
 }
 
 uint64_t ipcbus_bus_id(int bus){
@@ -999,6 +1007,11 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 			status=rec->cb.method(lib->fd,&call,&msg,rec->userdata);
 			if(!call.answered&&!call.deferred)(void)ipcbus_reply(&call,status,NULL);
 		}break;
+		case IPCBUS_MSG_NAME_ACQUIRED:
+		case IPCBUS_MSG_NAME_LOST:
+			// a method that shares its name hears of it with no call
+			if(rec&&!rec->dead&&rec->kind==REC_METHOD)(void)rec->cb.method(lib->fd,NULL,&msg,rec->userdata);
+		break;
 		case IPCBUS_MSG_SET:{
 			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
 			ipcbus_call call={.bus=lib->fd,.id=h->call_id};

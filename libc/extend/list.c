@@ -433,6 +433,16 @@ void list_queue_push(list_queue*q,list*item){
 	q->count++;
 }
 
+void list_queue_push_head(list_queue*q,list*item){
+	if(unlikely(!q||!item))return;
+	item->prev=NULL;
+	item->next=q->head;
+	if(q->head)q->head->prev=item;
+	else q->tail=item;
+	q->head=item;
+	q->count++;
+}
+
 list*list_queue_pop(list_queue*q){
 	list*item;
 	if(unlikely(!q)||!(item=q->head))return NULL;

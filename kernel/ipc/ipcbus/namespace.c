@@ -168,6 +168,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 			fresh->kind=kind;
 			fresh->lock=(spinlock)spinlock_initiator;
 			mutex_init(&fresh->wlock,"ipcbus-property");
+			fresh->waiting=list_queue_initiator;
 			fresh->subs=list_queue_initiator;
 			continue;
 		}

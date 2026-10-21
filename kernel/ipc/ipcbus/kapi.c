@@ -42,7 +42,7 @@ int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,v
 	if(!out||!fn)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_method_create(NULL,NULL,path,name,0,fn,priv,out);
+	return ipcbus_method_create(NULL,NULL,path,name,0,0,fn,priv,out);
 }
 
 void ipcbus_kmethod_destroy(ipcbus_kmethod*m){
