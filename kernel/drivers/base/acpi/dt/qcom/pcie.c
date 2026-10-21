@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* PCIe host bridges (PCIx), their child devices and the QPPX power device. */
 
-#include"pcie.h"
+#include"../acpi-dt.h"
 
 #define PCIE_HID "PNP0A08"
 #define PCIE_CID "PNP0A03"
@@ -42,9 +42,6 @@ static const char*const pcie_wcn_compatibles[]={
 	"qcom,wcn7860-pmu",
 	"qcom,wcn7850-pmu",
 };
-
-/* Whether PCIe firmware owns the root bridges; see pcie_firmware_probe(). */
-static bool pcie_firmware;
 
 static uint32_t pcie_eisa_id(const char*id){
 	uint32_t vendor=0,product=0;
@@ -181,13 +178,6 @@ static size_t pcie_firmware_bridges(const acpi_dt_context*context,acpi_dt_pcie_r
 	return count>ACPI_PCIE_MAX?ACPI_PCIE_MAX:count;
 }
 
-void pcie_firmware_probe(const acpi_dt_context*context){
-	const acpi_dt_services*services=&context->services;
-	acpi_dt_pcie_root roots[ACPI_PCIE_MAX];
-	size_t count;
-	pcie_firmware=services->pcie_bridges&&!services->pcie_bridges(services->context,roots,ACPI_PCIE_MAX,&count);
-}
-
 static bool pcie_qcppx_layout(const void*fdt,int node,uint64_t*dbi){
 	uint64_t config,config_size,base,size;
 	if(acpi_dt_get_reg_by_name(fdt,node,"config",&config,&config_size))return false;
@@ -220,7 +210,6 @@ int pcie_wcn_pmu(const void*fdt){
 
 int pcie_qcppx_bridge(const void*fdt){
 	uint64_t dbi,domain;
-	if(pcie_firmware)return -1;
 	for(int node=fdt_next_node(fdt,-1,NULL);node>=0;node=fdt_next_node(fdt,node,NULL)){
 		if(!acpi_dt_is_pci_host_bridge(fdt,node)||!acpi_dt_is_enabled(fdt,node))continue;
 		if(acpi_dt_get_integer(fdt,node,"linux,pci-domain",&domain)||domain)continue;
@@ -267,8 +256,15 @@ static void pcie_resolve(const acpi_dt_context*context,acpi_dt_pcie*pcie){
 	const void*fdt=context->fdt;
 	acpi_dt_pcie_root roots[ACPI_PCIE_MAX];
 	size_t count=pcie_firmware_bridges(context,roots);
+	int qcppx=pcie_qcppx_bridge(fdt);
 	for(size_t i=0;i<pcie->count;i++){
 		acpi_dt_pcie_bridge*bridge=&pcie->entries[i];
+		/* The next OS's QPPX owns this bridge whoever trained its link, as
+		 * the platform firmware describes it. */
+		if(bridge->node==qcppx){
+			pcie_bridge_from_tree(fdt,i,bridge);
+			continue;
+		}
 		/* The tree is only the fallback: its warnings would misreport a
 		 * bridge whose owner describes it. */
 		if(count!=pcie->count){
@@ -514,7 +510,6 @@ static void pcie_write_device(aml_bytes*scope,acpi_dt_context*context,const acpi
 
 static void pcie_begin(aml_bytes*scope,acpi_dt_context*context){
 	context->pcie.count=0;
-	pcie_firmware_probe(context);
 }
 
 static void pcie_add(aml_bytes*scope,acpi_dt_context*context,int node,size_t index){

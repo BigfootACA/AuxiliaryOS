@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /* Platform extension plug-in (PEP0) and the processor aggregator (AGR0). */
 
-#include"pcie.h"
+#include"../acpi-dt.h"
 #include<stdarg.h>
 #include<stdio.h>
 
@@ -759,8 +759,6 @@ static void pep_begin(aml_bytes*scope,acpi_dt_context*context){
 	aml_bytes device,resources;
 	const void*fdt=context->fdt;
 	if(!context->topology.core_count)return;
-	/* Runs before the PCIe provider, and pep_add_pcie_device() asks for QPPX. */
-	pcie_firmware_probe(context);
 	aml_bytes_init(&device);
 	aml_gen_name_string8(&device,"_HID",PEP_HID);
 	aml_gen_name_string8(&device,"_CID",PEP_CID);
