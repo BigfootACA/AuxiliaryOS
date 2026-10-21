@@ -183,6 +183,11 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 	}
 	call->reply_flags=flags;
 	call->reply_len=len;
+	// nobody waits for it
+	if(call->noreply){
+		call->replied=true;
+		return 0;
+	}
 	if(len<=call->cap&&!call->to_pool){
 		if(call->kreply)memcpy(call->kreply,buf,len);
 		else if(len&&(r=mm_copy_to_user(call->mm,call->ureply,buf,len)))return r;

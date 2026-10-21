@@ -90,6 +90,8 @@ struct ipcbus_call{
 	bool answered;
 	bool deferred;
 	bool heap;
+	// a one way call: answering it does nothing
+	bool noreply;
 };
 
 // a message ready to go: the encoded value and the descriptors it names
@@ -534,7 +536,8 @@ static int reply_payload(ipcbus_call*call,int32_t status,const payload*p,uint32_
 		.flags=flags,
 	};
 	int r=0;
-	if(call->heap||!fold_reply(&a,call->bus))r=ipcbus_sys_reply(call->bus,&a);
+	if(call->noreply);
+	else if(call->heap||!fold_reply(&a,call->bus))r=ipcbus_sys_reply(call->bus,&a);
 	call->answered=true;
 	if(call->heap)free(call);
 	return r<0?-1:0;
@@ -657,6 +660,27 @@ static int call_payload(ipcbus_lib*lib,const char*path,const char*name,const pay
 		res->handle=a.reply_handle;
 	}else res->value=ipcbus_view_root(res->space,a.reply_len,&res->fds);
 	return 0;
+}
+
+static int call_oneway(ipcbus_lib*lib,const char*path,const char*name,const payload*p){
+	struct ipcbus_call_args a={0};
+	fill_call(&a,path,name,p);
+	a.flags|=IPCBUS_CALL_NOREPLY;
+	return ipcbus_sys_call(lib->fd,&a)<0?-1:0;
+}
+
+int ipcbus_call_method_oneway(int bus,const char*path,const char*name,const ipcbus_value*args){
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	if(!lib||from_tree(lib,args,&p))return -1;
+	return call_oneway(lib,path,name,&p);
+}
+
+int ipcbus_call_method_oneway_writer(int bus,const char*path,const char*name,ipcbus_writer*w){
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	if(!lib||from_writer(w,&p))return -1;
+	return call_oneway(lib,path,name,&p);
 }
 
 int ipcbus_call_method(int bus,const char*path,const char*name,const ipcbus_value*args,ipcbus_result*result){
@@ -887,7 +911,7 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 	switch(ent->type){
 		case IPCBUS_MSG_CALL:{
 			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
-			ipcbus_call call={.bus=lib->fd,.id=h->call_id};
+			ipcbus_call call={.bus=lib->fd,.id=h->call_id,.noreply=(h->flags&IPCBUS_MSGF_NOREPLY)!=0};
 			int32_t status;
 			if(!rec||rec->dead||rec->kind!=REC_METHOD){
 				(void)ipcbus_reply(&call,-ENOENT,NULL);

@@ -87,7 +87,7 @@ static const char*const expected_names[E_COUNT]={"ENOENT","ECONNRESET","ETIMEDOU
 
 // counted by every process, in memory they all share
 typedef struct counters{
-	uint64_t calls,async,cancelled,kernel,fdpass,shm,deferred;
+	uint64_t calls,async,cancelled,kernel,fdpass,shm,deferred,oneway;
 	uint64_t sends,events,lost,hangups;
 	uint64_t names,resubscribed,rebuilt;
 	uint64_t prop_reads,prop_writes,prop_owner_writes,prop_changes,prop_reviews,prop_remade;
@@ -554,6 +554,17 @@ static void client_shm(void){
 	count(shm,1);
 }
 
+// to a server that may be dying, or to the kernel
+static void client_oneway(void){
+	uint32_t server=below(&rng,SERVERS+2);
+	char path[32];
+	encode_blob(client_size());
+	if(server<=SERVERS)server_path(path,sizeof(path),server);
+	else snprintf(path,sizeof(path),"/kernel/ipcbus");
+	if(ipcbus_call_method_oneway_writer(cl_bus,path,server<=SERVERS?"Echo":"Ping",&cw)<0)expect_error("oneway",errno);
+	else count(oneway,1);
+}
+
 static void on_async_done(int bus,int async,const ipcbus_message*msg,void*ud){
 	async_call*c=ud;
 	(void)bus;
@@ -624,7 +635,8 @@ static void run_client(void){
 		else if(r<66)client_kernel();
 		else if(r<74)client_defer();
 		else if(r<84)client_fd();
-		else if(r<99)client_shm();
+		else if(r<96)client_shm();
+		else if(r<99)client_oneway();
 		else{
 			ipcbus_destroy(cl_bus);
 			cl_bus=new_bus();
@@ -1284,10 +1296,10 @@ static void print_stats(const char*what,const int64_t*s){
 static void summary(unsigned seconds){
 	counters c=*shared;
 	printf("ipcbus stress: %u s, %u processes, %u killed and restarted\n",seconds,nchildren,kills);
-	printf("ipcbus stress: calls %llu async %llu cancelled %llu kernel %llu fd %llu shm %llu deferred %llu\n",
+	printf("ipcbus stress: calls %llu async %llu cancelled %llu kernel %llu fd %llu shm %llu deferred %llu oneway %llu\n",
 		(unsigned long long)c.calls,(unsigned long long)c.async,(unsigned long long)c.cancelled,
 		(unsigned long long)c.kernel,(unsigned long long)c.fdpass,(unsigned long long)c.shm,
-		(unsigned long long)c.deferred);
+		(unsigned long long)c.deferred,(unsigned long long)c.oneway);
 	printf("ipcbus stress: sends %llu events %llu lost %llu hangups %llu names %llu resubscribed %llu rebuilt %llu\n",
 		(unsigned long long)c.sends,(unsigned long long)c.events,(unsigned long long)c.lost,
 		(unsigned long long)c.hangups,(unsigned long long)c.names,(unsigned long long)c.resubscribed,

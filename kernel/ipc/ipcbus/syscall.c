@@ -345,8 +345,8 @@ static void call_release(ipcbus_conn*conn,const struct ipcbus_call_args*a){
  * The arguments shared by both kinds of call, checked once what they give
  * back has gone back: a release is never lost to a call that fails.
  */
-static int call_check(mm_struct*mm,const struct ipcbus_call_args*a,char*path,char*name){
-	if(a->flags&~(uint32_t)IPCBUS_CLOEXEC||a->nfds>IPCBUS_MAX_FDS)return EINVAL;
+static int call_check(mm_struct*mm,const struct ipcbus_call_args*a,uint32_t flags,char*path,char*name){
+	if(a->flags&~flags||a->nfds>IPCBUS_MAX_FDS)return EINVAL;
 	if(a->len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
 	if(a->len&&!a->data)return EFAULT;
 	return ipcbus_copy_names(mm,(uintn_t)a->path,(uintn_t)a->name,path,name);
@@ -451,6 +451,34 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 	return publish(&ipcbus_async_ops,p,"anon_inode:[ipcbus-async]",a->flags);
 }
 
+// a call nobody waits for: a kernel method's answer goes nowhere, a bus method gets no pending call
+static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const struct ipcbus_call_args*a){
+	file*files[IPCBUS_MAX_FDS];
+	int r;
+	if(m->fn){
+		uint64_t stack[KERNEL_REQUEST_STACK/8];
+		ipcbus_kcall kc={.req_len=a->len,.mm=mm,.noreply=true};
+		int32_t status;
+		uint8_t*req;
+		if((r=kernel_request(mm,a,stack,&req)))return r;
+		kc.req=req;
+		ipcbus_sender_current(&kc.who,conn);
+		r=ipcbus_kmethod_invoke(m,&kc,&status);
+		kernel_request_done(stack,req);
+		return r;
+	}
+	if((r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files)))return r;
+	ipcbus_msg msg={
+		.data={.mm=mm,.uaddr=(uintn_t)a->data,.len=a->len},
+		.files=files,
+		.nfiles=(uint16_t)a->nfds,
+	};
+	ipcbus_sender_current(&msg.who,conn);
+	r=ipcbus_call_oneway(m,&msg);
+	ipcbus_files_put(files,a->nfds);
+	return r;
+}
+
 static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus_call_args*a){
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_pending*p;
@@ -515,7 +543,7 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
-	if((r=call_check(mm,&a,path,name))||(a.reply_cap&&!a.reply&&(r=EFAULT))||
+	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NOREPLY,path,name))||(a.reply_cap&&!a.reply&&(r=EFAULT))||
 		(a.reply_fds_cap>IPCBUS_MAX_FDS&&(r=EINVAL))){
 		file_unref(bus);
 		return -r;
@@ -527,7 +555,8 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	a.reply_nfds=0;
 	a.reply_flags=0;
 	if(!(r=ipcbus_call_lookup(path,name,&m))){
-		r=m->fn?call_kernel(conn,m,mm,&a):call_user(conn,m,mm,&a);
+		if(a.flags&IPCBUS_CALL_NOREPLY)r=call_oneway(conn,m,mm,&a);
+		else r=m->fn?call_kernel(conn,m,mm,&a):call_user(conn,m,mm,&a);
 		ipcbus_method_put(m);
 	}
 	// even a failed call says how long the answer it could not take was
@@ -552,7 +581,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
-	if((r=call_check(mm,&a,path,name))||(r=ipcbus_call_lookup(path,name,&m))){
+	if((r=call_check(mm,&a,IPCBUS_CLOEXEC,path,name))||(r=ipcbus_call_lookup(path,name,&m))){
 		file_unref(bus);
 		return -r;
 	}

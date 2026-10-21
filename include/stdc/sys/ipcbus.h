@@ -102,6 +102,8 @@ enum ipcbus_object{
 #define IPCBUS_MSGF_MONITOR   0x2
 // an answer that is an error, see IPCBUS_REPLY_ERROR
 #define IPCBUS_MSGF_ERROR     0x4
+// a call nobody waits for an answer to, see IPCBUS_CALL_NOREPLY
+#define IPCBUS_MSGF_NOREPLY   0x8
 
 /*
  * What the kernel writes at the start of each message in the pool. The
@@ -251,6 +253,14 @@ struct ipcbus_send_args{
 	uint64_t to;
 };
 
+/*
+ * ipcbus_call: a one way call, which returns once the call is queued and
+ * gets no answer. The server sees it with IPCBUS_MSGF_NOREPLY and call_id
+ * 0, and has nothing to answer. It takes no room among a bus's calls
+ * waiting for answers, only in its pool: ENOBUFS when that is full.
+ */
+#define IPCBUS_CALL_NOREPLY 0x1U
+
 struct ipcbus_call_args{
 	uint64_t path;
 	uint64_t name;
@@ -261,7 +271,7 @@ struct ipcbus_call_args{
 	uint32_t nfds;
 	// ipcbus_call_async: echoed in the REPLY
 	uint64_t cookie;
-	// IPCBUS_CLOEXEC, for the async descriptor and received fds
+	// IPCBUS_CLOEXEC, for the async descriptor and received fds; IPCBUS_CALL_NOREPLY
 	uint32_t flags;
 	// ipcbus_call: 0 or less waits for as long as it takes
 	int32_t timeout_ms;

@@ -177,6 +177,12 @@ extern int ipcbus_call_method(int bus,const char*path,const char*name,const ipcb
 extern int ipcbus_call_method_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_result*result);
 // closes the answer's descriptors not taken over, and gives its space back
 extern void ipcbus_result_release(int bus,ipcbus_result*result);
+/*
+ * A one way call: returns once it is on its way and gets no answer. Its
+ * method sees it as any call, and whatever it answers goes nowhere.
+ */
+extern int ipcbus_call_method_oneway(int bus,const char*path,const char*name,const ipcbus_value*args);
+extern int ipcbus_call_method_oneway_writer(int bus,const char*path,const char*name,ipcbus_writer*w);
 extern int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbus_value*args,ipcbus_done_cb cb,void*userdata);
 extern int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_done_cb cb,void*userdata);
 // for later asynchronous calls on this bus, as ipcbus_result.timeout_ms

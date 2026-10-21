@@ -368,6 +368,38 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
 	return r;
 }
 
+/*
+ * A one way call: queued in the server as any call is, checked where it
+ * lands and with its descriptors, but with no call waiting on it, so
+ * nothing answers it and nothing is kept once it is queued.
+ */
+int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*in){
+	file*files[IPCBUS_MAX_FDS];
+	ipcbus_conn*server=m->conn;
+	ipcbus_msg msg=*in;
+	ipcbus_desc*d=NULL;
+	int r;
+	msg.type=m->call_type;
+	msg.flags|=IPCBUS_MSGF_NOREPLY;
+	msg.cookie=m->cookie;
+	msg.call_id=0;
+	spinlock_lock(&server->lock);
+	if(m->dead)r=ENOENT;
+	else if(server->closed)r=ECONNRESET;
+	else r=ipcbus_conn_reserve_locked(server,&msg,&d);
+	spinlock_unlock(&server->lock);
+	if(r)return r;
+	if(!(r=ipcbus_conn_fill(server,d,&msg,NULL))&&
+		!(r=ipcbus_prepare(ipcbus_conn_payload(server,d),msg.data.len,msg.files,msg.nfiles,files))){
+		r=ipcbus_conn_attach(server,d,files,msg.nfiles);
+		ipcbus_files_put(files,msg.nfiles);
+	}
+	if(!r)ipcbus_monitor(m->entry,&msg,ipcbus_conn_payload(server,d));
+	// a server that went meanwhile drops it
+	r=ipcbus_conn_commit(server,d,r);
+	return r==EPIPE?ECONNRESET:r;
+}
+
 int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms){
 	uint64_t deadline=0,now;
 	int r=0,w;

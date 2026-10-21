@@ -480,6 +480,8 @@ struct ipcbus_kcall{
 	bool replied;
 	// IPCBUS_MSGF_ERROR for an error answer
 	uint32_t reply_flags;
+	// a one way call: an answer goes nowhere
+	bool noreply;
 	// a kernel property's review: the value being written, the request's own bytes
 	ipcbus_pvalue*value;
 	// the method's name, for monitors
@@ -648,6 +650,8 @@ extern ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool
 // called once at task init: calls come from a cache of their own after that
 extern void ipcbus_pending_cache_init(void);
 extern int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*msg);
+// a call to a bus's method that nobody waits for an answer to
+extern int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*msg);
 extern int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms);
 extern void ipcbus_call_abandon(ipcbus_pending*p);
 extern void ipcbus_call_finish(ipcbus_pending*p,int error,int32_t status);

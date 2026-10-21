@@ -162,6 +162,23 @@ static int32_t srv_shm(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud
 	return status;
 }
 
+static int32_t counted;
+static bool count_answered;
+
+// one way, and whatever it answers goes nowhere
+static int32_t srv_count(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)ud;
+	if(msg->flags&IPCBUS_MSGF_NOREPLY)counted++;
+	if(!ipcbus_reply(call,1,NULL))count_answered=true;
+	return 0;
+}
+
+// how many one way calls came, and whether answering them looked like it worked
+static int32_t srv_counted(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)call;(void)msg;(void)ud;
+	return count_answered?counted:-counted;
+}
+
 #define TEST_ERROR "org.auxiliaryos.Test.Error.Missing"
 
 static int32_t srv_fail(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
@@ -261,7 +278,7 @@ static int serve(void){
 		{"Echo",srv_echo},{"Creds",srv_creds},{"Big",srv_big},{"Silent",srv_silent},
 		{"Later",srv_later},{"Kick",srv_kick},{"Fd",srv_fd},{"Shm",srv_shm},{"Die",srv_die},
 		{"Seen",srv_seen},{"Bump",srv_bump},{"Unlock",srv_unlock},
-		{"Fail",srv_fail},{"BadFail",srv_bad_fail},
+		{"Fail",srv_fail},{"BadFail",srv_bad_fail},{"Count",srv_count},{"Counted",srv_counted},
 	};
 	int bus=ipcbus_create();
 	if(bus<0)return 1;
@@ -819,6 +836,24 @@ static void test_errors(int bus){
 	check(ipcbus_call_method(bus,PATH,"BadFail",NULL,NULL)<0&&errno==EBADMSG,"an error answer not shaped as one is refused");
 }
 
+static void test_oneway(int bus){
+	ipcbus_result res={0};
+	bool sent=true;
+	for(int i=0;i<10;i++)sent=sent&&!ipcbus_call_method_oneway(bus,PATH,"Count",NULL);
+	check(sent,"one way calls go without waiting");
+	check(!ipcbus_call_method(bus,PATH,"Counted",NULL,&res)&&res.status==10,
+		"the method sees them in order before a later call, and answering them is harmless");
+	ipcbus_result_release(bus,&res);
+	check(!ipcbus_call_method_oneway(bus,"/kernel/ipcbus","Ping",NULL),"a kernel method takes one too");
+	errno=0;
+	check(ipcbus_call_method_oneway(bus,PATH,"Nothing",NULL)<0&&errno==ENOENT,"one to nobody fails");
+	{
+		struct ipcbus_call_args a={.path=(uintptr_t)PATH,.name=(uintptr_t)"Count",.flags=IPCBUS_CALL_NOREPLY};
+		errno=0;
+		check(ipcbus_sys_call_async(bus,&a)<0&&errno==EINVAL,"an asynchronous call cannot be one way");
+	}
+}
+
 static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
@@ -850,6 +885,7 @@ void test_ipcbus(void){
 	if(ready)test_watching(bus);
 	if(ready)test_listing(bus,child);
 	if(ready)test_errors(bus);
+	if(ready)test_oneway(bus);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;
