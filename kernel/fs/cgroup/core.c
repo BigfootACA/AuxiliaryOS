@@ -105,12 +105,6 @@ void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
 	// what a parent killed meanwhile made goes with it, as if the fork had failed
 	bool kill=kill_pending(parent),changed=false;
 	spinlock_lock(&cgroup_lock);
-	/*
-	 * Against the group it was forked in, whatever moved it since: a kill
-	 * going on then may have walked the tasks before it was one of them,
-	 * and one begun since did too.
-	 */
-	kill|=seen->killing||kills_locked(was)!=seen->kills||killing_locked(was);
 	// a thread goes where the rest of its process went while it was made
 	if(parent&&child->tgid==parent->tgid&&child->cgroup_live&&(to=of_locked(parent))!=of_locked(child)){
 		changed|=account_locked(of_locked(child),-1);
@@ -118,6 +112,14 @@ void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
 		old=child->cgroup;
 		child->cgroup=to==&cgroup_root?NULL:cgroup_get_locked(to);
 	}
+	/*
+	 * Still in the group it was forked in, against that group: a kill
+	 * going on then may have walked the tasks before it was one of them,
+	 * and one begun since did too. Moved out of it, a kill there is not
+	 * its: one before it went either reached it in the walk, or reached
+	 * its parent, still there, whose SIGKILL is seen above.
+	 */
+	if(of_locked(child)==was)kill|=seen->killing||kills_locked(was)!=seen->kills||killing_locked(was);
 	// and one going on where it is now, which may have walked past it as well
 	kill|=killing_locked(of_locked(child));
 	spinlock_unlock(&cgroup_lock);
@@ -250,13 +252,36 @@ static size_t collect(pid_t pid,bool thread,cgroup*below,task***out,int*error){
 	return n;
 }
 
+// how many times a process is moved again for threads it made meanwhile, before it is left as it is
+#define ATTACH_TRIES 8
+
+static bool live_in_locked(const task*t,cgroup*cg);
+
+/*
+ * Whether process pid has a running thread outside cg, both locks held:
+ * one made after the move collected its threads, and started while the
+ * thread that made it was still where it was, so nothing took it along.
+ */
+static bool strays_locked(pid_t pid,cgroup*cg){
+	list*l;
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t->tgid==pid&&live_in_locked(t,of_locked(t))&&of_locked(t)!=cg)return true;
+	}while((l=list_next(l)));
+	return false;
+}
+
 int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	task**tasks,*cur=task_current();
-	cgroup**old=NULL;
-	bool changed=false;
+	cgroup**old;
+	bool changed,strays;
+	unsigned tries=0;
 	size_t n;
-	int r=0;
+	int r;
 	if(pid<=0)return ESRCH;
+	again:
+	old=NULL;
+	changed=strays=false;
 	if(!(n=collect(pid,thread,NULL,&tasks,&r))){
 		free(tasks);
 		return r?:ESRCH;
@@ -277,6 +302,12 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 		old[i]=t->cgroup;
 		t->cgroup=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	}
+	// a process goes whole: a thread it made meanwhile follows, or the move is made again
+	if(!r&&!thread){
+		sched_lock_acquire();
+		strays=strays_locked(pid,cg);
+		sched_lock_release();
+	}
 	spinlock_unlock(&cgroup_lock);
 	for(size_t i=0;i<n;i++){
 		if(old)cgroup_put(old[i]);
@@ -285,6 +316,7 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	free(old);
 	free(tasks);
 	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	if(strays&&++tries<ATTACH_TRIES)goto again;
 	return r;
 }
 
