@@ -1269,6 +1269,12 @@ static void wm_destroy_frame(wm_state*state,wm_frame*frame){
 		state->frame_count--;
 }
 
+static void wm_activate_new_frame(wm_state*state,wm_frame*frame){
+	if(wm_manager_activate(state,frame->client_id,true)<0)return;
+	(void)wm_restack_frame(state,frame);
+	state->raised_focus_id=frame->client_id;
+}
+
 static int wm_create_frame(
 	wm_state*state,const struct window_ioctl_window*client
 ){
@@ -1365,6 +1371,8 @@ static int wm_create_frame(
 	 * Kernel focus stays on the previous client until a click. Raising the
 	 * focused window every step then restacks that older client over this
 	 * frame. Activate the new client and remember it so it stays on top.
+	 * The kernel focuses only a visible window, so a client that draws its
+	 * first frame before showing itself is activated when it shows.
 	 */
 	{
 		struct window_ioctl_desktop active;
@@ -1374,10 +1382,8 @@ static int wm_create_frame(
 				&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&active
 			)==0&&active.id==client->desktop_id;
 		}
-		if(on_active&&wm_manager_activate(state,frame->client_id,true)==0){
-			(void)wm_restack_frame(state,frame);
-			state->raised_focus_id=frame->client_id;
-		}
+		if(on_active&&!frame->visible)frame->activate_on_show=true;
+		else if(on_active)wm_activate_new_frame(state,frame);
 	}
 	return 0;
 }
@@ -1432,6 +1438,10 @@ static int wm_update_frame(
 		if(!resized)wm_update_chrome_layout(frame);
 		if(wm_present_frame_chrome(frame)<0)return -1;
 		frame->chrome_pending=false;
+	}
+	if(frame->activate_on_show&&frame->visible){
+		frame->activate_on_show=false;
+		wm_activate_new_frame(state,frame);
 	}
 	return r;
 }

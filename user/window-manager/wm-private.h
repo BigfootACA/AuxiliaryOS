@@ -107,6 +107,8 @@ struct wm_frame{
 	unsigned hovered_button;
 	wm_frame_snap snap;
 	bool visible;
+	/* Made hidden, so the activation every new window gets waits until it shows. */
+	bool activate_on_show;
 	bool chrome_pending;
 	bool dragging;
 	bool resizing;
