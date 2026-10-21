@@ -13,20 +13,40 @@
 #define BOOTMENU_EFI_RUNTIME 1U
 /* What the default runtime is created with. */
 #define BOOTMENU_EFI_RESERVE_ORDER 10U
+/* Pool pages of a runtime an OS loader runs in. */
+#define BOOTMENU_EFI_LOADER_ORDER 12U
 
 /*
+ * Every entry starts an OS, whose loader exits boot services and leaves the
+ * machine to it: it runs natively, in a runtime that claims all free RAM.
+ * Where no such runtime can be made, the image runs in the kind the default
+ * runtime is, which still serves a loader that returns.
+ *
  * A runtime keeps the screen once an image has drawn to it, until the
  * runtime is destroyed. Each entry runs in a runtime of its own, so an image
  * that returns hands the display back to the desktop.
  */
 static bool bootmenu_efi_create(int fd,aux_efi_domain_request*domain){
-	*domain=(aux_efi_domain_request){
-		.version=AUX_EFI_CONTROL_VERSION,
-		.execution=AUX_EFI_EXECUTION_AUTO,
-		.reserve_order=BOOTMENU_EFI_RESERVE_ORDER,
+	static const struct{
+		const char*name;
+		aux_efi_execution_level execution;
+		uint32_t reserve_order;
+		uint32_t reserve_mib;
+	}kinds[]={
+		{"native",AUX_EFI_EXECUTION_NATIVE,BOOTMENU_EFI_LOADER_ORDER,AUX_EFI_RESERVE_ALL},
+		{"default",AUX_EFI_EXECUTION_AUTO,BOOTMENU_EFI_RESERVE_ORDER,0},
 	};
-	if(ioctl(fd,AUX_EFI_CREATE,domain)==0)return true;
-	fprintf(stderr,"bootmenu: create an EFI runtime: %s; using runtime %u\n",strerror(errno),BOOTMENU_EFI_RUNTIME);
+	for(size_t i=0;i<sizeof(kinds)/sizeof(*kinds);i++){
+		*domain=(aux_efi_domain_request){
+			.version=AUX_EFI_CONTROL_VERSION,
+			.execution=kinds[i].execution,
+			.reserve_order=kinds[i].reserve_order,
+			.reserve_mib=kinds[i].reserve_mib,
+		};
+		if(ioctl(fd,AUX_EFI_CREATE,domain)==0)return true;
+		fprintf(stderr,"bootmenu: create a %s EFI runtime: %s\n",kinds[i].name,strerror(errno));
+	}
+	fprintf(stderr,"bootmenu: using runtime %u\n",BOOTMENU_EFI_RUNTIME);
 	return false;
 }
 
