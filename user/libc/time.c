@@ -345,13 +345,9 @@ struct tm*gmtime_r(const time_t*value,struct tm*result){
 	result->tm_wday=(int)((days+4)%7);
 	if(result->tm_wday<0)result->tm_wday+=7;
 	result->tm_isdst=0;
+	result->tm_zone="UTC";
 	errno=0;
 	return result;
-}
-
-/* No timezone database is present yet, so the system local zone is UTC. */
-struct tm*localtime_r(const time_t*value,struct tm*result){
-	return gmtime_r(value,result);
 }
 
 struct tm*gmtime(const time_t*value){
@@ -486,7 +482,7 @@ static int64_t strftime_epoch_seconds(const struct tm*time){
 		strftime_year(time),(unsigned)time->tm_mon+1,(unsigned)time->tm_mday
 	);
 	return days*86400+(int64_t)time->tm_hour*3600+
-		(int64_t)time->tm_min*60+time->tm_sec;
+		(int64_t)time->tm_min*60+time->tm_sec-time->tm_gmtoff;
 }
 
 static void strftime_format(
@@ -599,8 +595,13 @@ static void strftime_format(
 			case 'X':strftime_format(output,"%H:%M:%S",time);break;
 			case 'y':strftime_write_number(output,(year%100+100)%100,no_padding?0:width?:2,padding);break;
 			case 'Y':strftime_write_number(output,year,no_padding?0:width?:4,padding);break;
-			case 'z':strftime_write_string(output,"+0000");break;
-			case 'Z':strftime_write_string(output,"UTC");break;
+			case 'z':{
+				long offset=time->tm_gmtoff<0?-time->tm_gmtoff:time->tm_gmtoff;
+				strftime_write_char(output,time->tm_gmtoff<0?'-':'+');
+				strftime_write_number(output,offset/3600*100+offset%3600/60,4,'0');
+				break;
+			}
+			case 'Z':strftime_write_string(output,time->tm_zone?:"UTC");break;
 			case '+':strftime_format(output,"%a %b %e %H:%M:%S %Z %Y",time);break;
 			default:
 				strftime_write_char(output,'%');

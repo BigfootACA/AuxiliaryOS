@@ -39,6 +39,9 @@ struct tm{
 	int tm_wday;
 	int tm_yday;
 	int tm_isdst;
+	/* Seconds east of UTC and the zone abbreviation, as BSD and glibc have them. */
+	long tm_gmtoff;
+	const char*tm_zone;
 };
 
 #ifdef USER
@@ -53,6 +56,11 @@ extern struct tm*gmtime_r(const time_t*time,struct tm*result);
 extern struct tm*localtime_r(const time_t*time,struct tm*result);
 extern struct tm*gmtime(const time_t*time);
 extern struct tm*localtime(const time_t*time);
+/* The local zone is the POSIX TZ string in TZ, else in /etc/TZ, else UTC. */
+extern char*tzname[2];
+extern void tzset(void);
+extern time_t mktime(struct tm*time);
+extern time_t timegm(struct tm*time);
 extern char*asctime_r(const struct tm*time,char*buffer);
 extern char*asctime(const struct tm*time);
 extern char*ctime_r(const time_t*time,char*buffer);

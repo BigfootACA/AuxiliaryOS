@@ -20,6 +20,7 @@ target-user-libc-so += $(O)/user/libc/socket.c.o
 target-user-libc-so += $(O)/user/libc/inet.c.o
 target-user-libc-so += $(O)/user/libc/resolver.c.o
 target-user-libc-so += $(O)/user/libc/time.c.o
+target-user-libc-so += $(O)/user/libc/tz.c.o
 target-user-libc-so += $(O)/user/libc/resource.c.o
 target-user-libc-so += $(O)/user/libc/signal.c.o
 target-user-libc-so += $(O)/user/libc/poll.c.o
@@ -48,3 +49,10 @@ target-flags-user-libc.so += \
 
 $(O)/user/libc.so: $(target-user-libc-so)
 target-user += $(O)/user/libc.stripped.so
+
+target-user-libc-tz-selftest += $(O)/user/libc/tests/tz-selftest.c.o
+
+$(O)/user/libc-tz-selftest.elf: $(target-user-libc-tz-selftest)
+
+libc-tz-selftest: $(O)/user/libc-tz-selftest.elf
+.PHONY: libc-tz-selftest
