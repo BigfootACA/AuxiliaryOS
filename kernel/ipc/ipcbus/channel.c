@@ -32,6 +32,13 @@ static list_queue prefix_sending=list_queue_initiator,prefix_naming=list_queue_i
 // how many of them get what is sent, how many monitor, how many watch names, how many activate
 static unsigned prefix_senders,prefix_monitors,prefix_names,prefix_activators;
 
+/*
+ * Counts activators coming and going: a request asked of one that went
+ * since, its queue and the request with it, or that another would be
+ * asked now, is asked again by whoever waits for it.
+ */
+static uint32_t activators_gen;
+
 // what counts a subscription to a prefix goes into
 static unsigned*prefix_count(uint8_t mode){
 	return mode==IPCBUS_SUB_NAMES?&prefix_names:mode==IPCBUS_SUB_ACTIVATOR?&prefix_activators:&prefix_senders;
@@ -154,7 +161,7 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(!(ch=zalloc(sizeof(*ch))))return ENOMEM;
 	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
 	ipcbus_perm_init(&ch->perm,bus?&ch->owner:NULL,mode);
-	if((r=ipcbus_name_charge(&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
+	if((r=ipcbus_name_charge(bus!=NULL,&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
 		ipcbus_name_uncharge(ch->charged);
 		ipcbus_perm_fini(&ch->perm);
 		free(ch);
@@ -221,7 +228,7 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	uint32_t charged;
 	int r;
 	*out=NULL;
-	if((r=ipcbus_name_charge(&charged)))return r;
+	if((r=ipcbus_name_charge(!conn->kernel,&charged)))return r;
 	if((r=ipcbus_entry_get(kind,path,name,true,&e))){
 		ipcbus_name_uncharge(charged);
 		return r;
@@ -294,6 +301,7 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 	sub->plinked=true;
 	(*prefix_count(mode))++;
 	if(mode==IPCBUS_SUB_MONITOR)prefix_monitors++;
+	if(mode==IPCBUS_SUB_ACTIVATOR)__atomic_add_fetch(&activators_gen,1,__ATOMIC_RELEASE);
 	spinlock_unlock(&ipcbus_prefix_lock);
 	*out=sub;
 	return 0;
@@ -304,6 +312,9 @@ void ipcbus_sub_destroy(ipcbus_sub*sub){
 	ipcbus_conn*conn;
 	if(!sub)return;
 	conn=sub->conn;
+	// given back now, not with whatever still holds a reference on its way out
+	ipcbus_name_uncharge(sub->charged);
+	sub->charged=0;
 	if(sub->entry){
 		spinlock_lock(&sub->entry->lock);
 		if(sub->linked){
@@ -318,6 +329,7 @@ void ipcbus_sub_destroy(ipcbus_sub*sub){
 			sub->plinked=false;
 			(*prefix_count(sub->mode))--;
 			if(sub->mode==IPCBUS_SUB_MONITOR)prefix_monitors--;
+			if(sub->mode==IPCBUS_SUB_ACTIVATOR)__atomic_add_fetch(&activators_gen,1,__ATOMIC_RELEASE);
 		}
 		spinlock_unlock(&ipcbus_prefix_lock);
 	}
@@ -569,12 +581,17 @@ int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method
 			r=ETIMEDOUT;
 			break;
 		}
+		// asked of an activator that went, or not of the one there is now: asked again
+		if(e->activating&&e->asked_activators!=__atomic_load_n(&activators_gen,__ATOMIC_ACQUIRE))e->activating=false;
 		// one request for all the callers waiting for one method
 		if(!e->activating){
+			uint32_t asked=__atomic_load_n(&activators_gen,__ATOMIC_ACQUIRE);
 			if((r=ask_activator_locked(e)))break;
 			e->activating=true;
+			e->asked_activators=asked;
 		}
-		if(wait_queue_wait_guarded_timeout(&e->appear,&e->lock,deadline-now)==EINTR){
+		// woken by the method or a failure; looking again now and then for activators that came or went
+		if(wait_queue_wait_guarded_timeout(&e->appear,&e->lock,MIN(deadline-now,(uint64_t)IPCBUS_ACTIVATE_RECHECK_MS))==EINTR){
 			r=EINTR;
 			break;
 		}

@@ -100,7 +100,7 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	*out=NULL;
 	// kernel methods neither queue nor give way
 	if(flags&~NAME_FLAGS||(flags&&(fn||!conn)))return EINVAL;
-	if((r=ipcbus_name_charge(&charged)))return r;
+	if((r=ipcbus_name_charge(conn&&!conn->kernel,&charged)))return r;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
 		ipcbus_name_uncharge(charged);
 		return r;
@@ -150,6 +150,13 @@ void ipcbus_method_destroy(ipcbus_method*m){
 	ipcbus_conn*conn=m->conn;
 	ipcbus_entry*e=m->entry;
 	list*l;
+	/*
+	 * The name is given back now, not with the last reference: a call an
+	 * asynchronous caller never closes keeps the method, but it no longer
+	 * holds the name.
+	 */
+	ipcbus_name_uncharge(m->charged);
+	m->charged=0;
 	spinlock_lock(&e->lock);
 	if(m->waiting){
 		list_queue_remove(&e->waiting,&m->wnode);

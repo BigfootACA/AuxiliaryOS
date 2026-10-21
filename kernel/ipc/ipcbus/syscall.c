@@ -238,7 +238,7 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	ipcbus_sender who;
 	uint32_t perm=IPCBUS_MODE_DEFAULT;
 	ipcbus_conn*conn;
-	file*bus;
+	file*bus,*fo;
 	intn_t fd;
 	int r;
 	(void)a2;(void)a3;(void)a4;(void)a5;
@@ -250,11 +250,37 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
 	if(!ipcbus_policy_allows(path))return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	/*
+	 * Its descriptor first: a persistent property whose descriptor then
+	 * failed would be closed as its owner's going, and left behind, made
+	 * though the call that made it failed.
+	 */
+	if((fd=fd_reserve(0))<0){
+		file_unref(bus);
+		return fd;
+	}
+	if(!(fo=file_new())){
+		fd_unreserve((int)fd);
+		file_unref(bus);
+		return -ENOMEM;
+	}
 	ipcbus_sender_current(&who,conn);
 	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
 	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
 		r=ipcbus_property_create(conn,bus,path,name,a.cookie,a.flags&~(uint32_t)(IPCBUS_CLOEXEC|IPCBUS_REG_MODE),perm,value,NULL,NULL,&prop);
-	fd=r?-r:publish(&ipcbus_property_ops,prop,"anon_inode:[ipcbus-property]",a.flags);
+	if(r){
+		file_unref(fo);
+		fd_unreserve((int)fd);
+		fd=-r;
+	}else{
+		fo->ops=&ipcbus_property_ops;
+		fo->private=prop;
+		fo->type=FILE_NORMAL;
+		fo->mode=S_IRUSR;
+		fo->flags=FILE_READ;
+		strlcpy(fo->name,"anon_inode:[ipcbus-property]",sizeof(fo->name));
+		fd=fd_install_reserved((int)fd,fo,(a.flags&IPCBUS_CLOEXEC)?FD_CLOEXEC:0);
+	}
 	file_unref(bus);
 	return fd;
 }

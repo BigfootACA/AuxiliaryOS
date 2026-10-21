@@ -50,11 +50,12 @@ static typeof(makers[0])*maker_slot_locked(uint32_t uid,bool make){
 	return free_slot;
 }
 
-int ipcbus_name_charge(uint32_t*uid){
+int ipcbus_name_charge(bool user,uint32_t*uid){
 	task*t=task_current();
 	typeof(makers[0])*slot;
 	int r=0;
-	*uid=t&&t->mm?t->euid:0;
+	// the kernel's own, made in whichever task it runs in, are no user's
+	*uid=user&&t&&t->mm?t->euid:0;
 	if(!*uid)return 0;
 	spinlock_lock(&ipcbus_ns_lock);
 	if(!(slot=maker_slot_locked(*uid,true)))r=ENOSPC;

@@ -82,9 +82,11 @@
 #define IPCBUS_SUB_QUEUE_MAX 256U
 // calls a bus may have waiting for its answer
 #define IPCBUS_CALLS_MAX 4096U
+// how often a caller waiting for a method to be started looks at whether the activator it asked is still there
+#define IPCBUS_ACTIVATE_RECHECK_MS 500U
 // names in the namespace, against anyone filling it up
 #define IPCBUS_ENTRIES_MAX 16777216U
-// of those, what one user other than root may have made, and how many such users are counted
+// of those, what one user other than root may hold, and how many such users are counted
 #define IPCBUS_ENTRIES_UID_MAX 65536U
 #define IPCBUS_ENTRY_USERS 1024U
 // descriptors in flight, across all buses, a bound on the memory they keep
@@ -253,6 +255,8 @@ struct ipcbus_entry{
 	int activate_error;
 	// counts failures, so a caller knows one came while it waited
 	uint32_t activate_gen;
+	// which activators there were when the one asked was, under lock
+	uint32_t asked_activators;
 	wait_queue appear;
 	list_queue subs;
 	// a channel's last event, a property's last version
@@ -648,10 +652,11 @@ extern ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e);
 extern void ipcbus_entry_put(ipcbus_entry*e);
 /*
  * One more name held by the current task's user, as a channel, method,
- * subscription or property it makes: 0 with *uid whom to give it back to,
- * 0 for root and the kernel, or EDQUOT, or ENOSPC with too many users.
+ * subscription or property it makes through a bus of its own, user: 0
+ * with *uid whom to give it back to, 0 for root and the kernel, or
+ * EDQUOT, or ENOSPC with too many users.
  */
-extern int ipcbus_name_charge(uint32_t*uid);
+extern int ipcbus_name_charge(bool user,uint32_t*uid);
 extern void ipcbus_name_uncharge(uint32_t uid);
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);

@@ -176,7 +176,7 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
 	perm_cred_current(&cred);
 	// given back when it goes, left behind or not, as ipcbus_property_put does
-	if((r=ipcbus_name_charge(&prop->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
+	if((r=ipcbus_name_charge(conn&&!conn->kernel,&prop->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
 		ipcbus_pvalue_put(value);
 		ipcbus_property_put(prop);
 		return r;
