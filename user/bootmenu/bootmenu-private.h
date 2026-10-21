@@ -115,6 +115,8 @@ extern int bootmenu_guid_parse(const char*text,uint8_t guid[16]);
 extern int bootmenu_scan_volumes(bootmenu_volume**volumes,size_t*count);
 extern int bootmenu_volume_path(const bootmenu_volume*volume,const char*path,char*out,size_t size);
 extern bool bootmenu_volume_has_file(const bootmenu_volume*volume,const char*path);
+/* True when both files on the volume hold the same bytes. */
+extern bool bootmenu_volume_same_file(const bootmenu_volume*volume,const char*first,const char*second);
 extern int bootmenu_read_file(const char*path,char**data,size_t*length);
 extern int bootmenu_list_directory(
 	const char*path,int(*visit)(const char*name,void*opaque),void*opaque

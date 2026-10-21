@@ -377,6 +377,44 @@ bool bootmenu_volume_has_file(const bootmenu_volume*volume,const char*path){
 		stat(url,&st)==0&&S_ISREG(st.st_mode);
 }
 
+static ssize_t bootmenu_read_full(int fd,char*buffer,size_t size){
+	size_t used=0;
+	while(used<size){
+		ssize_t r=read(fd,buffer+used,size-used);
+		if(r<0&&errno==EINTR)continue;
+		if(r<0)return -1;
+		if(!r)break;
+		used+=(size_t)r;
+	}
+	return (ssize_t)used;
+}
+
+bool bootmenu_volume_same_file(const bootmenu_volume*volume,const char*first,const char*second){
+	char path[2][AUX_EFI_PATH_MAX];
+	struct stat st[2];
+	int fd[2]={-1,-1};
+	char*buffer=NULL;
+	bool same=false;
+	if(bootmenu_volume_path(volume,first,path[0],sizeof(path[0]))<0||
+		bootmenu_volume_path(volume,second,path[1],sizeof(path[1]))<0)return false;
+	if(stat(path[0],&st[0])<0||stat(path[1],&st[1])<0||st[0].st_size!=st[1].st_size)return false;
+	if((fd[0]=open(path[0],O_RDONLY|O_CLOEXEC))<0||(fd[1]=open(path[1],O_RDONLY|O_CLOEXEC))<0)goto out;
+	if(!(buffer=malloc(2U*BOOTMENU_FILE_LIMIT)))goto out;
+	for(;;){
+		ssize_t a=bootmenu_read_full(fd[0],buffer,BOOTMENU_FILE_LIMIT);
+		ssize_t b=bootmenu_read_full(fd[1],buffer+BOOTMENU_FILE_LIMIT,BOOTMENU_FILE_LIMIT);
+		if(a<0||a!=b||memcmp(buffer,buffer+BOOTMENU_FILE_LIMIT,(size_t)a))break;
+		if(!a){
+			same=true;
+			break;
+		}
+	}
+out:
+	free(buffer);
+	for(unsigned i=0;i<2U;i++)if(fd[i]>=0)close(fd[i]);
+	return same;
+}
+
 int bootmenu_read_file(const char*path,char**data,size_t*length){
 	char*buffer;
 	size_t used=0;
