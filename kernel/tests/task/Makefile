@@ -13,6 +13,7 @@ target-kernel-tests-task += $(O)/kernel/tests/task/efi-te-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-metronome-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pe-resource-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/pinned-selftest.c.o
+target-kernel-tests-task += $(O)/kernel/tests/task/perm-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-domain-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-arena-selftest.c.o
 target-kernel-tests-task += $(O)/kernel/tests/task/efi-execution-selftest.c.o

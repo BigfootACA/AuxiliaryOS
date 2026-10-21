@@ -505,6 +505,9 @@ expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'ipcbus self test done: [0-9]+ passed, 0 failed' \
 	"the IPCBUS message bus selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
+	'perm self test done: [0-9]+ passed, 0 failed' \
+	"the Unix permission and access control list selftest passes"
+expect_in "drivers" "$LOGDIR/all-smp1.log" \
 	'input self test passed' \
 	"the input framework selftest passes"
 expect_in "drivers" "$LOGDIR/all-smp1.log" \
