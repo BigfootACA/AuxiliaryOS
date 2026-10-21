@@ -430,13 +430,30 @@ static void vnet_test_del_queue(virtio_device*vdev,uint16_t index){
 	if(index<TEST_VNET_QUEUE_COUNT)test->queue[index].ready=false;
 }
 
+static virtio_queue*vnet_test_find_queue(virtio_device*vdev,uint16_t index){
+	virtio_queue*queue;
+	for(queue=vdev->queues;queue;queue=queue->next)
+		if(queue->index==index)return queue;
+	return NULL;
+}
+
+/*
+ * The control queue is answered at once. virtio_queue_kick() holds the
+ * queue's lock across this call, so the interrupt goes to the queue's
+ * callback directly: virtio_queue_interrupt() would take that lock again.
+ */
 static void vnet_test_notify_queue(virtio_device*vdev,uint16_t index){
 	vnet_test_transport*test=(vnet_test_transport*)vdev;
+	virtio_queue*vq;
 	if(index<TEST_VNET_QUEUE_COUNT){
 		test->queue[index].notifications++;
 		if(index==test->ctrl_queue_index){
 			vnet_test_control(test);
-			if(virtio_interrupt_queues(&test->vdev))test->ctrl_interrupts++;
+			vq=vnet_test_find_queue(vdev,index);
+			if(vq&&vq->callback&&virtio_interrupt_begin(vdev)){
+				if(vq->callback(vq))test->ctrl_interrupts++;
+				virtio_interrupt_end(vdev);
+			}
 		}
 	}
 }
@@ -476,13 +493,6 @@ static const virtio_transport_ops vnet_test_ops={
 	.read_config=vnet_test_read_config,
 	.write_config=vnet_test_write_config,
 };
-
-static virtio_queue*vnet_test_find_queue(virtio_device*vdev,uint16_t index){
-	virtio_queue*queue;
-	for(queue=vdev->queues;queue;queue=queue->next)
-		if(queue->index==index)return queue;
-	return NULL;
-}
 
 static void*vnet_test_desc_buffer(vnet_test_queue*queue,uint16_t head,size_t*length){
 	dma_addr_t dma;
