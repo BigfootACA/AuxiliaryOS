@@ -37,6 +37,8 @@ struct window_seat_touchpad_motion{
 	input_event_data pointer;
 	input_event_data vertical;
 	input_event_data horizontal;
+	/* A tap: the press of the button it clicks, code 0 when there was none. */
+	input_event_data tap;
 	int64_t dx;
 	int64_t dy;
 };
@@ -95,11 +97,17 @@ struct window_seat_source{
 	int64_t touchpad_pointer_y;
 	int64_t touchpad_boundary_x;
 	int64_t touchpad_boundary_y;
+	/* Where each contact of the current tap candidate came down. */
+	int64_t touchpad_tap_x[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	int64_t touchpad_tap_y[WINDOW_SEAT_MAX_TOUCH_SLOTS];
+	uint64_t touchpad_tap_start_ms;
 	int absolute_x;
 	int absolute_y;
 	uint32_t pressed_buttons;
 	uint32_t touchpad_scroll_mask;
 	uint32_t touchpad_pointer_mask;
+	uint32_t touchpad_tap_seen;
+	unsigned touchpad_tap_fingers;
 	unsigned button_count;
 	unsigned current_slot;
 	bool absolute_x_changed;
@@ -111,6 +119,8 @@ struct window_seat_source{
 	bool touchpad_pointer_active;
 	bool touchpad_scroll_active;
 	bool touchpad_boundary_valid;
+	bool touchpad_tap_tracking;
+	bool touchpad_tap_possible;
 	bool used;
 };
 

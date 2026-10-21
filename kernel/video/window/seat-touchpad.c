@@ -13,9 +13,14 @@
 #include<kernel/interaction/input/input.h>
 #include"seat-private.h"
 
-#define WINDOW_SEAT_TOUCHPAD_SCROLL_MM 8
+/* Finger travel per wheel notch; content then keeps up with the pointer moving as far. */
+#define WINDOW_SEAT_TOUCHPAD_SCROLL_MM 2
 #define WINDOW_SEAT_TOUCHPAD_RANGE_STEPS 20
 #define WINDOW_SEAT_WHEEL_HI_RES_UNITS 120
+/* A tap lifts every finger within this time, none having moved further. */
+#define WINDOW_SEAT_TOUCHPAD_TAP_MS 200U
+#define WINDOW_SEAT_TOUCHPAD_TAP_MM 2
+#define WINDOW_SEAT_TOUCHPAD_TAP_RANGE_STEPS 50
 
 static void window_seat_touchpad_scroll_reset(window_seat_source*source){
 	source->touchpad_sum_x=0;
@@ -38,6 +43,60 @@ static void window_seat_touchpad_gesture_reset(window_seat_source*source){
 	window_seat_touchpad_scroll_reset(source);
 }
 
+static bool window_seat_touchpad_tap_moved(input_dev*device,unsigned axis,int64_t delta){
+	const input_absinfo*info=&device->absinfo[axis];
+	int64_t limit;
+	if(info->resolution>0)limit=(int64_t)info->resolution*WINDOW_SEAT_TOUCHPAD_TAP_MM;
+	else limit=MAX(((int64_t)info->maximum-info->minimum)/WINDOW_SEAT_TOUCHPAD_TAP_RANGE_STEPS,1);
+	return (delta<0?-delta:delta)>limit;
+}
+
+/*
+ * One, two or three fingers tapping click the left, right or middle button.
+ * A pressed button pad, a long touch or a moving contact makes it no tap.
+ */
+static void window_seat_touchpad_tap(
+	window_seat_source*source,unsigned active,window_seat_touchpad_motion*motion
+){
+	static const uint16_t buttons[]={BTN_LEFT,BTN_RIGHT,BTN_MIDDLE};
+	uint64_t now=source->touchpad_change.timestamp_ms;
+	if(!active){
+		if(source->touchpad_tap_tracking&&source->touchpad_tap_possible&&
+			now-source->touchpad_tap_start_ms<=WINDOW_SEAT_TOUCHPAD_TAP_MS&&
+			source->touchpad_tap_fingers>=1U&&source->touchpad_tap_fingers<=ARRAY_SIZE(buttons)){
+			motion->tap=source->touchpad_change;
+			motion->tap.type=EV_KEY;
+			motion->tap.code=buttons[source->touchpad_tap_fingers-1U];
+			motion->tap.value=1;
+		}
+		source->touchpad_tap_tracking=false;
+		return;
+	}
+	if(!source->touchpad_tap_tracking){
+		source->touchpad_tap_tracking=true;
+		source->touchpad_tap_possible=true;
+		source->touchpad_tap_start_ms=now;
+		source->touchpad_tap_fingers=0;
+		source->touchpad_tap_seen=0;
+	}
+	source->touchpad_tap_fingers=MAX(source->touchpad_tap_fingers,active);
+	if(source->pressed_buttons||now-source->touchpad_tap_start_ms>WINDOW_SEAT_TOUCHPAD_TAP_MS)
+		source->touchpad_tap_possible=false;
+	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
+		window_seat_touch*touch=&source->touches[slot];
+		uint32_t bit=(uint32_t)BIT(slot);
+		if(!touch->active||!touch->x_valid||!touch->y_valid)continue;
+		if(!(source->touchpad_tap_seen&bit)){
+			source->touchpad_tap_seen|=bit;
+			source->touchpad_tap_x[slot]=touch->global_x;
+			source->touchpad_tap_y[slot]=touch->global_y;
+		}else if(
+			window_seat_touchpad_tap_moved(source->device,ABS_MT_POSITION_X,touch->global_x-source->touchpad_tap_x[slot])||
+			window_seat_touchpad_tap_moved(source->device,ABS_MT_POSITION_Y,touch->global_y-source->touchpad_tap_y[slot])
+		)source->touchpad_tap_possible=false;
+	}
+}
+
 void window_seat_touchpad_reset(window_seat_source*source){
 	if(!source)return;
 	for(unsigned slot=0;slot<ARRAY_SIZE(source->touches);slot++){
@@ -49,6 +108,7 @@ void window_seat_touchpad_reset(window_seat_source*source){
 	source->touchpad_boundary_x=0;
 	source->touchpad_boundary_y=0;
 	source->touchpad_boundary_valid=false;
+	source->touchpad_tap_tracking=false;
 	window_seat_touchpad_gesture_reset(source);
 }
 
@@ -137,6 +197,7 @@ bool window_seat_touchpad_frame(
 		sum_y+=touch->global_y;
 		single=touch;
 	}
+	window_seat_touchpad_tap(source,active,motion);
 	if(active==1U&&ready==1U){
 		int64_t x=window_seat_map_axis(source->device,ABS_MT_POSITION_X,(int)single->global_x,width);
 		int64_t y=window_seat_map_axis(source->device,ABS_MT_POSITION_Y,(int)single->global_y,height);

@@ -2,6 +2,7 @@
 
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/shell-prefs.h>
 #include<gui/wm-protocol.h>
 #include<errno.h>
 #include<stdlib.h>
@@ -759,8 +760,9 @@ static lv_obj_t*aux_lv_window_pointer_object(aux_lv_window*window){
 	return lv_indev_search_obj(lv_display_get_layer_bottom(window->display),&point);
 }
 
-static int32_t aux_lv_window_axis_pixels(uint16_t code,int32_t value){
-	int64_t pixels=(int64_t)value*AUX_LV_WHEEL_STEP;
+static int32_t aux_lv_window_axis_pixels(aux_lv_window*window,uint16_t code,int32_t value){
+	/* A notch scrolls as far as the rest of the UI is scaled. */
+	int64_t pixels=(int64_t)value*shell_prefs_scale(AUX_LV_WHEEL_STEP,(uint32_t)lv_display_get_dpi(window->display));
 	if(code==REL_WHEEL_HI_RES||code==REL_HWHEEL_HI_RES){
 		pixels/=AUX_LV_WHEEL_HI_RES_UNITS;
 		if(!pixels&&value)pixels=value>0?1:-1;
@@ -781,7 +783,7 @@ void aux_lv_window_inject_pointer_axis(
 		window->press_kind==AUX_LV_PRESS_TOUCH)return;
 	horizontal=code==REL_HWHEEL||code==REL_HWHEEL_HI_RES;
 	if(!horizontal&&code!=REL_WHEEL&&code!=REL_WHEEL_HI_RES)return;
-	pixels=aux_lv_window_axis_pixels(code,value);
+	pixels=aux_lv_window_axis_pixels(window,code,value);
 	if(!pixels)return;
 	window->pointer_active=true;
 	aux_lv_sync_pointer(window,window->pointer_pressed);

@@ -11,6 +11,8 @@
 #include"../../video/window/seat-private.h"
 
 static unsigned window_touchpad_scroll_failures;
+/* Timestamp the fixture events carry, for the tap timing. */
+static uint64_t window_touchpad_scroll_now;
 
 typedef struct window_touchpad_test_output{
 	display_device display;
@@ -56,7 +58,12 @@ static void window_touchpad_scroll_check(bool valid,const char*message){
 static int window_touchpad_scroll_abs(
 	window_seat_source*source,unsigned code,int value
 ){
-	input_event_data event={.type=EV_ABS,.code=(uint16_t)code,.value=value};
+	input_event_data event={
+		.timestamp_ms=window_touchpad_scroll_now,
+		.type=EV_ABS,
+		.code=(uint16_t)code,
+		.value=value,
+	};
 	return window_seat_touchpad_route_abs(source,&event);
 }
 
@@ -259,8 +266,8 @@ static int window_touchpad_scroll_selftest(void){
 	if(!r)r=window_touchpad_scroll_contact(source,1,11,240,280);
 	suppress=window_seat_touchpad_frame(source,1001,1001,&motion);
 	window_touchpad_scroll_check(
-		r==0&&suppress&&motion.vertical.type==EV_REL&&motion.vertical.code==REL_WHEEL_HI_RES&&motion.vertical.value==-120&&
-		motion.horizontal.type==EV_REL&&motion.horizontal.code==REL_HWHEEL_HI_RES&&motion.horizontal.value==60,
+		r==0&&suppress&&motion.vertical.type==EV_REL&&motion.vertical.code==REL_WHEEL_HI_RES&&motion.vertical.value==-480&&
+		motion.horizontal.type==EV_REL&&motion.horizontal.code==REL_HWHEEL_HI_RES&&motion.horizontal.value==240,
 		"two-contact centroid motion produces vertical and horizontal high-resolution scrolling"
 	);
 	r=window_touchpad_scroll_contact(source,1,-1,0,0);
@@ -302,6 +309,50 @@ static int window_touchpad_scroll_selftest(void){
 		window_touchpad_scroll_abs(source,ABS_PRESSURE,1)==ENOENT,
 		"unrelated absolute axes remain available to the normal pointer path"
 	);
+	window_seat_touchpad_reset(source);
+	window_touchpad_scroll_now=1000;
+	r=window_touchpad_scroll_contact(source,0,30,500,500);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_now=1060;
+	if(!r)r=window_touchpad_scroll_contact(source,0,30,505,503);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_now=1080;
+	if(!r)r=window_touchpad_scroll_contact(source,0,-1,0,0);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_check(
+		r==0&&motion.tap.type==EV_KEY&&motion.tap.code==BTN_LEFT&&motion.tap.value==1,
+		"a short one-finger touch that stays put clicks the left button"
+	);
+	window_touchpad_scroll_now=2000;
+	r=window_touchpad_scroll_contact(source,0,31,400,400);
+	if(!r)r=window_touchpad_scroll_contact(source,1,32,600,420);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_now=2120;
+	if(!r)r=window_touchpad_scroll_contact(source,0,-1,0,0);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	if(!r)r=window_touchpad_scroll_contact(source,1,-1,0,0);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_check(
+		r==0&&motion.tap.code==BTN_RIGHT,
+		"a short two-finger touch clicks the right button"
+	);
+	window_touchpad_scroll_now=3000;
+	r=window_touchpad_scroll_contact(source,0,33,500,500);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_now=3050;
+	if(!r)r=window_touchpad_scroll_contact(source,0,33,540,500);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	if(!r)r=window_touchpad_scroll_contact(source,0,-1,0,0);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_check(r==0&&!motion.tap.code,"a touch that moves past the tap distance does not click");
+	window_touchpad_scroll_now=4000;
+	r=window_touchpad_scroll_contact(source,0,34,500,500);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_now=4400;
+	if(!r)r=window_touchpad_scroll_contact(source,0,-1,0,0);
+	(void)window_seat_touchpad_frame(source,1001,1001,&motion);
+	window_touchpad_scroll_check(r==0&&!motion.tap.code,"a touch held past the tap time does not click");
+	window_touchpad_scroll_now=0;
 	spinlock_init(&compositor->lock);
 	compositor->registered=true;
 	r=input_set_abs_params(routed,ABS_MT_SLOT,0,1,0,0,0);

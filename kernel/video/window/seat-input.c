@@ -433,6 +433,13 @@ static int window_seat_pointer_flush_locked(
 		);
 		if(touchpad.vertical.value)window_seat_axis_accumulate(&source->vertical_axis,&touchpad.vertical);
 		if(touchpad.horizontal.value)window_seat_axis_accumulate(&source->horizontal_axis,&touchpad.horizontal);
+		if(touchpad.tap.code&&source->button_count+2U<=ARRAY_SIZE(source->buttons)){
+			input_event_data release=touchpad.tap;
+			release.value=0;
+			source->buttons[source->button_count++]=touchpad.tap;
+			source->buttons[source->button_count++]=release;
+			seat->pointer_visible=true;
+		}
 		if(touchpad_handled){
 			source->absolute_x_changed=false;
 			source->absolute_y_changed=false;
