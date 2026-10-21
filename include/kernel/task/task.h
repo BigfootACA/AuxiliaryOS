@@ -268,6 +268,11 @@ struct task{
 	int pdeath_signal;
 	// PR_SET_NO_NEW_PRIVS: exec never grants ids, kept across fork and exec
 	bool no_new_privs;
+	// its control group, referenced, NULL for the root; still counted in it until it ends
+	struct cgroup*cgroup;
+	bool cgroup_live;
+	// ended: never counted in a group again
+	bool cgroup_exited;
 	// getrlimit and setrlimit, kept across fork and exec, RLIM_INFINITY unlimited
 	struct task_rlimit{
 		uint64_t cur;

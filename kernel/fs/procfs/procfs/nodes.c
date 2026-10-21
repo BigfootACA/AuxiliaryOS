@@ -34,6 +34,7 @@ static const proc_named_node net_entries[]={
 };
 
 static const proc_named_node pid_entries[]={
+	{"cgroup",PROC_PID_CGROUP},
 	{"cmdline",PROC_PID_CMDLINE},
 	{"comm",PROC_PID_COMM},
 	{"mem",PROC_PID_MEM},

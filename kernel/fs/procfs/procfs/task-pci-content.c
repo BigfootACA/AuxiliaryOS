@@ -3,6 +3,7 @@
 #include"procfs-private.h"
 #include<kernel/mm/vma.h>
 #include<kernel/task/task.h>
+#include<kernel/task/cgroup.h>
 
 static int build_task_cmdline(text_buffer*b,pid_t pid){
 	size_t needed=0,actual=0;
@@ -118,6 +119,15 @@ int build_task_text(text_buffer*b,const proc_node*n){
 			);
 			break;
 		case PROC_PID_REGS:r=build_task_registers(b,n->pid);break;
+		case PROC_PID_CGROUP:{
+			// cgroup2 alone, as hierarchy 0
+			char path[FILE_PATH_MAX];
+			task*t=task_find_get(n->pid);
+			if(!t)RET(ENOENT);
+			r=cgroup_task_path(t,path,sizeof(path));
+			task_put(t);
+			if(!r)r=text_printf(b,"0::%s\n",path);
+		}break;
 		case PROC_PID_MOUNTS:r=build_mounts(b,false);break;
 		case PROC_PID_MOUNTINFO:r=build_mounts(b,true);break;
 		default:r=EISDIR;break;

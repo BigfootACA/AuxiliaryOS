@@ -35,6 +35,8 @@ static const sysfs_node sysfs_nodes[]={
 	{"/devices",FILE_FOLDER,SYSFS_DIR_MODE},
 	{"/firmware",FILE_FOLDER,SYSFS_DIR_MODE},
 	{"/fs",FILE_FOLDER,SYSFS_DIR_MODE},
+	// where cgroup2 is mounted
+	{"/fs/cgroup",FILE_FOLDER,SYSFS_DIR_MODE},
 	{"/kernel",FILE_FOLDER,SYSFS_DIR_MODE},
 	{"/module",FILE_FOLDER,SYSFS_DIR_MODE},
 	{"/power",FILE_FOLDER,SYSFS_DIR_MODE},

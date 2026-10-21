@@ -1,0 +1,72 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Control groups, see <kernel/task/cgroup.h>
+ *
+ * Every group is counted by the tasks in it, the handles open on it and
+ * its children, which also keep their parent. A group removed with rmdir
+ * leaves the tree at once and goes once the last of those lets it go.
+ *
+ * Lock order: cgroup_lock, then sched_lock. Nothing takes cgroup_lock
+ * with sched_lock held.
+ */
+#ifndef _KERNEL_FS_CGROUP_PRIVATE_H
+#define _KERNEL_FS_CGROUP_PRIVATE_H
+#include<defines.h>
+#include<errno.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<stdio.h>
+#include<string.h>
+#include<list.h>
+#include<kernel/core/log.h>
+#include<kernel/core/spinlock.h>
+// the scheduler's list of every task, which groups are found from
+#include"../../task/task.h"
+#include<kernel/task/task-api.h>
+#include<kernel/task/cgroup.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/fs/filesystem.h>
+#undef TAG
+#define TAG "cgroup"
+
+struct cgroup{
+	// the rest under cgroup_lock
+	unsigned refs;
+	cgroup*parent;
+	list sibling;
+	list_queue children;
+	// live tasks right in it, and in it and below
+	size_t tasks;
+	size_t populated;
+	// bumped whenever populated goes from or to 0, which cgroup.events pollers wait for
+	uint64_t events;
+	uint64_t id;
+	bool removed;
+	char name[FILE_NAME_MAX];
+};
+
+extern spinlock cgroup_lock;
+extern cgroup cgroup_root;
+// woken whenever any group's events change, see cgroup_events_wait in core.c
+extern wait_queue cgroup_events_wait;
+
+// core.c
+extern cgroup*cgroup_get_locked(cgroup*cg);
+extern void cgroup_put(cgroup*cg);
+extern cgroup*cgroup_child_locked(cgroup*parent,const char*name);
+extern int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out);
+extern int cgroup_rmdir(cgroup*cg);
+// move the process pid, or only the thread with threads, into cg
+extern int cgroup_attach(cgroup*cg,pid_t pid,bool thread);
+// SIGKILL to every task in cg and below
+extern int cgroup_kill(cgroup*cg);
+/*
+ * The ids of the processes, or every thread with threads, right in cg:
+ * up to cap of them, *count saying how many there are.
+ */
+extern size_t cgroup_list(cgroup*cg,bool threads,pid_t*out,size_t cap,size_t*count);
+extern int cgroup_path(cgroup*cg,char*buf,size_t len);
+
+#endif

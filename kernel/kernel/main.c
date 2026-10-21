@@ -44,6 +44,7 @@
 #include<kernel/task/task.h>
 #include<kernel/core/irq.h>
 #include<kernel/time/timer.h>
+#include<kernel/task/cgroup.h>
 #include<kernel/soc/cpu.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/bootlogo.h>
@@ -315,6 +316,8 @@ void kernel_main(void){
 		log_warn("initialize procfs failed: %s",strerror(r));
 	if(unlikely((r=sysfs_init())!=0))
 		log_warn("initialize sysfs failed: %s",strerror(r));
+	else if(unlikely((r=cgroup_init())!=0))
+		log_warn("mount cgroup2 failed: %s",strerror(r));
 
 	/* Register Linux-compatible devices, then materialize them under /dev. */
 	PANIC_IF(memdev_init()!=0,"initialize memory devices failed: %s",strerr);

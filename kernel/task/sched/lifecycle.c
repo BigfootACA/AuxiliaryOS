@@ -1,6 +1,7 @@
 #include"sched-private.h"
 #include<kernel/task/exec.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/cgroup.h>
 #include"handoff-private.h"
 
 // the process leader of tgid, a live one, sched_lock held
@@ -67,6 +68,8 @@ static noreturn void task_exit_common(int code,int sig){
 	t->cwd=NULL;
 	if(files)fdtable_unref(files);
 	if(cwd)file_unref(cwd);
+	// no longer what keeps its control group populated
+	cgroup_task_exit(t);
 	/*
 	* User pages must leave at process exit, not when the zombie is waited
 	* for.  Besides matching normal process semantics, this is what lets an

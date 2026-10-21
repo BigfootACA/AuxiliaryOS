@@ -4,6 +4,7 @@ include $(TOPDIR)/kernel/fs/procfs/Makefile
 include $(TOPDIR)/kernel/fs/tmpfs/Makefile
 include $(TOPDIR)/kernel/fs/devtmpfs/Makefile
 include $(TOPDIR)/kernel/fs/sysfs/Makefile
+include $(TOPDIR)/kernel/fs/cgroup/Makefile
 include $(TOPDIR)/kernel/fs/cpio/Makefile
 include $(TOPDIR)/kernel/fs/pipe/Makefile
 include $(TOPDIR)/kernel/fs/fat/Makefile

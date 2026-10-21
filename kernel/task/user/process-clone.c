@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"user-private.h"
+#include<kernel/task/cgroup.h>
 
 /*
  * Body of a forked child. It resumes from the trap frame its parent was in
@@ -159,6 +160,8 @@ intn_t task_clone(
 		r=clone_write_tid(child->mm,child_tid,pid);
 		if(unlikely(r!=0))goto fail;
 	}
+	// in its parent's control group, before it can run and fork in turn
+	cgroup_task_fork(child,parent);
 	if(unlikely((r=task_start(child))!=0)){
 		r=-r;
 		goto fail;

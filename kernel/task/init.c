@@ -27,6 +27,7 @@
 #include<kernel/mm/memory.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/fd.h>
+#include<kernel/task/cgroup.h>
 #include<kernel/mm/vma.h>
 #include"task.h"
 
@@ -130,6 +131,7 @@ static void task_destroy(task*t){
 	 */
 	if(t->files)fdtable_unref(t->files);
 	if(t->cwd)file_unref(t->cwd);
+	cgroup_task_release(t);
 	if(t->signals)signal_state_free(t->signals);
 	if(t->mm)mm_unref(t->mm);
 	t->files=NULL,t->cwd=NULL,t->mm=NULL,t->signals=NULL;
