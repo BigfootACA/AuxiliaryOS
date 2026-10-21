@@ -671,6 +671,66 @@ static void test_prefix(void){
 	if(c2)ipcbus_kconn_destroy(c2);
 }
 
+// List under a prefix, NULL for everything: its status, the answer in reply
+static int list_under(const char*prefix,uint64_t*reply,size_t cap,size_t*len){
+	const void*data=NULL;
+	size_t dlen=0;
+	int status=0;
+	ipcbus_writer_reset(&tw);
+	if(prefix){
+		ipcbus_write_map_begin(&tw);
+		ipcbus_write_key(&tw,"prefix");
+		ipcbus_write_string(&tw,prefix);
+		ipcbus_write_map_end(&tw);
+		data=finish(&dlen);
+	}
+	if(ipcbus_kconn_call(NULL,"/kernel/ipcbus","List",data,dlen,reply,cap,len,&status,0))return INT32_MIN;
+	return status;
+}
+
+// the entry List gave for a name, an invalid view if none
+static ipcbus_view listed(ipcbus_view list,const char*name){
+	for(size_t i=0;i<ipcbus_view_count(list);i++){
+		ipcbus_view one=ipcbus_view_at(list,i);
+		if(is_string(ipcbus_view_get(one,"name"),name))return one;
+	}
+	return (ipcbus_view){0};
+}
+
+static void test_list(void){
+	static uint64_t reply[256];
+	ipcbus_kchannel*ch=NULL;
+	ipcbus_kmethod*m=NULL;
+	ipcbus_view root,one;
+	unsigned calls=0;
+	const void*data;
+	size_t len=0;
+	int64_t kind=0,pid=-1;
+	int status;
+	if(!check(!ipcbus_kchannel_create(SUB,"L1",&ch)&&!ipcbus_kmethod_create(SUB,"L2",echo,&calls,&m),"make names to list"))goto out;
+	data=value_string("a channel",&len);
+	check(!ipcbus_kchannel_describe(ch,data,len),"describe one");
+	status=list_under(SUB,reply,sizeof(reply),&len);
+	root=ipcbus_view_root(reply,len,NULL);
+	check(status==2&&ipcbus_view_count(root)==2,"List finds what is under a prefix");
+	one=listed(root,"L1");
+	check(ipcbus_view_int(ipcbus_view_get(one,"kind"),&kind)&&kind==IPCBUS_OBJ_CHANNEL&&
+		ipcbus_view_int(ipcbus_view_get(one,"pid"),&pid)&&!pid&&is_string(ipcbus_view_get(one,"path"),SUB)&&
+		is_string(ipcbus_view_get(one,"description"),"a channel"),"with its kind, owner and description");
+	one=listed(root,"L2");
+	check(ipcbus_view_int(ipcbus_view_get(one,"kind"),&kind)&&kind==IPCBUS_OBJ_METHOD&&
+		!ipcbus_view_get(one,"description").at,"and none for one that has none");
+	check(list_under(NULL,reply,sizeof(reply),&len)>=5&&listed(ipcbus_view_root(reply,len,NULL),"List").at,
+		"everything is under /, the kernel's own methods too");
+	check(list_under("not a path",reply,sizeof(reply),&len)==-EINVAL,"a prefix that is not a path is refused");
+	check(!ipcbus_kchannel_describe(ch,NULL,0)&&list_under(SUB,reply,sizeof(reply),&len)==2&&
+		!ipcbus_view_get(listed(ipcbus_view_root(reply,len,NULL),"L1"),"description").at,"a description can be taken away");
+	out:
+	if(ch)ipcbus_kchannel_destroy(ch);
+	if(m)ipcbus_kmethod_destroy(m);
+	check(!list_under(SUB,reply,sizeof(reply),&len)&&!ipcbus_view_count(ipcbus_view_root(reply,len,NULL)),"names gone are not listed");
+}
+
 // a kernel task answering a method through a bus queue
 struct server{
 	ipcbus_conn*conn;
@@ -823,6 +883,7 @@ static int ipcbus_selftest(void){
 	test_property();
 	test_order();
 	test_prefix();
+	test_list();
 	test_queued();
 	ipcbus_writer_fini(&tw);
 	check(ipcbus_entry_count()==names,"every name taken is released");

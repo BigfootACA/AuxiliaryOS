@@ -210,6 +210,38 @@ size_t ipcbus_entry_count(void){
 	return count;
 }
 
+bool ipcbus_path_under(const ipcbus_entry*e,const char*prefix,size_t len){
+	size_t plen=(size_t)(e->name-e->key)-1;
+	if(len==1)return true;
+	return plen>=len&&!memcmp(e->key,prefix,len)&&(plen==len||e->key[len]=='/');
+}
+
+size_t ipcbus_entry_collect(const char*prefix,ipcbus_entry**out,size_t cap,size_t*total){
+	size_t len=strlen(prefix),n=0,all=0;
+	spinlock_lock(&ipcbus_ns_lock);
+	for(size_t i=0;i<names.nbuckets;i++)for(list*l=names.buckets[i];l;l=list_next(l)){
+		ipcbus_entry*e=container_of(l,ipcbus_entry,hnode);
+		if(!ipcbus_path_under(e,prefix,len))continue;
+		all++;
+		if(n<cap){
+			e->refs++;
+			out[n++]=e;
+		}
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
+	*total=all;
+	return n;
+}
+
+void ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value){
+	ipcbus_pvalue*old;
+	spinlock_lock(&e->lock);
+	old=*slot;
+	*slot=value;
+	spinlock_unlock(&e->lock);
+	ipcbus_pvalue_put(old);
+}
+
 int ipcbus_call_lookup(const char*path,const char*name,ipcbus_method**out){
 	char key[IPCBUS_PATH_MAX+IPCBUS_NAME_MAX];
 	size_t keylen=make_key(key,path,name);

@@ -75,6 +75,14 @@ extern void ipcbus_kproperty_destroy(ipcbus_kproperty*prop);
 extern int ipcbus_kproperty_get(const char*path,const char*name,void*buf,size_t cap,size_t*len,uint64_t*version);
 extern int ipcbus_kproperty_write(const char*path,const char*name,const void*data,size_t len,int timeout_ms,int32_t*status);
 
+/*
+ * What an object is, in a value of the owner's choosing that
+ * /kernel/ipcbus List shows with it; len 0 takes it away.
+ */
+extern int ipcbus_kchannel_describe(ipcbus_kchannel*ch,const void*data,size_t len);
+extern int ipcbus_kmethod_describe(ipcbus_kmethod*m,const void*data,size_t len);
+extern int ipcbus_kproperty_describe(ipcbus_kproperty*prop,const void*data,size_t len);
+
 // for a handler: the request, checked, the caller, and the answer
 extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
 extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);

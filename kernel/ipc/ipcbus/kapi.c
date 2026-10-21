@@ -57,6 +57,30 @@ static int kernel_value(const void*data,size_t len,ipcbus_pvalue**out){
 	return ipcbus_pvalue_new(&src,&kernel,out);
 }
 
+// a description from kernel code, len 0 to take it away
+static int kernel_describe(ipcbus_entry*e,ipcbus_pvalue**slot,const void*data,size_t len){
+	ipcbus_pvalue*value=NULL;
+	int r;
+	if(len&&(r=kernel_value(data,len,&value)))return r;
+	ipcbus_describe(e,slot,value);
+	return 0;
+}
+
+int ipcbus_kchannel_describe(ipcbus_kchannel*ch,const void*data,size_t len){
+	if(!ch)return EINVAL;
+	return kernel_describe(ch->entry,&ch->desc,data,len);
+}
+
+int ipcbus_kmethod_describe(ipcbus_kmethod*m,const void*data,size_t len){
+	if(!m)return EINVAL;
+	return kernel_describe(m->entry,&m->desc,data,len);
+}
+
+int ipcbus_kproperty_describe(ipcbus_kproperty*prop,const void*data,size_t len){
+	if(!prop)return EINVAL;
+	return kernel_describe(prop->entry,&prop->desc,data,len);
+}
+
 int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out){
 	ipcbus_pvalue*value;
 	int r;

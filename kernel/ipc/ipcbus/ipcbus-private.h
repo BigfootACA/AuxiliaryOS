@@ -103,6 +103,15 @@ typedef struct ipcbus_sub ipcbus_sub;
 typedef struct ipcbus_property ipcbus_property;
 typedef struct ipcbus_pvalue ipcbus_pvalue;
 
+// who sent a message, as stamped in its header, or made an object
+typedef struct ipcbus_sender{
+	int32_t pid;
+	int32_t tgid;
+	int32_t sid;
+	// the bus it came from, 0 for the kernel
+	uint64_t bus;
+}ipcbus_sender;
+
 // what a node on a conn's receive queue is
 enum ipcbus_qkind{
 	IPCBUS_Q_DESC,
@@ -215,6 +224,9 @@ struct ipcbus_channel{
 	ipcbus_entry*entry;
 	// NULL for a kernel channel
 	file*bus;
+	// who made it, 0 for the kernel, and what it says it is, under entry->lock
+	ipcbus_sender owner;
+	ipcbus_pvalue*desc;
 };
 
 // ipcbus_subctl.bits: what a subscription's control record has to report
@@ -289,6 +301,9 @@ struct ipcbus_method{
 	uint64_t cookie;
 	// what its calls arrive as: CALL, or SET for a property's review
 	uint16_t call_type;
+	// who made it, 0 for the kernel, and what it says it is, under entry->lock
+	ipcbus_sender owner;
+	ipcbus_pvalue*desc;
 	// a user method: set under conn->lock once no new call may queue
 	bool dead;
 	// a kernel method
@@ -356,15 +371,6 @@ struct ipcbus_pending{
 	uint64_t inline_buf[IPCBUS_INLINE_REPLY/8];
 };
 
-// who sent a message, as stamped in its header
-typedef struct ipcbus_sender{
-	int32_t pid;
-	int32_t tgid;
-	int32_t sid;
-	// the bus it came from, 0 for the kernel
-	uint64_t bus;
-}ipcbus_sender;
-
 // one value of a property, checked, never changed once made
 struct ipcbus_pvalue{
 	unsigned refs;
@@ -394,6 +400,9 @@ struct ipcbus_property{
 	ipcbus_method*review;
 	ipcbus_kproperty_review_fn fn;
 	void*priv;
+	// who made it, 0 for the kernel, and what it says it is, under entry->lock
+	ipcbus_sender owner;
+	ipcbus_pvalue*desc;
 };
 
 /*
@@ -542,6 +551,15 @@ extern ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e);
 extern void ipcbus_entry_put(ipcbus_entry*e);
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
+// whether e's path is prefix, of len bytes, or below it
+extern bool ipcbus_path_under(const ipcbus_entry*e,const char*prefix,size_t len);
+/*
+ * References to the entries under prefix, at most cap of them, in no
+ * particular order; *total says how many there are.
+ */
+extern size_t ipcbus_entry_collect(const char*prefix,ipcbus_entry**out,size_t cap,size_t*total);
+// a new description of an object of e, which takes value, NULL to take it away
+extern void ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value);
 // the current task, sending from bus, which may be NULL
 extern void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus);
 extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);

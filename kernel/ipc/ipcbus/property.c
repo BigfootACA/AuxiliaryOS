@@ -83,6 +83,7 @@ ipcbus_property*ipcbus_property_get(ipcbus_property*prop){
 void ipcbus_property_put(ipcbus_property*prop){
 	if(!prop||__atomic_sub_fetch(&prop->refs,1,__ATOMIC_ACQ_REL))return;
 	ipcbus_pvalue_put(prop->value);
+	ipcbus_pvalue_put(prop->desc);
 	ipcbus_entry_put(prop->entry);
 	ipcbus_conn_put(prop->conn);
 	if(prop->bus)file_unref(prop->bus);
@@ -158,6 +159,7 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	prop->flags=flags;
 	prop->fn=fn;
 	prop->priv=priv;
+	if(conn)ipcbus_sender_current(&prop->owner,conn);
 	if((r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
 		ipcbus_pvalue_put(value);
 		ipcbus_property_put(prop);

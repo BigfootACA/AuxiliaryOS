@@ -440,6 +440,37 @@ uint64_t ipcbus_bus_id(int bus){
 	return lib?lib->id:0;
 }
 
+static int describe_payload(int handle,const payload*p){
+	struct ipcbus_describe_args a={.data=(uintptr_t)p->data,.len=(uint32_t)p->len};
+	return ipcbus_sys_ctl(handle,IPCBUS_CTL_DESCRIBE,&a)<0?-1:0;
+}
+
+int ipcbus_describe(int handle,const ipcbus_value*description){
+	ipcbus_lib*lib;
+	payload p;
+	if(!find_rec(handle,&lib)||from_tree(lib,description,&p))return -1;
+	return describe_payload(handle,&p);
+}
+
+int ipcbus_describe_writer(int handle,ipcbus_writer*w){
+	payload p;
+	if(from_writer(w,&p))return -1;
+	return describe_payload(handle,&p);
+}
+
+int ipcbus_list(int bus,const char*prefix,ipcbus_result*result){
+	ipcbus_value*request=ipcbus_value_map();
+	int r;
+	if(!request||(prefix&&ipcbus_value_set(request,"prefix",ipcbus_value_string(prefix)))){
+		ipcbus_value_free(request);
+		errno=ENOMEM;
+		return -1;
+	}
+	r=ipcbus_call_method(bus,"/kernel/ipcbus","List",request,result);
+	ipcbus_value_free(request);
+	return r;
+}
+
 static int send_payload(int channel,uint64_t to,const payload*p){
 	struct ipcbus_send_args a={
 		.data=(uintptr_t)p->data,

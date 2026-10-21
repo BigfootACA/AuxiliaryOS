@@ -331,6 +331,18 @@ struct ipcbus_recv_args{
 #define IPCBUS_CTL_INFO 1
 // on a property: its IPCBUS_PROP_* flags become *(uint32_t*)arg
 #define IPCBUS_CTL_PROPERTY_FLAGS 2
+/*
+ * On a channel, method or property: what it is, in a value of the owner's
+ * choosing with no descriptors, up to IPCBUS_PROPERTY_MAX, which
+ * /kernel/ipcbus List shows with it; len 0 takes it away.
+ */
+#define IPCBUS_CTL_DESCRIBE 3
+
+struct ipcbus_describe_args{
+	uint64_t data;
+	uint32_t len;
+	uint32_t reserved;
+};
 
 struct ipcbus_info{
 	uint32_t pool_size;

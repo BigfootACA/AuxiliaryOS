@@ -35,6 +35,7 @@ void ipcbus_method_put(ipcbus_method*m){
 	ipcbus_entry_put(m->entry);
 	ipcbus_conn_put(m->conn);
 	if(m->bus)file_unref(m->bus);
+	ipcbus_pvalue_put(m->desc);
 	free(m);
 }
 
@@ -72,6 +73,7 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 		return EEXIST;
 	}
 	m->bus=bus?file_ref(bus):NULL;
+	if(conn)ipcbus_sender_current(&m->owner,conn);
 	e->m=m;
 	ipcbus_entry_changed_locked(e,true);
 	spinlock_unlock(&e->lock);

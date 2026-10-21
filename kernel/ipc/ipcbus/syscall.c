@@ -673,6 +673,42 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	return r?-r:(intn_t)count;
 }
 
+// the description of the channel, method or property fd is
+static int describe(mm_struct*mm,int fd,uintn_t uarg){
+	struct ipcbus_describe_args d;
+	ipcbus_pvalue*value=NULL,**slot=NULL;
+	ipcbus_entry*e=NULL;
+	ipcbus_sender who;
+	file*fo;
+	int r;
+	if((r=mm_copy_from_user(mm,&d,uarg,sizeof(d))))return r;
+	if(d.reserved)return EINVAL;
+	if(d.len&&!d.data)return EFAULT;
+	if(!(fo=fd_get(fd)))return EBADF;
+	if(!fo->private)r=EBADF;
+	else if(fo->ops==&ipcbus_channel_ops){
+		ipcbus_channel*ch=fo->private;
+		e=ch->entry;
+		slot=&ch->desc;
+	}else if(fo->ops==&ipcbus_method_ops){
+		ipcbus_method*m=fo->private;
+		e=m->entry;
+		slot=&m->desc;
+	}else if(fo->ops==&ipcbus_property_ops){
+		ipcbus_property*prop=fo->private;
+		e=prop->entry;
+		slot=&prop->desc;
+	}else r=EBADF;
+	if(!r&&d.len){
+		ipcbus_src src={.mm=mm,.uaddr=(uintn_t)d.data,.len=d.len};
+		ipcbus_sender_current(&who,NULL);
+		r=ipcbus_pvalue_new(&src,&who,&value);
+	}
+	if(!r)ipcbus_describe(e,slot,value);
+	file_unref(fo);
+	return r;
+}
+
 static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn_t a4,uintn_t a5){
 	struct ipcbus_info info;
 	mm_struct*mm=current_mm();
@@ -681,6 +717,7 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	int r;
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
+	if(op==IPCBUS_CTL_DESCRIBE)return -describe(mm,(int)(intn_t)fd,uarg);
 	if(op==IPCBUS_CTL_PROPERTY_FLAGS){
 		file*fo=fd_get((int)(intn_t)fd);
 		uint32_t flags;

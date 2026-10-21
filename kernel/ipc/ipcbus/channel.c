@@ -86,10 +86,7 @@ void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit){
 
 // whether e is the prefix a subscription hangs on or below it
 static bool under(const ipcbus_sub*sub,const ipcbus_entry*e){
-	size_t len=(size_t)(e->name-e->key)-1;
-	if(sub->prefix_len==1)return true;
-	return len>=sub->prefix_len&&!memcmp(e->key,sub->prefix,sub->prefix_len)&&
-		(len==sub->prefix_len||e->key[sub->prefix_len]=='/');
+	return ipcbus_path_under(e,sub->prefix,sub->prefix_len);
 }
 
 /*
@@ -147,6 +144,7 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channe
 	}
 	ch->entry=e;
 	ch->bus=bus?file_ref(bus):NULL;
+	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
 	e->ch=ch;
 	ipcbus_entry_changed_locked(e,true);
 	spinlock_unlock(&e->lock);
@@ -165,6 +163,7 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	spinlock_unlock(&e->lock);
 	ipcbus_entry_put(e);
 	if(ch->bus)file_unref(ch->bus);
+	ipcbus_pvalue_put(ch->desc);
 	free(ch);
 }
 

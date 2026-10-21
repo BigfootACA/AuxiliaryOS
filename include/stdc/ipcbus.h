@@ -121,6 +121,14 @@ extern int ipcbus_close(int handle);
 
 // this bus's id, which its messages carry and ipcbus_send_channel_to takes
 extern uint64_t ipcbus_bus_id(int bus);
+/*
+ * What a channel, method or property of ours is, shown by listings; NULL
+ * takes it away. A listing of everything under prefix ("/" for all)
+ * answers as /kernel/ipcbus List does, released as a call's answer is.
+ */
+extern int ipcbus_describe(int handle,const ipcbus_value*description);
+extern int ipcbus_describe_writer(int handle,ipcbus_writer*w);
+extern int ipcbus_list(int bus,const char*prefix,ipcbus_result*result);
 
 extern int ipcbus_create_channel(int bus,const char*path,const char*name);
 // a NULL value sends NULL

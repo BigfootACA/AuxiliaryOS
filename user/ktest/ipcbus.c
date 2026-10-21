@@ -721,6 +721,34 @@ static bool poll_count(int bus,unsigned*count,unsigned want,int timeout_ms){
 	return *count>=want;
 }
 
+static ipcbus_view listed(ipcbus_view list,const char*name){
+	for(size_t i=0;i<ipcbus_view_count(list);i++){
+		ipcbus_view one=ipcbus_view_at(list,i);
+		if(is_string(ipcbus_view_get(one,"name"),name))return one;
+	}
+	return (ipcbus_view){0};
+}
+
+static void test_listing(int bus,pid_t server){
+	ipcbus_result res={0};
+	ipcbus_value*v=ipcbus_value_string("for listing");
+	int ch=ipcbus_create_channel(bus,PATH,"Described");
+	int64_t kind=0,pid=0,id=0;
+	ipcbus_view one;
+	check(ch>=0&&!ipcbus_describe(ch,v),"describe a channel");
+	ipcbus_value_free(v);
+	check(!ipcbus_list(bus,PATH,&res)&&res.status>=12&&(size_t)res.status==ipcbus_view_count(res.value),
+		"list what is under a prefix, its count as the status");
+	one=listed(res.value,"Echo");
+	check(ipcbus_view_int(ipcbus_view_get(one,"kind"),&kind)&&kind==IPCBUS_OBJ_METHOD&&
+		ipcbus_view_int(ipcbus_view_get(one,"pid"),&pid)&&pid==server,"another process's method, with its owner");
+	one=listed(res.value,"Described");
+	check(ipcbus_view_int(ipcbus_view_get(one,"bus"),&id)&&(uint64_t)id==ipcbus_bus_id(bus)&&
+		is_string(ipcbus_view_get(one,"description"),"for listing"),"our channel, from our bus, as we described it");
+	ipcbus_result_release(bus,&res);
+	ipcbus_close(ch);
+}
+
 static void test_watching(int bus){
 	int names,mon,ch;
 	ipcbus_value*v;
@@ -770,6 +798,7 @@ void test_ipcbus(void){
 	if(ready)test_calls(bus);
 	if(ready)test_properties(bus,child);
 	if(ready)test_watching(bus);
+	if(ready)test_listing(bus,child);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;

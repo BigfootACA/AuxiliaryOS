@@ -8,6 +8,11 @@
  *          flight, shared memory windows, properties and property values
  *          exist, a MAP of INTEGERs; a stress run checks they all come
  *          back once its processes exit
+ *   List   the channels, methods and properties there are, under
+ *          {"prefix": STRING} if asked, "/" otherwise: an ARRAY of MAPs
+ *          {"path", "name", "kind": IPCBUS_OBJ_*, "pid" and "bus" of
+ *          their owner, 0 for the kernel, and "description" if they have
+ *          one}, in no particular order; the status is how many
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
@@ -65,6 +70,86 @@ static int stats(ipcbus_kcall*call,void*priv){
 	return 0;
 }
 
+// the object of e for List, e->lock held: false when there is none, only subscribers
+static bool listed_locked(ipcbus_entry*e,ipcbus_sender*owner,ipcbus_pvalue**desc){
+	if(e->ch){
+		*owner=e->ch->owner;
+		*desc=ipcbus_pvalue_get(e->ch->desc);
+	}else if(e->m){
+		*owner=e->m->owner;
+		*desc=ipcbus_pvalue_get(e->m->desc);
+	}else if(e->prop){
+		*owner=e->prop->owner;
+		*desc=ipcbus_pvalue_get(e->prop->desc);
+	}else return false;
+	return true;
+}
+
+static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sender*owner,const ipcbus_pvalue*desc){
+	ipcbus_write_map_begin(w);
+	ipcbus_write_key(w,"path");
+	ipcbus_write_string(w,e->key);
+	ipcbus_write_key(w,"name");
+	ipcbus_write_string(w,e->name);
+	ipcbus_write_key(w,"kind");
+	ipcbus_write_int(w,e->kind);
+	ipcbus_write_key(w,"pid");
+	ipcbus_write_int(w,owner->pid);
+	ipcbus_write_key(w,"bus");
+	ipcbus_write_int(w,(int64_t)owner->bus);
+	if(desc){
+		ipcbus_write_key(w,"description");
+		ipcbus_write_view(w,ipcbus_view_root(desc->data,desc->len,NULL));
+	}
+	ipcbus_write_map_end(w);
+}
+
+static int list_names(ipcbus_kcall*call,void*priv){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	ipcbus_entry**found=NULL;
+	const char*prefix="/";
+	size_t cap=0,n,total,len;
+	const void*data;
+	ipcbus_writer w;
+	int r,count=0;
+	(void)priv;
+	if(request.at&&!ipcbus_view_is_null(request)){
+		ipcbus_view at=ipcbus_view_get(request,"prefix");
+		if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return -EINVAL;
+		if(at.at&&!(prefix=ipcbus_view_string(at,NULL)))return -EINVAL;
+	}
+	if(ipcbus_check_path(prefix))return -EINVAL;
+	// as many as there are, once there is room for them all
+	while((n=ipcbus_entry_collect(prefix,found,cap,&total)),total>cap){
+		while(n)ipcbus_entry_put(found[--n]);
+		free(found);
+		cap=total+16;
+		if(!(found=malloc(cap*sizeof(*found))))return -ENOMEM;
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_array_begin(&w);
+	for(size_t i=0;i<n;i++){
+		ipcbus_entry*e=found[i];
+		ipcbus_pvalue*desc=NULL;
+		ipcbus_sender owner;
+		bool live;
+		spinlock_lock(&e->lock);
+		live=listed_locked(e,&owner,&desc);
+		spinlock_unlock(&e->lock);
+		if(live){
+			write_listed(&w,e,&owner,desc);
+			count++;
+		}
+		ipcbus_pvalue_put(desc);
+		ipcbus_entry_put(e);
+	}
+	free(found);
+	ipcbus_write_array_end(&w);
+	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
+	ipcbus_writer_fini(&w);
+	return r?-r:count;
+}
+
 static void ipcbus_builtin_init(void){
 	ipcbus_kmethod*m;
 	int r;
@@ -73,6 +158,8 @@ static void ipcbus_builtin_init(void){
 		log_error("register /kernel/ipcbus Ping failed: %s",strerror(r));
 	if((r=ipcbus_kmethod_create("/kernel/ipcbus","Stats",stats,NULL,&m)))
 		log_error("register /kernel/ipcbus Stats failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create("/kernel/ipcbus","List",list_names,NULL,&m)))
+		log_error("register /kernel/ipcbus List failed: %s",strerror(r));
 }
 
 REGISTER_TASK_INIT(ipcbus_builtin_init);
