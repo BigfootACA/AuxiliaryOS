@@ -3,6 +3,7 @@
 #include"preferences.h"
 #include"menu.h"
 #include"live-information.h"
+#include"datetime.h"
 #include<gui/lvgl-app-host.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
@@ -1011,6 +1012,77 @@ static void settings_page_about(void*user){
 	);
 }
 
+static void settings_page_datetime(void*user);
+
+static void settings_shift_time(void*user){
+	settings_main.status[0]=0;
+	if(settings_datetime_shift((int64_t)(intptr_t)user)<0)settings_status_error("Set time",errno);
+	settings_page_datetime(NULL);
+}
+
+static void settings_set_zone(void*user){
+	settings_main.status[0]=0;
+	if(settings_datetime_set_zone(SETTINGS_DATETIME_TZ_PATH,(int32_t)(intptr_t)user)<0)
+		settings_status_error("Set time zone",errno);
+	settings_page_datetime(NULL);
+}
+
+static void settings_page_timezone(void*user){
+	char label[SETTINGS_DATETIME_ZONE_TEXT_MAX],text[64];
+	int32_t current=0;
+	bool known=settings_datetime_current_zone(&current)==0;
+	size_t selected=0;
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_page_datetime,NULL);
+	for(size_t index=0;index<settings_datetime_zone_count();index++){
+		int32_t minutes=settings_datetime_zone_at(index);
+		settings_datetime_zone_label(minutes,label,sizeof(label));
+		if(known&&minutes==current){
+			snprintf(text,sizeof(text),"%s (%s)",label,gui_i18n_tr("Selected"));
+			selected=settings_main.menu.count;
+		}else snprintf(text,sizeof(text),"%s",label);
+		settings_add_button(NULL,text,settings_set_zone,(void*)(intptr_t)minutes);
+	}
+	/* Open the long list where the zone in use is. */
+	if(selected&&settings_row_menu_focus(&settings_main.menu,selected))settings_follow_focus();
+}
+
+static void settings_page_datetime(void*user){
+	static const struct{const char*label;int64_t seconds;}steps[]={
+		{"-1 day",-86400},{"+1 day",86400},
+		{"-1 hour",-3600},{"+1 hour",3600},
+		{"-1 minute",-60},{"+1 minute",60},
+	};
+	char label[SETTINGS_DATETIME_ZONE_TEXT_MAX],text[96];
+	time_t now=time(NULL);
+	struct tm local;
+	int32_t zone=0;
+	(void)user;
+	settings_reset_rows();
+	settings_add_button(NULL,gui_i18n_tr("Back"),settings_back,NULL);
+	if(settings_main.status[0])settings_add_button(NULL,settings_main.status,NULL,NULL);
+	if(localtime_r(&now,&local)&&strftime(text,sizeof(text),"%Y-%m-%d %H:%M",&local))
+		settings_add_button(NULL,text,settings_page_datetime,NULL);
+	if(settings_datetime_current_zone(&zone)==0){
+		settings_datetime_zone_label(zone,label,sizeof(label));
+		snprintf(text,sizeof(text),"%s: %s",gui_i18n_tr("Time zone"),label);
+		settings_add_button(NULL,text,settings_page_timezone,NULL);
+	}
+	for(size_t index=0;index<sizeof(steps)/sizeof(steps[0]);index++)
+		settings_add_button(NULL,gui_i18n_tr(steps[index].label),settings_shift_time,(void*)(intptr_t)steps[index].seconds);
+}
+
+static void settings_datetime_summary(char*text,size_t size){
+	char clock[16]="--:--",zone[SETTINGS_DATETIME_ZONE_TEXT_MAX]="";
+	time_t now=time(NULL);
+	struct tm local;
+	int32_t minutes;
+	if(localtime_r(&now,&local))(void)strftime(clock,sizeof(clock),"%H:%M",&local);
+	if(settings_datetime_current_zone(&minutes)==0)settings_datetime_zone_label(minutes,zone,sizeof(zone));
+	snprintf(text,size,"%s (%s, %s)",gui_i18n_tr("Date & time"),clock,zone);
+}
+
 static void settings_show_home(void){
 	char line[96];
 	settings_reset_rows();
@@ -1048,6 +1120,8 @@ static void settings_show_home(void){
 		gui_i18n_locale_label(settings_main.prefs.language)
 	);
 	settings_add_button(NULL,line,settings_page_language,NULL);
+	settings_datetime_summary(line,sizeof(line));
+	settings_add_button(NULL,line,settings_page_datetime,NULL);
 	settings_add_button(NULL,gui_i18n_tr("Lock"),settings_page_lock,NULL);
 	settings_add_button(
 		NULL,gui_i18n_tr("Input devices"),settings_live_information_show_input,

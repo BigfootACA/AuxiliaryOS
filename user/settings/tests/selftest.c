@@ -5,6 +5,7 @@
 #include"../navigation.h"
 #include"../menu.h"
 #include"../live-information.h"
+#include"../datetime.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
@@ -13,6 +14,7 @@
 #include<string.h>
 #include<sys/mman.h>
 #include<sys/un.h>
+#include<unistd.h>
 
 #define MOCK_WINDOW_FD 70
 #define MOCK_WIDTH 800U
@@ -808,7 +810,38 @@ static void test_window_lifecycle(void){
 		"settings window lifecycle releases every resource once");
 }
 
+static void test_datetime(void){
+	char text[32];
+	bool sorted=true,utc=false;
+	int fd;
+	ssize_t length;
+	check(settings_datetime_zone_tz(480,text,sizeof(text))==0&&!strcmp(text,"<+08>-8"),
+		"a zone east of UTC is west-negative in TZ");
+	check(settings_datetime_zone_tz(-210,text,sizeof(text))==0&&!strcmp(text,"<-0330>+3:30"),
+		"a half-hour zone keeps its minutes");
+	check(settings_datetime_zone_tz(0,text,sizeof(text))==0&&!strcmp(text,"UTC0"),"UTC is named UTC");
+	check(settings_datetime_zone_tz(25*60,text,sizeof(text))<0&&errno==EINVAL,"an offset past a day is rejected");
+	settings_datetime_zone_label(345,text,sizeof(text));
+	check(!strcmp(text,"UTC+05:45"),"the label shows hours and minutes");
+	settings_datetime_zone_label(-600,text,sizeof(text));
+	check(!strcmp(text,"UTC-10:00"),"the label shows a zone west of UTC");
+	for(size_t index=0;index<settings_datetime_zone_count();index++){
+		if(index&&settings_datetime_zone_at(index)<=settings_datetime_zone_at(index-1))sorted=false;
+		if(!settings_datetime_zone_at(index))utc=true;
+	}
+	check(sorted&&utc,"the zones run west to east and include UTC");
+	unlink("/tmp/settings-selftest-TZ");
+	check(settings_datetime_set_zone("/tmp/settings-selftest-TZ",330)==0,"a zone is stored");
+	fd=open("/tmp/settings-selftest-TZ",O_RDONLY|O_CLOEXEC);
+	length=fd>=0?read(fd,text,sizeof(text)-1):-1;
+	if(fd>=0)close(fd);
+	if(length>=0)text[length]=0;
+	check(length>0&&!strcmp(text,"<+0530>-5:30\n"),"the stored zone is one TZ line");
+	unlink("/tmp/settings-selftest-TZ");
+}
+
 int main(void){
+	test_datetime();
 	test_preferences_wm_socket();
 	test_menu_navigation();
 	test_dynamic_menu();

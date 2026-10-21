@@ -21,6 +21,7 @@ target-user-settings += $(O)/user/settings/backend-posix.c.o
 target-user-settings += $(O)/user/settings/preferences.c.o
 target-user-settings += $(O)/user/settings/menu.c.o
 target-user-settings += $(O)/user/settings/live-information.c.o
+target-user-settings += $(O)/user/settings/datetime.c.o
 target-user-settings += $(O)/user/libgui.so
 target-user-settings += $(O)/user/liblvgl.so
 
@@ -31,6 +32,7 @@ target-user-settings-selftest += $(O)/user/settings/tests/selftest.c.o
 target-user-settings-selftest += $(target-user-settings-core)
 target-user-settings-selftest += $(O)/user/settings/menu.c.o
 target-user-settings-selftest += $(O)/user/settings/live-information.c.o
+target-user-settings-selftest += $(O)/user/settings/datetime.c.o
 target-user-settings-selftest += $(O)/user/gui/builtin.a
 
 $(O)/user/settings-selftest.elf: $(target-user-settings-selftest)
