@@ -70,6 +70,13 @@ struct ipcbus_lib{
 	ipcbus_lib*next;
 	int fd;
 	uint64_t id;
+	/*
+	 * The process that made it. A child forked from it holds the same
+	 * connection, its queue and its pool, with a copy of what was waiting
+	 * to be released: using it there would take the parent's messages and
+	 * release what the parent will release again. In a child it is no bus.
+	 */
+	pid_t owner;
 	const uint8_t*pool;
 	size_t pool_size;
 	ipcbus_rec*recs;
@@ -108,7 +115,14 @@ struct ipcbus_lib{
 };
 
 struct ipcbus_call{
+	/*
+	 * The bus by its descriptor and by the kernel's id for it, which no
+	 * other bus is ever given: a call kept past its bus's end would else
+	 * be answered on whatever bus took the number next, to a call of
+	 * someone else's with the same id there.
+	 */
 	int bus;
+	uint64_t bus_id;
 	uint64_t id;
 	bool answered;
 	bool deferred;
@@ -146,6 +160,7 @@ static ipcbus_lib*find_bus(int fd){
 	pthread_mutex_lock(&table_lock);
 	for(lib=buses;lib&&lib->fd!=fd;lib=lib->next);
 	pthread_mutex_unlock(&table_lock);
+	if(lib&&lib->owner!=getpid())lib=NULL;
 	if(!lib)errno=EBADF;
 	return lib;
 }
@@ -155,7 +170,7 @@ static ipcbus_rec*find_rec(int fd,ipcbus_lib**owner){
 	pthread_mutex_lock(&table_lock);
 	rec=fd>=0&&(size_t)fd<by_fd_cap?by_fd[fd]:NULL;
 	pthread_mutex_unlock(&table_lock);
-	if(!rec||rec->dead){
+	if(!rec||rec->dead||rec->lib->owner!=getpid()){
 		errno=EBADF;
 		return NULL;
 	}
@@ -386,6 +401,7 @@ int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
 	}
 	lib->fd=fd;
 	lib->id=info.bus;
+	lib->owner=getpid();
 	lib->pool=pool;
 	lib->pool_size=info.pool_size;
 	lib->timeout_ms=IPCBUS_DEFAULT_TIMEOUT_MS;
@@ -743,23 +759,35 @@ static int reply_payload(ipcbus_call*call,int32_t status,const payload*p,uint32_
 	return r<0?-1:0;
 }
 
+/*
+ * The bus a call is answered on, NULL with errno set when it cannot be: one
+ * kept whose bus is gone is let go of then, as nothing else ever would.
+ */
+static ipcbus_lib*call_bus(ipcbus_call*call){
+	ipcbus_lib*lib;
+	if(!call||call->answered){
+		errno=EINVAL;
+		return NULL;
+	}
+	if(!(lib=find_bus(call->bus))||lib->id!=call->bus_id){
+		if(call->heap)free(call);
+		errno=EBADF;
+		return NULL;
+	}
+	return lib;
+}
+
 int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer){
 	ipcbus_lib*lib;
 	payload p;
-	if(!call||call->answered||!(lib=find_bus(call->bus))){
-		errno=EINVAL;
-		return -1;
-	}
+	if(!(lib=call_bus(call)))return -1;
 	if(from_tree(lib,answer,&p))return -1;
 	return reply_payload(call,status,&p,0);
 }
 
 int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w){
 	payload p;
-	if(!call||call->answered){
-		errno=EINVAL;
-		return -1;
-	}
+	if(!call_bus(call))return -1;
 	if(from_writer(w,&p))return -1;
 	return reply_payload(call,status,&p,0);
 }
@@ -767,10 +795,11 @@ int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w){
 int ipcbus_reply_error(ipcbus_call*call,int32_t status,const char*name,const char*message){
 	ipcbus_lib*lib;
 	payload p;
-	if(!call||call->answered||!name||!*name||!(lib=find_bus(call->bus))){
+	if(!name||!*name){
 		errno=EINVAL;
 		return -1;
 	}
+	if(!(lib=call_bus(call)))return -1;
 	ipcbus_writer_reset(&lib->scratch);
 	ipcbus_write_map_begin(&lib->scratch);
 	ipcbus_write_key(&lib->scratch,"error");
@@ -812,11 +841,16 @@ uint64_t ipcbus_call_id(const ipcbus_call*call){
 	return call?call->id:0;
 }
 
-// a sync call from inside our own dispatch to our own method never returns
+/*
+ * A sync call to a method this bus serves never returns: the thread that
+ * would read the call is the one waiting, in dispatch or not. Only while
+ * it has the name, though: one queued for it, or that lost it, calls
+ * whoever has it.
+ */
 static bool calls_itself(ipcbus_lib*lib,const char*path,const char*name){
-	if(!lib->dispatching)return false;
 	for(ipcbus_rec*rec=lib->recs;rec;rec=rec->next)
-		if(rec->kind==REC_METHOD&&!rec->dead&&!strcmp(rec->path,path)&&!strcmp(rec->name,name))return true;
+		if(rec->kind==REC_METHOD&&!rec->dead&&!strcmp(rec->path,path)&&!strcmp(rec->name,name))
+			return ipcbus_method_owns(rec->fd)!=0;
 	return false;
 }
 
@@ -1174,7 +1208,7 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 	switch(ent->type){
 		case IPCBUS_MSG_CALL:{
 			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
-			ipcbus_call call={.bus=lib->fd,.id=h->call_id,.noreply=(h->flags&IPCBUS_MSGF_NOREPLY)!=0};
+			ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=h->call_id,.noreply=(h->flags&IPCBUS_MSGF_NOREPLY)!=0};
 			int32_t status;
 			if(!rec||rec->dead||rec->kind!=REC_METHOD){
 				auto_reply(lib,&call,-ENOENT);
@@ -1190,7 +1224,7 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 		break;
 		case IPCBUS_MSG_SET:{
 			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
-			ipcbus_call call={.bus=lib->fd,.id=h->call_id};
+			ipcbus_call call={.bus=lib->fd,.bus_id=lib->id,.id=h->call_id};
 			int32_t status=0;
 			if(!rec||rec->dead||rec->kind!=REC_PROPERTY){
 				auto_reply(lib,&call,-ENOENT);
@@ -1198,6 +1232,11 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 			}
 			if(rec->cb.property)status=rec->cb.property(lib->fd,rec->fd,&call,&msg,rec->userdata);
 			if(call.answered||call.deferred)break;
+			// closed by its own review: its number may be another's by now, and the write has nowhere to go
+			if(rec->dead){
+				auto_reply(lib,&call,-ENOENT);
+				break;
+			}
 			// taken as it is: written before the writer hears it was
 			if(!status&&ipcbus_property_set_view(rec->fd,msg.value)<0)status=-errno;
 			auto_reply(lib,&call,status);

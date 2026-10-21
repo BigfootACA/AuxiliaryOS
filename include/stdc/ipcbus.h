@@ -27,7 +27,12 @@
  *
  * Every handle is a descriptor; ipcbus_close undoes one, ipcbus_destroy
  * the whole bus. One bus belongs to one thread at a time; threads each
- * with a bus of their own may use them at once.
+ * with a bus of their own may use them at once. A process forked keeps the
+ * descriptors but not the buses: to it they are EBADF, and it makes its
+ * own. What it needs of a message it was forked during, it copies first.
+ *
+ * A call kept with ipcbus_defer is answered on the bus it came on, or not
+ * at all: answering one whose bus is gone is EBADF, and lets it go.
  */
 #ifndef _IPCBUS_H
 #define _IPCBUS_H
