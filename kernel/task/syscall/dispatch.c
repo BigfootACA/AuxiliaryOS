@@ -17,9 +17,20 @@
 
 #define SYSCALL_FAST_LIMIT 1024
 
+/*
+ * This kernel's own calls start at 65536 (see syscall.h), well past the
+ * Linux numbers, and some of them are hot paths. A second small table keeps
+ * them off the linear scan.
+ */
+#define SYSCALL_CUSTOM_BASE 65536
+#define SYSCALL_CUSTOM_COUNT 256
+
 static uint64_t syscalls;
 static const syscall_entry*syscall_fast_table[SYSCALL_FAST_LIMIT];
+static const syscall_entry*syscall_custom_table[SYSCALL_CUSTOM_COUNT];
 static bool syscall_fast_ready;
+/* A registered number fits neither table, so misses still need the scan. */
+static bool syscall_has_outliers;
 
 uint64_t syscall_count(void){
 	return syscalls;
@@ -35,8 +46,18 @@ static const syscall_entry*lookup_linear(uintn_t nr){
 
 static void syscall_fast_init(void){
 	FOREACH_INITDATA(INITDATA_SYSCALL,item){
-		const syscall_entry*entry=item.data->value;
-		if(entry&&entry->number<SYSCALL_FAST_LIMIT&&!syscall_fast_table[entry->number])syscall_fast_table[entry->number]=entry;
+		const syscall_entry*entry=item.data->value,**slot;
+		if(!entry)continue;
+		if(entry->number<SYSCALL_FAST_LIMIT)slot=&syscall_fast_table[entry->number];
+		else if(entry->number-SYSCALL_CUSTOM_BASE<SYSCALL_CUSTOM_COUNT&&entry->number>=SYSCALL_CUSTOM_BASE)
+			slot=&syscall_custom_table[entry->number-SYSCALL_CUSTOM_BASE];
+		else{
+			syscall_has_outliers=true;
+			continue;
+		}
+		// the linear scan picks the first one too, so keep that behaviour
+		if(*slot)log_warning("%s and %s share number %"FMT_UN,(*slot)->name,entry->name,entry->number);
+		else *slot=entry;
 	}
 	mem_barrier();
 	syscall_fast_ready=true;
@@ -44,8 +65,11 @@ static void syscall_fast_init(void){
 KERNEL_CONSTRUCTOR(syscall_fast_init);
 
 static const syscall_entry*lookup(uintn_t nr){
-	if(likely(syscall_fast_ready&&nr<SYSCALL_FAST_LIMIT))return syscall_fast_table[nr];
-	return lookup_linear(nr);
+	if(unlikely(!syscall_fast_ready))return lookup_linear(nr);
+	if(likely(nr<SYSCALL_FAST_LIMIT))return syscall_fast_table[nr];
+	if(nr>=SYSCALL_CUSTOM_BASE&&nr-SYSCALL_CUSTOM_BASE<SYSCALL_CUSTOM_COUNT)
+		return syscall_custom_table[nr-SYSCALL_CUSTOM_BASE];
+	return syscall_has_outliers?lookup_linear(nr):NULL;
 }
 
 intn_t syscall_dispatch(uintn_t nr,uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
