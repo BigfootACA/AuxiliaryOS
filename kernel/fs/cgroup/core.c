@@ -81,6 +81,20 @@ void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
 	if(changed)wait_queue_wake_all(&cgroup_events_wait);
 }
 
+/*
+ * Whether t has a SIGKILL waiting: a parent killed while it forked, by a
+ * kill that walked its group before the child was in it, and noted the
+ * kill as done by the time the fork looked.
+ */
+static bool kill_pending(task*t){
+	bool pending;
+	if(!t||!t->signals)return false;
+	spinlock_lock(&t->signals->lock);
+	pending=(t->signals->pending&sigmask(SIGKILL))!=0;
+	spinlock_unlock(&t->signals->lock);
+	return pending;
+}
+
 void cgroup_forked_release(cgroup_forked*seen){
 	cgroup_put(seen->cg);
 	seen->cg=NULL;
@@ -88,14 +102,15 @@ void cgroup_forked_release(cgroup_forked*seen){
 
 void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
 	cgroup*old=NULL,*to,*was=seen->cg?:&cgroup_root;
-	bool kill,changed=false;
+	// what a parent killed meanwhile made goes with it, as if the fork had failed
+	bool kill=kill_pending(parent),changed=false;
 	spinlock_lock(&cgroup_lock);
 	/*
 	 * Against the group it was forked in, whatever moved it since: a kill
 	 * going on then may have walked the tasks before it was one of them,
 	 * and one begun since did too.
 	 */
-	kill=seen->killing||kills_locked(was)!=seen->kills||killing_locked(was);
+	kill|=seen->killing||kills_locked(was)!=seen->kills||killing_locked(was);
 	// a thread goes where the rest of its process went while it was made
 	if(parent&&child->tgid==parent->tgid&&child->cgroup_live&&(to=of_locked(parent))!=of_locked(child)){
 		changed|=account_locked(of_locked(child),-1);
@@ -144,13 +159,23 @@ cgroup*cgroup_child_locked(cgroup*parent,const char*name){
 }
 
 int cgroup_mkdir(cgroup*parent,const char*name,cgroup**out){
+	size_t depth=0;
 	cgroup*cg;
 	*out=NULL;
 	if(!name[0]||strlen(name)>=FILE_NAME_MAX||strchr(name,'/'))return EINVAL;
+	// a path goes into lines, as /proc/PID/cgroup's, which a control character would break
+	for(const char*c=name;*c;c++)if((unsigned char)*c<0x20||*c==0x7f)return EINVAL;
 	if(!(cg=zalloc(sizeof(*cg))))return ENOMEM;
 	cg->children=list_queue_initiator;
 	strlcpy(cg->name,name,sizeof(cg->name));
 	spinlock_lock(&cgroup_lock);
+	for(cgroup*c=parent;c&&c!=&cgroup_root;c=c->parent)depth++;
+	// no deeper than a path is told
+	if(depth>=CGROUP_DEPTH_MAX){
+		spinlock_unlock(&cgroup_lock);
+		free(cg);
+		return ENOSPC;
+	}
 	if(parent->removed||cgroup_child_locked(parent,name)){
 		spinlock_unlock(&cgroup_lock);
 		free(cg);
@@ -183,11 +208,12 @@ int cgroup_rmdir(cgroup*cg){
 }
 
 // tasks referenced: those of process pid, or only the thread pid, or every one in cg and below
-static size_t collect(pid_t pid,bool thread,cgroup*below,task***out){
+static size_t collect(pid_t pid,bool thread,cgroup*below,task***out,int*error){
 	size_t n=0,cap=0;
 	task**tasks=NULL;
 	list*l;
 	*out=NULL;
+	*error=0;
 	for(;;){
 		size_t want=0;
 		spinlock_lock(&cgroup_lock);
@@ -214,7 +240,11 @@ static size_t collect(pid_t pid,bool thread,cgroup*below,task***out){
 		for(size_t i=0;i<cap;i++)task_put(tasks[i]);
 		free(tasks);
 		cap=want+8;
-		if(!(tasks=malloc(cap*sizeof(*tasks))))return 0;
+		if(!(tasks=malloc(cap*sizeof(*tasks)))){
+			// none found is not what this is: nobody may be told there was nothing to do
+			*error=ENOMEM;
+			return 0;
+		}
 	}
 	*out=tasks;
 	return n;
@@ -227,9 +257,9 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 	size_t n;
 	int r=0;
 	if(pid<=0)return ESRCH;
-	if(!(n=collect(pid,thread,NULL,&tasks))){
+	if(!(n=collect(pid,thread,NULL,&tasks,&r))){
 		free(tasks);
-		return ESRCH;
+		return r?:ESRCH;
 	}
 	// a process moves only as one may signal it
 	for(size_t i=0;i<n&&!r;i++)if(!signal_may_send(cur,tasks[i],0))r=EPERM;
@@ -261,12 +291,13 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 int cgroup_kill(cgroup*cg){
 	task**tasks;
 	size_t n;
+	int r;
 	// told first: a child forked from here on, which the walk may miss, kills itself
 	spinlock_lock(&cgroup_lock);
 	cg->kills++;
 	cg->killing++;
 	spinlock_unlock(&cgroup_lock);
-	n=collect(0,false,cg,&tasks);
+	n=collect(0,false,cg,&tasks,&r);
 	for(size_t i=0;i<n;i++){
 		// init is never killed this way
 		if(tasks[i]->tgid!=1)(void)signal_send(tasks[i],SIGKILL,SI_KERNEL,0);
@@ -276,7 +307,27 @@ int cgroup_kill(cgroup*cg){
 	spinlock_lock(&cgroup_lock);
 	cg->killing--;
 	spinlock_unlock(&cgroup_lock);
-	return 0;
+	return r;
+}
+
+// a task that is running in cg, both locks held; the root has kernel tasks too, which no process id names
+static bool live_in_locked(const task*t,cgroup*cg){
+	return t->state!=TASK_ZOMBIE&&t->state!=TASK_DEAD&&!t->cgroup_exited&&of_locked(t)==cg&&t->signals;
+}
+
+/*
+ * Whether t stands for its process in cg, both locks held: its leader, or
+ * with the leader gone and its other threads still there, the one of them
+ * with the lowest id, so that the process is listed once all the same.
+ */
+static bool stands_for_process_locked(const task*t,cgroup*cg){
+	list*l;
+	if(t->pid==t->tgid)return true;
+	if((l=list_first(sched_tasks)))do{
+		container_val(u,l,task,all);
+		if(u!=t&&u->tgid==t->tgid&&live_in_locked(u,cg)&&(u->pid==u->tgid||u->pid<t->pid))return false;
+	}while((l=list_next(l)));
+	return true;
 }
 
 size_t cgroup_list(cgroup*cg,bool threads,pid_t*out,size_t cap,size_t*count){
@@ -286,11 +337,9 @@ size_t cgroup_list(cgroup*cg,bool threads,pid_t*out,size_t cap,size_t*count){
 	sched_lock_acquire();
 	if((l=list_first(sched_tasks)))do{
 		container_val(t,l,task,all);
-		if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD||t->cgroup_exited||of_locked(t)!=cg)continue;
-		if(!threads&&t->pid!=t->tgid)continue;
-		// the root has kernel tasks too, which no process id names
-		if(!t->signals)continue;
-		if(n<cap)out[n++]=t->pid;
+		if(!live_in_locked(t,cg))continue;
+		if(!threads&&!stands_for_process_locked(t,cg))continue;
+		if(n<cap)out[n++]=threads?t->pid:t->tgid;
 		all++;
 	}while((l=list_next(l)));
 	sched_lock_release();
@@ -300,7 +349,7 @@ size_t cgroup_list(cgroup*cg,bool threads,pid_t*out,size_t cap,size_t*count){
 }
 
 int cgroup_path(cgroup*cg,char*buf,size_t len){
-	const char*names[64];
+	const char*names[CGROUP_DEPTH_MAX];
 	size_t depth=0,used=0;
 	spinlock_lock(&cgroup_lock);
 	for(cgroup*c=cg;c&&c!=&cgroup_root&&depth<ARRAY_SIZE(names);c=c->parent)names[depth++]=c->name;

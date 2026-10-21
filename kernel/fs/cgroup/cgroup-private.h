@@ -31,6 +31,9 @@
 #undef TAG
 #define TAG "cgroup"
 
+// how many groups deep below the root one may be, which is how deep a path is told
+#define CGROUP_DEPTH_MAX 64
+
 struct cgroup{
 	// the rest under cgroup_lock
 	unsigned refs;

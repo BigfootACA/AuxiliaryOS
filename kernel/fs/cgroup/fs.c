@@ -39,11 +39,20 @@ static const struct{
 	[CG_TYPE]={"cgroup.type",0444},
 };
 
-// what a file is: a group's folder or one of its files, and what cgroup.events said last
+/*
+ * What a file is: a group's folder or one of its files, and what
+ * cgroup.events said last; and what it said when read from the start,
+ * which the reads after that go on through, under lock. Made again for
+ * each, a list whose start changed in between would shift under them,
+ * and a number cut by one read would be finished by another's digits.
+ */
 typedef struct cg_handle{
 	cgroup*cg;
 	uint8_t kind;
 	uint64_t seen;
+	spinlock lock;
+	char*text;
+	size_t len;
 }cg_handle;
 
 // a handle on cg, whose reference it takes over
@@ -55,6 +64,7 @@ static int attach(file*fo,cgroup*cg,uint8_t kind){
 	}
 	h->cg=cg;
 	h->kind=kind;
+	h->lock=(spinlock)spinlock_initiator;
 	spinlock_lock(&cgroup_lock);
 	h->seen=cg->events;
 	spinlock_unlock(&cgroup_lock);
@@ -143,6 +153,7 @@ static int cg_close(file*fo){
 	if(!h)return 0;
 	fo->userdata=NULL;
 	cgroup_put(h->cg);
+	free(h->text);
 	free(h);
 	return 0;
 }
@@ -218,15 +229,24 @@ static char*content(cg_handle*h,size_t*len,bool fresh){
 static int cg_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	cg_handle*h=handle_of(fo);
 	size_t len=0,copy;
-	char*text;
+	char*text=NULL;
 	*reads=0;
 	if(!h)return EBADF;
 	if(h->kind==CG_DIR)return EISDIR;
 	if(h->kind==CG_KILL)return EINVAL;
 	if(fo->pos<0)fo->pos=0;
-	if(!(text=content(h,&len,fo->pos==0)))return ENOMEM;
-	copy=(size_t)fo->pos<len?MIN(len-(size_t)fo->pos,to_read):0;
-	memcpy(buff,text+fo->pos,copy);
+	// what it says now from the start, else what it said then, made now only if it never was
+	if((fo->pos==0||!h->text)&&!(text=content(h,&len,fo->pos==0)))return ENOMEM;
+	spinlock_lock(&h->lock);
+	if(text){
+		char*old=h->text;
+		h->text=text;
+		h->len=len;
+		text=old;
+	}
+	copy=(size_t)fo->pos<h->len?MIN(h->len-(size_t)fo->pos,to_read):0;
+	memcpy(buff,h->text+fo->pos,copy);
+	spinlock_unlock(&h->lock);
 	fo->pos+=(off_t)copy;
 	*reads=copy;
 	free(text);
@@ -254,13 +274,16 @@ static int cg_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 		case CG_PROCS:
 		case CG_THREADS:
 			if((r=parse_number(buff,to_write,&value)))return r;
-			// 0 is the writer itself
-			if(!value)value=task_current()?task_current()->tgid:0;
+			// an id, not what one would be once cut down to fit
+			if(value<0||value>INT32_MAX)return EINVAL;
+			// 0 is the writer itself: its process, or to cgroup.threads the thread that writes
+			if(!value&&task_current())value=h->kind==CG_THREADS?task_current()->pid:task_current()->tgid;
 			r=cgroup_attach(h->cg,(pid_t)value,h->kind==CG_THREADS);
 			break;
 		case CG_KILL:
 			if((r=parse_number(buff,to_write,&value)))return r;
-			r=value==1?cgroup_kill(h->cg):EINVAL;
+			// as on Linux, the root has none: everything but init is too much to ask for in one write
+			r=value==1&&h->cg!=&cgroup_root?cgroup_kill(h->cg):EINVAL;
 			break;
 		case CG_SUBTREE:
 			// there are no controllers to enable, so only nothing may be asked for
