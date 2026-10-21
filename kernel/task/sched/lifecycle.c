@@ -96,25 +96,60 @@ noreturn void task_exit(int code){
 	task_exit_common(code,0);
 }
 
-noreturn void task_exit_group(int code){
-	task*group[128];
-	task*cur=task_current();
+#define GROUP_KILL_BATCH 64
+
+/*
+ * Kill every other thread of the current process: exit_group and a fatal
+ * signal end the whole process, not just the thread that met them. Each is
+ * killed once, so the passes end however many threads there are, and only
+ * threads of this process are looked at, however many tasks run besides.
+ */
+static void task_kill_group(task*cur){
+	task*group[GROUP_KILL_BATCH];
 	size_t i,n;
-	pid_t tgid;
+	do{
+		list*l;
+		n=0;
+		sched_lock_acquire();
+		if((l=list_first(sched_tasks)))do{
+			container_val(t,l,task,all);
+			if(t==cur||t->tgid!=cur->tgid||t->group_killed)continue;
+			if(t->state==TASK_ZOMBIE||t->state==TASK_DEAD)continue;
+			if(!task_get(t))continue;
+			t->group_killed=true;
+			group[n++]=t;
+		}while(n<GROUP_KILL_BATCH&&(l=list_next(l)));
+		sched_lock_release();
+		for(i=0;i<n;i++){
+			(void)signal_send(group[i],SIGKILL,SI_KERNEL,0);
+			task_put(group[i]);
+		}
+	}while(n==GROUP_KILL_BATCH);
+}
+
+noreturn void task_exit_group(int code){
+	task*cur=task_current();
 	PANIC_IF(!cur,"task_exit_group() called without a current task");
-	tgid=cur->tgid;
-	n=task_snapshot_get(group,sizeof(group)/sizeof(group[0]));
-	for(i=0;i<n;i++){
-		task*t=group[i];
-		if(t!=cur&&t->tgid==tgid)
-			(void)signal_send(t,SIGKILL,SI_KERNEL,0);
-		task_put(t);
-	}
+	task_kill_group(cur);
 	task_exit_common(code,0);
 }
 
 noreturn void task_exit_signal(int sig){
+	task*cur=task_current();
+	PANIC_IF(!cur,"task_exit_signal() called without a current task");
+	task_kill_group(cur);
 	task_exit_common(128+sig,sig);
+}
+
+// a thread of the process led by leader that has not exited yet, sched_lock held
+static bool task_group_alive_locked(task*leader){
+	list*l;
+	if((l=list_first(sched_tasks)))do{
+		container_val(t,l,task,all);
+		if(t==leader||t->tgid!=leader->tgid)continue;
+		if(t->state!=TASK_ZOMBIE&&t->state!=TASK_DEAD)return true;
+	}while((l=list_next(l)));
+	return false;
 }
 
 intn_t task_wait4(pid_t pid,int*status,int options){
@@ -142,6 +177,11 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 				break;
 			}
 			if(t->state!=TASK_ZOMBIE||t->oncpu)continue;
+			/*
+			 * The process has not ended while another of its threads runs:
+			 * it still holds the descriptors and memory they share.
+			 */
+			if(task_group_alive_locked(t))continue;
 			out=t->pid;
 			st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
 			list_obj_strip(&sched_tasks,&t->all);

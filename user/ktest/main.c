@@ -276,6 +276,7 @@ void ktest_check(bool ok,const char*what){
 	check(ok,what);
 }
 extern void test_ipcbus(void);
+extern void test_threads(void);
 
 static bool test_monotonic_milliseconds(uint64_t*milliseconds){
 	struct{int64_t sec,nsec;}now;
@@ -10446,6 +10447,7 @@ int main(int argc,char**argv){
 	test_fd_fork();
 	test_signal_basic();
 	test_signal_kill_stopped();
+	test_threads();
 	test_signal_registers();
 	test_signal_mask();
 	test_signal_exec();

@@ -250,6 +250,8 @@ struct task{
 	bool reclaim_was_ready;
 	// detached tasks are released by the reaper instead of task_join
 	bool detached;
+	// told to die because another thread of its process ended it
+	bool group_killed;
 	/* Task-scoped performance events are serialized independently of sched_lock. */
 	spinlock perf_lock;
 	struct perf_task_event*perf_events;
