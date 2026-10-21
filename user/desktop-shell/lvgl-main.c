@@ -269,11 +269,13 @@ typedef struct shell_state{
 	bool shade_open;
 	/*
 	 * Over an application the shade opens in a window of its own: shade_window,
-	 * with mobile_shade pointing at the panel in it and shade_home keeping the
-	 * one on the shell's screen until it closes.
+	 * kept hidden between openings, holds shade_panel. While it is open
+	 * mobile_shade points at that panel and shade_home keeps the one on the
+	 * shell's screen.
 	 */
 	bool shade_overlay;
 	aux_lv_window*shade_window;
+	lv_obj_t*shade_panel;
 	lv_obj_t*shade_home;
 	int32_t shade_limit;
 	bool shade_dragging;
@@ -1189,10 +1191,19 @@ static void shell_stock_refresh(aux_lv_window*window){
 	bool invalidation_enabled;
 	if(!display)return;
 	invalidation_enabled=lv_display_is_invalidation_enabled(display);
-	if(!invalidation_enabled)lv_display_enable_invalidation(display,true);
+	/*
+	 * A display that tracks its own damage redraws only what changed: on a
+	 * dense screen a whole repaint of the wallpaper costs far more than any
+	 * change made to the shell. One that does not track it repaints whole.
+	 */
+	if(invalidation_enabled){
+		lv_refr_now(display);
+		return;
+	}
+	lv_display_enable_invalidation(display,true);
 	lv_obj_invalidate(screen);
 	lv_refr_now(display);
-	if(!invalidation_enabled)lv_display_enable_invalidation(display,false);
+	lv_display_enable_invalidation(display,false);
 }
 
 static int shell_present_blit(aux_lv_window*window){
@@ -1201,7 +1212,7 @@ static int shell_present_blit(aux_lv_window*window){
 		if(shell_main.ui_mode!=SHELL_MODE_MOBILE)
 			return shell_present_desktop_chrome(false);
 		shell_stock_refresh(window);
-		if(shell_main.shade_window){
+		if(shell_main.shade_overlay&&shell_main.shade_window){
 			lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(shell_main.shade_window);
 			/* Only what changed: LVGL clears each redrawn area of an alpha display itself. */
 			if(screen)lv_refr_now(lv_obj_get_display(screen));
@@ -2048,12 +2059,14 @@ static int shell_dispatch_launcher(aux_lv_window*window){
 	return aux_lv_window_present(window);
 }
 
-static void shell_raise_launcher_window(shell_state*state){
-	gui_window_client*client;
-	if(!state||!state->launcher_window)return;
-	client=aux_lv_window_client(state->launcher_window);
+static void shell_raise_overlay_window(aux_lv_window*window){
+	gui_window_client*client=window?aux_lv_window_client(window):NULL;
 	if(!client||!(client->caps.features&WINDOW_FEATURE_RESTACK))return;
 	(void)gui_window_client_restack(client,WINDOW_RESTACK_RAISE,++shell_restack_cookie);
+}
+
+static void shell_raise_launcher_window(shell_state*state){
+	if(state)shell_raise_overlay_window(state->launcher_window);
 }
 
 static void shell_pause_overlay_input(aux_lv_window*window){
@@ -2183,21 +2196,22 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 	shell_launcher_needs_refresh=true;
 }
 
-static int shell_set_launcher_visible(shell_state*state,bool visible){
+/* Show or hide one of the shell's own overlay windows, raised over everything when shown. */
+static int shell_set_overlay_visible(aux_lv_window*window,bool visible){
 	gui_window_client*client;
 	unsigned tries;
-	if(!state||!state->launcher_window)return -1;
-	client=aux_lv_window_client(state->launcher_window);
+	if(!window)return -1;
+	client=aux_lv_window_client(window);
 	if(!client)return -1;
 	if(visible){
-		aux_lv_window_set_refresh(state->launcher_window,true);
-		shell_raise_launcher_window(state);
+		aux_lv_window_set_refresh(window,true);
+		shell_raise_overlay_window(window);
 	}
 	for(tries=0;tries<32U;tries++){
 		if(gui_window_client_set_visible(client,visible,++shell_restack_cookie)==0){
 			if(!visible){
-				aux_lv_window_set_refresh(state->launcher_window,false);
-				shell_pause_overlay_input(state->launcher_window);
+				aux_lv_window_set_refresh(window,false);
+				shell_pause_overlay_input(window);
 			}
 			return 0;
 		}
@@ -2209,6 +2223,11 @@ static int shell_set_launcher_visible(shell_state*state,bool visible){
 		usleep(2000);
 	}
 	return -1;
+}
+
+static int shell_set_launcher_visible(shell_state*state,bool visible){
+	if(!state)return -1;
+	return shell_set_overlay_visible(state->launcher_window,visible);
 }
 
 static void shell_reset_launcher(shell_state*state){
@@ -2929,21 +2948,12 @@ static void shell_shade_grab_event(lv_event_t*event){
 /*
  * An application covers the shell's workspace, and the shade drawn there with
  * it. Over an application the shade opens in a window of its own, raised over
- * everything: a dim across the screen with the panel at the top.
+ * everything: a dim across the screen with the panel at the top. A full-screen
+ * window and its dim cost far more to make than to show again, so the window
+ * is made on the first opening and only hidden after.
  */
-static void shell_set_shade_overlay(shell_state*state,bool overlay){
-	struct aux_lv_window_create options;
-	lv_obj_t*screen;
-	if(overlay==state->shade_overlay)return;
-	if(!overlay){
-		state->shade_overlay=false;
-		if(state->shade_home)state->mobile_shade=state->shade_home;
-		state->shade_home=NULL;
-		if(state->shade_window)aux_lv_window_destroy(state->shade_window);
-		state->shade_window=NULL;
-		return;
-	}
-	options=(struct aux_lv_window_create){
+static int shell_create_shade_window(shell_state*state){
+	struct aux_lv_window_create options={
 		.output=state->output,
 		.width=state->width,
 		.height=state->height,
@@ -2953,12 +2963,15 @@ static void shell_set_shade_overlay(shell_state*state,bool overlay){
 		.disable_keypad=true,
 		.disable_cursor=true,
 		.transparent=true,
+		.start_hidden=true,
 	};
-	if(!(state->shade_window=aux_lv_window_create(&options)))return;
+	lv_obj_t*screen;
+	if(!(state->shade_window=aux_lv_window_create(&options)))return -1;
 	if(!(screen=(lv_obj_t*)aux_lv_window_screen(state->shade_window))){
 		aux_lv_window_destroy(state->shade_window);
 		state->shade_window=NULL;
-		return;
+		errno=ENODEV;
+		return -1;
 	}
 	shell_apply_display_theme(state,screen);
 	/*
@@ -2974,16 +2987,34 @@ static void shell_set_shade_overlay(shell_state*state,bool overlay){
 	shell_harden_chrome(screen);
 	lv_obj_add_flag(screen,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(screen,shell_shade_window_click,LV_EVENT_CLICKED,NULL);
+	state->shade_panel=shell_create_shade_panel(state,screen);
+	return 0;
+}
+
+static void shell_set_shade_overlay(shell_state*state,bool overlay){
+	if(overlay==state->shade_overlay)return;
+	if(!overlay){
+		state->shade_overlay=false;
+		if(state->shade_home)state->mobile_shade=state->shade_home;
+		state->shade_home=NULL;
+		if(state->shade_window)(void)shell_set_overlay_visible(state->shade_window,false);
+		return;
+	}
+	if(!state->shade_window&&shell_create_shade_window(state)<0)return;
 	state->shade_home=state->mobile_shade;
 	/* The drag from the status bar pulled out the shell's own panel, under the application. */
 	if(state->shade_home)lv_obj_add_flag(state->shade_home,LV_OBJ_FLAG_HIDDEN);
-	state->mobile_shade=shell_create_shade_panel(state,screen);
+	state->mobile_shade=state->shade_panel;
 	state->shade_overlay=true;
-	{
-		gui_window_client*client=aux_lv_window_client(state->shade_window);
-		if(client&&(client->caps.features&WINDOW_FEATURE_RESTACK))
-			(void)gui_window_client_restack(client,WINDOW_RESTACK_RAISE,++shell_restack_cookie);
-	}
+	(void)shell_set_overlay_visible(state->shade_window,true);
+}
+
+/* A new theme, density or screen size needs a new window. */
+static void shell_destroy_shade_window(shell_state*state){
+	shell_set_shade_overlay(state,false);
+	if(state->shade_window)aux_lv_window_destroy(state->shade_window);
+	state->shade_window=NULL;
+	state->shade_panel=NULL;
 }
 
 static void shell_set_shade_open(shell_state*state,bool open){
@@ -4751,8 +4782,8 @@ static int shell_build_ui(shell_state*state){
 	state->desktop_apps=NULL;
 	state->desktop_workspace=NULL;
 	state->desktop_dock=NULL;
-	/* Lower the shell again before the wallpaper the overlay hid goes with the rest. */
-	shell_set_shade_overlay(state,false);
+	/* The shade's window was drawn for the old theme and size; the next opening makes a new one. */
+	shell_destroy_shade_window(state);
 	state->shade_open=false;
 	state->shade_dragging=false;
 	state->dragging_gesture=false;
@@ -5723,7 +5754,7 @@ static int shell_wait(shell_state*state,int timeout_ms){
 	else if(state->session_menu.active&&state->session_menu.window)
 		target=state->session_menu.window;
 	else if(state->ime.visible&&state->ime.window)target=state->ime.window;
-	else if(state->shade_window)target=state->shade_window;
+	else if(state->shade_overlay&&state->shade_window)target=state->shade_window;
 	count=shell_poll_inputs_to(state,target);
 	if(count>0)state->last_input_ms=gui_activity_merge(
 		state->last_input_ms,shell_now_ms()
@@ -5735,7 +5766,7 @@ static int shell_wait(shell_state*state,int timeout_ms){
 	else aux_lv_window_become_default(state->window);
 	if(state->launcher_window&&state->launcher_open)
 		(void)shell_dispatch_launcher(state->launcher_window);
-	if(state->shade_window)(void)shell_dispatch_launcher(state->shade_window);
+	if(state->shade_overlay&&state->shade_window)(void)shell_dispatch_launcher(state->shade_window);
 	if(shell_shade_close_pending){
 		shell_shade_close_pending=false;
 		shell_set_shade_open(state,false);
