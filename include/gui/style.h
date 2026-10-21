@@ -81,6 +81,8 @@ extern bool gui_style_sync(gui_style*style,uint32_t width);
  */
 extern const gui_style*gui_style_current(void);
 extern bool gui_style_update(uint32_t width);
+/* A length given at SHELL_PREFS_DPI_DEFAULT, scaled to the shared style's density. */
+extern uint32_t gui_style_px(uint32_t base_px);
 
 extern gui_color gui_style_surface_color(
 	const gui_style*style,gui_style_surface surface

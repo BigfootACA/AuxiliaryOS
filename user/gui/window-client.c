@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/window-client.h>
+#include<gui/style.h>
 #include<errno.h>
 #include<fcntl.h>
 #include<limits.h>
@@ -142,19 +143,24 @@ int gui_window_caps_dpi(const struct window_ioctl_caps*caps,uint32_t*dpi){
 	return 0;
 }
 
-int gui_window_output_dpi(unsigned output,uint32_t*dpi){
+int gui_window_output_caps(unsigned output,struct window_ioctl_caps*caps){
 	gui_window_client client;
-	struct window_ioctl_caps caps;
 	int r,saved;
-	if(!dpi){errno=EINVAL;return -1;}
+	if(!caps){errno=EINVAL;return -1;}
 	gui_window_client_init(&client);
 	if(gui_window_client_open(&client,output,false)<0)return -1;
-	r=gui_window_client_get_caps(&client,&caps);
-	if(!r)r=gui_window_caps_dpi(&caps,dpi);
+	r=gui_window_client_get_caps(&client,caps);
 	saved=errno;
 	(void)gui_window_client_close(&client);
 	errno=saved;
 	return r;
+}
+
+int gui_window_output_dpi(unsigned output,uint32_t*dpi){
+	struct window_ioctl_caps caps;
+	if(!dpi){errno=EINVAL;return -1;}
+	if(gui_window_output_caps(output,&caps)<0)return -1;
+	return gui_window_caps_dpi(&caps,dpi);
 }
 
 int gui_window_client_open_path(
@@ -167,7 +173,12 @@ int gui_window_client_open_path(
 	if((fd=client->ops->open(client->opaque,path,flags))<0)return -1;
 	gui_window_client_reset_state(client);
 	client->fd=fd,client->nonblocking=nonblocking;
-	if(gui_window_client_get_caps(client,NULL)==0)return 0;
+	if(gui_window_client_get_caps(client,NULL)==0){
+		uint32_t dpi;
+		/* An automatic style density follows the output the process draws on. */
+		if(gui_window_caps_dpi(&client->caps,&dpi)==0)gui_style_set_output_dpi(dpi);
+		return 0;
+	}
 	saved=errno;
 	(void)client->ops->close(client->opaque,client->fd);
 	gui_window_client_reset_state(client);

@@ -16,7 +16,7 @@ static void check(bool condition,const char*message){
 
 int main(void){
 	const gui_font*font;
-	uint8_t storage[GUI_FONT_RASTER_CAPACITY];
+	static uint8_t storage[GUI_FONT_RASTER_CAPACITY];
 	gui_font_raster raster;
 	int raster_result;
 	bool pixels=false;

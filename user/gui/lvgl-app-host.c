@@ -149,6 +149,13 @@ static void aux_lv_app_rebuild(
 	(void)aux_lv_app_present_now(host,window,screen);
 }
 
+uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,struct window_ioctl_caps*caps){
+	uint32_t detected=0;
+	if(gui_window_output_caps(output,caps)<0)*caps=(struct window_ioctl_caps){0};
+	else if(gui_window_caps_dpi(caps,&detected)<0)detected=0;
+	return shell_prefs_resolve_dpi(configured,detected);
+}
+
 int aux_lv_app_run(const struct aux_lv_app_host*host){
 	struct aux_lv_window_create create;
 	aux_lv_app_observer_state observer={.host=host};

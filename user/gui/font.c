@@ -5,6 +5,7 @@
 #include"font-private.h"
 #include<errno.h>
 #include<limits.h>
+#include<stdlib.h>
 
 static const uint8_t gui_builtin_glyphs[95][5]={
 	{0x00,0x00,0x00,0x00,0x00},{0x00,0x00,0x5f,0x00,0x00},{0x00,0x07,0x00,0x07,0x00},
@@ -208,16 +209,15 @@ int gui_font_measure(
 }
 
 static int gui_font_draw_glyph(
-	gui_canvas*canvas,gui_point origin,const gui_font*font,
-	uint32_t code,uint16_t cell_width,gui_color foreground,gui_color background
+	gui_canvas*canvas,gui_point origin,const gui_font*font,uint32_t code,
+	uint16_t cell_width,gui_color foreground,gui_color background,uint8_t*storage
 ){
-	uint8_t storage[GUI_FONT_RASTER_CAPACITY];
 	gui_font_raster raster;
 	gui_rect cell={origin.x,origin.y,cell_width,font->glyph_height};
 	int64_t left,top,right,bottom,draw_x,draw_y;
 	size_t offset,total;
 	if(background.alpha&&gui_canvas_fill_rect(canvas,&cell,background)<0)return -1;
-	if(gui_font_rasterize(font,code,&raster,storage,sizeof(storage))<0)return -1;
+	if(gui_font_rasterize(font,code,&raster,storage,GUI_FONT_RASTER_CAPACITY)<0)return -1;
 	if(!raster.width||!raster.height)return 0;
 	if(!raster.coverage||raster.stride<raster.width||
 		raster.height>SIZE_MAX/raster.stride){errno=EIO;return -1;}
@@ -247,20 +247,24 @@ int gui_font_draw(
 	int64_t cursor_x=origin.x,cursor_y=origin.y;
 	size_t offset=0;
 	uint16_t advance;
+	uint8_t*storage;
+	int r=-1;
 	if(!gui_canvas_valid(canvas)||!gui_font_valid(font)||(!text&&length)){
 		errno=EINVAL;
 		return -1;
 	}
+	/* One glyph buffer for the whole string; a high-density glyph is too large for the stack. */
+	if(!(storage=malloc(GUI_FONT_RASTER_CAPACITY)))return -1;
 	while(offset<length){
 		size_t used;
 		uint32_t code;
-		if(gui_utf8_decode(text+offset,length-offset,&used,&code)<0)return -1;
+		if(gui_utf8_decode(text+offset,length-offset,&used,&code)<0)goto out;
 		offset+=used;
 		if(code=='\r')continue;
 		if(code=='\n'){
 			if(cursor_y>INT64_MAX-(int64_t)font->glyph_height-font->line_gap){
 				errno=EOVERFLOW;
-				return -1;
+				goto out;
 			}
 			cursor_x=origin.x;
 			cursor_y+=font->glyph_height+font->line_gap;
@@ -274,12 +278,15 @@ int gui_font_draw(
 		advance=gui_font_code_advance(font,code);
 		if(cursor_x>=INT32_MIN&&cursor_x<=INT32_MAX&&cursor_y>=INT32_MIN&&cursor_y<=INT32_MAX)
 			if(gui_font_draw_glyph(canvas,(gui_point){(int32_t)cursor_x,(int32_t)cursor_y},
-				font,code,advance,foreground,background)<0)return -1;
+				font,code,advance,foreground,background,storage)<0)goto out;
 		if(cursor_x>INT64_MAX-(int64_t)advance){
 			errno=EOVERFLOW;
-			return -1;
+			goto out;
 		}
 		cursor_x+=advance;
 	}
-	return 0;
+	r=0;
+	out:
+	free(storage);
+	return r;
 }

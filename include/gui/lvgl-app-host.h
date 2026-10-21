@@ -28,6 +28,7 @@ enum aux_lv_app_event_result{
 
 struct aux_lv_app_host{
 	unsigned output;
+	/* Output pixels; aux_lv_app_output_dpi() gives the density to size them for. */
 	uint32_t width;
 	uint32_t height;
 	uint32_t dpi;
@@ -44,5 +45,10 @@ struct aux_lv_app_host{
 };
 
 extern int aux_lv_app_run(const struct aux_lv_app_host*host);
+/*
+ * The density an app on output draws at, the configured one or else what the
+ * output reports; caps receives the output's size, zeroed when it cannot be read.
+ */
+extern uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,struct window_ioctl_caps*caps);
 
 #endif

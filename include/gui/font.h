@@ -15,7 +15,8 @@ extern "C"{
 typedef struct gui_font gui_font;
 typedef struct gui_font_raster gui_font_raster;
 
-#define GUI_FONT_RASTER_CAPACITY 256U
+/* Room for one glyph of the embedded faces at the highest supported density. */
+#define GUI_FONT_RASTER_CAPACITY 4096U
 
 struct gui_font_raster{
 	const uint8_t*coverage;
@@ -54,6 +55,8 @@ extern const gui_font*gui_font_builtin(void);
 extern const gui_font*gui_font_i18n(void);
 /* Proportional face for window chrome; falls back to the fixed-width one. */
 extern const gui_font*gui_font_ui(void);
+/* Sizes the embedded faces for a density; fonts already handed out follow it. */
+extern void gui_font_set_dpi(uint32_t dpi);
 extern uint16_t gui_font_code_advance(const gui_font*font,uint32_t code);
 extern int gui_font_rasterize(
 	const gui_font*font,uint32_t code,gui_font_raster*raster,

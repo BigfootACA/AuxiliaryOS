@@ -10,6 +10,7 @@
  * metrics alone, so the reference stays weak and the style simply has no font.
  */
 extern void gui_style_attach_fonts(gui_style*style)__attribute__((weak));
+extern void gui_font_set_dpi(uint32_t dpi)__attribute__((weak));
 
 static uint16_t gui_style_clamp(uint32_t value,uint32_t low,uint32_t high){
 	if(value<low)value=low;
@@ -27,7 +28,12 @@ void gui_style_init_theme(
 	if(theme)style->theme=*theme;
 	else gui_theme_load(&style->theme);
 	style->dpi=dpi?:SHELL_PREFS_DPI_DEFAULT;
-	if(gui_style_attach_fonts)gui_style_attach_fonts(style);
+	if(gui_style_attach_fonts){
+		/* Text and the process's base sizes follow the density the style is scaled to. */
+		if(gui_font_set_dpi)gui_font_set_dpi(style->dpi);
+		shell_prefs_set_ui_dpi(style->dpi);
+		gui_style_attach_fonts(style);
+	}
 	style->compact=width&&width<GUI_STYLE_COMPACT_WIDTH;
 	/*
 	 * Everything is a multiple of one density-scaled step, so a phone and a
@@ -62,9 +68,15 @@ void gui_style_init_theme(
 }
 
 static uint32_t gui_style_output_dpi;
+static gui_style gui_style_shared;
+static bool gui_style_shared_ready;
+static uint32_t gui_style_shared_width;
 
 void gui_style_set_output_dpi(uint32_t dpi){
+	if(gui_style_output_dpi==dpi)return;
 	gui_style_output_dpi=dpi;
+	/* A style sized before the window opened follows the output it opened on. */
+	if(gui_style_shared_ready)gui_style_init(&gui_style_shared,gui_style_shared_width);
 }
 
 void gui_style_init(gui_style*style,uint32_t width){
@@ -89,9 +101,6 @@ bool gui_style_sync(gui_style*style,uint32_t width){
 	return true;
 }
 
-static gui_style gui_style_shared;
-static bool gui_style_shared_ready;
-
 const gui_style*gui_style_current(void){
 	if(!gui_style_shared_ready){
 		gui_style_init(&gui_style_shared,0);
@@ -101,12 +110,17 @@ const gui_style*gui_style_current(void){
 }
 
 bool gui_style_update(uint32_t width){
+	gui_style_shared_width=width;
 	if(!gui_style_shared_ready){
 		gui_style_init(&gui_style_shared,width);
 		gui_style_shared_ready=true;
 		return true;
 	}
 	return gui_style_sync(&gui_style_shared,width);
+}
+
+uint32_t gui_style_px(uint32_t base_px){
+	return shell_prefs_scale(base_px,gui_style_current()->dpi);
 }
 
 gui_color gui_style_surface_color(

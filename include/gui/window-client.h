@@ -81,6 +81,8 @@ extern int gui_window_client_get_caps(
 );
 /* Pixel density reported with WINDOW_FEATURE_PHYSICAL_SIZE; ENODATA when the output has no physical size. */
 extern int gui_window_caps_dpi(const struct window_ioctl_caps*caps,uint32_t*dpi);
+/* Open output N briefly and return its capabilities: size, formats, density. */
+extern int gui_window_output_caps(unsigned output,struct window_ioctl_caps*caps);
 /* Open output N briefly and return its pixel density. */
 extern int gui_window_output_dpi(unsigned output,uint32_t*dpi);
 extern int gui_window_client_create(

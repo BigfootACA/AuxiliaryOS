@@ -3,6 +3,7 @@
 #include"terminal-private.h"
 #include<errno.h>
 #include<limits.h>
+#include<stdlib.h>
 
 static size_t gui_terminal_encode(uint32_t code,char text[4]){
 	if(code<0x80){text[0]=(char)code;return 1;}
@@ -24,9 +25,14 @@ static int gui_terminal_draw_italic(
 	gui_canvas*canvas,const gui_rect*rect,const gui_font*font,
 	uint32_t code,gui_color color
 ){
-	uint8_t storage[GUI_FONT_RASTER_CAPACITY];
 	gui_font_raster raster;
-	if(gui_font_rasterize(font,code,&raster,storage,sizeof(storage))<0)return -1;
+	/* A high-density glyph is too large for the stack. */
+	uint8_t*storage=malloc(GUI_FONT_RASTER_CAPACITY);
+	if(!storage)return -1;
+	if(gui_font_rasterize(font,code,&raster,storage,GUI_FONT_RASTER_CAPACITY)<0){
+		free(storage);
+		return -1;
+	}
 	for(unsigned y=0;y<raster.height;y++){
 		int64_t cell_y=(int64_t)raster.y+y;
 		unsigned shift=cell_y>=0&&cell_y<font->glyph_height?
@@ -40,9 +46,13 @@ static int gui_terminal_draw_italic(
 			if(!coverage||cell_x<0||cell_y<0||cell_x>=rect->width||cell_y>=rect->height)continue;
 			if(draw_x<INT32_MIN||draw_x>INT32_MAX||draw_y<INT32_MIN||draw_y>INT32_MAX)continue;
 			pixel.alpha=(uint8_t)(((unsigned)color.alpha*coverage+127U)/255U);
-			if(gui_canvas_put_pixel(canvas,(int32_t)draw_x,(int32_t)draw_y,pixel)<0)return -1;
+			if(gui_canvas_put_pixel(canvas,(int32_t)draw_x,(int32_t)draw_y,pixel)<0){
+				free(storage);
+				return -1;
+			}
 		}
 	}
+	free(storage);
 	return 0;
 }
 
