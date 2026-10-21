@@ -42,12 +42,14 @@ static bool lookup_id(const char*file,const char*name,unsigned*id){
 
 /*
  * Apply fn to path, and with recursive to everything under a folder too,
- * not following links on the way down.
+ * not following links on the way down; below says fn is called for one
+ * found on the way, whose links it must not follow either, or a link put
+ * in a tree would have what it points at, anywhere, changed.
  */
-static int walk(const char*path,bool recursive,int(*fn)(const char*path,void*ctx),void*ctx){
+static int walk(const char*path,bool recursive,bool below,int(*fn)(const char*path,bool below,void*ctx),void*ctx){
 	struct stat st;
 	char buf[1024],child[2048];
-	int fd,status=fn(path,ctx);
+	int fd,status=fn(path,below,ctx);
 	ssize_t n,off;
 	if(!recursive||lstat(path,&st)<0||!S_ISDIR(st.st_mode))return status;
 	if((fd=open(path,O_RDONLY|O_DIRECTORY))<0){
@@ -61,7 +63,7 @@ static int walk(const char*path,bool recursive,int(*fn)(const char*path,void*ctx
 		if(join_path(child,sizeof(child),path,d->name)<0){
 			error_msg("%s/%s: name too long",path,d->name);
 			status=1;
-		}else if(walk(child,true,fn,ctx))status=1;
+		}else if(walk(child,true,true,fn,ctx))status=1;
 	}
 	if(n<0){
 		perror_msg(path);
@@ -76,10 +78,12 @@ typedef struct chmod_ctx{
 	bool verbose,changes,quiet;
 }chmod_ctx;
 
-static int chmod_one(const char*path,void*arg){
+static int chmod_one(const char*path,bool below,void*arg){
 	chmod_ctx*ctx=arg;
 	struct stat st;
 	mode_t mode;
+	// a link found in the tree is left alone, as a link has no mode of its own
+	if(below&&!lstat(path,&st)&&S_ISLNK(st.st_mode))return 0;
 	if(stat(path,&st)<0){
 		if(!ctx->quiet)perror_msg(path);
 		return 1;
@@ -120,7 +124,7 @@ int chmod_main(int argc,char**argv){
 		return 1;
 	}
 	ctx.mode=argv[at++];
-	for(;at<argc;at++)if(walk(argv[at],recursive,chmod_one,&ctx))status=1;
+	for(;at<argc;at++)if(walk(argv[at],recursive,false,chmod_one,&ctx))status=1;
 	return status;
 }
 
@@ -130,9 +134,10 @@ typedef struct chown_ctx{
 	bool nofollow,verbose,quiet;
 }chown_ctx;
 
-static int chown_one(const char*path,void*arg){
+static int chown_one(const char*path,bool below,void*arg){
 	chown_ctx*ctx=arg;
-	if((ctx->nofollow?lchown(path,ctx->uid,ctx->gid):chown(path,ctx->uid,ctx->gid))<0){
+	// in a tree, a link itself is given away, never what it points at
+	if((ctx->nofollow||below?lchown(path,ctx->uid,ctx->gid):chown(path,ctx->uid,ctx->gid))<0){
 		if(!ctx->quiet)perror_msg(path);
 		return 1;
 	}
@@ -161,7 +166,9 @@ static int owner_main(int argc,char**argv,bool group_only){
 	}
 	spec=argv[optind++];
 	if(group_only)group=spec;
-	else if((colon=strpbrk(spec,":."))){
+	else if((colon=strchr(spec,':'))||
+		// user.group, the old way, only when the whole is no user, as john.smith may be one
+		(!lookup_id("/etc/passwd",spec,&id)&&(colon=strchr(spec,'.')))){
 		*colon=0;
 		group=colon+1;
 	}
@@ -179,7 +186,7 @@ static int owner_main(int argc,char**argv,bool group_only){
 		}
 		ctx.gid=id;
 	}
-	for(;optind<argc;optind++)if(walk(argv[optind],recursive,chown_one,&ctx))status=1;
+	for(;optind<argc;optind++)if(walk(argv[optind],recursive,false,chown_one,&ctx))status=1;
 	return status;
 }
 
@@ -394,14 +401,19 @@ static int setfacl_file(const char*path,const setfacl_op*ops,size_t nops,bool to
 			}
 			continue;
 		}
-		char copy[256],*save=NULL;
-		strlcpy(copy,op->arg,sizeof(copy));
+		// all of it, however long: one cut short would name another entry
+		char*copy=strdup(op->arg),*save=NULL;
+		if(!copy){
+			perror_msg(NULL);
+			return 1;
+		}
 		for(char*one=strtok_r(copy,",",&save);one;one=strtok_r(NULL,",",&save)){
 			acl_entry e,*at;
 			bool dflt;
 			int which;
 			if(!parse_entry(one,op->kind!='x',&dflt,&e)){
 				error_msg("invalid entry '%s'",one);
+				free(copy);
 				return 1;
 			}
 			which=(dflt||to_default)?1:0;
@@ -419,6 +431,7 @@ static int setfacl_file(const char*path,const setfacl_op*ops,size_t nops,bool to
 			else if(lists[which].count<ACL_ENTRIES_MAX)lists[which].ent[lists[which].count++]=e;
 			dirty[which]=true;
 		}
+		free(copy);
 	}
 	for(int which=0;which<2;which++){
 		if(removed[which]&&removexattr(path,names[which])<0&&errno!=ENODATA){

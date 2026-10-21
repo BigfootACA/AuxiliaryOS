@@ -31,13 +31,20 @@ bool parse_file_mode(const char*text,mode_t initial,bool directory,mode_t*out){
 	if(!text||!*text)return false;
 	while(*p){
 		unsigned who=0;
+		// with nobody named, all are, but what the umask holds back stays as it was
+		mode_t held=0;
 		while(*p=='u'||*p=='g'||*p=='o'||*p=='a'){
 			if(*p=='u'||*p=='a')who|=1;
 			if(*p=='g'||*p=='a')who|=2;
 			if(*p=='o'||*p=='a')who|=4;
 			p++;
 		}
-		if(!who)who=7;
+		if(!who){
+			who=7;
+			held=umask(0);
+			umask(held);
+			held&=0777;
+		}
 		if(*p!='+'&&*p!='-'&&*p!='=')return false;
 		do{
 			char operation=*p++;
@@ -64,7 +71,8 @@ bool parse_file_mode(const char*text,mode_t initial,bool directory,mode_t*out){
 						default:return false;
 					}
 				}
-				if(operation=='=')mode=(mode&~clear)|bits;
+				bits&=~held;
+			if(operation=='=')mode=(mode&~(clear&~held))|bits;
 			else if(operation=='+')mode|=bits;
 			else mode&=~bits;
 		}while(*p=='+'||*p=='-'||*p=='=');
