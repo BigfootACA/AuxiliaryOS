@@ -97,12 +97,13 @@ static int sdam_probe(device*dev){
 	if(size/SDAM_BYTES_PER_BLOCK!=blocks||size<=SDAM_MEM_START||(uint64_t)sdam->base+SDAM_MEM_START+size>UINT16_MAX+1ULL)
 		RET(ERANGE);
 	sdam->size=size;
+	/* Cell offsets count from the peripheral base, past the register header. */
 	sdam->eeprom=(eeprom_device){
 		.name=dev->id,
 		.dev=dev,
 		.ops=&sdam_ops,
 		.priv=sdam,
-		.size=size,
+		.size=SDAM_MEM_START+size,
 		.write_size=1,
 		.read_only=false,
 	};
