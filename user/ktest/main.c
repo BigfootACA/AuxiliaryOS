@@ -6862,7 +6862,7 @@ static void test_ktools_mmio(void){
 		"grep -F 'P4....U' /tmp/mmio-show >/dev/null || exit 16; "
 		"mmio load 16 1 -d /tmp/mmio-device >/dev/null 2>&1; "
 		"[ $? -eq 1 ] || exit 17; "
-		"timeout 0.02 mmio watch 1 1 1000 -d /tmp/mmio-device "
+		"timeout 0.5 mmio watch 1 1 1000 -d /tmp/mmio-device "
 		"> /tmp/mmio-watch; [ $? -eq 124 ] || exit 18; "
 		"grep -F 'Watch 0x1 length 0x1 with 1000Hz' "
 		"/tmp/mmio-watch >/dev/null || exit 19; "

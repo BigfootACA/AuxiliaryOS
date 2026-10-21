@@ -512,6 +512,8 @@ static int mmio_watch_action(const mmio_context*context,int argc,char**argv){
 	printf("Watch 0x%llx length 0x%llx with %lluHz\n",
 		(unsigned long long)address,(unsigned long long)length,
 		(unsigned long long)hz);
+	// a watch runs until it is killed: what it says goes out as it says it, into a file or a pipe too
+	fflush(stdout);
 	delay.tv_sec=0;
 	delay.tv_nsec=(int64_t)(1000000000ULL/hz);
 	type=mmio_size_type((size_t)length);
@@ -530,6 +532,7 @@ static int mmio_watch_action(const mmio_context*context,int argc,char**argv){
 			if(type!=MMIO_TYPE_INVALID)
 				mmio_print_value(mmio_decode_value(next,type),type);
 			else mmio_dump_memory(context,next,(size_t)length);
+			fflush(stdout);
 			swap=current,current=next,next=swap;
 		}
 	}
