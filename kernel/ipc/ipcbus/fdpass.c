@@ -95,6 +95,71 @@ void ipcbus_files_put(file*const*files,size_t n){
 	for(size_t i=0;i<n;i++)if(files[i])drop(files[i]);
 }
 
+/*
+ * What each user has waiting in queues, so one that sends and never
+ * reads, or sends to one that never reads, runs out alone, as Linux
+ * charges SCM_RIGHTS to the sender. Root is not counted.
+ */
+typedef struct uid_charge{
+	list node;
+	uint32_t uid;
+	size_t count;
+}uid_charge;
+
+static list_queue charges=list_queue_initiator;
+
+static uid_charge*charge_find_locked(uint32_t uid){
+	for(list*l=charges.head;l;l=list_next(l)){
+		uid_charge*c=container_of(l,uid_charge,node);
+		if(c->uid==uid)return c;
+	}
+	return NULL;
+}
+
+uint32_t ipcbus_files_sender(void){
+	task*t=task_current();
+	return t&&t->mm?t->euid:0;
+}
+
+int ipcbus_files_charge(uint32_t uid,size_t n){
+	uid_charge*fresh=NULL,*c;
+	int r=0;
+	if(!uid||!n)return 0;
+	for(;;){
+		spinlock_lock(&inflight_lock);
+		if((c=charge_find_locked(uid))||fresh)break;
+		spinlock_unlock(&inflight_lock);
+		if(!(fresh=zalloc(sizeof(*fresh))))return ENOMEM;
+	}
+	if(!c){
+		c=fresh;
+		fresh=NULL;
+		c->uid=uid;
+		list_queue_push(&charges,&c->node);
+	}
+	if(c->count+n>IPCBUS_FILES_UID_MAX)r=ETOOMANYREFS;
+	else c->count+=n;
+	if(!c->count){
+		list_queue_remove(&charges,&c->node);
+		fresh=c;
+	}
+	spinlock_unlock(&inflight_lock);
+	free(fresh);
+	return r;
+}
+
+void ipcbus_files_uncharge(uint32_t uid,size_t n){
+	uid_charge*c,*gone=NULL;
+	if(!uid||!n)return;
+	spinlock_lock(&inflight_lock);
+	if((c=charge_find_locked(uid))&&!WARN_ON(c->count<n)&&!(c->count-=n)){
+		list_queue_remove(&charges,&c->node);
+		gone=c;
+	}
+	spinlock_unlock(&inflight_lock);
+	free(gone);
+}
+
 // a second set of in-flight references, for one more receiver
 int ipcbus_files_dup(file*const*files,size_t n,file***out){
 	file**dup;

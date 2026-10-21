@@ -3,10 +3,12 @@
  * IPCBUS with callbacks, see <ipcbus.h>
  *
  * Each subscription, method, property and asynchronous call has a record
- * here, and the record's address is the cookie the kernel echoes back with
- * every message for it. A record whose handle is closed is marked dead and only
- * freed when no ipcbus_poll is dispatching, since a batch already taken
- * from the kernel may still name it.
+ * here, in a slot of its bus, and the slot with its generation is the
+ * cookie the kernel echoes back with every message for it. A record whose
+ * handle is closed is marked dead and only freed when no ipcbus_poll is
+ * dispatching, since a batch already taken from the kernel may still name
+ * it; freed, its slot's generation moves on, so a message that still names
+ * it, from a handle another process holds, finds nothing.
  *
  * The space received messages take in the pool is given back with the
  * next receive, so a poll costs one system call however much it handles.
@@ -60,6 +62,8 @@ typedef struct ipcbus_rec{
 	// methods: what a call to ourselves would name
 	char*path;
 	char*name;
+	// what the kernel echoes back for it: its slot, and the slot's generation above
+	uint64_t cookie;
 }ipcbus_rec;
 
 struct ipcbus_lib{
@@ -69,6 +73,17 @@ struct ipcbus_lib{
 	const uint8_t*pool;
 	size_t pool_size;
 	ipcbus_rec*recs;
+	/*
+	 * Records by slot, and each slot's generation, which goes up when its
+	 * record is freed: a message for a record that is gone, from a handle
+	 * a forked child still holds, names nothing rather than freed memory.
+	 */
+	ipcbus_rec**slots;
+	uint32_t*slot_gen;
+	uint32_t nslots;
+	// slots free to take, as a stack as long as slots
+	uint32_t*free_slots;
+	uint32_t nfree;
 	// asynchronous calls that can time out, soonest first
 	ipcbus_rec*timed;
 	// records dead but not freed yet
@@ -206,9 +221,48 @@ static void kill_rec(ipcbus_rec*rec){
 }
 
 static void free_rec(ipcbus_rec*rec){
+	ipcbus_lib*lib=rec->lib;
+	uint32_t slot=(uint32_t)rec->cookie;
+	// the slot's next record has another generation, so this one's cookie names nothing
+	lib->slots[slot]=NULL;
+	if(!++lib->slot_gen[slot])lib->slot_gen[slot]=1;
+	lib->free_slots[lib->nfree++]=slot;
 	free(rec->path);
 	free(rec->name);
 	free(rec);
+}
+
+// the record a cookie names, NULL when it is gone
+static ipcbus_rec*rec_of_cookie(ipcbus_lib*lib,uint64_t cookie){
+	uint32_t slot=(uint32_t)cookie;
+	if(slot>=lib->nslots||lib->slot_gen[slot]!=(uint32_t)(cookie>>32))return NULL;
+	return lib->slots[slot];
+}
+
+static bool take_slot(ipcbus_lib*lib,ipcbus_rec*rec){
+	uint32_t slot;
+	if(!lib->nfree){
+		uint32_t cap=lib->nslots?lib->nslots*2:16,*gen,*free_slots;
+		ipcbus_rec**slots;
+		if(cap<=lib->nslots)return false;
+		if(!(slots=realloc(lib->slots,cap*sizeof(*slots))))return false;
+		lib->slots=slots;
+		if(!(gen=realloc(lib->slot_gen,cap*sizeof(*gen))))return false;
+		lib->slot_gen=gen;
+		if(!(free_slots=realloc(lib->free_slots,cap*sizeof(*free_slots))))return false;
+		lib->free_slots=free_slots;
+		// the new ones free, the lowest taken first
+		for(uint32_t i=cap;i>lib->nslots;i--){
+			slots[i-1]=NULL;
+			gen[i-1]=1;
+			free_slots[lib->nfree++]=i-1;
+		}
+		lib->nslots=cap;
+	}
+	slot=lib->free_slots[--lib->nfree];
+	lib->slots[slot]=rec;
+	rec->cookie=(uint64_t)lib->slot_gen[slot]<<32|slot;
+	return true;
 }
 
 // free dead records, once no batch can still name them
@@ -229,6 +283,11 @@ static void sweep(ipcbus_lib*lib){
 static ipcbus_rec*new_rec(ipcbus_lib*lib,rec_kind kind,void*userdata){
 	ipcbus_rec*rec=calloc(1,sizeof(*rec));
 	if(!rec)return NULL;
+	if(!take_slot(lib,rec)){
+		free(rec);
+		errno=ENOMEM;
+		return NULL;
+	}
 	rec->lib=lib;
 	rec->kind=kind;
 	rec->fd=-1;
@@ -370,6 +429,9 @@ int ipcbus_destroy(int bus){
 		}
 		free_rec(rec);
 	}
+	free(lib->slots);
+	free(lib->slot_gen);
+	free(lib->free_slots);
 	ipcbus_writer_fini(&lib->scratch);
 	munmap((void*)lib->pool,lib->pool_size);
 	close(lib->fd);
@@ -454,7 +516,7 @@ static int do_register(int bus,const char*path,const char*name,rec_kind kind,uin
 		errno=ENOMEM;
 		return -1;
 	}
-	a.cookie=(uintptr_t)rec;
+	a.cookie=rec->cookie;
 	switch(kind){
 		case REC_CHANNEL:fd=ipcbus_sys_channel(bus,&a);break;
 		case REC_SUB:
@@ -868,7 +930,7 @@ static int call_async_payload(ipcbus_lib*lib,const char*path,const char*name,con
 	rec->cb.done=cb;
 	if(lib->timeout_ms>0)rec->deadline=now_ms()+(uint64_t)lib->timeout_ms;
 	fill_call(&a,path,name,p);
-	a.cookie=(uintptr_t)rec;
+	a.cookie=rec->cookie;
 	if((fd=rec_handle(rec,ipcbus_sys_call_async(lib->fd,&a)))>=0&&rec->deadline)time_rec(rec);
 	return fd;
 }
@@ -902,7 +964,7 @@ static int create_property(ipcbus_lib*lib,const char*path,const char*name,uint32
 		return -1;
 	}
 	rec->cb.property=cb;
-	a.cookie=(uintptr_t)rec;
+	a.cookie=rec->cookie;
 	return rec_handle(rec,ipcbus_sys_property(lib->fd,&a));
 }
 
@@ -1097,7 +1159,7 @@ static void flush_reply(ipcbus_lib*lib){
 }
 
 static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
-	ipcbus_rec*rec=(ipcbus_rec*)(uintptr_t)ent->cookie;
+	ipcbus_rec*rec=rec_of_cookie(lib,ent->cookie);
 	ipcbus_message msg;
 	ipcbus_fdset fds;
 	flush_reply(lib);

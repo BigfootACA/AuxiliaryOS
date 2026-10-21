@@ -84,8 +84,10 @@
 #define IPCBUS_CALLS_MAX 4096U
 // names in the namespace, against anyone filling it up
 #define IPCBUS_ENTRIES_MAX 16777216U
-// descriptors in flight in queued messages, across all buses
-#define IPCBUS_FILES_INFLIGHT_MAX 4096U
+// descriptors in flight, across all buses, a bound on the memory they keep
+#define IPCBUS_FILES_INFLIGHT_MAX 65536U
+// of those waiting in queues, what one user other than root may have sent
+#define IPCBUS_FILES_UID_MAX 4096U
 // records one ipcbus_recv hands back at most
 #define IPCBUS_RECV_BATCH 32U
 // a synchronous answer this small is staged in the call, past it the pool
@@ -171,6 +173,8 @@ typedef struct ipcbus_desc{
 	ipcbus_method*method;
 	file**files;
 	uint16_t nfiles;
+	// who files are charged to while they wait here
+	uint32_t files_uid;
 }ipcbus_desc;
 
 /*
@@ -796,6 +800,11 @@ extern bool ipcbus_file_is_bus(file*fo);
 extern int ipcbus_files_get(mm_struct*mm,uintn_t ufds,uint32_t nfds,file**files);
 extern void ipcbus_files_put(file*const*files,size_t n);
 extern int ipcbus_files_dup(file*const*files,size_t n,file***out);
+// descriptors waiting in a queue, charged to the user who sent them: 0 or ETOOMANYREFS
+extern int ipcbus_files_charge(uint32_t uid,size_t n);
+extern void ipcbus_files_uncharge(uint32_t uid,size_t n);
+// the user the current task sends as, root for the kernel
+extern uint32_t ipcbus_files_sender(void);
 extern size_t ipcbus_files_install(file**files,size_t n,uint32_t flags,int32_t*fds);
 
 #endif

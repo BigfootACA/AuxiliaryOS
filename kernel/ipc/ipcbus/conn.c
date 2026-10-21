@@ -101,6 +101,7 @@ void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash){
 		}
 		ipcbus_desc*d=container_of(q,ipcbus_desc,q);
 		ipcbus_files_put(d->files,d->nfiles);
+		ipcbus_files_uncharge(d->files_uid,d->nfiles);
 		free(d->files);
 		d->files=NULL;
 		d->nfiles=0;
@@ -198,7 +199,12 @@ int ipcbus_conn_attach(ipcbus_conn*conn,ipcbus_desc*d,file*const*files,uint16_t 
 		hdr->flags|=IPCBUS_MSGF_FDS_TRUNC;
 		return 0;
 	}
-	if((r=ipcbus_files_dup(files,nfiles,&d->files)))return r;
+	d->files_uid=ipcbus_files_sender();
+	if((r=ipcbus_files_charge(d->files_uid,nfiles)))return r;
+	if((r=ipcbus_files_dup(files,nfiles,&d->files))){
+		ipcbus_files_uncharge(d->files_uid,nfiles);
+		return r;
+	}
 	d->nfiles=nfiles;
 	return 0;
 }
@@ -442,6 +448,7 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 		size_t installed=ipcbus_files_install(d->files,d->nfiles,flags,fds);
 		memcpy(conn->pool.base+d->off+sizeof(*hdr),fds,installed*sizeof(fds[0]));
 		if(installed<d->nfiles)hdr->flags|=IPCBUS_MSGF_FDS_TRUNC;
+		ipcbus_files_uncharge(d->files_uid,d->nfiles);
 		free(d->files);
 		d->files=NULL;
 		d->nfiles=0;

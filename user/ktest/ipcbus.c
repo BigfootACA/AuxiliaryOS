@@ -1291,6 +1291,79 @@ static void test_answer_first(int bus){
 	ipcbus_close(back);
 }
 
+static void on_nothing(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)msg;(void)ud;
+}
+
+static int hoard_ready[2],hoard_hold[2];
+
+// uid 1001 queues descriptors to itself and never reads them, until told to go
+static int as_fd_hoarder(void){
+	static const char keys[]="abcdefgh";
+	ipcbus_value*v=ipcbus_value_map();
+	int bus,ch,p[2];
+	char c;
+	if(setuid(1001))return 1;
+	if((bus=ipcbus_create_ex(IPCBUS_CLOEXEC,1u<<20))<0)return 2;
+	if((ch=ipcbus_create_channel(bus,"/ktest/hoard","Fds"))<0||pipe(p))return 3;
+	for(int i=0;i<3;i++)if(ipcbus_subscribe(bus,"/ktest/hoard","Fds",on_nothing,NULL)<0)return 4;
+	for(int i=0;i<8;i++){
+		char key[2]={keys[i],0};
+		ipcbus_value_set(v,key,ipcbus_value_fd(p[0]));
+	}
+	// 24 a send, far past what one user may have waiting
+	for(int i=0;i<256;i++)(void)ipcbus_send_channel(ch,v);
+	if(write(hoard_ready[1],"r",1)!=1)return 5;
+	if(read(hoard_hold[0],&c,1)<0)return 6;
+	return 0;
+}
+
+static volatile bool fd_arrived;
+
+static void on_fd(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_EVENT&&!(msg->flags&IPCBUS_MSGF_FDS_TRUNC)&&ipcbus_view_fd(ipcbus_view_get(msg->value,"fd"))>=0)fd_arrived=true;
+}
+
+// uid 1002 passes a descriptor to itself all the same
+static int as_fd_passer(void){
+	int bus,ch,p[2];
+	ipcbus_value*v;
+	if(setuid(1002))return 1;
+	if((bus=ipcbus_create())<0||pipe(p))return 2;
+	if((ch=ipcbus_create_channel(bus,"/ktest/pass","Fd"))<0)return 3;
+	if(ipcbus_subscribe(bus,"/ktest/pass","Fd",on_fd,NULL)<0)return 4;
+	v=map_of("fd",ipcbus_value_fd(p[0]));
+	if(ipcbus_send_channel(ch,v))return 5;
+	if(!poll_until(bus,&fd_arrived,2000))return 6;
+	return 0;
+}
+
+static void test_fd_quota(int bus){
+	ipcbus_result res={0};
+	int64_t files=-1;
+	pid_t hoarder;
+	char c;
+	int r;
+	if(pipe(hoard_ready)||pipe(hoard_hold))return;
+	if(!(hoarder=fork()))_exit(as_fd_hoarder());
+	r=read(hoard_ready[0],&c,1)==1?0:-1;
+	if(!r&&!ipcbus_call_method(bus,"/kernel/ipcbus","Stats",NULL,&res))
+		ipcbus_view_int(ipcbus_view_get(res.value,"files"),&files);
+	ipcbus_result_release(bus,&res);
+	if(files<0||files>4096)printf("  %lld descriptors in flight\n",(long long)files);
+	check(!r&&files>=0&&files<=4096,"one user that never reads holds no more descriptors in queues than its share");
+	r=run_as(as_fd_passer);
+	if(r)printf("  the other user failed at %d\n",r);
+	check(!r,"and another user still passes descriptors meanwhile");
+	if(write(hoard_hold[1],"g",1)!=1)kill(hoarder,SIGKILL);
+	waitpid(hoarder,NULL,0);
+	for(int i=0;i<2;i++){
+		close(hoard_ready[i]);
+		close(hoard_hold[i]);
+	}
+}
+
 /* ------------------------------------------------------------ permissions */
 
 #define PERM "/ktest/perm"
@@ -1491,6 +1564,7 @@ void test_ipcbus(void){
 	test_oneway_dropped();
 	test_monitor_delegated(bus);
 	test_answer_first(bus);
+	test_fd_quota(bus);
 	test_perm(bus);
 	test_shared_names();
 	test_activation(bus);
