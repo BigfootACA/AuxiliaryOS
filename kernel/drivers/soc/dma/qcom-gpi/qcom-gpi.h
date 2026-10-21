@@ -270,6 +270,7 @@ extern void gpi_desc_free_list(gpi_desc*head,bool callbacks);
 extern uint8_t gpi_channel_hw_state(gpi_instance*instance,unsigned chid);
 extern uint8_t gpi_event_hw_state(gpi_instance*instance);
 extern int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode,uint8_t expected,bool ignore_state);
+extern int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected);
 extern void gpi_disable_interrupts(gpi_instance*instance);
 extern void gpi_program_channel(gpi_channel*channel);
 extern void gpi_purge_channel(gpi_channel*channel,bool error);

@@ -186,7 +186,7 @@ int gpi_channel_command(gpi_instance*instance,gpi_channel*channel,uint8_t opcode
 	return r;
 }
 
-static int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
+int gpi_event_command(gpi_instance*instance,uint8_t opcode,uint8_t expected){
 	gpi_device*gpi=instance->gpi;
 	int r;
 	completion_reinit(&instance->command_completion);

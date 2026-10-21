@@ -253,9 +253,10 @@ static const dma_device_ops gpi_ops={
 };
 
 /*
- * Halt every started channel so the engine touches no ring once the machine
- * is handed over. Interrupts may no longer arrive here, so with the line off
- * each command completes by polling the channel state.
+ * Return every channel and event ring to not-allocated, as Linux frees them,
+ * so the engine holds no ring of ours and the next OS finds it unclaimed.
+ * Interrupts may no longer arrive here, so with the line off each command
+ * completes by polling the channel state.
  */
 static int gpi_handoff_stop(device*dev){
 	gpi_device*gpi=dev?dev->data:NULL;
@@ -263,15 +264,24 @@ static int gpi_handoff_stop(device*dev){
 	if(!gpi||!gpi->instances)return 0;
 	for(unsigned i=0;i<gpi->max_instances;i++){
 		gpi_instance*instance=&gpi->instances[i];
+		int r;
 		if(!instance->enabled)continue;
 		if(instance->irq_line_enabled){
 			irq_disable(instance->irq);
 			instance->irq_line_enabled=false;
 		}
 		for(unsigned chid=0;chid<GPI_CHANNELS_PER_INSTANCE;chid++){
-			int r;
-			if(instance->channel_state[chid]!=GPI_STATE_STARTED)continue;
-			r=gpi_channel_command(instance,&instance->channels[chid],GPI_CH_CMD_STOP,GPI_STATE_STOPPED,false);
+			gpi_channel*channel=&instance->channels[chid];
+			if(instance->channel_state[chid]==GPI_STATE_NOT_ALLOCATED)continue;
+			r=0;
+			if(instance->channel_state[chid]==GPI_STATE_STARTED)
+				r=gpi_channel_command(instance,channel,GPI_CH_CMD_STOP,GPI_STATE_STOPPED,false);
+			if(!r)r=gpi_channel_command(instance,channel,GPI_CH_CMD_RESET,GPI_STATE_ALLOCATED,false);
+			if(!r)r=gpi_channel_command(instance,channel,GPI_CH_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED,false);
+			if(r&&!error)error=r;
+		}
+		if(instance->event_state!=GPI_STATE_NOT_ALLOCATED){
+			r=gpi_event_command(instance,GPI_EV_CMD_DEALLOCATE,GPI_STATE_NOT_ALLOCATED);
 			if(r&&!error)error=r;
 		}
 		gpi_disable_interrupts(instance);
