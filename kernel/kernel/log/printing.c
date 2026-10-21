@@ -40,6 +40,11 @@ static void log_print_int(int skip,bool flush,log_level level,const char*str){
 static void log_vprintf_int(int skip,bool flush,log_level level,const char*fmt,va_list va){
 	char*buffer=NULL;
 	if(unlikely(!fmt))return;
+	/*
+	 * A record below the enabled level is dropped once it is written out, so
+	 * do not format it at all: every syscall logs one at verbose level.
+	 */
+	if(!log_level_enabled(level))return;
 	if(unlikely(vasprintf(&buffer,fmt,va)<0))return;
 	log_print_int(skip+1,flush,level,buffer);
 	free(buffer);
