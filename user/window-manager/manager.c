@@ -877,6 +877,12 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	uint32_t frame_w,title_w;
 	if(!screen){errno=EINVAL;return -1;}
 	lv_obj_set_user_data(screen,state);
+	/*
+	 * A titlebar drag chains to the screen. Restoring a maximised window
+	 * shrinks the screen before the chrome is laid out again, and the wider
+	 * chrome would let that drag scroll it, leaving the titlebar drawn shifted.
+	 */
+	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(screen,0,0);
 	lv_obj_set_style_pad_all(screen,0,0);
