@@ -1861,7 +1861,6 @@ static int shell_go_app(shell_state*state,uint32_t window_id,const char*title){
 static void shell_start_app(const char*program){
 	pid_t child;
 	if(!program)return;
-	fprintf(stderr,"desktop-shell: launch %s\n",program);
 	child=fork();
 	if(child<0){
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));
@@ -1882,6 +1881,7 @@ static void shell_start_app(const char*program){
 		execv(program,arguments);
 		_exit(127);
 	}
+	fprintf(stderr,"desktop-shell: launch %s pid %d\n",program,(int)child);
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 		for(size_t index=0;index<shell_main.apps.count;index++)
 			if(!strcmp(shell_main.apps.items[index].program,program)){
@@ -6041,8 +6041,17 @@ int main(int argc,char**argv){
 		shell_publish_workarea(&shell_main,false);
 		shell_update_dock_occlusion(&shell_main,ms);
 		shell_poll_launcher_requests(&shell_main,ms);
-		/* Reap the applications launched from here so they leave no zombies. */
-		while(waitpid(-1,NULL,WNOHANG)>0);
+		/* Reap the applications launched from here so they leave no zombies, and say how one failed. */
+		{
+			pid_t child;
+			int status;
+			while((child=waitpid(-1,&status,WNOHANG))>0){
+				if(WIFSIGNALED(status))
+					fprintf(stderr,"desktop-shell: pid %d killed by signal %d\n",(int)child,WTERMSIG(status));
+				else if(WIFEXITED(status)&&WEXITSTATUS(status))
+					fprintf(stderr,"desktop-shell: pid %d exited with status %d\n",(int)child,WEXITSTATUS(status));
+			}
+		}
 		shell_apply_pending_launcher(&shell_main);
 		shell_update_ime(&shell_main);
 		shell_check_prefs_reload(&shell_main);

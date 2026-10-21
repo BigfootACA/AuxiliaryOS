@@ -2,6 +2,7 @@
 
 #include"session.h"
 #include<errno.h>
+#include<fcntl.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
@@ -15,6 +16,19 @@ static void desktop_session_signal_handler(int signal_number){
 	desktop_session_received_signal=signal_number;
 }
 
+/*
+ * Not every device has a console anyone can read, but every one has a kernel
+ * log: what the session's programs, and everything they start, print goes
+ * there, one record per write.
+ */
+static void desktop_session_log_to_kernel(void){
+	int fd=open("/dev/kmsg",O_WRONLY|O_CLOEXEC);
+	if(fd<0)return;
+	(void)dup2(fd,STDOUT_FILENO);
+	(void)dup2(fd,STDERR_FILENO);
+	(void)close(fd);
+}
+
 static pid_t desktop_session_posix_spawn(
 	void*opaque,const char*path,char*const argv[]
 ){
@@ -25,6 +39,7 @@ static pid_t desktop_session_posix_spawn(
 	if(child<0)return -1;
 	if(!child){
 		if(setpgid(0,0)<0)_exit(127);
+		desktop_session_log_to_kernel();
 		execv(path,argv);
 		_exit(127);
 	}
