@@ -68,6 +68,9 @@ struct window_file{
 	uint32_t window_id;
 	unsigned event_users;
 	void*staging;
+	/* The buffer of a destroyed window, kept for the client's mapping; see window_file_destroy_surface. */
+	void*orphan;
+	size_t orphan_size;
 	size_t buffer_size;
 	size_t map_size;
 	size_t width;
@@ -138,6 +141,8 @@ extern void window_input_set_leds(uint32_t locks);
 extern void window_input_remove_output(window_device*windowdev);
 extern void window_input_focus_changed(window_device*windowdev,bool focused);
 extern int window_file_destroy_surface(window_file*opened,bool event);
+/* Frees the buffer a destroyed window left behind for the client's mapping. */
+extern void window_file_release_orphan(window_file*opened);
 extern int window_file_fill_info(
 	window_file*opened,struct window_ioctl_info*result
 );

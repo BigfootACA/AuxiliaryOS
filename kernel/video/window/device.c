@@ -146,6 +146,19 @@ void window_file_unbind_surface(window_file*opened){
 	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
 }
 
+void window_file_release_orphan(window_file*opened){
+	void*orphan;
+	uintn_t flags;
+	if(unlikely(!opened))return;
+	flags=spinlock_lock_irqsave(&opened->mapping_lock);
+	orphan=opened->orphan;
+	opened->orphan=NULL,opened->orphan_size=0;
+	spinlock_unlock_irqrestore(&opened->mapping_lock,flags);
+	if(!orphan)return;
+	(void)mm_invalidate_file_mappings(window_file_mapping_matches,opened);
+	vfree(orphan);
+}
+
 int window_file_destroy_surface(window_file*opened,bool event){
 	struct window_event manager_event;
 	void*staging=NULL;
@@ -169,8 +182,18 @@ int window_file_destroy_surface(window_file*opened,bool event){
 		opened->win=NULL;
 		window_device_accessibility_destroy(opened,event);
 	}
+	/*
+	 * The manager may take the window away while its client is drawing into
+	 * the mapping, which learns of it only from the event below. The pages
+	 * keep the buffer until the client closes this file or makes another
+	 * window, so its stores in between land nowhere instead of faulting.
+	 */
 	flags=spinlock_lock_irqsave(&opened->mapping_lock);
 	staging=opened->staging;
+	if(staging&&!opened->closing&&!opened->orphan){
+		opened->orphan=staging,opened->orphan_size=opened->map_size;
+		staging=NULL;
+	}
 	opened->staging=NULL;
 	opened->buffer_size=opened->map_size=0;
 	opened->width=opened->height=opened->stride=0;
@@ -180,6 +203,7 @@ int window_file_destroy_surface(window_file*opened,bool event){
 		(void)mm_invalidate_file_mappings(window_file_mapping_matches,opened);
 		vfree(staging);
 	}
+	if(opened->closing)window_file_release_orphan(opened);
 	if(notify)window_device_manager_emit(opened->device,&manager_event);
 	if(event)window_file_queue_event(opened,WINDOW_EVENT_DESTROYED,0,0,0);
 	return 0;
@@ -392,9 +416,14 @@ static int window_device_map(
 	if(unlikely(!opened||!address))RET(EBADF);
 	if(unlikely(flag!=FILE_READ&&flag!=FILE_WRITE))RET(EINVAL);
 	flags=spinlock_lock_irqsave(&opened->mapping_lock);
-	if(unlikely(!opened->staging))r=ENODEV;
-	else if(unlikely(offset<0||(size_t)offset>opened->map_size||length>opened->map_size-(size_t)offset))r=EINVAL;
-	else *address=(uintptr_t)opened->staging+(size_t)offset,r=0;
+	if(opened->staging){
+		if(unlikely(offset<0||(size_t)offset>opened->map_size||length>opened->map_size-(size_t)offset))r=EINVAL;
+		else *address=(uintptr_t)opened->staging+(size_t)offset;
+	}else if(opened->orphan){
+		/* A mapping made for a window since destroyed still finds its pages. */
+		if(unlikely(offset<0||(size_t)offset>opened->orphan_size||length>opened->orphan_size-(size_t)offset))r=EINVAL;
+		else *address=(uintptr_t)opened->orphan+(size_t)offset;
+	}else r=ENODEV;
 	spinlock_unlock_irqrestore(&opened->mapping_lock,flags);
 	return r;
 }

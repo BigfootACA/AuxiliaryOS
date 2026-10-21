@@ -284,6 +284,8 @@ int window_file_create(
 		vfree(staging.buffer);
 		return r;
 	}
+	/* A new window is mapped anew; the last one's buffer is no longer drawn into. */
+	window_file_release_orphan(opened);
 	opened->win=win;
 	window_file_install_staging(opened,&staging);
 	r=window_file_window_info_retry(win,&info);
