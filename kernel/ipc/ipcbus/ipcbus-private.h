@@ -82,7 +82,7 @@
 // calls a bus may have waiting for its answer
 #define IPCBUS_CALLS_MAX 4096U
 // names in the namespace, against anyone filling it up
-#define IPCBUS_ENTRIES_MAX 65536U
+#define IPCBUS_ENTRIES_MAX 16777216U
 // descriptors in flight in queued messages, across all buses
 #define IPCBUS_FILES_INFLIGHT_MAX 4096U
 // records one ipcbus_recv hands back at most
