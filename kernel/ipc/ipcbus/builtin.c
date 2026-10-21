@@ -9,16 +9,11 @@
 #include<kernel/core/sections.h>
 #include<kernel/core/initdata.h>
 
-#define PING_CHUNK 256
-
 static int ping(ipcbus_kcall*call,void*priv){
-	uint8_t buf[PING_CHUNK];
-	size_t len=ipcbus_kcall_length(call);
+	ipcbus_view request=ipcbus_kcall_request(call);
 	int r;
 	(void)priv;
-	if(len>sizeof(buf))return -EMSGSIZE;
-	if((r=ipcbus_kcall_read(call,0,buf,len)))return -r;
-	if((r=ipcbus_kcall_reply(call,buf,len)))return -r;
+	if((r=ipcbus_kcall_reply(call,request.at,ipcbus_view_size(request))))return -r;
 	return 0;
 }
 

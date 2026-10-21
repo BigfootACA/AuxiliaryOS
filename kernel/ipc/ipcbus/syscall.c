@@ -195,6 +195,12 @@ static intn_t sys_ipcbus_send(uintn_t chfd,uintn_t uargs,uintn_t a2,uintn_t a3,u
 	return -r;
 }
 
+// a client that only calls gives its answers' space back through its calls
+static void call_release(ipcbus_conn*conn,const struct ipcbus_call_args*a){
+	size_t count;
+	if(a->release)(void)ipcbus_conn_recv(conn,&a->release,1,NULL,0,0,0,&count);
+}
+
 // the arguments shared by both kinds of call
 static int call_args(mm_struct*mm,uintn_t uargs,struct ipcbus_call_args*a,char*path,char*name){
 	int r;
@@ -205,19 +211,49 @@ static int call_args(mm_struct*mm,uintn_t uargs,struct ipcbus_call_args*a,char*p
 	return ipcbus_copy_names(mm,(uintn_t)a->path,(uintn_t)a->name,path,name);
 }
 
+#define KERNEL_REQUEST_STACK 512U
+
+/*
+ * A kernel method reads its request from kernel memory, checked: a small
+ * one copied to stack, given by the caller, a larger one to the heap. A
+ * kernel method takes no descriptors.
+ */
+static int kernel_request(mm_struct*mm,const struct ipcbus_call_args*a,uint64_t*stack,uint8_t**out){
+	uint8_t*buf=(uint8_t*)stack;
+	int r;
+	*out=NULL;
+	if(a->nfds)return EINVAL;
+	if(a->len>KERNEL_REQUEST_STACK&&!(buf=malloc(a->len)))return ENOMEM;
+	if((r=mm_copy_from_user(mm,buf,(uintn_t)a->data,a->len))||(r=ipcbus_value_check(buf,a->len,NULL))){
+		if(buf!=(uint8_t*)stack)free(buf);
+		return r;
+	}
+	*out=buf;
+	return 0;
+}
+
+static void kernel_request_done(uint64_t*stack,uint8_t*buf){
+	if(buf!=(uint8_t*)stack)free(buf);
+}
+
 // a kernel method answers right here, in the caller's context
 static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus_call_args*a){
+	uint64_t stack[KERNEL_REQUEST_STACK/8];
 	ipcbus_kcall kc={
-		.req={.mm=mm,.uaddr=(uintn_t)a->data,.len=a->len},
+		.req_len=a->len,
 		.mm=mm,
 		.ureply=(uintn_t)a->reply,
-		.cap=a->reply_cap,
+		.cap=MIN(a->reply_cap,IPCBUS_INLINE_REPLY),
 		.caller=conn,
 	};
+	uint8_t*req;
 	int32_t status=0;
 	int r;
+	if((r=kernel_request(mm,a,stack,&req)))return r;
+	kc.req=req;
 	ipcbus_sender_current(&kc.who);
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
+	kernel_request_done(stack,req);
 	a->reply_len=(uint32_t)kc.reply_len;
 	a->status=status;
 	if(kc.spill){
@@ -227,7 +263,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcb
 		a->reply_off=kc.spill->off;
 		a->reply_handle=ipcbus_pool_handle(&conn->pool,kc.spill);
 		spinlock_unlock(&conn->lock);
-	}else if(!r&&kc.reply_len>a->reply_cap)r=EMSGSIZE;
+	}else if(!r&&kc.reply_len>kc.cap)r=EMSGSIZE;
 	return r;
 }
 
@@ -236,8 +272,9 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcb
  * the REPLY is queued already and the descriptor is ready at once.
  */
 static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_struct*mm,const struct ipcbus_call_args*a){
+	uint64_t stack[KERNEL_REQUEST_STACK/8];
 	ipcbus_kcall kc={
-		.req={.mm=mm,.uaddr=(uintn_t)a->data,.len=a->len},
+		.req_len=a->len,
 		.mm=mm,
 		.caller=conn,
 		.to_pool=true,
@@ -245,14 +282,21 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 	};
 	ipcbus_pending*p;
 	int32_t status=0;
+	uint8_t*req;
 	int r;
+	if((r=kernel_request(mm,a,stack,&req)))return -r;
+	kc.req=req;
 	ipcbus_sender_current(&kc.who);
-	if(!(p=ipcbus_pending_new(conn,m,true)))return -ENOMEM;
+	if(!(p=ipcbus_pending_new(conn,m,true))){
+		kernel_request_done(stack,req);
+		return -ENOMEM;
+	}
 	p->bus=file_ref(bus);
 	p->cookie=a->cookie;
 	// nobody else can see it, so it is the handler's to answer
 	p->state=IPCBUS_PEND_CLAIMED;
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
+	kernel_request_done(stack,req);
 	// a handler that gave no answer still answered with its status
 	if(!r&&!kc.spill)r=kc.reply_len?EMSGSIZE:ipcbus_kcall_reply(&kc,NULL,0);
 	if(kc.spill){
@@ -271,19 +315,8 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 	ipcbus_pending*p;
 	int r;
 	if(!(p=ipcbus_pending_new(conn,m,false)))return ENOMEM;
-	p->reply_cap=a->reply_cap;
-	if(a->reply_cap>IPCBUS_INLINE_REPLY){
-		uintn_t start=round_down((uintn_t)a->reply,PAGE_SIZE);
-		uintn_t end=round_up((uintn_t)a->reply+a->reply_cap,PAGE_SIZE);
-		errno=0;
-		if(!a->reply||end<=start||!(p->pages=mm_user_pages_pin(mm,start,end-start,MM_PIN_WRITE))){
-			r=errno?:EFAULT;
-			ipcbus_pending_put(p);
-			return r;
-		}
-		p->dst=IPCBUS_DST_PAGES;
-		p->uaddr=(uintn_t)a->reply;
-	}
+	// staged and copied out up to this much, past it into our pool
+	p->reply_cap=MIN(a->reply_cap,IPCBUS_INLINE_REPLY);
 	if((r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files))){
 		ipcbus_pending_put(p);
 		return r;
@@ -304,7 +337,7 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 	if(!r){
 		int32_t fds[IPCBUS_MAX_FDS];
 		size_t want=MIN((size_t)p->nfiles,(size_t)a->reply_fds_cap);
-		if(p->dst==IPCBUS_DST_INLINE&&p->reply_len&&p->reply_len<=a->reply_cap)
+		if(p->reply_len&&p->reply_len<=p->reply_cap)
 			r=mm_copy_to_user(mm,(uintn_t)a->reply,p->inline_buf,p->reply_len);
 		if(p->spill){
 			// the answer's space is the caller's to release now
@@ -338,6 +371,7 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	if(a.reply_cap&&!a.reply)return -EFAULT;
 	if(a.reply_fds_cap>IPCBUS_MAX_FDS)return -EINVAL;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	call_release(conn,&a);
 	a.reply_len=0;
 	a.status=0;
 	a.reply_off=IPCBUS_OFF_NONE;
@@ -368,6 +402,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	if(!mm)return -ENOMEM;
 	if((r=call_args(mm,uargs,&a,path,name)))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	call_release(conn,&a);
 	if((r=ipcbus_call_lookup(path,name,&m))){
 		file_unref(bus);
 		return -r;

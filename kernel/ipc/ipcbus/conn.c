@@ -127,13 +127,13 @@ int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc
 /*
  * Write a reserved message, with no lock held. copy, when given, is the
  * payload already in kernel memory: one sender's bytes are read from its
- * memory once however many subscribers get them.
+ * memory once however many subscribers get them. The descriptors follow
+ * with ipcbus_conn_attach, once the payload has been checked.
  */
 int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const void*copy){
 	struct ipcbus_msg_hdr hdr;
 	uint8_t*at=conn->pool.base+d->off;
 	size_t fds_bytes=round_up((size_t)msg->nfiles*sizeof(int32_t),8);
-	int r;
 	memzero(&hdr,sizeof(hdr));
 	hdr.type=msg->type;
 	hdr.size=d->size;
@@ -149,15 +149,7 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.payload_len=(uint32_t)msg->data.len;
 	hdr.nfds=msg->nfiles;
 	hdr.handle=ipcbus_pool_handle(&conn->pool,d);
-	if(msg->nfiles){
-		// kernel code has no descriptor table to put them in
-		if(conn->kernel){
-			hdr.nfds=0;
-			hdr.flags|=IPCBUS_MSGF_FDS_TRUNC;
-		}else if((r=ipcbus_files_dup(msg->files,msg->nfiles,&d->files)))return r;
-		else d->nfiles=msg->nfiles;
-		memset(at+hdr.fds_off,0xFF,fds_bytes);
-	}
+	if(msg->nfiles)memset(at+hdr.fds_off,0xFF,fds_bytes);
 	memcpy(at,&hdr,sizeof(hdr));
 	if(!msg->data.len)return 0;
 	if(copy){
@@ -165,6 +157,31 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 		return 0;
 	}
 	return ipcbus_src_read(&msg->data,0,at+hdr.payload_off,msg->data.len);
+}
+
+// where a filled message's payload is, in the kernel's view of the pool
+uint8_t*ipcbus_conn_payload(ipcbus_conn*conn,ipcbus_desc*d){
+	uint8_t*at=conn->pool.base+d->off;
+	return at+((const struct ipcbus_msg_hdr*)at)->payload_off;
+}
+
+/*
+ * Give a filled message its own in-flight references to the checked
+ * descriptors. Kernel code has no table to put them in, so a kernel
+ * receiver gets none and is told so.
+ */
+int ipcbus_conn_attach(ipcbus_conn*conn,ipcbus_desc*d,file*const*files,uint16_t nfiles){
+	struct ipcbus_msg_hdr*hdr=(struct ipcbus_msg_hdr*)(conn->pool.base+d->off);
+	int r;
+	if(!nfiles)return 0;
+	if(conn->kernel){
+		hdr->nfds=0;
+		hdr->flags|=IPCBUS_MSGF_FDS_TRUNC;
+		return 0;
+	}
+	if((r=ipcbus_files_dup(files,nfiles,&d->files)))return r;
+	d->nfiles=nfiles;
+	return 0;
 }
 
 /*

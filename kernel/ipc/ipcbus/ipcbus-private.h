@@ -51,6 +51,7 @@
 #include<list.h>
 #include<hashmap.h>
 #include<sys/ipcbus.h>
+#include<ipcbus-value.h>
 #include<kernel/core/log.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
@@ -78,8 +79,8 @@
 #define IPCBUS_FILES_INFLIGHT_MAX 4096U
 // records one ipcbus_recv hands back at most
 #define IPCBUS_RECV_BATCH 32U
-// a synchronous answer this small is staged in the call instead of pinned
-#define IPCBUS_INLINE_REPLY 512U
+// a synchronous answer this small is staged in the call, past it the pool
+#define IPCBUS_INLINE_REPLY IPCBUS_REPLY_INLINE
 // at most one pool descriptor per this many bytes, between these bounds
 #define IPCBUS_SLOT_BYTES 512U
 #define IPCBUS_SLOTS_MIN 128U
@@ -134,24 +135,26 @@ typedef struct ipcbus_desc{
 }ipcbus_desc;
 
 /*
- * A ring of message space. Space is taken at head and given back at tail,
- * but messages may be released in any order: a released one in the middle
- * waits until everything before it is released too. The bookkeeping is
- * all here, none of it in the pool, which the receiver can read and which
- * the kernel therefore never reads back.
+ * Message space, one bit per 64 byte unit, taken next fit from where the
+ * last message went: in the usual case the search is a word or two. Space
+ * comes back in any order the receiver releases it, so one message held
+ * for a long time costs only its own space. The bookkeeping is all here,
+ * none of it in the pool, which the receiver can read and which the
+ * kernel therefore never reads back.
  */
 typedef struct ipcbus_pool{
 	mm_pinned_region*region;
 	uint8_t*base;
 	uint32_t size;
-	uint32_t head;
-	uint32_t tail;
 	uint32_t used;
+	uint64_t*map;
+	uint32_t units;
+	uint32_t cursor;
 	ipcbus_desc*desc;
 	uint32_t ndesc;
-	uint32_t dhead;
-	uint32_t dtail;
 	uint32_t dused;
+	// descriptors not in use, as a stack
+	uint32_t*free_desc;
 }ipcbus_pool;
 
 struct ipcbus_conn{
@@ -250,7 +253,6 @@ enum ipcbus_pending_state{
 
 enum ipcbus_dst_kind{
 	IPCBUS_DST_INLINE,
-	IPCBUS_DST_PAGES,
 	IPCBUS_DST_KERNEL,
 };
 
@@ -282,17 +284,18 @@ struct ipcbus_pending{
 	int error;
 	int32_t status;
 	uint32_t reply_len;
-	// where a synchronous answer goes
+	/*
+	 * Where a synchronous answer goes: staged here, or a kernel caller's
+	 * buffer, up to reply_cap; anything longer to the caller's pool.
+	 */
 	uint8_t dst;
 	uint32_t reply_cap;
 	uint8_t*kbuf;
-	// pinned from the page uaddr is in
-	mm_user_pages*pages;
-	uintn_t uaddr;
 	ipcbus_desc*spill;
 	file*files[IPCBUS_MAX_FDS];
 	uint16_t nfiles;
-	uint8_t inline_buf[IPCBUS_INLINE_REPLY];
+	// a value is checked where it lands, which takes 8 byte alignment
+	uint64_t inline_buf[IPCBUS_INLINE_REPLY/8];
 };
 
 // who sent a message, as stamped in its header
@@ -326,7 +329,9 @@ typedef struct ipcbus_msg{
 
 // a kernel method's view of one call
 struct ipcbus_kcall{
-	ipcbus_src req;
+	// the request, checked and in kernel memory
+	const uint8_t*req;
+	size_t req_len;
 	ipcbus_sender who;
 	// the caller's buffer: kernel memory, or a user address in mm
 	void*kreply;
@@ -372,6 +377,8 @@ extern void ipcbus_conn_shutdown(ipcbus_conn*conn);
 extern ipcbus_conn*ipcbus_conn_from_file(file*fo);
 extern int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc**out);
 extern int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const void*copy);
+extern uint8_t*ipcbus_conn_payload(ipcbus_conn*conn,ipcbus_desc*d);
+extern int ipcbus_conn_attach(ipcbus_conn*conn,ipcbus_desc*d,file*const*files,uint16_t nfiles);
 extern void ipcbus_conn_queue_locked(ipcbus_conn*conn,ipcbus_qnode*q);
 /*
  * Take a message or a REPLY record off the queue onto trash, and finish
@@ -428,7 +435,12 @@ extern void ipcbus_call_abandon(ipcbus_pending*p);
 extern void ipcbus_call_finish(ipcbus_pending*p,int error,int32_t status);
 extern int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const ipcbus_msg*msg);
 
+// shm.c
+extern const file_operations ipcbus_shm_ops;
+extern int ipcbus_shm_window(file*fo,uint64_t offset,uint64_t size,bool writable,file**out,uint64_t*inner);
+
 // fdpass.c
+extern int ipcbus_prepare(uint8_t*data,size_t len,file*const*files,uint16_t nfiles,file**out);
 extern bool ipcbus_file_is_bus(file*fo);
 extern int ipcbus_files_get(mm_struct*mm,uintn_t ufds,uint32_t nfds,file**files);
 extern void ipcbus_files_put(file*const*files,size_t n);

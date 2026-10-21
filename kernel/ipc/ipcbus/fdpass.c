@@ -107,6 +107,43 @@ int ipcbus_files_dup(file*const*files,size_t n,file***out){
 }
 
 /*
+ * Check a message from a process, now in kernel memory where nobody else
+ * can change it, and make the descriptors that go with it: the sender's
+ * own for FD values, and for each SHM value a window with the rights it
+ * asked for, its offset written back into the message as one within the
+ * window. On success out holds in-flight references, as ipcbus_files_dup
+ * gives, for the caller to put.
+ */
+int ipcbus_prepare(uint8_t*data,size_t len,file*const*files,uint16_t nfiles,file**out){
+	ipcbus_value_check_info info={.nfds=nfiles};
+	uint16_t done=0;
+	int r;
+	if((r=ipcbus_value_check(data,len,&info)))return r;
+	if(!nfiles)return 0;
+	if((r=account(nfiles)))return r;
+	for(;done<nfiles;done++){
+		uint32_t bit=UINT32_C(1)<<done;
+		file*fo;
+		if(info.shm&bit){
+			uint8_t*at=data+info.shm_at[done];
+			uint64_t offset,size,inner;
+			memcpy(&offset,at+8,sizeof(offset));
+			memcpy(&size,at+16,sizeof(size));
+			if((r=ipcbus_shm_window(files[done],offset,size,info.shm_write&bit,&fo,&inner)))break;
+			memcpy(at+8,&inner,sizeof(inner));
+		}else fo=file_ref(files[done]);
+		file_fd_ref(fo);
+		out[done]=fo;
+	}
+	if(!r)return 0;
+	ipcbus_files_put(out,done);
+	spinlock_lock(&inflight_lock);
+	inflight-=nfiles-done;
+	spinlock_unlock(&inflight_lock);
+	return r;
+}
+
+/*
  * Install in the calling task, filling fds and returning how many fit.
  * Every in-flight reference is dropped either way: the ones that did not
  * fit are lost, as with a truncated SCM_RIGHTS.

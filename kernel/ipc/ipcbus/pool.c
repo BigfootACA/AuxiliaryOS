@@ -10,6 +10,8 @@
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
 
+#define UNIT IPCBUS_ALIGN
+
 static unsigned pool_order(uint32_t size){
 	unsigned order=0;
 	while(((size_t)PAGE_SIZE<<order)<size)order++;
@@ -26,10 +28,12 @@ int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size){
 	slots=size/IPCBUS_SLOT_BYTES;
 	if(slots<IPCBUS_SLOTS_MIN)slots=IPCBUS_SLOTS_MIN;
 	if(slots>IPCBUS_SLOTS_MAX)slots=IPCBUS_SLOTS_MAX;
-	if(!(pool->desc=zalloc(sizeof(*pool->desc)*slots)))return ENOMEM;
-	if(!(pool->region=mm_pinned_alloc(pool_order(size)))){
-		free(pool->desc);
-		pool->desc=NULL;
+	pool->units=size/UNIT;
+	pool->desc=zalloc(sizeof(*pool->desc)*slots);
+	pool->free_desc=malloc(sizeof(*pool->free_desc)*slots);
+	pool->map=zalloc(round_up(pool->units,64)/8);
+	if(!pool->desc||!pool->free_desc||!pool->map||!(pool->region=mm_pinned_alloc(pool_order(size)))){
+		ipcbus_pool_fini(pool);
 		return ENOMEM;
 	}
 	/*
@@ -44,6 +48,8 @@ int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size){
 	pool->base=(uint8_t*)base;
 	pool->size=size;
 	pool->ndesc=slots;
+	// the lowest index on top, so a quiet pool keeps reusing the same few
+	for(uint32_t i=0;i<slots;i++)pool->free_desc[i]=slots-1-i;
 	// stale bytes from a previous owner of these pages must not show
 	memzero(pool->base,size);
 	return 0;
@@ -54,6 +60,8 @@ void ipcbus_pool_fini(ipcbus_pool*pool){
 		for(uint32_t i=0;i<pool->ndesc;i++)free(pool->desc[i].files);
 		free(pool->desc);
 	}
+	free(pool->free_desc);
+	free(pool->map);
 	// a mapping that is still alive holds its own reference
 	if(pool->region)mm_pinned_unref(pool->region);
 	memzero(pool,sizeof(*pool));
@@ -65,9 +73,70 @@ uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles){
 	return (uint32_t)round_up(size,IPCBUS_ALIGN);
 }
 
-static ipcbus_desc*take_desc_locked(ipcbus_pool*pool,uint32_t off,uint32_t size){
-	ipcbus_desc*d=&pool->desc[pool->dhead];
-	d->off=off;
+static bool unit_taken(const ipcbus_pool*pool,uint32_t unit){
+	return pool->map[unit/64]&(UINT64_C(1)<<(unit%64));
+}
+
+/*
+ * The first run of n free units starting in [from, to), skipping whole
+ * words that are full and taking whole words that are empty; -1 if none.
+ */
+static int64_t find_run(const ipcbus_pool*pool,uint32_t from,uint32_t to,uint32_t n){
+	uint32_t at=from,start=from,run=0;
+	while(at<to&&to-start>=n){
+		uint64_t word=pool->map[at/64];
+		if(!(at%64)&&word==UINT64_MAX){
+			run=0;
+			at+=64;
+			start=at;
+			continue;
+		}
+		if(!(at%64)&&!word){
+			if(!run)start=at;
+			run+=64;
+			at+=64;
+			if(run>=n)return start;
+			continue;
+		}
+		if(unit_taken(pool,at)){
+			run=0;
+			start=++at;
+			continue;
+		}
+		if(!run)start=at;
+		at++;
+		if(++run>=n)return start;
+	}
+	// a word taken whole may run past the end of the pool
+	if(run>=n&&start+n<=to)return start;
+	return -1;
+}
+
+static void mark(ipcbus_pool*pool,uint32_t first,uint32_t n,bool taken){
+	while(n){
+		uint32_t bit=first%64,count=MIN(n,64-bit);
+		uint64_t mask=(count==64?UINT64_MAX:((UINT64_C(1)<<count)-1))<<bit;
+		if(taken)pool->map[first/64]|=mask;
+		else pool->map[first/64]&=~mask;
+		first+=count;
+		n-=count;
+	}
+}
+
+ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
+	uint32_t n=size/UNIT;
+	ipcbus_desc*d;
+	int64_t at;
+	if(!size||size%UNIT||size>pool->size/2)return NULL;
+	if(pool->dused==pool->ndesc||pool->used+size>pool->size)return NULL;
+	// next fit from where the last one went, then from the start
+	if((at=find_run(pool,pool->cursor,pool->units,n))<0&&(at=find_run(pool,0,pool->units,n))<0)return NULL;
+	mark(pool,(uint32_t)at,n,true);
+	pool->cursor=(uint32_t)at+n==pool->units?0:(uint32_t)at+n;
+	pool->used+=size;
+	d=&pool->desc[pool->free_desc[pool->ndesc-1-pool->dused]];
+	pool->dused++;
+	d->off=(uint32_t)at*UNIT;
 	d->size=size;
 	// handles carry the generation, 0 is never a valid one
 	if(!++d->gen)d->gen=1;
@@ -78,44 +147,17 @@ static ipcbus_desc*take_desc_locked(ipcbus_pool*pool,uint32_t off,uint32_t size)
 	d->pending=NULL;
 	d->nfiles=0;
 	d->q=(ipcbus_qnode){.kind=IPCBUS_Q_DESC};
-	pool->dhead=(pool->dhead+1)%pool->ndesc;
-	pool->dused++;
-	pool->used+=size;
-	pool->head=off+size==pool->size?0:off+size;
 	return d;
-}
-
-ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
-	ipcbus_desc*pad;
-	uint32_t end;
-	if(!size||size>pool->size/2)return NULL;
-	// a wrap may need a padding descriptor as well
-	if(pool->dused+2>pool->ndesc||pool->used+size>pool->size)return NULL;
-	if(!pool->used)pool->head=pool->tail=0;
-	if(pool->head<pool->tail)
-		return pool->tail-pool->head>=size?take_desc_locked(pool,pool->head,size):NULL;
-	end=pool->size-pool->head;
-	if(end>=size)return take_desc_locked(pool,pool->head,size);
-	if(pool->tail<size)return NULL;
-	// the end is too short: give it to a padding entry and start over at 0
-	pad=take_desc_locked(pool,pool->head,end);
-	pad->state=IPCBUS_DESC_FREE;
-	return take_desc_locked(pool,0,size);
 }
 
 void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){
 	d->state=IPCBUS_DESC_FREE;
 	d->sub=NULL;
 	d->pending=NULL;
-	while(pool->dused){
-		ipcbus_desc*oldest=&pool->desc[pool->dtail];
-		if(oldest->state!=IPCBUS_DESC_FREE)break;
-		pool->used-=oldest->size;
-		pool->tail=oldest->off+oldest->size==pool->size?0:oldest->off+oldest->size;
-		pool->dtail=(pool->dtail+1)%pool->ndesc;
-		pool->dused--;
-	}
-	if(!pool->used)pool->head=pool->tail=0;
+	mark(pool,d->off/UNIT,d->size/UNIT,false);
+	pool->used-=d->size;
+	pool->dused--;
+	pool->free_desc[pool->ndesc-1-pool->dused]=(uint32_t)(d-pool->desc);
 }
 
 uint32_t ipcbus_pool_handle(const ipcbus_pool*pool,const ipcbus_desc*d){

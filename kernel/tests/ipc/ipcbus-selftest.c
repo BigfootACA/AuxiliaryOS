@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * IPCBUS self test, through the kernel interface: names, events and their
- * limits, pool reuse, kernel methods, and calls answered by a kernel task
- * through a bus queue, including timeouts, signals and a server that goes
- * away. Every name it takes is gone again at the end.
+ * IPCBUS self test, through the kernel interface: the value encoding and
+ * its checks, names, events and their limits, pool reuse, kernel methods,
+ * and calls answered by a kernel task through a bus queue, including
+ * timeouts, signals and a server that goes away. Every name it takes is
+ * gone again at the end.
  */
 #define TAG "ipcbus-test"
 #include"../../ipc/ipcbus/ipcbus-private.h"
@@ -12,6 +13,8 @@
 #define PATH "/kernel/test/ipcbus"
 
 static unsigned passed,failed;
+// values sent by this test are written here, on the heap
+static ipcbus_writer tw;
 
 static bool check(bool good,const char*message){
 	if(good)passed++;
@@ -22,9 +25,35 @@ static bool check(bool good,const char*message){
 	return good;
 }
 
-static const uint8_t*payload(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent){
-	const struct ipcbus_msg_hdr*hdr=ipcbus_kconn_msg(conn,ent->off);
-	return hdr?(const uint8_t*)hdr+hdr->payload_off:NULL;
+static const void*finish(size_t*len){
+	const void*data=NULL;
+	*len=0;
+	if(ipcbus_writer_finish(&tw,&data,len))log_error("writing a test value failed: %d",tw.error);
+	return data;
+}
+
+static const void*value_int(int64_t value,size_t*len){
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_int(&tw,value);
+	return finish(len);
+}
+
+static const void*value_string(const char*str,size_t*len){
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_string(&tw,str);
+	return finish(len);
+}
+
+static const void*value_blob(const void*data,size_t size,size_t*len){
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_blob(&tw,data,size);
+	return finish(len);
+}
+
+static bool is_string(ipcbus_view v,const char*str){
+	size_t len;
+	const char*s=ipcbus_view_string(v,&len);
+	return s&&len==strlen(str)&&!memcmp(s,str,len);
 }
 
 static void release_all(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ents,size_t n){
@@ -34,17 +63,142 @@ static void release_all(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ents,size
 	if(count)check(!ipcbus_kconn_recv(conn,handles,count,NULL,0,0,&got),"release received messages");
 }
 
+// answers with its request, from a kernel caller only
 static int echo(ipcbus_kcall*call,void*priv){
-	uint8_t buf[64];
-	size_t len=ipcbus_kcall_length(call);
+	ipcbus_view request=ipcbus_kcall_request(call);
 	pid_t pid=-1;
-	if(len>sizeof(buf))return -E2BIG;
-	if(ipcbus_kcall_read(call,0,buf,len))return -EFAULT;
 	ipcbus_kcall_sender(call,&pid,NULL,NULL);
 	if(pid)return -EPERM;
 	(*(unsigned*)priv)++;
-	if(ipcbus_kcall_reply(call,buf,len))return -EMSGSIZE;
+	if(ipcbus_kcall_reply(call,request.at,ipcbus_view_size(request)))return -EMSGSIZE;
 	return 7;
+}
+
+static void test_values(void){
+	static uint64_t buf[256],copy[256];
+	ipcbus_value_check_info info;
+	ipcbus_view root,list;
+	ipcbus_value*tree,*back;
+	const void*data,*data2;
+	size_t len,len2,slen;
+	const char*s;
+	uint8_t*bytes=(uint8_t*)buf;
+	uint32_t index_off,order0;
+	int64_t i;
+	double n;
+	bool b;
+	ipcbus_writer_init(&tw,buf,sizeof(buf));
+	// written out of key order, read back by key
+	ipcbus_write_map_begin(&tw);
+	ipcbus_write_key(&tw,"zeta");
+	ipcbus_write_string(&tw,"h\xc3\xa9llo");
+	ipcbus_write_key(&tw,"alpha");
+	ipcbus_write_int(&tw,-5);
+	ipcbus_write_key(&tw,"big");
+	ipcbus_write_int(&tw,INT64_C(1)<<40);
+	ipcbus_write_key(&tw,"flag");
+	ipcbus_write_bool(&tw,true);
+	ipcbus_write_key(&tw,"none");
+	ipcbus_write_null(&tw);
+	ipcbus_write_key(&tw,"half");
+	ipcbus_write_number(&tw,1.5);
+	ipcbus_write_key(&tw,"raw");
+	ipcbus_write_blob(&tw,"\0\1\2",3);
+	ipcbus_write_key(&tw,"list");
+	ipcbus_write_array_begin(&tw);
+	for(int k=0;k<3;k++)ipcbus_write_int(&tw,k*10);
+	ipcbus_write_map_begin(&tw);
+	ipcbus_write_key(&tw,"k");
+	ipcbus_write_string(&tw,"v");
+	ipcbus_write_map_end(&tw);
+	ipcbus_write_array_end(&tw);
+	ipcbus_write_map_end(&tw);
+	data=finish(&len);
+	check(data&&!ipcbus_value_check(data,len,NULL),"a written map passes the check");
+	root=ipcbus_view_root(data,len,NULL);
+	check(ipcbus_view_type(root)==IPCBUS_TYPE_MAP&&ipcbus_view_count(root)==8,"the root is a map of eight");
+	check(ipcbus_view_int(ipcbus_view_get(root,"alpha"),&i)&&i==-5,"a small integer reads back");
+	check(ipcbus_view_int(ipcbus_view_get(root,"big"),&i)&&i==INT64_C(1)<<40,"a large integer reads back");
+	check(ipcbus_view_bool(ipcbus_view_get(root,"flag"),&b)&&b,"a boolean reads back");
+	check(ipcbus_view_is_null(ipcbus_view_get(root,"none")),"a null reads back");
+	check(ipcbus_view_number(ipcbus_view_get(root,"half"),&n)&&n==1.5,"a number reads back");
+	check((s=ipcbus_view_string(ipcbus_view_get(root,"zeta"),&slen))&&slen==6&&!s[6],"a UTF-8 string keeps its length and a NUL");
+	check((data2=ipcbus_view_blob(ipcbus_view_get(root,"raw"),&slen))&&slen==3&&!memcmp(data2,"\0\1\2",3),"a blob reads back");
+	list=ipcbus_view_get(root,"list");
+	check(ipcbus_view_count(list)==4&&ipcbus_view_int(ipcbus_view_at(list,2),&i)&&i==20&&
+		is_string(ipcbus_view_get(ipcbus_view_at(list,3),"k"),"v"),"an array holds values and maps by index");
+	check(!ipcbus_view_get(root,"missing").at&&!ipcbus_view_get(root,"zet").at,"a missing key finds nothing");
+	check((s=ipcbus_view_key_at(root,0,&slen))&&slen==4&&!memcmp(s,"zeta",4),"keys keep the order they were written in");
+	// copied whole, the same bytes come out
+	ipcbus_writer_init(&tw,copy,sizeof(copy));
+	ipcbus_write_view(&tw,root);
+	data2=finish(&len2);
+	check(len2==len&&!memcmp(data2,data,len),"a value copies byte for byte");
+	// what the check refuses
+	check(ipcbus_value_check(data,len-8,NULL)==EINVAL,"a truncated message is refused");
+	check(ipcbus_value_check(bytes+4,len-8,NULL)==EINVAL,"a misaligned message is refused");
+	s=ipcbus_view_string(ipcbus_view_get(root,"zeta"),NULL);
+	bytes[(const uint8_t*)s-bytes+1]=0xFF;
+	check(ipcbus_value_check(data,len,NULL)==EINVAL,"a string that is not UTF-8 is refused");
+	bytes[(const uint8_t*)s-bytes+1]=0xC3;
+	memcpy(&index_off,bytes+12,sizeof(index_off));
+	memcpy(&order0,bytes+index_off+8*4,sizeof(order0));
+	memcpy(bytes+index_off+8*4,bytes+index_off+9*4,sizeof(order0));
+	memcpy(bytes+index_off+9*4,&order0,sizeof(order0));
+	check(ipcbus_value_check(data,len,NULL)==EINVAL,"keys out of order are refused");
+	memcpy(bytes+index_off+9*4,bytes+index_off+8*4,sizeof(order0));
+	memcpy(bytes+index_off+8*4,&order0,sizeof(order0));
+	check(!ipcbus_value_check(data,len,NULL),"and the message is good again once restored");
+	// descriptors are named once each, by FD or SHM
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_array_begin(&tw);
+	ipcbus_write_fd(&tw,7);
+	ipcbus_write_shm(&tw,9,100,4096,true);
+	ipcbus_write_array_end(&tw);
+	data=finish(&len);
+	check(ipcbus_value_check(data,len,NULL)==EINVAL,"descriptors with none sent are refused");
+	info=(ipcbus_value_check_info){.nfds=2};
+	check(!ipcbus_value_check(data,len,&info)&&info.used==3&&info.shm==2&&info.shm_write==2,"the check reports which descriptors are memory");
+	info=(ipcbus_value_check_info){.nfds=3};
+	check(ipcbus_value_check(data,len,&info)==EINVAL,"a descriptor nothing names is refused");
+	// what a writer refuses
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_map_begin(&tw);
+	ipcbus_write_key(&tw,"a");
+	ipcbus_write_int(&tw,1);
+	ipcbus_write_key(&tw,"a");
+	ipcbus_write_int(&tw,2);
+	check(ipcbus_write_map_end(&tw)==EEXIST,"a key may not repeat");
+	ipcbus_writer_reset(&tw);
+	for(int k=0;k<IPCBUS_VALUE_DEPTH;k++)ipcbus_write_array_begin(&tw);
+	check(ipcbus_write_array_begin(&tw)==EINVAL,"nesting stops at its limit");
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_null(&tw);
+	check(ipcbus_write_null(&tw)==EINVAL,"a message has one root");
+	ipcbus_writer_reset(&tw);
+	check(ipcbus_write_string(&tw,"\xff")==EINVAL,"a writer takes UTF-8 strings only");
+	// trees write themselves and read back
+	tree=ipcbus_value_map();
+	ipcbus_value_set(tree,"name",ipcbus_value_string("bus"));
+	ipcbus_value_set(tree,"list",ipcbus_value_array());
+	ipcbus_value_append(ipcbus_value_get(tree,"list"),ipcbus_value_int(1));
+	ipcbus_value_append(ipcbus_value_get(tree,"list"),ipcbus_value_number(2.5));
+	ipcbus_value_set(tree,"name",ipcbus_value_string("ipcbus"));
+	ipcbus_writer_reset(&tw);
+	ipcbus_value_write(tree,&tw);
+	data=finish(&len);
+	root=ipcbus_view_root(data,len,NULL);
+	check(!ipcbus_value_check(data,len,NULL)&&ipcbus_view_count(root)==2&&is_string(ipcbus_view_get(root,"name"),"ipcbus"),
+		"a tree writes a checked message, a key set twice once");
+	back=ipcbus_value_from_view(root);
+	check(back&&ipcbus_value_count(ipcbus_value_get(back,"list"))==2&&
+		ipcbus_value_as_number(ipcbus_value_at(ipcbus_value_get(back,"list"),1),&n)&&n==2.5,"a view reads back into a tree");
+	ipcbus_value_free(back);
+	ipcbus_value_free(tree);
+	// the empty message is NULL
+	check(!ipcbus_value_check(NULL,0,NULL)&&ipcbus_view_is_null(ipcbus_view_root(NULL,0,NULL)),"an empty message is NULL");
+	ipcbus_writer_fini(&tw);
+	ipcbus_writer_init(&tw,NULL,0);
 }
 
 static void test_names(void){
@@ -70,7 +224,8 @@ static void test_events(void){
 	ipcbus_kconn*c1=NULL,*c2=NULL;
 	ipcbus_ksub*s1=NULL,*s2=NULL;
 	ipcbus_kchannel*ch=NULL;
-	size_t n=0;
+	const void*data;
+	size_t n=0,len;
 	bool good;
 	int r;
 	if(!check(!ipcbus_kconn_create(0,&c1)&&!ipcbus_kconn_create(0,&c2),"create two kernel connections"))goto out;
@@ -82,17 +237,20 @@ static void test_events(void){
 	check(!ipcbus_kconn_subscribe(c2,PATH,"Events",22,&s2),"subscribe to a channel that exists");
 	r=ipcbus_kconn_recv(c2,NULL,0,e,8,0,&n);
 	check(!r&&n==1&&e[0].type==IPCBUS_MSG_UP&&e[0].cookie==22,"a late subscriber hears it is up");
-	for(uint32_t i=0;i<3;i++)check(!ipcbus_kchannel_send(ch,&i,sizeof(i)),"send an event");
+	for(int i=0;i<3;i++){
+		data=value_int(i,&len);
+		check(!ipcbus_kchannel_send(ch,data,len),"send an event");
+	}
+	check(ipcbus_kchannel_send(ch,"bad value",9)==EINVAL,"an event that is not a value is refused");
 	for(int k=0;k<2;k++){
 		ipcbus_kconn*c=k?c2:c1;
 		r=ipcbus_kconn_recv(c,NULL,0,e,8,100,&n);
 		good=!r&&n==3;
 		for(size_t i=0;good&&i<n;i++){
 			const struct ipcbus_msg_hdr*hdr=ipcbus_kconn_msg(c,e[i].off);
-			uint32_t value;
-			memcpy(&value,payload(c,&e[i]),sizeof(value));
-			good=e[i].type==IPCBUS_MSG_EVENT&&e[i].cookie==(k?22U:11U)&&value==i&&
-				hdr->payload_len==sizeof(value)&&!hdr->pid&&
+			int64_t value;
+			good=e[i].type==IPCBUS_MSG_EVENT&&e[i].cookie==(k?22U:11U)&&
+				ipcbus_view_int(ipcbus_kconn_value(c,&e[i]),&value)&&value==(int64_t)i&&!hdr->pid&&
 				(!i||hdr->seq==ipcbus_kconn_msg(c,e[i-1].off)->seq+1);
 		}
 		check(good,"every subscriber gets each event once, in order, from pid 0");
@@ -107,13 +265,13 @@ static void test_events(void){
 	check(!r&&n==1&&e[0].type==IPCBUS_MSG_UP,"and hears it come back");
 	r=ipcbus_kconn_recv(c2,NULL,0,e,8,0,&n);
 	check(!r&&n==2&&e[0].type==IPCBUS_MSG_HANGUP&&e[1].type==IPCBUS_MSG_UP,"unread changes are reported in order");
-	ipcbus_kchannel_send(ch,"x",1);
-	ipcbus_kchannel_send(ch,"y",1);
+	ipcbus_kchannel_send(ch,NULL,0);
+	ipcbus_kchannel_send(ch,NULL,0);
 	ipcbus_ksub_destroy(s2);
 	s2=NULL;
 	check(ipcbus_kconn_recv(c2,NULL,0,e,8,0,&n)==EAGAIN,"ending a subscription drops what it had queued");
 	r=ipcbus_kconn_recv(c1,NULL,0,e,8,0,&n);
-	check(!r&&n==2,"the other subscriber still has its events");
+	check(!r&&n==2&&ipcbus_view_is_null(ipcbus_kconn_value(c1,&e[0])),"the other subscriber still has its events, empty ones NULL");
 	release_all(c1,e,n);
 	out:
 	ipcbus_ksub_destroy(s1);
@@ -128,7 +286,7 @@ static void test_overflow(void){
 	ipcbus_kchannel*ch=NULL;
 	ipcbus_kconn*c=NULL;
 	ipcbus_ksub*s=NULL;
-	size_t n,events=0;
+	size_t n,events=0,len;
 	uint64_t lost=0;
 	int r;
 	if(!check(!ipcbus_kconn_create(IPCBUS_POOL_DEFAULT,&c),"create a connection"))return;
@@ -136,8 +294,10 @@ static void test_overflow(void){
 	check(!ipcbus_kconn_subscribe(c,PATH,"Flood",1,&s),"subscribe without reading");
 	ipcbus_kconn_recv(c,NULL,0,e,1,0,&n);
 	// the sender never waits, however far behind the subscriber is
-	for(uint32_t i=0;i<IPCBUS_SUB_QUEUE_MAX+44;i++)
-		if(ipcbus_kchannel_send(ch,&i,sizeof(i)))break;
+	for(int i=0;i<(int)IPCBUS_SUB_QUEUE_MAX+44;i++){
+		const void*data=value_int(i,&len);
+		if(ipcbus_kchannel_send(ch,data,len))break;
+	}
 	while(!(r=ipcbus_kconn_recv(c,NULL,0,e,IPCBUS_RECV_BATCH,0,&n))){
 		for(size_t i=0;i<n;i++){
 			if(e[i].type==IPCBUS_MSG_EVENT)events++;
@@ -165,8 +325,9 @@ static void test_pool(void){
 	ipcbus_kchannel*ch=NULL;
 	ipcbus_kconn*c=NULL;
 	ipcbus_ksub*s=NULL;
+	const void*data;
 	uint8_t*buf;
-	size_t got;
+	size_t got,len;
 	bool good=true;
 	if(!(buf=malloc(SIZE)))return;
 	if(!check(!ipcbus_kconn_create(IPCBUS_POOL_MIN,&c),"create a smallest pool"))goto out;
@@ -175,30 +336,29 @@ static void test_pool(void){
 	recv_one(c,IPCBUS_MSG_UP,&more);
 	for(int i=0;i<FIT;i++){
 		memset(buf,i+1,SIZE);
-		ipcbus_kchannel_send(ch,buf,SIZE);
+		data=value_blob(buf,SIZE,&len);
+		ipcbus_kchannel_send(ch,data,len);
 		good=good&&recv_one(c,IPCBUS_MSG_EVENT,&e[i]);
 	}
 	check(good,"six big events fill a 64 KiB pool");
-	ipcbus_kchannel_send(ch,buf,SIZE);
+	ipcbus_kchannel_send(ch,data,len);
 	check(recv_one(c,IPCBUS_MSG_LOST,&more)&&more.arg==1,"one more does not fit and is counted lost");
-	// released out of order, the space cannot be reused yet
+	// the oldest still held, space released after it is reused at once
 	uint32_t middle[2]={e[1].handle,e[2].handle};
 	ipcbus_kconn_recv(c,middle,2,NULL,0,0,&got);
-	ipcbus_kchannel_send(ch,buf,SIZE);
-	check(recv_one(c,IPCBUS_MSG_LOST,&more),"space after the oldest held message stays taken");
-	ipcbus_kconn_recv(c,&e[0].handle,1,NULL,0,0,&got);
 	memset(buf,0x5A,SIZE);
-	ipcbus_kchannel_send(ch,buf,SIZE);
+	data=value_blob(buf,SIZE,&len);
+	ipcbus_kchannel_send(ch,data,len);
 	good=recv_one(c,IPCBUS_MSG_EVENT,&more);
-	check(good&&more.off==0,"releasing the oldest frees all three and the ring wraps to the start");
+	check(good&&more.off==e[1].off,"space released out of order is reused while older messages are held");
 	if(good){
-		const uint8_t*data=payload(c,&more);
-		bool same=true;
-		for(size_t i=0;i<SIZE;i++)same=same&&data[i]==0x5A;
-		check(same,"a wrapped message arrives whole");
+		const uint8_t*blob=ipcbus_view_blob(ipcbus_kconn_value(c,&more),&got);
+		bool same=blob&&got==SIZE;
+		for(size_t i=0;same&&i<SIZE;i++)same=blob[i]==0x5A;
+		check(same,"a message in reused space arrives whole");
 	}
-	uint32_t rest[4]={e[3].handle,e[4].handle,e[5].handle,more.handle};
-	check(!ipcbus_kconn_recv(c,rest,4,NULL,0,0,&got),"release the rest");
+	uint32_t rest[5]={e[0].handle,e[3].handle,e[4].handle,e[5].handle,more.handle};
+	check(!ipcbus_kconn_recv(c,rest,5,NULL,0,0,&got),"release the rest");
 	check(ipcbus_kconn_recv(c,rest,1,NULL,0,0,&got)==EINVAL,"a handle cannot be released twice");
 	ipcbus_conn_info(c,&info);
 	check(!info.pool_used&&!info.slots_used,"the pool is empty again");
@@ -212,17 +372,22 @@ static void test_pool(void){
 static void test_kmethod(void){
 	ipcbus_kmethod*m=NULL;
 	unsigned calls=0;
-	char reply[64];
-	size_t len=0;
+	uint64_t reply[8];
+	const void*data;
+	size_t len=0,reply_len=0;
 	int status=0;
 	if(!check(!ipcbus_kmethod_create(PATH,"Echo",echo,&calls,&m),"create a kernel method"))return;
-	check(!ipcbus_kconn_call(NULL,PATH,"Echo","hello",5,reply,sizeof(reply),&len,&status,0)&&
-		status==7&&len==5&&!memcmp(reply,"hello",5)&&calls==1,"a kernel method answers in the caller's context");
-	check(ipcbus_kconn_call(NULL,PATH,"Echo","hello",5,reply,2,&len,&status,0)==EMSGSIZE&&len==5,
+	data=value_string("hello",&len);
+	check(!ipcbus_kconn_call(NULL,PATH,"Echo",data,len,reply,sizeof(reply),&reply_len,&status,0)&&
+		status==7&&is_string(ipcbus_view_root(reply,reply_len,NULL),"hello")&&calls==1,
+		"a kernel method answers in the caller's context");
+	check(ipcbus_kconn_call(NULL,PATH,"Echo",data,len,reply,8,&reply_len,&status,0)==EMSGSIZE&&reply_len==16,
 		"a short buffer gets EMSGSIZE and the size needed");
-	check(ipcbus_kconn_call(NULL,PATH,"Nobody","",0,NULL,0,&len,&status,0)==ENOENT,"calling a missing method fails");
+	check(ipcbus_kconn_call(NULL,PATH,"Echo","not a value",11,reply,sizeof(reply),&reply_len,&status,0)==EINVAL,
+		"a request that is not a value is refused");
+	check(ipcbus_kconn_call(NULL,PATH,"Nobody",NULL,0,NULL,0,&reply_len,&status,0)==ENOENT,"calling a missing method fails");
 	ipcbus_kmethod_destroy(m);
-	check(ipcbus_kconn_call(NULL,PATH,"Echo","x",1,reply,sizeof(reply),&len,&status,0)==ENOENT,
+	check(ipcbus_kconn_call(NULL,PATH,"Echo",data,len,reply,sizeof(reply),&reply_len,&status,0)==ENOENT,
 		"a destroyed method is gone");
 }
 
@@ -251,6 +416,7 @@ static int server_main(void*arg){
 			const struct ipcbus_msg_hdr*hdr=(const void*)(s->conn->pool.base+e[i].off);
 			s->last_call=hdr->call_id;
 			if(!s->silent){
+				// the request goes back as the answer, as it was
 				ipcbus_msg msg={.data={.kptr=(const uint8_t*)hdr+hdr->payload_off,.len=hdr->payload_len}};
 				if(!ipcbus_reply(s->conn,hdr->call_id,42,&msg))s->answered++;
 			}
@@ -291,11 +457,13 @@ struct caller{
 };
 
 static int caller_main(void*arg){
+	// a NULL request, written by hand: the test's writer is not this task's
+	static const uint64_t request=IPCBUS_TYPE_NULL;
 	struct caller*c=arg;
-	char reply[16];
+	uint64_t reply[4];
 	size_t len;
 	int status;
-	c->result=ipcbus_kconn_call(NULL,PATH,"Queued","wait",4,reply,sizeof(reply),&len,&status,5000);
+	c->result=ipcbus_kconn_call(NULL,PATH,"Queued",&request,sizeof(request),reply,sizeof(reply),&len,&status,5000);
 	c->done=true;
 	return 0;
 }
@@ -315,19 +483,22 @@ static void test_queued(void){
 	ipcbus_msg late={0};
 	ipcbus_method*m=NULL;
 	task*caller=NULL;
-	char reply[64];
-	size_t len=0;
+	uint64_t reply[8];
+	const void*data;
+	size_t len=0,reply_len=0;
 	uint64_t seen;
 	int status=0,r=0,code;
 	if(!check((s.conn=ipcbus_conn_new(0,true,&r))!=NULL,"create the server's connection"))return;
 	if(!check(!ipcbus_method_create(s.conn,NULL,PATH,"Queued",99,NULL,NULL,&m),"serve a method from a queue"))goto out;
 	if(!check((s.thread=spawn("ipcbus-server",server_main,&s))!=NULL,"start the server task"))goto out;
-	check(!ipcbus_kconn_call(NULL,PATH,"Queued","ping",4,reply,sizeof(reply),&len,&status,2000)&&
-		status==42&&len==4&&!memcmp(reply,"ping",4),"a queued call is answered by another task");
+	data=value_string("ping",&len);
+	check(!ipcbus_kconn_call(NULL,PATH,"Queued",data,len,reply,sizeof(reply),&reply_len,&status,2000)&&
+		status==42&&is_string(ipcbus_view_root(reply,reply_len,NULL),"ping"),"a queued call is answered by another task");
 	// an answer that comes too late finds nobody
 	s.silent=true;
 	seen=s.last_call;
-	check(ipcbus_kconn_call(NULL,PATH,"Queued","late",4,reply,sizeof(reply),&len,&status,50)==ETIMEDOUT,
+	data=value_string("late",&len);
+	check(ipcbus_kconn_call(NULL,PATH,"Queued",data,len,reply,sizeof(reply),&reply_len,&status,50)==ETIMEDOUT,
 		"a call nobody answers times out");
 	wait_call(&s,seen);
 	check(ipcbus_reply(s.conn,s.last_call,0,&late)==ENOENT,"the late answer is refused");
@@ -362,12 +533,15 @@ static void test_queued(void){
 static int ipcbus_selftest(void){
 	size_t names=ipcbus_entry_count();
 	passed=failed=0;
+	ipcbus_writer_init(&tw,NULL,0);
+	test_values();
 	test_names();
 	test_events();
 	test_overflow();
 	test_pool();
 	test_kmethod();
 	test_queued();
+	ipcbus_writer_fini(&tw);
 	check(ipcbus_entry_count()==names,"every name taken is released");
 	log_info("ipcbus self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

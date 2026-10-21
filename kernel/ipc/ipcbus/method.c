@@ -163,7 +163,6 @@ ipcbus_pending*ipcbus_pending_get(ipcbus_pending*p){
 void ipcbus_pending_put(ipcbus_pending*p){
 	if(!p||__atomic_sub_fetch(&p->refs,1,__ATOMIC_ACQ_REL))return;
 	ipcbus_files_put(p->files,p->nfiles);
-	if(p->pages)mm_user_pages_unref(p->pages);
 	// an answer in the caller's pool that it never got
 	if(p->spill){
 		spinlock_lock(&p->caller->lock);
@@ -287,6 +286,7 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
 	list_queue trash=list_queue_initiator;
 	ipcbus_conn*server=p->server;
 	ipcbus_msg msg=*in;
+	file*files[IPCBUS_MAX_FDS];
 	ipcbus_desc*d=NULL;
 	bool put=false;
 	int r;
@@ -313,7 +313,12 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
 		return r;
 	}
 	msg.call_id=p->id;
-	r=ipcbus_conn_fill(server,d,&msg,NULL);
+	// checked once it is in the server's pool, where the caller cannot touch it
+	if(!(r=ipcbus_conn_fill(server,d,&msg,NULL))&&
+		!(r=ipcbus_prepare(ipcbus_conn_payload(server,d),msg.data.len,msg.files,msg.nfiles,files))){
+		r=ipcbus_conn_attach(server,d,files,msg.nfiles);
+		ipcbus_files_put(files,msg.nfiles);
+	}
 	spinlock_lock(&server->lock);
 	// closed or withdrawn while it was being written
 	if(!r&&(server->closed||p->method->dead||!p->in_server))r=ECONNRESET;
@@ -369,83 +374,85 @@ int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms){
 	return p->error;
 }
 
-// write a synchronous answer into the caller's pinned pages
-static int write_pages(ipcbus_pending*p,const ipcbus_src*src,size_t len){
-	size_t done=0,index=0,in_page=(size_t)(p->uaddr%PAGE_SIZE);
-	int r;
-	while(done<len){
-		uintn_t phys,virt;
-		size_t chunk=MIN(len-done,PAGE_SIZE-in_page);
-		if(!mm_user_pages_valid(p->pages))return ESTALE;
-		if((phys=mm_user_pages_phys(p->pages,index))==UINTN_MAX)return ESTALE;
-		if(!(virt=mm_phys_to_virt(phys))||virt==UINTN_MAX)return ESTALE;
-		if((r=ipcbus_src_read(src,done,(void*)(virt+in_page),chunk)))return r;
-		done+=chunk;
-		index++;
-		in_page=0;
-	}
-	// the caller's mapping changed under the copy: it may not have seen it
-	return mm_user_pages_valid(p->pages)?0:ESTALE;
+/*
+ * What the caller is told when an answer could not be delivered: a fault
+ * in the server's own buffer is EIO, an answer that is not a well formed
+ * value is EBADMSG, anything else is passed on.
+ */
+static int caller_error(int r){
+	if(r==EFAULT)return EIO;
+	if(r==EINVAL||r==EBADF||r==EACCES)return EBADMSG;
+	return r;
 }
 
-// a synchronous answer, from the server's context into the caller's memory
+/*
+ * A synchronous answer, from the server's context. A short one is staged
+ * in the call, or written into a kernel caller's buffer, a longer one
+ * goes to the caller's pool; it is checked where it lands either way.
+ */
 static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*error){
+	list_queue trash=list_queue_initiator;
+	file*files[IPCBUS_MAX_FDS];
 	ipcbus_conn*caller=p->caller;
 	size_t len=msg->data.len;
-	file**files=NULL;
-	int r=0;
+	ipcbus_desc*d=NULL;
+	uint8_t*at;
+	int r;
 	*error=0;
 	p->reply_len=(uint32_t)len;
-	if(msg->nfiles&&caller&&!caller->kernel){
-		if((r=ipcbus_files_dup(msg->files,msg->nfiles,&files))){
-			*error=r;
-			return 0;
-		}
-		memcpy(p->files,files,sizeof(*files)*msg->nfiles);
-		p->nfiles=msg->nfiles;
-		free(files);
-	}
 	if(len<=p->reply_cap){
-		if(p->dst==IPCBUS_DST_PAGES){
-			if((r=write_pages(p,&msg->data,len))==ESTALE){
-				*error=EFAULT;
-				r=0;
-			}
-		}else r=ipcbus_src_read(&msg->data,0,p->dst==IPCBUS_DST_KERNEL?p->kbuf:p->inline_buf,len);
-	}else if(!caller||caller->kernel)*error=EMSGSIZE;
-	else{
-		// too long for the caller's buffer: into its pool instead
+		at=p->dst==IPCBUS_DST_KERNEL?p->kbuf:(uint8_t*)p->inline_buf;
+		r=ipcbus_src_read(&msg->data,0,at,len);
+	}else if(!caller||caller->kernel){
+		*error=EMSGSIZE;
+		return 0;
+	}else{
 		ipcbus_msg spill=*msg;
-		ipcbus_desc*d=NULL;
 		spill.type=IPCBUS_MSG_REPLY;
 		spill.status=status;
 		spill.call_id=p->id;
+		// a synchronous answer's descriptors go back with the call itself
 		spill.nfiles=0;
 		spill.files=NULL;
 		spinlock_lock(&caller->lock);
-		if(ipcbus_conn_reserve_locked(caller,&spill,&d))*error=EMSGSIZE;
+		r=ipcbus_conn_reserve_locked(caller,&spill,&d);
 		spinlock_unlock(&caller->lock);
-		if(d){
-			list_queue trash=list_queue_initiator;
-			r=ipcbus_conn_fill(caller,d,&spill,NULL);
-			spinlock_lock(&caller->lock);
-			if(r)ipcbus_conn_discard_locked(caller,d,&trash);
-			else{
-				d->state=IPCBUS_DESC_HELD;
-				p->spill=d;
-			}
-			spinlock_unlock(&caller->lock);
-			ipcbus_conn_flush(caller,&trash);
+		if(r){
+			*error=EMSGSIZE;
+			return 0;
 		}
+		r=ipcbus_conn_fill(caller,d,&spill,NULL);
+		at=ipcbus_conn_payload(caller,d);
 	}
-	// the server's own buffer was bad: its fault, not the caller's
-	if(r)*error=EIO;
-	return r;
+	if(!r)r=ipcbus_prepare(at,len,msg->files,msg->nfiles,files);
+	if(d){
+		spinlock_lock(&caller->lock);
+		if(r)ipcbus_conn_discard_locked(caller,d,&trash);
+		else{
+			d->state=IPCBUS_DESC_HELD;
+			p->spill=d;
+		}
+		spinlock_unlock(&caller->lock);
+		ipcbus_conn_flush(caller,&trash);
+	}
+	if(r){
+		*error=caller_error(r);
+		return r;
+	}
+	if(!msg->nfiles)return 0;
+	// a kernel caller has no table to take them into
+	if(!caller||caller->kernel)ipcbus_files_put(files,msg->nfiles);
+	else{
+		memcpy(p->files,files,sizeof(*files)*msg->nfiles);
+		p->nfiles=msg->nfiles;
+	}
+	return 0;
 }
 
 // an asynchronous answer, as a REPLY in the caller's queue
 static int answer_async(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*error){
 	list_queue trash=list_queue_initiator;
+	file*files[IPCBUS_MAX_FDS];
 	ipcbus_conn*caller=p->caller;
 	ipcbus_msg reply=*msg;
 	ipcbus_desc*d=NULL;
@@ -458,17 +465,21 @@ static int answer_async(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int
 	*error=p->cancelled?0:ipcbus_conn_reserve_locked(caller,&reply,&d);
 	spinlock_unlock(&caller->lock);
 	if(!d)return 0;
-	r=ipcbus_conn_fill(caller,d,&reply,NULL);
+	if(!(r=ipcbus_conn_fill(caller,d,&reply,NULL))&&
+		!(r=ipcbus_prepare(ipcbus_conn_payload(caller,d),reply.data.len,msg->files,msg->nfiles,files))){
+		if(ipcbus_conn_attach(caller,d,files,msg->nfiles))*error=ENOMEM;
+		ipcbus_files_put(files,msg->nfiles);
+	}
 	spinlock_lock(&caller->lock);
-	if(r)ipcbus_conn_discard_locked(caller,d,&trash);
+	if(r||*error)ipcbus_conn_discard_locked(caller,d,&trash);
 	else{
 		d->pending=ipcbus_pending_get(p);
 		p->reply_desc=d;
 	}
 	spinlock_unlock(&caller->lock);
 	ipcbus_conn_flush(caller,&trash);
-	if(r)*error=r==EFAULT?EIO:r;
-	return r==EFAULT?r:0;
+	if(r)*error=caller_error(r);
+	return r;
 }
 
 int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const ipcbus_msg*msg){

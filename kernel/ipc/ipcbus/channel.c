@@ -155,10 +155,13 @@ typedef struct send_target{
 
 int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*in){
 	send_target stack[SEND_STACK],*to=stack;
+	file*files[IPCBUS_MAX_FDS];
 	ipcbus_entry*e=ch->entry;
 	ipcbus_msg msg=*in;
 	const void*copy=msg.data.kptr;
 	size_t n=0,cap=SEND_STACK;
+	// a kernel sender's message was checked before it got here
+	bool prepared=copy!=NULL;
 	int r=0;
 	if(msg.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
 	// who to send to, as of now
@@ -191,25 +194,25 @@ int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*in){
 	}
 	/*
 	 * Write every copy before queueing any, so the first one, which the
-	 * rest are copied from, cannot be released under them.
+	 * rest are copied from, cannot be released under them. The first is
+	 * read from the sender and checked there, where the sender can no
+	 * longer change it; a message that fails goes to nobody.
 	 */
-	for(size_t i=0;i<n;i++){
+	for(size_t i=0;i<n&&!r;i++){
 		ipcbus_conn*conn=to[i].sub->conn;
 		ipcbus_desc*d=to[i].desc;
 		ipcbus_msg one=msg;
 		if(!d)continue;
 		// each subscriber is told its own cookie
 		one.cookie=to[i].sub->cookie;
-		if((to[i].error=ipcbus_conn_fill(conn,d,&one,copy))){
-			// the sender's memory is the same for everyone
-			if(to[i].error==EFAULT||to[i].error==EINVAL)r=to[i].error;
-			continue;
+		if((to[i].error=ipcbus_conn_fill(conn,d,&one,copy)))r=to[i].error;
+		else if(!prepared){
+			uint8_t*payload=ipcbus_conn_payload(conn,d);
+			if((r=ipcbus_prepare(payload,msg.data.len,msg.files,msg.nfiles,files)))break;
+			prepared=true;
+			copy=payload;
 		}
-		if(!copy&&msg.data.len){
-			const struct ipcbus_msg_hdr*hdr=(const void*)(conn->pool.base+d->off);
-			// written by us just now, the receiver cannot have changed it
-			copy=conn->pool.base+d->off+sizeof(*hdr)+round_up((size_t)msg.nfiles*sizeof(int32_t),8);
-		}
+		if(!r&&(to[i].error=ipcbus_conn_attach(conn,d,files,msg.nfiles)))to[i].error=ENOMEM;
 	}
 	for(size_t i=0;i<n;i++){
 		ipcbus_sub*sub=to[i].sub;
@@ -224,6 +227,7 @@ int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*in){
 		}
 		ipcbus_sub_put(sub);
 	}
+	if(prepared)ipcbus_files_put(files,msg.nfiles);
 	if(to!=stack)free(to);
 	return r;
 }

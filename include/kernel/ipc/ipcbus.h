@@ -8,6 +8,11 @@
  * connection receives events and calls methods the way a bus descriptor
  * does, which is what the self test drives.
  *
+ * Everything sent is a value (see <ipcbus-value.h>), built with an
+ * ipcbus_writer over an 8 byte aligned buffer and passed as data and
+ * length; what arrives is read in place through an ipcbus_view. Kernel
+ * code passes no descriptors.
+ *
  * All of these sleep and must be called from a task, never from an
  * interrupt. Messages sent from here carry pid, tgid and sid 0.
  */
@@ -17,6 +22,7 @@
 #include<stddef.h>
 #include<sys/types.h>
 #include<sys/ipcbus.h>
+#include<ipcbus-value.h>
 
 typedef struct ipcbus_channel ipcbus_kchannel;
 typedef struct ipcbus_method ipcbus_kmethod;
@@ -40,10 +46,9 @@ extern int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_
 // returns once no handler is running any more
 extern void ipcbus_kmethod_destroy(ipcbus_kmethod*m);
 
-// for a handler: the request, the caller, and the answer
-extern size_t ipcbus_kcall_length(const ipcbus_kcall*call);
-extern int ipcbus_kcall_read(ipcbus_kcall*call,size_t off,void*buf,size_t len);
-extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len);
+// for a handler: the request, checked, the caller, and the answer
+extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
+extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
 
 // a receive queue and pool for kernel code; pool_size as for ipcbus_create
@@ -58,7 +63,13 @@ extern void ipcbus_ksub_destroy(ipcbus_ksub*sub);
 extern int ipcbus_kconn_recv(ipcbus_kconn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,size_t*count);
 // the message a record points at, valid until its handle is released
 extern const struct ipcbus_msg_hdr*ipcbus_kconn_msg(ipcbus_kconn*conn,uint32_t off);
-// EMSGSIZE when the answer does not fit cap; *reply_len is then its size
+// the value a record carries, an invalid view for one with no message
+extern ipcbus_view ipcbus_kconn_value(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent);
+/*
+ * The answer lands in reply, which must be 8 byte aligned, and reads with
+ * ipcbus_view_root(reply,*reply_len,NULL). EMSGSIZE when it does not fit
+ * cap; *reply_len is then its size.
+ */
 extern int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms);
 
 #endif

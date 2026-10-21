@@ -10,6 +10,7 @@
  *
  * The space received messages take in the pool is given back with the
  * next receive, so a poll costs one system call however much it handles.
+ * Trees are written out through one writer per bus, kept between sends.
  */
 #include<defines.h>
 #include<errno.h>
@@ -66,10 +67,12 @@ struct ipcbus_lib{
 	unsigned nrelease;
 	int timeout_ms;
 	unsigned dispatching;
+	// trees are written here before they go
+	ipcbus_writer scratch;
 	// one answer made during dispatch, sent with the receive that follows
 	bool reply_pending;
 	struct ipcbus_reply_args reply;
-	uint8_t reply_data[REPLY_FOLD_MAX];
+	uint64_t reply_data[REPLY_FOLD_MAX/8];
 };
 
 struct ipcbus_call{
@@ -79,6 +82,14 @@ struct ipcbus_call{
 	bool deferred;
 	bool heap;
 };
+
+// a message ready to go: the encoded value and the descriptors it names
+typedef struct payload{
+	const void*data;
+	size_t len;
+	const int*fds;
+	unsigned nfds;
+}payload;
 
 static ipcbus_lib*buses;
 
@@ -152,6 +163,36 @@ static void queue_release(ipcbus_lib*lib,uint32_t handle){
 	lib->release[lib->nrelease++]=handle;
 }
 
+// close what came with a message and was not taken over
+static void close_untaken(const ipcbus_fdset*fds){
+	for(uint32_t i=0;i<fds->count;i++)
+		if(!(fds->taken&(UINT32_C(1)<<i))&&fds->fds[i]>=0)close(fds->fds[i]);
+}
+
+static int from_writer(ipcbus_writer*w,payload*p){
+	int r;
+	if(!w){
+		errno=EINVAL;
+		return -1;
+	}
+	if((r=ipcbus_writer_finish(w,&p->data,&p->len))){
+		errno=r;
+		return -1;
+	}
+	p->fds=w->fds;
+	p->nfds=w->nfds;
+	return 0;
+}
+
+// a tree written out through the bus's own writer; no tree is NULL
+static int from_tree(ipcbus_lib*lib,const ipcbus_value*v,payload*p){
+	*p=(payload){0};
+	if(!v)return 0;
+	ipcbus_writer_reset(&lib->scratch);
+	ipcbus_value_write(v,&lib->scratch);
+	return from_writer(&lib->scratch,p);
+}
+
 int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
 	struct ipcbus_info info;
 	ipcbus_lib*lib;
@@ -170,6 +211,7 @@ int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
 	lib->pool=pool;
 	lib->pool_size=info.pool_size;
 	lib->timeout_ms=IPCBUS_DEFAULT_TIMEOUT_MS;
+	ipcbus_writer_init(&lib->scratch,NULL,0);
 	lib->next=buses;
 	buses=lib;
 	return fd;
@@ -201,6 +243,7 @@ int ipcbus_destroy(int bus){
 		if(!rec->dead&&rec->fd>=0)close(rec->fd);
 		free_rec(rec);
 	}
+	ipcbus_writer_fini(&lib->scratch);
 	munmap((void*)lib->pool,lib->pool_size);
 	close(lib->fd);
 	free(lib);
@@ -280,19 +323,28 @@ int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_c
 	return do_register(bus,path,name,REC_METHOD,(void*)cb,userdata);
 }
 
-int ipcbus_send_channel(int channel,const ipcbus_data*event){
-	struct ipcbus_send_args a={0};
-	if(event){
-		a.data=(uintptr_t)event->data;
-		a.len=(uint32_t)event->len;
-		a.fds=(uintptr_t)event->fds;
-		a.nfds=event->nfds;
-		if(event->len>UINT32_MAX){
-			errno=EMSGSIZE;
-			return -1;
-		}
-	}
+static int send_payload(int channel,const payload*p){
+	struct ipcbus_send_args a={
+		.data=(uintptr_t)p->data,
+		.len=(uint32_t)p->len,
+		.fds=(uintptr_t)p->fds,
+		.nfds=p->nfds,
+	};
 	return ipcbus_sys_send(channel,&a)<0?-1:0;
+}
+
+int ipcbus_send_channel(int channel,const ipcbus_value*event){
+	ipcbus_lib*lib;
+	payload p;
+	if(!find_rec(channel,&lib))return -1;
+	if(from_tree(lib,event,&p))return -1;
+	return send_payload(channel,&p);
+}
+
+int ipcbus_send_channel_writer(int channel,ipcbus_writer*w){
+	payload p;
+	if(from_writer(w,&p))return -1;
+	return send_payload(channel,&p);
 }
 
 /*
@@ -314,24 +366,41 @@ static bool fold_reply(const struct ipcbus_reply_args*a,int bus){
 	return true;
 }
 
-int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_data*answer){
-	struct ipcbus_reply_args a={.status=status};
+static int reply_payload(ipcbus_call*call,int32_t status,const payload*p){
+	struct ipcbus_reply_args a={
+		.call_id=call->id,
+		.data=(uintptr_t)p->data,
+		.len=(uint32_t)p->len,
+		.fds=(uintptr_t)p->fds,
+		.nfds=p->nfds,
+		.status=status,
+	};
 	int r=0;
-	if(!call||call->answered){
-		errno=EINVAL;
-		return -1;
-	}
-	a.call_id=call->id;
-	if(answer){
-		a.data=(uintptr_t)answer->data;
-		a.len=(uint32_t)answer->len;
-		a.fds=(uintptr_t)answer->fds;
-		a.nfds=answer->nfds;
-	}
 	if(call->heap||!fold_reply(&a,call->bus))r=ipcbus_sys_reply(call->bus,&a);
 	call->answered=true;
 	if(call->heap)free(call);
 	return r<0?-1:0;
+}
+
+int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer){
+	ipcbus_lib*lib;
+	payload p;
+	if(!call||call->answered||!(lib=find_bus(call->bus))){
+		errno=EINVAL;
+		return -1;
+	}
+	if(from_tree(lib,answer,&p))return -1;
+	return reply_payload(call,status,&p);
+}
+
+int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w){
+	payload p;
+	if(!call||call->answered){
+		errno=EINVAL;
+		return -1;
+	}
+	if(from_writer(w,&p))return -1;
+	return reply_payload(call,status,&p);
 }
 
 ipcbus_call*ipcbus_defer(ipcbus_call*call){
@@ -362,66 +431,82 @@ static bool calls_itself(ipcbus_lib*lib,const char*path,const char*name){
 	return false;
 }
 
-static void fill_call(struct ipcbus_call_args*a,const char*path,const char*name,const ipcbus_data*data){
+static void fill_call(struct ipcbus_call_args*a,const char*path,const char*name,const payload*p){
 	a->path=(uintptr_t)path;
 	a->name=(uintptr_t)name;
 	a->flags=IPCBUS_CLOEXEC;
-	if(!data)return;
-	a->data=(uintptr_t)data->data;
-	a->len=(uint32_t)data->len;
-	a->fds=(uintptr_t)data->fds;
-	a->nfds=data->nfds;
+	a->data=(uintptr_t)p->data;
+	a->len=(uint32_t)p->len;
+	a->fds=(uintptr_t)p->fds;
+	a->nfds=p->nfds;
 }
 
-int ipcbus_call_method(int bus,const char*path,const char*name,const ipcbus_data*data,ipcbus_result*result){
+static int call_payload(ipcbus_lib*lib,const char*path,const char*name,const payload*p,ipcbus_result*res){
 	struct ipcbus_call_args a={0};
-	ipcbus_result none={0},*res=result?:&none;
-	ipcbus_lib*lib=find_bus(bus);
 	int r;
-	if(!lib)return -1;
+	res->value=(ipcbus_view){0};
+	res->status=0;
+	res->handle=0;
+	res->fds=(ipcbus_fdset){.fds=res->fd_numbers};
 	if(path&&name&&calls_itself(lib,path,name)){
 		errno=EDEADLK;
 		return -1;
 	}
-	fill_call(&a,path,name,data);
-	a.reply=(uintptr_t)res->buf;
-	a.reply_cap=res->buf?(uint32_t)MIN(res->cap,(size_t)UINT32_MAX):0;
-	a.reply_fds=(uintptr_t)res->fds;
+	fill_call(&a,path,name,p);
+	// a client that never polls still gives its answers' space back
+	if(lib->nrelease&&!lib->dispatching)a.release=lib->release[--lib->nrelease];
+	a.reply=(uintptr_t)res->space;
+	a.reply_cap=sizeof(res->space);
+	a.reply_fds=(uintptr_t)res->fd_numbers;
 	a.reply_fds_cap=IPCBUS_MAX_FDS;
 	a.timeout_ms=res->timeout_ms?(res->timeout_ms<0?0:res->timeout_ms):lib->timeout_ms;
-	r=ipcbus_sys_call(bus,&a);
-	res->len=a.reply_len;
+	if((r=ipcbus_sys_call(lib->fd,&a))<0)return -1;
 	res->status=a.status;
-	res->nfds=a.reply_nfds;
-	res->handle=0;
-	res->data=res->buf;
-	if(r<0){
-		res->data=NULL;
-		return -1;
-	}
+	res->fds.count=a.reply_nfds;
 	if(a.reply_off!=IPCBUS_OFF_NONE){
 		const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+a.reply_off);
-		res->data=(const uint8_t*)h+h->payload_off;
+		res->value=ipcbus_view_root((const uint8_t*)h+h->payload_off,h->payload_len,&res->fds);
 		res->handle=a.reply_handle;
-		if(res==&none)ipcbus_result_release(bus,res);
-	}
+	}else res->value=ipcbus_view_root(res->space,a.reply_len,&res->fds);
 	return 0;
+}
+
+int ipcbus_call_method(int bus,const char*path,const char*name,const ipcbus_value*args,ipcbus_result*result){
+	ipcbus_result none={0};
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	int r;
+	if(!lib||from_tree(lib,args,&p))return -1;
+	r=call_payload(lib,path,name,&p,result?:&none);
+	if(!result)ipcbus_result_release(bus,&none);
+	return r;
+}
+
+int ipcbus_call_method_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_result*result){
+	ipcbus_result none={0};
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	int r;
+	if(!lib||from_writer(w,&p))return -1;
+	r=call_payload(lib,path,name,&p,result?:&none);
+	if(!result)ipcbus_result_release(bus,&none);
+	return r;
 }
 
 void ipcbus_result_release(int bus,ipcbus_result*result){
 	ipcbus_lib*lib=find_bus(bus);
-	if(!lib||!result||!result->handle)return;
-	queue_release(lib,result->handle);
+	if(!result)return;
+	close_untaken(&result->fds);
+	result->fds.count=0;
+	if(lib&&result->handle)queue_release(lib,result->handle);
 	result->handle=0;
-	result->data=NULL;
+	result->value=(ipcbus_view){0};
 }
 
-int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbus_data*data,ipcbus_done_cb cb,void*userdata){
+static int call_async_payload(ipcbus_lib*lib,const char*path,const char*name,const payload*p,ipcbus_done_cb cb,void*userdata){
 	struct ipcbus_call_args a={0};
-	ipcbus_lib*lib=find_bus(bus);
 	ipcbus_rec*rec;
 	int fd;
-	if(!lib)return -1;
 	if(!cb){
 		errno=EINVAL;
 		return -1;
@@ -432,9 +517,9 @@ int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbu
 	}
 	rec->cb.done=cb;
 	if(lib->timeout_ms>0)rec->deadline=now_ms()+(uint64_t)lib->timeout_ms;
-	fill_call(&a,path,name,data);
+	fill_call(&a,path,name,p);
 	a.cookie=(uintptr_t)rec;
-	if((fd=ipcbus_sys_call_async(bus,&a))<0){
+	if((fd=ipcbus_sys_call_async(lib->fd,&a))<0){
 		int err=errno;
 		rec->dead=true;
 		sweep(lib);
@@ -445,9 +530,25 @@ int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbu
 	return fd;
 }
 
-static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_message*msg){
+int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbus_value*args,ipcbus_done_cb cb,void*userdata){
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	if(!lib||from_tree(lib,args,&p))return -1;
+	return call_async_payload(lib,path,name,&p,cb,userdata);
+}
+
+int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_done_cb cb,void*userdata){
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	if(!lib||from_writer(w,&p))return -1;
+	return call_async_payload(lib,path,name,&p,cb,userdata);
+}
+
+// a record's message: its value and descriptors, read in place
+static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_message*msg,ipcbus_fdset*fds){
 	const struct ipcbus_msg_hdr*h;
 	memset(msg,0,sizeof(*msg));
+	*fds=(ipcbus_fdset){0};
 	msg->type=ent->type;
 	if(ent->type==IPCBUS_MSG_LOST)msg->lost=(uint64_t)ent->arg;
 	if(ent->off==IPCBUS_OFF_NONE){
@@ -455,10 +556,9 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 		return;
 	}
 	h=(const void*)(lib->pool+ent->off);
-	msg->data=(const uint8_t*)h+h->payload_off;
-	msg->len=h->payload_len;
-	msg->fds=(const int*)((const uint8_t*)h+h->fds_off);
-	msg->nfds=h->nfds;
+	fds->fds=(const int32_t*)((const uint8_t*)h+h->fds_off);
+	fds->count=h->nfds;
+	msg->value=ipcbus_view_root((const uint8_t*)h+h->payload_off,h->payload_len,fds);
 	msg->pid=h->pid;
 	msg->tgid=h->tgid;
 	msg->sid=h->sid;
@@ -466,22 +566,17 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->status=h->status;
 }
 
-// nobody is left to take the descriptors that came with it
-static void close_fds(const ipcbus_message*msg){
-	for(unsigned i=0;i<msg->nfds;i++)if(msg->fds[i]>=0)close(msg->fds[i]);
-}
-
 static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 	ipcbus_rec*rec=(ipcbus_rec*)(uintptr_t)ent->cookie;
 	ipcbus_message msg;
-	message_of(lib,ent,&msg);
+	ipcbus_fdset fds;
+	message_of(lib,ent,&msg,&fds);
 	switch(ent->type){
 		case IPCBUS_MSG_CALL:{
 			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
 			ipcbus_call call={.bus=lib->fd,.id=h->call_id};
 			int32_t status;
 			if(!rec||rec->dead||rec->kind!=REC_METHOD){
-				close_fds(&msg);
 				(void)ipcbus_reply(&call,-ENOENT,NULL);
 				break;
 			}
@@ -489,23 +584,18 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 			if(!call.answered&&!call.deferred)(void)ipcbus_reply(&call,status,NULL);
 		}break;
 		case IPCBUS_MSG_REPLY:
-			if(!rec||rec->dead||rec->kind!=REC_ASYNC){
-				close_fds(&msg);
-				break;
-			}
+			if(!rec||rec->dead||rec->kind!=REC_ASYNC)break;
 			// done before the callback, which may want its descriptor number back
 			rec->dead=true;
 			close(rec->fd);
 			rec->cb.done(lib->fd,rec->fd,&msg,rec->userdata);
 		break;
 		default:
-			if(!rec||rec->dead||rec->kind!=REC_SUB){
-				close_fds(&msg);
-				break;
-			}
+			if(!rec||rec->dead||rec->kind!=REC_SUB)break;
 			rec->cb.event(lib->fd,rec->fd,&msg,rec->userdata);
 		break;
 	}
+	close_untaken(&fds);
 	if(ent->off!=IPCBUS_OFF_NONE)queue_release(lib,ent->handle);
 }
 
@@ -582,4 +672,47 @@ int ipcbus_poll(int bus,int timeout_ms){
 	lib->dispatching--;
 	sweep(lib);
 	return count;
+}
+
+int ipcbus_shm_create(const char*name,size_t size,void**addr){
+	void*map;
+	int fd,err;
+	if(!size||!addr){
+		errno=EINVAL;
+		return -1;
+	}
+	if((fd=memfd_create(name?name:"ipcbus-shm",MFD_CLOEXEC))<0)return -1;
+	if(ftruncate(fd,(off_t)size)<0)goto fail;
+	if((map=mmap(NULL,size,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0))==MAP_FAILED)goto fail;
+	*addr=map;
+	return fd;
+	fail:
+	err=errno;
+	close(fd);
+	errno=err;
+	return -1;
+}
+
+/*
+ * The receiver's descriptor maps the pages around the window from offset
+ * 0, and ref->offset is where the window starts in them.
+ */
+int ipcbus_shm_map(const ipcbus_shm_ref*ref,bool writable,void**addr){
+	void*map;
+	if(!ref||!addr||ref->fd<0||(writable&&!ref->writable)){
+		errno=ref&&ref->fd>=0?EACCES:EINVAL;
+		return -1;
+	}
+	map=mmap(NULL,(size_t)(ref->offset+ref->size),PROT_READ|(writable?PROT_WRITE:0),MAP_SHARED,ref->fd,0);
+	if(map==MAP_FAILED)return -1;
+	*addr=(uint8_t*)map+ref->offset;
+	return 0;
+}
+
+int ipcbus_shm_unmap(const ipcbus_shm_ref*ref,void*addr){
+	if(!ref||!addr){
+		errno=EINVAL;
+		return -1;
+	}
+	return munmap((uint8_t*)addr-ref->offset,(size_t)(ref->offset+ref->size));
 }

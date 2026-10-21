@@ -56,6 +56,21 @@ typedef struct bus{
 }bus;
 
 static uint8_t req[MAX_SIZE],rep[MAX_SIZE];
+// req as an IPCBUS value, a BLOB of however many of its bytes are sent
+static uint64_t reqv[(MAX_SIZE+64)/8];
+
+static size_t encode(size_t size){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	ipcbus_writer_init(&w,reqv,sizeof(reqv));
+	ipcbus_write_blob(&w,req,size);
+	if(ipcbus_writer_finish(&w,&data,&len)){
+		printf("ipcbus-bench: cannot encode %zu bytes\n",size);
+		exit(1);
+	}
+	return len;
+}
 
 static uint64_t now_ns(void){
 	struct timespec ts;
@@ -209,21 +224,36 @@ static void stream_echo_server(int in,int out,size_t size){
 
 /* ---------------------------------------------------------------- calls */
 
+/*
+ * Calls with a BLOB of size bytes, answered by the same. An answer past
+ * IPCBUS_REPLY_INLINE comes in the pool, and each call gives the last one
+ * back.
+ */
 static uint64_t time_calls_timeout(int fd,const char*path,const char*name,size_t size,unsigned iters,int timeout_ms){
 	struct ipcbus_call_args a={
 		.path=(uintptr_t)path,
 		.name=(uintptr_t)name,
-		.data=(uintptr_t)req,
-		.len=(uint32_t)size,
+		.data=(uintptr_t)reqv,
+		.len=(uint32_t)encode(size),
 		.reply=(uintptr_t)rep,
-		.reply_cap=size?(uint32_t)size:1,
+		.reply_cap=IPCBUS_REPLY_INLINE,
 		.timeout_ms=timeout_ms,
+		.reply_off=IPCBUS_OFF_NONE,
 	};
 	uint64_t start=0;
 	for(unsigned i=0;i<iters+iters/10;i++){
 		if(i==iters/10)start=now_ns();
+		a.release=a.reply_off!=IPCBUS_OFF_NONE?a.reply_handle:0;
 		a.reply_off=IPCBUS_OFF_NONE;
-		if(ipcbus_sys_call(fd,&a)<0)die(name);
+		if(ipcbus_sys_call(fd,&a)<0){
+			struct ipcbus_info info;
+			int err=errno;
+			if(!ipcbus_sys_ctl(fd,IPCBUS_CTL_INFO,&info))
+				printf("ipcbus-bench: call %u of %zu bytes failed, pool %u/%u bytes %u/%u slots, released %#x\n",
+					i,size,info.pool_used,info.pool_size,info.slots_used,info.slots,a.release);
+			errno=err;
+			die(name);
+		}
 	}
 	return now_ns()-start;
 }
@@ -268,18 +298,15 @@ static void bench_primitives(void){
 	for(unsigned i=0;i<iters;i++)bus_recv(&b,ents,0);
 	report("ipcbus recv, nothing queued",0,iters,now_ns()-start,0);
 	ch=reg(b.fd,ipcbus_sys_channel,"Alone");
+	struct ipcbus_send_args send={.data=(uintptr_t)reqv,.len=(uint32_t)encode(64)};
 	start=now_ns();
-	for(unsigned i=0;i<iters;i++){
-		struct ipcbus_send_args a={.data=(uintptr_t)req,.len=64};
-		ipcbus_sys_send(ch,&a);
-	}
+	for(unsigned i=0;i<iters;i++)ipcbus_sys_send(ch,&send);
 	report("ipcbus send, no subscriber",64,iters,now_ns()-start,0);
 	reg(b.fd,ipcbus_sys_subscribe,"Alone");
 	bus_recv(&b,ents,0);
 	start=now_ns();
 	for(unsigned i=0;i<iters;i++){
-		struct ipcbus_send_args a={.data=(uintptr_t)req,.len=64};
-		ipcbus_sys_send(ch,&a);
+		ipcbus_sys_send(ch,&send);
 		bus_recv(&b,ents,0);
 		bus_hold(&b,&ents[0]);
 	}
@@ -326,10 +353,14 @@ static void bench_ipcbus_calls(void){
 		int lib=ipcbus_create();
 		unsigned iters=20000;
 		uint64_t start=0;
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,reqv,sizeof(reqv));
+		ipcbus_write_blob(&w,req,64);
 		for(unsigned i=0;i<iters+iters/10;i++){
-			ipcbus_result res={.buf=rep,.cap=64};
+			ipcbus_result res={0};
 			if(i==iters/10)start=now_ns();
-			if(ipcbus_call_method(lib,PATH,"Echo",&(ipcbus_data){.data=req,.len=64},&res)<0)die("lib call");
+			if(ipcbus_call_method_writer(lib,PATH,"Echo",&w,&res)<0)die("lib call");
+			ipcbus_result_release(lib,&res);
 		}
 		report("ipcbus call via <ipcbus.h>",64,iters,now_ns()-start,0);
 		ipcbus_destroy(lib);
@@ -379,8 +410,9 @@ static void bench_stream_calls(const char*what,bool sockets){
 
 /* -------------------------------------------------------- event streams */
 
+// a BLOB of size bytes, with its value and message headers, in the pool
 static uint32_t msg_bytes(size_t size){
-	return (uint32_t)((sizeof(struct ipcbus_msg_hdr)+size+IPCBUS_ALIGN-1)&~(size_t)(IPCBUS_ALIGN-1));
+	return (uint32_t)((sizeof(struct ipcbus_msg_hdr)+8+size+IPCBUS_ALIGN-1)&~(size_t)(IPCBUS_ALIGN-1));
 }
 
 /*
@@ -438,14 +470,13 @@ static void bench_events(unsigned receivers,size_t size,unsigned total){
 	for(unsigned r=0;r<receivers;r++)wait_ready(ready[0]);
 	bus_open(&b,0);
 	if((ch=reg(b.fd,ipcbus_sys_channel,"Events"))<0)die("channel");
+	struct ipcbus_send_args send={.data=(uintptr_t)reqv,.len=(uint32_t)encode(size)};
 	start=now_ns();
 	for(unsigned w=0,sent=0;w<windows;w++){
 		// at most two windows ahead of the slowest receiver
 		if(w>=2)for(unsigned r=0;r<receivers;r++)wait_ack(ack[r][0]);
-		for(unsigned i=0;i<window&&sent<total;i++,sent++){
-			struct ipcbus_send_args a={.data=(uintptr_t)req,.len=(uint32_t)size};
-			if(ipcbus_sys_send(ch,&a)<0)die("send");
-		}
+		for(unsigned i=0;i<window&&sent<total;i++,sent++)
+			if(ipcbus_sys_send(ch,&send)<0)die("send");
 	}
 	for(unsigned w=windows>2?windows-2:0;w<windows;w++)
 		for(unsigned r=0;r<receivers;r++)wait_ack(ack[r][0]);
@@ -505,8 +536,8 @@ static void bench_async(size_t size,unsigned total){
 	struct ipcbus_call_args a={
 		.path=(uintptr_t)PATH,
 		.name=(uintptr_t)"Echo",
-		.data=(uintptr_t)req,
-		.len=(uint32_t)size,
+		.data=(uintptr_t)reqv,
+		.len=(uint32_t)encode(size),
 		.flags=IPCBUS_CLOEXEC,
 	};
 	start=now_ns();

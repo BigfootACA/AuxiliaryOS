@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
- * IPCBUS from userspace, through <ipcbus.h> and the raw calls: a forked
- * child serves methods while this process calls them, sends events,
- * passes descriptors and checks the pool, and finally the child dies in
- * the middle of a call.
+ * IPCBUS from userspace, through <ipcbus.h> and the raw calls: values and
+ * their encoding, a forked child serving methods while this process calls
+ * them, events, descriptors and shared memory passed in values, the pool,
+ * and finally the child dying in the middle of a call.
  */
 #include<defines.h>
 #include<errno.h>
@@ -23,6 +23,7 @@
 
 #define PATH "/ktest/ipcbus"
 #define BIG 4096
+#define SHM_SIZE 8192
 
 extern void ktest_check(bool ok,const char*what);
 #define check ktest_check
@@ -48,13 +49,30 @@ static uint8_t big_byte(size_t i){
 	return (uint8_t)(i*131U+7U);
 }
 
+static bool is_string(ipcbus_view v,const char*str){
+	size_t len;
+	const char*s=ipcbus_view_string(v,&len);
+	return s&&len==strlen(str)&&!memcmp(s,str,len);
+}
+
+static ipcbus_value*map_of(const char*key,ipcbus_value*value){
+	ipcbus_value*map=ipcbus_value_map();
+	ipcbus_value_set(map,key,value);
+	return map;
+}
+
 /* ---------------------------------------------------------------- server */
 
 static ipcbus_call*later;
 
+// answers with what it was sent, and its encoded size as the status
 static int32_t srv_echo(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_writer w;
 	(void)bus;(void)ud;
-	ipcbus_reply(call,(int32_t)msg->len,&(ipcbus_data){.data=msg->data,.len=msg->len});
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_view(&w,msg->value);
+	ipcbus_reply_writer(call,(int32_t)ipcbus_view_size(msg->value),&w);
+	ipcbus_writer_fini(&w);
 	return 0;
 }
 
@@ -65,9 +83,12 @@ static int32_t srv_creds(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 
 static int32_t srv_big(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	static uint8_t big[BIG];
+	ipcbus_value*v;
 	(void)bus;(void)msg;(void)ud;
 	for(size_t i=0;i<BIG;i++)big[i]=big_byte(i);
-	ipcbus_reply(call,1,&(ipcbus_data){.data=big,.len=BIG});
+	v=ipcbus_value_blob(big,BIG);
+	ipcbus_reply(call,1,v);
+	ipcbus_value_free(v);
 	return 0;
 }
 
@@ -85,27 +106,59 @@ static int32_t srv_later(int bus,ipcbus_call*call,const ipcbus_message*msg,void*
 }
 
 static int32_t srv_kick(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_value*v;
 	(void)bus;(void)call;(void)msg;(void)ud;
 	if(!later)return 0;
-	ipcbus_reply(later,77,&(ipcbus_data){.data="later",.len=5});
+	v=ipcbus_value_string("later");
+	ipcbus_reply(later,77,v);
+	ipcbus_value_free(v);
 	later=NULL;
 	return 1;
 }
 
-// reads a byte from the descriptor it gets, answers with it and a new one
+// reads a byte from {"pipe": FD}, answers {"byte": it, "back": a new FD}
 static int32_t srv_fd(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
-	int p[2];
+	ipcbus_value*answer;
+	int p[2],fd;
 	char c=0;
 	(void)bus;(void)ud;
-	if(msg->nfds!=1||msg->fds[0]<0)return -1;
-	if(read(msg->fds[0],&c,1)!=1)c='?';
-	close(msg->fds[0]);
+	if((fd=ipcbus_view_fd(ipcbus_view_get(msg->value,"pipe")))<0)return -1;
+	if(read(fd,&c,1)!=1)c='?';
 	if(pipe(p))return -2;
 	(void)!write(p[1],"z",1);
-	ipcbus_reply(call,0,&(ipcbus_data){.data=&c,.len=1,.fds=&p[0],.nfds=1});
+	answer=map_of("byte",ipcbus_value_int(c));
+	ipcbus_value_set(answer,"back",ipcbus_value_fd(p[0]));
+	ipcbus_reply(call,0,answer);
+	ipcbus_value_free(answer);
 	close(p[0]);
 	close(p[1]);
 	return 0;
+}
+
+/*
+ * {"shm": SHM}: checks what it shows, tries to map it writable, and
+ * writes into it when it may. The status says what happened, bit by bit.
+ */
+static int32_t srv_shm(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_shm_ref ref;
+	int32_t status=0;
+	uint8_t*at;
+	(void)bus;(void)call;(void)ud;
+	if(!ipcbus_view_shm(ipcbus_view_get(msg->value,"shm"),&ref))return -1;
+	if(!ipcbus_shm_map(&ref,false,(void**)&at)){
+		bool same=true;
+		for(size_t i=0;i<ref.size;i++)same=same&&at[i]==(uint8_t)(i+3);
+		if(same)status|=1;
+		ipcbus_shm_unmap(&ref,at);
+	}
+	// the kernel refuses a writable mapping of a read only window, whatever the value says
+	if(mmap(NULL,(size_t)(ref.offset+ref.size),PROT_READ|PROT_WRITE,MAP_SHARED,ref.fd,0)==MAP_FAILED&&errno==EACCES)status|=2;
+	if(ref.writable&&!ipcbus_shm_map(&ref,true,(void**)&at)){
+		at[0]='W';
+		status|=4;
+		ipcbus_shm_unmap(&ref,at);
+	}
+	return status;
 }
 
 static int32_t srv_die(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
@@ -116,7 +169,7 @@ static int32_t srv_die(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud
 static int serve(void){
 	static const struct{const char*name;ipcbus_method_cb cb;}methods[]={
 		{"Echo",srv_echo},{"Creds",srv_creds},{"Big",srv_big},{"Silent",srv_silent},
-		{"Later",srv_later},{"Kick",srv_kick},{"Fd",srv_fd},{"Die",srv_die},
+		{"Later",srv_later},{"Kick",srv_kick},{"Fd",srv_fd},{"Shm",srv_shm},{"Die",srv_die},
 	};
 	int bus=ipcbus_create();
 	if(bus<0)return 1;
@@ -140,16 +193,20 @@ static void on_ready(int bus,int sub,const ipcbus_message*msg,void*ud){
 	if(msg->type==IPCBUS_MSG_UP)ready=true;
 }
 
+// keeps the answer's string, the view is gone once this returns
 static void on_done(int bus,int async,const ipcbus_message*msg,void*ud){
+	const char*s;
+	size_t len;
 	(void)bus;(void)async;(void)ud;
 	last=*msg;
+	last.value=(ipcbus_view){0};
 	memset(last_data,0,sizeof(last_data));
-	if(msg->data&&msg->len<sizeof(last_data))memcpy(last_data,msg->data,msg->len);
-	last.data=last_data;
+	if((s=ipcbus_view_string(msg->value,&len))&&len<sizeof(last_data))memcpy(last_data,s,len);
 	done=true;
 }
 
 static void on_event(int bus,int sub,const ipcbus_message*msg,void*ud){
+	int64_t value;
 	(void)bus;(void)sub;(void)ud;
 	switch(msg->type){
 		case IPCBUS_MSG_UP:ups++;break;
@@ -158,20 +215,50 @@ static void on_event(int bus,int sub,const ipcbus_message*msg,void*ud){
 		case IPCBUS_MSG_EVENT:
 			if(!events)first_seq=msg->seq;
 			last_seq=msg->seq;
-			// sent by this very process
-			if(msg->tgid==getpid()&&msg->len==sizeof(unsigned)&&*(const unsigned*)msg->data==events)events++;
+			// sent by this very process, in order
+			if(msg->tgid==getpid()&&ipcbus_view_int(msg->value,&value)&&value==events)events++;
 		break;
 	}
 }
 
-static int self_bus;
-static int self_result,self_errno;
+static int32_t self_result,self_errno;
 
 static int32_t self_method(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
 	(void)call;(void)msg;(void)ud;
 	self_result=ipcbus_call_method(bus,PATH,"Self",NULL,NULL);
 	self_errno=errno;
 	return 5;
+}
+
+static void test_values(void){
+	uint64_t buf[64];
+	ipcbus_writer w;
+	ipcbus_value*tree,*copy;
+	ipcbus_view root;
+	const void*data;
+	size_t len;
+	int64_t i;
+	tree=ipcbus_value_map();
+	ipcbus_value_set(tree,"text",ipcbus_value_string("\xe4\xb8\xad\xe6\x96\x87"));
+	ipcbus_value_set(tree,"count",ipcbus_value_int(-42));
+	ipcbus_value_set(tree,"ok",ipcbus_value_bool(true));
+	ipcbus_writer_init(&w,buf,sizeof(buf));
+	check(!ipcbus_value_write(tree,&w)&&!ipcbus_writer_finish(&w,&data,&len)&&!ipcbus_value_check(data,len,NULL),
+		"a tree writes a well formed value into a fixed buffer");
+	root=ipcbus_view_root(data,len,NULL);
+	check(is_string(ipcbus_view_get(root,"text"),"\xe4\xb8\xad\xe6\x96\x87")&&
+		ipcbus_view_int(ipcbus_view_get(root,"count"),&i)&&i==-42,"a value reads back in place");
+	copy=ipcbus_value_from_view(root);
+	check(copy&&ipcbus_value_count(copy)==3&&ipcbus_value_as_int(ipcbus_value_get(copy,"count"),&i)&&i==-42,
+		"a value reads back into a tree");
+	ipcbus_value_free(copy);
+	ipcbus_writer_reset(&w);
+	for(int k=0;k<4;k++)ipcbus_write_array_begin(&w);
+	check(ipcbus_writer_finish(&w,&data,&len)==EINVAL,"a writer with containers open does not finish");
+	ipcbus_writer_init(&w,buf,64);
+	check(ipcbus_write_blob(&w,buf,128)==ENOBUFS,"a fixed buffer that is full says so");
+	ipcbus_value_free(tree);
+	check(!ipcbus_value_string("\xc0\x80"),"an overlong UTF-8 string is not a string");
 }
 
 static void test_pool_mapping(void){
@@ -218,9 +305,10 @@ static void test_pool_mapping(void){
 }
 
 static void test_events(void){
-	int bus=ipcbus_create(),bus2=ipcbus_create(),ch,ep;
+	int bus=ipcbus_create(),bus2=ipcbus_create(),ch,ep,fd;
 	struct epoll_event ev={.events=EPOLLIN};
 	struct ipcbus_info info;
+	struct ipcbus_send_args raw={.data=(uintptr_t)"not a value",.len=11};
 	check(bus>=0&&bus2>=0,"create two buses in one process");
 	errno=0;
 	check(ipcbus_create_channel(bus,"no/slash","X")<0&&errno==EINVAL,"a relative path is refused");
@@ -229,12 +317,34 @@ static void test_events(void){
 	check(ch>=0,"create a channel");
 	errno=0;
 	check(ipcbus_create_channel(bus,PATH,"Events")<0&&errno==EEXIST,"a taken name is refused");
-	for(unsigned i=0;i<3;i++)ipcbus_send_channel(ch,&(ipcbus_data){.data=&i,.len=sizeof(i)});
+	for(unsigned i=0;i<3;i++){
+		ipcbus_value*v=ipcbus_value_int(i);
+		ipcbus_send_channel(ch,v);
+		ipcbus_value_free(v);
+	}
+	errno=0;
+	check(ipcbus_sys_send(ch,&raw)<0&&errno==EINVAL,"an event that is not a value is refused");
+	if((fd=dup(0))>=0){
+		uint64_t buf[8];
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,buf,sizeof(buf));
+		ipcbus_write_null(&w);
+		w.fds[w.nfds++]=fd;
+		errno=0;
+		check(ipcbus_send_channel_writer(ch,&w)<0&&errno==EINVAL,"a descriptor no value names is refused");
+		close(fd);
+	}
 	while(ipcbus_poll(bus2,0)>0);
 	check(ups==1&&events==3&&last_seq==first_seq+2,"the subscriber hears UP and three events in order from us");
 	// many more than its queue holds, all sent without waiting
 	ups=events=lost=0;
-	for(unsigned i=0;i<300;i++)ipcbus_send_channel(ch,&(ipcbus_data){.data=&i,.len=sizeof(i)});
+	for(unsigned i=0;i<300;i++){
+		uint64_t buf[4];
+		ipcbus_writer w;
+		ipcbus_writer_init(&w,buf,sizeof(buf));
+		ipcbus_write_int(&w,i);
+		ipcbus_send_channel_writer(ch,&w);
+	}
 	while(ipcbus_poll(bus2,0)>0);
 	check(events==256&&lost==44,"a subscriber that falls behind loses events and is told how many");
 	ep=epoll_create1(0);
@@ -242,7 +352,7 @@ static void test_events(void){
 	if(ep>=0){
 		epoll_ctl(ep,EPOLL_CTL_ADD,bus2,&ev);
 		check(epoll_wait(ep,&ev,1,0)==0,"an empty bus is not readable");
-		ipcbus_send_channel(ch,&(ipcbus_data){.data="",.len=0});
+		ipcbus_send_channel(ch,NULL);
 		check(epoll_wait(ep,&ev,1,1000)==1,"epoll sees a bus with a message waiting");
 		close(ep);
 	}
@@ -257,51 +367,88 @@ static void test_events(void){
 }
 
 static void test_kernel_method(int bus){
-	char buf[16];
-	ipcbus_result res={.buf=buf,.cap=sizeof(buf)};
-	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",&(ipcbus_data){.data="ping",.len=4},&res)&&
-		res.len==4&&!memcmp(res.data,"ping",4)&&!res.handle,"the kernel's Ping answers in the caller's buffer");
-	res=(ipcbus_result){.buf=buf,.cap=2};
-	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",&(ipcbus_data){.data="longer",.len=6},&res)&&
-		res.len==6&&res.handle&&res.data!=buf&&!memcmp(res.data,"longer",6),
-		"an answer longer than the buffer comes in the pool");
+	static uint8_t blob[1000];
+	ipcbus_result res={0};
+	ipcbus_value*v=ipcbus_value_string("ping");
+	const void*data=NULL;
+	size_t len=0;
+	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&is_string(res.value,"ping")&&!res.handle,
+		"the kernel's Ping answers in the call's own buffer");
 	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(v);
+	for(size_t i=0;i<sizeof(blob);i++)blob[i]=(uint8_t)i;
+	v=ipcbus_value_blob(blob,sizeof(blob));
+	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&res.handle&&
+		(data=ipcbus_view_blob(res.value,&len))&&len==sizeof(blob)&&!memcmp(data,blob,len),
+		"an answer longer than the call's buffer comes in the pool");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(v);
 	done=false;
-	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",&(ipcbus_data){.data="async",.len=5},on_done,NULL)>=0&&
-		poll_until(bus,&done,1000)&&!last.error&&last.len==5&&!strcmp(last_data,"async"),
+	v=ipcbus_value_string("async");
+	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",v,on_done,NULL)>=0&&
+		poll_until(bus,&done,1000)&&!last.error&&!strcmp(last_data,"async"),
 		"an asynchronous call to a kernel method is answered at once");
+	ipcbus_value_free(v);
+}
+
+static void test_shm(int bus){
+	ipcbus_result res={0};
+	ipcbus_value*args;
+	uint8_t*mem;
+	int fd=ipcbus_shm_create("ktest",SHM_SIZE,(void**)&mem);
+	check(fd>=0,"make shared memory to send");
+	if(fd<0)return;
+	for(size_t i=0;i<200;i++)mem[4196+i]=(uint8_t)(i+3);
+	// a read only window, not on a page boundary
+	args=map_of("shm",ipcbus_value_shm(fd,4196,200,false));
+	check(!ipcbus_call_method(bus,PATH,"Shm",args,&res)&&res.status==3,
+		"a read only window shows the bytes sent and cannot be mapped writable");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+	args=map_of("shm",ipcbus_value_shm(fd,4196,200,true));
+	check(!ipcbus_call_method(bus,PATH,"Shm",args,&res)&&res.status==5&&mem[4196]=='W',
+		"a writable window lets the receiver write what the sender reads");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+	args=map_of("shm",ipcbus_value_shm(fd,SHM_SIZE-10,20,false));
+	errno=0;
+	check(ipcbus_call_method(bus,PATH,"Shm",args,&res)<0&&errno==EINVAL,"a window past the end of the memory is refused");
+	ipcbus_value_free(args);
+	munmap(mem,SHM_SIZE);
+	close(fd);
 }
 
 static void test_calls(int bus){
-	static uint8_t large[2*BIG];
-	char buf[100];
-	ipcbus_result res={.buf=buf,.cap=sizeof(buf)};
+	ipcbus_result res={0};
+	ipcbus_value*v;
+	const uint8_t*data=NULL;
+	size_t len=0;
 	bool same=true;
-	int p[2],sp[2],ep,async;
+	int p[2],sp[2],ep,async,fd;
 	char c=0;
-	check(!ipcbus_call_method(bus,PATH,"Echo",&(ipcbus_data){.data="hello",.len=5},&res)&&
-		res.status==5&&res.len==5&&!memcmp(buf,"hello",5),"a method in another process answers");
-	res=(ipcbus_result){0};
-	check(!ipcbus_call_method(bus,PATH,"Creds",NULL,&res)&&res.status==1,"the server sees who called");
-	res=(ipcbus_result){.buf=buf,.cap=sizeof(buf)};
-	check(!ipcbus_call_method(bus,PATH,"Big",NULL,&res)&&res.len==BIG&&res.handle&&res.data!=buf,
-		"a long answer to a short buffer goes into the pool");
-	for(size_t i=0;res.data&&i<BIG;i++)same=same&&((const uint8_t*)res.data)[i]==big_byte(i);
+	int64_t i;
+	v=ipcbus_value_string("hello");
+	check(!ipcbus_call_method(bus,PATH,"Echo",v,&res)&&res.status==16&&is_string(res.value,"hello"),
+		"a method in another process answers");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(v);
+	check(!ipcbus_call_method(bus,PATH,"Creds",NULL,&res)&&res.status==1&&ipcbus_view_is_null(res.value),
+		"the server sees who called, and a status alone answers NULL");
+	ipcbus_result_release(bus,&res);
+	check(!ipcbus_call_method(bus,PATH,"Big",NULL,&res)&&res.handle&&
+		(data=ipcbus_view_blob(res.value,&len))&&len==BIG,"a long answer comes in the pool");
+	for(size_t k=0;data&&k<BIG;k++)same=same&&data[k]==big_byte(k);
 	check(same,"and arrives whole");
 	ipcbus_result_release(bus,&res);
-	res=(ipcbus_result){.buf=large,.cap=sizeof(large)};
-	same=true;
-	check(!ipcbus_call_method(bus,PATH,"Big",NULL,&res)&&res.len==BIG&&!res.handle&&res.data==large,
-		"a long answer is written straight into a big enough buffer");
-	for(size_t i=0;i<BIG;i++)same=same&&large[i]==big_byte(i);
-	check(same,"through the pinned pages, whole");
 	res=(ipcbus_result){.timeout_ms=100};
 	errno=0;
 	check(ipcbus_call_method(bus,PATH,"Silent",NULL,&res)<0&&errno==ETIMEDOUT,"a call nobody answers times out");
 	done=false;
-	check(ipcbus_call_method_async(bus,PATH,"Echo",&(ipcbus_data){.data="async",.len=5},on_done,NULL)>=0&&
-		poll_until(bus,&done,2000)&&!last.error&&last.status==5&&!strcmp(last_data,"async"),
+	v=ipcbus_value_string("async");
+	check(ipcbus_call_method_async(bus,PATH,"Echo",v,on_done,NULL)>=0&&
+		poll_until(bus,&done,2000)&&!last.error&&last.status==16&&!strcmp(last_data,"async"),
 		"an asynchronous call is answered through the bus");
+	ipcbus_value_free(v);
 	done=false;
 	async=ipcbus_call_method_async(bus,PATH,"Silent",NULL,on_done,NULL);
 	check(async>=0&&!ipcbus_close(async),"an asynchronous call can be withdrawn");
@@ -312,42 +459,56 @@ static void test_calls(int bus){
 	res=(ipcbus_result){0};
 	check(!ipcbus_call_method(bus,PATH,"Kick",NULL,&res)&&res.status==1,"another call releases a deferred one");
 	check(poll_until(bus,&done,2000)&&last.status==77&&!strcmp(last_data,"later"),"a deferred call is answered later");
-	// descriptors both ways
+	// descriptors both ways, inside values
 	if(!pipe(p)){
 		(void)!write(p[1],"q",1);
-		res=(ipcbus_result){.buf=buf,.cap=sizeof(buf)};
-		check(!ipcbus_call_method(bus,PATH,"Fd",&(ipcbus_data){.fds=&p[0],.nfds=1},&res)&&
-			res.status==0&&res.len==1&&buf[0]=='q'&&res.nfds==1,"a descriptor goes with a call and another comes back");
-		check(res.nfds==1&&read(res.fds[0],&c,1)==1&&c=='z',"the returned descriptor works");
-		if(res.nfds)close(res.fds[0]);
+		v=map_of("pipe",ipcbus_value_fd(p[0]));
+		res=(ipcbus_result){0};
+		check(!ipcbus_call_method(bus,PATH,"Fd",v,&res)&&res.status==0&&
+			ipcbus_view_int(ipcbus_view_get(res.value,"byte"),&i)&&i=='q',"a descriptor goes with a call in a value");
+		fd=ipcbus_view_take_fd(ipcbus_view_get(res.value,"back"));
+		check(fd>=0&&read(fd,&c,1)==1&&c=='z',"and one comes back in the answer, taken over");
+		check(ipcbus_view_fd(ipcbus_view_get(res.value,"back"))<0,"a taken descriptor is the taker's alone");
+		ipcbus_result_release(bus,&res);
+		if(fd>=0)close(fd);
+		ipcbus_value_free(v);
 		close(p[0]);
 		close(p[1]);
 	}
+	v=map_of("pipe",ipcbus_value_fd(bus));
 	errno=0;
-	check(ipcbus_call_method(bus,PATH,"Fd",&(ipcbus_data){.fds=&bus,.nfds=1},NULL)<0&&errno==EBADF,
-		"a bus descriptor cannot be passed");
+	check(ipcbus_call_method(bus,PATH,"Fd",v,NULL)<0&&errno==EBADF,"a bus descriptor cannot be passed");
+	ipcbus_value_free(v);
 	ep=epoll_create1(0);
+	v=map_of("pipe",ipcbus_value_fd(ep));
 	errno=0;
-	check(ipcbus_call_method(bus,PATH,"Fd",&(ipcbus_data){.fds=&ep,.nfds=1},NULL)<0&&errno==EBADF,
-		"an epoll descriptor cannot be passed");
+	check(ipcbus_call_method(bus,PATH,"Fd",v,NULL)<0&&errno==EBADF,"an epoll descriptor cannot be passed");
+	ipcbus_value_free(v);
 	close(ep);
 	if(!socketpair(AF_UNIX,SOCK_STREAM,0,sp)){
+		v=map_of("pipe",ipcbus_value_fd(sp[0]));
 		errno=0;
-		check(ipcbus_call_method(bus,PATH,"Fd",&(ipcbus_data){.fds=&sp[0],.nfds=1},NULL)<0&&errno==EBADF,
-			"a unix socket cannot be passed");
+		check(ipcbus_call_method(bus,PATH,"Fd",v,NULL)<0&&errno==EBADF,"a unix socket cannot be passed");
+		ipcbus_value_free(v);
 		close(sp[0]);
 		close(sp[1]);
 	}
+	{
+		struct ipcbus_call_args a={.path=(uintptr_t)PATH,.name=(uintptr_t)"Echo",.data=(uintptr_t)"not a value",.len=11};
+		errno=0;
+		check(ipcbus_sys_call(bus,&a)<0&&errno==EINVAL,"a call that is not a value is refused");
+	}
+	test_shm(bus);
 }
 
 static void test_self_call(void){
-	self_bus=ipcbus_create();
-	ipcbus_create_method(self_bus,PATH,"Self",self_method,NULL);
+	int bus=ipcbus_create();
+	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
 	done=false;
-	ipcbus_call_method_async(self_bus,PATH,"Self",NULL,on_done,NULL);
-	check(poll_until(self_bus,&done,2000)&&last.status==5,"a bus can call its own method asynchronously");
+	ipcbus_call_method_async(bus,PATH,"Self",NULL,on_done,NULL);
+	check(poll_until(bus,&done,2000)&&last.status==5,"a bus can call its own method asynchronously");
 	check(self_result<0&&self_errno==EDEADLK,"but a synchronous call to itself from its dispatch is refused");
-	ipcbus_destroy(self_bus);
+	ipcbus_destroy(bus);
 }
 
 void test_ipcbus(void){
@@ -355,6 +516,7 @@ void test_ipcbus(void){
 	ipcbus_result res={0};
 	pid_t child;
 	printf("ktest: ipcbus\n");
+	test_values();
 	test_pool_mapping();
 	test_events();
 	test_self_call();

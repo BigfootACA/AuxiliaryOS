@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS shared memory windows
+ *
+ * An SHM value names part of a memfd, read only or writable. The receiver
+ * is not handed the memfd itself but a window onto it: a file that maps
+ * only the pages around that part and only with the rights the sender
+ * asked for, and could give. A read only window cannot be mapped
+ * writable, and so cannot be made writable with mprotect later either.
+ *
+ * A window of a window refers to the memfd directly, so forwarding one
+ * from process to process never builds a chain.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+#include<kernel/mm/shmem.h>
+
+typedef struct shm_window{
+	file*backing;
+	// page aligned, in backing
+	uint64_t base;
+	uint64_t size;
+}shm_window;
+
+static int window_close(file*fo){
+	shm_window*w=fo->private;
+	fo->private=NULL;
+	if(!w)return 0;
+	file_unref(w->backing);
+	free(w);
+	return 0;
+}
+
+static int window_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
+	shm_window*w=fo->private;
+	if(!w||off<0||(uint64_t)off>w->size||len>w->size-(uint64_t)off)return EINVAL;
+	return file_map(w->backing,addr,(off_t)(w->base+(uint64_t)off),len,flag);
+}
+
+static int window_get_size(file*fo,size_t*size){
+	shm_window*w=fo->private;
+	if(!w||!size)return EINVAL;
+	*size=(size_t)w->size;
+	return 0;
+}
+
+const file_operations ipcbus_shm_ops={
+	.close=window_close,
+	.map=window_map,
+	.get_size=window_get_size,
+};
+
+/*
+ * A window on [offset, offset+size) of fo, a memfd or a window, with
+ * *inner set to where that range starts in the new window.
+ */
+int ipcbus_shm_window(file*fo,uint64_t offset,uint64_t size,bool writable,file**out,uint64_t*inner){
+	shm_window*src=NULL,*w;
+	uint64_t limit,start,base,end;
+	file*backing,*wf;
+	size_t object;
+	*out=NULL;
+	if(fo->ops==&ipcbus_shm_ops){
+		src=fo->private;
+		backing=src->backing;
+		limit=src->size;
+	}else if(shmem_file_is(fo)){
+		if(file_get_size(fo,&object))return EBADF;
+		backing=fo;
+		limit=object;
+	}else return EBADF;
+	if(!size||offset>limit||size>limit-offset)return EINVAL;
+	// no more rights than the sender's own handle has
+	if(writable&&!has_bit(fo->flags,FILE_WRITE))return EACCES;
+	start=(src?src->base:0)+offset;
+	base=round_down(start,(uint64_t)PAGE_SIZE);
+	end=round_up(start+size,(uint64_t)PAGE_SIZE);
+	if(!(w=zalloc(sizeof(*w))))return ENOMEM;
+	if(!(wf=file_new())){
+		free(w);
+		return ENOMEM;
+	}
+	w->backing=file_ref(backing);
+	w->base=base;
+	w->size=end-base;
+	wf->ops=&ipcbus_shm_ops;
+	wf->private=w;
+	wf->type=FILE_NORMAL;
+	wf->mode=S_IRUSR|(writable?S_IWUSR:0);
+	wf->flags=FILE_READ|(writable?FILE_WRITE:0);
+	strlcpy(wf->name,"anon_inode:[ipcbus-shm]",sizeof(wf->name));
+	*inner=start-base;
+	*out=wf;
+	return 0;
+}

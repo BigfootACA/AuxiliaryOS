@@ -21,7 +21,10 @@ int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
 		.type=IPCBUS_MSG_EVENT,
 		.data={.kptr=data,.len=len},
 	};
+	int r;
 	if(!ch||(len&&!data))return EINVAL;
+	// kernel code is trusted with no descriptors, not with the format
+	if((r=ipcbus_value_check(data,len,NULL)))return r;
 	return ipcbus_channel_send(ch,&msg);
 }
 
@@ -41,23 +44,20 @@ void ipcbus_kmethod_destroy(ipcbus_kmethod*m){
 	if(m)ipcbus_method_destroy(m);
 }
 
-size_t ipcbus_kcall_length(const ipcbus_kcall*call){
-	return call->req.len;
-}
-
-int ipcbus_kcall_read(ipcbus_kcall*call,size_t off,void*buf,size_t len){
-	return ipcbus_src_read(&call->req,off,buf,len);
+ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call){
+	return ipcbus_view_root(call->req,call->req_len,NULL);
 }
 
 /*
- * Answer once. A user caller whose buffer is too small gets the answer in
- * its pool, as from any other method; a kernel caller gets EMSGSIZE and
- * the size it would have needed.
+ * Answer once with a value. A user caller whose buffer is too small gets
+ * the answer in its pool, as from any other method; a kernel caller gets
+ * EMSGSIZE and the size it would have needed.
  */
 int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len){
 	int r=0;
 	if(call->replied)return EALREADY;
 	if(len&&!buf)return EINVAL;
+	if((r=ipcbus_value_check(buf,len,NULL)))return r;
 	call->reply_len=len;
 	if(len<=call->cap&&!call->to_pool){
 		if(call->kreply)memcpy(call->kreply,buf,len);
@@ -131,19 +131,29 @@ const struct ipcbus_msg_hdr*ipcbus_kconn_msg(ipcbus_kconn*conn,uint32_t off){
 	return (const struct ipcbus_msg_hdr*)(conn->pool.base+off);
 }
 
+ipcbus_view ipcbus_kconn_value(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent){
+	const struct ipcbus_msg_hdr*hdr=ent?ipcbus_kconn_msg(conn,ent->off):NULL;
+	if(!hdr)return (ipcbus_view){0};
+	return ipcbus_view_root((const uint8_t*)hdr+hdr->payload_off,hdr->payload_len,NULL);
+}
+
 int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms){
 	ipcbus_msg msg={.data={.kptr=data,.len=len}};
 	ipcbus_pending*p;
 	ipcbus_method*m;
 	int r;
 	if((len&&!data)||(cap&&!reply)||!reply_len||!status)return EINVAL;
+	// the answer is checked where it lands
+	if((uintptr_t)reply&7)return EINVAL;
 	if(len>IPCBUS_PAYLOAD_MAX||cap>UINT32_MAX)return EMSGSIZE;
 	*reply_len=0;
 	*status=0;
+	if((r=ipcbus_value_check(data,len,NULL)))return r;
 	if((r=ipcbus_check_names(path,name))||(r=ipcbus_call_lookup(path,name,&m)))return r;
 	if(m->fn){
 		ipcbus_kcall kc={
-			.req=msg.data,
+			.req=data,
+			.req_len=len,
 			.kreply=reply,
 			.cap=cap,
 		};

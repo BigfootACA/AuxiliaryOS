@@ -5,19 +5,24 @@
  *   int bus=ipcbus_create();
  *   int ch=ipcbus_create_channel(bus,"/kernel/device/test_folder","TestChannel");
  *   int sub=ipcbus_subscribe(bus,"/kernel/device/test_folder","TestChannel",on_event,NULL);
- *   ipcbus_send_channel(ch,&(ipcbus_data){.data="hi",.len=2});
+ *   ipcbus_send_channel(ch,event);
  *   int m=ipcbus_create_method(bus,"/desktop/session0/shell","Open",on_open,NULL);
- *   ipcbus_call_method(bus,"/desktop/session0/shell","Open",&data,&result);
- *   int call=ipcbus_call_method_async(bus,"/desktop/session0/shell","Open",&data,on_done,NULL);
+ *   ipcbus_call_method(bus,"/desktop/session0/shell","Open",args,&result);
+ *   int call=ipcbus_call_method_async(bus,"/desktop/session0/shell","Open",args,on_done,NULL);
  *   while(ipcbus_poll(bus,-1)>=0);
  *
- * Every handle is a descriptor; ipcbus_close undoes one, ipcbus_destroy the
- * whole bus. Callbacks run inside ipcbus_poll, on the thread calling it,
- * and the message they get, data and descriptor numbers included, stays
- * valid only until they return: copy what has to live longer. Descriptors
- * passed with a message are the callback's to close.
+ * Everything sent is a value (see <ipcbus-value.h>): a tree, or what a
+ * writer wrote, for the _writer forms. What arrives is read in place
+ * through a view, and stays valid only while the callback runs: copy what
+ * has to live longer, with ipcbus_value_from_view for instance.
  *
- * One bus belongs to one thread at a time; the calls here do no locking.
+ * Descriptors that arrive, in FD and SHM values, belong to the message and
+ * are closed once the callback returns, unless it takes them over with
+ * ipcbus_view_take_fd or ipcbus_view_take_shm. A mapping of shared memory
+ * outlives the descriptor it was made from.
+ *
+ * Every handle is a descriptor; ipcbus_close undoes one, ipcbus_destroy
+ * the whole bus. One bus belongs to one thread at a time.
  */
 #ifndef _IPCBUS_H
 #define _IPCBUS_H
@@ -26,26 +31,17 @@
 #include<stddef.h>
 #include<sys/types.h>
 #include<sys/ipcbus.h>
+#include<ipcbus-value.h>
 
 // how long a call waits for its answer unless told otherwise
 #define IPCBUS_DEFAULT_TIMEOUT_MS 25000
-
-// something to send: bytes and descriptors, either may be empty
-typedef struct ipcbus_data{
-	const void*data;
-	size_t len;
-	const int*fds;
-	unsigned nfds;
-}ipcbus_data;
 
 // what a callback is handed
 typedef struct ipcbus_message{
 	// IPCBUS_MSG_*
 	uint32_t type;
-	const void*data;
-	size_t len;
-	const int*fds;
-	unsigned nfds;
+	// EVENT, CALL, REPLY: the value sent; NULL for one with no payload
+	ipcbus_view value;
 	// the sender, 0 for the kernel
 	pid_t pid;
 	pid_t tgid;
@@ -54,26 +50,26 @@ typedef struct ipcbus_message{
 	uint64_t seq;
 	// REPLY: what the method answered
 	int32_t status;
-	// REPLY: 0, or why the call failed (ETIMEDOUT, ECONNRESET, ...)
+	// REPLY: 0, or why the call failed (ETIMEDOUT, ECONNRESET, EBADMSG, ...)
 	int error;
 	// LOST: events dropped since the last LOST
 	uint64_t lost;
 }ipcbus_message;
 
-// a synchronous call's answer: set buf and cap, the rest is filled in
+/*
+ * A synchronous call's answer. value stays readable, and its descriptors
+ * open, until ipcbus_result_release; the result must not move meanwhile.
+ */
 typedef struct ipcbus_result{
-	void*buf;
-	size_t cap;
-	// the answer: in buf, or, when longer than cap, in the bus's pool
-	const void*data;
-	size_t len;
+	ipcbus_view value;
 	int32_t status;
-	int fds[IPCBUS_MAX_FDS];
-	unsigned nfds;
-	// nonzero when data is in the pool: give it back with ipcbus_result_release
-	uint32_t handle;
-	// 0 waits IPCBUS_DEFAULT_TIMEOUT_MS, less than 0 waits forever
+	// in: 0 waits IPCBUS_DEFAULT_TIMEOUT_MS, less than 0 waits forever
 	int timeout_ms;
+	// where the answer and its descriptors are kept
+	uint32_t handle;
+	int32_t fd_numbers[IPCBUS_MAX_FDS];
+	ipcbus_fdset fds;
+	uint64_t space[IPCBUS_REPLY_INLINE/8];
 }ipcbus_result;
 
 // an incoming call, valid during the method callback unless deferred
@@ -82,7 +78,7 @@ typedef struct ipcbus_call ipcbus_call;
 /*
  * A subscription callback sees EVENT, and LOST, UP and HANGUP about the
  * channel. A method callback answers with ipcbus_reply, or returns a
- * status that is sent with an empty answer, or defers the call to answer
+ * status that is sent with a NULL answer, or defers the call to answer
  * later. An async callback gets the REPLY; its handle is closed after.
  */
 typedef void(*ipcbus_event_cb)(int bus,int sub,const ipcbus_message*msg,void*userdata);
@@ -97,20 +93,36 @@ extern int ipcbus_poll(int bus,int timeout_ms);
 extern int ipcbus_close(int handle);
 
 extern int ipcbus_create_channel(int bus,const char*path,const char*name);
-extern int ipcbus_send_channel(int channel,const ipcbus_data*event);
+// a NULL value sends NULL
+extern int ipcbus_send_channel(int channel,const ipcbus_value*event);
+extern int ipcbus_send_channel_writer(int channel,ipcbus_writer*w);
 extern int ipcbus_subscribe(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata);
 
 extern int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata);
-extern int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_data*answer);
+extern int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer);
+extern int ipcbus_reply_writer(ipcbus_call*call,int32_t status,ipcbus_writer*w);
 // keep a call past its callback; the pointer returned is what to answer
 extern ipcbus_call*ipcbus_defer(ipcbus_call*call);
 // the id of a call, which ipcbus_sys_reply also takes
 extern uint64_t ipcbus_call_id(const ipcbus_call*call);
 
-extern int ipcbus_call_method(int bus,const char*path,const char*name,const ipcbus_data*data,ipcbus_result*result);
+extern int ipcbus_call_method(int bus,const char*path,const char*name,const ipcbus_value*args,ipcbus_result*result);
+extern int ipcbus_call_method_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_result*result);
+// closes the answer's descriptors not taken over, and gives its space back
 extern void ipcbus_result_release(int bus,ipcbus_result*result);
-extern int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbus_data*data,ipcbus_done_cb cb,void*userdata);
+extern int ipcbus_call_method_async(int bus,const char*path,const char*name,const ipcbus_value*args,ipcbus_done_cb cb,void*userdata);
+extern int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_done_cb cb,void*userdata);
 // for later asynchronous calls on this bus, as ipcbus_result.timeout_ms
 extern void ipcbus_set_timeout(int bus,int timeout_ms);
+
+/*
+ * Shared memory to send in SHM values: a memfd of size bytes, mapped
+ * read and write at *addr. Close fd and unmap when done; what was sent
+ * stays valid for its receivers.
+ */
+extern int ipcbus_shm_create(const char*name,size_t size,void**addr);
+// map what an SHM value shares, at *addr, read only unless writable
+extern int ipcbus_shm_map(const ipcbus_shm_ref*ref,bool writable,void**addr);
+extern int ipcbus_shm_unmap(const ipcbus_shm_ref*ref,void*addr);
 #endif
 #endif
