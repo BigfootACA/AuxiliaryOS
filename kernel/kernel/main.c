@@ -87,9 +87,10 @@ static int kernel_init_task(void*arg){
 	task*init;
 	bool poweroff,fork_stress,network_test,network_stress_test;
 	bool network_peer_server,network_peer_client,desktop_smoke,desktop_pressure;
-	bool ipcbus_bench;
+	bool ipcbus_bench,ipcbus_stress;
 	const char*init_mode="";
-	char*init_argv[]={"/init",NULL,NULL};
+	char stress_seconds[16];
+	char*init_argv[]={"/init",NULL,NULL,NULL};
 	char*init_envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
 	(void)arg;
 	log_verb("kernel init task running");
@@ -116,15 +117,21 @@ static int kernel_init_task(void*arg){
 	desktop_smoke=cmdline_lookup("desktop_smoke_test")>=0;
 	desktop_pressure=cmdline_lookup("desktop_pressure_test")>=0;
 	ipcbus_bench=cmdline_lookup("ipcbus_bench_test")>=0;
+	ipcbus_stress=cmdline_lookup("ipcbus_stress_test")>=0;
 	poweroff=fork_stress||network_test||network_stress_test||
 		network_peer_client||desktop_smoke||desktop_pressure||ipcbus_bench||
-		cmdline_lookup("poweroff_after_test")>=0;
+		ipcbus_stress||cmdline_lookup("poweroff_after_test")>=0;
 	if(fork_stress){
 		init_argv[1]="--fork-stress";
 		init_mode=" --fork-stress";
 	}else if(ipcbus_bench){
 		init_argv[1]="--ipcbus-bench";
 		init_mode=" --ipcbus-bench";
+	}else if(ipcbus_stress){
+		// ipcbus_stress_test=SECONDS[,SCALE] instead of the default length and size
+		init_argv[1]="--ipcbus-stress";
+		init_argv[2]=(char*)cmdline_get_value(stress_seconds,sizeof(stress_seconds),"ipcbus_stress_test");
+		init_mode=" --ipcbus-stress";
 	}else if(network_stress_test){
 		init_argv[1]="--network-stress-test";
 		init_mode=" --network-stress-test";

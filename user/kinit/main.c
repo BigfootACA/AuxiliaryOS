@@ -381,6 +381,11 @@ int main(int argc,char**argv){
 		return run("/bin/ktest",stress_argv);
 	if(argc>1&&!strcmp(argv[1],"--ipcbus-bench"))
 		return run("/bin/ipcbus-bench",ipcbus_bench_argv);
+	if(argc>1&&!strcmp(argv[1],"--ipcbus-stress")){
+		// how many seconds, when the kernel was told
+		char*const ipcbus_stress_argv[]={"/bin/ipcbus-stress",argc>2?argv[2]:NULL,NULL};
+		return run("/bin/ipcbus-stress",ipcbus_stress_argv);
+	}
 	if(argc>1&&!strcmp(argv[1],"--network-test"))
 		return run("/bin/sh",network_argv);
 	if(argc>1&&!strcmp(argv[1],"--network-stress-test"))

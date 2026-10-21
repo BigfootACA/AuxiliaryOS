@@ -29,6 +29,7 @@ include $(TOPDIR)/user/nettools/Makefile
 include $(TOPDIR)/user/iperf3/Makefile
 include $(TOPDIR)/user/tcp-mass-stress/Makefile
 include $(TOPDIR)/user/ipcbus-bench/Makefile
+include $(TOPDIR)/user/ipcbus-stress/Makefile
 include $(TOPDIR)/user/toolbox/Makefile
 include $(TOPDIR)/user/sh/Makefile
 target-user += $(O)/user/start.c.o
