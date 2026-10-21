@@ -1105,6 +1105,8 @@ static int as_stranger(void){
 	if((ch=ipcbus_create_channel(bus,"/ktest/free","Mine"))<0)return 6;
 	if(ipcbus_monitor(bus,"/",on_own,NULL)>=0||errno!=EACCES)return 7;
 	if(ipcbus_set_policy(bus,"/ktest/free",1001,-1)>=0||errno!=EPERM)return 8;
+	// what would outlive it, kept by the kernel for good, is not a stranger's to leave
+	if(ipcbus_create_property(bus,"/ktest/free","Kept",IPCBUS_PROP_PERSISTENT,NULL,NULL,NULL)>=0||errno!=EPERM)return 9;
 	ipcbus_destroy(bus);
 	return 0;
 }
@@ -1339,6 +1341,24 @@ static int as_fd_passer(void){
 	return 0;
 }
 
+// one object described as deep as a value may be does not make the list fail
+static void test_deep_description(int bus){
+	ipcbus_result res={0};
+	ipcbus_writer w;
+	int ch=ipcbus_create_channel(bus,PATH "/deep","Deep"),r;
+	ipcbus_writer_init(&w,NULL,0);
+	for(int i=0;i<IPCBUS_VALUE_DEPTH-1;i++)ipcbus_write_array_begin(&w);
+	for(int i=0;i<IPCBUS_VALUE_DEPTH-1;i++)ipcbus_write_array_end(&w);
+	r=ch>=0?ipcbus_describe_writer(ch,&w):-1;
+	ipcbus_writer_fini(&w);
+	check(!r,"a channel describes itself sixty-three arrays deep");
+	ipcbus_value*args=map_of("prefix",ipcbus_value_string(PATH "/deep"));
+	check(!ipcbus_call_method(bus,"/kernel/ipcbus","List",args,&res)&&res.status==1,"and is listed all the same");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+	ipcbus_close(ch);
+}
+
 static void test_fd_quota(int bus){
 	ipcbus_result res={0};
 	int64_t files=-1;
@@ -1565,6 +1585,7 @@ void test_ipcbus(void){
 	test_monitor_delegated(bus);
 	test_answer_first(bus);
 	test_fd_quota(bus);
+	test_deep_description(bus);
 	test_perm(bus);
 	test_shared_names();
 	test_activation(bus);

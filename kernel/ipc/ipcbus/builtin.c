@@ -127,7 +127,10 @@ static void write_acl(ipcbus_writer*w,const perm_acl*acl,uint32_t mode){
 	ipcbus_write_array_end(w);
 }
 
-static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sender*owner,const ipcbus_perm*perm,const ipcbus_pvalue*desc){
+// a description larger than this is left out of a list, which holds every object's
+#define LISTED_DESC_MAX 4096U
+
+static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sender*owner,const ipcbus_perm*perm,const ipcbus_pvalue*desc,bool readable){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"path");
 	ipcbus_write_string(w,e->key);
@@ -143,15 +146,22 @@ static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sende
 	ipcbus_write_int(w,perm->gid);
 	ipcbus_write_key(w,"mode");
 	ipcbus_write_int(w,perm->mode);
-	if(perm->acl){
+	// who else may, and what it says it is, for those who may read it
+	if(perm->acl&&readable){
 		ipcbus_write_key(w,"acl");
 		write_acl(w,perm->acl,perm->mode);
 	}
 	ipcbus_write_key(w,"bus");
 	ipcbus_write_int(w,(int64_t)owner->bus);
-	if(desc){
+	if(desc&&readable){
+		ipcbus_view v=ipcbus_view_root(desc->data,desc->len,NULL);
 		ipcbus_write_key(w,"description");
-		ipcbus_write_view(w,ipcbus_view_root(desc->data,desc->len,NULL));
+		/*
+		 * One object's says what it is, it does not make the list fail for
+		 * everyone: too large or too deep to go here, it is left out.
+		 */
+		if(desc->len>LISTED_DESC_MAX||w->depth+ipcbus_view_depth(v)>IPCBUS_VALUE_DEPTH)ipcbus_write_null(w);
+		else ipcbus_write_view(w,v);
 	}
 	ipcbus_write_map_end(w);
 }
@@ -190,7 +200,9 @@ static int list_names(ipcbus_kcall*call,void*priv){
 		live=listed_locked(e,&owner,&perm,&desc);
 		spinlock_unlock(&e->lock);
 		if(live){
-			write_listed(&w,e,&owner,&perm,desc);
+			// a method is there to be called; a channel or property is read, by those who may
+			bool readable=e->kind==IPCBUS_KIND_METHOD||ipcbus_perm_allows(e,&perm,call->cred,PERM_READ);
+			write_listed(&w,e,&owner,&perm,desc,readable);
 			ipcbus_perm_fini(&perm);
 			count++;
 		}

@@ -154,7 +154,8 @@ static int check_one(const uint8_t*b,uint32_t q,uint32_t limit,ipcbus_value_chec
 		case IPCBUS_TYPE_STRING:
 			if(flags)return EINVAL;
 			need=8+round8((uint64_t)arg+1);
-			if(need>limit-q||b[q+8+arg]||!utf8_valid(b+q+8,arg))return EINVAL;
+			// NUL ended as well as counted, and no NUL within: read either way it is the same string
+			if(need>limit-q||b[q+8+arg]||memchr(b+q+8,0,arg)||!utf8_valid(b+q+8,arg))return EINVAL;
 		break;
 		case IPCBUS_TYPE_BLOB:
 			if(flags)return EINVAL;
@@ -711,6 +712,18 @@ int ipcbus_write_map_end(ipcbus_writer*w){
  * Copy a checked value as it is, then give each descriptor it names a
  * place in this message, walking the copy as the checker would.
  */
+unsigned ipcbus_view_depth(ipcbus_view v){
+	unsigned deepest=0;
+	int type=ipcbus_view_type(v);
+	if(type!=IPCBUS_TYPE_ARRAY&&type!=IPCBUS_TYPE_MAP)return 0;
+	// a checked value is IPCBUS_VALUE_DEPTH deep at most, which bounds this
+	for(size_t i=0,n=ipcbus_view_count(v);i<n;i++){
+		unsigned d=ipcbus_view_depth(ipcbus_view_at(v,i));
+		if(d>deepest)deepest=d;
+	}
+	return deepest+1;
+}
+
 int ipcbus_write_view(ipcbus_writer*w,ipcbus_view v){
 	struct{uint32_t start,count,i;bool map;}st[IPCBUS_VALUE_DEPTH];
 	unsigned depth=0;
@@ -725,6 +738,8 @@ int ipcbus_write_view(ipcbus_writer*w,ipcbus_view v){
 	for(uint32_t q=(uint32_t)at;;){
 		uint32_t tag=ld32(w->buf+q),type=TAG_TYPE(tag);
 		if(type==IPCBUS_TYPE_ARRAY||type==IPCBUS_TYPE_MAP){
+			// deep enough on its own, it may not be where it is put
+			if(w->depth+depth>=IPCBUS_VALUE_DEPTH)return fail(w,EINVAL);
 			st[depth++]=(typeof(st[0])){.start=q,.count=ld32(w->buf+q+4),.map=type==IPCBUS_TYPE_MAP};
 		}else if(type==IPCBUS_TYPE_FD||type==IPCBUS_TYPE_SHM){
 			uint32_t index=ld32(w->buf+q+4),slot;

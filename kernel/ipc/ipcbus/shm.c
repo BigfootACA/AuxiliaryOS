@@ -40,6 +40,12 @@ static int window_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag
 	return file_map(w->backing,addr,(off_t)(w->base+(uint64_t)off),len,flag);
 }
 
+// a window's mappings are its object's, cut short with it
+static file*window_mapped_from(file*fo){
+	shm_window*w=fo->private;
+	return w?w->backing:NULL;
+}
+
 static int window_get_size(file*fo,size_t*size){
 	shm_window*w=fo->private;
 	if(!w||!size)return EINVAL;
@@ -51,6 +57,7 @@ const file_operations ipcbus_shm_ops={
 	.close=window_close,
 	.map=window_map,
 	.get_size=window_get_size,
+	.mapped_from=window_mapped_from,
 };
 
 /*

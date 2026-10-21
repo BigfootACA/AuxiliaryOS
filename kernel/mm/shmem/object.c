@@ -149,8 +149,11 @@ static int shmem_write(file*fo,const void*buffer,size_t to_write,size_t*writes){
 	return 0;
 }
 
+// a mapping of the object itself, or of a view onto it
 static bool shmem_same_mapping(const file*mapped,const void*data){
-	return mapped&&mapped==data;
+	if(!mapped)return false;
+	if(mapped==data)return true;
+	return mapped->ops&&mapped->ops->mapped_from&&mapped->ops->mapped_from((file*)mapped)==data;
 }
 
 static int shmem_truncate(file*fo,size_t size){

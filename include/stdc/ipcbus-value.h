@@ -43,7 +43,11 @@
  * Descriptors travel next to the message, and FD and SHM values name them
  * by index; each one sent is named by exactly one value. The receiver
  * gets an SHM value whose offset is within the descriptor it was handed,
- * which maps nothing beyond the window that was sent.
+ * which maps nothing beyond the pages the window that was sent touches:
+ * memory is shared a page at a time, so the rest of a page a window only
+ * partly covers goes with it, with the same rights. A sender that hands
+ * parts of one object to different receivers puts each on pages of its
+ * own.
  *
  * The kernel checks every message a process sends before any receiver
  * sees it: structure, bounds, UTF-8, key order and descriptor indices.
@@ -224,8 +228,13 @@ extern int ipcbus_write_map_begin(ipcbus_writer*w);
 extern int ipcbus_write_key(ipcbus_writer*w,const char*key);
 extern int ipcbus_write_keyn(ipcbus_writer*w,const char*key,size_t len);
 extern int ipcbus_write_map_end(ipcbus_writer*w);
-// a view already checked, copied whole; its descriptors are named again
+/*
+ * A view already checked, copied whole; its descriptors are named again.
+ * Its nesting counts on from where it is put, IPCBUS_VALUE_DEPTH in all,
+ * which ipcbus_view_depth tells beforehand: containers within each other.
+ */
 extern int ipcbus_write_view(ipcbus_writer*w,ipcbus_view v);
+extern unsigned ipcbus_view_depth(ipcbus_view v);
 /*
  * The finished message, 0 or the first error. Nothing may still be open,
  * and nothing written is NULL, an empty message.

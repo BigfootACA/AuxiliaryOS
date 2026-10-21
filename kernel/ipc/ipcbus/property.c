@@ -144,7 +144,7 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 }
 
 int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
-	ipcbus_property*prop;
+	ipcbus_property*prop,*dropped=NULL;
 	perm_cred cred;
 	ipcbus_entry*e;
 	ipcbus_msg msg;
@@ -154,6 +154,11 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	if(flags&~PROP_FLAGS||(!conn&&!fn&&(flags&IPCBUS_PROP_REVIEW))||(!conn&&(flags&IPCBUS_PROP_PERSISTENT))){
 		ipcbus_pvalue_put(value);
 		return EINVAL;
+	}
+	// what outlives its process is kept by the kernel for good: not anyone's to leave about
+	if((flags&IPCBUS_PROP_PERSISTENT)&&!ipcbus_policy_owns(path)){
+		ipcbus_pvalue_put(value);
+		return EPERM;
 	}
 	if(!(prop=zalloc(sizeof(*prop)))){
 		ipcbus_pvalue_put(value);
@@ -191,6 +196,11 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 		ipcbus_property_destroy(prop);
 		return EACCES;
 	}
+	// the kernel takes nobody's leftovers as its own: what a user left goes, and the kernel's starts afresh
+	if(e->prop&&e->prop->orphaned&&!conn){
+		dropped=e->prop;
+		e->prop=NULL;
+	}
 	if(e->prop&&e->prop->orphaned){
 		ipcbus_property*old=e->prop;
 		ipcbus_perm unused=prop->perm;
@@ -226,6 +236,7 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	ipcbus_pvalue_msg(value,&msg);
 	(void)ipcbus_entry_send(e,&msg,IPCBUS_SEND_SUBS,NULL);
 	mutex_unlock(&e->wlock);
+	ipcbus_property_put(dropped);
 	prop->bus=bus?file_ref(bus):NULL;
 	*out=prop;
 	return 0;
@@ -316,6 +327,8 @@ int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags){
 	if(flags&~PROP_FLAGS)return EINVAL;
 	if((flags&IPCBUS_PROP_REVIEW)&&!prop->review)return EINVAL;
 	if((flags&IPCBUS_PROP_PERSISTENT)&&!prop->conn)return EINVAL;
+	// as when it is made: keeping it past its process is not anyone's to ask, its key starting with its path
+	if((flags&IPCBUS_PROP_PERSISTENT)&&!(prop->flags&IPCBUS_PROP_PERSISTENT)&&!ipcbus_policy_owns(prop->entry->key))return EPERM;
 	spinlock_lock(&prop->entry->lock);
 	prop->flags=flags;
 	spinlock_unlock(&prop->entry->lock);
@@ -444,8 +457,11 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer
 	unlock_all(found,locked);
 	for(size_t i=0;i<kept;i++){
 		if(!r&&values[i]){
+			ipcbus_view v=ipcbus_view_root(values[i]->data,values[i]->len,NULL);
 			ipcbus_write_key(w,found[i]->name);
-			ipcbus_write_view(w,ipcbus_view_root(values[i]->data,values[i]->len,NULL));
+			// one value as deep as a value may be has no room left under the name: it reads as null
+			if(w->depth+ipcbus_view_depth(v)>IPCBUS_VALUE_DEPTH)ipcbus_write_null(w);
+			else ipcbus_write_view(w,v);
 			(*count)++;
 		}
 		if(!r)ipcbus_pvalue_put(values[i]);

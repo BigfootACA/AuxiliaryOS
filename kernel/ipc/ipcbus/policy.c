@@ -9,6 +9,9 @@
  * hand part of another's space to someone else. Names made before a rule
  * was are left alone.
  *
+ * A persistent property outlives its process and holds kernel memory for
+ * good, so like monitoring it takes root, or a rule over its path.
+ *
  * Monitoring a prefix shows every message under it, so it takes root, or
  * the right to make names there; and what is under a longer prefix handed
  * to someone else is not shown, as that right does not reach it.
@@ -73,6 +76,10 @@ bool ipcbus_policy_allows(const char*path){
 
 bool ipcbus_policy_may_monitor(const char*prefix){
 	return allowed(prefix,true);
+}
+
+bool ipcbus_policy_owns(const char*path){
+	return allowed(path,true);
 }
 
 static bool cred_in_group(const perm_cred*cred,uint32_t gid){

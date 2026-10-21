@@ -24,6 +24,8 @@ static bool path_char(char c){
 int ipcbus_check_names(const char*path,const char*name){
 	size_t len=0;
 	if(!path||path[0]!='/')return EINVAL;
+	// as a key holds them, whoever passes them, the kernel's own callers too
+	if(strnlen(path,IPCBUS_PATH_MAX)>=IPCBUS_PATH_MAX||!name||strnlen(name,IPCBUS_NAME_MAX)>=IPCBUS_NAME_MAX)return EINVAL;
 	for(const char*c=path+1;;c++){
 		if(*c=='/'||!*c){
 			const char*start=c-len;
