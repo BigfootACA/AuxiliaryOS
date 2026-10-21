@@ -74,12 +74,13 @@ static noreturn void task_exit_common(int code,int sig){
 	t->state=TASK_ZOMBIE;
 	__atomic_add_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
 	if(t->pid==t->tgid){
-		/* PID 1 does not issue wait4, so orphaned descendants become reapable. */
+		/* PID 1 does not issue wait4, so orphaned processes become reapable.
+		 * A kernel thread stays joinable: its owner joins it, not its creator. */
 		if((l=list_first(sched_tasks)))do{
 			container_val(c,l,task,all);
 			if(c->ppid!=t->tgid)continue;
 			c->ppid=1;
-			c->detached=true;
+			if(c->signals)c->detached=true;
 		}while((l=list_next(l)));
 	}
 	sched_lock_release();

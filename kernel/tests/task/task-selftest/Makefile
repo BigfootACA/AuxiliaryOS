@@ -1,5 +1,6 @@
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/helpers.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/resource-exit.c.o
+target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/orphan-join.c.o
 target-kernel-tests-task-task-selftest += $(O)/kernel/tests/task/task-selftest/selftest.c.o
 $(O)/kernel/tests/task/task-selftest/builtin.a: $(target-kernel-tests-task-task-selftest)
 target-kernel-tests-task += $(O)/kernel/tests/task/task-selftest/builtin.a
