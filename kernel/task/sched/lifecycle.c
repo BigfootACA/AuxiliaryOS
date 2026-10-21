@@ -42,7 +42,25 @@ static noreturn void task_exit_common(int code,int sig){
 	* for.  Besides matching normal process semantics, this is what lets an
 	* OOM allocator wait for a killed address space to return physical pages.
 	* TTBR0 can be dropped here: the kernel stack and text live in TTBR1.
+	*
+	* Mappings hold file references of their own, so dropping the address
+	* space can be the last close of a device file. Like the descriptor
+	* closes above it must run while this task is still schedulable: a
+	* close callback that waits on another task would otherwise yield as a
+	* zombie and never run again.
 	*/
+	sched_lock_acquire();
+	mm=t->mm;
+	t->mm=NULL;
+	t->mm_releasing=mm!=NULL;
+	sched_lock_release();
+	if(mm){
+		mm_deactivate();
+		mm_unref(mm);
+		sched_lock_acquire();
+		t->mm_releasing=false;
+		sched_lock_release();
+	}
 	sched_lock_acquire();
 	/* An exiting task must never leave a stale run/wait queue link behind. */
 	if(t->queue_kind==TASK_QUEUE_READY){
@@ -51,9 +69,6 @@ static noreturn void task_exit_common(int code,int sig){
 	}else if(t->queue_kind==TASK_QUEUE_WAIT)wait_queue_remove_task_locked(t);
 	sched_timed_remove_locked(t);
 	t->wake_at=0;
-	mm=t->mm;
-	t->mm=NULL;
-	t->mm_releasing=mm!=NULL;
 	t->exit_code=code;
 	t->exit_signal=sig;
 	t->state=TASK_ZOMBIE;
@@ -68,13 +83,6 @@ static noreturn void task_exit_common(int code,int sig){
 		}while((l=list_next(l)));
 	}
 	sched_lock_release();
-	if(mm){
-		mm_deactivate();
-		mm_unref(mm);
-		sched_lock_acquire();
-		t->mm_releasing=false;
-		sched_lock_release();
-	}
 	if(t->pid==t->tgid&&(parent=task_find_get(t->ppid))){
 		signal_send(parent,SIGCHLD,SI_USER,0);
 		task_put(parent);
