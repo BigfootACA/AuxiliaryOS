@@ -58,6 +58,18 @@ typedef struct ipcbus_message{
 	int error;
 	// LOST: events dropped since the last LOST
 	uint64_t lost;
+	// the sender's bus, 0 for the kernel
+	uint64_t bus;
+	// IPCBUS_MSGF_*
+	uint32_t flags;
+	/*
+	 * What it is about, for one from a subscription to a prefix, a watch
+	 * of names or a monitor: the name, and its IPCBUS_OBJ_*. NULL and 0
+	 * for others.
+	 */
+	const char*path;
+	const char*name;
+	uint16_t kind;
 }ipcbus_message;
 
 /*
@@ -107,11 +119,29 @@ extern int ipcbus_destroy(int bus);
 extern int ipcbus_poll(int bus,int timeout_ms);
 extern int ipcbus_close(int handle);
 
+// this bus's id, which its messages carry and ipcbus_send_channel_to takes
+extern uint64_t ipcbus_bus_id(int bus);
+
 extern int ipcbus_create_channel(int bus,const char*path,const char*name);
 // a NULL value sends NULL
 extern int ipcbus_send_channel(int channel,const ipcbus_value*event);
 extern int ipcbus_send_channel_writer(int channel,ipcbus_writer*w);
+// to the subscriptions of the bus of that id only
+extern int ipcbus_send_channel_to(int channel,uint64_t bus,const ipcbus_value*event);
+extern int ipcbus_send_channel_to_writer(int channel,uint64_t bus,ipcbus_writer*w);
 extern int ipcbus_subscribe(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata);
+/*
+ * Subscriptions by flags (see IPCBUS_REG_*), whose callback is a
+ * subscription's: UP and HANGUP of a method; the events of every channel,
+ * or the changes of every property, under a prefix; names coming and
+ * going under one; or a monitor's copies of everything under one. Those
+ * on a prefix say in each message what it is about.
+ */
+extern int ipcbus_watch_method(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata);
+extern int ipcbus_subscribe_prefix(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
+extern int ipcbus_watch_properties(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
+extern int ipcbus_watch_names(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
+extern int ipcbus_monitor(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata);
 
 extern int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata);
 extern int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_value*answer);

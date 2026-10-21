@@ -683,6 +683,64 @@ static void test_properties(int bus,pid_t server){
 	ipcbus_close(watch);
 }
 
+/* ------------------------------------------------- watching and monitoring */
+
+static unsigned method_ups,method_hangups,name_ups,name_hangups,mon_calls,mon_replies;
+static bool mon_right;
+
+static void on_method(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_UP)method_ups++;
+	if(msg->type==IPCBUS_MSG_HANGUP)method_hangups++;
+}
+
+static void on_names(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	if(!msg->path||strcmp(msg->path,PATH)||!msg->name||strcmp(msg->name,"Mine")||msg->kind!=IPCBUS_OBJ_CHANNEL)return;
+	if(msg->type==IPCBUS_MSG_UP)name_ups++;
+	if(msg->type==IPCBUS_MSG_HANGUP)name_hangups++;
+}
+
+// copies of our call to Echo and its answer, from us and from the server's bus
+static void on_monitor(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)sub;(void)ud;
+	if(!(msg->flags&IPCBUS_MSGF_MONITOR)||!msg->name||strcmp(msg->name,"Echo")||!is_string(msg->value,"watched"))return;
+	if(msg->type==IPCBUS_MSG_CALL){
+		mon_calls++;
+		mon_right=msg->bus==ipcbus_bus_id(bus);
+	}
+	if(msg->type==IPCBUS_MSG_REPLY){
+		mon_replies++;
+		mon_right=mon_right&&msg->bus&&msg->bus!=ipcbus_bus_id(bus);
+	}
+}
+
+static bool poll_count(int bus,unsigned*count,unsigned want,int timeout_ms){
+	uint64_t end=ms()+(uint64_t)timeout_ms;
+	while(*count<want&&ms()<end)ipcbus_poll(bus,10);
+	return *count>=want;
+}
+
+static void test_watching(int bus){
+	int names,mon,ch;
+	ipcbus_value*v;
+	check(ipcbus_bus_id(bus)!=0,"a bus has an id");
+	check(ipcbus_watch_method(bus,PATH,"Die",on_method,NULL)>=0&&poll_count(bus,&method_ups,1,2000),
+		"watching a method someone serves hears it is up");
+	names=ipcbus_watch_names(bus,PATH,on_names,NULL);
+	ch=ipcbus_create_channel(bus,PATH,"Mine");
+	check(names>=0&&ch>=0&&poll_count(bus,&name_ups,1,2000),"names watched under a prefix tell one coming up");
+	ipcbus_close(ch);
+	check(poll_count(bus,&name_hangups,1,2000),"and going");
+	ipcbus_close(names);
+	mon=ipcbus_monitor(bus,PATH,on_monitor,NULL);
+	v=ipcbus_value_string("watched");
+	check(mon>=0&&!ipcbus_call_method(bus,PATH,"Echo",v,NULL)&&poll_count(bus,&mon_replies,1,2000)&&mon_calls==1&&mon_right,
+		"a monitor sees a call and its answer, from which bus each came");
+	ipcbus_value_free(v);
+	ipcbus_close(mon);
+}
+
 static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
@@ -711,6 +769,7 @@ void test_ipcbus(void){
 	test_kernel_method(bus);
 	if(ready)test_calls(bus);
 	if(ready)test_properties(bus,child);
+	if(ready)test_watching(bus);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;
@@ -722,7 +781,8 @@ void test_ipcbus(void){
 	check(ipcbus_call_method(bus,PATH,"Echo",NULL,&res)<0&&errno==ENOENT,"its methods are gone with it");
 	errno=0;
 	check(ipcbus_read_property(bus,PATH,"Open",&res)<0&&errno==ENOENT,"and so are its properties");
-	for(uint64_t end=ms()+2000;!watch_hangups&&ms()<end;)ipcbus_poll(bus,100);
+	for(uint64_t end=ms()+2000;(!watch_hangups||!method_hangups)&&ms()<end;)ipcbus_poll(bus,100);
 	check(watch_hangups==1,"a watcher hears its property go");
+	check(method_hangups==1,"and a method's watcher hears it go");
 	ipcbus_destroy(bus);
 }

@@ -64,6 +64,7 @@ typedef struct ipcbus_rec{
 struct ipcbus_lib{
 	ipcbus_lib*next;
 	int fd;
+	uint64_t id;
 	const uint8_t*pool;
 	size_t pool_size;
 	ipcbus_rec*recs;
@@ -291,6 +292,7 @@ int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
 		goto fail;
 	}
 	lib->fd=fd;
+	lib->id=info.bus;
 	lib->pool=pool;
 	lib->pool_size=info.pool_size;
 	lib->timeout_ms=IPCBUS_DEFAULT_TIMEOUT_MS;
@@ -393,12 +395,36 @@ int ipcbus_subscribe(int bus,const char*path,const char*name,ipcbus_event_cb cb,
 	return do_register(bus,path,name,REC_SUB,0,(void*)cb,userdata);
 }
 
-int ipcbus_watch_property(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata){
+static int subscribe_flags(int bus,const char*path,const char*name,uint32_t flags,ipcbus_event_cb cb,void*userdata){
 	if(!cb){
 		errno=EINVAL;
 		return -1;
 	}
-	return do_register(bus,path,name,REC_SUB,IPCBUS_REG_PROPERTY,(void*)cb,userdata);
+	return do_register(bus,path,name,REC_SUB,flags,(void*)cb,userdata);
+}
+
+int ipcbus_watch_property(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata){
+	return subscribe_flags(bus,path,name,IPCBUS_REG_PROPERTY,cb,userdata);
+}
+
+int ipcbus_watch_method(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata){
+	return subscribe_flags(bus,path,name,IPCBUS_REG_METHOD,cb,userdata);
+}
+
+int ipcbus_subscribe_prefix(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata){
+	return subscribe_flags(bus,prefix,NULL,IPCBUS_REG_PREFIX,cb,userdata);
+}
+
+int ipcbus_watch_properties(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata){
+	return subscribe_flags(bus,prefix,NULL,IPCBUS_REG_PREFIX|IPCBUS_REG_PROPERTY,cb,userdata);
+}
+
+int ipcbus_watch_names(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata){
+	return subscribe_flags(bus,prefix,NULL,IPCBUS_REG_NAMES,cb,userdata);
+}
+
+int ipcbus_monitor(int bus,const char*prefix,ipcbus_event_cb cb,void*userdata){
+	return subscribe_flags(bus,prefix,NULL,IPCBUS_REG_MONITOR,cb,userdata);
 }
 
 int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata){
@@ -409,28 +435,42 @@ int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_c
 	return do_register(bus,path,name,REC_METHOD,0,(void*)cb,userdata);
 }
 
-static int send_payload(int channel,const payload*p){
+uint64_t ipcbus_bus_id(int bus){
+	ipcbus_lib*lib=find_bus(bus);
+	return lib?lib->id:0;
+}
+
+static int send_payload(int channel,uint64_t to,const payload*p){
 	struct ipcbus_send_args a={
 		.data=(uintptr_t)p->data,
 		.len=(uint32_t)p->len,
 		.fds=(uintptr_t)p->fds,
 		.nfds=p->nfds,
+		.to=to,
 	};
 	return ipcbus_sys_send(channel,&a)<0?-1:0;
 }
 
-int ipcbus_send_channel(int channel,const ipcbus_value*event){
+int ipcbus_send_channel_to(int channel,uint64_t bus,const ipcbus_value*event){
 	ipcbus_lib*lib;
 	payload p;
 	if(!find_rec(channel,&lib))return -1;
 	if(from_tree(lib,event,&p))return -1;
-	return send_payload(channel,&p);
+	return send_payload(channel,bus,&p);
+}
+
+int ipcbus_send_channel_to_writer(int channel,uint64_t bus,ipcbus_writer*w){
+	payload p;
+	if(from_writer(w,&p))return -1;
+	return send_payload(channel,bus,&p);
+}
+
+int ipcbus_send_channel(int channel,const ipcbus_value*event){
+	return ipcbus_send_channel_to(channel,0,event);
 }
 
 int ipcbus_send_channel_writer(int channel,ipcbus_writer*w){
-	payload p;
-	if(from_writer(w,&p))return -1;
-	return send_payload(channel,&p);
+	return ipcbus_send_channel_to_writer(channel,0,w);
 }
 
 /*
@@ -760,6 +800,13 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->sid=h->sid;
 	msg->seq=h->seq;
 	msg->status=h->status;
+	msg->bus=h->bus;
+	msg->flags=h->flags;
+	if(h->name_len){
+		msg->path=(const char*)h+h->name_off;
+		msg->name=msg->path+strlen(msg->path)+1;
+		msg->kind=h->kind;
+	}
 }
 
 static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
@@ -767,6 +814,13 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 	ipcbus_message msg;
 	ipcbus_fdset fds;
 	message_of(lib,ent,&msg,&fds);
+	// a monitor's copy of a call or answer is only looked at
+	if(msg.flags&IPCBUS_MSGF_MONITOR){
+		if(rec&&!rec->dead&&rec->kind==REC_SUB)rec->cb.event(lib->fd,rec->fd,&msg,rec->userdata);
+		close_untaken(&fds);
+		if(ent->off!=IPCBUS_OFF_NONE)queue_release(lib,ent->handle);
+		return;
+	}
 	switch(ent->type){
 		case IPCBUS_MSG_CALL:{
 			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);

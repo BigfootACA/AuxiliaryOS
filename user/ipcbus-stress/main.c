@@ -20,6 +20,9 @@
  *   propclient  properties read, written and watched; values checked, a
  *               watcher's versions only going up, and reads never going
  *               back while a watch keeps the name
+ *   watcher     names watched, events and changes taken by prefix, and
+ *               everything monitored, all opened and closed again; each
+ *               message checked for the name it is about
  *
  * Every answer and event is checked. What may fail is only what a server
  * dying or being slow explains, ENOENT, ECONNRESET, ETIMEDOUT and the like,
@@ -68,11 +71,11 @@
 #define NAMES_PATH "/stress/names"
 #define PROP_PATH "/stress/prop"
 
-typedef enum role{R_SERVER,R_MTSERVER,R_CLIENT,R_MTCLIENT,R_PUBLISHER,R_SUBSCRIBER,R_NAMER,R_PROPOWNER,R_PROPCLIENT,ROLES}role;
-static const char*const role_names[ROLES]={"server","mtserver","client","mtclient","publisher","subscriber","namer","propowner","propclient"};
+typedef enum role{R_SERVER,R_MTSERVER,R_CLIENT,R_MTCLIENT,R_PUBLISHER,R_SUBSCRIBER,R_NAMER,R_PROPOWNER,R_PROPCLIENT,R_WATCHER,ROLES}role;
+static const char*const role_names[ROLES]={"server","mtserver","client","mtclient","publisher","subscriber","namer","propowner","propclient","watcher"};
 // how many of each, the ones that only use names the others made times the scale given
-static const unsigned role_count[ROLES]={SERVERS,1,CLIENTS,MTCLIENTS,PUBLISHERS,SUBSCRIBERS,NAMERS,PROP_OWNERS,PROP_CLIENTS};
-static const bool role_scales[ROLES]={false,false,true,true,false,true,true,false,true};
+static const unsigned role_count[ROLES]={SERVERS,1,CLIENTS,MTCLIENTS,PUBLISHERS,SUBSCRIBERS,NAMERS,PROP_OWNERS,PROP_CLIENTS,2};
+static const bool role_scales[ROLES]={false,false,true,true,false,true,true,false,true,false};
 
 /*
  * Errors that servers dying and coming back, or being slow, explain, and
@@ -88,6 +91,7 @@ typedef struct counters{
 	uint64_t sends,events,lost,hangups;
 	uint64_t names,resubscribed,rebuilt;
 	uint64_t prop_reads,prop_writes,prop_owner_writes,prop_changes,prop_reviews,prop_remade;
+	uint64_t watched_names,watched_events,watched_changes,monitored;
 	uint64_t errors[E_COUNT];
 	uint64_t fails;
 }counters;
@@ -1104,6 +1108,71 @@ static void run_propclient(void){
 	if(open_fds()!=fds)fail("descriptors left open",0,(long)open_fds()-(long)fds);
 }
 
+/* -------------------------------------------------------------- watchers */
+
+enum{W_NAMES,W_EVENTS,W_CHANGES,W_MONITOR,WATCHES};
+static const char*const watch_prefix[WATCHES]={"/stress","/stress/ch",PROP_PATH,"/stress"};
+
+static bool path_under(const char*path,const char*prefix){
+	size_t len=strlen(prefix);
+	return !strncmp(path,prefix,len)&&(!path[len]||path[len]=='/');
+}
+
+static void on_watched(int bus,int sub,const ipcbus_message*msg,void*ud){
+	unsigned what=(unsigned)(uintptr_t)ud;
+	int64_t n;
+	(void)bus;(void)sub;
+	if(msg->type==IPCBUS_MSG_LOST)return;
+	if(!msg->path||!msg->name||!*msg->name||!path_under(msg->path,watch_prefix[what]))
+		fail("a message not about a name under its prefix",0,msg->type);
+	switch(what){
+		case W_NAMES:
+			if((msg->type!=IPCBUS_MSG_UP&&msg->type!=IPCBUS_MSG_HANGUP)||msg->kind<IPCBUS_OBJ_CHANNEL||msg->kind>IPCBUS_OBJ_PROPERTY)
+				fail("a name watched comes or goes wrong",0,msg->type);
+			count(watched_names,1);
+		break;
+		case W_EVENTS:
+			if(msg->type!=IPCBUS_MSG_EVENT||msg->kind!=IPCBUS_OBJ_CHANNEL)fail("an event by prefix",0,msg->type);
+			count(watched_events,1);
+		break;
+		case W_CHANGES:
+			if(msg->type!=IPCBUS_MSG_CHANGED||msg->kind!=IPCBUS_OBJ_PROPERTY||!prop_value_ok(msg->value,&n))
+				fail("a change by prefix",0,msg->type);
+			count(watched_changes,1);
+		break;
+		default:
+			if(!(msg->flags&IPCBUS_MSGF_MONITOR))fail("a monitor's copy unflagged",0,msg->type);
+			count(monitored,1);
+		break;
+	}
+}
+
+static void run_watcher(void){
+	unsigned fds=open_fds();
+	int bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MAX),subs[WATCHES];
+	if(bus<0)fail("ipcbus_create",errno,0);
+	for(unsigned i=0;i<WATCHES;i++)subs[i]=-1;
+	while(!over()){
+		unsigned i=below(&rng,WATCHES);
+		if(ipcbus_poll(bus,(int)below(&rng,10))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);
+		if(below(&rng,8))continue;
+		if(subs[i]>=0){
+			ipcbus_close(subs[i]);
+			subs[i]=-1;
+			continue;
+		}
+		switch(i){
+			case W_NAMES:subs[i]=ipcbus_watch_names(bus,watch_prefix[i],on_watched,(void*)(uintptr_t)i);break;
+			case W_EVENTS:subs[i]=ipcbus_subscribe_prefix(bus,watch_prefix[i],on_watched,(void*)(uintptr_t)i);break;
+			case W_CHANGES:subs[i]=ipcbus_watch_properties(bus,watch_prefix[i],on_watched,(void*)(uintptr_t)i);break;
+			default:subs[i]=ipcbus_monitor(bus,watch_prefix[i],on_watched,(void*)(uintptr_t)i);break;
+		}
+		if(subs[i]<0)fail("subscribe by prefix",errno,i);
+	}
+	ipcbus_destroy(bus);
+	if(open_fds()!=fds)fail("descriptors left open",0,(long)open_fds()-(long)fds);
+}
+
 /* ----------------------------------------------------------- controller */
 
 typedef struct child{
@@ -1143,6 +1212,7 @@ static pid_t spawn(child*c){
 		case R_NAMER:run_namer();break;
 		case R_PROPOWNER:run_propowner();break;
 		case R_PROPCLIENT:run_propclient();break;
+		case R_WATCHER:run_watcher();break;
 		default:break;
 	}
 	fflush(stdout);
@@ -1225,6 +1295,9 @@ static void summary(unsigned seconds){
 	printf("ipcbus stress: properties read %llu written %llu by owners %llu changes seen %llu reviewed %llu made %llu\n",
 		(unsigned long long)c.prop_reads,(unsigned long long)c.prop_writes,(unsigned long long)c.prop_owner_writes,
 		(unsigned long long)c.prop_changes,(unsigned long long)c.prop_reviews,(unsigned long long)c.prop_remade);
+	printf("ipcbus stress: watched names %llu events %llu changes %llu monitored %llu\n",
+		(unsigned long long)c.watched_names,(unsigned long long)c.watched_events,
+		(unsigned long long)c.watched_changes,(unsigned long long)c.monitored);
 	printf("ipcbus stress: expected errors:");
 	for(int i=0;i<E_COUNT;i++)printf(" %s %llu",expected_names[i],(unsigned long long)c.errors[i]);
 	printf("\n");
