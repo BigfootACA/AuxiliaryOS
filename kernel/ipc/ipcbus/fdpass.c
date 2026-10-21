@@ -221,6 +221,27 @@ int ipcbus_prepare(uint8_t*data,size_t len,file*const*files,uint16_t nfiles,file
  * Every in-flight reference is dropped either way: the ones that did not
  * fit are lost, as with a truncated SCM_RIGHTS.
  */
+size_t ipcbus_files_reserve(size_t n,int32_t*fds){
+	size_t got=0;
+	for(int fd;got<n&&(fd=fd_reserve(0))>=0;got++)fds[got]=fd;
+	return got;
+}
+
+void ipcbus_files_unreserve(const int32_t*fds,size_t n){
+	for(size_t i=0;i<n;i++)fd_unreserve(fds[i]);
+}
+
+void ipcbus_files_place(file**files,size_t n,const int32_t*fds,size_t nfds,uint32_t flags){
+	for(size_t i=0;i<n;i++){
+		if(i<nfds){
+			file*f=file_ref(files[i]);
+			if(fd_install_reserved(fds[i],f,(flags&IPCBUS_CLOEXEC)?FD_CLOEXEC:0)<0)file_unref(f);
+		}
+		drop(files[i]);
+		files[i]=NULL;
+	}
+}
+
 size_t ipcbus_files_install(file**files,size_t n,uint32_t flags,int32_t*fds){
 	size_t installed=0;
 	for(size_t i=0;i<n;i++){

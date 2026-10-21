@@ -33,6 +33,7 @@ ipcbus_method*ipcbus_method_get(ipcbus_method*m){
 void ipcbus_method_put(ipcbus_method*m){
 	if(!m||__atomic_sub_fetch(&m->refs,1,__ATOMIC_ACQ_REL))return;
 	ipcbus_entry_put(m->entry);
+	ipcbus_name_uncharge(m->charged);
 	ipcbus_conn_put(m->conn);
 	if(m->bus)file_unref(m->bus);
 	ipcbus_pvalue_put(m->desc);
@@ -94,17 +95,24 @@ bool ipcbus_method_owns(ipcbus_method*m){
 int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	ipcbus_method*m;
 	ipcbus_entry*e;
+	uint32_t charged;
 	int r;
 	*out=NULL;
 	// kernel methods neither queue nor give way
 	if(flags&~NAME_FLAGS||(flags&&(fn||!conn)))return EINVAL;
-	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e)))return r;
+	if((r=ipcbus_name_charge(&charged)))return r;
+	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
+		ipcbus_name_uncharge(charged);
+		return r;
+	}
 	if(!(m=ipcbus_method_new(conn,e,cookie,fn,priv))){
 		ipcbus_entry_put(e);
+		ipcbus_name_uncharge(charged);
 		return ENOMEM;
 	}
-	// the method holds its own reference now
+	// the method holds its own reference now, and gives the charge back with it
 	ipcbus_entry_put(e);
+	m->charged=charged;
 	m->flags=flags;
 	m->bus=bus?file_ref(bus):NULL;
 	if(conn)ipcbus_sender_current(&m->owner,conn);

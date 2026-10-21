@@ -1450,6 +1450,133 @@ static void test_fd_quota(int bus){
 	}
 }
 
+/* ------------------------------------------------------------ name quota */
+
+#define QUOTA "/ktest/quota"
+#define QUOTA_FILLER 1101
+#define QUOTA_HOLDER 1102
+// as many names as one user may hold
+#define QUOTA_NAMES 65536U
+
+static int quota_to_filler[2],quota_from_filler[2],quota_to_holder[2],quota_from_holder[2];
+
+static bool quota_wait(int fd){
+	char c;
+	return read(fd,&c,1)==1;
+}
+
+static bool quota_tell(int fd){
+	return write(fd,"g",1)==1;
+}
+
+static int quota_prop(int bus,unsigned i,uint32_t flags){
+	char name[16];
+	ipcbus_value*v=ipcbus_value_int(i);
+	int prop;
+	snprintf(name,sizeof(name),"p%u",i);
+	prop=ipcbus_create_property(bus,QUOTA,name,flags,v,NULL,NULL);
+	ipcbus_value_free(v);
+	return prop;
+}
+
+/*
+ * Holds every name it may, its properties left behind and a channel, then
+ * lets the channel go while another user still subscribes to it: the name
+ * stays, but no longer counts against it.
+ */
+// the ends of the pipes nobody here uses closed, so that one gone is read as gone
+static void quota_keep(int keep_read,int keep_write){
+	int*all[]={quota_to_filler,quota_from_filler,quota_to_holder,quota_from_holder};
+	for(size_t i=0;i<sizeof(all)/sizeof(*all);i++)for(int end=0;end<2;end++){
+		int fd=all[i][end];
+		if(fd>=0&&fd!=keep_read&&fd!=keep_write){
+			close(fd);
+			all[i][end]=-1;
+		}
+	}
+}
+
+static int as_quota_filler(void){
+	int bus,ch,prop,r=0;
+	unsigned made=0;
+	quota_keep(quota_to_filler[0],quota_from_filler[1]);
+	if(setgroups(0,NULL)||setresgid(QUOTA_FILLER,QUOTA_FILLER,QUOTA_FILLER)||setresuid(QUOTA_FILLER,QUOTA_FILLER,QUOTA_FILLER))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	for(;made<QUOTA_NAMES-1;made++){
+		if((prop=quota_prop(bus,made,IPCBUS_PROP_PERSISTENT))<0)break;
+		ipcbus_close(prop);
+	}
+	if(made<QUOTA_NAMES-1){
+		fprintf(stderr,"  %u names made, then: %s\n",made,strerror(errno));
+		r=3;
+	}
+	else if((ch=ipcbus_create_channel(bus,QUOTA,"Shared"))<0)r=4;
+	else{
+		errno=0;
+		if(quota_prop(bus,made,0)>=0||errno!=EDQUOT)r=5;
+		else if(!quota_tell(quota_from_filler[1])||!quota_wait(quota_to_filler[0]))r=6;
+		else{
+			ipcbus_close(ch);
+			if((prop=quota_prop(bus,made,0))<0)r=7;
+			else ipcbus_close(prop);
+		}
+	}
+	// each taken over without the flag goes with it
+	for(unsigned i=0;i<made;i++)if((prop=quota_prop(bus,i,0))>=0)ipcbus_close(prop);
+	ipcbus_destroy(bus);
+	return r;
+}
+
+static int as_quota_holder(void){
+	int bus,sub;
+	quota_keep(quota_to_holder[0],quota_from_holder[1]);
+	if(setgroups(0,NULL)||setresgid(QUOTA_HOLDER,QUOTA_HOLDER,QUOTA_HOLDER)||setresuid(QUOTA_HOLDER,QUOTA_HOLDER,QUOTA_HOLDER))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	if((sub=ipcbus_subscribe(bus,QUOTA,"Shared",on_nothing,NULL))<0)return 3;
+	if(!quota_tell(quota_from_holder[1])||!quota_wait(quota_to_holder[0]))return 4;
+	ipcbus_close(sub);
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+static int quota_reap(pid_t pid){
+	int status=0;
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+// a name counts against each user holding it, not whoever made it first
+static void test_name_quota(int bus){
+	int64_t before=entries_now(bus);
+	pid_t filler,holder=-1;
+	int rf,rh=0;
+	if(pipe(quota_to_filler)||pipe(quota_from_filler)||pipe(quota_to_holder)||pipe(quota_from_holder))return;
+	// what outlives its process is only made where the user was given the path
+	check(!ipcbus_set_policy(bus,QUOTA,QUOTA_FILLER,-1),"root gives the filler a path to leave names in");
+	if(!(filler=fork()))_exit(as_quota_filler());
+	// the child's ends are the child's: here they would keep a pipe open after it went
+	close(quota_to_filler[0]);
+	close(quota_from_filler[1]);
+	quota_to_filler[0]=quota_from_filler[1]=-1;
+	// once the filler holds all it may, the holder subscribes to its channel, which the filler then lets go
+	if(filler>0&&quota_wait(quota_from_filler[0])&&(holder=fork())==0)_exit(as_quota_holder());
+	close(quota_to_holder[0]);
+	close(quota_from_holder[1]);
+	quota_to_holder[0]=quota_from_holder[1]=-1;
+	if(holder>0&&quota_wait(quota_from_holder[0]))(void)quota_tell(quota_to_filler[1]);
+	else if(filler>0)kill(filler,SIGKILL);
+	rf=quota_reap(filler);
+	if(holder>0){
+		(void)quota_tell(quota_to_holder[1]);
+		rh=quota_reap(holder);
+	}
+	if(rf||rh)printf("  the filler failed at %d, the holder at %d\n",rf,rh);
+	check(!rf&&!rh,"a user holds 65536 names, and one let go is its again though another user still keeps it");
+	check(entries_now(bus)==before,"and all of them are gone after");
+	(void)ipcbus_remove_policy(bus,QUOTA);
+	quota_keep(-1,-1);
+}
+
 /* ------------------------------------------------------------ permissions */
 
 #define PERM "/ktest/perm"
@@ -1651,6 +1778,7 @@ void test_ipcbus(void){
 	test_monitor_delegated(bus);
 	test_answer_first(bus);
 	test_fd_quota(bus);
+	test_name_quota(bus);
 	test_deep_description(bus);
 	test_name_tree(bus);
 	test_perm(bus);

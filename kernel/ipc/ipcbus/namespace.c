@@ -28,10 +28,13 @@ static hashmap names=hashmap_initiator;
 static size_t path_nodes;
 
 /*
- * How many names each user other than root has made, under ipcbus_ns_lock:
+ * How many names each user other than root holds, under ipcbus_ns_lock:
  * a fixed table, so a name is counted with nothing allocated under the
  * lock. Anyone may make names by subscribing to ones nobody holds, and
- * would otherwise fill the table for everyone.
+ * would otherwise fill the table for everyone. Each holder counts against
+ * its own user, not the name against whoever made it first: a name kept
+ * by others' subscriptions would else stay counted against a user who no
+ * longer holds it, for as long as they cared to keep it.
  */
 static struct{uint32_t uid;uint32_t count;}makers[IPCBUS_ENTRY_USERS];
 
@@ -47,21 +50,27 @@ static typeof(makers[0])*maker_slot_locked(uint32_t uid,bool make){
 	return free_slot;
 }
 
-// whether the current task may make one more name: 0, or why not
-static int maker_charge_locked(uint32_t*uid){
+int ipcbus_name_charge(uint32_t*uid){
 	task*t=task_current();
 	typeof(makers[0])*slot;
+	int r=0;
 	*uid=t&&t->mm?t->euid:0;
 	if(!*uid)return 0;
-	if(!(slot=maker_slot_locked(*uid,true)))return ENOSPC;
-	if(slot->count>=IPCBUS_ENTRIES_UID_MAX)return EDQUOT;
-	slot->count++;
-	return 0;
+	spinlock_lock(&ipcbus_ns_lock);
+	if(!(slot=maker_slot_locked(*uid,true)))r=ENOSPC;
+	else if(slot->count>=IPCBUS_ENTRIES_UID_MAX)r=EDQUOT;
+	else slot->count++;
+	spinlock_unlock(&ipcbus_ns_lock);
+	if(r)*uid=0;
+	return r;
 }
 
-static void maker_uncharge_locked(uint32_t uid){
+void ipcbus_name_uncharge(uint32_t uid){
 	typeof(makers[0])*slot;
-	if(uid&&(slot=maker_slot_locked(uid,false)))slot->count--;
+	if(!uid)return;
+	spinlock_lock(&ipcbus_ns_lock);
+	if((slot=maker_slot_locked(uid,false))&&!WARN_ON(!slot->count))slot->count--;
+	spinlock_unlock(&ipcbus_ns_lock);
 }
 
 static uint64_t sip_key[2];
@@ -373,11 +382,6 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 			if(r)break;
 			continue;
 		}
-		// counted against who makes it, before anything is put in
-		if((r=maker_charge_locked(&fresh->maker))){
-			spinlock_unlock(&ipcbus_ns_lock);
-			break;
-		}
 		// the nodes from "/" down, the missing ones from the pool, then the entry off the last
 		up=NULL;
 		for(size_t i=0;i<ncut;i++){
@@ -429,7 +433,6 @@ void ipcbus_entry_put(ipcbus_entry*e){
 			ipcbus_entry*dir=x->dir;
 			hashmap_del(&names,&x->hnode,x->hash);
 			if(x->kind==IPCBUS_KIND_PATH)path_nodes--;
-			else maker_uncharge_locked(x->maker);
 			gone[n++]=x;
 			if(!dir)break;
 			list_queue_remove(&dir->below,&x->inode);

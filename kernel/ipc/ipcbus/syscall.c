@@ -594,15 +594,21 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 			a->reply_handle=ipcbus_conn_give(conn,p->spill);
 			p->spill=NULL;
 		}
-		// descriptors only with an answer that arrived, else the call drops them
+		/*
+		 * Descriptors only with an answer that arrived, else the call drops
+		 * them; and only once their numbers reached the caller, which until
+		 * then are set aside with nothing behind them: one closed by number
+		 * would be whatever another thread opened there meanwhile.
+		 */
 		if(!r){
-			a->reply_nfds=(uint32_t)ipcbus_files_install(p->files,want,a->flags,fds);
-			ipcbus_files_put(p->files+want,p->nfiles-want);
-			p->nfiles=0;
-			if(a->reply_nfds&&(r=mm_copy_to_user(mm,(uintn_t)a->reply_fds,fds,a->reply_nfds*sizeof(fds[0])))){
-				for(size_t i=0;i<a->reply_nfds;i++)fd_close(fds[i]);
-				a->reply_nfds=0;
+			size_t n=ipcbus_files_reserve(want,fds);
+			if(n&&(r=mm_copy_to_user(mm,(uintn_t)a->reply_fds,fds,n*sizeof(fds[0])))){
+				ipcbus_files_unreserve(fds,n);
+				n=0;
 			}
+			ipcbus_files_place(p->files,p->nfiles,fds,n,a->flags);
+			p->nfiles=0;
+			a->reply_nfds=(uint32_t)n;
 		}
 	}
 	ipcbus_pending_put(p);
@@ -613,6 +619,7 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
 	struct ipcbus_call_args a;
 	mm_struct*mm=current_mm();
+	uint64_t started=timer_read_milliseconds();
 	ipcbus_method*m;
 	ipcbus_conn*conn;
 	perm_cred cred;
@@ -636,6 +643,11 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	a.reply_nfds=0;
 	a.reply_flags=0;
 	if(!(r=find_method(path,name,&cred,a.flags,a.timeout_ms,&m))){
+		// the call's time is the whole of it: what waiting for the method to be started took is gone from it
+		if(a.timeout_ms>0){
+			uint64_t spent=timer_read_milliseconds()-started;
+			a.timeout_ms=spent>=(uint64_t)a.timeout_ms?1:a.timeout_ms-(int32_t)spent;
+		}
 		if(a.flags&IPCBUS_CALL_NOREPLY)r=call_oneway(conn,m,mm,&cred,&a);
 		else r=m->fn?call_kernel(conn,m,mm,&cred,&a):call_user(conn,m,mm,&a);
 		ipcbus_method_put(m);

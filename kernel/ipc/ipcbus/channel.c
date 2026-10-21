@@ -50,6 +50,7 @@ ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub){
 void ipcbus_sub_put(ipcbus_sub*sub){
 	if(!sub||__atomic_sub_fetch(&sub->refs,1,__ATOMIC_ACQ_REL))return;
 	ipcbus_entry_put(sub->entry);
+	ipcbus_name_uncharge(sub->charged);
 	ipcbus_conn_put(sub->conn);
 	if(sub->bus)file_unref(sub->bus);
 	free(sub->prefix);
@@ -153,7 +154,9 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(!(ch=zalloc(sizeof(*ch))))return ENOMEM;
 	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
 	ipcbus_perm_init(&ch->perm,bus?&ch->owner:NULL,mode);
-	if((r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
+	if((r=ipcbus_name_charge(&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
+		ipcbus_name_uncharge(ch->charged);
+		ipcbus_perm_fini(&ch->perm);
 		free(ch);
 		return r;
 	}
@@ -161,6 +164,8 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(e->ch){
 		spinlock_unlock(&e->lock);
 		ipcbus_entry_put(e);
+		ipcbus_name_uncharge(ch->charged);
+		ipcbus_perm_fini(&ch->perm);
 		free(ch);
 		return EEXIST;
 	}
@@ -183,6 +188,7 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	ipcbus_entry_changed_locked(e,false);
 	spinlock_unlock(&e->lock);
 	ipcbus_entry_put(e);
+	ipcbus_name_uncharge(ch->charged);
 	if(ch->bus)file_unref(ch->bus);
 	ipcbus_pvalue_put(ch->desc);
 	ipcbus_perm_fini(&ch->perm);
@@ -212,13 +218,21 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	ipcbus_pvalue*first=NULL;
 	ipcbus_sub*sub;
 	ipcbus_entry*e;
+	uint32_t charged;
 	int r;
 	*out=NULL;
-	if((r=ipcbus_entry_get(kind,path,name,true,&e)))return r;
+	if((r=ipcbus_name_charge(&charged)))return r;
+	if((r=ipcbus_entry_get(kind,path,name,true,&e))){
+		ipcbus_name_uncharge(charged);
+		return r;
+	}
 	if(!(sub=ipcbus_sub_new(conn,e,cookie))){
 		ipcbus_entry_put(e);
+		ipcbus_name_uncharge(charged);
 		return ENOMEM;
 	}
+	// given back with it, whichever way it goes from here
+	sub->charged=charged;
 	sub->bus=bus?file_ref(bus):NULL;
 	// a watcher's first value goes ahead of every write that follows it
 	if(watch&&(r=mutex_lock(&e->wlock))){

@@ -228,7 +228,11 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 	}
 	if(len<=call->cap&&!call->to_pool){
 		if(call->kreply)memcpy(call->kreply,buf,len);
-		else if(len&&(r=mm_copy_to_user(call->mm,call->ureply,buf,len)))return r;
+		else if(len&&(r=mm_copy_to_user(call->mm,call->ureply,buf,len))){
+			// the caller's buffer took none of it, which the caller is told, as a bus method's is
+			call->reply_error=r;
+			return r;
+		}
 	}else if(call->caller&&!call->caller->kernel){
 		ipcbus_msg msg={
 			.type=IPCBUS_MSG_REPLY,
@@ -242,6 +246,8 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 			return r;
 		}
 	}else return EMSGSIZE;
+	// an answer that went is the answer, whatever one tried before it could not
+	call->reply_error=0;
 	call->replied=true;
 	return 0;
 }

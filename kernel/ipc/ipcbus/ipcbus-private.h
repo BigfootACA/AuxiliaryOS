@@ -265,8 +265,6 @@ struct ipcbus_entry{
 	ipcbus_entry*dir;
 	list inode;
 	list_queue below;
-	// who made it, which it counts against while it is there; 0 for root and the kernel
-	uint32_t maker;
 	const char*name;
 	size_t keylen;
 	// "path\0name\0", a path's node having no name
@@ -282,6 +280,8 @@ struct ipcbus_channel{
 	ipcbus_pvalue*desc;
 	// read: to receive its events
 	ipcbus_perm perm;
+	// the user its name is counted against, 0 for none
+	uint32_t charged;
 };
 
 // ipcbus_method.nbits: what a method's record of its name has to report
@@ -354,6 +354,8 @@ struct ipcbus_sub{
 	 */
 	ipcbus_subctl ctl[2];
 	uint8_t last;
+	// the user its name is counted against, 0 for none
+	uint32_t charged;
 };
 
 struct ipcbus_method{
@@ -387,6 +389,8 @@ struct ipcbus_method{
 	unsigned active;
 	bool kdead;
 	wait_queue idle;
+	// the user its name is counted against, 0 for none
+	uint32_t charged;
 };
 
 enum ipcbus_pending_state{
@@ -486,6 +490,8 @@ struct ipcbus_property{
 	ipcbus_pvalue*desc;
 	// read: to read and watch it; write: to write it as anyone but its owner
 	ipcbus_perm perm;
+	// the user its name is counted against, 0 for none: its owner's, left behind or not
+	uint32_t charged;
 };
 
 /*
@@ -640,6 +646,13 @@ extern int ipcbus_sub_flags(uint32_t flags,uint8_t*mode,uint8_t*kind);
 extern int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out);
 extern ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e);
 extern void ipcbus_entry_put(ipcbus_entry*e);
+/*
+ * One more name held by the current task's user, as a channel, method,
+ * subscription or property it makes: 0 with *uid whom to give it back to,
+ * 0 for root and the kernel, or EDQUOT, or ENOSPC with too many users.
+ */
+extern int ipcbus_name_charge(uint32_t*uid);
+extern void ipcbus_name_uncharge(uint32_t uid);
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
 // whether a checked value is an error answer's, {"error": STRING, "message": STRING}
@@ -827,5 +840,14 @@ extern void ipcbus_files_uncharge(uint32_t uid,size_t n);
 // the user the current task sends as, root for the kernel
 extern uint32_t ipcbus_files_sender(void);
 extern size_t ipcbus_files_install(file**files,size_t n,uint32_t flags,int32_t*fds);
+/*
+ * In two steps, for numbers that go out before anything is behind them: up
+ * to n numbers set aside, how many; then the first nfds of files put at
+ * them, every in-flight reference of the n dropped either way. Numbers set
+ * aside and not used are given back with ipcbus_files_unreserve.
+ */
+extern size_t ipcbus_files_reserve(size_t n,int32_t*fds);
+extern void ipcbus_files_unreserve(const int32_t*fds,size_t n);
+extern void ipcbus_files_place(file**files,size_t n,const int32_t*fds,size_t nfds,uint32_t flags);
 
 #endif
