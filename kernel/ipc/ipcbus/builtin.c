@@ -182,7 +182,7 @@ static int list_names(ipcbus_kcall*call,void*priv){
 	}
 	if(ipcbus_check_path(prefix))return -EINVAL;
 	// as many as there are, once there is room for them all
-	while((n=ipcbus_entry_collect(prefix,found,cap,&total)),total>cap){
+	while((n=ipcbus_entry_collect(prefix,true,found,cap,&total)),total>cap){
 		while(n)ipcbus_entry_put(found[--n]);
 		free(found);
 		cap=total+16;

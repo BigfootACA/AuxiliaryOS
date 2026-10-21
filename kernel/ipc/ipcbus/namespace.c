@@ -2,15 +2,70 @@
 /*
  * IPCBUS names
  *
- * One flat table of (kind, path, name). The namespace is open: anyone may
+ * One table of (kind, path, name). The namespace is open: anyone may
  * take a name nobody holds. Channels, methods and properties are separate
  * kinds, so a path can have one of each by the same name.
+ *
+ * Every path in use has a node in the table too, of kind IPCBUS_KIND_PATH,
+ * which the names right under it and the nodes of the paths right below
+ * it hang off, so what is under a path is found by walking that much and
+ * no more, however much else there is. A node goes with the last thing
+ * hanging off it.
+ *
+ * The table is hashed with SipHash under a key of the kernel's, so which
+ * names fall together cannot be worked out beforehand: from the timer
+ * until the random number generator is ready, then from that, the table
+ * hashed again once.
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/crypt/hwrng.h>
+#include<kernel/time/timer.h>
 
 spinlock ipcbus_ns_lock=spinlock_initiator;
 static hashmap names=hashmap_initiator;
+// how many of the table's are paths' nodes, under ipcbus_ns_lock
+static size_t path_nodes;
+
+static uint64_t sip_key[2];
+static bool sip_keyed,sip_strong;
+
+static uint64_t rotl(uint64_t x,int b){
+	return (x<<b)|(x>>(64-b));
+}
+
+#define SIPROUND do{ \
+	v0+=v1;v1=rotl(v1,13);v1^=v0;v0=rotl(v0,32); \
+	v2+=v3;v3=rotl(v3,16);v3^=v2; \
+	v0+=v3;v3=rotl(v3,21);v3^=v0; \
+	v2+=v1;v1=rotl(v1,17);v1^=v2;v2=rotl(v2,32); \
+}while(0)
+
+// SipHash-2-4 of in under sip_key, little endian as the CPUs this runs on
+static uint64_t siphash(const uint8_t*in,size_t len){
+	uint64_t v0=UINT64_C(0x736f6d6570736575)^sip_key[0],v1=UINT64_C(0x646f72616e646f6d)^sip_key[1];
+	uint64_t v2=UINT64_C(0x6c7967656e657261)^sip_key[0],v3=UINT64_C(0x7465646279746573)^sip_key[1];
+	uint64_t m,b=(uint64_t)len<<56;
+	size_t i=0;
+	for(;i+8<=len;i+=8){
+		memcpy(&m,in+i,sizeof(m));
+		v3^=m;
+		SIPROUND;
+		SIPROUND;
+		v0^=m;
+	}
+	for(size_t k=0;i+k<len;k++)b|=(uint64_t)in[i+k]<<(8*k);
+	v3^=b;
+	SIPROUND;
+	SIPROUND;
+	v0^=b;
+	v2^=0xff;
+	SIPROUND;
+	SIPROUND;
+	SIPROUND;
+	SIPROUND;
+	return v0^v1^v2^v3;
+}
 
 static bool path_char(char c){
 	return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.';
@@ -80,8 +135,52 @@ int ipcbus_copy_names(mm_struct*mm,uintn_t upath,uintn_t uname,char*path,char*na
 	return ipcbus_check_names(path,name);
 }
 
+// under ipcbus_ns_lock, as the key may change
 static uint64_t key_hash(uint8_t kind,const char*key,size_t keylen){
-	return hash_bytes(key,keylen)^((uint64_t)kind*UINT64_C(0x9E3779B97F4A7C15));
+	if(!sip_keyed){
+		// the best there is this early: only until the generator is ready
+		sip_key[0]=timer_read_tick()^(uint64_t)(uintptr_t)&names;
+		sip_key[1]=rotl(timer_read_tick(),29)^UINT64_C(0x9E3779B97F4A7C15);
+		sip_keyed=true;
+	}
+	return siphash((const uint8_t*)key,keylen)^((uint64_t)kind*UINT64_C(0x9E3779B97F4A7C15));
+}
+
+// every entry put where the key has it now, ipcbus_ns_lock held: nothing allocated
+static void rehash_locked(void){
+	list*all=NULL;
+	for(size_t i=0;i<names.nbuckets;i++){
+		for(list*l=names.buckets[i],*next;l;l=next){
+			next=l->next;
+			l->next=all;
+			all=l;
+		}
+		names.buckets[i]=NULL;
+	}
+	names.count=0;
+	for(list*l=all,*next;l;l=next){
+		ipcbus_entry*e=container_of(l,ipcbus_entry,hnode);
+		next=l->next;
+		l->prev=l->next=NULL;
+		e->hash=key_hash(e->kind,e->key,e->keylen);
+		hashmap_add(&names,l,e->hash);
+	}
+}
+
+// a key from the generator once it is ready, for good
+static void key_strengthen(void){
+	uint64_t k[2];
+	if(__atomic_load_n(&sip_strong,__ATOMIC_ACQUIRE)||!hwrng_random_ready())return;
+	if(hwrng_read_random(k,sizeof(k),true))return;
+	spinlock_lock(&ipcbus_ns_lock);
+	if(!sip_strong){
+		sip_key[0]=k[0];
+		sip_key[1]=k[1];
+		sip_keyed=true;
+		rehash_locked();
+		__atomic_store_n(&sip_strong,true,__ATOMIC_RELEASE);
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
 }
 
 static ipcbus_entry*find_locked(uint8_t kind,const char*key,size_t keylen,uint64_t hash){
@@ -118,15 +217,70 @@ static size_t make_key(char*key,const char*path,const char*name){
 	return plen+nlen+2;
 }
 
+static ipcbus_entry*entry_new(uint8_t kind,const char*key,size_t keylen,size_t plen){
+	ipcbus_entry*e=zalloc(sizeof(*e)+keylen);
+	if(!e)return NULL;
+	memcpy(e->key,key,keylen);
+	e->keylen=keylen;
+	e->name=e->key+plen+1;
+	e->kind=kind;
+	e->lock=(spinlock)spinlock_initiator;
+	mutex_init(&e->wlock,"ipcbus-property");
+	e->waiting=list_queue_initiator;
+	e->appear=wait_queue_initiator("ipcbus-activate");
+	e->subs=list_queue_initiator;
+	e->below=list_queue_initiator;
+	return e;
+}
+
+// the most components a path has, and its nodes with "/"
+#define PATH_DEPTH_MAX (IPCBUS_PATH_MAX/2+1)
+
+/*
+ * The lengths of path's leading parts that are paths themselves, "/"
+ * first and path itself last: the nodes it hangs off, outermost first.
+ */
+static size_t path_cuts(const char*path,size_t plen,size_t*cut){
+	size_t n=0;
+	cut[n++]=1;
+	for(size_t i=1;i<plen;i++)if(path[i]=='/')cut[n++]=i;
+	if(plen>1)cut[n++]=plen;
+	return n;
+}
+
+static ipcbus_entry*find_dir_locked(const char*path,size_t len){
+	char key[IPCBUS_PATH_MAX+2];
+	memcpy(key,path,len);
+	key[len]=key[len+1]=0;
+	return find_locked(IPCBUS_KIND_PATH,key,len+2,key_hash(IPCBUS_KIND_PATH,key,len+2));
+}
+
+// x hangs off dir, ipcbus_ns_lock held
+static void hang_locked(ipcbus_entry*x,ipcbus_entry*dir){
+	x->dir=dir;
+	if(!dir)return;
+	list_queue_push(&dir->below,&x->inode);
+	dir->refs++;
+}
+
 int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out){
 	char key[IPCBUS_PATH_MAX+IPCBUS_NAME_MAX];
-	ipcbus_entry*e,*fresh=NULL;
+	// a node made beforehand for each leading part that had none when looked
+	ipcbus_entry*pool[PATH_DEPTH_MAX+1]={0},*e,*fresh=NULL,*up;
+	size_t cut[PATH_DEPTH_MAX+1],ncut,plen=strlen(path);
+	bool needed[PATH_DEPTH_MAX+1];
 	list**buckets=NULL;
 	size_t keylen=make_key(key,path,name),want=0;
-	uint64_t hash=key_hash(kind,key,keylen);
+	uint64_t hash;
+	int r=0;
 	*out=NULL;
+	key_strengthen();
+	ncut=path_cuts(path,plen,cut);
 	for(;;){
+		size_t missing=0;
+		bool short_of=false;
 		spinlock_lock(&ipcbus_ns_lock);
+		hash=key_hash(kind,key,keylen);
 		if((e=find_locked(kind,key,keylen,hash))){
 			e->refs++;
 			spinlock_unlock(&ipcbus_ns_lock);
@@ -134,23 +288,28 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 		}
 		if(!create){
 			spinlock_unlock(&ipcbus_ns_lock);
-			return ENOENT;
+			r=ENOENT;
+			break;
 		}
 		if(names.count>=IPCBUS_ENTRIES_MAX){
 			spinlock_unlock(&ipcbus_ns_lock);
-			free(fresh);
-			free(buckets);
-			return ENOSPC;
+			r=ENOSPC;
+			break;
 		}
-		if(!names.buckets||names.count+1>names.nbuckets*HASHMAP_LOAD){
+		for(size_t i=0;i<ncut;i++)if((needed[i]=!find_dir_locked(path,cut[i]))){
+			missing++;
+			short_of|=!pool[i];
+		}
+		if(!names.buckets||names.count+missing+1>names.nbuckets*HASHMAP_LOAD){
 			size_t need=names.nbuckets?names.nbuckets*2:64;
+			while(names.count+missing+1>need*HASHMAP_LOAD)need*=2;
 			if(want<need){
 				// allocate with the lock dropped, then look again
 				spinlock_unlock(&ipcbus_ns_lock);
 				free(buckets);
 				if(!(buckets=zalloc(need*sizeof(list*)))){
-					free(fresh);
-					return ENOMEM;
+					r=ENOMEM;
+					break;
 				}
 				want=need;
 				continue;
@@ -158,34 +317,47 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 			// whichever array is no longer in use is freed at the end
 			buckets=grow_locked(buckets,want);
 		}
-		if(!fresh){
+		if(!fresh||short_of){
 			spinlock_unlock(&ipcbus_ns_lock);
-			if(!(fresh=zalloc(sizeof(*fresh)+keylen))){
-				free(buckets);
-				return ENOMEM;
+			if(!fresh&&!(fresh=entry_new(kind,key,keylen,plen)))r=ENOMEM;
+			// the nodes of the leading parts that had none, as they will hang
+			for(size_t i=0;i<ncut&&!r;i++)if(needed[i]&&!pool[i]){
+				char dkey[IPCBUS_PATH_MAX+2];
+				memcpy(dkey,path,cut[i]);
+				dkey[cut[i]]=dkey[cut[i]+1]=0;
+				if(!(pool[i]=entry_new(IPCBUS_KIND_PATH,dkey,cut[i]+2,cut[i])))r=ENOMEM;
 			}
-			memcpy(fresh->key,key,keylen);
-			fresh->keylen=keylen;
-			fresh->name=fresh->key+strlen(path)+1;
-			fresh->hash=hash;
-			fresh->kind=kind;
-			fresh->lock=(spinlock)spinlock_initiator;
-			mutex_init(&fresh->wlock,"ipcbus-property");
-			fresh->waiting=list_queue_initiator;
-			fresh->appear=wait_queue_initiator("ipcbus-activate");
-			fresh->subs=list_queue_initiator;
+			if(r)break;
 			continue;
+		}
+		// the nodes from "/" down, the missing ones from the pool, then the entry off the last
+		up=NULL;
+		for(size_t i=0;i<ncut;i++){
+			ipcbus_entry*d=find_dir_locked(path,cut[i]);
+			if(!d){
+				d=pool[i];
+				pool[i]=NULL;
+				d->hash=key_hash(IPCBUS_KIND_PATH,d->key,d->keylen);
+				hashmap_add(&names,&d->hnode,d->hash);
+				hang_locked(d,up);
+				path_nodes++;
+			}
+			up=d;
 		}
 		e=fresh;
 		fresh=NULL;
 		e->refs=1;
+		e->hash=hash;
 		hashmap_add(&names,&e->hnode,hash);
+		hang_locked(e,up);
 		spinlock_unlock(&ipcbus_ns_lock);
 		break;
 	}
-	// a table that lost the race, or the one a grow replaced
+	// a table that lost the race, or the one a grow replaced, and nodes not needed after all
 	free(fresh);
 	free(buckets);
+	for(size_t i=0;i<ncut;i++)free(pool[i]);
+	if(r)return r;
 	*out=e;
 	return 0;
 }
@@ -199,18 +371,31 @@ ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e){
 }
 
 void ipcbus_entry_put(ipcbus_entry*e){
-	bool last;
+	ipcbus_entry*gone[PATH_DEPTH_MAX+2];
+	size_t n=0;
 	if(!e)return;
 	spinlock_lock(&ipcbus_ns_lock);
-	if((last=!--e->refs))hashmap_del(&names,&e->hnode,e->hash);
+	if(!--e->refs){
+		// it goes, and every node that held nothing but it on the way up
+		for(ipcbus_entry*x=e;;){
+			ipcbus_entry*dir=x->dir;
+			hashmap_del(&names,&x->hnode,x->hash);
+			if(x->kind==IPCBUS_KIND_PATH)path_nodes--;
+			gone[n++]=x;
+			if(!dir)break;
+			list_queue_remove(&dir->below,&x->inode);
+			if(--dir->refs)break;
+			x=dir;
+		}
+	}
 	spinlock_unlock(&ipcbus_ns_lock);
-	if(last)free(e);
+	while(n)free(gone[--n]);
 }
 
 size_t ipcbus_entry_count(void){
 	size_t count;
 	spinlock_lock(&ipcbus_ns_lock);
-	count=names.count;
+	count=names.count-path_nodes;
 	spinlock_unlock(&ipcbus_ns_lock);
 	return count;
 }
@@ -231,18 +416,30 @@ bool ipcbus_path_under(const ipcbus_entry*e,const char*prefix,size_t len){
 	return plen>=len&&!memcmp(e->key,prefix,len)&&(plen==len||e->key[len]=='/');
 }
 
-size_t ipcbus_entry_collect(const char*prefix,ipcbus_entry**out,size_t cap,size_t*total){
-	size_t len=strlen(prefix),n=0,all=0;
-	spinlock_lock(&ipcbus_ns_lock);
-	for(size_t i=0;i<names.nbuckets;i++)for(list*l=names.buckets[i];l;l=list_next(l)){
-		ipcbus_entry*e=container_of(l,ipcbus_entry,hnode);
-		if(!ipcbus_path_under(e,prefix,len))continue;
-		all++;
-		if(n<cap){
-			e->refs++;
-			out[n++]=e;
-		}
+// after x in a walk of what hangs off top, x's own first, NULL at the end
+static ipcbus_entry*walk_next(ipcbus_entry*x,ipcbus_entry*top,bool deep){
+	if(x->kind==IPCBUS_KIND_PATH&&(deep||x==top)&&x->below.head)return container_of(x->below.head,ipcbus_entry,inode);
+	for(;x!=top;x=x->dir){
+		list*next=list_next(&x->inode);
+		if(next)return container_of(next,ipcbus_entry,inode);
 	}
+	return NULL;
+}
+
+size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total){
+	size_t n=0,all=0;
+	ipcbus_entry*top;
+	spinlock_lock(&ipcbus_ns_lock);
+	// nothing is under a path no node is kept for
+	if(names.buckets&&(top=find_dir_locked(prefix,strlen(prefix))))
+		for(ipcbus_entry*x=walk_next(top,top,deep);x;x=walk_next(x,top,deep)){
+			if(x->kind==IPCBUS_KIND_PATH)continue;
+			all++;
+			if(n<cap){
+				x->refs++;
+				out[n++]=x;
+			}
+		}
 	spinlock_unlock(&ipcbus_ns_lock);
 	*total=all;
 	return n;
@@ -260,12 +457,12 @@ void ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value){
 int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcbus_method**out){
 	char key[IPCBUS_PATH_MAX+IPCBUS_NAME_MAX];
 	size_t keylen=make_key(key,path,name);
-	uint64_t hash=key_hash(IPCBUS_KIND_METHOD,key,keylen);
 	ipcbus_method*m=NULL;
 	ipcbus_entry*e;
 	int r=ENOENT;
 	spinlock_lock(&ipcbus_ns_lock);
-	if((e=find_locked(IPCBUS_KIND_METHOD,key,keylen,hash))){
+	// hashed under the lock, which the key changes under
+	if((e=find_locked(IPCBUS_KIND_METHOD,key,keylen,key_hash(IPCBUS_KIND_METHOD,key,keylen)))){
 		spinlock_lock(&e->lock);
 		if(e->m&&!ipcbus_perm_allows_locked(&e->m->perm,cred,PERM_EXEC))r=EACCES;
 		else if(e->m){

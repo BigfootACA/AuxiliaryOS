@@ -431,7 +431,8 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer
 	ipcbus_pvalue**values;
 	int r;
 	*count=0;
-	while((n=ipcbus_entry_collect(path,found,cap,&total)),total>cap){
+	// only what is right at the path: its node holds it, nothing else is looked at
+	while((n=ipcbus_entry_collect(path,false,found,cap,&total)),total>cap){
 		while(n)ipcbus_entry_put(found[--n]);
 		free(found);
 		cap=total+16;

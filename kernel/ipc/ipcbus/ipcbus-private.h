@@ -220,6 +220,8 @@ enum ipcbus_kind{
 	IPCBUS_KIND_CHANNEL=IPCBUS_OBJ_CHANNEL,
 	IPCBUS_KIND_METHOD=IPCBUS_OBJ_METHOD,
 	IPCBUS_KIND_PROPERTY=IPCBUS_OBJ_PROPERTY,
+	// a path's node in the table, which what is right under the path hangs off
+	IPCBUS_KIND_PATH=0xFF,
 };
 
 struct ipcbus_entry{
@@ -250,9 +252,17 @@ struct ipcbus_entry{
 	list_queue subs;
 	// a channel's last event, a property's last version
 	uint64_t seq;
+	/*
+	 * Under ipcbus_ns_lock: the node of the path it is right under, or for
+	 * a path's node the one of the path above, NULL for "/"; and for a
+	 * path's node what hangs off it, whose number is its refs.
+	 */
+	ipcbus_entry*dir;
+	list inode;
+	list_queue below;
 	const char*name;
 	size_t keylen;
-	// "path\0name\0"
+	// "path\0name\0", a path's node having no name
 	char key[];
 };
 
@@ -629,10 +639,11 @@ extern int ipcbus_error_check(const void*data,size_t len);
 // whether e's path is prefix, of len bytes, or below it
 extern bool ipcbus_path_under(const ipcbus_entry*e,const char*prefix,size_t len);
 /*
- * References to the entries under prefix, at most cap of them, in no
- * particular order; *total says how many there are.
+ * References to the entries under prefix, or with deep false right at it,
+ * at most cap of them, in no particular order; *total says how many there
+ * are. Only what is under prefix is looked at, whatever else there is.
  */
-extern size_t ipcbus_entry_collect(const char*prefix,ipcbus_entry**out,size_t cap,size_t*total);
+extern size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total);
 // a new description of an object of e, which takes value, NULL to take it away
 extern void ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value);
 // the current task, sending from bus, which may be NULL
