@@ -195,8 +195,10 @@ int window_file_queue_configure(
 	return 0;
 }
 
+/* minimum_map keeps at least that much mappable, whatever the new size needs. */
 static int window_file_alloc_staging(
-	size_t width,size_t height,color_format format,window_staging*result
+	size_t width,size_t height,color_format format,size_t minimum_map,
+	window_staging*result
 ){
 	size_t bytes,stride,size,map_size;
 	if(unlikely(!result||!width||!height))RET(EINVAL);
@@ -207,7 +209,7 @@ static int window_file_alloc_staging(
 	if(unlikely(height>SIZE_MAX/stride))RET(EOVERFLOW);
 	size=height*stride;
 	if(unlikely(size>SIZE_MAX-(PAGE_SIZE-1)))RET(EOVERFLOW);
-	map_size=round_up(size,PAGE_SIZE);
+	map_size=MAX(round_up(size,PAGE_SIZE),minimum_map);
 	if(unlikely(!(result->buffer=vzalloc(map_size))))RET(ENOMEM);
 	result->buffer_size=size,result->map_size=map_size;
 	result->width=width,result->height=height,result->stride=stride;
@@ -270,7 +272,7 @@ int window_file_create(
 		.input_ignore=(request->flags&WINDOW_CREATE_NO_INPUT)!=0,
 		.keyboard_focus_ignore=(request->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0,
 	};
-	if((r=window_file_alloc_staging(config.width,config.height,format,&staging))!=0){
+	if((r=window_file_alloc_staging(config.width,config.height,format,0,&staging))!=0){
 		window_desktop_put(desktop);
 		return r;
 	}
@@ -309,7 +311,15 @@ int window_file_resize(window_file*opened,struct window_ioctl_resize*request){
 	if(unlikely(request->flags||!request->width||!request->height))RET(EINVAL);
 	if((r=window_file_window_info_retry(opened->win,&info))!=0)return r;
 	bytes=color_format_bytes(info.config.format);
-	if((r=window_file_alloc_staging(request->width,request->height,info.config.format,&staging))!=0)return r;
+	/*
+	 * The client may be drawing into its current mapping right now and sees
+	 * the new size only with the configure event below. Its pages refault
+	 * into the new buffer, so the buffer must reach as far as the old
+	 * mapping did, or a shrink turns its next store into a fault.
+	 */
+	if((r=window_file_alloc_staging(
+		request->width,request->height,info.config.format,opened->map_size,&staging
+	))!=0)return r;
 	old_staging=opened->staging;
 	old_width=opened->width,old_height=opened->height,old_stride=opened->stride;
 	copy_width=MIN(old_width,staging.width),copy_height=MIN(old_height,staging.height);
