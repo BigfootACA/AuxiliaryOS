@@ -62,6 +62,10 @@ static int protect(mm_struct*mm,uintn_t address,size_t size,uint32_t set,uint32_
 			goto done;
 		}
 		uint32_t prot=(area->prot|set)&~clear;
+		if((area->flags&VM_NOWRITE)&&(prot&(VM_WRITE|VM_EXEC))){
+			error=EACCES;
+			goto done;
+		}
 		if(masked&&!(prot&VM_READ)&&(prot&(VM_WRITE|VM_EXEC))){
 			error=ENOTSUP;
 			goto done;

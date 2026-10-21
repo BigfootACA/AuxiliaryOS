@@ -76,6 +76,12 @@ struct mm_notifier;
 #define VM_PINNED    BIT(15)
 /* Internal derived mappings retain reusable metadata when invalidated. */
 #define VM_PINNED_CACHE BIT(16)
+/*
+ * The owner handed this region out read only, and mprotect may not add
+ * write or execute to it. A mapping the kernel writes and trusts nobody
+ * else to, such as an IPC receive pool, needs this to stay that way.
+ */
+#define VM_NOWRITE   BIT(17)
 
 // PROT_* and MAP_* as userspace passes them to mmap
 #define PROT_NONE   0x0

@@ -77,6 +77,10 @@ size_t mm_pinned_size(const mm_pinned_region*region){
 }
 
 int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot){
+	return mm_map_pinned_flags(mm,address,region,offset,size,prot,0);
+}
+
+int mm_map_pinned_flags(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot,uint32_t flags){
 	vm_area*a;
 	list*l;
 	uintn_t end,physical;
@@ -87,6 +91,8 @@ int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t of
 	if(offset>mm_pinned_size(region)||size>mm_pinned_size(region)-offset)return EINVAL;
 	if(address<VIRT_USER_START||address>=VIRT_USER_END||size>VIRT_USER_END-address)return EINVAL;
 	if(prot&~(VM_READ|VM_WRITE|VM_EXEC))return EINVAL;
+	if(flags&~VM_NOWRITE)return EINVAL;
+	if((flags&VM_NOWRITE)&&(prot&(VM_WRITE|VM_EXEC)))return EACCES;
 	end=address+size;
 	physical=mm_pinned_phys(region)+offset;
 	/* Also callable under another mm's lock by mm_clone; never reclaim. */
@@ -94,7 +100,7 @@ int mm_map_pinned(mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t of
 	a->start=address;
 	a->end=end;
 	a->prot=prot;
-	a->flags=VM_SHARED|VM_PINNED;
+	a->flags=VM_SHARED|VM_PINNED|flags;
 	a->offset=offset;
 	a->pinned=mm_pinned_ref(region);
 	spinlock_lock(&mm->lock);

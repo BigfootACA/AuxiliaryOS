@@ -436,7 +436,7 @@ mm_struct*mm_clone(mm_struct*src){
 	if((l=list_first(src->areas)))do{
 		container_val(a,l,vm_area,node);
 		if(has_bit(a->flags,VM_PINNED)){
-			r=mm_map_pinned(dst,a->start,a->pinned,a->offset,a->end-a->start,a->prot);
+			r=mm_map_pinned_flags(dst,a->start,a->pinned,a->offset,a->end-a->start,a->prot,a->flags&VM_NOWRITE);
 			if(r){
 				failed=true;
 				break;

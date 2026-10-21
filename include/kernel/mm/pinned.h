@@ -19,6 +19,8 @@ extern uintn_t mm_pinned_phys(const mm_pinned_region*region);
 extern void*mm_pinned_data(const mm_pinned_region*region);
 extern size_t mm_pinned_size(const mm_pinned_region*region);
 extern int mm_map_pinned(struct mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot);
+/* As mm_map_pinned, with extra area flags; only VM_NOWRITE is accepted. */
+extern int mm_map_pinned_flags(struct mm_struct*mm,uintn_t address,mm_pinned_region*region,size_t offset,size_t size,uint32_t prot,uint32_t flags);
 /* Derived page translations retain their slots, pins and empty page-table
  * branches across invalidation. Reusing a known slot does not allocate.
  * Inactive slots deny access; ordinary unmap/destruction releases them. */
