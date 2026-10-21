@@ -1,0 +1,489 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS methods and calls
+ *
+ * A call is a CALL message in the server's queue plus an ipcbus_pending
+ * in the server's table of unanswered calls, found again by id when the
+ * answer comes. A synchronous answer is written straight into the waiting
+ * caller's buffer: small ones through a staging buffer in the call, larger
+ * ones into the caller's pages, pinned for the duration, and anything that
+ * does not fit there into the caller's pool. An asynchronous answer is a
+ * REPLY message in the caller's queue.
+ *
+ * The call's state decides who may still touch it. While WAITING the
+ * caller may give up (ABANDONED) or the server may claim it to answer
+ * (CLAIMED); exactly one of them wins. Once claimed, the caller waits for
+ * DONE even if a signal or its timeout comes, because the answer is being
+ * written into its memory.
+ *
+ * A kernel method has no queue: its handler runs in the caller's context.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+
+static uint64_t call_hash(uint64_t id){
+	return hash_bytes(&id,sizeof(id));
+}
+
+ipcbus_method*ipcbus_method_get(ipcbus_method*m){
+	if(m)__atomic_add_fetch(&m->refs,1,__ATOMIC_RELAXED);
+	return m;
+}
+
+void ipcbus_method_put(ipcbus_method*m){
+	if(!m||__atomic_sub_fetch(&m->refs,1,__ATOMIC_ACQ_REL))return;
+	ipcbus_entry_put(m->entry);
+	ipcbus_conn_put(m->conn);
+	if(m->bus)file_unref(m->bus);
+	free(m);
+}
+
+int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+	ipcbus_method*m;
+	ipcbus_entry*e;
+	int r;
+	*out=NULL;
+	if(!(m=zalloc(sizeof(*m))))return ENOMEM;
+	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
+		free(m);
+		return r;
+	}
+	spinlock_lock(&e->lock);
+	if(e->m){
+		spinlock_unlock(&e->lock);
+		ipcbus_entry_put(e);
+		free(m);
+		return EEXIST;
+	}
+	m->refs=1;
+	m->entry=e;
+	m->conn=ipcbus_conn_get(conn);
+	m->bus=bus?file_ref(bus):NULL;
+	m->cookie=cookie;
+	m->fn=fn;
+	m->priv=priv;
+	m->klock=(spinlock)spinlock_initiator;
+	m->idle=wait_queue_initiator("ipcbus-kmethod");
+	e->m=m;
+	spinlock_unlock(&e->lock);
+	*out=m;
+	return 0;
+}
+
+void ipcbus_method_destroy(ipcbus_method*m){
+	list_queue trash=list_queue_initiator,failed=list_queue_initiator;
+	ipcbus_conn*conn=m->conn;
+	list*l;
+	spinlock_lock(&m->entry->lock);
+	if(m->entry->m==m)m->entry->m=NULL;
+	spinlock_unlock(&m->entry->lock);
+	if(m->fn){
+		// the handler's data may go once this returns
+		spinlock_lock(&m->klock);
+		m->kdead=true;
+		while(m->active)if(wait_queue_wait_guarded(&m->idle,&m->klock)){
+			spinlock_unlock(&m->klock);
+			task_yield();
+			spinlock_lock(&m->klock);
+		}
+		spinlock_unlock(&m->klock);
+		ipcbus_method_put(m);
+		return;
+	}
+	/*
+	 * Calls the server has not read yet have nobody to answer them. Ones
+	 * it has read stay answerable for as long as its bus is open.
+	 */
+	spinlock_lock(&conn->lock);
+	m->dead=true;
+	for(size_t i=0;i<conn->calls.nbuckets;i++){
+		for(l=conn->calls.buckets[i];l;){
+			list*next=list_next(l);
+			ipcbus_pending*p=container_of(l,ipcbus_pending,snode);
+			l=next;
+			if(p->method!=m||p->received)continue;
+			hashmap_del(&conn->calls,&p->snode,call_hash(p->id));
+			p->in_server=false;
+			conn->ncalls--;
+			// one still being written is dropped by its writer
+			if(p->call_desc&&p->call_desc->state==IPCBUS_DESC_QUEUED)
+				ipcbus_conn_discard_locked(conn,p->call_desc,&trash);
+			list_queue_push(&failed,&p->snode);
+		}
+	}
+	spinlock_unlock(&conn->lock);
+	ipcbus_conn_flush(conn,&trash);
+	while((l=list_queue_pop(&failed)))
+		ipcbus_pending_fail(container_of(l,ipcbus_pending,snode),ECONNRESET);
+	/*
+	 * Calls it has read keep the method alive until they are answered, and
+	 * only the bus closing fails them, so the bus must not wait for them.
+	 */
+	if(m->bus){
+		file_unref(m->bus);
+		m->bus=NULL;
+	}
+	ipcbus_method_put(m);
+}
+
+int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){
+	int32_t result;
+	spinlock_lock(&m->klock);
+	if(m->kdead){
+		spinlock_unlock(&m->klock);
+		return ENOENT;
+	}
+	m->active++;
+	spinlock_unlock(&m->klock);
+	result=m->fn(kc,m->priv);
+	spinlock_lock(&m->klock);
+	if(!--m->active&&m->kdead)wait_queue_wake_all(&m->idle);
+	spinlock_unlock(&m->klock);
+	*status=result;
+	return 0;
+}
+
+ipcbus_pending*ipcbus_pending_get(ipcbus_pending*p){
+	if(p)__atomic_add_fetch(&p->refs,1,__ATOMIC_RELAXED);
+	return p;
+}
+
+void ipcbus_pending_put(ipcbus_pending*p){
+	if(!p||__atomic_sub_fetch(&p->refs,1,__ATOMIC_ACQ_REL))return;
+	ipcbus_files_put(p->files,p->nfiles);
+	if(p->pages)mm_user_pages_unref(p->pages);
+	// an answer in the caller's pool that it never got
+	if(p->spill){
+		spinlock_lock(&p->caller->lock);
+		ipcbus_pool_free_locked(&p->caller->pool,p->spill);
+		spinlock_unlock(&p->caller->lock);
+	}
+	ipcbus_method_put(p->method);
+	ipcbus_conn_put(p->server);
+	ipcbus_conn_put(p->caller);
+	if(p->bus)file_unref(p->bus);
+	free(p);
+}
+
+ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async){
+	ipcbus_pending*p;
+	if(!(p=zalloc(sizeof(*p))))return NULL;
+	p->refs=1;
+	p->lock=(spinlock)spinlock_initiator;
+	p->wq=wait_queue_initiator("ipcbus-call");
+	p->state=IPCBUS_PEND_WAITING;
+	p->async=async;
+	p->server=ipcbus_conn_get(m->conn);
+	p->method=ipcbus_method_get(m);
+	p->caller=ipcbus_conn_get(caller);
+	p->ctl.kind=IPCBUS_Q_REPLY;
+	p->dst=IPCBUS_DST_INLINE;
+	return p;
+}
+
+// take the call out of the server, unless it is answering it already
+static void server_forget(ipcbus_pending*p){
+	list_queue trash=list_queue_initiator;
+	ipcbus_conn*server=p->server;
+	bool put=false;
+	// a kernel method's call never sits in a queue
+	if(!server)return;
+	spinlock_lock(&server->lock);
+	if(p->in_server){
+		hashmap_del(&server->calls,&p->snode,call_hash(p->id));
+		p->in_server=false;
+		server->ncalls--;
+		put=true;
+	}
+	if(p->call_desc&&p->call_desc->state==IPCBUS_DESC_QUEUED)
+		ipcbus_conn_discard_locked(server,p->call_desc,&trash);
+	spinlock_unlock(&server->lock);
+	ipcbus_conn_flush(server,&trash);
+	if(put)ipcbus_pending_put(p);
+}
+
+/*
+ * The caller walks away: a waiting call is withdrawn, and an answer that
+ * already arrived, or arrives later, is thrown away.
+ */
+void ipcbus_call_abandon(ipcbus_pending*p){
+	list_queue trash=list_queue_initiator;
+	bool waiting;
+	spinlock_lock(&p->lock);
+	if((waiting=p->state==IPCBUS_PEND_WAITING))p->state=IPCBUS_PEND_ABANDONED;
+	spinlock_unlock(&p->lock);
+	if(waiting)server_forget(p);
+	if(!p->async||!p->caller)return;
+	spinlock_lock(&p->caller->lock);
+	p->cancelled=true;
+	if(p->reply_desc&&p->reply_desc->state==IPCBUS_DESC_QUEUED)
+		ipcbus_conn_discard_locked(p->caller,p->reply_desc,&trash);
+	ipcbus_conn_discard_ctl_locked(p->caller,&p->ctl,&trash);
+	spinlock_unlock(&p->caller->lock);
+	ipcbus_conn_flush(p->caller,&trash);
+}
+
+// mark a claimed call DONE and hand the outcome to whoever waits for it
+void ipcbus_call_finish(ipcbus_pending*p,int error,int32_t status){
+	list_queue trash=list_queue_initiator;
+	ipcbus_conn*caller=p->caller;
+	if(!p->async){
+		spinlock_lock(&p->lock);
+		p->error=error;
+		p->status=status;
+		p->state=IPCBUS_PEND_DONE;
+		wait_queue_wake_all(&p->wq);
+		spinlock_unlock(&p->lock);
+		return;
+	}
+	spinlock_lock(&caller->lock);
+	spinlock_lock(&p->lock);
+	p->error=p->reply_desc?0:error?:EIO;
+	p->status=status;
+	p->state=IPCBUS_PEND_DONE;
+	if(p->cancelled){
+		if(p->reply_desc)ipcbus_conn_discard_locked(caller,p->reply_desc,&trash);
+	}else if(p->reply_desc){
+		p->reply_desc->state=IPCBUS_DESC_QUEUED;
+		ipcbus_conn_queue_locked(caller,&p->reply_desc->q);
+	}else if(!caller->closed){
+		ipcbus_pending_get(p);
+		ipcbus_conn_queue_locked(caller,&p->ctl);
+	}
+	wait_queue_wake_all(&p->wq);
+	spinlock_unlock(&p->lock);
+	spinlock_unlock(&caller->lock);
+	ipcbus_conn_flush(caller,&trash);
+}
+
+// the server's table gave up its reference: fail the call unless answered
+void ipcbus_pending_fail(ipcbus_pending*p,int error){
+	bool claimed;
+	spinlock_lock(&p->lock);
+	if((claimed=p->state==IPCBUS_PEND_WAITING))p->state=IPCBUS_PEND_CLAIMED;
+	spinlock_unlock(&p->lock);
+	if(claimed)ipcbus_call_finish(p,error,0);
+	ipcbus_pending_put(p);
+}
+
+int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
+	list_queue trash=list_queue_initiator;
+	ipcbus_conn*server=p->server;
+	ipcbus_msg msg=*in;
+	ipcbus_desc*d=NULL;
+	bool put=false;
+	int r;
+	msg.type=IPCBUS_MSG_CALL;
+	msg.cookie=p->method->cookie;
+	spinlock_lock(&server->lock);
+	if(p->method->dead)r=ENOENT;
+	else if(server->closed)r=ECONNRESET;
+	else if(server->ncalls>=IPCBUS_CALLS_MAX)r=EAGAIN;
+	else r=ipcbus_conn_reserve_locked(server,&msg,&d);
+	if(!r){
+		if(!++server->next_call)++server->next_call;
+		p->id=server->next_call;
+		hashmap_add(&server->calls,&p->snode,call_hash(p->id));
+		p->in_server=true;
+		server->ncalls++;
+		ipcbus_pending_get(p);
+		d->pending=ipcbus_pending_get(p);
+		p->call_desc=d;
+	}
+	spinlock_unlock(&server->lock);
+	if(r){
+		ipcbus_call_abandon(p);
+		return r;
+	}
+	msg.call_id=p->id;
+	r=ipcbus_conn_fill(server,d,&msg,NULL);
+	spinlock_lock(&server->lock);
+	// closed or withdrawn while it was being written
+	if(!r&&(server->closed||p->method->dead||!p->in_server))r=ECONNRESET;
+	if(r){
+		ipcbus_conn_discard_locked(server,d,&trash);
+		if(p->in_server){
+			hashmap_del(&server->calls,&p->snode,call_hash(p->id));
+			p->in_server=false;
+			server->ncalls--;
+			put=true;
+		}
+	}else{
+		d->state=IPCBUS_DESC_QUEUED;
+		ipcbus_conn_queue_locked(server,&d->q);
+	}
+	spinlock_unlock(&server->lock);
+	ipcbus_conn_flush(server,&trash);
+	if(put)ipcbus_pending_put(p);
+	if(r)ipcbus_call_abandon(p);
+	return r;
+}
+
+int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms){
+	uint64_t deadline=0,now;
+	int r=0,w;
+	if(timeout_ms>0)deadline=timer_read_milliseconds()+(uint64_t)timeout_ms;
+	spinlock_lock(&p->lock);
+	while(p->state!=IPCBUS_PEND_DONE){
+		if(p->state==IPCBUS_PEND_WAITING){
+			if(r){
+				spinlock_unlock(&p->lock);
+				ipcbus_call_abandon(p);
+				return r;
+			}
+			if(timeout_ms>0){
+				if((now=timer_read_milliseconds())>=deadline){
+					r=ETIMEDOUT;
+					continue;
+				}
+				w=wait_queue_wait_guarded_timeout(&p->wq,&p->lock,deadline-now);
+			}else w=wait_queue_wait_guarded(&p->wq,&p->lock);
+			if(w==EINTR)r=EINTR;
+			continue;
+		}
+		// claimed: the answer is being written into our memory, see it land
+		if(wait_queue_wait_guarded(&p->wq,&p->lock)){
+			spinlock_unlock(&p->lock);
+			task_yield();
+			spinlock_lock(&p->lock);
+		}
+	}
+	spinlock_unlock(&p->lock);
+	return p->error;
+}
+
+// write a synchronous answer into the caller's pinned pages
+static int write_pages(ipcbus_pending*p,const ipcbus_src*src,size_t len){
+	size_t done=0,index=0,in_page=(size_t)(p->uaddr%PAGE_SIZE);
+	int r;
+	while(done<len){
+		uintn_t phys,virt;
+		size_t chunk=MIN(len-done,PAGE_SIZE-in_page);
+		if(!mm_user_pages_valid(p->pages))return ESTALE;
+		if((phys=mm_user_pages_phys(p->pages,index))==UINTN_MAX)return ESTALE;
+		if(!(virt=mm_phys_to_virt(phys))||virt==UINTN_MAX)return ESTALE;
+		if((r=ipcbus_src_read(src,done,(void*)(virt+in_page),chunk)))return r;
+		done+=chunk;
+		index++;
+		in_page=0;
+	}
+	// the caller's mapping changed under the copy: it may not have seen it
+	return mm_user_pages_valid(p->pages)?0:ESTALE;
+}
+
+// a synchronous answer, from the server's context into the caller's memory
+static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*error){
+	ipcbus_conn*caller=p->caller;
+	size_t len=msg->data.len;
+	file**files=NULL;
+	int r=0;
+	*error=0;
+	p->reply_len=(uint32_t)len;
+	if(msg->nfiles&&caller&&!caller->kernel){
+		if((r=ipcbus_files_dup(msg->files,msg->nfiles,&files))){
+			*error=r;
+			return 0;
+		}
+		memcpy(p->files,files,sizeof(*files)*msg->nfiles);
+		p->nfiles=msg->nfiles;
+		free(files);
+	}
+	if(len<=p->reply_cap){
+		if(p->dst==IPCBUS_DST_PAGES){
+			if((r=write_pages(p,&msg->data,len))==ESTALE){
+				*error=EFAULT;
+				r=0;
+			}
+		}else r=ipcbus_src_read(&msg->data,0,p->dst==IPCBUS_DST_KERNEL?p->kbuf:p->inline_buf,len);
+	}else if(!caller||caller->kernel)*error=EMSGSIZE;
+	else{
+		// too long for the caller's buffer: into its pool instead
+		ipcbus_msg spill=*msg;
+		ipcbus_desc*d=NULL;
+		spill.type=IPCBUS_MSG_REPLY;
+		spill.status=status;
+		spill.call_id=p->id;
+		spill.nfiles=0;
+		spill.files=NULL;
+		spinlock_lock(&caller->lock);
+		if(ipcbus_conn_reserve_locked(caller,&spill,&d))*error=EMSGSIZE;
+		spinlock_unlock(&caller->lock);
+		if(d){
+			list_queue trash=list_queue_initiator;
+			r=ipcbus_conn_fill(caller,d,&spill,NULL);
+			spinlock_lock(&caller->lock);
+			if(r)ipcbus_conn_discard_locked(caller,d,&trash);
+			else{
+				d->state=IPCBUS_DESC_HELD;
+				p->spill=d;
+			}
+			spinlock_unlock(&caller->lock);
+			ipcbus_conn_flush(caller,&trash);
+		}
+	}
+	// the server's own buffer was bad: its fault, not the caller's
+	if(r)*error=EIO;
+	return r;
+}
+
+// an asynchronous answer, as a REPLY in the caller's queue
+static int answer_async(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*error){
+	list_queue trash=list_queue_initiator;
+	ipcbus_conn*caller=p->caller;
+	ipcbus_msg reply=*msg;
+	ipcbus_desc*d=NULL;
+	int r;
+	reply.type=IPCBUS_MSG_REPLY;
+	reply.cookie=p->cookie;
+	reply.call_id=p->id;
+	reply.status=status;
+	spinlock_lock(&caller->lock);
+	*error=p->cancelled?0:ipcbus_conn_reserve_locked(caller,&reply,&d);
+	spinlock_unlock(&caller->lock);
+	if(!d)return 0;
+	r=ipcbus_conn_fill(caller,d,&reply,NULL);
+	spinlock_lock(&caller->lock);
+	if(r)ipcbus_conn_discard_locked(caller,d,&trash);
+	else{
+		d->pending=ipcbus_pending_get(p);
+		p->reply_desc=d;
+	}
+	spinlock_unlock(&caller->lock);
+	ipcbus_conn_flush(caller,&trash);
+	if(r)*error=r==EFAULT?EIO:r;
+	return r==EFAULT?r:0;
+}
+
+int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const ipcbus_msg*msg){
+	ipcbus_pending*p=NULL;
+	bool claimed;
+	int r,error;
+	spinlock_lock(&server->lock);
+	for(list*l=hashmap_bucket(&server->calls,call_hash(call_id));l;l=list_next(l)){
+		ipcbus_pending*at=container_of(l,ipcbus_pending,snode);
+		if(at->id==call_id&&at->received){
+			p=at;
+			break;
+		}
+	}
+	if(p){
+		// the table's reference is ours now
+		hashmap_del(&server->calls,&p->snode,call_hash(call_id));
+		p->in_server=false;
+		server->ncalls--;
+	}
+	spinlock_unlock(&server->lock);
+	if(!p)return ENOENT;
+	spinlock_lock(&p->lock);
+	if((claimed=p->state==IPCBUS_PEND_WAITING))p->state=IPCBUS_PEND_CLAIMED;
+	spinlock_unlock(&p->lock);
+	if(!claimed){
+		// the caller gave up in the meantime
+		ipcbus_pending_put(p);
+		return ENOENT;
+	}
+	r=p->async?answer_async(p,status,msg,&error):answer_sync(p,status,msg,&error);
+	ipcbus_call_finish(p,error,status);
+	ipcbus_pending_put(p);
+	return r;
+}

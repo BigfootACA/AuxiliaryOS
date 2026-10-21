@@ -1,0 +1,126 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS descriptor passing
+ *
+ * A passed descriptor travels as an in-flight reference, as SCM_RIGHTS
+ * does, and is installed in the receiver when ipcbus_recv hands the
+ * message over. Nothing that can itself hold descriptors in flight may be
+ * passed, so no queue can end up keeping itself alive: no bus handle, no
+ * epoll instance and no unix socket, which the unix collector would not
+ * see once it sits in a bus queue.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+#include<sys/socket.h>
+#include<kernel/net/socket.h>
+
+static spinlock inflight_lock=spinlock_initiator;
+static size_t inflight;
+
+bool ipcbus_file_is_bus(file*fo){
+	return fo&&(
+		fo->ops==&ipcbus_bus_ops||fo->ops==&ipcbus_channel_ops||
+		fo->ops==&ipcbus_sub_ops||fo->ops==&ipcbus_method_ops||
+		fo->ops==&ipcbus_async_ops
+	);
+}
+
+static bool passable(file*fo){
+	socket*sock;
+	if(ipcbus_file_is_bus(fo)||file_is_epoll(fo))return false;
+	if((sock=socket_from_file(fo))&&sock->domain==AF_UNIX)return false;
+	return true;
+}
+
+static int account(size_t n){
+	int r=0;
+	spinlock_lock(&inflight_lock);
+	if(inflight+n>IPCBUS_FILES_INFLIGHT_MAX)r=ETOOMANYREFS;
+	else inflight+=n;
+	spinlock_unlock(&inflight_lock);
+	return r;
+}
+
+static void drop(file*fo){
+	spinlock_lock(&inflight_lock);
+	if(!WARN_ON(!inflight))inflight--;
+	spinlock_unlock(&inflight_lock);
+	file_fd_unref(fo);
+	file_unref(fo);
+}
+
+// take the caller's descriptors ufds[0..nfds) in flight
+int ipcbus_files_get(mm_struct*mm,uintn_t ufds,uint32_t nfds,file**files){
+	int32_t fds[IPCBUS_MAX_FDS];
+	size_t got=0;
+	int r;
+	if(!nfds)return 0;
+	if(nfds>IPCBUS_MAX_FDS)return EINVAL;
+	if(!ufds)return EFAULT;
+	if((r=mm_copy_from_user(mm,fds,ufds,nfds*sizeof(fds[0]))))return r;
+	if((r=account(nfds)))return r;
+	for(;got<nfds;got++){
+		file*fo=fd_get_inflight(fds[got]);
+		if(!fo){
+			r=EBADF;
+			break;
+		}
+		if(!passable(fo)){
+			// not counted as taken, the count below covers it
+			file_fd_unref(fo);
+			file_unref(fo);
+			r=EBADF;
+			break;
+		}
+		files[got]=fo;
+	}
+	if(!r)return 0;
+	ipcbus_files_put(files,got);
+	// the ones never taken are still counted
+	spinlock_lock(&inflight_lock);
+	inflight-=nfds-got;
+	spinlock_unlock(&inflight_lock);
+	return r;
+}
+
+void ipcbus_files_put(file*const*files,size_t n){
+	for(size_t i=0;i<n;i++)if(files[i])drop(files[i]);
+}
+
+// a second set of in-flight references, for one more receiver
+int ipcbus_files_dup(file*const*files,size_t n,file***out){
+	file**dup;
+	int r;
+	*out=NULL;
+	if(!n)return 0;
+	if(!(dup=zalloc(sizeof(*dup)*n)))return ENOMEM;
+	if((r=account(n))){
+		free(dup);
+		return r;
+	}
+	for(size_t i=0;i<n;i++){
+		dup[i]=file_ref(files[i]);
+		file_fd_ref(dup[i]);
+	}
+	*out=dup;
+	return 0;
+}
+
+/*
+ * Install in the calling task, filling fds and returning how many fit.
+ * Every in-flight reference is dropped either way: the ones that did not
+ * fit are lost, as with a truncated SCM_RIGHTS.
+ */
+size_t ipcbus_files_install(file**files,size_t n,uint32_t flags,int32_t*fds){
+	size_t installed=0;
+	for(size_t i=0;i<n;i++){
+		if(installed==i){
+			int fd=fd_install(file_ref(files[i]),0,(flags&IPCBUS_CLOEXEC)?FD_CLOEXEC:0);
+			if(fd>=0)fds[installed++]=fd;
+			else file_unref(files[i]);
+		}
+		drop(files[i]);
+		files[i]=NULL;
+	}
+	return installed;
+}

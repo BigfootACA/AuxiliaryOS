@@ -1,0 +1,212 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS names
+ *
+ * One flat table of (kind, path, name). The namespace is open: anyone may
+ * take a name nobody holds. Channels and methods are separate kinds, so a
+ * path can have a channel and a method of the same name.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+
+spinlock ipcbus_ns_lock=spinlock_initiator;
+static hashmap names=hashmap_initiator;
+
+static bool path_char(char c){
+	return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c=='.';
+}
+
+/*
+ * A path is "/" or slash separated components of [A-Za-z0-9_.-], none of
+ * them "." or "..", so that a path never means two things. A name is one
+ * such component.
+ */
+int ipcbus_check_names(const char*path,const char*name){
+	size_t len=0;
+	if(!path||path[0]!='/')return EINVAL;
+	for(const char*c=path+1;;c++){
+		if(*c=='/'||!*c){
+			const char*start=c-len;
+			if(!len&&*c)return EINVAL;
+			if(!len&&c!=path+1)return EINVAL;
+			if((len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.'))return EINVAL;
+			if(!*c)break;
+			len=0;
+			continue;
+		}
+		if(!path_char(*c))return EINVAL;
+		len++;
+	}
+	if(!name||!name[0])return EINVAL;
+	for(const char*c=name;*c;c++)if(!path_char(*c))return EINVAL;
+	if(!strcmp(name,".")||!strcmp(name,".."))return EINVAL;
+	return 0;
+}
+
+int ipcbus_copy_names(mm_struct*mm,uintn_t upath,uintn_t uname,char*path,char*name){
+	int r;
+	if(!upath||!uname)return EFAULT;
+	if((r=mm_copy_str_from_user(mm,path,upath,IPCBUS_PATH_MAX)))return r;
+	if((r=mm_copy_str_from_user(mm,name,uname,IPCBUS_NAME_MAX)))return r;
+	return ipcbus_check_names(path,name);
+}
+
+static uint64_t key_hash(uint8_t kind,const char*key,size_t keylen){
+	return hash_bytes(key,keylen)^((uint64_t)kind*UINT64_C(0x9E3779B97F4A7C15));
+}
+
+static ipcbus_entry*find_locked(uint8_t kind,const char*key,size_t keylen,uint64_t hash){
+	for(list*l=hashmap_bucket(&names,hash);l;l=list_next(l)){
+		ipcbus_entry*e=container_of(l,ipcbus_entry,hnode);
+		if(e->hash==hash&&e->kind==kind&&e->keylen==keylen&&!memcmp(e->key,key,keylen))return e;
+	}
+	return NULL;
+}
+
+// move every entry into a bucket array allocated with the lock dropped
+static list**grow_locked(list**fresh,size_t count){
+	list**old=names.buckets;
+	size_t oldcount=names.nbuckets;
+	if(!fresh||count<=oldcount)return fresh;
+	names.buckets=fresh;
+	names.nbuckets=count;
+	names.count=0;
+	for(size_t i=0;i<oldcount;i++){
+		for(list*l=old[i];l;){
+			list*next=list_next(l);
+			ipcbus_entry*e=container_of(l,ipcbus_entry,hnode);
+			hashmap_add(&names,&e->hnode,e->hash);
+			l=next;
+		}
+	}
+	return old;
+}
+
+static size_t make_key(char*key,const char*path,const char*name){
+	size_t plen=strlen(path),nlen=strlen(name);
+	memcpy(key,path,plen+1);
+	memcpy(key+plen+1,name,nlen+1);
+	return plen+nlen+2;
+}
+
+int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out){
+	char key[IPCBUS_PATH_MAX+IPCBUS_NAME_MAX];
+	ipcbus_entry*e,*fresh=NULL;
+	list**buckets=NULL;
+	size_t keylen=make_key(key,path,name),want=0;
+	uint64_t hash=key_hash(kind,key,keylen);
+	*out=NULL;
+	for(;;){
+		spinlock_lock(&ipcbus_ns_lock);
+		if((e=find_locked(kind,key,keylen,hash))){
+			e->refs++;
+			spinlock_unlock(&ipcbus_ns_lock);
+			break;
+		}
+		if(!create){
+			spinlock_unlock(&ipcbus_ns_lock);
+			return ENOENT;
+		}
+		if(names.count>=IPCBUS_ENTRIES_MAX){
+			spinlock_unlock(&ipcbus_ns_lock);
+			free(fresh);
+			free(buckets);
+			return ENOSPC;
+		}
+		if(!names.buckets||names.count+1>names.nbuckets*HASHMAP_LOAD){
+			size_t need=names.nbuckets?names.nbuckets*2:64;
+			if(want<need){
+				// allocate with the lock dropped, then look again
+				spinlock_unlock(&ipcbus_ns_lock);
+				free(buckets);
+				if(!(buckets=zalloc(need*sizeof(list*)))){
+					free(fresh);
+					return ENOMEM;
+				}
+				want=need;
+				continue;
+			}
+			// whichever array is no longer in use is freed at the end
+			buckets=grow_locked(buckets,want);
+		}
+		if(!fresh){
+			spinlock_unlock(&ipcbus_ns_lock);
+			if(!(fresh=zalloc(sizeof(*fresh)+keylen))){
+				free(buckets);
+				return ENOMEM;
+			}
+			memcpy(fresh->key,key,keylen);
+			fresh->keylen=keylen;
+			fresh->name=fresh->key+strlen(path)+1;
+			fresh->hash=hash;
+			fresh->kind=kind;
+			fresh->lock=(spinlock)spinlock_initiator;
+			fresh->subs=list_queue_initiator;
+			continue;
+		}
+		e=fresh;
+		fresh=NULL;
+		e->refs=1;
+		hashmap_add(&names,&e->hnode,hash);
+		spinlock_unlock(&ipcbus_ns_lock);
+		break;
+	}
+	// a table that lost the race, or the one a grow replaced
+	free(fresh);
+	free(buckets);
+	*out=e;
+	return 0;
+}
+
+void ipcbus_entry_put(ipcbus_entry*e){
+	bool last;
+	if(!e)return;
+	spinlock_lock(&ipcbus_ns_lock);
+	if((last=!--e->refs))hashmap_del(&names,&e->hnode,e->hash);
+	spinlock_unlock(&ipcbus_ns_lock);
+	if(last)free(e);
+}
+
+size_t ipcbus_entry_count(void){
+	size_t count;
+	spinlock_lock(&ipcbus_ns_lock);
+	count=names.count;
+	spinlock_unlock(&ipcbus_ns_lock);
+	return count;
+}
+
+int ipcbus_call_lookup(const char*path,const char*name,ipcbus_method**out){
+	char key[IPCBUS_PATH_MAX+IPCBUS_NAME_MAX];
+	size_t keylen=make_key(key,path,name);
+	uint64_t hash=key_hash(IPCBUS_KIND_METHOD,key,keylen);
+	ipcbus_method*m=NULL;
+	ipcbus_entry*e;
+	spinlock_lock(&ipcbus_ns_lock);
+	if((e=find_locked(IPCBUS_KIND_METHOD,key,keylen,hash))){
+		spinlock_lock(&e->lock);
+		if(e->m)m=ipcbus_method_get(e->m);
+		spinlock_unlock(&e->lock);
+	}
+	spinlock_unlock(&ipcbus_ns_lock);
+	*out=m;
+	return m?0:ENOENT;
+}
+
+void ipcbus_sender_current(ipcbus_sender*who){
+	task*t=task_current();
+	*who=(ipcbus_sender){0};
+	if(!t)return;
+	who->pid=t->pid;
+	who->tgid=t->tgid;
+	who->sid=t->sid;
+}
+
+int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len){
+	if(!len)return 0;
+	if(off>src->len||len>src->len-off)return EINVAL;
+	if(src->kptr){
+		memcpy(dst,(const uint8_t*)src->kptr+off,len);
+		return 0;
+	}
+	return mm_copy_from_user(src->mm,dst,src->uaddr+off,len);
+}

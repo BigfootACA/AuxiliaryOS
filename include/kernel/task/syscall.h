@@ -156,6 +156,17 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_gettimeofday32_compat 65549
 #define SYS_settimeofday32_compat 65550
 #define SYS_recvmmsg_time32_compat 65551
+// the message bus, see include/stdc/sys/ipcbus.h
+#define SYS_ipcbus_create 65552
+#define SYS_ipcbus_channel 65553
+#define SYS_ipcbus_subscribe 65554
+#define SYS_ipcbus_send 65555
+#define SYS_ipcbus_method 65556
+#define SYS_ipcbus_call 65557
+#define SYS_ipcbus_call_async 65558
+#define SYS_ipcbus_reply 65559
+#define SYS_ipcbus_recv 65560
+#define SYS_ipcbus_ctl 65561
 
 #if defined(HAVE_intn_t)&&defined(HAVE_uintn_t)
 typedef intn_t(*syscall_fn)(

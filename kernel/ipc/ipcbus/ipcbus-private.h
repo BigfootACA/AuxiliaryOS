@@ -1,0 +1,433 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS internals
+ *
+ * Objects and who keeps whom alive:
+ *
+ *   ipcbus_conn     one receive queue and pool: a bus descriptor or a
+ *                   kernel connection. Counted; the bus file holds one
+ *                   reference and every message on its way in another.
+ *   ipcbus_entry    a (kind, path, name) in the namespace. Counted under
+ *                   ipcbus_ns_lock by the channel or method that owns it
+ *                   and by each subscription, so a subscription can name a
+ *                   channel before it exists.
+ *   ipcbus_channel  owns a CHANNEL entry; sending goes through its entry
+ *                   and never takes the namespace lock.
+ *   ipcbus_sub      on an entry's subscriber list; events go to its conn.
+ *   ipcbus_method   owns a METHOD entry; calls go to its conn's queue, or
+ *                   straight into fn for a kernel method.
+ *   ipcbus_pending  one call on its way. A synchronous caller waits on it
+ *                   and the answer is written straight to the caller's
+ *                   buffer; an asynchronous one gets a descriptor for it.
+ *
+ * Child descriptors (channel, subscription, method, async call) hold a
+ * reference on their bus file, so a bus is only shut down once nothing
+ * of it is left open.
+ *
+ * Kernel code uses the same objects through pointers and has no
+ * descriptors: a kernel channel, subscription or method has no bus file,
+ * and a kernel connection drops descriptors passed to it.
+ *
+ * Lock order, never the other way round and never two conns at once:
+ *
+ *   ipcbus_ns_lock -> entry->lock -> conn->lock -> pending->lock
+ *
+ * No lock is held across a copy from or to user memory: those take the
+ * address space lock and can fault.
+ */
+#ifndef KERNEL_IPC_IPCBUS_PRIVATE_H
+#define KERNEL_IPC_IPCBUS_PRIVATE_H
+#include<defines.h>
+#include<assert.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<poll.h>
+#include<list.h>
+#include<hashmap.h>
+#include<sys/ipcbus.h>
+#include<kernel/core/log.h>
+#include<kernel/core/kernel.h>
+#include<kernel/core/spinlock.h>
+#include<kernel/time/timer.h>
+#include<kernel/task/task.h>
+#include<kernel/mm/memory.h>
+#include<kernel/fs/filesystem.h>
+#include<kernel/task/fd.h>
+#include<kernel/mm/vma.h>
+#include<kernel/mm/pinned.h>
+#include<kernel/mm/user-pages.h>
+#include<kernel/task/signal.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/poll.h>
+#include<kernel/ipc/ipcbus.h>
+
+// queued events a subscription may have before more are dropped as LOST
+#define IPCBUS_SUB_QUEUE_MAX 256U
+// calls a bus may have waiting for its answer
+#define IPCBUS_CALLS_MAX 4096U
+// names in the namespace, against anyone filling it up
+#define IPCBUS_ENTRIES_MAX 65536U
+// descriptors in flight in queued messages, across all buses
+#define IPCBUS_FILES_INFLIGHT_MAX 4096U
+// records one ipcbus_recv hands back at most
+#define IPCBUS_RECV_BATCH 32U
+// a synchronous answer this small is staged in the call instead of pinned
+#define IPCBUS_INLINE_REPLY 512U
+// at most one pool descriptor per this many bytes, between these bounds
+#define IPCBUS_SLOT_BYTES 512U
+#define IPCBUS_SLOTS_MIN 128U
+#define IPCBUS_SLOTS_MAX 4096U
+
+typedef struct ipcbus_entry ipcbus_entry;
+typedef struct ipcbus_pending ipcbus_pending;
+typedef struct ipcbus_channel ipcbus_channel;
+typedef struct ipcbus_method ipcbus_method;
+typedef struct ipcbus_conn ipcbus_conn;
+typedef struct ipcbus_sub ipcbus_sub;
+
+// what a node on a conn's receive queue is
+enum ipcbus_qkind{
+	IPCBUS_Q_DESC,
+	IPCBUS_Q_SUB,
+	IPCBUS_Q_REPLY,
+};
+
+typedef struct ipcbus_qnode{
+	list node;
+	uint8_t kind;
+	bool queued;
+}ipcbus_qnode;
+
+enum ipcbus_desc_state{
+	IPCBUS_DESC_FREE,
+	// reserved and being written without the conn lock
+	IPCBUS_DESC_FILL,
+	IPCBUS_DESC_QUEUED,
+	// taken by ipcbus_recv, descriptors being installed
+	IPCBUS_DESC_RECV,
+	// the receiver has it until it releases the handle
+	IPCBUS_DESC_HELD,
+};
+
+// one message's space in a pool, all of it kernel memory
+typedef struct ipcbus_desc{
+	ipcbus_qnode q;
+	uint32_t off;
+	uint32_t size;
+	uint16_t gen;
+	uint8_t state;
+	uint8_t type;
+	uint64_t cookie;
+	// EVENT: whose queue limit it counts against
+	ipcbus_sub*sub;
+	// CALL and REPLY: holds a reference while queued
+	ipcbus_pending*pending;
+	file**files;
+	uint16_t nfiles;
+}ipcbus_desc;
+
+/*
+ * A ring of message space. Space is taken at head and given back at tail,
+ * but messages may be released in any order: a released one in the middle
+ * waits until everything before it is released too. The bookkeeping is
+ * all here, none of it in the pool, which the receiver can read and which
+ * the kernel therefore never reads back.
+ */
+typedef struct ipcbus_pool{
+	mm_pinned_region*region;
+	uint8_t*base;
+	uint32_t size;
+	uint32_t head;
+	uint32_t tail;
+	uint32_t used;
+	ipcbus_desc*desc;
+	uint32_t ndesc;
+	uint32_t dhead;
+	uint32_t dtail;
+	uint32_t dused;
+}ipcbus_pool;
+
+struct ipcbus_conn{
+	spinlock lock;
+	unsigned refs;
+	bool closed;
+	bool kernel;
+	wait_queue rq;
+	list_queue queue;
+	ipcbus_pool pool;
+	// calls to this bus's methods not answered yet, by id
+	hashmap calls;
+	uint64_t next_call;
+	unsigned ncalls;
+};
+
+enum ipcbus_kind{
+	IPCBUS_KIND_CHANNEL,
+	IPCBUS_KIND_METHOD,
+};
+
+struct ipcbus_entry{
+	list hnode;
+	uint64_t hash;
+	// under ipcbus_ns_lock
+	unsigned refs;
+	uint8_t kind;
+	spinlock lock;
+	// under lock
+	ipcbus_channel*ch;
+	ipcbus_method*m;
+	list_queue subs;
+	uint64_t seq;
+	const char*name;
+	size_t keylen;
+	// "path\0name\0"
+	char key[];
+};
+
+struct ipcbus_channel{
+	ipcbus_entry*entry;
+	// NULL for a kernel channel
+	file*bus;
+};
+
+// sub->ctl_bits: what the subscription's control record has to report
+#define IPCBUS_SUBCTL_LOST   0x1
+#define IPCBUS_SUBCTL_HANGUP 0x2
+#define IPCBUS_SUBCTL_UP     0x4
+
+struct ipcbus_sub{
+	unsigned refs;
+	ipcbus_entry*entry;
+	ipcbus_conn*conn;
+	file*bus;
+	uint64_t cookie;
+	// under entry->lock
+	list enode;
+	bool linked;
+	// under conn->lock
+	bool dead;
+	unsigned queued;
+	uint64_t lost;
+	ipcbus_qnode ctl;
+	uint8_t ctl_bits;
+	// HANGUP and UP both pending: which came last
+	bool up_last;
+};
+
+struct ipcbus_method{
+	unsigned refs;
+	ipcbus_entry*entry;
+	// the bus that serves it, NULL for a kernel method
+	ipcbus_conn*conn;
+	file*bus;
+	uint64_t cookie;
+	// a user method: set under conn->lock once no new call may queue
+	bool dead;
+	// a kernel method
+	ipcbus_kmethod_fn fn;
+	void*priv;
+	spinlock klock;
+	unsigned active;
+	bool kdead;
+	wait_queue idle;
+};
+
+enum ipcbus_pending_state{
+	IPCBUS_PEND_WAITING,
+	// the answer is being written, the caller may no longer walk away
+	IPCBUS_PEND_CLAIMED,
+	IPCBUS_PEND_DONE,
+	// the caller gave up; nothing may touch its buffers any more
+	IPCBUS_PEND_ABANDONED,
+};
+
+enum ipcbus_dst_kind{
+	IPCBUS_DST_INLINE,
+	IPCBUS_DST_PAGES,
+	IPCBUS_DST_KERNEL,
+};
+
+struct ipcbus_pending{
+	unsigned refs;
+	spinlock lock;
+	wait_queue wq;
+	uint8_t state;
+	bool async;
+	uint64_t id;
+	ipcbus_conn*server;
+	ipcbus_method*method;
+	ipcbus_conn*caller;
+	// an asynchronous call: its bus and what to echo
+	file*bus;
+	uint64_t cookie;
+	// under server->lock
+	list snode;
+	bool in_server;
+	bool received;
+	ipcbus_desc*call_desc;
+	// under caller->lock, asynchronous calls only
+	ipcbus_qnode ctl;
+	ipcbus_desc*reply_desc;
+	bool cancelled;
+	// the outcome, written by whoever claimed the call
+	int error;
+	int32_t status;
+	uint32_t reply_len;
+	// where a synchronous answer goes
+	uint8_t dst;
+	uint32_t reply_cap;
+	uint8_t*kbuf;
+	// pinned from the page uaddr is in
+	mm_user_pages*pages;
+	uintn_t uaddr;
+	ipcbus_desc*spill;
+	file*files[IPCBUS_MAX_FDS];
+	uint16_t nfiles;
+	uint8_t inline_buf[IPCBUS_INLINE_REPLY];
+};
+
+// who sent a message, as stamped in its header
+typedef struct ipcbus_sender{
+	int32_t pid;
+	int32_t tgid;
+	int32_t sid;
+}ipcbus_sender;
+
+// where a payload comes from: kernel memory, or a user address in mm
+typedef struct ipcbus_src{
+	const void*kptr;
+	mm_struct*mm;
+	uintn_t uaddr;
+	size_t len;
+}ipcbus_src;
+
+// a message on its way into a pool
+typedef struct ipcbus_msg{
+	uint16_t type;
+	uint64_t cookie;
+	uint64_t call_id;
+	uint64_t seq;
+	int32_t status;
+	ipcbus_sender who;
+	ipcbus_src data;
+	// each queued copy takes its own in-flight references
+	file*const*files;
+	uint16_t nfiles;
+}ipcbus_msg;
+
+// a kernel method's view of one call
+struct ipcbus_kcall{
+	ipcbus_src req;
+	ipcbus_sender who;
+	// the caller's buffer: kernel memory, or a user address in mm
+	void*kreply;
+	mm_struct*mm;
+	uintn_t ureply;
+	size_t cap;
+	// a user caller's bus, where an answer longer than cap goes
+	ipcbus_conn*caller;
+	ipcbus_desc*spill;
+	// an asynchronous call: every answer goes to the pool, as a REPLY
+	bool to_pool;
+	uint64_t cookie;
+	size_t reply_len;
+	bool replied;
+};
+
+/*
+ * A spinlock, since every call looks its method up under it. Nothing is
+ * allocated while it is held: a new entry or a bigger table is made first
+ * and the lookup done again.
+ */
+extern spinlock ipcbus_ns_lock;
+extern const file_operations ipcbus_bus_ops;
+extern const file_operations ipcbus_channel_ops;
+extern const file_operations ipcbus_sub_ops;
+extern const file_operations ipcbus_method_ops;
+extern const file_operations ipcbus_async_ops;
+
+// pool.c
+extern int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size);
+extern void ipcbus_pool_fini(ipcbus_pool*pool);
+extern ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size);
+extern void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d);
+extern ipcbus_desc*ipcbus_pool_find_locked(ipcbus_pool*pool,uint32_t handle);
+extern uint32_t ipcbus_pool_handle(const ipcbus_pool*pool,const ipcbus_desc*d);
+extern uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles);
+
+// conn.c
+extern ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error);
+extern ipcbus_conn*ipcbus_conn_get(ipcbus_conn*conn);
+extern void ipcbus_conn_put(ipcbus_conn*conn);
+extern void ipcbus_conn_shutdown(ipcbus_conn*conn);
+extern ipcbus_conn*ipcbus_conn_from_file(file*fo);
+extern int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc**out);
+extern int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const void*copy);
+extern void ipcbus_conn_queue_locked(ipcbus_conn*conn,ipcbus_qnode*q);
+/*
+ * Take a message or a REPLY record off the queue onto trash, and finish
+ * with it in ipcbus_conn_flush once the lock is dropped: what it holds may
+ * not be released under a spinlock.
+ */
+extern void ipcbus_conn_discard_locked(ipcbus_conn*conn,ipcbus_desc*d,list_queue*trash);
+extern void ipcbus_conn_discard_ctl_locked(ipcbus_conn*conn,ipcbus_qnode*q,list_queue*trash);
+extern void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash);
+extern int ipcbus_conn_commit(ipcbus_conn*conn,ipcbus_desc*d,int error);
+extern int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count);
+extern int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info);
+
+// namespace.c
+extern int ipcbus_check_names(const char*path,const char*name);
+extern int ipcbus_copy_names(mm_struct*mm,uintn_t upath,uintn_t uname,char*path,char*name);
+extern int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out);
+extern void ipcbus_entry_put(ipcbus_entry*e);
+// how many names exist, which the self test expects back at 0
+extern size_t ipcbus_entry_count(void);
+extern void ipcbus_sender_current(ipcbus_sender*who);
+extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
+
+// channel.c
+extern int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channel**out);
+extern void ipcbus_channel_destroy(ipcbus_channel*ch);
+extern int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg);
+extern int ipcbus_sub_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_sub**out);
+extern void ipcbus_sub_destroy(ipcbus_sub*sub);
+extern ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub);
+extern void ipcbus_sub_put(ipcbus_sub*sub);
+
+// method.c
+extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
+extern void ipcbus_method_destroy(ipcbus_method*m);
+extern ipcbus_pending*ipcbus_pending_get(ipcbus_pending*p);
+extern void ipcbus_pending_put(ipcbus_pending*p);
+extern void ipcbus_pending_fail(ipcbus_pending*p,int error);
+extern int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status);
+extern int ipcbus_call_lookup(const char*path,const char*name,ipcbus_method**out);
+extern ipcbus_method*ipcbus_method_get(ipcbus_method*m);
+extern void ipcbus_method_put(ipcbus_method*m);
+/*
+ * A call to a method served by a bus: make it, say where the answer goes
+ * (dst and its fields), then start it, and either wait for it or hand it
+ * to an async descriptor. On failure to start, the call is abandoned.
+ */
+extern ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async);
+extern int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*msg);
+extern int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms);
+extern void ipcbus_call_abandon(ipcbus_pending*p);
+extern void ipcbus_call_finish(ipcbus_pending*p,int error,int32_t status);
+extern int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const ipcbus_msg*msg);
+
+// fdpass.c
+extern bool ipcbus_file_is_bus(file*fo);
+extern int ipcbus_files_get(mm_struct*mm,uintn_t ufds,uint32_t nfds,file**files);
+extern void ipcbus_files_put(file*const*files,size_t n);
+extern int ipcbus_files_dup(file*const*files,size_t n,file***out);
+extern size_t ipcbus_files_install(file**files,size_t n,uint32_t flags,int32_t*fds);
+
+#endif

@@ -1,0 +1,229 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS channels and subscriptions
+ *
+ * Sending never waits for a subscriber. One whose queue is full, or whose
+ * pool is, loses the event and is told how many it lost; the others are
+ * not held back by it. The sender's bytes are read once, into the first
+ * subscriber's pool, and copied from there to the rest.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+
+#define SEND_STACK 16
+
+ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub){
+	if(sub)__atomic_add_fetch(&sub->refs,1,__ATOMIC_RELAXED);
+	return sub;
+}
+
+void ipcbus_sub_put(ipcbus_sub*sub){
+	if(!sub||__atomic_sub_fetch(&sub->refs,1,__ATOMIC_ACQ_REL))return;
+	ipcbus_entry_put(sub->entry);
+	ipcbus_conn_put(sub->conn);
+	if(sub->bus)file_unref(sub->bus);
+	free(sub);
+}
+
+// queue the subscription's record if it is not queued yet, conn->lock held
+static void sub_report_locked(ipcbus_sub*sub,uint8_t bit){
+	if(sub->dead||sub->conn->closed)return;
+	sub->ctl_bits|=bit;
+	if(bit==IPCBUS_SUBCTL_UP)sub->up_last=true;
+	else if(bit==IPCBUS_SUBCTL_HANGUP)sub->up_last=false;
+	if(!sub->ctl.queued)ipcbus_conn_queue_locked(sub->conn,&sub->ctl);
+}
+
+static void sub_report(ipcbus_sub*sub,uint8_t bit){
+	spinlock_lock(&sub->conn->lock);
+	sub_report_locked(sub,bit);
+	spinlock_unlock(&sub->conn->lock);
+}
+
+static void sub_lose_locked(ipcbus_sub*sub){
+	sub->lost++;
+	sub_report_locked(sub,IPCBUS_SUBCTL_LOST);
+}
+
+// tell every subscriber of an entry, entry->lock held
+static void report_all_locked(ipcbus_entry*e,uint8_t bit){
+	for(list*l=e->subs.head;l;l=list_next(l))
+		sub_report(container_of(l,ipcbus_sub,enode),bit);
+}
+
+int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channel**out){
+	ipcbus_channel*ch;
+	ipcbus_entry*e;
+	int r;
+	*out=NULL;
+	if(!(ch=zalloc(sizeof(*ch))))return ENOMEM;
+	if((r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
+		free(ch);
+		return r;
+	}
+	spinlock_lock(&e->lock);
+	if(e->ch){
+		spinlock_unlock(&e->lock);
+		ipcbus_entry_put(e);
+		free(ch);
+		return EEXIST;
+	}
+	ch->entry=e;
+	ch->bus=bus?file_ref(bus):NULL;
+	e->ch=ch;
+	report_all_locked(e,IPCBUS_SUBCTL_UP);
+	spinlock_unlock(&e->lock);
+	*out=ch;
+	return 0;
+}
+
+void ipcbus_channel_destroy(ipcbus_channel*ch){
+	ipcbus_entry*e;
+	if(!ch)return;
+	e=ch->entry;
+	spinlock_lock(&e->lock);
+	e->ch=NULL;
+	// after whatever it already sent, which is ahead in the same queues
+	report_all_locked(e,IPCBUS_SUBCTL_HANGUP);
+	spinlock_unlock(&e->lock);
+	ipcbus_entry_put(e);
+	if(ch->bus)file_unref(ch->bus);
+	free(ch);
+}
+
+int ipcbus_sub_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_sub**out){
+	ipcbus_sub*sub;
+	ipcbus_entry*e;
+	int r;
+	*out=NULL;
+	if(!(sub=zalloc(sizeof(*sub))))return ENOMEM;
+	if((r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
+		free(sub);
+		return r;
+	}
+	sub->refs=1;
+	sub->entry=e;
+	sub->conn=ipcbus_conn_get(conn);
+	sub->bus=bus?file_ref(bus):NULL;
+	sub->cookie=cookie;
+	sub->ctl.kind=IPCBUS_Q_SUB;
+	spinlock_lock(&e->lock);
+	list_queue_push(&e->subs,&sub->enode);
+	sub->linked=true;
+	// a channel that is already there is reported as coming up
+	if(e->ch)sub_report(sub,IPCBUS_SUBCTL_UP);
+	spinlock_unlock(&e->lock);
+	*out=sub;
+	return 0;
+}
+
+void ipcbus_sub_destroy(ipcbus_sub*sub){
+	list_queue trash=list_queue_initiator;
+	ipcbus_conn*conn;
+	if(!sub)return;
+	conn=sub->conn;
+	spinlock_lock(&sub->entry->lock);
+	if(sub->linked){
+		list_queue_remove(&sub->entry->subs,&sub->enode);
+		sub->linked=false;
+	}
+	spinlock_unlock(&sub->entry->lock);
+	// nothing for it may come out of ipcbus_recv once this returns
+	spinlock_lock(&conn->lock);
+	sub->dead=true;
+	for(list*l=conn->queue.head;l;){
+		list*next=list_next(l);
+		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
+		if(q->kind==IPCBUS_Q_DESC){
+			ipcbus_desc*d=container_of(q,ipcbus_desc,q);
+			if(d->sub==sub)ipcbus_conn_discard_locked(conn,d,&trash);
+		}
+		l=next;
+	}
+	ipcbus_conn_discard_ctl_locked(conn,&sub->ctl,&trash);
+	sub->ctl_bits=0;
+	spinlock_unlock(&conn->lock);
+	ipcbus_conn_flush(conn,&trash);
+	ipcbus_sub_put(sub);
+}
+
+typedef struct send_target{
+	ipcbus_sub*sub;
+	ipcbus_desc*desc;
+	int error;
+}send_target;
+
+int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*in){
+	send_target stack[SEND_STACK],*to=stack;
+	ipcbus_entry*e=ch->entry;
+	ipcbus_msg msg=*in;
+	const void*copy=msg.data.kptr;
+	size_t n=0,cap=SEND_STACK;
+	int r=0;
+	if(msg.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
+	// who to send to, as of now
+	for(;;){
+		spinlock_lock(&e->lock);
+		if(e->subs.count<=cap)break;
+		cap=e->subs.count;
+		spinlock_unlock(&e->lock);
+		if(to!=stack)free(to);
+		if(!(to=zalloc(sizeof(*to)*cap)))return ENOMEM;
+	}
+	msg.seq=++e->seq;
+	for(list*l=e->subs.head;l;l=list_next(l))
+		to[n++]=(send_target){.sub=ipcbus_sub_get(container_of(l,ipcbus_sub,enode))};
+	spinlock_unlock(&e->lock);
+	// make room in each queue
+	for(size_t i=0;i<n;i++){
+		ipcbus_sub*sub=to[i].sub;
+		ipcbus_conn*conn=sub->conn;
+		spinlock_lock(&conn->lock);
+		if(!sub->dead&&!conn->closed){
+			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&msg,&to[i].desc))sub_lose_locked(sub);
+			else{
+				to[i].desc->sub=sub;
+				to[i].desc->cookie=sub->cookie;
+				sub->queued++;
+			}
+		}
+		spinlock_unlock(&conn->lock);
+	}
+	/*
+	 * Write every copy before queueing any, so the first one, which the
+	 * rest are copied from, cannot be released under them.
+	 */
+	for(size_t i=0;i<n;i++){
+		ipcbus_conn*conn=to[i].sub->conn;
+		ipcbus_desc*d=to[i].desc;
+		ipcbus_msg one=msg;
+		if(!d)continue;
+		// each subscriber is told its own cookie
+		one.cookie=to[i].sub->cookie;
+		if((to[i].error=ipcbus_conn_fill(conn,d,&one,copy))){
+			// the sender's memory is the same for everyone
+			if(to[i].error==EFAULT||to[i].error==EINVAL)r=to[i].error;
+			continue;
+		}
+		if(!copy&&msg.data.len){
+			const struct ipcbus_msg_hdr*hdr=(const void*)(conn->pool.base+d->off);
+			// written by us just now, the receiver cannot have changed it
+			copy=conn->pool.base+d->off+sizeof(*hdr)+round_up((size_t)msg.nfiles*sizeof(int32_t),8);
+		}
+	}
+	for(size_t i=0;i<n;i++){
+		ipcbus_sub*sub=to[i].sub;
+		if(to[i].desc){
+			int error=r?:to[i].error;
+			if(ipcbus_conn_commit(sub->conn,to[i].desc,error)&&error&&!r){
+				// out of memory or descriptors for this one only
+				spinlock_lock(&sub->conn->lock);
+				if(!sub->dead)sub_lose_locked(sub);
+				spinlock_unlock(&sub->conn->lock);
+			}
+		}
+		ipcbus_sub_put(sub);
+	}
+	if(to!=stack)free(to);
+	return r;
+}

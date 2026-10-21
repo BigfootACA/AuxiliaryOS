@@ -1,0 +1,64 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS from inside the kernel
+ *
+ * A driver can publish under the same names user programs use: a channel
+ * it sends events on, or a method whose handler runs in the caller's own
+ * context, with no queue and no thread switch in between. A kernel
+ * connection receives events and calls methods the way a bus descriptor
+ * does, which is what the self test drives.
+ *
+ * All of these sleep and must be called from a task, never from an
+ * interrupt. Messages sent from here carry pid, tgid and sid 0.
+ */
+#ifndef _KERNEL_IPC_IPCBUS_H
+#define _KERNEL_IPC_IPCBUS_H
+#include<stdint.h>
+#include<stddef.h>
+#include<sys/types.h>
+#include<sys/ipcbus.h>
+
+typedef struct ipcbus_channel ipcbus_kchannel;
+typedef struct ipcbus_method ipcbus_kmethod;
+typedef struct ipcbus_conn ipcbus_kconn;
+typedef struct ipcbus_sub ipcbus_ksub;
+typedef struct ipcbus_kcall ipcbus_kcall;
+
+/*
+ * A kernel method's handler. Its return value is the status the caller
+ * sees; an answer, if any, goes through ipcbus_kcall_reply first.
+ */
+typedef int(*ipcbus_kmethod_fn)(ipcbus_kcall*call,void*priv);
+
+// kernel/ipc/ipcbus/kapi.c: 0 or a positive errno, EEXIST when taken
+extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out);
+// never blocks on a subscriber; one whose queue is full gets a LOST
+extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
+extern void ipcbus_kchannel_destroy(ipcbus_kchannel*ch);
+
+extern int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
+// returns once no handler is running any more
+extern void ipcbus_kmethod_destroy(ipcbus_kmethod*m);
+
+// for a handler: the request, the caller, and the answer
+extern size_t ipcbus_kcall_length(const ipcbus_kcall*call);
+extern int ipcbus_kcall_read(ipcbus_kcall*call,size_t off,void*buf,size_t len);
+extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len);
+extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
+
+// a receive queue and pool for kernel code; pool_size as for ipcbus_create
+extern int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out);
+extern void ipcbus_kconn_destroy(ipcbus_kconn*conn);
+extern int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out);
+extern void ipcbus_ksub_destroy(ipcbus_ksub*sub);
+/*
+ * As ipcbus_recv: release what is done with, then take up to cap records,
+ * waiting up to timeout_ms (0 does not wait, less than 0 waits forever).
+ */
+extern int ipcbus_kconn_recv(ipcbus_kconn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,size_t*count);
+// the message a record points at, valid until its handle is released
+extern const struct ipcbus_msg_hdr*ipcbus_kconn_msg(ipcbus_kconn*conn,uint32_t off);
+// EMSGSIZE when the answer does not fit cap; *reply_len is then its size
+extern int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms);
+
+#endif

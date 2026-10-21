@@ -49,6 +49,8 @@ extern void poll_wait_exclusive_key(
 	struct file*fo,wait_queue*queue,poll_table*table,uint32_t key
 );
 extern void poll_table_release(poll_table*table);
+// kernel/task/syscall_epoll/core.c: an epoll instance holds its watched files
+extern bool file_is_epoll(struct file*fo);
 extern bool poll_table_sources_changed(const poll_table*table);
 extern bool poll_table_same_sources(
 	const poll_table*first,const poll_table*second

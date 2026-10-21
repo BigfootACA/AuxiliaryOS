@@ -24,6 +24,10 @@ epoll_instance*epoll_from_file(file*fo){
 	return fo->private;
 }
 
+bool file_is_epoll(file*fo){
+	return fo&&fo->ops==&epoll_file_ops;
+}
+
 epoll_instance*epoll_instance_get_locked(epoll_instance*ep){
 	if(unlikely(!ep||!ep->refs||ep->refs==SIZE_MAX))return NULL;
 	ep->refs++;

@@ -1,0 +1,171 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS for kernel code
+ *
+ * The same objects as the system calls use, held by pointer: kernel code
+ * has no descriptors, so nothing here creates one.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+
+int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out){
+	int r;
+	if(!out)return EINVAL;
+	*out=NULL;
+	if((r=ipcbus_check_names(path,name)))return r;
+	return ipcbus_channel_create(NULL,path,name,out);
+}
+
+int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
+	ipcbus_msg msg={
+		.type=IPCBUS_MSG_EVENT,
+		.data={.kptr=data,.len=len},
+	};
+	if(!ch||(len&&!data))return EINVAL;
+	return ipcbus_channel_send(ch,&msg);
+}
+
+void ipcbus_kchannel_destroy(ipcbus_kchannel*ch){
+	ipcbus_channel_destroy(ch);
+}
+
+int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out){
+	int r;
+	if(!out||!fn)return EINVAL;
+	*out=NULL;
+	if((r=ipcbus_check_names(path,name)))return r;
+	return ipcbus_method_create(NULL,NULL,path,name,0,fn,priv,out);
+}
+
+void ipcbus_kmethod_destroy(ipcbus_kmethod*m){
+	if(m)ipcbus_method_destroy(m);
+}
+
+size_t ipcbus_kcall_length(const ipcbus_kcall*call){
+	return call->req.len;
+}
+
+int ipcbus_kcall_read(ipcbus_kcall*call,size_t off,void*buf,size_t len){
+	return ipcbus_src_read(&call->req,off,buf,len);
+}
+
+/*
+ * Answer once. A user caller whose buffer is too small gets the answer in
+ * its pool, as from any other method; a kernel caller gets EMSGSIZE and
+ * the size it would have needed.
+ */
+int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len){
+	int r=0;
+	if(call->replied)return EALREADY;
+	if(len&&!buf)return EINVAL;
+	call->reply_len=len;
+	if(len<=call->cap&&!call->to_pool){
+		if(call->kreply)memcpy(call->kreply,buf,len);
+		else if(len&&(r=mm_copy_to_user(call->mm,call->ureply,buf,len)))return r;
+	}else if(call->caller&&!call->caller->kernel){
+		list_queue trash=list_queue_initiator;
+		ipcbus_conn*caller=call->caller;
+		ipcbus_msg msg={
+			.type=IPCBUS_MSG_REPLY,
+			.cookie=call->cookie,
+			.data={.kptr=buf,.len=len},
+		};
+		ipcbus_desc*d=NULL;
+		spinlock_lock(&caller->lock);
+		r=ipcbus_conn_reserve_locked(caller,&msg,&d);
+		spinlock_unlock(&caller->lock);
+		if(r)return r==ENOBUFS?EMSGSIZE:r;
+		r=ipcbus_conn_fill(caller,d,&msg,buf);
+		spinlock_lock(&caller->lock);
+		if(r)ipcbus_conn_discard_locked(caller,d,&trash);
+		else{
+			d->state=IPCBUS_DESC_HELD;
+			call->spill=d;
+		}
+		spinlock_unlock(&caller->lock);
+		ipcbus_conn_flush(caller,&trash);
+		if(r)return r;
+	}else return EMSGSIZE;
+	call->replied=true;
+	return 0;
+}
+
+void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid){
+	if(pid)*pid=call->who.pid;
+	if(tgid)*tgid=call->who.tgid;
+	if(sid)*sid=call->who.sid;
+}
+
+int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out){
+	int r=0;
+	if(!out||pool_size>IPCBUS_POOL_MAX)return EINVAL;
+	*out=ipcbus_conn_new((uint32_t)pool_size,true,&r);
+	return *out?0:r;
+}
+
+void ipcbus_kconn_destroy(ipcbus_kconn*conn){
+	if(!conn)return;
+	ipcbus_conn_shutdown(conn);
+	ipcbus_conn_put(conn);
+}
+
+int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out){
+	int r;
+	if(!conn||!out)return EINVAL;
+	*out=NULL;
+	if((r=ipcbus_check_names(path,name)))return r;
+	return ipcbus_sub_create(conn,NULL,path,name,cookie,out);
+}
+
+void ipcbus_ksub_destroy(ipcbus_ksub*sub){
+	ipcbus_sub_destroy(sub);
+}
+
+int ipcbus_kconn_recv(ipcbus_kconn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,size_t*count){
+	if(!conn||!count||(nrelease&&!release)||(cap&&!ents))return EINVAL;
+	return ipcbus_conn_recv(conn,release,nrelease,ents,cap,timeout_ms,0,count);
+}
+
+const struct ipcbus_msg_hdr*ipcbus_kconn_msg(ipcbus_kconn*conn,uint32_t off){
+	if(!conn||off%IPCBUS_ALIGN||off>=conn->pool.size)return NULL;
+	return (const struct ipcbus_msg_hdr*)(conn->pool.base+off);
+}
+
+int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms){
+	ipcbus_msg msg={.data={.kptr=data,.len=len}};
+	ipcbus_pending*p;
+	ipcbus_method*m;
+	int r;
+	if((len&&!data)||(cap&&!reply)||!reply_len||!status)return EINVAL;
+	if(len>IPCBUS_PAYLOAD_MAX||cap>UINT32_MAX)return EMSGSIZE;
+	*reply_len=0;
+	*status=0;
+	if((r=ipcbus_check_names(path,name))||(r=ipcbus_call_lookup(path,name,&m)))return r;
+	if(m->fn){
+		ipcbus_kcall kc={
+			.req=msg.data,
+			.kreply=reply,
+			.cap=cap,
+		};
+		int32_t result=0;
+		r=ipcbus_kmethod_invoke(m,&kc,&result);
+		ipcbus_method_put(m);
+		*reply_len=kc.reply_len;
+		*status=result;
+		if(!r&&kc.reply_len>cap)r=EMSGSIZE;
+		return r;
+	}
+	p=ipcbus_pending_new(conn,m,false);
+	ipcbus_method_put(m);
+	if(!p)return ENOMEM;
+	p->dst=IPCBUS_DST_KERNEL;
+	p->kbuf=reply;
+	p->reply_cap=(uint32_t)cap;
+	if(!(r=ipcbus_call_start(p,&msg)))r=ipcbus_call_wait(p,timeout_ms);
+	if(!r||r==EMSGSIZE){
+		*reply_len=p->reply_len;
+		*status=p->status;
+	}
+	ipcbus_pending_put(p);
+	return r;
+}

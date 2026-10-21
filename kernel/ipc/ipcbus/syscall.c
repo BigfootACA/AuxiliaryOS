@@ -1,0 +1,503 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS system calls
+ *
+ * Descriptors exist only on this side of the bus: every object a call here
+ * makes is handed to the process as a descriptor, and closing it is what
+ * destroys the object.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+
+static mm_struct*current_mm(void){
+	task*t=task_current();
+	return t?t->mm:NULL;
+}
+
+static int channel_close(file*fo){
+	ipcbus_channel*ch=fo->private;
+	fo->private=NULL;
+	ipcbus_channel_destroy(ch);
+	return 0;
+}
+
+static int sub_close(file*fo){
+	ipcbus_sub*sub=fo->private;
+	fo->private=NULL;
+	ipcbus_sub_destroy(sub);
+	return 0;
+}
+
+static int method_close(file*fo){
+	ipcbus_method*m=fo->private;
+	fo->private=NULL;
+	if(m)ipcbus_method_destroy(m);
+	return 0;
+}
+
+static int async_close(file*fo){
+	ipcbus_pending*p=fo->private;
+	if(!p)return 0;
+	fo->private=NULL;
+	ipcbus_call_abandon(p);
+	ipcbus_pending_put(p);
+	return 0;
+}
+
+// readable once the answer is in, whether or not the bus has delivered it
+static uint32_t async_poll(file*fo,poll_table*table){
+	ipcbus_pending*p=fo?fo->private:NULL;
+	uint32_t mask=0;
+	if(!p)return POLLNVAL;
+	poll_wait_key(fo,&p->wq,table,POLLIN|POLLRDNORM);
+	spinlock_lock(&p->lock);
+	if(p->state==IPCBUS_PEND_DONE)mask|=POLLIN|POLLRDNORM;
+	spinlock_unlock(&p->lock);
+	return mask;
+}
+
+const file_operations ipcbus_channel_ops={.close=channel_close};
+const file_operations ipcbus_sub_ops={.close=sub_close};
+const file_operations ipcbus_method_ops={.close=method_close};
+const file_operations ipcbus_async_ops={.close=async_close,.poll=async_poll};
+
+/*
+ * Give an object to the process. On failure the file is dropped, and its
+ * close undoes the object, so the caller has nothing left to clean up.
+ */
+static intn_t publish(const file_operations*ops,void*object,const char*name,uint32_t flags){
+	file*fo;
+	int fd;
+	if(!(fo=file_new())){
+		file f={.ops=ops,.private=object};
+		ops->close(&f);
+		return -ENOMEM;
+	}
+	fo->ops=ops;
+	fo->private=object;
+	fo->type=FILE_NORMAL;
+	fo->mode=S_IRUSR;
+	fo->flags=FILE_READ;
+	strlcpy(fo->name,name,sizeof(fo->name));
+	if((fd=fd_install(fo,0,(flags&IPCBUS_CLOEXEC)?FD_CLOEXEC:0))<0)file_unref(fo);
+	return fd;
+}
+
+// a bus descriptor and its connection, or NULL with *error set
+static file*bus_get(intn_t fd,ipcbus_conn**conn,int*error){
+	file*fo=fd_get((int)fd);
+	*error=EBADF;
+	if(!fo)return NULL;
+	if(!(*conn=ipcbus_conn_from_file(fo))){
+		file_unref(fo);
+		return NULL;
+	}
+	return fo;
+}
+
+static intn_t sys_ipcbus_create(uintn_t flags,uintn_t pool_size,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	ipcbus_conn*conn;
+	int r=0;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(flags&~(uintn_t)IPCBUS_CLOEXEC)return -EINVAL;
+	if(pool_size>IPCBUS_POOL_MAX)return -EINVAL;
+	if(!(conn=ipcbus_conn_new((uint32_t)pool_size,false,&r)))return -r;
+	return publish(&ipcbus_bus_ops,conn,"anon_inode:[ipcbus]",(uint32_t)flags);
+}
+
+typedef enum reg_kind{
+	REG_CHANNEL,
+	REG_SUBSCRIBE,
+	REG_METHOD,
+}reg_kind;
+
+static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
+	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+	struct ipcbus_reg_args a;
+	mm_struct*mm=current_mm();
+	ipcbus_conn*conn;
+	file*bus;
+	intn_t fd=0;
+	int r;
+	if(!mm)return -ENOMEM;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.flags&~(uint32_t)IPCBUS_CLOEXEC||a.reserved)return -EINVAL;
+	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
+	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	switch(kind){
+		case REG_CHANNEL:{
+			ipcbus_channel*ch;
+			if(!(r=ipcbus_channel_create(bus,path,name,&ch)))
+				fd=publish(&ipcbus_channel_ops,ch,"anon_inode:[ipcbus-channel]",a.flags);
+		}break;
+		case REG_SUBSCRIBE:{
+			ipcbus_sub*sub;
+			if(!(r=ipcbus_sub_create(conn,bus,path,name,a.cookie,&sub)))
+				fd=publish(&ipcbus_sub_ops,sub,"anon_inode:[ipcbus-sub]",a.flags);
+		}break;
+		default:{
+			ipcbus_method*m;
+			if(!(r=ipcbus_method_create(conn,bus,path,name,a.cookie,NULL,NULL,&m)))
+				fd=publish(&ipcbus_method_ops,m,"anon_inode:[ipcbus-method]",a.flags);
+		}break;
+	}
+	file_unref(bus);
+	return r?-r:fd;
+}
+
+static intn_t sys_ipcbus_channel(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	return do_register(busfd,uargs,REG_CHANNEL);
+}
+
+static intn_t sys_ipcbus_subscribe(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	return do_register(busfd,uargs,REG_SUBSCRIBE);
+}
+
+static intn_t sys_ipcbus_method(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	return do_register(busfd,uargs,REG_METHOD);
+}
+
+static intn_t sys_ipcbus_send(uintn_t chfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	struct ipcbus_send_args a;
+	file*files[IPCBUS_MAX_FDS];
+	mm_struct*mm=current_mm();
+	file*fo;
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.flags||a.reserved||a.nfds>IPCBUS_MAX_FDS)return -EINVAL;
+	if(a.len>IPCBUS_PAYLOAD_MAX)return -EMSGSIZE;
+	if(a.len&&!a.data)return -EFAULT;
+	if(!(fo=fd_get((int)(intn_t)chfd)))return -EBADF;
+	if(fo->ops!=&ipcbus_channel_ops||!fo->private){
+		file_unref(fo);
+		return -EBADF;
+	}
+	if(!(r=ipcbus_files_get(mm,(uintn_t)a.fds,a.nfds,files))){
+		ipcbus_msg msg={
+			.type=IPCBUS_MSG_EVENT,
+			.data={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len},
+			.files=files,
+			.nfiles=(uint16_t)a.nfds,
+		};
+		ipcbus_sender_current(&msg.who);
+		r=ipcbus_channel_send(fo->private,&msg);
+		ipcbus_files_put(files,a.nfds);
+	}
+	file_unref(fo);
+	return -r;
+}
+
+// the arguments shared by both kinds of call
+static int call_args(mm_struct*mm,uintn_t uargs,struct ipcbus_call_args*a,char*path,char*name){
+	int r;
+	if((r=mm_copy_from_user(mm,a,uargs,sizeof(*a))))return r;
+	if(a->flags&~(uint32_t)IPCBUS_CLOEXEC||a->nfds>IPCBUS_MAX_FDS)return EINVAL;
+	if(a->len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
+	if(a->len&&!a->data)return EFAULT;
+	return ipcbus_copy_names(mm,(uintn_t)a->path,(uintn_t)a->name,path,name);
+}
+
+// a kernel method answers right here, in the caller's context
+static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus_call_args*a){
+	ipcbus_kcall kc={
+		.req={.mm=mm,.uaddr=(uintn_t)a->data,.len=a->len},
+		.mm=mm,
+		.ureply=(uintn_t)a->reply,
+		.cap=a->reply_cap,
+		.caller=conn,
+	};
+	int32_t status=0;
+	int r;
+	ipcbus_sender_current(&kc.who);
+	r=ipcbus_kmethod_invoke(m,&kc,&status);
+	a->reply_len=(uint32_t)kc.reply_len;
+	a->status=status;
+	if(kc.spill){
+		// known only once the handler returned, after it answered
+		((struct ipcbus_msg_hdr*)(conn->pool.base+kc.spill->off))->status=status;
+		spinlock_lock(&conn->lock);
+		a->reply_off=kc.spill->off;
+		a->reply_handle=ipcbus_pool_handle(&conn->pool,kc.spill);
+		spinlock_unlock(&conn->lock);
+	}else if(!r&&kc.reply_len>a->reply_cap)r=EMSGSIZE;
+	return r;
+}
+
+/*
+ * An asynchronous call to a kernel method is answered before this returns:
+ * the REPLY is queued already and the descriptor is ready at once.
+ */
+static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_struct*mm,const struct ipcbus_call_args*a){
+	ipcbus_kcall kc={
+		.req={.mm=mm,.uaddr=(uintn_t)a->data,.len=a->len},
+		.mm=mm,
+		.caller=conn,
+		.to_pool=true,
+		.cookie=a->cookie,
+	};
+	ipcbus_pending*p;
+	int32_t status=0;
+	int r;
+	ipcbus_sender_current(&kc.who);
+	if(!(p=ipcbus_pending_new(conn,m,true)))return -ENOMEM;
+	p->bus=file_ref(bus);
+	p->cookie=a->cookie;
+	// nobody else can see it, so it is the handler's to answer
+	p->state=IPCBUS_PEND_CLAIMED;
+	r=ipcbus_kmethod_invoke(m,&kc,&status);
+	// a handler that gave no answer still answered with its status
+	if(!r&&!kc.spill)r=kc.reply_len?EMSGSIZE:ipcbus_kcall_reply(&kc,NULL,0);
+	if(kc.spill){
+		((struct ipcbus_msg_hdr*)(conn->pool.base+kc.spill->off))->status=status;
+		spinlock_lock(&conn->lock);
+		kc.spill->pending=ipcbus_pending_get(p);
+		p->reply_desc=kc.spill;
+		spinlock_unlock(&conn->lock);
+	}
+	ipcbus_call_finish(p,r,status);
+	return publish(&ipcbus_async_ops,p,"anon_inode:[ipcbus-async]",a->flags);
+}
+
+static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus_call_args*a){
+	file*files[IPCBUS_MAX_FDS];
+	ipcbus_pending*p;
+	int r;
+	if(!(p=ipcbus_pending_new(conn,m,false)))return ENOMEM;
+	p->reply_cap=a->reply_cap;
+	if(a->reply_cap>IPCBUS_INLINE_REPLY){
+		uintn_t start=round_down((uintn_t)a->reply,PAGE_SIZE);
+		uintn_t end=round_up((uintn_t)a->reply+a->reply_cap,PAGE_SIZE);
+		errno=0;
+		if(!a->reply||end<=start||!(p->pages=mm_user_pages_pin(mm,start,end-start,MM_PIN_WRITE))){
+			r=errno?:EFAULT;
+			ipcbus_pending_put(p);
+			return r;
+		}
+		p->dst=IPCBUS_DST_PAGES;
+		p->uaddr=(uintn_t)a->reply;
+	}
+	if((r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files))){
+		ipcbus_pending_put(p);
+		return r;
+	}
+	ipcbus_msg msg={
+		.data={.mm=mm,.uaddr=(uintn_t)a->data,.len=a->len},
+		.files=files,
+		.nfiles=(uint16_t)a->nfds,
+	};
+	ipcbus_sender_current(&msg.who);
+	r=ipcbus_call_start(p,&msg);
+	ipcbus_files_put(files,a->nfds);
+	if(!r)r=ipcbus_call_wait(p,a->timeout_ms);
+	if(!r||r==EMSGSIZE){
+		a->reply_len=p->reply_len;
+		a->status=p->status;
+	}
+	if(!r){
+		int32_t fds[IPCBUS_MAX_FDS];
+		size_t want=MIN((size_t)p->nfiles,(size_t)a->reply_fds_cap);
+		if(p->dst==IPCBUS_DST_INLINE&&p->reply_len&&p->reply_len<=a->reply_cap)
+			r=mm_copy_to_user(mm,(uintn_t)a->reply,p->inline_buf,p->reply_len);
+		if(p->spill){
+			// the answer's space is the caller's to release now
+			spinlock_lock(&conn->lock);
+			a->reply_off=p->spill->off;
+			a->reply_handle=ipcbus_pool_handle(&conn->pool,p->spill);
+			p->spill=NULL;
+			spinlock_unlock(&conn->lock);
+		}
+		a->reply_nfds=(uint32_t)ipcbus_files_install(p->files,want,a->flags,fds);
+		ipcbus_files_put(p->files+want,p->nfiles-want);
+		p->nfiles=0;
+		if(!r&&a->reply_nfds&&(r=mm_copy_to_user(mm,(uintn_t)a->reply_fds,fds,a->reply_nfds*sizeof(fds[0]))))
+			for(size_t i=0;i<a->reply_nfds;i++)fd_close(fds[i]);
+	}
+	ipcbus_pending_put(p);
+	return r;
+}
+
+static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+	struct ipcbus_call_args a;
+	mm_struct*mm=current_mm();
+	ipcbus_method*m;
+	ipcbus_conn*conn;
+	file*bus;
+	int r,w;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=call_args(mm,uargs,&a,path,name)))return -r;
+	if(a.reply_cap&&!a.reply)return -EFAULT;
+	if(a.reply_fds_cap>IPCBUS_MAX_FDS)return -EINVAL;
+	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	a.reply_len=0;
+	a.status=0;
+	a.reply_off=IPCBUS_OFF_NONE;
+	a.reply_handle=0;
+	a.reply_nfds=0;
+	if(!(r=ipcbus_call_lookup(path,name,&m))){
+		r=m->fn?call_kernel(conn,m,mm,&a):call_user(conn,m,mm,&a);
+		ipcbus_method_put(m);
+	}
+	// even a failed call says how long the answer it could not take was
+	if((w=mm_copy_to_user(mm,uargs+offsetof(struct ipcbus_call_args,reply_len),&a.reply_len,sizeof(a)-offsetof(struct ipcbus_call_args,reply_len)))&&!r)r=w;
+	file_unref(bus);
+	return -r;
+}
+
+static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+	file*files[IPCBUS_MAX_FDS];
+	struct ipcbus_call_args a;
+	mm_struct*mm=current_mm();
+	ipcbus_pending*p=NULL;
+	ipcbus_method*m;
+	ipcbus_conn*conn;
+	file*bus;
+	intn_t fd;
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=call_args(mm,uargs,&a,path,name)))return -r;
+	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	if((r=ipcbus_call_lookup(path,name,&m))){
+		file_unref(bus);
+		return -r;
+	}
+	if(m->fn){
+		fd=call_kernel_async(conn,bus,m,mm,&a);
+		ipcbus_method_put(m);
+		file_unref(bus);
+		return fd;
+	}
+	if(!(p=ipcbus_pending_new(conn,m,true)))r=ENOMEM;
+	ipcbus_method_put(m);
+	if(r){
+		file_unref(bus);
+		return -r;
+	}
+	p->bus=file_ref(bus);
+	p->cookie=a.cookie;
+	if((r=ipcbus_files_get(mm,(uintn_t)a.fds,a.nfds,files))){
+		ipcbus_pending_put(p);
+		file_unref(bus);
+		return -r;
+	}
+	ipcbus_msg msg={
+		.data={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len},
+		.files=files,
+		.nfiles=(uint16_t)a.nfds,
+	};
+	ipcbus_sender_current(&msg.who);
+	r=ipcbus_call_start(p,&msg);
+	ipcbus_files_put(files,a.nfds);
+	file_unref(bus);
+	if(r){
+		ipcbus_pending_put(p);
+		return -r;
+	}
+	fd=publish(&ipcbus_async_ops,p,"anon_inode:[ipcbus-async]",a.flags);
+	return fd;
+}
+
+static intn_t sys_ipcbus_reply(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	struct ipcbus_reply_args a;
+	file*files[IPCBUS_MAX_FDS];
+	mm_struct*mm=current_mm();
+	ipcbus_conn*conn;
+	file*bus;
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.flags||a.nfds>IPCBUS_MAX_FDS)return -EINVAL;
+	if(a.len>IPCBUS_PAYLOAD_MAX)return -EMSGSIZE;
+	if(a.len&&!a.data)return -EFAULT;
+	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	if(!(r=ipcbus_files_get(mm,(uintn_t)a.fds,a.nfds,files))){
+		ipcbus_msg msg={
+			.data={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len},
+			.files=files,
+			.nfiles=(uint16_t)a.nfds,
+		};
+		ipcbus_sender_current(&msg.who);
+		r=ipcbus_reply(conn,a.call_id,a.status,&msg);
+		ipcbus_files_put(files,a.nfds);
+	}
+	file_unref(bus);
+	return -r;
+}
+
+#define RELEASE_CHUNK 64U
+
+static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	struct ipcbus_recv_ent ents[IPCBUS_RECV_BATCH];
+	uint32_t release[RELEASE_CHUNK];
+	struct ipcbus_recv_args a;
+	mm_struct*mm=current_mm();
+	ipcbus_conn*conn;
+	size_t done=0,count=0,cap;
+	bool bad=false;
+	file*bus;
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.flags&~(uint32_t)IPCBUS_CLOEXEC)return -EINVAL;
+	if(a.ents_cap&&!a.ents)return -EFAULT;
+	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	// a non-blocking descriptor never waits
+	if(has_bit(bus->flags,FILE_NONBLOCK))a.timeout_ms=0;
+	while(done<a.nrelease){
+		size_t n=MIN((size_t)a.nrelease-done,(size_t)RELEASE_CHUNK);
+		if((r=mm_copy_from_user(mm,release,(uintn_t)a.release+done*sizeof(release[0]),n*sizeof(release[0])))){
+			file_unref(bus);
+			return -r;
+		}
+		if(ipcbus_conn_recv(conn,release,n,NULL,0,0,0,&count)==EINVAL)bad=true;
+		done+=n;
+	}
+	cap=MIN((size_t)a.ents_cap,(size_t)IPCBUS_RECV_BATCH);
+	if(!cap){
+		file_unref(bus);
+		return bad?-EINVAL:0;
+	}
+	r=ipcbus_conn_recv(conn,NULL,0,ents,cap,a.timeout_ms,a.flags,&count);
+	if(!r&&count)r=mm_copy_to_user(mm,(uintn_t)a.ents,ents,count*sizeof(ents[0]));
+	file_unref(bus);
+	return r?-r:(intn_t)count;
+}
+
+static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn_t a4,uintn_t a5){
+	struct ipcbus_info info;
+	mm_struct*mm=current_mm();
+	ipcbus_conn*conn;
+	file*bus;
+	int r;
+	(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if(op!=IPCBUS_CTL_INFO)return -EINVAL;
+	if(!(bus=bus_get((intn_t)fd,&conn,&r)))return -r;
+	ipcbus_conn_info(conn,&info);
+	file_unref(bus);
+	return -mm_copy_to_user(mm,uarg,&info,sizeof(info));
+}
+
+REGISTER_SYSCALL(ipcbus_create,SYS_ipcbus_create,"ipcbus_create",sys_ipcbus_create);
+REGISTER_SYSCALL(ipcbus_channel,SYS_ipcbus_channel,"ipcbus_channel",sys_ipcbus_channel);
+REGISTER_SYSCALL(ipcbus_subscribe,SYS_ipcbus_subscribe,"ipcbus_subscribe",sys_ipcbus_subscribe);
+REGISTER_SYSCALL(ipcbus_send,SYS_ipcbus_send,"ipcbus_send",sys_ipcbus_send);
+REGISTER_SYSCALL(ipcbus_method,SYS_ipcbus_method,"ipcbus_method",sys_ipcbus_method);
+REGISTER_SYSCALL(ipcbus_call,SYS_ipcbus_call,"ipcbus_call",sys_ipcbus_call);
+REGISTER_SYSCALL(ipcbus_call_async,SYS_ipcbus_call_async,"ipcbus_call_async",sys_ipcbus_call_async);
+REGISTER_SYSCALL(ipcbus_reply,SYS_ipcbus_reply,"ipcbus_reply",sys_ipcbus_reply);
+REGISTER_SYSCALL(ipcbus_recv,SYS_ipcbus_recv,"ipcbus_recv",sys_ipcbus_recv);
+REGISTER_SYSCALL(ipcbus_ctl,SYS_ipcbus_ctl,"ipcbus_ctl",sys_ipcbus_ctl);

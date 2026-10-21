@@ -1,0 +1,421 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * IPCBUS connections: one receive queue and pool each
+ *
+ * A message goes in in three steps. Space is reserved under the conn lock,
+ * filled with no lock held, since the copy from the sender can fault, and
+ * then queued under the lock again, unless the receiver went away while it
+ * was being written. Taking it out is ipcbus_recv, which also installs the
+ * descriptors it carries in the receiver.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+
+ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
+	ipcbus_conn*conn;
+	int r;
+	if(!(conn=zalloc(sizeof(*conn)))){
+		*error=ENOMEM;
+		return NULL;
+	}
+	// the table never grows, so give it room for a busy server up front
+	if((r=ipcbus_pool_init(&conn->pool,pool_size))||(r=hashmap_init(&conn->calls,64))){
+		ipcbus_pool_fini(&conn->pool);
+		free(conn);
+		*error=r;
+		return NULL;
+	}
+	conn->lock=(spinlock)spinlock_initiator;
+	conn->rq=wait_queue_initiator("ipcbus-recv");
+	conn->queue=list_queue_initiator;
+	conn->refs=1;
+	conn->kernel=kernel;
+	return conn;
+}
+
+ipcbus_conn*ipcbus_conn_get(ipcbus_conn*conn){
+	if(conn)__atomic_add_fetch(&conn->refs,1,__ATOMIC_RELAXED);
+	return conn;
+}
+
+void ipcbus_conn_put(ipcbus_conn*conn){
+	if(!conn||__atomic_sub_fetch(&conn->refs,1,__ATOMIC_ACQ_REL))return;
+	ipcbus_pool_fini(&conn->pool);
+	hashmap_free(&conn->calls);
+	free(conn);
+}
+
+ipcbus_conn*ipcbus_conn_from_file(file*fo){
+	if(!fo||fo->ops!=&ipcbus_bus_ops)return NULL;
+	return fo->private;
+}
+
+void ipcbus_conn_queue_locked(ipcbus_conn*conn,ipcbus_qnode*q){
+	list_queue_push(&conn->queue,&q->node);
+	q->queued=true;
+	wait_queue_wake(&conn->rq);
+}
+
+void ipcbus_conn_discard_locked(ipcbus_conn*conn,ipcbus_desc*d,list_queue*trash){
+	ipcbus_pending*p=d->pending;
+	if(d->q.queued){
+		list_queue_remove(&conn->queue,&d->q.node);
+		d->q.queued=false;
+	}
+	if(d->sub){
+		d->sub->queued--;
+		d->sub=NULL;
+	}
+	if(p){
+		if(p->call_desc==d)p->call_desc=NULL;
+		if(p->reply_desc==d)p->reply_desc=NULL;
+	}
+	// still reserved, so the space is not reused before the flush
+	d->state=IPCBUS_DESC_FILL;
+	list_queue_push(trash,&d->q.node);
+}
+
+void ipcbus_conn_discard_ctl_locked(ipcbus_conn*conn,ipcbus_qnode*q,list_queue*trash){
+	if(!q->queued)return;
+	list_queue_remove(&conn->queue,&q->node);
+	q->queued=false;
+	// a subscription's record holds nothing, a REPLY record holds its call
+	if(q->kind==IPCBUS_Q_REPLY)list_queue_push(trash,&q->node);
+}
+
+void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash){
+	list_queue space=list_queue_initiator;
+	list*l;
+	while((l=list_queue_pop(trash))){
+		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
+		if(q->kind==IPCBUS_Q_REPLY){
+			ipcbus_pending_put(container_of(q,ipcbus_pending,ctl));
+			continue;
+		}
+		ipcbus_desc*d=container_of(q,ipcbus_desc,q);
+		ipcbus_files_put(d->files,d->nfiles);
+		free(d->files);
+		d->files=NULL;
+		d->nfiles=0;
+		if(d->pending){
+			ipcbus_pending*p=d->pending;
+			d->pending=NULL;
+			ipcbus_pending_put(p);
+		}
+		list_queue_push(&space,&d->q.node);
+	}
+	if(list_queue_empty(&space))return;
+	spinlock_lock(&conn->lock);
+	while((l=list_queue_pop(&space)))
+		ipcbus_pool_free_locked(&conn->pool,container_of(container_of(l,ipcbus_qnode,node),ipcbus_desc,q));
+	spinlock_unlock(&conn->lock);
+}
+
+int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc**out){
+	uint32_t size=ipcbus_msg_size(msg->data.len,msg->nfiles);
+	ipcbus_desc*d;
+	*out=NULL;
+	if(conn->closed)return EPIPE;
+	if(!size||size>conn->pool.size/2)return EMSGSIZE;
+	if(!(d=ipcbus_pool_alloc_locked(&conn->pool,size)))return ENOBUFS;
+	d->type=(uint8_t)msg->type;
+	d->cookie=msg->cookie;
+	*out=d;
+	return 0;
+}
+
+/*
+ * Write a reserved message, with no lock held. copy, when given, is the
+ * payload already in kernel memory: one sender's bytes are read from its
+ * memory once however many subscribers get them.
+ */
+int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const void*copy){
+	struct ipcbus_msg_hdr hdr;
+	uint8_t*at=conn->pool.base+d->off;
+	size_t fds_bytes=round_up((size_t)msg->nfiles*sizeof(int32_t),8);
+	int r;
+	memzero(&hdr,sizeof(hdr));
+	hdr.type=msg->type;
+	hdr.size=d->size;
+	hdr.cookie=msg->cookie;
+	hdr.call_id=msg->call_id;
+	hdr.seq=msg->seq;
+	hdr.pid=msg->who.pid;
+	hdr.tgid=msg->who.tgid;
+	hdr.sid=msg->who.sid;
+	hdr.status=msg->status;
+	hdr.fds_off=sizeof(hdr);
+	hdr.payload_off=(uint32_t)(sizeof(hdr)+fds_bytes);
+	hdr.payload_len=(uint32_t)msg->data.len;
+	hdr.nfds=msg->nfiles;
+	hdr.handle=ipcbus_pool_handle(&conn->pool,d);
+	if(msg->nfiles){
+		// kernel code has no descriptor table to put them in
+		if(conn->kernel){
+			hdr.nfds=0;
+			hdr.flags|=IPCBUS_MSGF_FDS_TRUNC;
+		}else if((r=ipcbus_files_dup(msg->files,msg->nfiles,&d->files)))return r;
+		else d->nfiles=msg->nfiles;
+		memset(at+hdr.fds_off,0xFF,fds_bytes);
+	}
+	memcpy(at,&hdr,sizeof(hdr));
+	if(!msg->data.len)return 0;
+	if(copy){
+		memcpy(at+hdr.payload_off,copy,msg->data.len);
+		return 0;
+	}
+	return ipcbus_src_read(&msg->data,0,at+hdr.payload_off,msg->data.len);
+}
+
+/*
+ * Queue a filled message, or drop it when the copy failed or the receiver
+ * went away meanwhile. Returns 0 once it is queued.
+ */
+int ipcbus_conn_commit(ipcbus_conn*conn,ipcbus_desc*d,int error){
+	list_queue trash=list_queue_initiator;
+	spinlock_lock(&conn->lock);
+	if(!error&&conn->closed)error=EPIPE;
+	if(!error&&d->sub&&d->sub->dead)error=EPIPE;
+	if(error)ipcbus_conn_discard_locked(conn,d,&trash);
+	else{
+		d->state=IPCBUS_DESC_QUEUED;
+		ipcbus_conn_queue_locked(conn,&d->q);
+	}
+	spinlock_unlock(&conn->lock);
+	ipcbus_conn_flush(conn,&trash);
+	return error;
+}
+
+void ipcbus_conn_shutdown(ipcbus_conn*conn){
+	list_queue trash=list_queue_initiator,calls=list_queue_initiator;
+	list*l;
+	spinlock_lock(&conn->lock);
+	if(conn->closed){
+		spinlock_unlock(&conn->lock);
+		return;
+	}
+	conn->closed=true;
+	while((l=conn->queue.head)){
+		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
+		if(q->kind==IPCBUS_Q_DESC)ipcbus_conn_discard_locked(conn,container_of(q,ipcbus_desc,q),&trash);
+		else ipcbus_conn_discard_ctl_locked(conn,q,&trash);
+	}
+	// every call still waiting for this bus to answer it fails
+	for(size_t i=0;i<conn->calls.nbuckets;i++){
+		for(l=conn->calls.buckets[i];l;){
+			list*next=list_next(l);
+			ipcbus_pending*p=container_of(l,ipcbus_pending,snode);
+			p->in_server=false;
+			list_queue_push(&calls,&p->snode);
+			l=next;
+		}
+		conn->calls.buckets[i]=NULL;
+	}
+	conn->calls.count=0;
+	conn->ncalls=0;
+	spinlock_unlock(&conn->lock);
+	wait_queue_wake(&conn->rq);
+	ipcbus_conn_flush(conn,&trash);
+	while((l=list_queue_pop(&calls)))
+		ipcbus_pending_fail(container_of(l,ipcbus_pending,snode),ECONNRESET);
+}
+
+static void emit(struct ipcbus_recv_ent*ent,uint32_t type,uint64_t cookie,int64_t arg){
+	*ent=(struct ipcbus_recv_ent){.type=type,.off=IPCBUS_OFF_NONE,.cookie=cookie,.arg=arg};
+}
+
+/*
+ * A subscription's record says what changed since it was last read, one
+ * entry at a time: the count of lost events first, then the channel going
+ * and coming in the order it did. True while there is more to say.
+ */
+static bool emit_sub(ipcbus_sub*sub,struct ipcbus_recv_ent*ent){
+	uint8_t bits=sub->ctl_bits,both=IPCBUS_SUBCTL_HANGUP|IPCBUS_SUBCTL_UP;
+	if(bits&IPCBUS_SUBCTL_LOST){
+		emit(ent,IPCBUS_MSG_LOST,sub->cookie,(int64_t)sub->lost);
+		sub->lost=0;
+		bits&=~IPCBUS_SUBCTL_LOST;
+	}else if((bits&both)==both&&sub->up_last){
+		emit(ent,IPCBUS_MSG_HANGUP,sub->cookie,0);
+		bits&=~IPCBUS_SUBCTL_HANGUP;
+	}else if(bits&IPCBUS_SUBCTL_UP){
+		emit(ent,IPCBUS_MSG_UP,sub->cookie,0);
+		bits&=~IPCBUS_SUBCTL_UP;
+	}else if(bits&IPCBUS_SUBCTL_HANGUP){
+		emit(ent,IPCBUS_MSG_HANGUP,sub->cookie,0);
+		bits&=~IPCBUS_SUBCTL_HANGUP;
+	}
+	sub->ctl_bits=bits;
+	return bits!=0;
+}
+
+static void release_locked(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,size_t*bad){
+	for(size_t i=0;i<nrelease;i++){
+		ipcbus_desc*d=ipcbus_pool_find_locked(&conn->pool,release[i]);
+		if(d)ipcbus_pool_free_locked(&conn->pool,d);
+		else (*bad)++;
+	}
+}
+
+/*
+ * Wait until something is queued: 0 once it is, EAGAIN when timeout_ms is
+ * 0 and nothing is, ETIMEDOUT when the wait ran out, or EINTR.
+ */
+static int wait_locked(ipcbus_conn*conn,int timeout_ms){
+	uint64_t deadline=0,now;
+	int r;
+	if(timeout_ms>0)deadline=timer_read_milliseconds()+(uint64_t)timeout_ms;
+	while(list_queue_empty(&conn->queue)){
+		if(conn->closed)return EPIPE;
+		if(!timeout_ms)return EAGAIN;
+		if(timeout_ms<0)r=wait_queue_wait_guarded(&conn->rq,&conn->lock);
+		else{
+			if((now=timer_read_milliseconds())>=deadline)return ETIMEDOUT;
+			r=wait_queue_wait_guarded_timeout(&conn->rq,&conn->lock,deadline-now);
+		}
+		if(r==ETIMEDOUT)continue;
+		if(r)return r;
+	}
+	return 0;
+}
+
+int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,struct ipcbus_recv_ent*ents,size_t cap,int timeout_ms,uint32_t flags,size_t*count){
+	ipcbus_desc*taken[IPCBUS_RECV_BATCH];
+	ipcbus_pending*put[IPCBUS_RECV_BATCH];
+	size_t n=0,ntaken=0,nput=0,bad=0;
+	list*l;
+	int r;
+	*count=0;
+	if(cap>IPCBUS_RECV_BATCH)cap=IPCBUS_RECV_BATCH;
+	spinlock_lock(&conn->lock);
+	release_locked(conn,release,nrelease,&bad);
+	if(!cap){
+		spinlock_unlock(&conn->lock);
+		return bad?EINVAL:0;
+	}
+	if((r=wait_locked(conn,timeout_ms))){
+		spinlock_unlock(&conn->lock);
+		// running out of time is an empty batch, not a failure
+		return r==ETIMEDOUT?0:r;
+	}
+	while(n<cap&&(l=conn->queue.head)){
+		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
+		if(q->kind==IPCBUS_Q_SUB){
+			ipcbus_sub*sub=container_of(q,ipcbus_sub,ctl);
+			// it stays at the head until it has said everything
+			if(sub->ctl_bits&&emit_sub(sub,&ents[n++]))continue;
+			list_queue_pop(&conn->queue);
+			q->queued=false;
+			continue;
+		}
+		list_queue_pop(&conn->queue);
+		q->queued=false;
+		if(q->kind==IPCBUS_Q_REPLY){
+			ipcbus_pending*p=container_of(q,ipcbus_pending,ctl);
+			emit(&ents[n++],IPCBUS_MSG_REPLY,p->cookie,-(int64_t)p->error);
+			put[nput++]=p;
+			continue;
+		}
+		ipcbus_desc*d=container_of(q,ipcbus_desc,q);
+		ipcbus_pending*p=d->pending;
+		d->state=IPCBUS_DESC_RECV;
+		ents[n++]=(struct ipcbus_recv_ent){
+			.type=d->type,
+			.off=d->off,
+			.cookie=d->cookie,
+			.handle=ipcbus_pool_handle(&conn->pool,d),
+		};
+		if(d->sub){
+			d->sub->queued--;
+			d->sub=NULL;
+		}
+		if(p){
+			// a call that has been read can no longer be taken back
+			if(p->call_desc==d){
+				p->call_desc=NULL;
+				p->received=true;
+			}
+			if(p->reply_desc==d)p->reply_desc=NULL;
+			d->pending=NULL;
+			put[nput++]=p;
+		}
+		taken[ntaken++]=d;
+	}
+	spinlock_unlock(&conn->lock);
+	for(size_t i=0;i<ntaken;i++){
+		ipcbus_desc*d=taken[i];
+		if(!d->nfiles)continue;
+		struct ipcbus_msg_hdr*hdr=(struct ipcbus_msg_hdr*)(conn->pool.base+d->off);
+		int32_t fds[IPCBUS_MAX_FDS];
+		size_t installed=ipcbus_files_install(d->files,d->nfiles,flags,fds);
+		memcpy(conn->pool.base+d->off+sizeof(*hdr),fds,installed*sizeof(fds[0]));
+		if(installed<d->nfiles)hdr->flags=IPCBUS_MSGF_FDS_TRUNC;
+		free(d->files);
+		d->files=NULL;
+		d->nfiles=0;
+	}
+	if(ntaken){
+		spinlock_lock(&conn->lock);
+		for(size_t i=0;i<ntaken;i++)taken[i]->state=IPCBUS_DESC_HELD;
+		spinlock_unlock(&conn->lock);
+	}
+	for(size_t i=0;i<nput;i++)ipcbus_pending_put(put[i]);
+	*count=n;
+	return 0;
+}
+
+int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info){
+	memzero(info,sizeof(*info));
+	spinlock_lock(&conn->lock);
+	info->pool_size=conn->pool.size;
+	info->pool_used=conn->pool.used;
+	info->slots=conn->pool.ndesc;
+	info->slots_used=conn->pool.dused;
+	info->queued=(uint32_t)conn->queue.count;
+	info->calls=conn->ncalls;
+	spinlock_unlock(&conn->lock);
+	return 0;
+}
+
+static int bus_close(file*fo){
+	ipcbus_conn*conn=fo->private;
+	if(!conn)return 0;
+	fo->private=NULL;
+	ipcbus_conn_shutdown(conn);
+	ipcbus_conn_put(conn);
+	return 0;
+}
+
+static uint32_t bus_poll(file*fo,poll_table*table){
+	ipcbus_conn*conn=fo?fo->private:NULL;
+	uint32_t mask=0;
+	if(!conn)return POLLNVAL;
+	poll_wait_key(fo,&conn->rq,table,POLLIN|POLLRDNORM);
+	spinlock_lock(&conn->lock);
+	if(!list_queue_empty(&conn->queue))mask|=POLLIN|POLLRDNORM;
+	spinlock_unlock(&conn->lock);
+	return mask;
+}
+
+/*
+ * The pool, read only and shared. The kernel never trusts what is in it,
+ * but the receiver must not be able to forge a message for itself either,
+ * so mprotect may not make it writable later.
+ */
+static int bus_map(file*fo,mm_struct*mm,uintn_t address,off_t offset,size_t length,uint32_t prot,uint32_t flags){
+	ipcbus_conn*conn=fo->private;
+	size_t size;
+	int r;
+	if(!conn)return EBADF;
+	size=round_up(length,PAGE_SIZE);
+	if(offset||!length||size>conn->pool.size||!(flags&VM_SHARED))return EINVAL;
+	if(prot&(VM_WRITE|VM_EXEC))return EACCES;
+	if((flags&VM_FIXED)&&(r=mm_unmap_area(mm,address,size)))return r;
+	return mm_map_pinned_flags(mm,address,conn->pool.region,0,size,prot,VM_NOWRITE);
+}
+
+const file_operations ipcbus_bus_ops={
+	.close=bus_close,
+	.poll=bus_poll,
+	.map_user=bus_map,
+};
