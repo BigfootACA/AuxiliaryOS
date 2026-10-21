@@ -35,6 +35,8 @@ void(*unit_on_change)(unit*u);
 #define FLAG_RESTART 0x1
 // the unit alone, not what requires it: a run-once service run again leaves those be
 #define FLAG_ALONE 0x2
+// the least time before a restart, whatever the unit says: one failing at once is not run in a spin
+#define RESTART_DELAY_MIN 100
 
 static const char*const type_names[UNIT_TYPES]={
 	[UNIT_GROUP]="group",[UNIT_ACTION]="action",[UNIT_SERVICE]="service",
@@ -712,7 +714,7 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 		unit_dispatch();
 		return;
 	}
-	if(restart)timer_arm_in(&u->restart_timer,u->restart_delay);
+	if(restart)timer_arm_in(&u->restart_timer,u->restart_delay>RESTART_DELAY_MIN?u->restart_delay:RESTART_DELAY_MIN);
 	else{
 		/*
 		 * What requires it cannot go on without it once it failed. One that

@@ -37,6 +37,8 @@ static list_queue timers=list_queue_initiator;
 static list_queue children=list_queue_initiator;
 static watch*dead_watches;
 static void(*signal_handler)(int sig);
+// counted up each time timers are fired
+static uint64_t timer_round;
 
 watch*watch_fd(int fd,uint32_t events,watch_fn fn,void*ctx){
 	struct epoll_event ev={.events=events};
@@ -70,6 +72,7 @@ void timer_arm(mgr_timer*t,uint64_t due){
 	for(l=timers.head;l;l=list_next(l))if(container_of(l,mgr_timer,node)->due>due)break;
 	list_queue_insert_before(&timers,l,&t->node);
 	t->armed=true;
+	t->round=timer_round;
 }
 
 void timer_arm_in(mgr_timer*t,uint64_t ms){
@@ -149,15 +152,27 @@ static void rearm(void){
 	(void)timerfd_settime(tfd,0,&spec,NULL);
 }
 
+/*
+ * Every timer due by now that was armed before this round: one armed again
+ * as it fires, due at once as a restart that failed straight away is,
+ * waits for the next round, after the loop looked at everything else.
+ * Otherwise it would fire again and again here, and nothing else would.
+ */
 static void on_timer(void*ctx,uint32_t events){
-	uint64_t count;
+	uint64_t count,now=now_ms(),round=++timer_round;
 	(void)ctx;(void)events;
 	(void)read(tfd,&count,sizeof(count));
 	for(;;){
-		mgr_timer*t;
-		if(!timers.head)break;
-		t=container_of(timers.head,mgr_timer,node);
-		if(t->due>now_ms())break;
+		mgr_timer*t=NULL;
+		for(list*l=timers.head;l;l=list_next(l)){
+			mgr_timer*c=container_of(l,mgr_timer,node);
+			if(c->due>now)break;
+			if(c->round<round){
+				t=c;
+				break;
+			}
+		}
+		if(!t)break;
 		timer_cancel(t);
 		t->fn(t);
 	}

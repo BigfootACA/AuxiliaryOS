@@ -33,6 +33,8 @@ typedef struct mnt{
 	char*options;
 	char*data;
 	unsigned long flags;
+	// mounted by it and not let go, as one that was busy when it stopped
+	bool left;
 }mnt;
 
 #define MNT(u) ((mnt*)(u)->data)
@@ -208,13 +210,25 @@ static int mount_parse(unit*u,const cfg*c,char*error,size_t len){
 
 static int mount_start(unit*u){
 	mnt*m=MNT(u);
+	char source[512],fstype[64];
 	int r;
-	// one it could not unmount before is taken up again, not mounted over
-	if(mounted_at(m->target)){
+	/*
+	 * One it could not unmount before, or what it would mount mounted by
+	 * someone else, is taken up again rather than mounted over. Anything
+	 * else there is not its own: neither used as if it were, nor unmounted
+	 * when it stops.
+	 */
+	if(mounted_at(m->target,source,sizeof(source),fstype,sizeof(fstype))){
+		if(!m->left&&(m->flags&MS_BIND||strcmp(source,m->source)||strcmp(fstype,m->fstype))){
+			unit_set_reason(u,"%s of %s is mounted on %s already",source,fstype,m->target);
+			return EBUSY;
+		}
 		mgr_log(LOG_DEBUG,"%s: %s is mounted already",u->name,m->target);
+		m->left=false;
 		unit_set_active(u,STAT_RUNNING);
 		return 0;
 	}
+	m->left=false;
 	if((r=mkdir_p(m->target,0755))){
 		unit_set_reason(u,"cannot make %s: %s",m->target,strerror(r));
 		return r;
@@ -243,6 +257,7 @@ static void mount_stop(unit*u){
 			return;
 		}
 		snprintf(reason,sizeof(reason),"cannot unmount %s: %s",m->target,strerror(errno));
+		m->left=true;
 		unit_set_stopped(u,RES_FAILED,reason);
 		return;
 	}
@@ -252,7 +267,8 @@ static void mount_stop(unit*u){
 static void mount_describe(unit*u,void*writer){
 	ipcbus_writer*w=writer;
 	mnt*m=MNT(u);
-	ipcbus_write_key(w,"source");
+	// what is mounted: "source" is every unit's, the file it came from, and a key is there once
+	ipcbus_write_key(w,"what");
 	ipcbus_write_string(w,m->source);
 	ipcbus_write_key(w,"target");
 	ipcbus_write_string(w,m->target);

@@ -17,9 +17,10 @@
 #include<sys/reboot.h>
 #include"esysmgr.h"
 
-// how long units have to stop, and then the processes left
+// how long units have to stop, then the processes left, and then those killed to be gone
 #define SHUTDOWN_TIMEOUT 30000
 #define TERM_GRACE 2000
+#define KILL_GRACE 3000
 
 static shutdown_kind pending;
 static bool finishing;
@@ -62,8 +63,21 @@ static void unmount_all(void){
 		mgr_log(LOG_WARN,"cannot make / read-only: %s",strerror(errno));
 }
 
+/*
+ * Until every other process is gone, reaped as they go, or ms passed: the
+ * time left read once each round, as one read twice may have run out in
+ * between, and a wait for less than nothing is a wait for good.
+ */
+static bool wait_all_gone(uint64_t ms){
+	for(uint64_t until=now_ms()+ms;;){
+		uint64_t now=now_ms();
+		if(kill(-1,0)<0&&errno==ESRCH)return true;
+		if(now>=until)return false;
+		loop_run_once((int)(until-now));
+	}
+}
+
 static void finish(void){
-	uint64_t until;
 	int cmd;
 	if(finishing)return;
 	finishing=true;
@@ -71,12 +85,12 @@ static void finish(void){
 	mgr_log(LOG_NOTICE,"ending what is left, then %s",shutdown_kind_name(pending));
 	(void)kill(-1,SIGTERM);
 	(void)kill(-1,SIGCONT);
-	// they have a moment to end well, reaped as they do
-	for(until=now_ms()+TERM_GRACE;now_ms()<until;){
-		if(kill(-1,0)<0&&errno==ESRCH)break;
-		loop_run_once((int)(until-now_ms()));
+	// they have a moment to end well
+	if(!wait_all_gone(TERM_GRACE)){
+		(void)kill(-1,SIGKILL);
+		// killed is not gone yet: what they still have open keeps filesystems busy
+		if(!wait_all_gone(KILL_GRACE))mgr_log(LOG_WARN,"processes are left after being killed");
 	}
-	(void)kill(-1,SIGKILL);
 	sync();
 	unmount_all();
 	sync();

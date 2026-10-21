@@ -380,9 +380,14 @@ static void timer_fire(mgr_timer*mt){
 		 * The clock was set since next was worked out, as when the time
 		 * comes over the network after boot: the time it waits for is
 		 * worked out again from now, rather than every timer going off at
-		 * once for a jump forwards, or a whole period lost to one back.
+		 * once for a jump forwards, or a whole period lost to one back. But
+		 * a time the clock was set just past, by less than the longest it
+		 * is ever waited for in one go, as a correction of seconds, came
+		 * as it would have anyway: that one goes off, rather than being
+		 * lost for good.
 		 */
-		if(!t->missed&&(offset-t->offset>CLOCK_JUMP_MS||t->offset-offset>CLOCK_JUMP_MS)){
+		bool just_past=t->next>=0&&t->next*1000<=now&&now-t->next*1000<CLOCK_CHECK;
+		if(!t->missed&&!just_past&&(offset-t->offset>CLOCK_JUMP_MS||t->offset-offset>CLOCK_JUMP_MS)){
 			mgr_log(LOG_INFO,"%s: the clock was set, waiting again from now",u->name);
 			t->offset=offset;
 			if((t->next=calendar_next(&t->cal,now/1000))<0){

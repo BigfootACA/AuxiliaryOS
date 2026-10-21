@@ -127,12 +127,16 @@ char*mount_field(char**at){
 	return start;
 }
 
-bool mounted_at(const char*path){
+bool mounted_at(const char*path,char*source,size_t slen,char*fstype,size_t flen){
 	char*text=read_text("/proc/self/mounts",NULL),*line,*save=NULL;
 	bool found=false;
-	for(line=text?strtok_r(text,"\n",&save):NULL;line&&!found;line=strtok_r(NULL,"\n",&save)){
-		(void)mount_field(&line);
-		found=!strcmp(mount_field(&line),path);
+	// the last one listed there is the one on top, which is what is seen there
+	for(line=text?strtok_r(text,"\n",&save):NULL;line;line=strtok_r(NULL,"\n",&save)){
+		char*src=mount_field(&line),*target=mount_field(&line),*type=mount_field(&line);
+		if(strcmp(target,path))continue;
+		found=true;
+		if(source)snprintf(source,slen,"%s",src);
+		if(fstype)snprintf(fstype,flen,"%s",type);
 	}
 	free(text);
 	return found;

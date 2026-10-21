@@ -279,6 +279,8 @@ static int parse_install(unit*u,const cfg*c,loading*ld){
 			!strcmp(c->keys[i],"require-by")?&u->install_required_by:NULL;
 		if(!slot)FAIL("%s: install %s is neither wanted-by nor require-by",u->name,c->keys[i]);
 		if(!(*slot=cfg_strings(c->items[i])))FAIL("%s: install %s is a list of units",u->name,c->keys[i]);
+		// each a folder enable makes and links into: a name, never a path
+		for(size_t j=0;(*slot)[j];j++)if(!name_ok((*slot)[j]))FAIL("%s: install %s names %s, which is not a unit name",u->name,c->keys[i],(*slot)[j]);
 	}
 	return 0;
 	fail:return EINVAL;
@@ -504,13 +506,16 @@ static void commit(loading*ld){
 	ld->deps=(list_queue)list_queue_initiator;
 	while((l=list_queue_pop(&ld->units))){
 		unit*fresh=container_of(l,unit,node),*u=unit_find(fresh->name);
+		// down, or waiting to start with nothing begun: what it would start as may change now
+		bool idle;
 		if(!u){
 			list_queue_push(&units,&fresh->node);
 			continue;
 		}
+		idle=unit_inactive(u)||u->status==STAT_START_WAITING;
 		u->loaded=true;
 		if(u->type!=fresh->type){
-			if(!unit_inactive(u)){
+			if(!idle){
 				mgr_log(LOG_WARN,"%s: became a %s, which it will be once it is down and loaded again",
 					u->name,unit_type_name(fresh->type));
 				unit_free(fresh);
@@ -525,9 +530,11 @@ static void commit(loading*ld){
 		u->pending=fresh;
 		/*
 		 * Down: the new form at once, a restart that is due as well, as the
-		 * restart is the unit's and not its definition's; up: once it goes down.
+		 * restart is the unit's and not its definition's, and one waiting
+		 * starts in it, its conditions as it now has them; up: once it goes
+		 * down.
 		 */
-		if(unit_inactive(u))unit_apply_pending(u);
+		if(idle)unit_apply_pending(u);
 	}
 	// gone from the files: at once if down, a restart due given up, else when it goes down
 	for(l=units.head;l;){

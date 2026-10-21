@@ -73,8 +73,8 @@ extern int mkdir_p(const char*path,mode_t mode);
 extern char*read_text(const char*path,size_t*len);
 // a field of a line of /proc/self/mounts, its \ooo escapes undone in place, and *at past it
 extern char*mount_field(char**at);
-// whether something is mounted on path
-extern bool mounted_at(const char*path);
+// whether something is mounted on path, and what and of which type, when asked, for the one on top
+extern bool mounted_at(const char*path,char*source,size_t slen,char*fstype,size_t flen);
 extern int write_text(const char*path,const char*text);
 // the names in a folder, sorted, NULL for a folder that is not there
 extern char**list_dir(const char*path);
@@ -112,6 +112,8 @@ struct mgr_timer{
 	bool armed;
 	// monotonic milliseconds
 	uint64_t due;
+	// the loop's round it was armed in, which fires only what was armed before it
+	uint64_t round;
 	timer_fn fn;
 	void*ctx;
 };

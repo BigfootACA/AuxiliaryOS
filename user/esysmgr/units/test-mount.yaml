@@ -1,0 +1,8 @@
+name: test-mount
+type: mount
+description: A tmpfs of its own, mounted when started and gone when stopped
+mount:
+  source: test-mount
+  target: /run/test-mount
+  fstype: tmpfs
+  options: nosuid,nodev

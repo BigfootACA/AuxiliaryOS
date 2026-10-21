@@ -20,6 +20,7 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<sys/mount.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
 #include<sys/socket.h>
@@ -440,6 +441,52 @@ static void test_third_review(void){
 	reaches("test-restartable","stopped",3000);
 }
 
+#define TEST_MOUNT "/run/test-mount"
+
+// what is mounted on path, on top, as "source fstype"; "" for nothing
+static void mounted(const char*path,char*out,size_t len){
+	static char text[16384];
+	char src[256],target[256],type[64];
+	ssize_t n;
+	int fd=open("/proc/self/mounts",O_RDONLY|O_CLOEXEC);
+	out[0]=0;
+	if(fd<0)return;
+	n=read(fd,text,sizeof(text)-1);
+	close(fd);
+	text[n>0?n:0]=0;
+	for(char*line=text,*next;*line;line=next){
+		next=strchr(line,'\n');
+		next=next?next+1:line+strlen(line);
+		if(sscanf(line,"%255s %255s %63s",src,target,type)==3&&!strcmp(target,path))snprintf(out,len,"%s %s",src,type);
+	}
+}
+
+// a mount unit mounts and unmounts its own, takes up its own left there, and leaves what is not its alone
+static void test_mounts(void){
+	char got[512];
+	(void)mkdir(TEST_MOUNT,0755);
+	check(!call("Start","test-mount")&&reaches("test-mount","running",2000),"a mount unit starts");
+	mounted(TEST_MOUNT,got,sizeof(got));
+	check(!strcmp(got,"test-mount tmpfs"),"and its file system is there");
+	check(!call("Stop","test-mount")&&reaches("test-mount","stopped",2000),"stopped");
+	mounted(TEST_MOUNT,got,sizeof(got));
+	check(!got[0],"it is gone");
+	// someone else's there
+	check(!mount("other",TEST_MOUNT,"tmpfs",0,NULL),"something else mounted where it mounts");
+	call("Start","test-mount");
+	mounted(TEST_MOUNT,got,sizeof(got));
+	check(reaches("test-mount","stopped",2000)&&field_is("test-mount","result","failed")&&
+		field_has("test-mount","reason","mounted on")&&!strcmp(got,"other tmpfs"),
+		"is not taken for its own: it fails to start, and leaves it there");
+	(void)umount2(TEST_MOUNT,0);
+	// its own there, as one it could not unmount, or mounted by hand
+	check(!mount("test-mount",TEST_MOUNT,"tmpfs",0,NULL),"what it mounts mounted by hand");
+	check(!call("Start","test-mount")&&reaches("test-mount","running",2000),"is taken up as its own");
+	check(!call("Stop","test-mount")&&reaches("test-mount","stopped",2000),"and stopped");
+	mounted(TEST_MOUNT,got,sizeof(got));
+	check(!got[0],"goes when it stops");
+}
+
 static void test_reload_leak(void){
 	long settled,after;
 	bool ok=true;
@@ -540,6 +587,7 @@ void test_esysmgr(void){
 	test_cycle();
 	test_second_review();
 	test_third_review();
+	test_mounts();
 	test_reload_leak();
 	test_scale();
 	test_esysctl();

@@ -90,6 +90,11 @@ static void test_done(mgr_timer*t){
 	shutdown_begin(SHUTDOWN_POWEROFF);
 }
 
+static void test_failed(const char*why){
+	printf("esysmgr test: failed, %s\n",why);
+	shutdown_begin(SHUTDOWN_POWEROFF);
+}
+
 // in a test, the end of esysmgr-test is the end of the system
 static void on_change(unit*u){
 	static mgr_timer end={.fn=test_done};
@@ -190,12 +195,15 @@ int main(int argc,char**argv){
 	unit_on_change=on_change;
 	if(load_units(error,sizeof(error),true)){
 		mgr_log(LOG_ERR,"cannot load units: %s",error);
-		emergency();
+		if(test_mode)test_failed("no units");
+		else emergency();
 	}else{
 		bus_sync_activators();
 		mgr_log(LOG_NOTICE,"started, %zu units",units.count);
 		start_group("default");
-		if(test_mode)start_group("esysmgr-test");
+		// a test that did not load fails now, rather than when whoever waits for it gives up
+		if(test_mode&&!unit_find("esysmgr-test"))test_failed("no esysmgr-test");
+		else if(test_mode)start_group("esysmgr-test");
 	}
 	for(;;)loop_run_once(-1);
 }
