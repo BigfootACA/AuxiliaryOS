@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 /*
  * IPCBUS from userspace, through <ipcbus.h> and the raw calls: values and
- * their encoding, a forked child serving methods while this process calls
- * them, events, descriptors and shared memory passed in values, the pool,
- * and finally the child dying in the middle of a call.
+ * their encoding, a forked child serving methods and properties while this
+ * process calls, reads, watches and writes them, events, descriptors and
+ * shared memory passed in values, the pool, and finally the child dying in
+ * the middle of a call.
  */
 #include<defines.h>
 #include<errno.h>
@@ -166,15 +167,84 @@ static int32_t srv_die(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud
 	_exit(0);
 }
 
+/* -------------------------------------------------- the server's properties */
+
+static int prop_locked=-1;
+static int32_t open_writes;
+static pid_t open_writer;
+
+// what others wrote to "Open", which takes effect without asking
+static int32_t on_open(int bus,int prop,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)prop;(void)call;(void)ud;
+	if(msg->type==IPCBUS_MSG_CHANGED){
+		open_writes++;
+		open_writer=msg->pid;
+	}
+	return 0;
+}
+
+// "Reviewed" takes even integers, refuses odd ones, and holds 100 for a negative one
+static int32_t on_reviewed(int bus,int prop,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_value*v;
+	int64_t i;
+	(void)bus;(void)ud;
+	if(!call)return 0;
+	if(!ipcbus_view_int(msg->value,&i))return -EINVAL;
+	if(i<0){
+		v=ipcbus_value_int(100);
+		ipcbus_property_set(prop,v);
+		ipcbus_value_free(v);
+		return 1;
+	}
+	return i%2?-EINVAL:0;
+}
+
+// how many writes to "Open" the server was told of, and the last writer
+static int32_t srv_seen(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_value*v=ipcbus_value_int(open_writer);
+	(void)bus;(void)msg;(void)ud;
+	ipcbus_reply(call,open_writes,v);
+	ipcbus_value_free(v);
+	return 0;
+}
+
+// the owner writes "Locked", read only to everyone else
+static int32_t srv_bump(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_value*v=ipcbus_value_string("bumped");
+	int32_t r;
+	(void)bus;(void)call;(void)msg;(void)ud;
+	r=ipcbus_property_set(prop_locked,v)?-errno:0;
+	ipcbus_value_free(v);
+	return r;
+}
+
+static int32_t srv_unlock(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)call;(void)msg;(void)ud;
+	return ipcbus_property_set_flags(prop_locked,0)?-errno:0;
+}
+
+static bool serve_properties(int bus){
+	ipcbus_value*one=ipcbus_value_int(1),*locked=ipcbus_value_string("locked"),*zero=ipcbus_value_int(0);
+	bool good=ipcbus_create_property(bus,PATH,"Open",0,one,on_open,NULL)>=0&&
+		(prop_locked=ipcbus_create_property(bus,PATH,"Locked",IPCBUS_PROP_READONLY,locked,NULL,NULL))>=0&&
+		ipcbus_create_property(bus,PATH,"Reviewed",IPCBUS_PROP_REVIEW,zero,on_reviewed,NULL)>=0;
+	ipcbus_value_free(one);
+	ipcbus_value_free(locked);
+	ipcbus_value_free(zero);
+	return good;
+}
+
 static int serve(void){
 	static const struct{const char*name;ipcbus_method_cb cb;}methods[]={
 		{"Echo",srv_echo},{"Creds",srv_creds},{"Big",srv_big},{"Silent",srv_silent},
 		{"Later",srv_later},{"Kick",srv_kick},{"Fd",srv_fd},{"Shm",srv_shm},{"Die",srv_die},
+		{"Seen",srv_seen},{"Bump",srv_bump},{"Unlock",srv_unlock},
 	};
 	int bus=ipcbus_create();
 	if(bus<0)return 1;
 	for(size_t i=0;i<sizeof(methods)/sizeof(methods[0]);i++)
 		if(ipcbus_create_method(bus,PATH,methods[i].name,methods[i].cb,NULL)<0)return 2;
+	if(!serve_properties(bus))return 5;
 	// the parent waits for this to come up
 	if(ipcbus_create_channel(bus,PATH,"Ready")<0)return 3;
 	for(;;)if(ipcbus_poll(bus,-1)<0&&errno!=EINTR)return 4;
@@ -501,6 +571,106 @@ static void test_calls(int bus){
 	test_shm(bus);
 }
 
+/* ----------------------------------------------------------- properties */
+
+static unsigned watch_ups,watch_changes,watch_hangups;
+static int64_t watch_value;
+static pid_t watch_writer;
+static uint64_t watch_version;
+
+static void on_watch(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	switch(msg->type){
+		case IPCBUS_MSG_UP:watch_ups++;break;
+		case IPCBUS_MSG_HANGUP:watch_hangups++;break;
+		case IPCBUS_MSG_CHANGED:
+			// versions only go up
+			if(msg->seq<=watch_version)watch_value=-12345;
+			else if(!ipcbus_view_int(msg->value,&watch_value))watch_value=-54321;
+			watch_version=msg->seq;
+			watch_writer=msg->pid;
+			watch_changes++;
+		break;
+	}
+}
+
+static bool watch_until(int bus,unsigned changes,int timeout_ms){
+	uint64_t end=ms()+(uint64_t)timeout_ms;
+	while(watch_changes<changes){
+		uint64_t now=ms();
+		if(now>=end)return false;
+		if(ipcbus_poll(bus,(int)(end-now))<0&&errno!=EINTR)return false;
+	}
+	return true;
+}
+
+static bool read_int(int bus,const char*name,int64_t want,pid_t writer){
+	ipcbus_result res={0};
+	int64_t i;
+	bool good=!ipcbus_read_property(bus,PATH,name,&res)&&ipcbus_view_int(res.value,&i)&&i==want&&res.version&&res.pid==writer;
+	ipcbus_result_release(bus,&res);
+	return good;
+}
+
+static int write_int(int bus,const char*name,int64_t value){
+	ipcbus_value*v=ipcbus_value_int(value);
+	int r=ipcbus_write_property(bus,PATH,name,v);
+	ipcbus_value_free(v);
+	return r;
+}
+
+static void test_properties(int bus,pid_t server){
+	static uint8_t blob[2000];
+	ipcbus_result res={0};
+	ipcbus_value*v;
+	const uint8_t*data;
+	size_t len=0;
+	int watch,fd;
+	int64_t i;
+	check(read_int(bus,"Open",1,server),"anyone reads a property, its version and its writer");
+	errno=0;
+	check(ipcbus_read_property(bus,PATH,"Nothing",&res)<0&&errno==ENOENT,"a property nobody made is not there");
+	watch=ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
+	check(watch>=0&&watch_until(bus,1,2000)&&watch_ups==1&&watch_value==1&&watch_writer==server,
+		"a watcher hears the property is up, and its value");
+	check(!write_int(bus,"Open",5)&&read_int(bus,"Open",5,getpid()),"anyone writes a property open to all");
+	check(watch_until(bus,2,2000)&&watch_value==5&&watch_writer==getpid(),"the watcher sees the new value and its writer");
+	res=(ipcbus_result){0};
+	check(!ipcbus_call_method(bus,PATH,"Seen",NULL,&res)&&res.status==1&&
+		ipcbus_view_int(res.value,&i)&&i==getpid(),"the owner is told of the write, and by whom");
+	ipcbus_result_release(bus,&res);
+	errno=0;
+	check(write_int(bus,"Locked",1)<0&&errno==EACCES,"nobody else writes a read only property");
+	res=(ipcbus_result){0};
+	check(!ipcbus_call_method(bus,PATH,"Bump",NULL,&res)&&!res.status&&
+		!ipcbus_read_property(bus,PATH,"Locked",&res)&&is_string(res.value,"bumped"),"its owner does");
+	ipcbus_result_release(bus,&res);
+	res=(ipcbus_result){0};
+	check(!ipcbus_call_method(bus,PATH,"Unlock",NULL,&res)&&!res.status&&
+		!write_int(bus,"Locked",3)&&read_int(bus,"Locked",3,getpid()),"the owner can open it up again");
+	check(!write_int(bus,"Reviewed",8)&&read_int(bus,"Reviewed",8,server),"a write the owner reviews and takes takes effect");
+	errno=0;
+	check(write_int(bus,"Reviewed",9)<0&&errno==EINVAL&&read_int(bus,"Reviewed",8,server),
+		"one it refuses fails with its errno, and changes nothing");
+	check(!write_int(bus,"Reviewed",-1)&&read_int(bus,"Reviewed",100,server),"the owner may write something else instead");
+	if((fd=dup(0))>=0){
+		v=ipcbus_value_fd(fd);
+		errno=0;
+		check(ipcbus_write_property(bus,PATH,"Open",v)<0&&errno==EINVAL,"a property holds no descriptor");
+		ipcbus_value_free(v);
+		close(fd);
+	}
+	for(size_t k=0;k<sizeof(blob);k++)blob[k]=(uint8_t)(k*7);
+	v=ipcbus_value_blob(blob,sizeof(blob));
+	res=(ipcbus_result){0};
+	check(!ipcbus_write_property(bus,PATH,"Open",v)&&!ipcbus_read_property(bus,PATH,"Open",&res)&&res.handle&&
+		(data=ipcbus_view_blob(res.value,&len))&&len==sizeof(blob)&&!memcmp(data,blob,len),
+		"a value longer than the result's buffer is read through the pool");
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(v);
+	ipcbus_close(watch);
+}
+
 static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
@@ -528,6 +698,9 @@ void test_ipcbus(void){
 	check(sub>=0&&poll_until(bus,&ready,5000),"the server's Ready channel comes up");
 	test_kernel_method(bus);
 	if(ready)test_calls(bus);
+	if(ready)test_properties(bus,child);
+	watch_hangups=0;
+	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;
 	if(ipcbus_call_method(bus,PATH,"Die",NULL,&res)>=0)errno=0;
 	if(errno!=ECONNRESET)printf("  the call to a dying server ended with: %s\n",strerror(errno));
@@ -535,5 +708,9 @@ void test_ipcbus(void){
 	waitpid(child,&status,0);
 	errno=0;
 	check(ipcbus_call_method(bus,PATH,"Echo",NULL,&res)<0&&errno==ENOENT,"its methods are gone with it");
+	errno=0;
+	check(ipcbus_read_property(bus,PATH,"Open",&res)<0&&errno==ENOENT,"and so are its properties");
+	for(uint64_t end=ms()+2000;!watch_hangups&&ms()<end;)ipcbus_poll(bus,100);
+	check(watch_hangups==1,"a watcher hears its property go");
 	ipcbus_destroy(bus);
 }

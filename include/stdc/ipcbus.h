@@ -9,6 +9,10 @@
  *   int m=ipcbus_create_method(bus,"/desktop/session0/shell","Open",on_open,NULL);
  *   ipcbus_call_method(bus,"/desktop/session0/shell","Open",args,&result);
  *   int call=ipcbus_call_method_async(bus,"/desktop/session0/shell","Open",args,on_done,NULL);
+ *   int prop=ipcbus_create_property(bus,"/desktop/session0","Theme",IPCBUS_PROP_READONLY,value,NULL,NULL);
+ *   ipcbus_property_set(prop,value);
+ *   ipcbus_read_property(bus,"/desktop/session0","Theme",&result);
+ *   ipcbus_watch_property(bus,"/desktop/session0","Theme",on_theme,NULL);
  *   while(ipcbus_poll(bus,-1)>=0);
  *
  * Everything sent is a value (see <ipcbus-value.h>): a tree, or what a
@@ -46,7 +50,7 @@ typedef struct ipcbus_message{
 	pid_t pid;
 	pid_t tgid;
 	pid_t sid;
-	// EVENT: the channel's sequence number
+	// EVENT: the channel's sequence number; CHANGED: the property's version
 	uint64_t seq;
 	// REPLY: what the method answered
 	int32_t status;
@@ -63,6 +67,9 @@ typedef struct ipcbus_message{
 typedef struct ipcbus_result{
 	ipcbus_view value;
 	int32_t status;
+	// ipcbus_read_property: the value's version and who wrote it, 0 for the kernel
+	uint64_t version;
+	pid_t pid;
 	// in: 0 waits IPCBUS_DEFAULT_TIMEOUT_MS, less than 0 waits forever
 	int timeout_ms;
 	// where the answer and its descriptors are kept
@@ -77,13 +84,21 @@ typedef struct ipcbus_call ipcbus_call;
 
 /*
  * A subscription callback sees EVENT, and LOST, UP and HANGUP about the
- * channel. A method callback answers with ipcbus_reply, or returns a
- * status that is sent with a NULL answer, or defers the call to answer
- * later. An async callback gets the REPLY; its handle is closed after.
+ * channel; watching a property, CHANGED instead of EVENT. A method
+ * callback answers with ipcbus_reply, or returns a status that is sent
+ * with a NULL answer, or defers the call to answer later. An async
+ * callback gets the REPLY; its handle is closed after.
+ *
+ * A property callback is its owner's: with call NULL, a CHANGED someone
+ * else already wrote, or a LOST; with call set, a SET to review. For that
+ * 0 takes the value as it is, more than 0 accepts having set the property
+ * itself, less than 0 refuses with that status, and the writer fails with
+ * it negated as errno. It may also answer the call, or defer it.
  */
 typedef void(*ipcbus_event_cb)(int bus,int sub,const ipcbus_message*msg,void*userdata);
 typedef int32_t(*ipcbus_method_cb)(int bus,ipcbus_call*call,const ipcbus_message*msg,void*userdata);
 typedef void(*ipcbus_done_cb)(int bus,int async,const ipcbus_message*msg,void*userdata);
+typedef int32_t(*ipcbus_property_cb)(int bus,int prop,ipcbus_call*call,const ipcbus_message*msg,void*userdata);
 
 extern int ipcbus_create(void);
 extern int ipcbus_create_ex(uint32_t flags,uint32_t pool_size);
@@ -114,6 +129,29 @@ extern int ipcbus_call_method_async(int bus,const char*path,const char*name,cons
 extern int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,ipcbus_writer*w,ipcbus_done_cb cb,void*userdata);
 // for later asynchronous calls on this bus, as ipcbus_result.timeout_ms
 extern void ipcbus_set_timeout(int bus,int timeout_ms);
+
+/*
+ * A property owned by this bus, holding value to begin with (NULL for a
+ * NULL value), with IPCBUS_PROP_* flags. cb may be NULL: a reviewed write
+ * is then taken as it is. Values carry no FD or SHM.
+ */
+extern int ipcbus_create_property(int bus,const char*path,const char*name,uint32_t flags,const ipcbus_value*value,ipcbus_property_cb cb,void*userdata);
+extern int ipcbus_create_property_writer(int bus,const char*path,const char*name,uint32_t flags,ipcbus_writer*w,ipcbus_property_cb cb,void*userdata);
+// the owner's writes, whatever the flags say, and its flags
+extern int ipcbus_property_set(int prop,const ipcbus_value*value);
+extern int ipcbus_property_set_writer(int prop,ipcbus_writer*w);
+extern int ipcbus_property_set_view(int prop,ipcbus_view value);
+extern int ipcbus_property_set_flags(int prop,uint32_t flags);
+/*
+ * Anyone's: the value, read as a call's answer is and released with
+ * ipcbus_result_release; a write, EACCES when the property is read only,
+ * waiting for the owner's review for as long as the bus's timeout; and a
+ * subscription that sees UP and the current value, then each new one.
+ */
+extern int ipcbus_read_property(int bus,const char*path,const char*name,ipcbus_result*result);
+extern int ipcbus_write_property(int bus,const char*path,const char*name,const ipcbus_value*value);
+extern int ipcbus_write_property_writer(int bus,const char*path,const char*name,ipcbus_writer*w);
+extern int ipcbus_watch_property(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata);
 
 /*
  * Shared memory to send in SHM values: a memfd of size bytes, mapped

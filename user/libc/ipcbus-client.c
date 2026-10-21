@@ -2,9 +2,9 @@
 /*
  * IPCBUS with callbacks, see <ipcbus.h>
  *
- * Each subscription, method and asynchronous call has a record here, and
- * the record's address is the cookie the kernel echoes back with every
- * message for it. A record whose handle is closed is marked dead and only
+ * Each subscription, method, property and asynchronous call has a record
+ * here, and the record's address is the cookie the kernel echoes back with
+ * every message for it. A record whose handle is closed is marked dead and only
  * freed when no ipcbus_poll is dispatching, since a batch already taken
  * from the kernel may still name it.
  *
@@ -35,6 +35,7 @@ typedef enum rec_kind{
 	REC_SUB,
 	REC_METHOD,
 	REC_ASYNC,
+	REC_PROPERTY,
 }rec_kind;
 
 typedef struct ipcbus_lib ipcbus_lib;
@@ -47,6 +48,7 @@ typedef struct ipcbus_rec{
 		ipcbus_event_cb event;
 		ipcbus_method_cb method;
 		ipcbus_done_cb done;
+		ipcbus_property_cb property;
 	}cb;
 	void*userdata;
 	bool dead;
@@ -265,8 +267,8 @@ void ipcbus_set_timeout(int bus,int timeout_ms){
 	if(lib)lib->timeout_ms=timeout_ms;
 }
 
-static int do_register(int bus,const char*path,const char*name,rec_kind kind,void*cb,void*userdata){
-	struct ipcbus_reg_args a={.path=(uintptr_t)path,.name=(uintptr_t)name,.flags=IPCBUS_CLOEXEC};
+static int do_register(int bus,const char*path,const char*name,rec_kind kind,uint32_t flags,void*cb,void*userdata){
+	struct ipcbus_reg_args a={.path=(uintptr_t)path,.name=(uintptr_t)name,.flags=IPCBUS_CLOEXEC|flags};
 	ipcbus_lib*lib=find_bus(bus);
 	ipcbus_rec*rec;
 	int fd;
@@ -304,7 +306,7 @@ static int do_register(int bus,const char*path,const char*name,rec_kind kind,voi
 }
 
 int ipcbus_create_channel(int bus,const char*path,const char*name){
-	return do_register(bus,path,name,REC_CHANNEL,NULL,NULL);
+	return do_register(bus,path,name,REC_CHANNEL,0,NULL,NULL);
 }
 
 int ipcbus_subscribe(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata){
@@ -312,7 +314,15 @@ int ipcbus_subscribe(int bus,const char*path,const char*name,ipcbus_event_cb cb,
 		errno=EINVAL;
 		return -1;
 	}
-	return do_register(bus,path,name,REC_SUB,(void*)cb,userdata);
+	return do_register(bus,path,name,REC_SUB,0,(void*)cb,userdata);
+}
+
+int ipcbus_watch_property(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata){
+	if(!cb){
+		errno=EINVAL;
+		return -1;
+	}
+	return do_register(bus,path,name,REC_SUB,IPCBUS_REG_PROPERTY,(void*)cb,userdata);
 }
 
 int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_cb cb,void*userdata){
@@ -320,7 +330,7 @@ int ipcbus_create_method(int bus,const char*path,const char*name,ipcbus_method_c
 		errno=EINVAL;
 		return -1;
 	}
-	return do_register(bus,path,name,REC_METHOD,(void*)cb,userdata);
+	return do_register(bus,path,name,REC_METHOD,0,(void*)cb,userdata);
 }
 
 static int send_payload(int channel,const payload*p){
@@ -544,6 +554,132 @@ int ipcbus_call_method_async_writer(int bus,const char*path,const char*name,ipcb
 	return call_async_payload(lib,path,name,&p,cb,userdata);
 }
 
+static int create_property(ipcbus_lib*lib,const char*path,const char*name,uint32_t flags,const payload*p,ipcbus_property_cb cb,void*userdata){
+	struct ipcbus_property_args a={
+		.path=(uintptr_t)path,
+		.name=(uintptr_t)name,
+		.data=(uintptr_t)p->data,
+		.len=(uint32_t)p->len,
+		.flags=flags|IPCBUS_CLOEXEC,
+	};
+	ipcbus_rec*rec;
+	int fd;
+	if(!(rec=new_rec(lib,REC_PROPERTY,userdata))){
+		errno=ENOMEM;
+		return -1;
+	}
+	rec->cb.property=cb;
+	a.cookie=(uintptr_t)rec;
+	if((fd=ipcbus_sys_property(lib->fd,&a))<0){
+		int err=errno;
+		rec->dead=true;
+		sweep(lib);
+		errno=err;
+		return -1;
+	}
+	rec->fd=fd;
+	return fd;
+}
+
+int ipcbus_create_property(int bus,const char*path,const char*name,uint32_t flags,const ipcbus_value*value,ipcbus_property_cb cb,void*userdata){
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	if(!lib||from_tree(lib,value,&p))return -1;
+	return create_property(lib,path,name,flags,&p,cb,userdata);
+}
+
+int ipcbus_create_property_writer(int bus,const char*path,const char*name,uint32_t flags,ipcbus_writer*w,ipcbus_property_cb cb,void*userdata){
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	if(!lib||from_writer(w,&p))return -1;
+	return create_property(lib,path,name,flags,&p,cb,userdata);
+}
+
+// a write through fd: the property itself, or a bus and the name
+static int write_payload(int fd,const char*path,const char*name,const payload*p,int timeout_ms){
+	struct ipcbus_prop_args a={
+		.path=(uintptr_t)path,
+		.name=(uintptr_t)name,
+		.data=(uintptr_t)p->data,
+		.len=(uint32_t)p->len,
+		.timeout_ms=timeout_ms,
+	};
+	return ipcbus_sys_property_set(fd,&a)<0?-1:0;
+}
+
+int ipcbus_property_set(int prop,const ipcbus_value*value){
+	ipcbus_lib*lib;
+	payload p;
+	if(!find_rec(prop,&lib)||from_tree(lib,value,&p))return -1;
+	return write_payload(prop,NULL,NULL,&p,0);
+}
+
+int ipcbus_property_set_writer(int prop,ipcbus_writer*w){
+	payload p;
+	if(from_writer(w,&p))return -1;
+	return write_payload(prop,NULL,NULL,&p,0);
+}
+
+int ipcbus_property_set_view(int prop,ipcbus_view value){
+	ipcbus_lib*lib;
+	payload p={0};
+	if(!find_rec(prop,&lib))return -1;
+	// an invalid view is the empty message, a NULL value
+	if(value.at){
+		ipcbus_writer_reset(&lib->scratch);
+		ipcbus_write_view(&lib->scratch,value);
+		if(from_writer(&lib->scratch,&p))return -1;
+	}
+	return write_payload(prop,NULL,NULL,&p,0);
+}
+
+int ipcbus_property_set_flags(int prop,uint32_t flags){
+	return ipcbus_sys_ctl(prop,IPCBUS_CTL_PROPERTY_FLAGS,&flags)<0?-1:0;
+}
+
+int ipcbus_read_property(int bus,const char*path,const char*name,ipcbus_result*result){
+	ipcbus_lib*lib=find_bus(bus);
+	struct ipcbus_prop_args a={
+		.path=(uintptr_t)path,
+		.name=(uintptr_t)name,
+	};
+	if(!lib)return -1;
+	if(!result){
+		errno=EINVAL;
+		return -1;
+	}
+	result->value=(ipcbus_view){0};
+	result->status=0;
+	result->handle=0;
+	result->fds=(ipcbus_fdset){.fds=result->fd_numbers};
+	a.data=(uintptr_t)result->space;
+	a.len=sizeof(result->space);
+	if(lib->nrelease&&!lib->dispatching)a.release=lib->release[--lib->nrelease];
+	if(ipcbus_sys_property_get(bus,&a)<0)return -1;
+	result->version=a.version;
+	result->pid=a.pid;
+	if(a.off!=IPCBUS_OFF_NONE){
+		const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+a.off);
+		result->value=ipcbus_view_root((const uint8_t*)h+h->payload_off,h->payload_len,&result->fds);
+		result->handle=a.handle;
+	}else result->value=ipcbus_view_root(result->space,a.value_len,&result->fds);
+	return 0;
+}
+
+int ipcbus_write_property(int bus,const char*path,const char*name,const ipcbus_value*value){
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	if(!lib||from_tree(lib,value,&p))return -1;
+	return write_payload(bus,path,name,&p,lib->timeout_ms);
+}
+
+int ipcbus_write_property_writer(int bus,const char*path,const char*name,ipcbus_writer*w){
+	ipcbus_lib*lib=find_bus(bus);
+	payload p;
+	if(!lib||from_writer(w,&p))return -1;
+	return write_payload(bus,path,name,&p,lib->timeout_ms);
+}
+
 // a record's message: its value and descriptors, read in place
 static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_message*msg,ipcbus_fdset*fds){
 	const struct ipcbus_msg_hdr*h;
@@ -583,6 +719,20 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 			status=rec->cb.method(lib->fd,&call,&msg,rec->userdata);
 			if(!call.answered&&!call.deferred)(void)ipcbus_reply(&call,status,NULL);
 		}break;
+		case IPCBUS_MSG_SET:{
+			const struct ipcbus_msg_hdr*h=(const void*)(lib->pool+ent->off);
+			ipcbus_call call={.bus=lib->fd,.id=h->call_id};
+			int32_t status=0;
+			if(!rec||rec->dead||rec->kind!=REC_PROPERTY){
+				(void)ipcbus_reply(&call,-ENOENT,NULL);
+				break;
+			}
+			if(rec->cb.property)status=rec->cb.property(lib->fd,rec->fd,&call,&msg,rec->userdata);
+			if(call.answered||call.deferred)break;
+			// taken as it is: written before the writer hears it was
+			if(!status&&ipcbus_property_set_view(rec->fd,msg.value)<0)status=-errno;
+			(void)ipcbus_reply(&call,status,NULL);
+		}break;
 		case IPCBUS_MSG_REPLY:
 			if(!rec||rec->dead||rec->kind!=REC_ASYNC)break;
 			// done before the callback, which may want its descriptor number back
@@ -591,7 +741,13 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 			rec->cb.done(lib->fd,rec->fd,&msg,rec->userdata);
 		break;
 		default:
-			if(!rec||rec->dead||rec->kind!=REC_SUB)break;
+			if(!rec||rec->dead)break;
+			// what someone else wrote to a property of ours
+			if(rec->kind==REC_PROPERTY){
+				if(rec->cb.property)(void)rec->cb.property(lib->fd,rec->fd,NULL,&msg,rec->userdata);
+				break;
+			}
+			if(rec->kind!=REC_SUB)break;
 			rec->cb.event(lib->fd,rec->fd,&msg,rec->userdata);
 		break;
 	}
