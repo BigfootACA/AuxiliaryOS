@@ -30,18 +30,21 @@ static int qcom_pas_stop(remoteproc*rproc){
 		r=qcom_scm_pas_shutdown(pas->desc->pas_id);
 		if(r==EINVAL&&pas->desc->decrypt_shutdown)r=qcom_pas_shutdown_decrypt(pas);
 		if(r){
+			dev_error(pas->dev,"failed to shut down PAS %u: %s",pas->desc->pas_id,strerror(r));
 			if(!first)first=r;
 		}else pas->main_started=false;
 	}
 	if(pas->dtb_started){
 		r=qcom_scm_pas_shutdown(pas->desc->dtb_pas_id);
 		if(r){
+			dev_error(pas->dev,"failed to shut down DTB PAS %u: %s",pas->desc->dtb_pas_id,strerror(r));
 			if(!first)first=r;
 		}else pas->dtb_started=false;
 	}
 	if(pas->main_started||pas->dtb_started)return first?:EBUSY;
 	qcom_pas_iommu_unmap(pas,pas->mem_phys,pas->mem_size,&pas->mem_iommu_mapped);
 	qcom_pas_iommu_unmap(pas,pas->dtb_mem_phys,pas->dtb_mem_size,&pas->dtb_iommu_mapped);
+	if((r=qcom_pas_unassign_memory(pas))!=0&&!first)first=r;
 	if(pas->q6_initialized&&(r=qcom_q6v5_unprepare(&pas->q6v5))!=0&&!first)first=r;
 	qcom_pas_disable_resources(pas);
 	if(pas->desc->smem_host_id&&(r=qcom_smem_bust_hwspin_lock_by_host(pas->desc->smem_host_id))!=0&&!first)first=r;

@@ -81,13 +81,17 @@ void qcom_pas_unmap_memory(qcom_pas*pas){
 	if(pas->mem_region)vfree(pas->mem_region),pas->mem_region=NULL;
 }
 
+/*
+ * A shared region is returned as well. Whoever loads the remote next, a later
+ * load or the next OS, assigns it anew from HLOS alone, as firmware left it.
+ */
 int qcom_pas_unassign_memory(qcom_pas*pas){
 	qcom_scm_vmperm hlos={
 		.vmid=QCOM_SCM_VMID_HLOS,
 		.perm=QCOM_SCM_PERM_RW,
 	};
 	int first=0,r;
-	if(!pas||pas->desc->region_assign_shared)return 0;
+	if(!pas)return 0;
 	while(pas->assigned_count){
 		unsigned index=pas->assigned_count-1U;
 		r=qcom_scm_assign_mem(
