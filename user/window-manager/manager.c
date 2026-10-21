@@ -764,12 +764,12 @@ void wm_update_chrome_layout(wm_frame*frame){
 	}
 	if(frame->maximize_label){
 		lv_obj_set_size(
-			frame->maximize_label,frame->maximized?8:10,
-			frame->maximized?8:10
+			frame->maximize_label,frame->maximized?WM_PX(8U):WM_PX(10U),
+			frame->maximized?WM_PX(8U):WM_PX(10U)
 		);
 		lv_obj_align(
-			frame->maximize_label,LV_ALIGN_CENTER,frame->maximized?-2:0,
-			frame->maximized?2:0
+			frame->maximize_label,LV_ALIGN_CENTER,frame->maximized?-WM_PX(2U):0,
+			frame->maximized?WM_PX(2U):0
 		);
 	}
 	/* Chrome is refreshed explicitly after batched geometry changes. */
@@ -800,12 +800,12 @@ static lv_obj_t*wm_create_glyph_box(
 	lv_obj_set_size(box,width,height);
 	lv_obj_align(box,LV_ALIGN_CENTER,x,y);
 	lv_obj_set_style_pad_all(box,0,0);
-	lv_obj_set_style_radius(box,1,0);
+	lv_obj_set_style_radius(box,WM_PX(1U),0);
 	lv_obj_set_style_shadow_width(box,0,0);
 	lv_obj_set_style_bg_opa(box,filled?LV_OPA_COVER:LV_OPA_TRANSP,0);
 	lv_obj_set_style_bg_color(box,color,0);
 	lv_obj_set_style_border_color(box,color,0);
-	lv_obj_set_style_border_width(box,filled?0:1,0);
+	lv_obj_set_style_border_width(box,filled?0:WM_PX(1U),0);
 	return box;
 }
 
@@ -838,7 +838,7 @@ static lv_obj_t*wm_create_chrome_button(
 		LV_STATE_HOVERED
 	);
 	lv_obj_set_style_border_width(button,0,0);
-	lv_obj_set_style_radius(button,5,0);
+	lv_obj_set_style_radius(button,WM_PX(5U),0);
 	lv_obj_set_style_shadow_width(button,0,0);
 	lv_obj_set_style_outline_color(button,lv_color_hex(0x69afe0),LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_outline_width(button,1,LV_STATE_FOCUS_KEY);
@@ -959,15 +959,15 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 	{
 		lv_color_t glyph=wm_chrome_color(wm_chrome_palette()->foreground);
 		/* Minimise is a bar, restore is a square behind a square. */
-		if(!wm_create_glyph_box(minimize_btn,10,2,0,4,true,glyph)){
+		if(!wm_create_glyph_box(minimize_btn,WM_PX(10U),WM_PX(2U),0,WM_PX(4U),true,glyph)){
 			errno=ENOMEM;
 			return -1;
 		}
 		frame->maximize_back=wm_create_glyph_box(
-			maximize_btn,8,8,2,-2,false,glyph
+			maximize_btn,WM_PX(8U),WM_PX(8U),WM_PX(2U),-WM_PX(2U),false,glyph
 		);
 		maximize_label=wm_create_glyph_box(
-			maximize_btn,10,10,0,0,false,glyph
+			maximize_btn,WM_PX(10U),WM_PX(10U),0,0,false,glyph
 		);
 		if(!frame->maximize_back||!maximize_label){errno=ENOMEM;return -1;}
 		lv_obj_add_flag(frame->maximize_back,LV_OBJ_FLAG_HIDDEN);

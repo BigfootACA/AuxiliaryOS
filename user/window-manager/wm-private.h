@@ -31,6 +31,8 @@
 #define WM_ICON_DEFAULT_SIZE shell_prefs_px(16U)
 #define WM_ICON_MAX_SIZE 128U
 #define WM_TITLEBAR_RADIUS shell_prefs_px(7U)
+/* A chrome length given at SHELL_PREFS_DPI_DEFAULT, as an LVGL coordinate. */
+#define WM_PX(value) ((int32_t)shell_prefs_px(value))
 #define WM_RESIZE_HIT_WIDTH shell_prefs_px(20U)
 #define WM_TITLEBAR_RESIZE_HIT_HEIGHT shell_prefs_px(5U)
 #define WM_RESIZE_PREVIEW_LINE_WIDTH shell_prefs_px(2U)

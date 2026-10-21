@@ -71,6 +71,7 @@
 #define SHELL_LAUNCHER_TILE_HEIGHT 72U
 #define SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT 56U
 #define SHELL_LAUNCHER_ICON_SIZE shell_prefs_px(32U)
+#define SHELL_LAUNCHER_IMAGE_SIZE shell_prefs_px(22U)
 #define SHELL_GESTURE_EDGE 24
 #define SHELL_GESTURE_BACK 64
 #define SHELL_GESTURE_HOME 80
@@ -799,6 +800,8 @@ static lv_obj_t*shell_create_desktop_top_button(
 	if(!button)return NULL;
 	lv_obj_set_size(button,(int32_t)width,SHELL_PX(30U));
 	shell_style_desktop_top_button(button,theme,active);
+	/* The icon and label offsets below are the whole inset; no theme padding adds to them. */
+	lv_obj_set_style_pad_all(button,0,0);
 	if(icon){
 		/* The window's own icon sits ahead of its title, as in the titlebar. */
 		lv_obj_t*image=lv_image_create(button);
@@ -824,9 +827,15 @@ static lv_obj_t*shell_create_desktop_top_button(
 	lv_obj_set_style_text_color(
 		label,active?theme->accent_text:theme->foreground,0
 	);
-	lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 	lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
-	lv_obj_align(label,LV_ALIGN_CENTER,inset/2,0);
+	/* A title follows its icon; a bare control such as a page arrow stays centred. */
+	if(inset){
+		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_LEFT,0);
+		lv_obj_align(label,LV_ALIGN_LEFT_MID,SHELL_PX(4U)+inset,0);
+	}else{
+		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
+		lv_obj_align(label,LV_ALIGN_CENTER,0,0);
+	}
 	lv_obj_clear_flag(label,LV_OBJ_FLAG_CLICKABLE);
 	return button;
 }
@@ -926,17 +935,29 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 	for(size_t slot=0;slot<tasks.shown;slot++){
 		size_t index=tasks.first+slot;
 		const char*title=windows[index].title[0]?windows[index].title:"App";
+		static const char ellipsis[]="...";
 		char clipped[WINDOW_TITLE_MAX];
 		size_t length=strlen(title);
-		size_t limit=shell_task_title_limit(
-			title,length,aux_lv_font_small(),
-			tasks.item_width>12U?tasks.item_width-12U:0
-		);
+		/* The room the button leaves its label beside the icon. */
+		uint32_t reserve=(uint32_t)SHELL_PX(8U)+SHELL_TASK_ICON_SIZE+(uint32_t)SHELL_PX(4U);
+		size_t text_width=tasks.item_width>reserve?tasks.item_width-reserve:0;
+		size_t limit=shell_task_title_limit(title,length,aux_lv_font_small(),text_width);
 		lv_obj_t*button;
-		if(limit>=sizeof(clipped))limit=sizeof(clipped)-1U;
+		if(limit<length){
+			/* A cut title ends in an ellipsis, which takes its share of the width. */
+			lv_font_glyph_dsc_t glyph;
+			size_t dots=0;
+			if(lv_font_get_glyph_dsc(aux_lv_font_small(),&glyph,'.',0)){
+				dots=(size_t)glyph.adv_w*(sizeof(ellipsis)-1U);
+				lv_font_glyph_release_draw_data(&glyph);
+			}
+			limit=shell_task_title_limit(title,length,aux_lv_font_small(),text_width>dots?text_width-dots:0);
+		}
+		if(limit>=sizeof(clipped)-sizeof(ellipsis))limit=sizeof(clipped)-sizeof(ellipsis);
 		if(limit>length)limit=length;
 		memcpy(clipped,title,limit);
 		clipped[limit]=0;
+		if(limit<length)strlcat(clipped,ellipsis,sizeof(clipped));
 		{
 			char icon_name[WM_ICON_NAME_MAX];
 			button=shell_create_desktop_top_button(
@@ -3472,15 +3493,16 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	for(size_t slot=0;slot<page.shown;slot++){
 		size_t app_index=state->apps.filtered[page.first+slot];
 		const desktop_shell_launcher_app*app=&state->apps.items[app_index];
-		const lv_image_dsc_t*icon=shell_icon_for_program(app->program);
+		/* The glyph comes at the scaled size the tile shows it, as on the dock. */
+		const lv_image_dsc_t*icon=shell_program_icon(state,app->program,SHELL_LAUNCHER_IMAGE_SIZE);
 		lv_obj_t*button,*image=NULL,*label;
 		uint32_t col=(uint32_t)(slot%columns);
 		uint32_t row=(uint32_t)(slot/columns);
 		int32_t x=(int32_t)(pad+col*(cell+gap));
 		int32_t y=(int32_t)(content_y+row*(tile_h+gap));
-		int32_t icon_x=10;
-		int32_t label_x=icon_x+(int32_t)SHELL_LAUNCHER_ICON_SIZE+10;
-		int32_t label_width=(int32_t)cell-label_x-8;
+		int32_t icon_x=SHELL_PX(10U);
+		int32_t label_x=icon_x+(int32_t)SHELL_LAUNCHER_ICON_SIZE+SHELL_PX(10U);
+		int32_t label_width=(int32_t)cell-label_x-SHELL_PX(8U);
 		button=lv_button_create(state->launcher);
 		if(!button)continue;
 		lv_obj_set_pos(button,x,y);
@@ -3503,7 +3525,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 		lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_FOCUS_KEY);
 		lv_obj_set_style_border_color(button,state->theme.accent,LV_STATE_FOCUS_KEY);
 		lv_obj_set_style_border_width(button,1,LV_STATE_FOCUS_KEY);
-		lv_obj_set_style_radius(button,6,0);
+		lv_obj_set_style_radius(button,SHELL_PX(6U),0);
 		lv_obj_set_style_shadow_width(button,0,0);
 		lv_obj_set_style_outline_width(button,0,LV_STATE_FOCUS_KEY);
 		shell_harden_chrome(button);
@@ -3520,7 +3542,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 				image,shell_app_color(app->program,state->theme.accent),0
 			);
 			lv_obj_set_style_bg_opa(image,LV_OPA_COVER,0);
-			lv_obj_set_style_radius(image,6,0);
+			lv_obj_set_style_radius(image,SHELL_PX(6U),0);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 			shell_harden_chrome(image);
 		}else{
