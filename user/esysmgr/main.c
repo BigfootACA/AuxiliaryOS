@@ -12,11 +12,14 @@
  * runs, and the system powers off once it is done.
  */
 #include<errno.h>
+#include<fcntl.h>
 #include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<termios.h>
 #include<unistd.h>
+#include<sys/ioctl.h>
 #include<sys/mount.h>
 #include<sys/reboot.h>
 #include<sys/stat.h>
@@ -33,11 +36,26 @@ static const char*const kinit_modes[]={
 	"--desktop-smoke","--desktop-pressure",
 };
 
+// what a group that ends the system ends it as, when there is no such group to start
+static shutdown_kind ending_of(const char*name){
+	if(!strcmp(name,"reboot")||!strcmp(name,"ctrl-alt-del"))return SHUTDOWN_REBOOT;
+	if(!strcmp(name,"poweroff")||!strcmp(name,"power-failed"))return SHUTDOWN_POWEROFF;
+	if(!strcmp(name,"halt"))return SHUTDOWN_HALT;
+	return SHUTDOWN_NONE;
+}
+
 static void start_group(const char*name){
 	unit*u=unit_find(name);
 	int r;
-	if(!u)mgr_log(LOG_ERR,"there is no %s to start",name);
-	else if((r=unit_start(u)))mgr_log(LOG_ERR,"cannot start %s: %s",name,strerror(r));
+	if(u){
+		if((r=unit_start(u)))mgr_log(LOG_ERR,"cannot start %s: %s",name,strerror(r));
+		return;
+	}
+	// units that failed to load still leave a way to end the system
+	if(ending_of(name)!=SHUTDOWN_NONE){
+		mgr_log(LOG_WARN,"there is no %s to start, ending the system all the same",name);
+		shutdown_begin(ending_of(name));
+	}else mgr_log(LOG_ERR,"there is no %s to start",name);
 }
 
 static void reload(void){
@@ -102,15 +120,45 @@ static void setup(void){
 }
 
 // nothing could be loaded: a shell on the console, so the system can be mended
+static void emergency(void);
+
+static void emergency_again(mgr_timer*t){
+	(void)t;
+	if(!shutting_down())emergency();
+}
+
+// a shell that ends is started again, a moment later so one that cannot start does not spin
+static void emergency_ended(void*ctx,pid_t pid,int status){
+	static mgr_timer again={.fn=emergency_again};
+	(void)ctx;(void)pid;(void)status;
+	timer_arm_in(&again,1000);
+}
+
 static void emergency(void){
 	char*argv[]={"sh",NULL};
 	pid_t pid;
 	mgr_log(LOG_ERR,"starting an emergency shell");
 	if((pid=fork())==0){
+		sigset_t none;
+		int fd;
+		sigemptyset(&none);
+		sigprocmask(SIG_SETMASK,&none,NULL);
+		for(int sig=1;sig<32;sig++)if(sig!=SIGKILL&&sig!=SIGSTOP)signal(sig,SIG_DFL);
 		setsid();
+		// the console as its terminal, so ^C reaches what it runs
+		if((fd=open("/dev/console",O_RDWR|O_NOCTTY))>=0){
+			(void)ioctl(fd,TIOCSCTTY,0);
+			dup2(fd,0);
+			dup2(fd,1);
+			dup2(fd,2);
+			if(fd>2)close(fd);
+		}
 		execve("/bin/sh",argv,base_environ);
 		_exit(127);
 	}
+	if(pid>0)child_watch(pid,emergency_ended,NULL);
+	// no process for it: tried again as if one had ended
+	else emergency_ended(NULL,0,0);
 }
 
 int main(int argc,char**argv){

@@ -6,11 +6,12 @@
  *     source: what                          (required)
  *     target: /a/path                       where, made if it is not there;
  *                                           never / itself (required)
- *     fstype: type                          none for a bind mount
+ *     fstype: type                          (required, but with bind or rbind)
  *     options: "a,b=c" | [a, "b=c", {key: b, value: c}]
  *
  * The usual flags among the options, as ro, nosuid, nodev, noexec or
  * relatime, become mount flags; the rest go to the file system as data.
+ * What the kernel does not do of them it refuses when the unit starts.
  * Mounting and unmounting are one call each, done at once, so a mount is
  * running as soon as it is started and gone as soon as it is stopped.
  */
@@ -199,6 +200,7 @@ static int mount_parse(unit*u,const cfg*c,char*error,size_t len){
 	}
 	if(!m->source)FAIL("%s: a mount needs a source",u->name);
 	if(!m->target)FAIL("%s: a mount needs a target",u->name);
+	if(!m->fstype&&!(m->flags&MS_BIND))FAIL("%s: a mount needs an fstype, unless it binds",u->name);
 	return 0;
 }
 
@@ -217,10 +219,12 @@ static int mount_start(unit*u){
 		unit_set_reason(u,"cannot make %s: %s",m->target,strerror(r));
 		return r;
 	}
-	if(mount(m->source,m->target,m->fstype,m->flags,m->data)<0){
-		r=errno;
-		if(m->data)unit_set_reason(u,"mounting %s on %s with %s: %s",m->source,m->target,m->data,strerror(r));
-		else unit_set_reason(u,"mounting %s on %s: %s",m->source,m->target,strerror(r));
+	// a bind takes no type, but the call wants one there
+	if(mount(m->source,m->target,m->fstype?:"none",m->flags,m->data)<0){
+		// which of what it asked for the kernel does not do, it does not say
+		const char*why=(r=errno)==EOPNOTSUPP?"the kernel does not do some of its options":strerror(r);
+		if(m->data)unit_set_reason(u,"mounting %s on %s with %s: %s",m->source,m->target,m->data,why);
+		else unit_set_reason(u,"mounting %s on %s: %s",m->source,m->target,why);
 		return r;
 	}
 	mgr_log(LOG_DEBUG,"%s: mounted %s on %s",u->name,m->source,m->target);

@@ -499,8 +499,12 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 		timer_arm_in(&u->restart_timer,u->restart_delay);
 	}else{
 		u->wanted=false;
-		// what requires it cannot go on without it
-		n=unit_deps(u,DEP_REQUIRES,true,others,DEPS_MAX);
+		/*
+		 * What requires it cannot go on without it once it failed. One that
+		 * ended well by itself, as a timer with no time left, leaves them
+		 * be; a stop asked for took them down with it already.
+		 */
+		n=u->result==RES_FAILED?unit_deps(u,DEP_REQUIRES,true,others,DEPS_MAX):0;
 		for(size_t i=0;i<n&&i<DEPS_MAX;i++)
 			if(others[i]->status==STAT_STARTING||unit_active(others[i]))mark_stop(others[i],0,0);
 	}

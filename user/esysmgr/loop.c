@@ -73,7 +73,9 @@ void timer_arm(mgr_timer*t,uint64_t due){
 }
 
 void timer_arm_in(mgr_timer*t,uint64_t ms){
-	timer_arm(t,now_ms()+ms);
+	uint64_t now=now_ms();
+	// never, rather than a deadline wrapped round to the past
+	timer_arm(t,ms>UINT64_MAX-now?UINT64_MAX:now+ms);
 }
 
 void timer_cancel(mgr_timer*t){
