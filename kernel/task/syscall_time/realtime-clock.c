@@ -9,6 +9,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<limits.h>
+#include<string.h>
 #include<time.h>
 #include<sys/time.h>
 #include<sys/timex.h>
@@ -22,6 +23,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/time/rtc.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/log.h>
 #include"syscall-time-private.h"
 
 #define NSEC_PER_SEC UINT64_C(1000000000)
@@ -203,6 +205,7 @@ int kernel_clock_gettime(clockid_t clock,timespec*result){
 
 int syscall_time_set(const timespec*value){
 	uint64_t frequency,tick;
+	int r;
 	if(unlikely(!value||value->tv_nsec<0||value->tv_nsec>=INT64_C(1000000000)))RET(EINVAL);
 	frequency=timer_read_freq();
 	if(unlikely(!frequency))RET(ENODEV);
@@ -214,6 +217,9 @@ int syscall_time_set(const timespec*value){
 	realtime.phase_ns=0;
 	realtime.anchored=true;
 	spinlock_unlock(&realtime_lock);
+	/* The clock is set either way; the RTC keeps it for the next boot. */
+	r=rtc_set_time(value);
+	if(r&&r!=ENODEV&&r!=ENOTSUP)log_warn("cannot store the time in the real-time clock: %s",strerror(r));
 	return 0;
 }
 
