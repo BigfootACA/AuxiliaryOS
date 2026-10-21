@@ -224,7 +224,8 @@ static int kernel_request(mm_struct*mm,const struct ipcbus_call_args*a,uint64_t*
 	*out=NULL;
 	if(a->nfds)return EINVAL;
 	if(a->len>KERNEL_REQUEST_STACK&&!(buf=malloc(a->len)))return ENOMEM;
-	if((r=mm_copy_from_user(mm,buf,(uintn_t)a->data,a->len))||(r=ipcbus_value_check(buf,a->len,NULL))){
+	// an empty request, a NULL value, has nothing to read
+	if((a->len&&(r=mm_copy_from_user(mm,buf,(uintn_t)a->data,a->len)))||(r=ipcbus_value_check(buf,a->len,NULL))){
 		if(buf!=(uint8_t*)stack)free(buf);
 		return r;
 	}

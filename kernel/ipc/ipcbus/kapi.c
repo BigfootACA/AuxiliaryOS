@@ -74,7 +74,8 @@ int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len){
 		spinlock_lock(&caller->lock);
 		r=ipcbus_conn_reserve_locked(caller,&msg,&d);
 		spinlock_unlock(&caller->lock);
-		if(r)return r==ENOBUFS?EMSGSIZE:r;
+		// EMSGSIZE when the pool could never hold it, ENOBUFS while it is full
+		if(r)return r;
 		r=ipcbus_conn_fill(caller,d,&msg,buf);
 		spinlock_lock(&caller->lock);
 		if(r)ipcbus_conn_discard_locked(caller,d,&trash);

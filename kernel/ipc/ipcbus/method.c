@@ -417,8 +417,9 @@ static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*
 		spinlock_lock(&caller->lock);
 		r=ipcbus_conn_reserve_locked(caller,&spill,&d);
 		spinlock_unlock(&caller->lock);
+		// EMSGSIZE when the pool could never hold it, ENOBUFS while it is full
 		if(r){
-			*error=EMSGSIZE;
+			*error=r;
 			return 0;
 		}
 		r=ipcbus_conn_fill(caller,d,&spill,NULL);
