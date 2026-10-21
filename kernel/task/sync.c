@@ -48,6 +48,12 @@ int mutex_lock(mutex*m){
 	while(m->held){
 		r=wait_queue_wait_guarded(&m->wait,&m->lock);
 		if(r){
+			/*
+			 * Given up on, maybe after an unlock picked this one to wake:
+			 * the wake goes on to the next, which may be one that waits
+			 * deaf to signals and would otherwise sleep with it free.
+			 */
+			if(!m->held)wait_queue_wake_one(&m->wait);
 			spinlock_unlock(&m->lock);
 			return r;
 		}

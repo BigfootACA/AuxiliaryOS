@@ -57,7 +57,7 @@ intn_t task_clone(
 	int r;
 	char*cmdline;
 	pid_t pid,tgid;
-	uint64_t forked;
+	cgroup_forked forked;
 	task*held;
 	task*parent=task_current(),*child;
 	cpu_context*saved;
@@ -163,18 +163,19 @@ intn_t task_clone(
 		if(unlikely(r!=0))goto fail;
 	}
 	// in its parent's control group, before it can run and fork in turn
-	forked=cgroup_task_fork(child,parent);
+	cgroup_task_fork(child,parent,&forked);
 	// held over the start, for the look at its group once it runs
 	held=task_get(child);
 	if(unlikely((r=task_start(child))!=0)){
 		task_put(held);
+		cgroup_forked_release(&forked);
 		r=-r;
 		goto fail;
 	}
 	if(held){
-		cgroup_task_started(held,parent,forked);
+		cgroup_task_started(held,parent,&forked);
 		task_put(held);
-	}
+	}else cgroup_forked_release(&forked);
 	log_verbose(
 		"task %"FMT_64" cloned into %"FMT_64" (tgid %"FMT_64")",
 		(int64_t)parent->pid,(int64_t)pid,(int64_t)tgid

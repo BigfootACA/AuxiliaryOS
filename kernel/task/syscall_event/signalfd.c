@@ -150,7 +150,10 @@ static intn_t sys_signalfd4(uintn_t fd,uintn_t umask,uintn_t size,uintn_t flags,
 		sfd->mask=mask;
 		spinlock_unlock(&sfd->lock);
 		file_unref(fo);
+		// under the lock readers look with, as a sender wakes them
+		spinlock_lock(&signal_readers_lock);
 		wait_queue_wake_all(&signal_readers);
+		spinlock_unlock(&signal_readers_lock);
 		return (intn_t)fd;
 	}
 	if(!(sfd=zalloc(sizeof(*sfd))))return -ENOMEM;

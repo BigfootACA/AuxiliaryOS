@@ -58,7 +58,6 @@ int file_pwrite(file*fo,off_t off,const void*buff,size_t to_write){
 	if(unlikely(to_write==0))return 0;
 	if(file_has_generic_pos(fo)){
 		if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
-		file_drop_privs(fo);
 		drv=file_driver(fo);
 		if(unlikely((r=mutex_lock(&fo->pos_lock))!=0))RET(r);
 		saved=fo->pos;
@@ -151,7 +150,6 @@ int file_write(file*fo,const void*buff,size_t to_write,size_t*writes){
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_write))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
-	file_drop_privs(fo);
 	locked=file_has_generic_pos(fo);
 	if(locked&&unlikely((ret=mutex_lock(&fo->pos_lock))!=0))RET(ret);
 	/*

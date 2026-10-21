@@ -263,8 +263,12 @@ int file_create_begin(file*parent,file_flag flag,mode_t mode,bool folder,file_cr
 		perm_acl_put(dflt);
 		if(r)return r;
 	}else if(has_bit(flag,FILE_UMASK)&&(t=task_current()))mode&=~(t->umask&PERM_MODE_BITS);
-	// a folder's set-group-id grants nothing; a file's waits for its owner
-	if(!folder){
+	/*
+	 * A folder's set-group-id grants nothing; a file's waits for its owner
+	 * where owners are kept. Where they are not, the bits stay as asked
+	 * and grant nothing either, exec taking no ids from such a file.
+	 */
+	if(!folder&&drv&&drv->fs_set_perm){
 		fn->setid=mode&(S_ISUID|S_ISGID);
 		mode&=~(mode_t)(S_ISUID|S_ISGID);
 	}

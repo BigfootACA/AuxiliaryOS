@@ -40,13 +40,21 @@ typedef struct fd_table fd_table;
  */
 #define FD_MAX 512
 
+/*
+ * A folder opened for reading, read permission checked then, as Linux
+ * checks it: listed through this descriptor whoever lists, later. One
+ * without it, named with O_PATH or come some other way, is checked when
+ * listed. Never seen by F_GETFD.
+ */
+#define FD_LISTABLE 0x100U
+
 #if defined(HAVE_file)&&defined(HAVE_spinlock)&&defined(HAVE_size_t)&&defined(HAVE_uint32_t)
 struct fd_entry{
 	// holds a reference, NULL when the slot is free
 	file*f;
 	/* Reserved syscall result slot; not visible through fd_get(). */
 	bool reserved;
-	// FD_CLOEXEC, and nothing else so far
+	// FD_CLOEXEC, and the kernel's own FD_LISTABLE
 	uint32_t flags;
 	// where the next getdents64 continues from
 	size_t dir_pos;

@@ -66,8 +66,7 @@ static bool killing_locked(cgroup*cg){
 	return false;
 }
 
-uint64_t cgroup_task_fork(task*child,task*parent){
-	uint64_t kills;
+void cgroup_task_fork(task*child,task*parent,cgroup_forked*seen){
 	cgroup*cg;
 	bool changed;
 	spinlock_lock(&cgroup_lock);
@@ -75,16 +74,28 @@ uint64_t cgroup_task_fork(task*child,task*parent){
 	child->cgroup=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	child->cgroup_live=true;
 	changed=account_locked(cg,1);
-	kills=kills_locked(cg);
+	seen->cg=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
+	seen->kills=kills_locked(cg);
+	seen->killing=killing_locked(cg);
 	spinlock_unlock(&cgroup_lock);
 	if(changed)wait_queue_wake_all(&cgroup_events_wait);
-	return kills;
 }
 
-void cgroup_task_started(task*child,task*parent,uint64_t forked){
-	cgroup*old=NULL,*to;
+void cgroup_forked_release(cgroup_forked*seen){
+	cgroup_put(seen->cg);
+	seen->cg=NULL;
+}
+
+void cgroup_task_started(task*child,task*parent,cgroup_forked*seen){
+	cgroup*old=NULL,*to,*was=seen->cg?:&cgroup_root;
 	bool kill,changed=false;
 	spinlock_lock(&cgroup_lock);
+	/*
+	 * Against the group it was forked in, whatever moved it since: a kill
+	 * going on then may have walked the tasks before it was one of them,
+	 * and one begun since did too.
+	 */
+	kill=seen->killing||kills_locked(was)!=seen->kills||killing_locked(was);
 	// a thread goes where the rest of its process went while it was made
 	if(parent&&child->tgid==parent->tgid&&child->cgroup_live&&(to=of_locked(parent))!=of_locked(child)){
 		changed|=account_locked(of_locked(child),-1);
@@ -92,10 +103,12 @@ void cgroup_task_started(task*child,task*parent,uint64_t forked){
 		old=child->cgroup;
 		child->cgroup=to==&cgroup_root?NULL:cgroup_get_locked(to);
 	}
-	// a kill that began after it was counted in, or is still going, did not see it
-	kill=kills_locked(of_locked(child))!=forked||killing_locked(of_locked(child));
+	// and one going on where it is now, which may have walked past it as well
+	kill|=killing_locked(of_locked(child));
 	spinlock_unlock(&cgroup_lock);
 	cgroup_put(old);
+	cgroup_put(seen->cg);
+	seen->cg=NULL;
 	if(changed)wait_queue_wake_all(&cgroup_events_wait);
 	if(kill&&child->tgid!=1)(void)signal_send(child,SIGKILL,SI_KERNEL,0);
 }

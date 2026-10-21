@@ -102,11 +102,12 @@ static intn_t sys_fcntl(uintn_t fd,uintn_t cmd,uintn_t arg,uintn_t a3,uintn_t a4
 		case F_GETFD:
 			file_unref(fo);
 			if(!(e=fd_get_entry(descriptor)))return -EBADF;
-			return (intn_t)e->flags;
+			return (intn_t)(e->flags&FD_CLOEXEC);
 		case F_SETFD:
 			file_unref(fo);
 			if(!(e=fd_get_entry(descriptor)))return -EBADF;
-			e->flags=(uint32_t)(arg&FD_CLOEXEC);
+			// the kernel's own bits stay as they are
+			e->flags=(e->flags&~(uint32_t)FD_CLOEXEC)|(uint32_t)(arg&FD_CLOEXEC);
 			return 0;
 		case F_GETFL:
 			r=(int)syscall_file_to_oflags(fo->flags);
@@ -178,15 +179,6 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 		return -ENOTDIR;
 	}
 	/*
-	 * Read permission is asked here, of whoever lists: a folder named with
-	 * O_PATH was never checked for it, and "." or "/" opened resolve to an
-	 * object others hold too, whose flags say nothing of this open.
-	 */
-	if((r=file_permission(fo,PERM_READ))){
-		file_unref(fo);
-		return -r;
-	}
-	/*
 	 * The cursor lives in the descriptor rather than the description. "/"
 	 * and any path ending in "." or ".." resolve to an object other
 	 * processes are also holding, so a cursor kept there would be shared
@@ -195,6 +187,16 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 	if(!(e=fd_get_entry((int)fd))){
 		file_unref(fo);
 		return -EBADF;
+	}
+	/*
+	 * Read permission, checked when it was opened for reading, as Linux
+	 * checks it; one named with O_PATH, or that came some other way, is
+	 * asked of whoever lists. The flags of the object say nothing of this
+	 * open: "." and "/" resolve to one others hold too.
+	 */
+	if(!(e->flags&FD_LISTABLE)&&(r=file_permission(fo,PERM_READ))){
+		file_unref(fo);
+		return -r;
 	}
 	for(;;){
 		size_t nlen;

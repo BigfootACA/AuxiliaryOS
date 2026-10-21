@@ -216,6 +216,26 @@ static int lists_unreadable(void){
 	return 0;
 }
 
+// a folder opened for reading by root is listed after root is given up, as it was checked then
+static int lists_after_dropping(void){
+	char buf[512];
+	int fd=open(DIR_ "/private",O_RDONLY|O_DIRECTORY);
+	ssize_t n;
+	if(fd<0)return 1;
+	if(setresuid(OTHER,OTHER,OTHER))return 2;
+	n=getdents64(fd,buf,sizeof(buf));
+	close(fd);
+	return n>0?0:3;
+}
+
+static int in_child(int(*fn)(void)){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid)_exit(fn());
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
 // what is mounted decides what runs as whom: not a user's to do
 static int mounts(void){
 	if(mount("tmpfs",DIR_ "/sticky","tmpfs",0,NULL)>=0||errno!=EPERM)return 1;
@@ -328,6 +348,7 @@ void test_fsperm(void){
 	check(chown(DIR_ "/probe",OWNER,SHARED_GROUP)==0&&chmod(DIR_ "/probe",04775)==0,"a set-user-id program its group may write");
 	check_as(OTHER,writes_program,"written by one of the group, it runs as its owner no more");
 	check_as(OTHER,lists_unreadable,"a folder may not be listed through a descriptor that only names it");
+	check(in_child(lists_after_dropping)==0,"but one opened for reading is listed whoever lists it later");
 	check_as(OTHER,mounts,"a user neither mounts nor unmounts");
 	check(exec_drops_saved()==0,"a program run after root was put aside cannot take it back");
 	check(chmod(DIR_ "/probe",0644)==0&&as(OTHER,OTHER,run_probe)==255,"and nobody runs what nobody may execute");

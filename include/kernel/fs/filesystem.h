@@ -513,7 +513,11 @@ extern int file_permission(file*fo,uint32_t want);
 extern int file_permission_cred(file*fo,const struct perm_cred*cred,uint32_t want);
 // chmod and chown, -1 keeping an id, by the owner or root as POSIX says
 extern int file_chmod(file*fo,mode_t mode);
-// a file written or cut by a user other than root runs as nobody else after: its set-id bits go
+/*
+ * A file cut by a user other than root runs as nobody else after: its
+ * set-id bits go. A write drops them in the driver, under the lock it
+ * writes under, as tmpfs does, rather than at a cost for every write.
+ */
 extern void file_drop_privs(file*fo);
 extern int file_chown(file*fo,uid_t uid,gid_t gid);
 /*

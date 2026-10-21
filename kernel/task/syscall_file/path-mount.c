@@ -401,7 +401,9 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 			return -r;
 		}
 	}
-	if((fd=fd_install(fo,0,has_bit(flags,O_CLOEXEC)?FD_CLOEXEC:0))<0){
+	// a folder opened to be read was checked for reading just now
+	if((fd=fd_install(fo,0,(has_bit(flags,O_CLOEXEC)?FD_CLOEXEC:0)|
+		(fo->type==FILE_FOLDER&&!has_bit(flags,O_PATH)&&has_bit(flag,FILE_READ)?FD_LISTABLE:0)))<0){
 		file_unref(fo);
 		return fd;
 	}

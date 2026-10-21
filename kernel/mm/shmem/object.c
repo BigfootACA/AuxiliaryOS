@@ -149,11 +149,18 @@ static int shmem_write(file*fo,const void*buffer,size_t to_write,size_t*writes){
 	return 0;
 }
 
+static bool shmem_direct_mapping(const file*mapped,const void*data){
+	return mapped&&mapped==data;
+}
+
+// a mapping of a view onto the object, as a window of IPCBUS shared memory
+static bool shmem_view_mapping(const file*mapped,const void*data){
+	return mapped&&mapped!=data&&mapped->ops&&mapped->ops->mapped_from&&mapped->ops->mapped_from((file*)mapped)==data;
+}
+
 // a mapping of the object itself, or of a view onto it
 static bool shmem_same_mapping(const file*mapped,const void*data){
-	if(!mapped)return false;
-	if(mapped==data)return true;
-	return mapped->ops&&mapped->ops->mapped_from&&mapped->ops->mapped_from((file*)mapped)==data;
+	return shmem_direct_mapping(mapped,data)||shmem_view_mapping(mapped,data);
 }
 
 static int shmem_truncate(file*fo,size_t size){
@@ -170,8 +177,14 @@ static int shmem_truncate(file*fo,size_t size){
 	if(size<old){
 		(void)mm_invalidate_file_mappings(shmem_same_mapping,fo);
 		(void)mm_invalidate_private_file_mappings_after(
-			shmem_same_mapping,fo,round_up((uint64_t)size,(uint64_t)PAGE_SIZE)
+			shmem_direct_mapping,fo,round_up((uint64_t)size,(uint64_t)PAGE_SIZE)
 		);
+		/*
+		 * A private mapping of a view counts its offsets from where the
+		 * view starts, not in the object: it goes whole, rather than cut
+		 * at the wrong place and keep pages the object no longer has.
+		 */
+		(void)mm_invalidate_private_file_mappings_after(shmem_view_mapping,fo,0);
 	}
 	return 0;
 }

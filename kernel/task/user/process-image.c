@@ -41,14 +41,19 @@ static char*flatten_strings(char*const strings[],size_t*length){
  * address space with threads that go on running the old one.
  */
 static bool shares_state(task*t){
+	signal_handlers*handlers=t->signals?t->signals->handlers:NULL;
 	bool shared=false;
 	list*l;
-	if(t->files&&__atomic_load_n(&t->files->refcnt,__ATOMIC_ACQUIRE)>1)return true;
-	if(t->signals&&t->signals->handlers&&__atomic_load_n(&t->signals->handlers->refs,__ATOMIC_ACQUIRE)>1)return true;
+	/*
+	 * Who shares them, living, not how many references there are: a
+	 * thread that ended and was joined holds its references until it is
+	 * reaped, and would make a process alone look shared.
+	 */
 	sched_lock_acquire();
 	if((l=list_first(sched_tasks)))do{
 		container_val(o,l,task,all);
-		if(o!=t&&o->tgid==t->tgid&&o->state!=TASK_ZOMBIE&&o->state!=TASK_DEAD)shared=true;
+		if(o==t||o->state==TASK_ZOMBIE||o->state==TASK_DEAD)continue;
+		if(o->tgid==t->tgid||(t->files&&o->files==t->files)||(handlers&&o->signals&&o->signals->handlers==handlers))shared=true;
 	}while(!shared&&(l=list_next(l)));
 	sched_lock_release();
 	return shared;

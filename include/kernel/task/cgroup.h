@@ -19,13 +19,26 @@ struct task;
 typedef struct cgroup cgroup;
 
 /*
+ * What a fork saw of the group its child started in: the group, held, how
+ * many kills had begun on it and above, and whether one was going on.
+ */
+typedef struct cgroup_forked{
+	cgroup*cg;
+	uint64_t kills;
+	bool killing;
+}cgroup_forked;
+
+/*
  * kernel/fs/cgroup/core.c: child starts in parent's group, or the root,
- * and once it is started, cgroup_task_started is told what this returned:
- * a group killed meanwhile kills it too, and a thread whose process moved
+ * and once it is started, cgroup_task_started is told what the fork saw:
+ * a kill of that group going on then, or begun since, kills it too, as
+ * does one going on where it is now, and a thread whose process moved
  * meanwhile moves after it.
  */
-extern uint64_t cgroup_task_fork(struct task*child,struct task*parent);
-extern void cgroup_task_started(struct task*child,struct task*parent,uint64_t forked);
+extern void cgroup_task_fork(struct task*child,struct task*parent,cgroup_forked*seen);
+extern void cgroup_task_started(struct task*child,struct task*parent,cgroup_forked*seen);
+// what the fork saw, for a child that never started
+extern void cgroup_forked_release(cgroup_forked*seen);
 // a task ending no longer populates its group
 extern void cgroup_task_exit(struct task*t);
 // the task is freed: let go of its group
