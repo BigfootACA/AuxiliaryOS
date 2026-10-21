@@ -213,24 +213,31 @@ static int calculator_event(const struct window_event*event,void*opaque){
 	return result?AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
 }
 
+/* The limits and margins are lengths at SHELL_PREFS_DPI_DEFAULT, scaled to dpi. */
 static void calculator_choose_size(
-	const struct window_ioctl_caps*caps,shell_prefs*prefs,
+	const struct window_ioctl_caps*caps,shell_prefs*prefs,uint32_t dpi,
 	uint32_t*width,uint32_t*height,int64_t*x,int64_t*y
 ){
 	uint32_t status_h=0,nav_h=0,work_w,work_h;
+	uint32_t margin=shell_prefs_scale(24U,dpi),gap=shell_prefs_scale(16U,dpi);
+	uint32_t wide=shell_prefs_scale(40U,dpi);
 	shell_prefs_safe_area(prefs,caps->width,caps->height,&status_h,&nav_h);
-	work_w=caps->width>24?caps->width-24:caps->width;
-	work_h=caps->height>status_h+nav_h+16?
-		caps->height-status_h-nav_h-16:caps->height;
-	if(work_w>420)work_w=420;
-	if(work_h>640)work_h=640;
-	if(work_w<240)work_w=caps->width>40?caps->width-40:caps->width;
-	if(work_h<320)work_h=caps->height>status_h+nav_h?
+	work_w=caps->width>margin?caps->width-margin:caps->width;
+	work_h=caps->height>status_h+nav_h+gap?
+		caps->height-status_h-nav_h-gap:caps->height;
+	if(work_w>shell_prefs_scale(420U,dpi))work_w=shell_prefs_scale(420U,dpi);
+	if(work_h>shell_prefs_scale(640U,dpi))work_h=shell_prefs_scale(640U,dpi);
+	if(work_w<shell_prefs_scale(240U,dpi))work_w=caps->width>wide?caps->width-wide:caps->width;
+	if(work_h<shell_prefs_scale(320U,dpi))work_h=caps->height>status_h+nav_h?
 		caps->height-status_h-nav_h:caps->height;
 	*width=work_w;
 	*height=work_h;
 	*x=(int64_t)((caps->width-work_w)/2U);
-	*y=(int64_t)status_h+8;
+	/* Centred in the room between the status and navigation areas, not pinned under the top one. */
+	{
+		uint32_t room=caps->height>status_h+nav_h?caps->height-status_h-nav_h:caps->height;
+		*y=(int64_t)status_h+(room>work_h?(int64_t)(room-work_h)/2:(int64_t)shell_prefs_scale(8U,dpi));
+	}
 }
 
 int main(int argc,char**argv){
@@ -242,7 +249,7 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.width=360,.height=480,.x=90,.y=100,.title="Calculator",
+		.width=360,.height=480,.title="Calculator",
 		.build=calculator_build,
 		.blit=calculator_blit,
 		.click=calculator_click,
@@ -251,7 +258,6 @@ int main(int argc,char**argv){
 	};
 	int option,rc;
 	struct window_ioctl_caps caps;
-	gui_window_client probe;
 	shell_prefs prefs;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
@@ -271,13 +277,12 @@ int main(int argc,char**argv){
 	(void)shell_prefs_load(&prefs,NULL);
 	gui_theme_select(&calculator_lv_theme,prefs.theme);
 	calculator_lv_theme=gui_style_current()->theme;
-	gui_window_client_init(&probe);
-	if(gui_window_client_open(&probe,host.output,true)==0){
-		if(gui_window_client_get_caps(&probe,&caps)==0&&caps.width&&caps.height)
-			calculator_choose_size(&caps,&prefs,&host.width,&host.height,&host.x,&host.y);
-		(void)gui_window_client_close(&probe);
-	}
 	host.dpi=prefs.dpi;
+	{
+		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
+		if(caps.width&&caps.height)
+			calculator_choose_size(&caps,&prefs,dpi,&host.width,&host.height,&host.x,&host.y);
+	}
 	if(calculator_layout_compute(
 		&calculator_lv_layout,host.width,host.height,&calculator_lv_theme
 	)<0){

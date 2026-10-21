@@ -23,10 +23,16 @@
 #define IMAGE_VIEWER_DIALOG_BUTTON_GAP (gui_style_current()->gap)
 #define IMAGE_VIEWER_CHROME_HEIGHT (IMAGE_VIEWER_HEADER_HEIGHT+\
 	IMAGE_VIEWER_TOOLBAR_HEIGHT+IMAGE_VIEWER_STATUS_HEIGHT)
-#define IMAGE_VIEWER_PAN_STEP 48
-#define IMAGE_VIEWER_SWIPE_MIN 64U
+/* Lengths below are given at the base density and follow the style's. */
+#define IMAGE_VIEWER_PAN_STEP ((int32_t)gui_style_px(48U))
+#define IMAGE_VIEWER_SWIPE_MIN gui_style_px(64U)
 #define IMAGE_VIEWER_DOUBLE_TAP_MS 500U
-#define IMAGE_VIEWER_TAP_DISTANCE 8U
+#define IMAGE_VIEWER_TAP_DISTANCE gui_style_px(8U)
+#define IMAGE_VIEWER_WINDOW_WIDTH gui_style_px(960U)
+#define IMAGE_VIEWER_WINDOW_HEIGHT gui_style_px(640U)
+/* The smallest frame the viewer lays out: a usable width and room for some image. */
+#define IMAGE_VIEWER_MIN_WIDTH gui_style_px(200U)
+#define IMAGE_VIEWER_MIN_CONTENT gui_style_px(48U)
 #define IMAGE_VIEWER_ACCESSIBILITY_NODE_CAPACITY 20U
 #define IMAGE_VIEWER_ACCESSIBILITY_ROOT_ID UINT64_C(1)
 #define IMAGE_VIEWER_ACCESSIBILITY_WINDOW_ID UINT64_C(2)

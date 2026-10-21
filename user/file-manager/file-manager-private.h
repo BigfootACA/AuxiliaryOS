@@ -22,16 +22,25 @@
 #define FILE_MANAGER_TILE_HEIGHT    ((uint32_t)gui_style_current()->row*3U)
 #define FILE_MANAGER_TOOLBAR_PADDING (gui_style_current()->pad)
 #define FILE_MANAGER_TOOLBAR_SPACING (gui_style_current()->gap)
-#define FILE_MANAGER_PAGE_BUTTON_WIDTH 28U
-#define FILE_MANAGER_PAGE_BUTTON_GAP 4U
-#define FILE_MANAGER_PAGE_BUTTON_PADDING 4U
+/* Lengths below are given at the base density and follow the style's. */
+#define FILE_MANAGER_PAGE_BUTTON_WIDTH gui_style_px(28U)
+#define FILE_MANAGER_PAGE_BUTTON_GAP gui_style_px(4U)
+#define FILE_MANAGER_PAGE_BUTTON_PADDING gui_style_px(4U)
 #define FILE_MANAGER_DOUBLE_CLICK_MS 500U
-#define FILE_MANAGER_TOUCH_SCROLL_THRESHOLD 8U
+#define FILE_MANAGER_TOUCH_SCROLL_THRESHOLD gui_style_px(8U)
 #define FILE_MANAGER_ACTION_MENU_COLUMNS 2U
-#define FILE_MANAGER_ACTION_MENU_ITEM_HEIGHT 28U
-#define FILE_MANAGER_ACTION_MENU_WIDTH 280U
-#define FILE_MANAGER_DIALOG_MARGIN 12U
-#define FILE_MANAGER_DIALOG_BUTTON_HEIGHT 28U
+#define FILE_MANAGER_ACTION_MENU_ITEM_HEIGHT gui_style_px(28U)
+#define FILE_MANAGER_ACTION_MENU_WIDTH gui_style_px(280U)
+#define FILE_MANAGER_DIALOG_MARGIN gui_style_px(12U)
+#define FILE_MANAGER_DIALOG_BUTTON_HEIGHT gui_style_px(28U)
+#define FILE_MANAGER_WINDOW_WIDTH gui_style_px(960U)
+#define FILE_MANAGER_WINDOW_HEIGHT gui_style_px(640U)
+#define FILE_MANAGER_SIZE_COLUMN_WIDTH gui_style_px(100U)
+#define FILE_MANAGER_TYPE_COLUMN_WIDTH gui_style_px(80U)
+#define FILE_MANAGER_MODIFIED_COLUMN_WIDTH gui_style_px(132U)
+/* The glyph a row or tile draws for its file type. */
+#define FILE_MANAGER_ICON_WIDTH gui_style_px(20U)
+#define FILE_MANAGER_ICON_HEIGHT gui_style_px(18U)
 #define FILE_MANAGER_SORT_FIELD_COUNT 4U
 
 typedef struct file_manager_posix_context file_manager_posix_context;

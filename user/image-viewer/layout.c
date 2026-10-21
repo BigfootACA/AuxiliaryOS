@@ -64,7 +64,7 @@ int image_viewer_layout_compute(
 	uint32_t gaps=(uint32_t)style->gap*(IMAGE_VIEWER_BUTTON_COUNT-1U);
 	uint32_t available,button_width,remainder;
 	int32_t x,button_y;
-	if(!layout||width<200U||height<IMAGE_VIEWER_CHROME_HEIGHT+48U){
+	if(!layout||width<IMAGE_VIEWER_MIN_WIDTH||height<IMAGE_VIEWER_CHROME_HEIGHT+IMAGE_VIEWER_MIN_CONTENT){
 		errno=EINVAL;
 		return -1;
 	}

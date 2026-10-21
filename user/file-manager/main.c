@@ -203,8 +203,11 @@ int main(int argc,char**argv){
 		.flags=WINDOW_CREATE_VISIBLE,
 		.id=WINDOW_UAPI_ID_AUTO,
 		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
-		.width=client.caps.width>960?960:client.caps.width,
-		.height=client.caps.height>640?640:client.caps.height,
+		/* Centred like the other applications, not in the corner under the panel. */
+		.x=client.caps.width>FILE_MANAGER_WINDOW_WIDTH?(client.caps.width-FILE_MANAGER_WINDOW_WIDTH)/2:0,
+		.y=client.caps.height>FILE_MANAGER_WINDOW_HEIGHT?(client.caps.height-FILE_MANAGER_WINDOW_HEIGHT)/2:0,
+		.width=client.caps.width>FILE_MANAGER_WINDOW_WIDTH?FILE_MANAGER_WINDOW_WIDTH:client.caps.width,
+		.height=client.caps.height>FILE_MANAGER_WINDOW_HEIGHT?FILE_MANAGER_WINDOW_HEIGHT:client.caps.height,
 		.format=format,
 		.opacity=UINT8_MAX,
 	};

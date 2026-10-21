@@ -15,11 +15,14 @@
 #define TEXT_EDITOR_TOOLBAR_HEIGHT (gui_style_current()->bar)
 #define TEXT_EDITOR_PATH_HEIGHT (gui_style_current()->bar)
 #define TEXT_EDITOR_STATUS_HEIGHT (gui_style_current()->status)
-#define TEXT_EDITOR_GUTTER_WIDTH 52U
-#define TEXT_EDITOR_TEXT_PADDING 6U
+/* Lengths below are given at the base density and follow the style's. */
+#define TEXT_EDITOR_GUTTER_WIDTH gui_style_px(52U)
+#define TEXT_EDITOR_TEXT_PADDING gui_style_px(6U)
 #define TEXT_EDITOR_TAB_COLUMNS 4U
 #define TEXT_EDITOR_SCROLL_LINES 3U
-#define TEXT_EDITOR_TOUCH_SCROLL_THRESHOLD 8U
+#define TEXT_EDITOR_TOUCH_SCROLL_THRESHOLD gui_style_px(8U)
+#define TEXT_EDITOR_WINDOW_WIDTH gui_style_px(960U)
+#define TEXT_EDITOR_WINDOW_HEIGHT gui_style_px(640U)
 #define TEXT_EDITOR_CONTEXT_MENU_WIDTH ((uint32_t)gui_style_current()->row*5U)
 #define TEXT_EDITOR_CONTEXT_MENU_ITEM_HEIGHT ((uint32_t)gui_style_current()->row)
 #define TEXT_EDITOR_DIALOG_MARGIN (gui_style_current()->pad)

@@ -11,6 +11,7 @@
 #include<gui/canvas.h>
 #include<gui/font.h>
 #include<gui/scroll.h>
+#include<gui/style.h>
 #include<gui/theme.h>
 #include<gui/window-client.h>
 #include<sys/window.h>
@@ -23,7 +24,7 @@
 #define SYSTEM_MONITOR_DEFAULT_INTERVAL_MS 1000U
 #define SYSTEM_MONITOR_MIN_INTERVAL_MS 100U
 #define SYSTEM_MONITOR_MAX_INTERVAL_MS 60000U
-#define SYSTEM_MONITOR_TOUCH_SCROLL_THRESHOLD 8U
+#define SYSTEM_MONITOR_TOUCH_SCROLL_THRESHOLD gui_style_px(8U)
 #define SYSTEM_MONITOR_NO_INDEX SIZE_MAX
 #define SYSTEM_MONITOR_HIT_NONE UINT32_MAX
 #define SYSTEM_MONITOR_HIT_SORT_PID 1U

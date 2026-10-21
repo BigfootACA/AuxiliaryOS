@@ -142,13 +142,14 @@ int system_monitor_layout_compute(
 	system_monitor_layout*layout,uint32_t width,uint32_t height,
 	const gui_theme*theme
 ){
-	uint32_t padding,gap,toolbar_y,body_top,details_height;
+	uint32_t padding,gap,toolbar_y,body_top,details_height=0;
 	if(!layout||!width||!height||!theme){errno=EINVAL;return -1;}
 	memset(layout,0,sizeof(*layout));
 	padding=theme->padding,gap=theme->spacing;
-	layout->narrow=width<640;
-	layout->row_height=theme->control_height<24?24:theme->control_height;
-	if(layout->narrow&&layout->row_height<30)layout->row_height=30;
+	/* Breakpoints and minimums are base-density lengths, as the rest of the chrome. */
+	layout->narrow=width<gui_style_px(640U);
+	layout->row_height=theme->control_height<gui_style_px(24U)?gui_style_px(24U):theme->control_height;
+	if(layout->narrow&&layout->row_height<gui_style_px(30U))layout->row_height=gui_style_px(30U);
 	/*
 	 * The window manager already shows the title, so the app bar carries it
 	 * together with the live summary instead of spending a band on each.
@@ -167,14 +168,15 @@ int system_monitor_layout_compute(
 	}
 	{
 		uint32_t filter_height=theme->control_height;
+		uint32_t inset=gui_style_px(4U);
 		if(layout->narrow){
-			if(layout->toolbar.height<=4)filter_height=0;
-			else if(filter_height>layout->toolbar.height-4)
-				filter_height=layout->toolbar.height-4;
+			if(layout->toolbar.height<=inset)filter_height=0;
+			else if(filter_height>layout->toolbar.height-inset)
+				filter_height=layout->toolbar.height-inset;
 		}else if(filter_height>layout->toolbar.height)
 			filter_height=layout->toolbar.height;
 		layout->filter=(gui_rect){(int32_t)padding,
-			(int32_t)(toolbar_y+(layout->narrow?4:
+			(int32_t)(toolbar_y+(layout->narrow?inset:
 				(layout->toolbar.height>filter_height?
 				(layout->toolbar.height-filter_height)/2:0))),
 		layout->narrow?system_monitor_subtract(width,padding*2):SYSTEM_MONITOR_FILTER_WIDTH,
@@ -182,7 +184,7 @@ int system_monitor_layout_compute(
 	}
 	if(layout->narrow){
 		uint32_t action_width=system_monitor_subtract(width,padding*2+gap*3)/4;
-		uint32_t action_offset=4+layout->filter.height+4;
+		uint32_t action_offset=gui_style_px(4U)*2U+layout->filter.height;
 		uint32_t action_height=theme->control_height;
 		int32_t action_y=(int32_t)(toolbar_y+action_offset);
 		if(action_offset>=layout->toolbar.height)action_height=0;
@@ -213,11 +215,11 @@ int system_monitor_layout_compute(
 	body_top=toolbar_y+layout->toolbar.height;
 	if(layout->narrow){
 		uint32_t remaining=system_monitor_subtract(height,body_top);
-		details_height=remaining>200?SYSTEM_MONITOR_DETAILS_HEIGHT:remaining/2;
+		details_height=remaining>gui_style_px(200U)?SYSTEM_MONITOR_DETAILS_HEIGHT:remaining/2;
 		layout->details=(gui_rect){0,(int32_t)(body_top+remaining-details_height),
 			width,details_height};
 	}else{
-		uint32_t details_width=width<300?width/3:260;
+		uint32_t details_width=width<gui_style_px(300U)?width/3:gui_style_px(260U);
 		layout->details=(gui_rect){(int32_t)system_monitor_subtract(width,details_width),
 			(int32_t)body_top,details_width,system_monitor_subtract(height,body_top)};
 	}
@@ -231,10 +233,10 @@ int system_monitor_layout_compute(
 			SYSTEM_MONITOR_TABLE_HEADER_HEIGHT:table_height};
 		layout->table_body=(gui_rect){0,(int32_t)(body_top+layout->table_header.height),
 			table_width,system_monitor_subtract(table_height,layout->table_header.height)};
-		uint32_t pid_width=layout->narrow?table_width*16/100:76;
-		uint32_t cpu_width=layout->narrow?table_width*18/100:78;
-		uint32_t memory_width=layout->narrow?table_width*20/100:88;
-		uint32_t state_width=layout->narrow?table_width*10/100:32;
+		uint32_t pid_width=layout->narrow?table_width*16/100:gui_style_px(76U);
+		uint32_t cpu_width=layout->narrow?table_width*18/100:gui_style_px(78U);
+		uint32_t memory_width=layout->narrow?table_width*20/100:gui_style_px(88U);
+		uint32_t state_width=layout->narrow?table_width*10/100:gui_style_px(32U);
 		layout->pid_column=(gui_rect){(int32_t)padding,layout->table_header.y,
 			pid_width,layout->table_header.height};
 		layout->cpu_column=(gui_rect){layout->pid_column.x+(int32_t)layout->pid_column.width,
@@ -407,11 +409,11 @@ static int system_monitor_draw_table(
 static int system_monitor_draw_toolbar(system_monitor_app*app){
 	const char*pause_label=app->model.paused?"Resume":"Pause";
 	const char*refresh_label="Refresh",*term_label="TERM",*kill_label="KILL";
-	if(app->layout.narrow&&app->layout.pause_button.width<56){
+	if(app->layout.narrow&&app->layout.pause_button.width<gui_style_px(56U)){
 		pause_label=app->model.paused?"Run":"Pause";
 		refresh_label="Ref";
 	}
-	if(app->layout.narrow&&app->layout.pause_button.width<36){
+	if(app->layout.narrow&&app->layout.pause_button.width<gui_style_px(36U)){
 		pause_label=app->model.paused?">":"||";
 		refresh_label="R",term_label="T",kill_label="K";
 	}
@@ -487,8 +489,8 @@ static int system_monitor_draw_confirmation(system_monitor_app*app){
 	uint32_t padding=app->theme.padding;
 	uint32_t available_width=system_monitor_subtract(app->canvas.width,padding*2);
 	uint32_t available_height=system_monitor_subtract(app->canvas.height,padding*2);
-	uint32_t frame_width=available_width<560?available_width:560;
-	uint32_t frame_height=available_height<160?available_height:160;
+	uint32_t frame_width=available_width<gui_style_px(560U)?available_width:gui_style_px(560U);
+	uint32_t frame_height=available_height<gui_style_px(160U)?available_height:gui_style_px(160U);
 	uint32_t button_gap=app->theme.spacing;
 	uint32_t button_width,button_height,inside_width;
 	gui_rect frame;
@@ -511,9 +513,9 @@ static int system_monitor_draw_confirmation(system_monitor_app*app){
 		(int)app->model.confirmation_identity.pid);
 	inside_width=system_monitor_subtract(frame.width,padding*2+button_gap);
 	button_width=inside_width/2;
-	if(button_width>76)button_width=76;
+	if(button_width>gui_style_px(76U))button_width=gui_style_px(76U);
 	button_height=system_monitor_subtract(frame.height,padding*2);
-	if(button_height>30)button_height=30;
+	if(button_height>gui_style_px(30U))button_height=gui_style_px(30U);
 	if(system_monitor_draw_text(&app->canvas,&(gui_rect){
 		frame.x+(int32_t)app->theme.padding,frame.y+(int32_t)app->theme.padding,
 		system_monitor_subtract(frame.width,app->theme.padding*2),
@@ -578,8 +580,8 @@ int system_monitor_render(system_monitor_app*app){
 		(void)snprintf(text,sizeof(text),"%s",app->model.error);
 		if(system_monitor_draw_text(&app->canvas,&(gui_rect){
 			app->layout.header.x+(int32_t)app->theme.padding,
-			(int32_t)app->canvas.height-20,
-			system_monitor_subtract(app->canvas.width,app->theme.padding*2),20
+			(int32_t)app->canvas.height-(int32_t)gui_style_px(20U),
+			system_monitor_subtract(app->canvas.width,app->theme.padding*2),gui_style_px(20U)
 		},text,app->theme.focus,false)<0)return -1;
 	}
 	if(system_monitor_draw_confirmation(app)<0)return -1;

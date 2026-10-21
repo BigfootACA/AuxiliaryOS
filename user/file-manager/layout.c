@@ -26,8 +26,8 @@ static const file_manager_control file_manager_action_menu_controls[]={
 };
 
 static const file_manager_control file_manager_page_controls[]={
-	{"Previous page",FILE_MANAGER_PAGE_BUTTON_WIDTH,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_PREVIOUS_PAGE,0},
-	{"Next page",FILE_MANAGER_PAGE_BUTTON_WIDTH,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_NEXT_PAGE,0},
+	{"Previous page",28U,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_PREVIOUS_PAGE,0},
+	{"Next page",28U,FILE_MANAGER_CONTROL_DISPATCH,GUI_FILE_MANAGER_ACTION_NEXT_PAGE,0},
 };
 
 size_t file_manager_toolbar_control_count(void){
@@ -293,7 +293,9 @@ const char*file_manager_sort_label(gui_file_manager_sort_field field){
 static void file_manager_layout_list_header(
 	const gui_file_manager*manager,file_manager_layout*layout
 ){
-	static const uint32_t widths[FILE_MANAGER_SORT_FIELD_COUNT]={0,100U,80U,132U};
+	const uint32_t widths[FILE_MANAGER_SORT_FIELD_COUNT]={
+		0,FILE_MANAGER_SIZE_COLUMN_WIDTH,FILE_MANAGER_TYPE_COLUMN_WIDTH,FILE_MANAGER_MODIFIED_COLUMN_WIDTH,
+	};
 	const uint32_t fixed=widths[1]+widths[2]+widths[3];
 	const gui_style*style=gui_style_current();
 	gui_rect header={
@@ -329,30 +331,31 @@ static void file_manager_layout_dialog(
 ){
 	uint32_t width=file_manager_layout_available(layout->frame.width,
 		FILE_MANAGER_DIALOG_MARGIN*2U);
-	uint32_t desired_height=manager->prompt.visible?144U:112U;
+	uint32_t desired_height=manager->prompt.visible?gui_style_px(144U):gui_style_px(112U);
 	uint32_t height=file_manager_layout_available(layout->frame.height,
 		FILE_MANAGER_DIALOG_MARGIN*2U);
+	int32_t inset=(int32_t)gui_style_px(12U);
 	uint32_t button_width;
-	if(width>520U)width=520U;
+	if(width>gui_style_px(520U))width=gui_style_px(520U);
 	if(height>desired_height)height=desired_height;
 	layout->dialog=(gui_rect){
 		layout->frame.x+(int32_t)((layout->frame.width-width)/2U),
 		layout->frame.y+(int32_t)((layout->frame.height-height)/2U),
 		width,height,
 	};
-	layout->dialog_field=(gui_rect){layout->dialog.x+12,layout->dialog.y+36,
-		file_manager_layout_available(layout->dialog.width,24),32};
-	if(layout->dialog_field.height>file_manager_layout_available(layout->dialog.height,76))
-		layout->dialog_field.height=file_manager_layout_available(layout->dialog.height,76);
-	button_width=layout->dialog.width>=184?80:
-		file_manager_layout_available(layout->dialog.width,32)/2U;
+	layout->dialog_field=(gui_rect){layout->dialog.x+inset,layout->dialog.y+(int32_t)gui_style_px(36U),
+		file_manager_layout_available(layout->dialog.width,gui_style_px(24U)),gui_style_px(32U)};
+	if(layout->dialog_field.height>file_manager_layout_available(layout->dialog.height,gui_style_px(76U)))
+		layout->dialog_field.height=file_manager_layout_available(layout->dialog.height,gui_style_px(76U));
+	button_width=layout->dialog.width>=gui_style_px(184U)?gui_style_px(80U):
+		file_manager_layout_available(layout->dialog.width,gui_style_px(32U))/2U;
 	layout->dialog_accept=(gui_rect){
-		layout->dialog.x+(int32_t)layout->dialog.width-12-(int32_t)button_width,
-		layout->dialog.y+(int32_t)layout->dialog.height-12-FILE_MANAGER_DIALOG_BUTTON_HEIGHT,
+		layout->dialog.x+(int32_t)layout->dialog.width-inset-(int32_t)button_width,
+		layout->dialog.y+(int32_t)layout->dialog.height-inset-(int32_t)FILE_MANAGER_DIALOG_BUTTON_HEIGHT,
 		button_width,FILE_MANAGER_DIALOG_BUTTON_HEIGHT,
 	};
 	layout->dialog_cancel=layout->dialog_accept;
-	layout->dialog_cancel.x-=(int32_t)(button_width+8);
+	layout->dialog_cancel.x-=(int32_t)(button_width+gui_style_px(8U));
 }
 
 int file_manager_layout_build(

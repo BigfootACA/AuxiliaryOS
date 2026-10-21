@@ -161,7 +161,7 @@ static int text_editor_draw_line(
 	if(gui_canvas_fill_rect(canvas,&gutter,theme->surface)<0)return -1;
 	if(length>0&&text_editor_draw_text(
 		canvas,font,&gutter,
-		(gui_point){gutter.x+4,gutter.y},number,(size_t)length,theme->muted
+		(gui_point){gutter.x+(int32_t)gui_style_px(4U),gutter.y},number,(size_t)length,theme->muted
 	)<0)return -1;
 	while(position<editor->document.length&&editor->document.text[position]!='\n'){
 		size_t used,columns;
@@ -207,8 +207,9 @@ static int text_editor_draw_line(
 		}
 		{
 			int64_t x=text_left+(int64_t)((uint64_t)cursor_column*font->advance);
-			if(text_editor_visible_x(x,2,body)&&x>=INT32_MIN&&x<=INT32_MAX){
-				gui_rect caret={(int32_t)x,y,2,text_editor_line_height(font)};
+			uint32_t caret_width=gui_style_px(2U);
+			if(text_editor_visible_x(x,caret_width,body)&&x>=INT32_MIN&&x<=INT32_MAX){
+				gui_rect caret={(int32_t)x,y,caret_width,text_editor_line_height(font)};
 				if(gui_canvas_fill_rect(canvas,&caret,theme->focus)<0)return -1;
 			}
 		}
@@ -301,7 +302,8 @@ static int text_editor_draw_prompt(
 	const gui_rect*field=&layout->dialog_field;
 	const gui_style*style=gui_style_current();
 	size_t start,end,cursor_column,columns;
-	uint32_t inner_width=field->width>8U?field->width-8U:1U;
+	const uint32_t inset=gui_style_px(4U);
+	uint32_t inner_width=field->width>inset*2U?field->width-inset*2U:1U;
 	columns=font->advance?inner_width/font->advance:1U;
 	text_editor_prompt_view(editor,columns,&start,&end,&cursor_column);
 	if(gui_canvas_fill_round_rect(
@@ -320,13 +322,17 @@ static int text_editor_draw_prompt(
 	)<0)return -1;
 	if(text_editor_draw_text(
 		canvas,font,field,
-		(gui_point){field->x+4,field->y+7},
+		(gui_point){field->x+(int32_t)inset,field->y+(int32_t)(field->height>font->glyph_height?
+			(field->height-font->glyph_height)/2U:0U)},
 		editor->prompt.text+start,end-start,theme->foreground
 	)<0)return -1;
 	{
-		int64_t x=(int64_t)field->x+4+(int64_t)((uint64_t)cursor_column*font->advance);
+		int64_t x=(int64_t)field->x+inset+(int64_t)((uint64_t)cursor_column*font->advance);
 		if(x>=field->x&&x<(int64_t)field->x+field->width){
-			gui_rect caret={(int32_t)x,field->y+4,2,field->height>8?field->height-8:1};
+			gui_rect caret={
+				(int32_t)x,field->y+(int32_t)inset,gui_style_px(2U),
+				field->height>inset*2U?field->height-inset*2U:1U,
+			};
 			if(gui_canvas_fill_rect(canvas,&caret,theme->focus)<0)return -1;
 		}
 	}

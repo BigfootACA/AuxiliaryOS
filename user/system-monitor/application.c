@@ -43,8 +43,8 @@ static int system_monitor_window_open(system_monitor_app*app){
 		errno=ENOTSUP;
 		return -1;
 	}
-	width=app->window.caps.width>920?920:app->window.caps.width;
-	height=app->window.caps.height>640?640:app->window.caps.height;
+	width=app->window.caps.width>gui_style_px(920U)?gui_style_px(920U):app->window.caps.width;
+	height=app->window.caps.height>gui_style_px(640U)?gui_style_px(640U):app->window.caps.height;
 	options=(gui_window_create_options){
 		.flags=WINDOW_CREATE_VISIBLE,
 		.id=WINDOW_UAPI_ID_AUTO,

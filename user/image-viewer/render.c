@@ -175,11 +175,12 @@ static int image_viewer_draw_prompt_selection(
 	if(start==end)return 0;
 	if(gui_font_measure(font,viewer->prompt.text,start,&first)<0||
 		gui_font_measure(font,viewer->prompt.text,end,&last)<0)return -1;
+	const uint32_t inset=gui_style_px(4U),edge=gui_style_px(3U);
 	selection=(gui_rect){
-		.x=field->x+4+(int32_t)first.width-(int32_t)shift,
-		.y=field->y+3,
+		.x=field->x+(int32_t)inset+(int32_t)first.width-(int32_t)shift,
+		.y=field->y+(int32_t)edge,
 		.width=last.width-first.width,
-		.height=field->height>6?field->height-6:1,
+		.height=field->height>edge*2U?field->height-edge*2U:1,
 	};
 	if(!gui_rect_intersect(field,&selection,&visible))return 0;
 	return gui_canvas_fill_rect(
@@ -211,7 +212,8 @@ static int image_viewer_draw_dialog(
 	)<0||gui_font_measure(
 			font,viewer->prompt.text,viewer->prompt.cursor,&prefix
 		)<0)return -1;
-	if(prefix.width+8>field->width)shift=prefix.width+8-field->width;
+	const uint32_t inset=gui_style_px(4U),edge=gui_style_px(3U);
+	if(prefix.width+inset*2U>field->width)shift=prefix.width+inset*2U-field->width;
 	if(image_viewer_draw_prompt_selection(
 		viewer,canvas,field,font,theme,shift
 	)<0)return -1;
@@ -219,14 +221,15 @@ static int image_viewer_draw_dialog(
 		(field->height-font->glyph_height)/2U:0;
 	if(image_viewer_draw_text(
 		canvas,font,field,
-		(gui_point){field->x+4-(int32_t)shift,field->y+(int32_t)text_y},
+		(gui_point){field->x+(int32_t)inset-(int32_t)shift,field->y+(int32_t)text_y},
 		viewer->prompt.text,theme->foreground
 	)<0)return -1;
 	if(viewer->focused){
-		int64_t x=(int64_t)field->x+4+prefix.width-shift;
+		int64_t x=(int64_t)field->x+inset+prefix.width-shift;
 		if(x>=field->x&&x<(int64_t)field->x+field->width){
 			gui_rect caret={
-				(int32_t)x,field->y+3,2,field->height>6?field->height-6:1
+				(int32_t)x,field->y+(int32_t)edge,gui_style_px(2U),
+				field->height>edge*2U?field->height-edge*2U:1
 			};
 			if(gui_canvas_fill_rect(canvas,&caret,theme->focus)<0)return -1;
 		}
@@ -247,7 +250,7 @@ int gui_image_viewer_render(
 	gui_rect saved,clip;
 	int result=0;
 	if(!viewer||!gui_canvas_valid(canvas)||!frame||!theme||
-		frame->width<200U||frame->height<IMAGE_VIEWER_CHROME_HEIGHT+48U){
+		frame->width<IMAGE_VIEWER_MIN_WIDTH||frame->height<IMAGE_VIEWER_CHROME_HEIGHT+IMAGE_VIEWER_MIN_CONTENT){
 		errno=EINVAL;
 		return -1;
 	}

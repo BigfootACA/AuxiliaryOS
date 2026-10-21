@@ -52,6 +52,9 @@ typedef struct settings_ctx{
 static settings_ctx settings_main;
 
 /* Row metrics follow the shared style, so a phone gets touch-sized rows. */
+/* Window size at SHELL_PREFS_DPI_DEFAULT. */
+#define SETTINGS_WINDOW_WIDTH 480U
+#define SETTINGS_WINDOW_HEIGHT 520U
 #define SETTINGS_ROW_HEIGHT ((uint32_t)gui_style_current()->row)
 #define SETTINGS_DEFAULT_ROW_TOP ((int32_t)gui_style_current()->pad)
 
@@ -1098,7 +1101,7 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	struct aux_lv_app_host host={
-		.width=480,.height=520,.x=80,.y=200,.title="Settings",
+		.width=SETTINGS_WINDOW_WIDTH,.height=SETTINGS_WINDOW_HEIGHT,.title="Settings",
 		.build=settings_build,
 		.blit=settings_blit,
 		.click=settings_click,
@@ -1134,6 +1137,17 @@ int main(int argc,char**argv){
 	)<0){fprintf(stderr,"settings: socket path: %s\n",strerror(errno));return 2;}
 	settings_main.output=host.output;
 	if(gui_window_output_dpi(host.output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
+	{
+		/* The base size grows with the density, within the output, and the window opens centred. */
+		struct window_ioctl_caps caps;
+		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
+		host.width=shell_prefs_scale(SETTINGS_WINDOW_WIDTH,dpi);
+		host.height=shell_prefs_scale(SETTINGS_WINDOW_HEIGHT,dpi);
+		if(caps.width&&host.width>caps.width)host.width=caps.width;
+		if(caps.height&&host.height>caps.height)host.height=caps.height;
+		host.x=caps.width?(int64_t)(caps.width-host.width)/2:0;
+		host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
+	}
 	rc=aux_lv_app_run(&host);
 	if(settings_main.ime_visible){
 		(void)gui_wm_client_ime_hide(settings_main.socket_path);
