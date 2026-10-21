@@ -44,15 +44,19 @@ static int append(smbios_builder*builder,uint8_t*record,uint8_t type,uint8_t len
 	return 0;
 }
 
-static const char*system_model(void){
+static const char*system_model(const void*tree){
 	int length;
 	const char*model;
-	if(!fdt_address||(model=fdt_getprop(fdt_address,0,"model",&length))==NULL)return "Unknown";
+	if(!tree||(model=fdt_getprop(tree,0,"model",&length))==NULL)return "Unknown";
 	if(length<=1||length>256||model[length-1])return "Unknown";
 	return model;
 }
 
 firmware_table*firmware_table_generate_smbios(void){
+	return firmware_table_generate_smbios_fdt(fdt_address);
+}
+
+firmware_table*firmware_table_generate_smbios_fdt(const void*tree){
 	uint8_t record[64]={0},*data=zalloc(16384);
 	firmware_table*table=NULL;
 	smbios3_entry entry={0};
@@ -68,7 +72,7 @@ firmware_table*firmware_table_generate_smbios(void){
 	record[22]=record[23]=0xFF; /* Unknown embedded-controller revision. */
 	if(append(&builder,record,0,26,0,firmware,ARRAY_SIZE(firmware)))goto done;
 	memset(record,0,sizeof(record));
-	const char*identity[]={"Unknown",system_model()};
+	const char*identity[]={"Unknown",system_model(tree)};
 	record[4]=1,record[5]=2;
 	memset(record+8,0xFF,16); /* No platform UUID was supplied. */
 	record[24]=2;
@@ -97,7 +101,7 @@ firmware_table*firmware_table_generate_smbios(void){
 	put16(record,46,MIN(cpus,UINT16_MAX));
 	put16(record,48,MIN(enabled,UINT16_MAX));
 	if(append(&builder,record,4,50,4,processor,ARRAY_SIZE(processor)))goto done;
-	if(fdt_address)for(int i=0;fdt_get_memory(fdt_address,i,&base,&size);i++){
+	if(tree)for(int i=0;fdt_get_memory((fdt)tree,i,&base,&size);i++){
 		if(size>UINT64_MAX-memory)goto done;
 		memory+=size;
 	}
@@ -116,8 +120,10 @@ firmware_table*firmware_table_generate_smbios(void){
 	if(mib>=0x7FFF)put32(record,28,MIN(mib,0x7FFFFFFFULL));
 	record[14]=2,record[16]=1,record[17]=2,record[18]=2;
 	if(append(&builder,record,17,40,17,location,ARRAY_SIZE(location)))goto done;
-	if(fdt_address)for(int i=0;i<256&&fdt_get_memory(fdt_address,i,&base,&size);i++){
-		if(!size||base>UINT64_MAX-size)goto done;
+	if(tree)for(int i=0;i<256&&fdt_get_memory((fdt)tree,i,&base,&size);i++){
+		/* Bootloaders leave empty ranges in /memory; they describe nothing. */
+		if(!size)continue;
+		if(base>UINT64_MAX-size)goto done;
 		memset(record,0,sizeof(record));
 		put32(record,4,UINT32_MAX),put32(record,8,UINT32_MAX),put16(record,12,16);
 		record[14]=1;

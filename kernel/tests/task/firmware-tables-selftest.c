@@ -140,10 +140,51 @@ static void smbios_tests(void){
 	firmware_table_unref(table);
 }
 
+/* Bootloaders put zero-length ranges in /memory; they must not cost the whole table. */
+static void smbios_empty_memory_tests(void){
+	static uint64_t storage[256];
+	const fdt32_t reg[]={
+		cpu_to_fdt32(0),cpu_to_fdt32(0x80000000),cpu_to_fdt32(0),cpu_to_fdt32(0x40000000),
+		cpu_to_fdt32(0),cpu_to_fdt32(0xd8600000),cpu_to_fdt32(0),cpu_to_fdt32(0),
+		cpu_to_fdt32(8),cpu_to_fdt32(0x80000000),cpu_to_fdt32(0),cpu_to_fdt32(0x40000000),
+	};
+	void*tree=storage;
+	firmware_table*table=NULL;
+	int memory=-1;
+	bool built=!fdt_create_empty_tree(tree,sizeof(storage))&&
+		!fdt_setprop_u32(tree,0,"#address-cells",2)&&!fdt_setprop_u32(tree,0,"#size-cells",2)&&
+		(memory=fdt_add_subnode(tree,0,"memory@80000000"))>=0&&
+		!fdt_setprop_string(tree,memory,"device_type","memory")&&
+		!fdt_setprop(tree,memory,"reg",reg,sizeof(reg));
+	check(built,"build a device tree whose memory node holds an empty range");
+	if(built)table=firmware_table_generate_smbios_fdt(tree);
+	check(table!=NULL,"an empty memory range does not stop baseline SMBIOS");
+	if(table){
+		size_t size=firmware_table_size(table),used=0,count=0,arrays=0;
+		uint8_t*generated=malloc(size);
+		if(generated&&!firmware_table_materialize(table,generated,size,0x80000000ULL)){
+			smbios3_entry*header=(void*)generated;
+			uint8_t*data=generated+(header->address-0x80000000ULL);
+			check(!smbios_validate_records(data,header->maximum_size,&used,&count),"SMBIOS without the empty range validates");
+			for(size_t at=0;at<used;){
+				smbios_record*record=(void*)(data+at);
+				if(record->type==19)arrays++;
+				at+=record->length;
+				while(at+1<used&&(data[at]||data[at+1]))at++;
+				at+=2;
+			}
+			check(arrays==2,"only the non-empty memory ranges get address records");
+		}else check(false,"materialize SMBIOS generated from a test device tree");
+		free(generated);
+	}
+	firmware_table_unref(table);
+}
+
 static int firmware_tables_selftest(void){
 	passed=failed=0;
 	fdt_tests();
 	smbios_tests();
+	smbios_empty_memory_tests();
 	check(!firmware_tables_init(),"initialize boot table providers");
 	firmware_table*fdt=firmware_table_get(FIRMWARE_TABLE_FDT),*smbios=firmware_table_get(FIRMWARE_TABLE_SMBIOS3);
 	check(!fdt_address||fdt!=NULL,"register the actual boot device tree");
