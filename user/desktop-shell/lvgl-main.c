@@ -64,6 +64,8 @@
 #define SHELL_PANEL_SESSION_WIDTH shell_prefs_px(56U)
 #define SHELL_PANEL_SESSION_LEFT_GAP shell_prefs_px(8U)
 #define SHELL_LAUNCHER_TITLE "Apps Launcher"
+/* The pull-down shade's own window over an application; the window manager knows it by this title. */
+#define SHELL_SHADE_TITLE "Quick Settings"
 #define SHELL_LAUNCHER_WIDTH shell_prefs_px(400U)
 #define SHELL_LAUNCHER_HEIGHT shell_prefs_px(384U)
 #define SHELL_LAUNCHER_X ((int32_t)shell_prefs_px(8U))
@@ -263,6 +265,15 @@ typedef struct shell_state{
 	desktop_shell_battery battery;
 	uint64_t battery_poll_ms;
 	bool shade_open;
+	/*
+	 * Over an application the shade opens in a window of its own: shade_window,
+	 * with mobile_shade pointing at the panel in it and shade_home keeping the
+	 * one on the shell's screen until it closes.
+	 */
+	bool shade_overlay;
+	aux_lv_window*shade_window;
+	lv_obj_t*shade_home;
+	int32_t shade_limit;
 	bool shade_dragging;
 	int32_t shade_press_y;
 	int32_t shade_height;
@@ -553,6 +564,7 @@ static bool shell_is_shell_surface(const char*title){
 		!strcmp(title,"Lock Screen")||
 		!strcmp(title,"System IME")||
 		!strcmp(title,"Apps Launcher")||
+		!strcmp(title,SHELL_SHADE_TITLE)||
 		!strcmp(title,"Session")||
 		!strcmp(title,"Pointer Cursor")
 	);
@@ -1183,6 +1195,12 @@ static int shell_present_blit(aux_lv_window*window){
 		if(shell_main.ui_mode!=SHELL_MODE_MOBILE)
 			return shell_present_desktop_chrome(false);
 		shell_stock_refresh(window);
+		if(shell_main.shade_window){
+			lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(shell_main.shade_window);
+			/* Only what changed: LVGL clears each redrawn area of an alpha display itself. */
+			if(screen)lv_refr_now(lv_obj_get_display(screen));
+			if(aux_lv_window_present(shell_main.shade_window)<0)return -1;
+		}
 	}
 	if(aux_lv_window_present(window)<0)return -1;
 	return shell_publish_accessibility(&shell_main);
@@ -2836,10 +2854,137 @@ static void shell_refresh_status_bar(shell_state*state){
 	}
 }
 
+/* The pull-down panel, as tall as what it holds so a tap under it puts it away; it starts hidden above. */
+static lv_obj_t*shell_create_shade_panel(shell_state*state,lv_obj_t*parent){
+	uint32_t dpi=state->prefs.dpi;
+	lv_obj_t*shade=lv_obj_create(parent);
+	lv_obj_set_size(shade,(int32_t)state->width,LV_SIZE_CONTENT);
+	lv_obj_set_style_max_height(shade,state->shade_limit,0);
+	lv_obj_align(shade,LV_ALIGN_TOP_LEFT,0,-state->shade_limit);
+	lv_obj_set_style_bg_color(shade,state->theme.surface,0);
+	/* Opaque: an application's text under it must not read through the tiles. */
+	lv_obj_set_style_bg_opa(shade,LV_OPA_COVER,0);
+	lv_obj_set_style_border_width(shade,0,0);
+	lv_obj_set_style_radius(shade,(int32_t)shell_prefs_scale(28,dpi),0);
+	lv_obj_set_style_pad_all(shade,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE,dpi),0);
+	lv_obj_set_flex_flow(shade,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(shade,(int32_t)shell_prefs_scale(12,dpi),0);
+	lv_obj_set_style_text_color(shade,state->theme.foreground,0);
+	lv_obj_add_flag(shade,LV_OBJ_FLAG_HIDDEN);
+	return shade;
+}
+
+/*
+ * A tap on the dim around the panel closes it; taps on the panel stay with its
+ * controls. The window is torn down after its event dispatch, not inside it.
+ */
+static bool shell_shade_close_pending;
+
+static void shell_shade_window_click(lv_event_t*event){
+	if(lv_event_get_target(event)!=lv_event_get_current_target(event))return;
+	shell_shade_close_pending=true;
+}
+
+/*
+ * The panel follows a finger pushing its grab strip up. The strip sits near the
+ * screen's top edge, so a short push is enough: let go past one, or tap the
+ * strip, and it closes; short of that it springs back. Closing waits like a
+ * tap on the dim, since it may destroy this window.
+ */
+static void shell_shade_grab_event(lv_event_t*event){
+	static bool moved;
+	lv_event_code_t code=lv_event_get_code(event);
+	lv_indev_t*indev=lv_indev_active();
+	int32_t top=(int32_t)shell_main.status_h,y;
+	lv_point_t point;
+	if(!shell_main.mobile_shade||!shell_main.shade_open)return;
+	if(code==LV_EVENT_PRESSED&&indev){
+		lv_indev_get_point(indev,&point);
+		shell_main.shade_press_y=point.y;
+		moved=false;
+	}else if(code==LV_EVENT_PRESSING&&indev){
+		lv_indev_get_point(indev,&point);
+		y=top+point.y-shell_main.shade_press_y;
+		if(y>top)y=top;
+		if(y<-shell_main.shade_height)y=-shell_main.shade_height;
+		if(top-y>(int32_t)shell_prefs_scale(8U,shell_main.prefs.dpi))moved=true;
+		lv_obj_set_y(shell_main.mobile_shade,y);
+		(void)shell_present_blit(shell_main.window);
+	}else if(code==LV_EVENT_RELEASED||code==LV_EVENT_PRESS_LOST){
+		if(top-lv_obj_get_y(shell_main.mobile_shade)>(int32_t)shell_prefs_scale(32U,shell_main.prefs.dpi)){
+			shell_shade_close_pending=true;
+			return;
+		}
+		lv_obj_set_y(shell_main.mobile_shade,top);
+		(void)shell_present_blit(shell_main.window);
+	}else if(code==LV_EVENT_CLICKED&&!moved)shell_shade_close_pending=true;
+}
+
+/*
+ * An application covers the shell's workspace, and the shade drawn there with
+ * it. Over an application the shade opens in a window of its own, raised over
+ * everything: a dim across the screen with the panel at the top.
+ */
+static void shell_set_shade_overlay(shell_state*state,bool overlay){
+	struct aux_lv_window_create options;
+	lv_obj_t*screen;
+	if(overlay==state->shade_overlay)return;
+	if(!overlay){
+		state->shade_overlay=false;
+		if(state->shade_home)state->mobile_shade=state->shade_home;
+		state->shade_home=NULL;
+		if(state->shade_window)aux_lv_window_destroy(state->shade_window);
+		state->shade_window=NULL;
+		return;
+	}
+	options=(struct aux_lv_window_create){
+		.output=state->output,
+		.width=state->width,
+		.height=state->height,
+		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
+		.title=SHELL_SHADE_TITLE,
+		.decorated=false,
+		.disable_keypad=true,
+		.disable_cursor=true,
+		.transparent=true,
+	};
+	if(!(state->shade_window=aux_lv_window_create(&options)))return;
+	if(!(screen=(lv_obj_t*)aux_lv_window_screen(state->shade_window))){
+		aux_lv_window_destroy(state->shade_window);
+		state->shade_window=NULL;
+		return;
+	}
+	shell_apply_display_theme(state,screen);
+	/*
+	 * Setting a theme on a display with no objects yet styles its first screen,
+	 * which is the bottom layer, as an opaque screen: clear it again, or it
+	 * hides the application behind the dim.
+	 */
+	lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(lv_obj_get_display(screen)),LV_OPA_TRANSP,0);
+	lv_obj_set_style_bg_color(screen,lv_color_black(),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_40,0);
+	lv_obj_set_style_border_width(screen,0,0);
+	lv_obj_set_style_pad_all(screen,0,0);
+	shell_harden_chrome(screen);
+	lv_obj_add_flag(screen,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(screen,shell_shade_window_click,LV_EVENT_CLICKED,NULL);
+	state->shade_home=state->mobile_shade;
+	/* The drag from the status bar pulled out the shell's own panel, under the application. */
+	if(state->shade_home)lv_obj_add_flag(state->shade_home,LV_OBJ_FLAG_HIDDEN);
+	state->mobile_shade=shell_create_shade_panel(state,screen);
+	state->shade_overlay=true;
+	{
+		gui_window_client*client=aux_lv_window_client(state->shade_window);
+		if(client&&(client->caps.features&WINDOW_FEATURE_RESTACK))
+			(void)gui_window_client_restack(client,WINDOW_RESTACK_RAISE,++shell_restack_cookie);
+	}
+}
+
 static void shell_set_shade_open(shell_state*state,bool open){
 	if(!state->mobile_shade)return;
 	state->shade_open=open;
 	state->shade_dragging=false;
+	shell_set_shade_overlay(state,open&&state->mobile_view==SHELL_MOBILE_APP);
 	if(open){
 		lv_obj_clear_flag(state->mobile_shade,LV_OBJ_FLAG_HIDDEN);
 		lv_obj_set_y(state->mobile_shade,(int32_t)state->status_h);
@@ -2966,7 +3111,7 @@ static void shell_clear_notifs(lv_event_t*event){
 }
 
 static void shell_refresh_shade(shell_state*state){
-	lv_obj_t*row,*btn,*label,*list,*handle;
+	lv_obj_t*row,*btn,*label,*list,*grab,*handle;
 	uint32_t dpi=state->prefs.dpi;
 	if(!state->mobile_shade)return;
 	memset(state->shade_quick,0,sizeof(state->shade_quick));
@@ -2977,13 +3122,23 @@ static void shell_refresh_shade(shell_state*state){
 	state->shade_clear=NULL;
 	state->shade_session=NULL;
 	shell_clear_children(state->mobile_shade);
-	handle=lv_obj_create(state->mobile_shade);
+	/* The grab strip across the top: the bar marks where the panel is pushed back up. */
+	grab=lv_obj_create(state->mobile_shade);
+	lv_obj_set_size(grab,LV_PCT(100),(int32_t)shell_prefs_scale(20U,dpi));
+	lv_obj_set_style_bg_opa(grab,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(grab,0,0);
+	lv_obj_set_style_pad_all(grab,0,0);
+	shell_harden_chrome(grab);
+	lv_obj_add_flag(grab,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(grab,shell_shade_grab_event,LV_EVENT_ALL,NULL);
+	handle=lv_obj_create(grab);
 	lv_obj_set_size(handle,(int32_t)shell_prefs_scale(36U,dpi),(int32_t)shell_prefs_scale(4U,dpi));
 	lv_obj_set_style_bg_color(handle,state->theme.muted,0);
 	lv_obj_set_style_radius(handle,LV_RADIUS_CIRCLE,0);
 	lv_obj_set_style_border_width(handle,0,0);
 	lv_obj_set_style_pad_all(handle,0,0);
-	lv_obj_align(handle,LV_ALIGN_TOP_MID,0,0);
+	lv_obj_clear_flag(handle,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_center(handle);
 	row=lv_obj_create(state->mobile_shade);
 	lv_obj_set_width(row,LV_PCT(100));
 	lv_obj_set_height(row,LV_SIZE_CONTENT);
@@ -3062,7 +3217,7 @@ static void shell_refresh_shade(shell_state*state){
 	}
 	list=lv_obj_create(state->mobile_shade);
 	lv_obj_set_width(list,LV_PCT(100));
-	lv_obj_set_flex_grow(list,1);
+	lv_obj_set_height(list,LV_SIZE_CONTENT);
 	lv_obj_set_style_bg_opa(list,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(list,0,0);
 	lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN);
@@ -3171,7 +3326,7 @@ static void shell_refresh_shade(shell_state*state){
 					.action_index=action_index,
 				};
 				lv_obj_set_width(action_button,0);
-				lv_obj_set_height(action_button,30);
+				lv_obj_set_height(action_button,(int32_t)shell_prefs_scale(36U,dpi));
 				lv_obj_set_flex_grow(action_button,1);
 				shell_harden_chrome(action_button);
 				lv_label_set_text(
@@ -3193,6 +3348,11 @@ static void shell_refresh_shade(shell_state*state){
 		lv_label_set_text(empty,gui_i18n_tr("No notifications"));
 		lv_obj_set_style_text_color(empty,state->theme.muted,0);
 	}
+	/* Its height follows the content; the slide in and out goes by what it is now. */
+	lv_obj_update_layout(state->mobile_shade);
+	state->shade_height=lv_obj_get_height(state->mobile_shade)?:1;
+	if(!state->shade_open&&!state->shade_dragging)
+		lv_obj_set_y(state->mobile_shade,-state->shade_height);
 }
 
 static void shell_status_event(lv_event_t*event){
@@ -3253,6 +3413,12 @@ static void shell_gesture_event(lv_event_t*event){
 	bool gestures=shell_main.prefs.nav==SHELL_PREFS_NAV_GESTURES;
 	bool from_edge;
 	if(shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
+	/* A tap beside an open shade puts it away, as on a phone. */
+	if(shell_main.shade_open&&!shell_main.shade_dragging&&code==LV_EVENT_CLICKED){
+		shell_set_shade_open(&shell_main,false);
+		(void)shell_present_blit(shell_main.window);
+		return;
+	}
 	if(shell_main.shade_open||shell_main.shade_dragging)return;
 	indev=lv_indev_active();
 	edge=(int32_t)shell_prefs_scale(SHELL_GESTURE_EDGE,shell_main.prefs.dpi);
@@ -4000,6 +4166,8 @@ static void shell_refresh_mobile_nav(shell_state*state){
 }
 
 static void shell_refresh_mobile_workspace(shell_state*state){
+	/* Leaving the application leaves nothing for the shade to sit over. */
+	if(state->mobile_view!=SHELL_MOBILE_APP)shell_set_shade_overlay(state,false);
 	if(state->mobile_view==SHELL_MOBILE_HOME)shell_build_mobile_home(state);
 	else if(state->mobile_view==SHELL_MOBILE_TASKS)shell_build_mobile_tasks(state);
 	else shell_build_mobile_app(state);
@@ -4190,21 +4358,8 @@ static void shell_build_mobile_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_add_flag(state->mobile_workspace,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(state->mobile_workspace,shell_gesture_event,LV_EVENT_ALL,NULL);
 	shell_harden_chrome(state->mobile_workspace);
-	state->mobile_shade=lv_obj_create(screen);
-	lv_obj_set_size(
-		state->mobile_shade,(int32_t)state->width,state->shade_height
-	);
-	lv_obj_align(state->mobile_shade,LV_ALIGN_TOP_LEFT,0,-(int32_t)state->shade_height);
-	lv_obj_set_style_bg_color(state->mobile_shade,state->theme.surface,0);
-	/* Nearly opaque: the home screen must not read through the tiles. */
-	lv_obj_set_style_bg_opa(state->mobile_shade,(lv_opa_t)245,0);
-	lv_obj_set_style_border_width(state->mobile_shade,0,0);
-	lv_obj_set_style_radius(state->mobile_shade,(int32_t)shell_prefs_scale(28,state->prefs.dpi),0);
-	lv_obj_set_style_pad_all(state->mobile_shade,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE,state->prefs.dpi),0);
-	lv_obj_set_flex_flow(state->mobile_shade,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(state->mobile_shade,(int32_t)shell_prefs_scale(12,state->prefs.dpi),0);
-	lv_obj_set_style_text_color(state->mobile_shade,state->theme.foreground,0);
-	lv_obj_add_flag(state->mobile_shade,LV_OBJ_FLAG_HIDDEN);
+	state->shade_limit=state->shade_height;
+	state->mobile_shade=shell_create_shade_panel(state,screen);
 	shell_filter_apps(state);
 	shell_refresh_mobile_workspace(state);
 	shell_refresh_shade(state);
@@ -4576,6 +4731,8 @@ static int shell_build_ui(shell_state*state){
 	state->desktop_apps=NULL;
 	state->desktop_workspace=NULL;
 	state->desktop_dock=NULL;
+	/* Lower the shell again before the wallpaper the overlay hid goes with the rest. */
+	shell_set_shade_overlay(state,false);
 	state->shade_open=false;
 	state->shade_dragging=false;
 	state->dragging_gesture=false;
@@ -5546,6 +5703,7 @@ static int shell_wait(shell_state*state,int timeout_ms){
 	else if(state->session_menu.active&&state->session_menu.window)
 		target=state->session_menu.window;
 	else if(state->ime.visible&&state->ime.window)target=state->ime.window;
+	else if(state->shade_window)target=state->shade_window;
 	count=shell_poll_inputs_to(state,target);
 	if(count>0)state->last_input_ms=gui_activity_merge(
 		state->last_input_ms,shell_now_ms()
@@ -5557,6 +5715,12 @@ static int shell_wait(shell_state*state,int timeout_ms){
 	else aux_lv_window_become_default(state->window);
 	if(state->launcher_window&&state->launcher_open)
 		(void)shell_dispatch_launcher(state->launcher_window);
+	if(state->shade_window)(void)shell_dispatch_launcher(state->shade_window);
+	if(shell_shade_close_pending){
+		shell_shade_close_pending=false;
+		shell_set_shade_open(state,false);
+		(void)shell_present_blit(state->window);
+	}
 	result=aux_lv_window_poll(state->window,timeout_ms);
 	if(result<0)return result;
 	if(state->ui_mode==SHELL_MODE_DESKTOP&&shell_chrome_dirty)

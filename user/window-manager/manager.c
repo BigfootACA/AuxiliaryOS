@@ -323,6 +323,7 @@ static bool wm_is_shell_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Lock Screen")||
 		!strcmp(window->title,"System IME")||
 		!strcmp(window->title,"Apps Launcher")||
+		!strcmp(window->title,"Quick Settings")||
 		!strcmp(window->title,"Session")||
 		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
 		!strcmp(window->title,"Pointer Cursor");
@@ -335,6 +336,7 @@ static bool wm_is_global_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Lock Screen")||
 		!strcmp(window->title,"System IME")||
 		!strcmp(window->title,"Apps Launcher")||
+		!strcmp(window->title,"Quick Settings")||
 		!strcmp(window->title,"Session")||
 		!strcmp(window->title,WM_RESIZE_PREVIEW_TITLE)||
 		!strcmp(window->title,"Pointer Cursor");
