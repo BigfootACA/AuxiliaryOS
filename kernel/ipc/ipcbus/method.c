@@ -73,6 +73,7 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	}
 	m->bus=bus?file_ref(bus):NULL;
 	e->m=m;
+	ipcbus_entry_changed_locked(e,true);
 	spinlock_unlock(&e->lock);
 	*out=m;
 	return 0;
@@ -83,7 +84,10 @@ void ipcbus_method_destroy(ipcbus_method*m){
 	ipcbus_conn*conn=m->conn;
 	list*l;
 	spinlock_lock(&m->entry->lock);
-	if(m->entry->m==m)m->entry->m=NULL;
+	if(m->entry->m==m){
+		m->entry->m=NULL;
+		ipcbus_entry_changed_locked(m->entry,false);
+	}
 	spinlock_unlock(&m->entry->lock);
 	if(m->fn){
 		// the handler's data may go once this returns
@@ -143,6 +147,9 @@ int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){
 	}
 	m->active++;
 	spinlock_unlock(&m->klock);
+	kc->about=m->entry;
+	ipcbus_msg msg={.type=m->call_type,.who=kc->who,.data={.len=kc->req_len}};
+	ipcbus_monitor(m->entry,&msg,kc->req);
 	result=m->fn(kc,m->priv);
 	spinlock_lock(&m->klock);
 	if(!--m->active&&m->kdead)wait_queue_wake_all(&m->idle);
@@ -335,6 +342,8 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
 		r=ipcbus_conn_attach(server,d,files,msg.nfiles);
 		ipcbus_files_put(files,msg.nfiles);
 	}
+	// copied from where it was checked, still the kernel's until it is queued
+	if(!r)ipcbus_monitor(p->method->entry,&msg,ipcbus_conn_payload(server,d));
 	spinlock_lock(&server->lock);
 	// closed or withdrawn while it was being written
 	if(!r&&(server->closed||p->method->dead||!p->in_server))r=ECONNRESET;
@@ -407,6 +416,18 @@ static int caller_error(int r){
 	return r;
 }
 
+// a monitor's copy of an answer, read from where it landed and was checked
+static void monitor_answer(const ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,const void*payload){
+	ipcbus_msg copy={
+		.type=IPCBUS_MSG_REPLY,
+		.call_id=p->id,
+		.status=status,
+		.who=msg->who,
+		.data={.len=msg->data.len},
+	};
+	ipcbus_monitor(p->method->entry,&copy,payload);
+}
+
 /*
  * An answer into the caller's pool. Reading the server's own memory can
  * fault, which is the server's failure, returned; the pool being too small
@@ -463,6 +484,7 @@ static int answer_sync(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int*
 		*error=caller_error(r);
 		return r;
 	}
+	monitor_answer(p,status,msg,at);
 	if(!msg->nfiles)return 0;
 	// a kernel caller has no table to take them into
 	if(!caller||caller->kernel)ipcbus_files_put(files,msg->nfiles);
@@ -496,6 +518,7 @@ static int answer_async(ipcbus_pending*p,int32_t status,const ipcbus_msg*msg,int
 	if(!(r=ipcbus_prepare(ipcbus_conn_payload(caller,d),reply.data.len,msg->files,msg->nfiles,files))){
 		if(ipcbus_conn_attach(caller,d,files,msg->nfiles))*error=ENOMEM;
 		ipcbus_files_put(files,msg->nfiles);
+		monitor_answer(p,status,msg,ipcbus_conn_payload(caller,d));
 	}
 	spinlock_lock(&caller->lock);
 	if(r||*error)ipcbus_conn_discard_locked(caller,d,&trash);

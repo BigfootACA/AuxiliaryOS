@@ -43,6 +43,32 @@ int ipcbus_check_names(const char*path,const char*name){
 	return 0;
 }
 
+int ipcbus_check_path(const char*path){
+	return ipcbus_check_names(path,"_");
+}
+
+int ipcbus_copy_path(mm_struct*mm,uintn_t upath,char*path){
+	int r;
+	if(!upath)return EFAULT;
+	if((r=mm_copy_str_from_user(mm,path,upath,IPCBUS_PATH_MAX)))return r;
+	return ipcbus_check_path(path);
+}
+
+int ipcbus_sub_flags(uint32_t flags,uint8_t*mode,uint8_t*kind){
+	uint32_t prefix=flags&(IPCBUS_REG_PREFIX|IPCBUS_REG_NAMES|IPCBUS_REG_MONITOR);
+	uint32_t object=flags&(IPCBUS_REG_PROPERTY|IPCBUS_REG_METHOD);
+	if(flags&~(prefix|object))return EINVAL;
+	// one of each at most, and only events and changes come by kind under a prefix
+	if((prefix&(prefix-1))||(object&(object-1)))return EINVAL;
+	if(object==IPCBUS_REG_METHOD&&prefix)return EINVAL;
+	if(object&&prefix&&prefix!=IPCBUS_REG_PREFIX)return EINVAL;
+	*kind=object==IPCBUS_REG_PROPERTY?IPCBUS_KIND_PROPERTY:object==IPCBUS_REG_METHOD?IPCBUS_KIND_METHOD:IPCBUS_KIND_CHANNEL;
+	*mode=prefix==IPCBUS_REG_PREFIX?IPCBUS_SUB_PREFIX:
+		prefix==IPCBUS_REG_NAMES?IPCBUS_SUB_NAMES:
+		prefix==IPCBUS_REG_MONITOR?IPCBUS_SUB_MONITOR:IPCBUS_SUB_NAME;
+	return 0;
+}
+
 int ipcbus_copy_names(mm_struct*mm,uintn_t upath,uintn_t uname,char*path,char*name){
 	int r;
 	if(!upath||!uname)return EFAULT;
@@ -201,9 +227,9 @@ int ipcbus_call_lookup(const char*path,const char*name,ipcbus_method**out){
 	return m?0:ENOENT;
 }
 
-void ipcbus_sender_current(ipcbus_sender*who){
+void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){
 	task*t=task_current();
-	*who=(ipcbus_sender){0};
+	*who=(ipcbus_sender){.bus=bus?bus->id:0};
 	if(!t)return;
 	who->pid=t->pid;
 	who->tgid=t->tgid;

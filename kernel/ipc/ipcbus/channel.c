@@ -7,8 +7,13 @@
  * not held back by it. The sender's bytes are read once, into the first
  * subscriber's pool, and copied from there to the rest.
  *
- * A subscription names a channel or, watching it, a property; either way
+ * A subscription names a channel or, watching it, a property or method;
  * it is told when the object comes and goes, and gets what it sends.
+ * Others hang on a path prefix instead, on one list for all of them: those
+ * that get every channel's events or every property's changes under it,
+ * those that watch names come and go, and monitors. Each message these get
+ * says the name it is about. Sending looks at the list only while there is
+ * someone on it who wants what is sent.
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
@@ -16,6 +21,12 @@
 #define SEND_STACK 16
 
 unsigned ipcbus_alive_subs;
+
+// subscriptions to prefixes, under ipcbus_prefix_lock, which comes after entry->lock
+static spinlock ipcbus_prefix_lock=spinlock_initiator;
+static list_queue ipcbus_prefixes=list_queue_initiator;
+// how many of them get what is sent, how many monitor, how many watch names
+static unsigned prefix_senders,prefix_monitors,prefix_names;
 
 ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub){
 	if(sub)__atomic_add_fetch(&sub->refs,1,__ATOMIC_RELAXED);
@@ -27,6 +38,7 @@ void ipcbus_sub_put(ipcbus_sub*sub){
 	ipcbus_entry_put(sub->entry);
 	ipcbus_conn_put(sub->conn);
 	if(sub->bus)file_unref(sub->bus);
+	free(sub->prefix);
 	free(sub);
 	__atomic_sub_fetch(&ipcbus_alive_subs,1,__ATOMIC_RELAXED);
 }
@@ -72,6 +84,50 @@ void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit){
 		sub_report(container_of(l,ipcbus_sub,enode),bit);
 }
 
+// whether e is the prefix a subscription hangs on or below it
+static bool under(const ipcbus_sub*sub,const ipcbus_entry*e){
+	size_t len=(size_t)(e->name-e->key)-1;
+	if(sub->prefix_len==1)return true;
+	return len>=sub->prefix_len&&!memcmp(e->key,sub->prefix,sub->prefix_len)&&
+		(len==sub->prefix_len||e->key[sub->prefix_len]=='/');
+}
+
+/*
+ * A name came or went, to one watching names, both locks held: a message
+ * with no payload, written from kernel memory under the lock, so watchers
+ * see one name's comings and goings in the order they happened.
+ */
+static void name_notice_locked(ipcbus_sub*sub,ipcbus_entry*e,uint16_t type){
+	ipcbus_conn*conn=sub->conn;
+	ipcbus_msg msg={.type=type,.about=e,.cookie=sub->cookie};
+	ipcbus_desc*d;
+	spinlock_lock(&conn->lock);
+	if(!sub->dead&&!conn->closed){
+		if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&msg,&d))sub_lose_locked(sub);
+		else{
+			(void)ipcbus_conn_fill(conn,d,&msg,NULL);
+			d->sub=sub;
+			d->cookie=sub->cookie;
+			d->state=IPCBUS_DESC_QUEUED;
+			sub->queued++;
+			ipcbus_conn_queue_locked(conn,&d->q);
+			sub->sent++;
+		}
+	}
+	spinlock_unlock(&conn->lock);
+}
+
+void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
+	ipcbus_entry_report_locked(e,up?IPCBUS_SUBCTL_UP:IPCBUS_SUBCTL_HANGUP);
+	if(!__atomic_load_n(&prefix_names,__ATOMIC_RELAXED))return;
+	spinlock_lock(&ipcbus_prefix_lock);
+	for(list*l=ipcbus_prefixes.head;l;l=list_next(l)){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
+		if(sub->mode==IPCBUS_SUB_NAMES&&under(sub,e))name_notice_locked(sub,e,up?IPCBUS_MSG_UP:IPCBUS_MSG_HANGUP);
+	}
+	spinlock_unlock(&ipcbus_prefix_lock);
+}
+
 int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channel**out){
 	ipcbus_channel*ch;
 	ipcbus_entry*e;
@@ -92,7 +148,7 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channe
 	ch->entry=e;
 	ch->bus=bus?file_ref(bus):NULL;
 	e->ch=ch;
-	ipcbus_entry_report_locked(e,IPCBUS_SUBCTL_UP);
+	ipcbus_entry_changed_locked(e,true);
 	spinlock_unlock(&e->lock);
 	*out=ch;
 	return 0;
@@ -105,7 +161,7 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	spinlock_lock(&e->lock);
 	e->ch=NULL;
 	// after whatever it already sent, which is ahead in the same queues
-	ipcbus_entry_report_locked(e,IPCBUS_SUBCTL_HANGUP);
+	ipcbus_entry_changed_locked(e,false);
 	spinlock_unlock(&e->lock);
 	ipcbus_entry_put(e);
 	if(ch->bus)file_unref(ch->bus);
@@ -117,9 +173,10 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	if(!(sub=zalloc(sizeof(*sub))))return NULL;
 	__atomic_add_fetch(&ipcbus_alive_subs,1,__ATOMIC_RELAXED);
 	sub->refs=1;
-	sub->entry=ipcbus_entry_ref(e);
+	sub->entry=e?ipcbus_entry_ref(e):NULL;
 	sub->conn=ipcbus_conn_get(conn);
 	sub->cookie=cookie;
+	sub->mode=IPCBUS_SUB_NAME;
 	for(unsigned i=0;i<2;i++){
 		sub->ctl[i].q.kind=IPCBUS_Q_SUB;
 		sub->ctl[i].sub=sub;
@@ -149,8 +206,8 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	spinlock_lock(&e->lock);
 	list_queue_push(&e->subs,&sub->enode);
 	sub->linked=true;
-	// a channel or property that is already there is reported as coming up
-	if(e->ch||e->prop)sub_report(sub,IPCBUS_SUBCTL_UP);
+	// an object that is already there is reported as coming up
+	if(e->ch||e->m||e->prop)sub_report(sub,IPCBUS_SUBCTL_UP);
 	if(e->prop)first=ipcbus_pvalue_get(e->prop->value);
 	spinlock_unlock(&e->lock);
 	if(first){
@@ -165,17 +222,53 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	return 0;
 }
 
+int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind,const char*prefix,uint64_t cookie,ipcbus_sub**out){
+	ipcbus_sub*sub;
+	*out=NULL;
+	if(mode==IPCBUS_SUB_NAME)return EINVAL;
+	if(!(sub=ipcbus_sub_new(conn,NULL,cookie)))return ENOMEM;
+	if(!(sub->prefix=strdup(prefix))){
+		ipcbus_sub_put(sub);
+		return ENOMEM;
+	}
+	sub->prefix_len=strlen(prefix);
+	sub->bus=bus?file_ref(bus):NULL;
+	sub->mode=mode;
+	sub->kind=kind;
+	spinlock_lock(&ipcbus_prefix_lock);
+	list_queue_push(&ipcbus_prefixes,&sub->pnode);
+	sub->plinked=true;
+	if(mode==IPCBUS_SUB_NAMES)prefix_names++;
+	else prefix_senders++;
+	if(mode==IPCBUS_SUB_MONITOR)prefix_monitors++;
+	spinlock_unlock(&ipcbus_prefix_lock);
+	*out=sub;
+	return 0;
+}
+
 void ipcbus_sub_destroy(ipcbus_sub*sub){
 	list_queue trash=list_queue_initiator;
 	ipcbus_conn*conn;
 	if(!sub)return;
 	conn=sub->conn;
-	spinlock_lock(&sub->entry->lock);
-	if(sub->linked){
-		list_queue_remove(&sub->entry->subs,&sub->enode);
-		sub->linked=false;
+	if(sub->entry){
+		spinlock_lock(&sub->entry->lock);
+		if(sub->linked){
+			list_queue_remove(&sub->entry->subs,&sub->enode);
+			sub->linked=false;
+		}
+		spinlock_unlock(&sub->entry->lock);
+	}else{
+		spinlock_lock(&ipcbus_prefix_lock);
+		if(sub->plinked){
+			list_queue_remove(&ipcbus_prefixes,&sub->pnode);
+			sub->plinked=false;
+			if(sub->mode==IPCBUS_SUB_NAMES)prefix_names--;
+			else prefix_senders--;
+			if(sub->mode==IPCBUS_SUB_MONITOR)prefix_monitors--;
+		}
+		spinlock_unlock(&ipcbus_prefix_lock);
 	}
-	spinlock_unlock(&sub->entry->lock);
 	// nothing for it may come out of ipcbus_recv once this returns
 	spinlock_lock(&conn->lock);
 	sub->dead=true;
@@ -203,6 +296,29 @@ typedef struct send_target{
 	int error;
 }send_target;
 
+/*
+ * The message as one target gets it: with its cookie, and for one hanging
+ * on a prefix, the name it is about; a monitor's copy carries no
+ * descriptors.
+ */
+static void target_msg(const ipcbus_msg*msg,const ipcbus_sub*sub,const ipcbus_entry*e,ipcbus_msg*one){
+	*one=*msg;
+	one->cookie=sub->cookie;
+	if(sub->mode==IPCBUS_SUB_NAME)return;
+	one->about=e;
+	if(sub->mode!=IPCBUS_SUB_MONITOR)return;
+	one->flags|=IPCBUS_MSGF_MONITOR;
+	one->files=NULL;
+	one->nfiles=0;
+}
+
+// whether a subscription to a prefix gets what is sent to e
+static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_msg*msg){
+	if(sub->mode==IPCBUS_SUB_MONITOR)return under(sub,e);
+	if(sub->mode!=IPCBUS_SUB_PREFIX||sub->kind!=e->kind||!under(sub,e))return false;
+	return !msg->to||sub->conn->id==msg->to;
+}
+
 int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub*extra){
 	send_target stack[SEND_STACK],*to=stack;
 	file*files[IPCBUS_MAX_FDS];
@@ -211,31 +327,45 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 	size_t n=0,cap=SEND_STACK;
 	// a kernel sender's message was checked before it got here
 	bool prepared=copy!=NULL;
+	bool prefixes=(how&IPCBUS_SEND_SUBS)&&__atomic_load_n(&prefix_senders,__ATOMIC_RELAXED);
 	int r=0;
 	if(msg.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
 	// who to send to, as of now
 	for(;;){
 		size_t want;
 		spinlock_lock(&e->lock);
-		want=((how&IPCBUS_SEND_SUBS)?e->subs.count:0)+(extra?1:0);
+		if(prefixes)spinlock_lock(&ipcbus_prefix_lock);
+		want=((how&IPCBUS_SEND_SUBS)?e->subs.count:0)+(extra?1:0)+(prefixes?ipcbus_prefixes.count:0);
 		if(want<=cap)break;
 		cap=want;
+		if(prefixes)spinlock_unlock(&ipcbus_prefix_lock);
 		spinlock_unlock(&e->lock);
 		if(to!=stack)free(to);
 		if(!(to=zalloc(sizeof(*to)*cap)))return ENOMEM;
 	}
 	if(how&IPCBUS_SEND_STAMP)msg.seq=++e->seq;
-	if(how&IPCBUS_SEND_SUBS)for(list*l=e->subs.head;l;l=list_next(l))
-		to[n++]=(send_target){.sub=ipcbus_sub_get(container_of(l,ipcbus_sub,enode))};
+	if(how&IPCBUS_SEND_SUBS)for(list*l=e->subs.head;l;l=list_next(l)){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
+		if(!msg.to||sub->conn->id==msg.to)to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
+	}
+	if(prefixes){
+		for(list*l=ipcbus_prefixes.head;l;l=list_next(l)){
+			ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
+			if(sends_to(sub,e,&msg))to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
+		}
+		spinlock_unlock(&ipcbus_prefix_lock);
+	}
 	if(extra)to[n++]=(send_target){.sub=ipcbus_sub_get(extra)};
 	spinlock_unlock(&e->lock);
 	// make room in each queue
 	for(size_t i=0;i<n;i++){
 		ipcbus_sub*sub=to[i].sub;
 		ipcbus_conn*conn=sub->conn;
+		ipcbus_msg one;
+		target_msg(&msg,sub,e,&one);
 		spinlock_lock(&conn->lock);
 		if(!sub->dead&&!conn->closed){
-			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&msg,&to[i].desc))sub_lose_locked(sub);
+			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&one,&to[i].desc))sub_lose_locked(sub);
 			else{
 				to[i].desc->sub=sub;
 				to[i].desc->cookie=sub->cookie;
@@ -253,10 +383,9 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 	for(size_t i=0;i<n&&!r;i++){
 		ipcbus_conn*conn=to[i].sub->conn;
 		ipcbus_desc*d=to[i].desc;
-		ipcbus_msg one=msg;
+		ipcbus_msg one;
 		if(!d)continue;
-		// each subscriber is told its own cookie
-		one.cookie=to[i].sub->cookie;
+		target_msg(&msg,to[i].sub,e,&one);
 		if((to[i].error=ipcbus_conn_fill(conn,d,&one,copy)))r=to[i].error;
 		else if(!prepared){
 			uint8_t*payload=ipcbus_conn_payload(conn,d);
@@ -264,7 +393,7 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 			prepared=true;
 			copy=payload;
 		}
-		if(!r&&(to[i].error=ipcbus_conn_attach(conn,d,files,msg.nfiles)))to[i].error=ENOMEM;
+		if(!r&&(to[i].error=ipcbus_conn_attach(conn,d,files,one.nfiles)))to[i].error=ENOMEM;
 	}
 	for(size_t i=0;i<n;i++){
 		ipcbus_sub*sub=to[i].sub;
@@ -286,4 +415,44 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 
 int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg){
 	return ipcbus_entry_send(ch->entry,msg,IPCBUS_SEND_SUBS|IPCBUS_SEND_STAMP,NULL);
+}
+
+void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload){
+	ipcbus_sub*stack[SEND_STACK],**mon=stack;
+	size_t n=0,cap=SEND_STACK;
+	if(!__atomic_load_n(&prefix_monitors,__ATOMIC_RELAXED))return;
+	for(;;){
+		spinlock_lock(&ipcbus_prefix_lock);
+		if(ipcbus_prefixes.count<=cap)break;
+		cap=ipcbus_prefixes.count;
+		spinlock_unlock(&ipcbus_prefix_lock);
+		if(mon!=stack)free(mon);
+		if(!(mon=zalloc(sizeof(*mon)*cap)))return;
+	}
+	for(list*l=ipcbus_prefixes.head;l;l=list_next(l)){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
+		if(sub->mode==IPCBUS_SUB_MONITOR&&under(sub,e))mon[n++]=ipcbus_sub_get(sub);
+	}
+	spinlock_unlock(&ipcbus_prefix_lock);
+	for(size_t i=0;i<n;i++){
+		ipcbus_sub*sub=mon[i];
+		ipcbus_conn*conn=sub->conn;
+		ipcbus_desc*d=NULL;
+		ipcbus_msg one;
+		target_msg(msg,sub,e,&one);
+		one.data=(ipcbus_src){.kptr=payload,.len=msg->data.len};
+		spinlock_lock(&conn->lock);
+		if(!sub->dead&&!conn->closed){
+			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&one,&d))sub_lose_locked(sub);
+			else{
+				d->sub=sub;
+				d->cookie=sub->cookie;
+				sub->queued++;
+			}
+		}
+		spinlock_unlock(&conn->lock);
+		if(d)(void)ipcbus_conn_commit(conn,d,ipcbus_conn_fill(conn,d,&one,payload));
+		ipcbus_sub_put(sub);
+	}
+	if(mon!=stack)free(mon);
 }

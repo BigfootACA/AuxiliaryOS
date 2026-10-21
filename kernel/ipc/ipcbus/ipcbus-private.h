@@ -169,6 +169,8 @@ typedef struct ipcbus_pool{
 struct ipcbus_conn{
 	spinlock lock;
 	unsigned refs;
+	// never reused while the system runs
+	uint64_t id;
 	bool closed;
 	bool kernel;
 	wait_queue rq;
@@ -180,10 +182,11 @@ struct ipcbus_conn{
 	unsigned ncalls;
 };
 
+// as the system call interface numbers them
 enum ipcbus_kind{
-	IPCBUS_KIND_CHANNEL,
-	IPCBUS_KIND_METHOD,
-	IPCBUS_KIND_PROPERTY,
+	IPCBUS_KIND_CHANNEL=IPCBUS_OBJ_CHANNEL,
+	IPCBUS_KIND_METHOD=IPCBUS_OBJ_METHOD,
+	IPCBUS_KIND_PROPERTY=IPCBUS_OBJ_PROPERTY,
 };
 
 struct ipcbus_entry{
@@ -230,12 +233,33 @@ typedef struct ipcbus_subctl{
 	uint64_t mark;
 }ipcbus_subctl;
 
+// what a subscription is to
+enum ipcbus_sub_mode{
+	// one name, on its entry's list
+	IPCBUS_SUB_NAME,
+	// on ipcbus_prefixes: the events or changes of every object of kind under prefix
+	IPCBUS_SUB_PREFIX,
+	// every channel, method and property under prefix coming and going
+	IPCBUS_SUB_NAMES,
+	// a copy of everything under prefix
+	IPCBUS_SUB_MONITOR,
+};
+
 struct ipcbus_sub{
 	unsigned refs;
+	// a subscription to one name: its entry, else NULL
 	ipcbus_entry*entry;
 	ipcbus_conn*conn;
 	file*bus;
 	uint64_t cookie;
+	uint8_t mode;
+	// IPCBUS_SUB_PREFIX: what of
+	uint8_t kind;
+	// under ipcbus_prefix_lock, for one to a prefix
+	list pnode;
+	bool plinked;
+	size_t prefix_len;
+	char*prefix;
 	// under entry->lock
 	list enode;
 	bool linked;
@@ -337,6 +361,8 @@ typedef struct ipcbus_sender{
 	int32_t pid;
 	int32_t tgid;
 	int32_t sid;
+	// the bus it came from, 0 for the kernel
+	uint64_t bus;
 }ipcbus_sender;
 
 // one value of a property, checked, never changed once made
@@ -405,6 +431,10 @@ typedef struct ipcbus_src{
 // a message on its way into a pool
 typedef struct ipcbus_msg{
 	uint16_t type;
+	// IPCBUS_MSGF_* for its header
+	uint16_t flags;
+	// the name it is about, written into it, or NULL
+	const ipcbus_entry*about;
 	uint64_t cookie;
 	uint64_t call_id;
 	uint64_t seq;
@@ -414,6 +444,8 @@ typedef struct ipcbus_msg{
 	// each queued copy takes its own in-flight references
 	file*const*files;
 	uint16_t nfiles;
+	// an event for one bus's subscriptions only, by its id; 0 for all
+	uint64_t to;
 }ipcbus_msg;
 
 // a kernel method's view of one call
@@ -437,6 +469,8 @@ struct ipcbus_kcall{
 	bool replied;
 	// a kernel property's review: the value being written, the request's own bytes
 	ipcbus_pvalue*value;
+	// the method's name, for monitors
+	const ipcbus_entry*about;
 };
 
 /*
@@ -459,7 +493,8 @@ extern ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size);
 extern void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d);
 extern ipcbus_desc*ipcbus_pool_find_locked(ipcbus_pool*pool,uint32_t handle);
 extern uint32_t ipcbus_pool_handle(const ipcbus_pool*pool,const ipcbus_desc*d);
-extern uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles);
+// the pool space a message takes: header, descriptors, the name it is about, payload
+extern uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles,size_t namelen);
 
 // conn.c
 extern ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error);
@@ -497,20 +532,35 @@ extern int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info);
 // namespace.c
 extern int ipcbus_check_names(const char*path,const char*name);
 extern int ipcbus_copy_names(mm_struct*mm,uintn_t upath,uintn_t uname,char*path,char*name);
+// a path alone, as a prefix
+extern int ipcbus_check_path(const char*path);
+extern int ipcbus_copy_path(mm_struct*mm,uintn_t upath,char*path);
+// IPCBUS_REG_* of a subscription as its IPCBUS_SUB_* mode and object kind
+extern int ipcbus_sub_flags(uint32_t flags,uint8_t*mode,uint8_t*kind);
 extern int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out);
 extern ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e);
 extern void ipcbus_entry_put(ipcbus_entry*e);
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
-extern void ipcbus_sender_current(ipcbus_sender*who);
+// the current task, sending from bus, which may be NULL
+extern void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus);
 extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
 
 // channel.c
 extern int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channel**out);
 extern void ipcbus_channel_destroy(ipcbus_channel*ch);
 extern int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg);
-// kind is IPCBUS_KIND_CHANNEL, or IPCBUS_KIND_PROPERTY to watch one
+// kind is IPCBUS_KIND_CHANNEL, or the property or method to watch
 extern int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,const char*name,uint64_t cookie,ipcbus_sub**out);
+// one to a prefix, of an IPCBUS_SUB_* mode other than NAME
+extern int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind,const char*prefix,uint64_t cookie,ipcbus_sub**out);
+/*
+ * An object of e came or went, e->lock held: its subscribers and the
+ * watchers of names above it are told, in that order behind what they had.
+ */
+extern void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up);
+// a copy of a call or answer about e, whose payload is in kernel memory, for every monitor of it
+extern void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload);
 // a subscription of conn to e on no list, which only ipcbus_entry_send's extra reaches
 extern ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie);
 extern void ipcbus_sub_destroy(ipcbus_sub*sub);

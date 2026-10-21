@@ -12,6 +12,7 @@
 #include"ipcbus-private.h"
 
 unsigned ipcbus_alive_conns;
+static uint64_t last_id;
 
 ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	ipcbus_conn*conn;
@@ -31,6 +32,7 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	conn->rq=wait_queue_initiator("ipcbus-recv");
 	conn->queue=list_queue_initiator;
 	conn->refs=1;
+	conn->id=__atomic_add_fetch(&last_id,1,__ATOMIC_RELAXED);
 	conn->kernel=kernel;
 	__atomic_add_fetch(&ipcbus_alive_conns,1,__ATOMIC_RELAXED);
 	return conn;
@@ -116,7 +118,7 @@ void ipcbus_conn_flush(ipcbus_conn*conn,list_queue*trash){
 }
 
 int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc**out){
-	uint32_t size=ipcbus_msg_size(msg->data.len,msg->nfiles);
+	uint32_t size=ipcbus_msg_size(msg->data.len,msg->nfiles,msg->about?msg->about->keylen:0);
 	ipcbus_desc*d;
 	*out=NULL;
 	if(conn->closed)return EPIPE;
@@ -138,9 +140,12 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	struct ipcbus_msg_hdr hdr;
 	uint8_t*at=conn->pool.base+d->off;
 	size_t fds_bytes=round_up((size_t)msg->nfiles*sizeof(int32_t),8);
+	size_t name_bytes=msg->about?round_up(msg->about->keylen,(size_t)8):0;
 	memzero(&hdr,sizeof(hdr));
 	hdr.type=msg->type;
+	hdr.flags=msg->flags;
 	hdr.size=d->size;
+	hdr.bus=msg->who.bus;
 	hdr.cookie=msg->cookie;
 	hdr.call_id=msg->call_id;
 	hdr.seq=msg->seq;
@@ -149,11 +154,18 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.sid=msg->who.sid;
 	hdr.status=msg->status;
 	hdr.fds_off=sizeof(hdr);
-	hdr.payload_off=(uint32_t)(sizeof(hdr)+fds_bytes);
+	hdr.payload_off=(uint32_t)(sizeof(hdr)+fds_bytes+name_bytes);
 	hdr.payload_len=(uint32_t)msg->data.len;
 	hdr.nfds=msg->nfiles;
 	hdr.handle=ipcbus_pool_handle(&conn->pool,d);
 	if(msg->nfiles)memset(at+hdr.fds_off,0xFF,fds_bytes);
+	if(msg->about){
+		// the key is "path\0name\0" already
+		hdr.name_off=(uint16_t)(sizeof(hdr)+fds_bytes);
+		hdr.name_len=(uint16_t)msg->about->keylen;
+		hdr.kind=msg->about->kind;
+		memcpy(at+hdr.name_off,msg->about->key,msg->about->keylen);
+	}
 	memcpy(at,&hdr,sizeof(hdr));
 	if(!msg->data.len)return 0;
 	if(copy){
@@ -407,7 +419,7 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 		int32_t fds[IPCBUS_MAX_FDS];
 		size_t installed=ipcbus_files_install(d->files,d->nfiles,flags,fds);
 		memcpy(conn->pool.base+d->off+sizeof(*hdr),fds,installed*sizeof(fds[0]));
-		if(installed<d->nfiles)hdr->flags=IPCBUS_MSGF_FDS_TRUNC;
+		if(installed<d->nfiles)hdr->flags|=IPCBUS_MSGF_FDS_TRUNC;
 		free(d->files);
 		d->files=NULL;
 		d->nfiles=0;
@@ -431,6 +443,7 @@ int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info){
 	info->slots_used=conn->pool.dused;
 	info->queued=(uint32_t)conn->queue.count;
 	info->calls=conn->ncalls;
+	info->bus=conn->id;
 	spinlock_unlock(&conn->lock);
 	return 0;
 }

@@ -49,6 +49,8 @@ typedef int(*ipcbus_kproperty_review_fn)(ipcbus_kproperty*prop,ipcbus_view value
 extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out);
 // never blocks on a subscriber; one whose queue is full gets a LOST
 extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
+// to the subscriptions of the bus of that id only
+extern int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len);
 extern void ipcbus_kchannel_destroy(ipcbus_kchannel*ch);
 
 extern int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
@@ -84,6 +86,10 @@ extern void ipcbus_kconn_destroy(ipcbus_kconn*conn);
 extern int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out);
 // UP and the property's value first if it exists, then every new one
 extern int ipcbus_kconn_watch(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out);
+// any subscription, with IPCBUS_REG_* flags as ipcbus_subscribe takes them
+extern int ipcbus_kconn_subscribe_ex(ipcbus_kconn*conn,const char*path,const char*name,uint32_t flags,uint64_t cookie,ipcbus_ksub**out);
+// what a message from a prefix subscription is about, NULL for others
+extern const char*ipcbus_kconn_msg_name(const struct ipcbus_msg_hdr*hdr,const char**name);
 extern void ipcbus_ksub_destroy(ipcbus_ksub*sub);
 /*
  * As ipcbus_recv: release what is done with, then take up to cap records,

@@ -561,6 +561,116 @@ static void test_order(void){
 	ipcbus_kconn_destroy(c);
 }
 
+#define SUB PATH "/sub"
+
+// a message of a type for a cookie, about a name under SUB when name is given
+static bool msg_is(ipcbus_kconn*c,const struct ipcbus_recv_ent*e,uint32_t type,uint64_t cookie,const char*name,uint16_t kind,uint16_t flags){
+	const struct ipcbus_msg_hdr*h;
+	const char*path,*n;
+	if(e->type!=type||e->cookie!=cookie)return false;
+	if(!name)return true;
+	if(!(h=ipcbus_kconn_msg(c,e->off))||!(path=ipcbus_kconn_msg_name(h,&n)))return false;
+	return !strcmp(path,SUB)&&!strcmp(n,name)&&h->kind==kind&&(h->flags&IPCBUS_MSGF_MONITOR)==flags;
+}
+
+static size_t take(ipcbus_kconn*c,struct ipcbus_recv_ent*e){
+	size_t n=0;
+	if(ipcbus_kconn_recv(c,NULL,0,e,8,0,&n))return 0;
+	return n;
+}
+
+// watching a method, names under a prefix, events and changes under it, monitoring it, and sending to one bus
+static void test_prefix(void){
+	struct ipcbus_recv_ent e[8];
+	ipcbus_ksub*s[5]={0},*t1=NULL,*t2=NULL;
+	ipcbus_kconn*c=NULL,*c1=NULL,*c2=NULL;
+	ipcbus_kproperty*p=NULL;
+	ipcbus_kchannel*ch=NULL;
+	ipcbus_kmethod*m=NULL;
+	unsigned calls=0;
+	uint64_t reply[8];
+	const void*data;
+	size_t len,n,reply_len;
+	int status;
+	if(!check(!ipcbus_kconn_create(0,&c),"create a connection to watch from"))return;
+	check(!ipcbus_kconn_subscribe_ex(c,SUB,"M",IPCBUS_REG_METHOD,1,&s[0])&&
+		!ipcbus_kconn_subscribe_ex(c,PATH,NULL,IPCBUS_REG_NAMES,2,&s[1])&&
+		!ipcbus_kconn_subscribe_ex(c,PATH,NULL,IPCBUS_REG_PREFIX,3,&s[2])&&
+		!ipcbus_kconn_subscribe_ex(c,PATH,NULL,IPCBUS_REG_PREFIX|IPCBUS_REG_PROPERTY,4,&s[3])&&
+		!ipcbus_kconn_subscribe_ex(c,PATH,NULL,IPCBUS_REG_MONITOR,5,&s[4]),
+		"watch a method, names, events and changes under a prefix, and monitor it");
+	check(ipcbus_kconn_subscribe_ex(c,PATH,NULL,IPCBUS_REG_NAMES|IPCBUS_REG_MONITOR,6,&t1)==EINVAL&&
+		ipcbus_kconn_subscribe_ex(c,PATH,NULL,IPCBUS_REG_PREFIX|IPCBUS_REG_METHOD,6,&t1)==EINVAL,"subscriptions take one meaning");
+	check(!take(c,e),"none of them hears anything yet");
+	if(!check(!ipcbus_kmethod_create(SUB,"M",echo,&calls,&m),"create the method"))goto out;
+	n=take(c,e);
+	check(n==2&&msg_is(c,&e[0],IPCBUS_MSG_UP,1,NULL,0,0)&&msg_is(c,&e[1],IPCBUS_MSG_UP,2,"M",IPCBUS_OBJ_METHOD,0),
+		"a method coming up is told to its watcher, and to names under it");
+	release_all(c,e,n);
+	if(!check(!ipcbus_kchannel_create(SUB,"C",&ch),"create a channel"))goto out;
+	n=take(c,e);
+	check(n==1&&msg_is(c,&e[0],IPCBUS_MSG_UP,2,"C",IPCBUS_OBJ_CHANNEL,0),"and so is a channel");
+	release_all(c,e,n);
+	data=value_int(7,&len);
+	ipcbus_kchannel_send(ch,data,len);
+	n=take(c,e);
+	check(n==2&&msg_is(c,&e[0],IPCBUS_MSG_EVENT,3,"C",IPCBUS_OBJ_CHANNEL,0)&&
+		msg_is(c,&e[1],IPCBUS_MSG_EVENT,5,"C",IPCBUS_OBJ_CHANNEL,IPCBUS_MSGF_MONITOR),
+		"an event goes to the prefix's subscriber, named, and to its monitor");
+	release_all(c,e,n);
+	data=value_string("seen",&len);
+	check(!ipcbus_kconn_call(NULL,SUB,"M",data,len,reply,sizeof(reply),&reply_len,&status,0)&&status==7,"call the method");
+	n=take(c,e);
+	check(n==2&&msg_is(c,&e[0],IPCBUS_MSG_CALL,5,"M",IPCBUS_OBJ_METHOD,IPCBUS_MSGF_MONITOR)&&
+		msg_is(c,&e[1],IPCBUS_MSG_REPLY,5,"M",IPCBUS_OBJ_METHOD,IPCBUS_MSGF_MONITOR)&&
+		is_string(ipcbus_kconn_value(c,&e[0]),"seen")&&is_string(ipcbus_kconn_value(c,&e[1]),"seen"),
+		"the monitor sees the call and its answer");
+	release_all(c,e,n);
+	data=value_int(9,&len);
+	if(!check(!ipcbus_kproperty_create(SUB,"P",0,data,len,NULL,NULL,&p),"create a property"))goto out;
+	n=take(c,e);
+	check(n==3&&msg_is(c,&e[0],IPCBUS_MSG_UP,2,"P",IPCBUS_OBJ_PROPERTY,0)&&
+		msg_is(c,&e[1],IPCBUS_MSG_CHANGED,4,"P",IPCBUS_OBJ_PROPERTY,0)&&changed_is(c,&e[1],9,NULL)&&
+		msg_is(c,&e[2],IPCBUS_MSG_CHANGED,5,"P",IPCBUS_OBJ_PROPERTY,IPCBUS_MSGF_MONITOR),
+		"a property's value goes to the prefix's watcher and its monitor");
+	release_all(c,e,n);
+	ipcbus_kproperty_destroy(p);
+	p=NULL;
+	ipcbus_kchannel_destroy(ch);
+	ch=NULL;
+	ipcbus_kmethod_destroy(m);
+	m=NULL;
+	n=take(c,e);
+	check(n==4&&msg_is(c,&e[0],IPCBUS_MSG_HANGUP,2,"P",IPCBUS_OBJ_PROPERTY,0)&&
+		msg_is(c,&e[1],IPCBUS_MSG_HANGUP,2,"C",IPCBUS_OBJ_CHANNEL,0)&&msg_is(c,&e[2],IPCBUS_MSG_HANGUP,1,NULL,0,0)&&
+		msg_is(c,&e[3],IPCBUS_MSG_HANGUP,2,"M",IPCBUS_OBJ_METHOD,0),"and each going, in order");
+	release_all(c,e,n);
+	// an event for one bus only
+	if(check(!ipcbus_kconn_create(0,&c1)&&!ipcbus_kconn_create(0,&c2)&&!ipcbus_kchannel_create(SUB,"C",&ch)&&
+		!ipcbus_kconn_subscribe(c1,SUB,"C",1,&t1)&&!ipcbus_kconn_subscribe(c2,SUB,"C",1,&t2),"two buses subscribe")){
+		take(c1,e);
+		take(c2,e);
+		data=value_int(1,&len);
+		check(!ipcbus_kchannel_send_to(ch,c2->id,data,len)&&!take(c1,e)&&(n=take(c2,e))==1&&e[0].type==IPCBUS_MSG_EVENT,
+			"an event sent to one bus reaches it alone");
+		release_all(c2,e,n);
+		n=take(c,e);
+		check(n==2&&msg_is(c,&e[0],IPCBUS_MSG_UP,2,"C",IPCBUS_OBJ_CHANNEL,0)&&
+			msg_is(c,&e[1],IPCBUS_MSG_EVENT,5,"C",IPCBUS_OBJ_CHANNEL,IPCBUS_MSGF_MONITOR),"though monitors see it");
+		release_all(c,e,n);
+	}
+	out:
+	if(t1)ipcbus_ksub_destroy(t1);
+	if(t2)ipcbus_ksub_destroy(t2);
+	if(ch)ipcbus_kchannel_destroy(ch);
+	if(p)ipcbus_kproperty_destroy(p);
+	if(m)ipcbus_kmethod_destroy(m);
+	for(unsigned i=0;i<5;i++)if(s[i])ipcbus_ksub_destroy(s[i]);
+	ipcbus_kconn_destroy(c);
+	if(c1)ipcbus_kconn_destroy(c1);
+	if(c2)ipcbus_kconn_destroy(c2);
+}
+
 // a kernel task answering a method through a bus queue
 struct server{
 	ipcbus_conn*conn;
@@ -712,6 +822,7 @@ static int ipcbus_selftest(void){
 	test_kmethod();
 	test_property();
 	test_order();
+	test_prefix();
 	test_queued();
 	ipcbus_writer_fini(&tw);
 	check(ipcbus_entry_count()==names,"every name taken is released");

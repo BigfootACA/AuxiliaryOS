@@ -129,12 +129,18 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	ipcbus_conn*conn;
 	file*bus;
 	intn_t fd=0;
+	uint8_t mode=IPCBUS_SUB_NAME,what=IPCBUS_KIND_CHANNEL;
 	int r;
-	uint32_t allowed=IPCBUS_CLOEXEC|(kind==REG_SUBSCRIBE?IPCBUS_REG_PROPERTY:0);
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
-	if(a.flags&~allowed||a.reserved)return -EINVAL;
-	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
+	if(a.reserved)return -EINVAL;
+	if(kind==REG_SUBSCRIBE)r=ipcbus_sub_flags(a.flags&~(uint32_t)IPCBUS_CLOEXEC,&mode,&what);
+	else if(a.flags&~(uint32_t)IPCBUS_CLOEXEC)r=EINVAL;
+	if(r)return -r;
+	// one to a prefix names no object
+	if(mode==IPCBUS_SUB_NAME)r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name);
+	else r=ipcbus_copy_path(mm,(uintn_t)a.path,path);
+	if(r)return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	switch(kind){
 		case REG_CHANNEL:{
@@ -143,10 +149,10 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 				fd=publish(&ipcbus_channel_ops,ch,"anon_inode:[ipcbus-channel]",a.flags);
 		}break;
 		case REG_SUBSCRIBE:{
-			uint8_t what=(a.flags&IPCBUS_REG_PROPERTY)?IPCBUS_KIND_PROPERTY:IPCBUS_KIND_CHANNEL;
 			ipcbus_sub*sub;
-			if(!(r=ipcbus_sub_create(conn,bus,what,path,name,a.cookie,&sub)))
-				fd=publish(&ipcbus_sub_ops,sub,"anon_inode:[ipcbus-sub]",a.flags);
+			if(mode==IPCBUS_SUB_NAME)r=ipcbus_sub_create(conn,bus,what,path,name,a.cookie,&sub);
+			else r=ipcbus_sub_create_prefix(conn,bus,mode,what,path,a.cookie,&sub);
+			if(!r)fd=publish(&ipcbus_sub_ops,sub,"anon_inode:[ipcbus-sub]",a.flags);
 		}break;
 		default:{
 			ipcbus_method*m;
@@ -191,14 +197,16 @@ static intn_t sys_ipcbus_send(uintn_t chfd,uintn_t uargs,uintn_t a2,uintn_t a3,u
 		return -EBADF;
 	}
 	if(!(r=ipcbus_files_get(mm,(uintn_t)a.fds,a.nfds,files))){
+		ipcbus_channel*ch=fo->private;
 		ipcbus_msg msg={
 			.type=IPCBUS_MSG_EVENT,
 			.data={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len},
 			.files=files,
 			.nfiles=(uint16_t)a.nfds,
+			.to=a.to,
 		};
-		ipcbus_sender_current(&msg.who);
-		r=ipcbus_channel_send(fo->private,&msg);
+		ipcbus_sender_current(&msg.who,ipcbus_conn_from_file(ch->bus));
+		r=ipcbus_channel_send(ch,&msg);
 		ipcbus_files_put(files,a.nfds);
 	}
 	file_unref(fo);
@@ -222,7 +230,7 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	if(a.len&&!a.data)return -EFAULT;
 	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
-	ipcbus_sender_current(&who);
+	ipcbus_sender_current(&who,conn);
 	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
 	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
 		r=ipcbus_property_create(conn,bus,path,name,a.cookie,a.flags&~(uint32_t)IPCBUS_CLOEXEC,value,NULL,NULL,&prop);
@@ -316,7 +324,8 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 	}
 	memzero((uint8_t*)&a+offsetof(struct ipcbus_prop_args,version),sizeof(a)-offsetof(struct ipcbus_prop_args,version));
 	a.off=IPCBUS_OFF_NONE;
-	ipcbus_sender_current(&who);
+	// written through the property, from its owner's bus
+	ipcbus_sender_current(&who,conn?conn:prop->conn);
 	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
 	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
 		r=ipcbus_property_write(prop,value,owner,conn,a.timeout_ms,&a.status,&a.version);
@@ -384,7 +393,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcb
 	int r;
 	if((r=kernel_request(mm,a,stack,&req)))return r;
 	kc.req=req;
-	ipcbus_sender_current(&kc.who);
+	ipcbus_sender_current(&kc.who,conn);
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
 	kernel_request_done(stack,req);
 	a->reply_len=(uint32_t)kc.reply_len;
@@ -417,7 +426,7 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 	int r;
 	if((r=kernel_request(mm,a,stack,&req)))return -r;
 	kc.req=req;
-	ipcbus_sender_current(&kc.who);
+	ipcbus_sender_current(&kc.who,conn);
 	if(!(p=ipcbus_pending_new(conn,m,true))){
 		kernel_request_done(stack,req);
 		return -ENOMEM;
@@ -457,7 +466,7 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 		.files=files,
 		.nfiles=(uint16_t)a->nfds,
 	};
-	ipcbus_sender_current(&msg.who);
+	ipcbus_sender_current(&msg.who,conn);
 	r=ipcbus_call_start(p,&msg);
 	ipcbus_files_put(files,a->nfds);
 	if(!r)r=ipcbus_call_wait(p,a->timeout_ms);
@@ -568,7 +577,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 		.files=files,
 		.nfiles=(uint16_t)a.nfds,
 	};
-	ipcbus_sender_current(&msg.who);
+	ipcbus_sender_current(&msg.who,conn);
 	r=ipcbus_call_start(p,&msg);
 	ipcbus_files_put(files,a.nfds);
 	file_unref(bus);
@@ -593,7 +602,7 @@ static int do_reply(ipcbus_conn*conn,mm_struct*mm,const struct ipcbus_reply_args
 		.files=files,
 		.nfiles=(uint16_t)a->nfds,
 	};
-	ipcbus_sender_current(&msg.who);
+	ipcbus_sender_current(&msg.who,conn);
 	r=ipcbus_reply(conn,a->call_id,a->status,&msg);
 	ipcbus_files_put(files,a->nfds);
 	return r;

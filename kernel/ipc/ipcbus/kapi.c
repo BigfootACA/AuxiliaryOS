@@ -17,9 +17,14 @@ int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out)
 }
 
 int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
+	return ipcbus_kchannel_send_to(ch,0,data,len);
+}
+
+int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len){
 	ipcbus_msg msg={
 		.type=IPCBUS_MSG_EVENT,
 		.data={.kptr=data,.len=len},
+		.to=bus,
 	};
 	int r;
 	if(!ch||(len&&!data))return EINVAL;
@@ -122,6 +127,10 @@ int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len){
 	if(call->replied)return EALREADY;
 	if(len&&!buf)return EINVAL;
 	if((r=ipcbus_value_check(buf,len,NULL)))return r;
+	if(call->about){
+		ipcbus_msg msg={.type=IPCBUS_MSG_REPLY,.data={.len=len}};
+		ipcbus_monitor(call->about,&msg,buf);
+	}
 	call->reply_len=len;
 	if(len<=call->cap&&!call->to_pool){
 		if(call->kreply)memcpy(call->kreply,buf,len);
@@ -167,11 +176,21 @@ int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uin
 }
 
 int ipcbus_kconn_watch(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out){
+	return ipcbus_kconn_subscribe_ex(conn,path,name,IPCBUS_REG_PROPERTY,cookie,out);
+}
+
+int ipcbus_kconn_subscribe_ex(ipcbus_kconn*conn,const char*path,const char*name,uint32_t flags,uint64_t cookie,ipcbus_ksub**out){
+	uint8_t mode,kind;
 	int r;
 	if(!conn||!out)return EINVAL;
 	*out=NULL;
+	if((r=ipcbus_sub_flags(flags,&mode,&kind)))return r;
+	if(mode!=IPCBUS_SUB_NAME){
+		if((r=ipcbus_check_path(path)))return r;
+		return ipcbus_sub_create_prefix(conn,NULL,mode,kind,path,cookie,out);
+	}
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_sub_create(conn,NULL,IPCBUS_KIND_PROPERTY,path,name,cookie,out);
+	return ipcbus_sub_create(conn,NULL,kind,path,name,cookie,out);
 }
 
 void ipcbus_ksub_destroy(ipcbus_ksub*sub){
@@ -186,6 +205,15 @@ int ipcbus_kconn_recv(ipcbus_kconn*conn,const uint32_t*release,size_t nrelease,s
 const struct ipcbus_msg_hdr*ipcbus_kconn_msg(ipcbus_kconn*conn,uint32_t off){
 	if(!conn||off%IPCBUS_ALIGN||off>=conn->pool.size)return NULL;
 	return (const struct ipcbus_msg_hdr*)(conn->pool.base+off);
+}
+
+const char*ipcbus_kconn_msg_name(const struct ipcbus_msg_hdr*hdr,const char**name){
+	const char*path;
+	if(name)*name=NULL;
+	if(!hdr||!hdr->name_len)return NULL;
+	path=(const char*)hdr+hdr->name_off;
+	if(name)*name=path+strlen(path)+1;
+	return path;
 }
 
 ipcbus_view ipcbus_kconn_value(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent){

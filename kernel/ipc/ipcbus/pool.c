@@ -67,8 +67,8 @@ void ipcbus_pool_fini(ipcbus_pool*pool){
 	memzero(pool,sizeof(*pool));
 }
 
-uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles){
-	size_t size=sizeof(struct ipcbus_msg_hdr)+round_up((size_t)nfiles*sizeof(int32_t),8)+len;
+uint32_t ipcbus_msg_size(size_t len,uint16_t nfiles,size_t namelen){
+	size_t size=sizeof(struct ipcbus_msg_hdr)+round_up((size_t)nfiles*sizeof(int32_t),8)+round_up(namelen,8)+len;
 	if(len>IPCBUS_PAYLOAD_MAX)return 0;
 	return (uint32_t)round_up(size,IPCBUS_ALIGN);
 }

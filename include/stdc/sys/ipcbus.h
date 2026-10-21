@@ -70,9 +70,9 @@ enum ipcbus_msg_type{
 	IPCBUS_MSG_REPLY  = 3,
 	// events this subscription dropped because its queue was full, in arg
 	IPCBUS_MSG_LOST   = 4,
-	// the channel this subscription names went away
+	// the channel, method or property this subscription names went away
 	IPCBUS_MSG_HANGUP = 5,
-	// the channel or property this subscription names exists, or came back
+	// the channel, method or property this subscription names exists, or came back
 	IPCBUS_MSG_UP     = 6,
 	/*
 	 * A property's value, in the pool: for a watcher the current one and
@@ -89,8 +89,17 @@ enum ipcbus_msg_type{
 	IPCBUS_MSG_SET    = 8,
 };
 
+// what kind of object a name is, as ipcbus_msg_hdr.kind and listings say
+enum ipcbus_object{
+	IPCBUS_OBJ_CHANNEL  = 1,
+	IPCBUS_OBJ_METHOD   = 2,
+	IPCBUS_OBJ_PROPERTY = 3,
+};
+
 // ipcbus_msg_hdr.flags: the receiver could not take every passed descriptor
 #define IPCBUS_MSGF_FDS_TRUNC 0x1
+// a monitor's copy of a message that went to someone else
+#define IPCBUS_MSGF_MONITOR   0x2
 
 /*
  * What the kernel writes at the start of each message in the pool. The
@@ -120,6 +129,18 @@ struct ipcbus_msg_hdr{
 	uint16_t fds_off;
 	// what to give back to ipcbus_recv to free the space
 	uint32_t handle;
+	// the sender's bus, as IPCBUS_CTL_INFO tells it; 0 for the kernel
+	uint64_t bus;
+	/*
+	 * What the message is about, for one that came through a subscription
+	 * to a path prefix, a watch of names or a monitor: "path\0name\0" at
+	 * name_off from the header, name_len bytes with both NULs, and the
+	 * object's IPCBUS_OBJ_*. All 0 otherwise.
+	 */
+	uint16_t name_off;
+	uint16_t name_len;
+	uint16_t kind;
+	uint16_t reserved;
 };
 
 struct ipcbus_recv_ent{
@@ -134,8 +155,27 @@ struct ipcbus_recv_ent{
 	uint32_t reserved;
 };
 
-// ipcbus_subscribe: watch the property of that name instead of the channel
+/*
+ * ipcbus_subscribe, what to subscribe to instead of the channel of that
+ * name. PROPERTY watches the property of that name: UP and its value, then
+ * each new one. METHOD watches the method: UP while someone serves it,
+ * HANGUP when nobody does.
+ *
+ * The others take path as a prefix, which names itself and everything
+ * below it ("/" names all), and do not read name; each message they bring
+ * says which name it is about (ipcbus_msg_hdr.name_off). PREFIX gets the
+ * events of every channel under it, or with PROPERTY the CHANGED of every
+ * property. NAMES gets an UP when a channel, method or property under it
+ * appears and a HANGUP when it goes, from now on: list what is there
+ * already with /kernel/ipcbus List. MONITOR gets a copy, without
+ * descriptors and flagged IPCBUS_MSGF_MONITOR, of every event, call,
+ * answer and property change under it, for debugging.
+ */
 #define IPCBUS_REG_PROPERTY 0x1U
+#define IPCBUS_REG_METHOD   0x2U
+#define IPCBUS_REG_PREFIX   0x4U
+#define IPCBUS_REG_NAMES    0x8U
+#define IPCBUS_REG_MONITOR  0x10U
 
 // ipcbus_channel, ipcbus_subscribe, ipcbus_method
 struct ipcbus_reg_args{
@@ -205,6 +245,8 @@ struct ipcbus_send_args{
 	uint32_t nfds;
 	uint32_t flags;
 	uint32_t reserved;
+	// a bus id: only that bus's subscriptions get the event; 0 for all
+	uint64_t to;
 };
 
 struct ipcbus_call_args{
@@ -297,7 +339,9 @@ struct ipcbus_info{
 	uint32_t slots_used;
 	uint32_t queued;
 	uint32_t calls;
-	uint64_t reserved[2];
+	// this bus's id, never reused while the system runs, which its messages carry
+	uint64_t bus;
+	uint64_t reserved;
 };
 
 #ifdef USER

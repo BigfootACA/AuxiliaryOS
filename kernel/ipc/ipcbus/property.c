@@ -183,7 +183,7 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	value->version=++e->seq;
 	prop->value=value;
 	e->prop=prop;
-	ipcbus_entry_report_locked(e,IPCBUS_SUBCTL_UP);
+	ipcbus_entry_changed_locked(e,true);
 	spinlock_unlock(&e->lock);
 	// after the UP, which is queued already
 	ipcbus_pvalue_msg(value,&msg);
@@ -204,7 +204,7 @@ void ipcbus_property_destroy(ipcbus_property*prop){
 	if(e->prop==prop){
 		e->prop=NULL;
 		// after every value it had, which is ahead in the same queues
-		ipcbus_entry_report_locked(e,IPCBUS_SUBCTL_HANGUP);
+		ipcbus_entry_changed_locked(e,false);
 		old=prop->value;
 		prop->value=NULL;
 	}
