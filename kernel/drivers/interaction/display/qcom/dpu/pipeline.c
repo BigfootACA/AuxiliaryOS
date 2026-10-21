@@ -412,6 +412,8 @@ static int dpu_submit_frame(qcom_dpu_pipe *pipe, bool stop)
 	if (r)
 		return r;
 	flags = spinlock_lock_irqsave(&dpu->irq_lock);
+	if (dpu_irq_raised(dpu, masks))
+		dpu->irq_consumed = true;
 	dpu_irq_clear(dpu, masks);
 	completion_reinit(&pipe->frame_done);
 	pipe->frame_start[0] = pipe->frame_events;
@@ -1227,6 +1229,10 @@ bool dpu_irq_handler(unsigned int irq, void *arg)
 			dev_info(dpu->dev, "dpu-irq %u bank=%u enabled=%#x cleared=%#x", trace,
 				 bank, enabled, status[bank]);
 	}
+	/* The interrupt of a frame-done that a submit cleared finds nothing left; it is still ours. */
+	if (!handled && dpu->irq_consumed)
+		handled = true;
+	dpu->irq_consumed = false;
 	for (unsigned int i = 0; i < dpu->variant->pipe_count; i++) {
 		qcom_dpu_pipe *pipe = &dpu->pipes[i];
 		qcom_dpu_pipe *owner = pipe->split_owner ?: pipe;

@@ -120,6 +120,19 @@ void dpu_irq_clear(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT])
 	}
 }
 
+/* Whether a masked interrupt is raised and enabled, so it drives the line. */
+bool dpu_irq_raised(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT])
+{
+	for (unsigned int bank = 1; bank < DPU_IRQ_BANK_COUNT; bank++) {
+		const struct dpu_irq_regs *regs = dpu_irq_bank(dpu, bank);
+
+		if (regs && masks[bank] &&
+		    (dpu_read(dpu, regs->status) & dpu_read(dpu, regs->enable) & masks[bank]))
+			return true;
+	}
+	return false;
+}
+
 void dpu_irq_update(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT], bool enable)
 {
 	for (unsigned int bank = 1; bank < DPU_IRQ_BANK_COUNT; bank++) {

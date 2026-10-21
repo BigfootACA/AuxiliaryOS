@@ -288,6 +288,8 @@ struct qcom_dpu{
 	unsigned int irq_trace_count;
 	uint64_t vsync_rate;
 	spinlock irq_lock;
+	/* A submit cleared a raised frame-done whose interrupt may already be on its way. */
+	bool irq_consumed;
 	bool irq_registered;
 	bool dma_handoff_registered;
 	bool clocks_on;
@@ -340,6 +342,7 @@ extern struct dpu_irq dpu_underrun_irq(qcom_dpu_pipe *pipe);
 extern int dpu_irq_collect(qcom_dpu_pipe *pipe, bool frame_only,
 			   uint32_t masks[DPU_IRQ_BANK_COUNT]);
 extern void dpu_irq_clear(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT]);
+extern bool dpu_irq_raised(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT]);
 extern void dpu_irq_update(qcom_dpu *dpu, const uint32_t masks[DPU_IRQ_BANK_COUNT], bool enable);
 extern int dpu_parse_te_source(qcom_dpu *dpu, device *output, uint8_t *source);
 extern int dpu_command_supported(qcom_dpu_pipe *pipe, uint8_t source);
