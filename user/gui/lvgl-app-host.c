@@ -234,6 +234,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		int32_t click_x=0,click_y=0;
 		while(!aux_lv_app_stopping){
 			if(aux_lv_window_idle(window,50)<0){result=-1;break;}
+			/* Closing the window from its frame ends the app as quitting does. */
+			if(!aux_lv_window_alive(window)){result=0;break;}
 			client=aux_lv_window_client(window);
 			if(client->mapped_info.generation!=rendered_generation)
 				observer.redraw=true;
@@ -241,7 +243,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(observer.quit){result=0;break;}
 			if(observer.redraw){
 				observer.redraw=false;
-				if(aux_lv_app_present_now(host,window,screen)<0){result=-1;break;}
+				/* The window may go before its destroyed event is read. */
+				if(aux_lv_app_present_now(host,window,screen)<0){result=errno==ENODEV?0:-1;break;}
 				rendered_generation=client->mapped_info.generation;
 			}
 			if(host->click&&aux_lv_window_take_click(window,&click_x,&click_y)){

@@ -161,6 +161,8 @@ int main(int argc,char**argv){
 		}
 		if(!result)break;
 	}
+	/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
+	if(saved==ENODEV)saved=0;
 	status=saved?1:terminal_app_exit_status(&terminal_main_app);
 	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
 	if(terminal_app_destroy(&terminal_main_app)<0&&!saved)saved=errno,status=1;

@@ -697,6 +697,10 @@ uint32_t aux_lv_window_id(const aux_lv_window*window){
 	return window?window->window_id:0;
 }
 
+bool aux_lv_window_alive(const aux_lv_window*window){
+	return window&&window->alive;
+}
+
 void*aux_lv_window_screen(aux_lv_window*window){
 	return window&&window->display?lv_display_get_screen_active(window->display):NULL;
 }

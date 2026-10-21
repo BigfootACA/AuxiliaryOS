@@ -135,6 +135,8 @@ int main(int argc,char**argv){
 		if(parsed<0){saved=errno;break;}
 		if(!parsed)break;
 	}
+	/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
+	if(saved==ENODEV)saved=0;
 	if(!once&&!saved)result=0;
 	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
 	if(system_monitor_app_destroy(&system_monitor_main_app)<0&&!saved)

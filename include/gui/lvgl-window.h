@@ -48,6 +48,8 @@ extern aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*opti
 extern void aux_lv_window_destroy(aux_lv_window*window);
 extern gui_window_client*aux_lv_window_client(aux_lv_window*window);
 extern uint32_t aux_lv_window_id(const aux_lv_window*window);
+/* False once the manager has destroyed the window. */
+extern bool aux_lv_window_alive(const aux_lv_window*window);
 extern void*aux_lv_window_screen(aux_lv_window*window);
 extern int aux_lv_window_poll(aux_lv_window*window,int timeout_ms);
 extern int aux_lv_window_idle(aux_lv_window*window,int timeout_ms);

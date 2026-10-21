@@ -359,6 +359,8 @@ int main(int argc,char**argv){
 			editor,&client,&canvas,font,&theme,accessibility
 		)<0){saved=errno;break;}
 	}
+	/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
+	if(saved==ENODEV)saved=0;
 	if(!saved)result=0;
 out:
 	if(ime_visible)(void)gui_wm_client_ime_hide(wm_socket);
