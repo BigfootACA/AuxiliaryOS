@@ -863,6 +863,8 @@ static lv_obj_t*wm_create_chrome_button(
 	aux_lv_label_setup_ttf(
 		label,aux_lv_font_normal(),(int32_t)WM_CHROME_BUTTON_WIDTH,symbol
 	);
+	/* The label spans the whole button, so the glyph must be centred inside it too. */
+	lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 	lv_obj_center(label);
 	if(label_result)*label_result=label;
 	return button;
