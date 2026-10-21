@@ -70,6 +70,7 @@ static void bootmenu_ui_boot_clicked(lv_event_t*event){
 
 static const char*bootmenu_ui_badge(const bootmenu_entry*entry){
 	if(entry->action==BOOTMENU_ACTION_CONTINUE)return "OS";
+	if(entry->badge)return entry->badge;
 	return entry->backend?entry->backend:"EFI";
 }
 

@@ -53,6 +53,8 @@ typedef struct bootmenu_entry{
 	char title[BOOTMENU_TEXT_MAX];
 	char detail[BOOTMENU_TEXT_MAX*2U];
 	const char*backend;
+	/* A short mark for the entry's icon; the backend name when unset. */
+	const char*badge;
 	bootmenu_action action;
 	/* Boot Loader Specification ordering. */
 	char sort_key[64];
