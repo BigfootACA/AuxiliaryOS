@@ -36,9 +36,9 @@ typedef enum cfg_kind{
 typedef struct cfg cfg;
 struct cfg{
 	cfg_kind kind;
-	// a scalar's text; a map's keys go with items
+	// a scalar's text; a map's keys go with items, room for cap of them
 	char*value;
-	size_t count;
+	size_t count,cap;
 	char**keys;
 	cfg**items;
 	// where it came from, for messages
@@ -50,8 +50,8 @@ extern cfg*cfg_load_file(const char*path,char*error,size_t len);
 extern cfg*cfg_load_yaml(const char*text,size_t len,char*error,size_t elen);
 extern void cfg_free(cfg*c);
 extern cfg*cfg_dup(const cfg*c);
-// drop-ins: what over says goes into base, maps merged key by key
-extern void cfg_merge(cfg*base,const cfg*over);
+// drop-ins: what over says goes into base, maps merged key by key; false when out of memory, base then half merged
+extern bool cfg_merge(cfg*base,const cfg*over);
 extern const cfg*cfg_get(const cfg*map,const char*key);
 extern const char*cfg_str(const cfg*c);
 // a scalar as a bool, a number, or seconds that may have a fraction; false when it is none
@@ -71,12 +71,14 @@ extern bool strv_has(char*const*v,const char*s);
 extern char**split_command(const char*text);
 extern int mkdir_p(const char*path,mode_t mode);
 extern char*read_text(const char*path,size_t*len);
+// a unit file's text: a file, of a size a unit file may be, else NULL with errno
+extern char*read_config(const char*path,size_t*len);
 // a field of a line of /proc/self/mounts, its \ooo escapes undone in place, and *at past it
 extern char*mount_field(char**at);
 // whether something is mounted on path, and what and of which type, when asked, for the one on top
 extern bool mounted_at(const char*path,char*source,size_t slen,char*fstype,size_t flen);
 extern int write_text(const char*path,const char*text);
-// the names in a folder, sorted, NULL for a folder that is not there
+// the names in a folder, sorted; NULL with errno for one that is not there, ENOENT or ENOTDIR, or could not be read
 extern char**list_dir(const char*path);
 extern uint64_t now_ms(void);
 // a user or group by name or number, its home and supplementary groups with users

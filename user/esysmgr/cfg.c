@@ -39,13 +39,18 @@ void cfg_free(cfg*c){
 
 // add item to a list or, under key, to a map; false and item freed when out of memory
 static bool cfg_add(cfg*c,const char*key,cfg*item){
-	cfg**items=realloc(c->items,(c->count+1)*sizeof(*items));
-	char**keys=c->keys;
-	if(items)c->items=items;
-	if(items&&key&&(keys=realloc(c->keys,(c->count+1)*sizeof(*keys))))c->keys=keys;
-	if(!items||(key&&!keys)){
-		cfg_free(item);
-		return false;
+	// room made twice as large each time, not one more at a time
+	if(c->count==c->cap){
+		size_t cap=c->cap?c->cap*2:4;
+		cfg**items=realloc(c->items,cap*sizeof(*items));
+		char**keys=c->keys;
+		if(items)c->items=items;
+		if(items&&key&&(keys=realloc(c->keys,cap*sizeof(*keys))))c->keys=keys;
+		if(!items||(key&&!keys)){
+			cfg_free(item);
+			return false;
+		}
+		c->cap=cap;
 	}
 	if(key&&!(c->keys[c->count]=strdup(key))){
 		cfg_free(item);
@@ -80,21 +85,23 @@ const cfg*cfg_get(const cfg*map,const char*key){
 	return i<0?NULL:map->items[i];
 }
 
-void cfg_merge(cfg*base,const cfg*over){
-	if(!base||!over||base->kind!=CFG_MAP||over->kind!=CFG_MAP)return;
+bool cfg_merge(cfg*base,const cfg*over){
+	if(!base||!over||base->kind!=CFG_MAP||over->kind!=CFG_MAP)return true;
 	for(size_t i=0;i<over->count;i++){
 		ssize_t at=cfg_index(base,over->keys[i]);
 		cfg*item;
 		if(at>=0&&base->items[at]->kind==CFG_MAP&&over->items[i]->kind==CFG_MAP){
-			cfg_merge(base->items[at],over->items[i]);
+			if(!cfg_merge(base->items[at],over->items[i]))return false;
 			continue;
 		}
-		if(!(item=cfg_dup(over->items[i])))continue;
+		// a key a drop-in sets, lost, would leave the unit as it was without it: as one that drops privileges
+		if(!(item=cfg_dup(over->items[i])))return false;
 		if(at>=0){
 			cfg_free(base->items[at]);
 			base->items[at]=item;
-		}else (void)cfg_add(base,over->keys[i],item);
+		}else if(!cfg_add(base,over->keys[i],item))return false;
 	}
+	return true;
 }
 
 const char*cfg_str(const cfg*c){
@@ -137,19 +144,18 @@ bool cfg_seconds(const cfg*c,uint64_t*ms){
 }
 
 char**cfg_strings(const cfg*c){
-	char**v=calloc(1,sizeof(*v));
-	if(!v||!c||c->kind==CFG_NULL)return v;
-	if(c->kind==CFG_SCALAR)return strv_add(v,c->value);
-	if(c->kind!=CFG_LIST){
+	char**v;
+	if(!c||c->kind==CFG_NULL)return calloc(1,sizeof(char*));
+	if(c->kind==CFG_SCALAR){
+		if((v=calloc(1,sizeof(*v))))v=strv_add(v,c->value);
+		return v;
+	}
+	if(c->kind!=CFG_LIST)return NULL;
+	// all at once, as long as the list is
+	if(!(v=calloc(c->count+1,sizeof(*v))))return NULL;
+	for(size_t i=0;i<c->count;i++)if(c->items[i]->kind!=CFG_SCALAR||!(v[i]=strdup(c->items[i]->value))){
 		strv_free(v);
 		return NULL;
-	}
-	for(size_t i=0;i<c->count&&v;i++){
-		if(c->items[i]->kind!=CFG_SCALAR){
-			strv_free(v);
-			return NULL;
-		}
-		v=strv_add(v,c->items[i]->value);
 	}
 	return v;
 }
@@ -166,14 +172,36 @@ static bool yaml_null(const yaml_node_t*node){
 /*
  * An alias is the node it names, so a document of a few lines can name
  * one node an exponential number of times: what it takes to copy is
- * counted, budget nodes at most.
+ * counted, nodes and the bytes of their text both, as a long scalar named
+ * often takes as much as many nodes do.
  */
 #define CFG_NODES_MAX 100000
+#define CFG_BYTES_MAX (16u<<20)
+/*
+ * As many keys as a map has, and items as a list has: every key is looked
+ * for among those before it, which for many takes as long as their count
+ * squared, and a unit has no use for more.
+ */
+#define CFG_KEYS_MAX 4096
+#define CFG_ITEMS_MAX 65536
 
-static cfg*from_yaml(yaml_document_t*doc,yaml_node_t*node,int depth,size_t*budget){
+typedef struct cfg_budget{
+	size_t nodes;
+	size_t bytes;
+}cfg_budget;
+
+// a node, and text of len bytes, taken from what is left; false when there is not that much
+static bool spend(cfg_budget*b,size_t len){
+	if(!b->nodes||len>=b->bytes)return false;
+	b->nodes--;
+	b->bytes-=len+1;
+	return true;
+}
+
+static cfg*from_yaml(yaml_document_t*doc,yaml_node_t*node,int depth,cfg_budget*budget){
 	cfg*c;
-	if(!node||depth>CFG_DEPTH||!*budget)return NULL;
-	--*budget;
+	if(!node||depth>CFG_DEPTH)return NULL;
+	if(!spend(budget,node->type==YAML_SCALAR_NODE?node->data.scalar.length:0))return NULL;
 	switch(node->type){
 		case YAML_SCALAR_NODE:
 			if(yaml_null(node))return cfg_new(CFG_NULL,(int)node->start_mark.line+1);
@@ -184,6 +212,7 @@ static cfg*from_yaml(yaml_document_t*doc,yaml_node_t*node,int depth,size_t*budge
 			}
 			return c;
 		case YAML_SEQUENCE_NODE:
+			if(node->data.sequence.items.top-node->data.sequence.items.start>CFG_ITEMS_MAX)return NULL;
 			if(!(c=cfg_new(CFG_LIST,(int)node->start_mark.line+1)))return NULL;
 			for(yaml_node_item_t*i=node->data.sequence.items.start;i<node->data.sequence.items.top;i++){
 				cfg*item=from_yaml(doc,yaml_document_get_node(doc,*i),depth+1,budget);
@@ -194,11 +223,14 @@ static cfg*from_yaml(yaml_document_t*doc,yaml_node_t*node,int depth,size_t*budge
 			}
 			return c;
 		case YAML_MAPPING_NODE:
+			if(node->data.mapping.pairs.top-node->data.mapping.pairs.start>CFG_KEYS_MAX)return NULL;
 			if(!(c=cfg_new(CFG_MAP,(int)node->start_mark.line+1)))return NULL;
 			for(yaml_node_pair_t*p=node->data.mapping.pairs.start;p<node->data.mapping.pairs.top;p++){
 				yaml_node_t*key=yaml_document_get_node(doc,p->key);
 				cfg*item;
-				if(!key||key->type!=YAML_SCALAR_NODE||cfg_index(c,(const char*)key->data.scalar.value)>=0){
+				// a key is text copied as well, however often it is named through an alias
+				if(!key||key->type!=YAML_SCALAR_NODE||!spend(budget,key->data.scalar.length)||
+					cfg_index(c,(const char*)key->data.scalar.value)>=0){
 					cfg_free(c);
 					return NULL;
 				}
@@ -228,12 +260,31 @@ cfg*cfg_load_yaml(const char*text,size_t len,char*error,size_t elen){
 		return NULL;
 	}
 	if(yaml_document_get_root_node(&doc)){
-		size_t budget=CFG_NODES_MAX;
-		if(!(c=from_yaml(&doc,yaml_document_get_root_node(&doc),0,&budget)))
-			snprintf(error,elen,budget?"too deep, a key twice, or a key that is not a scalar":
-				"more than %d nodes, aliases counted as often as named",CFG_NODES_MAX);
+		cfg_budget budget={CFG_NODES_MAX,CFG_BYTES_MAX};
+		if(!(c=from_yaml(&doc,yaml_document_get_root_node(&doc),0,&budget))){
+			if(!budget.nodes||budget.bytes<=1)snprintf(error,elen,"more than %d nodes or %u bytes, aliases counted as often as named",
+				CFG_NODES_MAX,CFG_BYTES_MAX);
+			else snprintf(error,elen,"too deep, a key twice, a key that is not a scalar, or more than %d keys or %d items in one",
+				CFG_KEYS_MAX,CFG_ITEMS_MAX);
+		}
 	}else if(!(c=cfg_new(CFG_NULL,1)))snprintf(error,elen,"out of memory");
 	yaml_document_delete(&doc);
+	/*
+	 * One document to a file: what follows a second would be dropped
+	 * without a word, mistakes in it and all.
+	 */
+	if(c&&yaml_parser_load(&parser,&doc)){
+		if(yaml_document_get_root_node(&doc)){
+			snprintf(error,elen,"line %zu: a second document, where a file has one",parser.mark.line+1);
+			cfg_free(c);
+			c=NULL;
+		}
+		yaml_document_delete(&doc);
+	}else if(c&&parser.error!=YAML_NO_ERROR){
+		snprintf(error,elen,"line %zu: %s",parser.problem_mark.line+1,parser.problem?:"bad YAML");
+		cfg_free(c);
+		c=NULL;
+	}
 	yaml_parser_delete(&parser);
 	return c;
 }
@@ -249,8 +300,10 @@ static cfg*from_json(const cJSON*j,int depth){
 		bool map=cJSON_IsObject(j);
 		if(!(c=cfg_new(map?CFG_MAP:CFG_LIST,0)))return NULL;
 		for(const cJSON*i=j->child;i;i=i->next){
-			cfg*item=from_json(i,depth+1);
-			if(!item||(map&&cfg_index(c,i->string)>=0)||!cfg_add(c,map?i->string:NULL,item)){
+			cfg*item;
+			// as for YAML: so many keys are looked for among each other for too long
+			if(c->count>=(map?CFG_KEYS_MAX:CFG_ITEMS_MAX)||(map&&cfg_index(c,i->string)>=0)||
+				!(item=from_json(i,depth+1))||!cfg_add(c,map?i->string:NULL,item)){
 				cfg_free(c);
 				return NULL;
 			}
@@ -280,7 +333,7 @@ static cfg*cfg_load_json(const char*text,char*error,size_t elen){
 		snprintf(error,elen,"bad JSON near '%.16s'",cJSON_GetErrorPtr()?:"");
 		return NULL;
 	}
-	if(!(c=from_json(j,0)))snprintf(error,elen,"too deep or a key twice");
+	if(!(c=from_json(j,0)))snprintf(error,elen,"too deep, a key twice, or more than %d keys or %d items in one",CFG_KEYS_MAX,CFG_ITEMS_MAX);
 	cJSON_Delete(j);
 	return c;
 }
@@ -292,7 +345,7 @@ static bool ends_with(const char*s,const char*suffix){
 
 cfg*cfg_load_file(const char*path,char*error,size_t len){
 	size_t size;
-	char*text=read_text(path,&size);
+	char*text=read_config(path,&size);
 	cfg*c;
 	if(!text){
 		snprintf(error,len,"%s",strerror(errno));

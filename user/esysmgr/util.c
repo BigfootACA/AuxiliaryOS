@@ -142,40 +142,70 @@ bool mounted_at(const char*path,char*source,size_t slen,char*fstype,size_t flen)
 	return found;
 }
 
-char*read_text(const char*path,size_t*len){
+// all of fd, which it closes, up to max bytes: EFBIG past that
+static char*read_all(int fd,size_t*len,size_t max){
 	size_t cap=4096,used=0;
 	char*buf=NULL;
-	int fd=open(path,O_RDONLY|O_CLOEXEC);
-	if(fd<0)return NULL;
+	int e=0;
 	for(;;){
 		ssize_t n;
 		char*grown;
 		if(used+1>=cap||!buf){
 			if(buf)cap*=2;
 			if(!(grown=realloc(buf,cap))){
-				free(buf);
-				close(fd);
-				errno=ENOMEM;
-				return NULL;
+				e=ENOMEM;
+				break;
 			}
 			buf=grown;
 		}
 		n=read(fd,buf+used,cap-used-1);
 		if(n<0&&errno==EINTR)continue;
 		if(n<0){
-			int e=errno;
-			free(buf);
-			close(fd);
-			errno=e;
-			return NULL;
+			e=errno;
+			break;
 		}
 		if(!n)break;
-		used+=(size_t)n;
+		if((used+=(size_t)n)>max){
+			e=EFBIG;
+			break;
+		}
 	}
 	close(fd);
+	if(e){
+		free(buf);
+		errno=e;
+		return NULL;
+	}
 	buf[used]=0;
 	if(len)*len=used;
 	return buf;
+}
+
+char*read_text(const char*path,size_t*len){
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	return fd<0?NULL:read_all(fd,len,(size_t)-1);
+}
+
+// as large as a unit file, or a list of them, may be
+#define CONFIG_MAX (4u<<20)
+
+char*read_config(const char*path,size_t*len){
+	struct stat st;
+	int fd,e=0;
+	/*
+	 * Not waiting at the open, as for a FIFO with no writer, and only a
+	 * file, as one that is a link to /dev/zero would be read for good; read
+	 * through what was looked at, not whatever the path names by then.
+	 */
+	if((fd=open(path,O_RDONLY|O_CLOEXEC|O_NONBLOCK|O_NOCTTY))<0)return NULL;
+	if(fstat(fd,&st)<0)e=errno;
+	else if(!S_ISREG(st.st_mode))e=EINVAL;
+	if(e){
+		close(fd);
+		errno=e;
+		return NULL;
+	}
+	return read_all(fd,len,CONFIG_MAX);
 }
 
 int write_text(const char*path,const char*text){
@@ -202,20 +232,41 @@ static int compare_names(const void*a,const void*b){
 char**list_dir(const char*path){
 	char buf[2048];
 	char**v;
-	ssize_t n;
-	int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	size_t count=0,cap=16;
+	ssize_t n=0;
+	int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC),e=0;
 	if(fd<0)return NULL;
-	if(!(v=calloc(1,sizeof(*v)))){
+	if(!(v=calloc(cap+1,sizeof(*v)))){
 		close(fd);
+		errno=ENOMEM;
 		return NULL;
 	}
-	while(v&&(n=getdents64(fd,buf,sizeof(buf)))>0)for(ssize_t off=0;off<n&&v;){
+	// names added with room made twice as large each time
+	while(!e&&(n=getdents64(fd,buf,sizeof(buf)))>0)for(ssize_t off=0;off<n&&!e;){
 		struct linux_dirent64*d=(void*)(buf+off);
 		off+=d->reclen;
-		if(strcmp(d->name,".")&&strcmp(d->name,".."))v=strv_add(v,d->name);
+		if(!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
+		if(count==cap){
+			char**grown=realloc(v,(cap*2+1)*sizeof(*v));
+			if(!grown){
+				e=ENOMEM;
+				break;
+			}
+			v=grown;
+			cap*=2;
+		}
+		if(!(v[count]=strdup(d->name)))e=ENOMEM;
+		else v[++count]=NULL;
 	}
+	// a folder that could not be read to its end is no folder of fewer names
+	if(!e&&n<0)e=errno;
 	close(fd);
-	if(v)qsort(v,strv_len(v),sizeof(*v),compare_names);
+	if(e){
+		strv_free(v);
+		errno=e;
+		return NULL;
+	}
+	qsort(v,count,sizeof(*v),compare_names);
 	return v;
 }
 

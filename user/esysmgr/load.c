@@ -384,6 +384,11 @@ static bool has_extension(const char*file,char*stem,size_t len){
 	return false;
 }
 
+// a folder that is not there, rather than one that could not be read, which is no folder of nothing
+static bool gone(int e){
+	return e==ENOENT||e==ENOTDIR;
+}
+
 // a unit file's document with its drop-ins merged in
 static cfg*load_with_dropins(loading*ld,const char*path){
 	char dir[600],part[900],error[256];
@@ -394,10 +399,18 @@ static cfg*load_with_dropins(loading*ld,const char*path){
 		return NULL;
 	}
 	snprintf(dir,sizeof(dir),"%s.d",path);
-	if(!(names=list_dir(dir)))return doc;
+	if(!(names=list_dir(dir))){
+		int e=errno;
+		if(gone(e))return doc;
+		// its drop-ins unread, it would be what it is without them, as one that drops privileges no longer
+		snprintf(ld->error,ld->len,"%s: %s",dir,strerror(e));
+		cfg_free(doc);
+		return NULL;
+	}
 	for(size_t i=0;names[i];i++){
 		char stem[256];
 		cfg*over;
+		bool merged;
 		if(!has_extension(names[i],stem,sizeof(stem)))continue;
 		snprintf(part,sizeof(part),"%s/%s",dir,names[i]);
 		if(!(over=cfg_load_file(part,error,sizeof(error)))){
@@ -406,19 +419,28 @@ static cfg*load_with_dropins(loading*ld,const char*path){
 			doc=NULL;
 			break;
 		}
-		cfg_merge(doc,over);
+		merged=cfg_merge(doc,over);
 		cfg_free(over);
+		if(!merged){
+			snprintf(ld->error,ld->len,"%s: out of memory",part);
+			cfg_free(doc);
+			doc=NULL;
+			break;
+		}
 	}
 	strv_free(names);
 	return doc;
 }
 
+/*
+ * A unit file masked: /dev/null, however the link to it is written, or an
+ * empty file, as either says there is nothing to it.
+ */
 static bool masked(const char*path){
-	char target[64];
-	ssize_t n=readlink(path,target,sizeof(target)-1);
-	if(n<0)return false;
-	target[n]=0;
-	return !strcmp(target,"/dev/null");
+	struct stat st,null;
+	if(stat(path,&st)<0)return false;
+	if(S_ISREG(st.st_mode))return !st.st_size;
+	return S_ISCHR(st.st_mode)&&!stat("/dev/null",&null)&&st.st_rdev==null.st_rdev;
 }
 
 // the units folder of dir: unit files, masks and link folders
@@ -426,7 +448,13 @@ static int load_units_dir(loading*ld,const char*dir){
 	char path[600],stem[256];
 	char**names=list_dir(dir);
 	int r=0;
-	if(!names)return 0;
+	if(!names){
+		int e=errno;
+		if(gone(e))return 0;
+		// every unit in it would go, as if its file were no more
+		snprintf(ld->error,ld->len,"%s: %s",dir,strerror(e));
+		return bad_file(ld,e);
+	}
 	for(size_t i=0;names[i]&&!r;i++){
 		cfg*doc;
 		snprintf(path,sizeof(path),"%s/%s",dir,names[i]);
@@ -456,7 +484,13 @@ static int load_units_dir(loading*ld,const char*dir){
 		if(!dot||!dep_key(dot+1,&kind,&reverse))continue;
 		*dot=0;
 		if(!name_ok(names[i])||!(links=list_dir(path))){
+			int e=name_ok(names[i])&&!gone(errno)?errno:0;
 			*dot='.';
+			// the dependencies it says would go with it
+			if(e){
+				snprintf(ld->error,ld->len,"%s: %s",path,strerror(e));
+				r=bad_file(ld,e);
+			}
 			continue;
 		}
 		for(size_t j=0;links[j]&&!r;j++){
@@ -589,6 +623,8 @@ int unit_enable(const char*name,bool enable,char*error,size_t len){
 		snprintf(error,len,"no unit %s",name);
 		return ENOENT;
 	}
+	// as its file says now: a reload staged that for when it is down
+	if(u->pending)u=u->pending;
 	if(!u->install_wanted_by&&!u->install_required_by){
 		snprintf(error,len,"%s says nothing to be enabled by under install:",name);
 		return EINVAL;
