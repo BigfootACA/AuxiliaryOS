@@ -909,6 +909,36 @@ int gui_window_client_manager_snapshot(
 	return 0;
 }
 
+int gui_window_client_manager_capture(
+	gui_window_client*client,uint32_t format,void*buffer,size_t capacity,
+	struct window_ioctl_manager_capture*result
+){
+	struct window_ioctl_manager_capture request={
+		.version=WINDOW_ABI_VERSION,
+		.format=format,
+		.data=(uintptr_t)buffer,
+		.capacity=buffer?capacity:0,
+	};
+	uint64_t size;
+	if(!result){errno=EINVAL;return -1;}
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(client->caps_valid&&!(client->caps.features&WINDOW_FEATURE_MANAGER_CAPTURE)){
+		errno=ENOTSUP;
+		return -1;
+	}
+	if(gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_CAPTURE,&request)<0)return -1;
+	size=(uint64_t)request.stride*request.height;
+	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.format!=format||
+		!request.width||!request.height||request.stride<request.width||
+		request.data!=(uintptr_t)buffer||request.copied!=(buffer?size:0)||
+		request.reserved[0]||request.reserved[1]||request.reserved[2]||request.reserved[3]){
+		errno=EPROTO;
+		return -1;
+	}
+	*result=request;
+	return 0;
+}
+
 int gui_window_client_manager_activate(
 	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
 ){

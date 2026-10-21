@@ -321,6 +321,8 @@ extern int wm_snapshot_capture(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t height,
 	wm_snapshot*snapshot
 );
+extern int wm_screenshot_capture(wm_state*state,wm_snapshot*snapshot);
+extern void wm_sleep_ms(int milliseconds);
 extern void wm_snapshot_release(wm_snapshot*snapshot);
 
 #endif

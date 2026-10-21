@@ -54,6 +54,10 @@ extern int gui_wm_client_snapshot(
 	const char*socket_path,uint32_t window_id,uint32_t width,uint32_t height,
 	void*pixels,size_t capacity,struct wm_snapshot_info*result
 );
+/* The whole output as shown, in BGRA8888 rows of result->stride bytes; free *pixels when done. */
+extern int gui_wm_client_screenshot(
+	const char*socket_path,void**pixels,struct wm_snapshot_info*result
+);
 
 #ifdef __cplusplus
 }

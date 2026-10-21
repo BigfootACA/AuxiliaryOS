@@ -279,7 +279,7 @@ static int mock_ioctl(
 						WINDOW_FEATURE_BORDER|WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
 						WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
 						WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY|
-						WINDOW_FEATURE_MANAGER_SNAPSHOT|
+						WINDOW_FEATURE_MANAGER_SNAPSHOT|WINDOW_FEATURE_MANAGER_CAPTURE|
 						WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
 				.output_index=WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
 				.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
@@ -388,6 +388,19 @@ static int mock_ioctl(
 				snapshot->copied=size;
 				snapshot->frame=91;
 				snapshot->generation=13;
+				return 0;
+			}
+			case WINDOW_IOC_MANAGER_CAPTURE:{
+				/* A 3x2 output whose rows are padded to 16 bytes. */
+				struct window_ioctl_manager_capture*capture=value;
+				if(capture->format!=WINDOW_FORMAT_BGRA8888){errno=ENOTSUP;return -1;}
+				capture->width=3;
+				capture->height=2;
+				capture->stride=16;
+				if(!capture->data)return 0;
+				if(capture->capacity<32U){errno=ENOSPC;return -1;}
+				memset((void*)(uintptr_t)capture->data,0x6b,32);
+				capture->copied=32;
 				return 0;
 			}
 			case WINDOW_IOC_CLIPBOARD_SET:return mock_clipboard_set(state,value);
@@ -662,8 +675,10 @@ static void test_clipboard(gui_window_client*client){
 static void test_manager(gui_window_client*client){
 	struct window_ioctl_manager status={0};
 	struct window_ioctl_manager_snapshot snapshot={0};
+	struct window_ioctl_manager_capture capture={0};
 	struct window_ioctl_window window={0};
 	uint8_t pixels[4U*3U*2U]={0};
+	uint8_t screen[32]={0};
 	check(gui_window_client_set_title(client,"Desktop Shell")==0&&
 		!strcmp(mock.title,"Desktop Shell"),"title wrapper submits a bounded application title");
 	check(gui_window_client_manager_claim(client,&status)==0&&client->manager_claimed&&
@@ -682,6 +697,15 @@ static void test_manager(gui_window_client*client){
 	)==0&&snapshot.stride==12&&snapshot.copied==sizeof(pixels)&&snapshot.frame==91&&
 		pixels[0]==0x5a&&mock.last_manager_snapshot.id==52,
 		"manager snapshot copies a bounded generation-stamped BGRA preview");
+	check(gui_window_client_manager_capture(client,WINDOW_FORMAT_BGRA8888,NULL,0,&capture)==0&&
+		capture.width==3&&capture.height==2&&capture.stride==16&&!capture.copied,
+		"manager capture without a buffer reports the output size and stride");
+	check(gui_window_client_manager_capture(
+		client,WINDOW_FORMAT_BGRA8888,screen,sizeof(screen),&capture
+	)==0&&capture.copied==sizeof(screen)&&screen[0]==0x6b&&screen[31]==0x6b,
+		"manager capture copies every padded row of the output");
+	check(gui_window_client_manager_capture(client,WINDOW_FORMAT_BGRA8888,screen,16,&capture)<0&&
+		errno==ENOSPC,"manager capture refuses a buffer smaller than the output");
 	check(gui_window_client_manager_activate(client,52,true,41)==0&&
 		mock.last_manager_action.action==WINDOW_MANAGER_ACTIVATE&&
 		mock.last_manager_action.value==WINDOW_MANAGER_ACTIVATE_DESKTOP&&

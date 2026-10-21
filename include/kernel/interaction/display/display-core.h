@@ -220,6 +220,11 @@ extern int display_mode_current(device*dev,size_t*index,display_mode*mode);
 extern int display_mode_set(device*dev,size_t index);
 extern int display_refresh(device*dev);
 extern int display_refresh_area(device*dev,const area*dirty);
+/* Compose every visible layer, overlays included, into a buffer of the output's current size; ESTALE if it changed. */
+extern int display_capture(
+	device*dev,void*buffer,size_t buffer_size,
+	size_t width,size_t height,size_t stride,color_format format
+);
 extern bool display_has_hardware_layers(device*dev);
 extern int display_layer_create(
 	device*dev,display_layer**layer,uint32_t id,void*buffer,

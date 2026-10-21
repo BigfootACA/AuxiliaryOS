@@ -19,6 +19,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/fs/filesystem.h>
 #include<kernel/mm/vma.h>
+#include<kernel/interaction/display/display.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
@@ -29,6 +30,7 @@ _Static_assert(sizeof(struct window_ioctl_manager)==48,"window manager ABI");
 _Static_assert(sizeof(struct window_ioctl_window)==144,"window query ABI");
 _Static_assert(sizeof(struct window_ioctl_manager_action)==64,"window manager action ABI");
 _Static_assert(sizeof(struct window_ioctl_manager_snapshot)==96,"window manager snapshot ABI");
+_Static_assert(sizeof(struct window_ioctl_manager_capture)==80,"window manager capture ABI");
 _Static_assert(sizeof(struct window_event_manager)==96,"window manager event ABI");
 
 static int window_manager_copy_from(
@@ -503,6 +505,21 @@ out:
 	return r;
 }
 
+static int window_manager_format(uint32_t value,color_format*format){
+	switch(value){
+	case WINDOW_FORMAT_RGB565:*format=FORMAT_RGB565;break;
+	case WINDOW_FORMAT_BGR565:*format=FORMAT_BGR565;break;
+	case WINDOW_FORMAT_RGB888:*format=FORMAT_RGB888;break;
+	case WINDOW_FORMAT_BGR888:*format=FORMAT_BGR888;break;
+	case WINDOW_FORMAT_ARGB8888:*format=FORMAT_ARGB8888;break;
+	case WINDOW_FORMAT_ABGR8888:*format=FORMAT_ABGR8888;break;
+	case WINDOW_FORMAT_BGRA8888:*format=FORMAT_BGRA8888;break;
+	case WINDOW_FORMAT_RGBA8888:*format=FORMAT_RGBA8888;break;
+	default:RET(ENOTSUP);
+	}
+	return 0;
+}
+
 static int window_manager_snapshot(
 	window_file*opened,uint64_t value,mm_struct*mm
 ){
@@ -522,17 +539,7 @@ static int window_manager_snapshot(
 		request.height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
 		(uint64_t)request.width*request.height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS)RET(E2BIG);
 	CHKRET(window_manager_require(opened));
-	switch(request.format){
-	case WINDOW_FORMAT_RGB565:format=FORMAT_RGB565;break;
-	case WINDOW_FORMAT_BGR565:format=FORMAT_BGR565;break;
-	case WINDOW_FORMAT_RGB888:format=FORMAT_RGB888;break;
-	case WINDOW_FORMAT_BGR888:format=FORMAT_BGR888;break;
-	case WINDOW_FORMAT_ARGB8888:format=FORMAT_ARGB8888;break;
-	case WINDOW_FORMAT_ABGR8888:format=FORMAT_ABGR8888;break;
-	case WINDOW_FORMAT_BGRA8888:format=FORMAT_BGRA8888;break;
-	case WINDOW_FORMAT_RGBA8888:format=FORMAT_RGBA8888;break;
-	default:RET(ENOTSUP);
-	}
+	CHKRET(window_manager_format(request.format,&format));
 	bytes=color_format_bytes(format);
 	if(!bytes||request.width>SIZE_MAX/bytes)RET(EOVERFLOW);
 	stride=(size_t)request.width*bytes;
@@ -567,6 +574,43 @@ out:
 	return r;
 }
 
+static int window_manager_capture(
+	window_file*opened,uint64_t value,mm_struct*mm
+){
+	struct window_ioctl_manager_capture request;
+	color_format format;
+	screen*output;
+	void*buffer;
+	size_t bytes,width,height,stride,size;
+	int r;
+	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
+	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.copied||
+		request.reserved[0]||request.reserved[1]||request.reserved[2]||request.reserved[3])RET(EINVAL);
+	CHKRET(window_manager_require(opened));
+	CHKRET(window_manager_format(request.format,&format));
+	if(!(output=display_get_screen(opened->device->display)))RET(ENODEV);
+	width=output->width,height=output->height;
+	display_put_screen(output);
+	bytes=color_format_bytes(format);
+	if(!bytes||!width||!height||width>UINT32_MAX/bytes||height>UINT32_MAX)RET(EOVERFLOW);
+	stride=width*bytes;
+	if(height>SIZE_MAX/stride)RET(EOVERFLOW);
+	size=height*stride;
+	request.width=(uint32_t)width;
+	request.height=(uint32_t)height;
+	request.stride=(uint32_t)stride;
+	if(request.data){
+		if(request.capacity<size)RET(ENOSPC);
+		if(!(buffer=malloc(size)))RET(ENOMEM);
+		r=display_capture(opened->device->display,buffer,size,width,height,stride,format);
+		if(!r)r=window_manager_copy_to(mm,request.data,buffer,size);
+		free(buffer);
+		if(r)RET(r);
+		request.copied=size;
+	}
+	return window_manager_copy_to(mm,value,&request,sizeof(request));
+}
+
 static int window_manager_set_title(
 	window_file*opened,uint64_t value,mm_struct*mm
 ){
@@ -592,6 +636,7 @@ int window_device_manager_ioctl(
 		case WINDOW_IOC_MANAGER_WINDOW:return window_manager_window(opened,value,mm);
 		case WINDOW_IOC_MANAGER_ACTION:return window_manager_action(opened,value,mm);
 		case WINDOW_IOC_MANAGER_SNAPSHOT:return window_manager_snapshot(opened,value,mm);
+		case WINDOW_IOC_MANAGER_CAPTURE:return window_manager_capture(opened,value,mm);
 		default:RET(ENOTTY);
 	}
 }

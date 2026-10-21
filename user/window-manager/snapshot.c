@@ -48,6 +48,43 @@ int wm_snapshot_capture(
 	return 0;
 }
 
+/*
+ * The whole output at its own size. The kernel answers EBUSY while it is
+ * composing, and ESTALE when the mode changed after the size was asked, so
+ * both start over after a short wait.
+ */
+int wm_screenshot_capture(wm_state*state,wm_snapshot*snapshot){
+	struct window_ioctl_manager_capture captured;
+	unsigned spins=0;
+	size_t size;
+	if(!state||!snapshot){errno=EINVAL;return -1;}
+	memset(snapshot,0,sizeof(*snapshot));
+	for(;;){
+		if(gui_window_client_manager_capture(
+			&state->manager,WINDOW_FORMAT_BGRA8888,NULL,0,&captured
+		)<0)return -1;
+		size=(size_t)captured.stride*captured.height;
+		if(!(snapshot->pixels=malloc(size)))return -1;
+		if(gui_window_client_manager_capture(
+			&state->manager,WINDOW_FORMAT_BGRA8888,snapshot->pixels,size,&captured
+		)==0)break;
+		wm_snapshot_release(snapshot);
+		if((errno!=EBUSY&&errno!=ESTALE)||spins>=40U)return -1;
+		wm_sleep_ms(1);
+		spins++;
+	}
+	snapshot->info=(struct wm_snapshot_info){
+		.version=WM_SNAPSHOT_VERSION,
+		.size=sizeof(snapshot->info),
+		.format=WINDOW_FORMAT_BGRA8888,
+		.width=captured.width,
+		.height=captured.height,
+		.stride=captured.stride,
+		.data_size=captured.copied,
+	};
+	return 0;
+}
+
 void wm_snapshot_release(wm_snapshot*snapshot){
 	if(!snapshot)return;
 	free(snapshot->pixels);

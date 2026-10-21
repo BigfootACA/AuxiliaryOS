@@ -179,6 +179,11 @@ extern int gui_window_client_manager_snapshot(
 	uint32_t width,uint32_t height,uint32_t format,void*buffer,size_t capacity,
 	struct window_ioctl_manager_snapshot*result
 );
+/* The whole output as shown; a NULL buffer only reports its size and stride in result. */
+extern int gui_window_client_manager_capture(
+	gui_window_client*client,uint32_t format,void*buffer,size_t capacity,
+	struct window_ioctl_manager_capture*result
+);
 extern int gui_window_client_manager_activate(
 	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
 );

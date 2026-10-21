@@ -23,7 +23,6 @@
 #define WM_CHROME_TITLE_RESERVE shell_prefs_px(104U)
 
 static uint64_t wm_now_ms(void);
-static void wm_sleep_ms(int milliseconds);
 static int wm_manager_set_desktop(wm_state*state,uint32_t id,uint32_t desktop_id);
 
 /*
@@ -1931,15 +1930,22 @@ static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
 		reply=(struct wm_request){.type=WM_MSG_REPLY_END};
 		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 	}
-	if(request.type==WM_MSG_SNAPSHOT){
+	if(request.type==WM_MSG_SNAPSHOT||request.type==WM_MSG_SCREENSHOT){
 		wm_snapshot snapshot;
 		int result;
-		if(!request.window_id||!request.reserved[0]||!request.reserved[1])
-			return wm_ipc_send_err(client->fd,EINVAL);
-		if(wm_snapshot_capture(
-			state,request.window_id,request.reserved[0],request.reserved[1],
-			&snapshot
-		)<0)return wm_ipc_send_err(client->fd,errno);
+		if(request.type==WM_MSG_SCREENSHOT){
+			if(request.window_id||request.reserved[0]||request.reserved[1])
+				return wm_ipc_send_err(client->fd,EINVAL);
+			if(wm_screenshot_capture(state,&snapshot)<0)
+				return wm_ipc_send_err(client->fd,errno);
+		}else{
+			if(!request.window_id||!request.reserved[0]||!request.reserved[1])
+				return wm_ipc_send_err(client->fd,EINVAL);
+			if(wm_snapshot_capture(
+				state,request.window_id,request.reserved[0],request.reserved[1],
+				&snapshot
+			)<0)return wm_ipc_send_err(client->fd,errno);
+		}
 		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
 		result=wm_ipc_write_all(client->fd,&reply,sizeof(reply));
 		if(!result)result=wm_ipc_write_all(client->fd,&snapshot.info,sizeof(snapshot.info));
@@ -2117,7 +2123,7 @@ static uint64_t wm_now_ms(void){
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)(now.tv_nsec/1000000L);
 }
 
-static void wm_sleep_ms(int milliseconds){
+void wm_sleep_ms(int milliseconds){
 	struct timespec pause;
 	if(milliseconds<=0)return;
 	pause.tv_sec=milliseconds/1000;

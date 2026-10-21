@@ -907,6 +907,43 @@ static int display_screen_flush(screen*scr,const area*dirty){
 	return driver->ops->flush(display->dev,&composed);
 }
 
+/*
+ * What the screen shows, composed again in software: with hardware planes the
+ * output storage never holds the whole picture, and overlays such as the
+ * cursor are stamped only at flush. Layer dirty state is left for the next
+ * flush, so a capture changes nothing on the screen.
+ */
+int display_capture(
+	device*dev,void*buffer,size_t buffer_size,
+	size_t width,size_t height,size_t stride,color_format format
+){
+	int r;
+	area full;
+	screen output;
+	size_t count=0,shown=0;
+	uintn_t flags;
+	display_device*display=display_from_device(dev);
+	display_layer_snapshot*snapshots=NULL;
+	display_layer_view*views=NULL;
+	if(unlikely(!display))RET(ENODEV);
+	if(unlikely(!width||!height))RET(EINVAL);
+	if(unlikely(!display->layers_managed))RET(ENOTSUP);
+	flags=spinlock_lock_irqsave(&display->screen.lock);
+	r=display->screen.width!=width||display->screen.height!=height?ESTALE:0;
+	spinlock_unlock_irqrestore(&display->screen.lock,flags);
+	if(r)RET(r);
+	CHKRET(screen_init(&output,buffer,buffer_size,width,height,stride,format));
+	full=(area){{0,0},{width,height}};
+	CHKRET(display_snapshot_prepare(display,&full,&snapshots,&views,&count,true));
+	for(size_t i=0;i<count;i++)
+		if(views[i].info.state.visible&&views[i].info.state.opacity)views[shown++]=views[i];
+	r=display_software_compose(&output,views,shown,&full);
+	display_snapshot_release(display,snapshots,count,false,NULL);
+	free(views);
+	free(snapshots);
+	return r;
+}
+
 int display_device_init(
 	display_device*display,device*dev,
 	void*buffer,size_t buffer_length,

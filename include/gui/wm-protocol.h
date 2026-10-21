@@ -43,6 +43,8 @@
 #define WM_MSG_SNAPSHOT        19U
 #define WM_MSG_SET_WORKAREA    20U
 #define WM_MSG_ICON            21U
+/* The whole output as shown, at its own size: a wm_snapshot_info with window_id 0, then the pixels. */
+#define WM_MSG_SCREENSHOT      22U
 
 #define WM_ACTIVITY_VERSION 2U
 #define WM_SNAPSHOT_VERSION 1U

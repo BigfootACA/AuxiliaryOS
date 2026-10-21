@@ -4,23 +4,30 @@
 #include<errno.h>
 #include<poll.h>
 #include<stdbool.h>
+#include<stdlib.h>
 #include<string.h>
 #include<sys/socket.h>
 #include<sys/un.h>
 #include<unistd.h>
 
 #define WM_CLIENT_TIMEOUT_MS 250
+/* Composing a whole output again in software takes far longer than any other request. */
+#define WM_CLIENT_SCREENSHOT_TIMEOUT_MS 10000
 
-static int wm_wait(int fd,short events){
+static int wm_wait_for(int fd,short events,int timeout_ms){
 	struct pollfd p={.fd=fd,.events=events};
 	int ready;
-	do ready=poll(&p,1,WM_CLIENT_TIMEOUT_MS);
+	do ready=poll(&p,1,timeout_ms);
 	while(ready<0&&errno==EINTR);
 	if(ready==0){
 		errno=ETIMEDOUT;
 		return -1;
 	}
 	return ready<0?-1:0;
+}
+
+static int wm_wait(int fd,short events){
+	return wm_wait_for(fd,events,WM_CLIENT_TIMEOUT_MS);
 }
 
 static int wm_write_all(int fd,const void*buf,size_t size){
@@ -443,6 +450,58 @@ int gui_wm_client_snapshot(
 	return 0;
 fail:
 	saved=errno?errno:EIO;
+	(void)close(fd);
+	errno=saved;
+	return -1;
+}
+
+int gui_wm_client_screenshot(
+	const char*socket_path,void**pixels,struct wm_snapshot_info*result
+){
+	struct wm_request request={.type=WM_MSG_SCREENSHOT};
+	struct wm_request reply;
+	struct wm_snapshot_info info;
+	void*buffer=NULL;
+	int fd,saved;
+	if(!pixels||!result){errno=EINVAL;return -1;}
+	*pixels=NULL;
+	memset(result,0,sizeof(*result));
+	fd=wm_connect(socket_path?socket_path:WM_SOCKET_DEFAULT);
+	if(fd<0)return -1;
+	if(wm_write_all(fd,&request,sizeof(request))<0)goto fail;
+	if(wm_wait_for(fd,POLLIN,WM_CLIENT_SCREENSHOT_TIMEOUT_MS)<0)goto fail;
+	if(wm_read_all(fd,&reply,sizeof(reply))<0)goto fail;
+	if(reply.type==WM_MSG_REPLY_ERR){
+		saved=reply.window_id?(int)reply.window_id:EIO;
+		(void)close(fd);
+		errno=saved;
+		return -1;
+	}
+	if(reply.type!=WM_MSG_REPLY_OK||reply.window_id||reply.reserved[0]||reply.reserved[1]){
+		errno=EPROTO;
+		goto fail;
+	}
+	if(wm_read_all(fd,&info,sizeof(info))<0)goto fail;
+	if(info.version!=WM_SNAPSHOT_VERSION||info.size!=sizeof(info)||info.window_id||
+		info.format!=WINDOW_FORMAT_BGRA8888||!info.width||!info.height||
+		info.stride<info.width*4U||info.data_size!=(uint64_t)info.stride*info.height||
+		info.reserved0||info.reserved[0]||info.reserved[1]){
+		errno=EPROTO;
+		goto fail;
+	}
+	if(!(buffer=malloc((size_t)info.data_size)))goto fail;
+	if(wm_read_all(fd,buffer,(size_t)info.data_size)<0||wm_read_all(fd,&reply,sizeof(reply))<0)goto fail;
+	if(reply.type!=WM_MSG_REPLY_END||reply.window_id||reply.reserved[0]||reply.reserved[1]){
+		errno=EPROTO;
+		goto fail;
+	}
+	(void)close(fd);
+	*pixels=buffer;
+	*result=info;
+	return 0;
+fail:
+	saved=errno?errno:EIO;
+	free(buffer);
 	(void)close(fd);
 	errno=saved;
 	return -1;

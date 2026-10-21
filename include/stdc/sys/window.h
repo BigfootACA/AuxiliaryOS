@@ -54,6 +54,7 @@ enum window_pixel_format{
 #define WINDOW_FEATURE_NO_KEYBOARD_FOCUS UINT32_C(0x00004000)
 #define WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS UINT32_C(0x00008000)
 #define WINDOW_FEATURE_PHYSICAL_SIZE UINT32_C(0x00010000)
+#define WINDOW_FEATURE_MANAGER_CAPTURE UINT32_C(0x00020000)
 
 #define WINDOW_CREATE_VISIBLE           UINT32_C(0x00000001)
 #define WINDOW_CREATE_NO_INPUT          UINT32_C(0x00000002)
@@ -421,6 +422,24 @@ struct window_ioctl_manager_snapshot{
 	__aligned_u64 reserved[3];
 };
 
+/*
+ * The whole output as it is shown, at its own size. With data 0 only width,
+ * height and stride are filled in so the caller can size its buffer; when the
+ * mode changes before the copy the call fails with ESTALE.
+ */
+struct window_ioctl_manager_capture{
+	__u32 version;
+	__u32 flags;
+	__u32 format;
+	__u32 width;
+	__u32 height;
+	__u32 stride;
+	__aligned_u64 data;
+	__aligned_u64 capacity;
+	__aligned_u64 copied;
+	__aligned_u64 reserved[4];
+};
+
 struct window_ioctl_clipboard_set{
 	__u32 version;
 	__u32 flags;
@@ -652,6 +671,7 @@ struct window_event{
 #define WINDOW_IOC_MANAGER_WINDOW  _IOWR(WINDOW_IOC_MAGIC,0x23,struct window_ioctl_window)
 #define WINDOW_IOC_MANAGER_ACTION  _IOW(WINDOW_IOC_MAGIC,0x24,struct window_ioctl_manager_action)
 #define WINDOW_IOC_MANAGER_SNAPSHOT _IOWR(WINDOW_IOC_MAGIC,0x25,struct window_ioctl_manager_snapshot)
+#define WINDOW_IOC_MANAGER_CAPTURE _IOWR(WINDOW_IOC_MAGIC,0x26,struct window_ioctl_manager_capture)
 #define WINDOW_IOC_CLIPBOARD_SET   _IOWR(WINDOW_IOC_MAGIC,0x30,struct window_ioctl_clipboard_set)
 #define WINDOW_IOC_CLIPBOARD_QUERY _IOWR(WINDOW_IOC_MAGIC,0x31,struct window_ioctl_clipboard_status)
 #define WINDOW_IOC_CLIPBOARD_READ  _IOWR(WINDOW_IOC_MAGIC,0x32,struct window_ioctl_clipboard_read)
