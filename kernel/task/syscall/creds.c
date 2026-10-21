@@ -116,46 +116,59 @@ ID_GETTER(geteuid,euid)
 ID_GETTER(getgid,gid)
 ID_GETTER(getegid,egid)
 
+/*
+ * An id set: a process whose effective ids changed forgets its parent
+ * death signal, as on Linux, so the one who set it cannot have it sent to
+ * what it became.
+ */
+static intn_t ids_set(task*t,uint32_t euid,uint32_t egid,int r){
+	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
+	return -r;
+}
+
+// the effective ids before, kept apart from the call that may change them
+#define SET_IDS(t,call) ({uint32_t _euid=(t)->euid,_egid=(t)->egid;int _r=(call);ids_set((t),_euid,_egid,_r);})
+
 static intn_t sys_setuid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return -set_id(&t->uid,&t->euid,&t->suid,(uint32_t)id,t->euid==0);
+	return SET_IDS(t,set_id(&t->uid,&t->euid,&t->suid,(uint32_t)id,t->euid==0));
 }
 
 static intn_t sys_setgid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return -set_id(&t->gid,&t->egid,&t->sgid,(uint32_t)id,t->euid==0);
+	return SET_IDS(t,set_id(&t->gid,&t->egid,&t->sgid,(uint32_t)id,t->euid==0));
 }
 
 static intn_t sys_setreuid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return -set_re(&t->uid,&t->euid,&t->suid,(uint32_t)r,(uint32_t)e,t->euid==0);
+	return SET_IDS(t,set_re(&t->uid,&t->euid,&t->suid,(uint32_t)r,(uint32_t)e,t->euid==0));
 }
 
 static intn_t sys_setregid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return -set_re(&t->gid,&t->egid,&t->sgid,(uint32_t)r,(uint32_t)e,t->euid==0);
+	return SET_IDS(t,set_re(&t->gid,&t->egid,&t->sgid,(uint32_t)r,(uint32_t)e,t->euid==0));
 }
 
 static intn_t sys_setresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return -set_res(&t->uid,&t->euid,&t->suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0);
+	return SET_IDS(t,set_res(&t->uid,&t->euid,&t->suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0));
 }
 
 static intn_t sys_setresgid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
 	task*t=current_user();
 	(void)a3;(void)a4;(void)a5;
 	if(!t)return -ESRCH;
-	return -set_res(&t->gid,&t->egid,&t->sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0);
+	return SET_IDS(t,set_res(&t->gid,&t->egid,&t->sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0));
 }
 
 static intn_t sys_getresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){

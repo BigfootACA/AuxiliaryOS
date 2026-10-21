@@ -18,8 +18,14 @@
 struct task;
 typedef struct cgroup cgroup;
 
-// kernel/fs/cgroup/core.c: child starts in parent's group, or the root
-extern void cgroup_task_fork(struct task*child,struct task*parent);
+/*
+ * kernel/fs/cgroup/core.c: child starts in parent's group, or the root,
+ * and once it is started, cgroup_task_started is told what this returned:
+ * a group killed meanwhile kills it too, and a thread whose process moved
+ * meanwhile moves after it.
+ */
+extern uint64_t cgroup_task_fork(struct task*child,struct task*parent);
+extern void cgroup_task_started(struct task*child,struct task*parent,uint64_t forked);
 // a task ending no longer populates its group
 extern void cgroup_task_exit(struct task*t);
 // the task is freed: let go of its group

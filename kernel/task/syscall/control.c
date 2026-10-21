@@ -135,6 +135,7 @@ static uintn_t to_native(uint64_t v){
 static int do_prlimit(task*target,unsigned resource,const struct user_rlimit64*in,struct user_rlimit64*out){
 	task*cur=task_current();
 	struct task_rlimit*l;
+	list*lh;
 	if(resource>=TASK_RLIMITS)return EINVAL;
 	l=&target->rlimits[resource];
 	if(out)*out=(struct user_rlimit64){l->cur,l->max};
@@ -142,8 +143,25 @@ static int do_prlimit(task*target,unsigned resource,const struct user_rlimit64*i
 	if(in->cur>in->max)return EINVAL;
 	if(in->max>l->max&&cur&&cur->euid)return EPERM;
 	if(resource==TASK_RLIMIT_NOFILE&&in->max>FD_MAX&&in->max!=UINT64_MAX)return EPERM;
-	*l=(struct task_rlimit){in->cur,in->max};
+	// a process's limit, kept in each of its threads, so every one of them takes it
+	sched_lock_acquire();
+	if((lh=list_first(sched_tasks)))do{
+		container_val(t,lh,task,all);
+		if(t->tgid==target->tgid)t->rlimits[resource]=(struct task_rlimit){in->cur,in->max};
+	}while((lh=list_next(lh)));
+	sched_lock_release();
 	return 0;
+}
+
+/*
+ * Whether cur may read or change target's limits, as Linux has it: root,
+ * or one whose real ids are every one of target's, so a process made
+ * more privileged by a set-user-ID program is not reached by who ran it.
+ */
+static bool may_prlimit(const task*cur,const task*target){
+	if(!cur->euid)return true;
+	return cur->uid==target->uid&&cur->uid==target->euid&&cur->uid==target->suid&&
+		cur->gid==target->gid&&cur->gid==target->egid&&cur->gid==target->sgid;
 }
 
 static intn_t sys_prlimit64(uintn_t pid,uintn_t resource,uintn_t new_limit,uintn_t old_limit,uintn_t a4,uintn_t a5){
@@ -155,8 +173,7 @@ static intn_t sys_prlimit64(uintn_t pid,uintn_t resource,uintn_t new_limit,uintn
 	if(new_limit&&mm_copy_from_user(t->mm,&in,new_limit,sizeof(in)))return -EFAULT;
 	if(!pid)target=task_get(t);
 	else if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
-	// another process's, only as one could signal it
-	if(target!=t&&!signal_may_send(t,target,0))r=EPERM;
+	if(target!=t&&target->tgid!=t->tgid&&!may_prlimit(t,target))r=EPERM;
 	else r=do_prlimit(target,(unsigned)resource,new_limit?&in:NULL,&out);
 	task_put(target);
 	if(r)return -r;

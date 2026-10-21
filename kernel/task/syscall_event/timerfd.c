@@ -15,6 +15,8 @@
 #define TFD_TIMER_CANCEL_ON_SET 2
 
 #define NSEC 1000000000LL
+// seconds a timer is set to at most: about 146 years, half what nanoseconds hold
+#define TIMERFD_SEC_MAX (INT64_MAX/NSEC/2)
 
 struct user_itimerspec{
 	int64_t interval_sec;
@@ -87,14 +89,17 @@ static int timerfd_close(file*fo){
 static int timerfd_read(file*fo,void*buff,size_t len,size_t*reads){
 	timerfd*tf=fo->private;
 	uint64_t count=0;
+	int64_t now;
 	int r=0;
 	if(len<sizeof(count))return EINVAL;
 	spinlock_lock(&tf->lock);
-	while(!settle_locked(tf,mono_ns())){
-		int64_t left=tf->next?tf->next-mono_ns():0;
+	while(!settle_locked(tf,now=mono_ns())){
+		// from the same now it was settled at, and a wait of a millisecond at least
+		int64_t left=tf->next?tf->next-now:0;
+		uint64_t ms=(uint64_t)((left>0?left:0)+999999)/1000000;
 		if(has_bit(fo->flags,FILE_NONBLOCK))r=EAGAIN;
 		else if(!tf->next)r=wait_queue_wait_guarded(&tf->wq,&tf->lock);
-		else r=wait_queue_wait_guarded_timeout(&tf->wq,&tf->lock,(uint64_t)((left>0?left:0)+999999)/1000000);
+		else r=wait_queue_wait_guarded_timeout(&tf->wq,&tf->lock,ms?ms:1);
 		if(r==ETIMEDOUT)r=0;
 		if(r)break;
 	}
@@ -176,6 +181,9 @@ static intn_t sys_timerfd_settime(uintn_t fd,uintn_t flags,uintn_t new_value,uin
 	if(flags&~(uintn_t)(TFD_TIMER_ABSTIME|TFD_TIMER_CANCEL_ON_SET))return -EINVAL;
 	if(mm_copy_from_user(mm,&in,new_value,sizeof(in)))return -EFAULT;
 	if(in.value_sec<0||in.value_nsec<0||in.value_nsec>=NSEC||in.interval_sec<0||in.interval_nsec<0||in.interval_nsec>=NSEC)return -EINVAL;
+	// as good as never, and far enough from overflowing however it is added to
+	if(in.value_sec>TIMERFD_SEC_MAX)in.value_sec=TIMERFD_SEC_MAX;
+	if(in.interval_sec>TIMERFD_SEC_MAX)in.interval_sec=TIMERFD_SEC_MAX;
 	if(!(tf=timerfd_get((intn_t)fd,&fo)))return -EBADF;
 	value=in.value_sec*NSEC+in.value_nsec;
 	spinlock_lock(&tf->lock);

@@ -51,7 +51,8 @@ void ktimer_arm(ktimer*timer,uint64_t due){
 void ktimer_cancel(ktimer*timer){
 	spinlock_lock(&ktimer_lock);
 	unlink_locked(timer);
-	while(ktimer_running==timer)(void)wait_queue_wait_guarded(&ktimer_done,&ktimer_lock);
+	// a signal pending, as at exit, must not turn this into a spin holding the lock
+	while(ktimer_running==timer)(void)wait_queue_wait_guarded_uninterruptible(&ktimer_done,&ktimer_lock);
 	spinlock_unlock(&ktimer_lock);
 }
 

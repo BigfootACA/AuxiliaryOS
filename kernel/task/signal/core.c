@@ -47,6 +47,7 @@ static void signal_handlers_unref(signal_handlers*h){
  * Signals are few, and each woken reader looks at its own task.
  */
 wait_queue signal_readers=wait_queue_initiator("signalfd");
+spinlock signal_readers_lock=spinlock_initiator;
 
 signal_state*signal_state_new(void){
 	signal_state*s;
@@ -142,6 +143,12 @@ bool signal_default_is_fatal(int sig){
 	return !signal_default_is_ignore(sig);
 }
 
+bool signal_init_forced(int sig,int code){
+	if(code==SI_KERNEL)return sig==SIGKILL;
+	// the codes of a fault, raised in the task that faulted
+	return code>SI_USER&&code<SI_KERNEL;
+}
+
 bool signal_pending(task*t){
 	bool ret;
 	signal_state*s;
@@ -150,6 +157,30 @@ bool signal_pending(task*t){
 	ret=(s->pending&~s->blocked)!=0;
 	spinlock_unlock(&s->lock);
 	return ret;
+}
+
+bool signal_pending_effective(task*t){
+	signal_state*s;
+	uint64_t ready,ignored=0;
+	if(unlikely(!t||!(s=t->signals)))return false;
+	spinlock_lock(&s->lock);
+	ready=s->pending&~s->blocked;
+	spinlock_unlock(&s->lock);
+	if(!ready)return false;
+	spinlock_lock(&s->handlers->lock);
+	for(int sig=1;sig<=NSIG;sig++){
+		uint64_t handler=s->handlers->action[sig-1].handler;
+		if((ready&sigmask(sig))&&(handler==SIG_IGN||(handler==SIG_DFL&&signal_default_is_ignore(sig))))
+			ignored|=sigmask(sig);
+	}
+	spinlock_unlock(&s->handlers->lock);
+	if(ignored){
+		// dropped as delivery would drop them, unless blocked again meanwhile
+		spinlock_lock(&s->lock);
+		s->pending&=~(ignored&~s->blocked);
+		spinlock_unlock(&s->lock);
+	}
+	return (ready&~ignored)!=0;
 }
 
 void signal_defer_mask_restore(task*t,uint64_t saved){
@@ -218,12 +249,13 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	* for them at every point that consults the table.
 	*/
 	/*
-	 * Init cannot be stopped or killed from userspace: as on Linux, a
-	 * signal sent to it is only kept when it has a handler for it or has it
-	 * blocked, which is how it reads signals through a signalfd. A fault of
-	 * its own still kills it.
+	 * Init cannot be stopped or killed but by the kernel itself: as on
+	 * Linux, a signal sent to it is only kept when it has a handler for it
+	 * or has it blocked, which is how it reads signals through a signalfd,
+	 * whoever sent it, as a SIGPIPE the kernel raises. A fault of its own
+	 * still kills it, as does the kernel's SIGKILL.
 	 */
-	if(t->tgid==1&&code==SI_USER&&(sig==SIGKILL||sig==SIGSTOP))return 0;
+	if(t->tgid==1&&!signal_init_forced(sig,code)&&(sig==SIGKILL||sig==SIGSTOP))return 0;
 	spinlock_lock(&s->handlers->lock);
 	if(sig==SIGKILL||sig==SIGSTOP){
 		s->handlers->action[sig-1].handler=SIG_DFL;
@@ -232,7 +264,7 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	spinlock_unlock(&s->handlers->lock);
 	spinlock_lock(&s->lock);
 	if(sig==SIGKILL||sig==SIGSTOP)s->blocked&=~sigmask(sig);
-	if(t->tgid==1&&code==SI_USER&&disposition==SIG_DFL&&!(s->blocked&sigmask(sig))){
+	if(t->tgid==1&&!signal_init_forced(sig,code)&&disposition==SIG_DFL&&!(s->blocked&sigmask(sig))){
 		spinlock_unlock(&s->lock);
 		return 0;
 	}
@@ -260,12 +292,15 @@ int signal_send(task*t,int sig,int code,uint64_t addr){
 	if(code==SI_USER){
 		task*cur=task_current();
 		s->info[sig-1].kill.si_pid=cur?(int32_t)cur->pid:0;
+		s->info[sig-1].kill.si_uid=cur?cur->uid:0;
 	}else s->info[sig-1].fault.si_addr=addr;
 	// only an unblocked signal is worth interrupting a sleep for
 	wake=(s->pending&~s->blocked)!=0;
 	spinlock_unlock(&s->lock);
-	// a blocked one is what a signalfd waits for
+	// a blocked one is what a signalfd waits for, under the lock it waits with
+	spinlock_lock(&signal_readers_lock);
 	wait_queue_wake_all(&signal_readers);
+	spinlock_unlock(&signal_readers_lock);
 	/* SIGKILL must also release a task stopped by SIGSTOP. */
 	if(wake)signal_wake_up(t,sig==SIGKILL);
 	return 0;

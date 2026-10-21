@@ -37,8 +37,11 @@ static char*flatten_strings(char*const strings[],size_t*length){
 
 // a set-user-id or set-group-id program runs as its owner or group, the saved ids following
 static void exec_set_ids(task*t,const exec_image*image){
+	uint32_t euid=t->euid,egid=t->egid;
 	if(image->set_uid)t->euid=t->suid=image->uid;
 	if(image->set_gid)t->egid=t->sgid=image->gid;
+	// what it became is not sent the signal its parent's death was to send
+	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 }
 
 /*

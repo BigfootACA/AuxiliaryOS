@@ -179,6 +179,14 @@ extern void signal_state_exec(signal_state*s);
  * does even if its action is to terminate.
  */
 extern bool signal_pending(struct task*t);
+/*
+ * Whether a signal pending and not blocked does something once delivered:
+ * one that would only be ignored, as a blocked SIGCHLD a sigsuspend lets
+ * through, is dropped here instead.
+ */
+extern bool signal_pending_effective(struct task*t);
+// what init takes with no handler for it: a fault of its own, and the kernel's SIGKILL
+extern bool signal_init_forced(int sig,int code);
 extern void signal_defer_mask_restore(struct task*t,uint64_t saved);
 extern void signal_restore_deferred_mask(struct task*t);
 
@@ -192,8 +200,13 @@ extern int signal_send(struct task*t,int sig,int code,uint64_t addr);
 extern int signal_send_pgrp(int pgid,int sig);
 
 #if defined(HAVE_wait_queue)
-// kernel/task/signal/core.c: woken whenever a signal is posted to anyone, for signalfd
+/*
+ * kernel/task/signal/core.c: woken whenever a signal is posted to anyone,
+ * for signalfd, with signal_readers_lock held. A reader waits guarded by
+ * that lock, never by its signal_state's, which signal_pending takes.
+ */
 extern wait_queue signal_readers;
+extern spinlock signal_readers_lock;
 #endif
 
 /*

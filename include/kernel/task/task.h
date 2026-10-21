@@ -266,6 +266,8 @@ struct task{
 	bool child_subreaper;
 	// PR_SET_PDEATHSIG: the signal sent when the parent process ends, 0 for none
 	int pdeath_signal;
+	// its parent ended and pdeath_signal is yet to be sent, under sched_lock
+	bool pdeath_due;
 	// PR_SET_NO_NEW_PRIVS: exec never grants ids, kept across fork and exec
 	bool no_new_privs;
 	// its control group, referenced, NULL for the root; still counted in it until it ends

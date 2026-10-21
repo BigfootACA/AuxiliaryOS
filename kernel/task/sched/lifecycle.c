@@ -33,9 +33,10 @@ static pid_t orphan_heir_locked(task*t){
 
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
-	pid_t heirs[32];
+	// whom to tell of children that ended before t, all t's heir
+	pid_t tell_heir=0;
 	task*deaths[32];
-	size_t nheirs=0,ndeaths=0;
+	bool deaths_due=false;
 	task*parent;
 	mm_struct*mm;
 	fd_table*files;
@@ -126,17 +127,31 @@ static noreturn void task_exit_common(int code,int sig){
 				continue;
 			}
 			// one that ended already has to be told of to its new parent
-			if(c->pid==c->tgid&&c->state==TASK_ZOMBIE&&nheirs<ARRAY_SIZE(heirs))heirs[nheirs++]=heir;
-			// and one that asked to hear of its parent ending hears of it
-			else if(c->pdeath_signal&&ndeaths<ARRAY_SIZE(deaths)&&task_get(c))deaths[ndeaths++]=c;
+			if(c->pid==c->tgid&&c->state==TASK_ZOMBIE)tell_heir=heir;
+			// and one that asked to hear of its parent ending hears of it, once this is let go
+			else if(c->pdeath_signal)c->pdeath_due=deaths_due=true;
 		}while((l=list_next(l)));
 	}
 	sched_lock_release();
-	for(size_t i=0;i<ndeaths;i++){
-		(void)signal_send(deaths[i],deaths[i]->pdeath_signal,SI_KERNEL,0);
-		task_put(deaths[i]);
+	// in batches, however many children there were
+	while(deaths_due){
+		size_t n=0;
+		sched_lock_acquire();
+		if((l=list_first(sched_tasks)))do{
+			container_val(c,l,task,all);
+			if(c->pdeath_due&&task_get(c)){
+				c->pdeath_due=false;
+				deaths[n++]=c;
+			}
+		}while(n<ARRAY_SIZE(deaths)&&(l=list_next(l)));
+		sched_lock_release();
+		for(size_t i=0;i<n;i++){
+			(void)signal_send(deaths[i],deaths[i]->pdeath_signal,SI_KERNEL,0);
+			task_put(deaths[i]);
+		}
+		deaths_due=n==ARRAY_SIZE(deaths);
 	}
-	for(size_t i=0;i<nheirs;i++)if((parent=task_find_get(heirs[i]))){
+	if(tell_heir&&(parent=task_find_get(tell_heir))){
 		signal_send(parent,SIGCHLD,SI_USER,0);
 		task_put(parent);
 	}

@@ -42,6 +42,12 @@ struct cgroup{
 	size_t populated;
 	// bumped whenever populated goes from or to 0, which cgroup.events pollers wait for
 	uint64_t events;
+	/*
+	 * cgroup.kill on it: how many began, and how many are going on, for
+	 * a child forked meanwhile that the walk over tasks could not see
+	 */
+	uint64_t kills;
+	unsigned killing;
 	uint64_t id;
 	bool removed;
 	char name[FILE_NAME_MAX];

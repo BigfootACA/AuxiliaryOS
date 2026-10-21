@@ -108,6 +108,8 @@ extern void fd_unreserve(int fd);
 
 // kernel/task/fd.c: put a file in one specific slot, closing whatever was there
 extern int fd_install_at(int fd,file*f,uint32_t flags);
+// how many descriptors the current task may have: its RLIMIT_NOFILE, the table at most
+extern int fd_limit(void);
 
 // kernel/task/fd.c: release a descriptor, 0 or a positive errno
 extern int fd_close(int fd);

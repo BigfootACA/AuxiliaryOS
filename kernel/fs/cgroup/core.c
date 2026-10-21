@@ -54,7 +54,20 @@ static bool account_locked(cgroup*cg,long delta){
 	return changed;
 }
 
-void cgroup_task_fork(task*child,task*parent){
+// the kills begun on cg and above, any of which reaches cg
+static uint64_t kills_locked(cgroup*cg){
+	uint64_t n=0;
+	for(;cg;cg=cg->parent)n+=cg->kills;
+	return n;
+}
+
+static bool killing_locked(cgroup*cg){
+	for(;cg;cg=cg->parent)if(cg->killing)return true;
+	return false;
+}
+
+uint64_t cgroup_task_fork(task*child,task*parent){
+	uint64_t kills;
 	cgroup*cg;
 	bool changed;
 	spinlock_lock(&cgroup_lock);
@@ -62,8 +75,29 @@ void cgroup_task_fork(task*child,task*parent){
 	child->cgroup=cg==&cgroup_root?NULL:cgroup_get_locked(cg);
 	child->cgroup_live=true;
 	changed=account_locked(cg,1);
+	kills=kills_locked(cg);
 	spinlock_unlock(&cgroup_lock);
 	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	return kills;
+}
+
+void cgroup_task_started(task*child,task*parent,uint64_t forked){
+	cgroup*old=NULL,*to;
+	bool kill,changed=false;
+	spinlock_lock(&cgroup_lock);
+	// a thread goes where the rest of its process went while it was made
+	if(parent&&child->tgid==parent->tgid&&child->cgroup_live&&(to=of_locked(parent))!=of_locked(child)){
+		changed|=account_locked(of_locked(child),-1);
+		changed|=account_locked(to,1);
+		old=child->cgroup;
+		child->cgroup=to==&cgroup_root?NULL:cgroup_get_locked(to);
+	}
+	// a kill that began after it was counted in, or is still going, did not see it
+	kill=kills_locked(of_locked(child))!=forked||killing_locked(of_locked(child));
+	spinlock_unlock(&cgroup_lock);
+	cgroup_put(old);
+	if(changed)wait_queue_wake_all(&cgroup_events_wait);
+	if(kill&&child->tgid!=1)(void)signal_send(child,SIGKILL,SI_KERNEL,0);
 }
 
 void cgroup_task_exit(task*t){
@@ -213,13 +247,22 @@ int cgroup_attach(cgroup*cg,pid_t pid,bool thread){
 
 int cgroup_kill(cgroup*cg){
 	task**tasks;
-	size_t n=collect(0,false,cg,&tasks);
+	size_t n;
+	// told first: a child forked from here on, which the walk may miss, kills itself
+	spinlock_lock(&cgroup_lock);
+	cg->kills++;
+	cg->killing++;
+	spinlock_unlock(&cgroup_lock);
+	n=collect(0,false,cg,&tasks);
 	for(size_t i=0;i<n;i++){
 		// init is never killed this way
 		if(tasks[i]->tgid!=1)(void)signal_send(tasks[i],SIGKILL,SI_KERNEL,0);
 		task_put(tasks[i]);
 	}
 	free(tasks);
+	spinlock_lock(&cgroup_lock);
+	cg->killing--;
+	spinlock_unlock(&cgroup_lock);
 	return 0;
 }
 

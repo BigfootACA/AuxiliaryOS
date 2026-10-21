@@ -67,7 +67,8 @@ static intn_t sys_dup3(uintn_t old,uintn_t new,uintn_t flags,uintn_t a3,uintn_t 
 	if(unlikely(iflags&~O_CLOEXEC))return -EINVAL;
 	// unlike dup2, dup3 refuses the no-op rather than silently succeeding
 	if(oldfd==newfd)return -EINVAL;
-	if(newfd<0||newfd>=FD_MAX)return -EBADF;
+	// no further than RLIMIT_NOFILE, as a descriptor opened any other way
+	if(newfd<0||newfd>=fd_limit())return -EBADF;
 	if(!(fo=fd_get_inflight(oldfd)))return -EBADF;
 	r=fd_install_at(
 		newfd,fo,has_bit(iflags,O_CLOEXEC)?FD_CLOEXEC:0

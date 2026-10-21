@@ -189,8 +189,8 @@ static char*list_text(cgroup*cg,bool threads,size_t*len){
 	return text;
 }
 
-// what a file says now, from the start
-static char*content(cg_handle*h,size_t*len){
+// what a file says now, from the start; fresh when it is read from there
+static char*content(cg_handle*h,size_t*len,bool fresh){
 	char*text=NULL;
 	switch(h->kind){
 		case CG_PROCS:return list_text(h->cg,false,len);
@@ -199,8 +199,12 @@ static char*content(cg_handle*h,size_t*len){
 			if((text=malloc(32))){
 				spinlock_lock(&cgroup_lock);
 				*len=(size_t)sprintf(text,"populated %d\nfrozen 0\n",h->cg->populated?1:0);
-				// what a poller has heard of now
-				h->seen=h->cg->events;
+				/*
+				 * What a poller has heard of now, only once it reads from
+				 * the start: the read that finds the end returns nothing
+				 * of a change that came after the first.
+				 */
+				if(fresh)h->seen=h->cg->events;
 				spinlock_unlock(&cgroup_lock);
 			}
 			return text;
@@ -219,8 +223,8 @@ static int cg_read(file*fo,void*buff,size_t to_read,size_t*reads){
 	if(!h)return EBADF;
 	if(h->kind==CG_DIR)return EISDIR;
 	if(h->kind==CG_KILL)return EINVAL;
-	if(!(text=content(h,&len)))return ENOMEM;
 	if(fo->pos<0)fo->pos=0;
+	if(!(text=content(h,&len,fo->pos==0)))return ENOMEM;
 	copy=(size_t)fo->pos<len?MIN(len-(size_t)fo->pos,to_read):0;
 	memcpy(buff,text+fo->pos,copy);
 	fo->pos+=(off_t)copy;

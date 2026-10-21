@@ -162,8 +162,7 @@ static fd_table*current_files(void){
 	return t?t->files:NULL;
 }
 
-// how many descriptors the current task may have: its RLIMIT_NOFILE, the table at most
-static int fd_limit(void){
+int fd_limit(void){
 	task*t=task_current();
 	uint64_t limit=t?t->rlimits[TASK_RLIMIT_NOFILE].cur:FD_MAX;
 	return limit<FD_MAX?(int)limit:FD_MAX;

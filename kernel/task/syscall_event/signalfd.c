@@ -81,9 +81,19 @@ static int signalfd_read(file*fo,void*buff,size_t len,size_t*reads){
 	int r=0;
 	if(len<sizeof(info))return EINVAL;
 	if(!s)return EINVAL;
-	spinlock_lock(&s->lock);
+	/*
+	 * Looked at with signal_readers_lock held, which a sender takes to wake
+	 * readers once its signal is pending: one that comes after the look
+	 * wakes the wait it is registered in under the same lock.
+	 */
+	spinlock_lock(&signal_readers_lock);
 	while(done+sizeof(info)<=len){
-		if(take_locked(s,mask_of(sfd),&info)){
+		uint64_t mask=mask_of(sfd);
+		int sig;
+		spinlock_lock(&s->lock);
+		sig=take_locked(s,mask,&info);
+		spinlock_unlock(&s->lock);
+		if(sig){
 			memcpy((uint8_t*)buff+done,&info,sizeof(info));
 			done+=sizeof(info);
 			continue;
@@ -91,10 +101,10 @@ static int signalfd_read(file*fo,void*buff,size_t len,size_t*reads){
 		// some taken already is an answer, as is a descriptor that does not wait
 		if(done)break;
 		if(has_bit(fo->flags,FILE_NONBLOCK))r=EAGAIN;
-		else r=wait_queue_wait_guarded(&signal_readers,&s->lock);
+		else r=wait_queue_wait_guarded(&signal_readers,&signal_readers_lock);
 		if(r)break;
 	}
-	spinlock_unlock(&s->lock);
+	spinlock_unlock(&signal_readers_lock);
 	if(!done)return r;
 	*reads=done;
 	return 0;

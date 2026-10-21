@@ -244,6 +244,102 @@ static int peer_uid(void){
 	return cred.uid==1000&&cred.gid==1001&&cred.pid==child?0:5;
 }
 
+// a blocking signalfd read sleeps until the signal comes, and sees who sent it
+static int signalfd_blocking(void){
+	struct signalfd_siginfo info;
+	sigset_t mask;
+	pid_t me=getpid(),child;
+	int fd;
+	sigemptyset(&mask);
+	sigaddset(&mask,SIGUSR2);
+	sigprocmask(SIG_BLOCK,&mask,NULL);
+	if((fd=signalfd(-1,&mask,SFD_CLOEXEC))<0)return 1;
+	if(!(child=fork())){
+		sleep_ms(100);
+		_exit(kill(me,SIGUSR2)?1:0);
+	}
+	if(read(fd,&info,sizeof(info))!=sizeof(info)||info.ssi_signo!=SIGUSR2)return 2;
+	if(info.ssi_pid!=(uint32_t)child||info.ssi_uid!=(uint32_t)getuid())return 3;
+	waitpid(child,NULL,0);
+	return 0;
+}
+
+// a timer set as far off as can be is far off, not due at once
+static int timerfd_far(void){
+	struct itimerspec spec={.it_value={10000000000LL,0}},left;
+	uint64_t count;
+	int fd=timerfd_create(CLOCK_MONOTONIC,TFD_NONBLOCK);
+	if(fd<0||timerfd_settime(fd,0,&spec,NULL))return 1;
+	if(read(fd,&count,sizeof(count))>=0||errno!=EAGAIN)return 2;
+	if(timerfd_gettime(fd,&left)||left.it_value.tv_sec<1000000000LL)return 3;
+	return 0;
+}
+
+// changing who it is drops the parent death signal, so who set it cannot have it sent there
+static int pdeath_dropped(void){
+	int sig=-1;
+	if(prctl(PR_SET_PDEATHSIG,SIGUSR1))return 1;
+	if(prctl(PR_GET_PDEATHSIG,&sig)||sig!=SIGUSR1)return 2;
+	if(setuid(1000))return 3;
+	if(prctl(PR_GET_PDEATHSIG,&sig)||sig)return 4;
+	return 0;
+}
+
+#define DEATHS 40
+
+// more children than one batch hear of their parent ending, every one of them
+static int pdeath_many(void){
+	pid_t mid;
+	int fds[2],status,gone=0;
+	if(prctl(PR_SET_CHILD_SUBREAPER,1)||pipe(fds))return 1;
+	if(!(mid=fork())){
+		for(int i=0;i<DEATHS;i++){
+			pid_t k=fork();
+			if(!k){
+				if(prctl(PR_SET_PDEATHSIG,SIGKILL))_exit(9);
+				(void)write(fds[1],"r",1);
+				for(;;)pause();
+			}
+		}
+		for(int i=0;i<DEATHS;i++){
+			char c;
+			if(read(fds[0],&c,1)!=1)_exit(8);
+		}
+		_exit(0);
+	}
+	if(waitpid(mid,&status,0)!=mid||!WIFEXITED(status)||WEXITSTATUS(status))return 2;
+	for(uint64_t end=now_ms()+3000;gone<DEATHS&&now_ms()<end;){
+		pid_t p=waitpid(-1,&status,WNOHANG);
+		if(p>0&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL)gone++;
+		else if(p<=0)sleep_ms(10);
+	}
+	return gone==DEATHS?0:3;
+}
+
+// one whose saved id is still root is not another user's to set limits for
+static int prlimit_privileged(void){
+	struct rlimit l={64,64};
+	int sync[2],status;
+	pid_t victim;
+	char c;
+	if(pipe(sync))return 1;
+	if(!(victim=fork())){
+		// as a set-user-ID root program run by uid 1000 is
+		if(setresuid(1000,0,0))_exit(1);
+		(void)write(sync[1],"r",1);
+		for(;;)pause();
+	}
+	if(read(sync[0],&c,1)!=1)return 2;
+	if(!fork()){
+		if(setuid(1000))_exit(1);
+		_exit(prlimit(victim,RLIMIT_NOFILE,&l,NULL)>=0||errno!=EPERM?2:0);
+	}
+	wait(&status);
+	kill(victim,SIGKILL);
+	waitpid(victim,NULL,0);
+	return WIFEXITED(status)&&!WEXITSTATUS(status)?0:3;
+}
+
 static void report(int r,const char*what){
 	if(r)printf("  %s: failed at %d\n",what,r);
 	check(!r,what);
@@ -266,4 +362,9 @@ void test_procctl(void){
 	report(in_child(stranger_kill),"a user may not signal another's processes");
 	check(!kill(1,SIGKILL)&&!kill(1,SIGSTOP)&&!kill(1,0),"init takes no SIGKILL or SIGSTOP, and lives on");
 	report(in_child(peer_uid),"AF_UNIX peers are who they are");
+	report(in_child(signalfd_blocking),"a blocking signalfd read waits for the signal, and says who sent it");
+	report(in_child(timerfd_far),"a timer set very far off stays far off");
+	report(in_child(pdeath_dropped),"a process that changes who it is forgets its parent death signal");
+	report(in_child(pdeath_many),"every child of many hears of its parent ending");
+	report(in_child(prlimit_privileged),"a process made root by its saved id is not another user's to limit");
 }

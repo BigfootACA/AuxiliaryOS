@@ -194,8 +194,8 @@ static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 	saved=s->blocked;
 	s->blocked=in&~(sigmask(SIGKILL)|sigmask(SIGSTOP));
 	spinlock_unlock(&s->lock);
-	// an interruptible sleep with no deadline, woken by signal_send
-	while(!signal_pending(t))task_sleep_interruptible();
+	// an interruptible sleep with no deadline, woken by signal_send, until a signal that does something
+	while(!signal_pending_effective(t))task_sleep_interruptible();
 	signal_defer_mask_restore(t,saved);
 	// always, even though a signal did arrive: that is what POSIX says
 	return -EINTR;
@@ -204,7 +204,8 @@ static intn_t sys_rt_sigsuspend(uintn_t set,uintn_t size,uintn_t a2,uintn_t a3,u
 static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	task*target;
-	intn_t who=(intn_t)pid;
+	// as pid_t, as Linux reads it: a wider value is cut down first, then its sign looked at
+	pid_t who=(pid_t)pid;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	task*cur=task_current();
 	if((intn_t)sig<0||sig>NSIG)return -EINVAL;
@@ -213,8 +214,12 @@ static intn_t sys_kill(uintn_t pid,uintn_t sig,uintn_t a2,uintn_t a3,uintn_t a4,
 		return -signal_kill_many(cur->pgid,(int)sig,cur);
 	}
 	// -1 is everyone but init and the caller, the way shutdown ends what is left
-	if(who<0)return -signal_kill_many(who==-1?0:(pid_t)-who,(int)sig,cur);
-	if(!(target=task_find_get((pid_t)pid)))return -ESRCH;
+	if(who<0){
+		// no process group has the most negative id's opposite
+		if(who==INT32_MIN)return -ESRCH;
+		return -signal_kill_many(who==-1?0:-who,(int)sig,cur);
+	}
+	if(!(target=task_find_get(who)))return -ESRCH;
 	// signal 0 is the existence check, and must post nothing
 	if(!signal_may_send(cur,target,(int)sig))r=EPERM;
 	else if(sig==0)r=0;
