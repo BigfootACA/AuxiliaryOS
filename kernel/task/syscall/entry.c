@@ -76,6 +76,21 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 374:return SYS_sendmmsg;
 		case 372:return SYS_clock_adjtime32_compat;
 		case 384:return SYS_getrandom;
+		// the 32 bit id calls; the 16 bit ones before them are not taken
+		case 199:return SYS_getuid;
+		case 200:return SYS_getgid;
+		case 201:return SYS_geteuid;
+		case 202:return SYS_getegid;
+		case 203:return SYS_setreuid;
+		case 204:return SYS_setregid;
+		case 205:return SYS_getgroups;
+		case 206:return SYS_setgroups;
+		case 208:return SYS_setresuid;
+		case 209:return SYS_getresuid;
+		case 210:return SYS_setresgid;
+		case 211:return SYS_getresgid;
+		case 213:return SYS_setuid;
+		case 214:return SYS_setgid;
 		default:return nr;
 	}
 }

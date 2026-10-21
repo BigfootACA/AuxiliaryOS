@@ -1,6 +1,7 @@
 target-user-ktest += $(O)/user/ktest/main.c.o
 target-user-ktest += $(O)/user/ktest/ipcbus.c.o
 target-user-ktest += $(O)/user/ktest/threads.c.o
+target-user-ktest += $(O)/user/ktest/creds.c.o
 ifeq ($(ARCH),arm64)
 target-user-ktest += $(O)/user/ktest/tls-schedule.c.o
 endif

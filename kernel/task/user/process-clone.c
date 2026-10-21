@@ -119,6 +119,7 @@ intn_t task_clone(
 	child->ppid=(flags&CLONE_THREAD)?parent->ppid:parent->tgid;
 	child->pgid=parent->pgid;
 	child->sid=parent->sid;
+	task_creds_copy(child,parent);
 	if(parent->cwd)child->cwd=file_ref(parent->cwd);
 	/*
 	 * The child gets its own table of descriptors pointing at its

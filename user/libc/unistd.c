@@ -88,6 +88,38 @@
 #define SYS_uname     160
 #define SYS_getpid    172
 #define SYS_getppid   173
+#if WORD_SIZE==4
+// the 32 bit id calls
+#define SYS_getuid    199
+#define SYS_getgid    200
+#define SYS_geteuid   201
+#define SYS_getegid   202
+#define SYS_setreuid  203
+#define SYS_setregid  204
+#define SYS_getgroups 205
+#define SYS_setgroups 206
+#define SYS_setresuid 208
+#define SYS_getresuid 209
+#define SYS_setresgid 210
+#define SYS_getresgid 211
+#define SYS_setuid    213
+#define SYS_setgid    214
+#else
+#define SYS_setregid  143
+#define SYS_setgid    144
+#define SYS_setreuid  145
+#define SYS_setuid    146
+#define SYS_setresuid 147
+#define SYS_getresuid 148
+#define SYS_setresgid 149
+#define SYS_getresgid 150
+#define SYS_getgroups 158
+#define SYS_setgroups 159
+#define SYS_getuid    174
+#define SYS_geteuid   175
+#define SYS_getgid    176
+#define SYS_getegid   177
+#endif
 #define SYS_clone     220
 #define SYS_execve    221
 #define SYS_wait4     260
@@ -284,6 +316,23 @@ pid_t getpgrp(void){ return getpgid(0); }
 int setpgid(pid_t pid,pid_t pgid){ return (int)sysret(syscall(SYS_setpgid,(uintn_t)pid,(uintn_t)pgid)); }
 pid_t getsid(pid_t pid){ return (pid_t)sysret(syscall(SYS_getsid,(uintn_t)pid)); }
 pid_t setsid(void){ return (pid_t)sysret(syscall(SYS_setsid)); }
+
+uid_t getuid(void){ return (uid_t)syscall(SYS_getuid); }
+uid_t geteuid(void){ return (uid_t)syscall(SYS_geteuid); }
+gid_t getgid(void){ return (gid_t)syscall(SYS_getgid); }
+gid_t getegid(void){ return (gid_t)syscall(SYS_getegid); }
+int setuid(uid_t uid){ return (int)sysret(syscall(SYS_setuid,(uintn_t)uid)); }
+int setgid(gid_t gid){ return (int)sysret(syscall(SYS_setgid,(uintn_t)gid)); }
+int setreuid(uid_t r,uid_t e){ return (int)sysret(syscall(SYS_setreuid,(uintn_t)r,(uintn_t)e)); }
+int setregid(gid_t r,gid_t e){ return (int)sysret(syscall(SYS_setregid,(uintn_t)r,(uintn_t)e)); }
+int seteuid(uid_t e){ return setreuid((uid_t)-1,e); }
+int setegid(gid_t e){ return setregid((gid_t)-1,e); }
+int setresuid(uid_t r,uid_t e,uid_t s){ return (int)sysret(syscall(SYS_setresuid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
+int setresgid(gid_t r,gid_t e,gid_t s){ return (int)sysret(syscall(SYS_setresgid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
+int getresuid(uid_t*r,uid_t*e,uid_t*s){ return (int)sysret(syscall(SYS_getresuid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
+int getresgid(gid_t*r,gid_t*e,gid_t*s){ return (int)sysret(syscall(SYS_getresgid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
+int getgroups(int size,gid_t list[]){ return (int)sysret(syscall(SYS_getgroups,(uintn_t)size,(uintn_t)list)); }
+int setgroups(size_t size,const gid_t*list){ return (int)sysret(syscall(SYS_setgroups,(uintn_t)size,(uintn_t)list)); }
 
 pid_t waitpid(pid_t pid,int*status,int options){
 	return (pid_t)sysret(syscall(SYS_wait4,(uintn_t)pid,(uintn_t)status,(uintn_t)options,0));

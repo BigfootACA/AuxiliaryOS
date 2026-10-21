@@ -21,6 +21,8 @@ extern int optopt;
 extern int optreset;
 extern int getopt(int argc,char*const argv[],const char*optstring);
 #ifdef USER
+// uid_t and gid_t, which POSIX has this header give
+#include<sys/types.h>
 /*
  * The descriptor calls, for user programs only. They are thin wrappers over
  * the syscall trampoline that turn the kernel's negative errno into the
@@ -56,6 +58,22 @@ extern pid_t getpgid(pid_t pid);
 extern int setpgid(pid_t pid,pid_t pgid);
 extern pid_t getsid(pid_t pid);
 extern pid_t setsid(void);
+extern uid_t getuid(void);
+extern uid_t geteuid(void);
+extern gid_t getgid(void);
+extern gid_t getegid(void);
+extern int setuid(uid_t uid);
+extern int setgid(gid_t gid);
+extern int setreuid(uid_t r,uid_t e);
+extern int setregid(gid_t r,gid_t e);
+extern int seteuid(uid_t e);
+extern int setegid(gid_t e);
+extern int setresuid(uid_t r,uid_t e,uid_t s);
+extern int setresgid(gid_t r,gid_t e,gid_t s);
+extern int getresuid(uid_t*r,uid_t*e,uid_t*s);
+extern int getresgid(gid_t*r,gid_t*e,gid_t*s);
+extern int getgroups(int size,gid_t list[]);
+extern int setgroups(size_t size,const gid_t*list);
 extern int chdir(const char*path);
 extern char*getcwd(char*buf,size_t len);
 extern int rmdir(const char*path);

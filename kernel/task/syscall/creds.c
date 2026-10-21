@@ -1,0 +1,209 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * User and group ids
+ *
+ * Each task has the real, effective and saved ids Linux has, and its
+ * supplementary groups. Root, an effective uid of 0, may set any of them;
+ * anyone else may only move among the ids it already has, as POSIX says:
+ * which is how a program that started as root drops its privileges for
+ * good, or for a while. Only the calling thread changes, as on Linux,
+ * where libc makes every thread follow.
+ *
+ * The ids say who a task is to whatever asks, such as IPCBUS's policy;
+ * files do not carry owners to check them against yet, nor does exec
+ * honour set-user-id.
+ */
+#include<defines.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<errno.h>
+#include<string.h>
+#include"../task.h"
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+#include<kernel/mm/vma.h>
+
+// what -1 means for each id: leave it as it is
+#define KEEP ((uint32_t)-1)
+
+void task_creds_copy(task*child,const task*parent){
+	child->uid=parent->uid;
+	child->euid=parent->euid;
+	child->suid=parent->suid;
+	child->gid=parent->gid;
+	child->egid=parent->egid;
+	child->sgid=parent->sgid;
+	child->ngroups=parent->ngroups;
+	memcpy(child->groups,parent->groups,sizeof(child->groups));
+}
+
+bool task_in_group(const task*t,gid_t gid){
+	if(t->egid==gid)return true;
+	for(uint32_t i=0;i<t->ngroups;i++)if(t->groups[i]==gid)return true;
+	return false;
+}
+
+// an id an unprivileged task may take: one of the three it has
+static bool held(uint32_t id,uint32_t r,uint32_t e,uint32_t s){
+	return id==r||id==e||id==s;
+}
+
+/*
+ * setresuid and setresgid: each id KEEP or a new one, which root may
+ * choose freely and anyone else among the ids it holds.
+ */
+static int set_res(uint32_t*r,uint32_t*e,uint32_t*s,uint32_t nr,uint32_t ne,uint32_t ns,bool root){
+	if(!root&&((nr!=KEEP&&!held(nr,*r,*e,*s))||(ne!=KEEP&&!held(ne,*r,*e,*s))||(ns!=KEEP&&!held(ns,*r,*e,*s))))
+		return EPERM;
+	if(nr!=KEEP)*r=nr;
+	if(ne!=KEEP)*e=ne;
+	if(ns!=KEEP)*s=ns;
+	return 0;
+}
+
+/*
+ * setreuid and setregid: the real id may become the real or effective
+ * one, the effective any of the three; when the real one is set, or the
+ * effective one to other than the old real one, the saved one follows it.
+ */
+static int set_re(uint32_t*r,uint32_t*e,uint32_t*s,uint32_t nr,uint32_t ne,bool root){
+	uint32_t old=*r;
+	if(!root&&((nr!=KEEP&&nr!=*r&&nr!=*e)||(ne!=KEEP&&!held(ne,*r,*e,*s))))return EPERM;
+	if(nr!=KEEP)*r=nr;
+	if(ne!=KEEP)*e=ne;
+	if(nr!=KEEP||(ne!=KEEP&&ne!=old))*s=*e;
+	return 0;
+}
+
+// setuid and setgid: root sets all three, anyone else only the effective one
+static int set_id(uint32_t*r,uint32_t*e,uint32_t*s,uint32_t id,bool root){
+	if(root){
+		*r=*e=*s=id;
+		return 0;
+	}
+	if(id!=*r&&id!=*s)return EPERM;
+	*e=id;
+	return 0;
+}
+
+static task*current_user(void){
+	task*t=task_current();
+	return t&&t->mm?t:NULL;
+}
+
+static intn_t put_ids(task*t,uintn_t a,uintn_t b,uintn_t c,uint32_t r,uint32_t e,uint32_t s){
+	int w;
+	if((w=mm_copy_to_user(t->mm,a,&r,sizeof(r)))||(w=mm_copy_to_user(t->mm,b,&e,sizeof(e)))||
+		(w=mm_copy_to_user(t->mm,c,&s,sizeof(s))))return -w;
+	return 0;
+}
+
+#define ID_GETTER(_name,_field) \
+	static intn_t sys_##_name(uintn_t a0,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){ \
+		task*t=task_current(); \
+		(void)a0;(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; \
+		return t?(intn_t)t->_field:-ESRCH; \
+	}
+
+ID_GETTER(getuid,uid)
+ID_GETTER(geteuid,euid)
+ID_GETTER(getgid,gid)
+ID_GETTER(getegid,egid)
+
+static intn_t sys_setuid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	return -set_id(&t->uid,&t->euid,&t->suid,(uint32_t)id,t->euid==0);
+}
+
+static intn_t sys_setgid(uintn_t id,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	return -set_id(&t->gid,&t->egid,&t->sgid,(uint32_t)id,t->euid==0);
+}
+
+static intn_t sys_setreuid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	return -set_re(&t->uid,&t->euid,&t->suid,(uint32_t)r,(uint32_t)e,t->euid==0);
+}
+
+static intn_t sys_setregid(uintn_t r,uintn_t e,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	return -set_re(&t->gid,&t->egid,&t->sgid,(uint32_t)r,(uint32_t)e,t->euid==0);
+}
+
+static intn_t sys_setresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	return -set_res(&t->uid,&t->euid,&t->suid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0);
+}
+
+static intn_t sys_setresgid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	return -set_res(&t->gid,&t->egid,&t->sgid,(uint32_t)r,(uint32_t)e,(uint32_t)s,t->euid==0);
+}
+
+static intn_t sys_getresuid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	return put_ids(t,r,e,s,t->uid,t->euid,t->suid);
+}
+
+static intn_t sys_getresgid(uintn_t r,uintn_t e,uintn_t s,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	return put_ids(t,r,e,s,t->gid,t->egid,t->sgid);
+}
+
+// with size 0 only how many there are
+static intn_t sys_getgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=current_user();
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	if(!size)return t->ngroups;
+	if(size<t->ngroups)return -EINVAL;
+	if(t->ngroups&&(r=mm_copy_to_user(t->mm,list,t->groups,t->ngroups*sizeof(t->groups[0]))))return -r;
+	return t->ngroups;
+}
+
+static intn_t sys_setgroups(uintn_t size,uintn_t list,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	gid_t groups[TASK_NGROUPS];
+	task*t=current_user();
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	if(t->euid)return -EPERM;
+	if(size>TASK_NGROUPS)return -EINVAL;
+	if(size&&(r=mm_copy_from_user(t->mm,groups,list,size*sizeof(groups[0]))))return -r;
+	memcpy(t->groups,groups,size*sizeof(groups[0]));
+	t->ngroups=(uint32_t)size;
+	return 0;
+}
+
+REGISTER_SYSCALL(getuid,SYS_getuid,"getuid",sys_getuid);
+REGISTER_SYSCALL(geteuid,SYS_geteuid,"geteuid",sys_geteuid);
+REGISTER_SYSCALL(getgid,SYS_getgid,"getgid",sys_getgid);
+REGISTER_SYSCALL(getegid,SYS_getegid,"getegid",sys_getegid);
+REGISTER_SYSCALL(setuid,SYS_setuid,"setuid",sys_setuid);
+REGISTER_SYSCALL(setgid,SYS_setgid,"setgid",sys_setgid);
+REGISTER_SYSCALL(setreuid,SYS_setreuid,"setreuid",sys_setreuid);
+REGISTER_SYSCALL(setregid,SYS_setregid,"setregid",sys_setregid);
+REGISTER_SYSCALL(setresuid,SYS_setresuid,"setresuid",sys_setresuid);
+REGISTER_SYSCALL(setresgid,SYS_setresgid,"setresgid",sys_setresgid);
+REGISTER_SYSCALL(getresuid,SYS_getresuid,"getresuid",sys_getresuid);
+REGISTER_SYSCALL(getresgid,SYS_getresgid,"getresgid",sys_getresgid);
+REGISTER_SYSCALL(getgroups,SYS_getgroups,"getgroups",sys_getgroups);
+REGISTER_SYSCALL(setgroups,SYS_setgroups,"setgroups",sys_setgroups);

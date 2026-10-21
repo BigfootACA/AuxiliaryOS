@@ -29,6 +29,10 @@ extern int arch_task_init_kernel(task*task,char*name,runnable_t*entry,void*arg);
 #endif
 
 #if defined(HAVE_pid_t)
+// kernel/task/syscall/creds.c: a new task's ids are its parent's
+extern void task_creds_copy(task*child,const task*parent);
+// whether t's effective group, or one of its supplementary groups, is gid
+extern bool task_in_group(const task*t,gid_t gid);
 extern task*task_find(pid_t pid);
 extern task*task_find_get(pid_t pid);
 extern size_t task_snapshot_get(task**out,size_t cap);

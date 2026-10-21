@@ -93,6 +93,8 @@ struct task_info_snapshot{
 
 // how many scheduler ticks a task may run before being preempted
 #define TASK_SLICE_DEFAULT 10
+// supplementary groups a task can be in, as setgroups takes them
+#define TASK_NGROUPS 32
 
 // Linux-compatible OOM adjustment range; the minimum disables selection
 #define OOM_SCORE_ADJ_MIN (-1000)
@@ -252,6 +254,15 @@ struct task{
 	bool detached;
 	// told to die because another thread of its process ended it
 	bool group_killed;
+	/*
+	 * Credentials as Linux has them, each thread its own: real, effective
+	 * and saved user and group ids, and supplementary groups. fork and
+	 * clone copy them; 0 is root, which every task starts as.
+	 */
+	uid_t uid,euid,suid;
+	gid_t gid,egid,sgid;
+	uint32_t ngroups;
+	gid_t groups[TASK_NGROUPS];
 	/* Task-scoped performance events are serialized independently of sched_lock. */
 	spinlock perf_lock;
 	struct perf_task_event*perf_events;
