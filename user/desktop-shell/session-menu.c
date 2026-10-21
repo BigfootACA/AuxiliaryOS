@@ -17,6 +17,7 @@
 static const char*shell_session_action_name(shell_session_action action){
 	switch(action){
 	case SHELL_SESSION_ACTION_LOCK:return gui_i18n_tr("Lock");
+	case SHELL_SESSION_ACTION_BOOT_MENU:return gui_i18n_tr("Boot Menu");
 	case SHELL_SESSION_ACTION_LOGOUT:return gui_i18n_tr("Log Out");
 	case SHELL_SESSION_ACTION_RESTART:return gui_i18n_tr("Restart");
 	case SHELL_SESSION_ACTION_POWER_OFF:return gui_i18n_tr("Power Off");
@@ -146,7 +147,7 @@ static void shell_session_menu_update(shell_session_menu*menu){
 int shell_session_menu_select(shell_session_menu*menu,shell_session_action action){
 	if(!menu||!menu->active||action<=SHELL_SESSION_ACTION_NONE||
 		action>=SHELL_SESSION_ACTION_COUNT){errno=EINVAL;return -1;}
-	if(action==SHELL_SESSION_ACTION_LOCK){
+	if(action<SHELL_SESSION_ACTION_LOGOUT){
 		if(menu->handler(menu->handler_opaque,action)<0)return -1;
 		shell_session_menu_hide(menu);
 		return 0;
@@ -224,7 +225,7 @@ static void shell_session_menu_build(shell_session_menu*menu){
 	lv_obj_set_style_bg_color(screen,lv_color_hex(0x10141a),0);
 	lv_obj_set_style_bg_opa(screen,LV_OPA_70,0);
 	menu->panel=lv_obj_create(screen);
-	lv_obj_set_size(menu->panel,360,360);
+	lv_obj_set_size(menu->panel,360,LV_SIZE_CONTENT);
 	lv_obj_set_style_max_width(menu->panel,LV_PCT(90),0);
 	lv_obj_set_style_max_height(menu->panel,LV_PCT(90),0);
 	lv_obj_set_style_bg_color(menu->panel,lv_color_hex(0x1b2028),0);

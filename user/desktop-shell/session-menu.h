@@ -19,6 +19,8 @@ typedef void(*shell_session_activity_handler)(
 enum shell_session_action{
 	SHELL_SESSION_ACTION_NONE,
 	SHELL_SESSION_ACTION_LOCK,
+	/* Like Lock it acts at once: the boot menu is where the choice is made. */
+	SHELL_SESSION_ACTION_BOOT_MENU,
 	SHELL_SESSION_ACTION_LOGOUT,
 	SHELL_SESSION_ACTION_RESTART,
 	SHELL_SESSION_ACTION_POWER_OFF,

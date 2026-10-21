@@ -319,6 +319,7 @@ static bool shell_chrome_dirty=true;
 static bool shell_desktop_shortcuts_dirty=true;
 
 static size_t shell_launcher_selected_app(const shell_state*state);
+static void shell_start_app(const char*program);
 static size_t shell_task_title_limit(
 	const char*title,size_t length,const lv_font_t*font,size_t width
 );
@@ -1718,6 +1719,9 @@ static int shell_handle_session_action(void*opaque,shell_session_action action){
 		shell_lock_show(&state->lock);
 		state->locked=true;
 		state->last_input_ms=shell_now_ms();
+		return 0;
+	case SHELL_SESSION_ACTION_BOOT_MENU:
+		shell_start_app("/bin/bootmenu");
 		return 0;
 	case SHELL_SESSION_ACTION_LOGOUT:
 		if(state->supervisor_pid<=0||state->supervisor_pid==getpid()){
