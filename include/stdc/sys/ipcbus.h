@@ -174,6 +174,17 @@ struct ipcbus_reply_args{
 	uint32_t flags;
 };
 
+// ipcbus_recv_args.flags: answer args.reply before receiving
+#define IPCBUS_RECV_REPLY 0x1U
+// handles ipcbus_recv_args carries in itself
+#define IPCBUS_RELEASE_INLINE 7
+
+/*
+ * A server's loop is one call: answer the last call, give back what it is
+ * done with and wait for more, all from this one structure. An answer the
+ * caller no longer waits for is dropped silently; any other failure to
+ * answer fails the call before anything is received.
+ */
 struct ipcbus_recv_args{
 	// uint32_t[nrelease] handles of messages done with
 	uint64_t release;
@@ -183,8 +194,13 @@ struct ipcbus_recv_args{
 	uint32_t ents_cap;
 	// 0 does not wait, less than 0 waits for as long as it takes
 	int32_t timeout_ms;
-	// IPCBUS_CLOEXEC for the descriptors passed with these messages
+	// IPCBUS_CLOEXEC for the descriptors passed with these messages, IPCBUS_RECV_REPLY
 	uint32_t flags;
+	// more handles done with, without an array to read
+	uint32_t nrelease_inline;
+	uint32_t release_inline[IPCBUS_RELEASE_INLINE];
+	// IPCBUS_RECV_REPLY: the answer
+	struct ipcbus_reply_args reply;
 };
 
 #define IPCBUS_CTL_INFO 1

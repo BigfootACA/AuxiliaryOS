@@ -26,6 +26,8 @@
 
 #define RECV_BATCH 32
 #define RELEASE_MAX 64
+// an answer this small with no descriptors waits to go out with the next receive
+#define REPLY_FOLD_MAX 512
 
 typedef enum rec_kind{
 	REC_CHANNEL,
@@ -64,6 +66,10 @@ struct ipcbus_lib{
 	unsigned nrelease;
 	int timeout_ms;
 	unsigned dispatching;
+	// one answer made during dispatch, sent with the receive that follows
+	bool reply_pending;
+	struct ipcbus_reply_args reply;
+	uint8_t reply_data[REPLY_FOLD_MAX];
 };
 
 struct ipcbus_call{
@@ -289,9 +295,28 @@ int ipcbus_send_channel(int channel,const ipcbus_data*event){
 	return ipcbus_sys_send(channel,&a)<0?-1:0;
 }
 
+/*
+ * During dispatch a small answer with no descriptors is copied aside and
+ * sent by the receive ipcbus_poll makes next, saving a system call. One
+ * with descriptors goes at once: the callback may close them on return.
+ */
+static bool fold_reply(const struct ipcbus_reply_args*a,int bus){
+	ipcbus_lib*lib;
+	if(a->nfds||a->len>REPLY_FOLD_MAX)return false;
+	for(lib=buses;lib&&lib->fd!=bus;lib=lib->next);
+	if(!lib||!lib->dispatching||lib->reply_pending)return false;
+	lib->reply=*a;
+	if(a->len){
+		memcpy(lib->reply_data,(const void*)(uintptr_t)a->data,a->len);
+		lib->reply.data=(uintptr_t)lib->reply_data;
+	}
+	lib->reply_pending=true;
+	return true;
+}
+
 int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_data*answer){
 	struct ipcbus_reply_args a={.status=status};
-	int r;
+	int r=0;
 	if(!call||call->answered){
 		errno=EINVAL;
 		return -1;
@@ -303,7 +328,7 @@ int ipcbus_reply(ipcbus_call*call,int32_t status,const ipcbus_data*answer){
 		a.fds=(uintptr_t)answer->fds;
 		a.nfds=answer->nfds;
 	}
-	r=ipcbus_sys_reply(call->bus,&a);
+	if(call->heap||!fold_reply(&a,call->bus))r=ipcbus_sys_reply(call->bus,&a);
 	call->answered=true;
 	if(call->heap)free(call);
 	return r<0?-1:0;
@@ -499,11 +524,44 @@ static int expire(ipcbus_lib*lib){
 	return count;
 }
 
+/*
+ * One receive, carrying the pool space given back since the last one and
+ * the answer dispatch left waiting. The answer goes before anything is
+ * received; it is not tried again if the call fails.
+ */
+static int recv_batch(ipcbus_lib*lib,struct ipcbus_recv_ent*ents,int timeout_ms){
+	struct ipcbus_recv_args a={
+		.ents=(uintptr_t)ents,
+		.ents_cap=RECV_BATCH,
+		.timeout_ms=timeout_ms,
+		.flags=IPCBUS_CLOEXEC,
+	};
+	int n,err;
+	if(lib->nrelease<=IPCBUS_RELEASE_INLINE){
+		memcpy(a.release_inline,lib->release,lib->nrelease*sizeof(lib->release[0]));
+		a.nrelease_inline=lib->nrelease;
+	}else{
+		a.release=(uintptr_t)lib->release;
+		a.nrelease=lib->nrelease;
+	}
+	if(lib->reply_pending){
+		a.flags|=IPCBUS_RECV_REPLY;
+		a.reply=lib->reply;
+	}
+	n=ipcbus_sys_recv(lib->fd,&a);
+	err=errno;
+	// the kernel takes the releases back before anything that can fail late
+	if(n>=0||err==EAGAIN||err==EINTR)lib->nrelease=0;
+	lib->reply_pending=false;
+	errno=err;
+	return n;
+}
+
 int ipcbus_poll(int bus,int timeout_ms){
 	struct ipcbus_recv_ent ents[RECV_BATCH];
 	ipcbus_lib*lib=find_bus(bus);
 	uint64_t now;
-	int n,count=0,err;
+	int n,count=0;
 	if(!lib)return -1;
 	// wake for the next asynchronous call to run out of time
 	now=now_ms();
@@ -513,24 +571,13 @@ int ipcbus_poll(int bus,int timeout_ms){
 		left=rec->deadline>now?(int64_t)(rec->deadline-now):0;
 		if(timeout_ms<0||left<timeout_ms)timeout_ms=(int)left;
 	}
-	struct ipcbus_recv_args a={
-		.release=(uintptr_t)lib->release,
-		.nrelease=lib->nrelease,
-		.ents=(uintptr_t)ents,
-		.ents_cap=RECV_BATCH,
-		.timeout_ms=timeout_ms,
-		.flags=IPCBUS_CLOEXEC,
-	};
-	n=ipcbus_sys_recv(bus,&a);
-	err=errno;
-	// the kernel takes the releases back before anything that can fail late
-	if(n>=0||err==EAGAIN||err==EINTR)lib->nrelease=0;
-	if(n<0&&err!=EAGAIN){
-		errno=err;
-		return -1;
-	}
+	if((n=recv_batch(lib,ents,timeout_ms))<0&&errno!=EAGAIN)return -1;
 	lib->dispatching++;
-	for(int i=0;i<n;i++,count++)dispatch(lib,&ents[i]);
+	for(;;){
+		for(int i=0;i<n;i++,count++)dispatch(lib,&ents[i]);
+		// an answer made while dispatching goes now, with whatever came meanwhile
+		if(!lib->reply_pending||(n=recv_batch(lib,ents,0))<=0)break;
+	}
 	count+=expire(lib);
 	lib->dispatching--;
 	sweep(lib);

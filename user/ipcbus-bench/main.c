@@ -150,29 +150,51 @@ static void report(const char*what,size_t size,uint64_t ops,uint64_t ns,uint64_t
 
 /* ------------------------------------------------------------- echo servers */
 
+/*
+ * Answers every call with what it was sent. The last answer of a batch
+ * goes with the next receive, which also gives back the batch's space:
+ * one system call per call served.
+ */
 static void echo_server(int ready){
 	struct ipcbus_recv_ent ents[BATCH];
+	struct ipcbus_recv_args a={.ents=0,.ents_cap=BATCH,.timeout_ms=-1};
 	bus b;
 	bus_open(&b,IPCBUS_POOL_MAX);
 	if(reg(b.fd,ipcbus_sys_method,"Echo")<0)die("method Echo");
 	(void)!write(ready,"r",1);
+	a.ents=(uintptr_t)ents;
 	for(;;){
-		int n=bus_recv(&b,ents,-1);
+		int n=ipcbus_sys_recv(b.fd,&a);
 		if(n<0){
 			if(errno==EINTR)continue;
 			_exit(1);
 		}
+		a.flags=0;
+		a.nrelease_inline=0;
 		for(int i=0;i<n;i++){
 			if(ents[i].type==IPCBUS_MSG_CALL){
 				const struct ipcbus_msg_hdr*h=bus_msg(&b,ents[i].off);
-				struct ipcbus_reply_args a={
+				struct ipcbus_reply_args r={
 					.call_id=h->call_id,
 					.data=(uintptr_t)((const uint8_t*)h+h->payload_off),
 					.len=h->payload_len,
 				};
-				ipcbus_sys_reply(b.fd,&a);
+				// one held back is answered by the next receive
+				if(a.flags&IPCBUS_RECV_REPLY)ipcbus_sys_reply(b.fd,&a.reply);
+				a.reply=r;
+				a.flags|=IPCBUS_RECV_REPLY;
 			}
-			bus_hold(&b,&ents[i]);
+			if(ents[i].off==IPCBUS_OFF_NONE)continue;
+			if(a.nrelease_inline<IPCBUS_RELEASE_INLINE)a.release_inline[a.nrelease_inline++]=ents[i].handle;
+			else{
+				struct ipcbus_recv_args rel={.release=(uintptr_t)&ents[i].handle,.nrelease=1};
+				// a held-back answer still needs its request in the pool
+				if(a.flags&IPCBUS_RECV_REPLY){
+					ipcbus_sys_reply(b.fd,&a.reply);
+					a.flags&=~IPCBUS_RECV_REPLY;
+				}
+				ipcbus_sys_recv(b.fd,&rel);
+			}
 		}
 	}
 }

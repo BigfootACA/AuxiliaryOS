@@ -408,9 +408,27 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	return fd;
 }
 
+// answer a call from the server's own memory, args already copied in
+static int do_reply(ipcbus_conn*conn,mm_struct*mm,const struct ipcbus_reply_args*a){
+	file*files[IPCBUS_MAX_FDS];
+	int r;
+	if(a->flags||a->nfds>IPCBUS_MAX_FDS)return EINVAL;
+	if(a->len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
+	if(a->len&&!a->data)return EFAULT;
+	if((r=ipcbus_files_get(mm,(uintn_t)a->fds,a->nfds,files)))return r;
+	ipcbus_msg msg={
+		.data={.mm=mm,.uaddr=(uintn_t)a->data,.len=a->len},
+		.files=files,
+		.nfiles=(uint16_t)a->nfds,
+	};
+	ipcbus_sender_current(&msg.who);
+	r=ipcbus_reply(conn,a->call_id,a->status,&msg);
+	ipcbus_files_put(files,a->nfds);
+	return r;
+}
+
 static intn_t sys_ipcbus_reply(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
 	struct ipcbus_reply_args a;
-	file*files[IPCBUS_MAX_FDS];
 	mm_struct*mm=current_mm();
 	ipcbus_conn*conn;
 	file*bus;
@@ -418,20 +436,8 @@ static intn_t sys_ipcbus_reply(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
-	if(a.flags||a.nfds>IPCBUS_MAX_FDS)return -EINVAL;
-	if(a.len>IPCBUS_PAYLOAD_MAX)return -EMSGSIZE;
-	if(a.len&&!a.data)return -EFAULT;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
-	if(!(r=ipcbus_files_get(mm,(uintn_t)a.fds,a.nfds,files))){
-		ipcbus_msg msg={
-			.data={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len},
-			.files=files,
-			.nfiles=(uint16_t)a.nfds,
-		};
-		ipcbus_sender_current(&msg.who);
-		r=ipcbus_reply(conn,a.call_id,a.status,&msg);
-		ipcbus_files_put(files,a.nfds);
-	}
+	r=do_reply(conn,mm,&a);
 	file_unref(bus);
 	return -r;
 }
@@ -451,11 +457,17 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
-	if(a.flags&~(uint32_t)IPCBUS_CLOEXEC)return -EINVAL;
+	if(a.flags&~((uint32_t)IPCBUS_CLOEXEC|IPCBUS_RECV_REPLY))return -EINVAL;
+	if(a.nrelease_inline>IPCBUS_RELEASE_INLINE)return -EINVAL;
 	if(a.ents_cap&&!a.ents)return -EFAULT;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	// a non-blocking descriptor never waits
 	if(has_bit(bus->flags,FILE_NONBLOCK))a.timeout_ms=0;
+	// the caller gave up on an answer it no longer waits for, nothing to report
+	if(has_bit(a.flags,IPCBUS_RECV_REPLY)&&(r=do_reply(conn,mm,&a.reply))&&r!=ENOENT){
+		file_unref(bus);
+		return -r;
+	}
 	while(done<a.nrelease){
 		size_t n=MIN((size_t)a.nrelease-done,(size_t)RELEASE_CHUNK);
 		if((r=mm_copy_from_user(mm,release,(uintn_t)a.release+done*sizeof(release[0]),n*sizeof(release[0])))){
@@ -466,11 +478,12 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 		done+=n;
 	}
 	cap=MIN((size_t)a.ents_cap,(size_t)IPCBUS_RECV_BATCH);
+	// the inline handles go back under the same lock the receive takes
+	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count);
 	if(!cap){
 		file_unref(bus);
-		return bad?-EINVAL:0;
+		return bad||r==EINVAL?-EINVAL:0;
 	}
-	r=ipcbus_conn_recv(conn,NULL,0,ents,cap,a.timeout_ms,a.flags,&count);
 	if(!r&&count)r=mm_copy_to_user(mm,(uintn_t)a.ents,ents,count*sizeof(ents[0]));
 	file_unref(bus);
 	return r?-r:(intn_t)count;

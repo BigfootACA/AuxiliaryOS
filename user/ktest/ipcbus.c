@@ -194,6 +194,22 @@ static void test_pool_mapping(void){
 			"mprotect cannot make the pool writable");
 		munmap(map,info.pool_size);
 	}
+	{
+		struct ipcbus_recv_ent ent;
+		struct ipcbus_recv_args a={
+			.ents=(uintptr_t)&ent,
+			.ents_cap=1,
+			.flags=IPCBUS_RECV_REPLY,
+			.reply={.call_id=12345},
+		};
+		errno=0;
+		check(ipcbus_sys_recv(fd,&a)<0&&errno==EAGAIN,
+			"an answer nobody waits for is dropped and the receive goes on");
+		a.flags=0;
+		a.nrelease_inline=IPCBUS_RELEASE_INLINE+1;
+		errno=0;
+		check(ipcbus_sys_recv(fd,&a)<0&&errno==EINVAL,"no more handles than fit inline are taken from there");
+	}
 	close(fd);
 	errno=0;
 	check(ipcbus_sys_create(0,12345)<0&&errno==EINVAL,"a pool size that is not a power of two is refused");
