@@ -271,6 +271,12 @@ static void check(bool ok,const char*what){
 	printf("  FAIL: %s\n",what);
 }
 
+// for the suites that live in their own files
+void ktest_check(bool ok,const char*what){
+	check(ok,what);
+}
+extern void test_ipcbus(void);
+
 static bool test_monotonic_milliseconds(uint64_t*milliseconds){
 	struct{int64_t sec,nsec;}now;
 	if(syscall(
@@ -10298,6 +10304,11 @@ int main(int argc,char**argv){
 		printf("ktest network: %d passed, %d failed\n",passed,failed);
 		return failed==0?0:1;
 	}
+	if(argc==2&&!strcmp(argv[1],"--ipcbus")){
+		test_ipcbus();
+		printf("ktest ipcbus: %d passed, %d failed\n",passed,failed);
+		return failed==0?0:1;
+	}
 	if(argc==2&&!strcmp(argv[1],"--network-external")){
 		printf("ktest: external network transport regression is running\n");
 		test_external_inet_transport();
@@ -10441,6 +10452,7 @@ int main(int argc,char**argv){
 	test_epoll_lifetime_and_graph();
 	test_epoll_large_and_fair();
 	test_poll_signal_masks();
+	test_ipcbus();
 	test_mmap_file();
 	test_dynamic_link();
 	test_fork();
