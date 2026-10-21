@@ -19,7 +19,11 @@ int file_get_perm(file*fo,file_perm*perm){
 	fs_driver*drv;
 	if(unlikely(!fo||!perm))RET(EINVAL);
 	memzero(perm,sizeof(*perm));
-	if((drv=file_driver(fo))&&drv->fs_get_perm)return drv->fs_get_perm(fo,perm);
+	if((drv=file_driver(fo))&&drv->fs_get_perm){
+		int r=drv->fs_get_perm(fo,perm);
+		perm->owned=!r;
+		return r;
+	}
 	perm->mode=fo->mode&07777;
 	return 0;
 }
@@ -55,6 +59,34 @@ int file_permission(file*fo,uint32_t want){
 	return file_permission_cred(fo,&cred,want);
 }
 
+/*
+ * Who owns a file, and what its mode is, are looked at and then changed:
+ * one change at a time, so a chmod checked against an owner a chown is
+ * changing does not land after it, as a set-user-id file of the new owner.
+ */
+static mutex perm_changing=mutex_initiator("file-perm");
+
+void file_drop_privs(file*fo){
+	task*t=task_current();
+	fs_driver*drv;
+	file_perm cur,perm={0};
+	mode_t drop;
+	// root keeps them, as on Linux; so does what keeps no owners, which grants nothing
+	if(!t||!t->mm||!t->euid||!(drv=file_driver(fo))||!drv->fs_get_perm||!drv->fs_set_perm)return;
+	if(file_get_perm(fo,&cur))return;
+	drop=cur.mode&S_ISUID;
+	if((cur.mode&(S_ISGID|S_IXGRP))==(S_ISGID|S_IXGRP))drop|=S_ISGID;
+	file_perm_fini(&cur);
+	if(!drop)return;
+	(void)mutex_lock_uninterruptible(&perm_changing);
+	if(!file_get_perm(fo,&cur)){
+		perm.mode=cur.mode&~drop;
+		if(perm.mode!=cur.mode&&!drv->fs_set_perm(fo,FILE_PERM_MODE,&perm))fo->mode=perm.mode;
+		file_perm_fini(&cur);
+	}
+	mutex_unlock(&perm_changing);
+}
+
 // a driver that can change owners or lists, on a filesystem that may be written
 static int writable(file*fo,fs_driver**drv){
 	if(unlikely(!fo))RET(EINVAL);
@@ -71,7 +103,11 @@ int file_chmod(file*fo,mode_t mode){
 	if(unlikely(mode&~07777))RET(EINVAL);
 	if((r=writable(fo,&drv)))return r;
 	perm_cred_current(&cred);
-	if((r=file_get_perm(fo,&cur)))return r;
+	(void)mutex_lock_uninterruptible(&perm_changing);
+	if((r=file_get_perm(fo,&cur))){
+		mutex_unlock(&perm_changing);
+		return r;
+	}
 	if(!perm_is_owner(&cred,cur.uid))r=EPERM;
 	else{
 		// nobody but root makes a file set-group-id for a group it is not in
@@ -84,6 +120,7 @@ int file_chmod(file*fo,mode_t mode){
 		}
 		if(!r)fo->mode=mode;
 	}
+	mutex_unlock(&perm_changing);
 	file_perm_fini(&cur);
 	return r;
 }
@@ -95,7 +132,11 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 	int r;
 	if((r=writable(fo,&drv)))return r;
 	perm_cred_current(&cred);
-	if((r=file_get_perm(fo,&cur)))return r;
+	(void)mutex_lock_uninterruptible(&perm_changing);
+	if((r=file_get_perm(fo,&cur))){
+		mutex_unlock(&perm_changing);
+		return r;
+	}
 	if(uid==(uid_t)-1)uid=cur.uid;
 	if(gid==(gid_t)-1)gid=cur.gid;
 	// root gives files to anyone, an owner only to a group it is in
@@ -114,6 +155,7 @@ int file_chown(file*fo,uid_t uid,gid_t gid){
 		r=drv->fs_set_perm(fo,FILE_PERM_OWNER|FILE_PERM_GROUP|FILE_PERM_MODE,&perm);
 		if(!r)fo->mode=perm.mode;
 	}
+	mutex_unlock(&perm_changing);
 	file_perm_fini(&cur);
 	return r;
 }
@@ -161,7 +203,9 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 	if(unlikely(type!=ACL_TYPE_ACCESS&&type!=ACL_TYPE_DEFAULT))RET(EINVAL);
 	if(len&&(r=perm_acl_parse(data,len,&acl)))return r;
 	perm_cred_current(&cred);
+	(void)mutex_lock_uninterruptible(&perm_changing);
 	if((r=file_get_perm(fo,&cur))){
+		mutex_unlock(&perm_changing);
 		perm_acl_put(acl);
 		return r;
 	}
@@ -182,6 +226,7 @@ int file_set_acl(file*fo,int type,const void*data,size_t len){
 		}
 		if(!(r=drv->fs_set_perm(fo,what,&perm))&&(what&FILE_PERM_MODE))fo->mode=perm.mode;
 	}
+	mutex_unlock(&perm_changing);
 	file_perm_fini(&cur);
 	perm_acl_put(acl);
 	return r;
@@ -218,6 +263,11 @@ int file_create_begin(file*parent,file_flag flag,mode_t mode,bool folder,file_cr
 		perm_acl_put(dflt);
 		if(r)return r;
 	}else if(has_bit(flag,FILE_UMASK)&&(t=task_current()))mode&=~(t->umask&PERM_MODE_BITS);
+	// a folder's set-group-id grants nothing; a file's waits for its owner
+	if(!folder){
+		fn->setid=mode&(S_ISUID|S_ISGID);
+		mode&=~(mode_t)(S_ISUID|S_ISGID);
+	}
 	fn->perm.mode=mode;
 	return 0;
 }
@@ -230,6 +280,11 @@ void file_create_end(file*fo,file_create_perm*fn){
 		if(fn->perm.uid)what|=FILE_PERM_OWNER;
 		if(fn->perm.gid)what|=FILE_PERM_GROUP;
 		if(fn->perm.acl)what|=FILE_PERM_ACL|FILE_PERM_MODE;
+		// set together with the owner, never before it
+		if(fn->setid){
+			fn->perm.mode|=fn->setid;
+			what|=FILE_PERM_MODE;
+		}
 		// where the format keeps owners and lists, else it has none to set
 		if(what&&drv->fs_set_perm)(void)drv->fs_set_perm(fo,what,&fn->perm);
 		if(fn->dflt&&drv->fs_set_default_acl)(void)drv->fs_set_default_acl(fo,fn->dflt);

@@ -150,6 +150,12 @@ struct file_operations{
 	 * before: `ls -l` and the file manager had nothing to show.
 	 */
 	int(*get_times)(file*fo,file_times*times);
+	/*
+	 * The file whose pages a mapping of this one shows, for a view onto
+	 * another such as a window of shared memory: a change to that one,
+	 * as pages cut off, has to reach mappings made through this one too.
+	 */
+	file*(*mapped_from)(file*fo);
 	/* Keep direct shared PFN mappings non-cacheable when the backing store
 	 * is shared with hardware which cannot participate in CPU coherency. */
 	bool map_uncached;
@@ -166,6 +172,11 @@ struct file_perm{
 	// permission, set-id and sticky bits, 07777
 	mode_t mode;
 	struct perm_acl*acl;
+	/*
+	 * Whether the filesystem keeps who owns the file: one that does not
+	 * reports root, and a set-id bit there grants nobody anything.
+	 */
+	bool owned;
 };
 
 // fs_set_perm: what of a file_perm to change
@@ -502,6 +513,8 @@ extern int file_permission(file*fo,uint32_t want);
 extern int file_permission_cred(file*fo,const struct perm_cred*cred,uint32_t want);
 // chmod and chown, -1 keeping an id, by the owner or root as POSIX says
 extern int file_chmod(file*fo,mode_t mode);
+// a file written or cut by a user other than root runs as nobody else after: its set-id bits go
+extern void file_drop_privs(file*fo);
 extern int file_chown(file*fo,uid_t uid,gid_t gid);
 /*
  * The access or default list (ACL_TYPE_*) in its extended attribute form:

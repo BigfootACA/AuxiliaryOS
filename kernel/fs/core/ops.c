@@ -301,5 +301,6 @@ int file_truncate(file*fo,size_t size){
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_truncate))RET(ENOTSUP);
 	if(unlikely(!has_bit(fo->flags,FILE_WRITE)))RET(EACCES);
+	file_drop_privs(fo);
 	return drv->fs_truncate(fo,size);
 }

@@ -5,6 +5,7 @@
 #include<stdint.h>
 #include<stdbool.h>
 #include<fcntl.h>
+#include<kernel/task/perm.h>
 #include<reference/esr.h>
 #include<context.h>
 #include"../task.h"
@@ -168,12 +169,22 @@ static intn_t sys_getdents64(uintn_t fd,uintn_t buf,uintn_t len,uintn_t a3,uintn
 	char name[FILE_NAME_MAX];
 	char rec[sizeof(struct linux_dirent64)+FILE_NAME_MAX+8];
 	struct linux_dirent64*d=(struct linux_dirent64*)rec;
+	int r;
 	(void)a3;(void)a4;(void)a5;
 	if(!(mm=syscall_file_mm()))return -EFAULT;
 	if(!(fo=fd_get((int)fd)))return -EBADF;
 	if(fo->type!=FILE_FOLDER){
 		file_unref(fo);
 		return -ENOTDIR;
+	}
+	/*
+	 * Read permission is asked here, of whoever lists: a folder named with
+	 * O_PATH was never checked for it, and "." or "/" opened resolve to an
+	 * object others hold too, whose flags say nothing of this open.
+	 */
+	if((r=file_permission(fo,PERM_READ))){
+		file_unref(fo);
+		return -r;
 	}
 	/*
 	 * The cursor lives in the descriptor rather than the description. "/"

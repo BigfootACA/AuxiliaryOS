@@ -15,6 +15,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<unistd.h>
+#include<sys/mount.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<sys/xattr.h>
@@ -194,6 +195,48 @@ static bool copy_file(const char*from,const char*to,mode_t mode){
 	return ok&&n==0;
 }
 
+// a member of the group writes a set-user-id program it may write: it runs as nobody else after
+static int writes_program(void){
+	int fd=open(DIR_ "/probe",O_WRONLY|O_APPEND);
+	bool wrote=fd>=0&&write(fd,"",1)==1;
+	if(fd>=0)close(fd);
+	if(!wrote)return 1;
+	return mode_of(DIR_ "/probe")&S_ISUID?2:0;
+}
+
+// a folder named with O_PATH, never opened for reading, is not listed through it
+static int lists_unreadable(void){
+	char buf[512];
+	int fd=open(DIR_ "/private",O_PATH|O_DIRECTORY);
+	ssize_t n;
+	if(fd<0)return 1;
+	n=getdents64(fd,buf,sizeof(buf));
+	close(fd);
+	if(n>=0||errno!=EACCES)return 2;
+	return 0;
+}
+
+// what is mounted decides what runs as whom: not a user's to do
+static int mounts(void){
+	if(mount("tmpfs",DIR_ "/sticky","tmpfs",0,NULL)>=0||errno!=EPERM)return 1;
+	if(umount2("/run",0)>=0||errno!=EPERM)return 2;
+	return 0;
+}
+
+// root put aside for a user with root still saved, then a program run: it cannot have root back
+static int exec_drops_saved(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		char*argv[]={"/bin/ktest","--seteuid-probe",NULL},*envp[]={NULL};
+		if(setresuid(OTHER,OTHER,0))_exit(3);
+		execve(argv[0],argv,envp);
+		_exit(4);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
 // the toolbox's chmod, chown, chgrp, getfacl and setfacl, as a script
 static void test_tools(void){
 	static const char script[]=
@@ -282,6 +325,11 @@ void test_fsperm(void){
 	check(as(OTHER,OTHER,run_probe)==(OTHER&0xFF),"without the set-user-id bit it runs as its caller");
 	check(chmod(DIR_ "/probe",04755)==0&&as(OTHER,OTHER,run_probe)==(OWNER&0xFF),"with it, as its owner");
 	check(chown(DIR_ "/probe",OTHER,(gid_t)-1)==0&&!(mode_of(DIR_ "/probe")&S_ISUID),"giving it away takes the bit away");
+	check(chown(DIR_ "/probe",OWNER,SHARED_GROUP)==0&&chmod(DIR_ "/probe",04775)==0,"a set-user-id program its group may write");
+	check_as(OTHER,writes_program,"written by one of the group, it runs as its owner no more");
+	check_as(OTHER,lists_unreadable,"a folder may not be listed through a descriptor that only names it");
+	check_as(OTHER,mounts,"a user neither mounts nor unmounts");
+	check(exec_drops_saved()==0,"a program run after root was put aside cannot take it back");
 	check(chmod(DIR_ "/probe",0644)==0&&as(OTHER,OTHER,run_probe)==255,"and nobody runs what nobody may execute");
 	test_tools();
 	umask(old);

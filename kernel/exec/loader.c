@@ -169,7 +169,8 @@ int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_
 
 /*
  * A set-user-id or set-group-id program runs as its owner or group, unless
- * its filesystem is mounted nosuid.
+ * its filesystem is mounted nosuid, or keeps no owners: there every file
+ * reads as root's, and anyone who may write one could make it run as root.
  */
 static void exec_image_set_ids(file*f,exec_image*image){
 	task*t=task_current();
@@ -177,6 +178,10 @@ static void exec_image_set_ids(file*f,exec_image*image){
 	// nor for a process that gave up gaining privileges
 	if(t&&t->no_new_privs)return;
 	if((f->fs&&(f->fs->mount_flags&MS_NOSUID))||file_get_perm(f,&perm))return;
+	if(!perm.owned){
+		file_perm_fini(&perm);
+		return;
+	}
 	if((image->set_uid=perm.mode&S_ISUID))image->uid=perm.uid;
 	// without group execute, the bit marks mandatory locking instead
 	if((image->set_gid=(perm.mode&(S_ISGID|S_IXGRP))==(S_ISGID|S_IXGRP)))image->gid=perm.gid;

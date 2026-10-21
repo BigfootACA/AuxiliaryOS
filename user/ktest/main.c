@@ -10361,6 +10361,8 @@ static void test_toolbox_system_control_tools(void){
 int main(int argc,char**argv){
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
+	// 0 when root, given up before the exec, cannot be taken back from the saved id
+	if(argc==2&&!strcmp(argv[1],"--seteuid-probe"))return seteuid(0)?0:1;
 	// the service manager's test, and what its test units run
 	if(argc==2&&!strcmp(argv[1],"--esysmgr")){
 		test_esysmgr();

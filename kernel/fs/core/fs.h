@@ -57,6 +57,12 @@ typedef struct file_create_perm{
 	file_perm perm;
 	// a new folder's default list, its parent's
 	struct perm_acl*dflt;
+	/*
+	 * The set-id bits a file asks for, kept out of the mode it is made
+	 * with: until its owner is set it is root's, and must not be a root
+	 * program meanwhile. They go with its owner, where owners are kept.
+	 */
+	mode_t setid;
 }file_create_perm;
 
 /*

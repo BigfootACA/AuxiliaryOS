@@ -35,11 +35,41 @@ static char*flatten_strings(char*const strings[],size_t*length){
 	return out;
 }
 
-// a set-user-id or set-group-id program runs as its owner or group, the saved ids following
+/*
+ * Whether t shares what would let others reach into a program it runs:
+ * its descriptors or its signal handlers with another process, or its
+ * address space with threads that go on running the old one.
+ */
+static bool shares_state(task*t){
+	bool shared=false;
+	list*l;
+	if(t->files&&__atomic_load_n(&t->files->refcnt,__ATOMIC_ACQUIRE)>1)return true;
+	if(t->signals&&t->signals->handlers&&__atomic_load_n(&t->signals->handlers->refs,__ATOMIC_ACQUIRE)>1)return true;
+	sched_lock_acquire();
+	if((l=list_first(sched_tasks)))do{
+		container_val(o,l,task,all);
+		if(o!=t&&o->tgid==t->tgid&&o->state!=TASK_ZOMBIE&&o->state!=TASK_DEAD)shared=true;
+	}while(!shared&&(l=list_next(l)));
+	sched_lock_release();
+	return shared;
+}
+
+/*
+ * A set-user-id or set-group-id program runs as its owner or group, unless
+ * what it would run in is shared with what goes on as before; the saved
+ * ids follow the effective ones either way, as POSIX has it, so a process
+ * that gave up root for a while does not hand it to what it runs.
+ */
 static void exec_set_ids(task*t,const exec_image*image){
 	uint32_t euid=t->euid,egid=t->egid;
-	if(image->set_uid)t->euid=t->suid=image->uid;
-	if(image->set_gid)t->egid=t->sgid=image->gid;
+	if((image->set_uid||image->set_gid)&&shares_state(t))
+		log_info("task %"FMT_64": %s shares its state, set-id ignored",(int64_t)t->pid,t->name?:"?");
+	else{
+		if(image->set_uid)t->euid=image->uid;
+		if(image->set_gid)t->egid=image->gid;
+	}
+	t->suid=t->euid;
+	t->sgid=t->egid;
 	// what it became is not sent the signal its parent's death was to send
 	if(t->euid!=euid||t->egid!=egid)t->pdeath_signal=0;
 }

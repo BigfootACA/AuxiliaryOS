@@ -196,6 +196,12 @@ static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	MS_SYNCHRONOUS|MS_DIRSYNC|MS_RELATIME|MS_STRICTATIME|MS_LAZYTIME \
 )
 
+// mounting and unmounting are root's, as without user namespaces on Linux
+static bool mount_allowed(void){
+	task*t=task_current();
+	return !t||!t->euid;
+}
+
 static int mount_flags_validate(unsigned long*value){
 	unsigned long flags;
 	if(unlikely(!value))RET(EINVAL);
@@ -223,6 +229,8 @@ static intn_t sys_mount(
 	mm_struct*mm=syscall_file_mm();
 	(void)a5;
 	if(!mm)return -EFAULT;
+	// what is mounted decides what runs as whom, and covers what others rely on
+	if(!mount_allowed())return -EPERM;
 	if(unlikely((r=mount_flags_validate(&flags))!=0))return -r;
 	if(!target||!type)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,target_name,target,sizeof(target_name)))!=0)
@@ -288,6 +296,7 @@ static intn_t sys_umount2(
 	file*base=NULL,*at=NULL;
 	mm_struct*mm=syscall_file_mm();
 	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mount_allowed())return -EPERM;
 	if(flags&~(MNT_FORCE|MNT_DETACH|MNT_EXPIRE|UMOUNT_NOFOLLOW))return -EINVAL;
 	if(flags)return -EOPNOTSUPP;
 	if(!mm||!target)return -EFAULT;
