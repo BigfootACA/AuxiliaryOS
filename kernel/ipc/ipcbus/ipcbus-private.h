@@ -75,6 +75,7 @@
 #include<kernel/task/signal.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/perm.h>
 #include<kernel/ipc/ipcbus.h>
 
 // queued events a subscription may have before more are dropped as LOST
@@ -114,6 +115,18 @@ typedef struct ipcbus_sender{
 	// the bus it came from, 0 for the kernel
 	uint64_t bus;
 }ipcbus_sender;
+
+// who owns a channel, method or property and what others may do, under its entry's lock
+typedef struct ipcbus_perm{
+	uint32_t uid;
+	uint32_t gid;
+	// permission bits; with a list, the group's are its mask
+	uint32_t mode;
+	perm_acl*acl;
+}ipcbus_perm;
+
+// what an object's permission bits are unless it is made with others
+#define IPCBUS_MODE_DEFAULT 0777U
 
 // what a node on a conn's receive queue is
 enum ipcbus_qkind{
@@ -244,6 +257,8 @@ struct ipcbus_channel{
 	// who made it, 0 for the kernel, and what it says it is, under entry->lock
 	ipcbus_sender owner;
 	ipcbus_pvalue*desc;
+	// read: to receive its events
+	ipcbus_perm perm;
 };
 
 // ipcbus_method.nbits: what a method's record of its name has to report
@@ -290,6 +305,8 @@ struct ipcbus_sub{
 	uint8_t mode;
 	// IPCBUS_SUB_PREFIX: what of
 	uint8_t kind;
+	// the ids of its maker, root's for the kernel, which what it gets is checked against
+	perm_cred cred;
 	// under ipcbus_prefix_lock, for one to a prefix
 	list pnode;
 	bool plinked;
@@ -327,6 +344,8 @@ struct ipcbus_method{
 	// who made it, 0 for the kernel, and what it says it is, under entry->lock
 	ipcbus_sender owner;
 	ipcbus_pvalue*desc;
+	// execute: to call it, while it has the name
+	ipcbus_perm perm;
 	// IPCBUS_REG_ALLOW_REPLACE, REPLACE and QUEUE; under entry->lock, on its waiting list
 	uint32_t flags;
 	list wnode;
@@ -441,6 +460,8 @@ struct ipcbus_property{
 	// who made it, 0 for the kernel, and what it says it is, under entry->lock
 	ipcbus_sender owner;
 	ipcbus_pvalue*desc;
+	// read: to read and watch it; write: to write it as anyone but its owner
+	ipcbus_perm perm;
 };
 
 /*
@@ -524,6 +545,8 @@ struct ipcbus_kcall{
 	ipcbus_pvalue*value;
 	// the method's name, for monitors
 	const ipcbus_entry*about;
+	// the caller's ids, NULL for the kernel, which may see everything
+	const perm_cred*cred;
 };
 
 /*
@@ -610,11 +633,32 @@ extern void ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*val
 extern void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus);
 extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
 
+// perm.c
+// an object's permissions, made by who, NULL for the kernel, with the permission bits of mode
+extern void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t mode);
+extern void ipcbus_perm_fini(ipcbus_perm*perm);
+// whether cred, NULL for the kernel, may do want (PERM_*) to an object with perm, its entry's lock held
+extern bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want);
+// the same, taking the lock of e, the entry of the object
+extern bool ipcbus_perm_allows(ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,uint32_t want);
+// the permissions of the object e names, e->lock held, NULL while there is none
+extern const ipcbus_perm*ipcbus_entry_perm_locked(const ipcbus_entry*e);
+// a copy, its list referenced, to be let go with ipcbus_perm_fini
+extern void ipcbus_perm_copy(ipcbus_entry*e,const ipcbus_perm*perm,ipcbus_perm*out);
+/*
+ * IPCBUS_CTL_SET_PERM by cred, NULL for the kernel, which may change
+ * anything: IPCBUS_PERM_* flags say what, data and len the list.
+ */
+extern int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cred,uint32_t flags,uint32_t uid,uint32_t gid,uint32_t mode,const void*data,size_t len);
+
 // channel.c
-extern int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channel**out);
+extern int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out);
 extern void ipcbus_channel_destroy(ipcbus_channel*ch);
 extern int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg);
-// kind is IPCBUS_KIND_CHANNEL, or the property or method to watch
+/*
+ * kind is IPCBUS_KIND_CHANNEL, or the property or method to watch: EACCES
+ * when the channel or property is there and its maker may not read it.
+ */
 extern int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,const char*name,uint64_t cookie,ipcbus_sub**out);
 // one to a prefix, of an IPCBUS_SUB_* mode other than NAME
 extern int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind,const char*prefix,uint64_t cookie,ipcbus_sub**out);
@@ -660,7 +704,8 @@ extern void ipcbus_pvalue_put(ipcbus_pvalue*v);
 extern int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus_pvalue**out);
 // the CHANGED message that carries a value
 extern void ipcbus_pvalue_msg(const ipcbus_pvalue*v,ipcbus_msg*msg);
-extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
+// taking over an orphan takes being its owning user, or root, else EACCES
+extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
 extern void ipcbus_property_destroy(ipcbus_property*prop);
 // the owner's handle closed: a persistent property is orphaned, any other destroyed
 extern void ipcbus_property_release(ipcbus_property*prop);
@@ -669,22 +714,27 @@ extern bool ipcbus_property_owned_by(ipcbus_property*prop,ipcbus_conn*conn);
 extern ipcbus_property*ipcbus_property_get(ipcbus_property*prop);
 extern void ipcbus_property_put(ipcbus_property*prop);
 extern int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags);
-// the property of that name and its current value, both referenced
-extern int ipcbus_property_lookup(const char*path,const char*name,ipcbus_property**prop,ipcbus_pvalue**value);
 /*
- * Write a value: by the owner, or by someone else, which the owner may have
- * forbidden (EACCES) or kept to review: then caller, the writer's bus or
- * NULL, waits for the owner's answer in *status. Takes value either way.
+ * The property of that name and its current value, both referenced, if
+ * cred, NULL for the kernel, may do want to it, else EACCES.
  */
-extern int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,ipcbus_conn*caller,int timeout_ms,int32_t*status,uint64_t*version);
+extern int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value);
+/*
+ * Write a value: by the owner, or by someone else, cred, NULL for the
+ * kernel, which the owner may have forbidden (EACCES) or kept to review:
+ * then caller, the writer's bus or NULL, waits for the owner's answer in
+ * *status. Takes value either way.
+ */
+extern int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,const perm_cred*cred,ipcbus_conn*caller,int timeout_ms,int32_t*status,uint64_t*version);
 /*
  * The owner's write of n properties at once, which takes values: all of
  * them, or none when one is gone. Reading every property at a path takes
  * the same locks, so it sees all of such a write or none, written to w as
- * a MAP's keys and values, with how many in *count.
+ * a MAP's keys and values, with how many in *count, leaving out those cred
+ * may not read.
  */
 extern int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size_t n);
-extern int ipcbus_property_read_path(const char*path,ipcbus_writer*w,int*count);
+extern int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer*w,int*count);
 /*
  * A value too long for the reader's buffer, put in its pool as a CHANGED
  * message it releases like a received one.
@@ -693,7 +743,7 @@ extern int ipcbus_pvalue_spill(ipcbus_conn*conn,const ipcbus_pvalue*value,ipcbus
 
 // method.c
 // flags are IPCBUS_REG_ALLOW_REPLACE, REPLACE and QUEUE, for a bus's method
-extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
+extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
 // whether a method has its name, rather than waiting for it or having lost it
 extern bool ipcbus_method_owns(ipcbus_method*m);
 // one in no namespace, for e, which only whoever holds it can call
@@ -703,7 +753,8 @@ extern ipcbus_pending*ipcbus_pending_get(ipcbus_pending*p);
 extern void ipcbus_pending_put(ipcbus_pending*p);
 extern void ipcbus_pending_fail(ipcbus_pending*p,int error);
 extern int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status);
-extern int ipcbus_call_lookup(const char*path,const char*name,ipcbus_method**out);
+// the method of that name, referenced, if cred, NULL for the kernel, may call it, else EACCES
+extern int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcbus_method**out);
 extern ipcbus_method*ipcbus_method_get(ipcbus_method*m);
 extern void ipcbus_method_put(ipcbus_method*m);
 /*

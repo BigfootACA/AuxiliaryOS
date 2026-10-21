@@ -85,6 +85,15 @@ extern int ipcbus_kchannel_describe(ipcbus_kchannel*ch,const void*data,size_t le
 extern int ipcbus_kmethod_describe(ipcbus_kmethod*m,const void*data,size_t len);
 extern int ipcbus_kproperty_describe(ipcbus_kproperty*prop,const void*data,size_t len);
 
+/*
+ * Who owns an object and what others may do with it, as IPCBUS_CTL_SET_PERM
+ * sets them: owner, group and permission bits, 0777 when it was made, or an
+ * access control list in its extended attribute form, acl_len bytes, which
+ * sets the bits itself; acl_len 0 for none. Kernel callers pass every check.
+ */
+extern int ipcbus_kchannel_set_perm(ipcbus_kchannel*ch,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len);
+extern int ipcbus_kmethod_set_perm(ipcbus_kmethod*m,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len);
+extern int ipcbus_kproperty_set_perm(ipcbus_kproperty*prop,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len);
 // for a handler: the request, checked, the caller, and the answer
 extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
 extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);

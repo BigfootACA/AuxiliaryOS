@@ -36,6 +36,7 @@ void ipcbus_method_put(ipcbus_method*m){
 	ipcbus_conn_put(m->conn);
 	if(m->bus)file_unref(m->bus);
 	ipcbus_pvalue_put(m->desc);
+	ipcbus_perm_fini(&m->perm);
 	free(m);
 }
 
@@ -90,7 +91,7 @@ bool ipcbus_method_owns(ipcbus_method*m){
 	return owns;
 }
 
-int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
+int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	ipcbus_method*m;
 	ipcbus_entry*e;
 	int r;
@@ -107,6 +108,7 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	m->flags=flags;
 	m->bus=bus?file_ref(bus):NULL;
 	if(conn)ipcbus_sender_current(&m->owner,conn);
+	ipcbus_perm_init(&m->perm,conn?&m->owner:NULL,mode);
 	spinlock_lock(&e->lock);
 	if(e->m){
 		ipcbus_method*old=e->m;

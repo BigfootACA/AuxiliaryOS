@@ -13,7 +13,7 @@ int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out)
 	if(!out)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_channel_create(NULL,path,name,out);
+	return ipcbus_channel_create(NULL,path,name,IPCBUS_MODE_DEFAULT,out);
 }
 
 int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
@@ -42,7 +42,7 @@ int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,v
 	if(!out||!fn)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_method_create(NULL,NULL,path,name,0,0,fn,priv,out);
+	return ipcbus_method_create(NULL,NULL,path,name,0,0,IPCBUS_MODE_DEFAULT,fn,priv,out);
 }
 
 void ipcbus_kmethod_destroy(ipcbus_kmethod*m){
@@ -87,7 +87,31 @@ int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const
 	if(!out)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name))||(r=kernel_value(data,len,&value)))return r;
-	return ipcbus_property_create(NULL,NULL,path,name,0,flags,value,review,priv,out);
+	return ipcbus_property_create(NULL,NULL,path,name,0,flags,IPCBUS_MODE_DEFAULT,value,review,priv,out);
+}
+
+// what kernel code may change of its own objects: everything
+static int kernel_perm(ipcbus_entry*e,ipcbus_perm*perm,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len){
+	uint32_t flags=IPCBUS_PERM_OWNER|IPCBUS_PERM_GROUP|IPCBUS_PERM_MODE|IPCBUS_PERM_ACL;
+	if(acl_len&&!acl)return EINVAL;
+	// a list sets the permission bits itself
+	if(acl_len)flags&=~IPCBUS_PERM_MODE;
+	return ipcbus_perm_change(e,perm,NULL,flags,uid,gid,mode,acl,acl_len);
+}
+
+int ipcbus_kchannel_set_perm(ipcbus_kchannel*ch,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len){
+	if(!ch)return EINVAL;
+	return kernel_perm(ch->entry,&ch->perm,uid,gid,mode,acl,acl_len);
+}
+
+int ipcbus_kmethod_set_perm(ipcbus_kmethod*m,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len){
+	if(!m)return EINVAL;
+	return kernel_perm(m->entry,&m->perm,uid,gid,mode,acl,acl_len);
+}
+
+int ipcbus_kproperty_set_perm(ipcbus_kproperty*prop,uid_t uid,gid_t gid,uint32_t mode,const void*acl,size_t acl_len){
+	if(!prop)return EINVAL;
+	return kernel_perm(prop->entry,&prop->perm,uid,gid,mode,acl,acl_len);
 }
 
 int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len){
@@ -97,7 +121,7 @@ int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len){
 	int r;
 	if(!prop)return EINVAL;
 	if((r=kernel_value(data,len,&value)))return r;
-	return ipcbus_property_write(prop,value,true,NULL,0,&status,&version);
+	return ipcbus_property_write(prop,value,true,NULL,NULL,0,&status,&version);
 }
 
 int ipcbus_kproperty_set_many(ipcbus_kproperty*const*props,const void*const*data,const size_t*len,size_t n){
@@ -128,7 +152,7 @@ int ipcbus_kproperty_get(const char*path,const char*name,void*buf,size_t cap,siz
 	int r;
 	if((cap&&!buf)||!len||(uintptr_t)buf&7)return EINVAL;
 	*len=0;
-	if((r=ipcbus_check_names(path,name))||(r=ipcbus_property_lookup(path,name,NULL,&value)))return r;
+	if((r=ipcbus_check_names(path,name))||(r=ipcbus_property_lookup(path,name,NULL,0,NULL,&value)))return r;
 	*len=value->len;
 	if(version)*version=value->version;
 	if(value->len>cap)r=EMSGSIZE;
@@ -144,9 +168,9 @@ int ipcbus_kproperty_write(const char*path,const char*name,const void*data,size_
 	int32_t none;
 	int r;
 	if((r=ipcbus_check_names(path,name)))return r;
-	if((r=ipcbus_property_lookup(path,name,&prop,NULL)))return r;
+	if((r=ipcbus_property_lookup(path,name,NULL,0,&prop,NULL)))return r;
 	if(!(r=kernel_value(data,len,&value)))
-		r=ipcbus_property_write(prop,value,false,NULL,timeout_ms,status?:&none,&version);
+		r=ipcbus_property_write(prop,value,false,NULL,NULL,timeout_ms,status?:&none,&version);
 	ipcbus_property_put(prop);
 	return r;
 }
@@ -313,7 +337,7 @@ int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const vo
 	*reply_len=0;
 	*status=0;
 	if((r=ipcbus_value_check(data,len,NULL)))return r;
-	if((r=ipcbus_check_names(path,name))||(r=ipcbus_call_lookup(path,name,&m)))return r;
+	if((r=ipcbus_check_names(path,name))||(r=ipcbus_call_lookup(path,name,NULL,&m)))return r;
 	if(m->fn){
 		ipcbus_kcall kc={
 			.req=data,

@@ -75,6 +75,8 @@ struct ipcbus_lib{
 	uint32_t release[RELEASE_MAX];
 	unsigned nrelease;
 	int timeout_ms;
+	// permission bits of the objects made from now on, -1 for the kernel's
+	int mode;
 	unsigned dispatching;
 	// trees are written here before they go
 	ipcbus_writer scratch;
@@ -298,6 +300,7 @@ int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
 	lib->pool=pool;
 	lib->pool_size=info.pool_size;
 	lib->timeout_ms=IPCBUS_DEFAULT_TIMEOUT_MS;
+	lib->mode=-1;
 	ipcbus_writer_init(&lib->scratch,NULL,0);
 	lib->next=buses;
 	buses=lib;
@@ -355,12 +358,64 @@ void ipcbus_set_timeout(int bus,int timeout_ms){
 	if(lib)lib->timeout_ms=timeout_ms;
 }
 
+int ipcbus_set_mode(int bus,int mode){
+	ipcbus_lib*lib=find_bus(bus);
+	if(!lib)return -1;
+	if(mode<-1||mode>0777){
+		errno=EINVAL;
+		return -1;
+	}
+	lib->mode=mode;
+	return 0;
+}
+
+// the mode a new object of lib's asks for, in flags and mode
+static void object_mode(const ipcbus_lib*lib,uint32_t*flags,uint32_t*mode){
+	if(lib->mode<0)return;
+	*flags|=IPCBUS_REG_MODE;
+	*mode=(uint32_t)lib->mode;
+}
+
+int ipcbus_chmod(int handle,mode_t mode){
+	struct ipcbus_perm_args a={.flags=IPCBUS_PERM_MODE,.mode=mode};
+	return ipcbus_sys_ctl(handle,IPCBUS_CTL_SET_PERM,&a);
+}
+
+int ipcbus_chown(int handle,uid_t uid,gid_t gid){
+	struct ipcbus_perm_args a={.uid=uid,.gid=gid};
+	if(uid!=(uid_t)-1)a.flags|=IPCBUS_PERM_OWNER;
+	if(gid!=(gid_t)-1)a.flags|=IPCBUS_PERM_GROUP;
+	return ipcbus_sys_ctl(handle,IPCBUS_CTL_SET_PERM,&a);
+}
+
+int ipcbus_set_acl(int handle,const void*acl,size_t len){
+	struct ipcbus_perm_args a={.flags=IPCBUS_PERM_ACL,.acl=(uintptr_t)acl,.acl_len=(uint32_t)len};
+	if(len>UINT32_MAX){
+		errno=E2BIG;
+		return -1;
+	}
+	return ipcbus_sys_ctl(handle,IPCBUS_CTL_SET_PERM,&a);
+}
+
+int ipcbus_get_perm(int handle,uid_t*uid,gid_t*gid,mode_t*mode,void*acl,size_t*len){
+	struct ipcbus_perm_args a={.acl=(uintptr_t)acl,.acl_len=len?(uint32_t)MIN(*len,(size_t)UINT32_MAX):0};
+	int r=ipcbus_sys_ctl(handle,IPCBUS_CTL_GET_PERM,&a);
+	// the list's length is there even when it did not fit
+	if(len&&(!r||errno==ERANGE))*len=a.acl_len;
+	if(r)return r;
+	if(uid)*uid=a.uid;
+	if(gid)*gid=a.gid;
+	if(mode)*mode=a.mode;
+	return 0;
+}
+
 static int do_register(int bus,const char*path,const char*name,rec_kind kind,uint32_t flags,void*cb,void*userdata){
 	struct ipcbus_reg_args a={.path=(uintptr_t)path,.name=(uintptr_t)name,.flags=IPCBUS_CLOEXEC|flags};
 	ipcbus_lib*lib=find_bus(bus);
 	ipcbus_rec*rec;
 	int fd;
 	if(!lib)return -1;
+	if(kind!=REC_SUB)object_mode(lib,&a.flags,&a.mode);
 	if(!(rec=new_rec(lib,kind,userdata))){
 		errno=ENOMEM;
 		return -1;
@@ -807,6 +862,7 @@ static int create_property(ipcbus_lib*lib,const char*path,const char*name,uint32
 		.flags=flags|IPCBUS_CLOEXEC,
 	};
 	ipcbus_rec*rec;
+	object_mode(lib,&a.flags,&a.mode);
 	if(!(rec=new_rec(lib,REC_PROPERTY,userdata))){
 		errno=ENOMEM;
 		return -1;

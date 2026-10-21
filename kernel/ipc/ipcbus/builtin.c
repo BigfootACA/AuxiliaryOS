@@ -10,13 +10,16 @@
  *          back once its processes exit
  *   List   the channels, methods and properties there are, under
  *          {"prefix": STRING} if asked, "/" otherwise: an ARRAY of MAPs
- *          {"path", "name", "kind": IPCBUS_OBJ_*, "pid", "uid" and "bus"
- *          of their owner, 0 for the kernel, and "description" if they have
- *          one}, in no particular order; the status is how many
+ *          {"path", "name", "kind": IPCBUS_OBJ_*, "pid" and "bus" of their
+ *          maker, 0 for the kernel, their owning "uid" and "gid", "mode"
+ *          and, if they have one, "acl", an ARRAY of {"tag", "perm", "id"
+ *          of a named user or group} as <linux/posix_acl.h> numbers them,
+ *          and "description" if they have one}, in no particular order;
+ *          the status is how many
  *   Properties
- *          every property right at {"path": STRING}, a MAP of their names
- *          and values, which never shows part of a write of several; the
- *          status is how many
+ *          every property right at {"path": STRING} the caller may read, a
+ *          MAP of their names and values, which never shows part of a
+ *          write of several; the status is how many
  *   Policy who may make names where, see policy.c. From root,
  *          {"prefix": STRING, "uid": INTEGER, "gid": INTEGER} gives a
  *          prefix to a user, and a group's members if gid is there, and
@@ -80,8 +83,12 @@ static int stats(ipcbus_kcall*call,void*priv){
 	return 0;
 }
 
-// the object of e for List, e->lock held: false when there is none, only subscribers
-static bool listed_locked(ipcbus_entry*e,ipcbus_sender*owner,ipcbus_pvalue**desc){
+/*
+ * The object of e for List, e->lock held: false when there is none, only
+ * subscribers. Its permissions come with their list referenced.
+ */
+static bool listed_locked(ipcbus_entry*e,ipcbus_sender*owner,ipcbus_perm*perm,ipcbus_pvalue**desc){
+	const ipcbus_perm*p=ipcbus_entry_perm_locked(e);
 	if(e->ch){
 		*owner=e->ch->owner;
 		*desc=ipcbus_pvalue_get(e->ch->desc);
@@ -92,10 +99,35 @@ static bool listed_locked(ipcbus_entry*e,ipcbus_sender*owner,ipcbus_pvalue**desc
 		*owner=e->prop->owner;
 		*desc=ipcbus_pvalue_get(e->prop->desc);
 	}else return false;
+	*perm=*p;
+	perm_acl_get(perm->acl);
 	return true;
 }
 
-static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sender*owner,const ipcbus_pvalue*desc){
+// an access control list as an ARRAY of {"tag", "perm"} and "id" for named entries
+static void write_acl(ipcbus_writer*w,const perm_acl*acl,uint32_t mode){
+	ipcbus_write_array_begin(w);
+	for(uint32_t i=0;i<acl->count;i++){
+		struct posix_acl_xattr_entry e=acl->ent[i];
+		// the mode says what the owner, mask and other entries are
+		if(e.e_tag==ACL_USER_OBJ)e.e_perm=(uint16_t)((mode>>6)&7);
+		else if(e.e_tag==ACL_MASK)e.e_perm=(uint16_t)((mode>>3)&7);
+		else if(e.e_tag==ACL_OTHER)e.e_perm=(uint16_t)(mode&7);
+		ipcbus_write_map_begin(w);
+		ipcbus_write_key(w,"tag");
+		ipcbus_write_int(w,e.e_tag);
+		ipcbus_write_key(w,"perm");
+		ipcbus_write_int(w,e.e_perm);
+		if(e.e_tag==ACL_USER||e.e_tag==ACL_GROUP){
+			ipcbus_write_key(w,"id");
+			ipcbus_write_int(w,e.e_id);
+		}
+		ipcbus_write_map_end(w);
+	}
+	ipcbus_write_array_end(w);
+}
+
+static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sender*owner,const ipcbus_perm*perm,const ipcbus_pvalue*desc){
 	ipcbus_write_map_begin(w);
 	ipcbus_write_key(w,"path");
 	ipcbus_write_string(w,e->key);
@@ -106,7 +138,15 @@ static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sende
 	ipcbus_write_key(w,"pid");
 	ipcbus_write_int(w,owner->pid);
 	ipcbus_write_key(w,"uid");
-	ipcbus_write_int(w,owner->uid);
+	ipcbus_write_int(w,perm->uid);
+	ipcbus_write_key(w,"gid");
+	ipcbus_write_int(w,perm->gid);
+	ipcbus_write_key(w,"mode");
+	ipcbus_write_int(w,perm->mode);
+	if(perm->acl){
+		ipcbus_write_key(w,"acl");
+		write_acl(w,perm->acl,perm->mode);
+	}
 	ipcbus_write_key(w,"bus");
 	ipcbus_write_int(w,(int64_t)owner->bus);
 	if(desc){
@@ -144,12 +184,14 @@ static int list_names(ipcbus_kcall*call,void*priv){
 		ipcbus_entry*e=found[i];
 		ipcbus_pvalue*desc=NULL;
 		ipcbus_sender owner;
+		ipcbus_perm perm;
 		bool live;
 		spinlock_lock(&e->lock);
-		live=listed_locked(e,&owner,&desc);
+		live=listed_locked(e,&owner,&perm,&desc);
 		spinlock_unlock(&e->lock);
 		if(live){
-			write_listed(&w,e,&owner,desc);
+			write_listed(&w,e,&owner,&perm,desc);
+			ipcbus_perm_fini(&perm);
 			count++;
 		}
 		ipcbus_pvalue_put(desc);
@@ -174,7 +216,7 @@ static int properties(ipcbus_kcall*call,void*priv){
 	if(!path||ipcbus_check_path(path))return -EINVAL;
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_map_begin(&w);
-	if(!(r=ipcbus_property_read_path(path,&w,&count))){
+	if(!(r=ipcbus_property_read_path(path,call->cred,&w,&count))){
 		ipcbus_write_map_end(&w);
 		if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
 	}

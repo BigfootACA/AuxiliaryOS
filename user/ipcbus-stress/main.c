@@ -15,11 +15,13 @@
  *   subscriber  subscriptions churned, events checked for content and order
  *   namer       four threads creating and closing names, and calling
  *               methods nobody answers
- *   propowner   properties made and closed again, their flags changed,
- *               written by their owner, writes by others reviewed
- *   propclient  properties read, written and watched; values checked, a
- *               watcher's versions only going up, and reads never going
- *               back while a watch keeps the name
+ *   propowner   properties made and closed again, their flags and
+ *               permission bits changed, written by their owner, writes by
+ *               others reviewed
+ *   propclient  properties read, written and watched, half of them as a
+ *               user other than root, whom the permissions refuse; values
+ *               checked, a watcher's versions only going up, and reads
+ *               never going back while a watch keeps the name
  *   watcher     names watched, events and changes taken by prefix, and
  *               everything monitored, all opened and closed again; each
  *               message checked for the name it is about
@@ -1135,6 +1137,10 @@ static void run_propowner(void){
 			ipcbus_close(pair[0]);
 			ipcbus_close(pair[1]);
 			pair[0]=pair[1]=-1;
+		}else if(r==13){
+			// who else may read and write it, which the clients that are not root feel
+			static const mode_t modes[]={0777,0744,0700,0640};
+			if(ipcbus_chmod(prop,modes[below(&rng,ARRAY_SIZE(modes))])<0)fail("ipcbus_chmod",errno,0);
 		}
 	}
 	// nothing left behind at the end: one closed persistent is taken back first
@@ -1193,13 +1199,18 @@ static void read_all(int bus){
 	ipcbus_result_release(bus,&res);
 }
 
+// what half the property clients run as, so the owners' permissions apply to them
+#define PROP_CLIENT_UID 2000
+
 static void run_propclient(void){
 	unsigned fds=open_fds();
 	uint8_t*buf=malloc(PROP_DATA_MAX);
-	int bus=new_bus();
 	ipcbus_writer w;
 	uint64_t n=0;
 	char name[16];
+	int bus;
+	if((my_index&1)&&setresuid(PROP_CLIENT_UID,PROP_CLIENT_UID,PROP_CLIENT_UID))fail("setresuid",errno,0);
+	bus=new_bus();
 	if(!buf)fail("malloc",ENOMEM,0);
 	ipcbus_writer_init(&w,NULL,0);
 	for(unsigned i=0;i<PROP_OWNERS;i++)watches[i].fd=-1;
@@ -1234,7 +1245,7 @@ static void run_propclient(void){
 				pw->fd=-1;
 			}else{
 				*pw=(prop_watch){0};
-				if((pw->fd=ipcbus_watch_property(bus,PROP_PATH,name,on_prop_watch,pw))<0)fail("ipcbus_watch_property",errno,0);
+				if((pw->fd=ipcbus_watch_property(bus,PROP_PATH,name,on_prop_watch,pw))<0)expect_error("ipcbus_watch_property",errno);
 			}
 		}else if(r==8)read_all(bus);
 		else if(ipcbus_poll(bus,(int)below(&rng,6))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);

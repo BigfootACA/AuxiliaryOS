@@ -20,6 +20,18 @@
  * EACCES. Monitoring a prefix takes root, or the right to make names
  * under it. Every message says the sender's effective user and group.
  *
+ * Each channel, method and property has an owning user and group, its
+ * maker's effective ones, and permission bits, 0777 unless it was made
+ * with others (IPCBUS_REG_MODE), and may have a POSIX access control list
+ * as well, which are checked as a file's are, root passing every check.
+ * Read permission on a channel is to receive its events, on a property to
+ * read its value and watch it; write permission on a property is to write
+ * it as someone other than its owner; execute permission on a method is
+ * to call it. A subscription is checked with the ids its maker had, both
+ * when it is made and for each message it would get, so taking a right
+ * away stops what it delivers at once. Its owner, or root, changes them
+ * with IPCBUS_CTL_SET_PERM through the object's descriptor.
+ *
  * A property's owner always writes it. Anyone else may too, unless the
  * owner made it IPCBUS_PROP_READONLY; with IPCBUS_PROP_REVIEW their write
  * goes to the owner as a SET to accept or refuse, and otherwise it takes
@@ -225,6 +237,11 @@ struct ipcbus_recv_ent{
 #define IPCBUS_REG_ALLOW_REPLACE 0x20U
 #define IPCBUS_REG_REPLACE       0x40U
 #define IPCBUS_REG_QUEUE         0x80U
+/*
+ * ipcbus_channel, ipcbus_method and ipcbus_property: the object's
+ * permission bits are mode, 0777 at most, rather than 0777.
+ */
+#define IPCBUS_REG_MODE          0x200U
 
 // ipcbus_channel, ipcbus_subscribe, ipcbus_method
 struct ipcbus_reg_args{
@@ -234,7 +251,8 @@ struct ipcbus_reg_args{
 	uint64_t cookie;
 	// IPCBUS_CLOEXEC, and IPCBUS_REG_PROPERTY for ipcbus_subscribe
 	uint32_t flags;
-	uint32_t reserved;
+	// with IPCBUS_REG_MODE, else 0
+	uint32_t mode;
 };
 
 // only the owner writes it
@@ -247,8 +265,9 @@ struct ipcbus_reg_args{
  * watchers, who hear nothing of it, and the kernel owns it. Nobody is
  * told of writes or reviews them any more: a reviewed write fails with
  * ECONNRESET, others are as before. Whoever makes it again takes it over
- * from the kernel, value and all, the value it was made with going
- * unused. To be rid of it, take it over, clear this flag and close it.
+ * from the kernel, value and all, the value and mode it was made with
+ * going unused; only its owning user or root may. To be rid of it, take
+ * it over, clear this flag and close it.
  */
 #define IPCBUS_PROP_PERSISTENT 0x4U
 
@@ -260,8 +279,11 @@ struct ipcbus_property_args{
 	uint64_t cookie;
 	uint64_t data;
 	uint32_t len;
-	// IPCBUS_CLOEXEC, IPCBUS_PROP_*
+	// IPCBUS_CLOEXEC, IPCBUS_PROP_*, IPCBUS_REG_MODE
 	uint32_t flags;
+	// with IPCBUS_REG_MODE, else 0
+	uint32_t mode;
+	uint32_t reserved;
 };
 
 // ipcbus_property_get, ipcbus_property_set
@@ -445,6 +467,39 @@ struct ipcbus_prop_many_args{
 #define IPCBUS_CTL_METHOD_OWNER 4
 // on an activator: what it was asked to start cannot be, and the callers waiting fail with error
 #define IPCBUS_CTL_ACTIVATE_FAILED 5
+// on a channel, method or property: who owns it and what they may do, struct ipcbus_perm_args
+#define IPCBUS_CTL_GET_PERM 6
+/*
+ * The same, changed by its owning user or root: only root gives it to
+ * another user, and its owner only to a group it is in. A list sets the
+ * permission bits it stands for, its mask the group's, and a new mode
+ * given with it then sets them again; a list of only the three base
+ * entries is kept as the mode alone.
+ */
+#define IPCBUS_CTL_SET_PERM 7
+
+// ipcbus_perm_args.flags: what IPCBUS_CTL_SET_PERM changes
+#define IPCBUS_PERM_OWNER 0x1U
+#define IPCBUS_PERM_GROUP 0x2U
+#define IPCBUS_PERM_MODE  0x4U
+// acl and acl_len, 0 to remove the list
+#define IPCBUS_PERM_ACL   0x8U
+
+struct ipcbus_perm_args{
+	uint32_t flags;
+	uint32_t uid;
+	uint32_t gid;
+	// permission bits, 0777 at most
+	uint32_t mode;
+	/*
+	 * The access control list as system.posix_acl_access holds it, see
+	 * <linux/posix_acl_xattr.h>. Get: acl_len is the room at acl, written
+	 * back as the list's length, 0 for none; ERANGE when it does not fit.
+	 */
+	uint64_t acl;
+	uint32_t acl_len;
+	uint32_t reserved;
+};
 
 struct ipcbus_activate_failed{
 	uint64_t path;

@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Who may use a channel, method or property
+ *
+ * Each has an owning user and group, permission bits and maybe an access
+ * control list, checked as a file's are (see <kernel/task/perm.h>), all
+ * under its entry's lock, which every check takes anyway to find the
+ * object. The kernel passes every check, and so does root.
+ */
+#define TAG "ipcbus"
+#include"ipcbus-private.h"
+
+#define PERM_FLAGS (IPCBUS_PERM_OWNER|IPCBUS_PERM_GROUP|IPCBUS_PERM_MODE|IPCBUS_PERM_ACL)
+
+void ipcbus_perm_init(ipcbus_perm*perm,const ipcbus_sender*who,uint32_t mode){
+	*perm=(ipcbus_perm){
+		.uid=who?who->uid:0,
+		.gid=who?who->gid:0,
+		.mode=mode&PERM_MODE_BITS,
+	};
+}
+
+void ipcbus_perm_fini(ipcbus_perm*perm){
+	perm_acl_put(perm->acl);
+	perm->acl=NULL;
+}
+
+bool ipcbus_perm_allows_locked(const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
+	return !cred||!perm||!perm_check(cred,perm->uid,perm->gid,perm->mode,perm->acl,want);
+}
+
+bool ipcbus_perm_allows(ipcbus_entry*e,const ipcbus_perm*perm,const perm_cred*cred,uint32_t want){
+	bool allowed;
+	if(!cred)return true;
+	spinlock_lock(&e->lock);
+	allowed=ipcbus_perm_allows_locked(perm,cred,want);
+	spinlock_unlock(&e->lock);
+	return allowed;
+}
+
+const ipcbus_perm*ipcbus_entry_perm_locked(const ipcbus_entry*e){
+	switch(e->kind){
+		case IPCBUS_KIND_CHANNEL:return e->ch?&e->ch->perm:NULL;
+		case IPCBUS_KIND_METHOD:return e->m?&e->m->perm:NULL;
+		case IPCBUS_KIND_PROPERTY:return e->prop?&e->prop->perm:NULL;
+		default:return NULL;
+	}
+}
+
+void ipcbus_perm_copy(ipcbus_entry*e,const ipcbus_perm*perm,ipcbus_perm*out){
+	spinlock_lock(&e->lock);
+	*out=*perm;
+	perm_acl_get(out->acl);
+	spinlock_unlock(&e->lock);
+}
+
+int ipcbus_perm_change(ipcbus_entry*e,ipcbus_perm*perm,const perm_cred*cred,uint32_t flags,uint32_t uid,uint32_t gid,uint32_t mode,const void*data,size_t len){
+	perm_acl*acl=NULL,*old=NULL;
+	bool from_acl=false;
+	uint32_t acl_mode=0;
+	int r=0;
+	if(flags&~PERM_FLAGS)return EINVAL;
+	if((flags&IPCBUS_PERM_MODE)&&(mode&~PERM_MODE_BITS))return EINVAL;
+	if((flags&IPCBUS_PERM_ACL)&&len){
+		if((r=perm_acl_parse(data,len,&acl)))return r;
+		// a list says what the bits are; one of the base entries alone is only that
+		if((from_acl=acl!=NULL)){
+			acl_mode=perm_acl_mode(acl);
+			if(perm_acl_minimal(acl)){
+				perm_acl_put(acl);
+				acl=NULL;
+			}
+		}
+	}
+	spinlock_lock(&e->lock);
+	if(cred&&!perm_is_owner(cred,perm->uid))r=EPERM;
+	// only root gives an object away, an owner only to a group it is in
+	else if(cred&&(flags&IPCBUS_PERM_OWNER)&&cred->uid&&uid!=perm->uid)r=EPERM;
+	else if(cred&&(flags&IPCBUS_PERM_GROUP)&&gid!=perm->gid&&!perm_may_chgrp(cred,gid))r=EPERM;
+	else{
+		if(flags&IPCBUS_PERM_OWNER)perm->uid=uid;
+		if(flags&IPCBUS_PERM_GROUP)perm->gid=gid;
+		if(flags&IPCBUS_PERM_ACL){
+			old=perm->acl;
+			perm->acl=acl;
+			acl=NULL;
+			if(from_acl)perm->mode=acl_mode;
+		}
+		if(flags&IPCBUS_PERM_MODE)perm->mode=mode;
+	}
+	spinlock_unlock(&e->lock);
+	perm_acl_put(old);
+	perm_acl_put(acl);
+	return r;
+}

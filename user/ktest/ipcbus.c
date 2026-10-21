@@ -22,6 +22,7 @@
 #include<sys/wait.h>
 #include<syscall.h>
 #include<ipcbus.h>
+#include<linux/posix_acl_xattr.h>
 
 #define PATH "/ktest/ipcbus"
 #define BIG 4096
@@ -1166,6 +1167,169 @@ static void test_policy(int bus){
 	check(ipcbus_remove_policy(bus,OWNED)<0&&errno==ENOENT,"a rule that is gone cannot be taken back again");
 }
 
+/* ------------------------------------------------------------ permissions */
+
+#define PERM "/ktest/perm"
+#define STRANGER 1003
+
+static unsigned perm_events,perm_changes;
+static volatile bool perm_done;
+static int32_t perm_status;
+
+static void on_perm_event(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_EVENT)perm_events++;
+	if(msg->type==IPCBUS_MSG_CHANGED)perm_changes++;
+}
+
+static void on_perm_done(int bus,int async,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)async;(void)ud;
+	perm_status=msg->error?-msg->error:msg->status;
+	perm_done=true;
+}
+
+// an access control list: the owner rwx, STRANGER and group 60 may call, nobody else
+static size_t shared_acl(void*buf){
+	static const struct posix_acl_xattr_entry ent[]={
+		{ACL_USER_OBJ,7,ACL_UNDEFINED_ID},
+		{ACL_USER,ACL_EXECUTE,STRANGER},
+		{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+		{ACL_GROUP,ACL_EXECUTE,60},
+		{ACL_MASK,ACL_EXECUTE,ACL_UNDEFINED_ID},
+		{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	};
+	struct posix_acl_xattr_header h={POSIX_ACL_XATTR_VERSION};
+	memcpy(buf,&h,sizeof(h));
+	memcpy((uint8_t*)buf+sizeof(h),ent,sizeof(ent));
+	return posix_acl_xattr_size(ARRAY_SIZE(ent));
+}
+
+// whether res, a MAP of properties, has name
+static bool has_key(const ipcbus_result*res,const char*name){
+	return ipcbus_view_get(res->value,name).at!=NULL;
+}
+
+static int send_int(int ch,int64_t i){
+	ipcbus_value*v=ipcbus_value_int(i);
+	int r=ipcbus_send_channel(ch,v);
+	ipcbus_value_free(v);
+	return r;
+}
+
+static void poll_for(int bus,int timeout_ms){
+	for(uint64_t end=ms()+(uint64_t)timeout_ms;ms()<end;)ipcbus_poll(bus,10);
+}
+
+/*
+ * A child that makes objects as root, then becomes STRANGER and uses them:
+ * 0 when every check held, else where it failed.
+ */
+static int perm_child(void){
+	uint8_t acl[256],back[256];
+	size_t len=sizeof(back);
+	ipcbus_result res={0};
+	ipcbus_value*v;
+	int srv,cli,locked,shared,secret,mine;
+	mode_t mode=0;
+	uid_t uid=1;
+	if((srv=ipcbus_create())<0||(cli=ipcbus_create())<0)return 1;
+	ipcbus_set_mode(srv,0700);
+	locked=ipcbus_create_method(srv,PERM,"Locked",srv_echo,NULL);
+	shared=ipcbus_create_method(srv,PERM,"Shared",srv_echo,NULL);
+	secret=ipcbus_create_channel(srv,PERM,"Secret");
+	ipcbus_set_mode(srv,0600);
+	v=ipcbus_value_int(1);
+	if(ipcbus_create_property(srv,PERM,"Hidden",0,v,NULL,NULL)<0)return 2;
+	ipcbus_set_mode(srv,0644);
+	if(ipcbus_create_property(srv,PERM,"Value",0,v,NULL,NULL)<0)return 3;
+	if(locked<0||shared<0||secret<0)return 4;
+	if(ipcbus_set_acl(shared,acl,shared_acl(acl)))return 5;
+	// the mask stands for the group bits
+	if(ipcbus_get_perm(shared,&uid,NULL,&mode,back,&len)||uid||mode!=0710||len!=shared_acl(acl))return 6;
+	len=4;
+	if(ipcbus_get_perm(shared,NULL,NULL,NULL,back,&len)>=0||errno!=ERANGE||len!=shared_acl(acl))return 7;
+	if(ipcbus_list(srv,PERM,&res))return 8;
+	{
+		ipcbus_view one=listed(res.value,"Locked");
+		int64_t m=0;
+		if(!ipcbus_view_int(ipcbus_view_get(one,"mode"),&m)||m!=0700)return 9;
+		one=listed(res.value,"Shared");
+		if(ipcbus_view_count(ipcbus_view_get(one,"acl"))!=6)return 10;
+	}
+	ipcbus_result_release(srv,&res);
+	if(setgroups(0,NULL)||setresgid(STRANGER,STRANGER,STRANGER)||setresuid(STRANGER,STRANGER,STRANGER))return 11;
+
+	if(ipcbus_call_method(cli,PERM,"Locked",NULL,&res)>=0||errno!=EACCES)return 12;
+	if(ipcbus_call_method_async(cli,PERM,"Locked",NULL,on_perm_done,NULL)>=0||errno!=EACCES)return 13;
+	if(ipcbus_call_method_async(cli,PERM,"Shared",v,on_perm_done,NULL)<0)return 14;
+	for(uint64_t end=ms()+2000;!perm_done&&ms()<end;){
+		ipcbus_poll(srv,5);
+		ipcbus_poll(cli,5);
+	}
+	if(!perm_done||perm_status<0)return 15;
+	if(ipcbus_subscribe(cli,PERM,"Secret",on_perm_event,NULL)>=0||errno!=EACCES)return 16;
+	if(ipcbus_read_property(cli,PERM,"Value",&res))return 17;
+	ipcbus_result_release(cli,&res);
+	if(ipcbus_write_property(cli,PERM,"Value",v)>=0||errno!=EACCES)return 18;
+	if(ipcbus_read_property(cli,PERM,"Hidden",&res)>=0||errno!=EACCES)return 19;
+	if(ipcbus_watch_property(cli,PERM,"Hidden",on_perm_event,NULL)>=0||errno!=EACCES)return 20;
+	if(ipcbus_read_properties(cli,PERM,&res)||!has_key(&res,"Value")||has_key(&res,"Hidden"))return 21;
+	ipcbus_result_release(cli,&res);
+	if(ipcbus_chmod(locked,0777)>=0||errno!=EPERM)return 22;
+	if(ipcbus_set_acl(shared,NULL,0)>=0||errno!=EPERM)return 23;
+
+	// what is its own: a subscriber by name and one by prefix get each event, until it may not read
+	if((mine=ipcbus_create_channel(cli,PERM "/mine","Ch"))<0)return 24;
+	if(ipcbus_subscribe(cli,PERM "/mine","Ch",on_perm_event,NULL)<0)return 25;
+	if(ipcbus_subscribe_prefix(cli,PERM "/mine",on_perm_event,NULL)<0)return 26;
+	if(send_int(mine,1)||!poll_count(cli,&perm_events,2,2000))return 27;
+	if(ipcbus_chmod(mine,0200))return 28;
+	if(send_int(mine,2))return 29;
+	poll_for(cli,100);
+	if(perm_events!=2)return 30;
+	if(ipcbus_subscribe(cli,PERM "/mine","Ch",on_perm_event,NULL)>=0||errno!=EACCES)return 31;
+	if(ipcbus_chown(mine,0,(gid_t)-1)>=0||errno!=EPERM)return 32;
+	if(ipcbus_chown(mine,(uid_t)-1,0)>=0||errno!=EPERM)return 33;
+	if(ipcbus_chown(mine,STRANGER,STRANGER))return 34;
+	// and a property it watches, until it may not read it
+	ipcbus_set_mode(cli,0600);
+	if((mine=ipcbus_create_property(cli,PERM "/mine","Prop",0,v,NULL,NULL))<0)return 35;
+	if(ipcbus_watch_property(cli,PERM "/mine","Prop",on_perm_event,NULL)<0)return 36;
+	if(!poll_count(cli,&perm_changes,1,2000))return 37;
+	if(ipcbus_chmod(mine,0200)||ipcbus_property_set(mine,v))return 38;
+	poll_for(cli,100);
+	if(perm_changes!=1)return 39;
+	ipcbus_value_free(v);
+	return 0;
+}
+
+static void test_perm(int bus){
+	ipcbus_value*v;
+	int r,prop;
+	r=run_as(perm_child);
+	if(r)printf("  permissions failed at %d\n",r);
+	check(!r,"permission bits and access control lists decide who calls, subscribes, reads and writes");
+	errno=0;
+	v=ipcbus_value_int(0);
+	// a persistent property of root's, which only root takes over
+	prop=ipcbus_create_property(bus,PERM,"Kept",IPCBUS_PROP_PERSISTENT,v,NULL,NULL);
+	ipcbus_close(prop);
+	r=fork();
+	if(!r){
+		int b;
+		if(setresuid(STRANGER,STRANGER,STRANGER)||(b=ipcbus_create())<0)_exit(1);
+		_exit(ipcbus_create_property(b,PERM,"Kept",0,v,NULL,NULL)>=0||errno!=EACCES?2:0);
+	}
+	{
+		int status=0;
+		check(r>0&&waitpid(r,&status,0)==r&&WIFEXITED(status)&&!WEXITSTATUS(status),"another user cannot take over an orphan");
+	}
+	prop=ipcbus_create_property(bus,PERM,"Kept",0,v,NULL,NULL);
+	check(prop>=0&&!ipcbus_property_set_flags(prop,0),"its owning user can");
+	ipcbus_close(prop);
+	ipcbus_value_free(v);
+}
+
 static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
@@ -1200,6 +1364,7 @@ void test_ipcbus(void){
 	if(ready)test_oneway(bus);
 	test_property_many(bus);
 	test_policy(bus);
+	test_perm(bus);
 	test_shared_names();
 	test_activation(bus);
 	watch_hangups=0;

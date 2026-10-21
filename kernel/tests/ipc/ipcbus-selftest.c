@@ -899,7 +899,7 @@ static void test_queued(void){
 	uint64_t seen;
 	int status=0,r=0,code;
 	if(!check((s.conn=ipcbus_conn_new(0,true,&r))!=NULL,"create the server's connection"))return;
-	if(!check(!ipcbus_method_create(s.conn,NULL,PATH,"Queued",99,0,NULL,NULL,&m),"serve a method from a queue"))goto out;
+	if(!check(!ipcbus_method_create(s.conn,NULL,PATH,"Queued",99,0,IPCBUS_MODE_DEFAULT,NULL,NULL,&m),"serve a method from a queue"))goto out;
 	if(!check((s.thread=spawn("ipcbus-server",server_main,&s))!=NULL,"start the server task"))goto out;
 	data=value_string("ping",&len);
 	check(!ipcbus_kconn_call(NULL,PATH,"Queued",data,len,reply,sizeof(reply),&reply_len,&status,2000)&&

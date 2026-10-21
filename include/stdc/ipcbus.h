@@ -141,6 +141,23 @@ extern int ipcbus_list(int bus,const char*prefix,ipcbus_result*result);
  */
 extern int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid);
 extern int ipcbus_remove_policy(int bus,const char*prefix);
+/*
+ * The permission bits, 0777 at most, of the channels, methods and
+ * properties made on bus from now on, -1 for the kernel's default 0777.
+ */
+extern int ipcbus_set_mode(int bus,int mode);
+/*
+ * Who owns a channel, method or property of ours and what others may do,
+ * as chmod, chown (-1 keeps an id) and setfacl change a file's: see
+ * IPCBUS_CTL_SET_PERM. An access control list is in the form
+ * system.posix_acl_access has, <linux/posix_acl_xattr.h>, len 0 removing
+ * it. ipcbus_get_perm writes the list to acl, *len bytes at most, and says
+ * how long it is in *len, 0 for none: ERANGE when it does not fit.
+ */
+extern int ipcbus_chmod(int handle,mode_t mode);
+extern int ipcbus_chown(int handle,uid_t uid,gid_t gid);
+extern int ipcbus_set_acl(int handle,const void*acl,size_t len);
+extern int ipcbus_get_perm(int handle,uid_t*uid,gid_t*gid,mode_t*mode,void*acl,size_t*len);
 
 extern int ipcbus_create_channel(int bus,const char*path,const char*name);
 // a NULL value sends NULL

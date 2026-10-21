@@ -11,7 +11,8 @@
  * value takes its place among them.
  *
  * The owner always writes. Someone else may not when the property is read
- * only; when it is reviewed, the write is a call to the owner, through a
+ * only, or its permissions do not let them, which also say who may read
+ * and watch it; when it is reviewed, the write is a call to the owner, through a
  * method in no namespace, which the owner answers having written whatever
  * it accepted; otherwise the write takes effect at once and the owner is
  * sent a CHANGED through a subscription of its own, on no subscriber list,
@@ -91,6 +92,7 @@ void ipcbus_property_put(ipcbus_property*prop){
 	ipcbus_entry_put(prop->entry);
 	ipcbus_conn_put(prop->conn);
 	if(prop->bus)file_unref(prop->bus);
+	ipcbus_perm_fini(&prop->perm);
 	free(prop);
 	__atomic_sub_fetch(&ipcbus_alive_properties,1,__ATOMIC_RELAXED);
 }
@@ -141,8 +143,9 @@ static int review_kernel(ipcbus_kcall*kc,void*priv){
 	return 0;
 }
 
-int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
+int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,uint32_t mode,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out){
 	ipcbus_property*prop;
+	perm_cred cred;
 	ipcbus_entry*e;
 	ipcbus_msg msg;
 	int r;
@@ -164,6 +167,8 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	prop->fn=fn;
 	prop->priv=priv;
 	if(conn)ipcbus_sender_current(&prop->owner,conn);
+	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
+	perm_cred_current(&cred);
 	if((r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
 		ipcbus_pvalue_put(value);
 		ipcbus_property_put(prop);
@@ -179,13 +184,23 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	if(prop->review)prop->review->call_type=IPCBUS_MSG_SET;
 	(void)mutex_lock_uninterruptible(&e->wlock);
 	spinlock_lock(&e->lock);
+	if(e->prop&&e->prop->orphaned&&conn&&!perm_is_owner(&cred,e->prop->perm.uid)){
+		spinlock_unlock(&e->lock);
+		mutex_unlock(&e->wlock);
+		ipcbus_pvalue_put(value);
+		ipcbus_property_destroy(prop);
+		return EACCES;
+	}
 	if(e->prop&&e->prop->orphaned){
 		ipcbus_property*old=e->prop;
-		// taken over: its value, version and description go on, watchers hear nothing
+		ipcbus_perm unused=prop->perm;
+		// taken over: its value, version, description and permissions go on, watchers hear nothing
 		prop->value=old->value;
 		old->value=NULL;
 		prop->desc=old->desc;
 		old->desc=NULL;
+		prop->perm=old->perm;
+		old->perm=unused;
 		e->prop=prop;
 		spinlock_unlock(&e->lock);
 		mutex_unlock(&e->wlock);
@@ -307,21 +322,23 @@ int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags){
 	return 0;
 }
 
-int ipcbus_property_lookup(const char*path,const char*name,ipcbus_property**prop,ipcbus_pvalue**value){
-	ipcbus_property*found=NULL;
+int ipcbus_property_lookup(const char*path,const char*name,const perm_cred*cred,uint32_t want,ipcbus_property**prop,ipcbus_pvalue**value){
+	ipcbus_property*found;
 	ipcbus_entry*e;
 	int r;
 	if(prop)*prop=NULL;
 	if(value)*value=NULL;
 	if((r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,false,&e)))return r;
 	spinlock_lock(&e->lock);
-	if((found=e->prop)){
+	if(!(found=e->prop))r=ENOENT;
+	else if(want&&!ipcbus_perm_allows_locked(&found->perm,cred,want))r=EACCES;
+	else{
 		if(prop)*prop=ipcbus_property_get(found);
 		if(value)*value=ipcbus_pvalue_get(found->value);
 	}
 	spinlock_unlock(&e->lock);
 	ipcbus_entry_put(e);
-	return found?0:ENOENT;
+	return r;
 }
 
 // by entry address, the order several wlocks are taken in, values going along
@@ -390,7 +407,7 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size
 	return r;
 }
 
-int ipcbus_property_read_path(const char*path,ipcbus_writer*w,int*count){
+int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer*w,int*count){
 	size_t len=strlen(path),cap=0,n,total,kept=0,locked=0;
 	ipcbus_entry**found=NULL;
 	ipcbus_pvalue**values;
@@ -412,8 +429,11 @@ int ipcbus_property_read_path(const char*path,ipcbus_writer*w,int*count){
 	sort_by_entry(found,NULL,kept);
 	// writes of several hold all their wlocks, so this sees all of one or none
 	if(!(r=lock_all(found,kept,&locked)))for(size_t i=0;i<kept;i++){
+		ipcbus_property*prop;
 		spinlock_lock(&found[i]->lock);
-		values[i]=found[i]->prop?ipcbus_pvalue_get(found[i]->prop->value):NULL;
+		prop=found[i]->prop;
+		// one the caller may not read is not there for it
+		values[i]=prop&&ipcbus_perm_allows_locked(&prop->perm,cred,PERM_READ)?ipcbus_pvalue_get(prop->value):NULL;
 		spinlock_unlock(&found[i]->lock);
 	}
 	unlock_all(found,locked);
@@ -458,7 +478,7 @@ static int review(ipcbus_method*m,ipcbus_pvalue*value,ipcbus_conn*caller,int tim
 	return r;
 }
 
-int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,ipcbus_conn*caller,int timeout_ms,int32_t*status,uint64_t*version){
+int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,const perm_cred*cred,ipcbus_conn*caller,int timeout_ms,int32_t*status,uint64_t*version){
 	ipcbus_entry*e=prop->entry;
 	ipcbus_method*m=NULL;
 	int r=0;
@@ -468,6 +488,7 @@ int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,ip
 	spinlock_lock(&e->lock);
 	if(e->prop!=prop)r=ENOENT;
 	else if(prop->flags&IPCBUS_PROP_READONLY)r=EACCES;
+	else if(!ipcbus_perm_allows_locked(&prop->perm,cred,PERM_WRITE))r=EACCES;
 	// nobody is left to review it
 	else if((prop->flags&IPCBUS_PROP_REVIEW)&&prop->orphaned)r=ECONNRESET;
 	else if(prop->flags&IPCBUS_PROP_REVIEW)m=ipcbus_method_get(prop->review);

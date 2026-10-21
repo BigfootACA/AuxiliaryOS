@@ -255,21 +255,26 @@ void ipcbus_describe(ipcbus_entry*e,ipcbus_pvalue**slot,ipcbus_pvalue*value){
 	ipcbus_pvalue_put(old);
 }
 
-int ipcbus_call_lookup(const char*path,const char*name,ipcbus_method**out){
+int ipcbus_call_lookup(const char*path,const char*name,const perm_cred*cred,ipcbus_method**out){
 	char key[IPCBUS_PATH_MAX+IPCBUS_NAME_MAX];
 	size_t keylen=make_key(key,path,name);
 	uint64_t hash=key_hash(IPCBUS_KIND_METHOD,key,keylen);
 	ipcbus_method*m=NULL;
 	ipcbus_entry*e;
+	int r=ENOENT;
 	spinlock_lock(&ipcbus_ns_lock);
 	if((e=find_locked(IPCBUS_KIND_METHOD,key,keylen,hash))){
 		spinlock_lock(&e->lock);
-		if(e->m)m=ipcbus_method_get(e->m);
+		if(e->m&&!ipcbus_perm_allows_locked(&e->m->perm,cred,PERM_EXEC))r=EACCES;
+		else if(e->m){
+			m=ipcbus_method_get(e->m);
+			r=0;
+		}
 		spinlock_unlock(&e->lock);
 	}
 	spinlock_unlock(&ipcbus_ns_lock);
 	*out=m;
-	return m?0:ENOENT;
+	return r;
 }
 
 void ipcbus_sender_current(ipcbus_sender*who,const ipcbus_conn*bus){

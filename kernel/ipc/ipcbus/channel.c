@@ -130,12 +130,14 @@ void ipcbus_entry_changed_locked(ipcbus_entry*e,bool up){
 	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
-int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channel**out){
+int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode,ipcbus_channel**out){
 	ipcbus_channel*ch;
 	ipcbus_entry*e;
 	int r;
 	*out=NULL;
 	if(!(ch=zalloc(sizeof(*ch))))return ENOMEM;
+	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
+	ipcbus_perm_init(&ch->perm,bus?&ch->owner:NULL,mode);
 	if((r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
 		free(ch);
 		return r;
@@ -149,7 +151,6 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channe
 	}
 	ch->entry=e;
 	ch->bus=bus?file_ref(bus):NULL;
-	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
 	e->ch=ch;
 	ipcbus_entry_changed_locked(e,true);
 	spinlock_unlock(&e->lock);
@@ -169,6 +170,7 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	ipcbus_entry_put(e);
 	if(ch->bus)file_unref(ch->bus);
 	ipcbus_pvalue_put(ch->desc);
+	ipcbus_perm_fini(&ch->perm);
 	free(ch);
 }
 
@@ -181,6 +183,8 @@ ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie){
 	sub->conn=ipcbus_conn_get(conn);
 	sub->cookie=cookie;
 	sub->mode=IPCBUS_SUB_NAME;
+	// a kernel connection's are root's, as zeroed
+	if(!conn->kernel)perm_cred_current(&sub->cred);
 	for(unsigned i=0;i<2;i++){
 		sub->ctl[i].q.kind=IPCBUS_Q_SUB;
 		sub->ctl[i].sub=sub;
@@ -208,6 +212,14 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 		return r;
 	}
 	spinlock_lock(&e->lock);
+	// watching a method only says whether it is there, which anyone may see
+	if(kind!=IPCBUS_KIND_METHOD&&!ipcbus_perm_allows_locked(ipcbus_entry_perm_locked(e),&sub->cred,PERM_READ)){
+		spinlock_unlock(&e->lock);
+		if(watch)mutex_unlock(&e->wlock);
+		ipcbus_sub_put(sub);
+		ipcbus_entry_put(e);
+		return EACCES;
+	}
 	list_queue_push(&e->subs,&sub->enode);
 	sub->linked=true;
 	// an object that is already there is reported as coming up
@@ -324,17 +336,22 @@ static void target_msg(const ipcbus_msg*msg,const ipcbus_sub*sub,const ipcbus_en
 	one->nfiles=0;
 }
 
-// whether a subscription to a prefix gets what is sent to e
-static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_msg*msg){
+/*
+ * Whether a subscription to a prefix gets what is sent to e, whose object
+ * has perm, e->lock held. A monitor sees everything, which only those with
+ * the right to may.
+ */
+static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm,const ipcbus_msg*msg){
 	if(sub->mode==IPCBUS_SUB_MONITOR)return under(sub,e);
 	if(sub->mode!=IPCBUS_SUB_PREFIX||sub->kind!=e->kind||!under(sub,e))return false;
-	return !msg->to||sub->conn->id==msg->to;
+	return (!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ);
 }
 
 int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub*extra){
 	send_target stack[SEND_STACK],*to=stack;
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_msg msg=*in;
+	const ipcbus_perm*perm;
 	const void*copy=msg.data.kptr;
 	size_t n=0,cap=SEND_STACK;
 	// a kernel sender's message was checked before it got here
@@ -356,14 +373,17 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 		if(!(to=zalloc(sizeof(*to)*cap)))return ENOMEM;
 	}
 	if(how&IPCBUS_SEND_STAMP)msg.seq=++e->seq;
+	// read permission as it is now, against the ids each subscriber was made with
+	perm=ipcbus_entry_perm_locked(e);
 	if(how&IPCBUS_SEND_SUBS)for(list*l=e->subs.head;l;l=list_next(l)){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
-		if(!msg.to||sub->conn->id==msg.to)to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
+		if((!msg.to||sub->conn->id==msg.to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ))
+			to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
 	}
 	if(prefixes){
 		for(list*l=ipcbus_prefixes.head;l;l=list_next(l)){
 			ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
-			if(sends_to(sub,e,&msg))to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
+			if(sends_to(sub,e,perm,&msg))to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
 		}
 		spinlock_unlock(&ipcbus_prefix_lock);
 	}

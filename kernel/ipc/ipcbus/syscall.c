@@ -125,6 +125,14 @@ typedef enum reg_kind{
 // how a method shares its name
 #define METHOD_FLAGS (IPCBUS_REG_ALLOW_REPLACE|IPCBUS_REG_REPLACE|IPCBUS_REG_QUEUE)
 
+// the permission bits a new object asks for, with IPCBUS_REG_MODE, else the default
+static int object_mode(uint32_t flags,uint32_t mode,uint32_t*out){
+	if(!(flags&IPCBUS_REG_MODE))return mode?EINVAL:0;
+	if(mode&~PERM_MODE_BITS)return EINVAL;
+	*out=mode;
+	return 0;
+}
+
 static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
 	struct ipcbus_reg_args a;
@@ -133,12 +141,13 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	file*bus;
 	intn_t fd=0;
 	uint8_t mode=IPCBUS_SUB_NAME,what=IPCBUS_KIND_CHANNEL;
+	uint32_t perm=IPCBUS_MODE_DEFAULT;
 	int r;
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
-	if(a.reserved)return -EINVAL;
+	if((r=object_mode(a.flags,a.mode,&perm)))return -r;
 	if(kind==REG_SUBSCRIBE)r=ipcbus_sub_flags(a.flags&~(uint32_t)IPCBUS_CLOEXEC,&mode,&what);
-	else if(a.flags&~(uint32_t)(IPCBUS_CLOEXEC|(kind==REG_METHOD?METHOD_FLAGS:0)))r=EINVAL;
+	else if(a.flags&~(uint32_t)(IPCBUS_CLOEXEC|IPCBUS_REG_MODE|(kind==REG_METHOD?METHOD_FLAGS:0)))r=EINVAL;
 	if(r)return -r;
 	// one to a prefix names no object
 	if(mode==IPCBUS_SUB_NAME)r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name);
@@ -152,7 +161,7 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	switch(kind){
 		case REG_CHANNEL:{
 			ipcbus_channel*ch;
-			if(!(r=ipcbus_channel_create(bus,path,name,&ch)))
+			if(!(r=ipcbus_channel_create(bus,path,name,perm,&ch)))
 				fd=publish(&ipcbus_channel_ops,ch,"anon_inode:[ipcbus-channel]",a.flags);
 		}break;
 		case REG_SUBSCRIBE:{
@@ -163,7 +172,7 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 		}break;
 		default:{
 			ipcbus_method*m;
-			if(!(r=ipcbus_method_create(conn,bus,path,name,a.cookie,a.flags&METHOD_FLAGS,NULL,NULL,&m)))
+			if(!(r=ipcbus_method_create(conn,bus,path,name,a.cookie,a.flags&METHOD_FLAGS,perm,NULL,NULL,&m)))
 				fd=publish(&ipcbus_method_ops,m,"anon_inode:[ipcbus-method]",a.flags);
 		}break;
 	}
@@ -227,6 +236,7 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	ipcbus_property*prop=NULL;
 	ipcbus_pvalue*value;
 	ipcbus_sender who;
+	uint32_t perm=IPCBUS_MODE_DEFAULT;
 	ipcbus_conn*conn;
 	file*bus;
 	intn_t fd;
@@ -234,6 +244,8 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.reserved)return -EINVAL;
+	if((r=object_mode(a.flags,a.mode,&perm)))return -r;
 	if(a.len&&!a.data)return -EFAULT;
 	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
 	if(!ipcbus_policy_allows(path))return -EACCES;
@@ -241,7 +253,7 @@ static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t
 	ipcbus_sender_current(&who,conn);
 	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
 	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
-		r=ipcbus_property_create(conn,bus,path,name,a.cookie,a.flags&~(uint32_t)IPCBUS_CLOEXEC,value,NULL,NULL,&prop);
+		r=ipcbus_property_create(conn,bus,path,name,a.cookie,a.flags&~(uint32_t)(IPCBUS_CLOEXEC|IPCBUS_REG_MODE),perm,value,NULL,NULL,&prop);
 	fd=r?-r:publish(&ipcbus_property_ops,prop,"anon_inode:[ipcbus-property]",a.flags);
 	file_unref(bus);
 	return fd;
@@ -259,6 +271,7 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	mm_struct*mm=current_mm();
 	ipcbus_pvalue*value;
 	ipcbus_conn*conn;
+	perm_cred cred;
 	size_t count;
 	file*bus;
 	int r,w;
@@ -275,7 +288,8 @@ static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uin
 	}
 	memzero((uint8_t*)&a+offsetof(struct ipcbus_prop_args,version),sizeof(a)-offsetof(struct ipcbus_prop_args,version));
 	a.off=IPCBUS_OFF_NONE;
-	if(!(r=ipcbus_property_lookup(path,name,NULL,&value))){
+	perm_cred_current(&cred);
+	if(!(r=ipcbus_property_lookup(path,name,&cred,PERM_READ,NULL,&value))){
 		a.version=value->version;
 		a.value_len=value->len;
 		a.pid=value->who.pid;
@@ -307,6 +321,7 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 	ipcbus_conn*conn=NULL;
 	ipcbus_pvalue*value;
 	ipcbus_sender who;
+	perm_cred cred;
 	bool owner;
 	file*fo;
 	int r,w;
@@ -314,6 +329,7 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(a.flags)return -EINVAL;
+	perm_cred_current(&cred);
 	if(a.len&&!a.data)return -EFAULT;
 	if(!(fo=fd_get((int)(intn_t)fd)))return -EBADF;
 	if(fo->ops==&ipcbus_property_ops&&fo->private){
@@ -322,7 +338,7 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 		owner=true;
 	}else if((conn=ipcbus_conn_from_file(fo))){
 		if(!(r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))
-			r=ipcbus_property_lookup(path,name,&prop,NULL);
+			r=ipcbus_property_lookup(path,name,NULL,0,&prop,NULL);
 		// the owner's own bus writes as the owner
 		owner=prop&&ipcbus_property_owned_by(prop,conn);
 	}else r=EBADF;
@@ -336,7 +352,7 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 	ipcbus_sender_current(&who,conn?conn:prop->conn);
 	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
 	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
-		r=ipcbus_property_write(prop,value,owner,conn,a.timeout_ms,&a.status,&a.version);
+		r=ipcbus_property_write(prop,value,owner,&cred,conn,a.timeout_ms,&a.status,&a.version);
 	if((w=prop_args_out(mm,uargs,&a))&&!r)r=w;
 	ipcbus_property_put(prop);
 	file_unref(fo);
@@ -375,10 +391,19 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	return -r;
 }
 
-// the method a call goes to, started by its activator when nobody serves it and the caller lets it be
-static int find_method(const char*path,const char*name,uint32_t flags,int timeout_ms,ipcbus_method**m){
-	int r=ipcbus_call_lookup(path,name,m);
-	if(r==ENOENT&&!(flags&IPCBUS_CALL_NO_ACTIVATE))r=ipcbus_activate(path,name,timeout_ms,m);
+/*
+ * The method a call goes to, started by its activator when nobody serves
+ * it and the caller lets it be, if the caller may call it.
+ */
+static int find_method(const char*path,const char*name,const perm_cred*cred,uint32_t flags,int timeout_ms,ipcbus_method**m){
+	int r=ipcbus_call_lookup(path,name,cred,m);
+	if(r!=ENOENT||(flags&IPCBUS_CALL_NO_ACTIVATE))return r;
+	if((r=ipcbus_activate(path,name,timeout_ms,m)))return r;
+	if(!ipcbus_perm_allows((*m)->entry,&(*m)->perm,cred,PERM_EXEC)){
+		ipcbus_method_put(*m);
+		*m=NULL;
+		r=EACCES;
+	}
 	return r;
 }
 
@@ -426,7 +451,7 @@ static void kernel_request_done(uint64_t*stack,uint8_t*buf){
 }
 
 // a kernel method answers right here, in the caller's context
-static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus_call_args*a){
+static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,struct ipcbus_call_args*a){
 	uint64_t stack[KERNEL_REQUEST_STACK/8];
 	ipcbus_kcall kc={
 		.req_len=a->len,
@@ -434,6 +459,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcb
 		.ureply=(uintn_t)a->reply,
 		.cap=MIN(a->reply_cap,IPCBUS_INLINE_REPLY),
 		.caller=conn,
+		.cred=cred,
 	};
 	uint8_t*req;
 	int32_t status=0;
@@ -460,7 +486,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcb
  * An asynchronous call to a kernel method is answered before this returns:
  * the REPLY is queued already and the descriptor is ready at once.
  */
-static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_struct*mm,const struct ipcbus_call_args*a){
+static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const struct ipcbus_call_args*a){
 	uint64_t stack[KERNEL_REQUEST_STACK/8];
 	ipcbus_kcall kc={
 		.req_len=a->len,
@@ -468,6 +494,7 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 		.caller=conn,
 		.to_pool=true,
 		.cookie=a->cookie,
+		.cred=cred,
 	};
 	ipcbus_pending*p;
 	int32_t status=0;
@@ -500,12 +527,12 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 }
 
 // a call nobody waits for: a kernel method's answer goes nowhere, a bus method gets no pending call
-static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const struct ipcbus_call_args*a){
+static int call_oneway(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const struct ipcbus_call_args*a){
 	file*files[IPCBUS_MAX_FDS];
 	int r;
 	if(m->fn){
 		uint64_t stack[KERNEL_REQUEST_STACK/8];
-		ipcbus_kcall kc={.req_len=a->len,.mm=mm,.noreply=true};
+		ipcbus_kcall kc={.req_len=a->len,.mm=mm,.noreply=true,.cred=cred};
 		int32_t status;
 		uint8_t*req;
 		if((r=kernel_request(mm,a,stack,&req)))return r;
@@ -584,10 +611,12 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	mm_struct*mm=current_mm();
 	ipcbus_method*m;
 	ipcbus_conn*conn;
+	perm_cred cred;
 	file*bus;
 	int r,w;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
+	perm_cred_current(&cred);
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
@@ -602,9 +631,9 @@ static intn_t sys_ipcbus_call(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	a.reply_handle=0;
 	a.reply_nfds=0;
 	a.reply_flags=0;
-	if(!(r=find_method(path,name,a.flags,a.timeout_ms,&m))){
-		if(a.flags&IPCBUS_CALL_NOREPLY)r=call_oneway(conn,m,mm,&a);
-		else r=m->fn?call_kernel(conn,m,mm,&a):call_user(conn,m,mm,&a);
+	if(!(r=find_method(path,name,&cred,a.flags,a.timeout_ms,&m))){
+		if(a.flags&IPCBUS_CALL_NOREPLY)r=call_oneway(conn,m,mm,&cred,&a);
+		else r=m->fn?call_kernel(conn,m,mm,&cred,&a):call_user(conn,m,mm,&a);
 		ipcbus_method_put(m);
 	}
 	// even a failed call says how long the answer it could not take was
@@ -621,6 +650,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	ipcbus_pending*p=NULL;
 	ipcbus_method*m;
 	ipcbus_conn*conn;
+	perm_cred cred;
 	file*bus;
 	intn_t fd;
 	int r;
@@ -629,13 +659,14 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	call_release(conn,&a);
+	perm_cred_current(&cred);
 	if((r=call_check(mm,&a,IPCBUS_CLOEXEC|IPCBUS_CALL_NO_ACTIVATE,path,name))||
-		(r=find_method(path,name,a.flags,a.timeout_ms,&m))){
+		(r=find_method(path,name,&cred,a.flags,a.timeout_ms,&m))){
 		file_unref(bus);
 		return -r;
 	}
 	if(m->fn){
-		fd=call_kernel_async(conn,bus,m,mm,&a);
+		fd=call_kernel_async(conn,bus,m,mm,&cred,&a);
 		ipcbus_method_put(m);
 		file_unref(bus);
 		return fd;
@@ -755,11 +786,34 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	return r?-r:(intn_t)count;
 }
 
+// the entry, description and permissions of the channel, method or property fo is
+static int object_of(file*fo,ipcbus_entry**e,ipcbus_pvalue***slot,ipcbus_perm**perm){
+	if(!fo->private)return EBADF;
+	if(fo->ops==&ipcbus_channel_ops){
+		ipcbus_channel*ch=fo->private;
+		*e=ch->entry;
+		*slot=&ch->desc;
+		*perm=&ch->perm;
+	}else if(fo->ops==&ipcbus_method_ops){
+		ipcbus_method*m=fo->private;
+		*e=m->entry;
+		*slot=&m->desc;
+		*perm=&m->perm;
+	}else if(fo->ops==&ipcbus_property_ops){
+		ipcbus_property*prop=fo->private;
+		*e=prop->entry;
+		*slot=&prop->desc;
+		*perm=&prop->perm;
+	}else return EBADF;
+	return 0;
+}
+
 // the description of the channel, method or property fd is
 static int describe(mm_struct*mm,int fd,uintn_t uarg){
 	struct ipcbus_describe_args d;
 	ipcbus_pvalue*value=NULL,**slot=NULL;
 	ipcbus_entry*e=NULL;
+	ipcbus_perm*perm;
 	ipcbus_sender who;
 	file*fo;
 	int r;
@@ -767,26 +821,80 @@ static int describe(mm_struct*mm,int fd,uintn_t uarg){
 	if(d.reserved)return EINVAL;
 	if(d.len&&!d.data)return EFAULT;
 	if(!(fo=fd_get(fd)))return EBADF;
-	if(!fo->private)r=EBADF;
-	else if(fo->ops==&ipcbus_channel_ops){
-		ipcbus_channel*ch=fo->private;
-		e=ch->entry;
-		slot=&ch->desc;
-	}else if(fo->ops==&ipcbus_method_ops){
-		ipcbus_method*m=fo->private;
-		e=m->entry;
-		slot=&m->desc;
-	}else if(fo->ops==&ipcbus_property_ops){
-		ipcbus_property*prop=fo->private;
-		e=prop->entry;
-		slot=&prop->desc;
-	}else r=EBADF;
+	r=object_of(fo,&e,&slot,&perm);
 	if(!r&&d.len){
 		ipcbus_src src={.mm=mm,.uaddr=(uintn_t)d.data,.len=d.len};
 		ipcbus_sender_current(&who,NULL);
 		r=ipcbus_pvalue_new(&src,&who,&value);
 	}
 	if(!r)ipcbus_describe(e,slot,value);
+	file_unref(fo);
+	return r;
+}
+
+// a list as long as one may be, in its extended attribute form
+#define ACL_BYTES_MAX posix_acl_xattr_size(PERM_ACL_MAX)
+
+static int set_perm(mm_struct*mm,ipcbus_entry*e,ipcbus_perm*perm,const struct ipcbus_perm_args*a){
+	size_t len=(a->flags&IPCBUS_PERM_ACL)?a->acl_len:0;
+	perm_cred cred;
+	void*acl=NULL;
+	int r=0;
+	if(len>ACL_BYTES_MAX)return E2BIG;
+	if(len&&!(acl=malloc(len)))return ENOMEM;
+	if(len)r=mm_copy_from_user(mm,acl,(uintn_t)a->acl,len);
+	if(!r){
+		perm_cred_current(&cred);
+		r=ipcbus_perm_change(e,perm,&cred,a->flags,a->uid,a->gid,a->mode,acl,len);
+	}
+	free(acl);
+	return r;
+}
+
+// what the list is written back as, its length even when it does not fit
+static int get_perm(mm_struct*mm,ipcbus_entry*e,ipcbus_perm*perm,struct ipcbus_perm_args*a){
+	ipcbus_perm copy;
+	size_t need=0;
+	void*acl=NULL;
+	int r=0;
+	ipcbus_perm_copy(e,perm,&copy);
+	a->flags=0;
+	a->uid=copy.uid;
+	a->gid=copy.gid;
+	a->mode=copy.mode;
+	if(copy.acl){
+		need=perm_acl_size(copy.acl);
+		if(need>a->acl_len)r=ERANGE;
+		else if(!(acl=malloc(need)))r=ENOMEM;
+		else{
+			perm_acl_write(copy.acl,&copy.mode,acl);
+			r=mm_copy_to_user(mm,(uintn_t)a->acl,acl,need);
+		}
+	}
+	a->acl_len=(uint32_t)need;
+	free(acl);
+	ipcbus_perm_fini(&copy);
+	return r;
+}
+
+// IPCBUS_CTL_GET_PERM and IPCBUS_CTL_SET_PERM on the channel, method or property fd is
+static int perm_ctl(mm_struct*mm,int fd,uintn_t op,uintn_t uarg){
+	struct ipcbus_perm_args a;
+	ipcbus_pvalue**slot;
+	ipcbus_perm*perm;
+	ipcbus_entry*e;
+	file*fo;
+	int r,w;
+	if((r=mm_copy_from_user(mm,&a,uarg,sizeof(a))))return r;
+	if(a.reserved)return EINVAL;
+	if(!(fo=fd_get(fd)))return EBADF;
+	if(!(r=object_of(fo,&e,&slot,&perm))){
+		if(op==IPCBUS_CTL_SET_PERM)r=set_perm(mm,e,perm,&a);
+		else{
+			r=get_perm(mm,e,perm,&a);
+			if((!r||r==ERANGE)&&(w=mm_copy_to_user(mm,uarg,&a,sizeof(a))))r=w;
+		}
+	}
 	file_unref(fo);
 	return r;
 }
@@ -800,6 +908,7 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if(op==IPCBUS_CTL_DESCRIBE)return -describe(mm,(int)(intn_t)fd,uarg);
+	if(op==IPCBUS_CTL_GET_PERM||op==IPCBUS_CTL_SET_PERM)return -perm_ctl(mm,(int)(intn_t)fd,op,uarg);
 	if(op==IPCBUS_CTL_ACTIVATE_FAILED){
 		char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
 		struct ipcbus_activate_failed f;
