@@ -18,6 +18,7 @@ initramfs-deps := \
 	$(O)/user/nettools.stripped.elf \
 	$(O)/user/iperf3.stripped.elf \
 	$(O)/user/tcp-mass-stress.stripped.elf \
+	$(O)/user/ipcbus-bench.stripped.elf \
 	$(O)/user/open.stripped.elf \
 	$(O)/user/calculator.stripped.elf \
 	$(O)/user/file-manager.stripped.elf \
@@ -67,6 +68,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/nettools.stripped.elf $(INITRAMFS_DIR)/bin/nettools
 	@cp $(O)/user/iperf3.stripped.elf $(INITRAMFS_DIR)/bin/iperf3
 	@cp $(O)/user/tcp-mass-stress.stripped.elf $(INITRAMFS_DIR)/bin/tcp-mass-stress
+	@cp $(O)/user/ipcbus-bench.stripped.elf $(INITRAMFS_DIR)/bin/ipcbus-bench
 	@cp $(O)/user/open.stripped.elf $(INITRAMFS_DIR)/bin/open
 	@cp $(O)/user/calculator.stripped.elf $(INITRAMFS_DIR)/bin/calculator
 	@cp $(O)/user/file-manager.stripped.elf $(INITRAMFS_DIR)/bin/file-manager

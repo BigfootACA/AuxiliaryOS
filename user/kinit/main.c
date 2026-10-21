@@ -131,6 +131,7 @@ static void supervise_default(
 int main(int argc,char**argv){
 	char*const test_argv[]={"/bin/ktest",NULL};
 	char*const stress_argv[]={"/bin/ktest","--fork-stress",NULL};
+	char*const ipcbus_bench_argv[]={"/bin/ipcbus-bench",NULL};
 	char*const network_argv[]={
 		"/bin/sh","-c",
 		"/bin/ktest --network || exit 9; "
@@ -378,6 +379,8 @@ int main(int argc,char**argv){
 	if(argc>1&&!strcmp(argv[1],"--test"))return run("/bin/ktest",test_argv);
 	if(argc>1&&!strcmp(argv[1],"--fork-stress"))
 		return run("/bin/ktest",stress_argv);
+	if(argc>1&&!strcmp(argv[1],"--ipcbus-bench"))
+		return run("/bin/ipcbus-bench",ipcbus_bench_argv);
 	if(argc>1&&!strcmp(argv[1],"--network-test"))
 		return run("/bin/sh",network_argv);
 	if(argc>1&&!strcmp(argv[1],"--network-stress-test"))
