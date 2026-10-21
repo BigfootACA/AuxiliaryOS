@@ -26,6 +26,7 @@ include $(TOPDIR)/kernel/tests/drivers/input-stream-selftest/Makefile
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/hid-input-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/evdev-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/gpio-keys-selftest.c.o
+target-kernel-tests-drivers += $(O)/kernel/tests/drivers/watchdog-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/i2c-device-selftest.c.o
 target-kernel-tests-drivers += $(O)/kernel/tests/drivers/pci-selftest.c.o

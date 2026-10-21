@@ -8,6 +8,7 @@
 #include<stdbool.h>
 #include<errno.h>
 #include<limits.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/task/sync.h>
 
 typedef struct device device;
@@ -36,10 +37,12 @@ struct watchdog_device{
 	mutex lock;
 	watchdog_device*next;
 	task*supervisor;
+	device_handoff_participant handoff;
 	bool supervisor_stop;
 	bool supervisor_exited;
 	bool registered;
 	bool running;
+	bool handoff_registered;
 };
 
 extern int watchdog_register(watchdog_device*wd);

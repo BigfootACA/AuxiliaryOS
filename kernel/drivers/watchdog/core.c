@@ -52,6 +52,53 @@ done:
 	return 0;
 }
 
+static int watchdog_handoff_prepare(device_handoff_participant*participant,void**prepared){
+	*prepared=participant->context;
+	return 0;
+}
+
+static int watchdog_handoff_drain(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+	return 0;
+}
+
+static void watchdog_handoff_rollback(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+static void watchdog_handoff_release(device_handoff_participant*participant,void*prepared){
+	(void)participant;
+	(void)prepared;
+}
+
+/*
+ * The next OS is handed the machine as UEFI leaves it at ExitBootServices,
+ * with no watchdog counting down on a timer it does not know to ping. Every
+ * task is frozen by now, the supervisor between pings, so the lock is free
+ * and is not taken.
+ */
+static int watchdog_handoff_stop(device_handoff_participant*participant,void*prepared){
+	watchdog_device*wd=prepared;
+	int r;
+	(void)participant;
+	if(!wd||!wd->running)return 0;
+	if(!wd->ops->stop)return ENOTSUP;
+	if((r=wd->ops->stop(wd))!=0)return r;
+	wd->running=false;
+	__atomic_store_n(&wd->supervisor_stop,true,__ATOMIC_RELEASE);
+	return 0;
+}
+
+static const device_handoff_ops watchdog_handoff_ops={
+	.prepare=watchdog_handoff_prepare,
+	.drain=watchdog_handoff_drain,
+	.rollback=watchdog_handoff_rollback,
+	.release=watchdog_handoff_release,
+	.stop=watchdog_handoff_stop,
+};
+
 int watchdog_register(watchdog_device*wd){
 	watchdog_device*it;
 	task*supervisor;
@@ -78,8 +125,17 @@ int watchdog_register(watchdog_device*wd){
 	__atomic_store_n(&wd->supervisor_exited,false,__ATOMIC_RELEASE);
 	__atomic_store_n(&wd->registered,true,__ATOMIC_RELEASE),wd->running=false;
 	spinlock_unlock(&watchdog_lock);
-	if(unlikely((r=task_start(supervisor))!=0)){
+	wd->handoff=(device_handoff_participant){
+		.name=wd->name,
+		.ops=&watchdog_handoff_ops,
+		.context=wd,
+		.phase=DEVICE_HANDOFF_PRODUCER,
+	};
+	if(!(r=device_handoff_register(&wd->handoff)))wd->handoff_registered=true;
+	if(unlikely(r||(r=task_start(supervisor))!=0)){
 		watchdog_device**at;
+		if(wd->handoff_registered&&!device_handoff_unregister(&wd->handoff))
+			wd->handoff_registered=false;
 		spinlock_lock(&watchdog_lock);
 		for(at=&watchdogs;*at&&*at!=wd;at=&(*at)->next);
 		if(*at==wd)*at=wd->next;
@@ -96,7 +152,13 @@ int watchdog_register(watchdog_device*wd){
 int watchdog_unregister(watchdog_device*wd){
 	watchdog_device**at;
 	task*supervisor;
+	int r;
 	if(unlikely(!wd))RET(EINVAL);
+	/* The registry sleeps, so the participant goes before the spinlock is taken. */
+	if(wd->handoff_registered){
+		if((r=device_handoff_unregister(&wd->handoff))!=0)return r;
+		wd->handoff_registered=false;
+	}
 	spinlock_lock(&watchdog_lock);
 	for(at=&watchdogs;*at&&*at!=wd;at=&(*at)->next);
 	if(!*at){
@@ -107,6 +169,8 @@ int watchdog_unregister(watchdog_device*wd){
 	if(wd->running){
 		mutex_unlock(&wd->lock);
 		spinlock_unlock(&watchdog_lock);
+		if(!wd->handoff_registered&&!device_handoff_register(&wd->handoff))
+			wd->handoff_registered=true;
 		RET(EBUSY);
 	}
 	__atomic_store_n(&wd->supervisor_stop,true,__ATOMIC_RELEASE);
