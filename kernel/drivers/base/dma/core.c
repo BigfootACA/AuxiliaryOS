@@ -91,35 +91,34 @@ bool dma_device_has_mappings(device*dev){
 	return found;
 }
 
+#define DMA_HANDOFF_REPORT_LIMIT 8U
+
+static size_t dma_handoff_note_owner(device**owners,size_t count,device*owner){
+	for(size_t i=0;i<count;i++)if(owners[i]==owner)return count;
+	if(count<DMA_HANDOFF_REPORT_LIMIT)owners[count++]=owner;
+	return count;
+}
+
+/* Every uncovered owner is named, so one failed handoff shows all that is missing. */
 int dma_handoff_check_coverage(bool(*covered)(device*dev,void*context),void*context){
+	device*coherent[DMA_HANDOFF_REPORT_LIMIT],*translated[DMA_HANDOFF_REPORT_LIMIT];
+	size_t coherent_count=0,translated_count=0;
 	if(!covered)return EINVAL;
-	int error=0;
 	uintn_t flags=spinlock_lock_irqsave(&dma_coherent_lock);
-	device*owner=NULL;
-	for(dma_coherent_mapping*m=dma_coherent_mappings;m;m=m->next){
-		if(m->dev&&!covered(m->dev,context)){
-			owner=m->dev;
-			error=ENOTSUP;
-			break;
-		}
-	}
+	for(dma_coherent_mapping*m=dma_coherent_mappings;m;m=m->next)
+		if(m->dev&&!covered(m->dev,context))
+			coherent_count=dma_handoff_note_owner(coherent,coherent_count,m->dev);
 	spinlock_unlock_irqrestore(&dma_coherent_lock,flags);
-	if(error){
-		log_warn("DMA owner %s has no handoff participant", owner->id);
-		return error;
-	}
 	flags=spinlock_lock_irqsave(&dma_iommu_lock);
-	for(dma_iommu_page*p=dma_iommu_pages;p;p=p->next){
-		if(p->dev&&!covered(p->dev,context)){
-			owner=p->dev;
-			error=ENOTSUP;
-			break;
-		}
-	}
+	for(dma_iommu_page*p=dma_iommu_pages;p;p=p->next)
+		if(p->dev&&!covered(p->dev,context))
+			translated_count=dma_handoff_note_owner(translated,translated_count,p->dev);
 	spinlock_unlock_irqrestore(&dma_iommu_lock,flags);
-	if(error)
-		log_warn("IOMMU DMA owner %s has no handoff participant", owner->id);
-	return error;
+	for(size_t i=0;i<coherent_count;i++)
+		log_warn("DMA owner %s has no handoff participant", coherent[i]->id);
+	for(size_t i=0;i<translated_count;i++)
+		log_warn("IOMMU DMA owner %s has no handoff participant", translated[i]->id);
+	return coherent_count||translated_count?ENOTSUP:0;
 }
 
 bool dma_is_coherent_allocation(device*dev,dma_addr_t dma,size_t size){
