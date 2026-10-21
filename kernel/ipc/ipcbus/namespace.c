@@ -27,6 +27,43 @@ static hashmap names=hashmap_initiator;
 // how many of the table's are paths' nodes, under ipcbus_ns_lock
 static size_t path_nodes;
 
+/*
+ * How many names each user other than root has made, under ipcbus_ns_lock:
+ * a fixed table, so a name is counted with nothing allocated under the
+ * lock. Anyone may make names by subscribing to ones nobody holds, and
+ * would otherwise fill the table for everyone.
+ */
+static struct{uint32_t uid;uint32_t count;}makers[IPCBUS_ENTRY_USERS];
+
+// uid's slot, or a free one for it with make; NULL when there is none
+static typeof(makers[0])*maker_slot_locked(uint32_t uid,bool make){
+	typeof(makers[0])*free_slot=NULL;
+	for(size_t i=0;i<IPCBUS_ENTRY_USERS;i++){
+		if(makers[i].count&&makers[i].uid==uid)return &makers[i];
+		if(!makers[i].count&&!free_slot)free_slot=&makers[i];
+	}
+	if(!make||!free_slot)return NULL;
+	free_slot->uid=uid;
+	return free_slot;
+}
+
+// whether the current task may make one more name: 0, or why not
+static int maker_charge_locked(uint32_t*uid){
+	task*t=task_current();
+	typeof(makers[0])*slot;
+	*uid=t&&t->mm?t->euid:0;
+	if(!*uid)return 0;
+	if(!(slot=maker_slot_locked(*uid,true)))return ENOSPC;
+	if(slot->count>=IPCBUS_ENTRIES_UID_MAX)return EDQUOT;
+	slot->count++;
+	return 0;
+}
+
+static void maker_uncharge_locked(uint32_t uid){
+	typeof(makers[0])*slot;
+	if(uid&&(slot=maker_slot_locked(uid,false)))slot->count--;
+}
+
 static uint64_t sip_key[2];
 static bool sip_keyed,sip_strong;
 
@@ -330,6 +367,11 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 			if(r)break;
 			continue;
 		}
+		// counted against who makes it, before anything is put in
+		if((r=maker_charge_locked(&fresh->maker))){
+			spinlock_unlock(&ipcbus_ns_lock);
+			break;
+		}
 		// the nodes from "/" down, the missing ones from the pool, then the entry off the last
 		up=NULL;
 		for(size_t i=0;i<ncut;i++){
@@ -381,6 +423,7 @@ void ipcbus_entry_put(ipcbus_entry*e){
 			ipcbus_entry*dir=x->dir;
 			hashmap_del(&names,&x->hnode,x->hash);
 			if(x->kind==IPCBUS_KIND_PATH)path_nodes--;
+			else maker_uncharge_locked(x->maker);
 			gone[n++]=x;
 			if(!dir)break;
 			list_queue_remove(&dir->below,&x->inode);

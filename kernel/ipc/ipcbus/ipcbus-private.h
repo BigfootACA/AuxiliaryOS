@@ -84,6 +84,9 @@
 #define IPCBUS_CALLS_MAX 4096U
 // names in the namespace, against anyone filling it up
 #define IPCBUS_ENTRIES_MAX 16777216U
+// of those, what one user other than root may have made, and how many such users are counted
+#define IPCBUS_ENTRIES_UID_MAX 65536U
+#define IPCBUS_ENTRY_USERS 1024U
 // descriptors in flight, across all buses, a bound on the memory they keep
 #define IPCBUS_FILES_INFLIGHT_MAX 65536U
 // of those waiting in queues, what one user other than root may have sent
@@ -260,6 +263,8 @@ struct ipcbus_entry{
 	ipcbus_entry*dir;
 	list inode;
 	list_queue below;
+	// who made it, which it counts against while it is there; 0 for root and the kernel
+	uint32_t maker;
 	const char*name;
 	size_t keylen;
 	// "path\0name\0", a path's node having no name
