@@ -17,6 +17,9 @@ static int prepare(kexec_plan*plan,void*context){
 	int error=cpu_shutdown_arm(exit->cpus,exit->scheduler);
 	if(error)return error;
 	if((error=efi_providers_handoff_prepare(exit->image->domain,&exit->providers)))return error;
+	/* Offline devices remove their children, which a captured plan forbids. */
+	if((error=device_handoff_take_offline()))return error;
+	exit->devices_offline=true;
 	/* Probes may still need to start workers. Let them finish before the
 	 * scheduler reservation closes task publication and freezes the machine. */
 	exit->devices=device_handoff_prepare_timeout(1000);
@@ -79,6 +82,8 @@ static void release(kexec_plan*plan,void*context){
 	exit->scheduler=NULL;
 	exit->cpus=NULL;
 	exit->architecture=NULL;
+	if(exit->devices_offline)device_handoff_bring_online();
+	exit->devices_offline=false;
 }
 
 static void commit(kexec_plan*plan,void*context){

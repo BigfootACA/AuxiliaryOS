@@ -14,6 +14,7 @@ typedef struct kexec_linux_machine{
 	cpu_shutdown_plan*cpus;
 	device_handoff_plan*devices;
 	irq_retirement_state interrupts;
+	bool devices_offline;
 }kexec_linux_machine;
 
 static int prepare(kexec_plan*plan,void*context){
@@ -27,6 +28,9 @@ static int prepare(kexec_plan*plan,void*context){
 	if(!machine->cpus)return errno?:ENOTSUP;
 	int error=cpu_shutdown_arm(machine->cpus,machine->scheduler);
 	if(error)return error;
+	/* Offline devices remove their children, which a captured plan forbids. */
+	if((error=device_handoff_take_offline()))return error;
+	machine->devices_offline=true;
 	machine->devices=device_handoff_prepare_timeout(1000);
 	if(!machine->devices)return errno?:ENOTSUP;
 	if((error=irq_retirement_capture(&machine->interrupts)))return error;
@@ -61,6 +65,7 @@ static void release(kexec_plan*plan,void*context){
 	if(machine->cpus)(void)cpu_shutdown_destroy(machine->cpus);
 	if(machine->scheduler)(void)sched_handoff_destroy(machine->scheduler);
 	kexec_arm64_release(machine->architecture);
+	if(machine->devices_offline)device_handoff_bring_online();
 	image->machine=NULL;
 	free(machine);
 }

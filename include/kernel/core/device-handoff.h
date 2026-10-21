@@ -73,6 +73,29 @@ extern int device_handoff_stop(device_handoff_plan*plan);
 extern const char*device_handoff_stop_failure(device_handoff_plan*plan,int*error);
 extern device_handoff_state device_handoff_get_state(device_handoff_plan*plan);
 extern size_t device_handoff_count(device_handoff_plan*plan);
+/*
+ * A device whose teardown removes child devices cannot stop once a plan has
+ * captured participants. Its offline hook runs before that, while the machine
+ * still schedules, and online brings it back when the handoff is abandoned.
+ */
+typedef struct device_handoff_offline device_handoff_offline;
+struct device_handoff_offline{
+	const char*name;
+	int(*offline)(device_handoff_offline*hook);
+	int(*online)(device_handoff_offline*hook);
+	device_handoff_offline*next;
+	bool registered;
+	bool offlined;
+};
+
+extern int device_handoff_offline_register(device_handoff_offline*hook);
+/* EBUSY while the hook is offline. */
+extern int device_handoff_offline_unregister(device_handoff_offline*hook);
+/* Every hook in registration order; a failure brings back those already offline. */
+extern int device_handoff_take_offline(void);
+/* Every offline hook, in reverse order. */
+extern void device_handoff_bring_online(void);
+
 /* Driver/bus lifecycle operations bracket their publication/removal callbacks.
  * A prepared snapshot rejects new mutations and refuses in-flight mutations. */
 extern int device_handoff_mutation_begin(void);

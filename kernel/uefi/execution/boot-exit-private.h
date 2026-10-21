@@ -31,6 +31,7 @@ typedef struct efi_boot_exit{
 	/* When the loader's ExitBootServices began this handoff, in milliseconds. */
 	uint64_t started;
 	bool notifications_sent;
+	bool devices_offline;
 	bool tasks_frozen;
 	bool architecture_held;
 }efi_boot_exit;
