@@ -1025,11 +1025,15 @@ static void test_orphans(int bus,int watch){
 
 #define ACT "/ktest/act"
 
-// starts Svc when asked, cannot start Broken, and leaves anything else unanswered
+// when Late, asked for, is to be started: a while after, for callers to come and go meanwhile
+static uint64_t late_due;
+
+// starts Svc when asked, Late a while after, cannot start Broken, and leaves anything else unanswered
 static void on_activate(int bus,int sub,const ipcbus_message*msg,void*ud){
 	(void)ud;
 	if(msg->type!=IPCBUS_MSG_ACTIVATE||!msg->name)return;
 	if(!strcmp(msg->name,"Svc"))ipcbus_create_method(bus,ACT,"Svc",srv_echo,NULL);
+	else if(!strcmp(msg->name,"Late"))late_due=ms()+300;
 	else if(!strcmp(msg->name,"Broken"))ipcbus_activation_failed(sub,msg->path,msg->name,ENOEXEC);
 }
 
@@ -1037,7 +1041,23 @@ static int activator(void){
 	int bus=ipcbus_create();
 	if(bus<0||ipcbus_activator(bus,ACT,on_activate,NULL)<0)return 1;
 	if(ipcbus_create_channel(bus,ACT,"Ready")<0)return 2;
-	for(;;)if(ipcbus_poll(bus,-1)<0&&errno!=EINTR)return 3;
+	for(;;){
+		if(ipcbus_poll(bus,late_due?20:-1)<0&&errno!=EINTR)return 3;
+		if(late_due&&ms()>=late_due){
+			late_due=0;
+			ipcbus_create_method(bus,ACT,"Late",srv_echo,NULL);
+		}
+	}
+}
+
+// a caller with time to wait for Late: 0 when it is answered well before its time is up
+static int waits_for_late(void){
+	ipcbus_result res={.timeout_ms=5000};
+	int bus=ipcbus_create();
+	uint64_t start=ms();
+	if(bus<0)return 1;
+	if(ipcbus_call_method(bus,ACT,"Late",NULL,&res))return 2;
+	return ms()-start<2000?0:3;
 }
 
 static void test_activation(int bus){
@@ -1074,6 +1094,20 @@ static void test_activation(int bus){
 	check(ipcbus_call_method(bus,"/ktest/inactive","X",NULL,NULL)<0&&errno==ENOENT,"with no activator over a name it fails at once");
 	errno=0;
 	check(ipcbus_activator(bus,ACT,on_activate,NULL)<0&&errno==EEXIST,"a prefix has one activator");
+	{
+		volatile bool never=false;
+		pid_t waiter=fork();
+		int r=-1;
+		if(!waiter)_exit(waits_for_late());
+		// in after the waiter, out long before Late is up
+		poll_until(bus,&never,100);
+		res=(ipcbus_result){.timeout_ms=50};
+		errno=0;
+		check(ipcbus_call_method(bus,ACT,"Late",NULL,&res)<0&&errno==ETIMEDOUT,"a caller in a hurry gives up on a method being started");
+		if(waiter>0&&waitpid(waiter,&status,0)==waiter&&WIFEXITED(status))r=WEXITSTATUS(status);
+		if(r)printf("  the patient caller failed at %d\n",r);
+		check(!r,"and one that waits on is answered once it is up, not at the end of its own time");
+	}
 	out:
 	if(pid>0){
 		kill(pid,SIGKILL);

@@ -248,6 +248,8 @@ struct ipcbus_entry{
 	 * activate_error. Under lock.
 	 */
 	bool activating;
+	// callers waiting for it, the last of whom to give up lets the next ask again
+	unsigned activate_waiters;
 	int activate_error;
 	// counts failures, so a caller knows one came while it waited
 	uint32_t activate_gen;
@@ -306,7 +308,7 @@ typedef struct ipcbus_subctl{
 enum ipcbus_sub_mode{
 	// one name, on its entry's list
 	IPCBUS_SUB_NAME,
-	// on ipcbus_prefixes: the events or changes of every object of kind under prefix
+	// on a prefix list: the events or changes of every object of kind under prefix
 	IPCBUS_SUB_PREFIX,
 	// every channel, method and property under prefix coming and going
 	IPCBUS_SUB_NAMES,
