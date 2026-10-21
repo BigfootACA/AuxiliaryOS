@@ -10,6 +10,7 @@
 
 #define TAG "vma"
 #include"vma-private.h"
+#include<kernel/mm/cache.h>
 
 static spinlock mm_ref_lock=spinlock_initiator;
 static spinlock mm_registry_lock=spinlock_initiator;
@@ -504,6 +505,8 @@ int populate_shared_file_page_locked(
 		p=NULL;
 		a->flags|=VM_PFNMAP;
 	}
+	// the file's page was written through the D-cache, and may be run from here on
+	if(p&&has_bit(a->prot,VM_EXEC))cache_inv_ins((void*)source,PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
 		mm->root,va,phys,PAGE_SIZE,
 		prot_to_type(a->prot),direct_file_map_flags(a,a->prot)

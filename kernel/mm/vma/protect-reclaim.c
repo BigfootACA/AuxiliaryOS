@@ -30,7 +30,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 	table_desc*d;
 	page*p;
 	int r=0;
-	bool found=false;
+	bool found=false,gains_exec;
 	mm_invalidation range={0};
 	if(unlikely(!mm||len==0))RET(EINVAL);
 	start=round_down(start,PAGE_SIZE);
@@ -66,6 +66,8 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			n=list_next(&a->node);
 		}
 		found=true;
+		// what was written to a page while it could not be run has to reach the I-cache before it can be
+		gains_exec=has_bit(prot,VM_EXEC)&&!has_bit(a->prot,VM_EXEC);
 		a->prot=prot;
 		// re-map whatever is already backed with the new permissions
 		for(va=a->start;va<a->end;va+=PAGE_SIZE){
@@ -74,6 +76,7 @@ int mm_protect_area(mm_struct*mm,uintn_t start,size_t len,uint32_t prot){
 			phys=ADDR_FROM_PAGE(d->page);
 			p=phys_to_page(phys);
 			if(!p&&!has_bit(a->flags,VM_PFNMAP))continue;
+			if(p&&gains_exec)cache_inv_ins(page_to_virt(p),PAGE_SIZE);
 			mmu_map_virt_to_phy(
 				mm->root,va,p?page_to_phys(p):phys,PAGE_SIZE,
 				prot_to_type(prot),

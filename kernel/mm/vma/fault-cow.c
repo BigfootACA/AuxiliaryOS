@@ -62,6 +62,15 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 			file_set_pos(a->backing,saved);
 		}
 	}
+	/*
+	 * File/anon pages are filled through the D-cache. Before user mode can
+	 * fetch instructions from an executable mapping, clean to PoU and drop
+	 * any stale I-cache lines for this physical page (common under KVM).
+	 * That has to be done before the mapping is published: another thread
+	 * of the process finds it there without faulting, and would fetch
+	 * whatever the I-cache still held.
+	 */
+	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(dst,PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(p),PAGE_SIZE,
 		prot_to_type(a->prot),prot_to_flags(a->prot)
@@ -71,12 +80,6 @@ static int populate_page_storage_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		RET(r);
 	}
 	arm_inv_tlb_page_el1(va);
-	/*
-	 * File/anon pages are filled through the D-cache. Before user mode can
-	 * fetch instructions from an executable mapping, clean to PoU and drop
-	 * any stale I-cache lines for this physical page (common under KVM).
-	 */
-	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(dst,PAGE_SIZE);
 	page_owner_set(p,mm,va);
 	mm->mapped_pages++;
 	if(swapped&&mm_swap_discard(mm,va)&&mm->swapped_pages>0)
@@ -390,6 +393,8 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		goto done;
 	}
 	memcpy(page_to_virt(new),page_to_virt(old),PAGE_SIZE);
+	// as for a page filled on first touch, before another thread can fetch from it
+	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
 	r=mmu_map_virt_to_phy(
 		mm->root,va,page_to_phys(new),PAGE_SIZE,
 		prot_to_type(a->prot),prot_to_flags(a->prot)
@@ -399,7 +404,6 @@ static int break_cow_locked(mm_struct*mm,vm_area*a,uintn_t addr){
 		goto done;
 	}
 	arm_inv_tlb_page_el1(va);
-	if(has_bit(a->prot,VM_EXEC))cache_inv_ins(page_to_virt(new),PAGE_SIZE);
 	page_owner_set(new,mm,va);
 	page_owner_set(old,NULL,0);
 	// one fewer sharer of the original
