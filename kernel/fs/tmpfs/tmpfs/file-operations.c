@@ -312,6 +312,10 @@ static fs_driver tmpfs_driver={
 	.fs_get_label=tmpfs_get_label,
 	.fs_set_label=tmpfs_set_label,
 	.fs_map=tmpfs_map,
+	.fs_get_perm=tmpfs_get_perm,
+	.fs_set_perm=tmpfs_set_perm,
+	.fs_get_default_acl=tmpfs_get_default_acl,
+	.fs_set_default_acl=tmpfs_set_default_acl,
 };
 
 static fs_driver devtmpfs_driver={
@@ -336,6 +340,9 @@ static fs_driver devtmpfs_driver={
 	.fs_get_size=tmpfs_get_size,
 	.fs_get_times=tmpfs_get_times,
 	.fs_map=tmpfs_map,
+	// device nodes are given to users and groups like any file
+	.fs_get_perm=tmpfs_get_perm,
+	.fs_set_perm=tmpfs_set_perm,
 };
 
 REGISTER_FILESYSTEM_DRIVER(tmpfs_driver);

@@ -50,6 +50,8 @@ static void node_free(tmpfs_node*n){
 		free(n->pages);
 	}
 	if(n->target)free(n->target);
+	perm_acl_put(n->acl);
+	perm_acl_put(n->dflt);
 	free(n);
 }
 

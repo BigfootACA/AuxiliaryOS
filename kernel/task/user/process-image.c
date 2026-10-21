@@ -35,6 +35,12 @@ static char*flatten_strings(char*const strings[],size_t*length){
 	return out;
 }
 
+// a set-user-id or set-group-id program runs as its owner or group, the saved ids following
+static void exec_set_ids(task*t,const exec_image*image){
+	if(image->set_uid)t->euid=t->suid=image->uid;
+	if(image->set_gid)t->egid=t->sgid=image->gid;
+}
+
 /*
  * Body of a user task, still running in the kernel. It builds the address
  * space, loads the image, and then leaves for user mode.
@@ -117,6 +123,7 @@ int user_task_entry(void*arg){
 		goto fail;
 	}
 	if((r=exec_task_adopt(t,&image)))goto fail;
+	exec_set_ids(t,&image);
 	log_verb("%s entry 0x%"FMT_HN" stack 0x%"FMT_HN,info->path,image.entry,image.stack);
 	sched_lock_acquire();
 	t->cmdline=task_cmdline,t->cmdline_len=task_cmdline_len;
@@ -172,6 +179,8 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 		free(name);
 		goto fail;
 	}
+	// past the last failure: the new image runs with the ids it is given
+	exec_set_ids(t,&image);
 	sched_lock_acquire();
 	old=t->mm;
 	t->mm=mm;

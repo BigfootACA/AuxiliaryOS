@@ -25,6 +25,26 @@ static int builtin_cd(int argc,char**argv){
 	return 0;
 }
 
+// umask [MODE]: say the mask, or set it from octal
+static int builtin_umask(int argc,char**argv){
+	mode_t mask;
+	char*end;
+	long value;
+	if(argc<2){
+		mask=umask(0);
+		umask(mask);
+		printf("%04o\n",(unsigned)mask);
+		return 0;
+	}
+	value=strtol(argv[1],&end,8);
+	if(!argv[1][0]||*end||value<0||value>0777){
+		sh_fdprintf(2,"sh: umask: %s: invalid mode\n",argv[1]);
+		return 1;
+	}
+	umask((mode_t)value);
+	return 0;
+}
+
 static int builtin_pwd(void){
 	char path[2048];
 	if(!getcwd(path,sizeof(path))){
@@ -113,7 +133,7 @@ static int builtin_source(int argc,char**argv){
 bool sh_builtin_name(const char*name){
 	static const char*names[]={
 		":","true","false","cd","pwd","echo","export","unset",
-		"set","shift","read","test","[","exit","exec",".","source"
+		"set","shift","read","test","[","exit","exec",".","source","umask"
 	};
 	size_t i;
 	if(sh_job_builtin_name(name))return true;
@@ -131,6 +151,7 @@ int sh_builtin(int argc,char**argv,bool child,bool*found){
 	if(!strcmp(argv[0],"false"))return 1;
 	if(!strcmp(argv[0],"cd"))return builtin_cd(argc,argv);
 	if(!strcmp(argv[0],"pwd"))return builtin_pwd();
+	if(!strcmp(argv[0],"umask"))return builtin_umask(argc,argv);
 	if(!strcmp(argv[0],"echo"))return builtin_echo(argc,argv);
 	if(!strcmp(argv[0],"export"))return builtin_export(argc,argv);
 	if(!strcmp(argv[0],"unset")){

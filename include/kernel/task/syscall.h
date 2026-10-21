@@ -21,6 +21,26 @@ extern "C"{
 typedef struct syscall_entry syscall_entry;
 
 // linux generic syscall numbers, only the ones implemented here
+#define SYS_setxattr     5
+#define SYS_lsetxattr    6
+#define SYS_fsetxattr    7
+#define SYS_getxattr     8
+#define SYS_lgetxattr    9
+#define SYS_fgetxattr    10
+#define SYS_listxattr    11
+#define SYS_llistxattr   12
+#define SYS_flistxattr   13
+#define SYS_removexattr  14
+#define SYS_lremovexattr 15
+#define SYS_fremovexattr 16
+#define SYS_faccessat    48
+#define SYS_fchmod       52
+#define SYS_fchmodat     53
+#define SYS_fchownat     54
+#define SYS_fchown       55
+#define SYS_umask        166
+#define SYS_faccessat2   439
+#define SYS_fchmodat2    452
 #define SYS_dup          23
 #define SYS_dup3         24
 #define SYS_fcntl        25

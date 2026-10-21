@@ -11,6 +11,8 @@
 #include"fs.h"
 #include<poll.h>
 #include<kernel/task/poll.h>
+#include<kernel/task/perm.h>
+#include<kernel/task/task-api.h>
 
 bool file_has_flag(file*fo,file_flag flag){
 	if(unlikely(!fo))return false;
@@ -77,17 +79,39 @@ int file_sync(file*fo){
 
 int file_remove(file*fo){
 	fs_driver*drv;
+	int r;
 	if(unlikely(!fo))RET(EINVAL);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
 	if(unlikely(fo->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_remove))RET(ENOTSUP);
 	// removing the folder a filesystem is mounted on would orphan it
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	if((r=file_may_delete(fo->parent,fo)))return r;
 	return drv->fs_remove(fo);
+}
+
+/*
+ * Whether fo may leave its folder for folder, as name there if given: out
+ * of the one and into the other, over whatever has that name. A folder
+ * moved elsewhere has its ".." changed, which takes writing it.
+ */
+static int may_move(file*fo,file*folder,const char*name){
+	fs_driver*drv=file_driver(folder);
+	file*old=NULL;
+	int r;
+	if((r=file_may_delete(fo->parent,fo)))return r;
+	if((r=file_permission(folder,PERM_WRITE|PERM_EXEC)))return r;
+	if(fo->type==FILE_FOLDER&&fo->parent&&fo->parent->ino!=folder->ino&&(r=file_permission(fo,PERM_WRITE)))return r;
+	if(name&&drv&&drv->fs_open&&!drv->fs_open(folder,&old,name,FILE_READ)){
+		r=file_may_delete(folder,old);
+		file_unref(old);
+	}
+	return r;
 }
 
 int file_move(file*fo,file*folder){
 	fs_driver*drv;
+	int r;
 	if(unlikely(!fo||!folder))RET(EINVAL);
 	if(unlikely(folder->type!=FILE_FOLDER))RET(ENOTDIR);
 	if(unlikely(!(drv=file_driver(fo))))RET(EBADF);
@@ -96,11 +120,13 @@ int file_move(file*fo,file*folder){
 	// a driver can only move within its own filesystem
 	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	if((r=may_move(fo,folder,fo->name)))return r;
 	return drv->fs_move(fo,folder);
 }
 
 int file_rename(file*fo,file*folder,const char*name){
 	fs_driver*drv;
+	int r;
 	if(unlikely(!fo||!folder||!name||!name[0]))RET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX||strchr(name,'/')))RET(EINVAL);
 	if(unlikely(!strcmp(name,".")||!strcmp(name,"..")))RET(EINVAL);
@@ -110,6 +136,7 @@ int file_rename(file*fo,file*folder,const char*name){
 	if(unlikely(!drv->fs_rename))RET(ENOTSUP);
 	if(unlikely(fo->fs!=folder->fs))RET(EXDEV);
 	if(unlikely(fo->fs->mount==fo))RET(EBUSY);
+	if((r=may_move(fo,folder,name)))return r;
 	return drv->fs_rename(fo,folder,name);
 }
 
@@ -140,6 +167,7 @@ int file_readdir(file*fo,size_t index,char*name,size_t len){
 }
 
 int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode){
+	file_create_perm fn;
 	int r;
 	file*fo=NULL;
 	fs_driver*drv;
@@ -154,11 +182,15 @@ int file_create(file*parent,file**out,const char*name,file_flag flag,mode_t mode
 	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_create))RET(ENOTSUP);
 	// refuse rather than silently reopening something that already exists
+	if((r=file_permission(parent,PERM_EXEC)))return r;
 	if(drv->fs_open&&drv->fs_open(parent,&fo,name,FILE_READ)==0){
 		file_unref(fo);
 		RET(EEXIST);
 	}
-	if(unlikely((r=drv->fs_create(parent,&fo,name,flag,mode))!=0))RET(r);
+	if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
+	r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
+	file_create_end(r?NULL:fo,&fn);
+	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
 	fo->flags=flag&FILE_ACCESS;
 	if((r=file_write_access_track(fo))){
@@ -193,7 +225,13 @@ int file_mknod(
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_mknod))RET(ENOTSUP);
-	if(unlikely((r=drv->fs_mknod(parent,&fo,name,type,mode,rdev))!=0))RET(r);
+	// a device node opens a device, which only root may give anyone
+	if(type!=FILE_SOCKET&&task_current()&&task_current()->euid)RET(EPERM);
+	file_create_perm fn;
+	if((r=file_create_begin(parent,0,mode,false,&fn)))return r;
+	r=drv->fs_mknod(parent,&fo,name,type,fn.perm.mode,rdev);
+	file_create_end(r?NULL:fo,&fn);
+	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
 	fo->flags=FILE_RW;
 	if(out)*out=fo;
@@ -213,7 +251,12 @@ int file_symlink(file*parent,file**out,const char*name,const char*target){
 	if(unlikely(!(drv=file_driver(parent))))RET(EBADF);
 	if(unlikely(parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 	if(unlikely(!drv->fs_symlink))RET(ENOTSUP);
-	if(unlikely((r=drv->fs_symlink(parent,&fo,name,target))!=0))RET(r);
+	// a link's own mode means nothing, but its owner does in a sticky folder
+	file_create_perm fn;
+	if((r=file_create_begin(parent,0,0777,false,&fn)))return r;
+	r=drv->fs_symlink(parent,&fo,name,target);
+	file_create_end(r?NULL:fo,&fn);
+	if(unlikely(r!=0))RET(r);
 	if(unlikely(!fo))RET(EIO);
 	fo->flags=FILE_READ;
 	if(out)*out=fo;

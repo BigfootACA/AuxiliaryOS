@@ -55,6 +55,74 @@ int tmpfs_set_metadata(file*fo,const file_metadata*metadata){
 	return 0;
 }
 
+int tmpfs_get_perm(file*fo,file_perm*perm){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	if(unlikely(!fo||!perm))RET(EINVAL);
+	memzero(perm,sizeof(*perm));
+	// a device bound to its driver keeps its node, but be safe without one
+	if(!sb||!n){
+		perm->mode=fo->mode&07777;
+		return 0;
+	}
+	spinlock_lock(&sb->lock);
+	perm->uid=n->uid;
+	perm->gid=n->gid;
+	perm->mode=n->mode&07777;
+	perm->acl=perm_acl_get(n->acl);
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
+int tmpfs_set_perm(file*fo,unsigned what,const file_perm*perm){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	perm_acl*old=NULL;
+	if(unlikely(!sb||!n||!perm))RET(EINVAL);
+	spinlock_lock(&sb->lock);
+	if(what&FILE_PERM_OWNER)n->uid=perm->uid;
+	if(what&FILE_PERM_GROUP)n->gid=perm->gid;
+	if(what&FILE_PERM_MODE){
+		n->mode=perm->mode&07777;
+		fo->mode=n->mode;
+	}
+	if(what&FILE_PERM_ACL){
+		old=n->acl;
+		n->acl=perm_acl_get(perm->acl);
+	}
+	tmpfs_node_touch(n,TMPFS_TIME_CHANGE);
+	spinlock_unlock(&sb->lock);
+	perm_acl_put(old);
+	return 0;
+}
+
+int tmpfs_get_default_acl(file*fo,perm_acl**acl){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	if(unlikely(!acl))RET(EINVAL);
+	*acl=NULL;
+	if(!sb||!n)return 0;
+	spinlock_lock(&sb->lock);
+	*acl=perm_acl_get(n->dflt);
+	spinlock_unlock(&sb->lock);
+	return 0;
+}
+
+int tmpfs_set_default_acl(file*fo,perm_acl*acl){
+	tmpfs_super*sb=tmpfs_file_super(fo);
+	tmpfs_node*n=tmpfs_file_node(fo);
+	perm_acl*old;
+	if(unlikely(!sb||!n))RET(EINVAL);
+	if(unlikely(n->type!=FILE_FOLDER))RET(ENOTDIR);
+	spinlock_lock(&sb->lock);
+	old=n->dflt;
+	n->dflt=perm_acl_get(acl);
+	tmpfs_node_touch(n,TMPFS_TIME_CHANGE);
+	spinlock_unlock(&sb->lock);
+	perm_acl_put(old);
+	return 0;
+}
+
 int tmpfs_get_label(filesystem*fs,char*label,size_t capacity){
 	tmpfs_super*sb=fs?fs->userdata:NULL;
 	int r=0;

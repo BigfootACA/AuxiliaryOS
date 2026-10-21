@@ -52,6 +52,25 @@ extern spinlock fs_lock;
 extern int file_write_access_track(file*fo);
 extern void file_write_access_drop(file*fo);
 
+// what a new file starts as: its owner, mode and lists, see perm.c
+typedef struct file_create_perm{
+	file_perm perm;
+	// a new folder's default list, its parent's
+	struct perm_acl*dflt;
+}file_create_perm;
+
+/*
+ * Before making a name in parent: write and search permission on it, and
+ * the owner, mode and lists the new file gets, mode then being what to
+ * make it with. Once it is made, or not, file_create_end gives it the
+ * rest and lets fn go; fo NULL only lets go.
+ */
+extern int file_create_begin(file*parent,file_flag flag,mode_t mode,bool folder,file_create_perm*fn);
+extern void file_create_end(file*fo,file_create_perm*fn);
+
+// whether the current task may take fo out of its folder dir
+extern int file_may_delete(file*dir,file*fo);
+
 extern int file_url_open_mode(
 	file**out,const char*url,file_flag flag,mode_t mode
 );

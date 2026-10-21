@@ -35,6 +35,7 @@ target-user-toolbox += $(O)/user/toolbox/fold.c.o
 target-user-toolbox += $(O)/user/toolbox/fs.c.o
 target-user-toolbox += $(O)/user/toolbox/fs_dirs.c.o
 target-user-toolbox += $(O)/user/toolbox/fs_nodes.c.o
+target-user-toolbox += $(O)/user/toolbox/perm.c.o
 target-user-toolbox += $(O)/user/toolbox/fs_size.c.o
 target-user-toolbox += $(O)/user/toolbox/mount_table.c.o
 target-user-toolbox += $(O)/user/toolbox/mount.c.o

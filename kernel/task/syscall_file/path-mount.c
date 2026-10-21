@@ -37,6 +37,7 @@
 #include<kernel/task/fd.h>
 #include<kernel/storage/block.h>
 #include<kernel/fs/pipe.h>
+#include<kernel/task/perm.h>
 #include"syscall-file-private.h"
 
 // the address space of the calling task, NULL when it has none
@@ -169,6 +170,11 @@ static intn_t sys_chdir(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4
 	r=file_open(base,&dir,name,FILE_PATH|FILE_DIR);
 	file_unref(base);
 	if(r!=0)return -r;
+	// a working directory is one to search
+	if((r=file_permission(dir,PERM_EXEC))!=0){
+		file_unref(dir);
+		return -r;
+	}
 	old=t->cwd,t->cwd=dir;
 	if(old)file_unref(old);
 	return 0;
@@ -298,13 +304,14 @@ static intn_t sys_umount2(
 static intn_t sys_mkdirat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uintn_t a4,uintn_t a5){
 	int r;
 	char name[FILE_PATH_MAX],*leaf;
-	file*parent=NULL;
+	file*parent=NULL,*dir=NULL;
 	mm_struct*mm=syscall_file_mm();
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -EFAULT;
 	if((r=mm_copy_str_from_user(mm,name,path,sizeof(name)))!=0)return -r;
 	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
-	r=file_mkdir(parent,NULL,leaf,(mode_t)mode&07777);
+	// the caller's mode, which its umask or the folder's default list narrows
+	if(!(r=file_create(parent,&dir,leaf,FILE_DIR|FILE_READ|FILE_UMASK,(mode_t)mode&07777)))file_unref(dir);
 	file_unref(parent);
 	return r==0?0:-r;
 }
@@ -367,7 +374,7 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 	 * had one.
 	 */
 	if((r=syscall_file_dirfd_base(dirfd,name,&base))!=0)return -r;
-	r=file_open_mode(base,&fo,name,flag,(mode_t)mode&07777);
+	r=file_open_mode(base,&fo,name,flag|FILE_UMASK,(mode_t)mode&07777);
 	file_unref(base);
 	if(r!=0)return -r;
 	if(fo->type==FILE_SYMLINK&&!has_bit(flags,O_PATH)){
@@ -392,6 +399,10 @@ static intn_t sys_openat(uintn_t dirfd,uintn_t path,uintn_t flags,uintn_t mode,u
 	return fd;
 }
 
+static mode_t umask_of(const task*t){
+	return t?t->umask:0;
+}
+
 static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,uintn_t a4,uintn_t a5){
 	int r;
 	char name[FILE_PATH_MAX],*leaf;
@@ -407,7 +418,7 @@ static intn_t sys_mknodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t dev,ui
 		default:return -EINVAL;
 	}
 	if((r=path_parent(dirfd,name,&parent,&leaf))!=0)return -r;
-	r=file_mknod(parent,NULL,leaf,type,(mode_t)mode&07777,(dev_t)dev);
+	r=file_mknod(parent,NULL,leaf,type,(mode_t)mode&07777&~umask_of(task_current()),(dev_t)dev);
 	file_unref(parent);
 	return r==0?0:-r;
 }

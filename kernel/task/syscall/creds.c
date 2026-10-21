@@ -9,9 +9,11 @@
  * good, or for a while. Only the calling thread changes, as on Linux,
  * where libc makes every thread follow.
  *
- * The ids say who a task is to whatever asks, such as IPCBUS's policy;
- * files do not carry owners to check them against yet, nor does exec
- * honour set-user-id.
+ * The ids say who a task is to whatever asks: file permissions and IPCBUS
+ * objects check the effective ones (kernel/task/perm.c), access(2) the
+ * real ones, and exec of a set-user-id or set-group-id file sets the
+ * effective and saved ids to its owner or group. Each task also has the
+ * umask its new files lose bits to.
  */
 #include<defines.h>
 #include<stdint.h>
@@ -36,6 +38,7 @@ void task_creds_copy(task*child,const task*parent){
 	child->sgid=parent->sgid;
 	child->ngroups=parent->ngroups;
 	memcpy(child->groups,parent->groups,sizeof(child->groups));
+	child->umask=parent->umask;
 }
 
 bool task_in_group(const task*t,gid_t gid){

@@ -95,5 +95,48 @@ const toolbox_help toolbox_help_g[]={
 		"tty","[OPTION]...","Print the terminal connected to standard input.",
 		"  -s, --silent, --quiet    print nothing; report status only\n"
 		"      --version            output version information and exit\n",NULL
+	},{
+		"chmod","[-Rcfv] MODE FILE...","Change the permission bits of files.",
+		"  -R                       change everything under each folder too\n"
+		"  -c                       report each file whose mode changes\n"
+		"  -f                       report no failures\n"
+		"  -v                       report every file\n",
+		"MODE is octal, or chmod-style u/g/o/a clauses such as u+x,go-w. Only a\n"
+		"file's owner or root may change its mode; the group bits of a file with an\n"
+		"access control list are its mask."
+	},{
+		"chown","[-Rfhv] [OWNER][:GROUP] FILE...","Change the owner and group of files.",
+		"  -R                       change everything under each folder too\n"
+		"  -f                       report no failures\n"
+		"  -h                       change a symbolic link rather than its target\n"
+		"  -v                       report every file\n",
+		"OWNER and GROUP are names from /etc/passwd and /etc/group, or numbers.\n"
+		"Only root gives a file to another user; its owner may give it to a group\n"
+		"it is in. A program given away loses its set-user-id bit."
+	},{
+		"chgrp","[-Rfhv] GROUP FILE...","Change the group of files.",
+		"  -R                       change everything under each folder too\n"
+		"  -f                       report no failures\n"
+		"  -h                       change a symbolic link rather than its target\n"
+		"  -v                       report every file\n",
+		"GROUP is a name from /etc/group or a number; a file's owner may give it\n"
+		"only to a group it is in."
+	},{
+		"getfacl","[-ad] FILE...","Print the access control lists of files.",
+		"  -a                       print only the access list\n"
+		"  -d                       print only a folder's default list\n",
+		"A file without a list prints the entries its mode stands for. Entries the\n"
+		"mask narrows show what they are in effect."
+	},{
+		"setfacl","[-bkd] [-m ACL] [-x ACL] FILE...","Change the access control lists of files.",
+		"  -m ACL                   add or change entries\n"
+		"  -x ACL                   remove entries\n"
+		"  -b                       remove every list\n"
+		"  -k                       remove the default list\n"
+		"  -d                       apply the entries to the default list\n",
+		"ACL is a comma separated list of [d[efault]:]u[ser]:[USER]:PERMS,\n"
+		"g[roup]:[GROUP]:PERMS, m[ask]::PERMS and o[ther]::PERMS entries, PERMS\n"
+		"being rwx letters or one octal digit; -x takes them without PERMS. The\n"
+		"mask becomes the union of the group class unless it is given."
 	},{0},
 };

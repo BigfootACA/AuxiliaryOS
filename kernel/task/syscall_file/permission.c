@@ -1,0 +1,294 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Owners, permissions and access control lists: chmod, chown, access,
+ * umask and the extended attributes that hold a file's access lists.
+ * The rules themselves are the filesystem core's, kernel/fs/core/perm.c.
+ */
+
+#include<defines.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<fcntl.h>
+#include<sys/stat.h>
+#include<sys/xattr.h>
+#include<linux/posix_acl_xattr.h>
+#include<context.h>
+#include"../task.h"
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include<kernel/task/syscall.h>
+#include<kernel/task/fd.h>
+#include<kernel/task/perm.h>
+#include"syscall-file-private.h"
+
+/*
+ * What a path names, relative to dirfd, its final link followed unless
+ * AT_SYMLINK_NOFOLLOW; an empty path with AT_EMPTY_PATH is dirfd itself.
+ */
+static int path_file(uintn_t dirfd,uintn_t upath,uintn_t flags,file**out){
+	char name[FILE_PATH_MAX];
+	mm_struct*mm=syscall_file_mm();
+	file*base=NULL;
+	task*t;
+	int r;
+	*out=NULL;
+	if(!mm||!upath)return EFAULT;
+	if(mm_copy_str_from_user(mm,name,upath,sizeof(name))!=0)return EFAULT;
+	if(!name[0]){
+		if(!(flags&AT_EMPTY_PATH))return ENOENT;
+		if((intn_t)dirfd!=AT_FDCWD)return (*out=fd_get((int)dirfd))?0:EBADF;
+		t=task_current();
+		return (*out=t&&t->cwd?file_ref(t->cwd):NULL)?0:ENOENT;
+	}
+	if((r=syscall_file_dirfd_base(dirfd,name,&base)))return r;
+	r=file_open(base,out,name,FILE_PATH|((flags&AT_SYMLINK_NOFOLLOW)?FILE_NOFOLLOW:0));
+	file_unref(base);
+	return r;
+}
+
+static intn_t chmod_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
+	file*fo;
+	int r;
+	if(flags&~(uintn_t)(AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH))return -EINVAL;
+	if((r=path_file(dirfd,path,flags,&fo)))return -r;
+	// a link has no mode of its own to change
+	if(fo->type==FILE_SYMLINK)r=EOPNOTSUPP;
+	else r=file_chmod(fo,(mode_t)mode&07777);
+	file_unref(fo);
+	return -r;
+}
+
+static intn_t sys_fchmodat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a3;(void)a4;(void)a5;
+	return chmod_at(dirfd,path,mode,0);
+}
+
+static intn_t sys_fchmodat2(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags,uintn_t a4,uintn_t a5){
+	(void)a4;(void)a5;
+	return chmod_at(dirfd,path,mode,flags);
+}
+
+static intn_t sys_fchmod(uintn_t fd,uintn_t mode,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	file*fo;
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!(fo=fd_get((int)fd)))return -EBADF;
+	r=file_chmod(fo,(mode_t)mode&07777);
+	file_unref(fo);
+	return -r;
+}
+
+static intn_t sys_fchownat(uintn_t dirfd,uintn_t path,uintn_t uid,uintn_t gid,uintn_t flags,uintn_t a5){
+	file*fo;
+	int r;
+	(void)a5;
+	if(flags&~(uintn_t)(AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH))return -EINVAL;
+	if((r=path_file(dirfd,path,flags,&fo)))return -r;
+	r=file_chown(fo,(uid_t)uid,(gid_t)gid);
+	file_unref(fo);
+	return -r;
+}
+
+static intn_t sys_fchown(uintn_t fd,uintn_t uid,uintn_t gid,uintn_t a3,uintn_t a4,uintn_t a5){
+	file*fo;
+	int r;
+	(void)a3;(void)a4;(void)a5;
+	if(!(fo=fd_get((int)fd)))return -EBADF;
+	r=file_chown(fo,(uid_t)uid,(gid_t)gid);
+	file_unref(fo);
+	return -r;
+}
+
+/*
+ * access(2): with the real ids unless AT_EACCESS, the path looked up with
+ * them too, as Linux does by putting them in place for the call.
+ */
+static intn_t access_at(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags){
+	task*t=task_current();
+	uint32_t want=0;
+	perm_cred cred;
+	uid_t euid;
+	gid_t egid;
+	file*fo;
+	int r;
+	if(mode&~(uintn_t)(R_OK|W_OK|X_OK))return -EINVAL;
+	if(flags&~(uintn_t)(AT_EACCESS|AT_SYMLINK_NOFOLLOW|AT_EMPTY_PATH))return -EINVAL;
+	if(!t)return -ESRCH;
+	euid=t->euid;
+	egid=t->egid;
+	if(!(flags&AT_EACCESS)){
+		t->euid=t->uid;
+		t->egid=t->gid;
+	}
+	if(!(r=path_file(dirfd,path,flags&~(uintn_t)AT_EACCESS,&fo))){
+		if(mode&R_OK)want|=PERM_READ;
+		if(mode&W_OK)want|=PERM_WRITE;
+		if(mode&X_OK)want|=PERM_EXEC|PERM_RUN;
+		if((mode&W_OK)&&fo->fs&&(fo->fs->mount_flags&MS_RDONLY)&&(fo->type==FILE_NORMAL||fo->type==FILE_FOLDER))r=EROFS;
+		else if(want){
+			perm_cred_current(&cred);
+			r=file_permission_cred(fo,&cred,want);
+		}
+		file_unref(fo);
+	}
+	t->euid=euid;
+	t->egid=egid;
+	return -r;
+}
+
+static intn_t sys_faccessat(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t a3,uintn_t a4,uintn_t a5){
+	(void)a3;(void)a4;(void)a5;
+	return access_at(dirfd,path,mode,0);
+}
+
+static intn_t sys_faccessat2(uintn_t dirfd,uintn_t path,uintn_t mode,uintn_t flags,uintn_t a4,uintn_t a5){
+	(void)a4;(void)a5;
+	return access_at(dirfd,path,mode,flags);
+}
+
+static intn_t sys_umask(uintn_t mask,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	task*t=task_current();
+	mode_t old;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!t)return -ESRCH;
+	old=t->umask;
+	t->umask=(mode_t)mask&0777;
+	return (intn_t)old;
+}
+
+// ------------------------------------------------------------- xattrs
+
+// which list a name is, 0 for a name there is nothing under
+static int acl_type(mm_struct*mm,uintn_t uname,int*type){
+	char name[XATTR_NAME_MAX+1];
+	int r;
+	if(!uname)return EFAULT;
+	if((r=mm_copy_str_from_user(mm,name,uname,sizeof(name))))return r==ENAMETOOLONG?ERANGE:r;
+	if(!name[0])return ERANGE;
+	*type=!strcmp(name,XATTR_NAME_POSIX_ACL_ACCESS)?ACL_TYPE_ACCESS:
+		!strcmp(name,XATTR_NAME_POSIX_ACL_DEFAULT)?ACL_TYPE_DEFAULT:0;
+	return 0;
+}
+
+static bool has_acl(file*fo,int type){
+	size_t len;
+	return !file_get_acl(fo,type,NULL,0,&len);
+}
+
+static intn_t set_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size,uintn_t flags){
+	mm_struct*mm=syscall_file_mm();
+	void*buf=NULL;
+	int r,type;
+	if(!mm)return -EFAULT;
+	if(flags&~(uintn_t)(XATTR_CREATE|XATTR_REPLACE))return -EINVAL;
+	if((r=acl_type(mm,uname,&type)))return -r;
+	if(!type)return -EOPNOTSUPP;
+	if(size>XATTR_SIZE_MAX)return -E2BIG;
+	if(size&&!(buf=malloc(size)))return -ENOMEM;
+	if(size&&mm_copy_from_user(mm,buf,value,size))r=EFAULT;
+	else if((flags&XATTR_CREATE)&&has_acl(fo,type))r=EEXIST;
+	else if((flags&XATTR_REPLACE)&&!has_acl(fo,type))r=ENODATA;
+	else r=file_set_acl(fo,type,buf,size);
+	free(buf);
+	return -r;
+}
+
+static intn_t get_xattr(file*fo,uintn_t uname,uintn_t value,uintn_t size){
+	mm_struct*mm=syscall_file_mm();
+	size_t len=0,cap=MIN((size_t)size,(size_t)XATTR_SIZE_MAX);
+	void*buf=NULL;
+	int r,type;
+	if(!mm)return -EFAULT;
+	if((r=acl_type(mm,uname,&type)))return -r;
+	if(!type)return -ENODATA;
+	if(cap&&!(buf=malloc(cap)))return -ENOMEM;
+	if(!(r=file_get_acl(fo,type,buf,cap,&len))&&cap&&mm_copy_to_user(mm,value,buf,len))r=EFAULT;
+	free(buf);
+	return r?-r:(intn_t)len;
+}
+
+static intn_t list_xattr(file*fo,uintn_t list,uintn_t size){
+	static const char*const names[]={XATTR_NAME_POSIX_ACL_ACCESS,XATTR_NAME_POSIX_ACL_DEFAULT};
+	static const int types[]={ACL_TYPE_ACCESS,ACL_TYPE_DEFAULT};
+	mm_struct*mm=syscall_file_mm();
+	char buf[sizeof(XATTR_NAME_POSIX_ACL_ACCESS)+sizeof(XATTR_NAME_POSIX_ACL_DEFAULT)];
+	size_t len=0;
+	if(!mm)return -EFAULT;
+	for(size_t i=0;i<ARRAY_SIZE(names);i++)if(has_acl(fo,types[i])){
+		size_t one=strlen(names[i])+1;
+		memcpy(buf+len,names[i],one);
+		len+=one;
+	}
+	if(!size)return (intn_t)len;
+	if(len>size)return -ERANGE;
+	return len&&mm_copy_to_user(mm,list,buf,len)?-EFAULT:(intn_t)len;
+}
+
+static intn_t remove_xattr(file*fo,uintn_t uname){
+	mm_struct*mm=syscall_file_mm();
+	int r,type;
+	if(!mm)return -EFAULT;
+	if((r=acl_type(mm,uname,&type)))return -r;
+	if(!type)return -EOPNOTSUPP;
+	if(!has_acl(fo,type))return -ENODATA;
+	return -file_set_acl(fo,type,NULL,0);
+}
+
+// one of the path calls, its link followed unless nofollow
+#define XATTR_PATH_CALL(_name,_nofollow,_call) \
+	static intn_t sys_##_name(uintn_t path,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){ \
+		file*fo; \
+		intn_t ret; \
+		int r; \
+		(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; \
+		if((r=path_file((uintn_t)(intn_t)AT_FDCWD,path,(_nofollow)?AT_SYMLINK_NOFOLLOW:0,&fo)))return -r; \
+		ret=_call; \
+		file_unref(fo); \
+		return ret; \
+	}
+
+// and the descriptor one
+#define XATTR_FD_CALL(_name,_call) \
+	static intn_t sys_##_name(uintn_t fd,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){ \
+		file*fo; \
+		intn_t ret; \
+		(void)a1;(void)a2;(void)a3;(void)a4;(void)a5; \
+		if(!(fo=fd_get((int)fd)))return -EBADF; \
+		ret=_call; \
+		file_unref(fo); \
+		return ret; \
+	}
+
+XATTR_PATH_CALL(setxattr,false,set_xattr(fo,a1,a2,a3,a4))
+XATTR_PATH_CALL(lsetxattr,true,set_xattr(fo,a1,a2,a3,a4))
+XATTR_FD_CALL(fsetxattr,set_xattr(fo,a1,a2,a3,a4))
+XATTR_PATH_CALL(getxattr,false,get_xattr(fo,a1,a2,a3))
+XATTR_PATH_CALL(lgetxattr,true,get_xattr(fo,a1,a2,a3))
+XATTR_FD_CALL(fgetxattr,get_xattr(fo,a1,a2,a3))
+XATTR_PATH_CALL(listxattr,false,list_xattr(fo,a1,a2))
+XATTR_PATH_CALL(llistxattr,true,list_xattr(fo,a1,a2))
+XATTR_FD_CALL(flistxattr,list_xattr(fo,a1,a2))
+XATTR_PATH_CALL(removexattr,false,remove_xattr(fo,a1))
+XATTR_PATH_CALL(lremovexattr,true,remove_xattr(fo,a1))
+XATTR_FD_CALL(fremovexattr,remove_xattr(fo,a1))
+
+REGISTER_SYSCALL(fchmodat,SYS_fchmodat,"fchmodat",sys_fchmodat);
+REGISTER_SYSCALL(fchmodat2,SYS_fchmodat2,"fchmodat2",sys_fchmodat2);
+REGISTER_SYSCALL(fchmod,SYS_fchmod,"fchmod",sys_fchmod);
+REGISTER_SYSCALL(fchownat,SYS_fchownat,"fchownat",sys_fchownat);
+REGISTER_SYSCALL(fchown,SYS_fchown,"fchown",sys_fchown);
+REGISTER_SYSCALL(faccessat,SYS_faccessat,"faccessat",sys_faccessat);
+REGISTER_SYSCALL(faccessat2,SYS_faccessat2,"faccessat2",sys_faccessat2);
+REGISTER_SYSCALL(umask,SYS_umask,"umask",sys_umask);
+REGISTER_SYSCALL(setxattr,SYS_setxattr,"setxattr",sys_setxattr);
+REGISTER_SYSCALL(lsetxattr,SYS_lsetxattr,"lsetxattr",sys_lsetxattr);
+REGISTER_SYSCALL(fsetxattr,SYS_fsetxattr,"fsetxattr",sys_fsetxattr);
+REGISTER_SYSCALL(getxattr,SYS_getxattr,"getxattr",sys_getxattr);
+REGISTER_SYSCALL(lgetxattr,SYS_lgetxattr,"lgetxattr",sys_lgetxattr);
+REGISTER_SYSCALL(fgetxattr,SYS_fgetxattr,"fgetxattr",sys_fgetxattr);
+REGISTER_SYSCALL(listxattr,SYS_listxattr,"listxattr",sys_listxattr);
+REGISTER_SYSCALL(llistxattr,SYS_llistxattr,"llistxattr",sys_llistxattr);
+REGISTER_SYSCALL(flistxattr,SYS_flistxattr,"flistxattr",sys_flistxattr);
+REGISTER_SYSCALL(removexattr,SYS_removexattr,"removexattr",sys_removexattr);
+REGISTER_SYSCALL(lremovexattr,SYS_lremovexattr,"lremovexattr",sys_lremovexattr);
+REGISTER_SYSCALL(fremovexattr,SYS_fremovexattr,"fremovexattr",sys_fremovexattr);

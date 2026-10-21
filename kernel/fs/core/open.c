@@ -9,14 +9,31 @@
  */
 
 #include"fs.h"
+#include<kernel/task/perm.h>
 
-// does a handle allow everything the caller asked for?
-static int check_mode(file*fo,file_flag flag){
+/*
+ * May the current task open fo as flag asks? A handle only for its path
+ * reads and writes nothing. Running a file takes execute permission and
+ * not read, as exec does on Linux, though the loader reads it.
+ */
+static int check_access(file*fo,file_flag flag){
+	fs_driver*drv=file_driver(fo);
+	uint32_t want=0;
 	if(unlikely(!fo))RET(EINVAL);
-	if(has_bit(flag,FILE_READ)&&!(fo->mode&(S_IRUSR|S_IRGRP|S_IROTH)))RET(EACCES);
-	if(has_bit(flag,FILE_WRITE)&&!(fo->mode&(S_IWUSR|S_IWGRP|S_IWOTH)))RET(EACCES);
-	if(has_bit(flag,FILE_EXEC)&&!(fo->mode&(S_IXUSR|S_IXGRP|S_IXOTH)))RET(EACCES);
-	return 0;
+	if(has_bit(flag,FILE_PATH))return 0;
+	if(has_bit(flag,FILE_EXEC))want|=PERM_EXEC|PERM_RUN;
+	else if(has_bit(flag,FILE_READ))want|=PERM_READ;
+	if(has_bit(flag,FILE_WRITE))want|=PERM_WRITE;
+	/*
+	 * A format that keeps no owners, such as procfs, says with the mode
+	 * what can be done to a file at all, by root as well: a node nobody
+	 * may write cannot be written.
+	 */
+	if(!drv||!drv->fs_get_perm){
+		if((want&PERM_READ)&&!(fo->mode&(S_IRUSR|S_IRGRP|S_IROTH)))return EACCES;
+		if((want&PERM_WRITE)&&!(fo->mode&(S_IWUSR|S_IWGRP|S_IWOTH)))return EACCES;
+	}
+	return want?file_permission(fo,want):0;
 }
 
 /*
@@ -65,20 +82,32 @@ static file*file_resolution_root(file*fo){
 	return fo;
 }
 
+/*
+ * One component, made when it is not there and flag says FILE_CREATE, which
+ * *created then says, if given.
+ */
 static int file_lookup_mode(
-	file*parent,file**out,const char*name,file_flag flag,mode_t mode
+	file*parent,file**out,const char*name,file_flag flag,mode_t mode,
+	bool*created
 ){
 	int r;
 	file*fo=NULL;
 	fs_driver*drv;
+	if(created)*created=false;
 	if(unlikely(!parent||!out||!name))RET(EINVAL);
 	if(unlikely(strlen(name)>=FILE_NAME_MAX))RET(ENAMETOOLONG);
 	// a component with a separator in it must never reach a driver
 	if(unlikely(strchr(name,'/')))RET(EINVAL);
 	if(unlikely(parent->type!=FILE_FOLDER))RET(ENOTDIR);
 	*out=NULL;
-	// "" and "." are the folder itself, ".." at the root stays at the root
-	if(!name[0]||strcmp(name,".")==0){
+	if(!name[0]){
+		*out=file_ref(parent);
+		return 0;
+	}
+	// looking anything up in a folder takes searching it, "." and ".." too
+	if((r=file_permission(parent,PERM_EXEC)))return r;
+	// "." is the folder itself, ".." at the root stays at the root
+	if(strcmp(name,".")==0){
 		*out=file_ref(parent);
 		return 0;
 	}
@@ -99,8 +128,12 @@ static int file_lookup_mode(
 		if(r!=ENOENT||!has_bit(flag,FILE_CREATE))RET(r);
 		if(unlikely(parent->fs&&parent->fs->mount_flags&MS_RDONLY))RET(EROFS);
 		if(unlikely(!drv->fs_create))RET(ENOTSUP);
-		r=drv->fs_create(parent,&fo,name,flag,mode&07777);
+		file_create_perm fn;
+		if((r=file_create_begin(parent,flag,mode,has_bit(flag,FILE_DIR),&fn)))return r;
+		r=drv->fs_create(parent,&fo,name,flag&~FILE_UMASK,fn.perm.mode);
+		file_create_end(r?NULL:fo,&fn);
 		if(unlikely(r!=0))RET(r);
+		if(created)*created=true;
 	}else if(unlikely(has_bit(flag,FILE_EXCL)&&has_bit(flag,FILE_CREATE))){
 		file_unref(fo);
 		RET(EEXIST);
@@ -120,7 +153,7 @@ static int file_lookup_mode(
 }
 
 int file_lookup(file*parent,file**out,const char*name,file_flag flag){
-	return file_lookup_mode(parent,out,name,flag,default_create_mode(flag));
+	return file_lookup_mode(parent,out,name,flag,default_create_mode(flag),NULL);
 }
 
 /*
@@ -131,11 +164,12 @@ int file_lookup(file*parent,file**out,const char*name,file_flag flag){
  * fresh reports whether the handle we end up with was produced by a driver
  * for this call. "", "." and ".." resolve to a folder that already exists
  * and is shared with everyone else holding it, so the caller must not write
- * per handle state into the result.
+ * per handle state into the result. created reports whether this call made
+ * it, which then needs no permission to be opened as asked.
  */
 static int resolve(
 	file*base,file**out,const char*path,file_flag flag,mode_t mode,
-	bool*fresh,unsigned depth
+	bool*fresh,bool*created,unsigned depth
 ){
 	int r;
 	size_t n;
@@ -149,6 +183,7 @@ static int resolve(
 		RET(ELOOP);
 	}
 	*fresh=false;
+	*created=false;
 	for(;;){
 		// collapse runs of separators, which also skips a leading one
 		while(*p=='/')p++;
@@ -167,7 +202,7 @@ static int resolve(
 		 */
 		while(*p=='/')p++;
 		r=file_lookup_mode(
-			cur,&next,name,*p?FILE_READ:flag,mode
+			cur,&next,name,*p?FILE_READ:flag,mode,*p?NULL:created
 		);
 		if(unlikely(r!=0))goto fail;
 		if(next->type==FILE_SYMLINK&&next->fs&&(next->fs->mount_flags&MS_NOSYMFOLLOW)&&(*p||!has_bit(flag,FILE_NOFOLLOW))){
@@ -199,7 +234,7 @@ static int resolve(
 			);
 			file_unref(next),next=NULL;
 			file_unref(cur),cur=NULL;
-			r=resolve(linkbase,out,joined,flag,mode,fresh,depth+1);
+			r=resolve(linkbase,out,joined,flag,mode,fresh,created,depth+1);
 			file_unref(linkbase);
 			free(target),free(joined);
 			return r;
@@ -217,6 +252,7 @@ static int resolve(
 	if(joined)free(joined);
 	*out=NULL;
 	*fresh=false;
+	*created=false;
 	return r;
 }
 
@@ -224,7 +260,7 @@ int file_open_mode(
 	file*parent,file**out,const char*name,file_flag flag,mode_t mode
 ){
 	int r;
-	bool fresh=false;
+	bool fresh=false,created=false;
 	file*fo=NULL,*base;
 	if(unlikely(!out||!name))RET(EINVAL);
 	*out=NULL;
@@ -238,7 +274,7 @@ int file_open_mode(
 	// an absolute path ignores parent, and no parent means start at the root
 	base=(name[0]=='/'||!parent)?filesystem_get_root():parent;
 	if(unlikely(!base))RET(ENOENT);
-	if(unlikely((r=resolve(base,&fo,name,flag,mode,&fresh,0))!=0))RET(r);
+	if(unlikely((r=resolve(base,&fo,name,flag,mode,&fresh,&created,0))!=0))RET(r);
 	if(unlikely(has_bit(flag,FILE_WRITE)&&fo->fs&&(fo->fs->mount_flags&MS_RDONLY)&&fo->type!=FILE_CHAR&&fo->type!=FILE_BLOCK)){
 		file_unref(fo);
 		RET(EROFS);
@@ -260,9 +296,10 @@ int file_open_mode(
 		file_unref(fo);
 		RET(ENXIO);
 	}
-	if(unlikely((r=check_mode(fo,flag))!=0)){
+	// what this open made is the caller's to use as it asked, whatever its mode
+	if(!created&&unlikely((r=check_access(fo,flag))!=0)){
 		file_unref(fo);
-		RET(r);
+		return r;
 	}
 	/*
 	 * Only a handle this call created may have its per handle state set.

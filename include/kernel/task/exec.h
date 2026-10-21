@@ -4,6 +4,7 @@
 #include<stdint.h>
 #include<stddef.h>
 #include<stdbool.h>
+#include<sys/types.h>
 #include<kernel/core/initdata.h>
 #ifdef __cplusplus
 extern "C"{
@@ -80,6 +81,10 @@ struct exec_image{
 	uintn_t args[8];
 	uintn_t return_address;
 	exec_binding*binding;
+	// a set-user-id or set-group-id file: the ids the process runs with
+	bool set_uid,set_gid;
+	uid_t uid;
+	gid_t gid;
 };
 
 struct exec_request{

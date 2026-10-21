@@ -127,9 +127,19 @@ static const char*basename_of(const char*path){
 	return s?s+1:path;
 }
 
+/*
+ * Give what was made the owner the archive says, keeping the set-id bits a
+ * change of owner would clear. A filesystem with no owners keeps root.
+ */
+static void own(file*fo,uid_t uid,gid_t gid,mode_t mode){
+	if(!fo||(!uid&&!gid))return;
+	if(file_chown(fo,uid,gid))return;
+	if(fo->type!=FILE_SYMLINK&&(mode&(S_ISUID|S_ISGID)))(void)file_chmod(fo,mode&07777);
+}
+
 static int extract_one(
 	file*root,const char*name,mode_t mode,dev_t rdev,
-	const void*data,size_t len
+	uid_t uid,gid_t gid,const void*data,size_t len
 ){
 	int r;
 	file*dir=NULL,*fo=NULL;
@@ -154,6 +164,7 @@ static int extract_one(
 	if(S_ISDIR(mode)){
 		r=file_open(dir,&fo,base,FILE_READ);
 		if(r!=0)r=file_create(dir,&fo,base,FILE_DIR|FILE_READ,mode&07777);
+		own(r?NULL:fo,uid,gid,mode);
 		if(likely(r==0))file_unref(fo);
 		file_unref(dir);
 		return r==0?0:r;
@@ -164,19 +175,25 @@ static int extract_one(
 			RET(ENOMEM);
 		}
 		memcpy(target,data,len),target[len]=0;
-		r=file_symlink(dir,NULL,base,target);
+		r=file_symlink(dir,&fo,base,target);
 		free(target);
 		file_unref(dir);
-		return r;
+		if(r)return r;
+		own(fo,uid,gid,mode);
+		file_unref(fo);
+		return 0;
 	}
 	if(S_ISCHR(mode)||S_ISBLK(mode)){
 		r=file_mknod(
-			dir,NULL,base,
+			dir,&fo,base,
 			S_ISCHR(mode)?FILE_CHAR:FILE_BLOCK,
 			mode&07777,rdev
 		);
 		file_unref(dir);
-		return r;
+		if(r)return r;
+		own(fo,uid,gid,mode);
+		file_unref(fo);
+		return 0;
 	}
 	if(unlikely(!S_ISREG(mode))){
 		file_unref(dir);
@@ -197,6 +214,7 @@ static int extract_one(
 		file_unref(dir);
 		RET(EIO);
 	}
+	own(fo,uid,gid,mode);
 	file_unref(fo);
 	file_unref(dir);
 	return 0;
@@ -204,7 +222,7 @@ static int extract_one(
 
 int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 	int r;
-	uint32_t mode,filesize,namesize,rdevmajor,rdevminor;
+	uint32_t mode,uid,gid,filesize,namesize,rdevmajor,rdevminor;
 	size_t off=0,files=0;
 	const cpio_newc_header*h;
 	const char*name;
@@ -229,6 +247,8 @@ int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 		}
 		if(
 			!parse_hex8(h->mode,&mode)||
+			!parse_hex8(h->uid,&uid)||
+			!parse_hex8(h->gid,&gid)||
 			!parse_hex8(h->filesize,&filesize)||
 			!parse_hex8(h->rdevmajor,&rdevmajor)||
 			!parse_hex8(h->rdevminor,&rdevminor)||
@@ -263,7 +283,7 @@ int cpio_extract(file*root,const void*image,size_t size,size_t*count){
 		if(name[0]){
 			r=extract_one(
 				root,name,(mode_t)mode,makedev(rdevmajor,rdevminor),
-				data,filesize
+				(uid_t)uid,(gid_t)gid,data,filesize
 			);
 			if(unlikely(r!=0))log_warn(
 				"extract %s failed: %s",name,strerror(r)

@@ -47,6 +47,8 @@ extern "C"{
 #define AT_FDCWD            (-100)
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define AT_REMOVEDIR        0x200
+// faccessat2: check with the effective ids rather than the real ones
+#define AT_EACCESS          0x200
 #define AT_EMPTY_PATH       0x1000
 
 // fcntl commands

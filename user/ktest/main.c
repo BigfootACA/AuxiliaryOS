@@ -278,6 +278,7 @@ void ktest_check(bool ok,const char*what){
 extern void test_ipcbus(void);
 extern void test_threads(void);
 extern void test_creds(void);
+extern void test_fsperm(void);
 
 static bool test_monotonic_milliseconds(uint64_t*milliseconds){
 	struct{int64_t sec,nsec;}now;
@@ -6898,7 +6899,8 @@ static void test_shell_toolbox(void){
 
 static void test_toolbox_extended(void){
 	static const char script[]=
-		"rm -rf /tmp/tbox2; mkdir -p /tmp/tbox2 || exit 40; "
+		// the modes below are the ones asked for, with no umask taking bits away
+		"umask 0; rm -rf /tmp/tbox2; mkdir -p /tmp/tbox2 || exit 40; "
 		"printf 'ab\\n' > /tmp/tbox2/a; printf 'ac\\n' > /tmp/tbox2/b; "
 		"printf 'a\\nb\\nb\\n' > /tmp/tbox2/c1; printf 'b\\nc\\n' > /tmp/tbox2/c2; "
 		"truncate -s 2K /tmp/tbox2/sized || exit 41; "
@@ -7068,7 +7070,7 @@ static void test_toolbox_io_tools(void){
 
 static void test_toolbox_mknod_options(void){
 	static const char script[]=
-		"rm -rf /tmp/tbox-mknod; mkdir -p /tmp/tbox-mknod || exit 1; "
+		"umask 0; rm -rf /tmp/tbox-mknod; mkdir -p /tmp/tbox-mknod || exit 1; "
 		"mknod /tmp/tbox-mknod/hex c 0x1 0X5 || exit 2; "
 		"mknod /tmp/tbox-mknod/octal b 010 00 || exit 3; "
 		"mknod -m u=rw,g=r,o= /tmp/tbox-mknod/symbolic c 1 5 || exit 4; "
@@ -8801,7 +8803,7 @@ static void test_toolbox_mktemp_options(void){
 
 static void test_toolbox_directory_options(void){
 	static const char script[]=
-		"rm -rf /tmp/tbox-dirs; mkdir -p /tmp/tbox-dirs || exit 1; "
+		"umask 0; rm -rf /tmp/tbox-dirs; mkdir -p /tmp/tbox-dirs || exit 1; "
 		"mkdir --mode=u=rwx,g=rx,o= /tmp/tbox-dirs/symbolic || exit 2; "
 		"stat -c %a /tmp/tbox-dirs/symbolic > /tmp/tbox-dirs/symbolic.mode; "
 		"printf '750\\n' > /tmp/tbox-dirs/symbolic.expected; "
@@ -9511,13 +9513,13 @@ static void test_toolbox_ps_fields(void){
 
 static void test_toolbox_help(void){
 	static const char script[]=
-		"applets1='arch base32 base64 basename bits cal cat cksum clear colrm column "
+		"applets1='arch base32 base64 basename bits cal cat chgrp chmod chown cksum clear colrm column "
 		"cmp comm cp crc32 cut date df dd dir dirname dmesg du echo env expand false "
-		"factor fio fold free getopt getty grep groups halt head hostid id join kill killall "
+		"factor fio fold free getfacl getopt getty grep groups halt head hostid id join kill killall "
 		"ln login logname logger look ls lscpu mcookie mkdir mktemp mknod mount mountpoint mv namei'; "
 		"applets2='nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf "
 		"printenv prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq "
-		"setsid shutdown sleep sort split stat strings sum sync tac tail tee test [ touch tr "
+		"setfacl setsid shutdown sleep sort split stat strings sum sync tac tail tee test [ touch tr "
 		"truncate tsort timeout true tty umount uname unexpand uniq unlink uptime usleep uuidgen "
 		"uuidparse vdir waitpid wc whereis which whoami yes'; "
 		"printf '%s %s\\n' \"$applets1\" \"$applets2\" > /tmp/toolbox-expected; "
@@ -9528,12 +9530,12 @@ static void test_toolbox_help(void){
 		"/bin/toolbox --list > /dev/full 2>/dev/null; "
 		"[ $? -ne 0 ] || exit 130; "
 		"cmp -s /tmp/toolbox-expected /tmp/toolbox-list || exit 117; "
-		"for app in arch base32 base64 basename bits cal cat cksum clear cmp colrm "
+		"for app in arch base32 base64 basename bits cal cat chgrp chmod chown cksum clear cmp colrm "
 		"column comm cp crc32 cut date df dd dir dirname du echo env expand false "
-		"dmesg factor fio fold free getopt getty grep groups halt head hostid id join kill killall "
+		"dmesg factor fio fold free getfacl getopt getty grep groups halt head hostid id join kill killall "
 		"ln login logname logger look ls lscpu mcookie mkdir mktemp mknod mount mountpoint mv namei "
 		"nl nohup nologin nproc paste pathchk pgrep pidof pkill poweroff printf printenv "
-		"prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq setsid shutdown sleep "
+		"prtstat ps pstree pwd readlink realpath reboot rename rev rm rmdir seq setfacl setsid shutdown sleep "
 		"sort split stat strings sum sync tac tail tee test [ touch tr truncate timeout "
 		"tsort true tty umount uname unexpand uniq unlink uptime usleep uuidgen uuidparse vdir "
 		"waitpid wc whereis which whoami yes; do "
@@ -10267,6 +10269,8 @@ static void test_toolbox_system_control_tools(void){
 }
 
 int main(int argc,char**argv){
+	// which user it runs as, for a set-user-id copy of ktest
+	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){
 		puts(argv[0]);
 		return 0;
@@ -10450,6 +10454,7 @@ int main(int argc,char**argv){
 	test_signal_kill_stopped();
 	test_threads();
 	test_creds();
+	test_fsperm();
 	test_signal_registers();
 	test_signal_mask();
 	test_signal_exec();

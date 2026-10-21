@@ -35,7 +35,10 @@ typedef struct file_operations file_operations;
 typedef struct file_times file_times;
 typedef struct file_metadata file_metadata;
 typedef struct file_read_guard file_read_guard;
+typedef struct file_perm file_perm;
 struct file_access_entry;
+struct perm_acl;
+struct perm_cred;
 struct poll_table;
 typedef enum file_type file_type;
 typedef enum file_flag file_flag;
@@ -85,6 +88,11 @@ enum file_flag{
 	FILE_PATH     = 0x200,
 	// do not acquire a controlling terminal while opening a tty device
 	FILE_NOCTTY   = 0x400,
+	/*
+	 * With FILE_CREATE, or creating: the mode is the caller's, which its
+	 * umask narrows, unless the folder's default access list decides.
+	 */
+	FILE_UMASK    = 0x800,
 	FILE_RW     = FILE_READ|FILE_WRITE,
 	FILE_ROX    = FILE_READ|FILE_EXEC,
 	FILE_RWX    = FILE_READ|FILE_WRITE|FILE_EXEC,
@@ -147,6 +155,24 @@ struct file_operations{
 	bool map_uncached;
 };
 #define HAVE_file_operations
+
+/*
+ * Who owns a file and what others may do with it, see <kernel/task/perm.h>:
+ * the access list, when there is one, is referenced.
+ */
+struct file_perm{
+	uid_t uid;
+	gid_t gid;
+	// permission, set-id and sticky bits, 07777
+	mode_t mode;
+	struct perm_acl*acl;
+};
+
+// fs_set_perm: what of a file_perm to change
+#define FILE_PERM_OWNER 0x1U
+#define FILE_PERM_GROUP 0x2U
+#define FILE_PERM_MODE  0x4U
+#define FILE_PERM_ACL   0x8U
 
 struct fs_driver{
 	char name[FILE_NAME_MAX];
@@ -217,6 +243,18 @@ struct fs_driver{
 	int(*fs_set_metadata)(file*fo,const file_metadata*metadata);
 	int(*fs_get_label)(filesystem*fs,char*label,size_t capacity);
 	int(*fs_set_label)(filesystem*fs,const char*label);
+	/*
+	 * Owners and access lists, for a format that keeps them. Without
+	 * fs_get_perm every file is root's, with the mode fo->mode says.
+	 * fs_get_perm reports them as they are now, not as when fo was
+	 * opened, the list referenced; fs_set_perm changes what FILE_PERM_*
+	 * in what says, the mode and list in one step, taking no reference.
+	 */
+	int(*fs_get_perm)(file*fo,file_perm*perm);
+	int(*fs_set_perm)(file*fo,unsigned what,const file_perm*perm);
+	// a folder's default access list, referenced, NULL for none; NULL to remove
+	int(*fs_get_default_acl)(file*fo,struct perm_acl**acl);
+	int(*fs_set_default_acl)(file*fo,struct perm_acl*acl);
 };
 #define HAVE_fs_driver
 
@@ -445,6 +483,33 @@ extern int file_readlink(file*fo,char*target,size_t len,size_t*used);
 
 // mode bits including the file type, for stat-compatible callers
 extern mode_t file_get_mode(file*fo);
+
+/*
+ * kernel/fs/core/perm.c: owners, permissions and access lists.
+ *
+ * Every lookup takes search permission on the folder it looks in, an open
+ * the permissions its flags ask for, and making, removing or renaming a
+ * name write and search permission on its folder, the sticky bit keeping
+ * others' names in it theirs. All of them are the current task's to pass,
+ * with its effective ids; root passes them all, but runs only what someone
+ * may execute.
+ */
+// as they are now: the list referenced, let go with file_perm_fini
+extern int file_get_perm(file*fo,file_perm*perm);
+extern void file_perm_fini(file_perm*perm);
+// 0 or EACCES: whether the current task, or cred, may do want (PERM_*) to fo
+extern int file_permission(file*fo,uint32_t want);
+extern int file_permission_cred(file*fo,const struct perm_cred*cred,uint32_t want);
+// chmod and chown, -1 keeping an id, by the owner or root as POSIX says
+extern int file_chmod(file*fo,mode_t mode);
+extern int file_chown(file*fo,uid_t uid,gid_t gid);
+/*
+ * The access or default list (ACL_TYPE_*) in its extended attribute form:
+ * get writes up to cap bytes and says the length in *len, ERANGE when it
+ * does not fit and ENODATA when there is none; set takes len 0 to remove.
+ */
+extern int file_get_acl(file*fo,int type,void*buf,size_t cap,size_t*len);
+extern int file_set_acl(file*fo,int type,const void*data,size_t len);
 
 // kernel/fs/core/ops.c: set the length of a file
 extern int file_truncate(file*fo,size_t size);

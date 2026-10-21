@@ -95,6 +95,8 @@ struct task_info_snapshot{
 #define TASK_SLICE_DEFAULT 10
 // supplementary groups a task can be in, as setgroups takes them
 #define TASK_NGROUPS 32
+// the umask every task starts with, as Linux's first process has
+#define TASK_UMASK_DEFAULT 0022
 
 // Linux-compatible OOM adjustment range; the minimum disables selection
 #define OOM_SCORE_ADJ_MIN (-1000)
@@ -263,6 +265,8 @@ struct task{
 	gid_t gid,egid,sgid;
 	uint32_t ngroups;
 	gid_t groups[TASK_NGROUPS];
+	// permission bits a file it makes does not get, unless a default list decides
+	mode_t umask;
 	/* Task-scoped performance events are serialized independently of sched_lock. */
 	spinlock perf_lock;
 	struct perf_task_event*perf_events;

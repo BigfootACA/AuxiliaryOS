@@ -70,6 +70,10 @@ extern int fstat(int fd,struct stat*st);
 extern int mkdir(const char*path,mode_t mode);
 extern int mknodat(int dirfd,const char*path,mode_t mode,dev_t dev);
 extern int mknod(const char*path,mode_t mode,dev_t dev);
+extern int chmod(const char*path,mode_t mode);
+extern int fchmod(int fd,mode_t mode);
+extern int fchmodat(int dirfd,const char*path,mode_t mode,int flags);
+extern mode_t umask(mode_t mask);
 #endif
 
 #endif

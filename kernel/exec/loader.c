@@ -167,6 +167,19 @@ int exec_image_prepare(const char*path,char*const argv[],char*const envp[],exec_
 	return exec_image_prepare_request(&request,image);
 }
 
+/*
+ * A set-user-id or set-group-id program runs as its owner or group, unless
+ * its filesystem is mounted nosuid.
+ */
+static void exec_image_set_ids(file*f,exec_image*image){
+	file_perm perm;
+	if((f->fs&&(f->fs->mount_flags&MS_NOSUID))||file_get_perm(f,&perm))return;
+	if((image->set_uid=perm.mode&S_ISUID))image->uid=perm.uid;
+	// without group execute, the bit marks mandatory locking instead
+	if((image->set_gid=(perm.mode&(S_ISGID|S_IXGRP))==(S_ISGID|S_IXGRP)))image->gid=perm.gid;
+	file_perm_fini(&perm);
+}
+
 int exec_image_prepare_request(const exec_request*request,exec_image*image){
 	int r;
 	file*f;
@@ -181,7 +194,7 @@ int exec_image_prepare_request(const exec_request*request,exec_image*image){
 	task*current=task_current();
 	file*parent=request->path[0]!='/'&&current?current->cwd:NULL;
 	CHKRET(file_open(parent,&f,request->path,flags));
-	r=exec_image_prepare_file(f,request,image);
+	if(!(r=exec_image_prepare_file(f,request,image)))exec_image_set_ids(f,image);
 	file_unref(f);
 	if(r!=0)RET(r);
 	return 0;

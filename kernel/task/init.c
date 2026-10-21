@@ -80,6 +80,7 @@ static task*task_alloc(void){
 	t->refs=1;
 	t->priority=TASK_PRIORITY_DEFAULT;
 	t->slice=TASK_SLICE_DEFAULT;
+	t->umask=TASK_UMASK_DEFAULT;
 	t->exited=wait_queue_initiator("task-exit");
 	t->wait_entries=list_queue_initiator;
 	t->wait_entry=wait_queue_entry_initiator;

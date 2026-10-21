@@ -1,0 +1,289 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * File permissions: owners and modes on tmpfs, the umask, who may open,
+ * make, remove and search what, chmod and chown, access(2), the sticky
+ * and set-group-id folder bits, access control lists and default ones,
+ * and a set-user-id program. Every check as another user runs in a child
+ * that gives root up, so the test itself stays root.
+ */
+#include<defines.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<sys/xattr.h>
+#include<linux/posix_acl_xattr.h>
+
+extern void ktest_check(bool ok,const char*what);
+#define check ktest_check
+
+#define DIR_ "/tmp/ktest-perm"
+#define OWNER 1000
+#define OTHER 1001
+#define SHARED_GROUP 50
+
+// a child that becomes uid, in group gid and SHARED_GROUP, and runs fn: 0 when every check held
+static int as(uid_t uid,gid_t gid,int(*fn)(void)){
+	gid_t groups[1]={SHARED_GROUP};
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		if(setgroups(1,groups)||setresgid(gid,gid,gid)||setresuid(uid,uid,uid))_exit(100);
+		_exit(fn());
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+static void check_as(uid_t uid,int(*fn)(void),const char*what){
+	int r=as(uid,uid,fn);
+	if(r)printf("  %s: failed at %d\n",what,r);
+	check(!r,what);
+}
+
+static int make_file(const char*path,mode_t mode){
+	int fd=open(path,O_CREAT|O_WRONLY|O_TRUNC,mode);
+	if(fd<0)return -1;
+	if(write(fd,"x",1)!=1){
+		close(fd);
+		return -1;
+	}
+	return close(fd);
+}
+
+static mode_t mode_of(const char*path){
+	struct stat st;
+	return stat(path,&st)?(mode_t)-1:(st.st_mode&07777);
+}
+
+static bool owned(const char*path,uid_t uid,gid_t gid){
+	struct stat st;
+	return !stat(path,&st)&&st.st_uid==uid&&st.st_gid==gid;
+}
+
+typedef struct posix_acl_xattr_entry acl_entry;
+
+static int set_acl(const char*path,const char*name,const acl_entry*ent,size_t n){
+	uint8_t buf[posix_acl_xattr_size(8)];
+	struct posix_acl_xattr_header h={POSIX_ACL_XATTR_VERSION};
+	memcpy(buf,&h,sizeof(h));
+	memcpy(buf+sizeof(h),ent,n*sizeof(*ent));
+	return setxattr(path,name,buf,posix_acl_xattr_size(n),0);
+}
+
+static bool opens(const char*path,int flags){
+	int fd=open(path,flags);
+	if(fd<0)return false;
+	close(fd);
+	return true;
+}
+
+static bool refused(int r,int error){
+	return r<0&&errno==error;
+}
+
+// someone else: may not read, make, change or remove what is not theirs
+static int stranger(void){
+	if(opens(DIR_ "/secret",O_RDONLY)||errno!=EACCES)return 1;
+	if(!refused(access(DIR_ "/secret",R_OK),EACCES))return 2;
+	if(access(DIR_ "/secret",F_OK))return 3;
+	if(make_file(DIR_ "/mine",0644)>=0||errno!=EACCES)return 4;
+	if(!refused(chmod(DIR_ "/secret",0777),EPERM))return 5;
+	if(!refused(unlink(DIR_ "/secret"),EACCES))return 6;
+	if(!refused(mkdir(DIR_ "/sub",0755),EACCES))return 7;
+	if(mode_of(DIR_ "/private/inside")!=(mode_t)-1||errno!=EACCES)return 8;
+	if(!refused(chdir(DIR_ "/private"),EACCES))return 9;
+	return 0;
+}
+
+// the owner: reads and writes it, changes its mode, but gives it to nobody else
+static int owner(void){
+	acl_entry ent[]={
+		{ACL_USER_OBJ,6,ACL_UNDEFINED_ID},{ACL_USER,ACL_READ,OTHER},{ACL_GROUP_OBJ,0,ACL_UNDEFINED_ID},
+		{ACL_MASK,ACL_READ,ACL_UNDEFINED_ID},{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	};
+	if(!opens(DIR_ "/secret",O_RDWR))return 1;
+	if(chmod(DIR_ "/secret",0640)||mode_of(DIR_ "/secret")!=0640)return 2;
+	if(!refused(chown(DIR_ "/secret",0,(gid_t)-1),EPERM))return 3;
+	if(!refused(chown(DIR_ "/secret",(uid_t)-1,5),EPERM))return 4;
+	if(chown(DIR_ "/secret",(uid_t)-1,SHARED_GROUP)||!owned(DIR_ "/secret",OWNER,SHARED_GROUP))return 5;
+	// one more user may read it, which the mask in the group bits says
+	if(set_acl(DIR_ "/secret",XATTR_NAME_POSIX_ACL_ACCESS,ent,ARRAY_SIZE(ent))||mode_of(DIR_ "/secret")!=0640)return 6;
+	return 0;
+}
+
+// someone a list names
+static int named(void){
+	if(!opens(DIR_ "/secret",O_RDONLY))return 1;
+	if(opens(DIR_ "/secret",O_WRONLY)||errno!=EACCES)return 2;
+	if(access(DIR_ "/secret",R_OK)||!refused(access(DIR_ "/secret",W_OK),EACCES))return 3;
+	return 0;
+}
+
+static int named_masked(void){
+	return opens(DIR_ "/secret",O_RDONLY)||errno!=EACCES;
+}
+
+// in a sticky folder anyone may make names, but only take their own away
+static int sticky_maker(void){
+	return make_file(DIR_ "/sticky/theirs",0666)<0;
+}
+
+static int sticky_other(void){
+	if(make_file(DIR_ "/sticky/other",0666))return 1;
+	if(!refused(unlink(DIR_ "/sticky/theirs"),EPERM))return 2;
+	if(!refused(rename(DIR_ "/sticky/theirs",DIR_ "/sticky/taken"),EPERM))return 3;
+	return unlink(DIR_ "/sticky/other")?4:0;
+}
+
+// a member of a set-group-id folder's group: what it makes takes the folder's group
+static int grouped(void){
+	if(make_file(DIR_ "/shared/file",0666))return 1;
+	if(!owned(DIR_ "/shared/file",OWNER,SHARED_GROUP))return 2;
+	if(mkdir(DIR_ "/shared/sub",0777)||!(mode_of(DIR_ "/shared/sub")&S_ISGID))return 3;
+	return 0;
+}
+
+// what a set-user-id copy of ktest runs as: its owner, or the caller without the bit
+static int run_probe(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		char*argv[]={DIR_ "/probe","--euid-probe",NULL},*envp[]={NULL};
+		execve(argv[0],argv,envp);
+		_exit(255);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return 254;
+	return WEXITSTATUS(status);
+}
+
+static void rm_rf(const char*path){
+	int status;
+	pid_t pid=fork();
+	if(!pid){
+		char*argv[]={"rm","-rf",(char*)path,NULL},*envp[]={NULL};
+		execve("/bin/rm",argv,envp);
+		_exit(127);
+	}
+	if(pid>0)waitpid(pid,&status,0);
+}
+
+// one who makes a file with no write permission still writes it, through that open only
+static int make_readonly(void){
+	int fd=open(DIR_ "/sticky/readonly",O_CREAT|O_WRONLY,0444);
+	bool wrote=fd>=0&&write(fd,"x",1)==1;
+	if(fd>=0)close(fd);
+	if(!wrote)return 1;
+	return opens(DIR_ "/sticky/readonly",O_WRONLY)||errno!=EACCES?2:0;
+}
+
+static bool copy_file(const char*from,const char*to,mode_t mode){
+	static char buf[4096];
+	ssize_t n=0;
+	int in=open(from,O_RDONLY),out=open(to,O_CREAT|O_WRONLY|O_TRUNC,mode);
+	bool ok=in>=0&&out>=0;
+	while(ok&&(n=read(in,buf,sizeof(buf)))>0)ok=write(out,buf,(size_t)n)==n;
+	if(in>=0)close(in);
+	if(out>=0)close(out);
+	return ok&&n==0;
+}
+
+// the toolbox's chmod, chown, chgrp, getfacl and setfacl, as a script
+static void test_tools(void){
+	static const char script[]=
+		"umask 022; d=" DIR_ "/tools; mkdir -p $d || exit 1; cd $d || exit 2; "
+		"printf x > f; chmod 640 f || exit 3; stat -c %a f > m; echo 640 > w; cmp -s m w || exit 3; "
+		"chmod g+w,o+r f || exit 4; stat -c %a f > m; echo 664 > w; cmp -s m w || exit 4; "
+		"chown 1000:50 f || exit 5; stat -c '%u %g' f > m; echo '1000 50' > w; cmp -s m w || exit 5; "
+		"chgrp 0 f || exit 6; stat -c %g f > m; echo 0 > w; cmp -s m w || exit 6; "
+		"mkdir -p t/a && printf y > t/a/b && chmod -R 700 t || exit 7; "
+		"stat -c %a t/a/b > m; echo 700 > w; cmp -s m w || exit 7; "
+		"setfacl -m u:1001:r,g:60:rw f || exit 8; "
+		"getfacl f > out || exit 9; "
+		"printf '# file: f\\n# owner: 1000\\n# group: 0\\nuser::rw-\\nuser:1001:r--\\ngroup::rw-\\n"
+		"group:60:rw-\\nmask::rw-\\nother::r--\\n\\n' > want; cmp -s out want || exit 10; "
+		"chmod 604 f || exit 11; getfacl -a f > out; grep -qF 'user:1001:r--\t#effective:---' out || exit 11; "
+		// with no named entries left there is no mask, and the owning group's entry is the group bits again
+		"setfacl -x u:1001,g:60 f && getfacl -a f > out && "
+		"printf '# file: f\\n# owner: 1000\\n# group: 0\\nuser::rw-\\ngroup::rw-\\nother::r--\\n\\n' > want && "
+		"cmp -s out want || exit 12; "
+		"setfacl -b f || exit 13; stat -c %a f > m; echo 664 > w; cmp -s m w || exit 13; "
+		"setfacl -d -m g:60:rx t || exit 14; getfacl -d t > out; grep -qF 'group:60:r-x' out || exit 15; "
+		"setfacl -k t || exit 16; getfacl -d t > out; grep -qF 'group:60' out; [ $? -eq 1 ] || exit 16";
+	char*argv[]={"/bin/sh","-c",(char*)script,NULL},*envp[]={"PATH=/bin:/sbin",NULL};
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		execve(argv[0],argv,envp);
+		_exit(127);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))status=-1;
+	else status=WEXITSTATUS(status);
+	if(status)printf("  the permission tools failed at %d\n",status);
+	check(!status,"chmod, chown, chgrp, getfacl and setfacl change and show what they should");
+}
+
+void test_fsperm(void){
+	acl_entry dflt[]={
+		{ACL_USER_OBJ,7,ACL_UNDEFINED_ID},{ACL_GROUP_OBJ,5,ACL_UNDEFINED_ID},{ACL_GROUP,7,60},
+		{ACL_MASK,7,ACL_UNDEFINED_ID},{ACL_OTHER,0,ACL_UNDEFINED_ID},
+	};
+	char names[128];
+	ssize_t len;
+	mode_t old;
+	printf("ktest: file permissions\n");
+	rm_rf(DIR_);
+	old=umask(022);
+	check(mkdir(DIR_,0777)==0&&mode_of(DIR_)==0755,"the umask takes bits from a new folder");
+	check(make_file(DIR_ "/secret",0666)==0&&mode_of(DIR_ "/secret")==0644,"and from a new file");
+	check(umask(077)==022&&make_file(DIR_ "/narrow",0666)==0&&mode_of(DIR_ "/narrow")==0600,"umask says what it was");
+	umask(022);
+	check(chmod(DIR_ "/secret",0600)==0&&mode_of(DIR_ "/secret")==0600,"root changes a mode");
+	check(chown(DIR_ "/secret",OWNER,OWNER)==0&&owned(DIR_ "/secret",OWNER,OWNER),"root gives a file away");
+	check(mkdir(DIR_ "/private",0700)==0&&make_file(DIR_ "/private/inside",0644)==0,"a private folder");
+	check_as(OTHER,stranger,"others may not read, make, change, remove or search what is not theirs");
+	check_as(OWNER,owner,"its owner reads, writes and changes it, but cannot give it away");
+	len=listxattr(DIR_ "/secret",names,sizeof(names));
+	check(len==(ssize_t)sizeof(XATTR_NAME_POSIX_ACL_ACCESS)&&!strcmp(names,XATTR_NAME_POSIX_ACL_ACCESS),"its list is listed");
+	check(getxattr(DIR_ "/secret",XATTR_NAME_POSIX_ACL_ACCESS,NULL,0)==(ssize_t)posix_acl_xattr_size(5),"and as long as its entries");
+	check_as(OTHER,named,"a user the list names reads, as the list and mask say");
+	check(chmod(DIR_ "/secret",0600)==0,"the mask is the group bits");
+	check_as(OTHER,named_masked,"which take what the list gives away again");
+	check(removexattr(DIR_ "/secret",XATTR_NAME_POSIX_ACL_ACCESS)==0&&
+		refused((int)getxattr(DIR_ "/secret",XATTR_NAME_POSIX_ACL_ACCESS,NULL,0),ENODATA),"a list goes");
+	// sticky
+	check(mkdir(DIR_ "/sticky",0777)==0&&chmod(DIR_ "/sticky",01777)==0,"a sticky folder");
+	check_as(OWNER,sticky_maker,"anyone makes names in a sticky folder");
+	check_as(OTHER,sticky_other,"but takes only their own away");
+	check(unlink(DIR_ "/sticky/theirs")==0,"root takes anything away");
+	// set-group-id folder
+	check(mkdir(DIR_ "/shared",0777)==0&&chown(DIR_ "/shared",0,SHARED_GROUP)==0&&chmod(DIR_ "/shared",02777)==0,
+		"a set-group-id folder");
+	check_as(OWNER,grouped,"what is made in it takes its group, and folders its bit");
+	// default list
+	check(mkdir(DIR_ "/inherit",0755)==0&&
+		set_acl(DIR_ "/inherit",XATTR_NAME_POSIX_ACL_DEFAULT,dflt,ARRAY_SIZE(dflt))==0,"a folder takes a default list");
+	check(make_file(DIR_ "/inherit/file",0666)==0&&mode_of(DIR_ "/inherit/file")==0660&&
+		getxattr(DIR_ "/inherit/file",XATTR_NAME_POSIX_ACL_ACCESS,NULL,0)>0,
+		"a new file takes its access list from it, the umask left out");
+	check(mkdir(DIR_ "/inherit/sub",0777)==0&&
+		getxattr(DIR_ "/inherit/sub",XATTR_NAME_POSIX_ACL_DEFAULT,NULL,0)==(ssize_t)posix_acl_xattr_size(5),
+		"and a new folder its default list as well");
+	check(refused(set_acl(DIR_ "/secret",XATTR_NAME_POSIX_ACL_DEFAULT,dflt,ARRAY_SIZE(dflt)),EACCES),"only a folder has a default list");
+	check_as(OWNER,make_readonly,"an open that makes a file writes it whatever its mode, and only that open");
+	// set-user-id
+	check(copy_file("/bin/ktest",DIR_ "/probe",0755)&&chown(DIR_ "/probe",OWNER,OWNER)==0,"a copy of ktest");
+	check(as(OTHER,OTHER,run_probe)==(OTHER&0xFF),"without the set-user-id bit it runs as its caller");
+	check(chmod(DIR_ "/probe",04755)==0&&as(OTHER,OTHER,run_probe)==(OWNER&0xFF),"with it, as its owner");
+	check(chown(DIR_ "/probe",OTHER,(gid_t)-1)==0&&!(mode_of(DIR_ "/probe")&S_ISUID),"giving it away takes the bit away");
+	check(chmod(DIR_ "/probe",0644)==0&&as(OTHER,OTHER,run_probe)==255,"and nobody runs what nobody may execute");
+	test_tools();
+	umask(old);
+	rm_rf(DIR_);
+}

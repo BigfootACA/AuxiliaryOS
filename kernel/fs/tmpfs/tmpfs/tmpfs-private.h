@@ -26,6 +26,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/fs/metadata.h>
 #include<kernel/time/timer.h>
+#include<kernel/task/perm.h>
 
 #define TMPFS_HASH_MIN 8
 
@@ -39,6 +40,11 @@ struct tmpfs_node{
 	char name[FILE_NAME_MAX];
 	file_type type;
 	mode_t mode;
+	// under the superblock lock, with mode: its owner and access and default lists
+	uid_t uid;
+	gid_t gid;
+	perm_acl*acl;
+	perm_acl*dflt;
 	dev_t rdev;
 	uint64_t ino;
 	int refcnt;
@@ -96,6 +102,10 @@ extern int tmpfs_symlink(file*parent,file**out,const char*name,const char*target
 extern int tmpfs_readlink(file*fo,char*target,size_t len,size_t*used);
 extern int tmpfs_get_metadata(file*fo,file_metadata*metadata);
 extern int tmpfs_set_metadata(file*fo,const file_metadata*metadata);
+extern int tmpfs_get_perm(file*fo,file_perm*perm);
+extern int tmpfs_set_perm(file*fo,unsigned what,const file_perm*perm);
+extern int tmpfs_get_default_acl(file*fo,perm_acl**acl);
+extern int tmpfs_set_default_acl(file*fo,perm_acl*acl);
 extern int tmpfs_get_label(filesystem*fs,char*label,size_t capacity);
 extern int tmpfs_set_label(filesystem*fs,const char*label);
 

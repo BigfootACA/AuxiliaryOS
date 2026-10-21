@@ -19,9 +19,12 @@
 
 int syscall_file_stat(file*fo,struct stat*status){
 	file_times times;
+	file_perm perm;
 	size_t size=0;
+	int r;
 	if(unlikely(!fo||!status))RET(EINVAL);
 	memzero(status,sizeof(*status));
+	if((r=file_get_perm(fo,&perm)))return r;
 	if((fo->type==FILE_NORMAL||fo->type==FILE_SYMLINK)&&file_get_size(fo,&size)!=0)size=0;
 	/* A filesystem that keeps no timestamps still reports zeroes. */
 	if(file_get_times(fo,&times)==0){
@@ -34,7 +37,11 @@ int syscall_file_stat(file*fo,struct stat*status){
 	}
 	status->st_dev=fo->fs?fo->fs->dev:0;
 	status->st_ino=fo->ino;
-	status->st_mode=(uint32_t)file_get_mode(fo);
+	// the owner and mode as they are now, not as when fo was opened
+	status->st_mode=(uint32_t)((file_get_mode(fo)&S_IFMT)|(perm.mode&07777));
+	status->st_uid=perm.uid;
+	status->st_gid=perm.gid;
+	file_perm_fini(&perm);
 	status->st_nlink=1;
 	status->st_rdev=fo->rdev;
 	status->st_size=(int64_t)size;
