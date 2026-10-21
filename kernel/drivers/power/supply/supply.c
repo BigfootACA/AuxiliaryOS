@@ -22,6 +22,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/core/log.h>
 #include<kernel/power/power_supply.h>
+#include"supply-private.h"
 
 static spinlock power_supply_lock=spinlock_initiator;
 static power_supply*power_supplies;
@@ -62,13 +63,21 @@ power_supply*power_supply_register(device*dev,const power_supply_desc*desc,const
 	power_supplies=psy;
 	psy->registered=true;
 	spinlock_unlock_irqrestore(&power_supply_lock,flags);
+	/* The supply works without its files; user space just cannot see it. */
+	{
+		int r=power_supply_sysfs_add(psy);
+		if(r)log_warn("%s: cannot publish in sysfs: %s",desc->name,strerror(r));
+	}
 	return psy;
 }
 
 int power_supply_unregister(power_supply*psy){
 	power_supply**link;
 	uintn_t flags;
+	int r;
 	if(unlikely(!psy))return EINVAL;
+	/* An open file still reads through the supply, which therefore stays. */
+	if((r=power_supply_sysfs_remove(psy))!=0)return r;
 	flags=spinlock_lock_irqsave(&power_supply_lock);
 	for(link=&power_supplies;*link&&*link!=psy;link=&(*link)->next);
 	if(!*link||!psy->registered){

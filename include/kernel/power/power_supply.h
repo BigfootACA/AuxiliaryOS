@@ -193,6 +193,9 @@ struct power_supply{
 	of_node*of_node;
 	void*driver_data;
 	power_supply*next;
+	/* The files published under /sys/class/power_supply/<name>/. */
+	struct power_supply_sysfs_file**sysfs_files;
+	size_t sysfs_count;
 	uint64_t change_generation;
 	bool registered;
 };

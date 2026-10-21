@@ -1,4 +1,5 @@
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/supply.c.o
+target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/supply-sysfs.c.o
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/bq27xxx.c.o
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/qcom-coincell-power.c.o
 target-kernel-drivers-power-supply += $(O)/kernel/drivers/power/supply/qcom-pmi8998-charger.c.o
