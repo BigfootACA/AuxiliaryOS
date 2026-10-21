@@ -82,7 +82,8 @@ static int aux_lv_app_present_now(
 	fb=(uint32_t*)gui_window_client_pixels(client);
 	width=client->mapped_info.width;
 	height=client->mapped_info.height;
-	if(!width||!height||width>2048U||height>2048U){
+	/* The surface the blit writes must hold the whole frame; a maximised phone window passes 2048 rows. */
+	if(!width||!height||(uint64_t)width*height*sizeof(uint32_t)>client->mapping_size){
 		errno=EINVAL;
 		return -1;
 	}

@@ -480,7 +480,8 @@ static void settings_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaque
 	lv_color_t foreground;
 	uint32_t background,focus;
 	(void)opaque;
-	if(!fb||!width||!height||width>2048U||height>2048U)return;
+	/* The host checked that fb holds width by height; a maximised phone window passes 2048 rows. */
+	if(!fb||!width||!height)return;
 	settings_palette(&palette);
 	foreground=settings_color(palette.foreground);
 	background=settings_pixel(palette.background);

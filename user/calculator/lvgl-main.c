@@ -99,7 +99,8 @@ static void calculator_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaq
 	gui_rect readout,history_rect,display_rect;
 	uint32_t history_width,history_height;
 	(void)opaque;
-	if(!fb||!width||!height||width>2048U||height>2048U)return;
+	/* The host checked that fb holds width by height; a maximised phone window passes 2048 rows. */
+	if(!fb||!width||!height)return;
 	(void)aux_lv_fonts_init();
 	if(gui_style_update(width))calculator_lv_theme=gui_style_current()->theme;
 	if(calculator_layout_compute(&calculator_lv_layout,width,height,&calculator_lv_theme)<0)
