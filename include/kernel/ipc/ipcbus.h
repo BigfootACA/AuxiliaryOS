@@ -64,6 +64,8 @@ extern void ipcbus_kmethod_destroy(ipcbus_kmethod*m);
 extern int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
 extern int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len);
 extern int ipcbus_kproperty_set_flags(ipcbus_kproperty*prop,uint32_t flags);
+// n properties at once, all or none, see struct ipcbus_prop_many_args
+extern int ipcbus_kproperty_set_many(ipcbus_kproperty*const*props,const void*const*data,const size_t*len,size_t n);
 // returns once no review is running any more
 extern void ipcbus_kproperty_destroy(ipcbus_kproperty*prop);
 /*

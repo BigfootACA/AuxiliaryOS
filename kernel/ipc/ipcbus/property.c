@@ -258,6 +258,112 @@ int ipcbus_property_lookup(const char*path,const char*name,ipcbus_property**prop
 	return found?0:ENOENT;
 }
 
+// by entry address, the order several wlocks are taken in, values going along
+static void sort_by_entry(ipcbus_entry**entries,void**along,size_t n){
+	for(size_t i=1;i<n;i++){
+		ipcbus_entry*e=entries[i];
+		void*a=along?along[i]:NULL;
+		size_t j=i;
+		for(;j&&(uintptr_t)entries[j-1]>(uintptr_t)e;j--){
+			entries[j]=entries[j-1];
+			if(along)along[j]=along[j-1];
+		}
+		entries[j]=e;
+		if(along)along[j]=a;
+	}
+}
+
+static int lock_all(ipcbus_entry**entries,size_t n,size_t*locked){
+	int r=0;
+	for(*locked=0;*locked<n;(*locked)++)if((r=mutex_lock(&entries[*locked]->wlock)))break;
+	return r;
+}
+
+static void unlock_all(ipcbus_entry**entries,size_t locked){
+	while(locked)mutex_unlock(&entries[--locked]->wlock);
+}
+
+int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size_t n){
+	ipcbus_entry*entries[IPCBUS_PROP_MANY_MAX];
+	void*along[IPCBUS_PROP_MANY_MAX];
+	size_t locked=0;
+	int r=0;
+	if(!n||n>IPCBUS_PROP_MANY_MAX)r=EINVAL;
+	for(size_t i=0;i<n&&!r;i++){
+		entries[i]=props[i]->entry;
+		along[i]=values[i];
+	}
+	if(!r)sort_by_entry(entries,along,n);
+	// one property once
+	for(size_t i=1;i<n&&!r;i++)if(entries[i]==entries[i-1])r=EINVAL;
+	if(!r)r=lock_all(entries,n,&locked);
+	// none written unless all are still there
+	for(size_t i=0;i<n&&!r;i++){
+		spinlock_lock(&entries[i]->lock);
+		if(!entries[i]->prop)r=ENOENT;
+		spinlock_unlock(&entries[i]->lock);
+	}
+	for(size_t i=0;i<n&&!r;i++){
+		ipcbus_entry*e=entries[i];
+		ipcbus_pvalue*value=along[i];
+		spinlock_lock(&e->lock);
+		value->version=++e->seq;
+		// the old value goes back in its place, to be put
+		along[i]=e->prop->value;
+		e->prop->value=value;
+		spinlock_unlock(&e->lock);
+	}
+	for(size_t i=0;i<n&&!r;i++){
+		ipcbus_msg msg;
+		ipcbus_pvalue_msg(entries[i]->prop->value,&msg);
+		(void)ipcbus_entry_send(entries[i],&msg,IPCBUS_SEND_SUBS|(i+1<n?IPCBUS_SEND_MORE:0),NULL);
+	}
+	unlock_all(entries,locked);
+	// the old values, or the new ones none of which went in
+	for(size_t i=0;i<n;i++)ipcbus_pvalue_put(r?values[i]:along[i]);
+	return r;
+}
+
+int ipcbus_property_read_path(const char*path,ipcbus_writer*w,int*count){
+	size_t len=strlen(path),cap=0,n,total,kept=0,locked=0;
+	ipcbus_entry**found=NULL;
+	ipcbus_pvalue**values;
+	int r;
+	*count=0;
+	while((n=ipcbus_entry_collect(path,found,cap,&total)),total>cap){
+		while(n)ipcbus_entry_put(found[--n]);
+		free(found);
+		cap=total+16;
+		if(!(found=malloc(cap*sizeof(*found)*2)))return ENOMEM;
+	}
+	// the properties right at the path, the rest let go
+	for(size_t i=0;i<n;i++){
+		ipcbus_entry*e=found[i];
+		if(e->kind==IPCBUS_KIND_PROPERTY&&(size_t)(e->name-e->key)-1==len)found[kept++]=e;
+		else ipcbus_entry_put(e);
+	}
+	values=(ipcbus_pvalue**)(found+cap);
+	sort_by_entry(found,NULL,kept);
+	// writes of several hold all their wlocks, so this sees all of one or none
+	if(!(r=lock_all(found,kept,&locked)))for(size_t i=0;i<kept;i++){
+		spinlock_lock(&found[i]->lock);
+		values[i]=found[i]->prop?ipcbus_pvalue_get(found[i]->prop->value):NULL;
+		spinlock_unlock(&found[i]->lock);
+	}
+	unlock_all(found,locked);
+	for(size_t i=0;i<kept;i++){
+		if(!r&&values[i]){
+			ipcbus_write_key(w,found[i]->name);
+			ipcbus_write_view(w,ipcbus_view_root(values[i]->data,values[i]->len,NULL));
+			(*count)++;
+		}
+		if(!r)ipcbus_pvalue_put(values[i]);
+		ipcbus_entry_put(found[i]);
+	}
+	free(found);
+	return r;
+}
+
 // what a refusal is reported as: the owner's errno when it answered with one
 static int refused(int32_t status){
 	return status<0&&status>-4096?(int)-status:EPERM;

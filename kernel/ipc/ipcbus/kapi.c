@@ -100,6 +100,20 @@ int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len){
 	return ipcbus_property_write(prop,value,true,NULL,0,&status,&version);
 }
 
+int ipcbus_kproperty_set_many(ipcbus_kproperty*const*props,const void*const*data,const size_t*len,size_t n){
+	ipcbus_property*owned[IPCBUS_PROP_MANY_MAX];
+	ipcbus_pvalue*values[IPCBUS_PROP_MANY_MAX]={0};
+	int r=0;
+	if(!props||!data||!len||!n||n>IPCBUS_PROP_MANY_MAX)return EINVAL;
+	for(size_t i=0;i<n&&!r;i++){
+		if(!(owned[i]=props[i]))r=EINVAL;
+		else r=kernel_value(data[i],len[i],&values[i]);
+	}
+	if(!r)return ipcbus_property_write_many(owned,values,n);
+	for(size_t i=0;i<n;i++)ipcbus_pvalue_put(values[i]);
+	return r;
+}
+
 int ipcbus_kproperty_set_flags(ipcbus_kproperty*prop,uint32_t flags){
 	if(!prop)return EINVAL;
 	return ipcbus_property_set_flags(prop,flags);
@@ -199,7 +213,10 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 			.data={.kptr=buf,.len=len},
 		};
 		// EMSGSIZE when the pool could never hold it, ENOBUFS while it is full
-		if((r=ipcbus_conn_spill(call->caller,&msg,buf,&call->spill)))return r;
+		if((r=ipcbus_conn_spill(call->caller,&msg,buf,&call->spill))){
+			call->reply_error=r;
+			return r;
+		}
 	}else return EMSGSIZE;
 	call->replied=true;
 	return 0;

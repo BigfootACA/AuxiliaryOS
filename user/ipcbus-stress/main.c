@@ -91,6 +91,7 @@ typedef struct counters{
 	uint64_t sends,events,lost,hangups;
 	uint64_t names,resubscribed,rebuilt;
 	uint64_t prop_reads,prop_writes,prop_owner_writes,prop_changes,prop_reviews,prop_remade;
+	uint64_t prop_batches,prop_pairs_read;
 	uint64_t watched_names,watched_events,watched_changes,monitored;
 	uint64_t errors[E_COUNT];
 	uint64_t fails;
@@ -1010,10 +1011,49 @@ static int32_t on_owned(int bus,int prop,ipcbus_call*call,const ipcbus_message*m
 	return n%2?-EDOM:0;
 }
 
+// the same value as prop_value writes, as a tree
+static ipcbus_value*prop_tree(uint8_t*buf,uint64_t n){
+	size_t len=below(&rng,PROP_DATA_MAX+1);
+	ipcbus_value*v=ipcbus_value_map();
+	fill(buf,len,event_seed((uint64_t)getpid(),n));
+	ipcbus_value_set(v,"w",ipcbus_value_int(getpid()));
+	ipcbus_value_set(v,"n",ipcbus_value_int((int64_t)n));
+	ipcbus_value_set(v,"data",ipcbus_value_blob(buf,len));
+	return v;
+}
+
+/*
+ * A pair of read only properties of the owner's, Pa and Pb, only ever
+ * written together and to the same count: nobody reading them together
+ * may see them apart.
+ */
+static void pair_name(char*buf,size_t size,char which,uint32_t owner){
+	snprintf(buf,size,"P%c%u",which,owner);
+}
+
+static void pair_write(int*pair,uint8_t*buf,uint64_t n){
+	ipcbus_value*v[2]={prop_tree(buf,n),prop_tree(buf,n)};
+	if(ipcbus_property_set_many(pair,(const ipcbus_value*const*)v,2)<0)fail("ipcbus_property_set_many",errno,0);
+	ipcbus_value_free(v[0]);
+	ipcbus_value_free(v[1]);
+	count(prop_batches,1);
+}
+
+static void pair_make(int bus,int*pair,uint8_t*buf,uint64_t n){
+	for(unsigned i=0;i<2;i++){
+		ipcbus_value*v=prop_tree(buf,n);
+		char name[16];
+		pair_name(name,sizeof(name),i?'b':'a',my_index);
+		if((pair[i]=ipcbus_create_property(bus,PROP_PATH,name,IPCBUS_PROP_READONLY,v,NULL,NULL))<0)
+			fail("ipcbus_create_property pair",errno,i);
+		ipcbus_value_free(v);
+	}
+}
+
 static void run_propowner(void){
 	static const uint32_t modes[]={0,IPCBUS_PROP_READONLY,IPCBUS_PROP_REVIEW};
 	uint8_t*buf=malloc(PROP_DATA_MAX);
-	int bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MAX),prop=-1;
+	int bus=ipcbus_create_ex(IPCBUS_CLOEXEC,IPCBUS_POOL_MAX),prop=-1,pair[2]={-1,-1};
 	ipcbus_writer w;
 	uint64_t n=0;
 	char name[16];
@@ -1041,6 +1081,13 @@ static void run_propowner(void){
 		}else if(r==7){
 			ipcbus_close(prop);
 			prop=-1;
+		}else if(r<12){
+			if(pair[0]<0)pair_make(bus,pair,buf,n++);
+			else pair_write(pair,buf,n++);
+		}else if(r==12&&pair[0]>=0){
+			ipcbus_close(pair[0]);
+			ipcbus_close(pair[1]);
+			pair[0]=pair[1]=-1;
 		}
 	}
 	ipcbus_writer_fini(&w);
@@ -1067,6 +1114,33 @@ static void on_prop_watch(int bus,int sub,const ipcbus_message*msg,void*ud){
 	if(msg->seq<=pw->version)fail("a watch went back a version",0,(long)msg->seq);
 	pw->version=msg->seq;
 	count(prop_changes,1);
+}
+
+// every property at once: each well formed, and each owner's pair never apart
+static void read_all(int bus){
+	ipcbus_result res={0};
+	if(ipcbus_read_properties(bus,PROP_PATH,&res)<0){
+		expect_error("ipcbus_read_properties",errno);
+		return;
+	}
+	if(res.status<0||(size_t)res.status!=ipcbus_view_count(res.value))fail("Properties counts wrong",0,res.status);
+	for(size_t i=0;i<ipcbus_view_count(res.value);i++){
+		int64_t n;
+		if(!prop_value_ok(ipcbus_view_at(res.value,i),&n))fail("a property read with the rest differs",0,(long)i);
+	}
+	for(uint32_t owner=0;owner<PROP_OWNERS;owner++){
+		char a[16],b[16];
+		ipcbus_view va,vb;
+		int64_t na=0,nb=0;
+		pair_name(a,sizeof(a),'a',owner);
+		pair_name(b,sizeof(b),'b',owner);
+		va=ipcbus_view_get(res.value,a);
+		vb=ipcbus_view_get(res.value,b);
+		if(!va.at||!vb.at)continue;
+		if(!prop_value_ok(va,&na)||!prop_value_ok(vb,&nb)||na!=nb)fail("a pair written together read apart",0,(long)(na-nb));
+		count(prop_pairs_read,1);
+	}
+	ipcbus_result_release(bus,&res);
 }
 
 static void run_propclient(void){
@@ -1112,7 +1186,8 @@ static void run_propclient(void){
 				*pw=(prop_watch){0};
 				if((pw->fd=ipcbus_watch_property(bus,PROP_PATH,name,on_prop_watch,pw))<0)fail("ipcbus_watch_property",errno,0);
 			}
-		}else if(ipcbus_poll(bus,(int)below(&rng,6))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);
+		}else if(r==8)read_all(bus);
+		else if(ipcbus_poll(bus,(int)below(&rng,6))<0&&errno!=EINTR)fail("ipcbus_poll",errno,0);
 	}
 	ipcbus_writer_fini(&w);
 	ipcbus_destroy(bus);
@@ -1307,6 +1382,8 @@ static void summary(unsigned seconds){
 	printf("ipcbus stress: properties read %llu written %llu by owners %llu changes seen %llu reviewed %llu made %llu\n",
 		(unsigned long long)c.prop_reads,(unsigned long long)c.prop_writes,(unsigned long long)c.prop_owner_writes,
 		(unsigned long long)c.prop_changes,(unsigned long long)c.prop_reviews,(unsigned long long)c.prop_remade);
+	printf("ipcbus stress: pairs written together %llu read together %llu\n",
+		(unsigned long long)c.prop_batches,(unsigned long long)c.prop_pairs_read);
 	printf("ipcbus stress: watched names %llu events %llu changes %llu monitored %llu\n",
 		(unsigned long long)c.watched_names,(unsigned long long)c.watched_events,
 		(unsigned long long)c.watched_changes,(unsigned long long)c.monitored);

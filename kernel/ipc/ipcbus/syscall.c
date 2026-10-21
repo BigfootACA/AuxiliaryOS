@@ -335,6 +335,38 @@ static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_
 	return -r;
 }
 
+static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	struct ipcbus_prop_item items[IPCBUS_PROP_MANY_MAX];
+	ipcbus_property*props[IPCBUS_PROP_MANY_MAX]={0};
+	ipcbus_pvalue*values[IPCBUS_PROP_MANY_MAX]={0};
+	struct ipcbus_prop_many_args a;
+	mm_struct*mm=current_mm();
+	size_t n=0;
+	int r;
+	(void)a1;(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.flags||!a.count||a.count>IPCBUS_PROP_MANY_MAX)return -EINVAL;
+	if((r=mm_copy_from_user(mm,items,(uintn_t)a.items,a.count*sizeof(items[0]))))return -r;
+	// every value read and checked before any is written
+	for(;n<a.count&&!r;n++){
+		file*fo=fd_get(items[n].prop);
+		ipcbus_sender who;
+		if(!fo||fo->ops!=&ipcbus_property_ops||!fo->private)r=EBADF;
+		else props[n]=ipcbus_property_get(fo->private);
+		if(fo)file_unref(fo);
+		if(!r&&items[n].len&&!items[n].data)r=EFAULT;
+		if(r)break;
+		ipcbus_sender_current(&who,props[n]->conn);
+		ipcbus_src src={.mm=mm,.uaddr=(uintn_t)items[n].data,.len=items[n].len};
+		r=ipcbus_pvalue_new(&src,&who,&values[n]);
+	}
+	if(!r)r=ipcbus_property_write_many(props,values,n);
+	else for(size_t i=0;i<a.count;i++)ipcbus_pvalue_put(values[i]);
+	for(size_t i=0;i<a.count;i++)ipcbus_property_put(props[i]);
+	return -r;
+}
+
 // a client that only calls gives its answers' space back through its calls
 static void call_release(ipcbus_conn*conn,const struct ipcbus_call_args*a){
 	size_t count;
@@ -404,7 +436,8 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcb
 		((struct ipcbus_msg_hdr*)(conn->pool.base+kc.spill->off))->status=status;
 		a->reply_off=kc.spill->off;
 		a->reply_handle=ipcbus_conn_give(conn,kc.spill);
-	}else if(!r&&kc.reply_len>kc.cap)r=EMSGSIZE;
+	}else if(!r&&kc.reply_error)r=kc.reply_error;
+	else if(!r&&kc.reply_len>kc.cap)r=EMSGSIZE;
 	return r;
 }
 
@@ -439,7 +472,7 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 	r=ipcbus_kmethod_invoke(m,&kc,&status);
 	kernel_request_done(stack,req);
 	// a handler that gave no answer still answered with its status
-	if(!r&&!kc.spill)r=kc.reply_len?EMSGSIZE:ipcbus_kcall_reply(&kc,NULL,0);
+	if(!r&&!kc.spill)r=kc.reply_error?:kc.reply_len?EMSGSIZE:ipcbus_kcall_reply(&kc,NULL,0);
 	if(kc.spill){
 		((struct ipcbus_msg_hdr*)(conn->pool.base+kc.spill->off))->status=status;
 		spinlock_lock(&conn->lock);
@@ -781,3 +814,4 @@ REGISTER_SYSCALL(ipcbus_ctl,SYS_ipcbus_ctl,"ipcbus_ctl",sys_ipcbus_ctl);
 REGISTER_SYSCALL(ipcbus_property,SYS_ipcbus_property,"ipcbus_property",sys_ipcbus_property);
 REGISTER_SYSCALL(ipcbus_property_get,SYS_ipcbus_property_get,"ipcbus_property_get",sys_ipcbus_property_get);
 REGISTER_SYSCALL(ipcbus_property_set,SYS_ipcbus_property_set,"ipcbus_property_set",sys_ipcbus_property_set);
+REGISTER_SYSCALL(ipcbus_property_set_many,SYS_ipcbus_property_set_many,"ipcbus_property_set_many",sys_ipcbus_property_set_many);

@@ -300,11 +300,12 @@ typedef struct send_target{
  * on a prefix, the name it is about; a monitor's copy carries no
  * descriptors.
  */
-static void target_msg(const ipcbus_msg*msg,const ipcbus_sub*sub,const ipcbus_entry*e,ipcbus_msg*one){
+static void target_msg(const ipcbus_msg*msg,const ipcbus_sub*sub,const ipcbus_entry*e,uint32_t how,ipcbus_msg*one){
 	*one=*msg;
 	one->cookie=sub->cookie;
 	if(sub->mode==IPCBUS_SUB_NAME)return;
 	one->about=e;
+	if(how&IPCBUS_SEND_MORE)one->flags|=IPCBUS_MSGF_MORE;
 	if(sub->mode!=IPCBUS_SUB_MONITOR)return;
 	one->flags|=IPCBUS_MSGF_MONITOR;
 	one->files=NULL;
@@ -361,7 +362,7 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 		ipcbus_sub*sub=to[i].sub;
 		ipcbus_conn*conn=sub->conn;
 		ipcbus_msg one;
-		target_msg(&msg,sub,e,&one);
+		target_msg(&msg,sub,e,how,&one);
 		spinlock_lock(&conn->lock);
 		if(!sub->dead&&!conn->closed){
 			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&one,&to[i].desc))sub_lose_locked(sub);
@@ -384,7 +385,7 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 		ipcbus_desc*d=to[i].desc;
 		ipcbus_msg one;
 		if(!d)continue;
-		target_msg(&msg,to[i].sub,e,&one);
+		target_msg(&msg,to[i].sub,e,how,&one);
 		if((to[i].error=ipcbus_conn_fill(conn,d,&one,copy)))r=to[i].error;
 		else if(!prepared){
 			uint8_t*payload=ipcbus_conn_payload(conn,d);
@@ -438,7 +439,7 @@ void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload
 		ipcbus_conn*conn=sub->conn;
 		ipcbus_desc*d=NULL;
 		ipcbus_msg one;
-		target_msg(msg,sub,e,&one);
+		target_msg(msg,sub,e,0,&one);
 		one.data=(ipcbus_src){.kptr=payload,.len=msg->data.len};
 		spinlock_lock(&conn->lock);
 		if(!sub->dead&&!conn->closed){

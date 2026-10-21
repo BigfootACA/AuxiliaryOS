@@ -104,6 +104,12 @@ enum ipcbus_object{
 #define IPCBUS_MSGF_ERROR     0x4
 // a call nobody waits for an answer to, see IPCBUS_CALL_NOREPLY
 #define IPCBUS_MSGF_NOREPLY   0x8
+/*
+ * To a watcher of properties under a prefix: more changes of the same
+ * write of several properties follow, the last of them without this. A
+ * change of some other property may come between them.
+ */
+#define IPCBUS_MSGF_MORE      0x10
 
 /*
  * What the kernel writes at the start of each message in the pool. The
@@ -352,6 +358,29 @@ struct ipcbus_recv_args{
 	struct ipcbus_reply_args reply;
 };
 
+// ipcbus_property_set_many: one property of the owner's and its new value
+struct ipcbus_prop_item{
+	uint64_t data;
+	uint32_t len;
+	// the property's descriptor
+	int32_t prop;
+};
+
+// at most this many properties in one write
+#define IPCBUS_PROP_MANY_MAX 64
+
+/*
+ * The owner's write of several properties at once: all of them take their
+ * new values or none does, and a reader of /kernel/ipcbus Properties never
+ * sees some written and not others.
+ */
+struct ipcbus_prop_many_args{
+	// struct ipcbus_prop_item[count]
+	uint64_t items;
+	uint32_t count;
+	uint32_t flags;
+};
+
 #define IPCBUS_CTL_INFO 1
 // on a property: its IPCBUS_PROP_* flags become *(uint32_t*)arg
 #define IPCBUS_CTL_PROPERTY_FLAGS 2
@@ -403,5 +432,6 @@ extern int ipcbus_sys_property_get(int bus,struct ipcbus_prop_args*args);
  * errno it answered with negated, EPERM for any other refusal.
  */
 extern int ipcbus_sys_property_set(int fd,struct ipcbus_prop_args*args);
+extern int ipcbus_sys_property_set_many(const struct ipcbus_prop_many_args*args);
 #endif
 #endif

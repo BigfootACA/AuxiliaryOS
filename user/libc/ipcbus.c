@@ -21,6 +21,7 @@
 #define SYS_ipcbus_property 65562
 #define SYS_ipcbus_property_get 65563
 #define SYS_ipcbus_property_set 65564
+#define SYS_ipcbus_property_set_many 65565
 
 static int ipcbus_sysret(intn_t value){
 	if(value<0){errno=(int)-value;return -1;}
@@ -77,4 +78,8 @@ int ipcbus_sys_property_get(int bus,struct ipcbus_prop_args*args){
 
 int ipcbus_sys_property_set(int fd,struct ipcbus_prop_args*args){
 	return ipcbus_sysret(syscall(SYS_ipcbus_property_set,(uintn_t)(intn_t)fd,(uintn_t)args));
+}
+
+int ipcbus_sys_property_set_many(const struct ipcbus_prop_many_args*args){
+	return ipcbus_sysret(syscall(SYS_ipcbus_property_set_many,(uintn_t)args));
 }

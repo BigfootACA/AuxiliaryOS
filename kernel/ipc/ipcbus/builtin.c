@@ -13,6 +13,10 @@
  *          {"path", "name", "kind": IPCBUS_OBJ_*, "pid" and "bus" of
  *          their owner, 0 for the kernel, and "description" if they have
  *          one}, in no particular order; the status is how many
+ *   Properties
+ *          every property right at {"path": STRING}, a MAP of their names
+ *          and values, which never shows part of a write of several; the
+ *          status is how many
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
@@ -150,6 +154,26 @@ static int list_names(ipcbus_kcall*call,void*priv){
 	return r?-r:count;
 }
 
+static int properties(ipcbus_kcall*call,void*priv){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	const char*path=NULL;
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r,count=0;
+	(void)priv;
+	if(ipcbus_view_type(request)==IPCBUS_TYPE_MAP)path=ipcbus_view_string(ipcbus_view_get(request,"path"),NULL);
+	if(!path||ipcbus_check_path(path))return -EINVAL;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	if(!(r=ipcbus_property_read_path(path,&w,&count))){
+		ipcbus_write_map_end(&w);
+		if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
+	}
+	ipcbus_writer_fini(&w);
+	return r?-r:count;
+}
+
 static void ipcbus_builtin_init(void){
 	ipcbus_kmethod*m;
 	int r;
@@ -160,6 +184,8 @@ static void ipcbus_builtin_init(void){
 		log_error("register /kernel/ipcbus Stats failed: %s",strerror(r));
 	if((r=ipcbus_kmethod_create("/kernel/ipcbus","List",list_names,NULL,&m)))
 		log_error("register /kernel/ipcbus List failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create("/kernel/ipcbus","Properties",properties,NULL,&m)))
+		log_error("register /kernel/ipcbus Properties failed: %s",strerror(r));
 }
 
 REGISTER_TASK_INIT(ipcbus_builtin_init);

@@ -201,12 +201,19 @@ extern int ipcbus_property_set_writer(int prop,ipcbus_writer*w);
 extern int ipcbus_property_set_view(int prop,ipcbus_view value);
 extern int ipcbus_property_set_flags(int prop,uint32_t flags);
 /*
+ * Several of the owner's properties at once, n of them up to
+ * IPCBUS_PROP_MANY_MAX: all take their values or none does.
+ */
+extern int ipcbus_property_set_many(const int*props,const ipcbus_value*const*values,size_t n);
+/*
  * Anyone's: the value, read as a call's answer is and released with
  * ipcbus_result_release; a write, EACCES when the property is read only,
  * waiting for the owner's review for as long as the bus's timeout; and a
  * subscription that sees UP and the current value, then each new one.
  */
 extern int ipcbus_read_property(int bus,const char*path,const char*name,ipcbus_result*result);
+// every property right at path, a MAP of names and values, never part of a write of several
+extern int ipcbus_read_properties(int bus,const char*path,ipcbus_result*result);
 extern int ipcbus_write_property(int bus,const char*path,const char*name,const ipcbus_value*value);
 extern int ipcbus_write_property_writer(int bus,const char*path,const char*name,ipcbus_writer*w);
 extern int ipcbus_watch_property(int bus,const char*path,const char*name,ipcbus_event_cb cb,void*userdata);

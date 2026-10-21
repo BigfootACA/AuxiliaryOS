@@ -819,6 +819,51 @@ int ipcbus_property_set_view(int prop,ipcbus_view value){
 	return write_payload(prop,NULL,NULL,&p,0);
 }
 
+int ipcbus_property_set_many(const int*props,const ipcbus_value*const*values,size_t n){
+	struct ipcbus_prop_item items[IPCBUS_PROP_MANY_MAX];
+	struct ipcbus_prop_many_args a={.items=(uintptr_t)items,.count=(uint32_t)n};
+	ipcbus_writer*w;
+	int r=0,err;
+	if(!props||!values||!n||n>IPCBUS_PROP_MANY_MAX){
+		errno=EINVAL;
+		return -1;
+	}
+	// each value has a buffer of its own until they all go
+	if(!(w=calloc(n,sizeof(*w)))){
+		errno=ENOMEM;
+		return -1;
+	}
+	for(size_t i=0;i<n;i++){
+		const void*data=NULL;
+		size_t len=0;
+		ipcbus_writer_init(&w[i],NULL,0);
+		if(values[i]){
+			ipcbus_value_write(values[i],&w[i]);
+			if(!r&&(r=ipcbus_writer_finish(&w[i],&data,&len)))errno=r;
+		}
+		items[i]=(struct ipcbus_prop_item){.data=(uintptr_t)data,.len=(uint32_t)len,.prop=props[i]};
+	}
+	r=r?-1:ipcbus_sys_property_set_many(&a);
+	err=errno;
+	for(size_t i=0;i<n;i++)ipcbus_writer_fini(&w[i]);
+	free(w);
+	errno=err;
+	return r<0?-1:0;
+}
+
+int ipcbus_read_properties(int bus,const char*path,ipcbus_result*result){
+	ipcbus_value*request=ipcbus_value_map();
+	int r;
+	if(!request||ipcbus_value_set(request,"path",ipcbus_value_string(path?path:""))){
+		ipcbus_value_free(request);
+		errno=ENOMEM;
+		return -1;
+	}
+	r=ipcbus_call_method(bus,"/kernel/ipcbus","Properties",request,result);
+	ipcbus_value_free(request);
+	return r;
+}
+
 int ipcbus_property_set_flags(int prop,uint32_t flags){
 	return ipcbus_sys_ctl(prop,IPCBUS_CTL_PROPERTY_FLAGS,&flags)<0?-1:0;
 }

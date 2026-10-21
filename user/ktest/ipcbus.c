@@ -854,6 +854,27 @@ static void test_oneway(int bus){
 	}
 }
 
+static void test_property_many(int bus){
+	ipcbus_value*v[2]={ipcbus_value_int(3),ipcbus_value_string("three")};
+	int props[2]={
+		ipcbus_create_property(bus,PATH "/many","Num",0,NULL,NULL,NULL),
+		ipcbus_create_property(bus,PATH "/many","Word",0,NULL,NULL,NULL),
+	},twice[2]={props[0],props[0]};
+	ipcbus_result res={0};
+	int64_t i=0;
+	check(props[0]>=0&&props[1]>=0&&!ipcbus_property_set_many(props,(const ipcbus_value*const*)v,2),"write two properties at once");
+	check(!ipcbus_read_properties(bus,PATH "/many",&res)&&res.status==2&&
+		ipcbus_view_int(ipcbus_view_get(res.value,"Num"),&i)&&i==3&&is_string(ipcbus_view_get(res.value,"Word"),"three"),
+		"and read them together");
+	ipcbus_result_release(bus,&res);
+	errno=0;
+	check(ipcbus_property_set_many(twice,(const ipcbus_value*const*)v,2)<0&&errno==EINVAL,"one property is written once at a time");
+	ipcbus_value_free(v[0]);
+	ipcbus_value_free(v[1]);
+	ipcbus_close(props[0]);
+	ipcbus_close(props[1]);
+}
+
 static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
@@ -886,6 +907,7 @@ void test_ipcbus(void){
 	if(ready)test_listing(bus,child);
 	if(ready)test_errors(bus);
 	if(ready)test_oneway(bus);
+	test_property_many(bus);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;

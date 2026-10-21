@@ -480,6 +480,8 @@ struct ipcbus_kcall{
 	bool replied;
 	// IPCBUS_MSGF_ERROR for an error answer
 	uint32_t reply_flags;
+	// why the answer could not go into the caller's pool, which the caller is told
+	int reply_error;
 	// a one way call: an answer goes nowhere
 	bool noreply;
 	// a kernel property's review: the value being written, the request's own bytes
@@ -597,6 +599,8 @@ extern void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit);
 #define IPCBUS_SEND_SUBS  0x1U
 // the message takes the entry's next sequence number
 #define IPCBUS_SEND_STAMP 0x2U
+// more of one write follow: IPCBUS_MSGF_MORE for those that see them all, by prefix
+#define IPCBUS_SEND_MORE  0x4U
 /*
  * Send a message to the entry's subscribers as of now, with SEND_SUBS,
  * and to extra if given. Never waits for a receiver.
@@ -623,6 +627,14 @@ extern int ipcbus_property_lookup(const char*path,const char*name,ipcbus_propert
  * NULL, waits for the owner's answer in *status. Takes value either way.
  */
 extern int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,ipcbus_conn*caller,int timeout_ms,int32_t*status,uint64_t*version);
+/*
+ * The owner's write of n properties at once, which takes values: all of
+ * them, or none when one is gone. Reading every property at a path takes
+ * the same locks, so it sees all of such a write or none, written to w as
+ * a MAP's keys and values, with how many in *count.
+ */
+extern int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size_t n);
+extern int ipcbus_property_read_path(const char*path,ipcbus_writer*w,int*count);
 /*
  * A value too long for the reader's buffer, put in its pool as a CHANGED
  * message it releases like a received one.

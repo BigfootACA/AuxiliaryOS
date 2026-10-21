@@ -749,6 +749,56 @@ static void test_list(void){
 	check(!list_under(SUB,reply,sizeof(reply),&len)&&!ipcbus_view_count(ipcbus_view_root(reply,len,NULL)),"names gone are not listed");
 }
 
+// several properties written at once, and read together
+static void test_many(void){
+	static uint64_t reply[64];
+	struct ipcbus_recv_ent e[8];
+	ipcbus_kproperty*p[2]={0};
+	ipcbus_kconn*c=NULL;
+	ipcbus_ksub*w=NULL;
+	uint64_t one[2],two[2];
+	const void*data[2]={one,two};
+	size_t len[2],rlen=0,n;
+	ipcbus_view root;
+	int64_t a=0,b=0;
+	int status=0;
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_int(&tw,1);
+	memcpy(one,finish(&len[0]),len[0]);
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_int(&tw,2);
+	memcpy(two,finish(&len[1]),len[1]);
+	if(!check(!ipcbus_kproperty_create(SUB,"A",0,NULL,0,NULL,NULL,&p[0])&&
+		!ipcbus_kproperty_create(SUB,"B",0,NULL,0,NULL,NULL,&p[1])&&!ipcbus_kconn_create(0,&c)&&
+		!ipcbus_kconn_subscribe_ex(c,SUB,NULL,IPCBUS_REG_PREFIX|IPCBUS_REG_PROPERTY,1,&w),"make two properties and watch them"))goto out;
+	check(!ipcbus_kproperty_set_many(p,data,len,2),"write both at once");
+	n=take(c,e);
+	check(n==2&&msg_is(c,&e[0],IPCBUS_MSG_CHANGED,1,NULL,0,0)&&msg_is(c,&e[1],IPCBUS_MSG_CHANGED,1,NULL,0,0)&&
+		(ipcbus_kconn_msg(c,e[0].off)->flags&IPCBUS_MSGF_MORE)&&!(ipcbus_kconn_msg(c,e[1].off)->flags&IPCBUS_MSGF_MORE),
+		"a watcher by prefix sees both, all but the last marked as having more");
+	release_all(c,e,n);
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_map_begin(&tw);
+	ipcbus_write_key(&tw,"path");
+	ipcbus_write_string(&tw,SUB);
+	ipcbus_write_map_end(&tw);
+	{
+		size_t qlen;
+		const void*q=finish(&qlen);
+		check(!ipcbus_kconn_call(NULL,"/kernel/ipcbus","Properties",q,qlen,reply,sizeof(reply),&rlen,&status,0)&&status==2&&
+			(root=ipcbus_view_root(reply,rlen,NULL)).at&&ipcbus_view_int(ipcbus_view_get(root,"A"),&a)&&a==1&&
+			ipcbus_view_int(ipcbus_view_get(root,"B"),&b)&&b==2,"Properties reads every property at a path");
+	}
+	{
+		ipcbus_kproperty*twice[2]={p[0],p[0]};
+		check(ipcbus_kproperty_set_many(twice,data,len,2)==EINVAL,"one property cannot be written twice at once");
+	}
+	out:
+	if(w)ipcbus_ksub_destroy(w);
+	if(c)ipcbus_kconn_destroy(c);
+	for(unsigned i=0;i<2;i++)if(p[i])ipcbus_kproperty_destroy(p[i]);
+}
+
 // a kernel task answering a method through a bus queue
 struct server{
 	ipcbus_conn*conn;
@@ -902,6 +952,7 @@ static int ipcbus_selftest(void){
 	test_order();
 	test_prefix();
 	test_list();
+	test_many();
 	test_queued();
 	ipcbus_writer_fini(&tw);
 	check(ipcbus_entry_count()==names,"every name taken is released");
