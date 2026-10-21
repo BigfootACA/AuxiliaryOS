@@ -444,11 +444,11 @@ int pmic_altmode_worker(void*argument){
 		int r;
 		do{
 			if (pmic_altmode_retries_pending(altmode))
-				r = wait_for_completion_timeout(
+				r = wait_for_completion_handoff_timeout(
 					&altmode->event_available,
 					PMIC_GLINK_RETRY_DELAY);
 			else
-				r = wait_for_completion(
+				r = wait_for_completion_handoff(
 					&altmode->event_available);
 		}while(r==EINTR);
 		if (r == ETIMEDOUT) {

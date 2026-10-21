@@ -291,7 +291,7 @@ static int nanosic_irq_thread(void*arg){
 		int r;
 		uintn_t flags=spinlock_lock_irqsave(&nano->irq_lock);
 		while(!nano->irq_stopping&&!nano->irq_pending){
-			r=wait_queue_wait_guarded_irqsave(&nano->irq_wait,&nano->irq_lock,&flags);
+			r=sched_handoff_wait(&nano->irq_wait,&nano->irq_lock,&flags,0);
 			if(r){
 				spinlock_unlock_irqrestore(&nano->irq_lock,flags);
 				return r;

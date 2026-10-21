@@ -230,7 +230,7 @@ static int smem_rx_worker(void*argument){
 	for(;;){
 		int r;
 		do{
-			r=wait_for_completion(&edge->rx_event);
+			r=wait_for_completion_handoff(&edge->rx_event);
 		}while(r==EINTR);
 		if(r)return r;
 		if(__atomic_load_n(&edge->stopping,__ATOMIC_ACQUIRE))break;

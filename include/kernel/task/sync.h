@@ -54,6 +54,8 @@ extern int wait_for_completion(completion*c);
 /* Explicit lock-free worker boundary: callers must hold no other locks.
  * Freezing does not consume or fabricate a completion. */
 extern int wait_for_completion_handoff(completion*c);
+/* The same worker boundary, giving up with ETIMEDOUT after ms. */
+extern int wait_for_completion_handoff_timeout(completion*c,uint64_t ms);
 extern int wait_for_completion_timeout(completion*c,uint64_t ms);
 #endif
 

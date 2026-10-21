@@ -98,7 +98,7 @@ static int nvt_irq_worker(void*argument){
 	for(;;){
 		int r;
 		do{
-			r=wait_for_completion(&ts->irq_event);
+			r=wait_for_completion_handoff(&ts->irq_event);
 		}while(r==EINTR);
 		if(__atomic_load_n(&ts->stopping,__ATOMIC_ACQUIRE))break;
 		if(r)continue;

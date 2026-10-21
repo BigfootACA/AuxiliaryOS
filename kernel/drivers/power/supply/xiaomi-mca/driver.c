@@ -33,11 +33,11 @@ static int mca_worker(void*argument){
 		spinlock_unlock_irqrestore(&mca->state_lock,flags);
 		if(monitoring){
 			do{
-				r=wait_for_completion_timeout(&mca->event,MCA_MONITOR_INTERVAL_MS);
+				r=wait_for_completion_handoff_timeout(&mca->event,MCA_MONITOR_INTERVAL_MS);
 			}while(r==EINTR);
 		}else{
 			do{
-				r=wait_for_completion(&mca->event);
+				r=wait_for_completion_handoff(&mca->event);
 			}while(r==EINTR);
 		}
 		flags=spinlock_lock_irqsave(&mca->state_lock);

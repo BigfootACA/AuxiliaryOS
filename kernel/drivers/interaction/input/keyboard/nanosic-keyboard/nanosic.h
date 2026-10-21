@@ -21,6 +21,7 @@
 #include<kernel/core/log.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
+#include<kernel/task/handoff.h>
 #include<kernel/task/sync.h>
 #include<kernel/core/driver.h>
 #include<kernel/connections/i2c.h>

@@ -136,7 +136,7 @@ int glink_worker(void*argument){
 		glink_deferred*deferred;
 		int r;
 		do{
-			r=wait_for_completion(&glink->deferred_event);
+			r=wait_for_completion_handoff(&glink->deferred_event);
 		}while(r==EINTR);
 		if(r&&r!=ENOTSUP)break;
 		while((deferred=glink_dequeue(glink))){

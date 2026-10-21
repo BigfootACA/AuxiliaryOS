@@ -48,7 +48,7 @@ static int q6v5_handover_worker(void*argument){
 	int r;
 	for(;;){
 		do{
-			r=wait_for_completion(&q6->handover_event);
+			r=wait_for_completion_handoff(&q6->handover_event);
 		}while(r==EINTR);
 		if(r)return r;
 		if(__atomic_load_n(&q6->handover_stopping,__ATOMIC_ACQUIRE))break;
@@ -110,7 +110,7 @@ static int q6v5_crash_worker(void*argument){
 		unsigned pending;
 		int r;
 		do{
-			r=wait_for_completion(&q6->crash_event);
+			r=wait_for_completion_handoff(&q6->crash_event);
 		}while(r==EINTR);
 		if(r)return r;
 		if(__atomic_load_n(&q6->crash_stopping,__ATOMIC_ACQUIRE))break;

@@ -314,7 +314,7 @@ int pmic_ucsi_worker(void*argument){
 		bool notify;
 		int r;
 		do{
-			r=wait_for_completion(&ucsi->event);
+			r=wait_for_completion_handoff(&ucsi->event);
 		}while(r==EINTR);
 		if(r&&r!=ENOTSUP)return r;
 		if(__atomic_load_n(&ucsi->stopping,__ATOMIC_ACQUIRE))break;

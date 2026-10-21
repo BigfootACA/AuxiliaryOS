@@ -177,6 +177,41 @@ int wait_for_completion_handoff(completion*c){
 	return completion_wait(c,COMPLETION_WAIT_HANDOFF);
 }
 
+/*
+ * A prepared wait, not sched_handoff_wait(): looping on a timed
+ * sched_handoff_wait() here starved the machine, while every wake of a
+ * prepared wait, its deadline included, detaches the subscription, and the
+ * wait yields to a freeze itself.
+ */
+int wait_for_completion_handoff_timeout(completion*c,uint64_t ms){
+	uint64_t elapsed,start;
+	uintn_t flags;
+	int r;
+	if(unlikely(!c||ms==0))return EINVAL;
+	if(unlikely(!sched_is_enabled()||!timer_is_initialized()))return ENOTSUP;
+	sched_handoff_checkpoint();
+	start=timer_read_milliseconds();
+	for(;;){
+		wait_queue_entry entry;
+		wait_queue*queue=&c->wait;
+		flags=spinlock_lock_irqsave(&c->lock);
+		if(c->all||c->done){
+			if(!c->all)c->done--;
+			spinlock_unlock_irqrestore(&c->lock,flags);
+			return 0;
+		}
+		elapsed=timer_read_milliseconds()-start;
+		if(elapsed>=ms){
+			spinlock_unlock_irqrestore(&c->lock,flags);
+			return ETIMEDOUT;
+		}
+		r=wait_queue_prepare_many(&entry,&queue,1,ms-elapsed,true);
+		spinlock_unlock_irqrestore(&c->lock,flags);
+		if(r)return r;
+		if((r=wait_queue_sleep_prepared()))return r;
+	}
+}
+
 int wait_for_completion_timeout(completion*c,uint64_t ms){
 	uint64_t elapsed,start;
 	uintn_t flags;
