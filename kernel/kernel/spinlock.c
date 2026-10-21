@@ -46,18 +46,38 @@ int spinlock_trylock(spinlock*s){
 	return r;
 }
 
+/*
+ * On arm64 the lock word itself is taken with acquire and given back with
+ * release semantics, which is all the ordering a lock needs, so a full
+ * DSB and ISB on both sides of every lock and unlock only cost time: they
+ * made a syscall four times slower. The one thing kept is a DMB to the
+ * outer shareable domain after unlocking. MMIO accessors here carry no
+ * barrier of their own, and a driver that fills a DMA descriptor under a
+ * lock and rings the device after dropping it must not have the doorbell
+ * overtake the descriptor; this is the barrier Linux puts in writel().
+ */
 void spinlock_unlock(spinlock*s){
 	if(!lock_enabled)return;
+#if defined(__aarch64__)
+	arch_spin_unlock(s);
+	asm volatile("dmb osh":::"memory");
+#else
 	mem_barrier();
 	arch_spin_unlock(s);
 	mem_barrier();
+#endif
 }
 
 void spinlock_lock(spinlock*s){
 	if(!lock_enabled)return;
+#if defined(__aarch64__)
+	arch_spin_lock(s);
+	asm volatile("":::"memory");
+#else
 	mem_barrier();
 	arch_spin_lock(s);
 	mem_barrier();
+#endif
 }
 
 /*
