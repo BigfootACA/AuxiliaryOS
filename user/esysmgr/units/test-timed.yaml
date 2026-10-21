@@ -1,0 +1,8 @@
+name: test-timed
+type: service
+description: What test-timer starts
+service:
+  mode: once
+  actions:
+    start:
+      command: /bin/sh -c 'echo fired > /run/test-timed'

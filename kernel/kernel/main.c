@@ -88,7 +88,7 @@ static int kernel_init_task(void*arg){
 	task*init;
 	bool poweroff,fork_stress,network_test,network_stress_test;
 	bool network_peer_server,network_peer_client,desktop_smoke,desktop_pressure;
-	bool ipcbus_bench,ipcbus_stress;
+	bool ipcbus_bench,ipcbus_stress,esysmgr_test;
 	const char*init_mode="";
 	char stress_seconds[16];
 	char*init_argv[]={"/init",NULL,NULL,NULL};
@@ -119,10 +119,15 @@ static int kernel_init_task(void*arg){
 	desktop_pressure=cmdline_lookup("desktop_pressure_test")>=0;
 	ipcbus_bench=cmdline_lookup("ipcbus_bench_test")>=0;
 	ipcbus_stress=cmdline_lookup("ipcbus_stress_test")>=0;
+	// the service manager booting as it would, then testing itself and powering off
+	esysmgr_test=cmdline_lookup("esysmgr_test")>=0;
 	poweroff=fork_stress||network_test||network_stress_test||
 		network_peer_client||desktop_smoke||desktop_pressure||ipcbus_bench||
-		ipcbus_stress||cmdline_lookup("poweroff_after_test")>=0;
-	if(fork_stress){
+		ipcbus_stress||esysmgr_test||cmdline_lookup("poweroff_after_test")>=0;
+	if(esysmgr_test){
+		init_argv[1]="--esysmgr-test";
+		init_mode=" --esysmgr-test";
+	}else if(fork_stress){
 		init_argv[1]="--fork-stress";
 		init_mode=" --fork-stress";
 	}else if(ipcbus_bench){

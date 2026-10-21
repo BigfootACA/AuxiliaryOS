@@ -1,0 +1,375 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * The service manager, from outside: ktest --esysmgr runs as the
+ * esysmgr-test unit when the kernel boots with esysmgr_test, and drives
+ * the test-* units through /system/esysmgr on IPCBUS and through esysctl:
+ * starting and stopping, restarts given up on, run-once services and their
+ * stop action, readiness, required units failing, timers, sockets,
+ * daemons, processes that try to get away, conflicts, conditions, who a
+ * service runs as, and IPCBUS activation. The other --esysmgr-* modes are
+ * what some of those units run.
+ */
+#include<defines.h>
+#include<errno.h>
+#include<fcntl.h>
+#include<signal.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<time.h>
+#include<unistd.h>
+#include<sys/prctl.h>
+#include<sys/resource.h>
+#include<sys/socket.h>
+#include<sys/stat.h>
+#include<sys/un.h>
+#include<sys/wait.h>
+#include<ipcbus.h>
+
+extern void ktest_check(bool ok,const char*what);
+#define check ktest_check
+
+#define MGR "/system/esysmgr"
+
+static int bus=-1;
+
+static uint64_t now_ms(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC,&ts);
+	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
+}
+
+static void sleep_ms(unsigned ms){
+	struct timespec ts={.tv_sec=ms/1000,.tv_nsec=(int64_t)(ms%1000)*1000000};
+	while(nanosleep(&ts,&ts)<0&&errno==EINTR);
+}
+
+// a method of the manager's with {"name": name}: its status, or -errno when the call failed
+static int call(const char*method,const char*name){
+	ipcbus_value*args=NULL;
+	ipcbus_result res={0};
+	int r;
+	if(name){
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"name",ipcbus_value_string(name));
+	}
+	r=ipcbus_call_method(bus,MGR,method,args,&res);
+	ipcbus_value_free(args);
+	if(r<0)return -errno;
+	r=res.status;
+	ipcbus_result_release(bus,&res);
+	return r;
+}
+
+// a field of Get's answer as text, "" when it has none
+static void get_field(const char*name,const char*field,char*out,size_t len){
+	ipcbus_value*args=ipcbus_value_map();
+	ipcbus_result res={0};
+	const char*s=NULL;
+	int64_t n;
+	out[0]=0;
+	ipcbus_value_set(args,"name",ipcbus_value_string(name));
+	if(!ipcbus_call_method(bus,MGR,"Get",args,&res)){
+		ipcbus_view v=ipcbus_view_get(res.value,field);
+		if((s=ipcbus_view_string(v,NULL)))snprintf(out,len,"%s",s);
+		else if(ipcbus_view_int(v,&n))snprintf(out,len,"%lld",(long long)n);
+		else if(v.at&&ipcbus_view_count(v))snprintf(out,len,"%zu",ipcbus_view_count(v));
+	}
+	ipcbus_result_release(bus,&res);
+	ipcbus_value_free(args);
+}
+
+// whether a unit reaches status within timeout_ms
+static bool reaches(const char*name,const char*status,int timeout_ms){
+	char got[32];
+	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;;){
+		get_field(name,"status",got,sizeof(got));
+		if(!strcmp(got,status))return true;
+		if(now_ms()>=end){
+			char reason[160];
+			get_field(name,"reason",reason,sizeof(reason));
+			printf("  %s is %s, not %s%s%s\n",name,got,status,reason[0]?": ":"",reason);
+			return false;
+		}
+		sleep_ms(20);
+	}
+}
+
+static bool field_is(const char*name,const char*field,const char*want){
+	char got[160];
+	get_field(name,field,got,sizeof(got));
+	if(strcmp(got,want))printf("  %s %s is %s, not %s\n",name,field,got,want);
+	return !strcmp(got,want);
+}
+
+static bool field_has(const char*name,const char*field,const char*part){
+	char got[160];
+	get_field(name,field,got,sizeof(got));
+	if(!strstr(got,part))printf("  %s %s is %s, without %s\n",name,field,got,part);
+	return strstr(got,part)!=NULL;
+}
+
+static bool exists(const char*path){
+	struct stat st;
+	return !stat(path,&st);
+}
+
+static bool appears(const char*path,int timeout_ms){
+	for(uint64_t end=now_ms()+(uint64_t)timeout_ms;now_ms()<end;sleep_ms(20))if(exists(path))return true;
+	return exists(path);
+}
+
+static pid_t main_pid(const char*name){
+	char got[32];
+	get_field(name,"main-pid",got,sizeof(got));
+	return (pid_t)atoi(got);
+}
+
+static int count_pids(const char*name){
+	char got[32];
+	get_field(name,"pids",got,sizeof(got));
+	return atoi(got);
+}
+
+static bool gone(pid_t pid){
+	for(int i=0;i<100;i++){
+		if(kill(pid,0)<0&&errno==ESRCH)return true;
+		sleep_ms(10);
+	}
+	return false;
+}
+
+// esysctl with args, as uid; its exit status
+static int esysctl(uid_t uid,const char*a,const char*b){
+	char*argv[]={"esysctl",(char*)a,(char*)b,NULL},*envp[]={"PATH=/bin:/sbin",NULL};
+	int status=0,null;
+	pid_t pid=fork();
+	if(!pid){
+		if((null=open("/dev/null",O_WRONLY))>=0)dup2(null,1);
+		if(uid&&setuid(uid))_exit(126);
+		execve("/bin/esysctl",argv,envp);
+		_exit(127);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+static void test_foreground(void){
+	char cg[128],path[64];
+	pid_t pid;
+	check(!call("Start","test-sleep")&&reaches("test-sleep","running",2000),"a foreground service runs");
+	pid=main_pid("test-sleep");
+	check(pid>0&&!kill(pid,0),"and has its main process");
+	snprintf(path,sizeof(path),"/proc/%d/cgroup",(int)pid);
+	{
+		int fd=open(path,O_RDONLY);
+		ssize_t n=fd>=0?read(fd,cg,sizeof(cg)-1):-1;
+		if(fd>=0)close(fd);
+		cg[n>0?n:0]=0;
+	}
+	check(!strcmp(cg,"0::/esysmgr/test-sleep\n"),"in a control group of its own");
+	check(!call("Stop","test-sleep")&&reaches("test-sleep","stopped",3000)&&field_is("test-sleep","result","success")&&gone(pid),
+		"and stopping it ends its process");
+	check(call("Start","no-such-unit")<0,"a unit that is not there cannot be started");
+}
+
+static void test_restart_limit(void){
+	check(!call("Start","test-crash"),"a service that fails at once");
+	sleep_ms(1500);
+	check(reaches("test-crash","stopped",3000)&&field_is("test-crash","result","failed")&&field_has("test-crash","reason","given up"),
+		"is restarted as often as its limit says, then given up on");
+}
+
+static void test_once(void){
+	unlink("/run/test-once");
+	check(!call("Start","test-once")&&reaches("test-once","started",3000)&&exists("/run/test-once"),
+		"a service from JSON runs once and is started");
+	check(!call("Stop","test-once")&&reaches("test-once","stopped",3000)&&!exists("/run/test-once"),"its stop action runs when it stops");
+}
+
+static void test_ready(void){
+	uint64_t start=now_ms();
+	char status[32];
+	call("Start","test-ready");
+	get_field("test-ready","status",status,sizeof(status));
+	check(!strcmp(status,"starting"),"a service that says when it is ready is starting until then");
+	check(reaches("test-ready","running",3000)&&now_ms()-start>=250,"and running once it has said so");
+	call("Stop","test-ready");
+	check(reaches("test-ready","stopped",3000),"and stops");
+}
+
+static void test_requires(void){
+	check(!call("Start","test-needs-broken")&&reaches("test-needs-broken","stopped",3000)&&
+		field_is("test-needs-broken","result","failed")&&field_has("test-needs-broken","reason","test-broken"),
+		"a unit whose required unit fails fails too, rather than waiting for good");
+	check(field_is("test-broken","result","failed"),"as the required unit did");
+}
+
+static void test_timer(void){
+	unlink("/run/test-timed");
+	check(!call("Start","test-timer")&&appears("/run/test-timed",3000)&&reaches("test-timed","started",1000),
+		"a timer starts its unit when it fires");
+	call("Stop","test-timer");
+	call("Stop","test-timed");
+}
+
+static void test_socket(void){
+	struct sockaddr_un addr={.sun_family=AF_UNIX};
+	char buf[64]={0};
+	ssize_t n=0;
+	int fd;
+	check(!call("Start","test-socket")&&reaches("test-socket","running",2000)&&exists("/run/test-socket"),"a socket listens");
+	strcpy(addr.sun_path,"/run/test-socket");
+	fd=socket(AF_UNIX,SOCK_STREAM,0);
+	if(fd>=0&&!connect(fd,(struct sockaddr*)&addr,sizeof(addr))){
+		for(uint64_t end=now_ms()+3000;n<=0&&now_ms()<end;)n=read(fd,buf,sizeof(buf)-1);
+	}
+	if(fd>=0)close(fd);
+	check(n>0&&!strcmp(buf,"hello from test-echo\n"),"a connection starts its service, which answers it");
+	check(reaches("test-echo","stopped",3000)&&reaches("test-socket","running",100),"and the socket listens on once it is done");
+	call("Stop","test-socket");
+	check(reaches("test-socket","stopped",2000)&&!exists("/run/test-socket"),"a socket stopped is gone");
+}
+
+static void test_escape(void){
+	pid_t pid;
+	check(!call("Start","test-escape")&&reaches("test-escape","running",2000),"a service that leaves a process in a session of its own");
+	for(int i=0;i<50&&count_pids("test-escape")<2;i++)sleep_ms(20);
+	pid=main_pid("test-escape");
+	check(count_pids("test-escape")>=2,"has it in its control group still");
+	check(!call("Stop","test-escape")&&reaches("test-escape","stopped",5000)&&gone(pid),"and stopping ends it all");
+}
+
+static void test_daemon(void){
+	check(!call("Start","test-daemon")&&reaches("test-daemon","running",3000),"a daemon is running once its start ends");
+	for(int i=0;i<50&&count_pids("test-daemon")<1;i++)sleep_ms(20);
+	check(count_pids("test-daemon")>=1,"with what it left behind as its processes");
+	check(!call("Stop","test-daemon")&&reaches("test-daemon","stopped",5000),"which stopping ends");
+}
+
+static void test_conflicts(void){
+	call("Start","test-sleep");
+	check(reaches("test-sleep","running",2000),"a service runs");
+	check(!call("Start","test-conflicts")&&reaches("test-conflicts","running",3000)&&reaches("test-sleep","stopped",3000),
+		"and starting what conflicts with it stops it");
+	call("Stop","test-conflicts");
+	check(reaches("test-conflicts","stopped",3000),"which stops in turn");
+}
+
+static void test_conditions(void){
+	check(!call("Start","test-skipped")&&reaches("test-skipped","stopped",2000)&&field_is("test-skipped","result","skipped"),
+		"a unit whose conditions do not hold is skipped");
+}
+
+static void test_whoami(void){
+	check(!call("Start","test-whoami")&&reaches("test-whoami","started",3000),
+		"a service runs as its user and group, where and with what it is told");
+	call("Stop","test-whoami");
+}
+
+static void test_activation(void){
+	ipcbus_result res={0};
+	const char*answer;
+	check(!ipcbus_call_method(bus,"/test/esysmgr","Ping",NULL,&res)&&(answer=ipcbus_view_string(res.value,NULL))&&!strcmp(answer,"pong"),
+		"calling a method nobody serves starts the service that does");
+	ipcbus_result_release(bus,&res);
+	check(reaches("test-activated","running",1000),"which is running");
+	call("Stop","test-activated");
+	check(reaches("test-activated","stopped",3000),"and stops");
+}
+
+static void test_restart_and_reload(void){
+	pid_t before,after;
+	call("Start","test-sleep");
+	reaches("test-sleep","running",2000);
+	before=main_pid("test-sleep");
+	check(!call("Restart","test-sleep")&&reaches("test-sleep","running",3000),"a restart");
+	for(int i=0;i<100&&(after=main_pid("test-sleep"))==before;i++)sleep_ms(20);
+	check(after>0&&after!=before&&gone(before),"stops it and starts it again");
+	check(call("Reload","test-sleep")==-ENOTSUP,"a service with no reload action cannot be reloaded");
+	check(!call("DaemonReload",NULL),"the unit files are read again");
+	check(reaches("test-sleep","running",100),"leaving what runs running");
+	call("Stop","test-sleep");
+	reaches("test-sleep","stopped",3000);
+}
+
+static void test_esysctl(void){
+	check(!esysctl(0,"list",NULL)&&!esysctl(0,"status","test-sleep"),"esysctl lists units and says how one is");
+	check(!esysctl(0,"start","test-sleep")&&reaches("test-sleep","running",2000),"and starts one");
+	check(esysctl(1000,"stop","test-sleep")==1&&reaches("test-sleep","running",100),"but not for a user other than root");
+	check(!esysctl(0,"stop","test-sleep")&&reaches("test-sleep","stopped",3000),"which root may");
+	check(esysctl(0,"status","no-such-unit")==1,"and fails for a unit there is not");
+}
+
+void test_esysmgr(void){
+	printf("ktest: esysmgr\n");
+	check((bus=ipcbus_create())>=0,"a bus to talk to the manager");
+	check(reaches("default","started",10000),"the system has started");
+	test_foreground();
+	test_restart_limit();
+	test_once();
+	test_ready();
+	test_requires();
+	test_timer();
+	test_socket();
+	test_escape();
+	test_daemon();
+	test_conflicts();
+	test_conditions();
+	test_whoami();
+	test_activation();
+	test_restart_and_reload();
+	test_esysctl();
+	ipcbus_destroy(bus);
+}
+
+// test-ready: ready a moment after it starts, through its startup pipe
+int esysmgr_ready(void){
+	const char*fd=getenv("ESYSMGR_STARTUP_FD");
+	sleep_ms(300);
+	if(!fd||write(atoi(fd),"OK\n",3)!=3)return 1;
+	close(atoi(fd));
+	for(;;)pause();
+}
+
+// test-echo: answers the connection test-socket accepted, which it is given alone at 3
+int esysmgr_echo(void){
+	const char*n=getenv("ESYSMGR_LISTEN_FDS");
+	static const char hello[]="hello from test-echo\n";
+	int fd=n?2+atoi(n):-1;
+	if(fd!=3||write(fd,hello,sizeof(hello)-1)!=sizeof(hello)-1)return 1;
+	close(fd);
+	return 0;
+}
+
+// test-whoami: whether it runs as its unit says, as its exit status
+int esysmgr_whoami(void){
+	struct rlimit l;
+	char cwd[64];
+	mode_t mask=umask(0);
+	if(getuid()!=1000||geteuid()!=1000||getgid()!=1000||getegid()!=1000)return 1;
+	if(!getcwd(cwd,sizeof(cwd))||strcmp(cwd,"/tmp"))return 2;
+	if(mask!=077)return 3;
+	if(prctl(PR_GET_NO_NEW_PRIVS,0,0,0,0)!=1)return 4;
+	if(getrlimit(RLIMIT_NOFILE,&l)||l.rlim_cur!=64)return 5;
+	if(!getenv("TEST_GREETING")||strcmp(getenv("TEST_GREETING"),"hello"))return 6;
+	if(!getenv("ESYSMGR_UNIT")||strcmp(getenv("ESYSMGR_UNIT"),"test-whoami"))return 7;
+	return 0;
+}
+
+static int32_t pong(int b,ipcbus_call*c,const ipcbus_message*msg,void*ud){
+	ipcbus_value*v=ipcbus_value_string("pong");
+	(void)b;(void)msg;(void)ud;
+	ipcbus_reply(c,0,v);
+	ipcbus_value_free(v);
+	return 0;
+}
+
+// test-activated: serves what activates it
+int esysmgr_serve(void){
+	int b=ipcbus_create();
+	if(b<0||ipcbus_create_method(b,"/test/esysmgr","Ping",pong,NULL)<0)return 1;
+	for(;;)ipcbus_poll(b,-1);
+}

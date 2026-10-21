@@ -1,0 +1,10 @@
+name: test-activated
+type: service
+description: Started when its IPCBUS method is called and nobody serves it
+service:
+  mode: foreground
+  bus-activate:
+    - /test/esysmgr
+  actions:
+    start:
+      command: /bin/ktest --esysmgr-serve

@@ -1,0 +1,12 @@
+{
+	"name": "test-once",
+	"type": "service",
+	"description": "Run once, written in JSON, with a stop action",
+	"service": {
+		"mode": "once",
+		"actions": {
+			"start": {"command": "/bin/sh -c 'echo done > /run/test-once'"},
+			"stop": {"command": "/bin/rm -f /run/test-once"}
+		}
+	}
+}

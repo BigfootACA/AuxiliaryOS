@@ -1,0 +1,9 @@
+name: test-ready
+type: service
+description: Running only once it says it is ready
+service:
+  mode: foreground
+  startup-pipe: true
+  actions:
+    start:
+      command: /bin/ktest --esysmgr-ready

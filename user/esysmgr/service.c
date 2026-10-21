@@ -1,0 +1,915 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Services
+ *
+ *   service:
+ *     mode: once | daemon | foreground      (required)
+ *     startup-pipe: bool                    ready once it writes "OK\n" to
+ *                                           the descriptor ESYSMGR_STARTUP_FD
+ *     console: null | log | path | /a/path  where its output goes; log is
+ *                                           the kernel log, path the console
+ *     environs: {NAME: value}
+ *     working-directory: /path              its user's home otherwise
+ *     umask: 022
+ *     no-new-privileges: bool
+ *     limits: {nofile: N | [soft, hard], core: ..., ...}
+ *     bus-activate: [/ipcbus/prefix]        started when a method under one
+ *                                           is called and nobody serves it
+ *     actions:
+ *       start-pre | start | start-post | stop-pre | stop | stop-post |
+ *       restart | reload:
+ *         command: "a shell like line" | execute: [argv]
+ *         user, group, uid, gid             who it runs as
+ *         stop-sig, kill-sig                TERM and KILL unless said
+ *         success-status: [0, ...]          what exit codes are success
+ *         error-ok: bool                    every one is
+ *
+ * once runs start to its end and is then started; daemon is running once
+ * start ends well, whatever it left behind being the service; foreground
+ * is running as soon as start is, or once it says it is ready, and its
+ * end is the service's. Every process of a service is in its own control
+ * group, so stopping it, which is stop or else stop-sig to all of them,
+ * then kill-sig once its stopping timeout passes, leaves nothing behind.
+ */
+#include<errno.h>
+#include<fcntl.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+#include<sys/epoll.h>
+#include<sys/prctl.h>
+#include<sys/resource.h>
+#include<sys/stat.h>
+#include<sys/wait.h>
+#include<ipcbus-value.h>
+#include"esysmgr.h"
+
+typedef enum svc_mode{
+	MODE_ONCE,
+	MODE_DAEMON,
+	MODE_FOREGROUND,
+}svc_mode;
+
+typedef enum svc_console{
+	CON_NULL,
+	CON_LOG,
+	CON_PATH,
+}svc_console;
+
+enum stage{
+	ST_START_PRE,
+	ST_START,
+	ST_START_POST,
+	ST_STOP_PRE,
+	ST_STOP,
+	ST_STOP_POST,
+	ST_RESTART,
+	ST_RELOAD,
+	ST_COUNT,
+	ST_NONE=-1,
+};
+
+static const char*const stage_names[ST_COUNT]={
+	"start-pre","start","start-post","stop-pre","stop","stop-post","restart","reload",
+};
+
+typedef struct svc_action{
+	char**argv;
+	char*user;
+	char*group;
+	int stop_sig;
+	int kill_sig;
+	bool error_ok;
+	uint8_t success[32];
+}svc_action;
+
+#define SOCKETS_MAX 8
+#define LIMITS_MAX 16
+
+typedef struct service{
+	svc_mode mode;
+	bool startup_pipe;
+	svc_console console;
+	char*console_path;
+	char**environ;
+	char*workdir;
+	bool has_umask;
+	mode_t umask;
+	bool no_new_privs;
+	struct{
+		int resource;
+		struct rlimit limit;
+	}limits[LIMITS_MAX];
+	size_t nlimits;
+	char**bus_activate;
+	svc_action*actions[ST_COUNT];
+
+	// what it is doing
+	cgroup_watch*cg;
+	int stage;
+	pid_t stage_pid;
+	pid_t main_pid;
+	unit_result outcome;
+	bool stopping;
+	bool stop_sent;
+	// it got as far as started or running, so stop has something to undo
+	bool up;
+	int ready_fd;
+	watch*ready_w;
+	char ready_buf[8];
+	size_t ready_len;
+	int log_read,log_write;
+	watch*log_w;
+	char log_buf[512];
+	size_t log_len;
+	mgr_timer kill_timer;
+	unit*sockets[SOCKETS_MAX];
+	size_t nsockets;
+}service;
+
+#define SVC(u) ((service*)(u)->data)
+
+static void action_free(svc_action*a){
+	if(!a)return;
+	strv_free(a->argv);
+	free(a->user);
+	free(a->group);
+	free(a);
+}
+
+static void service_free(unit*u){
+	service*s=SVC(u);
+	if(!s)return;
+	for(int i=0;i<ST_COUNT;i++)action_free(s->actions[i]);
+	free(s->console_path);
+	strv_free(s->environ);
+	free(s->workdir);
+	strv_free(s->bus_activate);
+	free(s);
+	u->data=NULL;
+}
+
+/* ---------------------------------------------------------------- parsing */
+
+#define FAIL(...) do{snprintf(error,len,__VA_ARGS__);return EINVAL;}while(0)
+
+static int parse_signal(const cfg*c,int*sig,const char*what,const char*name,char*error,size_t len){
+	const char*s=cfg_str(c);
+	if(!c)return 0;
+	if(!s||(*sig=signal_number(s))<0)FAIL("%s: %s is not a signal",name,what);
+	return 0;
+}
+
+static int parse_action(unit*u,const cfg*c,svc_action**out,char*error,size_t len){
+	svc_action*a;
+	const cfg*v;
+	long n;
+	if(c->kind!=CFG_MAP)FAIL("%s: an action is a map",u->name);
+	if(!(a=calloc(1,sizeof(*a))))return ENOMEM;
+	*out=a;
+	a->stop_sig=SIGTERM;
+	a->kill_sig=SIGKILL;
+	a->success[0]=1;
+	for(size_t i=0;i<c->count;i++){
+		const char*key=c->keys[i];
+		v=c->items[i];
+		if(!strcmp(key,"command")){
+			if(!cfg_str(v)||!(a->argv=split_command(cfg_str(v))))FAIL("%s: command is not a command line",u->name);
+		}else if(!strcmp(key,"execute")){
+			if(!(a->argv=cfg_strings(v))||!a->argv[0])FAIL("%s: execute is a list of arguments",u->name);
+		}else if(!strcmp(key,"user")||!strcmp(key,"uid")){
+			if(!cfg_str(v)||!(a->user=strdup(cfg_str(v))))FAIL("%s: %s is a user",u->name,key);
+		}else if(!strcmp(key,"group")||!strcmp(key,"gid")){
+			if(!cfg_str(v)||!(a->group=strdup(cfg_str(v))))FAIL("%s: %s is a group",u->name,key);
+		}else if(!strcmp(key,"stop-sig")){
+			if(parse_signal(v,&a->stop_sig,key,u->name,error,len))return EINVAL;
+		}else if(!strcmp(key,"kill-sig")){
+			if(parse_signal(v,&a->kill_sig,key,u->name,error,len))return EINVAL;
+		}else if(!strcmp(key,"error-ok")){
+			if(!cfg_bool(v,&a->error_ok))FAIL("%s: error-ok is true or false",u->name);
+		}else if(!strcmp(key,"success-status")){
+			const cfg one={.kind=CFG_LIST,.count=1,.items=(cfg**)&v};
+			const cfg*list=v->kind==CFG_LIST?v:&one;
+			for(size_t j=0;j<list->count;j++){
+				if(!cfg_long(list->items[j],&n)||n<0||n>255)FAIL("%s: success-status is exit codes",u->name);
+				a->success[n/8]|=(uint8_t)(1<<(n%8));
+			}
+		}else FAIL("%s: an action has no %s",u->name,key);
+	}
+	if(!a->argv)FAIL("%s: an action needs a command or execute",u->name);
+	return 0;
+}
+
+static const struct{
+	const char*name;
+	int resource;
+}limit_names[]={
+	{"cpu",RLIMIT_CPU},{"fsize",RLIMIT_FSIZE},{"data",RLIMIT_DATA},{"stack",RLIMIT_STACK},
+	{"core",RLIMIT_CORE},{"rss",RLIMIT_RSS},{"nproc",RLIMIT_NPROC},{"nofile",RLIMIT_NOFILE},
+	{"memlock",RLIMIT_MEMLOCK},{"as",RLIMIT_AS},{"locks",RLIMIT_LOCKS},
+	{"sigpending",RLIMIT_SIGPENDING},{"msgqueue",RLIMIT_MSGQUEUE},{"nice",RLIMIT_NICE},
+	{"rtprio",RLIMIT_RTPRIO},{"rttime",RLIMIT_RTTIME},
+};
+
+static bool limit_value(const cfg*c,rlim_t*out){
+	long n;
+	if(cfg_str(c)&&!strcmp(cfg_str(c),"infinity")){
+		*out=RLIM_INFINITY;
+		return true;
+	}
+	if(!cfg_long(c,&n)||n<0)return false;
+	*out=(rlim_t)n;
+	return true;
+}
+
+static int parse_limits(unit*u,service*s,const cfg*c,char*error,size_t len){
+	if(c->kind!=CFG_MAP)FAIL("%s: limits is a map",u->name);
+	for(size_t i=0;i<c->count;i++){
+		const cfg*v=c->items[i];
+		size_t k;
+		for(k=0;k<sizeof(limit_names)/sizeof(*limit_names);k++)if(!strcmp(limit_names[k].name,c->keys[i]))break;
+		if(k==sizeof(limit_names)/sizeof(*limit_names)||s->nlimits>=LIMITS_MAX)FAIL("%s: there is no limit %s",u->name,c->keys[i]);
+		s->limits[s->nlimits].resource=limit_names[k].resource;
+		if(v->kind==CFG_LIST&&v->count==2){
+			if(!limit_value(v->items[0],&s->limits[s->nlimits].limit.rlim_cur)||
+				!limit_value(v->items[1],&s->limits[s->nlimits].limit.rlim_max))FAIL("%s: limit %s is [soft, hard]",u->name,c->keys[i]);
+		}else{
+			if(!limit_value(v,&s->limits[s->nlimits].limit.rlim_cur))FAIL("%s: limit %s is a number",u->name,c->keys[i]);
+			s->limits[s->nlimits].limit.rlim_max=s->limits[s->nlimits].limit.rlim_cur;
+		}
+		s->nlimits++;
+	}
+	return 0;
+}
+
+static int service_parse(unit*u,const cfg*c,char*error,size_t len){
+	service*s;
+	const char*mode;
+	int r;
+	if(!c||c->kind!=CFG_MAP)FAIL("%s: a service needs a service: map",u->name);
+	if(!(s=calloc(1,sizeof(*s))))return ENOMEM;
+	u->data=s;
+	s->stage=ST_NONE;
+	s->ready_fd=s->log_read=s->log_write=-1;
+	s->kill_timer.ctx=u;
+	if(!(mode=cfg_str(cfg_get(c,"mode"))))FAIL("%s: a service needs a mode",u->name);
+	if(!strcmp(mode,"once"))s->mode=MODE_ONCE;
+	else if(!strcmp(mode,"daemon"))s->mode=MODE_DAEMON;
+	else if(!strcmp(mode,"foreground"))s->mode=MODE_FOREGROUND;
+	else FAIL("%s: mode %s is none of once, daemon or foreground",u->name,mode);
+	for(size_t i=0;i<c->count;i++){
+		const char*key=c->keys[i];
+		const cfg*v=c->items[i];
+		if(!strcmp(key,"mode"))continue;
+		if(!strcmp(key,"startup-pipe")){
+			if(!cfg_bool(v,&s->startup_pipe))FAIL("%s: startup-pipe is true or false",u->name);
+		}else if(!strcmp(key,"console")){
+			const char*con=cfg_str(v);
+			if(v->kind==CFG_NULL||(con&&!strcmp(con,"null")))s->console=CON_NULL;
+			else if(con&&!strcmp(con,"log"))s->console=CON_LOG;
+			else if(con&&!strcmp(con,"path"))s->console=CON_PATH;
+			else if(con&&con[0]=='/'){
+				s->console=CON_PATH;
+				if(!(s->console_path=strdup(con)))return ENOMEM;
+			}else FAIL("%s: console is null, log, path or a path",u->name);
+		}else if(!strcmp(key,"environs")){
+			if(v->kind!=CFG_MAP)FAIL("%s: environs is a map",u->name);
+			if(!(s->environ=calloc(1,sizeof(char*))))return ENOMEM;
+			for(size_t j=0;j<v->count;j++){
+				char entry[1024];
+				if(!cfg_str(v->items[j])||strchr(v->keys[j],'='))FAIL("%s: environ %s is not a value",u->name,v->keys[j]);
+				snprintf(entry,sizeof(entry),"%s=%s",v->keys[j],cfg_str(v->items[j]));
+				if(!(s->environ=strv_add(s->environ,entry)))return ENOMEM;
+			}
+		}else if(!strcmp(key,"working-directory")){
+			if(!cfg_str(v)||cfg_str(v)[0]!='/'||!(s->workdir=strdup(cfg_str(v))))FAIL("%s: working-directory is a path",u->name);
+		}else if(!strcmp(key,"umask")){
+			char*end;
+			const char*m=cfg_str(v);
+			unsigned long mask=m?strtoul(m,&end,8):0;
+			if(!m||*end||mask>0777)FAIL("%s: umask is octal",u->name);
+			s->umask=(mode_t)mask;
+			s->has_umask=true;
+		}else if(!strcmp(key,"no-new-privileges")){
+			if(!cfg_bool(v,&s->no_new_privs))FAIL("%s: no-new-privileges is true or false",u->name);
+		}else if(!strcmp(key,"limits")){
+			if((r=parse_limits(u,s,v,error,len)))return r;
+		}else if(!strcmp(key,"bus-activate")){
+			if(!(s->bus_activate=cfg_strings(v)))FAIL("%s: bus-activate is a list of IPCBUS paths",u->name);
+		}else if(!strcmp(key,"actions")){
+			if(v->kind!=CFG_MAP)FAIL("%s: actions is a map",u->name);
+			for(size_t j=0;j<v->count;j++){
+				int st;
+				for(st=0;st<ST_COUNT;st++)if(!strcmp(stage_names[st],v->keys[j]))break;
+				if(st==ST_COUNT)FAIL("%s: there is no action %s",u->name,v->keys[j]);
+				if((r=parse_action(u,v->items[j],&s->actions[st],error,len)))return r;
+			}
+		}else FAIL("%s: a service has no %s",u->name,key);
+	}
+	if(!s->actions[ST_START])FAIL("%s: a service needs a start action",u->name);
+	if(s->console==CON_PATH&&!s->console_path&&!(s->console_path=strdup("/dev/console")))return ENOMEM;
+	return 0;
+}
+
+char**service_bus_prefixes(unit*u){
+	return u->type==UNIT_SERVICE&&SVC(u)?SVC(u)->bus_activate:NULL;
+}
+
+/* -------------------------------------------------------------- processes */
+
+// the environment a process of u starts with
+static char**environment(unit*u,service*s,const char*home,const char*user,int nfds,int startup_fd){
+	char entry[256];
+	char**env=calloc(1,sizeof(char*));
+	for(size_t i=0;env&&base_environ&&base_environ[i];i++)
+		if(strncmp(base_environ[i],"HOME=",5)&&strncmp(base_environ[i],"USER=",5))env=strv_add(env,base_environ[i]);
+	for(size_t i=0;env&&s->environ&&s->environ[i];i++)env=strv_add(env,s->environ[i]);
+	snprintf(entry,sizeof(entry),"ESYSMGR_UNIT=%s",u->name);
+	if(env)env=strv_add(env,entry);
+	if(env&&home){
+		snprintf(entry,sizeof(entry),"HOME=%s",home);
+		env=strv_add(env,entry);
+	}
+	if(env&&user){
+		snprintf(entry,sizeof(entry),"USER=%s",user);
+		env=strv_add(env,entry);
+	}
+	if(env&&nfds){
+		snprintf(entry,sizeof(entry),"ESYSMGR_LISTEN_FDS=%d",nfds);
+		env=strv_add(env,entry);
+		if(env)env=strv_add(env,"ESYSMGR_LISTEN_FD_START=3");
+	}
+	if(env&&startup_fd>=0){
+		snprintf(entry,sizeof(entry),"ESYSMGR_STARTUP_FD=%d",startup_fd);
+		env=strv_add(env,entry);
+	}
+	return env;
+}
+
+static void exec_path(char*const argv[],char*const envp[]){
+	static const char*const dirs[]={"/bin","/sbin","/usr/bin","/usr/sbin"};
+	char path[512];
+	if(strchr(argv[0],'/')){
+		execve(argv[0],argv,envp);
+		return;
+	}
+	for(size_t i=0;i<sizeof(dirs)/sizeof(*dirs);i++){
+		snprintf(path,sizeof(path),"%s/%s",dirs[i],argv[0]);
+		execve(path,argv,envp);
+	}
+}
+
+// in the child: become what the action says and run it; on failure the errno goes to err
+static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int startup_fd){
+	char procs[300],*home=NULL;
+	char**env;
+	const char*user=a->user;
+	uid_t uid=0;
+	gid_t gid=0,groups[32];
+	size_t ngroups=0;
+	sigset_t none;
+	int fd,e=0;
+	sigemptyset(&none);
+	sigprocmask(SIG_SETMASK,&none,NULL);
+	for(int sig=1;sig<32;sig++)if(sig!=SIGKILL&&sig!=SIGSTOP)signal(sig,SIG_DFL);
+	// into the service's group before anything can fork away from it
+	if(s->cg){
+		snprintf(procs,sizeof(procs),"%s/cgroup.procs",cgroup_path(s->cg));
+		(void)write_text(procs,"0");
+	}
+	setsid();
+	if(user&&(e=lookup_user(user,&uid,&gid,&home)))goto fail;
+	if(a->group&&(e=lookup_group(a->group,&gid)))goto fail;
+	// the descriptors it is given, at 3 and on, the startup pipe after them
+	for(int i=0;i<nfds;i++)if(fds[i]!=3+i){
+		if(dup2(fds[i],100+i)<0){
+			e=errno;
+			goto fail;
+		}
+		fds[i]=100+i;
+	}
+	for(int i=0;i<nfds;i++)if(dup2(fds[i],3+i)<0){
+		e=errno;
+		goto fail;
+	}
+	if(startup_fd>=0){
+		if(dup2(startup_fd,3+nfds)<0){
+			e=errno;
+			goto fail;
+		}
+		startup_fd=3+nfds;
+	}
+	fd=open(s->console==CON_PATH?s->console_path:"/dev/null",O_RDWR|O_NOCTTY);
+	if(fd<0){
+		e=errno;
+		goto fail;
+	}
+	dup2(fd,0);
+	if(s->console==CON_LOG&&s->log_write>=0){
+		dup2(s->log_write,1);
+		dup2(s->log_write,2);
+	}else{
+		dup2(fd,1);
+		dup2(fd,2);
+	}
+	// nothing else of ours goes along, but err, which exec closes
+	for(int i=3+nfds+(startup_fd>=0);i<512;i++)if(i!=err)close(i);
+	if(s->has_umask)umask(s->umask);
+	for(size_t i=0;i<s->nlimits;i++)if(setrlimit(s->limits[i].resource,&s->limits[i].limit)<0){
+		e=errno;
+		goto fail;
+	}
+	if(s->no_new_privs&&prctl(PR_SET_NO_NEW_PRIVS,1,0,0,0)<0){
+		e=errno;
+		goto fail;
+	}
+	if(chdir(s->workdir?:home?:"/")<0&&chdir("/")<0){
+		e=errno;
+		goto fail;
+	}
+	if(user||a->group){
+		if(user&&(e=user_groups(user,gid,groups,32,&ngroups)))goto fail;
+		if(setgroups(ngroups,groups)<0||setresgid(gid,gid,gid)<0||(user&&setresuid(uid,uid,uid)<0)){
+			e=errno;
+			goto fail;
+		}
+	}
+	if(!(env=environment(u,s,home,user,nfds,startup_fd))){
+		e=ENOMEM;
+		goto fail;
+	}
+	exec_path(a->argv,env);
+	e=errno;
+	fail:
+	(void)write(err,&e,sizeof(e));
+	_exit(127);
+}
+
+static void on_child(void*ctx,pid_t pid,int status);
+
+// start the action of stage, as the main process with main; 0, or an errno
+static int spawn(unit*u,int stage,bool main){
+	service*s=SVC(u);
+	svc_action*a=s->actions[stage];
+	int err[2],ready[2]={-1,-1},fds[SOCKETS_MAX*4+1],nfds=0,conn=-1,e=0;
+	pid_t pid;
+	if(main){
+		for(size_t i=0;i<s->nsockets;i++)nfds+=(int)socket_fds(s->sockets[i],fds+nfds,SOCKETS_MAX*4-(size_t)nfds);
+		for(size_t i=0;i<s->nsockets&&conn<0;i++)conn=socket_take_connection(s->sockets[i]);
+		if(conn>=0)fds[nfds++]=conn;
+	}
+	if(pipe2(err,O_CLOEXEC)<0)return errno;
+	if(main&&s->startup_pipe&&pipe2(ready,O_CLOEXEC)<0){
+		e=errno;
+		close(err[0]);
+		close(err[1]);
+		return e;
+	}
+	if((pid=fork())<0){
+		e=errno;
+	}else if(!pid){
+		close(err[0]);
+		if(ready[0]>=0)close(ready[0]);
+		child_run(u,s,a,err[1],fds,nfds,ready[1]);
+	}
+	close(err[1]);
+	if(conn>=0)close(conn);
+	if(ready[1]>=0)close(ready[1]);
+	if(pid>0){
+		ssize_t n;
+		// exec closes it; an errno before that says why it did not happen
+		while((n=read(err[0],&e,sizeof(e)))<0&&errno==EINTR);
+		if(n!=(ssize_t)sizeof(e))e=0;
+		else{
+			// it never ran: reap it here, nobody else will hear of it
+			while(waitpid(pid,NULL,0)<0&&errno==EINTR);
+		}
+	}
+	close(err[0]);
+	if(e){
+		if(ready[0]>=0)close(ready[0]);
+		unit_set_reason(u,"%s: %s: %s",stage_names[stage],a->argv[0],strerror(e));
+		return e;
+	}
+	if(main){
+		s->main_pid=pid;
+		s->ready_fd=ready[0];
+	}else{
+		s->stage=stage;
+		s->stage_pid=pid;
+	}
+	child_watch(pid,on_child,u);
+	mgr_log(LOG_DEBUG,"%s: %s is %d",u->name,stage_names[stage],(int)pid);
+	return 0;
+}
+
+static bool exit_ok(svc_action*a,int status){
+	int code;
+	if(!WIFEXITED(status))return false;
+	code=WEXITSTATUS(status);
+	return a->error_ok||(a->success[code/8]&(1<<(code%8)));
+}
+
+static void describe_status(char*buf,size_t len,int status){
+	if(WIFEXITED(status))snprintf(buf,len,"exited with %d",WEXITSTATUS(status));
+	else if(WIFSIGNALED(status))snprintf(buf,len,"killed by SIG%s",signal_name(WTERMSIG(status)));
+	else snprintf(buf,len,"ended as %#x",status);
+}
+
+/* ------------------------------------------------------------- the stages */
+
+static void start_main(unit*u);
+static void start_done(unit*u);
+static void stop_continue(unit*u);
+static void stop_finish(unit*u);
+
+// run stage, or go straight on when the service has no such action; false when it could not start
+static bool run_stage(unit*u,int stage){
+	return !SVC(u)->actions[stage]||!spawn(u,stage,false);
+}
+
+static void close_ready(service*s){
+	unwatch(s->ready_w);
+	s->ready_w=NULL;
+	if(s->ready_fd>=0)close(s->ready_fd);
+	s->ready_fd=-1;
+}
+
+static void close_log(unit*u,service*s){
+	// what it wrote last, without its newline
+	if(s->log_len)log_service_line(u->name,s->main_pid,s->log_buf,s->log_len);
+	s->log_len=0;
+	unwatch(s->log_w);
+	s->log_w=NULL;
+	if(s->log_read>=0)close(s->log_read);
+	if(s->log_write>=0)close(s->log_write);
+	s->log_read=s->log_write=-1;
+}
+
+static void fail_start(unit*u){
+	service*s=SVC(u);
+	s->outcome=RES_FAILED;
+	u->failing=true;
+	s->stopping=true;
+	unit_set_stopping(u);
+	stop_continue(u);
+}
+
+static void on_ready(void*ctx,uint32_t ev){
+	unit*u=ctx;
+	service*s=SVC(u);
+	ssize_t n=read(s->ready_fd,s->ready_buf+s->ready_len,sizeof(s->ready_buf)-1-s->ready_len);
+	(void)ev;
+	if(n>0){
+		s->ready_len+=(size_t)n;
+		s->ready_buf[s->ready_len]=0;
+		if(!strstr(s->ready_buf,"OK\n")){
+			if(s->ready_len>=sizeof(s->ready_buf)-1){
+				unit_set_reason(u,"it said it was ready with something else than OK");
+				close_ready(s);
+				fail_start(u);
+			}
+			return;
+		}
+		close_ready(s);
+		if(u->status==STAT_STARTING)start_done(u);
+		return;
+	}
+	if(n<0&&errno==EINTR)return;
+	unit_set_reason(u,"it closed its startup pipe without saying it was ready");
+	close_ready(s);
+	if(u->status==STAT_STARTING)fail_start(u);
+}
+
+static void on_log(void*ctx,uint32_t ev){
+	unit*u=ctx;
+	service*s=SVC(u);
+	ssize_t n;
+	(void)ev;
+	while((n=read(s->log_read,s->log_buf+s->log_len,sizeof(s->log_buf)-s->log_len))>0){
+		size_t start=0;
+		s->log_len+=(size_t)n;
+		for(size_t i=0;i<s->log_len;i++)if(s->log_buf[i]=='\n'){
+			log_service_line(u->name,s->main_pid,s->log_buf+start,i-start);
+			start=i+1;
+		}
+		// a line too long for the buffer goes as it is
+		if(!start&&s->log_len==sizeof(s->log_buf)){
+			log_service_line(u->name,s->main_pid,s->log_buf,s->log_len);
+			start=s->log_len;
+		}
+		memmove(s->log_buf,s->log_buf+start,s->log_len-start);
+		s->log_len-=start;
+	}
+}
+
+static void start_main(unit*u){
+	service*s=SVC(u);
+	if(spawn(u,ST_START,true)){
+		fail_start(u);
+		return;
+	}
+	if(s->mode!=MODE_FOREGROUND)return;
+	if(s->ready_fd>=0){
+		s->ready_len=0;
+		if(!(s->ready_w=watch_fd(s->ready_fd,EPOLLIN|EPOLLHUP,on_ready,u)))close_ready(s);
+		return;
+	}
+	start_done(u);
+}
+
+// start ran as it should: start-post, then the unit is up
+static void start_done(unit*u){
+	service*s=SVC(u);
+	if(s->actions[ST_START_POST]){
+		if(!run_stage(u,ST_START_POST))fail_start(u);
+		return;
+	}
+	s->outcome=RES_SUCCESS;
+	s->up=true;
+	unit_set_active(u,s->mode==MODE_ONCE?STAT_STARTED:STAT_RUNNING);
+}
+
+static void kill_fire(mgr_timer*t){
+	unit*u=t->ctx;
+	service*s=SVC(u);
+	svc_action*a=s->actions[ST_START];
+	mgr_log(LOG_WARN,"%s: did not stop within %llu ms, killing it",u->name,(unsigned long long)u->timeout_stop);
+	if(s->cg)(void)cgroup_kill_all(s->cg);
+	else if(s->main_pid>0)(void)kill(-s->main_pid,a->kill_sig);
+	if(s->stage_pid>0)(void)kill(s->stage_pid,SIGKILL);
+}
+
+// whatever is left of it: told to go, and killed if it does not
+static void terminate(unit*u){
+	service*s=SVC(u);
+	int sig=s->actions[ST_START]->stop_sig;
+	if(!s->stop_sent){
+		s->stop_sent=true;
+		if(s->cg)(void)cgroup_signal(s->cg,sig);
+		else if(s->main_pid>0)(void)kill(-s->main_pid,sig);
+		if(u->timeout_stop)timer_arm_in(&s->kill_timer,u->timeout_stop);
+	}
+}
+
+static bool anything_left(service*s){
+	return s->main_pid>0||s->stage_pid>0||(s->cg&&cgroup_populated(s->cg));
+}
+
+/*
+ * Stopping goes on from wherever it is: stop-pre, then stop or a signal
+ * to everything, until nothing is left, then stop-post.
+ */
+static void stop_continue(unit*u){
+	service*s=SVC(u);
+	if(s->stage_pid>0){
+		// a stage of starting is cut short; one of stopping is waited for
+		if(s->stage<ST_STOP_PRE&&!s->stop_sent){
+			s->stop_sent=true;
+			(void)kill(s->stage_pid,SIGTERM);
+			if(u->timeout_stop)timer_arm_in(&s->kill_timer,u->timeout_stop);
+		}
+		return;
+	}
+	switch(s->stage){
+		case ST_NONE:
+		case ST_START_PRE:
+		case ST_START:
+		case ST_START_POST:
+		case ST_RELOAD:
+		case ST_RESTART:
+			// stop-pre only for what got as far as starting
+			if((s->up||s->main_pid>0)&&s->actions[ST_STOP_PRE]){
+				if(run_stage(u,ST_STOP_PRE))return;
+			}
+			s->stage=ST_STOP_PRE;
+			/* fall through */
+		case ST_STOP_PRE:
+			// a run-once service is up with nothing running, and stop still undoes it
+			if((s->up||s->main_pid>0||(s->cg&&cgroup_populated(s->cg)))&&s->actions[ST_STOP]&&run_stage(u,ST_STOP)&&s->stage_pid>0)return;
+			s->stage=ST_STOP;
+			/* fall through */
+		case ST_STOP:
+			if(anything_left(s)){
+				terminate(u);
+				return;
+			}
+			if(s->actions[ST_STOP_POST]&&run_stage(u,ST_STOP_POST)&&s->stage_pid>0)return;
+			/* fall through */
+		default:
+			stop_finish(u);
+	}
+}
+
+static void stop_finish(unit*u){
+	service*s=SVC(u);
+	unit_result result=s->outcome?:RES_SUCCESS;
+	timer_cancel(&s->kill_timer);
+	close_ready(s);
+	close_log(u,s);
+	cgroup_close(s->cg);
+	s->cg=NULL;
+	s->stage=ST_NONE;
+	s->main_pid=0;
+	s->stopping=false;
+	s->stop_sent=false;
+	s->up=false;
+	s->outcome=RES_NONE;
+	for(size_t i=0;i<s->nsockets;i++)socket_service_stopped(s->sockets[i]);
+	unit_set_stopped(u,result,NULL);
+}
+
+static void on_empty(void*ctx){
+	unit*u=ctx;
+	service*s=SVC(u);
+	if(s->stopping){
+		stop_continue(u);
+		return;
+	}
+	// a daemon whose processes are all gone is gone
+	if(s->mode==MODE_DAEMON&&u->status==STAT_RUNNING&&s->main_pid<=0){
+		unit_set_reason(u,"all of its processes ended");
+		s->outcome=RES_FAILED;
+		s->stopping=true;
+		unit_set_stopping(u);
+		stop_continue(u);
+	}
+}
+
+static void main_exited(unit*u,int status){
+	service*s=SVC(u);
+	svc_action*a=s->actions[ST_START];
+	char how[64];
+	bool ok=exit_ok(a,status)||(s->stop_sent&&WIFSIGNALED(status)&&WTERMSIG(status)==a->stop_sig);
+	s->main_pid=0;
+	describe_status(how,sizeof(how),status);
+	if(s->stopping){
+		if(!ok&&!s->outcome)s->outcome=RES_FAILED;
+		stop_continue(u);
+		return;
+	}
+	switch(s->mode){
+		case MODE_FOREGROUND:
+			if(!ok)unit_set_reason(u,"it %s",how);
+			s->outcome=ok?RES_SUCCESS:RES_FAILED;
+			// its end is the service's: the rest goes with it
+			s->stopping=true;
+			// still waiting for it to say it was ready: it never was
+			if(u->status==STAT_STARTING){
+				u->failing=true;
+				if(ok)unit_set_reason(u,"it ended before it was ready");
+			}
+			unit_set_stopping(u);
+			stop_continue(u);
+			break;
+		case MODE_DAEMON:
+		case MODE_ONCE:
+			if(u->status!=STAT_STARTING)break;
+			if(!ok){
+				unit_set_reason(u,"start %s",how);
+				fail_start(u);
+				break;
+			}
+			start_done(u);
+			// a daemon that left nothing running is done already
+			if(s->mode==MODE_DAEMON&&u->status==STAT_RUNNING&&s->cg&&!cgroup_populated(s->cg))on_empty(u);
+			break;
+	}
+}
+
+static void stage_exited(unit*u,int status){
+	service*s=SVC(u);
+	int stage=s->stage;
+	svc_action*a=s->actions[stage];
+	bool ok=a&&exit_ok(a,status);
+	char how[64];
+	s->stage_pid=0;
+	describe_status(how,sizeof(how),status);
+	if(stage==ST_RELOAD||stage==ST_RESTART){
+		s->stage=ST_NONE;
+		if(!ok)mgr_log(LOG_WARN,"%s: %s %s",u->name,stage_names[stage],how);
+		if(s->stopping)stop_continue(u);
+		return;
+	}
+	if(s->stopping){
+		if(!ok&&stage>=ST_STOP_PRE)mgr_log(LOG_WARN,"%s: %s %s",u->name,stage_names[stage],how);
+		if(stage==ST_STOP_POST)s->stage=ST_STOP_POST+1;
+		stop_continue(u);
+		return;
+	}
+	if(!ok){
+		unit_set_reason(u,"%s %s",stage_names[stage],how);
+		fail_start(u);
+		return;
+	}
+	s->stage=ST_NONE;
+	if(stage==ST_START_PRE)start_main(u);
+	else if(stage==ST_START_POST){
+		s->outcome=RES_SUCCESS;
+		s->up=true;
+		unit_set_active(u,s->mode==MODE_ONCE?STAT_STARTED:STAT_RUNNING);
+	}
+}
+
+static void on_child(void*ctx,pid_t pid,int status){
+	unit*u=ctx;
+	service*s=SVC(u);
+	if(pid==s->main_pid)main_exited(u,status);
+	else if(pid==s->stage_pid)stage_exited(u,status);
+}
+
+/* ---------------------------------------------------------------- the ops */
+
+static int service_start(unit*u){
+	service*s=SVC(u);
+	int fds[2];
+	s->outcome=RES_NONE;
+	s->stopping=false;
+	s->stop_sent=false;
+	s->up=false;
+	s->stage=ST_NONE;
+	s->kill_timer.fn=kill_fire;
+	s->kill_timer.ctx=u;
+	if(!(s->cg=cgroup_open(u->name,on_empty,u)))mgr_log(LOG_WARN,"%s: runs without a control group",u->name);
+	// what an earlier run left behind does not belong to this one
+	else if(cgroup_populated(s->cg))(void)cgroup_kill_all(s->cg);
+	if(s->console==CON_LOG&&pipe2(fds,O_CLOEXEC|O_NONBLOCK)==0){
+		s->log_read=fds[0];
+		s->log_write=fds[1];
+		// the write end blocks, as a pipe to a slow reader should
+		fcntl(s->log_write,F_SETFL,0);
+		s->log_len=0;
+		s->log_w=watch_fd(s->log_read,EPOLLIN,on_log,u);
+	}
+	if(s->actions[ST_START_PRE]){
+		if(!run_stage(u,ST_START_PRE)){
+			fail_start(u);
+			return 0;
+		}
+		return 0;
+	}
+	start_main(u);
+	return 0;
+}
+
+static void service_stop(unit*u){
+	SVC(u)->stopping=true;
+	stop_continue(u);
+}
+
+static int service_reload(unit*u){
+	service*s=SVC(u);
+	if(!s->actions[ST_RELOAD])return ENOTSUP;
+	if(s->stage_pid>0)return EBUSY;
+	return spawn(u,ST_RELOAD,false);
+}
+
+static void service_describe(unit*u,void*writer){
+	ipcbus_writer*w=writer;
+	service*s=SVC(u);
+	static const char*const modes[]={"once","daemon","foreground"};
+	pid_t pids[64];
+	size_t n;
+	ipcbus_write_key(w,"mode");
+	ipcbus_write_string(w,modes[s->mode]);
+	ipcbus_write_key(w,"main-pid");
+	ipcbus_write_int(w,s->main_pid);
+	if(s->cg){
+		ipcbus_write_key(w,"cgroup");
+		ipcbus_write_string(w,cgroup_path(s->cg));
+		n=cgroup_pids(s->cg,pids,64);
+		ipcbus_write_key(w,"pids");
+		ipcbus_write_array_begin(w);
+		for(size_t i=0;i<n;i++)ipcbus_write_int(w,pids[i]);
+		ipcbus_write_array_end(w);
+	}
+}
+
+int service_attach_socket(unit*u,unit*socket){
+	service*s=SVC(u);
+	if(u->type!=UNIT_SERVICE||!s)return EINVAL;
+	for(size_t i=0;i<s->nsockets;i++)if(s->sockets[i]==socket)return 0;
+	if(s->nsockets>=SOCKETS_MAX)return ENOSPC;
+	s->sockets[s->nsockets++]=socket;
+	return 0;
+}
+
+void service_detach_socket(unit*u,unit*socket){
+	service*s=u&&u->type==UNIT_SERVICE?SVC(u):NULL;
+	if(!s)return;
+	for(size_t i=0;i<s->nsockets;i++)if(s->sockets[i]==socket){
+		s->sockets[i]=s->sockets[--s->nsockets];
+		return;
+	}
+}
+
+const unit_ops service_ops={
+	.parse=service_parse,
+	.start=service_start,
+	.stop=service_stop,
+	.reload=service_reload,
+	.describe=service_describe,
+	.free=service_free,
+};

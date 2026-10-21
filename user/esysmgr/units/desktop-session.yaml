@@ -1,0 +1,21 @@
+name: desktop-session
+type: service
+description: The desktop, once there is a display to show it on
+wanted-by:
+  - user
+after:
+  - system
+# a display may come up after init does: wait for it rather than give up
+conditions:
+  char-device: /dev/window0
+  retry: 1
+restart:
+  mode: always
+  delay: 5
+  limit: 0
+service:
+  mode: foreground
+  console: log
+  actions:
+    start:
+      command: /bin/desktop-session

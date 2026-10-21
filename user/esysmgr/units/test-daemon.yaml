@@ -1,0 +1,8 @@
+name: test-daemon
+type: service
+description: Forks into the background and is running once its start ends
+service:
+  mode: daemon
+  actions:
+    start:
+      execute: [/bin/sh, -c, "/bin/sleep 1000 &"]

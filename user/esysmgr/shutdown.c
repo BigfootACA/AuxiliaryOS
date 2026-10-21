@@ -1,0 +1,118 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Ending the system
+ *
+ * Every unit is stopped, in the order their dependencies say, and once all
+ * are down, or SHUTDOWN_TIMEOUT has passed, whatever is left is told to
+ * go and then killed, the filesystems are let go and synced, and the
+ * kernel powers off, reboots or halts. Nothing new starts meanwhile.
+ */
+#include<errno.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+#include<sys/mount.h>
+#include<sys/reboot.h>
+#include"esysmgr.h"
+
+// how long units have to stop, and then the processes left
+#define SHUTDOWN_TIMEOUT 30000
+#define TERM_GRACE 2000
+
+static shutdown_kind pending;
+static bool finishing;
+static mgr_timer deadline;
+
+const char*shutdown_kind_name(shutdown_kind kind){
+	switch(kind){
+		case SHUTDOWN_POWEROFF:return "poweroff";
+		case SHUTDOWN_REBOOT:return "reboot";
+		case SHUTDOWN_HALT:return "halt";
+		default:return "none";
+	}
+}
+
+bool shutting_down(void){
+	return pending!=SHUTDOWN_NONE;
+}
+
+// the mount points, the last mounted first, which is the order to let them go in
+static void unmount_all(void){
+	char*text=read_text("/proc/self/mounts",NULL),*line,*save=NULL;
+	char**points=calloc(1,sizeof(char*));
+	size_t n;
+	for(line=text?strtok_r(text,"\n",&save):NULL;line&&points;line=strtok_r(NULL,"\n",&save)){
+		char source[256],target[256];
+		if(sscanf(line,"%255s %255s",source,target)!=2)continue;
+		// what the kernel itself keeps up stays
+		if(!strcmp(target,"/")||!strcmp(target,"/proc")||!strcmp(target,"/sys")||!strcmp(target,"/dev"))continue;
+		points=strv_add(points,target);
+	}
+	free(text);
+	n=strv_len(points);
+	while(n--){
+		if(umount2(points[n],0)<0)mgr_log(LOG_WARN,"cannot unmount %s: %s",points[n],strerror(errno));
+	}
+	strv_free(points);
+}
+
+static void finish(void){
+	uint64_t until;
+	int cmd;
+	if(finishing)return;
+	finishing=true;
+	timer_cancel(&deadline);
+	mgr_log(LOG_NOTICE,"ending what is left, then %s",shutdown_kind_name(pending));
+	(void)kill(-1,SIGTERM);
+	(void)kill(-1,SIGCONT);
+	// they have a moment to end well, reaped as they do
+	for(until=now_ms()+TERM_GRACE;now_ms()<until;){
+		if(kill(-1,0)<0&&errno==ESRCH)break;
+		loop_run_once((int)(until-now_ms()));
+	}
+	(void)kill(-1,SIGKILL);
+	sync();
+	unmount_all();
+	sync();
+	switch(pending){
+		case SHUTDOWN_REBOOT:cmd=RB_AUTOBOOT;break;
+		case SHUTDOWN_HALT:cmd=RB_HALT_SYSTEM;break;
+		default:cmd=RB_POWER_OFF;break;
+	}
+	for(;;){
+		(void)reboot(cmd);
+		mgr_log(LOG_ERR,"%s failed: %s",shutdown_kind_name(pending),strerror(errno));
+		loop_run_once(1000);
+	}
+}
+
+static void deadline_fire(mgr_timer*t){
+	(void)t;
+	mgr_log(LOG_WARN,"units did not stop in time");
+	finish();
+}
+
+void shutdown_begin(shutdown_kind kind){
+	if(pending!=SHUTDOWN_NONE||kind==SHUTDOWN_NONE)return;
+	pending=kind;
+	mgr_log(LOG_NOTICE,"system %s",shutdown_kind_name(kind));
+	deadline.fn=deadline_fire;
+	timer_arm_in(&deadline,SHUTDOWN_TIMEOUT);
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		// the action that asked for it is what stays
+		if(u->type!=UNIT_ACTION)(void)unit_stop(u);
+	}
+	unit_dispatch();
+}
+
+void shutdown_dispatch(void){
+	if(pending==SHUTDOWN_NONE||finishing)return;
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		if(u->type!=UNIT_ACTION&&u->status!=STAT_STOPPED)return;
+	}
+	finish();
+}

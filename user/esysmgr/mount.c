@@ -1,0 +1,261 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Mounts
+ *
+ *   mount:
+ *     source: what                          (required)
+ *     target: /a/path                       where, made if it is not there;
+ *                                           never / itself (required)
+ *     fstype: type                          none for a bind mount
+ *     options: "a,b=c" | [a, "b=c", {key: b, value: c}]
+ *
+ * The usual flags among the options, as ro, nosuid, nodev, noexec or
+ * relatime, become mount flags; the rest go to the file system as data.
+ * Mounting and unmounting are one call each, done at once, so a mount is
+ * running as soon as it is started and gone as soon as it is stopped.
+ */
+#include<errno.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/mount.h>
+#include<ipcbus-value.h>
+#include"esysmgr.h"
+
+#define OPTIONS_MAX 4096
+
+typedef struct mnt{
+	char*source;
+	char*target;
+	char*fstype;
+	// all of the options, as they are written back, and what of them is not a flag
+	char*options;
+	char*data;
+	unsigned long flags;
+}mnt;
+
+#define MNT(u) ((mnt*)(u)->data)
+
+static void mount_free(unit*u){
+	mnt*m=MNT(u);
+	if(!m)return;
+	free(m->source);
+	free(m->target);
+	free(m->fstype);
+	free(m->options);
+	free(m->data);
+	free(m);
+	u->data=NULL;
+}
+
+/* ---------------------------------------------------------------- parsing */
+
+#define FAIL(...) do{snprintf(error,len,__VA_ARGS__);return EINVAL;}while(0)
+
+static const struct{
+	const char*name;
+	unsigned long flag;
+	bool clear;
+}flag_names[]={
+	{"defaults",0,false},
+	{"ro",MS_RDONLY,false},{"rw",MS_RDONLY,true},
+	{"nosuid",MS_NOSUID,false},{"suid",MS_NOSUID,true},
+	{"nodev",MS_NODEV,false},{"dev",MS_NODEV,true},
+	{"noexec",MS_NOEXEC,false},{"exec",MS_NOEXEC,true},
+	{"noatime",MS_NOATIME,false},{"nodiratime",MS_NODIRATIME,false},
+	{"relatime",MS_RELATIME,false},{"strictatime",MS_STRICTATIME,false},
+	{"sync",MS_SYNCHRONOUS,false},{"async",MS_SYNCHRONOUS,true},
+	{"dirsync",MS_DIRSYNC,false},{"nosymfollow",MS_NOSYMFOLLOW,false},
+	{"bind",MS_BIND,false},{"rbind",MS_BIND|MS_REC,false},
+};
+
+// what moves or changes mounts that are there already, which is not a mount unit's to do
+static const char*const refused[]={
+	"remount","move","shared","rshared","private","rprivate",
+	"slave","rslave","unbindable","runbindable",
+};
+
+// one option of a list: "key", "key=value", or {key: key, value: value}
+static bool option_text(const cfg*c,char*buf,size_t len){
+	const char*key=NULL,*value=NULL;
+	if(c->kind==CFG_SCALAR)key=c->value;
+	else if(c->kind==CFG_MAP){
+		const cfg*v=cfg_get(c,"value");
+		for(size_t i=0;i<c->count;i++)if(strcmp(c->keys[i],"key")&&strcmp(c->keys[i],"value"))return false;
+		key=cfg_str(cfg_get(c,"key"));
+		// a value of null is there, and empty
+		if(v)value=v->kind==CFG_NULL?"":cfg_str(v);
+		if(!key||(v&&!value)||strchr(key,'='))return false;
+	}else return false;
+	if(value)snprintf(buf,len,"%s=%s",key,value);
+	else snprintf(buf,len,"%s",key);
+	// one that did not fit is refused rather than cut short
+	return *buf&&*buf!='='&&!strchr(buf,',')&&strlen(buf)<len-1;
+}
+
+// every option in text, comma separated, sorted into flags and data
+static int sort_options(unit*u,mnt*m,const char*text,char*error,size_t len){
+	char*copy=strdup(text),*save=NULL;
+	size_t used=0,size=strlen(text)+1;
+	if(!copy||!(m->data=calloc(1,size))){
+		free(copy);
+		return ENOMEM;
+	}
+	for(char*o=strtok_r(copy,",",&save);o;o=strtok_r(NULL,",",&save)){
+		size_t k;
+		for(k=0;k<sizeof(refused)/sizeof(*refused);k++)if(!strcmp(o,refused[k])){
+			snprintf(error,len,"%s: a mount unit does not %s",u->name,o);
+			free(copy);
+			return EINVAL;
+		}
+		for(k=0;k<sizeof(flag_names)/sizeof(*flag_names);k++)if(!strcmp(o,flag_names[k].name))break;
+		if(k<sizeof(flag_names)/sizeof(*flag_names)){
+			if(flag_names[k].clear)m->flags&=~flag_names[k].flag;
+			else m->flags|=flag_names[k].flag;
+			continue;
+		}
+		used+=(size_t)snprintf(m->data+used,size-used,"%s%s",used?",":"",o);
+	}
+	free(copy);
+	if(!used){
+		free(m->data);
+		m->data=NULL;
+	}
+	return 0;
+}
+
+static int parse_options(unit*u,mnt*m,const cfg*c,char*error,size_t len){
+	char*text,item[512];
+	size_t used=0;
+	if(!c||c->kind==CFG_NULL)return 0;
+	if(c->kind==CFG_SCALAR){
+		if(strlen(c->value)>=OPTIONS_MAX)FAIL("%s: options are too long",u->name);
+		if(!(m->options=strdup(c->value)))return ENOMEM;
+		return sort_options(u,m,m->options,error,len);
+	}
+	if(c->kind!=CFG_LIST)FAIL("%s: options is a string or a list",u->name);
+	if(!(text=calloc(1,OPTIONS_MAX)))return ENOMEM;
+	m->options=text;
+	for(size_t i=0;i<c->count;i++){
+		if(!option_text(c->items[i],item,sizeof(item)))FAIL("%s: option %zu is no key or key=value",u->name,i+1);
+		if(used+strlen(item)+2>=OPTIONS_MAX)FAIL("%s: options are too long",u->name);
+		used+=(size_t)snprintf(text+used,OPTIONS_MAX-used,"%s%s",used?",":"",item);
+	}
+	return sort_options(u,m,text,error,len);
+}
+
+// an absolute path with no . or .. and no doubled or trailing slashes; false for one that is not absolute
+static bool normalize(const char*path,char*out,size_t len){
+	size_t at=0;
+	if(path[0]!='/'||strlen(path)>=len)return false;
+	out[0]=0;
+	for(const char*p=path;*p;){
+		const char*end;
+		size_t n;
+		while(*p=='/')p++;
+		if(!*p)break;
+		end=strchr(p,'/')?:p+strlen(p);
+		n=(size_t)(end-p);
+		if(n==2&&p[0]=='.'&&p[1]=='.'){
+			while(at>0&&out[at-1]!='/')at--;
+			if(at>0)at--;
+			out[at]=0;
+		}else if(n!=1||p[0]!='.'){
+			out[at++]='/';
+			memcpy(out+at,p,n);
+			at+=n;
+			out[at]=0;
+		}
+		p=end;
+	}
+	if(!at)snprintf(out,len,"/");
+	return true;
+}
+
+static int mount_parse(unit*u,const cfg*c,char*error,size_t len){
+	mnt*m;
+	char path[1024];
+	int r;
+	if(!c||c->kind!=CFG_MAP)FAIL("%s: a mount needs a mount: map",u->name);
+	if(!(m=calloc(1,sizeof(*m))))return ENOMEM;
+	u->data=m;
+	for(size_t i=0;i<c->count;i++){
+		const char*key=c->keys[i];
+		const cfg*v=c->items[i];
+		if(!strcmp(key,"source")){
+			if(!cfg_str(v)||!*cfg_str(v))FAIL("%s: source is what to mount",u->name);
+			if(!(m->source=strdup(cfg_str(v))))return ENOMEM;
+		}else if(!strcmp(key,"target")){
+			if(!cfg_str(v)||!normalize(cfg_str(v),path,sizeof(path)))FAIL("%s: target is an absolute path",u->name);
+			if(!strcmp(path,"/"))FAIL("%s: / is not a mount unit's to mount",u->name);
+			if(!(m->target=strdup(path)))return ENOMEM;
+		}else if(!strcmp(key,"fstype")){
+			if(v->kind==CFG_NULL)continue;
+			if(!cfg_str(v))FAIL("%s: fstype is a file system type",u->name);
+			if(*cfg_str(v)&&!(m->fstype=strdup(cfg_str(v))))return ENOMEM;
+		}else if(!strcmp(key,"options")){
+			if((r=parse_options(u,m,v,error,len)))return r;
+		}else FAIL("%s: a mount has no %s",u->name,key);
+	}
+	if(!m->source)FAIL("%s: a mount needs a source",u->name);
+	if(!m->target)FAIL("%s: a mount needs a target",u->name);
+	return 0;
+}
+
+/* ---------------------------------------------------------------- the ops */
+
+static int mount_start(unit*u){
+	mnt*m=MNT(u);
+	int r;
+	if((r=mkdir_p(m->target,0755))){
+		unit_set_reason(u,"cannot make %s: %s",m->target,strerror(r));
+		return r;
+	}
+	if(mount(m->source,m->target,m->fstype,m->flags,m->data)<0){
+		r=errno;
+		if(m->data)unit_set_reason(u,"mounting %s on %s with %s: %s",m->source,m->target,m->data,strerror(r));
+		else unit_set_reason(u,"mounting %s on %s: %s",m->source,m->target,strerror(r));
+		return r;
+	}
+	mgr_log(LOG_DEBUG,"%s: mounted %s on %s",u->name,m->source,m->target);
+	unit_set_active(u,STAT_RUNNING);
+	return 0;
+}
+
+static void mount_stop(unit*u){
+	mnt*m=MNT(u);
+	char reason[256];
+	// the kernel takes no flags but none
+	if(umount2(m->target,0)<0){
+		// not a mount point any more: gone already, by someone else
+		if(errno==EINVAL||errno==ENOENT){
+			unit_set_stopped(u,RES_SUCCESS,NULL);
+			return;
+		}
+		snprintf(reason,sizeof(reason),"cannot unmount %s: %s",m->target,strerror(errno));
+		unit_set_stopped(u,RES_FAILED,reason);
+		return;
+	}
+	unit_set_stopped(u,RES_SUCCESS,NULL);
+}
+
+static void mount_describe(unit*u,void*writer){
+	ipcbus_writer*w=writer;
+	mnt*m=MNT(u);
+	ipcbus_write_key(w,"source");
+	ipcbus_write_string(w,m->source);
+	ipcbus_write_key(w,"target");
+	ipcbus_write_string(w,m->target);
+	ipcbus_write_key(w,"fstype");
+	ipcbus_write_string(w,m->fstype?:"");
+	ipcbus_write_key(w,"options");
+	ipcbus_write_string(w,m->options?:"");
+}
+
+const unit_ops mount_ops={
+	.parse=mount_parse,
+	.start=mount_start,
+	.stop=mount_stop,
+	.describe=mount_describe,
+	.free=mount_free,
+};

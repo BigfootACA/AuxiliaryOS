@@ -1,0 +1,7 @@
+name: test-socket
+type: socket
+description: Starts test-echo for a connection to /run/test-socket
+socket:
+  service: test-echo
+  listen: unix:///run/test-socket
+  accept: true

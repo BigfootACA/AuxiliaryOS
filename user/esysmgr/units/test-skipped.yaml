@@ -1,0 +1,10 @@
+name: test-skipped
+type: service
+description: Never runs, as what it needs is not there
+conditions:
+  path-exists: /there/is/no/such/path
+service:
+  mode: once
+  actions:
+    start:
+      command: /bin/true

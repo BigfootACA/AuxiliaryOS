@@ -1,0 +1,495 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * The control interface, on IPCBUS at ESYSMGR_BUS_PATH
+ *
+ *   List                       anyone: [{name, type, status, result,
+ *                              description, wanted}, ...]
+ *   Get {name}                 anyone: {name, type, status, result, reason,
+ *                              description, source, since (ms ago), wanted,
+ *                              restarting, deps: {after, wants, requires,
+ *                              conflicts, before, wanted-by, required-by},
+ *                              and what the unit's type describes}
+ *   Start, Stop, Restart,
+ *   Reload {name}              root: answered once the job is queued
+ *   Enable, Disable {name}     root: links it as its install: says, and loads
+ *   DaemonReload               root: reads the unit files again
+ *   Shutdown {action}          root: poweroff, reboot or halt
+ *   UnitChanged                a channel: {name, status, result} on every change
+ *
+ * Every answer's status is 0 or a negative errno; a failure is an error
+ * answer named org.auxiliaryos.esysmgr.Error.*, with a message for people.
+ * The kernel keeps the root methods from anyone else, and they check the
+ * caller once more themselves.
+ *
+ * A service with bus-activate is the activator of each prefix it names: a
+ * call nobody serves under one starts it, and the callers wait for it. One
+ * that fails to start has them fail at once instead of waiting it out.
+ */
+#include<errno.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/epoll.h>
+#include<ipcbus.h>
+#include"esysmgr.h"
+
+#define ERROR_PREFIX "org.auxiliaryos.esysmgr.Error."
+
+// a prefix a service is started for
+typedef struct activator{
+	list node;
+	char*unit;
+	char*prefix;
+	int handle;
+}activator;
+
+// a call waiting for a unit an activator started
+typedef struct activation{
+	list node;
+	int handle;
+	char*unit;
+	char*path;
+	char*name;
+}activation;
+
+static int bus=-1;
+static int changed=-1;
+static list_queue activators=list_queue_initiator;
+static list_queue activations=list_queue_initiator;
+
+/* ---------------------------------------------------------------- answers */
+
+static int32_t reply_error(ipcbus_call*call,int e,const char*message){
+	const char*name;
+	switch(e){
+		case ENOENT:name=ERROR_PREFIX "NoSuchUnit";break;
+		case EINVAL:name=ERROR_PREFIX "InvalidArguments";break;
+		case EACCES:
+		case EPERM:name=ERROR_PREFIX "AccessDenied";break;
+		case ENOTSUP:name=ERROR_PREFIX "NotSupported";break;
+		case EAGAIN:name=ERROR_PREFIX "NotActive";break;
+		case EBUSY:name=ERROR_PREFIX "Busy";break;
+		case ESHUTDOWN:name=ERROR_PREFIX "ShuttingDown";break;
+		case ENOMEM:name=ERROR_PREFIX "NoMemory";break;
+		default:name=ERROR_PREFIX "Failed";break;
+	}
+	ipcbus_reply_error(call,-e,name,message&&*message?message:strerror(e));
+	return -e;
+}
+
+static int32_t reply_writer(ipcbus_call*call,ipcbus_writer*w){
+	int32_t r;
+	// what could not be written cannot be sent either
+	if(w->error)r=reply_error(call,w->error,NULL);
+	else if(ipcbus_reply_writer(call,0,w)<0)r=-errno;
+	else r=0;
+	ipcbus_writer_fini(w);
+	return r;
+}
+
+static void write_string(ipcbus_writer*w,const char*key,const char*value){
+	ipcbus_write_key(w,key);
+	if(value)ipcbus_write_string(w,value);
+	else ipcbus_write_null(w);
+}
+
+// the unit the request {name} names; NULL with the answer given when there is none
+static unit*request_unit(ipcbus_call*call,const ipcbus_message*msg,const char**name){
+	unit*u;
+	char text[300];
+	*name=ipcbus_view_string(ipcbus_view_get(msg->value,"name"),NULL);
+	if(!*name){
+		reply_error(call,EINVAL,"the request is {name: a unit}");
+		return NULL;
+	}
+	if(!(u=unit_find(*name))){
+		snprintf(text,sizeof(text),"no unit %s",*name);
+		reply_error(call,ENOENT,text);
+	}
+	return u;
+}
+
+// root's methods answer anyone else no, whatever permissions the kernel was given
+static bool from_root(ipcbus_call*call,const ipcbus_message*msg){
+	if(!msg->uid)return true;
+	reply_error(call,EACCES,"only root may do that");
+	return false;
+}
+
+/* ------------------------------------------------------- anyone's methods */
+
+static int32_t on_list(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_writer w;
+	(void)b;(void)msg;(void)ud;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_array_begin(&w);
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		ipcbus_write_map_begin(&w);
+		write_string(&w,"name",u->name);
+		write_string(&w,"type",unit_type_name(u->type));
+		write_string(&w,"status",unit_status_name(u->status));
+		write_string(&w,"result",unit_result_name(u->result));
+		write_string(&w,"description",u->description);
+		ipcbus_write_key(&w,"wanted");
+		ipcbus_write_bool(&w,u->wanted);
+		ipcbus_write_map_end(&w);
+	}
+	ipcbus_write_array_end(&w);
+	return reply_writer(call,&w);
+}
+
+static void write_deps(ipcbus_writer*w,unit*u,const char*key,dep_kind kind,bool reverse){
+	size_t n=unit_deps(u,kind,reverse,NULL,0);
+	unit**others=n?calloc(n,sizeof(*others)):NULL;
+	ipcbus_write_key(w,key);
+	ipcbus_write_array_begin(w);
+	if(others){
+		n=unit_deps(u,kind,reverse,others,n);
+		for(size_t i=0;i<n;i++)ipcbus_write_string(w,others[i]->name);
+		free(others);
+	}
+	ipcbus_write_array_end(w);
+}
+
+static int32_t on_get(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	ipcbus_writer w;
+	const char*name;
+	uint64_t now=now_ms();
+	unit*u;
+	(void)b;(void)ud;
+	if(!(u=request_unit(call,msg,&name)))return 0;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	write_string(&w,"name",u->name);
+	write_string(&w,"type",unit_type_name(u->type));
+	write_string(&w,"status",unit_status_name(u->status));
+	write_string(&w,"result",unit_result_name(u->result));
+	write_string(&w,"reason",u->reason);
+	write_string(&w,"description",u->description);
+	write_string(&w,"source",u->source);
+	ipcbus_write_key(&w,"since");
+	ipcbus_write_int(&w,(int64_t)(now>u->since?now-u->since:0));
+	ipcbus_write_key(&w,"wanted");
+	ipcbus_write_bool(&w,u->wanted);
+	ipcbus_write_key(&w,"restarting");
+	ipcbus_write_bool(&w,u->restarting);
+	ipcbus_write_key(&w,"deps");
+	ipcbus_write_map_begin(&w);
+	write_deps(&w,u,"after",DEP_AFTER,false);
+	write_deps(&w,u,"wants",DEP_WANTS,false);
+	write_deps(&w,u,"requires",DEP_REQUIRES,false);
+	write_deps(&w,u,"conflicts",DEP_CONFLICTS,false);
+	write_deps(&w,u,"before",DEP_AFTER,true);
+	write_deps(&w,u,"wanted-by",DEP_WANTS,true);
+	write_deps(&w,u,"required-by",DEP_REQUIRES,true);
+	ipcbus_write_map_end(&w);
+	if(u->ops&&u->ops->describe&&u->data)u->ops->describe(u,&w);
+	ipcbus_write_map_end(&w);
+	return reply_writer(call,&w);
+}
+
+/* --------------------------------------------------------- root's methods */
+
+typedef struct job{
+	const char*method;
+	int(*fn)(unit*u);
+}job;
+
+static const job jobs[]={
+	{"Start",unit_start},{"Stop",unit_stop},{"Restart",unit_restart},{"Reload",unit_reload},
+};
+
+static int32_t on_job(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	const job*j=ud;
+	const char*name;
+	char text[300];
+	unit*u;
+	int e;
+	(void)b;
+	if(!from_root(call,msg)||!(u=request_unit(call,msg,&name)))return 0;
+	// u may be gone once it is done with, as one no file defines any more goes
+	if(!(e=j->fn(u)))return 0;
+	snprintf(text,sizeof(text),"%s: %s",name,
+		e==EAGAIN?"it is not active":e==ENOTSUP?"it cannot be reloaded":strerror(e));
+	return reply_error(call,e,text);
+}
+
+// what Disable and Enable pass unit_enable
+static const bool enabling[2]={false,true};
+
+static int32_t on_enable(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	const char*name=ipcbus_view_string(ipcbus_view_get(msg->value,"name"),NULL);
+	char error[256];
+	int e;
+	(void)b;
+	if(!from_root(call,msg))return 0;
+	if(!name)return reply_error(call,EINVAL,"the request is {name: a unit}");
+	e=unit_enable(name,*(const bool*)ud,error,sizeof(error));
+	// enabling loads the units again, failing or not when they were read
+	bus_sync_activators();
+	return e?reply_error(call,e,error):0;
+}
+
+static int32_t on_daemon_reload(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	char error[256];
+	int e;
+	(void)b;(void)ud;
+	if(!from_root(call,msg))return 0;
+	mgr_log(LOG_NOTICE,"reloading the unit files, as uid %u asked",(unsigned)msg->uid);
+	if((e=load_units(error,sizeof(error)))){
+		mgr_log(LOG_ERR,"the unit files stay as they were: %s",error);
+		return reply_error(call,e,error);
+	}
+	bus_sync_activators();
+	return 0;
+}
+
+static int32_t on_shutdown(int b,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	static const struct{
+		const char*name;
+		shutdown_kind kind;
+	}actions[]={
+		{"poweroff",SHUTDOWN_POWEROFF},{"reboot",SHUTDOWN_REBOOT},{"halt",SHUTDOWN_HALT},
+	};
+	const char*action=ipcbus_view_string(ipcbus_view_get(msg->value,"action"),NULL);
+	(void)b;(void)ud;
+	if(!from_root(call,msg))return 0;
+	for(size_t i=0;action&&i<sizeof(actions)/sizeof(*actions);i++)if(!strcmp(actions[i].name,action)){
+		mgr_log(LOG_NOTICE,"%s, as uid %u asked",action,(unsigned)msg->uid);
+		// answered before anything stops, so the caller hears it
+		ipcbus_reply(call,0,NULL);
+		shutdown_begin(actions[i].kind);
+		return 0;
+	}
+	return reply_error(call,EINVAL,"the request is {action: poweroff, reboot or halt}");
+}
+
+/* ------------------------------------------------------------- activation */
+
+static void activation_free(activation*a){
+	list_queue_remove(&activations,&a->node);
+	free(a->unit);
+	free(a->path);
+	free(a->name);
+	free(a);
+}
+
+// the callers of what waits for unit fail with e
+static void activations_fail(const char*name,int e){
+	for(list*l=activations.head,*next;l;l=next){
+		activation*a=container_of(l,activation,node);
+		next=list_next(l);
+		if(strcmp(a->unit,name))continue;
+		mgr_log(LOG_WARN,"%s: cannot serve %s %s: %s",a->unit,a->path,a->name,strerror(e));
+		(void)ipcbus_activation_failed(a->handle,a->path,a->name,e);
+		activation_free(a);
+	}
+}
+
+static void activations_done(const char*name){
+	for(list*l=activations.head,*next;l;l=next){
+		activation*a=container_of(l,activation,node);
+		next=list_next(l);
+		if(!strcmp(a->unit,name))activation_free(a);
+	}
+}
+
+static activation*activation_add(int handle,const char*name,const char*path,const char*method){
+	activation*a;
+	for(list*l=activations.head;l;l=list_next(l)){
+		a=container_of(l,activation,node);
+		// every call to it asks again; once is enough
+		if(a->handle==handle&&!strcmp(a->path,path)&&!strcmp(a->name,method))return a;
+	}
+	if(!(a=calloc(1,sizeof(*a))))return NULL;
+	a->handle=handle;
+	if(!(a->unit=strdup(name))||!(a->path=strdup(path))||!(a->name=strdup(method))){
+		free(a->unit);
+		free(a->path);
+		free(a->name);
+		free(a);
+		return NULL;
+	}
+	list_queue_push(&activations,&a->node);
+	return a;
+}
+
+static activator*activator_by_handle(int handle){
+	for(list*l=activators.head;l;l=list_next(l)){
+		activator*a=container_of(l,activator,node);
+		if(a->handle==handle)return a;
+	}
+	return NULL;
+}
+
+static void on_activate(int b,int handle,const ipcbus_message*msg,void*ud){
+	// looked up by handle: one closed while its message waited is gone, not freed memory
+	activator*act=activator_by_handle(handle);
+	char*name;
+	unit*u;
+	int e;
+	(void)b;(void)ud;
+	if(msg->type!=IPCBUS_MSG_ACTIVATE||!msg->path||!msg->name||!act)return;
+	if(!(u=unit_find(act->unit))){
+		mgr_log(LOG_WARN,"%s %s: no unit %s to serve it",msg->path,msg->name,act->unit);
+		(void)ipcbus_activation_failed(handle,msg->path,msg->name,ENOENT);
+		return;
+	}
+	// up already: the method is on its way
+	if(unit_active(u))return;
+	mgr_log(LOG_INFO,"%s: starting it for %s %s",u->name,msg->path,msg->name);
+	// kept apart: starting may end with the unit, and act, gone
+	if(!(name=strdup(u->name)))return;
+	// waiting before it starts, so a start that fails at once is heard
+	(void)activation_add(handle,name,msg->path,msg->name);
+	if((e=unit_start(u)))activations_fail(name,e);
+	free(name);
+}
+
+static void activator_free(activator*a){
+	for(list*l=activations.head,*next;l;l=next){
+		activation*w=container_of(l,activation,node);
+		next=list_next(l);
+		if(w->handle==a->handle)activation_free(w);
+	}
+	(void)ipcbus_close(a->handle);
+	list_queue_remove(&activators,&a->node);
+	free(a->unit);
+	free(a->prefix);
+	free(a);
+}
+
+int bus_add_activator(unit*u,const char*prefix){
+	activator*a;
+	int e;
+	if(bus<0)return ENOTCONN;
+	for(list*l=activators.head;l;l=list_next(l)){
+		a=container_of(l,activator,node);
+		if(strcmp(a->prefix,prefix))continue;
+		if(!strcmp(a->unit,u->name))return 0;
+		mgr_log(LOG_WARN,"%s: %s is %s's to activate already",u->name,prefix,a->unit);
+		return EEXIST;
+	}
+	if(!(a=calloc(1,sizeof(*a))))return ENOMEM;
+	if(!(a->unit=strdup(u->name))||!(a->prefix=strdup(prefix))){
+		free(a->unit);
+		free(a);
+		return ENOMEM;
+	}
+	if((a->handle=ipcbus_activator(bus,prefix,on_activate,NULL))<0){
+		e=errno;
+		mgr_log(LOG_WARN,"%s: cannot activate it for %s: %s",u->name,prefix,strerror(e));
+		free(a->unit);
+		free(a->prefix);
+		free(a);
+		return e;
+	}
+	list_queue_push(&activators,&a->node);
+	mgr_log(LOG_DEBUG,"%s: activated for %s",u->name,prefix);
+	return 0;
+}
+
+void bus_remove_activators(unit*u){
+	for(list*l=activators.head,*next;l;l=next){
+		activator*a=container_of(l,activator,node);
+		next=list_next(l);
+		if(!strcmp(a->unit,u->name))activator_free(a);
+	}
+}
+
+// the prefixes u is activated for, as its definition says now or once a reload is in place
+static char**unit_prefixes(unit*u){
+	if(!u->loaded)return NULL;
+	return service_bus_prefixes(u->pending?:u);
+}
+
+void bus_sync_activators(void){
+	// what is no longer asked for goes, and only that: callers waiting on the rest keep waiting
+	for(list*l=activators.head,*next;l;l=next){
+		activator*a=container_of(l,activator,node);
+		unit*u=unit_find(a->unit);
+		next=list_next(l);
+		if(!u||!strv_has(unit_prefixes(u),a->prefix))activator_free(a);
+	}
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		char**prefixes=unit_prefixes(u);
+		for(size_t i=0;prefixes&&prefixes[i];i++)(void)bus_add_activator(u,prefixes[i]);
+	}
+}
+
+/* ---------------------------------------------------------------- changes */
+
+void bus_unit_changed(unit*u){
+	ipcbus_writer w;
+	if(changed>=0){
+		ipcbus_writer_init(&w,NULL,0);
+		ipcbus_write_map_begin(&w);
+		write_string(&w,"name",u->name);
+		write_string(&w,"status",unit_status_name(u->status));
+		write_string(&w,"result",unit_result_name(u->result));
+		ipcbus_write_map_end(&w);
+		if(!w.error)(void)ipcbus_send_channel_writer(changed,&w);
+		ipcbus_writer_fini(&w);
+	}
+	if(!activations.head)return;
+	if(unit_active(u))activations_done(u->name);
+	/*
+	 * Down having failed, or having been skipped, it will not serve what
+	 * it was started for. Down otherwise may be on its way up again, as in
+	 * a restart: its callers wait for it, at worst until their timeout.
+	 */
+	else if(u->status==STAT_STOPPED&&(u->result==RES_FAILED||u->result==RES_SKIPPED))
+		activations_fail(u->name,ECONNREFUSED);
+}
+
+/* -------------------------------------------------------------------- bus */
+
+static void on_bus(void*ctx,uint32_t events){
+	(void)ctx;(void)events;
+	if(ipcbus_poll(bus,0)<0&&errno!=EINTR&&errno!=EAGAIN)
+		mgr_log(LOG_WARN,"IPCBUS: %s",strerror(errno));
+}
+
+static int method(const char*name,ipcbus_method_cb cb,void*ud){
+	if(ipcbus_create_method(bus,ESYSMGR_BUS_PATH,name,cb,ud)>=0)return 0;
+	mgr_log(LOG_ERR,"cannot serve %s %s: %s",ESYSMGR_BUS_PATH,name,strerror(errno));
+	return errno;
+}
+
+int bus_init(void){
+	int e;
+	if(bus>=0)return 0;
+	if((bus=ipcbus_create())<0){
+		e=errno;
+		mgr_log(LOG_ERR,"no IPCBUS: %s",strerror(e));
+		return e;
+	}
+	// nobody else makes names where the manager's are
+	if(ipcbus_set_policy(bus,ESYSMGR_BUS_PATH,0,-1)<0)
+		mgr_log(LOG_WARN,"cannot keep %s to root: %s",ESYSMGR_BUS_PATH,strerror(errno));
+	ipcbus_set_mode(bus,0777);
+	if((e=method("List",on_list,NULL))||(e=method("Get",on_get,NULL)))goto fail;
+	if((changed=ipcbus_create_channel(bus,ESYSMGR_BUS_PATH,"UnitChanged"))<0){
+		e=errno;
+		mgr_log(LOG_ERR,"cannot send %s UnitChanged: %s",ESYSMGR_BUS_PATH,strerror(e));
+		goto fail;
+	}
+	// the kernel refuses these to anyone but root
+	ipcbus_set_mode(bus,0700);
+	for(size_t i=0;i<sizeof(jobs)/sizeof(*jobs);i++)if((e=method(jobs[i].method,on_job,(void*)&jobs[i])))goto fail;
+	if((e=method("Enable",on_enable,(void*)&enabling[1]))||(e=method("Disable",on_enable,(void*)&enabling[0]))||
+		(e=method("DaemonReload",on_daemon_reload,NULL))||(e=method("Shutdown",on_shutdown,NULL)))goto fail;
+	if(!watch_fd(bus,EPOLLIN,on_bus,NULL)){
+		e=ENOMEM;
+		goto fail;
+	}
+	unit_on_change=bus_unit_changed;
+	bus_sync_activators();
+	return 0;
+	fail:
+	ipcbus_destroy(bus);
+	bus=changed=-1;
+	return e;
+}

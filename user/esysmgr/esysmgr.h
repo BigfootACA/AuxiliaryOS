@@ -1,0 +1,347 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * esysmgr: the service manager, which runs as init
+ *
+ * Units come from YAML or JSON files in esysmgr's format: groups that
+ * gather others, services, timers, sockets, mounts, and actions that shut
+ * the system down. Each has a status, and what it requires, wants, comes
+ * after and conflicts with decides when it may start and what stops with
+ * it. One epoll loop waits for everything: children ending and signals
+ * through a signalfd, deadlines through a timerfd, each service's control
+ * group through its cgroup.events, sockets, logs, and IPCBUS, which is
+ * how esysctl and anyone else talk to it.
+ */
+#ifndef ESYSMGR_H
+#define ESYSMGR_H
+#include<stdint.h>
+#include<stdbool.h>
+#include<stddef.h>
+#include<sys/types.h>
+#include<list.h>
+
+#define ESYSMGR_BUS_PATH "/system/esysmgr"
+// where each unit's control group is
+#define ESYSMGR_CGROUP "/sys/fs/cgroup/esysmgr"
+
+/* ------------------------------------------------------------- config tree */
+
+// a parsed YAML or JSON document, whichever it came from
+typedef enum cfg_kind{
+	CFG_NULL,
+	CFG_SCALAR,
+	CFG_LIST,
+	CFG_MAP,
+}cfg_kind;
+
+typedef struct cfg cfg;
+struct cfg{
+	cfg_kind kind;
+	// a scalar's text; a map's keys go with items
+	char*value;
+	size_t count;
+	char**keys;
+	cfg**items;
+	// where it came from, for messages
+	int line;
+};
+
+// cfg.c: the document in a file, by its extension; NULL with *error saying why
+extern cfg*cfg_load_file(const char*path,char*error,size_t len);
+extern cfg*cfg_load_yaml(const char*text,size_t len,char*error,size_t elen);
+extern void cfg_free(cfg*c);
+extern cfg*cfg_dup(const cfg*c);
+// drop-ins: what over says goes into base, maps merged key by key
+extern void cfg_merge(cfg*base,const cfg*over);
+extern const cfg*cfg_get(const cfg*map,const char*key);
+extern const char*cfg_str(const cfg*c);
+// a scalar as a bool, a number, or seconds that may have a fraction; false when it is none
+extern bool cfg_bool(const cfg*c,bool*out);
+extern bool cfg_long(const cfg*c,long*out);
+extern bool cfg_seconds(const cfg*c,uint64_t*ms);
+// a scalar or a list of scalars as strings, NULL terminated, duplicated
+extern char**cfg_strings(const cfg*c);
+
+/* -------------------------------------------------------------- utilities */
+
+extern void strv_free(char**v);
+extern size_t strv_len(char*const*v);
+extern char**strv_add(char**v,const char*s);
+extern bool strv_has(char*const*v,const char*s);
+// a command line split the way a shell would, quotes and backslashes and all
+extern char**split_command(const char*text);
+extern int mkdir_p(const char*path,mode_t mode);
+extern char*read_text(const char*path,size_t*len);
+extern int write_text(const char*path,const char*text);
+// the names in a folder, sorted, NULL for a folder that is not there
+extern char**list_dir(const char*path);
+extern uint64_t now_ms(void);
+// a user or group by name or number, its home and supplementary groups with users
+extern int lookup_user(const char*name,uid_t*uid,gid_t*gid,char**home);
+extern int lookup_group(const char*name,gid_t*gid);
+extern int user_groups(const char*user,gid_t primary,gid_t*groups,size_t cap,size_t*count);
+extern int signal_number(const char*name);
+extern const char*signal_name(int sig);
+
+// log.c: to the kernel log, and the console while it is early
+#define LOG_ERR    3
+#define LOG_WARN   4
+#define LOG_NOTICE 5
+#define LOG_INFO   6
+#define LOG_DEBUG  7
+extern void mgr_log(int level,const char*fmt,...) __attribute__((format(printf,2,3)));
+extern void log_init(void);
+// a line a service wrote, as its own record in the kernel log
+extern void log_service_line(const char*unit,pid_t pid,const char*line,size_t len);
+
+/* --------------------------------------------------------------- the loop */
+
+typedef void(*watch_fn)(void*ctx,uint32_t events);
+typedef struct watch watch;
+// loop.c: call fn whenever fd has events (EPOLL*), until unwatched
+extern watch*watch_fd(int fd,uint32_t events,watch_fn fn,void*ctx);
+extern void unwatch(watch*w);
+
+typedef struct mgr_timer mgr_timer;
+typedef void(*timer_fn)(mgr_timer*t);
+struct mgr_timer{
+	list node;
+	bool armed;
+	// monotonic milliseconds
+	uint64_t due;
+	timer_fn fn;
+	void*ctx;
+};
+extern void timer_arm(mgr_timer*t,uint64_t due);
+extern void timer_arm_in(mgr_timer*t,uint64_t ms);
+extern void timer_cancel(mgr_timer*t);
+
+extern int loop_init(void);
+// one round: wait for something, up to timeout_ms, and handle it
+extern void loop_run_once(int timeout_ms);
+// a child ended: who and how, for whoever started it
+typedef void(*child_fn)(void*ctx,pid_t pid,int status);
+extern void child_watch(pid_t pid,child_fn fn,void*ctx);
+extern void child_unwatch(pid_t pid);
+// what the signalfd delivers besides SIGCHLD
+extern void loop_on_signal(void(*fn)(int sig));
+
+/* ------------------------------------------------------------------ units */
+
+typedef enum unit_type{
+	UNIT_GROUP,
+	UNIT_ACTION,
+	UNIT_SERVICE,
+	UNIT_MOUNT,
+	UNIT_TIMER,
+	UNIT_SOCKET,
+	UNIT_TYPES,
+}unit_type;
+
+typedef enum unit_status{
+	STAT_STOPPED,
+	STAT_START_WAITING,
+	STAT_STARTING,
+	// done and inactive, as a group or a service run once
+	STAT_STARTED,
+	// a process or resource is there
+	STAT_RUNNING,
+	STAT_STOP_WAITING,
+	STAT_STOPPING,
+	STAT_COUNT,
+}unit_status;
+
+typedef enum unit_result{
+	RES_NONE,
+	RES_SUCCESS,
+	RES_FAILED,
+	// its conditions did not hold, which counts as done
+	RES_SKIPPED,
+}unit_result;
+
+typedef enum restart_mode{
+	RESTART_NONE,
+	RESTART_ALWAYS,
+	RESTART_FAILED,
+	RESTART_SUCCESS,
+}restart_mode;
+
+// what a dependency says, from the unit that has it to the one it names
+typedef enum dep_kind{
+	DEP_AFTER,
+	DEP_WANTS,
+	DEP_REQUIRES,
+	DEP_CONFLICTS,
+	DEP_KINDS,
+}dep_kind;
+
+typedef struct unit unit;
+
+typedef struct unit_ops{
+	// the type's section of a unit file, once the common keys are read
+	int(*parse)(unit*u,const cfg*section,char*error,size_t len);
+	// begin starting, and stopping: the unit calls unit_active or unit_stopped when done
+	int(*start)(unit*u);
+	void(*stop)(unit*u);
+	// reload in place, ENOTSUP when it cannot
+	int(*reload)(unit*u);
+	// what status shows besides the common fields, as key and value pairs
+	void(*describe)(unit*u,void*writer);
+	void(*free)(unit*u);
+}unit_ops;
+
+typedef struct dep{
+	list node;
+	char*from;
+	char*to;
+	dep_kind kind;
+	// from a link folder rather than the unit file, which reload keeps apart
+	bool link;
+	// the unit whose file, or link folder, said it
+	char*origin;
+}dep;
+
+struct unit{
+	list node;
+	char*name;
+	unit_type type;
+	const unit_ops*ops;
+	char*description;
+	// the file it came from, NULL for a built in one
+	char*source;
+	restart_mode restart;
+	// restarts allowed within interval, 0 for any number; delay before one
+	unsigned restart_limit;
+	uint64_t restart_interval;
+	uint64_t restart_delay;
+	// 0 for none
+	uint64_t timeout_start;
+	uint64_t timeout_stop;
+	uint64_t timeout_running;
+	// started only when these exist, rechecked every condition_retry ms when given
+	char**cond_path_exists;
+	char**cond_path_not_exists;
+	char**cond_char_device;
+	char**cond_directory;
+	uint64_t condition_retry;
+	// what enable links it into
+	char**install_wanted_by;
+	char**install_required_by;
+
+	unit_status status;
+	unit_result result;
+	// why it last failed, for status
+	char*reason;
+	uint64_t since;
+	// asked to be up, and kept so by restarts
+	bool wanted;
+	// stopping as part of a restart, or asked to start while stopping
+	bool restart_after_stop;
+	// stopping because it did not start in time: it failed
+	bool failing;
+	// a restart is due at restart_timer
+	bool restarting;
+	uint64_t restart_times[16];
+	unsigned restart_count;
+	mgr_timer restart_timer;
+	mgr_timer timeout_timer;
+	mgr_timer condition_timer;
+	// staged by a reload, put in place while the unit is inactive
+	unit*pending;
+	// seen in the latest load
+	bool loaded;
+	void*data;
+};
+
+// unit.c
+extern list_queue units;
+extern list_queue deps;
+extern unit*unit_find(const char*name);
+extern const char*unit_type_name(unit_type type);
+extern bool unit_type_parse(const char*name,unit_type*type);
+extern const char*unit_status_name(unit_status status);
+extern const char*unit_result_name(unit_result result);
+extern bool unit_active(const unit*u);
+extern bool unit_inactive(const unit*u);
+// ask for a unit to be started or stopped, with what goes along: 0, or an errno
+extern int unit_start(unit*u);
+extern int unit_stop(unit*u);
+extern int unit_restart(unit*u);
+extern int unit_reload(unit*u);
+// from a type: starting is done (RUNNING or STARTED), or the unit is down with result
+extern void unit_set_active(unit*u,unit_status status);
+extern void unit_set_stopped(unit*u,unit_result result,const char*reason);
+// the unit is going down by itself, as a service whose process ended: stop it from now
+extern void unit_set_stopping(unit*u);
+extern void unit_set_reason(unit*u,const char*fmt,...) __attribute__((format(printf,2,3)));
+// work through every unit waiting for something, until nothing moves
+extern void unit_dispatch(void);
+extern void unit_free(unit*u);
+// the defaults and timers of a unit just made
+extern void unit_init(unit*u);
+// put the definition a reload staged in place, the unit being down
+extern void unit_apply_pending(unit*u);
+// whom a unit names in its deps of a kind, or who names it
+extern size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t cap);
+// a unit changed status: to whoever listens
+extern void (*unit_on_change)(unit*u);
+
+// load.c
+extern int load_units(char*error,size_t len);
+extern int unit_enable(const char*name,bool enable,char*error,size_t len);
+
+// the types
+extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops;
+
+// service.c: what a socket hands to its service
+extern int service_attach_socket(unit*service,unit*socket);
+extern void service_detach_socket(unit*service,unit*socket);
+// socket.c: listen again once its service is down
+extern void socket_service_stopped(unit*socket);
+// the listening descriptors a socket hands its service, and a connection it accepted for it, -1 for none
+extern size_t socket_fds(unit*socket,int*out,size_t cap);
+extern int socket_take_connection(unit*socket);
+// service.c: the prefixes a service is started for when an IPCBUS method under one is called
+extern char**service_bus_prefixes(unit*u);
+// timer.c and socket.c: what they start
+extern const char*timer_target(unit*u);
+extern const char*socket_target(unit*u);
+
+/* -------------------------------------------------------------- the system */
+
+typedef enum shutdown_kind{
+	SHUTDOWN_NONE,
+	SHUTDOWN_POWEROFF,
+	SHUTDOWN_REBOOT,
+	SHUTDOWN_HALT,
+}shutdown_kind;
+
+// shutdown.c: stop everything and end the system; true once it began
+extern void shutdown_begin(shutdown_kind kind);
+extern bool shutting_down(void);
+extern void shutdown_dispatch(void);
+extern const char*shutdown_kind_name(shutdown_kind kind);
+
+// bus.c: the control interface, and starting a unit when its IPCBUS method is called
+extern int bus_init(void);
+extern void bus_unit_changed(unit*u);
+extern int bus_add_activator(unit*u,const char*prefix);
+extern void bus_remove_activators(unit*u);
+// after a load: every service's bus-activate prefixes, and no others, have an activator
+extern void bus_sync_activators(void);
+
+// cgroup.c: a unit's control group and what is in it
+typedef struct cgroup_watch cgroup_watch;
+typedef void(*cgroup_empty_fn)(void*ctx);
+extern cgroup_watch*cgroup_open(const char*name,cgroup_empty_fn empty,void*ctx);
+extern void cgroup_close(cgroup_watch*cg);
+extern const char*cgroup_path(const cgroup_watch*cg);
+extern bool cgroup_populated(cgroup_watch*cg);
+extern size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap);
+extern int cgroup_signal(cgroup_watch*cg,int sig);
+extern int cgroup_kill_all(cgroup_watch*cg);
+
+// main.c
+extern bool test_mode;
+extern char**base_environ;
+
+#endif

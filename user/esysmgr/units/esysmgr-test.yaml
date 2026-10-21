@@ -1,0 +1,15 @@
+# Run only when the kernel boots with esysmgr_test: the manager checks
+# itself through ktest, then powers the system off.
+name: esysmgr-test
+type: service
+description: The service manager's own test
+after:
+  - default
+timeout:
+  starting: 300
+service:
+  mode: once
+  console: path
+  actions:
+    start:
+      command: /bin/ktest --esysmgr

@@ -5,6 +5,7 @@ target-user-ktest += $(O)/user/ktest/creds.c.o
 target-user-ktest += $(O)/user/ktest/fsperm.c.o
 target-user-ktest += $(O)/user/ktest/procctl.c.o
 target-user-ktest += $(O)/user/ktest/cgroup.c.o
+target-user-ktest += $(O)/user/ktest/esysmgr.c.o
 ifeq ($(ARCH),arm64)
 target-user-ktest += $(O)/user/ktest/tls-schedule.c.o
 endif

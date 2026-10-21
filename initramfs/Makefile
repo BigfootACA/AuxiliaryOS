@@ -12,6 +12,11 @@ initramfs-deps := \
 	$(initramfs-kexec-deps) \
 	$(O)/user/efi.stripped.elf \
 	$(O)/user/kinit.stripped.elf \
+	$(O)/user/esysmgr.stripped.elf \
+	$(O)/user/esysctl.stripped.elf \
+	$(O)/user/libyaml.stripped.so \
+	$(O)/user/libcjson.stripped.so \
+	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json) \
 	$(O)/user/ktest.stripped.elf \
 	$(O)/user/ktools.stripped.elf \
 	$(O)/user/perf.stripped.elf \
@@ -59,7 +64,12 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@mkdir -p $(INITRAMFS_DIR)/sbin
 	@mkdir -p $(INITRAMFS_DIR)/tmp
 	@mkdir -p $(INITRAMFS_DIR)/usr/share/icons/auxiliaryos
-	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/init
+	@cp $(O)/user/esysmgr.stripped.elf $(INITRAMFS_DIR)/init
+	@ln -s ../init $(INITRAMFS_DIR)/sbin/esysmgr
+	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/sbin/kinit
+	@cp $(O)/user/esysctl.stripped.elf $(INITRAMFS_DIR)/bin/esysctl
+	@mkdir -p $(INITRAMFS_DIR)/usr/lib/esysmgr/units $(INITRAMFS_DIR)/etc/esysmgr/units
+	@cp $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json $(INITRAMFS_DIR)/usr/lib/esysmgr/units/
 	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest
 	@cp $(O)/user/efi.stripped.elf $(INITRAMFS_DIR)/bin/efi
 	@cp $(O)/user/ktools.stripped.elf $(INITRAMFS_DIR)/bin/ktools
@@ -112,9 +122,12 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/libc.stripped.so $(INITRAMFS_DIR)/lib/libc.so
 	@cp $(O)/user/liblvgl.stripped.so $(INITRAMFS_DIR)/lib/liblvgl.so
 	@cp $(O)/user/libgui.stripped.so $(INITRAMFS_DIR)/lib/libgui.so
+	@cp $(O)/user/libyaml.stripped.so $(INITRAMFS_DIR)/lib/libyaml.so
+	@cp $(O)/user/libcjson.stripped.so $(INITRAMFS_DIR)/lib/libcjson.so
 	@printf 'Welcome to AuxiliaryOS\n' > $(INITRAMFS_DIR)/etc/motd
 	@ln -s motd $(INITRAMFS_DIR)/etc/motd.link
 	@printf 'root::0:0:root:/:/bin/sh\n' > $(INITRAMFS_DIR)/etc/passwd
+	@printf 'root:x:0:\n' > $(INITRAMFS_DIR)/etc/group
 	@printf '\\s \\r (\\n)\n\n' > $(INITRAMFS_DIR)/etc/issue
 	@printf 'PATH=/bin:/sbin\nHOME=/\nTERM=linux\n' > $(INITRAMFS_DIR)/etc/profile
 	@(cd $(INITRAMFS_DIR) && \

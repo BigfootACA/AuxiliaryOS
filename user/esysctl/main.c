@@ -1,0 +1,295 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * esysctl: what esysmgr's units are doing, and asking it to change that
+ *
+ *   esysctl list                   one unit a line: name type status result description
+ *   esysctl status NAME            all esysmgr says of one unit
+ *   esysctl start|stop|restart|reload|enable|disable NAME...
+ *   esysctl daemon-reload          read the unit files again
+ *   esysctl poweroff|reboot|halt
+ *
+ * Everything goes through esysmgr's methods on IPCBUS at /system/esysmgr,
+ * which answer once a job is queued, not when it is done. Only root may
+ * change anything: the kernel refuses anyone else. Exits 0 when all went
+ * well, else 1, having said why.
+ */
+#include<errno.h>
+#include<stdio.h>
+#include<string.h>
+#include<ipcbus.h>
+
+#define ESYSMGR_BUS_PATH "/system/esysmgr"
+
+// what each command asks for, and of how many units
+typedef enum args{
+	ARGS_NONE,
+	ARGS_ONE,
+	ARGS_MANY,
+}args;
+
+typedef struct command{
+	const char*name;
+	const char*method;
+	args args;
+	// the request's key, and its value for those taking no unit
+	const char*key;
+	const char*value;
+}command;
+
+static const command commands[]={
+	{"list","List",ARGS_NONE,NULL,NULL},
+	{"status","Get",ARGS_ONE,"name",NULL},
+	{"start","Start",ARGS_MANY,"name",NULL},
+	{"stop","Stop",ARGS_MANY,"name",NULL},
+	{"restart","Restart",ARGS_MANY,"name",NULL},
+	{"reload","Reload",ARGS_MANY,"name",NULL},
+	{"enable","Enable",ARGS_MANY,"name",NULL},
+	{"disable","Disable",ARGS_MANY,"name",NULL},
+	{"daemon-reload","DaemonReload",ARGS_NONE,NULL,NULL},
+	{"poweroff","Shutdown",ARGS_NONE,"action","poweroff"},
+	{"reboot","Shutdown",ARGS_NONE,"action","reboot"},
+	{"halt","Shutdown",ARGS_NONE,"action","halt"},
+};
+
+static void usage(FILE*f){
+	fputs("usage: esysctl COMMAND [NAME...]\n"
+		"\n"
+		"  list                       every unit: name type status result description\n"
+		"  status NAME                all there is to say of a unit\n"
+		"  start NAME...              start units, and what they require and want\n"
+		"  stop NAME...               stop units, and what requires them\n"
+		"  restart NAME...            stop and start units\n"
+		"  reload NAME...             have units reload what they run with\n"
+		"  enable NAME...             link units where their install: says\n"
+		"  disable NAME...            take those links away\n"
+		"  daemon-reload              read the unit files again\n"
+		"  poweroff, reboot, halt     stop everything and end the system\n"
+		"  --help                     this\n"
+		"\n"
+		"Jobs are queued, not waited for: status says how they went.\n",f);
+}
+
+/*
+ * Call method with {key: value}, or nothing when key is NULL. 0 with the
+ * answer in res, to be released; 1, having said why, when the call or the
+ * answer failed.
+ */
+static int call(int bus,const char*method,const char*key,const char*value,ipcbus_result*res){
+	const char*message=NULL;
+	ipcbus_writer w;
+	int r,e;
+	*res=(ipcbus_result){0};
+	ipcbus_writer_init(&w,NULL,0);
+	if(key){
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,key);
+		ipcbus_write_string(&w,value);
+		ipcbus_write_map_end(&w);
+	}
+	r=ipcbus_call_method_writer(bus,ESYSMGR_BUS_PATH,method,&w,res);
+	e=errno;
+	ipcbus_writer_fini(&w);
+	if(r<0){
+		switch(e){
+			case EACCES:
+			case EPERM:
+				fprintf(stderr,"esysctl: %s%s%s: permission denied, only root may do that\n",method,value?" ":"",value?:"");
+				break;
+			case ENOENT:
+				fprintf(stderr,"esysctl: esysmgr is not there to answer %s %s\n",ESYSMGR_BUS_PATH,method);
+				break;
+			case ETIMEDOUT:
+				fprintf(stderr,"esysctl: esysmgr did not answer %s in time\n",method);
+				break;
+			default:
+				fprintf(stderr,"esysctl: %s: %s\n",method,strerror(e));
+		}
+		return 1;
+	}
+	if(res->status<0){
+		// esysmgr's error answers carry a message for people; the status says the rest
+		if(ipcbus_error_name(res->value,res->flags,&message)&&message)fprintf(stderr,"esysctl: %s\n",message);
+		else fprintf(stderr,"esysctl: %s%s%s: %s\n",method,value?" ":"",value?:"",strerror((int)-res->status));
+		ipcbus_result_release(bus,res);
+		return 1;
+	}
+	return 0;
+}
+
+static const char*string_of(ipcbus_view map,const char*key){
+	const char*s=ipcbus_view_string(ipcbus_view_get(map,key),NULL);
+	return s&&*s?s:"-";
+}
+
+/* ------------------------------------------------------------------- list */
+
+static int do_list(int bus){
+	ipcbus_result res;
+	size_t n;
+	if(call(bus,"List",NULL,NULL,&res))return 1;
+	n=ipcbus_view_count(res.value);
+	for(size_t i=0;i<n;i++){
+		ipcbus_view u=ipcbus_view_at(res.value,i);
+		printf("%-24s %-8s %-13s %-8s %s\n",string_of(u,"name"),string_of(u,"type"),
+			string_of(u,"status"),string_of(u,"result"),string_of(u,"description"));
+	}
+	ipcbus_result_release(bus,&res);
+	return 0;
+}
+
+/* ----------------------------------------------------------------- status */
+
+// a value as plain text: arrays as their elements with spaces between
+static void print_value(ipcbus_view v,unsigned depth){
+	const char*s;
+	int64_t i;
+	double d;
+	bool b;
+	size_t n;
+	switch(ipcbus_view_type(v)){
+		case IPCBUS_TYPE_STRING:
+			s=ipcbus_view_string(v,NULL);
+			fputs(s&&*s?s:"-",stdout);
+			break;
+		case IPCBUS_TYPE_INTEGER:
+			if(ipcbus_view_int(v,&i))printf("%lld",(long long)i);
+			break;
+		case IPCBUS_TYPE_NUMBER:
+			if(ipcbus_view_number(v,&d))printf("%g",d);
+			break;
+		case IPCBUS_TYPE_BOOL:
+			if(ipcbus_view_bool(v,&b))fputs(b?"yes":"no",stdout);
+			break;
+		case IPCBUS_TYPE_ARRAY:
+			n=ipcbus_view_count(v);
+			if(!n)fputs("-",stdout);
+			for(size_t k=0;k<n&&depth<8;k++){
+				if(k)putchar(' ');
+				print_value(ipcbus_view_at(v,k),depth+1);
+			}
+			break;
+		case IPCBUS_TYPE_MAP:
+			n=ipcbus_view_count(v);
+			for(size_t k=0;k<n&&depth<8;k++){
+				printf("%s%s=",k?" ":"",ipcbus_view_key_at(v,k,NULL));
+				print_value(ipcbus_view_at(v,k),depth+1);
+			}
+			break;
+		default:
+			fputs("-",stdout);
+	}
+}
+
+static void field(const char*label,ipcbus_view v){
+	printf("%13s: ",label);
+	print_value(v,0);
+	putchar('\n');
+}
+
+// milliseconds as people read them
+static void print_age(int64_t ms){
+	long long s;
+	if(ms<0)ms=0;
+	s=(long long)(ms/1000);
+	if(s>=86400)printf("%lldd %lldh",s/86400,s%86400/3600);
+	else if(s>=3600)printf("%lldh %lldmin",s/3600,s%3600/60);
+	else if(s>=60)printf("%lldmin %llds",s/60,s%60);
+	else printf("%lld.%03llds",(long long)(ms/1000),(long long)(ms%1000));
+}
+
+// what Get answers that status shows in its own way
+static const char*const common_keys[]={
+	"name","type","status","result","reason","description","source","since","wanted","restarting","deps",
+};
+
+static bool common_key(const char*key){
+	for(size_t i=0;i<sizeof(common_keys)/sizeof(*common_keys);i++)if(!strcmp(common_keys[i],key))return true;
+	return false;
+}
+
+static int do_status(int bus,const char*name){
+	static const char*const dep_keys[]={
+		"requires","wants","after","conflicts","required-by","wanted-by","before",
+	};
+	ipcbus_result res;
+	ipcbus_view u,deps,v;
+	const char*reason,*desc;
+	int64_t since;
+	bool b;
+	if(call(bus,"Get","name",name,&res))return 1;
+	u=res.value;
+	desc=ipcbus_view_string(ipcbus_view_get(u,"description"),NULL);
+	printf("%s%s%s\n",string_of(u,"name"),desc&&*desc?" - ":"",desc&&*desc?desc:"");
+	field("type",ipcbus_view_get(u,"type"));
+	printf("%13s: %s (%s)","status",string_of(u,"status"),string_of(u,"result"));
+	if(ipcbus_view_int(ipcbus_view_get(u,"since"),&since)){
+		fputs(" for ",stdout);
+		print_age(since);
+	}
+	putchar('\n');
+	if((reason=ipcbus_view_string(ipcbus_view_get(u,"reason"),NULL))&&*reason)printf("%13s: %s\n","reason",reason);
+	field("source",ipcbus_view_get(u,"source"));
+	if(ipcbus_view_bool(ipcbus_view_get(u,"wanted"),&b)){
+		bool restarting=false;
+		(void)ipcbus_view_bool(ipcbus_view_get(u,"restarting"),&restarting);
+		printf("%13s: %s%s\n","wanted",b?"yes":"no",restarting?", restarting":"");
+	}
+	deps=ipcbus_view_get(u,"deps");
+	for(size_t i=0;i<sizeof(dep_keys)/sizeof(*dep_keys);i++){
+		v=ipcbus_view_get(deps,dep_keys[i]);
+		if(ipcbus_view_count(v))field(dep_keys[i],v);
+	}
+	// whatever the unit's type adds, as it comes
+	for(size_t i=0,n=ipcbus_view_count(u);i<n;i++){
+		const char*key=ipcbus_view_key_at(u,i,NULL);
+		int64_t pid;
+		v=ipcbus_view_at(u,i);
+		if(!key||common_key(key))continue;
+		// no main process is nothing to show
+		if(!strcmp(key,"main-pid")&&ipcbus_view_int(v,&pid)&&!pid)continue;
+		field(key,v);
+	}
+	ipcbus_result_release(bus,&res);
+	return 0;
+}
+
+/* ------------------------------------------------------------------- main */
+
+int main(int argc,char**argv){
+	const command*c=NULL;
+	ipcbus_result res;
+	int bus,r=0;
+	if(argc<2){
+		usage(stderr);
+		return 1;
+	}
+	if(!strcmp(argv[1],"--help")||!strcmp(argv[1],"-h")){
+		usage(stdout);
+		return 0;
+	}
+	for(size_t i=0;i<sizeof(commands)/sizeof(*commands);i++)if(!strcmp(commands[i].name,argv[1]))c=&commands[i];
+	if(!c){
+		fprintf(stderr,"esysctl: there is no command %s; esysctl --help lists them\n",argv[1]);
+		return 1;
+	}
+	if((c->args==ARGS_NONE&&argc!=2)||(c->args==ARGS_ONE&&argc!=3)||(c->args==ARGS_MANY&&argc<3)){
+		fprintf(stderr,"esysctl: %s takes %s\n",c->name,
+			c->args==ARGS_NONE?"no names":c->args==ARGS_ONE?"one unit's name":"units' names");
+		return 1;
+	}
+	if((bus=ipcbus_create())<0){
+		fprintf(stderr,"esysctl: no IPCBUS: %s\n",strerror(errno));
+		return 1;
+	}
+	if(!strcmp(c->method,"List"))r=do_list(bus);
+	else if(!strcmp(c->method,"Get"))r=do_status(bus,argv[2]);
+	else if(c->args==ARGS_NONE){
+		if(!(r=call(bus,c->method,c->key,c->value,&res)))ipcbus_result_release(bus,&res);
+	}else for(int i=2;i<argc;i++){
+		// one that fails does not keep the rest from being asked for
+		if(call(bus,c->method,c->key,argv[i],&res))r=1;
+		else ipcbus_result_release(bus,&res);
+	}
+	ipcbus_destroy(bus);
+	return r;
+}

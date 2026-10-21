@@ -1,0 +1,13 @@
+name: test-crash
+type: service
+description: Fails at once, restarted twice, then given up on
+restart:
+  mode: failed
+  delay: 0.1
+  limit: 2
+  interval: 30
+service:
+  mode: foreground
+  actions:
+    start:
+      execute: [/bin/sh, -c, "exit 3"]

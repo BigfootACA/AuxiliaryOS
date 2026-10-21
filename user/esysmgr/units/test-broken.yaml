@@ -1,0 +1,8 @@
+name: test-broken
+type: service
+description: Always fails
+service:
+  mode: once
+  actions:
+    start:
+      command: /bin/false

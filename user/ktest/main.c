@@ -281,6 +281,11 @@ extern void test_creds(void);
 extern void test_fsperm(void);
 extern void test_procctl(void);
 extern void test_cgroup(void);
+extern void test_esysmgr(void);
+extern int esysmgr_ready(void);
+extern int esysmgr_echo(void);
+extern int esysmgr_whoami(void);
+extern int esysmgr_serve(void);
 
 static bool test_monotonic_milliseconds(uint64_t*milliseconds){
 	struct{int64_t sec,nsec;}now;
@@ -10273,6 +10278,16 @@ static void test_toolbox_system_control_tools(void){
 int main(int argc,char**argv){
 	// which user it runs as, for a set-user-id copy of ktest
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
+	// the service manager's test, and what its test units run
+	if(argc==2&&!strcmp(argv[1],"--esysmgr")){
+		test_esysmgr();
+		printf("ktest esysmgr: %d passed, %d failed\n",passed,failed);
+		return failed==0?0:1;
+	}
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-ready"))return esysmgr_ready();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-echo"))return esysmgr_echo();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-whoami"))return esysmgr_whoami();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-serve"))return esysmgr_serve();
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){
 		puts(argv[0]);
 		return 0;

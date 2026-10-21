@@ -7,10 +7,33 @@
 #include<getopt.h>
 #include<limits.h>
 #include<sys/reboot.h>
+#include<ipcbus.h>
 
 #define SHUTDOWN_STATE "/tmp/shutdown.pid"
 
-static int power_action(int command,bool no_sync,const char*argument){
+/*
+ * Ask the service manager to end the system, which stops every service
+ * first: false when there is no manager to ask, as under kinit.
+ */
+static bool ask_manager(int command){
+	const char*action=command==RB_HALT_SYSTEM?"halt":command==RB_POWER_OFF?"poweroff":"reboot";
+	ipcbus_result res={0};
+	ipcbus_value*args;
+	int bus=ipcbus_create(),r=-1;
+	if(bus<0)return false;
+	args=ipcbus_value_map();
+	ipcbus_value_set(args,"action",ipcbus_value_string(action));
+	if(!ipcbus_call_method(bus,"/system/esysmgr","Shutdown",args,&res)){
+		r=res.status;
+		ipcbus_result_release(bus,&res);
+	}
+	ipcbus_value_free(args);
+	ipcbus_destroy(bus);
+	return r==0;
+}
+
+static int power_action(int command,bool no_sync,bool force,const char*argument){
+	if(!force&&!argument&&ask_manager(command))return 0;
 	if(!no_sync)sync();
 	if(argument?reboot_with_arg(command,argument):reboot(command)){
 		perror_msg(NULL);
@@ -33,11 +56,12 @@ int power_main(int argc,char**argv){
 	};
 	int command=!strcmp(applet_name,"halt")?RB_HALT_SYSTEM:
 		!strcmp(applet_name,"poweroff")?RB_POWER_OFF:RB_AUTOBOOT;
-	bool no_sync=false,wtmp_only=false;
+	bool no_sync=false,wtmp_only=false,force=false;
 	int option;
 	optind=0;
 	while((option=getopt_long(argc,argv,"dfnpw",long_options,NULL))!=-1)switch(option){
-		case 'd':case 'f':case 3:break;
+		case 'd':case 3:break;
+		case 'f':force=true;break;
 		case 'n':no_sync=true;break;
 		case 'p':command=RB_POWER_OFF;break;
 		case 'w':wtmp_only=true;break;
@@ -49,7 +73,7 @@ int power_main(int argc,char**argv){
 	if(argc-optind>1){error_msg("too many arguments");return 1;}
 	if(optind<argc&&command!=RB_AUTOBOOT){error_msg("unexpected argument '%s'",argv[optind]);return 1;}
 	if(wtmp_only)return 0;
-	return power_action(command,no_sync,optind<argc?argv[optind]:NULL);
+	return power_action(command,no_sync,force,optind<argc?argv[optind]:NULL);
 }
 
 static volatile int shutdown_cancelled;
@@ -222,7 +246,7 @@ int shutdown_main(int argc,char**argv){
 	if(!delay){
 		if(!no_wall)shutdown_wall(message);
 		free(message);
-		return warn_only?0:power_action(command,false,NULL);
+		return warn_only?0:power_action(command,false,false,NULL);
 	}
 	if(signal(SIGTERM,shutdown_cancel_handler)==SIG_ERR){perror_msg(NULL);free(message);return 1;}
 	child=fork();
@@ -244,5 +268,5 @@ int shutdown_main(int argc,char**argv){
 	if(!no_wall)shutdown_wall(message);
 	free(message);
 	if(warn_only){(void)unlink(SHUTDOWN_STATE);return 0;}
-	return power_action(command,false,NULL);
+	return power_action(command,false,false,NULL);
 }

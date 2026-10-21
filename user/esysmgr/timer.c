@@ -1,0 +1,471 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Timers
+ *
+ *   timer:
+ *     unit: name                            what it starts (required)
+ *     on-active-sec: seconds                first, after it is started
+ *     interval-sec: seconds                 then again every so often
+ *     on-calendar: minutely | hourly | daily | weekly | monthly | yearly |
+ *                  "[Weekday] YYYY-MM-DD HH:MM[:SS]"
+ *                                           whenever the clock says, any
+ *                                           field * for every value
+ *     persistent: bool                      with on-calendar: a time missed
+ *                                           while it was down is made up
+ *                                           for as soon as it starts
+ *     wake: bool                            accepted, and nothing more
+ *
+ * The calendar goes by UTC. A timer is running while it waits; each time
+ * it is due it starts its unit, unless that is up already, and waits for
+ * the next time, or is done and stopped when there is none. The last time
+ * a persistent timer went off is kept in /var/lib/esysmgr/timers/NAME, as
+ * seconds since 1970 and a newline.
+ */
+#include<errno.h>
+#include<fcntl.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<time.h>
+#include<unistd.h>
+#include<ipcbus-value.h>
+#include"esysmgr.h"
+
+#define TIMER_STATE_DIR "/var/lib/esysmgr/timers"
+// a calendar deadline is checked this often, as the clock may be set meanwhile
+#define CLOCK_CHECK 60000
+
+// each field -1 for any value; weekday 0 is Sunday
+typedef struct calendar{
+	int weekday;
+	int year;
+	int month;
+	int day;
+	int hour;
+	int minute;
+	int second;
+}calendar;
+
+typedef struct timer{
+	char*target;
+	uint64_t on_active;
+	uint64_t interval;
+	bool has_calendar;
+	calendar cal;
+	char cal_text[32];
+	bool persistent;
+
+	// what it is doing
+	mgr_timer t;
+	// the calendar time it waits for and when it last went off, in seconds since 1970, -1 for none
+	int64_t next;
+	int64_t last;
+	// a persistent timer missed a time while it was down
+	bool missed;
+	uint64_t count;
+}timer;
+
+#define TMR(u) ((timer*)(u)->data)
+
+static void timer_free(unit*u){
+	timer*t=TMR(u);
+	if(!t)return;
+	timer_cancel(&t->t);
+	free(t->target);
+	free(t);
+	u->data=NULL;
+}
+
+/* --------------------------------------------------------------- calendar */
+
+static const char*const weekdays[7]={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+
+static bool leap_year(int y){
+	return y%4==0&&(y%100!=0||y%400==0);
+}
+
+static int days_in_month(int y,int m){
+	static const int days[12]={31,28,31,30,31,30,31,31,30,31,30,31};
+	return m==2&&leap_year(y)?29:days[m-1];
+}
+
+// days since 1970-01-01 of a date, as libc has no timegm
+static int64_t days_from_civil(int y,int m,int d){
+	int64_t era;
+	unsigned yoe,doy,doe;
+	if(m<=2)y--;
+	era=(y>=0?y:y-399)/400;
+	yoe=(unsigned)(y-era*400);
+	doy=(unsigned)((153*(m>2?m-3:m+9)+2)/5+d-1);
+	doe=yoe*365+yoe/4-yoe/100+doy;
+	return era*146097+(int64_t)doe-719468;
+}
+
+static bool calendar_field(const char*s,int min,int max,int*out){
+	char*end;
+	long v;
+	if(!strcmp(s,"*")){
+		*out=-1;
+		return true;
+	}
+	if(*s<'0'||*s>'9')return false;
+	v=strtol(s,&end,10);
+	if(*end||v<min||v>max)return false;
+	*out=(int)v;
+	return true;
+}
+
+// s cut at each sep, into at most cap pieces; how many, cap+1 for too many
+static size_t split(char*s,char sep,char**out,size_t cap){
+	size_t n=0;
+	out[n++]=s;
+	for(;*s;s++)if(*s==sep){
+		if(n==cap)return cap+1;
+		*s=0;
+		out[n++]=s+1;
+	}
+	return n;
+}
+
+static bool calendar_parse(const char*text,calendar*c){
+	static const struct{
+		const char*name;
+		const char*spec;
+	}aliases[]={
+		{"minutely","*-*-* *:*:00"},{"hourly","*-*-* *:00:00"},
+		{"daily","*-*-* 00:00:00"},{"weekly","Mon *-*-* 00:00:00"},
+		{"monthly","*-*-01 00:00:00"},{"yearly","*-01-01 00:00:00"},
+	};
+	char buf[160],*part[3],*date[3],*hms[3],*save=NULL;
+	size_t n=0,i=0,nhms;
+	if(strlen(text)>128)return false;
+	for(size_t a=0;a<sizeof(aliases)/sizeof(*aliases);a++)if(!strcmp(text,aliases[a].name))text=aliases[a].spec;
+	snprintf(buf,sizeof(buf),"%s",text);
+	for(char*p=strtok_r(buf," \t",&save);p;p=strtok_r(NULL," \t",&save)){
+		if(n==3)return false;
+		part[n++]=p;
+	}
+	if(n<2)return false;
+	c->weekday=-1;
+	if(n==3){
+		for(int d=0;d<7;d++)if(!strcmp(part[0],weekdays[d]))c->weekday=d;
+		if(c->weekday<0)return false;
+		i=1;
+	}
+	if(split(part[i],'-',date,3)!=3)return false;
+	nhms=split(part[i+1],':',hms,3);
+	if(nhms<2||nhms>3)return false;
+	if(!calendar_field(date[0],1970,9999,&c->year)||!calendar_field(date[1],1,12,&c->month)||
+		!calendar_field(date[2],1,31,&c->day)||!calendar_field(hms[0],0,23,&c->hour)||
+		!calendar_field(hms[1],0,59,&c->minute))return false;
+	if(nhms==3){
+		if(!calendar_field(hms[2],0,59,&c->second))return false;
+	}else c->second=0;
+	// a date that never comes would have it wait for good
+	if(c->month>0&&c->day>0){
+		if(c->day>days_in_month(2000,c->month))return false;
+		if(c->year>0&&c->month==2&&c->day==29&&!leap_year(c->year))return false;
+	}
+	return true;
+}
+
+static void calendar_append(char*buf,size_t len,int value,int width,const char*after){
+	size_t at=strlen(buf);
+	if(value<0)snprintf(buf+at,len-at,"*%s",after);
+	else snprintf(buf+at,len-at,"%0*d%s",width,value,after);
+}
+
+// the calendar as esysmgr writes it back, every field there
+static void calendar_text(const calendar*c,char*buf,size_t len){
+	snprintf(buf,len,"%s%s",c->weekday<0?"":weekdays[c->weekday],c->weekday<0?"":" ");
+	calendar_append(buf,len,c->year,4,"-");
+	calendar_append(buf,len,c->month,2,"-");
+	calendar_append(buf,len,c->day,2," ");
+	calendar_append(buf,len,c->hour,2,":");
+	calendar_append(buf,len,c->minute,2,":");
+	calendar_append(buf,len,c->second,2,"");
+}
+
+// the first second of a day from on that the time fields match, -1 for none
+static int first_time(const calendar*c,int from){
+	for(int h=0;h<24;h++){
+		if((c->hour>=0&&h!=c->hour)||(h+1)*3600<=from)continue;
+		for(int m=0;m<60;m++){
+			if((c->minute>=0&&m!=c->minute)||h*3600+(m+1)*60<=from)continue;
+			for(int s=0;s<60;s++){
+				int at=h*3600+m*60+s;
+				if((c->second<0||s==c->second)&&at>=from)return at;
+			}
+		}
+	}
+	return -1;
+}
+
+/*
+ * The first time after after that the calendar matches, -1 for none. It
+ * goes a day at a time, the time of day found for the first day that
+ * matches; 400 years are every combination of weekday and date there is.
+ */
+static int64_t calendar_next(const calendar*c,int64_t after){
+	int64_t start=after<0?0:after+1;
+	time_t base=(time_t)start;
+	struct tm tm;
+	int y0,m0,d0,from,last;
+	if(!gmtime_r(&base,&tm))return -1;
+	y0=tm.tm_year+1900;
+	m0=tm.tm_mon+1;
+	d0=tm.tm_mday;
+	from=(int)(start%86400);
+	if(c->year>=0&&c->year<y0)return -1;
+	last=c->year>=0?c->year:y0+400;
+	if(last>9999)last=9999;
+	for(int y=c->year>=0?c->year:y0;y<=last;y++){
+		for(int m=y==y0?m0:1;m<=12;m++){
+			int dim;
+			if(c->month>=0&&m!=c->month)continue;
+			dim=days_in_month(y,m);
+			for(int d=y==y0&&m==m0?d0:1;d<=dim;d++){
+				int64_t days;
+				int at;
+				if(c->day>=0&&d!=c->day)continue;
+				days=days_from_civil(y,m,d);
+				// 1970-01-01 was a Thursday
+				if(c->weekday>=0&&(days+4)%7!=c->weekday)continue;
+				at=first_time(c,y==y0&&m==m0&&d==d0?from:0);
+				if(at>=0)return days*86400+at;
+			}
+		}
+	}
+	return -1;
+}
+
+static int64_t wall_ms(void){
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME,&ts);
+	return (int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
+}
+
+/* ---------------------------------------------------------------- parsing */
+
+#define FAIL(...) do{snprintf(error,len,__VA_ARGS__);return EINVAL;}while(0)
+
+static int timer_parse(unit*u,const cfg*c,char*error,size_t len){
+	timer*t;
+	bool wake;
+	if(!c||c->kind!=CFG_MAP)FAIL("%s: a timer needs a timer: map",u->name);
+	if(!(t=calloc(1,sizeof(*t))))return ENOMEM;
+	u->data=t;
+	t->next=t->last=-1;
+	for(size_t i=0;i<c->count;i++){
+		const char*key=c->keys[i];
+		const cfg*v=c->items[i];
+		if(!strcmp(key,"unit")){
+			if(!cfg_str(v)||!*cfg_str(v))FAIL("%s: unit is the name of a unit",u->name);
+			if(!(t->target=strdup(cfg_str(v))))return ENOMEM;
+		}else if(!strcmp(key,"on-active-sec")){
+			if(!cfg_seconds(v,&t->on_active))FAIL("%s: on-active-sec is seconds",u->name);
+		}else if(!strcmp(key,"interval-sec")){
+			if(!cfg_seconds(v,&t->interval))FAIL("%s: interval-sec is seconds",u->name);
+		}else if(!strcmp(key,"on-calendar")){
+			if(!cfg_str(v)||!calendar_parse(cfg_str(v),&t->cal))
+				FAIL("%s: on-calendar is an alias or [Weekday] YYYY-MM-DD HH:MM:SS",u->name);
+			t->has_calendar=true;
+			calendar_text(&t->cal,t->cal_text,sizeof(t->cal_text));
+		}else if(!strcmp(key,"persistent")){
+			if(!cfg_bool(v,&t->persistent))FAIL("%s: persistent is true or false",u->name);
+		}else if(!strcmp(key,"wake")){
+			if(!cfg_bool(v,&wake))FAIL("%s: wake is true or false",u->name);
+		}else FAIL("%s: a timer has no %s",u->name,key);
+	}
+	if(!t->target)FAIL("%s: a timer needs a unit to start",u->name);
+	if(!strcmp(t->target,u->name))FAIL("%s: a timer cannot start itself",u->name);
+	if(!t->has_calendar&&!t->on_active&&!t->interval)
+		FAIL("%s: a timer needs on-calendar, on-active-sec or interval-sec",u->name);
+	if(t->has_calendar&&(t->on_active||t->interval))
+		FAIL("%s: on-calendar does not go with on-active-sec or interval-sec",u->name);
+	if(t->persistent&&!t->has_calendar)FAIL("%s: persistent needs on-calendar",u->name);
+	return 0;
+}
+
+const char*timer_target(unit*u){
+	return u->type==UNIT_TIMER&&TMR(u)?TMR(u)->target:NULL;
+}
+
+/* ------------------------------------------------------- persistent state */
+
+static bool load_last(unit*u,int64_t*out){
+	char path[300],*text,*end;
+	size_t n;
+	long long v;
+	snprintf(path,sizeof(path),"%s/%s",TIMER_STATE_DIR,u->name);
+	if(!(text=read_text(path,&n)))return false;
+	errno=0;
+	v=strtoll(text,&end,10);
+	if(errno||end==text||v<0||*end!='\n'||end[1]){
+		mgr_log(LOG_WARN,"%s: %s is not a time, taken as none",u->name,path);
+		free(text);
+		return false;
+	}
+	free(text);
+	*out=v;
+	return true;
+}
+
+// written aside and renamed over, so a crash leaves the old time or the new
+static void store_last(unit*u,int64_t when){
+	char path[300],tmp[310],text[32];
+	int fd,e;
+	size_t n=(size_t)snprintf(text,sizeof(text),"%lld\n",(long long)when);
+	if((e=mkdir_p(TIMER_STATE_DIR,0755))){
+		mgr_log(LOG_WARN,"%s: cannot make %s: %s",u->name,TIMER_STATE_DIR,strerror(e));
+		return;
+	}
+	snprintf(path,sizeof(path),"%s/%s",TIMER_STATE_DIR,u->name);
+	snprintf(tmp,sizeof(tmp),"%s.tmp",path);
+	if((fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600))<0){
+		mgr_log(LOG_WARN,"%s: cannot write %s: %s",u->name,tmp,strerror(errno));
+		return;
+	}
+	if(write(fd,text,n)!=(ssize_t)n||fsync(fd)<0){
+		mgr_log(LOG_WARN,"%s: cannot write %s: %s",u->name,tmp,strerror(errno));
+		close(fd);
+		unlink(tmp);
+		return;
+	}
+	close(fd);
+	if(rename(tmp,path)<0){
+		mgr_log(LOG_WARN,"%s: cannot put %s in place: %s",u->name,path,strerror(errno));
+		unlink(tmp);
+	}
+}
+
+/* ---------------------------------------------------------------- running */
+
+// the loop's deadlines are monotonic: the calendar's is so far from now
+static void arm_calendar(timer*t){
+	int64_t left=t->next*1000-wall_ms();
+	if(left<0)left=0;
+	if(left>CLOCK_CHECK)left=CLOCK_CHECK;
+	timer_arm_in(&t->t,(uint64_t)left);
+}
+
+static void activate(const char*self,const char*name){
+	unit*target=unit_find(name);
+	int r;
+	if(!target){
+		mgr_log(LOG_WARN,"%s: there is no %s to start",self,name);
+		return;
+	}
+	if(unit_active(target))return;
+	mgr_log(LOG_INFO,"%s: starting %s",self,name);
+	if((r=unit_start(target)))mgr_log(LOG_WARN,"%s: cannot start %s: %s",self,name,strerror(r));
+}
+
+static void timer_fire(mgr_timer*mt){
+	unit*u=mt->ctx;
+	timer*t=TMR(u);
+	char self[256],target[256];
+	bool done=false;
+	if(u->status!=STAT_RUNNING)return;
+	if(t->has_calendar){
+		int64_t now=wall_ms();
+		if(!t->missed&&now<t->next*1000){
+			arm_calendar(t);
+			return;
+		}
+		t->missed=false;
+		t->next=calendar_next(&t->cal,now/1000);
+		if(t->next<0)done=true;
+		else arm_calendar(t);
+	}else if(t->interval){
+		// from when it was due, so it does not drift
+		uint64_t due=mt->due+t->interval,now=now_ms();
+		timer_arm(&t->t,due>now?due:now);
+	}else done=true;
+	t->last=wall_ms()/1000;
+	t->count++;
+	if(t->persistent)store_last(u,t->last);
+	snprintf(self,sizeof(self),"%s",u->name);
+	snprintf(target,sizeof(target),"%s",t->target);
+	// starting the target may stop this timer, and one gone from the files with it: names are kept
+	if(done){
+		mgr_log(LOG_INFO,"%s: nothing more to wait for",u->name);
+		unit_set_stopped(u,RES_SUCCESS,NULL);
+	}
+	activate(self,target);
+}
+
+static int timer_start(unit*u){
+	timer*t=TMR(u);
+	int64_t now,last;
+	t->t.fn=timer_fire;
+	t->t.ctx=u;
+	t->missed=false;
+	t->next=-1;
+	t->count=0;
+	if(!t->has_calendar){
+		timer_arm_in(&t->t,t->on_active?:t->interval);
+		unit_set_active(u,STAT_RUNNING);
+		return 0;
+	}
+	now=wall_ms()/1000;
+	if(t->persistent){
+		// none kept, or one from the future: it counts from now
+		if(!load_last(u,&last)||last>now)store_last(u,now);
+		else{
+			int64_t due=calendar_next(&t->cal,last);
+			t->last=last;
+			t->missed=due>=0&&due<=now;
+		}
+	}
+	t->next=calendar_next(&t->cal,now);
+	if(t->next<0&&!t->missed){
+		mgr_log(LOG_INFO,"%s: its calendar has no time left",u->name);
+		unit_set_stopped(u,RES_SUCCESS,NULL);
+		return 0;
+	}
+	unit_set_active(u,STAT_RUNNING);
+	// what it missed goes off at once, from the loop
+	if(t->missed)timer_arm(&t->t,now_ms());
+	else arm_calendar(t);
+	return 0;
+}
+
+static void timer_stop(unit*u){
+	timer*t=TMR(u);
+	timer_cancel(&t->t);
+	t->next=-1;
+	t->missed=false;
+	unit_set_stopped(u,RES_SUCCESS,NULL);
+}
+
+static void timer_describe(unit*u,void*writer){
+	ipcbus_writer*w=writer;
+	timer*t=TMR(u);
+	int64_t due=-1;
+	// -1 when it waits for nothing, else 0 or more
+	if(t->missed&&t->t.armed)due=0;
+	else if(t->has_calendar&&t->next>=0&&t->t.armed)due=t->next*1000-wall_ms();
+	else if(t->t.armed)due=(int64_t)t->t.due-(int64_t)now_ms();
+	if(t->t.armed&&due<0)due=0;
+	ipcbus_write_key(w,"target");
+	ipcbus_write_string(w,t->target);
+	if(t->has_calendar){
+		ipcbus_write_key(w,"on-calendar");
+		ipcbus_write_string(w,t->cal_text);
+	}
+	ipcbus_write_key(w,"next-due-ms");
+	ipcbus_write_int(w,due);
+	ipcbus_write_key(w,"last-trigger");
+	ipcbus_write_int(w,t->last);
+	ipcbus_write_key(w,"count");
+	ipcbus_write_int(w,(int64_t)t->count);
+}
+
+const unit_ops timer_ops={
+	.parse=timer_parse,
+	.start=timer_start,
+	.stop=timer_stop,
+	.describe=timer_describe,
+	.free=timer_free,
+};

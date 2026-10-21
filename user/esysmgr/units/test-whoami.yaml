@@ -1,0 +1,17 @@
+name: test-whoami
+type: service
+description: Runs as user 1000 and group 1000 in /tmp with umask 077
+service:
+  mode: once
+  working-directory: /tmp
+  umask: "077"
+  no-new-privileges: true
+  limits:
+    nofile: 64
+  environs:
+    TEST_GREETING: hello
+  actions:
+    start:
+      command: /bin/ktest --esysmgr-whoami
+      user: "1000"
+      group: "1000"

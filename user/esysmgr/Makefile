@@ -1,0 +1,31 @@
+# esysmgr, the service manager that runs as init, and esysctl, which talks to it.
+
+target-user-esysmgr += $(O)/user/esysmgr/main.c.o
+target-user-esysmgr += $(O)/user/esysmgr/loop.c.o
+target-user-esysmgr += $(O)/user/esysmgr/log.c.o
+target-user-esysmgr += $(O)/user/esysmgr/util.c.o
+target-user-esysmgr += $(O)/user/esysmgr/cfg.c.o
+target-user-esysmgr += $(O)/user/esysmgr/cgroup.c.o
+target-user-esysmgr += $(O)/user/esysmgr/unit.c.o
+target-user-esysmgr += $(O)/user/esysmgr/load.c.o
+target-user-esysmgr += $(O)/user/esysmgr/simple.c.o
+target-user-esysmgr += $(O)/user/esysmgr/service.c.o
+target-user-esysmgr += $(O)/user/esysmgr/timer.c.o
+target-user-esysmgr += $(O)/user/esysmgr/socket.c.o
+target-user-esysmgr += $(O)/user/esysmgr/mount.c.o
+target-user-esysmgr += $(O)/user/esysmgr/shutdown.c.o
+target-user-esysmgr += $(O)/user/esysmgr/bus.c.o
+target-user-esysmgr += $(O)/user/libyaml.so
+target-user-esysmgr += $(O)/user/libcjson.so
+
+target-flags-user-esysmgr += \
+	-I$(TOPDIR)/libs/libyaml/include \
+	-I$(TOPDIR)/libs/cjson
+
+$(O)/user/esysmgr.elf: $(target-user-esysmgr)
+target-user += $(O)/user/esysmgr.stripped.elf
+
+target-user-esysctl += $(O)/user/esysctl/main.c.o
+
+$(O)/user/esysctl.elf: $(target-user-esysctl)
+target-user += $(O)/user/esysctl.stripped.elf

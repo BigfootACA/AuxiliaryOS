@@ -1,0 +1,6 @@
+name: test-timer
+type: timer
+description: Starts test-timed shortly after it is started
+timer:
+  unit: test-timed
+  on-active-sec: 0.2

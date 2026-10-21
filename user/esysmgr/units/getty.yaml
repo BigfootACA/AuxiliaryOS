@@ -1,0 +1,17 @@
+name: getty
+type: service
+description: A login on the console
+wanted-by:
+  - user
+after:
+  - system
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  console: null
+  actions:
+    start:
+      command: /sbin/getty 115200 console linux

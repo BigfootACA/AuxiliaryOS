@@ -1,0 +1,10 @@
+name: test-conflicts
+type: service
+description: Starting it stops test-sleep
+conflicts:
+  - test-sleep
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000

@@ -1,0 +1,7 @@
+name: test-needs-broken
+type: group
+description: Requires what fails, and so fails with it
+requires:
+  - test-broken
+after:
+  - test-broken

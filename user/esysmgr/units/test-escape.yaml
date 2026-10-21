@@ -1,0 +1,8 @@
+name: test-escape
+type: service
+description: Leaves a process behind in a session of its own, which stopping still ends
+service:
+  mode: foreground
+  actions:
+    start:
+      execute: [/bin/sh, -c, "setsid /bin/sleep 1000 & exec /bin/sleep 1000"]

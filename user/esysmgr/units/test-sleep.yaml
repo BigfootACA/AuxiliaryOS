@@ -1,0 +1,10 @@
+# The units named test-* are what ktest --esysmgr starts and stops; nothing wants them otherwise.
+name: test-sleep
+type: service
+description: A foreground service that runs until stopped
+service:
+  mode: foreground
+  console: log
+  actions:
+    start:
+      command: /bin/sleep 1000

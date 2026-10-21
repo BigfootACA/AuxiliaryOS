@@ -1,0 +1,151 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * esysmgr as init
+ *
+ * It sets up what userspace expects to find, loads the units and starts
+ * default, then runs the loop for good. SIGTERM reboots, SIGINT is
+ * Ctrl-Alt-Del, SIGPWR a power failure, SIGUSR2 powers off, SIGHUP reloads
+ * the units and SIGUSR1 logs what each is doing.
+ *
+ * The kernel's test modes are kinit's, which it runs in its place, but
+ * for --esysmgr-test: the system boots as it would, the esysmgr-test unit
+ * runs, and the system powers off once it is done.
+ */
+#include<errno.h>
+#include<signal.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+#include<sys/mount.h>
+#include<sys/reboot.h>
+#include<sys/stat.h>
+#include"esysmgr.h"
+
+bool test_mode;
+char**base_environ;
+
+static void(*bus_hook)(unit*u);
+
+static const char*const kinit_modes[]={
+	"--test","--fork-stress","--ipcbus-bench","--ipcbus-stress","--network-test",
+	"--network-stress-test","--network-peer-server","--network-peer-client",
+	"--desktop-smoke","--desktop-pressure",
+};
+
+static void start_group(const char*name){
+	unit*u=unit_find(name);
+	int r;
+	if(!u)mgr_log(LOG_ERR,"there is no %s to start",name);
+	else if((r=unit_start(u)))mgr_log(LOG_ERR,"cannot start %s: %s",name,strerror(r));
+}
+
+static void reload(void){
+	char error[256];
+	if(load_units(error,sizeof(error)))mgr_log(LOG_ERR,"units not reloaded: %s",error);
+	else mgr_log(LOG_INFO,"units reloaded");
+	bus_sync_activators();
+}
+
+static void dump(void){
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		mgr_log(LOG_INFO,"%s %s %s %s%s%s",u->name,unit_type_name(u->type),unit_status_name(u->status),
+			unit_result_name(u->result),u->reason?" ":"",u->reason?:"");
+	}
+}
+
+static void on_signal(int sig){
+	switch(sig){
+		case SIGTERM:start_group("reboot");break;
+		case SIGINT:start_group("ctrl-alt-del");break;
+		case SIGPWR:start_group("power-failed");break;
+		case SIGUSR2:start_group("poweroff");break;
+		case SIGHUP:reload();break;
+		case SIGUSR1:dump();break;
+		default:break;
+	}
+}
+
+static void test_done(mgr_timer*t){
+	(void)t;
+	shutdown_begin(SHUTDOWN_POWEROFF);
+}
+
+// in a test, the end of esysmgr-test is the end of the system
+static void on_change(unit*u){
+	static mgr_timer end={.fn=test_done};
+	static bool ended;
+	if(bus_hook)bus_hook(u);
+	if(!test_mode||ended||strcmp(u->name,"esysmgr-test"))return;
+	if(u->status!=STAT_STARTED&&u->status!=STAT_STOPPED)return;
+	ended=true;
+	printf("esysmgr test: %s\n",u->status==STAT_STARTED?"passed":"failed");
+	// not from inside the change being told of: the unit is still in the middle of it
+	timer_arm_in(&end,0);
+}
+
+// what userspace expects: /run, and a umask
+static void setup(void){
+	struct stat st;
+	umask(022);
+	(void)mkdir("/run",0755);
+	if(mount("tmpfs","/run","tmpfs",MS_NOSUID|MS_NODEV,NULL)<0)mgr_log(LOG_WARN,"cannot mount /run: %s",strerror(errno));
+	(void)mkdir("/run/esysmgr",0755);
+	(void)mkdir_p("/var/lib/esysmgr",0755);
+	if(stat("/tmp",&st)<0)(void)mkdir("/tmp",01777);
+	(void)mkdir_p(ESYSMGR_CGROUP,0755);
+	// Ctrl-Alt-Del is a signal to us, not a reset
+	(void)reboot(RB_DISABLE_CAD);
+}
+
+// nothing could be loaded: a shell on the console, so the system can be mended
+static void emergency(void){
+	char*argv[]={"sh",NULL};
+	pid_t pid;
+	mgr_log(LOG_ERR,"starting an emergency shell");
+	if((pid=fork())==0){
+		setsid();
+		execve("/bin/sh",argv,base_environ);
+		_exit(127);
+	}
+}
+
+int main(int argc,char**argv){
+	static char*env[]={"PATH=/bin:/sbin:/usr/bin:/usr/sbin","HOME=/","TERM=linux",NULL};
+	char error[256];
+	int r;
+	if(getpid()!=1){
+		fprintf(stderr,"esysmgr: is init, and runs only as process 1; esysctl talks to it\n");
+		return 1;
+	}
+	if(argc>1){
+		for(size_t i=0;i<sizeof(kinit_modes)/sizeof(*kinit_modes);i++)if(!strcmp(argv[1],kinit_modes[i])){
+			execv("/sbin/kinit",argv);
+			fprintf(stderr,"esysmgr: cannot run kinit for %s: %s\n",argv[1],strerror(errno));
+			return 1;
+		}
+		test_mode=!strcmp(argv[1],"--esysmgr-test");
+	}
+	base_environ=env;
+	log_init();
+	setup();
+	if((r=loop_init())){
+		mgr_log(LOG_ERR,"no event loop: %s",strerror(r));
+		return 1;
+	}
+	loop_on_signal(on_signal);
+	if((r=bus_init()))mgr_log(LOG_WARN,"no IPCBUS interface: %s",strerror(r));
+	bus_hook=unit_on_change;
+	unit_on_change=on_change;
+	if(load_units(error,sizeof(error))){
+		mgr_log(LOG_ERR,"cannot load units: %s",error);
+		emergency();
+	}else{
+		bus_sync_activators();
+		mgr_log(LOG_NOTICE,"started, %zu units",units.count);
+		start_group("default");
+		if(test_mode)start_group("esysmgr-test");
+	}
+	for(;;)loop_run_once(-1);
+}
