@@ -42,6 +42,7 @@ typedef struct ipcbus_lib ipcbus_lib;
 
 typedef struct ipcbus_rec{
 	struct ipcbus_rec*next;
+	ipcbus_lib*lib;
 	rec_kind kind;
 	int fd;
 	union{
@@ -52,8 +53,9 @@ typedef struct ipcbus_rec{
 	}cb;
 	void*userdata;
 	bool dead;
-	// asynchronous calls: when to give up, on the monotonic clock in ms
+	// asynchronous calls: when to give up, on the monotonic clock in ms, and the next to
 	uint64_t deadline;
+	struct ipcbus_rec*tnext;
 	// methods: what a call to ourselves would name
 	char*path;
 	char*name;
@@ -65,6 +67,10 @@ struct ipcbus_lib{
 	const uint8_t*pool;
 	size_t pool_size;
 	ipcbus_rec*recs;
+	// asynchronous calls that can time out, soonest first
+	ipcbus_rec*timed;
+	// records dead but not freed yet
+	unsigned ndead;
 	uint32_t release[RELEASE_MAX];
 	unsigned nrelease;
 	int timeout_ms;
@@ -94,6 +100,9 @@ typedef struct payload{
 }payload;
 
 static ipcbus_lib*buses;
+// the live record of each handle, by descriptor number, across buses
+static ipcbus_rec**by_fd;
+static size_t by_fd_cap;
 
 static uint64_t now_ms(void){
 	struct timespec ts;
@@ -108,14 +117,57 @@ static ipcbus_lib*find_bus(int fd){
 }
 
 static ipcbus_rec*find_rec(int fd,ipcbus_lib**owner){
-	for(ipcbus_lib*lib=buses;lib;lib=lib->next)
-		for(ipcbus_rec*rec=lib->recs;rec;rec=rec->next)
-			if(!rec->dead&&rec->fd==fd){
-				if(owner)*owner=lib;
-				return rec;
-			}
-	errno=EBADF;
-	return NULL;
+	ipcbus_rec*rec=fd>=0&&(size_t)fd<by_fd_cap?by_fd[fd]:NULL;
+	if(!rec||rec->dead){
+		errno=EBADF;
+		return NULL;
+	}
+	if(owner)*owner=rec->lib;
+	return rec;
+}
+
+// the record now has its handle; false when it cannot be found by it
+static bool rec_open(ipcbus_rec*rec,int fd){
+	if((size_t)fd>=by_fd_cap){
+		size_t cap=by_fd_cap?by_fd_cap:64;
+		ipcbus_rec**grown;
+		while(cap<=(size_t)fd)cap*=2;
+		if(!(grown=realloc(by_fd,cap*sizeof(*grown))))return false;
+		memset(grown+by_fd_cap,0,(cap-by_fd_cap)*sizeof(*grown));
+		by_fd=grown;
+		by_fd_cap=cap;
+	}
+	by_fd[fd]=rec;
+	rec->fd=fd;
+	return true;
+}
+
+static void untime(ipcbus_rec*rec){
+	for(ipcbus_rec**at=&rec->lib->timed;*at;at=&(*at)->tnext)if(*at==rec){
+		*at=rec->tnext;
+		rec->tnext=NULL;
+		break;
+	}
+}
+
+// in deadline order, soonest first
+static void time_rec(ipcbus_rec*rec){
+	ipcbus_rec**at=&rec->lib->timed;
+	while(*at&&(*at)->deadline<=rec->deadline)at=&(*at)->tnext;
+	rec->tnext=*at;
+	*at=rec;
+}
+
+/*
+ * A record whose handle is closed or done with: no longer found, and freed
+ * by the next sweep once no batch can still name it.
+ */
+static void kill_rec(ipcbus_rec*rec){
+	if(rec->dead)return;
+	rec->dead=true;
+	if(rec->fd>=0&&(size_t)rec->fd<by_fd_cap&&by_fd[rec->fd]==rec)by_fd[rec->fd]=NULL;
+	if(rec->deadline)untime(rec);
+	rec->lib->ndead++;
 }
 
 static void free_rec(ipcbus_rec*rec){
@@ -126,7 +178,7 @@ static void free_rec(ipcbus_rec*rec){
 
 // free dead records, once no batch can still name them
 static void sweep(ipcbus_lib*lib){
-	if(lib->dispatching)return;
+	if(lib->dispatching||!lib->ndead)return;
 	for(ipcbus_rec**at=&lib->recs;*at;){
 		ipcbus_rec*rec=*at;
 		if(!rec->dead){
@@ -136,17 +188,46 @@ static void sweep(ipcbus_lib*lib){
 		*at=rec->next;
 		free_rec(rec);
 	}
+	lib->ndead=0;
 }
 
 static ipcbus_rec*new_rec(ipcbus_lib*lib,rec_kind kind,void*userdata){
 	ipcbus_rec*rec=calloc(1,sizeof(*rec));
 	if(!rec)return NULL;
+	rec->lib=lib;
 	rec->kind=kind;
 	rec->fd=-1;
 	rec->userdata=userdata;
 	rec->next=lib->recs;
 	lib->recs=rec;
 	return rec;
+}
+
+// a record made for a handle that failed to come
+static void drop_rec(ipcbus_rec*rec){
+	ipcbus_lib*lib=rec->lib;
+	int err=errno;
+	kill_rec(rec);
+	sweep(lib);
+	errno=err;
+}
+
+/*
+ * Give a new handle its record. Closing the handle again when it cannot
+ * be found by it keeps the two from ever disagreeing.
+ */
+static int rec_handle(ipcbus_rec*rec,int fd){
+	if(fd<0){
+		drop_rec(rec);
+		return -1;
+	}
+	if(!rec_open(rec,fd)){
+		close(fd);
+		errno=ENOMEM;
+		drop_rec(rec);
+		return -1;
+	}
+	return fd;
 }
 
 static void flush_release(ipcbus_lib*lib){
@@ -242,7 +323,10 @@ int ipcbus_destroy(int bus){
 	while(lib->recs){
 		ipcbus_rec*rec=lib->recs;
 		lib->recs=rec->next;
-		if(!rec->dead&&rec->fd>=0)close(rec->fd);
+		if(!rec->dead&&rec->fd>=0){
+			if((size_t)rec->fd<by_fd_cap&&by_fd[rec->fd]==rec)by_fd[rec->fd]=NULL;
+			close(rec->fd);
+		}
 		free_rec(rec);
 	}
 	ipcbus_writer_fini(&lib->scratch);
@@ -256,7 +340,7 @@ int ipcbus_close(int handle){
 	ipcbus_lib*lib;
 	ipcbus_rec*rec=find_rec(handle,&lib);
 	if(!rec)return -1;
-	rec->dead=true;
+	kill_rec(rec);
 	close(rec->fd);
 	sweep(lib);
 	return 0;
@@ -294,15 +378,7 @@ static int do_register(int bus,const char*path,const char*name,rec_kind kind,uin
 			fd=ipcbus_sys_method(bus,&a);
 		break;
 	}
-	if(fd<0){
-		int err=errno;
-		rec->dead=true;
-		sweep(lib);
-		errno=err;
-		return -1;
-	}
-	rec->fd=fd;
-	return fd;
+	return rec_handle(rec,fd);
 }
 
 int ipcbus_create_channel(int bus,const char*path,const char*name){
@@ -529,14 +605,7 @@ static int call_async_payload(ipcbus_lib*lib,const char*path,const char*name,con
 	if(lib->timeout_ms>0)rec->deadline=now_ms()+(uint64_t)lib->timeout_ms;
 	fill_call(&a,path,name,p);
 	a.cookie=(uintptr_t)rec;
-	if((fd=ipcbus_sys_call_async(lib->fd,&a))<0){
-		int err=errno;
-		rec->dead=true;
-		sweep(lib);
-		errno=err;
-		return -1;
-	}
-	rec->fd=fd;
+	if((fd=rec_handle(rec,ipcbus_sys_call_async(lib->fd,&a)))>=0&&rec->deadline)time_rec(rec);
 	return fd;
 }
 
@@ -563,22 +632,13 @@ static int create_property(ipcbus_lib*lib,const char*path,const char*name,uint32
 		.flags=flags|IPCBUS_CLOEXEC,
 	};
 	ipcbus_rec*rec;
-	int fd;
 	if(!(rec=new_rec(lib,REC_PROPERTY,userdata))){
 		errno=ENOMEM;
 		return -1;
 	}
 	rec->cb.property=cb;
 	a.cookie=(uintptr_t)rec;
-	if((fd=ipcbus_sys_property(lib->fd,&a))<0){
-		int err=errno;
-		rec->dead=true;
-		sweep(lib);
-		errno=err;
-		return -1;
-	}
-	rec->fd=fd;
-	return fd;
+	return rec_handle(rec,ipcbus_sys_property(lib->fd,&a));
 }
 
 int ipcbus_create_property(int bus,const char*path,const char*name,uint32_t flags,const ipcbus_value*value,ipcbus_property_cb cb,void*userdata){
@@ -736,7 +796,7 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 		case IPCBUS_MSG_REPLY:
 			if(!rec||rec->dead||rec->kind!=REC_ASYNC)break;
 			// done before the callback, which may want its descriptor number back
-			rec->dead=true;
+			kill_rec(rec);
 			close(rec->fd);
 			rec->cb.done(lib->fd,rec->fd,&msg,rec->userdata);
 		break;
@@ -759,10 +819,10 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 static int expire(ipcbus_lib*lib){
 	uint64_t now=now_ms();
 	int count=0;
-	for(ipcbus_rec*rec=lib->recs;rec;rec=rec->next){
+	ipcbus_rec*rec;
+	while((rec=lib->timed)&&rec->deadline<=now){
 		ipcbus_message msg={.type=IPCBUS_MSG_REPLY,.error=ETIMEDOUT};
-		if(rec->dead||rec->kind!=REC_ASYNC||!rec->deadline||rec->deadline>now)continue;
-		rec->dead=true;
+		kill_rec(rec);
 		close(rec->fd);
 		rec->cb.done(lib->fd,rec->fd,&msg,rec->userdata);
 		count++;
@@ -796,8 +856,8 @@ static int recv_batch(ipcbus_lib*lib,struct ipcbus_recv_ent*ents,int timeout_ms)
 	}
 	n=ipcbus_sys_recv(lib->fd,&a);
 	err=errno;
-	// the kernel takes the releases back before anything that can fail late
-	if(n>=0||err==EAGAIN||err==EINTR)lib->nrelease=0;
+	// the kernel takes the releases back before anything that can fail late, all it can of them
+	if(n>=0||err==EAGAIN||err==EINTR||err==EINVAL)lib->nrelease=0;
 	lib->reply_pending=false;
 	errno=err;
 	return n;
@@ -810,11 +870,10 @@ int ipcbus_poll(int bus,int timeout_ms){
 	int n,count=0;
 	if(!lib)return -1;
 	// wake for the next asynchronous call to run out of time
-	now=now_ms();
-	for(ipcbus_rec*rec=lib->recs;rec;rec=rec->next){
+	if(lib->timed){
 		int64_t left;
-		if(rec->dead||rec->kind!=REC_ASYNC||!rec->deadline)continue;
-		left=rec->deadline>now?(int64_t)(rec->deadline-now):0;
+		now=now_ms();
+		left=lib->timed->deadline>now?(int64_t)(lib->timed->deadline-now):0;
 		if(timeout_ms<0||left<timeout_ms)timeout_ms=(int)left;
 	}
 	if((n=recv_batch(lib,ents,timeout_ms))<0&&errno!=EAGAIN)return -1;
