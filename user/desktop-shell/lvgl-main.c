@@ -85,6 +85,10 @@
 #define SHELL_MOBILE_CELL_HEIGHT 96U
 #define SHELL_MOBILE_EDGE 16U
 #define SHELL_MOBILE_SEARCH_HEIGHT 44U
+/* On a wide screen the search pill and the dock keep a phone's proportions, centred, as tablets draw them. */
+#define SHELL_MOBILE_SEARCH_MAX_WIDTH 560U
+#define SHELL_MOBILE_DOCK_SLOT_WIDTH 96U
+#define SHELL_MOBILE_SHADE_MAX_WIDTH 600U
 #define SHELL_MOBILE_PAGER_HEIGHT 28U
 #define SHELL_MOBILE_DOCK_SLOTS 4U
 #define SHELL_MOBILE_DOCK_RADIUS 28U
@@ -98,8 +102,6 @@
 #define SHELL_TASK_MAX_WIDTH shell_prefs_px(160U)
 #define SHELL_TASK_GAP shell_prefs_px(4U)
 #define SHELL_TASK_PAGE_WIDTH shell_prefs_px(28U)
-#define SHELL_TASK_PREVIEW_MAX_WIDTH shell_prefs_px(256U)
-#define SHELL_TASK_PREVIEW_MAX_HEIGHT shell_prefs_px(144U)
 #define SHELL_SHORTCUT_ICON_SIZE shell_prefs_px(36U)
 #define SHELL_SHORTCUT_IMAGE_SIZE shell_prefs_px(24U)
 #define SHELL_DOCK_PADDING_X shell_prefs_px(10U)
@@ -516,9 +518,11 @@ static lv_obj_t*shell_create_task_preview_image(
 		return NULL;
 	}
 	lv_image_set_src(image,descriptor);
-	lv_image_set_inner_align(image,LV_IMAGE_ALIGN_STRETCH);
 	lv_obj_set_size(image,(int32_t)width,(int32_t)height);
 	lv_obj_center(image);
+	/* The stretch scale is taken from the laid-out size, so lay it out first: a card can be larger than the capture. */
+	lv_obj_update_layout(image);
+	lv_image_set_inner_align(image,LV_IMAGE_ALIGN_STRETCH);
 	shell_harden_chrome(image);
 	lv_obj_add_event_cb(
 		image,shell_task_preview_descriptor_delete,LV_EVENT_DELETE,descriptor
@@ -2858,9 +2862,9 @@ static void shell_refresh_status_bar(shell_state*state){
 static lv_obj_t*shell_create_shade_panel(shell_state*state,lv_obj_t*parent){
 	uint32_t dpi=state->prefs.dpi;
 	lv_obj_t*shade=lv_obj_create(parent);
-	lv_obj_set_size(shade,(int32_t)state->width,LV_SIZE_CONTENT);
+	lv_obj_set_size(shade,(int32_t)MIN(state->width,shell_prefs_scale(SHELL_MOBILE_SHADE_MAX_WIDTH,dpi)),LV_SIZE_CONTENT);
 	lv_obj_set_style_max_height(shade,state->shade_limit,0);
-	lv_obj_align(shade,LV_ALIGN_TOP_LEFT,0,-state->shade_limit);
+	lv_obj_align(shade,LV_ALIGN_TOP_MID,0,-state->shade_limit);
 	lv_obj_set_style_bg_color(shade,state->theme.surface,0);
 	/* Opaque: an application's text under it must not read through the tiles. */
 	lv_obj_set_style_bg_opa(shade,LV_OPA_COVER,0);
@@ -3658,7 +3662,7 @@ static void shell_build_mobile_home(shell_state*state){
 	shell_clear_children(state->mobile_workspace);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_TRANSP,0);
 	search=lv_textarea_create(state->mobile_workspace);
-	lv_obj_set_size(search,(int32_t)avail,(int32_t)search_h);
+	lv_obj_set_size(search,(int32_t)MIN(avail,shell_prefs_scale(SHELL_MOBILE_SEARCH_MAX_WIDTH,dpi)),(int32_t)search_h);
 	lv_obj_align(search,LV_ALIGN_TOP_MID,0,(int32_t)(edge/2U));
 	lv_textarea_set_one_line(search,true);
 	lv_obj_set_style_radius(search,LV_RADIUS_CIRCLE,0);
@@ -3687,9 +3691,10 @@ static void shell_build_mobile_home(shell_state*state){
 	dock_count=searching?0:MIN(MIN((size_t)SHELL_MOBILE_DOCK_SLOTS,(size_t)columns),state->apps.filtered_count);
 	if(dock_count){
 		lv_obj_t*dock=shell_create_mobile_layer(state->mobile_workspace);
-		uint32_t slot_w=avail/SHELL_MOBILE_DOCK_SLOTS;
+		uint32_t slot_w=MIN(avail/SHELL_MOBILE_DOCK_SLOTS,shell_prefs_scale(SHELL_MOBILE_DOCK_SLOT_WIDTH,dpi));
+		uint32_t dock_w=MIN(avail,(uint32_t)dock_count*slot_w+edge*2U);
 		dock_h=shell_prefs_scale(SHELL_MOBILE_ICON_SIZE+24U,dpi);
-		lv_obj_set_size(dock,(int32_t)avail,(int32_t)dock_h);
+		lv_obj_set_size(dock,(int32_t)dock_w,(int32_t)dock_h);
 		lv_obj_align(dock,LV_ALIGN_BOTTOM_MID,0,-(int32_t)(edge/2U));
 		lv_obj_set_style_radius(dock,(int32_t)shell_prefs_scale(SHELL_MOBILE_DOCK_RADIUS,dpi),0);
 		lv_obj_set_style_bg_color(dock,lv_color_white(),0);
@@ -3961,15 +3966,18 @@ static void shell_build_mobile_tasks(shell_state*state){
 	size_t count=0;
 	lv_obj_t*grid;
 	uint32_t previous_active=state->active_window_id;
-	uint32_t card_h=shell_prefs_scale(196,state->prefs.dpi);
-	uint32_t preview_max_width=MIN(
-		SHELL_TASK_PREVIEW_MAX_WIDTH,
-		state->width>96U?state->width-96U:state->width?:1U
-	);
-	uint32_t preview_max_height=MIN(
-		SHELL_TASK_PREVIEW_MAX_HEIGHT,
-		shell_prefs_scale(128,state->prefs.dpi)
-	);
+	uint32_t dpi=state->prefs.dpi;
+	uint32_t workspace_h=state->height>state->status_h+state->nav_h?
+		state->height-state->status_h-state->nav_h:1U;
+	/*
+	 * Recents as Android lays them out: each card a picture of its application
+	 * in the application's own shape, side by side and scrolled sideways, its
+	 * name under the picture and the close button under the card.
+	 */
+	uint32_t preview_full_h=workspace_h*11U/20U?:1U;
+	uint32_t preview_max_w=state->width*4U/5U?:1U;
+	int32_t card_pad=(int32_t)shell_prefs_scale(12,dpi);
+	int32_t text_h=(int32_t)shell_prefs_scale(44,dpi);
 	state->mobile_app_grid=NULL;
 	state->mobile_app_previous=NULL;
 	state->mobile_app_page=NULL;
@@ -3997,20 +4005,22 @@ static void shell_build_mobile_tasks(shell_state*state){
 	lv_obj_set_size(grid,LV_PCT(100),LV_PCT(100));
 	lv_obj_set_style_bg_opa(grid,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(grid,0,0);
-	lv_obj_set_style_pad_all(grid,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE,state->prefs.dpi),0);
-	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_style_pad_row(grid,(int32_t)shell_prefs_scale(14,state->prefs.dpi),0);
+	lv_obj_set_style_pad_all(grid,(int32_t)shell_prefs_scale(SHELL_MOBILE_EDGE*2U,dpi),0);
+	lv_obj_set_flex_flow(grid,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(grid,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_column(grid,(int32_t)shell_prefs_scale(24,dpi),0);
+	lv_obj_set_scroll_dir(grid,LV_DIR_HOR);
+	lv_obj_set_scrollbar_mode(grid,LV_SCROLLBAR_MODE_OFF);
 	state->mobile_task_grid=grid;
 	state->active_task=SIZE_MAX;
 	state->active_window_id=0;
 	state->active_title[0]=0;
 	desktop_shell_task_preview_cache_begin(&state->task_previews);
 	for(size_t index=0;index<count;index++){
-		desktop_shell_task_preview*preview=desktop_shell_task_preview_cache_get(
-			&state->task_previews,&windows[index],
-			preview_max_width,preview_max_height,
-			shell_fetch_task_preview,state
-		);
+		uint32_t source_w=windows[index].width?windows[index].width:state->width;
+		uint32_t source_h=windows[index].height?windows[index].height:state->height;
+		uint32_t preview_w=1U,preview_h=1U;
+		desktop_shell_task_preview*preview;
 		lv_obj_t*task_row=lv_obj_create(grid);
 		lv_obj_t*card=lv_obj_create(task_row);
 		lv_obj_t*close=lv_button_create(task_row);
@@ -4018,28 +4028,38 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_t*title=lv_label_create(card);
 		lv_obj_t*subtitle=lv_label_create(card);
 		char size_text[32];
-		lv_obj_set_width(task_row,LV_PCT(100));
-		lv_obj_set_height(task_row,(int32_t)card_h);
+		(void)desktop_shell_task_preview_size(
+			source_w,source_h,preview_max_w,preview_full_h,&preview_w,&preview_h
+		);
+		preview=desktop_shell_task_preview_cache_get(
+			&state->task_previews,&windows[index],preview_w,preview_h,
+			shell_fetch_task_preview,state
+		);
+		lv_obj_set_size(task_row,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
 		lv_obj_set_style_bg_opa(task_row,LV_OPA_TRANSP,0);
 		lv_obj_set_style_border_width(task_row,0,0);
 		lv_obj_set_style_pad_all(task_row,0,0);
-		lv_obj_set_flex_flow(task_row,LV_FLEX_FLOW_ROW);
+		lv_obj_set_flex_flow(task_row,LV_FLEX_FLOW_COLUMN);
 		lv_obj_set_flex_align(
 			task_row,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,
 			LV_FLEX_ALIGN_CENTER
 		);
-		lv_obj_set_style_pad_column(task_row,(int32_t)shell_prefs_scale(10,state->prefs.dpi),0);
-		lv_obj_set_flex_grow(card,1);
-		lv_obj_set_height(card,LV_PCT(100));
+		lv_obj_set_style_pad_row(task_row,(int32_t)shell_prefs_scale(16,dpi),0);
+		/* A sideways swipe on a card still scrolls the row. */
+		lv_obj_add_flag(task_row,LV_OBJ_FLAG_EVENT_BUBBLE);
+		lv_obj_add_flag(card,LV_OBJ_FLAG_EVENT_BUBBLE);
+		shell_harden_chrome(task_row);
+		lv_obj_set_size(card,(int32_t)preview_w+card_pad*2,(int32_t)preview_h+text_h+card_pad*2);
 		lv_obj_set_style_bg_color(card,state->theme.surface_alt,0);
 		lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
 		lv_obj_set_style_border_width(card,0,0);
-		lv_obj_set_style_radius(card,(int32_t)shell_prefs_scale(20,state->prefs.dpi),0);
-		lv_obj_set_style_pad_all(card,(int32_t)shell_prefs_scale(12,state->prefs.dpi),0);
+		lv_obj_set_style_radius(card,(int32_t)shell_prefs_scale(20,dpi),0);
+		lv_obj_set_style_pad_all(card,card_pad,0);
 		lv_obj_set_style_text_color(card,state->theme.foreground,0);
+		shell_harden_chrome(card);
 		lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE);
 		lv_obj_set_user_data(card,(void*)(uintptr_t)windows[index].id);
-		lv_obj_set_size(preview_box,LV_PCT(100),(int32_t)preview_max_height);
+		lv_obj_set_size(preview_box,(int32_t)preview_w,(int32_t)preview_h);
 		lv_obj_align(preview_box,LV_ALIGN_TOP_MID,0,0);
 		lv_obj_set_style_bg_color(preview_box,state->theme.surface,0);
 		lv_obj_set_style_bg_opa(preview_box,LV_OPA_COVER,0);
@@ -4049,9 +4069,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_obj_set_style_pad_all(preview_box,0,0);
 		shell_harden_chrome(preview_box);
 		lv_obj_remove_flag(preview_box,LV_OBJ_FLAG_CLICKABLE);
-		if(preview)shell_create_task_preview_image(
-			preview_box,preview,preview_max_width,preview_max_height
-		);
+		if(preview)shell_create_task_preview_image(preview_box,preview,preview_w,preview_h);
 		lv_label_set_text(
 			title,windows[index].title[0]?windows[index].title:gui_i18n_tr("App")
 		);
@@ -4059,7 +4077,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 		lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
 		lv_obj_set_style_text_font(title,aux_lv_font_normal(),0);
 		lv_obj_set_style_text_font(subtitle,aux_lv_font_small(),0);
-		lv_obj_align(title,LV_ALIGN_BOTTOM_LEFT,0,-(int32_t)shell_prefs_scale(18,state->prefs.dpi));
+		lv_obj_align(title,LV_ALIGN_BOTTOM_LEFT,0,-(int32_t)shell_prefs_scale(18,dpi));
 		snprintf(
 			size_text,sizeof(size_text),"%ux%u",
 			(unsigned)windows[index].width,(unsigned)windows[index].height
@@ -4074,10 +4092,10 @@ static void shell_build_mobile_tasks(shell_state*state){
 		/*
 		 * A dismiss control as tall as the whole card reads as a second
 		 * panel rather than a button. Keep it a round target of the usual
-		 * touch size, centred against the card it closes.
+		 * touch size, centred under the card it closes.
 		 */
 		{
-			int32_t close_size=(int32_t)shell_prefs_scale(40,state->prefs.dpi);
+			int32_t close_size=(int32_t)shell_prefs_scale(40,dpi);
 			lv_obj_set_size(close,close_size,close_size);
 			lv_obj_set_style_radius(close,LV_RADIUS_CIRCLE,0);
 			lv_obj_set_style_bg_color(close,lv_color_black(),0);

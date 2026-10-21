@@ -4,6 +4,7 @@
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
+#include<sys/param.h>
 
 static void desktop_shell_task_preview_free(desktop_shell_task_preview*preview){
 	if(!preview)return;
@@ -63,11 +64,6 @@ int desktop_shell_task_preview_size(
 	uint32_t scaled_width,scaled_height;
 	if(!source_width||!source_height||!maximum_width||!maximum_height||!width||!height){
 		errno=EINVAL;
-		return -1;
-	}
-	if(maximum_width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||
-		maximum_height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT){
-		errno=E2BIG;
 		return -1;
 	}
 	if((uint64_t)source_width*maximum_height>=(uint64_t)source_height*maximum_width){
@@ -130,8 +126,14 @@ desktop_shell_task_preview*desktop_shell_task_preview_cache_get(
 	size_t size;
 	int saved;
 	if(!cache||!window||!fetch){errno=EINVAL;return NULL;}
+	/*
+	 * A card on a dense screen can be larger than the manager hands out:
+	 * capture at most its limit and let the card scale the picture up.
+	 */
 	if(desktop_shell_task_preview_size(
-		window->width,window->height,maximum_width,maximum_height,
+		window->width,window->height,
+		MIN(maximum_width,WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH),
+		MIN(maximum_height,WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT),
 		&width,&height
 	)<0)return NULL;
 	entry=desktop_shell_task_preview_find(cache,window->id);
