@@ -1,0 +1,6 @@
+name: test-listen-c
+type: socket
+description: The last of the listeners test-listeners is given
+socket:
+  service: test-listeners
+  listen: unix:///run/test-listen-c

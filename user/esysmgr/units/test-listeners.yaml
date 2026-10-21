@@ -1,0 +1,8 @@
+name: test-listeners
+type: service
+description: Started by hand, still given what test-listen-a, -b and -c listen on
+service:
+  mode: once
+  actions:
+    start:
+      command: /bin/ktest --esysmgr-listeners

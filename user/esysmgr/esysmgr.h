@@ -292,12 +292,14 @@ extern int unit_enable(const char*name,bool enable,char*error,size_t len);
 // the types
 extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops;
 
-// service.c: what a socket hands to its service
-extern int service_attach_socket(unit*service,unit*socket);
-extern void service_detach_socket(unit*service,unit*socket);
 // socket.c: listen again once its service is down
 extern void socket_service_stopped(unit*socket);
-// the listening descriptors a socket hands its service, and a connection it accepted for it, -1 for none
+/*
+ * The listening descriptors a running socket hands its service, the first
+ * cap of them in out, and how many there are; and a connection it accepted
+ * for it, -1 for none. A service finds its sockets through socket_target,
+ * every time, so nothing it keeps goes stale when either is reloaded.
+ */
 extern size_t socket_fds(unit*socket,int*out,size_t cap);
 extern int socket_take_connection(unit*socket);
 // service.c: the prefixes a service is started for when an IPCBUS method under one is called

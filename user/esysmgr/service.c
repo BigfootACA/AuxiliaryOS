@@ -85,7 +85,6 @@ typedef struct svc_action{
 	uint8_t success[32];
 }svc_action;
 
-#define SOCKETS_MAX 8
 #define LIMITS_MAX 16
 
 typedef struct service{
@@ -125,8 +124,6 @@ typedef struct service{
 	char log_buf[512];
 	size_t log_len;
 	mgr_timer kill_timer;
-	unit*sockets[SOCKETS_MAX];
-	size_t nsockets;
 }service;
 
 #define SVC(u) ((service*)(u)->data)
@@ -382,13 +379,31 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 	setsid();
 	if(user&&(e=lookup_user(user,&uid,&gid,&home)))goto fail;
 	if(a->group&&(e=lookup_group(a->group,&gid)))goto fail;
-	// the descriptors it is given, at 3 and on, the startup pipe after them
-	for(int i=0;i<nfds;i++)if(fds[i]!=3+i){
-		if(dup2(fds[i],100+i)<0){
+	/*
+	 * The descriptors it is given, at 3 and on, the startup pipe after
+	 * them: what is to be kept moves above all of those places first, so
+	 * putting one in its place overwrites nothing still needed, and every
+	 * one is put there, which also clears its close-on-exec.
+	 */
+	{
+		int base=3+nfds+1;
+		if((fd=fcntl(err,F_DUPFD_CLOEXEC,base))<0){
 			e=errno;
 			goto fail;
 		}
-		fds[i]=100+i;
+		err=fd;
+		for(int i=0;i<nfds;i++)if((fds[i]=fcntl(fds[i],F_DUPFD_CLOEXEC,base))<0){
+			e=errno;
+			goto fail;
+		}
+		if(startup_fd>=0&&(startup_fd=fcntl(startup_fd,F_DUPFD_CLOEXEC,base))<0){
+			e=errno;
+			goto fail;
+		}
+		if(s->console==CON_LOG&&s->log_write>=0&&(s->log_write=fcntl(s->log_write,F_DUPFD_CLOEXEC,base))<0){
+			e=errno;
+			goto fail;
+		}
 	}
 	for(int i=0;i<nfds;i++)if(dup2(fds[i],3+i)<0){
 		e=errno;
@@ -415,7 +430,11 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 		dup2(fd,2);
 	}
 	// nothing else of ours goes along, but err, which exec closes
-	for(int i=3+nfds+(startup_fd>=0);i<512;i++)if(i!=err)close(i);
+	{
+		struct rlimit nofile;
+		int top=getrlimit(RLIMIT_NOFILE,&nofile)==0&&nofile.rlim_cur<=65536?(int)nofile.rlim_cur:65536;
+		for(int i=3+nfds+(startup_fd>=0);i<top;i++)if(i!=err)close(i);
+	}
 	if(s->has_umask)umask(s->umask);
 	for(size_t i=0;i<s->nlimits;i++)if(setrlimit(s->limits[i].resource,&s->limits[i].limit)<0){
 		e=errno;
@@ -449,23 +468,68 @@ static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int
 
 static void on_child(void*ctx,pid_t pid,int status);
 
+/*
+ * What the sockets for u hand it: everything the running ones listen on,
+ * then a connection one of them accepted, which is the caller's to close.
+ */
+static int socket_handover(unit*u,int**out,int*count,int*conn){
+	size_t n=0,cap=0;
+	int*fds=NULL;
+	*conn=-1;
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*o=container_of(l,unit,node);
+		const char*target=socket_target(o);
+		size_t have;
+		if(!target||strcmp(target,u->name)||!(have=socket_fds(o,NULL,0)))continue;
+		if(have>cap-n){
+			int*more=realloc(fds,(n+have+1)*sizeof(*fds));
+			if(!more){
+				free(fds);
+				return ENOMEM;
+			}
+			fds=more;
+			cap=n+have+1;
+		}
+		n+=socket_fds(o,fds+n,cap-n);
+	}
+	// the room for it is there already
+	for(list*l=units.head;l&&*conn<0;l=list_next(l)){
+		unit*o=container_of(l,unit,node);
+		const char*target=socket_target(o);
+		if(target&&!strcmp(target,u->name))*conn=socket_take_connection(o);
+	}
+	if(*conn>=0){
+		if(!fds&&!(fds=malloc(sizeof(*fds)))){
+			close(*conn);
+			*conn=-1;
+			return ENOMEM;
+		}
+		fds[n++]=*conn;
+	}
+	*out=fds;
+	*count=(int)n;
+	return 0;
+}
+
 // start the action of stage, as the main process with main; 0, or an errno
 static int spawn(unit*u,int stage,bool main){
 	service*s=SVC(u);
 	svc_action*a=s->actions[stage];
-	int err[2],ready[2]={-1,-1},fds[SOCKETS_MAX*4+1],nfds=0,conn=-1,e=0;
-	pid_t pid;
-	if(main){
-		for(size_t i=0;i<s->nsockets;i++)nfds+=(int)socket_fds(s->sockets[i],fds+nfds,SOCKETS_MAX*4-(size_t)nfds);
-		for(size_t i=0;i<s->nsockets&&conn<0;i++)conn=socket_take_connection(s->sockets[i]);
-		if(conn>=0)fds[nfds++]=conn;
+	int err[2],ready[2]={-1,-1},*fds=NULL,nfds=0,conn=-1,e=0;
+	pid_t pid=-1;
+	if(main&&(e=socket_handover(u,&fds,&nfds,&conn))){
+		unit_set_reason(u,"cannot gather its sockets: %s",strerror(e));
+		return e;
 	}
-	if(pipe2(err,O_CLOEXEC)<0)return errno;
+	if(pipe2(err,O_CLOEXEC)<0){
+		e=errno;
+		goto out;
+	}
 	if(main&&s->startup_pipe&&pipe2(ready,O_CLOEXEC)<0){
 		e=errno;
 		close(err[0]);
 		close(err[1]);
-		return e;
+		goto out;
 	}
 	if((pid=fork())<0){
 		e=errno;
@@ -476,6 +540,9 @@ static int spawn(unit*u,int stage,bool main){
 	}
 	close(err[1]);
 	if(conn>=0)close(conn);
+	conn=-1;
+	free(fds);
+	fds=NULL;
 	if(ready[1]>=0)close(ready[1]);
 	if(pid>0){
 		ssize_t n;
@@ -488,6 +555,9 @@ static int spawn(unit*u,int stage,bool main){
 		}
 	}
 	close(err[0]);
+	out:
+	if(conn>=0)close(conn);
+	free(fds);
 	if(e){
 		if(ready[0]>=0)close(ready[0]);
 		unit_set_reason(u,"%s: %s: %s",stage_names[stage],a->argv[0],strerror(e));
@@ -717,7 +787,11 @@ static void stop_finish(unit*u){
 	s->stop_sent=false;
 	s->up=false;
 	s->outcome=RES_NONE;
-	for(size_t i=0;i<s->nsockets;i++)socket_service_stopped(s->sockets[i]);
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*o=container_of(l,unit,node);
+		const char*target=socket_target(o);
+		if(target&&!strcmp(target,u->name))socket_service_stopped(o);
+	}
 	unit_set_stopped(u,result,NULL);
 }
 
@@ -884,24 +958,6 @@ static void service_describe(unit*u,void*writer){
 		ipcbus_write_array_begin(w);
 		for(size_t i=0;i<n;i++)ipcbus_write_int(w,pids[i]);
 		ipcbus_write_array_end(w);
-	}
-}
-
-int service_attach_socket(unit*u,unit*socket){
-	service*s=SVC(u);
-	if(u->type!=UNIT_SERVICE||!s)return EINVAL;
-	for(size_t i=0;i<s->nsockets;i++)if(s->sockets[i]==socket)return 0;
-	if(s->nsockets>=SOCKETS_MAX)return ENOSPC;
-	s->sockets[s->nsockets++]=socket;
-	return 0;
-}
-
-void service_detach_socket(unit*u,unit*socket){
-	service*s=u&&u->type==UNIT_SERVICE?SVC(u):NULL;
-	if(!s)return;
-	for(size_t i=0;i<s->nsockets;i++)if(s->sockets[i]==socket){
-		s->sockets[i]=s->sockets[--s->nsockets];
-		return;
 	}
 }
 

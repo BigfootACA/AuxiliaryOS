@@ -1,0 +1,22 @@
+name: test-listen-a
+type: socket
+description: Sixteen of the listeners test-listeners is given
+socket:
+  service: test-listeners
+  listen:
+    - unix://@test-listen-a-0
+    - unix://@test-listen-a-1
+    - unix://@test-listen-a-2
+    - unix://@test-listen-a-3
+    - unix://@test-listen-a-4
+    - unix://@test-listen-a-5
+    - unix://@test-listen-a-6
+    - unix://@test-listen-a-7
+    - unix://@test-listen-a-8
+    - unix://@test-listen-a-9
+    - unix://@test-listen-a-10
+    - unix://@test-listen-a-11
+    - unix://@test-listen-a-12
+    - unix://@test-listen-a-13
+    - unix://@test-listen-a-14
+    - unix://@test-listen-a-15

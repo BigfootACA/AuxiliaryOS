@@ -379,7 +379,6 @@ static void check_fire(mgr_timer*t){
 		timer_arm(t,s->activated+RETRY_MS);
 		return;
 	}
-	(void)service_attach_socket(svc,u);
 	arm(u,s);
 }
 
@@ -409,8 +408,6 @@ static void on_ready(void*ctx,uint32_t events){
 	}
 	disarm(s);
 	s->activated=now_ms();
-	// a service that took a new definition forgot its sockets
-	(void)service_attach_socket(svc,u);
 	// should it never get as far as stopping, this looks again
 	timer_arm(&s->check,s->activated+RETRY_MS);
 	mgr_log(LOG_INFO,"%s: starting %s",u->name,svc->name);
@@ -438,11 +435,6 @@ static int sock_start(unit*u){
 		sock_close(s);
 		return r;
 	}
-	if((r=service_attach_socket(svc,u))){
-		unit_set_reason(u,"cannot hand %s its sockets: %s",svc->name,strerror(r));
-		sock_close(s);
-		return r;
-	}
 	unit_set_active(u,STAT_RUNNING);
 	// from the loop, the service having had its chance to start with it
 	timer_arm(&s->check,now_ms());
@@ -451,10 +443,8 @@ static int sock_start(unit*u){
 
 static void sock_stop(unit*u){
 	sock*s=SOCK(u);
-	unit*svc=service_of(s);
 	timer_cancel(&s->check);
 	sock_close(s);
-	if(svc)service_detach_socket(svc,u);
 	unit_set_stopped(u,RES_SUCCESS,NULL);
 }
 
@@ -467,11 +457,10 @@ void socket_service_stopped(unit*u){
 
 size_t socket_fds(unit*u,int*out,size_t cap){
 	sock*s=u->type==UNIT_SOCKET?SOCK(u):NULL;
-	size_t n=0;
 	// with accept, the service gets the connection alone
 	if(!s||s->accept||u->status!=STAT_RUNNING)return 0;
-	for(size_t i=0;i<s->nfds&&n<cap;i++)out[n++]=s->fds[i].fd;
-	return n;
+	for(size_t i=0;i<s->nfds&&i<cap;i++)out[i]=s->fds[i].fd;
+	return s->nfds;
 }
 
 int socket_take_connection(unit*u){

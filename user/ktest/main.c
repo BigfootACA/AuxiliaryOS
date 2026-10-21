@@ -285,6 +285,7 @@ extern void test_esysmgr(void);
 extern int esysmgr_ready(void);
 extern int esysmgr_echo(void);
 extern int esysmgr_whoami(void);
+extern int esysmgr_listeners(void);
 extern int esysmgr_serve(void);
 
 static bool test_monotonic_milliseconds(uint64_t*milliseconds){
@@ -10287,6 +10288,7 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-ready"))return esysmgr_ready();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-echo"))return esysmgr_echo();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-whoami"))return esysmgr_whoami();
+	if(argc==2&&!strcmp(argv[1],"--esysmgr-listeners"))return esysmgr_listeners();
 	if(argc==2&&!strcmp(argv[1],"--esysmgr-serve"))return esysmgr_serve();
 	if(argc==2&&!strcmp(argv[1],"--argv0-probe")){
 		puts(argv[0]);

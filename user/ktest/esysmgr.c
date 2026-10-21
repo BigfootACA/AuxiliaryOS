@@ -233,6 +233,20 @@ static void test_socket(void){
 	check(reaches("test-socket","stopped",2000)&&!exists("/run/test-socket"),"a socket stopped is gone");
 }
 
+static void test_listeners(void){
+	check(!call("Start","test-listen-a")&&!call("Start","test-listen-b")&&!call("Start","test-listen-c")&&
+		reaches("test-listen-a","running",2000)&&reaches("test-listen-b","running",2000)&&reaches("test-listen-c","running",2000),
+		"three sockets for one service listen");
+	check(!call("DaemonReload",NULL)&&reaches("test-listen-a","running",100),"and listen on once the unit files are read again");
+	check(!call("Start","test-listeners")&&reaches("test-listeners","started",3000),
+		"the service started by hand after that is given all 33 of their descriptors");
+	call("Stop","test-listeners");
+	call("Stop","test-listen-a");
+	call("Stop","test-listen-b");
+	call("Stop","test-listen-c");
+	check(reaches("test-listen-c","stopped",2000),"and they stop");
+}
+
 static void test_escape(void){
 	pid_t pid;
 	check(!call("Start","test-escape")&&reaches("test-escape","running",2000),"a service that leaves a process in a session of its own");
@@ -314,6 +328,7 @@ void test_esysmgr(void){
 	test_requires();
 	test_timer();
 	test_socket();
+	test_listeners();
 	test_escape();
 	test_daemon();
 	test_conflicts();
@@ -341,6 +356,19 @@ int esysmgr_echo(void){
 	int fd=n?2+atoi(n):-1;
 	if(fd!=3||write(fd,hello,sizeof(hello)-1)!=sizeof(hello)-1)return 1;
 	close(fd);
+	return 0;
+}
+
+// test-listeners: 33 sockets at 3 and on, kept across exec, and nothing of the manager's after them
+int esysmgr_listeners(void){
+	const char*n=getenv("ESYSMGR_LISTEN_FDS"),*start=getenv("ESYSMGR_LISTEN_FD_START");
+	struct stat st;
+	if(!n||atoi(n)!=33||!start||atoi(start)!=3)return 1;
+	for(int fd=3;fd<3+33;fd++){
+		if(fstat(fd,&st)<0||!S_ISSOCK(st.st_mode))return 2;
+		if(fcntl(fd,F_GETFD)!=0)return 3;
+	}
+	for(int fd=3+33;fd<512;fd++)if(fcntl(fd,F_GETFD)>=0)return 4;
 	return 0;
 }
 
