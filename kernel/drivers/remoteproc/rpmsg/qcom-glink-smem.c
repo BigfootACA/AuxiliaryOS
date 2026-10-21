@@ -478,6 +478,21 @@ qcom_glink_smem*qcom_glink_smem_register_for_remote(
 	return qcom_glink_smem_register_internal(parent,node,remote_pid,true);
 }
 
+/*
+ * Once the remote has stopped, both sides' FIFO indices are stale. Clearing
+ * all of them leaves a link that never carried data for whoever boots it next.
+ */
+int qcom_glink_smem_reset(uint32_t remote_pid){
+	volatile uint32_t*descriptor;
+	size_t size=0;
+	if(unlikely(!remote_pid))return EINVAL;
+	descriptor=qcom_smem_get(remote_pid,GLINK_SMEM_DESCRIPTOR_ITEM,&size);
+	if(!descriptor)return errno==ENOENT?0:(errno?:ENXIO);
+	if(size!=GLINK_SMEM_DESCRIPTOR_SIZE)return EINVAL;
+	for(size_t i=0;i<size/sizeof(*descriptor);i++)smem_store_index(&descriptor[i],0,__ATOMIC_RELEASE);
+	return 0;
+}
+
 int qcom_glink_smem_unregister(qcom_glink_smem*edge){
 	int r;
 	if(unlikely(!edge))return EINVAL;

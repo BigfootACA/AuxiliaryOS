@@ -15,6 +15,7 @@
 #include<stdint.h>
 #include<list.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/device-handoff.h>
 #include<kernel/firmware/firmware.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
@@ -81,6 +82,9 @@ struct remoteproc{
 	bool registered;
 	bool removing;
 	list*subdevices;
+	/* The next OS loads its own images, as platform firmware leaves none running. */
+	device_handoff_offline handoff;
+	bool handoff_resume;
 };
 
 extern int remoteproc_init(

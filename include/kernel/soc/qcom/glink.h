@@ -54,6 +54,8 @@ extern qcom_glink_smem*qcom_glink_smem_register_for_remote(
 	device*parent,of_node*node,uint32_t remote_pid
 );
 extern int qcom_glink_smem_unregister(qcom_glink_smem*edge);
+/* Only while the remote processor is stopped. */
+extern int qcom_glink_smem_reset(uint32_t remote_pid);
 
 extern int qcom_glink_remoteproc_init(
 	remoteproc*rproc,qcom_rproc_glink*subdevice,const char*ssr_name

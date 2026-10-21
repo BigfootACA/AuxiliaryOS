@@ -55,11 +55,20 @@ static int qcom_glink_subdev_stop(remoteproc_subdev*subdevice,bool crashed){
 
 static void qcom_glink_subdev_unprepare(remoteproc_subdev*subdevice){
 	qcom_rproc_glink*glink=glink_from_subdev(subdevice);
+	uint32_t remote_pid=glink->remote_pid;
+	int r;
 	if(glink->edge){
-		int r=qcom_glink_smem_unregister(glink->edge);
-		if(r)dev_warn(glink->parent,"failed to unprepare GLINK edge: %s",strerror(r));
-		else glink->edge=NULL;
+		r=qcom_glink_smem_unregister(glink->edge);
+		if(r){
+			dev_warn(glink->parent,"failed to unprepare GLINK edge: %s",strerror(r));
+			return;
+		}
+		glink->edge=NULL;
 	}
+	/* Unprepare follows the stop, as UEFI resets the edge after PAS shutdown. */
+	if(!remote_pid&&of_read_u32(glink->node,"qcom,remote-pid",&remote_pid)!=0)return;
+	if((r=qcom_glink_smem_reset(remote_pid))!=0)
+		dev_warn(glink->parent,"failed to reset GLINK edge of remote PID %u: %s",remote_pid,strerror(r));
 }
 
 static bool glink_property_equals(

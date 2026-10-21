@@ -229,16 +229,46 @@ int remoteproc_shutdown(remoteproc*rproc){
 	}
 	remoteproc_set_result(rproc,REMOTEPROC_STOPPING,0);
 	if((r=remoteproc_stop_subdevices(rproc,state==REMOTEPROC_CRASHED))!=0){
+		dev_error(
+			rproc->dev,
+			"remoteproc %s subdevice stop failed: %s",
+			rproc->name,strerror(r)
+		);
 		remoteproc_set_result(rproc,state,r);
 		goto out;
 	}
-	r=rproc->ops->stop(rproc);
+	if((r=rproc->ops->stop(rproc))!=0)
+		dev_error(
+			rproc->dev,
+			"remoteproc %s stop callback failed: %s",
+			rproc->name,strerror(r)
+		);
 	if(rproc->ops->unprepare)rproc->ops->unprepare(rproc);
 	remoteproc_unprepare_subdevices(rproc);
 	remoteproc_set_result(rproc,REMOTEPROC_OFFLINE,r);
 out:
 	mutex_unlock(&rproc->operation_lock);
 	return r;
+}
+
+static int remoteproc_handoff_offline(device_handoff_offline*hook){
+	remoteproc*rproc=container_of(hook,remoteproc,handoff);
+	remoteproc_state state=remoteproc_get_state(rproc);
+	int r;
+	rproc->handoff_resume=false;
+	if(state!=REMOTEPROC_RUNNING&&state!=REMOTEPROC_CRASHED&&state!=REMOTEPROC_LOADING)return 0;
+	if((r=remoteproc_shutdown(rproc))!=0)return r;
+	/* A boot in progress finishes before shutdown takes the lock. */
+	rproc->handoff_resume=state!=REMOTEPROC_CRASHED;
+	dev_info(rproc->dev,"remote processor %s is offline for the handoff",rproc->name);
+	return 0;
+}
+
+static int remoteproc_handoff_online(device_handoff_offline*hook){
+	remoteproc*rproc=container_of(hook,remoteproc,handoff);
+	if(!rproc->handoff_resume)return 0;
+	rproc->handoff_resume=false;
+	return remoteproc_boot(rproc);
 }
 
 static int remoteproc_autoboot(void*argument){
@@ -257,6 +287,12 @@ int remoteproc_register(remoteproc*rproc){
 	int r;
 	if(unlikely(!rproc||!rproc->dev||!rproc->ops))return EINVAL;
 	if(rproc->registered)return EEXIST;
+	rproc->handoff=(device_handoff_offline){
+		.name=rproc->name,
+		.offline=remoteproc_handoff_offline,
+		.online=remoteproc_handoff_online,
+	};
+	if((r=device_handoff_offline_register(&rproc->handoff))!=0)return r;
 	rproc->registered=true,rproc->removing=false;
 	if(!rproc->auto_boot)return 0;
 	worker=task_create_kernel_ex(rproc->name,remoteproc_autoboot,rproc,TASK_PRIORITY_DEFAULT,false);
@@ -271,6 +307,7 @@ fail:
 	if(worker&&worker==rproc->worker)rproc->worker=NULL;
 	if(worker)task_free(worker);
 	rproc->registered=false;
+	(void)device_handoff_offline_unregister(&rproc->handoff);
 	return r;
 }
 
@@ -294,6 +331,7 @@ int remoteproc_unregister(remoteproc*rproc){
 		rproc->registered=false;
 		if(!r)r=join_result;
 	}
+	if(!r&&(join_result=device_handoff_offline_unregister(&rproc->handoff))!=0&&join_result!=ENOENT)r=join_result;
 	/* A failed subdevice stop leaves the remote processor published. */
 	if(r)rproc->registered=true;
 	rproc->removing=false;
