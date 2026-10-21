@@ -124,6 +124,17 @@ static void unit_links_free(unit*u){
 static bool index_build(void){
 	size_t cap=16;
 	unit**table;
+	/*
+	 * Emptied before anything can fail: links may name units freed since,
+	 * and missing names deps freed since, and a build that fails must not
+	 * leave those to be read. Nothing waits on what the links say while
+	 * the index is dirty, see try_start.
+	 */
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		for(int k=0;k<DEP_KINDS;k++)for(int d=0;d<2;d++)u->links[k][d].n=0;
+		u->missing=NULL;
+	}
 	while(cap<units.count*2)cap*=2;
 	if(!(table=calloc(cap,sizeof(*table))))return false;
 	free(by_name);
@@ -134,9 +145,6 @@ static bool index_build(void){
 		size_t i=name_hash(u->name)&(cap-1);
 		while(by_name[i])i=(i+1)&(cap-1);
 		by_name[i]=u;
-		// what is kept is the arrays, emptied
-		for(int k=0;k<DEP_KINDS;k++)for(int d=0;d<2;d++)u->links[k][d].n=0;
-		u->missing=NULL;
 	}
 	for(list*l=deps.head;l;l=list_next(l)){
 		dep*d=container_of(l,dep,node);
@@ -185,7 +193,11 @@ size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t cap){
 	return n;
 }
 
-// for each unit other that u names in deps of kind, or that names u with reverse
+/*
+ * For each unit other that u names in deps of kind, or that names u with
+ * reverse. Two loops: a break in the body only ends the inner one, so a
+ * body leaves with return.
+ */
 #define FOR_LINKS(other,u,kind,reverse) \
 	for(size_t _i=0,_n=LINKS(u,kind,reverse).n;_i<_n;_i++) \
 		for(unit*other=(u)->links[kind][(reverse)?1:0].v[_i];other;other=NULL)
@@ -205,6 +217,8 @@ static void set_status(unit*u,unit_status status){
 	mgr_log(LOG_DEBUG,"%s: %s -> %s",u->name,unit_status_name(u->status),unit_status_name(status));
 	u->status=status;
 	u->since=now_ms();
+	// a ring it was found in is a thing of the status it left
+	u->scc=0;
 	// its sockets listen again once it is down, however it got there, or done if it runs once
 	if((status==STAT_STOPPED||status==STAT_STARTED)&&u->type==UNIT_SERVICE)for(list*l=units.head;l;l=list_next(l)){
 		unit*o=container_of(l,unit,node);
@@ -477,10 +491,19 @@ static bool find_rings(unit_status s){
 }
 
 // u need not wait on other, which waits on it in a ring, in a pass letting rings go
+// the last of a ring u was let past in the check of it under way, for when it moves
+static const unit*ring_passed;
+
 static bool ring_goes(const unit*u,const unit*other){
 	if(!breaking||!u->scc||u->scc!=other->scc)return false;
-	mgr_log(LOG_WARN,"%s and %s wait on each other: %s goes on without",u->name,other->name,u->name);
+	ring_passed=other;
 	return true;
+}
+
+// said once u does move, not each time it is looked at and something else holds it
+static void ring_said(const unit*u){
+	if(ring_passed)mgr_log(LOG_WARN,"%s and %s wait on each other: %s goes on without",u->name,ring_passed->name,u->name);
+	ring_passed=NULL;
 }
 
 static bool stopping(const unit*u){
@@ -490,6 +513,9 @@ static bool stopping(const unit*u){
 // true when it moved
 static bool try_start(unit*u){
 	index_ensure();
+	ring_passed=NULL;
+	// whom it waits on is not known for want of memory: it waits, rather than start before them
+	if(index_dirty)return false;
 	if(u->missing){
 		unit_set_reason(u,"requires %s, which there is not",u->missing);
 		unit_set_stopped(u,RES_FAILED,NULL);
@@ -519,6 +545,7 @@ static bool try_start(unit*u){
 		return true;
 	}
 	timer_cancel(&u->condition_timer);
+	ring_said(u);
 	set_status(u,STAT_STARTING);
 	if(u->timeout_start)timer_arm_in(&u->timeout_timer,u->timeout_start);
 	if(u->ops->start&&u->ops->start(u)){
@@ -531,11 +558,15 @@ static bool try_start(unit*u){
 }
 
 static bool try_stop(unit*u){
+	index_ensure();
+	ring_passed=NULL;
+	if(index_dirty)return false;
 	// what requires it, or was started after it, stops before it
 	FOR_LINKS(other,u,DEP_REQUIRES,true)
 		if(other->status==STAT_STOPPING||(other->status==STAT_STOP_WAITING&&!ring_goes(u,other)))return false;
 	FOR_LINKS(other,u,DEP_AFTER,true)
 		if(other->status==STAT_STOPPING||(other->status==STAT_STOP_WAITING&&!ring_goes(u,other)))return false;
+	ring_said(u);
 	timer_cancel(&u->timeout_timer);
 	set_status(u,STAT_STOPPING);
 	if(u->ops->stop)u->ops->stop(u);

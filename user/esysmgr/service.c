@@ -751,14 +751,19 @@ static bool stop_stage(unit*u,int stage){
 	return true;
 }
 
-// whatever is left of it: told to go, and killed if it does not
+/*
+ * Whatever is left of it: told to go, and killed if it does not by the
+ * deadline set the first time. Told again whenever stopping is looked at
+ * with something left, as when the main process ended: one forked while
+ * the first signal went round was not among those it went to.
+ */
 static void terminate(unit*u){
 	service*s=SVC(u);
 	int sig=s->actions[ST_START]->stop_sig;
+	if(s->cg)(void)cgroup_signal(s->cg,sig);
+	else if(s->main_pid>0)(void)kill(-s->main_pid,sig);
 	if(!s->stop_sent){
 		s->stop_sent=true;
-		if(s->cg)(void)cgroup_signal(s->cg,sig);
-		else if(s->main_pid>0)(void)kill(-s->main_pid,sig);
 		stop_deadline(u);
 	}
 }
