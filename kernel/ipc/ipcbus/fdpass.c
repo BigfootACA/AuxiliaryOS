@@ -29,7 +29,7 @@ bool ipcbus_file_is_bus(file*fo){
 	return fo&&(
 		fo->ops==&ipcbus_bus_ops||fo->ops==&ipcbus_channel_ops||
 		fo->ops==&ipcbus_sub_ops||fo->ops==&ipcbus_method_ops||
-		fo->ops==&ipcbus_async_ops
+		fo->ops==&ipcbus_async_ops||fo->ops==&ipcbus_property_ops
 	);
 }
 

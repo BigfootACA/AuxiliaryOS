@@ -3,6 +3,7 @@ target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/conn.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/namespace.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/channel.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/method.c.o
+target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/property.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/fdpass.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/shm.c.o
 target-kernel-ipc-ipcbus += $(O)/kernel/ipc/ipcbus/kapi.c.o

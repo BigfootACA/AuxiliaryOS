@@ -5,12 +5,20 @@
  * Objects live in one flat namespace keyed by a path and a name, such as
  * "/desktop/session0/shell" and "Open". A channel carries events from its
  * owner to every subscriber, a method takes calls from anyone and answers
- * them. There is no broker process: the kernel copies a message straight
- * from the sender's memory into the receiver.
+ * them, a property holds a value the kernel keeps for its owner, which
+ * anyone may read and watch. There is no broker process: the kernel copies
+ * a message straight from the sender's memory into the receiver.
  *
  * Every handle is a descriptor and closing it undoes it: the bus (one
- * receive queue), a channel, a subscription, a method and an asynchronous
- * call. A child handle keeps its bus open.
+ * receive queue), a channel, a subscription, a method, a property and an
+ * asynchronous call. A child handle keeps its bus open.
+ *
+ * A property's owner always writes it. Anyone else may too, unless the
+ * owner made it IPCBUS_PROP_READONLY; with IPCBUS_PROP_REVIEW their write
+ * goes to the owner as a SET to accept or refuse, and otherwise it takes
+ * effect at once and the owner is told with a CHANGED. Watchers subscribe
+ * with IPCBUS_REG_PROPERTY: UP and the current value first, then a CHANGED
+ * for every new one. A property's value carries no descriptors.
  *
  * Received messages land in a receive pool, which the receiver maps read
  * only (mmap of the bus descriptor, MAP_SHARED, PROT_READ). ipcbus_recv
@@ -43,6 +51,8 @@
 #define IPCBUS_OFF_NONE 0xFFFFFFFFU
 // a synchronous answer up to this long comes back in the call's own buffer
 #define IPCBUS_REPLY_INLINE 512U
+// the largest value a property holds
+#define IPCBUS_PROPERTY_MAX 0x10000U
 
 // descriptor flags for every call that returns one, and for passed fds
 #define IPCBUS_CLOEXEC O_CLOEXEC
@@ -62,8 +72,21 @@ enum ipcbus_msg_type{
 	IPCBUS_MSG_LOST   = 4,
 	// the channel this subscription names went away
 	IPCBUS_MSG_HANGUP = 5,
-	// the channel this subscription names exists, or came back
+	// the channel or property this subscription names exists, or came back
 	IPCBUS_MSG_UP     = 6,
+	/*
+	 * A property's value, in the pool: for a watcher the current one and
+	 * then each new one, for the owner each one someone else wrote. seq is
+	 * its version and the sender is who wrote it.
+	 */
+	IPCBUS_MSG_CHANGED = 7,
+	/*
+	 * To the owner of an IPCBUS_PROP_REVIEW property: someone asks to write
+	 * the value in the pool. Answer with ipcbus_reply and no data; 0 or
+	 * more accepts, the owner having written whatever it accepted, less
+	 * than 0 refuses.
+	 */
+	IPCBUS_MSG_SET    = 8,
 };
 
 // ipcbus_msg_hdr.flags: the receiver could not take every passed descriptor
@@ -83,7 +106,7 @@ struct ipcbus_msg_hdr{
 	uint64_t cookie;
 	// CALL: what to pass to ipcbus_reply
 	uint64_t call_id;
-	// EVENT: the channel's sequence number, a gap means events were lost
+	// EVENT: the channel's sequence number, a gap means events were lost; CHANGED: the version
 	uint64_t seq;
 	// the sender, stamped by the kernel; zero for the kernel itself
 	int32_t pid;
@@ -111,14 +134,66 @@ struct ipcbus_recv_ent{
 	uint32_t reserved;
 };
 
+// ipcbus_subscribe: watch the property of that name instead of the channel
+#define IPCBUS_REG_PROPERTY 0x1U
+
 // ipcbus_channel, ipcbus_subscribe, ipcbus_method
 struct ipcbus_reg_args{
 	uint64_t path;
 	uint64_t name;
 	// echoed in every message this subscription or method receives
 	uint64_t cookie;
-	// IPCBUS_CLOEXEC
+	// IPCBUS_CLOEXEC, and IPCBUS_REG_PROPERTY for ipcbus_subscribe
 	uint32_t flags;
+	uint32_t reserved;
+};
+
+// only the owner writes it
+#define IPCBUS_PROP_READONLY 0x1U
+// a write by anyone else is the owner's to accept, as an IPCBUS_MSG_SET
+#define IPCBUS_PROP_REVIEW   0x2U
+
+// ipcbus_property: make one, with its first value
+struct ipcbus_property_args{
+	uint64_t path;
+	uint64_t name;
+	// echoed in every CHANGED and SET the owner receives
+	uint64_t cookie;
+	uint64_t data;
+	uint32_t len;
+	// IPCBUS_CLOEXEC, IPCBUS_PROP_*
+	uint32_t flags;
+};
+
+// ipcbus_property_get, ipcbus_property_set
+struct ipcbus_prop_args{
+	// by name: not read when ipcbus_property_set is given the property itself
+	uint64_t path;
+	uint64_t name;
+	// set: the value; get: where it goes
+	uint64_t data;
+	// set: its length; get: the room at data
+	uint32_t len;
+	uint32_t flags;
+	// set of a reviewed property: how long to wait for the owner, 0 or less for good
+	int32_t timeout_ms;
+	// get: a handle of this bus's pool given back first, 0 for none
+	uint32_t release;
+	/*
+	 * Written back. get: the value's version, length and writer; a value
+	 * longer than len is put in the caller's pool instead, off is then its
+	 * CHANGED message, to be released like a received one, else
+	 * IPCBUS_OFF_NONE. set: the version written, and for a reviewed
+	 * property the owner's answer.
+	 */
+	uint64_t version;
+	uint32_t value_len;
+	uint32_t off;
+	uint32_t handle;
+	int32_t status;
+	int32_t pid;
+	int32_t tgid;
+	int32_t sid;
 	uint32_t reserved;
 };
 
@@ -210,6 +285,8 @@ struct ipcbus_recv_args{
 };
 
 #define IPCBUS_CTL_INFO 1
+// on a property: its IPCBUS_PROP_* flags become *(uint32_t*)arg
+#define IPCBUS_CTL_PROPERTY_FLAGS 2
 
 struct ipcbus_info{
 	uint32_t pool_size;
@@ -236,5 +313,13 @@ extern int ipcbus_sys_call_async(int bus,const struct ipcbus_call_args*args);
 extern int ipcbus_sys_reply(int bus,const struct ipcbus_reply_args*args);
 extern int ipcbus_sys_recv(int bus,const struct ipcbus_recv_args*args);
 extern int ipcbus_sys_ctl(int fd,uint32_t op,void*arg);
+extern int ipcbus_sys_property(int bus,const struct ipcbus_property_args*args);
+extern int ipcbus_sys_property_get(int bus,struct ipcbus_prop_args*args);
+/*
+ * fd is the property, written as its owner, or a bus, and the property is
+ * the one args names. A reviewed write the owner refuses fails with the
+ * errno it answered with negated, EPERM for any other refusal.
+ */
+extern int ipcbus_sys_property_set(int fd,struct ipcbus_prop_args*args);
 #endif
 #endif

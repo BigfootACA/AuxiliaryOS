@@ -3,8 +3,8 @@
  * IPCBUS names
  *
  * One flat table of (kind, path, name). The namespace is open: anyone may
- * take a name nobody holds. Channels and methods are separate kinds, so a
- * path can have a channel and a method of the same name.
+ * take a name nobody holds. Channels, methods and properties are separate
+ * kinds, so a path can have one of each by the same name.
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
@@ -141,6 +141,7 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 			fresh->hash=hash;
 			fresh->kind=kind;
 			fresh->lock=(spinlock)spinlock_initiator;
+			mutex_init(&fresh->wlock,"ipcbus-property");
 			fresh->subs=list_queue_initiator;
 			continue;
 		}
@@ -156,6 +157,14 @@ int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ip
 	free(buckets);
 	*out=e;
 	return 0;
+}
+
+// another reference to an entry already held
+ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e){
+	spinlock_lock(&ipcbus_ns_lock);
+	e->refs++;
+	spinlock_unlock(&ipcbus_ns_lock);
+	return e;
 }
 
 void ipcbus_entry_put(ipcbus_entry*e){

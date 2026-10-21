@@ -167,6 +167,9 @@ typedef struct syscall_entry syscall_entry;
 #define SYS_ipcbus_reply 65559
 #define SYS_ipcbus_recv 65560
 #define SYS_ipcbus_ctl 65561
+#define SYS_ipcbus_property 65562
+#define SYS_ipcbus_property_get 65563
+#define SYS_ipcbus_property_set 65564
 
 #if defined(HAVE_intn_t)&&defined(HAVE_uintn_t)
 typedef intn_t(*syscall_fn)(

@@ -18,6 +18,9 @@
 #define SYS_ipcbus_reply 65559
 #define SYS_ipcbus_recv 65560
 #define SYS_ipcbus_ctl 65561
+#define SYS_ipcbus_property 65562
+#define SYS_ipcbus_property_get 65563
+#define SYS_ipcbus_property_set 65564
 
 static int ipcbus_sysret(intn_t value){
 	if(value<0){errno=(int)-value;return -1;}
@@ -62,4 +65,16 @@ int ipcbus_sys_recv(int bus,const struct ipcbus_recv_args*args){
 
 int ipcbus_sys_ctl(int fd,uint32_t op,void*arg){
 	return ipcbus_sysret(syscall(SYS_ipcbus_ctl,(uintn_t)(intn_t)fd,(uintn_t)op,(uintn_t)arg));
+}
+
+int ipcbus_sys_property(int bus,const struct ipcbus_property_args*args){
+	return ipcbus_sysret(syscall(SYS_ipcbus_property,(uintn_t)(intn_t)bus,(uintn_t)args));
+}
+
+int ipcbus_sys_property_get(int bus,struct ipcbus_prop_args*args){
+	return ipcbus_sysret(syscall(SYS_ipcbus_property_get,(uintn_t)(intn_t)bus,(uintn_t)args));
+}
+
+int ipcbus_sys_property_set(int fd,struct ipcbus_prop_args*args){
+	return ipcbus_sysret(syscall(SYS_ipcbus_property_set,(uintn_t)(intn_t)fd,(uintn_t)args));
 }

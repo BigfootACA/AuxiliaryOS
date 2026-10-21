@@ -19,10 +19,14 @@
  *   ipcbus_pending  one call on its way. A synchronous caller waits on it
  *                   and the answer is written straight to the caller's
  *                   buffer; an asynchronous one gets a descriptor for it.
+ *   ipcbus_property owns a PROPERTY entry and its value, an ipcbus_pvalue
+ *                   that never changes once made: a reader takes a
+ *                   reference and copies it out with no lock held. Counted
+ *                   by its descriptor and by writers on their way in.
  *
- * Child descriptors (channel, subscription, method, async call) hold a
- * reference on their bus file, so a bus is only shut down once nothing
- * of it is left open.
+ * Child descriptors (channel, subscription, method, property, async call)
+ * hold a reference on their bus file, so a bus is only shut down once
+ * nothing of it is left open.
  *
  * Kernel code uses the same objects through pointers and has no
  * descriptors: a kernel channel, subscription or method has no bus file,
@@ -31,6 +35,10 @@
  * Lock order, never the other way round and never two conns at once:
  *
  *   ipcbus_ns_lock -> entry->lock -> conn->lock -> pending->lock
+ *
+ * entry->wlock, a mutex, comes before all of them: it keeps a property's
+ * new values and the CHANGED messages they make in one order, and a new
+ * watcher's first value in its place among them.
  *
  * No lock is held across a copy from or to user memory: those take the
  * address space lock and can fault.
@@ -92,6 +100,8 @@ typedef struct ipcbus_channel ipcbus_channel;
 typedef struct ipcbus_method ipcbus_method;
 typedef struct ipcbus_conn ipcbus_conn;
 typedef struct ipcbus_sub ipcbus_sub;
+typedef struct ipcbus_property ipcbus_property;
+typedef struct ipcbus_pvalue ipcbus_pvalue;
 
 // what a node on a conn's receive queue is
 enum ipcbus_qkind{
@@ -173,6 +183,7 @@ struct ipcbus_conn{
 enum ipcbus_kind{
 	IPCBUS_KIND_CHANNEL,
 	IPCBUS_KIND_METHOD,
+	IPCBUS_KIND_PROPERTY,
 };
 
 struct ipcbus_entry{
@@ -182,10 +193,14 @@ struct ipcbus_entry{
 	unsigned refs;
 	uint8_t kind;
 	spinlock lock;
+	// a property's writes, one at a time
+	mutex wlock;
 	// under lock
 	ipcbus_channel*ch;
 	ipcbus_method*m;
+	ipcbus_property*prop;
 	list_queue subs;
+	// a channel's last event, a property's last version
 	uint64_t seq;
 	const char*name;
 	size_t keylen;
@@ -230,6 +245,8 @@ struct ipcbus_method{
 	ipcbus_conn*conn;
 	file*bus;
 	uint64_t cookie;
+	// what its calls arrive as: CALL, or SET for a property's review
+	uint16_t call_type;
 	// a user method: set under conn->lock once no new call may queue
 	bool dead;
 	// a kernel method
@@ -297,6 +314,44 @@ struct ipcbus_pending{
 	uint64_t inline_buf[IPCBUS_INLINE_REPLY/8];
 };
 
+// who sent a message, as stamped in its header
+typedef struct ipcbus_sender{
+	int32_t pid;
+	int32_t tgid;
+	int32_t sid;
+}ipcbus_sender;
+
+// one value of a property, checked, never changed once made
+struct ipcbus_pvalue{
+	unsigned refs;
+	uint32_t len;
+	uint64_t version;
+	// who wrote it
+	ipcbus_sender who;
+	uint64_t data[];
+};
+
+struct ipcbus_property{
+	unsigned refs;
+	ipcbus_entry*entry;
+	// the owner's bus, NULL for a kernel property
+	ipcbus_conn*conn;
+	file*bus;
+	uint64_t cookie;
+	// under entry->lock: IPCBUS_PROP_*, and the value
+	uint32_t flags;
+	ipcbus_pvalue*value;
+	// where the owner hears of writes by others; on no subscriber list
+	ipcbus_sub*owner_sub;
+	/*
+	 * What a reviewed write is a call to: the owner's bus, or a kernel
+	 * owner's review handler. In no namespace, so only a write reaches it.
+	 */
+	ipcbus_method*review;
+	ipcbus_kproperty_review_fn fn;
+	void*priv;
+};
+
 /*
  * How many of each object exist, for /kernel/ipcbus Stats: once every
  * process using the bus is gone, they all come back to where they were.
@@ -308,21 +363,18 @@ typedef struct ipcbus_stats{
 	uint32_t subs;
 	uint32_t files;
 	uint32_t windows;
+	uint32_t properties;
+	uint32_t values;
 }ipcbus_stats;
 
 extern unsigned ipcbus_alive_conns;
 extern unsigned ipcbus_alive_calls;
 extern unsigned ipcbus_alive_subs;
 extern unsigned ipcbus_alive_windows;
+extern unsigned ipcbus_alive_properties;
+extern unsigned ipcbus_alive_values;
 extern void ipcbus_stats_get(ipcbus_stats*stats);
 extern size_t ipcbus_files_inflight(void);
-
-// who sent a message, as stamped in its header
-typedef struct ipcbus_sender{
-	int32_t pid;
-	int32_t tgid;
-	int32_t sid;
-}ipcbus_sender;
 
 // where a payload comes from: kernel memory, or a user address in mm
 typedef struct ipcbus_src{
@@ -378,6 +430,7 @@ extern const file_operations ipcbus_channel_ops;
 extern const file_operations ipcbus_sub_ops;
 extern const file_operations ipcbus_method_ops;
 extern const file_operations ipcbus_async_ops;
+extern const file_operations ipcbus_property_ops;
 
 // pool.c
 extern int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size);
@@ -415,6 +468,7 @@ extern int ipcbus_conn_info(ipcbus_conn*conn,struct ipcbus_info*info);
 extern int ipcbus_check_names(const char*path,const char*name);
 extern int ipcbus_copy_names(mm_struct*mm,uintn_t upath,uintn_t uname,char*path,char*name);
 extern int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool create,ipcbus_entry**out);
+extern ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e);
 extern void ipcbus_entry_put(ipcbus_entry*e);
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
@@ -425,13 +479,52 @@ extern int ipcbus_src_read(const ipcbus_src*src,size_t off,void*dst,size_t len);
 extern int ipcbus_channel_create(file*bus,const char*path,const char*name,ipcbus_channel**out);
 extern void ipcbus_channel_destroy(ipcbus_channel*ch);
 extern int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg);
-extern int ipcbus_sub_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_sub**out);
+// kind is IPCBUS_KIND_CHANNEL, or IPCBUS_KIND_PROPERTY to watch one
+extern int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,const char*name,uint64_t cookie,ipcbus_sub**out);
+// a subscription of conn to e on no list, which only ipcbus_entry_send's extra reaches
+extern ipcbus_sub*ipcbus_sub_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie);
 extern void ipcbus_sub_destroy(ipcbus_sub*sub);
 extern ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub);
 extern void ipcbus_sub_put(ipcbus_sub*sub);
+// tell every subscriber of an entry that it came up or went, entry->lock held
+extern void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit);
+#define IPCBUS_SEND_SUBS  0x1U
+// the message takes the entry's next sequence number
+#define IPCBUS_SEND_STAMP 0x2U
+/*
+ * Send a message to the entry's subscribers as of now, with SEND_SUBS,
+ * and to extra if given. Never waits for a receiver.
+ */
+extern int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*msg,uint32_t how,ipcbus_sub*extra);
+
+// property.c
+extern ipcbus_pvalue*ipcbus_pvalue_get(ipcbus_pvalue*v);
+extern void ipcbus_pvalue_put(ipcbus_pvalue*v);
+// a value read from src, checked, written by who
+extern int ipcbus_pvalue_new(const ipcbus_src*src,const ipcbus_sender*who,ipcbus_pvalue**out);
+extern int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,uint32_t flags,ipcbus_pvalue*value,ipcbus_kproperty_review_fn fn,void*priv,ipcbus_property**out);
+extern void ipcbus_property_destroy(ipcbus_property*prop);
+extern ipcbus_property*ipcbus_property_get(ipcbus_property*prop);
+extern void ipcbus_property_put(ipcbus_property*prop);
+extern int ipcbus_property_set_flags(ipcbus_property*prop,uint32_t flags);
+// the property of that name and its current value, both referenced
+extern int ipcbus_property_lookup(const char*path,const char*name,ipcbus_property**prop,ipcbus_pvalue**value);
+/*
+ * Write a value: by the owner, or by someone else, which the owner may have
+ * forbidden (EACCES) or kept to review: then caller, the writer's bus or
+ * NULL, waits for the owner's answer in *status. Takes value either way.
+ */
+extern int ipcbus_property_write(ipcbus_property*prop,ipcbus_pvalue*value,bool owner,ipcbus_conn*caller,int timeout_ms,int32_t*status,uint64_t*version);
+/*
+ * A value too long for the reader's buffer, put in its pool as a CHANGED
+ * message it releases like a received one.
+ */
+extern int ipcbus_pvalue_spill(ipcbus_conn*conn,const ipcbus_pvalue*value,ipcbus_desc**out);
 
 // method.c
 extern int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out);
+// one in no namespace, for e, which only whoever holds it can call
+extern ipcbus_method*ipcbus_method_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv);
 extern void ipcbus_method_destroy(ipcbus_method*m);
 extern ipcbus_pending*ipcbus_pending_get(ipcbus_pending*p);
 extern void ipcbus_pending_put(ipcbus_pending*p);

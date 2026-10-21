@@ -3,10 +3,11 @@
  * IPCBUS from inside the kernel
  *
  * A driver can publish under the same names user programs use: a channel
- * it sends events on, or a method whose handler runs in the caller's own
- * context, with no queue and no thread switch in between. A kernel
- * connection receives events and calls methods the way a bus descriptor
- * does, which is what the self test drives.
+ * it sends events on, a method whose handler runs in the caller's own
+ * context, with no queue and no thread switch in between, or a property
+ * whose value it sets and anyone reads. A kernel connection receives
+ * events and calls methods the way a bus descriptor does, which is what
+ * the self test drives.
  *
  * Everything sent is a value (see <ipcbus-value.h>), built with an
  * ipcbus_writer over an 8 byte aligned buffer and passed as data and
@@ -29,12 +30,20 @@ typedef struct ipcbus_method ipcbus_kmethod;
 typedef struct ipcbus_conn ipcbus_kconn;
 typedef struct ipcbus_sub ipcbus_ksub;
 typedef struct ipcbus_kcall ipcbus_kcall;
+typedef struct ipcbus_property ipcbus_kproperty;
 
 /*
  * A kernel method's handler. Its return value is the status the caller
  * sees; an answer, if any, goes through ipcbus_kcall_reply first.
  */
 typedef int(*ipcbus_kmethod_fn)(ipcbus_kcall*call,void*priv);
+
+/*
+ * A kernel property's review of someone else's write, in the writer's
+ * context: 0 takes the value as it is, more than 0 accepts having set
+ * whatever the property should hold instead, less than 0 refuses.
+ */
+typedef int(*ipcbus_kproperty_review_fn)(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*priv);
 
 // kernel/ipc/ipcbus/kapi.c: 0 or a positive errno, EEXIST when taken
 extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchannel**out);
@@ -46,6 +55,24 @@ extern int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_
 // returns once no handler is running any more
 extern void ipcbus_kmethod_destroy(ipcbus_kmethod*m);
 
+/*
+ * A property this kernel code owns, holding data[0..len) to begin with.
+ * IPCBUS_PROP_REVIEW needs review, which may be NULL otherwise.
+ */
+extern int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out);
+extern int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len);
+extern int ipcbus_kproperty_set_flags(ipcbus_kproperty*prop,uint32_t flags);
+// returns once no review is running any more
+extern void ipcbus_kproperty_destroy(ipcbus_kproperty*prop);
+/*
+ * Anyone's property, from kernel code. get copies the value into buf,
+ * 8 byte aligned; EMSGSIZE when it does not fit cap, *len is then its
+ * size. write is someone else's write, *status the owner's answer to a
+ * reviewed one.
+ */
+extern int ipcbus_kproperty_get(const char*path,const char*name,void*buf,size_t cap,size_t*len,uint64_t*version);
+extern int ipcbus_kproperty_write(const char*path,const char*name,const void*data,size_t len,int timeout_ms,int32_t*status);
+
 // for a handler: the request, checked, the caller, and the answer
 extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
 extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
@@ -55,6 +82,8 @@ extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid
 extern int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out);
 extern void ipcbus_kconn_destroy(ipcbus_kconn*conn);
 extern int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out);
+// UP and the property's value first if it exists, then every new one
+extern int ipcbus_kconn_watch(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out);
 extern void ipcbus_ksub_destroy(ipcbus_ksub*sub);
 /*
  * As ipcbus_recv: release what is done with, then take up to cap records,

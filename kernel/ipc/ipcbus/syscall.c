@@ -38,6 +38,13 @@ static int method_close(file*fo){
 	return 0;
 }
 
+static int property_close(file*fo){
+	ipcbus_property*prop=fo->private;
+	fo->private=NULL;
+	if(prop)ipcbus_property_destroy(prop);
+	return 0;
+}
+
 static int async_close(file*fo){
 	ipcbus_pending*p=fo->private;
 	if(!p)return 0;
@@ -63,6 +70,7 @@ const file_operations ipcbus_channel_ops={.close=channel_close};
 const file_operations ipcbus_sub_ops={.close=sub_close};
 const file_operations ipcbus_method_ops={.close=method_close};
 const file_operations ipcbus_async_ops={.close=async_close,.poll=async_poll};
+const file_operations ipcbus_property_ops={.close=property_close};
 
 /*
  * Give an object to the process. On failure the file is dropped, and its
@@ -122,9 +130,10 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 	file*bus;
 	intn_t fd=0;
 	int r;
+	uint32_t allowed=IPCBUS_CLOEXEC|(kind==REG_SUBSCRIBE?IPCBUS_REG_PROPERTY:0);
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
-	if(a.flags&~(uint32_t)IPCBUS_CLOEXEC||a.reserved)return -EINVAL;
+	if(a.flags&~allowed||a.reserved)return -EINVAL;
 	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	switch(kind){
@@ -134,8 +143,9 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 				fd=publish(&ipcbus_channel_ops,ch,"anon_inode:[ipcbus-channel]",a.flags);
 		}break;
 		case REG_SUBSCRIBE:{
+			uint8_t what=(a.flags&IPCBUS_REG_PROPERTY)?IPCBUS_KIND_PROPERTY:IPCBUS_KIND_CHANNEL;
 			ipcbus_sub*sub;
-			if(!(r=ipcbus_sub_create(conn,bus,path,name,a.cookie,&sub)))
+			if(!(r=ipcbus_sub_create(conn,bus,what,path,name,a.cookie,&sub)))
 				fd=publish(&ipcbus_sub_ops,sub,"anon_inode:[ipcbus-sub]",a.flags);
 		}break;
 		default:{
@@ -191,6 +201,126 @@ static intn_t sys_ipcbus_send(uintn_t chfd,uintn_t uargs,uintn_t a2,uintn_t a3,u
 		r=ipcbus_channel_send(fo->private,&msg);
 		ipcbus_files_put(files,a.nfds);
 	}
+	file_unref(fo);
+	return -r;
+}
+
+static intn_t sys_ipcbus_property(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+	struct ipcbus_property_args a;
+	mm_struct*mm=current_mm();
+	ipcbus_property*prop=NULL;
+	ipcbus_pvalue*value;
+	ipcbus_sender who;
+	ipcbus_conn*conn;
+	file*bus;
+	intn_t fd;
+	int r;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.len&&!a.data)return -EFAULT;
+	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
+	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	ipcbus_sender_current(&who);
+	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
+	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
+		r=ipcbus_property_create(conn,bus,path,name,a.cookie,a.flags&~(uint32_t)IPCBUS_CLOEXEC,value,NULL,NULL,&prop);
+	fd=r?-r:publish(&ipcbus_property_ops,prop,"anon_inode:[ipcbus-property]",a.flags);
+	file_unref(bus);
+	return fd;
+}
+
+// what ipcbus_prop_args says back, from version on
+static int prop_args_out(mm_struct*mm,uintn_t uargs,const struct ipcbus_prop_args*a){
+	size_t at=offsetof(struct ipcbus_prop_args,version);
+	return mm_copy_to_user(mm,uargs+at,(const uint8_t*)a+at,sizeof(*a)-at);
+}
+
+static intn_t sys_ipcbus_property_get(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+	struct ipcbus_prop_args a;
+	mm_struct*mm=current_mm();
+	ipcbus_pvalue*value;
+	ipcbus_conn*conn;
+	size_t count;
+	file*bus;
+	int r,w;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.flags)return -EINVAL;
+	if(a.len&&!a.data)return -EFAULT;
+	if((r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))return -r;
+	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	if(a.release)(void)ipcbus_conn_recv(conn,&a.release,1,NULL,0,0,0,&count);
+	memzero((uint8_t*)&a+offsetof(struct ipcbus_prop_args,version),sizeof(a)-offsetof(struct ipcbus_prop_args,version));
+	a.off=IPCBUS_OFF_NONE;
+	if(!(r=ipcbus_property_lookup(path,name,NULL,&value))){
+		a.version=value->version;
+		a.value_len=value->len;
+		a.pid=value->who.pid;
+		a.tgid=value->who.tgid;
+		a.sid=value->who.sid;
+		if(value->len<=a.len){
+			if(value->len)r=mm_copy_to_user(mm,(uintn_t)a.data,value->data,value->len);
+		}else{
+			ipcbus_desc*d;
+			// too long for the buffer, so into the pool, as an answer would
+			if(!(r=ipcbus_pvalue_spill(conn,value,&d))){
+				spinlock_lock(&conn->lock);
+				a.off=d->off;
+				a.handle=ipcbus_pool_handle(&conn->pool,d);
+				spinlock_unlock(&conn->lock);
+			}
+		}
+		ipcbus_pvalue_put(value);
+	}
+	// even a value that could not be taken says how long it was
+	if((w=prop_args_out(mm,uargs,&a))&&!r)r=w;
+	file_unref(bus);
+	return -r;
+}
+
+static intn_t sys_ipcbus_property_set(uintn_t fd,uintn_t uargs,uintn_t a2,uintn_t a3,uintn_t a4,uintn_t a5){
+	char path[IPCBUS_PATH_MAX],name[IPCBUS_NAME_MAX];
+	struct ipcbus_prop_args a;
+	mm_struct*mm=current_mm();
+	ipcbus_property*prop=NULL;
+	ipcbus_conn*conn=NULL;
+	ipcbus_pvalue*value;
+	ipcbus_sender who;
+	bool owner;
+	file*fo;
+	int r,w;
+	(void)a2;(void)a3;(void)a4;(void)a5;
+	if(!mm)return -ENOMEM;
+	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
+	if(a.flags)return -EINVAL;
+	if(a.len&&!a.data)return -EFAULT;
+	if(!(fo=fd_get((int)(intn_t)fd)))return -EBADF;
+	if(fo->ops==&ipcbus_property_ops&&fo->private){
+		// the property itself: whoever holds it is its owner
+		prop=ipcbus_property_get(fo->private);
+		owner=true;
+	}else if((conn=ipcbus_conn_from_file(fo))){
+		if(!(r=ipcbus_copy_names(mm,(uintn_t)a.path,(uintn_t)a.name,path,name)))
+			r=ipcbus_property_lookup(path,name,&prop,NULL);
+		// the owner's own bus writes as the owner
+		owner=prop&&prop->conn==conn;
+	}else r=EBADF;
+	if(r){
+		file_unref(fo);
+		return -r;
+	}
+	memzero((uint8_t*)&a+offsetof(struct ipcbus_prop_args,version),sizeof(a)-offsetof(struct ipcbus_prop_args,version));
+	a.off=IPCBUS_OFF_NONE;
+	ipcbus_sender_current(&who);
+	ipcbus_src src={.mm=mm,.uaddr=(uintn_t)a.data,.len=a.len};
+	if(!(r=ipcbus_pvalue_new(&src,&who,&value)))
+		r=ipcbus_property_write(prop,value,owner,conn,a.timeout_ms,&a.status,&a.version);
+	if((w=prop_args_out(mm,uargs,&a))&&!r)r=w;
+	ipcbus_property_put(prop);
 	file_unref(fo);
 	return -r;
 }
@@ -533,6 +663,16 @@ static intn_t sys_ipcbus_ctl(uintn_t fd,uintn_t op,uintn_t uarg,uintn_t a3,uintn
 	int r;
 	(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
+	if(op==IPCBUS_CTL_PROPERTY_FLAGS){
+		file*fo=fd_get((int)(intn_t)fd);
+		uint32_t flags;
+		if(!fo)return -EBADF;
+		if(fo->ops!=&ipcbus_property_ops||!fo->private)r=EBADF;
+		else if(!(r=mm_copy_from_user(mm,&flags,uarg,sizeof(flags))))
+			r=ipcbus_property_set_flags(fo->private,flags);
+		file_unref(fo);
+		return -r;
+	}
 	if(op!=IPCBUS_CTL_INFO)return -EINVAL;
 	if(!(bus=bus_get((intn_t)fd,&conn,&r)))return -r;
 	ipcbus_conn_info(conn,&info);
@@ -550,3 +690,6 @@ REGISTER_SYSCALL(ipcbus_call_async,SYS_ipcbus_call_async,"ipcbus_call_async",sys
 REGISTER_SYSCALL(ipcbus_reply,SYS_ipcbus_reply,"ipcbus_reply",sys_ipcbus_reply);
 REGISTER_SYSCALL(ipcbus_recv,SYS_ipcbus_recv,"ipcbus_recv",sys_ipcbus_recv);
 REGISTER_SYSCALL(ipcbus_ctl,SYS_ipcbus_ctl,"ipcbus_ctl",sys_ipcbus_ctl);
+REGISTER_SYSCALL(ipcbus_property,SYS_ipcbus_property,"ipcbus_property",sys_ipcbus_property);
+REGISTER_SYSCALL(ipcbus_property_get,SYS_ipcbus_property_get,"ipcbus_property_get",sys_ipcbus_property_get);
+REGISTER_SYSCALL(ipcbus_property_set,SYS_ipcbus_property_set,"ipcbus_property_set",sys_ipcbus_property_set);

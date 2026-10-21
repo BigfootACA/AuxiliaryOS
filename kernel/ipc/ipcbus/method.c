@@ -38,32 +38,40 @@ void ipcbus_method_put(ipcbus_method*m){
 	free(m);
 }
 
+ipcbus_method*ipcbus_method_new(ipcbus_conn*conn,ipcbus_entry*e,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv){
+	ipcbus_method*m;
+	if(!(m=zalloc(sizeof(*m))))return NULL;
+	m->refs=1;
+	m->entry=ipcbus_entry_ref(e);
+	m->conn=ipcbus_conn_get(conn);
+	m->cookie=cookie;
+	m->call_type=IPCBUS_MSG_CALL;
+	m->fn=fn;
+	m->priv=priv;
+	m->klock=(spinlock)spinlock_initiator;
+	m->idle=wait_queue_initiator("ipcbus-kmethod");
+	return m;
+}
+
 int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,uint64_t cookie,ipcbus_kmethod_fn fn,void*priv,ipcbus_method**out){
 	ipcbus_method*m;
 	ipcbus_entry*e;
 	int r;
 	*out=NULL;
-	if(!(m=zalloc(sizeof(*m))))return ENOMEM;
-	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
-		free(m);
-		return r;
+	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e)))return r;
+	if(!(m=ipcbus_method_new(conn,e,cookie,fn,priv))){
+		ipcbus_entry_put(e);
+		return ENOMEM;
 	}
+	// the method holds its own reference now
+	ipcbus_entry_put(e);
 	spinlock_lock(&e->lock);
 	if(e->m){
 		spinlock_unlock(&e->lock);
-		ipcbus_entry_put(e);
-		free(m);
+		ipcbus_method_put(m);
 		return EEXIST;
 	}
-	m->refs=1;
-	m->entry=e;
-	m->conn=ipcbus_conn_get(conn);
 	m->bus=bus?file_ref(bus):NULL;
-	m->cookie=cookie;
-	m->fn=fn;
-	m->priv=priv;
-	m->klock=(spinlock)spinlock_initiator;
-	m->idle=wait_queue_initiator("ipcbus-kmethod");
 	e->m=m;
 	spinlock_unlock(&e->lock);
 	*out=m;
@@ -293,7 +301,7 @@ int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*in){
 	ipcbus_desc*d=NULL;
 	bool put=false;
 	int r;
-	msg.type=IPCBUS_MSG_CALL;
+	msg.type=p->method->call_type;
 	msg.cookie=p->method->cookie;
 	spinlock_lock(&server->lock);
 	if(p->method->dead)r=ENOENT;

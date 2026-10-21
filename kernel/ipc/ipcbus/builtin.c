@@ -5,8 +5,9 @@
  *   Ping   answers with what it was sent: the bus is there, and a kernel
  *          method to measure the cost of a call against
  *   Stats  how many names, buses, calls, subscriptions, descriptors in
- *          flight and shared memory windows exist, a MAP of INTEGERs; a
- *          stress run checks they all come back once its processes exit
+ *          flight, shared memory windows, properties and property values
+ *          exist, a MAP of INTEGERs; a stress run checks they all come
+ *          back once its processes exit
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
@@ -28,10 +29,12 @@ void ipcbus_stats_get(ipcbus_stats*stats){
 	stats->subs=__atomic_load_n(&ipcbus_alive_subs,__ATOMIC_RELAXED);
 	stats->files=(uint32_t)ipcbus_files_inflight();
 	stats->windows=__atomic_load_n(&ipcbus_alive_windows,__ATOMIC_RELAXED);
+	stats->properties=__atomic_load_n(&ipcbus_alive_properties,__ATOMIC_RELAXED);
+	stats->values=__atomic_load_n(&ipcbus_alive_values,__ATOMIC_RELAXED);
 }
 
 static int stats(ipcbus_kcall*call,void*priv){
-	uint64_t buf[32];
+	uint64_t buf[IPCBUS_REPLY_INLINE/8];
 	ipcbus_writer w;
 	ipcbus_stats s;
 	const void*data;
@@ -53,6 +56,10 @@ static int stats(ipcbus_kcall*call,void*priv){
 	ipcbus_write_int(&w,s.files);
 	ipcbus_write_key(&w,"windows");
 	ipcbus_write_int(&w,s.windows);
+	ipcbus_write_key(&w,"properties");
+	ipcbus_write_int(&w,s.properties);
+	ipcbus_write_key(&w,"values");
+	ipcbus_write_int(&w,s.values);
 	ipcbus_write_map_end(&w);
 	if((r=ipcbus_writer_finish(&w,&data,&len))||(r=ipcbus_kcall_reply(call,data,len)))return -r;
 	return 0;

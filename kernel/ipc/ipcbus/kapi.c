@@ -44,6 +44,70 @@ void ipcbus_kmethod_destroy(ipcbus_kmethod*m){
 	if(m)ipcbus_method_destroy(m);
 }
 
+// a value from kernel memory, checked all the same
+static int kernel_value(const void*data,size_t len,ipcbus_pvalue**out){
+	ipcbus_src src={.kptr=data,.len=len};
+	ipcbus_sender kernel={0};
+	if(len&&!data)return EINVAL;
+	return ipcbus_pvalue_new(&src,&kernel,out);
+}
+
+int ipcbus_kproperty_create(const char*path,const char*name,uint32_t flags,const void*data,size_t len,ipcbus_kproperty_review_fn review,void*priv,ipcbus_kproperty**out){
+	ipcbus_pvalue*value;
+	int r;
+	if(!out)return EINVAL;
+	*out=NULL;
+	if((r=ipcbus_check_names(path,name))||(r=kernel_value(data,len,&value)))return r;
+	return ipcbus_property_create(NULL,NULL,path,name,0,flags,value,review,priv,out);
+}
+
+int ipcbus_kproperty_set(ipcbus_kproperty*prop,const void*data,size_t len){
+	ipcbus_pvalue*value;
+	uint64_t version;
+	int32_t status;
+	int r;
+	if(!prop)return EINVAL;
+	if((r=kernel_value(data,len,&value)))return r;
+	return ipcbus_property_write(prop,value,true,NULL,0,&status,&version);
+}
+
+int ipcbus_kproperty_set_flags(ipcbus_kproperty*prop,uint32_t flags){
+	if(!prop)return EINVAL;
+	return ipcbus_property_set_flags(prop,flags);
+}
+
+void ipcbus_kproperty_destroy(ipcbus_kproperty*prop){
+	ipcbus_property_destroy(prop);
+}
+
+int ipcbus_kproperty_get(const char*path,const char*name,void*buf,size_t cap,size_t*len,uint64_t*version){
+	ipcbus_pvalue*value;
+	int r;
+	if((cap&&!buf)||!len||(uintptr_t)buf&7)return EINVAL;
+	*len=0;
+	if((r=ipcbus_check_names(path,name))||(r=ipcbus_property_lookup(path,name,NULL,&value)))return r;
+	*len=value->len;
+	if(version)*version=value->version;
+	if(value->len>cap)r=EMSGSIZE;
+	else memcpy(buf,value->data,value->len);
+	ipcbus_pvalue_put(value);
+	return r;
+}
+
+int ipcbus_kproperty_write(const char*path,const char*name,const void*data,size_t len,int timeout_ms,int32_t*status){
+	ipcbus_property*prop;
+	ipcbus_pvalue*value;
+	uint64_t version;
+	int32_t none;
+	int r;
+	if((r=ipcbus_check_names(path,name)))return r;
+	if((r=ipcbus_property_lookup(path,name,&prop,NULL)))return r;
+	if(!(r=kernel_value(data,len,&value)))
+		r=ipcbus_property_write(prop,value,false,NULL,timeout_ms,status?:&none,&version);
+	ipcbus_property_put(prop);
+	return r;
+}
+
 ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call){
 	return ipcbus_view_root(call->req,call->req_len,NULL);
 }
@@ -115,7 +179,15 @@ int ipcbus_kconn_subscribe(ipcbus_kconn*conn,const char*path,const char*name,uin
 	if(!conn||!out)return EINVAL;
 	*out=NULL;
 	if((r=ipcbus_check_names(path,name)))return r;
-	return ipcbus_sub_create(conn,NULL,path,name,cookie,out);
+	return ipcbus_sub_create(conn,NULL,IPCBUS_KIND_CHANNEL,path,name,cookie,out);
+}
+
+int ipcbus_kconn_watch(ipcbus_kconn*conn,const char*path,const char*name,uint64_t cookie,ipcbus_ksub**out){
+	int r;
+	if(!conn||!out)return EINVAL;
+	*out=NULL;
+	if((r=ipcbus_check_names(path,name)))return r;
+	return ipcbus_sub_create(conn,NULL,IPCBUS_KIND_PROPERTY,path,name,cookie,out);
 }
 
 void ipcbus_ksub_destroy(ipcbus_ksub*sub){

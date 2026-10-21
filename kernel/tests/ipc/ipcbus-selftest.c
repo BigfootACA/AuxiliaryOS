@@ -2,9 +2,10 @@
 /*
  * IPCBUS self test, through the kernel interface: the value encoding and
  * its checks, names, events and their limits, pool reuse, kernel methods,
- * and calls answered by a kernel task through a bus queue, including
- * timeouts, signals and a server that goes away. Every name it takes is
- * gone again at the end.
+ * properties, read only and reviewed, and their watchers, and calls
+ * answered by a kernel task through a bus queue, including timeouts,
+ * signals and a server that goes away. Every name it takes is gone again
+ * at the end.
  */
 #define TAG "ipcbus-test"
 #include"../../ipc/ipcbus/ipcbus-private.h"
@@ -391,6 +392,117 @@ static void test_kmethod(void){
 		"a destroyed method is gone");
 }
 
+static unsigned reviews;
+
+// takes even integers as they are, refuses odd ones, and writes 100 for a negative one
+static int review_even(ipcbus_kproperty*prop,ipcbus_view value,pid_t pid,void*priv){
+	const void*data;
+	size_t len;
+	int64_t i;
+	(void)pid;(void)priv;
+	reviews++;
+	if(!ipcbus_view_int(value,&i))return -EINVAL;
+	if(i<0){
+		data=value_int(100,&len);
+		return ipcbus_kproperty_set(prop,data,len)?-EIO:1;
+	}
+	return i%2?-EPERM:0;
+}
+
+static bool prop_is(int64_t want){
+	uint64_t buf[4];
+	size_t len=0;
+	int64_t i;
+	return !ipcbus_kproperty_get(PATH,"Prop",buf,sizeof(buf),&len,NULL)&&
+		ipcbus_view_int(ipcbus_view_root(buf,len,NULL),&i)&&i==want;
+}
+
+static bool changed_is(ipcbus_kconn*c,const struct ipcbus_recv_ent*e,int64_t want,uint64_t*version){
+	int64_t i;
+	if(e->type!=IPCBUS_MSG_CHANGED||!ipcbus_view_int(ipcbus_kconn_value(c,e),&i)||i!=want)return false;
+	if(version)*version=ipcbus_kconn_msg(c,e->off)->seq;
+	return true;
+}
+
+static void test_property(void){
+	unsigned properties=ipcbus_alive_properties,values=ipcbus_alive_values;
+	ipcbus_kproperty*p=NULL,*q=NULL;
+	struct ipcbus_recv_ent e[8];
+	ipcbus_kconn*c=NULL;
+	ipcbus_ksub*w=NULL;
+	uint64_t buf[4],v0=0,v1=0,v2=0,v3=0;
+	uint8_t*big;
+	const void*data;
+	size_t len=0,n=0;
+	int32_t status=0;
+	int r;
+	data=value_int(1,&len);
+	if(!check(!ipcbus_kproperty_create(PATH,"Prop",0,data,len,NULL,NULL,&p),"create a property"))return;
+	check(ipcbus_kproperty_create(PATH,"Prop",0,data,len,NULL,NULL,&q)==EEXIST,"a second property of one name is refused");
+	check(prop_is(1),"anyone reads its value");
+	check(ipcbus_kproperty_get(PATH,"Prop",buf,0,&len,NULL)==EMSGSIZE&&len==8,"a short buffer gets EMSGSIZE and the size needed");
+	if(!check(!ipcbus_kconn_create(0,&c),"create a connection to watch with"))goto out;
+	check(!ipcbus_kconn_watch(c,PATH,"Prop",5,&w),"watch the property");
+	r=ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
+	check(!r&&n==2&&e[0].type==IPCBUS_MSG_UP&&e[1].cookie==5&&changed_is(c,&e[1],1,&v0),
+		"a watcher hears the property is up, and its value");
+	release_all(c,e,n);
+	data=value_int(2,&len);
+	check(!ipcbus_kproperty_set(p,data,len),"the owner writes");
+	data=value_int(4,&len);
+	check(!ipcbus_kproperty_write(PATH,"Prop",data,len,0,&status),"anyone writes one open to all");
+	r=ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
+	check(!r&&n==2&&changed_is(c,&e[0],2,&v1)&&changed_is(c,&e[1],4,&v2)&&v0<v1&&v1<v2,
+		"a watcher gets every new value, versions going up");
+	release_all(c,e,n);
+	check(!ipcbus_kproperty_set_flags(p,IPCBUS_PROP_READONLY),"make it read only");
+	data=value_int(6,&len);
+	check(ipcbus_kproperty_write(PATH,"Prop",data,len,0,&status)==EACCES&&prop_is(4),"nobody else writes one read only");
+	check(!ipcbus_kproperty_set(p,data,len)&&prop_is(6),"its owner still does");
+	check(ipcbus_kproperty_set_flags(p,IPCBUS_PROP_REVIEW)==EINVAL,"a kernel property reviews only with a handler");
+	check(ipcbus_kproperty_set(p,"not a value",11)==EINVAL,"a value has to be well formed");
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_fd(&tw,0);
+	data=finish(&len);
+	check(data&&ipcbus_kproperty_set(p,data,len)==EINVAL,"a value carries no descriptor");
+	if((big=zalloc(IPCBUS_PROPERTY_MAX))){
+		data=value_blob(big,IPCBUS_PROPERTY_MAX,&len);
+		check(ipcbus_kproperty_set(p,data,len)==EMSGSIZE&&prop_is(6),"a value past IPCBUS_PROPERTY_MAX is refused");
+		free(big);
+	}
+	ipcbus_kproperty_destroy(p);
+	p=NULL;
+	r=ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
+	check(!r&&n==2&&changed_is(c,&e[0],6,&v3)&&v3>v2&&e[1].type==IPCBUS_MSG_HANGUP,"a watcher hears the last value, then the property go");
+	release_all(c,e,n);
+	check(ipcbus_kproperty_get(PATH,"Prop",buf,sizeof(buf),&len,NULL)==ENOENT,"a destroyed property is gone");
+	data=value_int(0,&len);
+	reviews=0;
+	if(check(!ipcbus_kproperty_create(PATH,"Prop",IPCBUS_PROP_REVIEW,data,len,review_even,NULL,&p),"create a reviewed property")){
+		r=ipcbus_kconn_recv(c,NULL,0,e,8,0,&n);
+		check(!r&&n==2&&e[0].type==IPCBUS_MSG_UP&&changed_is(c,&e[1],0,&v0)&&v0>v3,
+			"a watcher hears it come back, its versions still going up");
+		release_all(c,e,n);
+		data=value_int(8,&len);
+		check(!ipcbus_kproperty_write(PATH,"Prop",data,len,0,&status)&&!status&&prop_is(8),"a write its owner takes takes effect");
+		data=value_int(9,&len);
+		check(ipcbus_kproperty_write(PATH,"Prop",data,len,0,&status)==EPERM&&status==-EPERM&&prop_is(8),
+			"a write its owner refuses fails with the owner's errno");
+		data=value_int(-1,&len);
+		check(!ipcbus_kproperty_write(PATH,"Prop",data,len,0,&status)&&status==1&&prop_is(100),
+			"its owner may write something else instead");
+		check(reviews==3,"every write by someone else was reviewed");
+		// the review wrote its own value through the same writer
+		data=value_int(-1,&len);
+		check(!ipcbus_kproperty_set(p,data,len)&&prop_is(-1)&&reviews==3,"the owner's own write is not");
+	}
+	out:
+	if(w)ipcbus_ksub_destroy(w);
+	if(c)ipcbus_kconn_destroy(c);
+	if(p)ipcbus_kproperty_destroy(p);
+	check(ipcbus_alive_properties==properties&&ipcbus_alive_values==values,"every property and value is freed");
+}
+
 // a kernel task answering a method through a bus queue
 struct server{
 	ipcbus_conn*conn;
@@ -540,6 +652,7 @@ static int ipcbus_selftest(void){
 	test_overflow();
 	test_pool();
 	test_kmethod();
+	test_property();
 	test_queued();
 	ipcbus_writer_fini(&tw);
 	check(ipcbus_entry_count()==names,"every name taken is released");
