@@ -10,7 +10,8 @@
  * was are left alone.
  *
  * Monitoring a prefix shows every message under it, so it takes root, or
- * the right to make names there.
+ * the right to make names there; and what is under a longer prefix handed
+ * to someone else is not shown, as that right does not reach it.
  *
  * Kernel code is trusted, and its own names are not checked.
  */
@@ -72,6 +73,24 @@ bool ipcbus_policy_allows(const char*path){
 
 bool ipcbus_policy_may_monitor(const char*prefix){
 	return allowed(prefix,true);
+}
+
+static bool cred_in_group(const perm_cred*cred,uint32_t gid){
+	if(cred->gid==gid)return true;
+	for(uint32_t i=0;i<cred->ngroups&&i<TASK_NGROUPS;i++)if(cred->groups[i]==gid)return true;
+	return false;
+}
+
+bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred){
+	ipcbus_rule*r;
+	bool ok;
+	if(!cred->uid)return true;
+	spinlock_lock(&policy_lock);
+	// key starts with the path, ended by its NUL
+	r=rule_over_locked(e->key);
+	ok=r&&(cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid)));
+	spinlock_unlock(&policy_lock);
+	return ok;
 }
 
 int ipcbus_policy_set(const char*prefix,uint32_t uid,int64_t gid){

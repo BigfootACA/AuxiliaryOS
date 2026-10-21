@@ -72,6 +72,7 @@ void ipcbus_conn_discard_locked(ipcbus_conn*conn,ipcbus_desc*d,list_queue*trash)
 		d->sub->queued--;
 		d->sub=NULL;
 	}
+	d->method=NULL;
 	if(p){
 		if(p->call_desc==d)p->call_desc=NULL;
 		if(p->reply_desc==d)p->reply_desc=NULL;
@@ -211,6 +212,8 @@ int ipcbus_conn_commit(ipcbus_conn*conn,ipcbus_desc*d,int error){
 	spinlock_lock(&conn->lock);
 	if(!error&&conn->closed)error=EPIPE;
 	if(!error&&d->sub&&d->sub->dead)error=EPIPE;
+	// m->dead is set under this lock, the method's bus being conn
+	if(!error&&d->method&&d->method->dead)error=EPIPE;
 	if(error)ipcbus_conn_discard_locked(conn,d,&trash);
 	else{
 		d->state=IPCBUS_DESC_QUEUED;
@@ -417,6 +420,7 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 			d->sub->queued--;
 			d->sub=NULL;
 		}
+		d->method=NULL;
 		if(p){
 			// a call that has been read can no longer be taken back
 			if(p->call_desc==d){

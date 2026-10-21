@@ -369,6 +369,7 @@ static void unlock_all(ipcbus_entry**entries,size_t locked){
 int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size_t n){
 	ipcbus_entry*entries[IPCBUS_PROP_MANY_MAX];
 	void*along[IPCBUS_PROP_MANY_MAX];
+	ipcbus_property*which[IPCBUS_PROP_MANY_MAX];
 	size_t locked=0;
 	int r=0;
 	if(!n||n>IPCBUS_PROP_MANY_MAX)r=EINVAL;
@@ -376,14 +377,18 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size
 		entries[i]=props[i]->entry;
 		along[i]=values[i];
 	}
-	if(!r)sort_by_entry(entries,along,n);
+	if(!r){
+		sort_by_entry(entries,along,n);
+		// each property is its entry's, so it follows from the order
+		for(size_t i=0;i<n;i++)for(size_t j=0;j<n;j++)if(props[j]->entry==entries[i])which[i]=props[j];
+	}
 	// one property once
 	for(size_t i=1;i<n&&!r;i++)if(entries[i]==entries[i-1])r=EINVAL;
 	if(!r)r=lock_all(entries,n,&locked);
-	// none written unless all are still there
+	// none written unless all are still there, and still the ones its owner was given
 	for(size_t i=0;i<n&&!r;i++){
 		spinlock_lock(&entries[i]->lock);
-		if(!entries[i]->prop)r=ENOENT;
+		if(entries[i]->prop!=which[i]||which[i]->orphaned)r=ENOENT;
 		spinlock_unlock(&entries[i]->lock);
 	}
 	for(size_t i=0;i<n&&!r;i++){

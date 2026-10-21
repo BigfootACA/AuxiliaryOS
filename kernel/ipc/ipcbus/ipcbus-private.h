@@ -167,6 +167,8 @@ typedef struct ipcbus_desc{
 	ipcbus_sub*sub;
 	// CALL and REPLY: holds a reference while queued
 	ipcbus_pending*pending;
+	// a one way CALL: the method, which takes it back if it goes before the call is read
+	ipcbus_method*method;
 	file**files;
 	uint16_t nfiles;
 }ipcbus_desc;
@@ -776,6 +778,8 @@ extern int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const
 // policy.c: whether the current task may make names under path, or monitor a prefix
 extern bool ipcbus_policy_allows(const char*path);
 extern bool ipcbus_policy_may_monitor(const char*prefix);
+// whether a monitor made with cred is shown what goes on at e: what the rule over e's path lets in
+extern bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred);
 // a rule that only uid, and members of gid unless it is -1, may make names under prefix
 extern int ipcbus_policy_set(const char*prefix,uint32_t uid,int64_t gid);
 extern int ipcbus_policy_remove(const char*prefix);

@@ -14,6 +14,7 @@
  */
 #include<defines.h>
 #include<errno.h>
+#include<pthread.h>
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
@@ -80,7 +81,12 @@ struct ipcbus_lib{
 	unsigned dispatching;
 	// trees are written here before they go
 	ipcbus_writer scratch;
-	// one answer made during dispatch, sent with the receive that follows
+	/*
+	 * One answer dispatch made for a callback that gave none, sent with the
+	 * receive that follows, or before the next message is dispatched;
+	 * folding while dispatch makes it.
+	 */
+	bool folding;
 	bool reply_pending;
 	struct ipcbus_reply_args reply;
 	uint64_t reply_data[REPLY_FOLD_MAX/8];
@@ -104,6 +110,11 @@ typedef struct payload{
 	unsigned nfds;
 }payload;
 
+/*
+ * Shared by every bus, each of which may be another thread's: table_lock
+ * keeps them whole, while what they point at is the owning thread's.
+ */
+static pthread_mutex_t table_lock=PTHREAD_MUTEX_INITIALIZER;
 static ipcbus_lib*buses;
 // the live record of each handle, by descriptor number, across buses
 static ipcbus_rec**by_fd;
@@ -116,13 +127,19 @@ static uint64_t now_ms(void){
 }
 
 static ipcbus_lib*find_bus(int fd){
-	for(ipcbus_lib*lib=buses;lib;lib=lib->next)if(lib->fd==fd)return lib;
-	errno=EBADF;
-	return NULL;
+	ipcbus_lib*lib;
+	pthread_mutex_lock(&table_lock);
+	for(lib=buses;lib&&lib->fd!=fd;lib=lib->next);
+	pthread_mutex_unlock(&table_lock);
+	if(!lib)errno=EBADF;
+	return lib;
 }
 
 static ipcbus_rec*find_rec(int fd,ipcbus_lib**owner){
-	ipcbus_rec*rec=fd>=0&&(size_t)fd<by_fd_cap?by_fd[fd]:NULL;
+	ipcbus_rec*rec;
+	pthread_mutex_lock(&table_lock);
+	rec=fd>=0&&(size_t)fd<by_fd_cap?by_fd[fd]:NULL;
+	pthread_mutex_unlock(&table_lock);
 	if(!rec||rec->dead){
 		errno=EBADF;
 		return NULL;
@@ -133,18 +150,31 @@ static ipcbus_rec*find_rec(int fd,ipcbus_lib**owner){
 
 // the record now has its handle; false when it cannot be found by it
 static bool rec_open(ipcbus_rec*rec,int fd){
+	bool ok=true;
+	pthread_mutex_lock(&table_lock);
 	if((size_t)fd>=by_fd_cap){
 		size_t cap=by_fd_cap?by_fd_cap:64;
 		ipcbus_rec**grown;
 		while(cap<=(size_t)fd)cap*=2;
-		if(!(grown=realloc(by_fd,cap*sizeof(*grown))))return false;
-		memset(grown+by_fd_cap,0,(cap-by_fd_cap)*sizeof(*grown));
-		by_fd=grown;
-		by_fd_cap=cap;
+		if((ok=(grown=realloc(by_fd,cap*sizeof(*grown)))!=NULL)){
+			memset(grown+by_fd_cap,0,(cap-by_fd_cap)*sizeof(*grown));
+			by_fd=grown;
+			by_fd_cap=cap;
+		}
 	}
-	by_fd[fd]=rec;
-	rec->fd=fd;
-	return true;
+	if(ok){
+		by_fd[fd]=rec;
+		rec->fd=fd;
+	}
+	pthread_mutex_unlock(&table_lock);
+	return ok;
+}
+
+// the handle no longer finds rec
+static void rec_unlist(ipcbus_rec*rec){
+	pthread_mutex_lock(&table_lock);
+	if(rec->fd>=0&&(size_t)rec->fd<by_fd_cap&&by_fd[rec->fd]==rec)by_fd[rec->fd]=NULL;
+	pthread_mutex_unlock(&table_lock);
 }
 
 static void untime(ipcbus_rec*rec){
@@ -170,7 +200,7 @@ static void time_rec(ipcbus_rec*rec){
 static void kill_rec(ipcbus_rec*rec){
 	if(rec->dead)return;
 	rec->dead=true;
-	if(rec->fd>=0&&(size_t)rec->fd<by_fd_cap&&by_fd[rec->fd]==rec)by_fd[rec->fd]=NULL;
+	rec_unlist(rec);
 	if(rec->deadline)untime(rec);
 	rec->lib->ndead++;
 }
@@ -302,8 +332,10 @@ int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
 	lib->timeout_ms=IPCBUS_DEFAULT_TIMEOUT_MS;
 	lib->mode=-1;
 	ipcbus_writer_init(&lib->scratch,NULL,0);
+	pthread_mutex_lock(&table_lock);
 	lib->next=buses;
 	buses=lib;
+	pthread_mutex_unlock(&table_lock);
 	return fd;
 	fail:
 	err=errno;
@@ -323,15 +355,17 @@ int ipcbus_destroy(int bus){
 		errno=EBUSY;
 		return -1;
 	}
+	pthread_mutex_lock(&table_lock);
 	for(ipcbus_lib**at=&buses;*at;at=&(*at)->next)if(*at==lib){
 		*at=lib->next;
 		break;
 	}
+	pthread_mutex_unlock(&table_lock);
 	while(lib->recs){
 		ipcbus_rec*rec=lib->recs;
 		lib->recs=rec->next;
 		if(!rec->dead&&rec->fd>=0){
-			if((size_t)rec->fd<by_fd_cap&&by_fd[rec->fd]==rec)by_fd[rec->fd]=NULL;
+			rec_unlist(rec);
 			close(rec->fd);
 		}
 		free_rec(rec);
@@ -611,15 +645,15 @@ int ipcbus_send_channel_writer(int channel,ipcbus_writer*w){
 }
 
 /*
- * During dispatch a small answer with no descriptors is copied aside and
- * sent by the receive ipcbus_poll makes next, saving a system call. One
- * with descriptors goes at once: the callback may close them on return.
+ * The answer dispatch makes for a callback that gave none, small and with
+ * no descriptors, is copied aside and sent by the receive ipcbus_poll makes
+ * next, saving a system call. One a callback gives goes at once: it may be
+ * waited on by whoever the callback calls next.
  */
 static bool fold_reply(const struct ipcbus_reply_args*a,int bus){
 	ipcbus_lib*lib;
 	if(a->nfds||a->len>REPLY_FOLD_MAX)return false;
-	for(lib=buses;lib&&lib->fd!=bus;lib=lib->next);
-	if(!lib||!lib->dispatching||lib->reply_pending)return false;
+	if(!(lib=find_bus(bus))||!lib->folding||lib->reply_pending)return false;
 	lib->reply=*a;
 	if(a->len){
 		memcpy(lib->reply_data,(const void*)(uintptr_t)a->data,a->len);
@@ -1048,10 +1082,25 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	}
 }
 
+// the answer dispatch makes itself, which may wait for the next receive
+static void auto_reply(ipcbus_lib*lib,ipcbus_call*call,int32_t status){
+	lib->folding=true;
+	(void)ipcbus_reply(call,status,NULL);
+	lib->folding=false;
+}
+
+// a folded answer goes before the next message, whose callback may wait on its caller
+static void flush_reply(ipcbus_lib*lib){
+	if(!lib->reply_pending)return;
+	lib->reply_pending=false;
+	(void)ipcbus_sys_reply(lib->fd,&lib->reply);
+}
+
 static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 	ipcbus_rec*rec=(ipcbus_rec*)(uintptr_t)ent->cookie;
 	ipcbus_message msg;
 	ipcbus_fdset fds;
+	flush_reply(lib);
 	message_of(lib,ent,&msg,&fds);
 	// a monitor's copy of a call or answer is only looked at
 	if(msg.flags&IPCBUS_MSGF_MONITOR){
@@ -1066,11 +1115,11 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 			ipcbus_call call={.bus=lib->fd,.id=h->call_id,.noreply=(h->flags&IPCBUS_MSGF_NOREPLY)!=0};
 			int32_t status;
 			if(!rec||rec->dead||rec->kind!=REC_METHOD){
-				(void)ipcbus_reply(&call,-ENOENT,NULL);
+				auto_reply(lib,&call,-ENOENT);
 				break;
 			}
 			status=rec->cb.method(lib->fd,&call,&msg,rec->userdata);
-			if(!call.answered&&!call.deferred)(void)ipcbus_reply(&call,status,NULL);
+			if(!call.answered&&!call.deferred)auto_reply(lib,&call,status);
 		}break;
 		case IPCBUS_MSG_NAME_ACQUIRED:
 		case IPCBUS_MSG_NAME_LOST:
@@ -1082,14 +1131,14 @@ static void dispatch(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent){
 			ipcbus_call call={.bus=lib->fd,.id=h->call_id};
 			int32_t status=0;
 			if(!rec||rec->dead||rec->kind!=REC_PROPERTY){
-				(void)ipcbus_reply(&call,-ENOENT,NULL);
+				auto_reply(lib,&call,-ENOENT);
 				break;
 			}
 			if(rec->cb.property)status=rec->cb.property(lib->fd,rec->fd,&call,&msg,rec->userdata);
 			if(call.answered||call.deferred)break;
 			// taken as it is: written before the writer hears it was
 			if(!status&&ipcbus_property_set_view(rec->fd,msg.value)<0)status=-errno;
-			(void)ipcbus_reply(&call,status,NULL);
+			auto_reply(lib,&call,status);
 		}break;
 		case IPCBUS_MSG_REPLY:
 			if(!rec||rec->dead||rec->kind!=REC_ASYNC)break;
@@ -1154,8 +1203,11 @@ static int recv_batch(ipcbus_lib*lib,struct ipcbus_recv_ent*ents,int timeout_ms)
 	}
 	n=ipcbus_sys_recv(lib->fd,&a);
 	err=errno;
-	// the kernel takes the releases back before anything that can fail late, all it can of them
-	if(n>=0||err==EAGAIN||err==EINTR||err==EINVAL)lib->nrelease=0;
+	/*
+	 * The kernel takes the releases back, all it can of them, unless it
+	 * failed before it got to them: a bad bus, or arguments it could not read.
+	 */
+	if(n>=0||(err!=EBADF&&err!=EFAULT&&err!=ENOMEM))lib->nrelease=0;
 	lib->reply_pending=false;
 	errno=err;
 	return n;

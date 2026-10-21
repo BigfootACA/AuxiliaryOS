@@ -342,7 +342,7 @@ static void target_msg(const ipcbus_msg*msg,const ipcbus_sub*sub,const ipcbus_en
  * the right to may.
  */
 static bool sends_to(const ipcbus_sub*sub,const ipcbus_entry*e,const ipcbus_perm*perm,const ipcbus_msg*msg){
-	if(sub->mode==IPCBUS_SUB_MONITOR)return under(sub,e);
+	if(sub->mode==IPCBUS_SUB_MONITOR)return under(sub,e)&&ipcbus_policy_may_see(e,&sub->cred);
 	if(sub->mode!=IPCBUS_SUB_PREFIX||sub->kind!=e->kind||!under(sub,e))return false;
 	return (!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ);
 }
@@ -546,7 +546,7 @@ void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload
 	}
 	for(list*l=ipcbus_prefixes.head;l;l=list_next(l)){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
-		if(sub->mode==IPCBUS_SUB_MONITOR&&under(sub,e))mon[n++]=ipcbus_sub_get(sub);
+		if(sub->mode==IPCBUS_SUB_MONITOR&&under(sub,e)&&ipcbus_policy_may_see(e,&sub->cred))mon[n++]=ipcbus_sub_get(sub);
 	}
 	spinlock_unlock(&ipcbus_prefix_lock);
 	for(size_t i=0;i<n;i++){

@@ -26,7 +26,8 @@
  * outlives the descriptor it was made from.
  *
  * Every handle is a descriptor; ipcbus_close undoes one, ipcbus_destroy
- * the whole bus. One bus belongs to one thread at a time.
+ * the whole bus. One bus belongs to one thread at a time; threads each
+ * with a bus of their own may use them at once.
  */
 #ifndef _IPCBUS_H
 #define _IPCBUS_H

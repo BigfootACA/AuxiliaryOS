@@ -169,11 +169,7 @@ void ipcbus_method_destroy(ipcbus_method*m){
 		// the handler's data may go once this returns
 		spinlock_lock(&m->klock);
 		m->kdead=true;
-		while(m->active)if(wait_queue_wait_guarded(&m->idle,&m->klock)){
-			spinlock_unlock(&m->klock);
-			task_yield();
-			spinlock_lock(&m->klock);
-		}
+		while(m->active)(void)wait_queue_wait_guarded_uninterruptible(&m->idle,&m->klock);
 		spinlock_unlock(&m->klock);
 		ipcbus_method_put(m);
 		return;
@@ -198,6 +194,16 @@ void ipcbus_method_destroy(ipcbus_method*m){
 				ipcbus_conn_discard_locked(conn,p->call_desc,&trash);
 			list_queue_push(&failed,&p->snode);
 		}
+	}
+	// one way calls not read yet are nobody's either: their cookie would name what is gone
+	for(l=conn->queue.head;l;){
+		list*next=list_next(l);
+		ipcbus_qnode*q=container_of(l,ipcbus_qnode,node);
+		ipcbus_desc*d;
+		l=next;
+		if(q->kind!=IPCBUS_Q_DESC)continue;
+		d=container_of(q,ipcbus_desc,q);
+		if(d->method==m)ipcbus_conn_discard_locked(conn,d,&trash);
 	}
 	spinlock_unlock(&conn->lock);
 	ipcbus_conn_flush(conn,&trash);
@@ -460,7 +466,7 @@ int ipcbus_call_oneway(ipcbus_method*m,const ipcbus_msg*in){
 	spinlock_lock(&server->lock);
 	if(m->dead)r=ENOENT;
 	else if(server->closed)r=ECONNRESET;
-	else r=ipcbus_conn_reserve_locked(server,&msg,&d);
+	else if(!(r=ipcbus_conn_reserve_locked(server,&msg,&d)))d->method=m;
 	spinlock_unlock(&server->lock);
 	if(r)return r;
 	if(!(r=ipcbus_conn_fill(server,d,&msg,NULL))&&
@@ -503,11 +509,7 @@ int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms){
 			continue;
 		}
 		// claimed: the answer is being written into our memory, see it land
-		if(wait_queue_wait_guarded(&p->wq,&p->lock)){
-			spinlock_unlock(&p->lock);
-			task_yield();
-			spinlock_lock(&p->lock);
-		}
+		(void)wait_queue_wait_guarded_uninterruptible(&p->wq,&p->lock);
 	}
 	spinlock_unlock(&p->lock);
 	return p->error;

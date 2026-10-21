@@ -363,6 +363,8 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	struct ipcbus_prop_item items[IPCBUS_PROP_MANY_MAX];
 	ipcbus_property*props[IPCBUS_PROP_MANY_MAX]={0};
 	ipcbus_pvalue*values[IPCBUS_PROP_MANY_MAX]={0};
+	// held to the end: a handle closed meanwhile would let its property go
+	file*handles[IPCBUS_PROP_MANY_MAX]={0};
 	struct ipcbus_prop_many_args a;
 	mm_struct*mm=current_mm();
 	size_t n=0;
@@ -374,11 +376,10 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	if((r=mm_copy_from_user(mm,items,(uintn_t)a.items,a.count*sizeof(items[0]))))return -r;
 	// every value read and checked before any is written
 	for(;n<a.count&&!r;n++){
-		file*fo=fd_get(items[n].prop);
+		file*fo=handles[n]=fd_get(items[n].prop);
 		ipcbus_sender who;
 		if(!fo||fo->ops!=&ipcbus_property_ops||!fo->private)r=EBADF;
 		else props[n]=ipcbus_property_get(fo->private);
-		if(fo)file_unref(fo);
 		if(!r&&items[n].len&&!items[n].data)r=EFAULT;
 		if(r)break;
 		ipcbus_sender_current(&who,props[n]->conn);
@@ -387,7 +388,10 @@ static intn_t sys_ipcbus_property_set_many(uintn_t uargs,uintn_t a1,uintn_t a2,u
 	}
 	if(!r)r=ipcbus_property_write_many(props,values,n);
 	else for(size_t i=0;i<a.count;i++)ipcbus_pvalue_put(values[i]);
-	for(size_t i=0;i<a.count;i++)ipcbus_property_put(props[i]);
+	for(size_t i=0;i<a.count;i++){
+		ipcbus_property_put(props[i]);
+		if(handles[i])file_unref(handles[i]);
+	}
 	return -r;
 }
 
@@ -747,7 +751,7 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	size_t done=0,count=0,cap;
 	bool bad=false;
 	file*bus;
-	int r;
+	int r,reply_r=0;
 	(void)a2;(void)a3;(void)a4;(void)a5;
 	if(!mm)return -ENOMEM;
 	if((r=mm_copy_from_user(mm,&a,uargs,sizeof(a))))return -r;
@@ -757,10 +761,15 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
 	// a non-blocking descriptor never waits
 	if(has_bit(bus->flags,FILE_NONBLOCK))a.timeout_ms=0;
-	// the caller gave up on an answer it no longer waits for, nothing to report
-	if(has_bit(a.flags,IPCBUS_RECV_REPLY)&&(r=do_reply(conn,mm,&a.reply))&&r!=ENOENT){
-		file_unref(bus);
-		return -r;
+	/*
+	 * The caller gave up on an answer it no longer waits for, nothing to
+	 * report. An answer that fails is reported, after the space is given
+	 * back all the same, and with nothing received.
+	 */
+	if(has_bit(a.flags,IPCBUS_RECV_REPLY)&&(reply_r=do_reply(conn,mm,&a.reply))==ENOENT)reply_r=0;
+	if(reply_r){
+		a.ents_cap=0;
+		a.timeout_ms=0;
 	}
 	while(done<a.nrelease){
 		size_t n=MIN((size_t)a.nrelease-done,(size_t)RELEASE_CHUNK);
@@ -777,6 +786,10 @@ static intn_t sys_ipcbus_recv(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn_t a3,
 	 * of the others that could not means nothing is received.
 	 */
 	r=ipcbus_conn_recv(conn,a.release_inline,a.nrelease_inline,ents,bad?0:cap,a.timeout_ms,a.flags&IPCBUS_CLOEXEC,&count);
+	if(reply_r){
+		file_unref(bus);
+		return -reply_r;
+	}
 	if(bad||!cap){
 		file_unref(bus);
 		return bad||r==EINVAL?-EINVAL:0;

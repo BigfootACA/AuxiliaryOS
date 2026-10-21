@@ -139,6 +139,7 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	d->cookie=0;
 	d->sub=NULL;
 	d->pending=NULL;
+	d->method=NULL;
 	d->nfiles=0;
 	d->q=(ipcbus_qnode){.kind=IPCBUS_Q_DESC};
 	return d;

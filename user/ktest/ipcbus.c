@@ -1167,6 +1167,130 @@ static void test_policy(int bus){
 	check(ipcbus_remove_policy(bus,OWNED)<0&&errno==ENOENT,"a rule that is gone cannot be taken back again");
 }
 
+/* -------------------------------------------------------- what review found */
+
+static unsigned dropped_calls;
+
+static int32_t srv_dropped(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)call;(void)msg;(void)ud;
+	dropped_calls++;
+	return 0;
+}
+
+// one way calls its method never read go with it, rather than naming what is gone
+static void test_oneway_dropped(void){
+	int server=ipcbus_create(),client=ipcbus_create(),m;
+	bool sent=true;
+	m=server>=0?ipcbus_create_method(server,PATH "/drop","Drop",srv_dropped,NULL):-1;
+	for(int i=0;i<5&&m>=0;i++)sent=sent&&!ipcbus_call_method_oneway(client,PATH "/drop","Drop",NULL);
+	check(m>=0&&sent,"one way calls wait in a method's queue");
+	ipcbus_close(m);
+	check(ipcbus_poll(server,0)==0&&!dropped_calls,"and go with the method closed before they are read");
+	ipcbus_destroy(client);
+	ipcbus_destroy(server);
+}
+
+#define OUTER "/ktest/outer"
+#define INNER OUTER "/inner"
+
+static int ready_pipe[2];
+static unsigned outer_seen,inner_seen;
+
+static void on_outer(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	if(msg->type!=IPCBUS_MSG_EVENT||!msg->name)return;
+	if(!strcmp(msg->name,"Open"))outer_seen++;
+	if(!strcmp(msg->name,"Secret"))inner_seen++;
+}
+
+// uid 1000, given OUTER but not INNER within it, monitors OUTER: 0 when it sees only its own
+static int as_outer_monitor(void){
+	int bus;
+	if(setuid(1000))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	if(ipcbus_monitor(bus,OUTER,on_outer,NULL)<0)return 3;
+	if(write(ready_pipe[1],"r",1)!=1)return 4;
+	for(uint64_t end=ms()+3000;!outer_seen&&ms()<end;)ipcbus_poll(bus,10);
+	for(uint64_t end=ms()+200;ms()<end;)ipcbus_poll(bus,10);
+	if(!outer_seen)return 5;
+	if(inner_seen)return 6;
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+static void test_monitor_delegated(int bus){
+	int open,secret,status=0;
+	char c;
+	pid_t pid;
+	ipcbus_value*v=ipcbus_value_int(1);
+	check(!ipcbus_set_policy(bus,OUTER,1000,-1)&&!ipcbus_set_policy(bus,INNER,1003,-1),"a prefix is given away, and a part of it to someone else");
+	open=ipcbus_create_channel(bus,OUTER,"Open");
+	secret=ipcbus_create_channel(bus,INNER,"Secret");
+	if(pipe(ready_pipe))ready_pipe[0]=ready_pipe[1]=-1;
+	if(!(pid=fork()))_exit(as_outer_monitor());
+	if(read(ready_pipe[0],&c,1)==1){
+		ipcbus_send_channel(secret,v);
+		ipcbus_send_channel(open,v);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))status=-1;
+	else status=WEXITSTATUS(status);
+	if(status)printf("  the outer monitor failed at %d\n",status);
+	check(!status,"monitoring the prefix shows what is its own, not the part given to another");
+	ipcbus_value_free(v);
+	close(ready_pipe[0]);
+	close(ready_pipe[1]);
+	ipcbus_close(open);
+	ipcbus_close(secret);
+	ipcbus_remove_policy(bus,INNER);
+	ipcbus_remove_policy(bus,OUTER);
+}
+
+#define FOLD PATH "/fold"
+
+static volatile bool called_back;
+
+static int32_t srv_back(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)call;(void)msg;(void)ud;
+	called_back=true;
+	return 0;
+}
+
+// answers, then calls the caller back, which can only answer once it has the answer
+static int32_t srv_answer_first(int bus,ipcbus_call*call,const ipcbus_message*msg,void*ud){
+	(void)msg;(void)ud;
+	ipcbus_reply(call,7,NULL);
+	(void)ipcbus_call_method(bus,FOLD,"Back",NULL,NULL);
+	return 0;
+}
+
+static int answer_first_server(void){
+	int bus=ipcbus_create();
+	if(bus<0||ipcbus_create_method(bus,FOLD "/server","First",srv_answer_first,NULL)<0)return 1;
+	for(;;)ipcbus_poll(bus,-1);
+}
+
+static void test_answer_first(int bus){
+	ipcbus_result res={0};
+	int back=ipcbus_create_method(bus,FOLD,"Back",srv_back,NULL),r=-1;
+	uint64_t start=0;
+	pid_t pid=fork();
+	if(!pid)_exit(answer_first_server());
+	// until the server is up; the call that gets through is the one timed
+	for(uint64_t end=ms()+3000;ms()<end;){
+		errno=0;
+		start=ms();
+		if(!(r=ipcbus_call_method(bus,FOLD "/server","First",NULL,&res))||errno!=ENOENT)break;
+		poll_until(bus,&called_back,10);
+	}
+	if(r)printf("  the first call failed: %s\n",strerror(errno));
+	check(back>=0&&!r&&res.status==7,"an answer given before the callback calls back");
+	ipcbus_result_release(bus,&res);
+	check(poll_until(bus,&called_back,3000)&&ms()-start<3000,"reaches the caller at once, which then takes the call back");
+	kill(pid,SIGKILL);
+	waitpid(pid,NULL,0);
+	ipcbus_close(back);
+}
+
 /* ------------------------------------------------------------ permissions */
 
 #define PERM "/ktest/perm"
@@ -1364,6 +1488,9 @@ void test_ipcbus(void){
 	if(ready)test_oneway(bus);
 	test_property_many(bus);
 	test_policy(bus);
+	test_oneway_dropped();
+	test_monitor_delegated(bus);
+	test_answer_first(bus);
 	test_perm(bus);
 	test_shared_names();
 	test_activation(bus);
