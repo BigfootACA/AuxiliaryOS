@@ -117,6 +117,20 @@ static int dsi_unregister_components(qcom_dsi *d)
 
 static int dsi_output_start(qcom_dsi*d);
 
+/*
+ * The host itself reads memory only while a command is sent; the video
+ * stream comes from the DPU, which hands its own scanout over. Leave the link
+ * up for the next owner, but with no interrupt enabled or latched for a
+ * handler it does not have.
+ */
+static int dsi_dma_handoff_stop(device*dev){
+	qcom_dsi*d=dev?dev->data:NULL;
+	if(!d||!d->powered)return 0;
+	if(d->transfer_active)return EBUSY;
+	dsi_write(d,DSI_INTR_CTRL,dsi_read(d,DSI_INTR_CTRL)&DSI_IRQ_STATUS_ALL);
+	return 0;
+}
+
 static int qcom_dsi_probe(device *dev)
 {
 	qcom_dsi *d;
@@ -179,6 +193,12 @@ static int qcom_dsi_probe(device *dev)
 		r=EOVERFLOW;
 		goto fail_resources;
 	}
+	/*
+	 * The display output allocates its scanout buffers for this device even
+	 * when the command buffer lives in the parent's address space.
+	 */
+	if((r=device_dma_handoff_register(&d->handoff,dev,dsi_dma_handoff_stop))!=0)goto fail_resources;
+	d->dma_handoff_registered=true;
 	if((r=irq_register(irq,dsi_irq_handler,d,"qcom-dsi"))!=0)goto fail_resources;
 	d->irq=irq;
 	d->irq_registered=true;

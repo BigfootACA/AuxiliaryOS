@@ -23,6 +23,7 @@
 #include<kernel/soc/clock.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/soc/dma.h>
+#include<kernel/soc/dma-handoff.h>
 #include<kernel/soc/phy.h>
 #include<kernel/power/regulator.h>
 #include<kernel/connections/gpio.h>
@@ -133,6 +134,8 @@
 #define DSI_IRQ_MASK_VIDEO_DONE        BIT(17)
 #define DSI_IRQ_ERROR                  BIT(24)
 #define DSI_IRQ_MASK_ERROR             BIT(25)
+/* Latched status bits, written back to acknowledge them; the bit above each enables it. */
+#define DSI_IRQ_STATUS_ALL             (BIT(0)|BIT(8)|BIT(16)|BIT(20)|BIT(24))
 
 #define DSI_CMD_DMA_BROADCAST          BIT(31)
 #define DSI_CMD_DMA_BROADCAST_MASTER   BIT(30)
@@ -320,8 +323,10 @@ typedef struct qcom_dsi{
 	bool output_initialized;
 	bool output_pending;
 	bool output_worker;
+	bool dma_handoff_registered;
 	/* Owner of the command buffer: the command DMA issues MDSS stream IDs. */
 	device*dma_dev;
+	device_dma_handoff handoff;
 	bool downstream;
 	bool downstream_active;
 	bool downstream_panel_valid;

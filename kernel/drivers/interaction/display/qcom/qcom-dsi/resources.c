@@ -237,6 +237,12 @@ int dsi_release_resources(qcom_dsi *d)
 	r = dsi_power_off(d);
 	if (r)
 		return r;
+	if (d->dma_handoff_registered) {
+		r = device_dma_handoff_unregister(&d->handoff);
+		if (r)
+			return r;
+		d->dma_handoff_registered = false;
+	}
 	if (d->tx_buffer) {
 		r = dma_free_coherent_checked(d->dma_dev ?: d->dev, DSI_TX_BUFFER_SIZE, d->tx_buffer, d->tx_dma);
 		if (r)
