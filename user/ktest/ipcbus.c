@@ -1257,6 +1257,52 @@ static int as_member(void){
 	return 0;
 }
 
+#define QUEUED "/ktest/queued"
+
+static int queue_to_child[2],queue_from_child[2],queue_holder=-1;
+
+// uid 1001 waits in line for a name, then is not handed it once a rule gives its path to another
+static int as_queued(void){
+	int bus,m;
+	char c;
+	close(queue_to_child[1]);
+	close(queue_from_child[0]);
+	// the holder's descriptor came along with the fork, and would keep it from ever letting go
+	close(queue_holder);
+	if(setuid(1001))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	if((m=ipcbus_create_method_ex(bus,QUEUED,"Q",IPCBUS_REG_QUEUE,srv_echo,NULL))<0)return 3;
+	if(ipcbus_method_owns(m)!=0)return 4;
+	if(write(queue_from_child[1],"q",1)!=1||read(queue_to_child[0],&c,1)!=1)return 5;
+	return ipcbus_method_owns(m)==0?0:6;
+}
+
+static void test_policy_queue(int bus){
+	int holder=ipcbus_create_method(bus,QUEUED,"Q",srv_echo,NULL),status=0,r=-1;
+	pid_t pid;
+	char c;
+	bool ready=holder>=0&&!pipe(queue_to_child)&&!pipe(queue_from_child);
+	check(ready,"a name held, with one to wait in line for it");
+	if(!ready)return;
+	queue_holder=holder;
+	if(!(pid=fork()))_exit(as_queued());
+	close(queue_to_child[0]);
+	close(queue_from_child[1]);
+	if(pid>0&&read(queue_from_child[0],&c,1)==1){
+		check(!ipcbus_set_policy(bus,QUEUED,1000,-1),"root gives a path to one user while another waits in line there");
+		ipcbus_close(holder);
+		holder=-1;
+		(void)!write(queue_to_child[1],"g",1);
+	}
+	close(queue_to_child[1]);
+	close(queue_from_child[0]);
+	if(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status))r=WEXITSTATUS(status);
+	if(r)printf("  the one in line failed at %d\n",r);
+	check(!r,"the name its holder lets go is not handed to the one the rule no longer lets have it");
+	if(holder>=0)ipcbus_close(holder);
+	(void)ipcbus_remove_policy(bus,QUEUED);
+}
+
 static int run_as(int(*fn)(void)){
 	int status=0;
 	pid_t pid=fork();
@@ -1856,6 +1902,7 @@ void test_ipcbus(void){
 	if(ready)test_oneway(bus);
 	test_property_many(bus);
 	test_policy(bus);
+	test_policy_queue(bus);
 	test_oneway_dropped();
 	test_monitor_delegated(bus);
 	test_answer_first(bus);

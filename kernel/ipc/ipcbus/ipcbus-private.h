@@ -373,6 +373,8 @@ struct ipcbus_method{
 	uint16_t call_type;
 	// who made it, 0 for the kernel, and what it says it is, under entry->lock
 	ipcbus_sender owner;
+	// its maker's ids, groups and all, root's for the kernel: what a name handed to it is checked against
+	perm_cred cred;
 	ipcbus_pvalue*desc;
 	// execute: to call it, while it has the name
 	ipcbus_perm perm;
@@ -823,6 +825,8 @@ extern bool ipcbus_policy_may_monitor(const char*prefix);
 extern bool ipcbus_policy_owns(const char*path);
 // whether a monitor made with cred is shown what goes on at e: what the rule over e's path lets in
 extern bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred);
+// whether one with cred may have e's name now, as ipcbus_policy_allows says of the current task
+extern bool ipcbus_policy_may_hold(const ipcbus_entry*e,const perm_cred*cred);
 // a rule that only uid, and members of gid unless it is -1, may make names under prefix
 extern int ipcbus_policy_set(const char*prefix,uint32_t uid,int64_t gid);
 extern int ipcbus_policy_remove(const char*prefix);

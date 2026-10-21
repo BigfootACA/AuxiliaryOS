@@ -100,6 +100,18 @@ bool ipcbus_policy_may_see(const ipcbus_entry*e,const perm_cred*cred){
 	return ok;
 }
 
+bool ipcbus_policy_may_hold(const ipcbus_entry*e,const perm_cred*cred){
+	ipcbus_rule*r;
+	bool ok;
+	if(!cred->uid)return true;
+	spinlock_lock(&policy_lock);
+	// anyone where no rule is, else whom the rule lets in
+	r=rule_over_locked(e->key);
+	ok=!r||cred->uid==r->uid||(r->gid>=0&&cred_in_group(cred,(uint32_t)r->gid));
+	spinlock_unlock(&policy_lock);
+	return ok;
+}
+
 int ipcbus_policy_set(const char*prefix,uint32_t uid,int64_t gid){
 	size_t len=strlen(prefix);
 	ipcbus_rule*fresh,*old=NULL;

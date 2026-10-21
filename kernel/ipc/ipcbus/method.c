@@ -116,6 +116,8 @@ int ipcbus_method_create(ipcbus_conn*conn,file*bus,const char*path,const char*na
 	m->flags=flags;
 	m->bus=bus?file_ref(bus):NULL;
 	if(conn)ipcbus_sender_current(&m->owner,conn);
+	// a kernel connection's are root's, as zeroed
+	if(conn&&!conn->kernel)perm_cred_current(&m->cred);
 	ipcbus_perm_init(&m->perm,conn?&m->owner:NULL,mode);
 	spinlock_lock(&e->lock);
 	if(e->m){
@@ -163,9 +165,18 @@ void ipcbus_method_destroy(ipcbus_method*m){
 		m->waiting=false;
 	}
 	if(e->m==m){
-		// the next in line has it now, or nobody does
-		if((l=list_queue_pop(&e->waiting))){
-			ipcbus_method*next=container_of(l,ipcbus_method,wnode);
+		ipcbus_method*next=NULL;
+		/*
+		 * The next in line has it now, or nobody does: the next the rule
+		 * over the name lets have it now, as one made now would be let, a
+		 * rule given since it queued passing over it, still in line.
+		 */
+		for(l=e->waiting.head;l&&!next;l=list_next(l)){
+			ipcbus_method*w=container_of(l,ipcbus_method,wnode);
+			if(ipcbus_policy_may_hold(e,&w->cred))next=w;
+		}
+		if(next){
+			list_queue_remove(&e->waiting,&next->wnode);
 			next->waiting=false;
 			take_name_locked(e,next);
 		}else{
