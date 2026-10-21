@@ -143,6 +143,18 @@ int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){
 	return 0;
 }
 
+/*
+ * Every call to a bus method takes one of these, so they have a cache of
+ * their own. Until it exists, early in boot, they come from the heap.
+ */
+static kmem_cache*pending_cache;
+
+void ipcbus_pending_cache_init(void){
+	kmem_cache*cache=kmem_cache_create("ipcbus-call",sizeof(ipcbus_pending),_Alignof(ipcbus_pending));
+	if(!cache)log_warning("no cache for calls, using the heap");
+	__atomic_store_n(&pending_cache,cache,__ATOMIC_RELEASE);
+}
+
 ipcbus_pending*ipcbus_pending_get(ipcbus_pending*p){
 	if(p)__atomic_add_fetch(&p->refs,1,__ATOMIC_RELAXED);
 	return p;
@@ -162,12 +174,17 @@ void ipcbus_pending_put(ipcbus_pending*p){
 	ipcbus_conn_put(p->server);
 	ipcbus_conn_put(p->caller);
 	if(p->bus)file_unref(p->bus);
-	free(p);
+	if(p->cached)kmem_cache_free(pending_cache,p);
+	else free(p);
 }
 
 ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async){
-	ipcbus_pending*p;
-	if(!(p=zalloc(sizeof(*p))))return NULL;
+	kmem_cache*cache=__atomic_load_n(&pending_cache,__ATOMIC_ACQUIRE);
+	ipcbus_pending*p=cache?kmem_cache_alloc(cache):malloc(sizeof(*p));
+	if(!p)return NULL;
+	// the staging buffer at the end is only read up to what was written
+	memzero(p,offsetof(ipcbus_pending,inline_buf));
+	p->cached=cache!=NULL;
 	p->refs=1;
 	p->lock=(spinlock)spinlock_initiator;
 	p->wq=wait_queue_initiator("ipcbus-call");

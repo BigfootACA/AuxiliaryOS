@@ -60,6 +60,7 @@
 #include<kernel/fs/filesystem.h>
 #include<kernel/task/fd.h>
 #include<kernel/mm/vma.h>
+#include<kernel/mm/page.h>
 #include<kernel/mm/pinned.h>
 #include<kernel/mm/user-pages.h>
 #include<kernel/task/signal.h>
@@ -255,6 +256,8 @@ enum ipcbus_dst_kind{
 
 struct ipcbus_pending{
 	unsigned refs;
+	// from ipcbus_pending_cache rather than the general heap
+	bool cached;
 	spinlock lock;
 	wait_queue wq;
 	uint8_t state;
@@ -417,6 +420,8 @@ extern void ipcbus_method_put(ipcbus_method*m);
  * to an async descriptor. On failure to start, the call is abandoned.
  */
 extern ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async);
+// called once at task init: calls come from a cache of their own after that
+extern void ipcbus_pending_cache_init(void);
 extern int ipcbus_call_start(ipcbus_pending*p,const ipcbus_msg*msg);
 extern int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms);
 extern void ipcbus_call_abandon(ipcbus_pending*p);

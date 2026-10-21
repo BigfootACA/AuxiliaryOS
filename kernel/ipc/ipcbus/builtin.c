@@ -24,7 +24,9 @@ static int ping(ipcbus_kcall*call,void*priv){
 
 static void ipcbus_builtin_init(void){
 	ipcbus_kmethod*m;
-	int r=ipcbus_kmethod_create("/kernel/ipcbus","Ping",ping,NULL,&m);
+	int r;
+	ipcbus_pending_cache_init();
+	r=ipcbus_kmethod_create("/kernel/ipcbus","Ping",ping,NULL,&m);
 	if(r)log_error("register /kernel/ipcbus Ping failed: %s",strerror(r));
 }
 
