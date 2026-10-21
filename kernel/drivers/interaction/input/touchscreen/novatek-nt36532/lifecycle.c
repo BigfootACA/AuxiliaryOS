@@ -43,6 +43,10 @@ static int nvt_start(nvt_ts*ts){
 	}
 	ts->baseline_valid=false;
 	memzero(ts->contacts,sizeof(ts->contacts));
+	/* Freshly loaded firmware scans in the active mode. */
+	ts->op_idle=false;
+	ts->op_request=0;
+	ts->quiet_frames=0;
 	__atomic_store_n(&ts->running,true,__ATOMIC_RELEASE);
 	if(ts->worker_started)irq_enable(ts->irq);
 	return 0;

@@ -67,6 +67,28 @@ int nvt_read_addr(nvt_ts*ts,uint32_t address,uint8_t*data,size_t count){
 	return nvt_spi_read(ts,(uint8_t)(address&0x7fU),data,count);
 }
 
+/*
+ * A firmware command is written to the host command byte, which the firmware
+ * clears once it has taken the command. Written again only if something other
+ * than the pending command shows there.
+ */
+int nvt_command(nvt_ts*ts,uint8_t command,uint16_t parameter){
+	uint8_t data[]={NVT_CMD_PREFIX,command,0,(uint8_t)parameter,(uint8_t)(parameter>>8)};
+	uint32_t address=ts->event_buf|NVT_EVENT_MAP_HOST_CMD;
+	uint8_t state=0;
+	int r;
+	for(unsigned i=0;i<NVT_CMD_TRIES;i++){
+		if(state!=data[0]){
+			if((r=nvt_set_page(ts,address))!=0)return r;
+			if((r=nvt_spi_write(ts,(uint8_t)(address&0x7fU),data,sizeof(data)))!=0)return r;
+		}
+		usleep(NVT_CMD_POLL_US);
+		if((r=nvt_read_addr(ts,address,&state,1))!=0)return r;
+		if(!state)return 0;
+	}
+	return ETIMEDOUT;
+}
+
 int nvt_bootloader_reset(nvt_ts*ts){
 	int r=nvt_write_addr(ts,NVT_SWRST_SIF_ADDR,NVT_CMD_BOOTLOADER_RESET);
 	if(!r)usleep(5000);

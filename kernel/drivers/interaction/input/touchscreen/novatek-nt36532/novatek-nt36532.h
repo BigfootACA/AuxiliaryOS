@@ -28,6 +28,19 @@
 #define NVT_EVENT_MAP_RESET_COMPLETE 0x60U
 #define NVT_EVENT_MAP_FWINFO         0x78U
 #define NVT_HOST_CMD_DEEP_SLEEP      0x11U
+/*
+ * Firmware commands sent through the host command byte. In the idle scan
+ * mode the firmware stops raising a frame interrupt every scan and raises one
+ * only once a finger lands; the driver drops to it after NVT_IDLE_FRAMES
+ * frames without contact and returns to the active mode on the next touch.
+ */
+#define NVT_CMD_PREFIX               0xbfU
+#define NVT_CMD_OP_MODE              0x01U
+#define NVT_OP_ACTIVE                1U
+#define NVT_OP_IDLE                  2U
+#define NVT_IDLE_FRAMES              256U
+#define NVT_CMD_TRIES                10U
+#define NVT_CMD_POLL_US              10000U
 #define NVT_RESET_STATE_INIT         0xa0U
 #define NVT_RESET_STATE_MAX          0xafU
 #define NVT_MAX_FINGERS              10U
@@ -87,6 +100,10 @@ typedef struct nvt_ts{
 	uint16_t*stack;
 	uint64_t*covered;
 	nvt_contact contacts[NVT_MAX_FINGERS];
+	/* The scan mode in force, the one to switch to after this frame, and frames since the last contact. */
+	bool op_idle;
+	uint8_t op_request;
+	uint16_t quiet_frames;
 	completion irq_event;
 	task*irq_worker;
 	unsigned irq;
@@ -104,6 +121,7 @@ extern int nvt_spi_write(nvt_ts*ts,uint8_t offset,const uint8_t*data,size_t coun
 extern int nvt_set_page(nvt_ts*ts,uint32_t address);
 extern int nvt_write_addr(nvt_ts*ts,uint32_t address,uint8_t value);
 extern int nvt_read_addr(nvt_ts*ts,uint32_t address,uint8_t*data,size_t count);
+extern int nvt_command(nvt_ts*ts,uint8_t command,uint16_t parameter);
 extern int nvt_bootloader_reset(nvt_ts*ts);
 extern int nvt_detect_cascade(nvt_ts*ts);
 extern int nvt_check_chip_id(nvt_ts*ts);

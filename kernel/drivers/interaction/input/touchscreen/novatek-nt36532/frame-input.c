@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /* Novatek NT36532 raw-frame processing and multitouch reporting. */
 
+#define TAG "novatek-nt36532"
 #include<defines.h>
 #include<errno.h>
 #include<string.h>
+#include<kernel/core/log.h>
 #include "novatek-nt36532.h"
 
 typedef struct nvt_blob{
@@ -30,6 +32,26 @@ static bool nvt_covered(const nvt_ts*ts,unsigned cell){
 
 static void nvt_set_covered(nvt_ts*ts,unsigned cell){
 	ts->covered[cell/64U]|=BIT(cell%64U);
+}
+
+/* Ask for the idle scan after a quiet spell and for the active one on the first touch. */
+static void nvt_op_activity(nvt_ts*ts,bool touched){
+	if(touched){
+		ts->quiet_frames=0;
+		if(ts->op_idle)ts->op_request=NVT_OP_ACTIVE;
+	}else if(!ts->op_idle&&++ts->quiet_frames>=NVT_IDLE_FRAMES)ts->op_request=NVT_OP_IDLE;
+}
+
+/* Switch the scan mode between frames, never inside one. */
+static void nvt_apply_op_mode(nvt_ts*ts){
+	uint8_t mode=ts->op_request;
+	int r;
+	if(!mode)return;
+	ts->op_request=0;
+	ts->quiet_frames=0;
+	r=nvt_command(ts,NVT_CMD_OP_MODE,mode);
+	if(r)dev_warn(&ts->dev,"scan mode %u failed: %s",(unsigned)mode,strerror(r));
+	else ts->op_idle=mode==NVT_OP_IDLE;
 }
 
 static void nvt_track_baseline(nvt_ts*ts,unsigned cells){
@@ -134,6 +156,8 @@ static void nvt_report_frame(nvt_ts*ts,const uint8_t*frame){
 	unsigned cells=ts->cols*ts->rows;
 	unsigned pitch=(ts->prop.max_x+1U)/ts->cols;
 	unsigned count;
+	bool touched=false;
+	for(unsigned i=0;i<NVT_MAX_FINGERS;i++)touched|=ts->contacts[i].active;
 	for(unsigned i=0;i<cells;i++){
 		int16_t raw=(int16_t)nvt_get_le16(frame+NVT_FRAME_HDR_LEN+i*2U);
 		if(!ts->baseline_valid)ts->baseline[i]=raw;
@@ -173,8 +197,13 @@ static void nvt_report_frame(nvt_ts*ts,const uint8_t*frame){
 		}
 		ts->contacts[i].active=live[i];
 	}
-	input_mt_sync_frame(&ts->input);
-	input_sync(&ts->input);
+	/* A frame with no contact now and none before has nothing to say. */
+	touched|=count>0;
+	if(touched){
+		input_mt_sync_frame(&ts->input);
+		input_sync(&ts->input);
+	}
+	nvt_op_activity(ts,touched);
 	nvt_track_baseline(ts,cells);
 }
 
@@ -187,6 +216,7 @@ int nvt_process_frame(nvt_ts*ts){
 	else{
 		r=nvt_read_raw_frame(ts,length);
 		if(!r&&nvt_frame_valid(ts,frame))nvt_report_frame(ts,frame);
+		if(!r)nvt_apply_op_mode(ts);
 	}
 	mutex_unlock(&ts->lock);
 	return r;
