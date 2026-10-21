@@ -311,7 +311,7 @@ int main(int argc,char**argv){
 		"network-peer-client",NULL,
 	};
 	char*const getty_argv[]={"/sbin/getty","115200","console","linux",NULL};
-	char*const desktop_argv[]={"/bin/desktop-session",NULL};
+	char*const desktop_argv[]={"/bin/desktop-session","--bootmenu",NULL};
 	char*const desktop_smoke_argv[]={
 		"/bin/sh","-c",
 		"echo 'desktop smoke begin'; "

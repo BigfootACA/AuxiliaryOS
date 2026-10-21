@@ -82,6 +82,15 @@ static size_t session_build_argv(
 	}else if(service->id==DESKTOP_SESSION_SERVICE_IMAGES){
 		count=session_add_arg(arguments,capacity,count,"/bin/imaged");
 		if(count==SIZE_MAX)return SIZE_MAX;
+	}else if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU){
+		count=session_add_arg(arguments,capacity,count,"/bin/bootmenu");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,capacity,count,"--startup");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,capacity,count,"--display");
+		if(count==SIZE_MAX)return SIZE_MAX;
+		count=session_add_arg(arguments,capacity,count,display);
+		if(count==SIZE_MAX)return SIZE_MAX;
 	}else if(service->id==DESKTOP_SESSION_SERVICE_NOTIFICATIONS){
 		count=session_add_arg(arguments,capacity,count,"/bin/notificationd");
 		if(count==SIZE_MAX)return SIZE_MAX;
@@ -218,6 +227,17 @@ static bool session_has_children(const desktop_session*session){
 	return false;
 }
 
+/* A shell drawn over the boot menu would hide it; shells wait until it is gone. */
+static bool session_service_held(
+	const desktop_session*session,const desktop_session_service*service
+){
+	if(service->id!=DESKTOP_SESSION_SERVICE_SHELL)return false;
+	for(size_t index=0;index<session->service_count;index++)
+		if(session->services[index].id==DESKTOP_SESSION_SERVICE_BOOTMENU&&
+			session->services[index].enabled)return true;
+	return false;
+}
+
 static bool session_has_pending_shell(const desktop_session*session){
 	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].id==DESKTOP_SESSION_SERVICE_SHELL&&
@@ -307,7 +327,7 @@ int desktop_session_init(
 	}
 	displays=options->display_count;
 	per_display=2U+(options->no_assistive?0U:1U);
-	shared=(options->no_notifications?0U:1U)+(options->no_images?0U:1U);
+	shared=(options->no_notifications?0U:1U)+(options->no_images?0U:1U)+(options->bootmenu?1U:0U);
 	if(displays>(SIZE_MAX-shared)/per_display){
 		errno=EOVERFLOW;
 		return -1;
@@ -324,6 +344,10 @@ int desktop_session_init(
 		if(session_add_service(
 			session,DESKTOP_SESSION_SERVICE_WINDOW_MANAGER,index,
 			"window-manager","/bin/window-manager"
+		)<0)goto fail;
+		if(index==0&&options->bootmenu&&session_add_service(
+			session,DESKTOP_SESSION_SERVICE_BOOTMENU,index,
+			"bootmenu","/bin/bootmenu"
 		)<0)goto fail;
 		if(index==0&&!options->no_notifications&&session_add_service(
 			session,DESKTOP_SESSION_SERVICE_NOTIFICATIONS,index,
@@ -353,9 +377,10 @@ int desktop_session_start(desktop_session*session){
 	session->started=true;
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
-		if(!service->enabled)continue;
+		if(!service->enabled||session_service_held(session,service))continue;
 		if(session_spawn(session,service)<0){
-			if(session_schedule_restart(session,service,now)<0&&
+			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU)service->enabled=false;
+			else if(session_schedule_restart(session,service,now)<0&&
 				!session_has_children(session))return -1;
 		}
 	}
@@ -383,6 +408,11 @@ int desktop_session_reap(desktop_session*session){
 			if(session->process->signal_group(
 				session->backend_opaque,leader,SIGKILL
 			)<0&&errno!=ESRCH)session->result=session->result?:1;
+			/* Whatever the menu's fate, the desktop comes next; it is not shown twice. */
+			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU){
+				service->enabled=false;
+				continue;
+			}
 			if(service->id==DESKTOP_SESSION_SERVICE_SHELL&&session->options->once){
 				int code=session_status_code(status);
 				service->enabled=false;
@@ -403,10 +433,12 @@ int desktop_session_reap(desktop_session*session){
 static int session_start_due(desktop_session*session,uint64_t now){
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
-		if(!service->enabled||service->running||service->failed||now<service->next_restart)
-			continue;
+		if(!service->enabled||service->running||service->failed||now<service->next_restart||
+			session_service_held(session,service))continue;
 		if(session_spawn(session,service)<0){
-			if(session_schedule_restart(session,service,now)<0)return -1;
+			/* Without a menu the desktop still has to come up. */
+			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU)service->enabled=false;
+			else if(session_schedule_restart(session,service,now)<0)return -1;
 		}
 	}
 	return 0;

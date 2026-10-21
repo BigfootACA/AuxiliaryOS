@@ -492,6 +492,36 @@ static void test_image_daemon(void){
 	stop_session();
 }
 
+static void test_bootmenu(void){
+	char*argv[]={(char*)"desktop-session",(char*)"--display","0",(char*)"--bootmenu",NULL};
+	pid_t menu;
+	reset_options(&options);
+	check(desktop_session_options_parse(4,argv,&options)==0&&options.bootmenu,"--bootmenu asks for the boot menu");
+	reset_options(&options);
+	options.bootmenu=true,options.no_notifications=true,options.no_assistive=true;
+	check(add_fixture_display(&options,"0",0)==0&&add_fixture_display(&options,"1",1)==0,
+		"boot menu fixture allocates its displays");
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==3&&
+		!strcmp(mock.paths[0],"/bin/window-manager")&&
+		!strcmp(mock.paths[1],"/bin/bootmenu")&&mock.argument_counts[1]==4&&
+		!strcmp(mock.arguments[1][1],"--startup")&&!strcmp(mock.arguments[1][3],"0")&&
+		!strcmp(mock.paths[2],"/bin/window-manager"),
+		"the boot menu starts on the first display and the shells wait");
+	menu=mock.children[1].pid;
+	mock.now+=10000U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==3,"the shells keep waiting while the menu runs");
+	mark_exit(menu,1);
+	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&
+		!strcmp(mock.paths[3],"/bin/desktop-shell")&&!strcmp(mock.paths[4],"/bin/desktop-shell"),
+		"the shells start once the menu exits, whatever its status");
+	mock.now+=10000U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&!session.stopping,
+		"the boot menu is not restarted");
+	stop_session();
+}
+
 static void test_restart_limit(void){
 	desktop_session_service*shell;
 	pid_t shell_pid;
@@ -570,6 +600,7 @@ int main(void){
 	failures+=desktop_session_output_selftest();
 	test_argv_and_optional_service();
 	test_image_daemon();
+	test_bootmenu();
 	test_restart_limit();
 	test_signals_and_once();
 	desktop_session_destroy(&session);
