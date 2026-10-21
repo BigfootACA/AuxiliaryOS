@@ -244,23 +244,32 @@ static bool next_entry(char**at,char**fields,size_t want){
 	}
 }
 
+/*
+ * A decimal id, as an id has to be: digits only, and below the all-ones
+ * value, which set*id takes for "leave it be", so -1 never quietly means
+ * staying root.
+ */
 static bool number(const char*s,unsigned long*out){
 	char*end;
-	if(!*s)return false;
+	if(*s<'0'||*s>'9')return false;
+	errno=0;
 	*out=strtoul(s,&end,10);
-	return !*end;
+	return !*end&&!errno&&*out<0xFFFFFFFFUL;
 }
 
 int lookup_user(const char*name,uid_t*uid,gid_t*gid,char**home){
 	char*text=read_text("/etc/passwd",NULL),*at=text,*f[7];
-	unsigned long id;
+	unsigned long id,u,g;
 	bool by_number=number(name,&id);
 	int r=ENOENT;
+	// what looks like an id but is none is wrong, not a name
+	if(!by_number&&((*name>='0'&&*name<='9')||*name=='-'))return EINVAL;
 	while(text&&next_entry(&at,f,7)){
-		unsigned long u=strtoul(f[2],NULL,10);
+		// an entry with ids that are none is no one's
+		if(!number(f[2],&u)||!number(f[3],&g))continue;
 		if(by_number?u!=id:strcmp(f[0],name))continue;
 		*uid=(uid_t)u;
-		if(gid)*gid=(gid_t)strtoul(f[3],NULL,10);
+		if(gid)*gid=(gid_t)g;
 		if(home)*home=strdup(f[5]);
 		r=0;
 		break;
@@ -285,9 +294,13 @@ int lookup_group(const char*name,gid_t*gid){
 		*gid=(gid_t)id;
 		return 0;
 	}
+	if((*name>='0'&&*name<='9')||*name=='-'){
+		free(text);
+		return EINVAL;
+	}
 	while(text&&next_entry(&at,f,4)){
-		if(strcmp(f[0],name))continue;
-		*gid=(gid_t)strtoul(f[2],NULL,10);
+		if(strcmp(f[0],name)||!number(f[2],&id))continue;
+		*gid=(gid_t)id;
 		r=0;
 		break;
 	}
@@ -295,19 +308,40 @@ int lookup_group(const char*name,gid_t*gid){
 	return r;
 }
 
+// the name of the user with id, for one given by number, NULL for nobody
+static char*name_of_uid(unsigned long id){
+	char*text=read_text("/etc/passwd",NULL),*at=text,*f[7],*name=NULL;
+	unsigned long u;
+	while(text&&!name&&next_entry(&at,f,7))if(number(f[2],&u)&&u==id)name=strdup(f[0]);
+	free(text);
+	return name;
+}
+
 int user_groups(const char*user,gid_t primary,gid_t*groups,size_t cap,size_t*count){
-	char*text=read_text("/etc/group",NULL),*at=text,*f[4];
+	char*text,*at,*f[4],*named=NULL;
+	unsigned long id;
 	size_t n=0;
 	if(cap)groups[n++]=primary;
+	// group members are listed by name
+	if(number(user,&id)){
+		if(!(named=name_of_uid(id))){
+			*count=n;
+			return 0;
+		}
+		user=named;
+	}
+	at=text=read_text("/etc/group",NULL);
 	while(text&&next_entry(&at,f,4)){
-		gid_t g=(gid_t)strtoul(f[2],NULL,10);
+		unsigned long g;
+		if(!number(f[2],&g))continue;
 		// members are a comma separated list
 		for(char*m=f[3],*comma;m&&*m;m=comma?comma+1:NULL){
 			if((comma=strchr(m,',')))*comma=0;
-			if(!strcmp(m,user)&&g!=primary&&n<cap)groups[n++]=g;
+			if(!strcmp(m,user)&&(gid_t)g!=primary&&n<cap)groups[n++]=(gid_t)g;
 		}
 	}
 	free(text);
+	free(named);
 	*count=n;
 	return 0;
 }

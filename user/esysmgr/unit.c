@@ -116,8 +116,8 @@ static void set_status(unit*u,unit_status status){
 	mgr_log(LOG_DEBUG,"%s: %s -> %s",u->name,unit_status_name(u->status),unit_status_name(status));
 	u->status=status;
 	u->since=now_ms();
-	// its sockets listen again once it is down, however it got there
-	if(status==STAT_STOPPED&&u->type==UNIT_SERVICE)for(list*l=units.head;l;l=list_next(l)){
+	// its sockets listen again once it is down, however it got there, or done if it runs once
+	if((status==STAT_STOPPED||status==STAT_STARTED)&&u->type==UNIT_SERVICE)for(list*l=units.head;l;l=list_next(l)){
 		unit*o=container_of(l,unit,node);
 		const char*target=socket_target(o);
 		if(target&&!strcmp(target,u->name))socket_service_stopped(o);
@@ -221,6 +221,27 @@ int unit_stop(unit*u){
 	mark_stop(u,0,0);
 	unit_dispatch();
 	return 0;
+}
+
+int unit_activate(unit*u,bool*started){
+	bool go=true;
+	int r=0;
+	if(!u)return ENOENT;
+	switch(u->status){
+		case STAT_START_WAITING:
+		case STAT_STARTING:
+		case STAT_RUNNING:
+			go=false;
+			break;
+		case STAT_STARTED:
+			// a run-once service that ran runs again; a group up stays up
+			if((go=u->type==UNIT_SERVICE))r=unit_restart(u);
+			break;
+		default:
+			r=unit_start(u);
+	}
+	if(started)*started=go&&!r;
+	return r;
 }
 
 void unit_stop_all(void){

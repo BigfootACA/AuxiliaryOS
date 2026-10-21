@@ -366,6 +366,20 @@ static void test_restart_takes_reload(void){
 	check(!call("DaemonReload",NULL)&&call("Start","test-edited")<0,"and is gone once its file is");
 }
 
+static void test_second_review(void){
+	struct stat st;
+	unlink("/run/test-ticked");
+	check(!call("Start","test-ticker")&&reaches("test-ticker","running",1000),"a timer that goes off again and again");
+	for(uint64_t end=now_ms()+3000;file_size("/run/test-ticked")<6&&now_ms()<end;)sleep_ms(50);
+	check(file_size("/run/test-ticked")>=6,"runs a run-once service each time, not only the first");
+	call("Stop","test-ticker");
+	call("Stop","test-ticked");
+	check(!stat("/tmp",&st)&&(st.st_mode&07777)==01777,"/tmp is everyone's, sticky");
+	check(!call("Start","test-minus-one")&&reaches("test-minus-one","stopped",3000)&&field_is("test-minus-one","result","failed")&&
+		field_has("test-minus-one","reason","Invalid argument"),
+		"user -1 is no user, rather than one that leaves it root");
+}
+
 static void test_cycle(void){
 	check(!call("Start","test-cycle-a")&&reaches("test-cycle-a","running",3000)&&reaches("test-cycle-b","running",100),
 		"units that wait on each other to start start all the same");
@@ -403,6 +417,7 @@ void test_esysmgr(void){
 	test_stopping();
 	test_restart_takes_reload();
 	test_cycle();
+	test_second_review();
 	test_esysctl();
 	ipcbus_destroy(bus);
 }

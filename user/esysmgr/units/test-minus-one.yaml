@@ -1,0 +1,9 @@
+name: test-minus-one
+type: service
+description: Says it runs as user -1, which is no user, not a way to stay root
+service:
+  mode: once
+  actions:
+    start:
+      execute: [/bin/sh, -c, "exit 0"]
+      user: "-1"

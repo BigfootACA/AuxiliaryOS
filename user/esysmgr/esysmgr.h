@@ -276,6 +276,12 @@ extern int unit_stop(unit*u);
 extern int unit_restart(unit*u);
 // for a shutdown: every unit but the actions
 extern void unit_stop_all(void);
+/*
+ * What a timer, a socket or a bus activation does to what it starts:
+ * nothing to one up or on its way, a run-once service that ran already is
+ * run again, anything else is started. *started says whether it was.
+ */
+extern int unit_activate(unit*u,bool*started);
 extern int unit_reload(unit*u);
 // from a type: starting is done (RUNNING or STARTED), or the unit is down with result
 extern void unit_set_active(unit*u,unit_status status);

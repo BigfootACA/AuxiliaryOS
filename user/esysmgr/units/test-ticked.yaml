@@ -1,0 +1,8 @@
+name: test-ticked
+type: service
+description: Counts each time test-ticker runs it
+service:
+  mode: once
+  actions:
+    start:
+      execute: [/bin/sh, -c, "echo x >> /run/test-ticked"]

@@ -93,7 +93,9 @@ static void setup(void){
 	if(mount("tmpfs","/run","tmpfs",MS_NOSUID|MS_NODEV,NULL)<0)mgr_log(LOG_WARN,"cannot mount /run: %s",strerror(errno));
 	(void)mkdir("/run/esysmgr",0755);
 	(void)mkdir_p("/var/lib/esysmgr",0755);
+	// everyone's and sticky, however it was made: the umask would take those bits from a new one
 	if(stat("/tmp",&st)<0)(void)mkdir("/tmp",01777);
+	if(!stat("/tmp",&st)&&S_ISDIR(st.st_mode)&&(st.st_mode&07777)!=01777)(void)chmod("/tmp",01777);
 	(void)mkdir_p(ESYSMGR_CGROUP,0755);
 	// Ctrl-Alt-Del is a signal to us, not a reset
 	(void)reboot(RB_DISABLE_CAD);

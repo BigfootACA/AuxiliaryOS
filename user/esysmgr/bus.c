@@ -295,12 +295,21 @@ static void activations_done(const char*name){
 	}
 }
 
+// names one unit waits to be started for, past which a caller is turned away, as anyone may call
+#define ACTIVATIONS_MAX 64
+
 static activation*activation_add(int handle,const char*name,const char*path,const char*method){
 	activation*a;
+	size_t n=0;
 	for(list*l=activations.head;l;l=list_next(l)){
 		a=container_of(l,activation,node);
 		// every call to it asks again; once is enough
 		if(a->handle==handle&&!strcmp(a->path,path)&&!strcmp(a->name,method))return a;
+		if(!strcmp(a->unit,name))n++;
+	}
+	if(n>=ACTIVATIONS_MAX){
+		errno=EBUSY;
+		return NULL;
 	}
 	if(!(a=calloc(1,sizeof(*a))))return NULL;
 	a->handle=handle;
@@ -336,14 +345,18 @@ static void on_activate(int b,int handle,const ipcbus_message*msg,void*ud){
 		(void)ipcbus_activation_failed(handle,msg->path,msg->name,ENOENT);
 		return;
 	}
-	// up already: the method is on its way
-	if(unit_active(u))return;
-	mgr_log(LOG_INFO,"%s: starting it for %s %s",u->name,msg->path,msg->name);
+	// running already: the method is on its way
+	if(u->status==STAT_RUNNING)return;
 	// kept apart: starting may end with the unit, and act, gone
 	if(!(name=strdup(u->name)))return;
 	// waiting before it starts, so a start that fails at once is heard
-	(void)activation_add(handle,name,msg->path,msg->name);
-	if((e=unit_start(u)))activations_fail(name,e);
+	if(!activation_add(handle,name,msg->path,msg->name)){
+		(void)ipcbus_activation_failed(handle,msg->path,msg->name,errno==EBUSY?EBUSY:ENOMEM);
+		free(name);
+		return;
+	}
+	mgr_log(LOG_INFO,"%s: starting it for %s %s",u->name,msg->path,msg->name);
+	if((e=unit_activate(u,NULL)))activations_fail(name,e);
 	free(name);
 }
 

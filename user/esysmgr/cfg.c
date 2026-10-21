@@ -119,11 +119,14 @@ bool cfg_long(const cfg*c,long*out){
 	return !errno&&!*end;
 }
 
+// a hundred years: longer is as good as never, and still adds to a clock without wrapping
+#define CFG_SECONDS_MAX (100ULL*366*24*3600)
+
 bool cfg_seconds(const cfg*c,uint64_t*ms){
 	const char*s=cfg_str(c);
 	uint64_t whole=0,frac=0,scale=1000;
 	if(!s||!*s)return false;
-	for(;*s>='0'&&*s<='9';s++)whole=whole*10+(uint64_t)(*s-'0');
+	for(;*s>='0'&&*s<='9';s++)if((whole=whole*10+(uint64_t)(*s-'0'))>CFG_SECONDS_MAX)return false;
 	if(*s=='.')for(s++;*s>='0'&&*s<='9';s++)if(scale>1){
 		scale/=10;
 		frac+=(uint64_t)(*s-'0')*scale;
@@ -160,9 +163,17 @@ static bool yaml_null(const yaml_node_t*node){
 	return !*s||!strcmp(s,"~")||!strcmp(s,"null")||!strcmp(s,"Null")||!strcmp(s,"NULL");
 }
 
-static cfg*from_yaml(yaml_document_t*doc,yaml_node_t*node,int depth){
+/*
+ * An alias is the node it names, so a document of a few lines can name
+ * one node an exponential number of times: what it takes to copy is
+ * counted, budget nodes at most.
+ */
+#define CFG_NODES_MAX 100000
+
+static cfg*from_yaml(yaml_document_t*doc,yaml_node_t*node,int depth,size_t*budget){
 	cfg*c;
-	if(!node||depth>CFG_DEPTH)return NULL;
+	if(!node||depth>CFG_DEPTH||!*budget)return NULL;
+	--*budget;
 	switch(node->type){
 		case YAML_SCALAR_NODE:
 			if(yaml_null(node))return cfg_new(CFG_NULL,(int)node->start_mark.line+1);
@@ -175,7 +186,7 @@ static cfg*from_yaml(yaml_document_t*doc,yaml_node_t*node,int depth){
 		case YAML_SEQUENCE_NODE:
 			if(!(c=cfg_new(CFG_LIST,(int)node->start_mark.line+1)))return NULL;
 			for(yaml_node_item_t*i=node->data.sequence.items.start;i<node->data.sequence.items.top;i++){
-				cfg*item=from_yaml(doc,yaml_document_get_node(doc,*i),depth+1);
+				cfg*item=from_yaml(doc,yaml_document_get_node(doc,*i),depth+1,budget);
 				if(!item||!cfg_add(c,NULL,item)){
 					cfg_free(c);
 					return NULL;
@@ -191,7 +202,7 @@ static cfg*from_yaml(yaml_document_t*doc,yaml_node_t*node,int depth){
 					cfg_free(c);
 					return NULL;
 				}
-				item=from_yaml(doc,yaml_document_get_node(doc,p->value),depth+1);
+				item=from_yaml(doc,yaml_document_get_node(doc,p->value),depth+1,budget);
 				if(!item||!cfg_add(c,(const char*)key->data.scalar.value,item)){
 					cfg_free(c);
 					return NULL;
@@ -217,8 +228,10 @@ cfg*cfg_load_yaml(const char*text,size_t len,char*error,size_t elen){
 		return NULL;
 	}
 	if(yaml_document_get_root_node(&doc)){
-		if(!(c=from_yaml(&doc,yaml_document_get_root_node(&doc),0)))
-			snprintf(error,elen,"too deep, a key twice, or a key that is not a scalar");
+		size_t budget=CFG_NODES_MAX;
+		if(!(c=from_yaml(&doc,yaml_document_get_root_node(&doc),0,&budget)))
+			snprintf(error,elen,budget?"too deep, a key twice, or a key that is not a scalar":
+				"more than %d nodes, aliases counted as often as named",CFG_NODES_MAX);
 	}else if(!(c=cfg_new(CFG_NULL,1)))snprintf(error,elen,"out of memory");
 	yaml_document_delete(&doc);
 	yaml_parser_delete(&parser);

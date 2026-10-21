@@ -16,8 +16,10 @@
  *     wake: bool                            accepted, and nothing more
  *
  * The calendar goes by UTC. A timer is running while it waits; each time
- * it is due it starts its unit, unless that is up already, and waits for
- * the next time, or is done and stopped when there is none. The last time
+ * it is due it starts its unit, unless that is up already, a run-once
+ * service that ran being run again, and waits for the next time, or is
+ * done and stopped when there is none. A clock set meanwhile is waited
+ * on again from the new time, rather than gone off for. The last time
  * a persistent timer went off is kept in /var/lib/esysmgr/timers/NAME, as
  * seconds since 1970 and a newline.
  */
@@ -63,7 +65,12 @@ typedef struct timer{
 	// a persistent timer missed a time while it was down
 	bool missed;
 	uint64_t count;
+	// the wall clock less the monotonic one when next was worked out: another means it was set
+	int64_t offset;
 }timer;
+
+// how far the wall clock may drift from the monotonic one before it counts as set
+#define CLOCK_JUMP_MS 2000
 
 #define TMR(u) ((timer*)(u)->data)
 
@@ -351,14 +358,14 @@ static void arm_calendar(timer*t){
 
 static void activate(const char*self,const char*name){
 	unit*target=unit_find(name);
+	bool started;
 	int r;
 	if(!target){
 		mgr_log(LOG_WARN,"%s: there is no %s to start",self,name);
 		return;
 	}
-	if(unit_active(target))return;
-	mgr_log(LOG_INFO,"%s: starting %s",self,name);
-	if((r=unit_start(target)))mgr_log(LOG_WARN,"%s: cannot start %s: %s",self,name,strerror(r));
+	if((r=unit_activate(target,&started)))mgr_log(LOG_WARN,"%s: cannot start %s: %s",self,name,strerror(r));
+	else if(started)mgr_log(LOG_INFO,"%s: started %s",self,name);
 }
 
 static void timer_fire(mgr_timer*mt){
@@ -368,12 +375,29 @@ static void timer_fire(mgr_timer*mt){
 	bool done=false;
 	if(u->status!=STAT_RUNNING)return;
 	if(t->has_calendar){
-		int64_t now=wall_ms();
+		int64_t now=wall_ms(),offset=now-(int64_t)now_ms();
+		/*
+		 * The clock was set since next was worked out, as when the time
+		 * comes over the network after boot: the time it waits for is
+		 * worked out again from now, rather than every timer going off at
+		 * once for a jump forwards, or a whole period lost to one back.
+		 */
+		if(!t->missed&&(offset-t->offset>CLOCK_JUMP_MS||t->offset-offset>CLOCK_JUMP_MS)){
+			mgr_log(LOG_INFO,"%s: the clock was set, waiting again from now",u->name);
+			t->offset=offset;
+			if((t->next=calendar_next(&t->cal,now/1000))<0){
+				unit_set_stopped(u,RES_SUCCESS,NULL);
+				return;
+			}
+			arm_calendar(t);
+			return;
+		}
 		if(!t->missed&&now<t->next*1000){
 			arm_calendar(t);
 			return;
 		}
 		t->missed=false;
+		t->offset=offset;
 		t->next=calendar_next(&t->cal,now/1000);
 		if(t->next<0)done=true;
 		else arm_calendar(t);
@@ -409,10 +433,12 @@ static int timer_start(unit*u){
 		return 0;
 	}
 	now=wall_ms()/1000;
+	t->offset=wall_ms()-(int64_t)now_ms();
 	if(t->persistent){
-		// none kept, or one from the future: it counts from now
-		if(!load_last(u,&last)||last>now)store_last(u,now);
-		else{
+		// none kept: it counts from now
+		if(!load_last(u,&last))store_last(u,now);
+		// one from the future is a clock not set yet: nothing missed, and what was kept stays
+		else if(last<=now){
 			int64_t due=calendar_next(&t->cal,last);
 			t->last=last;
 			t->missed=due>=0&&due<=now;

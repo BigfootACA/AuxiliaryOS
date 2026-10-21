@@ -366,13 +366,18 @@ static void arm(unit*u,sock*s){
 	}
 }
 
+// down, or a run-once one that ran and is done: one to start when someone comes
+static bool service_idle(const unit*svc){
+	return svc->status==STAT_STOPPED||svc->status==STAT_STARTED;
+}
+
 static void check_fire(mgr_timer*t){
 	unit*u=t->ctx;
 	sock*s=SOCK(u);
 	unit*svc;
 	if(u->status!=STAT_RUNNING||!(svc=service_of(s)))return;
 	// up again: its stop calls back
-	if(svc->status!=STAT_STOPPED)return;
+	if(!service_idle(svc))return;
 	// what it accepted for a run that never took it
 	drop_connection(s);
 	if(svc->result==RES_FAILED&&now_ms()<s->activated+RETRY_MS){
@@ -389,9 +394,13 @@ static void on_ready(void*ctx,uint32_t events){
 	unit*svc=service_of(s);
 	int r;
 	(void)events;
-	if(u->status!=STAT_RUNNING)return;
-	if(!svc||svc->status!=STAT_STOPPED){
-		// started some other way: its stop calls back
+	/*
+	 * Whatever is not taken here is no longer waited on: the descriptors
+	 * are level triggered, and a connection left waiting would wake the
+	 * loop for good.
+	 */
+	if(u->status!=STAT_RUNNING||!svc||!service_idle(svc)){
+		// stopping, or started some other way: its stop calls back
 		disarm(s);
 		return;
 	}
@@ -399,8 +408,12 @@ static void on_ready(void*ctx,uint32_t events){
 		int c;
 		while((c=accept4(f->fd,NULL,NULL,SOCK_CLOEXEC))<0&&errno==EINTR);
 		if(c<0){
-			if(errno!=EAGAIN&&errno!=EWOULDBLOCK)
-				mgr_log(LOG_WARN,"%s: accepting on %s: %s",u->name,s->listen[f->endpoint].text,strerror(errno));
+			if(errno==EAGAIN||errno==EWOULDBLOCK)return;
+			// out of descriptors or memory: tried again in a while, not at once
+			mgr_log(LOG_WARN,"%s: accepting on %s: %s",u->name,s->listen[f->endpoint].text,strerror(errno));
+			disarm(s);
+			s->activated=now_ms();
+			timer_arm(&s->check,s->activated+RETRY_MS);
 			return;
 		}
 		s->conn=c;
@@ -411,7 +424,7 @@ static void on_ready(void*ctx,uint32_t events){
 	// should it never get as far as stopping, this looks again
 	timer_arm(&s->check,s->activated+RETRY_MS);
 	mgr_log(LOG_INFO,"%s: starting %s",u->name,svc->name);
-	if((r=unit_start(svc))){
+	if((r=unit_activate(svc,NULL))){
 		mgr_log(LOG_WARN,"%s: cannot start %s: %s",u->name,svc->name,strerror(r));
 		drop_connection(s);
 	}

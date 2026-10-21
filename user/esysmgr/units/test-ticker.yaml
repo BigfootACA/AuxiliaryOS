@@ -1,0 +1,7 @@
+name: test-ticker
+type: timer
+description: Runs test-ticked again and again, which runs once each time
+timer:
+  unit: test-ticked
+  on-active-sec: 0.1
+  interval-sec: 0.3
