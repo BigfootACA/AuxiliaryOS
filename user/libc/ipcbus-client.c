@@ -460,6 +460,38 @@ int ipcbus_describe_writer(int handle,ipcbus_writer*w){
 	return describe_payload(handle,&p);
 }
 
+// a Policy request: give the prefix to uid and gid, or take it back
+static int policy_call(int bus,const char*prefix,bool remove,uid_t uid,int64_t gid){
+	ipcbus_value*request=ipcbus_value_map();
+	ipcbus_result res={0};
+	int r;
+	if(!request||!prefix||ipcbus_value_set(request,"prefix",ipcbus_value_string(prefix))||
+		(remove?ipcbus_value_set(request,"remove",ipcbus_value_bool(true)):
+		ipcbus_value_set(request,"uid",ipcbus_value_int(uid))||(gid>=0&&ipcbus_value_set(request,"gid",ipcbus_value_int(gid))))){
+		ipcbus_value_free(request);
+		errno=prefix?ENOMEM:EINVAL;
+		return -1;
+	}
+	r=ipcbus_call_method(bus,"/kernel/ipcbus","Policy",request,&res);
+	ipcbus_value_free(request);
+	ipcbus_result_release(bus,&res);
+	if(r<0)return -1;
+	// the method's refusal, as an errno
+	if(res.status<0){
+		errno=-res.status;
+		return -1;
+	}
+	return 0;
+}
+
+int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid){
+	return policy_call(bus,prefix,false,uid,gid);
+}
+
+int ipcbus_remove_policy(int bus,const char*prefix){
+	return policy_call(bus,prefix,true,0,-1);
+}
+
 int ipcbus_list(int bus,const char*prefix,ipcbus_result*result){
 	ipcbus_value*request=ipcbus_value_map();
 	int r;
@@ -933,6 +965,8 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->seq=h->seq;
 	msg->status=h->status;
 	msg->bus=h->bus;
+	msg->uid=h->uid;
+	msg->gid=h->gid;
 	msg->flags=h->flags;
 	if(h->name_len){
 		msg->path=(const char*)h+h->name_off;

@@ -152,6 +152,8 @@ int ipcbus_conn_fill(ipcbus_conn*conn,ipcbus_desc*d,const ipcbus_msg*msg,const v
 	hdr.pid=msg->who.pid;
 	hdr.tgid=msg->who.tgid;
 	hdr.sid=msg->who.sid;
+	hdr.uid=msg->who.uid;
+	hdr.gid=msg->who.gid;
 	hdr.status=msg->status;
 	hdr.fds_off=sizeof(hdr);
 	hdr.payload_off=(uint32_t)(sizeof(hdr)+fds_bytes+name_bytes);

@@ -222,6 +222,11 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 	return 0;
 }
 
+void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid){
+	if(uid)*uid=call->who.uid;
+	if(gid)*gid=call->who.gid;
+}
+
 void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid){
 	if(pid)*pid=call->who.pid;
 	if(tgid)*tgid=call->who.tgid;

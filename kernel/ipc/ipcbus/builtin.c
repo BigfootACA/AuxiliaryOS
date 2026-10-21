@@ -10,13 +10,19 @@
  *          back once its processes exit
  *   List   the channels, methods and properties there are, under
  *          {"prefix": STRING} if asked, "/" otherwise: an ARRAY of MAPs
- *          {"path", "name", "kind": IPCBUS_OBJ_*, "pid" and "bus" of
- *          their owner, 0 for the kernel, and "description" if they have
+ *          {"path", "name", "kind": IPCBUS_OBJ_*, "pid", "uid" and "bus"
+ *          of their owner, 0 for the kernel, and "description" if they have
  *          one}, in no particular order; the status is how many
  *   Properties
  *          every property right at {"path": STRING}, a MAP of their names
  *          and values, which never shows part of a write of several; the
  *          status is how many
+ *   Policy who may make names where, see policy.c. From root,
+ *          {"prefix": STRING, "uid": INTEGER, "gid": INTEGER} gives a
+ *          prefix to a user, and a group's members if gid is there, and
+ *          {"prefix": STRING, "remove": true} takes it back. The answer is
+ *          every rule, an ARRAY of {"prefix", "uid", "gid"}; the status is
+ *          how many
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
@@ -99,6 +105,8 @@ static void write_listed(ipcbus_writer*w,const ipcbus_entry*e,const ipcbus_sende
 	ipcbus_write_int(w,e->kind);
 	ipcbus_write_key(w,"pid");
 	ipcbus_write_int(w,owner->pid);
+	ipcbus_write_key(w,"uid");
+	ipcbus_write_int(w,owner->uid);
 	ipcbus_write_key(w,"bus");
 	ipcbus_write_int(w,(int64_t)owner->bus);
 	if(desc){
@@ -174,6 +182,35 @@ static int properties(ipcbus_kcall*call,void*priv){
 	return r?-r:count;
 }
 
+static int policy(ipcbus_kcall*call,void*priv){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	const char*prefix=NULL;
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	int r=0,n;
+	(void)priv;
+	if(ipcbus_view_type(request)==IPCBUS_TYPE_MAP)prefix=ipcbus_view_string(ipcbus_view_get(request,"prefix"),NULL);
+	if(prefix){
+		bool remove=false;
+		int64_t uid=-1,gid=-1;
+		if(call->who.uid)return -EPERM;
+		(void)ipcbus_view_bool(ipcbus_view_get(request,"remove"),&remove);
+		if(remove)r=ipcbus_policy_remove(prefix);
+		else if(!ipcbus_view_int(ipcbus_view_get(request,"uid"),&uid)||uid<0||uid>UINT32_MAX)r=EINVAL;
+		else{
+			(void)ipcbus_view_int(ipcbus_view_get(request,"gid"),&gid);
+			r=ipcbus_policy_set(prefix,(uint32_t)uid,gid);
+		}
+		if(r)return -r;
+	}
+	ipcbus_writer_init(&w,NULL,0);
+	if((n=ipcbus_policy_write(&w))>=0&&!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
+	ipcbus_writer_fini(&w);
+	if(n<0)return n;
+	return r?-r:n;
+}
+
 static void ipcbus_builtin_init(void){
 	ipcbus_kmethod*m;
 	int r;
@@ -186,6 +223,8 @@ static void ipcbus_builtin_init(void){
 		log_error("register /kernel/ipcbus List failed: %s",strerror(r));
 	if((r=ipcbus_kmethod_create("/kernel/ipcbus","Properties",properties,NULL,&m)))
 		log_error("register /kernel/ipcbus Properties failed: %s",strerror(r));
+	if((r=ipcbus_kmethod_create("/kernel/ipcbus","Policy",policy,NULL,&m)))
+		log_error("register /kernel/ipcbus Policy failed: %s",strerror(r));
 }
 
 REGISTER_TASK_INIT(ipcbus_builtin_init);

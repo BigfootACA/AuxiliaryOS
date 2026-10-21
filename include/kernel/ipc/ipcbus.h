@@ -91,6 +91,8 @@ extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
 // an error answer, see IPCBUS_REPLY_ERROR; message may be NULL
 extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
+// the caller's effective ids, 0 for the kernel
+extern void ipcbus_kcall_creds(const ipcbus_kcall*call,uid_t*uid,gid_t*gid);
 
 // a receive queue and pool for kernel code; pool_size as for ipcbus_create
 extern int ipcbus_kconn_create(size_t pool_size,ipcbus_kconn**out);

@@ -108,6 +108,9 @@ typedef struct ipcbus_sender{
 	int32_t pid;
 	int32_t tgid;
 	int32_t sid;
+	// effective ids
+	uint32_t uid;
+	uint32_t gid;
 	// the bus it came from, 0 for the kernel
 	uint64_t bus;
 }ipcbus_sender;
@@ -668,6 +671,15 @@ extern int ipcbus_call_wait(ipcbus_pending*p,int timeout_ms);
 extern void ipcbus_call_abandon(ipcbus_pending*p);
 extern void ipcbus_call_finish(ipcbus_pending*p,int error,int32_t status);
 extern int ipcbus_reply(ipcbus_conn*server,uint64_t call_id,int32_t status,const ipcbus_msg*msg);
+
+// policy.c: whether the current task may make names under path, or monitor a prefix
+extern bool ipcbus_policy_allows(const char*path);
+extern bool ipcbus_policy_may_monitor(const char*prefix);
+// a rule that only uid, and members of gid unless it is -1, may make names under prefix
+extern int ipcbus_policy_set(const char*prefix,uint32_t uid,int64_t gid);
+extern int ipcbus_policy_remove(const char*prefix);
+// every rule as an ARRAY, how many, or less than 0 for an errno
+extern int ipcbus_policy_write(ipcbus_writer*w);
 
 // shm.c
 extern const file_operations ipcbus_shm_ops;

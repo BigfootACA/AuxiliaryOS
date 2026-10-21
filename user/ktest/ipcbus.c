@@ -875,6 +875,91 @@ static void test_property_many(int bus){
 	ipcbus_close(props[1]);
 }
 
+/* ----------------------------------------------------------------- policy */
+
+#define OWNED "/ktest/owned"
+#define GROUPED "/ktest/grouped"
+
+static unsigned seen_uid;
+
+static void on_own(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_EVENT)seen_uid=msg->uid;
+}
+
+// a child of uid 1001, which owns nothing: 0 when every check held
+static int as_stranger(void){
+	int bus,ch;
+	if(setuid(1001))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	if(ipcbus_create_channel(bus,OWNED "/x","Mine")>=0||errno!=EACCES)return 3;
+	if(ipcbus_create_method(bus,OWNED,"Mine",srv_echo,NULL)>=0||errno!=EACCES)return 4;
+	if(ipcbus_create_property(bus,OWNED,"Mine",0,NULL,NULL,NULL)>=0||errno!=EACCES)return 5;
+	if((ch=ipcbus_create_channel(bus,"/ktest/free","Mine"))<0)return 6;
+	if(ipcbus_monitor(bus,"/",on_own,NULL)>=0||errno!=EACCES)return 7;
+	if(ipcbus_set_policy(bus,"/ktest/free",1001,-1)>=0||errno!=EPERM)return 8;
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+// a child of uid 1000, which owns OWNED: its names, its monitor, its uid on what it sends
+static int as_owner(void){
+	ipcbus_value*v;
+	int bus,ch;
+	if(setuid(1000))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	if((ch=ipcbus_create_channel(bus,OWNED "/x","Mine"))<0)return 3;
+	if(ipcbus_monitor(bus,OWNED,on_own,NULL)<0)return 4;
+	if(ipcbus_monitor(bus,"/",on_own,NULL)>=0||errno!=EACCES)return 5;
+	if(ipcbus_subscribe(bus,OWNED "/x","Mine",on_own,NULL)<0)return 6;
+	v=ipcbus_value_int(1);
+	ipcbus_send_channel(ch,v);
+	ipcbus_value_free(v);
+	for(int i=0;i<100&&!seen_uid;i++)ipcbus_poll(bus,10);
+	if(seen_uid!=1000)return 7;
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+// a child in group 50, which GROUPED is given to
+static int as_member(void){
+	gid_t groups[1]={50};
+	int bus;
+	if(setgroups(1,groups)||setuid(1002))return 1;
+	if((bus=ipcbus_create())<0)return 2;
+	if(ipcbus_create_channel(bus,GROUPED,"Ours")<0)return 3;
+	ipcbus_destroy(bus);
+	return 0;
+}
+
+static int run_as(int(*fn)(void)){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid)_exit(fn());
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+static void test_policy(int bus){
+	ipcbus_result res={0};
+	int r;
+	check(!ipcbus_set_policy(bus,OWNED,1000,-1)&&!ipcbus_set_policy(bus,GROUPED,0,50),"root gives prefixes to a user and a group");
+	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Policy",NULL,&res)&&res.status>=2,"the rules are listed");
+	ipcbus_result_release(bus,&res);
+	r=run_as(as_stranger);
+	if(r)printf("  stranger failed at %d\n",r);
+	check(!r,"others cannot make names under a prefix given away, monitor what is not theirs, or set rules");
+	r=run_as(as_owner);
+	if(r)printf("  owner failed at %d\n",r);
+	check(!r,"the user given a prefix makes names and monitors there, and its messages carry its uid");
+	r=run_as(as_member);
+	if(r)printf("  member failed at %d\n",r);
+	check(!r,"a member of the group a prefix is given to makes names there");
+	check(!ipcbus_remove_policy(bus,OWNED)&&!ipcbus_remove_policy(bus,GROUPED),"root takes them back");
+	errno=0;
+	check(ipcbus_remove_policy(bus,OWNED)<0&&errno==ENOENT,"a rule that is gone cannot be taken back again");
+}
+
 static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
@@ -908,6 +993,7 @@ void test_ipcbus(void){
 	if(ready)test_errors(bus);
 	if(ready)test_oneway(bus);
 	test_property_many(bus);
+	test_policy(bus);
 	watch_hangups=0;
 	ipcbus_watch_property(bus,PATH,"Open",on_watch,NULL);
 	errno=0;

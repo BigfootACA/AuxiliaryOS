@@ -13,6 +13,13 @@
  * receive queue), a channel, a subscription, a method, a property and an
  * asynchronous call. A child handle keeps its bus open.
  *
+ * Anyone may take a name nobody holds, unless root has given the path it
+ * is under to someone: /kernel/ipcbus Policy keeps rules that only a user,
+ * or members of a group, may make channels, methods and properties under
+ * a prefix, the longest prefix deciding, and root always may; others get
+ * EACCES. Monitoring a prefix takes root, or the right to make names
+ * under it. Every message says the sender's effective user and group.
+ *
  * A property's owner always writes it. Anyone else may too, unless the
  * owner made it IPCBUS_PROP_READONLY; with IPCBUS_PROP_REVIEW their write
  * goes to the owner as a SET to accept or refuse, and otherwise it takes
@@ -151,6 +158,9 @@ struct ipcbus_msg_hdr{
 	uint16_t name_len;
 	uint16_t kind;
 	uint16_t reserved;
+	// the sender's effective user and group ids, 0 for the kernel
+	uint32_t uid;
+	uint32_t gid;
 };
 
 struct ipcbus_recv_ent{

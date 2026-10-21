@@ -60,6 +60,9 @@ typedef struct ipcbus_message{
 	uint64_t lost;
 	// the sender's bus, 0 for the kernel
 	uint64_t bus;
+	// the sender's effective ids, 0 for the kernel
+	uid_t uid;
+	gid_t gid;
 	// IPCBUS_MSGF_*
 	uint32_t flags;
 	/*
@@ -131,6 +134,13 @@ extern uint64_t ipcbus_bus_id(int bus);
 extern int ipcbus_describe(int handle,const ipcbus_value*description);
 extern int ipcbus_describe_writer(int handle,ipcbus_writer*w);
 extern int ipcbus_list(int bus,const char*prefix,ipcbus_result*result);
+/*
+ * Root's: only uid, and members of gid unless it is -1, may make names
+ * under prefix from now on; or anyone again. 0, else -1 and errno, EPERM
+ * for anyone but root.
+ */
+extern int ipcbus_set_policy(int bus,const char*prefix,uid_t uid,int64_t gid);
+extern int ipcbus_remove_policy(int bus,const char*prefix);
 
 extern int ipcbus_create_channel(int bus,const char*path,const char*name);
 // a NULL value sends NULL
