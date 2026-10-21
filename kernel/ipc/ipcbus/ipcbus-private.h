@@ -297,6 +297,26 @@ struct ipcbus_pending{
 	uint64_t inline_buf[IPCBUS_INLINE_REPLY/8];
 };
 
+/*
+ * How many of each object exist, for /kernel/ipcbus Stats: once every
+ * process using the bus is gone, they all come back to where they were.
+ */
+typedef struct ipcbus_stats{
+	uint32_t entries;
+	uint32_t conns;
+	uint32_t calls;
+	uint32_t subs;
+	uint32_t files;
+	uint32_t windows;
+}ipcbus_stats;
+
+extern unsigned ipcbus_alive_conns;
+extern unsigned ipcbus_alive_calls;
+extern unsigned ipcbus_alive_subs;
+extern unsigned ipcbus_alive_windows;
+extern void ipcbus_stats_get(ipcbus_stats*stats);
+extern size_t ipcbus_files_inflight(void);
+
 // who sent a message, as stamped in its header
 typedef struct ipcbus_sender{
 	int32_t pid;

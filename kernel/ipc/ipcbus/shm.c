@@ -22,12 +22,15 @@ typedef struct shm_window{
 	uint64_t size;
 }shm_window;
 
+unsigned ipcbus_alive_windows;
+
 static int window_close(file*fo){
 	shm_window*w=fo->private;
 	fo->private=NULL;
 	if(!w)return 0;
 	file_unref(w->backing);
 	free(w);
+	__atomic_sub_fetch(&ipcbus_alive_windows,1,__ATOMIC_RELAXED);
 	return 0;
 }
 
@@ -80,6 +83,7 @@ int ipcbus_shm_window(file*fo,uint64_t offset,uint64_t size,bool writable,file**
 		free(w);
 		return ENOMEM;
 	}
+	__atomic_add_fetch(&ipcbus_alive_windows,1,__ATOMIC_RELAXED);
 	w->backing=file_ref(backing);
 	w->base=base;
 	w->size=end-base;

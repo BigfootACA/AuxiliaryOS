@@ -148,6 +148,7 @@ int ipcbus_kmethod_invoke(ipcbus_method*m,ipcbus_kcall*kc,int32_t*status){
  * their own. Until it exists, early in boot, they come from the heap.
  */
 static kmem_cache*pending_cache;
+unsigned ipcbus_alive_calls;
 
 void ipcbus_pending_cache_init(void){
 	kmem_cache*cache=kmem_cache_create("ipcbus-call",sizeof(ipcbus_pending),_Alignof(ipcbus_pending));
@@ -175,6 +176,7 @@ void ipcbus_pending_put(ipcbus_pending*p){
 	if(p->bus)file_unref(p->bus);
 	if(p->cached)kmem_cache_free(pending_cache,p);
 	else free(p);
+	__atomic_sub_fetch(&ipcbus_alive_calls,1,__ATOMIC_RELAXED);
 }
 
 ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async){
@@ -183,6 +185,7 @@ ipcbus_pending*ipcbus_pending_new(ipcbus_conn*caller,ipcbus_method*m,bool async)
 	if(!p)return NULL;
 	// the staging buffer at the end is only read up to what was written
 	memzero(p,offsetof(ipcbus_pending,inline_buf));
+	__atomic_add_fetch(&ipcbus_alive_calls,1,__ATOMIC_RELAXED);
 	p->cached=cache!=NULL;
 	p->refs=1;
 	p->lock=(spinlock)spinlock_initiator;

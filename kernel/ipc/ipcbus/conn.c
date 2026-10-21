@@ -11,6 +11,8 @@
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
 
+unsigned ipcbus_alive_conns;
+
 ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	ipcbus_conn*conn;
 	int r;
@@ -30,6 +32,7 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	conn->queue=list_queue_initiator;
 	conn->refs=1;
 	conn->kernel=kernel;
+	__atomic_add_fetch(&ipcbus_alive_conns,1,__ATOMIC_RELAXED);
 	return conn;
 }
 
@@ -43,6 +46,7 @@ void ipcbus_conn_put(ipcbus_conn*conn){
 	ipcbus_pool_fini(&conn->pool);
 	hashmap_free(&conn->calls);
 	free(conn);
+	__atomic_sub_fetch(&ipcbus_alive_conns,1,__ATOMIC_RELAXED);
 }
 
 ipcbus_conn*ipcbus_conn_from_file(file*fo){

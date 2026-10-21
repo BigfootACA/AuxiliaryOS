@@ -12,6 +12,8 @@
 
 #define SEND_STACK 16
 
+unsigned ipcbus_alive_subs;
+
 ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub){
 	if(sub)__atomic_add_fetch(&sub->refs,1,__ATOMIC_RELAXED);
 	return sub;
@@ -23,6 +25,7 @@ void ipcbus_sub_put(ipcbus_sub*sub){
 	ipcbus_conn_put(sub->conn);
 	if(sub->bus)file_unref(sub->bus);
 	free(sub);
+	__atomic_sub_fetch(&ipcbus_alive_subs,1,__ATOMIC_RELAXED);
 }
 
 // queue the subscription's record if it is not queued yet, conn->lock held
@@ -101,6 +104,7 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,const char*path,const char*name,
 		free(sub);
 		return r;
 	}
+	__atomic_add_fetch(&ipcbus_alive_subs,1,__ATOMIC_RELAXED);
 	sub->refs=1;
 	sub->entry=e;
 	sub->conn=ipcbus_conn_get(conn);

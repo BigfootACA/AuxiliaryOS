@@ -17,6 +17,14 @@
 static spinlock inflight_lock=spinlock_initiator;
 static size_t inflight;
 
+size_t ipcbus_files_inflight(void){
+	size_t count;
+	spinlock_lock(&inflight_lock);
+	count=inflight;
+	spinlock_unlock(&inflight_lock);
+	return count;
+}
+
 bool ipcbus_file_is_bus(file*fo){
 	return fo&&(
 		fo->ops==&ipcbus_bus_ops||fo->ops==&ipcbus_channel_ops||
