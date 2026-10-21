@@ -21,6 +21,7 @@
  * are mappings of their own, given back to the system when freed.
  */
 
+#include<defines.h>
 #include<limits.h>
 #include<stdlib.h>
 #include<stdint.h>
@@ -35,6 +36,12 @@
 #define HEAP_GROW  (64*1024)
 // allocations this large are mappings of their own
 #define MMAP_THRESHOLD (256*1024)
+// brk: the generic number is taken by setgid on 32 bit ARM, which has one of its own
+#if WORD_SIZE==4
+#define SYS_brk 45
+#else
+#define SYS_brk 214
+#endif
 
 /*
  * The chunk is in use, the one before it is, it is a mapping of its own;
@@ -190,9 +197,9 @@ static bool heap_grow(size_t size){
 	uintptr_t cur,next,end;
 	size_t want=align_up(size+3*HEADER,HEAP_GROW);
 	chunk*c;
-	cur=(uintptr_t)syscall(214,0);
+	cur=(uintptr_t)syscall(SYS_brk,0);
 	if(!cur||cur>UINTPTR_MAX-want)return false;
-	next=(uintptr_t)syscall(214,cur+want);
+	next=(uintptr_t)syscall(SYS_brk,cur+want);
 	// brk returns the break it settled on, which is the old one on failure
 	if(next<cur+want)return false;
 	// the break need not be aligned: the fence is, at the end of what is
@@ -213,24 +220,33 @@ static bool heap_grow(size_t size){
 	return true;
 }
 
-// a free chunk of size bytes at least, out of its bin; NULL for none
-static chunk*bin_take(size_t size){
-	unsigned i=bin_of(size);
+// the first bin from i on that holds anything, BINS for none
+static unsigned bin_next(unsigned i){
 	while(i<BINS){
 		uint64_t word=bin_map[i/64]>>(i%64);
-		chunk*c;
-		if(!word){
-			i=(i/64+1)*64;
-			continue;
-		}
-		i+=(unsigned)__builtin_ctzll(word);
-		if(i>=BINS)break;
-		// a small bin holds one size; a large one sizes from its power of two up
-		for(c=bins[i].fd;c!=&bins[i];c=c->fd)if(csize(c)>=size){
-			bin_remove(c);
-			return c;
-		}
-		i++;
+		if(word)return i+(unsigned)__builtin_ctzll(word);
+		i=(i/64+1)*64;
+	}
+	return BINS;
+}
+
+/*
+ * A free chunk of size bytes at least, out of its bin; NULL for none. A
+ * small bin holds one size, so its first fits; a large one holds sizes
+ * from its power of two up, so any chunk of a larger bin fits, and only
+ * when there is none are the ones of size's own bin looked through.
+ */
+static chunk*bin_take(size_t size){
+	unsigned own=bin_of(size),i=bin_next(own<SMALL_BINS?own:own+1);
+	chunk*c;
+	if(i<BINS){
+		c=bins[i].fd;
+		bin_remove(c);
+		return c;
+	}
+	if(own>=SMALL_BINS&&own<BINS)for(c=bins[own].fd;c!=&bins[own];c=c->fd)if(csize(c)>=size){
+		bin_remove(c);
+		return c;
 	}
 	return NULL;
 }
@@ -281,7 +297,8 @@ void*zalloc(size_t size){
 // what is not one of ours, or not in use, is left alone, as a double free is
 static bool owned(chunk*c){
 	size_t size=csize(c);
-	if(!(c->size&C_INUSE)||size<MIN_CHUNK||size%HEAP_ALIGN)return false;
+	// the one flag bit no chunk sets
+	if(!(c->size&C_INUSE)||(c->size&8)||size<MIN_CHUNK)return false;
 	return (c->size&C_MMAPPED)||(next_of(c)->size&C_PINUSE);
 }
 
@@ -353,6 +370,18 @@ void*memalign(size_t align,size_t n){
 	char*raw;
 	if(align<=HEAP_ALIGN)return malloc(n);
 	if(align&(align-1)||!(size=request(n))||size>SIZE_MAX-align-MIN_CHUNK)return NULL;
+	if(request(size+align+MIN_CHUNK)>=MMAP_THRESHOLD){
+		// what the heap would not hold is mapped with room to align it within the mapping, no lock taken
+		size_t len=align_up(size+align,4096);
+		char*map=mmap(NULL,len,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+		if(map==MAP_FAILED)return NULL;
+		aligned=align_up((uintptr_t)map+HEADER,align);
+		// the header right before the payload, saying how far into the mapping it is
+		at=chunk_of((void*)aligned);
+		at->prev_size=(size_t)((char*)at-map);
+		at->size=(len-at->prev_size)|C_MMAPPED|C_INUSE;
+		return (void*)aligned;
+	}
 	heap_lock_acquire();
 	/*
 	 * Enough for the payload on the boundary, with room before it for a
@@ -368,35 +397,14 @@ void*memalign(size_t align,size_t n){
 	if(aligned!=(uintptr_t)raw){
 		size_t lead;
 		while((lead=aligned-(uintptr_t)raw)<MIN_CHUNK)aligned+=align;
-		if(c->size&C_MMAPPED){
-			// a mapping is not split: the leading part is wasted, kept with the header that says where it begins
-			heap_lock_release();
-			free(raw);
-			heap_lock_acquire();
-			raw=NULL;
-		}else{
-			at=chunk_of((void*)aligned);
-			at->size=(csize(c)-lead)|C_INUSE;
-			c->size=lead|(c->size&C_PINUSE)|C_INUSE;
-			mark_used(at);
-			release(c);
-			c=at;
-		}
-	}
-	if(!raw){
-		// what was too large for the heap is mapped with room to align it within the mapping
-		size_t len=align_up(size+align,4096);
-		char*map=mmap(NULL,len,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
-		heap_lock_release();
-		if(map==MAP_FAILED)return NULL;
-		aligned=align_up((uintptr_t)map+HEADER,align);
-		// the header right before the payload, saying how far into the mapping it is
 		at=chunk_of((void*)aligned);
-		at->prev_size=(size_t)((char*)at-map);
-		at->size=(len-at->prev_size)|C_MMAPPED|C_INUSE;
-		return (void*)aligned;
+		at->size=(csize(c)-lead)|C_INUSE;
+		c->size=lead|(c->size&C_PINUSE)|C_INUSE;
+		mark_used(at);
+		release(c);
+		c=at;
 	}
-	if(!(c->size&C_MMAPPED))trim(c,size);
+	trim(c,size);
 	heap_lock_release();
 	return payload(c);
 }

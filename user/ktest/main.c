@@ -75,7 +75,12 @@ extern char**environ;
 #define SYS_EXIT    93
 #define SYS_SCHED_YIELD 124
 #define SYS_GETPID  172
+// 214 is setgid on 32 bit ARM, whose brk has a number of its own
+#if WORD_SIZE==4
+#define SYS_BRK     45
+#else
 #define SYS_BRK     214
+#endif
 #define SYS_MUNMAP  215
 #define SYS_MREMAP  216
 #define SYS_CLONE   220

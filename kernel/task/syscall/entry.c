@@ -93,6 +93,8 @@ static uintn_t arm_eabi_syscall_number(uintn_t nr){
 		case 211:return SYS_getresgid;
 		case 213:return SYS_setuid;
 		case 214:return SYS_setgid;
+		// 214, the generic brk, is setgid's here: brk comes by ARM's own number
+		case 45:return SYS_brk;
 		default:return nr;
 	}
 }
