@@ -116,11 +116,19 @@ static void set_status(unit*u,unit_status status){
 	mgr_log(LOG_DEBUG,"%s: %s -> %s",u->name,unit_status_name(u->status),unit_status_name(status));
 	u->status=status;
 	u->since=now_ms();
+	// its sockets listen again once it is down, however it got there
+	if(status==STAT_STOPPED&&u->type==UNIT_SERVICE)for(list*l=units.head;l;l=list_next(l)){
+		unit*o=container_of(l,unit,node);
+		const char*target=socket_target(o);
+		if(target&&!strcmp(target,u->name))socket_service_stopped(o);
+	}
 	if(unit_on_change)unit_on_change(u);
 }
 
 static void restart_fire(mgr_timer*t);
 static void timeout_fire(mgr_timer*t);
+// a unit that is gone from the files goes once it is down
+static void forget(unit*u);
 static void condition_fire(mgr_timer*t);
 
 // timers point back at their unit, set wherever a unit is made
@@ -160,8 +168,8 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth){
 			break;
 		case STAT_STOP_WAITING:
 		case STAT_STOPPING:
-			// a stop asked for while it stops anyway is no restart
-			if(!(flags&FLAG_RESTART))u->restart_after_stop=false;
+			// a stop asked for while it stops anyway is no restart; a restart is one
+			u->restart_after_stop=(flags&FLAG_RESTART)!=0;
 			return;
 		default:return;
 	}
@@ -213,6 +221,15 @@ int unit_stop(unit*u){
 	mark_stop(u,0,0);
 	unit_dispatch();
 	return 0;
+}
+
+void unit_stop_all(void){
+	// marking frees nothing, so the walk is safe; the dispatch after it may
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*u=container_of(l,unit,node);
+		if(u->type!=UNIT_ACTION)mark_stop(u,0,0);
+	}
+	unit_dispatch();
 }
 
 int unit_restart(unit*u){
@@ -269,6 +286,40 @@ static int required_state(unit*t){
 	}
 }
 
+/*
+ * Whether from, waiting in status, waits on to through what it requires
+ * or comes after, starting, or what requires it or comes after it,
+ * stopping: when to waits on from as well, neither ever would move.
+ */
+static unsigned visit_mark;
+
+static bool waits_on(unit*from,unit*to,unit_status status,unsigned depth){
+	if(from==to)return true;
+	if(depth>64||from->status!=status||from->visit==visit_mark)return false;
+	from->visit=visit_mark;
+	for(list*l=deps.head;l;l=list_next(l)){
+		dep*d=container_of(l,dep,node);
+		bool starting=status==STAT_START_WAITING;
+		unit*o;
+		if(d->kind!=DEP_REQUIRES&&d->kind!=DEP_AFTER)continue;
+		if(strcmp(starting?d->from:d->to,from->name))continue;
+		if((o=unit_find(starting?d->to:d->from))&&waits_on(o,to,status,depth+1))return true;
+	}
+	return false;
+}
+
+// u, waiting in its status, need not wait on other, which waits on u
+static bool cycle(unit*u,unit*other){
+	visit_mark++;
+	if(!waits_on(other,u,u->status,0))return false;
+	mgr_log(LOG_WARN,"%s and %s wait on each other: %s goes on without",u->name,other->name,u->name);
+	return true;
+}
+
+static bool stopping(const unit*u){
+	return u->status==STAT_STOP_WAITING||u->status==STAT_STOPPING;
+}
+
 // true when it moved
 static bool try_start(unit*u){
 	unit*others[DEPS_MAX];
@@ -290,11 +341,16 @@ static bool try_start(unit*u){
 			unit_set_stopped(u,RES_FAILED,NULL);
 			return true;
 		}
-		if(!s)return false;
+		if(!s&&!cycle(u,others[i]))return false;
 	}
 	n=unit_deps(u,DEP_AFTER,false,others,DEPS_MAX);
 	for(size_t i=0;i<n&&i<DEPS_MAX;i++)
-		if(others[i]->status==STAT_START_WAITING||others[i]->status==STAT_STARTING)return false;
+		if(others[i]->status==STAT_STARTING||(others[i]->status==STAT_START_WAITING&&!cycle(u,others[i])))return false;
+	// what it conflicts with is all the way down first, whichever names the other
+	for(int reverse=0;reverse<2;reverse++){
+		n=unit_deps(u,DEP_CONFLICTS,reverse,others,DEPS_MAX);
+		for(size_t i=0;i<n&&i<DEPS_MAX;i++)if(stopping(others[i]))return false;
+	}
 	if(!conditions_hold(u)){
 		if(u->condition_retry){
 			if(!u->condition_timer.armed)timer_arm_in(&u->condition_timer,u->condition_retry);
@@ -318,13 +374,13 @@ static bool try_start(unit*u){
 
 static bool try_stop(unit*u){
 	unit*others[DEPS_MAX];
-	size_t n=unit_deps(u,DEP_REQUIRES,true,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++)
-		if(others[i]->status==STAT_STOP_WAITING||others[i]->status==STAT_STOPPING)return false;
-	// what was started after it stops before it
-	n=unit_deps(u,DEP_AFTER,true,others,DEPS_MAX);
-	for(size_t i=0;i<n&&i<DEPS_MAX;i++)
-		if(others[i]->status==STAT_STOP_WAITING||others[i]->status==STAT_STOPPING)return false;
+	size_t n;
+	// what requires it, or was started after it, stops before it
+	for(int kind=0;kind<2;kind++){
+		n=unit_deps(u,kind?DEP_AFTER:DEP_REQUIRES,true,others,DEPS_MAX);
+		for(size_t i=0;i<n&&i<DEPS_MAX;i++)
+			if(others[i]->status==STAT_STOPPING||(others[i]->status==STAT_STOP_WAITING&&!cycle(u,others[i])))return false;
+	}
 	timer_cancel(&u->timeout_timer);
 	set_status(u,STAT_STOPPING);
 	if(u->ops->stop)u->ops->stop(u);
@@ -348,6 +404,12 @@ void unit_dispatch(void){
 			next=list_next(l);
 			if(u->status==STAT_START_WAITING&&try_start(u))again=true;
 			else if(u->status==STAT_STOP_WAITING&&try_stop(u))again=true;
+			// down without going through unit_set_stopped, as one stopped while it waited to start
+			else if(u->status==STAT_STOPPED&&!u->wanted&&!u->restarting&&(!u->loaded||u->pending)){
+				if(u->loaded)unit_apply_pending(u);
+				else forget(u);
+				again=true;
+			}
 		}
 	}while(again);
 	dispatching=false;
@@ -380,18 +442,16 @@ static bool restart_due(unit*u,unit_result result){
 		default:return false;
 	}
 	if(!u->restart_limit)return true;
-	for(unsigned i=0;i<u->restart_count&&i<16;i++)
+	for(unsigned i=0;i<u->restart_count&&i<RESTART_LIMIT_MAX;i++)
 		if(now-u->restart_times[i]<u->restart_interval)recent++;
 	if(recent>=u->restart_limit){
 		unit_set_reason(u,"restarted %u times within %llu ms, given up",recent,(unsigned long long)u->restart_interval);
 		return false;
 	}
-	u->restart_times[u->restart_count++%16]=now;
+	u->restart_times[u->restart_count++%RESTART_LIMIT_MAX]=now;
 	return true;
 }
 
-// a unit that is gone from the files goes once it is down
-static void forget(unit*u);
 
 void unit_set_stopped(unit*u,unit_result result,const char*reason){
 	unit*others[DEPS_MAX];
@@ -406,12 +466,14 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 	set_status(u,STAT_STOPPED);
 	if(u->result==RES_FAILED)mgr_log(LOG_WARN,"%s: failed%s%s",u->name,u->reason?": ":"",u->reason?:"");
 	else mgr_log(LOG_INFO,"%s: stopped",u->name);
-	if(again_start&&!shutting_down()){
+	// a reload kept its new form for when it is down: whatever comes next is in it
+	if(u->loaded&&u->pending)unit_apply_pending(u);
+	if(again_start&&u->loaded&&!shutting_down()){
 		mark_start(u,0);
 		unit_dispatch();
 		return;
 	}
-	if(u->wanted&&!shutting_down()&&restart_due(u,u->result)){
+	if(u->wanted&&u->loaded&&!shutting_down()&&restart_due(u,u->result)){
 		u->restarting=true;
 		timer_arm_in(&u->restart_timer,u->restart_delay);
 	}else{
@@ -425,8 +487,6 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 		forget(u);
 		return;
 	}
-	// a reload kept its new form for when it is down
-	if(u->pending)unit_apply_pending(u);
 	unit_dispatch();
 }
 

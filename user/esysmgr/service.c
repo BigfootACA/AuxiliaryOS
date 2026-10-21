@@ -112,7 +112,10 @@ typedef struct service{
 	pid_t main_pid;
 	unit_result outcome;
 	bool stopping;
+	// what is left was told to stop, with stop-sig
 	bool stop_sent;
+	// the stage of starting that was running was told to end
+	bool stage_cut;
 	// it got as far as started or running, so stop has something to undo
 	bool up;
 	int ready_fd;
@@ -360,7 +363,7 @@ static void exec_path(char*const argv[],char*const envp[]){
 
 // in the child: become what the action says and run it; on failure the errno goes to err
 static void child_run(unit*u,service*s,svc_action*a,int err,int*fds,int nfds,int startup_fd){
-	char procs[300],*home=NULL;
+	char procs[600],*home=NULL;
 	char**env;
 	const char*user=a->user;
 	uid_t uid=0;
@@ -481,7 +484,8 @@ static int socket_handover(unit*u,int**out,int*count,int*conn){
 		const char*target=socket_target(o);
 		size_t have;
 		if(!target||strcmp(target,u->name)||!(have=socket_fds(o,NULL,0)))continue;
-		if(have>cap-n){
+		// with room kept for a connection after them
+		if(have+1>cap-n){
 			int*more=realloc(fds,(n+have+1)*sizeof(*fds));
 			if(!more){
 				free(fds);
@@ -690,11 +694,12 @@ static void start_main(unit*u){
 	start_done(u);
 }
 
-// start ran as it should: start-post, then the unit is up
-static void start_done(unit*u){
+// starting is all done: the unit is up, but for a daemon that left nothing running
+static void now_up(unit*u){
 	service*s=SVC(u);
-	if(s->actions[ST_START_POST]){
-		if(!run_stage(u,ST_START_POST))fail_start(u);
+	if(s->mode==MODE_DAEMON&&s->main_pid<=0&&s->cg&&!cgroup_populated(s->cg)){
+		unit_set_reason(u,"all of its processes ended");
+		fail_start(u);
 		return;
 	}
 	s->outcome=RES_SUCCESS;
@@ -702,14 +707,48 @@ static void start_done(unit*u){
 	unit_set_active(u,s->mode==MODE_ONCE?STAT_STARTED:STAT_RUNNING);
 }
 
+// start ran as it should: start-post, then the unit is up
+static void start_done(unit*u){
+	service*s=SVC(u);
+	if(s->actions[ST_START_POST]){
+		if(!run_stage(u,ST_START_POST))fail_start(u);
+		return;
+	}
+	now_up(u);
+}
+
+/*
+ * A step of stopping took longer than timeout_stop: a stage running is
+ * killed, and stopping goes on once it is reaped; otherwise everything
+ * left is.
+ */
 static void kill_fire(mgr_timer*t){
 	unit*u=t->ctx;
 	service*s=SVC(u);
 	svc_action*a=s->actions[ST_START];
+	if(s->stage_pid>0){
+		mgr_log(LOG_WARN,"%s: %s did not end within %llu ms, killing it",
+			u->name,stage_names[s->stage],(unsigned long long)u->timeout_stop);
+		(void)kill(-s->stage_pid,SIGKILL);
+		return;
+	}
 	mgr_log(LOG_WARN,"%s: did not stop within %llu ms, killing it",u->name,(unsigned long long)u->timeout_stop);
 	if(s->cg)(void)cgroup_kill_all(s->cg);
 	else if(s->main_pid>0)(void)kill(-s->main_pid,a->kill_sig);
-	if(s->stage_pid>0)(void)kill(s->stage_pid,SIGKILL);
+}
+
+// each step of stopping has timeout_stop to itself
+static void stop_deadline(unit*u){
+	service*s=SVC(u);
+	timer_cancel(&s->kill_timer);
+	if(u->timeout_stop)timer_arm_in(&s->kill_timer,u->timeout_stop);
+}
+
+// a stage of stopping, if the service has it; true while it runs
+static bool stop_stage(unit*u,int stage){
+	if(!SVC(u)->actions[stage]||spawn(u,stage,false))return false;
+	stop_deadline(u);
+	return true;
 }
 
 // whatever is left of it: told to go, and killed if it does not
@@ -720,7 +759,7 @@ static void terminate(unit*u){
 		s->stop_sent=true;
 		if(s->cg)(void)cgroup_signal(s->cg,sig);
 		else if(s->main_pid>0)(void)kill(-s->main_pid,sig);
-		if(u->timeout_stop)timer_arm_in(&s->kill_timer,u->timeout_stop);
+		stop_deadline(u);
 	}
 }
 
@@ -735,12 +774,12 @@ static bool anything_left(service*s){
 static void stop_continue(unit*u){
 	service*s=SVC(u);
 	if(s->stage_pid>0){
-		// a stage of starting is cut short; one of stopping is waited for
-		if(s->stage<ST_STOP_PRE&&!s->stop_sent){
-			s->stop_sent=true;
+		// a stage of starting is cut short; one of stopping, or a reload, is waited for
+		if(s->stage<ST_STOP_PRE&&!s->stage_cut){
+			s->stage_cut=true;
 			(void)kill(s->stage_pid,SIGTERM);
-			if(u->timeout_stop)timer_arm_in(&s->kill_timer,u->timeout_stop);
-		}
+			stop_deadline(u);
+		}else if(!s->kill_timer.armed)stop_deadline(u);
 		return;
 	}
 	switch(s->stage){
@@ -750,23 +789,22 @@ static void stop_continue(unit*u){
 		case ST_START_POST:
 		case ST_RELOAD:
 		case ST_RESTART:
-			// stop-pre only for what got as far as starting
-			if((s->up||s->main_pid>0)&&s->actions[ST_STOP_PRE]){
-				if(run_stage(u,ST_STOP_PRE))return;
-			}
 			s->stage=ST_STOP_PRE;
+			// stop-pre only for what got as far as starting
+			if((s->up||s->main_pid>0)&&stop_stage(u,ST_STOP_PRE))return;
 			/* fall through */
 		case ST_STOP_PRE:
-			// a run-once service is up with nothing running, and stop still undoes it
-			if((s->up||s->main_pid>0||(s->cg&&cgroup_populated(s->cg)))&&s->actions[ST_STOP]&&run_stage(u,ST_STOP)&&s->stage_pid>0)return;
 			s->stage=ST_STOP;
+			// a run-once service is up with nothing running, and stop still undoes it
+			if((s->up||s->main_pid>0||(s->cg&&cgroup_populated(s->cg)))&&stop_stage(u,ST_STOP))return;
 			/* fall through */
 		case ST_STOP:
 			if(anything_left(s)){
 				terminate(u);
 				return;
 			}
-			if(s->actions[ST_STOP_POST]&&run_stage(u,ST_STOP_POST)&&s->stage_pid>0)return;
+			s->stage=ST_STOP_POST;
+			if(stop_stage(u,ST_STOP_POST))return;
 			/* fall through */
 		default:
 			stop_finish(u);
@@ -785,13 +823,9 @@ static void stop_finish(unit*u){
 	s->main_pid=0;
 	s->stopping=false;
 	s->stop_sent=false;
+	s->stage_cut=false;
 	s->up=false;
 	s->outcome=RES_NONE;
-	for(list*l=units.head;l;l=list_next(l)){
-		unit*o=container_of(l,unit,node);
-		const char*target=socket_target(o);
-		if(target&&!strcmp(target,u->name))socket_service_stopped(o);
-	}
 	unit_set_stopped(u,result,NULL);
 }
 
@@ -846,9 +880,8 @@ static void main_exited(unit*u,int status){
 				fail_start(u);
 				break;
 			}
+			// u may be gone after it
 			start_done(u);
-			// a daemon that left nothing running is done already
-			if(s->mode==MODE_DAEMON&&u->status==STAT_RUNNING&&s->cg&&!cgroup_populated(s->cg))on_empty(u);
 			break;
 	}
 }
@@ -869,8 +902,10 @@ static void stage_exited(unit*u,int status){
 	}
 	if(s->stopping){
 		if(!ok&&stage>=ST_STOP_PRE)mgr_log(LOG_WARN,"%s: %s %s",u->name,stage_names[stage],how);
-		if(stage==ST_STOP_POST)s->stage=ST_STOP_POST+1;
-		stop_continue(u);
+		timer_cancel(&s->kill_timer);
+		// stop-post is the last of it
+		if(stage==ST_STOP_POST)stop_finish(u);
+		else stop_continue(u);
 		return;
 	}
 	if(!ok){
@@ -880,11 +915,7 @@ static void stage_exited(unit*u,int status){
 	}
 	s->stage=ST_NONE;
 	if(stage==ST_START_PRE)start_main(u);
-	else if(stage==ST_START_POST){
-		s->outcome=RES_SUCCESS;
-		s->up=true;
-		unit_set_active(u,s->mode==MODE_ONCE?STAT_STARTED:STAT_RUNNING);
-	}
+	else if(stage==ST_START_POST)now_up(u);
 }
 
 static void on_child(void*ctx,pid_t pid,int status){
@@ -902,6 +933,7 @@ static int service_start(unit*u){
 	s->outcome=RES_NONE;
 	s->stopping=false;
 	s->stop_sent=false;
+	s->stage_cut=false;
 	s->up=false;
 	s->stage=ST_NONE;
 	s->kill_timer.fn=kill_fire;

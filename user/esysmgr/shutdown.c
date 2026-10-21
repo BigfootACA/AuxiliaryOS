@@ -44,8 +44,9 @@ static void unmount_all(void){
 	char**points=calloc(1,sizeof(char*));
 	size_t n;
 	for(line=text?strtok_r(text,"\n",&save):NULL;line&&points;line=strtok_r(NULL,"\n",&save)){
-		char source[256],target[256];
-		if(sscanf(line,"%255s %255s",source,target)!=2)continue;
+		char*target;
+		(void)mount_field(&line);
+		if(!*(target=mount_field(&line)))continue;
 		// what the kernel itself keeps up stays
 		if(!strcmp(target,"/")||!strcmp(target,"/proc")||!strcmp(target,"/sys")||!strcmp(target,"/dev"))continue;
 		points=strv_add(points,target);
@@ -56,6 +57,9 @@ static void unmount_all(void){
 		if(umount2(points[n],0)<0)mgr_log(LOG_WARN,"cannot unmount %s: %s",points[n],strerror(errno));
 	}
 	strv_free(points);
+	// what stays mounted is left clean, where the kernel can do that
+	if(mount(NULL,"/",NULL,MS_REMOUNT|MS_RDONLY,NULL)<0&&errno!=EOPNOTSUPP&&errno!=EINVAL)
+		mgr_log(LOG_WARN,"cannot make / read-only: %s",strerror(errno));
 }
 
 static void finish(void){
@@ -100,12 +104,8 @@ void shutdown_begin(shutdown_kind kind){
 	mgr_log(LOG_NOTICE,"system %s",shutdown_kind_name(kind));
 	deadline.fn=deadline_fire;
 	timer_arm_in(&deadline,SHUTDOWN_TIMEOUT);
-	for(list*l=units.head;l;l=list_next(l)){
-		unit*u=container_of(l,unit,node);
-		// the action that asked for it is what stays
-		if(u->type!=UNIT_ACTION)(void)unit_stop(u);
-	}
-	unit_dispatch();
+	// the action that asked for it is what stays
+	unit_stop_all();
 }
 
 void shutdown_dispatch(void){

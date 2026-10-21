@@ -237,7 +237,7 @@ static int32_t on_daemon_reload(int b,ipcbus_call*call,const ipcbus_message*msg,
 	(void)b;(void)ud;
 	if(!from_root(call,msg))return 0;
 	mgr_log(LOG_NOTICE,"reloading the unit files, as uid %u asked",(unsigned)msg->uid);
-	if((e=load_units(error,sizeof(error)))){
+	if((e=load_units(error,sizeof(error),false))){
 		mgr_log(LOG_ERR,"the unit files stay as they were: %s",error);
 		return reply_error(call,e,error);
 	}
@@ -437,10 +437,12 @@ void bus_unit_changed(unit*u){
 	if(unit_active(u))activations_done(u->name);
 	/*
 	 * Down having failed, or having been skipped, it will not serve what
-	 * it was started for. Down otherwise may be on its way up again, as in
-	 * a restart: its callers wait for it, at worst until their timeout.
+	 * it was started for, nor stopped with nobody wanting it any more, as
+	 * one stopped before it began. Down otherwise may be on its way up
+	 * again, as in a restart: its callers wait for it, at worst until their
+	 * timeout.
 	 */
-	else if(u->status==STAT_STOPPED&&(u->result==RES_FAILED||u->result==RES_SKIPPED))
+	else if(u->status==STAT_STOPPED&&(u->result==RES_FAILED||u->result==RES_SKIPPED||(!u->wanted&&!u->restarting)))
 		activations_fail(u->name,ECONNREFUSED);
 }
 

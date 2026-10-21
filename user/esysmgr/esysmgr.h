@@ -71,6 +71,10 @@ extern bool strv_has(char*const*v,const char*s);
 extern char**split_command(const char*text);
 extern int mkdir_p(const char*path,mode_t mode);
 extern char*read_text(const char*path,size_t*len);
+// a field of a line of /proc/self/mounts, its \ooo escapes undone in place, and *at past it
+extern char*mount_field(char**at);
+// whether something is mounted on path
+extern bool mounted_at(const char*path);
 extern int write_text(const char*path,const char*text);
 // the names in a folder, sorted, NULL for a folder that is not there
 extern char**list_dir(const char*path);
@@ -176,6 +180,8 @@ typedef enum dep_kind{
 
 typedef struct unit unit;
 
+#define RESTART_LIMIT_MAX 64
+
 typedef struct unit_ops{
 	// the type's section of a unit file, once the common keys are read
 	int(*parse)(unit*u,const cfg*section,char*error,size_t len);
@@ -209,7 +215,7 @@ struct unit{
 	// the file it came from, NULL for a built in one
 	char*source;
 	restart_mode restart;
-	// restarts allowed within interval, 0 for any number; delay before one
+	// restarts allowed within interval, 0 for any number, RESTART_LIMIT_MAX at most; delay before one
 	unsigned restart_limit;
 	uint64_t restart_interval;
 	uint64_t restart_delay;
@@ -240,7 +246,7 @@ struct unit{
 	bool failing;
 	// a restart is due at restart_timer
 	bool restarting;
-	uint64_t restart_times[16];
+	uint64_t restart_times[RESTART_LIMIT_MAX];
 	unsigned restart_count;
 	mgr_timer restart_timer;
 	mgr_timer timeout_timer;
@@ -249,6 +255,8 @@ struct unit{
 	unit*pending;
 	// seen in the latest load
 	bool loaded;
+	// for unit.c, looking for units that wait on each other
+	unsigned visit;
 	void*data;
 };
 
@@ -266,6 +274,8 @@ extern bool unit_inactive(const unit*u);
 extern int unit_start(unit*u);
 extern int unit_stop(unit*u);
 extern int unit_restart(unit*u);
+// for a shutdown: every unit but the actions
+extern void unit_stop_all(void);
 extern int unit_reload(unit*u);
 // from a type: starting is done (RUNNING or STARTED), or the unit is down with result
 extern void unit_set_active(unit*u,unit_status status);
@@ -286,7 +296,8 @@ extern size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t
 extern void (*unit_on_change)(unit*u);
 
 // load.c
-extern int load_units(char*error,size_t len);
+// every unit file again; keep_going leaves out a file in error, rather than all of them
+extern int load_units(char*error,size_t len,bool keep_going);
 extern int unit_enable(const char*name,bool enable,char*error,size_t len);
 
 // the types

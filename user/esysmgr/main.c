@@ -42,7 +42,7 @@ static void start_group(const char*name){
 
 static void reload(void){
 	char error[256];
-	if(load_units(error,sizeof(error)))mgr_log(LOG_ERR,"units not reloaded: %s",error);
+	if(load_units(error,sizeof(error),false))mgr_log(LOG_ERR,"units not reloaded: %s",error);
 	else mgr_log(LOG_INFO,"units reloaded");
 	bus_sync_activators();
 }
@@ -138,7 +138,7 @@ int main(int argc,char**argv){
 	if((r=bus_init()))mgr_log(LOG_WARN,"no IPCBUS interface: %s",strerror(r));
 	bus_hook=unit_on_change;
 	unit_on_change=on_change;
-	if(load_units(error,sizeof(error))){
+	if(load_units(error,sizeof(error),true)){
 		mgr_log(LOG_ERR,"cannot load units: %s",error);
 		emergency();
 	}else{

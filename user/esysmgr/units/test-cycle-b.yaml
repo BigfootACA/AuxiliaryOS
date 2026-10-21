@@ -1,0 +1,10 @@
+name: test-cycle-b
+type: service
+description: Comes after test-cycle-a, which requires it
+after:
+  - test-cycle-a
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000

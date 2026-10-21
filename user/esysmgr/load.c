@@ -12,7 +12,8 @@
  * units, which is what enabling a unit makes.
  *
  * Every file is read and checked before anything changes: one error and
- * the units stay as they were. A unit whose definition changed takes it
+ * the units stay as they were. At boot there is nothing to stay, so a
+ * file in error is logged and left out instead. A unit whose definition changed takes it
  * at once when it is down, else once it goes down; one no file defines
  * any more goes once it is down.
  */
@@ -133,7 +134,17 @@ typedef struct loading{
 	list_queue deps;
 	char*error;
 	size_t len;
+	// at boot, with nothing to keep: a bad file is left out, not the lot
+	bool keep_going;
 }loading;
+
+// a file that failed: the end of loading, or with keep_going, a file left out
+static int bad_file(loading*ld,int r){
+	if(!r||!ld->keep_going)return r;
+	mgr_log(LOG_ERR,"left out: %s",ld->error);
+	ld->error[0]=0;
+	return 0;
+}
 
 static unit*staged(loading*ld,const char*name){
 	for(list*l=ld->units.head;l;l=list_next(l)){
@@ -194,6 +205,8 @@ static int parse_restart(unit*u,const cfg*c,loading*ld){
 		mode=cfg_str(cfg_get(c,"mode"));
 		if(cfg_get(c,"limit")){
 			if(!cfg_long(cfg_get(c,"limit"),&n)||n<0)FAIL("%s: restart limit is not a count",u->name);
+			// what restart_times remembers
+			if(n>RESTART_LIMIT_MAX)FAIL("%s: restart limit is at most %d",u->name,RESTART_LIMIT_MAX);
 			u->restart_limit=(unsigned)n;
 		}
 		if(cfg_get(c,"delay")&&!cfg_seconds(cfg_get(c,"delay"),&u->restart_delay))FAIL("%s: restart delay is not seconds",u->name);
@@ -302,32 +315,44 @@ static int parse_unit(loading*ld,const cfg*map,const char*source,const char*name
 	if(parse_restart(u,cfg_get(map,"restart"),ld)||parse_timeout(u,cfg_get(map,"timeout"),ld)||
 		parse_conditions(u,cfg_get(map,"conditions"),ld)||parse_install(u,cfg_get(map,"install"),ld))goto fail;
 	if(u->ops->parse&&(r=u->ops->parse(u,cfg_get(map,unit_type_name(t)),ld->error,ld->len)))goto fail;
-	// defined again: what came before goes, with what its file said
-	if((old=staged(ld,name))){
-		list_queue_remove(&ld->units,&old->node);
-		free_deps(&ld->deps,name);
-		unit_free(old);
-	}
+	// its dependencies are checked before what came before is touched
 	for(size_t i=0;i<map->count;i++){
 		dep_kind kind;
 		bool reverse;
 		char**names;
 		if(!dep_key(map->keys[i],&kind,&reverse))continue;
 		if(!(names=cfg_strings(map->items[i])))FAIL("%s: %s of %s is a list of units",source,map->keys[i],name);
-		for(size_t j=0;names[j];j++){
-			if(!name_ok(names[j])){
-				strv_free(names);
-				FAIL("%s: %s of %s names %s, which is no unit name",source,map->keys[i],name,names[j]);
-			}
-			if((r=add_dep(&ld->deps,reverse?names[j]:name,reverse?name:names[j],kind,false,name))){
-				strv_free(names);
-				FAIL("out of memory");
-			}
+		for(size_t j=0;names[j];j++)if(!name_ok(names[j])){
+			snprintf(ld->error,ld->len,"%s: %s of %s names %s, which is no unit name",source,map->keys[i],name,names[j]);
+			strv_free(names);
+			goto fail;
 		}
 		strv_free(names);
 	}
+	// defined again: what came before goes, with what its file said
+	if((old=staged(ld,name))){
+		list_queue_remove(&ld->units,&old->node);
+		free_deps(&ld->deps,name);
+		unit_free(old);
+	}
+	r=0;
+	for(size_t i=0;i<map->count;i++){
+		dep_kind kind;
+		bool reverse;
+		char**names;
+		if(!dep_key(map->keys[i],&kind,&reverse))continue;
+		if(!(names=cfg_strings(map->items[i])))goto oom;
+		for(size_t j=0;names[j]&&!r;j++)r=add_dep(&ld->deps,reverse?names[j]:name,reverse?name:names[j],kind,false,name);
+		strv_free(names);
+		if(r)goto oom;
+	}
 	list_queue_push(&ld->units,&u->node);
 	return 0;
+	oom:
+	// what of it got in goes with it
+	free_deps(&ld->deps,name);
+	snprintf(ld->error,ld->len,"out of memory");
+	r=ENOMEM;
 	fail:
 	unit_free(u);
 	return r?:EINVAL;
@@ -338,9 +363,9 @@ static int parse_list(loading*ld,const cfg*doc,const char*source){
 	int r;
 	if(!doc||doc->kind!=CFG_MAP||doc->count!=1||!list||list->kind!=CFG_LIST){
 		snprintf(ld->error,ld->len,"%s: a list of units under units:, and nothing else",source);
-		return EINVAL;
+		return bad_file(ld,EINVAL);
 	}
-	for(size_t i=0;i<list->count;i++)if((r=parse_unit(ld,list->items[i],source,NULL)))return r;
+	for(size_t i=0;i<list->count;i++)if((r=bad_file(ld,parse_unit(ld,list->items[i],source,NULL))))return r;
 	return 0;
 }
 
@@ -414,10 +439,10 @@ static int load_units_dir(loading*ld,const char*dir){
 				continue;
 			}
 			if(!(doc=load_with_dropins(ld,path))){
-				r=EINVAL;
-				break;
+				r=bad_file(ld,EINVAL);
+				continue;
 			}
-			r=parse_unit(ld,doc,path,stem);
+			r=bad_file(ld,parse_unit(ld,doc,path,stem));
 			cfg_free(doc);
 			continue;
 		}
@@ -452,7 +477,10 @@ static int load_dir(loading*ld,const char*dir){
 		cfg*doc;
 		snprintf(path,sizeof(path),"%s/units%s",dir,extensions[i]);
 		if(access(path,F_OK))continue;
-		if(!(doc=load_with_dropins(ld,path)))return EINVAL;
+		if(!(doc=load_with_dropins(ld,path))){
+			if((r=bad_file(ld,EINVAL)))return r;
+			continue;
+		}
 		r=parse_list(ld,doc,path);
 		cfg_free(doc);
 		if(r)return r;
@@ -506,8 +534,8 @@ static void commit(loading*ld){
 	}
 }
 
-int load_units(char*error,size_t len){
-	loading ld={.units=list_queue_initiator,.deps=list_queue_initiator,.error=error,.len=len};
+int load_units(char*error,size_t len,bool keep_going){
+	loading ld={.units=list_queue_initiator,.deps=list_queue_initiator,.error=error,.len=len,.keep_going=keep_going};
 	char builtin_error[128];
 	cfg*doc;
 	int r=0;
@@ -555,5 +583,5 @@ int unit_enable(const char*name,bool enable,char*error,size_t len){
 		snprintf(error,len,"%s: %s",path,strerror(r));
 		return r;
 	}
-	return load_units(error,len);
+	return load_units(error,len,false);
 }

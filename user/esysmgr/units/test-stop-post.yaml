@@ -1,0 +1,10 @@
+name: test-stop-post
+type: service
+description: Has a stop-post, which runs once each time it stops
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000
+    stop-post:
+      execute: [/bin/sh, -c, "echo x >> /run/test-stop-post"]

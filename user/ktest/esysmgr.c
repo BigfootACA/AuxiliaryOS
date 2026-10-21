@@ -309,6 +309,70 @@ static void test_restart_and_reload(void){
 	reaches("test-sleep","stopped",3000);
 }
 
+static size_t file_size(const char*path){
+	struct stat st;
+	return stat(path,&st)?0:(size_t)st.st_size;
+}
+
+static void write_file(const char*path,const char*text){
+	int fd=open(path,O_WRONLY|O_CREAT|O_TRUNC,0644);
+	if(fd<0)return;
+	if(write(fd,text,strlen(text))<0)printf("  cannot write %s\n",path);
+	close(fd);
+}
+
+static void test_stopping(void){
+	uint64_t start;
+	unlink("/run/test-stop-post");
+	call("Start","test-stop-post");
+	check(reaches("test-stop-post","running",2000)&&!call("Stop","test-stop-post")&&reaches("test-stop-post","stopped",3000),
+		"a service with a stop-post stops");
+	sleep_ms(200);
+	check(file_size("/run/test-stop-post")==2&&reaches("test-stop-post","stopped",100),"having run its stop-post once");
+	call("Start","test-stuck-stop");
+	reaches("test-stuck-stop","running",2000);
+	start=now_ms();
+	check(!call("Stop","test-stuck-stop")&&reaches("test-stuck-stop","stopped",6000)&&now_ms()-start>=1000,
+		"a stop action that never ends is cut short by the stopping timeout");
+	call("Start","test-slow-post");
+	reaches("test-slow-post","starting",2000);
+	start=now_ms();
+	check(!call("Stop","test-slow-post")&&reaches("test-slow-post","stopped",5000)&&now_ms()-start<5000&&
+		field_is("test-slow-post","result","success"),
+		"stopped in its start-post, its main process is told to go too, not left for the timeout");
+}
+
+static void test_restart_takes_reload(void){
+	static const char unit[]="name: test-edited\ntype: service\nservice:\n  mode: once\n  environs:\n    TEST_VALUE: \"%d\"\n"
+		"  actions:\n    start:\n      execute: [/bin/sh, -c, \"echo $TEST_VALUE > /run/test-edited\"]\n";
+	char text[512],got[8]={0};
+	int fd;
+	mkdir("/run/esysmgr",0755);
+	mkdir("/run/esysmgr/units",0755);
+	snprintf(text,sizeof(text),unit,1);
+	write_file("/run/esysmgr/units/test-edited.yaml",text);
+	check(!call("DaemonReload",NULL)&&!call("Start","test-edited")&&reaches("test-edited","started",3000),"a unit written at run time starts");
+	snprintf(text,sizeof(text),unit,2);
+	write_file("/run/esysmgr/units/test-edited.yaml",text);
+	check(!call("DaemonReload",NULL)&&!call("Restart","test-edited")&&reaches("test-edited","started",3000),"and restarts once changed");
+	if((fd=open("/run/test-edited",O_RDONLY))>=0){
+		if(read(fd,got,sizeof(got)-1)<0)got[0]=0;
+		close(fd);
+	}
+	check(!strcmp(got,"2\n"),"as it is now");
+	call("Stop","test-edited");
+	reaches("test-edited","stopped",3000);
+	unlink("/run/esysmgr/units/test-edited.yaml");
+	check(!call("DaemonReload",NULL)&&call("Start","test-edited")<0,"and is gone once its file is");
+}
+
+static void test_cycle(void){
+	check(!call("Start","test-cycle-a")&&reaches("test-cycle-a","running",3000)&&reaches("test-cycle-b","running",100),
+		"units that wait on each other to start start all the same");
+	call("Stop","test-cycle-b");
+	check(reaches("test-cycle-a","stopped",3000)&&reaches("test-cycle-b","stopped",3000),"and to stop, stop");
+}
+
 static void test_esysctl(void){
 	check(!esysctl(0,"list",NULL)&&!esysctl(0,"status","test-sleep"),"esysctl lists units and says how one is");
 	check(!esysctl(0,"start","test-sleep")&&reaches("test-sleep","running",2000),"and starts one");
@@ -336,6 +400,9 @@ void test_esysmgr(void){
 	test_whoami();
 	test_activation();
 	test_restart_and_reload();
+	test_stopping();
+	test_restart_takes_reload();
+	test_cycle();
 	test_esysctl();
 	ipcbus_destroy(bus);
 }

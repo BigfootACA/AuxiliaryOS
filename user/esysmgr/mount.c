@@ -207,6 +207,12 @@ static int mount_parse(unit*u,const cfg*c,char*error,size_t len){
 static int mount_start(unit*u){
 	mnt*m=MNT(u);
 	int r;
+	// one it could not unmount before is taken up again, not mounted over
+	if(mounted_at(m->target)){
+		mgr_log(LOG_DEBUG,"%s: %s is mounted already",u->name,m->target);
+		unit_set_active(u,STAT_RUNNING);
+		return 0;
+	}
 	if((r=mkdir_p(m->target,0755))){
 		unit_set_reason(u,"cannot make %s: %s",m->target,strerror(r));
 		return r;

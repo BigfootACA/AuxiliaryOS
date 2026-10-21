@@ -1,0 +1,10 @@
+name: test-cycle-a
+type: service
+description: Requires test-cycle-b, which comes after it, so each waits on the other
+requires:
+  - test-cycle-b
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000

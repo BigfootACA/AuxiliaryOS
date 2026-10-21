@@ -113,6 +113,31 @@ int mkdir_p(const char*path,mode_t mode){
 	return 0;
 }
 
+char*mount_field(char**at){
+	char*start=*at,*in=start,*out=start;
+	while(*in&&*in!=' '){
+		if(in[0]=='\\'&&in[1]>='0'&&in[1]<='3'&&in[2]>='0'&&in[2]<='7'&&in[3]>='0'&&in[3]<='7'){
+			*out++=(char)((in[1]-'0')*64+(in[2]-'0')*8+(in[3]-'0'));
+			in+=4;
+		}else *out++=*in++;
+	}
+	if(*in)in++;
+	*out=0;
+	*at=in;
+	return start;
+}
+
+bool mounted_at(const char*path){
+	char*text=read_text("/proc/self/mounts",NULL),*line,*save=NULL;
+	bool found=false;
+	for(line=text?strtok_r(text,"\n",&save):NULL;line&&!found;line=strtok_r(NULL,"\n",&save)){
+		(void)mount_field(&line);
+		found=!strcmp(mount_field(&line),path);
+	}
+	free(text);
+	return found;
+}
+
 char*read_text(const char*path,size_t*len){
 	size_t cap=4096,used=0;
 	char*buf=NULL;

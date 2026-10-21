@@ -16,8 +16,11 @@
 #include<sys/stat.h>
 #include"esysmgr.h"
 
+// a group's path and the name of a file in it, a unit's name being 255 at most
+#define CGROUP_PATH_MAX 512
+
 struct cgroup_watch{
-	char path[256];
+	char path[CGROUP_PATH_MAX];
 	int events;
 	watch*w;
 	bool populated;
@@ -44,11 +47,12 @@ static void on_events(void*ctx,uint32_t ev){
 
 cgroup_watch*cgroup_open(const char*name,cgroup_empty_fn empty,void*ctx){
 	cgroup_watch*cg=calloc(1,sizeof(*cg));
-	char events[300];
+	char events[CGROUP_PATH_MAX+32];
 	int r;
 	if(!cg)return NULL;
-	snprintf(cg->path,sizeof(cg->path),ESYSMGR_CGROUP "/%s",name);
-	if((r=mkdir_p(cg->path,0755))){
+	if((size_t)snprintf(cg->path,sizeof(cg->path),ESYSMGR_CGROUP "/%s",name)>=sizeof(cg->path))r=ENAMETOOLONG;
+	else r=mkdir_p(cg->path,0755);
+	if(r){
 		mgr_log(LOG_WARN,"%s: no control group: %s",name,strerror(r));
 		free(cg);
 		return NULL;
@@ -85,7 +89,7 @@ bool cgroup_populated(cgroup_watch*cg){
 }
 
 size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
-	char path[300],*text,*at,*end;
+	char path[CGROUP_PATH_MAX+32],*text,*at,*end;
 	size_t n=0;
 	if(!cg)return 0;
 	snprintf(path,sizeof(path),"%s/cgroup.procs",cg->path);
@@ -101,16 +105,29 @@ size_t cgroup_pids(cgroup_watch*cg,pid_t*out,size_t cap){
 }
 
 int cgroup_signal(cgroup_watch*cg,int sig){
-	pid_t pids[256];
-	size_t n=cgroup_pids(cg,pids,256);
-	for(size_t i=0;i<n;i++)(void)kill(pids[i],sig);
-	// a stopped process wakes to take a terminating signal
-	if(sig!=SIGKILL&&sig!=SIGCONT)for(size_t i=0;i<n;i++)(void)kill(pids[i],SIGCONT);
+	char path[CGROUP_PATH_MAX+32],*text,*at,*end;
+	size_t n=0;
+	if(!cg)return ESRCH;
+	snprintf(path,sizeof(path),"%s/cgroup.procs",cg->path);
+	if(!(text=read_text(path,NULL)))return errno;
+	// every one of them, however many
+	for(at=text;*at;at=end){
+		long pid=strtol(at,&end,10);
+		if(end==at)break;
+		if(pid>0){
+			(void)kill((pid_t)pid,sig);
+			// a stopped process wakes to take a terminating signal
+			if(sig!=SIGKILL&&sig!=SIGCONT)(void)kill((pid_t)pid,SIGCONT);
+			n++;
+		}
+		while(*end=='\n')end++;
+	}
+	free(text);
 	return n?0:ESRCH;
 }
 
 int cgroup_kill_all(cgroup_watch*cg){
-	char path[300];
+	char path[CGROUP_PATH_MAX+32];
 	if(!cg)return ESRCH;
 	snprintf(path,sizeof(path),"%s/cgroup.kill",cg->path);
 	return write_text(path,"1");

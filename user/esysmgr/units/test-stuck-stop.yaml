@@ -1,0 +1,12 @@
+name: test-stuck-stop
+type: service
+description: Its stop action never ends, which its stopping timeout cuts short
+timeout:
+  stopping: 1
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000
+    stop:
+      command: /bin/sleep 1000

@@ -1,0 +1,12 @@
+name: test-slow-post
+type: service
+description: Stopped while its start-post runs, which still tells its main process to go
+timeout:
+  stopping: 60
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000
+    start-post:
+      command: /bin/sleep 1000
