@@ -4810,11 +4810,27 @@ static void test_signal_basic(void){
 	sigaction_raw(SIGUSR1,&act,NULL);
 }
 
+/*
+ * Reap a child within a time bound rather than a number of tries: with
+ * cheap syscalls a thousand yields pass before another cpu has finished
+ * tearing the child down.
+ */
+static intn_t wait_child_within(intn_t pid,int*status,uint64_t ms){
+	uint64_t now,deadline;
+	intn_t n;
+	if(!test_monotonic_milliseconds(&now))return 0;
+	deadline=now+ms;
+	while((n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)status,WNOHANG,0,0,0))==0){
+		if(!test_monotonic_milliseconds(&now)||now>=deadline)break;
+		syscall(SYS_SCHED_YIELD,0,0,0,0,0,0);
+	}
+	return n;
+}
+
 static void test_signal_kill_stopped(void){
 	bool killed;
 	int status=0;
 	intn_t pid,n;
-	unsigned tries;
 	pid=syscall(SYS_CLONE,0,0,0,0,0);
 	if(pid==0){
 		pid=syscall(SYS_GETPID);
@@ -4830,21 +4846,14 @@ static void test_signal_kill_stopped(void){
 		"SIGKILL reaches a stopped child"
 	);
 	status=0;
-	n=0;
-	for(tries=0;tries<1000&&n==0;tries++){
-		n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,WNOHANG,0,0,0);
-		if(n==0)syscall(SYS_SCHED_YIELD,0,0,0,0,0,0);
-	}
+	n=wait_child_within(pid,&status,2000);
 	killed=n==pid&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL;
 	/* Leave no stopped child behind if the bounded wait found a regression. */
 	if(n!=pid){
 		syscall(SYS_KILL,(uintn_t)pid,SIGCONT,0,0,0,0);
 		syscall(SYS_KILL,(uintn_t)pid,SIGKILL,0,0,0,0);
-		n=0,status=0;
-		for(tries=0;tries<1000&&n==0;tries++){
-			n=syscall(SYS_WAIT4,(uintn_t)pid,(uintn_t)&status,WNOHANG,0,0,0);
-			if(n==0)syscall(SYS_SCHED_YIELD,0,0,0,0,0,0);
-		}
+		status=0;
+		wait_child_within(pid,&status,2000);
 	}
 	check(
 		killed,
