@@ -131,6 +131,7 @@ const toolbox_help toolbox_help_a[]={
 		"  -R, --rfc-email          use RFC 5322 date and time format\n"
 		"  -r, --reference=FILE     display the modification time of FILE\n"
 		"      --rfc-3339=PRECISION use date, seconds, or ns RFC 3339 output\n"
+		"  -s, --set=DATE           set the time described by DATE\n"
 		"  -u, --utc, --universal   display Coordinated Universal Time\n"
 		"      --version            output version information and exit\n",
 		"PRECISION is date, hours, minutes, seconds, or ns.  DATE accepts @EPOCH,\n"

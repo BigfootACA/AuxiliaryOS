@@ -35,7 +35,7 @@ static const char*rfc3339_format(const char*spec){
 
 static int output_date(
 	const char*date_text,const char*reference,const char*parse_format,
-	const char*format,bool utc
+	const char*format,bool utc,bool set
 ){
 	timespec now={0},stamp;
 	char*output=NULL;
@@ -52,6 +52,7 @@ static int output_date(
 			result=date_parse_time(date_text,parse_format,&now,&stamp);
 		}
 		if(result!=0){error_msg("invalid date '%s'",date_text);return 1;}
+		if(set&&clock_settime(CLOCK_REALTIME,&stamp)<0){perror_msg("cannot set date");return 1;}
 	}else if(clock_gettime(CLOCK_REALTIME,&stamp)<0){perror_msg(NULL);return 1;}
 	for(;;){
 		char*next=realloc(output,capacity);
@@ -80,20 +81,22 @@ int date_main(int argc,char**argv){
 		{"reference",required_argument,NULL,'r'},
 		{"rfc-email",no_argument,NULL,'R'},
 		{"rfc-3339",required_argument,NULL,OPT_RFC3339},
+		{"set",required_argument,NULL,'s'},
 		{"universal",no_argument,NULL,'u'},
 		{"utc",no_argument,NULL,'u'},
 		{"help",no_argument,NULL,OPT_HELP},
 		{"version",no_argument,NULL,OPT_VERSION},
 		{NULL,0,NULL,0},
 	};
-	bool utc=false,rfc=false,source=false;
+	bool utc=false,rfc=false,source=false,set=false;
 	const char*date_text=NULL,*reference=NULL,*parse_format=NULL,*date_file=NULL;
 	const char*format=NULL,*iso=NULL,*rfc3339=NULL;
 	int option;
 	optind=0;
-	while((option=getopt_long(argc,argv,"d:f:I::r:RuD:",long_options,NULL))!=-1)
+	while((option=getopt_long(argc,argv,"d:f:I::r:Rs:uD:",long_options,NULL))!=-1)
 		switch(option){
 			case 'd':if(choose_source(&source)<0)return 1;date_text=optarg;break;
+			case 's':if(choose_source(&source)<0)return 1;date_text=optarg;set=true;break;
 			case 'f':if(choose_source(&source)<0)return 1;date_file=optarg;break;
 			case 'I':iso=optarg?:"";rfc=false;rfc3339=NULL;break;
 			case 'r':if(choose_source(&source)<0)return 1;reference=optarg;break;
@@ -130,10 +133,10 @@ int date_main(int argc,char**argv){
 			char saved;
 			if(at==length&&start==length)break;
 			saved=data[at];data[at]=0;
-			status|=output_date(data+start,NULL,NULL,format,utc);
+			status|=output_date(data+start,NULL,NULL,format,utc,false);
 			data[at]=saved;start=at+1;
 		}
 		free(data);return status;
 	}
-	return output_date(date_text,reference,parse_format,format,utc);
+	return output_date(date_text,reference,parse_format,format,utc,set);
 }
