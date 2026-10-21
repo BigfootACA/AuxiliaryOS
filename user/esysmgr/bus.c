@@ -22,8 +22,10 @@
  * caller once more themselves.
  *
  * A service with bus-activate is the activator of each prefix it names: a
- * call nobody serves under one starts it, and the callers wait for it. One
- * that fails to start has them fail at once instead of waiting it out.
+ * call nobody serves under one starts it, and the callers wait for it, until
+ * the method is there. One that fails to start, or goes down without
+ * serving it, has them fail at once instead of waiting it out; one that
+ * ended well without serving it is started again for them, a time or two.
  */
 #include<errno.h>
 #include<stdio.h>
@@ -43,14 +45,26 @@ typedef struct activator{
 	int handle;
 }activator;
 
-// a call waiting for a unit an activator started
+/*
+ * A method callers wait for a unit to serve, its activator asked to start
+ * it: kept until the method is there, which watch tells, rather than until
+ * the unit is up, which says nothing of whether it will serve it. The
+ * kernel asks only once for callers that come while one is waiting, so
+ * one dropped early would leave them all waiting to their timeouts.
+ */
 typedef struct activation{
 	list node;
 	int handle;
+	int watch;
 	char*unit;
 	char*path;
 	char*name;
+	// the unit started again for it, having ended well without serving it
+	unsigned again;
 }activation;
+
+// how many times a unit that ended well without serving what it was started for is started again for it
+#define ACTIVATION_AGAIN_MAX 2
 
 static int bus=-1;
 static int changed=-1;
@@ -269,6 +283,7 @@ static int32_t on_shutdown(int b,ipcbus_call*call,const ipcbus_message*msg,void*
 
 static void activation_free(activation*a){
 	list_queue_remove(&activations,&a->node);
+	if(a->watch>=0)(void)ipcbus_close(a->watch);
 	free(a->unit);
 	free(a->path);
 	free(a->name);
@@ -287,11 +302,55 @@ static void activations_fail(const char*name,int e){
 	}
 }
 
+// the ones there is no watching for, done once the unit is up, as nothing better tells
 static void activations_done(const char*name){
 	for(list*l=activations.head,*next;l;l=next){
 		activation*a=container_of(l,activation,node);
 		next=list_next(l);
-		if(!strcmp(a->unit,name))activation_free(a);
+		if(a->watch<0&&!strcmp(a->unit,name))activation_free(a);
+	}
+}
+
+/*
+ * u is down and not coming back by itself, with callers still waiting for
+ * what it was started for: one that ended well is started again for them,
+ * a time or two; otherwise, or past that, they fail at once.
+ */
+static void activations_settle(unit*u){
+	bool again=false;
+	char*name;
+	int e;
+	// kept apart: starting may end with the unit gone
+	if(!(name=strdup(u->name)))return;
+	for(list*l=activations.head,*next;l;l=next){
+		activation*a=container_of(l,activation,node);
+		next=list_next(l);
+		if(strcmp(a->unit,name))continue;
+		if(u->result==RES_SUCCESS&&u->loaded&&a->again<ACTIVATION_AGAIN_MAX){
+			a->again++;
+			again=true;
+			continue;
+		}
+		mgr_log(LOG_WARN,"%s: cannot serve %s %s",name,a->path,a->name);
+		(void)ipcbus_activation_failed(a->handle,a->path,a->name,ECONNREFUSED);
+		activation_free(a);
+	}
+	if(again){
+		mgr_log(LOG_INFO,"%s: starting it again for what it did not serve",name);
+		if((e=unit_activate(u,NULL)))activations_fail(name,e);
+	}
+	free(name);
+}
+
+// the method came: whoever waited for it has it
+static void on_served(int b,int watch,const ipcbus_message*msg,void*ud){
+	(void)b;(void)ud;
+	if(msg->type!=IPCBUS_MSG_UP)return;
+	for(list*l=activations.head;l;l=list_next(l)){
+		activation*a=container_of(l,activation,node);
+		if(a->watch!=watch)continue;
+		activation_free(a);
+		return;
 	}
 }
 
@@ -313,6 +372,7 @@ static activation*activation_add(int handle,const char*name,const char*path,cons
 	}
 	if(!(a=calloc(1,sizeof(*a))))return NULL;
 	a->handle=handle;
+	a->watch=-1;
 	if(!(a->unit=strdup(name))||!(a->path=strdup(path))||!(a->name=strdup(method))){
 		free(a->unit);
 		free(a->path);
@@ -321,6 +381,8 @@ static activation*activation_add(int handle,const char*name,const char*path,cons
 		return NULL;
 	}
 	list_queue_push(&activations,&a->node);
+	// told when it is there, at once if it is already; without, it is done once the unit is up
+	a->watch=ipcbus_watch_method(bus,path,method,on_served,NULL);
 	return a;
 }
 
@@ -345,18 +407,22 @@ static void on_activate(int b,int handle,const ipcbus_message*msg,void*ud){
 		(void)ipcbus_activation_failed(handle,msg->path,msg->name,ENOENT);
 		return;
 	}
-	// running already: the method is on its way
-	if(u->status==STAT_RUNNING)return;
 	// kept apart: starting may end with the unit, and act, gone
 	if(!(name=strdup(u->name)))return;
-	// waiting before it starts, so a start that fails at once is heard
+	/*
+	 * Waiting before it starts, so a start that fails at once is heard; and
+	 * waiting while it runs too, as one about to end when it gave up the
+	 * method is, so what becomes of it is heard all the same.
+	 */
 	if(!activation_add(handle,name,msg->path,msg->name)){
 		(void)ipcbus_activation_failed(handle,msg->path,msg->name,errno==EBUSY?EBUSY:ENOMEM);
 		free(name);
 		return;
 	}
-	mgr_log(LOG_INFO,"%s: starting it for %s %s",u->name,msg->path,msg->name);
-	if((e=unit_activate(u,NULL)))activations_fail(name,e);
+	if(u->status!=STAT_RUNNING){
+		mgr_log(LOG_INFO,"%s: starting it for %s %s",u->name,msg->path,msg->name);
+		if((e=unit_activate(u,NULL)))activations_fail(name,e);
+	}
 	free(name);
 }
 
@@ -364,7 +430,14 @@ static void activator_free(activator*a){
 	for(list*l=activations.head,*next;l;l=next){
 		activation*w=container_of(l,activation,node);
 		next=list_next(l);
-		if(w->handle==a->handle)activation_free(w);
+		if(w->handle!=a->handle)continue;
+		/*
+		 * Told while it is still the activator, which only it may: the
+		 * kernel asks nobody else while one asked has not answered, and
+		 * whoever takes the prefix next would never be.
+		 */
+		(void)ipcbus_activation_failed(w->handle,w->path,w->name,ECONNRESET);
+		activation_free(w);
 	}
 	(void)ipcbus_close(a->handle);
 	list_queue_remove(&activators,&a->node);
@@ -449,15 +522,16 @@ void bus_unit_changed(unit*u){
 	if(!activations.head)return;
 	if(unit_active(u))activations_done(u->name);
 	/*
-	 * Down and not on its way back, it will not serve what it was started
-	 * for: failed or skipped, or stopped with nobody wanting it any more,
-	 * as one stopped before it began. On its way back, to be started again
-	 * for a start asked for while it stopped, or by its restart policy,
-	 * its callers wait for it, at worst until their timeout.
+	 * Down and not on its way back, it serves nothing it was started for
+	 * and did not serve: failed or skipped, or stopped with nobody wanting
+	 * it any more, as one stopped before it began, its callers fail at once.
+	 * One that ended well, as one does that gave its methods up for lack
+	 * of callers just as one came, is started again for them, a time or
+	 * two. On its way back anyway, to be started again for a start asked
+	 * for while it stopped, or by its restart policy, its callers wait.
 	 */
-	else if(u->status==STAT_STOPPED&&!u->restarting&&!u->restart_after_stop&&
-		(u->result==RES_FAILED||u->result==RES_SKIPPED||!u->wanted))
-		activations_fail(u->name,ECONNREFUSED);
+	else if(u->status==STAT_STOPPED&&!u->restarting&&!u->restart_after_stop)
+		activations_settle(u);
 }
 
 /* -------------------------------------------------------------------- bus */

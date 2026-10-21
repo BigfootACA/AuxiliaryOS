@@ -551,6 +551,12 @@ static void commit(loading*ld){
 	 * it would be built a thousand times for a thousand.
 	 */
 	unit_index_invalidate();
+	/*
+	 * A socket looks again at whether to listen: its service may have gone
+	 * from the files, or come back to them down, which no change of its
+	 * status tells it of.
+	 */
+	for(list*l=units.head;l;l=list_next(l))socket_service_stopped(container_of(l,unit,node));
 }
 
 int load_units(char*error,size_t len,bool keep_going){

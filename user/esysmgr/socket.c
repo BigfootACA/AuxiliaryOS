@@ -267,8 +267,18 @@ static int bind_unix(open_fd*f,const endpoint*e){
 			*slash=0;
 			(void)mkdir_p(dir,0755);
 		}
-		// a socket left over from before is in the way; anything else is not ours to remove
-		if(lstat(e->address,&st)==0&&S_ISSOCK(st.st_mode))unlink(e->address);
+		/*
+		 * A socket left over from before is in the way; one somebody still
+		 * listens on is theirs, as is anything else there, and taken from
+		 * them it would leave them listening for nobody.
+		 */
+		if(lstat(e->address,&st)==0&&S_ISSOCK(st.st_mode)){
+			int probe=socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0),r=0;
+			if(probe>=0&&connect(probe,(struct sockaddr*)&sa,salen)<0)r=errno;
+			if(probe>=0)close(probe);
+			if(probe>=0&&r!=ECONNREFUSED)return EADDRINUSE;
+			unlink(e->address);
+		}
 	}
 	if(bind(f->fd,(struct sockaddr*)&sa,salen)<0)return errno;
 	if(e->address[0]!='@'&&lstat(e->address,&st)==0){

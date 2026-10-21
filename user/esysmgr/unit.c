@@ -161,6 +161,18 @@ static bool index_build(void){
 		if(from==to)continue;
 		if(!link_add(from,d->kind,0,to)||!link_add(to,d->kind,1,from))return false;
 	}
+	/*
+	 * A socket's service comes after it, whatever the files say: started
+	 * first, it would find nothing to listen on handed to it, and the socket
+	 * up after it would not listen while it runs. Stopping, the socket waits
+	 * for it, so what it was handed stays open until it is gone.
+	 */
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*sock=container_of(l,unit,node),*svc;
+		const char*target=socket_target(sock);
+		if(!target||!(svc=find_built(target))||svc==sock)continue;
+		if(!link_add(svc,DEP_AFTER,0,sock)||!link_add(sock,DEP_AFTER,1,svc))return false;
+	}
 	index_dirty=false;
 	return true;
 }

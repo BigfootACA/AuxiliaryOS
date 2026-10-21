@@ -19,6 +19,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<strings.h>
 #include<sys/mount.h>
 #include<ipcbus-value.h>
 #include"esysmgr.h"
@@ -264,9 +265,32 @@ static void mount_stop(unit*u){
 	unit_set_stopped(u,RES_SUCCESS,NULL);
 }
 
+/*
+ * The options as anyone may see them, which is anyone who asks: a value
+ * of one whose name says it is a secret is left out.
+ */
+static void shown_options(const char*options,char*out,size_t len){
+	static const char*const secret[]={"pass","cred","secret","key","token","auth"};
+	size_t at=0;
+	out[0]=0;
+	for(const char*o=options;o&&*o&&at<len-1;){
+		const char*end=strchr(o,',')?:o+strlen(o),*eq=memchr(o,'=',(size_t)(end-o));
+		bool hide=false;
+		for(size_t i=0;eq&&!hide&&i<sizeof(secret)/sizeof(*secret);i++){
+			size_t k=strlen(secret[i]);
+			for(const char*c=o;!hide&&c+k<=eq;c++)hide=!strncasecmp(c,secret[i],k);
+		}
+		at+=(size_t)snprintf(out+at,len-at,"%s%.*s%s",at?",":"",(int)((hide?eq+1:end)-o),o,hide?"***":"");
+		if(at>=len)at=len-1;
+		o=*end?end+1:end;
+	}
+}
+
 static void mount_describe(unit*u,void*writer){
 	ipcbus_writer*w=writer;
 	mnt*m=MNT(u);
+	// as long as the options may be, too much for init's stack
+	char*shown=malloc(OPTIONS_MAX);
 	// what is mounted: "source" is every unit's, the file it came from, and a key is there once
 	ipcbus_write_key(w,"what");
 	ipcbus_write_string(w,m->source);
@@ -275,7 +299,9 @@ static void mount_describe(unit*u,void*writer){
 	ipcbus_write_key(w,"fstype");
 	ipcbus_write_string(w,m->fstype?:"");
 	ipcbus_write_key(w,"options");
-	ipcbus_write_string(w,m->options?:"");
+	if(shown)shown_options(m->options,shown,OPTIONS_MAX);
+	ipcbus_write_string(w,shown?:"");
+	free(shown);
 }
 
 const unit_ops mount_ops={
