@@ -559,6 +559,7 @@ static int ask_activator_locked(ipcbus_entry*e){
 int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method**out){
 	uint64_t deadline,now;
 	ipcbus_entry*e;
+	bool waited=false;
 	uint32_t gen;
 	int r=0;
 	*out=NULL;
@@ -583,13 +584,23 @@ int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method
 		}
 		// asked of an activator that went, or not of the one there is now: asked again
 		if(e->activating&&e->asked_activators!=__atomic_load_n(&activators_gen,__ATOMIC_ACQUIRE))e->activating=false;
-		// one request for all the callers waiting for one method
+		/*
+		 * One request for all the callers waiting for one method. With no
+		 * activator over it to begin with, it fails at once; with the one
+		 * asked gone, it waits on, as one taking the prefix over may come
+		 * in a moment, and is asked when it does.
+		 */
 		if(!e->activating){
 			uint32_t asked=__atomic_load_n(&activators_gen,__ATOMIC_ACQUIRE);
-			if((r=ask_activator_locked(e)))break;
-			e->activating=true;
-			e->asked_activators=asked;
+			if((r=ask_activator_locked(e))){
+				if(r!=ENOENT||!waited)break;
+				r=0;
+			}else{
+				e->activating=true;
+				e->asked_activators=asked;
+			}
 		}
+		waited=true;
 		// woken by the method or a failure; looking again now and then for activators that came or went
 		if(wait_queue_wait_guarded_timeout(&e->appear,&e->lock,MIN(deadline-now,(uint64_t)IPCBUS_ACTIVATE_RECHECK_MS))==EINTR){
 			r=EINTR;

@@ -1050,6 +1050,87 @@ static int activator(void){
 	}
 }
 
+#define ACT2 "/ktest/act2"
+
+static int deaf_ready[2],act2_method=-1;
+
+static void on_deaf(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)sub;(void)msg;(void)ud;
+}
+
+// takes ACT2 to activate and never reads what it is asked, until it is killed
+static int deaf_activator(void){
+	int bus=ipcbus_create();
+	char c;
+	if(bus<0||ipcbus_activator(bus,ACT2,on_deaf,NULL)<0)return 1;
+	if(write(deaf_ready[1],"r",1)!=1)return 2;
+	return read(deaf_ready[0],&c,1)<0?3:0;
+}
+
+// a caller of ACT2's Svc with time to wait: 0 when it is answered well before its time is up
+static int waits_for_act2(void){
+	ipcbus_result res={.timeout_ms=8000};
+	ipcbus_value*v=ipcbus_value_string("again");
+	int bus=ipcbus_create();
+	uint64_t start=ms();
+	if(bus<0)return 1;
+	if(ipcbus_call_method(bus,ACT2,"Svc",v,&res)||!is_string(res.value,"again"))return 2;
+	return ms()-start<6000?0:3;
+}
+
+static void on_activate2(int bus,int sub,const ipcbus_message*msg,void*ud){
+	(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_ACTIVATE&&msg->name&&!strcmp(msg->name,"Svc")&&act2_method<0)
+		act2_method=ipcbus_create_method(bus,ACT2,"Svc",srv_echo,NULL);
+}
+
+/*
+ * An activator asked that goes without answering, and another that takes
+ * the prefix: the caller waiting is answered by the new one, rather than
+ * waiting out its time for the one that went.
+ */
+static void test_activator_replaced(int bus){
+	volatile bool never=false;
+	pid_t deaf,caller=-1;
+	int act=-1,status=0,r=-1;
+	char c;
+	if(pipe(deaf_ready))return;
+	if(!(deaf=fork()))_exit(deaf_activator());
+	if(deaf<0||read(deaf_ready[0],&c,1)!=1){
+		check(false,"an activator that never answers comes up");
+		goto out;
+	}
+	if(!(caller=fork()))_exit(waits_for_act2());
+	// the caller in and asking, then the activator it asked gone
+	poll_until(bus,&never,300);
+	kill(deaf,SIGKILL);
+	waitpid(deaf,NULL,0);
+	deaf=-1;
+	check((act=ipcbus_activator(bus,ACT2,on_activate2,NULL))>=0,"another activator takes the prefix of one that went");
+	for(uint64_t end=ms()+7000;caller>0&&ms()<end;){
+		ipcbus_poll(bus,50);
+		if(waitpid(caller,&status,WNOHANG)==caller){
+			caller=-1;
+			r=WIFEXITED(status)?WEXITSTATUS(status):-1;
+		}
+	}
+	if(r)printf("  the waiting caller failed at %d\n",r);
+	check(!r,"and is asked for what a caller still waits for, which it is answered");
+	out:
+	if(caller>0){
+		kill(caller,SIGKILL);
+		waitpid(caller,NULL,0);
+	}
+	if(deaf>0){
+		kill(deaf,SIGKILL);
+		waitpid(deaf,NULL,0);
+	}
+	if(act>=0)ipcbus_close(act);
+	if(act2_method>=0)ipcbus_close(act2_method);
+	close(deaf_ready[0]);
+	close(deaf_ready[1]);
+}
+
 // a caller with time to wait for Late: 0 when it is answered well before its time is up
 static int waits_for_late(void){
 	ipcbus_result res={.timeout_ms=5000};
@@ -1108,6 +1189,7 @@ static void test_activation(int bus){
 		if(r)printf("  the patient caller failed at %d\n",r);
 		check(!r,"and one that waits on is answered once it is up, not at the end of its own time");
 	}
+	test_activator_replaced(bus);
 	out:
 	if(pid>0){
 		kill(pid,SIGKILL);
