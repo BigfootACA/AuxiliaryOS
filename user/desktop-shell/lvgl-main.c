@@ -18,6 +18,7 @@
 #include"search-query.h"
 #include"wallpaper.h"
 #include"task-preview.h"
+#include"battery.h"
 #include<gui/activity.h>
 #include<gui/font.h>
 #include<gui/style.h>
@@ -56,7 +57,9 @@
 /* A layout length at SHELL_PREFS_DPI_DEFAULT, in LVGL coordinates for the ui dpi. */
 #define SHELL_PX(value) ((int32_t)shell_prefs_px(value))
 #define SHELL_PANEL_HEIGHT WM_DESKTOP_PANEL_HEIGHT
-#define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(80U)
+/* Room for the battery level ahead of the time. */
+#define SHELL_PANEL_CLOCK_WIDTH shell_prefs_px(150U)
+#define SHELL_BATTERY_POLL_MS 10000U
 #define SHELL_PANEL_COMPACT_RIGHT_RESERVE shell_prefs_px(80U)
 #define SHELL_PANEL_SESSION_WIDTH shell_prefs_px(56U)
 #define SHELL_PANEL_SESSION_LEFT_GAP shell_prefs_px(8U)
@@ -256,6 +259,9 @@ typedef struct shell_state{
 	bool qs_wifi;
 	bool qs_bt;
 	bool qs_mute;
+	/* The last battery reading and when to take the next one. */
+	desktop_shell_battery battery;
+	uint64_t battery_poll_ms;
 	bool shade_open;
 	bool shade_dragging;
 	int32_t shade_press_y;
@@ -767,14 +773,50 @@ static size_t shell_taskbar_selected(
 	return selected;
 }
 
-static char shell_clock_text[8]="--:--";
-static char shell_clock_shown[8];
+/* The time, and on the desktop panel the battery ahead of it. */
+static char shell_clock_text[48]="--:--";
+static char shell_clock_shown[48];
+
+/* A battery glyph for the level, a bolt ahead of it while charging, then the percentage. */
+static void shell_battery_text(const desktop_shell_battery*battery,char*text,size_t size){
+	const char*glyph;
+	if(!size)return;
+	text[0]=0;
+	if(!battery||!battery->present)return;
+	if(battery->percent>=90U)glyph=LV_SYMBOL_BATTERY_FULL;
+	else if(battery->percent>=65U)glyph=LV_SYMBOL_BATTERY_3;
+	else if(battery->percent>=40U)glyph=LV_SYMBOL_BATTERY_2;
+	else if(battery->percent>=15U)glyph=LV_SYMBOL_BATTERY_1;
+	else glyph=LV_SYMBOL_BATTERY_EMPTY;
+	snprintf(
+		text,size,"%s%s %u%%",battery->charging?LV_SYMBOL_CHARGE:"",glyph,
+		(unsigned)battery->percent
+	);
+}
+
+/* Reads the batteries every SHELL_BATTERY_POLL_MS; true when what is shown changed. */
+static bool shell_poll_battery(shell_state*state,uint64_t now){
+	desktop_shell_battery battery;
+	if(!state||(state->battery_poll_ms&&now<state->battery_poll_ms))return false;
+	state->battery_poll_ms=now+SHELL_BATTERY_POLL_MS;
+	if(desktop_shell_battery_read(NULL,&battery)<0)battery=(desktop_shell_battery){0};
+	if(battery.present==state->battery.present&&battery.charging==state->battery.charging&&
+		battery.percent==state->battery.percent)return false;
+	state->battery=battery;
+	return true;
+}
 
 static void shell_refresh_clock_text(void){
 	struct timespec now;
 	struct tm local;
+	char time_text[16],battery_text[32];
 	if(clock_gettime(CLOCK_REALTIME,&now)<0||!localtime_r(&now.tv_sec,&local))return;
-	if(!strftime(shell_clock_text,sizeof(shell_clock_text),"%H:%M",&local))return;
+	if(!strftime(time_text,sizeof(time_text),"%H:%M",&local))return;
+	/* The desktop panel carries the battery beside its clock; a phone keeps it with the status icons. */
+	shell_battery_text(&shell_main.battery,battery_text,sizeof(battery_text));
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE||!battery_text[0])
+		snprintf(shell_clock_text,sizeof(shell_clock_text),"%s",time_text);
+	else snprintf(shell_clock_text,sizeof(shell_clock_text),"%s  %s",battery_text,time_text);
 }
 
 static void shell_style_desktop_top_button(
@@ -2772,14 +2814,17 @@ static void shell_clear_children(lv_obj_t*obj){
 }
 
 static void shell_refresh_status_bar(shell_state*state){
-	char icons[48];
+	char icons[80];
 	char badge[12];
+	char battery[32];
 	if(!state->status_icons)return;
+	shell_battery_text(&state->battery,battery,sizeof(battery));
 	snprintf(
-		icons,sizeof(icons),"%s%s%s",
+		icons,sizeof(icons),"%s%s%s%s%s",
 		state->qs_wifi?LV_SYMBOL_WIFI " ":"",
 		state->qs_bt?LV_SYMBOL_BLUETOOTH " ":"",
-		state->qs_mute?LV_SYMBOL_MUTE:LV_SYMBOL_VOLUME_MID
+		state->qs_mute?LV_SYMBOL_MUTE:LV_SYMBOL_VOLUME_MID,
+		battery[0]?"  ":"",battery
 	);
 	lv_label_set_text(state->status_icons,icons);
 	if(state->notif_badge){
@@ -5827,13 +5872,14 @@ int main(int argc,char**argv){
 		}
 		if(ms&&ms-last_refresh>=500){
 			bool notifications_changed=shell_poll_notifications(&shell_main);
+			bool battery_changed=shell_poll_battery(&shell_main,ms);
 			if(shell_main.ui_mode==SHELL_MODE_MOBILE){
 				bool changed=shell_update_clock(&shell_main);
 				if(shell_main.mobile_view==SHELL_MOBILE_TASKS&&
 					!shell_main.shade_open&&shell_refresh_tasks(&shell_main)){
 					shell_refresh_mobile_workspace(&shell_main);
 					changed=true;
-				}else if(notifications_changed){
+				}else if(notifications_changed||battery_changed){
 					shell_refresh_status_bar(&shell_main);
 					changed=true;
 				}
