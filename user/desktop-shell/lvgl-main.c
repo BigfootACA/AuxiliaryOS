@@ -826,8 +826,10 @@ static void shell_refresh_clock_text(void){
 	struct timespec now;
 	struct tm local;
 	char time_text[16],battery_text[32];
-	if(clock_gettime(CLOCK_REALTIME,&now)<0||!localtime_r(&now.tv_sec,&local))return;
-	if(!strftime(time_text,sizeof(time_text),"%H:%M",&local))return;
+	/* Without a real-time clock the time stays unknown, but the battery is still worth showing. */
+	if(clock_gettime(CLOCK_REALTIME,&now)<0||!localtime_r(&now.tv_sec,&local)||
+		!strftime(time_text,sizeof(time_text),"%H:%M",&local))
+		snprintf(time_text,sizeof(time_text),"--:--");
 	/* The desktop panel carries the battery beside its clock; a phone keeps it with the status icons. */
 	shell_battery_text(&shell_main.battery,battery_text,sizeof(battery_text));
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE||!battery_text[0])
