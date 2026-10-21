@@ -380,6 +380,36 @@ static void test_second_review(void){
 		"user -1 is no user, rather than one that leaves it root");
 }
 
+// what init has resident, in kB, from its status; -1 when that cannot be read
+static long init_rss(void){
+	char buf[2048],*at;
+	int fd=open("/proc/1/status",O_RDONLY);
+	ssize_t n=fd>=0?read(fd,buf,sizeof(buf)-1):-1;
+	if(fd>=0)close(fd);
+	if(n<=0)return -1;
+	buf[n]=0;
+	return (at=strstr(buf,"VmRSS:"))?strtol(at+6,NULL,10):-1;
+}
+
+// reading the unit files again and again leaves init no bigger: what one reload takes, the next gives back
+static void test_reload_leak(void){
+	long settled,after;
+	bool ok=true;
+	for(int i=0;i<50&&ok;i++)ok=!call("DaemonReload",NULL);
+	settled=init_rss();
+	for(int i=0;i<300&&ok;i++)ok=!call("DaemonReload",NULL);
+	after=init_rss();
+	printf("  init holds %ld kB after 50 reloads, %ld kB after 300 more\n",settled,after);
+	check(ok&&settled>0&&after>0&&after-settled<=64,"three hundred reloads leave init no bigger");
+	// and a service started and stopped, its process, group, watches and timers with it
+	for(int i=0;i<20&&ok;i++)ok=!call("Start","test-sleep")&&reaches("test-sleep","running",2000)&&!call("Stop","test-sleep")&&reaches("test-sleep","stopped",3000);
+	settled=init_rss();
+	for(int i=0;i<200&&ok;i++)ok=!call("Start","test-sleep")&&reaches("test-sleep","running",2000)&&!call("Stop","test-sleep")&&reaches("test-sleep","stopped",3000);
+	after=init_rss();
+	printf("  init holds %ld kB after 20 runs of a service, %ld kB after 200 more\n",settled,after);
+	check(ok&&settled>0&&after>0&&after-settled<=64,"two hundred runs of a service leave init no bigger");
+}
+
 #define SCALE_UNITS 1000
 
 // many units, each after the one before and all wanted by one: how long they take to start
@@ -461,6 +491,7 @@ void test_esysmgr(void){
 	test_restart_takes_reload();
 	test_cycle();
 	test_second_review();
+	test_reload_leak();
 	test_scale();
 	test_esysctl();
 	ipcbus_destroy(bus);
