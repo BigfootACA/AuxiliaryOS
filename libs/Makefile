@@ -9,6 +9,8 @@ include $(TOPDIR)/libs/mbedtls/Makefile
 include $(TOPDIR)/libs/freetype2/Makefile
 include $(TOPDIR)/libs/nanosvg/Makefile
 include $(TOPDIR)/libs/lvgl/Makefile
+include $(TOPDIR)/libs/libyaml/Makefile
+include $(TOPDIR)/libs/cjson/Makefile
 $(O)/libs/builtin.a: $(target-libs)
 target-kernel += $(O)/libs/builtin.a
 target += $(O)/libs/builtin.a
