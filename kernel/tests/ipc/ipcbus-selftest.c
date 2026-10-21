@@ -10,6 +10,7 @@
 #define TAG "ipcbus-test"
 #include"../../ipc/ipcbus/ipcbus-private.h"
 #include<kernel/tests/selftest.h>
+#include<stdio.h>
 
 #define PATH "/kernel/test/ipcbus"
 
@@ -440,6 +441,44 @@ static bool changed_is(ipcbus_kconn*c,const struct ipcbus_recv_ent*e,int64_t wan
 	if(e->type!=IPCBUS_MSG_CHANGED||!ipcbus_view_int(ipcbus_kconn_value(c,e),&i)||i!=want)return false;
 	if(version)*version=ipcbus_kconn_msg(c,e->off)->seq;
 	return true;
+}
+
+#define ORPHANS 300
+
+/*
+ * One connection leaves many persistent properties behind, and the kernel
+ * takes them all back: names enough that the table grows under them, which
+ * once tangled its chains for good.
+ */
+static void test_orphans_many(void){
+	unsigned properties=ipcbus_alive_properties;
+	ipcbus_sender who={0};
+	ipcbus_kconn*c=NULL;
+	unsigned made=0;
+	char name[16];
+	size_t len;
+	if(!check(!ipcbus_kconn_create(0,&c),"a connection to leave properties"))return;
+	for(;made<ORPHANS;made++){
+		ipcbus_src src={0};
+		ipcbus_property*prop;
+		ipcbus_pvalue*v;
+		src.kptr=value_int(made,&len);
+		src.len=len;
+		snprintf(name,sizeof(name),"p%u",made);
+		if(ipcbus_pvalue_new(&src,&who,&v)||
+			ipcbus_property_create(c,NULL,PATH "/orphans",name,0,IPCBUS_PROP_PERSISTENT,IPCBUS_MODE_DEFAULT,v,NULL,NULL,&prop))break;
+		ipcbus_property_release(prop);
+	}
+	check(made==ORPHANS,"one connection leaves three hundred persistent properties behind");
+	// the kernel takes nobody's leftovers as its own: one of its own made over each drops it
+	for(unsigned i=0;i<made;i++){
+		ipcbus_kproperty*k;
+		const void*data=value_int(0,&len);
+		snprintf(name,sizeof(name),"p%u",i);
+		if(!ipcbus_kproperty_create(PATH "/orphans",name,0,data,len,NULL,NULL,&k))ipcbus_kproperty_destroy(k);
+	}
+	ipcbus_kconn_destroy(c);
+	check(ipcbus_alive_properties==properties,"and none of them is left once the kernel took them back");
 }
 
 static void test_property(void){
@@ -951,6 +990,7 @@ static int ipcbus_selftest(void){
 	test_pool();
 	test_kmethod();
 	test_property();
+	test_orphans_many();
 	test_order();
 	test_prefix();
 	test_list();

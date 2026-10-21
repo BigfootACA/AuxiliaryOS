@@ -240,6 +240,12 @@ static list**grow_locked(list**fresh,size_t count){
 		for(list*l=old[i];l;){
 			list*next=list_next(l);
 			ipcbus_entry*e=container_of(l,ipcbus_entry,hnode);
+			/*
+			 * Out of its old chain first: put into an empty bucket as it is,
+			 * it would bring the rest of that chain along, and the chains
+			 * would run into each other, round and round.
+			 */
+			l->prev=l->next=NULL;
 			hashmap_add(&names,&e->hnode,e->hash);
 			l=next;
 		}
