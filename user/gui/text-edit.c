@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/text-edit.h>
-#include<gui/font.h>
+#include<gui/utf8.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdint.h>
@@ -13,6 +13,11 @@ static int gui_text_validate(const char*text,size_t length){
 	while(offset<length){
 		size_t used;
 		uint32_t code;
+		/* Pasted and opened text is mostly ASCII: only what is not is decoded. */
+		if((unsigned char)text[offset]-1U<0x7fU){
+			offset++;
+			continue;
+		}
 		if(gui_utf8_decode(text+offset,length-offset,&used,&code)<0)return -1;
 		if(!code){errno=EILSEQ;return -1;}
 		offset+=used;

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
-#include<gui/font.h>
+#include<gui/utf8.h>
 #include<errno.h>
 
 int gui_utf8_decode(

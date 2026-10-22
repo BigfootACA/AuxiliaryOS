@@ -7,6 +7,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<gui/canvas.h>
+#include<gui/utf8.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -69,10 +70,6 @@ extern int gui_font_draw(
 	gui_canvas*canvas,gui_point origin,const gui_font*font,
 	const char*text,size_t length,gui_color foreground,gui_color background
 );
-extern int gui_utf8_decode(
-	const char*text,size_t length,size_t*used,uint32_t*code
-);
-
 #ifdef __cplusplus
 }
 #endif
