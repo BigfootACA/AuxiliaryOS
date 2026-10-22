@@ -757,7 +757,8 @@ static ipcbus_view listed(ipcbus_view list,const char*name){
 }
 
 static void test_list(void){
-	static uint64_t reply[256];
+	// everything there is, which grows as the kernel puts more on the bus
+	static uint64_t reply[1024];
 	ipcbus_kchannel*ch=NULL;
 	ipcbus_kmethod*m=NULL;
 	ipcbus_view root,one;

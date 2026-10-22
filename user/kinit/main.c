@@ -16,8 +16,10 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<net/if.h>
 #include<sys/stat.h>
 #include<sys/wait.h>
+#include<ipcbus.h>
 
 extern char**environ;
 
@@ -48,6 +50,51 @@ static int wait_child(pid_t child){
 		return 1;
 	}
 	return child_status(status);
+}
+
+// a lease came: what the tests wait for to begin
+static volatile bool leased;
+
+static void on_dhcp(int bus,int sub,const ipcbus_message*msg,void*ud){
+	const char*state=ipcbus_view_string(ipcbus_view_get(msg->value,"state"),NULL);
+	(void)bus;(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_EVENT&&state&&!strcmp(state,"bound"))leased=true;
+}
+
+/*
+ * DHCP on every interface, which the kernel runs only where asked, and a
+ * few seconds for a lease, as the tests this runs need an address and
+ * were written for one there from boot.
+ */
+static void start_dhcp(void){
+	struct if_nameindex*names=if_nameindex();
+	ipcbus_result res={0};
+	struct timespec start,now;
+	int bus=ipcbus_create(),asked=0;
+	if(bus<0||!names){
+		if(bus>=0)ipcbus_destroy(bus);
+		if(names)if_freenameindex(names);
+		return;
+	}
+	// heard before it is asked, so a lease that comes at once is not missed
+	(void)ipcbus_subscribe(bus,"/kernel/network","DhcpChanged",on_dhcp,NULL);
+	for(struct if_nameindex*n=names;n->if_index;n++){
+		ipcbus_value*args;
+		if(!strcmp(n->if_name,"lo"))continue;
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,"interface",ipcbus_value_string(n->if_name));
+		res=(ipcbus_result){0};
+		if(!ipcbus_call_method(bus,"/kernel/network","DhcpStart",args,&res)){
+			asked++;
+			ipcbus_result_release(bus,&res);
+		}
+		ipcbus_value_free(args);
+	}
+	if_freenameindex(names);
+	clock_gettime(CLOCK_MONOTONIC,&start);
+	for(now=start;asked&&!leased&&(now.tv_sec-start.tv_sec)*1000+(now.tv_nsec-start.tv_nsec)/1000000<5000;
+		clock_gettime(CLOCK_MONOTONIC,&now))(void)ipcbus_poll(bus,100);
+	ipcbus_destroy(bus);
 }
 
 static int run(const char*path,char*const argv[]){
@@ -377,6 +424,7 @@ int main(int argc,char**argv){
 		printf("init: expected pid 1, got %d\n",(int)self);
 		return 125;
 	}
+	start_dhcp();
 	if(argc>1&&!strcmp(argv[1],"--test"))return run("/bin/ktest",test_argv);
 	if(argc>1&&!strcmp(argv[1],"--fork-stress"))
 		return run("/bin/ktest",stress_argv);

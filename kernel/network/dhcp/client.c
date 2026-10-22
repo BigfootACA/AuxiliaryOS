@@ -25,6 +25,8 @@
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
 #include<kernel/time/timer.h>
+#include<kernel/ipc/ipcbus.h>
+#include<stdio.h>
 #include "dhcp.h"
 
 #define DHCP_RETRY_MS 1000U
@@ -76,6 +78,15 @@ static spinlock dhcp_lock=spinlock_initiator;
 static wait_queue dhcp_wait=wait_queue_initiator("dhcp");
 static dhcp_client*dhcp_clients;
 static size_t dhcp_client_count;
+/*
+ * The interfaces DHCP runs on, by index, under dhcp_lock: none until
+ * whoever manages the network asks for one, with DhcpStart on IPCBUS. An
+ * interface taken off it has its client go, and what the lease set up.
+ */
+static uint32_t dhcp_enabled[DHCP_CLIENT_MAX];
+static size_t dhcp_enabled_count;
+
+static void dhcp_tell(const char*name,const char*state,uint32_t address,uint32_t netmask);
 static task*dhcp_worker_task;
 static net_device*dhcp_active_device;
 static uint64_t dhcp_next_lease_id;
@@ -390,11 +401,14 @@ static void dhcp_execute_action(dhcp_action*action){
 		}else if(!r)rollback=true;
 		spinlock_unlock(&dhcp_lock);
 		if(rollback)dhcp_lease_expire(action);
-		if(configured)log_info(
-			"%s: DHCP lease %u.%u.%u.%u/%u",address.name,
-			(unsigned)(ntohl(address.address)>>24),(unsigned)((ntohl(address.address)>>16)&0xff),
-			(unsigned)((ntohl(address.address)>>8)&0xff),(unsigned)(ntohl(address.address)&0xff),address.prefix_length
-		);
+		if(configured){
+			log_info(
+				"%s: DHCP lease %u.%u.%u.%u/%u",address.name,
+				(unsigned)(ntohl(address.address)>>24),(unsigned)((ntohl(address.address)>>16)&0xff),
+				(unsigned)((ntohl(address.address)>>8)&0xff),(unsigned)(ntohl(address.address)&0xff),address.prefix_length
+			);
+			dhcp_tell(address.name,"bound",address.address,address.netmask);
+		}
 	}else if(action->type==DHCP_ACTION_RECONFIGURE){
 		r=dhcp_lease_reconfigure(action,&address);
 		spinlock_lock(&dhcp_lock);
@@ -427,13 +441,17 @@ static void dhcp_execute_action(dhcp_action*action){
 		}else if(!r)rollback=true;
 		spinlock_unlock(&dhcp_lock);
 		if(rollback)dhcp_lease_expire(action);
-		if(configured)log_info(
-			"%s: DHCP lease %u.%u.%u.%u/%u",address.name,
-			(unsigned)(ntohl(address.address)>>24),(unsigned)((ntohl(address.address)>>16)&0xff),
-			(unsigned)((ntohl(address.address)>>8)&0xff),(unsigned)(ntohl(address.address)&0xff),address.prefix_length
-		);
+		if(configured){
+			log_info(
+				"%s: DHCP lease %u.%u.%u.%u/%u",address.name,
+				(unsigned)(ntohl(address.address)>>24),(unsigned)((ntohl(address.address)>>16)&0xff),
+				(unsigned)((ntohl(address.address)>>8)&0xff),(unsigned)(ntohl(address.address)&0xff),address.prefix_length
+			);
+			dhcp_tell(address.name,"renewed",address.address,address.netmask);
+		}
 	}else if(action->type==DHCP_ACTION_EXPIRE){
 		dhcp_lease_expire(action);
+		dhcp_tell(action->dev->name,"expired",0,0);
 		spinlock_lock(&dhcp_lock);
 		client=dhcp_find_locked(action->dev);
 		if(client&&client->lease_id==action->lease_id){
@@ -467,6 +485,11 @@ static void dhcp_client_release_owned(dhcp_client*client){
 	client->default_route_owned=false;
 }
 
+static bool dhcp_enabled_locked(uint32_t ifindex){
+	for(size_t i=0;i<dhcp_enabled_count;i++)if(dhcp_enabled[i]==ifindex)return true;
+	return false;
+}
+
 static void dhcp_scan(void){
 	net_device_info*devices=NULL;
 	uint32_t*addresses=NULL;
@@ -492,7 +515,13 @@ static void dhcp_scan(void){
 		net_device*dev;
 		dhcp_client*allocated;
 		ipv4_address_info address;
+		bool enabled;
 		if(devices[i].type!=ARPHRD_ETHER||!(devices[i].flags&NETDEV_F_UP))continue;
+		spinlock_lock(&dhcp_lock);
+		enabled=dhcp_enabled_locked(devices[i].ifindex);
+		spinlock_unlock(&dhcp_lock);
+		// only on what it was asked to run on
+		if(!enabled)continue;
 		dev=netdev_get_by_index(devices[i].ifindex);
 		if(!dev)continue;
 		if(ipv4_address_get(dev,&address)==0){
@@ -527,7 +556,8 @@ static void dhcp_scan(void){
 			at=&(*at)->next;
 			continue;
 		}
-		for(size_t i=0;i<written;i++){
+		// taken off DHCP: it goes, and its lease with it
+		for(size_t i=0;i<written&&dhcp_enabled_locked((*at)->dev->ifindex);i++){
 			bool present;
 			present=devices[i].ifindex==(*at)->dev->ifindex&&devices[i].type==ARPHRD_ETHER;
 			present=present&&(devices[i].flags&NETDEV_F_UP);
@@ -552,6 +582,7 @@ static void dhcp_scan(void){
 	while(removed){
 		dhcp_client*client=removed;
 		removed=removed->next;
+		if(client->address_owned)dhcp_tell(client->dev->name,"released",0,0);
 		dhcp_client_release_owned(client);
 		dhcp_client_free(client);
 	}
@@ -581,6 +612,11 @@ void ipv4_dhcp_device_cleanup(net_device*dev){
 		if(active)task_yield();
 	}while(active);
 	spinlock_lock(&dhcp_lock);
+	// an index a device that comes later may be given, which is not asked for DHCP by this
+	for(size_t i=0;i<dhcp_enabled_count;i++)if(dhcp_enabled[i]==dev->ifindex){
+		dhcp_enabled[i]=dhcp_enabled[--dhcp_enabled_count];
+		break;
+	}
 	for(at=&dhcp_clients;*at;){
 		if((*at)->dev!=dev){
 			at=&(*at)->next;
@@ -637,3 +673,196 @@ static void dhcp_init(void){
 	}
 }
 KERNEL_CONSTRUCTOR(dhcp_init);
+
+/* ---------------------------------------------------------------- control */
+
+/*
+ * On IPCBUS at /kernel/network, root's to change, anyone's to look at:
+ *
+ *   DhcpStart {interface}    DHCP on it, from the next look, a moment away
+ *   DhcpStop {interface}     off it, the lease it had undone
+ *   DhcpStatus               [{interface, state, address, router, dns,
+ *                            lease-left-ms}] for each it is on
+ *   DhcpChanged              a channel: {interface, state, address} as a
+ *                            lease comes, is renewed, or goes
+ */
+
+#define DHCP_BUS_PATH "/kernel/network"
+
+static ipcbus_kchannel*dhcp_changes;
+
+static const char*const dhcp_state_names[]={
+	[DHCP_STATE_INIT]="discovering",[DHCP_STATE_SELECTING]="selecting",
+	[DHCP_STATE_REQUESTING]="requesting",[DHCP_STATE_CONFIGURING]="configuring",
+	[DHCP_STATE_BOUND]="bound",[DHCP_STATE_RENEWING]="renewing",
+	[DHCP_STATE_REBINDING]="rebinding",[DHCP_STATE_RECONFIGURING]="reconfiguring",
+};
+
+// an address in network order as text
+static void dhcp_text(uint32_t address,char*buf,size_t len){
+	uint32_t a=ntohl(address);
+	snprintf(buf,len,"%u.%u.%u.%u",(unsigned)(a>>24),(unsigned)((a>>16)&0xff),(unsigned)((a>>8)&0xff),(unsigned)(a&0xff));
+}
+
+static void dhcp_write_address(ipcbus_writer*w,const char*key,uint32_t address,unsigned prefix){
+	char text[24];
+	if(!address)return;
+	dhcp_text(address,text,sizeof(text));
+	if(prefix<=32)snprintf(text+strlen(text),sizeof(text)-strlen(text),"/%u",prefix);
+	ipcbus_write_key(w,key);
+	ipcbus_write_string(w,text);
+}
+
+static unsigned dhcp_prefix(uint32_t netmask){
+	return (unsigned)__builtin_popcount(netmask);
+}
+
+// a lease came or went on name: whoever listens hears it
+static void dhcp_tell(const char*name,const char*state,uint32_t address,uint32_t netmask){
+	ipcbus_writer w;
+	const void*data;
+	size_t len;
+	if(!dhcp_changes)return;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_map_begin(&w);
+	ipcbus_write_key(&w,"interface");
+	ipcbus_write_string(&w,name);
+	ipcbus_write_key(&w,"state");
+	ipcbus_write_string(&w,state);
+	dhcp_write_address(&w,"address",address,dhcp_prefix(netmask));
+	ipcbus_write_map_end(&w);
+	if(!ipcbus_writer_finish(&w,&data,&len))(void)ipcbus_kchannel_send(dhcp_changes,data,len);
+	ipcbus_writer_fini(&w);
+}
+
+static int dhcp_set_enabled(const char*name,bool on){
+	net_device*dev=netdev_get_by_name(name);
+	int r=0;
+	if(!dev)return ENODEV;
+	spinlock_lock(&dhcp_lock);
+	if(on&&!dhcp_enabled_locked(dev->ifindex)){
+		if(dhcp_enabled_count==DHCP_CLIENT_MAX)r=ENOSPC;
+		else dhcp_enabled[dhcp_enabled_count++]=dev->ifindex;
+	}else if(!on)for(size_t i=0;i<dhcp_enabled_count;i++)if(dhcp_enabled[i]==dev->ifindex){
+		dhcp_enabled[i]=dhcp_enabled[--dhcp_enabled_count];
+		break;
+	}
+	spinlock_unlock(&dhcp_lock);
+	netdev_put(dev);
+	// looked at now, not a second from now
+	if(!r)wait_queue_wake_all(&dhcp_wait);
+	return r;
+}
+
+static const char*dhcp_interface_of(ipcbus_kcall*call){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	if(ipcbus_view_type(request)!=IPCBUS_TYPE_MAP)return NULL;
+	return ipcbus_view_string(ipcbus_view_get(request,"interface"),NULL);
+}
+
+static int dhcp_start_call(ipcbus_kcall*call,void*priv){
+	const char*name=dhcp_interface_of(call);
+	(void)priv;
+	return name?-dhcp_set_enabled(name,true):-EINVAL;
+}
+
+static int dhcp_stop_call(ipcbus_kcall*call,void*priv){
+	const char*name=dhcp_interface_of(call);
+	(void)priv;
+	return name?-dhcp_set_enabled(name,false):-EINVAL;
+}
+
+// what a client was doing, taken under the lock and written without it
+typedef struct dhcp_status{
+	uint32_t ifindex;
+	bool client;
+	dhcp_state state;
+	uint32_t address;
+	uint32_t netmask;
+	uint32_t router;
+	uint32_t dns[DHCP_DNS_MAX];
+	size_t dns_count;
+	uint64_t left;
+}dhcp_status;
+
+static int dhcp_status_call(ipcbus_kcall*call,void*priv){
+	// too large for a stack, and written with nothing locked
+	dhcp_status*status=calloc(DHCP_CLIENT_MAX,sizeof(*status));
+	uint64_t now=timer_read_milliseconds();
+	ipcbus_writer w;
+	const void*data;
+	size_t n=0,len;
+	int r;
+	(void)priv;
+	if(!status)return -ENOMEM;
+	ipcbus_writer_init(&w,NULL,0);
+	spinlock_lock(&dhcp_lock);
+	for(size_t i=0;i<dhcp_enabled_count;i++){
+		dhcp_status*s=&status[n++];
+		dhcp_client*c=NULL;
+		s->ifindex=dhcp_enabled[i];
+		for(dhcp_client*at=dhcp_clients;at&&!c;at=at->next)if(at->dev->ifindex==s->ifindex)c=at;
+		if(!c)continue;
+		s->client=true;
+		s->state=c->state;
+		if(c->state==DHCP_STATE_BOUND||c->state==DHCP_STATE_RENEWING||c->state==DHCP_STATE_REBINDING){
+			s->address=c->offered_address;
+			s->netmask=c->netmask;
+			s->router=c->router;
+			memcpy(s->dns,c->dns,sizeof(s->dns));
+			s->dns_count=c->dns_count;
+			s->left=c->lease_deadline>now?c->lease_deadline-now:0;
+		}
+	}
+	spinlock_unlock(&dhcp_lock);
+	ipcbus_write_array_begin(&w);
+	for(size_t i=0;i<n;i++){
+		dhcp_status*s=&status[i];
+		net_device*dev=netdev_get_by_index(s->ifindex);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"interface");
+		ipcbus_write_string(&w,dev?dev->name:"");
+		if(dev)netdev_put(dev);
+		ipcbus_write_key(&w,"state");
+		// on it, with no client: down, or with an address of its own, which it does not ask over
+		ipcbus_write_string(&w,s->client?dhcp_state_names[s->state]:"waiting");
+		dhcp_write_address(&w,"address",s->address,dhcp_prefix(s->netmask));
+		dhcp_write_address(&w,"router",s->router,33);
+		if(s->dns_count){
+			ipcbus_write_key(&w,"dns");
+			ipcbus_write_array_begin(&w);
+			for(size_t k=0;k<s->dns_count;k++){
+				char text[16];
+				dhcp_text(s->dns[k],text,sizeof(text));
+				ipcbus_write_string(&w,text);
+			}
+			ipcbus_write_array_end(&w);
+		}
+		if(s->address){
+			ipcbus_write_key(&w,"lease-left-ms");
+			ipcbus_write_int(&w,(int64_t)s->left);
+		}
+		ipcbus_write_map_end(&w);
+	}
+	free(status);
+	ipcbus_write_array_end(&w);
+	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
+	ipcbus_writer_fini(&w);
+	return r?-r:(int)n;
+}
+
+static void dhcp_bus_init(void){
+	ipcbus_kmethod*m;
+	int r;
+	if((r=ipcbus_kmethod_create(DHCP_BUS_PATH,"DhcpStart",dhcp_start_call,NULL,&m))||
+		(r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0)))log_error("register %s DhcpStart failed: %s",DHCP_BUS_PATH,strerror(r));
+	if((r=ipcbus_kmethod_create(DHCP_BUS_PATH,"DhcpStop",dhcp_stop_call,NULL,&m))||
+		(r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0)))log_error("register %s DhcpStop failed: %s",DHCP_BUS_PATH,strerror(r));
+	if((r=ipcbus_kmethod_create(DHCP_BUS_PATH,"DhcpStatus",dhcp_status_call,NULL,&m)))
+		log_error("register %s DhcpStatus failed: %s",DHCP_BUS_PATH,strerror(r));
+	if((r=ipcbus_kchannel_create(DHCP_BUS_PATH,"DhcpChanged",&dhcp_changes))){
+		log_error("register %s DhcpChanged failed: %s",DHCP_BUS_PATH,strerror(r));
+		dhcp_changes=NULL;
+	}
+}
+REGISTER_TASK_INIT(dhcp_bus_init);
