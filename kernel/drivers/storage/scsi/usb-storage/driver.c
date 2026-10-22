@@ -134,7 +134,7 @@ static int usb_storage_receive_csw(usb_storage*storage,usb_storage_csw*csw){
 
 static int usb_storage_transport_error(usb_storage*storage,int error){
 	int reset=usb_storage_reset(storage);
-	if(reset)log_warn("USB Mass Storage reset recovery failed: %s",strerror(reset));
+	if(reset)log_warn("USB Mass Storage reset recovery after %s failed: %s",strerror(error),strerror(reset));
 	return error;
 }
 
@@ -173,9 +173,12 @@ static int usb_storage_transport(usb_storage*storage,scsi_command*command,bool*c
 	if(usb_get_le32(&csw.signature)!=USB_STORAGE_CSW_SIGNATURE||usb_get_le32(&csw.tag)!=tag)
 		return usb_storage_transport_error(storage,EPROTO);
 	residue=usb_get_le32(&csw.residue);
-	if(residue>command->data_len||actual>command->data_len||actual+residue!=command->data_len)
+	if(residue>command->data_len||actual>command->data_len)
 		return usb_storage_transport_error(storage,EPROTO);
-	command->resid=residue;
+	/* As Linux does: a device may pad a short reply out to the length asked
+	 * for and report the shortfall only in the residue, so the larger of the
+	 * two counts. */
+	command->resid=MAX((size_t)residue,command->data_len-actual);
 	switch(csw.status){
 		case USB_STORAGE_CSW_PASSED:
 			if(data_error)return usb_storage_transport_error(storage,data_error);

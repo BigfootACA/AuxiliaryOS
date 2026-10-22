@@ -134,13 +134,20 @@ int usb_set_configuration(usb_device*udev,uint8_t configuration){
 	return r;
 }
 
+/*
+ * A transfer like any other, so it holds the device as a submitter: that keeps
+ * the configuration from changing under the lookup, and unlike the
+ * configuration guard it works from a probe and beside other transfers, where
+ * a driver recovering from a stall needs it.
+ */
 int usb_clear_halt(usb_device*udev,uint8_t endpoint){
+	usb_hcd*hcd;
 	int r;
 	if(unlikely(!udev||(endpoint&~(USB_DIR_IN|USB_ENDPOINT_NUMBER_MASK))))RET(EINVAL);
-	if(unlikely((r=usb_device_begin_configuration(udev,NULL))!=0))return r;
+	if(unlikely((r=usb_hcd_acquire_device(udev,&hcd))!=0))return r;
 	if(!udev->configuration_value)r=ESRCH;
 	else if(!usb_find_endpoint(udev,endpoint))r=ENOENT;
 	else r=usb_control_msg(udev,USB_DIR_OUT|USB_TYPE_STANDARD|USB_RECIP_ENDPOINT,USB_REQ_CLEAR_FEATURE,USB_ENDPOINT_HALT,endpoint,NULL,0,NULL);
-	usb_device_end_configuration(udev);
+	usb_hcd_release_device(hcd,udev);
 	return r;
 }
