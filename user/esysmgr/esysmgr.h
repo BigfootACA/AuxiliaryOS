@@ -251,6 +251,8 @@ struct unit{
 	uint64_t active_enter,inactive_enter;
 	// asked to be up, and kept so by restarts
 	bool wanted;
+	// asked to stop, not by its own end nor a restart, since it was last asked to start
+	bool stop_asked;
 	// stopping as part of a restart, or asked to start while stopping
 	bool restart_after_stop;
 	// the walk of marks that last marked it to stop, how and how deep: once is enough in one walk
@@ -323,6 +325,8 @@ extern void unit_apply_pending(unit*u);
 extern size_t unit_deps(const unit*u,dep_kind kind,bool reverse,unit**out,size_t cap);
 // units or dependencies were added or taken away: the index is built again when next used
 extern void unit_index_invalidate(void);
+// new forms put in place leave the index be while held, the holder making it dirty after
+extern void unit_index_hold(bool hold);
 // a unit changed status: to whoever listens
 extern void (*unit_on_change)(unit*u);
 
@@ -400,6 +404,8 @@ typedef void(*bus_dhcp_fn)(const char*interface,const char*state);
 extern void bus_on_dhcp(bus_dhcp_fn fn);
 // the kernel holds a DHCP lease on interface now
 extern bool bus_dhcp_bound(const char*interface);
+// whether DHCP runs on interface at all, bound or not yet
+extern bool bus_dhcp_on(const char*interface);
 
 // cgroup.c: a unit's control group and what is in it
 typedef struct cgroup_watch cgroup_watch;

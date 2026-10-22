@@ -321,7 +321,8 @@ static void activations_settle(unit*u){
 		activation*a=container_of(l,activation,node);
 		next=list_next(l);
 		if(strcmp(a->unit,name))continue;
-		if(u->result==RES_SUCCESS&&u->loaded&&a->again<ACTIVATION_AGAIN_MAX){
+		// stopped as asked, by Stop or as what it requires went: not started again behind whoever asked it
+		if(u->result==RES_SUCCESS&&u->loaded&&!u->stop_asked&&a->again<ACTIVATION_AGAIN_MAX){
 			a->again++;
 			again=true;
 			continue;
@@ -667,6 +668,18 @@ void bus_on_dhcp(bus_dhcp_fn fn){
 	dhcp_hook=fn;
 	if(bus>=0&&sub<0&&(sub=ipcbus_subscribe(bus,"/kernel/network","DhcpChanged",on_dhcp_changed,NULL))<0)
 		mgr_log(LOG_WARN,"cannot hear of DHCP leases: %s",strerror(errno));
+}
+
+bool bus_dhcp_on(const char*interface){
+	ipcbus_result res={0};
+	bool on=false;
+	if(bus<0||ipcbus_call_method(bus,"/kernel/network","DhcpStatus",NULL,&res)<0)return false;
+	if(res.status>=0)for(size_t i=0,n=ipcbus_view_count(res.value);i<n&&!on;i++){
+		const char*name=ipcbus_view_string(ipcbus_view_get(ipcbus_view_at(res.value,i),"interface"),NULL);
+		on=name&&!strcmp(name,interface);
+	}
+	ipcbus_result_release(bus,&res);
+	return on;
 }
 
 bool bus_dhcp_bound(const char*interface){

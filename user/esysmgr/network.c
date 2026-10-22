@@ -86,6 +86,8 @@ typedef struct net{
 	// of those, the addresses and routes it added itself: one there already is another's, left alone
 	struct added*added;
 	size_t nadded,added_cap;
+	// of those, the ones it started DHCP on, which was not on there before: another's it does not stop
+	char**dhcp_started;
 	bool waiting;
 }net;
 
@@ -106,6 +108,7 @@ static void net_free(unit*u){
 	strv_free(n->dns);
 	strv_free(n->search);
 	strv_free(n->applied);
+	strv_free(n->dhcp_started);
 	free(n->added);
 	free(n);
 	u->data=NULL;
@@ -506,6 +509,16 @@ static bool dhcp_shared(unit*u,const char*name){
 	return false;
 }
 
+// whether DHCP on name was started by a network unit, not by someone else
+static bool dhcp_ours(const char*name){
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*o=container_of(l,unit,node);
+		net*n;
+		if(o->type==UNIT_NETWORK&&(n=NET(o))&&strv_has(n->dhcp_started,name))return true;
+	}
+	return false;
+}
+
 // one it added on name, kept to take away again; false when out of memory
 static bool note_added(net*n,const char*name,bool route,size_t index){
 	if(n->nadded==n->added_cap){
@@ -531,7 +544,7 @@ static void undo(unit*u,const char*name){
 		if(a->route)(void)route_set(name,&n->routes[a->index],false);
 		else (void)address_set(name,&n->addresses[a->index],false);
 	}
-	if(n->dhcp&&!dhcp_shared(u,name)&&(r=bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name)))
+	if(strv_has(n->dhcp_started,name)&&!dhcp_shared(u,name)&&(r=bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name)))
 		mgr_log(LOG_WARN,"%s: %s: cannot stop DHCP: %s",u->name,name,strerror(r));
 }
 
@@ -567,9 +580,22 @@ static int apply(unit*u,const char*name){
 			return r;
 		}
 	}
-	if(n->dhcp&&(r=bus_kernel_call(KERNEL_NETWORK,"DhcpStart","interface",name))){
-		unit_set_reason(u,"%s: cannot start DHCP: %s",name,strerror(r));
-		return r;
+	if(n->dhcp){
+		/*
+		 * On there already, as one started by hand: another's, left on when
+		 * this stops. One another network unit started is theirs together,
+		 * stopped by whichever of them stops last.
+		 */
+		bool on=bus_dhcp_on(name)&&!dhcp_ours(name);
+		if((r=bus_kernel_call(KERNEL_NETWORK,"DhcpStart","interface",name))){
+			unit_set_reason(u,"%s: cannot start DHCP: %s",name,strerror(r));
+			return r;
+		}
+		if(!on&&!(n->dhcp_started=strv_add(n->dhcp_started,name))){
+			(void)bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name);
+			unit_set_reason(u,"%s: out of memory",name);
+			return ENOMEM;
+		}
 	}
 	return 0;
 }
@@ -579,6 +605,8 @@ static void undo_all(unit*u){
 	for(size_t i=0;n->applied&&n->applied[i];i++)undo(u,n->applied[i]);
 	strv_free(n->applied);
 	n->applied=NULL;
+	strv_free(n->dhcp_started);
+	n->dhcp_started=NULL;
 	n->nadded=0;
 }
 

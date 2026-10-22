@@ -542,6 +542,7 @@ static void commit(loading*ld){
 	free_deps(&deps,NULL);
 	deps=ld->deps;
 	ld->deps=(list_queue)list_queue_initiator;
+	unit_index_hold(true);
 	while((l=list_queue_pop(&ld->units))){
 		unit*fresh=container_of(l,unit,node),*u=unit_find(fresh->name);
 		// down, or waiting to start with nothing begun: what it would start as may change now
@@ -588,6 +589,7 @@ static void commit(loading*ld){
 	 * every unit there was by name, while built again for each unit added
 	 * it would be built a thousand times for a thousand.
 	 */
+	unit_index_hold(false);
 	unit_index_invalidate();
 	/*
 	 * A socket looks again at whether to listen: its service may have gone

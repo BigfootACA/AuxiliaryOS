@@ -12,8 +12,11 @@
  * The usual flags among the options, as ro, nosuid, nodev, noexec or
  * relatime, become mount flags; the rest go to the file system as data.
  * What the kernel does not do of them it refuses when the unit starts.
- * Mounting and unmounting are one call each, done at once, so a mount is
- * running as soon as it is started and gone as soon as it is stopped.
+ * Mounting, with the target made first, and unmounting are each done by a
+ * child, so a file system that does not answer never holds the manager
+ * still: a mount is running once its child mounted it, and down once its
+ * child unmounted it. A stop longer than the unit's stopping timeout
+ * leaves the child where it hangs and detaches the mount, lazily.
  */
 #include<errno.h>
 #include<signal.h>
@@ -47,6 +50,13 @@ typedef struct mnt{
 	 */
 	pid_t helper;
 	bool unmounting,stop_due;
+	/*
+	 * A stop that took longer than the unit's timeout_stop: the helper,
+	 * stuck where a kill does not reach, is left be, and what is mounted
+	 * is detached, lazily, by another.
+	 */
+	mgr_timer stop_timer;
+	bool detaching;
 }mnt;
 
 #define MNT(u) ((mnt*)(u)->data)
@@ -54,6 +64,7 @@ typedef struct mnt{
 static void mount_free(unit*u){
 	mnt*m=MNT(u);
 	if(!m)return;
+	timer_cancel(&m->stop_timer);
 	free(m->source);
 	free(m->target);
 	free(m->fstype);
@@ -222,29 +233,67 @@ static int mount_parse(unit*u,const cfg*c,char*error,size_t len){
 
 static void helper_done(void*ctx,pid_t pid,int status);
 
-// a child doing what call does, which it ends with as an errno, 0 for done; 0 or why it could not start
-static int run_helper(unit*u,bool unmounting){
+/*
+ * A child mounting, unmounting, or with detach unmounting lazily, which
+ * it ends with as an errno, 0 for done; 0 or why it could not start. It
+ * holds nothing of the manager's, and makes the target itself, as making
+ * it may hang as mounting may. Told of its end by the unit's name, as one
+ * given up on may end long after its unit is gone.
+ */
+static int run_helper(unit*u,bool unmounting,bool detach){
 	mnt*m=MNT(u);
-	pid_t pid=fork();
-	if(pid<0)return errno;
+	char*name=strdup(u->name);
+	pid_t pid;
+	if(!name||(pid=fork())<0){
+		free(name);
+		return ENOMEM;
+	}
 	if(!pid){
 		int r=0;
+		for(int fd=3;fd<4096;fd++)(void)close(fd);
 		// a bind takes no type, but the call wants one there; the unmount takes no flags but none
-		if(unmounting?umount2(m->target,0)<0:mount(m->source,m->target,m->fstype?:"none",m->flags,m->data)<0)r=errno;
+		if(unmounting)r=umount2(m->target,detach?MNT_DETACH:0)<0?errno:0;
+		else if(!(r=mkdir_p(m->target,0755)))r=mount(m->source,m->target,m->fstype?:"none",m->flags,m->data)<0?errno:0;
 		_exit(r&0xff);
 	}
 	m->helper=pid;
 	m->unmounting=unmounting;
-	child_watch(pid,helper_done,u);
+	m->detaching=detach;
+	child_watch(pid,helper_done,name);
 	return 0;
+}
+
+// the stop took too long: whatever is stuck is left, and what is mounted detached
+static void stop_fire(mgr_timer*t){
+	unit*u=t->ctx;
+	mnt*m=MNT(u);
+	int r;
+	if(!m->helper||m->detaching)return;
+	mgr_log(LOG_WARN,"%s: %s did not let go of %s in time, detaching it",u->name,m->unmounting?"unmounting":"mounting",m->target);
+	(void)kill(m->helper,SIGKILL);
+	m->stop_due=false;
+	if((r=run_helper(u,true,true))){
+		m->helper=0;
+		unit_set_stopped(u,RES_FAILED,"its unmount did not end, and could not be detached");
+	}
+}
+
+static void stop_timer_arm(unit*u){
+	mnt*m=MNT(u);
+	m->stop_timer.fn=stop_fire;
+	m->stop_timer.ctx=u;
+	if(u->timeout_stop)timer_arm_in(&m->stop_timer,u->timeout_stop);
 }
 
 static void unmount_done(unit*u,int r){
 	mnt*m=MNT(u);
 	char reason[256];
+	timer_cancel(&m->stop_timer);
 	// not a mount point any more: gone already, by someone else
 	if(!r||r==EINVAL||r==ENOENT){
-		unit_set_stopped(u,RES_SUCCESS,NULL);
+		// detached for want of an unmount that ended: down, but not well
+		if(m->detaching)unit_set_stopped(u,RES_FAILED,"its unmount did not end in time; it was detached");
+		else unit_set_stopped(u,RES_SUCCESS,NULL);
 		return;
 	}
 	snprintf(reason,sizeof(reason),"cannot unmount %s: %s",m->target,strerror(r));
@@ -252,13 +301,17 @@ static void unmount_done(unit*u,int r){
 	unit_set_stopped(u,RES_FAILED,reason);
 }
 
+static void shown_options(const char*options,char*out,size_t len);
+
 static void mount_done(unit*u,int r){
 	mnt*m=MNT(u);
 	if(r){
 		// which of what it asked for the kernel does not do, it does not say
 		const char*why=r==EOPNOTSUPP?"the kernel does not do some of its options":strerror(r);
-		char reason[640];
-		if(m->data)snprintf(reason,sizeof(reason),"mounting %s on %s with %s: %s",m->source,m->target,m->data,why);
+		char reason[640],options[256];
+		// as anyone may see them: a reason is told to whoever asks, and logged
+		if(m->data)shown_options(m->data,options,sizeof(options));
+		if(m->data)snprintf(reason,sizeof(reason),"mounting %s on %s with %s: %s",m->source,m->target,options,why);
 		else snprintf(reason,sizeof(reason),"mounting %s on %s: %s",m->source,m->target,why);
 		unit_set_stopped(u,RES_FAILED,reason);
 		return;
@@ -267,18 +320,21 @@ static void mount_done(unit*u,int r){
 	if(m->stop_due){
 		// stopped while it mounted: unmounted now it has
 		m->stop_due=false;
-		if((r=run_helper(u,true)))unmount_done(u,r);
+		if((r=run_helper(u,true,false)))unmount_done(u,r);
 		return;
 	}
 	unit_set_active(u,STAT_RUNNING);
 }
 
 static void helper_done(void*ctx,pid_t pid,int status){
-	unit*u=ctx;
-	mnt*m=MNT(u);
+	char*name=ctx;
+	unit*u=unit_find(name);
+	mnt*m=u&&u->type==UNIT_MOUNT?MNT(u):NULL;
 	// killed, as a stop does to one that hangs: it did not get done
 	int r=WIFEXITED(status)?WEXITSTATUS(status):EINTR;
-	(void)pid;
+	free(name);
+	// one given up on, or of a unit gone or loaded anew since, ends to nobody
+	if(!m||m->helper!=pid)return;
 	m->helper=0;
 	if(m->unmounting)unmount_done(u,r);
 	else if(r&&m->stop_due){
@@ -290,8 +346,11 @@ static void helper_done(void*ctx,pid_t pid,int status){
 		 * began, so what is there now is its own, and is unmounted.
 		 */
 		if(mounted_at(m->target,source,sizeof(source),fstype,sizeof(fstype))){
-			if((r=run_helper(u,true)))unmount_done(u,r);
-		}else unit_set_stopped(u,RES_SUCCESS,NULL);
+			if((r=run_helper(u,true,false)))unmount_done(u,r);
+		}else{
+			timer_cancel(&m->stop_timer);
+			unit_set_stopped(u,RES_SUCCESS,NULL);
+		}
 	}else mount_done(u,r);
 }
 
@@ -317,18 +376,16 @@ static int mount_start(unit*u){
 	}
 	m->left=false;
 	m->stop_due=false;
-	if((r=mkdir_p(m->target,0755))){
-		unit_set_reason(u,"cannot make %s: %s",m->target,strerror(r));
-		return r;
-	}
-	// running once the helper says it is mounted
-	if((r=run_helper(u,false)))unit_set_reason(u,"cannot mount %s: %s",m->target,strerror(r));
+	// running once the helper says it is mounted, the target made by it
+	if((r=run_helper(u,false,false)))unit_set_reason(u,"cannot mount %s: %s",m->target,strerror(r));
 	return r;
 }
 
 static void mount_stop(unit*u){
 	mnt*m=MNT(u);
 	int r;
+	// however it goes, it goes within timeout_stop
+	stop_timer_arm(u);
 	if(m->helper){
 		/*
 		 * Still mounting, perhaps stuck there: told to give up, and
@@ -341,7 +398,7 @@ static void mount_stop(unit*u){
 		}
 		return;
 	}
-	if((r=run_helper(u,true)))unmount_done(u,r);
+	if((r=run_helper(u,true,false)))unmount_done(u,r);
 }
 
 /*

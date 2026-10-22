@@ -75,12 +75,14 @@ static void get_field(const char*name,const char*field,char*out,size_t len){
 	ipcbus_result res={0};
 	const char*s=NULL;
 	int64_t n;
+	bool b;
 	out[0]=0;
 	ipcbus_value_set(args,"name",ipcbus_value_string(name));
 	if(!ipcbus_call_method(bus,MGR,"Get",args,&res)){
 		ipcbus_view v=ipcbus_view_get(res.value,field);
 		if((s=ipcbus_view_string(v,NULL)))snprintf(out,len,"%s",s);
 		else if(ipcbus_view_int(v,&n))snprintf(out,len,"%lld",(long long)n);
+		else if(ipcbus_view_bool(v,&b))snprintf(out,len,"%s",b?"true":"false");
 		else if(v.at&&ipcbus_view_count(v))snprintf(out,len,"%zu",ipcbus_view_count(v));
 	}
 	ipcbus_result_release(bus,&res);
@@ -209,6 +211,11 @@ static void test_restart_limit(void){
 	sleep_ms(1500);
 	check(reaches("test-crash","stopped",3000)&&field_is("test-crash","result","failed")&&field_has("test-crash","reason","given up"),
 		"is restarted as often as its limit says, then given up on");
+	// one that never ran, for what it requires: no run ended, and its reason stays its own
+	check(!call("Start","test-requires-gone"),"a service that requires what there is not");
+	sleep_ms(500);
+	check(reaches("test-requires-gone","stopped",1000)&&field_is("test-requires-gone","restarting","false")&&
+		field_has("test-requires-gone","reason","which there is not"),"fails without being restarted, saying why");
 }
 
 static void test_once(void){

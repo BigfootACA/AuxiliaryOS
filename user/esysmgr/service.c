@@ -683,8 +683,10 @@ static void on_log(void*ctx,uint32_t ev){
 	unit*u=ctx;
 	service*s=SVC(u);
 	ssize_t n;
+	// so much at a time: one writing faster than this reads would else keep the loop here for good
+	unsigned reads=16;
 	(void)ev;
-	while((n=read(s->log_read,s->log_buf+s->log_len,sizeof(s->log_buf)-s->log_len))>0){
+	while(reads--&&(n=read(s->log_read,s->log_buf+s->log_len,sizeof(s->log_buf)-s->log_len))>0){
 		size_t start=0;
 		s->log_len+=(size_t)n;
 		for(size_t i=0;i<s->log_len;i++)if(s->log_buf[i]=='\n'){

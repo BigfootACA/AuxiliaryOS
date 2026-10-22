@@ -1,0 +1,15 @@
+name: test-requires-gone
+type: service
+description: Requires what there is not, and would be restarted on failure were it ever run
+requires:
+  - test-there-is-no-such-unit
+restart:
+  mode: failed
+  delay: 0.1
+  limit: 2
+  interval: 30
+service:
+  mode: foreground
+  actions:
+    start:
+      command: /bin/sleep 1000

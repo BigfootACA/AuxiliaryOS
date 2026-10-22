@@ -91,6 +91,17 @@ void unit_index_invalidate(void){
 	index_dirty=true;
 }
 
+/*
+ * While held, a new form put in place leaves the index as it is, for the
+ * one who holds it to make dirty once at the end: a reload putting
+ * hundreds in place would else have it built again for each.
+ */
+static bool index_held;
+
+void unit_index_hold(bool hold){
+	index_held=hold;
+}
+
 static size_t name_hash(const char*s){
 	size_t h=5381;
 	while(*s)h=h*33^(unsigned char)*s++;
@@ -300,7 +311,10 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth){
 	 * waiting, or comes back as its restart policy already has it coming.
 	 */
 	if((flags&FLAG_RESTART)&&(u->status==STAT_START_WAITING||u->status==STAT_STOPPED))return;
-	if(!(flags&FLAG_RESTART))u->wanted=false;
+	if(!(flags&FLAG_RESTART)){
+		u->wanted=false;
+		u->stop_asked=true;
+	}
 	if(u->restarting){
 		u->restarting=false;
 		timer_cancel(&u->restart_timer);
@@ -338,9 +352,16 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth){
 
 static void mark_start(unit*u,unsigned depth){
 	if(depth>64)return;
+	/*
+	 * Ending the system, nothing but an action starts, not even as what
+	 * another action requires or wants: nothing would stop it again, and
+	 * the end would wait on it until its deadline.
+	 */
+	if(shutting_down()&&u->type!=UNIT_ACTION)return;
 	walk_begin(depth);
 	u->stop_walk=0;
 	u->wanted=true;
+	u->stop_asked=false;
 	if(u->status==STAT_STOP_WAITING||u->status==STAT_STOPPING){
 		// up again once it is down
 		u->restart_after_stop=true;
@@ -742,7 +763,13 @@ void unit_set_stopped(unit*u,unit_result result,const char*reason){
 	 * asked for meanwhile, restarting for its restart policy.
 	 */
 	again_start=again_start&&u->loaded&&!shutting_down();
-	restart=!again_start&&u->wanted&&u->loaded&&!shutting_down()&&restart_due(u,u->result);
+	/*
+	 * One that never began, as what it requires failed or its conditions
+	 * do not hold, is no run that ended: its restart policy is not for it,
+	 * as systemd's Restart= is not, and starting it again and again would
+	 * only start what it requires again with it, its own reason lost.
+	 */
+	restart=!again_start&&u->status!=STAT_START_WAITING&&u->wanted&&u->loaded&&!shutting_down()&&restart_due(u,u->result);
 	u->restart_after_stop=again_start;
 	u->restarting=restart;
 	// and that, coming back by neither, it is no longer wanted
@@ -872,7 +899,7 @@ void unit_apply_pending(unit*u){
 	u->install_required_by=fresh->install_required_by;
 	u->data=fresh->data;
 	// what the index makes of the definition, as a socket's service coming after it, is made again
-	unit_index_invalidate();
+	if(!index_held)unit_index_invalidate();
 	// the definition is u's now: free only the shell
 	free(fresh->name);
 	free(fresh->reason);
