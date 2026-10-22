@@ -26,7 +26,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/kernel.h>
 #include<kernel/soc/qcom/llcc.h>
-#include<kernel/task/handoff.h>
+#include<kernel/task/wait-event.h>
 #include<platform.h>
 
 #define LLCC_EDAC_TRP_SYN_REGS             6U
@@ -310,20 +310,24 @@ static bool llcc_edac_irq(unsigned irq,void*arg){
 	return llcc_edac_check(arg);
 }
 
+static bool llcc_edac_stopping(qcom_llcc_edac*edac){
+	return __atomic_load_n(&edac->stopping,__ATOMIC_ACQUIRE);
+}
+
 static int llcc_edac_poll(void*arg){
 	qcom_llcc_edac*edac=arg;
-	uintn_t flags=spinlock_lock_irqsave(&edac->state_lock);
-	while(!edac->stopping){
-		// where a handoff can freeze it; its time up is the usual way out, not an error
-		int r=sched_handoff_wait(&edac->poll_wait,&edac->state_lock,&flags,LLCC_EDAC_POLL_MS);
-		if(edac->stopping)break;
-		spinlock_unlock_irqrestore(&edac->state_lock,flags);
+	while(!llcc_edac_stopping(edac)){
+		/*
+		 * A prepared wait, which a handoff freezes, as the watchdog's is,
+		 * rather than a timed sched_handoff_wait in a loop; its time up is
+		 * the usual way out, not an error.
+		 */
+		int r=wait_event_timeout(&edac->poll_wait,llcc_edac_stopping(edac),LLCC_EDAC_POLL_MS);
+		if(llcc_edac_stopping(edac))break;
 		// a wait that could not be had at all, as before the scheduler runs: not a spin
 		if(r&&r!=ETIMEDOUT&&r!=EINTR)task_msleep(LLCC_EDAC_POLL_MS);
 		(void)llcc_edac_check(edac);
-		flags=spinlock_lock_irqsave(&edac->state_lock);
 	}
-	spinlock_unlock_irqrestore(&edac->state_lock,flags);
 	return 0;
 }
 

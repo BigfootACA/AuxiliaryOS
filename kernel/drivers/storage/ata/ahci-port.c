@@ -75,11 +75,13 @@ static int port_start(ahci_port*p){
 }
 
 /*
- * As sata_link_debounce: a port whose detection stays at "no device" for
- * 100 ms has nothing on it, rather than every empty port costing a second.
+ * As sata_link_resume and sata_link_debounce: past the 200 ms a PHY may
+ * take to see a device at all, a port whose detection stays at "no device"
+ * for 100 ms has nothing on it, rather than every empty port costing a
+ * second.
  */
 static int wait_link(ahci_port*p){
-	uint64_t now=timer_read_milliseconds(),deadline=now+1000,changed=now;
+	uint64_t now=timer_read_milliseconds(),start=now,deadline=now+1000,changed=now;
 	unsigned spins=10000000;
 	uint32_t last_det=UINT32_MAX;
 	for(;;){
@@ -89,7 +91,7 @@ static int wait_link(ahci_port*p){
 		if(timer_is_initialized()){
 			now=timer_read_milliseconds();
 			if(det!=last_det)last_det=det,changed=now;
-			else if(det==0&&now-changed>=100)return ENODEV;
+			else if(det==0&&now-changed>=100&&now-start>=200)return ENODEV;
 			if(now>=deadline)RET(ENODEV);
 		}else if(!--spins)RET(ENODEV);
 		cpu_relax();

@@ -550,6 +550,11 @@ static void vballoon_remove(virtio_device*vdev){
 	if(b->stats_queue)virtio_queue_delete(b->stats_queue);
 	if(b->deflate)virtio_queue_delete(b->deflate);
 	if(b->inflate)virtio_queue_delete(b->inflate);
+	/*
+	 * Once more with the device quiet: an interrupt that looked at stopping
+	 * before it was set may have queued it after the first cancel.
+	 */
+	(void)cancel_delayed_work_sync(&b->work);
 	vdev->driver_data=NULL;
 	free(b);
 }

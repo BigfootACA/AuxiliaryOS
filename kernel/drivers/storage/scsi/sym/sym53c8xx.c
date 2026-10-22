@@ -100,8 +100,13 @@ static int sym_wait_script(sym_host*host){
 		uint8_t dstat=sym_read8(host,SYM_REG_DSTAT);
 		uint16_t sist=sym_read16(host,SYM_REG_SIST);
 		if(dstat&(SYM_DSTAT_SIR|SYM_DSTAT_BF|SYM_DSTAT_ABRT|SYM_DSTAT_IID)){
-			// ENXIO: no target answered, and the script stopped where it should, leaving the chip idle
-			if(dstat&SYM_DSTAT_SIR)return sym_read8(host,SYM_REG_DSPS)==SYM_SCRIPT_SELECT_FAIL?ENXIO:0;
+			/*
+			 * The selection's alternate path: the chip was selected or
+			 * reselected before it won the bus, and is connected to that,
+			 * which only a reset undoes. No target answering is a selection
+			 * timeout, below.
+			 */
+			if(dstat&SYM_DSTAT_SIR)return sym_read8(host,SYM_REG_DSPS)==SYM_SCRIPT_SELECT_FAIL?ENODEV:0;
 			return EIO;
 		}
 		if(sist&(SYM_SIST_STO|SYM_SIST_UDC))return ENODEV;
@@ -219,9 +224,8 @@ static int sym_queuecommand(scsi_command*command){
 		command->resid=command->data_len;
 		/* A reset of the chip resets the targets too, each of which then
 		 * fails its next command with a unit attention; only a script that
-		 * did not finish needs one. */
-		if(r==ENXIO)r=ENODEV;
-		else sym_abort(host);
+		 * did not finish needs one, as here. */
+		sym_abort(host);
 	}
 unmap:
 	if(command->data_len)dma_unmap_single(host->dma_dev,data_dma,command->data_len,direction);

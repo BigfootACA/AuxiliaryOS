@@ -465,6 +465,8 @@ static void virtio_mem_remove(virtio_device*vdev){
 		virtio_queue_delete(m->vq);
 		m->vq=NULL;
 	}
+	// once more with the device quiet, after a config change that looked at stopping before it was set
+	(void)cancel_delayed_work_sync(&m->work);
 	vdev->driver_data=NULL;
 	free(m);
 }

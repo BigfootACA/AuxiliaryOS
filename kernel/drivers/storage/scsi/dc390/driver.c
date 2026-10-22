@@ -258,7 +258,14 @@ static int dc390_queuecommand(scsi_command*command){
 			r=dc390_finish_status(host,command);
 			if(!r)command->resid=command->data_len-offset;
 			dc390_write8(host,DC390_SCSI_COMMAND,DC390_COMMAND_COMPLETE);
-			goto done;
+			/*
+			 * Ended as the bus has it, whatever its status: a CHECK CONDITION
+			 * keeps its sense for the REQUEST SENSE that follows, which a bus
+			 * reset here would replace with a unit attention of its own.
+			 */
+			command->result=r;
+			mutex_unlock(&host->command_lock);
+			return 0;
 		}
 		if(phase==DC390_PHASE_MESSAGE_OUT){
 			dc390_clear_fifo(host);
