@@ -115,6 +115,18 @@
 #define SHELL_WORKAREA_RETRY_MS 250U
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
+/* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
+#define SHELL_WM_FALLBACK_MS 2000U
+#define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
+
+/* What the manager's change notices tell each of the shell's pollers to look at again. */
+typedef enum shell_wm_watch{
+	SHELL_WM_WATCH_DOCK=1U<<0,
+	SHELL_WM_WATCH_TASKS=1U<<1,
+	SHELL_WM_WATCH_LAUNCHER=1U<<2,
+	SHELL_WM_WATCH_PREFS=1U<<3,
+	SHELL_WM_WATCH_ALL=(1U<<4)-1U,
+}shell_wm_watch;
 
 typedef enum shell_mode_kind{
 	SHELL_MODE_AUTO,
@@ -295,8 +307,15 @@ typedef struct shell_state{
 	bool dock_occluded;
 	uint64_t dock_poll_after_ms;
 	uint64_t launcher_poll_after_ms;
+	uint64_t tasks_poll_after_ms;
+	uint64_t prefs_poll_after_ms;
 	uint32_t launcher_requests_seen;
 	bool launcher_requests_valid;
+	/* The subscription to the manager's change notices, and the shell_wm_watch bits they set. */
+	int wm_watch_fd;
+	bool wm_watching;
+	uint32_t wm_watch_pending;
+	uint64_t wm_watch_retry_ms;
 	shell_icon_slot icons[SHELL_ICON_CACHE_ENTRIES];
 	size_t icon_count;
 	uint64_t workarea_retry_after_ms;
@@ -1445,13 +1464,52 @@ static void shell_publish_workarea(shell_state*state,bool force){
  * space for itself and hides until the window is restored. The workarea is
  * republished either way, which is what makes the window grow over it.
  */
+/*
+ * Keep a subscription to the manager's change notices and hand what arrives
+ * to the pollers that care. Until one is open they keep their own pace.
+ */
+static void shell_watch_wm(shell_state*state,uint64_t now){
+	uint32_t changes=0;
+	if(!state->wm_watching){
+		int fd;
+		if(state->wm_watch_retry_ms&&now<state->wm_watch_retry_ms)return;
+		state->wm_watch_retry_ms=now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+		if((fd=gui_wm_client_subscribe(state->socket_path))<0)return;
+		state->wm_watch_fd=fd,state->wm_watching=true;
+		/* Nothing says what changed before the subscription; look at everything once. */
+		state->wm_watch_pending=SHELL_WM_WATCH_ALL;
+	}
+	if(gui_wm_client_read_changes(state->wm_watch_fd,&changes)<0){
+		(void)close(state->wm_watch_fd);
+		state->wm_watching=false;
+		state->wm_watch_pending=SHELL_WM_WATCH_ALL;
+		return;
+	}
+	if(changes&WM_CHANGE_WINDOWS)state->wm_watch_pending|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
+	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
+	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
+}
+
+/*
+ * Whether a poller asks the manager now: when a notice said so or now and then
+ * in case one went astray, and at the poller's own pace while unsubscribed.
+ */
+static bool shell_wm_due(
+	shell_state*state,uint32_t watch,uint64_t now,uint64_t*after,uint64_t pace_ms
+){
+	bool told=state->wm_watching&&(state->wm_watch_pending&watch);
+	if(!told&&*after&&now<*after)return false;
+	state->wm_watch_pending&=~watch;
+	*after=now+(state->wm_watching?SHELL_WM_FALLBACK_MS:pace_ms);
+	return true;
+}
+
 static void shell_update_dock_occlusion(shell_state*state,uint64_t now){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
 	bool occluded=false;
 	if(!state||state->ui_mode!=SHELL_MODE_DESKTOP)return;
-	if(state->dock_poll_after_ms&&now<state->dock_poll_after_ms)return;
-	state->dock_poll_after_ms=now+SHELL_DOCK_POLL_MS;
+	if(!shell_wm_due(state,SHELL_WM_WATCH_DOCK,now,&state->dock_poll_after_ms,SHELL_DOCK_POLL_MS))return;
 	if(shell_list_windows(state->socket_path,&windows,&count)==0){
 		uint32_t desktop=shell_active_desktop_id(state);
 		count=shell_filter_task_windows(windows,count,desktop);
@@ -1547,14 +1605,15 @@ static const lv_image_dsc_t*shell_program_icon(
 
 /*
  * The launcher shortcut is pressed over whatever window has focus, so the
- * manager counts it and the shell picks the count up here. Polling is what the
- * shell already does for the work area and the dock; this adds one more.
+ * manager counts it, says so on the subscription, and the shell picks the
+ * count up here.
  */
 static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 	uint32_t requests=0;
 	if(!state||!state->window)return;
-	if(state->launcher_poll_after_ms&&now<state->launcher_poll_after_ms)return;
-	state->launcher_poll_after_ms=now+SHELL_LAUNCHER_POLL_MS;
+	if(!shell_wm_due(
+		state,SHELL_WM_WATCH_LAUNCHER,now,&state->launcher_poll_after_ms,SHELL_LAUNCHER_POLL_MS
+	))return;
 	if(gui_wm_client_activity_status(
 		state->socket_path,NULL,&requests
 	)<0)return;
@@ -6125,6 +6184,7 @@ int main(int argc,char**argv){
 		}
 		ms=shell_now_ms();
 		aux_lv_tick(16);
+		shell_watch_wm(&shell_main,ms);
 		shell_publish_workarea(&shell_main,false);
 		shell_update_dock_occlusion(&shell_main,ms);
 		shell_poll_launcher_requests(&shell_main,ms);
@@ -6141,7 +6201,9 @@ int main(int argc,char**argv){
 		}
 		shell_apply_pending_launcher(&shell_main);
 		shell_update_ime(&shell_main);
-		shell_check_prefs_reload(&shell_main);
+		/* Whoever saves the preferences asks the manager to reload them, which reaches here as a notice. */
+		if(shell_wm_due(&shell_main,SHELL_WM_WATCH_PREFS,ms,&shell_main.prefs_poll_after_ms,0))
+			shell_check_prefs_reload(&shell_main);
 		shell_finish_ttf_apply(&shell_main);
 		shell_check_idle_lock(&shell_main,ms);
 		if(shell_main.locked){
@@ -6165,7 +6227,8 @@ int main(int argc,char**argv){
 					shell_refresh_shade(&shell_main);
 				if(changed)(void)shell_present_blit(shell_main.window);
 			}else{
-				(void)shell_refresh_tasks(&shell_main);
+				if(shell_wm_due(&shell_main,SHELL_WM_WATCH_TASKS,ms,&shell_main.tasks_poll_after_ms,0))
+					(void)shell_refresh_tasks(&shell_main);
 				shell_refresh_clock_text();
 				if(shell_chrome_dirty)
 					(void)shell_present_desktop_chrome(false);
@@ -6177,6 +6240,7 @@ int main(int argc,char**argv){
 		result=0;
 	}
 	shell_close_inputs(&shell_main);
+	if(shell_main.wm_watching)(void)close(shell_main.wm_watch_fd);
 	shell_ime_close(&shell_main.ime);
 	shell_lock_close(&shell_main.lock);
 	shell_session_menu_close(&shell_main.session_menu);
