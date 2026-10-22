@@ -534,6 +534,25 @@ static bool note_added(net*n,const char*name,bool route,size_t index){
 	return true;
 }
 
+/*
+ * name noted among those it started DHCP on; false when out of memory.
+ * Grown in place, not by strv_add, which frees what it was given when it
+ * fails: those noted before stay known, to be stopped.
+ */
+static bool note_started(net*n,const char*name){
+	size_t k=strv_len(n->dhcp_started);
+	char**more=realloc(n->dhcp_started,(k+2)*sizeof(*more)),*copy=more?strdup(name):NULL;
+	if(more){
+		// still ended where it was until the new one is there
+		if(!n->dhcp_started)more[0]=NULL;
+		n->dhcp_started=more;
+	}
+	if(!copy)return false;
+	more[k]=copy;
+	more[k+1]=NULL;
+	return true;
+}
+
 // what it set up on name taken away, as far as it can be: what it added itself, last first
 static void undo(unit*u,const char*name){
 	net*n=NET(u);
@@ -544,7 +563,21 @@ static void undo(unit*u,const char*name){
 		if(a->route)(void)route_set(name,&n->routes[a->index],false);
 		else (void)address_set(name,&n->addresses[a->index],false);
 	}
-	if(strv_has(n->dhcp_started,name)&&!dhcp_shared(u,name)&&(r=bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name)))
+	if(!strv_has(n->dhcp_started,name))return;
+	/*
+	 * Another uses it still: it is theirs now, so the last of them to stop
+	 * stops it, though they found it on, started by this one.
+	 */
+	if(dhcp_shared(u,name)){
+		for(list*l=units.head;l;l=list_next(l)){
+			unit*o=container_of(l,unit,node);
+			net*on;
+			if(o!=u&&o->type==UNIT_NETWORK&&(on=NET(o))&&on->dhcp&&strv_has(on->applied,name)&&!strv_has(on->dhcp_started,name))
+				(void)note_started(on,name);
+		}
+		return;
+	}
+	if((r=bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name)))
 		mgr_log(LOG_WARN,"%s: %s: cannot stop DHCP: %s",u->name,name,strerror(r));
 }
 
@@ -591,25 +624,10 @@ static int apply(unit*u,const char*name){
 			unit_set_reason(u,"%s: cannot start DHCP: %s",name,strerror(r));
 			return r;
 		}
-		if(!on){
-			/*
-			 * Grown in place, not by strv_add, which frees what it was given
-			 * when it fails: those started before stay known, to be stopped.
-			 */
-			size_t k=strv_len(n->dhcp_started);
-			char**more=realloc(n->dhcp_started,(k+2)*sizeof(*more)),*copy=more?strdup(name):NULL;
-			if(more){
-				// still ended where it was until the new one is there
-				if(!n->dhcp_started)more[0]=NULL;
-				n->dhcp_started=more;
-			}
-			if(!copy){
-				(void)bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name);
-				unit_set_reason(u,"%s: out of memory",name);
-				return ENOMEM;
-			}
-			more[k]=copy;
-			more[k+1]=NULL;
+		if(!on&&!note_started(n,name)){
+			(void)bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name);
+			unit_set_reason(u,"%s: out of memory",name);
+			return ENOMEM;
 		}
 	}
 	return 0;
