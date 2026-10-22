@@ -17,6 +17,11 @@
  *                                           0666 unless said, as systemd's
  *     user: name or id                      who owns it, root unless said
  *     group: name or id                     its group, the user's unless said
+ *     trigger-limit-burst: count            starts of the service in the
+ *                                           interval past which the socket
+ *                                           fails, 0 for none; 20, or 200
+ *                                           with accept, unless said
+ *     trigger-limit-interval-sec: seconds   2 unless said
  *
  * Who may connect to a path is what its mode lets write it, and the
  * folders it is made in are root's, 0755. An abstract name has no owner:
@@ -51,13 +56,15 @@
 // a service that failed, or did not run, is started again from the socket at most this often
 #define RETRY_MS 1000
 /*
- * Starts of its service more than TRIGGER_BURST in TRIGGER_INTERVAL_MS,
- * as systemd's TriggerLimit has it, and the socket fails: a service that
- * ends well without taking who came, a run-once one or one whose
- * conditions do not hold, would else be started over and over for as long
- * as they wait, by anyone who can connect.
+ * Starts of its service more than its burst in its interval, as systemd's
+ * TriggerLimit has it, and the socket fails: a service that ends well
+ * without taking who came, a run-once one or one whose conditions do not
+ * hold, would else be started over and over for as long as they wait, by
+ * anyone who can connect. With accept each connection is a start, so it
+ * takes ten times as many, as systemd's defaults are.
  */
 #define TRIGGER_BURST 20
+#define TRIGGER_BURST_ACCEPT 200
 #define TRIGGER_INTERVAL_MS 2000
 
 typedef enum listen_type{
@@ -100,6 +107,9 @@ struct sock{
 	mode_t mode;
 	char*user;
 	char*group;
+	// starts of the service in trigger_ms past which it fails, 0 for no limit; -1 before said
+	long trigger_burst;
+	uint64_t trigger_ms;
 
 	// what it is doing
 	open_fd fds[FDS_MAX];
@@ -208,6 +218,8 @@ static int sock_parse(unit*u,const cfg*c,char*error,size_t len){
 	s->backlog=128;
 	s->conn=-1;
 	s->mode=0666;
+	s->trigger_burst=-1;
+	s->trigger_ms=TRIGGER_INTERVAL_MS;
 	for(size_t i=0;i<c->count;i++){
 		const char*key=c->keys[i];
 		const cfg*v=c->items[i];
@@ -243,8 +255,14 @@ static int sock_parse(unit*u,const cfg*c,char*error,size_t len){
 		}else if(!strcmp(key,"group")){
 			if(s->group||!cfg_str(v)||!*cfg_str(v))FAIL("%s: group is a group's name or id, once",u->name);
 			if(!(s->group=strdup(cfg_str(v))))return ENOMEM;
+		}else if(!strcmp(key,"trigger-limit-burst")){
+			if(!cfg_long(v,&s->trigger_burst)||s->trigger_burst<0||s->trigger_burst>1000000)
+				FAIL("%s: trigger-limit-burst is a count, 0 for no limit",u->name);
+		}else if(!strcmp(key,"trigger-limit-interval-sec")){
+			if(!cfg_seconds(v,&s->trigger_ms)||s->trigger_ms<1)FAIL("%s: trigger-limit-interval-sec is seconds, 0.001 or more",u->name);
 		}else FAIL("%s: a socket has no %s",u->name,key);
 	}
+	if(s->trigger_burst<0)s->trigger_burst=s->accept?TRIGGER_BURST_ACCEPT:TRIGGER_BURST;
 	if(!s->service)FAIL("%s: a socket needs a service",u->name);
 	if(!s->nlisten)FAIL("%s: a socket needs somewhere to listen",u->name);
 	if(s->user||s->group||s->mode!=0666){
@@ -505,13 +523,13 @@ static void on_ready(void*ctx,uint32_t events){
 	}
 	disarm(s);
 	s->activated=now_ms();
-	if(s->activated-s->triggers_from>=TRIGGER_INTERVAL_MS){
+	if(s->activated-s->triggers_from>=s->trigger_ms){
 		s->triggers_from=s->activated;
 		s->triggers=0;
 	}
-	if(++s->triggers>TRIGGER_BURST){
+	if(s->trigger_burst&&++s->triggers>(unsigned long)s->trigger_burst){
 		// closed from the loop, not from inside a watch of one of its descriptors
-		mgr_log(LOG_WARN,"%s: %s started %u times in %d ms, giving up",u->name,svc->name,s->triggers-1,TRIGGER_INTERVAL_MS);
+		mgr_log(LOG_WARN,"%s: %s started %u times in %llu ms, giving up",u->name,svc->name,s->triggers-1,(unsigned long long)s->trigger_ms);
 		s->tripped=true;
 		timer_arm(&s->check,s->activated);
 		return;
