@@ -64,6 +64,54 @@ float fmodf(float x,float y){
 
 double fmod(double x,double y){ return (double)fmodf((float)x,(float)y); }
 
+/* log2 of a positive normal float: the exponent bits plus a series for the mantissa. */
+static double math_log2_positive(float x){
+	uint32_t bits;
+	int32_t exponent;
+	double mantissa,s,s2,term,sum;
+	__builtin_memcpy(&bits,&x,sizeof(bits));
+	if(!(bits>>23)){
+		/* Subnormal: scale into the normal range first. */
+		x*=8388608.0f;
+		__builtin_memcpy(&bits,&x,sizeof(bits));
+		exponent=(int32_t)(bits>>23)-127-23;
+	}else exponent=(int32_t)(bits>>23)-127;
+	bits=(bits&0x007fffffU)|0x3f800000U;
+	__builtin_memcpy(&x,&bits,sizeof(x));
+	mantissa=(double)x;
+	/* ln m = 2 atanh((m-1)/(m+1)), with |s| <= 1/3 for m in [1,2). */
+	s=(mantissa-1.0)/(mantissa+1.0);
+	s2=s*s;
+	term=s,sum=0.0;
+	for(int k=1;k<=19;k+=2){
+		sum+=term/(double)k;
+		term*=s2;
+	}
+	return (double)exponent+2.0*sum*1.4426950408889634;
+}
+
+/* 2 to the t: a series for the fraction, the integer part in the exponent bits. */
+static float math_exp2(double t){
+	double whole,fraction,term,sum;
+	int32_t exponent;
+	uint64_t bits;
+	double scale;
+	if(t>=128.0)return __builtin_inff();
+	if(t<-150.0)return 0.0f;
+	whole=(double)(int64_t)t;
+	if(whole>t)whole-=1.0;
+	fraction=(t-whole)*0.6931471805599453;
+	term=1.0,sum=1.0;
+	for(int k=1;k<=14;k++){
+		term*=fraction/(double)k;
+		sum+=term;
+	}
+	exponent=(int32_t)whole;
+	bits=(uint64_t)(exponent+1023)<<52;
+	__builtin_memcpy(&scale,&bits,sizeof(scale));
+	return (float)(sum*scale);
+}
+
 float powf(float x,float y){
 	int n;
 	float result;
@@ -72,12 +120,10 @@ float powf(float x,float y){
 	n=(int)y;
 	if((float)n!=y){
 		if(y==0.5f)return sqrtf(x);
-		if(y==(1.0f/3.0f)||y==(-1.0f/3.0f)){
-			float g=x;
-			for(int i=0;i<8;i++)g=(2.0f*g+x/(g*g))/3.0f;
-			return y<0.0f?1.0f/g:g;
-		}
-		n=(int)(y+(y>0.0f?0.5f:-0.5f));
+		/* A fractional power of a negative number is not real. */
+		if(x<0.0f||isnan(x))return __builtin_nanf("");
+		if(isinf(x))return y>0.0f?x:0.0f;
+		return math_exp2((double)y*math_log2_positive(x));
 	}
 	result=1.0f;
 	if(n<0){
