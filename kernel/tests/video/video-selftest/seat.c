@@ -528,6 +528,7 @@ void test_window_seat_routing(void){
 		window_seat_destroy(seat)==0&&window_compositor_destroy(compositor)==0,
 		"seat shutdown is idempotent, clears all input state, and blocks new routing before destruction"
 	);
+	display_test_release(&display.display);
 	free(routed);
 	free(mouse);
 	free(second_mouse);

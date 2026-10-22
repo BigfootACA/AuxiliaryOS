@@ -58,6 +58,12 @@ extern void video_check(bool ok,const char*what);
 #define failed video_failed
 #define check video_check
 extern void display_test_storage_changed(display_layer*layer,const void*owner);
+/*
+ * A test display lives in the test's frame or allocation: it is unregistered
+ * before that goes, or the display inventory keeps an endpoint on a device
+ * that no longer exists, for the next reader of the inventory to fault on.
+ */
+extern void display_test_release(display_device*display);
 extern uint8_t*screen_pixel(screen*scr,size_t x,size_t y);
 extern void test_area(void);
 extern void test_color(void);

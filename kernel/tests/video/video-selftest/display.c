@@ -213,6 +213,12 @@ void display_test_storage_changed(
 	if(state)state->storage_changes++;
 }
 
+void display_test_release(display_device*display){
+	if(!display||!display->registered)return;
+	(void)display_refresh(display->dev);
+	check(display_device_unregister(display)==0,"a test display unregisters before its device goes away");
+}
+
 static const display_ops display_test_ops={
 	.set_mode=display_test_set_mode,
 	.flush=display_test_flush,
@@ -421,6 +427,7 @@ void test_display_framework(void){
 		state->flushed.d.x==2&&state->flushed.d.y==2,
 		"device refresh consumes accumulated damage through unified ops"
 	);
+	display_test_release(&state->display);
 	free(state);
 	test_display_client_lifecycle();
 }
@@ -579,6 +586,7 @@ void test_display_software_layers(void){
 		screen_pixel(&test.display.screen,0,0)[0]==0&&screen_pixel(&test.display.screen,0,0)[1]==0&&screen_pixel(&test.display.screen,0,0)[2]==0,
 		"an empty managed display composites an opaque black background"
 	);
+	display_test_release(&test.display);
 }
 
 void test_display_hardware_layers(void){
@@ -624,4 +632,5 @@ void test_display_hardware_layers(void){
 	test.fail_compose=false;
 	check(display_refresh(&dev)==0&&!test_display_layer_get_dirty(first,NULL),"hardware composition retries and acknowledges layer damage");
 	check(display_layer_destroy(second)==0&&display_layer_destroy(first)==0,"hardware-backed layers unregister cleanly");
+	display_test_release(&test.display);
 }

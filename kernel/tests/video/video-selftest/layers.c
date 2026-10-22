@@ -149,6 +149,7 @@ static __attribute__((noinline)) void test_display_primary_alias(void){
 		display_layer_destroy_owned(primary,&test)==0,
 		"an aliased primary layer unregisters cleanly"
 	);
+	display_test_release(&test.display);
 }
 
 void test_display_primary_scanout(void){
@@ -279,6 +280,7 @@ void test_display_primary_scanout(void){
 	display_put_screen(primary_screen);
 	primary_screen=NULL;
 	check(display_layer_destroy_owned(primary,&test)==0,"the direct primary layer unregisters cleanly");
+	display_test_release(&test.display);
 }
 
 void test_display_owned_layer(void){
@@ -335,6 +337,7 @@ void test_display_owned_layer(void){
 		"an opaque owned layer ignores its surface alpha while composing"
 	);
 	check(display_layer_destroy_owned(layer,&owner)==0,"the owner token can release its exclusive layer");
+	display_test_release(&test.display);
 }
 
 void test_window_compositor(void){
@@ -482,6 +485,7 @@ void test_window_compositor(void){
 			window_compositor_destroy(compositor)==0,
 		"destroying the final window clears and releases the compositor"
 	);
+	display_test_release(&test.display);
 }
 
 void test_window_borders(void){
@@ -745,6 +749,7 @@ void test_window_borders(void){
 		window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
 		"decorated window resources release after caller references"
 	);
+	display_test_release(&test.display);
 }
 
 void test_window_dynamic_layers(void){
@@ -805,6 +810,7 @@ void test_window_dynamic_layers(void){
 		destroyed&&compositor&&window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
 		"dynamic window layers release cleanly"
 	);
+	display_test_release(&test.display);
 #undef WINDOW_STRESS_COUNT
 }
 
@@ -904,6 +910,7 @@ void test_window_desktops(void){
 		window_destroy(first_window)==0&&window_compositor_commit(compositor)==0&&window_compositor_destroy(compositor)==0,
 		"the default desktop follows compositor lifetime"
 	);
+	display_test_release(&test.display);
 }
 
 void test_window_update_retry(void){
@@ -1048,4 +1055,5 @@ out:
 		(void)window_compositor_commit(compositor);
 		(void)window_compositor_destroy(compositor);
 	}
+	display_test_release(&test.display);
 }

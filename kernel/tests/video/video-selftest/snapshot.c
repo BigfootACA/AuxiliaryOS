@@ -41,7 +41,11 @@ void test_window_snapshot(void){
 			window_create(compositor,&config,&win)==0,
 		"snapshot test creates a source window"
 	);
-	if(!win||!compositor)return;
+	if(!win||!compositor){
+		if(compositor)(void)window_compositor_destroy(compositor);
+		display_test_release(&test.display);
+		return;
+	}
 	memcpy(window_get_screen(win)->buffer,pixels,sizeof(pixels));
 	check(
 		window_surface_snapshot(
@@ -60,4 +64,5 @@ void test_window_snapshot(void){
 	);
 	check(window_destroy(win)==0&&window_compositor_destroy(compositor)==0,
 		"snapshot test releases its window and compositor");
+	display_test_release(&test.display);
 }
