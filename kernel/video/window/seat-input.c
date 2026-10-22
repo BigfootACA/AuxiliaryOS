@@ -695,6 +695,16 @@ static int window_seat_route_key_locked(
 			(input->code==BTN_TOUCH||input->code==BTN_LEFT)&&
 			(input->value==0||input->value==1)
 		)window_seat_touch_tracking_locked(source,input);
+		/*
+		 * A multitouch screen marks contacts with slots and BTN_TOUCH, so a
+		 * mouse button it reports is a click of its own: one where the seat
+		 * pointer is. A virtual machine that hands its pointer buttons to
+		 * the touch device lost every click before.
+		 */
+		else if(
+			source->multitouch&&input->code>=BTN_LEFT&&input->code<=BTN_TASK&&
+			(input->value==0||input->value==1)
+		)window_seat_pointer_button_locked(seat,source,input,batch);
 		return 0;
 	}
 	if(window_seat_source_is_pointer(source)){
