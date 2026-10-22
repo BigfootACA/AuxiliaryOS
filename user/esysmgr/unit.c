@@ -274,9 +274,27 @@ static void unit_timers(unit*u){
 
 static void mark_start(unit*u,unsigned depth);
 
+// each mark_start or mark_stop from outside is a walk of its own
+static unsigned walk_serial;
+
+static void walk_begin(unsigned depth){
+	if(!depth&&!++walk_serial)walk_serial=1;
+}
+
 static void mark_stop(unit*u,unsigned flags,unsigned depth){
 	if(depth>64)return;
-	// waiting to start, a restart has nothing to stop and goes on waiting
+	walk_begin(depth);
+	/*
+	 * Reached again the same way in the same walk, by another path of
+	 * requirers, it was marked already and so was all that requires it:
+	 * walking them again for each path makes a walk as long as there are
+	 * paths, which grows with each level of them. Not so once mark_start
+	 * took it back meanwhile, nor when this visit reaches further.
+	 */
+	if(u->stop_walk==walk_serial&&u->stop_flags==flags&&u->stop_depth<=depth)return;
+	u->stop_walk=walk_serial;
+	u->stop_flags=flags;
+	u->stop_depth=depth;
 	/*
 	 * Waiting to start, or down, a restart has nothing to stop: it goes on
 	 * waiting, or comes back as its restart policy already has it coming.
@@ -320,6 +338,8 @@ static void mark_stop(unit*u,unsigned flags,unsigned depth){
 
 static void mark_start(unit*u,unsigned depth){
 	if(depth>64)return;
+	walk_begin(depth);
+	u->stop_walk=0;
 	u->wanted=true;
 	if(u->status==STAT_STOP_WAITING||u->status==STAT_STOPPING){
 		// up again once it is down
@@ -851,6 +871,8 @@ void unit_apply_pending(unit*u){
 	u->install_wanted_by=fresh->install_wanted_by;
 	u->install_required_by=fresh->install_required_by;
 	u->data=fresh->data;
+	// what the index makes of the definition, as a socket's service coming after it, is made again
+	unit_index_invalidate();
 	// the definition is u's now: free only the shell
 	free(fresh->name);
 	free(fresh->reason);

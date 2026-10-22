@@ -253,6 +253,8 @@ struct unit{
 	bool wanted;
 	// stopping as part of a restart, or asked to start while stopping
 	bool restart_after_stop;
+	// the walk of marks that last marked it to stop, how and how deep: once is enough in one walk
+	unsigned stop_walk,stop_flags,stop_depth;
 	// stopping because it did not start in time: it failed
 	bool failing;
 	// a restart is due at restart_timer
