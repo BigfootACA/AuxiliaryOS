@@ -152,6 +152,8 @@ struct net_device{
 	uint32_t flags;
 	uint32_t mtu;
 	uint32_t tx_queue_len;
+	// sends within the sending, never through a queue: a link's, whose loops only that bounds
+	bool no_queue;
 	uint32_t speed;
 	uint16_t type;
 	uint8_t addr_len;

@@ -145,6 +145,19 @@ static bool set_up(const char*name,const char*address){
 	return ok&&link_up(name);
 }
 
+// its transmit queue set to length: 0, or the errno
+static int set_qlen(const char*name,int length){
+	struct ifreq req;
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0),r=0;
+	if(fd<0)return errno;
+	memset(&req,0,sizeof(req));
+	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+	req.ifr_qlen=length;
+	if(ioctl(fd,SIOCSIFTXQLEN,&req))r=errno;
+	close(fd);
+	return r;
+}
+
 // its MAC as the kernel writes one, xx:xx:xx:xx:xx:xx
 static bool mac_of(const char*name,char out[18]){
 	struct ifreq req;
@@ -252,6 +265,11 @@ static void test_bridge(int bus){
 		has_port(bus,"ktbr0","ktb1")&&has_port(bus,"ktbr0","ktc1"),"and given ports");
 	check(link_master(bus,"ktb1","ktbr0")==-EBUSY,"a port is one bridge's at a time");
 	check(link_master(bus,"ktbr0","ktbr0")==-ELOOP,"a bridge is no port");
+	check(!link_vlan(bus,"ktbr0.7","ktbr0",7)&&
+		link_master(bus,"ktbr0.7","ktbr0")==-ELOOP&&!link_call(bus,"LinkDelete","name","ktbr0.7",NULL),
+		"nor a vlan on the bridge, which would hand back to it what it sends");
+	check(set_qlen("ktb1",1000)==EOPNOTSUPP&&!set_qlen("ktb1",0),"a link keeps no queue, which a loop of them would refill for ever");
+	check(link_call(bus,"LinkCreate","kind","dummy","name","ktd%d",NULL)==-EINVAL,"a link's name is no pattern");
 	check(link_master(bus,"ktb1","ktc0")==-EINVAL,"nor is a veth a master");
 	check(set_up("ktb0","10.98.0.1")&&set_up("ktc0","10.98.0.2")&&
 		link_up("ktb1")&&link_up("ktc1")&&link_up("ktbr0"),"all of them up");

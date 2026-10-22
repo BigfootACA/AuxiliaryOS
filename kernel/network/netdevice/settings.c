@@ -222,6 +222,11 @@ int netdev_set_tx_queue_len(net_device*dev,uint32_t length){
 		spinlock_unlock_irqrestore(&dev->lock,flags);
 		RET(ENODEV);
 	}
+	// queued, a loop of links would refill itself for ever, its depth no longer counted
+	if(dev->no_queue&&length){
+		spinlock_unlock_irqrestore(&dev->lock,flags);
+		RET(EOPNOTSUPP);
+	}
 	dev->tx_queue_len=length;
 	spinlock_unlock_irqrestore(&dev->lock,flags);
 	return 0;

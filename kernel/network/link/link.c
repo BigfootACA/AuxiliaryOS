@@ -92,9 +92,10 @@ net_device*link_alloc(link_kind kind,const char*name,const net_device_ops*ops,si
 	/*
 	 * No queue: what it is sent it hands on there and then, within the
 	 * sending, so a loop of links is a depth link_nest_enter() stops,
-	 * not a queue that refills itself for ever.
+	 * not a queue that refills itself for ever. It is kept so.
 	 */
 	dev->tx_queue_len=0;
+	dev->no_queue=true;
 	link_random_address(address);
 	if(netdev_set_address(dev,address,sizeof(address))){
 		netdev_put(dev);
@@ -184,14 +185,16 @@ static int unlink_locked(const char*name){
 	return 0;
 }
 
-static bool name_ok(const char*name){
+// 0 for a name a new link may have, EINVAL for none a link could, EEXIST for one taken
+static int name_check(const char*name){
 	net_device*dev;
-	if(!name||!*name||strlen(name)>=NETDEV_NAME_LEN||strchr(name,'/')||strchr(name,' '))return false;
+	// nor a pattern registration would fill in, as dummy%d: the link would be another name than asked for, never found again
+	if(!name||!*name||strlen(name)>=NETDEV_NAME_LEN||strpbrk(name,"/ %"))return EINVAL;
 	if((dev=netdev_get_by_name(name))){
 		netdev_put(dev);
-		return false;
+		return EEXIST;
 	}
-	return true;
+	return 0;
 }
 
 static int create(ipcbus_view request){
@@ -201,7 +204,7 @@ static int create(ipcbus_view request){
 	net_device*dev=NULL,*peer=NULL;
 	int r=0;
 	if(!kind||!name)return EINVAL;
-	if(!name_ok(name))return EEXIST;
+	if((r=name_check(name)))return r;
 	if(nlinks>=LINKS_MAX)return ENOSPC;
 	if(!strcmp(kind,kind_names[LINK_DUMMY])||!strcmp(kind,kind_names[LINK_BRIDGE])){
 		bool bridge=!strcmp(kind,kind_names[LINK_BRIDGE]);
@@ -232,7 +235,8 @@ static int create(ipcbus_view request){
 		return r;
 	}
 	if(strcmp(kind,kind_names[LINK_VETH]))return EPROTONOSUPPORT;
-	if(!peer_name||!strcmp(peer_name,name)||!name_ok(peer_name))return EINVAL;
+	if(!peer_name||!strcmp(peer_name,name))return EINVAL;
+	if((r=name_check(peer_name)))return r;
 	if(!(dev=link_alloc(LINK_VETH,name,&link_veth_ops,0))||!(peer=link_alloc(LINK_VETH,peer_name,&link_veth_ops,0))){
 		if(dev)netdev_put(dev);
 		return ENOMEM;

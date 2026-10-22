@@ -57,6 +57,16 @@ int link_port_add(net_device*master,net_device*dev){
 	size_t n=0;
 	int r=0;
 	if(dev==master||link_is_master(dev))return ELOOP;
+	// nor a vlan tagged on the master, down through vlans on vlans: what it sends it would hand back to it
+	for(net_device*x=netdev_get(dev);x;){
+		net_device*lower=x->ops==&link_vlan_ops?link_vlan_lower(x):NULL;
+		netdev_put(x);
+		if(lower&&lower==master){
+			netdev_put(lower);
+			return ELOOP;
+		}
+		x=lower;
+	}
 	if(netdev_get_info(dev,&info)||info.type!=ARPHRD_ETHER||info.addr_len!=ETH_ALEN)return EPROTONOSUPPORT;
 	if(!(p=zalloc(sizeof(*p))))return ENOMEM;
 	spinlock_lock(&port_lock);

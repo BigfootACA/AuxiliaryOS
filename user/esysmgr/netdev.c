@@ -68,7 +68,7 @@ static void netdev_free(unit*u){
 #define FAIL(...) do{snprintf(error,len,__VA_ARGS__);return EINVAL;}while(0)
 
 static bool link_name_ok(const char*s){
-	return s&&*s&&strlen(s)<IFNAMSIZ&&!strpbrk(s,"/ \t\n");
+	return s&&*s&&strlen(s)<IFNAMSIZ&&!strpbrk(s,"/ \t\n%");
 }
 
 // *to a copy of val, a link's name, no pattern
