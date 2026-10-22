@@ -9,6 +9,7 @@
 #include<defines.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<pthread.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
@@ -159,6 +160,27 @@ static int run_probe(void){
 	pid_t pid=fork();
 	if(!pid){
 		char*argv[]={DIR_ "/probe",(char*)probe_mode,NULL},*envp[]={NULL};
+		execve(argv[0],argv,envp);
+		_exit(255);
+	}
+	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return 254;
+	return WEXITSTATUS(status);
+}
+
+static void*idle_thread(void*arg){
+	(void)arg;
+	for(;;)pause();
+	return NULL;
+}
+
+// as run_probe, from a process with another thread going on as before: the bit is not honoured
+static int run_probe_shared(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		char*argv[]={DIR_ "/probe",(char*)probe_mode,NULL},*envp[]={NULL};
+		pthread_t thread;
+		if(pthread_create(&thread,NULL,idle_thread,NULL))_exit(253);
 		execve(argv[0],argv,envp);
 		_exit(255);
 	}
@@ -354,7 +376,9 @@ void test_fsperm(void){
 	probe_mode="--secure-probe";
 	check(as(OTHER,OTHER,run_probe)==1,"told AT_SECURE, so a dynamic linker takes nothing from whoever ran it");
 	check(as(OWNER,OWNER,run_probe)==0,"and not when its owner runs it, gaining nothing");
+	check(as(OTHER,OTHER,run_probe_shared)==0,"nor when its caller shares its state, the bit not honoured then");
 	probe_mode="--euid-probe";
+	check(as(OTHER,OTHER,run_probe_shared)==(OTHER&0xFF),"which runs it as its caller");
 	check(chown(DIR_ "/probe",OTHER,(gid_t)-1)==0&&!(mode_of(DIR_ "/probe")&S_ISUID),"giving it away takes the bit away");
 	check(chown(DIR_ "/probe",OWNER,SHARED_GROUP)==0&&chmod(DIR_ "/probe",04775)==0,"a set-user-id program its group may write");
 	check_as(OTHER,writes_program,"written by one of the group, it runs as its owner no more");

@@ -143,7 +143,7 @@ int exec_image_prepare_file(file*f,const exec_request*request,exec_image*image){
 	if(unlikely(!f||!request||!request->path||!image))RET(EINVAL);
 	memset(image,0,sizeof(*image));
 	// settled first: what the image is told of the ids it runs with, AT_SECURE among them, goes by them
-	exec_image_set_ids(f,image);
+	if(!request->no_set_id)exec_image_set_ids(f,image);
 	if(request->format){
 		loader=exec_loader_new(request->format);
 		if(loader){

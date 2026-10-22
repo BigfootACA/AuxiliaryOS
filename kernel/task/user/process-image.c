@@ -197,8 +197,11 @@ intn_t task_execve(const char*path,char*const argv[],char*const envp[]){
 	exec_image image={0};
 	mm_struct*old,*mm=NULL;
 	task*t=task_current();
+	exec_request request={.path=path,.argv=argv,.envp=envp};
 	if(unlikely(!t||!t->mm||!t->trap_ctx||!path||!path[0]))return -EINVAL;
-	if(unlikely((r=exec_image_prepare(path,argv,envp,&image))!=0))goto fail;
+	// decided before the image is loaded, so what it is told of its ids is what it gets
+	request.no_set_id=shares_state(t);
+	if(unlikely((r=exec_image_prepare_request(&request,&image))!=0))goto fail;
 	mm=image.mm;
 	if(image.type!=EXEC_EFI&&unlikely((r=signal_setup_mm(mm))!=0))goto fail;
 	cmdline=flatten_strings(argv,&cmdline_len);

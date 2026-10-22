@@ -93,6 +93,12 @@ struct exec_request{
 	char*const*envp;
 	const char*format;
 	void*context;
+	/*
+	 * The process shares its state with others that go on as before: its
+	 * set-user-id and set-group-id bits are not honoured, and what the
+	 * image is told of its ids, AT_SECURE among them, says so.
+	 */
+	bool no_set_id;
 };
 
 struct exec_loader_handler{
