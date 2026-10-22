@@ -36,6 +36,19 @@ static void window_seat_test_reset(window_seat_test_state*state){
 	memzero(state->events,sizeof(state->events));
 }
 
+/*
+ * A touch also moves the pointer, which routes pointer events of its own:
+ * the touch events alone, in the order they were routed, up to cap.
+ */
+static size_t window_seat_test_touches(const window_seat_test_state*state,const window_seat_event**out,size_t cap){
+	size_t found=0;
+	for(size_t index=0;index<state->count&&found<cap;index++){
+		unsigned type=state->events[index].type;
+		if(type>=WINDOW_SEAT_EVENT_TOUCH_DOWN&&type<=WINDOW_SEAT_EVENT_TOUCH_CANCEL)out[found++]=&state->events[index];
+	}
+	return found;
+}
+
 static int window_seat_test_input(
 	window_seat*seat,input_dev*source,window_seat_test_state*state,
 	unsigned type,unsigned code,int value
@@ -345,18 +358,21 @@ void test_window_seat_routing(void){
 		"releasing a no-keyboard-focus pointer grab preserves keyboard focus"
 	);
 	window_seat_test_reset(routed);
-	check(
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,6)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,10)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,1)==0&&
-		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
-		routed->events[0].target.config.id==604&&
-		window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
-		state.active_touches==1,
-		"direct touch reaches a no-keyboard-focus window without stealing application focus"
-	);
+	{
+		const window_seat_event*touches[2];
+		bool sent=window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,6)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,10)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,1)==0&&
+			window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0;
+		check(
+			sent&&window_seat_test_touches(routed,touches,2)==1&&
+			touches[0]->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&touches[0]->target.config.id==604&&
+			window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==602&&
+			state.active_touches==1,
+			"direct touch reaches a no-keyboard-focus window without stealing application focus"
+		);
+	}
 	window_seat_test_reset(routed);
 	check(
 		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,-1)==0&&
@@ -395,40 +411,48 @@ void test_window_seat_routing(void){
 		"the remaining pointer source releases the shared grab normally"
 	);
 	window_seat_test_reset(routed);
-	check(
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,7)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
-		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
-		routed->events[0].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
-		state.keyboard_focus_id==601&&state.active_touches==1,
-		"a direct-touch contact focuses and grabs the window hit at touch down"
-	);
+	{
+		const window_seat_event*touches[2];
+		bool sent=window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_SLOT,0)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,7)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
+			window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0;
+		check(
+			sent&&window_seat_test_touches(routed,touches,2)==1&&
+			touches[0]->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&touches[0]->target.config.id==601&&
+			window_seat_get_state(seat,&state)==0&&state.keyboard_focus_id==601&&state.active_touches==1,
+			"a direct-touch contact focuses and grabs the window hit at touch down"
+		);
+	}
 	window_seat_test_reset(routed);
-	check(
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,5)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,2)==0&&
-		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed->count==1&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_MOTION&&
-		routed->events[0].target.config.id==601&&routed->events[0].global_x==5&&
-		routed->events[0].global_y==2,
-		"an active touch remains routed to its down target while crossing another window"
-	);
+	{
+		const window_seat_event*touches[2];
+		bool sent=window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,5)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,2)==0&&
+			window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0;
+		check(
+			sent&&window_seat_test_touches(routed,touches,2)==1&&
+			touches[0]->type==WINDOW_SEAT_EVENT_TOUCH_MOTION&&touches[0]->target.config.id==601&&
+			touches[0]->global_x==5&&touches[0]->global_y==2,
+			"an active touch remains routed to its down target while crossing another window"
+		);
+	}
 	window_seat_test_reset(routed);
-	check(
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,8)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
-		window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
-		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0&&
-		routed->count==2&&routed->events[0].type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&
-		routed->events[0].target.config.id==601&&
-		routed->events[1].type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&
-		routed->events[1].target.config.id==601&&window_seat_get_state(seat,&state)==0&&
-		state.active_touches==1,
-		"reusing an active multitouch slot cancels the old contact before delivering the replacement"
-	);
+	{
+		const window_seat_event*touches[3];
+		bool sent=window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_TRACKING_ID,8)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_X,1)==0&&
+			window_seat_test_input(seat,touch,routed,EV_ABS,ABS_MT_POSITION_Y,6)==0&&
+			window_seat_test_input(seat,touch,routed,EV_SYN,SYN_REPORT,0)==0;
+		check(
+			sent&&window_seat_test_touches(routed,touches,3)==2&&
+			touches[0]->type==WINDOW_SEAT_EVENT_TOUCH_CANCEL&&touches[0]->target.config.id==601&&
+			touches[1]->type==WINDOW_SEAT_EVENT_TOUCH_DOWN&&touches[1]->target.config.id==601&&
+			window_seat_get_state(seat,&state)==0&&state.active_touches==1,
+			"reusing an active multitouch slot cancels the old contact before delivering the replacement"
+		);
+	}
 	window_seat_test_reset(routed);
 	check(
 		window_seat_test_input(seat,touch,routed,EV_SYN,SYN_DROPPED,0)==0&&
