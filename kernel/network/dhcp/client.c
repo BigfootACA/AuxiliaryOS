@@ -27,6 +27,7 @@
 #include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
 #include<kernel/ipc/ipcbus.h>
+#include<kernel/crypt/hwrng.h>
 #include<stdio.h>
 #include "dhcp.h"
 
@@ -67,6 +68,13 @@ struct dhcp_client{
 	uint64_t rebind_deadline;
 	uint64_t lease_id;
 	unsigned attempts;
+	/*
+	 * Starts over that failed in a row, a NAK, a server not answering or
+	 * a lease that could not be put in place, and the time before which it
+	 * does not start over again: each a while later than the one before.
+	 */
+	unsigned failures;
+	uint64_t not_before;
 	dhcp_state state;
 	bool event;
 	bool expire_pending;
@@ -106,7 +114,8 @@ static void dhcp_normalize_times_locked(dhcp_client*client){
 	renew=client->renew_seconds;
 	if(!renew||renew>=lease)renew=MAX(1U,lease/2U);
 	rebind=client->rebind_seconds;
-	if(!rebind||rebind>=lease)rebind=MAX(renew+1U,(lease*7U)/8U);
+	// seven eighths of a lease of more than nineteen years does not fit in 32 bits
+	if(!rebind||rebind>=lease)rebind=MAX(renew+1U,(uint32_t)(((uint64_t)lease*7U)/8U));
 	if(rebind>=lease)rebind=lease-1U;
 	if(rebind<=renew)renew=rebind>1U?rebind-1U:1U;
 	client->renew_seconds=renew;
@@ -119,6 +128,15 @@ static void dhcp_set_deadlines_locked(dhcp_client*client,uint64_t now){
 	client->lease_deadline=now+(uint64_t)client->lease_seconds*1000ULL;
 	client->renew_deadline=now+(uint64_t)client->renew_seconds*1000ULL;
 	client->rebind_deadline=now+(uint64_t)client->rebind_seconds*1000ULL;
+	/*
+	 * A lease of a second or two has its renewal, in whole seconds, at its
+	 * end: it would expire and start over each time rather than be renewed.
+	 * Renewed half way through, and rebound at seven eighths, in milliseconds.
+	 */
+	if(client->lease_seconds<=2U){
+		client->renew_deadline=now+(uint64_t)client->lease_seconds*500ULL;
+		client->rebind_deadline=now+(uint64_t)client->lease_seconds*875ULL;
+	}
 	client->deadline=client->lease_deadline;
 }
 
@@ -144,6 +162,16 @@ static void dhcp_client_free(dhcp_client*client){
 	free(client);
 }
 
+/*
+ * From the generator, read by the worker before it takes dhcp_lock each
+ * time round, as the generator takes a mutex of its own: what a
+ * transaction's id is mixed with, so one on the network who did not see
+ * the request cannot work it out from those before to answer for the
+ * server.
+ */
+static uint32_t dhcp_random;
+
+// a transaction's id, dhcp_lock held
 static uint32_t dhcp_new_xid(net_device*dev,const uint8_t hardware[ETH_ALEN]){
 	uint64_t tick=timer_read_tick();
 	uint32_t value=dhcp_xid_state^(uint32_t)tick^(uint32_t)(tick>>32)^(uint32_t)(uintptr_t)dev^(uint32_t)++dhcp_next_lease_id;
@@ -152,7 +180,21 @@ static uint32_t dhcp_new_xid(net_device*dev,const uint8_t hardware[ETH_ALEN]){
 	value^=value>>17;
 	value^=value<<5;
 	dhcp_xid_state=value?:0x13572468U;
-	return dhcp_xid_state;
+	return dhcp_xid_state^__atomic_load_n(&dhcp_random,__ATOMIC_RELAXED);
+}
+
+/*
+ * A start over that failed: the next not before a second, then two, four
+ * up to a minute, and up to half as long again at random, so clients that
+ * failed together do not come back together. A NAK forged by one on the
+ * network, a server whose leases cannot be put in place or that does not
+ * answer, are tried again so, not as fast as they come back.
+ */
+static void dhcp_back_off_locked(dhcp_client*client,uint64_t now){
+	uint64_t delay;
+	if(client->failures<7U)client->failures++;
+	delay=(uint64_t)DHCP_RETRY_MS<<(client->failures-1U);
+	client->not_before=now+delay+dhcp_new_xid(client->dev,client->hardware)%(delay/2U+1U);
 }
 
 bool dhcp_client_receive(net_device*dev,const dhcp_lease*lease){
@@ -178,7 +220,13 @@ bool dhcp_client_receive(net_device*dev,const dhcp_lease*lease){
 	}else if(
 		lease->message_type==DHCP_ACK&&
 		(client->state==DHCP_STATE_REQUESTING||client->state==DHCP_STATE_RENEWING||client->state==DHCP_STATE_REBINDING)&&
-		(client->state==DHCP_STATE_REBINDING||!lease->server||lease->server==client->server)&&
+		/*
+		 * From the server asked, which says who it is, as RFC 2131 has every
+		 * ACK do: one with no server identifier could be anyone's. Rebinding
+		 * asks any server, and takes any that says who it is.
+		 */
+		(client->state==DHCP_STATE_REBINDING?lease->server!=0:client->state==DHCP_STATE_REQUESTING?
+			!lease->server||lease->server==client->server:lease->server&&lease->server==client->server)&&
 		(
 			client->state!=DHCP_STATE_REQUESTING||!lease->offered_address||
 			lease->offered_address==client->offered_address
@@ -220,6 +268,7 @@ bool dhcp_client_receive(net_device*dev,const dhcp_lease*lease){
 	}else if(lease->message_type==DHCP_NAK&&client->state==DHCP_STATE_REQUESTING&&lease->server==client->server){
 		client->state=DHCP_STATE_INIT;
 		client->event=false;
+		dhcp_back_off_locked(client,timer_read_milliseconds());
 		// refused before it was ever bound: there is no lease to undo, nor one to say has expired
 		client->expire_pending=client->address_owned||client->default_route_owned;
 		client->offered_address=0;
@@ -230,11 +279,13 @@ bool dhcp_client_receive(net_device*dev,const dhcp_lease*lease){
 	}else if(
 		lease->message_type==DHCP_NAK&&
 		(client->state==DHCP_STATE_RENEWING||client->state==DHCP_STATE_REBINDING||client->state==DHCP_STATE_RECONFIGURING)&&
-		(client->state==DHCP_STATE_REBINDING||!lease->server||lease->server==client->server)
+		// a lease held is given up only for a NAK that says whose it is, the server's own while renewing
+		lease->server&&(client->state==DHCP_STATE_REBINDING||lease->server==client->server)
 	){
 		client->state=DHCP_STATE_INIT;
 		client->event=false;
 		client->expire_pending=true;
+		dhcp_back_off_locked(client,timer_read_milliseconds());
 		client->dns_count=0;
 		memzero(client->dns,sizeof(client->dns));
 		handled=true;
@@ -306,12 +357,16 @@ static bool dhcp_next_action(uint64_t now,dhcp_action*action){
 				client->expire_pending=false;
 				type=DHCP_ACTION_EXPIRE;
 			}else if(client->renew_deadline&&now>=client->renew_deadline){
+				// a transaction of its own, under an id of its own
+				client->xid=dhcp_new_xid(client->dev,client->hardware);
 				client->attempts=1;
 				client->deadline=dhcp_retry_deadline(now,client->rebind_deadline);
 				client->state=DHCP_STATE_RENEWING;
 				type=DHCP_ACTION_RENEW;
 			}
 		}else if(client->state==DHCP_STATE_INIT){
+			// a start over that failed waits its turn
+			if(now<client->not_before)continue;
 			client->xid=dhcp_new_xid(client->dev,client->hardware);
 			client->attempts=1;
 			client->deadline=now+DHCP_RETRY_MS;
@@ -329,7 +384,11 @@ static bool dhcp_next_action(uint64_t now,dhcp_action*action){
 					client->attempts++;
 					client->deadline=now+DHCP_RETRY_MS;
 					type=DHCP_ACTION_DISCOVER;
-				}else client->state=DHCP_STATE_INIT;
+				}else{
+					// nobody offered anything
+					client->state=DHCP_STATE_INIT;
+					dhcp_back_off_locked(client,now);
+				}
 			}
 		}else if(client->state==DHCP_STATE_REQUESTING){
 			if(client->event){
@@ -341,10 +400,15 @@ static bool dhcp_next_action(uint64_t now,dhcp_action*action){
 					client->attempts++;
 					client->deadline=now+DHCP_RETRY_MS;
 					type=DHCP_ACTION_REQUEST;
-				}else client->state=DHCP_STATE_INIT;
+				}else{
+					// what was offered was not given
+					client->state=DHCP_STATE_INIT;
+					dhcp_back_off_locked(client,now);
+				}
 			}
 		}else if(client->state==DHCP_STATE_RENEWING){
 			if(now>=client->rebind_deadline){
+				client->xid=dhcp_new_xid(client->dev,client->hardware);
 				client->attempts=1;
 				client->deadline=dhcp_retry_deadline(now,client->lease_deadline);
 				client->state=DHCP_STATE_REBINDING;
@@ -392,6 +456,9 @@ static void dhcp_execute_action(dhcp_action*action){
 		client=dhcp_find_locked(action->dev);
 		if(client&&client->xid==action->xid&&client->lease_id==action->lease_id&&client->state==DHCP_STATE_CONFIGURING){
 			client->state=r?DHCP_STATE_INIT:DHCP_STATE_BOUND;
+			// a lease that cannot be put in place, as a router off its subnet, is not asked for again at once
+			if(r)dhcp_back_off_locked(client,timer_read_milliseconds());
+			else client->failures=0;
 			if(!r){
 				client->address_owned=action->address_owned;
 				client->default_route_owned=action->default_route_owned;
@@ -431,9 +498,12 @@ static void dhcp_execute_action(dhcp_action*action){
 				client->address_owned=action->address_owned;
 				client->default_route_owned=action->default_route_owned;
 				client->state=DHCP_STATE_BOUND;
+				client->failures=0;
 				dhcp_set_deadlines_locked(client,timer_read_milliseconds());
 				configured=true;
 			}else{
+				// a route the rollback could not put back is not this lease's any more
+				client->default_route_owned=action->default_route_owned;
 				client->state=DHCP_STATE_RENEWING;
 				client->attempts=1;
 				client->deadline=dhcp_retry_deadline(
@@ -598,6 +668,9 @@ static int dhcp_worker(void*arg){
 	for(;;){
 		// a packet or a DhcpStart that comes while this looks ends the wait below at once
 		uint64_t seen=__atomic_load_n(&dhcp_wait.generation,__ATOMIC_ACQUIRE);
+		uint32_t random;
+		// a new one each time round, for the ids of what is sent next
+		if(hwrng_random_ready()&&!hwrng_read_random(&random,sizeof(random),true))__atomic_store_n(&dhcp_random,random,__ATOMIC_RELAXED);
 		dhcp_scan();
 		while(dhcp_next_action(timer_read_milliseconds(),&action))dhcp_execute_action(&action);
 		(void)wait_event_timeout(&dhcp_wait,__atomic_load_n(&dhcp_wait.generation,__ATOMIC_ACQUIRE)!=seen,DHCP_SCAN_MS);

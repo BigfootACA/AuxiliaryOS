@@ -211,6 +211,16 @@ static int name_check(const char*name){
 	return 0;
 }
 
+/*
+ * Whether dev is registered still, looked at after a link was hung on it:
+ * its going away clears this before it tells anyone, so one hung on it
+ * before is taken off by what it tells, and one hung on it after sees it
+ * gone here, and takes itself off.
+ */
+static bool still_there(net_device*dev){
+	return __atomic_load_n(&dev->registered,__ATOMIC_ACQUIRE);
+}
+
 static int create(ipcbus_view request){
 	const char*kind=ipcbus_view_string(ipcbus_view_get(request,"kind"),NULL);
 	const char*name=ipcbus_view_string(ipcbus_view_get(request,"name"),NULL);
@@ -243,13 +253,20 @@ static int create(ipcbus_view request){
 		if(!parent||!ipcbus_view_int(ipcbus_view_get(request,"id"),&id)||id<1||id>4094)return EINVAL;
 		if(!(lower=netdev_get_by_name(parent)))return ENODEV;
 		if(!(dev=link_alloc(LINK_VLAN,name,&link_vlan_ops,0)))r=errno?:ENOMEM;
-		else if(!(r=link_vlan_attach(dev,lower,(uint16_t)id))&&(r=keep_locked(dev)))link_vlan_detach(dev);
+		else if(!(r=link_vlan_attach(dev,lower,(uint16_t)id))){
+			// the one below gone while it was hung on it: nothing to tag onto
+			if(!still_there(lower))r=ENODEV;
+			else r=keep_locked(dev);
+			if(r)link_vlan_detach(dev);
+		}
 		if(r&&dev)netdev_put(dev);
 		netdev_put(lower);
 		return r;
 	}
 	if(strcmp(kind,kind_names[LINK_VETH]))return EPROTONOSUPPORT;
 	if(!peer_name||!strcmp(peer_name,name))return EINVAL;
+	// two links made at once, both counted
+	if(nlinks+2>LINKS_MAX)return ENOSPC;
 	if((r=name_check(peer_name)))return r;
 	if(!(dev=link_alloc(LINK_VETH,name,&link_veth_ops,0))||!(peer=link_alloc(LINK_VETH,peer_name,&link_veth_ops,0))){
 		if(dev)netdev_put(dev);
@@ -317,15 +334,20 @@ static int master_call(ipcbus_kcall*call,void*priv){
 	int r;
 	(void)priv;
 	if(!name)return -EINVAL;
-	if(!(dev=netdev_get_by_name(name)))return -ENODEV;
-	if((r=mutex_lock(&links_lock))){
-		netdev_put(dev);
-		return -r;
+	if((r=mutex_lock(&links_lock)))return -r;
+	// looked up under the lock, so a link taken apart meanwhile is not found
+	if(!(dev=netdev_get_by_name(name))){
+		mutex_unlock(&links_lock);
+		return -ENODEV;
 	}
 	if(!master||!*master)r=link_port_remove(dev);
 	else if(!(m=find_locked(master)))r=ENODEV;
 	else if(!link_is_master(m->dev))r=EINVAL;
-	else r=link_port_add(m->dev,dev);
+	// made a port of one going away, as a card pulled out: it is not one
+	else if(!(r=link_port_add(m->dev,dev))&&!still_there(dev)){
+		(void)link_port_remove(dev);
+		r=ENODEV;
+	}
 	mutex_unlock(&links_lock);
 	netdev_put(dev);
 	return -r;

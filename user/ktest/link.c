@@ -391,6 +391,10 @@ void test_links(void){
 	check(!link_call(bus,"LinkDelete","name","ktv0",NULL)&&!if_nametoindex("ktv0")&&!if_nametoindex("ktv1"),
 		"taking one end apart takes both");
 	check(!if_nametoindex("ktv1.10")&&!listed(bus,"ktv1.10","vlan",NULL),"and the vlans on them");
+	// two tags, as 802.1ad has them, and no more: a frame of a tag for each would be taken that deep
+	check(!link_vlan(bus,"ktq1","ktdummy0",100)&&!link_vlan(bus,"ktq2","ktq1",200),"a vlan on a vlan is made");
+	check(link_vlan(bus,"ktq3","ktq2",300)==-ELOOP&&!if_nametoindex("ktq3"),"but not a third on that");
+	check(!link_call(bus,"LinkDelete","name","ktq1",NULL)&&!if_nametoindex("ktq2"),"the one below taking the one on it");
 	check(!link_call(bus,"LinkDelete","name","ktdummy0",NULL)&&!if_nametoindex("ktdummy0"),"and the dummy goes");
 	check(link_call(bus,"LinkDelete","name","lo",NULL)==-ENOENT,"what was not made so is not taken apart");
 	test_bridge(bus);

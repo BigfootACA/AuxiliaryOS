@@ -142,8 +142,8 @@ int dhcp_lease_reconfigure(dhcp_action*action,ipv4_address_info*address){
 
 	rollback_route:
 	if(new_route_added)(void)ipv4_route_delete_owned(&new_route,action->lease_id);
-	if(old_route_removed)(void)ipv4_route_add_owned(&old_route,action->lease_id);
 	rollback_address:
+	// the old address first: the old route has it as its source, and is refused without it
 	if(new_address_claimed){
 		(void)ipv4_address_delete_owned(
 			action->dev,action->offered_address,action->lease_id
@@ -156,5 +156,12 @@ int dhcp_lease_reconfigure(dhcp_action*action,ipv4_address_info*address){
 		action->dev,action->previous_address,old_mask,old_broadcast,
 		action->lease_id
 	);
+	/*
+	 * Whether the lease still has its route is as it was, unless the old
+	 * one was taken away and could not be put back: then it has none, and
+	 * a renewal after adds it again rather than take it for there.
+	 */
+	action->default_route_owned=action->previous_default_route_owned;
+	if(old_route_removed&&ipv4_route_add_owned(&old_route,action->lease_id))action->default_route_owned=false;
 	return r?:EIO;
 }

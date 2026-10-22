@@ -149,6 +149,16 @@ static void forward(net_device*master,net_device*from,uint32_t ifindex,const voi
 		return;
 	}
 	n=link_ports(master,out,LINK_PORTS_MAX);
+	/*
+	 * Where it was learnt to be no port any more, as one that went while a
+	 * frame from it was being learnt: flooded, as one not learnt is,
+	 * rather than sent nowhere until the entry ages out.
+	 */
+	if(ifindex){
+		bool there=false;
+		for(size_t i=0;i<n&&!there;i++)there=out[i]->ifindex==ifindex;
+		if(!there)ifindex=0;
+	}
 	for(size_t i=0;i<n;i++){
 		if(out[i]!=from&&(!ifindex||out[i]->ifindex==ifindex))(void)netdev_queue_xmit(out[i],frame,length);
 		netdev_put(out[i]);

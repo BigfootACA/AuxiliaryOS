@@ -33,12 +33,25 @@ net_device*ethernet_vlan_device(net_device*lower,uint16_t vid){
 	return dev;
 }
 
+static net_device*lower_of(net_device*dev);
+
 int link_vlan_attach(net_device*dev,net_device*lower,uint16_t vid){
 	net_device_info info;
 	vlan_entry*e;
 	int r=0;
 	if(!vid||vid>4094)return EINVAL;
 	if(netdev_get_info(lower,&info)||info.type!=ARPHRD_ETHER||info.addr_len!=ETH_ALEN)return EPROTONOSUPPORT;
+	/*
+	 * A vlan on a vlan, as 802.1ad's two tags have it, and no deeper: a
+	 * frame of as many tags as vlans are stacked would be taken in a call
+	 * deeper for each, from anyone who sends one.
+	 */
+	if(lower->ops==&link_vlan_ops){
+		net_device*below=lower_of(lower);
+		bool deep=below&&below->ops==&link_vlan_ops;
+		if(below)netdev_put(below);
+		if(deep)return ELOOP;
+	}
 	if(info.mtu<=ETH_MIN_MTU+VLAN_HLEN)return EINVAL;
 	if(!(e=zalloc(sizeof(*e))))return ENOMEM;
 	// the address below, which takes what comes in for it
@@ -127,28 +140,41 @@ static void lower_gone(net_device*lower){
 	}
 }
 
-#define VLAN_FOLLOW_MAX 16
-
 /*
  * The interface below took another address or MTU. A vlan whose address
  * was still the one below follows it, as the card below now takes only
  * that, which it otherwise would no longer hear what is sent to it at;
  * one given an address of its own keeps it. One whose MTU no longer fits
- * below with the tag comes down to what does.
+ * below with the tag comes down to what does. Every vlan on it, however
+ * many: counted first, room made for them with no lock held, and counted
+ * again should more have come meanwhile.
  */
 static void lower_changed(net_device*lower){
-	struct{net_device*dev;uint8_t was[ETH_ALEN];bool follow;}them[VLAN_FOLLOW_MAX];
+	struct follower{net_device*dev;uint8_t was[ETH_ALEN];}*them=NULL;
 	net_device_info below,info;
-	size_t n=0;
+	size_t n=0,cap=0;
 	if(netdev_get_info(lower,&below)||below.addr_len!=ETH_ALEN)return;
-	spinlock_lock(&vlan_lock);
-	for(vlan_entry*e=vlans;e&&n<VLAN_FOLLOW_MAX;e=e->next){
-		if(e->lower!=lower||!(them[n].dev=netdev_get(e->dev)))continue;
-		memcpy(them[n].was,e->last_lower,ETH_ALEN);
-		memcpy(e->last_lower,below.dev_addr,ETH_ALEN);
-		n++;
+	for(;;){
+		size_t count=0;
+		spinlock_lock(&vlan_lock);
+		for(vlan_entry*e=vlans;e;e=e->next)if(e->lower==lower)count++;
+		if(count<=cap){
+			for(vlan_entry*e=vlans;e;e=e->next){
+				if(e->lower!=lower||!(them[n].dev=netdev_get(e->dev)))continue;
+				memcpy(them[n].was,e->last_lower,ETH_ALEN);
+				memcpy(e->last_lower,below.dev_addr,ETH_ALEN);
+				n++;
+			}
+			spinlock_unlock(&vlan_lock);
+			break;
+		}
+		spinlock_unlock(&vlan_lock);
+		free(them);
+		if(!(them=malloc((cap=count)*sizeof(*them)))){
+			log_warn("%s: no memory to have its vlans follow it",below.name);
+			return;
+		}
 	}
-	spinlock_unlock(&vlan_lock);
 	for(size_t i=0;i<n;i++){
 		net_device*dev=them[i].dev;
 		if(!netdev_get_info(dev,&info)){
@@ -160,6 +186,7 @@ static void lower_changed(net_device*lower){
 		}
 		netdev_put(dev);
 	}
+	free(them);
 }
 
 static netdev_unregister_notifier vlan_notifier={.notify=lower_gone,.changed=lower_changed};
@@ -200,7 +227,11 @@ static int vlan_xmit(net_device*dev,const void*frame,size_t length){
 	tagged[14]=(uint8_t)((vid>>8)&0x0f);
 	tagged[15]=(uint8_t)(vid&0xff);
 	memcpy(tagged+2*ETH_ALEN+VLAN_HLEN,(const uint8_t*)frame+2*ETH_ALEN,length-2*ETH_ALEN);
-	r=netdev_queue_xmit(lower,tagged,length+VLAN_HLEN);
+	// handed on within this send, as a veth's or a bridge's is: as deep as links may go
+	if(link_nest_enter()){
+		r=netdev_queue_xmit(lower,tagged,length+VLAN_HLEN);
+		link_nest_leave();
+	}else r=ELOOP;
 	free(tagged);
 	netdev_put(lower);
 	return r;
