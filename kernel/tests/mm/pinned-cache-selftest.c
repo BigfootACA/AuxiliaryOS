@@ -123,7 +123,18 @@ static int pinned_cache_selftest(void){
 	uint64_t kernel_entry=kernel_code?kernel_code->value:0;
 	handoff=sched_handoff_prepare();
 	if(!check(handoff!=NULL,"prepare stable physical-inventory observation"))goto done;
-	if(!check(!sched_handoff_begin(handoff,1000)&&!sched_handoff_freeze(handoff,1000),"freeze unrelated allocation producers"))goto done;
+	if(!check(!sched_handoff_begin(handoff,1000)&&!sched_handoff_freeze(handoff,1000),"freeze unrelated allocation producers")){
+		// which task kept the freeze from completing, and why
+		sched_handoff_info info={0};
+		if(!sched_handoff_query(handoff,&info)){
+			task*blocking=task_find_get(info.blocking_task);
+			log_error("freeze blocked by task %d (%s), reason %d, %zu of %zu frozen",
+				(int)info.blocking_task,blocking&&blocking->name?blocking->name:"?",
+				(int)info.blocking_reason,info.frozen,info.participants);
+			if(blocking)task_put(blocking);
+		}
+		goto done;
+	}
 	uint64_t version=0;
 	size_t free_before=mm_page_free_count();
 	if(!check(mm_inventory_read_begin(&version),"capture the warmed cache's physical inventory key"))goto done;

@@ -17,6 +17,7 @@
 #include<kernel/time/timer.h>
 #include<kernel/task/task-api.h>
 #include<kernel/task/ktimer.h>
+#include<kernel/task/handoff.h>
 
 static spinlock ktimer_lock=spinlock_initiator;
 // armed timers, soonest first
@@ -84,12 +85,13 @@ static int ktimer_task(void*arg){
 	for(;;){
 		ktimer*timer=ktimer_queue.head?container_of(ktimer_queue.head,ktimer,node):NULL;
 		uint64_t now=timer_read_milliseconds();
+		// waiting where a kexec or firmware handoff can freeze it, which it never could
 		if(!timer){
-			(void)wait_queue_wait_guarded_irqsave(&ktimer_wait,&ktimer_lock,&flags);
+			(void)sched_handoff_wait(&ktimer_wait,&ktimer_lock,&flags,0);
 			continue;
 		}
 		if(timer->due>now){
-			(void)wait_queue_wait_guarded_irqsave_timeout(&ktimer_wait,&ktimer_lock,&flags,timer->due-now);
+			(void)sched_handoff_wait(&ktimer_wait,&ktimer_lock,&flags,timer->due-now);
 			continue;
 		}
 		unlink_locked(timer);
