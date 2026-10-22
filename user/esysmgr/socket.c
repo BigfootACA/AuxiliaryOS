@@ -13,6 +13,14 @@
  *         udp://...                         as tcp, for datagrams
  *     backlog: 1 to 65535                   128 unless said
  *     accept: bool                          one connection a run
+ *     mode: octal                           of a socket in the file system,
+ *                                           0666 unless said, as systemd's
+ *     user: name or id                      who owns it, root unless said
+ *     group: name or id                     its group, the user's unless said
+ *
+ * Who may connect to a path is what its mode lets write it, and the
+ * folders it is made in are root's, 0755. An abstract name has no owner:
+ * anyone in the network namespace can connect, and so start the service.
  *
  * The socket is running once it listens. While its service is down it
  * waits for someone to come, then starts the service, which gets every
@@ -22,6 +30,7 @@
  * the socket waits again. A path it made goes when it stops.
  */
 #include<errno.h>
+#include<fcntl.h>
 #include<stddef.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -87,6 +96,10 @@ struct sock{
 	size_t nlisten;
 	int backlog;
 	bool accept;
+	// a path socket's mode, and its owner and group as named, NULL for root and the owner's
+	mode_t mode;
+	char*user;
+	char*group;
 
 	// what it is doing
 	open_fd fds[FDS_MAX];
@@ -112,6 +125,8 @@ static void sock_free(unit*u){
 	timer_cancel(&s->check);
 	sock_close(s);
 	free(s->service);
+	free(s->user);
+	free(s->group);
 	for(size_t i=0;i<s->nlisten;i++){
 		free(s->listen[i].text);
 		free(s->listen[i].address);
@@ -192,6 +207,7 @@ static int sock_parse(unit*u,const cfg*c,char*error,size_t len){
 	u->data=s;
 	s->backlog=128;
 	s->conn=-1;
+	s->mode=0666;
 	for(size_t i=0;i<c->count;i++){
 		const char*key=c->keys[i];
 		const cfg*v=c->items[i];
@@ -215,10 +231,27 @@ static int sock_parse(unit*u,const cfg*c,char*error,size_t len){
 			s->backlog=(int)n;
 		}else if(!strcmp(key,"accept")){
 			if(!cfg_bool(v,&s->accept))FAIL("%s: accept is true or false",u->name);
+		}else if(!strcmp(key,"mode")){
+			const char*m=cfg_str(v);
+			char*end;
+			unsigned long mode=m&&*m?strtoul(m,&end,8):~0UL;
+			if(!m||!*m||*end||mode>0777)FAIL("%s: mode is octal, 0777 at most",u->name);
+			s->mode=(mode_t)mode;
+		}else if(!strcmp(key,"user")){
+			if(s->user||!cfg_str(v)||!*cfg_str(v))FAIL("%s: user is a user's name or id, once",u->name);
+			if(!(s->user=strdup(cfg_str(v))))return ENOMEM;
+		}else if(!strcmp(key,"group")){
+			if(s->group||!cfg_str(v)||!*cfg_str(v))FAIL("%s: group is a group's name or id, once",u->name);
+			if(!(s->group=strdup(cfg_str(v))))return ENOMEM;
 		}else FAIL("%s: a socket has no %s",u->name,key);
 	}
 	if(!s->service)FAIL("%s: a socket needs a service",u->name);
 	if(!s->nlisten)FAIL("%s: a socket needs somewhere to listen",u->name);
+	if(s->user||s->group||s->mode!=0666){
+		bool path=false;
+		for(size_t i=0;i<s->nlisten;i++)path=path||(s->listen[i].type==LISTEN_UNIX&&s->listen[i].address[0]=='/');
+		if(!path)FAIL("%s: mode, user and group are for a socket in the file system",u->name);
+	}
 	for(size_t i=0;i<s->nlisten&&s->accept;i++)
 		if(s->listen[i].type==LISTEN_UDP)FAIL("%s: accept needs every endpoint to be a stream",u->name);
 	return 0;
@@ -261,11 +294,13 @@ static void sock_close(sock*s){
 	drop_connection(s);
 }
 
-static int bind_unix(open_fd*f,const endpoint*e){
+static int bind_unix(const sock*s,open_fd*f,const endpoint*e){
 	struct sockaddr_un sa={.sun_family=AF_UNIX};
 	socklen_t salen;
 	size_t n=strlen(e->address);
 	struct stat st;
+	mode_t mask;
+	int r=0;
 	if(e->address[0]=='@'){
 		// abstract: a nul, then the name, no nul after it
 		memcpy(sa.sun_path+1,e->address+1,n-1);
@@ -293,11 +328,28 @@ static int bind_unix(open_fd*f,const endpoint*e){
 			unlink(e->address);
 		}
 	}
-	if(bind(f->fd,(struct sockaddr*)&sa,salen)<0)return errno;
+	/*
+	 * Made with its mode from the start, through the umask, never there a
+	 * moment with the manager's own: one meant for fewer is not open to
+	 * more while it is changed.
+	 */
+	mask=umask((mode_t)(~s->mode&0777));
+	if(bind(f->fd,(struct sockaddr*)&sa,salen)<0)r=errno;
+	(void)umask(mask);
+	if(r)return r;
 	if(e->address[0]!='@'&&lstat(e->address,&st)==0){
 		f->owns_path=true;
 		f->dev=st.st_dev;
 		f->ino=st.st_ino;
+		// the umask takes bits away only: set as asked, whatever it took
+		if(fchmodat(AT_FDCWD,e->address,s->mode,AT_SYMLINK_NOFOLLOW)<0&&errno!=EOPNOTSUPP)return errno;
+		if(s->user||s->group){
+			uid_t uid=0;
+			gid_t gid=0;
+			if(s->user&&(r=lookup_user(s->user,&uid,&gid,NULL)))return r;
+			if(s->group&&(r=lookup_group(s->group,&gid)))return r;
+			if(fchownat(AT_FDCWD,e->address,uid,gid,AT_SYMLINK_NOFOLLOW)<0)return errno;
+		}
 	}
 	return 0;
 }
@@ -340,7 +392,7 @@ static int open_endpoint(sock*s,unit*u,size_t i,int family){
 	f->family=family;
 	f->endpoint=i;
 	if((f->fd=socket(family,type|SOCK_NONBLOCK|SOCK_CLOEXEC,0))<0)return errno;
-	r=family==AF_UNIX?bind_unix(f,e):bind_network(f,e);
+	r=family==AF_UNIX?bind_unix(s,f,e):bind_network(f,e);
 	if(!r&&type==SOCK_STREAM&&listen(f->fd,s->backlog)<0)r=errno;
 	if(r){
 		close(f->fd);

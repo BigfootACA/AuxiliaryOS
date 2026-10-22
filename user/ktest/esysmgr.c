@@ -254,6 +254,11 @@ static void test_socket(void){
 	ssize_t n=0;
 	int fd;
 	check(!call("Start","test-socket")&&reaches("test-socket","running",2000)&&exists("/run/test-socket"),"a socket listens");
+	{
+		struct stat st;
+		check(!lstat("/run/test-socket",&st)&&S_ISSOCK(st.st_mode)&&(st.st_mode&0777)==0660&&st.st_uid==1000&&st.st_gid==1001,
+			"with the mode, owner and group its unit gives it");
+	}
 	strcpy(addr.sun_path,"/run/test-socket");
 	fd=socket(AF_UNIX,SOCK_STREAM,0);
 	if(fd>=0&&!connect(fd,(struct sockaddr*)&addr,sizeof(addr))){

@@ -5,3 +5,6 @@ socket:
   service: test-echo
   listen: unix:///run/test-socket
   accept: true
+  mode: "0660"
+  user: 1000
+  group: 1001
