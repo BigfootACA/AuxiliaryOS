@@ -606,7 +606,7 @@ static void test_window_stack(void){
 		"an accessible dismiss closes its card and the stack shrinks");
 	test_settle();
 	test_click(test_node("Dismiss",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL));
-	check(test_dispatch()&&!test_daemon.model.count&&test_window.destroys==1&&!test_daemon.output_count,
+	check(test_dispatch()&&!test_daemon.model.count&&test_window.closes==test_window.opens&&!test_daemon.output_count,
 		"a click on dismiss closes the last card and its window");
 	notification_outputs_destroy(&test_daemon);
 	check(!test_daemon.outputs&&!test_daemon.output_capacity,

@@ -839,8 +839,8 @@ static void test_runtime(void){
 	check(test_step()==0&&!app->running&&terminal_app_exit_status(app)==7&&
 		mock.window.presents>presents,
 		"PTY tail output is drawn before an exited shell ends the loop");
-	check(terminal_ui_close(&ui)==0&&mock.pty_closes==1&&
-		mock.window.destroys==1&&mock.window.closes==1&&!mock.signal_count,
+	/* Closing the window's client is what takes the window away. */
+	check(terminal_ui_close(&ui)==0&&mock.pty_closes==1&&mock.window.closes==1&&!mock.signal_count,
 		"normally reaped shell and window release every owned resource once");
 }
 
@@ -1191,7 +1191,7 @@ static void test_forced_teardown(void){
 	check(test_open(&config),"forced-teardown fixture starts a live shell");
 	check(terminal_ui_close(&ui)==0&&mock.signal_count==3&&
 		mock.signals[0]==SIGHUP&&mock.signals[1]==SIGTERM&&mock.signals[2]==SIGKILL&&
-		mock.child_reaped&&mock.pty_closes==1&&mock.window.destroys==1,
+		mock.child_reaped&&mock.pty_closes==1&&mock.window.closes==1,
 		"teardown signals the PTY process group, escalates, reaps, and closes deterministically");
 }
 

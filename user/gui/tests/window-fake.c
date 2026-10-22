@@ -239,7 +239,8 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		window_fake_put_int(writer,"client",++fake->client_id);
 		return gui_window_answer_finish(answer);
 	}
-	if(!strcmp(method,"Close")){fake->closes++;return 0;}
+	/* As the output does, a client that closes takes its window with it. */
+	if(!strcmp(method,"Close")){fake->closes++,fake->created=false;return 0;}
 	if(!strcmp(method,"Caps"))return window_fake_answer_caps(fake,answer);
 	if(!strcmp(method,"Create"))return window_fake_create(fake,args,answer);
 	if(!strcmp(method,"SetTitle")){
