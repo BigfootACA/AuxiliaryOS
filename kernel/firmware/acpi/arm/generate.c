@@ -48,6 +48,7 @@ acpi_snapshot*acpi_arm_generate(acpi_description_builder*builder){
 	if((error=acpi_arm_add_madt(&generation)))goto done;
 	if((error=acpi_arm_add_mcfg(&generation)))goto done;
 	if((error=acpi_arm_add_tables(&generation)))goto done;
+	if((error=acpi_arm_add_bgrt(&generation)))goto done;
 	snapshot=acpi_set_finish(generation.tables);
 	if(!snapshot)error=errno?:EINVAL;
 done:

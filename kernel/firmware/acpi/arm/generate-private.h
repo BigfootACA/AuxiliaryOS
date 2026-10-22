@@ -29,6 +29,7 @@ extern int acpi_arm_add_madt(acpi_arm_generation*generation);
 extern int acpi_arm_add_dsdt(acpi_arm_generation*generation,acpi_table_token*token);
 extern int acpi_arm_add_mcfg(acpi_arm_generation*generation);
 extern int acpi_arm_add_tables(acpi_arm_generation*generation);
+extern int acpi_arm_add_bgrt(acpi_arm_generation*generation);
 extern int acpi_arm_aml_integer(aml_node*parent,const char*name,uint64_t value);
 extern int acpi_arm_aml_string(aml_node*parent,const char*name,const char*value);
 extern int acpi_arm_aml_resources(aml_node*parent,acpi_resources*resources);
