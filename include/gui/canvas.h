@@ -6,6 +6,7 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
+#include<gui/color.h>
 #include<gui/geometry.h>
 
 #ifdef __cplusplus
@@ -13,20 +14,12 @@ extern "C"{
 #endif
 
 typedef enum gui_pixel_format gui_pixel_format;
-typedef struct gui_color gui_color;
 typedef struct gui_canvas gui_canvas;
 
 enum gui_pixel_format{
 	GUI_PIXEL_ARGB8888=0,
 	GUI_PIXEL_XRGB8888,
 	GUI_PIXEL_RGB565,
-};
-
-struct gui_color{
-	uint8_t red;
-	uint8_t green;
-	uint8_t blue;
-	uint8_t alpha;
 };
 
 struct gui_canvas{
@@ -40,11 +33,6 @@ struct gui_canvas{
 	gui_rect damage;
 	bool damage_valid;
 };
-
-#define GUI_COLOR(_r,_g,_b,_a) ((gui_color){(_r),(_g),(_b),(_a)})
-#define GUI_COLOR_BLACK GUI_COLOR(0,0,0,255)
-#define GUI_COLOR_WHITE GUI_COLOR(255,255,255,255)
-#define GUI_COLOR_TRANSPARENT GUI_COLOR(0,0,0,0)
 
 extern size_t gui_canvas_bytes_per_pixel(gui_pixel_format format);
 extern int gui_canvas_required_size(
