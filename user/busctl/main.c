@@ -35,6 +35,7 @@
 #include<stdlib.h>
 #include<string.h>
 #include<time.h>
+#include<unistd.h>
 #include"busctl.h"
 
 #define KERNEL_PATH "/kernel/ipcbus"
@@ -251,8 +252,16 @@ static int do_introspect(const char*path){
 // an answer that failed: its error name and message, or what the status says
 static int bad_answer(const char*what,ipcbus_view value,uint32_t flags,int32_t status){
 	const char*message=NULL,*name=ipcbus_error_name(value,flags,&message);
-	if(name)fprintf(stderr,"busctl: %s: %s%s%s\n",what,name,message?": ":"",message?message:"");
-	else fprintf(stderr,"busctl: %s: status %d%s%s\n",what,(int)status,status<0?", ":"",status<0?strerror((int)-status):"");
+	// the name and message are whatever the method said: shown, never acted on by the terminal
+	if(name){
+		fprintf(stderr,"busctl: %s: ",what);
+		text_print(stderr,name);
+		if(message){
+			fputs(": ",stderr);
+			text_print(stderr,message);
+		}
+		fputs("\n",stderr);
+	}else fprintf(stderr,"busctl: %s: status %d%s%s\n",what,(int)status,status<0?", ":"",status<0?strerror((int)-status):"");
 	return 1;
 }
 
@@ -552,6 +561,12 @@ static int do_emit(const char*path,const char*name,const char*value){
 // what serve answers with, NULL to answer with what was sent
 static const char*answer_text;
 
+// the files argument() opened for a value, closed once it is sent: the kernel keeps its own
+static void close_opened(ipcbus_writer*w){
+	for(unsigned i=0;i<w->nfds;i++)(void)close(w->fds[i]);
+	w->nfds=0;
+}
+
 static int32_t on_serve(int b,ipcbus_call*call,const ipcbus_message*m,void*ud){
 	ipcbus_writer w;
 	(void)b;
@@ -564,6 +579,8 @@ static int32_t on_serve(int b,ipcbus_call*call,const ipcbus_message*m,void*ud){
 		if(ipcbus_view_type(m->value)!=IPCBUS_TYPE_INVALID)(void)ipcbus_write_view(&w,m->value);
 	}
 	(void)ipcbus_reply_writer(call,0,&w);
+	// each answer opens them anew, so a caller after a caller would run it out of descriptors
+	if(answer_text)close_opened(&w);
 	ipcbus_writer_fini(&w);
 	return 0;
 }
@@ -574,6 +591,7 @@ static int do_serve(const char*path,const char*name,const char*value){
 	// a bad answer is said now, not to each caller
 	if(value){
 		if(argument(&w,value))return 2;
+		close_opened(&w);
 		ipcbus_writer_fini(&w);
 	}
 	answer_text=value;

@@ -87,8 +87,8 @@ static int from_json(ipcbus_writer*w,const cJSON*j,unsigned depth,char*error,siz
 	if(cJSON_IsString(j))return ipcbus_write_string(w,j->valuestring);
 	if(cJSON_IsNumber(j)){
 		double v=j->valuedouble;
-		// whole and exactly so: an integer
-		if(v==(double)(int64_t)v&&v>-9007199254740992.0&&v<9007199254740992.0)return ipcbus_write_int(w,(int64_t)v);
+		// whole and exactly so: an integer; in range first, as one out of it has no integer to compare
+		if(v>-9007199254740992.0&&v<9007199254740992.0&&v==(double)(int64_t)v)return ipcbus_write_int(w,(int64_t)v);
 		return ipcbus_write_number(w,v);
 	}
 	if(cJSON_IsArray(j)){
@@ -140,11 +140,29 @@ static int from_json(ipcbus_writer*w,const cJSON*j,unsigned depth,char*error,siz
 		}
 		return ipcbus_write_int(w,v);
 	}
+	// a map whose one key is a tag's name, as it is written back so it is not taken for the tag
+	if((t=tagged(j,"$map"))){
+		if(!cJSON_IsObject(t)){
+			snprintf(error,len,"$map is an object");
+			return EINVAL;
+		}
+		j=t;
+	}
 	r=ipcbus_write_map_begin(w);
 	for(const cJSON*c=j->child;c&&!r;c=c->next)
 		if(!(r=ipcbus_write_key(w,c->string)))r=from_json(w,c,depth+1,error,len);
 	if(r==EEXIST)snprintf(error,len,"a key given twice");
 	return r?r:ipcbus_write_map_end(w);
+}
+
+// a map of one key named as a tag is, which would read back as that tag
+static bool looks_tagged(ipcbus_view v){
+	static const char*const tags[]={"$blob","$fd","$int","$shm","$map"};
+	const char*key;
+	size_t len;
+	if(ipcbus_view_count(v)!=1||!(key=ipcbus_view_key_at(v,0,&len)))return false;
+	for(size_t i=0;i<sizeof(tags)/sizeof(*tags);i++)if(len==strlen(tags[i])&&!memcmp(key,tags[i],len))return true;
+	return false;
 }
 
 int value_parse(ipcbus_writer*w,const char*text,char*error,size_t len){
@@ -173,10 +191,22 @@ static void print_string(FILE*f,const char*s,size_t len){
 			case '\t':fputs("\\t",f);break;
 			default:
 				if(c<0x20||c==0x7f)fprintf(f,"\\u%04x",c);
+				// U+0080 to U+009F, C1 controls a terminal acts on as on C0 ones
+				else if(c==0xc2&&i+1<len&&(unsigned char)s[i+1]>=0x80&&(unsigned char)s[i+1]<=0x9f)
+					fprintf(f,"\\u%04x",(unsigned char)s[++i]);
 				else out(c,f);
 		}
 	}
 	out('"',f);
+}
+
+void text_print(FILE*f,const char*s){
+	for(size_t i=0;s&&s[i];i++){
+		unsigned char c=(unsigned char)s[i];
+		if(c<0x20||c==0x7f)fprintf(f,"\\x%02x",c);
+		else if(c==0xc2&&(unsigned char)s[i+1]>=0x80&&(unsigned char)s[i+1]<=0x9f)fprintf(f,"\\x%02x",(unsigned char)s[++i]);
+		else out(c,f);
+	}
 }
 
 static void newline(FILE*f,int indent,unsigned depth){
@@ -204,8 +234,10 @@ static void print_view(FILE*f,ipcbus_view v,int indent,unsigned depth){
 			break;
 		case IPCBUS_TYPE_NUMBER:
 			(void)ipcbus_view_number(v,&d);
+			// JSON has no NaN nor infinity: null, so what is printed stays JSON
+			if(d!=d||d>1.7976931348623157e308||d<-1.7976931348623157e308)fputs("null",f);
 			// with a point or exponent, so it reads back as a number
-			if(d==(double)(long long)d&&d>-1e15&&d<1e15)fprintf(f,"%.1f",d);
+			else if(d>-1e15&&d<1e15&&d==(double)(long long)d)fprintf(f,"%.1f",d);
 			else fprintf(f,"%.17g",d);
 			break;
 		case IPCBUS_TYPE_STRING:
@@ -236,6 +268,10 @@ static void print_view(FILE*f,ipcbus_view v,int indent,unsigned depth){
 			out(']',f);
 			break;
 		case IPCBUS_TYPE_MAP:
+			if(looks_tagged(v)){
+				fputs("{\"$map\":",f);
+				newline(f,indent,depth+1);
+			}
 			n=ipcbus_view_count(v);
 			out('{',f);
 			for(size_t k=0;k<n;k++){
@@ -248,6 +284,10 @@ static void print_view(FILE*f,ipcbus_view v,int indent,unsigned depth){
 			}
 			if(n)newline(f,indent,depth);
 			out('}',f);
+			if(looks_tagged(v)){
+				newline(f,indent,depth);
+				out('}',f);
+			}
 			break;
 		default:fputs("null",f);
 	}

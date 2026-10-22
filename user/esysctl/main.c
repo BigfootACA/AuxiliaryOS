@@ -15,10 +15,37 @@
  */
 #include<errno.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
 #include<ipcbus.h>
 
 #define ESYSMGR_BUS_PATH "/system/esysmgr"
+
+/*
+ * Text the manager answered with, its control characters, C1 ones too,
+ * as \xNN: a unit's description or reason, a command line among them,
+ * never acts on the terminal. Kept until eight more were asked for, so
+ * one printf may show several.
+ */
+static const char*shown(const char*s){
+	static char*ring[8];
+	static unsigned next;
+	char*out,*o;
+	if(!s)return NULL;
+	if(!(out=malloc(strlen(s)*4+1)))return "?";
+	o=out;
+	for(size_t i=0;s[i];i++){
+		unsigned char c=(unsigned char)s[i];
+		if(c<0x20||c==0x7f)o+=sprintf(o,"\\x%02x",c);
+		else if(c==0xc2&&(unsigned char)s[i+1]>=0x80&&(unsigned char)s[i+1]<=0x9f)o+=sprintf(o,"\\x%02x",(unsigned char)s[++i]);
+		else *o++=(char)c;
+	}
+	*o=0;
+	free(ring[next]);
+	ring[next]=out;
+	next=(next+1)%8;
+	return out;
+}
 
 // what each command asks for, and of how many units
 typedef enum args{
@@ -108,7 +135,7 @@ static int call(int bus,const char*method,const char*key,const char*value,ipcbus
 	}
 	if(res->status<0){
 		// esysmgr's error answers carry a message for people; the status says the rest
-		if(ipcbus_error_name(res->value,res->flags,&message)&&message)fprintf(stderr,"esysctl: %s\n",message);
+		if(ipcbus_error_name(res->value,res->flags,&message)&&message)fprintf(stderr,"esysctl: %s\n",shown(message));
 		else fprintf(stderr,"esysctl: %s%s%s: %s\n",method,value?" ":"",value?:"",strerror((int)-res->status));
 		ipcbus_result_release(bus,res);
 		return 1;
@@ -118,7 +145,7 @@ static int call(int bus,const char*method,const char*key,const char*value,ipcbus
 
 static const char*string_of(ipcbus_view map,const char*key){
 	const char*s=ipcbus_view_string(ipcbus_view_get(map,key),NULL);
-	return s&&*s?s:"-";
+	return s&&*s?shown(s):"-";
 }
 
 /* ------------------------------------------------------------------- list */
@@ -149,7 +176,7 @@ static void print_value(ipcbus_view v,unsigned depth){
 	switch(ipcbus_view_type(v)){
 		case IPCBUS_TYPE_STRING:
 			s=ipcbus_view_string(v,NULL);
-			fputs(s&&*s?s:"-",stdout);
+			fputs(s&&*s?shown(s):"-",stdout);
 			break;
 		case IPCBUS_TYPE_INTEGER:
 			if(ipcbus_view_int(v,&i))printf("%lld",(long long)i);
@@ -173,7 +200,7 @@ static void print_value(ipcbus_view v,unsigned depth){
 			for(size_t k=0;k<n&&depth<8;k++){
 				const char*key=ipcbus_view_key_at(v,k,NULL);
 				// an answer is the manager's, but a malformed one prints, it does not crash
-				printf("%s%s=",k?" ":"",key?key:"?");
+				printf("%s%s=",k?" ":"",key?shown(key):"?");
 				print_value(ipcbus_view_at(v,k),depth+1);
 			}
 			break;
@@ -221,7 +248,7 @@ static int do_status(int bus,const char*name){
 	if(call(bus,"Get","name",name,&res))return 1;
 	u=res.value;
 	desc=ipcbus_view_string(ipcbus_view_get(u,"description"),NULL);
-	printf("%s%s%s\n",string_of(u,"name"),desc&&*desc?" - ":"",desc&&*desc?desc:"");
+	printf("%s%s%s\n",string_of(u,"name"),desc&&*desc?" - ":"",desc&&*desc?shown(desc):"");
 	field("type",ipcbus_view_get(u,"type"));
 	printf("%13s: %s (%s)","status",string_of(u,"status"),string_of(u,"result"));
 	if(ipcbus_view_int(ipcbus_view_get(u,"since"),&since)){
@@ -229,7 +256,7 @@ static int do_status(int bus,const char*name){
 		print_age(since);
 	}
 	putchar('\n');
-	if((reason=ipcbus_view_string(ipcbus_view_get(u,"reason"),NULL))&&*reason)printf("%13s: %s\n","reason",reason);
+	if((reason=ipcbus_view_string(ipcbus_view_get(u,"reason"),NULL))&&*reason)printf("%13s: %s\n","reason",shown(reason));
 	field("source",ipcbus_view_get(u,"source"));
 	if(ipcbus_view_bool(ipcbus_view_get(u,"wanted"),&b)){
 		bool restarting=false;
@@ -249,7 +276,7 @@ static int do_status(int bus,const char*name){
 		if(!key||common_key(key))continue;
 		// no main process is nothing to show
 		if(!strcmp(key,"main-pid")&&ipcbus_view_int(v,&pid)&&!pid)continue;
-		field(key,v);
+		field(shown(key),v);
 	}
 	ipcbus_result_release(bus,&res);
 	return 0;
