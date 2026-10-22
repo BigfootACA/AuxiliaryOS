@@ -18,11 +18,13 @@
 #include<stdlib.h>
 #include<string.h>
 #include<termios.h>
+#include<time.h>
 #include<unistd.h>
 #include<sys/ioctl.h>
 #include<sys/mount.h>
 #include<sys/reboot.h>
 #include<sys/stat.h>
+#include<sys/wait.h>
 #include"esysmgr.h"
 
 bool test_mode;
@@ -190,6 +192,36 @@ static void emergency(void){
 	else emergency_ended(NULL,0,0);
 }
 
+/*
+ * What init does when it cannot be the manager at all: a shell on the
+ * console, over and over, every child reaped meanwhile, without the event
+ * loop it may not have. Returning, process 1 would take the kernel down.
+ */
+static noreturn void last_resort(void){
+	char*argv[]={"sh",NULL};
+	static char*env[]={"PATH=/bin:/sbin:/usr/bin:/usr/sbin","HOME=/","TERM=linux",NULL};
+	for(;;){
+		struct timespec pause={.tv_sec=1};
+		pid_t shell=fork();
+		if(!shell){
+			int fd;
+			setsid();
+			if((fd=open("/dev/console",O_RDWR|O_NOCTTY))>=0){
+				(void)ioctl(fd,TIOCSCTTY,0);
+				dup2(fd,0);
+				dup2(fd,1);
+				dup2(fd,2);
+				if(fd>2)close(fd);
+			}
+			execve("/bin/sh",argv,env);
+			_exit(127);
+		}
+		// every child, orphans too, until the shell ends
+		for(pid_t got;shell>0&&(got=waitpid(-1,NULL,0))!=shell;)if(got<0&&errno!=EINTR)break;
+		nanosleep(&pause,NULL);
+	}
+}
+
 int main(int argc,char**argv){
 	static char*env[]={"PATH=/bin:/sbin:/usr/bin:/usr/sbin","HOME=/","TERM=linux",NULL};
 	char error[256];
@@ -202,7 +234,7 @@ int main(int argc,char**argv){
 		for(size_t i=0;i<sizeof(kinit_modes)/sizeof(*kinit_modes);i++)if(!strcmp(argv[1],kinit_modes[i])){
 			execv("/sbin/kinit",argv);
 			fprintf(stderr,"esysmgr: cannot run kinit for %s: %s\n",argv[1],strerror(errno));
-			return 1;
+			last_resort();
 		}
 		test_mode=!strcmp(argv[1],"--esysmgr-test");
 	}
@@ -212,7 +244,7 @@ int main(int argc,char**argv){
 	setup();
 	if((r=loop_init())){
 		mgr_log(LOG_ERR,"no event loop: %s",strerror(r));
-		return 1;
+		last_resort();
 	}
 	loop_on_signal(on_signal);
 	if((r=bus_init()))mgr_log(LOG_WARN,"no IPCBUS interface: %s",strerror(r));
