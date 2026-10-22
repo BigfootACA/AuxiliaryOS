@@ -16,6 +16,8 @@
 #define DESKTOP_SESSION_RESTART_MAX_DELAY_MS 2000U
 #define DESKTOP_SESSION_POLL_MS 50U
 #define DESKTOP_SESSION_STOP_GRACE_MS 1000U
+/* How long the rest wait for imaged to serve before starting without it. */
+#define DESKTOP_SESSION_IMAGES_WAIT_MS 3000U
 
 typedef struct desktop_session_options desktop_session_options;
 typedef struct desktop_session_process_ops desktop_session_process_ops;
@@ -75,6 +77,8 @@ struct desktop_session_process_ops{
 	);
 	pid_t(*wait)(void*opaque,pid_t pid,int*status,int options);
 	int(*signal_group)(void*opaque,pid_t leader,int signal_number);
+	/* Whether a started service serves yet; NULL takes every one as ready once started. */
+	bool(*ready)(void*opaque,enum desktop_session_service_id id);
 };
 
 struct desktop_session_clock_ops{
@@ -95,6 +99,7 @@ struct desktop_session_service{
 	/* where the display's window manager serves on the bus */
 	char wm_path[DESKTOP_SESSION_WM_PATH_MAX];
 	pid_t pid;
+	uint64_t spawned_at;
 	uint64_t restart_window_start;
 	uint64_t next_restart;
 	unsigned restart_count;
@@ -102,6 +107,8 @@ struct desktop_session_service{
 	bool enabled;
 	bool running;
 	bool failed;
+	/* It has served once: what waits for it goes ahead from then on. */
+	bool ready;
 };
 
 struct desktop_session{

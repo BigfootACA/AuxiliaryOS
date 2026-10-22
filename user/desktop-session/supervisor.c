@@ -218,6 +218,7 @@ static int session_spawn(
 		return -1;
 	}
 	service->pid=pid,service->running=true,service->next_restart=0;
+	if(session_now(session,&service->spawned_at)<0)service->spawned_at=0;
 	return 0;
 }
 
@@ -227,10 +228,33 @@ static bool session_has_children(const desktop_session*session){
 	return false;
 }
 
+/*
+ * imaged decodes every icon the desktop draws: until it serves, what draws
+ * waits, or the first icons are decoded where they are drawn. It waits no
+ * longer than DESKTOP_SESSION_IMAGES_WAIT_MS, nor for an imaged that failed.
+ */
+static bool session_images_pending(desktop_session*session,uint64_t now){
+	for(size_t index=0;index<session->service_count;index++){
+		desktop_session_service*images=&session->services[index];
+		if(images->id!=DESKTOP_SESSION_SERVICE_IMAGES)continue;
+		if(!images->enabled||images->failed||images->ready||!session->process->ready)return false;
+		if(images->running&&session->process->ready(session->backend_opaque,images->id)){
+			images->ready=true;
+			return false;
+		}
+		if(!images->running)return images->restart_count==0;
+		return now-images->spawned_at<DESKTOP_SESSION_IMAGES_WAIT_MS;
+	}
+	return false;
+}
+
 /* A shell drawn over the boot menu would hide it; shells wait until it is gone. */
 static bool session_service_held(
-	const desktop_session*session,const desktop_session_service*service
+	desktop_session*session,const desktop_session_service*service,uint64_t now
 ){
+	if(service->id!=DESKTOP_SESSION_SERVICE_IMAGES&&
+		service->id!=DESKTOP_SESSION_SERVICE_ASSISTIVE&&
+		session_images_pending(session,now))return true;
 	if(service->id!=DESKTOP_SESSION_SERVICE_SHELL)return false;
 	for(size_t index=0;index<session->service_count;index++)
 		if(session->services[index].id==DESKTOP_SESSION_SERVICE_BOOTMENU&&
@@ -376,7 +400,7 @@ int desktop_session_start(desktop_session*session){
 	session->started=true;
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
-		if(!service->enabled||session_service_held(session,service))continue;
+		if(!service->enabled||session_service_held(session,service,now))continue;
 		if(session_spawn(session,service)<0){
 			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU)service->enabled=false;
 			else if(session_schedule_restart(session,service,now)<0&&
@@ -433,7 +457,7 @@ static int session_start_due(desktop_session*session,uint64_t now){
 	for(size_t index=0;index<session->service_count;index++){
 		desktop_session_service*service=&session->services[index];
 		if(!service->enabled||service->running||service->failed||now<service->next_restart||
-			session_service_held(session,service))continue;
+			session_service_held(session,service,now))continue;
 		if(session_spawn(session,service)<0){
 			/* Without a menu the desktop still has to come up. */
 			if(service->id==DESKTOP_SESSION_SERVICE_BOOTMENU)service->enabled=false;

@@ -46,6 +46,8 @@ struct session_mock{
 	int signals[SESSION_MOCK_CHILDREN*4];
 	pid_t signal_pids[SESSION_MOCK_CHILDREN*4];
 	bool terminate_on_term;
+	bool images_ready;
+	unsigned ready_checks;
 };
 
 static session_mock mock;
@@ -143,6 +145,20 @@ static const desktop_session_process_ops mock_process={
 	.spawn=mock_spawn,
 	.wait=mock_wait,
 	.signal_group=mock_signal_group,
+};
+
+static bool mock_ready(void*opaque,enum desktop_session_service_id id){
+	session_mock*state=opaque;
+	state->ready_checks++;
+	return id!=DESKTOP_SESSION_SERVICE_IMAGES||state->images_ready;
+}
+
+/* A backend that says when imaged serves. */
+static const desktop_session_process_ops mock_process_ready={
+	.spawn=mock_spawn,
+	.wait=mock_wait,
+	.signal_group=mock_signal_group,
+	.ready=mock_ready,
 };
 
 static const desktop_session_clock_ops mock_clock={
@@ -489,6 +505,24 @@ static void test_image_daemon(void){
 		!strcmp(mock.paths[3],"/bin/window-manager")&&
 		!strcmp(mock.paths[4],"/bin/desktop-shell"),
 		"one imaged starts before every display's manager and shell");
+	stop_session();
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_ready,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==1&&!strcmp(mock.paths[0],"/bin/imaged"),
+		"the managers and shells wait while imaged is not serving yet");
+	mock.now+=100U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==1,"they keep waiting until it serves");
+	mock.images_ready=true,mock.now+=10U;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==5&&
+		!strcmp(mock.paths[1],"/bin/window-manager")&&!strcmp(mock.paths[2],"/bin/desktop-shell"),
+		"they start as soon as imaged serves");
+	stop_session();
+	mock_reset();
+	check(desktop_session_init(&session,&options,&mock_process_ready,&mock_clock,&mock)==0&&
+		desktop_session_start(&session)==0&&mock.spawn_count==1,"a silent imaged fixture starts it alone");
+	mock.now+=DESKTOP_SESSION_IMAGES_WAIT_MS;
+	check(desktop_session_step(&session)==0&&mock.spawn_count==5,
+		"the desktop starts without imaged once it has had its time");
 	stop_session();
 }
 

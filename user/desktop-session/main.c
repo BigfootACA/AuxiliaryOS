@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"session.h"
+#include<gui/image-protocol.h>
 #include<gui/session.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -137,6 +138,29 @@ static int desktop_session_bus_open(void){
 	return bus;
 }
 
+static int desktop_session_main_bus=-1;
+static bool desktop_session_images_up;
+
+/* imaged's methods came on the bus: the wait ends, and what waited for it starts. */
+static void desktop_session_images_watch(int bus,int watch,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)watch,(void)userdata;
+	if(message->type==IPCBUS_MSG_UP)desktop_session_images_up=true;
+	else if(message->type==IPCBUS_MSG_HANGUP)desktop_session_images_up=false;
+}
+
+static bool desktop_session_posix_ready(void*opaque,enum desktop_session_service_id id){
+	ipcbus_result listing={0};
+	bool served;
+	(void)opaque;
+	if(id!=DESKTOP_SESSION_SERVICE_IMAGES||desktop_session_images_up)return true;
+	/* Without a bus to ask, nothing waits. */
+	if(desktop_session_main_bus<0)return true;
+	if(ipcbus_list(desktop_session_main_bus,IMAGED_BUS_PATH,&listing)<0)return false;
+	served=listing.status>=0&&ipcbus_view_count(listing.value)>0;
+	ipcbus_result_release(desktop_session_main_bus,&listing);
+	return served;
+}
+
 /* Until the next supervision step, answering the bus meanwhile. */
 static int desktop_session_wait(int bus,unsigned milliseconds){
 	struct pollfd ready={.fd=bus,.events=POLLIN};
@@ -150,6 +174,7 @@ static const desktop_session_process_ops desktop_session_posix_process={
 	.spawn=desktop_session_posix_spawn,
 	.wait=desktop_session_posix_wait,
 	.signal_group=desktop_session_posix_signal_group,
+	.ready=desktop_session_posix_ready,
 };
 
 static const desktop_session_clock_ops desktop_session_posix_clock={
@@ -190,6 +215,9 @@ int main(int argc,char**argv){
 	/* Before the programs start, so they find the session there. */
 	if((bus=desktop_session_bus_open())<0)
 		fprintf(stderr,"desktop-session: bus: %s\n",strerror(errno));
+	else if(ipcbus_watch_method(bus,IMAGED_BUS_PATH,"Icon",desktop_session_images_watch,NULL)<0)
+		fprintf(stderr,"desktop-session: watch imaged: %s\n",strerror(errno));
+	desktop_session_main_bus=bus;
 	if(desktop_session_init(
 		&session,&options,&desktop_session_posix_process,
 		&desktop_session_posix_clock,NULL
