@@ -2,11 +2,9 @@
 
 #include"calculator-private.h"
 #include<gui/lvgl-app-host.h>
-#include<gui/style.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
 #include<gui/shell-prefs.h>
-#include<gui/theme.h>
-#include<gui/window-client.h>
 #include<errno.h>
 #include<getopt.h>
 #include<stdio.h>
@@ -14,10 +12,18 @@
 #include<string.h>
 #include<sys/window.h>
 
-static calculator_model calculator_lv_model;
-static calculator_layout calculator_lv_layout;
-static calculator_keyboard calculator_lv_keyboard;
-static gui_theme calculator_lv_theme;
+/* Result sizes at SHELL_PREFS_DPI_DEFAULT, largest first; the first that fits is used. */
+static const uint32_t calculator_result_sizes[]={56,44,34,26};
+
+typedef struct calculator_ctx{
+	calculator_model model;
+	calculator_keyboard keyboard;
+	lv_obj_t*history;
+	lv_obj_t*result;
+	bool sync_pending;
+}calculator_ctx;
+
+static calculator_ctx calculator_main;
 
 static void calculator_usage(const char*name){
 	printf(
@@ -41,152 +47,146 @@ static int calculator_parse_unsigned(const char*text,unsigned maximum,unsigned*r
 	return 0;
 }
 
-static uint32_t calculator_pixel(gui_color color){
-	return ((uint32_t)color.alpha<<24)|((uint32_t)color.red<<16)|
-		((uint32_t)color.green<<8)|(uint32_t)color.blue;
-}
-
-static bool calculator_operator_button(calculator_action action){
-	return action>=CALCULATOR_ACTION_ADD&&action<=CALCULATOR_ACTION_DIVIDE;
-}
-
-static int32_t calculator_text_width(const lv_font_t*font,const char*text){
-	if(!font||!text||!text[0])return 0;
-	return lv_text_get_width(text,(uint32_t)strlen(text),font,0);
-}
-
-/* Right edge of a right-aligned run, never pushed past the left inset. */
-static int32_t calculator_align_right(
-	const gui_rect*rect,uint32_t inset,const lv_font_t*font,const char*text
-){
-	int32_t x=rect->x+(int32_t)rect->width-(int32_t)inset-calculator_text_width(font,text);
-	return x<rect->x+(int32_t)inset?rect->x+(int32_t)inset:x;
-}
-
-static int32_t calculator_align_middle(const gui_rect*rect,const lv_font_t*font){
-	int32_t line=font?(int32_t)lv_font_get_line_height(font):0;
-	int32_t y=rect->y+((int32_t)rect->height-line)/2;
-	return y<rect->y?rect->y:y;
-}
-
-static const char*calculator_visible_suffix(const char*text,size_t length,const lv_font_t*font,uint32_t width){
-	if(!text||!length||!font||!width)return "";
-	if(length>256U)text+=length-256U,length=256U;
-	while(length&&lv_text_get_width(text,(uint32_t)length,font,0)>(int32_t)width)text++,length--;
-	return text;
-}
-
-static lv_color_t calculator_lv_color(gui_color color){
-	return lv_color_make(color.red,color.green,color.blue);
-}
-
-static void calculator_build(lv_obj_t*screen,void*opaque){
-	(void)opaque;
-	lv_obj_set_style_bg_color(
-		screen,calculator_lv_color(calculator_lv_theme.background),0
-	);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
-	lv_obj_clear_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
-}
-
-static void calculator_blit(uint32_t*fb,uint32_t width,uint32_t height,void*opaque){
-	size_t index,count;
-	lv_color_t foreground=calculator_lv_color(calculator_lv_theme.foreground);
-	lv_color_t accent_text=calculator_lv_color(calculator_lv_theme.accent_text);
-	lv_color_t muted=calculator_lv_color(calculator_lv_theme.muted);
-	const lv_font_t*history_font,*display_font,*label_font;
-	const char*display,*history;
-	gui_rect readout,history_rect,display_rect;
-	uint32_t history_width,history_height;
-	(void)opaque;
-	/* The host checked that fb holds width by height; a maximised phone window passes 2048 rows. */
-	if(!fb||!width||!height)return;
-	(void)aux_lv_fonts_init();
-	if(gui_style_update(width))calculator_lv_theme=gui_style_current()->theme;
-	if(calculator_layout_compute(&calculator_lv_layout,width,height,&calculator_lv_theme)<0)
-		return;
-	count=(size_t)width*(size_t)height;
-	for(index=0;index<count;index++)fb[index]=calculator_pixel(calculator_lv_theme.background);
-	/*
-	 * The window manager already shows the title, so the reserved title band
-	 * stays empty here and is folded into the readout instead.
-	 */
-	readout=calculator_lv_layout.readout;
-	readout.height+=(uint32_t)(readout.y-calculator_lv_layout.title.y);
-	readout.y=calculator_lv_layout.title.y;
-	history_height=readout.height/3;
-	history_rect=(gui_rect){readout.x,readout.y,readout.width,history_height};
-	display_rect=(gui_rect){
-		readout.x,readout.y+(int32_t)history_height,
-		readout.width,readout.height-history_height,
-	};
-	aux_lv_blit_round_rect(
-		fb,width,height,readout.x,readout.y,readout.width,readout.height,
-		calculator_lv_theme.radius,
-		calculator_pixel(calculator_lv_theme.surface_alt)
-	);
-	history_font=aux_lv_font_small();
-	history_width=history_rect.width>32U?history_rect.width-32U:0;
-	history=calculator_visible_suffix(
-		calculator_model_history(&calculator_lv_model),
-		calculator_lv_model.history_length,history_font,history_width
-	);
-	if(history[0])
-		aux_lv_blit_ttf_text(
-			fb,width,height,
-			calculator_align_right(&history_rect,16,history_font,history),
-			calculator_align_middle(&history_rect,history_font),
-			history_font,history,muted
-		);
-	display=calculator_lv_model.display[0]?calculator_lv_model.display:"0";
-	display_font=aux_lv_font_large();
-	aux_lv_blit_ttf_text(
-		fb,width,height,
-		calculator_align_right(&display_rect,16,display_font,display),
-		calculator_align_middle(&display_rect,display_font),
-		display_font,display,foreground
-	);
-	label_font=aux_lv_font_normal();
-	for(index=0;index<CALCULATOR_BUTTON_COUNT;index++){
-		const gui_rect*cell=&calculator_lv_layout.buttons[index];
-		const char*label=calculator_buttons[index].label;
-		gui_color fill=calculator_lv_theme.surface;
-		calculator_action action=calculator_buttons[index].action;
-		lv_color_t text=foreground;
-		int32_t tx;
-		if(calculator_operator_button(action))fill=calculator_lv_theme.surface_alt;
-		if(action==CALCULATOR_ACTION_EQUALS)
-			fill=calculator_lv_theme.accent,text=accent_text;
-		if(action==CALCULATOR_ACTION_CLEAR||action==CALCULATOR_ACTION_BACKSPACE)
-			fill=gui_theme_blend(
-				calculator_lv_theme.surface,calculator_lv_theme.background,160
-			);
-		aux_lv_blit_round_rect(
-			fb,width,height,cell->x,cell->y,cell->width,cell->height,
-			calculator_lv_theme.radius,calculator_pixel(fill)
-		);
-		tx=cell->x+((int32_t)cell->width-calculator_text_width(label_font,label))/2;
-		if(tx<cell->x)tx=cell->x;
-		aux_lv_blit_ttf_text(
-			fb,width,height,tx,calculator_align_middle(cell,label_font),
-			label_font,label,text
-		);
+/* The key faces: the model's ASCII labels as the symbols people know. */
+static const char*calculator_face(calculator_action action,const char*label){
+	switch(action){
+	case CALCULATOR_ACTION_MULTIPLY:return "\xC3\x97";
+	case CALCULATOR_ACTION_DIVIDE:return "\xC3\xB7";
+	case CALCULATOR_ACTION_BACKSPACE:return LV_SYMBOL_BACKSPACE;
+	case CALCULATOR_ACTION_SIGN_TOGGLE:return "\xC2\xB1";
+	default:return label;
 	}
 }
 
-static void calculator_theme_changed(shell_prefs_theme kind,void*opaque){
-	(void)kind,(void)opaque;
-	(void)gui_style_update(calculator_lv_layout.readout.width);
-	calculator_lv_theme=gui_style_current()->theme;
+/* The model's ASCII operators shown as the signs on the keys. */
+static void calculator_pretty(const char*source,char*text,size_t size){
+	size_t used=0;
+	for(;*source&&used+3U<size;source++){
+		if(*source=='*')memcpy(text+used,"\xC3\x97",2),used+=2;
+		else if(*source=='/')memcpy(text+used,"\xC3\xB7",2),used+=2;
+		else text[used++]=*source;
+	}
+	text[used]=0;
 }
 
-static bool calculator_click(int32_t x,int32_t y,void*opaque){
-	uint32_t index;
+/* The readout follows the model: the expression above, the value as large as fits. */
+static void calculator_sync(void*unused){
+	const calculator_model*model=&calculator_main.model;
+	const aux_m3_scheme*scheme=aux_m3_scheme_current();
+	int32_t width=lv_obj_get_content_width(lv_obj_get_parent(calculator_main.result));
+	const lv_font_t*font=NULL;
+	char value[CALCULATOR_DISPLAY_CAPACITY*2U],history[256];
+	(void)unused;
+	calculator_main.sync_pending=false;
+	if(model->error!=CALCULATOR_ERROR_NONE)snprintf(value,sizeof(value),"%s",calculator_error_text(model->error));
+	else calculator_pretty(model->display[0]?model->display:"0",value,sizeof(value));
+	for(size_t index=0;index<sizeof(calculator_result_sizes)/sizeof(calculator_result_sizes[0]);index++){
+		font=aux_lv_font_px(calculator_result_sizes[index]);
+		if(lv_text_get_width(value,(uint32_t)strlen(value),font,0)<=width)break;
+	}
+	lv_obj_set_style_text_font(calculator_main.result,font,0);
+	lv_obj_set_style_text_color(
+		calculator_main.result,model->error!=CALCULATOR_ERROR_NONE?scheme->error:scheme->on_surface,0
+	);
+	lv_label_set_text(calculator_main.result,value);
+	/* A long expression keeps its end, the part just typed. */
+	{
+		const char*expression=calculator_model_history(model);
+		size_t length=strlen(expression);
+		calculator_pretty(length>120U?expression+length-120U:expression,history,sizeof(history));
+	}
+	lv_label_set_text(calculator_main.history,history);
+}
+
+static void calculator_schedule(void){
+	if(calculator_main.sync_pending)return;
+	calculator_main.sync_pending=true;
+	lv_async_call(calculator_sync,NULL);
+}
+
+static void calculator_key_clicked(lv_event_t*event){
+	size_t index=(size_t)(uintptr_t)lv_event_get_user_data(event);
+	(void)calculator_model_apply(&calculator_main.model,calculator_buttons[index].action);
+	calculator_schedule();
+}
+
+/* Digits are plain, operators secondary, the clearing keys tertiary and equals filled. */
+static void calculator_key_colors(lv_obj_t*key,calculator_action action){
+	const aux_m3_scheme*scheme=aux_m3_scheme_current();
+	lv_color_t fill=scheme->surface_container_high,text=scheme->on_surface;
+	if(action>=CALCULATOR_ACTION_ADD&&action<=CALCULATOR_ACTION_DIVIDE)
+		fill=scheme->secondary_container,text=scheme->on_secondary_container;
+	else if(action>=CALCULATOR_ACTION_CLEAR)
+		fill=scheme->tertiary_container,text=scheme->on_tertiary_container;
+	else if(action==CALCULATOR_ACTION_LEFT_PAREN||action==CALCULATOR_ACTION_RIGHT_PAREN)
+		fill=scheme->secondary_container,text=scheme->on_secondary_container;
+	if(action==CALCULATOR_ACTION_EQUALS)fill=scheme->primary,text=scheme->on_primary;
+	lv_obj_set_style_bg_color(key,fill,0);
+	lv_obj_set_style_text_color(key,text,0);
+}
+
+static void calculator_build(lv_obj_t*screen,void*opaque){
+	static int32_t columns[CALCULATOR_BUTTON_COLUMNS+1U];
+	static int32_t rows[CALCULATOR_BUTTON_ROWS+1U];
+	const aux_m3_scheme*scheme=aux_m3_scheme_current();
+	lv_obj_t*readout,*grid;
 	(void)opaque;
-	index=calculator_layout_hit(&calculator_lv_layout,(gui_point){x,y});
-	if(index==CALCULATOR_BUTTON_NONE)return false;
-	(void)calculator_model_apply(&calculator_lv_model,calculator_buttons[index].action);
-	return true;
+	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_all(screen,aux_m3_dp(12),0);
+	lv_obj_set_style_pad_row(screen,aux_m3_dp(12),0);
+
+	readout=lv_obj_create(screen);
+	lv_obj_set_width(readout,LV_PCT(100));
+	lv_obj_set_flex_grow(readout,2);
+	lv_obj_set_style_bg_color(readout,scheme->surface_container_low,0);
+	lv_obj_set_style_bg_opa(readout,LV_OPA_COVER,0);
+	lv_obj_set_style_radius(readout,aux_m3_dp(24),0);
+	lv_obj_set_style_pad_hor(readout,aux_m3_dp(20),0);
+	lv_obj_set_style_pad_ver(readout,aux_m3_dp(12),0);
+	lv_obj_set_flex_flow(readout,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(readout,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_END);
+	lv_obj_remove_flag(readout,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(readout,LV_OBJ_FLAG_CLICKABLE);
+	calculator_main.history=aux_m3_text(readout,AUX_M3_TEXT_TITLE,"");
+	aux_m3_text_set_variant(calculator_main.history);
+	lv_obj_set_width(calculator_main.history,LV_PCT(100));
+	lv_obj_set_style_text_align(calculator_main.history,LV_TEXT_ALIGN_RIGHT,0);
+	lv_label_set_long_mode(calculator_main.history,LV_LABEL_LONG_DOT);
+	calculator_main.result=lv_label_create(readout);
+	lv_obj_set_width(calculator_main.result,LV_PCT(100));
+	lv_obj_set_style_text_align(calculator_main.result,LV_TEXT_ALIGN_RIGHT,0);
+	lv_label_set_long_mode(calculator_main.result,LV_LABEL_LONG_DOT);
+
+	for(unsigned index=0;index<CALCULATOR_BUTTON_COLUMNS;index++)columns[index]=LV_GRID_FR(1);
+	columns[CALCULATOR_BUTTON_COLUMNS]=LV_GRID_TEMPLATE_LAST;
+	for(unsigned index=0;index<CALCULATOR_BUTTON_ROWS;index++)rows[index]=LV_GRID_FR(1);
+	rows[CALCULATOR_BUTTON_ROWS]=LV_GRID_TEMPLATE_LAST;
+	grid=lv_obj_create(screen);
+	lv_obj_set_width(grid,LV_PCT(100));
+	lv_obj_set_flex_grow(grid,5);
+	lv_obj_set_style_pad_gap(grid,aux_m3_dp(10),0);
+	lv_obj_set_grid_dsc_array(grid,columns,rows);
+	lv_obj_remove_flag(grid,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(grid,LV_OBJ_FLAG_CLICKABLE);
+	for(size_t index=0;index<CALCULATOR_BUTTON_COUNT;index++){
+		const calculator_button_definition*button=&calculator_buttons[index];
+		lv_obj_t*key=aux_m3_button(
+			grid,AUX_M3_BUTTON_TONAL,NULL,calculator_face(button->action,button->label)
+		);
+		aux_m3_text_set_role(aux_m3_button_label(key),AUX_M3_TEXT_HEADLINE);
+		calculator_key_colors(key,button->action);
+		lv_obj_set_style_pad_all(key,0,0);
+		lv_obj_set_grid_cell(
+			key,LV_GRID_ALIGN_STRETCH,(int32_t)(index%CALCULATOR_BUTTON_COLUMNS),1,
+			LV_GRID_ALIGN_STRETCH,(int32_t)(index/CALCULATOR_BUTTON_COLUMNS),1
+		);
+		lv_obj_add_event_cb(key,calculator_key_clicked,LV_EVENT_CLICKED,(void*)(uintptr_t)index);
+		/* Typing is the window's; the keys only take taps. */
+		lv_group_remove_obj(key);
+	}
+	lv_obj_update_layout(screen);
+	calculator_sync(NULL);
 }
 
 static int calculator_event(const struct window_event*event,void*opaque){
@@ -195,23 +195,24 @@ static int calculator_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event)return AUX_LV_APP_EVENT_NONE;
 	if(event->flags&WINDOW_EVENT_OVERFLOW)
-		calculator_keyboard_reset(&calculator_lv_keyboard);
+		calculator_keyboard_reset(&calculator_main.keyboard);
+	if(event->type==WINDOW_EVENT_DESTROYED)return AUX_LV_APP_EVENT_QUIT;
 	if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT||
 		event->type==WINDOW_EVENT_KEYBOARD_RESET){
-		calculator_keyboard_reset(&calculator_lv_keyboard);
+		calculator_keyboard_reset(&calculator_main.keyboard);
 		return AUX_LV_APP_EVENT_NONE;
 	}
 	if(event->type!=WINDOW_EVENT_KEYBOARD_KEY)return AUX_LV_APP_EVENT_NONE;
 	result=calculator_keyboard_translate(
-		&calculator_lv_keyboard,event->input.input_code,
+		&calculator_main.keyboard,event->input.input_code,
 		event->input.input_value,&action
 	);
 	if(result<0)return -1;
 	if(result==CALCULATOR_KEY_QUIT)return AUX_LV_APP_EVENT_QUIT;
 	if(result!=CALCULATOR_KEY_ACTION)return AUX_LV_APP_EVENT_NONE;
-	result=calculator_model_apply(&calculator_lv_model,action);
-	if(result<0)return -1;
-	return result?AUX_LV_APP_EVENT_REDRAW:AUX_LV_APP_EVENT_NONE;
+	if(calculator_model_apply(&calculator_main.model,action)<0)return -1;
+	calculator_schedule();
+	return AUX_LV_APP_EVENT_NONE;
 }
 
 /* The limits and margins are lengths at SHELL_PREFS_DPI_DEFAULT, scaled to dpi. */
@@ -226,8 +227,8 @@ static void calculator_choose_size(
 	work_w=caps->width>margin?caps->width-margin:caps->width;
 	work_h=caps->height>status_h+nav_h+gap?
 		caps->height-status_h-nav_h-gap:caps->height;
-	if(work_w>shell_prefs_scale(420U,dpi))work_w=shell_prefs_scale(420U,dpi);
-	if(work_h>shell_prefs_scale(640U,dpi))work_h=shell_prefs_scale(640U,dpi);
+	if(work_w>shell_prefs_scale(400U,dpi))work_w=shell_prefs_scale(400U,dpi);
+	if(work_h>shell_prefs_scale(600U,dpi))work_h=shell_prefs_scale(600U,dpi);
 	if(work_w<shell_prefs_scale(240U,dpi))work_w=caps->width>wide?caps->width-wide:caps->width;
 	if(work_h<shell_prefs_scale(320U,dpi))work_h=caps->height>status_h+nav_h?
 		caps->height-status_h-nav_h:caps->height;
@@ -251,11 +252,9 @@ int main(int argc,char**argv){
 	};
 	struct aux_lv_app_host host={
 		.width=360,.height=480,.title="Calculator",
+		.live=true,
 		.build=calculator_build,
-		.blit=calculator_blit,
-		.click=calculator_click,
 		.event=calculator_event,
-		.theme_changed=calculator_theme_changed,
 	};
 	int option,rc;
 	struct window_ioctl_caps caps;
@@ -272,32 +271,23 @@ int main(int argc,char**argv){
 	default:calculator_usage(argv[0]);return 2;
 	}
 	if(optind!=argc){calculator_usage(argv[0]);return 2;}
-	calculator_model_init(&calculator_lv_model);
-	calculator_keyboard_reset(&calculator_lv_keyboard);
+	calculator_model_init(&calculator_main.model);
+	calculator_keyboard_reset(&calculator_main.keyboard);
 	shell_prefs_init(&prefs);
 	(void)shell_prefs_load(&prefs,NULL);
-	gui_theme_select(&calculator_lv_theme,prefs.theme);
-	calculator_lv_theme=gui_style_current()->theme;
 	host.dpi=prefs.dpi;
 	{
 		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
 		if(caps.width&&caps.height)
 			calculator_choose_size(&caps,&prefs,dpi,&host.width,&host.height,&host.x,&host.y);
 	}
-	if(calculator_layout_compute(
-		&calculator_lv_layout,host.width,host.height,&calculator_lv_theme
-	)<0){
-		fprintf(stderr,"calculator: layout: %s\n",strerror(errno));
-		calculator_model_destroy(&calculator_lv_model);
-		return 1;
-	}
 	rc=aux_lv_app_run(&host);
 	if(rc<0){
 		int saved=errno;
-		calculator_model_destroy(&calculator_lv_model);
+		calculator_model_destroy(&calculator_main.model);
 		fprintf(stderr,"calculator: %s\n",strerror(saved));
 		return 1;
 	}
-	calculator_model_destroy(&calculator_lv_model);
+	calculator_model_destroy(&calculator_main.model);
 	return rc;
 }
