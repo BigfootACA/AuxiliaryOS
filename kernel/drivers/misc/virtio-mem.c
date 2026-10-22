@@ -21,6 +21,7 @@
 #include<kernel/task/task.h>
 #include<kernel/virtio/virtio.h>
 #include<kernel/virtio/virtio-mem.h>
+#include<kernel/task/workqueue.h>
 #include<platform.h>
 
 #define VIRTIO_MEM_QUEUE 0U
@@ -45,8 +46,8 @@ struct virtio_mem{
 	completion response_done;
 	mutex request_lock;
 	mutex state_lock;
-	wait_queue work_wait;
-	task*worker;
+	// the plugged size brought to the requested one, every VIRTIO_MEM_WORK_MS and when the config changes
+	delayed_work work;
 	virtio_mem_req request;
 	virtio_mem_resp response;
 	list_queue blocks;
@@ -350,51 +351,42 @@ static int virtio_mem_update(virtio_mem*m){
 	return 0;
 }
 
-static int virtio_mem_worker(void*argument){
-	virtio_mem*m=argument;
-	while(!__atomic_load_n(&m->stopping,__ATOMIC_ACQUIRE)){
-		int r=wait_queue_wait_timeout(&m->work_wait,VIRTIO_MEM_WORK_MS);
-		if(r&&r!=ETIMEDOUT&&r!=EINTR)task_msleep(VIRTIO_MEM_WORK_MS);
-		if(__atomic_load_n(&m->stopping,__ATOMIC_ACQUIRE))break;
-		if((r=mutex_lock(&m->state_lock))==0){
-			r=virtio_mem_update(m);
-			mutex_unlock(&m->state_lock);
-			if(r&&r!=EBUSY&&r!=EAGAIN)log_warn("VirtIO memory update failed: %s",strerror(r));
-		}
+static void virtio_mem_work(work_struct*work){
+	virtio_mem*m=container_of(to_delayed_work(work),virtio_mem,work);
+	int r;
+	if(__atomic_load_n(&m->stopping,__ATOMIC_ACQUIRE))return;
+	if((r=mutex_lock(&m->state_lock))==0){
+		r=virtio_mem_update(m);
+		mutex_unlock(&m->state_lock);
+		if(r&&r!=EBUSY&&r!=EAGAIN)log_warn("VirtIO memory update failed: %s",strerror(r));
 	}
-	return 0;
+	if(!__atomic_load_n(&m->stopping,__ATOMIC_ACQUIRE))
+		(void)schedule_delayed_work(&m->work,VIRTIO_MEM_WORK_MS);
 }
 
 static int virtio_mem_start_worker(virtio_mem*m){
-	int r;
-	if(unlikely(!m||m->worker))return EINVAL;
-	if(!(m->worker=task_create_kernel_ex(
-		"virtio-mem",virtio_mem_worker,m,TASK_PRIORITY_DEFAULT,false
-	)))return errno?:ENOMEM;
-	if((r=task_start(m->worker))!=0){
-		task_free(m->worker);
-		m->worker=NULL;
-		return r;
-	}
+	if(unlikely(!m))return EINVAL;
+	__atomic_store_n(&m->stopping,false,__ATOMIC_RELEASE);
+	(void)schedule_delayed_work(&m->work,VIRTIO_MEM_WORK_MS);
 	return 0;
+}
+
+static void virtio_mem_stop_worker(virtio_mem*m){
+	__atomic_store_n(&m->stopping,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&m->work);
 }
 
 static void virtio_mem_config_changed(virtio_device*vdev){
 	virtio_mem*m=vdev?vdev->driver_data:NULL;
-	if(m)wait_queue_wake_all(&m->work_wait);
+	// at once, rather than at its next turn
+	if(m&&!__atomic_load_n(&m->stopping,__ATOMIC_ACQUIRE))(void)mod_delayed_work(system_wq,&m->work,0);
 }
 
 static int virtio_mem_prepare_remove(virtio_device*vdev){
 	virtio_mem*m=vdev?vdev->driver_data:NULL;
 	if(!m)return 0;
-	__atomic_store_n(&m->stopping,true,__ATOMIC_RELEASE);
-	wait_queue_wake_all(&m->work_wait);
-	if(m->worker){
-		(void)task_join(m->worker,NULL);
-		m->worker=NULL;
-	}
+	virtio_mem_stop_worker(m);
 	if(mutex_lock(&m->state_lock)!=0){
-		__atomic_store_n(&m->stopping,false,__ATOMIC_RELEASE);
 		(void)virtio_mem_start_worker(m);
 		return EBUSY;
 	}
@@ -402,7 +394,6 @@ static int virtio_mem_prepare_remove(virtio_device*vdev){
 		int r=virtio_mem_unplug_one(m);
 		if(r){
 			mutex_unlock(&m->state_lock);
-			__atomic_store_n(&m->stopping,false,__ATOMIC_RELEASE);
 			(void)virtio_mem_start_worker(m);
 			return EBUSY;
 		}
@@ -415,7 +406,6 @@ static void virtio_mem_cancel_remove(virtio_device*vdev){
 	virtio_mem*m=vdev?vdev->driver_data:NULL;
 	int r;
 	if(!m)return;
-	__atomic_store_n(&m->stopping,false,__ATOMIC_RELEASE);
 	if((r=virtio_mem_start_worker(m))!=0)
 		log_error("virtio-mem: failed to resume worker after cancelled remove: %s",strerror(r));
 }
@@ -432,7 +422,7 @@ static int virtio_mem_probe(virtio_device*vdev){
 	m->blocks=list_queue_initiator;
 	mutex_init(&m->request_lock,"virtio-mem-request");
 	mutex_init(&m->state_lock,"virtio-mem-state");
-	m->work_wait=(wait_queue)wait_queue_initiator("virtio-mem-work");
+	INIT_DELAYED_WORK(&m->work,virtio_mem_work);
 	completion_init(&m->response_done,"virtio-mem-response");
 	vdev->driver_data=m;
 	if((r=virtio_negotiate_features(vdev,wanted))!=0)goto fail;
@@ -456,11 +446,7 @@ static int virtio_mem_probe(virtio_device*vdev){
 		m->addr,m->region_size,m->block_size);
 	return 0;
 fail:
-	__atomic_store_n(&m->stopping,true,__ATOMIC_RELEASE);
-	if(m->worker){
-		(void)task_join(m->worker,NULL);
-		m->worker=NULL;
-	}
+	virtio_mem_stop_worker(m);
 	if(m->vq)virtio_queue_delete(m->vq);
 	virtio_reset_device(vdev);
 	vdev->driver_data=NULL;
@@ -472,6 +458,8 @@ static void virtio_mem_remove(virtio_device*vdev){
 	virtio_mem*m=vdev?vdev->driver_data:NULL;
 	if(!m)return;
 	vdev->config_changed=NULL;
+	// stopped by prepare_remove already, as a rule; nothing of it may run once m is gone
+	virtio_mem_stop_worker(m);
 	virtio_reset_device(vdev);
 	if(m->vq){
 		virtio_queue_delete(m->vq);

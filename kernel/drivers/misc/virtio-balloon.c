@@ -18,6 +18,7 @@
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/virtio/virtio.h>
+#include<kernel/task/workqueue.h>
 #include<platform.h>
 
 #define VIRTIO_ID_BALLOON               5U
@@ -59,10 +60,9 @@ struct virtio_balloon{
 	virtio_queue*stats_queue;
 	completion completion;
 	completion reclaim_idle;
-	completion worker_event;
 	mutex state_lock;
-	wait_queue stop_wait;
-	task*worker;
+	// the balloon brought to its target and the statistics sent, every VIRTIO_BALLOON_POLL_MS and when kicked
+	delayed_work work;
 	list reclaim_node;
 	list_queue pages;
 	uint32_t pfns[VIRTIO_BALLOON_PFNS_MAX];
@@ -151,11 +151,16 @@ static int vballoon_queue_stats(virtio_balloon*b){
 	return 0;
 }
 
+// its work run at once, rather than at its next turn; from an interrupt handler too
+static void vballoon_kick(virtio_balloon*b){
+	if(!__atomic_load_n(&b->stopping,__ATOMIC_ACQUIRE))(void)mod_delayed_work(system_wq,&b->work,0);
+}
+
 static bool vballoon_stats_irq(virtio_queue*vq){
 	virtio_balloon*b=vq&&vq->vdev?vq->vdev->driver_data:NULL;
 	if(unlikely(!b))return false;
 	__atomic_store_n(&b->stats_pending,true,__ATOMIC_RELEASE);
-	complete(&b->worker_event);
+	vballoon_kick(b);
 	return true;
 }
 
@@ -402,23 +407,27 @@ static int vballoon_update(virtio_balloon*b){
 
 static void vballoon_config_changed(virtio_device*vdev){
 	virtio_balloon*b=vdev?vdev->driver_data:NULL;
-	if(b)complete(&b->worker_event);
+	if(b)vballoon_kick(b);
 }
 
-static int vballoon_worker(void*argument){
-	virtio_balloon*b=argument;
-	while(!__atomic_load_n(&b->stopping,__ATOMIC_ACQUIRE)){
-		int r=vballoon_update(b);
-		if(r&&r!=ENOMEM)log_warn("VirtIO balloon update failed: %s",strerror(r));
-		if(b->stats_queue&&__atomic_exchange_n(&b->stats_pending,false,__ATOMIC_ACQ_REL)){
-			r=vballoon_refresh_stats(b);
-			if(r==EAGAIN)__atomic_store_n(&b->stats_pending,true,__ATOMIC_RELEASE);
-			else if(r)log_warn("VirtIO balloon statistics update failed: %s",strerror(r));
-		}
-		(void)wait_for_completion_timeout(&b->worker_event,VIRTIO_BALLOON_POLL_MS);
+static void vballoon_work(work_struct*work){
+	virtio_balloon*b=container_of(to_delayed_work(work),virtio_balloon,work);
+	int r;
+	if(__atomic_load_n(&b->stopping,__ATOMIC_ACQUIRE))return;
+	r=vballoon_update(b);
+	if(r&&r!=ENOMEM)log_warn("VirtIO balloon update failed: %s",strerror(r));
+	if(b->stats_queue&&__atomic_exchange_n(&b->stats_pending,false,__ATOMIC_ACQ_REL)){
+		r=vballoon_refresh_stats(b);
+		if(r==EAGAIN)__atomic_store_n(&b->stats_pending,true,__ATOMIC_RELEASE);
+		else if(r)log_warn("VirtIO balloon statistics update failed: %s",strerror(r));
 	}
-	wait_queue_wake_all(&b->stop_wait);
-	return 0;
+	if(!__atomic_load_n(&b->stopping,__ATOMIC_ACQUIRE))
+		(void)schedule_delayed_work(&b->work,VIRTIO_BALLOON_POLL_MS);
+}
+
+static void vballoon_stop_work(virtio_balloon*b){
+	__atomic_store_n(&b->stopping,true,__ATOMIC_RELEASE);
+	(void)cancel_delayed_work_sync(&b->work);
 }
 
 static int vballoon_probe(virtio_device*vdev){
@@ -431,10 +440,9 @@ static int vballoon_probe(virtio_device*vdev){
 	if(unlikely(!(b=zalloc(sizeof(*b)))))RET(ENOMEM);
 	b->vdev=vdev;
 	b->pages=list_queue_initiator;
-	b->stop_wait=(wait_queue)wait_queue_initiator("virtio-balloon-stop");
 	mutex_init(&b->state_lock,"virtio-balloon-state");
 	completion_init(&b->reclaim_idle,"virtio-balloon-reclaim");
-	completion_init(&b->worker_event,"virtio-balloon-worker");
+	INIT_DELAYED_WORK(&b->work,vballoon_work);
 	vdev->driver_data=b;
 	vdev->config_changed=vballoon_config_changed;
 	if((r=virtio_negotiate_features(vdev,wanted))!=0)goto fail;
@@ -473,17 +481,7 @@ static int vballoon_probe(virtio_device*vdev){
 	}
 	if((r=virtio_set_status(vdev,vdev->status|VIRTIO_STATUS_DRIVER_OK))!=0)
 		goto fail;
-	if(!(b->worker=task_create_kernel_ex(
-		"virtio-balloon",vballoon_worker,b,TASK_PRIORITY_DEFAULT,false
-	))){
-		r=errno?:ENOMEM;
-		goto fail;
-	}
-	if((r=task_start(b->worker))!=0){
-		task_free(b->worker);
-		b->worker=NULL;
-		goto fail;
-	}
+	(void)schedule_delayed_work(&b->work,0);
 	if(vdev->features&BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM))
 		vballoon_reclaim_attach(b);
 	log_info("VirtIO balloon: %"FMT_U32" pages currently assigned",b->actual);
@@ -493,12 +491,7 @@ fail:
 	vdev->config_changed=NULL;
 	virtio_reset_device(vdev);
 	virtio_synchronize_interrupts(vdev);
-	__atomic_store_n(&b->stopping,true,__ATOMIC_RELEASE);
-	complete(&b->worker_event);
-	if(b->worker){
-		(void)task_join(b->worker,NULL);
-		b->worker=NULL;
-	}
+	vballoon_stop_work(b);
 	mutex_lock_uninterruptible(&b->state_lock);
 	while(!list_queue_empty(&b->pages)){
 		list*node=list_queue_pop(&b->pages);
@@ -521,7 +514,7 @@ static int vballoon_prepare_remove(virtio_device*vdev){
 	if(!b)return 0;
 	reclaim=!!(vdev->features&BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM));
 	__atomic_store_n(&b->preparing_remove,true,__ATOMIC_RELEASE);
-	complete(&b->worker_event);
+	vballoon_kick(b);
 	if(reclaim)vballoon_reclaim_detach(b);
 	mutex_lock_uninterruptible(&b->state_lock);
 	if(b->actual)r=vballoon_deflate_locked(b,0);
@@ -530,7 +523,7 @@ static int vballoon_prepare_remove(virtio_device*vdev){
 	if(!r)return 0;
 	__atomic_store_n(&b->preparing_remove,false,__ATOMIC_RELEASE);
 	if(reclaim)vballoon_reclaim_attach(b);
-	complete(&b->worker_event);
+	vballoon_kick(b);
 	return r;
 }
 
@@ -539,19 +532,14 @@ static void vballoon_cancel_remove(virtio_device*vdev){
 	if(!b)return;
 	__atomic_store_n(&b->preparing_remove,false,__ATOMIC_RELEASE);
 	if(vdev->features&BIT(VIRTIO_BALLOON_F_DEFLATE_ON_OOM))vballoon_reclaim_attach(b);
-	complete(&b->worker_event);
+	vballoon_kick(b);
 }
 
 static void vballoon_remove(virtio_device*vdev){
 	virtio_balloon*b=vdev?vdev->driver_data:NULL;
 	if(!b)return;
 	vdev->config_changed=NULL;
-	__atomic_store_n(&b->stopping,true,__ATOMIC_RELEASE);
-	complete(&b->worker_event);
-	if(b->worker){
-		(void)task_join(b->worker,NULL);
-		b->worker=NULL;
-	}
+	vballoon_stop_work(b);
 	mutex_lock_uninterruptible(&b->state_lock);
 	while(!list_queue_empty(&b->pages)){
 		list*node=list_queue_pop(&b->pages);

@@ -97,6 +97,7 @@ static int nvt_irq_worker(void*argument){
 	nvt_ts*ts=argument;
 	for(;;){
 		int r;
+		// where a kexec or firmware handoff can freeze it
 		do{
 			r=wait_for_completion_handoff(&ts->irq_event);
 		}while(r==EINTR);
