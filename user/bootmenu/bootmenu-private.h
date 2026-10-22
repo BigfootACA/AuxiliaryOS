@@ -6,12 +6,19 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
+#include<ipcbus-value.h>
 #include<linux/efi-exec.h>
+
+/* bootmgrd: Entries holds what it found, as bootmenu_wire_write puts it, and Boot starts one by id. */
+#define BOOTMGR_BUS_PATH "/system/bootmgr"
+#define BOOTMGR_ENTRIES "Entries"
 
 #define BOOTMENU_ID_AUXILIARYOS "auxiliaryos"
 #define BOOTMENU_DEFAULT_TIMEOUT 10
 #define BOOTMENU_DEVICE_MAX 32U
 #define BOOTMENU_TEXT_MAX 128U
+#define BOOTMENU_NAME_MAX 16U
+#define BOOTMENU_ICON_MAX 64U
 #define BOOTMENU_FILE_LIMIT (64U*1024U)
 
 /* The removable-media file name UEFI looks for on this architecture. */
@@ -52,11 +59,11 @@ typedef struct bootmenu_entry{
 	char id[BOOTMENU_TEXT_MAX];
 	char title[BOOTMENU_TEXT_MAX];
 	char detail[BOOTMENU_TEXT_MAX*2U];
-	const char*backend;
-	/* A short mark for the entry's icon; the backend name when unset. */
-	const char*badge;
-	/* The icon theme's name for what the entry starts; a generic disk when unset. */
-	const char*icon;
+	char backend[BOOTMENU_NAME_MAX];
+	/* A short mark for the entry's icon; the backend name when empty. */
+	char badge[BOOTMENU_NAME_MAX];
+	/* The icon theme's name for what the entry starts; a generic disk when empty. */
+	char icon[BOOTMENU_ICON_MAX];
 	bootmenu_action action;
 	/* Boot Loader Specification ordering. */
 	char sort_key[64];
@@ -132,6 +139,10 @@ extern int bootmenu_os_release_parse(const char*text,size_t length,bootmenu_os_r
 extern int bootmenu_pe_section(
 	const uint8_t*headers,size_t size,const char*name,size_t*offset,size_t*length
 );
+
+extern void bootmenu_wire_write(ipcbus_writer*writer,uint64_t generation,const bootmenu_list*list);
+/* Appends the entries in value to list; EPROTO when value is not such a map. */
+extern int bootmenu_wire_read(ipcbus_view value,uint64_t*generation,bootmenu_list*list);
 
 extern int bootmenu_scan(bootmenu_list*list);
 extern int bootmenu_boot_efi(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);

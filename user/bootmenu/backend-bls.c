@@ -250,7 +250,7 @@ static int bootmenu_bls_type1_entry(
 	image=conf->efi_path[0]?conf->efi_path:conf->linux_path;
 	if(!image[0])return 0;
 	if(!(entry=bootmenu_list_add(scan->list)))return -1;
-	entry->backend=bootmenu_backend_bls.name;
+	strlcpy(entry->backend,bootmenu_backend_bls.name,sizeof(entry->backend));
 	entry->action=BOOTMENU_ACTION_EFI;
 	strlcpy(entry->id,name,sizeof(entry->id));
 	entry->id[strlen(entry->id)-5U]=0;
@@ -259,7 +259,7 @@ static int bootmenu_bls_type1_entry(
 	strlcpy(entry->version,conf->version,sizeof(entry->version));
 	strlcpy(entry->machine_id,conf->machine_id,sizeof(entry->machine_id));
 	strlcpy(entry->sort_key,conf->sort_key,sizeof(entry->sort_key));
-	entry->icon=bootmenu_bls_icon(conf->sort_key,entry->title);
+	strlcpy(entry->icon,bootmenu_bls_icon(conf->sort_key,entry->title),sizeof(entry->icon));
 	bootmenu_bls_detail(entry,scan->volume,name);
 	if(bootmenu_volume_path(scan->volume,image,entry->path,sizeof(entry->path))<0)goto drop;
 	if(!conf->efi_path[0])
@@ -314,7 +314,7 @@ static int bootmenu_bls_type2(const char*name,void*opaque){
 	free(text);
 	if(r<0)return 0;
 	if(!(entry=bootmenu_list_add(scan->list)))return -1;
-	entry->backend=bootmenu_backend_bls.name;
+	strlcpy(entry->backend,bootmenu_backend_bls.name,sizeof(entry->backend));
 	entry->action=BOOTMENU_ACTION_EFI;
 	strlcpy(entry->id,name,sizeof(entry->id));
 	entry->id[strlen(entry->id)-4U]=0;
@@ -328,7 +328,7 @@ static int bootmenu_bls_type2(const char*name,void*opaque){
 		sizeof(entry->version)
 	);
 	strlcpy(entry->sort_key,release.image_id[0]?release.image_id:release.id,sizeof(entry->sort_key));
-	entry->icon=bootmenu_bls_icon(release.id,entry->title);
+	strlcpy(entry->icon,bootmenu_bls_icon(release.id,entry->title),sizeof(entry->icon));
 	bootmenu_bls_detail(entry,scan->volume,name);
 	if(snprintf(entry->path,sizeof(entry->path),"%s",path)>=(int)sizeof(entry->path))
 		scan->list->count--;

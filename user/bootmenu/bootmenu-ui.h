@@ -14,7 +14,7 @@
 
 /* An icon the cards share, rasterized once at the cards' size. */
 typedef struct bootmenu_ui_icon{
-	const char*name;
+	char name[BOOTMENU_ICON_MAX];
 	gui_image*image;
 	lv_image_dsc_t source;
 }bootmenu_ui_icon;
@@ -40,8 +40,13 @@ typedef struct bootmenu_ui{
 	lv_obj_t*status;
 	lv_obj_t*boot_button;
 	lv_obj_t**cards;
-	/* Cards built so far; a scan adds entries before their cards. */
+	/* Cards built so far; new entries come before their cards. */
 	size_t card_count;
+	/* What says there is nothing to boot, while bootmgrd has found nothing. */
+	lv_obj_t*empty;
+	/* bootmgrd's entries, watched; the generation last shown. */
+	int entries_watch;
+	uint64_t generation;
 	/* The boot-time menu's logo, where the kernel's comes to rest. */
 	lv_obj_t*logo;
 	gui_image*logo_image;
@@ -51,12 +56,14 @@ typedef struct bootmenu_ui{
 	lv_timer_t*countdown;
 	bootmenu_list list;
 	size_t selected;
-	size_t booting_index;
-	pid_t child;
+	/* What Boot was asked to start, for the status once it answers. */
+	char booting_title[BOOTMENU_TEXT_MAX];
 	int remaining;
 	bool running;
 	bool booting;
 	bool boot_requested;
+	/* Someone picked an entry: new entries keep it selected rather than the default. */
+	bool chosen;
 }bootmenu_ui;
 
 extern int bootmenu_ui_run(bootmenu_ui*ui);

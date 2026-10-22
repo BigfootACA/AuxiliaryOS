@@ -1,0 +1,19 @@
+name: bootmgrd
+type: service
+description: Finds what can be booted, again as disks come and go, and boots it
+wanted-by:
+  - system
+restart:
+  mode: always
+  delay: 1
+  limit: 0
+service:
+  mode: foreground
+  # running once its first scan is published, so the boot menu finds the entries there
+  startup-pipe: true
+  console: log
+  bus-activate:
+    - /system/bootmgr
+  actions:
+    start:
+      command: /bin/bootmgrd

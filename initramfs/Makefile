@@ -46,6 +46,7 @@ initramfs-deps := \
 	$(O)/user/terminal.stripped.elf \
 	$(O)/user/settings.stripped.elf \
 	$(O)/user/bootmenu.stripped.elf \
+	$(O)/user/bootmgrd.stripped.elf \
 	$(O)/user/system-monitor.stripped.elf \
 	$(O)/user/sh.stripped.elf \
 	$(O)/user/toolbox.stripped.elf \
@@ -103,6 +104,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/notificationd.stripped.elf $(INITRAMFS_DIR)/bin/notificationd
 	@cp $(O)/user/notify-send.stripped.elf $(INITRAMFS_DIR)/bin/notify-send
 	@cp $(O)/user/imaged.stripped.elf $(INITRAMFS_DIR)/bin/imaged
+	@cp $(O)/user/bootmgrd.stripped.elf $(INITRAMFS_DIR)/bin/bootmgrd
 	@cp $(O)/user/assistive.stripped.elf $(INITRAMFS_DIR)/bin/assistive
 	@cp $(O)/user/terminal.stripped.elf $(INITRAMFS_DIR)/bin/terminal
 	@cp $(O)/user/settings.stripped.elf $(INITRAMFS_DIR)/bin/settings

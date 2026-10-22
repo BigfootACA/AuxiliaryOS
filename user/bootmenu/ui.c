@@ -1,18 +1,17 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"bootmenu-ui.h"
+#include<gui/bus.h>
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/window-client.h>
 #include<gui/wm-client.h>
 #include<errno.h>
-#include<signal.h>
+#include<ipcbus.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<unistd.h>
-#include<sys/wait.h>
 
 /* Entries are cards side by side, as many as fit at this width, up to this many. */
 #define BOOTMENU_ENTRY_MIN_DP 360
@@ -42,7 +41,9 @@ static void bootmenu_ui_cancel_countdown(bootmenu_ui*ui){
 
 static void bootmenu_ui_interaction(lv_event_t*event){
 	bootmenu_ui*ui=lv_event_get_user_data(event);
-	if(ui)bootmenu_ui_cancel_countdown(ui);
+	if(!ui)return;
+	ui->chosen=true;
+	bootmenu_ui_cancel_countdown(ui);
 }
 
 static void bootmenu_ui_mark(bootmenu_ui*ui,size_t selected){
@@ -74,8 +75,8 @@ static void bootmenu_ui_boot_clicked(lv_event_t*event){
 }
 
 static const char*bootmenu_ui_badge(const bootmenu_entry*entry){
-	if(entry->badge)return entry->badge;
-	return entry->backend?entry->backend:"EFI";
+	if(entry->badge[0])return entry->badge;
+	return entry->backend[0]?entry->backend:"EFI";
 }
 
 /* The cards the same width, as many to a row as the width holds. */
@@ -106,7 +107,8 @@ static const lv_image_dsc_t*bootmenu_ui_icon_source(bootmenu_ui*ui,const char*na
 			return ui->icons[index].image?&ui->icons[index].source:NULL;
 	if(ui->icon_count>=BOOTMENU_UI_ICONS)return NULL;
 	icon=&ui->icons[ui->icon_count++];
-	*icon=(bootmenu_ui_icon){.name=name};
+	*icon=(bootmenu_ui_icon){0};
+	strlcpy(icon->name,name,sizeof(icon->name));
 	if(!(image=gui_icon_get(name,(uint32_t)aux_m3_dp(BOOTMENU_ENTRY_ICON_DP))))return NULL;
 	icon->image=image;
 	icon->source=(lv_image_dsc_t){
@@ -129,7 +131,7 @@ static lv_obj_t*bootmenu_ui_add_card(bootmenu_ui*ui,const bootmenu_entry*entry){
 	bool builtin=entry->action==BOOTMENU_ACTION_CONTINUE;
 	const char*detail=builtin?gui_i18n_tr(entry->detail):entry->detail;
 	const lv_image_dsc_t*icon=bootmenu_ui_icon_source(
-		ui,builtin?"auxiliaryos-logo":entry->icon?entry->icon:"uefi"
+		ui,builtin?"auxiliaryos-logo":entry->icon[0]?entry->icon:"uefi"
 	);
 	lv_obj_t*card=aux_m3_list_item(
 		ui->entries,icon?NULL:builtin?LV_SYMBOL_HOME:LV_SYMBOL_DRIVE,
@@ -170,16 +172,28 @@ static int bootmenu_ui_add_cards(bootmenu_ui*ui,size_t first){
 	return 0;
 }
 
-/* A window with nothing on the disks says so, and has nothing to boot. */
-static void bootmenu_ui_show_empty(bootmenu_ui*ui){
-	lv_obj_t*text;
-	lv_obj_add_flag(ui->entries,LV_OBJ_FLAG_HIDDEN);
-	text=aux_m3_text(ui->page,AUX_M3_TEXT_BODY,gui_i18n_tr("No boot entries found"));
-	aux_m3_text_set_variant(text);
-	lv_obj_set_width(text,LV_PCT(100));
-	lv_obj_set_style_text_align(text,LV_TEXT_ALIGN_CENTER,0);
-	lv_obj_set_style_pad_top(text,aux_m3_dp(32),0);
-	lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
+static void bootmenu_ui_clear_cards(bootmenu_ui*ui){
+	for(size_t index=0;index<ui->card_count;index++)lv_obj_delete(ui->cards[index]);
+	ui->card_count=0;
+}
+
+/* A window with nothing on the disks says so, and has nothing to boot, until a disk comes. */
+static void bootmenu_ui_set_empty(bootmenu_ui*ui,bool empty){
+	if(empty&&!ui->empty){
+		ui->empty=aux_m3_text(ui->page,AUX_M3_TEXT_BODY,gui_i18n_tr("No boot entries found"));
+		aux_m3_text_set_variant(ui->empty);
+		lv_obj_set_width(ui->empty,LV_PCT(100));
+		lv_obj_set_style_text_align(ui->empty,LV_TEXT_ALIGN_CENTER,0);
+		lv_obj_set_style_pad_top(ui->empty,aux_m3_dp(32),0);
+	}
+	if(ui->empty){
+		if(empty)lv_obj_remove_flag(ui->empty,LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_add_flag(ui->empty,LV_OBJ_FLAG_HIDDEN);
+	}
+	if(empty)lv_obj_add_flag(ui->entries,LV_OBJ_FLAG_HIDDEN);
+	else lv_obj_remove_flag(ui->entries,LV_OBJ_FLAG_HIDDEN);
+	if(empty||ui->booting)lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
+	else lv_obj_remove_state(ui->boot_button,LV_STATE_DISABLED);
 }
 
 static void bootmenu_ui_update_countdown(bootmenu_ui*ui){
@@ -220,7 +234,7 @@ static void bootmenu_ui_add_builtin(bootmenu_list*list){
 	strlcpy(entry->id,BOOTMENU_ID_AUXILIARYOS,sizeof(entry->id));
 	strlcpy(entry->title,"Enter AuxiliaryOS",sizeof(entry->title));
 	strlcpy(entry->detail,"Continue to the desktop",sizeof(entry->detail));
-	entry->backend="AuxiliaryOS";
+	strlcpy(entry->backend,"AuxiliaryOS",sizeof(entry->backend));
 	entry->action=BOOTMENU_ACTION_CONTINUE;
 }
 
@@ -320,54 +334,95 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
 }
 
-static int bootmenu_ui_select_default(bootmenu_ui*ui){
-	for(size_t index=0;index<ui->list.count;index++)
-		if(!strcmp(ui->list.entries[index].id,ui->default_id))return (int)index;
+static size_t bootmenu_ui_find(const bootmenu_ui*ui,const char*id){
+	for(size_t index=0;id&&index<ui->list.count;index++)
+		if(!strcmp(ui->list.entries[index].id,id))return index;
 	return 0;
 }
 
-/* Runs the image from a child so the menu keeps drawing while it waits. */
+/*
+ * bootmgrd found something new, or answered for the first time: the cards
+ * are made again. Someone who picked an entry keeps it; until then the
+ * default entry is selected as soon as it is there.
+ */
+static void bootmenu_ui_on_entries(int bus,int sub,const ipcbus_message*message,void*userdata){
+	bootmenu_ui*ui=userdata;
+	char selected[BOOTMENU_TEXT_MAX]="";
+	bootmenu_list list={0};
+	uint64_t generation=0;
+	bool focus_card;
+	size_t index;
+	(void)bus,(void)sub;
+	if(message->type!=IPCBUS_MSG_CHANGED||!ui->entries)return;
+	if(!ui->app)bootmenu_ui_add_builtin(&list);
+	if(bootmenu_wire_read(message->value,&generation,&list)<0){
+		fprintf(stderr,"bootmenu: entries: %s\n",strerror(errno));
+		bootmenu_list_clear(&list);
+		return;
+	}
+	if(ui->selected<ui->list.count)strlcpy(selected,ui->list.entries[ui->selected].id,sizeof(selected));
+	focus_card=ui->group&&lv_group_get_focused(ui->group)!=ui->boot_button;
+	bootmenu_ui_clear_cards(ui);
+	bootmenu_list_clear(&ui->list);
+	ui->list=list;
+	ui->generation=generation;
+	if(bootmenu_ui_add_cards(ui,0)<0){
+		fprintf(stderr,"bootmenu: cards: %s\n",strerror(errno));
+		return;
+	}
+	bootmenu_ui_set_empty(ui,!ui->list.count);
+	index=bootmenu_ui_find(ui,ui->chosen?selected:ui->default_id);
+	bootmenu_ui_mark(ui,index);
+	if(focus_card&&ui->list.count)lv_group_focus_obj(ui->cards[index]);
+	if(ui->countdown)bootmenu_ui_update_countdown(ui);
+	fprintf(stderr,"bootmenu: %zu entries, generation %llu\n",ui->list.count,(unsigned long long)generation);
+}
+
+/* bootmgrd answered Boot: the image returned, or could not be started. */
+static void bootmenu_ui_booted(int bus,int async,const ipcbus_message*message,void*userdata){
+	bootmenu_ui*ui=userdata;
+	char text[BOOTMENU_TEXT_MAX+128U];
+	int error=message->error?message->error:message->status<0?-message->status:0;
+	int64_t status=0;
+	(void)bus,(void)async;
+	ui->booting=false;
+	if(ui->boot_button)bootmenu_ui_set_empty(ui,!ui->list.count);
+	if(error)snprintf(text,sizeof(text),gui_i18n_tr("Cannot start %s: %s"),ui->booting_title,strerror(error));
+	else if(ipcbus_view_int(ipcbus_view_get(message->value,"status"),&status)&&status)
+		snprintf(text,sizeof(text),gui_i18n_tr("%s returned an error"),ui->booting_title);
+	else snprintf(text,sizeof(text),gui_i18n_tr("%s returned"),ui->booting_title);
+	bootmenu_ui_set_status(ui,text);
+}
+
+/* bootmgrd starts the image; the menu keeps drawing until it answers, if the image returns. */
 static void bootmenu_ui_start_efi(bootmenu_ui*ui,const bootmenu_entry*entry){
-	char text[BOOTMENU_TEXT_MAX+64U];
-	pid_t pid;
+	char text[BOOTMENU_TEXT_MAX+128U];
+	ipcbus_writer writer;
+	int bus=gui_bus(),r=-1,saved=errno;
 	snprintf(text,sizeof(text),gui_i18n_tr("Starting %s..."),entry->title);
 	bootmenu_ui_set_status(ui,text);
-	fprintf(stderr,"bootmenu: boot %s: %s\n",entry->id,entry->path);
-	if((pid=fork())<0){
-		snprintf(text,sizeof(text),gui_i18n_tr("Cannot start %s: %s"),entry->title,strerror(errno));
+	strlcpy(ui->booting_title,entry->title,sizeof(ui->booting_title));
+	fprintf(stderr,"bootmenu: boot %s\n",entry->id);
+	if(bus>=0){
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"id");
+		ipcbus_write_string(&writer,entry->id);
+		ipcbus_write_map_end(&writer);
+		/* The image runs for as long as it likes before it returns, if it ever does. */
+		ipcbus_set_timeout(bus,-1);
+		r=ipcbus_call_method_async_writer(bus,BOOTMGR_BUS_PATH,"Boot",&writer,bootmenu_ui_booted,ui);
+		saved=errno;
+		ipcbus_set_timeout(bus,0);
+		ipcbus_writer_fini(&writer);
+	}else saved=errno;
+	if(r<0){
+		snprintf(text,sizeof(text),gui_i18n_tr("Cannot start %s: %s"),entry->title,strerror(saved));
 		bootmenu_ui_set_status(ui,text);
 		return;
 	}
-	if(!pid){
-		int32_t code=0;
-		uint64_t status=0;
-		if(bootmenu_boot_efi(entry,&code,&status)<0){
-			fprintf(stderr,"bootmenu: %s: %s\n",entry->path,strerror(errno));
-			_exit(127);
-		}
-		fprintf(stderr,"bootmenu: %s returned EFI_STATUS 0x%016llx\n",entry->path,(unsigned long long)status);
-		_exit(status?1:0);
-	}
-	ui->child=pid;
 	ui->booting=true;
 	lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
-}
-
-static void bootmenu_ui_reap(bootmenu_ui*ui){
-	char text[BOOTMENU_TEXT_MAX+64U];
-	const bootmenu_entry*entry=&ui->list.entries[ui->booting_index];
-	int status;
-	pid_t pid=waitpid(ui->child,&status,WNOHANG);
-	if(pid==0||(pid<0&&errno==EINTR))return;
-	ui->child=0;
-	ui->booting=false;
-	lv_obj_remove_state(ui->boot_button,LV_STATE_DISABLED);
-	if(pid>0&&WIFEXITED(status)&&WEXITSTATUS(status)==0)
-		snprintf(text,sizeof(text),gui_i18n_tr("%s returned"),entry->title);
-	else if(pid>0&&WIFEXITED(status)&&WEXITSTATUS(status)==1)
-		snprintf(text,sizeof(text),gui_i18n_tr("%s returned an error"),entry->title);
-	else snprintf(text,sizeof(text),gui_i18n_tr("Cannot start %s"),entry->title);
-	bootmenu_ui_set_status(ui,text);
 }
 
 static void bootmenu_ui_boot(bootmenu_ui*ui){
@@ -380,7 +435,6 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 		ui->running=false;
 		return;
 	}
-	ui->booting_index=ui->selected;
 	bootmenu_ui_start_efi(ui,entry);
 }
 
@@ -434,7 +488,7 @@ static void bootmenu_ui_take_screen(bootmenu_ui*ui){
 
 int bootmenu_ui_run(bootmenu_ui*ui){
 	struct aux_lv_window_create options;
-	size_t first;
+	int bus;
 	if(!ui){errno=EINVAL;return -1;}
 	/* The kernel shows the wordmark while the menu gets ready. */
 	if(!ui->app)(void)gui_window_output_boot_logo(ui->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
@@ -467,20 +521,13 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	if(bootmenu_ui_add_cards(ui,0)<0)goto fail;
 	bootmenu_ui_mark(ui,0);
 	if(ui->group&&ui->list.count)lv_group_focus_obj(ui->cards[0]);
-	/* Show the menu before the disks are read; the scan can take a moment. */
 	if(aux_lv_window_poll(ui->window,0)<0)goto fail;
 	if(!ui->app)bootmenu_ui_take_screen(ui);
 	else bootmenu_ui_show_app(ui);
-	first=ui->list.count;
-	if(bootmenu_scan(&ui->list)<0)
-		fprintf(stderr,"bootmenu: scan: %s\n",strerror(errno));
-	if(bootmenu_ui_add_cards(ui,first)<0)goto fail;
-	if(!ui->list.count)bootmenu_ui_show_empty(ui);
-	else if(!ui->countdown){
-		size_t selected=(size_t)bootmenu_ui_select_default(ui);
-		bootmenu_ui_mark(ui,selected);
-		if(ui->group)lv_group_focus_obj(ui->cards[selected]);
-	}
+	/* bootmgrd's entries come with the next poll, and again each time disks come or go. */
+	if((bus=gui_bus())<0||(ui->entries_watch=ipcbus_watch_property(
+		bus,BOOTMGR_BUS_PATH,BOOTMGR_ENTRIES,bootmenu_ui_on_entries,ui
+	))<0)fprintf(stderr,"bootmenu: watch %s: %s\n",BOOTMGR_BUS_PATH,strerror(errno));
 	if(!ui->app)bootmenu_ui_start_countdown(ui,ui->timeout);
 	ui->running=true;
 	/* A bounded poll: the countdown and the buttons only raise flags handled here. */
@@ -491,7 +538,6 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 			goto fail;
 		}
 		if(!aux_lv_window_alive(ui->window))break;
-		if(ui->booting)bootmenu_ui_reap(ui);
 		if(ui->boot_requested)bootmenu_ui_boot(ui);
 	}
 	aux_lv_window_destroy(ui->window);
@@ -509,10 +555,7 @@ fail:
 
 void bootmenu_ui_destroy(bootmenu_ui*ui){
 	if(!ui)return;
-	if(ui->child>0){
-		(void)kill(ui->child,SIGTERM);
-		(void)waitpid(ui->child,NULL,0);
-	}
+	if(ui->entries_watch>=0)(void)ipcbus_close(ui->entries_watch);
 	free(ui->cards);
 	if(ui->logo_image)gui_image_put(ui->logo_image);
 	for(size_t index=0;index<ui->icon_count;index++)

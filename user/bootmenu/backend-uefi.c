@@ -24,9 +24,9 @@ static int bootmenu_uefi_add(
 ){
 	bootmenu_entry*entry;
 	if(!(entry=bootmenu_list_add(list)))return -1;
-	entry->backend=bootmenu_backend_uefi.name;
-	entry->badge=badge;
-	entry->icon=icon;
+	strlcpy(entry->backend,bootmenu_backend_uefi.name,sizeof(entry->backend));
+	strlcpy(entry->badge,badge,sizeof(entry->badge));
+	strlcpy(entry->icon,icon,sizeof(entry->icon));
 	entry->action=BOOTMENU_ACTION_EFI;
 	snprintf(entry->id,sizeof(entry->id),"%s:%s",id,volume->device);
 	snprintf(entry->title,sizeof(entry->title),"%s",title);

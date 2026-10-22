@@ -1,0 +1,182 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"../bootmgrd.h"
+#include<errno.h>
+#include<stdio.h>
+#include<string.h>
+
+#define TEST_PATH "/test/bootmgr"
+#define TEST_DEVICES "/test/bootmgr-devices"
+#define TEST_STEPS 50U
+
+static unsigned failures;
+/* Disks the fake scan finds, one entry each. */
+static unsigned disks;
+static bootmgrd server;
+static int client=-1;
+static int devices=-1;
+
+static void check(bool condition,const char*message){
+	if(condition)return;
+	failures++;
+	printf("FAIL: %s\n",message);
+}
+
+static int fake_scan(bootmenu_list*list){
+	for(unsigned index=0;index<disks;index++){
+		bootmenu_entry*entry=bootmenu_list_add(list);
+		if(!entry)return -1;
+		snprintf(entry->id,sizeof(entry->id),"disk%u",index);
+		snprintf(entry->title,sizeof(entry->title),"Disk %u",index);
+		snprintf(entry->detail,sizeof(entry->detail),"vd%c1 /EFI/BOOT/BOOTAA64.EFI",'a'+(char)index);
+		strlcpy(entry->backend,"uefi",sizeof(entry->backend));
+		strlcpy(entry->icon,"distributor-logo-debian",sizeof(entry->icon));
+		snprintf(entry->path,sizeof(entry->path),"/fake/disk%u",index);
+		entry->action=BOOTMENU_ACTION_EFI;
+	}
+	return 0;
+}
+
+/* Runs in the child: disk1 cannot be started, the others return a status. */
+static int fake_boot(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status){
+	if(!strcmp(entry->id,"disk1")){
+		errno=EIO;
+		return -1;
+	}
+	*exit_code=7;
+	*status=UINT64_C(0x800000000000000e);
+	return 0;
+}
+
+static const bootmgrd_ops fake_ops={
+	.scan=fake_scan,
+	.boot=fake_boot,
+	.devices=TEST_DEVICES,
+};
+
+static int set_devices(int64_t generation){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_int(&writer,generation);
+	if(devices<0)result=devices=ipcbus_create_property_writer(
+		client,TEST_DEVICES,BOOTMGRD_DEVICES_NAME,IPCBUS_PROP_READONLY,&writer,NULL,NULL
+	);
+	else result=ipcbus_property_set_writer(devices,&writer);
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+/* What the daemon publishes now, read as the Boot Menu reads it. */
+static int read_entries(bootmenu_list*list,uint64_t*generation){
+	ipcbus_result result={0};
+	int r;
+	bootmenu_list_clear(list);
+	if(ipcbus_read_property(client,TEST_PATH,BOOTMGR_ENTRIES,&result)<0)return -1;
+	r=bootmenu_wire_read(result.value,generation,list);
+	ipcbus_result_release(client,&result);
+	return r;
+}
+
+/* Steps the daemon until its entries reach generation, or it gives up. */
+static uint64_t wait_generation(uint64_t wanted){
+	for(unsigned step=0;step<TEST_STEPS&&server.generation<wanted;step++)(void)bootmgrd_step(&server,20);
+	return server.generation;
+}
+
+typedef struct call_reply{
+	bool done;
+	int32_t status;
+	int64_t exit_code;
+	int64_t efi_status;
+}call_reply;
+
+static void on_reply(int bus,int async,const ipcbus_message*message,void*userdata){
+	call_reply*reply=userdata;
+	(void)bus,(void)async;
+	reply->done=true;
+	reply->status=message->error?-message->error:message->status;
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"exit_code"),&reply->exit_code);
+	(void)ipcbus_view_int(ipcbus_view_get(message->value,"status"),&reply->efi_status);
+}
+
+/* Calls a method of the daemon and runs both ends until it answers. */
+static call_reply call(const char*method,const char*id){
+	call_reply reply={0};
+	ipcbus_writer writer;
+	int r;
+	ipcbus_writer_init(&writer,NULL,0);
+	if(id){
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"id");
+		ipcbus_write_string(&writer,id);
+		ipcbus_write_map_end(&writer);
+	}
+	r=ipcbus_call_method_async_writer(client,TEST_PATH,method,&writer,on_reply,&reply);
+	ipcbus_writer_fini(&writer);
+	if(r<0){
+		reply.done=true,reply.status=-errno;
+		return reply;
+	}
+	for(unsigned step=0;step<TEST_STEPS*4U&&!reply.done;step++){
+		(void)bootmgrd_step(&server,20);
+		(void)ipcbus_poll(client,0);
+	}
+	return reply;
+}
+
+static void test_entries(void){
+	bootmenu_list list={0};
+	uint64_t generation=0;
+	disks=1;
+	check(set_devices(1)==0,"the test counts its own devices");
+	check(bootmgrd_open(&server,TEST_PATH,&fake_ops)==0,"the daemon serves once its first scan is done");
+	check(read_entries(&list,&generation)==0&&generation==1&&list.count==1,"the first scan is published");
+	if(list.count==1)check(
+		!strcmp(list.entries[0].id,"disk0")&&!strcmp(list.entries[0].title,"Disk 0")&&
+		!strcmp(list.entries[0].icon,"distributor-logo-debian")&&!strcmp(list.entries[0].backend,"uefi")&&
+		list.entries[0].action==BOOTMENU_ACTION_EFI&&!list.entries[0].path[0],
+		"an entry carries what a menu shows of it, and not its image's path"
+	);
+	disks=2;
+	check(set_devices(2)==0&&wait_generation(2)==2,"a device coming makes it scan again");
+	check(read_entries(&list,&generation)==0&&generation==2&&list.count==2,"what the new scan found is published");
+	check(set_devices(3)==0&&!bootmgrd_step(&server,20)&&!bootmgrd_step(&server,20)&&server.generation==2&&
+		!server.rescan,"a scan that finds the same entries publishes nothing new");
+	disks=0;
+	check(call("Rescan",NULL).status==0&&server.generation==3&&read_entries(&list,&generation)==0&&!list.count,
+		"Rescan scans when asked");
+	disks=2;
+	(void)call("Rescan",NULL);
+	bootmenu_list_clear(&list);
+}
+
+static void test_boot(void){
+	call_reply reply=call("Boot","disk0");
+	check(reply.done&&reply.status==0&&reply.exit_code==7&&(uint64_t)reply.efi_status==UINT64_C(0x800000000000000e),
+		"Boot answers with what the image returned");
+	check(!server.child&&server.child_pipe<0,"the child that started it is gone");
+	reply=call("Boot","disk1");
+	check(reply.done&&reply.status==-EIO,"an image that cannot start answers with why");
+	reply=call("Boot","missing");
+	check(reply.done&&reply.status==-ENOENT,"an id nobody found is not found");
+	reply=call("Boot",NULL);
+	check(reply.done&&reply.status==-EINVAL,"Boot needs an id");
+}
+
+int main(void){
+	if((client=ipcbus_create())<0){
+		printf("FAIL: open a bus: %s\n",strerror(errno));
+		return 1;
+	}
+	test_entries();
+	test_boot();
+	bootmgrd_close(&server);
+	(void)ipcbus_destroy(client);
+	if(failures){
+		printf("bootmgrd selftest: %u failure(s)\n",failures);
+		return 1;
+	}
+	puts("bootmgrd selftest: all checks passed");
+	return 0;
+}

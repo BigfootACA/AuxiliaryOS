@@ -1,4 +1,8 @@
-target-user-bootmenu-core += $(O)/user/bootmenu/entry.c.o
+# What the menu needs to hold bootmgrd's entries; the scan and the boot are bootmgrd's.
+target-user-bootmenu-list += $(O)/user/bootmenu/entry.c.o
+target-user-bootmenu-list += $(O)/user/bootmenu/wire.c.o
+
+target-user-bootmenu-core += $(target-user-bootmenu-list)
 target-user-bootmenu-core += $(O)/user/bootmenu/volume.c.o
 target-user-bootmenu-core += $(O)/user/bootmenu/scan.c.o
 target-user-bootmenu-core += $(O)/user/bootmenu/backend-bls.c.o
@@ -13,7 +17,7 @@ target-flags-user-bootmenu += \
 
 target-user-bootmenu += $(O)/user/bootmenu/main.c.o
 target-user-bootmenu += $(O)/user/bootmenu/ui.c.o
-target-user-bootmenu += $(target-user-bootmenu-core)
+target-user-bootmenu += $(target-user-bootmenu-list)
 target-user-bootmenu += $(O)/user/libgui.so
 target-user-bootmenu += $(O)/user/liblvgl.so
 

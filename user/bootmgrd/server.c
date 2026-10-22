@@ -1,0 +1,254 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * bootmgrd on the bus. It scans for what can be booted at start, again
+ * whenever the kernel's device nodes change and when asked, and publishes
+ * the entries as its Entries property. Boot starts one from a child, so
+ * the daemon keeps serving while the image runs; an image that exits boot
+ * services never comes back, one that returns is answered with its status.
+ */
+
+#include"bootmgrd.h"
+#include<errno.h>
+#include<fcntl.h>
+#include<poll.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+#include<sys/wait.h>
+
+#define BOOTMGRD_ERROR "org.auxiliaryos.bootmgr.Error."
+
+const bootmgrd_ops bootmgrd_default_ops={
+	.scan=bootmenu_scan,
+	.boot=bootmenu_boot_efi,
+	.devices=BOOTMGRD_DEVICES_PATH,
+};
+
+/* What the child that starts an entry writes back when the image returns. */
+typedef struct bootmgrd_result{
+	int32_t error;
+	int32_t exit_code;
+	uint64_t status;
+}bootmgrd_result;
+
+static int32_t bootmgrd_reply_error(ipcbus_call*call,int error){
+	const char*name;
+	if(error<=0)error=EIO;
+	switch(error){
+		case ENOENT:name=BOOTMGRD_ERROR "NotFound";break;
+		case EINVAL:name=BOOTMGRD_ERROR "InvalidArguments";break;
+		case EBUSY:name=BOOTMGRD_ERROR "Busy";break;
+		default:name=BOOTMGRD_ERROR "Failed";break;
+	}
+	(void)ipcbus_reply_error(call,-error,name,strerror(error));
+	return -error;
+}
+
+static int bootmgrd_publish(bootmgrd*state){
+	ipcbus_writer writer;
+	int result;
+	ipcbus_writer_init(&writer,NULL,0);
+	bootmenu_wire_write(&writer,state->generation,&state->list);
+	if(state->entries>=0)result=ipcbus_property_set_writer(state->entries,&writer);
+	else if((result=ipcbus_create_property_writer(
+		state->bus,state->path,BOOTMGR_ENTRIES,IPCBUS_PROP_READONLY,&writer,NULL,NULL
+	))>=0)state->entries=result,result=0;
+	ipcbus_writer_fini(&writer);
+	return result<0?-1:0;
+}
+
+/* The kernel's count of device nodes now, -1 when it keeps none. */
+static int64_t bootmgrd_devices_generation(bootmgrd*state){
+	ipcbus_result result={0};
+	int64_t generation=-1;
+	if(ipcbus_read_property(state->bus,state->ops->devices,BOOTMGRD_DEVICES_NAME,&result)<0)return -1;
+	if(!ipcbus_view_int(result.value,&generation))generation=-1;
+	ipcbus_result_release(state->bus,&result);
+	return generation;
+}
+
+static bool bootmgrd_same(const bootmenu_list*first,const bootmenu_list*second){
+	return first->count==second->count&&
+		(!first->count||!memcmp(first->entries,second->entries,first->count*sizeof(*first->entries)));
+}
+
+int bootmgrd_scan(bootmgrd*state){
+	bootmenu_list list={0};
+	if(!state){errno=EINVAL;return -1;}
+	state->rescan=false;
+	/* Read first: a node that comes during the scan moves it past this and scans again. */
+	state->devices_seen=bootmgrd_devices_generation(state);
+	if(state->ops->scan(&list)<0){
+		int saved=errno;
+		bootmenu_list_clear(&list);
+		errno=saved;
+		return -1;
+	}
+	if(state->entries>=0&&bootmgrd_same(&list,&state->list)){
+		bootmenu_list_clear(&list);
+		return 0;
+	}
+	bootmenu_list_clear(&state->list);
+	state->list=list;
+	state->generation++;
+	fprintf(stderr,"bootmgrd: %zu entries, generation %llu\n",state->list.count,(unsigned long long)state->generation);
+	return bootmgrd_publish(state);
+}
+
+static void bootmgrd_on_devices(int bus,int sub,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	int64_t generation;
+	(void)bus,(void)sub;
+	if(message->type!=IPCBUS_MSG_CHANGED||!ipcbus_view_int(message->value,&generation))return;
+	if(generation!=state->devices_seen)state->rescan=true;
+}
+
+static int32_t bootmgrd_on_rescan(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	(void)bus,(void)message;
+	/* Scanning mounts and lets go of volumes, which an image being started may be reading. */
+	if(state->child>0)return bootmgrd_reply_error(call,EBUSY);
+	if(bootmgrd_scan(state)<0)return bootmgrd_reply_error(call,errno);
+	return 0;
+}
+
+static const bootmenu_entry*bootmgrd_find(const bootmgrd*state,const char*id){
+	for(size_t index=0;index<state->list.count;index++)
+		if(!strcmp(state->list.entries[index].id,id))return &state->list.entries[index];
+	return NULL;
+}
+
+static int32_t bootmgrd_on_boot(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	bootmgrd*state=userdata;
+	const bootmenu_entry*entry;
+	char id[BOOTMENU_TEXT_MAX];
+	const char*text;
+	size_t length=0;
+	int fds[2],saved;
+	pid_t pid;
+	(void)bus;
+	text=ipcbus_view_string(ipcbus_view_get(message->value,"id"),&length);
+	if(!text||!length||length>=sizeof(id))return bootmgrd_reply_error(call,EINVAL);
+	memcpy(id,text,length);
+	id[length]=0;
+	if(state->child>0)return bootmgrd_reply_error(call,EBUSY);
+	if(!(entry=bootmgrd_find(state,id)))return bootmgrd_reply_error(call,ENOENT);
+	if(entry->action!=BOOTMENU_ACTION_EFI)return bootmgrd_reply_error(call,EINVAL);
+	if(pipe2(fds,O_CLOEXEC)<0)return bootmgrd_reply_error(call,errno);
+	fprintf(stderr,"bootmgrd: boot %s: %s\n",entry->id,entry->path);
+	if((pid=fork())<0){
+		saved=errno;
+		close(fds[0]),close(fds[1]);
+		return bootmgrd_reply_error(call,saved);
+	}
+	if(!pid){
+		bootmgrd_result result={0};
+		close(fds[0]);
+		if(state->ops->boot(entry,&result.exit_code,&result.status)<0)result.error=errno?errno:EIO;
+		if(write(fds[1],&result,sizeof(result))!=(ssize_t)sizeof(result))_exit(1);
+		_exit(0);
+	}
+	close(fds[1]);
+	state->child=pid;
+	state->child_pipe=fds[0];
+	state->boot_call=ipcbus_defer(call);
+	return 0;
+}
+
+/* The image returned, or the child died: answer the call that waits. */
+static void bootmgrd_boot_done(bootmgrd*state){
+	bootmgrd_result result={.error=EIO};
+	ssize_t got;
+	do got=read(state->child_pipe,&result,sizeof(result));
+	while(got<0&&errno==EINTR);
+	if(got!=(ssize_t)sizeof(result))result=(bootmgrd_result){.error=EIO};
+	close(state->child_pipe);
+	state->child_pipe=-1;
+	while(waitpid(state->child,NULL,0)<0&&errno==EINTR);
+	state->child=0;
+	if(result.error)fprintf(stderr,"bootmgrd: boot failed: %s\n",strerror(result.error));
+	else fprintf(stderr,"bootmgrd: image returned EFI_STATUS 0x%016llx\n",(unsigned long long)result.status);
+	if(state->boot_call){
+		if(result.error)(void)bootmgrd_reply_error(state->boot_call,result.error);
+		else{
+			ipcbus_writer writer;
+			ipcbus_writer_init(&writer,NULL,0);
+			ipcbus_write_map_begin(&writer);
+			ipcbus_write_key(&writer,"exit_code");
+			ipcbus_write_int(&writer,result.exit_code);
+			ipcbus_write_key(&writer,"status");
+			ipcbus_write_int(&writer,(int64_t)result.status);
+			ipcbus_write_map_end(&writer);
+			if(writer.error)(void)bootmgrd_reply_error(state->boot_call,writer.error);
+			else (void)ipcbus_reply_writer(state->boot_call,0,&writer);
+			ipcbus_writer_fini(&writer);
+		}
+		state->boot_call=NULL;
+	}
+}
+
+int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops){
+	int method;
+	if(!state||(path&&path[0]!='/')){errno=EINVAL;return -1;}
+	memset(state,0,sizeof(*state));
+	state->ops=ops?ops:&bootmgrd_default_ops;
+	state->path=path?path:BOOTMGR_BUS_PATH;
+	state->entries=state->devices_watch=state->child_pipe=-1;
+	state->devices_seen=-1;
+	if((state->bus=ipcbus_create())<0)return -1;
+	/* Starting an image is root's alone; anyone may ask for a scan. */
+	if((method=ipcbus_create_method(state->bus,state->path,"Boot",bootmgrd_on_boot,state))<0||
+		ipcbus_chmod(method,0700)<0||
+		ipcbus_create_method(state->bus,state->path,"Rescan",bootmgrd_on_rescan,state)<0)goto fail;
+	if(bootmgrd_scan(state)<0){
+		fprintf(stderr,"bootmgrd: scan: %s\n",strerror(errno));
+		if(state->entries<0&&bootmgrd_publish(state)<0)goto fail;
+	}
+	/* Without the kernel's count there is no hotplug, only Rescan. */
+	if((state->devices_watch=ipcbus_watch_property(
+		state->bus,state->ops->devices,BOOTMGRD_DEVICES_NAME,bootmgrd_on_devices,state
+	))<0)fprintf(stderr,"bootmgrd: watch %s: %s\n",state->ops->devices,strerror(errno));
+	return 0;
+fail:
+	{
+		int saved=errno;
+		bootmgrd_close(state);
+		errno=saved;
+	}
+	return -1;
+}
+
+void bootmgrd_close(bootmgrd*state){
+	if(!state)return;
+	if(state->child>0){
+		(void)kill(state->child,SIGTERM);
+		while(waitpid(state->child,NULL,0)<0&&errno==EINTR);
+	}
+	if(state->child_pipe>=0)close(state->child_pipe);
+	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
+	bootmenu_list_clear(&state->list);
+	memset(state,0,sizeof(*state));
+	state->bus=state->entries=state->devices_watch=state->child_pipe=-1;
+}
+
+int bootmgrd_step(bootmgrd*state,int timeout_ms){
+	struct pollfd ready[2];
+	nfds_t count=1;
+	if(!state||state->bus<0){errno=EINVAL;return -1;}
+	ready[0]=(struct pollfd){.fd=state->bus,.events=POLLIN};
+	if(state->child_pipe>=0)ready[count++]=(struct pollfd){.fd=state->child_pipe,.events=POLLIN};
+	if(state->rescan&&state->child<=0)timeout_ms=0;
+	/* A signal ends the wait, and the caller sees why. */
+	if(poll(ready,count,timeout_ms)<0)return errno==EINTR?0:-1;
+	if(ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
+	if(count>1&&ready[1].revents)bootmgrd_boot_done(state);
+	if(state->rescan&&state->child<=0&&bootmgrd_scan(state)<0)
+		fprintf(stderr,"bootmgrd: scan: %s\n",strerror(errno));
+	return 0;
+}
+
+int bootmgrd_run(bootmgrd*state,volatile sig_atomic_t*stopping){
+	while(!*stopping)if(bootmgrd_step(state,-1)<0)return -1;
+	return 0;
+}

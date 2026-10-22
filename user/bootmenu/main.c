@@ -7,6 +7,7 @@
 #include<errno.h>
 #include<fcntl.h>
 #include<getopt.h>
+#include<ipcbus.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
@@ -22,14 +23,14 @@
 static void bootmenu_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
-		"Choose what to boot from the entries found on the disks, in a window.\n\n"
+		"Choose what to boot from the entries bootmgrd finds on the disks, in a window.\n\n"
 		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"  -s, --startup        the boot-time menu: the whole screen, offering AuxiliaryOS\n"
 		"                       too, counting down, and only once per boot\n"
 		"  -t, --timeout=SEC    seconds before the default entry boots with --startup\n"
 		"                       (default: %d, negative waits)\n"
 		"  -D, --default=ID     entry selected at first (default: %s)\n"
-		"  -l, --list           print the entries found and exit\n"
+		"  -l, --list           print the entries bootmgrd offers and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name,BOOTMENU_DEFAULT_TIMEOUT,BOOTMENU_ID_AUXILIARYOS
 	);
@@ -57,20 +58,26 @@ static int bootmenu_parse_display(const char*text,unsigned*result){
 	return 0;
 }
 
+/* What bootmgrd offers, as the menu would show it. */
 static int bootmenu_print(void){
+	ipcbus_result result={0};
 	bootmenu_list list={0};
-	if(bootmenu_scan(&list)<0){
-		fprintf(stderr,"bootmenu: %s\n",strerror(errno));
+	int bus,r=-1;
+	if((bus=ipcbus_create())>=0&&ipcbus_read_property(bus,BOOTMGR_BUS_PATH,BOOTMGR_ENTRIES,&result)==0){
+		r=bootmenu_wire_read(result.value,NULL,&list);
+		ipcbus_result_release(bus,&result);
+	}
+	if(r<0){
+		fprintf(stderr,"bootmenu: %s: %s\n",BOOTMGR_BUS_PATH,strerror(errno));
+		if(bus>=0)(void)ipcbus_destroy(bus);
 		return 1;
 	}
 	for(size_t index=0;index<list.count;index++){
 		const bootmenu_entry*entry=&list.entries[index];
-		printf("%s\t%s\t%s\t%s",entry->backend,entry->id,entry->title,entry->path);
-		for(size_t at=0;at<entry->arguments_size;at+=strlen(entry->arguments+at)+1U)
-			printf(" %s",entry->arguments+at);
-		putchar('\n');
+		printf("%s\t%s\t%s\t%s\n",entry->backend,entry->id,entry->title,entry->detail);
 	}
 	bootmenu_list_clear(&list);
+	(void)ipcbus_destroy(bus);
 	return 0;
 }
 
@@ -102,6 +109,7 @@ int main(int argc,char**argv){
 	bootmenu_ui ui={
 		.timeout=BOOTMENU_DEFAULT_TIMEOUT,
 		.default_id=BOOTMENU_ID_AUXILIARYOS,
+		.entries_watch=-1,
 	};
 	gui_window_caps caps;
 	shell_prefs prefs;

@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef USER_BOOTMGRD_H
+#define USER_BOOTMGRD_H
+
+#include"../bootmenu/bootmenu-private.h"
+#include<ipcbus.h>
+#include<signal.h>
+#include<stdbool.h>
+#include<stdint.h>
+#include<sys/types.h>
+
+/* Where the kernel counts device nodes coming and going. */
+#define BOOTMGRD_DEVICES_PATH "/kernel/devices"
+#define BOOTMGRD_DEVICES_NAME "Generation"
+
+/* How entries are found and started, and where devices are counted; a test swaps in its own. */
+typedef struct bootmgrd_ops{
+	int(*scan)(bootmenu_list*list);
+	int(*boot)(const bootmenu_entry*entry,int32_t*exit_code,uint64_t*status);
+	const char*devices;
+}bootmgrd_ops;
+
+extern const bootmgrd_ops bootmgrd_default_ops;
+
+typedef struct bootmgrd{
+	const bootmgrd_ops*ops;
+	const char*path;
+	int bus;
+	int entries;
+	int devices_watch;
+	bootmenu_list list;
+	/* Moves each time the published entries change. */
+	uint64_t generation;
+	/* The kernel's device count the last scan answered to. */
+	int64_t devices_seen;
+	/* Devices changed, or someone asked: scan again once nothing is booting. */
+	bool rescan;
+	/* An entry being started: its child, the pipe it answers on, and the call that waits for it. */
+	pid_t child;
+	int child_pipe;
+	ipcbus_call*boot_call;
+}bootmgrd;
+
+/* Serves at path (BOOTMGR_BUS_PATH for NULL) once a first scan is done. */
+extern int bootmgrd_open(bootmgrd*state,const char*path,const bootmgrd_ops*ops);
+extern void bootmgrd_close(bootmgrd*state);
+/* Waits up to timeout_ms for the bus or a booting child, then does what came. */
+extern int bootmgrd_step(bootmgrd*state,int timeout_ms);
+/* Scans now and publishes what changed. */
+extern int bootmgrd_scan(bootmgrd*state);
+extern int bootmgrd_run(bootmgrd*state,volatile sig_atomic_t*stopping);
+
+#endif
