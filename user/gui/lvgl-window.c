@@ -16,6 +16,8 @@
 #define AUX_LV_WHEEL_STEP 32
 #define AUX_LV_WHEEL_HI_RES_UNITS 120
 #define AUX_LV_CONFIGURE_RETRIES 4U
+/* The longest a live window sleeps with no LVGL timer due; input and the caller's timeout cut it short. */
+#define AUX_LV_IDLE_WAIT_MS 1000U
 
 /*
  * A release that lands far away from its press is a drag, not a click. The
@@ -127,8 +129,8 @@ void aux_lv_tick(uint32_t milliseconds){
 	lv_tick_inc(milliseconds);
 }
 
-void aux_lv_timer_handler(void){
-	lv_timer_handler();
+uint32_t aux_lv_timer_handler(void){
+	return lv_timer_handler();
 }
 
 static void aux_lv_flush(
@@ -1097,12 +1099,26 @@ int aux_lv_window_dispatch_input(aux_lv_window*window){
 	return aux_lv_dispatch_queued(window,true);
 }
 
+/*
+ * How long a live window may sleep: until LVGL's next timer, which an
+ * invalidation or a running animation brings within a refresh period. A held
+ * pointer and a flick still scrolling are read every frame instead.
+ */
+static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int remaining){
+	int wait=next_timer>AUX_LV_IDLE_WAIT_MS?(int)AUX_LV_IDLE_WAIT_MS:(int)next_timer;
+	if(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer))&&wait>16)
+		wait=16;
+	if(remaining>=0&&wait>remaining)wait=remaining;
+	return wait<1?1:wait;
+}
+
 int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 	struct window_event event;
 	int ready;
 	struct timespec start,now,tick_at,last_present,iter_at;
 	int remaining=timeout_ms;
 	int dt,pace,wait_ms;
+	uint32_t next_timer;
 	bool last_present_valid=false;
 	bool flush;
 
@@ -1117,11 +1133,12 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		clock_gettime(CLOCK_MONOTONIC,&now);
 		dt=aux_lv_ms_since(&tick_at,&now);
 		if(dt<1)dt=1;
-		if(dt>32)dt=32;
+		/* The wait below may sleep up to the idle bound; LVGL's clock has to cover it. */
+		if(dt>(int)AUX_LV_IDLE_WAIT_MS)dt=(int)AUX_LV_IDLE_WAIT_MS;
 		tick_at=now;
 		aux_lv_tick((uint32_t)dt);
 		aux_lv_continue_scroll(window);
-		aux_lv_timer_handler();
+		next_timer=aux_lv_timer_handler();
 		flush=window->needs_present;
 		if(flush&&last_present_valid){
 			pace=16-aux_lv_ms_since(&last_present,&now);
@@ -1147,7 +1164,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		 * completions and leave the wait loop so a FRAME flood cannot
 		 * pin this function and drop pointer buttons.
 		 */
-		wait_ms=timeout_ms<0?16:(remaining>16?16:remaining);
+		wait_ms=aux_lv_wait_ms(window,next_timer,timeout_ms<0?-1:remaining);
 		ready=gui_window_client_wait_event(&window->client,&event,wait_ms);
 		if(ready>0){
 			if(event.type!=WINDOW_EVENT_FRAME&&

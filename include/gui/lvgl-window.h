@@ -42,7 +42,8 @@ struct aux_lv_window_create{
 extern int aux_lv_init(void);
 extern void aux_lv_deinit(void);
 extern void aux_lv_tick(uint32_t milliseconds);
-extern void aux_lv_timer_handler(void);
+/* Runs LVGL's due timers; returns the milliseconds until the next one. */
+extern uint32_t aux_lv_timer_handler(void);
 
 extern aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options);
 extern void aux_lv_window_destroy(aux_lv_window*window);
