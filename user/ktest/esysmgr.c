@@ -646,9 +646,10 @@ static void test_netdevs(void){
 	check(!call("Start","test-netdev-taken")&&reaches("test-netdev-taken","stopped",2000)&&
 		field_is("test-netdev-taken","result","failed")&&field_has("test-netdev-taken","reason","already"),
 		"one of a name there is already fails");
-	check(!call("Stop","test-netdev-bridged")&&!call("Stop","test-netdev-station")&&
-		!call("Stop","test-netdev-bridge")&&!call("Stop","test-netdev-veth")&&
-		reaches("test-netdev-veth","stopped",2000)&&reaches("test-netdev-bridge","stopped",2000),"stopped");
+	check(!call("Stop","test-netdev-veth")&&reaches("test-netdev-veth","stopped",2000)&&
+		reaches("test-netdev-station","stopped",2000)&&reaches("test-netdev-bridge","stopped",2000)&&
+		reaches("test-netdev-bridged","stopped",2000),
+		"the veth stopped takes down the network on its end, and what stands on the bridge with it, rather than leave them running on nothing");
 	check(!if_nametoindex("tnbr0")&&!if_nametoindex("tnv0")&&!if_nametoindex("tnv1"),"they take apart what they made");
 	check(if_nametoindex("lo"),"and nothing they did not");
 }

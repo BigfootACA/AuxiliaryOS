@@ -634,6 +634,13 @@ static void net_describe(unit*u,void*writer){
 	}
 }
 
+int net_uses(unit*u,const char*link){
+	net*n=u->type==UNIT_NETWORK?NET(u):NULL;
+	if(!n||!n->interface)return 0;
+	if(!strchr(n->interface,'*'))return strcmp(n->interface,link)?0:2;
+	return net_matches(n->interface,link)?1:0;
+}
+
 const unit_ops network_ops={
 	.parse=net_parse,
 	.start=net_start,

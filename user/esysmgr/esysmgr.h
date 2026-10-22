@@ -340,6 +340,12 @@ extern bool net_parse_mac(const char*text,uint8_t*mac);
 extern int net_link_set(const char*name,uint32_t mtu,const uint8_t*mac);
 // the link name up: 0 or an errno
 extern int net_link_up(const char*name);
+// whether network unit u sets up link: 2 named, 1 by a pattern of its, 0 not
+extern int net_uses(unit*u,const char*link);
+// netdev.c: the links netdev unit u makes, its name and a veth's other end, into out
+extern size_t netdev_makes(unit*u,const char*out[2]);
+// whether netdev unit u stands on link, as its parent or a port: 2 named, 1 by a pattern, 0 not
+extern int netdev_uses(unit*u,const char*link);
 
 // socket.c: listen again once its service is down
 extern void socket_service_stopped(unit*socket);

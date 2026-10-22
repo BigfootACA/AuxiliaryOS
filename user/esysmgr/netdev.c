@@ -238,6 +238,29 @@ static void netdev_describe(unit*u,void*writer){
 	}
 }
 
+size_t netdev_makes(unit*u,const char*out[2]){
+	netdev*d=u->type==UNIT_NETDEV?NETDEV(u):NULL;
+	size_t n=0;
+	// one that could not be read has none
+	if(!d||!d->name)return 0;
+	out[n++]=d->name;
+	if(d->peer)out[n++]=d->peer;
+	return n;
+}
+
+int netdev_uses(unit*u,const char*link){
+	netdev*d=u->type==UNIT_NETDEV?NETDEV(u):NULL;
+	int how=0;
+	if(!d)return 0;
+	if(d->parent&&!strcmp(d->parent,link))return 2;
+	for(size_t i=0;d->ports&&d->ports[i];i++){
+		if(!strchr(d->ports[i],'*')){
+			if(!strcmp(d->ports[i],link))return 2;
+		}else if(net_matches(d->ports[i],link))how=1;
+	}
+	return how;
+}
+
 const unit_ops netdev_ops={
 	.parse=netdev_parse,
 	.start=netdev_start,

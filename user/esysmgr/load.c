@@ -595,15 +595,33 @@ static void commit(loading*ld){
 	for(list*l=units.head;l;l=list_next(l))socket_service_stopped(container_of(l,unit,node));
 }
 
-// a network may be on a link a netdev makes: every network unit after every netdev unit
+/*
+ * A network may be on a link a netdev makes: every network unit after every
+ * netdev unit. And what stands on a link a netdev unit makes, a network
+ * set up on it or a netdev that is a vlan on it or has it for a port, comes
+ * after that unit; naming it, it requires it too, so it goes down with it
+ * rather than say it is running with what it set up gone. One matching it
+ * by a pattern only comes after it.
+ */
 static int networks_after_netdevs(loading*ld){
 	for(list*a=ld->units.head;a;a=list_next(a)){
 		unit*netdev=container_of(a,unit,node);
+		const char*made[2];
+		size_t nmade;
 		if(netdev->type!=UNIT_NETDEV)continue;
+		nmade=netdev_makes(netdev,made);
 		for(list*b=ld->units.head;b;b=list_next(b)){
-			unit*net=container_of(b,unit,node);
-			int r;
-			if(net->type==UNIT_NETWORK&&(r=add_dep(&ld->deps,net->name,netdev->name,DEP_AFTER,false,net->name))){
+			unit*other=container_of(b,unit,node);
+			int how=0,r=0;
+			if(other==netdev||(other->type!=UNIT_NETWORK&&other->type!=UNIT_NETDEV))continue;
+			for(size_t i=0;i<nmade;i++){
+				int on=other->type==UNIT_NETWORK?net_uses(other,made[i]):netdev_uses(other,made[i]);
+				if(on>how)how=on;
+			}
+			if(other->type==UNIT_NETWORK||how)
+				r=add_dep(&ld->deps,other->name,netdev->name,DEP_AFTER,false,other->name);
+			if(!r&&how==2)r=add_dep(&ld->deps,other->name,netdev->name,DEP_REQUIRES,false,other->name);
+			if(r){
 				snprintf(ld->error,ld->len,"out of memory");
 				return r;
 			}
