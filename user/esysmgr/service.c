@@ -112,6 +112,12 @@ typedef struct service{
 	int stage;
 	pid_t stage_pid;
 	pid_t main_pid;
+	/*
+	 * The read ends of the pipes each tells why it could not exec, read once
+	 * it has ended, never waited on: a child stopped before exec, by a user
+	 * it runs as, would otherwise hold the manager still.
+	 */
+	int stage_exec_fd,main_exec_fd;
 	unit_result outcome;
 	bool stopping;
 	// what is left was told to stop, with stop-sig
@@ -151,6 +157,8 @@ static void service_free(unit*u){
 	// down by now, its timers cancelled when it stopped; never left to fire on what is freed
 	timer_cancel(&s->kill_timer);
 	timer_cancel(&s->term_timer);
+	if(s->stage_exec_fd>=0)close(s->stage_exec_fd);
+	if(s->main_exec_fd>=0)close(s->main_exec_fd);
 	free(s->told);
 	for(int i=0;i<ST_COUNT;i++)action_free(s->actions[i]);
 	free(s->console_path);
@@ -263,6 +271,7 @@ static int service_parse(unit*u,const cfg*c,char*error,size_t len){
 	u->data=s;
 	s->stage=ST_NONE;
 	s->ready_fd=s->log_read=s->log_write=-1;
+	s->stage_exec_fd=s->main_exec_fd=-1;
 	s->kill_timer.ctx=u;
 	if(!(mode=cfg_str(cfg_get(c,"mode"))))FAIL("%s: a service needs a mode",u->name);
 	if(!strcmp(mode,"once"))s->mode=MODE_ONCE;
@@ -560,17 +569,13 @@ static int spawn(unit*u,int stage,bool main){
 	free(fds);
 	fds=NULL;
 	if(ready[1]>=0)close(ready[1]);
+	// exec closes the other end; an errno before that says why it did not happen, read once it has ended
 	if(pid>0){
-		ssize_t n;
-		// exec closes it; an errno before that says why it did not happen
-		while((n=read(err[0],&e,sizeof(e)))<0&&errno==EINTR);
-		if(n!=(ssize_t)sizeof(e))e=0;
-		else{
-			// it never ran: reap it here, nobody else will hear of it
-			while(waitpid(pid,NULL,0)<0&&errno==EINTR);
-		}
-	}
-	close(err[0]);
+		int*keep=main?&s->main_exec_fd:&s->stage_exec_fd;
+		(void)fcntl(err[0],F_SETFL,O_NONBLOCK);
+		if(*keep>=0)close(*keep);
+		*keep=err[0];
+	}else close(err[0]);
 	out:
 	if(conn>=0)close(conn);
 	free(fds);
@@ -941,13 +946,33 @@ static void on_empty(void*ctx){
 	}
 }
 
-static void main_exited(unit*u,int status){
+/*
+ * Why the child that ended could not exec, 0 when it did, from the pipe it
+ * had: ended, it has written all it will or closed it at exec, so this does
+ * not wait. The pipe is closed either way.
+ */
+static int exec_error(int*fd){
+	int e=0;
+	if(*fd<0)return 0;
+	if(read(*fd,&e,sizeof(e))!=(ssize_t)sizeof(e))e=0;
+	close(*fd);
+	*fd=-1;
+	return e;
+}
+
+// how it ended, or that it never ran, and why
+static void describe_end(char*buf,size_t len,int status,int exec_e,const svc_action*a){
+	if(exec_e)snprintf(buf,len,"could not run %s: %s",a&&a->argv?a->argv[0]:"it",strerror(exec_e));
+	else describe_status(buf,len,status);
+}
+
+static void main_exited(unit*u,int status,int exec_e){
 	service*s=SVC(u);
 	svc_action*a=s->actions[ST_START];
-	char how[64];
+	char how[160];
 	bool ok=exit_ok(a,status)||(s->stop_sent&&WIFSIGNALED(status)&&WTERMSIG(status)==a->stop_sig);
 	s->main_pid=0;
-	describe_status(how,sizeof(how),status);
+	describe_end(how,sizeof(how),status,exec_e,a);
 	if(s->stopping){
 		if(!ok&&!s->outcome)s->outcome=RES_FAILED;
 		stop_continue(u);
@@ -991,14 +1016,14 @@ static void main_exited(unit*u,int status){
 	}
 }
 
-static void stage_exited(unit*u,int status){
+static void stage_exited(unit*u,int status,int exec_e){
 	service*s=SVC(u);
 	int stage=s->stage;
 	svc_action*a=s->actions[stage];
 	bool ok=a&&exit_ok(a,status);
-	char how[64];
+	char how[160];
 	s->stage_pid=0;
-	describe_status(how,sizeof(how),status);
+	describe_end(how,sizeof(how),status,exec_e,a);
 	if(stage==ST_RELOAD||stage==ST_RESTART){
 		s->stage=ST_NONE;
 		if(!ok)mgr_log(LOG_WARN,"%s: %s %s",u->name,stage_names[stage],how);
@@ -1031,8 +1056,8 @@ static void stage_exited(unit*u,int status){
 static void on_child(void*ctx,pid_t pid,int status){
 	unit*u=ctx;
 	service*s=SVC(u);
-	if(pid==s->main_pid)main_exited(u,status);
-	else if(pid==s->stage_pid)stage_exited(u,status);
+	if(pid==s->main_pid)main_exited(u,status,exec_error(&s->main_exec_fd));
+	else if(pid==s->stage_pid)stage_exited(u,status,exec_error(&s->stage_exec_fd));
 }
 
 /* ---------------------------------------------------------------- the ops */

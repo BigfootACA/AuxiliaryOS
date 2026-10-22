@@ -233,6 +233,10 @@ static void test_requires(void){
 		field_is("test-needs-broken","result","failed")&&field_has("test-needs-broken","reason","test-broken"),
 		"a unit whose required unit fails fails too, rather than waiting for good");
 	check(field_is("test-broken","result","failed"),"as the required unit did");
+	// the manager never waits for the child to exec: it hears why it could not once the child has ended
+	check(!call("Start","test-no-exec")&&reaches("test-no-exec","stopped",3000)&&
+		field_is("test-no-exec","result","failed")&&field_has("test-no-exec","reason","could not run /nonexistent/test-no-exec"),
+		"a command that is not there fails, and says why");
 }
 
 static void test_timer(void){

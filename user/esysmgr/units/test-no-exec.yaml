@@ -1,0 +1,8 @@
+name: test-no-exec
+type: service
+description: A command that is not there, failing once the child that could not run it has ended
+service:
+  mode: once
+  actions:
+    start:
+      command: /nonexistent/test-no-exec
