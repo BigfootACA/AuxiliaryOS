@@ -7,9 +7,12 @@
 #include<efi/protocols/graphics_output.h>
 #include<kernel/core/cmdline.h>
 #include<kernel/video/color.h>
+#include<kernel/video/bootlogo.h>
 #include<kernel/interaction/display/display.h>
 
 extern boot_screen efi_screen;
+/* The output efi_screen describes, kept to draw the boot logo through. */
+static efi_graphics_output_protocol*efifb_gop;
 struct args{
 	efi_boot_services*bs;
 	uint32_t w;
@@ -76,6 +79,7 @@ static bool try_gop_mode(
 	scr.phys_len=gop->mode->fb_size;
 	scr.width=active->width,scr.height=active->height;
 	memcpy(&efi_screen,&scr,sizeof(boot_screen));
+	efifb_gop=gop;
 	r_log_info(
 		true,
 		"found Graphics Output mode %"FMT_U32
@@ -176,4 +180,52 @@ bool uefi_loader_find_efifb(efi_system_table*st){
 		if(try_protocol(&a,&gEfiGraphicsOutputProtocolGuid,try_gop))return true;
 	}
 	r_log_warn(false,"no any display protocol found for efifb");
+}
+
+/* Any GOP will do for the logo, a Blt-only one too: those have no framebuffer for efifb. */
+static efi_graphics_output_protocol*logo_gop(efi_boot_services*bs){
+	efi_graphics_output_protocol*gop=NULL;
+	if(efifb_gop)return efifb_gop;
+	if(efi_error(bs->locate_proto(&gEfiGraphicsOutputProtocolGuid,NULL,(void**)&gop)))return NULL;
+	return gop;
+}
+
+/*
+ * The boot logo, black around it, drawn through GOP before the kernel starts;
+ * the kernel draws it again in the same square. Firmware text would scroll
+ * it away, so the console output keeps to warnings from here, as the
+ * kernel's screen console does under the logo.
+ */
+void uefi_loader_draw_logo(efi_system_table*st){
+	efi_graphics_output_blt_pixel black={0};
+	efi_graphics_output_protocol*gop;
+	uint32_t x,y,side,width,height;
+	uint32_t*pixels;
+	char value[16];
+	efi_status s;
+	int r;
+	if(!st||!st->boot_services||!(gop=logo_gop(st->boot_services)))return;
+	if(!gop->blt||!gop->mode||!gop->mode->info)return;
+	if(cmdline_get_value(value,sizeof(value),"bootlogo")&&!strcmp(value,"0"))return;
+	width=gop->mode->info->width,height=gop->mode->info->height;
+	if(!width||!height)return;
+	side=bootlogo_geometry(width,height,&x,&y);
+	if(!(pixels=malloc((size_t)side*side*sizeof(*pixels))))return;
+	if((r=bootlogo_render(pixels,side,side,BOOTLOGO_BACKGROUND))!=0){
+		log_warn("cannot render the boot logo: %s",strerror(r));
+		free(pixels);
+		return;
+	}
+	s=gop->blt(gop,&black,efi_blt_video_fill,0,0,0,0,width,height,0);
+	if(!efi_error(s))s=gop->blt(
+		gop,(efi_graphics_output_blt_pixel*)pixels,efi_blt_buffer_to_video,
+		0,0,x,y,side,side,(uintn_t)side*sizeof(*pixels)
+	);
+	free(pixels);
+	if(efi_error(s)){
+		log_warn("cannot draw the boot logo: %s",efi_status_to_string(s));
+		return;
+	}
+	log_unregister_flush_cb_by_name("uefi-stdout");
+	uefi_loader_output_register(st->con_stdout,"uefi-stdout",LOG_WARNING);
 }

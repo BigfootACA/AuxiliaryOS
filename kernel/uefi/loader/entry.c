@@ -161,6 +161,7 @@ efi_status efi_main(efi_handle ih,efi_system_table*st){
 	if(!uefi_loader_load_initrd(st,fdt_phy_address))
 		log_info("no initramfs loaded");
 	uefi_loader_find_efifb(st);
+	uefi_loader_draw_logo(st);
 	if(unlikely(invoke_kernel(ih,st)!=0))return efi_load_error;
 	return efi_not_started;
 }
