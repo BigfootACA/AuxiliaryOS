@@ -77,8 +77,11 @@
 #define SHELL_LAUNCHER_PAGE_BUTTON_WIDTH 40U
 #define SHELL_LAUNCHER_SEARCH_HEIGHT 48U
 #define SHELL_LAUNCHER_TILE_HEIGHT 72U
-/* The desktop drawer, at SHELL_PREFS_DPI_DEFAULT: tiles of an icon over a name, inside an inset panel. */
-#define SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT 96U
+/*
+ * The desktop drawer, at SHELL_PREFS_DPI_DEFAULT: tiles of an icon over a name, inside an inset panel.
+ * A tile holds a name that wraps to two lines below its icon.
+ */
+#define SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT 104U
 #define SHELL_DESKTOP_LAUNCHER_TILE_WIDTH 88U
 #define SHELL_DESKTOP_LAUNCHER_INSET 16U
 #define SHELL_DESKTOP_LAUNCHER_ICON 48U
