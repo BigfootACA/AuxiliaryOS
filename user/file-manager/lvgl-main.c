@@ -31,6 +31,8 @@
 #define FILES_WINDOW_HEIGHT 640U
 /* Below this width the bars keep their icons and drop the labels. */
 #define FILES_NARROW_DP 600
+/* How far the list scrolls before the path and sort strips fold away. */
+#define FILES_COLLAPSE_SCROLL 24
 
 typedef enum files_dialog_kind{
 	FILES_DIALOG_NONE,
@@ -72,12 +74,14 @@ typedef struct files_ctx{
 	bool alt;
 	bool follow_cursor;
 	bool sync_pending;
+	bool strips_collapsed;
 }files_ctx;
 
 static files_ctx files_main;
 static lv_obj_t*files_rows[GUI_FILE_MANAGER_PAGE_CAPACITY];
 
 static void files_sync(void*unused);
+static void files_set_collapsed(bool collapsed);
 
 /*
  * Every change goes through the model and is drawn on the next timer pass:
@@ -592,6 +596,7 @@ static void files_sync(void*unused){
 		files_draw_sorts();
 		files_draw_rows();
 		lv_obj_scroll_to_y(files_main.content,0,LV_ANIM_OFF);
+		files_set_collapsed(false);
 	}
 	for(size_t index=0;index<files_main.row_count&&index<model->count;index++)
 		aux_m3_list_item_set_selected(files_rows[index],model->entries[index].selected);
@@ -623,6 +628,35 @@ static lv_obj_t*files_strip(lv_obj_t*parent){
 	lv_obj_set_scrollbar_mode(strip,LV_SCROLLBAR_MODE_OFF);
 	lv_obj_remove_flag(strip,LV_OBJ_FLAG_CLICKABLE);
 	return strip;
+}
+
+static void files_set_collapsed(bool collapsed){
+	if(collapsed==files_main.strips_collapsed)return;
+	files_main.strips_collapsed=collapsed;
+	if(collapsed){
+		lv_obj_add_flag(files_main.crumbs,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(files_main.sorts,LV_OBJ_FLAG_HIDDEN);
+	}else{
+		lv_obj_remove_flag(files_main.crumbs,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(files_main.sorts,LV_OBJ_FLAG_HIDDEN);
+	}
+}
+
+/*
+ * Scrolling the list folds the path and sort strips away, leaving the app bar
+ * and the list; back at the top they return. A list that would fit once they
+ * fold is left alone, or the fold itself would scroll it back to the top and
+ * bring them back again.
+ */
+static void files_content_scrolled(lv_event_t*event){
+	lv_obj_t*content=lv_event_get_target(event);
+	int32_t top=lv_obj_get_scroll_y(content);
+	int32_t range=top+lv_obj_get_scroll_bottom(content);
+	int32_t freed;
+	if(!files_main.strips_collapsed&&top>aux_m3_dp(FILES_COLLAPSE_SCROLL)){
+		freed=lv_obj_get_height(files_main.crumbs)+lv_obj_get_height(files_main.sorts);
+		if(range>freed+aux_m3_dp(FILES_COLLAPSE_SCROLL))files_set_collapsed(true);
+	}else if(files_main.strips_collapsed&&top<=0)files_set_collapsed(false);
 }
 
 static lv_obj_t*files_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t callback,void*user){
@@ -671,8 +705,11 @@ static void files_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_pad_column(files_main.sorts,aux_m3_dp(8),0);
 	lv_obj_set_style_pad_ver(files_main.sorts,aux_m3_dp(8),0);
 
+	files_main.strips_collapsed=false;
+
 	files_main.content=aux_m3_page(screen);
 	lv_obj_set_style_pad_top(files_main.content,aux_m3_dp(4),0);
+	lv_obj_add_event_cb(files_main.content,files_content_scrolled,LV_EVENT_SCROLL,NULL);
 
 	files_main.bar=lv_obj_create(screen);
 	lv_obj_set_size(files_main.bar,LV_PCT(100),aux_m3_dp(56));
