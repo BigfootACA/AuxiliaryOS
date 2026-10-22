@@ -40,7 +40,7 @@ void(*unit_on_change)(unit*u);
 
 static const char*const type_names[UNIT_TYPES]={
 	[UNIT_GROUP]="group",[UNIT_ACTION]="action",[UNIT_SERVICE]="service",
-	[UNIT_MOUNT]="mount",[UNIT_TIMER]="timer",[UNIT_SOCKET]="socket",
+	[UNIT_MOUNT]="mount",[UNIT_TIMER]="timer",[UNIT_SOCKET]="socket",[UNIT_NETWORK]="network",
 };
 
 static const char*const status_names[STAT_COUNT]={

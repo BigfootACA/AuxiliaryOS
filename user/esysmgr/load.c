@@ -114,6 +114,7 @@ static const unit_ops*ops_of(unit_type type){
 		case UNIT_ACTION:return &action_ops;
 		case UNIT_SERVICE:return &service_ops;
 		case UNIT_MOUNT:return &mount_ops;
+		case UNIT_NETWORK:return &network_ops;
 		case UNIT_TIMER:return &timer_ops;
 		case UNIT_SOCKET:return &socket_ops;
 		default:return NULL;

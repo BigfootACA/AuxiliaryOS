@@ -548,6 +548,43 @@ static int method(const char*name,ipcbus_method_cb cb,void*ud){
 	return errno;
 }
 
+/* ------------------------------------------------------- what is the kernel's */
+
+int bus_kernel_call(const char*path,const char*method_name,const char*key,const char*value){
+	ipcbus_result res={0};
+	ipcbus_value*args=NULL;
+	int r=0;
+	if(bus<0)return ENOTCONN;
+	if(key){
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,key,ipcbus_value_string(value));
+	}
+	// a kernel method answers in the calling task, at once: init waits on nobody
+	if(ipcbus_call_method(bus,path,method_name,args,&res)<0)r=errno;
+	else{
+		if(res.status<0)r=(int)-res.status;
+		ipcbus_result_release(bus,&res);
+	}
+	ipcbus_value_free(args);
+	return r;
+}
+
+static bus_dhcp_fn dhcp_hook;
+
+static void on_dhcp_changed(int b,int sub,const ipcbus_message*msg,void*ud){
+	const char*iface=ipcbus_view_string(ipcbus_view_get(msg->value,"interface"),NULL);
+	const char*state=ipcbus_view_string(ipcbus_view_get(msg->value,"state"),NULL);
+	(void)b;(void)sub;(void)ud;
+	if(msg->type==IPCBUS_MSG_EVENT&&iface&&state&&dhcp_hook)dhcp_hook(iface,state);
+}
+
+void bus_on_dhcp(bus_dhcp_fn fn){
+	static int sub=-1;
+	dhcp_hook=fn;
+	if(bus>=0&&sub<0&&(sub=ipcbus_subscribe(bus,"/kernel/network","DhcpChanged",on_dhcp_changed,NULL))<0)
+		mgr_log(LOG_WARN,"cannot hear of DHCP leases: %s",strerror(errno));
+}
+
 int bus_init(void){
 	int e;
 	if(bus>=0)return 0;

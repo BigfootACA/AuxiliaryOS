@@ -1,0 +1,13 @@
+name: test-net
+type: network
+description: An address, a route and a name server of its own on eth0
+network:
+  interface: eth0
+  addresses: ["192.0.2.2/24"]
+  routes:
+    - destination: 198.51.100.0/24
+      gateway: 192.0.2.1
+      metric: 5
+  dns:
+    servers: [192.0.2.53]
+    search: [example.test]

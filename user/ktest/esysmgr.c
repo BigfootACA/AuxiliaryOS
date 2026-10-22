@@ -20,6 +20,10 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
+#include<arpa/inet.h>
+#include<net/if.h>
+#include<netinet/in.h>
+#include<sys/ioctl.h>
 #include<sys/mount.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
@@ -522,6 +526,64 @@ static void test_timer_times(void){
 	reaches("test-tz","stopped",2000);
 }
 
+// all of a small file, NULL when it is not there
+static char*read_file(const char*path){
+	static char buf[8192];
+	ssize_t n;
+	int fd=open(path,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return NULL;
+	n=read(fd,buf,sizeof(buf)-1);
+	close(fd);
+	buf[n>0?n:0]=0;
+	return strdup(buf);
+}
+
+// whether interface has address, dotted, among its IPv4 addresses
+static bool has_address(const char*interface,const char*address){
+	struct ifreq reqs[32];
+	struct ifconf conf={.ifc_len=sizeof(reqs),.ifc_req=reqs};
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+	bool found=false;
+	if(fd<0)return false;
+	if(ioctl(fd,SIOCGIFCONF,&conf)==0)for(size_t i=0;i<(size_t)conf.ifc_len/sizeof(*reqs);i++){
+		char text[INET_ADDRSTRLEN];
+		struct sockaddr_in*in=(struct sockaddr_in*)&reqs[i].ifr_addr;
+		if(strcmp(reqs[i].ifr_name,interface)||!inet_ntop(AF_INET,&in->sin_addr,text,sizeof(text)))continue;
+		found|=!strcmp(text,address);
+	}
+	close(fd);
+	return found;
+}
+
+// whether /proc/net/route has a route to destination, as it writes it in lower case hex
+static bool has_route(const char*destination){
+	char*text=read_file("/proc/net/route");
+	bool found=text&&strstr(text,destination);
+	free(text);
+	return found;
+}
+
+// the network units: a lease on boot, and one's own address, route and name server
+static void test_networks(void){
+	char got[64];
+	char*resolv;
+	check(reaches("network-dhcp","running",2000),"the network unit that asks for DHCP on boot is running");
+	get_field("network-dhcp","interfaces",got,sizeof(got));
+	check(atoi(got)>=1,"on the Ethernet interfaces there are");
+	check(!call("Start","test-net")&&reaches("test-net","running",2000),"a network unit of an address and a route starts");
+	check(has_address("eth0","192.0.2.2"),"its address is on the interface");
+	// 198.51.100.0, little endian in hex
+	check(has_route("006433c6"),"its route is there");
+	resolv=read_file("/etc/resolv.conf");
+	check(resolv&&strstr(resolv,"nameserver 192.0.2.53")&&strstr(resolv,"search example.test"),"and its name server is in resolv.conf");
+	free(resolv);
+	check(!call("Stop","test-net")&&reaches("test-net","stopped",2000),"stopped");
+	check(!has_address("eth0","192.0.2.2")&&!has_route("006433c6"),"it takes its address and route away");
+	resolv=read_file("/etc/resolv.conf");
+	check(!resolv||!strstr(resolv,"192.0.2.53"),"and its name server");
+	free(resolv);
+}
+
 static void test_reload_leak(void){
 	long settled,after;
 	bool ok=true;
@@ -624,6 +686,7 @@ void test_esysmgr(void){
 	test_third_review();
 	test_mounts();
 	test_timer_times();
+	test_networks();
 	test_reload_leak();
 	test_scale();
 	test_esysctl();

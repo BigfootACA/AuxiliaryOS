@@ -142,6 +142,7 @@ typedef enum unit_type{
 	UNIT_MOUNT,
 	UNIT_TIMER,
 	UNIT_SOCKET,
+	UNIT_NETWORK,
 	UNIT_TYPES,
 }unit_type;
 
@@ -327,7 +328,7 @@ extern int load_units(char*error,size_t len,bool keep_going);
 extern int unit_enable(const char*name,bool enable,char*error,size_t len);
 
 // the types
-extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops;
+extern const unit_ops group_ops,action_ops,service_ops,mount_ops,timer_ops,socket_ops,network_ops;
 
 // socket.c: listen again once its service is down
 extern void socket_service_stopped(unit*socket);
@@ -369,6 +370,11 @@ extern int bus_add_activator(unit*u,const char*prefix);
 extern void bus_remove_activators(unit*u);
 // after a load: every service's bus-activate prefixes, and no others, have an activator
 extern void bus_sync_activators(void);
+// a kernel method with {key: value}, or nothing when key is NULL: 0, or an errno
+extern int bus_kernel_call(const char*path,const char*method,const char*key,const char*value);
+// the kernel's DHCP leases coming and going, to fn from now on
+typedef void(*bus_dhcp_fn)(const char*interface,const char*state);
+extern void bus_on_dhcp(bus_dhcp_fn fn);
 
 // cgroup.c: a unit's control group and what is in it
 typedef struct cgroup_watch cgroup_watch;

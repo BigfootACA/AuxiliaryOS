@@ -1,0 +1,8 @@
+name: network-dhcp
+type: network
+description: DHCP on every Ethernet interface there is at boot, which the kernel runs only where asked
+wanted-by:
+  - network
+network:
+  interface: "eth*"
+  dhcp: true
