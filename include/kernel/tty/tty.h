@@ -25,5 +25,11 @@ extern int pty_set_window(struct file *master, unsigned int rows, unsigned int c
 /* Drop controlling-terminal state when a session leader exits. */
 extern void tty_release_session(pid_t sid);
 extern void pty_release_session(pid_t sid);
+/*
+ * fo opened as the PTY slave that is the controlling terminal of session
+ * sid, its operations made the slave's: 0, ENXIO when no PTY is that
+ * session's, or the slave's open error.
+ */
+extern int pty_open_controlling(struct file*fo,pid_t sid);
 #endif
 #endif

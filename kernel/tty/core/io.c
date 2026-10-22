@@ -37,13 +37,42 @@
 #include<kernel/task/poll.h>
 #include"tty-private.h"
 
+// the serial port that is the controlling terminal of session sid, referenced; NULL for none
+static tty_port*controlling_port(pid_t sid){
+	tty_port*port=NULL;
+	if(sid<=0)return NULL;
+	spinlock_lock(&tty_ports_lock);
+	for(list*entry=list_first(tty_ports);entry&&!port;entry=list_next(entry)){
+		tty_port*at=container_of(entry,tty_port,node);
+		spinlock_lock(&at->lock);
+		if(at->session==sid&&!at->disconnected&&!at->removing){
+			at->references++;
+			port=at;
+		}
+		spinlock_unlock(&at->lock);
+	}
+	spinlock_unlock(&tty_ports_lock);
+	return port;
+}
+
 static int tty_open(file*fo,void*data){
 	tty_endpoint*endpoint=data;
-	tty_port*port=endpoint?endpoint->port:NULL;
+	tty_port*port=endpoint?endpoint->port:NULL,*own=NULL;
 	device*backend;
 	int r;
 	if(unlikely(!fo||!port))RET(EINVAL);
-	tty_port_ref(port);
+	/*
+	 * /dev/tty is the opener's controlling terminal, a serial port or a
+	 * PTY, as on Linux. One with none gets the console, as it always did
+	 * here, where Linux would refuse it with ENXIO.
+	 */
+	if(!strcmp(endpoint->name,"tty")){
+		task*cur=task_current();
+		pid_t sid=cur?cur->sid:0;
+		if(!(own=controlling_port(sid))&&(r=pty_open_controlling(fo,sid))!=ENXIO)return r;
+		if(own)port=own;
+	}
+	if(!own)tty_port_ref(port);
 	if((r=tty_backend_enter(port,&backend)))goto fail;
 	tty_backend_exit(port);
 	if(port->input_capable&&(r=tty_start_receiver(port)))goto fail;

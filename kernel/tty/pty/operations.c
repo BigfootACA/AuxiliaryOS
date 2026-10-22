@@ -371,6 +371,31 @@ static int pty_pair_publish(pty_pair*p){
 	return r;
 }
 
+int pty_open_controlling(file*fo,pid_t sid){
+	pty_pair*p=NULL;
+	int r;
+	if(unlikely(!fo))RET(EINVAL);
+	if(sid<=0)return ENXIO;
+	spinlock_lock(&pty_lock);
+	for(list*l=list_first(pty_pairs);l&&!p;l=list_next(l)){
+		pty_pair*at=container_of(l,pty_pair,node);
+		spinlock_lock(&at->lock);
+		// held while it is opened, as the list's lock is let go first
+		if(at->session==sid&&at->master_live){
+			at->refs++;
+			p=at;
+		}
+		spinlock_unlock(&at->lock);
+	}
+	spinlock_unlock(&pty_lock);
+	if(!p)return ENXIO;
+	fo->ops=&pty_slave_ops;
+	fo->private=NULL;
+	r=pty_slave_open(fo,p);
+	pty_pair_put(p);
+	return r;
+}
+
 static pty_pair*pty_pair_allocate(void){
 	pty_pair*p;
 	unsigned index;
