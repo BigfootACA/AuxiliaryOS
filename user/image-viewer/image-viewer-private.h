@@ -119,6 +119,10 @@ extern int image_viewer_geometry_compute(
 extern int image_viewer_clamp_pan(
 	gui_image_viewer*viewer,uint32_t width,uint32_t height
 );
+/* The picture's area of a window of the given size, under its chrome. */
+extern int image_viewer_content_size(
+	uint32_t width,uint32_t height,uint32_t*content_width,uint32_t*content_height
+);
 extern int image_viewer_layout_compute(
 	image_viewer_layout*layout,uint32_t width,uint32_t height
 );

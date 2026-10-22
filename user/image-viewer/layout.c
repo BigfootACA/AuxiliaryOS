@@ -60,21 +60,18 @@ int image_viewer_layout_compute(
 ){
 	const gui_style*style=gui_style_current();
 	uint32_t header=IMAGE_VIEWER_HEADER_HEIGHT,bar=IMAGE_VIEWER_TOOLBAR_HEIGHT;
-	uint32_t status=IMAGE_VIEWER_STATUS_HEIGHT,content;
+	uint32_t status=IMAGE_VIEWER_STATUS_HEIGHT,content,content_width;
 	uint32_t gaps=(uint32_t)style->gap*(IMAGE_VIEWER_BUTTON_COUNT-1U);
 	uint32_t available,button_width,remainder;
 	int32_t x,button_y;
-	if(!layout||width<IMAGE_VIEWER_MIN_WIDTH||height<IMAGE_VIEWER_CHROME_HEIGHT+IMAGE_VIEWER_MIN_CONTENT){
-		errno=EINVAL;
-		return -1;
-	}
+	if(!layout){errno=EINVAL;return -1;}
+	if(image_viewer_content_size(width,height,&content_width,&content)<0)return -1;
 	*layout=(image_viewer_layout){0};
 	layout->compact=width<IMAGE_VIEWER_COMPACT_WIDTH;
-	content=height-header-bar-status;
 	/* The title bar stays on top; touch moves the actions within thumb reach. */
 	layout->header=(gui_rect){0,0,width,header};
 	layout->status=(gui_rect){0,(int32_t)(height-status),width,status};
-	layout->content=(gui_rect){0,(int32_t)header,width,content};
+	layout->content=(gui_rect){0,(int32_t)header,content_width,content};
 	if(layout->compact)layout->toolbar=(gui_rect){
 		0,(int32_t)(height-status-bar),width,bar
 	};
