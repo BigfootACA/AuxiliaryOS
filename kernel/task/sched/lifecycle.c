@@ -31,6 +31,8 @@ static pid_t orphan_heir_locked(task*t){
 	return t->tgid!=1&&live_leader_locked(1)?1:0;
 }
 
+static bool task_group_alive_locked(task*leader);
+
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
 	// whom to tell of children that ended before t, all t's heir
@@ -158,6 +160,25 @@ static noreturn void task_exit_common(int code,int sig){
 	if(t->pid==t->tgid&&(parent=task_find_get(t->ppid))){
 		signal_send(parent,SIGCHLD,SI_USER,0);
 		task_put(parent);
+	}else if(t->pid!=t->tgid){
+		/*
+		 * The last thread of a process whose leader ended first: the leader
+		 * told its parent while this one still ran, when it could not be
+		 * waited for yet, so the parent is told again now that it can be.
+		 */
+		pid_t notify=0;
+		sched_lock_acquire();
+		if((l=list_first(sched_tasks)))do{
+			container_val(c,l,task,all);
+			if(c->pid!=t->tgid)continue;
+			if(c->state==TASK_ZOMBIE&&!c->detached&&!task_group_alive_locked(c))notify=c->ppid;
+			break;
+		}while((l=list_next(l)));
+		sched_lock_release();
+		if(notify&&(parent=task_find_get(notify))){
+			signal_send(parent,SIGCHLD,SI_USER,0);
+			task_put(parent);
+		}
 	}
 	schedule();
 	panic("zombie task %"FMT_64" was scheduled again",(int64_t)t->pid);
@@ -224,14 +245,14 @@ static bool task_group_alive_locked(task*leader){
 }
 
 intn_t task_wait4(pid_t pid,int*status,int options){
-	bool child;
+	bool child,switching;
 	list*l;
 	task*cur=task_current(),*dead;
 	pid_t out;
 	int st;
 	if(unlikely(!cur))return -ECHILD;
 	for(;;){
-		child=false,dead=NULL,out=0,st=0;
+		child=switching=false,dead=NULL,out=0,st=0;
 		sched_lock_acquire();
 		if((l=list_first(sched_tasks)))do{
 			container_val(t,l,task,all);
@@ -247,12 +268,22 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 				st=((t->stop_signal&0xff)<<8)|0x7f;
 				break;
 			}
-			if(t->state!=TASK_ZOMBIE||t->oncpu)continue;
+			if(t->state!=TASK_ZOMBIE)continue;
 			/*
 			 * The process has not ended while another of its threads runs:
 			 * it still holds the descriptors and memory they share.
 			 */
 			if(task_group_alive_locked(t))continue;
+			/*
+			 * Ended, and still switching off its stack, which it is not to
+			 * be freed from under. It sent SIGCHLD before that, so a parent
+			 * told of it that does not wait would hear nothing of it here
+			 * and never again: it is waited for, as briefly as that takes.
+			 */
+			if(t->oncpu){
+				switching=true;
+				continue;
+			}
 			out=t->pid;
 			st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
 			list_obj_strip(&sched_tasks,&t->all);
@@ -271,6 +302,10 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			return out;
 		}
 		if(!child)return -ECHILD;
+		if(switching){
+			cpu_relax();
+			continue;
+		}
 		if(options&1)return 0;
 		sched_handoff_checkpoint();
 		if(task_msleep_interruptible(10)!=0)return -EINTR;
