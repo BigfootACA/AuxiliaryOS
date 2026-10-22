@@ -14,8 +14,14 @@ typedef struct shell_lock shell_lock;
 struct shell_lock{
 	aux_lv_window*window;
 	lv_obj_t*root;
+	lv_obj_t*clock;
+	lv_obj_t*date;
 	lv_obj_t*hint;
 	lv_obj_t*pin_label;
+	/* The keypad shows once a swipe asks for the PIN; the swipe prompt until then. */
+	lv_obj_t*keypad;
+	lv_obj_t*swipe;
+	lv_timer_t*ticker;
 	char pin_buf[16];
 	bool unlocked_pending;
 	bool pin_mode;

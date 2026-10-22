@@ -2,20 +2,60 @@
 
 #include"lock.h"
 #include<gui/i18n.h>
+#include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
 #include<errno.h>
 #include<lvgl.h>
 #include<stdio.h>
 #include<string.h>
+#include<time.h>
 
+/* Lengths at SHELL_PREFS_DPI_DEFAULT. */
+#define SHELL_LOCK_KEY_SIZE 72
+#define SHELL_LOCK_KEY_GAP 16
+#define SHELL_LOCK_SWIPE_DISTANCE 80
+
+static int32_t shell_lock_px(const shell_lock*lock,int32_t length){
+	return (int32_t)shell_prefs_scale((uint32_t)length,lock->dpi);
+}
+
+/* A dot per digit typed, spaced so the count reads at a glance. */
 static void shell_lock_refresh_pin(shell_lock*lock){
-	char dots[17];
-	size_t length,index;
+	char dots[sizeof(lock->pin_buf)*4U];
+	size_t length,used=0;
 	if(!lock||!lock->pin_label)return;
 	length=strlen(lock->pin_buf);
-	if(length>=sizeof(dots))length=sizeof(dots)-1;
-	for(index=0;index<length;index++)dots[index]='*';
-	dots[length]=0;
-	lv_label_set_text(lock->pin_label,dots[0]?dots:gui_i18n_tr("Enter PIN"));
+	for(size_t index=0;index<length&&used+5U<sizeof(dots);index++){
+		memcpy(dots+used,"\xE2\x80\xA2",3U);
+		used+=3U;
+		if(index+1U<length)dots[used++]=' ';
+	}
+	dots[used]=0;
+	lv_label_set_text(lock->pin_label,dots);
+}
+
+/* The keypad once a PIN is asked for; the swipe prompt until then. */
+static void shell_lock_update_mode(shell_lock*lock){
+	if(!lock||!lock->keypad||!lock->swipe)return;
+	if(lock->pin_mode){
+		lv_obj_remove_flag(lock->keypad,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_add_flag(lock->swipe,LV_OBJ_FLAG_HIDDEN);
+	}else{
+		lv_obj_add_flag(lock->keypad,LV_OBJ_FLAG_HIDDEN);
+		lv_obj_remove_flag(lock->swipe,LV_OBJ_FLAG_HIDDEN);
+	}
+}
+
+static void shell_lock_tick(lv_timer_t*timer){
+	shell_lock*lock=lv_timer_get_user_data(timer);
+	char text[32];
+	time_t now=time(NULL);
+	struct tm local;
+	if(!lock||!lock->clock||!localtime_r(&now,&local))return;
+	if(strftime(text,sizeof(text),"%H:%M",&local)&&strcmp(lv_label_get_text(lock->clock),text))
+		lv_label_set_text(lock->clock,text);
+	if(strftime(text,sizeof(text),"%Y-%m-%d",&local)&&strcmp(lv_label_get_text(lock->date),text))
+		lv_label_set_text(lock->date,text);
 }
 
 static void shell_lock_try_unlock(shell_lock*lock){
@@ -44,10 +84,12 @@ static void shell_lock_pin_digit(lv_event_t*event){
 	shell_lock_refresh_pin(lock);
 }
 
-static void shell_lock_pin_clear(lv_event_t*event){
+static void shell_lock_pin_backspace(lv_event_t*event){
 	shell_lock*lock=lv_event_get_user_data(event);
+	size_t length;
 	if(!lock)return;
-	lock->pin_buf[0]=0;
+	length=strlen(lock->pin_buf);
+	if(length)lock->pin_buf[length-1]=0;
 	shell_lock_refresh_pin(lock);
 }
 
@@ -72,10 +114,11 @@ static void shell_lock_gesture(lv_event_t*event){
 		lock->dragging=false;
 		if(!indev)return;
 		lv_indev_get_point(indev,&point);
-		if(lock->drag_start_y-point.y>shell_prefs_scale(80,lock->dpi)){
+		if(lock->drag_start_y-point.y>shell_lock_px(lock,SHELL_LOCK_SWIPE_DISTANCE)){
 			if(lock->prefs&&lock->prefs->lock_pin_hash[0]){
 				lock->pin_mode=true;
 				if(lock->hint)lv_label_set_text(lock->hint,gui_i18n_tr("Enter PIN"));
+				shell_lock_update_mode(lock);
 			}else{
 				lock->unlocked_pending=true;
 			}
@@ -83,66 +126,115 @@ static void shell_lock_gesture(lv_event_t*event){
 	}
 }
 
+/* A plain box that lays out its children and takes no taps of its own. */
+static lv_obj_t*shell_lock_box(lv_obj_t*parent,lv_flex_flow_t flow){
+	lv_obj_t*box=lv_obj_create(parent);
+	lv_obj_remove_style_all(box);
+	lv_obj_set_size(box,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(box,flow);
+	lv_obj_set_flex_align(box,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_remove_flag(box,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_remove_flag(box,LV_OBJ_FLAG_SCROLLABLE);
+	return box;
+}
+
+static lv_obj_t*shell_lock_label(lv_obj_t*parent,const char*text,uint32_t size,lv_color_t color){
+	lv_obj_t*label=lv_label_create(parent);
+	lv_label_set_text(label,text);
+	lv_obj_set_style_text_font(label,aux_lv_font_px(size),0);
+	lv_obj_set_style_text_color(label,color,0);
+	return label;
+}
+
+static lv_obj_t*shell_lock_key(
+	shell_lock*lock,lv_obj_t*grid,const aux_m3_scheme*scheme,const char*text,
+	uint32_t column,uint32_t row,lv_event_cb_t callback
+){
+	lv_obj_t*button=lv_button_create(grid);
+	lv_obj_t*label=lv_label_create(button);
+	lv_obj_set_style_radius(button,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_bg_color(button,scheme->surface_container_highest,0);
+	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,0);
+	lv_obj_set_style_bg_color(button,scheme->secondary_container,LV_STATE_PRESSED);
+	lv_obj_set_style_shadow_width(button,0,0);
+	lv_obj_set_style_border_width(button,0,0);
+	lv_obj_set_style_text_color(button,scheme->on_surface,0);
+	lv_obj_set_style_text_font(label,aux_lv_font_px(28),0);
+	lv_label_set_text(label,text);
+	lv_obj_center(label);
+	lv_obj_set_grid_cell(button,LV_GRID_ALIGN_STRETCH,(int32_t)column,1,LV_GRID_ALIGN_STRETCH,(int32_t)row,1);
+	lv_obj_add_event_cb(button,callback,LV_EVENT_CLICKED,lock);
+	return button;
+}
+
 static void shell_lock_build(shell_lock*lock){
+	static int32_t columns[4],rows[5];
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(lock->window);
-	lv_obj_t*title,*pad;
-	uint32_t btn;
+	aux_m3_scheme scheme;
+	lv_obj_t*top,*button;
+	int32_t key=shell_lock_px(lock,SHELL_LOCK_KEY_SIZE);
+	/* The lock screen keeps the dark scheme whatever the desktop's, over its own backdrop. */
+	aux_m3_scheme_for(&scheme,lock->prefs&&lock->prefs->theme==SHELL_PREFS_THEME_HIGH_CONTRAST?
+		SHELL_PREFS_THEME_HIGH_CONTRAST:SHELL_PREFS_THEME_DARK);
 	lv_obj_clean(screen);
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x10141c),0);
+	lv_obj_set_style_bg_color(screen,scheme.surface_container_low,0);
+	lv_obj_set_style_bg_grad_color(screen,scheme.surface_container_lowest,0);
+	lv_obj_set_style_bg_grad_dir(screen,LV_GRAD_DIR_VER,0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	lock->root=lv_obj_create(screen);
+	lv_obj_remove_style_all(lock->root);
 	lv_obj_set_size(lock->root,LV_PCT(100),LV_PCT(100));
-	lv_obj_set_style_bg_opa(lock->root,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(lock->root,0,0);
+	lv_obj_set_flex_flow(lock->root,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(lock->root,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_ver(lock->root,shell_lock_px(lock,48),0);
+	lv_obj_remove_flag(lock->root,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_add_flag(lock->root,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(lock->root,shell_lock_gesture,LV_EVENT_ALL,lock);
-	title=lv_label_create(lock->root);
-	lv_label_set_text(title,"AuxiliaryOS");
-	lv_obj_set_style_text_color(title,lv_color_hex(0xffffff),0);
-	lv_obj_align(title,LV_ALIGN_TOP_MID,0,shell_prefs_scale(48,lock->dpi));
-	lock->hint=lv_label_create(lock->root);
-	lv_label_set_text(lock->hint,"Swipe up to unlock");
-	lv_obj_set_style_text_color(lock->hint,lv_color_hex(0xa8b0bd),0);
-	lv_obj_align(lock->hint,LV_ALIGN_CENTER,0,-shell_prefs_scale(40,lock->dpi));
-	lock->pin_label=lv_label_create(lock->root);
-	lv_obj_set_style_text_color(lock->pin_label,lv_color_hex(0xffffff),0);
-	lv_obj_align(lock->pin_label,LV_ALIGN_CENTER,0,0);
-	shell_lock_refresh_pin(lock);
-	pad=lv_obj_create(lock->root);
-	lv_obj_set_size(pad,shell_prefs_scale(240,lock->dpi),shell_prefs_scale(280,lock->dpi));
-	lv_obj_align(pad,LV_ALIGN_BOTTOM_MID,0,-shell_prefs_scale(24,lock->dpi));
-	lv_obj_set_style_bg_opa(pad,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(pad,0,0);
-	lv_obj_set_layout(pad,LV_LAYOUT_GRID);
+
+	top=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(top,shell_lock_px(lock,4),0);
+	lock->clock=shell_lock_label(top,"--:--",88,scheme.on_surface);
+	lock->date=shell_lock_label(top,"",18,scheme.on_surface_variant);
+	lv_obj_set_flex_grow(shell_lock_box(lock->root,LV_FLEX_FLOW_ROW),1);
+
+	lock->keypad=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(lock->keypad,shell_lock_px(lock,12),0);
+	lock->hint=shell_lock_label(lock->keypad,gui_i18n_tr("Enter PIN"),18,scheme.on_surface);
+	lock->pin_label=shell_lock_label(lock->keypad,"",28,scheme.primary);
+	lv_obj_set_style_min_height(lock->pin_label,lv_font_get_line_height(aux_lv_font_px(28)),0);
 	{
-		static int32_t cols[]={70,70,70,LV_GRID_TEMPLATE_LAST};
-		static int32_t rows[]={56,56,56,56,LV_GRID_TEMPLATE_LAST};
-		lv_obj_set_grid_dsc_array(pad,cols,rows);
-	}
-	for(btn=0;btn<12;btn++){
-		lv_obj_t*button=lv_button_create(pad);
-		lv_obj_t*label=lv_label_create(button);
-		uint32_t row=btn/3,col=btn%3;
-		lv_obj_set_grid_cell(
-			button,LV_GRID_ALIGN_STRETCH,col,1,LV_GRID_ALIGN_STRETCH,row,1
-		);
-		if(btn<9){
-			char text[2]={(char)('1'+btn),0};
-			lv_label_set_text(label,text);
-			lv_obj_set_user_data(button,(void*)(uintptr_t)(btn+1));
-			lv_obj_add_event_cb(button,shell_lock_pin_digit,LV_EVENT_CLICKED,lock);
-		}else if(btn==9){
-			lv_label_set_text(label,"C");
-			lv_obj_add_event_cb(button,shell_lock_pin_clear,LV_EVENT_CLICKED,lock);
-		}else if(btn==10){
-			lv_label_set_text(label,"0");
-			lv_obj_set_user_data(button,(void*)(uintptr_t)0);
-			lv_obj_add_event_cb(button,shell_lock_pin_digit,LV_EVENT_CLICKED,lock);
-		}else{
-			lv_label_set_text(label,"OK");
-			lv_obj_add_event_cb(button,shell_lock_pin_enter,LV_EVENT_CLICKED,lock);
+		lv_obj_t*grid=lv_obj_create(lock->keypad);
+		lv_obj_remove_style_all(grid);
+		for(unsigned index=0;index<3U;index++)columns[index]=key;
+		columns[3]=LV_GRID_TEMPLATE_LAST;
+		for(unsigned index=0;index<4U;index++)rows[index]=key;
+		rows[4]=LV_GRID_TEMPLATE_LAST;
+		lv_obj_set_grid_dsc_array(grid,columns,rows);
+		lv_obj_set_style_pad_gap(grid,shell_lock_px(lock,SHELL_LOCK_KEY_GAP),0);
+		lv_obj_set_size(grid,LV_SIZE_CONTENT,LV_SIZE_CONTENT);
+		lv_obj_remove_flag(grid,LV_OBJ_FLAG_SCROLLABLE);
+		for(uint32_t digit=1;digit<=9U;digit++){
+			char text[2]={(char)('0'+digit),0};
+			button=shell_lock_key(lock,grid,&scheme,text,(digit-1U)%3U,(digit-1U)/3U,shell_lock_pin_digit);
+			lv_obj_set_user_data(button,(void*)(uintptr_t)digit);
 		}
-		lv_obj_center(label);
+		(void)shell_lock_key(lock,grid,&scheme,LV_SYMBOL_BACKSPACE,0,3,shell_lock_pin_backspace);
+		button=shell_lock_key(lock,grid,&scheme,"0",1,3,shell_lock_pin_digit);
+		lv_obj_set_user_data(button,(void*)(uintptr_t)0);
+		button=shell_lock_key(lock,grid,&scheme,LV_SYMBOL_OK,2,3,shell_lock_pin_enter);
+		lv_obj_set_style_bg_color(button,scheme.primary,0);
+		lv_obj_set_style_text_color(button,scheme.on_primary,0);
 	}
+
+	lock->swipe=shell_lock_box(lock->root,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(lock->swipe,shell_lock_px(lock,4),0);
+	(void)shell_lock_label(lock->swipe,LV_SYMBOL_UP,20,scheme.on_surface_variant);
+	(void)shell_lock_label(lock->swipe,gui_i18n_tr("Swipe up to unlock"),16,scheme.on_surface_variant);
+
+	shell_lock_refresh_pin(lock);
+	shell_lock_update_mode(lock);
+	if(!lock->ticker)lock->ticker=lv_timer_create(shell_lock_tick,1000,lock);
+	shell_lock_tick(lock->ticker);
 }
 
 int shell_lock_open(
@@ -186,6 +278,7 @@ int shell_lock_open(
 
 void shell_lock_close(shell_lock*lock){
 	if(!lock)return;
+	if(lock->ticker)lv_timer_delete(lock->ticker);
 	if(lock->window)aux_lv_window_destroy(lock->window);
 	memset(lock,0,sizeof(*lock));
 }
@@ -195,8 +288,10 @@ void shell_lock_show(shell_lock*lock){
 	lock->active=true;
 	lock->pin_mode=false;
 	lock->pin_buf[0]=0;
-	if(lock->hint)lv_label_set_text(lock->hint,"Swipe up to unlock");
+	if(lock->hint)lv_label_set_text(lock->hint,gui_i18n_tr("Enter PIN"));
 	shell_lock_refresh_pin(lock);
+	shell_lock_update_mode(lock);
+	shell_lock_tick(lock->ticker);
 	(void)gui_window_client_set_visible(aux_lv_window_client(lock->window),true,3);
 	(void)gui_window_client_restack(
 		aux_lv_window_client(lock->window),WINDOW_RESTACK_RAISE,4
@@ -235,8 +330,6 @@ bool shell_lock_consume_unlock(shell_lock*lock){
 void shell_lock_refresh_i18n(shell_lock*lock){
 	if(!lock||!lock->window||!lock->active)return;
 	shell_lock_refresh_pin(lock);
-	if(lock->hint){
-		if(lock->pin_mode)lv_label_set_text(lock->hint,gui_i18n_tr("Enter PIN"));
-	}
+	if(lock->hint)lv_label_set_text(lock->hint,gui_i18n_tr("Enter PIN"));
 	(void)aux_lv_window_present(lock->window);
 }
