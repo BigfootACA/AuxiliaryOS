@@ -300,7 +300,9 @@ static int usb_storage_probe(usb_interface*interface,const usb_device_id*id){
 	return 0;
 remove:
 	usb_set_intfdata(interface,NULL);
-	(void)scsi_remove_host(host);
+	storage->interface=NULL;
+	// a disk still open is not freed from under its user, though with no LUNs there is none
+	if(scsi_remove_host(host)==EBUSY&&!scsi_remove_host_later(host,NULL,NULL))return r;
 fail:
 	scsi_host_free(host);
 	return r;

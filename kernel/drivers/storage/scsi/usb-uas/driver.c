@@ -232,7 +232,13 @@ static int uas_probe(usb_interface*interface,const usb_device_id*id){
 	return 0;
 	remove:
 	usb_set_intfdata(interface,NULL);
-	(void)scsi_remove_host(host);
+	// a disk still open is not freed from under its user, though with no LUNs there is none
+	if(scsi_remove_host(host)==EBUSY){
+		uas->interface=NULL;
+		(void)usb_free_streams(interface,stream_endpoints,ARRAY_SIZE(stream_endpoints));
+		if(!scsi_remove_host_later(host,NULL,NULL))return r;
+		goto fail;
+	}
 	free_streams:
 	(void)usb_free_streams(interface,stream_endpoints,ARRAY_SIZE(stream_endpoints));
 	fail:
