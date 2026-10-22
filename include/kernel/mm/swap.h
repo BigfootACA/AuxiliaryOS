@@ -24,9 +24,16 @@ extern bool mm_swap_contains(mm_struct*mm,uintn_t va);
 extern int mm_swap_store(mm_struct*mm,uintn_t va,const void*page_data);
 extern int mm_swap_read(mm_struct*mm,uintn_t va,void*page_data);
 extern bool mm_swap_discard(mm_struct*mm,uintn_t va);
-extern void mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end);
+// every page of mm swapped out from [start, end) let go of: how many
+extern size_t mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end);
 extern void mm_swap_drop_mm(mm_struct*mm);
 extern int mm_swap_clone_page(mm_struct*src,mm_struct*dst,uintn_t va);
+/*
+ * Every page of src swapped out from [start, end) copied for dst, in one
+ * look through the slots: how many, or a negative errno when the slots
+ * ran out, those copied staying dst's.
+ */
+extern int mm_swap_clone_range(mm_struct*src,mm_struct*dst,uintn_t start,uintn_t end);
 extern bool mm_swap_move(mm_struct*mm,uintn_t from,uintn_t to);
 
 /* Reclaim resident pages from one address space; caller keeps it inactive. */

@@ -130,21 +130,24 @@ bool mm_swap_discard(mm_struct*mm,uintn_t va){
 	return true;
 }
 
-void mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end){
+size_t mm_swap_discard_range(mm_struct*mm,uintn_t start,uintn_t end){
+	size_t discarded=0;
 	unsigned i;
-	if(unlikely(!mm||start>=end))return;
+	if(unlikely(!mm||start>=end))return 0;
 	spinlock_lock(&swap_lock);
 	for(i=0;i<MM_SWAP_SLOTS;i++){
 		if(!swap_slots[i].used||swap_slots[i].mm!=mm)continue;
 		if(swap_slots[i].va<start||swap_slots[i].va>=end)continue;
 		memzero(&swap_slots[i],sizeof(swap_slots[i]));
 		if(swap_used>0)swap_used--;
+		discarded++;
 	}
 	spinlock_unlock(&swap_lock);
+	return discarded;
 }
 
 void mm_swap_drop_mm(mm_struct*mm){
-	if(mm)mm_swap_discard_range(mm,VIRT_USER_START,VIRT_USER_END);
+	if(mm)(void)mm_swap_discard_range(mm,VIRT_USER_START,VIRT_USER_END);
 }
 
 int mm_swap_clone_page(mm_struct*src,mm_struct*dst,uintn_t va){
@@ -167,6 +170,29 @@ int mm_swap_clone_page(mm_struct*src,mm_struct*dst,uintn_t va){
 	swap_used++;
 	spinlock_unlock(&swap_lock);
 	return 1;
+}
+
+int mm_swap_clone_range(mm_struct*src,mm_struct*dst,uintn_t start,uintn_t end){
+	int copied=0;
+	if(unlikely(!src||!dst))return -EINVAL;
+	spinlock_lock(&swap_lock);
+	for(unsigned i=0;i<MM_SWAP_SLOTS;i++){
+		int to;
+		// the slots the copies take are dst's, never src's, so none is copied twice
+		if(!swap_slots[i].used||swap_slots[i].mm!=src||swap_slots[i].va<start||swap_slots[i].va>=end)continue;
+		if((to=find_free_locked())<0){
+			spinlock_unlock(&swap_lock);
+			return -ENOSPC;
+		}
+		memcpy(swap_data[to],swap_data[i],PAGE_SIZE);
+		swap_slots[to].mm=dst;
+		swap_slots[to].va=swap_slots[i].va;
+		swap_slots[to].used=true;
+		swap_used++;
+		copied++;
+	}
+	spinlock_unlock(&swap_lock);
+	return copied;
 }
 
 bool mm_swap_move(mm_struct*mm,uintn_t from,uintn_t to){

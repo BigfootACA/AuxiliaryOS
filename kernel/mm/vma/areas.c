@@ -111,10 +111,13 @@ static void unmap_area_pages(mm_struct*mm,vm_area*a){
 	uint8_t lvl;
 	table_desc*d;
 	page*p;
+	// what of it is swapped out, in one look through the swap slots
+	size_t swapped=mm_swap_discard_range(mm,a->start,a->end);
+	mm->swapped_pages-=MIN(swapped,mm->swapped_pages);
 	for(va=a->start;va<a->end;va+=PAGE_SIZE){
 		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3){
-			if(mm_swap_discard(mm,va)&&mm->swapped_pages>0)
-				mm->swapped_pages--;
+			// the loop's step comes after this, so one page short of where to go
+			va=mm_walk_next(va,d,lvl,a->end)-PAGE_SIZE;
 			continue;
 		}
 		p=(a->flags&(VM_PFNMAP|VM_PINNED))?NULL:

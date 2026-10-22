@@ -34,6 +34,23 @@
 #include<kernel/mm/swap.h>
 
 extern void arm_inv_tlb_el1(void);
+
+/*
+ * Walking a region a page at a time, where to look next once va found no
+ * page, d and lvl being what mmu_lookup_map_in() said of it: past the
+ * whole span of a level whose table is not there, or the next page;
+ * never past end. A region little of which was ever touched is walked in
+ * what was touched, not in what was reserved.
+ */
+static inline uintn_t mm_walk_next(uintn_t va,const table_desc*d,uint8_t lvl,uintn_t end){
+	uintn_t next=va+PAGE_SIZE;
+	if(!d&&lvl<3){
+		uintn_t span=(uintn_t)PAGE_SIZE<<(VIRT_ADDR_LEVEL*(3U-lvl));
+		next=round_down(va,span)+span;
+	}
+	return next>va&&next<end?next:end;
+}
+
 extern vm_area*alloc_area_locked(void);
 extern memory_map_flags prot_to_flags(uint32_t prot);
 extern memory_map_flags prot_to_ro_flags(uint32_t prot);

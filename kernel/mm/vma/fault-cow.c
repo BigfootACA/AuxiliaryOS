@@ -453,7 +453,7 @@ mm_struct*mm_clone(mm_struct*src){
 	page*p;
 	vm_area*n;
 	mm_struct*dst;
-	bool failed=false,pfnmap;
+	bool failed=false,pfnmap,protected=false;
 	mm_invalidation range={0};
 	if(unlikely(!src))EPRET(EINVAL);
 	if(unlikely(!(dst=mm_new())))return NULL;
@@ -500,18 +500,27 @@ mm_struct*mm_clone(mm_struct*src){
 		insert_area_locked(dst,n);
 		/* Device/PFN mappings are re-established lazily through file_map(). */
 		if(pfnmap)continue;
-		// carry over every page that is already backed
-		for(va=a->start;va<a->end;va+=PAGE_SIZE){
+		// what of it is swapped out, in one look through the swap slots
+		if((r=mm_swap_clone_range(src,dst,a->start,a->end))<0){
+			failed=true;
+			break;
+		}
+		dst->swapped_pages+=(size_t)r;
+		/*
+		 * Carry over every page that is already backed. A table missing
+		 * at some level is that whole level's span with nothing in it,
+		 * skipped at once: a large region little of which was ever
+		 * touched costs what was touched, not what was reserved.
+		 */
+		for(va=a->start;va<a->end;){
 			if(!(d=mmu_lookup_map_in(src->root,va,&lvl))||!d->valid||lvl!=3){
-				r=mm_swap_clone_page(src,dst,va);
-				if(r==1)dst->swapped_pages++;
-				else if(r!=0){
-					failed=true;
-					break;
-				}
+				va=mm_walk_next(va,d,lvl,a->end);
 				continue;
 			}
-			if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page))))continue;
+			if(!(p=phys_to_page(ADDR_FROM_PAGE(d->page)))){
+				va+=PAGE_SIZE;
+				continue;
+			}
 			if(has_bit(n->flags,VM_COW)){
 				if(share_cow_page(dst,n,va,p)!=0){
 					failed=true;
@@ -530,7 +539,8 @@ mm_struct*mm_clone(mm_struct*src){
 					failed=true;
 					break;
 				}
-				arm_inv_tlb_page_el1(va);
+				// its TLB entries go all at once, when every page is done
+				protected=true;
 			}else{
 				if(unlikely(page_ref_inc(p)<=1)){
 					failed=true;
@@ -548,9 +558,17 @@ mm_struct*mm_clone(mm_struct*src){
 				page_owner_set(p,NULL,0);
 				dst->mapped_pages++;
 			}
+			va+=PAGE_SIZE;
 		}
 		if(failed)break;
 	}while((l=list_next(l)));
+	/*
+	 * The parent's writable entries made read only, flushed at once rather
+	 * than a page at a time: a write that went through a stale one before
+	 * this happened before the fork as far as the child is concerned, which
+	 * does not run yet.
+	 */
+	if(protected)arm_inv_tlb_el1();
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&src->lock);
 	if(failed){
