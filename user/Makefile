@@ -4,6 +4,10 @@ include $(TOPDIR)/user/ldso/Makefile
 include $(TOPDIR)/user/gui/Makefile
 include $(TOPDIR)/user/app-launcher/Makefile
 include $(TOPDIR)/user/calculator/Makefile
+include $(TOPDIR)/user/calendar/Makefile
+include $(TOPDIR)/user/log-viewer/Makefile
+include $(TOPDIR)/user/touch-test/Makefile
+include $(TOPDIR)/user/screen-test/Makefile
 include $(TOPDIR)/user/terminal/Makefile
 include $(TOPDIR)/user/settings/Makefile
 include $(TOPDIR)/user/bootmenu/Makefile

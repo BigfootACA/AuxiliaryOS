@@ -258,7 +258,8 @@ int gui_icon_path(const char*name,char*path,size_t length){
 
 static const char*gui_icon_known_names[]={
 	"terminal","file-manager","settings","system-monitor","text-editor",
-	"calculator","image-viewer","bootmenu","application",NULL,
+	"calculator","image-viewer","bootmenu","calendar","log-viewer","touch-test",
+	"screen-test","application",NULL,
 };
 
 const char*gui_icon_name_for_program(const char*program){

@@ -263,6 +263,8 @@ typedef struct shell_state{
 	size_t search_query_length;
 	size_t search_query_capacity;
 	desktop_shell_launcher_apps apps;
+	/* The applications the desktop's dock holds: the first this many of apps, the rest only in Apps. */
+	size_t dock_count;
 	size_t launcher_page;
 	size_t launcher_selection;
 	shell_launcher_layout launcher_layout;
@@ -436,10 +438,31 @@ static const struct{
 	{"Boot Manager","/bin/bootmenu"},
 };
 
+/* Tools found in Apps and on a phone's home screen, kept out of the desktop's dock. */
+static const struct{
+	const char*name;
+	const char*program;
+}shell_utility_apps[]={
+	{"Calendar","/bin/calendar"},
+	{"Log Viewer","/bin/log-viewer"},
+	{"Touch Test","/bin/touch-test"},
+	{"Screen Test","/bin/screen-test"},
+};
+
 static int shell_seed_apps(shell_state*state){
 	for(size_t index=0;index<ARRAY_SIZE(shell_default_apps);index++)
 		if(desktop_shell_launcher_apps_add(
 			&state->apps,shell_default_apps[index].name,shell_default_apps[index].program
+		)<0)return -1;
+	return 0;
+}
+
+/* After the applications the command line added, so the dock's stay first. */
+static int shell_seed_utilities(shell_state*state){
+	state->dock_count=state->apps.count;
+	for(size_t index=0;index<ARRAY_SIZE(shell_utility_apps);index++)
+		if(desktop_shell_launcher_apps_add(
+			&state->apps,shell_utility_apps[index].name,shell_utility_apps[index].program
 		)<0)return -1;
 	return 0;
 }
@@ -2799,7 +2822,7 @@ static int shell_desktop_shortcut_page_key(shell_state*state,uint16_t code){
 	}else requested=page->page+1U<page->page_count?page->page+1U:page->page;
 	if(requested!=page->page){
 		target=desktop_shell_launcher_page_make(
-			state->apps.count,page->capacity,requested
+			state->dock_count,page->capacity,requested
 		);
 		state->desktop_shortcut_selection=target.shown?
 			target.first:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
@@ -2814,15 +2837,15 @@ static int shell_desktop_shortcut_selection_key(shell_state*state,uint16_t code)
 	if(!state||state->ui_mode!=SHELL_MODE_DESKTOP||state->launcher_open)return 0;
 	if(state->ctrl_pressed||state->alt_pressed||state->meta_pressed)return 0;
 	if(code==KEY_ENTER||code==KEY_KPENTER){
-		if(state->desktop_shortcut_selection<state->apps.count)
+		if(state->desktop_shortcut_selection<state->dock_count)
 			shell_start_app(state->apps.items[state->desktop_shortcut_selection].program);
 		return 1;
 	}
 	if(code==KEY_HOME){
-		selection=state->apps.count?0:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+		selection=state->dock_count?0:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 	}else if(code==KEY_END){
-		selection=state->apps.count?
-			state->apps.count-1U:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
+		selection=state->dock_count?
+			state->dock_count-1U:DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 	}else{
 		switch(code){
 		case KEY_LEFT:direction=DESKTOP_SHELL_KEYBOARD_GRID_LEFT;break;
@@ -2832,14 +2855,14 @@ static int shell_desktop_shortcut_selection_key(shell_state*state,uint16_t code)
 		default:return 0;
 		}
 		selection=desktop_shell_keyboard_grid_move(
-			state->desktop_shortcut_selection,state->apps.count,
+			state->desktop_shortcut_selection,state->dock_count,
 			state->desktop_shortcut_layout.rows,
 			DESKTOP_SHELL_KEYBOARD_GRID_COLUMN_MAJOR,direction
 		);
 	}
 	state->desktop_shortcut_selection=selection;
 	shell_desktop_shortcuts_dirty=true;
-	if(selection<state->apps.count&&state->desktop_shortcut_layout.page.capacity){
+	if(selection<state->dock_count&&state->desktop_shortcut_layout.page.capacity){
 		page=selection/state->desktop_shortcut_layout.page.capacity;
 		if(page!=state->desktop_shortcut_layout.page.page){
 			state->desktop_shortcut_page=page;
@@ -2969,7 +2992,7 @@ static int shell_handle_key(shell_state*state,uint16_t code,int32_t value){
 				shell_set_launcher_open(state,false);
 				shell_launcher_want=false;
 				shell_launcher_want_valid=false;
-			}else if(state->desktop_shortcut_selection<state->apps.count){
+			}else if(state->desktop_shortcut_selection<state->dock_count){
 				state->desktop_shortcut_selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 				shell_desktop_shortcuts_dirty=true;
 				shell_chrome_dirty=true;
@@ -4764,7 +4787,7 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 	layout=desktop_shell_shortcut_layout_make(
 		0,(int32_t)SHELL_PANEL_HEIGHT,state->width,
 		state->height>SHELL_PANEL_HEIGHT?state->height-SHELL_PANEL_HEIGHT:0,
-		state->apps.count,state->desktop_shortcut_page
+		state->dock_count,state->desktop_shortcut_page
 	);
 	state->desktop_shortcut_layout=layout;
 	state->desktop_shortcut_page=layout.page.page;
@@ -5339,7 +5362,7 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 		)<0)goto out;
 		for(size_t slot=0;slot<layout->page.shown;slot++){
 			size_t index=layout->page.first+slot;
-			if(index>=state->apps.count)break;
+			if(index>=state->dock_count)break;
 			if(shell_accessibility_control(
 				state,surface,desktop_shell_production_accessibility_app_id(index),
 				DESKTOP_SHELL_PRODUCTION_SHORTCUTS_ID,
@@ -6269,6 +6292,14 @@ int main(int argc,char**argv){
 	default:return shell_invalid_options(argv[0]);
 	}
 	if(optind!=argc)return shell_invalid_options(argv[0]);
+	if(shell_seed_utilities(&shell_main)<0){
+		saved=errno;
+		fprintf(stderr,"desktop-shell: applications: %s\n",strerror(errno));
+		shell_close_inputs(&shell_main);
+		shell_clear_apps(&shell_main);
+		errno=saved;
+		return 1;
+	}
 	if(have_mode)shell_main.prefs.mode=shell_mode_to_prefs(mode);
 	if(have_theme)shell_main.prefs.theme=shell_theme_to_prefs(theme);
 	if(have_nav)shell_main.prefs.nav=nav;

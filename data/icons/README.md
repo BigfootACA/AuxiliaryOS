@@ -18,6 +18,10 @@ Each is installed under the name AuxiliaryOS asks for:
 | `text-editor` | `apps/accessories-text-editor` |
 | `calculator` | `apps/accessories-calculator` |
 | `image-viewer` | `apps/image-viewer` |
+| `calendar` | `apps/office-calendar` |
+| `log-viewer` | `apps/utilities-log-viewer` |
+| `touch-test` | `apps/preferences-desktop-touchpad` |
+| `screen-test` | `apps/preferences-desktop-display` |
 | `application` | `apps/application-default-icon` |
 | `folder` | `places/folder` |
 | `file` | `mimetypes/text-x-generic` |

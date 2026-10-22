@@ -1,0 +1,91 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_USER_LOG_VIEWER_PRIVATE_H
+#define AUXILIARYOS_USER_LOG_VIEWER_PRIVATE_H
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<lvgl.h>
+#include<sys/window.h>
+
+#define LOG_VIEWER_DEFAULT_PATH "/dev/kmsg"
+/* The newest lines kept; older ones are dropped as a log grows past it. */
+#define LOG_VIEWER_LINES_MAX 4000U
+
+typedef enum log_viewer_level log_viewer_level;
+typedef enum log_viewer_filter log_viewer_filter;
+typedef struct log_viewer_line log_viewer_line;
+typedef struct log_viewer_model log_viewer_model;
+typedef struct log_viewer_ui log_viewer_ui;
+
+/* The kernel's levels, least to most severe. */
+enum log_viewer_level{
+	LOG_VIEWER_LEVEL_NONE,
+	LOG_VIEWER_LEVEL_VERBOSE,
+	LOG_VIEWER_LEVEL_DEBUG,
+	LOG_VIEWER_LEVEL_INFO,
+	LOG_VIEWER_LEVEL_NOTICE,
+	LOG_VIEWER_LEVEL_WARNING,
+	LOG_VIEWER_LEVEL_ERROR,
+	LOG_VIEWER_LEVEL_CRITICAL,
+	LOG_VIEWER_LEVEL_ALERT,
+	LOG_VIEWER_LEVEL_EMERGENCY,
+};
+
+enum log_viewer_filter{
+	LOG_VIEWER_FILTER_ALL,
+	LOG_VIEWER_FILTER_WARNINGS,
+	LOG_VIEWER_FILTER_ERRORS,
+	LOG_VIEWER_FILTER_COUNT,
+};
+
+/* A line of the log: its time and message point into the model's text. */
+struct log_viewer_line{
+	const char*time;
+	const char*message;
+	log_viewer_level level;
+};
+
+struct log_viewer_model{
+	char*text;
+	size_t length;
+	size_t capacity;
+	log_viewer_line*lines;
+	size_t count;
+	size_t line_capacity;
+};
+
+struct log_viewer_ui{
+	log_viewer_model model;
+	const char*path;
+	log_viewer_filter filter;
+	lv_obj_t*screen;
+	lv_obj_t*table;
+	lv_obj_t*status;
+	lv_obj_t*chips[LOG_VIEWER_FILTER_COUNT];
+	/* The model line each table row shows. */
+	size_t*rows;
+	size_t row_count;
+	size_t row_capacity;
+	char summary[64];
+};
+
+extern log_viewer_level log_viewer_parse_level(const char*word,size_t length);
+/* Splits text into lines, keeping the newest LOG_VIEWER_LINES_MAX; the model owns text after. */
+extern int log_viewer_model_set(log_viewer_model*model,char*text,size_t length);
+/* Everything path has to read now, as one log: 0, or -1 and errno. */
+extern int log_viewer_model_load(log_viewer_model*model,const char*path);
+extern void log_viewer_model_clear(log_viewer_model*model);
+extern bool log_viewer_line_shown(const log_viewer_line*line,log_viewer_filter filter);
+
+extern void log_viewer_ui_init(log_viewer_ui*ui,const char*path);
+extern void log_viewer_ui_destroy(log_viewer_ui*ui);
+/* An aux_lv_app_build_fn and aux_lv_app_event_fn for the window. */
+extern void log_viewer_ui_build(lv_obj_t*screen,void*opaque);
+extern int log_viewer_ui_event(const struct window_event*event,void*opaque);
+/* Reads the log again and shows what the filter keeps: 0, or -1 and errno. */
+extern int log_viewer_ui_reload(log_viewer_ui*ui);
+extern void log_viewer_ui_set_filter(log_viewer_ui*ui,log_viewer_filter filter);
+
+#endif

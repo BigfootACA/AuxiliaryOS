@@ -28,6 +28,10 @@ initramfs-deps := \
 	$(O)/user/ipcbus-stress.stripped.elf \
 	$(O)/user/open.stripped.elf \
 	$(O)/user/calculator.stripped.elf \
+	$(O)/user/calendar.stripped.elf \
+	$(O)/user/log-viewer.stripped.elf \
+	$(O)/user/touch-test.stripped.elf \
+	$(O)/user/screen-test.stripped.elf \
 	$(O)/user/file-manager.stripped.elf \
 	$(O)/user/text-editor.stripped.elf \
 	$(O)/user/image-viewer.stripped.elf \
@@ -85,6 +89,10 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@cp $(O)/user/ipcbus-stress.stripped.elf $(INITRAMFS_DIR)/bin/ipcbus-stress
 	@cp $(O)/user/open.stripped.elf $(INITRAMFS_DIR)/bin/open
 	@cp $(O)/user/calculator.stripped.elf $(INITRAMFS_DIR)/bin/calculator
+	@cp $(O)/user/calendar.stripped.elf $(INITRAMFS_DIR)/bin/calendar
+	@cp $(O)/user/log-viewer.stripped.elf $(INITRAMFS_DIR)/bin/log-viewer
+	@cp $(O)/user/touch-test.stripped.elf $(INITRAMFS_DIR)/bin/touch-test
+	@cp $(O)/user/screen-test.stripped.elf $(INITRAMFS_DIR)/bin/screen-test
 	@cp $(O)/user/file-manager.stripped.elf $(INITRAMFS_DIR)/bin/file-manager
 	@cp $(O)/user/text-editor.stripped.elf $(INITRAMFS_DIR)/bin/text-editor
 	@cp $(O)/user/image-viewer.stripped.elf $(INITRAMFS_DIR)/bin/image-viewer
