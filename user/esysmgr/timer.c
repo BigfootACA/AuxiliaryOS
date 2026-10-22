@@ -429,7 +429,7 @@ static bool load_last(unit*u,int64_t*out){
 
 // written aside and renamed over, so a crash leaves the old time or the new; in a child, see store_last
 static void write_last(unit*u,int64_t when){
-	char path[300],tmp[310],text[32];
+	char path[300],tmp[330],text[32];
 	int fd,e;
 	size_t n=(size_t)snprintf(text,sizeof(text),"%lld\n",(long long)when);
 	if((e=mkdir_p(TIMER_STATE_DIR,0755))){
@@ -437,7 +437,8 @@ static void write_last(unit*u,int64_t when){
 		return;
 	}
 	snprintf(path,sizeof(path),"%s/%s",TIMER_STATE_DIR,u->name);
-	snprintf(tmp,sizeof(tmp),"%s.tmp",path);
+	// its own, should one before it still be at it, as across a reload
+	snprintf(tmp,sizeof(tmp),"%s.%d.tmp",path,(int)getpid());
 	if((fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600))<0){
 		mgr_log(LOG_WARN,"%s: cannot write %s: %s",u->name,tmp,strerror(errno));
 		return;
@@ -494,6 +495,12 @@ static void store_last(unit*u,int64_t when){
 		return;
 	}
 	if(!pid){
+		/*
+		 * Nothing of the manager's held while it waits on the storage: a
+		 * socket's listener kept here would go on taking connections
+		 * nobody accepts, and keep its address from being bound again.
+		 */
+		for(int fd=3;fd<4096;fd++)(void)close(fd);
 		write_last(u,when);
 		_exit(0);
 	}
