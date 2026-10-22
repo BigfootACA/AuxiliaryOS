@@ -6,8 +6,8 @@
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
-#include<gui/font.h>
 #include<gui/theme.h>
+#include<gui/utf8.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -196,10 +196,6 @@ extern int gui_terminal_set_cursor(gui_terminal*terminal,size_t column,size_t ro
 extern void gui_terminal_set_cursor_visible(gui_terminal*terminal,bool visible);
 extern bool gui_terminal_take_title(gui_terminal*terminal,const char**title);
 extern bool gui_terminal_take_damage(gui_terminal*terminal,size_t*first,size_t*count);
-extern int gui_terminal_draw(
-	gui_canvas*canvas,const gui_terminal*terminal,
-	const gui_rect*frame,const gui_font*font
-);
 
 #ifdef __cplusplus
 }

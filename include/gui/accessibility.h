@@ -6,7 +6,6 @@
 #include<stdbool.h>
 #include<stddef.h>
 #include<stdint.h>
-#include<gui/control.h>
 #include<gui/geometry.h>
 
 #ifdef __cplusplus
@@ -123,10 +122,6 @@ extern int gui_accessibility_move_focus(
 extern int gui_accessibility_perform(
 	gui_accessibility_tree*tree,uint64_t id,gui_accessibility_action action,
 	int64_t value,gui_accessibility_action_fn handler,void*opaque
-);
-extern int gui_accessibility_from_control(
-	const gui_control*control,uint64_t id,uint64_t parent_id,
-	gui_accessibility_node*node
 );
 
 #ifdef __cplusplus

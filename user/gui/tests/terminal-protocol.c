@@ -7,24 +7,6 @@
 
 static unsigned failures;
 
-static int terminal_test_glyph(
-	const gui_font*font,uint32_t code,uint8_t*rows,size_t row_count
-){
-	static const uint8_t visible[7]={0x70,0x88,0x88,0xf8,0x88,0x88,0x88};
-	(void)font;
-	if(!rows||row_count<sizeof(visible)){errno=ENOSPC;return -1;}
-	for(size_t index=0;index<sizeof(visible);index++)rows[index]=code==' '?0:visible[index];
-	return 0;
-}
-
-static const gui_font terminal_test_font={
-	.glyph_width=5,
-	.glyph_height=7,
-	.advance=6,
-	.line_gap=2,
-	.glyph=terminal_test_glyph,
-};
-
 typedef struct terminal_scrollback_log terminal_scrollback_log;
 typedef struct terminal_response_log terminal_response_log;
 
@@ -51,23 +33,6 @@ static bool color_equal(gui_color first,gui_color second){
 		first.blue==second.blue&&first.alpha==second.alpha;
 }
 
-static bool canvas_all_color(gui_canvas*canvas,gui_color expected){
-	for(uint32_t y=0;y<canvas->height;y++)for(uint32_t x=0;x<canvas->width;x++){
-		gui_color actual;
-		if(gui_canvas_get_pixel(canvas,(int32_t)x,(int32_t)y,&actual)<0||
-			!color_equal(actual,expected))return false;
-	}
-	return true;
-}
-
-static bool canvas_contains_color(gui_canvas*canvas,gui_color expected){
-	for(uint32_t y=0;y<canvas->height;y++)for(uint32_t x=0;x<canvas->width;x++){
-		gui_color actual;
-		if(gui_canvas_get_pixel(canvas,(int32_t)x,(int32_t)y,&actual)==0&&
-			color_equal(actual,expected))return true;
-	}
-	return false;
-}
 
 static uint32_t cell_code(const gui_terminal*terminal,size_t row){
 	const gui_terminal_cell*cell=gui_terminal_cell_at(terminal,0,row);
@@ -213,23 +178,16 @@ static void test_osc_titles(void){
 }
 
 static void test_osc_palette(void){
-	uint8_t pixels[6*9*4];
 	gui_terminal_cell cells[8];
-	gui_terminal_cell history;
 	gui_terminal terminal;
-	static gui_terminal view;
-	gui_canvas canvas;
 	const gui_terminal_cell*indexed,*direct,*extended;
 	gui_color custom=GUI_COLOR(0x12,0x34,0x56,255);
-	check(gui_terminal_init(&terminal,cells,8,8,1)==0&&
-		gui_canvas_init(&canvas,pixels,sizeof(pixels),6,9,6*4,GUI_PIXEL_ARGB8888)==0,
-		"OSC palette fixture initializes");
+	check(gui_terminal_init(&terminal,cells,8,8,1)==0,"OSC palette fixture initializes");
 	check(gui_terminal_feed(
 		&terminal,"\033[31mA\0337\033[38;2;205;49;49mB",
 		sizeof("\033[31mA\0337\033[38;2;205;49;49mB")-1
 	)==0,"indexed and direct-color comparison cells parse");
 	indexed=gui_terminal_cell_at(&terminal,0,0),direct=gui_terminal_cell_at(&terminal,1,0);
-	history=*indexed;
 	check(indexed&&indexed->foreground_indexed&&indexed->foreground_index==1&&
 		direct&&!direct->foreground_indexed&&color_equal(indexed->foreground,direct->foreground),
 		"indexed and truecolor cells retain distinct color provenance");
@@ -241,13 +199,6 @@ static void test_osc_palette(void){
 		color_equal(indexed->foreground,custom)&&
 		color_equal(direct->foreground,GUI_COLOR(205,49,49,255)),
 		"OSC 4 accepts rgb and hash specifications without recoloring matching truecolor cells");
-	view=terminal,view.cells=&history,view.cell_count=1;
-	view.columns=view.rows=1,view.row_origin=view.cursor_column=view.cursor_row=0;
-	view.scroll_top=0,view.scroll_bottom=1,view.cursor_visible=false;
-	memset(pixels,0,sizeof(pixels));
-	check(gui_terminal_draw(&canvas,&view,&(gui_rect){0,0,6,9},&terminal_test_font)==0&&
-		canvas_contains_color(&canvas,custom),
-		"palette-aware rendering updates indexed scrollback copies without rewriting them");
 	check(gui_terminal_feed(
 		&terminal,"\0338\033[3GC\033[38;5;2mD",
 		sizeof("\0338\033[3GC\033[38;5;2mD")-1
@@ -575,25 +526,6 @@ static void test_wide_characters(void){
 		"a terminal too narrow for a wide glyph stores a single-cell replacement");
 }
 
-static void test_combining_rendering(void){
-	uint8_t pixels[6*9*4];
-	gui_terminal_cell cells[1];
-	gui_terminal terminal;
-	gui_canvas canvas;
-	gui_color pixel;
-	memset(pixels,0,sizeof(pixels));
-	check(gui_terminal_init(&terminal,cells,1,1,1)==0&&
-		gui_canvas_init(&canvas,pixels,sizeof(pixels),6,9,6*4,GUI_PIXEL_ARGB8888)==0&&
-		gui_terminal_feed(&terminal,"A\xcc\x81",3)==0,
-		"combining-mark rendering fixture initializes");
-	gui_terminal_set_cursor_visible(&terminal,false);
-	check(gui_terminal_draw(
-		&canvas,&terminal,&(gui_rect){0,0,6,9},&terminal_test_font
-	)==0&&gui_canvas_get_pixel(&canvas,2,1,&pixel)==0&&
-		color_equal(pixel,terminal.default_foreground),
-		"a common combining mark is overlaid at the base glyph origin");
-}
-
 static void test_tab_stops(void){
 	static gui_terminal_cell primary[40],alternate[40];
 	gui_terminal terminal;
@@ -678,56 +610,6 @@ static void test_sgr_attributes(void){
 		"rapid blink selects the same steady-visible blink presentation state");
 }
 
-static void test_sgr_rendering(void){
-	uint8_t normal_pixels[6*9*4],styled_pixels[6*9*4];
-	gui_terminal_cell cell;
-	gui_terminal terminal;
-	gui_canvas normal,styled;
-	const gui_font*font=&terminal_test_font;
-	gui_color dim=gui_theme_blend(GUI_COLOR_BLACK,GUI_COLOR(229,229,229,255),128);
-	check(gui_terminal_init(&terminal,&cell,1,1,1)==0,
-		"SGR rendering fixture initializes");
-	gui_terminal_set_cursor_visible(&terminal,false);
-	memset(normal_pixels,0,sizeof(normal_pixels)),memset(styled_pixels,0,sizeof(styled_pixels));
-	check(gui_canvas_init(
-		&normal,normal_pixels,sizeof(normal_pixels),6,9,6*4,GUI_PIXEL_ARGB8888
-	)==0&&gui_canvas_init(
-		&styled,styled_pixels,sizeof(styled_pixels),6,9,6*4,GUI_PIXEL_ARGB8888
-	)==0,"SGR rendering canvases initialize");
-	check(gui_terminal_feed(&terminal,"A",1)==0&&
-		gui_terminal_draw(&normal,&terminal,&(gui_rect){0,0,6,9},font)==0&&
-		gui_terminal_reset(&terminal)==0&&gui_terminal_feed(
-			&terminal,"\033[3mA",sizeof("\033[3mA")-1
-		)==0,
-		"normal and italic glyph fixtures parse");
-	gui_terminal_set_cursor_visible(&terminal,false);
-	check(gui_terminal_draw(&styled,&terminal,&(gui_rect){0,0,6,9},font)==0&&
-		memcmp(normal_pixels,styled_pixels,sizeof(normal_pixels)),
-		"italic rendering shears the terminal glyph bitmap");
-	memset(styled_pixels,0,sizeof(styled_pixels));
-	check(gui_terminal_reset(&terminal)==0,
-		"dim rendering resets terminal state");
-	gui_terminal_set_cursor_visible(&terminal,false);
-	check(gui_terminal_feed(&terminal,"\033[2mA",sizeof("\033[2mA")-1)==0&&
-		gui_terminal_draw(&styled,&terminal,&(gui_rect){0,0,6,9},font)==0&&
-		canvas_contains_color(&styled,dim),"dim rendering blends glyphs toward the cell background");
-	memset(styled_pixels,0xff,sizeof(styled_pixels));
-	check(gui_terminal_reset(&terminal)==0,
-		"conceal rendering resets terminal state");
-	gui_terminal_set_cursor_visible(&terminal,false);
-	check(gui_terminal_feed(&terminal,"\033[8mA",sizeof("\033[8mA")-1)==0&&
-		gui_terminal_draw(&styled,&terminal,&(gui_rect){0,0,6,9},font)==0&&
-		canvas_all_color(&styled,GUI_COLOR_BLACK),"conceal rendering suppresses glyphs and decorations");
-	memset(styled_pixels,0,sizeof(styled_pixels));
-	check(gui_terminal_reset(&terminal)==0,
-		"strikethrough rendering resets terminal state");
-	gui_terminal_set_cursor_visible(&terminal,false);
-	check(gui_terminal_feed(&terminal,"\033[9m ",sizeof("\033[9m ")-1)==0&&
-		gui_terminal_draw(&styled,&terminal,&(gui_rect){0,0,6,9},font)==0&&
-		canvas_contains_color(&styled,GUI_COLOR(229,229,229,255)),
-		"strikethrough rendering draws a visible mid-cell rule even for spaces");
-}
-
 static void test_special_graphics(void){
 	gui_terminal_cell cells[8];
 	gui_terminal terminal;
@@ -757,58 +639,17 @@ static void test_special_graphics(void){
 		"terminal reset restores the default ASCII character set");
 }
 
-static void test_special_graphics_rendering(void){
-	uint8_t pixels[18*9*4];
-	gui_terminal_cell cells[3];
-	gui_terminal terminal;
-	gui_canvas canvas;
-	gui_color foreground=GUI_COLOR(229,229,229,255),pixel;
-	memset(pixels,0,sizeof(pixels));
-	check(gui_terminal_init(&terminal,cells,3,3,1)==0&&
-		gui_canvas_init(&canvas,pixels,sizeof(pixels),18,9,18*4,GUI_PIXEL_ARGB8888)==0&&
-		gui_terminal_feed(&terminal,"\033(0lqk",sizeof("\033(0lqk")-1)==0,
-		"DEC line-rendering fixture initializes");
-	gui_terminal_set_cursor_visible(&terminal,false);
-	check(gui_terminal_draw(
-		&canvas,&terminal,&(gui_rect){0,0,18,9},&terminal_test_font
-	)==0,"DEC line-drawing cells render successfully");
-	check(gui_canvas_get_pixel(&canvas,5,4,&pixel)==0&&color_equal(pixel,foreground)&&
-		gui_canvas_get_pixel(&canvas,6,4,&pixel)==0&&color_equal(pixel,foreground)&&
-		gui_canvas_get_pixel(&canvas,11,4,&pixel)==0&&color_equal(pixel,foreground)&&
-		gui_canvas_get_pixel(&canvas,12,4,&pixel)==0&&color_equal(pixel,foreground),
-		"adjacent DEC horizontal line cells join without advance gaps");
-	check(gui_canvas_get_pixel(&canvas,3,8,&pixel)==0&&color_equal(pixel,foreground)&&
-		gui_canvas_get_pixel(&canvas,15,8,&pixel)==0&&color_equal(pixel,foreground)&&
-		gui_canvas_get_pixel(&canvas,0,0,&pixel)==0&&color_equal(pixel,GUI_COLOR_BLACK),
-		"DEC corners extend vertically while preserving untouched backgrounds");
-}
-
 static void test_reverse_video(void){
-	uint8_t pixels[6*9*4];
 	gui_terminal_cell cells[1];
 	gui_terminal terminal;
-	gui_canvas canvas;
-	gui_color pixel;
-	memset(pixels,0,sizeof(pixels));
-	check(gui_terminal_init(&terminal,cells,1,1,1)==0&&
-		gui_canvas_init(&canvas,pixels,sizeof(pixels),6,9,6*4,GUI_PIXEL_ARGB8888)==0,
-		"reverse-video rendering fixture initializes");
-	gui_terminal_set_cursor_visible(&terminal,false);
+	check(gui_terminal_init(&terminal,cells,1,1,1)==0,"reverse-video fixture initializes");
 	check(gui_terminal_take_damage(&terminal,NULL,NULL)&&
 		gui_terminal_feed(&terminal,"\033[?5h",sizeof("\033[?5h")-1)==0&&
-		terminal.reverse_video&&gui_terminal_take_damage(&terminal,NULL,NULL)&&
-		gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},&terminal_test_font)==0&&
-		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_foreground),
-		"DECSCNM reverses existing cell and frame colors and damages the screen");
+		terminal.reverse_video&&gui_terminal_take_damage(&terminal,NULL,NULL),
+		"DECSCNM reverses the screen and damages all of it");
 	check(gui_terminal_feed(&terminal,"\033[7m ",sizeof("\033[7m ")-1)==0&&
-		gui_terminal_set_cursor(&terminal,0,0)==0&&
-		gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},&terminal_test_font)==0&&
-		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_background),
-		"cell inverse and global reverse video cancel rather than swapping twice");
-	gui_terminal_set_cursor_visible(&terminal,true);
-	check(gui_terminal_draw(&canvas,&terminal,&(gui_rect){0,0,6,9},&terminal_test_font)==0&&
-		gui_canvas_get_pixel(&canvas,5,8,&pixel)==0&&color_equal(pixel,terminal.default_foreground),
-		"the cursor remains visible by reversing an already inverted cell");
+		(gui_terminal_cell_at(&terminal,0,0)->attributes&GUI_TERMINAL_INVERSE),
+		"a cell keeps its own inverse under global reverse video");
 	check(gui_terminal_feed(&terminal,"\033[?5l",sizeof("\033[?5l")-1)==0&&
 		!terminal.reverse_video,"resetting DECSCNM restores normal screen colors");
 }
@@ -829,10 +670,7 @@ int main(void){
 	test_tab_stops();
 	test_repeated_graphics();
 	test_sgr_attributes();
-	test_sgr_rendering();
 	test_special_graphics();
-	test_special_graphics_rendering();
-	test_combining_rendering();
 	test_reverse_video();
 	if(failures){
 		printf("Terminal protocol selftest: %u failure(s)\n",failures);

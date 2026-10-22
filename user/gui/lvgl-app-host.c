@@ -6,7 +6,6 @@
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
 #include<gui/shell-prefs.h>
-#include<gui/style.h>
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
@@ -141,7 +140,6 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	dpi=host->dpi?host->dpi:prefs.dpi;
 	/* An automatic dpi follows the density the target output reports. */
 	if(gui_window_output_dpi(host->output,&output_dpi)<0)output_dpi=0;
-	gui_style_set_output_dpi(output_dpi);
 	dpi=shell_prefs_resolve_dpi(dpi,output_dpi);
 	shell_prefs_set_ui_dpi(dpi);
 	create=(struct aux_lv_window_create){

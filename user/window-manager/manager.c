@@ -6,7 +6,6 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
-#include<gui/style.h>
 #include<gui/theme.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -2293,7 +2292,6 @@ int wm_state_open(
 	state->output_width=caps.width;
 	state->output_height=caps.height;
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
-	gui_style_set_output_dpi(state->output_dpi);
 	state->last_activity_ms=wm_now_ms();
 	shell_prefs_init(&state->prefs);
 	(void)shell_prefs_load(&state->prefs,NULL);

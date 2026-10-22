@@ -165,35 +165,10 @@ static void test_toggle_callback_and_removal(void){
 		"subtree removal drops interleaved descendants without deleting a hidden sibling");
 }
 
-static void test_control_adapter(void){
-	gui_control control;
-	gui_accessibility_node node;
-	gui_control_init(&control,GUI_CONTROL_CHECKBOX,"Wi-Fi");
-	control.frame=(gui_rect){4,5,80,28};
-	control.state=GUI_CONTROL_FOCUSED|GUI_CONTROL_CHECKED;
-	check(gui_accessibility_from_control(&control,9,1,&node)==0&&
-		node.role==GUI_ACCESSIBILITY_ROLE_CHECKBOX&&node.id==9&&node.parent_id==1&&
-		node.name_length==5&&(node.state&GUI_ACCESSIBILITY_STATE_FOCUSED)&&
-		(node.state&GUI_ACCESSIBILITY_STATE_CHECKED)&&
-		(node.actions&GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_TOGGLE)),
-		"control adapter exposes checkbox role state and actions");
-	gui_control_init(&control,GUI_CONTROL_SLIDER,"Brightness");
-	control.minimum=10,control.maximum=90,control.value=55;
-	check(gui_accessibility_from_control(&control,10,1,&node)==0&&node.numeric&&
-		node.value_minimum==10&&node.value_maximum==90&&node.value_now==55,
-		"control adapter exposes bounded slider values");
-	gui_control_init(&control,GUI_CONTROL_LABEL,"Status");
-	control.state=GUI_CONTROL_FOCUSED;
-	check(gui_accessibility_from_control(&control,11,1,&node)==0&&
-		!(node.state&GUI_ACCESSIBILITY_STATE_FOCUSED),
-		"control adapter drops transient focus from a non-focusable label");
-}
-
 int main(void){
 	test_structure_and_hit_testing();
 	test_focus_and_actions();
 	test_toggle_callback_and_removal();
-	test_control_adapter();
 	if(failures){
 		printf("GUI accessibility selftest: %u failure(s)\n",failures);
 		return 1;

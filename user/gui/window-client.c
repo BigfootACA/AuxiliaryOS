@@ -2,7 +2,6 @@
 
 #include<gui/window-client.h>
 #include<gui/bus.h>
-#include<gui/style.h>
 #include<errno.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
@@ -627,12 +626,7 @@ int gui_window_client_open_path(gui_window_client*client,const char*path){
 	}
 	gui_window_answer_release(client,&answer);
 	client->id=id;
-	if(gui_window_client_get_caps(client,NULL)==0){
-		uint32_t dpi;
-		/* An automatic style density follows the output the process draws on. */
-		if(gui_window_caps_dpi(&client->caps,&dpi)==0)gui_style_set_output_dpi(dpi);
-		return 0;
-	}
+	if(gui_window_client_get_caps(client,NULL)==0)return 0;
 	saved=errno;
 	(void)gui_window_client_close(client);
 	errno=saved;

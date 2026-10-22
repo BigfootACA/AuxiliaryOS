@@ -5,7 +5,7 @@
 
 #include<stdint.h>
 #include<stdbool.h>
-#include<gui/canvas.h>
+#include<gui/color.h>
 #include<gui/shell-prefs.h>
 
 #ifdef __cplusplus

@@ -3,7 +3,6 @@
 #include"bootmenu-ui.h"
 #include<gui/i18n.h>
 #include<gui/shell-prefs.h>
-#include<gui/style.h>
 #include<gui/window-client.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -139,7 +138,6 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	if(gui_window_output_dpi(display,&output_dpi)<0)output_dpi=0;
-	gui_style_set_output_dpi(output_dpi);
 	ui.output=display;
 	ui.width=caps.width,ui.height=caps.height;
 	ui.dpi=shell_prefs_resolve_dpi(prefs.dpi,output_dpi);

@@ -3,7 +3,6 @@
 #include"ui.h"
 #include<gui/i18n.h>
 #include<gui/lvgl-app-host.h>
-#include<gui/style.h>
 #include<errno.h>
 #include<getopt.h>
 #include<stdio.h>
@@ -110,7 +109,7 @@ int main(int argc,char**argv){
 	terminal_ui*ui=&terminal_ui_main;
 	gui_window_caps caps;
 	shell_prefs prefs;
-	uint32_t dpi,output_dpi=0;
+	uint32_t dpi;
 	int result,status=1,saved=0;
 	result=terminal_parse_options(argc,argv,&config);
 	if(result>0)return 0;
@@ -132,8 +131,6 @@ int main(int argc,char**argv){
 		return 1;
 	}
 	dpi=aux_lv_app_output_dpi(config.output,prefs.dpi,&caps);
-	if(gui_window_output_dpi(config.output,&output_dpi)<0)output_dpi=0;
-	gui_style_set_output_dpi(output_dpi);
 	shell_prefs_set_ui_dpi(dpi);
 	if(terminal_ui_open(ui,dpi,&caps,prefs.theme)<0||terminal_ui_start(ui)<0)saved=errno?:EIO;
 	else if(terminal_ui_run(ui)<0)saved=errno;

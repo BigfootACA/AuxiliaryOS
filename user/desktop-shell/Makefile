@@ -85,7 +85,9 @@ target-user-desktop-shell-production-accessibility-selftest += \
 target-user-desktop-shell-production-accessibility-selftest += \
 	$(O)/user/desktop-shell/production-accessibility.c.o
 target-user-desktop-shell-production-accessibility-selftest += \
-	$(O)/user/gui/builtin.a
+	$(O)/user/libgui.so
+target-user-desktop-shell-production-accessibility-selftest += \
+	$(O)/user/liblvgl.so
 
 $(O)/user/desktop-shell-production-accessibility-selftest.elf: \
 	$(target-user-desktop-shell-production-accessibility-selftest)

@@ -21,9 +21,8 @@
 #include"battery.h"
 #include<gui/activity.h>
 #include<gui/bus.h>
-#include<gui/font.h>
 #include<gui/session.h>
-#include<gui/style.h>
+#include<gui/utf8.h>
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-fonts.h>
@@ -5944,7 +5943,6 @@ static int shell_open(shell_state*state){
 	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
 	(void)gui_window_output_boot_logo(state->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
-	gui_style_set_output_dpi(state->output_dpi);
 	shell_resolve_dpi(state);
 	options=(struct aux_lv_window_create){
 		.output=state->output,
