@@ -5895,6 +5895,20 @@ static void shell_observe_window_event(
 	}else if(event->type==WINDOW_EVENT_POINTER_AXIS)shell_panel_axis(event);
 }
 
+/*
+ * The kernel's boot logo shrinks away, unless the boot menu already took it
+ * over, and the painted desktop then shows over the black it leaves. The
+ * window is not faded in: that makes the compositor blend the whole screen
+ * for every step.
+ */
+static void shell_take_screen(shell_state*state){
+	gui_window_client*client=aux_lv_window_client(state->window);
+	(void)aux_lv_window_poll(state->window,0);
+	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_EXIT,0,0,0);
+	(void)gui_window_client_set_visible(client,true,1);
+	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_DONE,0,0,0);
+}
+
 static int shell_open(shell_state*state){
 	struct aux_lv_window_create options;
 	struct window_ioctl_caps caps;
@@ -5923,6 +5937,8 @@ static int shell_open(shell_state*state){
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title="Desktop Shell",
 		.disable_keypad=true,
+		/* Shown once painted, fading in: see shell_take_screen. */
+		.start_hidden=true,
 		.event_observer=shell_observe_window_event,
 		.event_opaque=state,
 	};
@@ -5940,6 +5956,7 @@ static int shell_open(shell_state*state){
 		desktop_shell_desktop_list_clear(&state->desktop_scratch);
 		goto fail_saved;
 	}
+	shell_take_screen(state);
 	state->running=true;
 	return 0;
 fail_accessibility:

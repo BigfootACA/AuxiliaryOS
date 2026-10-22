@@ -116,6 +116,15 @@ extern int gui_window_client_set_visible(
 extern int gui_window_client_set_opacity(
 	gui_window_client*client,uint8_t opacity,uint64_t cookie
 );
+/*
+ * Hands the kernel's boot logo over: WINDOW_BOOT_LOGO_EXIT moves it onto the
+ * size x size square at (x,y) on the output, or with size 0 shrinks it away,
+ * returning once it has; WINDOW_BOOT_LOGO_DONE says the interface covers it.
+ * Nothing happens once the logo has gone.
+ */
+extern int gui_window_client_boot_logo(
+	gui_window_client*client,uint32_t flags,int64_t x,int64_t y,uint32_t size
+);
 extern int gui_window_client_restack(
 	gui_window_client*client,uint32_t operation,uint64_t cookie
 );

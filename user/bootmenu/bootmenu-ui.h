@@ -4,6 +4,7 @@
 #define USER_BOOTMENU_UI_H
 
 #include"bootmenu-private.h"
+#include<gui/image.h>
 #include<gui/lvgl-window.h>
 #include<gui/shell-prefs.h>
 #include<lvgl.h>
@@ -30,6 +31,10 @@ typedef struct bootmenu_ui{
 	lv_obj_t*status;
 	lv_obj_t*boot_button;
 	lv_obj_t**cards;
+	/* The boot-time menu's logo, where the kernel's comes to rest. */
+	lv_obj_t*logo;
+	gui_image*logo_image;
+	lv_image_dsc_t logo_source;
 	lv_timer_t*countdown;
 	bootmenu_list list;
 	size_t selected;

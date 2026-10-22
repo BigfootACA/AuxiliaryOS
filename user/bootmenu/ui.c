@@ -4,6 +4,7 @@
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
+#include<gui/window-client.h>
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
@@ -14,6 +15,10 @@
 
 /* The column the boot-time menu keeps to on a wide screen. */
 #define BOOTMENU_COLUMN_MAX 720
+#define BOOTMENU_LOGO_DP 64
+/* The menu fading in around the kernel's logo: this many steps, this far apart. */
+#define BOOTMENU_FADE_STEPS 5U
+#define BOOTMENU_FADE_STEP_MS 30
 
 static void bootmenu_ui_set_status(bootmenu_ui*ui,const char*text){
 	if(!ui->status)return;
@@ -151,6 +156,27 @@ static void bootmenu_ui_add_builtin(bootmenu_list*list){
 	entry->action=BOOTMENU_ACTION_CONTINUE;
 }
 
+/* The logo from the same SVG the kernel's boot screen draws, so one can become the other. */
+static void bootmenu_ui_add_logo(bootmenu_ui*ui,lv_obj_t*parent){
+	int32_t side=aux_m3_dp(BOOTMENU_LOGO_DP);
+	gui_image*image;
+	if(side<=0||!(image=gui_icon_get("auxiliaryos-logo",(uint32_t)side)))return;
+	ui->logo_image=image;
+	ui->logo_source=(lv_image_dsc_t){
+		.header={
+			.magic=LV_IMAGE_HEADER_MAGIC,.cf=LV_COLOR_FORMAT_ARGB8888,
+			.w=image->width,.h=image->height,.stride=(uint32_t)image->stride,
+		},
+		.data_size=(uint32_t)image->size,
+		.data=(const uint8_t*)image->pixels,
+	};
+	ui->logo=lv_image_create(parent);
+	lv_image_set_src(ui->logo,&ui->logo_source);
+	/* A margin, not padding: the image is centred in the whole object, padding included. */
+	lv_obj_set_style_margin_bottom(ui->logo,aux_m3_dp(16),0);
+	lv_obj_remove_flag(ui->logo,LV_OBJ_FLAG_CLICKABLE);
+}
+
 static lv_obj_t*bootmenu_ui_column(lv_obj_t*parent){
 	lv_obj_t*column=lv_obj_create(parent);
 	lv_obj_remove_flag(column,LV_OBJ_FLAG_SCROLLABLE);
@@ -185,6 +211,7 @@ static void bootmenu_ui_build(bootmenu_ui*ui){
 		lv_obj_set_style_pad_top(column,aux_m3_dp(48),0);
 		lv_obj_set_style_pad_row(column,aux_m3_dp(8),0);
 		lv_obj_remove_flag(column,LV_OBJ_FLAG_CLICKABLE);
+		bootmenu_ui_add_logo(ui,column);
 		(void)aux_m3_text(column,AUX_M3_TEXT_HEADLINE,gui_i18n_tr("Boot Menu"));
 		text=aux_m3_text(column,AUX_M3_TEXT_BODY,gui_i18n_tr("Choose what to start"));
 		aux_m3_text_set_variant(text);
@@ -280,6 +307,46 @@ static void bootmenu_ui_boot(bootmenu_ui*ui){
 	bootmenu_ui_start_efi(ui,entry);
 }
 
+/* Everything but the logo, from hidden (0) to shown (255), over a screen going from black to the theme's surface. */
+static void bootmenu_ui_reveal(bootmenu_ui*ui,lv_obj_t*column,lv_color_t surface,uint8_t amount){
+	uint32_t count=lv_obj_get_child_count(column);
+	lv_obj_set_style_bg_color(ui->screen,lv_color_mix(surface,lv_color_black(),amount),0);
+	for(uint32_t index=0;index<count;index++){
+		lv_obj_t*child=lv_obj_get_child(column,(int32_t)index);
+		if(child!=ui->logo)lv_obj_set_style_opa(child,amount,0);
+	}
+}
+
+/*
+ * The kernel's logo comes to rest where this menu draws its own; the menu's
+ * first frame is that very picture, black but for the logo, and the rest of
+ * the menu fades in around it. The window stays opaque: fading the window
+ * itself makes the compositor blend the whole screen for every step.
+ */
+static void bootmenu_ui_take_screen(bootmenu_ui*ui){
+	gui_window_client*client=aux_lv_window_client(ui->window);
+	lv_obj_t*column=ui->logo?lv_obj_get_parent(ui->logo):NULL;
+	lv_color_t surface=lv_obj_get_style_bg_color(ui->screen,0);
+	int64_t x=0,y=0;
+	uint32_t size=0;
+	if(column){
+		lv_area_t at;
+		bootmenu_ui_reveal(ui,column,surface,LV_OPA_TRANSP);
+		lv_obj_update_layout(ui->screen);
+		lv_obj_get_coords(ui->logo,&at);
+		x=at.x1,y=at.y1,size=(uint32_t)lv_area_get_width(&at);
+		(void)aux_lv_window_poll(ui->window,0);
+	}
+	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_EXIT,x,y,size);
+	(void)gui_window_client_set_visible(client,true,1);
+	for(unsigned step=1;column&&step<=BOOTMENU_FADE_STEPS;step++){
+		if(aux_lv_window_poll(ui->window,BOOTMENU_FADE_STEP_MS)<0)break;
+		bootmenu_ui_reveal(ui,column,surface,(uint8_t)(255U*step/BOOTMENU_FADE_STEPS));
+	}
+	(void)aux_lv_window_poll(ui->window,0);
+	(void)gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_DONE,0,0,0);
+}
+
 int bootmenu_ui_run(bootmenu_ui*ui){
 	struct aux_lv_window_create options;
 	size_t first;
@@ -298,6 +365,8 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 		.title=ui->app?gui_i18n_tr("Boot Manager"):"Boot Menu",
 		.decorated=ui->app,
 		.disable_cursor=ui->app,
+		/* At boot the window shows itself, faded in once painted. */
+		.start_hidden=!ui->app,
 		.partial_flush=true,
 	};
 	if(!(ui->window=aux_lv_window_create(&options)))return -1;
@@ -313,6 +382,7 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	if(ui->group&&ui->list.count)lv_group_focus_obj(ui->cards[0]);
 	/* Show the menu before the disks are read; the scan can take a moment. */
 	if(aux_lv_window_poll(ui->window,0)<0)goto fail;
+	if(!ui->app)bootmenu_ui_take_screen(ui);
 	first=ui->list.count;
 	if(bootmenu_scan(&ui->list)<0)
 		fprintf(stderr,"bootmenu: scan: %s\n",strerror(errno));
@@ -356,6 +426,7 @@ void bootmenu_ui_destroy(bootmenu_ui*ui){
 		(void)waitpid(ui->child,NULL,0);
 	}
 	free(ui->cards);
+	if(ui->logo_image)gui_image_put(ui->logo_image);
 	bootmenu_list_clear(&ui->list);
 	memset(ui,0,sizeof(*ui));
 }

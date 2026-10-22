@@ -442,6 +442,15 @@ int gui_window_client_set_opacity(
 	return gui_window_client_set_value(client,WINDOW_IOC_SET_OPACITY,opacity,cookie);
 }
 
+int gui_window_client_boot_logo(
+	gui_window_client*client,uint32_t flags,int64_t x,int64_t y,uint32_t size
+){
+	struct window_ioctl_boot_logo request={
+		.version=WINDOW_ABI_VERSION,.flags=flags,.x=x,.y=y,.size=size,
+	};
+	return gui_window_client_ioctl(client,WINDOW_IOC_BOOT_LOGO,&request);
+}
+
 int gui_window_client_restack(
 	gui_window_client*client,uint32_t operation,uint64_t cookie
 ){
