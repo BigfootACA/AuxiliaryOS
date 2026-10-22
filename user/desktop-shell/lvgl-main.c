@@ -641,7 +641,7 @@ static uint32_t shell_active_desktop_id(const shell_state*state){
 
 static int shell_sync_desktops(shell_state*state){
 	gui_window_client*client;
-	struct window_ioctl_desktop active,desktop;
+	gui_window_desktop active,desktop;
 	desktop_shell_desktop_list*desktops;
 	desktop_shell_desktop_list previous;
 	uint32_t active_id=WINDOW_UAPI_DESKTOP_DEFAULT;
@@ -1171,7 +1171,7 @@ static size_t shell_task_title_limit(
 static int shell_present_desktop_chrome(bool include_brand){
 	gui_window_client*client;
 	gui_rect panel;
-	struct window_ioctl_info info;
+	gui_window_info info;
 	lv_obj_t*screen;
 	bool refresh_workspace=include_brand||shell_desktop_shortcuts_dirty||
 		shell_main.desktop_shortcut_rebuild;
@@ -1355,7 +1355,7 @@ static void shell_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"LVGL desktop/mobile shell (decorations via window-manager).\n\n"
-		"  -d, --display=INDEX      use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX      use output INDEX (default: 0)\n"
 		"  -w, --wm=PATH            the window manager's bus path (default: %sINDEX)\n"
 		"  -i, --input=DEVICE       evdev touch/keyboard device (repeatable)\n"
 		"      --input-display=DISPLAY:DEVICE bind input to one display\n"
@@ -4969,7 +4969,7 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 
 static int shell_build_ui(shell_state*state){
 	lv_obj_t*screen=(lv_obj_t*)aux_lv_window_screen(state->window);
-	struct window_ioctl_info info;
+	gui_window_info info;
 	if(!screen){errno=EINVAL;return -1;}
 	if(gui_window_client_get_info(aux_lv_window_client(state->window),&info)<0)return -1;
 	state->width=info.width;
@@ -5121,7 +5121,7 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
 	gui_window_client*client=aux_lv_window_client(state->window);
-	struct window_ioctl_info info;
+	gui_window_info info;
 	struct wm_window_info*windows=NULL;
 	desktop_shell_tab_layout tabs;
 	shell_taskbar_layout tasks;
@@ -5349,7 +5349,7 @@ static int shell_publish_launcher_accessibility(shell_state*state){
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
 	gui_window_client*client;
-	struct window_ioctl_info info;
+	gui_window_info info;
 	char page_value[32];
 	if(!state->launcher_window||!state->launcher_open)return 0;
 	client=aux_lv_window_client(state->launcher_window);
@@ -5934,22 +5934,14 @@ static void shell_take_screen(shell_state*state){
 
 static int shell_open(shell_state*state){
 	struct aux_lv_window_create options;
-	struct window_ioctl_caps caps;
-	gui_window_client probe;
+	gui_window_caps caps;
 	int saved;
 	if(desktop_shell_production_accessibility_init(&state->accessibility)<0)
 		return -1;
 	state->accessibility_ready=true;
-	gui_window_client_init(&probe);
-	if(gui_window_client_open(&probe,state->output,true)<0)goto fail_accessibility;
-	if(gui_window_client_get_caps(&probe,&caps)<0){
-		saved=errno;
-		(void)gui_window_client_close(&probe);
-		goto fail_saved;
-	}
+	if(gui_window_output_caps(state->output,&caps)<0)goto fail_accessibility;
 	/* The kernel shows the wordmark while the desktop gets ready; nothing once the boot menu took it. */
-	(void)gui_window_client_boot_logo(&probe,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
-	(void)gui_window_client_close(&probe);
+	(void)gui_window_output_boot_logo(state->output,WINDOW_BOOT_LOGO_REVEAL,0,0,0);
 	if(gui_window_caps_dpi(&caps,&state->output_dpi)<0)state->output_dpi=0;
 	gui_style_set_output_dpi(state->output_dpi);
 	shell_resolve_dpi(state);

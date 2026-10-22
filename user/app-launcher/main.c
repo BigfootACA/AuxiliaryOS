@@ -13,7 +13,7 @@ static void open_usage(const char*name){
 		"Open FILE with its associated application.\n\n"
 		"Directories open in file-manager, executable files run directly, and\n"
 		"supported text and image files open in their graphical applications.\n\n"
-		"  -d, --display=INDEX  pass /dev/windowINDEX to graphical handlers\n"
+		"  -d, --display=INDEX  pass output INDEX to graphical handlers\n"
 		"  -h, --help           display this help and exit\n\n"
 		"Options may appear before or after FILE. Use -- before a FILE beginning with -.\n",
 		name

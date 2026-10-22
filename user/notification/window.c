@@ -16,7 +16,7 @@ static gui_pixel_format notification_canvas_format(uint32_t format){
 }
 
 static int notification_canvas_setup(notification_output*output){
-	struct window_ioctl_info info;
+	gui_window_info info;
 	gui_pixel_format format;
 	if(gui_window_client_get_info(&output->window,&info)<0)return -1;
 	format=notification_canvas_format(info.format);
@@ -73,7 +73,7 @@ static int notification_output_open(
 	if(daemon->window_ops&&gui_window_client_set_ops(
 		&output->window,daemon->window_ops,daemon->window_opaque
 	)<0)goto fail;
-	if(gui_window_client_open(&output->window,output->index,true)<0)goto fail;
+	if(gui_window_client_open(&output->window,output->index)<0)goto fail;
 	if((output->window.caps.features&(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
 		WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT))!=
 		(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT)){
@@ -328,6 +328,10 @@ static uint32_t notification_output_hit(
 			return output->item_ids[slot];
 		}
 	return NOTIFICATION_ID_NONE;
+}
+
+bool notification_output_pending(const notification_output*output){
+	return output->active&&gui_window_client_has_events(&output->window);
 }
 
 int notification_output_poll(

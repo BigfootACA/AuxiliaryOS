@@ -2,12 +2,35 @@
  * Copyright (C) 2026 BigfootACA
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Privileged per-output window-manager operations and notifications.
+ * The window manager's role on an output, held by one client at a time:
+ *
+ *   ManagerClaim, ManagerStatus
+ *                              {claimed, generation, windows, focused,
+ *                              pointerX, pointerY, pointerPlaced,
+ *                              pointerVisible}
+ *   ManagerRelease
+ *   ManagerWindow {index? | id?, generation?}
+ *                              {index, id, desktop, pid, x, y, z, width,
+ *                              height, border, format, opacity, generation,
+ *                              frame, title, visible, focused, manager}
+ *   ManagerAction {action, id, cookie?, ...}: activate {desktop?}, move {x,
+ *                              y, defer?}, resize {width, height}, setDesktop
+ *                              {desktop}, raise, lower, setVisible {visible},
+ *                              close, injectKey {code, pressed}, setBorder
+ *                              {width, argb}
+ *   ManagerSnapshot {id, width, height, format, generation?, pixels}
+ *                              {stride, copied, frame, generation}: the window
+ *                              scaled into pixels, a writable SHM value
+ *   ManagerCapture {format, pixels?}
+ *                              {width, height, stride, copied}: the output as
+ *                              shown; without pixels only its size
+ *
+ * A generation that is not the scene's any more is EAGAIN. The manager hears
+ * windows come, go and change, and every input event, as global events.
  */
 
 #define TAG "window-manager"
 #include<defines.h>
-#include<assert.h>
 #include<errno.h>
 #include<stddef.h>
 #include<stdint.h>
@@ -15,147 +38,109 @@
 #include<stdlib.h>
 #include<string.h>
 #include<sys/window.h>
-#include<kernel/core/spinlock.h>
-#include<kernel/core/kernel.h>
-#include<kernel/fs/filesystem.h>
-#include<kernel/mm/vma.h>
 #include<kernel/interaction/display/display.h>
+#include<kernel/video/color.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
 #include"window-private.h"
 
-_Static_assert(sizeof(struct window_ioctl_title)==72,"window title ABI");
-_Static_assert(sizeof(struct window_ioctl_manager)==48,"window manager ABI");
-_Static_assert(sizeof(struct window_ioctl_window)==144,"window query ABI");
-_Static_assert(sizeof(struct window_ioctl_manager_action)==64,"window manager action ABI");
-_Static_assert(sizeof(struct window_ioctl_manager_snapshot)==96,"window manager snapshot ABI");
-_Static_assert(sizeof(struct window_ioctl_manager_capture)==80,"window manager capture ABI");
-_Static_assert(sizeof(struct window_event_manager)==96,"window manager event ABI");
-
-static int window_manager_copy_from(
-	mm_struct*mm,void*destination,uint64_t address,size_t size
-){
-	if(unlikely(!mm||!destination||!address))RET(EFAULT);
-	if(unlikely(mm_copy_from_user(mm,destination,(uintn_t)address,size)!=0))RET(EFAULT);
-	return 0;
+static bool window_manager_is_owner_locked(window_client*client){
+	window_device*windowdev=client?client->device:NULL;
+	return windowdev&&windowdev->manager==client&&client->manager&&
+		client->listed&&!client->closing&&!client->closed;
 }
 
-static int window_manager_copy_to(
-	mm_struct*mm,uint64_t address,const void*source,size_t size
-){
-	if(unlikely(!mm||!source||!address))RET(EFAULT);
-	if(unlikely(mm_copy_to_user(mm,(uintn_t)address,source,size)!=0))RET(EFAULT);
-	return 0;
-}
-
-bool window_file_event_get_locked(window_file*opened){
-	if(unlikely(!opened||opened->closing||opened->closed))return false;
-	__atomic_add_fetch(&opened->event_users,1U,__ATOMIC_ACQUIRE);
-	return true;
-}
-
-void window_file_event_put(window_file*opened){
-	if(unlikely(!opened))return;
-	WARN_ON(!__atomic_load_n(&opened->event_users,__ATOMIC_RELAXED));
-	__atomic_sub_fetch(&opened->event_users,1U,__ATOMIC_RELEASE);
-}
-
-static bool window_manager_is_owner_locked(window_file*opened){
-	window_device*windowdev=opened?opened->device:NULL;
-	return windowdev&&windowdev->manager==opened&&opened->manager&&
-		opened->listed&&!opened->closing&&!opened->closed;
-}
-
-static int window_manager_require(window_file*opened){
-	window_device*windowdev=opened?opened->device:NULL;
+static int window_manager_require(window_client*client){
+	window_device*windowdev=client?client->device:NULL;
 	uintn_t flags;
 	bool manager;
 	if(unlikely(!windowdev))RET(EBADF);
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	manager=window_manager_is_owner_locked(opened);
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	manager=window_manager_is_owner_locked(client);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	return manager?0:EPERM;
 }
 
-static void window_manager_fill_status(
-	window_file*opened,struct window_ioctl_manager*status
-){
-	window_device*windowdev=opened->device;
+static void window_manager_reply_status(window_request*request){
+	window_client*client=request->client;
+	window_device*windowdev=client->device;
 	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
+	uint64_t generation;
+	uint32_t windows=0;
 	uintn_t flags;
-	memzero(status,sizeof(*status));
-	status->version=WINDOW_ABI_VERSION;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(window_manager_is_owner_locked(opened))status->flags|=WINDOW_MANAGER_CLAIMED;
-	status->generation=windowdev->manager_generation;
-	for(window_file*entry=windowdev->files;entry;entry=entry->next)
-		if(entry->has_window&&!entry->closing)status->window_count++;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
-	status->focused_id=WINDOW_UAPI_ID_AUTO;
-	if(windowdev->seat&&window_seat_get_state(windowdev->seat,&seat)==0){
-		status->focused_id=seat.keyboard_focus_id;
-		status->pointer_x=seat.pointer_x;
-		status->pointer_y=seat.pointer_y;
-		if(seat.pointer_placed)status->flags|=WINDOW_MANAGER_POINTER;
-		if(seat.pointer_visible)status->flags|=WINDOW_MANAGER_POINTER_VISIBLE;
-	}
+	bool claimed;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	claimed=window_manager_is_owner_locked(client);
+	generation=windowdev->manager_generation;
+	for(window_client*entry=windowdev->clients;entry;entry=entry->next)
+		if(entry->has_window&&!entry->closing)windows++;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!windowdev->seat||window_seat_get_state(windowdev->seat,&seat)!=0)
+		seat=(window_seat_state){.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
+	window_reply_bool(request,"claimed",claimed);
+	window_reply_uint(request,"generation",generation);
+	window_reply_uint(request,"windows",windows);
+	window_reply_uint(request,"focused",seat.keyboard_focus_id);
+	window_reply_int(request,"pointerX",seat.pointer_x);
+	window_reply_int(request,"pointerY",seat.pointer_y);
+	window_reply_bool(request,"pointerPlaced",seat.pointer_placed);
+	window_reply_bool(request,"pointerVisible",seat.pointer_visible);
 }
 
-int window_device_manager_snapshot(
-	window_file*opened,uint32_t type,struct window_event*event
+int window_device_manager_snapshot_event(
+	window_client*client,uint32_t type,struct window_event*event
 ){
-	struct window_ioctl_info info;
 	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
-	if(unlikely(!opened||!event))RET(EINVAL);
+	window_info info;
+	uint32_t desktop_id=0;
+	if(unlikely(!client||!event))RET(EINVAL);
 	if((type!=WINDOW_EVENT_MANAGER_ADDED&&type!=WINDOW_EVENT_MANAGER_REMOVED&&
-		type!=WINDOW_EVENT_MANAGER_CHANGED)||window_file_fill_info(opened,&info)!=0)RET(ENODEV);
+		type!=WINDOW_EVENT_MANAGER_CHANGED)||window_client_fill_info(client,&info,&desktop_id)!=0)RET(ENODEV);
 	memzero(event,sizeof(*event));
 	event->version=WINDOW_ABI_VERSION;
 	event->type=type;
 	event->flags=WINDOW_EVENT_HAS_TARGET;
-	event->window_id=info.id;
+	event->window_id=info.config.id;
 	event->manager=(struct window_event_manager){
-		.x=info.x,
-		.y=info.y,
-		.desktop_id=info.desktop_id,
-		.owner_pid=opened->owner_pid,
-		.width=info.width,
-		.height=info.height,
+		.x=info.config.x,
+		.y=info.config.y,
+		.desktop_id=desktop_id,
+		.owner_pid=client->owner_pid,
+		.width=(uint32_t)info.config.width,
+		.height=(uint32_t)info.config.height,
 		.z=info.z,
 	};
-	if(info.flags&WINDOW_CREATE_VISIBLE)event->manager.window_flags|=WINDOW_STATE_VISIBLE;
-	if(opened->manager)event->manager.window_flags|=WINDOW_STATE_MANAGER;
-	if(opened->device->seat&&window_seat_get_state(opened->device->seat,&seat)==0&&
-		seat.keyboard_focus_id==info.id)event->manager.window_flags|=WINDOW_STATE_FOCUSED;
-	strlcpy(event->manager.title,opened->title,sizeof(event->manager.title));
+	if(info.config.visible)event->manager.window_flags|=WINDOW_STATE_VISIBLE;
+	if(client->manager)event->manager.window_flags|=WINDOW_STATE_MANAGER;
+	if(client->device->seat&&window_seat_get_state(client->device->seat,&seat)==0&&
+		seat.keyboard_focus_id==info.config.id)event->manager.window_flags|=WINDOW_STATE_FOCUSED;
+	strlcpy(event->manager.title,client->title,sizeof(event->manager.title));
 	return 0;
 }
 
-void window_device_manager_emit(
-	window_device*windowdev,struct window_event*event
-){
-	window_file*manager=NULL;
+void window_device_manager_emit(window_device*windowdev,struct window_event*event){
+	window_client*manager=NULL;
 	uintn_t flags;
 	if(unlikely(!windowdev||!event))return;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	windowdev->manager_generation++;
 	if(unlikely(!windowdev->manager_generation))windowdev->manager_generation++;
 	event->manager.generation=windowdev->manager_generation;
 	if(window_manager_is_owner_locked(windowdev->manager)&&
-		window_file_event_get_locked(windowdev->manager))manager=windowdev->manager;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+		window_client_get_locked(windowdev->manager))manager=windowdev->manager;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(manager){
-		window_file_queue_event_data(manager,event);
-		window_file_event_put(manager);
+		window_client_queue_event_data(manager,event);
+		window_client_put(manager);
 	}
 }
 
-void window_device_manager_notify(window_file*opened,uint32_t type){
+void window_device_manager_notify(window_client*client,uint32_t type){
 	struct window_event event;
-	if(window_device_manager_snapshot(opened,type,&event)==0)
-		window_device_manager_emit(opened->device,&event);
-	else if(opened&&opened->device)window_device_manager_scene_changed(opened->device);
+	if(window_device_manager_snapshot_event(client,type,&event)==0)
+		window_device_manager_emit(client->device,&event);
+	else if(client&&client->device)window_device_manager_scene_changed(client->device);
 }
 
 void window_device_manager_scene_changed(window_device*windowdev){
@@ -167,208 +152,160 @@ void window_device_manager_scene_changed(window_device*windowdev){
 	window_device_manager_emit(windowdev,&event);
 }
 
-static int window_manager_claim(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_manager request;
-	window_device*windowdev=opened->device;
+int window_method_manager_claim(window_request*request){
+	window_client*client=request->client;
+	window_device*windowdev=client->device;
 	uintn_t flags;
 	int r;
-	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.generation||
-		request.window_count||request.focused_id||request.reserved0||
-		request.pointer_x||request.pointer_y)RET(EINVAL);
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(windowdev->manager&&windowdev->manager!=opened)r=EBUSY;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(windowdev->manager&&windowdev->manager!=client)r=EBUSY;
 	else{
-		windowdev->manager=opened;
-		opened->manager=true;
+		windowdev->manager=client;
+		client->manager=true;
 		r=0;
 	}
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(r)return r;
-	window_manager_fill_status(opened,&request);
-	return window_manager_copy_to(mm,value,&request,sizeof(request));
+	window_manager_reply_status(request);
+	return 0;
 }
 
-static int window_manager_release(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_manager request;
-	window_device*windowdev=opened->device;
+int window_method_manager_release(window_request*request){
+	window_client*client=request->client;
+	window_device*windowdev=client->device;
 	uintn_t flags;
 	int r;
-	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.generation||
-		request.window_count||request.focused_id||request.reserved0||
-		request.pointer_x||request.pointer_y)RET(EINVAL);
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(!window_manager_is_owner_locked(opened))r=EPERM;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(!window_manager_is_owner_locked(client))r=EPERM;
 	else{
 		windowdev->manager=NULL;
-		opened->manager=false;
+		client->manager=false;
 		r=0;
 	}
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	/* A manager that leaves mid-drag must not strand a deferred rectangle. */
 	if(!r)window_discard_deferred(windowdev->compositor);
 	return r;
 }
 
-static int window_manager_status(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_manager status;
-	CHKRET(window_manager_require(opened));
-	window_manager_fill_status(opened,&status);
-	return window_manager_copy_to(mm,value,&status,sizeof(status));
+int window_method_manager_status(window_request*request){
+	CHKRET(window_manager_require(request->client));
+	window_manager_reply_status(request);
+	return 0;
 }
 
-static int window_manager_get_target(
-	window_file*opened,uint32_t id,uint64_t generation,
-	window_file**result,uint64_t*scene_generation,uint32_t*actual_index
+/*
+ * A window of the scene, held, by its id or by its place among the windows:
+ * what the manager names, while the scene is the generation it says.
+ */
+static int window_manager_get(
+	window_client*manager,bool by_id,uint32_t key,uint64_t generation,
+	window_client**result,uint64_t*scene_generation,uint32_t*actual_index
 ){
-	window_device*windowdev=opened->device;
-	window_file*target=NULL;
+	window_device*windowdev=manager->device;
+	window_client*target=NULL;
 	uint32_t current=0;
 	uintn_t flags;
 	int r=0;
-	if(result)*result=NULL;
-	if(scene_generation)*scene_generation=0;
-	if(actual_index)*actual_index=0;
-	if(unlikely(!result))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(!window_manager_is_owner_locked(opened))r=EPERM;
+	*result=NULL;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(!window_manager_is_owner_locked(manager))r=EPERM;
 	else if(generation&&generation!=windowdev->manager_generation)r=EAGAIN;
-	else for(window_file*entry=windowdev->files;entry;entry=entry->next){
+	else for(window_client*entry=windowdev->clients;entry;entry=entry->next){
 		if(!entry->has_window||entry->closing)continue;
-		if(entry->window_id==id){target=entry;break;}
+		if(by_id?entry->window_id==key:current==key){target=entry;break;}
 		current++;
 	}
 	if(!r&&!target)r=ENOENT;
-	if(!r&&!window_file_event_get_locked(target))r=ENOENT,target=NULL;
+	if(!r&&!window_client_get_locked(target))r=ENOENT,target=NULL;
 	if(scene_generation)*scene_generation=windowdev->manager_generation;
 	if(actual_index)*actual_index=current;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(r)return r;
 	*result=target;
 	return 0;
 }
 
-static int window_manager_get_index(
-	window_file*opened,uint32_t index,uint64_t generation,
-	window_file**result,uint64_t*scene_generation,uint32_t*actual_index
+/* The window a request names by id, or by index when it has none. */
+static int window_manager_get_named(
+	window_request*request,uint64_t generation,
+	window_client**result,uint64_t*scene_generation,uint32_t*actual_index
 ){
-	window_device*windowdev=opened->device;
-	window_file*target=NULL;
-	uint32_t current=0;
-	uintn_t flags;
-	int r=0;
-	if(result)*result=NULL;
-	if(unlikely(!result||!scene_generation||!actual_index))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(!window_manager_is_owner_locked(opened))r=EPERM;
-	else if(generation&&generation!=windowdev->manager_generation)r=EAGAIN;
-	else for(window_file*entry=windowdev->files;entry;entry=entry->next){
-		if(!entry->has_window||entry->closing)continue;
-		if(current==index){target=entry;break;}
-		current++;
-	}
-	if(!r&&!target)r=ENOENT;
-	if(!r&&!window_file_event_get_locked(target))r=ENOENT,target=NULL;
-	*scene_generation=windowdev->manager_generation;
-	*actual_index=current;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
-	if(r)return r;
-	*result=target;
-	return 0;
+	uint32_t key;
+	int r;
+	if((r=window_arg_u32(request,"id",&key))==0)
+		return window_manager_get(request->client,true,key,generation,result,scene_generation,actual_index);
+	if(r!=ENOENT)return r;
+	if((r=window_arg_require(window_arg_u32(request,"index",&key))))return r;
+	return window_manager_get(request->client,false,key,generation,result,scene_generation,actual_index);
 }
 
-static int window_manager_revalidate(
-	window_file*opened,window_file*target,uint64_t generation
-){
-	window_device*windowdev=opened->device;
+static int window_manager_revalidate(window_client*manager,window_client*target,uint64_t generation){
+	window_device*windowdev=manager->device;
 	uintn_t flags;
 	int r=0;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(!window_manager_is_owner_locked(opened))r=EPERM;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(!window_manager_is_owner_locked(manager))r=EPERM;
 	else if(generation!=windowdev->manager_generation)r=EAGAIN;
 	else if(target->closing||!target->has_window)r=ENOENT;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	return r;
 }
 
-static int window_manager_fill_window(
-	window_file*opened,window_file*target,uint32_t index,
-	uint64_t generation,struct window_ioctl_window*result
-){
-	struct window_ioctl_info info;
-	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
+/* Lock a window another client owns; the manager's own is locked already. */
+static int window_manager_lock(window_request*request,window_client*target,bool*locked){
 	int r;
-	if((r=window_manager_revalidate(opened,target,generation))!=0)return r;
-	if((r=window_file_fill_info(target,&info))!=0)return r;
-	*result=(struct window_ioctl_window){
-		.version=WINDOW_ABI_VERSION,
-		.index=index,
-		.id=info.id,
-		.desktop_id=info.desktop_id,
-		.owner_pid=target->owner_pid,
-		.width=info.width,
-		.height=info.height,
-		.x=info.x,
-		.y=info.y,
-		.z=info.z,
-		.border_width=info.border_width,
-		.format=info.format,
-		.opacity=info.opacity,
-		.generation=generation,
-		.frame=info.frame,
-	};
-	if(info.flags&WINDOW_CREATE_VISIBLE)result->flags|=WINDOW_STATE_VISIBLE;
-	if(target->manager)result->flags|=WINDOW_STATE_MANAGER;
-	if(opened->device->seat&&window_seat_get_state(opened->device->seat,&seat)==0&&
-		seat.keyboard_focus_id==info.id)result->flags|=WINDOW_STATE_FOCUSED;
-	strlcpy(result->title,target->title,sizeof(result->title));
+	*locked=false;
+	if(target==request->client)return 0;
+	if((r=mutex_lock(&target->control_lock))!=0)return r;
+	*locked=true;
 	return 0;
 }
 
-static int window_manager_window(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_window request;
-	window_file*target=NULL;
-	uint64_t generation=0;
-	uint32_t index=0;
+int window_method_manager_window(window_request*request){
+	window_seat_state seat={.keyboard_focus_id=WINDOW_UAPI_ID_AUTO};
+	window_client*target=NULL;
+	window_info info;
+	uint64_t generation=0,requested=0;
+	uint32_t index=0,desktop_id=0;
 	bool locked=false;
 	int r;
-	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||(request.flags&~WINDOW_QUERY_BY_ID))RET(EINVAL);
-	if(request.flags&WINDOW_QUERY_BY_ID){
-		if((r=window_manager_get_target(
-			opened,request.id,request.generation,&target,&generation,&index
-		))!=0)return r;
-	}else if((r=window_manager_get_index(
-		opened,request.index,request.generation,&target,&generation,&index
-	))!=0)return r;
-	if(target!=opened){
-		if((r=mutex_lock(&target->control_lock))!=0)goto out;
-		locked=true;
+	if((r=window_arg_uint(request,"generation",UINT64_MAX,&requested))&&r!=ENOENT)return r;
+	if((r=window_manager_get_named(request,requested,&target,&generation,&index))!=0)return r;
+	if((r=window_manager_lock(request,target,&locked))!=0)goto out;
+	if(!(r=window_manager_revalidate(request->client,target,generation))&&
+		!(r=window_client_fill_info(target,&info,&desktop_id))){
+		bool focused=request->device->seat&&window_seat_get_state(request->device->seat,&seat)==0&&
+			seat.keyboard_focus_id==info.config.id;
+		window_reply_uint(request,"index",index);
+		window_reply_uint(request,"id",info.config.id);
+		window_reply_uint(request,"desktop",desktop_id);
+		window_reply_int(request,"pid",target->owner_pid);
+		window_reply_int(request,"x",info.config.x);
+		window_reply_int(request,"y",info.config.y);
+		window_reply_int(request,"z",info.z);
+		window_reply_uint(request,"width",info.config.width);
+		window_reply_uint(request,"height",info.config.height);
+		window_reply_uint(request,"border",info.config.border_width);
+		window_reply_uint(request,"format",window_format_value(info.config.format));
+		window_reply_uint(request,"opacity",info.config.opacity);
+		window_reply_uint(request,"generation",generation);
+		window_reply_uint(request,"frame",info.frame);
+		window_reply_string(request,"title",target->title);
+		window_reply_bool(request,"visible",info.config.visible);
+		window_reply_bool(request,"focused",focused);
+		window_reply_bool(request,"manager",target->manager);
 	}
-	r=window_manager_fill_window(opened,target,index,generation,&request);
-	if(!r)r=window_manager_copy_to(mm,value,&request,sizeof(request));
 	if(locked)mutex_unlock(&target->control_lock);
 out:
-	window_file_event_put(target);
+	window_client_put(target);
 	return r;
 }
 
-static int window_manager_activate(
-	window_file*target,const struct window_ioctl_manager_action*request
-){
+static int window_manager_activate(window_client*target,bool desktop_too){
 	window_desktop*desktop;
 	int r=0;
-	if(request->value&~WINDOW_MANAGER_ACTIVATE_DESKTOP)RET(EINVAL);
-	if(request->value&WINDOW_MANAGER_ACTIVATE_DESKTOP){
+	if(desktop_too){
 		if(unlikely(!(desktop=window_get_desktop(target->win))))RET(ENODEV);
 		r=window_desktop_activate(desktop);
 		window_desktop_put(desktop);
@@ -378,7 +315,7 @@ static int window_manager_activate(
 	return r;
 }
 
-static int window_manager_set_desktop(window_file*target,uint32_t id){
+static int window_manager_set_desktop(window_client*target,uint32_t id){
 	window_desktop*desktop=NULL;
 	int r;
 	if(id==WINDOW_UAPI_DESKTOP_ACTIVE)
@@ -389,98 +326,85 @@ static int window_manager_set_desktop(window_file*target,uint32_t id){
 	return r;
 }
 
-static color window_manager_color(uint32_t value){
-	return color_gen_argb(
-		(uint8_t)(value>>24),(uint8_t)(value>>16),
-		(uint8_t)(value>>8),(uint8_t)value
-	);
+/* An optional flag of the request, false when left out. */
+static int window_manager_flag(window_request*request,const char*key,bool*value){
+	int r=window_arg_bool(request,key,value);
+	if(r==ENOENT){*value=false;return 0;}
+	return r;
 }
 
-static int window_manager_perform(
-	window_file*target,const struct window_ioctl_manager_action*request
-){
-	struct window_ioctl_resize resize={
-		.version=WINDOW_ABI_VERSION,
-		.width=request->width,
-		.height=request->height,
-		.cookie=request->cookie,
-	};
+static int window_manager_perform(window_request*request,window_client*target,const char*action,uint64_t cookie){
+	uint32_t width,height,value;
+	int64_t x,y;
+	bool flag;
 	int r;
-	switch(request->action){
-		case WINDOW_MANAGER_ACTIVATE:
-			if(request->x||request->y||request->width||request->height)RET(EINVAL);
-			return window_manager_activate(target,request);
-		case WINDOW_MANAGER_MOVE:
-			if((request->value&~WINDOW_MANAGER_MOVE_DEFER)||
-				request->width||request->height)RET(EINVAL);
-			r=window_move_deferred(
-				target->win,request->x,request->y,
-				(request->value&WINDOW_MANAGER_MOVE_DEFER)!=0
-			);
-			if(!r&&!window_ignores_input(target->win))
-				r=window_file_queue_configure(target,request->cookie,0);
-			return r;
-		case WINDOW_MANAGER_RESIZE:
-			if(request->value||request->x||request->y||!request->width||!request->height)RET(EINVAL);
-			return window_file_resize(target,&resize);
-		case WINDOW_MANAGER_SET_DESKTOP:
-			if(request->x||request->y||request->width||request->height)RET(EINVAL);
-			return window_manager_set_desktop(target,request->value);
-		case WINDOW_MANAGER_RAISE:
-			if(request->value||request->x||request->y||request->width||request->height)RET(EINVAL);
-			return window_raise(target->win);
-		case WINDOW_MANAGER_LOWER:
-			if(request->value||request->x||request->y||request->width||request->height)RET(EINVAL);
-			return window_lower(target->win);
-		case WINDOW_MANAGER_SET_VISIBLE:
-			if(request->value>1||request->x||request->y||request->width||request->height)RET(EINVAL);
-			return window_set_visible(target->win,request->value!=0);
-		case WINDOW_MANAGER_CLOSE:
-			if(request->value||request->x||request->y||request->width||request->height||request->cookie)RET(EINVAL);
-			return window_file_destroy_surface(target,true);
-		case WINDOW_MANAGER_INJECT_KEY:
-			if(request->width||request->height||request->y)RET(EINVAL);
-			if(request->x!=0&&request->x!=1)RET(EINVAL);
-			if(!target->device||!target->device->seat)RET(ENODEV);
-			return window_seat_inject_key(
-				target->device->seat,request->value,request->x!=0
-			);
-		case WINDOW_MANAGER_SET_BORDER:
-			if(request->x||request->y||request->height)RET(EINVAL);
-			r=window_set_border(
-				target->win,request->width,window_manager_color(request->value)
-			);
-			if(!r)r=window_file_queue_configure(target,request->cookie,0);
-			return r;
-		default:RET(EINVAL);
+	if(!strcmp(action,"activate")){
+		if((r=window_manager_flag(request,"desktop",&flag)))return r;
+		return window_manager_activate(target,flag);
 	}
+	if(!strcmp(action,"move")){
+		if((r=window_arg_require(window_arg_int(request,"x",&x)))||
+			(r=window_arg_require(window_arg_int(request,"y",&y)))||
+			(r=window_manager_flag(request,"defer",&flag)))return r;
+		/*
+		 * Hold this move's damage back so the paired move of a framed
+		 * window composes both rectangles at once.
+		 */
+		r=window_move_deferred(target->win,x,y,flag);
+		if(!r&&!window_ignores_input(target->win))r=window_client_queue_configure(target,cookie,0);
+		return r;
+	}
+	if(!strcmp(action,"resize")){
+		if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
+			(r=window_arg_require(window_arg_u32(request,"height",&height))))return r;
+		return window_client_resize(target,width,height,cookie);
+	}
+	if(!strcmp(action,"setDesktop")){
+		if((r=window_arg_require(window_arg_u32(request,"desktop",&value))))return r;
+		return window_manager_set_desktop(target,value);
+	}
+	if(!strcmp(action,"raise"))return window_raise(target->win);
+	if(!strcmp(action,"lower"))return window_lower(target->win);
+	if(!strcmp(action,"setVisible")){
+		if((r=window_arg_require(window_arg_bool(request,"visible",&flag))))return r;
+		return window_set_visible(target->win,flag);
+	}
+	if(!strcmp(action,"close"))return window_client_destroy_surface(target,true);
+	if(!strcmp(action,"injectKey")){
+		if((r=window_arg_require(window_arg_u32(request,"code",&value)))||
+			(r=window_arg_require(window_arg_bool(request,"pressed",&flag))))return r;
+		if(!target->device||!target->device->seat)RET(ENODEV);
+		return window_seat_inject_key(target->device->seat,value,flag);
+	}
+	if(!strcmp(action,"setBorder")){
+		if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
+			(r=window_arg_require(window_arg_u32(request,"argb",&value))))return r;
+		r=window_set_border(target->win,width,window_color_from_argb(value));
+		if(!r)r=window_client_queue_configure(target,cookie,0);
+		return r;
+	}
+	RET(EINVAL);
 }
 
-static int window_manager_action(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_manager_action request;
+int window_method_manager_action(window_request*request){
+	char action[16];
 	struct window_event event;
-	window_file*target=NULL;
+	window_client*target=NULL;
+	uint64_t cookie=0;
+	uint32_t id;
 	bool locked=false;
 	int r;
-	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.reserved[0]||request.reserved[1])RET(EINVAL);
-	if((r=window_manager_get_target(
-		opened,request.id,0,&target,NULL,NULL
-	))!=0)return r;
-	if(target!=opened){
-		if((r=mutex_lock(&target->control_lock))!=0)goto out;
-		locked=true;
-	}
+	if((r=window_arg_require(window_arg_string(request,"action",action,sizeof(action))))||
+		(r=window_arg_require(window_arg_u32(request,"id",&id))))return r;
+	if((r=window_arg_uint(request,"cookie",UINT64_MAX,&cookie))&&r!=ENOENT)return r;
+	if((r=window_manager_get(request->client,true,id,0,&target,NULL,NULL))!=0)return r;
+	if((r=window_manager_lock(request,target,&locked))!=0)goto out;
 	if(target->closing||!target->has_window||!target->win)r=ENOENT;
 	else{
 		window_info before,after;
 		bool have_before=window_get_info(target->win,&before)==0;
-		r=window_manager_perform(target,&request);
-		if(!r&&request.action!=WINDOW_MANAGER_CLOSE&&
-			request.action!=WINDOW_MANAGER_INJECT_KEY&&
-			!window_ignores_input(target->win)){
+		r=window_manager_perform(request,target,action,cookie);
+		if(!r&&strcmp(action,"close")&&strcmp(action,"injectKey")&&!window_ignores_input(target->win)){
 			bool changed=true;
 			if(have_before&&window_get_info(target->win,&after)==0)
 				changed=before.config.x!=after.config.x||before.config.y!=after.config.y||
@@ -491,104 +415,76 @@ static int window_manager_action(
 					before.config.visible!=after.config.visible||
 					before.config.opacity!=after.config.opacity||
 					before.z!=after.z;
-			if(changed&&window_device_manager_snapshot(
+			if(changed&&window_device_manager_snapshot_event(
 				target,WINDOW_EVENT_MANAGER_CHANGED,&event
 			)==0){
-				event.cookie=request.cookie;
+				event.cookie=cookie;
 				window_device_manager_emit(target->device,&event);
 			}
 		}
 	}
 	if(locked)mutex_unlock(&target->control_lock);
 out:
-	window_file_event_put(target);
+	window_client_put(target);
 	return r;
 }
 
-static int window_manager_format(uint32_t value,color_format*format){
-	switch(value){
-	case WINDOW_FORMAT_RGB565:*format=FORMAT_RGB565;break;
-	case WINDOW_FORMAT_BGR565:*format=FORMAT_BGR565;break;
-	case WINDOW_FORMAT_RGB888:*format=FORMAT_RGB888;break;
-	case WINDOW_FORMAT_BGR888:*format=FORMAT_BGR888;break;
-	case WINDOW_FORMAT_ARGB8888:*format=FORMAT_ARGB8888;break;
-	case WINDOW_FORMAT_ABGR8888:*format=FORMAT_ABGR8888;break;
-	case WINDOW_FORMAT_BGRA8888:*format=FORMAT_BGRA8888;break;
-	case WINDOW_FORMAT_RGBA8888:*format=FORMAT_RGBA8888;break;
-	default:RET(ENOTSUP);
-	}
-	return 0;
-}
-
-static int window_manager_snapshot(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_manager_snapshot request;
-	window_file*target=NULL;
+int window_method_manager_snapshot(window_request*request){
+	window_client*target=NULL;
+	shmem_kmapping*mapping=NULL;
 	color_format format;
-	void*buffer=NULL;
-	uint64_t generation=0,frame=0;
-	size_t bytes,stride,size;
+	void*pixels;
+	uint64_t generation=0,frame=0,requested=0;
+	uint32_t id,width,height,format_value;
+	size_t bytes,stride,size,capacity;
 	bool locked=false;
 	int r;
-	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.reserved0||
-		request.copied||request.frame||request.reserved[0]||request.reserved[1]||request.reserved[2]||
-		!request.id||request.id==WINDOW_UAPI_ID_AUTO||!request.width||!request.height||!request.data)RET(EINVAL);
-	if(request.width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||
-		request.height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
-		(uint64_t)request.width*request.height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS)RET(E2BIG);
-	CHKRET(window_manager_require(opened));
-	CHKRET(window_manager_format(request.format,&format));
+	if((r=window_arg_require(window_arg_u32(request,"id",&id)))||
+		(r=window_arg_require(window_arg_u32(request,"width",&width)))||
+		(r=window_arg_require(window_arg_u32(request,"height",&height)))||
+		(r=window_arg_require(window_arg_u32(request,"format",&format_value))))return r;
+	if((r=window_arg_uint(request,"generation",UINT64_MAX,&requested))&&r!=ENOENT)return r;
+	if(!id||id==WINDOW_UAPI_ID_AUTO||!width||!height)RET(EINVAL);
+	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
+		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS)RET(E2BIG);
+	CHKRET(window_manager_require(request->client));
+	CHKRET(window_format_from_value(format_value,&format));
 	bytes=color_format_bytes(format);
-	if(!bytes||request.width>SIZE_MAX/bytes)RET(EOVERFLOW);
-	stride=(size_t)request.width*bytes;
-	if(request.height>SIZE_MAX/stride)RET(EOVERFLOW);
-	size=(size_t)request.height*stride;
-	if(request.capacity<size)RET(ENOSPC);
-	if(!(buffer=malloc(size)))RET(ENOMEM);
-	if((r=window_manager_get_target(
-		opened,request.id,request.generation,&target,&generation,NULL
-	))!=0)goto out;
-	if(target!=opened){
-		if((r=mutex_lock(&target->control_lock))!=0)goto out_target;
-		locked=true;
-	}
+	if(!bytes||width>SIZE_MAX/bytes)RET(EOVERFLOW);
+	stride=(size_t)width*bytes;
+	size=(size_t)height*stride;
+	if((r=window_arg_require(window_arg_shm(request,"pixels",true,&mapping,&pixels,&capacity))))return r;
+	if(capacity<size){r=ENOSPC;goto out;}
+	if((r=window_manager_get(request->client,true,id,requested,&target,&generation,NULL))!=0)goto out;
+	if((r=window_manager_lock(request,target,&locked))!=0)goto out_target;
 	if(target->closing||!target->has_window||!target->win)r=ENOENT;
-	else r=window_surface_snapshot(
-		target->win,buffer,size,request.width,request.height,
-		stride,format,&frame
-	);
-	if(!r&&(r=window_manager_copy_to(mm,request.data,buffer,size))==0){
-		request.stride=(uint32_t)stride;
-		request.copied=size;
-		request.frame=frame;
-		request.generation=generation;
-		r=window_manager_copy_to(mm,value,&request,sizeof(request));
-	}
+	else r=window_surface_snapshot(target->win,pixels,size,width,height,stride,format,&frame);
 	if(locked)mutex_unlock(&target->control_lock);
+	if(!r){
+		window_reply_uint(request,"stride",stride);
+		window_reply_uint(request,"copied",size);
+		window_reply_uint(request,"frame",frame);
+		window_reply_uint(request,"generation",generation);
+	}
 out_target:
-	window_file_event_put(target);
+	window_client_put(target);
 out:
-	free(buffer);
+	window_arg_shm_release(mapping);
 	return r;
 }
 
-static int window_manager_capture(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_manager_capture request;
+int window_method_manager_capture(window_request*request){
+	shmem_kmapping*mapping=NULL;
 	color_format format;
 	screen*output;
-	void*buffer;
-	size_t bytes,width,height,stride,size;
+	void*pixels;
+	uint32_t format_value;
+	size_t bytes,width,height,stride,size,capacity;
 	int r;
-	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.copied||
-		request.reserved[0]||request.reserved[1]||request.reserved[2]||request.reserved[3])RET(EINVAL);
-	CHKRET(window_manager_require(opened));
-	CHKRET(window_manager_format(request.format,&format));
-	if(!(output=display_get_screen(opened->device->display)))RET(ENODEV);
+	if((r=window_arg_require(window_arg_u32(request,"format",&format_value))))return r;
+	CHKRET(window_manager_require(request->client));
+	CHKRET(window_format_from_value(format_value,&format));
+	if(!(output=display_get_screen(request->device->display)))RET(ENODEV);
 	width=output->width,height=output->height;
 	display_put_screen(output);
 	bytes=color_format_bytes(format);
@@ -596,47 +492,15 @@ static int window_manager_capture(
 	stride=width*bytes;
 	if(height>SIZE_MAX/stride)RET(EOVERFLOW);
 	size=height*stride;
-	request.width=(uint32_t)width;
-	request.height=(uint32_t)height;
-	request.stride=(uint32_t)stride;
-	if(request.data){
-		if(request.capacity<size)RET(ENOSPC);
-		if(!(buffer=malloc(size)))RET(ENOMEM);
-		r=display_capture(opened->device->display,buffer,size,width,height,stride,format);
-		if(!r)r=window_manager_copy_to(mm,request.data,buffer,size);
-		free(buffer);
-		if(r)RET(r);
-		request.copied=size;
-	}
-	return window_manager_copy_to(mm,value,&request,sizeof(request));
-}
-
-static int window_manager_set_title(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_title request;
-	int r;
-	if((r=window_manager_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||
-		!memchr(request.title,0,sizeof(request.title)))RET(EINVAL);
-	strlcpy(opened->title,request.title,sizeof(opened->title));
-	if(opened->has_window)window_device_manager_notify(opened,WINDOW_EVENT_MANAGER_CHANGED);
-	return 0;
-}
-
-int window_device_manager_ioctl(
-	window_file*opened,uint64_t action,uint64_t value,mm_struct*mm
-){
-	if(unlikely(!opened||!mm))RET(EBADF);
-	switch(action){
-		case WINDOW_IOC_SET_TITLE:return window_manager_set_title(opened,value,mm);
-		case WINDOW_IOC_MANAGER_CLAIM:return window_manager_claim(opened,value,mm);
-		case WINDOW_IOC_MANAGER_RELEASE:return window_manager_release(opened,value,mm);
-		case WINDOW_IOC_MANAGER_STATUS:return window_manager_status(opened,value,mm);
-		case WINDOW_IOC_MANAGER_WINDOW:return window_manager_window(opened,value,mm);
-		case WINDOW_IOC_MANAGER_ACTION:return window_manager_action(opened,value,mm);
-		case WINDOW_IOC_MANAGER_SNAPSHOT:return window_manager_snapshot(opened,value,mm);
-		case WINDOW_IOC_MANAGER_CAPTURE:return window_manager_capture(opened,value,mm);
-		default:RET(ENOTTY);
-	}
+	window_reply_uint(request,"width",width);
+	window_reply_uint(request,"height",height);
+	window_reply_uint(request,"stride",stride);
+	if((r=window_arg_shm(request,"pixels",true,&mapping,&pixels,&capacity))==ENOENT)return 0;
+	if(r)return r;
+	/* The mode may change before the copy: the caller asks for the size again. */
+	if(capacity<size)r=ENOSPC;
+	else r=display_capture(request->device->display,pixels,size,width,height,stride,format);
+	window_arg_shm_release(mapping);
+	if(!r)window_reply_uint(request,"copied",size);
+	return r;
 }

@@ -126,6 +126,7 @@ gui-selftest: $(O)/user/gui-selftest.elf
 .PHONY: gui-selftest
 
 target-user-gui-lvgl-selftest += $(O)/user/gui/tests/lvgl-selftest.c.o
+target-user-gui-lvgl-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-gui-lvgl-selftest += $(O)/user/libgui.so
 target-user-gui-lvgl-selftest += $(O)/user/liblvgl.so
 
@@ -162,6 +163,7 @@ gui-shell-prefs-selftest: $(O)/user/gui-shell-prefs-selftest.elf
 .PHONY: gui-shell-prefs-selftest
 
 target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-client-selftest.c.o
+target-user-gui-window-client-selftest += $(O)/user/gui/tests/window-fake.c.o
 $(O)/user/gui-window-client-selftest.elf: $(target-user-gui-window-client-selftest) $(O)/user/gui/builtin.a
 
 gui-window-client-selftest: $(O)/user/gui-window-client-selftest.elf

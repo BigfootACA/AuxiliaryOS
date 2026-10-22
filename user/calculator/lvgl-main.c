@@ -29,7 +29,7 @@ static void calculator_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"Open a graphical calculator (LVGL).\n\n"
-		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name
@@ -217,7 +217,7 @@ static int calculator_event(const struct window_event*event,void*opaque){
 
 /* The limits and margins are lengths at SHELL_PREFS_DPI_DEFAULT, scaled to dpi. */
 static void calculator_choose_size(
-	const struct window_ioctl_caps*caps,shell_prefs*prefs,uint32_t dpi,
+	const gui_window_caps*caps,shell_prefs*prefs,uint32_t dpi,
 	uint32_t*width,uint32_t*height,int64_t*x,int64_t*y
 ){
 	uint32_t status_h=0,nav_h=0,work_w,work_h;
@@ -257,7 +257,7 @@ int main(int argc,char**argv){
 		.event=calculator_event,
 	};
 	int option,rc;
-	struct window_ioctl_caps caps;
+	gui_window_caps caps;
 	shell_prefs prefs;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':

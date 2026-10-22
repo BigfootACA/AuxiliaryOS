@@ -22,6 +22,7 @@ $(O)/user/calculator.elf: $(target-user-calculator)
 target-user += $(O)/user/calculator.stripped.elf
 
 target-user-calculator-selftest += $(O)/user/calculator/tests/selftest.c.o
+target-user-calculator-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-calculator-selftest += $(target-user-calculator-core)
 target-user-calculator-selftest += $(O)/user/gui/builtin.a
 

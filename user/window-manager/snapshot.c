@@ -19,7 +19,7 @@ int wm_snapshot_capture(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t height,
 	wm_snapshot*snapshot
 ){
-	struct window_ioctl_manager_snapshot captured;
+	gui_window_snapshot captured;
 	size_t size;
 	if(!state||!snapshot||!id||id==WINDOW_UAPI_ID_AUTO||!width||!height){
 		errno=EINVAL;
@@ -38,9 +38,10 @@ int wm_snapshot_capture(
 	}
 	size=(size_t)width*height*4U;
 	if(wm_snapshot_alloc(snapshot,size)<0)return -1;
-	if(gui_window_client_manager_snapshot(
+	/* The kernel copies into the memfd the answer shares: no copy of the pixels here. */
+	if(gui_window_client_manager_snapshot_shared(
 		&state->manager,id,0,width,height,WINDOW_FORMAT_BGRA8888,
-		snapshot->pixels,size,&captured
+		snapshot->fd,size,&captured
 	)<0){
 		wm_snapshot_release(snapshot);
 		return -1;
@@ -65,7 +66,7 @@ int wm_snapshot_capture(
  * both start over after a short wait.
  */
 int wm_screenshot_capture(wm_state*state,wm_snapshot*snapshot){
-	struct window_ioctl_manager_capture captured;
+	gui_window_capture captured;
 	unsigned spins=0;
 	size_t size;
 	if(!state||!snapshot){errno=EINVAL;return -1;}
@@ -77,8 +78,8 @@ int wm_screenshot_capture(wm_state*state,wm_snapshot*snapshot){
 		)<0)return -1;
 		size=(size_t)captured.stride*captured.height;
 		if(wm_snapshot_alloc(snapshot,size)<0)return -1;
-		if(gui_window_client_manager_capture(
-			&state->manager,WINDOW_FORMAT_BGRA8888,snapshot->pixels,size,&captured
+		if(gui_window_client_manager_capture_shared(
+			&state->manager,WINDOW_FORMAT_BGRA8888,snapshot->fd,size,&captured
 		)==0)break;
 		wm_snapshot_release(snapshot);
 		if((errno!=EBUSY&&errno!=ESTALE)||spins>=40U)return -1;

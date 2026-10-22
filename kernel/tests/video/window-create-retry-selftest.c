@@ -26,8 +26,8 @@ typedef struct window_create_retry_state{
 typedef struct window_create_retry_fixture{
 	window_create_retry_state state;
 	window_device windowdev;
-	window_file opened;
-	window_file duplicate;
+	window_client opened;
+	window_client duplicate;
 }window_create_retry_fixture;
 
 static unsigned window_create_retry_failures;
@@ -69,13 +69,35 @@ static int window_create_retry_release(void*arg){
 	return 0;
 }
 
-static void window_create_retry_opened(window_file*opened,window_device*windowdev){
-	memzero(opened,sizeof(*opened));
-	opened->device=windowdev;
-	opened->window_id=WINDOW_UAPI_ID_AUTO;
-	spinlock_init(&opened->event_lock);
-	spinlock_init(&opened->mapping_lock);
-	opened->event_wait=wait_queue_initiator("window-create-retry");
+/* A call as the bus makes it: arguments written as a value, the answer left unsent. */
+static int window_create_retry_call(window_client*client,window_method_fn method,bool create){
+	window_request request={.device=client->device,.client=client};
+	ipcbus_writer args;
+	const void*data;
+	size_t length;
+	int r;
+	ipcbus_writer_init(&args,NULL,0);
+	ipcbus_write_map_begin(&args);
+	if(create){
+		ipcbus_write_key(&args,"id");
+		ipcbus_write_int(&args,77);
+		ipcbus_write_key(&args,"width");
+		ipcbus_write_int(&args,2);
+		ipcbus_write_key(&args,"height");
+		ipcbus_write_int(&args,2);
+		ipcbus_write_key(&args,"format");
+		ipcbus_write_int(&args,WINDOW_FORMAT_RGBA8888);
+		ipcbus_write_key(&args,"visible");
+		ipcbus_write_bool(&args,true);
+	}
+	ipcbus_write_map_end(&args);
+	if((r=ipcbus_writer_finish(&args,&data,&length))==0){
+		request.args=ipcbus_view_root(data,length,NULL);
+		r=method(&request);
+	}
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	ipcbus_writer_fini(&args);
+	return r;
 }
 
 static int window_create_retry_selftest(void){
@@ -89,20 +111,6 @@ static int window_create_retry_selftest(void){
 		.format=FORMAT_RGBA8888,
 		.opacity=255,
 		.visible=true,
-	};
-	struct window_ioctl_create request={
-		.version=WINDOW_ABI_VERSION,
-		.flags=WINDOW_CREATE_VISIBLE,
-		.id=77,
-		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
-		.width=2,
-		.height=2,
-		.format=WINDOW_FORMAT_RGBA8888,
-		.opacity=255,
-	};
-	struct window_ioctl_damage damage={
-		.version=WINDOW_ABI_VERSION,
-		.flags=WINDOW_DAMAGE_FULL,
 	};
 	window_compositor*compositor=NULL;
 	window_desktop*desktop=NULL;
@@ -122,9 +130,9 @@ static int window_create_retry_selftest(void){
 	};
 	dev.data=&fixture->state;
 	fixture->windowdev.display=&dev;
-	spinlock_init(&fixture->windowdev.files_lock);
-	window_create_retry_opened(&fixture->opened,&fixture->windowdev);
-	window_create_retry_opened(&fixture->duplicate,&fixture->windowdev);
+	spinlock_init(&fixture->windowdev.clients_lock);
+	window_client_init(&fixture->opened,&fixture->windowdev);
+	window_client_init(&fixture->duplicate,&fixture->windowdev);
 	if((r=display_device_init(
 		&fixture->state.display,&dev,output,sizeof(output),&fixture->state.mode,1,0
 	))!=0)goto out;
@@ -144,12 +152,12 @@ static int window_create_retry_selftest(void){
 		window_create_retry_check(false,"transient create retry worker starts");
 		goto out;
 	}
-	r=window_file_create(&fixture->opened,&request);
+	r=window_create_retry_call(&fixture->opened,window_method_create,true);
 	join_result=task_join(worker,NULL);
 	worker=NULL,worker_started=false;
 	window_create_retry_check(
-		r==0&&join_result==0&&fixture->opened.win&&fixture->opened.staging&&request.id==77&&
-		window_compositor_count(compositor)==1,
+		r==0&&join_result==0&&fixture->opened.win&&fixture->opened.staging.buffer&&
+		fixture->opened.window_id==77&&window_compositor_count(compositor)==1,
 		"a transient compositor commit does not reject client window creation"
 	);
 	if(r)goto out;
@@ -166,26 +174,26 @@ static int window_create_retry_selftest(void){
 		window_create_retry_check(false,"transient damage retry worker starts");
 		goto out;
 	}
-	r=window_file_damage(&fixture->opened,&damage);
+	r=window_create_retry_call(&fixture->opened,window_method_damage,false);
 	join_result=task_join(worker,NULL);
 	worker=NULL,worker_started=false;
 	window_create_retry_check(
 		r==0&&join_result==0,
 		"a transient compositor commit does not reject client damage"
 	);
-	r=window_file_create(&fixture->opened,&request);
+	r=window_create_retry_call(&fixture->opened,window_method_create,true);
 	window_create_retry_check(
 		r==EBUSY&&fixture->opened.win&&window_compositor_count(compositor)==1,
-		"a file that already owns a window still rejects another create"
+		"a client that already owns a window still rejects another create"
 	);
-	r=window_file_create(&fixture->duplicate,&request);
+	r=window_create_retry_call(&fixture->duplicate,window_method_create,true);
 	window_create_retry_check(
-		r==EEXIST&&!fixture->duplicate.win&&!fixture->duplicate.staging&&
+		r==EEXIST&&!fixture->duplicate.win&&!fixture->duplicate.staging.buffer&&
 		window_compositor_count(compositor)==1,
-		"a permanent create error returns without changing file state"
+		"a permanent create error returns without changing client state"
 	);
 	window_create_retry_set_busy(compositor,true);
-	r=window_file_create_retry(desktop,&config,&failed,2);
+	r=window_client_create_retry(desktop,&config,&failed,2);
 	window_create_retry_set_busy(compositor,false);
 	window_create_retry_check(
 		r==EBUSY&&!failed&&window_compositor_count(compositor)==1,
@@ -198,8 +206,8 @@ out:
 		else task_free(worker);
 	}
 	if(failed)(void)window_destroy(failed);
-	if(fixture->opened.win)(void)window_file_destroy_surface(&fixture->opened,false);
-	if(fixture->duplicate.win)(void)window_file_destroy_surface(&fixture->duplicate,false);
+	if(fixture->opened.win)(void)window_client_destroy_surface(&fixture->opened,false);
+	if(fixture->duplicate.win)(void)window_client_destroy_surface(&fixture->duplicate,false);
 	if(desktop)window_desktop_put(desktop);
 	if(compositor){
 		window_create_retry_set_busy(compositor,false);

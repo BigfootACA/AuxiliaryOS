@@ -4,22 +4,18 @@
 #include"../../../video/window/device-private.h"
 #include<stdlib.h>
 
-static void window_device_test_file_init(
-	window_file*opened,window_device*windowdev,uint32_t id
+static void window_device_test_client_init(
+	window_client*client,window_device*windowdev,uint32_t id
 ){
-	memzero(opened,sizeof(*opened));
-	opened->device=windowdev;
-	opened->window_id=id;
-	opened->has_window=true;
-	opened->listed=true;
-	spinlock_init(&opened->event_lock);
-	spinlock_init(&opened->mapping_lock);
-	opened->event_wait=wait_queue_initiator("window-device-test");
+	window_client_init(client,windowdev);
+	client->window_id=id;
+	client->has_window=true;
+	client->listed=true;
 }
 
 void test_window_device_input(void){
 	window_device windowdev={0};
-	window_file*target,*other;
+	window_client*target,*other;
 	window_seat_event source={
 		.serial=91,
 		.type=WINDOW_SEAT_EVENT_POINTER_MOTION,
@@ -57,14 +53,14 @@ void test_window_device_input(void){
 	if(unlikely(!target||!other)){
 		free(target);
 		free(other);
-		check(false,"window device input test allocates its window files");
+		check(false,"window device input test allocates its window clients");
 		return;
 	}
-	spinlock_init(&windowdev.files_lock);
-	window_device_test_file_init(target,&windowdev,701);
-	window_device_test_file_init(other,&windowdev,702);
+	spinlock_init(&windowdev.clients_lock);
+	window_device_test_client_init(target,&windowdev,701);
+	window_device_test_client_init(other,&windowdev,702);
 	target->next=other;
-	windowdev.files=target;
+	windowdev.clients=target;
 	window_device_seat_event(NULL,&source,&windowdev);
 	queued=target->events[target->event_tail];
 	check(
@@ -82,16 +78,16 @@ void test_window_device_input(void){
 		queued.input.source_version==0x0102&&queued.input.input_type==EV_REL&&
 		queued.input.input_code==REL_X&&queued.input.input_value==-3&&
 		queued.input.target_frame==47&&queued.input.seat_serial==91,
-		"window device input events reach only their owning file with a complete immutable snapshot"
+		"window device input events reach only their owning client with a complete immutable snapshot"
 	);
-	window_file_unbind_surface(target);
+	window_client_unbind_surface(target);
 	window_device_seat_event(NULL,&source,&windowdev);
 	check(
 		target->event_count==1&&other->event_count==0,
-		"an unbound window file stops receiving seat events before its surface is destroyed"
+		"an unbound window client stops receiving seat events before its surface is destroyed"
 	);
 	target->event_tail=target->event_count=0;
-	window_file_bind_surface(target,701);
+	window_client_bind_surface(target,701);
 	target->event_tail=target->event_count=0;
 	other->event_tail=other->event_count=0;
 	other->manager=true;
@@ -240,7 +236,7 @@ void test_window_device_input(void){
 			.window_id=701,
 			.frame=index,
 		};
-		window_file_queue_event_data(target,&event);
+		window_client_queue_event_data(target,&event);
 	}
 	newest=(target->event_tail+target->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
 	check(

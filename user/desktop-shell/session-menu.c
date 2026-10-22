@@ -68,7 +68,7 @@ static int shell_session_accessibility_add(
 
 static int shell_session_accessibility_publish(shell_session_menu*menu){
 	gui_window_client*client;
-	struct window_ioctl_info info;
+	gui_window_info info;
 	const uint32_t activate=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
 	if(!menu||!menu->window||!menu->active)return 0;
@@ -408,22 +408,13 @@ int shell_session_menu_open(
 	shell_session_activity_handler activity_handler,void*opaque
 ){
 	struct aux_lv_window_create options;
-	struct window_ioctl_caps caps;
-	gui_window_client probe;
+	gui_window_caps caps;
 	if(!menu||!handler){errno=EINVAL;return -1;}
 	memset(menu,0,sizeof(*menu));
 	menu->output=output,menu->dpi=dpi?:96,menu->handler=handler;
 	menu->activity_handler=activity_handler;
 	menu->handler_opaque=opaque;
-	gui_window_client_init(&probe);
-	if(gui_window_client_open(&probe,output,true)<0)return -1;
-	if(gui_window_client_get_caps(&probe,&caps)<0){
-		int saved=errno;
-		(void)gui_window_client_close(&probe);
-		errno=saved;
-		return -1;
-	}
-	(void)gui_window_client_close(&probe);
+	if(gui_window_output_caps(output,&caps)<0)return -1;
 	if(!caps.width||!caps.height){errno=ENOSPC;return -1;}
 	options=(struct aux_lv_window_create){
 		.output=output,

@@ -1,66 +1,37 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/window-client.h>
+#include"window-fake.h"
 #include<errno.h>
-#include<fcntl.h>
+#include<linux/input-event-codes.h>
 #include<stdio.h>
+#include<stdlib.h>
 #include<string.h>
-#include<sys/mman.h>
 
 #define WINDOW_CLIENT_HIGH_OUTPUT_INDEX 49U
 
-typedef struct window_mock window_mock;
+typedef struct window_client_test window_client_test;
 
-struct window_mock{
-	char path[32];
-	int open_flags;
-	unsigned open_count;
-	unsigned close_count;
-	unsigned map_count;
-	unsigned map_attempt_count;
-	unsigned unmap_count;
-	size_t mapped_length;
-	char sequence[32];
-	size_t sequence_length;
-	uint8_t pixels[65536];
-	struct window_ioctl_info info;
-	unsigned long last_action;
-	struct window_ioctl_value last_value;
-	struct window_ioctl_damage last_damage;
-	struct window_ioctl_border last_border;
-	struct window_ioctl_position last_position;
-	struct window_ioctl_desktop last_desktop;
-	struct window_ioctl_manager_action last_manager_action;
-	struct window_ioctl_manager_snapshot last_manager_snapshot;
-	char title[WINDOW_TITLE_MAX];
+/* What the fake output keeps past the calls it answers itself. */
+struct window_client_test{
+	window_fake output;
+	/* The last call the hook saw, its arguments copied. */
+	char method[32];
+	ipcbus_value*args;
 	uint8_t clipboard[128];
 	size_t clipboard_length;
 	uint64_t clipboard_generation;
-	uint64_t next_frame;
-	bool created;
+	bool clipboard_owned;
 	bool manager;
 	bool accessibility_owner;
-	bool clipboard_owned;
-	struct window_accessibility_node accessibility_nodes[4];
-	char accessibility_text[128];
-	size_t accessibility_node_count;
-	size_t accessibility_text_length;
-	uint64_t accessibility_generation;
-	uint64_t accessibility_snapshot_generation;
-	struct window_ioctl_accessibility_action last_accessibility_action;
-	bool fail_resize;
-	bool fail_damage;
-	bool resize_before_map;
-	bool resize_before_damage;
-	uint8_t event_bytes[sizeof(struct window_event)];
-	size_t event_offset;
-	size_t event_limit;
-	bool read_interrupt;
-	bool read_pause;
-	bool read_paused;
+	struct window_accessibility_node nodes[4];
+	size_t node_count;
+	char text[128];
+	size_t text_length;
+	uint64_t snapshot_generation;
 };
 
-static window_mock mock;
+static window_client_test test;
 static unsigned failures;
 
 static void check(bool condition,const char*message){
@@ -69,438 +40,261 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
-static void mock_sequence(window_mock*state,char operation){
-	if(state->sequence_length+1>=sizeof(state->sequence))return;
-	state->sequence[state->sequence_length++]=operation;
-	state->sequence[state->sequence_length]='\0';
+/* An argument of the last call the hook saw. */
+static int64_t arg_int(const char*key){
+	int64_t value=-1;
+	bool flag;
+	ipcbus_value*entry=test.args?ipcbus_value_get(test.args,key):NULL;
+	if(entry&&ipcbus_value_as_bool(entry,&flag))return flag;
+	if(entry)(void)ipcbus_value_as_int(entry,&value);
+	return value;
 }
 
-static void mock_info(window_mock*state,uint32_t width,uint32_t height){
-	uint64_t size=(uint64_t)width*height*4;
-	state->info=(struct window_ioctl_info){
-		.version=WINDOW_ABI_VERSION,
-		.flags=WINDOW_CREATE_VISIBLE,
-		.id=17,
-		.desktop_id=WINDOW_UAPI_DESKTOP_DEFAULT,
-		.width=width,
-		.height=height,
-		.frame_width=width,
-		.frame_height=height,
-		.format=WINDOW_FORMAT_ARGB8888,
-		.opacity=255,
-		.stride=(uint64_t)width*4,
-		.buffer_size=size,
-		.map_size=(size+4095)&~UINT64_C(4095),
-		.generation=1,
-	};
+static bool arg_has(const char*key){
+	return test.args&&ipcbus_value_get(test.args,key);
 }
 
-static int mock_open(void*opaque,const char*path,int flags){
-	window_mock*state=opaque;
-	state->open_count++,state->open_flags=flags;
-	strncpy(state->path,path,sizeof(state->path)-1);
-	return 9;
+static const char*arg_string(const char*key){
+	ipcbus_value*entry=test.args?ipcbus_value_get(test.args,key):NULL;
+	return entry?ipcbus_value_as_string(entry,NULL):NULL;
 }
 
-static int mock_close(void*opaque,int fd){
-	window_mock*state=opaque;
-	if(fd!=9){errno=EBADF;return -1;}
-	state->close_count++;
+static void put_int(ipcbus_writer*writer,const char*key,int64_t value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_int(writer,value);
+}
+
+static void put_bool(ipcbus_writer*writer,const char*key,bool value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_bool(writer,value);
+}
+
+static int answer_clipboard(gui_window_answer*answer,size_t copied,int error){
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	put_int(writer,"generation",(int64_t)test.clipboard_generation);
+	put_int(writer,"length",(int64_t)test.clipboard_length);
+	put_int(writer,"format",test.clipboard_owned?WINDOW_CLIPBOARD_FORMAT_UTF8:WINDOW_CLIPBOARD_FORMAT_NONE);
+	put_int(writer,"copied",(int64_t)copied);
+	put_bool(writer,"owned",test.clipboard_owned);
+	put_int(writer,"ownerWindow",test.clipboard_owned?17:WINDOW_UAPI_ID_AUTO);
+	put_int(writer,"ownerPid",test.clipboard_owned?42:0);
+	if(gui_window_answer_finish(answer)<0)return -1;
+	if(error){errno=error;return -1;}
 	return 0;
 }
 
-static int mock_create(window_mock*state,struct window_ioctl_create*request){
-	if(request->version!=WINDOW_ABI_VERSION){errno=EINVAL;return -1;}
-	state->created=true,request->id=17;
-	mock_info(state,request->width,request->height);
-	state->info.x=request->x,state->info.y=request->y;
-	state->info.border_width=request->border_width;
-	state->info.border_argb=request->border_argb;
-	state->info.opacity=request->opacity;
-	state->info.flags=request->flags;
-	return 0;
-}
-
-static int mock_resize(window_mock*state,struct window_ioctl_resize*request){
-	mock_sequence(state,'R');
-	if(state->fail_resize){state->fail_resize=false;errno=ENOMEM;return -1;}
-	mock_info(state,request->width,request->height);
-	return 0;
-}
-
-static int mock_desktop(
-	window_mock*state,unsigned long action,struct window_ioctl_desktop*desktop
-){
-	state->last_desktop=*desktop;
-	if(action==WINDOW_IOC_DESKTOP_CREATE){
-		desktop->id=desktop->id==WINDOW_UAPI_ID_AUTO?7:desktop->id;
-		desktop->generation=3,desktop->active=0;
-	}else if(action==WINDOW_IOC_DESKTOP_GET){
-		if(desktop->flags&WINDOW_DESKTOP_QUERY_BY_INDEX){
-			static const uint32_t ids[]={0,7,42};
-			if(desktop->id>=ARRAY_SIZE(ids)){errno=ENOENT;return -1;}
-			desktop->id=ids[desktop->id];
+static int hook_clipboard(const char*method,ipcbus_view args,gui_window_answer*answer){
+	ipcbus_shm_ref ref;
+	void*text;
+	size_t length;
+	if(!strcmp(method,"ClipboardSet")){
+		const void*data=ipcbus_view_blob(ipcbus_view_get(args,"text"),&length);
+		if(!data&&window_fake_arg_shm(args,"text",&ref,&text)){
+			length=(size_t)ref.size;
+			if(length>sizeof(test.clipboard))length=sizeof(test.clipboard);
+			memcpy(test.clipboard,text,length);
+			(void)ipcbus_shm_unmap(&ref,text);
+			test.clipboard_length=(size_t)ref.size;
+		}else{
+			if(length>sizeof(test.clipboard)){errno=EINVAL;return -1;}
+			if(length)memcpy(test.clipboard,data,length);
+			test.clipboard_length=length;
 		}
-		desktop->window_count=2,desktop->generation=4,desktop->active=1;
+		test.clipboard_owned=true,test.clipboard_generation++;
+		return answer_clipboard(answer,0,0);
 	}
-	return 0;
-}
-
-static int mock_clipboard_set(
-	window_mock*state,struct window_ioctl_clipboard_set*request
-){
-	if(request->version!=WINDOW_ABI_VERSION||request->selection!=WINDOW_SELECTION_CLIPBOARD||
-		request->format!=WINDOW_CLIPBOARD_FORMAT_UTF8||request->flags||request->generation||
-		request->length>sizeof(state->clipboard)||(request->length&&!request->data)){
-		errno=EINVAL;
-		return -1;
+	if(!strcmp(method,"ClipboardQuery"))return answer_clipboard(answer,0,0);
+	if(!test.clipboard_owned)return answer_clipboard(answer,0,ENODATA);
+	if(!window_fake_arg_shm(args,"text",&ref,&text))return answer_clipboard(answer,0,0);
+	if(ref.size<test.clipboard_length&&arg_int("truncate")!=1){
+		(void)ipcbus_shm_unmap(&ref,text);
+		return answer_clipboard(answer,0,ENOSPC);
 	}
-	if(request->length)memcpy(
-		state->clipboard,(const void*)(uintptr_t)request->data,(size_t)request->length
-	);
-	state->clipboard_length=(size_t)request->length;
-	state->clipboard_owned=true;
-	state->clipboard_generation++;
-	if(!state->clipboard_generation)state->clipboard_generation++;
-	request->generation=state->clipboard_generation;
-	return 0;
+	length=ref.size<test.clipboard_length?(size_t)ref.size:test.clipboard_length;
+	memcpy(text,test.clipboard,length);
+	(void)ipcbus_shm_unmap(&ref,text);
+	return answer_clipboard(answer,length,0);
 }
 
-static int mock_clipboard_query(
-	window_mock*state,struct window_ioctl_clipboard_status*status
-){
-	*status=(struct window_ioctl_clipboard_status){
-		.version=WINDOW_ABI_VERSION,
-		.selection=WINDOW_SELECTION_CLIPBOARD,
-		.format=state->clipboard_owned?WINDOW_CLIPBOARD_FORMAT_UTF8:WINDOW_CLIPBOARD_FORMAT_NONE,
-		.generation=state->clipboard_generation,
-		.length=state->clipboard_length,
-		.owner_window_id=state->clipboard_owned?17:WINDOW_UAPI_ID_AUTO,
-		.owner_pid=state->clipboard_owned?123:0,
-	};
-	if(state->clipboard_owned)status->flags=WINDOW_CLIPBOARD_STATUS_OWNED;
-	return 0;
+static int answer_manager(gui_window_answer*answer){
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	put_bool(writer,"claimed",test.manager);
+	put_int(writer,"generation",7);
+	put_int(writer,"windows",1);
+	put_int(writer,"focused",17);
+	put_int(writer,"pointerX",-3);
+	put_int(writer,"pointerY",12);
+	put_bool(writer,"pointerPlaced",true);
+	put_bool(writer,"pointerVisible",false);
+	return gui_window_answer_finish(answer);
 }
 
-static int mock_clipboard_read(
-	window_mock*state,struct window_ioctl_clipboard_read*request
-){
-	uint64_t expected=request->generation;
-	size_t copied;
-	request->format=state->clipboard_owned?WINDOW_CLIPBOARD_FORMAT_UTF8:WINDOW_CLIPBOARD_FORMAT_NONE;
-	request->generation=state->clipboard_generation;
-	request->length=state->clipboard_length;
-	request->copied=0;
-	if(!state->clipboard_owned){errno=ENODATA;return -1;}
-	if(expected&&expected!=state->clipboard_generation){errno=EAGAIN;return -1;}
-	if(!request->capacity)return 0;
-	if(request->capacity<state->clipboard_length&&!(request->flags&WINDOW_CLIPBOARD_READ_TRUNCATE)){
-		errno=ENOSPC;
-		return -1;
+static int answer_manager_window(gui_window_answer*answer){
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	put_int(writer,"index",0);
+	put_int(writer,"id",17);
+	put_int(writer,"desktop",2);
+	put_int(writer,"pid",42);
+	put_int(writer,"x",-5);
+	put_int(writer,"y",6);
+	put_int(writer,"z",3);
+	put_int(writer,"width",16);
+	put_int(writer,"height",8);
+	put_int(writer,"border",2);
+	put_int(writer,"format",WINDOW_FORMAT_ARGB8888);
+	put_int(writer,"opacity",220);
+	put_int(writer,"generation",7);
+	put_int(writer,"frame",9);
+	ipcbus_write_key(writer,"title");
+	ipcbus_write_string(writer,"Client");
+	put_bool(writer,"visible",true);
+	put_bool(writer,"focused",true);
+	put_bool(writer,"manager",false);
+	return gui_window_answer_finish(answer);
+}
+
+/* Snapshots and captures fill the caller's shared memory with 0x5a. */
+static int hook_manager(const char*method,ipcbus_view args,gui_window_answer*answer){
+	if(!strcmp(method,"ManagerClaim")){test.manager=true;return answer_manager(answer);}
+	if(!strcmp(method,"ManagerRelease")){test.manager=false;return 0;}
+	if(!strcmp(method,"ManagerStatus"))return answer_manager(answer);
+	if(!strcmp(method,"ManagerWindow"))return answer_manager_window(answer);
+	if(!strcmp(method,"ManagerAction"))return 0;
+	if(!strcmp(method,"ManagerSnapshot")||!strcmp(method,"ManagerCapture")){
+		bool snapshot=!strcmp(method,"ManagerSnapshot");
+		uint32_t width=snapshot?(uint32_t)arg_int("width"):10,height=snapshot?(uint32_t)arg_int("height"):4;
+		size_t size=(size_t)width*height*4U;
+		ipcbus_writer*writer;
+		ipcbus_shm_ref ref;
+		void*pixels;
+		bool shared=window_fake_arg_shm(args,"pixels",&ref,&pixels);
+		if(snapshot&&!shared){errno=EINVAL;return -1;}
+		if(shared){
+			if(ref.size<size){(void)ipcbus_shm_unmap(&ref,pixels);errno=ENOSPC;return -1;}
+			memset(pixels,0x5a,size);
+			(void)ipcbus_shm_unmap(&ref,pixels);
+		}
+		writer=gui_window_answer_begin(answer);
+		if(!snapshot){
+			put_int(writer,"width",width);
+			put_int(writer,"height",height);
+		}
+		put_int(writer,"stride",width*4U);
+		if(shared)put_int(writer,"copied",(int64_t)size);
+		if(snapshot){
+			put_int(writer,"frame",31);
+			put_int(writer,"generation",7);
+		}
+		return gui_window_answer_finish(answer);
 	}
-	copied=request->capacity<state->clipboard_length?(size_t)request->capacity:state->clipboard_length;
-	if(copied)memcpy((void*)(uintptr_t)request->data,state->clipboard,copied);
-	request->copied=copied;
-	return 0;
+	return WINDOW_FAKE_UNHANDLED;
 }
 
-static int mock_accessibility_set(
-	window_mock*state,struct window_ioctl_accessibility_set*request
-){
-	if(request->version!=WINDOW_ABI_VERSION||request->node_count>4||
-		request->text_length>sizeof(state->accessibility_text)){errno=EINVAL;return -1;}
-	if(request->node_count)memcpy(
-		state->accessibility_nodes,(const void*)(uintptr_t)request->nodes,
-		request->node_count*sizeof(state->accessibility_nodes[0])
-	);
-	if(request->text_length)memcpy(
-		state->accessibility_text,(const void*)(uintptr_t)request->text,request->text_length
-	);
-	state->accessibility_node_count=request->node_count;
-	state->accessibility_text_length=request->text_length;
-	state->accessibility_snapshot_generation++;
-	if(!state->accessibility_snapshot_generation)state->accessibility_snapshot_generation++;
-	state->accessibility_generation++;
-	if(!state->accessibility_generation)state->accessibility_generation++;
-	request->generation=state->accessibility_snapshot_generation;
-	return 0;
+static int answer_accessibility_owner(gui_window_answer*answer){
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	put_bool(writer,"claimed",test.accessibility_owner);
+	put_int(writer,"generation",5);
+	put_int(writer,"windows",1);
+	return gui_window_answer_finish(answer);
 }
 
-static int mock_accessibility_window(
-	window_mock*state,struct window_ioctl_accessibility_window*request
-){
-	bool by_id=(request->flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0;
-	if(request->version!=WINDOW_ABI_VERSION||(!by_id&&request->index>0)||
-		(by_id&&request->id!=17)){errno=ENOENT;return -1;}
-	if(request->generation&&request->generation!=state->accessibility_generation){errno=EAGAIN;return -1;}
-	request->index=0,request->id=17,request->owner_pid=123;
-	request->generation=state->accessibility_generation;
-	request->snapshot_generation=state->accessibility_snapshot_generation;
-	request->node_count=state->accessibility_node_count;
-	request->text_length=state->accessibility_text_length;
-	return 0;
-}
-
-static int mock_accessibility_read(
-	window_mock*state,struct window_ioctl_accessibility_read*request
-){
-	bool by_id=(request->flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0;
-	uint64_t expected=request->generation;
-	if(request->version!=WINDOW_ABI_VERSION||!by_id||request->id!=17){errno=ENOENT;return -1;}
-	request->node_count=state->accessibility_node_count;
-	request->text_length=state->accessibility_text_length;
-	request->generation=state->accessibility_snapshot_generation;
-	if(expected!=state->accessibility_snapshot_generation){errno=EAGAIN;return -1;}
-	if(request->node_capacity<request->node_count||request->text_capacity<request->text_length){
-		errno=ENOSPC;
-		return -1;
-	}
-	if(request->node_count)memcpy(
-		(void*)(uintptr_t)request->nodes,state->accessibility_nodes,
-		request->node_count*sizeof(state->accessibility_nodes[0])
-	);
-	if(request->text_length)memcpy(
-		(void*)(uintptr_t)request->text,state->accessibility_text,request->text_length
-	);
-	return 0;
-}
-
-static int mock_ioctl(
-	void*opaque,int fd,unsigned long action,void*value
-){
-	window_mock*state=opaque;
-	if(fd!=9){errno=EBADF;return -1;}
-	state->last_action=action;
-	switch(action){
-		case WINDOW_IOC_GET_CAPS:
-			*(struct window_ioctl_caps*)value=(struct window_ioctl_caps){
-				.version=WINDOW_ABI_VERSION,
-				.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
-						WINDOW_FEATURE_BORDER|WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
-						WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
-						WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY|
-						WINDOW_FEATURE_MANAGER_SNAPSHOT|WINDOW_FEATURE_MANAGER_CAPTURE|
-						WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
-				.output_index=WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
-				.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
-				.width=1920,
-				.height=1080,
-				.preferred_format=WINDOW_FORMAT_ARGB8888,
-			};
-		return 0;
-	case WINDOW_IOC_CREATE:return mock_create(state,value);
-	case WINDOW_IOC_DESTROY:mock_sequence(state,'D');state->created=false;return 0;
-	case WINDOW_IOC_GET_INFO:
-		if(!state->created){errno=ENODEV;return -1;}
-		*(struct window_ioctl_info*)value=state->info;
-		return 0;
-	case WINDOW_IOC_MOVE:
-		state->last_position=*(struct window_ioctl_position*)value;
-		state->info.x=state->last_position.x,state->info.y=state->last_position.y;
-		return 0;
-	case WINDOW_IOC_RESIZE:return mock_resize(state,value);
-	case WINDOW_IOC_SET_BORDER:
-		state->last_border=*(struct window_ioctl_border*)value;
-		state->info.border_width=state->last_border.width;
-		state->info.border_argb=state->last_border.argb;
-		return 0;
-	case WINDOW_IOC_SET_VISIBLE:
-	case WINDOW_IOC_SET_OPACITY:
-	case WINDOW_IOC_RESTACK:
-		state->last_value=*(struct window_ioctl_value*)value;
-		return 0;
-	case WINDOW_IOC_DAMAGE:
-		state->last_damage=*(struct window_ioctl_damage*)value;
-		if(state->resize_before_damage){
-			state->resize_before_damage=false;
-			mock_info(state,512,6);
+static int hook_accessibility(const char*method,ipcbus_view args,gui_window_answer*answer){
+	ipcbus_writer*writer;
+	if(!strcmp(method,"AccessibilitySet")){
+		size_t node_bytes=0,text_length=0;
+		const void*nodes=ipcbus_view_blob(ipcbus_view_get(args,"nodes"),&node_bytes);
+		const void*text=ipcbus_view_blob(ipcbus_view_get(args,"text"),&text_length);
+		if(node_bytes%sizeof(test.nodes[0])||node_bytes>sizeof(test.nodes)||text_length>sizeof(test.text)){
 			errno=EINVAL;
 			return -1;
 		}
-		if(state->fail_damage){
-			state->fail_damage=false;
-			errno=EINVAL;
-			return -1;
+		if(node_bytes)memcpy(test.nodes,nodes,node_bytes);
+		if(text_length)memcpy(test.text,text,text_length);
+		test.node_count=node_bytes/sizeof(test.nodes[0]),test.text_length=text_length;
+		writer=gui_window_answer_begin(answer);
+		put_int(writer,"generation",(int64_t)++test.snapshot_generation);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"AccessibilityClaim")){test.accessibility_owner=true;return answer_accessibility_owner(answer);}
+	if(!strcmp(method,"AccessibilityRelease")){test.accessibility_owner=false;return 0;}
+	if(!strcmp(method,"AccessibilityStatus"))return answer_accessibility_owner(answer);
+	if(!strcmp(method,"AccessibilityWindow")){
+		writer=gui_window_answer_begin(answer);
+		put_int(writer,"index",0);
+		put_int(writer,"id",17);
+		put_int(writer,"pid",42);
+		put_int(writer,"generation",5);
+		put_int(writer,"snapshotGeneration",(int64_t)test.snapshot_generation);
+		put_int(writer,"nodes",(int64_t)test.node_count);
+		put_int(writer,"textLength",(int64_t)test.text_length);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"AccessibilityRead")){
+		ipcbus_shm_ref node_ref,text_ref;
+		void*nodes=NULL,*text=NULL;
+		int error=0;
+		if(!window_fake_arg_shm(args,"nodes",&node_ref,&nodes))node_ref.size=0;
+		if(!window_fake_arg_shm(args,"text",&text_ref,&text))text_ref.size=0;
+		if((uint64_t)arg_int("generation")!=test.snapshot_generation)error=EAGAIN;
+		else if(node_ref.size<test.node_count*sizeof(test.nodes[0])||text_ref.size<test.text_length)error=ENOSPC;
+		else{
+			if(test.node_count)memcpy(nodes,test.nodes,test.node_count*sizeof(test.nodes[0]));
+			if(test.text_length)memcpy(text,test.text,test.text_length);
 		}
+		if(nodes)(void)ipcbus_shm_unmap(&node_ref,nodes);
+		if(text)(void)ipcbus_shm_unmap(&text_ref,text);
+		writer=gui_window_answer_begin(answer);
+		put_int(writer,"id",17);
+		put_int(writer,"generation",(int64_t)test.snapshot_generation);
+		put_int(writer,"nodeCount",(int64_t)test.node_count);
+		put_int(writer,"textLength",(int64_t)test.text_length);
+		if(gui_window_answer_finish(answer)<0)return -1;
+		if(error){errno=error;return -1;}
 		return 0;
-	case WINDOW_IOC_PRESENT:
-		((struct window_ioctl_present*)value)->frame=++state->next_frame;
-		return 0;
-	case WINDOW_IOC_DESKTOP_CREATE:
-	case WINDOW_IOC_DESKTOP_DESTROY:
-	case WINDOW_IOC_DESKTOP_GET:
-	case WINDOW_IOC_DESKTOP_ACTIVATE:
-		case WINDOW_IOC_SET_DESKTOP:return mock_desktop(state,action,value);
-		case WINDOW_IOC_SET_TITLE:
-			strncpy(state->title,((struct window_ioctl_title*)value)->title,sizeof(state->title)-1);
-			return 0;
-		case WINDOW_IOC_MANAGER_CLAIM:{
-			struct window_ioctl_manager*manager=value;
-			state->manager=true;
-			*manager=(struct window_ioctl_manager){
-				.version=WINDOW_ABI_VERSION,
-				.flags=WINDOW_MANAGER_CLAIMED,
-				.generation=12,
-				.window_count=3,
-				.focused_id=19,
-			};
-			return 0;
-		}
-		case WINDOW_IOC_MANAGER_RELEASE:state->manager=false;return 0;
-		case WINDOW_IOC_MANAGER_STATUS:
-			*(struct window_ioctl_manager*)value=(struct window_ioctl_manager){
-				.version=WINDOW_ABI_VERSION,
-				.flags=state->manager?WINDOW_MANAGER_CLAIMED:0,
-				.generation=13,
-				.window_count=3,
-				.focused_id=19,
-			};
-			return 0;
-		case WINDOW_IOC_MANAGER_WINDOW:{
-			struct window_ioctl_window*window=value;
-			bool by_id=(window->flags&WINDOW_QUERY_BY_ID)!=0;
-			*window=(struct window_ioctl_window){
-				.version=WINDOW_ABI_VERSION,
-				.flags=WINDOW_STATE_VISIBLE,
-				.index=by_id?2:window->index,
-				.id=by_id?window->id:41,
-				.desktop_id=7,
-				.owner_pid=123,
-				.width=800,
-				.height=600,
-				.x=20,
-				.y=30,
-				.generation=13,
-			};
-			strcpy(window->title,"Editor");
-			return 0;
-		}
-			case WINDOW_IOC_MANAGER_ACTION:
-				state->last_manager_action=*(struct window_ioctl_manager_action*)value;
-				return 0;
-			case WINDOW_IOC_MANAGER_SNAPSHOT:{
-				struct window_ioctl_manager_snapshot*snapshot=value;
-				size_t size=(size_t)snapshot->width*snapshot->height*4U;
-				state->last_manager_snapshot=*snapshot;
-				if(snapshot->format!=WINDOW_FORMAT_BGRA8888||snapshot->capacity<size){errno=EINVAL;return -1;}
-				memset((void*)(uintptr_t)snapshot->data,0x5a,size);
-				snapshot->stride=snapshot->width*4U;
-				snapshot->copied=size;
-				snapshot->frame=91;
-				snapshot->generation=13;
-				return 0;
-			}
-			case WINDOW_IOC_MANAGER_CAPTURE:{
-				/* A 3x2 output whose rows are padded to 16 bytes. */
-				struct window_ioctl_manager_capture*capture=value;
-				if(capture->format!=WINDOW_FORMAT_BGRA8888){errno=ENOTSUP;return -1;}
-				capture->width=3;
-				capture->height=2;
-				capture->stride=16;
-				if(!capture->data)return 0;
-				if(capture->capacity<32U){errno=ENOSPC;return -1;}
-				memset((void*)(uintptr_t)capture->data,0x6b,32);
-				capture->copied=32;
-				return 0;
-			}
-			case WINDOW_IOC_CLIPBOARD_SET:return mock_clipboard_set(state,value);
-			case WINDOW_IOC_CLIPBOARD_QUERY:return mock_clipboard_query(state,value);
-			case WINDOW_IOC_CLIPBOARD_READ:return mock_clipboard_read(state,value);
-			case WINDOW_IOC_ACCESSIBILITY_SET:return mock_accessibility_set(state,value);
-			case WINDOW_IOC_ACCESSIBILITY_CLAIM:{
-				struct window_ioctl_accessibility_owner*owner=value;
-				state->accessibility_owner=true;
-				*owner=(struct window_ioctl_accessibility_owner){
-					.version=WINDOW_ABI_VERSION,
-					.flags=WINDOW_ACCESSIBILITY_OWNER_CLAIMED,
-					.generation=state->accessibility_generation,
-					.window_count=1,
-				};
-				return 0;
-			}
-			case WINDOW_IOC_ACCESSIBILITY_RELEASE:state->accessibility_owner=false;return 0;
-			case WINDOW_IOC_ACCESSIBILITY_STATUS:{
-				struct window_ioctl_accessibility_owner*owner=value;
-				*owner=(struct window_ioctl_accessibility_owner){
-					.version=WINDOW_ABI_VERSION,
-					.flags=state->accessibility_owner?WINDOW_ACCESSIBILITY_OWNER_CLAIMED:0,
-					.generation=state->accessibility_generation,
-					.window_count=1,
-				};
-				return 0;
-			}
-			case WINDOW_IOC_ACCESSIBILITY_WINDOW:return mock_accessibility_window(state,value);
-			case WINDOW_IOC_ACCESSIBILITY_READ:return mock_accessibility_read(state,value);
-			case WINDOW_IOC_ACCESSIBILITY_ACTION:
-				state->last_accessibility_action=*(struct window_ioctl_accessibility_action*)value;
-				return 0;
-		default:errno=ENOTTY;return -1;
 	}
+	if(!strcmp(method,"AccessibilityAction"))return 0;
+	return WINDOW_FAKE_UNHANDLED;
 }
 
-static void*mock_map(void*opaque,int fd,size_t length){
-	window_mock*state=opaque;
-	state->map_attempt_count++;
-	if(state->resize_before_map){
-		state->resize_before_map=false;
-		mock_info(state,512,8);
-	}
-	if(fd!=9||length!=state->info.map_size||length>sizeof(state->pixels)){
-		errno=EINVAL;
-		return MAP_FAILED;
-	}
-	state->map_count++;
-	state->mapped_length=length;
-	mock_sequence(state,'M');
-	return state->pixels;
+static int answer_desktop(gui_window_answer*answer,uint32_t id){
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	put_int(writer,"id",id);
+	put_int(writer,"windows",3);
+	put_int(writer,"generation",8);
+	put_bool(writer,"active",id==2);
+	return gui_window_answer_finish(answer);
 }
 
-static int mock_unmap(void*opaque,void*address,size_t length){
-	window_mock*state=opaque;
-	if(address!=state->pixels||length!=state->mapped_length){errno=EINVAL;return -1;}
-	state->unmap_count++;
-	state->mapped_length=0;
-	mock_sequence(state,'U');
-	return 0;
+/* Every call is recorded; the ones the fake does not know are answered here. */
+static int test_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	int r;
+	(void)fake;
+	ipcbus_value_free(test.args);
+	test.args=ipcbus_value_from_view(args);
+	strncpy(test.method,method,sizeof(test.method)-1);
+	if(!strncmp(method,"Clipboard",9))return hook_clipboard(method,args,answer);
+	if((r=hook_manager(method,args,answer))!=WINDOW_FAKE_UNHANDLED)return r;
+	if((r=hook_accessibility(method,args,answer))!=WINDOW_FAKE_UNHANDLED)return r;
+	if(!strcmp(method,"DesktopCreate")||!strcmp(method,"DesktopGet"))
+		return answer_desktop(answer,arg_has("index")?(uint32_t)arg_int("index")+1U:(uint32_t)arg_int("id"));
+	if(!strcmp(method,"DesktopDestroy")||!strcmp(method,"DesktopActivate")||!strcmp(method,"SetDesktop"))return 0;
+	if(!strcmp(method,"BootLogo"))return 0;
+	return WINDOW_FAKE_UNHANDLED;
 }
 
-static ssize_t mock_read(void*opaque,int fd,void*buffer,size_t length){
-	window_mock*state=opaque;
-	size_t available,done;
-	if(fd!=9){errno=EBADF;return -1;}
-	if(state->read_interrupt){state->read_interrupt=false;errno=EINTR;return -1;}
-	if(state->read_paused){state->read_paused=false;errno=EAGAIN;return -1;}
-	if(state->event_offset>=sizeof(struct window_event)){errno=EAGAIN;return -1;}
-	available=sizeof(struct window_event)-state->event_offset;
-	done=length<available?length:available;
-	if(state->event_limit&&done>state->event_limit)done=state->event_limit;
-	memcpy(buffer,state->event_bytes+state->event_offset,done);
-	state->event_offset+=done;
-	if(state->read_pause){state->read_pause=false,state->read_paused=true;}
-	return (ssize_t)done;
-}
-
-static int mock_wait(void*opaque,int fd,int timeout_ms){
-	window_mock*state=opaque;
-	(void)timeout_ms;
-	if(fd!=9){errno=EBADF;return -1;}
-	return state->event_offset<sizeof(struct window_event)?1:0;
-}
-
-static const gui_window_client_ops mock_ops={
-	.open=mock_open,
-	.close=mock_close,
-	.ioctl=mock_ioctl,
-	.map=mock_map,
-	.unmap=mock_unmap,
-	.read=mock_read,
-	.wait=mock_wait,
-};
-
-static void mock_event(const struct window_event*event,size_t limit,bool interrupt,bool pause){
-	memcpy(mock.event_bytes,event,sizeof(*event));
-	mock.event_offset=0,mock.event_limit=limit;
-	mock.read_interrupt=interrupt,mock.read_pause=pause,mock.read_paused=false;
+static void test_reset(void){
+	window_fake_fini(&test.output);
+	ipcbus_value_free(test.args);
+	memset(&test,0,sizeof(test));
+	window_fake_init(&test.output,800,600);
+	test.output.caps.features|=WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_CLIPBOARD|
+		WINDOW_FEATURE_ACCESSIBILITY|WINDOW_FEATURE_MANAGER_SNAPSHOT|WINDOW_FEATURE_MANAGER_CAPTURE|
+		WINDOW_FEATURE_PHYSICAL_SIZE;
+	test.output.caps.output_index=WINDOW_CLIENT_HIGH_OUTPUT_INDEX;
+	test.output.caps.dpi_x=160,test.output.caps.dpi_y=161;
+	test.output.hook=test_hook;
+	test.clipboard_generation=1;
+	test.snapshot_generation=1;
 }
 
 static void test_open_create(gui_window_client*client){
@@ -518,375 +312,318 @@ static void test_open_create(gui_window_client*client){
 		.opacity=220,
 		.cookie=11,
 	};
-	uint32_t id=0;
-	unsigned opens=mock.open_count;
+	uint32_t id=0,dpi=0;
 	errno=0;
-	check(gui_window_client_open(client,UINT32_MAX,true)<0&&errno==ERANGE&&mock.open_count==opens,
+	check(gui_window_client_open(client,UINT32_MAX)<0&&errno==ERANGE&&!test.output.opens,
 		"window client reserves the all-ones output index as an internal sentinel");
-	check(gui_window_client_open(client,WINDOW_CLIENT_HIGH_OUTPUT_INDEX,true)==0&&mock.open_count==opens+1&&
-		!strcmp(mock.path,"/dev/window49")&&(mock.open_flags&O_NONBLOCK)&&
-		client->caps_valid&&client->caps.output_index==WINDOW_CLIENT_HIGH_OUTPUT_INDEX,
-		"window client opens a nonblocking high-index output and validates capabilities");
+	check(gui_window_client_open(client,WINDOW_CLIENT_HIGH_OUTPUT_INDEX)==0&&test.output.opens==1&&
+		!strcmp(test.output.path,"/kernel/window/49")&&gui_window_client_is_open(client)&&
+		client->id==1&&client->caps_valid&&client->caps.output_index==WINDOW_CLIENT_HIGH_OUTPUT_INDEX&&
+		test.output.listener==client,
+		"window client opens a high-index output's object and hears its events before it has a client");
+	check(gui_window_caps_dpi(&client->caps,&dpi)==0&&dpi==161,
+		"window client averages the output's physical density");
+	errno=0;
+	check(gui_window_client_open(client,0)<0&&errno==EBUSY,"an open window client refuses a second output");
 	check(gui_window_client_create(client,&options,&id)==0&&id==17&&
-		client->created&&client->info_valid&&client->info.width==16&&
-		client->info.flags==(WINDOW_CREATE_VISIBLE|WINDOW_CREATE_NO_KEYBOARD_FOCUS),
-		"window client creates a surface and caches authoritative info");
-	check(gui_window_client_map(client)==0&&gui_window_client_pixels(client)==mock.pixels&&
-		gui_window_client_mapping_size(client)==4096,
-		"window client maps the complete page-rounded staging buffer");
+		client->created&&client->info_valid&&client->info.width==16&&client->info.x==20&&
+		client->info.flags==(WINDOW_CREATE_VISIBLE|WINDOW_CREATE_NO_KEYBOARD_FOCUS)&&
+		client->info.border_width==2&&client->info.opacity==220&&client->buffer.fd>=0&&
+		client->buffer.writable&&client->buffer.size==4096,
+		"window client creates a surface, keeps its shared buffer and caches authoritative info");
+	check(gui_window_client_map(client)==0&&gui_window_client_pixels(client)==test.output.pixels&&
+		gui_window_client_mapping_size(client)==4096&&test.output.maps==1&&!test.output.buffers,
+		"window client maps the buffer its creation shared without asking again");
+	errno=0;
+	check(gui_window_client_create(client,&options,&id)<0&&errno==EBUSY,"a client holds one window");
 }
 
 static void test_resize(gui_window_client*client){
-	size_t old_size=client->mapping_size;
-	unsigned attempts;
-	mock.sequence_length=0,mock.sequence[0]='\0',mock.fail_resize=true;
+	unsigned maps=test.output.maps,unmaps=test.output.unmaps;
+	test.output.fail_method="Resize",test.output.fail_errno=ENOMEM;
 	errno=0;
-	check(gui_window_client_resize(client,32,8,21)<0&&errno==ENOMEM&&
-		!strcmp(mock.sequence,"URM")&&client->mapping==mock.pixels&&
-		client->mapping_size==old_size,
-		"failed resize restores the previous mapping after unmap");
-	mock.sequence_length=0,mock.sequence[0]='\0';
-	check(gui_window_client_resize(client,1024,8,22)==0&&
-		!strcmp(mock.sequence,"URM")&&client->info.width==1024&&
-		client->mapping_size==32768,
-		"successful resize unmaps, refreshes info, and maps the new size");
-	mock.sequence_length=0,mock.sequence[0]='\0';
-	check(gui_window_client_remap(client)==0&&!strcmp(mock.sequence,"UM")&&
-		client->mapping_size==32768,"explicit remap replaces the active mapping");
-	check(gui_window_client_unmap(client)==0,"external resize race fixture releases the current mapping");
-	attempts=mock.map_attempt_count;
-	mock.resize_before_map=true;
-	check(gui_window_client_map(client)==0&&mock.map_attempt_count==attempts+2&&
-		client->info.width==512&&client->mapping_size==16384,
-		"mapping refreshes stale geometry when an external resize wins the mmap race");
+	check(gui_window_client_resize(client,32,8,21)<0&&errno==ENOMEM&&client->mapping==test.output.pixels&&
+		test.output.unmaps==unmaps,
+		"failed resize keeps the current mapping");
+	check(gui_window_client_resize(client,1024,8,22)==0&&client->info.width==1024&&
+		client->mapping_size==32768&&test.output.unmaps==unmaps+1&&test.output.maps==maps+1&&
+		test.output.resizes==1,
+		"successful resize maps the new buffer the answer shared");
+	check(gui_window_client_remap(client)==0&&test.output.buffers==1&&client->mapping_size==32768,
+		"explicit remap asks for the current buffer");
+	window_fake_set_size(&test.output,512,8);
+	check(gui_window_client_sync_mapping(client)==0&&client->info.width==512&&test.output.buffers==2,
+		"a geometry change seen before its configure replaces the buffer");
 }
 
 static void test_controls(gui_window_client*client){
 	uint64_t frame=0;
-	struct window_ioctl_desktop desktop;
-	check(gui_window_client_damage(client,&(gui_rect){2,3,4,5},31)==0&&
-		mock.last_damage.x==2&&mock.last_damage.y==3&&mock.last_damage.width==4&&
-		mock.last_damage.height==5&&mock.last_damage.cookie==31,
-		"damage wrapper sends a bounded rectangle and cookie");
-	check(gui_window_client_present(client,true,32,&frame)==0&&frame==1,
-		"present returns the compositor frame number");
-	check(gui_window_client_move(client,-5,9,33)==0&&mock.last_position.x==-5&&
-		mock.last_position.y==9&&mock.last_position.cookie==33,
-		"move wrapper preserves signed coordinates and cookie");
-	check(gui_window_client_set_border(client,3,0xff445566,34)==0&&
-		mock.last_border.width==3&&mock.last_border.argb==0xff445566,
-		"border wrapper forwards width and ARGB color");
-	check(gui_window_client_set_visible(client,false,35)==0&&
-		mock.last_action==WINDOW_IOC_SET_VISIBLE&&!mock.last_value.value,
-		"visibility wrapper forwards a boolean value");
-	check(gui_window_client_set_opacity(client,127,36)==0&&
-		mock.last_action==WINDOW_IOC_SET_OPACITY&&mock.last_value.value==127,
-		"opacity wrapper forwards the complete 8-bit range");
-	check(gui_window_client_restack(client,WINDOW_RESTACK_RAISE,37)==0&&
-		mock.last_action==WINDOW_IOC_RESTACK&&mock.last_value.value==WINDOW_RESTACK_RAISE,
-		"restack wrapper validates and forwards its operation");
-	check(gui_window_client_desktop_create(client,WINDOW_UAPI_ID_AUTO,&desktop)==0&&desktop.id==7&&
-		gui_window_client_desktop_get(client,desktop.id,&desktop)==0&&desktop.window_count==2&&desktop.active,
-		"desktop create and query return versioned desktop state");
-	check(gui_window_client_desktop_get_index(client,2,&desktop)==0&&desktop.id==42&&
-		mock.last_desktop.flags==WINDOW_DESKTOP_QUERY_BY_INDEX&&mock.last_desktop.id==2,
-		"desktop index query returns the enumerated desktop identifier");
-	check(gui_window_client_desktop_get_index(client,3,&desktop)<0&&errno==ENOENT,
-		"desktop index query reports the end of the compositor registry");
-	check(gui_window_client_desktop_activate(client,desktop.id)==0&&
-		gui_window_client_set_desktop(client,desktop.id)==0&&
-		gui_window_client_desktop_destroy(client,desktop.id)==0,
-		"desktop activation, window assignment, and destruction are wrapped");
+	char long_title[WINDOW_TITLE_MAX+1];
+	check(gui_window_client_move(client,-4,9,30)==0&&client->info_valid==false&&
+		test.output.info.x==-4&&test.output.info.y==9,"move sends the position");
+	check(gui_window_client_set_border(client,3,0xff00ff00,31)==0&&test.output.info.border_width==3&&
+		test.output.info.border_argb==0xff00ff00,"set border sends width and colour");
+	check(gui_window_client_set_visible(client,false,32)==0&&!(test.output.info.flags&WINDOW_CREATE_VISIBLE),
+		"set visible sends the flag");
+	check(gui_window_client_set_opacity(client,90,33)==0&&test.output.info.opacity==90,"set opacity sends the value");
+	errno=0;
+	check(gui_window_client_restack(client,9,34)<0&&errno==EINVAL&&
+		gui_window_client_restack(client,WINDOW_RESTACK_RAISE,35)==0&&test.output.restacks==1,
+		"restack validates and sends its direction");
+	check(gui_window_client_set_title(client,"Client")==0&&!strcmp(test.output.title,"Client"),"title is sent");
+	memset(long_title,'x',sizeof(long_title)-1),long_title[sizeof(long_title)-1]=0;
+	errno=0;
+	check(gui_window_client_set_title(client,long_title)<0&&errno==ENAMETOOLONG,"long titles are refused");
+	check(gui_window_client_damage(client,&(gui_rect){1,2,3,4},36)==0&&!test.output.last_damage_full&&
+		test.output.last_damage.x==1&&test.output.last_damage.height==4&&
+		gui_window_client_damage(client,NULL,37)==0&&test.output.last_damage_full,
+		"damage sends a rectangle, or none for the whole window");
+	errno=0;
+	check(gui_window_client_damage(client,&(gui_rect){-1,0,1,1},38)<0&&errno==EINVAL,
+		"damage refuses a rectangle outside the window");
+	check(gui_window_client_present(client,true,39,&frame)==0&&frame==test.output.presents&&
+		test.output.last_present_full,"present answers its frame");
+	check(gui_window_client_boot_logo(client,WINDOW_BOOT_LOGO_EXIT,5,6,64)==0&&!strcmp(test.method,"BootLogo")&&
+		arg_int("exit")==1&&arg_int("x")==5&&arg_int("size")==64&&!arg_has("done"),
+		"boot logo hand-over names what it asks for");
 }
 
 static void test_external_resize_after_map(gui_window_client*client){
-	uint64_t frame=0;
-	uint64_t frames=mock.next_frame;
-	unsigned unmaps=mock.unmap_count;
-	mock.fail_damage=true;
+	window_fake_set_size(&test.output,256,8);
+	test.output.fail_method="Damage",test.output.fail_errno=EINVAL;
 	errno=0;
-	check(gui_window_client_damage(client,&(gui_rect){0,0,512,8},29)<0&&
-		errno==EINVAL&&!client->mapping_stale,
-		"damage preserves EINVAL when the authoritative buffer is unchanged");
-	mock.resize_before_damage=true;
+	check(gui_window_client_damage(client,&(gui_rect){500,0,1,1},40)<0&&errno==EAGAIN&&client->mapping_stale,
+		"damage that finds the window shrunk marks the mapping stale");
 	errno=0;
-	check(gui_window_client_damage(client,&(gui_rect){0,0,512,8},30)<0&&
-		errno==EAGAIN&&client->mapping_stale,
-		"damage reports an external resize that replaced an already mapped buffer");
-	errno=0;
-	check(gui_window_client_present(client,false,30,&frame)<0&&errno==EAGAIN&&
-		mock.next_frame==frames,
-		"present never submits a buffer made stale by an external resize");
-	check(gui_window_client_remap(client)==0&&mock.unmap_count==unmaps+1&&
-		!client->mapping_stale&&client->info.height==6&&client->mapping_size==12288,
-		"remapping adopts the replacement buffer after an external resize");
+	check(gui_window_client_present(client,false,41,NULL)<0&&errno==EAGAIN,"a stale mapping presents nothing");
+	check(gui_window_client_remap(client)==0&&!client->mapping_stale&&client->info.width==256,
+		"remap recovers from the external resize");
+}
+
+static void test_desktops(gui_window_client*client){
+	gui_window_desktop desktop={0};
+	check(gui_window_client_desktop_create(client,2,&desktop)==0&&desktop.id==2&&desktop.active&&
+		desktop.window_count==3&&desktop.generation==8,"desktop creation answers the desktop");
+	check(gui_window_client_desktop_get_index(client,4,&desktop)==0&&arg_int("index")==4&&!arg_has("id")&&
+		desktop.id==5&&!desktop.active,"desktop lookup by place names the index");
+	check(gui_window_client_desktop_activate(client,5)==0&&!strcmp(test.method,"DesktopActivate")&&
+		arg_int("id")==5,"desktop activation names the desktop");
+	check(gui_window_client_set_desktop(client,5)==0&&arg_int("desktop")==5,"a window moves to a desktop");
 }
 
 static void test_clipboard(gui_window_client*client){
-	static const char text[]="clipboard \xe2\x82\xac";
-	struct window_ioctl_clipboard_status status;
-	struct window_ioctl_clipboard_read read;
-	char truncated[5]={0};
-	char complete[sizeof(text)]={0};
-	char unchanged[4]={'k','e','e','p'};
+	gui_window_clipboard_status status;
+	gui_window_clipboard_read read;
 	uint64_t generation=0;
-	check(
-		gui_window_client_clipboard_set_text(client,text,sizeof(text)-1,&generation)==0&&generation==2&&
-		gui_window_client_clipboard_query(client,&status)==0&&
-		status.flags==WINDOW_CLIPBOARD_STATUS_OWNED&&status.format==WINDOW_CLIPBOARD_FORMAT_UTF8&&
-		status.generation==generation&&status.length==sizeof(text)-1&&
-		status.owner_window_id==17&&status.owner_pid==123,
-		"clipboard wrappers set UTF-8 text and return authoritative ownership metadata"
-	);
-	check(
-		gui_window_client_clipboard_read_text(client,0,NULL,0,false,&read)==0&&
-		read.generation==generation&&read.length==sizeof(text)-1&&!read.copied,
-		"clipboard read wrapper supports a zero-capacity metadata probe"
-	);
+	char text[8]={0},*large;
+	check(gui_window_client_clipboard_set_text(client,"copy",4,&generation)==0&&generation==2&&
+		test.clipboard_length==4&&!memcmp(test.clipboard,"copy",4),"clipboard text is sent in the message");
+	check(gui_window_client_clipboard_query(client,&status)==0&&status.flags==WINDOW_CLIPBOARD_STATUS_OWNED&&
+		status.length==4&&status.owner_window_id==17&&status.owner_pid==42,"clipboard status is read");
+	check(gui_window_client_clipboard_read_text(client,2,text,sizeof(text),false,&read)==0&&
+		read.copied==4&&!memcmp(text,"copy",4),"clipboard text comes back through shared memory");
 	errno=0;
-	check(
-		gui_window_client_clipboard_read_text(
-			client,generation,unchanged,sizeof(unchanged),false,&read
-		)<0&&errno==ENOSPC&&!read.copied&&!memcmp(unchanged,"keep",sizeof(unchanged)),
-		"clipboard read wrapper preserves the destination on an unrequested truncation"
-	);
-	check(
-		gui_window_client_clipboard_read_text(
-			client,generation,truncated,sizeof(truncated),true,&read
-		)==0&&read.copied==sizeof(truncated)&&read.length==sizeof(text)-1&&
-		!memcmp(truncated,text,sizeof(truncated)),
-		"clipboard read wrapper explicitly requests and reports a bounded truncation"
-	);
-	check(
-		gui_window_client_clipboard_read_text(
-			client,generation,complete,sizeof(text)-1,false,&read
-		)==0&&read.copied==sizeof(text)-1&&!memcmp(complete,text,sizeof(text)-1),
-		"clipboard read wrapper retrieves the complete immutable UTF-8 selection"
-	);
+	check(gui_window_client_clipboard_read_text(client,2,text,2,false,&read)<0&&errno==ENOSPC&&
+		read.length==4&&!read.copied,"a short read fails with the length to retry with");
+	check(gui_window_client_clipboard_read_text(client,2,text,2,true,&read)==0&&read.copied==2,
+		"a truncating read copies what fits");
+	if((large=malloc(70000))){
+		memset(large,'a',70000);
+		check(gui_window_client_clipboard_set_text(client,large,70000,NULL)==0&&test.clipboard_length==70000&&
+			test.clipboard[0]=='a',"text too long for a message goes through shared memory");
+		free(large);
+	}
+	test.clipboard_owned=false,test.clipboard_length=0;
 	errno=0;
-	check(
-		gui_window_client_clipboard_read_text(
-			client,generation-1,complete,sizeof(text)-1,false,&read
-		)<0&&errno==EAGAIN&&read.generation==generation,
-		"clipboard read wrapper exposes current metadata after a stale-generation request"
-	);
+	check(gui_window_client_clipboard_read_text(client,0,text,sizeof(text),false,&read)<0&&errno==ENODATA&&
+		read.format==WINDOW_CLIPBOARD_FORMAT_NONE,"an empty clipboard reads ENODATA with its state");
 }
 
 static void test_manager(gui_window_client*client){
-	struct window_ioctl_manager status={0};
-	struct window_ioctl_manager_snapshot snapshot={0};
-	struct window_ioctl_manager_capture capture={0};
-	struct window_ioctl_window window={0};
-	uint8_t pixels[4U*3U*2U]={0};
-	uint8_t screen[32]={0};
-	check(gui_window_client_set_title(client,"Desktop Shell")==0&&
-		!strcmp(mock.title,"Desktop Shell"),"title wrapper submits a bounded application title");
+	gui_window_manager_status status;
+	gui_window_manager_window window;
+	gui_window_snapshot snapshot;
+	gui_window_capture capture;
+	uint8_t pixels[3*2*4]={0},*screen;
 	check(gui_window_client_manager_claim(client,&status)==0&&client->manager_claimed&&
-		status.generation==12&&status.window_count==3&&status.focused_id==19,
-		"manager claim returns the initial scene snapshot");
-	check(gui_window_client_manager_status(client,&status)==0&&status.generation==13&&
-		status.flags&WINDOW_MANAGER_CLAIMED,"manager status refreshes generation and focus state");
-	check(gui_window_client_manager_window(client,0,1,0,status.generation,&window)==0&&
-		window.index==1&&window.id==41&&!strcmp(window.title,"Editor"),
-		"manager enumeration returns a versioned indexed window record");
-	check(gui_window_client_manager_window(
-		client,WINDOW_QUERY_BY_ID,0,52,0,&window
-	)==0&&window.index==2&&window.id==52,"manager lookup by id returns the authoritative list index");
+		status.flags==(WINDOW_MANAGER_CLAIMED|WINDOW_MANAGER_POINTER)&&status.pointer_x==-3&&
+		status.focused_id==17,"manager claim answers the scene");
+	check(gui_window_client_manager_window(client,WINDOW_QUERY_BY_ID,0,17,7,&window)==0&&
+		arg_int("id")==17&&arg_int("generation")==7&&!arg_has("index")&&
+		window.flags==(WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED)&&window.x==-5&&window.owner_pid==42&&
+		!strcmp(window.title,"Client"),"manager window lookup by id answers the window");
+	check(gui_window_client_manager_window(client,0,3,0,0,&window)==0&&arg_int("index")==3&&!arg_has("id")&&
+		!arg_has("generation"),"manager window lookup by place names the index");
+	check(gui_window_client_manager_activate(client,17,true,50)==0&&!strcmp(arg_string("action"),"activate")&&
+		arg_int("id")==17&&arg_int("desktop")==1&&arg_int("cookie")==50,"activate sends its action");
+	check(gui_window_client_manager_move_deferred(client,17,-9,8,51,true)==0&&
+		!strcmp(arg_string("action"),"move")&&arg_int("x")==-9&&arg_int("defer")==1,"a deferred move says so");
+	check(gui_window_client_manager_resize(client,17,30,20,52)==0&&!strcmp(arg_string("action"),"resize")&&
+		arg_int("width")==30,"resize sends its size");
+	check(gui_window_client_manager_restack(client,17,WINDOW_RESTACK_LOWER,53)==0&&
+		!strcmp(arg_string("action"),"lower"),"restack lowers");
+	check(gui_window_client_manager_set_visible(client,17,false,54)==0&&!strcmp(arg_string("action"),"setVisible")&&
+		arg_int("visible")==0,"visibility is sent");
+	check(gui_window_client_manager_set_desktop(client,17,3,55)==0&&arg_int("desktop")==3,"desktop is sent");
+	check(gui_window_client_manager_set_border(client,17,4,0xff112233,56)==0&&arg_int("argb")==0xff112233,
+		"border is sent");
+	check(gui_window_client_manager_inject_key(client,17,KEY_A,true,57)==0&&
+		!strcmp(arg_string("action"),"injectKey")&&arg_int("code")==KEY_A&&arg_int("pressed")==1,"keys are injected");
+	check(gui_window_client_manager_close_window(client,17)==0&&!strcmp(arg_string("action"),"close"),
+		"close is sent");
 	check(gui_window_client_manager_snapshot(
-		client,52,0,3,2,WINDOW_FORMAT_BGRA8888,pixels,sizeof(pixels),&snapshot
-	)==0&&snapshot.stride==12&&snapshot.copied==sizeof(pixels)&&snapshot.frame==91&&
-		pixels[0]==0x5a&&mock.last_manager_snapshot.id==52,
-		"manager snapshot copies a bounded generation-stamped BGRA preview");
+		client,17,7,3,2,WINDOW_FORMAT_BGRA8888,pixels,sizeof(pixels),&snapshot
+	)==0&&snapshot.stride==12&&snapshot.copied==24&&snapshot.frame==31&&pixels[0]==0x5a&&pixels[23]==0x5a,
+		"a snapshot is copied out of the client's shared memory");
+	errno=0;
+	check(gui_window_client_manager_snapshot(
+		client,17,7,3,2,WINDOW_FORMAT_BGRA8888,pixels,8,&snapshot
+	)<0&&errno==ENOSPC,"a snapshot needs room for all its pixels");
 	check(gui_window_client_manager_capture(client,WINDOW_FORMAT_BGRA8888,NULL,0,&capture)==0&&
-		capture.width==3&&capture.height==2&&capture.stride==16&&!capture.copied,
-		"manager capture without a buffer reports the output size and stride");
-	check(gui_window_client_manager_capture(
-		client,WINDOW_FORMAT_BGRA8888,screen,sizeof(screen),&capture
-	)==0&&capture.copied==sizeof(screen)&&screen[0]==0x6b&&screen[31]==0x6b,
-		"manager capture copies every padded row of the output");
-	check(gui_window_client_manager_capture(client,WINDOW_FORMAT_BGRA8888,screen,16,&capture)<0&&
-		errno==ENOSPC,"manager capture refuses a buffer smaller than the output");
-	check(gui_window_client_manager_activate(client,52,true,41)==0&&
-		mock.last_manager_action.action==WINDOW_MANAGER_ACTIVATE&&
-		mock.last_manager_action.value==WINDOW_MANAGER_ACTIVATE_DESKTOP&&
-		mock.last_manager_action.cookie==41,"manager activation can switch the target desktop");
-	check(gui_window_client_manager_move(client,52,-8,19,42)==0&&
-		mock.last_manager_action.action==WINDOW_MANAGER_MOVE&&
-		mock.last_manager_action.x==-8&&mock.last_manager_action.y==19,
-		"manager move preserves signed output coordinates");
-	check(gui_window_client_manager_resize(client,52,640,480,43)==0&&
-		mock.last_manager_action.action==WINDOW_MANAGER_RESIZE&&
-		mock.last_manager_action.width==640&&mock.last_manager_action.height==480,
-		"manager resize forwards a nonempty client geometry");
-	check(gui_window_client_manager_set_border(client,52,4,0xff539bd1U,44)==0&&
-		mock.last_manager_action.action==WINDOW_MANAGER_SET_BORDER&&
-		mock.last_manager_action.width==4&&mock.last_manager_action.value==0xff539bd1U&&
-		mock.last_manager_action.cookie==44,
-		"manager border forwards the complete width and ARGB color");
-	check(gui_window_client_manager_set_desktop(
-		client,52,WINDOW_UAPI_DESKTOP_ACTIVE,45
-	)==0&&mock.last_manager_action.action==WINDOW_MANAGER_SET_DESKTOP&&
-		mock.last_manager_action.value==WINDOW_UAPI_DESKTOP_ACTIVE,
-		"manager desktop assignment accepts the active-desktop sentinel");
-	check(gui_window_client_manager_restack(client,52,WINDOW_RESTACK_LOWER,46)==0&&
-		mock.last_manager_action.action==WINDOW_MANAGER_LOWER,
-		"manager restack maps public raise and lower operations");
-	check(gui_window_client_manager_set_visible(client,52,false,47)==0&&
-		mock.last_manager_action.action==WINDOW_MANAGER_SET_VISIBLE&&
-		!mock.last_manager_action.value,"manager visibility forwards a boolean state");
-	check(gui_window_client_manager_close_window(client,52)==0&&
-		mock.last_manager_action.action==WINDOW_MANAGER_CLOSE,
-		"manager close targets another window without closing the manager descriptor");
-	check(gui_window_client_manager_release(client)==0&&!client->manager_claimed&&!mock.manager,
-		"manager release clears client and kernel ownership state");
+		capture.width==10&&capture.height==4&&capture.stride==40&&!arg_has("pixels"),
+		"a capture without a buffer only answers its size");
+	if((screen=calloc(1,160))){
+		check(gui_window_client_manager_capture(client,WINDOW_FORMAT_BGRA8888,screen,160,&capture)==0&&
+			capture.copied==160&&screen[159]==0x5a,"a capture fills the caller's buffer");
+		free(screen);
+	}
+	check(gui_window_client_manager_release(client)==0&&!client->manager_claimed&&!test.manager,
+		"manager release lets the role go");
 }
 
 static void test_accessibility(gui_window_client*client){
-	gui_accessibility_node nodes[2]={0};
-	gui_accessibility_tree tree;
-	struct window_ioctl_accessibility_owner owner={0};
-	struct window_ioctl_accessibility_window window={0};
-	struct window_ioctl_accessibility_read read={0};
-	struct window_accessibility_node published[2]={0};
-	char text[32]={0};
-	uint64_t generation=0;
-	check(gui_accessibility_tree_init(&tree,nodes,2)==0,"accessibility test creates a bounded semantic tree");
-	nodes[0]=(gui_accessibility_node){
+	gui_accessibility_node nodes[1]={{
 		.id=7,
 		.role=GUI_ACCESSIBILITY_ROLE_BUTTON,
 		.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
-		.frame={4,5,80,32},
+		.frame={1,2,30,10},
 		.name="Launch",
-		.name_length=sizeof("Launch")-1,
-	};
-	check(gui_accessibility_upsert(&tree,&nodes[0])==0&&tree.count==1,
-		"accessibility test inserts an actionable button node");
+		.name_length=6,
+	}};
+	gui_accessibility_tree tree={.nodes=nodes,.count=1,.capacity=1};
+	gui_window_accessibility_status status;
+	gui_window_accessibility_window window;
+	gui_window_accessibility_read read;
+	struct window_accessibility_node read_nodes[2];
+	char text[16];
+	uint64_t generation=0;
 	check(gui_window_client_accessibility_set(client,&tree,&generation)==0&&generation==2&&
-		mock.accessibility_node_count==1&&!strcmp(mock.accessibility_text,"Launch"),
-		"window client packs semantic nodes and publishes a generation-stamped snapshot");
-	check(gui_window_client_accessibility_claim(client,&owner)==0&&client->accessibility_claimed&&
-		owner.flags==WINDOW_ACCESSIBILITY_OWNER_CLAIMED,
-		"window client claims the independent accessibility owner role");
-	check(gui_window_client_accessibility_status(client,&owner)==0&&owner.window_count==1&&
-		owner.generation==mock.accessibility_generation,
-		"accessibility owner status returns the current scene generation");
-	check(gui_window_client_accessibility_window(
-		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,0,17,owner.generation,&window
-	)==0&&window.id==17&&window.snapshot_generation==generation&&window.node_count==1,
-		"accessibility enumeration returns the target snapshot generation and node count");
+		test.node_count==1&&test.nodes[0].id==7&&test.nodes[0].name_length==6&&test.text_length==6&&
+		!memcmp(test.text,"Launch",6),"a semantic tree is packed into nodes and text");
+	check(gui_window_client_accessibility_claim(client,&status)==0&&client->accessibility_claimed&&
+		status.flags==WINDOW_ACCESSIBILITY_OWNER_CLAIMED&&status.generation==5,"accessibility claim answers");
+	check(gui_window_client_accessibility_window(client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,0,17,5,&window)==0&&
+		window.snapshot_generation==2&&window.node_count==1&&window.text_length==6,
+		"accessibility window answers its snapshot");
 	check(gui_window_client_accessibility_read(
-		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,generation,published,2,text,sizeof(text),&read
-	)==0&&read.node_count==1&&published[0].id==7&&published[0].name_length==6&&
-		!memcmp(text,"Launch",6),
-		"accessibility read copies the immutable node array and packed text");
-	check(gui_window_client_accessibility_action(
-		client,17,generation,7,GUI_ACCESSIBILITY_ACTION_ACTIVATE,0,55
-	)==0&&mock.last_accessibility_action.node_id==7&&
-		mock.last_accessibility_action.action==GUI_ACCESSIBILITY_ACTION_ACTIVATE&&
-		mock.last_accessibility_action.cookie==55,
-		"accessibility action forwards the node, action, generation, and cookie");
-	check(gui_window_client_accessibility_set(client,&tree,&generation)==0&&generation==3,
-		"republishing a semantic tree advances its snapshot generation");
+		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,2,read_nodes,2,text,sizeof(text),&read
+	)==0&&read.node_count==1&&read_nodes[0].id==7&&!memcmp(text,"Launch",6),
+		"accessibility read copies nodes and text through shared memory");
 	errno=0;
 	check(gui_window_client_accessibility_read(
-		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,2,published,2,text,sizeof(text),&read
-	)<0&&errno==EAGAIN&&read.generation==generation,
-		"stale accessibility reads return the replacement generation for retry");
+		client,WINDOW_ACCESSIBILITY_QUERY_BY_ID,17,1,read_nodes,2,text,sizeof(text),&read
+	)<0&&errno==EAGAIN&&read.generation==2,"a stale snapshot read answers the current generation");
+	check(gui_window_client_accessibility_action(
+		client,17,2,7,GUI_ACCESSIBILITY_ACTION_ACTIVATE,0,60
+	)==0&&arg_int("node")==7&&arg_int("action")==GUI_ACCESSIBILITY_ACTION_ACTIVATE&&arg_int("cookie")==60,
+		"accessibility actions are sent");
 	check(gui_window_client_accessibility_release(client)==0&&!client->accessibility_claimed,
-		"accessibility release clears the client owner state");
+		"accessibility release lets the role go");
 }
 
 static void test_events(gui_window_client*client){
-	struct window_event expected={
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_CONFIGURE,
-		.serial=9,
-		.cookie=44,
-		.x=1,
-		.y=2,
-		.width=1024,
-		.height=8,
-	};
+	static struct window_event events[GUI_WINDOW_EVENT_QUEUE+2];
 	struct window_event event;
-	check(!gui_window_client_event_replaces_buffer(client,NULL),
-		"window client rejects an absent configure event");
-	client->caps.features&=~WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
-	check(gui_window_client_event_replaces_buffer(client,&expected),
-		"window client conservatively remaps for a legacy kernel");
-	client->caps.features|=WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
-	check(!gui_window_client_event_replaces_buffer(client,&expected),
-		"window client preserves mappings for precise state-only configure events");
-	expected.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED;
-	check(gui_window_client_event_replaces_buffer(client,&expected),
-		"window client recognizes configure events that replace staging");
-	client->info_valid=true;
-	mock_event(&expected,7,true,false);
-	check(gui_window_client_next_event(client,&event)==1&&event.serial==9&&
-		event.cookie==44&&!client->info_valid,
-		"event reader retries EINTR and assembles short reads");
-	check(gui_window_client_next_event(client,&event)==0&&errno==EAGAIN,
-		"nonblocking event read reports an empty queue without failure");
-	mock_event(&expected,5,false,true);
-	check(gui_window_client_next_event(client,&event)==0&&client->event_partial_size==5&&
-		gui_window_client_next_event(client,&event)==1&&client->event_partial_size==0,
-		"event reader preserves a partial record across EAGAIN");
-	mock.event_offset=sizeof(struct window_event);
-	check(gui_window_client_wait_event(client,&event,0)==0,
-		"event wait reports a nonblocking timeout");
+	for(size_t index=0;index<sizeof(events)/sizeof(events[0]);index++)
+		events[index]=(struct window_event){.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_FRAME,.frame=index};
+	window_fake_events(&test.output,events,sizeof(events)/sizeof(events[0]));
+	check(gui_window_client_has_events(client)&&client->event_count==GUI_WINDOW_EVENT_QUEUE,
+		"delivered events wait in the client's bounded queue");
+	check(gui_window_client_next_event(client,&event)==1&&event.frame==2&&
+		(event.flags&WINDOW_EVENT_OVERFLOW)==0,"the oldest events go when the queue overflows");
+	while(client->event_count>1)(void)gui_window_client_next_event(client,&event);
+	check(gui_window_client_next_event(client,&event)==1&&event.frame==GUI_WINDOW_EVENT_QUEUE+1&&
+		gui_window_client_next_event(client,&event)==0,"events come out in order and then none");
+	window_fake_events(&test.output,events,sizeof(events)/sizeof(events[0]));
+	while(gui_window_client_next_event(client,&event)>0)
+		if(event.flags&WINDOW_EVENT_OVERFLOW)break;
+	check(event.flags&WINDOW_EVENT_OVERFLOW,"the first event kept after a loss is marked");
+	while(gui_window_client_next_event(client,&event)>0)continue;
+	gui_window_client_deliver_lost(client);
+	check(gui_window_client_next_event(client,&event)==1&&event.type==WINDOW_EVENT_CONFIGURE&&
+		(event.flags&WINDOW_EVENT_OVERFLOW)&&client->mapping_stale&&client->buffer.fd<0,
+		"events lost on the way resynchronize as an overflowed configure");
+	check(gui_window_client_remap(client)==0&&client->buffer.fd>=0&&!client->mapping_stale,
+		"the client asks for its buffer again after the loss");
+	window_fake_events(&test.output,(struct window_event[]){
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.input={.input_code=KEY_LEFTALT,.input_value=1}},
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.input={.input_code=KEY_TAB,.input_value=1}},
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.input={.input_code=KEY_LEFTALT,.input_value=0}},
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,.input={.input_code=KEY_TAB,.input_value=1}},
+	},4);
+	check(gui_window_client_next_event(client,&event)==1&&event.input.input_code==KEY_LEFTALT&&
+		gui_window_client_next_event(client,&event)==1&&event.input.input_code==KEY_LEFTALT&&
+		gui_window_client_next_event(client,&event)==1&&event.input.input_code==KEY_TAB&&
+		gui_window_client_next_event(client,&event)==0,"Alt+Tab is the manager's and never reaches the window");
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_CONFIGURE,
+	},1);
+	check(gui_window_client_wait_event(client,&event,0)==1&&!client->mapping_stale&&client->buffer.fd>=0,
+		"a configure without a new buffer keeps the mapping");
 }
 
 static void test_destroy_close(gui_window_client*client){
-	mock.sequence_length=0,mock.sequence[0]='\0';
-	check(gui_window_client_destroy(client)==0&&!strcmp(mock.sequence,"UD")&&
-		!client->created&&!client->mapping,"destroy unmaps before destroying the kernel surface");
-	check(gui_window_client_close(client)==0&&mock.close_count==1&&!gui_window_client_is_open(client),
-		"close releases the descriptor and resets client state");
+	check(gui_window_client_destroy(client)==0&&!client->created&&!client->mapping&&
+		test.output.destroys==1&&client->buffer.fd<0,"destroy lets the window and its buffer go");
+	check(gui_window_client_close(client)==0&&!gui_window_client_is_open(client)&&test.output.closes==1&&
+		!test.output.listener,"close closes the client and stops its events");
 }
 
 static void test_external_destroy(void){
 	gui_window_client client;
-	struct window_event event={
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_DESTROYED,
-	};
-	unsigned unmaps;
+	struct window_event event;
 	gui_window_client_init(&client);
-	check(gui_window_client_set_ops(&client,&mock_ops,&mock)==0,
-		"external destroy fixture accepts the mock transport");
-	test_open_create(&client);
-	unmaps=mock.unmap_count;
-	mock_event(&event,0,false,false);
-	check(gui_window_client_next_event(&client,&event)==1&&!client.created&&
-		client.mapping==mock.pixels&&client.mapping_size==4096,
-		"external destroy keeps the active mapping available for cleanup");
-	check(gui_window_client_close(&client)==0&&mock.unmap_count==unmaps+1&&
-		!client.mapping&&!gui_window_client_is_open(&client),
-		"closing an externally destroyed window releases its mapping exactly once");
+	test_reset();
+	check(gui_window_client_set_ops(&client,&window_fake_ops,&test.output)==0&&
+		gui_window_client_open(&client,0)==0&&
+		gui_window_client_create(&client,&(gui_window_create_options){
+			.id=WINDOW_UAPI_ID_AUTO,.width=4,.height=4,.format=WINDOW_FORMAT_ARGB8888,.opacity=255,
+		},NULL)==0&&gui_window_client_map(&client)==0,"external destroy fixture opens a window");
+	window_fake_events(&test.output,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_DESTROYED,.window_id=17,
+	},1);
+	check(gui_window_client_next_event(&client,&event)==1&&event.type==WINDOW_EVENT_DESTROYED&&
+		!client.created&&client.mapping,"an external destroy keeps the mapping until the client lets it go");
+	check(gui_window_client_close(&client)==0&&!client.mapping&&test.output.unmaps==1,
+		"close releases the mapping of an externally destroyed window");
+	test.output.listener=&client;
+	window_fake_events(&test.output,&(struct window_event){.version=WINDOW_ABI_VERSION},1);
+	test.output.listener=NULL;
+	check(!client.events,"a closed client has no queue to deliver into");
 }
 
 int main(void){
-	gui_window_client client;
-	memset(&mock,0,sizeof(mock));
-	mock.clipboard_generation=1;
-	mock.accessibility_generation=1;
-	mock.accessibility_snapshot_generation=1;
+	static gui_window_client client;
 	gui_window_client_init(&client);
-	check(gui_window_client_set_ops(&client,&mock_ops,&mock)==0,
-		"window client accepts a complete transport implementation");
+	test_reset();
+	check(gui_window_client_set_ops(&client,&window_fake_ops,&test.output)==0,"window client takes a transport");
 	test_open_create(&client);
 	test_resize(&client);
-	test_external_resize_after_map(&client);
 	test_controls(&client);
+	test_external_resize_after_map(&client);
+	test_desktops(&client);
 	test_clipboard(&client);
 	test_manager(&client);
 	test_accessibility(&client);
 	test_events(&client);
 	test_destroy_close(&client);
 	test_external_destroy();
+	window_fake_fini(&test.output);
+	ipcbus_value_free(test.args);
 	if(failures){
-		printf("Window client selftest: %u failure(s)\n",failures);
+		printf("%u window client selftest failure(s)\n",failures);
 		return 1;
 	}
-	printf("Window client selftest: all checks passed\n");
+	puts("gui-window-client-selftest passed");
 	return 0;
 }

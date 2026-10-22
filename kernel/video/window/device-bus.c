@@ -1,0 +1,350 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * Windows on the bus. Each output serves its methods at WINDOW_BUS_PREFIX
+ * and its index, and sends what happens to a client's window on its Events
+ * channel, to that client's bus only:
+ *
+ *   Open                       {client}: a client of the caller's bus
+ *   Close {client}
+ *   every other method takes {client, ...}; see the method table below,
+ *   and each method's handler for its arguments and answer.
+ *   Events                     {client, events: blob of struct window_event}
+ *
+ * /kernel/window Outputs lists the outputs: [{index, path}, ...].
+ *
+ * Every status is 0 or a negative errno. A client belongs to the bus that
+ * opened it, which alone may name it, and goes when that bus closes.
+ */
+
+#define TAG "window-bus"
+#include<defines.h>
+#include<errno.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<kernel/core/log.h>
+#include<kernel/task/task.h>
+#include"device-private.h"
+
+#define WINDOW_BUS_ROOT "/kernel/window"
+/* The outputs' methods belong to root and its group. */
+#define WINDOW_BUS_MODE 0660U
+
+/* ------------------------------------------------------------ arguments */
+
+int window_arg_require(int result){
+	return result==ENOENT?EINVAL:result;
+}
+
+static ipcbus_view window_arg(const window_request*request,const char*key){
+	return ipcbus_view_get(request->args,key);
+}
+
+int window_arg_uint(const window_request*request,const char*key,uint64_t maximum,uint64_t*value){
+	ipcbus_view field=window_arg(request,key);
+	int64_t number;
+	if(!field.at)return ENOENT;
+	if(!ipcbus_view_int(field,&number)||number<0||(uint64_t)number>maximum)return EINVAL;
+	*value=(uint64_t)number;
+	return 0;
+}
+
+int window_arg_u32(const window_request*request,const char*key,uint32_t*value){
+	uint64_t number;
+	int r=window_arg_uint(request,key,UINT32_MAX,&number);
+	if(!r)*value=(uint32_t)number;
+	return r;
+}
+
+int window_arg_int(const window_request*request,const char*key,int64_t*value){
+	ipcbus_view field=window_arg(request,key);
+	if(!field.at)return ENOENT;
+	return ipcbus_view_int(field,value)?0:EINVAL;
+}
+
+int window_arg_bool(const window_request*request,const char*key,bool*value){
+	ipcbus_view field=window_arg(request,key);
+	if(!field.at)return ENOENT;
+	return ipcbus_view_bool(field,value)?0:EINVAL;
+}
+
+int window_arg_string(const window_request*request,const char*key,char*text,size_t capacity){
+	ipcbus_view field=window_arg(request,key);
+	const char*string;
+	size_t length;
+	if(!field.at)return ENOENT;
+	if(!(string=ipcbus_view_string(field,&length))||length>=capacity||memchr(string,0,length))return EINVAL;
+	memcpy(text,string,length),text[length]=0;
+	return 0;
+}
+
+int window_arg_blob(const window_request*request,const char*key,const void**data,size_t*length){
+	ipcbus_view field=window_arg(request,key);
+	if(!field.at)return ENOENT;
+	if(ipcbus_view_type(field)!=IPCBUS_TYPE_BLOB)return EINVAL;
+	*data=ipcbus_view_blob(field,length);
+	return 0;
+}
+
+int window_arg_shm(
+	const window_request*request,const char*key,bool writable,
+	shmem_kmapping**mapping,void**address,size_t*size
+){
+	ipcbus_view field=window_arg(request,key);
+	ipcbus_kshm shared;
+	int r;
+	if(!field.at)return ENOENT;
+	if((r=ipcbus_kcall_shm(request->call,field,&shared))!=0)return r;
+	if(writable&&!shared.writable)r=EACCES;
+	else if(!shared.size||shared.size>SIZE_MAX)r=EINVAL;
+	/* The pages stay with the mapping; the file need not. */
+	else r=shmem_kmap(shared.file,shared.offset,(size_t)shared.size,writable,mapping,address);
+	if(!r)*size=(size_t)shared.size;
+	file_unref(shared.file);
+	return r;
+}
+
+void window_arg_shm_release(shmem_kmapping*mapping){
+	if(mapping)shmem_kunmap(mapping);
+}
+
+/* -------------------------------------------------------------- answers */
+
+static void window_reply_key(window_request*request,const char*key){
+	if(!request->replying){
+		ipcbus_writer_init(&request->reply,NULL,0);
+		ipcbus_write_map_begin(&request->reply);
+		request->replying=true;
+	}
+	ipcbus_write_key(&request->reply,key);
+}
+
+void window_reply_uint(window_request*request,const char*key,uint64_t value){
+	window_reply_key(request,key);
+	ipcbus_write_int(&request->reply,value>INT64_MAX?INT64_MAX:(int64_t)value);
+}
+
+void window_reply_int(window_request*request,const char*key,int64_t value){
+	window_reply_key(request,key);
+	ipcbus_write_int(&request->reply,value);
+}
+
+void window_reply_bool(window_request*request,const char*key,bool value){
+	window_reply_key(request,key);
+	ipcbus_write_bool(&request->reply,value);
+}
+
+void window_reply_string(window_request*request,const char*key,const char*value){
+	window_reply_key(request,key);
+	ipcbus_write_string(&request->reply,value?value:"");
+}
+
+void window_reply_blob(window_request*request,const char*key,const void*data,size_t length){
+	window_reply_key(request,key);
+	ipcbus_write_blob(&request->reply,data,length);
+}
+
+int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable){
+	if(unlikely(!memfd))RET(EINVAL);
+	if(request->file_count>=ARRAY_SIZE(request->files))RET(ENOSPC);
+	window_reply_key(request,key);
+	ipcbus_write_shm(&request->reply,(int)request->file_count,0,size,writable);
+	request->files[request->file_count++]=memfd;
+	return 0;
+}
+
+/* ------------------------------------------------------------- clients */
+
+static int window_method_open(window_request*request){
+	window_client*client;
+	task*current=task_current();
+	int r;
+	if((r=window_client_create(
+		request->device,ipcbus_kcall_bus(request->call),current?task_get_pid(current):0,&client
+	))!=0)return r;
+	if((r=window_client_watch(client,request->call))!=0){
+		window_client_close(client);
+		return r;
+	}
+	window_reply_uint(request,"client",client->id);
+	return 0;
+}
+
+static int window_method_close(window_request*request){
+	window_client*client=request->client;
+	/* The dispatcher's hold is the last one let go before the client waits for it. */
+	request->client=NULL;
+	window_client_put(client);
+	window_client_close(client);
+	return 0;
+}
+
+/* ------------------------------------------------------------- dispatch */
+
+static const window_method window_methods[]={
+	{"Open",window_method_open,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
+	{"Close",window_method_close,WINDOW_METHOD_NO_LOCK},
+	{"Caps",window_method_caps,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
+	{"Create",window_method_create,0},
+	{"Buffer",window_method_buffer,0},
+	{"Destroy",window_method_destroy,0},
+	{"Info",window_method_info,0},
+	{"Move",window_method_move,0},
+	{"Resize",window_method_resize,0},
+	{"SetBorder",window_method_set_border,0},
+	{"SetVisible",window_method_set_visible,0},
+	{"SetOpacity",window_method_set_opacity,0},
+	{"Restack",window_method_restack,0},
+	{"Damage",window_method_damage,0},
+	{"Present",window_method_present,0},
+	{"SetTitle",window_method_set_title,0},
+	{"SetDesktop",window_method_set_desktop,0},
+	{"DesktopCreate",window_method_desktop_create,0},
+	{"DesktopDestroy",window_method_desktop_destroy,0},
+	{"DesktopGet",window_method_desktop_get,0},
+	{"DesktopActivate",window_method_desktop_activate,0},
+	{"Blit2dFill",window_method_blit2d_fill,0},
+	{"Blit2dStatus",window_method_blit2d_status,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
+	{"BootLogo",window_method_boot_logo,WINDOW_METHOD_NO_CLIENT|WINDOW_METHOD_NO_LOCK},
+	{"ManagerClaim",window_method_manager_claim,0},
+	{"ManagerRelease",window_method_manager_release,0},
+	{"ManagerStatus",window_method_manager_status,0},
+	{"ManagerWindow",window_method_manager_window,0},
+	{"ManagerAction",window_method_manager_action,0},
+	{"ManagerSnapshot",window_method_manager_snapshot,0},
+	{"ManagerCapture",window_method_manager_capture,0},
+	{"ClipboardSet",window_method_clipboard_set,0},
+	{"ClipboardQuery",window_method_clipboard_query,0},
+	{"ClipboardRead",window_method_clipboard_read,0},
+	{"AccessibilitySet",window_method_accessibility_set,0},
+	{"AccessibilityClaim",window_method_accessibility_claim,0},
+	{"AccessibilityRelease",window_method_accessibility_release,0},
+	{"AccessibilityStatus",window_method_accessibility_status,0},
+	{"AccessibilityWindow",window_method_accessibility_window,0},
+	{"AccessibilityRead",window_method_accessibility_read,0},
+	{"AccessibilityAction",window_method_accessibility_action,0},
+};
+_Static_assert(ARRAY_SIZE(window_methods)<=WINDOW_BUS_METHOD_MAX,"window method table");
+
+typedef struct window_method_binding{
+	window_device*device;
+	const window_method*method;
+}window_method_binding;
+
+static int window_bus_call(ipcbus_kcall*call,void*priv){
+	window_method_binding*binding=priv;
+	const window_method*method=binding->method;
+	window_request request={
+		.call=call,
+		.args=ipcbus_kcall_request(call),
+		.device=binding->device,
+	};
+	const void*data;
+	size_t length;
+	uint32_t id;
+	bool locked=false;
+	int r=0;
+	if(!(method->flags&WINDOW_METHOD_NO_CLIENT)){
+		if((r=window_arg_require(window_arg_u32(&request,"client",&id)))!=0)return -r;
+		/* Only the bus that opened a client names it; to any other it is not there. */
+		if(!(request.client=window_client_find(request.device,id,ipcbus_kcall_bus(call))))return -ENOENT;
+		if(!(method->flags&WINDOW_METHOD_NO_LOCK)){
+			if((r=mutex_lock(&request.client->control_lock))!=0)goto out;
+			locked=true;
+		}
+	}
+	r=method->fn(&request);
+	/* An answer goes with a failure too: what the caller needs to try again. */
+	if(request.replying){
+		int sent;
+		ipcbus_write_map_end(&request.reply);
+		if((sent=ipcbus_writer_finish(&request.reply,&data,&length))==0)
+			sent=ipcbus_kcall_reply_files(call,data,length,request.files,request.file_count);
+		if(!r)r=sent;
+	}
+	if(locked)mutex_unlock(&request.client->control_lock);
+out:
+	if(request.replying)ipcbus_writer_fini(&request.reply);
+	if(request.client)window_client_put(request.client);
+	return r?-r:0;
+}
+
+static int window_bus_outputs(ipcbus_kcall*call,void*priv){
+	window_device*windowdev;
+	ipcbus_writer writer;
+	const void*data;
+	size_t cursor=0,length;
+	int r;
+	(void)priv;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	while((windowdev=window_device_acquire_next_output(&cursor))){
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"index");
+		ipcbus_write_int(&writer,windowdev->index);
+		ipcbus_write_key(&writer,"path");
+		ipcbus_write_string(&writer,windowdev->path);
+		ipcbus_write_map_end(&writer);
+		window_device_release_output(windowdev);
+	}
+	ipcbus_write_array_end(&writer);
+	if((r=ipcbus_writer_finish(&writer,&data,&length))==0)r=ipcbus_kcall_reply(call,data,length);
+	ipcbus_writer_fini(&writer);
+	return r?-r:0;
+}
+
+static window_method_binding*window_bus_bindings(window_device*windowdev){
+	window_method_binding*bindings=calloc(ARRAY_SIZE(window_methods),sizeof(*bindings));
+	if(!bindings)return NULL;
+	for(size_t index=0;index<ARRAY_SIZE(window_methods);index++)
+		bindings[index]=(window_method_binding){.device=windowdev,.method=&window_methods[index]};
+	return bindings;
+}
+
+int window_bus_register(window_device*windowdev){
+	window_method_binding*bindings;
+	int r;
+	if(unlikely(!windowdev))RET(EINVAL);
+	if(!(bindings=window_bus_bindings(windowdev)))RET(ENOMEM);
+	windowdev->method_bindings=bindings;
+	if((r=ipcbus_kchannel_create(windowdev->path,"Events",&windowdev->events))!=0){
+		window_bus_unregister(windowdev);
+		return r;
+	}
+	(void)ipcbus_kchannel_set_perm(windowdev->events,0,0,WINDOW_BUS_MODE,NULL,0);
+	for(size_t index=0;index<ARRAY_SIZE(window_methods);index++){
+		ipcbus_kmethod*method;
+		if((r=ipcbus_kmethod_create(
+			windowdev->path,window_methods[index].name,window_bus_call,&bindings[index],&method
+		))!=0)break;
+		(void)ipcbus_kmethod_set_perm(method,0,0,WINDOW_BUS_MODE,NULL,0);
+		windowdev->methods[windowdev->method_count++]=method;
+	}
+	if(r){
+		window_bus_unregister(windowdev);
+		return r;
+	}
+	return 0;
+}
+
+void window_bus_unregister(window_device*windowdev){
+	if(unlikely(!windowdev))return;
+	/* Each waits for the calls running in it, which may still use the output. */
+	while(windowdev->method_count)ipcbus_kmethod_destroy(windowdev->methods[--windowdev->method_count]);
+	if(windowdev->events){
+		ipcbus_kchannel_destroy(windowdev->events);
+		windowdev->events=NULL;
+	}
+	free(windowdev->method_bindings);
+	windowdev->method_bindings=NULL;
+}
+
+int window_bus_init(void){
+	ipcbus_kmethod*method;
+	return ipcbus_kmethod_create(WINDOW_BUS_ROOT,"Outputs",window_bus_outputs,NULL,&method);
+}

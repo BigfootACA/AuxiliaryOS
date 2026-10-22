@@ -1,41 +1,22 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../notification-private.h"
+#include"../../gui/tests/window-fake.h"
 #include<errno.h>
-#include<fcntl.h>
 #include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
 #include<unistd.h>
-#include<sys/mman.h>
 #include<sys/wait.h>
 
-#define TEST_WINDOW_FD 70
 #define TEST_WINDOW_WIDTH 480U
 #define TEST_WINDOW_HEIGHT 320U
 #define TEST_BUS_PATH "/test/notifications"
 #define TEST_BUS_ROUNDS 200U
 
-typedef struct notification_test_window notification_test_window;
 typedef struct notification_test_reply notification_test_reply;
 typedef struct notification_test_events notification_test_events;
-
-struct notification_test_window{
-	struct window_ioctl_caps caps;
-	struct window_ioctl_info info;
-	uint8_t pixels[TEST_WINDOW_WIDTH*TEST_WINDOW_HEIGHT*4];
-	unsigned opens;
-	unsigned closes;
-	unsigned creates;
-	unsigned destroys;
-	unsigned maps;
-	unsigned unmaps;
-	unsigned damages;
-	unsigned presents;
-	unsigned resizes;
-	unsigned moves;
-};
 
 /* What an asynchronous call to the daemon answered. */
 struct notification_test_reply{
@@ -57,7 +38,7 @@ struct notification_test_events{
 
 static unsigned failures;
 static notification_model test_model;
-static notification_test_window test_window;
+static window_fake test_window;
 static notification_daemon test_daemon;
 static uint64_t test_daemon_now;
 
@@ -308,129 +289,18 @@ static int test_daemon_clock(void*opaque,uint64_t*milliseconds){
 static const notification_clock_ops test_daemon_clock_ops={.now_ms=test_daemon_clock};
 
 static void test_window_reset(void){
-	memset(&test_window,0,sizeof(test_window));
-	test_window.caps=(struct window_ioctl_caps){
-		.version=WINDOW_ABI_VERSION,
-		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
-			WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_RESTACK,
-		.output_index=49,
-		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
-		.width=TEST_WINDOW_WIDTH,
-		.height=TEST_WINDOW_HEIGHT,
-		.preferred_format=WINDOW_FORMAT_ARGB8888,
-	};
+	window_fake_fini(&test_window);
+	window_fake_init(&test_window,TEST_WINDOW_WIDTH,TEST_WINDOW_HEIGHT);
+	test_window.caps.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
+		WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_RESTACK;
+	test_window.caps.output_index=49;
+	test_window.caps.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888);
+	test_window.create_id=31;
 }
-
-static int test_window_open(void*opaque,const char*path,int flags){
-	notification_test_window*window=opaque;
-	if(strcmp(path,"/dev/window49")||(flags&(O_RDWR|O_CLOEXEC|O_NONBLOCK))!=
-		(O_RDWR|O_CLOEXEC|O_NONBLOCK)){errno=EINVAL;return -1;}
-	window->opens++;
-	return TEST_WINDOW_FD;
-}
-
-static int test_window_close(void*opaque,int fd){
-	notification_test_window*window=opaque;
-	if(fd!=TEST_WINDOW_FD){errno=EBADF;return -1;}
-	window->closes++;
-	return 0;
-}
-
-static void test_window_size(notification_test_window*window,uint32_t width,uint32_t height){
-	window->info.width=width,window->info.height=height;
-	window->info.frame_width=width+2,window->info.frame_height=height+2;
-	window->info.stride=(uint64_t)width*4;
-	window->info.buffer_size=(uint64_t)width*height*4;
-	window->info.map_size=window->info.buffer_size;
-}
-
-static int test_window_ioctl(void*opaque,int fd,unsigned long action,void*value){
-	notification_test_window*window=opaque;
-	if(fd!=TEST_WINDOW_FD){errno=EBADF;return -1;}
-	switch(action){
-	case WINDOW_IOC_GET_CAPS:*(struct window_ioctl_caps*)value=window->caps;return 0;
-	case WINDOW_IOC_SET_TITLE:return 0;
-	case WINDOW_IOC_CREATE:{
-		struct window_ioctl_create*create=value;
-		create->id=31;
-		window->info=(struct window_ioctl_info){
-			.version=WINDOW_ABI_VERSION,
-			.flags=create->flags,
-			.id=create->id,
-			.desktop_id=create->desktop_id,
-			.x=create->x,
-			.y=create->y,
-			.border_width=create->border_width,
-			.format=create->format,
-			.border_argb=create->border_argb,
-			.opacity=create->opacity,
-		};
-		test_window_size(window,create->width,create->height),window->creates++;
-		return 0;
-	}
-	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=window->info;return 0;
-	case WINDOW_IOC_RESIZE:{
-		struct window_ioctl_resize*resize=value;
-		test_window_size(window,resize->width,resize->height),window->resizes++;
-		return 0;
-	}
-	case WINDOW_IOC_MOVE:{
-		struct window_ioctl_position*position=value;
-		window->info.x=position->x,window->info.y=position->y,window->moves++;
-		return 0;
-	}
-	case WINDOW_IOC_DAMAGE:window->damages++;return 0;
-	case WINDOW_IOC_PRESENT:
-		window->presents++;
-		((struct window_ioctl_present*)value)->frame=window->presents;
-		return 0;
-	case WINDOW_IOC_RESTACK:return 0;
-	case WINDOW_IOC_DESTROY:window->destroys++;return 0;
-	default:errno=ENOTTY;return -1;
-	}
-}
-
-static void*test_window_map(void*opaque,int fd,size_t length){
-	notification_test_window*window=opaque;
-	if(fd!=TEST_WINDOW_FD||length>sizeof(window->pixels)){errno=ENOMEM;return MAP_FAILED;}
-	window->maps++;
-	return window->pixels;
-}
-
-static int test_window_unmap(void*opaque,void*address,size_t length){
-	notification_test_window*window=opaque;
-	(void)length;
-	if(address!=window->pixels){errno=EINVAL;return -1;}
-	window->unmaps++;
-	return 0;
-}
-
-static ssize_t test_window_read(void*opaque,int fd,void*buffer,size_t length){
-	(void)opaque,(void)buffer,(void)length;
-	if(fd!=TEST_WINDOW_FD){errno=EBADF;return -1;}
-	errno=EAGAIN;
-	return -1;
-}
-
-static int test_window_wait(void*opaque,int fd,int timeout_ms){
-	(void)opaque,(void)timeout_ms;
-	if(fd!=TEST_WINDOW_FD){errno=EBADF;return -1;}
-	return 0;
-}
-
-static const gui_window_client_ops test_window_ops={
-	.open=test_window_open,
-	.close=test_window_close,
-	.ioctl=test_window_ioctl,
-	.map=test_window_map,
-	.unmap=test_window_unmap,
-	.read=test_window_read,
-	.wait=test_window_wait,
-};
 
 static const notification_daemon_config test_daemon_config={
 	.clock=&test_daemon_clock_ops,
-	.window_ops=&test_window_ops,
+	.window_ops=&window_fake_ops,
 	.window_opaque=&test_window,
 	.path=TEST_BUS_PATH,
 	.default_output=49,
@@ -679,7 +549,7 @@ static void test_window_stack(void){
 	struct window_event event;
 	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
 	check(notification_model_init(&test_daemon.model,49)==0,"window test model initializes");
-	test_daemon.window_ops=&test_window_ops,test_daemon.window_opaque=&test_window;
+	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
 	check(notification_model_submit(&test_daemon.model,&message,0,NULL)==0,
 		"first window notification queues");
 	message=test_message("Window two");
@@ -765,7 +635,7 @@ static void test_window_actions(void){
 	gui_rect action;
 	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
 	check(notification_model_init(&test_daemon.model,49)==0,"action window model initializes");
-	test_daemon.window_ops=&test_window_ops,test_daemon.window_opaque=&test_window;
+	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
 	check(notification_model_submit(&test_daemon.model,&message,0,NULL)==0&&
 		notification_outputs_refresh(&test_daemon)==0,
 		"action notification renders its software card");
@@ -836,7 +706,7 @@ static void test_window_default_action(void){
 	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
 	check(notification_model_init(&test_daemon.model,49)==0,
 		"default-action window model initializes");
-	test_daemon.window_ops=&test_window_ops,test_daemon.window_opaque=&test_window;
+	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
 	check(notification_model_submit(&test_daemon.model,&message,0,NULL)==0&&
 		notification_outputs_refresh(&test_daemon)==0,
 		"default-action notification renders its software card");
@@ -900,15 +770,6 @@ static void test_window_default_action(void){
 
 int main(void){
 	static notification_daemon empty;
-	int quiet[2];
-	/*
-	 * The daemon waits on its windows' descriptors as well as its bus: the
-	 * mock window's is the read end of a pipe nothing is written to.
-	 */
-	if(pipe(quiet)<0||dup2(quiet[0],TEST_WINDOW_FD)<0){
-		printf("notification selftest: pipe: %s\n",strerror(errno));
-		return 1;
-	}
 	test_protocol();
 	test_queue();
 	test_snapshot();

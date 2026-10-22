@@ -2,60 +2,45 @@
  * Copyright (C) 2026 BigfootACA
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Versioned per-output accessibility snapshots and action routing.
+ * Versioned per-output accessibility snapshots and action routing:
+ *
+ *   AccessibilitySet {nodes?, text?}
+ *                              {generation}: the window's tree, nodes a blob
+ *                              of struct window_accessibility_node, text the
+ *                              UTF-8 they point into
+ *   AccessibilityClaim, AccessibilityStatus
+ *                              {claimed, generation, windows}
+ *   AccessibilityRelease
+ *   AccessibilityWindow {id? | index?, generation?}
+ *                              {index, id, pid, generation, snapshotGeneration,
+ *                              nodes, textLength}
+ *   AccessibilityRead {id? | index?, generation, nodes?, text?}
+ *                              {id, generation, nodeCount, textLength}: the
+ *                              tree into nodes and text, writable SHM values
+ *   AccessibilityAction {id, generation, node, action, value?, cookie?}
+ *
+ * The owner, one client at a time, reads every window's tree and asks them
+ * for actions, which the window's client hears as events.
  */
 
 #define TAG "window-accessibility"
 #include<defines.h>
-#include<assert.h>
 #include<errno.h>
-#include<limits.h>
 #include<stddef.h>
 #include<stdint.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/window.h>
 #include<kernel/core/spinlock.h>
-#include<kernel/fs/filesystem.h>
-#include<kernel/mm/vma.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
 
-_Static_assert(sizeof(struct window_accessibility_node)==128,"window accessibility node ABI");
-_Static_assert(sizeof(struct window_ioctl_accessibility_set)==64,"window accessibility set ABI");
-_Static_assert(sizeof(struct window_ioctl_accessibility_owner)==48,"window accessibility owner ABI");
-_Static_assert(sizeof(struct window_ioctl_accessibility_window)==64,"window accessibility window ABI");
-_Static_assert(sizeof(struct window_ioctl_accessibility_read)==96,"window accessibility read ABI");
-_Static_assert(sizeof(struct window_ioctl_accessibility_action)==64,"window accessibility action ABI");
-_Static_assert(sizeof(struct window_event_accessibility)==96,"window accessibility event ABI");
+_Static_assert(sizeof(struct window_accessibility_node)==128,"window accessibility node layout");
+_Static_assert(sizeof(struct window_event_accessibility)==96,"window accessibility event layout");
 
 #define WINDOW_ACCESSIBILITY_STATE_MASK UINT32_C(0x000001ff)
 #define WINDOW_ACCESSIBILITY_ACTION_MASK \
 	((UINT32_C(1)<<WINDOW_ACCESSIBILITY_ACTION_COUNT)-1U)
-
-static int accessibility_copy_from(
-	mm_struct*mm,void*destination,uint64_t address,size_t size
-){
-	if(unlikely(!mm||!destination||(!address&&size)))RET(EFAULT);
-	if(unlikely(address>UINTPTR_MAX||(size&&size-1>UINTPTR_MAX-(uintptr_t)address)))RET(EFAULT);
-	if(unlikely(mm_copy_from_user(mm,destination,(uintn_t)address,size)!=0))RET(EFAULT);
-	return 0;
-}
-
-static int accessibility_copy_to(
-	mm_struct*mm,uint64_t address,const void*source,size_t size
-){
-	if(unlikely(!mm||!source||(!address&&size)))RET(EFAULT);
-	if(unlikely(address>UINTPTR_MAX||(size&&size-1>UINTPTR_MAX-(uintptr_t)address)))RET(EFAULT);
-	if(unlikely(mm_copy_to_user(mm,(uintn_t)address,source,size)!=0))RET(EFAULT);
-	return 0;
-}
-
-static bool accessibility_range(uint64_t address,uint64_t length){
-	if(!length)return !address;
-	if(!address||address>UINTPTR_MAX)return false;
-	return length-1<=UINTPTR_MAX-(uintptr_t)address;
-}
 
 static bool accessibility_continuation(uint8_t byte){
 	return (byte&UINT8_C(0xc0))==UINT8_C(0x80);
@@ -174,22 +159,22 @@ static int accessibility_validate_nodes(
 	return 0;
 }
 
-static bool accessibility_owner_locked(window_file*opened){
-	window_device*windowdev=opened?opened->device:NULL;
-	return windowdev&&windowdev->accessibility_owner==opened&&
-		opened->accessibility_owner&&opened->listed&&!opened->closing&&!opened->closed;
+static bool accessibility_owner_locked(window_client*client){
+	window_device*windowdev=client?client->device:NULL;
+	return windowdev&&windowdev->accessibility_owner==client&&
+		client->accessibility_owner&&client->listed&&!client->closing&&!client->closed;
 }
 
 static void accessibility_emit(
-	window_file*target,uint32_t change,uint64_t snapshot_generation,
+	window_client*target,uint32_t change,uint64_t snapshot_generation,
 	uint64_t node_id,uint32_t action,int64_t value
 ){
 	window_device*windowdev=target?target->device:NULL;
-	window_file*owner=NULL;
+	window_client*owner=NULL;
 	struct window_event event={0};
 	uintn_t flags;
 	if(!windowdev||!target)return;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
 	windowdev->accessibility_generation=accessibility_next_generation(
 		windowdev->accessibility_generation
 	);
@@ -208,322 +193,293 @@ static void accessibility_emit(
 		.text_length=target->accessibility_text_length,
 	};
 	if(accessibility_owner_locked(windowdev->accessibility_owner)&&
-		window_file_event_get_locked(windowdev->accessibility_owner))owner=windowdev->accessibility_owner;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+		window_client_get_locked(windowdev->accessibility_owner))owner=windowdev->accessibility_owner;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(owner){
-		window_file_queue_event_data(owner,&event);
-		window_file_event_put(owner);
+		window_client_queue_event_data(owner,&event);
+		window_client_put(owner);
 	}
 }
 
-void window_device_accessibility_destroy(window_file*opened,bool notify){
+void window_device_accessibility_destroy(window_client*client,bool notify){
 	struct window_accessibility_node*nodes;
 	char*text;
 	uint64_t generation;
-	if(!opened)return;
-	nodes=opened->accessibility_nodes;
-	text=opened->accessibility_text;
+	if(!client)return;
+	nodes=client->accessibility_nodes;
+	text=client->accessibility_text;
 	if(!nodes&&!text)return;
-	generation=opened->accessibility_snapshot_generation;
-	opened->accessibility_nodes=NULL;
-	opened->accessibility_text=NULL;
-	opened->accessibility_node_count=0;
-	opened->accessibility_text_length=0;
-	opened->accessibility_snapshot_generation=0;
+	generation=client->accessibility_snapshot_generation;
+	client->accessibility_nodes=NULL;
+	client->accessibility_text=NULL;
+	client->accessibility_node_count=0;
+	client->accessibility_text_length=0;
+	client->accessibility_snapshot_generation=0;
 	free(nodes);
 	free(text);
-	if(notify)accessibility_emit(opened,WINDOW_ACCESSIBILITY_CHANGE_REMOVED,generation,0,0,0);
+	if(notify)accessibility_emit(client,WINDOW_ACCESSIBILITY_CHANGE_REMOVED,generation,0,0,0);
 }
 
-void window_device_accessibility_release_owner(window_file*opened){
-	window_device*windowdev=opened?opened->device:NULL;
+void window_device_accessibility_release_owner(window_client*client){
+	window_device*windowdev=client?client->device:NULL;
 	uintn_t flags;
 	if(!windowdev)return;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(windowdev->accessibility_owner==opened)windowdev->accessibility_owner=NULL;
-	opened->accessibility_owner=false;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(windowdev->accessibility_owner==client)windowdev->accessibility_owner=NULL;
+	client->accessibility_owner=false;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 }
 
-static int accessibility_set(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_accessibility_set request;
+int window_method_accessibility_set(window_request*request){
+	window_client*client=request->client;
 	struct window_accessibility_node*nodes=NULL;
+	const void*source_nodes=NULL,*source_text=NULL;
+	size_t node_bytes=0,text_length=0,node_count;
 	char*text=NULL;
 	uint64_t snapshot_generation;
 	int r;
-	if((r=accessibility_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(!opened->win)RET(ENODEV);
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.reserved[0]||request.reserved[1]||
-		request.node_count>WINDOW_ACCESSIBILITY_NODE_MAX||request.text_length>WINDOW_ACCESSIBILITY_TEXT_MAX||
-		request.generation)RET(EINVAL);
-	if(!accessibility_range(request.nodes,(uint64_t)request.node_count*sizeof(*nodes))||
-		!accessibility_range(request.text,request.text_length))RET(EFAULT);
-	if(request.node_count){
-		if(unlikely(!(nodes=malloc((size_t)request.node_count*sizeof(*nodes)))))RET(ENOMEM);
-		if((r=accessibility_copy_from(
-			mm,nodes,request.nodes,(size_t)request.node_count*sizeof(*nodes)
-		))!=0)goto out;
+	if((r=window_arg_blob(request,"nodes",&source_nodes,&node_bytes))&&r!=ENOENT)return r;
+	if((r=window_arg_blob(request,"text",&source_text,&text_length))&&r!=ENOENT)return r;
+	if(!client->win)RET(ENODEV);
+	if(node_bytes%sizeof(*nodes))RET(EINVAL);
+	node_count=node_bytes/sizeof(*nodes);
+	if(node_count>WINDOW_ACCESSIBILITY_NODE_MAX||text_length>WINDOW_ACCESSIBILITY_TEXT_MAX)RET(E2BIG);
+	/* Kept past the call, and read aligned: copies of what came. */
+	if(node_count){
+		if(unlikely(!(nodes=malloc(node_bytes))))RET(ENOMEM);
+		memcpy(nodes,source_nodes,node_bytes);
 	}
-	if(request.text_length){
-		if(unlikely(!(text=malloc((size_t)request.text_length)))){r=ENOMEM;goto out;}
-		if((r=accessibility_copy_from(mm,text,request.text,request.text_length))!=0)goto out;
+	if(text_length){
+		if(unlikely(!(text=malloc(text_length)))){r=ENOMEM;goto out;}
+		memcpy(text,source_text,text_length);
 	}
-	if((r=accessibility_validate_nodes(
-		nodes,request.node_count,text,request.text_length
-	))!=0)goto out;
-	snapshot_generation=accessibility_next_generation(opened->accessibility_snapshot_generation);
-	free(opened->accessibility_nodes);
-	free(opened->accessibility_text);
-	opened->accessibility_nodes=nodes;
-	opened->accessibility_text=text;
-	opened->accessibility_node_count=request.node_count;
-	opened->accessibility_text_length=request.text_length;
-	opened->accessibility_snapshot_generation=snapshot_generation;
+	if((r=accessibility_validate_nodes(nodes,node_count,text,text_length))!=0)goto out;
+	snapshot_generation=accessibility_next_generation(client->accessibility_snapshot_generation);
+	free(client->accessibility_nodes);
+	free(client->accessibility_text);
+	client->accessibility_nodes=nodes;
+	client->accessibility_text=text;
+	client->accessibility_node_count=node_count;
+	client->accessibility_text_length=text_length;
+	client->accessibility_snapshot_generation=snapshot_generation;
 	nodes=NULL,text=NULL;
-	request.version=WINDOW_ABI_VERSION;
-	request.generation=snapshot_generation;
-	accessibility_emit(
-		opened,WINDOW_ACCESSIBILITY_CHANGE_UPDATED,snapshot_generation,0,0,0
-	);
-	r=accessibility_copy_to(mm,value,&request,sizeof(request));
+	accessibility_emit(client,WINDOW_ACCESSIBILITY_CHANGE_UPDATED,snapshot_generation,0,0,0);
+	window_reply_uint(request,"generation",snapshot_generation);
 out:
 	free(nodes);
 	free(text);
 	return r;
 }
 
-static void accessibility_owner_status(
-	window_file*opened,struct window_ioctl_accessibility_owner*status
-){
-	window_device*windowdev=opened->device;
+static void accessibility_reply_owner(window_request*request){
+	window_device*windowdev=request->device;
+	uint64_t generation;
+	uint32_t windows=0;
 	uintn_t flags;
-	memzero(status,sizeof(*status));
-	status->version=WINDOW_ABI_VERSION;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(accessibility_owner_locked(opened))status->flags=WINDOW_ACCESSIBILITY_OWNER_CLAIMED;
-	status->generation=windowdev->accessibility_generation;
-	for(window_file*entry=windowdev->files;entry;entry=entry->next)
-		if(entry->has_window&&!entry->closing)status->window_count++;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	bool claimed;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	claimed=accessibility_owner_locked(request->client);
+	generation=windowdev->accessibility_generation;
+	for(window_client*entry=windowdev->clients;entry;entry=entry->next)
+		if(entry->has_window&&!entry->closing)windows++;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	window_reply_bool(request,"claimed",claimed);
+	window_reply_uint(request,"generation",generation);
+	window_reply_uint(request,"windows",windows);
 }
 
-static int accessibility_claim(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_accessibility_owner request;
-	window_device*windowdev=opened->device;
+int window_method_accessibility_claim(window_request*request){
+	window_client*client=request->client;
+	window_device*windowdev=client->device;
 	uintn_t flags;
 	int r;
-	if((r=accessibility_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.generation||request.window_count||
-		request.reserved[0]||request.reserved[1]||request.reserved[2])RET(EINVAL);
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(windowdev->accessibility_owner&&windowdev->accessibility_owner!=opened)r=EBUSY;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(windowdev->accessibility_owner&&windowdev->accessibility_owner!=client)r=EBUSY;
 	else{
-		windowdev->accessibility_owner=opened;
-		opened->accessibility_owner=true;
+		windowdev->accessibility_owner=client;
+		client->accessibility_owner=true;
 		r=0;
 	}
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(r)return r;
-	accessibility_owner_status(opened,&request);
-	return accessibility_copy_to(mm,value,&request,sizeof(request));
-}
-
-static int accessibility_release(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_accessibility_owner request;
-	int r;
-	if((r=accessibility_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.generation||request.window_count||
-		request.reserved[0]||request.reserved[1]||request.reserved[2])RET(EINVAL);
-	if(!accessibility_owner_locked(opened))RET(EPERM);
-	window_device_accessibility_release_owner(opened);
+	accessibility_reply_owner(request);
 	return 0;
 }
 
-static int accessibility_status(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_accessibility_owner status;
-	uintn_t flags;
-	if(!opened||!opened->device)RET(EBADF);
-	flags=spinlock_lock_irqsave(&opened->device->files_lock);
-	if(!accessibility_owner_locked(opened)){
-		spinlock_unlock_irqrestore(&opened->device->files_lock,flags);
-		RET(EPERM);
-	}
-	spinlock_unlock_irqrestore(&opened->device->files_lock,flags);
-	accessibility_owner_status(opened,&status);
-	return accessibility_copy_to(mm,value,&status,sizeof(status));
+int window_method_accessibility_release(window_request*request){
+	if(!accessibility_owner_locked(request->client))RET(EPERM);
+	window_device_accessibility_release_owner(request->client);
+	return 0;
 }
 
+int window_method_accessibility_status(window_request*request){
+	window_device*windowdev=request->device;
+	uintn_t flags;
+	bool owner;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	owner=accessibility_owner_locked(request->client);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	if(!owner)RET(EPERM);
+	accessibility_reply_owner(request);
+	return 0;
+}
+
+/* A window of the scene, held, by its id or its place, for the owner, while the generation holds. */
 static int accessibility_find_target(
-	window_file*opened,uint32_t id,uint32_t index,uint64_t generation,
-	bool by_id,window_file**result,uint32_t*actual_index
+	window_client*owner,uint32_t key,uint64_t generation,
+	bool by_id,window_client**result,uint32_t*actual_index
 ){
-	window_device*windowdev=opened->device;
-	window_file*target=NULL;
+	window_device*windowdev=owner->device;
+	window_client*target=NULL;
 	uint32_t current=0;
 	uintn_t flags;
 	int r=0;
-	if(result)*result=NULL;
+	*result=NULL;
 	if(actual_index)*actual_index=0;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	if(!accessibility_owner_locked(opened))r=EPERM;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	if(!accessibility_owner_locked(owner))r=EPERM;
 	else if(generation&&generation!=windowdev->accessibility_generation)r=EAGAIN;
-	else for(window_file*entry=windowdev->files;entry;entry=entry->next){
+	else for(window_client*entry=windowdev->clients;entry;entry=entry->next){
 		if(!entry->has_window||entry->closing)continue;
-		if((by_id&&entry->window_id==id)||(!by_id&&current==index)){target=entry;break;}
+		if(by_id?entry->window_id==key:current==key){target=entry;break;}
 		current++;
 	}
 	if(!r&&!target)r=ENOENT;
-	if(!r&&!window_file_event_get_locked(target))r=ENOENT,target=NULL;
+	if(!r&&!window_client_get_locked(target))r=ENOENT,target=NULL;
 	if(actual_index)*actual_index=current;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(r)return r;
 	*result=target;
 	return 0;
 }
 
-static int accessibility_window(
-	window_file*opened,uint64_t value,mm_struct*mm
+/* The window a request names by id, or by index when it has none. */
+static int accessibility_find_named(
+	window_request*request,uint64_t generation,window_client**result,uint32_t*actual_index
 ){
-	struct window_ioctl_accessibility_window request;
-	window_file*target=NULL;
-	uint32_t index=0;
+	uint32_t key;
 	int r;
-	if((r=accessibility_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags&~WINDOW_ACCESSIBILITY_QUERY_BY_ID||
-		request.reserved0||request.reserved1)RET(EINVAL);
-	if((r=accessibility_find_target(
-		opened,request.id,request.index,request.generation,
-		(request.flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0,&target,&index
-	))!=0)return r;
-	if((r=mutex_lock(&target->control_lock))==0){
-		request.version=WINDOW_ABI_VERSION;
-		request.index=index;
-		request.id=target->window_id;
-		request.owner_pid=target->owner_pid;
-		request.generation=target->device->accessibility_generation;
-		request.snapshot_generation=target->accessibility_snapshot_generation;
-		request.node_count=target->accessibility_node_count;
-		request.text_length=target->accessibility_text_length;
-		mutex_unlock(&target->control_lock);
-	}
-	window_file_event_put(target);
-	if(r)return r;
-	return accessibility_copy_to(mm,value,&request,sizeof(request));
+	if((r=window_arg_u32(request,"id",&key))==0)
+		return accessibility_find_target(request->client,key,generation,true,result,actual_index);
+	if(r!=ENOENT)return r;
+	if((r=window_arg_require(window_arg_u32(request,"index",&key))))return r;
+	return accessibility_find_target(request->client,key,generation,false,result,actual_index);
 }
 
-static int accessibility_read(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_accessibility_read request;
-	window_file*target=NULL;
-	uint32_t index=0;
-	bool by_id;
-	uint64_t requested_generation;
-	int r,copy_result=0;
-	if((r=accessibility_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags&~WINDOW_ACCESSIBILITY_QUERY_BY_ID||
-		!request.generation||request.reserved[0]||request.reserved[1]||request.reserved[2])RET(EINVAL);
-	if(request.node_capacity>WINDOW_ACCESSIBILITY_NODE_MAX||
-		request.text_capacity>WINDOW_ACCESSIBILITY_TEXT_MAX)RET(E2BIG);
-	if(!accessibility_range(
-		request.nodes,request.node_capacity*sizeof(struct window_accessibility_node)
-	)||!accessibility_range(request.text,request.text_capacity))RET(EFAULT);
-	requested_generation=request.generation;
-	by_id=(request.flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0;
-	if((r=accessibility_find_target(opened,request.id,0,0,by_id,&target,&index))!=0)return r;
-	if((r=mutex_lock(&target->control_lock))==0){
-		request.id=target->window_id;
-		request.node_count=target->accessibility_node_count;
-		request.text_length=target->accessibility_text_length;
-		request.generation=target->accessibility_snapshot_generation;
-		if(requested_generation!=target->accessibility_snapshot_generation)r=EAGAIN;
-		else if(request.node_capacity<request.node_count||request.text_capacity<request.text_length)r=ENOSPC;
-		else{
-			if(request.node_count)copy_result=accessibility_copy_to(
-				mm,request.nodes,target->accessibility_nodes,
-				request.node_count*sizeof(*target->accessibility_nodes)
-			);
-			if(!copy_result&&request.text_length)copy_result=accessibility_copy_to(
-				mm,request.text,target->accessibility_text,request.text_length
-			);
-			if(copy_result)r=copy_result;
-		}
-		mutex_unlock(&target->control_lock);
-	}
-	window_file_event_put(target);
-	if(r!=ENOSPC&&r!=EAGAIN)return r;
-	if(copy_result)return copy_result;
-	copy_result=accessibility_copy_to(mm,value,&request,sizeof(request));
-	return copy_result?:r;
+/* Lock a window another client owns; the owner's own is locked already. */
+static int accessibility_lock(window_request*request,window_client*target,bool*locked){
+	int r;
+	*locked=false;
+	if(target==request->client)return 0;
+	if((r=mutex_lock(&target->control_lock))!=0)return r;
+	*locked=true;
+	return 0;
 }
 
-static int accessibility_action(
-	window_file*opened,uint64_t value,mm_struct*mm
-){
-	struct window_ioctl_accessibility_action request;
-	window_file*target=NULL;
-	const struct window_accessibility_node*node=NULL;
-	struct window_event event={0};
+int window_method_accessibility_window(window_request*request){
+	window_client*target=NULL;
+	uint64_t generation=0;
+	uint32_t index=0;
+	bool locked;
 	int r;
-	if((r=accessibility_copy_from(mm,&request,value,sizeof(request)))!=0)return r;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.action>=WINDOW_ACCESSIBILITY_ACTION_COUNT||
-		!request.generation||!request.node_id||request.reserved[0]||request.reserved[1])RET(EINVAL);
-	if((r=accessibility_find_target(opened,request.id,0,0,true,&target,NULL))!=0)return r;
-	if((r=mutex_lock(&target->control_lock))==0){
-		if(request.generation!=target->accessibility_snapshot_generation)r=EAGAIN;
-		else{
-			for(size_t index=0;index<target->accessibility_node_count;index++)
-				if(target->accessibility_nodes[index].id==request.node_id){node=&target->accessibility_nodes[index];break;}
-			if(!node)r=ENOENT;
-			else if(!(node->actions&WINDOW_ACCESSIBILITY_ACTION_BIT(request.action)))r=ENOTSUP;
-			else if(request.action>=WINDOW_ACCESSIBILITY_ACTION_INCREMENT&&
-				!(node->flags&WINDOW_ACCESSIBILITY_NODE_NUMERIC))r=ENOTSUP;
-			else if(node->state&(WINDOW_ACCESSIBILITY_STATE_DISABLED|WINDOW_ACCESSIBILITY_STATE_HIDDEN))r=EACCES;
-			else{
-				event=(struct window_event){
-					.version=WINDOW_ABI_VERSION,
-					.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-					.flags=WINDOW_EVENT_HAS_TARGET,
-					.window_id=target->window_id,
-					.cookie=request.cookie,
-					.accessibility={
-						.generation=target->device->accessibility_generation,
-						.snapshot_generation=request.generation,
-						.node_id=request.node_id,
-						.value=request.value,
-						.action=request.action,
-						.change=WINDOW_ACCESSIBILITY_CHANGE_UPDATED,
-					},
-				};
-			}
-		}
-		mutex_unlock(&target->control_lock);
+	if((r=window_arg_uint(request,"generation",UINT64_MAX,&generation))&&r!=ENOENT)return r;
+	if((r=accessibility_find_named(request,generation,&target,&index))!=0)return r;
+	if((r=accessibility_lock(request,target,&locked))==0){
+		window_reply_uint(request,"index",index);
+		window_reply_uint(request,"id",target->window_id);
+		window_reply_int(request,"pid",target->owner_pid);
+		window_reply_uint(request,"generation",target->device->accessibility_generation);
+		window_reply_uint(request,"snapshotGeneration",target->accessibility_snapshot_generation);
+		window_reply_uint(request,"nodes",target->accessibility_node_count);
+		window_reply_uint(request,"textLength",target->accessibility_text_length);
+		if(locked)mutex_unlock(&target->control_lock);
 	}
-	if(!r)window_file_queue_event_data(target,&event);
-	window_file_event_put(target);
+	window_client_put(target);
 	return r;
 }
 
-int window_device_accessibility_ioctl(
-	window_file*opened,uint64_t action,uint64_t value,mm_struct*mm
-){
-	if(unlikely(!opened||!mm))RET(EBADF);
-	switch(action){
-		case WINDOW_IOC_ACCESSIBILITY_SET:return accessibility_set(opened,value,mm);
-		case WINDOW_IOC_ACCESSIBILITY_CLAIM:return accessibility_claim(opened,value,mm);
-		case WINDOW_IOC_ACCESSIBILITY_RELEASE:return accessibility_release(opened,value,mm);
-		case WINDOW_IOC_ACCESSIBILITY_STATUS:return accessibility_status(opened,value,mm);
-		case WINDOW_IOC_ACCESSIBILITY_WINDOW:return accessibility_window(opened,value,mm);
-		case WINDOW_IOC_ACCESSIBILITY_READ:return accessibility_read(opened,value,mm);
-		case WINDOW_IOC_ACCESSIBILITY_ACTION:return accessibility_action(opened,value,mm);
-		default:RET(ENOTTY);
+int window_method_accessibility_read(window_request*request){
+	window_client*target=NULL;
+	shmem_kmapping*node_mapping=NULL,*text_mapping=NULL;
+	void*nodes=NULL,*text=NULL;
+	size_t node_capacity=0,text_capacity=0;
+	uint64_t generation;
+	bool locked;
+	int r;
+	if((r=window_arg_require(window_arg_uint(request,"generation",UINT64_MAX,&generation))))return r;
+	if(!generation)RET(EINVAL);
+	/* Either may be left out when the tree has none of it. */
+	if((r=window_arg_shm(request,"nodes",true,&node_mapping,&nodes,&node_capacity))&&r!=ENOENT)goto out;
+	if((r=window_arg_shm(request,"text",true,&text_mapping,&text,&text_capacity))&&r!=ENOENT)goto out;
+	if((r=accessibility_find_named(request,0,&target,NULL))!=0)goto out;
+	if((r=accessibility_lock(request,target,&locked))==0){
+		size_t node_bytes=target->accessibility_node_count*sizeof(*target->accessibility_nodes);
+		window_reply_uint(request,"id",target->window_id);
+		window_reply_uint(request,"generation",target->accessibility_snapshot_generation);
+		window_reply_uint(request,"nodeCount",target->accessibility_node_count);
+		window_reply_uint(request,"textLength",target->accessibility_text_length);
+		if(generation!=target->accessibility_snapshot_generation)r=EAGAIN;
+		else if(node_capacity<node_bytes||text_capacity<target->accessibility_text_length)r=ENOSPC;
+		else{
+			if(node_bytes)memcpy(nodes,target->accessibility_nodes,node_bytes);
+			if(target->accessibility_text_length)
+				memcpy(text,target->accessibility_text,target->accessibility_text_length);
+		}
+		if(locked)mutex_unlock(&target->control_lock);
 	}
+	window_client_put(target);
+out:
+	window_arg_shm_release(node_mapping);
+	window_arg_shm_release(text_mapping);
+	return r;
+}
+
+int window_method_accessibility_action(window_request*request){
+	window_client*target=NULL;
+	const struct window_accessibility_node*node=NULL;
+	struct window_event event={0};
+	uint64_t generation,node_id,cookie=0;
+	uint32_t id,action;
+	int64_t value=0;
+	bool locked;
+	int r;
+	if((r=window_arg_require(window_arg_u32(request,"id",&id)))||
+		(r=window_arg_require(window_arg_uint(request,"generation",UINT64_MAX,&generation)))||
+		(r=window_arg_require(window_arg_uint(request,"node",UINT64_MAX,&node_id)))||
+		(r=window_arg_require(window_arg_u32(request,"action",&action))))return r;
+	if((r=window_arg_int(request,"value",&value))&&r!=ENOENT)return r;
+	if((r=window_arg_uint(request,"cookie",UINT64_MAX,&cookie))&&r!=ENOENT)return r;
+	if(action>=WINDOW_ACCESSIBILITY_ACTION_COUNT||!generation||!node_id)RET(EINVAL);
+	if((r=accessibility_find_target(request->client,id,0,true,&target,NULL))!=0)return r;
+	if((r=accessibility_lock(request,target,&locked))==0){
+		if(generation!=target->accessibility_snapshot_generation)r=EAGAIN;
+		else{
+			for(size_t index=0;index<target->accessibility_node_count;index++)
+				if(target->accessibility_nodes[index].id==node_id){node=&target->accessibility_nodes[index];break;}
+			if(!node)r=ENOENT;
+			else if(!(node->actions&WINDOW_ACCESSIBILITY_ACTION_BIT(action)))r=ENOTSUP;
+			else if(action>=WINDOW_ACCESSIBILITY_ACTION_INCREMENT&&
+				!(node->flags&WINDOW_ACCESSIBILITY_NODE_NUMERIC))r=ENOTSUP;
+			else if(node->state&(WINDOW_ACCESSIBILITY_STATE_DISABLED|WINDOW_ACCESSIBILITY_STATE_HIDDEN))r=EACCES;
+			else event=(struct window_event){
+				.version=WINDOW_ABI_VERSION,
+				.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+				.flags=WINDOW_EVENT_HAS_TARGET,
+				.window_id=target->window_id,
+				.cookie=cookie,
+				.accessibility={
+					.generation=target->device->accessibility_generation,
+					.snapshot_generation=generation,
+					.node_id=node_id,
+					.value=value,
+					.action=action,
+					.change=WINDOW_ACCESSIBILITY_CHANGE_UPDATED,
+				},
+			};
+		}
+		if(locked)mutex_unlock(&target->control_lock);
+	}
+	if(!r)window_client_queue_event_data(target,&event);
+	window_client_put(target);
+	return r;
 }

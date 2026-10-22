@@ -1,0 +1,592 @@
+/*
+ * Copyright (C) 2026 BigfootACA
+ * SPDX-License-Identifier: LGPL-3.0-or-later
+ *
+ * A client's window, as the bus asks for it:
+ *
+ *   Caps                       {features, output, formats, format, width,
+ *                              height, generation, widthMm, heightMm, dpiX,
+ *                              dpiY}: what the output is and offers
+ *   Create {width, height, format, x?, y?, desktop?, id?, border?,
+ *          borderArgb?, opacity?, visible?, noInput?, noKeyboardFocus?,
+ *          cookie?}            {id, stride, size, mapSize, pixels}
+ *   Buffer                     {stride, size, mapSize, pixels}: the window's
+ *                              buffer now, after a resize someone else made
+ *   Destroy
+ *   Info                       {id, desktop, x, y, width, height, frameWidth,
+ *                              frameHeight, border, format, borderArgb,
+ *                              opacity, z, stride, size, mapSize, generation,
+ *                              frame, visible, noInput, noKeyboardFocus}
+ *   Move {x, y, cookie?}  Resize {width, height, cookie?}: as Buffer
+ *   SetBorder {width, argb, cookie?}  SetVisible {visible, cookie?}
+ *   SetOpacity {opacity, cookie?}  Restack {raise, cookie?}
+ *   Damage {x?, y?, width?, height?}: the whole window without a rectangle
+ *   Present {full?, cookie?}   {frame}
+ *   SetTitle {title}  SetDesktop {desktop}
+ *   DesktopCreate {id?}  DesktopGet {id? | index?}: {id, windows,
+ *                              generation, active}
+ *   DesktopDestroy, DesktopActivate {id? | index?}
+ *   BootLogo {reveal?, exit?, x?, y?, size?, done?}
+ *
+ * pixels is a writable SHM value: the sealed memfd the window shows, rows
+ * of stride bytes. A desktop left out is the active one.
+ */
+
+#define TAG "window-surface"
+#include<defines.h>
+#include<errno.h>
+#include<limits.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<stdbool.h>
+#include<stdlib.h>
+#include<string.h>
+#include<sys/window.h>
+#include<kernel/interaction/display/display.h>
+#include<kernel/video/bootlogo.h>
+#include<kernel/video/color.h>
+#include<kernel/video/seat.h>
+#include<kernel/video/window.h>
+#include"device-private.h"
+
+#define WINDOW_CREATE_RETRY_LIMIT 2000U
+#define WINDOW_INFO_RETRY_LIMIT 250U
+
+int window_client_window_info_retry(window*win,window_info*result){
+	unsigned retries=0;
+	int r,sleep_result;
+	do{
+		r=window_get_info(win,result);
+		if(r!=EBUSY||!sched_is_enabled()||retries>=WINDOW_INFO_RETRY_LIMIT)break;
+		if((sleep_result=task_msleep_interruptible(1))!=0)return sleep_result;
+		retries++;
+	}while(r==EBUSY);
+	return r;
+}
+
+int window_format_from_value(uint32_t value,color_format*format){
+	if(!format)RET(EINVAL);
+	switch(value){
+		case WINDOW_FORMAT_RGB565:*format=FORMAT_RGB565;break;
+		case WINDOW_FORMAT_BGR565:*format=FORMAT_BGR565;break;
+		case WINDOW_FORMAT_RGB888:*format=FORMAT_RGB888;break;
+		case WINDOW_FORMAT_BGR888:*format=FORMAT_BGR888;break;
+		case WINDOW_FORMAT_ARGB8888:*format=FORMAT_ARGB8888;break;
+		case WINDOW_FORMAT_ABGR8888:*format=FORMAT_ABGR8888;break;
+		case WINDOW_FORMAT_BGRA8888:*format=FORMAT_BGRA8888;break;
+		case WINDOW_FORMAT_RGBA8888:*format=FORMAT_RGBA8888;break;
+		default:RET(ENOTSUP);
+	}
+	return 0;
+}
+
+uint32_t window_format_value(color_format format){
+	switch(format){
+		case FORMAT_RGB565:return WINDOW_FORMAT_RGB565;
+		case FORMAT_BGR565:return WINDOW_FORMAT_BGR565;
+		case FORMAT_RGB888:return WINDOW_FORMAT_RGB888;
+		case FORMAT_BGR888:return WINDOW_FORMAT_BGR888;
+		case FORMAT_ARGB8888:return WINDOW_FORMAT_ARGB8888;
+		case FORMAT_ABGR8888:return WINDOW_FORMAT_ABGR8888;
+		case FORMAT_BGRA8888:return WINDOW_FORMAT_BGRA8888;
+		case FORMAT_RGBA8888:return WINDOW_FORMAT_RGBA8888;
+		default:return 0;
+	}
+}
+
+color window_color_from_argb(uint32_t value){
+	return color_gen_argb(
+		(uint8_t)(value>>24),(uint8_t)(value>>16),
+		(uint8_t)(value>>8),(uint8_t)value
+	);
+}
+
+uint32_t window_color_argb(color value){
+	return ((uint32_t)value.alpha<<24)|((uint32_t)value.red<<16)|
+		((uint32_t)value.green<<8)|value.blue;
+}
+
+int window_client_fill_info(window_client*client,window_info*info,uint32_t*desktop_id){
+	window_desktop_info desktop_info;
+	window_desktop*desktop;
+	int r;
+	if(unlikely(!client||!info||!client->win))RET(ENODEV);
+	if((r=window_client_window_info_retry(client->win,info))!=0)return r;
+	if(unlikely(
+		info->config.width>UINT32_MAX||info->config.height>UINT32_MAX||
+		info->frame_width>UINT32_MAX||info->frame_height>UINT32_MAX||
+		info->config.border_width>UINT32_MAX
+	))RET(EOVERFLOW);
+	if(!desktop_id)return 0;
+	if(unlikely(!(desktop=window_get_desktop(client->win))))RET(ENODEV);
+	r=window_desktop_get_info(desktop,&desktop_info);
+	window_desktop_put(desktop);
+	if(!r)*desktop_id=desktop_info.id;
+	return r;
+}
+
+int window_client_create_retry(
+	window_desktop*desktop,const window_config*config,window**result,unsigned retry_limit
+){
+	unsigned retries=0;
+	int r,sleep_result;
+	do{
+		r=window_create_on_desktop(desktop,config,result);
+		if(r!=EBUSY||!sched_is_enabled()||retries>=retry_limit)break;
+		if((sleep_result=task_msleep_interruptible(1))!=0)return sleep_result;
+		retries++;
+	}while(r==EBUSY);
+	return r;
+}
+
+static int window_find_desktop(window_device*windowdev,uint32_t id,window_desktop**desktop){
+	if(id==WINDOW_UAPI_DESKTOP_ACTIVE)return window_compositor_active_desktop(windowdev->compositor,desktop);
+	return window_compositor_find_desktop(windowdev->compositor,id,desktop);
+}
+
+/* The desktop a request names by id or index, the active one with neither. */
+static int window_request_desktop(window_request*request,window_desktop**desktop){
+	uint32_t value;
+	int r;
+	if((r=window_arg_u32(request,"index",&value))==0)
+		return window_compositor_find_desktop_index(request->device->compositor,value,desktop);
+	if(r!=ENOENT)return r;
+	if((r=window_arg_u32(request,"id",&value))==ENOENT)value=WINDOW_UAPI_DESKTOP_ACTIVE;
+	else if(r)return r;
+	return window_find_desktop(request->device,value,desktop);
+}
+
+static uint64_t window_request_cookie(window_request*request){
+	uint64_t cookie=0;
+	(void)window_arg_uint(request,"cookie",UINT64_MAX,&cookie);
+	return cookie;
+}
+
+/* The window's buffer as an answer: shared with the client to draw into. */
+static int window_reply_buffer(window_request*request,const window_staging*staging){
+	window_reply_uint(request,"stride",staging->stride);
+	window_reply_uint(request,"size",staging->buffer_size);
+	window_reply_uint(request,"mapSize",staging->map_size);
+	return window_reply_shm(request,"pixels",staging->memfd,staging->map_size,true);
+}
+
+int window_method_caps(window_request*request){
+	window_device*windowdev=request->device;
+	uint32_t features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
+		WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_BORDER|
+		WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|
+		WINDOW_FEATURE_DESKTOPS|WINDOW_FEATURE_INPUT|
+		WINDOW_FEATURE_TITLE|WINDOW_FEATURE_MANAGER|
+		WINDOW_FEATURE_CLIPBOARD|WINDOW_FEATURE_ACCESSIBILITY|
+		WINDOW_FEATURE_BLIT2D|WINDOW_FEATURE_MANAGER_SNAPSHOT|
+		WINDOW_FEATURE_MANAGER_CAPTURE|WINDOW_FEATURE_NO_KEYBOARD_FOCUS|
+		WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
+	uint32_t width_mm=0,height_mm=0,dpi_x=0,dpi_y=0;
+	display_mode mode;
+	screen_info output_info;
+	screen*output=display_get_screen(windowdev->display);
+	int r=0;
+	if(!output)RET(ENODEV);
+	if(screen_get_info(output,&output_info)!=0||display_mode_current(windowdev->display,NULL,&mode)!=0)r=ENODEV;
+	else if(mode.width>UINT32_MAX||mode.height>UINT32_MAX)r=EOVERFLOW;
+	display_put_screen(output);
+	if(r)return r;
+	if(!display_get_physical_size(windowdev->display,&width_mm,&height_mm)&&
+		!display_get_dpi(windowdev->display,&dpi_x,&dpi_y))features|=WINDOW_FEATURE_PHYSICAL_SIZE;
+	else width_mm=height_mm=dpi_x=dpi_y=0;
+	window_reply_uint(request,"features",features);
+	window_reply_uint(request,"output",windowdev->index);
+	window_reply_uint(request,"formats",
+		WINDOW_FORMAT_BIT(WINDOW_FORMAT_RGB565)|WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGR565)|
+		WINDOW_FORMAT_BIT(WINDOW_FORMAT_RGB888)|WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGR888)|
+		WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888)|WINDOW_FORMAT_BIT(WINDOW_FORMAT_ABGR8888)|
+		WINDOW_FORMAT_BIT(WINDOW_FORMAT_BGRA8888)|WINDOW_FORMAT_BIT(WINDOW_FORMAT_RGBA8888)
+	);
+	window_reply_uint(request,"format",window_format_value(mode.format));
+	window_reply_uint(request,"width",mode.width);
+	window_reply_uint(request,"height",mode.height);
+	window_reply_uint(request,"generation",output_info.generation);
+	window_reply_uint(request,"widthMm",width_mm);
+	window_reply_uint(request,"heightMm",height_mm);
+	window_reply_uint(request,"dpiX",dpi_x);
+	window_reply_uint(request,"dpiY",dpi_y);
+	return 0;
+}
+
+int window_method_create(window_request*request){
+	window_client*client=request->client;
+	uint32_t width,height,format_value,desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,id=WINDOW_UAPI_ID_AUTO;
+	uint32_t border=0,border_argb=0,opacity=UINT8_MAX;
+	int64_t x=0,y=0;
+	bool visible=false,no_input=false,no_keyboard_focus=false;
+	window_config config;
+	window_info info;
+	window_desktop*desktop=NULL;
+	window*win=NULL;
+	window_staging staging;
+	color_format format=FORMAT_NONE;
+	int r;
+	if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
+		(r=window_arg_require(window_arg_u32(request,"height",&height)))||
+		(r=window_arg_require(window_arg_u32(request,"format",&format_value))))return r;
+	if((r=window_arg_int(request,"x",&x))&&r!=ENOENT)return r;
+	if((r=window_arg_int(request,"y",&y))&&r!=ENOENT)return r;
+	if((r=window_arg_u32(request,"desktop",&desktop_id))&&r!=ENOENT)return r;
+	if((r=window_arg_u32(request,"id",&id))&&r!=ENOENT)return r;
+	if((r=window_arg_u32(request,"border",&border))&&r!=ENOENT)return r;
+	if((r=window_arg_u32(request,"borderArgb",&border_argb))&&r!=ENOENT)return r;
+	if((r=window_arg_u32(request,"opacity",&opacity))&&r!=ENOENT)return r;
+	if((r=window_arg_bool(request,"visible",&visible))&&r!=ENOENT)return r;
+	if((r=window_arg_bool(request,"noInput",&no_input))&&r!=ENOENT)return r;
+	if((r=window_arg_bool(request,"noKeyboardFocus",&no_keyboard_focus))&&r!=ENOENT)return r;
+	if((r=window_format_from_value(format_value,&format))!=0)return r;
+	if(unlikely(!width||!height||opacity>UINT8_MAX))RET(EINVAL);
+	if(client->win)RET(EBUSY);
+	if((r=window_find_desktop(client->device,desktop_id,&desktop))!=0)return r;
+	config=(window_config){
+		.id=id==WINDOW_UAPI_ID_AUTO?WINDOW_ID_AUTO:id,
+		.x=x,.y=y,
+		.width=width,.height=height,
+		.border_width=border,.format=format,
+		.border_color=window_color_from_argb(border_argb),
+		.opacity=(uint8_t)opacity,
+		.visible=visible,
+		.input_ignore=no_input,
+		.keyboard_focus_ignore=no_keyboard_focus,
+	};
+	if((r=window_staging_alloc(config.width,config.height,format,0,&staging))!=0){
+		window_desktop_put(desktop);
+		return r;
+	}
+	r=window_client_create_retry(desktop,&config,&win,WINDOW_CREATE_RETRY_LIMIT);
+	window_desktop_put(desktop);
+	if(r){
+		window_staging_free(&staging);
+		return r;
+	}
+	client->win=win;
+	client->staging=staging;
+	if((r=window_client_window_info_retry(win,&info))!=0){
+		(void)window_client_destroy_surface(client,false);
+		return r;
+	}
+	window_client_bind_surface(client,info.config.id);
+	if((r=window_reply_buffer(request,&client->staging))!=0){
+		(void)window_client_destroy_surface(client,false);
+		return r;
+	}
+	window_reply_uint(request,"id",info.config.id);
+	window_client_queue_configure(client,window_request_cookie(request),0);
+	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_ADDED);
+	if(client->device->seat)(void)window_seat_refresh(client->device->seat);
+	return 0;
+}
+
+int window_method_buffer(window_request*request){
+	if(!request->client->win)RET(ENODEV);
+	return window_reply_buffer(request,&request->client->staging);
+}
+
+int window_method_destroy(window_request*request){
+	return window_client_destroy_surface(request->client,true);
+}
+
+int window_method_info(window_request*request){
+	window_client*client=request->client;
+	window_info info;
+	uint32_t desktop_id=0;
+	int r;
+	if((r=window_client_fill_info(client,&info,&desktop_id))!=0)return r;
+	window_reply_uint(request,"id",info.config.id);
+	window_reply_uint(request,"desktop",desktop_id);
+	window_reply_int(request,"x",info.config.x);
+	window_reply_int(request,"y",info.config.y);
+	window_reply_uint(request,"width",info.config.width);
+	window_reply_uint(request,"height",info.config.height);
+	window_reply_uint(request,"frameWidth",info.frame_width);
+	window_reply_uint(request,"frameHeight",info.frame_height);
+	window_reply_uint(request,"border",info.config.border_width);
+	window_reply_uint(request,"format",window_format_value(info.config.format));
+	window_reply_uint(request,"borderArgb",window_color_argb(info.config.border_color));
+	window_reply_uint(request,"opacity",info.config.opacity);
+	window_reply_int(request,"z",info.z);
+	window_reply_uint(request,"stride",client->staging.stride);
+	window_reply_uint(request,"size",client->staging.buffer_size);
+	window_reply_uint(request,"mapSize",client->staging.map_size);
+	window_reply_uint(request,"generation",info.generation);
+	window_reply_uint(request,"frame",info.frame);
+	window_reply_bool(request,"visible",info.config.visible);
+	window_reply_bool(request,"noInput",info.config.input_ignore);
+	window_reply_bool(request,"noKeyboardFocus",info.config.keyboard_focus_ignore);
+	return 0;
+}
+
+/* What a change to a window that takes input tells the manager. */
+static void window_surface_changed(window_client*client){
+	if(!window_ignores_input(client->win))window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+}
+
+int window_method_move(window_request*request){
+	window_client*client=request->client;
+	int64_t x,y;
+	int r;
+	if((r=window_arg_require(window_arg_int(request,"x",&x)))||
+		(r=window_arg_require(window_arg_int(request,"y",&y))))return r;
+	if(!client->win)RET(ENODEV);
+	if((r=window_move(client->win,x,y))!=0)return r;
+	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
+	window_surface_changed(client);
+	return 0;
+}
+
+int window_client_resize(window_client*client,uint32_t width,uint32_t height,uint64_t cookie){
+	window_info info;
+	window_staging staging;
+	size_t bytes,copy_width,copy_height;
+	int r;
+	if(unlikely(!client))RET(EINVAL);
+	if(unlikely(!client->win))RET(ENODEV);
+	if(unlikely(!width||!height))RET(EINVAL);
+	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+	bytes=color_format_bytes(info.config.format);
+	if((r=window_staging_alloc(width,height,info.config.format,0,&staging))!=0)return r;
+	copy_width=MIN(client->staging.width,staging.width),copy_height=MIN(client->staging.height,staging.height);
+	for(size_t row=0;row<copy_height;row++)memcpy(
+		(uint8_t*)staging.buffer+row*staging.stride,
+		(const uint8_t*)client->staging.buffer+row*client->staging.stride,copy_width*bytes
+	);
+	if((r=window_resize(client->win,width,height))!=0){
+		window_staging_free(&staging);
+		return r;
+	}
+	/*
+	 * The client may be drawing into its current buffer right now, and
+	 * learns of the new one from the configure event below: the old one
+	 * stays mapped here until it draws into the new.
+	 */
+	window_client_staging_settled(client);
+	client->retired_staging=client->staging;
+	client->staging=staging;
+	return window_client_queue_configure(client,cookie,WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED);
+}
+
+int window_method_resize(window_request*request){
+	window_client*client=request->client;
+	uint32_t width,height;
+	int r;
+	if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
+		(r=window_arg_require(window_arg_u32(request,"height",&height))))return r;
+	if((r=window_client_resize(client,width,height,window_request_cookie(request)))!=0)return r;
+	window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+	return window_reply_buffer(request,&client->staging);
+}
+
+int window_method_set_border(window_request*request){
+	window_client*client=request->client;
+	uint32_t width,argb;
+	int r;
+	if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
+		(r=window_arg_require(window_arg_u32(request,"argb",&argb))))return r;
+	if(!client->win)RET(ENODEV);
+	if((r=window_set_border(client->win,width,window_color_from_argb(argb)))!=0)return r;
+	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
+	window_surface_changed(client);
+	return 0;
+}
+
+int window_method_set_visible(window_request*request){
+	window_client*client=request->client;
+	bool visible;
+	int r;
+	if((r=window_arg_require(window_arg_bool(request,"visible",&visible))))return r;
+	if(!client->win)RET(ENODEV);
+	if((r=window_set_visible(client->win,visible))!=0)return r;
+	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
+	window_surface_changed(client);
+	return 0;
+}
+
+int window_method_set_opacity(window_request*request){
+	window_client*client=request->client;
+	uint32_t opacity;
+	int r;
+	if((r=window_arg_require(window_arg_u32(request,"opacity",&opacity))))return r;
+	if(opacity>UINT8_MAX)RET(EINVAL);
+	if(!client->win)RET(ENODEV);
+	if((r=window_set_opacity(client->win,(uint8_t)opacity))!=0)return r;
+	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
+	window_surface_changed(client);
+	return 0;
+}
+
+int window_method_restack(window_request*request){
+	window_client*client=request->client;
+	bool raise;
+	int r;
+	if((r=window_arg_require(window_arg_bool(request,"raise",&raise))))return r;
+	if(!client->win)RET(ENODEV);
+	if((r=raise?window_raise(client->win):window_lower(client->win))!=0)return r;
+	if((r=window_client_queue_configure(client,window_request_cookie(request),0))!=0)return r;
+	window_surface_changed(client);
+	return 0;
+}
+
+/* The rectangle a request names, x, y, width and height, or the whole window with none. */
+static int window_request_area(window_request*request,const window_info*info,area*result){
+	uint32_t x,y,width,height;
+	int r;
+	if((r=window_arg_u32(request,"width",&width))==ENOENT){
+		*result=(area){{0,0},{info->config.width,info->config.height}};
+		return 0;
+	}
+	if(r||(r=window_arg_require(window_arg_u32(request,"height",&height)))||
+		(r=window_arg_require(window_arg_u32(request,"x",&x)))||
+		(r=window_arg_require(window_arg_u32(request,"y",&y))))return r;
+	if(x>info->config.width||y>info->config.height||
+		width>info->config.width-x||height>info->config.height-y||!width||!height)RET(EINVAL);
+	*result=(area){{x,y},{(uint64_t)x+width,(uint64_t)y+height}};
+	return 0;
+}
+
+int window_method_damage(window_request*request){
+	window_client*client=request->client;
+	window_info info;
+	area dirty;
+	int r;
+	if(unlikely(!client->win))RET(ENODEV);
+	if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+	if((r=window_request_area(request,&info,&dirty))!=0)return r;
+	/* Damage comes from the current buffer: the one a resize replaced is done with. */
+	window_client_staging_settled(client);
+	return window_upload(client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,&dirty);
+}
+
+int window_method_present(window_request*request){
+	window_client*client=request->client;
+	window_info info;
+	uint64_t cookie=window_request_cookie(request);
+	bool full=false;
+	area dirty;
+	int r;
+	if((r=window_arg_bool(request,"full",&full))&&r!=ENOENT)return r;
+	if(unlikely(!client->win))RET(ENODEV);
+	window_client_staging_settled(client);
+	if(full){
+		if((r=window_client_window_info_retry(client->win,&info))!=0)return r;
+		dirty=(area){{0,0},{info.config.width,info.config.height}};
+		r=window_upload(client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,&dirty);
+		if(!r)r=window_present(client->win,&dirty);
+	}else{
+		/*
+		 * Present this window into the one scanout. window_compositor_commit
+		 * restacks every surface and display_refresh's leftover fullscreen
+		 * dirty; that is a full-scene present, not a window flip.
+		 */
+		screen*scr=window_get_screen(client->win);
+		if(scr&&screen_get_dirty(scr,&dirty))r=window_present(client->win,&dirty);
+		else r=window_present(client->win,NULL);
+	}
+	if(r||(r=window_client_window_info_retry(client->win,&info))!=0)return r;
+	window_client_queue_event(client,WINDOW_EVENT_FRAME,0,cookie,info.frame);
+	window_reply_uint(request,"frame",info.frame);
+	return 0;
+}
+
+int window_method_set_title(window_request*request){
+	window_client*client=request->client;
+	char title[WINDOW_TITLE_MAX];
+	int r;
+	if((r=window_arg_require(window_arg_string(request,"title",title,sizeof(title)))))return r;
+	strlcpy(client->title,title,sizeof(client->title));
+	if(client->has_window)window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+	return 0;
+}
+
+int window_method_set_desktop(window_request*request){
+	window_client*client=request->client;
+	window_desktop*desktop=NULL;
+	uint32_t id;
+	int r;
+	if((r=window_arg_require(window_arg_u32(request,"desktop",&id))))return r;
+	if(!client->win)RET(ENODEV);
+	if((r=window_find_desktop(client->device,id,&desktop))!=0)return r;
+	r=window_set_desktop(client->win,desktop);
+	window_desktop_put(desktop);
+	if(!r)window_device_manager_notify(client,WINDOW_EVENT_MANAGER_CHANGED);
+	return r;
+}
+
+static int window_reply_desktop(window_request*request,window_desktop*desktop){
+	window_desktop_info info;
+	int r;
+	if((r=window_desktop_get_info(desktop,&info))!=0)return r;
+	window_reply_uint(request,"id",info.id);
+	window_reply_uint(request,"windows",info.window_count);
+	window_reply_uint(request,"generation",info.generation);
+	window_reply_bool(request,"active",info.active);
+	return 0;
+}
+
+int window_method_desktop_create(window_request*request){
+	window_desktop*desktop=NULL;
+	uint32_t id=WINDOW_UAPI_ID_AUTO;
+	int r;
+	if((r=window_arg_u32(request,"id",&id))&&r!=ENOENT)return r;
+	if((r=window_desktop_create(
+		request->device->compositor,id==WINDOW_UAPI_ID_AUTO?WINDOW_DESKTOP_ID_AUTO:id,&desktop
+	))!=0)return r;
+	r=window_reply_desktop(request,desktop);
+	window_desktop_put(desktop);
+	if(!r)window_device_manager_scene_changed(request->device);
+	return r;
+}
+
+int window_method_desktop_destroy(window_request*request){
+	window_desktop*desktop=NULL;
+	int r;
+	if((r=window_request_desktop(request,&desktop))!=0)return r;
+	/* The desktop's reference goes with it. */
+	if((r=window_desktop_destroy(desktop))!=0){
+		window_desktop_put(desktop);
+		return r;
+	}
+	window_device_manager_scene_changed(request->device);
+	return 0;
+}
+
+int window_method_desktop_get(window_request*request){
+	window_desktop*desktop=NULL;
+	int r;
+	if((r=window_request_desktop(request,&desktop))!=0)return r;
+	r=window_reply_desktop(request,desktop);
+	window_desktop_put(desktop);
+	return r;
+}
+
+int window_method_desktop_activate(window_request*request){
+	window_desktop*desktop=NULL;
+	int r;
+	if((r=window_request_desktop(request,&desktop))!=0)return r;
+	r=window_desktop_activate(desktop);
+	window_desktop_put(desktop);
+	if(!r)window_device_manager_scene_changed(request->device);
+	return r;
+}
+
+int window_method_boot_logo(window_request*request){
+	bool reveal=false,exit=false,done=false;
+	int64_t x=0,y=0;
+	uint32_t size=0;
+	int r;
+	if(((r=window_arg_bool(request,"reveal",&reveal))&&r!=ENOENT)||
+		((r=window_arg_bool(request,"exit",&exit))&&r!=ENOENT)||
+		((r=window_arg_bool(request,"done",&done))&&r!=ENOENT)||
+		((r=window_arg_int(request,"x",&x))&&r!=ENOENT)||
+		((r=window_arg_int(request,"y",&y))&&r!=ENOENT)||
+		((r=window_arg_u32(request,"size",&size))&&r!=ENOENT))return r;
+	r=0;
+	if(reveal)r=bootlogo_reveal();
+	if(!r&&exit)r=bootlogo_exit(x,y,size);
+	if(!r&&done)bootlogo_done();
+	return r;
+}

@@ -115,8 +115,8 @@ struct settings_model{
 	settings_network_info network;
 	settings_system_info system;
 	settings_input_source*input_sources;
-	struct window_ioctl_caps display_caps;
-	struct window_ioctl_info window_info;
+	gui_window_caps display_caps;
+	gui_window_info window_info;
 	gui_theme theme;
 	settings_page page;
 	settings_theme_mode theme_mode;
@@ -187,8 +187,8 @@ extern int settings_model_set_theme(settings_model*model,settings_theme_mode the
 extern int settings_model_set_density(settings_model*model,gui_theme_density density);
 extern int settings_model_refresh(settings_model*model,settings_page page);
 extern int settings_model_set_display(
-	settings_model*model,const struct window_ioctl_caps*caps,
-	const struct window_ioctl_info*info
+	settings_model*model,const gui_window_caps*caps,
+	const gui_window_info*info
 );
 extern int settings_model_observe_input(
 	settings_model*model,const struct window_event*event

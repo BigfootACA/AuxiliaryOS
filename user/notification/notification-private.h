@@ -211,6 +211,8 @@ extern int notification_output_handle(
 extern int notification_output_poll(
 	notification_daemon*daemon,notification_output*output
 );
+/* Events already dispatched wait in the output's queue: polling would not see them. */
+extern bool notification_output_pending(const notification_output*output);
 extern int notification_outputs_refresh(notification_daemon*daemon);
 extern void notification_outputs_destroy(notification_daemon*daemon);
 

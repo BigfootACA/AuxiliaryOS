@@ -21,7 +21,7 @@ static void notification_daemon_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"Display notifications submitted over the IPC bus.\n\n"
-		"  -d, --display=INDEX  default /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX  default output INDEX (default: 0)\n"
 		"  -p, --path=PATH      serve at PATH on the bus (default: %s)\n"
 		"      --help           display this help and exit\n",
 		name,NOTIFICATION_BUS_PATH

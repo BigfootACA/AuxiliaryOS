@@ -237,8 +237,8 @@ static int settings_draw_display(settings_app*app){
 	char text[160],features[160]={0};
 	int32_t y=app->layout.content.y+(int32_t)app->model.theme.padding+38;
 	unsigned row=0;
-	const struct window_ioctl_caps*caps=&app->model.display_caps;
-	const struct window_ioctl_info*info=&app->model.window_info;
+	const gui_window_caps*caps=&app->model.display_caps;
+	const gui_window_info*info=&app->model.window_info;
 	if(settings_draw_page_title(app,"Display")<0)return -1;
 	(void)snprintf(text,sizeof(text),"%u",caps->output_index);
 	if(settings_draw_information_row(app,y,"Output",text,row++)<0)return -1;

@@ -782,7 +782,7 @@ static void sysmon_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"Display CPU, memory, load, and process activity.\n\n"
-		"  -d, --display=INDEX       use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX       use output INDEX (default: 0)\n"
 		"  -i, --interval=MSEC       refresh interval from %u to %u ms\n"
 		"  -p, --paused              start with automatic refresh paused\n"
 		"      --once                capture and render one snapshot, then exit\n"
@@ -849,7 +849,7 @@ int main(int argc,char**argv){
 	host.dpi=prefs.dpi;
 	{
 		/* The base size grows with the density, within the output, and the window opens centred. */
-		struct window_ioctl_caps caps;
+		gui_window_caps caps;
 		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
 		host.width=shell_prefs_scale(SYSMON_WINDOW_WIDTH,dpi);
 		host.height=shell_prefs_scale(SYSMON_WINDOW_HEIGHT,dpi);

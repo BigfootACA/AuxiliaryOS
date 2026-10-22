@@ -662,7 +662,7 @@ static void terminal_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [--] [COMMAND [ARG]...]\n"
 		"Run a command in a graphical pseudo-terminal window.\n\n"
-		"  -d, --display=INDEX       use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX       use output INDEX (default: 0)\n"
 		"  -g, --geometry=COLSxROWS initial terminal geometry (default: 100x32)\n"
 		"  -s, --scrollback=LINES   retained history rows (default: 1024)\n"
 		"  -h, --help               display this help and exit\n\n"
@@ -743,7 +743,7 @@ static int terminal_parse_options(
  * output and centred on it.
  */
 static int terminal_ui_open(terminal_ui*ui,const shell_prefs*prefs){
-	struct window_ioctl_caps caps;
+	gui_window_caps caps;
 	struct aux_lv_window_create create;
 	uint32_t dpi=aux_lv_app_output_dpi(ui->app.output,prefs->dpi,&caps),output_dpi=0;
 	uint64_t width,height;
@@ -821,24 +821,28 @@ static int terminal_ui_run(terminal_ui*ui){
 	bool again=false;
 	int saved=0;
 	while(!terminal_ui_stopping&&ui->app.running&&aux_lv_window_alive(ui->window)&&!ui->error){
-		struct pollfd fds[3];
+		struct pollfd fds[2];
 		short pty_events=POLLIN;
 		uint32_t next=lv_timer_get_time_until_next();
 		uint64_t now;
 		int ready;
 		if(ui->app.input_offset<ui->app.input_length)pty_events|=POLLOUT;
-		fds[0]=(struct pollfd){.fd=aux_lv_window_client(ui->window)->fd,.events=POLLIN};
-		fds[1]=(struct pollfd){.fd=ui->app.pty_fd,.events=pty_events};
-		/* The bus wakes it too, and what came there is dispatched here: the window's poll below does not wait. */
-		fds[2]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
-		ready=poll(fds,3,again?0:(int)(next<TERMINAL_IDLE_WAIT_MS?next:TERMINAL_IDLE_WAIT_MS));
+		fds[0]=(struct pollfd){.fd=ui->app.pty_fd,.events=pty_events};
+		/*
+		 * The bus brings the window's events with everything else, and what
+		 * came there is dispatched here: the window's poll below does not
+		 * wait. Events dispatched already wait in its queue, not on the bus.
+		 */
+		fds[1]=(struct pollfd){.fd=gui_bus_current(),.events=POLLIN};
+		if(gui_window_client_has_events(aux_lv_window_client(ui->window)))again=true;
+		ready=poll(fds,2,again?0:(int)(next<TERMINAL_IDLE_WAIT_MS?next:TERMINAL_IDLE_WAIT_MS));
 		if(ready<0){
 			if(errno==EINTR)continue;
 			saved=errno;
 			break;
 		}
-		if(fds[2].fd>=0&&fds[2].revents)(void)gui_bus_dispatch();
-		if(ready>0&&terminal_app_service_pty(&ui->app,fds[1].revents)<0){saved=errno;break;}
+		if(fds[1].fd>=0&&fds[1].revents)(void)gui_bus_dispatch();
+		if(ready>0&&terminal_app_service_pty(&ui->app,fds[0].revents)<0){saved=errno;break;}
 		terminal_ui_sync(ui);
 		/* A poll without a timeout counts no time for LVGL; the wait above is the loop's to add. */
 		now=terminal_now_ms();

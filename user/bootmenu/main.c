@@ -24,7 +24,7 @@ static void bootmenu_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"Choose what to boot from the entries found on the disks, in a window.\n\n"
-		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"  -s, --startup        the boot-time menu: the whole screen, offering AuxiliaryOS\n"
 		"                       too, counting down, and only once per boot\n"
 		"  -t, --timeout=SEC    seconds before the default entry boots with --startup\n"
@@ -104,7 +104,7 @@ int main(int argc,char**argv){
 		.timeout=BOOTMENU_DEFAULT_TIMEOUT,
 		.default_id=BOOTMENU_ID_AUXILIARYOS,
 	};
-	struct window_ioctl_caps caps;
+	gui_window_caps caps;
 	shell_prefs prefs;
 	uint32_t output_dpi=0;
 	bool startup=false;
@@ -135,7 +135,7 @@ int main(int argc,char**argv){
 	(void)shell_prefs_load(&prefs,NULL);
 	gui_i18n_init_from_prefs(&prefs);
 	if(gui_window_output_caps(display,&caps)<0||!caps.width||!caps.height){
-		fprintf(stderr,"bootmenu: /dev/window%u: %s\n",display,strerror(errno?errno:ENODEV));
+		fprintf(stderr,"bootmenu: output %u: %s\n",display,strerror(errno?errno:ENODEV));
 		return 1;
 	}
 	if(gui_window_output_dpi(display,&output_dpi)<0)output_dpi=0;

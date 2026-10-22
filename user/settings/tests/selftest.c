@@ -6,36 +6,20 @@
 #include"../menu.h"
 #include"../live-information.h"
 #include"../datetime.h"
+#include"../../gui/tests/window-fake.h"
 #include<errno.h>
 #include<fcntl.h>
 #include<linux/input-event-codes.h>
 #include<net/if.h>
 #include<stdio.h>
 #include<string.h>
-#include<sys/mman.h>
 #include<sys/un.h>
 #include<unistd.h>
 
-#define MOCK_WINDOW_FD 70
 #define MOCK_WIDTH 800U
 #define MOCK_HEIGHT 600U
 
-typedef struct settings_window_mock settings_window_mock;
 typedef struct settings_preferences_mock settings_preferences_mock;
-
-struct settings_window_mock{
-	struct window_ioctl_caps caps;
-	struct window_ioctl_info info;
-	uint8_t pixels[MOCK_WIDTH*MOCK_HEIGHT*4];
-	unsigned opens;
-	unsigned closes;
-	unsigned creates;
-	unsigned destroys;
-	unsigned maps;
-	unsigned unmaps;
-	unsigned damages;
-	unsigned presents;
-};
 
 struct settings_preferences_mock{
 	shell_prefs saved;
@@ -48,7 +32,7 @@ struct settings_preferences_mock{
 static unsigned failures;
 static unsigned network_calls;
 static unsigned system_calls;
-static settings_window_mock window_mock;
+static window_fake window_mock;
 static settings_preferences_mock preferences_mock;
 
 static void check(bool condition,const char*message){
@@ -503,124 +487,13 @@ static void test_live_information(void){
 }
 
 static void mock_window_reset(void){
-	memset(&window_mock,0,sizeof(window_mock));
-	window_mock.caps=(struct window_ioctl_caps){
-		.version=WINDOW_ABI_VERSION,
-		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
-			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT|
-			WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
-		.output_index=0,
-		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
-		.width=MOCK_WIDTH,
-		.height=MOCK_HEIGHT,
-		.preferred_format=WINDOW_FORMAT_ARGB8888,
-		.output_generation=1,
-	};
+	window_fake_fini(&window_mock);
+	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
+	window_mock.caps.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
+		WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT|WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS;
+	window_mock.caps.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888);
+	window_mock.create_id=23;
 }
-
-static int mock_window_open(void*opaque,const char*path,int flags){
-	settings_window_mock*state=opaque;
-	if(strcmp(path,"/dev/window0")||(flags&(O_RDWR|O_CLOEXEC))!=(O_RDWR|O_CLOEXEC)){
-		errno=EINVAL;
-		return -1;
-	}
-	state->opens++;
-	return MOCK_WINDOW_FD;
-}
-
-static int mock_window_close(void*opaque,int fd){
-	settings_window_mock*state=opaque;
-	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
-	state->closes++;
-	return 0;
-}
-
-static int mock_window_create(
-	settings_window_mock*state,struct window_ioctl_create*request
-){
-	request->id=23;
-	state->info=(struct window_ioctl_info){
-		.version=WINDOW_ABI_VERSION,
-		.flags=request->flags,
-		.id=request->id,
-		.desktop_id=request->desktop_id,
-		.x=request->x,
-		.y=request->y,
-		.width=request->width,
-		.height=request->height,
-		.frame_width=request->width+request->border_width*2,
-		.frame_height=request->height+request->border_width*2,
-		.border_width=request->border_width,
-		.format=request->format,
-		.border_argb=request->border_argb,
-		.opacity=request->opacity,
-		.stride=(uint64_t)request->width*4,
-		.buffer_size=(uint64_t)request->width*request->height*4,
-		.map_size=(uint64_t)request->width*request->height*4,
-		.generation=1,
-	};
-	state->creates++;
-	return 0;
-}
-
-static int mock_window_ioctl(
-	void*opaque,int fd,unsigned long action,void*value
-){
-	settings_window_mock*state=opaque;
-	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
-	switch(action){
-	case WINDOW_IOC_GET_CAPS:*(struct window_ioctl_caps*)value=state->caps;return 0;
-	case WINDOW_IOC_CREATE:return mock_window_create(state,value);
-	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=state->info;return 0;
-	case WINDOW_IOC_DAMAGE:state->damages++;return 0;
-	case WINDOW_IOC_PRESENT:
-		state->presents++;
-		((struct window_ioctl_present*)value)->frame=state->presents;
-		return 0;
-	case WINDOW_IOC_DESTROY:state->destroys++;return 0;
-	default:errno=ENOTTY;return -1;
-	}
-}
-
-static void*mock_window_map(void*opaque,int fd,size_t length){
-	settings_window_mock*state=opaque;
-	if(fd!=MOCK_WINDOW_FD||length>sizeof(state->pixels)){errno=ENOMEM;return MAP_FAILED;}
-	state->maps++;
-	return state->pixels;
-}
-
-static int mock_window_unmap(void*opaque,void*address,size_t length){
-	settings_window_mock*state=opaque;
-	(void)length;
-	if(address!=state->pixels){errno=EINVAL;return -1;}
-	state->unmaps++;
-	return 0;
-}
-
-static ssize_t mock_window_read(
-	void*opaque,int fd,void*buffer,size_t length
-){
-	(void)opaque,(void)buffer,(void)length;
-	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
-	errno=EAGAIN;
-	return -1;
-}
-
-static int mock_window_wait(void*opaque,int fd,int timeout_ms){
-	(void)opaque,(void)timeout_ms;
-	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
-	return 0;
-}
-
-static const gui_window_client_ops mock_window_ops={
-	.open=mock_window_open,
-	.close=mock_window_close,
-	.ioctl=mock_window_ioctl,
-	.map=mock_window_map,
-	.unmap=mock_window_unmap,
-	.read=mock_window_read,
-	.wait=mock_window_wait,
-};
 
 static void test_model(void){
 	settings_model model;
@@ -738,7 +611,7 @@ static void test_output_indices(void){
 static void test_window_lifecycle(void){
 	settings_config config={
 		.backend=&mock_backend,
-		.window_ops=&mock_window_ops,
+		.window_ops=&window_fake_ops,
 		.window_opaque=&window_mock,
 		.theme=SETTINGS_THEME_DARK,
 		.density=GUI_THEME_DESKTOP,
@@ -792,11 +665,7 @@ static void test_window_lifecycle(void){
 	};
 	check(settings_handle_event(&app,&event)==0&&window_mock.unmaps==0&&
 		window_mock.maps==1,"state-only configure preserves the settings canvas mapping");
-	window_mock.info.width=700,window_mock.info.height=500;
-	window_mock.info.stride=700*4;
-	window_mock.info.buffer_size=(uint64_t)700*500*4;
-	window_mock.info.map_size=window_mock.info.buffer_size;
-	window_mock.info.generation++;
+	window_fake_set_size(&window_mock,700,500);
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,

@@ -1103,7 +1103,7 @@ int main(int argc,char**argv){
 	if(gui_window_output_dpi(host.output,&settings_main.output_dpi)<0)settings_main.output_dpi=0;
 	{
 		/* The base size grows with the density, within the output, and the window opens centred. */
-		struct window_ioctl_caps caps;
+		gui_window_caps caps;
 		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
 		host.width=shell_prefs_scale(SETTINGS_WINDOW_WIDTH,dpi);
 		host.height=shell_prefs_scale(SETTINGS_WINDOW_HEIGHT,dpi);

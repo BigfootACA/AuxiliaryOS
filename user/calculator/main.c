@@ -20,7 +20,7 @@ static void calculator_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"Open a graphical calculator.\n\n"
-		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"      --once           render once and exit\n"
 		"  -h, --help           display this help and exit\n",
 		name

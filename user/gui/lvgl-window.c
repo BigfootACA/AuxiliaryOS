@@ -78,7 +78,7 @@ struct aux_lv_window{
 	bool caps_lock;
 	bool alive;
 	bool needs_present;
-	bool skip_flush_ioctl;
+	bool skip_flush_damage;
 	bool partial_flush;
 	bool transparent;
 	uint8_t*partial;
@@ -150,7 +150,7 @@ static void aux_lv_flush(
 	if(window->partial&&px_map&&area){
 		uint8_t*dst_base=(uint8_t*)gui_window_client_pixels(&window->client);
 		const uint8_t*src=px_map;
-		const struct window_ioctl_info*info=&window->client.info;
+		const gui_window_info*info=&window->client.info;
 		size_t stride,pixel_count,row_bytes;
 		if(!dst_base||info->stride>SIZE_MAX||info->stride%sizeof(uint32_t)||
 			info->height<window->height||
@@ -185,12 +185,12 @@ flush_complete:
 	};
 	/*
 	 * DIRECT single-buffer waits with `while(flushing)` unless a wait cb
-	 * exists. Mark ready before the ioctl so a re-entered refresh cannot
+	 * exists. Mark ready before the damage call so a re-entered refresh cannot
 	 * spin on this thread. PARTIAL copies into the window first.
 	 */
 	window->needs_present=true;
 	lv_display_flush_ready(display);
-	if(!window->skip_flush_ioctl)
+	if(!window->skip_flush_damage)
 		(void)gui_window_client_damage(&window->client,&damage,0);
 }
 
@@ -355,7 +355,7 @@ static void aux_lv_keyboard_reset(aux_lv_window*window){
 
 static int aux_lv_reconfigure(aux_lv_window*window){
 	for(unsigned attempt=0;attempt<AUX_LV_CONFIGURE_RETRIES;attempt++){
-		struct window_ioctl_info planned;
+		gui_window_info planned;
 		uint8_t*next_partial=NULL;
 		size_t need,stride,rows,bytes=0,pixel_count;
 		bool partial_flush;
@@ -520,7 +520,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	lv_group_t*previous_group;
 	gui_window_create_options create;
 	uint32_t format,id=0;
-	struct window_ioctl_caps caps;
+	gui_window_caps caps;
 	size_t buffer_bytes,client_stride;
 
 	if(!options||!options->width||!options->height){errno=EINVAL;return NULL;}
@@ -533,7 +533,7 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 	if(options->ops&&gui_window_client_set_ops(
 		&window->client,options->ops,options->ops_opaque
 	)<0)goto fail;
-	if(gui_window_client_open(&window->client,options->output,true)<0)goto fail;
+	if(gui_window_client_open(&window->client,options->output)<0)goto fail;
 	if(gui_window_client_get_caps(&window->client,&caps)<0)goto fail;
 	if(options->title&&(caps.features&WINDOW_FEATURE_TITLE)&&
 		gui_window_client_set_title(&window->client,options->title)<0)goto fail;
@@ -912,8 +912,8 @@ void aux_lv_window_set_refresh(aux_lv_window*window,bool enabled){
 	else lv_timer_pause(timer);
 }
 
-void aux_lv_window_skip_flush_ioctl(aux_lv_window*window,bool skip){
-	if(window)window->skip_flush_ioctl=skip;
+void aux_lv_window_skip_flush_damage(aux_lv_window*window,bool skip){
+	if(window)window->skip_flush_damage=skip;
 }
 
 int aux_lv_window_dispatch(aux_lv_window*window){

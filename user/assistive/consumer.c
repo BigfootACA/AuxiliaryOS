@@ -135,7 +135,7 @@ static int assistive_announce_node(
 
 static int assistive_read_window(
 	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
-	struct window_ioctl_accessibility_read*result
+	gui_window_accessibility_read*result
 ){
 	int saved;
 
@@ -161,9 +161,9 @@ static int assistive_read_window(
 }
 
 static int assistive_dump_window(
-	assistive_consumer*consumer,const struct window_ioctl_accessibility_window*window
+	assistive_consumer*consumer,const gui_window_accessibility_window*window
 ){
-	struct window_ioctl_accessibility_read read={0};
+	gui_window_accessibility_read read={0};
 	char line[160];
 	size_t index;
 
@@ -217,11 +217,9 @@ int assistive_consumer_set_announce(
 	return 0;
 }
 
-int assistive_consumer_open(
-	assistive_consumer*consumer,unsigned output,bool nonblocking
-){
+int assistive_consumer_open(assistive_consumer*consumer,unsigned output){
 	if(!consumer){errno=EINVAL;return -1;}
-	if(gui_window_client_open(&consumer->client,output,nonblocking)<0)return -1;
+	if(gui_window_client_open(&consumer->client,output)<0)return -1;
 	consumer->output=output;
 	return 0;
 }
@@ -247,7 +245,7 @@ int assistive_consumer_close(assistive_consumer*consumer){
 }
 
 int assistive_consumer_claim(assistive_consumer*consumer){
-	struct window_ioctl_accessibility_owner owner;
+	gui_window_accessibility_status owner;
 	char line[96];
 
 	if(!consumer){errno=EINVAL;return -1;}
@@ -271,8 +269,8 @@ int assistive_consumer_release(assistive_consumer*consumer){
 }
 
 int assistive_consumer_dump(assistive_consumer*consumer){
-	struct window_ioctl_accessibility_owner owner;
-	struct window_ioctl_accessibility_window window;
+	gui_window_accessibility_status owner;
+	gui_window_accessibility_window window;
 	uint32_t index;
 	int result=0;
 
@@ -293,8 +291,8 @@ int assistive_consumer_dump(assistive_consumer*consumer){
 int assistive_consumer_handle_event(
 	assistive_consumer*consumer,const struct window_event*event
 ){
-	struct window_ioctl_accessibility_window window;
-	struct window_ioctl_accessibility_read read={0};
+	gui_window_accessibility_window window;
+	gui_window_accessibility_read read={0};
 	char line[192];
 	const struct window_event_accessibility*a11y;
 

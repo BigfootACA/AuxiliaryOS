@@ -1,18 +1,27 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../assistive.h"
+#include"../../gui/tests/window-fake.h"
 #include<errno.h>
-#include<fcntl.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/mman.h>
 
 typedef struct assistive_mock assistive_mock;
+typedef struct assistive_mock_action assistive_mock_action;
+
+/* An accessibility action as the output received it. */
+struct assistive_mock_action{
+	uint32_t id;
+	uint32_t action;
+	uint64_t generation;
+	uint64_t node_id;
+	int64_t value;
+	uint64_t cookie;
+};
 
 struct assistive_mock{
-	unsigned open_count;
-	unsigned close_count;
+	window_fake output;
 	bool owner;
 	uint64_t scene_generation;
 	uint64_t snapshot_generation;
@@ -20,9 +29,8 @@ struct assistive_mock{
 	struct window_accessibility_node nodes[2];
 	char*text;
 	size_t text_length;
-	struct window_ioctl_accessibility_action last_action;
+	assistive_mock_action last_action;
 	struct window_event event;
-	bool has_event;
 };
 
 static assistive_mock mock;
@@ -65,153 +73,97 @@ static bool mock_text_set(const void*text,size_t length){
 	return true;
 }
 
-static int mock_open(void*opaque,const char*path,int flags){
-	assistive_mock*state=opaque;
-	(void)path;
-	(void)flags;
-	state->open_count++;
-	return 11;
+static void mock_put(ipcbus_writer*writer,const char*key,int64_t value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_int(writer,value);
 }
 
-static int mock_close(void*opaque,int fd){
-	assistive_mock*state=opaque;
-	if(fd!=11){errno=EBADF;return -1;}
-	state->close_count++;
-	return 0;
+static int mock_owner_answer(assistive_mock*state,gui_window_answer*answer){
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	ipcbus_write_key(writer,"claimed");
+	ipcbus_write_bool(writer,state->owner);
+	mock_put(writer,"generation",(int64_t)state->scene_generation);
+	mock_put(writer,"windows",1);
+	return gui_window_answer_finish(answer);
 }
 
-static void*mock_map(void*opaque,int fd,size_t length){
-	(void)opaque;
-	(void)fd;
-	(void)length;
-	errno=ENOSYS;
-	return NULL;
-}
-
-static int mock_unmap(void*opaque,void*address,size_t length){
-	(void)opaque;
-	(void)address;
-	(void)length;
-	return 0;
-}
-
-static ssize_t mock_read(void*opaque,int fd,void*buffer,size_t length){
-	assistive_mock*state=opaque;
-	if(fd!=11){errno=EBADF;return -1;}
-	if(!state->has_event){errno=EAGAIN;return -1;}
-	if(length<sizeof(struct window_event)){errno=EINVAL;return -1;}
-	memcpy(buffer,&state->event,sizeof(state->event));
-	state->has_event=false;
-	return (ssize_t)sizeof(state->event);
-}
-
-static int mock_wait(void*opaque,int fd,int timeout_ms){
-	assistive_mock*state=opaque;
-	(void)timeout_ms;
-	if(fd!=11){errno=EBADF;return -1;}
-	if(state->has_event)return 1;
-	errno=EAGAIN;
-	return 0;
-}
-
-static int mock_ioctl(void*opaque,int fd,unsigned long action,void*value){
-	assistive_mock*state=opaque;
-	if(fd!=11){errno=EBADF;return -1;}
-	switch(action){
-	case WINDOW_IOC_GET_CAPS:
-		*(struct window_ioctl_caps*)value=(struct window_ioctl_caps){
-			.version=WINDOW_ABI_VERSION,
-			.features=WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_ACCESSIBILITY,
-			.output_index=0,
-			.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
-			.width=800,
-			.height=600,
-			.preferred_format=WINDOW_FORMAT_ARGB8888,
-		};
-		return 0;
-	case WINDOW_IOC_ACCESSIBILITY_CLAIM:{
-		struct window_ioctl_accessibility_owner*owner=value;
-		state->owner=true;
-		*owner=(struct window_ioctl_accessibility_owner){
-			.version=WINDOW_ABI_VERSION,
-			.flags=WINDOW_ACCESSIBILITY_OWNER_CLAIMED,
-			.generation=state->scene_generation,
-			.window_count=1,
-		};
-		return 0;
-	}
-	case WINDOW_IOC_ACCESSIBILITY_RELEASE:
-		state->owner=false;
-		return 0;
-	case WINDOW_IOC_ACCESSIBILITY_STATUS:
-		*(struct window_ioctl_accessibility_owner*)value=(
-			struct window_ioctl_accessibility_owner
-		){
-			.version=WINDOW_ABI_VERSION,
-			.flags=state->owner?WINDOW_ACCESSIBILITY_OWNER_CLAIMED:0,
-			.generation=state->scene_generation,
-			.window_count=1,
-		};
-		return 0;
-	case WINDOW_IOC_ACCESSIBILITY_WINDOW:{
-		struct window_ioctl_accessibility_window*window=value;
-		*window=(struct window_ioctl_accessibility_window){
-			.version=WINDOW_ABI_VERSION,
-			.flags=window->flags,
-			.index=0,
-			.id=state->window_id,
-			.owner_pid=42,
-			.generation=state->scene_generation,
-			.snapshot_generation=state->snapshot_generation,
-			.node_count=1,
-			.text_length=state->text_length,
-		};
-		return 0;
-	}
-	case WINDOW_IOC_ACCESSIBILITY_READ:{
-		struct window_ioctl_accessibility_read*read=value;
-		struct window_accessibility_node*nodes=
-			(struct window_accessibility_node*)(uintptr_t)read->nodes;
-		char*text=(char*)(uintptr_t)read->text;
-		if(read->generation!=state->snapshot_generation){
-			read->generation=state->snapshot_generation;
-			errno=EAGAIN;
-			return -1;
-		}
-		if(read->node_capacity<1||read->text_capacity<state->text_length){
-			errno=ENOSPC;
-			return -1;
-		}
+/* What the output answers its accessibility owner, with one window of one node. */
+static int mock_read_answer(assistive_mock*state,ipcbus_view args,gui_window_answer*answer){
+	struct window_accessibility_node*nodes=NULL;
+	ipcbus_shm_ref node_ref,text_ref;
+	ipcbus_writer*writer;
+	char*text=NULL;
+	int64_t generation=0;
+	int error=0;
+	(void)window_fake_arg_int(args,"generation",&generation);
+	if(!window_fake_arg_shm(args,"nodes",&node_ref,(void**)&nodes))node_ref.size=0,nodes=NULL;
+	if(!window_fake_arg_shm(args,"text",&text_ref,(void**)&text))text_ref.size=0,text=NULL;
+	if((uint64_t)generation!=state->snapshot_generation)error=EAGAIN;
+	else if(node_ref.size<sizeof(*nodes)||text_ref.size<state->text_length)error=ENOSPC;
+	else{
 		nodes[0]=state->nodes[0];
 		memcpy(text,state->text,state->text_length);
-		read->node_count=1;
-		read->text_length=state->text_length;
-		read->generation=state->snapshot_generation;
-		return 0;
 	}
-	case WINDOW_IOC_ACCESSIBILITY_ACTION:
-		state->last_action=*(struct window_ioctl_accessibility_action*)value;
-		return 0;
-	default:
-		errno=ENOTTY;
-		return -1;
-	}
+	if(nodes)(void)ipcbus_shm_unmap(&node_ref,nodes);
+	if(text)(void)ipcbus_shm_unmap(&text_ref,text);
+	writer=gui_window_answer_begin(answer);
+	mock_put(writer,"id",state->window_id);
+	mock_put(writer,"generation",(int64_t)state->snapshot_generation);
+	mock_put(writer,"nodeCount",1);
+	mock_put(writer,"textLength",(int64_t)state->text_length);
+	if(gui_window_answer_finish(answer)<0)return -1;
+	if(error){errno=error;return -1;}
+	return 0;
 }
 
-static const gui_window_client_ops mock_ops={
-	.open=mock_open,
-	.close=mock_close,
-	.ioctl=mock_ioctl,
-	.map=mock_map,
-	.unmap=mock_unmap,
-	.read=mock_read,
-	.wait=mock_wait,
-};
+static int mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	assistive_mock*state=fake->hook_opaque;
+	int64_t value;
+	if(!strcmp(method,"AccessibilityClaim")){
+		state->owner=true;
+		return mock_owner_answer(state,answer);
+	}
+	if(!strcmp(method,"AccessibilityRelease")){state->owner=false;return 0;}
+	if(!strcmp(method,"AccessibilityStatus"))return mock_owner_answer(state,answer);
+	if(!strcmp(method,"AccessibilityWindow")){
+		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		mock_put(writer,"index",0);
+		mock_put(writer,"id",state->window_id);
+		mock_put(writer,"pid",42);
+		mock_put(writer,"generation",(int64_t)state->scene_generation);
+		mock_put(writer,"snapshotGeneration",(int64_t)state->snapshot_generation);
+		mock_put(writer,"nodes",1);
+		mock_put(writer,"textLength",(int64_t)state->text_length);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"AccessibilityRead"))return mock_read_answer(state,args,answer);
+	if(!strcmp(method,"AccessibilityAction")){
+		state->last_action=(assistive_mock_action){0};
+		if(window_fake_arg_int(args,"id",&value))state->last_action.id=(uint32_t)value;
+		if(window_fake_arg_int(args,"action",&value))state->last_action.action=(uint32_t)value;
+		if(window_fake_arg_int(args,"generation",&value))state->last_action.generation=(uint64_t)value;
+		if(window_fake_arg_int(args,"node",&value))state->last_action.node_id=(uint64_t)value;
+		if(window_fake_arg_int(args,"value",&value))state->last_action.value=value;
+		if(window_fake_arg_int(args,"cookie",&value))state->last_action.cookie=(uint64_t)value;
+		return 0;
+	}
+	return WINDOW_FAKE_UNHANDLED;
+}
+
+/* The event the output sends its accessibility owner. */
+static void mock_send_event(void){
+	window_fake_events(&mock.output,&mock.event,1);
+}
 
 static void mock_reset(void){
 	free(mock.text);
 	mock_announcements_clear();
+	window_fake_fini(&mock.output);
 	memset(&mock,0,sizeof(mock));
+	window_fake_init(&mock.output,800,600);
+	mock.output.caps.features=WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_ACCESSIBILITY;
+	mock.output.hook=mock_hook;
+	mock.output.hook_opaque=&mock;
 	mock.scene_generation=5;
 	mock.snapshot_generation=9;
 	mock.window_id=17;
@@ -271,11 +223,11 @@ static void test_claim_dump_activate(void){
 
 	mock_reset();
 	assistive_consumer_init(&consumer);
-	check(gui_window_client_set_ops(&consumer.client,&mock_ops,&mock)==0,
+	check(gui_window_client_set_ops(&consumer.client,&window_fake_ops,&mock.output)==0,
 		"assistive consumer accepts injectable window ops");
 	check(assistive_consumer_set_announce(&consumer,mock_announce,NULL)==0,
 		"assistive consumer installs an announcement sink");
-	check(assistive_consumer_open(&consumer,0,true)==0&&mock.open_count==1,
+	check(assistive_consumer_open(&consumer,0)==0&&mock.output.opens==1,
 		"assistive consumer opens the window device without creating a window");
 	check(assistive_consumer_claim(&consumer)==0&&consumer.claimed&&mock.owner,
 		"assistive consumer claims the independent accessibility owner");
@@ -323,28 +275,29 @@ static void test_claim_dump_activate(void){
 			.text_length=6,
 		},
 	};
-	mock.has_event=true;
+	mock_send_event();
 	mock_announcements_clear();
 	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
 		strstr(announcements[0],"Launch"),
 		"assistive poll announces the focused control without protocol metadata");
 	mock.nodes[0].state=0;
 	mock.event.accessibility.node_id=0;
-	mock.has_event=true;
+	mock_send_event();
 	mock_announcements_clear();
 	check(assistive_consumer_poll(&consumer,0)==0&&!announcement_count,
 		"background semantic tree refreshes remain silent without a focused control");
 	mock.event.accessibility.change=WINDOW_ACCESSIBILITY_CHANGE_REMOVED;
-	mock.has_event=true;
+	mock_send_event();
 	mock_announcements_clear();
 	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
 		strstr(announcements[0],"removed"),
 		"assistive poll preserves accessibility window removal announcements");
-	check(assistive_consumer_close(&consumer)==0&&!mock.owner&&mock.close_count==1&&
+	check(assistive_consumer_close(&consumer)==0&&!mock.owner&&mock.output.closes==1&&
 		!consumer.announcement&&!consumer.announcement_capacity,
 		"assistive close releases the owner claim and device");
 	free(mock.text),mock.text=NULL;
 	mock_announcements_clear();
+	window_fake_fini(&mock.output);
 }
 
 int main(void){

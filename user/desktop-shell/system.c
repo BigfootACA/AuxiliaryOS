@@ -104,7 +104,7 @@ static const gui_desktop_shell_backend desktop_shell_backend={
 };
 
 static int desktop_shell_display_canvas(desktop_shell_display*display){
-	struct window_ioctl_info info;
+	gui_window_info info;
 	gui_pixel_format format;
 	if(gui_window_client_get_info(&display->client,&info)<0)return -1;
 	format=desktop_shell_canvas_format(info.format);
@@ -117,7 +117,7 @@ static int desktop_shell_display_canvas(desktop_shell_display*display){
 }
 
 static int desktop_shell_display_desktops(desktop_shell_display*display){
-	struct window_ioctl_desktop active={0},desktop;
+	gui_window_desktop active={0},desktop;
 	desktop_shell_desktop_list ids={0};
 	uint32_t active_id=WINDOW_UAPI_DESKTOP_DEFAULT;
 	int result,saved;
@@ -182,14 +182,14 @@ static int desktop_shell_display_default_apps(desktop_shell_display*display){
 }
 
 static bool desktop_shell_manager_window(
-	const desktop_shell_display*display,const struct window_ioctl_window*window
+	const desktop_shell_display*display,const gui_window_manager_window*window
 ){
 	return (window->flags&WINDOW_STATE_MANAGER)||window->id==display->window_id;
 }
 
 int desktop_shell_display_sync_windows(desktop_shell_display*display){
-	struct window_ioctl_manager before,after;
-	struct window_ioctl_window window;
+	gui_window_manager_status before,after;
+	gui_window_manager_window window;
 	if(!display||!display->manager){errno=EPERM;return -1;}
 	for(unsigned attempt=0;attempt<8;attempt++){
 		if(gui_window_client_manager_status(&display->client,&before)<0)return -1;
@@ -231,7 +231,7 @@ retry:
 static int desktop_shell_display_manager_event(
 	desktop_shell_display*display,const struct window_event*event
 ){
-	struct window_ioctl_window window;
+	gui_window_manager_window window;
 	uint64_t generation=event->manager.generation;
 	if(!generation||generation<=display->manager_generation)return 0;
 	if((event->flags&WINDOW_EVENT_OVERFLOW)||
@@ -260,7 +260,7 @@ int desktop_shell_display_open(
 	gui_desktop_shell_mode mode,gui_desktop_shell_theme theme
 ){
 	gui_window_create_options options;
-	struct window_ioctl_manager manager;
+	gui_window_manager_status manager;
 	uint32_t format;
 	int saved;
 	if(!display){errno=EINVAL;return -1;}
@@ -272,7 +272,7 @@ int desktop_shell_display_open(
 		desktop_shell_accessibility_destroy(&display->accessibility);
 		return -1;
 	}
-	if(gui_window_client_open(&display->client,output,true)<0)goto fail;
+	if(gui_window_client_open(&display->client,output)<0)goto fail;
 	if((display->client.caps.features&(WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MMAP|
 		WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT))!=
 		(WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
@@ -365,7 +365,7 @@ static uint32_t desktop_shell_resize_extent(uint32_t start,int64_t delta,bool in
 static int desktop_shell_drag_start(
 	desktop_shell_display*display,const struct window_event*event
 ){
-	struct window_ioctl_window window;
+	gui_window_manager_window window;
 	uint32_t region=event->input.region;
 	if(display->drag.kind!=DESKTOP_SHELL_DRAG_NONE||
 		!(event->flags&WINDOW_EVENT_HAS_TARGET)||event->window_id==display->window_id)return 0;

@@ -1,21 +1,18 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../system-monitor-private.h"
+#include"../../gui/tests/window-fake.h"
 #include<errno.h>
-#include<fcntl.h>
 #include<linux/input-event-codes.h>
 #include<signal.h>
 #include<stdio.h>
 #include<string.h>
-#include<sys/mman.h>
 
-#define MOCK_WINDOW_FD 81
 #define MOCK_WIDTH 800U
 #define MOCK_HEIGHT 600U
 #define MOCK_PROCESS_CAPACITY 640U
 
 typedef struct system_monitor_mock_backend system_monitor_mock_backend;
-typedef struct system_monitor_mock_window system_monitor_mock_window;
 
 struct system_monitor_mock_backend{
 	system_monitor_snapshot samples[3];
@@ -29,27 +26,10 @@ struct system_monitor_mock_backend{
 	int identity_error;
 };
 
-struct system_monitor_mock_window{
-	struct window_ioctl_caps caps;
-	struct window_ioctl_info info;
-	uint8_t pixels[MOCK_WIDTH*MOCK_HEIGHT*4];
-	unsigned opens;
-	unsigned closes;
-	unsigned titles;
-	unsigned creates;
-	unsigned destroys;
-	unsigned maps;
-	unsigned unmaps;
-	unsigned damages;
-	unsigned presents;
-	int damage_error;
-	bool title_before_create;
-};
-
 static unsigned failures;
 static system_monitor_mock_backend backend;
 static system_monitor_process backend_processes[3][MOCK_PROCESS_CAPACITY];
-static system_monitor_mock_window window_mock;
+static window_fake window_mock;
 static system_monitor_app app;
 
 static void check(bool condition,const char*message){
@@ -316,118 +296,10 @@ static void test_confirmation_refresh_lifecycle(void){
 }
 
 static void mock_window_reset(void){
-	memset(&window_mock,0,sizeof(window_mock));
-	window_mock.caps=(struct window_ioctl_caps){
-		.version=WINDOW_ABI_VERSION,
-		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
-			WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|
-			WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
-		.output_index=0,
-		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
-		.width=MOCK_WIDTH,
-		.height=MOCK_HEIGHT,
-		.preferred_format=WINDOW_FORMAT_ARGB8888,
-	};
+	window_fake_fini(&window_mock);
+	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
+	window_mock.create_id=31;
 }
-
-static int mock_window_open(void*opaque,const char*path,int flags){
-	system_monitor_mock_window*state=opaque;
-	if(strcmp(path,"/dev/window0")||(flags&(O_RDWR|O_CLOEXEC))!=(O_RDWR|O_CLOEXEC)){
-		errno=EINVAL;
-		return -1;
-	}
-	state->opens++;
-	return MOCK_WINDOW_FD;
-}
-
-static int mock_window_close(void*opaque,int fd){
-	system_monitor_mock_window*state=opaque;
-	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
-	state->closes++;
-	return 0;
-}
-
-static int mock_window_ioctl(
-	void*opaque,int fd,unsigned long action,void*value
-){
-	system_monitor_mock_window*state=opaque;
-	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
-	switch(action){
-	case WINDOW_IOC_GET_CAPS:*(struct window_ioctl_caps*)value=state->caps;return 0;
-	case WINDOW_IOC_SET_TITLE:
-		state->titles++;
-		state->title_before_create=state->creates==0&&
-			!strcmp(((struct window_ioctl_title*)value)->title,"System Monitor");
-		return 0;
-	case WINDOW_IOC_CREATE:{
-		struct window_ioctl_create*request=value;
-		request->id=31,state->creates++;
-		state->info=(struct window_ioctl_info){
-			.version=WINDOW_ABI_VERSION,
-			.id=request->id,
-			.width=request->width,
-			.height=request->height,
-			.format=request->format,
-			.stride=(uint64_t)request->width*4,
-			.buffer_size=(uint64_t)request->width*request->height*4,
-			.map_size=(uint64_t)request->width*request->height*4,
-		};
-		return 0;
-	}
-	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=state->info;return 0;
-	case WINDOW_IOC_DAMAGE:
-		state->damages++;
-		if(state->damage_error){
-			errno=state->damage_error;
-			state->damage_error=0;
-			return -1;
-		}
-		return 0;
-	case WINDOW_IOC_PRESENT:state->presents++;return 0;
-	case WINDOW_IOC_DESTROY:state->destroys++;return 0;
-	default:errno=ENOTTY;return -1;
-	}
-}
-
-static void*mock_window_map(void*opaque,int fd,size_t length){
-	system_monitor_mock_window*state=opaque;
-	if(fd!=MOCK_WINDOW_FD||length>sizeof(state->pixels)){errno=ENOMEM;return MAP_FAILED;}
-	state->maps++;
-	return state->pixels;
-}
-
-static int mock_window_unmap(void*opaque,void*address,size_t length){
-	system_monitor_mock_window*state=opaque;
-	(void)length;
-	if(address!=state->pixels){errno=EINVAL;return -1;}
-	state->unmaps++;
-	return 0;
-}
-
-static ssize_t mock_window_read(
-	void*opaque,int fd,void*buffer,size_t length
-){
-	(void)opaque,(void)buffer,(void)length;
-	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
-	errno=EAGAIN;
-	return -1;
-}
-
-static int mock_window_wait(void*opaque,int fd,int timeout_ms){
-	(void)opaque,(void)timeout_ms;
-	if(fd!=MOCK_WINDOW_FD){errno=EBADF;return -1;}
-	return 0;
-}
-
-static const gui_window_client_ops mock_window_ops={
-	.open=mock_window_open,
-	.close=mock_window_close,
-	.ioctl=mock_window_ioctl,
-	.map=mock_window_map,
-	.unmap=mock_window_unmap,
-	.read=mock_window_read,
-	.wait=mock_window_wait,
-};
 
 static void test_output_indices(void){
 	system_monitor_config config={
@@ -466,7 +338,7 @@ static void test_layout_and_directed_input(void){
 	check(system_monitor_app_init(&app,&(system_monitor_config){
 		.backend=&mock_backend_ops,
 		.backend_opaque=&backend,
-		.window_ops=&mock_window_ops,
+		.window_ops=&window_fake_ops,
 		.window_opaque=&window_mock,
 		.interval_ms=1000,
 	})==0&&system_monitor_app_open(&app)==0,
@@ -542,7 +414,7 @@ static void test_input_method_lifecycle(void){
 	check(system_monitor_app_init(&app,&(system_monitor_config){
 		.backend=&mock_backend_ops,
 		.backend_opaque=&backend,
-		.window_ops=&mock_window_ops,
+		.window_ops=&window_fake_ops,
 		.window_opaque=&window_mock,
 		.interval_ms=1000,
 	})==0&&system_monitor_app_open(&app)==0,
@@ -607,7 +479,7 @@ static void test_external_resize_recovery(void){
 	check(system_monitor_app_init(&app,&(system_monitor_config){
 		.backend=&mock_backend_ops,
 		.backend_opaque=&backend,
-		.window_ops=&mock_window_ops,
+		.window_ops=&window_fake_ops,
 		.window_opaque=&window_mock,
 		.interval_ms=1000,
 	})==0&&system_monitor_app_open(&app)==0,
@@ -617,7 +489,7 @@ static void test_external_resize_recovery(void){
 	window_mock.info.buffer_size=window_mock.info.stride*window_mock.info.height;
 	window_mock.info.map_size=window_mock.info.buffer_size;
 	window_mock.info.generation++;
-	window_mock.damage_error=EINVAL;
+	window_mock.fail_method="Damage",window_mock.fail_errno=EINVAL;
 	app.model.dirty=true;
 	check(system_monitor_render(&app)==0&&app.running&&app.model.dirty&&
 		app.window.mapping_stale&&window_mock.presents==presents,
@@ -638,7 +510,7 @@ static void test_unchanged_refresh_skips_presentation(void){
 	check(system_monitor_app_init(&app,&(system_monitor_config){
 		.backend=&mock_backend_ops,
 		.backend_opaque=&backend,
-		.window_ops=&mock_window_ops,
+		.window_ops=&window_fake_ops,
 		.window_opaque=&window_mock,
 		.interval_ms=1000,
 	})==0&&system_monitor_app_open(&app)==0,
@@ -683,7 +555,7 @@ static void test_touch_scrolling(void){
 	check(system_monitor_app_init(&app,&(system_monitor_config){
 		.backend=&mock_backend_ops,
 		.backend_opaque=&backend,
-		.window_ops=&mock_window_ops,
+		.window_ops=&window_fake_ops,
 		.window_opaque=&window_mock,
 		.interval_ms=1000,
 	})==0&&system_monitor_app_open(&app)==0&&

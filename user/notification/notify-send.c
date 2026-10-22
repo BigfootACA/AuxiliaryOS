@@ -40,7 +40,7 @@ static void notify_send_usage(const char*name){
 		"  -A, --action=[NAME=]TEXT  add an action and wait for selection\n"
 		"      --selected-action-fd=FD\n"
 		"                             write the selected action name to FD\n"
-		"  -d, --display=INDEX       select /dev/windowINDEX\n"
+		"  -d, --display=INDEX       select output INDEX\n"
 		"      --path=PATH           call the service at PATH on the bus (default: %s)\n"
 		"      --help                display this help and exit\n"
 		"  -v, --version             display version information and exit\n",

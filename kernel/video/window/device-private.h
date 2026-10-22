@@ -10,31 +10,40 @@
 #include<kernel/core/driver.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/fs/filesystem.h>
-#include<kernel/mm/vma.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/mm/shmem.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/video/color.h>
 #include<kernel/video/seat.h>
 #include<kernel/video/window.h>
 
-#define WINDOW_DEVICE_MAJOR 239U
 #define WINDOW_EVENT_QUEUE_SIZE 128U
+/* Where an output's windows are served: WINDOW_BUS_PREFIX and its index. */
+#define WINDOW_BUS_PREFIX "/kernel/window/"
+#define WINDOW_BUS_PATH_MAX 32U
+/* How many methods an output serves; see device-bus.c. */
+#define WINDOW_BUS_METHOD_MAX 48U
 
 typedef struct window_device window_device;
-typedef struct window_file window_file;
+typedef struct window_client window_client;
+typedef struct window_staging window_staging;
+typedef struct window_request window_request;
+typedef struct window_method window_method;
 
 struct window_device{
 	mutex lock;
 	mutex clipboard_lock;
 	mutex clipboard_update_lock;
-	spinlock files_lock;
+	spinlock clients_lock;
 	device*display;
 	window_compositor*compositor;
 	window_seat*seat;
-	window_file*files;
-	window_file*retired;
-	window_file*manager;
-	window_file*accessibility_owner;
-	window_file*clipboard_owner;
+	window_client*clients;
+	window_client*retired;
+	window_client*manager;
+	window_client*accessibility_owner;
+	window_client*clipboard_owner;
 	void*clipboard_data;
 	size_t clipboard_length;
 	uint64_t clipboard_generation;
@@ -45,40 +54,67 @@ struct window_device{
 	uint64_t accessibility_generation;
 	unsigned input_users;
 	unsigned index;
-	size_t open_count;
-	char name[24];
+	size_t client_count;
+	uint32_t next_client_id;
+	char path[WINDOW_BUS_PATH_MAX];
+	ipcbus_kchannel*events;
+	ipcbus_kmethod*methods[WINDOW_BUS_METHOD_MAX];
+	size_t method_count;
+	/* what each method is handed: this output and its entry in the table; see device-bus.c */
+	void*method_bindings;
 	bool registered;
 	bool unregistering;
 	bool teardown_complete;
 };
 
-struct window_file{
-	window_device*device;
-	window_file*next;
-	window*win;
-	mutex control_lock;
-	spinlock event_lock;
-	spinlock mapping_lock;
-	wait_queue event_wait;
-	struct window_event events[WINDOW_EVENT_QUEUE_SIZE];
-	unsigned event_tail;
-	unsigned event_count;
-	uint64_t next_serial;
-	int32_t owner_pid;
-	uint32_t window_id;
-	unsigned event_users;
-	void*staging;
-	/* The buffer of a destroyed window, kept for the client's mapping; see window_file_destroy_surface. */
-	void*orphan;
-	size_t orphan_size;
+/*
+ * A window's pixels as its client draws them: a sealed memfd the client
+ * maps through an SHM value, kept mapped here for as long as the window
+ * shows it.
+ */
+struct window_staging{
+	file*memfd;
+	shmem_kmapping*mapping;
+	void*buffer;
 	size_t buffer_size;
 	size_t map_size;
 	size_t width;
 	size_t height;
 	size_t stride;
 	color_format format;
+};
+
+/*
+ * What a program opened on an output with Open: one window at a time, and
+ * the roles it may hold. It belongs to the bus that opened it, and goes
+ * with that bus.
+ */
+struct window_client{
+	window_device*device;
+	window_client*next;
+	window*win;
+	mutex control_lock;
+	spinlock event_lock;
+	work_struct event_work;
+	struct window_event events[WINDOW_EVENT_QUEUE_SIZE];
+	unsigned event_tail;
+	unsigned event_count;
+	uint64_t next_serial;
+	uint64_t bus;
+	ipcbus_kwatch*watch;
+	int32_t owner_pid;
+	uint32_t id;
+	uint32_t window_id;
+	unsigned users;
+	window_staging staging;
+	/*
+	 * The buffers a resize replaced, kept mapped until the client says it
+	 * draws into the new one, with its next Damage or Present.
+	 */
+	window_staging retired_staging;
 	char title[WINDOW_TITLE_MAX];
 	bool event_overflow;
+	bool event_lost;
 	bool listed;
 	bool has_window;
 	bool manager;
@@ -92,36 +128,193 @@ struct window_file{
 	bool closed;
 };
 
-extern const file_operations window_device_fops;
-extern int window_device_ioctl(
-	file*fo,uint64_t action,uint64_t value,
-	mm_struct*mm,intn_t*result
+/*
+ * One call on an output: its arguments, the client they name, and the
+ * answer being written, which the dispatcher sends with the descriptors it
+ * shares.
+ */
+struct window_request{
+	ipcbus_kcall*call;
+	ipcbus_view args;
+	window_device*device;
+	window_client*client;
+	ipcbus_writer reply;
+	file*files[2];
+	size_t file_count;
+	bool replying;
+};
+
+typedef int(*window_method_fn)(window_request*request);
+
+/* NO_CLIENT: no client is named; NO_LOCK: the client's control lock is not taken. */
+#define WINDOW_METHOD_NO_CLIENT 0x1U
+#define WINDOW_METHOD_NO_LOCK   0x2U
+
+struct window_method{
+	const char*name;
+	window_method_fn fn;
+	unsigned flags;
+};
+
+/* ------------------------------------------------------------ arguments */
+/*
+ * An argument of the request: 0 with *value set, ENOENT when it is left
+ * out, EINVAL when it is of another type or out of range.
+ */
+extern int window_arg_uint(const window_request*request,const char*key,uint64_t maximum,uint64_t*value);
+extern int window_arg_int(const window_request*request,const char*key,int64_t*value);
+extern int window_arg_bool(const window_request*request,const char*key,bool*value);
+extern int window_arg_string(const window_request*request,const char*key,char*text,size_t capacity);
+extern int window_arg_u32(const window_request*request,const char*key,uint32_t*value);
+/* A blob argument, read in place: valid while the call runs. */
+extern int window_arg_blob(const window_request*request,const char*key,const void**data,size_t*length);
+/* An SHM argument, mapped for the call: release with window_arg_shm_release. */
+extern int window_arg_shm(
+	const window_request*request,const char*key,bool writable,
+	shmem_kmapping**mapping,void**address,size_t*size
 );
-extern void window_file_queue_event(
-	window_file*opened,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
+extern void window_arg_shm_release(shmem_kmapping*mapping);
+/* An argument that must be there: as window_arg_*, but ENOENT reads as EINVAL. */
+extern int window_arg_require(int result);
+
+/* -------------------------------------------------------------- answers */
+/* The answer is a map these add to; a method that writes none answers nothing. */
+extern void window_reply_uint(window_request*request,const char*key,uint64_t value);
+extern void window_reply_int(window_request*request,const char*key,int64_t value);
+extern void window_reply_bool(window_request*request,const char*key,bool value);
+extern void window_reply_string(window_request*request,const char*key,const char*value);
+extern void window_reply_blob(window_request*request,const char*key,const void*data,size_t length);
+/* Share a file as an SHM value of the answer: ENOSPC once two are shared. */
+extern int window_reply_shm(window_request*request,const char*key,file*memfd,uint64_t size,bool writable);
+
+/* --------------------------------------------------------------- clients */
+extern int window_client_create(window_device*windowdev,uint64_t bus,int32_t pid,window_client**result);
+/* A client of windowdev made from nothing, as window_client_create and the self tests make one. */
+extern void window_client_init(window_client*client,window_device*windowdev);
+/* Tie a client to the bus making the call: once that bus closes, so does the client. */
+extern int window_client_watch(window_client*client,ipcbus_kcall*call);
+/* Ends a client: its window, its roles, its buffers; it is freed once nobody holds it. */
+extern void window_client_close(window_client*client);
+/* A client of windowdev by id that bus owns, held: release with window_client_put. */
+extern window_client*window_client_find(window_device*windowdev,uint32_t id,uint64_t bus);
+extern bool window_client_get_locked(window_client*client);
+extern void window_client_put(window_client*client);
+extern void window_client_queue_event(
+	window_client*client,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
 );
-extern void window_file_queue_event_data(
-	window_file*opened,const struct window_event*event
+extern void window_client_queue_event_data(window_client*client,const struct window_event*event);
+extern void window_client_bind_surface(window_client*client,uint32_t id);
+extern void window_client_unbind_surface(window_client*client);
+extern int window_client_queue_configure(window_client*client,uint64_t cookie,uint32_t flags);
+extern int window_client_destroy_surface(window_client*client,bool event);
+extern int window_client_fill_info(window_client*client,window_info*info,uint32_t*desktop_id);
+extern int window_client_window_info_retry(window*win,window_info*result);
+extern int window_client_create_retry(
+	window_desktop*desktop,const window_config*config,window**result,unsigned retry_limit
 );
-extern bool window_file_event_get_locked(window_file*opened);
-extern void window_file_event_put(window_file*opened);
-extern void window_file_bind_surface(window_file*opened,uint32_t id);
-extern void window_file_unbind_surface(window_file*opened);
-extern int window_file_queue_configure(
-	window_file*opened,uint64_t cookie,uint32_t flags
+/* A buffer for a window: a sealed memfd of at least minimum_map bytes, mapped here. */
+extern int window_staging_alloc(
+	size_t width,size_t height,color_format format,size_t minimum_map,window_staging*result
 );
-extern int window_file_create_retry(
-	window_desktop*desktop,const window_config*config,window**result,
-	unsigned retry_limit
+extern void window_staging_free(window_staging*staging);
+/* The client draws into its current buffer: one a resize replaced can go. */
+extern void window_client_staging_settled(window_client*client);
+
+/* ---------------------------------------------------------- formats, colors */
+extern int window_format_from_value(uint32_t value,color_format*format);
+extern uint32_t window_format_value(color_format format);
+extern color window_color_from_argb(uint32_t value);
+extern uint32_t window_color_argb(color value);
+
+/* --------------------------------------------------------------- methods */
+extern int window_method_caps(window_request*request);
+extern int window_method_create(window_request*request);
+extern int window_method_buffer(window_request*request);
+extern int window_method_destroy(window_request*request);
+extern int window_method_info(window_request*request);
+extern int window_method_move(window_request*request);
+extern int window_method_resize(window_request*request);
+extern int window_method_set_border(window_request*request);
+extern int window_method_set_visible(window_request*request);
+extern int window_method_set_opacity(window_request*request);
+extern int window_method_restack(window_request*request);
+extern int window_method_damage(window_request*request);
+extern int window_method_present(window_request*request);
+extern int window_method_set_title(window_request*request);
+extern int window_method_desktop_create(window_request*request);
+extern int window_method_desktop_destroy(window_request*request);
+extern int window_method_desktop_get(window_request*request);
+extern int window_method_desktop_activate(window_request*request);
+extern int window_method_set_desktop(window_request*request);
+extern int window_method_blit2d_fill(window_request*request);
+extern int window_method_blit2d_status(window_request*request);
+extern int window_method_boot_logo(window_request*request);
+extern int window_method_manager_claim(window_request*request);
+extern int window_method_manager_release(window_request*request);
+extern int window_method_manager_status(window_request*request);
+extern int window_method_manager_window(window_request*request);
+extern int window_method_manager_action(window_request*request);
+extern int window_method_manager_snapshot(window_request*request);
+extern int window_method_manager_capture(window_request*request);
+extern int window_method_clipboard_set(window_request*request);
+extern int window_method_clipboard_query(window_request*request);
+extern int window_method_clipboard_read(window_request*request);
+extern int window_method_accessibility_set(window_request*request);
+extern int window_method_accessibility_claim(window_request*request);
+extern int window_method_accessibility_release(window_request*request);
+extern int window_method_accessibility_status(window_request*request);
+extern int window_method_accessibility_window(window_request*request);
+extern int window_method_accessibility_read(window_request*request);
+extern int window_method_accessibility_action(window_request*request);
+
+/* ------------------------------------------------------------------ bus */
+/* An output's methods and Events channel, made as it comes and destroyed before it goes. */
+extern int window_bus_register(window_device*windowdev);
+extern void window_bus_unregister(window_device*windowdev);
+extern int window_bus_init(void);
+
+/* --------------------------------------------------------------- manager */
+extern int window_device_manager_snapshot_event(
+	window_client*client,uint32_t type,struct window_event*event
 );
-extern int window_file_create(
-	window_file*opened,struct window_ioctl_create*request
+extern void window_device_manager_emit(window_device*windowdev,struct window_event*event);
+extern void window_device_manager_notify(window_client*client,uint32_t type);
+extern void window_device_manager_scene_changed(window_device*windowdev);
+extern int window_client_resize(window_client*client,uint32_t width,uint32_t height,uint64_t cookie);
+
+/* ---------------------------------------------------------- accessibility */
+extern void window_device_accessibility_release_owner(window_client*client);
+extern void window_device_accessibility_destroy(window_client*client,bool notify);
+
+/* -------------------------------------------------------------- clipboard */
+typedef struct window_clipboard_state{
+	uint64_t generation;
+	size_t length;
+	/* what a read copied */
+	size_t copied;
+	uint32_t format;
+	uint32_t owner_window_id;
+	int32_t owner_pid;
+	bool owned;
+}window_clipboard_state;
+
+extern int window_device_clipboard_query(window_device*windowdev,window_clipboard_state*state);
+/*
+ * Up to capacity bytes of the selection into text, the state with them, a
+ * failure too: ENODATA with nothing selected, EAGAIN for another generation
+ * than one not 0, ENOSPC for too little room unless truncate.
+ */
+extern int window_device_clipboard_read_text(
+	window_device*windowdev,uint64_t generation,void*text,size_t capacity,bool truncate,
+	window_clipboard_state*state
 );
-extern int window_file_resize(window_file*opened,struct window_ioctl_resize*request);
-extern int window_file_damage(window_file*opened,struct window_ioctl_damage*request);
-extern void window_device_seat_event(
-	window_seat*seat,const window_seat_event*event,void*data
-);
+extern void window_device_clipboard_init(window_device*windowdev);
+extern void window_device_clipboard_destroy(window_device*windowdev);
+extern void window_device_clipboard_release_owner(window_client*client);
+extern int window_device_clipboard_set_text(window_client*client,const void*text,size_t length);
+
+/* --------------------------------------------------------- outputs, input */
+extern void window_device_seat_event(window_seat*seat,const window_seat_event*event,void*data);
 extern int window_device_registry_reserve(unsigned*index);
 extern void window_device_registry_release(unsigned index);
 extern int window_device_registry_publish(window_device*windowdev);
@@ -131,57 +324,12 @@ extern window_device*window_device_find(device*display);
 extern window_device*window_device_acquire_output(unsigned index);
 extern window_device*window_device_acquire_first_output(void);
 extern window_device*window_device_acquire_next_output(size_t*cursor);
-extern window_device*window_device_acquire_adjacent_output(
-	unsigned index,bool next
-);
+extern window_device*window_device_acquire_adjacent_output(unsigned index,bool next);
 extern void window_device_release_output(window_device*windowdev);
 extern int window_input_add_output(window_device*windowdev);
 /* Show WINDOW_LOCK_* on the LEDs of every keyboard; may sleep, so never under a spinlock. */
 extern void window_input_set_leds(uint32_t locks);
 extern void window_input_remove_output(window_device*windowdev);
 extern void window_input_focus_changed(window_device*windowdev,bool focused);
-extern int window_file_destroy_surface(window_file*opened,bool event);
-/* Frees the buffer a destroyed window left behind for the client's mapping. */
-extern void window_file_release_orphan(window_file*opened);
-extern int window_file_fill_info(
-	window_file*opened,struct window_ioctl_info*result
-);
-extern int window_device_manager_ioctl(
-	window_file*opened,uint64_t action,uint64_t value,mm_struct*mm
-);
-extern int window_device_manager_snapshot(
-	window_file*opened,uint32_t type,struct window_event*event
-);
-extern void window_device_manager_emit(
-	window_device*windowdev,struct window_event*event
-);
-extern void window_device_manager_notify(window_file*opened,uint32_t type);
-extern void window_device_manager_scene_changed(window_device*windowdev);
-extern int window_device_accessibility_ioctl(
-	window_file*opened,uint64_t action,uint64_t value,mm_struct*mm
-);
-extern void window_device_accessibility_release_owner(window_file*opened);
-extern void window_device_accessibility_destroy(window_file*opened,bool notify);
-extern void window_device_clipboard_init(window_device*windowdev);
-extern void window_device_clipboard_destroy(window_device*windowdev);
-extern void window_device_clipboard_release_owner(window_file*opened);
-extern int window_device_clipboard_set_text(window_file*opened,const void*text,size_t length);
-extern int window_device_clipboard_query(
-	window_file*opened,struct window_ioctl_clipboard_status*status
-);
-extern int window_device_clipboard_read_text(
-	window_file*opened,uint64_t generation,void*text,size_t capacity,bool truncate,
-	struct window_ioctl_clipboard_read*result
-);
-extern int window_file_blit2d_fill(
-	window_file*opened,struct window_ioctl_blit2d*request
-);
-extern int window_file_blit2d_status(
-	window_file*opened,struct window_ioctl_blit2d_status*result
-);
-extern int window_device_clipboard_ioctl(
-	window_file*opened,uint64_t action,uint64_t value,mm_struct*mm
-);
-extern bool window_file_mapping_matches(const file*fo,const void*data);
 
 #endif

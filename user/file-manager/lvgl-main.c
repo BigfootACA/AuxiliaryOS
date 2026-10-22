@@ -820,7 +820,7 @@ static void files_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [DIRECTORY]\n"
 		"Open a graphical file manager window.\n\n"
-		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX  use output INDEX (default: 0)\n"
 		"  -h, --help           display this help and exit\n",
 		name
 	);
@@ -887,7 +887,7 @@ int main(int argc,char**argv){
 	host.dpi=prefs.dpi;
 	{
 		/* The base size grows with the density, within the output, and the window opens centred. */
-		struct window_ioctl_caps caps;
+		gui_window_caps caps;
 		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
 		host.width=shell_prefs_scale(FILES_WINDOW_WIDTH,dpi);
 		host.height=shell_prefs_scale(FILES_WINDOW_HEIGHT,dpi);

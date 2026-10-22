@@ -27,6 +27,7 @@ target-user += $(O)/user/screenshot.stripped.elf
 
 target-user-window-manager-selftest += \
 	$(O)/user/window-manager/tests/selftest.c.o
+target-user-window-manager-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/manager.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/frame-state.c.o
 target-user-window-manager-selftest += $(O)/user/window-manager/border-input.c.o

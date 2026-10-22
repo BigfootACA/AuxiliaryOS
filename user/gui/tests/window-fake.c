@@ -1,0 +1,342 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#include"window-fake.h"
+#include<errno.h>
+#include<stdio.h>
+#include<stdlib.h>
+#include<string.h>
+#include<unistd.h>
+#include<sys/mman.h>
+
+#define WINDOW_FAKE_PAGE 4096U
+
+bool window_fake_arg_int(ipcbus_view args,const char*key,int64_t*value){
+	return ipcbus_view_int(ipcbus_view_get(args,key),value);
+}
+
+bool window_fake_arg_bool(ipcbus_view args,const char*key,bool*value){
+	return ipcbus_view_bool(ipcbus_view_get(args,key),value);
+}
+
+const char*window_fake_arg_string(ipcbus_view args,const char*key){
+	return ipcbus_view_string(ipcbus_view_get(args,key),NULL);
+}
+
+bool window_fake_arg_shm(ipcbus_view args,const char*key,ipcbus_shm_ref*ref,void**address){
+	if(!ipcbus_view_shm(ipcbus_view_get(args,key),ref))return false;
+	return ipcbus_shm_map(ref,ref->writable,address)==0;
+}
+
+static uint32_t window_fake_bytes(uint32_t format){
+	switch(format){
+	case WINDOW_FORMAT_RGB565:case WINDOW_FORMAT_BGR565:return 2;
+	case WINDOW_FORMAT_RGB888:case WINDOW_FORMAT_BGR888:return 3;
+	default:return 4;
+	}
+}
+
+/* A buffer at least size bytes long; the pixels move when it has to grow. */
+int window_fake_reserve(window_fake*fake,size_t size){
+	void*pixels;
+	int fd;
+	if(fake->pixels&&fake->pixels_size>=size)return 0;
+	if((fd=ipcbus_shm_create("window-fake",size,&pixels))<0)return -1;
+	window_fake_fini(fake);
+	fake->buffer_fd=fd,fake->pixels=pixels,fake->pixels_size=size;
+	return 0;
+}
+
+void window_fake_set_size(window_fake*fake,uint32_t width,uint32_t height){
+	uint32_t bytes=window_fake_bytes(fake->info.format);
+	fake->info.width=width,fake->info.height=height;
+	fake->info.frame_width=width+fake->info.border_width*2U;
+	fake->info.frame_height=height+fake->info.border_width*2U;
+	fake->info.stride=(uint64_t)width*bytes+fake->stride_pad;
+	fake->info.buffer_size=fake->info.stride*height;
+	fake->info.generation++;
+}
+
+/* The pages the buffer takes: at least what the window's rows need, though a test changed them. */
+static uint64_t window_fake_map_size(window_fake*fake){
+	uint64_t size=(fake->info.buffer_size+WINDOW_FAKE_PAGE-1U)&~(uint64_t)(WINDOW_FAKE_PAGE-1U);
+	if(fake->info.map_size<size)fake->info.map_size=size;
+	return fake->info.map_size;
+}
+
+void window_fake_init(window_fake*fake,uint32_t width,uint32_t height){
+	memset(fake,0,sizeof(*fake));
+	fake->buffer_fd=-1;
+	fake->create_id=17;
+	fake->caps=(gui_window_caps){
+		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
+			WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_BORDER|
+			WINDOW_FEATURE_OPACITY|WINDOW_FEATURE_RESTACK|WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
+		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888)|WINDOW_FORMAT_BIT(WINDOW_FORMAT_RGB565),
+		.width=width,
+		.height=height,
+		.preferred_format=WINDOW_FORMAT_ARGB8888,
+		.output_generation=1,
+	};
+	fake->info.format=WINDOW_FORMAT_ARGB8888;
+}
+
+/* A fake never set up, zeroed as a static one is, has no buffer: descriptor 0 is not its. */
+void window_fake_fini(window_fake*fake){
+	if(fake->pixels){
+		(void)munmap(fake->pixels,fake->pixels_size);
+		(void)close(fake->buffer_fd);
+	}
+	fake->pixels=NULL,fake->pixels_size=0,fake->buffer_fd=-1;
+}
+
+void window_fake_events(window_fake*fake,const struct window_event*events,size_t count){
+	if(fake->listener){
+		gui_window_client_deliver(fake->listener,events,count);
+		return;
+	}
+	for(size_t index=0;index<count&&fake->held_count<WINDOW_FAKE_HELD_EVENTS;index++)
+		fake->held[fake->held_count++]=events[index];
+}
+
+static void window_fake_put_int(ipcbus_writer*writer,const char*key,int64_t value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_int(writer,value);
+}
+
+static void window_fake_put_bool(ipcbus_writer*writer,const char*key,bool value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_bool(writer,value);
+}
+
+/* The window's buffer as an answer shares it: the client takes a descriptor of its own. */
+static int window_fake_answer_buffer(window_fake*fake,gui_window_answer*answer){
+	ipcbus_writer*writer;
+	int fd;
+	if(window_fake_reserve(fake,(size_t)window_fake_map_size(fake))<0)return -1;
+	if((fd=dup(fake->buffer_fd))<0)return -1;
+	writer=gui_window_answer_begin(answer);
+	window_fake_put_int(writer,"id",fake->info.id);
+	window_fake_put_int(writer,"stride",(int64_t)fake->info.stride);
+	window_fake_put_int(writer,"size",(int64_t)fake->info.buffer_size);
+	window_fake_put_int(writer,"mapSize",(int64_t)fake->info.map_size);
+	ipcbus_write_key(writer,"pixels");
+	ipcbus_write_shm(writer,fd,0,fake->info.map_size,true);
+	return gui_window_answer_finish(answer);
+}
+
+static int window_fake_answer_caps(window_fake*fake,gui_window_answer*answer){
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	window_fake_put_int(writer,"features",fake->caps.features);
+	window_fake_put_int(writer,"output",fake->caps.output_index);
+	window_fake_put_int(writer,"formats",fake->caps.supported_formats);
+	window_fake_put_int(writer,"format",fake->caps.preferred_format);
+	window_fake_put_int(writer,"width",fake->caps.width);
+	window_fake_put_int(writer,"height",fake->caps.height);
+	window_fake_put_int(writer,"generation",(int64_t)fake->caps.output_generation);
+	window_fake_put_int(writer,"widthMm",fake->caps.width_mm);
+	window_fake_put_int(writer,"heightMm",fake->caps.height_mm);
+	window_fake_put_int(writer,"dpiX",fake->caps.dpi_x);
+	window_fake_put_int(writer,"dpiY",fake->caps.dpi_y);
+	return gui_window_answer_finish(answer);
+}
+
+static int window_fake_answer_info(window_fake*fake,gui_window_answer*answer){
+	gui_window_info*info=&fake->info;
+	ipcbus_writer*writer=gui_window_answer_begin(answer);
+	window_fake_put_int(writer,"id",info->id);
+	window_fake_put_int(writer,"desktop",info->desktop_id);
+	window_fake_put_int(writer,"x",info->x);
+	window_fake_put_int(writer,"y",info->y);
+	window_fake_put_int(writer,"width",info->width);
+	window_fake_put_int(writer,"height",info->height);
+	window_fake_put_int(writer,"frameWidth",info->frame_width);
+	window_fake_put_int(writer,"frameHeight",info->frame_height);
+	window_fake_put_int(writer,"border",info->border_width);
+	window_fake_put_int(writer,"format",info->format);
+	window_fake_put_int(writer,"borderArgb",info->border_argb);
+	window_fake_put_int(writer,"opacity",info->opacity);
+	window_fake_put_int(writer,"z",info->z);
+	window_fake_put_int(writer,"stride",(int64_t)info->stride);
+	window_fake_put_int(writer,"size",(int64_t)info->buffer_size);
+	window_fake_put_int(writer,"mapSize",(int64_t)window_fake_map_size(fake));
+	window_fake_put_int(writer,"generation",(int64_t)info->generation);
+	window_fake_put_int(writer,"frame",(int64_t)info->frame);
+	window_fake_put_bool(writer,"visible",(info->flags&WINDOW_CREATE_VISIBLE)!=0);
+	window_fake_put_bool(writer,"noInput",(info->flags&WINDOW_CREATE_NO_INPUT)!=0);
+	window_fake_put_bool(writer,"noKeyboardFocus",(info->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0);
+	return gui_window_answer_finish(answer);
+}
+
+static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answer*answer){
+	int64_t width=0,height=0,format=0,value;
+	bool flag;
+	if(fake->created){errno=EBUSY;return -1;}
+	if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
+		!window_fake_arg_int(args,"format",&format)||width<=0||height<=0){errno=EINVAL;return -1;}
+	fake->title_before_create=fake->title[0]!=0;
+	fake->info=(gui_window_info){.id=fake->create_id,.format=(uint32_t)format,.opacity=UINT8_MAX};
+	if(window_fake_arg_int(args,"x",&value))fake->info.x=value;
+	if(window_fake_arg_int(args,"y",&value))fake->info.y=value;
+	if(window_fake_arg_int(args,"desktop",&value))fake->info.desktop_id=(uint32_t)value;
+	if(window_fake_arg_int(args,"border",&value))fake->info.border_width=(uint32_t)value;
+	if(window_fake_arg_int(args,"borderArgb",&value))fake->info.border_argb=(uint32_t)value;
+	if(window_fake_arg_int(args,"opacity",&value))fake->info.opacity=(uint32_t)value;
+	if(window_fake_arg_bool(args,"visible",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_VISIBLE;
+	if(window_fake_arg_bool(args,"noInput",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_NO_INPUT;
+	if(window_fake_arg_bool(args,"noKeyboardFocus",&flag)&&flag)fake->info.flags|=WINDOW_CREATE_NO_KEYBOARD_FOCUS;
+	window_fake_set_size(fake,(uint32_t)width,(uint32_t)height);
+	fake->info.generation=1;
+	fake->created=true;
+	fake->creates++;
+	return window_fake_answer_buffer(fake,answer);
+}
+
+/* What the output would do with a call to method. */
+static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	int64_t x,y,width,height;
+	bool flag;
+	if(!strcmp(method,"Open")){
+		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		fake->opens++;
+		window_fake_put_int(writer,"client",++fake->client_id);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"Close")){fake->closes++;return 0;}
+	if(!strcmp(method,"Caps"))return window_fake_answer_caps(fake,answer);
+	if(!strcmp(method,"Create"))return window_fake_create(fake,args,answer);
+	if(!strcmp(method,"SetTitle")){
+		const char*title=window_fake_arg_string(args,"title");
+		if(!title||strlen(title)>=sizeof(fake->title)){errno=EINVAL;return -1;}
+		strcpy(fake->title,title);
+		return 0;
+	}
+	if(!fake->created){errno=ENODEV;return -1;}
+	if(!strcmp(method,"Info"))return window_fake_answer_info(fake,answer);
+	if(!strcmp(method,"Buffer")){fake->buffers++;return window_fake_answer_buffer(fake,answer);}
+	if(!strcmp(method,"Destroy")){fake->destroys++,fake->created=false;return 0;}
+	if(!strcmp(method,"Damage")){
+		fake->damages++;
+		fake->last_damage_full=!window_fake_arg_int(args,"width",&width);
+		if(!fake->last_damage_full&&window_fake_arg_int(args,"height",&height)&&
+			window_fake_arg_int(args,"x",&x)&&window_fake_arg_int(args,"y",&y))
+			fake->last_damage=(gui_rect){(int32_t)x,(int32_t)y,(uint32_t)width,(uint32_t)height};
+		return 0;
+	}
+	if(!strcmp(method,"Present")){
+		ipcbus_writer*writer=gui_window_answer_begin(answer);
+		fake->presents++;
+		fake->last_present_full=window_fake_arg_bool(args,"full",&flag)&&flag;
+		fake->info.frame=fake->presents;
+		window_fake_put_int(writer,"frame",fake->presents);
+		return gui_window_answer_finish(answer);
+	}
+	if(!strcmp(method,"Move")){
+		if(!window_fake_arg_int(args,"x",&x)||!window_fake_arg_int(args,"y",&y)){errno=EINVAL;return -1;}
+		fake->moves++,fake->info.x=x,fake->info.y=y;
+		return 0;
+	}
+	if(!strcmp(method,"Resize")){
+		if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"height",&height)||
+			width<=0||height<=0){errno=EINVAL;return -1;}
+		fake->resizes++;
+		window_fake_set_size(fake,(uint32_t)width,(uint32_t)height);
+		return window_fake_answer_buffer(fake,answer);
+	}
+	if(!strcmp(method,"Restack")){fake->restacks++;return 0;}
+	if(!strcmp(method,"SetVisible")){
+		if(!window_fake_arg_bool(args,"visible",&flag)){errno=EINVAL;return -1;}
+		fake->info.flags=flag?fake->info.flags|WINDOW_CREATE_VISIBLE:fake->info.flags&~WINDOW_CREATE_VISIBLE;
+		return 0;
+	}
+	if(!strcmp(method,"SetOpacity")){
+		if(!window_fake_arg_int(args,"opacity",&x)){errno=EINVAL;return -1;}
+		fake->info.opacity=(uint32_t)x;
+		return 0;
+	}
+	if(!strcmp(method,"SetBorder")){
+		if(!window_fake_arg_int(args,"width",&width)||!window_fake_arg_int(args,"argb",&x)){errno=EINVAL;return -1;}
+		fake->info.border_width=(uint32_t)width,fake->info.border_argb=(uint32_t)x;
+		return 0;
+	}
+	errno=ENOTSUP;
+	return -1;
+}
+
+static int window_fake_call(
+	void*opaque,const char*path,const char*method,ipcbus_writer*args,gui_window_answer*answer
+){
+	window_fake*fake=opaque;
+	ipcbus_view view;
+	int r;
+	if(gui_window_args_view(args,&view)<0)return -1;
+	strncpy(fake->path,path,sizeof(fake->path)-1);
+	strncpy(fake->last_method,method,sizeof(fake->last_method)-1);
+	fake->calls++;
+	if(fake->fail_method&&!strcmp(fake->fail_method,method)){
+		fake->fail_method=NULL;
+		errno=fake->fail_errno;
+		return -1;
+	}
+	if(fake->hook&&(r=fake->hook(fake,method,view,answer))!=WINDOW_FAKE_UNHANDLED)return r;
+	return window_fake_handle(fake,method,view,answer);
+}
+
+static int window_fake_send(void*opaque,const char*path,const char*method,ipcbus_writer*args){
+	gui_window_answer answer={0};
+	int r=window_fake_call(opaque,path,method,args,&answer);
+	/* Nobody waits for it: what it shares goes with it. */
+	if(answer.written){
+		for(uint32_t index=0;index<answer.fds.count;index++)(void)close(answer.fds.fds[index]);
+		ipcbus_writer_fini(answer.writer);
+		free(answer.writer);
+	}
+	return r;
+}
+
+static int window_fake_listen(void*opaque,gui_window_client*client){
+	window_fake*fake=opaque;
+	fake->listener=client;
+	if(fake->held_count)gui_window_client_deliver(client,fake->held,fake->held_count);
+	fake->held_count=0;
+	return 0;
+}
+
+static void window_fake_unlisten(void*opaque,gui_window_client*client){
+	window_fake*fake=opaque;
+	if(fake->listener==client)fake->listener=NULL;
+}
+
+/* The client draws straight into the fake's pixels. */
+static void*window_fake_map(void*opaque,const ipcbus_shm_ref*ref){
+	window_fake*fake=opaque;
+	if(fake->fail_map){
+		fake->fail_map=false;
+		errno=ENOMEM;
+		return MAP_FAILED;
+	}
+	if(!fake->pixels||ref->size>fake->pixels_size){errno=ENOMEM;return MAP_FAILED;}
+	fake->maps++;
+	return fake->pixels;
+}
+
+static int window_fake_unmap(void*opaque,const ipcbus_shm_ref*ref,void*address){
+	window_fake*fake=opaque;
+	(void)ref,(void)address;
+	fake->unmaps++;
+	return 0;
+}
+
+static int window_fake_wait(void*opaque,int timeout_ms){
+	(void)opaque,(void)timeout_ms;
+	return 0;
+}
+
+const gui_window_client_ops window_fake_ops={
+	.call=window_fake_call,
+	.send=window_fake_send,
+	.listen=window_fake_listen,
+	.unlisten=window_fake_unlisten,
+	.map=window_fake_map,
+	.unmap=window_fake_unmap,
+	.wait=window_fake_wait,
+};

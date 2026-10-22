@@ -654,6 +654,15 @@ int bus_kernel_call(const char*path,const char*method_name,const char*key,const 
 	return r;
 }
 
+bool bus_object_exists(const char*path){
+	ipcbus_result res={0};
+	bool exists;
+	if(bus<0||ipcbus_list(bus,path,&res)<0)return false;
+	exists=res.status>=0&&ipcbus_view_count(res.value)>0;
+	ipcbus_result_release(bus,&res);
+	return exists;
+}
+
 static bus_dhcp_fn dhcp_hook;
 
 static void on_dhcp_changed(int b,int sub,const ipcbus_message*msg,void*ud){

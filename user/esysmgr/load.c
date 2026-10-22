@@ -261,7 +261,8 @@ static int parse_conditions(unit*u,const cfg*c,loading*ld){
 		char***slot=!strcmp(key,"path-exists")?&u->cond_path_exists:
 			!strcmp(key,"path-not-exists")?&u->cond_path_not_exists:
 			!strcmp(key,"char-device")?&u->cond_char_device:
-			!strcmp(key,"directory")?&u->cond_directory:NULL;
+			!strcmp(key,"directory")?&u->cond_directory:
+			!strcmp(key,"bus-object")?&u->cond_bus_object:NULL;
 		if(!strcmp(key,"retry")){
 			// looked at again and again: not so often the manager does nothing else
 			if(!cfg_seconds(c->items[i],&u->condition_retry)||(u->condition_retry&&u->condition_retry<100))

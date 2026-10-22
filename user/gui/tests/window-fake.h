@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_TESTS_WINDOW_FAKE_H
+#define AUXILIARYOS_GUI_TESTS_WINDOW_FAKE_H
+
+/*
+ * An output for a test to draw on, in place of /kernel/window/N: a window
+ * client given window_fake_ops calls it instead of the bus. It answers the
+ * calls an application makes for one window, its pixels in a memfd as the
+ * kernel's are, counts them, and leaves the rest to the test's hook.
+ */
+
+#include<stdbool.h>
+#include<stddef.h>
+#include<stdint.h>
+#include<gui/window-client.h>
+
+#define WINDOW_FAKE_UNHANDLED (-2)
+#define WINDOW_FAKE_HELD_EVENTS 64U
+
+typedef struct window_fake window_fake;
+
+/*
+ * A call the test answers itself, before the fake does: 0, or -1 and errno,
+ * an answer written with gui_window_answer_begin when it has one; or
+ * WINDOW_FAKE_UNHANDLED to let the fake answer.
+ */
+typedef int(*window_fake_hook)(
+	window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer
+);
+
+struct window_fake{
+	gui_window_caps caps;
+	gui_window_info info;
+	char path[GUI_WINDOW_PATH_MAX];
+	char title[WINDOW_TITLE_MAX];
+	bool title_before_create;
+	bool created;
+	/* The window's pixels, shared as its buffer; pixels maps all of it. */
+	int buffer_fd;
+	uint8_t*pixels;
+	size_t pixels_size;
+	uint32_t client_id;
+	unsigned opens;
+	unsigned closes;
+	unsigned creates;
+	unsigned destroys;
+	unsigned buffers;
+	unsigned maps;
+	unsigned unmaps;
+	unsigned damages;
+	unsigned presents;
+	unsigned moves;
+	unsigned resizes;
+	unsigned restacks;
+	unsigned calls;
+	gui_rect last_damage;
+	bool last_damage_full;
+	bool last_present_full;
+	char last_method[32];
+	/* The next call to fail_method fails with fail_errno, once; the next map with ENOMEM. */
+	const char*fail_method;
+	int fail_errno;
+	bool fail_map;
+	/* The id a window gets, and the bytes each row of its buffer has past its pixels. */
+	uint32_t create_id;
+	uint32_t stride_pad;
+	/* The client the fake's events go to, and those kept until one listens. */
+	gui_window_client*listener;
+	struct window_event held[WINDOW_FAKE_HELD_EVENTS];
+	size_t held_count;
+	window_fake_hook hook;
+	void*hook_opaque;
+};
+
+extern const gui_window_client_ops window_fake_ops;
+
+/* An output of width by height in ARGB8888, with the features an application window uses. */
+extern void window_fake_init(window_fake*fake,uint32_t width,uint32_t height);
+extern void window_fake_fini(window_fake*fake);
+/* The window's geometry as the output has it now, its buffer sized to match. */
+extern void window_fake_set_size(window_fake*fake,uint32_t width,uint32_t height);
+/* A buffer of at least size bytes before the window has one, for a test to fill. */
+extern int window_fake_reserve(window_fake*fake,size_t size);
+/* Hands events to the listening client, as the output's channel would. */
+extern void window_fake_events(window_fake*fake,const struct window_event*events,size_t count);
+extern bool window_fake_arg_int(ipcbus_view args,const char*key,int64_t*value);
+extern bool window_fake_arg_bool(ipcbus_view args,const char*key,bool*value);
+extern const char*window_fake_arg_string(ipcbus_view args,const char*key);
+/* The shared memory an argument names, mapped writable into *address; ipcbus_shm_unmap lets it go. */
+extern bool window_fake_arg_shm(ipcbus_view args,const char*key,ipcbus_shm_ref*ref,void**address);
+
+#endif

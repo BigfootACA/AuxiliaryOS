@@ -237,6 +237,7 @@ struct unit{
 	char**cond_path_not_exists;
 	char**cond_char_device;
 	char**cond_directory;
+	char**cond_bus_object;
 	uint64_t condition_retry;
 	// what enable links it into
 	char**install_wanted_by;
@@ -398,6 +399,8 @@ extern void bus_remove_activators(unit*u);
 extern void bus_sync_activators(void);
 // a kernel method with {key: value}, or nothing when key is NULL: 0, or an errno
 extern int bus_kernel_call(const char*path,const char*method,const char*key,const char*value);
+// whether anything is on the bus at or under path
+extern bool bus_object_exists(const char*path);
 // a kernel method with args, which stay the caller's, NULL for none: 0, or an errno
 struct ipcbus_value;
 extern int bus_kernel_call_with(const char*path,const char*method,const struct ipcbus_value*args);

@@ -94,11 +94,10 @@ int settings_model_refresh(settings_model*model,settings_page page){
 }
 
 int settings_model_set_display(
-	settings_model*model,const struct window_ioctl_caps*caps,
-	const struct window_ioctl_info*info
+	settings_model*model,const gui_window_caps*caps,
+	const gui_window_info*info
 ){
-	if(!model||!caps||!info||caps->version!=WINDOW_ABI_VERSION||
-		info->version!=WINDOW_ABI_VERSION){errno=EINVAL;return -1;}
+	if(!model||!caps||!info){errno=EINVAL;return -1;}
 	model->display_caps=*caps,model->window_info=*info;
 	model->display_valid=true,model->dirty=true;
 	return 0;

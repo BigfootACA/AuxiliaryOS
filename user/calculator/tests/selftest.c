@@ -1,39 +1,18 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../calculator-private.h"
+#include"../../gui/tests/window-fake.h"
 #include<errno.h>
-#include<fcntl.h>
 #include<linux/input-event-codes.h>
-#include<sys/mman.h>
 #include<stdio.h>
 #include<string.h>
 
-#define CALCULATOR_TEST_FD 61
 #define CALCULATOR_TEST_WIDTH 480U
 #define CALCULATOR_TEST_HEIGHT 640U
 #define CALCULATOR_TEST_LONG_TERMS 257U
 
-typedef struct calculator_window_mock calculator_window_mock;
-
-struct calculator_window_mock{
-	struct window_ioctl_caps caps;
-	struct window_ioctl_info info;
-	uint8_t pixels[CALCULATOR_TEST_WIDTH*CALCULATOR_TEST_HEIGHT*4];
-	unsigned opens;
-	unsigned closes;
-	unsigned creates;
-	unsigned destroys;
-	unsigned maps;
-	unsigned unmaps;
-	unsigned remaps;
-	unsigned damages;
-	unsigned presents;
-	bool title_before_create;
-	char title[WINDOW_TITLE_MAX];
-};
-
 static unsigned calculator_test_failures;
-static calculator_window_mock calculator_test_mock;
+static window_fake calculator_test_mock;
 
 static void calculator_test_check(bool condition,const char*message){
 	if(condition)return;
@@ -286,114 +265,9 @@ static void calculator_test_output_indices(void){
 	);
 }
 
-static void calculator_test_window_reset(calculator_window_mock*mock){
-	memset(mock,0,sizeof(*mock));
-	mock->caps=(struct window_ioctl_caps){
-		.version=WINDOW_ABI_VERSION,
-		.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
-			WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|
-			WINDOW_FEATURE_CONFIGURE_BUFFER_EVENTS,
-		.output_index=0,
-		.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888),
-		.width=CALCULATOR_TEST_WIDTH,
-		.height=CALCULATOR_TEST_HEIGHT,
-		.preferred_format=WINDOW_FORMAT_ARGB8888,
-		.output_generation=1,
-	};
-}
-
-static int calculator_test_window_open(void*opaque,const char*path,int flags){
-	calculator_window_mock*mock=opaque;
-	if(strcmp(path,"/dev/window0")||!(flags&O_RDWR)){errno=EINVAL;return -1;}
-	mock->opens++;
-	return CALCULATOR_TEST_FD;
-}
-
-static int calculator_test_window_close(void*opaque,int fd){
-	calculator_window_mock*mock=opaque;
-	if(fd!=CALCULATOR_TEST_FD){errno=EBADF;return -1;}
-	mock->closes++;
-	return 0;
-}
-
-static int calculator_test_window_ioctl(void*opaque,int fd,unsigned long action,void*value){
-	calculator_window_mock*mock=opaque;
-	if(fd!=CALCULATOR_TEST_FD){errno=EBADF;return -1;}
-	switch(action){
-	case WINDOW_IOC_GET_CAPS:*(struct window_ioctl_caps*)value=mock->caps;return 0;
-	case WINDOW_IOC_CREATE:{
-		struct window_ioctl_create*request=value;
-		mock->title_before_create=mock->title[0]!=0;
-		request->id=17;
-		mock->info=(struct window_ioctl_info){
-			.version=WINDOW_ABI_VERSION,
-			.flags=request->flags,
-			.id=request->id,
-			.desktop_id=request->desktop_id,
-			.width=request->width,
-			.height=request->height,
-			.frame_width=request->width+2,
-			.frame_height=request->height+2,
-			.border_width=request->border_width,
-			.format=request->format,
-			.stride=(uint64_t)request->width*4,
-			.buffer_size=(uint64_t)request->width*request->height*4,
-			.map_size=(uint64_t)request->width*request->height*4,
-			.generation=1,
-		};
-		mock->creates++;
-		return 0;
-	}
-	case WINDOW_IOC_GET_INFO:*(struct window_ioctl_info*)value=mock->info;return 0;
-	case WINDOW_IOC_SET_TITLE:strlcpy(mock->title,((struct window_ioctl_title*)value)->title,sizeof(mock->title));return 0;
-	case WINDOW_IOC_DAMAGE:mock->damages++;return 0;
-	case WINDOW_IOC_PRESENT:mock->presents++;((struct window_ioctl_present*)value)->frame=mock->presents;return 0;
-	case WINDOW_IOC_DESTROY:mock->destroys++;return 0;
-	default:errno=ENOTTY;return -1;
-	}
-}
-
-static void*calculator_test_window_map(void*opaque,int fd,size_t length){
-	calculator_window_mock*mock=opaque;
-	if(fd!=CALCULATOR_TEST_FD||length>sizeof(mock->pixels)){errno=ENOMEM;return MAP_FAILED;}
-	mock->maps++;
-	return mock->pixels;
-}
-
-static int calculator_test_window_unmap(void*opaque,void*address,size_t length){
-	calculator_window_mock*mock=opaque;
-	(void)length;
-	if(address!=mock->pixels){errno=EINVAL;return -1;}
-	mock->unmaps++;
-	return 0;
-}
-
-static ssize_t calculator_test_window_read(void*opaque,int fd,void*buffer,size_t length){
-	(void)opaque,(void)buffer,(void)length;
-	if(fd!=CALCULATOR_TEST_FD){errno=EBADF;return -1;}
-	errno=EAGAIN;
-	return -1;
-}
-
-static int calculator_test_window_wait(void*opaque,int fd,int timeout_ms){
-	(void)opaque,(void)timeout_ms;
-	if(fd!=CALCULATOR_TEST_FD){errno=EBADF;return -1;}
-	return 0;
-}
-
-static const gui_window_client_ops calculator_test_window_ops={
-	.open=calculator_test_window_open,
-	.close=calculator_test_window_close,
-	.ioctl=calculator_test_window_ioctl,
-	.map=calculator_test_window_map,
-	.unmap=calculator_test_window_unmap,
-	.read=calculator_test_window_read,
-	.wait=calculator_test_window_wait,
-};
-
 static void calculator_test_events(void){
 	calculator_config config={
-		.window_ops=&calculator_test_window_ops,
+		.window_ops=&window_fake_ops,
 		.window_opaque=&calculator_test_mock,
 	};
 	static calculator_app app;
@@ -402,7 +276,7 @@ static void calculator_test_events(void){
 		.type=WINDOW_EVENT_POINTER_BUTTON,
 		.input={.input_code=BTN_LEFT,.input_value=1},
 	};
-	calculator_test_window_reset(&calculator_test_mock);
+	window_fake_init(&calculator_test_mock,CALCULATOR_TEST_WIDTH,CALCULATOR_TEST_HEIGHT);
 	calculator_test_check(
 		calculator_app_init(&app,&config)==0&&calculator_app_open(&app)==0,
 		"open and render a calculator window"
@@ -493,14 +367,7 @@ static void calculator_test_events(void){
 		calculator_test_mock.maps==1,
 		"state-only configure preserves the calculator canvas mapping"
 	);
-	calculator_test_mock.info.width=240;
-	calculator_test_mock.info.height=320;
-	calculator_test_mock.info.frame_width=242;
-	calculator_test_mock.info.frame_height=322;
-	calculator_test_mock.info.stride=240*4;
-	calculator_test_mock.info.buffer_size=240*320*4;
-	calculator_test_mock.info.map_size=240*320*4;
-	calculator_test_mock.info.generation++;
+	window_fake_set_size(&calculator_test_mock,240,320);
 	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_CONFIGURE,
@@ -529,6 +396,7 @@ static void calculator_test_events(void){
 		calculator_app_destroy(&app)==0&&calculator_test_mock.destroys==1&&
 		calculator_test_mock.closes==1&&!app.model.expression&&!app.model.history,
 		"destroy calculator window cleanly");
+	window_fake_fini(&calculator_test_mock);
 }
 
 int main(void){

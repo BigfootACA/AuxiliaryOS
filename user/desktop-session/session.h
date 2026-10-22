@@ -20,7 +20,7 @@
 typedef struct desktop_session_options desktop_session_options;
 typedef struct desktop_session_process_ops desktop_session_process_ops;
 typedef struct desktop_session_clock_ops desktop_session_clock_ops;
-typedef struct desktop_session_directory_ops desktop_session_directory_ops;
+typedef struct desktop_session_output_ops desktop_session_output_ops;
 typedef struct desktop_session_display desktop_session_display;
 typedef struct desktop_session_input desktop_session_input;
 typedef struct desktop_session_service desktop_session_service;
@@ -82,10 +82,9 @@ struct desktop_session_clock_ops{
 	int(*sleep_ms)(void*opaque,unsigned milliseconds);
 };
 
-struct desktop_session_directory_ops{
-	int(*open)(void*opaque,const char*path);
-	ssize_t(*read)(void*opaque,int fd,void*buffer,size_t length);
-	int(*close)(void*opaque,int fd);
+struct desktop_session_output_ops{
+	/* The window outputs there are, the first capacity into outputs: how many, or -1 and errno. */
+	int(*list)(void*opaque,unsigned*outputs,size_t capacity);
 };
 
 struct desktop_session_service{
@@ -128,13 +127,13 @@ extern int desktop_session_options_parse(
 	int argc,char**argv,desktop_session_options*options
 );
 extern void desktop_session_options_usage(const char*name);
-extern bool desktop_session_display_name_parse(const char*name,unsigned*display);
 extern int desktop_session_display_add(
 	desktop_session_options*options,const char*text,unsigned display
 );
+/* Every output the kernel lists at /kernel/window, unless the options name some; ops NULL for the bus. */
 extern int desktop_session_discover_displays(
 	desktop_session_options*options,
-	const desktop_session_directory_ops*directory,void*opaque
+	const desktop_session_output_ops*ops,void*opaque
 );
 
 extern int desktop_session_init(

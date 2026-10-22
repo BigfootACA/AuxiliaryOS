@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"../wm-private.h"
+#include"../../gui/tests/window-fake.h"
 #include<errno.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
@@ -12,10 +13,45 @@
 #define WM_TEST_ACTION_CAPACITY 128U
 
 typedef struct wm_action_mock wm_action_mock;
+typedef struct wm_action_record wm_action_record;
+typedef struct wm_snapshot_record wm_snapshot_record;
 
+/* The manager's actions, numbered for the checks to compare. */
+enum wm_test_action{
+	WM_TEST_NONE,
+	WM_TEST_ACTIVATE,
+	WM_TEST_MOVE,
+	WM_TEST_RESIZE,
+	WM_TEST_SET_DESKTOP,
+	WM_TEST_RAISE,
+	WM_TEST_LOWER,
+	WM_TEST_SET_VISIBLE,
+	WM_TEST_CLOSE,
+	WM_TEST_INJECT_KEY,
+	WM_TEST_SET_BORDER,
+};
+
+/* An action as the output received it: value is its flag, desktop, key or colour. */
+struct wm_action_record{
+	uint32_t action;
+	uint32_t id;
+	uint32_t value;
+	int64_t x;
+	int64_t y;
+	uint32_t width;
+	uint32_t height;
+};
+
+struct wm_snapshot_record{
+	uint32_t id;
+	uint32_t width;
+	uint32_t height;
+};
+
+/* What the output recorded; the tests clear it between steps, the output itself stays. */
 struct wm_action_mock{
-	struct window_ioctl_manager_action actions[WM_TEST_ACTION_CAPACITY];
-	struct window_ioctl_manager_snapshot last_snapshot;
+	wm_action_record actions[WM_TEST_ACTION_CAPACITY];
+	wm_snapshot_record last_snapshot;
 	size_t count;
 	size_t fail_at;
 	uint32_t transient_action;
@@ -34,92 +70,102 @@ static void check(bool condition,const char*message){
 	printf("FAIL: %s\n",message);
 }
 
-static int wm_mock_open(void*opaque,const char*path,int flags){
-	(void)opaque,(void)path,(void)flags;
-	return 7;
+static uint32_t wm_mock_action_number(const char*name){
+	static const char*const names[]={
+		[WM_TEST_ACTIVATE]="activate",[WM_TEST_MOVE]="move",[WM_TEST_RESIZE]="resize",
+		[WM_TEST_SET_DESKTOP]="setDesktop",[WM_TEST_RAISE]="raise",[WM_TEST_LOWER]="lower",
+		[WM_TEST_SET_VISIBLE]="setVisible",[WM_TEST_CLOSE]="close",
+		[WM_TEST_INJECT_KEY]="injectKey",[WM_TEST_SET_BORDER]="setBorder",
+	};
+	for(uint32_t index=1;name&&index<sizeof(names)/sizeof(names[0]);index++)
+		if(!strcmp(names[index],name))return index;
+	return WM_TEST_NONE;
 }
 
-static int wm_mock_close(void*opaque,int fd){
-	(void)opaque;
-	if(fd!=7){errno=EBADF;return -1;}
-	return 0;
+static int64_t wm_mock_number(ipcbus_view args,const char*key){
+	int64_t value=0;
+	bool flag;
+	if(window_fake_arg_bool(args,key,&flag))return flag;
+	(void)window_fake_arg_int(args,key,&value);
+	return value;
 }
 
-static int wm_mock_ioctl(
-	void*opaque,int fd,unsigned long action,void*value
-){
-	wm_action_mock*mock=opaque;
-	if(fd!=7||!value){errno=EINVAL;return -1;}
-	if(action==WINDOW_IOC_MANAGER_SNAPSHOT){
-		struct window_ioctl_manager_snapshot*snapshot=value;
-		size_t size=(size_t)snapshot->width*snapshot->height*4U;
-		mock->snapshot_count++;
-		mock->last_snapshot=*snapshot;
-		if(mock->snapshot_error){errno=mock->snapshot_error;return -1;}
-		if(snapshot->format!=WINDOW_FORMAT_BGRA8888||snapshot->capacity<size){
-			errno=EINVAL;
-			return -1;
-		}
-		memset((void*)(uintptr_t)snapshot->data,0x6c,size);
-		snapshot->stride=snapshot->width*4U;
-		snapshot->copied=size;
-		snapshot->frame=73;
-		snapshot->generation=19;
-		return 0;
+static int wm_mock_snapshot(wm_action_mock*mock,ipcbus_view args,gui_window_answer*answer){
+	ipcbus_writer*writer;
+	ipcbus_shm_ref ref;
+	void*pixels;
+	size_t size;
+	mock->snapshot_count++;
+	mock->last_snapshot=(wm_snapshot_record){
+		.id=(uint32_t)wm_mock_number(args,"id"),
+		.width=(uint32_t)wm_mock_number(args,"width"),
+		.height=(uint32_t)wm_mock_number(args,"height"),
+	};
+	if(mock->snapshot_error){errno=mock->snapshot_error;return -1;}
+	size=(size_t)mock->last_snapshot.width*mock->last_snapshot.height*4U;
+	if(wm_mock_number(args,"format")!=WINDOW_FORMAT_BGRA8888||
+		!window_fake_arg_shm(args,"pixels",&ref,&pixels)){errno=EINVAL;return -1;}
+	if(ref.size<size){
+		(void)ipcbus_shm_unmap(&ref,pixels);
+		errno=EINVAL;
+		return -1;
 	}
-	if(action!=WINDOW_IOC_MANAGER_ACTION){errno=EINVAL;return -1;}
+	memset(pixels,0x6c,size);
+	(void)ipcbus_shm_unmap(&ref,pixels);
+	writer=gui_window_answer_begin(answer);
+	ipcbus_write_key(writer,"stride");
+	ipcbus_write_int(writer,mock->last_snapshot.width*4U);
+	ipcbus_write_key(writer,"copied");
+	ipcbus_write_int(writer,(int64_t)size);
+	ipcbus_write_key(writer,"frame");
+	ipcbus_write_int(writer,73);
+	ipcbus_write_key(writer,"generation");
+	ipcbus_write_int(writer,19);
+	return gui_window_answer_finish(answer);
+}
+
+static int wm_mock_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	wm_action_mock*mock=fake->hook_opaque;
+	wm_action_record*record;
+	const char*value_key;
+	if(!strcmp(method,"ManagerSnapshot"))return wm_mock_snapshot(mock,args,answer);
+	if(strcmp(method,"ManagerAction"))return WINDOW_FAKE_UNHANDLED;
 	if(mock->count>=WM_TEST_ACTION_CAPACITY){errno=ENOSPC;return -1;}
-	mock->actions[mock->count++]=*(struct window_ioctl_manager_action*)value;
-	{
-		const struct window_ioctl_manager_action*request=value;
-		if(mock->transient_failures&&request->action==mock->transient_action&&
-			request->id==mock->transient_id){
-			mock->transient_failures--;
-			errno=mock->transient_error;
-			return -1;
-		}
+	record=&mock->actions[mock->count++];
+	*record=(wm_action_record){
+		.action=wm_mock_action_number(window_fake_arg_string(args,"action")),
+		.id=(uint32_t)wm_mock_number(args,"id"),
+		.x=wm_mock_number(args,"x"),
+		.y=wm_mock_number(args,"y"),
+		.width=(uint32_t)wm_mock_number(args,"width"),
+		.height=(uint32_t)wm_mock_number(args,"height"),
+	};
+	value_key=record->action==WM_TEST_ACTIVATE?"desktop":record->action==WM_TEST_MOVE?"defer":
+		record->action==WM_TEST_SET_DESKTOP?"desktop":record->action==WM_TEST_SET_VISIBLE?"visible":
+		record->action==WM_TEST_INJECT_KEY?"code":record->action==WM_TEST_SET_BORDER?"argb":NULL;
+	if(value_key)record->value=(uint32_t)wm_mock_number(args,value_key);
+	if(mock->transient_failures&&record->action==mock->transient_action&&
+		record->id==mock->transient_id){
+		mock->transient_failures--;
+		errno=mock->transient_error;
+		return -1;
 	}
 	if(mock->fail_at&&mock->count==mock->fail_at){errno=EIO;return -1;}
 	return 0;
 }
 
-static void*wm_mock_map(void*opaque,int fd,size_t length){
-	(void)opaque,(void)fd,(void)length;
-	return NULL;
-}
-
-static int wm_mock_unmap(void*opaque,void*address,size_t length){
-	(void)opaque,(void)address,(void)length;
-	return 0;
-}
-
-static ssize_t wm_mock_read(void*opaque,int fd,void*buffer,size_t length){
-	(void)opaque,(void)fd,(void)buffer,(void)length;
-	errno=EAGAIN;
-	return -1;
-}
-
-static int wm_mock_wait(void*opaque,int fd,int timeout_ms){
-	(void)opaque,(void)fd,(void)timeout_ms;
-	return 0;
-}
-
-static const gui_window_client_ops wm_mock_ops={
-	.open=wm_mock_open,
-	.close=wm_mock_close,
-	.ioctl=wm_mock_ioctl,
-	.map=wm_mock_map,
-	.unmap=wm_mock_unmap,
-	.read=wm_mock_read,
-	.wait=wm_mock_wait,
-};
-
 static void wm_mock_state_init(wm_state*state,wm_action_mock*mock){
+	static window_fake output;
+	window_fake_fini(&output);
 	memset(state,0,sizeof(*state));
 	memset(mock,0,sizeof(*mock));
+	window_fake_init(&output,800,600);
+	output.caps.features|=WINDOW_FEATURE_MANAGER|WINDOW_FEATURE_MANAGER_SNAPSHOT;
+	output.hook=wm_mock_hook;
+	output.hook_opaque=mock;
 	gui_window_client_init(&state->manager);
-	if(gui_window_client_set_ops(&state->manager,&wm_mock_ops,mock)<0)abort();
-	state->manager.fd=7;
+	if(gui_window_client_set_ops(&state->manager,&window_fake_ops,&output)<0||
+		gui_window_client_open(&state->manager,0)<0)abort();
 }
 
 static bool wm_mock_action(
@@ -134,7 +180,7 @@ static bool wm_mock_move(
 	const wm_action_mock*mock,size_t index,uint32_t id,int64_t x,int64_t y
 ){
 	return index<mock->count&&
-		mock->actions[index].action==WINDOW_MANAGER_MOVE&&
+		mock->actions[index].action==WM_TEST_MOVE&&
 		mock->actions[index].id==id&&mock->actions[index].x==x&&
 		mock->actions[index].y==y;
 }
@@ -144,7 +190,7 @@ static bool wm_mock_resize(
 	uint32_t width,uint32_t height
 ){
 	return index<mock->count&&
-		mock->actions[index].action==WINDOW_MANAGER_RESIZE&&
+		mock->actions[index].action==WM_TEST_RESIZE&&
 		mock->actions[index].id==id&&mock->actions[index].width==width&&
 		mock->actions[index].height==height;
 }
@@ -234,7 +280,7 @@ static void test_cursor_restack_contention(void){
 	wm_frame frame={.client_id=11,.frame_id=22};
 	wm_mock_state_init(&state,&mock);
 	state.cursor_id=33;
-	mock.transient_action=WINDOW_MANAGER_RAISE;
+	mock.transient_action=WM_TEST_RAISE;
 	mock.transient_id=33;
 	mock.transient_failures=41;
 	mock.transient_error=EBUSY;
@@ -255,13 +301,13 @@ static void test_launcher_restack(void){
 	state.apps_launcher_id=44;
 	state.cursor_id=33;
 	check(wm_restack_frame(&state,&frame)==0&&mock.count==4&&
-		wm_mock_action(&mock,0,WINDOW_MANAGER_RAISE,11,0)&&
-		wm_mock_action(&mock,1,WINDOW_MANAGER_RAISE,22,0)&&
-		wm_mock_action(&mock,2,WINDOW_MANAGER_RAISE,44,0)&&
-		wm_mock_action(&mock,3,WINDOW_MANAGER_RAISE,33,0),
+		wm_mock_action(&mock,0,WM_TEST_RAISE,11,0)&&
+		wm_mock_action(&mock,1,WM_TEST_RAISE,22,0)&&
+		wm_mock_action(&mock,2,WM_TEST_RAISE,44,0)&&
+		wm_mock_action(&mock,3,WM_TEST_RAISE,33,0),
 		"frame raises preserve the Apps launcher and pointer above ordinary windows");
 	memset(&mock,0,sizeof(mock));
-	mock.transient_action=WINDOW_MANAGER_RAISE;
+	mock.transient_action=WM_TEST_RAISE;
 	mock.transient_id=44;
 	mock.transient_failures=1;
 	mock.transient_error=ENOENT;
@@ -311,7 +357,7 @@ static void test_frame_state(void){
 		&&!wm_frame_size_allows_decoration(WM_MIN_CLIENT_WIDTH,WM_MIN_CLIENT_HEIGHT-1U),
 		"window decoration policy leaves enough room for every titlebar control");
 	{
-		struct window_ioctl_window fitting={
+		gui_window_manager_window fitting={
 			.width=1276,
 			.height=540,
 			.border_width=WM_BORDER_WIDTH,
@@ -326,14 +372,14 @@ static void test_frame_state(void){
 		check(!wm_frame_decoration_fits(&state,&fitting),
 			"decoration fit rejects a client whose titlebar and border extend below the output");
 	}
-	struct window_ioctl_window decorated={
+	gui_window_manager_window decorated={
 		.x=100,
 		.y=120,
 		.width=400,
 		.height=300,
 		.border_width=WM_BORDER_WIDTH,
 	};
-	struct window_ioctl_window client={
+	gui_window_manager_window client={
 		.flags=WINDOW_STATE_VISIBLE,
 		.x=0,
 		.y=WM_DESKTOP_PANEL_HEIGHT+WM_TITLEBAR_CLIENT_OFFSET,
@@ -359,7 +405,7 @@ static void test_frame_state(void){
 			.client_height=300,
 			.client_border_width=WM_BORDER_WIDTH,
 		};
-		struct window_ioctl_window extreme={
+		gui_window_manager_window extreme={
 			.flags=WINDOW_STATE_VISIBLE,
 			.x=INT64_MIN,
 			.y=INT64_MIN,
@@ -642,21 +688,21 @@ static void test_visibility_rollback(void){
 	mock.fail_at=2;
 	errno=0;
 	check(wm_frame_minimize(&state,&frame)<0&&errno==EIO&&mock.count==3&&
-		wm_mock_action(&mock,0,WINDOW_MANAGER_SET_VISIBLE,22,0)&&
-		wm_mock_action(&mock,1,WINDOW_MANAGER_SET_VISIBLE,11,0)&&
-		wm_mock_action(&mock,2,WINDOW_MANAGER_SET_VISIBLE,22,1)&&
+		wm_mock_action(&mock,0,WM_TEST_SET_VISIBLE,22,0)&&
+		wm_mock_action(&mock,1,WM_TEST_SET_VISIBLE,11,0)&&
+		wm_mock_action(&mock,2,WM_TEST_SET_VISIBLE,22,1)&&
 		frame.visible&&!frame.minimized,
 		"failed client minimization restores the titlebar visibility transaction");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_minimize(&state,&frame)==0&&mock.count==2&&
-		wm_mock_action(&mock,0,WINDOW_MANAGER_SET_VISIBLE,22,0)&&
-		wm_mock_action(&mock,1,WINDOW_MANAGER_SET_VISIBLE,11,0)&&
+		wm_mock_action(&mock,0,WM_TEST_SET_VISIBLE,22,0)&&
+		wm_mock_action(&mock,1,WM_TEST_SET_VISIBLE,11,0)&&
 		!frame.visible&&frame.minimized,
 		"minimization hides the titlebar before its client and records state");
 	memset(&mock,0,sizeof(mock));
 	check(wm_frame_restore(&state,&frame)==0&&mock.count==2&&
-		wm_mock_action(&mock,0,WINDOW_MANAGER_SET_VISIBLE,11,1)&&
-		wm_mock_action(&mock,1,WINDOW_MANAGER_SET_VISIBLE,22,1)&&
+		wm_mock_action(&mock,0,WM_TEST_SET_VISIBLE,11,1)&&
+		wm_mock_action(&mock,1,WM_TEST_SET_VISIBLE,22,1)&&
 		frame.visible&&!frame.minimized,
 		"restoration shows the client before its titlebar and clears minimized state");
 }
@@ -753,9 +799,9 @@ static void test_border_input(void){
 	state.frame_count=1;
 	check(wm_handle_global_input(&state,&event)==0&&state.border_drag.active&&
 		state.border_drag.client_id==11&&mock.count==3&&
-		wm_mock_action(&mock,0,WINDOW_MANAGER_ACTIVATE,11,0)&&
-		wm_mock_action(&mock,1,WINDOW_MANAGER_RAISE,11,0)&&
-		wm_mock_action(&mock,2,WINDOW_MANAGER_RAISE,22,0),
+		wm_mock_action(&mock,0,WM_TEST_ACTIVATE,11,0)&&
+		wm_mock_action(&mock,1,WM_TEST_RAISE,11,0)&&
+		wm_mock_action(&mock,2,WM_TEST_RAISE,22,0),
 		"border press activates and raises the paired client and titlebar before dragging");
 	memset(&mock,0,sizeof(mock));
 	event.type=WINDOW_EVENT_POINTER_MOTION;

@@ -44,7 +44,7 @@ void desktop_session_options_usage(const char*name){
 		"Usage: %s [OPTIONS]\n"
 		"Supervise the desktop shell, notification, and assistive services.\n\n"
 		"  -d, --display INDEX       pass a display index (repeatable);\n"
-		"                            otherwise discover /dev/windowN\n"
+		"                            otherwise discover the outputs\n"
 		"  -i, --input DEVICE        pass an input device (repeatable)\n"
 		"      --input-display DISPLAY:DEVICE\n"
 		"                            bind an input device to one display\n"

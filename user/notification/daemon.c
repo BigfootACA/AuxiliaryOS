@@ -317,6 +317,8 @@ static int notification_poll_dispatch(
 ){
 	for(size_t index=0;index<count;index++){
 		short events=fds[index].revents;
+		if(map[index].kind==NOTIFICATION_POLL_OUTPUT&&
+			notification_output_pending(daemon->outputs[map[index].index]))events|=POLLIN;
 		if(!events)continue;
 		if(map[index].kind==NOTIFICATION_POLL_BUS){
 			if(events&POLLIN&&ipcbus_poll(daemon->bus,0)<0&&errno!=EINTR)return -1;
@@ -343,11 +345,13 @@ int notification_daemon_step(notification_daemon*daemon,int timeout_ms){
 		notification_model_timeout(&daemon->model,now_ms,&expiry_timeout)<0)return -1;
 	if(expiry_timeout>=0&&(timeout_ms<0||expiry_timeout<timeout_ms))timeout_ms=expiry_timeout;
 	if(notification_poll_build(daemon,&count)<0)return -1;
+	for(size_t index=0;index<daemon->output_count;index++)
+		if(notification_output_pending(daemon->outputs[index]))timeout_ms=0;
 	do result=poll(daemon->poll_fds,count,timeout_ms);
 	while(result<0&&errno==EINTR&&daemon->running);
 	if(result<0&&errno==EINTR&&!daemon->running)return 0;
 	if(result<0)return -1;
-	if(result>0&&notification_poll_dispatch(
+	if(result>=0&&notification_poll_dispatch(
 		daemon,daemon->poll_fds,daemon->poll_map,count
 	)<0)return -1;
 	if(daemon->clock->now_ms(daemon->clock_opaque,&now_ms)<0)return -1;

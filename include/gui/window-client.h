@@ -3,11 +3,19 @@
 #ifndef AUXILIARYOS_GUI_WINDOW_CLIENT_H
 #define AUXILIARYOS_GUI_WINDOW_CLIENT_H
 
+/*
+ * A window on an output, through the output's object on the IPC bus,
+ * /kernel/window/N: the calls are the object's methods, the pixels a buffer
+ * it shares, and the events come on its Events channel.
+ */
+
 #include<stddef.h>
 #include<stdint.h>
 #include<stdbool.h>
 #include<sys/types.h>
 #include<sys/window.h>
+#include<ipcbus-value.h>
+#include<ipcbus.h>
 #include<gui/accessibility.h>
 #include<gui/geometry.h>
 
@@ -15,18 +23,66 @@
 extern "C"{
 #endif
 
+#define GUI_WINDOW_PATH_MAX 32U
+#define GUI_WINDOW_EVENT_QUEUE 128U
+
 typedef struct gui_window_client_ops gui_window_client_ops;
+typedef struct gui_window_answer gui_window_answer;
 typedef struct gui_window_create_options gui_window_create_options;
+typedef struct gui_window_caps gui_window_caps;
+typedef struct gui_window_info gui_window_info;
+typedef struct gui_window_desktop gui_window_desktop;
+typedef struct gui_window_blit2d_status gui_window_blit2d_status;
+typedef struct gui_window_manager_status gui_window_manager_status;
+typedef struct gui_window_manager_window gui_window_manager_window;
+typedef struct gui_window_snapshot gui_window_snapshot;
+typedef struct gui_window_capture gui_window_capture;
+typedef struct gui_window_clipboard_status gui_window_clipboard_status;
+typedef struct gui_window_clipboard_read gui_window_clipboard_read;
+typedef struct gui_window_accessibility_status gui_window_accessibility_status;
+typedef struct gui_window_accessibility_window gui_window_accessibility_window;
+typedef struct gui_window_accessibility_read gui_window_accessibility_read;
 typedef struct gui_window_client gui_window_client;
 
+/*
+ * What a call answered: value, a MAP, is readable until the client gives
+ * the answer back. A transport that makes up its answers, a test's, writes
+ * them into writer and closes them with gui_window_answer_finish; one from
+ * the bus keeps it in result.
+ */
+struct gui_window_answer{
+	ipcbus_view value;
+	ipcbus_result result;
+	/* Made by gui_window_answer_begin, and freed with the answer. */
+	ipcbus_writer*writer;
+	ipcbus_fdset fds;
+	bool written;
+	/* result holds what the transport gives back with release. */
+	bool held;
+};
+
+/*
+ * How a client reaches its output: the process's bus unless a test puts in
+ * a transport of its own.
+ */
 struct gui_window_client_ops{
-	int(*open)(void*opaque,const char*path,int flags);
-	int(*close)(void*opaque,int fd);
-	int(*ioctl)(void*opaque,int fd,unsigned long action,void*value);
-	void*(*map)(void*opaque,int fd,size_t length);
-	int(*unmap)(void*opaque,void*address,size_t length);
-	ssize_t(*read)(void*opaque,int fd,void*buffer,size_t length);
-	int(*wait)(void*opaque,int fd,int timeout_ms);
+	/*
+	 * Calls method on the output at path: 0, or -1 and errno. What came
+	 * back, with a failure too, is in *answer.
+	 */
+	int(*call)(void*opaque,const char*path,const char*method,ipcbus_writer*args,gui_window_answer*answer);
+	/* The same, not waiting for what comes back. */
+	int(*send)(void*opaque,const char*path,const char*method,ipcbus_writer*args);
+	/* Gives back an answer the transport did not write itself. */
+	void(*release)(void*opaque,gui_window_answer*answer);
+	/* The output's events for the client start and stop: gui_window_client_deliver hands them over. */
+	int(*listen)(void*opaque,gui_window_client*client);
+	void(*unlisten)(void*opaque,gui_window_client*client);
+	/* The buffer an answer shared, mapped writable, and unmapped. */
+	void*(*map)(void*opaque,const ipcbus_shm_ref*ref);
+	int(*unmap)(void*opaque,const ipcbus_shm_ref*ref,void*address);
+	/* Waits up to timeout_ms, serving what arrives: more than 0 when something did, 0 when nothing, -1 and errno. */
+	int(*wait)(void*opaque,int timeout_ms);
 };
 
 struct gui_window_create_options{
@@ -44,54 +100,231 @@ struct gui_window_create_options{
 	uint64_t cookie;
 };
 
+struct gui_window_caps{
+	uint32_t features;
+	uint32_t output_index;
+	uint32_t supported_formats;
+	uint32_t width;
+	uint32_t height;
+	uint32_t preferred_format;
+	uint64_t output_generation;
+	/* Valid with WINDOW_FEATURE_PHYSICAL_SIZE: active area and pixel density. */
+	uint32_t width_mm;
+	uint32_t height_mm;
+	uint32_t dpi_x;
+	uint32_t dpi_y;
+};
+
+struct gui_window_info{
+	/* WINDOW_CREATE_* the window has now. */
+	uint32_t flags;
+	uint32_t id;
+	uint32_t desktop_id;
+	int64_t x;
+	int64_t y;
+	uint32_t width;
+	uint32_t height;
+	uint32_t frame_width;
+	uint32_t frame_height;
+	uint32_t border_width;
+	uint32_t format;
+	uint32_t border_argb;
+	uint32_t opacity;
+	int32_t z;
+	uint64_t stride;
+	uint64_t buffer_size;
+	uint64_t map_size;
+	uint64_t generation;
+	uint64_t frame;
+};
+
+struct gui_window_desktop{
+	uint32_t id;
+	uint32_t window_count;
+	uint64_t generation;
+	bool active;
+};
+
+struct gui_window_blit2d_status{
+	bool available;
+	char engine[WINDOW_BLIT2D_ENGINE_NAME_MAX];
+};
+
+struct gui_window_manager_status{
+	/* WINDOW_MANAGER_CLAIMED, _POINTER and _POINTER_VISIBLE. */
+	uint32_t flags;
+	uint64_t generation;
+	uint32_t window_count;
+	uint32_t focused_id;
+	int64_t pointer_x;
+	int64_t pointer_y;
+};
+
+struct gui_window_manager_window{
+	/* WINDOW_STATE_*. */
+	uint32_t flags;
+	uint32_t index;
+	uint32_t id;
+	uint32_t desktop_id;
+	int32_t owner_pid;
+	uint32_t width;
+	uint32_t height;
+	int64_t x;
+	int64_t y;
+	int32_t z;
+	uint32_t border_width;
+	uint32_t format;
+	uint32_t opacity;
+	uint64_t generation;
+	uint64_t frame;
+	char title[WINDOW_TITLE_MAX];
+};
+
+struct gui_window_snapshot{
+	uint32_t id;
+	uint32_t format;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
+	uint64_t copied;
+	uint64_t frame;
+	uint64_t generation;
+};
+
+/* The whole output as it is shown, at its own size. */
+struct gui_window_capture{
+	uint32_t format;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
+	uint64_t copied;
+};
+
+struct gui_window_clipboard_status{
+	/* WINDOW_CLIPBOARD_STATUS_OWNED. */
+	uint32_t flags;
+	uint32_t format;
+	uint64_t generation;
+	uint64_t length;
+	uint32_t owner_window_id;
+	int32_t owner_pid;
+};
+
+struct gui_window_clipboard_read{
+	uint32_t format;
+	uint64_t generation;
+	uint64_t length;
+	uint64_t copied;
+};
+
+struct gui_window_accessibility_status{
+	/* WINDOW_ACCESSIBILITY_OWNER_CLAIMED. */
+	uint32_t flags;
+	uint64_t generation;
+	uint32_t window_count;
+};
+
+struct gui_window_accessibility_window{
+	uint32_t index;
+	uint32_t id;
+	int32_t owner_pid;
+	uint64_t generation;
+	uint64_t snapshot_generation;
+	uint64_t node_count;
+	uint64_t text_length;
+};
+
+struct gui_window_accessibility_read{
+	uint32_t id;
+	uint64_t generation;
+	uint64_t node_count;
+	uint64_t text_length;
+};
+
 struct gui_window_client{
 	const gui_window_client_ops*ops;
 	void*opaque;
-	int fd;
-	bool nonblocking;
+	/* The output's object, and this client's number on it; 0 while closed. */
+	char path[GUI_WINDOW_PATH_MAX];
+	uint32_t id;
+	bool listening;
 	bool caps_valid;
 	bool created;
 	bool info_valid;
 	bool manager_claimed;
 	bool accessibility_claimed;
 	bool mapping_stale;
+	/* The output went away, or its events stopped for good. */
+	bool hangup;
 	/* Alt state of this window's own key stream, for reserved shortcuts. */
 	bool alt_held;
-	struct window_ioctl_caps caps;
-	struct window_ioctl_info info;
-	struct window_ioctl_info mapped_info;
+	gui_window_caps caps;
+	gui_window_info info;
+	gui_window_info mapped_info;
+	/*
+	 * The window's buffer as last shared, its descriptor kept until the
+	 * next replaces it or the client knows it stale (-1); and the one
+	 * mapped, at mapping.
+	 */
+	ipcbus_shm_ref buffer;
+	ipcbus_shm_ref mapped;
 	void*mapping;
 	size_t mapping_size;
-	uint8_t event_partial[sizeof(struct window_event)];
-	size_t event_partial_size;
+	/* Space shared with the output for what it copies out: snapshots, clipboard text. */
+	ipcbus_shm_ref scratch;
+	void*scratch_mapping;
+	/* Events delivered and not read yet, GUI_WINDOW_EVENT_QUEUE of them at most, oldest at event_head. */
+	struct window_event*events;
+	unsigned event_head;
+	unsigned event_count;
+	bool event_overflow;
+	/* The transport's list of the clients it delivers to. */
+	gui_window_client*listen_next;
 };
 
 extern void gui_window_client_init(gui_window_client*client);
 extern int gui_window_client_set_ops(
 	gui_window_client*client,const gui_window_client_ops*ops,void*opaque
 );
-extern int gui_window_client_open(gui_window_client*client,unsigned output,bool nonblocking);
-extern int gui_window_client_open_path(
-	gui_window_client*client,const char*path,bool nonblocking
-);
+/* The output's object path, /kernel/window/N, into path of capacity bytes. */
+extern int gui_window_output_path(unsigned output,char*path,size_t capacity);
+extern int gui_window_client_open(gui_window_client*client,unsigned output);
+extern int gui_window_client_open_path(gui_window_client*client,const char*path);
 extern int gui_window_client_close(gui_window_client*client);
 extern bool gui_window_client_is_open(const gui_window_client*client);
-extern int gui_window_client_get_caps(
-	gui_window_client*client,struct window_ioctl_caps*caps
+/* The descriptor to poll for the client's events: the process's bus. */
+extern int gui_window_client_poll_fd(const gui_window_client*client);
+/* Whether events wait to be read, so that polling would not see them. */
+extern bool gui_window_client_has_events(const gui_window_client*client);
+/*
+ * Hands events from the output to the client, as a transport does: when
+ * they overflow its queue, the oldest go and the first kept is marked
+ * WINDOW_EVENT_OVERFLOW.
+ */
+extern void gui_window_client_deliver(
+	gui_window_client*client,const struct window_event*events,size_t count
 );
+/* Events were lost on the way: the client resynchronizes as after an overflow. */
+extern void gui_window_client_deliver_lost(gui_window_client*client);
+/* For a transport of a test's own: the arguments a call carries, readable. */
+extern int gui_window_args_view(ipcbus_writer*args,ipcbus_view*view);
+/* For a transport of a test's own: writer starts the answer's MAP, finish closes it. */
+extern ipcbus_writer*gui_window_answer_begin(gui_window_answer*answer);
+extern int gui_window_answer_finish(gui_window_answer*answer);
+extern int gui_window_client_get_caps(gui_window_client*client,gui_window_caps*caps);
 /* Pixel density reported with WINDOW_FEATURE_PHYSICAL_SIZE; ENODATA when the output has no physical size. */
-extern int gui_window_caps_dpi(const struct window_ioctl_caps*caps,uint32_t*dpi);
-/* Open output N briefly and return its capabilities: size, formats, density. */
-extern int gui_window_output_caps(unsigned output,struct window_ioctl_caps*caps);
-/* Open output N briefly and return its pixel density. */
+extern int gui_window_caps_dpi(const gui_window_caps*caps,uint32_t*dpi);
+/* Output N's capabilities: size, formats, density. */
+extern int gui_window_output_caps(unsigned output,gui_window_caps*caps);
+/* Output N's pixel density. */
 extern int gui_window_output_dpi(unsigned output,uint32_t*dpi);
+/* The outputs there are, their indexes into outputs: how many, or -1 and errno. */
+extern int gui_window_outputs(unsigned*outputs,size_t capacity);
 extern int gui_window_client_create(
 	gui_window_client*client,const gui_window_create_options*options,uint32_t*id
 );
 extern int gui_window_client_destroy(gui_window_client*client);
-extern int gui_window_client_get_info(
-	gui_window_client*client,struct window_ioctl_info*info
-);
+extern int gui_window_client_get_info(gui_window_client*client,gui_window_info*info);
 extern int gui_window_client_map(gui_window_client*client);
 extern int gui_window_client_unmap(gui_window_client*client);
 extern int gui_window_client_remap(gui_window_client*client);
@@ -125,7 +358,7 @@ extern int gui_window_client_set_opacity(
 extern int gui_window_client_boot_logo(
 	gui_window_client*client,uint32_t flags,int64_t x,int64_t y,uint32_t size
 );
-/* The same through a client of its own, for an interface with no window yet. */
+/* The same with no client, for an interface with no window yet. */
 extern int gui_window_output_boot_logo(unsigned output,uint32_t flags,int64_t x,int64_t y,uint32_t size);
 extern int gui_window_client_restack(
 	gui_window_client*client,uint32_t operation,uint64_t cookie
@@ -140,7 +373,7 @@ extern int gui_window_client_blit2d_fill(
 	gui_window_client*client,const gui_rect*rect,uint32_t argb,uint64_t cookie
 );
 extern int gui_window_client_blit2d_status(
-	gui_window_client*client,struct window_ioctl_blit2d_status*status
+	gui_window_client*client,gui_window_blit2d_status*status
 );
 extern int gui_window_client_next_event(
 	gui_window_client*client,struct window_event*event
@@ -149,14 +382,14 @@ extern int gui_window_client_wait_event(
 	gui_window_client*client,struct window_event*event,int timeout_ms
 );
 extern int gui_window_client_desktop_create(
-	gui_window_client*client,uint32_t requested,struct window_ioctl_desktop*desktop
+	gui_window_client*client,uint32_t requested,gui_window_desktop*desktop
 );
 extern int gui_window_client_desktop_destroy(gui_window_client*client,uint32_t id);
 extern int gui_window_client_desktop_get(
-	gui_window_client*client,uint32_t id,struct window_ioctl_desktop*desktop
+	gui_window_client*client,uint32_t id,gui_window_desktop*desktop
 );
 extern int gui_window_client_desktop_get_index(
-	gui_window_client*client,uint32_t index,struct window_ioctl_desktop*desktop
+	gui_window_client*client,uint32_t index,gui_window_desktop*desktop
 );
 extern int gui_window_client_desktop_activate(gui_window_client*client,uint32_t id);
 extern int gui_window_client_set_desktop(gui_window_client*client,uint32_t id);
@@ -165,35 +398,41 @@ extern int gui_window_client_clipboard_set_text(
 	gui_window_client*client,const char*text,size_t length,uint64_t*generation
 );
 extern int gui_window_client_clipboard_query(
-	gui_window_client*client,struct window_ioctl_clipboard_status*status
+	gui_window_client*client,gui_window_clipboard_status*status
 );
 extern int gui_window_client_clipboard_read_text(
 	gui_window_client*client,uint64_t generation,char*text,size_t capacity,
-	bool truncate,struct window_ioctl_clipboard_read*result
+	bool truncate,gui_window_clipboard_read*result
 );
 extern int gui_window_client_manager_claim(
-	gui_window_client*client,struct window_ioctl_manager*status
+	gui_window_client*client,gui_window_manager_status*status
 );
 extern int gui_window_client_manager_release(gui_window_client*client);
 extern int gui_window_client_manager_status(
-	gui_window_client*client,struct window_ioctl_manager*status
+	gui_window_client*client,gui_window_manager_status*status
 );
 extern int gui_window_client_manager_window(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
-	uint64_t generation,struct window_ioctl_window*window
-);
-extern int gui_window_client_manager_action(
-	gui_window_client*client,const struct window_ioctl_manager_action*action
+	uint64_t generation,gui_window_manager_window*window
 );
 extern int gui_window_client_manager_snapshot(
 	gui_window_client*client,uint32_t id,uint64_t generation,
 	uint32_t width,uint32_t height,uint32_t format,void*buffer,size_t capacity,
-	struct window_ioctl_manager_snapshot*result
+	gui_window_snapshot*result
+);
+/* The same into shared memory of the caller's, made with ipcbus_shm_create: fd, capacity bytes from its start. */
+extern int gui_window_client_manager_snapshot_shared(
+	gui_window_client*client,uint32_t id,uint64_t generation,
+	uint32_t width,uint32_t height,uint32_t format,int fd,size_t capacity,
+	gui_window_snapshot*result
 );
 /* The whole output as shown; a NULL buffer only reports its size and stride in result. */
 extern int gui_window_client_manager_capture(
 	gui_window_client*client,uint32_t format,void*buffer,size_t capacity,
-	struct window_ioctl_manager_capture*result
+	gui_window_capture*result
+);
+extern int gui_window_client_manager_capture_shared(
+	gui_window_client*client,uint32_t format,int fd,size_t capacity,gui_window_capture*result
 );
 extern int gui_window_client_manager_activate(
 	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
@@ -234,20 +473,20 @@ extern int gui_window_client_accessibility_set(
 	gui_window_client*client,const gui_accessibility_tree*tree,uint64_t*generation
 );
 extern int gui_window_client_accessibility_claim(
-	gui_window_client*client,struct window_ioctl_accessibility_owner*status
+	gui_window_client*client,gui_window_accessibility_status*status
 );
 extern int gui_window_client_accessibility_release(gui_window_client*client);
 extern int gui_window_client_accessibility_status(
-	gui_window_client*client,struct window_ioctl_accessibility_owner*status
+	gui_window_client*client,gui_window_accessibility_status*status
 );
 extern int gui_window_client_accessibility_window(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
-	uint64_t generation,struct window_ioctl_accessibility_window*window
+	uint64_t generation,gui_window_accessibility_window*window
 );
 extern int gui_window_client_accessibility_read(
 	gui_window_client*client,uint32_t flags,uint32_t id,uint64_t generation,
 	struct window_accessibility_node*nodes,size_t node_capacity,char*text,
-	size_t text_capacity,struct window_ioctl_accessibility_read*result
+	size_t text_capacity,gui_window_accessibility_read*result
 );
 extern int gui_window_client_accessibility_action(
 	gui_window_client*client,uint32_t id,uint64_t generation,uint64_t node_id,

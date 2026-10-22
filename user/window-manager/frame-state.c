@@ -148,7 +148,7 @@ static int wm_frame_apply_geometry(
 );
 
 int wm_frame_compute_geometry(
-	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
+	const gui_window_manager_window*client,int64_t*fx,int64_t*fy,
 	uint32_t*fw,uint32_t*fh,int64_t*cx,int64_t*cy
 ){
 	if(!client||!fx||!fy||!fw||!fh||!cx||!cy){errno=EINVAL;return -1;}
@@ -167,7 +167,7 @@ bool wm_frame_size_allows_decoration(uint32_t width,uint32_t height){
 }
 
 bool wm_frame_decoration_fits(
-	const wm_state*state,const struct window_ioctl_window*window
+	const wm_state*state,const gui_window_manager_window*window
 ){
 	wm_frame_geometry workspace;
 	uint64_t border_span;
@@ -208,7 +208,7 @@ void wm_frame_capture_normal(wm_frame*frame){
 }
 
 void wm_frame_observe_client(
-	const wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
+	const wm_state*state,wm_frame*frame,const gui_window_manager_window*client
 ){
 	wm_frame_geometry current,observed;
 	wm_frame bounded;

@@ -4,7 +4,6 @@
 #include<gui/bus.h>
 #include<gui/style.h>
 #include<errno.h>
-#include<fcntl.h>
 #include<limits.h>
 #include<linux/input-event-codes.h>
 #include<poll.h>
@@ -13,42 +12,26 @@
 #include<string.h>
 #include<time.h>
 #include<unistd.h>
-#include<sys/ioctl.h>
 #include<sys/mman.h>
 
-static int gui_window_system_open(void*opaque,const char*path,int flags){
-	(void)opaque;
-	return open(path,flags);
-}
+#define GUI_WINDOW_ROOT "/kernel/window"
+/* Text up to this goes in the message; longer is shared. */
+#define GUI_WINDOW_INLINE_TEXT_MAX (64U*1024U)
+#define GUI_WINDOW_SCRATCH_ALIGN (64U*1024U)
 
-static int gui_window_system_close(void*opaque,int fd){
-	(void)opaque;
-	return close(fd);
-}
+/* --------------------------------------------------------- the bus */
 
-static int gui_window_system_ioctl(
-	void*opaque,int fd,unsigned long action,void*value
-){
-	(void)opaque;
-	return ioctl(fd,action,value);
-}
+/* An output whose events this process hears, and the clients it hands them to. */
+typedef struct gui_window_listener gui_window_listener;
+struct gui_window_listener{
+	gui_window_listener*next;
+	char path[GUI_WINDOW_PATH_MAX];
+	int bus;
+	int subscription;
+	gui_window_client*clients;
+};
 
-static void*gui_window_system_map(void*opaque,int fd,size_t length){
-	(void)opaque;
-	return mmap(NULL,length,PROT_READ|PROT_WRITE,MAP_SHARED,fd,0);
-}
-
-static int gui_window_system_unmap(void*opaque,void*address,size_t length){
-	(void)opaque;
-	return munmap(address,length);
-}
-
-static ssize_t gui_window_system_read(
-	void*opaque,int fd,void*buffer,size_t length
-){
-	(void)opaque;
-	return read(fd,buffer,length);
-}
+static gui_window_listener*gui_window_listeners;
 
 static uint64_t gui_window_now_ms(void){
 	struct timespec now;
@@ -56,88 +39,408 @@ static uint64_t gui_window_now_ms(void){
 	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
 }
 
+static int gui_window_bus_call(
+	void*opaque,const char*path,const char*method,ipcbus_writer*args,gui_window_answer*answer
+){
+	int bus;
+	(void)opaque;
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_call_method_writer(bus,path,method,args,&answer->result)<0)return -1;
+	answer->held=true;
+	answer->value=answer->result.value;
+	if(answer->result.status<0){errno=-answer->result.status;return -1;}
+	return 0;
+}
+
+static int gui_window_bus_send(void*opaque,const char*path,const char*method,ipcbus_writer*args){
+	int bus;
+	(void)opaque;
+	if((bus=gui_bus())<0)return -1;
+	return ipcbus_call_method_oneway_writer(bus,path,method,args);
+}
+
+static void gui_window_bus_release(void*opaque,gui_window_answer*answer){
+	(void)opaque;
+	ipcbus_result_release(gui_bus_current(),&answer->result);
+}
+
+static void gui_window_bus_events(int bus,int sub,const ipcbus_message*message,void*userdata){
+	gui_window_listener*listener=userdata;
+	const void*events;
+	size_t length;
+	int64_t id;
+	(void)bus,(void)sub;
+	switch(message->type){
+	case IPCBUS_MSG_EVENT:
+		if(!ipcbus_view_int(ipcbus_view_get(message->value,"client"),&id))return;
+		events=ipcbus_view_blob(ipcbus_view_get(message->value,"events"),&length);
+		if(!events||length%sizeof(struct window_event))return;
+		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
+			if(client->id&&client->id==id)gui_window_client_deliver(client,events,length/sizeof(struct window_event));
+		break;
+	case IPCBUS_MSG_LOST:
+		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
+			gui_window_client_deliver_lost(client);
+		break;
+	case IPCBUS_MSG_HANGUP:
+		for(gui_window_client*client=listener->clients;client;client=client->listen_next)
+			client->hangup=true;
+		break;
+	default:break;
+	}
+}
+
+static int gui_window_bus_listen(void*opaque,gui_window_client*client){
+	gui_window_listener*listener;
+	int bus;
+	(void)opaque;
+	if((bus=gui_bus())<0)return -1;
+	for(listener=gui_window_listeners;listener;listener=listener->next)
+		if(listener->bus==bus&&!strcmp(listener->path,client->path))break;
+	if(!listener){
+		if(!(listener=calloc(1,sizeof(*listener))))return -1;
+		strlcpy(listener->path,client->path,sizeof(listener->path));
+		listener->bus=bus;
+		if((listener->subscription=ipcbus_subscribe(bus,client->path,"Events",gui_window_bus_events,listener))<0){
+			int saved=errno;
+			free(listener);
+			errno=saved;
+			return -1;
+		}
+		listener->next=gui_window_listeners;
+		gui_window_listeners=listener;
+	}
+	client->listen_next=listener->clients;
+	listener->clients=client;
+	return 0;
+}
+
+static void gui_window_bus_unlisten(void*opaque,gui_window_client*client){
+	(void)opaque;
+	for(gui_window_listener**link=&gui_window_listeners;*link;link=&(*link)->next){
+		gui_window_listener*listener=*link;
+		for(gui_window_client**entry=&listener->clients;*entry;entry=&(*entry)->listen_next){
+			if(*entry!=client)continue;
+			*entry=client->listen_next;
+			client->listen_next=NULL;
+			if(!listener->clients){
+				/* A forked child's listener names the parent's connection, which it must leave alone. */
+				if(listener->bus==gui_bus_current())(void)ipcbus_close(listener->subscription);
+				*link=listener->next;
+				free(listener);
+			}
+			return;
+		}
+	}
+}
+
+static void*gui_window_bus_map(void*opaque,const ipcbus_shm_ref*ref){
+	void*address;
+	(void)opaque;
+	if(ipcbus_shm_map(ref,true,&address)<0)return MAP_FAILED;
+	return address;
+}
+
+static int gui_window_bus_unmap(void*opaque,const ipcbus_shm_ref*ref,void*address){
+	(void)opaque;
+	return ipcbus_shm_unmap(ref,address);
+}
+
 /*
- * Waits for the window, serving the process's bus meanwhile: what arrives on
- * it is dispatched, and its calls that run out of time fail. A callback that
- * ran ends the wait with nothing from the window, so the caller's loop draws
- * what it changed; otherwise the wait goes on for whatever time is left.
+ * Waits on the process's bus, dispatching what arrives on it: the window's
+ * events as well as everything else. That something was served ends the
+ * wait, so the caller's loop draws what it changed.
  */
-static int gui_window_system_wait(void*opaque,int fd,int timeout_ms){
+static int gui_window_bus_wait(void*opaque,int timeout_ms){
 	uint64_t deadline=timeout_ms>0?gui_window_now_ms()+(uint64_t)timeout_ms:0;
 	(void)opaque;
 	for(;;){
-		struct pollfd ready[2]={{.fd=fd,.events=POLLIN},{.fd=gui_bus_current(),.events=POLLIN}};
-		int left=timeout_ms,result,served=0;
+		struct pollfd ready={.fd=gui_bus_current(),.events=POLLIN};
+		int left=timeout_ms,served;
+		if(ready.fd<0){errno=ENOTCONN;return -1;}
 		if(timeout_ms>0){
 			uint64_t now=gui_window_now_ms();
 			left=now>=deadline?0:(int)(deadline-now);
 		}
-		result=poll(ready,2,gui_bus_wait_limit(left));
-		if(result<0)return result;
-		if(ready[1].fd>=0)served=gui_bus_dispatch();
-		if(ready[0].revents&POLLNVAL){errno=EBADF;return -1;}
-		if(ready[0].revents&POLLIN)return 1;
-		if(ready[0].revents&POLLHUP){errno=EPIPE;return -1;}
-		if(ready[0].revents&POLLERR){errno=EIO;return -1;}
-		if(!left||served>0)return 0;
+		if(poll(&ready,1,gui_bus_wait_limit(left))<0)return -1;
+		if(ready.revents&POLLNVAL){errno=EBADF;return -1;}
+		if((served=gui_bus_dispatch())<0)return -1;
+		if(served>0)return 1;
+		if(!left)return 0;
 	}
 }
 
 static const gui_window_client_ops gui_window_default_ops={
-	.open=gui_window_system_open,
-	.close=gui_window_system_close,
-	.ioctl=gui_window_system_ioctl,
-	.map=gui_window_system_map,
-	.unmap=gui_window_system_unmap,
-	.read=gui_window_system_read,
-	.wait=gui_window_system_wait,
+	.call=gui_window_bus_call,
+	.send=gui_window_bus_send,
+	.release=gui_window_bus_release,
+	.listen=gui_window_bus_listen,
+	.unlisten=gui_window_bus_unlisten,
+	.map=gui_window_bus_map,
+	.unmap=gui_window_bus_unmap,
+	.wait=gui_window_bus_wait,
 };
 
 static bool gui_window_ops_valid(const gui_window_client_ops*ops){
-	return ops&&ops->open&&ops->close&&ops->ioctl&&ops->map&&
-		ops->unmap&&ops->read&&ops->wait;
+	return ops&&ops->call&&ops->send&&ops->listen&&ops->unlisten&&ops->map&&ops->unmap&&ops->wait;
 }
 
+/* ------------------------------------------------------- answers */
+
+int gui_window_args_view(ipcbus_writer*args,ipcbus_view*view){
+	/* A test's transport reads one call at a time. */
+	static ipcbus_fdset fds;
+	const void*data;
+	size_t length;
+	int r;
+	if(!args||!view){errno=EINVAL;return -1;}
+	if((r=ipcbus_writer_finish(args,&data,&length))!=0){errno=r;return -1;}
+	fds=(ipcbus_fdset){.fds=args->fds,.count=args->nfds};
+	*view=ipcbus_view_root(data,length,&fds);
+	return 0;
+}
+
+ipcbus_writer*gui_window_answer_begin(gui_window_answer*answer){
+	if(!answer||answer->written||!(answer->writer=malloc(sizeof(*answer->writer))))return NULL;
+	ipcbus_writer_init(answer->writer,NULL,0);
+	ipcbus_write_map_begin(answer->writer);
+	answer->written=true;
+	return answer->writer;
+}
+
+int gui_window_answer_finish(gui_window_answer*answer){
+	const void*data;
+	size_t length;
+	int r;
+	if(!answer||!answer->written){errno=EINVAL;return -1;}
+	ipcbus_write_map_end(answer->writer);
+	if((r=ipcbus_writer_finish(answer->writer,&data,&length))!=0){errno=r;return -1;}
+	answer->fds=(ipcbus_fdset){.fds=answer->writer->fds,.count=answer->writer->nfds};
+	answer->value=ipcbus_view_root(data,length,&answer->fds);
+	return 0;
+}
+
+static void gui_window_answer_release(gui_window_client*client,gui_window_answer*answer){
+	if(answer->written){
+		/* What the answer shared and nobody took goes with it, as a message's would. */
+		for(uint32_t index=0;index<answer->fds.count;index++)
+			if(!(answer->fds.taken&(UINT32_C(1)<<index)))(void)close(answer->fds.fds[index]);
+		ipcbus_writer_fini(answer->writer);
+		free(answer->writer);
+		answer->writer=NULL;
+	}else if(answer->held&&client->ops->release)client->ops->release(client->opaque,answer);
+	answer->written=answer->held=false;
+	answer->value=(ipcbus_view){0};
+}
+
+static bool gui_window_get_uint(ipcbus_view map,const char*key,uint64_t maximum,uint64_t*value){
+	int64_t number;
+	if(!ipcbus_view_int(ipcbus_view_get(map,key),&number)||number<0||(uint64_t)number>maximum)return false;
+	*value=(uint64_t)number;
+	return true;
+}
+
+static bool gui_window_get_u32(ipcbus_view map,const char*key,uint32_t*value){
+	uint64_t number;
+	if(!gui_window_get_uint(map,key,UINT32_MAX,&number))return false;
+	*value=(uint32_t)number;
+	return true;
+}
+
+static bool gui_window_get_s32(ipcbus_view map,const char*key,int32_t*value){
+	int64_t number;
+	if(!ipcbus_view_int(ipcbus_view_get(map,key),&number)||number<INT32_MIN||number>INT32_MAX)return false;
+	*value=(int32_t)number;
+	return true;
+}
+
+static bool gui_window_get_int(ipcbus_view map,const char*key,int64_t*value){
+	return ipcbus_view_int(ipcbus_view_get(map,key),value);
+}
+
+static bool gui_window_get_bool(ipcbus_view map,const char*key,bool*value){
+	return ipcbus_view_bool(ipcbus_view_get(map,key),value);
+}
+
+static bool gui_window_get_string(ipcbus_view map,const char*key,char*value,size_t capacity){
+	size_t length;
+	const char*text=ipcbus_view_string(ipcbus_view_get(map,key),&length);
+	if(!text||length>=capacity)return false;
+	memcpy(value,text,length+1);
+	return true;
+}
+
+/* ---------------------------------------------------------- calls */
+
+/* Starts a call's arguments: a MAP naming the client, the rest to follow. */
+static void gui_window_args(gui_window_client*client,ipcbus_writer*args){
+	ipcbus_writer_init(args,NULL,0);
+	ipcbus_write_map_begin(args);
+	if(client&&client->id){
+		ipcbus_write_key(args,"client");
+		ipcbus_write_int(args,client->id);
+	}
+}
+
+static void gui_window_arg_int(ipcbus_writer*args,const char*key,int64_t value){
+	ipcbus_write_key(args,key);
+	ipcbus_write_int(args,value);
+}
+
+static void gui_window_arg_bool(ipcbus_writer*args,const char*key,bool value){
+	ipcbus_write_key(args,key);
+	ipcbus_write_bool(args,value);
+}
+
+/*
+ * Calls method with the arguments begun with gui_window_args, which it
+ * frees: 0, or -1 and errno. With answer, what came back, a failure's too,
+ * is kept there until gui_window_answer_release.
+ */
+static int gui_window_call(
+	gui_window_client*client,const char*method,ipcbus_writer*args,gui_window_answer*answer
+){
+	gui_window_answer none;
+	gui_window_answer*target=answer?answer:&none;
+	int r,saved;
+	target->value=(ipcbus_view){0};
+	target->writer=NULL;
+	target->written=target->held=false;
+	target->result=(ipcbus_result){0};
+	ipcbus_write_map_end(args);
+	if(args->error){
+		errno=args->error;
+		ipcbus_writer_fini(args);
+		return -1;
+	}
+	r=client->ops->call(client->opaque,client->path,method,args,target);
+	saved=errno;
+	ipcbus_writer_fini(args);
+	if(!answer)gui_window_answer_release(client,&none);
+	errno=saved;
+	return r;
+}
+
+static int gui_window_call_open(
+	gui_window_client*client,const char*method,ipcbus_writer*args,gui_window_answer*answer
+){
+	if(!gui_window_client_is_open(client)){
+		ipcbus_writer_fini(args);
+		errno=EBADF;
+		return -1;
+	}
+	return gui_window_call(client,method,args,answer);
+}
+
+/* A call that only says whether it worked. */
+static int gui_window_call_plain(gui_window_client*client,const char*method,ipcbus_writer*args){
+	return gui_window_call_open(client,method,args,NULL);
+}
+
+/* A call whose answer's MAP is read by parse; EPROTO when it does not read. */
+static int gui_window_call_parse(
+	gui_window_client*client,const char*method,ipcbus_writer*args,
+	bool(*parse)(ipcbus_view value,void*result),void*result
+){
+	gui_window_answer answer;
+	int r;
+	if((r=gui_window_call_open(client,method,args,&answer))==0&&!parse(answer.value,result)){
+		errno=EPROTO;
+		r=-1;
+	}
+	gui_window_answer_release(client,&answer);
+	return r;
+}
+
+/* ---------------------------------------------------------- events */
+
+void gui_window_client_deliver(
+	gui_window_client*client,const struct window_event*events,size_t count
+){
+	if(!client||!client->events||!events)return;
+	for(size_t index=0;index<count;index++){
+		struct window_event event;
+		unsigned tail;
+		memcpy(&event,(const uint8_t*)events+index*sizeof(event),sizeof(event));
+		if(client->event_count==GUI_WINDOW_EVENT_QUEUE){
+			client->event_head=(client->event_head+1U)%GUI_WINDOW_EVENT_QUEUE;
+			client->event_count--;
+			client->event_overflow=true;
+		}
+		/* The first event kept after a loss says so, for the client to resynchronize. */
+		if(client->event_overflow){
+			event.flags|=WINDOW_EVENT_OVERFLOW;
+			client->event_overflow=false;
+		}
+		tail=(client->event_head+client->event_count)%GUI_WINDOW_EVENT_QUEUE;
+		client->events[tail]=event;
+		client->event_count++;
+	}
+}
+
+void gui_window_client_deliver_lost(gui_window_client*client){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_CONFIGURE,
+		.flags=WINDOW_EVENT_OVERFLOW|WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
+		.window_id=WINDOW_UAPI_ID_AUTO,
+	};
+	if(!client)return;
+	if(client->info_valid)event.window_id=client->info.id;
+	gui_window_client_deliver(client,&event,1);
+}
+
+bool gui_window_client_has_events(const gui_window_client*client){
+	return client&&(client->event_count||client->hangup);
+}
+
+int gui_window_client_poll_fd(const gui_window_client*client){
+	if(!client||client->ops!=&gui_window_default_ops)return -1;
+	return gui_bus_current();
+}
+
+/* ------------------------------------------------------ the client */
+
 static void gui_window_client_reset_state(gui_window_client*client){
-	client->fd=-1,client->nonblocking=false;
+	client->path[0]=0,client->id=0;
+	client->listening=false;
 	client->caps_valid=false,client->created=false,client->info_valid=false;
 	client->manager_claimed=false;
 	client->accessibility_claimed=false;
 	client->mapping_stale=false;
-	client->caps=(struct window_ioctl_caps){0};
-	client->info=(struct window_ioctl_info){0};
-	client->mapped_info=(struct window_ioctl_info){0};
+	client->hangup=false;
+	client->caps=(gui_window_caps){0};
+	client->info=(gui_window_info){0};
+	client->mapped_info=(gui_window_info){0};
+	client->buffer=(ipcbus_shm_ref){.fd=-1};
+	client->mapped=(ipcbus_shm_ref){.fd=-1};
 	client->mapping=NULL,client->mapping_size=0;
-	client->event_partial_size=0;
+	client->scratch=(ipcbus_shm_ref){.fd=-1};
+	client->scratch_mapping=NULL;
+	client->events=NULL;
+	client->event_head=client->event_count=0;
+	client->event_overflow=false;
+	client->listen_next=NULL;
 }
 
 void gui_window_client_init(gui_window_client*client){
 	if(!client)return;
-	*client=(gui_window_client){
-		.ops=&gui_window_default_ops,
-		.fd=-1,
-	};
+	*client=(gui_window_client){.ops=&gui_window_default_ops};
+	gui_window_client_reset_state(client);
 }
 
 int gui_window_client_set_ops(
 	gui_window_client*client,const gui_window_client_ops*ops,void*opaque
 ){
 	if(!client||!gui_window_ops_valid(ops)){errno=EINVAL;return -1;}
-	if(client->fd>=0||client->mapping){errno=EBUSY;return -1;}
+	if(client->id||client->mapping){errno=EBUSY;return -1;}
 	client->ops=ops,client->opaque=opaque;
 	gui_window_client_reset_state(client);
 	return 0;
 }
 
 bool gui_window_client_is_open(const gui_window_client*client){
-	return client&&gui_window_ops_valid(client->ops)&&client->fd>=0;
-}
-
-static int gui_window_client_ioctl(
-	gui_window_client*client,unsigned long action,void*value
-){
-	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	return client->ops->ioctl(client->opaque,client->fd,action,value);
+	return client&&gui_window_ops_valid(client->ops)&&client->id;
 }
 
 static int gui_window_client_require_window(gui_window_client*client){
@@ -146,18 +449,41 @@ static int gui_window_client_require_window(gui_window_client*client){
 	return 0;
 }
 
-int gui_window_client_get_caps(
-	gui_window_client*client,struct window_ioctl_caps*caps
-){
-	struct window_ioctl_caps result={0};
-	if(gui_window_client_ioctl(client,WINDOW_IOC_GET_CAPS,&result)<0)return -1;
-	if(result.version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+int gui_window_output_path(unsigned output,char*path,size_t capacity){
+	int length;
+	if(!path||!capacity){errno=EINVAL;return -1;}
+	if(output>WINDOW_OUTPUT_INDEX_MAX){errno=ERANGE;return -1;}
+	length=snprintf(path,capacity,GUI_WINDOW_ROOT "/%u",output);
+	if(length<0||(size_t)length>=capacity){errno=ENAMETOOLONG;return -1;}
+	return 0;
+}
+
+static bool gui_window_parse_caps(ipcbus_view value,void*result){
+	gui_window_caps*caps=result;
+	return gui_window_get_u32(value,"features",&caps->features)&&
+		gui_window_get_u32(value,"output",&caps->output_index)&&
+		gui_window_get_u32(value,"formats",&caps->supported_formats)&&
+		gui_window_get_u32(value,"format",&caps->preferred_format)&&
+		gui_window_get_u32(value,"width",&caps->width)&&
+		gui_window_get_u32(value,"height",&caps->height)&&
+		gui_window_get_uint(value,"generation",UINT64_MAX,&caps->output_generation)&&
+		gui_window_get_u32(value,"widthMm",&caps->width_mm)&&
+		gui_window_get_u32(value,"heightMm",&caps->height_mm)&&
+		gui_window_get_u32(value,"dpiX",&caps->dpi_x)&&
+		gui_window_get_u32(value,"dpiY",&caps->dpi_y);
+}
+
+int gui_window_client_get_caps(gui_window_client*client,gui_window_caps*caps){
+	gui_window_caps result={0};
+	ipcbus_writer args;
+	gui_window_args(client,&args);
+	if(gui_window_call_parse(client,"Caps",&args,gui_window_parse_caps,&result)<0)return -1;
 	client->caps=result,client->caps_valid=true;
 	if(caps)*caps=result;
 	return 0;
 }
 
-int gui_window_caps_dpi(const struct window_ioctl_caps*caps,uint32_t*dpi){
+int gui_window_caps_dpi(const gui_window_caps*caps,uint32_t*dpi){
 	if(!caps||!dpi){errno=EINVAL;return -1;}
 	if(!(caps->features&WINDOW_FEATURE_PHYSICAL_SIZE)||!caps->dpi_x||!caps->dpi_y){errno=ENODATA;return -1;}
 	/* One density for both axes: square pixels differ only by rounding. */
@@ -165,48 +491,142 @@ int gui_window_caps_dpi(const struct window_ioctl_caps*caps,uint32_t*dpi){
 	return 0;
 }
 
-int gui_window_output_caps(unsigned output,struct window_ioctl_caps*caps){
+/* A call on output N with no client of its own: for what its object answers anyone. */
+static int gui_window_output_call(
+	unsigned output,const char*method,ipcbus_writer*args,bool(*parse)(ipcbus_view value,void*result),void*result
+){
 	gui_window_client client;
-	int r,saved;
-	if(!caps){errno=EINVAL;return -1;}
+	int r;
 	gui_window_client_init(&client);
-	if(gui_window_client_open(&client,output,false)<0)return -1;
-	r=gui_window_client_get_caps(&client,caps);
-	saved=errno;
-	(void)gui_window_client_close(&client);
-	errno=saved;
+	if(gui_window_output_path(output,client.path,sizeof(client.path))<0){
+		ipcbus_writer_fini(args);
+		return -1;
+	}
+	if(!parse)return gui_window_call(&client,method,args,NULL);
+	{
+		gui_window_answer answer;
+		if((r=gui_window_call(&client,method,args,&answer))==0&&!parse(answer.value,result)){
+			errno=EPROTO;
+			r=-1;
+		}
+		gui_window_answer_release(&client,&answer);
+	}
 	return r;
 }
 
-int gui_window_output_boot_logo(unsigned output,uint32_t flags,int64_t x,int64_t y,uint32_t size){
-	gui_window_client client;
-	int r,saved;
-	gui_window_client_init(&client);
-	if(gui_window_client_open(&client,output,false)<0)return -1;
-	r=gui_window_client_boot_logo(&client,flags,x,y,size);
-	saved=errno;
-	(void)gui_window_client_close(&client);
-	errno=saved;
-	return r;
+int gui_window_output_caps(unsigned output,gui_window_caps*caps){
+	ipcbus_writer args;
+	if(!caps){errno=EINVAL;return -1;}
+	*caps=(gui_window_caps){0};
+	gui_window_args(NULL,&args);
+	return gui_window_output_call(output,"Caps",&args,gui_window_parse_caps,caps);
 }
 
 int gui_window_output_dpi(unsigned output,uint32_t*dpi){
-	struct window_ioctl_caps caps;
+	gui_window_caps caps;
 	if(!dpi){errno=EINVAL;return -1;}
 	if(gui_window_output_caps(output,&caps)<0)return -1;
 	return gui_window_caps_dpi(&caps,dpi);
 }
 
-int gui_window_client_open_path(
-	gui_window_client*client,const char*path,bool nonblocking
+int gui_window_outputs(unsigned*outputs,size_t capacity){
+	ipcbus_result result={0};
+	size_t count,found=0;
+	int bus;
+	if(!outputs&&capacity){errno=EINVAL;return -1;}
+	if((bus=gui_bus())<0)return -1;
+	if(ipcbus_call_method(bus,GUI_WINDOW_ROOT,"Outputs",NULL,&result)<0)return -1;
+	if(result.status<0){
+		errno=-result.status;
+		ipcbus_result_release(bus,&result);
+		return -1;
+	}
+	if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_ARRAY){
+		ipcbus_result_release(bus,&result);
+		errno=EPROTO;
+		return -1;
+	}
+	count=ipcbus_view_count(result.value);
+	for(size_t index=0;index<count;index++){
+		uint32_t output;
+		if(!gui_window_get_u32(ipcbus_view_at(result.value,index),"index",&output))continue;
+		if(found<capacity)outputs[found]=output;
+		found++;
+	}
+	ipcbus_result_release(bus,&result);
+	if(found>INT_MAX){errno=EOVERFLOW;return -1;}
+	return (int)found;
+}
+
+static void gui_window_args_boot_logo(ipcbus_writer*args,uint32_t flags,int64_t x,int64_t y,uint32_t size){
+	if(flags&WINDOW_BOOT_LOGO_REVEAL)gui_window_arg_bool(args,"reveal",true);
+	if(flags&WINDOW_BOOT_LOGO_EXIT){
+		gui_window_arg_bool(args,"exit",true);
+		gui_window_arg_int(args,"x",x);
+		gui_window_arg_int(args,"y",y);
+		gui_window_arg_int(args,"size",size);
+	}
+	if(flags&WINDOW_BOOT_LOGO_DONE)gui_window_arg_bool(args,"done",true);
+}
+
+int gui_window_output_boot_logo(unsigned output,uint32_t flags,int64_t x,int64_t y,uint32_t size){
+	ipcbus_writer args;
+	if(flags&~(WINDOW_BOOT_LOGO_EXIT|WINDOW_BOOT_LOGO_DONE|WINDOW_BOOT_LOGO_REVEAL)){errno=EINVAL;return -1;}
+	gui_window_args(NULL,&args);
+	gui_window_args_boot_logo(&args,flags,x,y,size);
+	return gui_window_output_call(output,"BootLogo",&args,NULL,NULL);
+}
+
+int gui_window_client_boot_logo(
+	gui_window_client*client,uint32_t flags,int64_t x,int64_t y,uint32_t size
 ){
-	int fd,flags=O_RDWR|O_CLOEXEC,saved;
-	if(!client||!path||!path[0]||!gui_window_ops_valid(client->ops)){errno=EINVAL;return -1;}
-	if(client->fd>=0){errno=EBUSY;return -1;}
-	if(nonblocking)flags|=O_NONBLOCK;
-	if((fd=client->ops->open(client->opaque,path,flags))<0)return -1;
+	ipcbus_writer args;
+	if(flags&~(WINDOW_BOOT_LOGO_EXIT|WINDOW_BOOT_LOGO_DONE|WINDOW_BOOT_LOGO_REVEAL)){errno=EINVAL;return -1;}
+	gui_window_args(client,&args);
+	gui_window_args_boot_logo(&args,flags,x,y,size);
+	return gui_window_call_plain(client,"BootLogo",&args);
+}
+
+static bool gui_window_parse_open(ipcbus_view value,void*result){
+	return gui_window_get_u32(value,"client",result)&&*(uint32_t*)result;
+}
+
+/* Gives back what the client keeps open, the output's side aside. */
+static void gui_window_client_drop(gui_window_client*client){
+	if(client->buffer.fd>=0)(void)close(client->buffer.fd);
+	if(client->scratch_mapping)(void)munmap(client->scratch_mapping,(size_t)client->scratch.size);
+	if(client->scratch.fd>=0)(void)close(client->scratch.fd);
+	if(client->listening)client->ops->unlisten(client->opaque,client);
+	free(client->events);
 	gui_window_client_reset_state(client);
-	client->fd=fd,client->nonblocking=nonblocking;
+}
+
+int gui_window_client_open_path(gui_window_client*client,const char*path){
+	gui_window_answer answer;
+	ipcbus_writer args;
+	uint32_t id=0;
+	int saved;
+	if(!client||!path||!path[0]||!gui_window_ops_valid(client->ops)){errno=EINVAL;return -1;}
+	if(client->id){errno=EBUSY;return -1;}
+	if(strlen(path)>=sizeof(client->path)){errno=ENAMETOOLONG;return -1;}
+	gui_window_client_reset_state(client);
+	strlcpy(client->path,path,sizeof(client->path));
+	if(!(client->events=calloc(GUI_WINDOW_EVENT_QUEUE,sizeof(*client->events))))goto fail;
+	/* Heard before the client exists, so that none of its events comes too early. */
+	if(client->ops->listen(client->opaque,client)<0)goto fail;
+	client->listening=true;
+	gui_window_args(NULL,&args);
+	if(gui_window_call(client,"Open",&args,&answer)<0){
+		gui_window_answer_release(client,&answer);
+		goto fail;
+	}
+	if(!gui_window_parse_open(answer.value,&id)){
+		gui_window_answer_release(client,&answer);
+		errno=EPROTO;
+		goto fail;
+	}
+	gui_window_answer_release(client,&answer);
+	client->id=id;
 	if(gui_window_client_get_caps(client,NULL)==0){
 		uint32_t dpi;
 		/* An automatic style density follows the output the process draws on. */
@@ -214,28 +634,50 @@ int gui_window_client_open_path(
 		return 0;
 	}
 	saved=errno;
-	(void)client->ops->close(client->opaque,client->fd);
-	gui_window_client_reset_state(client);
+	(void)gui_window_client_close(client);
+	errno=saved;
+	return -1;
+fail:
+	saved=errno;
+	gui_window_client_drop(client);
 	errno=saved;
 	return -1;
 }
 
-int gui_window_client_open(gui_window_client*client,unsigned output,bool nonblocking){
-	char path[32];
-	int length;
-	if(output>WINDOW_OUTPUT_INDEX_MAX){errno=ERANGE;return -1;}
-	length=snprintf(path,sizeof(path),"/dev/window%u",output);
-	if(length<0||(size_t)length>=sizeof(path)){errno=EINVAL;return -1;}
-	return gui_window_client_open_path(client,path,nonblocking);
+int gui_window_client_open(gui_window_client*client,unsigned output){
+	char path[GUI_WINDOW_PATH_MAX];
+	if(gui_window_output_path(output,path,sizeof(path))<0)return -1;
+	return gui_window_client_open_path(client,path);
 }
 
 int gui_window_client_unmap(gui_window_client*client){
 	if(!client||!gui_window_ops_valid(client->ops)){errno=EINVAL;return -1;}
 	if(!client->mapping)return 0;
-	if(client->ops->unmap(client->opaque,client->mapping,client->mapping_size)<0)return -1;
+	if(client->ops->unmap(client->opaque,&client->mapped,client->mapping)<0)return -1;
 	client->mapping=NULL,client->mapping_size=0;
-	client->mapped_info=(struct window_ioctl_info){0};
+	client->mapped=(ipcbus_shm_ref){.fd=-1};
+	client->mapped_info=(gui_window_info){0};
 	client->mapping_stale=false;
+	return 0;
+}
+
+/* The buffer last shared is no longer the window's: the next map asks for the current one. */
+static void gui_window_client_forget_buffer(gui_window_client*client){
+	if(client->buffer.fd>=0)(void)close(client->buffer.fd);
+	client->buffer=(ipcbus_shm_ref){.fd=-1};
+}
+
+/* Keeps the buffer an answer shared: the window's pixels from now on. */
+static int gui_window_client_take_buffer(gui_window_client*client,ipcbus_view value){
+	ipcbus_shm_ref ref;
+	if(ipcbus_view_take_shm(ipcbus_view_get(value,"pixels"),&ref)<0){errno=EPROTO;return -1;}
+	if(!ref.writable||!ref.size||ref.size>SIZE_MAX){
+		(void)close(ref.fd);
+		errno=EPROTO;
+		return -1;
+	}
+	gui_window_client_forget_buffer(client);
+	client->buffer=ref;
 	return 0;
 }
 
@@ -243,19 +685,52 @@ int gui_window_client_close(gui_window_client*client){
 	int saved=0;
 	if(!client||!gui_window_ops_valid(client->ops)){errno=EINVAL;return -1;}
 	if(client->mapping&&gui_window_client_unmap(client)<0)saved=errno;
-	if(client->fd>=0&&client->ops->close(client->opaque,client->fd)<0&&!saved)saved=errno;
-	gui_window_client_reset_state(client);
+	if(client->id){
+		ipcbus_writer args;
+		gui_window_args(client,&args);
+		/* The output closes it on its own once the process has gone; gone already, nothing is left to do. */
+		if(gui_window_call(client,"Close",&args,NULL)<0&&errno!=ENOENT&&!client->hangup&&!saved)saved=errno;
+	}
+	gui_window_client_drop(client);
 	if(saved){errno=saved;return -1;}
 	return 0;
 }
 
-int gui_window_client_get_info(
-	gui_window_client*client,struct window_ioctl_info*info
-){
-	struct window_ioctl_info result={0};
+static bool gui_window_parse_info(ipcbus_view value,void*result){
+	gui_window_info*info=result;
+	bool visible,no_input,no_keyboard_focus;
+	if(!gui_window_get_u32(value,"id",&info->id)||
+		!gui_window_get_u32(value,"desktop",&info->desktop_id)||
+		!gui_window_get_int(value,"x",&info->x)||
+		!gui_window_get_int(value,"y",&info->y)||
+		!gui_window_get_u32(value,"width",&info->width)||
+		!gui_window_get_u32(value,"height",&info->height)||
+		!gui_window_get_u32(value,"frameWidth",&info->frame_width)||
+		!gui_window_get_u32(value,"frameHeight",&info->frame_height)||
+		!gui_window_get_u32(value,"border",&info->border_width)||
+		!gui_window_get_u32(value,"format",&info->format)||
+		!gui_window_get_u32(value,"borderArgb",&info->border_argb)||
+		!gui_window_get_u32(value,"opacity",&info->opacity)||
+		!gui_window_get_s32(value,"z",&info->z)||
+		!gui_window_get_uint(value,"stride",UINT64_MAX,&info->stride)||
+		!gui_window_get_uint(value,"size",UINT64_MAX,&info->buffer_size)||
+		!gui_window_get_uint(value,"mapSize",UINT64_MAX,&info->map_size)||
+		!gui_window_get_uint(value,"generation",UINT64_MAX,&info->generation)||
+		!gui_window_get_uint(value,"frame",UINT64_MAX,&info->frame)||
+		!gui_window_get_bool(value,"visible",&visible)||
+		!gui_window_get_bool(value,"noInput",&no_input)||
+		!gui_window_get_bool(value,"noKeyboardFocus",&no_keyboard_focus))return false;
+	info->flags=(visible?WINDOW_CREATE_VISIBLE:0)|(no_input?WINDOW_CREATE_NO_INPUT:0)|
+		(no_keyboard_focus?WINDOW_CREATE_NO_KEYBOARD_FOCUS:0);
+	return true;
+}
+
+int gui_window_client_get_info(gui_window_client*client,gui_window_info*info){
+	gui_window_info result={0};
+	ipcbus_writer args;
 	if(gui_window_client_require_window(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_GET_INFO,&result)<0)return -1;
-	if(result.version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
+	gui_window_args(client,&args);
+	if(gui_window_call_parse(client,"Info",&args,gui_window_parse_info,&result)<0)return -1;
 	client->info=result,client->info_valid=true;
 	if(info)*info=result;
 	return 0;
@@ -272,7 +747,10 @@ static bool gui_window_format_supported(
 int gui_window_client_create(
 	gui_window_client*client,const gui_window_create_options*options,uint32_t*id
 ){
-	struct window_ioctl_create request;
+	gui_window_answer answer;
+	ipcbus_writer args;
+	uint32_t created=0;
+	int r;
 	if(!options){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	if(client->created){errno=EBUSY;return -1;}
@@ -281,71 +759,77 @@ int gui_window_client_create(
 		errno=EINVAL;
 		return -1;
 	}
-	request=(struct window_ioctl_create){
-		.version=WINDOW_ABI_VERSION,
-		.flags=options->flags,
-		.id=options->id,
-		.desktop_id=options->desktop_id,
-		.x=options->x,
-		.y=options->y,
-		.width=options->width,
-		.height=options->height,
-		.border_width=options->border_width,
-		.format=options->format,
-		.border_argb=options->border_argb,
-		.opacity=options->opacity,
-		.cookie=options->cookie,
-	};
-	if(gui_window_client_ioctl(client,WINDOW_IOC_CREATE,&request)<0)return -1;
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"width",options->width);
+	gui_window_arg_int(&args,"height",options->height);
+	gui_window_arg_int(&args,"format",options->format);
+	gui_window_arg_int(&args,"x",options->x);
+	gui_window_arg_int(&args,"y",options->y);
+	gui_window_arg_int(&args,"desktop",options->desktop_id);
+	gui_window_arg_int(&args,"id",options->id);
+	gui_window_arg_int(&args,"border",options->border_width);
+	gui_window_arg_int(&args,"borderArgb",options->border_argb);
+	gui_window_arg_int(&args,"opacity",options->opacity);
+	gui_window_arg_bool(&args,"visible",(options->flags&WINDOW_CREATE_VISIBLE)!=0);
+	gui_window_arg_bool(&args,"noInput",(options->flags&WINDOW_CREATE_NO_INPUT)!=0);
+	gui_window_arg_bool(&args,"noKeyboardFocus",(options->flags&WINDOW_CREATE_NO_KEYBOARD_FOCUS)!=0);
+	gui_window_arg_int(&args,"cookie",(int64_t)options->cookie);
+	if((r=gui_window_call(client,"Create",&args,&answer))==0){
+		if(!gui_window_get_u32(answer.value,"id",&created)){errno=EPROTO;r=-1;}
+		else r=gui_window_client_take_buffer(client,answer.value);
+	}
+	gui_window_answer_release(client,&answer);
+	if(r<0)return -1;
 	client->created=true,client->info_valid=false;
-	if(id)*id=request.id;
+	if(id)*id=created;
 	return gui_window_client_get_info(client,NULL);
+}
+
+/* The window's current buffer, asked for when the one last shared went stale. */
+static int gui_window_client_fetch_buffer(gui_window_client*client){
+	gui_window_answer answer;
+	ipcbus_writer args;
+	int r;
+	gui_window_args(client,&args);
+	if((r=gui_window_call(client,"Buffer",&args,&answer))==0)r=gui_window_client_take_buffer(client,answer.value);
+	gui_window_answer_release(client,&answer);
+	return r;
 }
 
 int gui_window_client_map(gui_window_client*client){
 	void*address;
-	size_t attempted_size;
-	int saved;
-	unsigned attempt=0;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(client->mapping){errno=EALREADY;return -1;}
-	for(;;){
-		if(!client->info_valid&&gui_window_client_get_info(client,NULL)<0)return -1;
-		if(!client->info.map_size||client->info.map_size>SIZE_MAX){errno=EOVERFLOW;return -1;}
-		attempted_size=(size_t)client->info.map_size;
-		address=client->ops->map(client->opaque,client->fd,attempted_size);
-		if(address!=MAP_FAILED){
-			if(!address){errno=ENOMEM;return -1;}
-			client->mapping=address,client->mapping_size=attempted_size;
-			client->mapped_info=client->info;
-			client->mapping_stale=false;
-			return 0;
-		}
-		saved=errno;
-		if(saved!=EINVAL||attempt++>=3U){errno=saved;return -1;}
-		client->info_valid=false;
-		if(gui_window_client_get_info(client,NULL)<0)return -1;
-		if(client->info.map_size==attempted_size){errno=saved;return -1;}
-	}
+	if(client->buffer.fd<0&&gui_window_client_fetch_buffer(client)<0)return -1;
+	if(!client->info_valid&&gui_window_client_get_info(client,NULL)<0)return -1;
+	address=client->ops->map(client->opaque,&client->buffer);
+	if(address==MAP_FAILED)return -1;
+	if(!address){errno=ENOMEM;return -1;}
+	client->mapping=address,client->mapping_size=(size_t)client->buffer.size;
+	client->mapped=client->buffer;
+	client->mapped_info=client->info;
+	client->mapping_stale=false;
+	return 0;
 }
 
 int gui_window_client_remap(gui_window_client*client){
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(gui_window_client_unmap(client)<0)return -1;
+	gui_window_client_forget_buffer(client);
 	client->info_valid=false;
 	return gui_window_client_map(client);
 }
 
 /*
  * A manager can resize a window between its creation and the client's first
- * frame, and the kernel drops the old mapping when it does. A client that
- * draws before it has read the configure event out of its queue therefore
- * writes into pages that are no longer there. Comparing the live geometry
- * against the one the current mapping was made for catches that without
- * touching the event queue, and the configure that follows is then a no-op.
+ * frame, and with it the window gets a new buffer. A client that draws before
+ * it has read the configure event out of its queue therefore draws where
+ * nobody looks any more. Comparing the live geometry against the one the
+ * current mapping was made for catches that without touching the event
+ * queue, and the configure that follows is then a no-op.
  */
 int gui_window_client_sync_mapping(gui_window_client*client){
-	struct window_ioctl_info info;
+	gui_window_info info;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(!client->mapping)return 0;
 	if(gui_window_client_get_info(client,&info)<0)return -1;
@@ -377,59 +861,56 @@ bool gui_window_client_event_replaces_buffer(
 }
 
 int gui_window_client_destroy(gui_window_client*client){
-	bool mapped;
-	int saved;
+	ipcbus_writer args;
 	if(gui_window_client_require_window(client)<0)return -1;
-	mapped=client->mapping!=NULL;
-	if(mapped&&gui_window_client_unmap(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_DESTROY,NULL)<0){
-		saved=errno;
-		if(mapped)(void)gui_window_client_map(client);
-		errno=saved;
-		return -1;
-	}
+	gui_window_args(client,&args);
+	if(gui_window_call(client,"Destroy",&args,NULL)<0)return -1;
+	(void)gui_window_client_unmap(client);
+	gui_window_client_forget_buffer(client);
 	client->created=false,client->info_valid=false;
-	client->info=(struct window_ioctl_info){0};
+	client->info=(gui_window_info){0};
+	return 0;
+}
+
+/* A call that changes the window's state, which is then read afresh. */
+static int gui_window_client_change(gui_window_client*client,const char*method,ipcbus_writer*args,uint64_t cookie){
+	gui_window_arg_int(args,"cookie",(int64_t)cookie);
+	if(gui_window_call(client,method,args,NULL)<0)return -1;
+	client->info_valid=false;
 	return 0;
 }
 
 int gui_window_client_move(
 	gui_window_client*client,int64_t x,int64_t y,uint64_t cookie
 ){
-	struct window_ioctl_position request={
-		.version=WINDOW_ABI_VERSION,
-		.x=x,
-		.y=y,
-		.cookie=cookie,
-	};
+	ipcbus_writer args;
 	if(gui_window_client_require_window(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_MOVE,&request)<0)return -1;
-	client->info_valid=false;
-	return 0;
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"x",x);
+	gui_window_arg_int(&args,"y",y);
+	return gui_window_client_change(client,"Move",&args,cookie);
 }
 
 int gui_window_client_resize(
 	gui_window_client*client,uint32_t width,uint32_t height,uint64_t cookie
 ){
-	struct window_ioctl_resize request={
-		.version=WINDOW_ABI_VERSION,
-		.width=width,
-		.height=height,
-		.cookie=cookie,
-	};
+	gui_window_answer answer;
+	ipcbus_writer args;
 	bool mapped;
-	int saved;
+	int r;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(!width||!height){errno=EINVAL;return -1;}
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"width",width);
+	gui_window_arg_int(&args,"height",height);
+	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+	if((r=gui_window_call(client,"Resize",&args,&answer))==0)r=gui_window_client_take_buffer(client,answer.value);
+	gui_window_answer_release(client,&answer);
+	client->info_valid=false;
+	if(r<0)return -1;
+	/* The old pixels stay readable until the next frame: the new buffer replaces them. */
 	mapped=client->mapping!=NULL;
 	if(mapped&&gui_window_client_unmap(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_RESIZE,&request)<0){
-		saved=errno;
-		if(mapped)(void)gui_window_client_map(client);
-		errno=saved;
-		return -1;
-	}
-	client->info_valid=false;
 	if(gui_window_client_get_info(client,NULL)<0)return -1;
 	if(mapped)return gui_window_client_map(client);
 	return 0;
@@ -438,80 +919,77 @@ int gui_window_client_resize(
 int gui_window_client_set_border(
 	gui_window_client*client,uint32_t width,uint32_t argb,uint64_t cookie
 ){
-	struct window_ioctl_border request={
-		.version=WINDOW_ABI_VERSION,
-		.width=width,
-		.argb=argb,
-		.cookie=cookie,
-	};
+	ipcbus_writer args;
 	if(gui_window_client_require_window(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_SET_BORDER,&request)<0)return -1;
-	client->info_valid=false;
-	return 0;
-}
-
-static int gui_window_client_set_value(
-	gui_window_client*client,unsigned long action,uint32_t value,uint64_t cookie
-){
-	struct window_ioctl_value request={
-		.version=WINDOW_ABI_VERSION,
-		.value=value,
-		.cookie=cookie,
-	};
-	if(gui_window_client_require_window(client)<0)return -1;
-	if(gui_window_client_ioctl(client,action,&request)<0)return -1;
-	client->info_valid=false;
-	return 0;
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"width",width);
+	gui_window_arg_int(&args,"argb",argb);
+	return gui_window_client_change(client,"SetBorder",&args,cookie);
 }
 
 int gui_window_client_set_visible(
 	gui_window_client*client,bool visible,uint64_t cookie
 ){
-	return gui_window_client_set_value(client,WINDOW_IOC_SET_VISIBLE,visible?1:0,cookie);
+	ipcbus_writer args;
+	if(gui_window_client_require_window(client)<0)return -1;
+	gui_window_args(client,&args);
+	gui_window_arg_bool(&args,"visible",visible);
+	return gui_window_client_change(client,"SetVisible",&args,cookie);
 }
 
 int gui_window_client_set_opacity(
 	gui_window_client*client,uint8_t opacity,uint64_t cookie
 ){
-	return gui_window_client_set_value(client,WINDOW_IOC_SET_OPACITY,opacity,cookie);
-}
-
-int gui_window_client_boot_logo(
-	gui_window_client*client,uint32_t flags,int64_t x,int64_t y,uint32_t size
-){
-	struct window_ioctl_boot_logo request={
-		.version=WINDOW_ABI_VERSION,.flags=flags,.x=x,.y=y,.size=size,
-	};
-	return gui_window_client_ioctl(client,WINDOW_IOC_BOOT_LOGO,&request);
+	ipcbus_writer args;
+	if(gui_window_client_require_window(client)<0)return -1;
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"opacity",opacity);
+	return gui_window_client_change(client,"SetOpacity",&args,cookie);
 }
 
 int gui_window_client_restack(
 	gui_window_client*client,uint32_t operation,uint64_t cookie
 ){
+	ipcbus_writer args;
 	if(operation!=WINDOW_RESTACK_RAISE&&operation!=WINDOW_RESTACK_LOWER){errno=EINVAL;return -1;}
-	return gui_window_client_set_value(client,WINDOW_IOC_RESTACK,operation,cookie);
+	if(gui_window_client_require_window(client)<0)return -1;
+	gui_window_args(client,&args);
+	gui_window_arg_bool(&args,"raise",operation==WINDOW_RESTACK_RAISE);
+	return gui_window_client_change(client,"Restack",&args,cookie);
+}
+
+/* A rectangle of the window as a call's x, y, width and height; none for all of it. */
+static int gui_window_args_rect(ipcbus_writer*args,const gui_rect*rect){
+	if(!rect)return 0;
+	if(rect->x<0||rect->y<0||rect->x>UINT32_MAX||rect->y>UINT32_MAX||!rect->width||!rect->height){
+		errno=EINVAL;
+		return -1;
+	}
+	gui_window_arg_int(args,"x",rect->x);
+	gui_window_arg_int(args,"y",rect->y);
+	gui_window_arg_int(args,"width",rect->width);
+	gui_window_arg_int(args,"height",rect->height);
+	return 0;
 }
 
 int gui_window_client_damage(
 	gui_window_client*client,const gui_rect*rect,uint64_t cookie
 ){
-	struct window_ioctl_damage request={
-		.version=WINDOW_ABI_VERSION,
-		.cookie=cookie,
-	};
+	ipcbus_writer args;
 	int saved;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(client->mapping_stale){errno=EAGAIN;return -1;}
-	if(!rect)request.flags=WINDOW_DAMAGE_FULL;
-	else{
-		if(rect->x<0||rect->y<0||!rect->width||!rect->height){errno=EINVAL;return -1;}
-		request.x=(uint32_t)rect->x,request.y=(uint32_t)rect->y;
-		request.width=rect->width,request.height=rect->height;
+	gui_window_args(client,&args);
+	if(gui_window_args_rect(&args,rect)<0){
+		ipcbus_writer_fini(&args);
+		return -1;
 	}
-	if(gui_window_client_ioctl(client,WINDOW_IOC_DAMAGE,&request)==0)return 0;
+	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+	if(gui_window_call(client,"Damage",&args,NULL)==0)return 0;
 	saved=errno;
+	/* A rectangle out of a window that shrank meanwhile: the buffer drawn is not the window's any more. */
 	if(saved==EINVAL&&client->mapping){
-		const struct window_ioctl_info mapped=client->mapped_info;
+		const gui_window_info mapped=client->mapped_info;
 		client->info_valid=false;
 		if(gui_window_client_get_info(client,NULL)==0&&(
 			client->info.width!=mapped.width||client->info.height!=mapped.height||
@@ -527,49 +1005,59 @@ int gui_window_client_damage(
 	return -1;
 }
 
+static bool gui_window_parse_frame(ipcbus_view value,void*result){
+	return gui_window_get_uint(value,"frame",UINT64_MAX,result);
+}
+
 int gui_window_client_present(
 	gui_window_client*client,bool upload_full,uint64_t cookie,uint64_t*frame
 ){
-	struct window_ioctl_present request={
-		.version=WINDOW_ABI_VERSION,
-		.flags=upload_full?WINDOW_PRESENT_UPLOAD_FULL:0,
-		.cookie=cookie,
-	};
+	ipcbus_writer args;
+	uint64_t presented=0;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(client->mapping_stale){errno=EAGAIN;return -1;}
-	if(gui_window_client_ioctl(client,WINDOW_IOC_PRESENT,&request)<0)return -1;
-	if(frame)*frame=request.frame;
-	if(client->info_valid)client->info.frame=request.frame;
+	gui_window_args(client,&args);
+	if(upload_full)gui_window_arg_bool(&args,"full",true);
+	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+	if(gui_window_call_parse(client,"Present",&args,gui_window_parse_frame,&presented)<0)return -1;
+	if(frame)*frame=presented;
+	if(client->info_valid)client->info.frame=presented;
 	return 0;
 }
 
 int gui_window_client_blit2d_fill(
 	gui_window_client*client,const gui_rect*rect,uint32_t argb,uint64_t cookie
 ){
-	struct window_ioctl_blit2d request={
-		.version=WINDOW_ABI_VERSION,
-		.cookie=cookie,
-		.argb=argb,
-	};
+	ipcbus_writer args;
 	if(gui_window_client_require_window(client)<0)return -1;
 	if(!(client->caps.features&WINDOW_FEATURE_BLIT2D)){errno=ENOTSUP;return -1;}
-	if(!rect)request.flags=WINDOW_BLIT2D_FILL_FULL;
-	else{
-		if(rect->x<0||rect->y<0||!rect->width||!rect->height){errno=EINVAL;return -1;}
-		request.x=(uint32_t)rect->x,request.y=(uint32_t)rect->y;
-		request.width=rect->width,request.height=rect->height;
+	gui_window_args(client,&args);
+	if(gui_window_args_rect(&args,rect)<0){
+		ipcbus_writer_fini(&args);
+		return -1;
 	}
-	return gui_window_client_ioctl(client,WINDOW_IOC_BLIT2D_FILL,&request);
+	gui_window_arg_int(&args,"argb",argb);
+	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+	return gui_window_call(client,"Blit2dFill",&args,NULL);
+}
+
+static bool gui_window_parse_blit2d(ipcbus_view value,void*result){
+	gui_window_blit2d_status*status=result;
+	return gui_window_get_bool(value,"available",&status->available)&&
+		gui_window_get_string(value,"engine",status->engine,sizeof(status->engine));
 }
 
 int gui_window_client_blit2d_status(
-	gui_window_client*client,struct window_ioctl_blit2d_status*status
+	gui_window_client*client,gui_window_blit2d_status*status
 ){
+	ipcbus_writer args;
 	if(!status){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	if(!client->caps_valid&&gui_window_client_get_caps(client,NULL)<0)return -1;
 	if(!(client->caps.features&WINDOW_FEATURE_BLIT2D)){errno=ENOTSUP;return -1;}
-	return gui_window_client_ioctl(client,WINDOW_IOC_BLIT2D_STATUS,status);
+	*status=(gui_window_blit2d_status){0};
+	gui_window_args(client,&args);
+	return gui_window_call_parse(client,"Blit2dStatus",&args,gui_window_parse_blit2d,status);
 }
 
 static void gui_window_client_apply_event(
@@ -577,13 +1065,17 @@ static void gui_window_client_apply_event(
 ){
 	if(event->type==WINDOW_EVENT_CONFIGURE){
 		client->info_valid=false;
-		if(gui_window_client_event_replaces_buffer(client,event))client->mapping_stale=true;
+		if(gui_window_client_event_replaces_buffer(client,event)){
+			client->mapping_stale=true;
+			gui_window_client_forget_buffer(client);
+		}
 	}
 	else if(event->type==WINDOW_EVENT_FRAME&&client->info_valid)client->info.frame=event->frame;
 	else if(event->type==WINDOW_EVENT_DESTROYED){
-		/* Keep the VMA reachable so close() can release an external destroy. */
+		/* The pixels stay mapped until the client lets them go. */
 		client->created=false,client->info_valid=false;
-		client->info=(struct window_ioctl_info){0};
+		client->info=(gui_window_info){0};
+		gui_window_client_forget_buffer(client);
 	}
 }
 
@@ -613,27 +1105,15 @@ static bool gui_window_client_reserved_key(
 	}
 }
 
-static int gui_window_client_read_event(
-	gui_window_client*client,struct window_event*event
-){
-	while(client->event_partial_size<sizeof(*event)){
-		size_t remaining=sizeof(*event)-client->event_partial_size;
-		ssize_t length=client->ops->read(
-			client->opaque,client->fd,
-			client->event_partial+client->event_partial_size,remaining
-		);
-		if(length<0){
-			if(errno==EINTR)continue;
-			if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
-			client->event_partial_size=0;
-			return -1;
-		}
-		if(!length){client->event_partial_size=0;errno=EPIPE;return -1;}
-		if((size_t)length>remaining){client->event_partial_size=0;errno=EPROTO;return -1;}
-		client->event_partial_size+=(size_t)length;
+/* The oldest event queued: 1, 0 with none, -1 and errno. */
+static int gui_window_client_pop_event(gui_window_client*client,struct window_event*event){
+	if(!client->event_count){
+		if(client->hangup){errno=EPIPE;return -1;}
+		return 0;
 	}
-	memcpy(event,client->event_partial,sizeof(*event));
-	client->event_partial_size=0;
+	*event=client->events[client->event_head];
+	client->event_head=(client->event_head+1U)%GUI_WINDOW_EVENT_QUEUE;
+	client->event_count--;
 	if(event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	gui_window_client_apply_event(client,event);
 	return 1;
@@ -645,7 +1125,9 @@ int gui_window_client_next_event(
 	int result;
 	if(!event){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	while((result=gui_window_client_read_event(client,event))>0)
+	/* What has come and waits to be dispatched is the client's too. */
+	if(!client->event_count&&!client->hangup&&client->ops->wait(client->opaque,0)<0&&errno!=EINTR)return -1;
+	while((result=gui_window_client_pop_event(client,event))>0)
 		if(!gui_window_client_reserved_key(client,event))return result;
 	return result;
 }
@@ -655,82 +1137,117 @@ int gui_window_client_wait_event(
 ){
 	int result;
 	if(!event||timeout_ms<-1){errno=EINVAL;return -1;}
-	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	do result=client->ops->wait(client->opaque,client->fd,timeout_ms);
+	if((result=gui_window_client_next_event(client,event))!=0)return result;
+	do result=client->ops->wait(client->opaque,timeout_ms);
 	while(result<0&&errno==EINTR);
 	if(result<=0)return result;
 	return gui_window_client_next_event(client,event);
 }
 
-static int gui_window_client_desktop_ioctl(
-	gui_window_client*client,unsigned long action,uint32_t flags,uint32_t id,
-	struct window_ioctl_desktop*desktop
+static bool gui_window_parse_desktop(ipcbus_view value,void*result){
+	gui_window_desktop*desktop=result;
+	return gui_window_get_u32(value,"id",&desktop->id)&&
+		gui_window_get_u32(value,"windows",&desktop->window_count)&&
+		gui_window_get_uint(value,"generation",UINT64_MAX,&desktop->generation)&&
+		gui_window_get_bool(value,"active",&desktop->active);
+}
+
+/* A desktop call naming it by key, its state answered into desktop when there is one. */
+static int gui_window_client_desktop_call(
+	gui_window_client*client,const char*method,const char*key,uint32_t value,gui_window_desktop*desktop
 ){
-	struct window_ioctl_desktop request={
-		.version=WINDOW_ABI_VERSION,
-		.flags=flags,
-		.id=id,
-	};
-	if(gui_window_client_ioctl(client,action,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	if(desktop)*desktop=request;
+	gui_window_desktop result={0};
+	ipcbus_writer args;
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,key,value);
+	if(!desktop)return gui_window_call_plain(client,method,&args);
+	if(gui_window_call_parse(client,method,&args,gui_window_parse_desktop,&result)<0)return -1;
+	*desktop=result;
 	return 0;
 }
 
 int gui_window_client_desktop_create(
-	gui_window_client*client,uint32_t requested,struct window_ioctl_desktop*desktop
+	gui_window_client*client,uint32_t requested,gui_window_desktop*desktop
 ){
-	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_CREATE,0,requested,desktop);
+	gui_window_desktop result;
+	return gui_window_client_desktop_call(client,"DesktopCreate","id",requested,desktop?desktop:&result);
 }
 
 int gui_window_client_desktop_destroy(gui_window_client*client,uint32_t id){
-	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_DESTROY,0,id,NULL);
+	return gui_window_client_desktop_call(client,"DesktopDestroy","id",id,NULL);
 }
 
 int gui_window_client_desktop_get(
-	gui_window_client*client,uint32_t id,struct window_ioctl_desktop*desktop
+	gui_window_client*client,uint32_t id,gui_window_desktop*desktop
 ){
 	if(!desktop){errno=EINVAL;return -1;}
-	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_GET,0,id,desktop);
+	return gui_window_client_desktop_call(client,"DesktopGet","id",id,desktop);
 }
 
 int gui_window_client_desktop_get_index(
-	gui_window_client*client,uint32_t index,struct window_ioctl_desktop*desktop
+	gui_window_client*client,uint32_t index,gui_window_desktop*desktop
 ){
 	if(!desktop){errno=EINVAL;return -1;}
-	return gui_window_client_desktop_ioctl(
-		client,WINDOW_IOC_DESKTOP_GET,WINDOW_DESKTOP_QUERY_BY_INDEX,index,desktop
-	);
+	return gui_window_client_desktop_call(client,"DesktopGet","index",index,desktop);
 }
 
 int gui_window_client_desktop_activate(gui_window_client*client,uint32_t id){
-	return gui_window_client_desktop_ioctl(client,WINDOW_IOC_DESKTOP_ACTIVATE,0,id,NULL);
+	return gui_window_client_desktop_call(client,"DesktopActivate","id",id,NULL);
 }
 
 int gui_window_client_set_desktop(gui_window_client*client,uint32_t id){
-	int result;
 	if(gui_window_client_require_window(client)<0)return -1;
-	result=gui_window_client_desktop_ioctl(client,WINDOW_IOC_SET_DESKTOP,0,id,NULL);
-	if(!result)client->info_valid=false;
-	return result;
+	if(gui_window_client_desktop_call(client,"SetDesktop","desktop",id,NULL)<0)return -1;
+	client->info_valid=false;
+	return 0;
 }
 
 int gui_window_client_set_title(gui_window_client*client,const char*title){
-	struct window_ioctl_title request;
-	size_t length;
+	ipcbus_writer args;
 	if(!title){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	length=strlen(title);
-	if(length>=sizeof(request.title)){errno=ENAMETOOLONG;return -1;}
-	request=(struct window_ioctl_title){.version=WINDOW_ABI_VERSION};
-	memcpy(request.title,title,length+1);
-	return gui_window_client_ioctl(client,WINDOW_IOC_SET_TITLE,&request);
+	if(strlen(title)>=WINDOW_TITLE_MAX){errno=ENAMETOOLONG;return -1;}
+	gui_window_args(client,&args);
+	ipcbus_write_key(&args,"title");
+	ipcbus_write_string(&args,title);
+	return gui_window_call_plain(client,"SetTitle",&args);
 }
 
-static bool gui_window_clipboard_reserved_zero(const uint64_t*reserved,size_t count){
-	for(size_t index=0;index<count;index++)if(reserved[index])return false;
-	return true;
+/* ---------------------------------------------------- shared space */
+
+/*
+ * Space at least size bytes long that the output copies into, kept for the
+ * next time: the client's scratch memory, mapped at *address.
+ */
+static int gui_window_client_scratch(gui_window_client*client,size_t size,void**address){
+	void*mapping;
+	size_t capacity;
+	int fd;
+	if(!size){errno=EINVAL;return -1;}
+	if(client->scratch.fd>=0&&client->scratch.size>=size){
+		*address=client->scratch_mapping;
+		return 0;
+	}
+	if(size>SIZE_MAX-GUI_WINDOW_SCRATCH_ALIGN){errno=EOVERFLOW;return -1;}
+	capacity=(size+GUI_WINDOW_SCRATCH_ALIGN-1U)/GUI_WINDOW_SCRATCH_ALIGN*GUI_WINDOW_SCRATCH_ALIGN;
+	if((fd=ipcbus_shm_create("gui-window-scratch",capacity,&mapping))<0)return -1;
+	if(client->scratch_mapping)(void)munmap(client->scratch_mapping,(size_t)client->scratch.size);
+	if(client->scratch.fd>=0)(void)close(client->scratch.fd);
+	client->scratch=(ipcbus_shm_ref){.fd=fd,.size=capacity,.writable=true};
+	client->scratch_mapping=mapping;
+	*address=mapping;
+	return 0;
 }
+
+/* The scratch memory from offset as a writable argument of size bytes. */
+static void gui_window_arg_scratch(
+	gui_window_client*client,ipcbus_writer*args,const char*key,uint64_t offset,uint64_t size
+){
+	ipcbus_write_key(args,key);
+	ipcbus_write_shm(args,client->scratch.fd,offset,size,true);
+}
+
+/* ------------------------------------------------------- clipboard */
 
 static int gui_window_client_require_clipboard(gui_window_client*client){
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
@@ -741,257 +1258,384 @@ static int gui_window_client_require_clipboard(gui_window_client*client){
 	return 0;
 }
 
-static bool gui_window_clipboard_status_valid(
-	const struct window_ioctl_clipboard_status*status
-){
-	if(status->version!=WINDOW_ABI_VERSION||status->selection!=WINDOW_SELECTION_CLIPBOARD||
-		(status->flags&~WINDOW_CLIPBOARD_STATUS_OWNED)||!status->generation||
-		status->length>WINDOW_CLIPBOARD_MAX_SIZE||
-		!gui_window_clipboard_reserved_zero(status->reserved,3))return false;
-	if(status->flags&WINDOW_CLIPBOARD_STATUS_OWNED)
-		return status->format==WINDOW_CLIPBOARD_FORMAT_UTF8;
-	return status->format==WINDOW_CLIPBOARD_FORMAT_NONE&&!status->length&&
-		status->owner_window_id==WINDOW_UAPI_ID_AUTO&&!status->owner_pid;
+static bool gui_window_parse_generation(ipcbus_view value,void*result){
+	return gui_window_get_uint(value,"generation",UINT64_MAX,result)&&*(uint64_t*)result;
 }
 
 int gui_window_client_clipboard_set_text(
 	gui_window_client*client,const char*text,size_t length,uint64_t*generation
 ){
-	struct window_ioctl_clipboard_set request={
-		.version=WINDOW_ABI_VERSION,
-		.selection=WINDOW_SELECTION_CLIPBOARD,
-		.format=WINDOW_CLIPBOARD_FORMAT_UTF8,
-		.data=length?(uintptr_t)text:0,
-		.length=length,
-	};
+	ipcbus_writer args;
+	uint64_t result=0;
 	if(length>WINDOW_CLIPBOARD_MAX_SIZE){errno=E2BIG;return -1;}
 	if(length&&!text){errno=EINVAL;return -1;}
 	if(gui_window_client_require_clipboard(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_CLIPBOARD_SET,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||
-		request.selection!=WINDOW_SELECTION_CLIPBOARD||request.format!=WINDOW_CLIPBOARD_FORMAT_UTF8||
-		request.data!=(length?(uintptr_t)text:0)||request.length!=length||!request.generation||
-		!gui_window_clipboard_reserved_zero(request.reserved,3)){
-		errno=EPROTO;
-		return -1;
+	if(length>GUI_WINDOW_INLINE_TEXT_MAX){
+		void*shared;
+		if(gui_window_client_scratch(client,length,&shared)<0)return -1;
+		memcpy(shared,text,length);
+		gui_window_args(client,&args);
+		ipcbus_write_key(&args,"text");
+		ipcbus_write_shm(&args,client->scratch.fd,0,length,false);
+	}else{
+		gui_window_args(client,&args);
+		ipcbus_write_key(&args,"text");
+		ipcbus_write_blob(&args,text,length);
 	}
-	if(generation)*generation=request.generation;
+	if(gui_window_call_parse(client,"ClipboardSet",&args,gui_window_parse_generation,&result)<0)return -1;
+	if(generation)*generation=result;
 	return 0;
+}
+
+static bool gui_window_parse_clipboard_status(ipcbus_view value,void*result){
+	gui_window_clipboard_status*status=result;
+	bool owned;
+	if(!gui_window_get_uint(value,"generation",UINT64_MAX,&status->generation)||
+		!gui_window_get_uint(value,"length",WINDOW_CLIPBOARD_MAX_SIZE,&status->length)||
+		!gui_window_get_u32(value,"format",&status->format)||
+		!gui_window_get_bool(value,"owned",&owned)||
+		!gui_window_get_u32(value,"ownerWindow",&status->owner_window_id)||
+		!gui_window_get_s32(value,"ownerPid",&status->owner_pid)||!status->generation)return false;
+	status->flags=owned?WINDOW_CLIPBOARD_STATUS_OWNED:0;
+	if(owned)return status->format==WINDOW_CLIPBOARD_FORMAT_UTF8;
+	return status->format==WINDOW_CLIPBOARD_FORMAT_NONE&&!status->length&&
+		status->owner_window_id==WINDOW_UAPI_ID_AUTO&&!status->owner_pid;
 }
 
 int gui_window_client_clipboard_query(
-	gui_window_client*client,struct window_ioctl_clipboard_status*status
+	gui_window_client*client,gui_window_clipboard_status*status
 ){
-	struct window_ioctl_clipboard_status request={
-		.version=WINDOW_ABI_VERSION,
-		.selection=WINDOW_SELECTION_CLIPBOARD,
-	};
+	gui_window_clipboard_status result={0};
+	ipcbus_writer args;
 	if(!status){errno=EINVAL;return -1;}
 	if(gui_window_client_require_clipboard(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_CLIPBOARD_QUERY,&request)<0)return -1;
-	if(!gui_window_clipboard_status_valid(&request)){errno=EPROTO;return -1;}
-	*status=request;
+	gui_window_args(client,&args);
+	if(gui_window_call_parse(client,"ClipboardQuery",&args,gui_window_parse_clipboard_status,&result)<0)return -1;
+	*status=result;
 	return 0;
 }
 
-static bool gui_window_clipboard_read_valid(
-	const struct window_ioctl_clipboard_read*request,uint64_t address,size_t capacity,
-	uint32_t flags
-){
-	if(request->version!=WINDOW_ABI_VERSION||request->selection!=WINDOW_SELECTION_CLIPBOARD||
-		request->flags!=flags||!request->generation||
-		request->data!=address||request->capacity!=capacity||
-		request->length>WINDOW_CLIPBOARD_MAX_SIZE||request->copied>request->length||
-		request->copied>capacity||!gui_window_clipboard_reserved_zero(request->reserved,2))return false;
-	if(request->format==WINDOW_CLIPBOARD_FORMAT_NONE)
-		return !request->length&&!request->copied;
-	return request->format==WINDOW_CLIPBOARD_FORMAT_UTF8;
+static bool gui_window_parse_clipboard_read(ipcbus_view value,gui_window_clipboard_read*read,size_t capacity){
+	if(!gui_window_get_uint(value,"generation",UINT64_MAX,&read->generation)||
+		!gui_window_get_uint(value,"length",WINDOW_CLIPBOARD_MAX_SIZE,&read->length)||
+		!gui_window_get_u32(value,"format",&read->format)||
+		!gui_window_get_uint(value,"copied",read->length,&read->copied)||
+		read->copied>capacity||!read->generation)return false;
+	if(read->format==WINDOW_CLIPBOARD_FORMAT_NONE)return !read->length&&!read->copied;
+	return read->format==WINDOW_CLIPBOARD_FORMAT_UTF8;
 }
 
 int gui_window_client_clipboard_read_text(
 	gui_window_client*client,uint64_t generation,char*text,size_t capacity,
-	bool truncate,struct window_ioctl_clipboard_read*result
+	bool truncate,gui_window_clipboard_read*result
 ){
-	uint64_t address=capacity?(uintptr_t)text:0;
-	struct window_ioctl_clipboard_read request={
-		.version=WINDOW_ABI_VERSION,
-		.flags=truncate?WINDOW_CLIPBOARD_READ_TRUNCATE:0,
-		.selection=WINDOW_SELECTION_CLIPBOARD,
-		.generation=generation,
-		.data=address,
-		.capacity=capacity,
-	};
-	int saved=0;
+	gui_window_clipboard_read read={0};
+	gui_window_answer answer;
+	ipcbus_writer args;
+	void*shared=NULL;
+	int r,saved=0;
 	if(capacity>WINDOW_CLIPBOARD_MAX_SIZE){errno=E2BIG;return -1;}
 	if(capacity&&!text){errno=EINVAL;return -1;}
 	if(gui_window_client_require_clipboard(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_CLIPBOARD_READ,&request)<0){
+	if(capacity&&gui_window_client_scratch(client,capacity,&shared)<0)return -1;
+	gui_window_args(client,&args);
+	if(generation)gui_window_arg_int(&args,"generation",(int64_t)generation);
+	if(truncate)gui_window_arg_bool(&args,"truncate",true);
+	if(capacity)gui_window_arg_scratch(client,&args,"text",0,capacity);
+	/* Its length and generation come with what failed too, to try again with. */
+	if((r=gui_window_call(client,"ClipboardRead",&args,&answer))<0){
 		saved=errno;
-		if(saved!=ENOSPC&&saved!=EAGAIN&&saved!=ENODATA)return -1;
+		if(saved!=ENOSPC&&saved!=EAGAIN&&saved!=ENODATA){
+			gui_window_answer_release(client,&answer);
+			errno=saved;
+			return -1;
+		}
 	}
-	if(!gui_window_clipboard_read_valid(&request,address,capacity,truncate?WINDOW_CLIPBOARD_READ_TRUNCATE:0)){
+	if(!gui_window_parse_clipboard_read(answer.value,&read,capacity)){
+		gui_window_answer_release(client,&answer);
 		errno=EPROTO;
 		return -1;
 	}
-	if(result)*result=request;
+	gui_window_answer_release(client,&answer);
+	if(!r&&read.copied)memcpy(text,shared,(size_t)read.copied);
+	if(result)*result=read;
 	if(saved){errno=saved;return -1;}
 	return 0;
 }
 
-int gui_window_client_manager_claim(
-	gui_window_client*client,struct window_ioctl_manager*status
+/* --------------------------------------------------------- manager */
+
+static bool gui_window_parse_manager(ipcbus_view value,void*result){
+	gui_window_manager_status*status=result;
+	bool claimed,placed,visible;
+	if(!gui_window_get_bool(value,"claimed",&claimed)||
+		!gui_window_get_uint(value,"generation",UINT64_MAX,&status->generation)||
+		!gui_window_get_u32(value,"windows",&status->window_count)||
+		!gui_window_get_u32(value,"focused",&status->focused_id)||
+		!gui_window_get_int(value,"pointerX",&status->pointer_x)||
+		!gui_window_get_int(value,"pointerY",&status->pointer_y)||
+		!gui_window_get_bool(value,"pointerPlaced",&placed)||
+		!gui_window_get_bool(value,"pointerVisible",&visible))return false;
+	status->flags=(claimed?WINDOW_MANAGER_CLAIMED:0)|(placed?WINDOW_MANAGER_POINTER:0)|
+		(visible?WINDOW_MANAGER_POINTER_VISIBLE:0);
+	return true;
+}
+
+static int gui_window_client_manager_call(
+	gui_window_client*client,const char*method,gui_window_manager_status*status
 ){
-	struct window_ioctl_manager request={.version=WINDOW_ABI_VERSION};
+	gui_window_manager_status result={0};
+	ipcbus_writer args;
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	if(gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_CLAIM,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	client->manager_claimed=(request.flags&WINDOW_MANAGER_CLAIMED)!=0;
-	if(status)*status=request;
+	gui_window_args(client,&args);
+	if(gui_window_call_parse(client,method,&args,gui_window_parse_manager,&result)<0)return -1;
+	client->manager_claimed=(result.flags&WINDOW_MANAGER_CLAIMED)!=0;
+	if(status)*status=result;
 	return 0;
 }
 
+int gui_window_client_manager_claim(
+	gui_window_client*client,gui_window_manager_status*status
+){
+	return gui_window_client_manager_call(client,"ManagerClaim",status);
+}
+
 int gui_window_client_manager_release(gui_window_client*client){
-	struct window_ioctl_manager request={.version=WINDOW_ABI_VERSION};
+	ipcbus_writer args;
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	if(gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_RELEASE,&request)<0)return -1;
+	gui_window_args(client,&args);
+	if(gui_window_call_plain(client,"ManagerRelease",&args)<0)return -1;
 	client->manager_claimed=false;
 	return 0;
 }
 
 int gui_window_client_manager_status(
-	gui_window_client*client,struct window_ioctl_manager*status
+	gui_window_client*client,gui_window_manager_status*status
 ){
-	struct window_ioctl_manager request={0};
 	if(!status){errno=EINVAL;return -1;}
-	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	if(gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_STATUS,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	client->manager_claimed=(request.flags&WINDOW_MANAGER_CLAIMED)!=0;
-	*status=request;
-	return 0;
+	return gui_window_client_manager_call(client,"ManagerStatus",status);
+}
+
+static bool gui_window_parse_manager_window(ipcbus_view value,void*result){
+	gui_window_manager_window*window=result;
+	bool visible,focused,manager;
+	if(!gui_window_get_u32(value,"index",&window->index)||
+		!gui_window_get_u32(value,"id",&window->id)||
+		!gui_window_get_u32(value,"desktop",&window->desktop_id)||
+		!gui_window_get_s32(value,"pid",&window->owner_pid)||
+		!gui_window_get_int(value,"x",&window->x)||
+		!gui_window_get_int(value,"y",&window->y)||
+		!gui_window_get_s32(value,"z",&window->z)||
+		!gui_window_get_u32(value,"width",&window->width)||
+		!gui_window_get_u32(value,"height",&window->height)||
+		!gui_window_get_u32(value,"border",&window->border_width)||
+		!gui_window_get_u32(value,"format",&window->format)||
+		!gui_window_get_u32(value,"opacity",&window->opacity)||
+		!gui_window_get_uint(value,"generation",UINT64_MAX,&window->generation)||
+		!gui_window_get_uint(value,"frame",UINT64_MAX,&window->frame)||
+		!gui_window_get_string(value,"title",window->title,sizeof(window->title))||
+		!gui_window_get_bool(value,"visible",&visible)||
+		!gui_window_get_bool(value,"focused",&focused)||
+		!gui_window_get_bool(value,"manager",&manager))return false;
+	window->flags=(visible?WINDOW_STATE_VISIBLE:0)|(focused?WINDOW_STATE_FOCUSED:0)|
+		(manager?WINDOW_STATE_MANAGER:0);
+	return true;
+}
+
+/* Names a window of the scene by its id with by_id, else by its place. */
+static void gui_window_args_target(ipcbus_writer*args,bool by_id,uint32_t index,uint32_t id){
+	if(by_id)gui_window_arg_int(args,"id",id);
+	else gui_window_arg_int(args,"index",index);
 }
 
 int gui_window_client_manager_window(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
-	uint64_t generation,struct window_ioctl_window*window
+	uint64_t generation,gui_window_manager_window*window
 ){
-	struct window_ioctl_window request={
-		.version=WINDOW_ABI_VERSION,
-		.flags=flags,
-		.index=index,
-		.id=id,
-		.generation=generation,
-	};
+	gui_window_manager_window result={0};
+	ipcbus_writer args;
 	if(!window||flags&~WINDOW_QUERY_BY_ID){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	if(gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_WINDOW,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	*window=request;
+	gui_window_args(client,&args);
+	gui_window_args_target(&args,(flags&WINDOW_QUERY_BY_ID)!=0,index,id);
+	if(generation)gui_window_arg_int(&args,"generation",(int64_t)generation);
+	if(gui_window_call_parse(client,"ManagerWindow",&args,gui_window_parse_manager_window,&result)<0)return -1;
+	*window=result;
 	return 0;
 }
 
-int gui_window_client_manager_action(
-	gui_window_client*client,const struct window_ioctl_manager_action*action
+/* Begins a manager action on window id; its own arguments follow, and gui_window_manager_act makes it. */
+static int gui_window_manager_action(
+	gui_window_client*client,ipcbus_writer*args,const char*action,uint32_t id,uint64_t cookie
 ){
-	struct window_ioctl_manager_action request;
-	if(!action||(action->version&&action->version!=WINDOW_ABI_VERSION)){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
-	request=*action;
-	request.version=WINDOW_ABI_VERSION;
-	return gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_ACTION,&request);
+	gui_window_args(client,args);
+	ipcbus_write_key(args,"action");
+	ipcbus_write_string(args,action);
+	gui_window_arg_int(args,"id",id);
+	gui_window_arg_int(args,"cookie",(int64_t)cookie);
+	return 0;
 }
 
-int gui_window_client_manager_snapshot(
-	gui_window_client*client,uint32_t id,uint64_t generation,
-	uint32_t width,uint32_t height,uint32_t format,void*buffer,size_t capacity,
-	struct window_ioctl_manager_snapshot*result
-){
-	struct window_ioctl_manager_snapshot request={
-		.version=WINDOW_ABI_VERSION,
-		.id=id,
-		.format=format,
-		.width=width,
-		.height=height,
-		.data=(uintptr_t)buffer,
-		.capacity=capacity,
-		.generation=generation,
-	};
-	uint64_t expected;
-	if(!id||id==WINDOW_UAPI_ID_AUTO||!width||!height||!buffer){errno=EINVAL;return -1;}
-	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
-		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS){errno=E2BIG;return -1;}
+static int gui_window_manager_act(gui_window_client*client,ipcbus_writer*args){
+	return gui_window_call_plain(client,"ManagerAction",args);
+}
+
+/* The size of an image of width by height in format, stride without padding. */
+static int gui_window_image_size(uint32_t width,uint32_t height,uint32_t format,uint64_t*size){
+	unsigned bytes;
 	switch(format){
-	case WINDOW_FORMAT_RGB565:case WINDOW_FORMAT_BGR565:
-		expected=(uint64_t)width*height*2U;
-		break;
-	case WINDOW_FORMAT_RGB888:case WINDOW_FORMAT_BGR888:
-		expected=(uint64_t)width*height*3U;
-		break;
+	case WINDOW_FORMAT_RGB565:case WINDOW_FORMAT_BGR565:bytes=2;break;
+	case WINDOW_FORMAT_RGB888:case WINDOW_FORMAT_BGR888:bytes=3;break;
 	case WINDOW_FORMAT_ARGB8888:case WINDOW_FORMAT_ABGR8888:
-	case WINDOW_FORMAT_BGRA8888:case WINDOW_FORMAT_RGBA8888:
-		expected=(uint64_t)width*height*4U;
-		break;
+	case WINDOW_FORMAT_BGRA8888:case WINDOW_FORMAT_RGBA8888:bytes=4;break;
 	default:errno=ENOTSUP;return -1;
 	}
-	if(expected>capacity){errno=ENOSPC;return -1;}
+	*size=(uint64_t)width*height*bytes;
+	return 0;
+}
+
+/* A snapshot into the shared memory fd names, capacity bytes from its start; expected is its size. */
+static int gui_window_client_snapshot_into(
+	gui_window_client*client,uint32_t id,uint64_t generation,
+	uint32_t width,uint32_t height,uint32_t format,int fd,size_t capacity,
+	uint64_t*expected,gui_window_snapshot*result
+){
+	gui_window_snapshot snapshot={.id=id,.format=format,.width=width,.height=height};
+	gui_window_answer answer;
+	ipcbus_writer args;
+	uint64_t stride=0;
+	void*shared;
+	int r;
+	if(!id||id==WINDOW_UAPI_ID_AUTO||!width||!height){errno=EINVAL;return -1;}
+	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
+		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS){errno=E2BIG;return -1;}
+	if(gui_window_image_size(width,height,format,expected)<0)return -1;
+	if(*expected>capacity){errno=ENOSPC;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	if(client->caps_valid&&!(client->caps.features&WINDOW_FEATURE_MANAGER_SNAPSHOT)){
 		errno=ENOTSUP;
 		return -1;
 	}
-	if(gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_SNAPSHOT,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.id!=id||
-		request.format!=format||request.width!=width||request.height!=height||
-		request.stride!=expected/height||request.data!=(uintptr_t)buffer||
-		request.capacity!=capacity||request.copied!=expected||
-		request.reserved0||request.reserved[0]||request.reserved[1]||request.reserved[2]){
+	if(fd<0&&gui_window_client_scratch(client,(size_t)*expected,&shared)<0)return -1;
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"id",id);
+	gui_window_arg_int(&args,"width",width);
+	gui_window_arg_int(&args,"height",height);
+	gui_window_arg_int(&args,"format",format);
+	if(generation)gui_window_arg_int(&args,"generation",(int64_t)generation);
+	ipcbus_write_key(&args,"pixels");
+	ipcbus_write_shm(&args,fd>=0?fd:client->scratch.fd,0,*expected,true);
+	if((r=gui_window_call_open(client,"ManagerSnapshot",&args,&answer))==0&&(
+		!gui_window_get_uint(answer.value,"stride",UINT32_MAX,&stride)||
+		!gui_window_get_uint(answer.value,"copied",*expected,&snapshot.copied)||
+		!gui_window_get_uint(answer.value,"frame",UINT64_MAX,&snapshot.frame)||
+		!gui_window_get_uint(answer.value,"generation",UINT64_MAX,&snapshot.generation)||
+		stride!=*expected/height||snapshot.copied!=*expected
+	)){
 		errno=EPROTO;
-		return -1;
+		r=-1;
 	}
-	if(result)*result=request;
+	gui_window_answer_release(client,&answer);
+	if(r<0)return -1;
+	snapshot.stride=(uint32_t)stride;
+	if(result)*result=snapshot;
 	return 0;
 }
 
-int gui_window_client_manager_capture(
-	gui_window_client*client,uint32_t format,void*buffer,size_t capacity,
-	struct window_ioctl_manager_capture*result
+int gui_window_client_manager_snapshot(
+	gui_window_client*client,uint32_t id,uint64_t generation,
+	uint32_t width,uint32_t height,uint32_t format,void*buffer,size_t capacity,
+	gui_window_snapshot*result
 ){
-	struct window_ioctl_manager_capture request={
-		.version=WINDOW_ABI_VERSION,
-		.format=format,
-		.data=(uintptr_t)buffer,
-		.capacity=buffer?capacity:0,
-	};
-	uint64_t size;
+	uint64_t expected;
+	if(!buffer){errno=EINVAL;return -1;}
+	if(gui_window_client_snapshot_into(
+		client,id,generation,width,height,format,-1,capacity,&expected,result
+	)<0)return -1;
+	memcpy(buffer,client->scratch_mapping,(size_t)expected);
+	return 0;
+}
+
+int gui_window_client_manager_snapshot_shared(
+	gui_window_client*client,uint32_t id,uint64_t generation,
+	uint32_t width,uint32_t height,uint32_t format,int fd,size_t capacity,
+	gui_window_snapshot*result
+){
+	uint64_t expected;
+	if(fd<0){errno=EBADF;return -1;}
+	return gui_window_client_snapshot_into(
+		client,id,generation,width,height,format,fd,capacity,&expected,result
+	);
+}
+
+/* The output into the shared memory fd names, capacity bytes; with fd -1 only its size. */
+static int gui_window_client_capture_into(
+	gui_window_client*client,uint32_t format,int fd,size_t capacity,gui_window_capture*result
+){
+	gui_window_capture capture={.format=format};
+	gui_window_answer answer;
+	ipcbus_writer args;
+	uint64_t size=0;
+	int r;
 	if(!result){errno=EINVAL;return -1;}
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
 	if(client->caps_valid&&!(client->caps.features&WINDOW_FEATURE_MANAGER_CAPTURE)){
 		errno=ENOTSUP;
 		return -1;
 	}
-	if(gui_window_client_ioctl(client,WINDOW_IOC_MANAGER_CAPTURE,&request)<0)return -1;
-	size=(uint64_t)request.stride*request.height;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags||request.format!=format||
-		!request.width||!request.height||request.stride<request.width||
-		request.data!=(uintptr_t)buffer||request.copied!=(buffer?size:0)||
-		request.reserved[0]||request.reserved[1]||request.reserved[2]||request.reserved[3]){
-		errno=EPROTO;
-		return -1;
+	if(fd>=0&&!capacity){errno=ENOSPC;return -1;}
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"format",format);
+	if(fd>=0){
+		ipcbus_write_key(&args,"pixels");
+		ipcbus_write_shm(&args,fd,0,capacity,true);
 	}
-	*result=request;
+	if((r=gui_window_call_open(client,"ManagerCapture",&args,&answer))==0){
+		if(!gui_window_get_u32(answer.value,"width",&capture.width)||
+			!gui_window_get_u32(answer.value,"height",&capture.height)||
+			!gui_window_get_u32(answer.value,"stride",&capture.stride)||
+			!capture.width||!capture.height||capture.stride<capture.width){errno=EPROTO;r=-1;}
+		else{
+			size=(uint64_t)capture.stride*capture.height;
+			if(fd>=0&&(!gui_window_get_uint(answer.value,"copied",UINT64_MAX,&capture.copied)||
+				capture.copied!=size||size>capacity)){errno=EPROTO;r=-1;}
+		}
+	}
+	gui_window_answer_release(client,&answer);
+	if(r<0)return -1;
+	*result=capture;
 	return 0;
+}
+
+int gui_window_client_manager_capture(
+	gui_window_client*client,uint32_t format,void*buffer,size_t capacity,
+	gui_window_capture*result
+){
+	void*shared;
+	if(!buffer)return gui_window_client_capture_into(client,format,-1,0,result);
+	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
+	if(!capacity){errno=ENOSPC;return -1;}
+	if(gui_window_client_scratch(client,capacity,&shared)<0)return -1;
+	if(gui_window_client_capture_into(client,format,client->scratch.fd,capacity,result)<0)return -1;
+	memcpy(buffer,shared,(size_t)result->copied);
+	return 0;
+}
+
+int gui_window_client_manager_capture_shared(
+	gui_window_client*client,uint32_t format,int fd,size_t capacity,gui_window_capture*result
+){
+	if(fd<0){errno=EBADF;return -1;}
+	return gui_window_client_capture_into(client,format,fd,capacity,result);
 }
 
 int gui_window_client_manager_activate(
 	gui_window_client*client,uint32_t id,bool activate_desktop,uint64_t cookie
 ){
-	struct window_ioctl_manager_action action={
-		.action=WINDOW_MANAGER_ACTIVATE,
-		.id=id,
-		.value=activate_desktop?WINDOW_MANAGER_ACTIVATE_DESKTOP:0,
-		.cookie=cookie,
-	};
-	return gui_window_client_manager_action(client,&action);
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"activate",id,cookie)<0)return -1;
+	gui_window_arg_bool(&args,"desktop",activate_desktop);
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_move(
@@ -1004,105 +1648,86 @@ int gui_window_client_manager_move_deferred(
 	gui_window_client*client,uint32_t id,int64_t x,int64_t y,uint64_t cookie,
 	bool defer
 ){
-	struct window_ioctl_manager_action action={
-		.action=WINDOW_MANAGER_MOVE,
-		.id=id,
-		.value=defer?WINDOW_MANAGER_MOVE_DEFER:0,
-		.x=x,
-		.y=y,
-		.cookie=cookie,
-	};
-	return gui_window_client_manager_action(client,&action);
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"move",id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"x",x);
+	gui_window_arg_int(&args,"y",y);
+	if(defer)gui_window_arg_bool(&args,"defer",true);
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_resize(
 	gui_window_client*client,uint32_t id,uint32_t width,uint32_t height,
 	uint64_t cookie
 ){
-	struct window_ioctl_manager_action action={
-		.action=WINDOW_MANAGER_RESIZE,
-		.id=id,
-		.width=width,
-		.height=height,
-		.cookie=cookie,
-	};
+	ipcbus_writer args;
 	if(!width||!height){errno=EINVAL;return -1;}
-	return gui_window_client_manager_action(client,&action);
+	if(gui_window_manager_action(client,&args,"resize",id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"width",width);
+	gui_window_arg_int(&args,"height",height);
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_set_border(
 	gui_window_client*client,uint32_t id,uint32_t width,uint32_t argb,
 	uint64_t cookie
 ){
-	struct window_ioctl_manager_action action={
-		.action=WINDOW_MANAGER_SET_BORDER,
-		.id=id,
-		.value=argb,
-		.width=width,
-		.cookie=cookie,
-	};
-	return gui_window_client_manager_action(client,&action);
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"setBorder",id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"width",width);
+	gui_window_arg_int(&args,"argb",argb);
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_set_desktop(
 	gui_window_client*client,uint32_t id,uint32_t desktop_id,uint64_t cookie
 ){
-	struct window_ioctl_manager_action action={
-		.action=WINDOW_MANAGER_SET_DESKTOP,
-		.id=id,
-		.value=desktop_id,
-		.cookie=cookie,
-	};
-	return gui_window_client_manager_action(client,&action);
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"setDesktop",id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"desktop",desktop_id);
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_restack(
 	gui_window_client*client,uint32_t id,uint32_t operation,uint64_t cookie
 ){
-	struct window_ioctl_manager_action action={
-		.action=operation==WINDOW_RESTACK_RAISE?WINDOW_MANAGER_RAISE:WINDOW_MANAGER_LOWER,
-		.id=id,
-		.cookie=cookie,
-	};
+	ipcbus_writer args;
 	if(operation!=WINDOW_RESTACK_RAISE&&operation!=WINDOW_RESTACK_LOWER){errno=EINVAL;return -1;}
-	return gui_window_client_manager_action(client,&action);
+	if(gui_window_manager_action(
+		client,&args,operation==WINDOW_RESTACK_RAISE?"raise":"lower",id,cookie
+	)<0)return -1;
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_set_visible(
 	gui_window_client*client,uint32_t id,bool visible,uint64_t cookie
 ){
-	struct window_ioctl_manager_action action={
-		.action=WINDOW_MANAGER_SET_VISIBLE,
-		.id=id,
-		.value=visible?1:0,
-		.cookie=cookie,
-	};
-	return gui_window_client_manager_action(client,&action);
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"setVisible",id,cookie)<0)return -1;
+	gui_window_arg_bool(&args,"visible",visible);
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_close_window(
 	gui_window_client*client,uint32_t id
 ){
-	struct window_ioctl_manager_action action={
-		.action=WINDOW_MANAGER_CLOSE,
-		.id=id,
-	};
-	return gui_window_client_manager_action(client,&action);
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"close",id,0)<0)return -1;
+	return gui_window_manager_act(client,&args);
 }
 
 int gui_window_client_manager_inject_key(
 	gui_window_client*client,uint32_t window_id,uint32_t keycode,bool pressed,
 	uint64_t cookie
 ){
-	struct window_ioctl_manager_action action={
-		.action=WINDOW_MANAGER_INJECT_KEY,
-		.id=window_id,
-		.value=keycode,
-		.x=pressed?1:0,
-		.cookie=cookie,
-	};
-	return gui_window_client_manager_action(client,&action);
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"injectKey",window_id,cookie)<0)return -1;
+	gui_window_arg_int(&args,"code",keycode);
+	gui_window_arg_bool(&args,"pressed",pressed);
+	return gui_window_manager_act(client,&args);
 }
+
+/* --------------------------------------------------- accessibility */
 
 static int gui_window_client_require_accessibility(gui_window_client*client){
 	if(!gui_window_client_is_open(client)){errno=EBADF;return -1;}
@@ -1142,8 +1767,9 @@ int gui_window_client_accessibility_set(
 ){
 	struct window_accessibility_node*packed_nodes=NULL;
 	char*packed_text=NULL;
-	struct window_ioctl_accessibility_set request;
+	ipcbus_writer args;
 	size_t text_length=0,offset=0;
+	uint64_t result=0;
 	int r;
 	if(!tree||tree->count>tree->capacity||tree->count>WINDOW_ACCESSIBILITY_NODE_MAX||
 		(tree->count&&!tree->nodes)){errno=EINVAL;return -1;}
@@ -1196,113 +1822,141 @@ int gui_window_client_accessibility_set(
 		if(r<0)goto out;
 		node->description_length=(uint32_t)source->description_length;
 	}
-	request=(struct window_ioctl_accessibility_set){
-		.version=WINDOW_ABI_VERSION,
-		.nodes=(uintptr_t)packed_nodes,
-		.node_count=(uint32_t)tree->count,
-		.text=(uintptr_t)packed_text,
-		.text_length=text_length,
-	};
-	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_SET,&request)<0){r=-1;goto out;}
-	if(request.version!=WINDOW_ABI_VERSION||request.generation==0||request.node_count!=tree->count||
-		request.text_length!=text_length){errno=EPROTO;r=-1;goto out;}
-	if(generation)*generation=request.generation;
-	r=0;
+	gui_window_args(client,&args);
+	ipcbus_write_key(&args,"nodes");
+	ipcbus_write_blob(&args,packed_nodes,tree->count*sizeof(*packed_nodes));
+	ipcbus_write_key(&args,"text");
+	ipcbus_write_blob(&args,packed_text,text_length);
+	if((r=gui_window_call_parse(client,"AccessibilitySet",&args,gui_window_parse_generation,&result))==0&&generation)
+		*generation=result;
 out:
 	free(packed_nodes);
 	free(packed_text);
 	return r;
 }
 
-int gui_window_client_accessibility_claim(
-	gui_window_client*client,struct window_ioctl_accessibility_owner*status
+static bool gui_window_parse_accessibility_status(ipcbus_view value,void*result){
+	gui_window_accessibility_status*status=result;
+	bool claimed;
+	if(!gui_window_get_bool(value,"claimed",&claimed)||
+		!gui_window_get_uint(value,"generation",UINT64_MAX,&status->generation)||
+		!gui_window_get_u32(value,"windows",&status->window_count)||!status->generation)return false;
+	status->flags=claimed?WINDOW_ACCESSIBILITY_OWNER_CLAIMED:0;
+	return true;
+}
+
+static int gui_window_client_accessibility_owner(
+	gui_window_client*client,const char*method,gui_window_accessibility_status*status
 ){
-	struct window_ioctl_accessibility_owner request={.version=WINDOW_ABI_VERSION};
+	gui_window_accessibility_status result={0};
+	ipcbus_writer args;
 	if(gui_window_client_require_accessibility(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_CLAIM,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags&~WINDOW_ACCESSIBILITY_OWNER_CLAIMED||
-		!request.generation){errno=EPROTO;return -1;}
-	client->accessibility_claimed=true;
-	if(status)*status=request;
+	gui_window_args(client,&args);
+	if(gui_window_call_parse(client,method,&args,gui_window_parse_accessibility_status,&result)<0)return -1;
+	client->accessibility_claimed=(result.flags&WINDOW_ACCESSIBILITY_OWNER_CLAIMED)!=0;
+	if(status)*status=result;
 	return 0;
 }
 
+int gui_window_client_accessibility_claim(
+	gui_window_client*client,gui_window_accessibility_status*status
+){
+	return gui_window_client_accessibility_owner(client,"AccessibilityClaim",status);
+}
+
 int gui_window_client_accessibility_release(gui_window_client*client){
-	struct window_ioctl_accessibility_owner request={.version=WINDOW_ABI_VERSION};
+	ipcbus_writer args;
 	if(gui_window_client_require_accessibility(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_RELEASE,&request)<0)return -1;
+	gui_window_args(client,&args);
+	if(gui_window_call_plain(client,"AccessibilityRelease",&args)<0)return -1;
 	client->accessibility_claimed=false;
 	return 0;
 }
 
 int gui_window_client_accessibility_status(
-	gui_window_client*client,struct window_ioctl_accessibility_owner*status
+	gui_window_client*client,gui_window_accessibility_status*status
 ){
-	struct window_ioctl_accessibility_owner request={0};
 	if(!status){errno=EINVAL;return -1;}
-	if(gui_window_client_require_accessibility(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_STATUS,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION||request.flags&~WINDOW_ACCESSIBILITY_OWNER_CLAIMED||
-		!request.generation){errno=EPROTO;return -1;}
-	client->accessibility_claimed=(request.flags&WINDOW_ACCESSIBILITY_OWNER_CLAIMED)!=0;
-	*status=request;
-	return 0;
+	return gui_window_client_accessibility_owner(client,"AccessibilityStatus",status);
+}
+
+static bool gui_window_parse_accessibility_window(ipcbus_view value,void*result){
+	gui_window_accessibility_window*window=result;
+	return gui_window_get_u32(value,"index",&window->index)&&
+		gui_window_get_u32(value,"id",&window->id)&&
+		gui_window_get_s32(value,"pid",&window->owner_pid)&&
+		gui_window_get_uint(value,"generation",UINT64_MAX,&window->generation)&&
+		gui_window_get_uint(value,"snapshotGeneration",UINT64_MAX,&window->snapshot_generation)&&
+		gui_window_get_uint(value,"nodes",WINDOW_ACCESSIBILITY_NODE_MAX,&window->node_count)&&
+		gui_window_get_uint(value,"textLength",WINDOW_ACCESSIBILITY_TEXT_MAX,&window->text_length)&&
+		window->generation;
 }
 
 int gui_window_client_accessibility_window(
 	gui_window_client*client,uint32_t flags,uint32_t index,uint32_t id,
-	uint64_t generation,struct window_ioctl_accessibility_window*window
+	uint64_t generation,gui_window_accessibility_window*window
 ){
-	struct window_ioctl_accessibility_window request={
-		.version=WINDOW_ABI_VERSION,
-		.flags=flags,
-		.index=index,
-		.id=id,
-		.generation=generation,
-	};
+	gui_window_accessibility_window result={0};
+	ipcbus_writer args;
 	if(!window||flags&~WINDOW_ACCESSIBILITY_QUERY_BY_ID){errno=EINVAL;return -1;}
 	if(gui_window_client_require_accessibility(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_WINDOW,&request)<0)return -1;
-	if(request.version!=WINDOW_ABI_VERSION||request.generation==0||
-		request.node_count>WINDOW_ACCESSIBILITY_NODE_MAX||
-		request.text_length>WINDOW_ACCESSIBILITY_TEXT_MAX){errno=EPROTO;return -1;}
-	*window=request;
+	gui_window_args(client,&args);
+	gui_window_args_target(&args,(flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0,index,id);
+	if(generation)gui_window_arg_int(&args,"generation",(int64_t)generation);
+	if(gui_window_call_parse(
+		client,"AccessibilityWindow",&args,gui_window_parse_accessibility_window,&result
+	)<0)return -1;
+	*window=result;
 	return 0;
 }
 
 int gui_window_client_accessibility_read(
 	gui_window_client*client,uint32_t flags,uint32_t id,uint64_t generation,
 	struct window_accessibility_node*nodes,size_t node_capacity,char*text,
-	size_t text_capacity,struct window_ioctl_accessibility_read*result
+	size_t text_capacity,gui_window_accessibility_read*result
 ){
-	struct window_ioctl_accessibility_read request={
-		.version=WINDOW_ABI_VERSION,
-		.flags=flags,
-		.id=id,
-		.generation=generation,
-		.nodes=(uintptr_t)nodes,
-		.node_capacity=node_capacity,
-		.text=(uintptr_t)text,
-		.text_capacity=text_capacity,
-	};
-	int saved=0;
+	gui_window_accessibility_read read={0};
+	gui_window_answer answer;
+	ipcbus_writer args;
+	size_t node_bytes,text_offset;
+	void*shared=NULL;
+	int r,saved=0;
 	if(!result||flags&~WINDOW_ACCESSIBILITY_QUERY_BY_ID||!generation||
 		node_capacity>WINDOW_ACCESSIBILITY_NODE_MAX||text_capacity>WINDOW_ACCESSIBILITY_TEXT_MAX||
 		(node_capacity&&!nodes)||(text_capacity&&!text)){errno=EINVAL;return -1;}
 	if(gui_window_client_require_accessibility(client)<0)return -1;
-	if(gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_READ,&request)<0){
+	node_bytes=node_capacity*sizeof(*nodes);
+	/* Both in the scratch memory, the text after the nodes. */
+	text_offset=(node_bytes+7U)&~(size_t)7U;
+	if((node_bytes||text_capacity)&&gui_window_client_scratch(client,text_offset+text_capacity,&shared)<0)return -1;
+	gui_window_args(client,&args);
+	gui_window_args_target(&args,(flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)!=0,id,id);
+	gui_window_arg_int(&args,"generation",(int64_t)generation);
+	if(node_bytes)gui_window_arg_scratch(client,&args,"nodes",0,node_bytes);
+	if(text_capacity)gui_window_arg_scratch(client,&args,"text",text_offset,text_capacity);
+	if((r=gui_window_call_open(client,"AccessibilityRead",&args,&answer))<0){
 		saved=errno;
-		if(saved!=ENOSPC&&saved!=EAGAIN)return -1;
+		if(saved!=ENOSPC&&saved!=EAGAIN){
+			gui_window_answer_release(client,&answer);
+			errno=saved;
+			return -1;
+		}
 	}
-	if(request.version!=WINDOW_ABI_VERSION||request.id!=id||
-		request.nodes!=(uintptr_t)nodes||request.node_capacity!=node_capacity||
-		request.text!=(uintptr_t)text||request.text_capacity!=text_capacity||
-		request.node_count>WINDOW_ACCESSIBILITY_NODE_MAX||
-		request.text_length>WINDOW_ACCESSIBILITY_TEXT_MAX||!request.generation){
+	if(!gui_window_get_u32(answer.value,"id",&read.id)||
+		!gui_window_get_uint(answer.value,"generation",UINT64_MAX,&read.generation)||
+		!gui_window_get_uint(answer.value,"nodeCount",WINDOW_ACCESSIBILITY_NODE_MAX,&read.node_count)||
+		!gui_window_get_uint(answer.value,"textLength",WINDOW_ACCESSIBILITY_TEXT_MAX,&read.text_length)||
+		((flags&WINDOW_ACCESSIBILITY_QUERY_BY_ID)&&read.id!=id)||!read.generation){
+		gui_window_answer_release(client,&answer);
 		errno=EPROTO;
 		return -1;
 	}
-	*result=request;
+	gui_window_answer_release(client,&answer);
+	if(!r){
+		if(read.node_count)memcpy(nodes,shared,(size_t)read.node_count*sizeof(*nodes));
+		if(read.text_length)memcpy(text,(uint8_t*)shared+text_offset,(size_t)read.text_length);
+	}
+	*result=read;
 	if(saved){errno=saved;return -1;}
 	return 0;
 }
@@ -1311,16 +1965,15 @@ int gui_window_client_accessibility_action(
 	gui_window_client*client,uint32_t id,uint64_t generation,uint64_t node_id,
 	gui_accessibility_action action,int64_t value,uint64_t cookie
 ){
-	struct window_ioctl_accessibility_action request={
-		.version=WINDOW_ABI_VERSION,
-		.id=id,
-		.action=(uint32_t)action,
-		.generation=generation,
-		.node_id=node_id,
-		.value=value,
-		.cookie=cookie,
-	};
+	ipcbus_writer args;
 	if(action>=GUI_ACCESSIBILITY_ACTION_COUNT||!generation||!node_id){errno=EINVAL;return -1;}
 	if(gui_window_client_require_accessibility(client)<0)return -1;
-	return gui_window_client_ioctl(client,WINDOW_IOC_ACCESSIBILITY_ACTION,&request);
+	gui_window_args(client,&args);
+	gui_window_arg_int(&args,"id",id);
+	gui_window_arg_int(&args,"generation",(int64_t)generation);
+	gui_window_arg_int(&args,"node",(int64_t)node_id);
+	gui_window_arg_int(&args,"action",(int64_t)action);
+	gui_window_arg_int(&args,"value",value);
+	gui_window_arg_int(&args,"cookie",(int64_t)cookie);
+	return gui_window_call_plain(client,"AccessibilityAction",&args);
 }

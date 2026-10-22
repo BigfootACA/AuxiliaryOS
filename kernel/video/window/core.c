@@ -931,7 +931,7 @@ static int window_restack(window*win,bool raise){
 	if(r){
 		log_warn("window-restack: id=%u flush r=%d",win->id,r);
 		/*
-		 * z already changed. Failing the ioctl makes the WM retry raise
+		 * z already changed. Failing the call makes the WM retry raise
 		 * and can exit the manager. Hit-testing is already correct.
 		 */
 		return 0;

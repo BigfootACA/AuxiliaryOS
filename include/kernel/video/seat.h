@@ -99,7 +99,7 @@ extern int window_seat_route_input(
 extern int window_seat_remove_input(window_seat*seat,input_dev*source);
 
 /*
- * Bind an absolute or direct input source to a stable /dev/windowN output.
+ * Bind an absolute or direct input source to a stable /kernel/window/N output.
  * Relative pointer sources use the binding as their initial output and may
  * subsequently cross the horizontally ordered output topology. Rebinding or
  * unbinding a direct source with active contacts returns EBUSY.

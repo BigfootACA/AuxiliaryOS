@@ -35,19 +35,6 @@ bool desktop_shell_output_list_contains(
 	return false;
 }
 
-bool desktop_shell_output_parse_name(const char*name,unsigned*output){
-	char*end;
-	const char*digit;
-	unsigned long value;
-	if(!name||!output||strncmp(name,"window",6)||!name[6])return false;
-	for(digit=name+6;*digit;digit++)if(*digit<'0'||*digit>'9')return false;
-	errno=0;
-	value=strtoul(name+6,&end,10);
-	if(errno||end==name+6||*end||value>WINDOW_OUTPUT_INDEX_MAX)return false;
-	*output=(unsigned)value;
-	return true;
-}
-
 int desktop_shell_output_list_add(
 	desktop_shell_output_list*list,unsigned output
 ){

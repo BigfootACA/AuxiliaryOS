@@ -2,7 +2,8 @@
  * Copyright (C) 2026 BigfootACA
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Per-display window character devices and per-open event queues.
+ * Per-display window outputs and their clients: what a program opens on an
+ * output over the bus, its window's buffer and the events it is sent.
  */
 
 #define TAG "window-device"
@@ -16,31 +17,51 @@
 #include<stdlib.h>
 #include<string.h>
 #include<platform.h>
-#include<sys/stat.h>
 #include<sys/window.h>
 #include<kernel/core/initdata.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
-#include<kernel/fs/filesystem.h>
-#include<kernel/fs/devtmpfs.h>
-#include<kernel/mm/fault.h>
-#include<kernel/mm/vma.h>
-#include<kernel/task/poll.h>
 #include<kernel/task/task.h>
 #include<kernel/interaction/display/display.h>
 #include<kernel/video/window.h>
 #include"device-private.h"
 #include"seat-private.h"
 
-_Static_assert(sizeof(struct window_event)==128,"window event ABI");
-_Static_assert(sizeof(struct window_event_input)==96,"window input event ABI");
+_Static_assert(sizeof(struct window_event)==128,"window event layout");
+_Static_assert(sizeof(struct window_event_input)==96,"window input event layout");
 /* locks took the padding before target_frame; every other field kept its offset. */
 _Static_assert(offsetof(struct window_event_input,locks)==76,"window input event lock state");
-_Static_assert(offsetof(struct window_event_input,target_frame)==80,"window input event ABI");
-_Static_assert(sizeof(struct window_event_manager)==96,"window manager event ABI");
+_Static_assert(offsetof(struct window_event_input,target_frame)==80,"window input event layout");
+_Static_assert(sizeof(struct window_event_manager)==96,"window manager event layout");
 
-bool window_file_mapping_matches(const file*fo,const void*data){
-	return fo&&fo->ops==&window_device_fops&&fo->private==data;
+/* Clients past this stay out: each holds a queue of events and a window's buffer. */
+#define WINDOW_CLIENT_MAX 4096U
+
+bool window_client_get_locked(window_client*client){
+	if(unlikely(!client||client->closing||client->closed))return false;
+	__atomic_add_fetch(&client->users,1U,__ATOMIC_ACQUIRE);
+	return true;
+}
+
+void window_client_put(window_client*client){
+	if(unlikely(!client))return;
+	WARN_ON(!__atomic_load_n(&client->users,__ATOMIC_RELAXED));
+	__atomic_sub_fetch(&client->users,1U,__ATOMIC_RELEASE);
+}
+
+window_client*window_client_find(window_device*windowdev,uint32_t id,uint64_t bus){
+	window_client*found=NULL;
+	uintn_t flags;
+	if(unlikely(!windowdev||!id))return NULL;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	for(window_client*client=windowdev->clients;client;client=client->next)
+		if(client->id==id){
+			/* Another program's client is not there for this one. */
+			if(client->bus==bus&&window_client_get_locked(client))found=client;
+			break;
+		}
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	return found;
 }
 
 static bool window_event_same_source(
@@ -67,389 +88,348 @@ static bool window_event_should_replace(
 		window_event_same_source(previous,event);
 }
 
-void window_file_queue_event_data(
-	window_file*opened,const struct window_event*source
-){
+/*
+ * Events reach the client's bus from a work, as sending may sleep and they
+ * are queued from input paths that hold spinlocks. Whatever piled up goes
+ * in one message; a pointer moving again meanwhile replaces its last move.
+ */
+static void window_client_event_work(work_struct*work){
+	window_client*client=container_of(work,window_client,event_work);
+	struct window_event*batch;
+	ipcbus_writer writer;
+	const void*data;
+	size_t count=0,length;
+	if(!(batch=malloc(sizeof(client->events))))return;
+	spinlock_lock(&client->event_lock);
+	while(client->event_count){
+		batch[count++]=client->events[client->event_tail];
+		client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
+		client->event_count--;
+	}
+	spinlock_unlock(&client->event_lock);
+	if(count&&client->device&&client->device->events){
+		ipcbus_writer_init(&writer,NULL,0);
+		ipcbus_write_map_begin(&writer);
+		ipcbus_write_key(&writer,"client");
+		ipcbus_write_int(&writer,client->id);
+		ipcbus_write_key(&writer,"events");
+		ipcbus_write_blob(&writer,batch,count*sizeof(*batch));
+		ipcbus_write_map_end(&writer);
+		/* A bus gone meanwhile has nobody left to tell. */
+		if(!ipcbus_writer_finish(&writer,&data,&length))
+			(void)ipcbus_kchannel_send_to(client->device->events,client->bus,data,length);
+		ipcbus_writer_fini(&writer);
+	}
+	free(batch);
+}
+
+/* Send what is queued: not for an output with no channel yet, whose events wait in the queue. */
+static void window_client_schedule_events(window_client*client){
+	if(client->device&&client->device->events)(void)queue_work(system_wq,&client->event_work);
+}
+
+void window_client_queue_event_data(window_client*client,const struct window_event*source){
 	struct window_event event;
 	unsigned index;
-	if(unlikely(!opened||!source))return;
+	if(unlikely(!client||!source))return;
 	event=*source;
-	spinlock_lock(&opened->event_lock);
-	if(unlikely(opened->closed)){
-		spinlock_unlock(&opened->event_lock);
+	spinlock_lock(&client->event_lock);
+	if(unlikely(client->closed)){
+		spinlock_unlock(&client->event_lock);
 		return;
 	}
-	event.serial=++opened->next_serial;
-	if(opened->event_count){
-		unsigned last=(opened->event_tail+opened->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
-		if(window_event_should_replace(&opened->events[last],&event)){
-			opened->events[last]=event;
-			spinlock_unlock(&opened->event_lock);
-			(void)wait_queue_wake_all(&opened->event_wait);
+	event.serial=++client->next_serial;
+	if(client->event_count){
+		unsigned last=(client->event_tail+client->event_count-1U)%WINDOW_EVENT_QUEUE_SIZE;
+		if(window_event_should_replace(&client->events[last],&event)){
+			client->events[last]=event;
+			spinlock_unlock(&client->event_lock);
+			window_client_schedule_events(client);
 			return;
 		}
 	}
-	if(unlikely(opened->event_count==WINDOW_EVENT_QUEUE_SIZE)){
-		opened->event_tail=(opened->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
-		opened->event_count--;
-		opened->event_overflow=true;
+	if(unlikely(client->event_count==WINDOW_EVENT_QUEUE_SIZE)){
+		client->event_tail=(client->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
+		client->event_count--;
+		client->event_overflow=true;
 	}
-	if(opened->event_overflow){
+	if(client->event_overflow){
 		event.flags|=WINDOW_EVENT_OVERFLOW;
-		opened->event_overflow=false;
+		client->event_overflow=false;
 	}
-	index=(opened->event_tail+opened->event_count)%WINDOW_EVENT_QUEUE_SIZE;
-	opened->events[index]=event;
-	opened->event_count++;
-	spinlock_unlock(&opened->event_lock);
-	(void)wait_queue_wake_all(&opened->event_wait);
+	index=(client->event_tail+client->event_count)%WINDOW_EVENT_QUEUE_SIZE;
+	client->events[index]=event;
+	client->event_count++;
+	spinlock_unlock(&client->event_lock);
+	window_client_schedule_events(client);
 }
 
-void window_file_queue_event(
-	window_file*opened,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
+void window_client_queue_event(
+	window_client*client,uint32_t type,uint32_t flags,uint64_t cookie,uint64_t frame
 ){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
 		.type=type,
 		.flags=flags,
-		.window_id=opened?opened->window_id:WINDOW_UAPI_ID_AUTO,
+		.window_id=client?client->window_id:WINDOW_UAPI_ID_AUTO,
 		.cookie=cookie,
 		.frame=frame,
 	};
-	struct window_ioctl_info info;
-	if(unlikely(!opened))return;
-	if(type==WINDOW_EVENT_CONFIGURE&&window_file_fill_info(opened,&info)==0){
-		event.window_id=info.id;
-		event.x=info.x,event.y=info.y;
-		event.width=info.width,event.height=info.height;
+	window_info info;
+	if(unlikely(!client))return;
+	if(type==WINDOW_EVENT_CONFIGURE&&window_client_fill_info(client,&info,NULL)==0){
+		event.window_id=info.config.id;
+		event.x=info.config.x,event.y=info.config.y;
+		event.width=(uint32_t)info.config.width,event.height=(uint32_t)info.config.height;
 		event.frame=info.frame;
 	}
-	window_file_queue_event_data(opened,&event);
+	window_client_queue_event_data(client,&event);
 }
 
-void window_file_bind_surface(window_file*opened,uint32_t id){
-	window_device*windowdev=opened?opened->device:NULL;
+int window_client_queue_configure(window_client*client,uint64_t cookie,uint32_t flags){
+	if(unlikely(flags&~WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED))RET(EINVAL);
+	window_client_queue_event(client,WINDOW_EVENT_CONFIGURE,flags,cookie,0);
+	return 0;
+}
+
+void window_client_bind_surface(window_client*client,uint32_t id){
+	window_device*windowdev=client?client->device:NULL;
 	uintn_t flags;
 	if(unlikely(!windowdev))return;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	opened->window_id=id;
-	opened->has_window=true;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	client->window_id=id;
+	client->has_window=true;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 }
 
-void window_file_unbind_surface(window_file*opened){
-	window_device*windowdev=opened?opened->device:NULL;
+void window_client_unbind_surface(window_client*client){
+	window_device*windowdev=client?client->device:NULL;
 	uintn_t flags;
 	if(unlikely(!windowdev))return;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	opened->has_window=false;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	client->has_window=false;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 }
 
-void window_file_release_orphan(window_file*opened){
-	void*orphan;
-	uintn_t flags;
-	if(unlikely(!opened))return;
-	flags=spinlock_lock_irqsave(&opened->mapping_lock);
-	orphan=opened->orphan;
-	opened->orphan=NULL,opened->orphan_size=0;
-	spinlock_unlock_irqrestore(&opened->mapping_lock,flags);
-	if(!orphan)return;
-	(void)mm_invalidate_file_mappings(window_file_mapping_matches,opened);
-	vfree(orphan);
+int window_staging_alloc(
+	size_t width,size_t height,color_format format,size_t minimum_map,window_staging*result
+){
+	size_t bytes,stride,size,map_size;
+	int r;
+	if(unlikely(!result||!width||!height))RET(EINVAL);
+	memzero(result,sizeof(*result));
+	bytes=color_format_bytes(format);
+	if(unlikely(!bytes||width>SIZE_MAX/bytes))RET(EOVERFLOW);
+	stride=width*bytes;
+	if(unlikely(height>SIZE_MAX/stride))RET(EOVERFLOW);
+	size=height*stride;
+	if(unlikely(size>SIZE_MAX-(PAGE_SIZE-1)))RET(EOVERFLOW);
+	map_size=MAX(round_up(size,PAGE_SIZE),minimum_map);
+	/*
+	 * Sealed against changing size, as the bus shares only memory that
+	 * cannot shrink under its readers, and kept mapped here for drawing.
+	 */
+	if((r=shmem_file_create("window",map_size,FILE_READ|FILE_WRITE,&result->memfd))!=0)return r;
+	shmem_allow_sealing(result->memfd);
+	if((r=shmem_add_seals(result->memfd,SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))!=0||
+		(r=shmem_kmap(result->memfd,0,map_size,true,&result->mapping,&result->buffer))!=0){
+		file_unref(result->memfd);
+		memzero(result,sizeof(*result));
+		return r;
+	}
+	result->buffer_size=size,result->map_size=map_size;
+	result->width=width,result->height=height,result->stride=stride;
+	result->format=format;
+	return 0;
 }
 
-int window_file_destroy_surface(window_file*opened,bool event){
+void window_staging_free(window_staging*staging){
+	if(unlikely(!staging))return;
+	if(staging->mapping)shmem_kunmap(staging->mapping);
+	if(staging->memfd)file_unref(staging->memfd);
+	memzero(staging,sizeof(*staging));
+}
+
+void window_client_staging_settled(window_client*client){
+	if(client&&client->retired_staging.memfd)window_staging_free(&client->retired_staging);
+}
+
+int window_client_destroy_surface(window_client*client,bool event){
 	struct window_event manager_event;
-	void*staging=NULL;
-	uintn_t flags;
 	bool notify=false;
 	int r=0;
-	if(unlikely(!opened))RET(EINVAL);
-	if(opened->win){
-		notify=window_device_manager_snapshot(
-			opened,WINDOW_EVENT_MANAGER_REMOVED,&manager_event
+	if(unlikely(!client))RET(EINVAL);
+	if(client->win){
+		notify=window_device_manager_snapshot_event(
+			client,WINDOW_EVENT_MANAGER_REMOVED,&manager_event
 		)==0;
-		window_file_unbind_surface(opened);
+		window_client_unbind_surface(client);
 		do{
-			r=window_destroy(opened->win);
+			r=window_destroy(client->win);
 			if(r==EBUSY&&sched_is_enabled())task_yield();
 		}while(r==EBUSY&&sched_is_enabled());
 		if(r&&r!=ENODEV){
-			window_file_bind_surface(opened,opened->window_id);
+			window_client_bind_surface(client,client->window_id);
 			return r;
 		}
-		opened->win=NULL;
-		window_device_accessibility_destroy(opened,event);
+		client->win=NULL;
+		window_device_accessibility_destroy(client,event);
 	}
 	/*
-	 * The manager may take the window away while its client is drawing into
-	 * the mapping, which learns of it only from the event below. The pages
-	 * keep the buffer until the client closes this file or makes another
-	 * window, so its stores in between land nowhere instead of faulting.
+	 * The client may be drawing into its mapping still; it keeps its own
+	 * pages, and only this side's mapping and reference go.
 	 */
-	flags=spinlock_lock_irqsave(&opened->mapping_lock);
-	staging=opened->staging;
-	if(staging&&!opened->closing&&!opened->orphan){
-		opened->orphan=staging,opened->orphan_size=opened->map_size;
-		staging=NULL;
-	}
-	opened->staging=NULL;
-	opened->buffer_size=opened->map_size=0;
-	opened->width=opened->height=opened->stride=0;
-	opened->format=FORMAT_NONE;
-	spinlock_unlock_irqrestore(&opened->mapping_lock,flags);
-	if(staging){
-		(void)mm_invalidate_file_mappings(window_file_mapping_matches,opened);
-		vfree(staging);
-	}
-	if(opened->closing)window_file_release_orphan(opened);
-	if(notify)window_device_manager_emit(opened->device,&manager_event);
-	if(event)window_file_queue_event(opened,WINDOW_EVENT_DESTROYED,0,0,0);
+	window_staging_free(&client->staging);
+	window_staging_free(&client->retired_staging);
+	if(notify)window_device_manager_emit(client->device,&manager_event);
+	if(event)window_client_queue_event(client,WINDOW_EVENT_DESTROYED,0,0,0);
 	return 0;
 }
 
+void window_client_init(window_client*client,window_device*windowdev){
+	memzero(client,sizeof(*client));
+	mutex_init(&client->control_lock,"window-control");
+	spinlock_init(&client->event_lock);
+	INIT_WORK(&client->event_work,window_client_event_work);
+	client->device=windowdev;
+	client->window_id=WINDOW_UAPI_ID_AUTO;
+	strlcpy(client->title,"application",sizeof(client->title));
+}
+
+/* The bus that opened a client closed: the client goes with it. */
+static void window_client_bus_gone(uint64_t bus,void*priv){
+	(void)bus;
+	window_client_close(priv);
+}
+
+int window_client_create(window_device*windowdev,uint64_t bus,int32_t pid,window_client**result){
+	window_client*client;
+	uintn_t flags;
+	int r;
+	if(unlikely(!windowdev||!bus||!result))RET(EINVAL);
+	*result=NULL;
+	if((r=mutex_lock(&windowdev->lock))!=0)return r;
+	if(unlikely(!windowdev->registered||windowdev->unregistering||windowdev->teardown_complete))r=ENODEV;
+	else if(windowdev->client_count>=WINDOW_CLIENT_MAX)r=EMFILE;
+	else windowdev->client_count++;
+	mutex_unlock(&windowdev->lock);
+	if(r)return r;
+	if(unlikely(!(client=zalloc(sizeof(*client))))){
+		(void)mutex_lock_uninterruptible(&windowdev->lock);
+		windowdev->client_count--;
+		mutex_unlock(&windowdev->lock);
+		RET(ENOMEM);
+	}
+	window_client_init(client,windowdev);
+	client->bus=bus;
+	client->owner_pid=pid;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	/* Ids come back only after every other one was used. */
+	do client->id=++windowdev->next_client_id;
+	while(!client->id);
+	client->next=windowdev->clients;
+	windowdev->clients=client;
+	client->listed=true;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	*result=client;
+	return 0;
+}
+
+int window_client_watch(window_client*client,ipcbus_kcall*call){
+	if(unlikely(!client||!call))RET(EINVAL);
+	return ipcbus_kcall_watch_bus(call,window_client_bus_gone,client,&client->watch);
+}
+
+static void window_client_free(window_client*client){
+	window_device*windowdev=client->device;
+	bool release;
+	free(client);
+	(void)mutex_lock_uninterruptible(&windowdev->lock);
+	WARN_ON(!windowdev->client_count);
+	if(windowdev->client_count)windowdev->client_count--;
+	release=windowdev->teardown_complete&&!windowdev->client_count;
+	mutex_unlock(&windowdev->lock);
+	if(release)free(windowdev);
+}
+
+void window_client_close(window_client*client){
+	window_device*windowdev;
+	window_client**entry;
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!client))return;
+	windowdev=client->device;
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	/* Closed once, whether by Close or by its bus going. */
+	if(client->closing){
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		return;
+	}
+	client->closing=true;
+	if(windowdev->manager==client)windowdev->manager=NULL;
+	client->manager=false;
+	for(entry=&windowdev->clients;*entry&&*entry!=client;entry=&(*entry)->next);
+	if(*entry)*entry=client->next;
+	client->next=NULL;
+	client->listed=false;
+	client->has_window=false;
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+	/* From the bus going this does not wait, and either way frees the watch. */
+	ipcbus_kwatch_cancel(client->watch);
+	client->watch=NULL;
+	window_device_accessibility_release_owner(client);
+	window_device_accessibility_destroy(client,true);
+	window_device_clipboard_release_owner(client);
+	spinlock_lock(&client->event_lock);
+	client->closed=true;
+	spinlock_unlock(&client->event_lock);
+	(void)cancel_work_sync(&client->event_work);
+	while(__atomic_load_n(&client->users,__ATOMIC_ACQUIRE)){
+		if(sched_is_enabled())task_yield();
+		else cpu_relax();
+	}
+	if((r=mutex_lock_uninterruptible(&client->control_lock))==0){
+		r=window_client_destroy_surface(client,false);
+		mutex_unlock(&client->control_lock);
+	}
+	if(r){
+		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		client->next=windowdev->retired;
+		windowdev->retired=client;
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		window_device_manager_scene_changed(windowdev);
+		log_warn("deferred window close cleanup: %s",strerror(r));
+		return;
+	}
+	window_client_free(client);
+}
+
 static void window_device_reap_retired(window_device*windowdev){
-	window_file*opened;
+	window_client*client;
 	uintn_t flags;
 	int r;
 	if(unlikely(!windowdev))return;
 	for(;;){
-		flags=spinlock_lock_irqsave(&windowdev->files_lock);
-		opened=windowdev->retired;
-		if(opened)windowdev->retired=opened->next,opened->next=NULL;
-		spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
-		if(!opened)return;
-		r=mutex_lock_uninterruptible(&opened->control_lock);
+		flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+		client=windowdev->retired;
+		if(client)windowdev->retired=client->next,client->next=NULL;
+		spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
+		if(!client)return;
+		r=mutex_lock_uninterruptible(&client->control_lock);
 		if(!r){
-			r=window_file_destroy_surface(opened,false);
-			mutex_unlock(&opened->control_lock);
+			r=window_client_destroy_surface(client,false);
+			mutex_unlock(&client->control_lock);
 		}
 		if(r){
-			flags=spinlock_lock_irqsave(&windowdev->files_lock);
-			opened->next=windowdev->retired;
-			windowdev->retired=opened;
-			spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+			flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+			client->next=windowdev->retired;
+			windowdev->retired=client;
+			spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 			return;
 		}
-		free(opened);
-		(void)mutex_lock_uninterruptible(&windowdev->lock);
-		WARN_ON(!windowdev->open_count);
-		if(windowdev->open_count)windowdev->open_count--;
-		mutex_unlock(&windowdev->lock);
+		window_client_free(client);
 	}
 }
-
-static int window_device_open(file*fo,void*data){
-	window_device*windowdev=data;
-	window_file*opened;
-	task*current;
-	uintn_t flags;
-	int r;
-	if(unlikely(!fo||!windowdev))RET(ENODEV);
-	window_device_reap_retired(windowdev);
-	if((r=mutex_lock(&windowdev->lock))!=0)return r;
-	if(unlikely(!windowdev->registered||windowdev->unregistering||windowdev->teardown_complete))r=ENODEV;
-	else{
-		screen*output=display_get_screen(windowdev->display);
-		if(!output)r=ENODEV;
-		else{
-			display_put_screen(output);
-			windowdev->open_count++;
-		}
-	}
-	mutex_unlock(&windowdev->lock);
-	if(r)return r;
-	if(unlikely(!(opened=zalloc(sizeof(*opened))))){
-		(void)mutex_lock_uninterruptible(&windowdev->lock);
-		WARN_ON(!windowdev->open_count);
-		if(windowdev->open_count)windowdev->open_count--;
-		mutex_unlock(&windowdev->lock);
-		RET(ENOMEM);
-	}
-	mutex_init(&opened->control_lock,"window-control");
-	spinlock_init(&opened->event_lock);
-	spinlock_init(&opened->mapping_lock);
-	opened->event_wait=wait_queue_initiator("window-event");
-	opened->device=windowdev;
-	opened->window_id=WINDOW_UAPI_ID_AUTO;
-	current=task_current();
-	opened->owner_pid=current?task_get_pid(current):0;
-	strlcpy(opened->title,"application",sizeof(opened->title));
-	fo->private=opened;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	opened->next=windowdev->files;
-	windowdev->files=opened;
-	opened->listed=true;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
-	return 0;
-}
-
-static int window_device_close(file*fo){
-	window_file*opened=fo?fo->private:NULL;
-	window_device*windowdev;
-	window_file**entry;
-	uintn_t flags;
-	bool release=false;
-	int r=0;
-	if(unlikely(!opened))RET(EINVAL);
-	windowdev=opened->device;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	opened->closing=true;
-	if(windowdev->manager==opened)windowdev->manager=NULL;
-	opened->manager=false;
-	for(entry=&windowdev->files;*entry&&*entry!=opened;entry=&(*entry)->next);
-	if(*entry)*entry=opened->next;
-	opened->next=NULL;
-	opened->listed=false;
-	opened->has_window=false;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
-	window_device_accessibility_release_owner(opened);
-	window_device_accessibility_destroy(opened,true);
-	window_device_clipboard_release_owner(opened);
-	spinlock_lock(&opened->event_lock);
-	opened->closed=true;
-	spinlock_unlock(&opened->event_lock);
-	(void)wait_queue_wake_all(&opened->event_wait);
-	while(__atomic_load_n(&opened->event_users,__ATOMIC_ACQUIRE)){
-		if(sched_is_enabled())task_yield();
-		else cpu_relax();
-	}
-	if((r=mutex_lock_uninterruptible(&opened->control_lock))==0){
-		r=window_file_destroy_surface(opened,false);
-		mutex_unlock(&opened->control_lock);
-	}
-	fo->private=NULL;
-	if(r){
-		flags=spinlock_lock_irqsave(&windowdev->files_lock);
-		opened->next=windowdev->retired;
-		windowdev->retired=opened;
-		spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
-		window_device_manager_scene_changed(windowdev);
-		log_warn("deferred window close cleanup: %s",strerror(r));
-		return r;
-	}
-	free(opened);
-	if(windowdev){
-		(void)mutex_lock_uninterruptible(&windowdev->lock);
-		WARN_ON(!windowdev->open_count);
-		if(windowdev->open_count)windowdev->open_count--;
-		release=windowdev->teardown_complete&&!windowdev->open_count;
-		mutex_unlock(&windowdev->lock);
-		if(release)free(windowdev);
-	}
-	return r;
-}
-
-static int window_event_dequeue(file*fo,struct window_event*event){
-	window_file*opened=fo?fo->private:NULL;
-	int r;
-	if(unlikely(!opened||!event))RET(EINVAL);
-	spinlock_lock(&opened->event_lock);
-	for(;;){
-		if(opened->event_count)break;
-		if(opened->closed){
-			spinlock_unlock(&opened->event_lock);
-			RET(ENODEV);
-		}
-		if(has_bit(fo->flags,FILE_NONBLOCK)||!sched_is_enabled()){
-			spinlock_unlock(&opened->event_lock);
-			RET(EAGAIN);
-		}
-		r=wait_queue_wait_guarded(&opened->event_wait,&opened->event_lock);
-		if(r){
-			spinlock_unlock(&opened->event_lock);
-			return r;
-		}
-	}
-	*event=opened->events[opened->event_tail];
-	opened->event_tail=(opened->event_tail+1U)%WINDOW_EVENT_QUEUE_SIZE;
-	opened->event_count--;
-	spinlock_unlock(&opened->event_lock);
-	return 0;
-}
-
-static int window_device_read(file*fo,void*buffer,size_t length,size_t*done){
-	struct window_event event;
-	int r;
-	if(unlikely(!buffer||!done))RET(EINVAL);
-	*done=0;
-	if(unlikely(length<sizeof(event)))RET(EINVAL);
-	if((r=window_event_dequeue(fo,&event))!=0)return r;
-	memcpy(buffer,&event,sizeof(event));
-	*done=sizeof(event);
-	return 0;
-}
-
-static int window_device_read_user(
-	file*fo,mm_struct*mm,uintn_t buffer,size_t length,size_t*done
-){
-	struct window_event event;
-	int r;
-	if(unlikely(!mm||!buffer||!done))RET(EINVAL);
-	*done=0;
-	if(unlikely(length<sizeof(event)))RET(EINVAL);
-	if((r=window_event_dequeue(fo,&event))!=0)return r;
-	if(unlikely(mm_copy_to_user(mm,buffer,&event,sizeof(event))!=0))RET(EFAULT);
-	*done=sizeof(event);
-	return 0;
-}
-
-static uint32_t window_device_poll(file*fo,poll_table*table){
-	window_file*opened=fo?fo->private:NULL;
-	uint32_t mask=POLLOUT|POLLWRNORM;
-	if(unlikely(!opened))return POLLNVAL;
-	poll_wait_key(fo,&opened->event_wait,table,POLLIN|POLLRDNORM|POLLERR|POLLHUP);
-	spinlock_lock(&opened->event_lock);
-	if(opened->event_count)mask|=POLLIN|POLLRDNORM;
-	if(opened->closed)mask|=POLLERR|POLLHUP;
-	spinlock_unlock(&opened->event_lock);
-	return mask;
-}
-
-static int window_device_map(
-	file*fo,uintptr_t*address,off_t offset,size_t length,file_flag flag
-){
-	window_file*opened=fo?fo->private:NULL;
-	uintn_t flags;
-	int r=0;
-	if(unlikely(!opened||!address))RET(EBADF);
-	if(unlikely(flag!=FILE_READ&&flag!=FILE_WRITE))RET(EINVAL);
-	flags=spinlock_lock_irqsave(&opened->mapping_lock);
-	if(opened->staging){
-		if(unlikely(offset<0||(size_t)offset>opened->map_size||length>opened->map_size-(size_t)offset))r=EINVAL;
-		else *address=(uintptr_t)opened->staging+(size_t)offset;
-	}else if(opened->orphan){
-		/* A mapping made for a window since destroyed still finds its pages. */
-		if(unlikely(offset<0||(size_t)offset>opened->orphan_size||length>opened->orphan_size-(size_t)offset))r=EINVAL;
-		else *address=(uintptr_t)opened->orphan+(size_t)offset;
-	}else r=ENODEV;
-	spinlock_unlock_irqrestore(&opened->mapping_lock,flags);
-	return r;
-}
-
-static int window_device_get_size(file*fo,size_t*size){
-	window_file*opened=fo?fo->private:NULL;
-	uintn_t flags;
-	int r=0;
-	if(unlikely(!opened||!size))RET(EBADF);
-	flags=spinlock_lock_irqsave(&opened->mapping_lock);
-	if(!opened->staging)r=ENODEV;
-	else *size=opened->map_size,r=0;
-	spinlock_unlock_irqrestore(&opened->mapping_lock,flags);
-	return r;
-}
-
-const file_operations window_device_fops={
-	.open=window_device_open,
-	.close=window_device_close,
-	.read=window_device_read,
-	.read_user=window_device_read_user,
-	.ioctl=window_device_ioctl,
-	.poll=window_device_poll,
-	.map=window_device_map,
-	.get_size=window_device_get_size,
-};
 
 static int window_device_attach(device*display){
 	window_device*windowdev;
@@ -468,19 +448,16 @@ static int window_device_attach(device*display){
 	windowdev->accessibility_generation=1;
 	mutex_init(&windowdev->lock,"window-device");
 	window_device_clipboard_init(windowdev);
-	spinlock_init(&windowdev->files_lock);
+	spinlock_init(&windowdev->clients_lock);
+	snprintf(windowdev->path,sizeof(windowdev->path),WINDOW_BUS_PREFIX "%u",index);
 	if((r=window_compositor_create(display,&windowdev->compositor))!=0)goto fail_device;
 	if((r=window_seat_create(
 		windowdev->compositor,window_device_seat_event,windowdev,&windowdev->seat
 	))!=0)goto fail_compositor;
-	snprintf(windowdev->name,sizeof(windowdev->name),"window%u",index);
 	if((r=window_device_registry_publish(windowdev))!=0)goto fail_seat;
 	if((r=window_input_add_output(windowdev))!=0)goto fail_registered;
-	if((r=devfs_register(
-		windowdev->name,FILE_CHAR,makedev(WINDOW_DEVICE_MAJOR,index),
-		S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP,&window_device_fops,windowdev
-	))!=0)goto fail_registered;
-	dev_info(display,"registered /dev/%s window compositor",windowdev->name);
+	if((r=window_bus_register(windowdev))!=0)goto fail_registered;
+	dev_info(display,"serving windows at %s",windowdev->path);
 	return 0;
 	fail_registered:
 	window_device_registry_remove(windowdev);
@@ -504,8 +481,6 @@ static int window_device_detach(device*display){
 	window_device*windowdev=window_device_find(display);
 	window_compositor*compositor;
 	window_seat*seat;
-	unsigned index;
-	char name[24];
 	int r;
 	if(unlikely(!windowdev))RET(ENODEV);
 	window_device_reap_retired(windowdev);
@@ -514,7 +489,7 @@ static int window_device_detach(device*display){
 		mutex_unlock(&windowdev->lock);
 		RET(ENODEV);
 	}
-	if(unlikely(windowdev->registered&&windowdev->open_count)){
+	if(unlikely(windowdev->registered&&windowdev->client_count)){
 		mutex_unlock(&windowdev->lock);
 		RET(EBUSY);
 	}
@@ -524,11 +499,9 @@ static int window_device_detach(device*display){
 	}
 	compositor=windowdev->compositor;
 	seat=windowdev->seat;
-	index=windowdev->index;
-	strlcpy(name,windowdev->name,sizeof(name));
 	mutex_unlock(&windowdev->lock);
-	r=devfs_unregister(name,FILE_CHAR,makedev(WINDOW_DEVICE_MAJOR,index));
-	if(r&&r!=ENODEV)return r;
+	/* No call runs on it once its methods are gone. */
+	window_bus_unregister(windowdev);
 	while(__atomic_load_n(&windowdev->input_users,__ATOMIC_ACQUIRE)){
 		if(sched_is_enabled())task_yield();
 		else cpu_relax();
@@ -555,13 +528,15 @@ static int window_device_detach(device*display){
 	return 0;
 }
 
-static display_client window_client={
+static display_client window_display_client={
 	.added=window_device_attach,
 	.removed=window_device_detach,
 };
 
 static void window_device_init(void){
-	int r=display_client_register(&window_client);
+	int r;
+	if((r=window_bus_init())!=0)log_warn("window outputs listing: %s",strerror(r));
+	r=display_client_register(&window_display_client);
 	if(r&&r!=EALREADY)log_warn("register display client failed: %s",strerror(r));
 }
 

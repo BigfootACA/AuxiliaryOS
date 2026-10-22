@@ -7,7 +7,7 @@ after:
   - system
 # a display may come up after init does: wait for it rather than give up
 conditions:
-  char-device: /dev/window0
+  bus-object: /kernel/window/0
   retry: 1
 restart:
   mode: always

@@ -15,7 +15,6 @@ typedef struct desktop_shell_output_list{
 extern bool desktop_shell_output_list_contains(
 	const desktop_shell_output_list*list,unsigned output
 );
-extern bool desktop_shell_output_parse_name(const char*name,unsigned*output);
 extern int desktop_shell_output_list_add(
 	desktop_shell_output_list*list,unsigned output
 );

@@ -20,7 +20,7 @@ static void wm_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"Decoration-only window manager (title bar and border).\n\n"
-		"  -d, --display=INDEX   use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX   use output INDEX (default: 0)\n"
 		"  -p, --path=PATH       serve at PATH on the bus (default: %sINDEX)\n"
 		"  -m, --mode=MODE       auto, desktop, or mobile\n"
 		"      --dpi=N           display DPI (default from prefs)\n"

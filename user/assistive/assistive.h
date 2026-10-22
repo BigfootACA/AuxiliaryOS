@@ -35,9 +35,7 @@ extern void assistive_consumer_init(assistive_consumer*consumer);
 extern int assistive_consumer_set_announce(
 	assistive_consumer*consumer,assistive_announce_fn announce,void*opaque
 );
-extern int assistive_consumer_open(
-	assistive_consumer*consumer,unsigned output,bool nonblocking
-);
+extern int assistive_consumer_open(assistive_consumer*consumer,unsigned output);
 extern int assistive_consumer_close(assistive_consumer*consumer);
 extern int assistive_consumer_claim(assistive_consumer*consumer);
 extern int assistive_consumer_release(assistive_consumer*consumer);

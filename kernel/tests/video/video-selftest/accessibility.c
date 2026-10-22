@@ -4,22 +4,18 @@
 #include"../../../video/window/device-private.h"
 #include<stdlib.h>
 
-static void window_accessibility_test_file_init(
-	window_file*opened,window_device*windowdev,uint32_t id
+static void window_accessibility_test_client_init(
+	window_client*client,window_device*windowdev,uint32_t id
 ){
-	memzero(opened,sizeof(*opened));
-	opened->device=windowdev;
-	opened->window_id=id;
-	opened->has_window=true;
-	opened->listed=true;
-	spinlock_init(&opened->event_lock);
-	spinlock_init(&opened->mapping_lock);
-	opened->event_wait=wait_queue_initiator("window-accessibility-test");
+	window_client_init(client,windowdev);
+	client->window_id=id;
+	client->has_window=true;
+	client->listed=true;
 }
 
 void test_window_accessibility(void){
 	window_device windowdev={0};
-	window_file*application,*assistive;
+	window_client*application,*assistive;
 	struct window_accessibility_node*node;
 	char*owned_text=NULL;
 	struct window_event*event;
@@ -29,17 +25,17 @@ void test_window_accessibility(void){
 	if(unlikely(!application||!assistive)){
 		free(application);
 		free(assistive);
-		check(false,"accessibility test allocates its window files");
+		check(false,"accessibility test allocates its window clients");
 		return;
 	}
 	mutex_init(&windowdev.lock,"window-accessibility-test-device");
-	spinlock_init(&windowdev.files_lock);
+	spinlock_init(&windowdev.clients_lock);
 	windowdev.accessibility_generation=1;
-	window_accessibility_test_file_init(application,&windowdev,801);
-	window_accessibility_test_file_init(assistive,&windowdev,WINDOW_UAPI_ID_AUTO);
+	window_accessibility_test_client_init(application,&windowdev,801);
+	window_accessibility_test_client_init(assistive,&windowdev,WINDOW_UAPI_ID_AUTO);
 	application->next=assistive;
-	windowdev.files=application;
-	windowdev.open_count=2;
+	windowdev.clients=application;
+	windowdev.client_count=2;
 	windowdev.accessibility_owner=assistive;
 	assistive->accessibility_owner=true;
 	if((node=malloc(sizeof(*node)))){

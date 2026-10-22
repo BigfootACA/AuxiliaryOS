@@ -476,9 +476,15 @@ static bool not_there(const struct stat*st,bool exists){(void)st;return !exists;
 static bool is_char(const struct stat*st,bool exists){return exists&&S_ISCHR(st->st_mode);}
 static bool is_dir(const struct stat*st,bool exists){return exists&&S_ISDIR(st->st_mode);}
 
+static bool bus_objects_there(char**paths){
+	for(size_t i=0;paths&&paths[i];i++)if(!bus_object_exists(paths[i]))return false;
+	return true;
+}
+
 static bool conditions_hold(unit*u){
 	return path_check(u->cond_path_exists,is_there)&&path_check(u->cond_path_not_exists,not_there)&&
-		path_check(u->cond_char_device,is_char)&&path_check(u->cond_directory,is_dir);
+		path_check(u->cond_char_device,is_char)&&path_check(u->cond_directory,is_dir)&&
+		bus_objects_there(u->cond_bus_object);
 }
 
 // what a required unit's state means to one waiting for it: 1 up, 0 wait, -1 never
@@ -848,6 +854,7 @@ static void free_definition(unit*u){
 	strv_free(u->cond_path_not_exists);
 	strv_free(u->cond_char_device);
 	strv_free(u->cond_directory);
+	strv_free(u->cond_bus_object);
 	strv_free(u->install_wanted_by);
 	strv_free(u->install_required_by);
 }
@@ -894,6 +901,7 @@ void unit_apply_pending(unit*u){
 	u->cond_path_not_exists=fresh->cond_path_not_exists;
 	u->cond_char_device=fresh->cond_char_device;
 	u->cond_directory=fresh->cond_directory;
+	u->cond_bus_object=fresh->cond_bus_object;
 	u->condition_retry=fresh->condition_retry;
 	u->install_wanted_by=fresh->install_wanted_by;
 	u->install_required_by=fresh->install_required_by;

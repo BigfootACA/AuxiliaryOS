@@ -252,22 +252,13 @@ int shell_lock_open(
 	shell_lock*lock,unsigned output,uint32_t dpi,shell_prefs*prefs
 ){
 	struct aux_lv_window_create options;
-	struct window_ioctl_caps caps;
-	gui_window_client probe;
+	gui_window_caps caps;
 	if(!lock||!prefs){errno=EINVAL;return -1;}
 	memset(lock,0,sizeof(*lock));
 	lock->output=output;
 	lock->dpi=dpi?dpi:SHELL_PREFS_DPI_DEFAULT;
 	lock->prefs=prefs;
-	gui_window_client_init(&probe);
-	if(gui_window_client_open(&probe,output,true)<0)return -1;
-	if(gui_window_client_get_caps(&probe,&caps)<0){
-		int saved=errno;
-		(void)gui_window_client_close(&probe);
-		errno=saved;
-		return -1;
-	}
-	(void)gui_window_client_close(&probe);
+	if(gui_window_output_caps(output,&caps)<0)return -1;
 	options=(struct aux_lv_window_create){
 		.output=output,
 		.width=caps.width,

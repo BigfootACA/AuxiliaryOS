@@ -2,6 +2,7 @@
 
 #include"wm-private.h"
 #include<gui/activity.h>
+#include<gui/bus.h>
 #include<gui/lvgl-fonts.h>
 #include<gui/lvgl-material.h>
 #include<gui/session.h>
@@ -169,7 +170,7 @@ static int wm_cycle_frame(wm_state*state,const wm_frame*current){
 static int wm_desktop_list(
 	wm_state*state,uint32_t*ids,unsigned capacity,unsigned*count,unsigned*active
 ){
-	struct window_ioctl_desktop desktop;
+	gui_window_desktop desktop;
 	unsigned found=0,current=0;
 	for(unsigned probe=0;found<capacity;probe++){
 		if(gui_window_client_desktop_get_index(
@@ -299,7 +300,7 @@ static bool wm_is_frame_window(const wm_state*state,uint32_t id){
 	return false;
 }
 
-static bool wm_is_shell_chrome(const struct window_ioctl_window*window){
+static bool wm_is_shell_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return !strcmp(window->title,"Desktop Shell")||
 		!strcmp(window->title,"Notifications")||
@@ -314,7 +315,7 @@ static bool wm_is_shell_chrome(const struct window_ioctl_window*window){
 		!strcmp(window->title,"Pointer Cursor");
 }
 
-static bool wm_is_global_chrome(const struct window_ioctl_window*window){
+static bool wm_is_global_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return !strcmp(window->title,"Desktop Shell")||
 		!strcmp(window->title,"Notifications")||
@@ -329,7 +330,7 @@ static bool wm_is_global_chrome(const struct window_ioctl_window*window){
 }
 
 static bool wm_is_desktop_shell_surface(
-	const wm_state*state,const struct window_ioctl_window*window
+	const wm_state*state,const gui_window_manager_window*window
 ){
 	return state&&window&&!strcmp(window->title,"Desktop Shell")&&
 		window->x==0&&window->y==0&&window->width==state->output_width&&
@@ -380,9 +381,9 @@ void wm_state_apply_layout(wm_state*state){
 }
 
 static bool wm_should_decorate(
-	const wm_state*state,const struct window_ioctl_window*window
+	const wm_state*state,const gui_window_manager_window*window
 ){
-	struct window_ioctl_window minimum;
+	gui_window_manager_window minimum;
 	if(!window||(window->flags&WINDOW_STATE_MANAGER))return false;
 	if(wm_is_frame_window(state,window->id))return false;
 	if(wm_is_shell_chrome(window))return false;
@@ -395,7 +396,7 @@ static bool wm_should_decorate(
 }
 
 static int wm_apply_mobile_inset(
-	wm_state*state,const struct window_ioctl_window*window
+	wm_state*state,const gui_window_manager_window*window
 ){
 	uint32_t bottom,width,height,max_h;
 	int64_t x,y;
@@ -438,8 +439,8 @@ static int wm_apply_mobile_inset(
 }
 
 static int wm_show_desktop(wm_state*state){
-	struct window_ioctl_manager status;
-	struct window_ioctl_window window;
+	gui_window_manager_status status;
+	gui_window_manager_window window;
 	wm_frame*frame;
 	if(state->locked)return 0;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
@@ -459,7 +460,7 @@ static int wm_show_desktop(wm_state*state){
 }
 
 static int wm_inject_key(wm_state*state,uint32_t keycode,bool pressed){
-	struct window_ioctl_manager status;
+	gui_window_manager_status status;
 	uint32_t id=state->ime_target?state->ime_target:state->shell_window_id;
 	if(!id){
 		if(gui_window_client_manager_status(&state->manager,&status)<0)return -1;
@@ -554,7 +555,7 @@ static void wm_frame_drag_event(lv_event_t*event){
 		return;
 	}
 	if(code==LV_EVENT_PRESSED){
-		struct window_ioctl_manager status;
+		gui_window_manager_status status;
 		if(frame->pressing)return;
 		frame_width=wm_frame_outer_width(frame);
 		/*
@@ -1001,12 +1002,12 @@ static int wm_build_chrome(wm_state*state,wm_frame*frame){
 }
 
 static int wm_sync_client_into_frame(
-	wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
+	wm_state*state,wm_frame*frame,const gui_window_manager_window*client
 ){
 	wm_frame_geometry target;
 	int64_t fx,fy;
 	uint32_t fw,fh;
-	struct window_ioctl_window frame_info;
+	gui_window_manager_window frame_info;
 	int r;
 	bool have_frame=false;
 	if(!client){errno=EINVAL;return -1;}
@@ -1215,8 +1216,8 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
  * walked afresh whenever its generation moves underneath.
  */
 static wm_frame*wm_focus_successor(wm_state*state){
-	struct window_ioctl_manager status;
-	struct window_ioctl_window window;
+	gui_window_manager_status status;
+	gui_window_manager_window window;
 	uint32_t ids[WM_DESKTOP_LIST_MAX];
 	unsigned count=0,active=0;
 	if(wm_desktop_list(state,ids,WM_DESKTOP_LIST_MAX,&count,&active)<0||!count)return NULL;
@@ -1249,7 +1250,7 @@ static wm_frame*wm_focus_successor(wm_state*state){
 }
 
 static void wm_raise_if_focus_changed(wm_state*state){
-	struct window_ioctl_manager status;
+	gui_window_manager_status status;
 	wm_frame*focused=NULL;
 	uint32_t focus_id=0;
 	bool transferred=false;
@@ -1330,7 +1331,7 @@ static void wm_activate_new_frame(wm_state*state,wm_frame*frame){
 }
 
 static int wm_create_frame(
-	wm_state*state,const struct window_ioctl_window*client
+	wm_state*state,const gui_window_manager_window*client
 ){
 	wm_frame*frame=NULL;
 	wm_frame_geometry target;
@@ -1428,7 +1429,7 @@ static int wm_create_frame(
 	 * first frame before showing itself is activated when it shows.
 	 */
 	{
-		struct window_ioctl_desktop active;
+		gui_window_desktop active;
 		bool on_active=true;
 		if(state->manager.caps.features&WINDOW_FEATURE_DESKTOPS){
 			on_active=gui_window_client_desktop_get(
@@ -1442,7 +1443,7 @@ static int wm_create_frame(
 }
 
 static int wm_update_frame(
-	wm_state*state,const struct window_ioctl_window*client
+	wm_state*state,const gui_window_manager_window*client
 ){
 	wm_frame*frame=wm_find_client(state,client->id);
 	bool resized,border_changed,title_changed,was_maximized,maximized_changed;
@@ -1505,15 +1506,15 @@ static int wm_remove_client(wm_state*state,uint32_t client_id){
 }
 
 static int wm_sync_global_chrome(
-	wm_state*state,struct window_ioctl_window*windows,uint32_t count
+	wm_state*state,gui_window_manager_window*windows,uint32_t count
 ){
-	struct window_ioctl_desktop active;
+	gui_window_desktop active;
 	if(!(state->manager.caps.features&WINDOW_FEATURE_DESKTOPS))return 0;
 	if(gui_window_client_desktop_get(
 		&state->manager,WINDOW_UAPI_DESKTOP_ACTIVE,&active
 	)<0)return -1;
 	for(uint32_t index=0;index<count;index++){
-		struct window_ioctl_window*window=&windows[index];
+		gui_window_manager_window*window=&windows[index];
 		if(!wm_is_global_chrome(window)||window->desktop_id==active.id)continue;
 		if(wm_manager_set_desktop(state,window->id,active.id)<0)return -1;
 		window->desktop_id=active.id;
@@ -1522,8 +1523,8 @@ static int wm_sync_global_chrome(
 }
 
 static int wm_sync_all(wm_state*state){
-	struct window_ioctl_manager before,after;
-	struct window_ioctl_window*windows;
+	gui_window_manager_status before,after;
+	gui_window_manager_window*windows;
 	uint32_t apps_launcher_id,count,shell_window_id;
 	for(unsigned attempt=0;attempt<8;attempt++){
 		bool stale=false;
@@ -1598,7 +1599,7 @@ static int wm_sync_all(wm_state*state){
 		 * framed client (Terminal) fail open with EAGAIN forever.
 		 */
 		for(uint32_t index=0;index<count;index++){
-			struct window_ioctl_window*window=&windows[index];
+			gui_window_manager_window*window=&windows[index];
 			if(wm_should_decorate(state,window)){
 				if(wm_update_frame(state,window)<0&&errno!=EBUSY&&errno!=EAGAIN){
 					free(windows);
@@ -1628,7 +1629,7 @@ static int wm_sync_all(wm_state*state){
 }
 
 static int wm_handle_manager_event(wm_state*state,const struct window_event*event){
-	struct window_ioctl_window window;
+	gui_window_manager_window window;
 	if((state->cursor_id&&event->window_id==state->cursor_id)||
 		(state->resize_preview_id&&event->window_id==state->resize_preview_id)){
 		if(event->manager.generation)
@@ -1754,8 +1755,8 @@ static int32_t wm_bus_reply_pixels(
 
 static int32_t wm_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
 	wm_state*state=userdata;
-	struct window_ioctl_manager status;
-	struct window_ioctl_window window;
+	gui_window_manager_status status;
+	gui_window_manager_window window;
 	ipcbus_writer writer;
 	(void)bus,(void)message;
 	if(gui_window_client_manager_status(&state->manager,&status)<0)return wm_bus_error(call,errno);
@@ -2219,7 +2220,7 @@ static void wm_cursor_move(wm_state*state,int64_t x,int64_t y){
 }
 
 static void wm_cursor_sync(wm_state*state){
-	struct window_ioctl_manager status;
+	gui_window_manager_status status;
 	bool shown;
 	if(!state||!state->cursor_window||!state->cursor_id)return;
 	if(state->cursor_restack_pending&&wm_restack_cursor(state)==0&&
@@ -2236,8 +2237,8 @@ static void wm_cursor_sync(wm_state*state){
 int wm_state_open(
 	wm_state*state,unsigned output,const char*bus_path,bool once
 ){
-	struct window_ioctl_manager manager;
-	struct window_ioctl_caps caps;
+	gui_window_manager_status manager;
+	gui_window_caps caps;
 	int saved,length;
 	if(!state||output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(state,0,sizeof(*state));
@@ -2249,7 +2250,7 @@ int wm_state_open(
 	if(length<0||(size_t)length>=sizeof(state->bus_path)){errno=ENAMETOOLONG;return -1;}
 	if(aux_lv_init()<0)return -1;
 	gui_window_client_init(&state->manager);
-	if(gui_window_client_open(&state->manager,output,true)<0)goto fail;
+	if(gui_window_client_open(&state->manager,output)<0)goto fail;
 	if(gui_window_client_get_caps(&state->manager,&caps)<0)goto fail;
 	if(!(caps.features&WINDOW_FEATURE_MANAGER)){errno=ENOTSUP;goto fail;}
 	state->output_width=caps.width;
@@ -2305,65 +2306,42 @@ int wm_state_poll_timeout(const wm_state*state,int timeout_ms){
 }
 
 int wm_state_step(wm_state*state,int timeout_ms){
-	struct pollfd*fds;
-	size_t capacity;
+	struct pollfd fds[2];
 	nfds_t count=0;
 	struct window_event event;
 	int ready,result=0;
 	uint64_t started;
 	unsigned manager_events=0;
 	struct window_event manager_event={0};
-	size_t frame_poll_index;
-	bool bus_readable=false;
+	bool bus_readable=false,pending;
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	started=wm_now_ms();
-	if(state->frame_count>SIZE_MAX-2U){
-		errno=EOVERFLOW;
-		return -1;
-	}
-	capacity=2U+state->frame_count;
-	if(capacity>SIZE_MAX/sizeof(*fds)){
-		errno=EOVERFLOW;
-		return -1;
-	}
-	if(capacity>(size_t)((nfds_t)-1)){
-		errno=EOVERFLOW;
-		return -1;
-	}
-	fds=calloc(capacity,sizeof(*fds));
-	if(!fds)return -1;
-	fds[count++]=(struct pollfd){.fd=state->manager.fd,.events=POLLIN};
+	/* Every window's events come on the process's bus; the calls the manager serves, on its own. */
+	fds[count++]=(struct pollfd){.fd=gui_window_client_poll_fd(&state->manager),.events=POLLIN};
 	if(state->bus>=0)
 		fds[count++]=(struct pollfd){.fd=state->bus,.events=POLLIN};
-	for(size_t index=0;index<state->frame_count;index++){
+	/* Events dispatched already wait in their window's queue, where polling does not see them. */
+	pending=gui_window_client_has_events(&state->manager);
+	for(size_t index=0;index<state->frame_count&&!pending;index++){
 		wm_frame*frame=state->frames[index];
-		if(!frame||!frame->alive||!frame->window)continue;
-		fds[count++]=(struct pollfd){
-			.fd=aux_lv_window_client(frame->window)->fd,.events=POLLIN
-		};
+		if(frame&&frame->alive&&frame->window&&
+			gui_window_client_has_events(aux_lv_window_client(frame->window)))pending=true;
 	}
-	ready=poll(fds,count,wm_state_poll_timeout(state,timeout_ms));
-	if(ready<0){
-		free(fds);
-		return -1;
-	}
+	ready=poll(fds,count,pending?0:wm_state_poll_timeout(state,timeout_ms));
+	if(ready<0)return -1;
 	if(state->bus>=0&&(fds[1].revents&POLLIN))bus_readable=true;
+	if(fds[0].fd>=0&&fds[0].revents&POLLIN&&gui_bus_dispatch()<0&&errno!=EINTR)return -1;
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array
-	 * below, so a replacement never inherits the old window's poll result.
+	 * below, so a replacement never inherits the old window's readiness.
 	 */
-	frame_poll_index=1U+(state->bus>=0?1U:0U);
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		if(!frame)continue;
-		frame->input_ready=false;
-		if(!frame->alive||!frame->window)continue;
-		if(fds[frame_poll_index].revents&(POLLIN|POLLERR|POLLHUP|POLLNVAL))
-			frame->input_ready=true;
-		frame_poll_index++;
+		frame->input_ready=frame->alive&&frame->window&&
+			gui_window_client_has_events(aux_lv_window_client(frame->window));
 	}
-	free(fds);
 	{
 		unsigned drained=0;
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){

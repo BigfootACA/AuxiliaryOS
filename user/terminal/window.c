@@ -28,7 +28,7 @@ static gui_pixel_format terminal_canvas_format(uint32_t format){
 }
 
 static int terminal_canvas_init(terminal_app*app){
-	struct window_ioctl_info info;
+	gui_window_info info;
 	gui_pixel_format format;
 	if(gui_window_client_get_info(&app->window,&info)<0)return -1;
 	format=terminal_canvas_format(info.format);
@@ -65,7 +65,7 @@ static int terminal_window_setup(terminal_app*app){
 	gui_window_create_options options;
 	uint64_t requested_width,requested_height;
 	uint32_t format;
-	if(gui_window_client_open(&app->window,app->output,true)<0)return -1;
+	if(gui_window_client_open(&app->window,app->output)<0)return -1;
 	if((app->window.caps.features&(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
 		WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT))!=
 		(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
@@ -107,7 +107,7 @@ static int terminal_window_setup(terminal_app*app){
 
 int terminal_app_configure_window(terminal_app*app,bool remap){
 	size_t columns,rows;
-	struct window_ioctl_info info;
+	gui_window_info info;
 	if(!app||!app->window_alive){errno=EINVAL;return -1;}
 	if(gui_window_client_get_info(&app->window,&info)<0)return -1;
 	if(remap&&gui_window_client_remap(&app->window)<0)return -1;
@@ -503,11 +503,13 @@ int terminal_app_step(terminal_app*app,int timeout_ms){
 		if(app->window.mapping_stale)return 1;
 	}
 	if(app->input_offset<app->input_length)pty_events|=POLLOUT;
-	fds[0]=(struct pollfd){.fd=app->window.fd,.events=POLLIN};
+	fds[0]=(struct pollfd){.fd=gui_window_client_poll_fd(&app->window),.events=POLLIN};
 	fds[1]=(struct pollfd){.fd=app->pty_fd,.events=pty_events};
+	/* Events dispatched already wait in the window's queue, which polling does not see. */
+	if(gui_window_client_has_events(&app->window))timeout_ms=0;
 	result=app->backend->poll(app->backend_opaque,fds,2,timeout_ms);
 	if(result<0){if(errno==EINTR)return 1;return -1;}
-	if(fds[0].revents&(POLLIN|POLLERR|POLLHUP|POLLNVAL)){
+	if((fds[0].revents&(POLLIN|POLLERR|POLLHUP|POLLNVAL))||gui_window_client_has_events(&app->window)){
 		int drained=terminal_drain_window(app);
 		if(drained<0&&errno!=EAGAIN)return -1;
 		if(!drained&&(fds[0].revents&(POLLERR|POLLHUP|POLLNVAL)))

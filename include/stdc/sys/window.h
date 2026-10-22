@@ -9,7 +9,6 @@
 #define _SYS_WINDOW_H
 
 #include<linux/types.h>
-#include<sys/ioctl.h>
 
 #define WINDOW_ABI_VERSION 2U
 #define WINDOW_OUTPUT_INDEX_MAX UINT32_C(0xfffffffe)
@@ -65,9 +64,6 @@ enum window_pixel_format{
 #define WINDOW_RESTACK_RAISE 1U
 #define WINDOW_RESTACK_LOWER 2U
 
-#define WINDOW_DAMAGE_FULL UINT32_C(0x00000001)
-#define WINDOW_PRESENT_UPLOAD_FULL UINT32_C(0x00000001)
-
 #define WINDOW_EVENT_CONFIGURE 1U
 #define WINDOW_EVENT_FRAME     2U
 #define WINDOW_EVENT_DESTROYED 3U
@@ -111,30 +107,9 @@ enum window_pixel_format{
 
 #define WINDOW_QUERY_BY_ID UINT32_C(0x00000001)
 
-#define WINDOW_DESKTOP_QUERY_BY_INDEX UINT32_C(0x00000001)
-
 #define WINDOW_STATE_VISIBLE UINT32_C(0x00000001)
 #define WINDOW_STATE_FOCUSED UINT32_C(0x00000002)
 #define WINDOW_STATE_MANAGER UINT32_C(0x00000004)
-
-#define WINDOW_MANAGER_ACTIVATE    1U
-#define WINDOW_MANAGER_MOVE        2U
-#define WINDOW_MANAGER_RESIZE      3U
-#define WINDOW_MANAGER_SET_DESKTOP 4U
-#define WINDOW_MANAGER_RAISE       5U
-#define WINDOW_MANAGER_LOWER       6U
-#define WINDOW_MANAGER_SET_VISIBLE 7U
-#define WINDOW_MANAGER_CLOSE       8U
-#define WINDOW_MANAGER_INJECT_KEY  9U
-#define WINDOW_MANAGER_SET_BORDER 10U
-
-/*
- * Hold this move's damage back so the paired move of a framed window composes
- * both rectangles at once instead of showing the titlebar ahead of the client.
- */
-#define WINDOW_MANAGER_MOVE_DEFER UINT32_C(0x00000001)
-
-#define WINDOW_MANAGER_ACTIVATE_DESKTOP UINT32_C(0x00000001)
 
 #define WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH  512U
 #define WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT 512U
@@ -146,7 +121,6 @@ enum window_pixel_format{
 #define WINDOW_CLIPBOARD_FORMAT_UTF8 1U
 
 #define WINDOW_CLIPBOARD_STATUS_OWNED UINT32_C(0x00000001)
-#define WINDOW_CLIPBOARD_READ_TRUNCATE UINT32_C(0x00000001)
 
 #define WINDOW_ACCESSIBILITY_OWNER_CLAIMED UINT32_C(0x00000001)
 #define WINDOW_ACCESSIBILITY_QUERY_BY_ID   UINT32_C(0x00000001)
@@ -213,269 +187,9 @@ enum window_accessibility_action{
 #define WINDOW_INPUT_REGION_BORDER_TOP    UINT32_C(0x00000008)
 #define WINDOW_INPUT_REGION_BORDER_BOTTOM UINT32_C(0x00000010)
 
-struct window_ioctl_caps{
-	__u32 version;
-	__u32 features;
-	__u32 output_index;
-	__u32 supported_formats;
-	__u32 width;
-	__u32 height;
-	__u32 preferred_format;
-	__u32 reserved0;
-	__aligned_u64 output_generation;
-	/* Valid with WINDOW_FEATURE_PHYSICAL_SIZE: active area and pixel density. */
-	__u32 width_mm;
-	__u32 height_mm;
-	__u32 dpi_x;
-	__u32 dpi_y;
-	__u64 reserved[1];
-};
-
-struct window_ioctl_create{
-	__u32 version;
-	__u32 flags;
-	__u32 id;
-	__u32 desktop_id;
-	__aligned_s64 x;
-	__aligned_s64 y;
-	__u32 width;
-	__u32 height;
-	__u32 border_width;
-	__u32 format;
-	__u32 border_argb;
-	__u32 opacity;
-	__aligned_u64 cookie;
-};
-
-struct window_ioctl_info{
-	__u32 version;
-	__u32 flags;
-	__u32 id;
-	__u32 desktop_id;
-	__aligned_s64 x;
-	__aligned_s64 y;
-	__u32 width;
-	__u32 height;
-	__u32 frame_width;
-	__u32 frame_height;
-	__u32 border_width;
-	__u32 format;
-	__u32 border_argb;
-	__u32 opacity;
-	__s32 z;
-	__u32 reserved0;
-	__aligned_u64 stride;
-	__aligned_u64 buffer_size;
-	__aligned_u64 map_size;
-	__aligned_u64 generation;
-	__aligned_u64 frame;
-};
-
-struct window_ioctl_position{
-	__u32 version;
-	__u32 reserved0;
-	__aligned_s64 x;
-	__aligned_s64 y;
-	__aligned_u64 cookie;
-};
-
-struct window_ioctl_resize{
-	__u32 version;
-	__u32 flags;
-	__u32 width;
-	__u32 height;
-	__aligned_u64 cookie;
-	__u64 reserved0;
-};
-
-struct window_ioctl_border{
-	__u32 version;
-	__u32 width;
-	__u32 argb;
-	__u32 reserved0;
-	__aligned_u64 cookie;
-};
-
-struct window_ioctl_value{
-	__u32 version;
-	__u32 value;
-	__aligned_u64 cookie;
-};
-
-struct window_ioctl_damage{
-	__u32 version;
-	__u32 flags;
-	__u32 x;
-	__u32 y;
-	__u32 width;
-	__u32 height;
-	__aligned_u64 cookie;
-};
-
-struct window_ioctl_present{
-	__u32 version;
-	__u32 flags;
-	__aligned_u64 cookie;
-	__aligned_u64 frame;
-};
-
-#define WINDOW_BLIT2D_FILL_FULL UINT32_C(0x00000001)
 #define WINDOW_BLIT2D_ENGINE_NAME_MAX 32U
-#define WINDOW_BLIT2D_ENGINE_AVAILABLE UINT32_C(0x00000001)
 
-struct window_ioctl_blit2d{
-	__u32 version;
-	__u32 flags;
-	__u32 x;
-	__u32 y;
-	__u32 width;
-	__u32 height;
-	__u32 argb;
-	__u32 reserved0;
-	__aligned_u64 cookie;
-	__u32 reserved1;
-	__u32 reserved2;
-};
-
-struct window_ioctl_blit2d_status{
-	__u32 version;
-	__u32 flags;
-	char engine[WINDOW_BLIT2D_ENGINE_NAME_MAX];
-	__u32 reserved0;
-	__u32 reserved1;
-};
-
-struct window_ioctl_desktop{
-	__u32 version;
-	__u32 flags;
-	__u32 id;
-	__u32 window_count;
-	__aligned_u64 generation;
-	__u32 active;
-	__u32 reserved0;
-};
-
-struct window_ioctl_title{
-	__u32 version;
-	__u32 flags;
-	char title[WINDOW_TITLE_MAX];
-};
-
-struct window_ioctl_manager{
-	__u32 version;
-	__u32 flags;
-	__aligned_u64 generation;
-	__u32 window_count;
-	__u32 focused_id;
-	__u64 reserved0;
-	__aligned_s64 pointer_x;
-	__aligned_s64 pointer_y;
-};
-
-struct window_ioctl_window{
-	__u32 version;
-	__u32 flags;
-	__u32 index;
-	__u32 id;
-	__u32 desktop_id;
-	__s32 owner_pid;
-	__u32 width;
-	__u32 height;
-	__aligned_s64 x;
-	__aligned_s64 y;
-	__s32 z;
-	__u32 border_width;
-	__u32 format;
-	__u32 opacity;
-	__aligned_u64 generation;
-	__aligned_u64 frame;
-	char title[WINDOW_TITLE_MAX];
-};
-
-struct window_ioctl_manager_action{
-	__u32 version;
-	__u32 action;
-	__u32 id;
-	__u32 value;
-	__aligned_s64 x;
-	__aligned_s64 y;
-	__u32 width;
-	__u32 height;
-	__aligned_u64 cookie;
-	__u64 reserved[2];
-};
-
-struct window_ioctl_manager_snapshot{
-	__u32 version;
-	__u32 flags;
-	__u32 id;
-	__u32 format;
-	__u32 width;
-	__u32 height;
-	__u32 stride;
-	__u32 reserved0;
-	__aligned_u64 data;
-	__aligned_u64 capacity;
-	__aligned_u64 copied;
-	__aligned_u64 frame;
-	__aligned_u64 generation;
-	__aligned_u64 reserved[3];
-};
-
-/*
- * The whole output as it is shown, at its own size. With data 0 only width,
- * height and stride are filled in so the caller can size its buffer; when the
- * mode changes before the copy the call fails with ESTALE.
- */
-struct window_ioctl_manager_capture{
-	__u32 version;
-	__u32 flags;
-	__u32 format;
-	__u32 width;
-	__u32 height;
-	__u32 stride;
-	__aligned_u64 data;
-	__aligned_u64 capacity;
-	__aligned_u64 copied;
-	__aligned_u64 reserved[4];
-};
-
-struct window_ioctl_clipboard_set{
-	__u32 version;
-	__u32 flags;
-	__u32 selection;
-	__u32 format;
-	__aligned_u64 data;
-	__aligned_u64 length;
-	__aligned_u64 generation;
-	__aligned_u64 reserved[3];
-};
-
-struct window_ioctl_clipboard_status{
-	__u32 version;
-	__u32 flags;
-	__u32 selection;
-	__u32 format;
-	__aligned_u64 generation;
-	__aligned_u64 length;
-	__u32 owner_window_id;
-	__s32 owner_pid;
-	__aligned_u64 reserved[3];
-};
-
-struct window_ioctl_clipboard_read{
-	__u32 version;
-	__u32 flags;
-	__u32 selection;
-	__u32 format;
-	__aligned_u64 generation;
-	__aligned_u64 data;
-	__aligned_u64 capacity;
-	__aligned_u64 length;
-	__aligned_u64 copied;
-	__aligned_u64 reserved[2];
-};
-
+/* An element of an accessibility tree as the output keeps it; its strings are spans of the tree's text. */
 struct window_accessibility_node{
 	__aligned_u64 id;
 	__aligned_u64 parent_id;
@@ -498,68 +212,6 @@ struct window_accessibility_node{
 	__u32 description_offset;
 	__u32 description_length;
 	__u32 reserved[2];
-};
-
-struct window_ioctl_accessibility_set{
-	__u32 version;
-	__u32 flags;
-	__aligned_u64 nodes;
-	__u32 node_count;
-	__u32 reserved0;
-	__aligned_u64 text;
-	__aligned_u64 text_length;
-	__aligned_u64 generation;
-	__aligned_u64 reserved[2];
-};
-
-struct window_ioctl_accessibility_owner{
-	__u32 version;
-	__u32 flags;
-	__aligned_u64 generation;
-	__u32 window_count;
-	__u32 reserved0;
-	__aligned_u64 reserved[3];
-};
-
-struct window_ioctl_accessibility_window{
-	__u32 version;
-	__u32 flags;
-	__u32 index;
-	__u32 id;
-	__s32 owner_pid;
-	__u32 reserved0;
-	__aligned_u64 generation;
-	__aligned_u64 snapshot_generation;
-	__aligned_u64 node_count;
-	__aligned_u64 text_length;
-	__aligned_u64 reserved1;
-};
-
-struct window_ioctl_accessibility_read{
-	__u32 version;
-	__u32 flags;
-	__u32 id;
-	__u32 reserved0;
-	__aligned_u64 generation;
-	__aligned_u64 nodes;
-	__aligned_u64 node_capacity;
-	__aligned_u64 node_count;
-	__aligned_u64 text;
-	__aligned_u64 text_capacity;
-	__aligned_u64 text_length;
-	__aligned_u64 reserved[3];
-};
-
-struct window_ioctl_accessibility_action{
-	__u32 version;
-	__u32 flags;
-	__u32 id;
-	__u32 action;
-	__aligned_u64 generation;
-	__aligned_u64 node_id;
-	__aligned_s64 value;
-	__aligned_u64 cookie;
-	__aligned_u64 reserved[2];
 };
 
 struct window_event_input{
@@ -657,55 +309,5 @@ struct window_event{
 #define WINDOW_BOOT_LOGO_EXIT 0x1U
 #define WINDOW_BOOT_LOGO_DONE 0x2U
 #define WINDOW_BOOT_LOGO_REVEAL 0x4U
-
-struct window_ioctl_boot_logo{
-	__u32 version;
-	__u32 flags;
-	__aligned_s64 x;
-	__aligned_s64 y;
-	__u32 size;
-	__u32 reserved;
-};
-
-#define WINDOW_IOC_MAGIC 'W'
-
-#define WINDOW_IOC_GET_CAPS        _IOR(WINDOW_IOC_MAGIC,0x00,struct window_ioctl_caps)
-#define WINDOW_IOC_CREATE          _IOWR(WINDOW_IOC_MAGIC,0x01,struct window_ioctl_create)
-#define WINDOW_IOC_DESTROY         _IO(WINDOW_IOC_MAGIC,0x02)
-#define WINDOW_IOC_GET_INFO        _IOR(WINDOW_IOC_MAGIC,0x03,struct window_ioctl_info)
-#define WINDOW_IOC_MOVE            _IOW(WINDOW_IOC_MAGIC,0x04,struct window_ioctl_position)
-#define WINDOW_IOC_RESIZE          _IOWR(WINDOW_IOC_MAGIC,0x05,struct window_ioctl_resize)
-#define WINDOW_IOC_SET_BORDER      _IOW(WINDOW_IOC_MAGIC,0x06,struct window_ioctl_border)
-#define WINDOW_IOC_SET_VISIBLE     _IOW(WINDOW_IOC_MAGIC,0x07,struct window_ioctl_value)
-#define WINDOW_IOC_SET_OPACITY     _IOW(WINDOW_IOC_MAGIC,0x08,struct window_ioctl_value)
-#define WINDOW_IOC_RESTACK         _IOW(WINDOW_IOC_MAGIC,0x09,struct window_ioctl_value)
-#define WINDOW_IOC_DAMAGE          _IOW(WINDOW_IOC_MAGIC,0x0a,struct window_ioctl_damage)
-#define WINDOW_IOC_PRESENT         _IOWR(WINDOW_IOC_MAGIC,0x0b,struct window_ioctl_present)
-#define WINDOW_IOC_DESKTOP_CREATE  _IOWR(WINDOW_IOC_MAGIC,0x10,struct window_ioctl_desktop)
-#define WINDOW_IOC_DESKTOP_DESTROY _IOW(WINDOW_IOC_MAGIC,0x11,struct window_ioctl_desktop)
-#define WINDOW_IOC_DESKTOP_GET     _IOWR(WINDOW_IOC_MAGIC,0x12,struct window_ioctl_desktop)
-#define WINDOW_IOC_DESKTOP_ACTIVATE _IOW(WINDOW_IOC_MAGIC,0x13,struct window_ioctl_desktop)
-#define WINDOW_IOC_SET_DESKTOP     _IOW(WINDOW_IOC_MAGIC,0x14,struct window_ioctl_desktop)
-#define WINDOW_IOC_SET_TITLE       _IOW(WINDOW_IOC_MAGIC,0x15,struct window_ioctl_title)
-#define WINDOW_IOC_MANAGER_CLAIM   _IOWR(WINDOW_IOC_MAGIC,0x20,struct window_ioctl_manager)
-#define WINDOW_IOC_MANAGER_RELEASE _IOW(WINDOW_IOC_MAGIC,0x21,struct window_ioctl_manager)
-#define WINDOW_IOC_MANAGER_STATUS  _IOR(WINDOW_IOC_MAGIC,0x22,struct window_ioctl_manager)
-#define WINDOW_IOC_MANAGER_WINDOW  _IOWR(WINDOW_IOC_MAGIC,0x23,struct window_ioctl_window)
-#define WINDOW_IOC_MANAGER_ACTION  _IOW(WINDOW_IOC_MAGIC,0x24,struct window_ioctl_manager_action)
-#define WINDOW_IOC_MANAGER_SNAPSHOT _IOWR(WINDOW_IOC_MAGIC,0x25,struct window_ioctl_manager_snapshot)
-#define WINDOW_IOC_MANAGER_CAPTURE _IOWR(WINDOW_IOC_MAGIC,0x26,struct window_ioctl_manager_capture)
-#define WINDOW_IOC_CLIPBOARD_SET   _IOWR(WINDOW_IOC_MAGIC,0x30,struct window_ioctl_clipboard_set)
-#define WINDOW_IOC_CLIPBOARD_QUERY _IOWR(WINDOW_IOC_MAGIC,0x31,struct window_ioctl_clipboard_status)
-#define WINDOW_IOC_CLIPBOARD_READ  _IOWR(WINDOW_IOC_MAGIC,0x32,struct window_ioctl_clipboard_read)
-#define WINDOW_IOC_ACCESSIBILITY_SET _IOWR(WINDOW_IOC_MAGIC,0x40,struct window_ioctl_accessibility_set)
-#define WINDOW_IOC_ACCESSIBILITY_CLAIM _IOWR(WINDOW_IOC_MAGIC,0x41,struct window_ioctl_accessibility_owner)
-#define WINDOW_IOC_ACCESSIBILITY_RELEASE _IOW(WINDOW_IOC_MAGIC,0x42,struct window_ioctl_accessibility_owner)
-#define WINDOW_IOC_ACCESSIBILITY_STATUS _IOR(WINDOW_IOC_MAGIC,0x43,struct window_ioctl_accessibility_owner)
-#define WINDOW_IOC_ACCESSIBILITY_WINDOW _IOWR(WINDOW_IOC_MAGIC,0x44,struct window_ioctl_accessibility_window)
-#define WINDOW_IOC_ACCESSIBILITY_READ _IOWR(WINDOW_IOC_MAGIC,0x45,struct window_ioctl_accessibility_read)
-#define WINDOW_IOC_ACCESSIBILITY_ACTION _IOW(WINDOW_IOC_MAGIC,0x46,struct window_ioctl_accessibility_action)
-#define WINDOW_IOC_BLIT2D_FILL          _IOW(WINDOW_IOC_MAGIC,0x50,struct window_ioctl_blit2d)
-#define WINDOW_IOC_BLIT2D_STATUS        _IOR(WINDOW_IOC_MAGIC,0x51,struct window_ioctl_blit2d_status)
-#define WINDOW_IOC_BOOT_LOGO            _IOW(WINDOW_IOC_MAGIC,0x60,struct window_ioctl_boot_logo)
 
 #endif

@@ -74,7 +74,7 @@ void window_device_seat_event(
 	window_seat*seat,const window_seat_event*source,void*data
 ){
 	window_device*windowdev=data;
-	window_file*target=NULL,*manager=NULL;
+	window_client*target=NULL,*manager=NULL;
 	struct window_event event;
 	uintn_t flags;
 	(void)seat;
@@ -86,21 +86,21 @@ void window_device_seat_event(
 		);
 	event=window_device_translate_input(source);
 	if(unlikely(!event.type))return;
-	flags=spinlock_lock_irqsave(&windowdev->files_lock);
-	for(window_file*opened=windowdev->files;opened;opened=opened->next)
-		if(opened->has_window&&opened->window_id==event.window_id&&
-			window_file_event_get_locked(opened)){target=opened;break;}
+	flags=spinlock_lock_irqsave(&windowdev->clients_lock);
+	for(window_client*client=windowdev->clients;client;client=client->next)
+		if(client->has_window&&client->window_id==event.window_id&&
+			window_client_get_locked(client)){target=client;break;}
 	if(windowdev->manager&&windowdev->manager!=target&&windowdev->manager->manager&&
-		windowdev->manager->listed&&window_file_event_get_locked(windowdev->manager))
+		windowdev->manager->listed&&window_client_get_locked(windowdev->manager))
 		manager=windowdev->manager;
-	spinlock_unlock_irqrestore(&windowdev->files_lock,flags);
+	spinlock_unlock_irqrestore(&windowdev->clients_lock,flags);
 	if(target){
-		window_file_queue_event_data(target,&event);
-		window_file_event_put(target);
+		window_client_queue_event_data(target,&event);
+		window_client_put(target);
 	}
 	if(manager){
 		event.flags|=WINDOW_EVENT_GLOBAL;
-		window_file_queue_event_data(manager,&event);
-		window_file_event_put(manager);
+		window_client_queue_event_data(manager,&event);
+		window_client_put(manager);
 	}
 }

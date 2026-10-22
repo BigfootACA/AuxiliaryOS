@@ -11,6 +11,7 @@
 #include<gui/theme.h>
 #include<linux/input.h>
 #include<sys/window.h>
+#include<gui/window-client.h>
 
 #ifdef __cplusplus
 extern "C"{
@@ -252,7 +253,7 @@ extern int gui_desktop_shell_remove_task(gui_desktop_shell*shell,uint32_t id);
 extern int gui_desktop_shell_set_active_task(gui_desktop_shell*shell,uint32_t id);
 extern int gui_desktop_shell_close_task(gui_desktop_shell*shell,size_t index);
 extern int gui_desktop_shell_update_window(
-	gui_desktop_shell*shell,const struct window_ioctl_window*window
+	gui_desktop_shell*shell,const gui_window_manager_window*window
 );
 extern int gui_desktop_shell_remove_window(gui_desktop_shell*shell,uint32_t window_id);
 extern size_t gui_desktop_shell_remove_owner(gui_desktop_shell*shell,int32_t owner_pid);

@@ -538,7 +538,7 @@ static int system_monitor_draw_confirmation(system_monitor_app*app){
 }
 
 static bool system_monitor_mapping_changed(
-	const struct window_ioctl_info*mapped,const struct window_ioctl_info*current
+	const gui_window_info*mapped,const gui_window_info*current
 ){
 	return mapped->width!=current->width||mapped->height!=current->height||
 		mapped->format!=current->format||mapped->stride!=current->stride||
@@ -546,7 +546,7 @@ static bool system_monitor_mapping_changed(
 }
 
 int system_monitor_render(system_monitor_app*app){
-	struct window_ioctl_info info;
+	gui_window_info info;
 	gui_rect damage;
 	size_t visible_rows;
 	system_monitor_render_plan plan;

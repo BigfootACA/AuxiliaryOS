@@ -27,6 +27,7 @@ target-user += $(O)/user/terminal.stripped.elf
 
 # The canvas front end is what the selftest drives through its mock window.
 target-user-terminal-selftest += $(O)/user/terminal/tests/selftest.c.o
+target-user-terminal-selftest += $(O)/user/gui/tests/window-fake.c.o
 target-user-terminal-selftest += $(target-user-terminal-core)
 target-user-terminal-selftest += $(O)/user/terminal/window.c.o
 target-user-terminal-selftest += $(O)/user/gui/builtin.a

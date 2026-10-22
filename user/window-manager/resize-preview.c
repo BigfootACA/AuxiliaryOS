@@ -72,7 +72,7 @@ static int wm_preview_pixels(
 	wm_state*state,uint32_t**pixels,size_t*stride
 ){
 	gui_window_client*client;
-	const struct window_ioctl_info*info;
+	const gui_window_info*info;
 	size_t rows;
 	if(!state||!state->resize_preview_window||!pixels||!stride){
 		errno=EINVAL;

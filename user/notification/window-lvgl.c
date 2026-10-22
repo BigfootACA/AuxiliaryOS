@@ -21,7 +21,7 @@ static void notification_output_geometry(
 	uint32_t*width,uint32_t*height,int64_t*x,int64_t*y,size_t*visible
 ){
 	uint32_t available_height,maximum_cards,desired_height;
-	struct window_ioctl_caps caps;
+	gui_window_caps caps;
 	aux_lv_window*lv=output->lv_window;
 	if(lv)caps=aux_lv_window_client(lv)->caps;
 	else caps=output->window.caps;
@@ -50,14 +50,14 @@ static int notification_output_open(
 	uint32_t width,height;
 	int64_t x,y;
 	size_t visible;
-	struct window_ioctl_caps caps;
+	gui_window_caps caps;
 	gui_window_client probe;
 	int saved;
 	gui_window_client_init(&probe);
 	if(daemon->window_ops&&gui_window_client_set_ops(
 		&probe,daemon->window_ops,daemon->window_opaque
 	)<0)return -1;
-	if(gui_window_client_open(&probe,output->index,true)<0)return -1;
+	if(gui_window_client_open(&probe,output->index)<0)return -1;
 	if(gui_window_client_get_caps(&probe,&caps)<0){
 		saved=errno;
 		(void)gui_window_client_close(&probe);
@@ -81,8 +81,11 @@ static int notification_output_open(
 	};
 	output->lv_window=aux_lv_window_create(&options);
 	if(!output->lv_window)return -1;
+	/*
+	 * A view of the window's client, for its capabilities and calls; the
+	 * client, its events and its buffer remain lv_window's.
+	 */
 	output->window=*aux_lv_window_client(output->lv_window);
-	/* Keep a live fd for daemon poll; ownership remains with lv_window. */
 	output->active=true,output->pressed_action=NOTIFICATION_ACTION_NONE;
 	return 0;
 }
@@ -271,6 +274,12 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 			aux_lv_window_client(lv),WINDOW_RESTACK_RAISE,++output->cookie
 		);
 	return 1;
+}
+
+bool notification_output_pending(const notification_output*output){
+	if(!output->active)return false;
+	if(output->lv_window)return gui_window_client_has_events(aux_lv_window_client(output->lv_window));
+	return gui_window_client_has_events(&output->window);
 }
 
 int notification_output_poll(

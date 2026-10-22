@@ -44,8 +44,8 @@ static bool terminal_system_clipboard_available(const terminal_app*app){
 }
 
 int terminal_app_clipboard_refresh(terminal_app*app){
-	struct window_ioctl_clipboard_status status;
-	struct window_ioctl_clipboard_read read;
+	gui_window_clipboard_status status;
+	gui_window_clipboard_read read;
 	char*copy;
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(!terminal_system_clipboard_available(app))return 0;

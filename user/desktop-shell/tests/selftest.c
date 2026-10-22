@@ -183,8 +183,7 @@ static void test_desktop_model(void){
 static void test_dynamic_desktop_model(void){
 	uint32_t desktops[64];
 	size_t page,first;
-	struct window_ioctl_window window={
-		.version=WINDOW_ABI_VERSION,
+	gui_window_manager_window window={
 		.id=9000,
 		.desktop_id=4096,
 		.owner_pid=9000,
@@ -702,8 +701,7 @@ static void test_window_input(void){
 
 static void test_managed_windows(void){
 	static const uint32_t desktops[]={0,1};
-	struct window_ioctl_window window={
-		.version=WINDOW_ABI_VERSION,
+	gui_window_manager_window window={
 		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
 		.id=77,
 		.desktop_id=0,
@@ -763,8 +761,7 @@ static void test_managed_windows(void){
 
 static void test_task_close(void){
 	gui_desktop_shell_backend without_close=mock_backend;
-	struct window_ioctl_window window={
-		.version=WINDOW_ABI_VERSION,
+	gui_window_manager_window window={
 		.flags=WINDOW_STATE_VISIBLE|WINDOW_STATE_FOCUSED,
 		.id=77,
 		.desktop_id=0,
@@ -906,8 +903,7 @@ static void test_render_theme_and_clock(void){
 }
 
 static void test_error_paths(void){
-	struct window_ioctl_window window={
-		.version=WINDOW_ABI_VERSION,
+	gui_window_manager_window window={
 		.id=100,
 		.desktop_id=0,
 		.owner_pid=500,

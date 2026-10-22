@@ -2,46 +2,50 @@
 
 #include"session.h"
 #include<errno.h>
-#include<fcntl.h>
 #include<limits.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<unistd.h>
+#include<ipcbus.h>
 #include<sys/window.h>
 
-#define DESKTOP_SESSION_DIRECTORY_BUFFER 2048U
 #define DESKTOP_SESSION_DISPLAY_INITIAL_CAPACITY 4U
+#define DESKTOP_SESSION_OUTPUT_MAX 64U
 
-typedef struct desktop_session_dirent64{
-	uint64_t inode;
-	int64_t offset;
-	uint16_t record_length;
-	uint8_t type;
-	char name[];
-}desktop_session_dirent64;
-
-static int session_directory_open(void*opaque,const char*path){
+/* The outputs the kernel lists at /kernel/window, as {index, path} each. */
+static int session_bus_outputs(void*opaque,unsigned*outputs,size_t capacity){
+	ipcbus_result result={0};
+	size_t count,found=0;
+	int bus,saved=0;
 	(void)opaque;
-	return open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+	if((bus=ipcbus_create())<0)return -1;
+	if(ipcbus_call_method(bus,"/kernel/window","Outputs",NULL,&result)<0){
+		saved=errno;
+		ipcbus_destroy(bus);
+		errno=saved;
+		return -1;
+	}
+	if(result.status<0)saved=-result.status;
+	else if(ipcbus_view_type(result.value)!=IPCBUS_TYPE_ARRAY)saved=EPROTO;
+	else{
+		count=ipcbus_view_count(result.value);
+		for(size_t index=0;index<count;index++){
+			int64_t output;
+			if(!ipcbus_view_int(ipcbus_view_get(ipcbus_view_at(result.value,index),"index"),&output)||
+				output<0||output>WINDOW_OUTPUT_INDEX_MAX)continue;
+			if(found<capacity)outputs[found]=(unsigned)output;
+			found++;
+		}
+	}
+	ipcbus_result_release(bus,&result);
+	ipcbus_destroy(bus);
+	if(saved){errno=saved;return -1;}
+	if(found>INT_MAX){errno=EOVERFLOW;return -1;}
+	return (int)found;
 }
 
-static ssize_t session_directory_read(
-	void*opaque,int fd,void*buffer,size_t length
-){
-	(void)opaque;
-	return getdents64(fd,buffer,length);
-}
-
-static int session_directory_close(void*opaque,int fd){
-	(void)opaque;
-	return close(fd);
-}
-
-static const desktop_session_directory_ops session_posix_directory={
-	.open=session_directory_open,
-	.read=session_directory_read,
-	.close=session_directory_close,
+static const desktop_session_output_ops session_bus_output_ops={
+	.list=session_bus_outputs,
 };
 
 static bool session_has_display(
@@ -50,19 +54,6 @@ static bool session_has_display(
 	for(size_t index=0;index<options->display_count;index++)
 		if(options->displays[index].id==display)return true;
 	return false;
-}
-
-bool desktop_session_display_name_parse(const char*name,unsigned*display){
-	char*end;
-	const char*digit;
-	unsigned long value;
-	if(!name||!display||strncmp(name,"window",6)||!name[6])return false;
-	for(digit=name+6;*digit;digit++)if(*digit<'0'||*digit>'9')return false;
-	errno=0;
-	value=strtoul(name+6,&end,10);
-	if(errno||end==name+6||*end||value>WINDOW_OUTPUT_INDEX_MAX)return false;
-	*display=(unsigned)value;
-	return true;
 }
 
 int desktop_session_display_add(
@@ -122,48 +113,24 @@ static void session_clear_displays(desktop_session_options*options){
 
 int desktop_session_discover_displays(
 	desktop_session_options*options,
-	const desktop_session_directory_ops*directory,void*opaque
+	const desktop_session_output_ops*ops,void*opaque
 ){
-	uint8_t buffer[DESKTOP_SESSION_DIRECTORY_BUFFER];
-	ssize_t length;
-	int fd,saved=0;
+	unsigned outputs[DESKTOP_SESSION_OUTPUT_MAX];
+	int count,saved=0;
 	if(!options){errno=EINVAL;return -1;}
 	if(options->display_count)return session_validate_input_displays(options);
-	if(!directory)directory=&session_posix_directory;
-	if(!directory->open||!directory->read||!directory->close){errno=EINVAL;return -1;}
-	if((fd=directory->open(opaque,"/dev"))<0)return -1;
-	for(;;){
-		do length=directory->read(opaque,fd,buffer,sizeof(buffer));while(length<0&&errno==EINTR);
-		if(length<=0)break;
-		for(size_t offset=0;offset<(size_t)length;){
-			desktop_session_dirent64*entry=(void*)(buffer+offset);
-			size_t minimum=offsetof(desktop_session_dirent64,name)+1U;
-			size_t remaining=(size_t)length-offset,name_space;
-			char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
-			unsigned display;
-			int written;
-			if(remaining<minimum||entry->record_length<minimum||entry->record_length>remaining){
-				saved=EIO;
-				goto out;
-			}
-			name_space=entry->record_length-offsetof(desktop_session_dirent64,name);
-			if(!memchr(entry->name,'\0',name_space)){
-				saved=EIO;
-				goto out;
-			}
-			offset+=entry->record_length;
-			if(!desktop_session_display_name_parse(entry->name,&display))continue;
-			written=snprintf(text,sizeof(text),"%u",display);
-			if(written<0||(size_t)written>=sizeof(text)){saved=EOVERFLOW;goto out;}
-			if(desktop_session_display_add(options,text,display)<0&&errno!=EEXIST){
-				saved=errno;
-				goto out;
-			}
-		}
+	if(!ops)ops=&session_bus_output_ops;
+	if(!ops->list){errno=EINVAL;return -1;}
+	if((count=ops->list(opaque,outputs,DESKTOP_SESSION_OUTPUT_MAX))<0)return -1;
+	if((size_t)count>DESKTOP_SESSION_OUTPUT_MAX)count=DESKTOP_SESSION_OUTPUT_MAX;
+	for(int index=0;index<count&&!saved;index++){
+		char text[DESKTOP_SESSION_DISPLAY_TEXT_MAX];
+		int written;
+		if(outputs[index]>WINDOW_OUTPUT_INDEX_MAX)continue;
+		written=snprintf(text,sizeof(text),"%u",outputs[index]);
+		if(written<0||(size_t)written>=sizeof(text))saved=EOVERFLOW;
+		else if(desktop_session_display_add(options,text,outputs[index])<0&&errno!=EEXIST)saved=errno;
 	}
-	if(length<0)saved=errno;
-out:
-	if(directory->close(opaque,fd)<0&&!saved)saved=errno;
 	if(!saved&&!options->display_count)saved=ENODEV;
 	if(!saved){
 		session_sort_displays(options);

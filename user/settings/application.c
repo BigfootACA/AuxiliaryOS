@@ -15,7 +15,7 @@ static gui_pixel_format settings_canvas_format(uint32_t format){
 }
 
 static int settings_canvas_init(settings_app*app){
-	struct window_ioctl_info info;
+	gui_window_info info;
 	gui_pixel_format format;
 	if(gui_window_client_get_info(&app->window,&info)<0)return -1;
 	format=settings_canvas_format(info.format);
@@ -32,7 +32,7 @@ static int settings_canvas_init(settings_app*app){
 static int settings_window_open(settings_app*app){
 	gui_window_create_options options;
 	uint32_t format,width,height;
-	if(gui_window_client_open(&app->window,app->output,true)<0)return -1;
+	if(gui_window_client_open(&app->window,app->output)<0)return -1;
 	if((app->window.caps.features&(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
 		WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT))!=
 		(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|

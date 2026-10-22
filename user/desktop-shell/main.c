@@ -26,6 +26,7 @@ typedef struct desktop_shell_dirent64{
 }desktop_shell_dirent64;
 
 #define DESKTOP_SHELL_DIRECTORY_BUFFER 4096U
+#define DESKTOP_SHELL_OUTPUT_MAX 64U
 #define DESKTOP_SHELL_INPUT_INITIAL_CAPACITY 8U
 
 enum desktop_shell_poll_kind{
@@ -243,41 +244,13 @@ static void desktop_shell_close_displays(
 }
 
 static int desktop_shell_discover_outputs(desktop_shell_output_list*outputs){
-	uint8_t buffer[DESKTOP_SHELL_DIRECTORY_BUFFER];
-	ssize_t length;
-	int fd;
-	int saved=0;
+	unsigned found[DESKTOP_SHELL_OUTPUT_MAX];
+	int count,saved=0;
 	if(unlikely(!outputs)){errno=EINVAL;return -1;}
-	if((fd=open("/dev",O_RDONLY|O_DIRECTORY|O_CLOEXEC))<0)return -1;
-	for(;;){
-		do length=getdents64(fd,buffer,sizeof(buffer));while(length<0&&errno==EINTR);
-		if(length<=0)break;
-		for(size_t offset=0;offset<(size_t)length;){
-			desktop_shell_dirent64*entry=(void*)(buffer+offset);
-			size_t minimum=offsetof(desktop_shell_dirent64,name)+1U;
-			size_t remaining=(size_t)length-offset,name_space;
-			unsigned output;
-			if(remaining<minimum||entry->record_length<minimum||entry->record_length>remaining){
-				saved=EIO;
-				goto out;
-			}
-			name_space=entry->record_length-
-				offsetof(desktop_shell_dirent64,name);
-			if(!memchr(entry->name,'\0',name_space)){
-				saved=EIO;
-				goto out;
-			}
-			offset+=entry->record_length;
-			if(!desktop_shell_output_parse_name(entry->name,&output))continue;
-			if(desktop_shell_output_list_add(outputs,output)<0&&errno!=EEXIST){
-				saved=errno;
-				goto out;
-			}
-		}
-	}
-	if(length<0)saved=errno;
-out:
-	if(close(fd)<0&&!saved)saved=errno;
+	if((count=gui_window_outputs(found,DESKTOP_SHELL_OUTPUT_MAX))<0)return -1;
+	if(count>(int)DESKTOP_SHELL_OUTPUT_MAX)count=DESKTOP_SHELL_OUTPUT_MAX;
+	for(int index=0;index<count&&!saved;index++)
+		if(desktop_shell_output_list_add(outputs,found[index])<0&&errno!=EEXIST)saved=errno;
 	if(saved){
 		desktop_shell_output_list_destroy(outputs);
 		errno=saved;
@@ -325,7 +298,7 @@ static int desktop_shell_open_displays(
 			if(options->displays.count||
 				(errno!=ENOENT&&errno!=ENODEV&&errno!=ENXIO))
 				fprintf(
-					stderr,"desktop-shell: /dev/window%u: %s\n",
+					stderr,"desktop-shell: output %u: %s\n",
 					output,strerror(errno)
 				);
 			continue;
@@ -510,7 +483,7 @@ static size_t desktop_shell_poll_build(
 ){
 	size_t count=0;
 	for(size_t index=0;index<display_count;index++)if(displays[index].active){
-		pollfds[count]=(struct pollfd){.fd=displays[index].client.fd,.events=POLLIN};
+		pollfds[count]=(struct pollfd){.fd=gui_window_client_poll_fd(&displays[index].client),.events=POLLIN};
 		entries[count++]=(desktop_shell_poll_entry){DESKTOP_SHELL_POLL_DISPLAY,index};
 	}
 	for(size_t index=0;index<input_count;index++)if(inputs[index].active){
@@ -542,9 +515,10 @@ static void desktop_shell_poll_dispatch(
 ){
 	for(size_t item=0;item<poll_count;item++){
 		short events=pollfds[item].revents;
-		if(!events)continue;
 		if(entries[item].kind==DESKTOP_SHELL_POLL_DISPLAY){
 			desktop_shell_display*display=&displays[entries[item].index];
+			/* The displays share the bus: what one dispatched may wait in another's queue. */
+			if(!events&&!gui_window_client_has_events(&display->client))continue;
 			if((events&(POLLERR|POLLHUP|POLLNVAL))||
 				(events&POLLIN&&desktop_shell_display_events(display)<0)){
 				fprintf(stderr,"desktop-shell: display %u disconnected\n",display->output);
@@ -599,10 +573,14 @@ static int desktop_shell_run(
 		size_t poll_count=desktop_shell_poll_build(
 			displays,display_count,inputs,input_count,pollfds,entries
 		);
-		int polled=poll(pollfds,poll_count,1000);
+		bool pending=false;
+		int polled;
+		for(size_t index=0;index<display_count;index++)
+			if(displays[index].active&&gui_window_client_has_events(&displays[index].client))pending=true;
+		polled=poll(pollfds,poll_count,pending?0:1000);
 		if(polled<0&&errno==EINTR)continue;
 		if(polled<0){result=-1;break;}
-		if(polled>0)desktop_shell_poll_dispatch(
+		if(polled>0||pending)desktop_shell_poll_dispatch(
 			displays,display_count,inputs,input_count,pollfds,entries,poll_count
 		);
 		desktop_shell_reap(displays,display_count);

@@ -238,12 +238,12 @@ extern int wm_state_reset_workarea(wm_state*state);
 extern int wm_frame_reserve(wm_state*state,size_t needed);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern int wm_frame_compute_geometry(
-	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,
+	const gui_window_manager_window*client,int64_t*fx,int64_t*fy,
 	uint32_t*fw,uint32_t*fh,int64_t*cx,int64_t*cy
 );
 extern bool wm_frame_size_allows_decoration(uint32_t width,uint32_t height);
 extern bool wm_frame_decoration_fits(
-	const wm_state*state,const struct window_ioctl_window*window
+	const wm_state*state,const gui_window_manager_window*window
 );
 extern int wm_frame_clamp_position(
 	const wm_state*state,const wm_frame*frame,int64_t*x,int64_t*y
@@ -262,7 +262,7 @@ extern void wm_frame_capture_normal(wm_frame*frame);
 extern void wm_style_chrome_surfaces(lv_obj_t*cap,lv_obj_t*body);
 extern void wm_update_chrome_layout(wm_frame*frame);
 extern void wm_frame_observe_client(
-	const wm_state*state,wm_frame*frame,const struct window_ioctl_window*client
+	const wm_state*state,wm_frame*frame,const gui_window_manager_window*client
 );
 extern int wm_frame_workspace_geometry(
 	const wm_state*state,wm_frame_geometry*geometry

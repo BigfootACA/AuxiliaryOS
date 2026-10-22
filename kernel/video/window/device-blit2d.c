@@ -2,7 +2,11 @@
  * Copyright (C) 2026 BigfootACA
  * SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * Window character-device 2D acceleration ioctls.
+ * 2D acceleration for a client's window:
+ *
+ *   Blit2dFill {argb, x?, y?, width?, height?}: the rectangle, or the whole
+ *                              window without one, filled and shown
+ *   Blit2dStatus               {available, engine}
  */
 
 #define TAG "window-blit2d"
@@ -20,76 +24,55 @@
 #include<kernel/video/window.h>
 #include"device-private.h"
 
-static int window_uapi_blit2d_area(
-	const struct window_ioctl_blit2d*request,const window_info*info,area*result
-){
-	if(unlikely(!request||!info||!result))RET(EINVAL);
-	if(request->flags&~WINDOW_BLIT2D_FILL_FULL)RET(EINVAL);
-	if(request->flags&WINDOW_BLIT2D_FILL_FULL){
+static int window_blit2d_area(window_request*request,const window_info*info,area*result){
+	uint32_t x,y,width,height;
+	int r;
+	if((r=window_arg_u32(request,"width",&width))==ENOENT){
 		*result=(area){{0,0},{info->config.width,info->config.height}};
 		return 0;
 	}
-	if(request->x>info->config.width||request->y>info->config.height||
-		request->width>info->config.width-request->x||
-		request->height>info->config.height-request->y)RET(EINVAL);
-	if(!request->width||!request->height)RET(EINVAL);
-	*result=(area){{request->x,request->y},{
-		(uint64_t)request->x+request->width,
-		(uint64_t)request->y+request->height
-	}};
+	if(r||(r=window_arg_require(window_arg_u32(request,"height",&height)))||
+		(r=window_arg_require(window_arg_u32(request,"x",&x)))||
+		(r=window_arg_require(window_arg_u32(request,"y",&y))))return r;
+	if(x>info->config.width||y>info->config.height||
+		width>info->config.width-x||height>info->config.height-y||!width||!height)RET(EINVAL);
+	*result=(area){{x,y},{(uint64_t)x+width,(uint64_t)y+height}};
 	return 0;
 }
 
-static void window_file_staging_screen(window_file*opened,screen*result){
+static void window_client_staging_screen(window_client*client,screen*result){
 	memzero(result,sizeof(*result));
 	spinlock_init(&result->lock);
-	result->buffer=opened->staging;
-	result->width=opened->width;
-	result->height=opened->height;
-	result->stride=opened->stride;
-	result->format=opened->format;
-	result->buffer_size=opened->buffer_size;
+	result->buffer=client->staging.buffer;
+	result->width=client->staging.width;
+	result->height=client->staging.height;
+	result->stride=client->staging.stride;
+	result->format=client->staging.format;
+	result->buffer_size=client->staging.buffer_size;
 }
 
-static color window_uapi_blit2d_color(uint32_t argb){
-	return color_gen_argb(
-		(uint8_t)(argb>>24),(uint8_t)(argb>>16),
-		(uint8_t)(argb>>8),(uint8_t)argb
-	);
-}
-
-int window_file_blit2d_fill(
-	window_file*opened,struct window_ioctl_blit2d*request
-){
+int window_method_blit2d_fill(window_request*request){
+	window_client*client=request->client;
 	window_info info;
 	area dirty;
 	screen staging;
-	color fill;
+	uint32_t argb;
 	int r;
-	if(unlikely(!opened||!request||request->version!=WINDOW_ABI_VERSION))RET(EINVAL);
-	if(unlikely(!opened->win))RET(ENODEV);
-	if(unlikely(!opened->staging))RET(ENODEV);
-	if((r=window_get_info(opened->win,&info))!=0)return r;
-	if((r=window_uapi_blit2d_area(request,&info,&dirty))!=0)return r;
-	window_file_staging_screen(opened,&staging);
-	fill=window_uapi_blit2d_color(request->argb);
-	if((r=blit2d_fill(&staging,&dirty,fill))!=0)return r;
+	if((r=window_arg_require(window_arg_u32(request,"argb",&argb))))return r;
+	if(unlikely(!client->win||!client->staging.buffer))RET(ENODEV);
+	if((r=window_get_info(client->win,&info))!=0)return r;
+	if((r=window_blit2d_area(request,&info,&dirty))!=0)return r;
+	window_client_staging_screen(client,&staging);
+	if((r=blit2d_fill(&staging,&dirty,window_color_from_argb(argb)))!=0)return r;
 	return window_upload(
-		opened->win,opened->staging,opened->buffer_size,opened->stride,&dirty
+		client->win,client->staging.buffer,client->staging.buffer_size,client->staging.stride,&dirty
 	);
 }
 
-int window_file_blit2d_status(
-	window_file*opened,struct window_ioctl_blit2d_status*result
-){
-	blit2d_engine*engine;
-	(void)opened;
-	if(unlikely(!result))RET(EINVAL);
-	memzero(result,sizeof(*result));
-	result->version=WINDOW_ABI_VERSION;
-	engine=blit2d_default_engine();
-	if(!engine||!engine->name)return 0;
-	result->flags|=WINDOW_BLIT2D_ENGINE_AVAILABLE;
-	strncpy(result->engine,engine->name,sizeof(result->engine)-1);
+int window_method_blit2d_status(window_request*request){
+	blit2d_engine*engine=blit2d_default_engine();
+	bool available=engine&&engine->name;
+	window_reply_bool(request,"available",available);
+	window_reply_string(request,"engine",available?engine->name:"");
 	return 0;
 }

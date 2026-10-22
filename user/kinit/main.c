@@ -17,7 +17,6 @@
 #include<time.h>
 #include<unistd.h>
 #include<net/if.h>
-#include<sys/stat.h>
 #include<sys/wait.h>
 #include<ipcbus.h>
 
@@ -106,9 +105,18 @@ static int run(const char*path,char*const argv[]){
 	return wait_child(child);
 }
 
+/* Whether the kernel has an output for windows: what it lists at /kernel/window. */
 static bool desktop_available(void){
-	struct stat status;
-	return stat("/dev/window0",&status)==0&&S_ISCHR(status.st_mode);
+	ipcbus_result res={0};
+	bool available=false;
+	int bus=ipcbus_create();
+	if(bus<0)return false;
+	if(!ipcbus_call_method(bus,"/kernel/window","Outputs",NULL,&res)){
+		available=res.status>=0&&ipcbus_view_count(res.value)>0;
+		ipcbus_result_release(bus,&res);
+	}
+	ipcbus_destroy(bus);
+	return available;
 }
 
 static pid_t supervisor_spawn(
@@ -364,7 +372,7 @@ int main(int argc,char**argv){
 	char*const desktop_smoke_argv[]={
 		"/bin/sh","-c",
 		"echo 'desktop smoke begin'; "
-		"ls -l /dev/window0 /dev/fb0 2>&1 || exit 70; "
+		"busctl call /kernel/window Outputs && ls -l /dev/fb0 2>&1 || exit 70; "
 		"echo 'desktop smoke window0 ready'; "
 		"/bin/window-manager --display 0 --mode desktop --once || exit 74; "
 		"echo 'desktop smoke window-manager once passed'; "

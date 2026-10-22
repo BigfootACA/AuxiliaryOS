@@ -20,7 +20,7 @@ static void settings_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"Open graphical system settings.\n\n"
-		"  -d, --display=INDEX       use /dev/windowINDEX (default: 0)\n"
+		"  -d, --display=INDEX       use output INDEX (default: 0)\n"
 		"  -t, --theme=THEME         dark, light, or high-contrast\n"
 		"  -D, --density=DENSITY     compact, desktop, or touch\n"
 		"      --once                render once and exit\n"

@@ -491,14 +491,13 @@ int gui_desktop_shell_set_active_task(gui_desktop_shell*shell,uint32_t id){
 }
 
 int gui_desktop_shell_update_window(
-	gui_desktop_shell*shell,const struct window_ioctl_window*window
+	gui_desktop_shell*shell,const gui_window_manager_window*window
 ){
 	gui_desktop_shell_task*task;
 	char*title=NULL;
 	size_t desktop,index;
 	uint32_t id;
-	if(!shell||!window||window->version!=WINDOW_ABI_VERSION||
-		window->id==WINDOW_UAPI_ID_AUTO||!memchr(window->title,0,sizeof(window->title)))
+	if(!shell||!window||window->id==WINDOW_UAPI_ID_AUTO||!memchr(window->title,0,sizeof(window->title)))
 		return shell_error(shell,EINVAL);
 	desktop=shell_desktop_index(shell,window->desktop_id);
 	if(desktop==GUI_DESKTOP_SHELL_NO_INDEX){
