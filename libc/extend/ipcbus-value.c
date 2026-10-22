@@ -955,6 +955,26 @@ static map_entry*find_entry(const ipcbus_value*map,const char*key,size_t len){
 	return NULL;
 }
 
+// a key known not to be in map yet, of len bytes, added with item, which it takes
+static int map_add(ipcbus_value*map,const char*key,size_t len,ipcbus_value*item){
+	map_entry*e;
+	if(!grow((void**)&map->u.map.items,&map->u.map.cap,map->u.map.count,sizeof(*map->u.map.items))){
+		ipcbus_value_free(item);
+		return ENOMEM;
+	}
+	e=&map->u.map.items[map->u.map.count];
+	if(!(e->key=malloc(len+1))){
+		ipcbus_value_free(item);
+		return ENOMEM;
+	}
+	memcpy(e->key,key,len);
+	e->key[len]=0;
+	e->len=len;
+	e->value=item;
+	map->u.map.count++;
+	return 0;
+}
+
 int ipcbus_value_set(ipcbus_value*map,const char*key,ipcbus_value*item){
 	map_entry*e;
 	size_t len;
@@ -967,20 +987,7 @@ int ipcbus_value_set(ipcbus_value*map,const char*key,ipcbus_value*item){
 		e->value=item;
 		return 0;
 	}
-	if(!grow((void**)&map->u.map.items,&map->u.map.cap,map->u.map.count,sizeof(*map->u.map.items))){
-		ipcbus_value_free(item);
-		return ENOMEM;
-	}
-	e=&map->u.map.items[map->u.map.count];
-	if(!(e->key=malloc(len+1))){
-		ipcbus_value_free(item);
-		return ENOMEM;
-	}
-	memcpy(e->key,key,len+1);
-	e->len=len;
-	e->value=item;
-	map->u.map.count++;
-	return 0;
+	return map_add(map,key,len,item);
 }
 
 ipcbus_value*ipcbus_value_at(const ipcbus_value*array,size_t i){
@@ -1105,9 +1112,16 @@ ipcbus_value*ipcbus_value_from_view(ipcbus_view v){
 			return copy;
 		case IPCBUS_TYPE_MAP:
 			if(!(copy=ipcbus_value_map()))return NULL;
+			/*
+			 * A checked map has each key once: added as they come, not each
+			 * looked for among those before, which a map of tens of thousands
+			 * of keys would make billions of comparisons.
+			 */
 			for(size_t k=0;k<ipcbus_view_count(v);k++){
+				const char*key=ipcbus_view_key_at(v,k,&len);
 				ipcbus_value*item=ipcbus_value_from_view(ipcbus_view_at(v,k));
-				if(!item||ipcbus_value_set(copy,ipcbus_view_key_at(v,k,NULL),item))goto fail;
+				if(!key)ipcbus_value_free(item);
+				if(!item||!key||map_add(copy,key,len,item))goto fail;
 			}
 			return copy;
 		default:return NULL;

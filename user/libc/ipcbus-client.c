@@ -465,9 +465,13 @@ int ipcbus_close(int handle){
 	return 0;
 }
 
+/*
+ * Kept as the kernel takes it, 0 for no end, as ipcbus_result.timeout_ms
+ * is turned into for one call: given 0, the default, rather than for good.
+ */
 void ipcbus_set_timeout(int bus,int timeout_ms){
 	ipcbus_lib*lib=find_bus(bus);
-	if(lib)lib->timeout_ms=timeout_ms;
+	if(lib)lib->timeout_ms=timeout_ms?(timeout_ms<0?0:timeout_ms):IPCBUS_DEFAULT_TIMEOUT_MS;
 }
 
 int ipcbus_set_mode(int bus,int mode){
