@@ -10,9 +10,9 @@
 #include<stdint.h>
 #include<sys/types.h>
 
-/* Where the kernel counts device nodes coming and going. */
+/* Where the kernel counts block device nodes coming and going. */
 #define BOOTMGRD_DEVICES_PATH "/kernel/devices"
-#define BOOTMGRD_DEVICES_NAME "Generation"
+#define BOOTMGRD_DEVICES_NAME "Blocks"
 
 /* How entries are found and started, and where devices are counted; a test swaps in its own. */
 typedef struct bootmgrd_ops{

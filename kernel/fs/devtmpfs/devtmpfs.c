@@ -48,9 +48,10 @@ static spinlock devices_lock=spinlock_initiator;
 static file*dev_root=NULL;
 
 /*
- * Programs that follow devices coming and going, such as a boot manager
- * looking for disks, watch the Generation property at /kernel/devices and
- * look at /dev again whenever it moves. A work item sets it: a node may be
+ * Programs that follow disks coming and going, such as a boot manager, watch
+ * the Blocks property at /kernel/devices and look at /dev again whenever it
+ * moves. It counts block device nodes only: terminals and the like come and
+ * go all the time and are nothing to them. A work item sets it: a node may be
  * registered where the bus cannot be waited on, and a burst of nodes moves
  * it a few times rather than once for each.
  */
@@ -72,7 +73,8 @@ static void devices_publish(work_struct*work){
 	ipcbus_writer_fini(&w);
 }
 
-static void devices_changed(void){
+static void devices_changed(file_type type){
+	if(type!=FILE_BLOCK)return;
 	__atomic_add_fetch(&devices_generation,1,__ATOMIC_ACQ_REL);
 	if(__atomic_load_n(&devices_property,__ATOMIC_ACQUIRE))(void)queue_work(system_wq,&devices_work);
 }
@@ -86,10 +88,10 @@ static void devices_bus_init(void){
 	ipcbus_writer_init(&w,NULL,0);
 	ipcbus_write_int(&w,(int64_t)__atomic_load_n(&devices_generation,__ATOMIC_ACQUIRE));
 	if(!(r=ipcbus_writer_finish(&w,&data,&len)))
-		r=ipcbus_kproperty_create(DEVICES_BUS_PATH,"Generation",IPCBUS_PROP_READONLY,data,len,NULL,NULL,&property);
+		r=ipcbus_kproperty_create(DEVICES_BUS_PATH,"Blocks",IPCBUS_PROP_READONLY,data,len,NULL,NULL,&property);
 	ipcbus_writer_fini(&w);
 	if(r){
-		log_error("register %s Generation failed: %s",DEVICES_BUS_PATH,strerror(r));
+		log_error("register %s Blocks failed: %s",DEVICES_BUS_PATH,strerror(r));
 		return;
 	}
 	__atomic_store_n(&devices_property,property,__ATOMIC_RELEASE);
@@ -193,7 +195,7 @@ int devfs_register(
 		free(e);
 		RET(r);
 	}
-	devices_changed();
+	devices_changed(type);
 	return 0;
 }
 
@@ -237,7 +239,7 @@ int devfs_unregister(const char*name,file_type type,dev_t rdev){
 	list_obj_del_data(&devices,e,NULL);
 	spinlock_unlock(&devices_lock);
 	free(e);
-	devices_changed();
+	devices_changed(type);
 	return 0;
 fail:
 	spinlock_lock(&devices_lock);
