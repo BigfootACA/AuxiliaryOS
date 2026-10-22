@@ -226,6 +226,34 @@ static void pipe_lines(int fd,int from,int to){
 	}
 }
 
+// less F on a file something adds to, as a log is: what is added shows, until ^C
+static void test_pager_follow(void){
+	char*less[]={"/bin/less","/tmp/kpage/log",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	term*t=&terminal;
+	int fd=open("/tmp/kpage/log",O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+	if(fd<0){
+		check(false,"a log to follow");
+		return;
+	}
+	pipe_lines(fd,1,3);
+	if(!term_start(t,less,envp,10,80)){
+		check(false,"less on a PTY");
+		close(fd);
+		return;
+	}
+	check(term_expect(t,"piped 3",3000),"less shows a log");
+	term_send(t,"F");
+	check(term_expect(t,"Waiting for data",3000),"F waits at its end");
+	pipe_lines(fd,4,5);
+	check(term_expect(t,"piped 5",4000),"and shows what is added to it");
+	term_send(t,"\003");
+	check(term_expect(t,"(END)",3000),"until ^C, at its end");
+	term_send(t,"q");
+	check(term_end(t,3000)==0,"q quits");
+	close(fd);
+}
+
 /*
  * A pipe that has not ended, as tail -f gives one: what came is shown at
  * once, as on Linux, less saying it waits for the rest and more just
@@ -275,11 +303,17 @@ static void test_pager_pipe(void){
 	}
 	close(fds[0]);
 	check(term_expect(t,"piped 2",3000),"more writes out what a pipe still open brought");
+	// half a line, then its rest: written out once whole, not cut where the first write ended
+	if(write(fds[1],"half ",5)<0){}
+	if(write(fds[1],"and whole\n",10)<0){}
+	check(term_expect(t,"half and whole",3000),"and a line that came in two writes as one");
 	pipe_lines(fds[1],3,20);
-	check(term_expect(t,"piped 9",3000)&&term_expect(t,"--More--",3000),"and the rest as it comes, a screen at a time");
+	// nine rows a screen: the two lines, the one in two writes, and piped 3 to 8
+	check(term_expect(t,"piped 8",3000)&&term_expect(t,"--More--",3000),"and the rest as it comes, a screen at a time");
 	term_send(t,"q");
 	check(term_end(t,3000)==0,"q quits while the pipe is still open");
 	close(fds[1]);
+	test_pager_follow();
 }
 
 static void test_pagers(void){
