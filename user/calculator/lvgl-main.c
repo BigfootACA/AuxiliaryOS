@@ -252,7 +252,6 @@ int main(int argc,char**argv){
 	};
 	struct aux_lv_app_host host={
 		.width=360,.height=480,.title="Calculator",
-		.live=true,
 		.build=calculator_build,
 		.event=calculator_event,
 	};

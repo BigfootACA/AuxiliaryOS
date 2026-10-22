@@ -721,7 +721,6 @@ int main(int argc,char**argv){
 	};
 	struct aux_lv_app_host host={
 		.title="Text Editor",
-		.live=true,
 		.build=editor_build,
 		.event=editor_event,
 	};

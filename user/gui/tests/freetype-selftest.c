@@ -55,43 +55,28 @@ static void test_fallback_glyphs(void){
 	}
 }
 
-static void test_cpu_blitter_utf8(void){
-	static uint32_t blit_pixels[256*48];
-	const uint32_t background=0xff101820U;
-	bool changed=false;
-	for(size_t index=0;index<sizeof(blit_pixels)/sizeof(*blit_pixels);index++)
-		blit_pixels[index]=background;
-	aux_lv_blit_ttf_text(
-		blit_pixels,256,48,8,6,aux_lv_font_normal(),"A\xe4\xb8\xad""B",
-		lv_color_hex(0xffffff)
-	);
-	for(size_t index=0;index<sizeof(blit_pixels)/sizeof(*blit_pixels);index++)
-		if(blit_pixels[index]!=background){
-			changed=true;
-			break;
-		}
-	check(changed,"CPU FreeType blitter renders mixed UTF-8 text including fallback glyphs");
-}
-
-static void test_cpu_blitter_stride(void){
-	static uint32_t buffer[40*48];
-	const uint32_t background=0xff101820U;
-	const size_t width=32,stride=40,height=48;
-	bool changed=false,padding_changed=false;
-	for(size_t index=0;index<sizeof(buffer)/sizeof(*buffer);index++)
-		buffer[index]=background;
-	aux_lv_blit_ttf_text_stride(
-		buffer,width,height,stride,2,6,aux_lv_font_normal(),"Stride",
-		lv_color_hex(0xffffff)
-	);
-	for(size_t row=0;row<height;row++){
-		for(size_t column=0;column<width;column++)
-			if(buffer[row*stride+column]!=background)changed=true;
-		for(size_t column=width;column<stride;column++)
-			if(buffer[row*stride+column]!=background)padding_changed=true;
-	}
-	check(changed,"stride-aware CPU FreeType blitter renders text");
-	check(!padding_changed,"stride-aware CPU FreeType blitter preserves row padding");
+/* A label of Latin and CJK text draws ink for each part: the CJK glyph comes through the fallback face. */
+static void test_mixed_utf8(lv_display_t*display){
+	lv_obj_t*screen=lv_display_get_screen_active(display),*label;
+	lv_area_t box;
+	uint32_t background;
+	unsigned inked_columns=0;
+	lv_obj_set_style_bg_color(screen,lv_color_hex(0x101820),0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
+	label=lv_label_create(screen);
+	lv_obj_set_style_text_color(label,lv_color_hex(0xffffff),0);
+	lv_label_set_text(label,"A\xe4\xb8\xad""B");
+	lv_refr_now(display);
+	background=pixels[79*160+159];
+	lv_obj_get_coords(label,&box);
+	for(int32_t x=box.x1;x<=box.x2&&x<160;x++)
+		for(int32_t y=box.y1;y<=box.y2&&y<80;y++)
+			if(x>=0&&y>=0&&pixels[y*160+x]!=background){inked_columns++;break;}
+	check(lv_area_get_width(&box)>0&&inked_columns*2>(unsigned)lv_area_get_width(&box)/2U,
+		"LVGL draws mixed UTF-8 text including fallback glyphs");
+	lv_obj_delete(label);
+	lv_obj_remove_local_style_prop(screen,LV_STYLE_BG_COLOR,0);
+	lv_obj_remove_local_style_prop(screen,LV_STYLE_BG_OPA,0);
 }
 
 static void test_widget_rendering(void){
@@ -105,8 +90,7 @@ static void test_widget_rendering(void){
 	lv_display_set_flush_cb(display,flush_display);
 	aux_lv_fonts_apply(display);
 	test_fallback_glyphs();
-	test_cpu_blitter_utf8();
-	test_cpu_blitter_stride();
+	test_mixed_utf8(display);
 	screen=lv_display_get_screen_active(display);
 	label=lv_label_create(screen);
 	aux_lv_label_setup_ttf(label,aux_lv_font_large(),120,"FreeType 2");

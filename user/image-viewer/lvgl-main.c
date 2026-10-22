@@ -480,7 +480,6 @@ int main(int argc,char**argv){
 	};
 	struct aux_lv_app_host host={
 		.title="Image Viewer",
-		.live=true,
 		.build=viewer_build,
 		.event=viewer_event,
 	};

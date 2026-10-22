@@ -845,7 +845,6 @@ int main(int argc,char**argv){
 	};
 	struct aux_lv_app_host host={
 		.title="Files",
-		.live=true,
 		.build=files_build,
 		.event=files_event,
 	};

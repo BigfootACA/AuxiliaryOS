@@ -1066,7 +1066,6 @@ int main(int argc,char**argv){
 	};
 	struct aux_lv_app_host host={
 		.width=SETTINGS_WINDOW_WIDTH,.height=SETTINGS_WINDOW_HEIGHT,.title="Settings",
-		.live=true,
 		.build=settings_build,
 		.event=settings_event,
 	};

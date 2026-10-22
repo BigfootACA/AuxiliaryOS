@@ -814,7 +814,6 @@ int main(int argc,char**argv){
 	};
 	struct aux_lv_app_host host={
 		.title="System Monitor",
-		.live=true,
 		.build=sysmon_build,
 		.event=sysmon_event,
 	};

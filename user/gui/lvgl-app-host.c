@@ -42,28 +42,10 @@ static void aux_lv_app_observe(
 	else if(result==AUX_LV_APP_EVENT_QUIT)state->quit=true;
 }
 
-static void aux_lv_app_quiet_textareas(lv_obj_t*obj){
-	uint32_t index,count;
-	if(!obj)return;
-#if LV_USE_TEXTAREA
-	if(lv_obj_check_type(obj,&lv_textarea_class)){
-		lv_obj_set_style_anim_duration(obj,0,LV_PART_CURSOR);
-		return;
-	}
-#endif
-	count=lv_obj_get_child_count(obj);
-	for(index=0;index<count;index++)
-		aux_lv_app_quiet_textareas(lv_obj_get_child(obj,index));
-}
-
-static int aux_lv_app_present_now(
-	const struct aux_lv_app_host*host,aux_lv_window*window,lv_obj_t*screen
-){
+static int aux_lv_app_present_now(aux_lv_window*window,lv_obj_t*screen){
 	gui_window_client*client;
 	lv_display_t*display;
-	uint32_t*fb;
-	uint32_t width,height;
-	if(!host||!window||!screen){
+	if(!window||!screen){
 		errno=EINVAL;
 		return -1;
 	}
@@ -72,32 +54,9 @@ static int aux_lv_app_present_now(
 		errno=EINVAL;
 		return -1;
 	}
-	display=lv_obj_get_display(screen);
-	if(host->live){
-		if(display){
-			lv_obj_invalidate(screen);
-			lv_refr_now(display);
-		}
-		return aux_lv_window_present_full(window);
-	}
-	lv_anim_delete_all();
-	aux_lv_app_quiet_textareas(screen);
-	aux_lv_tick(16);
-	if(display){
-		lv_display_delete_refr_timer(display);
-		if(!host->blit)lv_obj_update_layout(screen);
-	}
-	fb=(uint32_t*)gui_window_client_pixels(client);
-	width=client->mapped_info.width;
-	height=client->mapped_info.height;
-	/* The surface the blit writes must hold the whole frame; a maximised phone window passes 2048 rows. */
-	if(!width||!height||(uint64_t)width*height*sizeof(uint32_t)>client->mapping_size){
-		errno=EINVAL;
-		return -1;
-	}
-	if(fb){
-		if(host->blit)host->blit(fb,width,height,host->opaque);
-		else aux_lv_blit_ttf_obj_tree(fb,width,height,screen);
+	if((display=lv_obj_get_display(screen))){
+		lv_obj_invalidate(screen);
+		lv_refr_now(display);
 	}
 	return aux_lv_window_present_full(window);
 }
@@ -119,7 +78,7 @@ static void aux_lv_app_build(const struct aux_lv_app_host*host,lv_obj_t*screen){
 	lv_display_t*display=lv_obj_get_display(screen);
 	if(display)lv_display_enable_invalidation(display,false);
 	host->build(screen,host->opaque);
-	if(display)lv_display_enable_invalidation(display,host->live);
+	if(display)lv_display_enable_invalidation(display,true);
 }
 
 /* The session says the preferences were saved: the loop looks at them next. */
@@ -149,7 +108,7 @@ static void aux_lv_app_rebuild(
 	lv_obj_clean(screen);
 	aux_lv_app_apply_theme(screen,prefs.theme);
 	aux_lv_app_build(host,screen);
-	(void)aux_lv_app_present_now(host,window,screen);
+	(void)aux_lv_app_present_now(window,screen);
 }
 
 uint32_t aux_lv_app_output_dpi(unsigned output,uint32_t configured,gui_window_caps*caps){
@@ -215,7 +174,7 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	aux_lv_app_apply_theme(screen,prefs.theme);
 	aux_lv_app_build(host,screen);
 	fprintf(stderr,"lvgl-app: built %s\n",host->title);
-	if(aux_lv_app_present_now(host,window,screen)<0){
+	if(aux_lv_app_present_now(window,screen)<0){
 		int saved=errno;
 		aux_lv_window_destroy(window);
 		errno=saved;
@@ -225,17 +184,16 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 	rendered_generation=client->mapped_info.generation;
 	(void)gui_window_client_set_visible(aux_lv_window_client(window),true,1);
 	fprintf(stderr,"lvgl-app: first present %s\n",host->title);
-	if(host->live)aux_lv_window_set_refresh(window,true);
+	aux_lv_window_set_refresh(window,true);
 	if(host->once){
 		result=0;
 	}else{
-		int32_t click_x=0,click_y=0;
 		/* Outside a session nobody says so, and the file is looked at every turn instead. */
 		bool prefs_due=false;
 		int prefs_watch=gui_session_watch_prefs(aux_lv_app_prefs_saved,&prefs_due);
 		while(!aux_lv_app_stopping){
-			/* A live window also renders and runs its timers while it waits. */
-			if((host->live?aux_lv_window_poll(window,50):aux_lv_window_idle(window,50))<0){
+			/* The window renders and runs its timers while it waits. */
+			if(aux_lv_window_poll(window,50)<0){
 				/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
 				result=errno==ENODEV?0:-1;
 				break;
@@ -250,12 +208,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 			if(observer.redraw){
 				observer.redraw=false;
 				/* The window may go before its destroyed event is read. */
-				if(aux_lv_app_present_now(host,window,screen)<0){result=errno==ENODEV?0:-1;break;}
+				if(aux_lv_app_present_now(window,screen)<0){result=errno==ENODEV?0:-1;break;}
 				rendered_generation=client->mapped_info.generation;
-			}
-			if(host->click&&aux_lv_window_take_click(window,&click_x,&click_y)){
-				if(host->click(click_x,click_y,host->opaque))
-					(void)aux_lv_app_present_now(host,window,screen);
 			}
 			if(prefs_watch<0||prefs_due){
 				prefs_due=false;
