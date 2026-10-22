@@ -927,7 +927,7 @@ static int vnet_test_inject_gso_frame(
 	vnet_test_hdr*header;
 	uint8_t*first,*second;
 	uint16_t available,index,first_head,second_head;
-	size_t first_size,second_size,first_length,second_length;
+	size_t first_size=0,second_size=0,first_length,second_length;
 	if(unlikely(!test||!queue||!frame||!frame_length))RET(EINVAL);
 	available=virtio_le16_to_cpu(queue->avail->idx);
 	index=queue->device_used_idx;

@@ -36,6 +36,8 @@ static char task_state_char(task_state state){
 /* The registers saved when the task last entered the kernel from user mode. */
 static int build_task_registers(text_buffer*b,pid_t pid){
 	cpu_context ctx;
+	// written only for the contexts this build knows
+	(void)b;
 	CHKRET(task_user_frame_copy(pid,&ctx));
 #if defined(HAVE_cpu_context_aarch64)
 	if(ctx.arch==ARCH_ARM64){
