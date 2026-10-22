@@ -8,6 +8,7 @@
  */
 #include<defines.h>
 #include<errno.h>
+#include<fcntl.h>
 #include<stdbool.h>
 #include<stdint.h>
 #include<stdio.h>
@@ -1868,6 +1869,91 @@ static void test_perm(int bus){
 	ipcbus_value_free(v);
 }
 
+/* ----------------------------------------------------------------- busctl */
+
+#define BUSCTL_OUT "/tmp/busctl-out"
+
+/*
+ * busctl with argv, its output in BUSCTL_OUT, waited for unless pid is
+ * asked for: its exit status, -1 when it did not exit.
+ */
+static int busctl(char*const*argv,pid_t*pid){
+	char*envp[]={"PATH=/bin:/sbin","HOME=/",NULL};
+	int status=0;
+	pid_t p=fork();
+	if(!p){
+		int fd=open(BUSCTL_OUT,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0644);
+		if(fd<0||dup2(fd,1)<0)_exit(126);
+		execve("/bin/busctl",argv,envp);
+		_exit(127);
+	}
+	if(p<0)return -1;
+	if(pid){
+		*pid=p;
+		return 0;
+	}
+	if(waitpid(p,&status,0)!=p||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+// what busctl printed, all of it
+static bool busctl_said(const char*want){
+	static char buf[1024];
+	ssize_t n;
+	int fd=open(BUSCTL_OUT,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	n=read(fd,buf,sizeof(buf)-1);
+	close(fd);
+	buf[n>0?n:0]=0;
+	if(strcmp(buf,want))printf("  busctl said: %s",buf);
+	return !strcmp(buf,want);
+}
+
+static bool busctl_said_part(const char*part){
+	static char buf[8192];
+	ssize_t n;
+	int fd=open(BUSCTL_OUT,O_RDONLY|O_CLOEXEC);
+	if(fd<0)return false;
+	n=read(fd,buf,sizeof(buf)-1);
+	close(fd);
+	buf[n>0?n:0]=0;
+	return strstr(buf,part)!=NULL;
+}
+
+static void test_busctl(int bus){
+	static char*stats[]={"busctl","--json","stats",NULL};
+	static char*list[]={"busctl","list","/kernel",NULL};
+	static char*ping[]={"busctl","--json","call","/kernel/ipcbus","Ping",
+		"{\"a\":[1,2.5,\"x\",true,null],\"b\":{\"$blob\":\"AAEC\"},\"c\":{\"$int\":\"9007199254740993\"}}",NULL};
+	static char*word[]={"busctl","call","/kernel/ipcbus","Ping","hello",NULL};
+	static char*nowhere[]={"busctl","call","/ktest/nowhere","X",NULL};
+	static char*bad[]={"busctl","frobnicate",NULL};
+	static char*serve[]={"busctl","serve",PATH "/busctl","Echo","{\"served\":1}",NULL};
+	static char*wait[]={"busctl","--timeout","3000","wait",PATH "/busctl","Echo",NULL};
+	static char*introspect[]={"busctl","introspect","/kernel/ipcbus",NULL};
+	ipcbus_result res={0};
+	pid_t server=-1;
+	int64_t served=0;
+	check(!busctl(stats,NULL)&&busctl_said_part("\"entries\":"),"busctl stats says what the kernel holds");
+	check(!busctl(list,NULL)&&busctl_said_part("/kernel/ipcbus/Ping")&&busctl_said_part("kernel"),"busctl list names the kernel's methods");
+	check(!busctl(introspect,NULL)&&busctl_said_part("Stats"),"busctl introspect says what is at a path");
+	check(!busctl(ping,NULL)&&busctl_said("{\"status\":0,\"value\":{\"a\":[1,2.5,\"x\",true,null],"
+		"\"b\":{\"$blob\":\"AAEC\"},\"c\":{\"$int\":\"9007199254740993\"}}}\n"),
+		"busctl call sends JSON as a value and prints the answer back as JSON, bytes and large integers too");
+	check(!busctl(word,NULL)&&busctl_said("\"hello\"\n"),"a word that is not JSON goes as a string");
+	check(busctl(nowhere,NULL)==1,"a call to nothing fails");
+	check(busctl(bad,NULL)==2,"a command there is not is told apart");
+	check(!busctl(serve,&server)&&!busctl(wait,NULL),"busctl serve answers for a method, and busctl wait sees it come");
+	check(!ipcbus_call_method(bus,PATH "/busctl","Echo",NULL,&res)&&ipcbus_view_int(ipcbus_view_get(res.value,"served"),&served)&&served==1,
+		"with the answer it was given");
+	ipcbus_result_release(bus,&res);
+	if(server>0){
+		kill(server,SIGTERM);
+		waitpid(server,NULL,0);
+	}
+	unlink(BUSCTL_OUT);
+}
+
 static void test_self_call(void){
 	int bus=ipcbus_create();
 	ipcbus_create_method(bus,PATH,"Self",self_method,NULL);
@@ -1903,6 +1989,7 @@ void test_ipcbus(void){
 	test_property_many(bus);
 	test_policy(bus);
 	test_policy_queue(bus);
+	test_busctl(bus);
 	test_oneway_dropped();
 	test_monitor_delegated(bus);
 	test_answer_first(bus);

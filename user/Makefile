@@ -19,6 +19,7 @@ include $(TOPDIR)/user/imaged/Makefile
 include $(TOPDIR)/user/assistive/Makefile
 include $(TOPDIR)/user/kinit/Makefile
 include $(TOPDIR)/user/esysmgr/Makefile
+include $(TOPDIR)/user/busctl/Makefile
 include $(TOPDIR)/user/ktest/Makefile
 include $(TOPDIR)/user/ktools/Makefile
 include $(TOPDIR)/user/kexec-test/Makefile

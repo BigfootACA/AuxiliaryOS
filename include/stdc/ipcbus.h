@@ -71,6 +71,8 @@ typedef struct ipcbus_message{
 	gid_t gid;
 	// IPCBUS_MSGF_*
 	uint32_t flags;
+	// CALL and REPLY: the call's id on the bus that serves it, by which a monitor pairs the two
+	uint64_t call_id;
 	/*
 	 * What it is about, for one from a subscription to a prefix, a watch
 	 * of names or a monitor: the name, and its IPCBUS_OBJ_*. NULL and 0

@@ -14,6 +14,7 @@ initramfs-deps := \
 	$(O)/user/kinit.stripped.elf \
 	$(O)/user/esysmgr.stripped.elf \
 	$(O)/user/esysctl.stripped.elf \
+	$(O)/user/busctl.stripped.elf \
 	$(O)/user/libyaml.stripped.so \
 	$(O)/user/libcjson.stripped.so \
 	$(wildcard $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json) \
@@ -68,6 +69,7 @@ $(O)/initramfs.cpio: $(initramfs-deps) $(TOPDIR)/initramfs/Makefile
 	@ln -s ../init $(INITRAMFS_DIR)/sbin/esysmgr
 	@cp $(O)/user/kinit.stripped.elf $(INITRAMFS_DIR)/sbin/kinit
 	@cp $(O)/user/esysctl.stripped.elf $(INITRAMFS_DIR)/bin/esysctl
+	@cp $(O)/user/busctl.stripped.elf $(INITRAMFS_DIR)/bin/busctl
 	@mkdir -p $(INITRAMFS_DIR)/usr/lib/esysmgr/units $(INITRAMFS_DIR)/etc/esysmgr/units
 	@cp $(TOPDIR)/user/esysmgr/units/*.yaml $(TOPDIR)/user/esysmgr/units/*.json $(INITRAMFS_DIR)/usr/lib/esysmgr/units/
 	@cp $(O)/user/ktest.stripped.elf $(INITRAMFS_DIR)/bin/ktest

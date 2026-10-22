@@ -1171,6 +1171,7 @@ static void message_of(ipcbus_lib*lib,const struct ipcbus_recv_ent*ent,ipcbus_me
 	msg->uid=h->uid;
 	msg->gid=h->gid;
 	msg->flags=h->flags;
+	msg->call_id=h->call_id;
 	if(h->name_len){
 		msg->path=(const char*)h+h->name_off;
 		msg->name=msg->path+strlen(msg->path)+1;
