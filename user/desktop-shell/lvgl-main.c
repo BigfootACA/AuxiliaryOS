@@ -214,6 +214,8 @@ typedef struct shell_state{
 	shell_mode_kind ui_mode;
 	shell_theme_kind theme_kind;
 	shell_theme theme;
+	/* The Material scheme of the saved theme, for the desktop's panel, dock and drawer. */
+	aux_m3_scheme m3;
 	shell_mobile_view mobile_view;
 	desktop_shell_mobile_history mobile_history;
 	desktop_shell_task_preview_cache task_previews;
@@ -875,44 +877,69 @@ static void shell_refresh_clock_text(void){
 	else snprintf(shell_clock_text,sizeof(shell_clock_text),"%s  %s",battery_text,time_text);
 }
 
-static void shell_style_desktop_top_button(
-	lv_obj_t*button,const shell_theme*theme,bool active
-){
-	if(!button||!theme)return;
-	lv_obj_set_style_bg_color(button,theme->surface_alt,0);
-	lv_obj_set_style_bg_opa(button,LV_OPA_70,0);
-	lv_obj_set_style_bg_color(
-		button,lv_color_lighten(theme->surface_alt,LV_OPA_10),LV_STATE_HOVERED
-	);
-	lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_HOVERED);
-	lv_obj_set_style_bg_color(button,theme->accent,LV_STATE_PRESSED);
-	lv_obj_set_style_bg_opa(button,LV_OPA_50,LV_STATE_PRESSED);
-	lv_obj_set_style_bg_color(button,theme->accent,LV_STATE_CHECKED);
-	lv_obj_set_style_bg_opa(button,LV_OPA_70,LV_STATE_CHECKED);
-	lv_obj_set_style_text_color(button,theme->foreground,0);
-	lv_obj_set_style_text_color(button,theme->accent_text,LV_STATE_CHECKED);
-	lv_obj_set_style_border_width(button,0,0);
-	lv_obj_set_style_radius(button,SHELL_PX(6U),0);
+/* What a control in the desktop's top bar is, which decides how Material dresses it. */
+typedef enum shell_top_kind{
+	/* Apps: a tonal button, in the primary colour while the drawer is open. */
+	SHELL_TOP_TONAL,
+	/* Power and the page arrows: icon buttons. */
+	SHELL_TOP_ICON,
+	/* A desktop's number: round, filled while it is the one shown. */
+	SHELL_TOP_TAB,
+	/* A window: a filter chip, outlined until it holds the focus. */
+	SHELL_TOP_TASK,
+}shell_top_kind;
+
+static void shell_style_desktop_top_button(lv_obj_t*button,shell_top_kind kind,bool active){
+	const aux_m3_scheme*m3=&shell_main.m3;
+	lv_color_t fill,ink;
+	bool filled;
+	if(!button)return;
+	switch(kind){
+	case SHELL_TOP_TONAL:
+		filled=true;
+		fill=active?m3->primary:m3->secondary_container;
+		ink=active?m3->on_primary:m3->on_secondary_container;
+		break;
+	case SHELL_TOP_TAB:case SHELL_TOP_TASK:
+		filled=active;
+		fill=m3->secondary_container;
+		ink=active?m3->on_secondary_container:m3->on_surface_variant;
+		break;
+	default:
+		filled=false;
+		fill=m3->surface_container;
+		ink=m3->on_surface_variant;
+		break;
+	}
+	lv_obj_set_style_bg_color(button,fill,0);
+	lv_obj_set_style_bg_opa(button,filled?LV_OPA_COVER:LV_OPA_TRANSP,0);
+	/* Hover and press lay the text colour over the button, as Material's state layers do. */
+	lv_obj_set_style_bg_color(button,filled?lv_color_mix(ink,fill,LV_OPA_10):ink,LV_STATE_HOVERED);
+	lv_obj_set_style_bg_opa(button,filled?LV_OPA_COVER:LV_OPA_10,LV_STATE_HOVERED);
+	lv_obj_set_style_bg_color(button,filled?lv_color_mix(ink,fill,LV_OPA_20):ink,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(button,filled?LV_OPA_COVER:LV_OPA_20,LV_STATE_PRESSED);
+	lv_obj_set_style_text_color(button,ink,0);
+	lv_obj_set_style_border_color(button,m3->outline_variant,0);
+	lv_obj_set_style_border_width(button,kind==SHELL_TOP_TASK&&!active?SHELL_PX(1U):0,0);
+	lv_obj_set_style_radius(button,LV_RADIUS_CIRCLE,0);
 	lv_obj_set_style_shadow_width(button,0,0);
-	lv_obj_set_style_outline_color(button,theme->accent,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_color(button,m3->primary,LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_outline_width(button,SHELL_PX(2U),LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_outline_pad(button,SHELL_PX(1U),LV_STATE_FOCUS_KEY);
-	if(active)lv_obj_add_state(button,LV_STATE_CHECKED);
-	else lv_obj_remove_state(button,LV_STATE_CHECKED);
 	shell_harden_chrome(button);
 }
 
 static lv_obj_t*shell_create_desktop_top_button(
-	lv_obj_t*parent,const shell_theme*theme,const char*text,uint32_t width,
+	lv_obj_t*parent,shell_top_kind kind,const char*text,uint32_t width,
 	bool active,const lv_image_dsc_t*icon
 ){
 	int32_t inset=icon?(int32_t)SHELL_TASK_ICON_SIZE+SHELL_PX(4U):0;
 	lv_obj_t*button,*label;
-	if(!parent||!theme||!width)return NULL;
+	if(!parent||!width)return NULL;
 	button=lv_button_create(parent);
 	if(!button)return NULL;
-	lv_obj_set_size(button,(int32_t)width,SHELL_PX(30U));
-	shell_style_desktop_top_button(button,theme,active);
+	lv_obj_set_size(button,(int32_t)width,SHELL_PX(32U));
+	shell_style_desktop_top_button(button,kind,active);
 	/* The icon and label offsets below are the whole inset; no theme padding adds to them. */
 	lv_obj_set_style_pad_all(button,0,0);
 	if(icon){
@@ -924,7 +951,10 @@ static lv_obj_t*shell_create_desktop_top_button(
 				image,(int32_t)SHELL_TASK_ICON_SIZE,
 				(int32_t)SHELL_TASK_ICON_SIZE
 			);
-			lv_obj_align(image,LV_ALIGN_LEFT_MID,SHELL_PX(4U),0);
+			lv_obj_align(image,LV_ALIGN_LEFT_MID,SHELL_PX(8U),0);
+			/* The icons are white glyphs; on a chip they take its text colour, light or dark. */
+			lv_obj_set_style_image_recolor(image,lv_obj_get_style_text_color(button,LV_PART_MAIN),0);
+			lv_obj_set_style_image_recolor_opa(image,LV_OPA_COVER,0);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 			lv_obj_add_flag(image,LV_OBJ_FLAG_EVENT_BUBBLE);
 		}else inset=0;
@@ -934,17 +964,15 @@ static lv_obj_t*shell_create_desktop_top_button(
 		lv_obj_delete(button);
 		return NULL;
 	}
+	/* The label takes the button's text colour, which follows its kind and state. */
 	aux_lv_label_setup_ttf(
-		label,aux_lv_font_small(),(int32_t)width-SHELL_PX(8U)-inset,text
-	);
-	lv_obj_set_style_text_color(
-		label,active?theme->accent_text:theme->foreground,0
+		label,aux_lv_font_small(),(int32_t)width-SHELL_PX(12U)-inset,text
 	);
 	lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 	/* A title follows its icon; a bare control such as a page arrow stays centred. */
 	if(inset){
 		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_LEFT,0);
-		lv_obj_align(label,LV_ALIGN_LEFT_MID,SHELL_PX(4U)+inset,0);
+		lv_obj_align(label,LV_ALIGN_LEFT_MID,SHELL_PX(8U)+inset,0);
 	}else{
 		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 		lv_obj_align(label,LV_ALIGN_CENTER,0,0);
@@ -995,17 +1023,13 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0,selected=SIZE_MAX;
 	if(!state||!state->task_bar)return;
-	shell_style_desktop_top_button(
-		state->desktop_apps,&state->theme,state->launcher_open
-	);
+	shell_style_desktop_top_button(state->desktop_apps,SHELL_TOP_TONAL,state->launcher_open);
 	if(state->clock_label){
 		lv_label_set_text(state->clock_label,shell_clock_text);
-		lv_obj_set_style_text_color(state->clock_label,state->theme.foreground,0);
+		lv_obj_set_style_text_color(state->clock_label,state->m3.on_surface,0);
 	}
 	if(state->desktop_session)
-		shell_style_desktop_top_button(
-			state->desktop_session,&state->theme,false
-		);
+		shell_style_desktop_top_button(state->desktop_session,SHELL_TOP_ICON,false);
 	shell_clear_children(state->task_bar);
 	tabs=shell_desktop_tabs_layout(state->width);
 	for(size_t slot=0;slot<tabs.shown;slot++){
@@ -1014,7 +1038,7 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		size_t index=tabs.first+slot;
 		(void)snprintf(label,sizeof(label),"%zu",index+1U);
 		button=shell_create_desktop_top_button(
-			state->task_bar,&state->theme,label,tabs.item_width,
+			state->task_bar,SHELL_TOP_TAB,label,tabs.item_width,
 			index==state->active_desktop,NULL
 		);
 		if(!button)break;
@@ -1024,8 +1048,8 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		);
 	}
 	if(tabs.paged){
-		lv_obj_t*previous=shell_create_desktop_top_button(state->task_bar,&state->theme,"<",tabs.page_width,false,NULL);
-		lv_obj_t*next=shell_create_desktop_top_button(state->task_bar,&state->theme,">",tabs.page_width,false,NULL);
+		lv_obj_t*previous=shell_create_desktop_top_button(state->task_bar,SHELL_TOP_ICON,"<",tabs.page_width,false,NULL);
+		lv_obj_t*next=shell_create_desktop_top_button(state->task_bar,SHELL_TOP_ICON,">",tabs.page_width,false,NULL);
 		if(previous)lv_obj_add_event_cb(
 			previous,shell_desktop_page_previous,LV_EVENT_CLICKED,NULL
 		);
@@ -1052,7 +1076,7 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		char clipped[WINDOW_TITLE_MAX];
 		size_t length=strlen(title);
 		/* The room the button leaves its label beside the icon. */
-		uint32_t reserve=(uint32_t)SHELL_PX(8U)+SHELL_TASK_ICON_SIZE+(uint32_t)SHELL_PX(4U);
+		uint32_t reserve=(uint32_t)SHELL_PX(12U)+SHELL_TASK_ICON_SIZE+(uint32_t)SHELL_PX(4U);
 		size_t text_width=tasks.item_width>reserve?tasks.item_width-reserve:0;
 		size_t limit=shell_task_title_limit(title,length,aux_lv_font_small(),text_width);
 		lv_obj_t*button;
@@ -1074,7 +1098,7 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		{
 			char icon_name[WM_ICON_NAME_MAX];
 			button=shell_create_desktop_top_button(
-				state->task_bar,&state->theme,clipped,tasks.item_width,
+				state->task_bar,SHELL_TOP_TASK,clipped,tasks.item_width,
 				index==selected,shell_pool_icon(
 					state,gui_icon_name_for_pid(
 						windows[index].owner_pid,icon_name,sizeof(icon_name)
@@ -1089,8 +1113,8 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 		);
 	}
 	if(tasks.paged){
-		lv_obj_t*previous=shell_create_desktop_top_button(state->task_bar,&state->theme,"<",SHELL_TASK_PAGE_WIDTH,false,NULL);
-		lv_obj_t*next=shell_create_desktop_top_button(state->task_bar,&state->theme,">",SHELL_TASK_PAGE_WIDTH,false,NULL);
+		lv_obj_t*previous=shell_create_desktop_top_button(state->task_bar,SHELL_TOP_ICON,"<",SHELL_TASK_PAGE_WIDTH,false,NULL);
+		lv_obj_t*next=shell_create_desktop_top_button(state->task_bar,SHELL_TOP_ICON,">",SHELL_TASK_PAGE_WIDTH,false,NULL);
 		if(previous)lv_obj_add_event_cb(
 			previous,shell_task_page_previous,LV_EVENT_CLICKED,NULL
 		);
@@ -1725,6 +1749,7 @@ static void shell_apply_theme(shell_state*state){
 		theme.border=lv_color_hex(0xffffff);
 	}
 	state->theme=theme;
+	aux_m3_scheme_for(&state->m3,state->prefs.theme);
 }
 
 static void shell_apply_wallpaper(shell_state*state,lv_obj_t*screen){
@@ -3635,9 +3660,9 @@ static lv_obj_t*shell_create_icon_tile(
 		tile,shell_app_color(program,state->theme.accent),0
 	);
 	lv_obj_set_style_bg_opa(tile,LV_OPA_COVER,0);
-	lv_obj_set_style_border_color(tile,state->theme.border,0);
-	lv_obj_set_style_border_width(tile,SHELL_PX(1U),0);
-	lv_obj_set_style_radius(tile,SHELL_PX(8U),0);
+	/* A rounded square of the app's own colour, as in the Apps drawer; no outline. */
+	lv_obj_set_style_border_width(tile,0,0);
+	lv_obj_set_style_radius(tile,SHELL_PX(12U),0);
 	lv_obj_set_style_shadow_width(tile,0,0);
 	lv_obj_set_style_pad_all(tile,0,0);
 	lv_obj_clear_flag(tile,LV_OBJ_FLAG_CLICKABLE);
@@ -4546,10 +4571,8 @@ static void shell_refresh_desktop_shortcut_widgets(shell_state*state){
 		if(selected)lv_obj_add_state(button,LV_STATE_FOCUS_KEY);
 		else lv_obj_remove_state(button,LV_STATE_FOCUS_KEY);
 		if(icon_tile){
-			lv_obj_set_style_border_color(
-				icon_tile,selected?state->theme.accent:state->theme.border,0
-			);
-			lv_obj_set_style_border_width(icon_tile,selected?2:1,0);
+			lv_obj_set_style_border_color(icon_tile,state->m3.primary,0);
+			lv_obj_set_style_border_width(icon_tile,selected?SHELL_PX(2U):0,0);
 		}
 	}
 }
@@ -4563,15 +4586,16 @@ static lv_obj_t*shell_create_desktop_shortcut_widget(
 	button=lv_button_create(parent);
 	if(!button)return NULL;
 	lv_obj_set_size(button,(int32_t)width,(int32_t)height);
+	/* Material state layers: the text colour, faint under the pointer and stronger pressed. */
 	lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
-	lv_obj_set_style_bg_color(button,state->theme.surface_alt,LV_STATE_HOVERED);
-	lv_obj_set_style_bg_opa(button,LV_OPA_80,LV_STATE_HOVERED);
-	lv_obj_set_style_bg_color(button,state->theme.accent,LV_STATE_PRESSED);
-	lv_obj_set_style_bg_opa(button,LV_OPA_30,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_color(button,state->m3.on_surface,LV_STATE_HOVERED);
+	lv_obj_set_style_bg_opa(button,LV_OPA_10,LV_STATE_HOVERED);
+	lv_obj_set_style_bg_color(button,state->m3.on_surface,LV_STATE_PRESSED);
+	lv_obj_set_style_bg_opa(button,LV_OPA_20,LV_STATE_PRESSED);
 	lv_obj_set_style_border_width(button,0,0);
-	lv_obj_set_style_radius(button,SHELL_PX(8U),0);
+	lv_obj_set_style_radius(button,SHELL_PX(16U),0);
 	lv_obj_set_style_shadow_width(button,0,0);
-	lv_obj_set_style_outline_color(button,state->theme.accent,LV_STATE_FOCUS_KEY);
+	lv_obj_set_style_outline_color(button,state->m3.primary,LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_outline_width(button,SHELL_PX(2U),LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_outline_pad(button,0,LV_STATE_FOCUS_KEY);
 	lv_obj_set_style_pad_all(button,SHELL_PX(2U),0);
@@ -4596,7 +4620,7 @@ static lv_obj_t*shell_create_desktop_shortcut_widget(
 	);
 	lv_label_set_long_mode(label,LV_LABEL_LONG_WRAP);
 	lv_obj_set_height(label,compact?SHELL_PX(30U):SHELL_PX(34U));
-	lv_obj_set_style_text_color(label,state->theme.foreground,0);
+	lv_obj_set_style_text_color(label,state->m3.on_surface,0);
 	lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
 	lv_obj_clear_flag(label,LV_OBJ_FLAG_CLICKABLE);
 	lv_obj_add_event_cb(button,shell_launch,LV_EVENT_CLICKED,(void*)app->program);
@@ -4667,13 +4691,15 @@ static int shell_build_desktop_shortcut_widgets(shell_state*state,lv_obj_t*scree
 		lv_obj_set_style_pad_right(dock,(int32_t)SHELL_DOCK_PADDING_X,0);
 		lv_obj_set_style_pad_column(dock,(int32_t)layout.horizontal_gap,0);
 		lv_obj_set_flex_flow(dock,LV_FLEX_FLOW_ROW);
-		lv_obj_set_style_bg_color(dock,state->theme.surface,0);
-		lv_obj_set_style_bg_opa(dock,LV_OPA_90,0);
-		lv_obj_set_style_border_color(dock,state->theme.border,0);
-		lv_obj_set_style_border_width(dock,1,0);
-		lv_obj_set_style_radius(dock,SHELL_PX(8U),0);
-		/* Flat dock: no drop shadow. */
-		lv_obj_set_style_shadow_width(dock,0,0);
+		/* A raised Material surface floating over the wallpaper, rounded like a sheet. */
+		lv_obj_set_style_bg_color(dock,state->m3.surface_container_high,0);
+		lv_obj_set_style_bg_opa(dock,LV_OPA_COVER,0);
+		lv_obj_set_style_border_width(dock,0,0);
+		lv_obj_set_style_radius(dock,SHELL_PX(24U),0);
+		lv_obj_set_style_shadow_width(dock,SHELL_PX(16U),0);
+		lv_obj_set_style_shadow_offset_y(dock,SHELL_PX(4U),0);
+		lv_obj_set_style_shadow_color(dock,lv_color_black(),0);
+		lv_obj_set_style_shadow_opa(dock,LV_OPA_30,0);
 	}else{
 		lv_obj_set_pos(dock,0,0);
 		lv_obj_set_size(
@@ -4764,10 +4790,8 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	lv_obj_set_size(top,(int32_t)state->width,(int32_t)SHELL_PANEL_HEIGHT);
 	lv_obj_align(top,LV_ALIGN_TOP_LEFT,0,0);
 	shell_style_panel(top);
-	lv_obj_set_style_border_color(top,state->theme.border,0);
-	lv_obj_set_style_border_width(top,SHELL_PX(1U),0);
-	lv_obj_set_style_border_side(top,LV_BORDER_SIDE_BOTTOM,0);
-	/* Flat chrome: a hairline separates the bar, no drop shadow. */
+	/* A Material surface container; its colour alone sets it off from the wallpaper. */
+	lv_obj_set_style_bg_color(top,state->m3.surface_container,0);
 	lv_obj_set_style_shadow_width(top,0,0);
 	shell_harden_chrome(top);
 	lv_obj_set_flex_flow(top,LV_FLEX_FLOW_ROW);
@@ -4782,8 +4806,8 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	state->desktop_session=NULL;
 	state->desktop_clock_box=NULL;
 	apps_btn=lv_button_create(top);
-	lv_obj_set_size(apps_btn,SHELL_PX(80U),SHELL_PX(30U));
-	shell_style_desktop_top_button(apps_btn,&state->theme,false);
+	lv_obj_set_size(apps_btn,SHELL_PX(80U),SHELL_PX(32U));
+	shell_style_desktop_top_button(apps_btn,SHELL_TOP_TONAL,false);
 	shell_harden_chrome(apps_btn);
 	lv_obj_remove_flag(apps_btn,LV_OBJ_FLAG_CLICK_FOCUSABLE);
 	lv_obj_set_flex_flow(apps_btn,LV_FLEX_FLOW_ROW);
@@ -4815,8 +4839,8 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	shell_harden_chrome(state->task_bar);
 	session=lv_button_create(top);
 	if(session){
-		lv_obj_set_size(session,(int32_t)SHELL_PANEL_SESSION_WIDTH,SHELL_PX(30U));
-		shell_style_desktop_top_button(session,&state->theme,false);
+		lv_obj_set_size(session,(int32_t)SHELL_PANEL_SESSION_WIDTH,SHELL_PX(32U));
+		shell_style_desktop_top_button(session,SHELL_TOP_ICON,false);
 		{
 			lv_obj_t*label=lv_label_create(session);
 			aux_lv_label_setup_ttf(label,aux_lv_font_normal(),SHELL_PX(32U),LV_SYMBOL_POWER);
@@ -4828,12 +4852,10 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	state->desktop_session=session;
 	clock_box=lv_obj_create(top);
 	if(clock_box){
-		lv_obj_set_size(clock_box,(int32_t)SHELL_PANEL_CLOCK_WIDTH,SHELL_PX(30U));
-		lv_obj_set_style_bg_color(clock_box,state->theme.surface_alt,0);
-		lv_obj_set_style_bg_opa(clock_box,LV_OPA_70,0);
-		lv_obj_set_style_border_color(clock_box,state->theme.border,0);
-		lv_obj_set_style_border_width(clock_box,SHELL_PX(1U),0);
-		lv_obj_set_style_radius(clock_box,SHELL_PX(6U),0);
+		/* The clock is plain text on the bar; the box only bounds what a new minute repaints. */
+		lv_obj_set_size(clock_box,(int32_t)SHELL_PANEL_CLOCK_WIDTH,SHELL_PX(32U));
+		lv_obj_set_style_bg_opa(clock_box,LV_OPA_TRANSP,0);
+		lv_obj_set_style_border_width(clock_box,0,0);
 		lv_obj_set_style_shadow_width(clock_box,0,0);
 		lv_obj_set_style_pad_all(clock_box,0,0);
 		shell_harden_chrome(clock_box);
@@ -4843,7 +4865,7 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 	aux_lv_label_setup_ttf(
 		state->clock_label,aux_lv_font_normal(),SHELL_PANEL_CLOCK_WIDTH,"--:--"
 	);
-	lv_obj_set_style_text_color(state->clock_label,state->theme.foreground,0);
+	lv_obj_set_style_text_color(state->clock_label,state->m3.on_surface,0);
 	lv_obj_set_style_text_align(state->clock_label,LV_TEXT_ALIGN_CENTER,0);
 	lv_obj_center(state->clock_label);
 	state->launcher=NULL;
