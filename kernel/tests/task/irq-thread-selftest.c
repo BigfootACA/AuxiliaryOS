@@ -17,7 +17,7 @@
 #include<kernel/task/task-api.h>
 #include<kernel/task/wait-event.h>
 
-#define LINES 2
+#define LINES 3
 
 static unsigned passed,failed;
 static bool line_enabled[LINES];
@@ -130,6 +130,18 @@ static int irq_thread_selftest(void){
 	check(!wait_event_timeout(&b.ran,runs(&b)==2,2000)&&!wait_event_timeout(&b.ran,enabled(1),2000),
 		"one freed, the line is unmasked for the one left");
 	irq_free_threaded(u);
+
+	// one requested on a line another's thread holds masked leaves it masked, for that one to unmask
+	sink_init(&a,2,IRQ_THREAD_WAKE,300);
+	sink_init(&b,2,IRQ_THREAD_WAKE,0);
+	t=irq_request_threaded(irq[2],sink_hard,sink_thread,&a,"irq-thread-test-c",TASK_PRIORITY_DEFAULT);
+	if(!check(t!=NULL&&raise(domain,2)&&!enabled(2),"a line masked by its thread"))goto out;
+	u=irq_request_threaded(irq[2],sink_hard,sink_thread,&b,"irq-thread-test-d",TASK_PRIORITY_DEFAULT);
+	check(u!=NULL&&!enabled(2),"a second one requested on it meanwhile does not unmask it");
+	check(!wait_event_timeout(&a.ran,runs(&a)==1,2000)&&!wait_event_timeout(&a.ran,enabled(2),2000),
+		"the first done, it is unmasked");
+	irq_free_threaded(u);
+	irq_free_threaded(t);
 out:
 	(void)irq_domain_dispose_mappings(domain);
 	(void)irq_domain_remove(domain);

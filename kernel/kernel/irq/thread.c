@@ -116,7 +116,18 @@ irq_thread*irq_request_threaded(
 		(void)kthread_stop(t->thread);
 		goto fail;
 	}
-	irq_enable(irq);
+	/*
+	 * Unmasked unless another thread on a shared line holds it masked: a
+	 * level interrupt still asserted would come straight back, its hard
+	 * handler masking nothing more. The last of those unmasks it, seeing
+	 * this action on the line now.
+	 */
+	{
+		uintn_t flags=spinlock_lock_irqsave(&irq_thread_lock);
+		bool enable=!irqs[irq].thread_masks;
+		spinlock_unlock_irqrestore(&irq_thread_lock,flags);
+		if(enable)irq_enable(irq);
+	}
 	return t;
 fail:
 	free(t);
