@@ -220,7 +220,8 @@ bool dhcp_client_receive(net_device*dev,const dhcp_lease*lease){
 	}else if(lease->message_type==DHCP_NAK&&client->state==DHCP_STATE_REQUESTING&&lease->server==client->server){
 		client->state=DHCP_STATE_INIT;
 		client->event=false;
-		client->expire_pending=true;
+		// refused before it was ever bound: there is no lease to undo, nor one to say has expired
+		client->expire_pending=client->address_owned||client->default_route_owned;
 		client->offered_address=0;
 		client->server=0;
 		client->dns_count=0;
@@ -635,6 +636,8 @@ void ipv4_dhcp_device_cleanup(net_device*dev){
 	while(removed){
 		dhcp_client*client=removed;
 		removed=removed->next;
+		// the device going takes its lease with it, which whoever listens hears as for any other
+		if(client->address_owned)dhcp_tell(dev->name,"released",0,0);
 		dhcp_client_release_owned(client);
 		dhcp_client_free(client);
 	}
