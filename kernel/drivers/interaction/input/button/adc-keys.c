@@ -189,7 +189,8 @@ static int adc_keys_probe(device*dev){
 		if(r&&r!=EEXIST)goto fail_input;
 		policy_initialized=true;
 	}
-	worker=task_create_kernel("adc-keys",adc_keys_worker,keys);
+	// joined when it stops, so not detached
+	worker=task_create_kernel_ex("adc-keys",adc_keys_worker,keys,TASK_PRIORITY_DEFAULT,false);
 	if(unlikely(!worker)){
 		r=errno?:ENOMEM;
 		goto fail_input;

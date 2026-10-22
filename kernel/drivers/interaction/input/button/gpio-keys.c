@@ -345,7 +345,8 @@ static int gpio_keys_probe(device*dev){
 		policy_initialized=true;
 	}
 	if((r=gpio_keys_register_irqs(d))!=0)goto fail;
-	worker=task_create_kernel("gpio-keys",gpio_keys_worker,d);
+	// joined when it stops, so not detached
+	worker=task_create_kernel_ex("gpio-keys",gpio_keys_worker,d,TASK_PRIORITY_DEFAULT,false);
 	if(unlikely(!worker)){
 		r=errno?:ENOMEM;
 		goto fail;
