@@ -28,6 +28,8 @@ struct irq_desc{
 	unsigned readers;
 	uint32_t window;
 	uint32_t unhandled;
+	// threads of thread.c that have the line masked while they run, under irq_thread_lock
+	uint16_t thread_masks;
 	bool enabled;
 	bool unhandled_reported;
 };
