@@ -283,6 +283,9 @@ void ktest_check(bool ok,const char*what){
 extern void test_ipcbus(void);
 extern void test_links(void);
 extern void test_console(void);
+// procctl.c: run in a process of their own, exec'd for them
+extern int ktest_fork_large_mapping(void);
+extern int ktest_reaped_on_sigchld(void);
 extern void test_threads(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
@@ -10376,6 +10379,8 @@ int main(int argc,char**argv){
 	if(argc==2&&!strcmp(argv[1],"--euid-probe"))return (int)(geteuid()&0xFF);
 	// 0 when root, given up before the exec, cannot be taken back from the saved id
 	if(argc==2&&!strcmp(argv[1],"--seteuid-probe"))return seteuid(0)?0:1;
+	if(argc==2&&!strcmp(argv[1],"--fork-large-mapping"))return ktest_fork_large_mapping();
+	if(argc==2&&!strcmp(argv[1],"--reaped-on-sigchld"))return ktest_reaped_on_sigchld();
 	// the service manager's test, and what its test units run
 	if(argc==2&&!strcmp(argv[1],"--esysmgr")){
 		test_esysmgr();

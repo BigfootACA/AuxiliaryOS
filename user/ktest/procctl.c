@@ -19,6 +19,7 @@
 #include<time.h>
 #include<unistd.h>
 #include<sys/eventfd.h>
+#include<sys/mman.h>
 #include<sys/prctl.h>
 #include<sys/resource.h>
 #include<sys/signalfd.h>
@@ -52,6 +53,26 @@ static int in_child(int(*fn)(void)){
 	pid_t pid=fork();
 	if(!pid)_exit(fn());
 	if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status))return -1;
+	return WEXITSTATUS(status);
+}
+
+// as in_child, but one still running after ms is killed, and -2
+static int in_child_within(int(*fn)(void),unsigned ms){
+	int status=0;
+	uint64_t end=now_ms()+ms;
+	pid_t pid=fork(),got;
+	if(!pid)_exit(fn());
+	if(pid<0)return -1;
+	while(!(got=waitpid(pid,&status,WNOHANG))){
+		if(now_ms()>=end){
+			printf("  still running after %u ms\n",ms);
+			kill(pid,SIGKILL);
+			waitpid(pid,&status,0);
+			return -2;
+		}
+		sleep_ms(20);
+	}
+	if(got!=pid||!WIFEXITED(status))return -1;
 	return WEXITSTATUS(status);
 }
 
@@ -112,6 +133,124 @@ static void test_signalfd(void){
 	waitpid(child,NULL,0);
 	close(fd);
 	sigprocmask(SIG_SETMASK,&old,NULL);
+}
+
+/*
+ * ktest itself, run again with mode to do one of these alone: a process
+ * of its own, as small as a fresh one is, rather than a fork of this one,
+ * which by now holds whatever earlier tests left it and would make every
+ * fork of it cost that too.
+ */
+static int exec_mode(const char*mode){
+	char*argv[]={"/bin/ktest",(char*)mode,NULL};
+	char*envp[]={"PATH=/bin:/sbin",NULL};
+	execve(argv[0],argv,envp);
+	return 127;
+}
+
+static int exec_fork_large_mapping(void){
+	return exec_mode("--fork-large-mapping");
+}
+
+static int exec_reaped_on_sigchld(void){
+	return exec_mode("--reaped-on-sigchld");
+}
+
+#define LARGE_MAPPING ((size_t)1<<30)
+#define LARGE_TOUCHED ((size_t)64<<20)
+#define LARGE_FORKS 20
+
+/*
+ * fork costs what is mapped, not what is reserved, and little for each
+ * page that is: a gigabyte mapped, 64 MiB of it touched, is forked twenty
+ * times within six seconds, its children ending included.
+ */
+int ktest_fork_large_mapping(void){
+	char*map=mmap(NULL,LARGE_MAPPING,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+	uint64_t start;
+	if(map==MAP_FAILED)return 1;
+	for(size_t at=0;at<LARGE_MAPPING;at+=LARGE_MAPPING/4)map[at]=1;
+	// and a part of it all touched, its pages shared copy-on-write each fork
+	for(size_t at=LARGE_MAPPING/8;at<LARGE_MAPPING/8+LARGE_TOUCHED;at+=4096)map[at]=1;
+	uint64_t forking=0,waiting=0;
+	start=now_ms();
+	for(int i=0;i<LARGE_FORKS;i++){
+		int status;
+		uint64_t before=now_ms();
+		pid_t pid=fork();
+		if(pid<0)return 2;
+		// the child sees what was written before, and its own write is its own
+		if(!pid)_exit(map[0]==1&&(map[LARGE_MAPPING/2]=2,map[LARGE_MAPPING/2]==2)?0:1);
+		forking+=now_ms()-before;
+		before=now_ms();
+		if(waitpid(pid,&status,0)!=pid||!WIFEXITED(status)||WEXITSTATUS(status))return 3;
+		waiting+=now_ms()-before;
+	}
+	printf("  %d forks of a process mapping a gigabyte took %llu ms: %llu forking, %llu for the child to end\n",
+		LARGE_FORKS,(unsigned long long)(now_ms()-start),(unsigned long long)forking,(unsigned long long)waiting);
+	{
+		// what else the process holds, which a fork carries over too
+		static char text[65536];
+		int fd=open("/proc/self/status",O_RDONLY|O_CLOEXEC);
+		ssize_t n=fd>=0?read(fd,text,sizeof(text)-1):-1;
+		size_t maps=0;
+		if(fd>=0)close(fd);
+		text[n>0?n:0]=0;
+		for(char*line=strtok(text,"\n");line;line=strtok(NULL,"\n"))
+			if(!strncmp(line,"VmSize",6)||!strncmp(line,"VmRSS",5)||!strncmp(line,"VmSwap",6))printf("  %s\n",line);
+		if((fd=open("/proc/self/maps",O_RDONLY|O_CLOEXEC))>=0){
+			while((n=read(fd,text,sizeof(text)))>0)for(ssize_t i=0;i<n;i++)maps+=text[i]=='\n';
+			close(fd);
+		}
+		printf("  %zu mappings\n",maps);
+	}
+	if(map[LARGE_MAPPING/2]!=1)return 4;
+	// each a quarter second at most; a walk of the whole gigabyte, or a TLB flush a page, took several times that
+	return now_ms()-start<6000?0:5;
+}
+
+#define SIGCHLD_CHILDREN 200
+
+/*
+ * Children reaped only as SIGCHLD says, with waitpid WNOHANG, as a service
+ * manager does: each one that ends is reaped by the SIGCHLD after it, and
+ * none is left behind for want of one. A fork of a process as large as
+ * ktest has grown by now takes its time, which is no failure of this.
+ */
+int ktest_reaped_on_sigchld(void){
+	struct signalfd_siginfo info[8];
+	sigset_t mask;
+	int fd,alive=0,started=0,reaped=0;
+	uint64_t start=now_ms(),end=start+120000;
+	sigemptyset(&mask);
+	sigaddset(&mask,SIGCHLD);
+	sigprocmask(SIG_BLOCK,&mask,NULL);
+	if((fd=signalfd(-1,&mask,SFD_CLOEXEC|SFD_NONBLOCK))<0)return 1;
+	while(reaped<SIGCHLD_CHILDREN){
+		pid_t pid;
+		for(;started<SIGCHLD_CHILDREN&&alive<8;started++,alive++){
+			if((pid=fork())<0)return 2;
+			if(!pid)_exit(0);
+		}
+		// one ended with nothing said of it, or said of and not there to reap: lost
+		if(!readable(fd,3000)){
+			printf("  %d of %d reaped, %d not, and no SIGCHLD for them; a read now gets %zd\n",
+				reaped,started,alive,read(fd,info,sizeof(info)));
+			return 3;
+		}
+		while(read(fd,info,sizeof(info))>0);
+		while((pid=waitpid(-1,NULL,WNOHANG))>0){
+			reaped++;
+			alive--;
+		}
+		if(now_ms()>end){
+			printf("  only %d of %d reaped in %llu ms: forking is that slow\n",
+				reaped,SIGCHLD_CHILDREN,(unsigned long long)(now_ms()-start));
+			return 4;
+		}
+	}
+	printf("  %d children forked and reaped in %llu ms\n",SIGCHLD_CHILDREN,(unsigned long long)(now_ms()-start));
+	return 0;
 }
 
 // a subreaper's grandchild, orphaned: whose it is, told through a pipe
@@ -364,6 +503,8 @@ void test_procctl(void){
 	check(!kill(1,SIGKILL)&&!kill(1,SIGSTOP)&&!kill(1,0),"init takes no SIGKILL or SIGSTOP, and lives on");
 	report(in_child(peer_uid),"AF_UNIX peers are who they are");
 	report(in_child(signalfd_blocking),"a blocking signalfd read waits for the signal, and says who sent it");
+	report(in_child_within(exec_fork_large_mapping,60000),"fork costs what is mapped, not what is reserved");
+	report(in_child_within(exec_reaped_on_sigchld,150000),"every child that ends can be reaped when its SIGCHLD comes");
 	report(in_child(timerfd_far),"a timer set very far off stays far off");
 	report(in_child(pdeath_dropped),"a process that changes who it is forgets its parent death signal");
 	report(in_child(pdeath_many),"every child of many hears of its parent ending");
