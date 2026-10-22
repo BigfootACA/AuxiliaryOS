@@ -24,6 +24,7 @@
 #include<kernel/net/netdevice.h>
 #include<kernel/task/task.h>
 #include<kernel/task/handoff.h>
+#include<kernel/task/wait-event.h>
 #include<kernel/time/timer.h>
 #include<kernel/ipc/ipcbus.h>
 #include<stdio.h>
@@ -594,9 +595,11 @@ static int dhcp_worker(void*arg){
 	dhcp_action action;
 	(void)arg;
 	for(;;){
+		// a packet or a DhcpStart that comes while this looks ends the wait below at once
+		uint64_t seen=__atomic_load_n(&dhcp_wait.generation,__ATOMIC_ACQUIRE);
 		dhcp_scan();
 		while(dhcp_next_action(timer_read_milliseconds(),&action))dhcp_execute_action(&action);
-		(void)sched_handoff_wait(&dhcp_wait,NULL,NULL,DHCP_SCAN_MS);
+		(void)wait_event_timeout(&dhcp_wait,__atomic_load_n(&dhcp_wait.generation,__ATOMIC_ACQUIRE)!=seen,DHCP_SCAN_MS);
 	}
 	return 0;
 }

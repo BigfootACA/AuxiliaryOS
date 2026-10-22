@@ -1,5 +1,6 @@
 #include "tcp-private.h"
 #include<kernel/task/handoff.h>
+#include<kernel/task/wait-event.h>
 
 int tcp_getsockopt(
 	socket*sock,int level,int option,socket_buffer*value,socklen_t*length
@@ -531,6 +532,12 @@ int tcp_timer_worker(void*arg){
 	for(;;){
 		tcp_endpoint*items[TCP_WORK_BATCH];
 		size_t count;
+		/*
+		 * Every wake of the queue counts, the ones that come while the
+		 * timers are looked at too: a deadline armed meanwhile ends the
+		 * wait below at once rather than being found at the next one.
+		 */
+		uint64_t seen=__atomic_load_n(&tcp_timer_wait.generation,__ATOMIC_ACQUIRE);
 		uint64_t now=timer_read_milliseconds(),next_deadline;
 		count=tcp_timer_snapshot(items,now,&next_deadline);
 		for(size_t i=0;i<count;i++){
@@ -538,9 +545,9 @@ int tcp_timer_worker(void*arg){
 			tcp_endpoint_put(items[i]);
 		}
 		now=timer_read_milliseconds();
-		(void)sched_handoff_wait(
+		(void)wait_event_timeout(
 			&tcp_timer_wait,
-			NULL,NULL,
+			__atomic_load_n(&tcp_timer_wait.generation,__ATOMIC_ACQUIRE)!=seen,
 			tcp_timer_wait_delay_ms(now,next_deadline,count)
 		);
 	}
