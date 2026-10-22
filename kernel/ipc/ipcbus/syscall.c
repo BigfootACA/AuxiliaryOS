@@ -94,6 +94,47 @@ static intn_t publish(const file_operations*ops,void*object,const char*name,uint
 	return fd;
 }
 
+/*
+ * A descriptor and its file had before the object they will hold is made,
+ * as sys_ipcbus_property does: one that takes a name over, or sends a call
+ * that is answered at once, has done so for good, and must not then fail
+ * for want of a descriptor, which would report the call failed though its
+ * work was done.
+ */
+typedef struct fd_slot{
+	int fd;
+	file*fo;
+}fd_slot;
+
+static int slot_get(fd_slot*s){
+	if((s->fd=fd_reserve(0))<0)return -s->fd;
+	if(!(s->fo=file_new())){
+		fd_unreserve(s->fd);
+		return ENOMEM;
+	}
+	return 0;
+}
+
+// let go of unused, with no object in it
+static void slot_drop(fd_slot*s){
+	file_unref(s->fo);
+	fd_unreserve(s->fd);
+}
+
+// the object put in it and the descriptor given: it cannot fail now, but for a slot not reserved
+static intn_t slot_publish(fd_slot*s,const file_operations*ops,void*object,const char*name,uint32_t flags){
+	s->fo->ops=ops;
+	s->fo->private=object;
+	s->fo->type=FILE_NORMAL;
+	s->fo->mode=S_IRUSR;
+	s->fo->flags=FILE_READ;
+	strlcpy(s->fo->name,name,sizeof(s->fo->name));
+	int fd=fd_install_reserved(s->fd,s->fo,(flags&IPCBUS_CLOEXEC)?FD_CLOEXEC:0);
+	// as publish: the file dropped, its close undoes the object
+	if(fd<0)file_unref(s->fo);
+	return fd;
+}
+
 // a bus descriptor and its connection, or NULL with *error set
 static file*bus_get(intn_t fd,ipcbus_conn**conn,int*error){
 	file*fo=fd_get((int)fd);
@@ -158,24 +199,31 @@ static intn_t do_register(uintn_t busfd,uintn_t uargs,reg_kind kind){
 		(mode==IPCBUS_SUB_MONITOR||mode==IPCBUS_SUB_ACTIVATOR)&&!ipcbus_policy_may_monitor(path))
 		return -EACCES;
 	if(!(bus=bus_get((intn_t)busfd,&conn,&r)))return -r;
+	fd_slot slot;
+	if((r=slot_get(&slot))){
+		file_unref(bus);
+		return -r;
+	}
 	switch(kind){
 		case REG_CHANNEL:{
 			ipcbus_channel*ch;
 			if(!(r=ipcbus_channel_create(bus,path,name,perm,&ch)))
-				fd=publish(&ipcbus_channel_ops,ch,"anon_inode:[ipcbus-channel]",a.flags);
+				fd=slot_publish(&slot,&ipcbus_channel_ops,ch,"anon_inode:[ipcbus-channel]",a.flags);
 		}break;
 		case REG_SUBSCRIBE:{
 			ipcbus_sub*sub;
 			if(mode==IPCBUS_SUB_NAME)r=ipcbus_sub_create(conn,bus,what,path,name,a.cookie,&sub);
 			else r=ipcbus_sub_create_prefix(conn,bus,mode,what,path,a.cookie,&sub);
-			if(!r)fd=publish(&ipcbus_sub_ops,sub,"anon_inode:[ipcbus-sub]",a.flags);
+			if(!r)fd=slot_publish(&slot,&ipcbus_sub_ops,sub,"anon_inode:[ipcbus-sub]",a.flags);
 		}break;
 		default:{
 			ipcbus_method*m;
+			// a name taken over from another is taken for good: the descriptor is had before
 			if(!(r=ipcbus_method_create(conn,bus,path,name,a.cookie,a.flags&METHOD_FLAGS,perm,NULL,NULL,&m)))
-				fd=publish(&ipcbus_method_ops,m,"anon_inode:[ipcbus-method]",a.flags);
+				fd=slot_publish(&slot,&ipcbus_method_ops,m,"anon_inode:[ipcbus-method]",a.flags);
 		}break;
 	}
+	if(r)slot_drop(&slot);
 	file_unref(bus);
 	return r?-r:fd;
 }
@@ -516,7 +564,7 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
  * An asynchronous call to a kernel method is answered before this returns:
  * the REPLY is queued already and the descriptor is ready at once.
  */
-static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const struct ipcbus_call_args*a){
+static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,const struct ipcbus_call_args*a,fd_slot*slot){
 	uint64_t stack[KERNEL_REQUEST_STACK/8];
 	ipcbus_kcall kc={
 		.req_len=a->len,
@@ -530,11 +578,15 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 	int32_t status=0;
 	uint8_t*req;
 	int r;
-	if((r=kernel_request(mm,a,stack,&req)))return -r;
+	if((r=kernel_request(mm,a,stack,&req))){
+		slot_drop(slot);
+		return -r;
+	}
 	kc.req=req;
 	ipcbus_sender_current(&kc.who,conn);
 	if(!(p=ipcbus_pending_new(conn,m,true))){
 		kernel_request_done(stack,req);
+		slot_drop(slot);
 		return -ENOMEM;
 	}
 	p->bus=file_ref(bus);
@@ -553,7 +605,8 @@ static intn_t call_kernel_async(ipcbus_conn*conn,file*bus,ipcbus_method*m,mm_str
 		spinlock_unlock(&conn->lock);
 	}
 	ipcbus_call_finish(p,r,status);
-	return publish(&ipcbus_async_ops,p,"anon_inode:[ipcbus-async]",a->flags);
+	// the handler ran, whatever it did is done: its descriptor was had before
+	return slot_publish(slot,&ipcbus_async_ops,p,"anon_inode:[ipcbus-async]",a->flags);
 }
 
 // a call nobody waits for: a kernel method's answer goes nowhere, a bus method gets no pending call
@@ -707,8 +760,15 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 		file_unref(bus);
 		return -r;
 	}
+	// had before the call goes out, which cannot be taken back once it has
+	fd_slot slot;
+	if((r=slot_get(&slot))){
+		ipcbus_method_put(m);
+		file_unref(bus);
+		return -r;
+	}
 	if(m->fn){
-		fd=call_kernel_async(conn,bus,m,mm,&cred,&a);
+		fd=call_kernel_async(conn,bus,m,mm,&cred,&a,&slot);
 		ipcbus_method_put(m);
 		file_unref(bus);
 		return fd;
@@ -716,6 +776,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	if(!(p=ipcbus_pending_new(conn,m,true)))r=ENOMEM;
 	ipcbus_method_put(m);
 	if(r){
+		slot_drop(&slot);
 		file_unref(bus);
 		return -r;
 	}
@@ -723,6 +784,7 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	p->cookie=a.cookie;
 	if((r=ipcbus_files_get(mm,(uintn_t)a.fds,a.nfds,files))){
 		ipcbus_pending_put(p);
+		slot_drop(&slot);
 		file_unref(bus);
 		return -r;
 	}
@@ -737,9 +799,10 @@ static intn_t sys_ipcbus_call_async(uintn_t busfd,uintn_t uargs,uintn_t a2,uintn
 	file_unref(bus);
 	if(r){
 		ipcbus_pending_put(p);
+		slot_drop(&slot);
 		return -r;
 	}
-	fd=publish(&ipcbus_async_ops,p,"anon_inode:[ipcbus-async]",a.flags);
+	fd=slot_publish(&slot,&ipcbus_async_ops,p,"anon_inode:[ipcbus-async]",a.flags);
 	return fd;
 }
 
