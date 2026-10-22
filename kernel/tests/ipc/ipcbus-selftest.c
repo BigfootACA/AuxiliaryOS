@@ -886,19 +886,28 @@ static task*spawn(const char*name,runnable_t*fn,void*arg){
 	return thread;
 }
 
-// wait for a task to finish and collect its exit code
+/*
+ * Wait for a task to finish and collect its exit code: false when it took
+ * longer than it should have, or could not be joined. It is joined all the
+ * same, however long that takes, as it works on the caller's stack, which
+ * must outlive it; each one here ends on its own, a call by its timeout.
+ */
 static bool reap(task*thread,int*code){
 	uint64_t deadline=timer_read_milliseconds()+5000;
+	bool late=false;
 	for(;;){
 		bool done;
 		sched_lock_acquire();
 		done=thread->state==TASK_ZOMBIE&&!thread->oncpu;
 		sched_lock_release();
 		if(done)break;
-		if(timer_read_milliseconds()>=deadline)return false;
+		if(!late&&timer_read_milliseconds()>=deadline){
+			log_warn("%s has not ended in 5 s, still waiting for it",thread->name?:"task");
+			late=true;
+		}
 		task_msleep(1);
 	}
-	return !task_join(thread,code);
+	return !task_join(thread,code)&&!late;
 }
 
 struct caller{
