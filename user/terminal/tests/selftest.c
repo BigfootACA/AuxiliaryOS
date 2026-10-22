@@ -488,6 +488,25 @@ static void test_wide_selection_and_resize(void){
 	check(terminal_app_destroy(&app)==0,"wide-selection fixture tears down cleanly");
 }
 
+/* A window that shrinks and grows back while it is laid out keeps the prompt where it was. */
+static void test_passing_shrink(void){
+	static char*arguments[]={"/bin/sh",NULL};
+	terminal_config config=mock_config(arguments);
+	config.columns=8,config.rows=4,config.scrollback_rows=4;
+	mock_reset();
+	check(test_init(&app,&config)==0&&terminal_app_resize_screen(&app,8,4)==0&&
+		terminal_app_feed_output(&app,"$ ",2)==0&&terminal_app_resize_screen(&app,8,1)==0&&
+		terminal_app_resize_screen(&app,8,4)==0&&!app.history_count&&
+		gui_terminal_cell_at(&app.screen,0,0)->code=='$'&&app.screen.cursor_row==0&&
+		app.screen.cursor_column==2,
+		"a shorter screen drops the blank rows below the cursor before any above it");
+	check(terminal_app_feed_output(&app,"\r\na\r\nb\r\nc",sizeof("\r\na\r\nb\r\nc")-1)==0&&
+		terminal_app_resize_screen(&app,8,2)==0&&app.history_count==2&&
+		gui_terminal_cell_at(&app.screen,0,0)->code=='b'&&app.screen.cursor_row==1,
+		"rows above a cursor that no longer fits still go to the scrollback");
+	check(terminal_app_destroy(&app)==0,"passing-shrink fixture tears down cleanly");
+}
+
 static void test_scroll_region_resize(void){
 	static char*arguments[]={"/bin/sh",NULL};
 	terminal_config config=mock_config(arguments);
@@ -512,11 +531,15 @@ static void test_scroll_region_resize(void){
 			&app,"\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h",
 			sizeof("\033[2;4r\033[?47h\033[1;3r\033[?47l\033[?6h\033[4h")-1
 		)==0&&terminal_app_resize_screen(&app,8,4)==0&&
-		app.screen.origin_mode&&app.screen.insert_mode&&app.screen.cursor_row==0&&
-		app.screen.scroll_top==0&&app.screen.scroll_bottom==3&&
+		app.screen.origin_mode&&app.screen.insert_mode&&app.screen.cursor_row==1&&
+		app.screen.scroll_top==1&&app.screen.scroll_bottom==4&&
 		app.screen.alternate_state.scroll_top==0&&
-		app.screen.alternate_state.scroll_bottom==2,
-		"screen shrink translates and clamps both buffers' scrolling regions");
+		app.screen.alternate_state.scroll_bottom==3,
+		"a shrink that drops only the row below the cursor keeps both buffers' scrolling regions");
+	check(terminal_app_resize_screen(&app,8,2)==0&&app.screen.cursor_row==1&&
+		app.screen.scroll_top==0&&app.screen.scroll_bottom==2&&
+		app.screen.alternate_state.scroll_top==0&&app.screen.alternate_state.scroll_bottom==2,
+		"a shrink below a region's height resets both buffers' scrolling regions to the screen");
 	check(terminal_app_destroy(&app)==0,"shrunk scroll-region fixture tears down cleanly");
 }
 
@@ -1200,6 +1223,7 @@ int main(void){
 	test_scrollback_and_selection();
 	test_scrollback_search();
 	test_wide_selection_and_resize();
+	test_passing_shrink();
 	test_scroll_region_resize();
 	test_index_scrollback();
 	test_bulk_scrollback();

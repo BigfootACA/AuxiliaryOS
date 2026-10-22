@@ -284,7 +284,7 @@ int terminal_app_resize_screen(
 	gui_terminal_cell*new_history=NULL;
 	size_t cell_count,history_cells,history_start=0,history_count=0;
 	size_t old_columns=app&&app->screen_cells?app->screen.columns:0;
-	size_t old_rows=app&&app->screen_cells?app->screen.rows:0,removed_rows=0,copy_rows=0;
+	size_t old_rows=app&&app->screen_cells?app->screen.rows:0,removed_rows=0,copy_rows=0,cursor_row;
 	uint64_t history_sequence;
 	gui_terminal_cell blank;
 	if(!app||!app->initialized||!columns||!rows||columns>TERMINAL_MAX_COLUMNS||rows>TERMINAL_MAX_ROWS){
@@ -320,7 +320,13 @@ int terminal_app_resize_screen(
 				new_history,app->history_capacity,columns,&history_start,&history_count,
 				terminal_history_row(app,index),old_columns,blank
 			);
-		removed_rows=old_rows>rows?old_rows-rows:0;
+		/*
+		 * A shorter screen loses the rows below the cursor first, as other
+		 * terminals do: only rows the cursor's line would push off the top go
+		 * to the scrollback, so a passing shrink leaves the prompt in place.
+		 */
+		cursor_row=terminal_buffer_state(&app->screen,false).cursor_row;
+		removed_rows=cursor_row>=rows?cursor_row+1-rows:0;
 		for(size_t row=0;row<removed_rows;row++){
 			const gui_terminal_cell*source=terminal_buffer_row(&app->screen,false,row);
 			if(!source)continue;
