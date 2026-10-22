@@ -18,4 +18,4 @@ service:
   console: log
   actions:
     start:
-      command: /bin/desktop-session
+      command: /bin/desktop-session --bootmenu
