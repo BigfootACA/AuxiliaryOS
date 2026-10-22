@@ -116,7 +116,8 @@ static int wallpaper_render(shell_prefs_wallpaper kind,uint32_t width,uint32_t h
 		}
 	}
 	wallpaper_dsc.header.magic=LV_IMAGE_HEADER_MAGIC;
-	wallpaper_dsc.header.cf=LV_COLOR_FORMAT_ARGB8888;
+	/* Opaque, so LVGL copies its rows instead of blending every pixel each time the screen behind redraws. */
+	wallpaper_dsc.header.cf=LV_COLOR_FORMAT_XRGB8888;
 	wallpaper_dsc.header.flags=0;
 	wallpaper_dsc.header.w=(uint32_t)width;
 	wallpaper_dsc.header.h=(uint32_t)height;

@@ -38,9 +38,9 @@ int main(void){
 			SHELL_PREFS_WALLPAPER_AUTO,SHELL_PREFS_THEME_DARK,1024,768
 		);
 		check(
-			automatic&&automatic->header.cf==LV_COLOR_FORMAT_ARGB8888&&
+			automatic&&automatic->header.cf==LV_COLOR_FORMAT_XRGB8888&&
 			automatic->header.w==1024&&automatic->header.h==768,
-			"automatic dark wallpaper renders the restrained Aurora surface"
+			"automatic dark wallpaper renders the restrained Aurora surface, opaque"
 		);
 	}
 	check(

@@ -2362,7 +2362,8 @@ static void shell_apply_pending_launcher(shell_state*state){
 		paint=true;
 	}
 	if(state->launcher_open&&state->launcher_window){
-		if(paint||toggled||!shell_launcher_painted)
+		/* A drawer reopened unchanged still holds what it showed; only a change draws it again. */
+		if(paint||!shell_launcher_painted)
 			shell_launcher_painted=shell_paint_launcher(state->launcher_window)==0;
 		if(toggled){
 			(void)shell_set_launcher_visible(state,true);
@@ -2513,14 +2514,18 @@ static int shell_set_launcher_visible(shell_state*state,bool visible){
 }
 
 static void shell_reset_launcher(shell_state*state){
+	bool changed;
 	if(!state)return;
+	changed=state->search_query_length||state->launcher_page||
+		state->launcher_selection!=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 	desktop_shell_search_query_clear(
 		state->search_query,&state->search_query_length
 	);
 	state->launcher_page=0;
 	state->launcher_selection=DESKTOP_SHELL_KEYBOARD_NO_INDEX;
 	shell_filter_apps(state);
-	shell_launcher_needs_refresh=true;
+	/* The drawer opens again as it closed, already drawn, unless a search, a page or a selection moved it. */
+	if(changed)shell_launcher_needs_refresh=true;
 }
 
 static void shell_set_launcher_open(shell_state*state,bool open){
