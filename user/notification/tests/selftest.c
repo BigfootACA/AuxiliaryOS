@@ -292,7 +292,7 @@ static void test_window_reset(void){
 	window_fake_fini(&test_window);
 	window_fake_init(&test_window,TEST_WINDOW_WIDTH,TEST_WINDOW_HEIGHT);
 	test_window.caps.features=WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|
-		WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_RESTACK;
+		WINDOW_FEATURE_INPUT|WINDOW_FEATURE_TITLE|WINDOW_FEATURE_RESTACK|WINDOW_FEATURE_ACCESSIBILITY;
 	test_window.caps.output_index=49;
 	test_window.caps.supported_formats=WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888);
 	test_window.create_id=31;
@@ -501,21 +501,61 @@ static void test_client_process(void){
 	check(notification_daemon_destroy(&test_daemon)==0,"the daemon for the client calls closes");
 }
 
-static struct window_event test_close_event(notification_output*output,uint32_t type,uint32_t slot,int value){
-	gui_rect close=output->close_rects[output->item_count-1];
-	return (struct window_event){
+/* The node of role the window last published whose name starts with prefix, and how many there are. */
+static const struct window_accessibility_node*test_node(const char*prefix,uint32_t role,size_t*count){
+	const struct window_accessibility_node*found=NULL;
+	size_t length=strlen(prefix),matched=0;
+	for(size_t index=0;index<test_window.accessibility_count;index++){
+		const struct window_accessibility_node*node=&test_window.accessibility_nodes[index];
+		if(node->role!=role||node->name_length<length||
+			memcmp(test_window.accessibility_text+node->name_offset,prefix,length))continue;
+		if(!found)found=node;
+		matched++;
+	}
+	if(count)*count=matched;
+	return found;
+}
+
+/* Reads what the window was sent and lets the tree it publishes come due. */
+static void test_settle(void){
+	for(size_t index=0;index<test_daemon.output_count;index++)
+		if(test_daemon.outputs[index]->active)
+			(void)aux_lv_window_poll(test_daemon.outputs[index]->window,300);
+}
+
+/* What a daemon step does past its bus: the windows' events, then the refresh they asked for. */
+static bool test_dispatch(void){
+	for(size_t index=0;index<test_daemon.output_count;index++)
+		if(notification_output_poll(&test_daemon,test_daemon.outputs[index])<0)return false;
+	return !test_daemon.dirty||notification_outputs_refresh(&test_daemon)==0;
+}
+
+static void test_activate(const struct window_accessibility_node*node){
+	if(!node)return;
+	window_fake_accessibility_action(&test_window,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+}
+
+/* A press and a release in the middle of node, as LVGL reads a pointer between them. */
+static void test_click(const struct window_accessibility_node*node){
+	struct window_event event;
+	if(!node)return;
+	event=(struct window_event){
 		.version=WINDOW_ABI_VERSION,
-		.type=type,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=output->window.info.id,
+		.type=WINDOW_EVENT_POINTER_MOTION,
 		.input={
-			.local_x=close.x+1,
-			.local_y=close.y+1,
-			.slot=slot,
-			.input_code=BTN_LEFT,
-			.input_value=value,
+			.local_x=node->x+(int64_t)node->width/2,
+			.local_y=node->y+(int64_t)node->height/2,
+			.input_type=EV_REL,
 		},
 	};
+	window_fake_events(&test_window,&event,1);
+	event.type=WINDOW_EVENT_POINTER_BUTTON;
+	event.input.input_type=EV_KEY,event.input.input_code=BTN_LEFT,event.input.input_value=1;
+	window_fake_events(&test_window,&event,1);
+	test_settle();
+	event.input.input_value=0;
+	window_fake_events(&test_window,&event,1);
+	test_settle();
 }
 
 static void test_output_registry(void){
@@ -544,9 +584,7 @@ static void test_output_registry(void){
 
 static void test_window_stack(void){
 	notification_message message=test_message("Window one");
-	notification_output*output;
-	const gui_accessibility_node*item_node;
-	struct window_event event;
+	size_t count=0;
 	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
 	check(notification_model_init(&test_daemon.model,49)==0,"window test model initializes");
 	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
@@ -554,66 +592,22 @@ static void test_window_stack(void){
 		"first window notification queues");
 	message=test_message("Window two");
 	check(notification_model_submit(&test_daemon.model,&message,1,NULL)==0&&
-		notification_outputs_refresh(&test_daemon)==0&&test_window.opens==1&&
-		test_window.creates==1&&test_window.damages==1&&test_window.presents==1&&
-		test_daemon.output_count==1&&test_daemon.outputs[0]->index==49,
-		"one stacked output window maps, damages, and presents two notifications");
-	output=test_daemon.outputs[0];
-	check(notification_accessibility_build(
-		&output->accessibility,&test_daemon,output
-	)==0&&output->accessibility.tree.count==5,
-		"notification output publishes its window, list, and visible cards");
-	item_node=gui_accessibility_find(
-		&output->accessibility.tree,NOTIFICATION_ACCESSIBILITY_ITEM_BASE
-	);
-	check(item_node&&item_node->role==GUI_ACCESSIBILITY_ROLE_LIST_ITEM&&
-		item_node->name_length>0,
-		"notification semantic cards expose their title and dismiss action");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=output->window.info.id,
-		.accessibility={
-			.node_id=NOTIFICATION_ACCESSIBILITY_ITEM_BASE,
-			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
-		},
-	};
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		output->accessibility.focused_id==NOTIFICATION_ACCESSIBILITY_ITEM_BASE,
-		"notification semantic focus selects a visible card");
-	event=test_close_event(output,WINDOW_EVENT_POINTER_BUTTON,0,1);
-	check(notification_output_handle(&test_daemon,output,&event)==1,
-		"directed pointer press captures a close target without keyboard focus");
-	event.input.input_value=0;
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		test_daemon.model.count==1&&notification_outputs_refresh(&test_daemon)==0,
-		"matching directed pointer release dismisses and relayouts the stack");
-	event=test_close_event(output,WINDOW_EVENT_TOUCH_DOWN,4,1);
-	check(notification_output_handle(&test_daemon,output,&event)==1&&output->touch_active,
-		"first directed touch slot captures a close target");
-	event.input.slot=5;
-	check(notification_output_handle(&test_daemon,output,&event)==0&&output->touch_slot==4,
-		"a second touch slot cannot steal an active close gesture");
-	event.type=WINDOW_EVENT_TOUCH_CANCEL;
-	check(notification_output_handle(&test_daemon,output,&event)==0&&output->touch_active,
-		"cancellation from a non-owning touch slot leaves the active gesture intact");
-	event.type=WINDOW_EVENT_TOUCH_MOTION,event.flags|=WINDOW_EVENT_OVERFLOW;
-	check(notification_output_handle(&test_daemon,output,&event)==0&&!output->touch_active&&
-		output->pressed_id==NOTIFICATION_ID_NONE,
-		"event overflow clears stale notification input captures");
-	event.flags=WINDOW_EVENT_HAS_TARGET,event.type=WINDOW_EVENT_TOUCH_DOWN,event.input.slot=4;
-	check(notification_output_handle(&test_daemon,output,&event)==1&&output->touch_active,
-		"touch input can be captured again after overflow recovery");
-	event.input.slot=5;
-	event.type=WINDOW_EVENT_TOUCH_UP;
-	check(notification_output_handle(&test_daemon,output,&event)==0&&test_daemon.model.count==1,
-		"release from a non-owning touch slot is ignored");
-	event.input.slot=4;
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		test_daemon.model.count==0&&notification_outputs_refresh(&test_daemon)==0&&
-		test_window.destroys==1&&test_window.closes==1&&!test_daemon.output_count,
-		"owning touch release dismisses the last item and closes the empty output window");
+		notification_outputs_refresh(&test_daemon)==0&&test_window.creates==1&&test_window.presents>=1&&
+		test_daemon.output_count==1&&test_daemon.outputs[0]->index==49&&test_daemon.outputs[0]->item_count==2,
+		"one stacked output window presents two notifications");
+	test_settle();
+	check(test_node("Window one",WINDOW_ACCESSIBILITY_ROLE_LABEL,NULL)&&
+		test_node("Window two",WINDOW_ACCESSIBILITY_ROLE_LABEL,NULL)&&
+		test_node("Dismiss",WINDOW_ACCESSIBILITY_ROLE_BUTTON,&count)&&count==2&&
+		!test_node("selftest",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL),
+		"each card reads its text, and only its dismiss button is a control");
+	test_activate(test_node("Dismiss",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL));
+	check(test_dispatch()&&test_daemon.model.count==1&&test_daemon.outputs[0]->item_count==1,
+		"an accessible dismiss closes its card and the stack shrinks");
+	test_settle();
+	test_click(test_node("Dismiss",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL));
+	check(test_dispatch()&&!test_daemon.model.count&&test_window.destroys==1&&!test_daemon.output_count,
+		"a click on dismiss closes the last card and its window");
 	notification_outputs_destroy(&test_daemon);
 	check(!test_daemon.outputs&&!test_daemon.output_capacity,
 		"window stack cleanup releases the sparse output registry");
@@ -630,64 +624,28 @@ static notification_message test_action_message(const char*title){
 static void test_window_actions(void){
 	notification_message message=test_action_message("Pointer action");
 	notification_output*output;
-	const gui_accessibility_node*action_node;
-	struct window_event event;
-	gui_rect action;
 	memset(&test_daemon,0,sizeof(test_daemon)),test_window_reset();
 	check(notification_model_init(&test_daemon.model,49)==0,"action window model initializes");
 	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
 	check(notification_model_submit(&test_daemon.model,&message,0,NULL)==0&&
 		notification_outputs_refresh(&test_daemon)==0,
-		"action notification renders its software card");
-	output=test_daemon.outputs[0],action=output->action_rects[0][0];
-	check(!gui_rect_empty(&action)&&output->action_targets[0][0].id==
-		test_daemon.model.items[0].id,
-		"action notification exposes a stable pointer target");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=output->window.info.id,
-		.input={
-			.local_x=action.x+1,
-			.local_y=action.y+1,
-			.input_code=BTN_LEFT,
-			.input_value=1,
-		},
-	};
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		output->pressed_action==0,"pointer press captures a notification action");
-	event.input.input_value=0;
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		!test_daemon.model.count&&notification_outputs_refresh(&test_daemon)==0,
-		"matching pointer release activates and removes the notification");
+		"action notification shows its card");
+	output=test_daemon.outputs[0];
+	check(output->action_targets[0][0].id==test_daemon.model.items[0].id&&
+		output->default_actions[0]==NOTIFICATION_ACTION_NONE,
+		"the action's button acts for its own notification");
+	test_settle();
+	test_click(test_node("Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL));
+	check(test_dispatch()&&!test_daemon.model.count,
+		"a click on the action activates and removes the notification");
 	message=test_action_message("Accessible action");
 	check(notification_model_submit(&test_daemon.model,&message,1,NULL)==0&&
 		notification_outputs_refresh(&test_daemon)==0,
-		"accessible action notification renders");
-	output=test_daemon.outputs[0];
-	check(notification_accessibility_build(
-		&output->accessibility,&test_daemon,output
-	)==0,"action accessibility tree builds");
-	action_node=gui_accessibility_find(
-		&output->accessibility.tree,NOTIFICATION_ACCESSIBILITY_ACTION_BASE
-	);
-	check(action_node&&action_node->role==GUI_ACCESSIBILITY_ROLE_BUTTON&&
-		!strcmp(action_node->name,"Open"),
-		"notification action is exposed as a named semantic button");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=output->window.info.id,
-		.accessibility={
-			.node_id=NOTIFICATION_ACCESSIBILITY_ACTION_BASE,
-			.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,
-		},
-	};
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		!test_daemon.model.count&&notification_outputs_refresh(&test_daemon)==0,
-		"semantic activation selects and removes the notification action");
+		"accessible action notification shows its card");
+	test_settle();
+	test_activate(test_node("Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL));
+	check(test_dispatch()&&!test_daemon.model.count,
+		"an accessible activation of the named action removes the notification");
 	notification_outputs_destroy(&test_daemon);
 	check(!test_daemon.outputs&&!test_daemon.output_capacity,
 		"action window cleanup releases its output registry");
@@ -695,10 +653,7 @@ static void test_window_actions(void){
 
 static void test_window_default_action(void){
 	notification_message message=test_action_message("Default action");
-	notification_output*output;
-	const gui_accessibility_node*item_node,*action_node;
-	struct window_event event;
-	gui_rect item;
+	const struct window_accessibility_node*card;
 	strlcpy(
 		message.actions[0].name,NOTIFICATION_ACTION_DEFAULT,
 		sizeof(message.actions[0].name)
@@ -709,28 +664,15 @@ static void test_window_default_action(void){
 	test_daemon.window_ops=&window_fake_ops,test_daemon.window_opaque=&test_window;
 	check(notification_model_submit(&test_daemon.model,&message,0,NULL)==0&&
 		notification_outputs_refresh(&test_daemon)==0,
-		"default-action notification renders its software card");
-	output=test_daemon.outputs[0],item=output->item_rects[0];
-	check(output->default_actions[0]==0&&gui_rect_empty(&output->action_rects[0][0]),
-		"default action is attached to the card instead of a visible button");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=output->window.info.id,
-		.input={
-			.local_x=item.x+item.width/2,
-			.local_y=item.y+item.height/2,
-			.input_code=BTN_LEFT,
-			.input_value=1,
-		},
-	};
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		output->pressed_action==0,"card press captures the default action");
-	event.input.input_value=0;
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		!test_daemon.model.count&&notification_outputs_refresh(&test_daemon)==0,
-		"card release activates and removes the default-action notification");
+		"default-action notification shows its card");
+	test_settle();
+	card=test_node("selftest Default action",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL);
+	check(test_daemon.outputs[0]->default_actions[0]==0&&card&&
+		!test_node("Open",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL),
+		"the default action makes the card a button instead of adding one");
+	test_click(card);
+	check(test_dispatch()&&!test_daemon.model.count,
+		"a click on the card activates and removes the default-action notification");
 	message=test_action_message("Accessible default action");
 	strlcpy(
 		message.actions[0].name,NOTIFICATION_ACTION_DEFAULT,
@@ -738,33 +680,11 @@ static void test_window_default_action(void){
 	);
 	check(notification_model_submit(&test_daemon.model,&message,1,NULL)==0&&
 		notification_outputs_refresh(&test_daemon)==0,
-		"accessible default-action notification renders");
-	output=test_daemon.outputs[0];
-	check(notification_accessibility_build(
-		&output->accessibility,&test_daemon,output
-	)==0,"default-action accessibility tree builds");
-	item_node=gui_accessibility_find(
-		&output->accessibility.tree,NOTIFICATION_ACCESSIBILITY_ITEM_BASE
-	);
-	action_node=gui_accessibility_find(
-		&output->accessibility.tree,NOTIFICATION_ACCESSIBILITY_ACTION_BASE
-	);
-	check(item_node&&item_node->actions&
-		GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE)&&!action_node,
-		"default action is exposed on the semantic card without a duplicate button");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=output->window.info.id,
-		.accessibility={
-			.node_id=NOTIFICATION_ACCESSIBILITY_ITEM_BASE,
-			.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,
-		},
-	};
-	check(notification_output_handle(&test_daemon,output,&event)==1&&
-		!test_daemon.model.count&&notification_outputs_refresh(&test_daemon)==0,
-		"semantic card activation selects the default action");
+		"accessible default-action notification shows its card");
+	test_settle();
+	test_activate(test_node("selftest Accessible default action",WINDOW_ACCESSIBILITY_ROLE_BUTTON,NULL));
+	check(test_dispatch()&&!test_daemon.model.count,
+		"an accessible activation of the card selects the default action");
 	notification_outputs_destroy(&test_daemon);
 }
 

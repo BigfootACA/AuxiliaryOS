@@ -76,7 +76,7 @@ int notification_poll_build(notification_daemon*daemon,size_t*result){
 	for(size_t index=0;index<daemon->output_count;index++){
 		notification_output*output=daemon->outputs[index];
 		if(!output->active)continue;
-		fds[count]=(struct pollfd){.fd=gui_window_client_poll_fd(&output->window),.events=POLLIN};
+		fds[count]=(struct pollfd){.fd=gui_window_client_poll_fd(aux_lv_window_client(output->window)),.events=POLLIN};
 		map[count++]=(notification_poll_map){.kind=NOTIFICATION_POLL_OUTPUT,.index=index};
 	}
 	*result=count;

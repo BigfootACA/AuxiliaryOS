@@ -1,35 +1,21 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"notification-private.h"
+#include"../desktop-shell/icons.h"
+#include<gui/i18n.h>
+#include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
+#include<gui/shell-prefs.h>
+#include<gui/wm-client.h>
 #include<errno.h>
-#include<limits.h>
-#include<linux/input-event-codes.h>
-#include<stdio.h>
+#include<lvgl.h>
 #include<string.h>
 
-static gui_pixel_format notification_canvas_format(uint32_t format){
-	switch(format){
-	case WINDOW_FORMAT_ARGB8888:return GUI_PIXEL_ARGB8888;
-	case WINDOW_FORMAT_RGB565:return GUI_PIXEL_RGB565;
-	default:return (gui_pixel_format)-1;
-	}
-}
-
-static int notification_canvas_setup(notification_output*output){
-	gui_window_info info;
-	gui_pixel_format format;
-	if(gui_window_client_get_info(&output->window,&info)<0)return -1;
-	format=notification_canvas_format(info.format);
-	if((int)format<0){errno=ENOTSUP;return -1;}
-	if(info.width>INT32_MAX||info.height>INT32_MAX||info.buffer_size>SIZE_MAX||info.stride>SIZE_MAX){
-		errno=EOVERFLOW;
-		return -1;
-	}
-	return gui_canvas_init(
-		&output->canvas,gui_window_client_pixels(&output->window),
-		(size_t)info.buffer_size,info.width,info.height,(size_t)info.stride,format
-	);
-}
+/* Where a card's parts sit, from its top left corner. */
+#define NOTIFICATION_CARD_PAD 12
+#define NOTIFICATION_CLOSE_BUTTON 28
+#define NOTIFICATION_ACTION_Y 72
+#define NOTIFICATION_ACTION_HEIGHT 28
 
 static size_t notification_output_items(const notification_daemon*daemon,unsigned output){
 	size_t count=0;
@@ -38,16 +24,28 @@ static size_t notification_output_items(const notification_daemon*daemon,unsigne
 	return count;
 }
 
+/* The bars the window manager keeps windows clear of; none without one. */
+static void notification_output_insets(const notification_output*output,uint32_t*top,uint32_t*bottom){
+	char path[GUI_WINDOW_PATH_MAX];
+	*top=*bottom=0;
+	if(gui_wm_client_path(output->index,path,sizeof(path))<0||
+		gui_wm_client_workarea(path,top,bottom)<0)*top=*bottom=0;
+}
+
 static void notification_output_geometry(
-	const notification_output*output,size_t item_count,
+	const notification_output*output,const gui_window_caps*caps,size_t item_count,
 	uint32_t*width,uint32_t*height,int64_t*x,int64_t*y,size_t*visible
 ){
-	uint32_t available_height,maximum_cards,desired_height;
-	*width=output->window.caps.width>NOTIFICATION_WINDOW_MARGIN*2?
-		output->window.caps.width-NOTIFICATION_WINDOW_MARGIN*2:output->window.caps.width;
+	uint32_t available_height,maximum_cards,desired_height,top,bottom,usable;
+	notification_output_insets(output,&top,&bottom);
+	/* Bars that leave no room are not kept clear of. */
+	if((uint64_t)top+bottom>=caps->height)top=bottom=0;
+	usable=caps->height-top-bottom;
+	*width=caps->width>NOTIFICATION_WINDOW_MARGIN*2?
+		caps->width-NOTIFICATION_WINDOW_MARGIN*2:caps->width;
 	if(*width>NOTIFICATION_WINDOW_WIDTH)*width=NOTIFICATION_WINDOW_WIDTH;
-	available_height=output->window.caps.height>NOTIFICATION_WINDOW_MARGIN*2?
-		output->window.caps.height-NOTIFICATION_WINDOW_MARGIN*2:output->window.caps.height;
+	available_height=usable>NOTIFICATION_WINDOW_MARGIN*2?
+		usable-NOTIFICATION_WINDOW_MARGIN*2:usable;
 	maximum_cards=(available_height+NOTIFICATION_WINDOW_GAP)/
 		(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP);
 	if(!maximum_cards)maximum_cards=1;
@@ -55,63 +53,62 @@ static void notification_output_geometry(
 	desired_height=(uint32_t)*visible*NOTIFICATION_CARD_HEIGHT;
 	if(*visible>1)desired_height+=(uint32_t)(*visible-1)*NOTIFICATION_WINDOW_GAP;
 	*height=desired_height<available_height?desired_height:available_height;
-	*x=output->window.caps.width>*width+NOTIFICATION_WINDOW_MARGIN?
-		output->window.caps.width-*width-NOTIFICATION_WINDOW_MARGIN:0;
-	*y=output->window.caps.height>*height+NOTIFICATION_WINDOW_MARGIN?
-		NOTIFICATION_WINDOW_MARGIN:0;
+	*x=caps->width>*width+NOTIFICATION_WINDOW_MARGIN?
+		caps->width-*width-NOTIFICATION_WINDOW_MARGIN:0;
+	*y=usable>*height+NOTIFICATION_WINDOW_MARGIN?
+		top+NOTIFICATION_WINDOW_MARGIN:top;
+}
+
+/* The window answers its input itself; only its end is the daemon's to hear. */
+static void notification_output_observe(void*opaque,aux_lv_window*window,const struct window_event*event){
+	notification_output*output=opaque;
+	(void)window;
+	if(event->type==WINDOW_EVENT_DESTROYED)output->destroyed=true;
 }
 
 static int notification_output_open(
 	notification_daemon*daemon,notification_output*output,size_t item_count
 ){
-	gui_window_create_options options;
-	uint32_t format,width,height;
-	int saved;
+	struct aux_lv_window_create options;
+	uint32_t width,height;
 	int64_t x,y;
 	size_t visible;
-	gui_window_client_init(&output->window);
+	gui_window_caps caps;
+	gui_window_client probe;
+	int saved;
+	gui_window_client_init(&probe);
 	if(daemon->window_ops&&gui_window_client_set_ops(
-		&output->window,daemon->window_ops,daemon->window_opaque
-	)<0)goto fail;
-	if(gui_window_client_open(&output->window,output->index)<0)goto fail;
-	if((output->window.caps.features&(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|
-		WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT))!=
-		(WINDOW_FEATURE_MMAP|WINDOW_FEATURE_DAMAGE|WINDOW_FEATURE_EVENTS|WINDOW_FEATURE_INPUT)){
-		errno=ENOTSUP;
-		goto fail;
+		&probe,daemon->window_ops,daemon->window_opaque
+	)<0)return -1;
+	if(gui_window_client_open(&probe,output->index)<0)return -1;
+	if(gui_window_client_get_caps(&probe,&caps)<0){
+		saved=errno;
+		(void)gui_window_client_close(&probe);
+		errno=saved;
+		return -1;
 	}
-	format=output->window.caps.supported_formats&WINDOW_FORMAT_BIT(WINDOW_FORMAT_ARGB8888)?
-		WINDOW_FORMAT_ARGB8888:WINDOW_FORMAT_RGB565;
-	if(!(output->window.caps.supported_formats&WINDOW_FORMAT_BIT(format))){errno=ENOTSUP;goto fail;}
-	if(output->window.caps.features&WINDOW_FEATURE_TITLE)
-		if(gui_window_client_set_title(&output->window,"Notifications")<0)goto fail;
-	notification_output_geometry(output,item_count,&width,&height,&x,&y,&visible);
+	(void)gui_window_client_close(&probe);
+	notification_output_geometry(output,&caps,item_count,&width,&height,&x,&y,&visible);
 	(void)visible;
-	if(!width||!height){errno=ENOSPC;goto fail;}
-	options=(gui_window_create_options){
-		.flags=WINDOW_CREATE_VISIBLE,
-		.id=WINDOW_UAPI_ID_AUTO,
-		.desktop_id=WINDOW_UAPI_DESKTOP_ACTIVE,
+	if(!width||!height){errno=ENOSPC;return -1;}
+	options=(struct aux_lv_window_create){
+		.output=output->index,
 		.x=x,
 		.y=y,
 		.width=width,
 		.height=height,
-	.border_width=0,
-		.format=format,
-		.border_argb=0xff565e6c,
-		.opacity=UINT8_MAX,
-		.cookie=++output->cookie,
+		.title="Notifications",
+		/* Cards float over the desktop: round corners show it, and typing stays where it was. */
+		.transparent=true,
+		.no_keyboard_focus=true,
+		.event_observer=notification_output_observe,
+		.event_opaque=output,
+		.ops=daemon->window_ops,
+		.ops_opaque=daemon->window_opaque,
 	};
-	if(gui_window_client_create(&output->window,&options,NULL)<0||
-		gui_window_client_map(&output->window)<0||notification_canvas_setup(output)<0)goto fail;
-	output->active=true,output->pressed_action=NOTIFICATION_ACTION_NONE;
+	if(!(output->window=aux_lv_window_create(&options)))return -1;
+	output->active=true,output->destroyed=false;
 	return 0;
-fail:
-	saved=errno;
-	if(output->window.created)(void)gui_window_client_destroy(&output->window);
-	(void)gui_window_client_close(&output->window);
-	errno=saved;
-	return -1;
 }
 
 int notification_output_prepare(notification_daemon*daemon,unsigned index){
@@ -129,122 +126,141 @@ int notification_output_prepare(notification_daemon*daemon,unsigned index){
 	return -1;
 }
 
-static int notification_output_resize(notification_output*output,size_t item_count){
-	uint32_t width,height;
-	int64_t x,y;
-	size_t visible;
-	notification_output_geometry(output,item_count,&width,&height,&x,&y,&visible);
-	(void)visible;
-	if(!width||!height){errno=ENOSPC;return -1;}
-	if(output->window.info.width!=width||output->window.info.height!=height)
-		if(gui_window_client_resize(&output->window,width,height,++output->cookie)<0||
-			notification_canvas_setup(output)<0)return -1;
-	if(output->window.info.x!=x||output->window.info.y!=y)
-		if(gui_window_client_move(&output->window,x,y,++output->cookie)<0)return -1;
+static void notification_dismiss_clicked(lv_event_t*event){
+	notification_daemon*daemon=lv_event_get_user_data(event);
+	uintptr_t id=(uintptr_t)lv_obj_get_user_data(lv_event_get_target(event));
+	if(!daemon||!id)return;
+	(void)notification_model_dismiss(&daemon->model,(uint32_t)id);
+	daemon->dirty=true;
+}
+
+static void notification_action_clicked(lv_event_t*event){
+	notification_action_target*target=lv_event_get_user_data(event);
+	if(!target||!target->daemon||!target->id)return;
+	(void)notification_daemon_activate(target->daemon,target->id,target->index);
+}
+
+/* The saved shell theme, as every other window follows it. */
+static void notification_apply_theme(lv_obj_t*screen){
+	lv_display_t*display=lv_obj_get_display(screen);
+	shell_prefs prefs;
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	if(!display||!aux_m3_theme_init(display,prefs.theme))return;
+	aux_lv_fonts_apply(display);
+	lv_theme_apply(screen);
+	/* The theme paints screens a surface; behind these cards the desktop shows instead. */
+	lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(display),LV_OPA_TRANSP,0);
+}
+
+/* The buttons for every action but the card's own, side by side under its text. */
+static int notification_card_actions(
+	notification_daemon*daemon,notification_output*output,const notification_item*item,
+	lv_obj_t*card,size_t slot,uint32_t width,uint32_t default_action,uint32_t visible_actions
+){
+	uint32_t gaps=(visible_actions-1U)*8U;
+	uint32_t available=width>(uint32_t)NOTIFICATION_CARD_PAD*2U?width-(uint32_t)NOTIFICATION_CARD_PAD*2U:0;
+	uint32_t button_width=available>gaps?(available-gaps)/visible_actions:0;
+	uint32_t visible_index=0;
+	if(!button_width){errno=ENOSPC;return -1;}
+	for(uint32_t action_index=0;action_index<item->message.action_count;action_index++){
+		notification_action_target*target;
+		lv_obj_t*button,*label;
+		if(action_index==default_action)continue;
+		target=&output->action_targets[slot][action_index];
+		button=aux_m3_button(
+			card,visible_index?AUX_M3_BUTTON_TEXT:AUX_M3_BUTTON_TONAL,NULL,
+			item->message.actions[action_index].label
+		);
+		/* Compact buttons: the theme's touch height would run past the card. */
+		lv_obj_set_style_min_height(button,0,0);
+		lv_obj_set_style_pad_ver(button,0,0);
+		lv_obj_set_size(button,(int32_t)button_width,NOTIFICATION_ACTION_HEIGHT);
+		lv_obj_align(
+			button,LV_ALIGN_TOP_LEFT,NOTIFICATION_CARD_PAD+(int32_t)(visible_index*(button_width+8U)),
+			NOTIFICATION_ACTION_Y
+		);
+		label=aux_m3_button_label(button);
+		if(label)lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
+		*target=(notification_action_target){
+			.daemon=daemon,
+			.id=item->id,
+			.index=action_index,
+		};
+		lv_obj_add_event_cb(button,notification_action_clicked,LV_EVENT_CLICKED,target);
+		visible_index++;
+	}
 	return 0;
 }
 
-static int notification_draw_text(
-	gui_canvas*canvas,const gui_rect*frame,const char*text,gui_color color
-){
-	const gui_font*font=gui_font_builtin();
-	gui_rect saved,clip;
-	gui_point origin;
-	int result;
-	if(!text||!text[0]||gui_rect_empty(frame))return 0;
-	if(!font||gui_canvas_get_clip(canvas,&saved)<0)return -1;
-	if(!gui_rect_intersect(&saved,frame,&clip))return 0;
-	if(gui_canvas_set_clip(canvas,&clip)<0)return -1;
-	origin=(gui_point){frame->x,frame->y+(int32_t)(frame->height>font->glyph_height?
-		(frame->height-font->glyph_height)/2:0)};
-	result=gui_font_draw(
-		canvas,origin,font,text,strlen(text),color,GUI_COLOR_TRANSPARENT
-	);
-	if(gui_canvas_set_clip(canvas,&saved)<0&&result==0)result=-1;
-	return result;
-}
-
-static gui_color notification_accent(notification_urgency urgency){
-	switch(urgency){
-	case NOTIFICATION_URGENCY_LOW:return GUI_COLOR(102,187,106,255);
-	case NOTIFICATION_URGENCY_NORMAL:return GUI_COLOR(77,166,255,255);
-	case NOTIFICATION_URGENCY_CRITICAL:return GUI_COLOR(239,83,80,255);
-	}
-	return GUI_COLOR(77,166,255,255);
-}
-
-static int notification_draw_card(
+static int notification_card(
 	notification_daemon*daemon,notification_output*output,const notification_item*item,
-	const gui_rect*card,size_t slot
+	lv_obj_t*list,size_t slot,uint32_t width
 ){
-	gui_theme theme;
-	gui_rect accent,title,app,body,metadata,close;
+	const aux_m3_scheme*scheme=aux_m3_scheme_current();
+	lv_obj_t*card,*app,*title,*body,*close_button;
+	const lv_image_dsc_t*icon;
+	int32_t text_x=NOTIFICATION_CARD_PAD,text_width;
 	uint32_t default_action,visible_actions;
-	char meta[NOTIFICATION_CATEGORY_MAX+NOTIFICATION_HINT_MAX+8];
-	gui_theme_default(&theme);
-	if(item->message.urgency==NOTIFICATION_URGENCY_CRITICAL)
-		theme.surface=gui_theme_blend(GUI_COLOR(86,31,34,255),theme.surface,96);
-	accent=(gui_rect){card->x,card->y,4,card->height};
-	close=(gui_rect){
-		card->x+(int32_t)card->width-(int32_t)NOTIFICATION_CLOSE_SIZE-6,
-		card->y+6,NOTIFICATION_CLOSE_SIZE,NOTIFICATION_CLOSE_SIZE
-	};
-	title=(gui_rect){card->x+12,card->y+6,
-		card->width>NOTIFICATION_CLOSE_SIZE+30?card->width-NOTIFICATION_CLOSE_SIZE-30:0,16};
-	app=(gui_rect){card->x+12,card->y+22,card->width>24?card->width-24:0,13};
-	body=(gui_rect){card->x+12,card->y+37,card->width>24?card->width-24:0,16};
-	metadata=(gui_rect){card->x+12,card->y+55,card->width>24?card->width-24:0,13};
-	if(gui_canvas_fill_rect(&output->canvas,card,theme.surface)<0||
-		gui_canvas_stroke_rect(&output->canvas,card,1,theme.border)<0||
-		gui_canvas_fill_rect(&output->canvas,&accent,notification_accent(item->message.urgency))<0||
-		notification_draw_text(&output->canvas,&title,item->message.title,theme.foreground)<0||
-		notification_draw_text(&output->canvas,&app,item->message.app,theme.muted)<0||
-		notification_draw_text(&output->canvas,&body,item->message.body,theme.foreground)<0||
-		notification_draw_text(&output->canvas,&close,"x",theme.muted)<0)return -1;
-	meta[0]=0;
-	if(item->message.category[0])
-		(void)snprintf(meta,sizeof(meta),"%s",item->message.category);
-	if(item->message.hint[0])
-		(void)snprintf(meta+strlen(meta),sizeof(meta)-strlen(meta),"%s%s",
-			meta[0]?" | ":"",item->message.hint);
-	if(notification_draw_text(&output->canvas,&metadata,meta,theme.muted)<0)return -1;
-	default_action=notification_default_action(
-		item->message.actions,item->message.action_count
-	);
+	card=aux_m3_card(list,AUX_M3_CARD_FILLED);
+	lv_obj_set_layout(card,LV_LAYOUT_NONE);
+	lv_obj_set_size(card,(int32_t)width,(int32_t)NOTIFICATION_CARD_HEIGHT);
+	lv_obj_set_style_pad_all(card,0,0);
+	lv_obj_set_style_radius(card,aux_m3_dp(16),0);
+	lv_obj_set_style_bg_color(card,scheme->surface_container_high,0);
+	lv_obj_set_style_border_width(card,1,0);
+	lv_obj_set_style_border_color(card,scheme->outline_variant,0);
+	default_action=notification_default_action(item->message.actions,item->message.action_count);
 	visible_actions=item->message.action_count-(default_action!=NOTIFICATION_ACTION_NONE);
-	output->item_rects[slot]=*card,output->close_rects[slot]=close;
-	output->item_ids[slot]=item->id,output->default_actions[slot]=default_action;
-	if(visible_actions){
-		uint32_t gaps=(visible_actions-1U)*6U;
-		uint32_t available=card->width>24U?card->width-24U:0;
-		uint32_t button_width=available>gaps?
-			(available-gaps)/visible_actions:0;
-		uint32_t visible_index=0;
-		if(!button_width){errno=ENOSPC;return -1;}
-		for(uint32_t index=0;index<item->message.action_count;index++){
-			if(index==default_action)continue;
-			gui_rect button={
-				card->x+12+(int32_t)(visible_index*(button_width+6U)),
-				card->y+(int32_t)card->height-28,
-				button_width,22,
-			};
-			if(gui_canvas_fill_rect(
-				&output->canvas,&button,theme.surface_alt
-			)<0||gui_canvas_stroke_rect(
-				&output->canvas,&button,1,theme.border
-			)<0||notification_draw_text(
-				&output->canvas,&button,item->message.actions[index].label,
-				theme.foreground
-			)<0)return -1;
-			output->action_rects[slot][index]=button;
-			output->action_targets[slot][index]=(notification_action_target){
-				.daemon=daemon,
-				.id=item->id,
-				.index=index,
-			};
-			visible_index++;
-		}
+	output->default_actions[slot]=default_action;
+	/* A card with an action of its own is one button, read by all it says. */
+	if(default_action!=NOTIFICATION_ACTION_NONE){
+		notification_action_target*target=&output->action_targets[slot][default_action];
+		*target=(notification_action_target){
+			.daemon=daemon,
+			.id=item->id,
+			.index=default_action,
+		};
+		lv_obj_add_event_cb(card,notification_action_clicked,LV_EVENT_CLICKED,target);
+	}else lv_obj_remove_flag(card,LV_OBJ_FLAG_CLICKABLE);
+	icon=shell_icon_for_notification(item->message.icon,item->message.app_icon,item->message.app);
+	/* The app's icon and name head the card, its title and body below them. */
+	if(icon){
+		lv_obj_t*image=lv_image_create(card);
+		lv_image_set_src(image,icon);
+		lv_obj_align(image,LV_ALIGN_TOP_LEFT,NOTIFICATION_CARD_PAD,NOTIFICATION_CARD_PAD);
+		text_x=NOTIFICATION_CARD_PAD+32;
 	}
+	text_width=(int32_t)width-text_x-NOTIFICATION_CLOSE_BUTTON-NOTIFICATION_CARD_PAD;
+	if(text_width<0)text_width=0;
+	app=aux_m3_text(card,AUX_M3_TEXT_LABEL,item->message.app[0]?item->message.app:"Notification");
+	aux_m3_text_set_variant(app);
+	lv_label_set_long_mode(app,LV_LABEL_LONG_DOT);
+	lv_obj_set_width(app,text_width);
+	lv_obj_align(app,LV_ALIGN_TOP_LEFT,text_x,NOTIFICATION_CARD_PAD);
+	title=aux_m3_text(card,AUX_M3_TEXT_TITLE_MEDIUM,item->message.title[0]?item->message.title:"Notification");
+	lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
+	lv_obj_set_width(title,text_width);
+	lv_obj_align(title,LV_ALIGN_TOP_LEFT,text_x,NOTIFICATION_CARD_PAD+18);
+	body=aux_m3_text(card,AUX_M3_TEXT_BODY,item->message.body);
+	aux_m3_text_set_variant(body);
+	lv_label_set_long_mode(body,LV_LABEL_LONG_DOT);
+	/* One line above the actions; without them the body may take a second. */
+	lv_obj_set_size(
+		body,(int32_t)width-text_x-NOTIFICATION_CARD_PAD,
+		visible_actions?NOTIFICATION_ACTION_Y-NOTIFICATION_CARD_PAD-40:
+			(int32_t)NOTIFICATION_CARD_HEIGHT-NOTIFICATION_CARD_PAD*2-40
+	);
+	lv_obj_align(body,LV_ALIGN_TOP_LEFT,text_x,NOTIFICATION_CARD_PAD+40);
+	close_button=aux_m3_button(card,AUX_M3_BUTTON_ICON,LV_SYMBOL_CLOSE,NULL);
+	lv_obj_set_size(close_button,NOTIFICATION_CLOSE_BUTTON,NOTIFICATION_CLOSE_BUTTON);
+	lv_obj_align(close_button,LV_ALIGN_TOP_RIGHT,-NOTIFICATION_CARD_PAD/2,NOTIFICATION_CARD_PAD/2);
+	lv_obj_set_user_data(close_button,(void*)(uintptr_t)item->id);
+	lv_obj_add_event_cb(close_button,notification_dismiss_clicked,LV_EVENT_CLICKED,daemon);
+	(void)aux_lv_set_accessible_name(close_button,gui_i18n_tr("Dismiss"));
+	if(visible_actions&&notification_card_actions(
+		daemon,output,item,card,slot,width,default_action,visible_actions
+	)<0)return -1;
 	return 0;
 }
 
@@ -252,210 +268,79 @@ int notification_output_render(notification_daemon*daemon,notification_output*ou
 	size_t total=notification_output_items(daemon,output->index),visible,start,matched=0,slot=0;
 	uint32_t width,height;
 	int64_t x,y;
-	gui_rect damage;
-	int saved;
+	lv_obj_t*screen,*list;
+	gui_window_client*client;
 	if(!total){errno=ENOENT;return -1;}
 	if(!output->active&&notification_output_open(daemon,output,total)<0)return -1;
-	if(notification_output_resize(output,total)<0)return -1;
-	notification_output_geometry(output,total,&width,&height,&x,&y,&visible);
-	(void)width,(void)height,(void)x,(void)y;
+	client=aux_lv_window_client(output->window);
+	notification_output_geometry(output,&client->caps,total,&width,&height,&x,&y,&visible);
+	(void)gui_window_client_move(client,x,y,++output->cookie);
+	if(aux_lv_window_resize(output->window,width,height,++output->cookie)<0)return -1;
+	screen=(lv_obj_t*)aux_lv_window_screen(output->window);
+	if(!screen){errno=EINVAL;return -1;}
+	lv_obj_clean(screen);
+	notification_apply_theme(screen);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+	/* A bare column exactly the window's size: the cards fill its width and nothing scrolls. */
+	list=lv_obj_create(screen);
+	lv_obj_remove_style_all(list);
+	lv_obj_set_size(list,(int32_t)width,(int32_t)height);
+	lv_obj_remove_flag(list,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(list,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_style_pad_row(list,(int32_t)NOTIFICATION_WINDOW_GAP,0);
 	start=total-visible;
-	output->item_count=0;
-	memset(output->item_rects,0,sizeof(output->item_rects));
-	memset(output->close_rects,0,sizeof(output->close_rects));
-	memset(output->action_rects,0,sizeof(output->action_rects));
-	memset(output->item_ids,0,sizeof(output->item_ids));
 	memset(output->action_targets,0,sizeof(output->action_targets));
 	for(size_t index=0;index<NOTIFICATION_QUEUE_MAX;index++)
 		output->default_actions[index]=NOTIFICATION_ACTION_NONE;
-	if(gui_canvas_clear(&output->canvas,GUI_COLOR_TRANSPARENT)<0)return -1;
 	for(size_t index=0;index<daemon->model.count;index++){
 		const notification_item*item=&daemon->model.items[index];
-		gui_rect card;
 		if(item->message.output!=output->index)continue;
 		if(matched++<start)continue;
-		card=(gui_rect){0,(int32_t)(slot*(NOTIFICATION_CARD_HEIGHT+NOTIFICATION_WINDOW_GAP)),
-			output->canvas.width,NOTIFICATION_CARD_HEIGHT};
-		if(card.y+(int64_t)card.height>output->canvas.height)card.height=output->canvas.height-(uint32_t)card.y;
-		if(notification_draw_card(daemon,output,item,&card,slot)<0)return -1;
+		if(notification_card(daemon,output,item,list,slot,width)<0)return -1;
 		slot++;
 	}
 	output->item_count=slot;
-	if(notification_accessibility_publish(
-		&output->accessibility,daemon,output
-	)<0)return -1;
-	if(!gui_canvas_take_damage(&output->canvas,&damage))return 0;
-	if(gui_window_client_damage(&output->window,&damage,++output->cookie)<0){
-		saved=errno;
-		(void)gui_canvas_restore_damage(&output->canvas,&damage);
-		if(saved==EAGAIN)return 0;
-		errno=saved;
-		return -1;
-	}
-	if(gui_window_client_present(&output->window,false,output->cookie,NULL)<0){
-		saved=errno;
-		(void)gui_canvas_restore_damage(&output->canvas,&damage);
-		if(saved==EAGAIN)return 0;
-		errno=saved;
-		return -1;
-	}
-	if(output->window.caps.features&WINDOW_FEATURE_RESTACK)
-		if(gui_window_client_restack(&output->window,WINDOW_RESTACK_RAISE,++output->cookie)<0)return -1;
+	aux_lv_tick(16);
+	aux_lv_timer_handler();
+	if(aux_lv_window_present(output->window)<0)return -1;
+	if(client->caps.features&WINDOW_FEATURE_RESTACK)
+		(void)gui_window_client_restack(client,WINDOW_RESTACK_RAISE,++output->cookie);
 	return 1;
 }
 
-static uint32_t notification_output_hit(
-	const notification_output*output,int64_t x,int64_t y,uint32_t*action_index
-){
-	if(action_index)*action_index=NOTIFICATION_ACTION_NONE;
-	if(x<INT32_MIN||x>INT32_MAX||y<INT32_MIN||y>INT32_MAX)return NOTIFICATION_ID_NONE;
-	for(size_t index=0;index<output->item_count;index++)
-		if(gui_rect_contains(&output->close_rects[index],(gui_point){(int32_t)x,(int32_t)y}))
-			return output->item_ids[index];
-	for(size_t slot=0;slot<output->item_count;slot++)
-		for(uint32_t index=0;index<NOTIFICATION_ACTION_MAX;index++)
-			if(output->action_targets[slot][index].id&&gui_rect_contains(
-				&output->action_rects[slot][index],(gui_point){(int32_t)x,(int32_t)y}
-			)){
-				if(action_index)*action_index=index;
-				return output->action_targets[slot][index].id;
-			}
-	for(size_t slot=0;slot<output->item_count;slot++)
-		if(output->default_actions[slot]!=NOTIFICATION_ACTION_NONE&&gui_rect_contains(
-			&output->item_rects[slot],(gui_point){(int32_t)x,(int32_t)y}
-		)){
-			if(action_index)*action_index=output->default_actions[slot];
-			return output->item_ids[slot];
-		}
-	return NOTIFICATION_ID_NONE;
-}
-
 bool notification_output_pending(const notification_output*output){
-	return output->active&&gui_window_client_has_events(&output->window);
+	if(!output->active)return false;
+	return gui_window_client_has_events(aux_lv_window_client(output->window));
 }
 
 int notification_output_poll(
 	notification_daemon*daemon,notification_output*output
 ){
-	struct window_event event;
-	int result;
 	if(!daemon||!output){errno=EINVAL;return -1;}
-	if(output->active&&output->window.mapping_stale){
-		if(gui_window_client_remap(&output->window)<0||
-			notification_canvas_setup(output)<0||
-			notification_output_render(daemon,output)<0)return -1;
-		if(output->window.mapping_stale)return 0;
-	}
-	while((result=gui_window_client_next_event(&output->window,&event))>0)
-		if(notification_output_handle(daemon,output,&event)<0)return -1;
-	return result<0&&errno!=EAGAIN?-1:0;
-}
-
-int notification_output_handle(
-	notification_daemon*daemon,notification_output*output,
-	const struct window_event*event
-){
-	uint32_t hit,hit_action;
-	if(!daemon||!output||!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
-	if((event->flags&WINDOW_EVENT_HAS_TARGET)&&event->window_id!=output->window.info.id)return 0;
-	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION)
-		return notification_accessibility_handle_event(
-			&output->accessibility,daemon,output,event
-		);
-	if(event->flags&WINDOW_EVENT_OVERFLOW){
-		output->pressed_id=NOTIFICATION_ID_NONE;
-		output->pressed_action=NOTIFICATION_ACTION_NONE;
-		output->touch_active=false;
-	}
-	switch(event->type){
-	case WINDOW_EVENT_CONFIGURE:
-		if(!gui_window_client_event_replaces_buffer(&output->window,event))return 0;
-		if(gui_window_client_remap(&output->window)<0||notification_canvas_setup(output)<0)return -1;
-		return notification_output_render(daemon,output);
-	case WINDOW_EVENT_DESTROYED:
-		return notification_output_disconnect(daemon,output);
-	case WINDOW_EVENT_POINTER_BUTTON:
-		if(event->input.input_code!=BTN_LEFT)return 0;
-		hit=notification_output_hit(
-			output,event->input.local_x,event->input.local_y,&hit_action
-		);
-		if(event->input.input_value){
-			output->pressed_id=hit,output->pressed_action=hit_action;
-			return hit?1:0;
-		}
-		if(hit&&hit==output->pressed_id&&hit_action==output->pressed_action){
-			output->pressed_id=NOTIFICATION_ID_NONE;
-			output->pressed_action=NOTIFICATION_ACTION_NONE;
-			if(hit_action!=NOTIFICATION_ACTION_NONE)
-				return notification_daemon_activate(daemon,hit,hit_action);
-			if(notification_model_dismiss(&daemon->model,hit)<0)return -1;
-			daemon->dirty=true;
-			return 1;
-		}
-		output->pressed_id=NOTIFICATION_ID_NONE,output->pressed_action=NOTIFICATION_ACTION_NONE;
-		return 0;
-	case WINDOW_EVENT_POINTER_CANCEL:
-		output->pressed_id=NOTIFICATION_ID_NONE,output->pressed_action=NOTIFICATION_ACTION_NONE;
-		return 1;
-	case WINDOW_EVENT_TOUCH_DOWN:
-		hit=notification_output_hit(
-			output,event->input.local_x,event->input.local_y,&hit_action
-		);
-		if(output->touch_active||!hit)return 0;
-		output->touch_active=true,output->touch_slot=event->input.slot;
-		output->pressed_id=hit,output->pressed_action=hit_action;
-		return hit?1:0;
-	case WINDOW_EVENT_TOUCH_UP:
-		if(!output->touch_active||output->touch_slot!=event->input.slot)return 0;
-		hit=notification_output_hit(
-			output,event->input.local_x,event->input.local_y,&hit_action
-		);
-		output->touch_active=false;
-		if(hit&&hit==output->pressed_id&&hit_action==output->pressed_action){
-			output->pressed_id=NOTIFICATION_ID_NONE;
-			output->pressed_action=NOTIFICATION_ACTION_NONE;
-			if(hit_action!=NOTIFICATION_ACTION_NONE)
-				return notification_daemon_activate(daemon,hit,hit_action);
-			if(notification_model_dismiss(&daemon->model,hit)<0)return -1;
-			daemon->dirty=true;
-			return 1;
-		}
-		output->pressed_id=NOTIFICATION_ID_NONE,output->pressed_action=NOTIFICATION_ACTION_NONE;
-		return 0;
-	case WINDOW_EVENT_TOUCH_CANCEL:
-		if(!output->touch_active||output->touch_slot!=event->input.slot)return 0;
-		output->touch_active=false,output->pressed_id=NOTIFICATION_ID_NONE;
-		output->pressed_action=NOTIFICATION_ACTION_NONE;
-		return 1;
-	default:return 0;
-	}
+	if(!output->active)return 0;
+	/* A window the output took away answers ENODEV until its destroyed event is read. */
+	if(aux_lv_window_poll(output->window,0)<0&&errno!=ENODEV)return -1;
+	if(output->destroyed||!aux_lv_window_alive(output->window))
+		return notification_output_disconnect(daemon,output)<0?-1:0;
+	return 0;
 }
 
 static int notification_output_destroy(notification_output*output){
-	int saved=0;
-	if(output->window.created&&gui_window_client_destroy(&output->window)<0)saved=errno;
-	if(gui_window_client_close(&output->window)<0&&!saved)saved=errno;
-	output->active=false,output->item_count=0,output->pressed_id=NOTIFICATION_ID_NONE;
-	output->pressed_action=NOTIFICATION_ACTION_NONE;
-	output->touch_active=false;
-	if(saved){errno=saved;return -1;}
+	if(output->window)aux_lv_window_destroy(output->window);
+	output->window=NULL;
+	output->active=false,output->destroyed=false,output->item_count=0;
 	return 0;
 }
 
 int notification_output_disconnect(
 	notification_daemon*daemon,notification_output*output
 ){
-	int saved=0;
 	if(!daemon||!output){errno=EINVAL;return -1;}
-	if(gui_window_client_close(&output->window)<0)saved=errno;
-	output->active=false,output->item_count=0,output->pressed_id=NOTIFICATION_ID_NONE;
-	output->pressed_action=NOTIFICATION_ACTION_NONE;
-	output->touch_active=false;
+	(void)notification_output_destroy(output);
 	for(size_t index=daemon->model.count;index>0;index--)
 		if(daemon->model.items[index-1].message.output==output->index)
 			(void)notification_model_dismiss(&daemon->model,daemon->model.items[index-1].id);
 	daemon->dirty=true;
-	if(saved){errno=saved;return -1;}
 	return 1;
 }
 

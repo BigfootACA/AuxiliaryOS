@@ -4,9 +4,7 @@
 #define AUXILIARYOS_USER_NOTIFICATION_PRIVATE_H
 
 #include"protocol.h"
-#include<gui/canvas.h>
-#include<gui/font.h>
-#include<gui/theme.h>
+#include<gui/lvgl-window.h>
 #include<gui/window-client.h>
 #include<poll.h>
 #include<stdbool.h>
@@ -23,15 +21,6 @@
 #define NOTIFICATION_WINDOW_WIDTH 360U
 #define NOTIFICATION_WINDOW_MARGIN 12U
 #define NOTIFICATION_WINDOW_GAP 8U
-#define NOTIFICATION_CLOSE_SIZE 20U
-#define NOTIFICATION_ID_NONE 0U
-#define NOTIFICATION_ACCESSIBILITY_NODE_CAPACITY \
-	(NOTIFICATION_QUEUE_MAX*(NOTIFICATION_ACTION_MAX+1U)+8U)
-#define NOTIFICATION_ACCESSIBILITY_ROOT_ID UINT64_C(1)
-#define NOTIFICATION_ACCESSIBILITY_WINDOW_ID UINT64_C(2)
-#define NOTIFICATION_ACCESSIBILITY_LIST_ID UINT64_C(3)
-#define NOTIFICATION_ACCESSIBILITY_ITEM_BASE UINT64_C(100)
-#define NOTIFICATION_ACCESSIBILITY_ACTION_BASE UINT64_C(1000)
 
 typedef struct notification_item notification_item;
 typedef struct notification_model notification_model;
@@ -40,7 +29,6 @@ typedef struct notification_waiter notification_waiter;
 typedef struct notification_output notification_output;
 typedef struct notification_daemon_config notification_daemon_config;
 typedef struct notification_daemon notification_daemon;
-typedef struct notification_accessibility notification_accessibility;
 typedef struct notification_action_target notification_action_target;
 typedef enum notification_poll_kind notification_poll_kind;
 typedef struct notification_poll_map notification_poll_map;
@@ -83,39 +71,25 @@ struct notification_waiter{
 	uint32_t action_index;
 };
 
-struct notification_accessibility{
-	gui_accessibility_node nodes[NOTIFICATION_ACCESSIBILITY_NODE_CAPACITY];
-	gui_accessibility_tree tree;
-	uint64_t focused_id;
-	char values[NOTIFICATION_QUEUE_MAX][32];
-};
-
 struct notification_action_target{
 	notification_daemon*daemon;
 	uint32_t id;
 	uint32_t index;
 };
 
+/* One output's stack of cards, an LVGL window that reads itself to the screen reader. */
 struct notification_output{
-	gui_window_client window;
-	gui_canvas canvas;
-	gui_rect item_rects[NOTIFICATION_QUEUE_MAX];
-	gui_rect close_rects[NOTIFICATION_QUEUE_MAX];
-	gui_rect action_rects[NOTIFICATION_QUEUE_MAX][NOTIFICATION_ACTION_MAX];
-	uint32_t item_ids[NOTIFICATION_QUEUE_MAX];
+	aux_lv_window*window;
+	/* The card's own action, or NOTIFICATION_ACTION_NONE, for each card from the top. */
 	uint32_t default_actions[NOTIFICATION_QUEUE_MAX];
+	/* What each card's buttons act on, as their click handlers are given it. */
 	notification_action_target action_targets[NOTIFICATION_QUEUE_MAX][NOTIFICATION_ACTION_MAX];
 	size_t item_count;
 	uint64_t cookie;
-	uint32_t pressed_id;
-	uint32_t pressed_action;
-	uint32_t touch_slot;
-	notification_accessibility accessibility;
 	unsigned index;
 	bool active;
-	bool touch_active;
-	void*lv_window;
-	void*lv_list;
+	/* The output destroyed the window; it goes once its events are read. */
+	bool destroyed;
 };
 
 struct notification_daemon_config{
@@ -189,24 +163,8 @@ extern int notification_output_remove(
 extern void notification_output_registry_clear(notification_daemon*daemon);
 extern int notification_output_prepare(notification_daemon*daemon,unsigned index);
 extern int notification_output_render(notification_daemon*daemon,notification_output*output);
-extern int notification_accessibility_build(
-	notification_accessibility*accessibility,notification_daemon*daemon,
-	notification_output*output
-);
-extern int notification_accessibility_publish(
-	notification_accessibility*accessibility,notification_daemon*daemon,
-	notification_output*output
-);
-extern int notification_accessibility_handle_event(
-	notification_accessibility*accessibility,notification_daemon*daemon,
-	notification_output*output,const struct window_event*event
-);
 extern int notification_output_disconnect(
 	notification_daemon*daemon,notification_output*output
-);
-extern int notification_output_handle(
-	notification_daemon*daemon,notification_output*output,
-	const struct window_event*event
 );
 extern int notification_output_poll(
 	notification_daemon*daemon,notification_output*output
