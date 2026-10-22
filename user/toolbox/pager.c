@@ -3,46 +3,64 @@
  *
  * more and less: text a screen at a time.
  *
- * Both read what they show first, from each file or from standard input,
- * and take their keys from /dev/tty, so that they page what a pipe brings
- * as well. To anything but a terminal they copy their input through, as
- * cat does. more goes forward a page or a line at a time and ends at the
- * end of its last file; less goes either way, searches either way, and
- * waits at the end until it is told to quit.
+ * Both take their keys from /dev/tty, so that they page what a pipe brings
+ * as well, and read their input as far as what they show needs, as Linux's
+ * do: a pipe that does not end, as from tail -f, is shown as it comes. Where
+ * it has nothing more yet, less shows what it has and says it is waiting,
+ * until ^X or the interrupt key; more waits for it. To anything but a
+ * terminal they copy their input through, as cat does. more goes forward a
+ * page or a line at a time and ends at the end of its last file; less goes
+ * either way, searches either way, and waits at the end until it is told
+ * to quit.
  */
 
 #include"toolbox.h"
 #include<poll.h>
+#include<limits.h>
 #include<regex.h>
+#include<stdint.h>
 
 // read at most, from a file or a pipe that may not end
 #define PAGER_INPUT_MAX ((size_t)64<<20)
+// read in one go
+#define PAGER_CHUNK ((size_t)64<<10)
 // matches marked on one line at most
 #define PAGER_MARKS 32
+// what less says while what it shows waits on input that has not come
+#define PAGER_WAITING "Waiting for data... (^X or interrupt to abort)"
 
 enum{
 	KEY_UP=0x100,KEY_DOWN,KEY_PGUP,KEY_PGDN,KEY_HOME,KEY_END,
 };
 
-// a screen row: part of one line, bytes start to end of it
+// a screen row: part of one line, bytes start to end of it; the input is never past 4 GiB
 typedef struct prow{
-	size_t line,start,end;
+	uint32_t line,start,end;
 }prow;
 
 typedef struct pfile{
 	const char*name;
 	// the name as it is shown, with nothing in it a terminal would act on
 	char*shown;
+	// where more is read from, -1 once at its end, and whether it is ours to close
+	int fd;
+	bool own_fd;
 	// more than PAGER_INPUT_MAX came, and the rest was not read
 	bool cut;
-	// each line NUL ended in place of its newline
+	// a regular file's size, which more's percentage is of, 0 for input of no known size
+	size_t size;
+	// what was read, NUL ended, each newline a NUL
 	char*text;
-	size_t*line_at,*line_len;
-	size_t lines;
+	size_t used,cap;
+	// where each line starts; the last one may have no newline yet
+	uint32_t*line_at;
+	size_t lines,line_cap;
+	bool partial;
 	prow*rows;
-	size_t nrows;
-	// the columns rows were made for, 0 before they are
+	size_t nrows,row_cap;
+	// the columns rows were made for, 0 before they are, and the lines whose rows are made for good
 	int rows_cols;
+	size_t rows_lines;
 	// less: the first row shown; more: the next row to show
 	size_t top;
 }pfile;
@@ -213,46 +231,88 @@ static int read_key(pager*p){
 
 /* ----------------------------------------------------------------- input */
 
+static void file_close(pfile*f){
+	if(f->own_fd&&f->fd>=0)close(f->fd);
+	f->fd=-1;
+}
+
 static void file_free(pfile*f){
+	file_close(f);
 	free(f->shown);
 	free(f->text);
 	free(f->line_at);
-	free(f->line_len);
 	free(f->rows);
 	memset(f,0,sizeof(*f));
+	f->fd=-1;
 }
 
-// what fd has, at most PAGER_INPUT_MAX of it, NUL ended; *cut when there was more
-static char*read_input(int fd,size_t*size,bool*cut){
-	char*buf=NULL;
-	size_t used=0,cap=0;
-	for(;;){
-		ssize_t got;
-		if(used+4097>cap){
-			char*more;
-			cap=MAX(cap*2,used+4097);
-			if(!(more=realloc(buf,cap))){
-				free(buf);
-				errno=ENOMEM;
-				return NULL;
+static const char*line_text(const pfile*f,size_t line){
+	return f->text+f->line_at[line];
+}
+
+// line's length, its newline left out
+static size_t line_len(const pfile*f,size_t line){
+	size_t end=line+1<f->lines?f->line_at[line+1]-1:f->partial?f->used:f->used-1;
+	return end-f->line_at[line];
+}
+
+static bool grow(void**v,size_t*cap,size_t want,size_t size){
+	size_t n;
+	void*more;
+	if(want<=*cap)return true;
+	n=MAX(*cap*2,want);
+	if(!(more=realloc(*v,n*size)))return false;
+	*v=more;
+	*cap=n;
+	return true;
+}
+
+/*
+ * One read of more of f, waiting ms for it at most, -1 for as long as it
+ * takes: 1 when some came, 0 when none has yet, -1 at its end, which is
+ * also where PAGER_INPUT_MAX was reached or reading failed.
+ */
+static int read_more(pfile*f,int ms){
+	size_t room=MIN(PAGER_CHUNK,PAGER_INPUT_MAX-f->used),from=f->used;
+	ssize_t got;
+	if(f->fd<0)return -1;
+	if(ms>=0&&!byte_waiting(f->fd,ms))return 0;
+	if(!grow((void**)&f->text,&f->cap,f->used+room+1,1)){
+		file_close(f);
+		return -1;
+	}
+	while((got=read(f->fd,f->text+f->used,room))<0&&errno==EINTR);
+	if(got<=0){
+		// what failed to read ends it as its end would
+		file_close(f);
+		if(f->text)f->text[f->used]=0;
+		return -1;
+	}
+	f->used+=(size_t)got;
+	f->text[f->used]=0;
+	// a line still coming has its rows made again with what it has now
+	if(f->partial&&f->rows_lines>f->lines-1)f->rows_lines=f->lines-1;
+	for(size_t i=from;i<f->used;i++){
+		if(!f->partial){
+			if(!grow((void**)&f->line_at,&f->line_cap,f->lines+1,sizeof(*f->line_at))){
+				f->used=i;
+				f->text[i]=0;
+				file_close(f);
+				return -1;
 			}
-			buf=more;
+			f->line_at[f->lines++]=(uint32_t)i;
+			f->partial=true;
 		}
-		got=read(fd,buf+used,MIN(cap-used-1,PAGER_INPUT_MAX-used));
-		if(got<0&&errno==EINTR)continue;
-		if(got<0){
-			free(buf);
-			return NULL;
-		}
-		if(!got)break;
-		if((used+=(size_t)got)>=PAGER_INPUT_MAX){
-			*cut=true;
-			break;
+		if(f->text[i]=='\n'){
+			f->text[i]=0;
+			f->partial=false;
 		}
 	}
-	buf[used]=0;
-	*size=used;
-	return buf;
+	if(f->used>=PAGER_INPUT_MAX){
+		f->cut=true;
+		file_close(f);
+	}
+	return 1;
 }
 
 /*
@@ -276,43 +336,21 @@ static char*shown_name(const char*name){
 	return out;
 }
 
-// a file's lines, or standard input's for "-"; 0 or an errno
-static int file_load(pfile*f,const char*name){
-	int fd=strcmp(name,"-")?open(name,O_RDONLY|O_CLOEXEC):0;
+// a file, or standard input for "-", opened to be read as it is shown; 0 or an errno
+static int file_open(pfile*f,const char*name){
 	struct stat st;
-	size_t size=0,count=0;
 	f->name=name;
-	if(fd<0)return errno;
+	f->own_fd=strcmp(name,"-")!=0;
+	if((f->fd=f->own_fd?open(name,O_RDONLY|O_CLOEXEC):0)<0)return errno;
 	if(!(f->shown=shown_name(name))){
-		if(fd)close(fd);
+		file_free(f);
 		return ENOMEM;
 	}
-	if(!fstat(fd,&st)&&S_ISDIR(st.st_mode)){
-		if(fd)close(fd);
+	if(!fstat(f->fd,&st)&&S_ISDIR(st.st_mode)){
 		file_free(f);
 		return EISDIR;
 	}
-	f->text=read_input(fd,&size,&f->cut);
-	if(fd)close(fd);
-	if(!f->text){
-		int r=errno;
-		file_free(f);
-		return r;
-	}
-	for(size_t i=0;i<size;i++)if(f->text[i]=='\n')count++;
-	// a last line with no newline is a line too
-	if(size&&f->text[size-1]!='\n')count++;
-	if(!(f->line_at=calloc(count?count:1,sizeof(size_t)))||!(f->line_len=calloc(count?count:1,sizeof(size_t)))){
-		file_free(f);
-		return ENOMEM;
-	}
-	for(size_t i=0,start=0;i<size;i++)if(f->text[i]=='\n'||i+1==size){
-		size_t end=f->text[i]=='\n'?i:i+1;
-		f->line_at[f->lines]=start;
-		f->line_len[f->lines++]=end-start;
-		if(f->text[i]=='\n')f->text[i]=0;
-		start=i+1;
-	}
+	if(S_ISREG(st.st_mode)&&st.st_size>0)f->size=(size_t)st.st_size;
 	return 0;
 }
 
@@ -379,53 +417,59 @@ static int text_columns(const pager*p){
 	return p->numbers?MAX(p->width-8,8):p->width;
 }
 
-// f's rows for the screen's width, made again when that has changed; false when out of memory
+// line's rows for cols columns, after those there are; false when out of memory
+static bool line_rows(pager*p,pfile*f,size_t line,int cols){
+	const char*s=line_text(f,line);
+	size_t len=line_len(f,line),start=0;
+	do{
+		size_t at=start;
+		int col=0;
+		if(!p->chop)while(at<len){
+			size_t before=at;
+			int w=glyph(p,s,len,&at,col,NULL);
+			// what does not fit starts the next row, but each row takes one at least
+			if(col+w>cols&&before>start){
+				at=before;
+				break;
+			}
+			col+=w;
+		}else at=len;
+		if(!grow((void**)&f->rows,&f->row_cap,f->nrows+1,sizeof(*f->rows)))return false;
+		f->rows[f->nrows++]=(prow){(uint32_t)line,(uint32_t)start,(uint32_t)at};
+		start=at;
+	}while(start<len);
+	return true;
+}
+
+/*
+ * f's rows for the screen's width, all made again when that has changed,
+ * else made for the lines read since, a line still coming made again;
+ * false when out of memory.
+ */
 static bool rows_make(pager*p,pfile*f){
 	int cols=text_columns(p);
-	size_t cap,n=0;
-	prow*rows;
-	if(f->rows&&f->rows_cols==cols)return true;
-	cap=f->lines+16;
-	if(!(rows=malloc(cap*sizeof(*rows))))return false;
-	for(size_t line=0;line<f->lines;line++){
-		const char*s=f->text+f->line_at[line];
-		size_t len=f->line_len[line],start=0;
-		do{
-			size_t at=start,end=start;
-			int col=0;
-			if(!p->chop)while(at<len){
-				size_t before=at;
-				int w=glyph(p,s,len,&at,col,NULL);
-				// what does not fit starts the next row, but each row takes one at least
-				if(col+w>cols&&before>start){
-					at=before;
-					break;
-				}
-				col+=w;
-			}else at=len;
-			end=at;
-			if(n==cap){
-				prow*more=realloc(rows,(cap*=2)*sizeof(*rows));
-				if(!more){
-					free(rows);
-					return false;
-				}
-				rows=more;
-			}
-			rows[n++]=(prow){line,start,end};
-			start=end;
-		}while(start<len);
+	size_t top_line=SIZE_MAX;
+	bool at_end=false;
+	if(f->rows_cols!=cols){
+		// the top stays on the line it was on, and one at the end at the end it is now, however many rows that is
+		if(f->top<f->nrows)top_line=f->rows[f->top].line;
+		else at_end=f->nrows>0;
+		f->nrows=0;
+		f->rows_lines=0;
+		f->rows_cols=cols;
+	}else{
+		// those of a line that was still coming go, to be made again
+		while(f->nrows&&f->rows[f->nrows-1].line>=f->rows_lines)f->nrows--;
 	}
-	// the top stays on the line it was on, and one at the end at the end it is now, however many rows that is
-	if(f->rows&&f->top<f->nrows){
-		size_t line=f->rows[f->top].line;
+	for(size_t line=f->rows_lines;line<f->lines;line++)if(!line_rows(p,f,line,cols)){
+		f->rows_cols=0;
+		return false;
+	}
+	f->rows_lines=f->partial?f->lines-1:f->lines;
+	if(top_line!=SIZE_MAX){
 		f->top=0;
-		while(f->top<n&&rows[f->top].line<line)f->top++;
-	}else if(f->top>n)f->top=n;
-	free(f->rows);
-	f->rows=rows;
-	f->nrows=n;
-	f->rows_cols=cols;
+		while(f->top<f->nrows&&f->rows[f->top].line<top_line)f->top++;
+	}else if(at_end)f->top=f->nrows;
 	return true;
 }
 
@@ -442,8 +486,8 @@ static size_t row_of_line(const pfile*f,size_t line){
 
 // where the pattern matches on line, at most max of them, as byte ranges
 static size_t marks_of(const pager*p,const pfile*f,size_t line,regmatch_t*marks,size_t max){
-	const char*s=f->text+f->line_at[line];
-	size_t n=0,at=0,len=f->line_len[line];
+	const char*s=line_text(f,line);
+	size_t n=0,at=0,len=line_len(f,line);
 	if(!p->have_re)return 0;
 	while(n<max&&at<=len){
 		regmatch_t m;
@@ -458,13 +502,13 @@ static size_t marks_of(const pager*p,const pfile*f,size_t line,regmatch_t*marks,
 
 // a row as it is shown, the pattern's matches in reverse video
 static void row_render(const pager*p,const pfile*f,const prow*r,obuf*o){
-	const char*s=f->text+f->line_at[r->line];
-	size_t len=f->line_len[r->line],at=r->start,nmarks;
+	const char*s=line_text(f,r->line);
+	size_t len=line_len(f,r->line),at=r->start,nmarks;
 	regmatch_t marks[PAGER_MARKS];
 	int col=0,cols=text_columns(p);
 	bool marked=false;
 	if(p->numbers){
-		if(!r->start)out_fmt(o,"%7zu ",r->line+1);
+		if(!r->start)out_fmt(o,"%7zu ",(size_t)r->line+1);
 		else out_str(o,"        ");
 	}
 	nmarks=marks_of(p,f,r->line,marks,PAGER_MARKS);
@@ -490,6 +534,64 @@ static void row_render(const pager*p,const pfile*f,const prow*r,obuf*o){
 	if(p->raw)out_str(o,"\033[0m");
 }
 
+/* ------------------------------------------------------------- waiting */
+
+// what a wait for input ended with
+typedef enum fill_end{
+	FILL_DONE,
+	// ^X or the interrupt key: shown is what there is
+	FILL_GIVEN_UP,
+	// more's q
+	FILL_QUIT,
+}fill_end;
+
+static void less_draw(pager*p);
+
+/*
+ * Rows read for f until it has want of them, or its end: when what came
+ * so far is not enough, less shows it saying it waits, more what it has
+ * not written out yet, and either waits for more to come, or for a key
+ * that gives up waiting.
+ */
+static fill_end fill(pager*p,pfile*f,size_t want,obuf*o){
+	for(;;){
+		struct pollfd fds[2];
+		int r;
+		if(!rows_make(p,f)){
+			snprintf(p->message,sizeof(p->message),"out of memory");
+			return FILL_GIVEN_UP;
+		}
+		if(f->nrows>=want||f->fd<0)return FILL_DONE;
+		// all there is now first, a file's whole chunks at once
+		if((r=read_more(f,0))!=0)continue;
+		// a writer a moment slow is not shown as one that stopped
+		if(byte_waiting(f->fd,100))continue;
+		if(p->less){
+			snprintf(p->message,sizeof(p->message),"%s",PAGER_WAITING);
+			less_draw(p);
+		}else{
+			// what came so far, as more writes out lines as they come
+			while(f->top<f->nrows&&f->top<want){
+				row_render(p,f,&f->rows[f->top++],o);
+				out_str(o,"\033[K\r\n");
+			}
+			out_flush(o);
+		}
+		fds[0]=(struct pollfd){.fd=f->fd,.events=POLLIN};
+		fds[1]=(struct pollfd){.fd=p->tty,.events=POLLIN};
+		if(poll(fds,2,-1)<0&&errno!=EINTR)return FILL_GIVEN_UP;
+		if(fds[1].revents&POLLIN){
+			int k=read_key(p);
+			if(k<0)return FILL_QUIT;
+			if(p->less&&(k==24||k==3)){
+				p->message[0]=0;
+				return FILL_GIVEN_UP;
+			}
+			if(!p->less&&(k=='q'||k=='Q'||k==3))return FILL_QUIT;
+		}
+	}
+}
+
 /* ---------------------------------------------------------------- search */
 
 // the pattern from the user, compiled; false when there was none or it is no pattern
@@ -513,18 +615,41 @@ static bool pattern_set(pager*p,const char*text){
 	return true;
 }
 
-// the next line from line, forward or back, that the pattern matches; false for none
-static bool search_from(const pager*p,const pfile*f,size_t line,bool forward,size_t*found){
-	if(!p->have_re||!f->lines)return false;
-	for(size_t i=line;i<f->lines;forward?i++:i--){
+/*
+ * The next line from line, forward or back, that the pattern matches;
+ * false for none. Forward, it reads on until one does, or the input ends,
+ * or waiting for more is given up.
+ */
+static bool search_from(pager*p,pfile*f,size_t line,bool forward,size_t*found,obuf*o){
+	if(!p->have_re)return false;
+	if(!forward){
+		for(size_t i=MIN(line,f->lines?f->lines-1:0);f->lines;i--){
+			regmatch_t m;
+			if(!regexec(&p->re,line_text(f,i),1,&m,0)){
+				*found=i;
+				return true;
+			}
+			if(!i)break;
+		}
+		return false;
+	}
+	for(;;){
 		regmatch_t m;
-		if(!regexec(&p->re,f->text+f->line_at[i],1,&m,0)){
-			*found=i;
+		// a line still coming is looked at again once it is whole
+		size_t whole=f->partial?f->lines-1:f->lines;
+		for(;line<whole;line++)if(!regexec(&p->re,line_text(f,line),1,&m,0)){
+			*found=line;
 			return true;
 		}
-		if(!forward&&!i)break;
+		if(f->fd<0){
+			if(line<f->lines&&!regexec(&p->re,line_text(f,line),1,&m,0)){
+				*found=line;
+				return true;
+			}
+			return false;
+		}
+		if(fill(p,f,f->nrows+1,o)!=FILL_DONE)return false;
 	}
-	return false;
 }
 
 // a line typed on the bottom row after prefix, into buf; false when given up with ESC or ^C
@@ -582,7 +707,7 @@ static void less_draw(pager*p){
 	if(p->message[0]){
 		out_str(&o,p->message);
 		p->message[0]=0;
-	}else if(f->top>=top_max(p,f)){
+	}else if(f->top>=top_max(p,f)&&f->fd<0){
 		// the end of what was read, not of the input, when that was cut
 		const char*end=f->cut?"(END: only the first 64 MiB were read)":"(END)";
 		if(p->cur+1<p->nfiles)out_fmt(&o,"%s - Next: %s",end,p->files[p->cur+1].shown);
@@ -600,11 +725,38 @@ static const char less_help[]=
 	"  Enter j Down    forward a line        k y Up      back a line\n"
 	"  d ^D            forward half a screen u ^U        back half a screen\n"
 	"  g < Home        the first line        G > End     the last line\n"
+	"  F               follow what comes, until ^X or ^C\n"
 	"  /PATTERN        search forward        ?PATTERN    search back\n"
 	"  n               the next match        N           the one before\n"
 	"  :n :p           the next file         the file before\n"
 	"  r ^L            draw again            =           where this is\n"
 	"\n  press a key to go back";
+
+// forward n rows, reading what that needs; as far as there is when waiting is given up
+static void less_forward(pager*p,pfile*f,size_t n){
+	(void)fill(p,f,f->top+n+page_rows(p),NULL);
+	f->top=MIN(f->top+n,top_max(p,f));
+}
+
+// F: the end of what comes, as it comes, until ^X or the interrupt key
+static void less_follow(pager*p,pfile*f){
+	for(;;){
+		struct pollfd fds[2];
+		while(read_more(f,0)>0);
+		(void)rows_make(p,f);
+		f->top=top_max(p,f);
+		if(f->fd<0)return;
+		snprintf(p->message,sizeof(p->message),"%s",PAGER_WAITING);
+		less_draw(p);
+		fds[0]=(struct pollfd){.fd=f->fd,.events=POLLIN};
+		fds[1]=(struct pollfd){.fd=p->tty,.events=POLLIN};
+		if(poll(fds,2,-1)<0&&errno!=EINTR)return;
+		if(fds[1].revents&POLLIN){
+			int k=read_key(p);
+			if(k<0||k==24||k==3)return;
+		}
+	}
+}
 
 static void less_search(pager*p,bool forward,bool again){
 	pfile*f=&p->files[p->cur];
@@ -613,11 +765,13 @@ static void less_search(pager*p,bool forward,bool again){
 		char text[256];
 		if(!read_line(p,forward?"/":"?",text,sizeof(text))||!pattern_set(p,text))return;
 		// from the top line itself, as less does the first time
-		if(search_from(p,f,line,forward,&found)){
+		if(search_from(p,f,line,forward,&found,NULL)){
+			(void)fill(p,f,row_of_line(f,found)+page_rows(p),NULL);
 			f->top=row_of_line(f,found);
 			return;
 		}
-	}else if((forward?line+1<f->lines:line>0)&&search_from(p,f,forward?line+1:line-1,forward,&found)){
+	}else if((forward||line>0)&&search_from(p,f,forward?line+1:line-1,forward,&found,NULL)){
+		(void)fill(p,f,row_of_line(f,found)+page_rows(p),NULL);
 		f->top=row_of_line(f,found);
 		return;
 	}
@@ -625,12 +779,15 @@ static void less_search(pager*p,bool forward,bool again){
 }
 
 static int less_run(pager*p){
-	bool forward=true;
+	bool forward=true,need=true;
 	for(;;){
 		pfile*f=&p->files[p->cur];
 		size_t page,half;
 		int k;
 		terminal_size(p);
+		// a screen of what comes, from wherever it is now, or as much as there is once waiting is given up
+		if(need)(void)fill(p,f,f->top+page_rows(p),NULL);
+		need=false;
 		less_draw(p);
 		if((k=read_key(p))<0)break;
 		terminal_size(p);
@@ -639,31 +796,36 @@ static int less_run(pager*p){
 		half=MAX(page/2,(size_t)1);
 		switch(k){
 			case 'q':case 'Q':case 3:return 0;
-			case ' ':case 'f':case 6:case 22:case KEY_PGDN:f->top=MIN(f->top+page,top_max(p,f));break;
+			case ' ':case 'f':case 6:case 22:case KEY_PGDN:less_forward(p,f,page);break;
 			case 'b':case 2:case KEY_PGUP:f->top=f->top>page?f->top-page:0;break;
-			case '\r':case '\n':case 'j':case 'e':case 5:case 14:case KEY_DOWN:
-				f->top=MIN(f->top+1,top_max(p,f));
-				break;
+			case '\r':case '\n':case 'j':case 'e':case 5:case 14:case KEY_DOWN:less_forward(p,f,1);break;
 			case 'k':case 'y':case 25:case 16:case 11:case KEY_UP:if(f->top)f->top--;break;
-			case 'd':case 4:f->top=MIN(f->top+half,top_max(p,f));break;
+			case 'd':case 4:less_forward(p,f,half);break;
 			case 'u':case 21:f->top=f->top>half?f->top-half:0;break;
 			case 'g':case '<':case KEY_HOME:f->top=0;break;
-			case 'G':case '>':case KEY_END:f->top=top_max(p,f);break;
+			// all of it, however long that takes to come, unless waiting is given up
+			case 'G':case '>':case KEY_END:
+				(void)fill(p,f,SIZE_MAX,NULL);
+				f->top=top_max(p,f);
+				break;
+			case 'F':less_follow(p,f);break;
 			case '/':forward=true;less_search(p,true,false);break;
 			case '?':forward=false;less_search(p,false,false);break;
 			case 'n':less_search(p,forward,true);break;
 			case 'N':less_search(p,!forward,true);break;
 			case 'r':case 'R':case 12:break;
 			case '=':
-				snprintf(p->message,sizeof(p->message),"%s lines %zu-%zu/%zu",
+				snprintf(p->message,sizeof(p->message),"%s lines %zu-%zu/%zu%s",
 					strcmp(f->name,"-")?f->shown:"standard input",
-					f->nrows?f->rows[f->top].line+1:0,
-					f->nrows?f->rows[MIN(f->top+page,f->nrows)-1].line+1:0,f->lines);
+					f->nrows?(size_t)f->rows[f->top].line+1:0,
+					f->nrows?(size_t)f->rows[MIN(f->top+page,f->nrows)-1].line+1:0,f->lines,f->fd<0?"":"+");
 				break;
 			case ':':{
 				int next=read_key(p);
-				if(next=='n'&&p->cur+1<p->nfiles)p->cur++;
-				else if(next=='p'&&p->cur)p->cur--;
+				if(next=='n'&&p->cur+1<p->nfiles){
+					p->cur++;
+					need=true;
+				}else if(next=='p'&&p->cur)p->cur--;
 				else if(next=='n'||next=='p')snprintf(p->message,sizeof(p->message),"No %s file",next=='n'?"next":"previous");
 				else if(next=='q')return 0;
 				break;
@@ -684,12 +846,18 @@ static int less_run(pager*p){
 
 /* ------------------------------------------------------------------ more */
 
-// rows from f->top on, count of them at most, written out in turn
-static void more_show(pager*p,pfile*f,size_t count,obuf*o){
-	for(size_t i=0;i<count&&f->top<f->nrows;i++,f->top++){
+/*
+ * rows from f->top on, count of them at most, written out in turn, each
+ * as it comes; FILL_QUIT when q was pressed while waiting for them.
+ */
+static fill_end more_show(pager*p,pfile*f,size_t count,obuf*o){
+	size_t until=f->top+count;
+	if(fill(p,f,until,o)==FILL_QUIT)return FILL_QUIT;
+	for(;f->top<until&&f->top<f->nrows;f->top++){
 		row_render(p,f,&f->rows[f->top],o);
 		out_str(o,"\033[K\r\n");
 	}
+	return FILL_DONE;
 }
 
 static void more_prompt(pager*p,pfile*f,obuf*o){
@@ -697,11 +865,11 @@ static void more_prompt(pager*p,pfile*f,obuf*o){
 	if(p->message[0]){
 		out_str(o,p->message);
 		p->message[0]=0;
-	}else if(f->top>=f->nrows)out_fmt(o,"--More--(Next file: %s)",p->files[p->cur+1].name);
-	else{
-		size_t line=f->rows[f->top].line;
-		out_fmt(o,"--More--(%zu%%)",f->lines?line*100/f->lines:100);
-	}
+	}else if(f->top>=f->nrows&&f->fd<0)out_fmt(o,"--More--(Next file: %s)",p->files[p->cur+1].shown);
+	// how far through a file, in bytes, as Linux's more has it; a pipe has no length to be through
+	else if(f->size&&f->top<f->nrows)
+		out_fmt(o,"--More--(%zu%%)",MIN((size_t)(f->line_at[f->rows[f->top].line]+f->rows[f->top].start)*100/f->size,(size_t)100));
+	else out_str(o,"--More--");
 	out_str(o,"\033[27m");
 	if(p->prompt_help)out_str(o,"[Press space to continue, 'q' to quit.]");
 	out_flush(o);
@@ -733,12 +901,14 @@ static int more_run(pager*p){
 				out_fmt(&o,"%s::::::::::::::\r\n%s\r\n::::::::::::::\r\n",first?"":"\r\033[K",f->shown);
 				header=3;
 			}
-			more_show(p,f,page>header?page-header:1,&o);
 			first=false;
+			if(more_show(p,f,page>header?page-header:1,&o)==FILL_QUIT)goto quit;
 		}
 		for(;;){
 			int k;
 			size_t found;
+			// what comes next, if anything does, decides whether this is the end
+			if(f->top>=f->nrows&&f->fd>=0&&fill(p,f,f->top+1,&o)==FILL_QUIT)goto quit;
 			// done with the last file: done
 			if(f->top>=f->nrows&&p->cur+1>=p->nfiles){
 				out_flush(&o);
@@ -746,12 +916,7 @@ static int more_run(pager*p){
 				return 0;
 			}
 			more_prompt(p,f,&o);
-			if((k=read_key(p))<0||k=='q'||k=='Q'||k==3){
-				out_str(&o,"\r\033[K");
-				out_flush(&o);
-				free(o.data);
-				return 0;
-			}
+			if((k=read_key(p))<0||k=='q'||k=='Q'||k==3)goto quit;
 			terminal_size(p);
 			(void)rows_make(p,f);
 			page=page_rows(p);
@@ -763,42 +928,42 @@ static int more_run(pager*p){
 			switch(k){
 				case ' ':case 'f':case 6:case KEY_PGDN:
 					out_str(&o,"\r\033[K");
-					more_show(p,f,page,&o);
+					if(more_show(p,f,page,&o)==FILL_QUIT)goto quit;
 					break;
 				case '\r':case '\n':case 'j':case KEY_DOWN:
 					out_str(&o,"\r\033[K");
-					more_show(p,f,1,&o);
+					if(more_show(p,f,1,&o)==FILL_QUIT)goto quit;
 					break;
 				case 'd':case 4:
 					out_str(&o,"\r\033[K");
-					more_show(p,f,MAX(page/2,(size_t)1),&o);
+					if(more_show(p,f,MAX(page/2,(size_t)1),&o)==FILL_QUIT)goto quit;
 					break;
 				case 'b':case 2:case KEY_PGUP:
 					// the screen before the one shown, from the top of the screen
 					f->top=f->top>2*page?f->top-2*page:0;
 					out_str(&o,"\033[H\033[2J");
-					more_show(p,f,page,&o);
+					if(more_show(p,f,page,&o)==FILL_QUIT)goto quit;
 					break;
 				case 12:
 					f->top=f->top>page?f->top-page:0;
 					out_str(&o,"\033[H\033[2J");
-					more_show(p,f,page,&o);
+					if(more_show(p,f,page,&o)==FILL_QUIT)goto quit;
 					break;
 				case '=':
-					snprintf(p->message,sizeof(p->message),"%zu",f->top&&f->top<=f->nrows?f->rows[f->top-1].line+1:0);
+					snprintf(p->message,sizeof(p->message),"%zu",f->top&&f->top<=f->nrows?(size_t)f->rows[f->top-1].line+1:0);
 					break;
 				case '/':case 'n':{
 					char text[256];
 					size_t line=f->top<f->nrows?f->rows[f->top].line:f->lines;
 					if(k=='/'&&(!read_line(p,"/",text,sizeof(text))||!pattern_set(p,text)))break;
-					if(!search_from(p,f,line,true,&found)){
+					if(!search_from(p,f,line,true,&found,&o)){
 						if(!p->message[0])snprintf(p->message,sizeof(p->message),p->have_re?"Pattern not found":"No previous regular expression");
 						break;
 					}
 					// from two lines before the match, as more does
 					f->top=row_of_line(f,found>2?found-2:0);
 					out_str(&o,"\r\033[K...skipping\r\n");
-					more_show(p,f,page>1?page-1:1,&o);
+					if(more_show(p,f,page>1?page-1:1,&o)==FILL_QUIT)goto quit;
 					break;
 				}
 				case ':':{
@@ -822,6 +987,11 @@ static int more_run(pager*p){
 			if(!f)break;
 		}
 	}
+	out_flush(&o);
+	free(o.data);
+	return 0;
+quit:
+	out_str(&o,"\r\033[K");
 	out_flush(&o);
 	free(o.data);
 	return 0;
@@ -850,7 +1020,7 @@ static int copy_through(int argc,char**argv){
 }
 
 static int pager_main(pager*p,int argc,char**argv){
-	size_t loaded=0;
+	size_t opened=0;
 	int status=0,r;
 	if(!isatty(1))return copy_through(argc,argv);
 	if(optind>=argc&&isatty(0)){
@@ -868,26 +1038,31 @@ static int pager_main(pager*p,int argc,char**argv){
 	}
 	for(size_t i=0;i<p->nfiles;i++){
 		const char*name=optind<argc?argv[optind+(int)i]:"-";
-		if((r=file_load(&p->files[loaded],name))){
+		if((r=file_open(&p->files[opened],name))){
 			errno=r;
 			perror_msg(name);
 			status=1;
 			continue;
 		}
-		loaded++;
+		opened++;
 	}
-	p->nfiles=loaded;
-	if(loaded&&terminal_raw(p)<0){
+	p->nfiles=opened;
+	if(opened&&terminal_raw(p)<0){
 		perror_msg("/dev/tty");
 		status=1;
-		loaded=0;
+		opened=0;
 	}
-	if(loaded){
+	if(opened){
+		pfile*f=&p->files[0];
 		terminal_size(p);
-		// less -F: what fits on one screen is written out, and that is all
-		if(p->less&&p->one_screen&&p->nfiles==1&&rows_make(p,&p->files[0])&&p->files[0].nrows<=page_rows(p)){
+		/*
+		 * less -F: what fits on one screen is written out, and that is all;
+		 * whether it does is known once a screen and a row more came, or
+		 * all there is.
+		 */
+		if(p->less&&p->one_screen&&p->nfiles==1&&fill(p,f,page_rows(p)+1,NULL)==FILL_DONE&&f->fd<0&&f->nrows<=page_rows(p)){
 			obuf o={0};
-			more_show(p,&p->files[0],page_rows(p),&o);
+			(void)more_show(p,f,page_rows(p),&o);
 			out_flush(&o);
 			free(o.data);
 		}else if(p->less){

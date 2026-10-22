@@ -41,8 +41,8 @@ static uint64_t now_ms(void){
 	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
 }
 
-// argv on a new PTY of rows by cols that is its controlling terminal
-static bool term_start(term*t,char*const*argv,char*const*envp,int rows,int cols){
+// argv on a new PTY of rows by cols that is its controlling terminal, input from it too unless in is not -1
+static bool term_start_from(term*t,char*const*argv,char*const*envp,int rows,int cols,int in){
 	struct winsize ws={.ws_row=(unsigned short)rows,.ws_col=(unsigned short)cols};
 	int slave;
 	t->len=0;
@@ -51,7 +51,8 @@ static bool term_start(term*t,char*const*argv,char*const*envp,int rows,int cols)
 		close(t->master);
 		setsid();
 		ioctl(slave,TIOCSCTTY,0);
-		dup2(slave,0);
+		dup2(in>=0?in:slave,0);
+		if(in>2)close(in);
 		dup2(slave,1);
 		dup2(slave,2);
 		if(slave>2)close(slave);
@@ -61,6 +62,10 @@ static bool term_start(term*t,char*const*argv,char*const*envp,int rows,int cols)
 	}
 	close(slave);
 	return t->pid>0;
+}
+
+static bool term_start(term*t,char*const*argv,char*const*envp,int rows,int cols){
+	return term_start_from(t,argv,envp,rows,cols,-1);
 }
 
 // whether text comes within ms; what came up to its end is taken, so the next looks after it
@@ -213,6 +218,70 @@ static void test_prompt(void){
 	(void)sethostname(saved,strlen(saved));
 }
 
+static void pipe_lines(int fd,int from,int to){
+	char line[32];
+	for(int i=from;i<=to;i++){
+		int n=snprintf(line,sizeof(line),"piped %d\n",i);
+		if(write(fd,line,(size_t)n)<0){}
+	}
+}
+
+/*
+ * A pipe that has not ended, as tail -f gives one: what came is shown at
+ * once, as on Linux, less saying it waits for the rest and more just
+ * waiting, rather than nothing until the pipe ends.
+ */
+static void test_pager_pipe(void){
+	char*less[]={"/bin/less",NULL},*more[]={"/bin/more",NULL};
+	char*envp[]={"PATH=/bin:/sbin","HOME=/","TERM=linux",NULL};
+	term*t=&terminal;
+	int fds[2];
+	// not inherited: the pager would hold its own pipe open, and never see it end
+	if(pipe2(fds,O_CLOEXEC)){
+		check(false,"a pipe to page");
+		return;
+	}
+	pipe_lines(fds[1],1,2);
+	if(!term_start_from(t,less,envp,10,80,fds[0])){
+		check(false,"less on a PTY reading a pipe");
+		close(fds[0]);
+		close(fds[1]);
+		return;
+	}
+	close(fds[0]);
+	check(term_expect(t,"piped 2",3000)&&term_expect(t,"Waiting for data",3000),
+		"less shows what a pipe still open brought, and says it waits for more");
+	term_send(t,"\030");
+	check(term_expect(t,":",3000),"^X gives up waiting");
+	pipe_lines(fds[1],3,30);
+	term_send(t," ");
+	check(term_expect(t,"piped 11",3000),"what came since is read as it is needed");
+	term_send(t,"G");
+	check(term_expect(t,"Waiting for data",3000),"G waits for the end while the pipe is open");
+	close(fds[1]);
+	check(term_expect(t,"piped 30",3000)&&term_expect(t,"(END)",3000),"and is there once it ends");
+	term_send(t,"q");
+	check(term_end(t,3000)==0,"q quits");
+	if(pipe2(fds,O_CLOEXEC)){
+		check(false,"a pipe to page");
+		return;
+	}
+	pipe_lines(fds[1],1,2);
+	if(!term_start_from(t,more,envp,10,80,fds[0])){
+		check(false,"more on a PTY reading a pipe");
+		close(fds[0]);
+		close(fds[1]);
+		return;
+	}
+	close(fds[0]);
+	check(term_expect(t,"piped 2",3000),"more writes out what a pipe still open brought");
+	pipe_lines(fds[1],3,20);
+	check(term_expect(t,"piped 9",3000)&&term_expect(t,"--More--",3000),"and the rest as it comes, a screen at a time");
+	term_send(t,"q");
+	check(term_end(t,3000)==0,"q quits while the pipe is still open");
+	close(fds[1]);
+}
+
 static void test_pagers(void){
 	char*less[]={"/bin/less","/tmp/kpage/lines",NULL};
 	char*less_n[]={"/bin/less","-N","-S","/tmp/kpage/lines",NULL};
@@ -231,7 +300,8 @@ static void test_pagers(void){
 		check(false,"more on a PTY");
 		return;
 	}
-	check(term_expect(t,"line 9",3000)&&term_expect(t,"--More--(9%)",3000),"more shows a screen and how far through it is");
+	// in bytes, as Linux's more: line 10 starts 63 bytes into the 792
+	check(term_expect(t,"line 9",3000)&&term_expect(t,"--More--(7%)",3000),"more shows a screen and how far through it is");
 	term_send(t," ");
 	check(term_expect(t,"line 18",3000)&&term_expect(t,"--More--",3000),"a space the next screen");
 	term_send(t,"\n");
@@ -266,6 +336,7 @@ static void test_pagers(void){
 	check(term_expect(t,"      1 line 1",3000),"less -N numbers the lines");
 	term_send(t,"q");
 	check(term_end(t,3000)==0,"and quits");
+	test_pager_pipe();
 }
 
 /*
