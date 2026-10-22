@@ -544,8 +544,8 @@ int qcom_ufs_hw_init(qcom_ufs*q){
 	q->capabilities=qcom_ufs_read(q,UFS_REG_CAPABILITIES);
 	if((r=qcom_ufs_crypto_init(q))!=0)return r;
 	if((r=qcom_ufs_validate_dma(q))!=0)return r;
-	q->lanes=2;
-	(void)of_read_u32(&q->dev->of,"lanes-per-direction",&q->lanes);
+	// a missing property reads as 0, so the default comes after
+	if(of_read_u32(&q->dev->of,"lanes-per-direction",&q->lanes))q->lanes=2;
 	if(!q->lanes||q->lanes>2)return EINVAL;
 	q->gear=(q->hw_version>>28)>=4?
 		(qcom_ufs_read(q,QCOM_UFS_PARAM0)>>4)&7U:3U;
@@ -555,6 +555,7 @@ int qcom_ufs_hw_init(qcom_ufs*q){
 	q->rate=((q->hw_version>>28)==5&&q->gear==5)?1U:2U;
 	rate=of_read_string(&q->dev->of,"limit-gear-rate",NULL);
 	if(rate&&!strcmp(rate,"rate-a"))q->rate=1;
+	free(rate);
 	if(!q->cfg->firmware_managed){
 		if((r=phy_init(q->generic_phy))!=0)return r;
 		q->phy_initialized=true;
@@ -608,12 +609,15 @@ int qcom_ufs_scsi_complete(qcom_ufs*q,scsi_command*cmd){
 	if(status==UFS_SCSI_STATUS_GOOD)return 0;
 	memcpy(&data_segment,q->response+10,sizeof(data_segment));
 	data_segment=ufs_be16(data_segment);
+	/* As in ufshcd_copy_sense_data, the segment length says only whether
+	 * sense follows: QEMU's UFS writes it byte swapped.  The copy is bounded
+	 * by the sense length and the response buffer instead. */
 	if(data_segment){
-		if(unlikely(data_segment<sizeof(sense_length)||data_segment>QCOM_UFS_UPIU_SIZE-QCOM_UFS_RESPONSE_DATA_OFFSET))return EPROTO;
 		memcpy(&sense_length,q->response+QCOM_UFS_RESPONSE_DATA_OFFSET,sizeof(sense_length));
 		sense_length=ufs_be16(sense_length);
-		available=data_segment-sizeof(sense_length);
-		if(unlikely(sense_length>available))return EPROTO;
+		available=QCOM_UFS_UPIU_SIZE-QCOM_UFS_SENSE_DATA_OFFSET;
+		if(data_segment>=sizeof(sense_length))available=MIN(available,(uint16_t)(data_segment-sizeof(sense_length)));
+		sense_length=MIN(sense_length,available);
 		sense_length=MIN(sense_length,(uint16_t)MIN(QCOM_UFS_SENSE_SIZE,SCSI_SENSE_SIZE));
 		memcpy(cmd->sense,q->response+QCOM_UFS_SENSE_DATA_OFFSET,sense_length);
 		cmd->sense_len=sense_length;
