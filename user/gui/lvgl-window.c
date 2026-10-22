@@ -221,9 +221,20 @@ static void aux_lv_press_release(aux_lv_window*window){
 	window->click_y=window->pointer_y;
 }
 
+static void aux_lv_read_pointer(aux_lv_window*window);
+
 static void aux_lv_pointer_cancel(aux_lv_window*window,bool pressed){
 	aux_lv_pointer_park(window);
-	if(!window||!window->pointer||!pressed)return;
+	if(!window||!window->pointer)return;
+	if(!pressed){
+		/*
+		 * LVGL moves the hover only when a read finds another widget; a
+		 * pointer that leaves the window takes it along by reading off it.
+		 */
+		window->pointer_x=-1,window->pointer_y=-1;
+		aux_lv_read_pointer(window);
+		return;
+	}
 	lv_indev_wait_release(window->pointer);
 	aux_lv_sync_pointer(window,false);
 }
@@ -935,10 +946,22 @@ static bool aux_lv_event_needs_indev_sync(uint32_t type){
 		type==WINDOW_EVENT_TOUCH_CANCEL;
 }
 
+/*
+ * LVGL looks for the widget under a hovering pointer on the default display,
+ * not the pointer's own. A process with several windows, a manager drawing
+ * every titlebar, would hover the wrong one, so a read makes this one default.
+ */
+static void aux_lv_read_pointer(aux_lv_window*window){
+	lv_display_t*previous=lv_display_get_default();
+	if(previous!=window->display)lv_display_set_default(window->display);
+	lv_indev_read(window->pointer);
+	if(previous&&previous!=window->display)lv_display_set_default(previous);
+}
+
 static void aux_lv_sync_pointer(aux_lv_window*window,bool pressed){
 	if(!window||!window->pointer)return;
 	window->pointer_pressed=pressed;
-	lv_indev_read(window->pointer);
+	aux_lv_read_pointer(window);
 }
 
 static void aux_lv_sync_keypad(aux_lv_window*window){
@@ -952,7 +975,7 @@ static void aux_lv_sync_keypad(aux_lv_window*window){
  */
 static void aux_lv_continue_scroll(aux_lv_window*window){
 	if(!window->alive||!window->pointer||window->pointer_pressed)return;
-	if(lv_indev_get_scroll_obj(window->pointer))lv_indev_read(window->pointer);
+	if(lv_indev_get_scroll_obj(window->pointer))aux_lv_read_pointer(window);
 }
 
 static bool aux_lv_event_is_motion(uint32_t type){

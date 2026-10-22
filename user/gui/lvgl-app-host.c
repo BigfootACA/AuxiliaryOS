@@ -225,7 +225,8 @@ int aux_lv_app_run(const struct aux_lv_app_host*host){
 		while(!aux_lv_app_stopping){
 			/* A live window also renders and runs its timers while it waits. */
 			if((host->live?aux_lv_window_poll(window,50):aux_lv_window_idle(window,50))<0){
-				result=-1;
+				/* Closing the window from its frame answers ENODEV until the destroyed event is read. */
+				result=errno==ENODEV?0:-1;
 				break;
 			}
 			/* Closing the window from its frame ends the app as quitting does. */
