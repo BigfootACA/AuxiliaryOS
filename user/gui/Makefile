@@ -64,6 +64,9 @@ target-user-gui-lvgl += $(O)/user/gui/scroll.c.o
 target-user-gui-lvgl += $(O)/user/gui/canvas.c.o
 target-user-gui-lvgl += $(O)/user/gui/text-edit.c.o
 target-user-gui-lvgl += $(O)/user/gui/fonts/liberation_mono_lat_ttf.c.o
+# The terminal's screen model and escape parser; its cell drawing needs canvas fonts.
+target-user-gui-lvgl += $(O)/user/gui/terminal.c.o
+target-user-gui-lvgl += $(O)/user/gui/terminal-parser.c.o
 target-flags-user-gui-image.c.o += -I$(TOPDIR)/libs/nanosvg/src
 # stb_image is third-party code; its own style is not held to the project's warnings.
 # The GIF loader keeps its 32 KiB LZW table on the stack (thread default 256 KiB),

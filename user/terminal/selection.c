@@ -1,9 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"terminal-private.h"
-#include<gui/style.h>
 #include<errno.h>
-#include<limits.h>
 
 static bool terminal_selection_point_less(
 	terminal_selection_point first,terminal_selection_point second
@@ -68,9 +66,8 @@ static terminal_selection_point terminal_point_at(
 	const terminal_app*app,int64_t x,int64_t y
 ){
 	int64_t column,row;
-	uint32_t line_height=(uint32_t)app->font->glyph_height+app->font->line_gap;
-	column=(x-app->terminal_frame.x)/(int64_t)app->font->advance;
-	row=(y-app->terminal_frame.y)/(int64_t)line_height;
+	column=(x-app->terminal_frame.x)/(int64_t)app->cell_width;
+	row=(y-app->terminal_frame.y)/(int64_t)app->cell_height;
 	if(x<app->terminal_frame.x)column=0;
 	if(y<app->terminal_frame.y)row=0;
 	if(column<0)column=0;
@@ -121,7 +118,7 @@ void terminal_app_selection_cancel(terminal_app*app){
 	app->selection_valid=false,app->selecting=false,app->touch_selecting=false;
 }
 
-static int terminal_build_view(terminal_app*app,gui_terminal*view){
+int terminal_app_build_view(terminal_app*app,gui_terminal*view){
 	uint64_t top=app->history_sequence-app->view_offset;
 	for(size_t row=0;row<app->screen.rows;row++){
 		uint64_t sequence=top+row;
@@ -151,59 +148,4 @@ static int terminal_build_view(terminal_app*app,gui_terminal*view){
 	view->row_origin=0;
 	view->cursor_visible=app->focused&&!app->view_offset&&!app->search_active;
 	return 0;
-}
-
-int terminal_app_render(terminal_app*app){
-	gui_terminal view;
-	gui_rect damage;
-	int saved;
-	if(!app||!app->window_alive||!app->window.created||!app->screen_cells||
-		!gui_canvas_valid(&app->canvas)){errno=EINVAL;return -1;}
-	if(!app->dirty)return 0;
-	if(terminal_build_view(app,&view)<0||
-		gui_canvas_clear(&app->canvas,app->screen.default_background)<0||
-		gui_terminal_draw(&app->canvas,&view,&app->terminal_frame,app->font)<0||
-		terminal_app_search_render(app)<0)return -1;
-	if(app->history_count){
-		/*
-		 * The scrollback is a scrolling view like any other, so it shows the
-		 * same bar. The offset counts rows back from the live screen.
-		 */
-		uint64_t rows=(uint64_t)app->history_count+app->screen.rows;
-		uint32_t line=app->font?
-			(uint32_t)app->font->glyph_height+app->font->line_gap:1U;
-		gui_scroll_view scroll={
-			.content_width=app->terminal_frame.width,
-			.content_height=rows*(line?:1U),
-			.viewport_width=app->terminal_frame.width,
-			.viewport_height=app->terminal_frame.height,
-			.offset_y=(uint64_t)(app->history_count-app->view_offset)*(line?:1U),
-		};
-		if(gui_style_scrollbar(
-			&app->canvas,gui_style_current(),&app->terminal_frame,&scroll,
-			GUI_SCROLL_VERTICAL
-		)<0)return -1;
-	}
-	if(terminal_accessibility_publish(app)<0)return -1;
-	(void)gui_terminal_take_damage(&app->screen,NULL,NULL);
-	if(!gui_canvas_take_damage(&app->canvas,&damage)){
-		app->dirty=false;
-		return 0;
-	}
-	if(gui_window_client_damage(&app->window,&damage,++app->cookie)<0){
-		saved=errno;
-		(void)gui_canvas_restore_damage(&app->canvas,&damage);
-		if(saved==EAGAIN)return 0;
-		errno=saved;
-		return -1;
-	}
-	if(gui_window_client_present(&app->window,false,app->cookie,NULL)<0){
-		saved=errno;
-		(void)gui_canvas_restore_damage(&app->canvas,&damage);
-		if(saved==EAGAIN)return 0;
-		errno=saved;
-		return -1;
-	}
-	app->dirty=false;
-	return 1;
 }

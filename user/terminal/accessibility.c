@@ -101,7 +101,7 @@ int terminal_accessibility_build(terminal_app*app){
 	node=(gui_accessibility_node){
 		.id=TERMINAL_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_APPLICATION,
-		.frame=(gui_rect){0,0,app->canvas.width,app->canvas.height},
+		.frame=app->surface,
 		.name=app->title,
 		.name_length=strlen(app->title),
 	};
@@ -110,7 +110,7 @@ int terminal_accessibility_build(terminal_app*app){
 		.id=TERMINAL_ACCESSIBILITY_WINDOW_ID,
 		.parent_id=TERMINAL_ACCESSIBILITY_ROOT_ID,
 		.role=GUI_ACCESSIBILITY_ROLE_WINDOW,
-		.frame=(gui_rect){0,0,app->canvas.width,app->canvas.height},
+		.frame=app->surface,
 		.name=app->title,
 		.name_length=strlen(app->title),
 	};
@@ -138,7 +138,7 @@ int terminal_accessibility_build(terminal_app*app){
 	if(app->focused&&!app->search_active)node.state|=GUI_ACCESSIBILITY_STATE_FOCUSED;
 	if(gui_accessibility_upsert(&app->accessibility_tree,&node)<0)return -1;
 	if(!app->search_active)return 0;
-	terminal_search_layout_build(app,&layout);
+	layout=app->search_layout;
 	node=(gui_accessibility_node){
 		.id=TERMINAL_ACCESSIBILITY_SEARCH_GROUP_ID,
 		.parent_id=TERMINAL_ACCESSIBILITY_WINDOW_ID,
@@ -174,10 +174,10 @@ int terminal_accessibility_build(terminal_app*app){
 int terminal_accessibility_publish(terminal_app*app){
 	uint64_t generation;
 	if(!app||!app->window_alive){errno=EINVAL;return -1;}
-	if(!(app->window.caps.features&WINDOW_FEATURE_ACCESSIBILITY))return 0;
+	if(!(app->client->caps.features&WINDOW_FEATURE_ACCESSIBILITY))return 0;
 	if(terminal_accessibility_build(app)<0)return -1;
 	return gui_window_client_accessibility_set(
-		&app->window,&app->accessibility_tree,&generation
+		app->client,&app->accessibility_tree,&generation
 	);
 }
 

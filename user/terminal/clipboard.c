@@ -39,8 +39,8 @@ static void terminal_clipboard_replace(
 }
 
 static bool terminal_system_clipboard_available(const terminal_app*app){
-	return app->window_alive&&gui_window_client_is_open(&app->window)&&
-		(app->window.caps.features&WINDOW_FEATURE_CLIPBOARD);
+	return app->window_alive&&gui_window_client_is_open(app->client)&&
+		(app->client->caps.features&WINDOW_FEATURE_CLIPBOARD);
 }
 
 int terminal_app_clipboard_refresh(terminal_app*app){
@@ -50,7 +50,7 @@ int terminal_app_clipboard_refresh(terminal_app*app){
 	if(!app||!app->initialized){errno=EINVAL;return -1;}
 	if(!terminal_system_clipboard_available(app))return 0;
 	for(unsigned attempt=0;attempt<TERMINAL_CLIPBOARD_READ_ATTEMPTS;attempt++){
-		if(gui_window_client_clipboard_query(&app->window,&status)<0)return -1;
+		if(gui_window_client_clipboard_query(app->client,&status)<0)return -1;
 		if(status.format==WINDOW_CLIPBOARD_FORMAT_NONE){
 			terminal_clipboard_replace(app,NULL,0,status.generation);
 			return 0;
@@ -58,7 +58,7 @@ int terminal_app_clipboard_refresh(terminal_app*app){
 		if(status.length>SIZE_MAX-1){errno=EOVERFLOW;return -1;}
 		if(!(copy=malloc((size_t)status.length+1)))return -1;
 		if(gui_window_client_clipboard_read_text(
-			&app->window,status.generation,copy,(size_t)status.length,false,&read
+			app->client,status.generation,copy,(size_t)status.length,false,&read
 		)<0){
 			int saved=errno;
 			free(copy);
@@ -121,7 +121,7 @@ int terminal_app_copy_selection(terminal_app*app){
 	terminal_clipboard_replace(app,copy,(size_t)(at-copy),0);
 	if(!terminal_system_clipboard_available(app))return 0;
 	if(gui_window_client_clipboard_set_text(
-		&app->window,app->clipboard,app->clipboard_length,&app->clipboard_generation
+		app->client,app->clipboard,app->clipboard_length,&app->clipboard_generation
 	)<0){
 		saved=errno;
 		app->clipboard_generation=0;

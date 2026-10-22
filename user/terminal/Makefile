@@ -8,17 +8,27 @@ target-user-terminal-core += $(O)/user/terminal/backend-posix.c.o
 target-user-terminal-core += $(O)/user/terminal/application.c.o
 target-user-terminal-core += $(O)/user/terminal/accessibility.c.o
 
-target-user-terminal += $(O)/user/terminal/main.c.o
-target-user-terminal += $(target-user-terminal-core)
-target-user-terminal += $(O)/user/gui/wm-client.c.o
-target-user-terminal += $(O)/user/gui/builtin.a
-target-user-terminal += $(O)/user/liblvgl.so
+target-flags-user-terminal-lvgl-main.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
 
-$(O)/user/terminal.elf: $(target-user-terminal)
+# The window is LVGL's: the screen model and the pseudo-terminal come from the
+# core, and no canvas archive whose copies would take over libgui.so's own calls.
+target-user-terminal += $(O)/user/terminal/lvgl-main.c.o
+target-user-terminal += $(target-user-terminal-core)
+
+$(O)/user/terminal.elf: \
+	$(target-user-terminal) \
+	$(O)/user/libgui.so \
+	$(O)/user/liblvgl.so
 target-user += $(O)/user/terminal.stripped.elf
 
+# The canvas front end is what the selftest drives through its mock window.
 target-user-terminal-selftest += $(O)/user/terminal/tests/selftest.c.o
 target-user-terminal-selftest += $(target-user-terminal-core)
+target-user-terminal-selftest += $(O)/user/terminal/window.c.o
 target-user-terminal-selftest += $(O)/user/gui/builtin.a
 target-user-terminal-selftest += $(O)/user/liblvgl.so
 

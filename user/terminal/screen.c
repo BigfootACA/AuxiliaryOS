@@ -391,8 +391,8 @@ static int terminal_apply_title(terminal_app*app){
 	length=strlen(title);
 	memcpy(app->title,title,length+1);
 	app->title_is_default=false;
-	if(app->window_alive&&(app->window.caps.features&WINDOW_FEATURE_TITLE))
-		return gui_window_client_set_title(&app->window,app->title);
+	if(app->window_alive&&(app->client->caps.features&WINDOW_FEATURE_TITLE))
+		return gui_window_client_set_title(app->client,app->title);
 	return 0;
 }
 

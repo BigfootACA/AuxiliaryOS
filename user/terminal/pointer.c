@@ -18,11 +18,10 @@ static void terminal_pointer_cell(
 	int64_t x=input->local_x-app->terminal_frame.x;
 	int64_t y=input->local_y-app->terminal_frame.y;
 	uint64_t cell_column,cell_row;
-	uint32_t line_height=(uint32_t)app->font->glyph_height+app->font->line_gap;
 	if(x<0)x=0;
 	if(y<0)y=0;
-	cell_column=app->font->advance?(uint64_t)x/app->font->advance:0;
-	cell_row=line_height?(uint64_t)y/line_height:0;
+	cell_column=app->cell_width?(uint64_t)x/app->cell_width:0;
+	cell_row=app->cell_height?(uint64_t)y/app->cell_height:0;
 	if(cell_column>=app->screen.columns)cell_column=app->screen.columns-1;
 	if(cell_row>=app->screen.rows)cell_row=app->screen.rows-1;
 	*column=(unsigned)cell_column,*row=(unsigned)cell_row;
@@ -123,6 +122,30 @@ static int terminal_pointer_local_selection(
 		steps=terminal_pointer_axis_steps(app,input);
 		return steps?terminal_app_scroll(app,(int64_t)steps*3):0;
 	case WINDOW_EVENT_POINTER_CANCEL:terminal_app_selection_cancel(app);return 0;
+	default:return 0;
+	}
+}
+
+int terminal_app_touch_event(
+	terminal_app*app,const struct window_event*event
+){
+	const struct window_event_input*input;
+	if(!app||!event){errno=EINVAL;return -1;}
+	input=&event->input;
+	switch(event->type){
+	case WINDOW_EVENT_TOUCH_DOWN:return terminal_app_selection_begin(
+		app,input->local_x,input->local_y,input->slot,true
+	);
+	case WINDOW_EVENT_TOUCH_MOTION:return terminal_app_selection_update(
+		app,input->local_x,input->local_y,input->slot,true
+	);
+	case WINDOW_EVENT_TOUCH_UP:return terminal_app_selection_end(
+		app,input->local_x,input->local_y,input->slot,true
+	);
+	case WINDOW_EVENT_TOUCH_CANCEL:
+		if(!app->selecting||!app->touch_selecting||app->selection_slot!=input->slot)return 0;
+		terminal_app_selection_cancel(app);
+		return 0;
 	default:return 0;
 	}
 }

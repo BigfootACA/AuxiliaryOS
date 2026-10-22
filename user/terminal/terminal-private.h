@@ -95,7 +95,12 @@ struct terminal_app{
 	void*backend_opaque;
 	const char*command;
 	char*const*arguments;
+	/*
+	 * The surface the terminal draws in. The canvas front end owns window and
+	 * paints canvas; an LVGL front end points client at its own window instead.
+	 */
 	gui_window_client window;
+	gui_window_client*client;
 	gui_canvas canvas;
 	gui_terminal screen;
 	gui_terminal_cell*screen_cells;
@@ -113,7 +118,13 @@ struct terminal_app{
 	size_t view_offset;
 	uint64_t history_sequence;
 	gui_rect terminal_frame;
+	/* The whole surface and the search bar in it, as the front end last laid them out. */
+	gui_rect surface;
+	terminal_search_layout search_layout;
 	const gui_font*font;
+	/* One cell of the grid in surface pixels; pointer hits and the geometry use these. */
+	uint32_t cell_width;
+	uint32_t cell_height;
 	gui_theme theme;
 	gui_scroll_axis_input wheel_input;
 	uint8_t*input_buffer;
@@ -167,6 +178,15 @@ struct terminal_app{
 };
 
 extern const terminal_backend_ops terminal_posix_backend;
+
+/* Everything but the drawing: the window, font and cell size are the front end's. */
+extern int terminal_app_init_model(terminal_app*app,const terminal_config*config);
+/* Size the screen and start the command on a new pseudo-terminal. */
+extern int terminal_app_start(terminal_app*app,size_t columns,size_t rows);
+/* Read, write and reap for the pseudo-terminal after poll reported revents on it. */
+extern int terminal_app_service_pty(terminal_app*app,short revents);
+extern int terminal_app_resize_pty(terminal_app*app);
+extern int terminal_app_build_view(terminal_app*app,gui_terminal*view);
 
 extern int terminal_app_init(terminal_app*app,const terminal_config*config);
 extern int terminal_app_open(terminal_app*app);
@@ -223,6 +243,9 @@ extern int terminal_app_clipboard_refresh(terminal_app*app);
 extern int terminal_app_key(terminal_app*app,uint16_t code,int32_t value);
 extern void terminal_app_keyboard_reset(terminal_app*app);
 extern int terminal_app_pointer_event(
+	terminal_app*app,const struct window_event*event
+);
+extern int terminal_app_touch_event(
 	terminal_app*app,const struct window_event*event
 );
 
