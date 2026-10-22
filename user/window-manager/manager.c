@@ -584,7 +584,9 @@ static void wm_frame_drag_event(lv_event_t*event){
 		frame->pressing=true;
 		frame->dragging=!frame->maximized&&frame->snap==WM_FRAME_SNAP_NONE;
 		frame->drag_moved=false;
+		/* The titlebar takes no keyboard: pressing it hands the keyboard to its window. */
 		if(wm_restack_frame(state,frame)==0&&
+			wm_manager_activate(state,frame->client_id,false)==0&&
 			gui_window_client_manager_status(&state->manager,&status)==0&&
 			status.focused_id&&status.focused_id!=WINDOW_UAPI_ID_AUTO)
 			state->raised_focus_id=status.focused_id;
@@ -1396,6 +1398,12 @@ static int wm_create_frame(
 		.decorated=false,
 		.fullscreen=false,
 		.transparent=true,
+		/*
+		 * A click on the titlebar must not take the keyboard from the
+		 * window: keys typed before the manager activates it again
+		 * would go to the frame and be lost.
+		 */
+		.no_keyboard_focus=true,
 	};
 	frame->window=aux_lv_window_create(&options);
 	if(!frame->window){
