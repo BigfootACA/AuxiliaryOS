@@ -4,17 +4,18 @@
 #include<gui/image.h>
 #include<gui/image-client.h>
 #include<errno.h>
+#include<ipcbus.h>
 #include<string.h>
 #include<unistd.h>
 #include<sys/mman.h>
 
 /*
  * The manager's view of every icon it draws. imaged decodes the icon and the
- * manager attaches imaged's shared segment, so its titlebars read the same
- * pages as the shell and the applications. Without imaged it decodes locally.
+ * manager maps imaged's shared pixels, so its titlebars read the same pages
+ * as the shell and the applications. Without imaged it decodes locally.
  *
- * Clients that still ask the manager (WM_MSG_ICON) receive a memfd copy,
- * made the first time one of them asks for that icon.
+ * Clients that still ask the manager (Icon) receive a memfd copy, made the
+ * first time one of them asks for that icon.
  */
 
 /* One pool per manager process, kept out of wm_state so it stays stack sized. */
@@ -31,22 +32,13 @@ static wm_icon_entry*wm_icon_find(
 	return NULL;
 }
 
+/* A sealed memfd, as the bus shares only memory that cannot shrink under its readers. */
 static int wm_icon_store(const void*pixels,size_t total){
-	const uint8_t*data=pixels;
-	size_t written=0;
+	void*target;
 	int fd;
-	if((fd=memfd_create("wm-icon",MFD_CLOEXEC))<0)return -1;
-	while(written<total){
-		ssize_t got=write(fd,data+written,total-written);
-		if(got<0&&errno==EINTR)continue;
-		if(got<=0){
-			int saved=errno?:EIO;
-			(void)close(fd);
-			errno=saved;
-			return -1;
-		}
-		written+=(size_t)got;
-	}
+	if((fd=ipcbus_shm_create("wm-icon",total,&target))<0)return -1;
+	memcpy(target,pixels,total);
+	(void)munmap(target,total);
 	return fd;
 }
 

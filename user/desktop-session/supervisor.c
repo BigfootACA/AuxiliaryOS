@@ -54,9 +54,9 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,display);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--socket");
+		count=session_add_arg(arguments,capacity,count,"--path");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,service->socket_path);
+		count=session_add_arg(arguments,capacity,count,service->wm_path);
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,"--mode");
 		if(count==SIZE_MAX)return SIZE_MAX;
@@ -112,9 +112,9 @@ static size_t session_build_argv(
 		if(count==SIZE_MAX)return SIZE_MAX;
 		count=session_add_arg(arguments,capacity,count,display);
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,"--socket");
+		count=session_add_arg(arguments,capacity,count,"--wm");
 		if(count==SIZE_MAX)return SIZE_MAX;
-		count=session_add_arg(arguments,capacity,count,service->socket_path);
+		count=session_add_arg(arguments,capacity,count,service->wm_path);
 		if(count==SIZE_MAX)return SIZE_MAX;
 		if(options->supervisor_pid>0){
 			count=session_add_arg(arguments,capacity,count,"--session-pid");
@@ -260,13 +260,12 @@ static int session_add_service(
 		.display_index=display_index,
 		.enabled=true,
 	};
-	if(display_index==0)
-		length=snprintf(service->socket_path,sizeof(service->socket_path),"%s",WM_SOCKET_DEFAULT);
-	else length=snprintf(
-		service->socket_path,sizeof(service->socket_path),"%s.%u",
-		WM_SOCKET_DEFAULT,session->options->displays[display_index].id
+	/* Where the display's manager serves on the bus, which its shell is told. */
+	length=snprintf(
+		service->wm_path,sizeof(service->wm_path),WM_BUS_PREFIX "%u",
+		session->options->displays[display_index].id
 	);
-	if(length<0||(size_t)length>=sizeof(service->socket_path)){errno=ENAMETOOLONG;return -1;}
+	if(length<0||(size_t)length>=sizeof(service->wm_path)){errno=ENAMETOOLONG;return -1;}
 	return 0;
 }
 

@@ -360,9 +360,9 @@ static void test_argv_and_optional_service(void){
 	check(!strcmp(mock.paths[0],"/bin/window-manager")&&
 		mock.argument_counts[0]==9&&!strcmp(mock.arguments[0][0],"/bin/window-manager")&&
 		!strcmp(mock.arguments[0][1],"--display")&&!strcmp(mock.arguments[0][2],"02")&&
-		!strcmp(mock.arguments[0][3],"--socket")&&
-		!strcmp(mock.arguments[0][4],"/tmp/wm.sock"),
-		"primary window manager receives the default socket");
+		!strcmp(mock.arguments[0][3],"--path")&&
+		!strcmp(mock.arguments[0][4],"/desktop/wm/2"),
+		"primary window manager serves at its display's bus path");
 	check(!strcmp(mock.paths[1],"/bin/notificationd")&&
 		mock.argument_counts[1]==3&&!strcmp(mock.arguments[1][0],"/bin/notificationd")&&
 		!strcmp(mock.arguments[1][1],"--display")&&!strcmp(mock.arguments[1][2],"02"),
@@ -374,26 +374,26 @@ static void test_argv_and_optional_service(void){
 	check(!strcmp(mock.paths[3],"/bin/desktop-shell")&&
 		mock.argument_counts[3]==15&&!strcmp(mock.arguments[3][0],"/bin/desktop-shell")&&
 		!strcmp(mock.arguments[3][1],"--display")&&!strcmp(mock.arguments[3][2],"02")&&
-		!strcmp(mock.arguments[3][3],"--socket")&&
-		!strcmp(mock.arguments[3][4],"/tmp/wm.sock")&&
+		!strcmp(mock.arguments[3][3],"--wm")&&
+		!strcmp(mock.arguments[3][4],"/desktop/wm/2")&&
 		!strcmp(mock.arguments[3][5],"--session-pid")&&
 		!strcmp(mock.arguments[3][6],"42")&&
 		!strcmp(mock.arguments[3][7],"--input")&&
 		!strcmp(mock.arguments[3][8],"/dev/input/event3")&&
 		!strcmp(mock.arguments[3][9],"--mode")&&!strcmp(mock.arguments[3][10],"mobile"),
-		"primary desktop shell receives its display, socket, supervisor, and input");
+		"primary desktop shell receives its display, manager, supervisor, and input");
 	check(!strcmp(mock.paths[4],"/bin/window-manager")&&
 		!strcmp(mock.arguments[4][2],"7")&&
-		!strcmp(mock.arguments[4][4],"/tmp/wm.sock.7")&&
+		!strcmp(mock.arguments[4][4],"/desktop/wm/7")&&
 		!strcmp(mock.paths[5],"/bin/assistive")&&
 		!strcmp(mock.arguments[5][2],"7")&&
 		!strcmp(mock.paths[6],"/bin/desktop-shell")&&
 		mock.argument_counts[6]==13&&
 		!strcmp(mock.arguments[6][2],"7")&&
-		!strcmp(mock.arguments[6][4],"/tmp/wm.sock.7")&&
+		!strcmp(mock.arguments[6][4],"/desktop/wm/7")&&
 		!strcmp(mock.arguments[6][5],"--session-pid")&&
 		!strcmp(mock.arguments[6][6],"42"),
-		"secondary display services isolate their socket and do not reopen unbound inputs");
+		"secondary display services isolate their bus path and do not reopen unbound inputs");
 	stop_session();
 	{
 		static desktop_session_options bound;
@@ -412,7 +412,7 @@ static void test_argv_and_optional_service(void){
 			!strcmp(mock.paths[0],"/bin/window-manager")&&
 			mock.argument_counts[1]==11&&mock.argument_counts[3]==13&&
 			!strcmp(mock.arguments[2][2],"49")&&
-			!strcmp(mock.arguments[2][4],"/tmp/wm.sock.49")&&
+			!strcmp(mock.arguments[2][4],"/desktop/wm/49")&&
 			!strcmp(mock.arguments[3][5],"--input-display")&&
 			!strcmp(mock.arguments[3][6],"49:/dev/input/event2"),
 			"session starts a high-index display and forwards its bound input");
@@ -462,7 +462,7 @@ static void test_argv_and_optional_service(void){
 		mock.spawn_count==SESSION_MANY_DISPLAYS*2U&&
 		mock.argument_counts[1]==12U+2U*SESSION_MANY_INPUTS&&
 		mock.argument_counts[SESSION_MANY_DISPLAYS*2U-1U]==12U&&
-		!strcmp(mock.arguments[SESSION_MANY_DISPLAYS*2U-1U][4],"/tmp/wm.sock.31"),
+		!strcmp(mock.arguments[SESSION_MANY_DISPLAYS*2U-1U][4],"/desktop/wm/31"),
 		"only the primary display receives the dynamically sized unbound input vector");
 	stop_session();
 }

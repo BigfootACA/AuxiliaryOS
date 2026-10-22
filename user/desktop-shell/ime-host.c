@@ -10,10 +10,10 @@
 
 static void shell_ime_send(shell_ime*ime,uint32_t keycode,bool shift){
 	if(!ime||!keycode)return;
-	if(shift)(void)gui_wm_client_inject_key(ime->socket_path,KEY_LEFTSHIFT,true);
-	(void)gui_wm_client_inject_key(ime->socket_path,keycode,true);
-	(void)gui_wm_client_inject_key(ime->socket_path,keycode,false);
-	if(shift)(void)gui_wm_client_inject_key(ime->socket_path,KEY_LEFTSHIFT,false);
+	if(shift)(void)gui_wm_client_inject_key(ime->wm_path,KEY_LEFTSHIFT,true);
+	(void)gui_wm_client_inject_key(ime->wm_path,keycode,true);
+	(void)gui_wm_client_inject_key(ime->wm_path,keycode,false);
+	if(shift)(void)gui_wm_client_inject_key(ime->wm_path,KEY_LEFTSHIFT,false);
 }
 
 static void shell_ime_keyboard_event(lv_event_t*event){
@@ -51,12 +51,12 @@ static void shell_ime_control_event(lv_event_t*event){
 		shell_ime_send(ime,KEY_ENTER,false);
 		if(ime->textarea)lv_textarea_set_text(ime->textarea,"");
 	}else if(lv_event_get_code(event)==LV_EVENT_CANCEL)
-		(void)gui_wm_client_ime_hide(ime->socket_path);
+		(void)gui_wm_client_ime_hide(ime->wm_path);
 }
 
 int shell_ime_open(
 	shell_ime*ime,unsigned output,uint32_t dpi,uint32_t width,uint32_t height,
-	uint32_t y,const char*socket_path
+	uint32_t y,const char*wm_path
 ){
 	struct aux_lv_window_create options;
 	lv_obj_t*screen;
@@ -67,7 +67,7 @@ int shell_ime_open(
 	ime->width=width;
 	ime->height=height;
 	ime->y=y;
-	ime->socket_path=socket_path?socket_path:WM_SOCKET_DEFAULT;
+	ime->wm_path=wm_path?wm_path:WM_BUS_PATH;
 	options=(struct aux_lv_window_create){
 		.output=output,
 		.x=0,
@@ -140,7 +140,7 @@ void shell_ime_show(shell_ime*ime,uint32_t target_window){
 	ime->visible=true;
 	ime->target_window=target_window;
 	if(target_window)
-		(void)gui_wm_client_activate(ime->socket_path,target_window);
+		(void)gui_wm_client_activate(ime->wm_path,target_window);
 	(void)gui_window_client_set_visible(aux_lv_window_client(ime->window),true,12);
 	(void)gui_window_client_restack(
 		aux_lv_window_client(ime->window),WINDOW_RESTACK_RAISE,13

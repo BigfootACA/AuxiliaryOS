@@ -81,16 +81,16 @@ static void test_preferences_wm_socket(void){
 	char path[UNIX_PATH_MAX],long_path[UNIX_PATH_MAX+1];
 	check(settings_preferences_wm_socket(
 		0,NULL,path,sizeof(path)
-	)==0&&!strcmp(path,"/tmp/wm.sock"),
+	)==0&&!strcmp(path,"/desktop/wm/0"),
 		"default settings notifications target the primary output manager");
 	check(settings_preferences_wm_socket(
 		17,NULL,path,sizeof(path)
-	)==0&&!strcmp(path,"/tmp/wm.sock.17"),
-		"nonzero outputs select their matching window-manager socket");
+	)==0&&!strcmp(path,"/desktop/wm/17"),
+		"nonzero outputs select their matching window manager");
 	check(settings_preferences_wm_socket(
-		17,"/run/custom-settings.sock",path,sizeof(path)
-	)==0&&!strcmp(path,"/run/custom-settings.sock"),
-		"an explicit settings socket overrides output-derived routing");
+		17,"/test/settings-wm",path,sizeof(path)
+	)==0&&!strcmp(path,"/test/settings-wm"),
+		"an explicit manager path overrides output-derived routing");
 	errno=0;
 	check(settings_preferences_wm_socket(
 		0,"",path,sizeof(path)

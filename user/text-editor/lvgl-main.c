@@ -711,13 +711,6 @@ static int editor_parse_unsigned(const char*text,unsigned maximum,unsigned*resul
 	return 0;
 }
 
-static int editor_wm_socket(unsigned output,char*path,size_t length){
-	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
-		snprintf(path,length,"%s",WM_SOCKET_DEFAULT);
-	if(written<0||(size_t)written>=length){errno=ENAMETOOLONG;return -1;}
-	return 0;
-}
-
 int main(int argc,char**argv){
 	enum{OPT_ONCE=256};
 	static const struct option options[]={
@@ -743,7 +736,7 @@ int main(int argc,char**argv){
 	default:editor_usage(argv[0]);return 2;
 	}
 	if(argc-optind>1){editor_usage(argv[0]);return 2;}
-	if(editor_wm_socket(host.output,editor_main.socket_path,sizeof(editor_main.socket_path))<0){
+	if(gui_wm_client_path(host.output,editor_main.socket_path,sizeof(editor_main.socket_path))<0){
 		perror("text-editor: window-manager socket");
 		return 1;
 	}

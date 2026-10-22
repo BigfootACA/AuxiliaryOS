@@ -15,7 +15,7 @@ struct shell_ime{
 	aux_lv_window*window;
 	lv_obj_t*keyboard;
 	lv_obj_t*textarea;
-	const char*socket_path;
+	const char*wm_path;
 	unsigned output;
 	uint32_t dpi;
 	uint32_t height;
@@ -27,7 +27,7 @@ struct shell_ime{
 
 extern int shell_ime_open(
 	shell_ime*ime,unsigned output,uint32_t dpi,uint32_t width,uint32_t height,
-	uint32_t y,const char*socket_path
+	uint32_t y,const char*wm_path
 );
 extern void shell_ime_close(shell_ime*ime);
 extern void shell_ime_show(shell_ime*ime,uint32_t target_window);

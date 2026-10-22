@@ -9,7 +9,7 @@
 #include<sys/types.h>
 
 #define DESKTOP_SESSION_DISPLAY_TEXT_MAX 16U
-#define DESKTOP_SESSION_SOCKET_MAX 108U
+#define DESKTOP_SESSION_WM_PATH_MAX 64U
 #define DESKTOP_SESSION_RESTART_LIMIT 3U
 #define DESKTOP_SESSION_RESTART_WINDOW_MS 10000U
 #define DESKTOP_SESSION_RESTART_BASE_MS 100U
@@ -93,7 +93,8 @@ struct desktop_session_service{
 	const char*path;
 	enum desktop_session_service_id id;
 	size_t display_index;
-	char socket_path[DESKTOP_SESSION_SOCKET_MAX];
+	/* where the display's window manager serves on the bus */
+	char wm_path[DESKTOP_SESSION_WM_PATH_MAX];
 	pid_t pid;
 	uint64_t restart_window_start;
 	uint64_t next_restart;

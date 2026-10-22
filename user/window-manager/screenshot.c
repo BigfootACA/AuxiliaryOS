@@ -23,7 +23,7 @@ static void screenshot_usage(const char*name){
 		"Usage: %s [OPTION]... [FILE]\n"
 		"Save the screen as the window manager shows it to a PNG file\n"
 		"(default " SCREENSHOT_DEFAULT_PATH ").\n\n"
-		"  -s, --socket=PATH  window manager socket (default " WM_SOCKET_DEFAULT ")\n"
+		"  -w, --wm=PATH      the window manager's bus path (default " WM_BUS_PATH ")\n"
 		"  -h, --help         show this help\n",
 		name
 	);
@@ -66,11 +66,11 @@ static unsigned char*screenshot_rgba(const void*pixels,const struct wm_snapshot_
 
 int main(int argc,char**argv){
 	static const struct option options[]={
-		{"socket",required_argument,NULL,'s'},
+		{"wm",required_argument,NULL,'w'},
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
-	const char*socket_path=WM_SOCKET_DEFAULT;
+	const char*wm_path=WM_BUS_PATH;
 	const char*path=SCREENSHOT_DEFAULT_PATH;
 	struct wm_snapshot_info info;
 	unsigned char*rgba,*png=NULL;
@@ -78,9 +78,9 @@ int main(int argc,char**argv){
 	void*pixels;
 	unsigned error;
 	int option;
-	while((option=getopt_long(argc,argv,"s:h",options,NULL))!=-1){
+	while((option=getopt_long(argc,argv,"w:h",options,NULL))!=-1){
 		switch(option){
-			case 's':socket_path=optarg;break;
+			case 'w':wm_path=optarg;break;
 			case 'h':screenshot_usage(argv[0]);return 0;
 			default:screenshot_usage(argv[0]);return 2;
 		}
@@ -90,7 +90,7 @@ int main(int argc,char**argv){
 		screenshot_usage(argv[0]);
 		return 2;
 	}
-	if(gui_wm_client_screenshot(socket_path,&pixels,&info)<0){
+	if(gui_wm_client_screenshot(wm_path,&pixels,&info)<0){
 		fprintf(stderr,"screenshot: capture failed: %s\n",strerror(errno));
 		return 1;
 	}

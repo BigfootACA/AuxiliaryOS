@@ -196,7 +196,7 @@ typedef struct shell_icon_slot{
 
 typedef struct shell_state{
 	unsigned output;
-	const char*socket_path;
+	const char*wm_path;
 	const char*notification_path;
 	/* Changed on the notification service, or the service coming or going: List again. */
 	bool notifications_due;
@@ -322,7 +322,7 @@ typedef struct shell_state{
 	uint32_t launcher_requests_seen;
 	bool launcher_requests_valid;
 	/* The subscription to the manager's change notices, and the shell_wm_watch bits they set. */
-	int wm_watch_fd;
+	int wm_watch;
 	bool wm_watching;
 	uint32_t wm_watch_pending;
 	uint64_t wm_watch_retry_ms;
@@ -542,7 +542,7 @@ static int shell_fetch_task_preview(
 	shell_state*state=opaque;
 	if(!state){errno=EINVAL;return -1;}
 	return gui_wm_client_snapshot(
-		state->socket_path,id,width,height,pixels,capacity,result
+		state->wm_path,id,width,height,pixels,capacity,result
 	);
 }
 
@@ -589,13 +589,13 @@ static lv_obj_t*shell_create_task_preview_image(
 }
 
 static int shell_list_windows(
-	const char*socket_path,struct wm_window_info**windows,size_t*count
+	const char*wm_path,struct wm_window_info**windows,size_t*count
 ){
 	struct wm_window_info*list=NULL;
 	size_t capacity=0,found=0;
 	if(!windows||!count){errno=EINVAL;return -1;}
 	*windows=NULL,*count=0;
-	if(gui_wm_client_list(socket_path,NULL,0,&found)<0)return -1;
+	if(gui_wm_client_list(wm_path,NULL,0,&found)<0)return -1;
 	while(found){
 		if(found>SIZE_MAX/sizeof(*list)){
 			free(list);
@@ -608,7 +608,7 @@ static int shell_list_windows(
 			list=resized;
 			capacity=found;
 		}
-		if(gui_wm_client_list(socket_path,list,capacity,&found)<0){
+		if(gui_wm_client_list(wm_path,list,capacity,&found)<0){
 			free(list);
 			return -1;
 		}
@@ -1075,7 +1075,7 @@ static void shell_refresh_desktop_top_widgets(shell_state*state){
 			next,shell_desktop_page_next,LV_EVENT_CLICKED,NULL
 		);
 	}
-	if(shell_list_windows(state->socket_path,&windows,&count)==0){
+	if(shell_list_windows(state->wm_path,&windows,&count)==0){
 		count=shell_filter_task_windows(
 			windows,count,shell_active_desktop_id(state)
 		);
@@ -1355,7 +1355,7 @@ static void shell_usage(const char*name){
 		"Usage: %s [OPTION]...\n"
 		"LVGL desktop/mobile shell (decorations via window-manager).\n\n"
 		"  -d, --display=INDEX      use /dev/windowINDEX (default: 0)\n"
-		"  -s, --socket=PATH        window-manager socket (default: %s)\n"
+		"  -w, --wm=PATH            the window manager's bus path (default: %sINDEX)\n"
 		"  -i, --input=DEVICE       evdev touch/keyboard device (repeatable)\n"
 		"      --input-display=DISPLAY:DEVICE bind input to one display\n"
 		"  -a, --app=NAME=PROGRAM   add or replace an application (repeatable)\n"
@@ -1367,7 +1367,7 @@ static void shell_usage(const char*name){
 		"      --session-pid=PID    desktop-session supervisor PID\n"
 		"      --once               render once and exit\n"
 		"  -h, --help               display this help and exit\n",
-		name,WM_SOCKET_DEFAULT
+		name,WM_BUS_PREFIX
 	);
 }
 
@@ -1486,7 +1486,7 @@ static void shell_publish_workarea(shell_state*state,bool force){
 		now<state->workarea_retry_after_ms)return;
 	window_id=aux_lv_window_id(state->window);
 	if(gui_wm_client_set_workarea(
-		state->socket_path,window_id,top,bottom
+		state->wm_path,window_id,top,bottom
 	)<0){
 		state->workarea_retry_after_ms=now+SHELL_WORKAREA_RETRY_MS;
 		return;
@@ -1502,30 +1502,29 @@ static void shell_publish_workarea(shell_state*state,bool force){
  * space for itself and hides until the window is restored. The workarea is
  * republished either way, which is what makes the window grow over it.
  */
-/*
- * Keep a subscription to the manager's change notices and hand what arrives
- * to the pollers that care. Until one is open they keep their own pace.
- */
-static void shell_watch_wm(shell_state*state,uint64_t now){
-	uint32_t changes=0;
-	if(!state->wm_watching){
-		int fd;
-		if(state->wm_watch_retry_ms&&now<state->wm_watch_retry_ms)return;
-		state->wm_watch_retry_ms=now+SHELL_WM_SUBSCRIBE_RETRY_MS;
-		if((fd=gui_wm_client_subscribe(state->socket_path))<0)return;
-		state->wm_watch_fd=fd,state->wm_watching=true;
-		/* Nothing says what changed before the subscription; look at everything once. */
-		state->wm_watch_pending=SHELL_WM_WATCH_ALL;
-	}
-	if(gui_wm_client_read_changes(state->wm_watch_fd,&changes)<0){
-		(void)close(state->wm_watch_fd);
-		state->wm_watching=false;
-		state->wm_watch_pending=SHELL_WM_WATCH_ALL;
-		return;
-	}
+/* Hands what the manager says changed to the pollers that care, as the bus delivers it. */
+static void shell_wm_changed(int bus,int subscription,const ipcbus_message*message,void*userdata){
+	shell_state*state=userdata;
+	uint32_t changes=gui_wm_client_changes(message);
+	(void)bus,(void)subscription;
 	if(changes&WM_CHANGE_WINDOWS)state->wm_watch_pending|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
 	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
 	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
+}
+
+/*
+ * Keep a subscription to the manager's Changed. It outlives the manager: one
+ * that goes and comes back says so, and the pollers look at everything then.
+ * Until the subscription is made they keep their own pace.
+ */
+static void shell_watch_wm(shell_state*state,uint64_t now){
+	if(state->wm_watching)return;
+	if(state->wm_watch_retry_ms&&now<state->wm_watch_retry_ms)return;
+	state->wm_watch_retry_ms=now+SHELL_WM_SUBSCRIBE_RETRY_MS;
+	if((state->wm_watch=gui_wm_client_watch(state->wm_path,shell_wm_changed,state))<0)return;
+	state->wm_watching=true;
+	/* Nothing says what changed before the subscription; look at everything once. */
+	state->wm_watch_pending=SHELL_WM_WATCH_ALL;
 }
 
 /*
@@ -1548,7 +1547,7 @@ static void shell_update_dock_occlusion(shell_state*state,uint64_t now){
 	bool occluded=false;
 	if(!state||state->ui_mode!=SHELL_MODE_DESKTOP)return;
 	if(!shell_wm_due(state,SHELL_WM_WATCH_DOCK,now,&state->dock_poll_after_ms,SHELL_DOCK_POLL_MS))return;
-	if(shell_list_windows(state->socket_path,&windows,&count)==0){
+	if(shell_list_windows(state->wm_path,&windows,&count)==0){
 		uint32_t desktop=shell_active_desktop_id(state);
 		count=shell_filter_task_windows(windows,count,desktop);
 		for(size_t index=0;index<count;index++){
@@ -1607,7 +1606,7 @@ static const lv_image_dsc_t*shell_pool_icon(
 			.bytes=shared.bytes,
 		};
 	}else{
-		if(gui_wm_client_icon(state->socket_path,name,size,&info,&fd)<0)return NULL;
+		if(gui_wm_client_icon(state->wm_path,name,size,&info,&fd)<0)return NULL;
 		pixels=mmap(NULL,(size_t)info.bytes,PROT_READ,MAP_SHARED,fd,0);
 		(void)close(fd);
 		if(pixels==MAP_FAILED)return NULL;
@@ -1653,7 +1652,7 @@ static void shell_poll_launcher_requests(shell_state*state,uint64_t now){
 		state,SHELL_WM_WATCH_LAUNCHER,now,&state->launcher_poll_after_ms,SHELL_LAUNCHER_POLL_MS
 	))return;
 	if(gui_wm_client_activity_status(
-		state->socket_path,NULL,&requests
+		state->wm_path,NULL,&requests
 	)<0)return;
 	if(!state->launcher_requests_valid){
 		state->launcher_requests_seen=requests;
@@ -1884,7 +1883,7 @@ static int shell_ensure_ime(shell_state*state){
 	ime_y=state->height>ime_h+state->nav_h?state->height-state->nav_h-ime_h:0;
 	return shell_ime_open(
 		&state->ime,state->output,state->prefs.dpi,
-		state->width,ime_h,ime_y,state->socket_path
+		state->width,ime_h,ime_y,state->wm_path
 	);
 }
 
@@ -1987,7 +1986,7 @@ static void shell_go_home(shell_state*state){
 	state->active_window_id=0;
 	state->active_title[0]=0;
 	shell_set_shade_open(state,false);
-	(void)gui_wm_client_show_desktop(state->socket_path);
+	(void)gui_wm_client_show_desktop(state->wm_path);
 	shell_refresh_mobile_workspace(state);
 	(void)shell_present_blit(state->window);
 }
@@ -2024,7 +2023,7 @@ static void shell_start_app(const char*program){
 		if(length<0||(size_t)length>=sizeof(output))_exit(127);
 		if(!strcmp(program,"/bin/settings")){
 			arguments[3]="--socket";
-			arguments[4]=(char*)shell_main.socket_path;
+			arguments[4]=(char*)shell_main.wm_path;
 		}
 		execv(program,arguments);
 		_exit(127);
@@ -2062,7 +2061,7 @@ static int shell_panel_page_tasks(int steps){
 	struct wm_window_info*windows=NULL;
 	shell_taskbar_layout layout;
 	size_t count=0,page;
-	if(shell_list_windows(shell_main.socket_path,&windows,&count)<0)return -1;
+	if(shell_list_windows(shell_main.wm_path,&windows,&count)<0)return -1;
 	count=shell_filter_task_windows(windows,count,shell_active_desktop_id(&shell_main));
 	layout=shell_taskbar_layout_make(shell_main.width,count,shell_main.task_page);
 	free(windows);
@@ -2292,7 +2291,7 @@ static void shell_apply_pending_launcher(shell_state*state){
 		if(toggled){
 			(void)shell_set_launcher_visible(state,true);
 			/* With the focus the drawer gets the search keys, and loses it to a tap anywhere else. */
-			(void)gui_wm_client_activate(state->socket_path,aux_lv_window_id(state->launcher_window));
+			(void)gui_wm_client_activate(state->wm_path,aux_lv_window_id(state->launcher_window));
 			shell_present_apps_button(state);
 		}
 		if(paint||toggled)(void)shell_publish_launcher_accessibility(state);
@@ -2479,7 +2478,7 @@ static int shell_activate_task_id(uint32_t id,const char*title){
 	char resolved[WINDOW_TITLE_MAX];
 	size_t count=0;
 	if(!title&&shell_main.ui_mode==SHELL_MODE_MOBILE&&
-		shell_list_windows(shell_main.socket_path,&windows,&count)==0){
+		shell_list_windows(shell_main.wm_path,&windows,&count)==0){
 		for(size_t index=0;index<count;index++)if(windows[index].id==id){
 			strncpy(
 				resolved,windows[index].title[0]?windows[index].title:"App",
@@ -2490,7 +2489,7 @@ static int shell_activate_task_id(uint32_t id,const char*title){
 			break;
 		}
 	}
-	if(gui_wm_client_activate(shell_main.socket_path,id)<0){
+	if(gui_wm_client_activate(shell_main.wm_path,id)<0){
 		free(windows);
 		return -1;
 	}
@@ -2521,7 +2520,7 @@ static void shell_activate_task(lv_event_t*event){
 
 static int shell_close_task_id(shell_state*state,uint32_t id){
 	if(!state||!id){errno=EINVAL;return -1;}
-	if(gui_wm_client_close(state->socket_path,id)<0)return -1;
+	if(gui_wm_client_close(state->wm_path,id)<0)return -1;
 	if(state->active_window_id==id){
 		state->active_window_id=0;
 		state->active_title[0]=0;
@@ -2544,7 +2543,7 @@ static int shell_minimize_active(shell_state*state){
 	uint32_t id;
 	if(!state){errno=EINVAL;return -1;}
 	if(!(id=state->active_window_id))return 0;
-	if(gui_wm_client_minimize(state->socket_path,id)<0)return -1;
+	if(gui_wm_client_minimize(state->wm_path,id)<0)return -1;
 	state->active_window_id=0;
 	state->active_title[0]=0;
 	state->task_page_follow_active=false;
@@ -2556,7 +2555,7 @@ static int shell_toggle_maximize_active(shell_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	if(!state->active_window_id)return 0;
 	return gui_wm_client_toggle_maximize(
-		state->socket_path,state->active_window_id
+		state->wm_path,state->active_window_id
 	);
 }
 
@@ -2564,10 +2563,10 @@ static int shell_snap_active(shell_state*state,bool right){
 	if(!state){errno=EINVAL;return -1;}
 	if(!state->active_window_id)return 0;
 	if(right)return gui_wm_client_snap_right(
-		state->socket_path,state->active_window_id
+		state->wm_path,state->active_window_id
 	);
 	return gui_wm_client_snap_left(
-		state->socket_path,state->active_window_id
+		state->wm_path,state->active_window_id
 	);
 }
 
@@ -2577,7 +2576,7 @@ static int shell_restore_or_minimize_active(shell_state*state){
 	if(!state){errno=EINVAL;return -1;}
 	if(!(id=state->active_window_id))return 0;
 	if(gui_wm_client_restore_or_minimize(
-		state->socket_path,id,&minimized
+		state->wm_path,id,&minimized
 	)<0)return -1;
 	if(!minimized)return 0;
 	state->active_window_id=0;
@@ -2600,13 +2599,13 @@ static void shell_nav_back(lv_event_t*event){
 		if(desktop_shell_mobile_history_pop(&shell_main.mobile_history,&view)>0){
 			shell_main.mobile_view=(shell_mobile_view)view;
 			if(shell_main.mobile_view==SHELL_MOBILE_HOME){
-				(void)gui_wm_client_show_desktop(shell_main.socket_path);
+				(void)gui_wm_client_show_desktop(shell_main.wm_path);
 				shell_main.active_window_id=0;
 			}else if(shell_main.mobile_view==SHELL_MOBILE_APP){
 				if(
 					!shell_main.active_window_id||
 					gui_wm_client_activate(
-						shell_main.socket_path,shell_main.active_window_id
+						shell_main.wm_path,shell_main.active_window_id
 					)<0
 				){
 					if(shell_main.active_window_id)fprintf(
@@ -2640,7 +2639,7 @@ static void shell_nav_tasks(lv_event_t*event){
 	}
 	shell_refresh_mobile_workspace(&shell_main);
 	(void)shell_present_blit(shell_main.window);
-	if(gui_wm_client_show_desktop(shell_main.socket_path)<0)
+	if(gui_wm_client_show_desktop(shell_main.wm_path)<0)
 		fprintf(stderr,"desktop-shell: show task switcher: %s\n",strerror(errno));
 }
 
@@ -2827,7 +2826,7 @@ static int shell_cycle_window(shell_state*state){
 	uint32_t desktop;
 	if(!state){errno=EINVAL;return -1;}
 	desktop=shell_active_desktop_id(state);
-	if(shell_list_windows(state->socket_path,&windows,&count)<0)return -1;
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
 	for(size_t index=0;index<count;index++){
 		const char*title=windows[index].title;
 		if(!title[0]||shell_is_shell_surface(title)||windows[index].desktop_id!=desktop)
@@ -2852,7 +2851,7 @@ static int shell_cycle_window(shell_state*state){
 		free(windows);
 		return 0;
 	}
-	if(gui_wm_client_activate(state->socket_path,windows[next].id)<0){
+	if(gui_wm_client_activate(state->wm_path,windows[next].id)<0){
 		free(windows);
 		return -1;
 	}
@@ -2974,13 +2973,13 @@ static void shell_search_focus(lv_event_t*event){
 	(void)event;
 	if(!shell_main.window||shell_main.ui_mode!=SHELL_MODE_MOBILE)return;
 	(void)gui_wm_client_ime_show(
-		shell_main.socket_path,aux_lv_window_id(shell_main.window)
+		shell_main.wm_path,aux_lv_window_id(shell_main.window)
 	);
 }
 
 static void shell_search_defocus(lv_event_t*event){
 	(void)event;
-	(void)gui_wm_client_ime_hide(shell_main.socket_path);
+	(void)gui_wm_client_ime_hide(shell_main.wm_path);
 }
 
 typedef enum shell_nav_glyph{
@@ -3321,7 +3320,7 @@ static void shell_cycle_theme(lv_event_t*event){
 	else shell_main.prefs.theme=SHELL_PREFS_THEME_LIGHT;
 	shell_sync_from_prefs(&shell_main);
 	(void)shell_save_prefs(&shell_main);
-	(void)gui_wm_client_reload_prefs(shell_main.socket_path);
+	(void)gui_wm_client_reload_prefs(shell_main.wm_path);
 	view=shell_main.mobile_view;
 	depth=shell_main.mobile_history.count;
 	shell_apply_theme(&shell_main);
@@ -4241,7 +4240,7 @@ static void shell_build_mobile_tasks(shell_state*state){
 	/* Recents dim the wallpaper behind the cards rather than hiding it. */
 	lv_obj_set_style_bg_color(state->mobile_workspace,lv_color_black(),0);
 	lv_obj_set_style_bg_opa(state->mobile_workspace,LV_OPA_40,0);
-	if(shell_list_windows(state->socket_path,&windows,&count)<0)count=0;
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)count=0;
 	/* The manager enumerates shell-owned surfaces as well as applications.
 	 * Keep system chrome out of the task switcher so it cannot be activated
 	 * or presented as a user task. */
@@ -4490,10 +4489,10 @@ static bool shell_refresh_tasks(shell_state*state){
 	struct wm_window_info*windows=NULL;
 	size_t count=0;
 	uint64_t signature;
-	if(!state||!state->socket_path)return false;
+	if(!state||!state->wm_path)return false;
 	if(state->ui_mode==SHELL_MODE_DESKTOP&&shell_sync_desktops(state)<0)
 		return false;
-	if(shell_list_windows(state->socket_path,&windows,&count)<0)return false;
+	if(shell_list_windows(state->wm_path,&windows,&count)<0)return false;
 	signature=shell_task_signature(
 		windows,count,state->ui_mode==SHELL_MODE_MOBILE,
 		state->active_window_id
@@ -5146,7 +5145,7 @@ static int shell_publish_desktop_accessibility(shell_state*state){
 		.height=info.height>6U?(info.height-6U<28U?info.height-6U:28U):0,
 	};
 	session=shell_panel_session_rect(info.width);
-	if(shell_list_windows(state->socket_path,&windows,&count)==0){
+	if(shell_list_windows(state->wm_path,&windows,&count)==0){
 		count=shell_filter_task_windows(windows,count,shell_active_desktop_id(state));
 		selected=shell_taskbar_selected(state,windows,count);
 	}else count=0;
@@ -5794,7 +5793,7 @@ static int shell_execute_accessibility_command(
 		struct wm_window_info*windows=NULL;
 		shell_taskbar_layout layout;
 		size_t count=0;
-		if(shell_list_windows(state->socket_path,&windows,&count)<0)return -1;
+		if(shell_list_windows(state->wm_path,&windows,&count)<0)return -1;
 		count=shell_filter_task_windows(windows,count,shell_active_desktop_id(state));
 		layout=shell_taskbar_layout_make(state->width,count,state->task_page);
 		free(windows);
@@ -6036,7 +6035,7 @@ static void shell_update_ime(shell_state*state){
 	uint32_t target=0;
 	bool visible=false;
 	if(state->ui_mode!=SHELL_MODE_MOBILE)return;
-	if(gui_wm_client_ime_status(state->socket_path,&target,&visible)<0)return;
+	if(gui_wm_client_ime_status(state->wm_path,&target,&visible)<0)return;
 	if(visible){
 		if(shell_ensure_ime(state)<0)return;
 		shell_ime_show(&state->ime,target);
@@ -6062,7 +6061,7 @@ static void shell_check_prefs_reload(shell_state*state){
 	shell_prefs_set_ui_dpi(state->prefs.dpi);
 	shell_sync_from_prefs(state);
 	(void)gui_i18n_set_locale(state->prefs.language);
-	(void)gui_wm_client_reload_prefs(state->socket_path);
+	(void)gui_wm_client_reload_prefs(state->wm_path);
 	if(state->window)aux_lv_window_set_dpi(state->window,state->prefs.dpi);
 	if(shell_build_ui(state)<0){
 		state->mobile_view=view;
@@ -6097,7 +6096,7 @@ static void shell_check_idle_lock(shell_state*state,uint64_t ms){
 	))return;
 	state->last_activity_query_ms=ms;
 	if(gui_wm_client_activity_status(
-		state->socket_path,&manager_activity_ms,NULL
+		state->wm_path,&manager_activity_ms,NULL
 	)<0)return;
 	state->last_input_ms=gui_activity_merge(
 		state->last_input_ms,manager_activity_ms
@@ -6128,7 +6127,7 @@ int main(int argc,char**argv){
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
-		{"socket",required_argument,NULL,'s'},
+		{"wm",required_argument,NULL,'w'},
 		{"input",required_argument,NULL,'i'},
 		{"input-display",required_argument,NULL,SHELL_OPT_INPUT_DISPLAY},
 		{"app",required_argument,NULL,'a'},
@@ -6143,7 +6142,8 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	unsigned output=0,dpi=0,supervisor_pid=0;
-	const char*socket_path=WM_SOCKET_DEFAULT;
+	static char default_wm_path[sizeof(WM_BUS_PREFIX)+16];
+	const char*wm_path=NULL;
 	bool once=false,have_mode=false,have_theme=false,have_nav=false,have_cutout=false;
 	shell_mode_kind mode=SHELL_MODE_AUTO;
 	shell_theme_kind theme=SHELL_THEME_DARK;
@@ -6171,7 +6171,7 @@ int main(int argc,char**argv){
 		errno=saved;
 		return 1;
 	}
-	while((option=getopt_long(argc,argv,"a:d:s:i:m:t:h",options,NULL))!=-1)switch(option){
+	while((option=getopt_long(argc,argv,"a:d:w:i:m:t:h",options,NULL))!=-1)switch(option){
 	case 'a':
 		if(desktop_shell_launcher_apps_add_spec(&shell_main.apps,optarg)<0)
 			return shell_invalid_options(argv[0]);
@@ -6180,9 +6180,9 @@ int main(int argc,char**argv){
 		if(shell_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&output)<0)
 			return shell_invalid_options(argv[0]);
 		break;
-	case 's':
-		if(!optarg[0])return shell_invalid_options(argv[0]);
-		socket_path=optarg;
+	case 'w':
+		if(optarg[0]!='/')return shell_invalid_options(argv[0]);
+		wm_path=optarg;
 		break;
 	case 'i':
 		if(desktop_shell_input_specs_add(
@@ -6243,7 +6243,9 @@ int main(int argc,char**argv){
 	shell_sync_from_prefs(&shell_main);
 	gui_i18n_init_from_prefs(&shell_main.prefs);
 	shell_main.output=output;
-	shell_main.socket_path=socket_path;
+	/* Without --wm, the manager of the shell's own display. */
+	if(!wm_path&&gui_wm_client_path(output,default_wm_path,sizeof(default_wm_path))==0)wm_path=default_wm_path;
+	shell_main.wm_path=wm_path?:WM_BUS_PATH;
 	shell_main.supervisor_pid=(pid_t)supervisor_pid;
 	shell_main.once=once;
 	if(shell_launcher_tiles_reserve(shell_main.apps.count)<0){
@@ -6385,7 +6387,7 @@ int main(int argc,char**argv){
 		result=0;
 	}
 	shell_close_inputs(&shell_main);
-	if(shell_main.wm_watching)(void)close(shell_main.wm_watch_fd);
+	if(shell_main.wm_watching)(void)ipcbus_close(shell_main.wm_watch);
 	shell_ime_close(&shell_main.ime);
 	shell_lock_close(&shell_main.lock);
 	shell_session_menu_close(&shell_main.session_menu);

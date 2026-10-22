@@ -15,8 +15,20 @@
 #include<sys/window.h>
 
 #define WM_INITIAL_FRAME_CAPACITY 8U
-#define WM_INITIAL_IPC_CAPACITY 8U
-#define WM_IPC_LISTEN_BACKLOG 128
+#define WM_BUS_ERROR "org.auxiliaryos.wm.Error."
+#define WM_BUS_PATH_MAX 256U
+
+#define WM_RESTORE_RESULT_RESTORED  1U
+#define WM_RESTORE_RESULT_MINIMIZED 2U
+
+/* What a frame is asked to do, by a call on the bus. */
+enum wm_frame_request{
+	WM_FRAME_REQUEST_MINIMIZE=1,
+	WM_FRAME_REQUEST_TOGGLE_MAXIMIZE,
+	WM_FRAME_REQUEST_SNAP_LEFT,
+	WM_FRAME_REQUEST_SNAP_RIGHT,
+	WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,
+};
 #define WM_DOUBLE_CLICK_MS 400U
 /* Pixel sizes below are given at SHELL_PREFS_DPI_DEFAULT and follow the ui dpi. */
 #define WM_EDGE_SNAP_THRESHOLD shell_prefs_px(16U)
@@ -123,26 +135,19 @@ struct wm_frame{
 	bool input_ready;
 };
 
-struct wm_ipc_client{
-	int fd;
-	struct wm_request request;
-	size_t received;
-	/* WM_CHANGE_* bits a subscriber has yet to be told, kept while its socket is full. */
-	uint32_t pending_changes;
-	bool poll_ready;
-	bool subscriber;
-};
-
 struct wm_snapshot{
 	struct wm_snapshot_info info;
+	/* mapped from fd, a sealed memfd of capacity bytes */
 	uint8_t*pixels;
+	size_t capacity;
+	int fd;
 };
 
 struct wm_icon_entry{
 	char name[WM_ICON_NAME_MAX];
 	uint32_t size;
 	struct wm_icon_info info;
-	/* memfd copy for WM_MSG_ICON clients, made only when one asks; -1 until then. */
+	/* sealed memfd copy for Icon callers, made only when one asks; -1 until then. */
 	int fd;
 	/* Pixels come from imaged's shared segment, or from a local decode without it. */
 	gui_image_view view;
@@ -157,7 +162,7 @@ struct wm_icon_pool{
 
 struct wm_state{
 	unsigned output;
-	char socket_path[108];
+	char bus_path[WM_BUS_PATH_MAX];
 	gui_window_client manager;
 	uint64_t cookie;
 	uint64_t manager_generation;
@@ -188,10 +193,9 @@ struct wm_state{
 	wm_frame**frames;
 	size_t frame_count;
 	size_t frame_capacity;
-	int listen_fd;
-	struct wm_ipc_client*ipc_clients;
-	size_t ipc_count;
-	size_t ipc_capacity;
+	/* The manager's own bus, which serves its methods; -1 until open. */
+	int bus;
+	int changed_channel;
 	aux_lv_window*cursor_window;
 	uint32_t cursor_id;
 	int64_t cursor_x;
@@ -217,7 +221,8 @@ struct wm_state{
 	bool once;
 };
 
-extern int wm_state_open(wm_state*state,unsigned output,const char*socket_path,bool once);
+/* bus_path: where on the bus to serve, WM_BUS_PREFIX and the output's index for NULL. */
+extern int wm_state_open(wm_state*state,unsigned output,const char*bus_path,bool once);
 extern void wm_state_close(wm_state*state);
 extern int wm_state_step(wm_state*state,int timeout_ms);
 extern int wm_state_poll_timeout(const wm_state*state,int timeout_ms);
@@ -231,8 +236,6 @@ extern int wm_state_set_workarea(
 );
 extern int wm_state_reset_workarea(wm_state*state);
 extern int wm_frame_reserve(wm_state*state,size_t needed);
-extern int wm_ipc_client_reserve(wm_state*state,size_t needed);
-extern int wm_ipc_write_all(int fd,const void*buffer,size_t size);
 extern int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id);
 extern int wm_frame_compute_geometry(
 	const struct window_ioctl_window*client,int64_t*fx,int64_t*fy,

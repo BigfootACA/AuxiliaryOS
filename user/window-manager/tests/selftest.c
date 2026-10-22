@@ -7,7 +7,6 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/socket.h>
 #include<unistd.h>
 
 #define WM_TEST_ACTION_CAPACITY 128U
@@ -150,38 +149,6 @@ static bool wm_mock_resize(
 		mock->actions[index].height==height;
 }
 
-static void test_ipc_capacity(void){
-	wm_state state={0};
-	for(size_t index=0;index<64U;index++){
-		check(wm_ipc_client_reserve(&state,index+1U)==0,
-			"IPC client table grows for every admitted connection");
-		state.ipc_clients[index].fd=(int)index+3;
-		state.ipc_count++;
-	}
-	check(state.ipc_count==64U&&state.ipc_capacity>=state.ipc_count&&
-		state.ipc_clients[0].fd==3&&state.ipc_clients[63].fd==66,
-		"IPC client growth preserves existing connection records");
-	errno=0;
-	check(wm_ipc_client_reserve(&state,SIZE_MAX)<0&&errno==EOVERFLOW&&
-		state.ipc_count==64U,
-		"IPC client growth rejects an overflowing allocation");
-	free(state.ipc_clients);
-}
-
-static void test_ipc_disconnected_peer(void){
-	int sockets[2]={-1,-1};
-	char byte='x';
-	if(socketpair(AF_UNIX,SOCK_STREAM,0,sockets)<0){
-		check(false,"create a local IPC pair for disconnected peer coverage");
-		return;
-	}
-	(void)close(sockets[1]);
-	errno=0;
-	check(wm_ipc_write_all(sockets[0],&byte,sizeof(byte))<0&&errno==EPIPE,
-		"a disconnected IPC peer reports EPIPE without terminating the manager");
-	(void)close(sockets[0]);
-}
-
 static void test_frame_capacity(void){
 	wm_state state={0};
 	for(size_t index=0;index<64U;index++){
@@ -208,9 +175,6 @@ static void test_activity_tracking(void){
 		.flags=WINDOW_EVENT_GLOBAL,
 		.input={.timestamp_ms=100,.input_value=0},
 	};
-	/* version, size, timestamp, then the launcher request counter and its padding. */
-	check(sizeof(struct wm_activity_info)==24,
-		"activity status keeps a fixed versioned IPC payload");
 	check(sizeof(struct wm_snapshot_info)==64,
 		"window snapshots keep a fixed versioned IPC payload");
 	wm_state_note_activity(&state,&event);
@@ -717,27 +681,27 @@ static void test_frame_request_dispatch(void){
 	state.output_width=800;
 	state.output_height=600;
 	errno=0;
-	check(wm_dispatch_frame_request(&state,WM_MSG_CLOSE,11)<0&&errno==EINVAL&&
+	check(wm_dispatch_frame_request(&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE+1U,11)<0&&errno==EINVAL&&
 		!mock.count,"frame request dispatch rejects unrelated IPC operations");
 	errno=0;
-	check(wm_dispatch_frame_request(&state,WM_MSG_MINIMIZE,99)<0&&errno==ENOENT&&
+	check(wm_dispatch_frame_request(&state,WM_FRAME_REQUEST_MINIMIZE,99)<0&&errno==ENOENT&&
 		!mock.count,"frame request dispatch rejects unknown window identifiers");
-	check(wm_dispatch_frame_request(&state,WM_MSG_MINIMIZE,11)==0&&
+	check(wm_dispatch_frame_request(&state,WM_FRAME_REQUEST_MINIMIZE,11)==0&&
 		mock.count==2&&frame.minimized&&!frame.visible,
 		"client identifiers dispatch IPC minimization to the frame state machine");
 	memset(&mock,0,sizeof(mock));
 	frame.minimized=false;
 	frame.visible=true;
-	check(wm_dispatch_frame_request(&state,WM_MSG_TOGGLE_MAXIMIZE,22)==0&&
+	check(wm_dispatch_frame_request(&state,WM_FRAME_REQUEST_TOGGLE_MAXIMIZE,22)==0&&
 		mock.count==4&&frame.maximized,
 		"titlebar identifiers dispatch IPC maximization to the paired client frame");
 	memset(&mock,0,sizeof(mock));
-	check(wm_dispatch_frame_request(&state,WM_MSG_SNAP_RIGHT,11)==0&&
+	check(wm_dispatch_frame_request(&state,WM_FRAME_REQUEST_SNAP_RIGHT,11)==0&&
 		mock.count==4&&!frame.maximized&&frame.snap==WM_FRAME_SNAP_RIGHT,
 		"client identifiers dispatch IPC snapping while preserving paired frame state");
 	memset(&mock,0,sizeof(mock));
 	check(wm_dispatch_frame_request(
-		&state,WM_MSG_RESTORE_OR_MINIMIZE,11
+		&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,11
 	)==WM_RESTORE_RESULT_RESTORED&&mock.count==4&&
 		wm_mock_resize(&mock,0,22,400,WM_TITLEBAR_HEIGHT)&&
 		wm_mock_resize(&mock,1,11,400,300)&&
@@ -746,7 +710,7 @@ static void test_frame_request_dispatch(void){
 		"restore-or-minimize resizes before moving back to floating placement");
 	memset(&mock,0,sizeof(mock));
 	check(wm_dispatch_frame_request(
-		&state,WM_MSG_RESTORE_OR_MINIMIZE,11
+		&state,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE,11
 	)==WM_RESTORE_RESULT_MINIMIZED&&mock.count==2&&frame.minimized&&!frame.visible,
 		"restore-or-minimize reports minimization after the window is already floating");
 }
@@ -1078,8 +1042,6 @@ static void test_maximize_rollback(void){
 }
 
 int main(void){
-	test_ipc_capacity();
-	test_ipc_disconnected_peer();
 	test_frame_capacity();
 	test_activity_tracking();
 	test_idle_poll_policy();

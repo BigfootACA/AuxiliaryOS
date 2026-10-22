@@ -8,13 +8,12 @@
 #include<gui/theme.h>
 #include<errno.h>
 #include<fcntl.h>
+#include<ipcbus.h>
 #include<linux/input-event-codes.h>
 #include<poll.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
-#include<sys/socket.h>
-#include<sys/un.h>
 #include<time.h>
 #include<unistd.h>
 
@@ -98,32 +97,6 @@ int wm_frame_reserve(wm_state*state,size_t needed){
 	return 0;
 }
 
-int wm_ipc_client_reserve(wm_state*state,size_t needed){
-	struct wm_ipc_client*clients;
-	size_t old_capacity,next_capacity;
-	if(!state){errno=EINVAL;return -1;}
-	if(needed<=state->ipc_capacity)return 0;
-	old_capacity=state->ipc_capacity;
-	next_capacity=old_capacity?:WM_INITIAL_IPC_CAPACITY;
-	while(next_capacity<needed){
-		if(next_capacity>SIZE_MAX/2U){
-			next_capacity=needed;
-			break;
-		}
-		next_capacity*=2U;
-	}
-	if(next_capacity>SIZE_MAX/sizeof(*clients)){errno=EOVERFLOW;return -1;}
-	clients=realloc(state->ipc_clients,next_capacity*sizeof(*clients));
-	if(!clients)return -1;
-	memset(
-		clients+old_capacity,0,
-		(next_capacity-old_capacity)*sizeof(*clients)
-	);
-	state->ipc_clients=clients;
-	state->ipc_capacity=next_capacity;
-	return 0;
-}
-
 static wm_frame*wm_find_client(wm_state*state,uint32_t client_id){
 	for(size_t index=0;index<state->frame_count;index++)
 		if(state->frames[index]&&state->frames[index]->alive&&
@@ -145,20 +118,18 @@ static wm_frame*wm_find_frame(wm_state*state,uint32_t id){
 int wm_dispatch_frame_request(wm_state*state,uint32_t type,uint32_t id){
 	wm_frame*frame;
 	if(!state){errno=EINVAL;return -1;}
-	if(type!=WM_MSG_MINIMIZE&&type!=WM_MSG_TOGGLE_MAXIMIZE&&
-		type!=WM_MSG_SNAP_LEFT&&type!=WM_MSG_SNAP_RIGHT&&
-		type!=WM_MSG_RESTORE_OR_MINIMIZE){
+	if(type<WM_FRAME_REQUEST_MINIMIZE||type>WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE){
 		errno=EINVAL;
 		return -1;
 	}
 	if(!(frame=wm_find_frame(state,id))){errno=ENOENT;return -1;}
-	if(type==WM_MSG_MINIMIZE)return wm_frame_minimize(state,frame);
-	if(type==WM_MSG_TOGGLE_MAXIMIZE)return wm_frame_toggle_maximize(state,frame);
-	if(type==WM_MSG_RESTORE_OR_MINIMIZE)
+	if(type==WM_FRAME_REQUEST_MINIMIZE)return wm_frame_minimize(state,frame);
+	if(type==WM_FRAME_REQUEST_TOGGLE_MAXIMIZE)return wm_frame_toggle_maximize(state,frame);
+	if(type==WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE)
 		return wm_frame_restore_or_minimize(state,frame);
 	return wm_frame_toggle_snap(
 		state,frame,
-		type==WM_MSG_SNAP_LEFT?WM_FRAME_SNAP_LEFT:WM_FRAME_SNAP_RIGHT
+		type==WM_FRAME_REQUEST_SNAP_LEFT?WM_FRAME_SNAP_LEFT:WM_FRAME_SNAP_RIGHT
 	);
 }
 
@@ -1711,440 +1682,381 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 	return 0;
 }
 
-static int wm_ipc_open(wm_state*state){
-	struct sockaddr_un address;
-	int fd;
-	(void)unlink(state->socket_path);
-	memset(&address,0,sizeof(address));
-	address.sun_family=AF_UNIX;
-	if(strlen(state->socket_path)>=sizeof(address.sun_path)){errno=ENAMETOOLONG;return -1;}
-	memcpy(address.sun_path,state->socket_path,strlen(state->socket_path)+1);
-	fd=socket(AF_UNIX,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);
-	if(fd<0)return -1;
-	if(bind(fd,(const struct sockaddr*)&address,sizeof(address))<0||
-		listen(fd,WM_IPC_LISTEN_BACKLOG)<0){
-		int saved=errno;
-		(void)close(fd);
-		(void)unlink(state->socket_path);
-		errno=saved;
+/* ---------------------------------------------------------------- the bus */
+
+static int32_t wm_bus_error(ipcbus_call*call,int error){
+	const char*name;
+	if(error<=0)error=EIO;
+	switch(error){
+		case ENOENT:name=WM_BUS_ERROR "NoSuchWindow";break;
+		case EINVAL:name=WM_BUS_ERROR "InvalidArguments";break;
+		case EACCES:
+		case EPERM:name=WM_BUS_ERROR "AccessDenied";break;
+		case EAGAIN:name=WM_BUS_ERROR "TryAgain";break;
+		case E2BIG:name=WM_BUS_ERROR "TooLarge";break;
+		default:name=WM_BUS_ERROR "Failed";break;
+	}
+	(void)ipcbus_reply_error(call,-error,name,strerror(error));
+	return -error;
+}
+
+static int32_t wm_bus_reply(ipcbus_call*call,ipcbus_writer*writer){
+	int32_t result;
+	if(writer->error)result=wm_bus_error(call,writer->error);
+	else if(ipcbus_reply_writer(call,0,writer)<0)result=-errno;
+	else result=0;
+	ipcbus_writer_fini(writer);
+	return result;
+}
+
+static void wm_bus_int(ipcbus_writer*writer,const char*key,int64_t value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_int(writer,value);
+}
+
+static void wm_bus_bool(ipcbus_writer*writer,const char*key,bool value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_bool(writer,value);
+}
+
+/* A request's field of 0 to maximum: -1 and EINVAL when it is missing or out of range. */
+static int wm_bus_number(const ipcbus_message*message,const char*key,uint32_t maximum,uint32_t*value){
+	int64_t number;
+	if(!ipcbus_view_int(ipcbus_view_get(message->value,key),&number)||number<0||number>maximum){
+		errno=EINVAL;
 		return -1;
 	}
-	state->listen_fd=fd;
+	*value=(uint32_t)number;
 	return 0;
 }
 
-/* Keep a blocked IPC peer from delaying more than one desktop frame. */
-#define WM_IPC_WRITE_TIMEOUT_MS 8
+static int wm_bus_window(const ipcbus_message*message,uint32_t*id){
+	return wm_bus_number(message,"id",UINT32_MAX,id);
+}
 
-int wm_ipc_write_all(int fd,const void*buffer,size_t size){
-	const unsigned char*bytes=buffer;
-	size_t done=0;
-	if(!buffer&&size){errno=EINVAL;return -1;}
-	while(done<size){
-		ssize_t written=send(fd,bytes+done,size-done,MSG_NOSIGNAL);
-		if(written>0){done+=(size_t)written;continue;}
-		if(written==0){errno=EIO;return -1;}
-		if(errno==EINTR)continue;
-		if(errno==EAGAIN||errno==EWOULDBLOCK){
-			struct pollfd wait_fd={.fd=fd,.events=POLLOUT};
-			int ready;
-			do ready=poll(&wait_fd,1,WM_IPC_WRITE_TIMEOUT_MS);
-			while(ready<0&&errno==EINTR);
-			if(ready==0){errno=EAGAIN;return -1;}
-			if(ready<0)return -1;
-			if(wait_fd.revents&(POLLERR|POLLHUP|POLLNVAL)){
-				errno=EPIPE;
-				return -1;
+/* Pixels a memfd holds, answered as a read-only SHM value with how to read them. */
+static int32_t wm_bus_reply_pixels(
+	ipcbus_call*call,int fd,uint32_t width,uint32_t height,uint32_t stride,uint64_t frame
+){
+	ipcbus_writer writer;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	wm_bus_int(&writer,"width",width);
+	wm_bus_int(&writer,"height",height);
+	wm_bus_int(&writer,"stride",stride);
+	wm_bus_int(&writer,"frame",(int64_t)frame);
+	ipcbus_write_key(&writer,"pixels");
+	ipcbus_write_shm(&writer,fd,0,(uint64_t)stride*height,false);
+	ipcbus_write_map_end(&writer);
+	return wm_bus_reply(call,&writer);
+}
+
+static int32_t wm_on_list(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	struct window_ioctl_manager status;
+	struct window_ioctl_window window;
+	ipcbus_writer writer;
+	(void)bus,(void)message;
+	if(gui_window_client_manager_status(&state->manager,&status)<0)return wm_bus_error(call,errno);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_array_begin(&writer);
+	for(uint32_t index=0;index<status.window_count;index++){
+		const wm_frame*owner;
+		uint32_t flags;
+		if(gui_window_client_manager_window(
+			&state->manager,0,index,0,status.generation,&window
+		)<0){
+			if(errno==EAGAIN){
+				ipcbus_writer_fini(&writer);
+				return wm_bus_error(call,EAGAIN);
 			}
 			continue;
 		}
-		return -1;
+		if(!wm_should_decorate(state,&window)&&
+			(window.flags&WINDOW_STATE_MANAGER))continue;
+		if(wm_is_frame_window(state,window.id))continue;
+		if(wm_is_shell_chrome(&window))continue;
+		flags=window.flags;
+		owner=wm_find_frame(state,window.id);
+		if(owner&&owner->maximized)flags|=WM_WINDOW_FLAG_MAXIMIZED;
+		if(owner&&owner->snap!=WM_FRAME_SNAP_NONE)flags|=WM_WINDOW_FLAG_SNAPPED;
+		ipcbus_write_map_begin(&writer);
+		wm_bus_int(&writer,"id",window.id);
+		wm_bus_int(&writer,"desktop",window.desktop_id);
+		wm_bus_int(&writer,"flags",flags);
+		wm_bus_int(&writer,"pid",window.owner_pid);
+		wm_bus_int(&writer,"x",window.x);
+		wm_bus_int(&writer,"y",window.y);
+		wm_bus_int(&writer,"width",window.width);
+		wm_bus_int(&writer,"height",window.height);
+		wm_bus_int(&writer,"frame",(int64_t)window.frame);
+		ipcbus_write_key(&writer,"title");
+		ipcbus_write_stringn(&writer,window.title,strnlen(window.title,sizeof(window.title)));
+		ipcbus_write_map_end(&writer);
 	}
-	return 0;
+	ipcbus_write_array_end(&writer);
+	return wm_bus_reply(call,&writer);
 }
 
-
-/* Read a fixed request payload that follows the header. */
-static int wm_ipc_read_all(int fd,void*buffer,size_t size){
-	unsigned char*bytes=buffer;
-	size_t done=0;
-	while(done<size){
-		ssize_t got=read(fd,bytes+done,size-done);
-		if(got>0){done+=(size_t)got;continue;}
-		if(got==0){errno=EIO;return -1;}
-		if(errno==EINTR)continue;
-		if(errno==EAGAIN||errno==EWOULDBLOCK){
-			struct pollfd wait_fd={.fd=fd,.events=POLLIN};
-			int ready;
-			do ready=poll(&wait_fd,1,WM_IPC_WRITE_TIMEOUT_MS);
-			while(ready<0&&errno==EINTR);
-			if(ready==0){errno=EAGAIN;return -1;}
-			if(ready<0)return -1;
-			if(wait_fd.revents&(POLLERR|POLLHUP|POLLNVAL)){errno=EPIPE;return -1;}
-			continue;
-		}
-		return -1;
-	}
-	return 0;
-}
-
-/* Send a reply body together with the descriptor the client should map. */
-static int wm_ipc_write_with_fd(int fd,const void*buffer,size_t size,int payload){
-	union{
-		struct cmsghdr align;
-		unsigned char data[CMSG_SPACE(sizeof(int))];
-	}control;
-	struct iovec vector={.iov_base=(void*)buffer,.iov_len=size};
-	struct msghdr message={
-		.msg_iov=&vector,
-		.msg_iovlen=1,
-		.msg_control=control.data,
-		.msg_controllen=CMSG_SPACE(sizeof(int)),
-	};
-	struct cmsghdr*header;
-	ssize_t written;
-	memset(&control,0,sizeof(control));
-	header=CMSG_FIRSTHDR(&message);
-	header->cmsg_level=SOL_SOCKET;
-	header->cmsg_type=SCM_RIGHTS;
-	header->cmsg_len=CMSG_LEN(sizeof(int));
-	memcpy(CMSG_DATA(header),&payload,sizeof(payload));
-	for(;;){
-		written=sendmsg(fd,&message,MSG_NOSIGNAL);
-		if(written>=0)break;
-		if(errno==EINTR)continue;
-		if(errno==EAGAIN||errno==EWOULDBLOCK){
-			struct pollfd wait_fd={.fd=fd,.events=POLLOUT};
-			int ready;
-			do ready=poll(&wait_fd,1,WM_IPC_WRITE_TIMEOUT_MS);
-			while(ready<0&&errno==EINTR);
-			if(ready==0){errno=EAGAIN;return -1;}
-			if(ready<0)return -1;
-			continue;
-		}
-		return -1;
-	}
-	if((size_t)written!=size){errno=EIO;return -1;}
-	return 0;
-}
-
-static int wm_ipc_send_err(int fd,int err){
-	struct wm_request reply={.type=WM_MSG_REPLY_ERR,.window_id=(uint32_t)err};
-	return wm_ipc_write_all(fd,&reply,sizeof(reply));
-}
-
-static int wm_ipc_handle_client(wm_state*state,struct wm_ipc_client*client){
-	struct wm_request request,reply;
-	unsigned char*bytes;
-	ssize_t got;
-	if(!state||!client){errno=EINVAL;return -1;}
-	bytes=(unsigned char*)&client->request;
-	while(client->received<sizeof(client->request)){
-		got=read(
-			client->fd,bytes+client->received,
-			sizeof(client->request)-client->received
-		);
-		if(got>0){
-			client->received+=(size_t)got;
-			continue;
-		}
-		if(got==0)return 1;
-		if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
-		if(errno==EINTR)continue;
-		return -1;
-	}
-	request=client->request;
-	client->received=0;
-	if(request.type==WM_MSG_LIST){
-		struct window_ioctl_manager status;
-		struct window_ioctl_window window;
-		if(gui_window_client_manager_status(&state->manager,&status)<0)
-			return wm_ipc_send_err(client->fd,errno);
-		for(uint32_t index=0;index<status.window_count;index++){
-			struct wm_window_info info;
-			if(gui_window_client_manager_window(
-				&state->manager,0,index,0,status.generation,&window
-			)<0){
-				if(errno==EAGAIN)return wm_ipc_send_err(client->fd,EAGAIN);
-				continue;
-			}
-			if(!wm_should_decorate(state,&window)&&
-				(window.flags&WINDOW_STATE_MANAGER))continue;
-			if(wm_is_frame_window(state,window.id))continue;
-			if(wm_is_shell_chrome(&window))continue;
-			memset(&info,0,sizeof(info));
-			info.id=window.id;
-			info.desktop_id=window.desktop_id;
-			info.flags=window.flags;
-			{
-				const wm_frame*owner=wm_find_frame(state,window.id);
-				if(owner&&owner->maximized)
-					info.flags|=WM_WINDOW_FLAG_MAXIMIZED;
-				if(owner&&owner->snap!=WM_FRAME_SNAP_NONE)
-					info.flags|=WM_WINDOW_FLAG_SNAPPED;
-			}
-			info.owner_pid=window.owner_pid;
-			info.x=window.x;
-			info.y=window.y;
-			info.width=window.width;
-			info.height=window.height;
-			info.frame=window.frame;
-			strlcpy(info.title,window.title,sizeof(info.title));
-			reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-			if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0||
-				wm_ipc_write_all(client->fd,&info,sizeof(info))<0)return -1;
-		}
-		reply=(struct wm_request){.type=WM_MSG_REPLY_END};
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_ACTIVATE){
-		wm_frame*frame;
-		frame=wm_find_frame(state,request.window_id);
-		if(frame){
-			bool was_visible=frame->visible;
-			bool was_minimized=frame->minimized;
-			if(wm_frame_restore(state,frame)<0)
-				return wm_ipc_send_err(client->fd,errno);
-			if(wm_manager_activate(state,request.window_id,true)<0){
-				int saved=errno;
-				if(!was_visible)(void)wm_frame_set_visible(state,frame,false);
-				frame->minimized=was_minimized;
-				errno=saved;
-				return wm_ipc_send_err(client->fd,errno);
-			}
-		}else{
-			if(wm_manager_set_visible(state,request.window_id,true)<0)
-				return wm_ipc_send_err(client->fd,errno);
-			if(wm_manager_activate(state,request.window_id,true)<0)
-				return wm_ipc_send_err(client->fd,errno);
-		}
-		if(frame&&wm_restack_frame(state,frame)==0)
-			state->raised_focus_id=frame->client_id;
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_CLOSE){
-		if(gui_window_client_manager_close_window(
-			&state->manager,request.window_id
-		)<0)return wm_ipc_send_err(client->fd,errno);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_MINIMIZE||request.type==WM_MSG_TOGGLE_MAXIMIZE||
-		request.type==WM_MSG_SNAP_LEFT||request.type==WM_MSG_SNAP_RIGHT||
-		request.type==WM_MSG_RESTORE_OR_MINIMIZE){
-		int result=wm_dispatch_frame_request(
-			state,request.type,request.window_id
-		);
-		if(result<0)return wm_ipc_send_err(client->fd,errno);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(request.type==WM_MSG_RESTORE_OR_MINIMIZE)
-			reply.window_id=(uint32_t)result;
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply=(struct wm_request){.type=WM_MSG_REPLY_END};
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_SHOW_DESKTOP){
-		if(wm_show_desktop(state)<0)return wm_ipc_send_err(client->fd,errno);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_SUBSCRIBE){
-		client->subscriber=true;
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_RELOAD_PREFS){
-		if(wm_state_reload_prefs(state)<0)return wm_ipc_send_err(client->fd,errno);
-		state->changes|=WM_CHANGE_PREFS;
-		/*
-		 * Answer before repainting: restyling every frame takes longer than
-		 * the caller's reply timeout once a few windows are open.
-		 */
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		wm_restyle_all_chrome(state);
-		(void)wm_sync_all(state);
-		return 0;
-	}
-	if(request.type==WM_MSG_SET_WORKAREA){
-		if(!state->shell_window_id&&wm_sync_all(state)<0)
-			return wm_ipc_send_err(client->fd,errno);
-		if(request.window_id!=state->shell_window_id)
-			return wm_ipc_send_err(client->fd,EPERM);
-		if(wm_state_set_workarea(
-			state,request.reserved[0],request.reserved[1]
-		)<0)return wm_ipc_send_err(client->fd,errno);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_IME_SHOW){
-		state->ime_visible=true;
-		state->ime_target=request.window_id;
-		state->changes|=WM_CHANGE_IME;
-		wm_recompute_layout(state);
-		if(state->mobile_layout)(void)wm_sync_all(state);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_IME_HIDE){
-		state->ime_visible=false;
-		state->ime_target=0;
-		state->changes|=WM_CHANGE_IME;
-		wm_recompute_layout(state);
-		if(state->mobile_layout)(void)wm_sync_all(state);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_IME_STATUS){
-		reply=(struct wm_request){
-			.type=WM_MSG_REPLY_OK,
-			.window_id=state->ime_target,
-			.reserved={state->ime_visible?1U:0U,0},
-		};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_INJECT_KEY){
-		if(wm_inject_key(state,request.reserved[0],request.reserved[1]!=0)<0)
-			return wm_ipc_send_err(client->fd,errno);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0)return -1;
-		reply.type=WM_MSG_REPLY_END;
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_ACTIVITY_STATUS){
-		struct wm_activity_info info={
-			.version=WM_ACTIVITY_VERSION,
-			.size=sizeof(info),
-			.timestamp_ms=state->last_activity_ms,
-			.launcher_requests=state->launcher_requests,
-		};
-		if(request.window_id!=WM_ACTIVITY_VERSION||
-			request.reserved[0]||request.reserved[1])
-			return wm_ipc_send_err(client->fd,EINVAL);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if(wm_ipc_write_all(client->fd,&reply,sizeof(reply))<0||
-			wm_ipc_write_all(client->fd,&info,sizeof(info))<0)return -1;
-		reply=(struct wm_request){.type=WM_MSG_REPLY_END};
-		return wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-	}
-	if(request.type==WM_MSG_SNAPSHOT||request.type==WM_MSG_SCREENSHOT){
-		wm_snapshot snapshot;
-		int result;
-		if(request.type==WM_MSG_SCREENSHOT){
-			if(request.window_id||request.reserved[0]||request.reserved[1])
-				return wm_ipc_send_err(client->fd,EINVAL);
-			if(wm_screenshot_capture(state,&snapshot)<0)
-				return wm_ipc_send_err(client->fd,errno);
-		}else{
-			if(!request.window_id||!request.reserved[0]||!request.reserved[1])
-				return wm_ipc_send_err(client->fd,EINVAL);
-			if(wm_snapshot_capture(
-				state,request.window_id,request.reserved[0],request.reserved[1],
-				&snapshot
-			)<0)return wm_ipc_send_err(client->fd,errno);
-		}
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		result=wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-		if(!result)result=wm_ipc_write_all(client->fd,&snapshot.info,sizeof(snapshot.info));
-		if(!result)result=wm_ipc_write_all(client->fd,snapshot.pixels,(size_t)snapshot.info.data_size);
-		if(!result){
-			reply=(struct wm_request){.type=WM_MSG_REPLY_END};
-			result=wm_ipc_write_all(client->fd,&reply,sizeof(reply));
-		}
-		wm_snapshot_release(&snapshot);
-		return result;
-	}
-	if(request.type==WM_MSG_ICON){
-		struct wm_icon_request payload;
-		struct wm_icon_info info;
-		int icon_fd=-1,result;
-		if(wm_ipc_read_all(client->fd,&payload,sizeof(payload))<0)
-			return wm_ipc_send_err(client->fd,errno);
-		payload.name[sizeof(payload.name)-1]='\0';
-		if(wm_icon_pool_get(
-			payload.name,payload.size,&info,&icon_fd
-		)<0)return wm_ipc_send_err(client->fd,errno);
-		reply=(struct wm_request){.type=WM_MSG_REPLY_OK};
-		if((result=wm_ipc_write_all(client->fd,&reply,sizeof(reply)))<0)
-			return result;
-		return wm_ipc_write_with_fd(client->fd,&info,sizeof(info),icon_fd);
-	}
-	return wm_ipc_send_err(client->fd,EINVAL);
-}
-
-static int wm_ipc_accept(wm_state*state){
-	for(;;){
-		int fd=accept4(state->listen_fd,NULL,NULL,SOCK_NONBLOCK|SOCK_CLOEXEC);
-		if(fd<0){
-			if(errno==EINTR)continue;
-			if(errno==EAGAIN||errno==EWOULDBLOCK)return 0;
-			return -1;
-		}
-		if(state->ipc_count==SIZE_MAX){
-			(void)close(fd);
-			errno=EOVERFLOW;
-			return -1;
-		}
-		if(wm_ipc_client_reserve(state,state->ipc_count+1U)<0){
+static int32_t wm_on_activate(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	wm_frame*frame;
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	frame=wm_find_frame(state,id);
+	if(frame){
+		bool was_visible=frame->visible;
+		bool was_minimized=frame->minimized;
+		if(wm_frame_restore(state,frame)<0)return wm_bus_error(call,errno);
+		if(wm_manager_activate(state,id,true)<0){
 			int saved=errno;
-			(void)close(fd);
-			errno=saved;
-			return -1;
+			if(!was_visible)(void)wm_frame_set_visible(state,frame,false);
+			frame->minimized=was_minimized;
+			return wm_bus_error(call,saved);
 		}
-		state->ipc_clients[state->ipc_count++]=(struct wm_ipc_client){.fd=fd};
+	}else{
+		if(wm_manager_set_visible(state,id,true)<0)return wm_bus_error(call,errno);
+		if(wm_manager_activate(state,id,true)<0)return wm_bus_error(call,errno);
 	}
+	/*
+	 * Answer once the window is active: raising the frame and what stays
+	 * over it waits out the compositor each time, longer than the caller's
+	 * timeout while it is busy.
+	 */
+	if(ipcbus_reply(call,0,NULL)<0)return -errno;
+	if(frame&&wm_restack_frame(state,frame)==0)state->raised_focus_id=frame->client_id;
+	return 0;
 }
 
-static void wm_ipc_drop(wm_state*state,size_t index){
-	(void)close(state->ipc_clients[index].fd);
-	state->ipc_clients[index]=state->ipc_clients[state->ipc_count-1];
-	state->ipc_count--;
+static int32_t wm_on_close(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||gui_window_client_manager_close_window(&state->manager,id)<0)
+		return wm_bus_error(call,errno);
+	return 0;
+}
+
+static int32_t wm_frame_call(ipcbus_call*call,const ipcbus_message*message,wm_state*state,uint32_t type){
+	ipcbus_writer writer;
+	uint32_t id;
+	int result;
+	if(wm_bus_window(message,&id)<0||(result=wm_dispatch_frame_request(state,type,id))<0)
+		return wm_bus_error(call,errno);
+	if(type!=WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE)return 0;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	wm_bus_bool(&writer,"minimized",result==WM_RESTORE_RESULT_MINIMIZED);
+	ipcbus_write_map_end(&writer);
+	return wm_bus_reply(call,&writer);
+}
+
+static int32_t wm_on_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_MINIMIZE);
+}
+
+static int32_t wm_on_toggle_maximize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_TOGGLE_MAXIMIZE);
+}
+
+static int32_t wm_on_snap_left(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_SNAP_LEFT);
+}
+
+static int32_t wm_on_snap_right(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_SNAP_RIGHT);
+}
+
+static int32_t wm_on_restore_or_minimize(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return wm_frame_call(call,message,userdata,WM_FRAME_REQUEST_RESTORE_OR_MINIMIZE);
+}
+
+static int32_t wm_on_show_desktop(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)message;
+	return wm_show_desktop(userdata)<0?wm_bus_error(call,errno):0;
+}
+
+static int32_t wm_on_reload_prefs(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	(void)bus,(void)message;
+	if(wm_state_reload_prefs(state)<0)return wm_bus_error(call,errno);
+	state->changes|=WM_CHANGE_PREFS;
+	/*
+	 * Answer before repainting: restyling every frame takes longer than
+	 * the caller's reply timeout once a few windows are open.
+	 */
+	if(ipcbus_reply(call,0,NULL)<0)return -errno;
+	wm_restyle_all_chrome(state);
+	(void)wm_sync_all(state);
+	return 0;
+}
+
+static int32_t wm_on_set_workarea(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	uint32_t id,top,bottom;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||wm_bus_number(message,"top",UINT32_MAX,&top)<0||
+		wm_bus_number(message,"bottom",UINT32_MAX,&bottom)<0)return wm_bus_error(call,errno);
+	if(!state->shell_window_id&&wm_sync_all(state)<0)return wm_bus_error(call,errno);
+	if(id!=state->shell_window_id)return wm_bus_error(call,EPERM);
+	return wm_state_set_workarea(state,top,bottom)<0?wm_bus_error(call,errno):0;
+}
+
+static void wm_set_ime(wm_state*state,bool visible,uint32_t target){
+	state->ime_visible=visible;
+	state->ime_target=target;
+	state->changes|=WM_CHANGE_IME;
+	wm_recompute_layout(state);
+	if(state->mobile_layout)(void)wm_sync_all(state);
+}
+
+static int32_t wm_on_ime_show(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	uint32_t id;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0)return wm_bus_error(call,errno);
+	wm_set_ime(userdata,true,id);
+	return 0;
+}
+
+static int32_t wm_on_ime_hide(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus,(void)call,(void)message;
+	wm_set_ime(userdata,false,0);
+	return 0;
+}
+
+static int32_t wm_on_ime_status(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	ipcbus_writer writer;
+	(void)bus,(void)message;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	wm_bus_int(&writer,"id",state->ime_target);
+	wm_bus_bool(&writer,"visible",state->ime_visible);
+	ipcbus_write_map_end(&writer);
+	return wm_bus_reply(call,&writer);
+}
+
+static int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	uint32_t code;
+	bool pressed;
+	(void)bus;
+	if(wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
+	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"pressed"),&pressed))return wm_bus_error(call,EINVAL);
+	return wm_inject_key(userdata,code,pressed)<0?wm_bus_error(call,errno):0;
+}
+
+static int32_t wm_on_activity(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_state*state=userdata;
+	ipcbus_writer writer;
+	(void)bus,(void)message;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	wm_bus_int(&writer,"timestamp",(int64_t)state->last_activity_ms);
+	/*
+	 * How many times the manager has seen the launcher shortcut since it
+	 * started, so one pressed over any window reaches the launcher without
+	 * the shell needing keyboard focus.
+	 */
+	wm_bus_int(&writer,"launcherRequests",state->launcher_requests);
+	ipcbus_write_map_end(&writer);
+	return wm_bus_reply(call,&writer);
+}
+
+static int32_t wm_on_snapshot(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_snapshot snapshot;
+	uint32_t id,width,height;
+	int32_t result;
+	(void)bus;
+	if(wm_bus_window(message,&id)<0||wm_bus_number(message,"width",UINT32_MAX,&width)<0||
+		wm_bus_number(message,"height",UINT32_MAX,&height)<0)return wm_bus_error(call,errno);
+	if(wm_snapshot_capture(userdata,id,width,height,&snapshot)<0)return wm_bus_error(call,errno);
+	result=wm_bus_reply_pixels(
+		call,snapshot.fd,snapshot.info.width,snapshot.info.height,snapshot.info.stride,snapshot.info.frame
+	);
+	wm_snapshot_release(&snapshot);
+	return result;
+}
+
+static int32_t wm_on_screenshot(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	wm_snapshot snapshot;
+	int32_t result;
+	(void)bus,(void)message;
+	if(wm_screenshot_capture(userdata,&snapshot)<0)return wm_bus_error(call,errno);
+	result=wm_bus_reply_pixels(
+		call,snapshot.fd,snapshot.info.width,snapshot.info.height,snapshot.info.stride,snapshot.info.frame
+	);
+	wm_snapshot_release(&snapshot);
+	return result;
+}
+
+static int32_t wm_on_icon(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	struct wm_icon_info info;
+	const char*name;
+	uint32_t size=0;
+	int fd;
+	(void)bus,(void)userdata;
+	if(!(name=ipcbus_view_string(ipcbus_view_get(message->value,"name"),NULL)))return wm_bus_error(call,EINVAL);
+	if(ipcbus_view_get(message->value,"size").at&&wm_bus_number(message,"size",UINT32_MAX,&size)<0)
+		return wm_bus_error(call,errno);
+	if(wm_icon_pool_get(name,size,&info,&fd)<0)return wm_bus_error(call,errno);
+	return wm_bus_reply_pixels(call,fd,info.width,info.height,info.stride,0);
+}
+
+static int wm_bus_open(wm_state*state){
+	static const struct{
+		const char*name;
+		ipcbus_method_cb callback;
+	}methods[]={
+		{"List",wm_on_list},
+		{"Activate",wm_on_activate},
+		{"Close",wm_on_close},
+		{"Minimize",wm_on_minimize},
+		{"ToggleMaximize",wm_on_toggle_maximize},
+		{"SnapLeft",wm_on_snap_left},
+		{"SnapRight",wm_on_snap_right},
+		{"RestoreOrMinimize",wm_on_restore_or_minimize},
+		{"ShowDesktop",wm_on_show_desktop},
+		{"ReloadPrefs",wm_on_reload_prefs},
+		{"SetWorkarea",wm_on_set_workarea},
+		{"ImeShow",wm_on_ime_show},
+		{"ImeHide",wm_on_ime_hide},
+		{"ImeStatus",wm_on_ime_status},
+		{"InjectKey",wm_on_inject_key},
+		{"Activity",wm_on_activity},
+		{"Snapshot",wm_on_snapshot},
+		{"Screenshot",wm_on_screenshot},
+		{"Icon",wm_on_icon},
+	};
+	/* A bus of its own: the windows' waits serve the process's, and must not call the manager back. */
+	if((state->bus=ipcbus_create())<0)return -1;
+	if((state->changed_channel=ipcbus_create_channel(state->bus,state->bus_path,"Changed"))<0)return -1;
+	for(size_t index=0;index<sizeof(methods)/sizeof(methods[0]);index++)
+		if(ipcbus_create_method(state->bus,state->bus_path,methods[index].name,methods[index].callback,state)<0)
+			return -1;
+	return 0;
 }
 
 /*
- * Tell every subscriber what changed this step. A notice never blocks the
- * manager: one a full socket refuses waits in pending_changes for the next
- * step, merged with whatever changes by then.
+ * Tell every subscriber what changed this step, in one event. The kernel
+ * queues it for each; one that falls behind hears LOST and looks at
+ * everything again, so the manager never waits on a slow reader.
  */
-static void wm_ipc_notify(wm_state*state){
-	uint32_t changes=state->changes;
+static void wm_bus_notify(wm_state*state){
+	ipcbus_writer writer;
+	if(!state->changes||state->changed_channel<0)return;
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	wm_bus_int(&writer,"changes",state->changes);
+	ipcbus_write_map_end(&writer);
+	if(!writer.error)(void)ipcbus_send_channel_writer(state->changed_channel,&writer);
+	ipcbus_writer_fini(&writer);
 	state->changes=0;
-	for(size_t index=0;index<state->ipc_count;){
-		struct wm_ipc_client*client=&state->ipc_clients[index];
-		struct wm_request notice;
-		ssize_t sent;
-		if(!client->subscriber){index++;continue;}
-		client->pending_changes|=changes;
-		if(!client->pending_changes){index++;continue;}
-		notice=(struct wm_request){.type=WM_MSG_NOTIFY,.window_id=client->pending_changes};
-		do sent=send(client->fd,&notice,sizeof(notice),MSG_DONTWAIT|MSG_NOSIGNAL);
-		while(sent<0&&errno==EINTR);
-		if(sent==(ssize_t)sizeof(notice)){
-			client->pending_changes=0;
-			index++;
-		}else if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK))index++;
-		/* A notice cut short or a socket gone leaves nothing to resume. */
-		else wm_ipc_drop(state,index);
-	}
 }
 
 /*
@@ -2308,20 +2220,19 @@ static void wm_cursor_sync(wm_state*state){
 }
 
 int wm_state_open(
-	wm_state*state,unsigned output,const char*socket_path,bool once
+	wm_state*state,unsigned output,const char*bus_path,bool once
 ){
 	struct window_ioctl_manager manager;
 	struct window_ioctl_caps caps;
-	int saved;
+	int saved,length;
 	if(!state||output>WINDOW_OUTPUT_INDEX_MAX){errno=EINVAL;return -1;}
 	memset(state,0,sizeof(*state));
 	state->output=output;
 	state->once=once;
-	state->listen_fd=-1;
-	strlcpy(
-		state->socket_path,socket_path&&socket_path[0]?socket_path:WM_SOCKET_DEFAULT,
-		sizeof(state->socket_path)
-	);
+	state->bus=state->changed_channel=-1;
+	if(bus_path&&bus_path[0])length=snprintf(state->bus_path,sizeof(state->bus_path),"%s",bus_path);
+	else length=snprintf(state->bus_path,sizeof(state->bus_path),WM_BUS_PREFIX "%u",output);
+	if(length<0||(size_t)length>=sizeof(state->bus_path)){errno=ENAMETOOLONG;return -1;}
 	if(aux_lv_init()<0)return -1;
 	gui_window_client_init(&state->manager);
 	if(gui_window_client_open(&state->manager,output,true)<0)goto fail;
@@ -2339,7 +2250,7 @@ int wm_state_open(
 	wm_recompute_layout(state);
 	if(gui_window_client_manager_claim(&state->manager,&manager)<0)goto fail;
 	state->manager_generation=manager.generation;
-	if(wm_ipc_open(state)<0)goto fail;
+	if(wm_bus_open(state)<0)goto fail;
 	if(wm_sync_all(state)<0&&errno!=EAGAIN)goto fail;
 	if(wm_resize_preview_open(state)<0)goto fail;
 	if(wm_cursor_open(state)<0)goto fail;
@@ -2362,17 +2273,8 @@ void wm_state_close(wm_state*state){
 	state->frames=NULL;
 	state->frame_capacity=0;
 	state->frame_count=0;
-	for(size_t index=0;index<state->ipc_count;index++)
-		(void)close(state->ipc_clients[index].fd);
-	free(state->ipc_clients);
-	state->ipc_clients=NULL;
-	state->ipc_count=0;
-	state->ipc_capacity=0;
-	if(state->listen_fd>=0){
-		(void)close(state->listen_fd);
-		(void)unlink(state->socket_path);
-		state->listen_fd=-1;
-	}
+	if(state->bus>=0)(void)ipcbus_destroy(state->bus);
+	state->bus=state->changed_channel=-1;
 	if(state->manager.manager_claimed)(void)gui_window_client_manager_release(&state->manager);
 	(void)gui_window_client_close(&state->manager);
 	state->running=false;
@@ -2397,16 +2299,15 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	uint64_t started;
 	unsigned manager_events=0;
 	struct window_event manager_event={0};
-	size_t frame_poll_index,ipc_poll_index;
-	bool listener_readable=false;
+	size_t frame_poll_index;
+	bool bus_readable=false;
 	if(!state||!state->running){errno=EINVAL;return -1;}
 	started=wm_now_ms();
-	if(state->ipc_count>SIZE_MAX-2U||
-		state->frame_count>SIZE_MAX-2U-state->ipc_count){
+	if(state->frame_count>SIZE_MAX-2U){
 		errno=EOVERFLOW;
 		return -1;
 	}
-	capacity=2U+state->frame_count+state->ipc_count;
+	capacity=2U+state->frame_count;
 	if(capacity>SIZE_MAX/sizeof(*fds)){
 		errno=EOVERFLOW;
 		return -1;
@@ -2418,8 +2319,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	fds=calloc(capacity,sizeof(*fds));
 	if(!fds)return -1;
 	fds[count++]=(struct pollfd){.fd=state->manager.fd,.events=POLLIN};
-	if(state->listen_fd>=0)
-		fds[count++]=(struct pollfd){.fd=state->listen_fd,.events=POLLIN};
+	if(state->bus>=0)
+		fds[count++]=(struct pollfd){.fd=state->bus,.events=POLLIN};
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		if(!frame||!frame->alive||!frame->window)continue;
@@ -2427,21 +2328,18 @@ int wm_state_step(wm_state*state,int timeout_ms){
 			.fd=aux_lv_window_client(frame->window)->fd,.events=POLLIN
 		};
 	}
-	for(size_t index=0;index<state->ipc_count;index++)
-		fds[count++]=(struct pollfd){.fd=state->ipc_clients[index].fd,.events=POLLIN};
 	ready=poll(fds,count,wm_state_poll_timeout(state,timeout_ms));
 	if(ready<0){
 		free(fds);
 		return -1;
 	}
-	if(state->listen_fd>=0&&
-		(fds[1].revents&POLLIN))listener_readable=true;
+	if(state->bus>=0&&(fds[1].revents&POLLIN))bus_readable=true;
 	/*
 	 * Preserve readiness before manager events can destroy or replace a
 	 * frame.  The frame object is only read again through the live array
 	 * below, so a replacement never inherits the old window's poll result.
 	 */
-	frame_poll_index=1U+(state->listen_fd>=0?1U:0U);
+	frame_poll_index=1U+(state->bus>=0?1U:0U);
 	for(size_t index=0;index<state->frame_count;index++){
 		wm_frame*frame=state->frames[index];
 		if(!frame)continue;
@@ -2451,16 +2349,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 			frame->input_ready=true;
 		frame_poll_index++;
 	}
-	ipc_poll_index=frame_poll_index;
-	for(size_t index=0;index<state->ipc_count;index++){
-		struct wm_ipc_client*client=&state->ipc_clients[index];
-		client->poll_ready=false;
-		if(fds[ipc_poll_index].revents&(POLLIN|POLLERR|POLLHUP|POLLNVAL))
-			client->poll_ready=true;
-		ipc_poll_index++;
-	}
 	free(fds);
-	if(listener_readable&&wm_ipc_accept(state)<0)return -1;
 	{
 		unsigned drained=0;
 		while((result=gui_window_client_next_event(&state->manager,&event))>0){
@@ -2487,16 +2376,8 @@ int wm_state_step(wm_state*state,int timeout_ms){
 	}else if(manager_events>1){
 		if(wm_sync_all(state)<0&&errno!=EAGAIN)return -1;
 	}
-	for(size_t index=0;index<state->ipc_count;){
-		if(!state->ipc_clients[index].poll_ready){
-			index++;
-			continue;
-		}
-		state->ipc_clients[index].poll_ready=false;
-		if(wm_ipc_handle_client(state,&state->ipc_clients[index])!=0)
-			wm_ipc_drop(state,index);
-		else index++;
-	}
+	/* Calls come after the window events, so they see the windows as they are now. */
+	if(bus_readable&&ipcbus_poll(state->bus,0)<0&&errno!=EINTR)return -1;
 	if(state->launcher_restack_pending)(void)wm_restack_launcher(state);
 	wm_cursor_sync(state);
 	wm_raise_if_focus_changed(state);
@@ -2509,7 +2390,7 @@ int wm_state_step(wm_state*state,int timeout_ms){
 		if(frame->input_ready)(void)aux_lv_window_dispatch_input(frame->window);
 		if(frame->chrome_pending)(void)wm_flush_frame_chrome(frame);
 	}
-	wm_ipc_notify(state);
+	wm_bus_notify(state);
 	if(timeout_ms!=0){
 		uint64_t elapsed=wm_now_ms()-started;
 		if(elapsed<8U)wm_sleep_ms((int)(8U-elapsed));

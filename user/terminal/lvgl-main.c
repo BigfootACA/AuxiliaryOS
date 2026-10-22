@@ -52,7 +52,7 @@ struct terminal_ui{
 	bool view_valid;
 	int32_t pad;
 	char run[TERMINAL_RUN_BYTES];
-	char wm_socket[sizeof(WM_SOCKET_DEFAULT)+16];
+	char wm_socket[sizeof(WM_BUS_PREFIX)+16];
 	shell_prefs_theme theme;
 	int error;
 	bool started;
@@ -647,13 +647,6 @@ static void terminal_prefs_tick(lv_timer_t*timer){
 	}
 }
 
-static int terminal_wm_socket(unsigned output,char*path,size_t length){
-	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
-		snprintf(path,length,"%s",WM_SOCKET_DEFAULT);
-	if(written<0||(size_t)written>=length){errno=ENAMETOOLONG;return -1;}
-	return 0;
-}
-
 static void terminal_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]... [--] [COMMAND [ARG]...]\n"
@@ -868,7 +861,7 @@ int main(int argc,char**argv){
 	if(result>0)return 0;
 	if(result<0){terminal_usage(argv[0]);return 2;}
 	if(optind<argc)config.command=argv[optind],config.arguments=argv+optind;
-	if(terminal_wm_socket(config.output,ui->wm_socket,sizeof(ui->wm_socket))<0){
+	if(gui_wm_client_path(config.output,ui->wm_socket,sizeof(ui->wm_socket))<0){
 		fprintf(stderr,"terminal: %s\n",strerror(errno));
 		return 1;
 	}

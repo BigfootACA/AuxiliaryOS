@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"preferences.h"
-#include<gui/wm-protocol.h>
+#include<gui/wm-client.h>
 #include<errno.h>
 #include<limits.h>
 #include<stdio.h>
@@ -27,9 +27,8 @@ int settings_preferences_wm_socket(
 ){
 	int written;
 	if(!path||!path_size||(override_path&&!override_path[0])){errno=EINVAL;return -1;}
-	if(override_path)written=snprintf(path,path_size,"%s",override_path);
-	else if(output)written=snprintf(path,path_size,"%s.%u",WM_SOCKET_DEFAULT,output);
-	else written=snprintf(path,path_size,"%s",WM_SOCKET_DEFAULT);
+	if(!override_path)return gui_wm_client_path(output,path,path_size);
+	written=snprintf(path,path_size,"%s",override_path);
 	if(written<0||(size_t)written>=path_size){errno=ENAMETOOLONG;return -1;}
 	return 0;
 }

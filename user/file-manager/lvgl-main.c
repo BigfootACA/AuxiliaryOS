@@ -837,13 +837,6 @@ static int files_parse_unsigned(const char*text,unsigned maximum,unsigned*result
 	return 0;
 }
 
-static int files_wm_socket(unsigned output,char*path,size_t length){
-	int written=output?snprintf(path,length,"%s.%u",WM_SOCKET_DEFAULT,output):
-		snprintf(path,length,"%s",WM_SOCKET_DEFAULT);
-	if(written<0||(size_t)written>=length){errno=ENAMETOOLONG;return -1;}
-	return 0;
-}
-
 int main(int argc,char**argv){
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -869,7 +862,7 @@ int main(int argc,char**argv){
 	}
 	if(argc-optind>1){files_usage(argv[0]);return 2;}
 	path=optind<argc?argv[optind]:NULL;
-	if(files_wm_socket(host.output,files_main.socket_path,sizeof(files_main.socket_path))<0){
+	if(gui_wm_client_path(host.output,files_main.socket_path,sizeof(files_main.socket_path))<0){
 		perror("file-manager: window-manager socket");
 		return 1;
 	}

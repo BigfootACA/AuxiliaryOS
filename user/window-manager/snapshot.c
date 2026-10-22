@@ -2,8 +2,18 @@
 
 #include"wm-private.h"
 #include<errno.h>
-#include<stdlib.h>
+#include<ipcbus.h>
 #include<string.h>
+#include<unistd.h>
+#include<sys/mman.h>
+
+/* Pixels go straight into a sealed memfd, which an answer on the bus shares as it is. */
+static int wm_snapshot_alloc(wm_snapshot*snapshot,size_t size){
+	void*pixels;
+	if((snapshot->fd=ipcbus_shm_create("wm-snapshot",size,&pixels))<0)return -1;
+	snapshot->pixels=pixels,snapshot->capacity=size;
+	return 0;
+}
 
 int wm_snapshot_capture(
 	wm_state*state,uint32_t id,uint32_t width,uint32_t height,
@@ -16,6 +26,7 @@ int wm_snapshot_capture(
 		return -1;
 	}
 	memset(snapshot,0,sizeof(*snapshot));
+	snapshot->fd=-1;
 	if(width>WINDOW_MANAGER_SNAPSHOT_MAX_WIDTH||height>WINDOW_MANAGER_SNAPSHOT_MAX_HEIGHT||
 		(uint64_t)width*height>WINDOW_MANAGER_SNAPSHOT_MAX_PIXELS){
 		errno=E2BIG;
@@ -26,7 +37,7 @@ int wm_snapshot_capture(
 		return -1;
 	}
 	size=(size_t)width*height*4U;
-	if(!(snapshot->pixels=malloc(size)))return -1;
+	if(wm_snapshot_alloc(snapshot,size)<0)return -1;
 	if(gui_window_client_manager_snapshot(
 		&state->manager,id,0,width,height,WINDOW_FORMAT_BGRA8888,
 		snapshot->pixels,size,&captured
@@ -59,12 +70,13 @@ int wm_screenshot_capture(wm_state*state,wm_snapshot*snapshot){
 	size_t size;
 	if(!state||!snapshot){errno=EINVAL;return -1;}
 	memset(snapshot,0,sizeof(*snapshot));
+	snapshot->fd=-1;
 	for(;;){
 		if(gui_window_client_manager_capture(
 			&state->manager,WINDOW_FORMAT_BGRA8888,NULL,0,&captured
 		)<0)return -1;
 		size=(size_t)captured.stride*captured.height;
-		if(!(snapshot->pixels=malloc(size)))return -1;
+		if(wm_snapshot_alloc(snapshot,size)<0)return -1;
 		if(gui_window_client_manager_capture(
 			&state->manager,WINDOW_FORMAT_BGRA8888,snapshot->pixels,size,&captured
 		)==0)break;
@@ -87,6 +99,8 @@ int wm_screenshot_capture(wm_state*state,wm_snapshot*snapshot){
 
 void wm_snapshot_release(wm_snapshot*snapshot){
 	if(!snapshot)return;
-	free(snapshot->pixels);
+	if(snapshot->pixels)(void)munmap(snapshot->pixels,snapshot->capacity);
+	if(snapshot->fd>=0)(void)close(snapshot->fd);
 	memset(snapshot,0,sizeof(*snapshot));
+	snapshot->fd=-1;
 }

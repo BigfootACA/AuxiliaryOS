@@ -21,14 +21,14 @@ static void wm_usage(const char*name){
 		"Usage: %s [OPTION]...\n"
 		"Decoration-only window manager (title bar and border).\n\n"
 		"  -d, --display=INDEX   use /dev/windowINDEX (default: 0)\n"
-		"  -s, --socket=PATH     listen on PATH (default: %s)\n"
+		"  -p, --path=PATH       serve at PATH on the bus (default: %sINDEX)\n"
 		"  -m, --mode=MODE       auto, desktop, or mobile\n"
 		"      --dpi=N           display DPI (default from prefs)\n"
 		"      --nav=MODE        buttons or gestures\n"
 		"      --cutout=X,Y,W,H  punch-hole cutout rectangle\n"
 		"      --once            sync once and exit\n"
 		"  -h, --help            display this help and exit\n",
-		name,WM_SOCKET_DEFAULT
+		name,WM_BUS_PREFIX
 	);
 }
 
@@ -72,7 +72,7 @@ int main(int argc,char**argv){
 	};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
-		{"socket",required_argument,NULL,'s'},
+		{"path",required_argument,NULL,'p'},
 		{"mode",required_argument,NULL,'m'},
 		{"dpi",required_argument,NULL,WM_OPT_DPI},
 		{"nav",required_argument,NULL,WM_OPT_NAV},
@@ -82,23 +82,23 @@ int main(int argc,char**argv){
 		{NULL,0,NULL,0},
 	};
 	unsigned output=0,dpi=0;
-	const char*socket_path=WM_SOCKET_DEFAULT;
+	const char*bus_path=NULL;
 	bool once=false,have_mode=false,have_nav=false,have_cutout=false;
 	shell_prefs_mode mode=SHELL_PREFS_MODE_AUTO;
 	shell_prefs_nav nav=SHELL_PREFS_NAV_BUTTONS;
 	shell_prefs cutout_prefs;
 	int option,result=1;
 	shell_prefs_init(&cutout_prefs);
-	while((option=getopt_long(argc,argv,"d:s:m:h",options,NULL))!=-1)switch(option){
+	while((option=getopt_long(argc,argv,"d:p:m:h",options,NULL))!=-1)switch(option){
 	case 'd':
 		if(wm_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&output)<0){
 			wm_usage(argv[0]);
 			return 2;
 		}
 		break;
-	case 's':
-		if(!optarg[0]){wm_usage(argv[0]);return 2;}
-		socket_path=optarg;
+	case 'p':
+		if(optarg[0]!='/'){wm_usage(argv[0]);return 2;}
+		bus_path=optarg;
 		break;
 	case 'm':
 		if(shell_prefs_parse_mode(optarg,&mode)<0){wm_usage(argv[0]);return 2;}
@@ -124,7 +124,7 @@ int main(int argc,char**argv){
 		fprintf(stderr,"window-manager: signal: %s\n",strerror(errno));
 		return 1;
 	}
-	if(wm_state_open(&wm_main_state,output,socket_path,once)<0){
+	if(wm_state_open(&wm_main_state,output,bus_path,once)<0){
 		fprintf(stderr,"window-manager: %s\n",strerror(errno));
 		return 1;
 	}
