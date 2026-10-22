@@ -122,11 +122,23 @@ void shutdown_begin(shutdown_kind kind){
 	unit_stop_all();
 }
 
+static void finish_fire(mgr_timer*t){
+	(void)t;
+	finish();
+}
+
 void shutdown_dispatch(void){
+	static mgr_timer soon={.fn=finish_fire};
 	if(pending==SHUTDOWN_NONE||finishing)return;
 	for(list*l=units.head;l;l=list_next(l)){
 		unit*u=container_of(l,unit,node);
 		if(u->type!=UNIT_ACTION&&u->status!=STAT_STOPPED)return;
 	}
-	finish();
+	/*
+	 * From the top of the loop, never from inside whatever stopped the
+	 * last unit: that may be the bus call asking for the shutdown, all its
+	 * units stopping at once, whose caller would else hear nothing back,
+	 * as finish never returns.
+	 */
+	if(!soon.armed)timer_arm_in(&soon,0);
 }
