@@ -17,6 +17,7 @@
  */
 #define TAG "ipcbus"
 #include"ipcbus-private.h"
+#include<kernel/crypt/hwrng.h>
 
 #define SEND_STACK 16
 
@@ -58,11 +59,51 @@ static prefix_index*prefix_list(uint8_t mode){
 	return mode==IPCBUS_SUB_NAMES?&prefix_naming:mode==IPCBUS_SUB_ACTIVATOR?&prefix_activating:&prefix_sending;
 }
 
+/*
+ * The key the buckets are hashed under, ipcbus_prefix_lock held: none
+ * chosen by a user to fall in one bucket, as the walk of every send then
+ * would look at them all. A weak one until the generator is ready, a
+ * strong one from then on, everything put where it hashes to then.
+ */
+static uint64_t prefix_key[2];
+static bool prefix_keyed,prefix_strong;
+
 // the bucket of a prefix of len bytes
 static list_queue*prefix_bucket(prefix_index*idx,const char*prefix,size_t len){
-	uint32_t h=2166136261U;
-	for(size_t i=0;i<len;i++)h=(h^(uint8_t)prefix[i])*16777619U;
-	return &idx->buckets[h&(PREFIX_BUCKETS-1)];
+	if(!prefix_keyed){
+		prefix_key[0]=timer_read_tick()^(uint64_t)(uintptr_t)idx;
+		prefix_key[1]=timer_read_tick()*UINT64_C(0x9E3779B97F4A7C15);
+		prefix_keyed=true;
+	}
+	return &idx->buckets[ipcbus_siphash(prefix_key,prefix,len)&(PREFIX_BUCKETS-1)];
+}
+
+static void prefix_rehash_locked(prefix_index*idx){
+	list_queue all=list_queue_initiator;
+	list*l;
+	for(size_t i=0;i<PREFIX_BUCKETS;i++)while((l=list_queue_pop(&idx->buckets[i])))list_queue_push(&all,l);
+	while((l=list_queue_pop(&all))){
+		ipcbus_sub*sub=container_of(l,ipcbus_sub,pnode);
+		list_queue_push(prefix_bucket(idx,sub->prefix,sub->prefix_len),l);
+	}
+}
+
+// a key from the generator once it is ready, for good; no lock held, as reading it may wait
+static void prefix_key_strengthen(void){
+	uint64_t k[2];
+	if(__atomic_load_n(&prefix_strong,__ATOMIC_ACQUIRE)||!hwrng_random_ready())return;
+	if(hwrng_read_random(k,sizeof(k),true))return;
+	spinlock_lock(&ipcbus_prefix_lock);
+	if(!prefix_strong){
+		prefix_key[0]=k[0];
+		prefix_key[1]=k[1];
+		prefix_keyed=true;
+		prefix_rehash_locked(&prefix_sending);
+		prefix_rehash_locked(&prefix_naming);
+		prefix_rehash_locked(&prefix_activating);
+		__atomic_store_n(&prefix_strong,true,__ATOMIC_RELEASE);
+	}
+	spinlock_unlock(&ipcbus_prefix_lock);
 }
 
 /*
@@ -352,6 +393,7 @@ int ipcbus_sub_create_prefix(ipcbus_conn*conn,file*bus,uint8_t mode,uint8_t kind
 	sub->bus=bus?file_ref(bus):NULL;
 	sub->mode=mode;
 	sub->kind=kind;
+	prefix_key_strengthen();
 	spinlock_lock(&ipcbus_prefix_lock);
 	// a prefix has one activator, in the bucket this one goes in
 	if(mode==IPCBUS_SUB_ACTIVATOR)for(list*l=prefix_bucket(&prefix_activating,prefix,sub->prefix_len)->head;l;l=list_next(l)){
@@ -422,19 +464,22 @@ typedef struct send_target{
 	ipcbus_sub*sub;
 	ipcbus_desc*desc;
 	int error;
+	// more of the same write come to it after this one
+	bool more;
 }send_target;
 
 /*
  * The message as one target gets it: with its cookie, and for one hanging
- * on a prefix, the name it is about; a monitor's copy carries no
- * descriptors.
+ * on a prefix, the name it is about and whether more of one write follow
+ * for it; a monitor's copy carries no descriptors.
  */
-static void target_msg(const ipcbus_msg*msg,const ipcbus_sub*sub,const ipcbus_entry*e,uint32_t how,ipcbus_msg*one){
+static void target_msg(const ipcbus_msg*msg,const send_target*t,const ipcbus_entry*e,ipcbus_msg*one){
+	const ipcbus_sub*sub=t->sub;
 	*one=*msg;
 	one->cookie=sub->cookie;
 	if(sub->mode==IPCBUS_SUB_NAME)return;
 	one->about=e;
-	if(how&IPCBUS_SEND_MORE)one->flags|=IPCBUS_MSGF_MORE;
+	if(t->more)one->flags|=IPCBUS_MSGF_MORE;
 	if(sub->mode!=IPCBUS_SUB_MONITOR)return;
 	one->flags|=IPCBUS_MSGF_MONITOR;
 	one->files=NULL;
@@ -481,19 +526,16 @@ static void lose_all(ipcbus_entry*e,const ipcbus_msg*msg,uint32_t how,ipcbus_sub
 	spinlock_unlock(&e->lock);
 }
 
-int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub*extra){
-	send_target stack[SEND_STACK],*to=stack;
-	file*files[IPCBUS_MAX_FDS];
-	ipcbus_msg msg=*in;
+/*
+ * Who gets msg sent to e as of now, each held, into *to, stack while it
+ * fits, else allocated: how many, with msg stamped as how says; -1 out
+ * of memory, everyone who would have got it told they lost one.
+ */
+static ssize_t send_targets(ipcbus_entry*e,ipcbus_msg*msg,uint32_t how,ipcbus_sub*extra,send_target*stack,send_target**to){
 	const ipcbus_perm*perm;
-	const void*copy=msg.data.kptr;
 	size_t n=0,cap=SEND_STACK;
-	// a kernel sender's message was checked before it got here
-	bool prepared=copy!=NULL;
 	bool prefixes=(how&IPCBUS_SEND_SUBS)&&__atomic_load_n(&prefix_senders,__ATOMIC_RELAXED);
-	int r=0;
-	if(msg.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
-	// who to send to, as of now
+	*to=stack;
 	for(;;){
 		size_t want;
 		spinlock_lock(&e->lock);
@@ -506,35 +548,46 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 		cap=want;
 		if(prefixes)spinlock_unlock(&ipcbus_prefix_lock);
 		spinlock_unlock(&e->lock);
-		if(to!=stack)free(to);
-		if(!(to=zalloc(sizeof(*to)*cap))){
+		if(*to!=stack)free(*to);
+		if(!(*to=zalloc(sizeof(**to)*cap))){
 			// nobody gets it, and everyone who would have hears they lost one
-			lose_all(e,&msg,how,extra,prefixes);
-			return ENOMEM;
+			lose_all(e,msg,how,extra,prefixes);
+			return -1;
 		}
 	}
-	if(how&IPCBUS_SEND_STAMP)msg.seq=++e->seq;
+	if(how&IPCBUS_SEND_STAMP)msg->seq=++e->seq;
 	// read permission as it is now, against the ids each subscriber was made with
 	perm=ipcbus_entry_perm_locked(e);
 	if(how&IPCBUS_SEND_SUBS)for(list*l=e->subs.head;l;l=list_next(l)){
 		ipcbus_sub*sub=container_of(l,ipcbus_sub,enode);
-		if((!msg.to||sub->conn->id==msg.to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ))
-			to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
+		if((!msg->to||sub->conn->id==msg->to)&&ipcbus_perm_allows_locked(perm,&sub->cred,PERM_READ))
+			(*to)[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
 	}
 	if(prefixes){
 		ipcbus_sub*sub;
 		for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)
-			if(sends_to(sub,e,perm,&msg))to[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
+			if(sends_to(sub,e,perm,msg))(*to)[n++]=(send_target){.sub=ipcbus_sub_get(sub)};
 		spinlock_unlock(&ipcbus_prefix_lock);
 	}
-	if(extra)to[n++]=(send_target){.sub=ipcbus_sub_get(extra)};
+	if(extra)(*to)[n++]=(send_target){.sub=ipcbus_sub_get(extra)};
 	spinlock_unlock(&e->lock);
+	return (ssize_t)n;
+}
+
+// msg sent to e's targets, n of them, which it lets go of, and to unless it is stack
+static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,size_t n,send_target*stack){
+	file*files[IPCBUS_MAX_FDS];
+	ipcbus_msg msg=*in;
+	const void*copy=msg.data.kptr;
+	// a kernel sender's message was checked before it got here
+	bool prepared=copy!=NULL;
+	int r=0;
 	// make room in each queue
 	for(size_t i=0;i<n;i++){
 		ipcbus_sub*sub=to[i].sub;
 		ipcbus_conn*conn=sub->conn;
 		ipcbus_msg one;
-		target_msg(&msg,sub,e,how,&one);
+		target_msg(&msg,&to[i],e,&one);
 		spinlock_lock(&conn->lock);
 		if(!sub->dead&&!conn->closed){
 			if(sub->queued>=IPCBUS_SUB_QUEUE_MAX||ipcbus_conn_reserve_locked(conn,&one,&to[i].desc))sub_lose_locked(sub);
@@ -557,7 +610,7 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 		ipcbus_desc*d=to[i].desc;
 		ipcbus_msg one;
 		if(!d)continue;
-		target_msg(&msg,to[i].sub,e,how,&one);
+		target_msg(&msg,&to[i],e,&one);
 		if((to[i].error=ipcbus_conn_fill(conn,d,&one,copy)))r=to[i].error;
 		else if(!prepared){
 			uint8_t*payload=ipcbus_conn_payload(conn,d);
@@ -583,6 +636,49 @@ int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub
 	if(prepared)ipcbus_files_put(files,msg.nfiles);
 	if(to!=stack)free(to);
 	return r;
+}
+
+int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*in,uint32_t how,ipcbus_sub*extra){
+	send_target stack[SEND_STACK],*to;
+	ipcbus_msg msg=*in;
+	ssize_t n;
+	if(msg.data.len>IPCBUS_PAYLOAD_MAX)return EMSGSIZE;
+	if((n=send_targets(e,&msg,how,extra,stack,&to))<0)return ENOMEM;
+	return send_to_targets(e,&msg,to,(size_t)n,stack);
+}
+
+/*
+ * The messages of one write to entries' subscribers, n of them: each
+ * target told more follow while a later one of them comes to it too, so
+ * the last it gets, whichever of them that is, is the one with no
+ * IPCBUS_MSGF_MORE.
+ */
+void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(ipcbus_entry*e,ipcbus_msg*msg)){
+	struct one{
+		send_target stack[SEND_STACK],*to;
+		ssize_t count;
+		ipcbus_msg msg;
+	}*b;
+	// with no memory to see who gets what, each goes alone, saying nothing of more
+	if(!(b=malloc(n*sizeof(*b)))){
+		for(size_t i=0;i<n;i++){
+			ipcbus_msg msg;
+			msg_of(entries[i],&msg);
+			(void)ipcbus_entry_send(entries[i],&msg,IPCBUS_SEND_SUBS,NULL);
+		}
+		return;
+	}
+	for(size_t i=0;i<n;i++){
+		msg_of(entries[i],&b[i].msg);
+		b[i].count=send_targets(entries[i],&b[i].msg,IPCBUS_SEND_SUBS,NULL,b[i].stack,&b[i].to);
+	}
+	for(size_t i=0;i<n;i++)for(ssize_t t=0;t<b[i].count;t++)
+		for(size_t j=i+1;j<n&&!b[i].to[t].more;j++)for(ssize_t u=0;u<b[j].count;u++)if(b[j].to[u].sub==b[i].to[t].sub){
+			b[i].to[t].more=true;
+			break;
+		}
+	for(size_t i=0;i<n;i++)if(b[i].count>=0)(void)send_to_targets(entries[i],&b[i].msg,b[i].to,(size_t)b[i].count,b[i].stack);
+	free(b);
 }
 
 int ipcbus_channel_send(ipcbus_channel*ch,const ipcbus_msg*msg){
@@ -747,7 +843,14 @@ void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload
 		cap=want;
 		spinlock_unlock(&ipcbus_prefix_lock);
 		if(mon!=stack)free(mon);
-		if(!(mon=zalloc(sizeof(*mon)*cap)))return;
+		if(!(mon=zalloc(sizeof(*mon)*cap))){
+			// no memory for the list of them: each that would have seen it hears it lost one
+			spinlock_lock(&ipcbus_prefix_lock);
+			for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)
+				if(sub->mode==IPCBUS_SUB_MONITOR&&ipcbus_policy_may_see(e,&sub->cred))lose_one_locked(sub);
+			spinlock_unlock(&ipcbus_prefix_lock);
+			return;
+		}
 	}
 	for(prefix_walk w=prefix_walk_of(&prefix_sending,e);(sub=prefix_next(&w));)
 		if(sub->mode==IPCBUS_SUB_MONITOR&&ipcbus_policy_may_see(e,&sub->cred))mon[n++]=ipcbus_sub_get(sub);
@@ -756,8 +859,9 @@ void ipcbus_monitor(const ipcbus_entry*e,const ipcbus_msg*msg,const void*payload
 		ipcbus_sub*sub=mon[i];
 		ipcbus_conn*conn=sub->conn;
 		ipcbus_desc*d=NULL;
+		send_target t={.sub=sub};
 		ipcbus_msg one;
-		target_msg(msg,sub,e,0,&one);
+		target_msg(msg,&t,e,&one);
 		one.data=(ipcbus_src){.kptr=payload,.len=msg->data.len};
 		spinlock_lock(&conn->lock);
 		if(!sub->dead&&!conn->closed){

@@ -735,6 +735,8 @@ extern bool ipcbus_path_under(const ipcbus_entry*e,const char*prefix,size_t len)
  * are. Only what is under prefix is looked at, whatever else there is.
  */
 extern size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t cap,size_t*total);
+// SipHash-2-4 of len bytes of data under key, for tables a user can fill with names of their choosing
+extern uint64_t ipcbus_siphash(const uint64_t key[2],const void*data,size_t len);
 /*
  * A new description of an object of e, which takes value, NULL to take it
  * away, counted on charge, NULL for the kernel's: 0, or EDQUOT.
@@ -800,13 +802,16 @@ extern void ipcbus_entry_report_locked(ipcbus_entry*e,uint8_t bit);
 #define IPCBUS_SEND_SUBS  0x1U
 // the message takes the entry's next sequence number
 #define IPCBUS_SEND_STAMP 0x2U
-// more of one write follow: IPCBUS_MSGF_MORE for those that see them all, by prefix
-#define IPCBUS_SEND_MORE  0x4U
 /*
  * Send a message to the entry's subscribers as of now, with SEND_SUBS,
  * and to extra if given. Never waits for a receiver.
  */
 extern int ipcbus_entry_send(ipcbus_entry*e,const ipcbus_msg*msg,uint32_t how,ipcbus_sub*extra);
+/*
+ * The messages of one write to their entries' subscribers, entries[i]'s
+ * made by msg_of, IPCBUS_MSGF_MORE on each but the last a subscriber gets.
+ */
+extern void ipcbus_entry_send_batch(ipcbus_entry*const*entries,size_t n,void(*msg_of)(ipcbus_entry*e,ipcbus_msg*msg));
 
 // property.c
 extern ipcbus_pvalue*ipcbus_pvalue_get(ipcbus_pvalue*v);

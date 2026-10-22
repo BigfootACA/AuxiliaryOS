@@ -137,10 +137,11 @@ static uint64_t rotl(uint64_t x,int b){
 	v2+=v1;v1=rotl(v1,17);v1^=v2;v2=rotl(v2,32); \
 }while(0)
 
-// SipHash-2-4 of in under sip_key, little endian as the CPUs this runs on
-static uint64_t siphash(const uint8_t*in,size_t len){
-	uint64_t v0=UINT64_C(0x736f6d6570736575)^sip_key[0],v1=UINT64_C(0x646f72616e646f6d)^sip_key[1];
-	uint64_t v2=UINT64_C(0x6c7967656e657261)^sip_key[0],v3=UINT64_C(0x7465646279746573)^sip_key[1];
+// SipHash-2-4 of in under key, little endian as the CPUs this runs on
+uint64_t ipcbus_siphash(const uint64_t key[2],const void*data,size_t len){
+	const uint8_t*in=data;
+	uint64_t v0=UINT64_C(0x736f6d6570736575)^key[0],v1=UINT64_C(0x646f72616e646f6d)^key[1];
+	uint64_t v2=UINT64_C(0x6c7967656e657261)^key[0],v3=UINT64_C(0x7465646279746573)^key[1];
 	uint64_t m,b=(uint64_t)len<<56;
 	size_t i=0;
 	for(;i+8<=len;i+=8){
@@ -241,7 +242,7 @@ static uint64_t key_hash(uint8_t kind,const char*key,size_t keylen){
 		sip_key[1]=rotl(timer_read_tick(),29)^UINT64_C(0x9E3779B97F4A7C15);
 		sip_keyed=true;
 	}
-	return siphash((const uint8_t*)key,keylen)^((uint64_t)kind*UINT64_C(0x9E3779B97F4A7C15));
+	return ipcbus_siphash(sip_key,key,keylen)^((uint64_t)kind*UINT64_C(0x9E3779B97F4A7C15));
 }
 
 // every entry put where the key has it now, ipcbus_ns_lock held: nothing allocated
@@ -537,7 +538,17 @@ size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t
 	// nothing is under a path no node is kept for
 	if(names.buckets&&(top=find_dir_locked(prefix,strlen(prefix))))
 		for(ipcbus_entry*x=walk_next(top,top,deep);x;x=walk_next(x,top,deep)){
+			bool live;
 			if(x->kind==IPCBUS_KIND_PATH)continue;
+			/*
+			 * Only names something is at: a name only subscribed to, as anyone
+			 * may make under any path, would else count towards the limit and
+			 * have a listing of what is there refused for good.
+			 */
+			spinlock_lock(&x->lock);
+			live=x->ch||x->m||x->prop;
+			spinlock_unlock(&x->lock);
+			if(!live)continue;
 			// no further than a list may go, the lock held for no longer than that walk
 			if(all==IPCBUS_LIST_MAX){
 				all++;

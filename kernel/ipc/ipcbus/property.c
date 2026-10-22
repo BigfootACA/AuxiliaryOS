@@ -212,6 +212,8 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	if(e->prop&&e->prop->orphaned&&!conn){
 		dropped=e->prop;
 		e->prop=NULL;
+		// gone, as watchers hear, before the kernel's own comes up in its place
+		ipcbus_entry_changed_locked(e,false);
 	}
 	if(e->prop&&e->prop->orphaned){
 		ipcbus_property*old=e->prop;
@@ -227,14 +229,15 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 		// weighed while nothing can write it over and free what is weighed
 		kept=ipcbus_value_weight(prop->value)+ipcbus_value_weight(prop->desc);
 		spinlock_unlock(&e->lock);
-		mutex_unlock(&e->wlock);
 		/*
 		 * What it keeps now is the old one's, counted on the new owner instead
 		 * of the value it came with; past its room it is kept all the same,
-		 * as taking a property over is not refused for it.
+		 * as taking a property over is not refused for it. Under wlock still,
+		 * so no write counts its value against what is not counted yet.
 		 */
 		ipcbus_charge_shrink(&prop->charged,ipcbus_value_weight(value));
 		(void)ipcbus_charge_grow(&prop->charged,kept);
+		mutex_unlock(&e->wlock);
 		ipcbus_pvalue_put(value);
 		ipcbus_property_put(old);
 		prop->bus=bus?file_ref(bus):NULL;
@@ -400,6 +403,11 @@ static void unlock_all(ipcbus_entry**entries,size_t locked){
 	while(locked)mutex_unlock(&entries[--locked]->wlock);
 }
 
+// the value e's property has, as the message telling of it; its wlock held, which keeps it
+static void value_msg(ipcbus_entry*e,ipcbus_msg*msg){
+	ipcbus_pvalue_msg(e->prop->value,msg);
+}
+
 int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size_t n){
 	ipcbus_entry*entries[IPCBUS_PROP_MANY_MAX];
 	void*along[IPCBUS_PROP_MANY_MAX];
@@ -425,6 +433,13 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size
 		if(entries[i]->prop!=which[i]||which[i]->orphaned)r=ENOENT;
 		spinlock_unlock(&entries[i]->lock);
 	}
+	/*
+	 * Each new value counted on its owner's user before any goes in, as a
+	 * single write counts it: one past the room fails them all, those
+	 * counted given back.
+	 */
+	for(size_t i=0;i<n&&!r;i++)if((r=ipcbus_charge_grow(&which[i]->charged,ipcbus_value_weight(along[i]))))
+		while(i--)ipcbus_charge_shrink(&which[i]->charged,ipcbus_value_weight(along[i]));
 	for(size_t i=0;i<n&&!r;i++){
 		ipcbus_entry*e=entries[i];
 		ipcbus_pvalue*value=along[i];
@@ -434,12 +449,9 @@ int ipcbus_property_write_many(ipcbus_property**props,ipcbus_pvalue**values,size
 		along[i]=e->prop->value;
 		e->prop->value=value;
 		spinlock_unlock(&e->lock);
+		ipcbus_charge_shrink(&which[i]->charged,ipcbus_value_weight(along[i]));
 	}
-	for(size_t i=0;i<n&&!r;i++){
-		ipcbus_msg msg;
-		ipcbus_pvalue_msg(entries[i]->prop->value,&msg);
-		(void)ipcbus_entry_send(entries[i],&msg,IPCBUS_SEND_SUBS|(i+1<n?IPCBUS_SEND_MORE:0),NULL);
-	}
+	if(!r)ipcbus_entry_send_batch(entries,n,value_msg);
 	unlock_all(entries,locked);
 	// the old values, or the new ones none of which went in
 	for(size_t i=0;i<n;i++)ipcbus_pvalue_put(r?values[i]:along[i]);

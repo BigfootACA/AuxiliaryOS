@@ -892,6 +892,43 @@ static void test_oneway(int bus){
 	}
 }
 
+// the flags of the last change each of two prefix watchers heard
+static uint32_t batch_flags[2];
+static unsigned batch_heard[2];
+
+static void on_batch(int b,int sub,const ipcbus_message*msg,void*ud){
+	unsigned which=(unsigned)(uintptr_t)ud;
+	(void)b;(void)sub;
+	if(msg->type!=IPCBUS_MSG_CHANGED)return;
+	batch_flags[which]=msg->flags;
+	batch_heard[which]++;
+}
+
+/*
+ * One write to properties under two prefixes: each watcher hears the end
+ * of it, its last change with no IPCBUS_MSGF_MORE, whichever property of
+ * the write comes last to it.
+ */
+static void test_property_batch_ends(int bus){
+	int watcher=ipcbus_create(),props[2];
+	ipcbus_value*v[2]={ipcbus_value_int(1),ipcbus_value_int(2)};
+	props[0]=ipcbus_create_property(bus,PATH "/batch/a","X",0,NULL,NULL,NULL);
+	props[1]=ipcbus_create_property(bus,PATH "/batch/b","Y",0,NULL,NULL,NULL);
+	batch_heard[0]=batch_heard[1]=0;
+	check(watcher>=0&&props[0]>=0&&props[1]>=0&&
+		ipcbus_watch_properties(watcher,PATH "/batch/a",on_batch,(void*)0)>=0&&
+		ipcbus_watch_properties(watcher,PATH "/batch/b",on_batch,(void*)1)>=0&&
+		!ipcbus_property_set_many(props,(const ipcbus_value*const*)v,2),"one write to properties under two prefixes, each watched");
+	for(uint64_t end=ms()+2000;(batch_heard[0]<1||batch_heard[1]<1)&&ms()<end;)ipcbus_poll(watcher,100);
+	check(batch_heard[0]>=1&&batch_heard[1]>=1&&!(batch_flags[0]&IPCBUS_MSGF_MORE)&&!(batch_flags[1]&IPCBUS_MSGF_MORE),
+		"each watcher hears the write end, more following neither");
+	ipcbus_value_free(v[0]);
+	ipcbus_value_free(v[1]);
+	ipcbus_close(props[0]);
+	ipcbus_close(props[1]);
+	ipcbus_destroy(watcher);
+}
+
 static void test_property_many(int bus){
 	ipcbus_value*v[2]={ipcbus_value_int(3),ipcbus_value_string("three")};
 	int props[2]={
@@ -2231,6 +2268,7 @@ void test_ipcbus(void){
 	if(ready)test_errors(bus);
 	if(ready)test_oneway(bus);
 	test_property_many(bus);
+	test_property_batch_ends(bus);
 	test_policy(bus);
 	test_policy_queue(bus);
 	test_busctl(bus);
