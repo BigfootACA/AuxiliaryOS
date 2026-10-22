@@ -29,6 +29,7 @@ target-user-gui += $(O)/user/gui/terminal.c.o
 target-user-gui += $(O)/user/gui/terminal-parser.c.o
 target-user-gui += $(O)/user/gui/terminal-render.c.o
 target-user-gui += $(O)/user/gui/window-client.c.o
+target-user-gui += $(O)/user/gui/bus.c.o
 target-user-gui += $(O)/user/gui/shell-prefs.c.o
 target-user-gui += $(O)/user/gui/i18n.c.o
 target-user-gui += $(O)/user/gui/i18n-catalog.c.o
@@ -56,6 +57,7 @@ target-user-gui-lvgl += $(O)/user/gui/lvgl-material-widgets.c.o
 target-user-gui-lvgl += $(O)/user/gui/utf8.c.o
 target-user-gui-lvgl += $(O)/user/gui/accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/window-client.c.o
+target-user-gui-lvgl += $(O)/user/gui/bus.c.o
 target-user-gui-lvgl += $(O)/user/gui/geometry.c.o
 target-user-gui-lvgl += $(O)/user/gui/scroll-input.c.o
 # The model of a list's scroll and an edited line, for front ends that keep

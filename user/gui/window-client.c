@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include<gui/window-client.h>
+#include<gui/bus.h>
 #include<gui/style.h>
 #include<errno.h>
 #include<fcntl.h>
@@ -10,6 +11,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<time.h>
 #include<unistd.h>
 #include<sys/ioctl.h>
 #include<sys/mman.h>
@@ -48,17 +50,36 @@ static ssize_t gui_window_system_read(
 	return read(fd,buffer,length);
 }
 
+static uint64_t gui_window_now_ms(void){
+	struct timespec now;
+	clock_gettime(CLOCK_MONOTONIC,&now);
+	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+}
+
+/*
+ * Waits for the window, serving the process's bus meanwhile: what arrives on
+ * it is dispatched, and its calls that run out of time fail, then the wait
+ * goes on for whatever time is left.
+ */
 static int gui_window_system_wait(void*opaque,int fd,int timeout_ms){
-	struct pollfd ready={.fd=fd,.events=POLLIN};
-	int result;
+	uint64_t deadline=timeout_ms>0?gui_window_now_ms()+(uint64_t)timeout_ms:0;
 	(void)opaque;
-	result=poll(&ready,1,timeout_ms);
-	if(result<=0)return result;
-	if(ready.revents&POLLNVAL){errno=EBADF;return -1;}
-	if(ready.revents&POLLIN)return 1;
-	if(ready.revents&POLLHUP){errno=EPIPE;return -1;}
-	if(ready.revents&POLLERR){errno=EIO;return -1;}
-	return 0;
+	for(;;){
+		struct pollfd ready[2]={{.fd=fd,.events=POLLIN},{.fd=gui_bus_current(),.events=POLLIN}};
+		int left=timeout_ms,result;
+		if(timeout_ms>0){
+			uint64_t now=gui_window_now_ms();
+			left=now>=deadline?0:(int)(deadline-now);
+		}
+		result=poll(ready,2,gui_bus_wait_limit(left));
+		if(result<0)return result;
+		if(ready[1].fd>=0)(void)gui_bus_dispatch();
+		if(ready[0].revents&POLLNVAL){errno=EBADF;return -1;}
+		if(ready[0].revents&POLLIN)return 1;
+		if(ready[0].revents&POLLHUP){errno=EPIPE;return -1;}
+		if(ready[0].revents&POLLERR){errno=EIO;return -1;}
+		if(!left)return 0;
+	}
 }
 
 static const gui_window_client_ops gui_window_default_ops={
