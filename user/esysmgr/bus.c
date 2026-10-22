@@ -591,6 +591,22 @@ void bus_on_dhcp(bus_dhcp_fn fn){
 		mgr_log(LOG_WARN,"cannot hear of DHCP leases: %s",strerror(errno));
 }
 
+bool bus_dhcp_bound(const char*interface){
+	ipcbus_result res={0};
+	bool bound=false;
+	if(bus<0||ipcbus_call_method(bus,"/kernel/network","DhcpStatus",NULL,&res)<0)return false;
+	if(res.status>=0)for(size_t i=0,n=ipcbus_view_count(res.value);i<n&&!bound;i++){
+		ipcbus_view c=ipcbus_view_at(res.value,i);
+		const char*name=ipcbus_view_string(ipcbus_view_get(c,"interface"),NULL);
+		const char*state=ipcbus_view_string(ipcbus_view_get(c,"state"),NULL);
+		// renewing and rebinding still hold the lease
+		bound=name&&state&&!strcmp(name,interface)&&
+			(!strcmp(state,"bound")||!strcmp(state,"renewing")||!strcmp(state,"rebinding"));
+	}
+	ipcbus_result_release(bus,&res);
+	return bound;
+}
+
 int bus_init(void){
 	int e;
 	if(bus>=0)return 0;

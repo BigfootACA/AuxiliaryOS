@@ -436,13 +436,23 @@ bool net_matches(const char*pattern,const char*name){
 	return *pattern==*name&&net_matches(pattern+1,name+1);
 }
 
+// another network than u has DHCP on name: the lease is that one's too
+static bool dhcp_shared(unit*u,const char*name){
+	for(list*l=units.head;l;l=list_next(l)){
+		unit*o=container_of(l,unit,node);
+		net*n;
+		if(o!=u&&o->type==UNIT_NETWORK&&(n=NET(o))&&n->dhcp&&strv_has(n->applied,name))return true;
+	}
+	return false;
+}
+
 // what it set up on name taken away, as far as it can be
 static void undo(unit*u,const char*name){
 	net*n=NET(u);
 	int r;
 	for(size_t i=n->nroutes;i--;)(void)route_set(name,&n->routes[i],false);
 	for(size_t i=n->naddresses;i--;)(void)address_set(name,&n->addresses[i],false);
-	if(n->dhcp&&(r=bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name)))
+	if(n->dhcp&&!dhcp_shared(u,name)&&(r=bus_kernel_call(KERNEL_NETWORK,"DhcpStop","interface",name)))
 		mgr_log(LOG_WARN,"%s: %s: cannot stop DHCP: %s",u->name,name,strerror(r));
 }
 
@@ -479,15 +489,20 @@ static void undo_all(unit*u){
 
 // a lease came for a network that waits for one
 static void on_dhcp(const char*interface,const char*state){
+	bool again=true;
 	if(strcmp(state,"bound"))return;
-	for(list*l=units.head;l;l=list_next(l)){
-		unit*u=container_of(l,unit,node);
-		net*n;
-		if(u->type!=UNIT_NETWORK||!(n=NET(u))||!n->waiting||u->status!=STAT_STARTING||!strv_has(n->applied,interface))continue;
-		n->waiting=false;
-		unit_set_active(u,STAT_RUNNING);
-		// it may have gone with the dispatch that followed
-		return;
+	// each that waits on it; the list may change with the dispatch that follows each, so looked at again
+	while(again){
+		again=false;
+		for(list*l=units.head;l;l=list_next(l)){
+			unit*u=container_of(l,unit,node);
+			net*n;
+			if(u->type!=UNIT_NETWORK||!(n=NET(u))||!n->waiting||u->status!=STAT_STARTING||!strv_has(n->applied,interface))continue;
+			n->waiting=false;
+			unit_set_active(u,STAT_RUNNING);
+			again=true;
+			break;
+		}
 	}
 }
 
@@ -504,6 +519,8 @@ static int net_start(unit*u){
 		if_freenameindex(names);
 		return ENOMEM;
 	}
+	// heard before DHCP is asked for, so a lease that comes at once is not missed
+	if(n->dhcp_wait)bus_on_dhcp(on_dhcp);
 	for(struct if_nameindex*i=names;i->if_index&&!r;i++){
 		if(pattern?!net_matches(n->interface,i->if_name):strcmp(n->interface,i->if_name))continue;
 		// noted first, so a half set up interface is undone too
@@ -520,10 +537,14 @@ static int net_start(unit*u){
 		return r;
 	}
 	if(n->dhcp_wait&&n->applied[0]){
-		n->waiting=true;
-		bus_on_dhcp(on_dhcp);
-		resolv_write();
-		return 0;
+		// one that holds a lease already is not told of it again
+		bool bound=false;
+		for(size_t i=0;n->applied[i]&&!bound;i++)bound=bus_dhcp_bound(n->applied[i]);
+		if(!bound){
+			n->waiting=true;
+			resolv_write();
+			return 0;
+		}
 	}
 	unit_set_active(u,STAT_RUNNING);
 	resolv_write();

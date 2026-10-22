@@ -389,6 +389,8 @@ extern int bus_kernel_call_with(const char*path,const char*method,const struct i
 // the kernel's DHCP leases coming and going, to fn from now on
 typedef void(*bus_dhcp_fn)(const char*interface,const char*state);
 extern void bus_on_dhcp(bus_dhcp_fn fn);
+// the kernel holds a DHCP lease on interface now
+extern bool bus_dhcp_bound(const char*interface);
 
 // cgroup.c: a unit's control group and what is in it
 typedef struct cgroup_watch cgroup_watch;

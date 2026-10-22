@@ -582,6 +582,11 @@ static void test_networks(void){
 	resolv=read_file("/etc/resolv.conf");
 	check(!resolv||!strstr(resolv,"192.0.2.53"),"and its name server");
 	free(resolv);
+	check(!call("Start","test-net-lease")&&reaches("test-net-lease","running",2000),
+		"one that waits for a lease is running at once on an interface that holds one");
+	check(!call("Stop","test-net-lease")&&reaches("test-net-lease","stopped",2000),"stopped");
+	check(field_is("network-dhcp","status","running")&&has_address("eth0","10.0.2.15"),
+		"and the lease the other network shares stays");
 }
 
 // an interface's MTU and MAC, aa:bb:cc:dd:ee:ff; false when there is no such interface
