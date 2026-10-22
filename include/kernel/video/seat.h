@@ -91,6 +91,8 @@ extern int window_seat_refresh(window_seat*seat);
 extern int window_seat_set_keyboard_focus(window_seat*seat,window*win);
 extern int window_seat_clear_keyboard_focus(window_seat*seat);
 extern int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed);
+/* TOUCH_CANCEL for every touch on win, whose rest then goes nowhere. */
+extern int window_seat_cancel_touches(window_seat*seat,window*win);
 extern int window_seat_set_pointer_position(window_seat*seat,int64_t x,int64_t y);
 /* A routed source must remain alive until window_seat_remove_input(). */
 extern int window_seat_route_input(

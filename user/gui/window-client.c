@@ -1721,6 +1721,12 @@ int gui_window_client_manager_inject_key(
 	return gui_window_manager_act(client,&args);
 }
 
+int gui_window_client_manager_cancel_touches(gui_window_client*client,uint32_t window_id,uint64_t cookie){
+	ipcbus_writer args;
+	if(gui_window_manager_action(client,&args,"cancelTouches",window_id,cookie)<0)return -1;
+	return gui_window_manager_act(client,&args);
+}
+
 /* --------------------------------------------------- accessibility */
 
 static int gui_window_client_require_accessibility(gui_window_client*client){

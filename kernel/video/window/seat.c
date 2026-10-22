@@ -435,6 +435,36 @@ int window_seat_clear_keyboard_focus(window_seat*seat){
 	return window_seat_set_keyboard_focus(seat,NULL);
 }
 
+/*
+ * Takes the touches now on win away from it: each gets TOUCH_CANCEL, and the
+ * rest of it goes nowhere until the finger lifts. The manager does this to a
+ * swipe it recognises as its own, such as a Back swipe in from an edge.
+ */
+int window_seat_cancel_touches(window_seat*seat,window*win){
+	window_compositor*compositor=seat?seat->compositor:NULL;
+	window_seat_batch batch={.seat=seat};
+	uintn_t flags;
+	int r=0;
+	if(unlikely(!compositor||!win))RET(EINVAL);
+	flags=spinlock_lock_irqsave(&compositor->lock);
+	if(unlikely(!window_seat_valid_locked(seat)||seat->stopping))r=ENODEV;
+	else if(!window_valid_locked(win,compositor))r=ENOENT;
+	else for(size_t source_index=0;source_index<seat->source_capacity;source_index++){
+		window_seat_source*current=&seat->sources[source_index];
+		if(!current->used)continue;
+		for(unsigned slot=0;slot<ARRAY_SIZE(current->touches);slot++){
+			window_seat_touch*touch=&current->touches[slot];
+			if(touch->delivered&&touch->target_id==win->id)
+				window_seat_cancel_touch_locked(seat,current,slot,NULL,&batch);
+		}
+	}
+	window_seat_batch_arm_locked(seat,&batch);
+	spinlock_unlock_irqrestore(&compositor->lock,flags);
+	window_seat_dispatch(seat,&batch);
+	if(!r&&batch.overflow)r=EOVERFLOW;
+	return r;
+}
+
 int window_seat_inject_key(window_seat*seat,uint32_t keycode,bool pressed){
 	window_compositor*compositor=seat?seat->compositor:NULL;
 	window_seat_batch batch={.seat=seat};

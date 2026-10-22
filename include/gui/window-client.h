@@ -469,6 +469,8 @@ extern int gui_window_client_manager_inject_key(
 	gui_window_client*client,uint32_t window_id,uint32_t keycode,bool pressed,
 	uint64_t cookie
 );
+/* Cancels the touches on a window, which then sees nothing more of them: a swipe the manager takes for itself. */
+extern int gui_window_client_manager_cancel_touches(gui_window_client*client,uint32_t window_id,uint64_t cookie);
 extern int gui_window_client_accessibility_set(
 	gui_window_client*client,const gui_accessibility_tree*tree,uint64_t*generation
 );

@@ -376,6 +376,10 @@ static int window_manager_perform(window_request*request,window_client*target,co
 		if(!target->device||!target->device->seat)RET(ENODEV);
 		return window_seat_inject_key(target->device->seat,value,flag);
 	}
+	if(!strcmp(action,"cancelTouches")){
+		if(!target->device||!target->device->seat)RET(ENODEV);
+		return window_seat_cancel_touches(target->device->seat,target->win);
+	}
 	if(!strcmp(action,"setBorder")){
 		if((r=window_arg_require(window_arg_u32(request,"width",&width)))||
 			(r=window_arg_require(window_arg_u32(request,"argb",&value))))return r;
