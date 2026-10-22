@@ -1,0 +1,305 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+/*
+ * Links made in software
+ *
+ * On IPCBUS at /kernel/network, root's to change, anyone's to look at:
+ *
+ *   LinkCreate {kind, name, ...}   dummy: nothing more; veth: peer, the
+ *                                  other end's name; vlan: parent, the
+ *                                  interface it is tagged on, and id,
+ *                                  1-4094; a random MAC each but a vlan,
+ *                                  which has its parent's; made down
+ *   LinkDelete {name}              one made so, a veth's other end, and
+ *                                  the vlans made on either
+ *   LinkList                       [{name, kind, peer, parent, id}] each
+ *                                  made so
+ *
+ * There is no netlink: this is how they are made, and ioctls set them up
+ * as any other interface once they are there.
+ */
+#define TAG "link"
+#include<stdio.h>
+#include<kernel/crypt/hwrng.h>
+#include<kernel/ipc/ipcbus.h>
+#include<kernel/task/sync.h>
+#include<kernel/task/task.h>
+#include<kernel/time/timer.h>
+#include<kernel/core/sections.h>
+#include<kernel/core/initdata.h>
+#include"link-private.h"
+
+#define LINK_BUS_PATH "/kernel/network"
+// links made at most, against anyone filling the kernel with them
+#define LINKS_MAX 256
+
+static const char*const kind_names[LINK_KINDS]={
+	[LINK_DUMMY]="dummy",[LINK_VETH]="veth",[LINK_VLAN]="vlan",
+};
+
+spinlock link_peer_lock=spinlock_initiator;
+
+// what was made here, held, under links_lock, which making and taking apart sleep under
+typedef struct made{
+	struct made*next;
+	net_device*dev;
+}made;
+
+static mutex links_lock=mutex_initiator("links");
+static made*links;
+static size_t nlinks;
+
+void link_random_address(uint8_t address[ETH_ALEN]){
+	static uint64_t mix=0x9e3779b97f4a7c15ULL;
+	if(hwrng_read_random(address,ETH_ALEN,true)){
+		// no generator yet: the clock, stirred, is unlikely to give two the same
+		uint64_t v=(mix+=timer_read_tick())*0xbf58476d1ce4e5b9ULL;
+		memcpy(address,&v,ETH_ALEN);
+	}
+	// one host's own, not a group's
+	address[0]=(uint8_t)((address[0]&0xfe)|0x02);
+}
+
+net_device*link_alloc(link_kind kind,const char*name,const net_device_ops*ops){
+	uint8_t address[ETH_ALEN];
+	net_device*dev=netdev_alloc(sizeof(link_priv),name,ops);
+	if(!dev)return NULL;
+	link_of(dev)->kind=kind;
+	dev->type=ARPHRD_ETHER;
+	dev->flags=NETDEV_F_BROADCAST|NETDEV_F_MULTICAST;
+	dev->mtu=ETH_DATA_LEN;
+	link_random_address(address);
+	if(netdev_set_address(dev,address,sizeof(address))){
+		netdev_put(dev);
+		errno=EINVAL;
+		return NULL;
+	}
+	return dev;
+}
+
+// registered and noted as made here, holding dev's reference; 0 or an errno
+static int keep_locked(net_device*dev){
+	made*m=zalloc(sizeof(*m));
+	int r;
+	if(!m)return ENOMEM;
+	if((r=netdev_register(dev))){
+		free(m);
+		return r;
+	}
+	m->dev=dev;
+	m->next=links;
+	links=m;
+	nlinks++;
+	return 0;
+}
+
+// unregistered and let go of; the caller has taken it off links
+static void drop(net_device*dev){
+	int r;
+	// a stop that fails leaves it registered, which is tried again
+	for(int tries=0;(r=netdev_unregister(dev))&&tries<8;tries++)task_yield();
+	if(r)log_warn("%s: cannot be taken apart: %s",dev->name,strerror(r));
+	netdev_put(dev);
+}
+
+// a vlan made here on lower, its name in name; false when there is none
+static bool vlan_on_locked(net_device*lower,char name[NETDEV_NAME_LEN]){
+	for(made*m=links;m;m=m->next){
+		net_device*on;
+		if(link_of(m->dev)->kind!=LINK_VLAN||!(on=link_vlan_lower(m->dev)))continue;
+		netdev_put(on);
+		if(on==lower){
+			memcpy(name,m->dev->name,NETDEV_NAME_LEN);
+			return true;
+		}
+	}
+	return false;
+}
+
+static int unlink_locked(const char*name){
+	made**at,*m;
+	net_device*peer,*back=NULL;
+	char upper[NETDEV_NAME_LEN];
+	for(at=&links;*at&&strcmp((*at)->dev->name,name);at=&(*at)->next);
+	if(!(m=*at))return ENOENT;
+	// the vlans on it go first, and the list with them
+	if(vlan_on_locked(m->dev,upper)){
+		do (void)unlink_locked(upper);
+		while(vlan_on_locked(m->dev,upper));
+		for(at=&links;*at!=m;at=&(*at)->next);
+	}
+	*at=m->next;
+	nlinks--;
+	spinlock_lock(&link_peer_lock);
+	peer=link_of(m->dev)->peer;
+	link_of(m->dev)->peer=NULL;
+	if(peer){
+		back=link_of(peer)->peer;
+		link_of(peer)->peer=NULL;
+	}
+	spinlock_unlock(&link_peer_lock);
+	// the other end's hold on this one
+	if(back)netdev_put(back);
+	// nothing more comes in for it from below
+	if(link_of(m->dev)->kind==LINK_VLAN)link_vlan_detach(m->dev);
+	drop(m->dev);
+	free(m);
+	// a veth's other end goes with it, and the reference each end held of the other
+	if(peer){
+		char other[NETDEV_NAME_LEN];
+		memcpy(other,peer->name,sizeof(other));
+		netdev_put(peer);
+		(void)unlink_locked(other);
+	}
+	return 0;
+}
+
+static bool name_ok(const char*name){
+	net_device*dev;
+	if(!name||!*name||strlen(name)>=NETDEV_NAME_LEN||strchr(name,'/')||strchr(name,' '))return false;
+	if((dev=netdev_get_by_name(name))){
+		netdev_put(dev);
+		return false;
+	}
+	return true;
+}
+
+static int create(ipcbus_view request){
+	const char*kind=ipcbus_view_string(ipcbus_view_get(request,"kind"),NULL);
+	const char*name=ipcbus_view_string(ipcbus_view_get(request,"name"),NULL);
+	const char*peer_name=ipcbus_view_string(ipcbus_view_get(request,"peer"),NULL);
+	net_device*dev=NULL,*peer=NULL;
+	int r=0;
+	if(!kind||!name)return EINVAL;
+	if(!name_ok(name))return EEXIST;
+	if(nlinks>=LINKS_MAX)return ENOSPC;
+	if(!strcmp(kind,kind_names[LINK_DUMMY])){
+		if(!(dev=link_alloc(LINK_DUMMY,name,&link_dummy_ops)))return errno?:ENOMEM;
+		if((r=keep_locked(dev)))netdev_put(dev);
+		return r;
+	}
+	if(!strcmp(kind,kind_names[LINK_VLAN])){
+		const char*parent=ipcbus_view_string(ipcbus_view_get(request,"parent"),NULL);
+		net_device*lower;
+		int64_t id=0;
+		if(!parent||!ipcbus_view_int(ipcbus_view_get(request,"id"),&id)||id<1||id>4094)return EINVAL;
+		if(!(lower=netdev_get_by_name(parent)))return ENODEV;
+		if(!(dev=link_alloc(LINK_VLAN,name,&link_vlan_ops)))r=errno?:ENOMEM;
+		else if(!(r=link_vlan_attach(dev,lower,(uint16_t)id))&&(r=keep_locked(dev)))link_vlan_detach(dev);
+		if(r&&dev)netdev_put(dev);
+		netdev_put(lower);
+		return r;
+	}
+	if(strcmp(kind,kind_names[LINK_VETH]))return EPROTONOSUPPORT;
+	if(!peer_name||!strcmp(peer_name,name)||!name_ok(peer_name))return EINVAL;
+	if(!(dev=link_alloc(LINK_VETH,name,&link_veth_ops))||!(peer=link_alloc(LINK_VETH,peer_name,&link_veth_ops))){
+		if(dev)netdev_put(dev);
+		return ENOMEM;
+	}
+	// each end holds the other, let go of when they are taken apart
+	link_of(dev)->peer=netdev_get(peer);
+	link_of(peer)->peer=netdev_get(dev);
+	if((r=keep_locked(dev))){
+		netdev_put(link_of(dev)->peer);
+		netdev_put(link_of(peer)->peer);
+		netdev_put(dev);
+		netdev_put(peer);
+		return r;
+	}
+	if((r=keep_locked(peer))){
+		// the one end made goes, and with it its hold on the other
+		link_of(peer)->peer=NULL;
+		netdev_put(dev);
+		(void)unlink_locked(name);
+		netdev_put(peer);
+		return r;
+	}
+	return 0;
+}
+
+static ipcbus_view request_map(ipcbus_kcall*call){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	return ipcbus_view_type(request)==IPCBUS_TYPE_MAP?request:(ipcbus_view){0};
+}
+
+static int create_call(ipcbus_kcall*call,void*priv){
+	int r;
+	(void)priv;
+	if((r=mutex_lock(&links_lock)))return -r;
+	r=create(request_map(call));
+	mutex_unlock(&links_lock);
+	return -r;
+}
+
+static int delete_call(ipcbus_kcall*call,void*priv){
+	const char*name=ipcbus_view_string(ipcbus_view_get(request_map(call),"name"),NULL);
+	int r;
+	(void)priv;
+	if(!name)return -EINVAL;
+	if((r=mutex_lock(&links_lock)))return -r;
+	r=unlink_locked(name);
+	mutex_unlock(&links_lock);
+	return -r;
+}
+
+static int list_call(ipcbus_kcall*call,void*priv){
+	ipcbus_writer w;
+	const void*data;
+	size_t len,n=0;
+	int r;
+	(void)priv;
+	if((r=mutex_lock(&links_lock)))return -r;
+	ipcbus_writer_init(&w,NULL,0);
+	ipcbus_write_array_begin(&w);
+	for(made*m=links;m;m=m->next,n++){
+		link_priv*p=link_of(m->dev);
+		ipcbus_write_map_begin(&w);
+		ipcbus_write_key(&w,"name");
+		ipcbus_write_string(&w,m->dev->name);
+		ipcbus_write_key(&w,"kind");
+		ipcbus_write_string(&w,kind_names[p->kind]);
+		spinlock_lock(&link_peer_lock);
+		if(p->peer){
+			char peer[NETDEV_NAME_LEN];
+			memcpy(peer,p->peer->name,sizeof(peer));
+			spinlock_unlock(&link_peer_lock);
+			ipcbus_write_key(&w,"peer");
+			ipcbus_write_string(&w,peer);
+		}else spinlock_unlock(&link_peer_lock);
+		if(p->kind==LINK_VLAN){
+			net_device*lower=link_vlan_lower(m->dev);
+			if(lower){
+				ipcbus_write_key(&w,"parent");
+				ipcbus_write_string(&w,lower->name);
+				netdev_put(lower);
+			}
+			ipcbus_write_key(&w,"id");
+			ipcbus_write_int(&w,p->vid);
+		}
+		ipcbus_write_map_end(&w);
+	}
+	mutex_unlock(&links_lock);
+	ipcbus_write_array_end(&w);
+	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=ipcbus_kcall_reply(call,data,len);
+	ipcbus_writer_fini(&w);
+	return r?-r:(int)n;
+}
+
+static void link_bus_init(void){
+	static const struct{
+		const char*name;
+		ipcbus_kmethod_fn fn;
+		bool root;
+	}methods[]={
+		{"LinkCreate",create_call,true},
+		{"LinkDelete",delete_call,true},
+		{"LinkList",list_call,false},
+	};
+	for(size_t i=0;i<sizeof(methods)/sizeof(*methods);i++){
+		ipcbus_kmethod*m;
+		int r;
+		if((r=ipcbus_kmethod_create(LINK_BUS_PATH,methods[i].name,methods[i].fn,NULL,&m))||
+			(methods[i].root&&(r=ipcbus_kmethod_set_perm(m,0,0,0700,NULL,0))))
+			log_error("register %s %s failed: %s",LINK_BUS_PATH,methods[i].name,strerror(r));
+	}
+}
+REGISTER_TASK_INIT(link_bus_init);

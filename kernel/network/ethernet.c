@@ -104,6 +104,26 @@ int ethernet_receive_info(
 	CHKRET(netdev_get_info(dev,&info));
 	if(unlikely(info.type!=ARPHRD_ETHER||info.addr_len!=ETH_ALEN))RET(EAFNOSUPPORT);
 	if(unlikely(!ethernet_address_valid(header->source)))RET(EPROTO);
+	/*
+	 * Tagged for a vlan made on this interface: that one's, untagged.
+	 * Tagged for none, it is this one's as it was, its tags passed over.
+	 */
+	if(ntohs(header->protocol)==ETH_P_8021Q&&length>=ETH_HLEN+sizeof(ethernet_vlan_header)){
+		const ethernet_vlan_header*tag=(const ethernet_vlan_header*)((const uint8_t*)frame+ETH_HLEN);
+		net_device*upper=ethernet_vlan_device(dev,ntohs(tag->tci)&0x0fff);
+		if(upper){
+			uint8_t*inner=malloc(length-sizeof(*tag));
+			int r=ENOMEM;
+			if(inner){
+				memcpy(inner,frame,2*ETH_ALEN);
+				memcpy(inner+2*ETH_ALEN,(const uint8_t*)frame+ETH_HLEN+2,length-ETH_HLEN-2);
+				r=ethernet_receive_info(upper,inner,length-sizeof(*tag),metadata);
+				free(inner);
+			}
+			netdev_put(upper);
+			return r;
+		}
+	}
 	accepted=has_bit(info.flags,NETDEV_F_PROMISC)||
 		!memcmp(header->destination,info.dev_addr,ETH_ALEN)||
 		ethernet_address_broadcast(header->destination)||

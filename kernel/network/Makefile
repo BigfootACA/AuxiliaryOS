@@ -11,6 +11,7 @@ include $(TOPDIR)/kernel/network/tcp/Makefile
 target-kernel-network += $(O)/kernel/network/inet_ioctl.c.o
 include $(TOPDIR)/kernel/network/arp/Makefile
 include $(TOPDIR)/kernel/network/dhcp/Makefile
+include $(TOPDIR)/kernel/network/link/Makefile
 include $(TOPDIR)/kernel/network/unix/Makefile
 include $(TOPDIR)/kernel/network/vsock/Makefile
 include $(TOPDIR)/kernel/network/can/Makefile

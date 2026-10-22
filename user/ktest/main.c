@@ -281,6 +281,7 @@ void ktest_check(bool ok,const char*what){
 	check(ok,what);
 }
 extern void test_ipcbus(void);
+extern void test_links(void);
 extern void test_threads(void);
 extern void test_creds(void);
 extern void test_fsperm(void);
@@ -10581,6 +10582,7 @@ int main(int argc,char**argv){
 	test_epoll_large_and_fair();
 	test_poll_signal_masks();
 	test_ipcbus();
+	test_links();
 	test_mmap_file();
 	test_dynamic_link();
 	test_fork();
