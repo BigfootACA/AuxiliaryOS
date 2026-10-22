@@ -24,11 +24,20 @@ struct ktimer{
 
 #define ktimer_initiator(_fn) (ktimer){.fn=(_fn)}
 
-// kernel/task/ktimer.c: run fn once due has passed, instead of when it was armed for
+/*
+ * kernel/task/ktimer.c: run fn once due has passed, instead of when it was
+ * armed for. It may be called from an interrupt handler.
+ */
 extern void ktimer_arm(ktimer*timer,uint64_t due);
 /*
+ * Take it off without waiting for a function already running: whether it
+ * was armed. It may be called from an interrupt handler.
+ */
+extern bool ktimer_disarm(ktimer*timer);
+/*
  * Disarm it, and return once its function is not running any more: after
- * this the timer and what its function uses may go.
+ * this the timer and what its function uses may go. Its own function may
+ * cancel it, which then does not wait for itself.
  */
 extern void ktimer_cancel(ktimer*timer);
 

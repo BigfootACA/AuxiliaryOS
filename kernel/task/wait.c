@@ -378,6 +378,25 @@ int wait_queue_wait_guarded_irqsave(
 	return 0;
 }
 
+// as wait_queue_wait_guarded_uninterruptible, for a guard taken with IRQs masked
+int wait_queue_wait_guarded_irqsave_uninterruptible(
+	wait_queue*wq,spinlock*guard,uintn_t*flags
+){
+	task*t;
+	if(unlikely(!wq||!guard||!flags))RET(EINVAL);
+	if(unlikely(!sched_is_enabled()))RET(ENOTSUP);
+	if(unlikely(!(t=task_current())))RET(ESRCH);
+	if(unlikely(t->is_idle))RET(EPERM);
+	sched_lock_acquire();
+	wait_queue_add_locked(wq,t);
+	t->state=TASK_UNINTERRUPT;
+	sched_lock_release();
+	spinlock_unlock_irqrestore(guard,*flags);
+	schedule();
+	*flags=spinlock_lock_irqsave(guard);
+	return 0;
+}
+
 int wait_queue_wait_guarded_irqsave_timeout(
 	wait_queue*wq,spinlock*guard,uintn_t*flags,uint64_t ms
 ){

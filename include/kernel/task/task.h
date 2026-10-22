@@ -272,6 +272,8 @@ struct task{
 	bool no_new_privs;
 	// frames network links made in software are handing on, one within another
 	uint8_t net_nesting;
+	// kthread_stop() asked it to end, which kthread_should_stop() tells it
+	bool kthread_stopping;
 	// its control group, referenced, NULL for the root; still counted in it until it ends
 	struct cgroup*cgroup;
 	bool cgroup_live;

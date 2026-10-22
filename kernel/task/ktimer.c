@@ -32,10 +32,17 @@ static void unlink_locked(ktimer*timer){
 	timer->armed=false;
 }
 
+// the task that runs them, so that a function cancelling its own timer is not waited for by itself
+static task*ktimer_thread;
+
+/*
+ * The lock is taken with IRQs masked throughout, so that a timer may be
+ * armed from an interrupt handler, as a delayed work item is.
+ */
 void ktimer_arm(ktimer*timer,uint64_t due){
 	list*l;
 	bool first;
-	spinlock_lock(&ktimer_lock);
+	uintn_t flags=spinlock_lock_irqsave(&ktimer_lock);
 	unlink_locked(timer);
 	timer->due=due;
 	for(l=ktimer_queue.head;l;l=list_next(l))
@@ -43,38 +50,53 @@ void ktimer_arm(ktimer*timer,uint64_t due){
 	list_queue_insert_before(&ktimer_queue,l,&timer->node);
 	timer->armed=true;
 	first=ktimer_queue.head==&timer->node;
-	spinlock_unlock(&ktimer_lock);
+	spinlock_unlock_irqrestore(&ktimer_lock,flags);
 	// the task sleeps until the old first one, an earlier one has to wake it
 	if(first)wait_queue_wake_all(&ktimer_wait);
 }
 
-void ktimer_cancel(ktimer*timer){
-	spinlock_lock(&ktimer_lock);
+bool ktimer_disarm(ktimer*timer){
+	bool armed;
+	uintn_t flags=spinlock_lock_irqsave(&ktimer_lock);
+	armed=timer->armed;
 	unlink_locked(timer);
-	// a signal pending, as at exit, must not turn this into a spin holding the lock
-	while(ktimer_running==timer)(void)wait_queue_wait_guarded_uninterruptible(&ktimer_done,&ktimer_lock);
-	spinlock_unlock(&ktimer_lock);
+	spinlock_unlock_irqrestore(&ktimer_lock,flags);
+	return armed;
+}
+
+void ktimer_cancel(ktimer*timer){
+	uintn_t flags=spinlock_lock_irqsave(&ktimer_lock);
+	unlink_locked(timer);
+	/*
+	 * Its own function cancelling it has nothing to wait for but itself. A
+	 * signal pending, as at exit, must not turn the wait into a spin
+	 * holding the lock.
+	 */
+	if(task_current()!=ktimer_thread)while(ktimer_running==timer)
+		(void)wait_queue_wait_guarded_irqsave_uninterruptible(&ktimer_done,&ktimer_lock,&flags);
+	spinlock_unlock_irqrestore(&ktimer_lock,flags);
 }
 
 static int ktimer_task(void*arg){
+	uintn_t flags;
 	(void)arg;
-	spinlock_lock(&ktimer_lock);
+	flags=spinlock_lock_irqsave(&ktimer_lock);
 	for(;;){
 		ktimer*timer=ktimer_queue.head?container_of(ktimer_queue.head,ktimer,node):NULL;
 		uint64_t now=timer_read_milliseconds();
 		if(!timer){
-			(void)wait_queue_wait_guarded(&ktimer_wait,&ktimer_lock);
+			(void)wait_queue_wait_guarded_irqsave(&ktimer_wait,&ktimer_lock,&flags);
 			continue;
 		}
 		if(timer->due>now){
-			(void)wait_queue_wait_guarded_timeout(&ktimer_wait,&ktimer_lock,timer->due-now);
+			(void)wait_queue_wait_guarded_irqsave_timeout(&ktimer_wait,&ktimer_lock,&flags,timer->due-now);
 			continue;
 		}
 		unlink_locked(timer);
 		ktimer_running=timer;
-		spinlock_unlock(&ktimer_lock);
+		spinlock_unlock_irqrestore(&ktimer_lock,flags);
 		timer->fn(timer);
-		spinlock_lock(&ktimer_lock);
+		flags=spinlock_lock_irqsave(&ktimer_lock);
 		ktimer_running=NULL;
 		wait_queue_wake_all(&ktimer_done);
 	}
@@ -83,9 +105,15 @@ static int ktimer_task(void*arg){
 
 static void ktimer_init(void){
 	task*t=task_create_kernel("ktimer",ktimer_task,NULL);
-	if(!t||task_start(t)){
+	if(!t){
 		log_error("cannot start the kernel timer task");
-		if(t)task_free(t);
+		return;
+	}
+	ktimer_thread=t;
+	if(task_start(t)){
+		log_error("cannot start the kernel timer task");
+		ktimer_thread=NULL;
+		task_free(t);
 	}
 }
 
