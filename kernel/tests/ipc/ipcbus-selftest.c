@@ -519,6 +519,22 @@ static void test_kcall_files(void){
 	check(!ipcbus_kcall_shm(&kc,ipcbus_view_at(root,1),&shm)&&shm.file==mem&&!shm.offset&&shm.size==100&&shm.writable,
 		"an SHM value is its memfd and range");
 	if(shm.file)file_unref(shm.file);
+	{
+		shmem_kmapping*wm=NULL,*rm=NULL;
+		uint8_t*w=NULL,*rd=NULL;
+		bool same=true;
+		// across a page boundary, the pages made as it is mapped
+		if(check(!shmem_kmap(mem,PAGE_SIZE-8,PAGE_SIZE+16,true,&wm,(void**)&w)&&
+			!shmem_kmap(mem,PAGE_SIZE-8,PAGE_SIZE+16,false,&rm,(void**)&rd),"map a memfd's range into the kernel twice")){
+			for(size_t i=0;i<PAGE_SIZE+16;i++)w[i]=(uint8_t)(i*7);
+			for(size_t i=0;i<PAGE_SIZE+16;i++)same=same&&rd[i]==(uint8_t)(i*7);
+			check(same,"both mappings show the same memory");
+		}
+		shmem_kunmap(wm);
+		shmem_kunmap(rm);
+		check(shmem_kmap(mem,2*PAGE_SIZE,PAGE_SIZE+1,false,&rm,(void**)&rd)==EINVAL&&!rm,
+			"a range past the memfd's end is not mapped");
+	}
 	check(ipcbus_kcall_shm(&kc,ipcbus_view_at(root,0),&shm)==EINVAL,"an FD value is not shared memory");
 	if(check(!ipcbus_shm_window(mem,PAGE_SIZE+8,100,false,&window,&inner),"make a read only window")){
 		ipcbus_writer_reset(&tw);

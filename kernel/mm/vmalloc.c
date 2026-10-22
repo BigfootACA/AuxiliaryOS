@@ -178,6 +178,41 @@ void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags){
 	return (void*)addr;
 }
 
+void*vmap_pages(page*const*pages,size_t n,memory_map_flags flags){
+	vm_struct*a;
+	uintn_t addr;
+	size_t len,i,run;
+	int r=0;
+	if(unlikely(!pages||!n))EPRET(EINVAL);
+	if(unlikely(n>=VIRT_VMALLOC_SIZE/PAGE_SIZE))EPRET(ENOMEM);
+	len=n*PAGE_SIZE;
+	if(unlikely(!(a=zalloc(sizeof(*a)))))EPRET(ENOMEM);
+	spinlock_lock(&vmalloc_lock);
+	if(unlikely((addr=find_gap(len))==0)){
+		spinlock_unlock(&vmalloc_lock);
+		free(a);
+		EPRET(ENOMEM);
+	}
+	// pages that follow one another in memory go in one call
+	for(i=0;i<n&&!r;i+=run){
+		uintn_t phys=page_to_phys(pages[i]);
+		for(run=1;i+run<n&&page_to_phys(pages[i+run])==phys+run*PAGE_SIZE;run++);
+		r=mm_map_virt_to_phy(addr+i*PAGE_SIZE,phys,run*PAGE_SIZE,MEM_KERNEL,flags);
+	}
+	if(unlikely(r!=0)){
+		(void)mm_unmap_virt(addr,len);
+		spinlock_unlock(&vmalloc_lock);
+		free(a);
+		EPRET(r);
+	}
+	a->addr=addr,a->size=len,a->populated=len,a->external_physical=true;
+	a->type=MEM_KERNEL,a->flags=flags,a->refs=1;
+	insert_area(a);
+	vmalloc_bytes+=len;
+	spinlock_unlock(&vmalloc_lock);
+	return (void*)addr;
+}
+
 void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags){
 	vm_struct*a;
 	list*l;

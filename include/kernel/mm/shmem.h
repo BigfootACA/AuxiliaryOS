@@ -57,6 +57,18 @@ extern int shmem_add_seals(file*fo,unsigned seals);
 /* A new object open to seals, for memfd_create with MFD_ALLOW_SEALING. */
 extern void shmem_allow_sealing(file*fo);
 
+/*
+ * [offset, offset+size) of the object, contiguous in kernel memory for as
+ * long as kernel code needs it, as a compositor reads a client's buffer:
+ * *addr points at offset. Pages not there yet are made, as a write would
+ * make them, and each is held until shmem_kunmap, so the mapping stays
+ * memory even should the object shrink; one sealed against shrinking keeps
+ * showing what its users write. writable false maps it read only.
+ */
+typedef struct shmem_kmapping shmem_kmapping;
+extern int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping**out,void**addr);
+extern void shmem_kunmap(shmem_kmapping*m);
+
 #ifdef __cplusplus
 }
 #endif

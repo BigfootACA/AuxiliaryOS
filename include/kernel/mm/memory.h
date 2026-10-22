@@ -128,6 +128,10 @@ extern uintn_t mm_map_kernel_phy_mem(uintn_t phys,size_t len,mem_type type,memor
 /* Map an aligned externally owned physical range into the vmalloc window.
  * vfree() removes only the alias and never releases the backing pages. */
 extern void*vmap_phys(uintn_t phys,size_t len,mem_type type,memory_map_flags flags);
+/* n externally owned pages, one after another in the vmalloc window, as
+ * normal kernel memory; vfree() removes only the alias. */
+struct page;
+extern void*vmap_pages(struct page*const*pages,size_t n,memory_map_flags flags);
 // physical-zero aliases are reference counted and released by vfree
 extern void*vmap_phys_zero(size_t len,mem_type type,memory_map_flags flags);
 #endif

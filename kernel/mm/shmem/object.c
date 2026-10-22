@@ -10,12 +10,16 @@
 #define TAG "shmem"
 #include<errno.h>
 #include<defines.h>
+#include<stdint.h>
+#include<stddef.h>
+#include<stdbool.h>
 #include<stdlib.h>
 #include<string.h>
 #include<sys/stat.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
 #include<kernel/mm/memory.h>
+#include<kernel/mm/fault.h>
 #include<kernel/mm/page.h>
 #include<kernel/mm/shmem.h>
 #include<kernel/mm/vma.h>
@@ -285,6 +289,64 @@ void shmem_allow_sealing(file*fo){
 	spinlock_lock(&object->lock);
 	object->seals&=~SHMEM_SEAL_SEAL;
 	spinlock_unlock(&object->lock);
+}
+
+struct shmem_kmapping{
+	void*base;
+	size_t npages;
+	// one reference each, the mapping's own
+	page*pages[];
+};
+
+static void shmem_kmapping_drop(shmem_kmapping*m,size_t held){
+	for(size_t i=0;i<held;i++)
+		if(page_ref_dec(m->pages[i])==0)free_page(m->pages[i]);
+	free(m);
+}
+
+int shmem_kmap(file*fo,uint64_t offset,size_t size,bool writable,shmem_kmapping**out,void**addr){
+	shmem_object*object=shmem_file_object(fo);
+	memory_map_flags flags={.num=writable?MEM_FLAG_RW:MEM_FLAG_RO};
+	shmem_kmapping*m;
+	size_t first,n,i;
+	int r=0;
+	if(unlikely(!object||!out||!addr||!size))RET(EINVAL);
+	*out=NULL;
+	*addr=NULL;
+	if(unlikely(offset>SHMEM_SIZE_MAX||size>SHMEM_SIZE_MAX-offset))RET(EINVAL);
+	first=(size_t)offset/PAGE_SIZE;
+	n=round_up((size_t)offset+size,PAGE_SIZE)/PAGE_SIZE-first;
+	if(unlikely(!(m=malloc(sizeof(*m)+n*sizeof(page*)))))RET(ENOMEM);
+	m->npages=n;
+	// a page at a time, so a large buffer does not keep the lock from faults for long
+	for(i=0;i<n&&!r;i++){
+		page*p=NULL;
+		spinlock_lock(&object->lock);
+		if(offset+size>object->size)r=EINVAL;
+		else if(!(p=shmem_page(object,(first+i)*PAGE_SIZE,true)))r=ENOMEM;
+		else if(page_ref_inc(p)<=0)r=EFAULT;
+		spinlock_unlock(&object->lock);
+		if(!r)m->pages[i]=p;
+	}
+	if(r){
+		// the page it stopped at was not taken
+		shmem_kmapping_drop(m,i-1);
+		RET(r);
+	}
+	if(unlikely(!(m->base=vmap_pages(m->pages,n,flags)))){
+		r=errno?:ENOMEM;
+		shmem_kmapping_drop(m,n);
+		RET(r);
+	}
+	*out=m;
+	*addr=(uint8_t*)m->base+offset%PAGE_SIZE;
+	return 0;
+}
+
+void shmem_kunmap(shmem_kmapping*m){
+	if(!m)return;
+	vfree(m->base);
+	shmem_kmapping_drop(m,m->npages);
 }
 
 int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
