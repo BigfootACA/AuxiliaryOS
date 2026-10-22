@@ -347,6 +347,8 @@ extern bool net_parse_mac(const char*text,uint8_t*mac);
 extern int net_link_set(const char*name,uint32_t mtu,const uint8_t*mac);
 // the link name up: 0 or an errno
 extern int net_link_up(const char*name);
+extern int net_link_down(const char*name);
+extern bool net_link_is_up(const char*name);
 // whether network unit u sets up link: 2 named, 1 by a pattern of its, 0 not
 extern int net_uses(unit*u,const char*link);
 // netdev.c: the links netdev unit u makes, its name and a veth's other end, into out

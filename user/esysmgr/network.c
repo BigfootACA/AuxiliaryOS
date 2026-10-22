@@ -294,6 +294,33 @@ int net_link_up(const char*name){
 	return r;
 }
 
+bool net_link_is_up(const char*name){
+	struct ifreq req;
+	int fd=inet_fd(AF_INET);
+	bool up=false;
+	if(fd<0)return false;
+	memset(&req,0,sizeof(req));
+	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+	if(ioctl(fd,SIOCGIFFLAGS,&req)==0)up=(req.ifr_flags&IFF_UP)!=0;
+	close(fd);
+	return up;
+}
+
+int net_link_down(const char*name){
+	struct ifreq req;
+	int fd=inet_fd(AF_INET),r=0;
+	if(fd<0)return errno;
+	memset(&req,0,sizeof(req));
+	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+	if(ioctl(fd,SIOCGIFFLAGS,&req)<0)r=errno;
+	else if(req.ifr_flags&IFF_UP){
+		req.ifr_flags&=~IFF_UP;
+		if(ioctl(fd,SIOCSIFFLAGS,&req)<0)r=errno;
+	}
+	close(fd);
+	return r;
+}
+
 static int link_set(const char*name,const net*n){
 	int r=net_link_set(name,n->mtu,n->has_mac?n->mac:NULL);
 	return r||!n->up?r:net_link_up(name);

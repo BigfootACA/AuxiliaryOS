@@ -43,10 +43,11 @@ typedef struct netdev{
 	bool has_mac;
 	uint8_t mac[6];
 
-	// made, so stopping takes it apart
+	// made, so stopping takes it apart; kept while taking it apart fails, to be tried again
 	bool made;
-	// the ports it was given when it started
+	// the ports it was given when it started, and of those the ones it brought up, to be let down again
 	char**joined;
+	char**raised;
 }netdev;
 
 #define NETDEV(u) ((netdev*)(u)->data)
@@ -61,6 +62,7 @@ static void netdev_free(unit*u){
 	free(d->mode);
 	strv_free(d->ports);
 	strv_free(d->joined);
+	strv_free(d->raised);
 	free(d);
 	u->data=NULL;
 }
@@ -149,14 +151,18 @@ static int link_create(const netdev*d){
 	return r;
 }
 
-static int port_join(const char*port,const char*master){
+// port given to master and up, *raised when it was down until now
+static int port_join(const char*port,const char*master,bool*raised){
 	ipcbus_value*args=ipcbus_value_map();
 	int r;
+	*raised=false;
 	ipcbus_value_set(args,"name",ipcbus_value_string(port));
 	ipcbus_value_set(args,"master",ipcbus_value_string(master));
 	r=bus_kernel_call_with(KERNEL_NETWORK,"LinkMaster",args);
 	ipcbus_value_free(args);
-	return r?r:net_link_up(port);
+	if(r)return r;
+	*raised=!net_link_is_up(port);
+	return net_link_up(port);
 }
 
 // each port it says, in the order it says them, given to the link; 0 or an errno with the reason set
@@ -172,11 +178,25 @@ static int join_ports(unit*u){
 	for(size_t k=0;d->ports[k]&&!r;k++){
 		bool pattern=strchr(d->ports[k],'*')!=NULL,found=false;
 		for(struct if_nameindex*i=names;i->if_index&&!r;i++){
+			bool raised;
 			if(!strcmp(i->if_name,d->name)||strv_has(d->joined,i->if_name))continue;
 			if(pattern?!net_matches(d->ports[k],i->if_name):strcmp(d->ports[k],i->if_name))continue;
 			found=true;
-			if((r=port_join(i->if_name,d->name)))unit_set_reason(u,"%s: cannot be a port of it: %s",i->if_name,strerror(r));
-			else if(!(d->joined=strv_add(d->joined,i->if_name)))r=ENOMEM;
+			if((r=port_join(i->if_name,d->name,&raised))){
+				/*
+				 * One a pattern happened to match that cannot be a port, as
+				 * one already another's, a link of its own, or no Ethernet:
+				 * passed over, the rest still taken. One named is what was
+				 * asked for, and failing it fails the unit.
+				 */
+				if(pattern&&(r==EBUSY||r==ELOOP||r==EPROTONOSUPPORT||r==EINVAL)){
+					mgr_log(LOG_WARN,"%s: %s, which %s matches, cannot be a port of it: %s",u->name,i->if_name,d->ports[k],strerror(r));
+					r=0;
+					continue;
+				}
+				unit_set_reason(u,"%s: cannot be a port of it: %s",i->if_name,strerror(r));
+			}else if(!(d->joined=strv_add(d->joined,i->if_name)))r=ENOMEM;
+			else if(raised&&!(d->raised=strv_add(d->raised,i->if_name)))r=ENOMEM;
 		}
 		if(!r&&!found&&!pattern){
 			unit_set_reason(u,"there is no interface %s for a port",d->ports[k]);
@@ -190,16 +210,32 @@ static int join_ports(unit*u){
 static void take_apart(unit*u){
 	netdev*d=NETDEV(u);
 	int r;
-	if(d->made&&(r=bus_kernel_call(KERNEL_NETWORK,"LinkDelete","name",d->name))&&r!=ENOENT)
-		mgr_log(LOG_WARN,"%s: cannot take %s apart: %s",u->name,d->name,strerror(r));
-	d->made=false;
+	if(d->made){
+		if((r=bus_kernel_call(KERNEL_NETWORK,"LinkDelete","name",d->name))&&r!=ENOENT)
+			mgr_log(LOG_WARN,"%s: cannot take %s apart: %s",u->name,d->name,strerror(r));
+		// still there: tried again when it next starts, rather than taken for gone
+		else d->made=false;
+	}
+	// the ports, let go with it, down again as they were before it took them
+	for(size_t i=0;d->raised&&d->raised[i];i++)if((r=net_link_down(d->raised[i]))&&r!=ENODEV&&r!=ENXIO)
+		mgr_log(LOG_WARN,"%s: cannot take %s down again: %s",u->name,d->raised[i],strerror(r));
 	strv_free(d->joined);
 	d->joined=NULL;
+	strv_free(d->raised);
+	d->raised=NULL;
 }
 
 static int netdev_start(unit*u){
 	netdev*d=NETDEV(u);
 	int r;
+	// left from a stop that could not take it apart: that first
+	if(d->made){
+		take_apart(u);
+		if(d->made){
+			unit_set_reason(u,"%s, made before, cannot be taken apart to be made again",d->name);
+			return EBUSY;
+		}
+	}
 	if((r=link_create(d))){
 		if(r==EEXIST)unit_set_reason(u,"there is an interface %s already",d->name);
 		else unit_set_reason(u,"cannot make %s: %s",d->name,strerror(r));
