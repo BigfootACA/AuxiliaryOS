@@ -63,6 +63,8 @@ typedef struct activation{
 	unsigned again;
 	// its unit went down meanwhile: settled from the loop, see activations_settle_soon
 	bool settle_due;
+	// when the kernel last asked for it; see activations_expire
+	uint64_t asked_ms;
 }activation;
 
 // how many times a unit that ended well without serving what it was started for is started again for it
@@ -304,15 +306,6 @@ static void activations_fail(const char*name,int e){
 	}
 }
 
-// the ones there is no watching for, done once the unit is up, as nothing better tells
-static void activations_done(const char*name){
-	for(list*l=activations.head,*next;l;l=next){
-		activation*a=container_of(l,activation,node);
-		next=list_next(l);
-		if(a->watch<0&&!strcmp(a->unit,name))activation_free(a);
-	}
-}
-
 /*
  * u is down and not coming back by itself, with callers still waiting for
  * what it was started for: one that ended well is started again for them,
@@ -401,14 +394,42 @@ static void on_served(int b,int watch,const ipcbus_message*msg,void*ud){
 
 // names one unit waits to be started for, past which a caller is turned away, as anyone may call
 #define ACTIVATIONS_MAX 64
+// how long one is kept unserved: callers wait IPCBUS_ACTIVATE_TIMEOUT_MS at most, and a moment more
+#define ACTIVATION_KEEP_MS (IPCBUS_ACTIVATE_TIMEOUT_MS+1000)
+
+/*
+ * Let go once no caller can still wait on the asking: one that is never
+ * served, as a method the unit has not got that anyone may call for, would
+ * else hold its place for as long as the unit runs, and so, sixty-four of
+ * them, turn away every caller after. A caller who comes after asks anew,
+ * the kernel asking again once those before it gave up.
+ */
+static void activations_expire(mgr_timer*t){
+	uint64_t now=now_ms(),next=0;
+	for(list*l=activations.head,*after;l;l=after){
+		activation*a=container_of(l,activation,node);
+		after=list_next(l);
+		if(now-a->asked_ms>=ACTIVATION_KEEP_MS){
+			mgr_log(LOG_INFO,"%s: %s %s was not served in time",a->unit,a->path,a->name);
+			activation_free(a);
+		}else if(!next||a->asked_ms+ACTIVATION_KEEP_MS<next)next=a->asked_ms+ACTIVATION_KEEP_MS;
+	}
+	if(next)timer_arm_in(t,(int)(next-now));
+}
+
+static mgr_timer expire_timer={.fn=activations_expire};
 
 static activation*activation_add(int handle,const char*name,const char*path,const char*method){
 	activation*a;
 	size_t n=0;
+	int e;
 	for(list*l=activations.head;l;l=list_next(l)){
 		a=container_of(l,activation,node);
-		// every call to it asks again; once is enough
-		if(a->handle==handle&&!strcmp(a->path,path)&&!strcmp(a->name,method))return a;
+		// every call to it asks again; once is enough, kept for as long as the latest asking
+		if(a->handle==handle&&!strcmp(a->path,path)&&!strcmp(a->name,method)){
+			a->asked_ms=now_ms();
+			return a;
+		}
 		if(!strcmp(a->unit,name))n++;
 	}
 	if(n>=ACTIVATIONS_MAX){
@@ -425,9 +446,16 @@ static activation*activation_add(int handle,const char*name,const char*path,cons
 		free(a);
 		return NULL;
 	}
+	a->asked_ms=now_ms();
 	list_queue_push(&activations,&a->node);
-	// told when it is there, at once if it is already; without, it is done once the unit is up
-	a->watch=ipcbus_watch_method(bus,path,method,on_served,NULL);
+	// told when it is there, at once if it is already; unwatched, nothing would ever tell
+	if((a->watch=ipcbus_watch_method(bus,path,method,on_served,NULL))<0){
+		e=errno;
+		activation_free(a);
+		errno=e;
+		return NULL;
+	}
+	if(!expire_timer.armed)timer_arm_in(&expire_timer,ACTIVATION_KEEP_MS);
 	return a;
 }
 
@@ -460,7 +488,7 @@ static void on_activate(int b,int handle,const ipcbus_message*msg,void*ud){
 	 * method is, so what becomes of it is heard all the same.
 	 */
 	if(!activation_add(handle,name,msg->path,msg->name)){
-		(void)ipcbus_activation_failed(handle,msg->path,msg->name,errno==EBUSY?EBUSY:ENOMEM);
+		(void)ipcbus_activation_failed(handle,msg->path,msg->name,errno>0&&errno<512?errno:ENOMEM);
 		free(name);
 		return;
 	}
@@ -565,7 +593,6 @@ void bus_unit_changed(unit*u){
 		ipcbus_writer_fini(&w);
 	}
 	if(!activations.head)return;
-	if(unit_active(u))activations_done(u->name);
 	/*
 	 * Down and not on its way back, it serves nothing it was started for
 	 * and did not serve: failed or skipped, or stopped with nobody wanting
