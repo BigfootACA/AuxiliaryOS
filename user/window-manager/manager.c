@@ -1404,6 +1404,8 @@ static int wm_create_frame(
 		 * would go to the frame and be lost.
 		 */
 		.no_keyboard_focus=true,
+		/* The client window is what a screen reader reads, not its frame. */
+		.own_accessibility=true,
 	};
 	frame->window=aux_lv_window_create(&options);
 	if(!frame->window){

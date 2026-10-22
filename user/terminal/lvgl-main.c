@@ -772,6 +772,7 @@ static int terminal_ui_open(terminal_ui*ui,const shell_prefs*prefs){
 		.disable_cursor=true,
 		.partial_flush=true,
 		.start_hidden=true,
+		.own_accessibility=true,
 		.event_observer=terminal_ui_observe,
 		.event_opaque=ui,
 	};

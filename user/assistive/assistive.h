@@ -27,6 +27,10 @@ struct assistive_consumer{
 	size_t text_capacity;
 	size_t announcement_capacity;
 	unsigned output;
+	/* The focus last spoken, and a hash of what it said: an update that leaves both is not spoken again. */
+	uint32_t spoken_window;
+	uint64_t spoken_node;
+	uint64_t spoken_hash;
 	bool claimed;
 	bool stop;
 };

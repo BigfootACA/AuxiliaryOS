@@ -13,6 +13,9 @@
 #include<linux/input-event-codes.h>
 #include"window-fake.h"
 
+/* Long enough for a changed accessibility tree to come due. */
+#define AUX_LV_TEST_SETTLE_MS 300
+
 static window_fake mock;
 static unsigned failures;
 static unsigned button_clicks;
@@ -95,6 +98,146 @@ static void test_direct_evdev_key(aux_lv_window*window,lv_obj_t*textarea){
 static void button_clicked(lv_event_t*event){
 	(void)event;
 	button_clicks++;
+}
+
+static void mock_input_event(const struct window_event*event);
+static void mock_reset(void);
+
+/* The tree the window last published, as the output got it. */
+static struct window_accessibility_node published_nodes[64];
+static char published_text[4096];
+static size_t published_count;
+static unsigned published_trees;
+static unsigned switch_changes;
+
+static int accessibility_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
+	const void*nodes,*text;
+	size_t nodes_length=0,text_length=0;
+	ipcbus_writer*writer;
+	(void)fake;
+	if(strcmp(method,"AccessibilitySet"))return WINDOW_FAKE_UNHANDLED;
+	nodes=ipcbus_view_blob(ipcbus_view_get(args,"nodes"),&nodes_length);
+	text=ipcbus_view_blob(ipcbus_view_get(args,"text"),&text_length);
+	if(nodes_length%sizeof(published_nodes[0])||nodes_length>sizeof(published_nodes)||
+		text_length>sizeof(published_text)){errno=E2BIG;return -1;}
+	if(nodes_length)memcpy(published_nodes,nodes,nodes_length);
+	if(text_length)memcpy(published_text,text,text_length);
+	published_count=nodes_length/sizeof(published_nodes[0]);
+	published_trees++;
+	writer=gui_window_answer_begin(answer);
+	ipcbus_write_key(writer,"generation");
+	ipcbus_write_int(writer,(int64_t)published_trees);
+	return gui_window_answer_finish(answer);
+}
+
+static const struct window_accessibility_node*published_node(const char*name,uint32_t role){
+	for(size_t index=0;index<published_count;index++){
+		const struct window_accessibility_node*node=&published_nodes[index];
+		if(node->role==role&&node->name_length==strlen(name)&&
+			(size_t)node->name_offset+node->name_length<=sizeof(published_text)&&
+			!memcmp(published_text+node->name_offset,name,node->name_length))return node;
+	}
+	return NULL;
+}
+
+static void switch_changed(lv_event_t*event){
+	(void)event;
+	switch_changes++;
+}
+
+static void accessibility_action(aux_lv_window*window,uint64_t id,uint32_t action,int64_t value){
+	mock_input_event(&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={.node_id=id,.action=action,.value=value},
+	});
+	(void)aux_lv_window_dispatch_input(window);
+}
+
+/* An LVGL window that says nothing of itself is read by its objects, and acted on through them. */
+static __attribute__((noinline)) void test_accessibility_bridge(void){
+	struct aux_lv_window_create options={
+		.width=320,
+		.height=400,
+		.title="Bridge",
+		.ops=&window_fake_ops,
+		.ops_opaque=&mock,
+	};
+	const struct window_accessibility_node*node;
+	uint64_t save_id=0,wifi_id=0,slider_id=0;
+	unsigned clicks=button_clicks,trees;
+	aux_lv_window*window;
+	lv_obj_t*screen,*button,*row,*toggle,*slider,*label;
+
+	mock_reset();
+	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	mock.hook=accessibility_hook;
+	published_count=0,published_trees=0;
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"an accessible LVGL window is created");
+	if(!window){mock.hook=NULL;return;}
+	screen=aux_lv_window_screen(window);
+	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
+	button=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(button),LV_SYMBOL_SAVE " Save");
+	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
+	button=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(button),LV_SYMBOL_CLOSE);
+	row=lv_obj_create(screen);
+	lv_obj_set_size(row,280,60);
+	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
+	lv_label_set_text(lv_label_create(row),"Wi-Fi");
+	toggle=lv_switch_create(row);
+	lv_obj_add_event_cb(toggle,switch_changed,LV_EVENT_VALUE_CHANGED,NULL);
+	slider=lv_slider_create(screen);
+	lv_slider_set_range(slider,0,10);
+	lv_slider_set_value(slider,3,LV_ANIM_OFF);
+	label=lv_label_create(screen);
+	lv_label_set_text(label,"Network");
+	button=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(button),"Hidden");
+	lv_obj_add_flag(button,LV_OBJ_FLAG_HIDDEN);
+	lv_obj_update_layout(screen);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+	check(aux_lv_window_present(window)==0&&published_trees==1&&published_count>=6&&
+		published_nodes[0].role==GUI_ACCESSIBILITY_ROLE_WINDOW&&published_nodes[0].name_length==6&&
+		!memcmp(published_text+published_nodes[0].name_offset,"Bridge",6),
+		"an LVGL window publishes its tree under a window node after its first frame");
+	if((node=published_node("Save",GUI_ACCESSIBILITY_ROLE_BUTTON)))save_id=node->id;
+	if((node=published_node("Wi-Fi",GUI_ACCESSIBILITY_ROLE_CHECKBOX)))wifi_id=node->id;
+	check(save_id&&published_node("Close",GUI_ACCESSIBILITY_ROLE_BUTTON)&&wifi_id&&
+		published_node("Network",GUI_ACCESSIBILITY_ROLE_LABEL)&&
+		!published_node("Save",GUI_ACCESSIBILITY_ROLE_LABEL)&&
+		!published_node("Hidden",GUI_ACCESSIBILITY_ROLE_BUTTON),
+		"buttons take their label or icon as name, a switch the text beside it, hidden objects stay out");
+	for(size_t index=0;index<published_count;index++)
+		if(published_nodes[index].role==GUI_ACCESSIBILITY_ROLE_SLIDER){
+			node=&published_nodes[index];
+			slider_id=node->id;
+			check((node->flags&WINDOW_ACCESSIBILITY_NODE_NUMERIC)&&node->value_now==3&&
+				node->value_maximum==10&&node->value_step==1,
+				"a slider is published with its range and value");
+		}
+	check(slider_id!=0,"a slider becomes a node");
+	accessibility_action(window,save_id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(button_clicks==clicks+1,"activating a button node clicks the LVGL button");
+	accessibility_action(window,wifi_id,WINDOW_ACCESSIBILITY_ACTION_TOGGLE,0);
+	check(lv_obj_has_state(toggle,LV_STATE_CHECKED)&&switch_changes==1,
+		"toggling a switch node flips the switch and tells its listeners");
+	accessibility_action(window,slider_id,WINDOW_ACCESSIBILITY_ACTION_INCREMENT,0);
+	check(lv_slider_get_value(slider)==4,"incrementing a slider node moves the slider a step");
+	accessibility_action(window,UINT64_C(0x5150),WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	check(button_clicks==clicks+1,"an action on a node the tree does not have does nothing");
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&published_trees==2&&
+		(node=published_node("Wi-Fi",GUI_ACCESSIBILITY_ROLE_CHECKBOX))&&
+		(node->state&GUI_ACCESSIBILITY_STATE_CHECKED),
+		"what an action changed is published again once the period has passed");
+	trees=published_trees;
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&published_trees==trees,
+		"an unchanged tree is not published again");
+	aux_lv_window_destroy(window);
+	mock.hook=NULL;
 }
 
 static void observe_window_event(
@@ -601,6 +744,7 @@ int main(void){
 	test_direct_evdev_wheel(window,scroll,wheel_step);
 	test_configure_lifecycle(window,screen,&options);
 	test_transparent_window();
+	test_accessibility_bridge();
 	if(failures){
 		printf("%u lvgl selftest failure(s)\n",failures);
 		return 1;

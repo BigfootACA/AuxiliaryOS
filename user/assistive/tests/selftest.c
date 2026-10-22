@@ -280,6 +280,18 @@ static void test_claim_dump_activate(void){
 	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
 		strstr(announcements[0],"Launch"),
 		"assistive poll announces the focused control without protocol metadata");
+	mock.event.accessibility.node_id=0;
+	mock_send_event();
+	mock_announcements_clear();
+	check(assistive_consumer_poll(&consumer,0)==0&&!announcement_count,
+		"an update elsewhere in the window does not repeat the focused control");
+	if(mock_text_set("Launch now",10))mock.nodes[0].name_length=10;
+	mock.event.accessibility.text_length=10;
+	mock_send_event();
+	mock_announcements_clear();
+	check(assistive_consumer_poll(&consumer,0)==0&&announcement_count==1&&
+		strstr(announcements[0],"Launch now"),
+		"the focused control is spoken again once what it says changes");
 	mock.nodes[0].state=0;
 	mock.event.accessibility.node_id=0;
 	mock_send_event();

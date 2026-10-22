@@ -133,6 +133,21 @@ static int assistive_announce_node(
 	return 0;
 }
 
+/* What a node says: its state, name and value. */
+static int assistive_node_hash(
+	const struct window_accessibility_node*node,const char*text,size_t text_length,uint64_t*hash
+){
+	const char*name,*value;
+	uint64_t result=UINT64_C(1469598103934665603);
+	if(assistive_text_slice(text,text_length,node->name_offset,node->name_length,&name)<0||
+		assistive_text_slice(text,text_length,node->value_offset,node->value_length,&value)<0)return -1;
+	for(size_t index=0;index<node->name_length;index++)result=(result^(uint8_t)name[index])*UINT64_C(1099511628211);
+	result=(result^0xFFU)*UINT64_C(1099511628211);
+	for(size_t index=0;index<node->value_length;index++)result=(result^(uint8_t)value[index])*UINT64_C(1099511628211);
+	*hash=(result^node->state^(uint64_t)node->value_now<<32)*UINT64_C(1099511628211);
+	return 0;
+}
+
 static int assistive_read_window(
 	assistive_consumer*consumer,uint32_t window_id,uint64_t generation,
 	gui_window_accessibility_read*result
@@ -319,8 +334,18 @@ int assistive_consumer_handle_event(
 		consumer,event->window_id,a11y->snapshot_generation,&read
 	)<0)return -1;
 	for(size_t index=0;index<(size_t)read.node_count;index++){
-		if(!(consumer->nodes[index].state&WINDOW_ACCESSIBILITY_STATE_FOCUSED)&&
-			consumer->nodes[index].id!=a11y->node_id)continue;
+		const struct window_accessibility_node*node=&consumer->nodes[index];
+		uint64_t hash;
+		if(!(node->state&WINDOW_ACCESSIBILITY_STATE_FOCUSED)){
+			if(node->id!=a11y->node_id)continue;
+		}else{
+			if(assistive_node_hash(node,consumer->text,(size_t)read.text_length,&hash)<0)return -1;
+			/* A clock or a countdown elsewhere in the window updates it; the focus stayed and says the same. */
+			if(node->id!=a11y->node_id&&consumer->spoken_window==event->window_id&&
+				consumer->spoken_node==node->id&&consumer->spoken_hash==hash)continue;
+			consumer->spoken_window=event->window_id,consumer->spoken_node=node->id;
+			consumer->spoken_hash=hash;
+		}
 		if(assistive_announce_node(
 			consumer,event->window_id,&consumer->nodes[index],consumer->text,
 			(size_t)read.text_length

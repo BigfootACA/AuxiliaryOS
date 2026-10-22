@@ -4,6 +4,7 @@
 #include<gui/lvgl-fonts.h>
 #include<gui/shell-prefs.h>
 #include<gui/wm-protocol.h>
+#include"lvgl-accessibility.h"
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -85,6 +86,7 @@ struct aux_lv_window{
 	uint32_t partial_bytes;
 	aux_lv_window_event_observer event_observer;
 	void*event_opaque;
+	aux_lv_accessibility*accessibility;
 	bool destroying;
 };
 
@@ -645,6 +647,8 @@ aux_lv_window*aux_lv_window_create(const struct aux_lv_window_create*options){
 			lv_timer_t*timer=lv_indev_get_read_timer(window->pointer);
 			if(timer)lv_timer_pause(timer);
 		}
+		if(!options->own_accessibility&&(caps.features&WINDOW_FEATURE_ACCESSIBILITY)&&
+			!(window->accessibility=aux_lv_accessibility_create(options->title)))goto fail;
 	}
 
 	if(!options->disable_keypad&&!options->no_input){
@@ -698,6 +702,7 @@ void aux_lv_window_destroy(aux_lv_window*window){
 		window->display=NULL;
 	}
 	gui_window_client_close(&window->client);
+	aux_lv_accessibility_destroy(window->accessibility);
 	free(window->partial);
 	free(window);
 }
@@ -742,15 +747,33 @@ int aux_lv_window_refresh_rect(aux_lv_window*window,const gui_rect*rect){
 	return aux_lv_window_present(window);
 }
 
+/*
+ * Reads the tree again once it is due. A tree that cannot be published
+ * leaves the window as it is: the pixels went out, and the next read retries.
+ */
+static void aux_lv_window_sync_accessibility(aux_lv_window*window){
+	lv_obj_t*screen;
+	int saved=errno;
+	if(!window->accessibility||!window->display)return;
+	if((screen=lv_display_get_screen_active(window->display)))
+		(void)aux_lv_accessibility_sync(window->accessibility,screen,&window->client,false);
+	errno=saved;
+}
+
 int aux_lv_window_present(aux_lv_window*window){
 	uint64_t frame=0;
 	if(!window||!window->alive){errno=EINVAL;return -1;}
-	if(!window->needs_present)return 0;
+	if(!window->needs_present){
+		aux_lv_window_sync_accessibility(window);
+		return 0;
+	}
 	if(gui_window_client_present(&window->client,false,0,&frame)<0){
 		if(errno==EAGAIN)return 0;
 		return -1;
 	}
 	window->needs_present=false;
+	aux_lv_accessibility_invalidate(window->accessibility);
+	aux_lv_window_sync_accessibility(window);
 	return 0;
 }
 
@@ -1019,6 +1042,12 @@ static int aux_lv_dispatch_input_event(
 	if(!aux_lv_event_keeps_motion(window,event))aux_lv_flush_motion(window);
 	if(window->event_observer)
 		window->event_observer(window->event_opaque,window,event);
+	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
+		lv_obj_t*screen=window->display?lv_display_get_screen_active(window->display):NULL;
+		if(window->accessibility&&screen)
+			(void)aux_lv_accessibility_perform(window->accessibility,screen,event);
+		return 0;
+	}
 	if(event->flags&WINDOW_EVENT_OVERFLOW){
 		aux_lv_pointer_cancel(window,window->pointer_pressed);
 		aux_lv_keyboard_reset(window);
@@ -1139,6 +1168,8 @@ static int aux_lv_wait_ms(const aux_lv_window*window,uint32_t next_timer,int rem
 	int wait=next_timer>AUX_LV_IDLE_WAIT_MS?(int)AUX_LV_IDLE_WAIT_MS:(int)next_timer;
 	if(window->pointer&&(window->pointer_pressed||lv_indev_get_scroll_obj(window->pointer))&&wait>16)
 		wait=16;
+	if(aux_lv_accessibility_pending(window->accessibility)&&wait>(int)AUX_LV_ACCESSIBILITY_PERIOD_MS)
+		wait=(int)AUX_LV_ACCESSIBILITY_PERIOD_MS;
 	if(remaining>=0&&wait>remaining)wait=remaining;
 	return wait<1?1:wait;
 }

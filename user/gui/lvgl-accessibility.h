@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: LGPL-3.0-or-later */
+
+#ifndef AUXILIARYOS_GUI_LVGL_ACCESSIBILITY_H
+#define AUXILIARYOS_GUI_LVGL_ACCESSIBILITY_H
+
+/*
+ * A window's semantic tree read off its LVGL objects: buttons, labels,
+ * check boxes, switches, sliders, bars and text areas become nodes, so a
+ * screen reader hears every LVGL window without the window describing
+ * itself. Actions on a node come back as the LVGL events a touch would
+ * have made.
+ */
+
+#include<stdbool.h>
+#include<gui/window-client.h>
+#include<lvgl.h>
+
+typedef struct aux_lv_accessibility aux_lv_accessibility;
+
+extern aux_lv_accessibility*aux_lv_accessibility_create(const char*title);
+extern void aux_lv_accessibility_destroy(aux_lv_accessibility*accessibility);
+/* The window changed: the tree is read again once AUX_LV_ACCESSIBILITY_PERIOD_MS has passed. */
+extern void aux_lv_accessibility_invalidate(aux_lv_accessibility*accessibility);
+/* True while a change waits to be read: the window has to wake for it within the period. */
+extern bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility);
+/*
+ * Reads the tree off screen when it is due and publishes it through client
+ * when it differs from the last one: 1 published, 0 nothing to do, -1 and errno.
+ */
+extern int aux_lv_accessibility_sync(
+	aux_lv_accessibility*accessibility,lv_obj_t*screen,gui_window_client*client,bool force
+);
+/* Carries out an accessibility action event on the object it names: 1 done, 0 not ours, -1 and errno. */
+extern int aux_lv_accessibility_perform(
+	aux_lv_accessibility*accessibility,lv_obj_t*screen,const struct window_event*event
+);
+/* The node an object becomes in the tree, for checks: role, and its name. */
+extern bool aux_lv_accessibility_describe(
+	lv_obj_t*object,gui_accessibility_role*role,const char**name
+);
+
+#define AUX_LV_ACCESSIBILITY_PERIOD_MS 200U
+
+#endif

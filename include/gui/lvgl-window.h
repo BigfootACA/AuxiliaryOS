@@ -33,6 +33,11 @@ struct aux_lv_window_create{
 	bool start_hidden;
 	bool transparent;
 	bool partial_flush;
+	/*
+	 * The caller publishes the window's accessibility tree itself. Otherwise
+	 * a window that takes input gets one read off its LVGL objects.
+	 */
+	bool own_accessibility;
 	const gui_window_client_ops*ops;
 	void*ops_opaque;
 	aux_lv_window_event_observer event_observer;

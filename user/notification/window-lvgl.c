@@ -95,6 +95,7 @@ static int notification_output_open(
 		/* Cards float over the desktop: round corners show it, and typing stays where it was. */
 		.transparent=true,
 		.no_keyboard_focus=true,
+		.own_accessibility=true,
 		.ops=daemon->window_ops,
 		.ops_opaque=daemon->window_opaque,
 	};

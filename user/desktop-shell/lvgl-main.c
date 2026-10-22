@@ -2358,6 +2358,7 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		.disable_cursor=true,
 		.start_hidden=true,
 		.transparent=true,
+		.own_accessibility=true,
 		.event_observer=shell_observe_launcher_event,
 		.event_opaque=state,
 	};
@@ -5956,6 +5957,7 @@ static int shell_open(shell_state*state){
 		.disable_keypad=true,
 		/* Shown once painted, fading in: see shell_take_screen. */
 		.start_hidden=true,
+		.own_accessibility=true,
 		.event_observer=shell_observe_window_event,
 		.event_opaque=state,
 	};

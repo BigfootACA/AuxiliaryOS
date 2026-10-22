@@ -426,6 +426,7 @@ int shell_session_menu_open(
 		.title="Session",
 		.decorated=false,
 		.transparent=true,
+		.own_accessibility=true,
 		.event_observer=shell_session_window_event,
 		.event_opaque=menu,
 	};

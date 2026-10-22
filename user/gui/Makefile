@@ -39,6 +39,7 @@ $(O)/user/gui/builtin.a: $(target-user-gui)
 target-user += $(O)/user/gui/builtin.a
 
 target-user-gui-lvgl += $(O)/user/gui/lvgl-window.c.o
+target-user-gui-lvgl += $(O)/user/gui/lvgl-accessibility.c.o
 target-user-gui-lvgl += $(O)/user/gui/lvgl-evdev.c.o
 target-user-gui-lvgl += $(O)/user/gui/activity.c.o
 target-user-gui-lvgl += $(O)/user/gui/theme.c.o
@@ -79,6 +80,11 @@ target-flags-user-gui-image-raster.c.o += -I$(TOPDIR)/libs/stb -Wno-unused-funct
 target-flags-user-gui-image-raster.c.o += -fno-lto -Werror=stack-usage=40960
 target-flags-user-gui += -fPIC
 target-flags-user-gui-lvgl-window.c.o += \
+	-DLV_CONF_INCLUDE_SIMPLE \
+	-DLV_LVGL_H_INCLUDE_SIMPLE \
+	-I$(TOPDIR)/libs/lvgl \
+	-I$(TOPDIR)/libs/lvgl/src
+target-flags-user-gui-lvgl-accessibility.c.o += \
 	-DLV_CONF_INCLUDE_SIMPLE \
 	-DLV_LVGL_H_INCLUDE_SIMPLE \
 	-I$(TOPDIR)/libs/lvgl \
