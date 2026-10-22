@@ -91,7 +91,8 @@ static int sun6i_probe(device*dev){
 	if((r=reset_control_deassert(d->reset)))goto fail;
 	d->reset_deasserted=true;
 	if((r=pinctrl_apply_default(dev))&&r!=ENOENT)goto fail;
-	if(!of_read_u32(&dev->of,"num-cs",&num_cs)&&(!num_cs||num_cs>4U)){
+	if(of_read_u32(&dev->of,"num-cs",&num_cs))num_cs=4;
+	else if(!num_cs||num_cs>4U){
 		r=EINVAL;
 		goto fail;
 	}

@@ -588,7 +588,7 @@ static int arm_smmu_probe(device*dev){
 	if((r=smmu_prepare_clocks(hw))!=0)goto fail_regulators;
 	if((r=smmu_probe_config(hw))!=0)goto fail_config;
 	if((r=smmu_setup_irqs(hw))!=0)goto fail_irqs;
-	(void)of_read_u32(&dev->of,"#iommu-cells",&cells);
+	if(of_read_u32(&dev->of,"#iommu-cells",&cells))cells=1;
 	if(cells>2U){
 		r=EINVAL;
 		goto fail_irqs;

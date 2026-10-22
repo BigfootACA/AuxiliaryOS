@@ -394,7 +394,7 @@ static int bcm2835_i2c_probe(device*dev){
 	}
 	memzero(d,sizeof(*d));
 	d->base=(uint8_t*)(uintptr_t)dev->res->base;
-	of_read_u32(&dev->of,"clock-frequency",&rate);
+	if(of_read_u32(&dev->of,"clock-frequency",&rate))rate=100000;
 	d->bus_hz=rate;
 	/* BSC is clocked by the DT-provided VPU clock.  Keep the fallback for
 	 * old DTs without a clock property, but use the actual rate whenever it

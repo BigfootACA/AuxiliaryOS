@@ -84,7 +84,8 @@ static int qspi_probe(device*dev){
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
 	if((r=irq_register(irq,qspi_irq_handler,qspi,"qcom-qspi"))!=0)goto fail;
 	qspi->irq=irq,qspi->irq_type=type,qspi->irq_claimed=true;
-	if(!of_read_u32(&dev->of,"num-cs",&num_cs)&&(!num_cs||num_cs>QSPI_NUM_CS)){
+	if(of_read_u32(&dev->of,"num-cs",&num_cs))num_cs=QSPI_NUM_CS;
+	else if(!num_cs||num_cs>QSPI_NUM_CS){
 		r=EINVAL;
 		goto fail;
 	}

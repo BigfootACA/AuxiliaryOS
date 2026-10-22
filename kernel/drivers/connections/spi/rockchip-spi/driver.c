@@ -71,7 +71,8 @@ static int rk_spi_probe(device*dev){
 		sample_cycles=((uint64_t)sample_ns*d->input_hz+500000000U)/1000000000U;
 		d->sample_delay=(unsigned)MIN(sample_cycles,3U);
 	}
-	if(!of_read_u32(&dev->of,"num-cs",&num_cs)&&(!num_cs||num_cs>RK_SPI_NATIVE_CS)){
+	if(of_read_u32(&dev->of,"num-cs",&num_cs))num_cs=1;
+	else if(!num_cs||num_cs>RK_SPI_NATIVE_CS){
 		r=EINVAL;
 		goto fail;
 	}

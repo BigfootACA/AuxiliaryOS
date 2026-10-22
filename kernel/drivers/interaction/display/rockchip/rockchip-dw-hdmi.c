@@ -410,7 +410,7 @@ static int rockchip_dw_hdmi_probe(device*dev){
 	}
 	if((r=of_irq_get(&dev->of,0,&irq,&type))!=0)goto fail;
 	if(type!=IRQ_TYPE_NONE)(void)irq_set_type(irq,type);
-	(void)of_read_u32(&dev->of,"reg-io-width",&stride);
+	if(of_read_u32(&dev->of,"reg-io-width",&stride))stride=1;
 	if(stride!=1U&&stride!=4U){
 		r=EINVAL;
 		goto fail;

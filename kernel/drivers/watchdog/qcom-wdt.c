@@ -192,7 +192,7 @@ static int qcom_wdt_probe(device*dev){
 		.min_timeout=1,
 		.max_timeout=(uint32_t)(wdt->layout->max_tick_count/wdt->rate),
 	};
-	(void)of_read_u32(&dev->of,"timeout-sec",&timeout);
+	if(of_read_u32(&dev->of,"timeout-sec",&timeout))timeout=QCOM_WDT_DEFAULT_TIMEOUT;
 	wdt->watchdog.timeout=MIN(MAX(timeout,wdt->watchdog.min_timeout),wdt->watchdog.max_timeout);
 	enable=qcom_wdt_read(wdt,QCOM_WDT_EN);
 	status=qcom_wdt_read(wdt,QCOM_WDT_STS);

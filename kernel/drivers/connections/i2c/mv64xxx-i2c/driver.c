@@ -133,7 +133,7 @@ static int mv64xxx_i2c_probe(device*dev){
 	d->irq=IRQ_SPURIOUS;
 	if(dev->res->length<(d->profile->offload?0xe4U:(uint64_t)d->profile->soft_reset+4U))return ERANGE;
 	d->base=(uint8_t*)(uintptr_t)dev->res->base;
-	of_read_u32(&dev->of,"clock-frequency",&rate);
+	if(of_read_u32(&dev->of,"clock-frequency",&rate))rate=100000;
 	if(!rate)return EINVAL;
 	d->bus_hz=rate;
 	if(!(d->clock=clk_get(dev,NULL)))return errno?:EPROBE_DEFER;

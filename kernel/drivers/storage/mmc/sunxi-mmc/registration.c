@@ -223,8 +223,8 @@ static int sunxi_mmc_probe(device*dev){
 	d->non_removable=sunxi_mmc_dt_bool(dev,"non-removable");
 	d->broken_cd=sunxi_mmc_dt_bool(dev,"broken-cd");
 	d->disable_wp=sunxi_mmc_dt_bool(dev,"disable-wp");
-	(void)of_read_u32(&dev->of,"bus-width",&bus_width);
-	(void)of_read_u32(&dev->of,"max-frequency",&max_frequency);
+	if(of_read_u32(&dev->of,"bus-width",&bus_width))bus_width=4;
+	if(of_read_u32(&dev->of,"max-frequency",&max_frequency))max_frequency=52000000U;
 	if((bus_width!=1&&bus_width!=4&&bus_width!=8)||!max_frequency){
 		r=EINVAL;
 		goto fail_put_clocks;

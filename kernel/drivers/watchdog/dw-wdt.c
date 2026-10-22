@@ -185,7 +185,7 @@ static int dw_wdt_probe(device*dev){
 	}
 	if(data->reset&&(r=reset_control_deassert(data->reset))!=0)goto fail;
 	if((r=dw_init_tops(data))!=0)goto fail;
-	(void)of_read_u32(&dev->of,"timeout-sec",&timeout);
+	if(of_read_u32(&dev->of,"timeout-sec",&timeout))timeout=30;
 	running=!!(dw_read(data,DW_WDT_CR)&DW_WDT_CR_EN);
 	data->watchdog=(watchdog_device){
 		.name=dev->id,

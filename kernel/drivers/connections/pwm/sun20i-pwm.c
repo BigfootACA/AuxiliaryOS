@@ -329,7 +329,8 @@ static int sun20i_pwm_probe(device*dev){
 	pwm->base=(uint8_t*)(uintptr_t)dev->res->base;
 	pwm->length=dev->res->length;
 	property=of_read_u32(&dev->of,"allwinner,pwm-channels",&channels);
-	if(property&&property!=ENOENT)return property;
+	if(property==-FDT_ERR_NOTFOUND)channels=SUN20I_PWM_DEFAULT_CHANNELS;
+	else if(property)return EINVAL;
 	if(!channels||channels>SUN20I_PWM_MAX_CHANNELS)return EINVAL;
 	if(pwm->length<SUN20I_PWM_PERIOD(channels-1U)+sizeof(uint32_t))
 		return EINVAL;

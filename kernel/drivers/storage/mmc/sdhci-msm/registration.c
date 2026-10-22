@@ -172,8 +172,8 @@ static int qcom_probe(device *dev)
 	sdhci->cd_inverted=qcom_sdhci_dt_bool(dev,"cd-inverted");
 	sdhci->wp_inverted=qcom_sdhci_dt_bool(dev,"wp-inverted");
 	sdhci->fixed_1v8=qcom_sdhci_dt_bool(dev,"mmc-ddr-1_8v")||qcom_sdhci_dt_bool(dev,"mmc-hs200-1_8v")||qcom_sdhci_dt_bool(dev,"mmc-hs400-1_8v");
-	if(of_read_u32(&dev->of,"bus-width",&bus_width))
-		(void)of_read_u32(&dev->of,"qcom,bus-width",&bus_width);
+	if(of_read_u32(&dev->of,"bus-width",&bus_width)&&of_read_u32(&dev->of,"qcom,bus-width",&bus_width))
+		bus_width=4U;
 	if((r=qcom_read_max_frequency(dev,&max_frequency)))goto fail;
 	if(bus_width!=1U&&bus_width!=4U&&bus_width!=8U){
 		r=EINVAL;
@@ -201,8 +201,7 @@ static int qcom_probe(device *dev)
 	sdhci->use_14lpp_dll_reset=sdhci->core_major==1U&&sdhci->core_minor>=0x42U;
 	sdhci->updated_ddr_cfg=sdhci->core_major==1U&&sdhci->core_minor>=0x49U;
 	sdhci->uses_tassadar_dll=sdhci->core_major==1U&&sdhci->core_minor>=0x71U;
-	sdhci->ddr_config=0x80040873U;
-	(void)of_read_u32(&dev->of,"qcom,ddr-config",&sdhci->ddr_config);
+	if(of_read_u32(&dev->of,"qcom,ddr-config",&sdhci->ddr_config))sdhci->ddr_config=0x80040873U;
 	(void)of_read_u32(&dev->of,"qcom,dll-config",&sdhci->dll_config);
 	sdhci->caps=qcom_read32(sdhci,SDHCI_CAPABILITIES);
 	if(sdhci->core_major>=1U&&sdhci->core_minor!=0x11U&&sdhci->core_minor!=0x12U)sdhci->caps|=SDHCI_CAN_VDD_300|SDHCI_CAN_DO_8BIT;

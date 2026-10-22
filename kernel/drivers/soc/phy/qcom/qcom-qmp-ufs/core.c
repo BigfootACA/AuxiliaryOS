@@ -314,14 +314,15 @@ int qmp_ufs_get_resources(qcom_qmp_ufs*qmp){
 		return E2BIG;
 	for(unsigned i=0;i<(unsigned)cfg->num_vregs;i++){
 		char property[64];
-		uint32_t load=cfg->vreg_list[i].init_load_uA>0?(uint32_t)cfg->vreg_list[i].init_load_uA:0;
+		uint32_t load;
 		int length;
 		qmp->vregs[i]=regulator_get(qmp->dev,cfg->vreg_list[i].supply);
 		if(!qmp->vregs[i])return errno?:EPROBE_DEFER;
 		qmp->num_vregs++;
 		length=snprintf(property,sizeof(property),"%s-max-microamp",cfg->vreg_list[i].supply);
 		if(length<0||(size_t)length>=sizeof(property))return EOVERFLOW;
-		(void)of_read_u32(&qmp->dev->of,property,&load);
+		if(of_read_u32(&qmp->dev->of,property,&load))
+			load=cfg->vreg_list[i].init_load_uA>0?(uint32_t)cfg->vreg_list[i].init_load_uA:0;
 		if(load>INT_MAX)return EOVERFLOW;
 		if(load){
 			r=regulator_set_load(qmp->vregs[i],(int)load);

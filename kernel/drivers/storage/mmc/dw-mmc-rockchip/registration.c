@@ -176,8 +176,8 @@ static int rk_dw_probe(device *dev)
 	d->broken_cd=rk_dw_dt_bool(dev,"broken-cd");
 	d->disable_wp=rk_dw_dt_bool(dev,"disable-wp");
 	(void)of_read_u32(&dev->of,"fifo-depth",&fifo_depth);
-	(void)of_read_u32(&dev->of,"max-frequency",&max_frequency);
-	(void)of_read_u32(&dev->of,"bus-width",&bus_width);
+	if(of_read_u32(&dev->of,"max-frequency",&max_frequency))max_frequency=200000000U;
+	if(of_read_u32(&dev->of,"bus-width",&bus_width))bus_width=4;
 	if(bus_width!=1&&bus_width!=4&&bus_width!=8){
 		r=EINVAL;
 		goto fail;

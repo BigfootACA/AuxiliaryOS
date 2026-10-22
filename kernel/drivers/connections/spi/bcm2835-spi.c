@@ -310,7 +310,7 @@ static int bcm2835_spi_probe(device*dev){
 	d=dev->data;
 	if(dev->res->next||dev->res->length<0x18)return ERANGE;
 	d->base=(uint8_t*)(uintptr_t)dev->res->base;
-	of_read_u32(&dev->of,"core-clock-frequency",&hz);
+	if(of_read_u32(&dev->of,"core-clock-frequency",&hz))hz=250000000;
 	if(!d->clock){
 		errno=0;
 		d->clock=clk_get_optional(dev,NULL);

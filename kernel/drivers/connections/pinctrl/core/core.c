@@ -231,11 +231,11 @@ static int apply_group(pinctrl_dev*p,of_node*node,const char*group){
 	}
 	if(of_count_u8(node,"bias-disable")>=0&&(r=apply_config(p,group,PIN_CONFIG_BIAS_DISABLE,0)))return r;
 	if(of_count_u8(node,"bias-pull-up")>=0){
-		value=1,of_read_u32(node,"bias-pull-up",&value);
+		if(of_read_u32(node,"bias-pull-up",&value))value=1;
 		if((r=apply_config(p,group,PIN_CONFIG_BIAS_PULL_UP,value)))return r;
 	}
 	if(of_count_u8(node,"bias-pull-down")>=0){
-		value=1,of_read_u32(node,"bias-pull-down",&value);
+		if(of_read_u32(node,"bias-pull-down",&value))value=1;
 		if((r=apply_config(p,group,PIN_CONFIG_BIAS_PULL_DOWN,value)))return r;
 	}
 	if(of_count_u8(node,"bias-high-impedance")>=0&&(r=apply_config(p,group,PIN_CONFIG_BIAS_HIGH_IMPEDANCE,1)))return r;

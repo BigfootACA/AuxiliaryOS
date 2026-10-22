@@ -181,7 +181,7 @@ static int gpio_keys_add(device*dev,struct gpio_keys_data*d,fdt tree,int node){
 	key->label=fdt_getprop(tree,node,"label",NULL);
 	if(!key->label)key->label=fdt_get_name(tree,node,NULL);
 	if(unlikely(!key->label||of_read_u32(&key->consumer.of,"linux,code",&code)))return EINVAL;
-	of_read_u32(&key->consumer.of,"debounce-interval",&debounce);
+	if(of_read_u32(&key->consumer.of,"debounce-interval",&debounce))debounce=GPIO_KEYS_DEBOUNCE_MS;
 	if(unlikely(!(key->gpio=gpiod_get(&key->consumer,NULL,0))))return errno?:EINVAL;
 	if(unlikely((r=gpiod_request(key->gpio,key->label))!=0))goto fail;
 	if(unlikely((r=gpiod_direction_input(key->gpio))!=0))goto fail;

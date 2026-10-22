@@ -441,7 +441,8 @@ static int qcom_mdss_probe(device*dev){
 			r=ENODEV;
 			goto fail;
 		}
-	if(!of_read_u32(&dev->of,"qcom,sde-off",&dpu_offset)&&dpu_offset>mdp->length){
+		if(of_read_u32(&dev->of,"qcom,sde-off",&dpu_offset))dpu_offset=0x1000U;
+		else if(dpu_offset>mdp->length){
 			r=ERANGE;
 			goto fail;
 		}

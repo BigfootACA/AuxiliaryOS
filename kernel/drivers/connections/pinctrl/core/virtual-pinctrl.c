@@ -184,7 +184,7 @@ static int virtual_probe(device*dev){
 	uint32_t count=16;
 	unsigned i;
 	if(unlikely(!dev||!(d=dev->data)))return EINVAL;
-	of_read_u32(&dev->of,"ngpios",&count);
+	if(of_read_u32(&dev->of,"ngpios",&count))count=16;
 	if(!count||count>VIRTUAL_MAX_PINS)return ERANGE;
 	d->ngroups=MIN(count,VIRTUAL_MAX_GROUPS);
 	d->nfunctions=2;

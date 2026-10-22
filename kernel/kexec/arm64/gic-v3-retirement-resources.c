@@ -4,7 +4,7 @@
 
 static int redist_frames(gic_v3_retirement*context,gic_v3*gic){
 	uint32_t region_count=1;
-	(void)of_read_u32(&gic->dev->of,"#redistributor-regions",&region_count);
+	if(of_read_u32(&gic->dev->of,"#redistributor-regions",&region_count))region_count=1;
 	if(!region_count)return EINVAL;
 	device_mem*region=gic->redists;
 	for(unsigned index=0;index<region_count;index++,region=region->next){

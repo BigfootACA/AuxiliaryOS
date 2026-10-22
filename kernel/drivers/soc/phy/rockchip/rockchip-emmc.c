@@ -183,7 +183,7 @@ static int rockchip_emmc_phy_probe(device*dev){
 	rk->grf=syscon_node_to_regmap(&dev->parent->of);
 	if(!rk->grf)return errno?:EPROBE_DEFER;
 	if(of_read_u32(&dev->of,"reg",&rk->offset)<0)return EINVAL;
-	(void)of_read_u32(&dev->of,"drive-impedance-ohm",&value);
+	if(of_read_u32(&dev->of,"drive-impedance-ohm",&value))value=50;
 	rk->drive_impedance=rk_emmc_impedance(dev,value);
 	rk->strobe_pulldown=rk_emmc_dt_bool(dev,"rockchip,enable-strobe-pulldown");
 	rk->output_tapdelay=PHYCTRL_OTAPDLYSEL_DEFAULT;

@@ -438,7 +438,7 @@ int dsi_downstream_resolve(qcom_dsi*d){
 	d->downstream_intf_id=cell+1U;
 	(void)of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-virtual-channel-id",&channel);
 	d->channel=channel&3U;
-	(void)of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-bpp",&bpp);
+	if(of_read_u32(&d->downstream_panel,"qcom,mdss-dsi-bpp",&bpp))bpp=24;
 	if(bpp!=24U)return ENOTSUP;
 	d->format=MIPI_DSI_FMT_RGB888;
 	panel_type=of_read_string(&d->downstream_panel,"qcom,mdss-dsi-panel-type",NULL);

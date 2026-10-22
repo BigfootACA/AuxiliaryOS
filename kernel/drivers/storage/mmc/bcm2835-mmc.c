@@ -230,7 +230,7 @@ static int bcm2835_mmc_probe(device *dev)
 	int r;
 	if (!dev || !(d = dev->data) || !dev->res || dev->res->length < 0x54) return EINVAL;
 	d->base = dev->res->base;
-	(void)of_read_u32(&dev->of, "clock-frequency", &hz);
+	if (of_read_u32(&dev->of, "clock-frequency", &hz)) hz = 100000000;
 	d->clock = clk_get_optional(dev, NULL);
 	if (d->clock && !clk_prepare_enable(d->clock) && clk_get_rate(d->clock)) hz = (uint32_t)clk_get_rate(d->clock);
 	d->input_hz = hz;

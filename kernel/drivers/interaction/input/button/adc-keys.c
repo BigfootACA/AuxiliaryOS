@@ -143,8 +143,8 @@ static int adc_keys_probe(device*dev){
 		&keys->keyup_uv
 	);
 	if(r||!keys->keyup_uv)return r?:EINVAL;
-	keys->poll_ms=ADC_KEYS_DEFAULT_POLL_MS;
-	if(!of_read_u32(&dev->of,"poll-interval",&keys->poll_ms)&&!keys->poll_ms)return EINVAL;
+	if(of_read_u32(&dev->of,"poll-interval",&keys->poll_ms))keys->poll_ms=ADC_KEYS_DEFAULT_POLL_MS;
+	else if(!keys->poll_ms)return EINVAL;
 	keys->autorepeat=fdt_getprop(tree,dev->of.node,"autorepeat",NULL)!=NULL;
 	count=adc_keys_count_children(dev,tree);
 	if(count<=0)return count<0?-count:ENODEV;

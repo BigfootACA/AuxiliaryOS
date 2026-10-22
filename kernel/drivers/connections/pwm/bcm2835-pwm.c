@@ -69,7 +69,7 @@ static int bcm2835_pwm_probe(device*dev){
 	int r;
 	if(unlikely(!dev||!(d=dev->data)||!dev->res||dev->res->length<0x24))return EINVAL;
 	d->base=dev->res->base;
-	(void)of_read_u32(&dev->of,"clock-frequency",&hz);
+	if(of_read_u32(&dev->of,"clock-frequency",&hz))hz=100000000U;
 	d->clock=clk_get_optional(dev,NULL);
 	if(d->clock){
 		r=clk_prepare_enable(d->clock);
