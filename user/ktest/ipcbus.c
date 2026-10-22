@@ -1973,6 +1973,32 @@ static void test_self_call(void){
 	ipcbus_destroy(bus);
 }
 
+/*
+ * A user's pinned pools, 64 MiB of them, sixteen of the largest: the next is
+ * EDQUOT, and one closed makes room for it again.
+ */
+static int as_pool_filler(void){
+	int fds[17],n=0,r=0;
+	if(setgroups(0,NULL)||setresgid(1006,1006,1006)||setresuid(1006,1006,1006))return 1;
+	for(;n<16;n++)if((fds[n]=ipcbus_sys_create(0,IPCBUS_POOL_MAX))<0)break;
+	if(n<16)r=2;
+	else if(ipcbus_sys_create(0,IPCBUS_POOL_MAX)>=0||errno!=EDQUOT)r=3;
+	else{
+		close(fds[0]);
+		if((fds[0]=ipcbus_sys_create(0,IPCBUS_POOL_MAX))<0)r=4;
+	}
+	return r;
+}
+
+static void test_pool_quota(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid)_exit(as_pool_filler());
+	check(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"a user's buses pin no more than their quota of pool, and get it back as they close");
+	if(pid>0&&WIFEXITED(status)&&WEXITSTATUS(status))printf("  pool quota child: %d\n",WEXITSTATUS(status));
+}
+
 void test_ipcbus(void){
 	int bus,status=0,sub,keep;
 	ipcbus_result res={0};
@@ -2004,6 +2030,7 @@ void test_ipcbus(void){
 	test_answer_first(bus);
 	test_fd_quota(bus);
 	test_name_quota(bus);
+	test_pool_quota();
 	test_deep_description(bus);
 	test_name_tree(bus);
 	test_perm(bus);

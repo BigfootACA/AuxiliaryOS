@@ -14,6 +14,45 @@
 unsigned ipcbus_alive_conns;
 static uint64_t last_id;
 
+/*
+ * The pinned pool bytes each user other than root holds, as a bus pins up
+ * to 4 MiB of contiguous memory nothing else counts: a user opening a
+ * thousand would hold gigabytes. A small fixed table, as the names' is.
+ */
+static spinlock pool_charge_lock=spinlock_initiator;
+static struct{uint32_t uid;uint64_t bytes;}pool_charges[IPCBUS_ENTRY_USERS];
+
+// size more pinned by the current task's user: 0 with *uid whom to give it back to, 0 for root, or EDQUOT
+static int pool_charge(uint32_t size,uint32_t*uid){
+	task*t=task_current();
+	typeof(pool_charges[0])*slot=NULL,*free_slot=NULL;
+	int r=0;
+	*uid=t&&t->mm?t->euid:0;
+	if(!*uid)return 0;
+	spinlock_lock(&pool_charge_lock);
+	for(size_t i=0;i<IPCBUS_ENTRY_USERS&&!slot;i++){
+		if(pool_charges[i].bytes&&pool_charges[i].uid==*uid)slot=&pool_charges[i];
+		else if(!pool_charges[i].bytes&&!free_slot)free_slot=&pool_charges[i];
+	}
+	if(!slot&&(slot=free_slot))slot->uid=*uid;
+	if(!slot)r=ENOSPC;
+	else if(slot->bytes+size>IPCBUS_POOL_UID_MAX)r=EDQUOT;
+	else slot->bytes+=size;
+	spinlock_unlock(&pool_charge_lock);
+	if(r)*uid=0;
+	return r;
+}
+
+static void pool_uncharge(uint32_t uid,uint32_t size){
+	if(!uid)return;
+	spinlock_lock(&pool_charge_lock);
+	for(size_t i=0;i<IPCBUS_ENTRY_USERS;i++)if(pool_charges[i].bytes&&pool_charges[i].uid==uid){
+		if(!WARN_ON(pool_charges[i].bytes<size))pool_charges[i].bytes-=size;
+		break;
+	}
+	spinlock_unlock(&pool_charge_lock);
+}
+
 ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 	ipcbus_conn*conn;
 	int r;
@@ -21,9 +60,17 @@ ipcbus_conn*ipcbus_conn_new(uint32_t pool_size,bool kernel,int*error){
 		*error=ENOMEM;
 		return NULL;
 	}
+	// counted before it is pinned, against whoever opens it, the kernel's own not
+	conn->pool_charged=pool_size?:IPCBUS_POOL_DEFAULT;
+	if(!kernel&&(r=pool_charge(conn->pool_charged,&conn->pool_uid))){
+		free(conn);
+		*error=r;
+		return NULL;
+	}
 	// the table never grows, so give it room for a busy server up front
 	if((r=ipcbus_pool_init(&conn->pool,pool_size))||(r=hashmap_init(&conn->calls,64))){
 		ipcbus_pool_fini(&conn->pool);
+		pool_uncharge(conn->pool_uid,conn->pool_charged);
 		free(conn);
 		*error=r;
 		return NULL;
@@ -45,6 +92,7 @@ ipcbus_conn*ipcbus_conn_get(ipcbus_conn*conn){
 
 void ipcbus_conn_put(ipcbus_conn*conn){
 	if(!conn||__atomic_sub_fetch(&conn->refs,1,__ATOMIC_ACQ_REL))return;
+	pool_uncharge(conn->pool_uid,conn->pool_charged);
 	ipcbus_pool_fini(&conn->pool);
 	hashmap_free(&conn->calls);
 	free(conn);

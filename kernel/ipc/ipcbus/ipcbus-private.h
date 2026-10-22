@@ -107,6 +107,8 @@ typedef struct ipcbus_charge{
 #define IPCBUS_FILES_INFLIGHT_MAX 65536U
 // of those waiting in queues, what one user other than root may have sent
 #define IPCBUS_FILES_UID_MAX 4096U
+// bytes of receive pool, pinned and contiguous, one user other than root may hold across its buses
+#define IPCBUS_POOL_UID_MAX 0x4000000U
 // records one ipcbus_recv hands back at most
 #define IPCBUS_RECV_BATCH 32U
 // a synchronous answer this small is staged in the call, past it the pool
@@ -228,6 +230,9 @@ struct ipcbus_conn{
 	wait_queue rq;
 	list_queue queue;
 	ipcbus_pool pool;
+	// the user its pool's pinned memory is counted against, 0 for none, and how much
+	uint32_t pool_uid;
+	uint32_t pool_charged;
 	// calls to this bus's methods not answered yet, by id
 	hashmap calls;
 	uint64_t next_call;
