@@ -187,6 +187,14 @@ struct task{
 	// exit status, valid once the state is TASK_ZOMBIE
 	int exit_code;
 	int exit_signal;
+	/*
+	 * On a process's leader: the process ended as a whole, by exit_group or
+	 * a fatal signal, which is its status whichever thread went last, as
+	 * Linux's group_exit_code; the first one to end it decides.
+	 */
+	bool group_exited;
+	int group_exit_code;
+	int group_exit_signal;
 	int oom_score_adj;
 	int stop_signal;
 	bool stop_reported;

@@ -85,7 +85,68 @@ static void test_kill_threads(int sig){
 	close(alive[0]);
 }
 
+static pid_t first_child;
+
+// left alone by a leader that ended first: what it forked is still this process's to wait for
+static void*after_leader(void*arg){
+	struct timespec pause={.tv_nsec=50000000};
+	int status=0;
+	pid_t second;
+	(void)arg;
+	nanosleep(&pause,NULL);
+	if(waitpid(first_child,&status,0)!=first_child||!WIFEXITED(status)||WEXITSTATUS(status)!=5)_exit(10);
+	if(!(second=fork()))_exit(6);
+	if(second<0||waitpid(second,&status,0)!=second||!WIFEXITED(status)||WEXITSTATUS(status)!=6)_exit(11);
+	_exit(0);
+}
+
+/*
+ * A process whose leader ends first goes on in its other threads: its
+ * children stay its own, to be waited for there, not handed to init.
+ */
+static void test_leader_first(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		pthread_t t;
+		struct timespec pause={.tv_nsec=100000000};
+		if(!(first_child=fork())){
+			nanosleep(&pause,NULL);
+			_exit(5);
+		}
+		if(first_child<0||pthread_create(&t,NULL,after_leader,NULL))_exit(2);
+		pthread_exit(NULL);
+	}
+	check(pid>0,"fork a child whose leader ends first");
+	if(pid<0)return;
+	check(wait_within(pid,&status,3000)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==0,
+		"its other thread still waits for the children it had, and for one it forks after");
+}
+
+static void*exits_seven(void*arg){
+	(void)arg;
+	_exit(7);
+}
+
+// exit from a thread other than the first is the process's status, not the SIGKILL that ended its leader
+static void test_exit_from_thread(void){
+	int status=0;
+	pid_t pid=fork();
+	if(!pid){
+		pthread_t t;
+		if(pipe(never)||pthread_create(&t,NULL,exits_seven,NULL))_exit(2);
+		blocked(NULL);
+		_exit(3);
+	}
+	check(pid>0,"fork a child that exits from a thread");
+	if(pid<0)return;
+	check(wait_within(pid,&status,3000)==pid&&WIFEXITED(status)&&WEXITSTATUS(status)==7,
+		"wait reports the status it exited with, not its leader killed");
+}
+
 void test_threads(void){
 	test_kill_threads(SIGKILL);
 	test_kill_threads(SIGTERM);
+	test_leader_first();
+	test_exit_from_thread();
 }

@@ -33,6 +33,17 @@ static pid_t orphan_heir_locked(task*t){
 
 static bool task_group_alive_locked(task*leader);
 
+// t's process's leader, ended or not, sched_lock held: t itself when there is none to find
+static task*group_leader_locked(task*t){
+	list*l;
+	if(t->pid==t->tgid)return t;
+	if((l=list_first(sched_tasks)))do{
+		container_val(x,l,task,all);
+		if(x->pid==t->tgid)return x;
+	}while((l=list_next(l)));
+	return t;
+}
+
 static noreturn void task_exit_common(int code,int sig){
 	task*t=task_current();
 	// whom to tell of children that ended before t, all t's heir
@@ -109,13 +120,19 @@ static noreturn void task_exit_common(int code,int sig){
 	t->exit_signal=sig;
 	t->state=TASK_ZOMBIE;
 	__atomic_add_fetch(&sched_zombie_count,1,__ATOMIC_RELEASE);
-	if(t->pid==t->tgid){
+	/*
+	 * The process ends with its last thread, not its first: a leader that
+	 * ended first leaves its children to the threads still running, which
+	 * may wait for them, and fork more. The last thread hands them all on.
+	 */
+	if(!task_group_alive_locked(t)){
+		task*leader=group_leader_locked(t);
 		/*
 		 * Orphans go to the nearest subreaper or init, which waits for them
 		 * as for its own children; with neither the kernel reaps them. A
 		 * kernel thread stays joinable: its owner joins it, not its creator.
 		 */
-		pid_t heir=orphan_heir_locked(t);
+		pid_t heir=orphan_heir_locked(leader);
 		if((l=list_first(sched_tasks)))do{
 			container_val(c,l,task,all);
 			if(c->ppid!=t->tgid||c->tgid==t->tgid)continue;
@@ -219,9 +236,24 @@ static void task_kill_group(task*cur){
 	}while(n==GROUP_KILL_BATCH);
 }
 
+// the status of the whole of cur's process, unless another thread ended it first
+static void group_exit_set(task*cur,int code,int sig){
+	task*leader;
+	sched_lock_acquire();
+	leader=group_leader_locked(cur);
+	if(!leader->group_exited){
+		leader->group_exited=true;
+		leader->group_exit_code=code;
+		leader->group_exit_signal=sig;
+	}
+	sched_lock_release();
+}
+
 noreturn void task_exit_group(int code){
 	task*cur=task_current();
 	PANIC_IF(!cur,"task_exit_group() called without a current task");
+	// before the rest are killed, whose SIGKILL is not what the process ended by
+	group_exit_set(cur,code,0);
 	task_kill_group(cur);
 	task_exit_common(code,0);
 }
@@ -229,6 +261,7 @@ noreturn void task_exit_group(int code){
 noreturn void task_exit_signal(int sig){
 	task*cur=task_current();
 	PANIC_IF(!cur,"task_exit_signal() called without a current task");
+	group_exit_set(cur,128+sig,sig);
 	task_kill_group(cur);
 	task_exit_common(128+sig,sig);
 }
@@ -287,7 +320,9 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 				continue;
 			}
 			out=t->pid;
-			st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
+			// a process ended as a whole has the status it ended by, not its leader's own
+			if(t->group_exited)st=t->group_exit_signal?(t->group_exit_signal&0x7f):((t->group_exit_code&0xff)<<8);
+			else st=t->exit_signal?(t->exit_signal&0x7f):((t->exit_code&0xff)<<8);
 			list_obj_strip(&sched_tasks,&t->all);
 			if(likely(__atomic_load_n(
 				&sched_zombie_count,__ATOMIC_RELAXED
