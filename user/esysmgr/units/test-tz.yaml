@@ -1,0 +1,8 @@
+name: test-tz
+type: timer
+description: Due at midnight eight hours ahead of UTC, and up to a while after
+timer:
+  unit: test-boot-target
+  on-calendar: daily
+  timezone: "+08:00"
+  randomized-delay-sec: 0.5

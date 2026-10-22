@@ -1,0 +1,8 @@
+name: test-boot-target
+type: service
+description: Counts each time test-boot-timer runs it
+service:
+  mode: once
+  actions:
+    start:
+      execute: [/bin/sh, -c, "echo x >> /run/test-boot-target"]

@@ -4,18 +4,29 @@
  *
  *   timer:
  *     unit: name                            what it starts (required)
- *     on-active-sec: seconds                first, after it is started
- *     interval-sec: seconds                 then again every so often
+ *     on-active-sec: seconds                once, after it is started
+ *     on-boot-sec: seconds                  once, after the system booted
+ *     on-startup-sec: seconds               once, after esysmgr started
+ *     on-unit-active-sec: seconds           after unit last came up
+ *     on-unit-inactive-sec: seconds         after unit last went down
+ *     interval-sec: seconds                 again every so often after it
+ *                                           last went off, or was started
  *     on-calendar: minutely | hourly | daily | weekly | monthly | yearly |
  *                  "[Weekday] YYYY-MM-DD HH:MM[:SS]"
  *                                           whenever the clock says, any
  *                                           field * for every value
+ *     timezone: UTC | +HH:MM | -HH:MM       what the calendar's clock is,
+ *                                           UTC unless said
+ *     randomized-delay-sec: seconds         each time, up to this much later
  *     persistent: bool                      with on-calendar: a time missed
  *                                           while it was down is made up
  *                                           for as soon as it starts
  *     wake: bool                            accepted, and nothing more
  *
- * The calendar goes by UTC. A timer is running while it waits; each time
+ * Every time but the calendar's counts on the monotonic clock, and those a
+ * timer has go together: it goes off at whichever comes first. One that
+ * counts from its unit going up or down waits for that, so a timer with
+ * one of those is never done. A timer is running while it waits; each time
  * it is due it starts its unit, unless that is up already, a run-once
  * service that ran being run again, and waits for the next time, or is
  * done and stopped when there is none. A clock set meanwhile is waited
@@ -28,6 +39,7 @@
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
+#include<strings.h>
 #include<time.h>
 #include<unistd.h>
 #include<ipcbus-value.h>
@@ -51,14 +63,33 @@ typedef struct calendar{
 typedef struct timer{
 	char*target;
 	uint64_t on_active;
+	uint64_t on_boot;
+	uint64_t on_startup;
+	uint64_t on_unit_active;
+	uint64_t on_unit_inactive;
 	uint64_t interval;
+	uint64_t randomized;
 	bool has_calendar;
 	calendar cal;
 	char cal_text[32];
+	// seconds the calendar's clock is ahead of UTC
+	int32_t tz_offset;
 	bool persistent;
 
 	// what it is doing
 	mgr_timer t;
+	/*
+	 * Monotonic: when it was started, the time it is armed for less its
+	 * random delay, when it last went off, which of its times that come
+	 * once came, and its unit's ups and downs it went off for.
+	 */
+	uint64_t started_at;
+	uint64_t armed_for;
+	uint64_t last_fire;
+	bool active_done,boot_done,startup_done;
+	uint64_t seen_up,seen_down;
+	// a calendar time has come, and is waited past for its random delay
+	bool delaying;
 	// the calendar time it waits for and when it last went off, in seconds since 1970, -1 for none
 	int64_t next;
 	int64_t last;
@@ -252,6 +283,48 @@ static int64_t wall_ms(void){
 	return (int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
 }
 
+// UTC, or a fixed offset from it, +HH:MM, -HH:MM or ±HH, as seconds ahead
+static bool parse_timezone(const char*s,int32_t*out){
+	int sign,h=0,m=0;
+	char*end;
+	if(!strcasecmp(s,"UTC")||!strcasecmp(s,"Z")){
+		*out=0;
+		return true;
+	}
+	if(*s!='+'&&*s!='-')return false;
+	sign=*s=='-'?-1:1;
+	if(s[1]<'0'||s[1]>'9')return false;
+	h=(int)strtol(s+1,&end,10);
+	if(*end==':'){
+		if(end[1]<'0'||end[1]>'9')return false;
+		m=(int)strtol(end+1,&end,10);
+	}
+	if(*end||end-s>6||h>14||m>59)return false;
+	*out=sign*(h*3600+m*60);
+	return true;
+}
+
+// the first time after after, in UTC, that the calendar matches on its own clock; -1 for none
+static int64_t timer_next(const timer*t,int64_t after){
+	int64_t next=calendar_next(&t->cal,after+t->tz_offset);
+	return next<0?-1:next-t->tz_offset;
+}
+
+static bool monotonic(const timer*t){
+	return t->on_active||t->on_boot||t->on_startup||t->on_unit_active||t->on_unit_inactive||t->interval;
+}
+
+// a random number of milliseconds below max, spreading timers that would all go off at once
+static uint64_t random_below(uint64_t max){
+	static uint64_t state;
+	if(!max)return 0;
+	if(!state)state=now_ms()*0x9E3779B97F4A7C15ULL^(uint64_t)wall_ms()^((uint64_t)getpid()<<32)^1;
+	state^=state<<13;
+	state^=state>>7;
+	state^=state<<17;
+	return state%max;
+}
+
 /* ---------------------------------------------------------------- parsing */
 
 #define FAIL(...) do{snprintf(error,len,__VA_ARGS__);return EINVAL;}while(0)
@@ -271,8 +344,20 @@ static int timer_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!(t->target=strdup(cfg_str(v))))return ENOMEM;
 		}else if(!strcmp(key,"on-active-sec")){
 			if(!cfg_seconds(v,&t->on_active))FAIL("%s: on-active-sec is seconds",u->name);
+		}else if(!strcmp(key,"on-boot-sec")){
+			if(!cfg_seconds(v,&t->on_boot))FAIL("%s: on-boot-sec is seconds",u->name);
+		}else if(!strcmp(key,"on-startup-sec")){
+			if(!cfg_seconds(v,&t->on_startup))FAIL("%s: on-startup-sec is seconds",u->name);
+		}else if(!strcmp(key,"on-unit-active-sec")){
+			if(!cfg_seconds(v,&t->on_unit_active))FAIL("%s: on-unit-active-sec is seconds",u->name);
+		}else if(!strcmp(key,"on-unit-inactive-sec")){
+			if(!cfg_seconds(v,&t->on_unit_inactive))FAIL("%s: on-unit-inactive-sec is seconds",u->name);
 		}else if(!strcmp(key,"interval-sec")){
 			if(!cfg_seconds(v,&t->interval))FAIL("%s: interval-sec is seconds",u->name);
+		}else if(!strcmp(key,"randomized-delay-sec")){
+			if(!cfg_seconds(v,&t->randomized))FAIL("%s: randomized-delay-sec is seconds",u->name);
+		}else if(!strcmp(key,"timezone")){
+			if(!cfg_str(v)||!parse_timezone(cfg_str(v),&t->tz_offset))FAIL("%s: timezone is UTC, +HH:MM or -HH:MM",u->name);
 		}else if(!strcmp(key,"on-calendar")){
 			if(!cfg_str(v)||!calendar_parse(cfg_str(v),&t->cal))
 				FAIL("%s: on-calendar is an alias or [Weekday] YYYY-MM-DD HH:MM:SS",u->name);
@@ -286,11 +371,12 @@ static int timer_parse(unit*u,const cfg*c,char*error,size_t len){
 	}
 	if(!t->target)FAIL("%s: a timer needs a unit to start",u->name);
 	if(!strcmp(t->target,u->name))FAIL("%s: a timer cannot start itself",u->name);
-	if(!t->has_calendar&&!t->on_active&&!t->interval)
-		FAIL("%s: a timer needs on-calendar, on-active-sec or interval-sec",u->name);
-	if(t->has_calendar&&(t->on_active||t->interval))
-		FAIL("%s: on-calendar does not go with on-active-sec or interval-sec",u->name);
+	if(!t->has_calendar&&!monotonic(t))
+		FAIL("%s: a timer needs on-calendar, or a time on the monotonic clock",u->name);
+	if(t->has_calendar&&monotonic(t))
+		FAIL("%s: on-calendar does not go with times on the monotonic clock",u->name);
 	if(t->persistent&&!t->has_calendar)FAIL("%s: persistent needs on-calendar",u->name);
+	if(t->tz_offset&&!t->has_calendar)FAIL("%s: timezone needs on-calendar",u->name);
 	return 0;
 }
 
@@ -356,6 +442,61 @@ static void arm_calendar(timer*t){
 	timer_arm_in(&t->t,(uint64_t)left);
 }
 
+#define NEVER UINT64_MAX
+
+// the earliest of a timer's monotonic times still to come, NEVER for none yet
+static uint64_t mono_next(timer*t){
+	unit*target=unit_find(t->target);
+	uint64_t due=NEVER;
+	#define TAKE(x) do{uint64_t at_=(x);if(at_<due)due=at_;}while(0)
+	if(t->on_active&&!t->active_done)TAKE(t->started_at+t->on_active);
+	if(t->on_boot&&!t->boot_done)TAKE(t->on_boot);
+	if(t->on_startup&&!t->startup_done)TAKE(started_ms+t->on_startup);
+	if(t->interval)TAKE((t->last_fire?:t->started_at)+t->interval);
+	if(target&&t->on_unit_active&&target->active_enter&&target->active_enter!=t->seen_up)
+		TAKE(target->active_enter+t->on_unit_active);
+	if(target&&t->on_unit_inactive&&target->inactive_enter&&target->inactive_enter!=t->seen_down)
+		TAKE(target->inactive_enter+t->on_unit_inactive);
+	#undef TAKE
+	return due;
+}
+
+// armed for its next monotonic time, with its random delay; false when there is none yet
+static bool mono_arm(timer*t){
+	timer_cancel(&t->t);
+	if((t->armed_for=mono_next(t))==NEVER)return false;
+	timer_arm(&t->t,t->armed_for+random_below(t->randomized));
+	return true;
+}
+
+// the times that came by now are done with
+static void mono_fired(timer*t,uint64_t now){
+	unit*target=unit_find(t->target);
+	if(t->on_active&&t->started_at+t->on_active<=now)t->active_done=true;
+	if(t->on_boot&&t->on_boot<=now)t->boot_done=true;
+	if(t->on_startup&&started_ms+t->on_startup<=now)t->startup_done=true;
+	if(target&&t->on_unit_active&&target->active_enter&&target->active_enter+t->on_unit_active<=now)t->seen_up=target->active_enter;
+	if(target&&t->on_unit_inactive&&target->inactive_enter&&target->inactive_enter+t->on_unit_inactive<=now)
+		t->seen_down=target->inactive_enter;
+	/*
+	 * An interval counts from when it was due, so it does not drift; but
+	 * from now when it fell behind by a whole one, as after a suspend,
+	 * rather than going off for every one it missed.
+	 */
+	t->last_fire=t->interval&&t->armed_for+t->interval<=now?now:t->armed_for;
+}
+
+// waiting on its unit, it is never done, whatever else it has had
+static bool waits_on_unit(const timer*t){
+	return t->on_unit_active||t->on_unit_inactive;
+}
+
+void timer_target_changed(unit*u){
+	timer*t=u->type==UNIT_TIMER?TMR(u):NULL;
+	if(!t||u->status!=STAT_RUNNING||t->has_calendar||!waits_on_unit(t))return;
+	(void)mono_arm(t);
+}
+
 static void activate(const char*self,const char*name){
 	unit*target=unit_find(name);
 	bool started;
@@ -390,7 +531,8 @@ static void timer_fire(mgr_timer*mt){
 		if(!t->missed&&!just_past&&(offset-t->offset>CLOCK_JUMP_MS||t->offset-offset>CLOCK_JUMP_MS)){
 			mgr_log(LOG_INFO,"%s: the clock was set, waiting again from now",u->name);
 			t->offset=offset;
-			if((t->next=calendar_next(&t->cal,now/1000))<0){
+			t->delaying=false;
+			if((t->next=timer_next(t,now/1000))<0){
 				unit_set_stopped(u,RES_SUCCESS,NULL);
 				return;
 			}
@@ -401,16 +543,22 @@ static void timer_fire(mgr_timer*mt){
 			arm_calendar(t);
 			return;
 		}
+		// its time came: a while later yet, by its random delay
+		if(t->randomized&&!t->delaying){
+			t->delaying=true;
+			timer_arm_in(&t->t,random_below(t->randomized));
+			return;
+		}
+		t->delaying=false;
 		t->missed=false;
 		t->offset=offset;
-		t->next=calendar_next(&t->cal,now/1000);
+		t->next=timer_next(t,now/1000);
 		if(t->next<0)done=true;
 		else arm_calendar(t);
-	}else if(t->interval){
-		// from when it was due, so it does not drift
-		uint64_t due=mt->due+t->interval,now=now_ms();
-		timer_arm(&t->t,due>now?due:now);
-	}else done=true;
+	}else{
+		mono_fired(t,now_ms());
+		done=!mono_arm(t)&&!waits_on_unit(t);
+	}
 	t->last=wall_ms()/1000;
 	t->count++;
 	if(t->persistent)store_last(u,t->last);
@@ -430,10 +578,16 @@ static int timer_start(unit*u){
 	t->t.fn=timer_fire;
 	t->t.ctx=u;
 	t->missed=false;
+	t->delaying=false;
 	t->next=-1;
 	t->count=0;
 	if(!t->has_calendar){
-		timer_arm_in(&t->t,t->on_active?:t->interval);
+		t->started_at=now_ms();
+		t->last_fire=0;
+		t->active_done=t->boot_done=t->startup_done=false;
+		t->seen_up=t->seen_down=0;
+		// none to come yet only for one that waits on its unit, which it does running
+		(void)mono_arm(t);
 		unit_set_active(u,STAT_RUNNING);
 		return 0;
 	}
@@ -444,12 +598,12 @@ static int timer_start(unit*u){
 		if(!load_last(u,&last))store_last(u,now);
 		// one from the future is a clock not set yet: nothing missed, and what was kept stays
 		else if(last<=now){
-			int64_t due=calendar_next(&t->cal,last);
+			int64_t due=timer_next(t,last);
 			t->last=last;
 			t->missed=due>=0&&due<=now;
 		}
 	}
-	t->next=calendar_next(&t->cal,now);
+	t->next=timer_next(t,now);
 	if(t->next<0&&!t->missed){
 		mgr_log(LOG_INFO,"%s: its calendar has no time left",u->name);
 		unit_set_stopped(u,RES_SUCCESS,NULL);
@@ -467,6 +621,7 @@ static void timer_stop(unit*u){
 	timer_cancel(&t->t);
 	t->next=-1;
 	t->missed=false;
+	t->delaying=false;
 	unit_set_stopped(u,RES_SUCCESS,NULL);
 }
 
@@ -484,6 +639,12 @@ static void timer_describe(unit*u,void*writer){
 	if(t->has_calendar){
 		ipcbus_write_key(w,"on-calendar");
 		ipcbus_write_string(w,t->cal_text);
+		ipcbus_write_key(w,"timezone-offset-sec");
+		ipcbus_write_int(w,t->tz_offset);
+	}
+	if(t->randomized){
+		ipcbus_write_key(w,"randomized-delay-ms");
+		ipcbus_write_int(w,(int64_t)t->randomized);
 	}
 	ipcbus_write_key(w,"next-due-ms");
 	ipcbus_write_int(w,due);

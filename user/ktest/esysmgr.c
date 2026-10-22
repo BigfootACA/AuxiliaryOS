@@ -487,6 +487,41 @@ static void test_mounts(void){
 	check(!got[0],"goes when it stops");
 }
 
+// times on the monotonic clock beyond start and interval, and a calendar on a clock of its own
+static void test_timer_times(void){
+	char got[64];
+	struct timespec ts;
+	long long due,offset;
+	// on its unit going down, again and again
+	unlink("/run/test-down-counter");
+	check(!call("Start","test-after-down")&&reaches("test-after-down","running",2000),"a timer that counts from its unit going down");
+	check(!call("Start","test-down-counter"),"its unit started by hand");
+	for(uint64_t end=now_ms()+3000;file_size("/run/test-down-counter")<8&&now_ms()<end;)sleep_ms(50);
+	check(file_size("/run/test-down-counter")>=8,"starts it again a moment after each time it ends");
+	call("Stop","test-after-down");
+	reaches("test-after-down","stopped",2000);
+	reaches("test-down-counter","stopped",2000);
+	// due a second after boot, long past
+	unlink("/run/test-boot-target");
+	call("Start","test-boot-timer");
+	check(appears("/run/test-boot-target",2000)&&reaches("test-boot-timer","stopped",2000),
+		"one due after boot, started past it, goes off at once and is done");
+	check(file_size("/run/test-boot-target")==2,"once");
+	call("Stop","test-boot-target");
+	// midnight eight hours ahead
+	check(!call("Start","test-tz")&&reaches("test-tz","running",2000),"a calendar on a clock eight hours ahead");
+	get_field("test-tz","timezone-offset-sec",got,sizeof(got));
+	offset=atoll(got);
+	get_field("test-tz","next-due-ms",got,sizeof(got));
+	due=atoll(got);
+	clock_gettime(CLOCK_REALTIME,&ts);
+	// due at midnight on its clock, give or take the second the look took
+	due=((long long)ts.tv_sec*1000+ts.tv_nsec/1000000+due+500)/1000+offset;
+	check(offset==28800&&(due%86400<=1||due%86400>=86399),"is due at midnight on its own clock");
+	call("Stop","test-tz");
+	reaches("test-tz","stopped",2000);
+}
+
 static void test_reload_leak(void){
 	long settled,after;
 	bool ok=true;
@@ -588,6 +623,7 @@ void test_esysmgr(void){
 	test_second_review();
 	test_third_review();
 	test_mounts();
+	test_timer_times();
 	test_reload_leak();
 	test_scale();
 	test_esysctl();

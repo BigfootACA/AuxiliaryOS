@@ -229,17 +229,29 @@ void unit_set_reason(unit*u,const char*fmt,...){
 }
 
 static void set_status(unit*u,unit_status status){
+	bool was_active=unit_active(u),up,down;
 	if(u->status==status)return;
 	mgr_log(LOG_DEBUG,"%s: %s -> %s",u->name,unit_status_name(u->status),unit_status_name(status));
 	u->status=status;
 	u->since=now_ms();
+	up=!was_active&&unit_active(u);
+	down=status==STAT_STOPPED;
+	if(up)u->active_enter=u->since;
+	if(down)u->inactive_enter=u->since;
 	// a ring it was found in is a thing of the status it left
 	u->scc=0;
-	// its sockets listen again once it is down, however it got there, or done if it runs once
-	if((status==STAT_STOPPED||status==STAT_STARTED)&&u->type==UNIT_SERVICE)for(list*l=units.head;l;l=list_next(l)){
+	/*
+	 * Its sockets listen again once it is down, however it got there, or
+	 * done if it runs once; and timers that count from it going up or down
+	 * look again at when they are due.
+	 */
+	if(up||down||(status==STAT_STARTED&&u->type==UNIT_SERVICE))for(list*l=units.head,*next;l;l=next){
 		unit*o=container_of(l,unit,node);
-		const char*target=socket_target(o);
-		if(target&&!strcmp(target,u->name))socket_service_stopped(o);
+		const char*target;
+		next=list_next(l);
+		if((status==STAT_STOPPED||status==STAT_STARTED)&&u->type==UNIT_SERVICE&&(target=socket_target(o))&&!strcmp(target,u->name))
+			socket_service_stopped(o);
+		if((up||down)&&(target=timer_target(o))&&!strcmp(target,u->name))timer_target_changed(o);
 	}
 	if(unit_on_change)unit_on_change(u);
 }

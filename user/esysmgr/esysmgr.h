@@ -244,6 +244,8 @@ struct unit{
 	// why it last failed, for status
 	char*reason;
 	uint64_t since;
+	// monotonic milliseconds it last became active, and last went down, 0 for never
+	uint64_t active_enter,inactive_enter;
 	// asked to be up, and kept so by restarts
 	bool wanted;
 	// stopping as part of a restart, or asked to start while stopping
@@ -342,6 +344,8 @@ extern char**service_bus_prefixes(unit*u);
 // timer.c and socket.c: what they start
 extern const char*timer_target(unit*u);
 extern const char*socket_target(unit*u);
+// timer.c: the unit a timer starts went up or down, which some of its times count from
+extern void timer_target_changed(unit*timer);
 
 /* -------------------------------------------------------------- the system */
 
@@ -378,6 +382,8 @@ extern int cgroup_kill_all(cgroup_watch*cg);
 
 // main.c
 extern bool test_mode;
+// when esysmgr started, in monotonic milliseconds
+extern uint64_t started_ms;
 extern char**base_environ;
 
 #endif

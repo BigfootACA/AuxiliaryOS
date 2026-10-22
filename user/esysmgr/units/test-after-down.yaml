@@ -1,0 +1,6 @@
+name: test-after-down
+type: timer
+description: Starts test-down-counter again a moment after it ends, each time
+timer:
+  unit: test-down-counter
+  on-unit-inactive-sec: 0.2

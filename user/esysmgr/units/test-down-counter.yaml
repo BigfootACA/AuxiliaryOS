@@ -1,0 +1,8 @@
+name: test-down-counter
+type: service
+description: Counts each time it runs, and ends soon after
+service:
+  mode: foreground
+  actions:
+    start:
+      execute: [/bin/sh, -c, "echo x >> /run/test-down-counter; sleep 0.1"]

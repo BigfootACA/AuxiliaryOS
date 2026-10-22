@@ -1,0 +1,6 @@
+name: test-boot-timer
+type: timer
+description: Due a second after boot, long past when it is started, so it goes off at once and is done
+timer:
+  unit: test-boot-target
+  on-boot-sec: 1

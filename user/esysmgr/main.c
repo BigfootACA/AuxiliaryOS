@@ -26,6 +26,7 @@
 #include"esysmgr.h"
 
 bool test_mode;
+uint64_t started_ms;
 char**base_environ;
 
 static void(*bus_hook)(unit*u);
@@ -183,6 +184,7 @@ int main(int argc,char**argv){
 		test_mode=!strcmp(argv[1],"--esysmgr-test");
 	}
 	base_environ=env;
+	started_ms=now_ms();
 	log_init();
 	setup();
 	if((r=loop_init())){
