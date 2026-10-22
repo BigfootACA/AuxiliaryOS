@@ -6,20 +6,14 @@
 #include<gui/lvgl-material.h>
 #include<gui/i18n.h>
 #include<gui/shell-prefs.h>
-#include<gui/wm-client.h>
 #include<errno.h>
-#include<getopt.h>
 #include<linux/input-event-codes.h>
 #include<lvgl.h>
 #include<stdio.h>
-#include<stdlib.h>
 #include<string.h>
 
 #define SYSMON_ICON_SEARCH "\xEF\x80\x82"
 
-/* Window size at SHELL_PREFS_DPI_DEFAULT. */
-#define SYSMON_WINDOW_WIDTH 920U
-#define SYSMON_WINDOW_HEIGHT 640U
 /* Samples the CPU chart keeps: a minute at the default interval. */
 #define SYSMON_HISTORY_POINTS 60U
 #define SYSMON_COLUMN_COUNT 5U
@@ -76,8 +70,13 @@ typedef struct sysmon_ctx{
 }sysmon_ctx;
 
 static sysmon_ctx sysmon_main;
+static lv_timer_t*sysmon_ticker;
 
 static void sysmon_sync(void*unused);
+
+system_monitor_model*sysmon_model(void){
+	return &sysmon_main.model;
+}
 
 /* Model changes are drawn on the next timer pass, outside the event that made them. */
 static void sysmon_schedule(void){
@@ -636,8 +635,21 @@ static void sysmon_build_cards(lv_obj_t*parent){
 	sysmon_main.process_detail=sysmon_detail(extra);
 }
 
-static void sysmon_build(lv_obj_t*screen,void*opaque){
-	static lv_timer_t*ticker;
+void sysmon_sync_now(void){
+	if(sysmon_main.sync_pending)(void)lv_async_call_cancel(sysmon_sync,NULL);
+	sysmon_sync(NULL);
+}
+
+void sysmon_teardown(void){
+	if(sysmon_ticker)lv_timer_delete(sysmon_ticker);
+	sysmon_ticker=NULL;
+	if(sysmon_main.sync_pending)(void)lv_async_call_cancel(sysmon_sync,NULL);
+	sysmon_main.sync_pending=false;
+	sysmon_main.screen=NULL;
+	sysmon_main.dialog=NULL;
+}
+
+void sysmon_build(lv_obj_t*screen,void*opaque){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
 	lv_obj_t*bar,*strip,*button;
 	char placeholder[64];
@@ -651,7 +663,7 @@ static void sysmon_build(lv_obj_t*screen,void*opaque){
 	if(sysmon_main.dialog)aux_m3_dialog_close(sysmon_main.dialog);
 	sysmon_main.dialog=NULL;
 	sysmon_main.dialog_kind=SYSTEM_MONITOR_CONFIRM_NONE;
-	if(!ticker)ticker=lv_timer_create(sysmon_tick,SYSMON_TICK_MS,NULL);
+	if(!sysmon_ticker)sysmon_ticker=lv_timer_create(sysmon_tick,SYSMON_TICK_MS,NULL);
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(screen,aux_m3_dp(8),0);
@@ -758,7 +770,7 @@ static void sysmon_key(uint16_t code){
 	}
 }
 
-static int sysmon_event(const struct window_event*event,void*opaque){
+int sysmon_event(const struct window_event*event,void*opaque){
 	(void)opaque;
 	if(!event||event->version!=WINDOW_ABI_VERSION){errno=EPROTO;return -1;}
 	switch(event->type){
@@ -776,89 +788,4 @@ static int sysmon_event(const struct window_event*event,void*opaque){
 	default:break;
 	}
 	return AUX_LV_APP_EVENT_NONE;
-}
-
-static void sysmon_usage(const char*name){
-	printf(
-		"Usage: %s [OPTION]...\n"
-		"Display CPU, memory, load, and process activity.\n\n"
-		"  -d, --display=INDEX       use output INDEX (default: 0)\n"
-		"  -i, --interval=MSEC       refresh interval from %u to %u ms\n"
-		"  -p, --paused              start with automatic refresh paused\n"
-		"      --once                capture and render one snapshot, then exit\n"
-		"  -h, --help                display this help and exit\n",
-		name,SYSTEM_MONITOR_MIN_INTERVAL_MS,SYSTEM_MONITOR_MAX_INTERVAL_MS
-	);
-}
-
-static int sysmon_parse_unsigned(const char*text,unsigned minimum,unsigned maximum,unsigned*result){
-	char*end;
-	unsigned long value;
-	if(!text||!text[0]||text[0]=='-')return -1;
-	errno=0;
-	value=strtoul(text,&end,10);
-	if(errno||end==text||*end||value<minimum||value>maximum)return -1;
-	*result=(unsigned)value;
-	return 0;
-}
-
-int main(int argc,char**argv){
-	enum{SYSMON_OPT_ONCE=256};
-	static const struct option options[]={
-		{"display",required_argument,NULL,'d'},
-		{"interval",required_argument,NULL,'i'},
-		{"paused",no_argument,NULL,'p'},
-		{"once",no_argument,NULL,SYSMON_OPT_ONCE},
-		{"help",no_argument,NULL,'h'},
-		{NULL,0,NULL,0},
-	};
-	struct aux_lv_app_host host={
-		.title="System Monitor",
-		.build=sysmon_build,
-		.event=sysmon_event,
-	};
-	unsigned interval=SYSTEM_MONITOR_DEFAULT_INTERVAL_MS;
-	bool paused=false;
-	shell_prefs prefs;
-	int option,rc;
-	while((option=getopt_long(argc,argv,"d:i:ph",options,NULL))!=-1)switch(option){
-	case 'd':
-		if(sysmon_parse_unsigned(optarg,0,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){sysmon_usage(argv[0]);return 2;}
-		break;
-	case 'i':
-		if(sysmon_parse_unsigned(
-			optarg,SYSTEM_MONITOR_MIN_INTERVAL_MS,SYSTEM_MONITOR_MAX_INTERVAL_MS,&interval
-		)<0){sysmon_usage(argv[0]);return 2;}
-		break;
-	case 'p':paused=true;break;
-	case SYSMON_OPT_ONCE:host.once=true;break;
-	case 'h':sysmon_usage(argv[0]);return 0;
-	default:sysmon_usage(argv[0]);return 2;
-	}
-	if(optind!=argc){sysmon_usage(argv[0]);return 2;}
-	if(system_monitor_model_init(&sysmon_main.model,&system_monitor_proc_backend,NULL,interval)<0){
-		perror("system-monitor");
-		return 1;
-	}
-	sysmon_main.model.paused=paused;
-	if(system_monitor_model_refresh(&sysmon_main.model,true)<0&&!sysmon_main.model.valid)
-		perror("system-monitor: snapshot");
-	shell_prefs_init(&prefs);
-	(void)shell_prefs_load(&prefs,NULL);
-	host.dpi=prefs.dpi;
-	{
-		/* The base size grows with the density, within the output, and the window opens centred. */
-		gui_window_caps caps;
-		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
-		host.width=shell_prefs_scale(SYSMON_WINDOW_WIDTH,dpi);
-		host.height=shell_prefs_scale(SYSMON_WINDOW_HEIGHT,dpi);
-		if(caps.width&&host.width>caps.width)host.width=caps.width;
-		if(caps.height&&host.height>caps.height)host.height=caps.height;
-		host.x=caps.width?(int64_t)(caps.width-host.width)/2:0;
-		host.y=caps.height?(int64_t)(caps.height-host.height)/2:0;
-	}
-	rc=aux_lv_app_run(&host);
-	if(rc<0)perror("system-monitor");
-	system_monitor_model_destroy(&sysmon_main.model);
-	return rc<0?1:rc;
 }

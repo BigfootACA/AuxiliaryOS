@@ -2,6 +2,10 @@
 
 #include"../system-monitor-private.h"
 #include"../../gui/tests/window-fake.h"
+#include<gui/lvgl-app-host.h>
+#include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
+#include<gui/lvgl-window.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
 #include<signal.h>
@@ -11,6 +15,8 @@
 #define MOCK_WIDTH 800U
 #define MOCK_HEIGHT 600U
 #define MOCK_PROCESS_CAPACITY 640U
+/* Long enough for a changed accessibility tree to come due. */
+#define MOCK_SETTLE_MS 300
 
 typedef struct system_monitor_mock_backend system_monitor_mock_backend;
 
@@ -30,7 +36,6 @@ static unsigned failures;
 static system_monitor_mock_backend backend;
 static system_monitor_process backend_processes[3][MOCK_PROCESS_CAPACITY];
 static window_fake window_mock;
-static system_monitor_app app;
 
 static void check(bool condition,const char*message){
 	if(condition)return;
@@ -55,7 +60,7 @@ static system_monitor_process mock_process(
 
 static void mock_backend_reset(void){
 	memset(&backend,0,sizeof(backend));
-	for(size_t index=0;index<ARRAY_SIZE(backend.samples);index++){
+	for(size_t index=0;index<sizeof(backend.samples)/sizeof(backend.samples[0]);index++){
 		backend.samples[index].processes=backend_processes[index];
 		backend.samples[index].process_capacity=MOCK_PROCESS_CAPACITY;
 	}
@@ -107,31 +112,6 @@ static void mock_backend_fill_processes(size_t count){
 		}
 	}
 	backend.identity=backend.samples[1].processes[0].identity;
-}
-
-static void mock_backend_add_stable_sample(void){
-	system_monitor_process*processes=backend.samples[2].processes;
-	size_t capacity=backend.samples[2].process_capacity;
-	backend.samples[1].memory_available_kib=50U*1024U;
-	backend.samples[1].load_milli[0]=1234;
-	backend.samples[1].load_milli[1]=2345;
-	backend.samples[1].load_milli[2]=3456;
-	backend.samples[1].load_valid=true;
-	backend.samples[2]=backend.samples[1];
-	backend.samples[2].processes=processes;
-	backend.samples[2].process_capacity=capacity;
-	memcpy(processes,backend.samples[1].processes,
-		backend.samples[1].process_count*sizeof(processes[0]));
-	backend.samples[2].captured_ms=3000;
-	backend.samples[2].cpu_total_ticks=1200;
-	backend.samples[2].cpu_busy_ticks=500;
-	backend.samples[2].memory_available_kib++;
-	backend.samples[2].load_milli[0]++;
-	backend.samples[2].load_milli[1]++;
-	backend.samples[2].load_milli[2]++;
-	backend.samples[2].processes[1].identity.runtime_ticks=110;
-	backend.samples[2].processes[2].identity.runtime_ticks=280;
-	backend.sample_count=3;
 }
 
 static int mock_snapshot(void*opaque,system_monitor_snapshot*snapshot){
@@ -295,352 +275,109 @@ static void test_confirmation_refresh_lifecycle(void){
 	system_monitor_model_destroy(&model);
 }
 
-static void mock_window_reset(void){
-	window_fake_fini(&window_mock);
+/* Activates the button a screen reader knows by name; false when there is none. */
+static bool press(aux_lv_window*window,const char*name){
+	const struct window_accessibility_node*node=window_fake_accessibility_find(
+		&window_mock,name,WINDOW_ACCESSIBILITY_ROLE_BUTTON
+	);
+	if(!node)return false;
+	window_fake_accessibility_action(&window_mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	return aux_lv_window_dispatch_input(window)==0;
+}
+
+static void type_key(aux_lv_window*window,uint16_t code){
+	struct window_event events[2]={
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+			.input={.input_type=EV_KEY,.input_code=code,.input_value=1}},
+		{.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_KEYBOARD_KEY,
+			.input={.input_type=EV_KEY,.input_code=code,.input_value=0}},
+	};
+	window_fake_events(&window_mock,events,2);
+	(void)aux_lv_window_dispatch_input(window);
+}
+
+static int window_key(uint16_t code){
+	struct window_event event={
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_KEYBOARD_KEY,
+		.input={.input_type=EV_KEY,.input_code=code,.input_value=1},
+	};
+	return sysmon_event(&event,NULL);
+}
+
+/* The LVGL window over a model of mock processes: what it publishes, and what its controls do. */
+static void test_window(void){
+	struct aux_lv_window_create options={
+		.width=MOCK_WIDTH,
+		.height=MOCK_HEIGHT,
+		.title="System Monitor",
+		.ops=&window_fake_ops,
+		.ops_opaque=&window_mock,
+	};
+	system_monitor_model*model=sysmon_model();
+	aux_lv_window*window;
+	lv_obj_t*screen;
+	mock_backend_fill_processes(24);
 	window_fake_init(&window_mock,MOCK_WIDTH,MOCK_HEIGHT);
-	window_mock.create_id=31;
-}
-
-static void test_output_indices(void){
-	system_monitor_config config={
-		.backend=&mock_backend_ops,
-		.backend_opaque=&backend,
-		.interval_ms=1000,
-		.output=WINDOW_OUTPUT_INDEX_MAX,
-	};
-
-	mock_backend_reset();
-	memset(&app,0,sizeof(app));
-	check(
-		system_monitor_app_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
-		"application accepts the maximum usable output index"
-	);
-	check(system_monitor_app_destroy(&app)==0,"unopen application destroys after output validation");
-	config.output=UINT32_MAX;
-	errno=0;
-	check(
-		system_monitor_app_init(&app,&config)<0&&errno==EINVAL,
-		"application rejects the reserved output index sentinel"
-	);
-}
-
-static void test_layout_and_directed_input(void){
-	struct window_event event={
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.window_id=31,
-		.input={.input_type=EV_KEY,.input_code=KEY_P,.input_value=1},
-	};
-	const gui_accessibility_node*summary;
-	const gui_accessibility_node*process;
-	mock_backend_fill_processes(MOCK_PROCESS_CAPACITY),mock_window_reset();
-	memset(&app,0,sizeof(app));
-	check(system_monitor_app_init(&app,&(system_monitor_config){
-		.backend=&mock_backend_ops,
-		.backend_opaque=&backend,
-		.window_ops=&window_fake_ops,
-		.window_opaque=&window_mock,
-		.interval_ms=1000,
-	})==0&&system_monitor_app_open(&app)==0,
-		"application opens through injected window and proc backends");
-	check(window_mock.title_before_create&&window_mock.creates==1&&
-		window_mock.presents==1,"window title is set before create and first frame is presented");
-	check(system_monitor_accessibility_build(
-		&app.accessibility,&app
-	)==0&&app.model.view_count==MOCK_PROCESS_CAPACITY&&
-		app.accessibility.tree.count>=18&&
-		app.accessibility.tree.count<=WINDOW_ACCESSIBILITY_NODE_MAX,
-		"accessibility publishes a bounded viewport for a large process model");
-	summary=gui_accessibility_find(
-		&app.accessibility.tree,SYSTEM_MONITOR_ACCESSIBILITY_SUMMARY_ID
-	);
-	process=gui_accessibility_find(
-		&app.accessibility.tree,SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE
-	);
-	check(summary&&summary->value&&strstr(summary->value,"processes")&&
-		process&&process->role==GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
-		"summary and process nodes expose live monitor data");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-		.accessibility={
-			.node_id=SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE,
-			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
-		},
-	};
-	check(system_monitor_handle_event(&app,&event)==1&&
-		app.accessibility.focused_id==SYSTEM_MONITOR_ACCESSIBILITY_PROCESS_BASE,
-		"accessibility focus selects a process row");
-	check(system_monitor_layout_compute(
-		&app.layout,360,640,&app.theme
-	)==0&&app.layout.narrow&&app.layout.pause_button.width>0,
-		"narrow layout keeps touch-accessible actions");
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.window_id=31,
-		.input={.input_type=EV_KEY,.input_code=KEY_P,.input_value=1},
-	};
-	check(system_monitor_handle_event(&app,&event)==0&&!app.model.paused,
-		"undirected keyboard events are ignored");
-	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
-	check(system_monitor_handle_event(&app,&event)==0&&app.model.focused,
-		"undirected focus events cannot change application focus");
-	event.flags=WINDOW_EVENT_HAS_TARGET;
-	check(system_monitor_handle_event(&app,&event)==1&&!app.model.focused,
-		"directed focus loss resets application input state");
-	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN;
-	check(system_monitor_handle_event(&app,&event)==1&&app.model.focused,
-		"directed focus gain restores keyboard input");
-	event.type=WINDOW_EVENT_KEYBOARD_KEY;
-	check(system_monitor_handle_event(&app,&event)==1&&app.model.paused,
-		"directed keyboard input reaches the focused model");
-	check(system_monitor_app_destroy(&app)==0&&window_mock.destroys==1&&
-		window_mock.closes==1,"application closes its window lifecycle exactly once");
-}
-
-static void test_input_method_lifecycle(void){
-	struct window_event event={
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=31,
-		.input={.input_type=EV_KEY,.input_code=KEY_SLASH,.input_value=1},
-	};
-	const gui_accessibility_node*filter;
-	bool typed=true;
-	mock_backend_reset(),mock_window_reset();
-	memset(&app,0,sizeof(app));
-	check(system_monitor_app_init(&app,&(system_monitor_config){
-		.backend=&mock_backend_ops,
-		.backend_opaque=&backend,
-		.window_ops=&window_fake_ops,
-		.window_opaque=&window_mock,
-		.interval_ms=1000,
-	})==0&&system_monitor_app_open(&app)==0,
-		"input-method fixture opens through injected backends");
-	check(!system_monitor_input_wants_ime(&app),
-		"a focused monitor without filter editing does not request the input method");
-	check(system_monitor_handle_event(&app,&event)==1&&app.filter_editing&&
-		system_monitor_input_wants_ime(&app),
-		"directed slash editing requests the input method");
-	event.input.input_code=KEY_A;
-	for(size_t index=0;index<96;index++)
-		if(system_monitor_handle_event(&app,&event)!=1)typed=false;
-	check(typed&&app.model.filter_length==96&&app.model.filter_capacity>=97&&
-		strlen(app.model.filter)==96,
-		"keyboard editing grows the process filter beyond its former limit");
-	check(system_monitor_render(&app)==0,
-		"a dynamically grown process filter renders without truncation storage");
-	check(system_monitor_accessibility_build(&app.accessibility,&app)==0,
-		"accessibility rebuilds after the process filter grows");
-	filter=gui_accessibility_find(
-		&app.accessibility.tree,SYSTEM_MONITOR_ACCESSIBILITY_FILTER_ID
-	);
-	check(filter&&filter->value!=app.model.filter&&filter->value_length==96&&
-		!strcmp(filter->value,app.model.filter),
-		"accessibility publishes the complete dynamically grown process filter");
-	event.input.input_code=KEY_BACKSPACE;
-	check(system_monitor_handle_event(&app,&event)==1&&app.model.filter_length==95,
-		"keyboard backspace edits a dynamically grown process filter");
-	check(system_monitor_model_set_filter(&app.model,"")==1,
-		"keyboard filter fixture restores the complete process view");
-	event.input.input_code=KEY_SLASH;
-	check(system_monitor_model_request_signal(
-		&app.model,SYSTEM_MONITOR_CONFIRM_TERM
-	)==1&&!system_monitor_input_wants_ime(&app),
-		"signal confirmation suppresses filter input without discarding its state");
-	check(system_monitor_model_cancel_signal(&app.model)==1&&
-		system_monitor_input_wants_ime(&app),
-		"closing confirmation restores the active filter input request");
-	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_OUT;
-	check(system_monitor_handle_event(&app,&event)==1&&!app.filter_editing&&
-		!system_monitor_input_wants_ime(&app),
-		"focus loss ends filter editing and hides the input method");
-	event.type=WINDOW_EVENT_KEYBOARD_FOCUS_IN;
-	check(system_monitor_handle_event(&app,&event)==1,
-		"focus returns before another filter-editing session");
-	event.type=WINDOW_EVENT_KEYBOARD_KEY;
-	check(system_monitor_handle_event(&app,&event)==1&&
-		system_monitor_input_wants_ime(&app),
-		"filter editing can request the input method again after focus returns");
-	event.type=WINDOW_EVENT_DESTROYED;
-	check(system_monitor_handle_event(&app,&event)==0&&!app.running&&
-		!app.window_alive&&!system_monitor_input_wants_ime(&app),
-		"window destruction clears an outstanding input method request");
-	check(system_monitor_app_destroy(&app)==0,
-		"input-method fixture closes its application lifecycle");
-}
-
-static void test_external_resize_recovery(void){
-	unsigned presents;
-	mock_backend_reset(),mock_window_reset();
-	memset(&app,0,sizeof(app));
-	check(system_monitor_app_init(&app,&(system_monitor_config){
-		.backend=&mock_backend_ops,
-		.backend_opaque=&backend,
-		.window_ops=&window_fake_ops,
-		.window_opaque=&window_mock,
-		.interval_ms=1000,
-	})==0&&system_monitor_app_open(&app)==0,
-		"external-resize fixture opens and presents its initial frame");
-	presents=window_mock.presents;
-	window_mock.info.height=500;
-	window_mock.info.buffer_size=window_mock.info.stride*window_mock.info.height;
-	window_mock.info.map_size=window_mock.info.buffer_size;
-	window_mock.info.generation++;
-	window_mock.fail_method="Damage",window_mock.fail_errno=EINVAL;
-	app.model.dirty=true;
-	check(system_monitor_render(&app)==0&&app.running&&app.model.dirty&&
-		app.window.mapping_stale&&window_mock.presents==presents,
-		"damage detects a manager resize and retains the pending frame");
-	check(system_monitor_app_step(&app,0)==1&&app.running&&
-		!app.window.mapping_stale&&!app.model.dirty&&app.canvas.height==500&&
-		window_mock.maps==2&&window_mock.unmaps==1&&
-		window_mock.presents==presents+1,
-		"the next step remaps and presents without waiting for a configure event");
-	check(system_monitor_app_destroy(&app)==0,
-		"external-resize fixture releases its window resources");
-}
-
-static void test_unchanged_refresh_skips_presentation(void){
-	unsigned damages,presents;
-	mock_backend_reset(),mock_backend_add_stable_sample(),mock_window_reset();
-	memset(&app,0,sizeof(app));
-	check(system_monitor_app_init(&app,&(system_monitor_config){
-		.backend=&mock_backend_ops,
-		.backend_opaque=&backend,
-		.window_ops=&window_fake_ops,
-		.window_opaque=&window_mock,
-		.interval_ms=1000,
-	})==0&&system_monitor_app_open(&app)==0,
-		"incremental-render fixture opens and presents its initial frame");
-	backend.now_ms=2000;
-	check(system_monitor_app_step(&app,0)==1&&window_mock.presents==2,
-		"a changed monitor snapshot presents an updated frame");
-	damages=window_mock.damages,presents=window_mock.presents;
-	backend.now_ms=3000;
-	check(system_monitor_app_step(&app,0)==1&&
-		window_mock.damages==damages&&window_mock.presents==presents,
-		"an unchanged visible snapshot avoids redundant damage and presentation");
-	check(system_monitor_app_destroy(&app)==0,
-		"incremental-render fixture releases its render cache and window");
-}
-
-static struct window_event touch_event(
-	uint32_t type,int64_t x,int64_t y,uint32_t slot
-){
-	return (struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=type,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=31,
-		.input={
-			.local_x=x,
-			.local_y=y,
-			.slot=slot,
-			.input_type=EV_ABS,
-			.input_code=BTN_TOUCH,
-			.input_value=type==WINDOW_EVENT_TOUCH_DOWN,
-		},
-	};
-}
-
-static void test_touch_scrolling(void){
-	struct window_event event;
-	int64_t x,y;
-	size_t selected,first;
-	mock_backend_fill_processes(24),mock_window_reset();
-	memset(&app,0,sizeof(app));
-	check(system_monitor_app_init(&app,&(system_monitor_config){
-		.backend=&mock_backend_ops,
-		.backend_opaque=&backend,
-		.window_ops=&window_fake_ops,
-		.window_opaque=&window_mock,
-		.interval_ms=1000,
-	})==0&&system_monitor_app_open(&app)==0&&
-		app.model.view_count>app.model.visible_rows,
-		"touch fixture opens a process list larger than its viewport");
-	(void)system_monitor_model_select(&app.model,0);
-	x=(int64_t)app.layout.table_body.x+8;
-	y=(int64_t)app.layout.table_body.y+app.layout.row_height*2U+
-		app.layout.row_height/2U;
-	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,7);
-	check(system_monitor_handle_event(&app,&event)==1&&app.touch_active&&
-		app.pointer_down&&app.model.selected_view==0,
-		"touch down defers row selection until the gesture is known to be a tap");
-	event.type=WINDOW_EVENT_TOUCH_UP,event.input.input_value=0;
-	check(system_monitor_handle_event(&app,&event)==1&&!app.touch_active&&
-		app.model.selected_view==2,"a stationary touch selects its process row");
-	selected=app.model.selected_view,first=app.model.first_visible;
-	y=(int64_t)app.layout.table_body.y+app.layout.table_body.height-
-		app.layout.row_height/2U;
-	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,8);
-	system_monitor_handle_event(&app,&event);
-	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.input_value=0;
-	event.input.local_y-=app.layout.row_height*3U+SYSTEM_MONITOR_TOUCH_SCROLL_THRESHOLD;
-	check(system_monitor_handle_event(&app,&event)==1&&app.touch_scrolling&&
-		!app.pointer_down&&app.model.first_visible>=first+3&&
-		app.model.selected_view==selected,
-		"an upward touch drag scrolls rows without changing process selection");
-	event.type=WINDOW_EVENT_TOUCH_CANCEL,event.input.slot=9;
-	check(system_monitor_handle_event(&app,&event)==0&&app.touch_active,
-		"a non-owning slot cannot cancel an active scroll gesture");
-	event.type=WINDOW_EVENT_TOUCH_UP,event.input.slot=8;
-	check(system_monitor_handle_event(&app,&event)==1&&!app.touch_active&&
-		!app.touch_scrolling,"the owning slot ends scrolling without activating a row");
-	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,10);
-	system_monitor_handle_event(&app,&event);
-	event.type=WINDOW_EVENT_TOUCH_CANCEL,event.input.slot=11,event.input.input_value=0;
-	check(system_monitor_handle_event(&app,&event)==0&&app.touch_active,
-		"a non-owning cancellation leaves a pending touch tap intact");
-	event.input.slot=10;
-	check(system_monitor_handle_event(&app,&event)==1&&!app.touch_active&&
-		!app.pointer_down,"the owning cancellation clears pending touch state");
-	first=app.model.first_visible;
-	x=(int64_t)app.layout.pause_button.x+app.layout.pause_button.width/2U;
-	y=(int64_t)app.layout.pause_button.y+app.layout.pause_button.height/2U;
-	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,11);
-	system_monitor_handle_event(&app,&event);
-	event.type=WINDOW_EVENT_TOUCH_MOTION,event.input.input_value=0;
-	event.input.local_y-=app.layout.row_height*3U;
-	check(system_monitor_handle_event(&app,&event)==0&&!app.touch_scrolling&&
-		app.model.first_visible==first,
-		"a toolbar drag cannot be reinterpreted as process-list scrolling");
-	event.type=WINDOW_EVENT_TOUCH_CANCEL;
-	system_monitor_handle_event(&app,&event);
-	x=(int64_t)app.layout.table_body.x+8;
-	y=(int64_t)app.layout.table_body.y+app.layout.table_body.height-
-		app.layout.row_height/2U;
-	event=touch_event(WINDOW_EVENT_TOUCH_DOWN,x,y,12);
-	system_monitor_handle_event(&app,&event);
-	event.type=WINDOW_EVENT_TOUCH_MOTION,event.flags|=WINDOW_EVENT_OVERFLOW;
-	event.input.local_y-=app.layout.row_height;
-	check(system_monitor_handle_event(&app,&event)==0&&!app.touch_active&&
-		!app.touch_scrolling&&!app.pointer_down,
-		"event overflow clears every touch-scroll state before motion dispatch");
-	if(app.model.first_visible<3)
-		(void)system_monitor_model_scroll(&app.model,3);
-	first=app.model.first_visible;
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_AXIS,
-		.flags=WINDOW_EVENT_HAS_TARGET,
-		.window_id=31,
-		.input={
-			.input_type=EV_REL,
-			.input_code=REL_WHEEL_HI_RES,
-			.input_value=60,
-		},
-	};
-	check(system_monitor_handle_event(&app,&event)==0&&
-		app.model.first_visible==first&&app.wheel_input.vertical_remainder==60,
-		"partial high-resolution wheel input does not skip process rows");
-	check(system_monitor_handle_event(&app,&event)==1&&
-		app.model.first_visible+3==first&&!app.wheel_input.vertical_remainder,
-		"two high-resolution half-detents scroll the process list once");
-	check(system_monitor_app_destroy(&app)==0,
-		"touch fixture closes its application lifecycle");
+	window_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	check(system_monitor_model_init(model,&mock_backend_ops,&backend,1000)==0&&
+		system_monitor_model_refresh(model,true)==1,"the window's model has a snapshot");
+	check(aux_lv_init()==0,"LVGL initializes");
+	window=aux_lv_window_create(&options);
+	check(window!=NULL,"open a system monitor window");
+	if(!window){
+		system_monitor_model_destroy(model);
+		window_fake_fini(&window_mock);
+		return;
+	}
+	screen=aux_lv_window_screen(window);
+	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
+	aux_lv_fonts_apply(lv_obj_get_display(screen));
+	sysmon_build(screen,NULL);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
+	check(aux_lv_window_present(window)==0&&window_mock.accessibility_sets==1&&
+		window_fake_accessibility_find(&window_mock,"Process filter",WINDOW_ACCESSIBILITY_ROLE_TEXT_FIELD)&&
+		window_fake_accessibility_find(&window_mock,"Pause",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Refresh",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Terminate",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&window_mock,"Kill",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"the first frame publishes the toolbar, the filter and the process actions");
+	check(press(window,"Pause")&&model->paused,"the pause button pauses refreshing");
+	/* The filter matches names and PIDs: process-23, and process-13 whose PID is 23. */
+	type_key(window,KEY_2);
+	type_key(window,KEY_3);
+	check(model->filter_length==2&&model->view_count==2,"typing goes to the process filter");
+	sysmon_sync_now();
+	check(aux_lv_window_poll(window,MOCK_SETTLE_MS)==0,"the filtered table is drawn");
+	{
+		const struct window_accessibility_node*rows[2]={NULL,NULL};
+		size_t found=0;
+		for(size_t index=0;index<window_mock.accessibility_count&&found<2;index++)
+			if(window_mock.accessibility_nodes[index].role==WINDOW_ACCESSIBILITY_ROLE_LIST_ITEM&&
+				window_mock.accessibility_nodes[index].name_length>8&&
+				!memcmp(window_mock.accessibility_text+window_mock.accessibility_nodes[index].name_offset,"process-",8))
+				rows[found++]=&window_mock.accessibility_nodes[index];
+		check(found==2,"each process row is published as a list item read by its cells");
+		if(found==2){
+			window_fake_accessibility_action(&window_mock,rows[1]->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+			(void)aux_lv_window_dispatch_input(window);
+		}
+		check(model->selected_view==1,"activating a row selects its process");
+	}
+	check(window_key(KEY_DELETE)==AUX_LV_APP_EVENT_NONE&&model->confirmation==SYSTEM_MONITOR_CONFIRM_TERM,
+		"delete asks to terminate the selected process");
+	sysmon_sync_now();
+	check(aux_lv_window_poll(window,MOCK_SETTLE_MS)==0&&press(window,"Cancel")&&
+		model->confirmation==SYSTEM_MONITOR_CONFIRM_NONE&&!backend.signals,
+		"the confirmation dialog cancels without signalling");
+	check(window_key(KEY_ESC)==AUX_LV_APP_EVENT_NONE&&!model->filter_length&&model->view_count==24,
+		"escape clears the filter");
+	sysmon_teardown();
+	aux_lv_window_destroy(window);
+	system_monitor_model_destroy(model);
+	check(window_mock.closes==1,"the window closes once");
+	window_fake_fini(&window_mock);
 }
 
 int main(void){
@@ -648,12 +385,7 @@ int main(void){
 	test_dynamic_process_storage();
 	test_signal_confirmation();
 	test_confirmation_refresh_lifecycle();
-	test_output_indices();
-	test_layout_and_directed_input();
-	test_input_method_lifecycle();
-	test_external_resize_recovery();
-	test_unchanged_refresh_skips_presentation();
-	test_touch_scrolling();
+	test_window();
 	if(failures){
 		printf("system-monitor selftest: %u failure(s)\n",failures);
 		return 1;

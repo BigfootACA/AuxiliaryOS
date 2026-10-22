@@ -7,6 +7,7 @@
 #include<string.h>
 #include<time.h>
 #include<misc/lv_area_private.h>
+#include<widgets/table/lv_table_private.h>
 
 #define AUX_LV_ACCESSIBILITY_NODE_LIMIT 512U
 #define AUX_LV_ACCESSIBILITY_TEXT_LIMIT 65536U
@@ -21,8 +22,9 @@
 struct aux_lv_accessibility{
 	char title[WINDOW_TITLE_MAX];
 	gui_accessibility_node nodes[AUX_LV_ACCESSIBILITY_NODE_LIMIT];
-	/* The objects the nodes were read from, by node, to act on them. */
+	/* The objects the nodes were read from, by node, to act on them, and the table row a node is, or -1. */
 	lv_obj_t*objects[AUX_LV_ACCESSIBILITY_NODE_LIMIT];
+	int32_t rows[AUX_LV_ACCESSIBILITY_NODE_LIMIT];
 	gui_accessibility_tree tree;
 	/* Names and values that are not an object's own text, as this read made them. */
 	char text[AUX_LV_ACCESSIBILITY_TEXT_LIMIT];
@@ -149,7 +151,7 @@ static char*aux_lv_accessibility_keep(aux_lv_accessibility*accessibility,const c
  */
 static void aux_lv_collect_label_text(lv_obj_t*object,char*buffer,size_t capacity,size_t*used,const char**icon){
 	uint32_t count=lv_obj_get_child_count(object);
-	if(lv_obj_check_type(object,&lv_label_class)&&!lv_obj_has_flag(object,LV_OBJ_FLAG_HIDDEN)){
+	if(lv_obj_has_class(object,&lv_label_class)&&!lv_obj_has_flag(object,LV_OBJ_FLAG_HIDDEN)){
 		const char*text=lv_label_get_text(object);
 		size_t skip,length;
 		if(text&&(skip=aux_lv_symbol_length(text))){
@@ -188,16 +190,20 @@ static bool aux_lv_is_clickable_container(lv_obj_t*object){
 bool aux_lv_accessibility_describe(lv_obj_t*object,gui_accessibility_role*role,const char**name){
 	if(!object||!role)return false;
 	if(name)*name=NULL;
-	if(lv_obj_check_type(object,&lv_list_button_class))*role=GUI_ACCESSIBILITY_ROLE_LIST_ITEM;
-	else if(lv_obj_check_type(object,&lv_button_class)||lv_obj_check_type(object,&lv_imagebutton_class)||
-		lv_obj_check_type(object,&lv_dropdown_class)||aux_lv_is_clickable_container(object))
+	if(lv_obj_has_class(object,&lv_list_button_class))*role=GUI_ACCESSIBILITY_ROLE_LIST_ITEM;
+	/* A message box's buttons are plain objects that look and act as buttons. */
+	else if(lv_obj_has_class(object,&lv_button_class)||lv_obj_has_class(object,&lv_imagebutton_class)||
+		lv_obj_has_class(object,&lv_msgbox_footer_button_class)||
+		lv_obj_has_class(object,&lv_msgbox_header_button_class)||
+		lv_obj_has_class(object,&lv_dropdown_class)||aux_lv_is_clickable_container(object))
 		*role=GUI_ACCESSIBILITY_ROLE_BUTTON;
-	else if(lv_obj_check_type(object,&lv_checkbox_class)||lv_obj_check_type(object,&lv_switch_class))
+	else if(lv_obj_has_class(object,&lv_checkbox_class)||lv_obj_has_class(object,&lv_switch_class))
 		*role=GUI_ACCESSIBILITY_ROLE_CHECKBOX;
-	else if(lv_obj_check_type(object,&lv_slider_class))*role=GUI_ACCESSIBILITY_ROLE_SLIDER;
-	else if(lv_obj_check_type(object,&lv_bar_class))*role=GUI_ACCESSIBILITY_ROLE_PROGRESS;
-	else if(lv_obj_check_type(object,&lv_textarea_class))*role=GUI_ACCESSIBILITY_ROLE_TEXT_FIELD;
-	else if(lv_obj_check_type(object,&lv_label_class))*role=GUI_ACCESSIBILITY_ROLE_LABEL;
+	else if(lv_obj_has_class(object,&lv_slider_class))*role=GUI_ACCESSIBILITY_ROLE_SLIDER;
+	else if(lv_obj_has_class(object,&lv_bar_class))*role=GUI_ACCESSIBILITY_ROLE_PROGRESS;
+	else if(lv_obj_has_class(object,&lv_textarea_class))*role=GUI_ACCESSIBILITY_ROLE_TEXT_FIELD;
+	else if(lv_obj_has_class(object,&lv_table_class))*role=GUI_ACCESSIBILITY_ROLE_LIST;
+	else if(lv_obj_has_class(object,&lv_label_class))*role=GUI_ACCESSIBILITY_ROLE_LABEL;
 	else return false;
 	if(name&&*role==GUI_ACCESSIBILITY_ROLE_LABEL&&(*name=lv_label_get_text(object))){
 		/* An icon before the text is drawn, not read. */
@@ -229,6 +235,22 @@ static uint32_t aux_lv_object_state(lv_obj_t*object){
 	return state;
 }
 
+/* Names a node, as far as what the tree can still tell allows; past that, nodes still come, unnamed. */
+static void aux_lv_accessibility_name(
+	aux_lv_accessibility*accessibility,gui_accessibility_node*node,const char*name
+){
+	if(name&&*name){
+		node->name=name;
+		node->name_length=strnlen(name,AUX_LV_ACCESSIBILITY_VALUE_LIMIT);
+	}
+	if(node->value)node->value_length=strnlen(node->value,AUX_LV_ACCESSIBILITY_VALUE_LIMIT);
+	if(accessibility->tree_text+node->name_length+node->value_length>AUX_LV_ACCESSIBILITY_TREE_TEXT_LIMIT){
+		node->name=node->value=NULL;
+		node->name_length=node->value_length=0;
+	}
+	accessibility->tree_text+=node->name_length+node->value_length;
+}
+
 /* Fills the node an object becomes; false for one that is not a control or text. */
 static bool aux_lv_accessibility_node(
 	aux_lv_accessibility*accessibility,lv_obj_t*object,bool inside_control,gui_accessibility_node*node
@@ -252,7 +274,7 @@ static bool aux_lv_accessibility_node(
 	case GUI_ACCESSIBILITY_ROLE_LIST_ITEM:
 		node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE);
-		if(lv_obj_check_type(object,&lv_dropdown_class)){
+		if(lv_obj_has_class(object,&lv_dropdown_class)){
 			char selected[128];
 			lv_dropdown_get_selected_str(object,selected,sizeof(selected));
 			node->value=aux_lv_accessibility_keep(accessibility,selected,strlen(selected));
@@ -265,7 +287,7 @@ static bool aux_lv_accessibility_node(
 		node->actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE)|
 			GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_TOGGLE);
-		name=lv_obj_check_type(object,&lv_checkbox_class)?lv_checkbox_get_text(object):
+		name=lv_obj_has_class(object,&lv_checkbox_class)?lv_checkbox_get_text(object):
 			aux_lv_switch_name(accessibility,object);
 		break;
 	case GUI_ACCESSIBILITY_ROLE_SLIDER:
@@ -300,18 +322,56 @@ static bool aux_lv_accessibility_node(
 	default:break;
 	}
 	if(aux_lv_accessible_name(object))name=aux_lv_accessible_name(object);
-	if(name&&*name){
-		node->name=name;
-		node->name_length=strnlen(name,AUX_LV_ACCESSIBILITY_VALUE_LIMIT);
+	else if(name&&aux_lv_symbol_length(name)){
+		/* An icon before a placeholder or a check box's text is drawn, not read. */
+		const char*text=name+aux_lv_symbol_length(name);
+		while(*text==' ')text++;
+		if(*text)name=text;
 	}
-	if(node->value)node->value_length=strnlen(node->value,AUX_LV_ACCESSIBILITY_VALUE_LIMIT);
-	/* Past what a tree can tell, nodes still come, unnamed. */
-	if(accessibility->tree_text+node->name_length+node->value_length>AUX_LV_ACCESSIBILITY_TREE_TEXT_LIMIT){
-		node->name=node->value=NULL;
-		node->name_length=node->value_length=0;
-	}
-	accessibility->tree_text+=node->name_length+node->value_length;
+	aux_lv_accessibility_name(accessibility,node,name);
 	return true;
+}
+
+/* A table's rows are what a screen reader walks: each one in view an item, its cells read in order. */
+static void aux_lv_accessibility_table(
+	aux_lv_accessibility*accessibility,lv_obj_t*table,const lv_area_t*visible
+){
+	const lv_table_t*data=(const lv_table_t*)table;
+	lv_area_t coords,row,shown;
+	int32_t y;
+	lv_obj_get_coords(table,&coords);
+	y=coords.y1+lv_obj_get_style_pad_top(table,LV_PART_MAIN)-lv_obj_get_scroll_y(table);
+	for(uint32_t index=0;index<data->row_cnt&&index<UINT16_MAX-1U;index++){
+		gui_accessibility_node node;
+		char text[256];
+		size_t used=0;
+		row=(lv_area_t){coords.x1,y,coords.x2,y+data->row_h[index]-1};
+		y+=data->row_h[index];
+		if(!lv_area_intersect(&shown,&row,visible))continue;
+		if(accessibility->tree.count>=AUX_LV_ACCESSIBILITY_NODE_LIMIT)return;
+		for(uint32_t column=0;column<data->col_cnt;column++){
+			const char*cell=lv_table_get_cell_value(table,index,column);
+			size_t length=cell?strlen(cell):0;
+			if(!length||used+3U>=sizeof(text))continue;
+			if(used)text[used++]=',',text[used++]=' ';
+			if(length>sizeof(text)-used-1U)length=sizeof(text)-used-1U;
+			memcpy(text+used,cell,length);
+			used+=length;
+		}
+		/* User addresses stay below bit 48: the row rides above them. */
+		node=(gui_accessibility_node){
+			.id=(uint64_t)(uintptr_t)table|(uint64_t)(index+1U)<<48,
+			.parent_id=(uint64_t)(uintptr_t)table,
+			.role=GUI_ACCESSIBILITY_ROLE_LIST_ITEM,
+			.actions=GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_FOCUS)|
+				GUI_ACCESSIBILITY_ACTION_BIT(GUI_ACCESSIBILITY_ACTION_ACTIVATE),
+			.frame={shown.x1,shown.y1,(uint32_t)lv_area_get_width(&shown),(uint32_t)lv_area_get_height(&shown)},
+		};
+		aux_lv_accessibility_name(accessibility,&node,used?aux_lv_accessibility_keep(accessibility,text,used):NULL);
+		accessibility->objects[accessibility->tree.count]=table;
+		accessibility->rows[accessibility->tree.count]=(int32_t)index;
+		accessibility->nodes[accessibility->tree.count++]=node;
+	}
 }
 
 /* Every visible object under object, depth first: those that are controls or text become nodes. */
@@ -330,8 +390,10 @@ static void aux_lv_accessibility_walk(
 		if(accessibility->tree.count<AUX_LV_ACCESSIBILITY_NODE_LIMIT&&
 			aux_lv_accessibility_node(accessibility,child,inside_control,&node)){
 			accessibility->objects[accessibility->tree.count]=child;
+			accessibility->rows[accessibility->tree.count]=-1;
 			accessibility->nodes[accessibility->tree.count++]=node;
 			if(node.role!=GUI_ACCESSIBILITY_ROLE_LABEL)control=true;
+			if(lv_obj_has_class(child,&lv_table_class))aux_lv_accessibility_table(accessibility,child,&shown);
 		}
 		/* What scrolls is seen only where its parent shows it. */
 		aux_lv_accessibility_walk(accessibility,child,&shown,control);
@@ -384,6 +446,7 @@ int aux_lv_accessibility_sync(
 	accessibility->text_used=accessibility->tree_text=0;
 	(void)gui_accessibility_tree_init(&accessibility->tree,accessibility->nodes,AUX_LV_ACCESSIBILITY_NODE_LIMIT);
 	accessibility->objects[0]=screen;
+	accessibility->rows[0]=-1;
 	accessibility->nodes[0]=(gui_accessibility_node){
 		.id=AUX_LV_ACCESSIBILITY_ROOT,
 		.role=GUI_ACCESSIBILITY_ROLE_WINDOW,
@@ -409,17 +472,31 @@ int aux_lv_accessibility_sync(
 	return 1;
 }
 
-/* The object a node was read from, if it is still where it was. */
-static lv_obj_t*aux_lv_accessibility_object(aux_lv_accessibility*accessibility,lv_obj_t*screen,uint64_t id){
+/* The object a node was read from, if it is still where it was, and the table row the node is. */
+static lv_obj_t*aux_lv_accessibility_object(
+	aux_lv_accessibility*accessibility,lv_obj_t*screen,uint64_t id,int32_t*row
+){
 	for(size_t index=1;index<accessibility->tree.count;index++){
 		lv_obj_t*object=accessibility->objects[index];
 		if(accessibility->nodes[index].id!=id)continue;
+		*row=accessibility->rows[index];
 		/* An object deleted since might have its memory reused: it has to be on the screen still. */
 		for(lv_obj_t*ancestor=object;lv_obj_is_valid(object)&&ancestor;ancestor=lv_obj_get_parent(ancestor))
 			if(ancestor==screen||ancestor==lv_display_get_layer_top(lv_obj_get_display(screen)))return object;
 		return NULL;
 	}
 	return NULL;
+}
+
+/* A row chosen as a tap chooses it: the table says its value changed with the row selected. */
+static int aux_lv_accessibility_table_row(lv_obj_t*table,int32_t row,uint32_t action){
+	lv_table_t*data=(lv_table_t*)table;
+	if(row<0||(uint32_t)row>=data->row_cnt){errno=ENOENT;return -1;}
+	if(action==WINDOW_ACCESSIBILITY_ACTION_FOCUS)return 1;
+	if(action!=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE){errno=ENOTSUP;return -1;}
+	data->row_act=(uint32_t)row,data->col_act=0;
+	lv_obj_send_event(table,LV_EVENT_VALUE_CHANGED,NULL);
+	return 1;
 }
 
 static void aux_lv_accessibility_toggle(lv_obj_t*object){
@@ -432,11 +509,15 @@ int aux_lv_accessibility_perform(
 	aux_lv_accessibility*accessibility,lv_obj_t*screen,const struct window_event*event
 ){
 	lv_obj_t*object;
-	int32_t value;
+	int32_t value,row=-1;
 	if(!accessibility||!screen||!event){errno=EINVAL;return -1;}
 	if(event->type!=WINDOW_EVENT_ACCESSIBILITY_ACTION)return 0;
-	if(!(object=aux_lv_accessibility_object(accessibility,screen,event->accessibility.node_id)))return 0;
+	if(!(object=aux_lv_accessibility_object(accessibility,screen,event->accessibility.node_id,&row)))return 0;
 	if(lv_obj_has_state(object,LV_STATE_DISABLED)){errno=EACCES;return -1;}
+	if(row>=0){
+		accessibility->dirty=true;
+		return aux_lv_accessibility_table_row(object,row,event->accessibility.action);
+	}
 	switch(event->accessibility.action){
 	case WINDOW_ACCESSIBILITY_ACTION_FOCUS:
 		if(lv_obj_get_group(object))lv_group_focus_obj(object);
@@ -447,15 +528,15 @@ int aux_lv_accessibility_perform(
 		break;
 	case WINDOW_ACCESSIBILITY_ACTION_ACTIVATE:
 		/* What a tap does: a check box or switch flips, and the click goes to whoever listens. */
-		if(lv_obj_check_type(object,&lv_checkbox_class)||lv_obj_check_type(object,&lv_switch_class)||
+		if(lv_obj_has_class(object,&lv_checkbox_class)||lv_obj_has_class(object,&lv_switch_class)||
 			lv_obj_has_flag(object,LV_OBJ_FLAG_CHECKABLE))aux_lv_accessibility_toggle(object);
-		if(lv_obj_check_type(object,&lv_textarea_class)&&lv_obj_get_group(object))lv_group_focus_obj(object);
+		if(lv_obj_has_class(object,&lv_textarea_class)&&lv_obj_get_group(object))lv_group_focus_obj(object);
 		lv_obj_send_event(object,LV_EVENT_CLICKED,NULL);
 		break;
 	case WINDOW_ACCESSIBILITY_ACTION_INCREMENT:
 	case WINDOW_ACCESSIBILITY_ACTION_DECREMENT:
 	case WINDOW_ACCESSIBILITY_ACTION_SET_VALUE:
-		if(!lv_obj_check_type(object,&lv_slider_class)){errno=ENOTSUP;return -1;}
+		if(!lv_obj_has_class(object,&lv_slider_class)){errno=ENOTSUP;return -1;}
 		value=lv_slider_get_value(object);
 		if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_INCREMENT)value++;
 		else if(event->accessibility.action==WINDOW_ACCESSIBILITY_ACTION_DECREMENT)value--;
