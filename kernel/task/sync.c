@@ -232,9 +232,7 @@ int wait_for_completion_timeout(completion*c,uint64_t ms){
 			spinlock_unlock_irqrestore(&c->lock,flags);
 			return ETIMEDOUT;
 		}
-		r=wait_queue_wait_guarded_irqsave_timeout(
-			&c->wait,&c->lock,&flags,ms-elapsed
-		);
+		r=wait_queue_wait_guarded_irqsave_timeout(&c->wait,&c->lock,&flags,ms-elapsed);
 		if(r){
 			spinlock_unlock_irqrestore(&c->lock,flags);
 			return r;
