@@ -943,6 +943,16 @@ static void aux_lv_sync_keypad(aux_lv_window*window){
 	if(window&&window->keypad)lv_indev_read(window->keypad);
 }
 
+/*
+ * The pointer is read when input arrives, but a flick keeps scrolling after
+ * the finger lifts, one step per read. Without reads the throw stopped where
+ * the last event left it, and the next tap was spent stopping it.
+ */
+static void aux_lv_continue_scroll(aux_lv_window*window){
+	if(!window->alive||!window->pointer||window->pointer_pressed)return;
+	if(lv_indev_get_scroll_obj(window->pointer))lv_indev_read(window->pointer);
+}
+
 static bool aux_lv_event_is_motion(uint32_t type){
 	return type==WINDOW_EVENT_POINTER_MOTION||type==WINDOW_EVENT_TOUCH_MOTION;
 }
@@ -1110,6 +1120,7 @@ int aux_lv_window_poll(aux_lv_window*window,int timeout_ms){
 		if(dt>32)dt=32;
 		tick_at=now;
 		aux_lv_tick((uint32_t)dt);
+		aux_lv_continue_scroll(window);
 		aux_lv_timer_handler();
 		flush=window->needs_present;
 		if(flush&&last_present_valid){
