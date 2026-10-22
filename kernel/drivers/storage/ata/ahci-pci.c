@@ -62,18 +62,9 @@ static void destroy_ports(ahci_hba*h){
 	for(unsigned i=0;i<AHCI_MAX_PORTS;i++)ahci_port_destroy(&h->ports[i]);
 }
 
-static int ahci_deferred_host_release(void*argument){
-	ahci_hba*h=argument;
-	int r;
-	if(unlikely(!h||!h->host))return EINVAL;
-	while((r=scsi_remove_host(h->host))==EBUSY)task_msleep(100);
-	if(r){
-		log_warn("deferred AHCI SCSI host release failed: %s",strerror(r));
-		return r;
-	}
-	scsi_host_free(h->host);
-	free(h);
-	return 0;
+// the HBA, once its SCSI host is gone
+static void ahci_hba_release(void*argument){
+	free(argument);
 }
 
 static int ahci_probe(pci_dev*pdev,const struct pci_device_id*id){
@@ -148,7 +139,6 @@ fail:
 
 static void ahci_remove(pci_dev*pdev){
 	ahci_hba*h=pci_get_drvdata(pdev);
-	task*worker=NULL;
 	int r;
 	if(unlikely(!h))return;
 	r=scsi_remove_host(h->host);
@@ -163,8 +153,7 @@ static void ahci_remove(pci_dev*pdev){
 	}
 	/* PCI remove is infallible. Keep the detached host alive until old block
 	* file references close, then finish the retryable SCSI teardown. */
-	if(r==EBUSY&&(worker=task_create_kernel("ahci-remove",ahci_deferred_host_release,h))&&task_start(worker)==0)return;
-	if(worker)task_free(worker);
+	if(r==EBUSY&&!(r=scsi_remove_host_later(h->host,ahci_hba_release,h)))return;
 	log_warn("AHCI SCSI host retained after remove: %s",strerror(r));
 }
 

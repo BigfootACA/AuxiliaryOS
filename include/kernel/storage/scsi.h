@@ -130,6 +130,14 @@ extern void scsi_host_free(scsi_host*host);
 extern int scsi_add_host(scsi_host*host,device*dev);
 /* EBUSY means a published disk still has open or in-flight users. */
 extern int scsi_remove_host(scsi_host*host);
+/*
+ * For a remove that cannot fail, as a bus's is, after scsi_remove_host
+ * said EBUSY: removed again in a while until its users have gone, then
+ * freed, and release(arg) called for what the driver keeps besides, if
+ * release is not NULL. 0, or ENOMEM when it could not be set going, the
+ * host then left as it is.
+ */
+extern int scsi_remove_host_later(scsi_host*host,void(*release)(void*arg),void*arg);
 extern int scsi_scan_host(scsi_host*host);
 extern int scsi_scan_target(scsi_host*host,unsigned target,unsigned lun,scsi_device**out);
 extern int scsi_rescan_host(scsi_host*host);

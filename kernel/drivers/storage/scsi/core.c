@@ -4,6 +4,7 @@
  * SCSI host and command core
  */
 
+#define TAG "scsi"
 #include<defines.h>
 #include<assert.h>
 #include<errno.h>
@@ -15,6 +16,8 @@
 #include<string.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/spinlock.h>
+#include<kernel/core/log.h>
+#include<kernel/task/workqueue.h>
 #include<kernel/storage/scsi.h>
 #include"scsi-internal.h"
 
@@ -105,6 +108,44 @@ int scsi_remove_host(scsi_host*h){
 		spinlock_unlock(&d->ref_lock);
 		free(d),d=next;
 	}
+	return 0;
+}
+
+// a host whose remove waits for its disks' users to go
+typedef struct scsi_late_remove{
+	delayed_work work;
+	scsi_host*host;
+	void(*release)(void*arg);
+	void*arg;
+}scsi_late_remove;
+
+#define SCSI_REMOVE_RETRY_MS 100U
+
+static void scsi_remove_host_retry(work_struct*work){
+	scsi_late_remove*late=container_of(to_delayed_work(work),scsi_late_remove,work);
+	int r=scsi_remove_host(late->host);
+	if(r==EBUSY){
+		(void)schedule_delayed_work(&late->work,SCSI_REMOVE_RETRY_MS);
+		return;
+	}
+	if(r)log_warn("removing a SCSI host later failed: %s, it is kept",strerror(r));
+	else{
+		scsi_host_free(late->host);
+		if(late->release)late->release(late->arg);
+	}
+	// nothing touches a work item once its function has returned
+	free(late);
+}
+
+int scsi_remove_host_later(scsi_host*host,void(*release)(void*arg),void*arg){
+	scsi_late_remove*late;
+	if(unlikely(!host))RET(EINVAL);
+	if(unlikely(!(late=zalloc(sizeof(*late)))))RET(ENOMEM);
+	INIT_DELAYED_WORK(&late->work,scsi_remove_host_retry);
+	late->host=host;
+	late->release=release;
+	late->arg=arg;
+	(void)schedule_delayed_work(&late->work,SCSI_REMOVE_RETRY_MS);
 	return 0;
 }
 

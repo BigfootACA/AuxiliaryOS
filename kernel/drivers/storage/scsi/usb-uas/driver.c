@@ -199,19 +199,6 @@ static const scsi_host_template uas_template={
 	.queuecommand=uas_queuecommand,
 };
 
-static int uas_deferred_release(void*argument){
-	scsi_host*host=argument;
-	int r;
-	if(unlikely(!host))return EINVAL;
-	while((r=scsi_remove_host(host))==EBUSY)task_msleep(100U);
-	if(r){
-		log_warn("deferred USB UAS host release failed: %s",strerror(r));
-		return r;
-	}
-	scsi_host_free(host);
-	return 0;
-}
-
 static int uas_probe(usb_interface*interface,const usb_device_id*id){
 	usb_endpoint*stream_endpoints[3];
 	usb_device*udev=interface?interface->udev:NULL;
@@ -256,7 +243,6 @@ static int uas_probe(usb_interface*interface,const usb_device_id*id){
 static void uas_disconnect(usb_interface*interface){
 	usb_uas*uas=usb_get_intfdata(interface);
 	usb_endpoint*stream_endpoints[3];
-	task*worker=NULL;
 	scsi_host*host;
 	int remove_result,stream_result;
 	if(!uas)return;
@@ -274,8 +260,7 @@ static void uas_disconnect(usb_interface*interface){
 		scsi_host_free(host);
 		return;
 	}
-	if(remove_result==EBUSY&&(worker=task_create_kernel("usb-uas-remove",uas_deferred_release,host))&&task_start(worker)==0)return;
-	if(worker)task_free(worker);
+	if(remove_result==EBUSY&&!(remove_result=scsi_remove_host_later(host,NULL,NULL)))return;
 	log_warn("USB UAS host retained after disconnect: %s",strerror(remove_result));
 }
 

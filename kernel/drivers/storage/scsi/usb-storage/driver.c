@@ -273,19 +273,6 @@ static int usb_storage_get_max_lun(usb_storage*storage){
 	return 0;
 }
 
-static int usb_storage_deferred_release(void*argument){
-	scsi_host*host=argument;
-	int r;
-	if(unlikely(!host))return EINVAL;
-	while((r=scsi_remove_host(host))==EBUSY)task_msleep(100U);
-	if(r){
-		log_warn("deferred USB Mass Storage host release failed: %s",strerror(r));
-		return r;
-	}
-	scsi_host_free(host);
-	return 0;
-}
-
 static int usb_storage_probe(usb_interface*interface,const usb_device_id*id){
 	usb_storage*storage;
 	scsi_host*host;
@@ -321,7 +308,6 @@ fail:
 
 static void usb_storage_disconnect(usb_interface*interface){
 	usb_storage*storage=usb_get_intfdata(interface);
-	task*worker=NULL;
 	scsi_host*host;
 	int r;
 	if(!storage)return;
@@ -333,8 +319,7 @@ static void usb_storage_disconnect(usb_interface*interface){
 		scsi_host_free(host);
 		return;
 	}
-	if(r==EBUSY&&(worker=task_create_kernel("usb-storage-remove",usb_storage_deferred_release,host))&&task_start(worker)==0)return;
-	if(worker)task_free(worker);
+	if(r==EBUSY&&!(r=scsi_remove_host_later(host,NULL,NULL)))return;
 	log_warn("USB Mass Storage host retained after disconnect: %s",strerror(r));
 }
 

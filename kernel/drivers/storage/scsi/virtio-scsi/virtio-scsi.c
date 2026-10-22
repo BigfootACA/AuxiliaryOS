@@ -343,29 +343,12 @@ static int vscsi_queue_events(virtio_scsi*scsi){
 	return 0;
 }
 
-static int vscsi_deferred_release(void*argument){
-	scsi_host*host=argument;
-	int r;
-	if(unlikely(!host))return EINVAL;
-	while((r=scsi_remove_host(host))==EBUSY)task_msleep(100U);
-	if(r){
-		log_warn("virtio-scsi: deferred host release failed: %s",strerror(r));
-		return r;
-	}
-	scsi_host_free(host);
-	return 0;
-}
-
 static void vscsi_release_host(scsi_host*host,int remove_result){
-	task*worker=NULL;
-	int r;
 	if(!remove_result){
 		scsi_host_free(host);
 		return;
 	}
-	worker=task_create_kernel("virtio-scsi-remove",vscsi_deferred_release,host);
-	if(worker&&(r=task_start(worker))==0)return;
-	if(worker)task_free(worker);
+	if(!scsi_remove_host_later(host,NULL,NULL))return;
 	log_warn("virtio-scsi: host retained after removal: %s",strerror(remove_result));
 }
 
