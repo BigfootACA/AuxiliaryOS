@@ -35,9 +35,25 @@ static int window_close(file*fo){
 	return 0;
 }
 
+/*
+ * How much of the window there is: its pages, but no further than the
+ * memfd goes, whose last page may be partly past its end. Sealed against
+ * shrinking, it never ends before the range the window was made for.
+ */
+static uint64_t window_extent(const shm_window*w){
+	size_t object;
+	if(file_get_size(w->backing,&object)||object<=w->base)return 0;
+	return MIN(w->size,(uint64_t)object-w->base);
+}
+
 static int window_map(file*fo,uintptr_t*addr,off_t off,size_t len,file_flag flag){
 	shm_window*w=fo->private;
-	if(!w||off<0||(uint64_t)off>w->size||len>w->size-(uint64_t)off)return EINVAL;
+	uint64_t extent;
+	if(!w||off<0)return EINVAL;
+	extent=window_extent(w);
+	if((uint64_t)off>=extent||len>w->size-(uint64_t)off)return EINVAL;
+	// a fault asks for a whole page, of which the memfd's last has only so much
+	len=(size_t)MIN((uint64_t)len,extent-(uint64_t)off);
 	return file_map(w->backing,addr,(off_t)(w->base+(uint64_t)off),len,flag);
 }
 
@@ -50,7 +66,7 @@ static file*window_mapped_from(file*fo){
 static int window_get_size(file*fo,size_t*size){
 	shm_window*w=fo->private;
 	if(!w||!size)return EINVAL;
-	*size=(size_t)w->size;
+	*size=(size_t)window_extent(w);
 	return 0;
 }
 
@@ -74,7 +90,7 @@ int ipcbus_shm_resolve(file*fo,uint64_t offset,uint64_t size,bool writable,file*
 	if(fo->ops==&ipcbus_shm_ops){
 		src=fo->private;
 		*backing=src->backing;
-		limit=src->size;
+		limit=window_extent(src);
 	}else if(shmem_file_is(fo)){
 		unsigned seals;
 		/*

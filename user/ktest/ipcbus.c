@@ -587,6 +587,27 @@ static void test_shm(int bus){
 		"a writable window lets the receiver write what the sender reads");
 	ipcbus_result_release(bus,&res);
 	ipcbus_value_free(args);
+	// memory that ends inside its last page, as a small image does
+	{
+		static const size_t sizes[]={32,9216};
+		for(size_t k=0;k<2;k++){
+			size_t size=sizes[k],off=k?8192:0;
+			uint8_t*small;
+			int sfd=ipcbus_shm_create("ktest-small",size,(void**)&small);
+			if(sfd<0){
+				check(false,"make shared memory that ends inside a page");
+				continue;
+			}
+			for(size_t i=0;i<size-off;i++)small[off+i]=(uint8_t)(i+3);
+			args=map_of("shm",ipcbus_value_shm(sfd,off,size-off,false));
+			check(!ipcbus_call_method(bus,PATH,"Shm",args,&res)&&res.status==3,
+				k?"a window on a memfd's last, partial page is read":"a window on a memfd smaller than a page is read");
+			ipcbus_result_release(bus,&res);
+			ipcbus_value_free(args);
+			munmap(small,size);
+			close(sfd);
+		}
+	}
 	args=map_of("shm",ipcbus_value_shm(fd,SHM_SIZE-10,20,false));
 	errno=0;
 	check(ipcbus_call_method(bus,PATH,"Shm",args,&res)<0&&errno==EINVAL,"a window past the end of the memory is refused");
