@@ -48,6 +48,8 @@
 #define TIMER_STATE_DIR "/var/lib/esysmgr/timers"
 // a calendar deadline is checked this often, as the clock may be set meanwhile
 #define CLOCK_CHECK 60000
+// 2020-01-01: a wall clock before it was never set, and says nothing of when a timer went off
+#define CLOCK_SET_MIN INT64_C(1577836800)
 
 // each field -1 for any value; weekday 0 is Sunday
 typedef struct calendar{
@@ -93,10 +95,12 @@ typedef struct timer{
 	// the calendar time it waits for and when it last went off, in seconds since 1970, -1 for none
 	int64_t next;
 	int64_t last;
+	// the calendar time it last went off for, -1 for none: a clock set back past it does not bring it again
+	int64_t fired;
 	// a persistent timer missed a time while it was down
 	bool missed;
 	uint64_t count;
-	// the wall clock less the monotonic one when next was worked out: another means it was set
+	// the wall clock less the boot one when next was worked out: another means it was set
 	int64_t offset;
 }timer;
 
@@ -281,6 +285,17 @@ static int64_t wall_ms(void){
 	struct timespec ts;
 	clock_gettime(CLOCK_REALTIME,&ts);
 	return (int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000;
+}
+
+/*
+ * The wall clock less the boot one, which counts time asleep too, where
+ * the monotonic one may not: the wall clock moving on over a suspend is
+ * no clock being set, and a time that came meanwhile goes off on waking.
+ */
+static int64_t clock_offset(void){
+	struct timespec ts;
+	if(clock_gettime(CLOCK_BOOTTIME,&ts))return wall_ms()-(int64_t)now_ms();
+	return wall_ms()-((int64_t)ts.tv_sec*1000+ts.tv_nsec/1000000);
 }
 
 // UTC, or a fixed offset from it, +HH:MM, -HH:MM or ±HH, as seconds ahead
@@ -516,7 +531,7 @@ static void timer_fire(mgr_timer*mt){
 	bool done=false;
 	if(u->status!=STAT_RUNNING)return;
 	if(t->has_calendar){
-		int64_t now=wall_ms(),offset=now-(int64_t)now_ms();
+		int64_t now=wall_ms(),offset=clock_offset();
 		/*
 		 * The clock was set since next was worked out, as when the time
 		 * comes over the network after boot: the time it waits for is
@@ -532,7 +547,9 @@ static void timer_fire(mgr_timer*mt){
 			mgr_log(LOG_INFO,"%s: the clock was set, waiting again from now",u->name);
 			t->offset=offset;
 			t->delaying=false;
-			if((t->next=timer_next(t,now/1000))<0){
+			// set back past the time it just went off for, that one is not had twice
+			if((t->next=timer_next(t,now/1000))>=0&&t->next==t->fired)t->next=timer_next(t,t->next);
+			if(t->next<0){
 				unit_set_stopped(u,RES_SUCCESS,NULL);
 				return;
 			}
@@ -552,6 +569,7 @@ static void timer_fire(mgr_timer*mt){
 			return;
 		}
 		t->delaying=false;
+		if(!t->missed)t->fired=t->next;
 		t->missed=false;
 		t->offset=offset;
 		t->next=timer_next(t,now/1000);
@@ -563,7 +581,8 @@ static void timer_fire(mgr_timer*mt){
 	}
 	t->last=wall_ms()/1000;
 	t->count++;
-	if(t->persistent)store_last(u,t->last);
+	// by a clock never set, it went off in 1970, which would have it missed on every boot after
+	if(t->persistent&&t->last>=CLOCK_SET_MIN)store_last(u,t->last);
 	snprintf(self,sizeof(self),"%s",u->name);
 	snprintf(target,sizeof(target),"%s",t->target);
 	// starting the target may stop this timer, and one gone from the files with it: names are kept
@@ -582,6 +601,7 @@ static int timer_start(unit*u){
 	t->missed=false;
 	t->delaying=false;
 	t->next=-1;
+	t->fired=-1;
 	t->count=0;
 	if(!t->has_calendar){
 		t->started_at=now_ms();
@@ -594,10 +614,15 @@ static int timer_start(unit*u){
 		return 0;
 	}
 	now=wall_ms()/1000;
-	t->offset=wall_ms()-(int64_t)now_ms();
+	t->offset=clock_offset();
 	if(t->persistent){
-		// none kept: it counts from now
-		if(!load_last(u,&last))store_last(u,now);
+		/*
+		 * None kept, or one kept by a clock never set: it counts from now,
+		 * which is kept only once the clock is set, else it would be 1970.
+		 */
+		if(!load_last(u,&last)||last<CLOCK_SET_MIN){
+			if(now>=CLOCK_SET_MIN)store_last(u,now);
+		}
 		// one from the future is a clock not set yet: nothing missed, and what was kept stays
 		else if(last<=now){
 			int64_t due=timer_next(t,last);
