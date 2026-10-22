@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define TAG "tcpm-state"
 #include"tcpm.h"
+#include<kernel/task/wait-event.h>
 
 static void tcpm_run_state(tcpm_port*port){
 	int r=0;
@@ -217,12 +218,18 @@ static void tcpm_process_deadlines(tcpm_port*port){
 	}
 }
 
+// an event, a message or a stop came, each set before port->wait is woken
+static bool tcpm_work_pending(tcpm_port*port){
+	return __atomic_load_n(&port->events,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&port->rx_count,__ATOMIC_ACQUIRE)||
+		__atomic_load_n(&port->stopping,__ATOMIC_ACQUIRE);
+}
+
 int tcpm_worker(void*argument){
 	tcpm_port*port=argument;
 	while(!__atomic_load_n(&port->stopping,__ATOMIC_ACQUIRE)){
 		tcpm_rx_event rx;
 		uint32_t events;
-		int wait_result;
 		if(mutex_lock_uninterruptible(&port->lock)!=0)break;
 		spinlock_lock(&port->event_lock);
 		events=port->events;
@@ -259,10 +266,12 @@ int tcpm_worker(void*argument){
 		uint64_t deadline=tcpm_next_deadline(port),now=tcpm_now();
 		uint64_t delay=deadline?(deadline>now?deadline-now:1U):1000U;
 		mutex_unlock(&port->lock);
-		if(__atomic_load_n(&port->stopping,__ATOMIC_ACQUIRE))break;
-		do{
-			wait_result=wait_queue_wait_timeout(&port->wait,delay);
-		}while(wait_result==EINTR&&!__atomic_load_n(&port->stopping,__ATOMIC_ACQUIRE));
+		/*
+		 * On the queue before looking for more to do: what came while the
+		 * state machine ran is seen now, and what comes after wakes it,
+		 * rather than waiting out the deadline.
+		 */
+		(void)wait_event_timeout(&port->wait,tcpm_work_pending(port),delay);
 	}
 	return 0;
 }
