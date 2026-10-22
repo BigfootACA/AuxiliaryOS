@@ -37,6 +37,7 @@
 #define SYS_fchown       55
 #define SYS_umask        166
 #define SYS_faccessat2   439
+#define SYS_fchmodat2    452
 
 static intn_t result(intn_t r){
 	if(r<0){
@@ -47,15 +48,14 @@ static intn_t result(intn_t r){
 }
 
 int fchmodat(int dirfd,const char*path,mode_t mode,int flags){
-	// only the newer call takes flags, and following the link is all there is
+	// only the newer call takes flags; with AT_SYMLINK_NOFOLLOW a link itself is EOPNOTSUPP, anything else changed
 	if(flags&~AT_SYMLINK_NOFOLLOW){
 		errno=EINVAL;
 		return -1;
 	}
-	if(flags){
-		errno=EOPNOTSUPP;
-		return -1;
-	}
+	if(flags)return (int)result(syscall(
+		SYS_fchmodat2,(uintn_t)(intn_t)dirfd,(uintn_t)path,(uintn_t)mode,(uintn_t)flags
+	));
 	return (int)result(syscall(SYS_fchmodat,(uintn_t)(intn_t)dirfd,(uintn_t)path,(uintn_t)mode));
 }
 

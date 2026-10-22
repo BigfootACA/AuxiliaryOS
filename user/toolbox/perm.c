@@ -31,8 +31,8 @@ static bool lookup_id(const char*file,const char*name,unsigned*id){
 		if(!colon)continue;
 		*colon=0;
 		if(strcmp(line,name))continue;
-		// name:password:id:...
-		if(!(field=strchr(colon+1,':')))continue;
+		// name:password:id:..., and an id there, or an empty one would read as 0, root
+		if(!(field=strchr(colon+1,':'))||field[1]<'0'||field[1]>'9')continue;
 		*id=(unsigned)strtoul(field+1,NULL,10);
 		found=true;
 	}
@@ -41,34 +41,65 @@ static bool lookup_id(const char*file,const char*name,unsigned*id){
 }
 
 /*
- * Apply fn to path, and with recursive to everything under a folder too,
- * not following links on the way down; below says fn is called for one
- * found on the way, whose links it must not follow either, or a link put
- * in a tree would have what it points at, anywhere, changed.
+ * fn is given one to change as name in the folder dirfd, shown as path;
+ * below says it was found on the way down, when its links must not be
+ * followed, or a link put in a tree would have what it points at,
+ * anywhere, changed.
  */
-static int walk(const char*path,bool recursive,bool below,int(*fn)(const char*path,bool below,void*ctx),void*ctx){
-	struct stat st;
+typedef int walk_fn(int dirfd,const char*name,const char*path,bool below,void*ctx);
+
+/*
+ * Everything in the folder fd, path as it is shown. Each is reached from
+ * the folder's descriptor by its own name, and a folder is gone into only
+ * as itself, O_NOFOLLOW, and the one looked at: one swapped for a link
+ * meanwhile, by whoever owns the tree, is refused rather than followed to
+ * wherever it points, as a path walked again from the top would be.
+ */
+static int walk_folder(int fd,const char*path,walk_fn*fn,void*ctx){
 	char buf[1024],child[2048];
-	int fd,status=fn(path,below,ctx);
+	int status=0;
 	ssize_t n,off;
-	if(!recursive||lstat(path,&st)<0||!S_ISDIR(st.st_mode))return status;
-	if((fd=open(path,O_RDONLY|O_DIRECTORY))<0){
-		perror_msg(path);
-		return 1;
-	}
 	while((n=getdents64(fd,buf,sizeof(buf)))>0)for(off=0;off<n;){
 		struct linux_dirent64*d=(void*)(buf+off);
+		struct stat st,opened;
+		int sub;
 		off+=d->reclen;
 		if(!strcmp(d->name,".")||!strcmp(d->name,".."))continue;
 		if(join_path(child,sizeof(child),path,d->name)<0){
 			error_msg("%s/%s: name too long",path,d->name);
 			status=1;
-		}else if(walk(child,true,true,fn,ctx))status=1;
+			continue;
+		}
+		if(fn(fd,d->name,child,true,ctx))status=1;
+		if(fstatat(fd,d->name,&st,AT_SYMLINK_NOFOLLOW)<0||!S_ISDIR(st.st_mode))continue;
+		if((sub=openat(fd,d->name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0){
+			perror_msg(child);
+			status=1;
+			continue;
+		}
+		if(fstat(sub,&opened)<0||opened.st_dev!=st.st_dev||opened.st_ino!=st.st_ino){
+			error_msg("%s: changed while it was walked",child);
+			status=1;
+		}else if(walk_folder(sub,child,fn,ctx))status=1;
+		close(sub);
 	}
 	if(n<0){
 		perror_msg(path);
 		status=1;
 	}
+	return status;
+}
+
+// fn on path, and with recursive on everything under it when it is a folder, not a link to one
+static int walk(const char*path,bool recursive,walk_fn*fn,void*ctx){
+	struct stat st;
+	int fd,status=fn(AT_FDCWD,path,path,false,ctx);
+	if(!recursive||lstat(path,&st)<0||!S_ISDIR(st.st_mode))return status;
+	if((fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC))<0){
+		perror_msg(path);
+		return 1;
+	}
+	if(walk_folder(fd,path,fn,ctx))status=1;
 	close(fd);
 	return status;
 }
@@ -78,21 +109,23 @@ typedef struct chmod_ctx{
 	bool verbose,changes,quiet;
 }chmod_ctx;
 
-static int chmod_one(const char*path,bool below,void*arg){
+static int chmod_one(int dirfd,const char*name,const char*path,bool below,void*arg){
 	chmod_ctx*ctx=arg;
 	struct stat st;
 	mode_t mode;
-	// a link found in the tree is left alone, as a link has no mode of its own
-	if(below&&!lstat(path,&st)&&S_ISLNK(st.st_mode))return 0;
-	if(stat(path,&st)<0){
+	int flags=below?AT_SYMLINK_NOFOLLOW:0;
+	if(fstatat(dirfd,name,&st,flags)<0){
 		if(!ctx->quiet)perror_msg(path);
 		return 1;
 	}
+	// a link found in the tree is left alone, as a link has no mode of its own
+	if(S_ISLNK(st.st_mode))return 0;
 	if(!parse_file_mode(ctx->mode,st.st_mode&07777,S_ISDIR(st.st_mode),&mode)){
 		error_msg("invalid mode '%s'",ctx->mode);
 		return 1;
 	}
-	if(chmod(path,mode)<0){
+	// in a tree, never through a link: one put there since the look is refused
+	if(fchmodat(dirfd,name,mode,flags)<0){
 		if(!ctx->quiet)perror_msg(path);
 		return 1;
 	}
@@ -124,7 +157,7 @@ int chmod_main(int argc,char**argv){
 		return 1;
 	}
 	ctx.mode=argv[at++];
-	for(;at<argc;at++)if(walk(argv[at],recursive,false,chmod_one,&ctx))status=1;
+	for(;at<argc;at++)if(walk(argv[at],recursive,chmod_one,&ctx))status=1;
 	return status;
 }
 
@@ -134,10 +167,10 @@ typedef struct chown_ctx{
 	bool nofollow,verbose,quiet;
 }chown_ctx;
 
-static int chown_one(const char*path,bool below,void*arg){
+static int chown_one(int dirfd,const char*name,const char*path,bool below,void*arg){
 	chown_ctx*ctx=arg;
 	// in a tree, a link itself is given away, never what it points at
-	if((ctx->nofollow||below?lchown(path,ctx->uid,ctx->gid):chown(path,ctx->uid,ctx->gid))<0){
+	if(fchownat(dirfd,name,ctx->uid,ctx->gid,ctx->nofollow||below?AT_SYMLINK_NOFOLLOW:0)<0){
 		if(!ctx->quiet)perror_msg(path);
 		return 1;
 	}
@@ -186,7 +219,7 @@ static int owner_main(int argc,char**argv,bool group_only){
 		}
 		ctx.gid=id;
 	}
-	for(;optind<argc;optind++)if(walk(argv[optind],recursive,false,chown_one,&ctx))status=1;
+	for(;optind<argc;optind++)if(walk(argv[optind],recursive,chown_one,&ctx))status=1;
 	return status;
 }
 

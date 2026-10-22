@@ -370,6 +370,12 @@ int lstat(const char*path,struct stat*st){
 		(uintn_t)st,AT_SYMLINK_NOFOLLOW
 	));
 }
+int fstatat(int dirfd,const char*path,struct stat*st,int flags){
+	return (int)sysret(syscall(
+		SYS_newfstatat,(uintn_t)(intn_t)dirfd,(uintn_t)path,
+		(uintn_t)st,(uintn_t)flags
+	));
+}
 
 int ioctl(int fd,unsigned long action,...){
 	va_list va;uintn_t arg;

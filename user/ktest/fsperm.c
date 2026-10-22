@@ -278,7 +278,12 @@ static void test_tools(void){
 		"cmp -s out want || exit 12; "
 		"setfacl -b f || exit 13; stat -c %a f > m; echo 664 > w; cmp -s m w || exit 13; "
 		"setfacl -d -m g:60:rx t || exit 14; getfacl -d t > out; grep -qF 'group:60:r-x' out || exit 15; "
-		"setfacl -k t || exit 16; getfacl -d t > out; grep -qF 'group:60' out; [ $? -eq 1 ] || exit 16";
+		"setfacl -k t || exit 16; getfacl -d t > out; grep -qF 'group:60' out; [ $? -eq 1 ] || exit 16; "
+		// what a link in the tree points at, outside it, is left as it was
+		"printf z > outside && chmod 600 outside && ln -s ../../outside t/a/out && mkdir t/a/c || exit 17; "
+		"chmod -R 755 t && chown -R 1000 t || exit 17; "
+		"stat -c '%a %u' outside > m; echo '600 0' > w; cmp -s m w || exit 18; "
+		"stat -c '%a %u' t/a/c > m; echo '755 1000' > w; cmp -s m w || exit 19";
 	char*argv[]={"/bin/sh","-c",(char*)script,NULL},*envp[]={"PATH=/bin:/sbin",NULL};
 	int status=0;
 	pid_t pid=fork();

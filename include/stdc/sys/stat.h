@@ -67,6 +67,7 @@ static_assert(sizeof(struct stat)==128,"aarch64 stat ABI size mismatch");
 extern int stat(const char*path,struct stat*st);
 extern int lstat(const char*path,struct stat*st);
 extern int fstat(int fd,struct stat*st);
+extern int fstatat(int dirfd,const char*path,struct stat*st,int flags);
 extern int mkdir(const char*path,mode_t mode);
 extern int mknodat(int dirfd,const char*path,mode_t mode,dev_t dev);
 extern int mknod(const char*path,mode_t mode,dev_t dev);
