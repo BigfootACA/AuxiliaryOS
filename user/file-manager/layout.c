@@ -54,15 +54,6 @@ const file_manager_control*file_manager_page_control(size_t index){
 	return index<file_manager_page_control_count()?&file_manager_page_controls[index]:NULL;
 }
 
-void file_manager_action_menu_close(gui_file_manager*manager){
-	if(!manager)return;
-	manager->actions_menu_visible=false;
-	manager->actions_menu_contextual=false;
-	manager->actions_menu_x=0;
-	manager->actions_menu_y=0;
-	manager->actions_menu_focus=SIZE_MAX;
-}
-
 void file_manager_action_menu_open(
 	gui_file_manager*manager,bool contextual,int32_t x,int32_t y,size_t focus
 ){

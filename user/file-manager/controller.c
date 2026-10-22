@@ -257,6 +257,16 @@ int gui_file_manager_reload_after_operation(gui_file_manager*manager){
 	}
 }
 
+/* Menu state lives with the model, so a front end without the canvas menu can clear it. */
+void file_manager_action_menu_close(gui_file_manager*manager){
+	if(!manager)return;
+	manager->actions_menu_visible=false;
+	manager->actions_menu_contextual=false;
+	manager->actions_menu_x=0;
+	manager->actions_menu_y=0;
+	manager->actions_menu_focus=SIZE_MAX;
+}
+
 int file_manager_sort_activate(
 	gui_file_manager*manager,gui_file_manager_sort_field field
 ){
