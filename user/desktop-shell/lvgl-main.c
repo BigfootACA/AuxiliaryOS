@@ -71,6 +71,8 @@
 #define SHELL_LAUNCHER_HEIGHT shell_prefs_px(480U)
 #define SHELL_LAUNCHER_X ((int32_t)shell_prefs_px(8U))
 #define SHELL_LAUNCHER_PAD ((int32_t)shell_prefs_px(8U))
+/* The margin around the drawer's panel its shadow is drawn in, at the default density. */
+#define SHELL_LAUNCHER_SHADOW 16U
 #define SHELL_LAUNCHER_FOOTER_HEIGHT 32U
 #define SHELL_LAUNCHER_PAGE_BUTTON_WIDTH 40U
 #define SHELL_LAUNCHER_SEARCH_HEIGHT 48U
@@ -341,6 +343,15 @@ static uint64_t shell_restack_cookie=2;
 static bool shell_launcher_needs_refresh;
 static bool shell_launcher_want;
 static bool shell_launcher_want_valid;
+/*
+ * Whether the drawer was open when the Apps button was last pressed. That
+ * press also takes the focus from an open drawer, which closes it before the
+ * click arrives; the click toggles from what the press saw, not from that.
+ */
+static bool shell_apps_press_open;
+static bool shell_apps_press_valid;
+/* Whether the open drawer has had the keyboard focus since it opened. */
+static bool shell_launcher_focused;
 static bool shell_chrome_dirty=true;
 static bool shell_desktop_shortcuts_dirty=true;
 
@@ -1217,12 +1228,6 @@ static void shell_desktop_shortcut_next(lv_event_t*event){
 		);
 }
 
-static int shell_present_launcher(aux_lv_window*window){
-	if(!window)return 0;
-	shell_stock_refresh(window);
-	if(aux_lv_window_present(window)<0)return -1;
-	return shell_publish_accessibility(&shell_main);
-}
 
 static int shell_present_desktop_clock(shell_state*state){
 	gui_rect damage;
@@ -2151,6 +2156,20 @@ static void shell_observe_launcher_event(
 		state->ctrl_pressed=false;
 		state->meta_pressed=false;
 		state->shift_pressed=false;
+	}else if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_IN&&state->launcher_open){
+		shell_launcher_focused=true;
+	}else if(event->type==WINDOW_EVENT_KEYBOARD_FOCUS_OUT&&state->launcher_open){
+		/*
+		 * A tap on any other window took the focus: the drawer closes as a
+		 * menu does. The hidden drawer's input waits until it opens again, so
+		 * the focus it lost when it last closed only counts once it has had
+		 * the focus back.
+		 */
+		if(shell_launcher_focused){
+			shell_launcher_want=false;
+			shell_launcher_want_valid=true;
+		}
+		shell_launcher_focused=false;
 	}else if(event->type==WINDOW_EVENT_POINTER_AXIS)shell_launcher_axis(event);
 }
 
@@ -2193,35 +2212,67 @@ static void shell_pause_overlay_input(aux_lv_window*window){
 	}
 }
 
+static int shell_publish_launcher_accessibility(shell_state*state);
+static int shell_set_launcher_visible(shell_state*state,bool visible);
+static void shell_ensure_desktop_launcher(shell_state*state);
+
+/* Only the Apps button shows whether the drawer is open; repaint it alone rather than the whole bar. */
+static void shell_present_apps_button(shell_state*state){
+	lv_area_t area;
+	gui_rect damage;
+	if(!state->desktop_apps||!state->window)return;
+	shell_style_desktop_top_button(state->desktop_apps,SHELL_TOP_TONAL,state->launcher_open);
+	lv_obj_get_coords(state->desktop_apps,&area);
+	damage=(gui_rect){
+		area.x1,area.y1,(uint32_t)lv_area_get_width(&area),(uint32_t)lv_area_get_height(&area)
+	};
+	(void)aux_lv_window_refresh_rect(state->window,&damage);
+}
+
+static int shell_paint_launcher(aux_lv_window*window){
+	shell_stock_refresh(window);
+	return aux_lv_window_present(window);
+}
+
+/*
+ * The drawer is drawn before it shows: making a window over the whole output
+ * visible composes all of it, and showing first composed it twice, once with
+ * what the drawer held when it last closed. Opening, closing and searching
+ * only change the drawer and the Apps button, so neither the rest of the bar
+ * nor the desktop's accessibility tree, which asks the manager for every
+ * window, is rebuilt for them.
+ */
 static void shell_apply_pending_launcher(shell_state*state){
-	bool changed=false;
-	bool paint=false;
+	bool toggled=false,paint=false;
 	if(!state)return;
 	if(shell_launcher_want_valid){
-		shell_set_launcher_open(state,shell_launcher_want);
+		bool open=shell_launcher_want;
 		shell_launcher_want_valid=false;
-		changed=true;
+		toggled=open!=state->launcher_open;
+		if(toggled&&open){
+			state->launcher_open=true;
+			shell_launcher_focused=false;
+			shell_ensure_desktop_launcher(state);
+		}else if(toggled)shell_set_launcher_open(state,false);
 	}
 	if(state->launcher_open&&shell_launcher_needs_refresh&&state->launcher){
 		shell_refresh_desktop_launcher(state);
 		shell_launcher_needs_refresh=false;
-		changed=true;
 		paint=true;
 	}
-	if(changed||(state->launcher_window&&state->launcher_open&&!shell_launcher_painted)){
-		if(state->launcher_window&&state->launcher_open){
-			if(changed){
-				shell_chrome_dirty=true;
-				(void)shell_present_desktop_chrome(false);
-			}
-			if(paint||!shell_launcher_painted)
-				shell_launcher_painted=shell_present_launcher(state->launcher_window)==0;
-			shell_raise_launcher_window(state);
-			(void)shell_publish_accessibility(state);
-		}else{
-			shell_chrome_dirty=true;
-			(void)shell_present_desktop_chrome(false);
+	if(state->launcher_open&&state->launcher_window){
+		if(paint||toggled||!shell_launcher_painted)
+			shell_launcher_painted=shell_paint_launcher(state->launcher_window)==0;
+		if(toggled){
+			(void)shell_set_launcher_visible(state,true);
+			/* With the focus the drawer gets the search keys, and loses it to a tap anywhere else. */
+			(void)gui_wm_client_activate(state->socket_path,aux_lv_window_id(state->launcher_window));
+			shell_present_apps_button(state);
 		}
+		if(paint||toggled)(void)shell_publish_launcher_accessibility(state);
+	}else if(toggled){
+		shell_present_apps_button(state);
+		(void)shell_publish_accessibility(state);
 	}
 }
 
@@ -2238,38 +2289,41 @@ static void shell_destroy_desktop_launcher(shell_state*state){
 	shell_launcher_painted=false;
 }
 
-/* Where the drawer's panel sits in its full-screen window: under the Apps button. */
+/* Where the drawer's panel sits on the output: under the Apps button. */
 static void shell_launcher_origin(const shell_state*state,uint32_t width,int32_t*x,int32_t*y){
 	uint32_t max_x=state->width>width?state->width-width:0;
 	*x=(uint32_t)SHELL_LAUNCHER_X>max_x?(int32_t)max_x:SHELL_LAUNCHER_X;
 	*y=(int32_t)SHELL_PANEL_HEIGHT+SHELL_LAUNCHER_PAD;
 }
 
-/* A tap on the scrim, outside the panel, closes the drawer as the Apps button does. */
-static void shell_launcher_scrim_clicked(lv_event_t*event){
-	if(lv_event_get_target(event)!=lv_event_get_current_target(event))return;
-	shell_launcher_want=false;
-	shell_launcher_want_valid=true;
-}
+/*
+ * The drawer's window is its panel and a margin for the panel's shadow; this
+ * is where the panel sits inside it. A window over the whole output, for a
+ * scrim to catch taps outside the panel, made the compositor blend all of the
+ * output every time the drawer opened. A tap outside now takes the focus away
+ * from the drawer, or lands on the shell's own window, and either closes it.
+ */
+static int32_t shell_launcher_offset_x,shell_launcher_offset_y;
 
 static void shell_ensure_desktop_launcher(shell_state*state){
 	struct aux_lv_window_create options;
 	aux_m3_scheme scheme;
 	lv_obj_t*screen,*panel;
 	uint32_t width,height;
-	int32_t x,y;
+	int32_t x,y,margin=(int32_t)shell_prefs_scale(SHELL_LAUNCHER_SHADOW,state?state->prefs.dpi:0);
 	if(!state||state->launcher_window||!state->window)return;
 	width=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
 	height=shell_launcher_window_height(state);
 	if(!width||!height)return;
 	shell_launcher_origin(state,width,&x,&y);
-	/* The window covers the output, so a tap anywhere outside the panel reaches the scrim. */
+	shell_launcher_offset_x=x<margin?x:margin;
+	shell_launcher_offset_y=y<margin?y:margin;
 	options=(struct aux_lv_window_create){
 		.output=state->output,
-		.x=0,
-		.y=0,
-		.width=state->width,
-		.height=state->height,
+		.x=x-shell_launcher_offset_x,
+		.y=y-shell_launcher_offset_y,
+		.width=width+(uint32_t)(shell_launcher_offset_x+margin),
+		.height=height+(uint32_t)(shell_launcher_offset_y+margin),
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title=SHELL_LAUNCHER_TITLE,
 		.decorated=false,
@@ -2291,16 +2345,13 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 	shell_apply_display_theme(state,screen);
 	/*
 	 * Setting the theme styled the display's first object, its bottom layer,
-	 * as an opaque screen; the desktop has to show through the scrim.
+	 * as an opaque screen; the corners and the shadow's margin stay clear.
 	 */
 	lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(lv_obj_get_display(screen)),LV_OPA_TRANSP,0);
 	aux_m3_scheme_for(&scheme,state->prefs.theme);
-	lv_obj_set_style_bg_color(screen,scheme.scrim,0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_30,0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
 	lv_obj_set_style_border_width(screen,0,0);
 	lv_obj_set_style_pad_all(screen,0,0);
-	lv_obj_add_flag(screen,LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_add_event_cb(screen,shell_launcher_scrim_clicked,LV_EVENT_CLICKED,NULL);
 	shell_harden_chrome(screen);
 	panel=lv_obj_create(screen);
 	if(!panel){
@@ -2308,17 +2359,16 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		return;
 	}
 	lv_obj_set_size(panel,(int32_t)width,(int32_t)height);
-	lv_obj_set_pos(panel,x,y);
+	lv_obj_set_pos(panel,shell_launcher_offset_x,shell_launcher_offset_y);
 	lv_obj_set_style_bg_color(panel,scheme.surface_container,0);
 	lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);
 	lv_obj_set_style_border_width(panel,0,0);
 	lv_obj_set_style_radius(panel,(int32_t)shell_prefs_scale(28U,state->prefs.dpi),0);
-	lv_obj_set_style_shadow_width(panel,(int32_t)shell_prefs_scale(24U,state->prefs.dpi),0);
-	lv_obj_set_style_shadow_offset_y(panel,(int32_t)shell_prefs_scale(8U,state->prefs.dpi),0);
+	lv_obj_set_style_shadow_width(panel,margin,0);
+	lv_obj_set_style_shadow_offset_y(panel,margin/4,0);
 	lv_obj_set_style_shadow_color(panel,lv_color_black(),0);
 	lv_obj_set_style_shadow_opa(panel,LV_OPA_40,0);
 	lv_obj_set_style_pad_all(panel,0,0);
-	/* Taps on the panel's own background stay there instead of reaching the scrim. */
 	lv_obj_add_flag(panel,LV_OBJ_FLAG_CLICKABLE);
 	shell_harden_chrome(panel);
 	state->launcher=panel;
@@ -2386,6 +2436,12 @@ static void shell_set_launcher_open(shell_state*state,bool open){
 static void shell_toggle_launcher(lv_event_t*event){
 	(void)event;
 	if(shell_main.ui_mode==SHELL_MODE_MOBILE)return;
+	if(shell_apps_press_valid){
+		shell_apps_press_valid=false;
+		shell_launcher_want=!shell_apps_press_open;
+		shell_launcher_want_valid=true;
+		return;
+	}
 	if(!shell_launcher_want_valid){
 		shell_launcher_want=!shell_main.launcher_open;
 		shell_launcher_want_valid=true;
@@ -3899,7 +3955,7 @@ static void shell_build_mobile_home(shell_state*state){
 
 /*
  * Children of the drawer are placed in its panel; the rectangles kept for
- * accessibility are in the full-screen window, so they carry the panel's origin.
+ * accessibility are in the drawer's window, so they carry the panel's offset in it.
  */
 static gui_rect shell_launcher_in_window(gui_rect rect,int32_t x,int32_t y){
 	if(rect.width&&rect.height)rect.x+=x,rect.y+=y;
@@ -3920,7 +3976,7 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	panel_h=shell_launcher_window_height(state);
 	if(!panel_w||!panel_h)return;
 	/* The list may have grown or shrunk since the panel was sized. */
-	shell_launcher_origin(state,panel_w,&origin_x,&origin_y);
+	origin_x=shell_launcher_offset_x,origin_y=shell_launcher_offset_y;
 	lv_obj_set_size(state->launcher,(int32_t)panel_w,(int32_t)panel_h);
 	lv_obj_set_pos(state->launcher,origin_x,origin_y);
 	aux_m3_scheme_for(&scheme,state->prefs.theme);
@@ -4820,6 +4876,9 @@ static void shell_build_desktop_ui(shell_state*state,lv_obj_t*screen){
 		lv_obj_t*apps_label=lv_label_create(apps_btn);
 		aux_lv_label_setup_ttf(apps_icon,aux_lv_font_small(),SHELL_PX(16U),LV_SYMBOL_LIST);
 		aux_lv_label_setup_ttf(apps_label,aux_lv_font_normal(),SHELL_PX(48U),gui_i18n_tr("Apps"));
+		/* Sized to their text, so the button's centring places the pair rather than two left-aligned boxes. */
+		lv_obj_set_width(apps_icon,LV_SIZE_CONTENT);
+		lv_obj_set_width(apps_label,LV_SIZE_CONTENT);
 	}
 	lv_obj_add_event_cb(apps_btn,shell_toggle_launcher,LV_EVENT_CLICKED,NULL);
 	state->desktop_apps=apps_btn;
@@ -5799,6 +5858,20 @@ static void shell_observe_window_event(
 	(void)window;
 	if(!state||!event)return;
 	shell_note_window_activity(state,event);
+	if((event->type==WINDOW_EVENT_POINTER_BUTTON&&event->input.input_value)||
+		event->type==WINDOW_EVENT_TOUCH_DOWN){
+		/* A press on the bar, the dock or the wallpaper closes an open drawer; Apps toggles it. */
+		lv_area_t apps={0};
+		if(state->desktop_apps)lv_obj_get_coords(state->desktop_apps,&apps);
+		if(state->desktop_apps&&event->input.local_x>=apps.x1&&event->input.local_x<=apps.x2&&
+			event->input.local_y>=apps.y1&&event->input.local_y<=apps.y2){
+			shell_apps_press_open=state->launcher_open;
+			shell_apps_press_valid=true;
+		}else if(state->launcher_open){
+			shell_launcher_want=false;
+			shell_launcher_want_valid=true;
+		}
+	}
 	if(event->type==WINDOW_EVENT_ACCESSIBILITY_ACTION){
 		if(shell_handle_accessibility_event(
 			state,DESKTOP_SHELL_PRODUCTION_ACCESSIBILITY_MAIN,event
