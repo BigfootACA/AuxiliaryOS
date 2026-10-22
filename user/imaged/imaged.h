@@ -12,9 +12,7 @@
 
 #define IMAGED_CACHE_ENTRIES_DEFAULT 256U
 #define IMAGED_CACHE_BUDGET_DEFAULT (128U*1024U*1024U)
-#define IMAGED_CLIENTS_MAX 32U
-/* A client that has not finished its request by then is dropped. */
-#define IMAGED_CLIENT_TIMEOUT_MS 2000U
+#define IMAGED_ERROR "org.auxiliaryos.images.Error."
 
 typedef struct imaged_stamp{
 	uint64_t modified_ns;
@@ -32,12 +30,21 @@ typedef struct imaged_source{
 	void*opaque;
 }imaged_source;
 
+/* Decoded pixels, published: a sealed memfd of bytes, ARGB8888 rows of stride bytes. */
+typedef struct imaged_image{
+	int fd;
+	uint32_t width;
+	uint32_t height;
+	uint32_t stride;
+	uint64_t bytes;
+}imaged_image;
+
 typedef struct imaged_entry{
 	uint32_t type;
 	uint32_t size;
 	char name[IMAGED_NAME_MAX];
 	imaged_stamp stamp;
-	struct imaged_reply reply;
+	imaged_image image;
 	uint64_t used;
 }imaged_entry;
 
@@ -55,21 +62,23 @@ typedef struct imaged_cache{
 extern const imaged_source imaged_default_source;
 
 extern int imaged_cache_init(imaged_cache*cache,size_t capacity,uint64_t budget,const imaged_source*source);
-/* Removes every segment the cache still owns. */
+/* Closes every image the cache still holds. */
 extern void imaged_cache_destroy(imaged_cache*cache);
-/* Fills reply for a request; reply->error carries the failure. Returns 0 or -1. */
-extern int imaged_cache_lookup(imaged_cache*cache,const struct imaged_request*request,struct imaged_reply*reply);
+/*
+ * The cached image for a request, decoded first when it is not cached:
+ * 0, or -1 and errno. The descriptor stays the cache's, valid until the
+ * next lookup may evict it.
+ */
+extern int imaged_cache_lookup(imaged_cache*cache,const struct imaged_request*request,imaged_image*image);
 extern void imaged_cache_stats(const imaged_cache*cache,struct imaged_stats*stats);
 
-/* Copy decoded pixels into a new segment, or remove one. */
-extern int imaged_publish(const gui_image*image,struct imaged_reply*reply);
-extern void imaged_withdraw(int32_t segment);
+/* Copy decoded pixels into a new sealed memfd, or close one. */
+extern int imaged_publish(const gui_image*image,imaged_image*published);
+extern void imaged_withdraw(imaged_image*image);
 
-/* A listening socket at path; an existing socket that still answers is EADDRINUSE. */
-extern int imaged_listen(const char*path);
-/* Answer requests on listen_fd until *stop is set. */
-extern int imaged_serve_socket(int listen_fd,imaged_cache*cache,volatile sig_atomic_t*stop);
-/* imaged_listen() and imaged_serve_socket(), removing the socket afterwards. */
-extern int imaged_serve(const char*socket_path,imaged_cache*cache,volatile sig_atomic_t*stop);
+/* The methods at path on bus, answered from cache: 0, or -1 and errno, EEXIST for a path served already. */
+extern int imaged_open(int bus,const char*path,imaged_cache*cache);
+/* A bus of its own serving path until *stop is set. */
+extern int imaged_serve(const char*path,imaged_cache*cache,volatile sig_atomic_t*stop);
 
 #endif

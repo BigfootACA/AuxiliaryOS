@@ -6,12 +6,11 @@
 #include<errno.h>
 #include<string.h>
 #include<sys/mman.h>
-#include<sys/shm.h>
 #include<unistd.h>
 
 /*
- * A client's view of the session's shared icons. imaged's segment is attached
- * read-only, or, without imaged, the window manager's pool is mapped; either
+ * A client's view of the session's shared icons. imaged's pixels are mapped
+ * read-only, or, without imaged, the window manager's pool is; either
  * way every process that shows the same icon reads the same pages, so an
  * application pays one mapping and no decoding for an icon it draws.
  */
@@ -22,9 +21,10 @@ typedef struct gui_icon_client_slot{
 	char name[WM_ICON_NAME_MAX];
 	uint32_t size;
 	gui_icon_view view;
+	/* imaged's mapping, when the icon came from it */
+	gui_image_view shared;
 	size_t bytes;
 	bool resolved;
-	bool shared_segment;
 }gui_icon_client_slot;
 
 static gui_icon_client_slot gui_icon_client_slots[GUI_ICON_CLIENT_ENTRIES];
@@ -35,7 +35,6 @@ int gui_icon_client_get(
 ){
 	struct wm_icon_info info;
 	gui_icon_client_slot*slot;
-	gui_image_view shared;
 	void*pixels;
 	int fd=-1;
 	if(!name||!name[0]||!view||strlen(name)>=WM_ICON_NAME_MAX){
@@ -55,15 +54,14 @@ int gui_icon_client_get(
 	memset(slot,0,sizeof(*slot));
 	strlcpy(slot->name,name,sizeof(slot->name));
 	slot->size=size;
-	if(gui_image_client_attach(NULL,IMAGED_REQUEST_ICON,name,size,&shared)==0){
-		slot->bytes=shared.bytes;
+	if(gui_image_client_attach(NULL,IMAGED_REQUEST_ICON,name,size,&slot->shared)==0){
+		slot->bytes=slot->shared.bytes;
 		slot->view=(gui_icon_view){
-			.width=shared.width,
-			.height=shared.height,
-			.stride=shared.stride,
-			.pixels=shared.pixels,
+			.width=slot->shared.width,
+			.height=slot->shared.height,
+			.stride=slot->shared.stride,
+			.pixels=slot->shared.pixels,
 		};
-		slot->shared_segment=true;
 		slot->resolved=true;
 		*view=slot->view;
 		return 0;
@@ -88,8 +86,7 @@ int gui_icon_client_get(
 void gui_icon_client_release(void){
 	for(size_t index=0;index<gui_icon_client_count;index++){
 		gui_icon_client_slot*slot=&gui_icon_client_slots[index];
-		if(slot->resolved&&slot->view.pixels&&slot->shared_segment)
-			(void)shmdt(slot->view.pixels);
+		if(slot->shared.pixels)gui_image_client_detach(&slot->shared);
 		else if(slot->resolved&&slot->view.pixels)
 			(void)munmap((void*)slot->view.pixels,slot->bytes);
 		memset(slot,0,sizeof(*slot));

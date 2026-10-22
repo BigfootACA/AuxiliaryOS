@@ -1,164 +1,137 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later
  *
- * imaged's socket loop. One poll() covers the listening socket and every
- * client still sending its request; a request is answered as soon as it is
- * complete and the connection is closed. Decoding happens inline, so the
- * cache never needs a lock.
+ * imaged on the bus. Each call is answered as it is dispatched, decoding
+ * inline, so the cache never needs a lock; the answer shares the cached
+ * memfd, which the kernel passes on read only.
  */
 
 #include"imaged.h"
 #include<errno.h>
+#include<ipcbus.h>
 #include<poll.h>
-#include<stdio.h>
-#include<stdlib.h>
 #include<string.h>
-#include<time.h>
-#include<unistd.h>
-#include<sys/socket.h>
-#include<sys/un.h>
 
-typedef struct imaged_client{
-	int fd;
-	size_t received;
-	uint64_t deadline_ms;
-	struct imaged_request request;
-}imaged_client;
-
-static uint64_t imaged_now_ms(void){
-	struct timespec now;
-	if(clock_gettime(CLOCK_MONOTONIC,&now)<0)return 0;
-	return (uint64_t)now.tv_sec*1000U+(uint64_t)now.tv_nsec/1000000U;
+static int32_t imaged_reply_error(ipcbus_call*call,int error){
+	const char*name;
+	if(error<=0)error=EIO;
+	switch(error){
+		case ENOENT:name=IMAGED_ERROR "NotFound";break;
+		case EINVAL:name=IMAGED_ERROR "InvalidArguments";break;
+		case ENOTSUP:name=IMAGED_ERROR "UnknownFormat";break;
+		case E2BIG:
+		case EFBIG:name=IMAGED_ERROR "TooLarge";break;
+		default:name=IMAGED_ERROR "Failed";break;
+	}
+	(void)ipcbus_reply_error(call,-error,name,strerror(error));
+	return -error;
 }
 
-int imaged_listen(const char*path){
-	struct sockaddr_un address;
-	int fd,probe,saved;
-	if(!path||!path[0]||strlen(path)>=sizeof(address.sun_path)){errno=ENAMETOOLONG;return -1;}
-	memset(&address,0,sizeof(address));
-	address.sun_family=AF_UNIX;
-	strlcpy(address.sun_path,path,sizeof(address.sun_path));
-	/* A socket that still answers belongs to a running daemon; only a dead one is replaced. */
-	if((probe=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0))>=0){
-		if(connect(probe,(const struct sockaddr*)&address,sizeof(address))==0){
-			(void)close(probe);
-			errno=EADDRINUSE;
-			return -1;
-		}
-		(void)close(probe);
-	}
-	(void)unlink(path);
-	if((fd=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0))<0)return -1;
-	if(bind(fd,(const struct sockaddr*)&address,sizeof(address))<0||listen(fd,IMAGED_CLIENTS_MAX)<0){
-		saved=errno;
-		(void)close(fd);
-		errno=saved;
-		return -1;
-	}
-	return fd;
+static int32_t imaged_reply_writer(ipcbus_call*call,ipcbus_writer*writer){
+	int32_t result;
+	if(writer->error)result=imaged_reply_error(call,writer->error);
+	else if(ipcbus_reply_writer(call,0,writer)<0)result=-errno;
+	else result=0;
+	ipcbus_writer_fini(writer);
+	return result;
 }
 
-static void imaged_send(int fd,const void*data,size_t size){
-	const uint8_t*bytes=data;
-	size_t done=0;
-	/* A fresh socket's buffer holds a reply; a peer that went away is just dropped. */
-	while(done<size){
-		ssize_t sent=send(fd,bytes+done,size-done,MSG_NOSIGNAL|MSG_DONTWAIT);
-		if(sent<0&&errno==EINTR)continue;
-		if(sent<=0)return;
-		done+=(size_t)sent;
-	}
+static void imaged_write_int(ipcbus_writer*writer,const char*key,uint64_t value){
+	ipcbus_write_key(writer,key);
+	ipcbus_write_int(writer,(int64_t)value);
 }
 
-static void imaged_answer(imaged_cache*cache,imaged_client*client){
-	struct imaged_reply reply;
-	if(client->request.version==IMAGED_PROTOCOL_VERSION&&client->request.type==IMAGED_REQUEST_STATS){
-		struct imaged_stats stats;
-		imaged_cache_stats(cache,&stats);
-		reply=(struct imaged_reply){.version=IMAGED_PROTOCOL_VERSION,.segment=-1};
-		imaged_send(client->fd,&reply,sizeof(reply));
-		imaged_send(client->fd,&stats,sizeof(stats));
-		return;
-	}
-	(void)imaged_cache_lookup(cache,&client->request,&reply);
-	imaged_send(client->fd,&reply,sizeof(reply));
-}
-
-static void imaged_drop(imaged_client*clients,size_t*count,size_t index){
-	(void)close(clients[index].fd);
-	clients[index]=clients[--*count];
-}
-
-int imaged_serve_socket(int listen_fd,imaged_cache*cache,volatile sig_atomic_t*stop){
-	struct pollfd fds[IMAGED_CLIENTS_MAX+1U];
-	imaged_client*clients;
-	size_t count=0;
-	int saved=0;
-	if(listen_fd<0||!cache||!stop){errno=EINVAL;return -1;}
-	/* Each client carries a whole request, too much for the stack together. */
-	if(!(clients=calloc(IMAGED_CLIENTS_MAX,sizeof(*clients))))return -1;
-	while(!*stop){
-		uint64_t now=imaged_now_ms(),next=UINT64_MAX;
-		int timeout=-1,ready;
-		fds[0]=(struct pollfd){.fd=listen_fd,.events=count<IMAGED_CLIENTS_MAX?POLLIN:0};
-		for(size_t index=0;index<count;index++){
-			fds[index+1U]=(struct pollfd){.fd=clients[index].fd,.events=POLLIN};
-			if(clients[index].deadline_ms<next)next=clients[index].deadline_ms;
-		}
-		if(next!=UINT64_MAX)timeout=next>now?(int)(next-now):0;
-		ready=poll(fds,count+1U,timeout);
-		if(ready<0){
-			if(errno==EINTR)continue;
-			saved=errno;
-			break;
-		}
-		now=imaged_now_ms();
-		/* Walk backwards so dropping a client never skips the next one. */
-		for(size_t index=count;index-->0;){
-			imaged_client*client=&clients[index];
-			short events=fds[index+1U].revents;
-			if(events&POLLIN){
-				ssize_t got=recv(
-					client->fd,(uint8_t*)&client->request+client->received,
-					sizeof(client->request)-client->received,MSG_DONTWAIT
-				);
-				if(got>0)client->received+=(size_t)got;
-				else if(got==0||(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR)){
-					imaged_drop(clients,&count,index);
-					continue;
-				}
-				if(client->received==sizeof(client->request)){
-					imaged_answer(cache,client);
-					imaged_drop(clients,&count,index);
-					continue;
-				}
-			}else if(events&(POLLERR|POLLHUP|POLLNVAL)){
-				imaged_drop(clients,&count,index);
-				continue;
-			}
-			if(now>=client->deadline_ms)imaged_drop(clients,&count,index);
-		}
-		if(fds[0].revents&POLLIN)while(count<IMAGED_CLIENTS_MAX){
-			int fd=accept4(listen_fd,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK);
-			if(fd<0)break;
-			clients[count++]=(imaged_client){
-				.fd=fd,
-				.deadline_ms=now+IMAGED_CLIENT_TIMEOUT_MS,
-			};
-		}
-	}
-	while(count)imaged_drop(clients,&count,count-1U);
-	free(clients);
-	if(saved){errno=saved;return -1;}
+/* {key: name, size} as a request of type: -1 and errno for one that is not. */
+static int imaged_request_read(
+	ipcbus_view value,const char*key,uint32_t type,struct imaged_request*request
+){
+	const char*name;
+	size_t length;
+	int64_t size=0;
+	ipcbus_view field;
+	memset(request,0,sizeof(*request));
+	request->type=type;
+	name=ipcbus_view_string(ipcbus_view_get(value,key),&length);
+	if(!name||!length||length>=sizeof(request->name)||memchr(name,0,length)){errno=EINVAL;return -1;}
+	memcpy(request->name,name,length);
+	field=ipcbus_view_get(value,"size");
+	if(field.at&&(!ipcbus_view_int(field,&size)||size<0)){errno=EINVAL;return -1;}
+	if(size>IMAGED_MAX_SIZE){errno=E2BIG;return -1;}
+	request->size=(uint32_t)size;
 	return 0;
 }
 
-int imaged_serve(const char*socket_path,imaged_cache*cache,volatile sig_atomic_t*stop){
-	int listen_fd,result,saved;
-	if((listen_fd=imaged_listen(socket_path))<0)return -1;
-	result=imaged_serve_socket(listen_fd,cache,stop);
-	saved=errno;
-	(void)close(listen_fd);
-	(void)unlink(socket_path);
-	errno=saved;
+static int32_t imaged_answer(ipcbus_call*call,const ipcbus_message*message,imaged_cache*cache,const char*key,uint32_t type){
+	struct imaged_request request;
+	imaged_image image;
+	ipcbus_writer writer;
+	if(imaged_request_read(message->value,key,type,&request)<0){
+		cache->stats.failures++;
+		return imaged_reply_error(call,errno);
+	}
+	if(imaged_cache_lookup(cache,&request,&image)<0)return imaged_reply_error(call,errno);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	imaged_write_int(&writer,"width",image.width);
+	imaged_write_int(&writer,"height",image.height);
+	imaged_write_int(&writer,"stride",image.stride);
+	ipcbus_write_key(&writer,"pixels");
+	ipcbus_write_shm(&writer,image.fd,0,image.bytes,false);
+	ipcbus_write_map_end(&writer);
+	return imaged_reply_writer(call,&writer);
+}
+
+static int32_t imaged_on_icon(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return imaged_answer(call,message,userdata,"name",IMAGED_REQUEST_ICON);
+}
+
+static int32_t imaged_on_file(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	(void)bus;
+	return imaged_answer(call,message,userdata,"path",IMAGED_REQUEST_FILE);
+}
+
+static int32_t imaged_on_stats(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){
+	struct imaged_stats stats={0};
+	ipcbus_writer writer;
+	(void)bus,(void)message;
+	imaged_cache_stats(userdata,&stats);
+	ipcbus_writer_init(&writer,NULL,0);
+	ipcbus_write_map_begin(&writer);
+	imaged_write_int(&writer,"hits",stats.hits);
+	imaged_write_int(&writer,"misses",stats.misses);
+	imaged_write_int(&writer,"failures",stats.failures);
+	imaged_write_int(&writer,"evictions",stats.evictions);
+	imaged_write_int(&writer,"entries",stats.entries);
+	imaged_write_int(&writer,"bytes",stats.bytes);
+	imaged_write_int(&writer,"budget",stats.budget);
+	ipcbus_write_map_end(&writer);
+	return imaged_reply_writer(call,&writer);
+}
+
+int imaged_open(int bus,const char*path,imaged_cache*cache){
+	if(bus<0||!path||path[0]!='/'||!cache){errno=EINVAL;return -1;}
+	if(ipcbus_create_method(bus,path,"Icon",imaged_on_icon,cache)<0||
+		ipcbus_create_method(bus,path,"File",imaged_on_file,cache)<0||
+		ipcbus_create_method(bus,path,"Stats",imaged_on_stats,cache)<0)return -1;
+	return 0;
+}
+
+int imaged_serve(const char*path,imaged_cache*cache,volatile sig_atomic_t*stop){
+	int bus,result=0,saved=0;
+	if(!stop){errno=EINVAL;return -1;}
+	if((bus=ipcbus_create())<0)return -1;
+	if(imaged_open(bus,path,cache)<0)result=-1,saved=errno;
+	while(!result&&!*stop){
+		struct pollfd ready={.fd=bus,.events=POLLIN};
+		/* A signal ends the wait, and the loop sees *stop. */
+		if(poll(&ready,1,-1)<0){
+			if(errno==EINTR)continue;
+			result=-1,saved=errno;
+			break;
+		}
+		if(ipcbus_poll(bus,0)<0&&errno!=EINTR)result=-1,saved=errno;
+	}
+	(void)ipcbus_destroy(bus);
+	if(result<0)errno=saved;
 	return result;
 }

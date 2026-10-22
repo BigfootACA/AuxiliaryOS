@@ -20,13 +20,13 @@ static void imaged_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
 		"Decode, scale and cache images for the desktop and share the pixels\n"
-		"through System V shared memory.\n\n"
-		"  -s, --socket=PATH    listen on PATH (default: %s)\n"
+		"over the IPC bus.\n\n"
+		"  -p, --path=PATH      serve at PATH on the bus (default: %s)\n"
 		"  -b, --budget=MIB     keep at most MIB of decoded pixels (default: %u)\n"
 		"  -n, --entries=COUNT  keep at most COUNT images (default: %u)\n"
 		"      --stats          print the running daemon's cache statistics and exit\n"
 		"      --help           display this help and exit\n",
-		name,IMAGED_SOCKET_DEFAULT,IMAGED_CACHE_BUDGET_DEFAULT/(1024U*1024U),
+		name,IMAGED_BUS_PATH,IMAGED_CACHE_BUDGET_DEFAULT/(1024U*1024U),
 		IMAGED_CACHE_ENTRIES_DEFAULT
 	);
 }
@@ -40,10 +40,10 @@ static int imaged_parse_count(const char*text,unsigned long maximum,unsigned lon
 	return 0;
 }
 
-static int imaged_print_stats(const char*socket_path){
+static int imaged_print_stats(const char*path){
 	struct imaged_stats stats;
-	if(gui_image_client_stats(socket_path,&stats)<0){
-		fprintf(stderr,"imaged: %s: %s\n",socket_path,strerror(errno));
+	if(gui_image_client_stats(path,&stats)<0){
+		fprintf(stderr,"imaged: %s: %s\n",path,strerror(errno));
 		return 1;
 	}
 	printf(
@@ -60,23 +60,23 @@ static int imaged_print_stats(const char*socket_path){
 int main(int argc,char**argv){
 	enum{IMAGED_OPT_HELP=256,IMAGED_OPT_STATS};
 	static const struct option options[]={
-		{"socket",required_argument,NULL,'s'},
+		{"path",required_argument,NULL,'p'},
 		{"budget",required_argument,NULL,'b'},
 		{"entries",required_argument,NULL,'n'},
 		{"stats",no_argument,NULL,IMAGED_OPT_STATS},
 		{"help",no_argument,NULL,IMAGED_OPT_HELP},
 		{NULL,0,NULL,0},
 	};
-	const char*socket_path=IMAGED_SOCKET_DEFAULT;
+	const char*path=IMAGED_BUS_PATH;
 	unsigned long budget=IMAGED_CACHE_BUDGET_DEFAULT/(1024U*1024U);
 	unsigned long entries=IMAGED_CACHE_ENTRIES_DEFAULT;
 	imaged_cache cache;
 	bool stats=false;
 	int option,result;
-	while((option=getopt_long(argc,argv,"s:b:n:",options,NULL))!=-1)switch(option){
-	case 's':
-		if(!optarg[0]){imaged_usage(argv[0]);return 2;}
-		socket_path=optarg;
+	while((option=getopt_long(argc,argv,"p:b:n:",options,NULL))!=-1)switch(option){
+	case 'p':
+		if(optarg[0]!='/'){imaged_usage(argv[0]);return 2;}
+		path=optarg;
 		break;
 	case 'b':
 		if(imaged_parse_count(optarg,4096U,&budget)<0){imaged_usage(argv[0]);return 2;}
@@ -95,7 +95,7 @@ int main(int argc,char**argv){
 		return 2;
 	}
 	if(optind!=argc){imaged_usage(argv[0]);return 2;}
-	if(stats)return imaged_print_stats(socket_path);
+	if(stats)return imaged_print_stats(path);
 	if(signal(SIGINT,imaged_signal)==SIG_ERR||signal(SIGTERM,imaged_signal)==SIG_ERR||
 		signal(SIGPIPE,SIG_IGN)==SIG_ERR){
 		fprintf(stderr,"imaged: signal: %s\n",strerror(errno));
@@ -105,9 +105,9 @@ int main(int argc,char**argv){
 		fprintf(stderr,"imaged: cache: %s\n",strerror(errno));
 		return 1;
 	}
-	result=imaged_serve(socket_path,&cache,&imaged_stopping);
-	if(result<0)fprintf(stderr,"imaged: %s: %s\n",socket_path,strerror(errno));
-	/* Every segment the cache owns is removed; attached clients keep theirs. */
+	result=imaged_serve(path,&cache,&imaged_stopping);
+	if(result<0)fprintf(stderr,"imaged: %s: %s\n",path,strerror(errno));
+	/* Every image the cache holds is closed; clients that mapped one keep it. */
 	imaged_cache_destroy(&cache);
 	return result<0?1:0;
 }
