@@ -57,7 +57,7 @@ ipcbus_sub*ipcbus_sub_get(ipcbus_sub*sub){
 void ipcbus_sub_put(ipcbus_sub*sub){
 	if(!sub||__atomic_sub_fetch(&sub->refs,1,__ATOMIC_ACQ_REL))return;
 	ipcbus_entry_put(sub->entry);
-	ipcbus_name_uncharge(sub->charged);
+	ipcbus_name_uncharge(&sub->charged);
 	ipcbus_conn_put(sub->conn);
 	if(sub->bus)file_unref(sub->bus);
 	free(sub->prefix);
@@ -161,8 +161,8 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(!(ch=zalloc(sizeof(*ch))))return ENOMEM;
 	if(bus)ipcbus_sender_current(&ch->owner,ipcbus_conn_from_file(bus));
 	ipcbus_perm_init(&ch->perm,bus?&ch->owner:NULL,mode);
-	if((r=ipcbus_name_charge(bus!=NULL,&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
-		ipcbus_name_uncharge(ch->charged);
+	if((r=ipcbus_name_charge(bus!=NULL,path,&ch->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_CHANNEL,path,name,true,&e))){
+		ipcbus_name_uncharge(&ch->charged);
 		ipcbus_perm_fini(&ch->perm);
 		free(ch);
 		return r;
@@ -171,7 +171,7 @@ int ipcbus_channel_create(file*bus,const char*path,const char*name,uint32_t mode
 	if(e->ch){
 		spinlock_unlock(&e->lock);
 		ipcbus_entry_put(e);
-		ipcbus_name_uncharge(ch->charged);
+		ipcbus_name_uncharge(&ch->charged);
 		ipcbus_perm_fini(&ch->perm);
 		free(ch);
 		return EEXIST;
@@ -195,7 +195,7 @@ void ipcbus_channel_destroy(ipcbus_channel*ch){
 	ipcbus_entry_changed_locked(e,false);
 	spinlock_unlock(&e->lock);
 	ipcbus_entry_put(e);
-	ipcbus_name_uncharge(ch->charged);
+	ipcbus_name_uncharge(&ch->charged);
 	if(ch->bus)file_unref(ch->bus);
 	ipcbus_pvalue_put(ch->desc);
 	ipcbus_perm_fini(&ch->perm);
@@ -225,17 +225,17 @@ int ipcbus_sub_create(ipcbus_conn*conn,file*bus,uint8_t kind,const char*path,con
 	ipcbus_pvalue*first=NULL;
 	ipcbus_sub*sub;
 	ipcbus_entry*e;
-	uint32_t charged;
+	ipcbus_charge charged;
 	int r;
 	*out=NULL;
-	if((r=ipcbus_name_charge(!conn->kernel,&charged)))return r;
+	if((r=ipcbus_name_charge(!conn->kernel,path,&charged)))return r;
 	if((r=ipcbus_entry_get(kind,path,name,true,&e))){
-		ipcbus_name_uncharge(charged);
+		ipcbus_name_uncharge(&charged);
 		return r;
 	}
 	if(!(sub=ipcbus_sub_new(conn,e,cookie))){
 		ipcbus_entry_put(e);
-		ipcbus_name_uncharge(charged);
+		ipcbus_name_uncharge(&charged);
 		return ENOMEM;
 	}
 	// given back with it, whichever way it goes from here
@@ -313,8 +313,7 @@ void ipcbus_sub_destroy(ipcbus_sub*sub){
 	if(!sub)return;
 	conn=sub->conn;
 	// given back now, not with whatever still holds a reference on its way out
-	ipcbus_name_uncharge(sub->charged);
-	sub->charged=0;
+	ipcbus_name_uncharge(&sub->charged);
 	if(sub->entry){
 		spinlock_lock(&sub->entry->lock);
 		if(sub->linked){
@@ -558,6 +557,7 @@ static int ask_activator_locked(ipcbus_entry*e){
 
 int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method**out){
 	uint64_t deadline,now;
+	ipcbus_charge charged;
 	ipcbus_entry*e;
 	bool waited=false;
 	uint32_t gen;
@@ -566,8 +566,12 @@ int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method
 	if(!__atomic_load_n(&prefix_activators,__ATOMIC_RELAXED))return ENOENT;
 	if(timeout_ms<=0||timeout_ms>IPCBUS_ACTIVATE_TIMEOUT_MS)timeout_ms=IPCBUS_ACTIVATE_TIMEOUT_MS;
 	deadline=timer_read_milliseconds()+(uint64_t)timeout_ms;
-	// the name is held while it is waited for, whether or not anyone has it
-	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e)))return r;
+	// the name is held while it is waited for, whether or not anyone has it, and counted against the caller as one held
+	if((r=ipcbus_name_charge(true,path,&charged)))return r;
+	if((r=ipcbus_entry_get(IPCBUS_KIND_METHOD,path,name,true,&e))){
+		ipcbus_name_uncharge(&charged);
+		return r;
+	}
 	spinlock_lock(&e->lock);
 	gen=e->activate_gen;
 	e->activate_waiters++;
@@ -612,6 +616,7 @@ int ipcbus_activate(const char*path,const char*name,int timeout_ms,ipcbus_method
 	if(!r)*out=ipcbus_method_get(e->m);
 	spinlock_unlock(&e->lock);
 	ipcbus_entry_put(e);
+	ipcbus_name_uncharge(&charged);
 	return r;
 }
 

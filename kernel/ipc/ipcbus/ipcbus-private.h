@@ -86,9 +86,23 @@
 #define IPCBUS_ACTIVATE_RECHECK_MS 500U
 // names in the namespace, against anyone filling it up
 #define IPCBUS_ENTRIES_MAX 16777216U
-// of those, what one user other than root may hold, and how many such users are counted
-#define IPCBUS_ENTRIES_UID_MAX 65536U
+/*
+ * Of those, what one user other than root may hold, and how many such users
+ * are counted. A name is counted for itself and for each node of its path,
+ * which it keeps in the table for as long as it is held, shared or not.
+ */
+#define IPCBUS_ENTRIES_UID_MAX 262144U
 #define IPCBUS_ENTRY_USERS 1024U
+// the components a path may have, so that one name never keeps more than so many nodes
+#define IPCBUS_PATH_DEPTH_MAX 32U
+// names one list of what is under a path has at most: more is E2BIG, for a narrower prefix
+#define IPCBUS_LIST_MAX 16384U
+
+// a name counted against its user: whom, 0 for nobody, and as how many entries
+typedef struct ipcbus_charge{
+	uint32_t uid;
+	uint32_t weight;
+}ipcbus_charge;
 // descriptors in flight, across all buses, a bound on the memory they keep
 #define IPCBUS_FILES_INFLIGHT_MAX 65536U
 // of those waiting in queues, what one user other than root may have sent
@@ -284,8 +298,8 @@ struct ipcbus_channel{
 	ipcbus_pvalue*desc;
 	// read: to receive its events
 	ipcbus_perm perm;
-	// the user its name is counted against, 0 for none
-	uint32_t charged;
+	// the user its name is counted against, and as how much
+	ipcbus_charge charged;
 };
 
 // ipcbus_method.nbits: what a method's record of its name has to report
@@ -358,8 +372,8 @@ struct ipcbus_sub{
 	 */
 	ipcbus_subctl ctl[2];
 	uint8_t last;
-	// the user its name is counted against, 0 for none
-	uint32_t charged;
+	// the user its name is counted against, and as how much
+	ipcbus_charge charged;
 };
 
 struct ipcbus_method{
@@ -395,8 +409,8 @@ struct ipcbus_method{
 	unsigned active;
 	bool kdead;
 	wait_queue idle;
-	// the user its name is counted against, 0 for none
-	uint32_t charged;
+	// the user its name is counted against, and as how much
+	ipcbus_charge charged;
 };
 
 enum ipcbus_pending_state{
@@ -496,8 +510,8 @@ struct ipcbus_property{
 	ipcbus_pvalue*desc;
 	// read: to read and watch it; write: to write it as anyone but its owner
 	ipcbus_perm perm;
-	// the user its name is counted against, 0 for none: its owner's, left behind or not
-	uint32_t charged;
+	// the user its name is counted against, and as how much: its owner's, left behind or not
+	ipcbus_charge charged;
 };
 
 /*
@@ -653,13 +667,14 @@ extern int ipcbus_entry_get(uint8_t kind,const char*path,const char*name,bool cr
 extern ipcbus_entry*ipcbus_entry_ref(ipcbus_entry*e);
 extern void ipcbus_entry_put(ipcbus_entry*e);
 /*
- * One more name held by the current task's user, as a channel, method,
- * subscription or property it makes through a bus of its own, user: 0
- * with *uid whom to give it back to, 0 for root and the kernel, or
- * EDQUOT, or ENOSPC with too many users.
+ * One more name at path held by the current task's user, as a channel,
+ * method, subscription or property it makes through a bus of its own,
+ * user: 0 with *charge what to give back, nobody's for root and the
+ * kernel, or EDQUOT, or ENOSPC with too many users.
  */
-extern int ipcbus_name_charge(bool user,uint32_t*uid);
-extern void ipcbus_name_uncharge(uint32_t uid);
+extern int ipcbus_name_charge(bool user,const char*path,ipcbus_charge*charge);
+// given back, and *charge then nobody's, so giving it back twice does nothing
+extern void ipcbus_name_uncharge(ipcbus_charge*charge);
 // how many names exist, which the self test expects back at 0
 extern size_t ipcbus_entry_count(void);
 // whether a checked value is an error answer's, {"error": STRING, "message": STRING}

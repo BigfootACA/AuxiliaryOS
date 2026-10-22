@@ -50,28 +50,44 @@ static typeof(makers[0])*maker_slot_locked(uint32_t uid,bool make){
 	return free_slot;
 }
 
-int ipcbus_name_charge(bool user,uint32_t*uid){
+/*
+ * The entries a name at path keeps: itself and the node of each leading
+ * part of its path, "/" too. Counting only the name, a path deep and of
+ * its own for each would keep a hundred nodes for every one counted.
+ */
+static uint32_t name_weight(const char*path){
+	size_t plen=strlen(path);
+	uint32_t nodes=1;
+	for(size_t i=1;i<plen;i++)if(path[i]=='/')nodes++;
+	if(plen>1)nodes++;
+	return nodes+1;
+}
+
+int ipcbus_name_charge(bool user,const char*path,ipcbus_charge*charge){
 	task*t=task_current();
 	typeof(makers[0])*slot;
+	uint32_t uid,weight=name_weight(path);
 	int r=0;
+	*charge=(ipcbus_charge){0};
 	// the kernel's own, made in whichever task it runs in, are no user's
-	*uid=user&&t&&t->mm?t->euid:0;
-	if(!*uid)return 0;
+	uid=user&&t&&t->mm?t->euid:0;
+	if(!uid)return 0;
 	spinlock_lock(&ipcbus_ns_lock);
-	if(!(slot=maker_slot_locked(*uid,true)))r=ENOSPC;
-	else if(slot->count>=IPCBUS_ENTRIES_UID_MAX)r=EDQUOT;
-	else slot->count++;
+	if(!(slot=maker_slot_locked(uid,true)))r=ENOSPC;
+	else if(slot->count+weight>IPCBUS_ENTRIES_UID_MAX)r=EDQUOT;
+	else slot->count+=weight;
 	spinlock_unlock(&ipcbus_ns_lock);
-	if(r)*uid=0;
+	if(!r)*charge=(ipcbus_charge){uid,weight};
 	return r;
 }
 
-void ipcbus_name_uncharge(uint32_t uid){
+void ipcbus_name_uncharge(ipcbus_charge*charge){
 	typeof(makers[0])*slot;
-	if(!uid)return;
+	if(!charge->uid)return;
 	spinlock_lock(&ipcbus_ns_lock);
-	if((slot=maker_slot_locked(uid,false))&&!WARN_ON(!slot->count))slot->count--;
+	if((slot=maker_slot_locked(charge->uid,false))&&!WARN_ON(slot->count<charge->weight))slot->count-=charge->weight;
 	spinlock_unlock(&ipcbus_ns_lock);
+	*charge=(ipcbus_charge){0};
 }
 
 static uint64_t sip_key[2];
@@ -124,7 +140,7 @@ static bool path_char(char c){
  * such component.
  */
 int ipcbus_check_names(const char*path,const char*name){
-	size_t len=0;
+	size_t len=0,depth=0;
 	if(!path||path[0]!='/')return EINVAL;
 	// as a key holds them, whoever passes them, the kernel's own callers too
 	if(strnlen(path,IPCBUS_PATH_MAX)>=IPCBUS_PATH_MAX||!name||strnlen(name,IPCBUS_NAME_MAX)>=IPCBUS_NAME_MAX)return EINVAL;
@@ -134,6 +150,8 @@ int ipcbus_check_names(const char*path,const char*name){
 			if(!len&&*c)return EINVAL;
 			if(!len&&c!=path+1)return EINVAL;
 			if((len==1&&start[0]=='.')||(len==2&&start[0]=='.'&&start[1]=='.'))return EINVAL;
+			// no deeper than a name's charge allows for
+			if(len&&++depth>IPCBUS_PATH_DEPTH_MAX)return EINVAL;
 			if(!*c)break;
 			len=0;
 			continue;
@@ -487,6 +505,11 @@ size_t ipcbus_entry_collect(const char*prefix,bool deep,ipcbus_entry**out,size_t
 	if(names.buckets&&(top=find_dir_locked(prefix,strlen(prefix))))
 		for(ipcbus_entry*x=walk_next(top,top,deep);x;x=walk_next(x,top,deep)){
 			if(x->kind==IPCBUS_KIND_PATH)continue;
+			// no further than a list may go, the lock held for no longer than that walk
+			if(all==IPCBUS_LIST_MAX){
+				all++;
+				break;
+			}
 			all++;
 			if(n<cap){
 				x->refs++;

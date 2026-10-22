@@ -90,7 +90,7 @@ void ipcbus_property_put(ipcbus_property*prop){
 	ipcbus_pvalue_put(prop->value);
 	ipcbus_pvalue_put(prop->desc);
 	ipcbus_entry_put(prop->entry);
-	ipcbus_name_uncharge(prop->charged);
+	ipcbus_name_uncharge(&prop->charged);
 	ipcbus_conn_put(prop->conn);
 	if(prop->bus)file_unref(prop->bus);
 	ipcbus_perm_fini(&prop->perm);
@@ -176,7 +176,7 @@ int ipcbus_property_create(ipcbus_conn*conn,file*bus,const char*path,const char*
 	ipcbus_perm_init(&prop->perm,conn?&prop->owner:NULL,mode);
 	perm_cred_current(&cred);
 	// given back when it goes, left behind or not, as ipcbus_property_put does
-	if((r=ipcbus_name_charge(conn&&!conn->kernel,&prop->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
+	if((r=ipcbus_name_charge(conn&&!conn->kernel,path,&prop->charged))||(r=ipcbus_entry_get(IPCBUS_KIND_PROPERTY,path,name,true,&prop->entry))){
 		ipcbus_pvalue_put(value);
 		ipcbus_property_put(prop);
 		return r;
@@ -437,6 +437,7 @@ int ipcbus_property_read_path(const char*path,const perm_cred*cred,ipcbus_writer
 	while((n=ipcbus_entry_collect(path,false,found,cap,&total)),total>cap){
 		while(n)ipcbus_entry_put(found[--n]);
 		free(found);
+		if(total>IPCBUS_LIST_MAX)return E2BIG;
 		cap=total+16;
 		if(!(found=malloc(cap*sizeof(*found)*2)))return ENOMEM;
 	}

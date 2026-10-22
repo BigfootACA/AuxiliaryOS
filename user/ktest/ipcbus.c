@@ -428,6 +428,15 @@ static void test_events(void){
 	check(bus>=0&&bus2>=0,"create two buses in one process");
 	errno=0;
 	check(ipcbus_create_channel(bus,"no/slash","X")<0&&errno==EINVAL,"a relative path is refused");
+	{
+		// 32 components may be a path, one more is too deep for a name's charge to cover
+		char deep[128]="";
+		for(int i=0;i<32;i++)strcat(deep,"/d");
+		check(ipcbus_subscribe(bus2,deep,"X",on_event,NULL)>=0,"a path of 32 components is taken");
+		strcat(deep,"/d");
+		errno=0;
+		check(ipcbus_subscribe(bus2,deep,"X",on_event,NULL)<0&&errno==EINVAL,"and one of 33 is refused");
+	}
 	check(ipcbus_subscribe(bus2,PATH,"Events",on_event,NULL)>=0,"subscribe before the channel exists");
 	ch=ipcbus_create_channel(bus,PATH,"Events");
 	check(ch>=0,"create a channel");
