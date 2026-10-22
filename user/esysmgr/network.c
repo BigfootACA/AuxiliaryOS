@@ -40,6 +40,7 @@
 #include<netinet/in.h>
 #include<sys/ioctl.h>
 #include<sys/socket.h>
+#include<sys/stat.h>
 #include<linux/ipv6.h>
 #include<linux/ipv6_route.h>
 #include<ipcbus-value.h>
@@ -47,6 +48,8 @@
 
 #define RESOLV_CONF "/etc/resolv.conf"
 #define RESOLV_MARK "# written by esysmgr from its network units\n"
+// what was there before it was first written over, put back once none says any
+#define RESOLV_SAVED RESOLV_CONF ".esysmgr-saved"
 #define KERNEL_NETWORK "/kernel/network"
 
 // an address with its prefix length, or a route's destination
@@ -369,8 +372,8 @@ static int route_set(const char*name,const route*rt,bool add){
 
 /*
  * Every running network's servers and search domains, written together,
- * and the file it wrote taken away once none says any; one it did not
- * write is left alone until one does.
+ * and the file it wrote taken away once none says any, the one it wrote
+ * over put back; one it did not write is left alone until one does.
  */
 // text appended to *text, *len long and *cap large, which grows; false when out of memory
 static bool append(char**text,size_t*len,size_t*cap,const char*a,const char*b){
@@ -384,6 +387,50 @@ static bool append(char**text,size_t*len,size_t*cap,const char*a,const char*b){
 	}
 	*len+=(size_t)snprintf(*text+*len,*cap-*len,"%s%s",a,b);
 	return true;
+}
+
+// path's text replaced whole with text, never seen half written; false with errno
+static bool replace_file(const char*path,const char*text,size_t len){
+	char*tmp;
+	int fd,e;
+	if(asprintf(&tmp,"%s.esysmgr",path)<0)return false;
+	if((fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0644))>=0&&
+		write(fd,text,len)==(ssize_t)len&&!close(fd)&&!rename(tmp,path)){
+		free(tmp);
+		return true;
+	}
+	e=errno;
+	if(fd>=0)(void)close(fd);
+	(void)unlink(tmp);
+	free(tmp);
+	errno=e;
+	return false;
+}
+
+/*
+ * Someone else's resolv.conf, old, about to be written over, kept aside:
+ * a link as the link it is, so where it led is where it leads again.
+ */
+static bool resolv_save(const char*old){
+	struct stat st;
+	char*target;
+	ssize_t n;
+	bool ok;
+	(void)unlink(RESOLV_SAVED);
+	if(!lstat(RESOLV_CONF,&st)&&S_ISLNK(st.st_mode)){
+		if(!(target=malloc(4096)))return false;
+		if((ok=(n=readlink(RESOLV_CONF,target,4095))>=0)){
+			target[n]=0;
+			ok=!symlink(target,RESOLV_SAVED);
+		}
+		free(target);
+		return ok;
+	}
+	if(!old){
+		errno=EIO;
+		return false;
+	}
+	return replace_file(RESOLV_SAVED,old,strlen(old));
 }
 
 static void resolv_write(void){
@@ -401,16 +448,26 @@ static void resolv_write(void){
 	if(!servers||!search)goto out;
 	any=servers[0]||search[0];
 	{
+		struct stat st;
 		char*old=read_text(RESOLV_CONF,NULL);
-		bool there=old!=NULL,ours=old&&!strncmp(old,RESOLV_MARK,strlen(RESOLV_MARK));
-		free(old);
+		// a link leading nowhere yet is there too, to be kept
+		bool there=!lstat(RESOLV_CONF,&st),ours=old&&!strncmp(old,RESOLV_MARK,strlen(RESOLV_MARK));
 		// someone else's, and nothing to say: theirs it stays
-		if(!any&&!ours)goto out;
-		if(!any){
-			(void)unlink(RESOLV_CONF);
+		if(!any&&!ours){
+			free(old);
 			goto out;
 		}
-		if(there&&!ours)mgr_log(LOG_INFO,"%s is written over with what the network units say",RESOLV_CONF);
+		if(!any){
+			free(old);
+			// what it wrote over back in its place, or nothing where there was nothing
+			if(rename(RESOLV_SAVED,RESOLV_CONF)<0)(void)unlink(RESOLV_CONF);
+			goto out;
+		}
+		if(there&&!ours){
+			mgr_log(LOG_INFO,"%s is written over with what the network units say",RESOLV_CONF);
+			if(!resolv_save(old))mgr_log(LOG_WARN,"cannot keep %s aside as %s: %s",RESOLV_CONF,RESOLV_SAVED,strerror(errno));
+		}else if(!there)(void)unlink(RESOLV_SAVED);
+		free(old);
 	}
 	ok=append(&text,&len,&cap,RESOLV_MARK,"");
 	for(size_t i=0;ok&&servers[i];i++)ok=append(&text,&len,&cap,"nameserver ",servers[i])&&append(&text,&len,&cap,"\n","");
@@ -419,17 +476,7 @@ static void resolv_write(void){
 		for(size_t i=0;ok&&search[i];i++)ok=append(&text,&len,&cap," ",search[i]);
 		ok=ok&&append(&text,&len,&cap,"\n","");
 	}
-	if(ok){
-		char tmp[]=RESOLV_CONF ".esysmgr";
-		int fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0644);
-		if(fd>=0&&write(fd,text,len)==(ssize_t)len&&!close(fd)){
-			if(rename(tmp,RESOLV_CONF)<0)mgr_log(LOG_WARN,"cannot write %s: %s",RESOLV_CONF,strerror(errno));
-		}else{
-			mgr_log(LOG_WARN,"cannot write %s: %s",tmp,strerror(errno));
-			if(fd>=0)close(fd);
-			(void)unlink(tmp);
-		}
-	}
+	if(ok&&!replace_file(RESOLV_CONF,text,len))mgr_log(LOG_WARN,"cannot write %s: %s",RESOLV_CONF,strerror(errno));
 	out:
 	free(text);
 	strv_free(servers);
