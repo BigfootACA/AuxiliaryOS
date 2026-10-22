@@ -14,6 +14,8 @@
 
 #define SYSTEM_MONITOR_DIRECTORY_BUFFER 4096U
 #define SYSTEM_MONITOR_STAT_BUFFER 1024U
+/* MemTotal, MemFree and MemAvailable lead the file. */
+#define SYSTEM_MONITOR_MEMINFO_BUFFER 1024U
 #if PAGE_SIZE_BITS<10
 #error "system-monitor requires a page size of at least 1 KiB"
 #endif
@@ -157,22 +159,6 @@ static int system_monitor_read_stat(pid_t pid,system_monitor_process*process){
 	return system_monitor_parse_stat(text,process);
 }
 
-static void system_monitor_read_status(system_monitor_process*process){
-	char path[64],line[256];
-	FILE*file;
-	unsigned long long value;
-	if(system_monitor_process_path(
-		path,sizeof(path),process->identity.pid,"status"
-	)<0||!(file=fopen(path,"r")))return;
-	while(fgets(line,sizeof(line),file)){
-		if(sscanf(line,"VmRSS: %llu kB",&value)==1){
-			process->rss_kib=value;
-			break;
-		}
-	}
-	(void)fclose(file);
-}
-
 static void system_monitor_read_command(system_monitor_process*process){
 	char path[64];
 	size_t length=0;
@@ -190,33 +176,38 @@ static void system_monitor_read_command(system_monitor_process*process){
 	);
 }
 
+/* The stat line already carries the resident set; status would only repeat it, slowly. */
 static int system_monitor_read_process(
 	pid_t pid,system_monitor_process*process
 ){
 	if(system_monitor_read_stat(pid,process)<0)return -1;
-	system_monitor_read_status(process);
 	system_monitor_read_command(process);
 	return 0;
 }
 
-static int system_monitor_read_meminfo(system_monitor_snapshot*snapshot){
-	char line[256];
-	FILE*file;
-	unsigned long long value;
-	int saved=0;
-	if(!(file=fopen("/proc/meminfo","r")))return -1;
-	while(fgets(line,sizeof(line),file)){
-		if(sscanf(line,"MemTotal: %llu kB",&value)==1)
-			snapshot->memory_total_kib=value;
-		else if(sscanf(line,"MemAvailable: %llu kB",&value)==1)
-			snapshot->memory_available_kib=value;
-		else if(!snapshot->memory_available_kib&&
-			sscanf(line,"MemFree: %llu kB",&value)==1)
-			snapshot->memory_available_kib=value;
+/* One "Name: value kB" line of /proc/meminfo, or 0 when the file has none. */
+static uint64_t system_monitor_meminfo_field(const char*text,const char*name){
+	size_t length=strlen(name);
+	const char*line=text;
+	while(line&&*line){
+		if(!strncmp(line,name,length)&&line[length]==':')
+			return strtoull(line+length+1,NULL,10);
+		if((line=strchr(line,'\n')))line++;
 	}
-	if(ferror(file))saved=errno?:EIO;
-	if(fclose(file)<0&&!saved)saved=errno;
-	if(saved){errno=saved;return -1;}
+	return 0;
+}
+
+/*
+ * The whole file is read at once and searched: stdio and a sscanf per line
+ * cost more than every process's stat file together.
+ */
+static int system_monitor_read_meminfo(system_monitor_snapshot*snapshot){
+	char text[SYSTEM_MONITOR_MEMINFO_BUFFER];
+	if(system_monitor_read_file("/proc/meminfo",text,sizeof(text),NULL)<0)return -1;
+	snapshot->memory_total_kib=system_monitor_meminfo_field(text,"MemTotal");
+	snapshot->memory_available_kib=system_monitor_meminfo_field(text,"MemAvailable");
+	if(!snapshot->memory_available_kib)
+		snapshot->memory_available_kib=system_monitor_meminfo_field(text,"MemFree");
 	if(!snapshot->memory_total_kib){errno=EPROTO;return -1;}
 	if(snapshot->memory_available_kib>snapshot->memory_total_kib)
 		snapshot->memory_available_kib=snapshot->memory_total_kib;
@@ -232,6 +223,13 @@ static unsigned system_monitor_read_cpu_count(void){
 		if(!strncmp(line,"processor",9)&&strchr(line,':'))count++;
 	(void)fclose(file);
 	return count?:1;
+}
+
+/* The processors do not change while the monitor runs; count them once. */
+static unsigned system_monitor_cpu_count(void){
+	static unsigned count;
+	if(!count)count=system_monitor_read_cpu_count();
+	return count;
 }
 
 static bool system_monitor_decimal_milli(
@@ -386,7 +384,7 @@ static int system_monitor_proc_snapshot(
 	if(system_monitor_proc_now(NULL,&snapshot->captured_ms)<0||
 		system_monitor_read_meminfo(snapshot)<0)return -1;
 	snapshot->self_pid=getpid();
-	snapshot->cpu_count=system_monitor_read_cpu_count();
+	snapshot->cpu_count=system_monitor_cpu_count();
 	system_monitor_read_uptime(snapshot);
 	if(!snapshot->uptime_ms)snapshot->uptime_ms=snapshot->captured_ms;
 	system_monitor_read_load(snapshot);
