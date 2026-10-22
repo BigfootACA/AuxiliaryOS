@@ -112,6 +112,20 @@ static int child_exit(void){
 	return 7;
 }
 
+// four pending, a read with room for eight: the four at once, rather than a wait for more after them
+static int four_signals_read(void){
+	static const int sigs[]={SIGUSR1,SIGUSR2,SIGHUP,SIGWINCH};
+	struct signalfd_siginfo many[8];
+	sigset_t mask;
+	int fd;
+	sigemptyset(&mask);
+	for(size_t i=0;i<4;i++)sigaddset(&mask,sigs[i]);
+	sigprocmask(SIG_BLOCK,&mask,NULL);
+	if((fd=signalfd(-1,&mask,SFD_CLOEXEC))<0)return 1;
+	for(size_t i=0;i<4;i++)kill(getpid(),sigs[i]);
+	return read(fd,many,sizeof(many))==(ssize_t)(4*sizeof(many[0]))?0:2;
+}
+
 static void test_signalfd(void){
 	struct signalfd_siginfo info;
 	sigset_t mask,old;
@@ -132,6 +146,7 @@ static void test_signalfd(void){
 		"and a child ending, which SIGCHLD left default would not have kept");
 	waitpid(child,NULL,0);
 	close(fd);
+	check(in_child_within(four_signals_read,3000)==0,"a read with room for more takes the signals there are, and waits for none after");
 	sigprocmask(SIG_SETMASK,&old,NULL);
 }
 

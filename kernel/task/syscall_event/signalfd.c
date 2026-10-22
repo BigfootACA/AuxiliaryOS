@@ -72,7 +72,8 @@ static int take_locked(signal_state*s,uint64_t mask,struct signalfd_siginfo*out)
 	return sig;
 }
 
-static int signalfd_read(file*fo,void*buff,size_t len,size_t*reads){
+// as many as fit in len taken into buff, waiting for one first only with may_block
+static int signalfd_take(file*fo,void*buff,size_t len,size_t*reads,bool may_block){
 	signalfd*sfd=fo->private;
 	struct signalfd_siginfo info;
 	task*t=task_current();
@@ -99,12 +100,42 @@ static int signalfd_read(file*fo,void*buff,size_t len,size_t*reads){
 			continue;
 		}
 		// some taken already is an answer, as is a descriptor that does not wait
-		if(done)break;
+		if(done||!may_block)break;
 		if(has_bit(fo->flags,FILE_NONBLOCK))r=EAGAIN;
 		else r=wait_queue_wait_guarded(&signal_readers,&signal_readers_lock);
 		if(r)break;
 	}
 	spinlock_unlock(&signal_readers_lock);
+	if(!done)return r;
+	*reads=done;
+	return 0;
+}
+
+static int signalfd_read(file*fo,void*buff,size_t len,size_t*reads){
+	return signalfd_take(fo,buff,len,reads,true);
+}
+
+/*
+ * Into the caller's buffer a few at a time, the first wait the only one:
+ * read in chunks by the generic path, a chunk that came full would have
+ * the next wait for more while those it held were not handed back yet.
+ */
+static int signalfd_read_user(file*fo,struct mm_struct*mm,uintn_t buff,size_t len,size_t*reads){
+	struct signalfd_siginfo info[4];
+	size_t done=0;
+	int r=0;
+	if(len<sizeof(info[0]))return EINVAL;
+	while(len-done>=sizeof(info[0])){
+		size_t want=MIN(len-done,sizeof(info))/sizeof(info[0])*sizeof(info[0]),got=0;
+		if((r=signalfd_take(fo,info,want,&got,!done))||!got)break;
+		// taken already: what does not reach the caller is lost, as with a fault in Linux's
+		if(mm_copy_to_user(mm,buff+done,info,got)){
+			r=EFAULT;
+			break;
+		}
+		done+=got;
+		if(got<want)break;
+	}
 	if(!done)return r;
 	*reads=done;
 	return 0;
@@ -126,6 +157,7 @@ static uint32_t signalfd_poll(file*fo,poll_table*table){
 static const file_operations signalfd_ops={
 	.close=signalfd_close,
 	.read=signalfd_read,
+	.read_user=signalfd_read_user,
 	.poll=signalfd_poll,
 };
 
