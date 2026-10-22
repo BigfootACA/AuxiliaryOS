@@ -7,7 +7,7 @@
 #include<kernel/core/panic.h>
 #include<kernel/soc/watchdog.h>
 #include<kernel/task/task-api.h>
-#include<kernel/task/handoff.h>
+#include<kernel/task/wait-event.h>
 
 static spinlock watchdog_lock=spinlock_initiator;
 static watchdog_device*watchdogs;
@@ -52,15 +52,8 @@ static int watchdog_supervisor(void*arg){
 				log_error("watchdog %s: supervisor ping failed: %s",wd->name?:"(unnamed)",strerror(r));
 			break;
 		}
-		/*
-		 * Frozen here for a handoff, as watchdog_handoff_stop expects, and woken at
-		 * once by a stop: supervisor_stop is set under this lock, so the
-		 * wake cannot come between the look and the wait.
-		 */
-		spinlock_lock(&watchdog_lock);
-		if(!supervisor_stopping(wd))
-			(void)sched_handoff_wait(&watchdog_stop_wait,&watchdog_lock,NULL,WATCHDOG_SUPERVISOR_INTERVAL_MS);
-		spinlock_unlock(&watchdog_lock);
+		// a prepared wait, frozen here for a handoff as watchdog_handoff_stop expects
+		(void)wait_event_timeout(&watchdog_stop_wait,supervisor_stopping(wd),WATCHDOG_SUPERVISOR_INTERVAL_MS);
 	}
 done:
 	__atomic_store_n(&wd->supervisor_exited,true,__ATOMIC_RELEASE);
