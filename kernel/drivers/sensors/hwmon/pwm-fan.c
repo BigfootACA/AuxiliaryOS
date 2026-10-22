@@ -113,7 +113,9 @@ static int pwm_fan_apply_locked(pwm_fan*fan,unsigned value,bool shutdown){
 			state.enabled=true;
 			if((r=pwm_apply_state(fan->pwm,&state))!=0)goto fail_power;
 			fan->pwm_enabled=true;
-			if(fan->start_us)usleep(fan->start_us);
+			// the spin-up, often a quarter second, slept rather than spun: fan->lock is a mutex
+			if(fan->start_us>=1000)task_msleep((fan->start_us+999)/1000);
+			else if(fan->start_us)usleep(fan->start_us);
 		}
 	}
 	state.duty_cycle_ns=duty;

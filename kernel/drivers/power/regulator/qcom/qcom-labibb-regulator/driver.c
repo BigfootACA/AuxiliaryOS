@@ -20,7 +20,8 @@ static void labibb_recover_sc(qcom_labibb*chip){
 			irq_disable(chip->rails[i].irq[LABIBB_IRQ_SC]);
 	for(unsigned attempt=0;attempt<LABIBB_MAX_SC_COUNT;attempt++){
 		if(labibb_stopping(chip))return;
-		msleep(LABIBB_SC_RECOVERY_MS);
+		// asleep, not spinning: msleep would hold the CPU for the whole wait
+		task_msleep(LABIBB_SC_RECOVERY_MS);
 		if(labibb_stopping(chip))return;
 		status=labibb_check_sc(chip);
 		if(status)continue;
@@ -66,7 +67,7 @@ static void labibb_recover_ocp(labibb_rail*rail){
 			}
 			status=r;
 		}
-		msleep(LABIBB_OCP_RECOVERY_MS);
+		task_msleep(LABIBB_OCP_RECOVERY_MS);
 	}
 	dev_error(chip->dev,"persistent %s over-current; regulator disabled",rail->info->name);
 	labibb_force_disable(rail);
