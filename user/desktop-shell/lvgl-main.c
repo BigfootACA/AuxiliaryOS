@@ -25,6 +25,7 @@
 #include<gui/lvgl-window.h>
 #include<gui/lvgl-evdev.h>
 #include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
 #include<gui/shell-prefs.h>
 #include<gui/i18n.h>
 #include<gui/image.h>
@@ -66,15 +67,19 @@
 #define SHELL_LAUNCHER_TITLE "Apps Launcher"
 /* The pull-down shade's own window over an application; the window manager knows it by this title. */
 #define SHELL_SHADE_TITLE "Quick Settings"
-#define SHELL_LAUNCHER_WIDTH shell_prefs_px(400U)
-#define SHELL_LAUNCHER_HEIGHT shell_prefs_px(384U)
+#define SHELL_LAUNCHER_WIDTH shell_prefs_px(432U)
+#define SHELL_LAUNCHER_HEIGHT shell_prefs_px(480U)
 #define SHELL_LAUNCHER_X ((int32_t)shell_prefs_px(8U))
 #define SHELL_LAUNCHER_PAD ((int32_t)shell_prefs_px(8U))
 #define SHELL_LAUNCHER_FOOTER_HEIGHT 32U
 #define SHELL_LAUNCHER_PAGE_BUTTON_WIDTH 40U
-#define SHELL_LAUNCHER_SEARCH_HEIGHT 36U
+#define SHELL_LAUNCHER_SEARCH_HEIGHT 48U
 #define SHELL_LAUNCHER_TILE_HEIGHT 72U
-#define SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT 56U
+/* The desktop drawer, at SHELL_PREFS_DPI_DEFAULT: tiles of an icon over a name, inside an inset panel. */
+#define SHELL_DESKTOP_LAUNCHER_TILE_HEIGHT 96U
+#define SHELL_DESKTOP_LAUNCHER_TILE_WIDTH 88U
+#define SHELL_DESKTOP_LAUNCHER_INSET 16U
+#define SHELL_DESKTOP_LAUNCHER_ICON 48U
 #define SHELL_LAUNCHER_ICON_SIZE shell_prefs_px(32U)
 #define SHELL_LAUNCHER_IMAGE_SIZE shell_prefs_px(22U)
 /* Mobile home screen, at SHELL_PREFS_DPI_DEFAULT: icons over the wallpaper as Android and iOS lay them out. */
@@ -424,18 +429,29 @@ static void shell_clear_apps(shell_state*state){
 	shell_launcher_tile_count=0;
 }
 
+/* How many tiles fit across the drawer's panel. */
+static uint32_t shell_launcher_columns(const shell_state*state,uint32_t panel_width){
+	uint32_t inset=shell_prefs_scale(SHELL_DESKTOP_LAUNCHER_INSET,state->prefs.dpi);
+	uint32_t gap=shell_prefs_scale(8U,state->prefs.dpi);
+	uint32_t tile=shell_prefs_scale(SHELL_DESKTOP_LAUNCHER_TILE_WIDTH,state->prefs.dpi);
+	uint32_t avail=panel_width>inset*2U?panel_width-inset*2U:panel_width;
+	uint32_t columns=(avail+gap)/(tile+gap);
+	return columns?columns:1U;
+}
+
+/* The drawer panel's height: its search bar and as many rows as the apps need. */
 static uint32_t shell_launcher_window_height(const shell_state*state){
 	uint32_t available,height,width,padding,gap,search_height;
 	size_t columns,rows,count;
 	uint64_t content_height;
-	if(!state||state->height<=SHELL_PANEL_HEIGHT+SHELL_LAUNCHER_PAD)return 0;
-	available=state->height-SHELL_PANEL_HEIGHT-SHELL_LAUNCHER_PAD;
+	if(!state||state->height<=SHELL_PANEL_HEIGHT+SHELL_LAUNCHER_PAD*2)return 0;
+	available=state->height-SHELL_PANEL_HEIGHT-SHELL_LAUNCHER_PAD*2;
 	width=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
-	padding=SHELL_LAUNCHER_PAD;
 	/* Same density-scaled sizes the launcher content is laid out with. */
+	padding=shell_prefs_scale(SHELL_DESKTOP_LAUNCHER_INSET,state->prefs.dpi);
 	gap=shell_prefs_scale(8U,state->prefs.dpi);
 	search_height=shell_prefs_scale(SHELL_LAUNCHER_SEARCH_HEIGHT,state->prefs.dpi);
-	columns=width>=shell_prefs_px(240U)?2U:1U;
+	columns=shell_launcher_columns(state,width);
 	count=state->apps.count?:1U;
 	rows=count/columns+(count%columns!=0);
 	content_height=(uint64_t)padding+search_height+gap+
@@ -2138,24 +2154,38 @@ static void shell_destroy_desktop_launcher(shell_state*state){
 	shell_launcher_painted=false;
 }
 
+/* Where the drawer's panel sits in its full-screen window: under the Apps button. */
+static void shell_launcher_origin(const shell_state*state,uint32_t width,int32_t*x,int32_t*y){
+	uint32_t max_x=state->width>width?state->width-width:0;
+	*x=(uint32_t)SHELL_LAUNCHER_X>max_x?(int32_t)max_x:SHELL_LAUNCHER_X;
+	*y=(int32_t)SHELL_PANEL_HEIGHT+SHELL_LAUNCHER_PAD;
+}
+
+/* A tap on the scrim, outside the panel, closes the drawer as the Apps button does. */
+static void shell_launcher_scrim_clicked(lv_event_t*event){
+	if(lv_event_get_target(event)!=lv_event_get_current_target(event))return;
+	shell_launcher_want=false;
+	shell_launcher_want_valid=true;
+}
+
 static void shell_ensure_desktop_launcher(shell_state*state){
 	struct aux_lv_window_create options;
+	aux_m3_scheme scheme;
 	lv_obj_t*screen,*panel;
-	uint32_t width,height,max_x;
-	int64_t x;
+	uint32_t width,height;
+	int32_t x,y;
 	if(!state||state->launcher_window||!state->window)return;
 	width=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
 	height=shell_launcher_window_height(state);
 	if(!width||!height)return;
-	max_x=state->width>width?state->width-width:0;
-	x=SHELL_LAUNCHER_X;
-	if((uint64_t)x>max_x)x=max_x;
+	shell_launcher_origin(state,width,&x,&y);
+	/* The window covers the output, so a tap anywhere outside the panel reaches the scrim. */
 	options=(struct aux_lv_window_create){
 		.output=state->output,
-		.x=x,
-		.y=(int64_t)SHELL_PANEL_HEIGHT+SHELL_LAUNCHER_PAD,
-		.width=width,
-		.height=height,
+		.x=0,
+		.y=0,
+		.width=state->width,
+		.height=state->height,
 		.dpi=state->prefs.dpi?state->prefs.dpi:SHELL_PREFS_DPI_DEFAULT,
 		.title=SHELL_LAUNCHER_TITLE,
 		.decorated=false,
@@ -2175,25 +2205,37 @@ static void shell_ensure_desktop_launcher(shell_state*state){
 		return;
 	}
 	shell_apply_display_theme(state,screen);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_TRANSP,0);
+	/*
+	 * Setting the theme styled the display's first object, its bottom layer,
+	 * as an opaque screen; the desktop has to show through the scrim.
+	 */
+	lv_obj_set_style_bg_opa(lv_display_get_layer_bottom(lv_obj_get_display(screen)),LV_OPA_TRANSP,0);
+	aux_m3_scheme_for(&scheme,state->prefs.theme);
+	lv_obj_set_style_bg_color(screen,scheme.scrim,0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_30,0);
 	lv_obj_set_style_border_width(screen,0,0);
 	lv_obj_set_style_pad_all(screen,0,0);
+	lv_obj_add_flag(screen,LV_OBJ_FLAG_CLICKABLE);
+	lv_obj_add_event_cb(screen,shell_launcher_scrim_clicked,LV_EVENT_CLICKED,NULL);
 	shell_harden_chrome(screen);
 	panel=lv_obj_create(screen);
 	if(!panel){
 		shell_destroy_desktop_launcher(state);
 		return;
 	}
-	lv_obj_set_size(panel,LV_PCT(100),LV_PCT(100));
-	lv_obj_set_pos(panel,0,0);
-	lv_obj_set_style_bg_color(panel,state->theme.surface,0);
+	lv_obj_set_size(panel,(int32_t)width,(int32_t)height);
+	lv_obj_set_pos(panel,x,y);
+	lv_obj_set_style_bg_color(panel,scheme.surface_container,0);
 	lv_obj_set_style_bg_opa(panel,LV_OPA_COVER,0);
-	lv_obj_set_style_border_color(panel,state->theme.border,0);
-	lv_obj_set_style_border_width(panel,1,0);
-	lv_obj_set_style_radius(panel,8,0);
-	lv_obj_set_style_clip_corner(panel,true,0);
-	lv_obj_set_style_shadow_width(panel,0,0);
+	lv_obj_set_style_border_width(panel,0,0);
+	lv_obj_set_style_radius(panel,(int32_t)shell_prefs_scale(28U,state->prefs.dpi),0);
+	lv_obj_set_style_shadow_width(panel,(int32_t)shell_prefs_scale(24U,state->prefs.dpi),0);
+	lv_obj_set_style_shadow_offset_y(panel,(int32_t)shell_prefs_scale(8U,state->prefs.dpi),0);
+	lv_obj_set_style_shadow_color(panel,lv_color_black(),0);
+	lv_obj_set_style_shadow_opa(panel,LV_OPA_40,0);
 	lv_obj_set_style_pad_all(panel,0,0);
+	/* Taps on the panel's own background stay there instead of reaching the scrim. */
+	lv_obj_add_flag(panel,LV_OBJ_FLAG_CLICKABLE);
 	shell_harden_chrome(panel);
 	state->launcher=panel;
 	shell_pause_overlay_input(state->launcher_window);
@@ -3771,25 +3813,36 @@ static void shell_build_mobile_home(shell_state*state){
 	}
 }
 
+/*
+ * Children of the drawer are placed in its panel; the rectangles kept for
+ * accessibility are in the full-screen window, so they carry the panel's origin.
+ */
+static gui_rect shell_launcher_in_window(gui_rect rect,int32_t x,int32_t y){
+	if(rect.width&&rect.height)rect.x+=x,rect.y+=y;
+	return rect;
+}
+
 static void shell_refresh_desktop_launcher(shell_state*state){
-	struct window_ioctl_info info;
 	desktop_shell_launcher_page page;
 	shell_launcher_layout layout={0};
+	aux_m3_scheme scheme;
 	lv_obj_t*search;
 	uint32_t panel_w,panel_h,columns,gap,pad,avail,cell,tile_h,footer_h;
 	uint32_t button_width,search_h,content_y,grid_space;
+	int32_t origin_x,origin_y;
+	char placeholder[96];
 	if(!state->launcher)return;
 	panel_w=state->width>SHELL_LAUNCHER_WIDTH?SHELL_LAUNCHER_WIDTH:state->width;
 	panel_h=shell_launcher_window_height(state);
-	if(state->launcher_window&&
-		gui_window_client_get_info(aux_lv_window_client(state->launcher_window),&info)==0){
-		panel_w=info.width;
-		panel_h=info.height;
-	}
 	if(!panel_w||!panel_h)return;
-	columns=panel_w>=240?2:1;
+	/* The list may have grown or shrunk since the panel was sized. */
+	shell_launcher_origin(state,panel_w,&origin_x,&origin_y);
+	lv_obj_set_size(state->launcher,(int32_t)panel_w,(int32_t)panel_h);
+	lv_obj_set_pos(state->launcher,origin_x,origin_y);
+	aux_m3_scheme_for(&scheme,state->prefs.theme);
+	columns=shell_launcher_columns(state,panel_w);
 	gap=shell_prefs_scale(8,state->prefs.dpi);
-	pad=shell_prefs_scale(8,state->prefs.dpi);
+	pad=shell_prefs_scale(SHELL_DESKTOP_LAUNCHER_INSET,state->prefs.dpi);
 	avail=panel_w>pad*2U?panel_w-pad*2U:panel_w;
 	cell=avail>gap*(columns-1U)?
 		(avail-gap*(columns-1U))/columns:avail/columns;
@@ -3848,26 +3901,36 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	}
 	layout.columns=columns;
 	state->launcher_layout=layout;
+	state->launcher_layout.query=shell_launcher_in_window(layout.query,origin_x,origin_y);
+	state->launcher_layout.previous=shell_launcher_in_window(layout.previous,origin_x,origin_y);
+	state->launcher_layout.next=shell_launcher_in_window(layout.next,origin_x,origin_y);
+	state->launcher_layout.indicator=shell_launcher_in_window(layout.indicator,origin_x,origin_y);
 	shell_clear_children(state->launcher);
 	lv_obj_set_style_pad_all(state->launcher,0,0);
 	shell_harden_chrome(state->launcher);
+	/* Material's search bar: a pill with the magnifier ahead of the prompt. */
 	search=lv_textarea_create(state->launcher);
 	lv_obj_set_pos(search,layout.query.x,layout.query.y);
 	lv_obj_set_size(search,(int32_t)layout.query.width,(int32_t)layout.query.height);
 	lv_textarea_set_one_line(search,true);
-	lv_textarea_set_placeholder_text(search,gui_i18n_tr("Search applications"));
+	snprintf(placeholder,sizeof(placeholder),"\xEF\x80\x82   %s",gui_i18n_tr("Search applications"));
+	lv_textarea_set_placeholder_text(search,placeholder);
 	if(state->search_query_length)
 		lv_textarea_set_text(search,desktop_shell_search_query_text(state->search_query));
-	lv_obj_set_style_bg_color(search,state->theme.surface_alt,0);
+	lv_obj_set_style_bg_color(search,scheme.surface_container_highest,0);
 	lv_obj_set_style_bg_opa(search,LV_OPA_COVER,0);
-	lv_obj_set_style_border_color(search,state->theme.border,0);
-	lv_obj_set_style_border_color(search,state->theme.accent,LV_STATE_FOCUSED);
-	lv_obj_set_style_border_width(search,1,0);
-	lv_obj_set_style_radius(search,6,0);
+	lv_obj_set_style_border_color(search,scheme.primary,LV_STATE_FOCUSED);
+	lv_obj_set_style_border_width(search,0,0);
+	lv_obj_set_style_border_width(search,(int32_t)shell_prefs_scale(2U,state->prefs.dpi),LV_STATE_FOCUSED);
+	lv_obj_set_style_radius(search,LV_RADIUS_CIRCLE,0);
+	lv_obj_set_style_pad_hor(search,(int32_t)shell_prefs_scale(20U,state->prefs.dpi),0);
+	lv_obj_set_style_pad_ver(search,(int32_t)shell_prefs_scale(12U,state->prefs.dpi),0);
 	lv_obj_set_style_shadow_width(search,0,0);
-	lv_obj_set_style_text_color(search,state->theme.foreground,0);
+	lv_obj_set_style_outline_width(search,0,0);
+	lv_obj_set_style_text_color(search,scheme.on_surface,0);
+	lv_obj_set_style_border_color(search,scheme.primary,LV_PART_CURSOR);
 	lv_obj_set_style_text_color(
-		search,state->theme.muted,LV_PART_TEXTAREA_PLACEHOLDER
+		search,scheme.on_surface_variant,LV_PART_TEXTAREA_PLACEHOLDER
 	);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),0);
 	lv_obj_set_style_text_font(search,aux_lv_font_normal(),LV_PART_TEXTAREA_PLACEHOLDER);
@@ -3879,84 +3942,69 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	for(size_t slot=0;slot<page.shown;slot++){
 		size_t app_index=state->apps.filtered[page.first+slot];
 		const desktop_shell_launcher_app*app=&state->apps.items[app_index];
-		/* The glyph comes at the scaled size the tile shows it, as on the dock. */
-		const lv_image_dsc_t*icon=shell_program_icon(state,app->program,SHELL_LAUNCHER_IMAGE_SIZE);
+		/* An icon over its name, as an app drawer lays them out. */
+		int32_t icon_size=(int32_t)shell_prefs_scale(SHELL_DESKTOP_LAUNCHER_ICON,state->prefs.dpi);
+		const lv_image_dsc_t*icon=shell_program_icon(state,app->program,(uint32_t)icon_size*7U/12U);
 		lv_obj_t*button,*image=NULL,*label;
 		uint32_t col=(uint32_t)(slot%columns);
 		uint32_t row=(uint32_t)(slot/columns);
 		int32_t x=(int32_t)(pad+col*(cell+gap));
 		int32_t y=(int32_t)(content_y+row*(tile_h+gap));
-		int32_t icon_x=SHELL_PX(10U);
-		int32_t label_x=icon_x+(int32_t)SHELL_LAUNCHER_ICON_SIZE+SHELL_PX(10U);
-		int32_t label_width=(int32_t)cell-label_x-SHELL_PX(8U);
+		int32_t top=(int32_t)shell_prefs_scale(10U,state->prefs.dpi);
 		button=lv_button_create(state->launcher);
 		if(!button)continue;
 		lv_obj_set_pos(button,x,y);
 		lv_obj_set_size(button,(int32_t)cell,(int32_t)tile_h);
 		lv_obj_set_layout(button,LV_LAYOUT_NONE);
 		lv_obj_set_style_pad_all(button,0,0);
-		lv_obj_set_style_bg_color(button,state->theme.surface_alt,0);
-		lv_obj_set_style_bg_opa(button,LV_OPA_50,0);
-		lv_obj_set_style_bg_color(
-			button,lv_color_lighten(state->theme.surface_alt,LV_OPA_10),
-			LV_STATE_HOVERED
-		);
-		lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_HOVERED);
-		lv_obj_set_style_bg_color(button,state->theme.accent,LV_STATE_PRESSED);
-		lv_obj_set_style_bg_opa(button,LV_OPA_30,LV_STATE_PRESSED);
-		lv_obj_set_style_bg_color(
-			button,lv_color_lighten(state->theme.surface_alt,LV_OPA_10),
-			LV_STATE_FOCUS_KEY
-		);
+		lv_obj_set_style_bg_opa(button,LV_OPA_TRANSP,0);
+		lv_obj_set_style_bg_color(button,scheme.on_surface,LV_STATE_HOVERED);
+		lv_obj_set_style_bg_opa(button,LV_OPA_10,LV_STATE_HOVERED);
+		lv_obj_set_style_bg_color(button,scheme.on_surface,LV_STATE_PRESSED);
+		lv_obj_set_style_bg_opa(button,LV_OPA_20,LV_STATE_PRESSED);
+		lv_obj_set_style_bg_color(button,scheme.secondary_container,LV_STATE_FOCUS_KEY);
 		lv_obj_set_style_bg_opa(button,LV_OPA_COVER,LV_STATE_FOCUS_KEY);
-		lv_obj_set_style_border_color(button,state->theme.accent,LV_STATE_FOCUS_KEY);
-		lv_obj_set_style_border_width(button,1,LV_STATE_FOCUS_KEY);
-		lv_obj_set_style_radius(button,SHELL_PX(6U),0);
+		lv_obj_set_style_border_width(button,0,0);
+		lv_obj_set_style_radius(button,(int32_t)shell_prefs_scale(16U,state->prefs.dpi),0);
 		lv_obj_set_style_shadow_width(button,0,0);
 		lv_obj_set_style_outline_width(button,0,LV_STATE_FOCUS_KEY);
 		shell_harden_chrome(button);
 		if(icon){
 			image=lv_image_create(button);
 			lv_image_set_src(image,icon);
-			lv_obj_set_size(
-				image,(int32_t)SHELL_LAUNCHER_ICON_SIZE,
-				(int32_t)SHELL_LAUNCHER_ICON_SIZE
-			);
-			lv_obj_align(image,LV_ALIGN_LEFT_MID,icon_x,0);
+			lv_obj_set_size(image,icon_size,icon_size);
+			lv_obj_align(image,LV_ALIGN_TOP_MID,0,top);
 			lv_image_set_inner_align(image,LV_IMAGE_ALIGN_CENTER);
-			lv_obj_set_style_bg_color(
-				image,shell_app_color(app->program,state->theme.accent),0
-			);
+			lv_obj_set_style_bg_color(image,shell_app_color(app->program,scheme.primary),0);
 			lv_obj_set_style_bg_opa(image,LV_OPA_COVER,0);
-			lv_obj_set_style_radius(image,SHELL_PX(6U),0);
+			lv_obj_set_style_radius(image,icon_size*7/24,0);
 			lv_obj_clear_flag(image,LV_OBJ_FLAG_CLICKABLE);
 			shell_harden_chrome(image);
 		}else{
 			image=lv_label_create(button);
-			aux_lv_label_setup_ttf(
-				image,aux_lv_font_large(),(int32_t)SHELL_LAUNCHER_ICON_SIZE,
-				shell_app_glyph(app->program)
-			);
+			aux_lv_label_setup_ttf(image,aux_lv_font_large(),icon_size,shell_app_glyph(app->program));
 			lv_obj_set_style_text_align(image,LV_TEXT_ALIGN_CENTER,0);
-			lv_obj_set_style_text_color(image,state->theme.foreground,0);
-			lv_obj_align(image,LV_ALIGN_LEFT_MID,icon_x,0);
+			lv_obj_set_style_text_color(image,scheme.on_surface,0);
+			lv_obj_align(image,LV_ALIGN_TOP_MID,0,top);
 			shell_harden_chrome(image);
 		}
 		label=lv_label_create(button);
-		if(label_width<1)label_width=1;
 		aux_lv_label_setup_ttf(
-			label,aux_lv_font_normal(),label_width,gui_i18n_tr(app->name)
+			label,aux_lv_font_small(),(int32_t)cell-(int32_t)shell_prefs_scale(8U,state->prefs.dpi),
+			gui_i18n_tr(app->name)
 		);
-		lv_obj_set_style_text_color(label,state->theme.foreground,0);
-		lv_obj_align(label,LV_ALIGN_LEFT_MID,label_x,0);
+		lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
+		lv_obj_set_style_text_align(label,LV_TEXT_ALIGN_CENTER,0);
+		lv_obj_set_style_text_color(label,scheme.on_surface,0);
+		lv_obj_align(label,LV_ALIGN_TOP_MID,0,top+icon_size+(int32_t)shell_prefs_scale(8U,state->prefs.dpi));
 		shell_harden_chrome(label);
 		if(app_index==shell_launcher_selected_app(state))
 			lv_obj_add_state(button,LV_STATE_FOCUS_KEY);
 		lv_obj_add_event_cb(button,shell_launch,LV_EVENT_CLICKED,(void*)app->program);
 		if(shell_launcher_tile_count<shell_launcher_tile_capacity){
 			shell_launcher_tile*tile=&shell_launcher_tiles[shell_launcher_tile_count++];
-			tile->x=x;
-			tile->y=y;
+			tile->x=x+origin_x;
+			tile->y=y+origin_y;
 			tile->w=(int32_t)cell;
 			tile->h=(int32_t)tile_h;
 			tile->app_index=app_index;
@@ -3993,8 +4041,10 @@ static void shell_refresh_desktop_launcher(shell_state*state){
 	}
 	if(!state->apps.filtered_count){
 		lv_obj_t*empty=lv_label_create(state->launcher);
-		lv_obj_set_pos(empty,(int32_t)pad,(int32_t)content_y);
-		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),200,gui_i18n_tr("No applications"));
+		lv_obj_set_pos(empty,(int32_t)pad,(int32_t)(content_y+gap*2U));
+		aux_lv_label_setup_ttf(empty,aux_lv_font_normal(),(int32_t)avail,gui_i18n_tr("No applications"));
+		lv_obj_set_style_text_align(empty,LV_TEXT_ALIGN_CENTER,0);
+		lv_obj_set_style_text_color(empty,scheme.on_surface_variant,0);
 	}
 }
 
