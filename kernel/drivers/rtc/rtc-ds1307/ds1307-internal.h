@@ -26,6 +26,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/connections/i2c.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/irq-thread.h>
 #include<kernel/time/rtc.h>
 #include<kernel/storage/eeprom.h>
 #include<kernel/soc/watchdog.h>
@@ -156,13 +157,9 @@ typedef struct ds1307{
 	device rtc_dev;
 	rtc_ops rtc_ops;
 	mutex op_lock;
-	spinlock irq_lock;
-	wait_queue irq_wait;
-	task*irq_worker;
+	// the alarm interrupt, its pin then not a clock output; NULL with none
+	irq_thread*irq_thread;
 	unsigned irq;
-	bool irq_pending;
-	bool irq_stopping;
-	bool irq_claimed;
 	bool rtc_registered;
 	eeprom_device eeprom;
 	char eeprom_name[64];

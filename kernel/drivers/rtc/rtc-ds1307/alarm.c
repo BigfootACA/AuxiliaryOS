@@ -167,20 +167,6 @@ int ds_set_alarm(device*dev,const rtc_alarm*alarm){
 	return r;
 }
 
-static bool ds_irq_handler(unsigned irq,void*arg){
-	ds1307*ds=arg;
-	bool handled=false;
-	uintn_t flags;
-	if(!ds)return false;
-	flags=spinlock_lock_irqsave(&ds->irq_lock);
-	if(ds->irq_claimed&&!ds->irq_stopping&&irq==ds->irq){
-		ds->irq_pending=true,irq_disable(irq);
-		wait_queue_wake_all(&ds->irq_wait),handled=true;
-	}
-	spinlock_unlock_irqrestore(&ds->irq_lock,flags);
-	return handled;
-}
-
 static int ds_process_alarm_locked(ds1307*ds,bool*alarm){
 	uint8_t value;
 	int r;
@@ -208,69 +194,27 @@ static int ds_process_alarm_locked(ds1307*ds,bool*alarm){
 	}
 }
 
-static int ds_irq_thread(void*arg){
+// the alarm flag read and cleared over I2C, and the alarm told of; the line is masked meanwhile
+static void ds_irq_thread(unsigned irq,void*arg){
 	ds1307*ds=arg;
-	for(;;){
-		bool alarm=false;
-		int r;
-		uintn_t flags=spinlock_lock_irqsave(&ds->irq_lock);
-		while(!ds->irq_stopping&&!ds->irq_pending){
-			r=wait_queue_wait_guarded_irqsave(&ds->irq_wait,&ds->irq_lock,&flags);
-			if(r){
-				spinlock_unlock_irqrestore(&ds->irq_lock,flags);
-				return r;
-			}
-		}
-		if(ds->irq_stopping){
-			spinlock_unlock_irqrestore(&ds->irq_lock,flags);break;
-		}
-		ds->irq_pending=false;
-		spinlock_unlock_irqrestore(&ds->irq_lock,flags);
-		r=mutex_lock(&ds->op_lock);
-		if(!r){
-			r=ds_process_alarm_locked(ds,&alarm);
-			mutex_unlock(&ds->op_lock);
-		}
-		if(!r&&alarm)rtc_alarm_notify(&ds->rtc_dev);
-		flags=spinlock_lock_irqsave(&ds->irq_lock);
-		if(ds->irq_claimed&&!ds->irq_stopping)irq_enable(ds->irq);
-		spinlock_unlock_irqrestore(&ds->irq_lock,flags);
-	}
-	return 0;
+	bool alarm=false;
+	int r;
+	(void)irq;
+	if((r=mutex_lock(&ds->op_lock)))return;
+	r=ds_process_alarm_locked(ds,&alarm);
+	mutex_unlock(&ds->op_lock);
+	if(!r&&alarm)rtc_alarm_notify(&ds->rtc_dev);
 }
 
 void ds_stop_irq(ds1307*ds){
-	task*worker;
-	bool claimed;
-	uintn_t flags;
 	if(!ds)return;
-	flags=spinlock_lock_irqsave(&ds->irq_lock);
-	claimed=ds->irq_claimed,ds->irq_claimed=false,ds->irq_stopping=true;
-	worker=ds->irq_worker,wait_queue_wake_all(&ds->irq_wait);
-	spinlock_unlock_irqrestore(&ds->irq_lock,flags);
-	if(claimed)(void)irq_unregister_handler(ds->irq,ds_irq_handler,ds);
-	if(worker)(void)task_join(worker,NULL);
-	flags=spinlock_lock_irqsave(&ds->irq_lock);
-	ds->irq_worker=NULL,ds->irq_pending=false;
-	spinlock_unlock_irqrestore(&ds->irq_lock,flags);
+	irq_free_threaded(ds->irq_thread);
+	ds->irq_thread=NULL;
 }
 
 int ds_start_irq(ds1307*ds){
-	uintn_t flags;
-	int r;
-	ds->irq_worker=task_create_kernel_ex("ds1307-irq",ds_irq_thread,ds,TASK_PRIORITY_DEFAULT,false);
-	if(unlikely(!ds->irq_worker))return errno?:ENOMEM;
-	if((r=task_start(ds->irq_worker))!=0){
-		task_free(ds->irq_worker);
-		ds->irq_worker=NULL;
-		return r;
-	}
-	flags=spinlock_lock_irqsave(&ds->irq_lock);
-	ds->irq_stopping=false,ds->irq_claimed=true;
-	spinlock_unlock_irqrestore(&ds->irq_lock,flags);
-	if((r=irq_register(ds->irq,ds_irq_handler,ds,"rtc-ds1307"))!=0){
-		ds_stop_irq(ds);
-		return r;
-	}
+	// enabled once requested, which it never was when this did it by hand
+	if(!(ds->irq_thread=irq_request_threaded(ds->irq,NULL,ds_irq_thread,ds,"ds1307-irq",TASK_PRIORITY_DEFAULT)))
+		return errno?:ENOMEM;
 	return 0;
 }

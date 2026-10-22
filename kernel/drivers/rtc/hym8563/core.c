@@ -260,105 +260,35 @@ const rtc_ops hym_rtc_ops={
 	.alarm_enable=hym_alarm_enable,
 };
 
-static bool hym_irq_handler(unsigned irq,void*arg){
+// the alarm flag read and cleared, and the alarm told of; the line is masked meanwhile
+static void hym_irq_thread(unsigned irq,void*arg){
 	hym8563*hym=arg;
-	bool handled=false;
-	uintn_t flags;
-	if(!hym)return false;
-	flags=spinlock_lock_irqsave(&hym->irq_lock);
-	if(hym->irq_claimed&&!hym->irq_stopping&&irq==hym->irq){
-		hym->irq_pending=true;
-		irq_disable(irq);
-		wait_queue_wake_all(&hym->irq_wait);
-		handled=true;
+	uint8_t control;
+	bool alarm=false;
+	int r;
+	(void)irq;
+	if((r=mutex_lock(&hym->op_lock)))return;
+	r=i2c_smbus_read_byte_data(hym->client,HYM8563_CTL2,&control);
+	if(!r&&(control&HYM8563_CTL2_AF)){
+		alarm=true;
+		control&=(uint8_t)~HYM8563_CTL2_AF;
+		r=i2c_smbus_write_byte_data(hym->client,HYM8563_CTL2,control);
 	}
-	spinlock_unlock_irqrestore(&hym->irq_lock,flags);
-	return handled;
-}
-
-static int hym_irq_thread(void*arg){
-	hym8563*hym=arg;
-	for(;;){
-		uint8_t control;
-		bool alarm=false;
-		int r;
-		uintn_t flags=spinlock_lock_irqsave(&hym->irq_lock);
-		while(!hym->irq_stopping&&!hym->irq_pending){
-			r=wait_queue_wait_guarded_irqsave(
-				&hym->irq_wait,&hym->irq_lock,&flags);
-			if(r){
-				spinlock_unlock_irqrestore(&hym->irq_lock,flags);
-				return r;
-			}
-		}
-		if(hym->irq_stopping){
-			spinlock_unlock_irqrestore(&hym->irq_lock,flags);
-			break;
-		}
-		hym->irq_pending=false;
-		spinlock_unlock_irqrestore(&hym->irq_lock,flags);
-
-		r=mutex_lock(&hym->op_lock);
-		if(!r){
-			r=i2c_smbus_read_byte_data(hym->client,HYM8563_CTL2,&control);
-			if(!r&&(control&HYM8563_CTL2_AF)){
-				alarm=true;
-				control&=(uint8_t)~HYM8563_CTL2_AF;
-				r=i2c_smbus_write_byte_data(hym->client,HYM8563_CTL2,control);
-			}
-			mutex_unlock(&hym->op_lock);
-		}
-		if(!r&&alarm)rtc_alarm_notify(&hym->rtc_dev);
-
-		flags=spinlock_lock_irqsave(&hym->irq_lock);
-		if(hym->irq_claimed&&!hym->irq_stopping)irq_enable(hym->irq);
-		spinlock_unlock_irqrestore(&hym->irq_lock,flags);
-	}
-	return 0;
+	mutex_unlock(&hym->op_lock);
+	if(!r&&alarm)rtc_alarm_notify(&hym->rtc_dev);
 }
 
 void hym_stop_irq(hym8563*hym){
-	task*worker;
-	bool claimed;
-	uintn_t flags;
 	if(!hym)return;
-	flags=spinlock_lock_irqsave(&hym->irq_lock);
-	claimed=hym->irq_claimed;
-	hym->irq_claimed=false;
-	hym->irq_stopping=true;
-	worker=hym->irq_worker;
-	wait_queue_wake_all(&hym->irq_wait);
-	spinlock_unlock_irqrestore(&hym->irq_lock,flags);
-	if(claimed)(void)irq_unregister_handler(hym->irq,hym_irq_handler,hym);
-	if(worker)(void)task_join(worker,NULL);
-	flags=spinlock_lock_irqsave(&hym->irq_lock);
-	hym->irq_worker=NULL;
-	hym->irq_pending=false;
-	spinlock_unlock_irqrestore(&hym->irq_lock,flags);
+	irq_free_threaded(hym->irq_thread);
+	hym->irq_thread=NULL;
 }
 
 int hym_start_irq(hym8563*hym){
-	uintn_t flags;
-	int r;
 	if(unlikely(!hym))return EINVAL;
-	hym->irq_worker=task_create_kernel_ex(
-		"hym8563-irq",hym_irq_thread,hym,TASK_PRIORITY_DEFAULT,false
-	);
-	if(unlikely(!hym->irq_worker))
+	// enabled once requested, which it never was when this did it by hand
+	if(!(hym->irq_thread=irq_request_threaded(hym->irq,NULL,hym_irq_thread,hym,"hym8563-irq",TASK_PRIORITY_DEFAULT)))
 		return errno?:ENOMEM;
-	if((r=task_start(hym->irq_worker))!=0){
-		task_free(hym->irq_worker);
-		hym->irq_worker=NULL;
-		return r;
-	}
-	flags=spinlock_lock_irqsave(&hym->irq_lock);
-	hym->irq_stopping=false;
-	hym->irq_claimed=true;
-	spinlock_unlock_irqrestore(&hym->irq_lock,flags);
-	if((r=irq_register(hym->irq,hym_irq_handler,hym,"hym8563-rtc"))!=0){
-		hym_stop_irq(hym);
-		return r;
-	}
 	return 0;
 }
 

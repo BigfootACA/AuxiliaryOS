@@ -75,8 +75,6 @@ static int hym_probe(i2c_client*client,const i2c_device_id*id){
 	if(unlikely(!(hym=zalloc(sizeof(*hym)))))return ENOMEM;
 	hym->client=client;
 	mutex_init(&hym->op_lock,"hym8563-ops");
-	spinlock_init(&hym->irq_lock);
-	hym->irq_wait=(wait_queue)wait_queue_initiator("hym8563-irq");
 	strlcpy(hym->rtc_dev.id,"hym8563-rtc",sizeof(hym->rtc_dev.id));
 	hym->rtc_dev.data=hym;
 	if((r=hym_init_device(hym))!=0)goto fail;

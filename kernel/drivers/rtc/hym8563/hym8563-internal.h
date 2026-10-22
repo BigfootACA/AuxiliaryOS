@@ -30,6 +30,7 @@
 #include<kernel/core/driver.h>
 #include<kernel/connections/i2c.h>
 #include<kernel/core/irq.h>
+#include<kernel/core/irq-thread.h>
 #include<kernel/time/rtc.h>
 #include<kernel/soc/clock.h>
 
@@ -73,13 +74,9 @@ typedef struct hym8563{
 	clk_provider provider;
 	char clock_name[64];
 	mutex op_lock;
-	spinlock irq_lock;
-	wait_queue irq_wait;
-	task*irq_worker;
+	// the alarm interrupt, read and cleared over I2C in a thread of its own
+	irq_thread*irq_thread;
 	unsigned irq;
-	bool irq_pending;
-	bool irq_stopping;
-	bool irq_claimed;
 	bool clock_registered;
 	bool provider_registered;
 }hym8563;

@@ -127,8 +127,6 @@ int ds_probe(i2c_client*client,const i2c_device_id*id){
 	ds->client=client,ds->type=(ds_type)match_data;
 	ds->desc=&ds_descs[ds->type];
 	mutex_init(&ds->op_lock,"ds1307-ops");
-	spinlock_init(&ds->irq_lock);
-	ds->irq_wait=(wait_queue)wait_queue_initiator("ds1307-irq");
 	strlcpy(ds->rtc_dev.id,"rtc-ds1307",sizeof(ds->rtc_dev.id));
 	ds->rtc_dev.data=ds,ds->rtc_dev.status=DEVICE_STARTED;
 	if(ds->desc->alarm&&of_irq_get(&client->of_node,0,&ds->irq,&irqtype)==0)

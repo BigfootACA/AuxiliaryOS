@@ -125,7 +125,7 @@ int ds_register_clocks(ds1307*ds){
 			strlcpy(ds->clock_name[i],name,sizeof(ds->clock_name[i]));
 			free(name);
 		}
-		if(i==0&&ds->irq_claimed)continue;
+		if(i==0&&ds->irq_thread)continue;
 		ds->clk_hw[i]=(clk_hw){
 			.name=ds->clock_name[i],
 			.ops=i?&ds_32k_ops:&ds_sqw_ops,
