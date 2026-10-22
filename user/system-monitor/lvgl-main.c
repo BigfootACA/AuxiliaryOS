@@ -363,13 +363,32 @@ static void sysmon_draw_summary(void){
 	sysmon_set_text(sysmon_main.process_detail,text);
 }
 
-static void sysmon_cell(uint32_t row,uint32_t column,const char*text){
+/* True when the cell's text changed. */
+static bool sysmon_cell(uint32_t row,uint32_t column,const char*text){
 	const char*current=row<lv_table_get_row_count(sysmon_main.table)?
 		lv_table_get_cell_value(sysmon_main.table,row,column):NULL;
-	if(current&&!strcmp(current,text))return;
+	if(current&&!strcmp(current,text))return false;
 	lv_table_set_cell_value(sysmon_main.table,row,column,text);
 	/* One line a row: a long name is cut, not wrapped into a taller row. */
 	lv_table_add_cell_ctrl(sysmon_main.table,row,column,LV_TABLE_CELL_CTRL_TEXT_CROP);
+	return true;
+}
+
+static int32_t sysmon_row_height(void);
+
+/* Ask for the cells of one row from column first to last to be drawn again, and nothing more. */
+static void sysmon_invalidate_cells(uint32_t row,uint32_t first,uint32_t last){
+	lv_obj_t*table=sysmon_main.table;
+	int32_t height=sysmon_row_height();
+	lv_area_t area;
+	lv_obj_get_coords(table,&area);
+	area.x1+=lv_obj_get_style_pad_left(table,LV_PART_MAIN)-lv_obj_get_scroll_x(table);
+	for(uint32_t column=0;column<first;column++)area.x1+=lv_table_get_column_width(table,column);
+	area.x2=area.x1-1;
+	for(uint32_t column=first;column<=last;column++)area.x2+=lv_table_get_column_width(table,column);
+	area.y1+=lv_obj_get_style_pad_top(table,LV_PART_MAIN)+(int32_t)row*height-lv_obj_get_scroll_y(table);
+	area.y2=area.y1+height-1;
+	lv_obj_invalidate_area(table,&area);
 }
 
 static void sysmon_draw_header(void){
@@ -395,28 +414,50 @@ static void sysmon_draw_header(void){
 	}
 }
 
+/*
+ * A table invalidates the whole of itself for every cell it is given, so each
+ * refresh redrew and presented every row for a few changed percentages. With
+ * the row count unchanged, only the changed span of each row is redrawn.
+ */
 static void sysmon_draw_rows(void){
 	const system_monitor_model*model=&sysmon_main.model;
+	lv_display_t*display=lv_obj_get_display(sysmon_main.table);
+	uint32_t rows=(uint32_t)(model->view_count?:1U);
+	bool partial=lv_table_get_row_count(sysmon_main.table)==rows&&
+		lv_display_is_invalidation_enabled(display);
 	char text[48];
-	if(lv_table_get_row_count(sysmon_main.table)!=(model->view_count?:1U))
-		lv_table_set_row_count(sysmon_main.table,(uint32_t)(model->view_count?:1U));
+	if(!partial)lv_table_set_row_count(sysmon_main.table,rows);
 	if(!model->view_count){
 		sysmon_cell(0,SYSMON_COLUMN_NAME,gui_i18n_tr(model->valid?"No processes":"..."));
 		for(uint32_t column=1;column<SYSMON_COLUMN_COUNT;column++)sysmon_cell(0,column,"");
 		return;
 	}
+	if(partial)lv_display_enable_invalidation(display,false);
 	for(size_t row=0;row<model->view_count;row++){
 		const system_monitor_process*process=&model->snapshot.processes[model->view[row]];
 		char state[2]={process->state?process->state:'?',0};
-		sysmon_cell((uint32_t)row,SYSMON_COLUMN_NAME,process->identity.name);
+		uint32_t first=SYSMON_COLUMN_COUNT,last=0;
+		bool changed[SYSMON_COLUMN_COUNT];
+		changed[SYSMON_COLUMN_NAME]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_NAME,process->identity.name);
 		snprintf(text,sizeof(text),"%d",(int)process->identity.pid);
-		sysmon_cell((uint32_t)row,SYSMON_COLUMN_PID,text);
+		changed[SYSMON_COLUMN_PID]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_PID,text);
 		sysmon_percent_text(process->cpu_basis_points,text,sizeof(text));
-		sysmon_cell((uint32_t)row,SYSMON_COLUMN_CPU,text);
+		changed[SYSMON_COLUMN_CPU]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_CPU,text);
 		sysmon_size_text(process->rss_kib,text,sizeof(text));
-		sysmon_cell((uint32_t)row,SYSMON_COLUMN_MEMORY,text);
-		sysmon_cell((uint32_t)row,SYSMON_COLUMN_STATE,state);
+		changed[SYSMON_COLUMN_MEMORY]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_MEMORY,text);
+		changed[SYSMON_COLUMN_STATE]=sysmon_cell((uint32_t)row,SYSMON_COLUMN_STATE,state);
+		if(!partial)continue;
+		for(uint32_t column=0;column<SYSMON_COLUMN_COUNT;column++){
+			if(!changed[column])continue;
+			if(first==SYSMON_COLUMN_COUNT)first=column;
+			last=column;
+		}
+		if(first==SYSMON_COLUMN_COUNT)continue;
+		lv_display_enable_invalidation(display,true);
+		sysmon_invalidate_cells((uint32_t)row,first,last);
+		lv_display_enable_invalidation(display,false);
 	}
+	if(partial)lv_display_enable_invalidation(display,true);
 }
 
 /* The selected process and what can be done to it, under the table. */
@@ -427,7 +468,9 @@ static void sysmon_draw_details(void){
 		lv_obj_add_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN);
 		return;
 	}
-	lv_obj_remove_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN);
+	/* Showing a shown bar still redraws all of it. */
+	if(lv_obj_has_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN))
+		lv_obj_remove_flag(sysmon_main.details,LV_OBJ_FLAG_HIDDEN);
 	snprintf(
 		text,sizeof(text),"%s (%d)  %s",process->identity.name,(int)process->identity.pid,
 		process->command[0]?process->command:""
@@ -506,7 +549,8 @@ static void sysmon_sync(void*unused){
 	(void)unused;
 	sysmon_main.sync_pending=false;
 	if(!sysmon_main.screen)return;
-	lv_label_set_text(aux_m3_button_label(sysmon_main.pause),model->paused?LV_SYMBOL_PLAY:LV_SYMBOL_PAUSE);
+	/* Setting a label's text redraws it even when nothing changed; every refresh syncs. */
+	sysmon_set_text(aux_m3_button_label(sysmon_main.pause),model->paused?LV_SYMBOL_PLAY:LV_SYMBOL_PAUSE);
 	if(model->refresh_generation!=sysmon_main.drawn_generation){
 		sysmon_main.drawn_generation=model->refresh_generation;
 		sysmon_history_push(model->cpu_basis_points);
@@ -639,6 +683,9 @@ static void sysmon_build(lv_obj_t*screen,void*opaque){
 	 * caret would wake the window thirty times a second to draw it twice.
 	 */
 	lv_obj_set_style_anim_duration(sysmon_main.filter,0,LV_PART_CURSOR);
+	/* The theme sets the blink on the focused caret, which a plain cursor style does not outrank. */
+	lv_obj_set_style_anim_duration(sysmon_main.filter,0,LV_PART_CURSOR|LV_STATE_FOCUSED);
+	lv_obj_set_style_anim_duration(sysmon_main.filter,0,LV_PART_CURSOR|LV_STATE_FOCUSED|LV_STATE_FOCUS_KEY);
 	/* Typing goes to the filter; arrows and Delete belong to the window. */
 	lv_group_focus_obj(sysmon_main.filter);
 
