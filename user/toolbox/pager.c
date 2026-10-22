@@ -581,16 +581,21 @@ static void less_draw(pager*p);
  */
 static fill_end key_while_waiting(pager*p,int ms){
 	struct pollfd pfd={.fd=p->tty,.events=POLLIN};
-	int k;
+	int k,kept=p->pending_key;
 	if(poll(&pfd,1,ms)<=0)return FILL_DONE;
 	if(!(pfd.revents&POLLIN))return FILL_QUIT;
-	if((k=read_key(p))<0)return FILL_QUIT;
+	// from the terminal itself, not the key kept before, which read_key would hand back first
+	p->pending_key=-1;
+	k=read_key(p);
+	// the first kept stays first, as keys typed ahead are taken in turn
+	p->pending_key=kept;
+	if(k<0)return FILL_QUIT;
 	if(p->less&&(k==24||k==3)){
 		p->message[0]=0;
 		return FILL_GIVEN_UP;
 	}
 	if(!p->less&&(k=='q'||k=='Q'||k==3))return FILL_QUIT;
-	p->pending_key=k;
+	if(p->pending_key<0)p->pending_key=k;
 	return FILL_DONE;
 }
 

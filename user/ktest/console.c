@@ -247,8 +247,10 @@ static void test_pager_follow(void){
 	check(term_expect(t,"Waiting for data",3000),"F waits at its end");
 	pipe_lines(fd,4,5);
 	check(term_expect(t,"piped 5",4000),"and shows what is added to it");
+	// a key pressed meanwhile is kept for after, and ^C after it still heard
+	term_send(t,"j");
 	term_send(t,"\003");
-	check(term_expect(t,"(END)",3000),"until ^C, at its end");
+	check(term_expect(t,"(END)",3000),"until ^C, at its end, a key before it kept");
 	term_send(t,"q");
 	check(term_end(t,3000)==0,"q quits");
 	close(fd);
