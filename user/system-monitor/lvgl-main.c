@@ -24,6 +24,11 @@
 #define SYSMON_HISTORY_POINTS 60U
 #define SYSMON_COLUMN_COUNT 5U
 #define SYSMON_TICK_MS 200U
+#define SYSMON_CARD_COUNT 4U
+/* The chart, bar or detail under each card's value; hidden while the table is scrolled. */
+#define SYSMON_CARD_EXTRA_HEIGHT 40
+/* How far the table scrolls before the cards fold away. */
+#define SYSMON_COLLAPSE_SCROLL 24
 
 typedef enum sysmon_column{
 	SYSMON_COLUMN_NAME,
@@ -54,6 +59,9 @@ typedef struct sysmon_ctx{
 	lv_obj_t*details_text;
 	lv_obj_t*snackbar;
 	lv_obj_t*dialog;
+	lv_obj_t*card_extras[SYSMON_CARD_COUNT];
+	unsigned card_count;
+	bool cards_collapsed;
 	system_monitor_confirmation dialog_kind;
 	/* What the drawn rows and chart last showed. */
 	uint64_t drawn_generation;
@@ -228,21 +236,68 @@ static lv_obj_t*sysmon_table(lv_obj_t*parent,bool header){
 	return table;
 }
 
+/*
+ * Every card is the same: a title, a value line of the headline's height and
+ * an extra strip of fixed height. They share the row's width equally, so the
+ * cards line up and a changing value never reflows the window.
+ */
 static lv_obj_t*sysmon_card(lv_obj_t*parent,const char*title,lv_obj_t**value){
-	lv_obj_t*card=aux_m3_card(parent,AUX_M3_CARD_FILLED);
-	lv_obj_set_width(card,LV_SIZE_CONTENT);
+	lv_obj_t*card=aux_m3_card(parent,AUX_M3_CARD_FILLED),*extra;
+	lv_obj_set_width(card,aux_m3_dp(180));
 	lv_obj_set_flex_grow(card,1);
-	lv_obj_set_style_min_width(card,aux_m3_dp(180),0);
+	lv_obj_set_height(card,LV_SIZE_CONTENT);
 	lv_obj_set_style_pad_row(card,aux_m3_dp(4),0);
 	aux_m3_text_set_variant(aux_m3_text(card,AUX_M3_TEXT_LABEL,title));
 	*value=aux_m3_text(card,AUX_M3_TEXT_HEADLINE,"--");
-	return card;
+	lv_obj_set_width(*value,LV_PCT(100));
+	lv_obj_set_height(*value,lv_font_get_line_height(lv_obj_get_style_text_font(*value,0)));
+	lv_label_set_long_mode(*value,LV_LABEL_LONG_DOT);
+	extra=lv_obj_create(card);
+	lv_obj_set_size(extra,LV_PCT(100),aux_m3_dp(SYSMON_CARD_EXTRA_HEIGHT));
+	lv_obj_set_style_bg_opa(extra,LV_OPA_TRANSP,0);
+	lv_obj_set_style_border_width(extra,0,0);
+	lv_obj_set_style_pad_all(extra,0,0);
+	lv_obj_set_style_pad_row(extra,aux_m3_dp(6),0);
+	lv_obj_set_flex_flow(extra,LV_FLEX_FLOW_COLUMN);
+	lv_obj_set_flex_align(extra,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_START);
+	lv_obj_remove_flag(extra,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_remove_flag(extra,LV_OBJ_FLAG_CLICKABLE);
+	if(sysmon_main.card_count<SYSMON_CARD_COUNT)
+		sysmon_main.card_extras[sysmon_main.card_count++]=extra;
+	return extra;
 }
 
-static lv_obj_t*sysmon_detail(lv_obj_t*card){
-	lv_obj_t*label=aux_m3_text(card,AUX_M3_TEXT_BODY_SMALL,"");
+static lv_obj_t*sysmon_detail(lv_obj_t*extra){
+	lv_obj_t*label=aux_m3_text(extra,AUX_M3_TEXT_BODY_SMALL,"");
 	aux_m3_text_set_variant(label);
+	lv_obj_set_width(label,LV_PCT(100));
+	lv_label_set_long_mode(label,LV_LABEL_LONG_DOT);
 	return label;
+}
+
+static void sysmon_set_collapsed(bool collapsed){
+	if(collapsed==sysmon_main.cards_collapsed)return;
+	sysmon_main.cards_collapsed=collapsed;
+	for(unsigned index=0;index<sysmon_main.card_count;index++){
+		if(collapsed)lv_obj_add_flag(sysmon_main.card_extras[index],LV_OBJ_FLAG_HIDDEN);
+		else lv_obj_remove_flag(sysmon_main.card_extras[index],LV_OBJ_FLAG_HIDDEN);
+	}
+}
+
+/*
+ * Scrolling the processes folds the cards to their titles and values, which
+ * gives the table their extra strips; back at the top they unfold. A table
+ * that would fit once they fold is left alone, or the fold itself would scroll
+ * it back to the top and unfold them again.
+ */
+static void sysmon_table_scrolled(lv_event_t*event){
+	lv_obj_t*table=lv_event_get_target(event);
+	int32_t top=lv_obj_get_scroll_y(table);
+	int32_t range=top+lv_obj_get_scroll_bottom(table);
+	int32_t freed=aux_m3_dp(SYSMON_CARD_EXTRA_HEIGHT+4);
+	if(!sysmon_main.cards_collapsed&&top>aux_m3_dp(SYSMON_COLLAPSE_SCROLL)&&
+		range>freed+aux_m3_dp(SYSMON_COLLAPSE_SCROLL))sysmon_set_collapsed(true);
+	else if(sysmon_main.cards_collapsed&&top<=0)sysmon_set_collapsed(false);
 }
 
 static void sysmon_history_push(uint32_t basis_points){
@@ -496,7 +551,9 @@ static lv_obj_t*sysmon_bar_action(lv_obj_t*bar,const char*icon,lv_event_cb_t cal
 
 static void sysmon_build_cards(lv_obj_t*parent){
 	const aux_m3_scheme*scheme=aux_m3_scheme_current();
-	lv_obj_t*row=lv_obj_create(parent),*card;
+	lv_obj_t*row=lv_obj_create(parent),*extra;
+	sysmon_main.card_count=0;
+	sysmon_main.cards_collapsed=false;
 	lv_obj_set_size(row,LV_PCT(100),LV_SIZE_CONTENT);
 	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW_WRAP);
 	lv_obj_set_style_pad_gap(row,aux_m3_dp(12),0);
@@ -504,9 +561,9 @@ static void sysmon_build_cards(lv_obj_t*parent){
 	lv_obj_remove_flag(row,LV_OBJ_FLAG_SCROLLABLE);
 	lv_obj_remove_flag(row,LV_OBJ_FLAG_CLICKABLE);
 
-	card=sysmon_card(row,"CPU",&sysmon_main.cpu_value);
-	sysmon_main.cpu_chart=lv_chart_create(card);
-	lv_obj_set_size(sysmon_main.cpu_chart,LV_PCT(100),aux_m3_dp(48));
+	extra=sysmon_card(row,"CPU",&sysmon_main.cpu_value);
+	sysmon_main.cpu_chart=lv_chart_create(extra);
+	lv_obj_set_size(sysmon_main.cpu_chart,LV_PCT(100),LV_PCT(100));
 	lv_chart_set_type(sysmon_main.cpu_chart,LV_CHART_TYPE_LINE);
 	lv_chart_set_point_count(sysmon_main.cpu_chart,SYSMON_HISTORY_POINTS);
 	lv_chart_set_range(sysmon_main.cpu_chart,LV_CHART_AXIS_PRIMARY_Y,0,100);
@@ -520,18 +577,19 @@ static void sysmon_build_cards(lv_obj_t*parent){
 	lv_obj_remove_flag(sysmon_main.cpu_chart,LV_OBJ_FLAG_CLICKABLE);
 	sysmon_main.cpu_series=lv_chart_add_series(sysmon_main.cpu_chart,scheme->primary,LV_CHART_AXIS_PRIMARY_Y);
 
-	card=sysmon_card(row,gui_i18n_tr("Memory"),&sysmon_main.memory_value);
-	sysmon_main.memory_bar=lv_bar_create(card);
+	extra=sysmon_card(row,gui_i18n_tr("Memory"),&sysmon_main.memory_value);
+	sysmon_main.memory_bar=lv_bar_create(extra);
 	lv_obj_set_size(sysmon_main.memory_bar,LV_PCT(100),aux_m3_dp(8));
 	lv_bar_set_range(sysmon_main.memory_bar,0,100);
-	sysmon_main.memory_detail=sysmon_detail(card);
+	sysmon_main.memory_detail=sysmon_detail(extra);
 
-	card=sysmon_card(row,gui_i18n_tr("Load"),&sysmon_main.load_value);
+	extra=sysmon_card(row,gui_i18n_tr("Load"),&sysmon_main.load_value);
+	/* Three averages take a smaller face; the line keeps the headline's height. */
 	aux_m3_text_set_role(sysmon_main.load_value,AUX_M3_TEXT_TITLE);
-	sysmon_main.uptime=sysmon_detail(card);
+	sysmon_main.uptime=sysmon_detail(extra);
 
-	card=sysmon_card(row,gui_i18n_tr("Processes"),&sysmon_main.process_value);
-	sysmon_main.process_detail=sysmon_detail(card);
+	extra=sysmon_card(row,gui_i18n_tr("Processes"),&sysmon_main.process_value);
+	sysmon_main.process_detail=sysmon_detail(extra);
 }
 
 static void sysmon_build(lv_obj_t*screen,void*opaque){
@@ -576,6 +634,11 @@ static void sysmon_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_style_border_width(sysmon_main.filter,0,0);
 	lv_obj_set_style_pad_ver(sysmon_main.filter,aux_m3_dp(10),0);
 	lv_obj_add_event_cb(sysmon_main.filter,sysmon_filter_changed,LV_EVENT_VALUE_CHANGED,NULL);
+	/*
+	 * The filter keeps the focus for as long as the window is open; a blinking
+	 * caret would wake the window thirty times a second to draw it twice.
+	 */
+	lv_obj_set_style_anim_duration(sysmon_main.filter,0,LV_PART_CURSOR);
 	/* Typing goes to the filter; arrows and Delete belong to the window. */
 	lv_group_focus_obj(sysmon_main.filter);
 
@@ -588,6 +651,7 @@ static void sysmon_build(lv_obj_t*screen,void*opaque){
 	lv_obj_set_flex_grow(sysmon_main.table,1);
 	lv_obj_set_style_pad_hor(sysmon_main.table,aux_m3_dp(16),0);
 	lv_obj_set_style_border_width(sysmon_main.table,0,LV_PART_ITEMS);
+	lv_obj_add_event_cb(sysmon_main.table,sysmon_table_scrolled,LV_EVENT_SCROLL,NULL);
 
 	sysmon_main.details=lv_obj_create(screen);
 	lv_obj_set_size(sysmon_main.details,LV_PCT(100),aux_m3_dp(56));
