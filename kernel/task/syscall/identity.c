@@ -50,7 +50,8 @@ static char uts_domainname[65]="(none)";
 
 // name, len bytes at addr in the caller, NUL ended, for root to set to
 static intn_t set_uts_name(char*to,uintn_t addr,uintn_t len){
-	char name[sizeof(uts_hostname)];
+	// zeroed whole, as uname hands every byte of it to anyone
+	char name[sizeof(uts_hostname)]={0};
 	task*t=task_current();
 	mm_struct*mm=current_mm();
 	if(!t||t->euid)return -EPERM;
