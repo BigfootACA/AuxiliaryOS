@@ -85,6 +85,11 @@ extern bool aux_lv_window_get_global_pointer(
 	const aux_lv_window*window,int64_t*x,int64_t*y
 );
 extern bool aux_lv_window_take_click(aux_lv_window*window,int32_t*x,int32_t*y);
+/*
+ * The name a screen reader says for an LVGL object, in place of the text it
+ * shows: an operator key showing a sign says what it does. NULL takes it back.
+ */
+extern int aux_lv_set_accessible_name(void*object,const char*name);
 
 #ifdef __cplusplus
 }

@@ -17,6 +17,8 @@
 
 #define WINDOW_FAKE_UNHANDLED (-2)
 #define WINDOW_FAKE_HELD_EVENTS 64U
+#define WINDOW_FAKE_ACCESSIBILITY_NODES 128U
+#define WINDOW_FAKE_ACCESSIBILITY_TEXT 8192U
 
 typedef struct window_fake window_fake;
 
@@ -71,6 +73,11 @@ struct window_fake{
 	size_t held_count;
 	window_fake_hook hook;
 	void*hook_opaque;
+	/* The accessibility tree the window last published, as the output keeps it. */
+	struct window_accessibility_node accessibility_nodes[WINDOW_FAKE_ACCESSIBILITY_NODES];
+	char accessibility_text[WINDOW_FAKE_ACCESSIBILITY_TEXT];
+	size_t accessibility_count;
+	unsigned accessibility_sets;
 };
 
 extern const gui_window_client_ops window_fake_ops;
@@ -84,6 +91,12 @@ extern void window_fake_set_size(window_fake*fake,uint32_t width,uint32_t height
 extern int window_fake_reserve(window_fake*fake,size_t size);
 /* Hands events to the listening client, as the output's channel would. */
 extern void window_fake_events(window_fake*fake,const struct window_event*events,size_t count);
+/* The published node of role whose name is name, or NULL. */
+extern const struct window_accessibility_node*window_fake_accessibility_find(
+	const window_fake*fake,const char*name,uint32_t role
+);
+/* Sends an accessibility action on node as the screen reader's would arrive. */
+extern void window_fake_accessibility_action(window_fake*fake,uint64_t node,uint32_t action,int64_t value);
 extern bool window_fake_arg_int(ipcbus_view args,const char*key,int64_t*value);
 extern bool window_fake_arg_bool(ipcbus_view args,const char*key,bool*value);
 extern const char*window_fake_arg_string(ipcbus_view args,const char*key);

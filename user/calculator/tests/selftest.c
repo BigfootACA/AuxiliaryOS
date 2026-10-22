@@ -2,7 +2,10 @@
 
 #include"../calculator-private.h"
 #include"../../gui/tests/window-fake.h"
-#include<errno.h>
+#include<gui/lvgl-app-host.h>
+#include<gui/lvgl-fonts.h>
+#include<gui/lvgl-material.h>
+#include<gui/lvgl-window.h>
 #include<linux/input-event-codes.h>
 #include<stdio.h>
 #include<string.h>
@@ -224,178 +227,103 @@ static void calculator_test_keyboard(void){
 		"keyboard reset clears held modifiers after focus loss");
 }
 
-static void calculator_test_layout(void){
-	calculator_layout layout;
-	gui_theme theme;
-	gui_theme_default(&theme);
-	calculator_test_check(
-		calculator_layout_compute(&layout,480,640,&theme)==0&&
-		layout.buttons[CALCULATOR_BUTTON_COUNT-1].width>0&&
-		calculator_buttons[1].action==CALCULATOR_ACTION_SIGN_TOGGLE&&
-		calculator_buttons[2].action==CALCULATOR_ACTION_PERCENT,
-		"compute a desktop keypad layout"
+/* Taps the key a screen reader knows by name, as its user would. */
+static void calculator_test_press(aux_lv_window*window,const char*name){
+	const struct window_accessibility_node*node=window_fake_accessibility_find(
+		&calculator_test_mock,name,WINDOW_ACCESSIBILITY_ROLE_BUTTON
 	);
-	calculator_test_check(
-		calculator_layout_compute(&layout,240,320,&theme)==0&&layout.compact&&
-		layout.buttons[0].height>0,
-		"compute a compact layout for a small window"
-	);
-	calculator_test_check(
-		calculator_layout_hit(&layout,(gui_point){
-			layout.buttons[0].x+1,layout.buttons[0].y+1
-		})==0,
-		"hit test the first button"
-	);
+	calculator_test_check(node!=NULL,"every key is published under its name");
+	if(!node)return;
+	window_fake_accessibility_action(&calculator_test_mock,node->id,WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
+	(void)aux_lv_window_dispatch_input(window);
 }
 
-static void calculator_test_output_indices(void){
-	calculator_config config={.output=WINDOW_OUTPUT_INDEX_MAX};
-	static calculator_app app;
-
-	calculator_test_check(
-		calculator_app_init(&app,&config)==0&&app.output==WINDOW_OUTPUT_INDEX_MAX,
-		"accept the maximum usable output index"
-	);
-	calculator_test_check(calculator_app_destroy(&app)==0,"destroy an unopen calculator application");
-	config.output=UINT32_MAX;
-	errno=0;
-	calculator_test_check(
-		calculator_app_init(&app,&config)<0&&errno==EINVAL,
-		"reject the reserved output index sentinel"
-	);
+/* The readout once LVGL has run what the keys queued. */
+static const char*calculator_test_readout(calculator_ui*ui){
+	aux_lv_tick(1);
+	aux_lv_timer_handler();
+	return lv_label_get_text(ui->result);
 }
 
-static void calculator_test_events(void){
-	calculator_config config={
-		.window_ops=&window_fake_ops,
-		.window_opaque=&calculator_test_mock,
-	};
-	static calculator_app app;
+static int calculator_test_key(calculator_ui*ui,uint16_t code){
 	struct window_event event={
 		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={.input_code=BTN_LEFT,.input_value=1},
-	};
-	window_fake_init(&calculator_test_mock,CALCULATOR_TEST_WIDTH,CALCULATOR_TEST_HEIGHT);
-	calculator_test_check(
-		calculator_app_init(&app,&config)==0&&calculator_app_open(&app)==0,
-		"open and render a calculator window"
-	);
-	calculator_test_check(
-		calculator_test_mock.opens==1&&calculator_test_mock.creates==1&&
-		calculator_test_mock.maps==1&&calculator_test_mock.presents==1&&
-		calculator_test_mock.title_before_create&&
-		!strcmp(calculator_test_mock.title,"Calculator"),
-		"configure title before creation and present the initial frame"
-	);
-	calculator_test_check(
-		calculator_accessibility_build(&app)==0&&app.accessibility_tree.count==
-		CALCULATOR_ACCESSIBILITY_NODE_COUNT&&
-		gui_accessibility_find(&app.accessibility_tree,
-			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+12)->role==GUI_ACCESSIBILITY_ROLE_BUTTON&&
-		!strcmp(gui_accessibility_find(&app.accessibility_tree,
-			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+1)->name,"Toggle sign")&&
-		!strcmp(gui_accessibility_find(&app.accessibility_tree,
-			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+2)->name,"Percentage"),
-		"build a semantic tree for the calculator window"
-	);
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-		.accessibility={
-			.node_id=CALCULATOR_ACCESSIBILITY_BUTTON_BASE+12,
-			.action=WINDOW_ACCESSIBILITY_ACTION_FOCUS,
-		},
-	};
-	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&
-		app.accessibility_focused_button==12,
-		"focus a keypad button from an accessibility action"
-	);
-	calculator_test_check(
-		calculator_accessibility_build(&app)==0&&
-		(gui_accessibility_find(&app.accessibility_tree,
-			CALCULATOR_ACCESSIBILITY_BUTTON_BASE+12)->state&
-			GUI_ACCESSIBILITY_STATE_FOCUSED),
-		"publish the focused keypad button in the semantic tree"
-	);
-	event.accessibility.action=WINDOW_ACCESSIBILITY_ACTION_ACTIVATE;
-	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&!strcmp(calculator_model_expression(&app.model),"1"),
-		"activate a keypad button from an accessibility action"
-	);
-	calculator_model_apply(&app.model,CALCULATOR_ACTION_CLEAR);
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_POINTER_BUTTON,
-		.input={
-			.local_x=app.layout.buttons[12].x+1,
-			.local_y=app.layout.buttons[12].y+1,
-			.input_code=BTN_LEFT,
-			.input_value=1,
-		},
-	};
-	calculator_test_check(calculator_handle_event(&app,&event)==1,"press a keypad button");
-	event.input.input_value=0;
-	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&!strcmp(calculator_model_expression(&app.model),"1"),
-		"release a keypad digit and apply its action"
-	);
-	event.input.input_value=1;
-	event.input.local_x=app.layout.buttons[19].x+1;
-	event.input.local_y=app.layout.buttons[19].y+1;
-	calculator_handle_event(&app,&event);
-	event.input.input_value=0;
-	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&!strcmp(calculator_model_expression(&app.model),"1+"),
-		"release an operator button after a digit"
-	);
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
 		.type=WINDOW_EVENT_KEYBOARD_KEY,
-		.input={.input_type=EV_KEY,.input_code=KEY_1,.input_value=1},
+		.input={.input_type=EV_KEY,.input_code=code,.input_value=1},
 	};
-	calculator_test_check(calculator_handle_event(&app,&event)==1,"accept a focused keyboard digit");
-	event.input.input_code=KEY_ENTER;
-	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&app.model.display[0],
-		"evaluate from the keyboard"
-	);
-	event=(struct window_event){.version=WINDOW_ABI_VERSION,.type=WINDOW_EVENT_CONFIGURE};
-	calculator_test_check(
-		calculator_handle_event(&app,&event)==0&&calculator_test_mock.unmaps==0&&
-		calculator_test_mock.maps==1,
-		"state-only configure preserves the calculator canvas mapping"
-	);
-	window_fake_set_size(&calculator_test_mock,240,320);
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_CONFIGURE,
-		.flags=WINDOW_EVENT_CONFIGURE_BUFFER_CHANGED,
+	return calculator_ui_event(&event,ui);
+}
+
+static void calculator_test_window(void){
+	struct aux_lv_window_create options={
+		.width=CALCULATOR_TEST_WIDTH,
+		.height=CALCULATOR_TEST_HEIGHT,
+		.title="Calculator",
+		.ops=&window_fake_ops,
+		.ops_opaque=&calculator_test_mock,
 	};
+	static calculator_ui ui;
+	aux_lv_window*window;
+	lv_obj_t*screen;
+	unsigned buttons=0;
+	window_fake_init(&calculator_test_mock,CALCULATOR_TEST_WIDTH,CALCULATOR_TEST_HEIGHT);
+	calculator_test_mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
+	calculator_test_check(aux_lv_init()==0,"LVGL initializes");
+	window=aux_lv_window_create(&options);
+	calculator_test_check(window!=NULL,"open a calculator window");
+	if(!window){window_fake_fini(&calculator_test_mock);return;}
+	screen=aux_lv_window_screen(window);
+	(void)aux_m3_theme_init(lv_obj_get_display(screen),SHELL_PREFS_THEME_DARK);
+	aux_lv_fonts_apply(lv_obj_get_display(screen));
+	calculator_ui_init(&ui);
+	calculator_ui_build(screen,&ui);
+	aux_lv_tick(33);
+	aux_lv_timer_handler();
 	calculator_test_check(
-		calculator_handle_event(&app,&event)==1&&calculator_test_mock.unmaps==1&&
-		calculator_test_mock.maps==2&&app.canvas.width==240&&app.canvas.height==320,
-		"remap the canvas to authoritative configure dimensions"
+		aux_lv_window_present(window)==0&&calculator_test_mock.accessibility_sets==1&&
+		!strcmp(lv_label_get_text(ui.result),"0"),
+		"the first frame shows zero and publishes the keypad"
+	);
+	for(size_t index=0;index<calculator_test_mock.accessibility_count;index++)
+		if(calculator_test_mock.accessibility_nodes[index].role==WINDOW_ACCESSIBILITY_ROLE_BUTTON)buttons++;
+	calculator_test_check(
+		buttons==CALCULATOR_BUTTON_COUNT&&
+		window_fake_accessibility_find(&calculator_test_mock,"Toggle sign",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&calculator_test_mock,"Multiply",WINDOW_ACCESSIBILITY_ROLE_BUTTON)&&
+		window_fake_accessibility_find(&calculator_test_mock,"Backspace",WINDOW_ACCESSIBILITY_ROLE_BUTTON),
+		"keys showing signs are read by what they do"
+	);
+	calculator_test_press(window,"1");
+	calculator_test_press(window,"Add");
+	calculator_test_press(window,"2");
+	calculator_test_press(window,"Equals");
+	calculator_test_check(
+		!strcmp(calculator_test_readout(&ui),"3")&&!strcmp(lv_label_get_text(ui.history),"1+2 ="),
+		"keys evaluate an addition and the readout shows it"
+	);
+	calculator_test_press(window,"4");
+	calculator_test_press(window,"Multiply");
+	calculator_test_press(window,"5");
+	calculator_test_check(
+		!strcmp(calculator_test_readout(&ui),"4\xC3\x97""5")&&!lv_label_get_text(ui.history)[0],
+		"the expression being typed shows operators as the signs on the keys"
 	);
 	calculator_test_check(
-		calculator_render(&app)==1&&app.layout.compact&&
-		app.layout.buttons[CALCULATOR_BUTTON_COUNT-1].y+
-		(int32_t)app.layout.buttons[CALCULATOR_BUTTON_COUNT-1].height<=320,
-		"recompute a bounded compact layout after resize"
+		calculator_test_key(&ui,KEY_ENTER)==AUX_LV_APP_EVENT_NONE&&!strcmp(calculator_test_readout(&ui),"20"),
+		"the keyboard evaluates too"
 	);
-	event=(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_TOUCH_DOWN,
-		.input={.slot=2,.local_x=app.layout.buttons[0].x+1,.local_y=app.layout.buttons[0].y+1},
-	};
-	calculator_test_check(calculator_handle_event(&app,&event)==1,"accept a touch press");
-	event.type=WINDOW_EVENT_TOUCH_UP;
-	calculator_test_check(calculator_handle_event(&app,&event)==1,"accept a touch release");
+	calculator_test_press(window,"Divide");
+	calculator_test_press(window,"0");
+	calculator_test_press(window,"Equals");
 	calculator_test_check(
-		calculator_app_destroy(&app)==0&&calculator_test_mock.destroys==1&&
-		calculator_test_mock.closes==1&&!app.model.expression&&!app.model.history,
-		"destroy calculator window cleanly");
+		!strcmp(calculator_test_readout(&ui),"Cannot divide by zero"),
+		"a division by zero is shown, not crashed on"
+	);
+	calculator_test_check(calculator_test_key(&ui,KEY_ESC)==AUX_LV_APP_EVENT_QUIT,"escape quits");
+	calculator_ui_destroy(&ui);
+	calculator_test_check(!ui.model.expression&&!ui.model.history,"the model's storage goes with the window");
+	aux_lv_window_destroy(window);
+	calculator_test_check(calculator_test_mock.closes==1,"destroy the calculator window cleanly");
 	window_fake_fini(&calculator_test_mock);
 }
 
@@ -403,9 +331,7 @@ int main(void){
 	calculator_test_model();
 	calculator_test_long_model();
 	calculator_test_keyboard();
-	calculator_test_layout();
-	calculator_test_output_indices();
-	calculator_test_events();
+	calculator_test_window();
 	printf(
 		"calculator selftest: %u failures\n",calculator_test_failures
 	);

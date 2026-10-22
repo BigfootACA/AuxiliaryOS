@@ -100,44 +100,12 @@ static void button_clicked(lv_event_t*event){
 	button_clicks++;
 }
 
-static void mock_input_event(const struct window_event*event);
 static void mock_reset(void);
 
-/* The tree the window last published, as the output got it. */
-static struct window_accessibility_node published_nodes[64];
-static char published_text[4096];
-static size_t published_count;
-static unsigned published_trees;
 static unsigned switch_changes;
 
-static int accessibility_hook(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
-	const void*nodes,*text;
-	size_t nodes_length=0,text_length=0;
-	ipcbus_writer*writer;
-	(void)fake;
-	if(strcmp(method,"AccessibilitySet"))return WINDOW_FAKE_UNHANDLED;
-	nodes=ipcbus_view_blob(ipcbus_view_get(args,"nodes"),&nodes_length);
-	text=ipcbus_view_blob(ipcbus_view_get(args,"text"),&text_length);
-	if(nodes_length%sizeof(published_nodes[0])||nodes_length>sizeof(published_nodes)||
-		text_length>sizeof(published_text)){errno=E2BIG;return -1;}
-	if(nodes_length)memcpy(published_nodes,nodes,nodes_length);
-	if(text_length)memcpy(published_text,text,text_length);
-	published_count=nodes_length/sizeof(published_nodes[0]);
-	published_trees++;
-	writer=gui_window_answer_begin(answer);
-	ipcbus_write_key(writer,"generation");
-	ipcbus_write_int(writer,(int64_t)published_trees);
-	return gui_window_answer_finish(answer);
-}
-
 static const struct window_accessibility_node*published_node(const char*name,uint32_t role){
-	for(size_t index=0;index<published_count;index++){
-		const struct window_accessibility_node*node=&published_nodes[index];
-		if(node->role==role&&node->name_length==strlen(name)&&
-			(size_t)node->name_offset+node->name_length<=sizeof(published_text)&&
-			!memcmp(published_text+node->name_offset,name,node->name_length))return node;
-	}
-	return NULL;
+	return window_fake_accessibility_find(&mock,name,role);
 }
 
 static void switch_changed(lv_event_t*event){
@@ -146,11 +114,7 @@ static void switch_changed(lv_event_t*event){
 }
 
 static void accessibility_action(aux_lv_window*window,uint64_t id,uint32_t action,int64_t value){
-	mock_input_event(&(struct window_event){
-		.version=WINDOW_ABI_VERSION,
-		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
-		.accessibility={.node_id=id,.action=action,.value=value},
-	});
+	window_fake_accessibility_action(&mock,id,action,value);
 	(void)aux_lv_window_dispatch_input(window);
 }
 
@@ -171,11 +135,9 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 
 	mock_reset();
 	mock.caps.features|=WINDOW_FEATURE_ACCESSIBILITY;
-	mock.hook=accessibility_hook;
-	published_count=0,published_trees=0;
 	window=aux_lv_window_create(&options);
 	check(window!=NULL,"an accessible LVGL window is created");
-	if(!window){mock.hook=NULL;return;}
+	if(!window)return;
 	screen=aux_lv_window_screen(window);
 	lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
 	button=lv_button_create(screen);
@@ -183,6 +145,9 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	lv_obj_add_event_cb(button,button_clicked,LV_EVENT_CLICKED,NULL);
 	button=lv_button_create(screen);
 	lv_label_set_text(lv_label_create(button),LV_SYMBOL_CLOSE);
+	button=lv_button_create(screen);
+	lv_label_set_text(lv_label_create(button),"\xC3\x97");
+	check(aux_lv_set_accessible_name(button,"Multiply")==0,"an object takes a name to be read by");
 	row=lv_obj_create(screen);
 	lv_obj_set_size(row,280,60);
 	lv_obj_set_flex_flow(row,LV_FLEX_FLOW_ROW);
@@ -200,20 +165,20 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	lv_obj_update_layout(screen);
 	aux_lv_tick(33);
 	aux_lv_timer_handler();
-	check(aux_lv_window_present(window)==0&&published_trees==1&&published_count>=6&&
-		published_nodes[0].role==GUI_ACCESSIBILITY_ROLE_WINDOW&&published_nodes[0].name_length==6&&
-		!memcmp(published_text+published_nodes[0].name_offset,"Bridge",6),
+	check(aux_lv_window_present(window)==0&&mock.accessibility_sets==1&&
+		published_node("Bridge",GUI_ACCESSIBILITY_ROLE_WINDOW)==&mock.accessibility_nodes[0],
 		"an LVGL window publishes its tree under a window node after its first frame");
 	if((node=published_node("Save",GUI_ACCESSIBILITY_ROLE_BUTTON)))save_id=node->id;
 	if((node=published_node("Wi-Fi",GUI_ACCESSIBILITY_ROLE_CHECKBOX)))wifi_id=node->id;
 	check(save_id&&published_node("Close",GUI_ACCESSIBILITY_ROLE_BUTTON)&&wifi_id&&
 		published_node("Network",GUI_ACCESSIBILITY_ROLE_LABEL)&&
+		published_node("Multiply",GUI_ACCESSIBILITY_ROLE_BUTTON)&&
 		!published_node("Save",GUI_ACCESSIBILITY_ROLE_LABEL)&&
 		!published_node("Hidden",GUI_ACCESSIBILITY_ROLE_BUTTON),
-		"buttons take their label or icon as name, a switch the text beside it, hidden objects stay out");
-	for(size_t index=0;index<published_count;index++)
-		if(published_nodes[index].role==GUI_ACCESSIBILITY_ROLE_SLIDER){
-			node=&published_nodes[index];
+		"buttons take their name, label or icon, a switch the text beside it, hidden objects stay out");
+	for(size_t index=0;index<mock.accessibility_count;index++)
+		if(mock.accessibility_nodes[index].role==GUI_ACCESSIBILITY_ROLE_SLIDER){
+			node=&mock.accessibility_nodes[index];
 			slider_id=node->id;
 			check((node->flags&WINDOW_ACCESSIBILITY_NODE_NUMERIC)&&node->value_now==3&&
 				node->value_maximum==10&&node->value_step==1,
@@ -229,15 +194,14 @@ static __attribute__((noinline)) void test_accessibility_bridge(void){
 	check(lv_slider_get_value(slider)==4,"incrementing a slider node moves the slider a step");
 	accessibility_action(window,UINT64_C(0x5150),WINDOW_ACCESSIBILITY_ACTION_ACTIVATE,0);
 	check(button_clicks==clicks+1,"an action on a node the tree does not have does nothing");
-	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&published_trees==2&&
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&mock.accessibility_sets==2&&
 		(node=published_node("Wi-Fi",GUI_ACCESSIBILITY_ROLE_CHECKBOX))&&
 		(node->state&GUI_ACCESSIBILITY_STATE_CHECKED),
 		"what an action changed is published again once the period has passed");
-	trees=published_trees;
-	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&published_trees==trees,
+	trees=mock.accessibility_sets;
+	check(aux_lv_window_poll(window,AUX_LV_TEST_SETTLE_MS)==0&&mock.accessibility_sets==trees,
 		"an unchanged tree is not published again");
 	aux_lv_window_destroy(window);
-	mock.hook=NULL;
 }
 
 static void observe_window_event(

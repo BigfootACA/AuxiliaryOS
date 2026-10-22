@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"lvgl-accessibility.h"
+#include<gui/lvgl-window.h>
 #include<errno.h>
 #include<stdlib.h>
 #include<string.h>
@@ -81,6 +82,42 @@ bool aux_lv_accessibility_pending(const aux_lv_accessibility*accessibility){
 	return accessibility&&accessibility->dirty&&!accessibility->unsupported;
 }
 
+/* An object's own name rides on the handler that frees it with the object. */
+static void aux_lv_accessible_name_free(lv_event_t*event){
+	free(lv_event_get_user_data(event));
+}
+
+static lv_event_dsc_t*aux_lv_accessible_name_dsc(lv_obj_t*object,uint32_t*index){
+	uint32_t count=lv_obj_get_event_count(object);
+	for(uint32_t at=0;at<count;at++){
+		lv_event_dsc_t*dsc=lv_obj_get_event_dsc(object,at);
+		if(dsc&&lv_event_dsc_get_cb(dsc)==aux_lv_accessible_name_free){
+			if(index)*index=at;
+			return dsc;
+		}
+	}
+	return NULL;
+}
+
+int aux_lv_set_accessible_name(void*object,const char*name){
+	lv_event_dsc_t*dsc;
+	uint32_t index;
+	char*copy=NULL;
+	if(!object){errno=EINVAL;return -1;}
+	if(name&&!(copy=strdup(name)))return -1;
+	if((dsc=aux_lv_accessible_name_dsc(object,&index))){
+		free(lv_event_dsc_get_user_data(dsc));
+		(void)lv_obj_remove_event(object,index);
+	}
+	if(copy)lv_obj_add_event_cb(object,aux_lv_accessible_name_free,LV_EVENT_DELETE,copy);
+	return 0;
+}
+
+static const char*aux_lv_accessible_name(lv_obj_t*object){
+	lv_event_dsc_t*dsc=aux_lv_accessible_name_dsc(object,NULL);
+	return dsc?lv_event_dsc_get_user_data(dsc):NULL;
+}
+
 /* A private-use glyph: LVGL's symbols start with one. */
 static size_t aux_lv_symbol_length(const char*text){
 	const uint8_t*bytes=(const uint8_t*)text;
@@ -143,8 +180,9 @@ static const char*aux_lv_control_name(aux_lv_accessibility*accessibility,lv_obj_
 
 /* A plain container a click handler made a control of, such as a card or a list row. */
 static bool aux_lv_is_clickable_container(lv_obj_t*object){
+	uint32_t handlers=lv_obj_get_event_count(object)-(aux_lv_accessible_name_dsc(object,NULL)?1U:0U);
 	return lv_obj_get_class(object)==&lv_obj_class&&lv_obj_has_flag(object,LV_OBJ_FLAG_CLICKABLE)&&
-		lv_obj_get_event_count(object)>0&&lv_obj_get_child_count(object)>0;
+		handlers>0&&lv_obj_get_child_count(object)>0;
 }
 
 bool aux_lv_accessibility_describe(lv_obj_t*object,gui_accessibility_role*role,const char**name){
@@ -261,6 +299,7 @@ static bool aux_lv_accessibility_node(
 		break;
 	default:break;
 	}
+	if(aux_lv_accessible_name(object))name=aux_lv_accessible_name(object);
 	if(name&&*name){
 		node->name=name;
 		node->name_length=strnlen(name,AUX_LV_ACCESSIBILITY_VALUE_LIMIT);

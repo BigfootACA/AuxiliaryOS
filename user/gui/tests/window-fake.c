@@ -191,6 +191,44 @@ static int window_fake_create(window_fake*fake,ipcbus_view args,gui_window_answe
 	return window_fake_answer_buffer(fake,answer);
 }
 
+static int window_fake_accessibility_set(window_fake*fake,ipcbus_view args,gui_window_answer*answer){
+	const void*nodes,*text;
+	size_t nodes_length=0,text_length=0;
+	ipcbus_writer*writer;
+	nodes=ipcbus_view_blob(ipcbus_view_get(args,"nodes"),&nodes_length);
+	text=ipcbus_view_blob(ipcbus_view_get(args,"text"),&text_length);
+	if(nodes_length%sizeof(fake->accessibility_nodes[0])||nodes_length>sizeof(fake->accessibility_nodes)||
+		text_length>sizeof(fake->accessibility_text)){errno=E2BIG;return -1;}
+	if(nodes_length)memcpy(fake->accessibility_nodes,nodes,nodes_length);
+	if(text_length)memcpy(fake->accessibility_text,text,text_length);
+	fake->accessibility_count=nodes_length/sizeof(fake->accessibility_nodes[0]);
+	fake->accessibility_sets++;
+	writer=gui_window_answer_begin(answer);
+	window_fake_put_int(writer,"generation",fake->accessibility_sets);
+	return gui_window_answer_finish(answer);
+}
+
+const struct window_accessibility_node*window_fake_accessibility_find(
+	const window_fake*fake,const char*name,uint32_t role
+){
+	size_t length=strlen(name);
+	for(size_t index=0;index<fake->accessibility_count;index++){
+		const struct window_accessibility_node*node=&fake->accessibility_nodes[index];
+		if(node->role==role&&node->name_length==length&&
+			(size_t)node->name_offset+length<=sizeof(fake->accessibility_text)&&
+			!memcmp(fake->accessibility_text+node->name_offset,name,length))return node;
+	}
+	return NULL;
+}
+
+void window_fake_accessibility_action(window_fake*fake,uint64_t node,uint32_t action,int64_t value){
+	window_fake_events(fake,&(struct window_event){
+		.version=WINDOW_ABI_VERSION,
+		.type=WINDOW_EVENT_ACCESSIBILITY_ACTION,
+		.accessibility={.node_id=node,.action=action,.value=value},
+	},1);
+}
+
 /* What the output would do with a call to method. */
 static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view args,gui_window_answer*answer){
 	int64_t x,y,width,height;
@@ -258,6 +296,7 @@ static int window_fake_handle(window_fake*fake,const char*method,ipcbus_view arg
 		fake->info.border_width=(uint32_t)width,fake->info.border_argb=(uint32_t)x;
 		return 0;
 	}
+	if(!strcmp(method,"AccessibilitySet"))return window_fake_accessibility_set(fake,args,answer);
 	errno=ENOTSUP;
 	return -1;
 }

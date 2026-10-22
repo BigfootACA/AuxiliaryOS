@@ -1,20 +1,15 @@
 /* SPDX-License-Identifier: LGPL-3.0-or-later */
 
 #include"calculator-private.h"
+#include<gui/lvgl-app-host.h>
+#include<gui/shell-prefs.h>
 #include<errno.h>
 #include<getopt.h>
-#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 
-static calculator_app calculator_main_app;
-static volatile int calculator_stopping;
-
-static void calculator_signal(int signal_number){
-	(void)signal_number;
-	calculator_stopping=1;
-}
+static calculator_ui calculator_main;
 
 static void calculator_usage(const char*name){
 	printf(
@@ -38,9 +33,34 @@ static int calculator_parse_unsigned(const char*text,unsigned maximum,unsigned*r
 	return 0;
 }
 
-static int calculator_parse_options(
-	int argc,char**argv,calculator_config*config,bool*once
+/* The limits and margins are lengths at SHELL_PREFS_DPI_DEFAULT, scaled to dpi. */
+static void calculator_choose_size(
+	const gui_window_caps*caps,shell_prefs*prefs,uint32_t dpi,
+	uint32_t*width,uint32_t*height,int64_t*x,int64_t*y
 ){
+	uint32_t status_h=0,nav_h=0,work_w,work_h;
+	uint32_t margin=shell_prefs_scale(24U,dpi),gap=shell_prefs_scale(16U,dpi);
+	uint32_t wide=shell_prefs_scale(40U,dpi);
+	shell_prefs_safe_area(prefs,caps->width,caps->height,&status_h,&nav_h);
+	work_w=caps->width>margin?caps->width-margin:caps->width;
+	work_h=caps->height>status_h+nav_h+gap?
+		caps->height-status_h-nav_h-gap:caps->height;
+	if(work_w>shell_prefs_scale(400U,dpi))work_w=shell_prefs_scale(400U,dpi);
+	if(work_h>shell_prefs_scale(600U,dpi))work_h=shell_prefs_scale(600U,dpi);
+	if(work_w<shell_prefs_scale(240U,dpi))work_w=caps->width>wide?caps->width-wide:caps->width;
+	if(work_h<shell_prefs_scale(320U,dpi))work_h=caps->height>status_h+nav_h?
+		caps->height-status_h-nav_h:caps->height;
+	*width=work_w;
+	*height=work_h;
+	*x=(int64_t)((caps->width-work_w)/2U);
+	/* Centred in the room between the status and navigation areas, not pinned under the top one. */
+	{
+		uint32_t room=caps->height>status_h+nav_h?caps->height-status_h-nav_h:caps->height;
+		*y=(int64_t)status_h+(room>work_h?(int64_t)(room-work_h)/2:(int64_t)shell_prefs_scale(8U,dpi));
+	}
+}
+
+int main(int argc,char**argv){
 	enum{CALCULATOR_OPT_ONCE=256};
 	static const struct option options[]={
 		{"display",required_argument,NULL,'d'},
@@ -48,43 +68,43 @@ static int calculator_parse_options(
 		{"help",no_argument,NULL,'h'},
 		{NULL,0,NULL,0},
 	};
-	int option;
+	struct aux_lv_app_host host={
+		.width=360,.height=480,.title="Calculator",
+		.build=calculator_ui_build,
+		.event=calculator_ui_event,
+		.opaque=&calculator_main,
+	};
+	int option,rc;
+	gui_window_caps caps;
+	shell_prefs prefs;
 	while((option=getopt_long(argc,argv,"d:h",options,NULL))!=-1)switch(option){
 	case 'd':
-		if(calculator_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&config->output)<0)return -1;
+		if(calculator_parse_unsigned(optarg,WINDOW_OUTPUT_INDEX_MAX,&host.output)<0){
+			calculator_usage(argv[0]);
+			return 2;
+		}
 		break;
-	case CALCULATOR_OPT_ONCE:*once=true;break;
-	case 'h':calculator_usage(argv[0]);return 1;
-	default:return -1;
+	case CALCULATOR_OPT_ONCE:host.once=true;break;
+	case 'h':calculator_usage(argv[0]);return 0;
+	default:calculator_usage(argv[0]);return 2;
 	}
-	return optind==argc?0:-1;
-}
-
-int main(int argc,char**argv){
-	calculator_config config={0};
-	bool once=false;
-	int parsed,result=1,saved=0;
-	parsed=calculator_parse_options(argc,argv,&config,&once);
-	if(parsed>0)return 0;
-	if(parsed<0){calculator_usage(argv[0]);return 2;}
-	if(signal(SIGINT,calculator_signal)==SIG_ERR||signal(SIGTERM,calculator_signal)==SIG_ERR){
-		fprintf(stderr,"calculator: signal: %s\n",strerror(errno));
+	if(optind!=argc){calculator_usage(argv[0]);return 2;}
+	calculator_ui_init(&calculator_main);
+	shell_prefs_init(&prefs);
+	(void)shell_prefs_load(&prefs,NULL);
+	host.dpi=prefs.dpi;
+	{
+		uint32_t dpi=aux_lv_app_output_dpi(host.output,host.dpi,&caps);
+		if(caps.width&&caps.height)
+			calculator_choose_size(&caps,&prefs,dpi,&host.width,&host.height,&host.x,&host.y);
+	}
+	rc=aux_lv_app_run(&host);
+	if(rc<0){
+		int saved=errno;
+		calculator_ui_destroy(&calculator_main);
+		fprintf(stderr,"calculator: %s\n",strerror(saved));
 		return 1;
 	}
-	if(calculator_app_init(&calculator_main_app,&config)<0||
-		calculator_app_open(&calculator_main_app)<0){
-		fprintf(stderr,"calculator: %s\n",strerror(errno));
-		return 1;
-	}
-	if(once)result=0;
-	else while(calculator_main_app.running){
-		if(calculator_stopping){calculator_main_app.running=false;break;}
-		parsed=calculator_app_step(&calculator_main_app,-1);
-		if(parsed<0){saved=errno;break;}
-		if(!parsed)break;
-	}
-	if(!once&&!saved)result=0;
-	if(calculator_app_destroy(&calculator_main_app)<0&&!saved)saved=errno,result=1;
-	if(saved)fprintf(stderr,"calculator: %s\n",strerror(saved));
-	return result;
+	calculator_ui_destroy(&calculator_main);
+	return rc;
 }
