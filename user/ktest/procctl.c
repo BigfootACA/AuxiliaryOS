@@ -495,6 +495,17 @@ static int prlimit_privileged(void){
 	return WIFEXITED(status)&&!WEXITSTATUS(status)?0:3;
 }
 
+// root setting its effective ids aside keeps its saved ones, and takes root back
+static int effective_aside(void){
+	uid_t r,e,s;
+	gid_t rg,eg,sg;
+	if(setegid(1000)||seteuid(1000))return 1;
+	if(getresuid(&r,&e,&s)||r!=0||e!=1000||s!=0)return 2;
+	if(getresgid(&rg,&eg,&sg)||rg!=0||eg!=1000||sg!=0)return 3;
+	if(seteuid(0)||setegid(0)||geteuid()||getegid())return 4;
+	return 0;
+}
+
 static void report(int r,const char*what){
 	if(r)printf("  %s: failed at %d\n",what,r);
 	check(!r,what);
@@ -524,4 +535,5 @@ void test_procctl(void){
 	report(in_child(pdeath_dropped),"a process that changes who it is forgets its parent death signal");
 	report(in_child(pdeath_many),"every child of many hears of its parent ending");
 	report(in_child(prlimit_privileged),"a process made root by its saved id is not another user's to limit");
+	report(in_child(effective_aside),"seteuid and setegid leave the saved ids, so root comes back");
 }

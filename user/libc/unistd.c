@@ -327,8 +327,9 @@ int setuid(uid_t uid){ return (int)sysret(syscall(SYS_setuid,(uintn_t)uid)); }
 int setgid(gid_t gid){ return (int)sysret(syscall(SYS_setgid,(uintn_t)gid)); }
 int setreuid(uid_t r,uid_t e){ return (int)sysret(syscall(SYS_setreuid,(uintn_t)r,(uintn_t)e)); }
 int setregid(gid_t r,gid_t e){ return (int)sysret(syscall(SYS_setregid,(uintn_t)r,(uintn_t)e)); }
-int seteuid(uid_t e){ return setreuid((uid_t)-1,e); }
-int setegid(gid_t e){ return setregid((gid_t)-1,e); }
+// the effective id alone: setreuid would set the saved one to it too, and the old one could not be taken back
+int seteuid(uid_t e){ return setresuid((uid_t)-1,e,(uid_t)-1); }
+int setegid(gid_t e){ return setresgid((gid_t)-1,e,(gid_t)-1); }
 int setresuid(uid_t r,uid_t e,uid_t s){ return (int)sysret(syscall(SYS_setresuid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
 int setresgid(gid_t r,gid_t e,gid_t s){ return (int)sysret(syscall(SYS_setresgid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
 int getresuid(uid_t*r,uid_t*e,uid_t*s){ return (int)sysret(syscall(SYS_getresuid,(uintn_t)r,(uintn_t)e,(uintn_t)s)); }
