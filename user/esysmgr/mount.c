@@ -16,11 +16,14 @@
  * running as soon as it is started and gone as soon as it is stopped.
  */
 #include<errno.h>
+#include<signal.h>
 #include<stdio.h>
 #include<stdlib.h>
 #include<string.h>
 #include<strings.h>
+#include<unistd.h>
 #include<sys/mount.h>
+#include<sys/wait.h>
 #include<ipcbus-value.h>
 #include"esysmgr.h"
 
@@ -36,6 +39,14 @@ typedef struct mnt{
 	unsigned long flags;
 	// mounted by it and not let go, as one that was busy when it stopped
 	bool left;
+	/*
+	 * The child mounting or unmounting it, 0 for none: never done in init
+	 * itself, where a file system that does not answer, over a network,
+	 * would hold the whole manager still. A stop asked for while it mounts
+	 * is done once it has.
+	 */
+	pid_t helper;
+	bool unmounting,stop_due;
 }mnt;
 
 #define MNT(u) ((mnt*)(u)->data)
@@ -209,6 +220,73 @@ static int mount_parse(unit*u,const cfg*c,char*error,size_t len){
 
 /* ---------------------------------------------------------------- the ops */
 
+static void helper_done(void*ctx,pid_t pid,int status);
+
+// a child doing what call does, which it ends with as an errno, 0 for done; 0 or why it could not start
+static int run_helper(unit*u,bool unmounting){
+	mnt*m=MNT(u);
+	pid_t pid=fork();
+	if(pid<0)return errno;
+	if(!pid){
+		int r=0;
+		// a bind takes no type, but the call wants one there; the unmount takes no flags but none
+		if(unmounting?umount2(m->target,0)<0:mount(m->source,m->target,m->fstype?:"none",m->flags,m->data)<0)r=errno;
+		_exit(r&0xff);
+	}
+	m->helper=pid;
+	m->unmounting=unmounting;
+	child_watch(pid,helper_done,u);
+	return 0;
+}
+
+static void unmount_done(unit*u,int r){
+	mnt*m=MNT(u);
+	char reason[256];
+	// not a mount point any more: gone already, by someone else
+	if(!r||r==EINVAL||r==ENOENT){
+		unit_set_stopped(u,RES_SUCCESS,NULL);
+		return;
+	}
+	snprintf(reason,sizeof(reason),"cannot unmount %s: %s",m->target,strerror(r));
+	m->left=true;
+	unit_set_stopped(u,RES_FAILED,reason);
+}
+
+static void mount_done(unit*u,int r){
+	mnt*m=MNT(u);
+	if(r){
+		// which of what it asked for the kernel does not do, it does not say
+		const char*why=r==EOPNOTSUPP?"the kernel does not do some of its options":strerror(r);
+		char reason[640];
+		if(m->data)snprintf(reason,sizeof(reason),"mounting %s on %s with %s: %s",m->source,m->target,m->data,why);
+		else snprintf(reason,sizeof(reason),"mounting %s on %s: %s",m->source,m->target,why);
+		unit_set_stopped(u,RES_FAILED,reason);
+		return;
+	}
+	mgr_log(LOG_DEBUG,"%s: mounted %s on %s",u->name,m->source,m->target);
+	if(m->stop_due){
+		// stopped while it mounted: unmounted now it has
+		m->stop_due=false;
+		if((r=run_helper(u,true)))unmount_done(u,r);
+		return;
+	}
+	unit_set_active(u,STAT_RUNNING);
+}
+
+static void helper_done(void*ctx,pid_t pid,int status){
+	unit*u=ctx;
+	mnt*m=MNT(u);
+	// killed, as a stop does to one that hangs: it did not get done
+	int r=WIFEXITED(status)?WEXITSTATUS(status):EINTR;
+	(void)pid;
+	m->helper=0;
+	if(m->unmounting)unmount_done(u,r);
+	else if(r&&m->stop_due){
+		m->stop_due=false;
+		unit_set_stopped(u,RES_SUCCESS,NULL);
+	}else mount_done(u,r);
+}
+
 static int mount_start(unit*u){
 	mnt*m=MNT(u);
 	char source[512],fstype[64];
@@ -230,39 +308,32 @@ static int mount_start(unit*u){
 		return 0;
 	}
 	m->left=false;
+	m->stop_due=false;
 	if((r=mkdir_p(m->target,0755))){
 		unit_set_reason(u,"cannot make %s: %s",m->target,strerror(r));
 		return r;
 	}
-	// a bind takes no type, but the call wants one there
-	if(mount(m->source,m->target,m->fstype?:"none",m->flags,m->data)<0){
-		// which of what it asked for the kernel does not do, it does not say
-		const char*why=(r=errno)==EOPNOTSUPP?"the kernel does not do some of its options":strerror(r);
-		if(m->data)unit_set_reason(u,"mounting %s on %s with %s: %s",m->source,m->target,m->data,why);
-		else unit_set_reason(u,"mounting %s on %s: %s",m->source,m->target,why);
-		return r;
-	}
-	mgr_log(LOG_DEBUG,"%s: mounted %s on %s",u->name,m->source,m->target);
-	unit_set_active(u,STAT_RUNNING);
-	return 0;
+	// running once the helper says it is mounted
+	if((r=run_helper(u,false)))unit_set_reason(u,"cannot mount %s: %s",m->target,strerror(r));
+	return r;
 }
 
 static void mount_stop(unit*u){
 	mnt*m=MNT(u);
-	char reason[256];
-	// the kernel takes no flags but none
-	if(umount2(m->target,0)<0){
-		// not a mount point any more: gone already, by someone else
-		if(errno==EINVAL||errno==ENOENT){
-			unit_set_stopped(u,RES_SUCCESS,NULL);
-			return;
+	int r;
+	if(m->helper){
+		/*
+		 * Still mounting, perhaps stuck there: told to give up, and
+		 * unmounted after should it have got done meanwhile; still
+		 * unmounting, it ends as that does.
+		 */
+		if(!m->unmounting){
+			m->stop_due=true;
+			(void)kill(m->helper,SIGKILL);
 		}
-		snprintf(reason,sizeof(reason),"cannot unmount %s: %s",m->target,strerror(errno));
-		m->left=true;
-		unit_set_stopped(u,RES_FAILED,reason);
 		return;
 	}
-	unit_set_stopped(u,RES_SUCCESS,NULL);
+	if((r=run_helper(u,true)))unmount_done(u,r);
 }
 
 /*
