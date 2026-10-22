@@ -99,6 +99,9 @@ typedef struct timer{
 	int64_t last;
 	// the calendar time it last went off for, -1 for none: a clock set back past it does not bring it again
 	int64_t fired;
+	// the child writing its last time down, 0 for none, and the time to write once it is done, -1 for none
+	pid_t storing;
+	int64_t store_next;
 	// a persistent timer missed a time while it was down
 	bool missed;
 	uint64_t count;
@@ -352,7 +355,7 @@ static int timer_parse(unit*u,const cfg*c,char*error,size_t len){
 	if(!c||c->kind!=CFG_MAP)FAIL("%s: a timer needs a timer: map",u->name);
 	if(!(t=calloc(1,sizeof(*t))))return ENOMEM;
 	u->data=t;
-	t->next=t->last=-1;
+	t->next=t->last=t->fired=t->store_next=-1;
 	for(size_t i=0;i<c->count;i++){
 		const char*key=c->keys[i];
 		const cfg*v=c->items[i];
@@ -424,8 +427,8 @@ static bool load_last(unit*u,int64_t*out){
 	return true;
 }
 
-// written aside and renamed over, so a crash leaves the old time or the new
-static void store_last(unit*u,int64_t when){
+// written aside and renamed over, so a crash leaves the old time or the new; in a child, see store_last
+static void write_last(unit*u,int64_t when){
 	char path[300],tmp[310],text[32];
 	int fd,e;
 	size_t n=(size_t)snprintf(text,sizeof(text),"%lld\n",(long long)when);
@@ -450,6 +453,52 @@ static void store_last(unit*u,int64_t when){
 		mgr_log(LOG_WARN,"%s: cannot put %s in place: %s",u->name,path,strerror(errno));
 		unlink(tmp);
 	}
+}
+
+static void store_last(unit*u,int64_t when);
+
+// the write of a timer's last time is done: the latest asked for meanwhile, if any, goes next
+static void stored(void*ctx,pid_t pid,int status){
+	char*name=ctx;
+	unit*u=unit_find(name);
+	timer*t=u&&u->type==UNIT_TIMER?TMR(u):NULL;
+	(void)status;
+	free(name);
+	if(!t||t->storing!=pid)return;
+	t->storing=0;
+	if(t->store_next>=0){
+		int64_t when=t->store_next;
+		t->store_next=-1;
+		store_last(u,when);
+	}
+}
+
+/*
+ * Kept by a child, as fsync waits on the storage, which slow or busy
+ * would hold up everything the manager does. One write at a time for a
+ * unit, so an older one never lands after a newer: what comes meanwhile
+ * waits, the latest only.
+ */
+static void store_last(unit*u,int64_t when){
+	timer*t=TMR(u);
+	char*name;
+	pid_t pid;
+	if(t->storing){
+		t->store_next=when;
+		return;
+	}
+	if(!(name=strdup(u->name))||(pid=fork())<0){
+		free(name);
+		// no child to do it: done here, rather than not at all
+		write_last(u,when);
+		return;
+	}
+	if(!pid){
+		write_last(u,when);
+		_exit(0);
+	}
+	t->storing=pid;
+	child_watch(pid,stored,name);
 }
 
 /* ---------------------------------------------------------------- running */

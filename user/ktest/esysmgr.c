@@ -240,12 +240,24 @@ static void test_requires(void){
 		"a command that is not there fails, and says why");
 }
 
+static char*read_file(const char*path);
+
 static void test_timer(void){
 	unlink("/run/test-timed");
 	check(!call("Start","test-timer")&&appears("/run/test-timed",3000)&&reaches("test-timed","started",1000),
 		"a timer starts its unit when it fires");
 	call("Stop","test-timer");
 	call("Stop","test-timed");
+	// written down by a child, not by the manager waiting on the storage, and so a moment later
+	unlink("/var/lib/esysmgr/timers/test-persistent");
+	{
+		char*kept=NULL;
+		bool written=!call("Start","test-persistent")&&reaches("test-persistent","running",2000)&&
+			appears("/var/lib/esysmgr/timers/test-persistent",3000)&&(kept=read_file("/var/lib/esysmgr/timers/test-persistent"));
+		check(written&&atoll(kept)>=1577836800LL,"a persistent timer keeps when it began, the clock being set");
+		free(kept);
+	}
+	call("Stop","test-persistent");
 }
 
 static void test_socket(void){

@@ -1,0 +1,7 @@
+name: test-persistent
+type: timer
+description: Yearly, its last time kept across boots
+timer:
+  unit: test-boot-target
+  on-calendar: yearly
+  persistent: true
