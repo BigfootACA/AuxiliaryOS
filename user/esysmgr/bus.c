@@ -401,8 +401,8 @@ static void on_served(int b,int watch,const ipcbus_message*msg,void*ud){
  * Let go once no caller can still wait on the asking: one that is never
  * served, as a method the unit has not got that anyone may call for, would
  * else hold its place for as long as the unit runs, and so, sixty-four of
- * them, turn away every caller after. A caller who comes after asks anew,
- * the kernel asking again once those before it gave up.
+ * them, turn away every caller after. Callers still waiting are failed,
+ * and the one who comes after has the kernel ask anew.
  */
 static void activations_expire(mgr_timer*t){
 	uint64_t now=now_ms(),next=0;
@@ -411,6 +411,12 @@ static void activations_expire(mgr_timer*t){
 		after=list_next(l);
 		if(now-a->asked_ms>=ACTIVATION_KEEP_MS){
 			mgr_log(LOG_INFO,"%s: %s %s was not served in time",a->unit,a->path,a->name);
+			/*
+			 * Failed, not only forgotten: callers coming one after another
+			 * keep the kernel from asking again while any waits, and would
+			 * else wait on what nothing here remembers.
+			 */
+			(void)ipcbus_activation_failed(a->handle,a->path,a->name,ETIMEDOUT);
 			activation_free(a);
 		}else if(!next||a->asked_ms+ACTIVATION_KEEP_MS<next)next=a->asked_ms+ACTIVATION_KEEP_MS;
 	}

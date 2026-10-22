@@ -204,7 +204,12 @@ static noreturn void last_resort(void){
 		struct timespec pause={.tv_sec=1};
 		pid_t shell=fork();
 		if(!shell){
+			sigset_t none;
 			int fd;
+			// loop_init may have blocked them before it failed: ^C reaches what the shell runs
+			sigemptyset(&none);
+			sigprocmask(SIG_SETMASK,&none,NULL);
+			for(int sig=1;sig<32;sig++)if(sig!=SIGKILL&&sig!=SIGSTOP)signal(sig,SIG_DFL);
 			setsid();
 			if((fd=open("/dev/console",O_RDWR|O_NOCTTY))>=0){
 				(void)ioctl(fd,TIOCSCTTY,0);

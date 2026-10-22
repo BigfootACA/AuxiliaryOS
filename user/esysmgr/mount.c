@@ -282,8 +282,16 @@ static void helper_done(void*ctx,pid_t pid,int status){
 	m->helper=0;
 	if(m->unmounting)unmount_done(u,r);
 	else if(r&&m->stop_due){
+		char source[512],fstype[64];
 		m->stop_due=false;
-		unit_set_stopped(u,RES_SUCCESS,NULL);
+		/*
+		 * Killed, the mount may have been done all the same, the kill
+		 * coming between it and the child's end: nothing was there when it
+		 * began, so what is there now is its own, and is unmounted.
+		 */
+		if(mounted_at(m->target,source,sizeof(source),fstype,sizeof(fstype))){
+			if((r=run_helper(u,true)))unmount_done(u,r);
+		}else unit_set_stopped(u,RES_SUCCESS,NULL);
 	}else mount_done(u,r);
 }
 
