@@ -122,7 +122,8 @@ bool cfg_long(const cfg*c,long*out){
 	char*end;
 	if(!s||!*s)return false;
 	errno=0;
-	*out=strtol(s,&end,0);
+	// decimal, as YAML has them: 010 is ten, not eight, and 0x80 no number
+	*out=strtol(s,&end,10);
 	return !errno&&!*end;
 }
 

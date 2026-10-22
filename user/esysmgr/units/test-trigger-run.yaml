@@ -1,0 +1,8 @@
+name: test-trigger-run
+type: service
+description: Ends well at once, leaving who came to test-trigger waiting
+service:
+  mode: once
+  actions:
+    start:
+      command: /bin/true

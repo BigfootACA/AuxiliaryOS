@@ -48,6 +48,8 @@
 #define TIMER_STATE_DIR "/var/lib/esysmgr/timers"
 // a calendar deadline is checked this often, as the clock may be set meanwhile
 #define CLOCK_CHECK 60000
+// the shortest time between goings off of one that repeats
+#define REPEAT_MIN_MS 100
 // 2020-01-01: a wall clock before it was never set, and says nothing of when a timer went off
 #define CLOCK_SET_MIN INT64_C(1577836800)
 
@@ -363,12 +365,15 @@ static int timer_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!cfg_seconds(v,&t->on_boot))FAIL("%s: on-boot-sec is seconds",u->name);
 		}else if(!strcmp(key,"on-startup-sec")){
 			if(!cfg_seconds(v,&t->on_startup))FAIL("%s: on-startup-sec is seconds",u->name);
+		// those that come again and again, at least REPEAT_MIN_MS apart: a unit failing at once is no busy loop
 		}else if(!strcmp(key,"on-unit-active-sec")){
-			if(!cfg_seconds(v,&t->on_unit_active))FAIL("%s: on-unit-active-sec is seconds",u->name);
+			if(!cfg_seconds(v,&t->on_unit_active)||(t->on_unit_active&&t->on_unit_active<REPEAT_MIN_MS))
+				FAIL("%s: on-unit-active-sec is 0 or 0.1 seconds or more",u->name);
 		}else if(!strcmp(key,"on-unit-inactive-sec")){
-			if(!cfg_seconds(v,&t->on_unit_inactive))FAIL("%s: on-unit-inactive-sec is seconds",u->name);
+			if(!cfg_seconds(v,&t->on_unit_inactive)||(t->on_unit_inactive&&t->on_unit_inactive<REPEAT_MIN_MS))
+				FAIL("%s: on-unit-inactive-sec is 0 or 0.1 seconds or more",u->name);
 		}else if(!strcmp(key,"interval-sec")){
-			if(!cfg_seconds(v,&t->interval))FAIL("%s: interval-sec is seconds",u->name);
+			if(!cfg_seconds(v,&t->interval)||(t->interval&&t->interval<REPEAT_MIN_MS))FAIL("%s: interval-sec is 0 or 0.1 seconds or more",u->name);
 		}else if(!strcmp(key,"randomized-delay-sec")){
 			if(!cfg_seconds(v,&t->randomized))FAIL("%s: randomized-delay-sec is seconds",u->name);
 		}else if(!strcmp(key,"timezone")){

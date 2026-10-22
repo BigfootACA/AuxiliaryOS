@@ -39,8 +39,17 @@
 #define LISTEN_MAX 16
 // tcp://*:port is a descriptor for IPv4 and one for IPv6
 #define FDS_MAX (LISTEN_MAX*2)
-// a service that failed is started again from the socket at most this often
+// a service that failed, or did not run, is started again from the socket at most this often
 #define RETRY_MS 1000
+/*
+ * Starts of its service more than TRIGGER_BURST in TRIGGER_INTERVAL_MS,
+ * as systemd's TriggerLimit has it, and the socket fails: a service that
+ * ends well without taking who came, a run-once one or one whose
+ * conditions do not hold, would else be started over and over for as long
+ * as they wait, by anyone who can connect.
+ */
+#define TRIGGER_BURST 20
+#define TRIGGER_INTERVAL_MS 2000
 
 typedef enum listen_type{
 	LISTEN_UNIX,
@@ -87,6 +96,10 @@ struct sock{
 	uint64_t accepted;
 	uint64_t activated;
 	mgr_timer check;
+	// the starts since triggers_from, and that there were too many: it fails from the loop
+	uint64_t triggers_from;
+	unsigned triggers;
+	bool tripped;
 };
 
 #define SOCK(u) ((sock*)(u)->data)
@@ -385,12 +398,21 @@ static void check_fire(mgr_timer*t){
 	unit*u=t->ctx;
 	sock*s=SOCK(u);
 	unit*svc;
-	if(u->status!=STAT_RUNNING||!(svc=service_of(s)))return;
+	if(u->status!=STAT_RUNNING)return;
+	if(s->tripped){
+		s->tripped=false;
+		drop_connection(s);
+		sock_close(s);
+		unit_set_stopped(u,RES_FAILED,"its service was started too often");
+		return;
+	}
+	if(!(svc=service_of(s)))return;
 	// up again: its stop calls back
 	if(!service_idle(svc))return;
 	// what it accepted for a run that never took it
 	drop_connection(s);
-	if(svc->result==RES_FAILED&&now_ms()<s->activated+RETRY_MS){
+	// one that did not run at all, as its conditions said, is no readier for someone coming at once
+	if((svc->result==RES_FAILED||svc->result==RES_SKIPPED)&&now_ms()<s->activated+RETRY_MS){
 		timer_arm(t,s->activated+RETRY_MS);
 		return;
 	}
@@ -431,6 +453,17 @@ static void on_ready(void*ctx,uint32_t events){
 	}
 	disarm(s);
 	s->activated=now_ms();
+	if(s->activated-s->triggers_from>=TRIGGER_INTERVAL_MS){
+		s->triggers_from=s->activated;
+		s->triggers=0;
+	}
+	if(++s->triggers>TRIGGER_BURST){
+		// closed from the loop, not from inside a watch of one of its descriptors
+		mgr_log(LOG_WARN,"%s: %s started %u times in %d ms, giving up",u->name,svc->name,s->triggers-1,TRIGGER_INTERVAL_MS);
+		s->tripped=true;
+		timer_arm(&s->check,s->activated);
+		return;
+	}
 	// should it never get as far as stopping, this looks again
 	timer_arm(&s->check,s->activated+RETRY_MS);
 	mgr_log(LOG_INFO,"%s: starting %s",u->name,svc->name);
@@ -450,6 +483,9 @@ static int sock_start(unit*u){
 	s->check.ctx=u;
 	s->conn=-1;
 	s->accepted=0;
+	s->triggers=0;
+	s->triggers_from=0;
+	s->tripped=false;
 	if(!svc){
 		unit_set_reason(u,"there is no service %s",s->service);
 		return ENOENT;

@@ -14,6 +14,7 @@
 #include<fcntl.h>
 #include<signal.h>
 #include<stdbool.h>
+#include<stddef.h>
 #include<stdint.h>
 #include<stdio.h>
 #include<stdlib.h>
@@ -277,6 +278,20 @@ static void test_listeners(void){
 	call("Stop","test-listen-b");
 	call("Stop","test-listen-c");
 	check(reaches("test-listen-c","stopped",2000),"and they stop");
+}
+
+// a connection nothing takes, its service ending well each time, does not have it started for good
+static void test_trigger_limit(void){
+	struct sockaddr_un addr={.sun_family=AF_UNIX};
+	socklen_t len=(socklen_t)(offsetof(struct sockaddr_un,sun_path)+1+strlen("test-trigger"));
+	int fd;
+	memcpy(addr.sun_path+1,"test-trigger",strlen("test-trigger"));
+	check(!call("Start","test-trigger")&&reaches("test-trigger","running",2000),"a socket whose service takes nobody listens");
+	fd=socket(AF_UNIX,SOCK_STREAM,0);
+	check(fd>=0&&!connect(fd,(struct sockaddr*)&addr,len)&&reaches("test-trigger","stopped",6000)&&field_is("test-trigger","result","failed"),
+		"and fails once it started it too often for one who waits");
+	if(fd>=0)close(fd);
+	call("Stop","test-trigger");
 }
 
 static void test_escape(void){
@@ -749,6 +764,7 @@ void test_esysmgr(void){
 	test_timer();
 	test_socket();
 	test_listeners();
+	test_trigger_limit();
 	test_escape();
 	test_daemon();
 	test_conflicts();

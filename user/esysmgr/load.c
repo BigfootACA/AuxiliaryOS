@@ -263,7 +263,9 @@ static int parse_conditions(unit*u,const cfg*c,loading*ld){
 			!strcmp(key,"char-device")?&u->cond_char_device:
 			!strcmp(key,"directory")?&u->cond_directory:NULL;
 		if(!strcmp(key,"retry")){
-			if(!cfg_seconds(c->items[i],&u->condition_retry))FAIL("%s: conditions retry is not seconds",u->name);
+			// looked at again and again: not so often the manager does nothing else
+			if(!cfg_seconds(c->items[i],&u->condition_retry)||(u->condition_retry&&u->condition_retry<100))
+				FAIL("%s: conditions retry is 0 or 0.1 seconds or more",u->name);
 			continue;
 		}
 		if(!slot)FAIL("%s: condition %s is not one there is",u->name,key);

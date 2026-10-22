@@ -1,0 +1,6 @@
+name: test-trigger
+type: socket
+description: Starts test-trigger-run, which takes nobody, until it has done so too often
+socket:
+  service: test-trigger-run
+  listen: unix://@test-trigger
