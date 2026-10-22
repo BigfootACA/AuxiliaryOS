@@ -6,6 +6,9 @@
  * covers the simple PIO-free path used by QEMU lsi53c810/lsi53c895a devices;
  * disconnect/reselect, tagged queues, negotiation and scatter-gather are not
  * represented by the small SCSI host API and are rejected or left disabled.
+ * QEMU's targets disconnect from any command they cannot finish at once, a
+ * disk read among them, so there only the commands answered at once (those
+ * of a scan) succeed; the rest end in a phase mismatch and an error.
  */
 
 #define TAG "sym53c8xx"
@@ -97,7 +100,8 @@ static int sym_wait_script(sym_host*host){
 		uint8_t dstat=sym_read8(host,SYM_REG_DSTAT);
 		uint16_t sist=sym_read16(host,SYM_REG_SIST);
 		if(dstat&(SYM_DSTAT_SIR|SYM_DSTAT_BF|SYM_DSTAT_ABRT|SYM_DSTAT_IID)){
-			if(dstat&SYM_DSTAT_SIR)return sym_read8(host,SYM_REG_DSPS)==SYM_SCRIPT_SELECT_FAIL?ENODEV:0;
+			// ENXIO: no target answered, and the script stopped where it should, leaving the chip idle
+			if(dstat&SYM_DSTAT_SIR)return sym_read8(host,SYM_REG_DSPS)==SYM_SCRIPT_SELECT_FAIL?ENXIO:0;
 			return EIO;
 		}
 		if(sist&(SYM_SIST_STO|SYM_SIST_UDC))return ENODEV;
@@ -132,7 +136,7 @@ static int sym_build_script(sym_host*host,scsi_command*command,dma_addr_t data_d
 	host->script->status=0xffU,host->script->message=0xffU;
 	/* Selection timeout lands at the failure interrupt below the main path. */
 	sym_script_word(host,word++,SYM_SCR_SEL_ABS_ATN|SYM_SCR_ID(command->device->target));
-	sym_script_word(host,word++,(uint32_t)(base+16U*4U));
+	sym_script_word(host,word++,(uint32_t)(base+SYM_SCRIPT_FAIL_WORD*4U));
 	sym_script_word(host,word++,SYM_SCR_MOVE_ABS(1)|SYM_SCR_MSG_OUT);
 	sym_script_word(host,word++,(uint32_t)identify);
 	sym_script_word(host,word++,SYM_SCR_MOVE_ABS(command->cdb_len)|SYM_SCR_COMMAND);
@@ -146,24 +150,24 @@ static int sym_build_script(sym_host*host,scsi_command*command,dma_addr_t data_d
 	sym_script_word(host,word++,(uint32_t)status);
 	sym_script_word(host,word++,SYM_SCR_MOVE_ABS(1)|SYM_SCR_MSG_IN);
 	sym_script_word(host,word++,(uint32_t)message);
+	/* The target leaves the bus once the message is acknowledged: the chip
+	 * is idle again with the target's state kept, so no reset follows. */
+	sym_script_word(host,word++,SYM_SCR_CLR_ACK);
+	sym_script_word(host,word++,0);
+	sym_script_word(host,word++,SYM_SCR_WAIT_DISC);
+	sym_script_word(host,word++,0);
 	sym_script_word(host,word++,SYM_SCR_INT);
 	sym_script_word(host,word++,SYM_SCRIPT_DONE);
-	{
+	while(word<SYM_SCRIPT_FAIL_WORD){
 		unsigned loop=word;
 		sym_script_word(host,loop,SYM_SCR_JUMP);
 		sym_script_word(host,loop+1U,(uint32_t)(base+loop*4U));
 		word=loop+2U;
 	}
-	while(word<16U){
-		unsigned loop=word;
-		sym_script_word(host,loop,SYM_SCR_JUMP);
-		sym_script_word(host,loop+1U,(uint32_t)(base+loop*4U));
-		word=loop+2U;
-	}
-	sym_script_word(host,16U,SYM_SCR_INT);
-	sym_script_word(host,17U,SYM_SCRIPT_SELECT_FAIL);
-	sym_script_word(host,18U,SYM_SCR_JUMP);
-	sym_script_word(host,19U,(uint32_t)(base+18U*4U));
+	sym_script_word(host,SYM_SCRIPT_FAIL_WORD,SYM_SCR_INT);
+	sym_script_word(host,SYM_SCRIPT_FAIL_WORD+1U,SYM_SCRIPT_SELECT_FAIL);
+	sym_script_word(host,SYM_SCRIPT_FAIL_WORD+2U,SYM_SCR_JUMP);
+	sym_script_word(host,SYM_SCRIPT_FAIL_WORD+3U,(uint32_t)(base+(SYM_SCRIPT_FAIL_WORD+2U)*4U));
 	return 0;
 }
 
@@ -207,11 +211,18 @@ static int sym_queuecommand(scsi_command*command){
 		if(command->data_len&&command->direction==SCSI_DATA_FROM_DEVICE)
 			dma_sync_single_for_cpu(host->dma_dev,data_dma,command->data_len,direction);
 		command->resid=0;
+		command->status=host->script->status;
 		result=sym_status_error(host->script->status);
 		if(!result&&host->script->message!=0x00U)result=EPROTO;
 		r=result;
-	}else command->resid=command->data_len;
-	sym_abort(host);
+	}else{
+		command->resid=command->data_len;
+		/* A reset of the chip resets the targets too, each of which then
+		 * fails its next command with a unit attention; only a script that
+		 * did not finish needs one. */
+		if(r==ENXIO)r=ENODEV;
+		else sym_abort(host);
+	}
 unmap:
 	if(command->data_len)dma_unmap_single(host->dma_dev,data_dma,command->data_len,direction);
 done:
@@ -263,7 +274,8 @@ static int sym_probe(pci_dev*pdev,const struct pci_device_id*id){
 	mutex_init(&sym->command_lock,"sym53c8xx-command");
 	if((r=sym_reset(sym))!=0)goto fail_script;
 	if(unlikely(!(host=scsi_host_alloc(&sym_template,0)))){r=ENOMEM;goto fail_script;}
-	host->hostdata=sym,host->max_id=8,host->max_lun=SCSI_MAX_LUNS,host->max_sectors=32;
+	// the IDENTIFY message carries three bits of LUN
+	host->hostdata=sym,host->max_id=8,host->max_lun=8,host->max_sectors=32;
 	sym_set_online(sym,true);
 	if((r=scsi_add_host(host,pci_dma_device(pdev)))!=0)goto fail_host;
 	pci_set_master(pdev),pci_set_drvdata(pdev,host);

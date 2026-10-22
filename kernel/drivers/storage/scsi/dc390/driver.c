@@ -187,6 +187,7 @@ static int dc390_finish_status(dc390_host*host,scsi_command*command){
 	uint8_t message=dc390_read8(host,DC390_SCSI_FIFO);
 	(void)message;
 	command->sense_len=0;
+	command->status=status;
 	dc390_write16(host,DC390_SCSI_CONTROL,DC390_DO_DATA_LATCH|DC390_DO_HW_RESELECT);
 	dc390_write8(host,DC390_SCSI_COMMAND,DC390_MESSAGE_ACCEPT);
 	if(status==0)return 0;

@@ -109,7 +109,7 @@ static int esp_transfer(
 	return 0;
 }
 
-static int esp_finish_status(esp_pio_host*h,int*result){
+static int esp_finish_status(esp_pio_host*h,scsi_command*command,int*result){
 	uint8_t status,interrupt,scsi_status,message=0xffU;
 	size_t count=0;
 	int r;
@@ -126,6 +126,7 @@ static int esp_finish_status(esp_pio_host*h,int*result){
 	if(r)return r;
 	if(interrupt&(ESP_INTR_SR|ESP_INTR_IC)||!(interrupt&ESP_INTR_DC))RET(EIO);
 	if(message!=ESP_MSG_COMMAND_COMPLETE)RET(EPROTO);
+	command->status=scsi_status;
 	if(result)*result=scsi_status?EIO:0;
 	return scsi_status?EIO:0;
 }
@@ -182,7 +183,7 @@ int esp_pio_queuecommand(scsi_command*command){
 			continue;
 		}
 		if(phase==ESP_PHASE_STATUS){
-			r=esp_finish_status(h,&result);
+			r=esp_finish_status(h,command,&result);
 			if(!r)r=result;
 			goto done;
 		}

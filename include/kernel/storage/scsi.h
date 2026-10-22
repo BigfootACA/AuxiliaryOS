@@ -21,6 +21,7 @@ extern "C"{
 
 #define SCSI_MAX_CDB_SIZE 16
 #define SCSI_SENSE_SIZE 32
+#define SCSI_FIXED_SENSE_SIZE 18
 #define SCSI_DISK_MAJOR 8
 #define SCSI_MAX_TARGETS 256
 #define SCSI_MAX_LUNS 32
@@ -45,6 +46,11 @@ extern "C"{
 #define SCSI_SAI_READ_CAPACITY_16   0x10
 
 #define SCSI_RW_FUA BIT(3)
+
+#define SCSI_STATUS_GOOD                 0x00U
+#define SCSI_STATUS_CHECK_CONDITION      0x02U
+#define SCSI_STATUS_BUSY                 0x08U
+#define SCSI_STATUS_RESERVATION_CONFLICT 0x18U
 
 #define SCSI_TYPE_DISK 0x00
 #define SCSI_TYPE_TAPE 0x01
@@ -72,6 +78,8 @@ struct scsi_command{
 	scsi_data_direction direction;
 	uint8_t sense[SCSI_SENSE_SIZE];
 	size_t sense_len;
+	// the target's status byte, set by a host without autosense: CHECK CONDITION then has the core ask for the sense
+	uint8_t status;
 	int result;
 	const blk_crypto_key*crypt_key;
 	blk_crypto_keyslot*crypt_keyslot;

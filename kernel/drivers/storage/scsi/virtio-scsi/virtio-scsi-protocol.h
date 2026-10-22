@@ -49,11 +49,6 @@
 #define VIRTIO_SCSI_EVT_RESET_RESCAN  1U
 #define VIRTIO_SCSI_EVT_RESET_REMOVED 2U
 
-#define SCSI_STATUS_GOOD                 0x00U
-#define SCSI_STATUS_CHECK_CONDITION      0x02U
-#define SCSI_STATUS_BUSY                 0x08U
-#define SCSI_STATUS_RESERVATION_CONFLICT 0x18U
-
 typedef struct virtio_scsi_cmd_request{
 	uint8_t lun[8];
 	uint64_t tag;

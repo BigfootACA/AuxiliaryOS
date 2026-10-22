@@ -230,6 +230,26 @@ void scsi_device_put(scsi_device*d){
 	spinlock_unlock(&d->ref_lock);
 }
 
+/*
+ * A host without autosense leaves a CHECK CONDITION with no sense, and the
+ * target holds it until asked: ask now, with the host lock still held so no
+ * other command can clear it first.  The command keeps its own error.  The
+ * 18 bytes of fixed format sense are asked for, all a target gives unasked
+ * for more, since such hosts cannot end a transfer short.
+ */
+static void scsi_request_sense_locked(scsi_command*cmd){
+	scsi_command request={0};
+	request.device=cmd->device,request.cdb_len=6;
+	request.cdb[0]=SCSI_OP_REQUEST_SENSE,request.cdb[4]=SCSI_FIXED_SENSE_SIZE;
+	request.data=cmd->sense,request.data_len=SCSI_FIXED_SENSE_SIZE;
+	request.direction=SCSI_DATA_FROM_DEVICE,request.resid=request.data_len;
+	if(cmd->device->host->template->queuecommand(&request)||request.result||request.status!=SCSI_STATUS_GOOD){
+		memzero(cmd->sense,sizeof(cmd->sense));
+		return;
+	}
+	cmd->sense_len=request.data_len-MIN(request.resid,request.data_len);
+}
+
 int scsi_execute_crypt(
 	scsi_device*d,const void*cdb,unsigned cdb_len,scsi_data_direction dir,
 	void*data,size_t data_len,uint8_t*sense,const bio_crypt_ctx*crypt_ctx,
@@ -263,6 +283,8 @@ int scsi_execute_crypt(
 	if(unlikely((r=mutex_lock(&d->host->lock))!=0))return r;
 	if(unlikely(!d->host->online))r=ENODEV;
 	else r=d->host->template->queuecommand(&cmd);
+	if(!r&&cmd.status==SCSI_STATUS_CHECK_CONDITION&&!cmd.sense_len&&cmd.cdb[0]!=SCSI_OP_REQUEST_SENSE)
+		scsi_request_sense_locked(&cmd);
 	mutex_unlock(&d->host->lock);
 	if(!r)r=cmd.result;
 	if(!r&&cmd.resid)r=EIO;

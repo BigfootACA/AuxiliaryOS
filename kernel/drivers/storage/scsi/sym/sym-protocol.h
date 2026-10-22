@@ -59,6 +59,8 @@
 #define SYM_SCR_MSG_IN   0x07000000U
 #define SYM_SCR_MOVE_ABS(length) (0x08000000U|((uint32_t)(length)&0x00ffffffU))
 #define SYM_SCR_SEL_ABS_ATN       0x41000000U
+#define SYM_SCR_WAIT_DISC         0x48000000U
+#define SYM_SCR_CLR_ACK           0x60000040U
 #define SYM_SCR_JUMP              0x80080000U
 #define SYM_SCR_INT               0x98080000U
 #define SYM_SCR_ID(id)            ((uint32_t)(id)<<16U)
@@ -66,6 +68,8 @@
 #define SYM_SCRIPT_DONE        0x01U
 #define SYM_SCRIPT_SELECT_FAIL 0x02U
 #define SYM_SCRIPT_WORDS       24U
+// where the main path ends and the selection failure path begins
+#define SYM_SCRIPT_FAIL_WORD   20U
 #define SYM_SCRIPT_MOVE_MAX    0x00ffffffU
 #define SYM_SCRIPT_TIMEOUT_MS  5000U
 #define SYM_SCSI_ID            7U
