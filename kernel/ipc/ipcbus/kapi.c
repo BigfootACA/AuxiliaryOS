@@ -21,15 +21,22 @@ int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len){
 }
 
 int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len){
+	return ipcbus_kchannel_send_files(ch,bus,data,len,NULL,0);
+}
+
+int ipcbus_kchannel_send_files(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len,file*const*files,size_t nfiles){
+	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
 	ipcbus_msg msg={
 		.type=IPCBUS_MSG_EVENT,
 		.data={.kptr=data,.len=len},
+		.files=files,
+		.nfiles=(uint16_t)nfiles,
 		.to=bus,
 	};
 	int r;
-	if(!ch||(len&&!data))return EINVAL;
-	// kernel code is trusted with no descriptors, not with the format
-	if((r=ipcbus_value_check(data,len,NULL)))return r;
+	if(!ch||(len&&!data)||(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
+	// kernel code is trusted with its descriptors, not with the format
+	if((r=ipcbus_value_check(data,len,&info)))return r;
 	return ipcbus_channel_send(ch,&msg);
 }
 
@@ -183,10 +190,14 @@ ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call){
  * the answer in its pool, as from any other method; a kernel caller gets
  * EMSGSIZE and the size it would have needed.
  */
-static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t flags);
+static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t flags,file*const*files,size_t nfiles);
 
 int ipcbus_kcall_reply(ipcbus_kcall*call,const void*buf,size_t len){
-	return kcall_answer(call,buf,len,0);
+	return kcall_answer(call,buf,len,0,NULL,0);
+}
+
+int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*buf,size_t len,file*const*files,size_t nfiles){
+	return kcall_answer(call,buf,len,0,files,nfiles);
 }
 
 int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message){
@@ -204,16 +215,79 @@ int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*messag
 		ipcbus_write_string(&w,message);
 	}
 	ipcbus_write_map_end(&w);
-	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=kcall_answer(call,data,len,IPCBUS_MSGF_ERROR);
+	if(!(r=ipcbus_writer_finish(&w,&data,&len)))r=kcall_answer(call,data,len,IPCBUS_MSGF_ERROR,NULL,0);
 	ipcbus_writer_fini(&w);
 	return r;
 }
 
-static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t flags){
+/*
+ * A short answer to a user caller, straight into its buffer: with
+ * descriptors, from a copy whose SHM values are made the caller's windows.
+ */
+static int kcall_answer_inline(ipcbus_kcall*call,const void*buf,size_t len,file*const*files,uint16_t nfiles){
+	uint8_t*copy=NULL;
+	int r;
+	if(nfiles){
+		if(!(copy=malloc(len)))return ENOMEM;
+		memcpy(copy,buf,len);
+		if((r=ipcbus_prepare(copy,len,files,nfiles,call->reply_files))){
+			free(copy);
+			return r;
+		}
+		call->reply_nfiles=nfiles;
+		buf=copy;
+	}
+	if(len&&(r=mm_copy_to_user(call->mm,call->ureply,buf,len))){
+		ipcbus_files_put(call->reply_files,call->reply_nfiles);
+		call->reply_nfiles=0;
+		// the caller's buffer took none of it, which the caller is told, as a bus method's is
+		call->reply_error=r;
+	}
+	free(copy);
+	return r;
+}
+
+/*
+ * An answer in the caller's pool. Its descriptors go with the REPLY of an
+ * asynchronous call, and back with the call itself for a synchronous one.
+ */
+static int kcall_answer_spill(ipcbus_kcall*call,const void*buf,size_t len,uint16_t flags,file*const*files,uint16_t nfiles){
+	ipcbus_conn*caller=call->caller;
+	file*prepared[IPCBUS_MAX_FDS];
+	ipcbus_msg msg={
+		.type=IPCBUS_MSG_REPLY,
+		.flags=flags,
+		.cookie=call->cookie,
+		.data={.kptr=buf,.len=len},
+		.nfiles=call->to_pool?nfiles:0,
+	};
+	int r;
+	// EMSGSIZE when the pool could never hold it, ENOBUFS while it is full
+	if((r=ipcbus_conn_spill(caller,&msg,buf,&call->spill))){
+		call->reply_error=r;
+		return r;
+	}
+	if(!nfiles)return 0;
+	if(!(r=ipcbus_prepare(ipcbus_conn_payload(caller,call->spill),len,files,nfiles,call->to_pool?prepared:call->reply_files))){
+		if(!call->to_pool){
+			call->reply_nfiles=nfiles;
+			return 0;
+		}
+		if((r=ipcbus_conn_attach(caller,call->spill,prepared,nfiles)))call->reply_error=r;
+		ipcbus_files_put(prepared,nfiles);
+		if(!r)return 0;
+	}
+	ipcbus_conn_drop(caller,call->spill);
+	call->spill=NULL;
+	return r;
+}
+
+static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t flags,file*const*files,size_t nfiles){
+	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
 	int r=0;
 	if(call->replied)return EALREADY;
-	if(len&&!buf)return EINVAL;
-	if((r=ipcbus_value_check(buf,len,NULL)))return r;
+	if((len&&!buf)||(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
+	if((r=ipcbus_value_check(buf,len,&info)))return r;
 	if(call->about){
 		ipcbus_msg msg={.type=IPCBUS_MSG_REPLY,.flags=flags,.data={.len=len}};
 		ipcbus_monitor(call->about,&msg,buf);
@@ -226,24 +300,11 @@ static int kcall_answer(ipcbus_kcall*call,const void*buf,size_t len,uint16_t fla
 		return 0;
 	}
 	if(len<=call->cap&&!call->to_pool){
+		// a kernel caller has no table to take descriptors into
 		if(call->kreply)memcpy(call->kreply,buf,len);
-		else if(len&&(r=mm_copy_to_user(call->mm,call->ureply,buf,len))){
-			// the caller's buffer took none of it, which the caller is told, as a bus method's is
-			call->reply_error=r;
-			return r;
-		}
+		else if((r=kcall_answer_inline(call,buf,len,files,(uint16_t)nfiles)))return r;
 	}else if(call->caller&&!call->caller->kernel){
-		ipcbus_msg msg={
-			.type=IPCBUS_MSG_REPLY,
-			.flags=flags,
-			.cookie=call->cookie,
-			.data={.kptr=buf,.len=len},
-		};
-		// EMSGSIZE when the pool could never hold it, ENOBUFS while it is full
-		if((r=ipcbus_conn_spill(call->caller,&msg,buf,&call->spill))){
-			call->reply_error=r;
-			return r;
-		}
+		if((r=kcall_answer_spill(call,buf,len,flags,files,(uint16_t)nfiles)))return r;
 	}else return EMSGSIZE;
 	// an answer that went is the answer, whatever one tried before it could not
 	call->reply_error=0;
@@ -413,23 +474,72 @@ ipcbus_view ipcbus_kconn_value(ipcbus_kconn*conn,const struct ipcbus_recv_ent*en
 	return ipcbus_view_root((const uint8_t*)hdr+hdr->payload_off,hdr->payload_len,NULL);
 }
 
+// the file a received message's value of that type names, a reference of the caller's
+static file*kconn_slot(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent,ipcbus_view v,ipcbus_type type){
+	ipcbus_desc*d;
+	uint32_t index;
+	file*fo=NULL;
+	if(!conn||!ent||!v.at||ipcbus_view_type(v)!=type)return NULL;
+	memcpy(&index,v.at+4,sizeof(index));
+	spinlock_lock(&conn->lock);
+	if((d=ipcbus_pool_find_locked(&conn->pool,ent->handle))&&d->off==ent->off&&index<d->nfiles)
+		fo=file_ref(d->files[index]);
+	spinlock_unlock(&conn->lock);
+	return fo;
+}
+
+file*ipcbus_kconn_file(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent,ipcbus_view v){
+	return kconn_slot(conn,ent,v,IPCBUS_TYPE_FD);
+}
+
+int ipcbus_kconn_shm(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent,ipcbus_view v,ipcbus_kshm*out){
+	file*window=kconn_slot(conn,ent,v,IPCBUS_TYPE_SHM);
+	uint64_t offset,size,start;
+	uint32_t tag;
+	file*backing;
+	bool writable;
+	int r;
+	if(!out){
+		if(window)file_unref(window);
+		return EINVAL;
+	}
+	*out=(ipcbus_kshm){0};
+	if(!window)return EINVAL;
+	memcpy(&tag,v.at,sizeof(tag));
+	memcpy(&offset,v.at+8,sizeof(offset));
+	memcpy(&size,v.at+16,sizeof(size));
+	writable=(tag>>8)&IPCBUS_VALUE_WRITE;
+	if(!(r=ipcbus_shm_resolve(window,offset,size,writable,&backing,&start)))
+		*out=(ipcbus_kshm){.file=file_ref(backing),.offset=start,.size=size,.writable=writable};
+	file_unref(window);
+	return r;
+}
+
 int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms){
-	ipcbus_msg msg={.data={.kptr=data,.len=len}};
+	return ipcbus_kconn_call_files(conn,path,name,data,len,NULL,0,reply,cap,reply_len,status,timeout_ms);
+}
+
+int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms){
+	ipcbus_value_check_info info={.nfds=(uint32_t)nfiles};
+	ipcbus_msg msg={.data={.kptr=data,.len=len},.files=files,.nfiles=(uint16_t)nfiles};
 	ipcbus_pending*p;
 	ipcbus_method*m;
 	int r;
-	if((len&&!data)||(cap&&!reply)||!reply_len||!status)return EINVAL;
+	if((len&&!data)||(cap&&!reply)||!reply_len||!status||(nfiles&&!files)||nfiles>IPCBUS_MAX_FDS)return EINVAL;
 	// the answer is checked where it lands
 	if((uintptr_t)reply&7)return EINVAL;
 	if(len>IPCBUS_PAYLOAD_MAX||cap>UINT32_MAX)return EMSGSIZE;
 	*reply_len=0;
 	*status=0;
-	if((r=ipcbus_value_check(data,len,NULL)))return r;
+	if((r=ipcbus_value_check(data,len,&info)))return r;
 	if((r=ipcbus_check_names(path,name))||(r=ipcbus_call_lookup(path,name,NULL,&m)))return r;
 	if(m->fn){
+		// another kernel method takes the very files, as kernel code trusts kernel code
 		ipcbus_kcall kc={
 			.req=data,
 			.req_len=len,
+			.files=files,
+			.nfiles=(uint16_t)nfiles,
 			.kreply=reply,
 			.cap=cap,
 			// its answer stays in reply, but the method may watch the bus

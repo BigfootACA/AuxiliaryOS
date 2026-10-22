@@ -579,8 +579,8 @@ static int send_to_targets(ipcbus_entry*e,const ipcbus_msg*in,send_target*to,siz
 	file*files[IPCBUS_MAX_FDS];
 	ipcbus_msg msg=*in;
 	const void*copy=msg.data.kptr;
-	// a kernel sender's message was checked before it got here
-	bool prepared=copy!=NULL;
+	// a kernel sender's message was checked before it got here, but its descriptors are made here all the same
+	bool prepared=copy!=NULL&&!msg.nfiles;
 	int r=0;
 	// make room in each queue
 	for(size_t i=0;i<n;i++){

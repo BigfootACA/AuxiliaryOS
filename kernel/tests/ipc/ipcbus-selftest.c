@@ -556,6 +556,82 @@ static void test_kcall_files(void){
 	file_unref(mem);
 }
 
+static file*taken_file;
+
+// keeps the descriptor its FD request names, and answers with it, which a kernel caller does not get
+static int take_file(ipcbus_kcall*call,void*priv){
+	ipcbus_view request=ipcbus_kcall_request(call);
+	(void)priv;
+	taken_file=ipcbus_kcall_file(call,request);
+	return ipcbus_kcall_reply_files(call,request.at,ipcbus_view_size(request),call->files,call->nfiles);
+}
+
+/*
+ * Kernel code sends descriptors: an event with an FD and an SHM value, as
+ * a kernel connection receives it, and a call to a kernel method.
+ */
+static void test_kfiles_out(void){
+	file*mem=NULL,*other=NULL,*files[2],*fo;
+	size_t inflight=ipcbus_files_inflight();
+	struct ipcbus_recv_ent ent;
+	ipcbus_kchannel*ch=NULL;
+	ipcbus_kmethod*m=NULL;
+	ipcbus_ksub*sub=NULL;
+	ipcbus_kconn*c=NULL;
+	ipcbus_view root;
+	ipcbus_kshm shm;
+	uint64_t reply[4];
+	size_t len,got=0,reply_len=0;
+	const void*data;
+	int status=0;
+	if(!check(!shmem_file_create("ipcbus-test",3*PAGE_SIZE,FILE_READ|FILE_WRITE,&mem)&&
+		!shmem_file_create("ipcbus-test-fd",PAGE_SIZE,FILE_READ|FILE_WRITE,&other),"make files for kernel code to send"))goto out;
+	shmem_allow_sealing(mem);
+	check(!shmem_add_seals(mem,SHMEM_SEAL_SHRINK),"seal the memfd to send");
+	if(!check(!ipcbus_kchannel_create(PATH,"Files",&ch)&&!ipcbus_kconn_create(0,&c)&&
+		!ipcbus_kconn_subscribe(c,PATH,"Files",1,&sub),"a kernel channel with a kernel subscriber"))goto out;
+	ipcbus_writer_reset(&tw);
+	ipcbus_write_array_begin(&tw);
+	ipcbus_write_fd(&tw,0);
+	ipcbus_write_shm(&tw,1,PAGE_SIZE+100,50,false);
+	ipcbus_write_array_end(&tw);
+	data=finish(&len);
+	files[0]=other;
+	files[1]=mem;
+	check(ipcbus_kchannel_send_files(ch,0,data,len,files,1)==EINVAL,"a value must name every descriptor sent, no more");
+	check(!ipcbus_kchannel_send_files(ch,0,data,len,files,2),"kernel code sends an event with descriptors");
+	while(!ipcbus_kconn_recv(c,NULL,0,&ent,1,1000,&got)&&got&&ent.type!=IPCBUS_MSG_EVENT);
+	if(check(got&&ent.type==IPCBUS_MSG_EVENT,"and a kernel connection receives it")){
+		root=ipcbus_kconn_value(c,&ent);
+		check((fo=ipcbus_kconn_file(c,&ent,ipcbus_view_at(root,0)))==other,"its FD is the file sent");
+		if(fo)file_unref(fo);
+		check(!ipcbus_kconn_file(c,&ent,ipcbus_view_at(root,1)),"its SHM is no FD");
+		check(!ipcbus_kconn_shm(c,&ent,ipcbus_view_at(root,1),&shm)&&shm.file==mem&&shm.offset==PAGE_SIZE+100&&
+			shm.size==50&&!shm.writable,"its SHM comes as a window onto the memory sent");
+		if(shm.file)file_unref(shm.file);
+		check(!ipcbus_kconn_recv(c,&ent.handle,1,NULL,0,0,&got)&&!ipcbus_kconn_file(c,&ent,ipcbus_view_at(root,0)),
+			"a released message's descriptors are gone");
+	}
+	check(ipcbus_files_inflight()==inflight,"and nothing is left in flight");
+	if(check(!ipcbus_kmethod_create(PATH,"Take",take_file,NULL,&m),"create a kernel method that takes a descriptor")){
+		ipcbus_writer_reset(&tw);
+		ipcbus_write_fd(&tw,0);
+		data=finish(&len);
+		taken_file=NULL;
+		check(!ipcbus_kconn_call_files(c,PATH,"Take",data,len,files,1,reply,sizeof(reply),&reply_len,&status,0)&&!status&&
+			taken_file==other,"kernel code calls a kernel method with a descriptor");
+		if(taken_file)file_unref(taken_file);
+		check(ipcbus_files_inflight()==inflight,"and an answer's descriptors a kernel caller cannot take are let go");
+		ipcbus_kmethod_destroy(m);
+	}
+	out:
+	ipcbus_ksub_destroy(sub);
+	ipcbus_kconn_destroy(c);
+	ipcbus_kchannel_destroy(ch);
+	if(other)file_unref(other);
+	if(mem)file_unref(mem);
+}
+
 static unsigned reviews;
 
 // takes even integers as they are, refuses odd ones, and writes 100 for a negative one
@@ -1146,6 +1222,7 @@ static int ipcbus_selftest(void){
 	test_kmethod();
 	test_kwatch();
 	test_kcall_files();
+	test_kfiles_out();
 	test_property();
 	test_orphans_many();
 	test_order();

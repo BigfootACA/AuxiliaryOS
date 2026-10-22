@@ -648,6 +648,9 @@ struct ipcbus_kcall{
 	uint32_t reply_flags;
 	// why the answer could not go into the caller's pool, which the caller is told
 	int reply_error;
+	// what a synchronous answer passes back, prepared, for the call to place in the caller
+	file*reply_files[IPCBUS_MAX_FDS];
+	uint16_t reply_nfiles;
 	// a one way call: an answer goes nowhere
 	bool noreply;
 	// a kernel property's review: the value being written, the request's own bytes

@@ -501,30 +501,86 @@ static int64_t files_in_flight(int bus){
 	return files;
 }
 
+// a new descriptor that reads what was written into p
+static bool reads_back(int fd,int p[2],char c){
+	char got=0;
+	return fd>=0&&fd!=p[0]&&write(p[1],&c,1)==1&&read(fd,&got,1)==1&&got==c;
+}
+
+static int async_fd=-1;
+
+static void on_done_fd(int bus,int async,const ipcbus_message*msg,void*ud){
+	(void)bus;(void)async;(void)ud;
+	async_fd=ipcbus_view_take_fd(msg->value);
+	done=true;
+}
+
 /*
  * Descriptors reach a kernel method as they do one in another process, and
- * are let go once it answers. Ping cannot answer with one, a kernel answer
- * carrying none, which is how this sees it had it.
+ * come back from it the same way: Ping answers with the ones it was sent,
+ * new descriptors of the caller's, in the call's buffer, in the pool, and
+ * with an asynchronous answer; shared memory comes back as a window.
  */
 static void kernel_method_fds(int bus){
+	static uint8_t blob[1000];
 	ipcbus_result res={0};
+	ipcbus_shm_ref ref;
 	ipcbus_value*v;
 	int64_t before;
-	int p[2];
+	uint8_t*mem,*at;
+	int p[2],fd,mfd;
 	if(pipe(p)){
 		check(false,"make a pipe for a kernel method");
 		return;
 	}
 	before=files_in_flight(bus);
 	v=ipcbus_value_fd(p[0]);
-	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&res.status==-EINVAL,
-		"a kernel method is passed a descriptor");
+	fd=-1;
+	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&!res.status&&!res.handle&&
+		reads_back(fd=ipcbus_view_take_fd(res.value),p,'a'),"a kernel method is passed a descriptor and answers with it");
 	ipcbus_result_release(bus,&res);
+	if(fd>=0)close(fd);
 	ipcbus_value_free(v);
-	check(before>=0&&files_in_flight(bus)==before,"and lets it go once it answers");
+	v=map_of("blob",ipcbus_value_blob(blob,sizeof(blob)));
+	ipcbus_value_set(v,"fd",ipcbus_value_fd(p[0]));
+	fd=-1;
+	res=(ipcbus_result){0};
+	check(!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&!res.status&&res.handle&&
+		reads_back(fd=ipcbus_view_take_fd(ipcbus_view_get(res.value,"fd")),p,'b'),
+		"a kernel method's answer in the pool brings its descriptor back with the call");
+	ipcbus_result_release(bus,&res);
+	if(fd>=0)close(fd);
+	ipcbus_value_free(v);
+	v=ipcbus_value_fd(p[0]);
+	done=false;
+	async_fd=-1;
+	check(ipcbus_call_method_async(bus,"/kernel/ipcbus","Ping",v,on_done_fd,NULL)>=0&&poll_until(bus,&done,1000)&&
+		reads_back(async_fd,p,'c'),"an asynchronous answer from a kernel method brings its descriptor");
+	if(async_fd>=0)close(async_fd);
+	ipcbus_value_free(v);
+	// a window past a page, on memory that ends inside its last
+	if((mfd=ipcbus_shm_create("ktest-ping",9216,(void**)&mem))>=0){
+		bool same=true,mapped;
+		for(size_t i=0;i<1024;i++)mem[8192+i]=(uint8_t)(i*5);
+		v=ipcbus_value_shm(mfd,8192+16,1000,false);
+		res=(ipcbus_result){0};
+		mapped=!ipcbus_call_method(bus,"/kernel/ipcbus","Ping",v,&res)&&!res.status&&ipcbus_view_shm(res.value,&ref)&&
+			ref.size==1000&&!ref.writable&&!ipcbus_shm_map(&ref,false,(void**)&at);
+		check(mapped,"shared memory a kernel method answers with is mapped");
+		if(mapped){
+			for(size_t i=0;i<1000;i++)same=same&&at[i]==(uint8_t)((i+16)*5);
+			check(same,"and shows what was written into it");
+			ipcbus_shm_unmap(&ref,at);
+		}
+		ipcbus_result_release(bus,&res);
+		ipcbus_value_free(v);
+		munmap(mem,9216);
+		close(mfd);
+	}else check(false,"make shared memory for a kernel method");
+	check(before>=0&&files_in_flight(bus)==before,"and nothing is left in flight once they are answered");
 	v=ipcbus_value_fd(p[0]);
 	check(ipcbus_call_method_oneway(bus,"/kernel/ipcbus","Ping",v)==0&&files_in_flight(bus)==before,
-		"a one way call to a kernel method lets its descriptor go as well");
+		"a one way call to a kernel method lets its descriptor go");
 	ipcbus_value_free(v);
 	close(p[0]);
 	close(p[1]);

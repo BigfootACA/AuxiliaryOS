@@ -93,6 +93,14 @@ ipcbus_conn*ipcbus_conn_get(ipcbus_conn*conn){
 
 void ipcbus_conn_put(ipcbus_conn*conn){
 	if(!conn||__atomic_sub_fetch(&conn->refs,1,__ATOMIC_ACQ_REL))return;
+	// what a kernel connection was given and never released still holds descriptors
+	for(uint32_t i=0;i<conn->pool.ndesc;i++){
+		ipcbus_desc*d=&conn->pool.desc[i];
+		if(!d->nfiles)continue;
+		ipcbus_files_put(d->files,d->nfiles);
+		ipcbus_files_uncharge(d->files_uid,d->nfiles);
+		d->nfiles=0;
+	}
 	pool_uncharge(conn->pool_uid,conn->pool_charged);
 	ipcbus_pool_fini(&conn->pool);
 	hashmap_free(&conn->calls);
@@ -250,18 +258,14 @@ uint8_t*ipcbus_conn_payload(ipcbus_conn*conn,ipcbus_desc*d){
 
 /*
  * Give a filled message its own in-flight references to the checked
- * descriptors. Kernel code has no table to put them in, so a kernel
- * receiver gets none and is told so.
+ * descriptors. A process takes them into its table as it receives the
+ * message; kernel code has no table, and reads them off the message with
+ * ipcbus_kconn_file until it releases it.
  */
 int ipcbus_conn_attach(ipcbus_conn*conn,ipcbus_desc*d,file*const*files,uint16_t nfiles){
-	struct ipcbus_msg_hdr*hdr=(struct ipcbus_msg_hdr*)(conn->pool.base+d->off);
 	int r;
+	(void)conn;
 	if(!nfiles)return 0;
-	if(conn->kernel){
-		hdr->nfds=0;
-		hdr->flags|=IPCBUS_MSGF_FDS_TRUNC;
-		return 0;
-	}
 	d->files_uid=ipcbus_files_sender();
 	if((r=ipcbus_files_charge(d->files_uid,nfiles)))return r;
 	if((r=ipcbus_files_dup(files,nfiles,&d->files))){
@@ -433,11 +437,15 @@ static bool emit_name(ipcbus_method*m,struct ipcbus_recv_ent*ent){
 	return m->nbits!=0;
 }
 
-static void release_locked(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,size_t*bad){
+static void release_locked(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,size_t*bad,list_queue*trash){
 	for(size_t i=0;i<nrelease;i++){
 		ipcbus_desc*d=ipcbus_pool_find_locked(&conn->pool,release[i]);
-		if(d)ipcbus_pool_free_locked(&conn->pool,d);
-		else (*bad)++;
+		if(!d)(*bad)++;
+		// a kernel connection's message still holds its descriptors, which go once unlocked
+		else if(d->nfiles){
+			d->state=IPCBUS_DESC_FILL;
+			list_queue_push(trash,&d->q.node);
+		}else ipcbus_pool_free_locked(&conn->pool,d);
 	}
 }
 
@@ -467,12 +475,18 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 	ipcbus_desc*taken[IPCBUS_RECV_BATCH];
 	ipcbus_pending*put[IPCBUS_RECV_BATCH];
 	size_t n=0,ntaken=0,nput=0,bad=0;
+	list_queue trash=list_queue_initiator;
 	list*l;
 	int r;
 	*count=0;
 	if(cap>IPCBUS_RECV_BATCH)cap=IPCBUS_RECV_BATCH;
 	spinlock_lock(&conn->lock);
-	release_locked(conn,release,nrelease,&bad);
+	release_locked(conn,release,nrelease,&bad,&trash);
+	if(!list_queue_empty(&trash)){
+		spinlock_unlock(&conn->lock);
+		ipcbus_conn_flush(conn,&trash);
+		spinlock_lock(&conn->lock);
+	}
 	// a handle that was not ours to release fails the receive, the rest went back
 	if(bad||!cap){
 		spinlock_unlock(&conn->lock);
@@ -537,7 +551,8 @@ int ipcbus_conn_recv(ipcbus_conn*conn,const uint32_t*release,size_t nrelease,str
 	spinlock_unlock(&conn->lock);
 	for(size_t i=0;i<ntaken;i++){
 		ipcbus_desc*d=taken[i];
-		if(!d->nfiles)continue;
+		// kernel code has no table: they stay with the message, for ipcbus_kconn_file, until it is released
+		if(!d->nfiles||conn->kernel)continue;
 		struct ipcbus_msg_hdr*hdr=(struct ipcbus_msg_hdr*)(conn->pool.base+d->off);
 		int32_t fds[IPCBUS_MAX_FDS];
 		size_t installed=ipcbus_files_install(d->files,d->nfiles,flags,fds);

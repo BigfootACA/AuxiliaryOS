@@ -12,8 +12,9 @@
  * Everything sent is a value (see <ipcbus-value.h>), built with an
  * ipcbus_writer over an 8 byte aligned buffer and passed as data and
  * length; what arrives is read in place through an ipcbus_view. Kernel
- * code passes no descriptors, but a kernel method is handed those its
- * caller passes, through ipcbus_kcall_file and ipcbus_kcall_shm.
+ * code passes descriptors as files next to the value, through the _files
+ * calls, and a kernel method is handed those its caller passes, through
+ * ipcbus_kcall_file and ipcbus_kcall_shm.
  *
  * All of these sleep and must be called from a task, never from an
  * interrupt. Messages sent from here carry pid, tgid and sid 0.
@@ -26,6 +27,7 @@
 #include<sys/ipcbus.h>
 #include<ipcbus-value.h>
 
+struct file;
 typedef struct ipcbus_channel ipcbus_kchannel;
 typedef struct ipcbus_method ipcbus_kmethod;
 typedef struct ipcbus_conn ipcbus_kconn;
@@ -53,6 +55,17 @@ extern int ipcbus_kchannel_create(const char*path,const char*name,ipcbus_kchanne
 extern int ipcbus_kchannel_send(ipcbus_kchannel*ch,const void*data,size_t len);
 // to the subscriptions of the bus of that id only
 extern int ipcbus_kchannel_send_to(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len);
+/*
+ * Descriptors with a value, from kernel code: files[i] is descriptor i of
+ * it, as an ipcbus_writer numbers FD and SHM values in the order they are
+ * written, so writing ipcbus_write_fd(w, i) for files[i] in order matches.
+ * Each receiver gets references of its own and the caller keeps its own.
+ * An SHM value needs a memfd sealed against shrinking (shmem_allow_sealing
+ * and shmem_add_seals with SHMEM_SEAL_SHRINK) or a window, and a writable
+ * one a file open to write; the receiver gets a window, as from a process.
+ * bus 0 sends to every subscription.
+ */
+extern int ipcbus_kchannel_send_files(ipcbus_kchannel*ch,uint64_t bus,const void*data,size_t len,struct file*const*files,size_t nfiles);
 extern void ipcbus_kchannel_destroy(ipcbus_kchannel*ch);
 
 extern int ipcbus_kmethod_create(const char*path,const char*name,ipcbus_kmethod_fn fn,void*priv,ipcbus_kmethod**out);
@@ -99,6 +112,8 @@ extern int ipcbus_kproperty_set_perm(ipcbus_kproperty*prop,uid_t uid,gid_t gid,u
 // for a handler: the request, checked, the caller, and the answer
 extern ipcbus_view ipcbus_kcall_request(const ipcbus_kcall*call);
 extern int ipcbus_kcall_reply(ipcbus_kcall*call,const void*data,size_t len);
+// with descriptors, as for ipcbus_kchannel_send_files; a kernel caller gets none
+extern int ipcbus_kcall_reply_files(ipcbus_kcall*call,const void*data,size_t len,struct file*const*files,size_t nfiles);
 // an error answer, see IPCBUS_REPLY_ERROR; message may be NULL
 extern int ipcbus_kcall_reply_error(ipcbus_kcall*call,const char*name,const char*message);
 extern void ipcbus_kcall_sender(const ipcbus_kcall*call,pid_t*pid,pid_t*tgid,pid_t*sid);
@@ -171,10 +186,23 @@ extern const struct ipcbus_msg_hdr*ipcbus_kconn_msg(ipcbus_kconn*conn,uint32_t o
 // the value a record carries, an invalid view for one with no message
 extern ipcbus_view ipcbus_kconn_value(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent);
 /*
+ * A received message's descriptors, held with it until its handle is
+ * released, as ipcbus_kcall_file and ipcbus_kcall_shm give a call's: v is
+ * a value of that message.
+ */
+extern struct file*ipcbus_kconn_file(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent,ipcbus_view v);
+extern int ipcbus_kconn_shm(ipcbus_kconn*conn,const struct ipcbus_recv_ent*ent,ipcbus_view v,ipcbus_kshm*out);
+/*
  * The answer lands in reply, which must be 8 byte aligned, and reads with
  * ipcbus_view_root(reply,*reply_len,NULL). EMSGSIZE when it does not fit
  * cap; *reply_len is then its size.
  */
 extern int ipcbus_kconn_call(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms);
+/*
+ * A request with descriptors, as for ipcbus_kchannel_send_files; a kernel
+ * method is handed the very files. An answer's descriptors are dropped:
+ * kernel code has no table to take them into.
+ */
+extern int ipcbus_kconn_call_files(ipcbus_kconn*conn,const char*path,const char*name,const void*data,size_t len,struct file*const*files,size_t nfiles,void*reply,size_t cap,size_t*reply_len,int*status,int timeout_ms);
 
 #endif

@@ -2,8 +2,8 @@
 /*
  * The bus's own methods under /kernel/ipcbus:
  *
- *   Ping   answers with what it was sent: the bus is there, and a kernel
- *          method to measure the cost of a call against
+ *   Ping   answers with what it was sent, descriptors and all: the bus is
+ *          there, and a kernel method to measure the cost of a call against
  *   Stats  how many names, buses, calls, subscriptions, descriptors in
  *          flight, shared memory windows, properties and property values
  *          exist, a MAP of INTEGERs; a stress run checks they all come
@@ -36,7 +36,8 @@ static int ping(ipcbus_kcall*call,void*priv){
 	ipcbus_view request=ipcbus_kcall_request(call);
 	int r;
 	(void)priv;
-	if((r=ipcbus_kcall_reply(call,request.at,ipcbus_view_size(request))))return -r;
+	// what came with it goes back as new descriptors of the caller's
+	if((r=ipcbus_kcall_reply_files(call,request.at,ipcbus_view_size(request),call->files,call->nfiles)))return -r;
 	return 0;
 }
 

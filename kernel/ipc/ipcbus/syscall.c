@@ -531,6 +531,26 @@ static void kernel_request_done(uint64_t*stack,ipcbus_kcall*kc){
 	ipcbus_files_put(kc->files,kc->nfiles);
 }
 
+/*
+ * A synchronous answer's descriptors into the caller, as many as it has
+ * room for, the rest dropped; only once their numbers reached the caller,
+ * which until then are set aside with nothing behind them: one closed by
+ * number would be whatever another thread opened there meanwhile.
+ */
+static int reply_files(mm_struct*mm,struct ipcbus_call_args*a,file**files,uint16_t*nfiles){
+	int32_t fds[IPCBUS_MAX_FDS];
+	size_t n=ipcbus_files_reserve(MIN((size_t)*nfiles,(size_t)a->reply_fds_cap),fds);
+	int r=0;
+	if(n&&(r=mm_copy_to_user(mm,(uintn_t)a->reply_fds,fds,n*sizeof(fds[0])))){
+		ipcbus_files_unreserve(fds,n);
+		n=0;
+	}
+	ipcbus_files_place(files,*nfiles,fds,n,a->flags);
+	*nfiles=0;
+	a->reply_nfds=(uint32_t)n;
+	return r;
+}
+
 // a kernel method answers right here, in the caller's context
 static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_cred*cred,struct ipcbus_call_args*a){
 	uint64_t stack[KERNEL_REQUEST_STACK/8];
@@ -559,6 +579,8 @@ static int call_kernel(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,const perm_
 		a->reply_handle=ipcbus_conn_give(conn,kc.spill);
 	}else if(!r&&kc.reply_error)r=kc.reply_error;
 	else if(!r&&kc.reply_len>kc.cap)r=EMSGSIZE;
+	if(!r)r=reply_files(mm,a,kc.reply_files,&kc.reply_nfiles);
+	else ipcbus_files_put(kc.reply_files,kc.reply_nfiles);
 	return r;
 }
 
@@ -662,8 +684,6 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 		a->reply_flags=p->reply_flags;
 	}
 	if(!r){
-		int32_t fds[IPCBUS_MAX_FDS];
-		size_t want=MIN((size_t)p->nfiles,(size_t)a->reply_fds_cap);
 		if(p->reply_len&&p->reply_len<=p->reply_cap)
 			r=mm_copy_to_user(mm,(uintn_t)a->reply,p->inline_buf,p->reply_len);
 		if(p->spill){
@@ -672,22 +692,8 @@ static int call_user(ipcbus_conn*conn,ipcbus_method*m,mm_struct*mm,struct ipcbus
 			a->reply_handle=ipcbus_conn_give(conn,p->spill);
 			p->spill=NULL;
 		}
-		/*
-		 * Descriptors only with an answer that arrived, else the call drops
-		 * them; and only once their numbers reached the caller, which until
-		 * then are set aside with nothing behind them: one closed by number
-		 * would be whatever another thread opened there meanwhile.
-		 */
-		if(!r){
-			size_t n=ipcbus_files_reserve(want,fds);
-			if(n&&(r=mm_copy_to_user(mm,(uintn_t)a->reply_fds,fds,n*sizeof(fds[0])))){
-				ipcbus_files_unreserve(fds,n);
-				n=0;
-			}
-			ipcbus_files_place(p->files,p->nfiles,fds,n,a->flags);
-			p->nfiles=0;
-			a->reply_nfds=(uint32_t)n;
-		}
+		// descriptors only with an answer that arrived, else the call drops them
+		if(!r)r=reply_files(mm,a,p->files,&p->nfiles);
 	}
 	ipcbus_pending_put(p);
 	return r;
