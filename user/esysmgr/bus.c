@@ -550,21 +550,27 @@ static int method(const char*name,ipcbus_method_cb cb,void*ud){
 
 /* ------------------------------------------------------- what is the kernel's */
 
-int bus_kernel_call(const char*path,const char*method_name,const char*key,const char*value){
+int bus_kernel_call_with(const char*path,const char*method_name,const ipcbus_value*args){
 	ipcbus_result res={0};
-	ipcbus_value*args=NULL;
 	int r=0;
 	if(bus<0)return ENOTCONN;
-	if(key){
-		args=ipcbus_value_map();
-		ipcbus_value_set(args,key,ipcbus_value_string(value));
-	}
 	// a kernel method answers in the calling task, at once: init waits on nobody
 	if(ipcbus_call_method(bus,path,method_name,args,&res)<0)r=errno;
 	else{
 		if(res.status<0)r=(int)-res.status;
 		ipcbus_result_release(bus,&res);
 	}
+	return r;
+}
+
+int bus_kernel_call(const char*path,const char*method_name,const char*key,const char*value){
+	ipcbus_value*args=NULL;
+	int r;
+	if(key){
+		args=ipcbus_value_map();
+		ipcbus_value_set(args,key,ipcbus_value_string(value));
+	}
+	r=bus_kernel_call_with(path,method_name,args);
 	ipcbus_value_free(args);
 	return r;
 }

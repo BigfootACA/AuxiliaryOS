@@ -1,0 +1,6 @@
+name: test-netdev-bridged
+type: network
+description: An address on the bridge tnbr0
+network:
+  interface: tnbr0
+  addresses: ["10.95.0.1/24"]

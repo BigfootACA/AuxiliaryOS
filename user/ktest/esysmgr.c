@@ -584,6 +584,63 @@ static void test_networks(void){
 	free(resolv);
 }
 
+// an interface's MTU and MAC, aa:bb:cc:dd:ee:ff; false when there is no such interface
+static bool link_of(const char*name,int*mtu,char mac[18]){
+	struct ifreq req;
+	const uint8_t*a=(const uint8_t*)req.ifr_hwaddr.sa_data;
+	int fd=socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+	bool ok;
+	if(fd<0)return false;
+	memset(&req,0,sizeof(req));
+	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+	ok=!ioctl(fd,SIOCGIFMTU,&req);
+	*mtu=req.ifr_mtu;
+	ok=ok&&!ioctl(fd,SIOCGIFHWADDR,&req);
+	close(fd);
+	if(ok)snprintf(mac,18,"%02x:%02x:%02x:%02x:%02x:%02x",a[0],a[1],a[2],a[3],a[4],a[5]);
+	return ok;
+}
+
+// arping on interface for address answered: true
+static bool arping(const char*interface,const char*address){
+	char*argv[]={"/bin/arping","-c","2","-w","3","-I",(char*)interface,(char*)address,NULL};
+	char*envp[]={"PATH=/bin:/sbin",NULL};
+	int status=0,null;
+	pid_t pid=fork();
+	if(!pid){
+		if((null=open("/dev/null",O_WRONLY))>=0){
+			dup2(null,1);
+			dup2(null,2);
+		}
+		execve(argv[0],argv,envp);
+		_exit(127);
+	}
+	return pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status)&&!WEXITSTATUS(status);
+}
+
+// the netdev units: a veth pair and a bridge made, networks on them after, and taken apart
+static void test_netdevs(void){
+	char mac[18];
+	int mtu=0;
+	check(!call("Start","test-netdev")&&reaches("test-netdev-veth","running",2000)&&reaches("test-netdev-bridge","running",2000),
+		"netdev units of a veth pair and a bridge start");
+	check(reaches("test-netdev-station","running",2000)&&reaches("test-netdev-bridged","running",2000),
+		"and the network units on the links they make, after them");
+	check(link_of("tnv0",&mtu,mac)&&mtu==1400,"the veth has the MTU it says");
+	check(link_of("tnbr0",&mtu,mac)&&!strcmp(mac,"02:00:00:00:99:01"),"the bridge the MAC it says");
+	check(field_is("test-netdev-bridge","ports","1"),"and the one port its pattern matches");
+	check(has_address("tnbr0","10.95.0.1")&&has_address("tnv0","10.95.0.2"),"each has its address");
+	check(arping("tnv0","10.95.0.1"),"ARP from the far end of the veth is answered across the bridge");
+	check(!call("Start","test-netdev-taken")&&reaches("test-netdev-taken","stopped",2000)&&
+		field_is("test-netdev-taken","result","failed")&&field_has("test-netdev-taken","reason","already"),
+		"one of a name there is already fails");
+	check(!call("Stop","test-netdev-bridged")&&!call("Stop","test-netdev-station")&&
+		!call("Stop","test-netdev-bridge")&&!call("Stop","test-netdev-veth")&&
+		reaches("test-netdev-veth","stopped",2000)&&reaches("test-netdev-bridge","stopped",2000),"stopped");
+	check(!if_nametoindex("tnbr0")&&!if_nametoindex("tnv0")&&!if_nametoindex("tnv1"),"they take apart what they made");
+	check(if_nametoindex("lo"),"and nothing they did not");
+}
+
 static void test_reload_leak(void){
 	long settled,after;
 	bool ok=true;
@@ -687,6 +744,7 @@ void test_esysmgr(void){
 	test_mounts();
 	test_timer_times();
 	test_networks();
+	test_netdevs();
 	test_reload_leak();
 	test_scale();
 	test_esysctl();

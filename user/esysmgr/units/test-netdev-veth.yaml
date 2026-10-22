@@ -1,0 +1,8 @@
+name: test-netdev-veth
+type: netdev
+description: A veth pair, tnv0 and tnv1
+netdev:
+  name: tnv0
+  kind: veth
+  peer: tnv1
+  mtu: 1400

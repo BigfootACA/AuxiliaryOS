@@ -125,7 +125,7 @@ static bool parse_prefix(const char*text,prefix*p,bool need_len){
 	return true;
 }
 
-static bool parse_mac(const char*text,uint8_t*mac){
+bool net_parse_mac(const char*text,uint8_t*mac){
 	unsigned v[6];
 	char tail;
 	if(sscanf(text,"%x:%x:%x:%x:%x:%x%c",&v[0],&v[1],&v[2],&v[3],&v[4],&v[5],&tail)!=6)return false;
@@ -185,7 +185,7 @@ static int net_parse(unit*u,const cfg*c,char*error,size_t len){
 			if(!cfg_long(val,&v)||v<68||v>65535)FAIL("%s: mtu is 68 to 65535",u->name);
 			n->mtu=(uint32_t)v;
 		}else if(!strcmp(key,"mac")){
-			if(!cfg_str(val)||!parse_mac(cfg_str(val),n->mac))FAIL("%s: mac is six bytes as aa:bb:cc:dd:ee:ff",u->name);
+			if(!cfg_str(val)||!net_parse_mac(cfg_str(val),n->mac))FAIL("%s: mac is six bytes as aa:bb:cc:dd:ee:ff",u->name);
 			n->has_mac=true;
 		}else if(!strcmp(key,"addresses")){
 			char**list=cfg_strings(val);
@@ -241,30 +241,43 @@ static int inet_fd(int family){
 	return family==AF_INET6?socket(AF_INET6,SOCK_RAW|SOCK_CLOEXEC,IPPROTO_ICMPV6):socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
 }
 
-static int link_set(const char*name,const net*n){
+int net_link_set(const char*name,uint32_t mtu,const uint8_t*mac){
 	struct ifreq req;
 	int fd=inet_fd(AF_INET),r=0;
 	if(fd<0)return errno;
 	memset(&req,0,sizeof(req));
 	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
-	if(n->mtu){
-		req.ifr_mtu=(int)n->mtu;
+	if(mtu){
+		req.ifr_mtu=(int)mtu;
 		if(ioctl(fd,SIOCSIFMTU,&req)<0)r=errno;
 	}
-	if(!r&&n->has_mac){
+	if(!r&&mac){
 		req.ifr_hwaddr.sa_family=ARPHRD_ETHER;
-		memcpy(req.ifr_hwaddr.sa_data,n->mac,6);
+		memcpy(req.ifr_hwaddr.sa_data,mac,6);
 		if(ioctl(fd,SIOCSIFHWADDR,&req)<0)r=errno;
-	}
-	if(!r&&n->up){
-		if(ioctl(fd,SIOCGIFFLAGS,&req)<0)r=errno;
-		else if(!(req.ifr_flags&IFF_UP)){
-			req.ifr_flags|=IFF_UP;
-			if(ioctl(fd,SIOCSIFFLAGS,&req)<0)r=errno;
-		}
 	}
 	close(fd);
 	return r;
+}
+
+int net_link_up(const char*name){
+	struct ifreq req;
+	int fd=inet_fd(AF_INET),r=0;
+	if(fd<0)return errno;
+	memset(&req,0,sizeof(req));
+	snprintf(req.ifr_name,sizeof(req.ifr_name),"%s",name);
+	if(ioctl(fd,SIOCGIFFLAGS,&req)<0)r=errno;
+	else if(!(req.ifr_flags&IFF_UP)){
+		req.ifr_flags|=IFF_UP;
+		if(ioctl(fd,SIOCSIFFLAGS,&req)<0)r=errno;
+	}
+	close(fd);
+	return r;
+}
+
+static int link_set(const char*name,const net*n){
+	int r=net_link_set(name,n->mtu,n->has_mac?n->mac:NULL);
+	return r||!n->up?r:net_link_up(name);
 }
 
 static uint32_t mask_of(uint8_t len){
@@ -412,16 +425,15 @@ static void resolv_write(void){
 
 /* ---------------------------------------------------------------- the ops */
 
-// pattern with * for any characters, matched against all of name
-static bool matches(const char*pattern,const char*name){
+bool net_matches(const char*pattern,const char*name){
 	if(*pattern=='*'){
 		for(const char*n=name;;n++){
-			if(matches(pattern+1,n))return true;
+			if(net_matches(pattern+1,n))return true;
 			if(!*n)return false;
 		}
 	}
 	if(!*pattern)return !*name;
-	return *pattern==*name&&matches(pattern+1,name+1);
+	return *pattern==*name&&net_matches(pattern+1,name+1);
 }
 
 // what it set up on name taken away, as far as it can be
@@ -493,7 +505,7 @@ static int net_start(unit*u){
 		return ENOMEM;
 	}
 	for(struct if_nameindex*i=names;i->if_index&&!r;i++){
-		if(pattern?!matches(n->interface,i->if_name):strcmp(n->interface,i->if_name))continue;
+		if(pattern?!net_matches(n->interface,i->if_name):strcmp(n->interface,i->if_name))continue;
 		// noted first, so a half set up interface is undone too
 		if(!(n->applied=strv_add(n->applied,i->if_name)))r=ENOMEM;
 		else r=apply(u,i->if_name);

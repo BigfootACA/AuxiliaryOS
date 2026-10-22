@@ -1,0 +1,6 @@
+name: test-netdev-taken
+type: netdev
+description: A dummy of a name there is already, which fails to start
+netdev:
+  name: lo
+  kind: dummy

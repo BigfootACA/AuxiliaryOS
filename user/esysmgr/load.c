@@ -115,6 +115,7 @@ static const unit_ops*ops_of(unit_type type){
 		case UNIT_SERVICE:return &service_ops;
 		case UNIT_MOUNT:return &mount_ops;
 		case UNIT_NETWORK:return &network_ops;
+		case UNIT_NETDEV:return &netdev_ops;
 		case UNIT_TIMER:return &timer_ops;
 		case UNIT_SOCKET:return &socket_ops;
 		default:return NULL;
@@ -594,6 +595,23 @@ static void commit(loading*ld){
 	for(list*l=units.head;l;l=list_next(l))socket_service_stopped(container_of(l,unit,node));
 }
 
+// a network may be on a link a netdev makes: every network unit after every netdev unit
+static int networks_after_netdevs(loading*ld){
+	for(list*a=ld->units.head;a;a=list_next(a)){
+		unit*netdev=container_of(a,unit,node);
+		if(netdev->type!=UNIT_NETDEV)continue;
+		for(list*b=ld->units.head;b;b=list_next(b)){
+			unit*net=container_of(b,unit,node);
+			int r;
+			if(net->type==UNIT_NETWORK&&(r=add_dep(&ld->deps,net->name,netdev->name,DEP_AFTER,false,net->name))){
+				snprintf(ld->error,ld->len,"out of memory");
+				return r;
+			}
+		}
+	}
+	return 0;
+}
+
 int load_units(char*error,size_t len,bool keep_going){
 	loading ld={.units=list_queue_initiator,.deps=list_queue_initiator,.error=error,.len=len,.keep_going=keep_going};
 	char builtin_error[128];
@@ -607,6 +625,7 @@ int load_units(char*error,size_t len,bool keep_going){
 	r=parse_list(&ld,doc,"built in units");
 	cfg_free(doc);
 	for(size_t i=0;!r&&i<sizeof(unit_dirs)/sizeof(*unit_dirs);i++)r=load_dir(&ld,unit_dirs[i]);
+	if(!r)r=networks_after_netdevs(&ld);
 	if(r){
 		discard(&ld);
 		return r;

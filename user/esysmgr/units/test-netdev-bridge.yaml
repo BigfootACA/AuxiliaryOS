@@ -1,0 +1,10 @@
+name: test-netdev-bridge
+type: netdev
+description: A bridge, tnbr0, with tnv1 for a port
+requires: [test-netdev-veth]
+after: [test-netdev-veth]
+netdev:
+  name: tnbr0
+  kind: bridge
+  ports: ["tnv1*"]
+  mac: "02:00:00:00:99:01"

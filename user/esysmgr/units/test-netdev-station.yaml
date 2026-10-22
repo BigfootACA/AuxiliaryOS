@@ -1,0 +1,6 @@
+name: test-netdev-station
+type: network
+description: An address on tnv0, at the other end from the bridge
+network:
+  interface: tnv0
+  addresses: ["10.95.0.2/24"]

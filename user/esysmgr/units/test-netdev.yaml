@@ -1,0 +1,4 @@
+name: test-netdev
+type: group
+description: A veth pair, a bridge with one end of it for a port, and an address on each
+wants: [test-netdev-veth, test-netdev-bridge, test-netdev-station, test-netdev-bridged]
