@@ -2084,6 +2084,69 @@ static void test_bytes_quota(int bus){
 	check(!status&&entries_now(bus)==before,"and comes back as they go");
 }
 
+#define SHARE_PATH "/ktest/share"
+#define SHARE_PAYLOAD 40000U
+
+static int32_t on_hold(int b,ipcbus_call*call,const ipcbus_message*m,void*ud){
+	(void)b;(void)call;(void)m;(void)ud;
+	return 0;
+}
+
+static void on_async_ignored(int b,int async,const ipcbus_message*m,void*ud){
+	(void)b;(void)async;(void)m;(void)ud;
+}
+
+// as uid, big calls to a server that reads none of them: how many it got in before none would go
+static int share_caller(uid_t uid){
+	char*big=malloc(SHARE_PAYLOAD+1);
+	ipcbus_value*v;
+	int bus,n=0;
+	if(!big)return 100;
+	memset(big,'s',SHARE_PAYLOAD);
+	big[SHARE_PAYLOAD]=0;
+	v=ipcbus_value_string(big);
+	free(big);
+	if(!v||setgroups(0,NULL)||setresgid(uid,uid,uid)||setresuid(uid,uid,uid)||(bus=ipcbus_create())<0)return 101;
+	for(errno=0;n<16&&ipcbus_call_method_async(bus,SHARE_PATH,"Hold",v,on_async_ignored,NULL)>=0;n++);
+	if(n==16||errno!=ENOBUFS)return 102;
+	ipcbus_value_free(v);
+	return n;
+}
+
+static int cancelled_error;
+
+static void on_cancelled(int b,int async,const ipcbus_message*m,void*ud){
+	(void)b;(void)async;(void)ud;
+	cancelled_error=m->error;
+}
+
+// a call's time is known to one waiting with epoll, and one not answered hears the bus go
+static void test_async_ends(void){
+	int server=ipcbus_create(),client=ipcbus_create(),left;
+	ipcbus_set_timeout(client,5000);
+	left=ipcbus_timeout(client);
+	check(server>=0&&client>=0&&left==-1&&ipcbus_create_method(server,SHARE_PATH,"Hold",on_hold,NULL)>=0&&
+		ipcbus_call_method_async(client,SHARE_PATH,"Hold",NULL,on_cancelled,NULL)>=0&&
+		(left=ipcbus_timeout(client))>4000&&left<=5000,"the time left of a call waited on is told");
+	cancelled_error=0;
+	check(!ipcbus_destroy(client)&&cancelled_error==ECANCELED,"and a bus destroyed ends its calls with ECANCELED");
+	ipcbus_destroy(server);
+}
+
+static void test_pool_share(void){
+	int server=ipcbus_create(),status,first=-9,second=-9;
+	pid_t pid;
+	// a server that never reads what comes: what callers send stays in its pool
+	check(server>=0&&ipcbus_create_method(server,SHARE_PATH,"Hold",on_hold,NULL)>=0,"a server that reads nothing");
+	if((pid=fork())==0)_exit(share_caller(1011));
+	if(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status))first=WEXITSTATUS(status);
+	if((pid=fork())==0)_exit(share_caller(1012));
+	if(pid>0&&waitpid(pid,&status,0)==pid&&WIFEXITED(status))second=WEXITSTATUS(status);
+	if(first<1||second<1)printf("  pool share: first %d, second %d\n",first,second);
+	check(first>=1&&first<=3&&second>=1&&second<=3,"one user's calls take half its server's pool at most, and another's still go");
+	ipcbus_destroy(server);
+}
+
 #define PREFIX_HELD 300U
 
 /*
@@ -2179,6 +2242,8 @@ void test_ipcbus(void){
 	test_pool_quota();
 	test_bytes_quota(bus);
 	test_prefix_quota();
+	test_pool_share();
+	test_async_ends();
 	test_deep_description(bus);
 	test_name_tree(bus);
 	test_perm(bus);

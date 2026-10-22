@@ -437,6 +437,16 @@ int ipcbus_destroy(int bus){
 		break;
 	}
 	pthread_mutex_unlock(&table_lock);
+	// a call still waiting hears it ends, with ECANCELED, so what it was given to its callback is not lost
+	lib->dispatching++;
+	for(ipcbus_rec*rec=lib->recs;rec;rec=rec->next)if(rec->kind==REC_ASYNC&&!rec->dead&&rec->fd>=0){
+		ipcbus_message msg={.type=IPCBUS_MSG_REPLY,.error=ECANCELED};
+		int fd=rec->fd;
+		kill_rec(rec);
+		close(fd);
+		rec->cb.done(lib->fd,fd,&msg,rec->userdata);
+	}
+	lib->dispatching--;
 	while(lib->recs){
 		ipcbus_rec*rec=lib->recs;
 		lib->recs=rec->next;
@@ -1318,6 +1328,15 @@ static int recv_batch(ipcbus_lib*lib,struct ipcbus_recv_ent*ents,int timeout_ms)
 	lib->reply_pending=false;
 	errno=err;
 	return n;
+}
+
+int ipcbus_timeout(int bus){
+	ipcbus_lib*lib=find_bus(bus);
+	uint64_t now;
+	if(!lib||!lib->timed)return -1;
+	now=now_ms();
+	if(lib->timed->deadline<=now)return 0;
+	return lib->timed->deadline-now>INT32_MAX?INT32_MAX:(int)(lib->timed->deadline-now);
 }
 
 int ipcbus_poll(int bus,int timeout_ms){

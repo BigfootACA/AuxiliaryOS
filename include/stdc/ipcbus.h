@@ -127,9 +127,19 @@ typedef int32_t(*ipcbus_property_cb)(int bus,int prop,ipcbus_call*call,const ipc
 
 extern int ipcbus_create(void);
 extern int ipcbus_create_ex(uint32_t flags,uint32_t pool_size);
+/*
+ * Asynchronous calls not answered yet end with ECANCELED, their callbacks
+ * run, before it returns; EBUSY from inside any callback of the bus.
+ */
 extern int ipcbus_destroy(int bus);
-// dispatch what has arrived; the number of callbacks run, or -1
+// dispatch what has arrived, and fail asynchronous calls out of time; the number of callbacks run, or -1
 extern int ipcbus_poll(int bus,int timeout_ms);
+/*
+ * Milliseconds until the next asynchronous call runs out of time, 0 for
+ * one that has, -1 for none: waiting on the bus's descriptor with epoll
+ * or poll, wait no longer, then ipcbus_poll(bus,0) fails it.
+ */
+extern int ipcbus_timeout(int bus);
 extern int ipcbus_close(int handle);
 
 // this bus's id, which its messages carry and ipcbus_send_channel_to takes
