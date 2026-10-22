@@ -174,6 +174,16 @@ int ipcbus_conn_reserve_locked(ipcbus_conn*conn,const ipcbus_msg*msg,ipcbus_desc
 	if(conn->closed)return EPIPE;
 	if(!size||size>conn->pool.size/2)return EMSGSIZE;
 	if(!(d=ipcbus_pool_alloc_locked(&conn->pool,size)))return ENOBUFS;
+	/*
+	 * A call from another user than the server's, root's aside, takes no
+	 * more than its share: one caller sending faster than its server reads
+	 * would else leave every other caller ENOBUFS.
+	 */
+	if((msg->type==IPCBUS_MSG_CALL||msg->type==IPCBUS_MSG_SET)&&!conn->kernel&&msg->who.uid&&msg->who.uid!=conn->pool_uid&&
+		ipcbus_pool_share_locked(&conn->pool,d,msg->who.uid)){
+		ipcbus_pool_free_locked(&conn->pool,d);
+		return ENOBUFS;
+	}
 	d->type=(uint8_t)msg->type;
 	d->cookie=msg->cookie;
 	*out=d;

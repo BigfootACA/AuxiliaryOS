@@ -141,11 +141,39 @@ ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size){
 	d->pending=NULL;
 	d->method=NULL;
 	d->nfiles=0;
+	d->share_uid=0;
 	d->q=(ipcbus_qnode){.kind=IPCBUS_Q_DESC};
 	return d;
 }
 
+int ipcbus_pool_share_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t uid){
+	typeof(pool->shares[0])*slot=NULL,*empty=NULL;
+	for(uint32_t i=0;i<IPCBUS_POOL_SHARES;i++){
+		if(pool->shares[i].descs&&pool->shares[i].uid==uid)slot=&pool->shares[i];
+		else if(!pool->shares[i].descs&&!empty)empty=&pool->shares[i];
+	}
+	// as many users as there are slots holding space at once: one more waits as for space
+	if(!slot&&!(slot=empty))return ENOBUFS;
+	if(slot->bytes+d->size>pool->size/2||slot->descs+1>pool->ndesc/2)return ENOBUFS;
+	slot->uid=uid;
+	slot->bytes+=d->size;
+	slot->descs++;
+	d->share_uid=uid;
+	return 0;
+}
+
+static void unshare_locked(ipcbus_pool*pool,ipcbus_desc*d){
+	if(!d->share_uid)return;
+	for(uint32_t i=0;i<IPCBUS_POOL_SHARES;i++)if(pool->shares[i].descs&&pool->shares[i].uid==d->share_uid){
+		pool->shares[i].bytes-=d->size;
+		pool->shares[i].descs--;
+		break;
+	}
+	d->share_uid=0;
+}
+
 void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d){
+	unshare_locked(pool,d);
 	d->state=IPCBUS_DESC_FREE;
 	d->sub=NULL;
 	d->pending=NULL;

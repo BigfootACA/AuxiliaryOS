@@ -210,7 +210,17 @@ typedef struct ipcbus_desc{
 	uint32_t files_uid;
 	// where its payload is from off, as filled: kept here, never read back from the pool
 	uint32_t payload_off;
+	// the user whose share of the pool it counts against, 0 for none
+	uint32_t share_uid;
 }ipcbus_desc;
+
+/*
+ * Calls from users other than root and the pool's own, each user's at
+ * most half of a pool's bytes and of its descriptors, which is still the
+ * largest message there is: one caller sending more than its server reads
+ * leaves room for everyone else. Users so counted at once, in one pool.
+ */
+#define IPCBUS_POOL_SHARES 16U
 
 /*
  * Message space, one bit per 64 byte unit, taken first fit: the search
@@ -232,6 +242,8 @@ typedef struct ipcbus_pool{
 	uint32_t dused;
 	// descriptors not in use, as a stack
 	uint32_t*free_desc;
+	// what other users' calls hold of it, see ipcbus_pool_share_locked
+	struct{uint32_t uid,bytes,descs;}shares[IPCBUS_POOL_SHARES];
 }ipcbus_pool;
 
 struct ipcbus_conn{
@@ -639,6 +651,8 @@ extern int ipcbus_pool_init(ipcbus_pool*pool,uint32_t size);
 extern void ipcbus_pool_fini(ipcbus_pool*pool);
 extern ipcbus_desc*ipcbus_pool_alloc_locked(ipcbus_pool*pool,uint32_t size);
 extern void ipcbus_pool_free_locked(ipcbus_pool*pool,ipcbus_desc*d);
+// d counted in uid's share of pool until it is freed: 0, or ENOBUFS past half of its bytes or descriptors
+extern int ipcbus_pool_share_locked(ipcbus_pool*pool,ipcbus_desc*d,uint32_t uid);
 extern ipcbus_desc*ipcbus_pool_find_locked(ipcbus_pool*pool,uint32_t handle);
 extern uint32_t ipcbus_pool_handle(const ipcbus_pool*pool,const ipcbus_desc*d);
 // the pool space a message takes: header, descriptors, the name it is about, payload
