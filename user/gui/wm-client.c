@@ -222,21 +222,24 @@ int gui_wm_client_send_key(const char*path,uint32_t window_id,uint32_t keycode,b
 	return wm_call(path,"SendKey",&writer,NULL,WM_CLIENT_TIMEOUT_MS);
 }
 
-int gui_wm_client_ime_status(const char*path,uint32_t*window_id,bool*visible){
+int gui_wm_client_ime_status(const char*path,uint32_t*window_id,bool*visible,bool*touch){
 	ipcbus_result result={0};
 	int64_t id;
-	bool shown;
+	bool shown,touched=false;
 	if(window_id)*window_id=0;
 	if(visible)*visible=false;
+	if(touch)*touch=false;
 	if(wm_call(path,"ImeStatus",NULL,&result,WM_CLIENT_TIMEOUT_MS)<0)return -1;
 	if(!wm_number(result.value,"id",0,UINT32_MAX,&id)||!wm_flag(result.value,"visible",&shown)){
 		wm_release(&result);
 		errno=EPROTO;
 		return -1;
 	}
+	(void)wm_flag(result.value,"touch",&touched);
 	wm_release(&result);
 	if(window_id)*window_id=(uint32_t)id;
 	if(visible)*visible=shown;
+	if(touch)*touch=touched;
 	return 0;
 }
 

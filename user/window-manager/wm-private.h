@@ -38,6 +38,9 @@ enum wm_frame_request{
 /* Desktops the manager will consider for a switching shortcut. */
 /* How close to the bottom edge counts as asking for the launcher. */
 #define WM_BOTTOM_EDGE_REVEAL 2
+/* Gesture navigation: how near a side a Back swipe starts, and how far in it goes; as the shell's. */
+#define WM_GESTURE_EDGE shell_prefs_px(24U)
+#define WM_GESTURE_BACK shell_prefs_px(64U)
 #define WM_DESKTOP_LIST_MAX 16U
 #define WM_FULLSCREEN_MAX 8U
 #define WM_ICON_POOL_ENTRIES 24U
@@ -50,6 +53,7 @@ enum wm_frame_request{
 #define WM_TITLEBAR_RESIZE_HIT_HEIGHT shell_prefs_px(5U)
 #define WM_RESIZE_PREVIEW_LINE_WIDTH shell_prefs_px(2U)
 #define WM_APPS_LAUNCHER_TITLE "Apps Launcher"
+#define WM_IME_TITLE "System IME"
 #define WM_RESIZE_PREVIEW_TITLE "Resize Preview"
 #define WM_TITLEBAR_OVERLAP WM_BORDER_WIDTH
 #define WM_TITLEBAR_CLIENT_OFFSET (WM_TITLEBAR_HEIGHT-WM_TITLEBAR_OVERLAP)
@@ -89,6 +93,16 @@ struct wm_border_drag{
 	int64_t current_y;
 	bool active;
 };
+
+/* A finger that came down on a side edge of an application, which may be swiping in for Back. */
+typedef struct wm_edge_back{
+	uint32_t window_id;
+	uint32_t slot;
+	int64_t x;
+	int64_t y;
+	bool from_left;
+	bool active;
+}wm_edge_back;
 
 struct wm_frame{
 	int32_t owner_pid;
@@ -179,6 +193,11 @@ struct wm_state{
 	bool mobile_layout;
 	bool ime_visible;
 	uint32_t ime_target;
+	/* The touchscreen was last used, not a keyboard or a mouse: text fields want the on-screen keyboard. */
+	bool touch_typing;
+	/* The on-screen keyboard's window, kept over the applications while it shows. */
+	uint32_t ime_window_id;
+	bool ime_window_shown;
 	uint32_t shell_window_id;
 	uint32_t apps_launcher_id;
 	uint32_t workarea_top;
@@ -186,6 +205,7 @@ struct wm_state{
 	bool workarea_published;
 	bool locked;
 	wm_border_drag border_drag;
+	wm_edge_back edge_back;
 	aux_lv_window*resize_preview_window;
 	uint32_t resize_preview_id;
 	wm_frame_geometry resize_preview_geometry;
@@ -329,6 +349,10 @@ extern int wm_manager_resize(
 );
 extern int wm_manager_set_visible(wm_state*state,uint32_t id,bool visible);
 extern void wm_note_bottom_edge(wm_state*state,int64_t global_y);
+/* The shell's own surfaces and overlays, which the manager neither frames nor moves. */
+extern bool wm_is_shell_chrome(const gui_window_manager_window*window);
+/* Presses and releases code for window id, which takes the keyboard focus to get it. */
+extern int wm_tap_key(wm_state*state,uint32_t id,uint32_t code);
 extern int wm_handle_global_key(wm_state*state,const struct window_event*event);
 extern int wm_manager_activate(wm_state*state,uint32_t id,bool activate_desktop);
 extern int wm_restack_frame(wm_state*state,wm_frame*frame);

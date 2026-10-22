@@ -43,7 +43,8 @@ extern int gui_wm_client_ime_hide(const char*path);
 extern int gui_wm_client_inject_key(const char*path,uint32_t keycode,bool pressed);
 /* A key for one window, whatever has the focus: the shell's Back for the app in front. */
 extern int gui_wm_client_send_key(const char*path,uint32_t window_id,uint32_t keycode,bool pressed);
-extern int gui_wm_client_ime_status(const char*path,uint32_t*window_id,bool*visible);
+/* touch: the touchscreen was used last, so a desktop shows the keyboard too. */
+extern int gui_wm_client_ime_status(const char*path,uint32_t*window_id,bool*visible,bool*touch);
 extern int gui_wm_client_activity_status(
 	const char*path,uint64_t*timestamp_ms,uint32_t*launcher_requests
 );

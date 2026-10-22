@@ -2,6 +2,7 @@
 
 #include"ime-host.h"
 #include"keyboard-grid.h"
+#include<gui/lvgl-material.h>
 #include<gui/wm-client.h>
 #include<errno.h>
 #include<linux/input-event-codes.h>
@@ -81,7 +82,9 @@ int shell_ime_open(
 	ime->window=aux_lv_window_create(&options);
 	if(!ime->window)return -1;
 	screen=(lv_obj_t*)aux_lv_window_screen(ime->window);
-	lv_obj_set_style_bg_color(screen,lv_color_hex(0x1a2030),0);
+	/* Opaque: on a desktop it lies over windows and the dock, not beside them. */
+	lv_obj_set_style_bg_color(screen,aux_m3_scheme_current()->surface_container,0);
+	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
 	ime->textarea=lv_textarea_create(screen);
 	lv_obj_set_size(ime->textarea,LV_PCT(100),shell_prefs_scale(36,ime->dpi));
 	lv_obj_align(ime->textarea,LV_ALIGN_TOP_MID,0,4);

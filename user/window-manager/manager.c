@@ -60,8 +60,24 @@ void wm_state_note_activity(
 	wm_state*state,const struct window_event*event
 ){
 	uint64_t timestamp_ms;
+	bool touch;
 	if(!state||!event||!(event->flags&WINDOW_EVENT_GLOBAL)||
 		!gui_window_event_is_activity(event))return;
+	/*
+	 * A finger on the screen makes a focused text field want the on-screen
+	 * keyboard, on a desktop too; a key from a keyboard or a click puts it
+	 * away. Keys the on-screen keyboard injects come from no device at all.
+	 */
+	touch=state->touch_typing;
+	if(event->type==WINDOW_EVENT_TOUCH_DOWN)touch=true;
+	else if(event->input.input_value&&(
+		(event->type==WINDOW_EVENT_KEYBOARD_KEY&&event->input.source_kind==WINDOW_INPUT_SOURCE_KEYBOARD)||
+		event->type==WINDOW_EVENT_POINTER_BUTTON
+	))touch=false;
+	if(touch!=state->touch_typing){
+		state->touch_typing=touch;
+		state->changes|=WM_CHANGE_IME;
+	}
 	timestamp_ms=gui_window_event_activity_ms(event);
 	if(!timestamp_ms)timestamp_ms=wm_now_ms();
 	state->last_activity_ms=gui_activity_merge(
@@ -310,7 +326,7 @@ static bool wm_is_fullscreen(const wm_state*state,uint32_t id){
 	return false;
 }
 
-static bool wm_is_shell_chrome(const gui_window_manager_window*window){
+bool wm_is_shell_chrome(const gui_window_manager_window*window){
 	if(!window)return false;
 	return !strcmp(window->title,"Desktop Shell")||
 		!strcmp(window->title,"Notifications")||
@@ -1176,6 +1192,20 @@ static int wm_restack_cursor(wm_state*state){
 	return 0;
 }
 
+static int wm_restack_ime(wm_state*state){
+	if(!state||!state->ime_window_id||!state->ime_window_shown)return 0;
+	if(wm_manager_restack(state,state->ime_window_id)<0&&errno!=ENOENT)return -1;
+	return 0;
+}
+
+/* The keyboard rises as it shows, over whatever has the focus, and the pointer over it. */
+static void wm_note_ime_window(wm_state*state,const gui_window_manager_window*window){
+	bool shown=(window->flags&WINDOW_STATE_VISIBLE)!=0,raise=shown&&!state->ime_window_shown;
+	state->ime_window_id=window->id;
+	state->ime_window_shown=shown;
+	if(raise&&wm_restack_ime(state)==0)(void)wm_restack_cursor(state);
+}
+
 static int wm_restack_launcher(wm_state*state){
 	if(!state||!state->apps_launcher_id)return 0;
 	if(wm_manager_restack(state,state->apps_launcher_id)<0){
@@ -1210,6 +1240,7 @@ int wm_restack_frame(wm_state*state,wm_frame*frame){
 	if(wm_manager_restack(state,frame->client_id)<0)r=-1;
 	if(wm_manager_restack(state,frame->frame_id)<0)r=-1;
 	if(wm_restack_resize_preview(state)<0)r=-1;
+	if(wm_restack_ime(state)<0)r=-1;
 	if(wm_restack_launcher(state)<0)r=-1;
 	if(wm_restack_cursor(state)<0)r=-1;
 	if(!r&&!state->cursor_restack_pending)
@@ -1586,6 +1617,7 @@ static int wm_sync_all(wm_state*state){
 			}
 			if(!strcmp(windows[index].title,WM_APPS_LAUNCHER_TITLE))
 				apps_launcher_id=windows[index].id;
+			if(!strcmp(windows[index].title,WM_IME_TITLE))wm_note_ime_window(state,&windows[index]);
 		}
 		state->apps_launcher_id=apps_launcher_id;
 		if(!apps_launcher_id)state->launcher_restack_pending=false;
@@ -1671,6 +1703,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 			state->apps_launcher_id=0;
 			state->launcher_restack_pending=false;
 		}
+		if(event->window_id==state->ime_window_id)state->ime_window_id=0,state->ime_window_shown=false;
 		state->manager_generation=event->manager.generation;
 		if(event->window_id==state->shell_window_id){
 			if(wm_select_shell_window(state,0)<0)return -1;
@@ -1697,6 +1730,7 @@ static int wm_handle_manager_event(wm_state*state,const struct window_event*even
 		state->apps_launcher_id=0;
 		state->launcher_restack_pending=false;
 	}
+	if(!strcmp(window.title,WM_IME_TITLE))wm_note_ime_window(state,&window);
 	if(wm_should_decorate(state,&window)){
 		if(wm_update_frame(state,&window)<0&&errno!=EBUSY&&errno!=EAGAIN)
 			return -1;
@@ -2026,6 +2060,7 @@ static int32_t wm_on_ime_status(int bus,ipcbus_call*call,const ipcbus_message*me
 	ipcbus_write_map_begin(&writer);
 	wm_bus_int(&writer,"id",state->ime_target);
 	wm_bus_bool(&writer,"visible",state->ime_visible);
+	wm_bus_bool(&writer,"touch",state->touch_typing);
 	ipcbus_write_map_end(&writer);
 	return wm_bus_reply(call,&writer);
 }
@@ -2037,6 +2072,15 @@ static int32_t wm_on_inject_key(int bus,ipcbus_call*call,const ipcbus_message*me
 	if(wm_bus_number(message,"code",UINT16_MAX,&code)<0)return wm_bus_error(call,errno);
 	if(!ipcbus_view_bool(ipcbus_view_get(message->value,"pressed"),&pressed))return wm_bus_error(call,EINVAL);
 	return wm_inject_key(userdata,code,pressed)<0?wm_bus_error(call,errno):0;
+}
+
+int wm_tap_key(wm_state*state,uint32_t id,uint32_t code){
+	if(!state||!id){errno=EINVAL;return -1;}
+	/* The seat hands an injected key to the keyboard focus, so the window takes it first. */
+	if(gui_window_client_manager_activate(&state->manager,id,false,++state->cookie)<0||
+		gui_window_client_manager_inject_key(&state->manager,id,code,true,++state->cookie)<0||
+		gui_window_client_manager_inject_key(&state->manager,id,code,false,++state->cookie)<0)return -1;
+	return 0;
 }
 
 static int32_t wm_on_send_key(int bus,ipcbus_call*call,const ipcbus_message*message,void*userdata){

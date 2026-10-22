@@ -109,6 +109,7 @@
 #define SHELL_GESTURE_BACK 64
 #define SHELL_GESTURE_HOME 80
 #define SHELL_GESTURE_TASKS 140
+#define SHELL_GESTURE_FLING_MS 250U
 #define SHELL_TASK_MIN_WIDTH shell_prefs_px(96U)
 #define SHELL_TASK_MAX_WIDTH shell_prefs_px(160U)
 #define SHELL_TASK_GAP shell_prefs_px(4U)
@@ -121,6 +122,7 @@
 #define SHELL_WORKAREA_RETRY_MS 250U
 #define SHELL_DOCK_POLL_MS 200U
 #define SHELL_LAUNCHER_POLL_MS 100U
+#define SHELL_IME_POLL_MS 100U
 /* Subscribed, the manager says when to look again; this only covers a notice that went astray. */
 #define SHELL_WM_FALLBACK_MS 2000U
 #define SHELL_WM_SUBSCRIBE_RETRY_MS 1000U
@@ -131,7 +133,8 @@ typedef enum shell_wm_watch{
 	SHELL_WM_WATCH_TASKS=1U<<1,
 	SHELL_WM_WATCH_LAUNCHER=1U<<2,
 	SHELL_WM_WATCH_PREFS=1U<<3,
-	SHELL_WM_WATCH_ALL=(1U<<4)-1U,
+	SHELL_WM_WATCH_IME=1U<<4,
+	SHELL_WM_WATCH_ALL=(1U<<5)-1U,
 }shell_wm_watch;
 
 typedef enum shell_mode_kind{
@@ -217,6 +220,7 @@ typedef struct shell_state{
 	uint64_t last_activity_query_ms;
 	int32_t press_x;
 	int32_t press_y;
+	uint64_t press_ms;
 	bool dragging_gesture;
 	shell_mode_kind requested_mode;
 	shell_mode_kind ui_mode;
@@ -323,6 +327,7 @@ typedef struct shell_state{
 	uint64_t launcher_poll_after_ms;
 	uint64_t tasks_poll_after_ms;
 	uint64_t prefs_poll_after_ms;
+	uint64_t ime_poll_after_ms;
 	uint32_t launcher_requests_seen;
 	bool launcher_requests_valid;
 	/* The subscription to the manager's change notices, and the shell_wm_watch bits they set. */
@@ -1532,6 +1537,7 @@ static void shell_wm_changed(int bus,int subscription,const ipcbus_message*messa
 	if(changes&WM_CHANGE_WINDOWS)state->wm_watch_pending|=SHELL_WM_WATCH_DOCK|SHELL_WM_WATCH_TASKS;
 	if(changes&WM_CHANGE_LAUNCHER)state->wm_watch_pending|=SHELL_WM_WATCH_LAUNCHER;
 	if(changes&WM_CHANGE_PREFS)state->wm_watch_pending|=SHELL_WM_WATCH_PREFS;
+	if(changes&WM_CHANGE_IME)state->wm_watch_pending|=SHELL_WM_WATCH_IME;
 }
 
 /*
@@ -1888,12 +1894,14 @@ static int shell_ensure_session_menu(shell_state*state){
 }
 
 static int shell_ensure_ime(shell_state*state){
-	uint32_t ime_h,ime_y;
+	uint32_t ime_h,ime_y,nav_h;
 	if(!state){errno=EINVAL;return -1;}
 	if(state->ime.window)return 0;
 	ime_h=shell_ime_height(state);
 	if(!ime_h){errno=EINVAL;return -1;}
-	ime_y=state->height>ime_h+state->nav_h?state->height-state->nav_h-ime_h:0;
+	/* Over a phone's navigation bar; a desktop's keyboard lies at the bottom, over the dock. */
+	nav_h=state->ui_mode==SHELL_MODE_MOBILE?state->nav_h:0;
+	ime_y=state->height>ime_h+nav_h?state->height-nav_h-ime_h:0;
 	return shell_ime_open(
 		&state->ime,state->output,state->prefs.dpi,
 		state->width,ime_h,ime_y,state->wm_path
@@ -2041,9 +2049,38 @@ static int shell_go_app(shell_state*state,uint32_t window_id,const char*title){
 	return 0;
 }
 
+static int shell_activate_task_id(uint32_t id,const char*title);
+
+/* An open window of program's application, found by the title it opens with; 0 for none. */
+static uint32_t shell_open_app_window(const char*program,char*title,size_t size){
+	struct wm_window_info*windows=NULL;
+	const char*name=NULL;
+	uint32_t found=0;
+	size_t count=0;
+	for(size_t index=0;index<shell_main.apps.count&&!name;index++)
+		if(!strcmp(shell_main.apps.items[index].program,program))name=shell_main.apps.items[index].name;
+	if(!name||shell_list_windows(shell_main.wm_path,&windows,&count)<0)return 0;
+	for(size_t index=0;index<count&&!found;index++){
+		const char*window_title=windows[index].title;
+		if(shell_is_shell_surface(window_title))continue;
+		if(strcmp(window_title,name)&&strcmp(window_title,gui_i18n_tr(name)))continue;
+		found=windows[index].id;
+		snprintf(title,size,"%s",window_title);
+	}
+	free(windows);
+	return found;
+}
+
 static void shell_start_app(const char*program){
+	char title[WINDOW_TITLE_MAX];
+	uint32_t open;
 	pid_t child;
 	if(!program)return;
+	/* A phone keeps one of each: an application already open comes back to the front. */
+	if(shell_main.ui_mode==SHELL_MODE_MOBILE&&(open=shell_open_app_window(program,title,sizeof(title)))){
+		if(shell_activate_task_id(open,title)==0)return;
+		fprintf(stderr,"desktop-shell: bring back %s: %s\n",program,strerror(errno));
+	}
 	child=fork();
 	if(child<0){
 		fprintf(stderr,"desktop-shell: launch %s: %s\n",program,strerror(errno));
@@ -2577,6 +2614,20 @@ static void shell_close_task(lv_event_t*event){
 	uint32_t id=(uint32_t)(uintptr_t)lv_event_get_user_data(event);
 	if(shell_close_task_id(&shell_main,id)<0)
 		fprintf(stderr,"desktop-shell: close window %u: %s\n",id,strerror(errno));
+}
+
+static void shell_close_task_later(void*data){
+	uint32_t id=(uint32_t)(uintptr_t)data;
+	if(shell_close_task_id(&shell_main,id)<0)
+		fprintf(stderr,"desktop-shell: close window %u: %s\n",id,strerror(errno));
+}
+
+/* A card flicked up closes its application, as Android's recents do; the cards are rebuilt after the event. */
+static void shell_task_card_gesture(lv_event_t*event){
+	lv_indev_t*indev=lv_indev_active();
+	if(!indev||lv_indev_get_gesture_dir(indev)!=LV_DIR_TOP)return;
+	lv_indev_wait_release(indev);
+	(void)lv_async_call(shell_close_task_later,lv_event_get_user_data(event));
 }
 
 static int shell_minimize_active(shell_state*state){
@@ -3143,6 +3194,8 @@ static void shell_refresh_status_bar(shell_state*state){
 	}
 }
 
+static void shell_shade_gesture(lv_event_t*event);
+
 /* The pull-down panel, as tall as what it holds so a tap under it puts it away; it starts hidden above. */
 static lv_obj_t*shell_create_shade_panel(shell_state*state,lv_obj_t*parent){
 	uint32_t dpi=state->prefs.dpi;
@@ -3159,6 +3212,9 @@ static lv_obj_t*shell_create_shade_panel(shell_state*state,lv_obj_t*parent){
 	lv_obj_set_flex_flow(shade,LV_FLEX_FLOW_COLUMN);
 	lv_obj_set_style_pad_row(shade,(int32_t)shell_prefs_scale(12,dpi),0);
 	lv_obj_set_style_text_color(shade,state->theme.foreground,0);
+	/* A flick on anything in the panel ends at the panel, the first object that does not pass it up. */
+	lv_obj_remove_flag(shade,LV_OBJ_FLAG_GESTURE_BUBBLE);
+	lv_obj_add_event_cb(shade,shell_shade_gesture,LV_EVENT_GESTURE,NULL);
 	lv_obj_add_flag(shade,LV_OBJ_FLAG_HIDDEN);
 	return shade;
 }
@@ -3207,6 +3263,16 @@ static void shell_shade_grab_event(lv_event_t*event){
 		lv_obj_set_y(shell_main.mobile_shade,top);
 		(void)shell_present_blit(shell_main.window);
 	}else if(code==LV_EVENT_CLICKED&&!moved)shell_shade_close_pending=true;
+}
+
+/* A flick up anywhere on the panel, a tile or a card included, puts it away as the grab strip does. */
+static void shell_shade_gesture(lv_event_t*event){
+	lv_indev_t*indev=lv_indev_active();
+	(void)event;
+	if(!shell_main.shade_open||!indev||lv_indev_get_gesture_dir(indev)!=LV_DIR_TOP)return;
+	/* The finger that flicked must not also press what it lifts from. */
+	lv_indev_wait_release(indev);
+	shell_shade_close_pending=true;
 }
 
 /*
@@ -3731,6 +3797,7 @@ static void shell_gesture_event(lv_event_t*event){
 		shell_main.dragging_gesture=true;
 		shell_main.press_x=point.x;
 		shell_main.press_y=point.y;
+		shell_main.press_ms=shell_now_ms();
 		return;
 	}
 	if(code!=LV_EVENT_RELEASED&&code!=LV_EVENT_PRESS_LOST)return;
@@ -3764,10 +3831,9 @@ static void shell_gesture_event(lv_event_t*event){
 		)){
 		int32_t home=(int32_t)shell_prefs_scale(SHELL_GESTURE_HOME,shell_main.prefs.dpi);
 		int32_t tasks=(int32_t)shell_prefs_scale(SHELL_GESTURE_TASKS,shell_main.prefs.dpi);
-		if(dy<-tasks||
-			(dy<-home&&
-				shell_main.press_x>(int32_t)shell_main.width/4&&
-				shell_main.press_x<(int32_t)(shell_main.width*3/4))){
+		/* A flick up goes home, however far; a slower, longer push holds out for the recents. */
+		bool fling=shell_now_ms()-shell_main.press_ms<SHELL_GESTURE_FLING_MS;
+		if(dy<-tasks&&!fling){
 			shell_nav_tasks(NULL);
 			return;
 		}
@@ -4403,6 +4469,8 @@ static void shell_build_mobile_tasks(shell_state*state){
 			card,shell_activate_task,LV_EVENT_CLICKED,
 			(void*)(uintptr_t)windows[index].id
 		);
+		lv_obj_remove_flag(card,LV_OBJ_FLAG_GESTURE_BUBBLE);
+		lv_obj_add_event_cb(card,shell_task_card_gesture,LV_EVENT_GESTURE,(void*)(uintptr_t)windows[index].id);
 		/*
 		 * A dismiss control as tall as the whole card reads as a second
 		 * panel rather than a button. Keep it a round target of the usual
@@ -6094,11 +6162,13 @@ static int shell_wait(shell_state*state,int timeout_ms){
 	return result;
 }
 
-static void shell_update_ime(shell_state*state){
+/* A phone always types on the screen; a desktop does while the touchscreen is what was used last. */
+static void shell_update_ime(shell_state*state,uint64_t now){
 	uint32_t target=0;
-	bool visible=false;
-	if(state->ui_mode!=SHELL_MODE_MOBILE)return;
-	if(gui_wm_client_ime_status(state->wm_path,&target,&visible)<0)return;
+	bool visible=false,touch=false;
+	if(!shell_wm_due(state,SHELL_WM_WATCH_IME,now,&state->ime_poll_after_ms,SHELL_IME_POLL_MS))return;
+	if(gui_wm_client_ime_status(state->wm_path,&target,&visible,&touch)<0)return;
+	if(state->ui_mode!=SHELL_MODE_MOBILE&&!touch)visible=false;
 	if(visible){
 		if(shell_ensure_ime(state)<0)return;
 		shell_ime_show(&state->ime,target);
@@ -6414,7 +6484,7 @@ int main(int argc,char**argv){
 			}
 		}
 		shell_apply_pending_launcher(&shell_main);
-		shell_update_ime(&shell_main);
+		shell_update_ime(&shell_main,ms);
 		/* Whoever saves the preferences asks the manager to reload them, which reaches here as a notice. */
 		if(shell_wm_due(&shell_main,SHELL_WM_WATCH_PREFS,ms,&shell_main.prefs_poll_after_ms,0))
 			shell_check_prefs_reload(&shell_main);
