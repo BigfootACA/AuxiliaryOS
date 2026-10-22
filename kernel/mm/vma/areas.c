@@ -105,35 +105,82 @@ void mm_object_put(mm_struct*mm){
 	if(last)free(mm);
 }
 
-// release every page a region has mapped, mm->lock must be held
-static void unmap_area_pages(mm_struct*mm,vm_area*a){
-	uintn_t va;
-	uint8_t lvl;
-	table_desc*d;
-	page*p;
-	// what of it is swapped out, in one look through the swap slots
-	size_t swapped=mm_swap_discard_range(mm,a->start,a->end);
-	mm->swapped_pages-=MIN(swapped,mm->swapped_pages);
-	for(va=a->start;va<a->end;va+=PAGE_SIZE){
-		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3){
-			// the loop's step comes after this, so one page short of where to go
-			va=mm_walk_next(va,d,lvl,a->end)-PAGE_SIZE;
-			continue;
+// pages mapped one after another, unmapped in one call at most
+#define UNMAP_RUN_MAX 128U
+
+/*
+ * The run of n pages from start unmapped, then each let go of. One call
+ * for the run: an unmap pays for looking at and maintaining the tables
+ * it passes through once a call, not once a page. A run that will not
+ * go at once goes a page at a time, as it always did.
+ */
+static void unmap_run(mm_struct*mm,uintn_t start,page**pages,size_t n){
+	bool whole;
+	if(!n)return;
+#if defined(HAVE_mmu_clear_page_leaf_deferred)
+	/*
+	 * Released, nothing runs in it any more, and mm_unref flushes the TLB
+	 * once its tables are gone: each entry is cleared without a broadcast
+	 * flush of its own, which made an exit cost one per page it mapped.
+	 */
+	if(__atomic_load_n(&mm->released,__ATOMIC_ACQUIRE)){
+		for(size_t i=0;i<n;i++){
+			uintn_t va=start+i*PAGE_SIZE;
+			uint8_t lvl;
+			table_desc*d=mmu_lookup_map_in(mm->root,va,&lvl);
+			if(d&&d->valid&&lvl==3)mmu_clear_page_leaf_deferred(d);
 		}
-		p=(a->flags&(VM_PFNMAP|VM_PINNED))?NULL:
-			phys_to_page(ADDR_FROM_PAGE(d->page));
-		if(mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0)continue;
+		whole=true;
+	}else{
+		whole=mmu_unmap_virt(mm->root,start,n*PAGE_SIZE)==0;
+	}
+#else
+	whole=mmu_unmap_virt(mm->root,start,n*PAGE_SIZE)==0;
+#endif
+	for(size_t i=0;i<n;i++){
+		uintn_t va=start+i*PAGE_SIZE;
+		if(!whole&&mmu_unmap_virt(mm->root,va,PAGE_SIZE)!=0)continue;
 		/*
 		* A copy-on-write page is shared with another address space,
 		* so dropping our mapping only drops one reference. The page
 		* itself goes when the last sharer lets go of it.
 		*/
-		if(likely(p)){
-			page_owner_clear(p,mm,va);
-			if(page_ref_dec(p)==0)free_page(p);
+		if(likely(pages[i])){
+			page_owner_clear(pages[i],mm,va);
+			if(page_ref_dec(pages[i])==0)free_page(pages[i]);
 		}
 		if(mm->mapped_pages>0)mm->mapped_pages--;
 	}
+}
+
+// release every page a region has mapped, mm->lock must be held
+static void unmap_area_pages(mm_struct*mm,vm_area*a){
+	page*run[UNMAP_RUN_MAX];
+	uintn_t va,run_start=0;
+	size_t n=0;
+	uint8_t lvl;
+	table_desc*d;
+	// what of it is swapped out, in one look through the swap slots
+	size_t swapped=mm_swap_discard_range(mm,a->start,a->end);
+	mm->swapped_pages-=MIN(swapped,mm->swapped_pages);
+	for(va=a->start;va<a->end;){
+		if(!(d=mmu_lookup_map_in(mm->root,va,&lvl))||!d->valid||lvl!=3){
+			// a hole ends the run
+			unmap_run(mm,run_start,run,n);
+			n=0;
+			va=mm_walk_next(va,d,lvl,a->end);
+			continue;
+		}
+		if(n==UNMAP_RUN_MAX){
+			unmap_run(mm,run_start,run,n);
+			n=0;
+		}
+		if(!n)run_start=va;
+		run[n++]=(a->flags&(VM_PFNMAP|VM_PINNED))?NULL:
+			phys_to_page(ADDR_FROM_PAGE(d->page));
+		va+=PAGE_SIZE;
+	}
+	unmap_run(mm,run_start,run,n);
 }
 
 static void free_area(mm_struct*mm,vm_area*a){

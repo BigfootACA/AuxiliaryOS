@@ -529,18 +529,19 @@ mm_struct*mm_clone(mm_struct*src){
 				/*
 				* The parent has to lose write access too,
 				* otherwise it could modify a page the child
-				* is still sharing.
+				* is still sharing. Only the write permission of
+				* the entry found changes, in place: the same page
+				* mapped as executable as before, which the
+				* physical inventory counts, so it is not remapped
+				* and counted out and in again.
 				*/
-				r=mmu_map_virt_to_phy(
-					src->root,va,page_to_phys(p),PAGE_SIZE,
-					prot_to_type(a->prot),prot_to_ro_flags(a->prot)
-				);
-				if(unlikely(r!=0)){
-					failed=true;
-					break;
+				if(!d->block.unwritable){
+					table_desc readonly=*d;
+					readonly.block.unwritable=1;
+					d->value=readonly.value;
+					// its TLB entries go all at once, when every page is done
+					protected=true;
 				}
-				// its TLB entries go all at once, when every page is done
-				protected=true;
 			}else{
 				if(unlikely(page_ref_inc(p)<=1)){
 					failed=true;
@@ -568,7 +569,11 @@ mm_struct*mm_clone(mm_struct*src){
 	 * this happened before the fork as far as the child is concerned, which
 	 * does not run yet.
 	 */
-	if(protected)arm_inv_tlb_el1();
+	if(protected){
+		// the entries written before the walker may read them again
+		mem_barrier();
+		arm_inv_tlb_el1();
+	}
 	mm_notify_end_locked(&range);
 	spinlock_unlock(&src->lock);
 	if(failed){
