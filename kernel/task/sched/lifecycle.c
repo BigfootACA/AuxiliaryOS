@@ -258,6 +258,8 @@ intn_t task_wait4(pid_t pid,int*status,int options){
 			container_val(t,l,task,all);
 			if(t->pid!=t->tgid)continue;
 			if(t->ppid!=cur->tgid)continue;
+			// a kernel thread is joined by its owner, never waited for: an orphaned one is init's in name only
+			if(!t->signals)continue;
 			if(pid>0&&t->pid!=pid)continue;
 			if(pid==0&&t->pgid!=cur->pgid)continue;
 			if(pid<-1&&t->pgid!=-pid)continue;
