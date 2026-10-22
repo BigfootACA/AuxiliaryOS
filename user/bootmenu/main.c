@@ -15,13 +15,18 @@
 
 /* Lives in tmpfs, so the menu greets each boot once, not each session restart. */
 #define BOOTMENU_SHOWN_MARKER "/tmp/.bootmenu-shown"
+/* The app's window at SHELL_PREFS_DPI_DEFAULT, and the room it leaves around it at least. */
+#define BOOTMENU_APP_WIDTH 640U
+#define BOOTMENU_APP_HEIGHT 480U
+#define BOOTMENU_APP_MARGIN 48U
 
 static void bootmenu_usage(const char*name){
 	printf(
 		"Usage: %s [OPTION]...\n"
-		"Choose what to boot: AuxiliaryOS itself, or an entry found on the disks.\n\n"
+		"Choose what to boot from the entries found on the disks, in a window.\n\n"
 		"  -d, --display=INDEX  use /dev/windowINDEX (default: 0)\n"
-		"  -s, --startup        the boot-time menu: count down, and only once per boot\n"
+		"  -s, --startup        the boot-time menu: the whole screen, offering AuxiliaryOS\n"
+		"                       too, counting down, and only once per boot\n"
 		"  -t, --timeout=SEC    seconds before the default entry boots with --startup\n"
 		"                       (default: %d, negative waits)\n"
 		"  -D, --default=ID     entry selected at first (default: %s)\n"
@@ -68,6 +73,13 @@ static int bootmenu_print(void){
 	}
 	bootmenu_list_clear(&list);
 	return 0;
+}
+
+static uint32_t bootmenu_app_extent(uint32_t wanted,uint32_t output,uint32_t dpi){
+	uint32_t margin=shell_prefs_scale(BOOTMENU_APP_MARGIN,dpi);
+	uint32_t room=output>margin*2U?output-margin*2U:output;
+	wanted=shell_prefs_scale(wanted,dpi);
+	return wanted<room?wanted:room;
 }
 
 /* True when this boot already showed the menu; otherwise records that it has. */
@@ -131,6 +143,13 @@ int main(int argc,char**argv){
 	ui.output=display;
 	ui.width=caps.width,ui.height=caps.height;
 	ui.dpi=shell_prefs_resolve_dpi(prefs.dpi,output_dpi);
+	ui.app=!startup;
+	if(ui.app){
+		ui.width=bootmenu_app_extent(BOOTMENU_APP_WIDTH,caps.width,ui.dpi);
+		ui.height=bootmenu_app_extent(BOOTMENU_APP_HEIGHT,caps.height,ui.dpi);
+		ui.x=(int64_t)(caps.width-ui.width)/2;
+		ui.y=(int64_t)(caps.height-ui.height)/2;
+	}
 	ui.theme=prefs.theme;
 	shell_prefs_set_ui_dpi(ui.dpi);
 	r=bootmenu_ui_run(&ui);

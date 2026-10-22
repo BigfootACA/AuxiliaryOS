@@ -3,7 +3,7 @@
 #include"bootmenu-ui.h"
 #include<gui/i18n.h>
 #include<gui/lvgl-fonts.h>
-#include<gui/shell-prefs.h>
+#include<gui/lvgl-material.h>
 #include<errno.h>
 #include<signal.h>
 #include<stdio.h>
@@ -12,9 +12,8 @@
 #include<unistd.h>
 #include<sys/wait.h>
 
-static lv_color_t bootmenu_color(gui_color color){
-	return lv_color_make(color.red,color.green,color.blue);
-}
+/* The column the boot-time menu keeps to on a wide screen. */
+#define BOOTMENU_COLUMN_MAX 720
 
 static void bootmenu_ui_set_status(bootmenu_ui*ui,const char*text){
 	if(!ui->status)return;
@@ -37,12 +36,8 @@ static void bootmenu_ui_interaction(lv_event_t*event){
 }
 
 static void bootmenu_ui_mark(bootmenu_ui*ui,size_t selected){
-	for(size_t index=0;index<ui->list.count;index++){
-		lv_obj_t*card=ui->cards[index];
-		if(!card)continue;
-		if(index==selected)lv_obj_add_state(card,LV_STATE_CHECKED);
-		else lv_obj_remove_state(card,LV_STATE_CHECKED);
-	}
+	for(size_t index=0;index<ui->list.count;index++)
+		aux_m3_list_item_set_selected(ui->cards[index],index==selected);
 	ui->selected=selected;
 	if(selected<ui->list.count&&ui->cards[selected])
 		lv_obj_scroll_to_view(ui->cards[selected],LV_ANIM_OFF);
@@ -69,81 +64,20 @@ static void bootmenu_ui_boot_clicked(lv_event_t*event){
 }
 
 static const char*bootmenu_ui_badge(const bootmenu_entry*entry){
-	if(entry->action==BOOTMENU_ACTION_CONTINUE)return "OS";
 	if(entry->badge)return entry->badge;
 	return entry->backend?entry->backend:"EFI";
 }
 
+/* AuxiliaryOS itself leads with a home; a disk entry names where it came from at the end. */
 static lv_obj_t*bootmenu_ui_add_card(bootmenu_ui*ui,const bootmenu_entry*entry){
-	const gui_theme*palette=&ui->palette;
-	int32_t badge_size=(int32_t)shell_prefs_px(44U),pad=(int32_t)shell_prefs_px(12U);
-	lv_obj_t*card,*badge,*badge_text,*text,*title,*detail;
-	card=lv_obj_create(ui->page);
-	lv_obj_set_size(card,ui->card_width,LV_SIZE_CONTENT);
-	lv_obj_remove_flag(card,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_add_flag(card,LV_OBJ_FLAG_CLICKABLE|LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-	lv_obj_set_style_pad_all(card,pad,0);
-	lv_obj_set_style_pad_column(card,pad,0);
-	lv_obj_set_style_radius(card,(int32_t)shell_prefs_px(12U),0);
-	lv_obj_set_style_bg_color(card,bootmenu_color(palette->surface),0);
-	lv_obj_set_style_bg_opa(card,LV_OPA_COVER,0);
-	lv_obj_set_style_border_width(card,(int32_t)shell_prefs_px(2U),0);
-	lv_obj_set_style_border_color(card,bootmenu_color(palette->border),0);
-	lv_obj_set_style_border_color(card,bootmenu_color(palette->accent),LV_STATE_CHECKED);
-	lv_obj_set_style_bg_color(
-		card,bootmenu_color(gui_theme_blend(palette->accent,palette->surface,48)),LV_STATE_CHECKED
+	bool builtin=entry->action==BOOTMENU_ACTION_CONTINUE;
+	const char*detail=builtin?gui_i18n_tr(entry->detail):entry->detail;
+	lv_obj_t*card=aux_m3_list_item(
+		ui->entries,builtin?LV_SYMBOL_HOME:LV_SYMBOL_DRIVE,
+		builtin?gui_i18n_tr(entry->title):entry->title,detail[0]?detail:NULL
 	);
-	lv_obj_set_style_outline_width(card,(int32_t)shell_prefs_px(2U),LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_outline_color(card,bootmenu_color(palette->focus),LV_STATE_FOCUS_KEY);
-	lv_obj_set_style_shadow_width(card,0,0);
-	lv_obj_set_flex_flow(card,LV_FLEX_FLOW_ROW);
-	lv_obj_set_flex_align(card,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-
-	badge=lv_obj_create(card);
-	lv_obj_set_size(badge,badge_size,badge_size);
-	lv_obj_remove_flag(badge,LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_set_style_radius(badge,(int32_t)shell_prefs_px(10U),0);
-	lv_obj_set_style_border_width(badge,0,0);
-	lv_obj_set_style_pad_all(badge,0,0);
-	lv_obj_set_style_bg_color(
-		badge,bootmenu_color(entry->action==BOOTMENU_ACTION_CONTINUE?palette->accent:palette->surface_alt),0
-	);
-	badge_text=lv_label_create(badge);
-	lv_label_set_text(badge_text,bootmenu_ui_badge(entry));
-	lv_obj_set_style_text_font(badge_text,aux_lv_font_small(),0);
-	lv_obj_set_style_text_color(
-		badge_text,bootmenu_color(entry->action==BOOTMENU_ACTION_CONTINUE?palette->accent_text:palette->foreground),0
-	);
-	lv_obj_center(badge_text);
-
-	text=lv_obj_create(card);
-	lv_obj_set_height(text,LV_SIZE_CONTENT);
-	lv_obj_set_flex_grow(text,1);
-	lv_obj_remove_flag(text,LV_OBJ_FLAG_SCROLLABLE|LV_OBJ_FLAG_CLICKABLE);
-	lv_obj_set_style_bg_opa(text,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(text,0,0);
-	lv_obj_set_style_pad_all(text,0,0);
-	lv_obj_set_style_pad_row(text,(int32_t)shell_prefs_px(2U),0);
-	lv_obj_set_flex_flow(text,LV_FLEX_FLOW_COLUMN);
-
-	title=lv_label_create(text);
-	lv_obj_set_width(title,lv_pct(100));
-	lv_label_set_long_mode(title,LV_LABEL_LONG_DOT);
-	lv_label_set_text(
-		title,entry->action==BOOTMENU_ACTION_CONTINUE?gui_i18n_tr(entry->title):entry->title
-	);
-	lv_obj_set_style_text_font(title,aux_lv_font_normal(),0);
-	lv_obj_set_style_text_color(title,bootmenu_color(palette->foreground),0);
-
-	detail=lv_label_create(text);
-	lv_obj_set_width(detail,lv_pct(100));
-	lv_label_set_long_mode(detail,LV_LABEL_LONG_DOT);
-	lv_label_set_text(
-		detail,entry->action==BOOTMENU_ACTION_CONTINUE?gui_i18n_tr(entry->detail):entry->detail
-	);
-	lv_obj_set_style_text_font(detail,aux_lv_font_small(),0);
-	lv_obj_set_style_text_color(detail,bootmenu_color(palette->muted),0);
-
+	if(!builtin)(void)aux_m3_list_item_value(card,bootmenu_ui_badge(entry));
+	lv_obj_add_flag(card,LV_OBJ_FLAG_SCROLL_ON_FOCUS);
 	lv_obj_add_event_cb(card,bootmenu_ui_card_clicked,LV_EVENT_CLICKED,ui);
 	lv_obj_add_event_cb(card,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
 	lv_obj_add_event_cb(card,bootmenu_ui_interaction,LV_EVENT_KEY,ui);
@@ -161,6 +95,18 @@ static int bootmenu_ui_add_cards(bootmenu_ui*ui,size_t first){
 		ui->cards[index]=bootmenu_ui_add_card(ui,&ui->list.entries[index]);
 	if(ui->group)lv_group_add_obj(ui->group,ui->boot_button);
 	return 0;
+}
+
+/* A window with nothing on the disks says so, and has nothing to boot. */
+static void bootmenu_ui_show_empty(bootmenu_ui*ui){
+	lv_obj_t*text;
+	lv_obj_add_flag(ui->entries,LV_OBJ_FLAG_HIDDEN);
+	text=aux_m3_text(ui->page,AUX_M3_TEXT_BODY,gui_i18n_tr("No boot entries found"));
+	aux_m3_text_set_variant(text);
+	lv_obj_set_width(text,LV_PCT(100));
+	lv_obj_set_style_text_align(text,LV_TEXT_ALIGN_CENTER,0);
+	lv_obj_set_style_pad_top(text,aux_m3_dp(32),0);
+	lv_obj_add_state(ui->boot_button,LV_STATE_DISABLED);
 }
 
 static void bootmenu_ui_update_countdown(bootmenu_ui*ui){
@@ -205,78 +151,69 @@ static void bootmenu_ui_add_builtin(bootmenu_list*list){
 	entry->action=BOOTMENU_ACTION_CONTINUE;
 }
 
+static lv_obj_t*bootmenu_ui_column(lv_obj_t*parent){
+	lv_obj_t*column=lv_obj_create(parent);
+	lv_obj_remove_flag(column,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_flex_flow(column,LV_FLEX_FLOW_COLUMN);
+	return column;
+}
+
+/*
+ * At boot the menu is the whole screen: a headline over a centred column. As
+ * an app it is a window with an app bar. Both end in the status line and the
+ * button that boots the selected entry.
+ */
 static void bootmenu_ui_build(bootmenu_ui*ui){
-	lv_obj_t*screen=ui->screen,*root,*title;
+	lv_obj_t*screen=ui->screen,*column,*footer,*text;
 	lv_display_t*display=lv_obj_get_display(screen);
-	lv_theme_t*theme;
-	int32_t pad=(int32_t)shell_prefs_px(16U),content_width;
-	gui_theme_select(&ui->palette,ui->theme);
-	if(display){
-		theme=lv_theme_default_init(
-			display,bootmenu_color(ui->palette.accent),bootmenu_color(ui->palette.focus),
-			ui->theme!=SHELL_PREFS_THEME_LIGHT,aux_lv_font_normal()
-		);
-		if(theme)lv_display_set_theme(display,theme);
-		aux_lv_fonts_apply(display);
-	}
-	lv_obj_set_style_bg_color(screen,bootmenu_color(ui->palette.background),0);
-	lv_obj_set_style_bg_opa(screen,LV_OPA_COVER,0);
-	lv_obj_set_style_text_color(screen,bootmenu_color(ui->palette.foreground),0);
+	if(display&&aux_m3_theme_init(display,ui->theme))aux_lv_fonts_apply(display);
+	/* The screen took its styles when it was made; give it the theme's. */
+	lv_theme_apply(screen);
 	lv_obj_remove_flag(screen,LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_add_event_cb(screen,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
 
-	root=lv_obj_create(screen);
-	lv_obj_set_size(root,lv_pct(100),lv_pct(100));
-	lv_obj_set_style_max_width(root,(int32_t)shell_prefs_px(1200U),0);
-	lv_obj_center(root);
-	lv_obj_remove_flag(root,LV_OBJ_FLAG_SCROLLABLE);
-	lv_obj_set_style_bg_opa(root,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(root,0,0);
-	lv_obj_set_style_pad_all(root,pad,0);
-	lv_obj_set_style_pad_row(root,pad,0);
-	lv_obj_set_flex_flow(root,LV_FLEX_FLOW_COLUMN);
-	lv_obj_set_flex_align(root,LV_FLEX_ALIGN_START,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
-	lv_obj_add_event_cb(root,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
+	if(ui->app){
+		lv_obj_set_flex_flow(screen,LV_FLEX_FLOW_COLUMN);
+		(void)aux_m3_app_bar(screen,NULL,gui_i18n_tr("Boot Manager"));
+		column=screen;
+	}else{
+		column=bootmenu_ui_column(screen);
+		lv_obj_set_size(column,LV_PCT(100),LV_PCT(100));
+		lv_obj_set_style_max_width(column,aux_m3_dp(BOOTMENU_COLUMN_MAX),0);
+		lv_obj_center(column);
+		lv_obj_set_style_pad_hor(column,aux_m3_dp(24),0);
+		lv_obj_set_style_pad_top(column,aux_m3_dp(48),0);
+		lv_obj_set_style_pad_row(column,aux_m3_dp(8),0);
+		lv_obj_remove_flag(column,LV_OBJ_FLAG_CLICKABLE);
+		(void)aux_m3_text(column,AUX_M3_TEXT_HEADLINE,gui_i18n_tr("Boot Menu"));
+		text=aux_m3_text(column,AUX_M3_TEXT_BODY,gui_i18n_tr("Choose what to start"));
+		aux_m3_text_set_variant(text);
+		lv_obj_set_style_pad_bottom(text,aux_m3_dp(8),0);
+	}
 
-	title=lv_label_create(root);
-	lv_label_set_text(title,gui_i18n_tr("Boot Menu"));
-	lv_obj_set_style_text_font(title,aux_lv_font_large(),0);
-	lv_obj_set_style_pad_top(title,pad,0);
-
-	ui->page=lv_obj_create(root);
-	lv_obj_set_width(ui->page,lv_pct(100));
-	lv_obj_set_flex_grow(ui->page,1);
-	lv_obj_set_scroll_dir(ui->page,LV_DIR_VER);
-	lv_obj_set_style_bg_opa(ui->page,LV_OPA_TRANSP,0);
-	lv_obj_set_style_border_width(ui->page,0,0);
-	lv_obj_set_style_pad_all(ui->page,(int32_t)shell_prefs_px(4U),0);
-	lv_obj_set_style_pad_row(ui->page,(int32_t)shell_prefs_px(12U),0);
-	lv_obj_set_style_pad_column(ui->page,(int32_t)shell_prefs_px(12U),0);
-	lv_obj_set_flex_flow(ui->page,LV_FLEX_FLOW_ROW_WRAP);
+	ui->page=aux_m3_page(column);
+	if(!ui->app)lv_obj_set_style_pad_hor(ui->page,0,0);
 	lv_obj_add_event_cb(ui->page,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
+	ui->entries=aux_m3_list(ui->page);
 
-	ui->status=lv_label_create(root);
-	lv_obj_set_style_text_font(ui->status,aux_lv_font_small(),0);
-	lv_obj_set_style_text_color(ui->status,bootmenu_color(ui->palette.muted),0);
+	footer=bootmenu_ui_column(column);
+	lv_obj_set_size(footer,LV_PCT(100),LV_SIZE_CONTENT);
+	lv_obj_set_flex_flow(footer,LV_FLEX_FLOW_ROW);
+	lv_obj_set_flex_align(footer,LV_FLEX_ALIGN_END,LV_FLEX_ALIGN_CENTER,LV_FLEX_ALIGN_CENTER);
+	lv_obj_set_style_pad_hor(footer,aux_m3_dp(ui->app?16:0),0);
+	lv_obj_set_style_pad_ver(footer,aux_m3_dp(16),0);
+	lv_obj_set_style_pad_column(footer,aux_m3_dp(16),0);
+	lv_obj_remove_flag(footer,LV_OBJ_FLAG_CLICKABLE);
+
+	ui->status=aux_m3_text(footer,AUX_M3_TEXT_BODY_SMALL,"");
+	aux_m3_text_set_variant(ui->status);
+	lv_obj_set_flex_grow(ui->status,1);
+	lv_label_set_long_mode(ui->status,LV_LABEL_LONG_DOT);
 	lv_obj_add_flag(ui->status,LV_OBJ_FLAG_HIDDEN);
 
-	ui->boot_button=lv_button_create(root);
-	lv_obj_set_width(ui->boot_button,lv_pct(100));
-	lv_obj_set_style_max_width(ui->boot_button,(int32_t)shell_prefs_px(360U),0);
-	lv_obj_set_style_pad_ver(ui->boot_button,(int32_t)shell_prefs_px(12U),0);
-	lv_obj_set_style_radius(ui->boot_button,(int32_t)shell_prefs_px(10U),0);
-	lv_obj_set_style_shadow_width(ui->boot_button,0,0);
+	ui->boot_button=aux_m3_button(footer,AUX_M3_BUTTON_FILLED,LV_SYMBOL_POWER,gui_i18n_tr("Boot"));
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_boot_clicked,LV_EVENT_CLICKED,ui);
 	lv_obj_add_event_cb(ui->boot_button,bootmenu_ui_interaction,LV_EVENT_PRESSED,ui);
-	{
-		lv_obj_t*label=lv_label_create(ui->boot_button);
-		lv_label_set_text(label,gui_i18n_tr("Boot"));
-		lv_obj_center(label);
-	}
-
-	lv_obj_update_layout(root);
-	content_width=lv_obj_get_content_width(ui->page);
-	ui->columns=ui->width>ui->height?2:1;
-	ui->card_width=(content_width-(ui->columns-1)*(int32_t)shell_prefs_px(12U))/ui->columns;
 }
 
 static int bootmenu_ui_select_default(bootmenu_ui*ui){
@@ -347,12 +284,20 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	struct aux_lv_window_create options;
 	size_t first;
 	if(!ui){errno=EINVAL;return -1;}
+	/*
+	 * The manager keeps the boot-time menu above everything by its title, so
+	 * the app's window goes by another name and is framed like any app.
+	 */
 	options=(struct aux_lv_window_create){
 		.output=ui->output,
+		.x=ui->x,
+		.y=ui->y,
 		.width=ui->width,
 		.height=ui->height,
 		.dpi=ui->dpi,
-		.title="Boot Menu",
+		.title=ui->app?gui_i18n_tr("Boot Manager"):"Boot Menu",
+		.decorated=ui->app,
+		.disable_cursor=ui->app,
 		.partial_flush=true,
 	};
 	if(!(ui->window=aux_lv_window_create(&options)))return -1;
@@ -361,26 +306,33 @@ int bootmenu_ui_run(bootmenu_ui*ui){
 	ui->screen=(lv_obj_t*)aux_lv_window_screen(ui->window);
 	(void)aux_lv_fonts_init();
 	bootmenu_ui_build(ui);
-	bootmenu_ui_add_builtin(&ui->list);
+	/* An app runs inside AuxiliaryOS already; only the boot-time menu offers to stay. */
+	if(!ui->app)bootmenu_ui_add_builtin(&ui->list);
 	if(bootmenu_ui_add_cards(ui,0)<0)goto fail;
 	bootmenu_ui_mark(ui,0);
-	if(ui->group)lv_group_focus_obj(ui->cards[0]);
+	if(ui->group&&ui->list.count)lv_group_focus_obj(ui->cards[0]);
 	/* Show the menu before the disks are read; the scan can take a moment. */
 	if(aux_lv_window_poll(ui->window,0)<0)goto fail;
 	first=ui->list.count;
 	if(bootmenu_scan(&ui->list)<0)
 		fprintf(stderr,"bootmenu: scan: %s\n",strerror(errno));
 	if(bootmenu_ui_add_cards(ui,first)<0)goto fail;
-	if(!ui->countdown&&ui->list.count){
+	if(!ui->list.count)bootmenu_ui_show_empty(ui);
+	else if(!ui->countdown){
 		size_t selected=(size_t)bootmenu_ui_select_default(ui);
 		bootmenu_ui_mark(ui,selected);
 		if(ui->group)lv_group_focus_obj(ui->cards[selected]);
 	}
-	bootmenu_ui_start_countdown(ui,ui->timeout);
+	if(!ui->app)bootmenu_ui_start_countdown(ui,ui->timeout);
 	ui->running=true;
 	/* A bounded poll: the countdown and the buttons only raise flags handled here. */
 	while(ui->running){
-		if(aux_lv_window_poll(ui->window,50)<0)goto fail;
+		if(aux_lv_window_poll(ui->window,50)<0){
+			/* Closing the app's frame answers ENODEV until the destroyed event is read. */
+			if(ui->app&&errno==ENODEV)break;
+			goto fail;
+		}
+		if(!aux_lv_window_alive(ui->window))break;
 		if(ui->booting)bootmenu_ui_reap(ui);
 		if(ui->boot_requested)bootmenu_ui_boot(ui);
 	}

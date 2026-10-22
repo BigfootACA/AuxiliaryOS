@@ -5,16 +5,20 @@
 
 #include"bootmenu-private.h"
 #include<gui/lvgl-window.h>
-#include<gui/theme.h>
+#include<gui/shell-prefs.h>
 #include<lvgl.h>
 #include<sys/types.h>
 
 typedef struct bootmenu_ui{
 	unsigned output;
+	int64_t x;
+	int64_t y;
 	uint32_t width;
 	uint32_t height;
 	uint32_t dpi;
 	shell_prefs_theme theme;
+	/* A window on the desktop, not the screen the session shows at boot. */
+	bool app;
 	/* Seconds before the selected entry boots; negative waits for a choice. */
 	int timeout;
 	const char*default_id;
@@ -22,14 +26,12 @@ typedef struct bootmenu_ui{
 	lv_group_t*group;
 	lv_obj_t*screen;
 	lv_obj_t*page;
+	lv_obj_t*entries;
 	lv_obj_t*status;
 	lv_obj_t*boot_button;
 	lv_obj_t**cards;
 	lv_timer_t*countdown;
-	gui_theme palette;
 	bootmenu_list list;
-	int32_t card_width;
-	int32_t columns;
 	size_t selected;
 	size_t booting_index;
 	pid_t child;

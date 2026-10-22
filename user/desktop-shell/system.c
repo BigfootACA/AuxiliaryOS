@@ -163,6 +163,7 @@ static int desktop_shell_display_default_apps(desktop_shell_display*display){
 		{5,"Text Editor","/bin/text-editor"},
 		{6,"Calculator","/bin/calculator"},
 		{7,"Image Viewer","/bin/image-viewer"},
+		{8,"Boot Manager","/bin/bootmenu"},
 	};
 	for(size_t index=0;index<sizeof(apps)/sizeof(apps[0]);index++){
 		char*command=NULL;

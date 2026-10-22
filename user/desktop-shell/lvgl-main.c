@@ -425,6 +425,7 @@ static const struct{
 	{"Text Editor","/bin/text-editor"},
 	{"Calculator","/bin/calculator"},
 	{"Image Viewer","/bin/image-viewer"},
+	{"Boot Manager","/bin/bootmenu"},
 };
 
 static int shell_seed_apps(shell_state*state){
@@ -1321,6 +1322,7 @@ static const char*shell_app_glyph(const char*program){
 	if(!strcmp(program,"/bin/text-editor"))return "E";
 	if(!strcmp(program,"/bin/calculator"))return "C";
 	if(!strcmp(program,"/bin/image-viewer"))return "I";
+	if(!strcmp(program,"/bin/bootmenu"))return "B";
 	return "?";
 }
 
@@ -1333,6 +1335,7 @@ static lv_color_t shell_app_color(const char*program,lv_color_t fallback){
 	if(!strcmp(program,"/bin/text-editor"))return lv_palette_main(LV_PALETTE_BLUE);
 	if(!strcmp(program,"/bin/calculator"))return lv_palette_main(LV_PALETTE_RED);
 	if(!strcmp(program,"/bin/image-viewer"))return lv_palette_main(LV_PALETTE_PURPLE);
+	if(!strcmp(program,"/bin/bootmenu"))return lv_palette_main(LV_PALETTE_INDIGO);
 	return fallback;
 }
 
