@@ -1,4 +1,5 @@
 #include "igb-main-private.h"
+#include<kernel/task/handoff.h>
 
 static void igb_update_link(igb_adapter*adapter){
 	if(adapter->phydev){
@@ -21,9 +22,8 @@ int igb_worker(void*arg){
 				!__atomic_load_n(&adapter->pending_rx_drops,__ATOMIC_ACQUIRE)
 			))
 		){
-			int r=wait_queue_wait_guarded_irqsave(
-				&adapter->work_wait,&adapter->state_lock,&flags
-			);
+			// where a kexec or firmware handoff can freeze it, holding nothing but the state lock it gives up
+			int r=sched_handoff_wait(&adapter->work_wait,&adapter->state_lock,&flags,0);
 			if(r){
 				spinlock_unlock_irqrestore(&adapter->state_lock,flags);
 				return r;

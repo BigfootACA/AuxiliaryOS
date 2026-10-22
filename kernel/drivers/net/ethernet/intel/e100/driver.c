@@ -16,6 +16,7 @@
 #include<kernel/net/netdevice.h>
 #include<kernel/pci/pci.h>
 #include<kernel/soc/dma.h>
+#include<kernel/task/handoff.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<kernel/time/timer.h>
@@ -376,9 +377,8 @@ int e100_worker(void*arg){
 		uint16_t pending;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
-			int r=wait_queue_wait_guarded_irqsave_timeout(
-				&p->worker_wait,&p->lock,&flags,E100_WATCHDOG_MS
-			);
+			// where a kexec or firmware handoff can freeze it, holding nothing but the lock it gives up
+			int r=sched_handoff_wait(&p->worker_wait,&p->lock,&flags,E100_WATCHDOG_MS);
 			if(r==ETIMEDOUT){
 				watchdog=true;
 				break;

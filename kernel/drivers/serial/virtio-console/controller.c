@@ -246,11 +246,12 @@ static int virtio_console_worker(void*argument){
 	virtio_console_controller*controller=argument;
 	for(;;){
 		int r;
+		// where a kexec or firmware handoff can freeze it; it holds no lock here
 		do{
-			r=wait_for_completion_timeout(&controller->receive_event,VIRTIO_CONSOLE_WAIT_POLL_MS);
+			r=wait_for_completion_handoff_timeout(&controller->receive_event,VIRTIO_CONSOLE_WAIT_POLL_MS);
 		}while(r==EINTR);
 		if(r==ENOTSUP)do{
-			r=wait_for_completion(&controller->receive_event);
+			r=wait_for_completion_handoff(&controller->receive_event);
 		}while(r==EINTR);
 		if(r&&r!=ETIMEDOUT)return r;
 		if(__atomic_load_n(&controller->stopping,__ATOMIC_ACQUIRE))break;

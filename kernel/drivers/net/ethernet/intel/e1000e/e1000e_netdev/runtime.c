@@ -1,4 +1,5 @@
 #include "e1000e-netdev-private.h"
+#include<kernel/task/handoff.h>
 
 e1000e_priv*e1000e_from_netdev(net_device*dev){
 	e1000e_priv**slot=dev?netdev_priv(dev):NULL;
@@ -83,9 +84,8 @@ int e1000e_rx_worker(void*arg){
 				!e1000e_rx_ready_locked(priv)
 			))
 		){
-			int r=wait_queue_wait_guarded_irqsave(
-				&priv->rx_wait,&priv->state_lock,&flags
-			);
+			// where a kexec or firmware handoff can freeze it, holding nothing but the state lock it gives up
+			int r=sched_handoff_wait(&priv->rx_wait,&priv->state_lock,&flags,0);
 			if(r){
 				spinlock_unlock_irqrestore(&priv->state_lock,flags);
 				return r;

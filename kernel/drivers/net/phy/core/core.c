@@ -23,6 +23,7 @@
 #include<kernel/core/spinlock.h>
 #include<kernel/task/task.h>
 #include<kernel/task/sync.h>
+#include<kernel/task/handoff.h>
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/core/driver.h>
@@ -412,7 +413,8 @@ int phy_state_machine(void*arg){
 		if(pending&&enable_irq&&!phydev->stopping&&!phydev->suspended&&phydev->irq_registered&&phydev->interrupts_enabled)
 			irq_enable(phydev->irq);
 		if(!phydev->stopping&&!phydev->irq_pending){
-			(void)wait_queue_wait_guarded_irqsave_timeout(
+			// where a kexec or firmware handoff can freeze it, holding nothing but the state lock it gives up
+			(void)sched_handoff_wait(
 				&phydev->state_wait,&phydev->state_lock,&flags,
 				phydev->irq_registered?5000:200
 			);

@@ -1,4 +1,5 @@
 #include "vmxnet3-main-private.h"
+#include<kernel/task/handoff.h>
 
 static bool vmxnet3_process_events(vmxnet3_adapter*a){
 	size_t offset=offsetof(vmxnet3_driver_shared,event_cause);
@@ -117,9 +118,8 @@ static int vmxnet3_worker(void*arg){
 			!__atomic_load_n(&a->pending_rx_errors,__ATOMIC_ACQUIRE)&&
 			!__atomic_load_n(&a->pending_tx_errors,__ATOMIC_ACQUIRE)
 		){
-			int r=wait_queue_wait_guarded_irqsave(
-				&a->worker_wait,&a->ring_lock,&flags
-			);
+			// where a kexec or firmware handoff can freeze it, holding nothing but the ring lock it gives up
+			int r=sched_handoff_wait(&a->worker_wait,&a->ring_lock,&flags,0);
 			if(r){
 				spinlock_unlock_irqrestore(&a->ring_lock,flags);
 				return r;

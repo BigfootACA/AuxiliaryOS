@@ -18,6 +18,7 @@
 #include<kernel/core/kernel.h>
 #include<kernel/core/log.h>
 #include<kernel/mm/mmio.h>
+#include<kernel/task/handoff.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/pci/pci.h>
 #include<kernel/core/sections.h>
@@ -288,9 +289,8 @@ int rtl8139_worker(void*arg){
 		uint16_t pending;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(rtl8139_worker_idle(p)){
-			int r=wait_queue_wait_guarded_irqsave(
-				&p->worker_wait,&p->lock,&flags
-			);
+			// where a kexec or firmware handoff can freeze it, holding nothing but the lock it gives up
+			int r=sched_handoff_wait(&p->worker_wait,&p->lock,&flags,0);
 			if(r){
 				spinlock_unlock_irqrestore(&p->lock,flags);
 				return r;

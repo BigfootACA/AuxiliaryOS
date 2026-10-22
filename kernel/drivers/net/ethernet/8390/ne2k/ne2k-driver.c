@@ -15,6 +15,7 @@
 #include<kernel/net/ethernet.h>
 #include<kernel/net/netdevice.h>
 #include<kernel/pci/pci.h>
+#include<kernel/task/handoff.h>
 #include<kernel/task/sync.h>
 #include<kernel/task/task.h>
 #include<platform.h>
@@ -402,7 +403,8 @@ int ne2k_worker(void*arg){
 		bool more;
 		uintn_t flags=spinlock_lock_irqsave(&p->lock);
 		while(!p->stopping&&!p->pending){
-			int r=wait_queue_wait_guarded_irqsave(&p->worker_wait,&p->lock,&flags);
+			// where a kexec or firmware handoff can freeze it, holding nothing but the lock it gives up
+			int r=sched_handoff_wait(&p->worker_wait,&p->lock,&flags,0);
 			if(r){
 				spinlock_unlock_irqrestore(&p->lock,flags);
 				return r;
