@@ -39,6 +39,10 @@ target-user-libc-so += $(O)/user/libc/getopt.c.o
 target-user-libc-so += $(O)/user/libc/main.c.o
 target-user-libc-so += $(O)/libc/builtin.a
 target-user-libc-so += $(O)/libs/stb/builtin.a
+ifeq ($(ARCH),arm64)
+# The string routines start.c picks over the portable fallbacks.
+target-user-libc-so += $(O)/libs/optimized-routines/builtin.a
+endif
 
 # Keep the old list name for any static selftest that still embeds libc objects.
 target-user-libc := $(O)/user/start.c.o $(target-user-libc-so)

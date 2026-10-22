@@ -139,9 +139,27 @@ static int raw_futex(
 	return r<0?(int)-r:(int)r;
 }
 
+/* The thread's own record knows its id; every mutex lock and unlock asks, so a syscall here costs. */
 static int current_tid(void){
-	intn_t r=syscall(SYS_gettid,0,0,0,0,0,0);
+	pthread_t self=__get_thread_pointer();
+	intn_t r;
+	if(self&&self->tid>0)return self->tid;
+	r=syscall(SYS_gettid,0,0,0,0,0,0);
 	return r>0?(int)r:0;
+}
+
+/* The process id the calling thread records, 0 before threads are set up. */
+int __pthread_cached_pid(void){
+	pthread_t self=__get_thread_pointer();
+	return self?self->tgid:0;
+}
+
+/* A forked child is a new process whose one thread has new ids; what it recorded is its parent's. */
+void __pthread_fork_child(void){
+	pthread_t self=__get_thread_pointer();
+	if(!self)return;
+	self->tid=(int)syscall(SYS_gettid,0,0,0,0,0,0);
+	self->tgid=(int)syscall(SYS_getpid,0,0,0,0,0,0);
 }
 
 pthread_t pthread_self(void){

@@ -27,6 +27,7 @@
 #include<sys/stat.h>
 #include<sys/wait.h>
 #include<signal.h>
+#include<pthread.h>
 #include<time.h>
 #include<sys/ioctl.h>
 #include<sys/utsname.h>
@@ -272,7 +273,47 @@ ssize_t getdents64(int fd,void*buf,size_t len){
 	));
 }
 
-pid_t fork(void){ return (pid_t)sysret(syscall(SYS_clone,0,0,0,0,0)); }
+extern void __pthread_fork_child(void);
+
+#define ATFORK_MAX 32U
+
+typedef struct atfork_handler{
+	void(*prepare)(void);
+	void(*parent)(void);
+	void(*child)(void);
+}atfork_handler;
+
+static atfork_handler atfork_handlers[ATFORK_MAX];
+static size_t atfork_count;
+static pthread_mutex_t atfork_lock=PTHREAD_MUTEX_INITIALIZER;
+
+int pthread_atfork(void(*prepare)(void),void(*parent)(void),void(*child)(void)){
+	int r=0;
+	pthread_mutex_lock(&atfork_lock);
+	if(atfork_count>=ATFORK_MAX)r=ENOMEM;
+	else{
+		atfork_handlers[atfork_count]=(atfork_handler){prepare,parent,child};
+		__atomic_store_n(&atfork_count,atfork_count+1U,__ATOMIC_RELEASE);
+	}
+	pthread_mutex_unlock(&atfork_lock);
+	return r;
+}
+
+pid_t fork(void){
+	size_t count=__atomic_load_n(&atfork_count,__ATOMIC_ACQUIRE);
+	pid_t pid;
+	int saved;
+	for(size_t index=count;index-->0;)if(atfork_handlers[index].prepare)atfork_handlers[index].prepare();
+	pid=(pid_t)sysret(syscall(SYS_clone,0,0,0,0,0));
+	saved=errno;
+	if(!pid)__pthread_fork_child();
+	for(size_t index=0;index<count;index++){
+		void(*handler)(void)=pid?atfork_handlers[index].parent:atfork_handlers[index].child;
+		if(handler)handler();
+	}
+	errno=saved;
+	return pid;
+}
 
 int execve(const char*path,char*const argv[],char*const envp[]){
 	return (int)sysret(syscall(SYS_execve,(uintn_t)path,(uintn_t)argv,(uintn_t)envp));

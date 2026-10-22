@@ -2,21 +2,27 @@
 
 #include<gui/bus.h>
 #include<ipcbus.h>
-#include<unistd.h>
+#include<pthread.h>
+#include<stdbool.h>
 
 static int gui_bus_handle=-1;
-static pid_t gui_bus_owner;
+static bool gui_bus_watching_fork;
+
+/* A fork keeps the descriptor but not the bus: to the child it is not one, and it makes its own. */
+static void gui_bus_forked(void){
+	gui_bus_handle=-1;
+}
 
 int gui_bus_current(void){
-	/* A fork keeps the descriptor but not the bus: to the child it is not one. */
-	return gui_bus_handle>=0&&gui_bus_owner==getpid()?gui_bus_handle:-1;
+	return gui_bus_handle;
 }
 
 int gui_bus(void){
 	int bus=gui_bus_current();
 	if(bus>=0)return bus;
+	if(!gui_bus_watching_fork&&pthread_atfork(NULL,NULL,gui_bus_forked)==0)gui_bus_watching_fork=true;
 	if((bus=ipcbus_create())<0)return -1;
-	gui_bus_handle=bus,gui_bus_owner=getpid();
+	gui_bus_handle=bus;
 	return bus;
 }
 

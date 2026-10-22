@@ -103,6 +103,8 @@ extern int pthread_cond_timedwait(
 extern int pthread_cond_signal(pthread_cond_t*cond);
 extern int pthread_cond_broadcast(pthread_cond_t*cond);
 extern int pthread_once(pthread_once_t*once,void(*init)(void));
+/* Handlers fork runs: prepare before it, last registered first; parent and child after, in order. */
+extern int pthread_atfork(void(*prepare)(void),void(*parent)(void),void(*child)(void));
 
 /* Called by the user CRT before main. */
 extern void __pthread_initialize(void);

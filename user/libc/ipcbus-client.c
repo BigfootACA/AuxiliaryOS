@@ -156,12 +156,24 @@ static uint64_t now_ms(void){
 	return (uint64_t)ts.tv_sec*1000+(uint64_t)ts.tv_nsec/1000000;
 }
 
+extern int __pthread_cached_pid(void);
+
+/*
+ * Who may use a bus: the process that made it, not a child forked since.
+ * Every lookup asks, so the id the thread records, which fork renews,
+ * stands in for a getpid syscall each time.
+ */
+static pid_t bus_owner_pid(void){
+	int cached=__pthread_cached_pid();
+	return cached>0?(pid_t)cached:getpid();
+}
+
 static ipcbus_lib*find_bus(int fd){
 	ipcbus_lib*lib;
 	pthread_mutex_lock(&table_lock);
 	for(lib=buses;lib&&lib->fd!=fd;lib=lib->next);
 	pthread_mutex_unlock(&table_lock);
-	if(lib&&lib->owner!=getpid())lib=NULL;
+	if(lib&&lib->owner!=bus_owner_pid())lib=NULL;
 	if(!lib)errno=EBADF;
 	return lib;
 }
@@ -171,7 +183,7 @@ static ipcbus_rec*find_rec(int fd,ipcbus_lib**owner){
 	pthread_mutex_lock(&table_lock);
 	rec=fd>=0&&(size_t)fd<by_fd_cap?by_fd[fd]:NULL;
 	pthread_mutex_unlock(&table_lock);
-	if(!rec||rec->dead||rec->lib->owner!=getpid()){
+	if(!rec||rec->dead||rec->lib->owner!=bus_owner_pid()){
 		errno=EBADF;
 		return NULL;
 	}
@@ -402,7 +414,7 @@ int ipcbus_create_ex(uint32_t flags,uint32_t pool_size){
 	}
 	lib->fd=fd;
 	lib->id=info.bus;
-	lib->owner=getpid();
+	lib->owner=bus_owner_pid();
 	lib->pool=pool;
 	lib->pool_size=info.pool_size;
 	lib->timeout_ms=IPCBUS_DEFAULT_TIMEOUT_MS;
