@@ -2,8 +2,9 @@
  *
  * memfd_create(2): an anonymous, growable shared memory file. It starts empty
  * and is sized with ftruncate() or write(); its descriptor can be passed over
- * SCM_RIGHTS and mapped MAP_SHARED by every process that holds it. Sealing is
- * not implemented, so MFD_ALLOW_SEALING is accepted and F_ADD_SEALS fails.
+ * SCM_RIGHTS and mapped MAP_SHARED by every process that holds it. With
+ * MFD_ALLOW_SEALING it takes F_ADD_SEALS for its size, F_SEAL_SHRINK and
+ * F_SEAL_GROW, and F_SEAL_SEAL; without, it is sealed against them all.
  */
 
 #include<errno.h>
@@ -42,6 +43,7 @@ static intn_t sys_memfd_create(uintn_t name_address,uintn_t flags,uintn_t a2,uin
 		return r==ENAMETOOLONG?-EINVAL:-r;
 	(void)snprintf(label,sizeof(label),"memfd:%s",name);
 	if((r=shmem_file_create(label,0,FILE_READ|FILE_WRITE,&fo))!=0)return -r;
+	if(flags&MFD_ALLOW_SEALING)shmem_allow_sealing(fo);
 	/* The descriptor takes over this reference. */
 	if((fd=fd_install(fo,0,(flags&MFD_CLOEXEC)?FD_CLOEXEC:0))<0)file_unref(fo);
 	return fd;

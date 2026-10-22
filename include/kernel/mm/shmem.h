@@ -32,6 +32,31 @@ extern int shmem_file_create(const char*name,size_t size,file_flag flags,file**o
 /* True for a file returned by shmem_file_create(). */
 extern bool shmem_file_is(const file*fo);
 
+/*
+ * Seals, as Linux numbers them: once set they stay. SEAL keeps any more
+ * from being added, SHRINK and GROW keep the size from going down or up.
+ * WRITE and FUTURE_WRITE are not kept, and adding them is EINVAL. A new
+ * object is sealed with SEAL, memfd_create with MFD_ALLOW_SEALING takes
+ * it away.
+ */
+#define SHMEM_SEAL_SEAL         0x0001U
+#define SHMEM_SEAL_SHRINK       0x0002U
+#define SHMEM_SEAL_GROW         0x0004U
+#define SHMEM_SEAL_WRITE        0x0008U
+#define SHMEM_SEAL_FUTURE_WRITE 0x0010U
+
+/* The seals of a shmem file, 0 with *seals set, or EINVAL for any other file. */
+extern int shmem_get_seals(file*fo,unsigned*seals);
+
+/*
+ * Add seals: EPERM once SEAL is set, or the descriptor was not opened to
+ * write; EINVAL for unknown ones, WRITE among them, or another file.
+ */
+extern int shmem_add_seals(file*fo,unsigned seals);
+
+/* A new object open to seals, for memfd_create with MFD_ALLOW_SEALING. */
+extern void shmem_allow_sealing(file*fo);
+
 #ifdef __cplusplus
 }
 #endif

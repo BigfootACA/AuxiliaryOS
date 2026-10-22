@@ -58,6 +58,14 @@ extern "C"{
 #define F_GETFL         3
 #define F_SETFL         4
 #define F_DUPFD_CLOEXEC 1030
+// a memfd's seals, as Linux numbers them; WRITE and FUTURE_WRITE are not taken
+#define F_ADD_SEALS     1033
+#define F_GET_SEALS     1034
+#define F_SEAL_SEAL         0x0001
+#define F_SEAL_SHRINK       0x0002
+#define F_SEAL_GROW         0x0004
+#define F_SEAL_WRITE        0x0008
+#define F_SEAL_FUTURE_WRITE 0x0010
 
 // the only descriptor flag there is
 #define FD_CLOEXEC 1

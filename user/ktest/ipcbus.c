@@ -552,8 +552,30 @@ static void test_shm(int bus){
 	errno=0;
 	check(ipcbus_call_method(bus,PATH,"Shm",args,&res)<0&&errno==EINVAL,"a window past the end of the memory is refused");
 	ipcbus_value_free(args);
+	// sealed at its size: the receivers' pages cannot be cut away under them
+	errno=0;
+	check(fcntl(fd,F_GET_SEALS)==(F_SEAL_SHRINK|F_SEAL_GROW|F_SEAL_SEAL)&&ftruncate(fd,0)<0&&errno==EPERM&&
+		fcntl(fd,F_ADD_SEALS,F_SEAL_GROW)<0&&errno==EPERM,"the memory sent is sealed at its size for good");
 	munmap(mem,SHM_SIZE);
 	close(fd);
+	// a memfd that could shrink is not sent
+	fd=memfd_create("ktest-unsealed",MFD_CLOEXEC|MFD_ALLOW_SEALING);
+	if(fd>=0&&!ftruncate(fd,SHM_SIZE)){
+		args=map_of("shm",ipcbus_value_shm(fd,0,200,false));
+		errno=0;
+		check(ipcbus_call_method(bus,PATH,"Shm",args,&res)<0&&errno==EPERM,"memory that could shrink under the receiver is not sent");
+		ipcbus_value_free(args);
+		errno=0;
+		check(!fcntl(fd,F_ADD_SEALS,F_SEAL_SHRINK)&&fcntl(fd,F_GET_SEALS)==F_SEAL_SHRINK&&ftruncate(fd,SHM_SIZE*2)==0&&
+			ftruncate(fd,SHM_SIZE)<0&&errno==EPERM,"a memfd sealed against shrinking grows still, and shrinks no more");
+	}else check(false,"make a memfd to seal");
+	if(fd>=0)close(fd);
+	// one not open to seals takes none
+	fd=memfd_create("ktest-sealed",MFD_CLOEXEC);
+	errno=0;
+	check(fd>=0&&fcntl(fd,F_GET_SEALS)==F_SEAL_SEAL&&fcntl(fd,F_ADD_SEALS,F_SEAL_SHRINK)<0&&errno==EPERM,
+		"a memfd made without MFD_ALLOW_SEALING takes no seals");
+	if(fd>=0)close(fd);
 }
 
 static void test_calls(int bus){

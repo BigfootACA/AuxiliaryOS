@@ -248,7 +248,7 @@ int dup2(int old,int new){
 int fcntl(int fd,int cmd,...){
 	va_list va;
 	uintn_t arg=0;
-	if(cmd==F_DUPFD||cmd==F_DUPFD_CLOEXEC||cmd==F_SETFD||cmd==F_SETFL){
+	if(cmd==F_DUPFD||cmd==F_DUPFD_CLOEXEC||cmd==F_SETFD||cmd==F_SETFL||cmd==F_ADD_SEALS){
 		va_start(va,cmd);
 		arg=va_arg(va,uintn_t);
 		va_end(va);

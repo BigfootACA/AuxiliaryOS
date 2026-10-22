@@ -272,8 +272,9 @@ extern int ipcbus_watch_property(int bus,const char*path,const char*name,ipcbus_
 
 /*
  * Shared memory to send in SHM values: a memfd of size bytes, mapped
- * read and write at *addr. Close fd and unmap when done; what was sent
- * stays valid for its receivers.
+ * read and write at *addr, sealed at that size. Close fd and unmap when
+ * done; what was sent stays valid for its receivers. A memfd made any
+ * other way is sent only once sealed with F_SEAL_SHRINK, or it is EPERM.
  */
 extern int ipcbus_shm_create(const char*name,size_t size,void**addr);
 // map what an SHM value shares, at *addr, read only unless writable

@@ -26,6 +26,8 @@ typedef struct shmem_object{
 	size_t size;
 	page**pages;
 	size_t page_slots;
+	// SHMEM_SEAL_*, under lock, only ever added to
+	unsigned seals;
 }shmem_object;
 
 static const file_operations shmem_file_ops;
@@ -131,6 +133,11 @@ static int shmem_write(file*fo,const void*buffer,size_t to_write,size_t*writes){
 	spinlock_lock(&object->lock);
 	offset=(size_t)fo->pos;
 	left=to_write;
+	// sealed against growing: a write past the end does not happen at all
+	if((object->seals&SHMEM_SEAL_GROW)&&to_write&&offset+to_write>object->size){
+		spinlock_unlock(&object->lock);
+		RET(EPERM);
+	}
 	while(left>0){
 		size_t chunk=MIN(left,PAGE_SIZE-(offset%PAGE_SIZE));
 		page*p=shmem_page(object,offset,true);
@@ -170,6 +177,11 @@ static int shmem_truncate(file*fo,size_t size){
 	if(unlikely(size>SHMEM_SIZE_MAX))RET(EFBIG);
 	spinlock_lock(&object->lock);
 	old=object->size;
+	// what it was sealed against: whoever maps it relies on that size
+	if((size<old&&(object->seals&SHMEM_SEAL_SHRINK))||(size>old&&(object->seals&SHMEM_SEAL_GROW))){
+		spinlock_unlock(&object->lock);
+		RET(EPERM);
+	}
 	shmem_drop_tail(object,size);
 	object->size=size;
 	spinlock_unlock(&object->lock);
@@ -242,6 +254,39 @@ static const file_operations shmem_file_ops={
 	.get_size=shmem_get_size,
 };
 
+int shmem_get_seals(file*fo,unsigned*seals){
+	shmem_object*object=shmem_file_object(fo);
+	if(unlikely(!object||!seals))RET(EINVAL);
+	spinlock_lock(&object->lock);
+	*seals=object->seals;
+	spinlock_unlock(&object->lock);
+	return 0;
+}
+
+int shmem_add_seals(file*fo,unsigned seals){
+	shmem_object*object=shmem_file_object(fo);
+	int r=0;
+	if(unlikely(!object))RET(EINVAL);
+	// WRITE needs every writable mapping known, which nothing here keeps
+	if(seals&~(SHMEM_SEAL_SEAL|SHMEM_SEAL_SHRINK|SHMEM_SEAL_GROW))RET(EINVAL);
+	// as on Linux: only a descriptor that may write may seal
+	if(!has_bit(fo->flags,FILE_WRITE))RET(EPERM);
+	spinlock_lock(&object->lock);
+	if(object->seals&SHMEM_SEAL_SEAL)r=EPERM;
+	else object->seals|=seals;
+	spinlock_unlock(&object->lock);
+	if(r)RET(r);
+	return 0;
+}
+
+void shmem_allow_sealing(file*fo){
+	shmem_object*object=shmem_file_object(fo);
+	if(!object)return;
+	spinlock_lock(&object->lock);
+	object->seals&=~SHMEM_SEAL_SEAL;
+	spinlock_unlock(&object->lock);
+}
+
 int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 	shmem_object*object;
 	file*fo;
@@ -250,6 +295,8 @@ int shmem_file_create(const char*name,size_t size,file_flag flags,file**out){
 	if(unlikely(!(object=zalloc(sizeof(*object)))))RET(ENOMEM);
 	spinlock_init(&object->lock);
 	object->size=size;
+	// a System V segment, or a memfd not asked to be, takes no seals
+	object->seals=SHMEM_SEAL_SEAL;
 	if(unlikely(!(fo=file_new()))){
 		free(object);
 		RET(ENOMEM);

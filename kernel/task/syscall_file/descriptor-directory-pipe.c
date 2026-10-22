@@ -15,6 +15,7 @@
 #include<kernel/task/syscall.h>
 #include<kernel/task/fd.h>
 #include<kernel/fs/pipe.h>
+#include<kernel/mm/shmem.h>
 #include"syscall-file-private.h"
 
 // ---------------------------------------------------------------- position
@@ -123,6 +124,17 @@ static intn_t sys_fcntl(uintn_t fd,uintn_t cmd,uintn_t arg,uintn_t a3,uintn_t a4
 			fo->flags|=syscall_file_oflags_to_file(arg)&FILE_STATUS;
 			file_unref(fo);
 			return 0;
+		// a memfd's seals; any other file has none to take, as on Linux
+		case F_ADD_SEALS:
+			r=shmem_add_seals(fo,(unsigned)arg);
+			file_unref(fo);
+			return -r;
+		case F_GET_SEALS:{
+			unsigned seals=0;
+			r=shmem_get_seals(fo,&seals);
+			file_unref(fo);
+			return r?-r:(intn_t)seals;
+		}
 		default:
 			file_unref(fo);
 			return -EINVAL;
