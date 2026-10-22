@@ -39,8 +39,10 @@ struct workqueue{
 	unsigned nworkers;
 	task*workers[WQ_MAX_WORKERS];
 	work_struct*running[WQ_MAX_WORKERS];
-	// put on the list, and taken off it run or cancelled
-	uint64_t queued,finished;
+	// the number each running one had on the list
+	uint64_t running_seq[WQ_MAX_WORKERS];
+	// how many have been put on the list, each numbered so
+	uint64_t queued;
 	bool dying;
 };
 
@@ -66,15 +68,14 @@ workqueue*system_highpri_wq=&system_highpri_wq_storage;
 static void list_locked(workqueue*wq,work_struct*work){
 	work->wq=wq;
 	work->listed=true;
+	work->seq=++wq->queued;
 	list_queue_push(&wq->items,&work->node);
-	wq->queued++;
 }
 
 // off its list, work_lock held, one that has to be listed
 static void unlist_locked(work_struct*work){
 	list_queue_remove(&work->wq->items,&work->node);
 	work->listed=false;
-	work->wq->finished++;
 }
 
 // the worker slot of wq the current task is, -1 for none, work_lock held
@@ -100,7 +101,7 @@ bool queue_work(workqueue*wq,work_struct*work){
 	uintn_t flags;
 	if(unlikely(!wq||!work||!work->func))return false;
 	flags=spinlock_lock_irqsave(&work_lock);
-	if(work->pending){
+	if(work->pending||work->canceling){
 		spinlock_unlock_irqrestore(&work_lock,flags);
 		return false;
 	}
@@ -168,8 +169,10 @@ bool cancel_work_sync(work_struct*work){
 	bool was;
 	if(unlikely(!work))return false;
 	flags=spinlock_lock_irqsave(&work_lock);
+	work->canceling++;
 	was=take_off_locked(work);
 	(void)wait_idle_locked(work,&flags);
+	work->canceling--;
 	spinlock_unlock_irqrestore(&work_lock,flags);
 	return was;
 }
@@ -179,11 +182,17 @@ bool cancel_work_sync(work_struct*work){
 void delayed_work_timer_fn(ktimer*timer){
 	delayed_work*dw=container_of(timer,delayed_work,timer);
 	uintn_t flags=spinlock_lock_irqsave(&work_lock);
-	// still waiting for its time: nobody cancelled or flushed it meanwhile
-	bool due=dw->work.pending&&!dw->work.listed&&dw->wq;
-	if(due)list_locked(dw->wq,&dw->work);
+	/*
+	 * Still waiting for its time: nobody cancelled or flushed it meanwhile,
+	 * nor moved it on with mod_delayed_work while this waited for the lock,
+	 * which armed the timer again under it.
+	 */
+	workqueue*wq=dw->wq;
+	bool due=dw->work.pending&&!dw->work.listed&&wq&&!__atomic_load_n(&dw->timer.armed,__ATOMIC_ACQUIRE);
+	if(due)list_locked(wq,&dw->work);
 	spinlock_unlock_irqrestore(&work_lock,flags);
-	if(due)(void)wait_queue_wake_one(&dw->wq->more);
+	// wq, not dw, which may be freed by its own run once the lock is let go
+	if(due)(void)wait_queue_wake_one(&wq->more);
 }
 
 void delayed_work_init(delayed_work*dw,work_func_t fn){
@@ -206,7 +215,7 @@ bool queue_delayed_work(workqueue*wq,delayed_work*dw,uint64_t ms){
 	uintn_t flags;
 	if(unlikely(!wq||!dw||!dw->work.func))return false;
 	flags=spinlock_lock_irqsave(&work_lock);
-	if(dw->work.pending){
+	if(dw->work.pending||dw->work.canceling){
 		spinlock_unlock_irqrestore(&work_lock,flags);
 		return false;
 	}
@@ -221,6 +230,11 @@ bool mod_delayed_work(workqueue*wq,delayed_work*dw,uint64_t ms){
 	bool was;
 	if(unlikely(!wq||!dw||!dw->work.func))return false;
 	flags=spinlock_lock_irqsave(&work_lock);
+	// as Linux's does, nothing while it is being cancelled
+	if(dw->work.canceling){
+		spinlock_unlock_irqrestore(&work_lock,flags);
+		return false;
+	}
 	was=dw->work.pending;
 	(void)ktimer_disarm(&dw->timer);
 	if(dw->work.listed)unlist_locked(&dw->work);
@@ -265,11 +279,16 @@ bool cancel_delayed_work_sync(delayed_work*dw){
 	uintn_t flags;
 	bool was;
 	if(unlikely(!dw))return false;
-	was=cancel_delayed_work(dw);
+	flags=spinlock_lock_irqsave(&work_lock);
+	dw->work.canceling++;
+	(void)ktimer_disarm(&dw->timer);
+	was=take_off_locked(&dw->work);
+	spinlock_unlock_irqrestore(&work_lock,flags);
 	// a timer function that was running has found it not pending, and listed nothing
 	ktimer_cancel(&dw->timer);
 	flags=spinlock_lock_irqsave(&work_lock);
 	(void)wait_idle_locked(&dw->work,&flags);
+	dw->work.canceling--;
 	spinlock_unlock_irqrestore(&work_lock,flags);
 	return was;
 }
@@ -309,12 +328,12 @@ static int worker_main(void*arg){
 		// queued again while it runs, it runs once more after
 		work->pending=false;
 		wq->running[slot.index]=work;
+		wq->running_seq[slot.index]=work->seq;
 		spinlock_unlock_irqrestore(&work_lock,flags);
 		work->func(work);
 		sched_handoff_checkpoint();
 		flags=spinlock_lock_irqsave(&work_lock);
 		wq->running[slot.index]=NULL;
-		wq->finished++;
 		(void)wait_queue_wake_all(&wq->done);
 		// another worker may have passed over it while this one ran it
 		if(wq->items.head)(void)wait_queue_wake_one(&wq->more);
@@ -385,6 +404,19 @@ workqueue*alloc_workqueue(const char*name,unsigned flags,unsigned max_active){
 	return wq;
 }
 
+// one put on wq's list by the target-th time is still listed or running, work_lock held
+static bool flush_busy_locked(workqueue*wq,uint64_t target){
+	for(list*l=wq->items.head;l;l=list_next(l))
+		if(container_of(l,work_struct,node)->seq<=target)return true;
+	for(unsigned i=0;i<wq->nworkers;i++)if(wq->running[i]&&wq->running_seq[i]<=target)return true;
+	return false;
+}
+
+/*
+ * What was on the list or running when it was called, by the numbers they
+ * were listed with: one queued after, or run first by another worker, is
+ * not what it waits for, nor what lets it go early.
+ */
 void flush_workqueue(workqueue*wq){
 	uintn_t flags;
 	uint64_t target;
@@ -396,7 +428,7 @@ void flush_workqueue(workqueue*wq){
 		return;
 	}
 	target=wq->queued;
-	while(wq->finished<target)(void)sched_handoff_wait(&wq->done,&work_lock,&flags,0);
+	while(flush_busy_locked(wq,target))(void)sched_handoff_wait(&wq->done,&work_lock,&flags,0);
 	spinlock_unlock_irqrestore(&work_lock,flags);
 }
 

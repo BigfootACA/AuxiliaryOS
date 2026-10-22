@@ -37,6 +37,8 @@ typedef struct counted{
 	unsigned inside,most_inside;
 	// it queues itself again this many times
 	unsigned again;
+	// a delayed one arms itself again for this long at the end of every run, as a blinking LED does
+	unsigned rearm_ms;
 	unsigned sleep_ms;
 	uint64_t ran_at;
 	// it flushes, or cancels, itself while it runs
@@ -69,7 +71,9 @@ static void counted_fn(work_struct*w){
 }
 
 static void counted_delayed_fn(work_struct*w){
-	counted_body(container_of(to_delayed_work(w),counted,delayed),w);
+	counted*c=container_of(to_delayed_work(w),counted,delayed);
+	counted_body(c,w);
+	if(c->rearm_ms)(void)schedule_delayed_work(to_delayed_work(w),c->rearm_ms);
 }
 
 static void counted_init(counted*c){
@@ -154,6 +158,20 @@ static void test_delayed(void){
 	check(runs(&c)==3,"and never runs");
 	(void)schedule_delayed_work(&c.delayed,0);
 	check(!wait_event_timeout(&c.ran,runs(&c)==4,2000),"no delay is at once");
+	/*
+	 * One that arms itself again at the end of each run, cancelled while it
+	 * runs: the arming it does meanwhile is refused, so nothing is left to
+	 * fire on what its owner frees next.
+	 */
+	counted_init(&c);
+	c.sleep_ms=100;
+	c.rearm_ms=50;
+	(void)schedule_delayed_work(&c.delayed,0);
+	(void)wait_event_timeout(&c.ran,__atomic_load_n(&c.inside,__ATOMIC_ACQUIRE)>0,2000);
+	(void)cancel_delayed_work_sync(&c.delayed);
+	check(!delayed_work_pending(&c.delayed),"one that arms itself as it runs is left unarmed by a cancel");
+	task_msleep(200);
+	check(runs(&c)==1,"and runs no more");
 }
 
 static unsigned order[8],order_n;
@@ -187,6 +205,29 @@ static void test_ordered(void){
 	destroy_workqueue(wq);
 }
 
+/*
+ * A flush waits for what was there when it began: one listed after it
+ * that finishes first, on another worker, does not let it go early.
+ */
+static void test_flush_queue(void){
+	workqueue*wq=alloc_workqueue("wq-flush",0,2);
+	counted slow,quick;
+	uint64_t start;
+	if(!check(wq!=NULL,"a queue of two workers is made"))return;
+	counted_init(&slow);
+	counted_init(&quick);
+	slow.sleep_ms=300;
+	(void)queue_work(wq,&slow.work);
+	(void)wait_event_timeout(&slow.ran,__atomic_load_n(&slow.inside,__ATOMIC_ACQUIRE)>0,2000);
+	(void)queue_delayed_work(wq,&quick.delayed,50);
+	start=timer_read_milliseconds();
+	flush_workqueue(wq);
+	check(runs(&slow)==1&&timer_read_milliseconds()-start>=200,
+		"a flush waits for what ran when it began, not for one listed after that ends first");
+	(void)flush_delayed_work(&quick.delayed);
+	destroy_workqueue(wq);
+}
+
 static wait_queue stop_wait=wait_queue_initiator("wq-test-stop");
 static volatile bool never;
 
@@ -215,6 +256,7 @@ static int workqueue_selftest(void){
 	test_cancel();
 	test_delayed();
 	test_ordered();
+	test_flush_queue();
 	test_wait_event();
 	log_info("workqueue self test done: %u passed, %u failed",passed,failed);
 	return failed?EIO:0;

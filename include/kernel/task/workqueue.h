@@ -13,7 +13,9 @@
  * Before what a work item uses goes, cancel_work_sync() or
  * cancel_delayed_work_sync() takes it off and waits for it to have run;
  * flush_work() lets it run first. Either from the work itself would wait
- * for itself, and returns at once instead.
+ * for itself, and returns at once instead. While one cancels it, the item
+ * cannot be queued, as in Linux: an item that queues itself again as it
+ * runs is not left armed by a cancel that waited for it.
  *
  * system_wq has a few workers, for short items; system_highpri_wq runs at
  * the highest priority. An item that blocks for long, such as a transfer
@@ -43,6 +45,10 @@ struct work_struct{
 	bool pending;
 	// on wq's list, rather than waiting for its timer
 	bool listed;
+	// cancel_*_sync() calls under way: queuing it does nothing meanwhile
+	unsigned canceling;
+	// its number when last put on wq's list, what flush_workqueue() goes by
+	uint64_t seq;
 };
 
 struct delayed_work{
